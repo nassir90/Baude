@@ -1,0 +1,241 @@
+/// The people Baude's used by: who's who, which of them is you, what you may do, and who has which chat in front.
+/// A host of before there were any says nothing of them: then everyone's you, and you may do everything.
+namespace client
+
+/// How often it's said again that a box is being written in: its host takes it as over 6 seconds after the last.
+const TYPING_MS: u64 = 3000
+
+/// Someone else with a chat in front.
+@derive(Eq)
+pub struct Person {
+    /// The operator's id; of a machine without one, the machine's.
+    pub id: str
+    pub name: str
+    pub typing: bool = false
+}
+
+/// What this app has said of itself: the chat in front, and when its box was last said to be written in.
+pub struct Facing { chat: str = "", host: str = "", typed: u64 = 0 }
+
+/// The operator with this id, as any host here knows them; the app's own host first.
+pub fn App.operator(a: App, id: str) -> Option<wire.Operator> {
+    if id == "" { return .None }
+    for h in a.hosts { for o in h.info.mesh.operators { if o.id == id { return .Some(o.clone()) } } }
+    .None
+}
+
+/// Your id: the operator of this computer's host, or of the server's; "" where it has none.
+pub fn App.you(a: App) -> str { you_of(a.hosts) }
+
+pub fn you_of(hosts: Vec<Host>) -> str {
+    if hosts.find_index(|h| h.key == HERE) is .Some(i) { return hosts[i].info.operator.clone() }
+    for h in hosts { if h.info.operator != "" { return h.info.operator.clone() } }
+    ""
+}
+
+/// Someone else, not you: nobody said is you.
+pub fn App.is_other(a: App, id: str) -> bool { id != "" && id != a.you() }
+
+/// Their name, or what someone nobody knows is called.
+pub fn App.operator_name(a: App, id: str) -> str {
+    if a.operator(id) is .Some(o) { if o.name.trim() != "" { return o.name.trim().clone() } }
+    words.operators.unknown_operator()
+}
+
+/// Whose a message is that nobody's written down as the sender of: the one who started its chat.
+pub fn App.starter(a: App, host: str, chat: str) -> str {
+    if a.session(host, chat) is .Some(s) { s.operator.clone() } else { "" }
+}
+
+/// A message sent from here: yours, whoever's chat it's in.
+fn App.said_by_you(mut a: App, host: str, chat: str, id: str) {
+    let you = a.you()
+    if you == "" { return }
+    if a.talk_at(host, chat) is .Some(i) { let _ = a.talks[i].talk.whose.put(id.clone(), you) }
+}
+
+/// The somebody else a message of a chat is from, "" for you: by its sender's line, by what its host wrote down of it, else the one
+/// whose chat it is. `by`: the operator said with it, `id`: its own.
+pub fn App.other_than_you(a: App, host: str, chat: str, id: str, by: str) -> str {
+    other_of(a.you(), a.starter(host, chat), if a.talk_at(host, chat) is .Some(i) { a.talks[i].talk.whose(Piece { sort: .User, uuid: id.clone(), by: by.clone() }) } else { by.clone() })
+}
+
+/// The same from who's said to have sent it, "" for nobody.
+pub fn other_of(you: str, starter: str, said: str) -> str {
+    let who = if said == "" && you != "" { starter } else { said }
+    if who == you { "" } else { who.clone() }
+}
+
+/// The host is somebody else's machine.
+pub fn App.is_others(a: App, host: str) -> bool {
+    let .Some(i) = a.host_at(host) else { return false }
+    a.is_other(a.hosts[i].info.operator)
+}
+
+// ---- what you may do
+
+/// Your level on a host: all of it till it's said.
+pub fn App.level(a: App, host: str) -> Level {
+    let .Some(i) = a.host_at(host) else { return .None }
+    a.hosts[i].level ?? .HostWrite
+}
+
+/// What you may do in a chat: everything, unless its host says less.
+pub fn App.lent(a: App, host: str, chat: str) -> Lent {
+    let .Some(s) = a.session(host, chat) else { return .Write }
+    lent_of(s)
+}
+
+fn lent_of(s: wire.Session) -> Lent { match s.can { .Read => .Read, .Ask => .Ask, _ => .Write } }
+
+/// Why you can't do what needs a level on this host; .None where you can. One that hasn't said holds nobody back: it refuses what it won't do itself.
+pub fn Host.refused(h: Host, least: Level) -> Option<str> { if (h.level ?? .HostWrite).has(least) { .None } else { .Some(words.access.r#needs(least.name(), host_label(h))) } }
+
+pub fn App.refused(a: App, host: str, least: Level) -> Option<str> { if a.host_at(host) is .Some(i) { a.hosts[i].refused(least) } else { .None } }
+
+/// Why nothing of a chat's or a Bot's can be written, stopped or deleted by you.
+pub fn App.chat_refused(a: App, host: str, chat: str) -> Option<str> {
+    if a.lent(host, chat) is .Write { return .None }
+    let .Some(i) = a.host_at(host) else { return .None }
+    .Some(words.access.needs_share(Level.BaudeWrite.name(), host_label(a.hosts[i])))
+}
+
+/// Why you can't write in a notebook, nor take or refuse what's proposed in it. The Shared one is read by every agent, so it needs Host Write;
+/// a Bot's is written in by whoever may write in its chat.
+pub fn App.docs_refused(a: App, host: str, session: str) -> Option<str> { if session == SHARED_BOOK { a.refused(host, .HostWrite) } else { a.chat_refused(host, session) } }
+
+/// Whether a chat is yours to share, archive and delete: you started it and may still start chats there, or you've Host Write. A Write share isn't enough.
+pub fn owns(hosts: Vec<Host>, h: Host, s: wire.Session) -> bool {
+    let level = h.level ?? .HostWrite
+    level.has(.HostWrite) || (level.has(.BaudeWrite) && (s.operator == "" || s.operator == you_of(hosts)))
+}
+
+/// The same of a chat by its id: what goes back in it, moves it to another folder. One not here is let be.
+pub fn App.owned(a: App, host: str, chat: str) -> bool {
+    let .Some(i) = a.host_at(host) else { return true }
+    if a.session(host, chat) is .Some(c) { owns(a.hosts, a.hosts[i], c) } else { true }
+}
+
+/// Where a new chat starts on a host nobody picked a folder on: its home, or where your agents are held in a sandbox a folder it takes,
+/// one a chat's in already that doesn't have the home in it.
+pub fn App.first_folder(a: App, host: str) -> str {
+    let .Some(i) = a.host_at(host) else { return "" }
+    let home = a.hosts[i].home
+    if a.held(host) && home != "" {
+        for c in a.hosts[i].sessions { if c.cwd != "" && c.cwd != "/" && home != c.cwd && !home.starts_with("${c.cwd}/") { return c.cwd.clone() } }
+    }
+    home.clone()
+}
+
+/// Asked as its host is there, and again by whoever changes it.
+pub fn App.ask_level(mut a: App, i: u64) {
+    if a.hosts[i].info.operator == "" { a.hosts[i].level = .None; a.hosts[i].level_req = 0; return }
+    a.quiet += 1
+    a.hosts[i].level_req = QUIET + a.quiet
+    a.send(a.hosts[i].key.clone(), "{\"op\":\"access\",\"req\":${QUIET + a.quiet}}")
+}
+
+/// Asked of every host again: nothing says so when somebody else has changed it, so it's asked as New session's hosts are opened.
+pub fn App.ask_levels(mut a: App) { for i in 0..a.hosts.len() { if a.hosts[i].link is .Joined { a.ask_level(i) } } }
+
+fn same_people(a: Vec<wire.Presence>, b: Vec<wire.Presence>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].operator != b[i].operator || a[i].member != b[i].member || a[i].session != b[i].session || a[i].typing != b[i].typing || a[i].since != b[i].since || a[i].name != b[i].name { return false } }
+    true
+}
+
+/// What a host says of the people on it. True when that's all it was.
+fn App.people_told(mut a: App, i: u64, op: str, req: u64, c: std.json.Cursor) -> bool {
+    if op == "presence" {
+        let now = wire.PresenceNow.read(c).people
+        // (said again as it was every few seconds, while somebody types)
+        if !same_people(a.hosts[i].people, now) { a.hosts[i].people = move now; a.listings += 1 }
+        return true
+    }
+    if req == 0 || req != a.hosts[i].level_req { return false }
+    a.hosts[i].level_req = 0
+    // (one that won't say lets you see nothing of it)
+    let level: Level = if op == "error" { .None } else if node_at(c, "state") is .Some(s) { Level.of(text_at(s, "level")) } else { .None }
+    if a.hosts[i].level != .Some(level) { a.hosts[i].level = .Some(level); a.listings += 1 }
+    true
+}
+
+// ---- who's here
+
+/// The others with this chat in front, each once whatever they have it open in, by name: nobody's picture moves for another's coming or going but to make room.
+pub fn App.people_in(a: App, host: str, chat: str) -> Vec<Person> {
+    let out: Vec<Person> = []
+    let .Some(i) = a.host_at(host) else { return out }
+    if chat == "" || a.hosts[i].people.len() == 0 { return out }
+    let you = a.you()
+    for p in a.hosts[i].people {
+        if p.session != chat || p.operator == you && you != "" || p.operator == "" && (p.name == "" || a.is_here(p.member)) { continue }
+        let id = if p.operator != "" { p.operator.clone() } else { p.member.clone() }
+        if out.find_index(|x| x.id == id) is .Some(k) {
+            out[k].typing = out[k].typing || p.typing
+            continue
+        }
+        let name = if a.operator(p.operator) is .Some(o) { o.name.clone() } else { p.name.clone() }
+        out.push(Person { id, name: if name.trim() != "" { name.trim().clone() } else { words.operators.unknown_operator() }, typing: p.typing })
+    }
+    out.sort_by { x, y => x.name.lower().cmp(y.name.lower()).then(x.id.cmp(y.id)) }
+    out
+}
+
+fn App.is_here(a: App, member: str) -> bool { if a.host_at(HERE) is .Some(i) { a.hosts[i].id == member } else { false } }
+
+/// Others than you use this host.
+pub fn App.has_others(a: App, host: str) -> bool {
+    let .Some(i) = a.host_at(host) else { return false }
+    let you = a.you()
+    you != "" && a.hosts[i].info.mesh.operators.any(|o| o.id != you)
+}
+
+/// "Mina and Sam are here"; "" for nobody.
+pub fn here_line(people: Vec<Person>) -> str {
+    match people.len() {
+        0 => ""
+        1 => words.operators.here(people[0].name)
+        2 => words.operators.here_two(people[0].name, people[1].name)
+        _ => words.operators.here_more(people[0].name, people[1].name, "${people.len() - 2}")
+    }
+}
+
+/// "Sam is typing"; "" while nobody is.
+pub fn typing_line(people: Vec<Person>) -> str {
+    let at: Vec<str> = []
+    for p in people { if p.typing { at.push(p.name.clone()) } }
+    match at.len() { 0 => "", 1 => words.operators.typing(at[0]), 2 => words.operators.typing_two(at[0], at[1]), _ => words.operators.typing_more("${at.len()}") }
+}
+
+// ---- said of you
+
+/// The chat in front of the person now, or none: told to the hosts it changes for. Called as often as you like.
+pub fn App.at_front(mut a: App, at: Option<Item>) {
+    let (host, chat) = if at is .Some(x) { (x.host.clone(), x.id.clone()) } else { ("", "") }
+    if a.facing.host != host || a.facing.chat != chat { a.facing = Facing { host: host.clone(), chat: chat.clone() } }
+    for i in 0..a.hosts.len() {
+        let want = if a.hosts[i].key == host { chat.clone() } else { "" }
+        if a.hosts[i].fronted == want || a.hosts[i].info.operator == "" || !(a.hosts[i].link is .Joined) { continue }
+        a.hosts[i].fronted = want.clone()
+        a.tell(a.hosts[i].key.clone(), wire.PresenceSet { session: .Some(want) }.write())
+    }
+}
+
+/// Its box has been written in, or (`!typing`) emptied or sent.
+pub fn App.type_in(mut a: App, host: str, chat: str, typing: bool, now: u64) {
+    let .Some(i) = a.host_at(host) else { return }
+    if chat == "" || a.hosts[i].fronted != chat || a.facing.chat != chat { return }
+    let said = a.facing.typed != 0 && now < a.facing.typed + 2 * TYPING_MS
+    if typing && said && now < a.facing.typed + TYPING_MS || !typing && !said { return }
+    a.facing.typed = if typing { std.num.max<u64>(now, 1) } else { 0 }
+    a.tell(host, wire.PresenceSet { session: .Some(chat.clone()), typing: .Some(typing) }.write())
+}
+
+/// Its connection's gone: nobody's there, and it knows nothing of you.
+fn App.people_lost(mut a: App, i: u64) {
+    a.hosts[i].people.clear()
+    a.hosts[i].fronted = ""
+    a.hosts[i].level_req = 0
+    if a.facing.host == a.hosts[i].key { a.facing.typed = 0 }
+}

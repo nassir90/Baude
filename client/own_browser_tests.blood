@@ -1,0 +1,202 @@
+namespace client_own_browser_tests
+
+const NOW: u64 = 1700000000
+
+fn say(mut b: client.OwnBrowser, n: u32, body: str) -> bool { b.heard(n, std.json.Cursor.new("{${body}}"), NOW) }
+fn did(mut b: client.OwnBrowser) -> str { std.text.join(std.mem.replace(mut b.out, []), "\n") }
+fn at(mut b: client.OwnBrowser, n: u32, url: str, title: str) {
+    let _ = say(mut b, n, "\"what\":\"loading\",\"on\":true")
+    let _ = say(mut b, n, "\"what\":\"address\",\"url\":\"${url}\",\"back\":true")
+    let _ = say(mut b, n, "\"what\":\"loading\",\"on\":false,\"part\":1")
+    let _ = say(mut b, n, "\"what\":\"title\",\"title\":\"${title}\"")
+}
+
+test "tabs are opened, stepped through, carried and closed" {
+    let b = client.OwnBrowser { profile: "p" }
+    b.open(1, "http://127.0.0.1/a", true)
+    b.open(2, "http://127.0.0.1/b", true)
+    b.open(3, "http://127.0.0.1/c", false)
+    assert b.front == 2 && [t.n for t in b.tabs] == [1, 2, 3]
+    let said = did(mut b)
+    assert said.contains("\"do\":\"open\",\"id\":3") && said.contains("\"profile\":\"p\"")
+    b.step(1); b.step(1)
+    assert b.front == 1
+    b.nth(9)
+    assert b.front == 3
+    b.carry(3, 0)
+    assert [t.n for t in b.tabs] == [3, 1, 2]
+    assert b.close(3) && b.front == 1
+    assert b.close(1) && b.front == 2 && !b.close(2) && b.front == 0
+    assert did(mut b).contains("\"do\":\"close\",\"id\":2")
+}
+
+test "where it's been is offered as it's typed: its site first, then what's gone to most" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://harbour.test/", true)
+    at(mut b, 1, "http://harbour.test/", "The harbour")
+    at(mut b, 1, "http://lamps.test/harbour", "Lamps")
+    at(mut b, 1, "http://quay.test/", "Quay")
+    at(mut b, 1, "http://lamps.test/harbour", "Lamps")
+    assert b.been.len() == 3 && b.went
+    let near = b.offers("LAM", NOW)
+    assert client.whole_of("LAM", near) == "LAMps.test" && client.whole_of("lamps.test", near) == "lamps.test/harbour" && client.whole_of("arbour", near) == "" && client.whole_of("lamps.test/harbour", near) == ""
+    assert client.offered_at("lamps.test", near) == "http://lamps.test/" && client.offered_at("lamps.test/harbour", near) == "http://lamps.test/harbour" && client.offered_at("lamps", near) == ""
+    let got = b.offers("harb", NOW)
+    assert got.len() == 2 && got[0].title == "The harbour" && got[1].times == 2
+    assert b.offers("qua", NOW + 86400 * 100).len() == 1 && b.offers(" ", NOW).len() == 0
+    let again = client.OwnBrowser {}
+    again.been_back(b.kept_been())
+    assert again.been == b.been
+    b.forget()
+    assert b.offers("harb", NOW).len() == 0
+}
+
+test "5,000 pages are kept: past that the one gone to least, and longest ago, goes" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://harbour.test/", true)
+    for i in 0..5000u64 { b.been.push(client.Been { url: "http://old.test/$i", title: "", times: if i == 7 { 1 } else { 2 }, last: NOW - 86400 * 3 }) }
+    b.been[9].times = 9
+    b.been[9].last = NOW - 86400 * 200
+    b.been[11].last = NOW - 86400 * 200
+    at(mut b, 1, "http://harbour.test/", "The harbour")
+    assert b.been.len() == 5000 && !b.been.any(|x| x.url == "http://old.test/11") && b.been.any(|x| x.url == "http://old.test/7")
+    at(mut b, 1, "http://quay.test/", "Quay")
+    assert b.been.len() == 5000 && !b.been.any(|x| x.url == "http://old.test/9") && b.been.any(|x| x.url == "http://harbour.test/") && b.been.any(|x| x.url == "http://quay.test/")
+}
+
+test "a page that says its address before it's come has been to once" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/", true)
+    at(mut b, 1, "http://a.test/", "A")
+    let _ = say(mut b, 1, "\"what\":\"address\",\"url\":\"http://a.test/\",\"back\":false")
+    assert b.been.len() == 1 && b.been[0].times == 1
+}
+
+test "tabs come back, only the one in front loaded" {
+    let b = client.OwnBrowser {}
+    b.open(4, "http://a.test/", true)
+    b.open(5, "about:blank", true)
+    b.open(6, "http://b.test/", true)
+    b.size(1)
+    let c = client.OwnBrowser {}
+    assert c.tabs_back(b.kept_tabs(), 9) == 11
+    assert c.tabs.len() == 2 && c.now() is .Some(t) && t.url == "http://b.test/" && c.zoom == 1.1
+    let said = did(mut c)
+    assert said.contains("http://b.test/") && !said.contains("http://a.test/")
+}
+
+test "what a page asks is answered once, and no when it goes on" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/", true)
+    let _ = did(mut b)
+    let _ = say(mut b, 1, "\"what\":\"ask\",\"ask\":7,\"kind\":\"confirm\",\"message\":\"Sure?\"")
+    assert b.asking() is .Some(a) && a.message == "Sure?"
+    b.answer(7, true)
+    b.answer(7, true)
+    assert did(mut b) == "{\"do\":\"reply\",\"ask\":7,\"ok\":true}" && b.asking() is .None
+    let _ = say(mut b, 1, "\"what\":\"loading\",\"on\":false")
+    let _ = say(mut b, 1, "\"what\":\"ask\",\"ask\":8,\"kind\":\"alert\"")
+    let _ = say(mut b, 1, "\"what\":\"loading\",\"on\":true")
+    assert b.asking() is .None && did(mut b).contains("\"ask\":8,\"ok\":false")
+}
+
+test "a page that didn't come says why, and is tried again by its address" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://gone.test/", true)
+    let _ = did(mut b)
+    let _ = say(mut b, 1, "\"what\":\"failed\",\"url\":\"http://gone.test/x\",\"error\":\"No such host\"")
+    assert b.now() is .Some(t) && t.trouble == "No such host" && b.been.len() == 0
+    b.way("reload")
+    assert did(mut b).contains("\"do\":\"load\",\"id\":1,\"url\":\"http://gone.test/x\"")
+}
+
+test "a file that's saved is said, with where it is" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/", true)
+    let _ = say(mut b, 1, "\"what\":\"download\",\"n\":1,\"name\":\"tides.csv\",\"path\":\"/x/tides.csv\",\"part\":0.5")
+    assert b.said is .None
+    let _ = say(mut b, 1, "\"what\":\"download\",\"n\":1,\"name\":\"tides.csv\",\"path\":\"/x/tides.csv\",\"done\":true")
+    assert b.said == .Some(client.WebSaid { text: "Saved tides.csv to Downloads", path: "/x/tides.csv" })
+}
+
+test "what's typed as an address" {
+    assert client.web_address("harbour.test/a", "/home/otter") == "https://harbour.test/a"
+    assert client.web_address("low tide", "/home/otter") == "https://duckduckgo.com/?q=low+tide"
+    assert client.site_of("https://www.harbour.test:81/x") == "harbour.test"
+}
+
+test "a closed tab comes back in its place, and the browser's own lists have no page in the shell" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/", true)
+    b.open(2, "http://b.test/", true)
+    b.open(3, "http://c.test/", true)
+    let _ = b.close(2)
+    assert b.reopen(4) && std.text.join([t.url.clone() for t in b.tabs], " ") == "http://a.test/ http://b.test/ http://c.test/" && b.front == 4
+    assert !b.reopen(5)
+    let _ = did(mut b)
+    b.list(5, "history")
+    assert b.front == 5 && did(mut b) == "" && b.tabs[3].name() == "History"
+    b.pick(1)
+    b.list(6, "history")
+    assert b.front == 5 && b.tabs.len() == 4
+    b.go("http://d.test/")
+    assert did(mut b).contains("\"do\":\"open\",\"id\":5,\"url\":\"http://d.test/\"")
+}
+
+test "a private window's pages are nowhere after" {
+    let b = client.OwnBrowser { profile: client.private_profile(3) }
+    b.open(1, "http://a.test/", true)
+    at(mut b, 1, "http://a.test/", "A")
+    assert b.been.len() == 0 && !b.went && client.is_private(b.profile) && !client.is_private(client.PROFILE_DEFAULT)
+}
+
+test "history is looked through, bookmarks and downloads are kept" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/", true)
+    at(mut b, 1, "http://a.test/", "Otter")
+    at(mut b, 1, "http://b.test/", "Heron")
+    assert b.been_like("", 10).len() == 2 && b.been_like("OTT", 10).len() == 1 && b.been_like("", 1).len() == 1
+    b.unbeen("http://a.test/")
+    assert b.been_like("ott", 10).len() == 0
+    let marks: Vec<client.Bookmarked> = [client.Bookmarked { profile: "p", url: "http://a.test/", title: "A \"quoted\"" }]
+    assert client.marks_back(client.kept_marks(marks)) == marks
+    let files: Vec<client.Loaded> = []
+    client.loads_news(mut files, client.Loaded { n: 1, name: "a.zip", part: 0.2, at: 5 }, 3)
+    client.loads_news(mut files, client.Loaded { n: 2, name: "b.zip", part: 0.1, at: 6 }, 3)
+    client.loads_news(mut files, client.Loaded { n: 1, name: "a.zip", path: "/a.zip", part: 1.0, at: 9 }, 3)
+    assert files.len() == 2 && files[0].name == "b.zip" && files[1].n == 0 && files[1].at == 5
+    client.loads_news(mut files, client.Loaded { n: 3, name: "c.zip", part: 0.1, at: 7, passing: true }, 3)
+    client.loads_news(mut files, client.Loaded { n: 3, name: "c.zip", part: 1.0, at: 8 }, 3)
+    assert files[0].passing && files.len() == 3
+    let _ = files.try_remove(0)
+    let back = client.loads_back(client.kept_loads(files))
+    assert back.len() == 1 && back[0].path == "/a.zip" && back[0].part == 1.0
+}
+
+test "a profile's bookmarks are its own, the newest first, by name or address" {
+    let all: Vec<client.Bookmarked> = [client.Bookmarked { profile: "a", url: "http://lamps.test/", title: "Four lamps" }, client.Bookmarked { profile: "b", url: "http://lamps.test/b", title: "" }, client.Bookmarked { profile: "a", url: "http://far.test/lamps", title: "Far" }]
+    assert client.marks_like(all, "a", "LAMPS", 9).len() == 2 && client.marks_like(all, "a", "lamps", 9)[0].title == "Far"
+    assert client.marks_like(all, "a", "four", 9).len() == 1 && client.marks_like(all, "b", "four", 9).len() == 0 && client.marks_like(all, "a", "", 1).len() == 1
+    let back = client.marks_back(client.kept_marks(all))
+    assert back.len() == 3 && back[0].title == "Four lamps" && back[1].profile == "b" && back[2].url == "http://far.test/lamps"
+}
+
+test "a tab that was only for a file isn't kept with its address" {
+    let b = client.OwnBrowser {}
+    b.open(1, "http://a.test/log.txt", true)
+    let _ = b.heard(1, std.json.Cursor.new("{\"what\":\"download\",\"n\":4,\"name\":\"log.txt\",\"part\":0}"), 9)
+    assert b.tabs[0].url == "about:blank" && b.loads.len() == 1 && !b.kept_tabs().contains("log.txt")
+}
+
+test "what another program asks of its tabs is done as if it was pressed here, and its row is told whole" {
+    let b = client.OwnBrowser { profile: "p" }
+    b.open(1, "http://127.0.0.1/a", true)
+    b.open(2, "http://127.0.0.1/b", true)
+    let _ = did(mut b)
+    let _ = say(mut b, 1, "\"what\":\"pick\"")
+    assert b.front == 1
+    let _ = say(mut b, 1, "\"what\":\"go\",\"url\":\"http://127.0.0.1/c\"")
+    assert b.tabs[0].url == "http://127.0.0.1/c"
+    assert did(mut b).contains("\"do\":\"load\"")
+    assert b.row() == "{\"do\":\"row\",\"profile\":\"p\",\"front\":1,\"tabs\":[{\"id\":1,\"url\":\"http://127.0.0.1/c\",\"title\":\"\"},{\"id\":2,\"url\":\"http://127.0.0.1/b\",\"title\":\"\"}]}"
+}

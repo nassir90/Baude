@@ -1,0 +1,318 @@
+/// `pi-claude --serve`: keeps mlx_vlm.server, which holds one model at a time, on a port of its own behind a gate on
+/// MLX's port. A request for the model it has goes ahead; one for another waits for those running to finish, and once one
+/// waits, more for the one it has wait behind it. The model's let go of once nothing's been asked of it for a while, and
+/// the keeper stops a minute after its last user. The server's log says how many tokens each request has (pi_gate.blood).
+namespace daemon.codex
+
+const TICK_MS: u64 = 5_000
+const IDLE_MS: u64 = 60_000
+const UNLOAD_MS: u64 = 600_000
+/// The most a request may be: a session's images and all.
+const REQUEST_MOST: u64 = 536_870_912
+/// What waits for a chat to take it before the server's waited for.
+const HELD_MOST: u64 = 1_048_576
+
+const SERVED: u64 = 1
+const SIGNALS_OF_IT: u64 = 2
+const DOOR: u64 = 3
+// (a request's own: its chat's end at id * 2, the server's at id * 2 + 1, from 18 on)
+
+/// A request as it's read: `.None` till it's whole.
+pub struct Onward { pub method: str, pub path: str, pub lines: Vec<str>, pub from: u64, pub len: u64 }
+
+/// The head of a request, once it's all come: its lines but the first, where its body starts and how long that is.
+pub fn request_head(text: [u8]) -> std.Result<Option<Onward>, u64> {
+    let end = std.bytes.find(text, 0, text.len, b"\r\n\r\n")
+    if end >= text.len { if text.len > 65536 { return .Err(431) }; return .Ok(.None) }
+    let lines = [l.clone() for l in std.text.from_utf8_lossy(text[0..end]).split("\r\n")]
+    let first = [w.clone() for w in lines[0].split(" ")]
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") || !first[1].starts_with("/") { return .Err(400) }
+    let len: u64 = 0
+    let rest: Vec<str> = []
+    for i in 1..lines.len() {
+        let (name, value) = head_line(lines[i])
+        if name == "transfer-encoding" { return .Err(411) }
+        if name == "content-length" { len = std.text.parse_u64(value) ?? return .Err(400) }
+        rest.push(lines[i].clone())
+    }
+    if len > REQUEST_MOST { return .Err(413) }
+    .Ok(.Some(Onward { method: first[0].clone(), path: first[1].clone(), lines: rest, from: end + 4, len }))
+}
+
+priv fn head_line(line: str) -> (str, str) {
+    let at = line.find(":") ?? return ("", "")
+    (std.text.lower(line[0..at].trim()), line[(at + 1)..line.len].trim().clone())
+}
+
+/// The head as it goes on to the server: on a connection that ends with its answer.
+pub fn head_on(a: Onward, path: str, port: u64) -> str {
+    let out = "${a.method} $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n"
+    for l in a.lines { let (name, _) = head_line(l); if !one_of(name, ["host", "connection", "keep-alive", "expect"]) { out.push(l); out.push("\r\n") } }
+    out.push("\r\n")
+    out
+}
+
+/// An answer of the gate's own, whole.
+pub fn gate_says(status: u64, json: str) -> str {
+    let word = match status { 200 => "OK", 400 => "Bad Request", 411 => "Length Required", 413 => "Content Too Large", 431 => "Request Header Fields Too Large", _ => "Bad Gateway" }
+    "HTTP/1.1 $status $word\r\nContent-Type: application/json\r\nContent-Length: ${json.len}\r\nConnection: close\r\n\r\n$json"
+}
+
+struct Passing {
+    id: u64
+    chat: daemon.End
+    server: daemon.End = daemon.End {}
+    /// Its request as it goes on, held till the gate lets it through.
+    next: std.bytes.Bytes = std.bytes.Bytes.new()
+    dialling: bool = false
+    /// It's been read, and is waiting or on its way.
+    read: bool = false
+    /// It's had its answer, or the start of it.
+    answered: bool = false
+}
+
+struct Kept {
+    here: Where
+    inner: u64
+    gate: Gate = Gate {}
+    flights: Flights = Flights {}
+    all: Vec<Passing> = []
+    made: u64 = 8
+    /// The chat of each request that's to be counted once it's sent on.
+    whose: Vec<(u64, str)> = []
+    /// The process of the server, as sh says it, 0 till it has.
+    pid: i64 = 0
+}
+
+/// Keeps the server while chats use it. Why it couldn't, "" once it's over.
+fn pi_serve(here: Where) -> str needs { Alone } {
+    let server = here.mlx_server()
+    if server.len == 0 { return "mlx_vlm.server isn't installed" }
+    let free: u32 = 0
+    let probe = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), 0, mut free)
+    if probe < 0 { return daemon.why(probe) }
+    daemon.Native.close(probe)
+    let bound: u32 = 0
+    let door = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), here.mlx_port().to_u32(), mut bound)
+    if door < 0 { return daemon.why(door) }
+    try { std.sys.Fs.make_dir_all(daemon.join(here.pi_dir(), "logs"))? } catch { e => return daemon.os_text(e, "") }
+    // (its input, a pipe from here, is read meanwhile and the server stopped when it closes: when this ends, however. sh
+    // itself waits on the server, so one that dies is known of here: today's host doesn't notice)
+    let argv: Vec<str> = [
+        "sh", "-c", "exec 2>&1; \"$$@\" & pid=$$!; echo \"baude-server-pid $$pid\"; exec 3<&0; { cat <&3; kill $$pid; } > /dev/null 2>&1 & exec 3<&-; wait $$pid", "sh",
+        server, "--host", "127.0.0.1", "--port", "$free", "--max-tokens", "$MAX_OUT",
+    ]
+    let daemon.Begun { pid: sh, end: served } = try { daemon.begin(argv, env_and(here.vars, [("HF_HUB_OFFLINE", "1")]), "", .Drop, true, false)? } catch { daemon.NotBegun { why } => { daemon.Native.close(door); return why } }
+    let k = Kept { here: Where { vars: here.vars.clone(), home: here.home.clone() }, inner: free.to_u64(), gate: Gate { last: now_ms() } }
+    let why = try { k.keep_on(mut served, door)?; "" } catch { e => daemon.os_text(e, "") }
+    k.forgotten()
+    daemon.Native.close(door)
+    // (its input closed: sh stops the server, and is waited for)
+    if served.to >= 0 { daemon.Native.close(served.to) }
+    let ends = now_ms() + 30_000
+    let code: i32 = 0
+    while now_ms() < ends && daemon.Native.ended(sh, mut code) == 0 { std.sys.Clock.sleep(std.time.millis(50)) }
+    why
+}
+
+/// server.json no longer says it's this one that keeps it.
+priv fn Kept.forgotten(k: Kept) needs { Alone } {
+    let lock = k.here.run_lock(5_000)
+    if k.here.keeper() == daemon.Native.pid().to_i64() { k.here.keep(0) }
+    if lock >= 0 { daemon.Native.close(lock) }
+}
+
+priv fn Kept.keep_on(mut k: Kept, mut served: daemon.End, door: i32) needs { Alone } fails { std.sys.IoError } {
+    let log = std.sys.Fs.open(k.here.server_log(), .Append)?
+    defer { std.sys.Fs.close(move log) ?? () }
+    let signals = daemon.Native.signals()
+    let buf = Vec.filled<u8>(65536, 0)
+    let poll = std.sys.Poll.open()?
+    let (a, b): (u8, u8) = (0, 0)
+    daemon.ask(mut poll, signals, SIGNALS_OF_IT, 1, mut a)
+    daemon.ask(mut poll, door, DOOR, 1, mut b)
+    let events: Vec<std.sys.PollEvent> = []
+    let looked = now_ms()
+    let idle: Option<u64> = .None
+    let stop = false
+    while !stop {
+        served.ask(mut poll, SERVED, true)
+        k.settle(mut poll)
+        events.clear()
+        let now = now_ms()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if looked + TICK_MS > now { (looked + TICK_MS - now) * 1_000_000 } else { 0 }))?
+        for e in events {
+            match e.token.raw {
+                SERVED => {
+                    served.take(mut buf)
+                    while served.line() is .Some(line) {
+                        if line.starts_with("baude-server-pid ") && k.pid == 0 { k.pid = std.text.parse_i64(line[17..line.len].trim()) ?? 0; continue }
+                        std.sys.Fs.write_all(log, "$line\n") ?? ()
+                        k.flights.line(line)
+                    }
+                    if served.over { stop = true }
+                }
+                SIGNALS_OF_IT => { if asked_to_stop(signals, mut buf) { stop = true } }
+                DOOR => {
+                    let fd = daemon.Native.accept(door, 0)
+                    if fd >= 0 { k.made += 1; k.all.push(Passing { id: k.made, chat: daemon.End { from: fd, to: fd } }) }
+                }
+                t => k.passed(t / 2, t % 2 == 1, mut buf)
+            }
+        }
+        if now_ms() < looked + TICK_MS { continue }
+        looked = now_ms()
+        // (nothing asked of it for a while: the memory back)
+        if k.gate.unload_if_idle(looked, UNLOAD_MS) { k.unload() }
+        match k.used(idle) { .Used => { idle = .None }, .Since { at } => { idle = .Some(at) }, .Stop => { stop = true } }
+    }
+    for i in 0..k.all.len() { let id = k.all[i].id; k.all[i].chat.close(mut poll, id * 2); k.all[i].server.close(mut poll, id * 2 + 1) }
+    served.ask(mut poll, SERVED, false)
+    std.sys.Poll.close(mut poll)?
+}
+
+enum Use { Used, Since { at: u64 }, Stop }
+
+/// Whether anybody uses it: once nobody has for a minute it's to stop, and says so under the lock a joining takes, so one
+/// that comes now starts a keeper of its own.
+priv fn Kept.used(k: Kept, idle: Option<u64>) -> Use needs { Alone } {
+    let lock = k.here.run_lock(0)
+    if lock < 0 { return .Used }
+    let now = now_ms()
+    let out: Use = if k.here.users() > 0 { .Used } else {
+        let since = idle ?? now
+        if now - since < IDLE_MS { .Since { at: since } } else { k.here.keep(0); .Stop }
+    }
+    daemon.Native.close(lock)
+    out
+}
+
+priv fn Kept.at(k: Kept, id: u64) -> Option<u64> { k.all.find_index(|p| p.id == id) }
+
+/// The server told to let go of its model; what it says isn't looked at.
+priv fn Kept.unload(mut k: Kept) needs { daemon.Native } {
+    k.made += 1
+    let p = Passing { id: k.made, chat: daemon.End {}, read: true }
+    p.next.push_bytes(std.bytes.of_str("POST /unload HTTP/1.1\r\nHost: 127.0.0.1:${k.inner}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").view_of())
+    k.all.push(move p)
+    k.go_on(k.made)
+}
+
+/// A request through the gate: on its way to the server.
+priv fn Kept.go_on(mut k: Kept, id: u64) needs { daemon.Native } {
+    let i = k.at(id) ?? return
+    let fd = daemon.Native.dial(daemon.c("127.0.0.1").view_of(), k.inner.to_u32())
+    if fd < 0 { k.unserved(i, daemon.why(fd)); return }
+    k.all[i].server = daemon.End { from: fd, to: fd }
+    k.all[i].dialling = true
+}
+
+/// It couldn't be asked: said, if nothing of an answer has been.
+priv fn Kept.unserved(mut k: Kept, i: u64, why: str) {
+    if !k.all[i].answered { k.all[i].chat.say(gate_says(502, daemon.js.line_of(daemon.js.obj([("error", daemon.js.s(why))])))) }
+    k.all[i].answered = true
+    k.all[i].chat.closing = true
+    k.all[i].server.over = true
+}
+
+/// Something on one end of a request's.
+priv fn Kept.passed(mut k: Kept, id: u64, server: bool, mut buf: Vec<u8>) needs { Alone } {
+    let i = k.at(id) ?? return
+    if !server {
+        let had = k.all[i].chat.got.len()
+        k.all[i].chat.take(mut buf)
+        if !k.all[i].read && k.all[i].chat.got.len() > had { k.asked_of(i) }
+        return
+    }
+    if k.all[i].dialling {
+        let code = daemon.Native.there(k.all[i].server.to)
+        k.all[i].dialling = false
+        if code != 0 { k.unserved(i, daemon.why(code)); return }
+        k.all[i].server.out = std.mem.replace(mut k.all[i].next, std.bytes.Bytes.new())
+        return
+    }
+    k.all[i].server.take(mut buf)
+    if k.all[i].server.got.len() > 0 {
+        // (as it comes, head and all: its connection ends with it)
+        k.all[i].answered = true
+        let came = std.mem.replace(mut k.all[i].server.got, std.bytes.Bytes.new())
+        if k.all[i].chat.to >= 0 { k.all[i].chat.out.push_bytes(came.view_of()) }
+    }
+    if k.all[i].server.over { if k.all[i].answered { k.all[i].chat.closing = true } else { k.unserved(i, "the server closed the connection") } }
+}
+
+/// More of a request has come: gone on with once it's whole.
+priv fn Kept.asked_of(mut k: Kept, i: u64) needs { Alone } {
+    let head = match request_head(k.all[i].chat.got.view_of()) {
+        .Ok(h) => h,
+        .Err(status) => { k.all[i].read = true; k.answer(i, status, "{}"); return }
+    }
+    let .Some(a) = head else { return }
+    if k.all[i].chat.got.len() < a.from + a.len { return }
+    k.all[i].read = true
+    if a.method == "GET" && a.path.starts_with("/baude/flight?chat=") { k.answer(i, 200, daemon.js.line_of(k.flights.of(a.path[19..a.path.len].clone()))); return }
+    if a.method == "GET" && a.path == "/baude/status" { k.answer(i, 200, daemon.js.line_of(k.status())); return }
+    let body = std.text.from_utf8_lossy(k.all[i].chat.got.view_range(a.from, a.from + a.len))
+    let want = if a.method == "POST" { daemon.js.text_in(daemon.js.message(body) ?? nothing(), "model") } else { "" }
+    let (chat, path) = gate_path(a.path)
+    k.all[i].next.push_bytes(std.bytes.of_str(head_on(a, path, k.inner)).view_of())
+    let whole = k.all[i].chat.got.view_range(a.from, a.from + a.len).to_vec()
+    k.all[i].next.push_bytes(whole.view_of())
+    k.all[i].chat.got.clear()
+    let id = k.all[i].id
+    if a.method == "POST" && generates(path) { k.whose.push((id, chat)) }
+    if want.len > 0 && !k.gate.enter(id, want) { return }
+    k.sent_on(id)
+}
+
+/// Let through: counted in flight from now, and on its way.
+priv fn Kept.sent_on(mut k: Kept, id: u64) needs { daemon.Native } {
+    if k.whose.find_index(|w| w.0 == id) is .Some(at) { let (_, chat) = k.whose.remove(at) ?? return; k.flights.start(id, chat) }
+    k.go_on(id)
+}
+
+priv fn Kept.answer(mut k: Kept, i: u64, status: u64, json: str) {
+    k.all[i].chat.say(gate_says(status, json))
+    k.all[i].answered = true
+    k.all[i].chat.closing = true
+}
+
+/// The model it has, its memory, and each chat's request in flight.
+priv fn Kept.status(k: Kept) -> std.json.Value needs { Alone } {
+    let bytes = if k.pid > 0 { memory_of(k.pid) } else { 0 }
+    daemon.js.obj([
+        ("model", if k.gate.model.len > 0 { daemon.js.s(k.gate.model) } else { daemon.js.null() }),
+        ("bytes", if bytes > 0 { daemon.js.i(bytes) } else { daemon.js.null() }), ("flight", k.flights.each()),
+    ])
+}
+
+/// A process's memory in bytes, 0 where it can't be told: what `ps` says is resident.
+priv fn memory_of(pid: i64) -> i64 needs { std.sys.Host } {
+    let r = try { daemon.run(daemon.Run { argv: ["ps", "-o", "rss=", "-p", "$pid"], seconds: 2 })? } catch { _ => return 0 }
+    (std.text.parse_i64(r.text().trim()) ?? 0) * 1024
+}
+
+/// Each end asked of the poller as it is now, and those that are done let go of: whoever waited for them goes ahead.
+priv fn Kept.settle(mut k: Kept, mut poll: std.sys.Poller) needs { Alone } {
+    let i: u64 = 0
+    while i < k.all.len() {
+        let id = k.all[i].id
+        let full = k.all[i].chat.waiting() > HELD_MOST
+        if k.all[i].dialling {
+            // (writable once it's there)
+            daemon.ask(mut poll, k.all[i].server.to, id * 2 + 1, 2, mut k.all[i].server.asks_from)
+        } else { k.all[i].server.ask(mut poll, id * 2 + 1, !full) }
+        k.all[i].chat.ask(mut poll, id * 2, true)
+        let said = k.all[i].chat.closing && k.all[i].chat.waiting() == 0
+        // (its chat gone, waiting or not; or it's had all of its answer; or there was nobody to answer)
+        let gone = k.all[i].chat.over || said || k.all[i].chat.from < 0 && k.all[i].server.over
+        if !gone { i += 1; continue }
+        k.all[i].chat.close(mut poll, id * 2)
+        k.all[i].server.close(mut poll, id * 2 + 1)
+        let _ = k.all.remove(i) ?? return
+        k.flights.end(id)
+        if k.whose.find_index(|w| w.0 == id) is .Some(at) { let _ = k.whose.remove(at) ?? return }
+        for next in k.gate.leave(id, now_ms()) { k.sent_on(next) }
+        i = 0
+    }
+}

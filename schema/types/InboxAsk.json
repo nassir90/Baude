@@ -122,17 +122,59 @@
       "items": {
         "type": "object",
         "properties": {
-          "id": {"type": "string"},
-          "text": {"type": "string"},
-          "at": {"type": "number"},
-          "pending": {"type": "boolean", "description": "The asking chat has not taken this comment into a turn yet."},
-          "by": {"type": "string", "description": "Who wrote it, if not the person: the asking chat's reply in the thread (its Bot's name, else its title: reply_ask, BaudeInternal#478)."},
-          "attachments": {"type": "array", "description": "The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha.",
-            "items": {"type": "object", "properties": {"kind": {"type": "string"}, "media_type": {"type": "string"},
-              "name": {"type": "string"}, "sha": {"type": "string"}, "size": {"type": "integer"}},
-              "required": ["kind", "sha"], "additionalProperties": false}}
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "at": {
+            "type": "number"
+          },
+          "pending": {
+            "type": "boolean",
+            "description": "The asking chat has not taken this comment into a turn yet."
+          },
+          "by": {
+            "type": "string",
+            "description": "Who wrote it, if not the person: the asking chat's reply in the thread (its Bot's name, else its title: reply_ask, BaudeInternal#478)."
+          },
+          "attachments": {
+            "type": "array",
+            "description": "The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "media_type": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "sha": {
+                  "type": "string"
+                },
+                "size": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "kind",
+                "sha"
+              ],
+              "additionalProperties": false
+            }
+          }
         },
-        "required": ["id", "text", "at", "pending"],
+        "required": [
+          "id",
+          "text",
+          "at",
+          "pending"
+        ],
         "additionalProperties": false
       }
     },
@@ -146,6 +188,13 @@
         }
       ],
       "description": "What's written in its box and not sent, as its host keeps it (draft_save's ask), told a head that may write back to it (null: nothing written yet; not there: a host that doesn't keep it, or a head that may only read it)."
+    },
+    "for_operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator it's for: whose message began the turn that raised it, or the chat's own. Null: not known."
     }
   },
   "required": [

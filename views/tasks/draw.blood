@@ -1,0 +1,263 @@
+/// The list of a Bot's tasks and what's run, and one task's page.
+namespace views.tasks
+
+/// A row of a task's page: shorter than the list's, as tall as a navigation list's.
+pub fn dense(l: look.Look) -> f32 { std.num.max<f32>(if l.touch { 38.0 } else { 36.0 }, 14.0 + views.work.line_of(l, kit.TEXT)) }
+/// Between a task's groups.
+const GROUPS: f32 = 14.0
+const TOPS: f32 = 38.0
+/// A page's sides. (The list's are the panel's other pages': views.work.)
+const SIDES: f32 = 10.0
+/// How wide what a variable's bound to may be.
+const BOUND: f32 = 220.0
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = page.id.len
+    let .Some(p) = s.seats[s.seat(at)].tasks.t.page else { return }
+    let foot: f32 = if p.failed != "" { 12.0 + kit.para_h(s.look, p.failed, kit.TEXT, room.w - 20.0) } else { 0.0 }
+    let left = ui.Size { w: room.w, h: room.h - foot }
+    match p.at {
+        .List => draw_list(s, at, p, left, mut v)
+        .Task => draw_task(s, at, p, left, mut v)
+        .Run => draw_run(s, at, p, left, mut v)
+    }
+    if foot > 0.0 {
+        v.row("failed", ui.Box { h: .Fixed(foot), align: .Center, pad: ui.Insets.xy(10.0, 6.0) }) { mut v => kit.pickable(s.look, s.kit, mut v, "said", "task failed ${p.failed}", p.failed, kit.TEXT, kit.dim(s.look), room.w - 20.0) }
+        if p.why != "" { kit.tip_of(mut v, p.why) }
+    }
+}
+
+/// How a run is, in its 16 points; nothing for a task that never ran.
+fn state(s: views.Model, mut v: ui.View<views.Msg>, how: Option<wire.TaskRunStatus>) {
+    let l = s.look
+    let .Some(x) = how else { v.spacer("state", .Fixed(16.0), .Fixed(16.0)); return }
+    v.row("state", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v =>
+        match x {
+            .Running => kit.spinner(l, s.kit, mut v, "icon", 16.0, kit.dim(l))
+            .Asking => kit.icon(l, mut v, "icon", .Waiting, 16.0, l.c.warning_color)
+            .Done => kit.icon(l, mut v, "icon", .ObjectSelect, 16.0, l.c.success_color)
+            .Failed => kit.icon(l, mut v, "icon", .DialogError, 16.0, l.c.error_color)
+            .Stopped => kit.icon(l, mut v, "icon", .ProcessStop, 16.0, kit.ink(l))
+            .Skipped => kit.icon(l, mut v, "icon", .GoNext, 16.0, kit.ink(l))
+            _ => kit.icon(l, mut v, "icon", .ObjectSelect, 16.0, kit.ink(l))
+        }
+    }
+    kit.tip_of(mut v, words.tasks.status(x.text()))
+}
+
+/// A row said aloud: what it is and how it stands, which is shown by its mark alone.
+fn called(title: str, how: Option<wire.TaskRunStatus>) -> str { if how is .Some(x) { "${title}: ${words.tasks.status(x.text())}" } else { title.clone() } }
+
+fn warned(l: look.Look, mut v: ui.View<views.Msg>, why: str) {
+    v.row("warned", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), align: .Center, justify: .Center }) { mut v => kit.icon(l, mut v, "icon", .DialogWarning, 16.0, l.c.warning_color) }
+    kit.tip_of(mut v, why)
+}
+
+/// A page's top line: back, its title, its buttons (`n` of them).
+fn header(s: views.Model, at: views.At, title: str, back: str, w: f32, n: u64, mut v: ui.View<views.Msg>, buttons: |mut ui.View<views.Msg>| -> ()) {
+    let l = s.look
+    let each = views.work.WIDE + 4.0
+    v.row("header", ui.Box { h: .Fixed(TOPS), gap: 4.0, align: .Center, pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 4.0 } }) { mut v =>
+        views.work.small(s, mut v, "back", .GoPrevious, back, msg(at, .Back))
+        kit.line(l, mut v, "title", title, kit.TEXT, kit.ink(l), w - 12.0 - each * (n + 1).to_f32(), look.SANS_BOLD)
+        buttons(mut v)
+    }
+}
+
+/// A row that's pressed whole.
+fn pressable(l: look.Look, mut v: ui.View<views.Msg>) -> ui.StyleId { v.style(ui.Style { hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.05)) }) }
+
+// ---- the list
+
+fn draw_list(s: views.Model, at: views.At, p: client.TasksPage, room: ui.Size, mut v: ui.View<views.Msg>) {
+    // (its edges, its card's, and a row's sides)
+    let w = room.w - views.work.LEFT - views.work.RIGHT - 2.0 - 24.0
+    v.scroll("list", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { left: views.work.LEFT, top: views.work.TOP, right: views.work.RIGHT, bottom: views.work.TOP } }) { mut v => list_cards(s, at, p, w, mut v) }
+}
+
+fn list_cards(s: views.Model, at: views.At, p: client.TasksPage, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    // (before its host has answered, nothing's said of what it has)
+    if p.listed || p.tasks.len() > 0 {
+        views.work.card(l, mut v, "tasks") { mut v =>
+            if p.tasks.len() == 0 && p.going.len() == 0 { views.work.empty(l, s.kit, mut v, words.tasks.no_tasks()) }
+            for i in 0..p.tasks.len() { task_row(s, at, p.tasks[i], i > 0, w, mut v) }
+            for i in 0..p.going.len() { run_row(s, at, p, "going", client.run_title(p.going[i], ""), p.going[i], i > 0 || p.tasks.len() > 0, w, mut v) }
+        }
+    }
+    if p.over.len() == 0 { return }
+    views.work.fold_line(l, mut v, "finished", words.meta.finished(), !p.folded, msg(at, .Finished))
+    if !p.folded { views.work.card(l, mut v, "over") { mut v => for i in 0..p.over.len() { run_row(s, at, p, "over", p.over[i].title, p.over[i].run, i > 0, w, mut v) } } }
+}
+
+/// Why the Bot's tasks can't be made, changed or run from here: each is a script its machine runs as its own user. "" where they can.
+fn barred(s: views.Model, at: views.At) -> str {
+    let .Some(p) = s.seats[s.seat(at)].tasks.t.page else { return "" }
+    s.app.refused(p.bot.host, .HostWrite) ?? ""
+}
+
+/// Why none can be stopped or deleted: its Bot's only shared with you to read or ask.
+fn kept_back(s: views.Model, at: views.At) -> str {
+    let .Some(p) = s.seats[s.seat(at)].tasks.t.page else { return "" }
+    s.app.chat_refused(p.bot.host, p.bot.id) ?? ""
+}
+
+fn task_row(s: views.Model, at: views.At, t: wire.Task, ruled: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let no = barred(s, at)
+    let press = pressable(l, mut v)
+    let why = client.task_warnings(t)
+    v.col("task ${t.id}", ui.Box { h: .Hug }) { mut v =>
+        if ruled { views.work.rule(l, mut v, "rule") }
+        v.row("line", ui.Box { h: .Fixed(views.work.row_tall(l, false)), gap: 8.0, align: .Center, style: press, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            state(s, mut v, if t.last is .Some(r) { .Some(r.status) } else { .None })
+            let title = client.task_title(t)
+            kit.line(l, mut v, "title", title, kit.TEXT, kit.ink(l), w - 24.0 - 44.0 - (views.work.WIDE + 8.0) - if why != "" { 24.0 } else { 0.0 })
+            if why != "" { warned(l, mut v, why) }
+            kit.switch(l, mut v, "on", title, !(t.paused ?? false), msg(at, .Pause(t.id.clone())), no != "", true)
+            kit.tip_of(mut v, if no != "" { no } else { words.tasks.turn_off() })
+            views.work.small(s, mut v, "run", .MediaPlaybackStart, words.tasks.run(), msg(at, .Start(t.id.clone())), no)
+        }
+        v.on_click(msg(at, .Task(t.id.clone())))
+        v.describe(0, called(client.task_title(t), if t.last is .Some(r) { .Some(r.status) } else { .None }))
+    }
+}
+
+/// A run in the list: how it ended, what it does, when, and the way back to the chat it was asked for in.
+fn run_row(s: views.Model, at: views.At, p: client.TasksPage, kind: str, title: str, r: wire.TaskRun, ruled: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let press = pressable(l, mut v)
+    let zone = client.host_zone(.Some(r.offset ?? p.clock.offset), s.app.zone)
+    let ended = r.ended ?? 0.0
+    let when = client.task_time(if !client.run_going(r) && ended > 0.0 { ended } else { r.started }, seconds(s), zone, true)
+    let side = std.f32.ceil(l.width(mut v, when, kit.TEXT)) + 8.0
+    v.col("${kind} ${r.id}", ui.Box { h: .Hug }) { mut v =>
+        if ruled { views.work.rule(l, mut v, "rule") }
+        v.row("line", ui.Box { h: .Fixed(views.work.row_tall(l, false)), gap: 8.0, align: .Center, style: press, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            state(s, mut v, .Some(r.status))
+            kit.line(l, mut v, "title", title, kit.TEXT, kit.ink(l), w - 24.0 - side - if r.from != "" { views.work.WIDE + 8.0 } else { 0.0 })
+            kit.text(l, mut v, "when", when, kit.TEXT, kit.dim(l))
+            if r.from != "" { views.work.small(s, mut v, "from", .MailReplySender, words.tasks.open_from(), msg(at, .Chat(r.from.clone()))) }
+        }
+        v.on_click(msg(at, .Run(r.id.clone())))
+        v.describe(0, called(title, .Some(r.status)))
+    }
+}
+
+// ---- a task
+
+fn draw_task(s: views.Model, at: views.At, p: client.TasksPage, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(t) = p.task else { return }
+    let no = barred(s, at)
+    v.col("task", ui.Box { h: .Fixed(room.h) }) { mut v =>
+        header(s, at, client.task_title(t), words.tasks.title(), room.w, 3, mut v) { mut v =>
+            views.work.small(s, mut v, "run", .MediaPlaybackStart, words.tasks.run(), msg(at, .Start(t.id.clone())), no)
+            views.work.small(s, mut v, "change", .DocumentEdit, words.tasks.change(), msg(at, .Form(.Change)), no)
+            views.work.small(s, mut v, "delete", .UserTrash, words.common.delete(), msg(at, .Form(.Delete)), kept_back(s, at))
+        }
+        let w = room.w - SIDES * 2.0
+        v.scroll("groups", ui.Box { h: .Fill, gap: GROUPS, pad: ui.Insets { left: SIDES, top: 2.0, right: SIDES, bottom: 12.0 } }) { mut v => groups(s, at, p, t, w, mut v) }
+    }
+}
+
+fn groups(s: views.Model, at: views.At, p: client.TasksPage, t: wire.Task, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let no = barred(s, at)
+    // (a prompt that's its Bot's own turn has nobody to tell)
+    if !(t.runtime is .Bot) {
+        views.work.card(l, mut v, "notify") { mut v =>
+            told(l, mut v, "failure", words.tasks.notify_failure(), t.notify_failure ?? true, w, msg(at, .Notify(false)), no)
+            views.work.rule(l, mut v, "rule")
+            told(l, mut v, "exit", words.tasks.notify_exit(), t.notify_exit ?? false, w, msg(at, .Notify(true)), no)
+        }
+    }
+    let home = if s.app.host_at(p.bot.host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+    group(l, mut v, "triggers", words.tasks.triggers(), t.triggers.len(), words.tasks.by_hand(), |mut v| views.work.small(s, mut v, "add", .ListAdd, words.tasks.add_trigger(), msg(at, .Form(.Trigger)), no), |mut v, i| trigger_row(s, at, p, t, t.triggers[i], home, w, mut v))
+    group(l, mut v, "inputs", words.signal_card.inputs(), t.form.len(), words.signal_card.no_inputs(), |mut v| views.work.small(s, mut v, "change", .DocumentEdit, words.tasks.change(), msg(at, .Form(.Inputs)), no), |mut v, i| input_row(l, t.form[i], w, mut v))
+    if t.variables.len() > 0 { group(l, mut v, "variables", words.tasks.variables(), t.variables.len(), "", |mut v| {}, |mut v, i| variable_row(s, at, t, t.variables[i], w, mut v)) }
+    group(l, mut v, "runs", words.tasks.runs(), p.runs.len(), words.tasks.no_runs(), |mut v| {}, |mut v, i| past_row(s, at, p, p.runs[i], w, mut v))
+}
+
+fn told(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, on: bool, w: f32, move msg: views.Msg, no: str) {
+    v.row(key, ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.line(l, mut v, "title", name, kit.TEXT, kit.ink(l), w - 26.0 - 44.0)
+        kit.switch(l, mut v, "on", name, on, move msg, no != "", true)
+        if no != "" { kit.tip_of(mut v, no) }
+    }
+}
+
+/// A named card of `n` rows, or what's so with none.
+fn group(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, n: u64, none: str, end: |mut ui.View<views.Msg>| -> (), row: |mut ui.View<views.Msg>, u64| -> ()) {
+    v.col(key, ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+        v.row("head", ui.Box { h: .Hug, min_h: 24.0, align: .Center }) { mut v =>
+            kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+            v.space()
+            end(mut v)
+        }
+        if n == 0 { if none != "" { kit.text(l, mut v, "none", none, kit.TEXT, kit.dim(l)) } }
+        else { views.work.card(l, mut v, "rows") { mut v => for i in 0..n { if i > 0 { v.stack_at("rule", i, ui.Box { h: .Fixed(1.0) }) { mut v => views.work.rule(l, mut v, "line") } }; row(mut v, i) } } }
+    }
+}
+
+fn trigger_row(s: views.Model, at: views.At, p: client.TasksPage, t: wire.Task, x: wire.TaskTrigger, home: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let next = p.next_said(t, x, seconds(s), s.app.zone)
+    let said = client.trigger_said(x, home)
+    let room = w - 26.0 - 24.0 - (views.work.WIDE + 8.0) - if x.error != "" { 24.0 } else { 0.0 }
+    // (what fires it comes first: when it's next due is beside it only where both fit, else its tip)
+    let side = std.f32.ceil(l.width(mut v, next, kit.TEXT)) + 8.0
+    let both = next != "" && std.f32.ceil(l.width(mut v, said, kit.TEXT)) + 1.0 + side <= room
+    v.row("trigger ${x.id}", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "kind", if x.kind is .GitPush { .LinksBranch } else { .Alarm }, 16.0, kit.ink(l))
+        kit.line(l, mut v, "said", said, kit.TEXT, kit.ink(l), if both { room - side } else { room })
+        if next != "" && !both { kit.tip_of(mut v, "${said} · ${next}") }
+        if both { kit.text(l, mut v, "next", next, kit.TEXT, kit.dim(l)) }
+        if x.error != "" { warned(l, mut v, x.error) }
+        views.work.small(s, mut v, "remove", .ListRemove, words.tasks.remove_trigger(), msg(at, .Unhook(x.id.clone())), barred(s, at))
+    }
+}
+
+fn input_row(l: look.Look, f: wire.TaskField, w: f32, mut v: ui.View<views.Msg>) {
+    let kind = client.field_type(f.r#type)
+    let side = std.f32.ceil(l.width(mut v, kind, kit.TEXT))
+    v.row("input ${f.name}", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.line(l, mut v, "title", client.field_title(f), kit.TEXT, kit.ink(l), w - 26.0 - 8.0 - side)
+        kit.text(l, mut v, "type", kind, kit.TEXT, kit.dim(l))
+    }
+}
+
+fn variable_row(s: views.Model, at: views.At, t: wire.Task, x: wire.TaskVariable, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let bound = client.bound_text(t, x.name)
+    let why = client.bound_warning(t, x.name)
+    let side = std.num.min<f32>(std.f32.ceil(l.width(mut v, bound, kit.TEXT)), BOUND)
+    let press = pressable(l, mut v)
+    v.row("variable ${x.name}", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, style: press, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.line(l, mut v, "title", x.name, kit.TEXT, kit.ink(l), w - 26.0 - 8.0 - side - if why != "" { 24.0 } else { 0.0 })
+        if x.description != "" { kit.tip_of(mut v, x.description) }
+        if why != "" { warned(l, mut v, why) }
+        kit.line(l, mut v, "bound", bound, kit.TEXT, kit.dim(l), side)
+        let behind = client.bound_value(t, x.name)
+        if behind != "" { kit.tip_of(mut v, behind) }
+    }
+    v.on_click(msg(at, .Bind(x.name.clone())))
+    v.describe(0, x.name)
+}
+
+/// One of a task's runs: how, when, what started it, and the script's version.
+fn past_row(s: views.Model, at: views.At, p: client.TasksPage, r: wire.TaskRun, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let press = pressable(l, mut v)
+    let when = client.ran_at(r, p.clock, seconds(s), s.app.zone, true)
+    let kind: look.Icon = match r.kind { .Schedule => .Alarm, .GitPush => .LinksBranch, _ => .None }
+    let side = std.f32.ceil(l.width(mut v, r.version, kit.TEXT, look.MONO))
+    v.row("past ${r.id}", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, style: press, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        state(s, mut v, .Some(r.status))
+        kit.line(l, mut v, "when", when, kit.TEXT, kit.ink(l), w - 26.0 - 24.0 - 8.0 - side - if kind is .None { 0.0 } else { 24.0 })
+        if !(kind is .None) { kit.icon(l, mut v, "kind", kind, 16.0, kit.ink(l)) }
+        kit.text(l, mut v, "version", r.version, kit.TEXT, kit.dim(l), look.MONO)
+    }
+    v.on_click(msg(at, .Run(r.id.clone())))
+    v.describe(0, called(when, .Some(r.status)))
+}

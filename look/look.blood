@@ -1,0 +1,92 @@
+/// How everything is drawn: the colours, the sizes the person picked, the faces, and how wide text is.
+namespace look
+
+/// The faces every shell registers, in this order from `ui.FACE_USER`, from the files beside Baude's fonts/README.md.
+pub const SANS: u8 = 16
+pub const SANS_MEDIUM: u8 = 17
+pub const SANS_SEMIBOLD: u8 = 18
+pub const SANS_BOLD: u8 = 19
+pub const SANS_ITALIC: u8 = 20
+pub const SANS_BOLD_ITALIC: u8 = 21
+/// The code font picked in Settings.
+pub const MONO: u8 = 22
+pub const MONO_BOLD: u8 = 23
+pub const MONO_ITALIC: u8 = 24
+/// look/icons.ttf: `Icon.glyph`, a whole em square each.
+pub const ICONS: u8 = 25
+/// What a terminal's drawn in: Menlo on a Mac, DejaVu Sans Mono elsewhere, and the signs programs draw with Nerd Fonts' letters.
+pub const TERM: u8 = 26
+pub const TERM_BOLD: u8 = 27
+pub const TERM_ITALIC: u8 = 28
+pub const TERM_BOLD_ITALIC: u8 = 29
+pub const SIGNS_FACE: u8 = 30
+/// A theme's own for headings, where it has one (`Skin.heads`).
+pub const HEADING: u8 = 31
+/// A theme's titles: the window's, a folder's, a present's tag (32 to 37 are its replies').
+pub const TITLES: u8 = 38
+/// The ruler knows the first ten; a terminal's cells are all as wide.
+pub const FACES: u64 = 10
+
+/// Points at Global Scale 1.
+pub const BODY: f32 = 14.0
+pub const SMALL: f32 = 12.0
+pub const TITLE: f32 = 20.0
+pub const ICON: f32 = 16.0
+
+pub struct Look {
+    pub c: Colors
+    pub dark: bool = true
+    /// Fingers, not a pointer: rows and buttons are taller.
+    pub touch: bool = false
+    /// The platform draws and edits the focused field itself (Android).
+    pub native: bool = false
+    /// Settings' Text size and Icon size.
+    pub text: f32 = 1.0
+    pub icons: f32 = 1.0
+    /// The code font's size against the text's beside it, so their small letters are as tall: JetBrains Mono's.
+    pub code: f32 = 0.828
+    /// Animations are off.
+    pub still: bool = false
+    /// The shell moves by itself what pulses, blinks and turns (views/beat.blood).
+    pub beats: bool = false
+    /// This Mac's keys are named with its signs.
+    pub mac: bool = true
+    /// The shell says Ctrl as ⌘, and the logo key as Ctrl (Blood on Linux).
+    pub swaps: bool = false
+    /// Colours are mixed in linear light (Blood on a Mac), not as a browser does.
+    pub linear: bool = true
+    pub ruler: Ruler = Ruler {}
+    /// What a theme does beyond the colours.
+    pub skin: Skin = Skin {}
+    /// What a form's entries and a table are filled with, on a theme's paper.
+    pub field: Option<ui.Color> = .None
+}
+
+pub fn Look.of(dark: bool) -> Look { Look { c: if dark { Colors.dark() } else { Colors.light() }, dark } }
+
+/// `over` laid on `under` as a browser mixes them: for a fill that has to be opaque.
+pub fn mix(under: ui.Color, over: ui.Color, a: f32) -> ui.Color { ui.Color.over_srgb(under, over, a) }
+
+pub fn Look.font(l: Look, size: f32, face: u8 = SANS) -> ui.Font { ui.Font.sized(size * l.text, face) }
+
+/// One line's height at `size`.
+pub fn Look.line(l: Look, size: f32) -> f32 { std.f32.ceil(size * l.text * 1.45) }
+
+/// How wide `text` is, on any platform. Asks the platform only where nobody has filled the ruler.
+pub fn Look.width<Msg>(l: Look, mut v: ui.View<Msg>, text: str, size: f32, face: u8 = SANS) -> f32 {
+    // (nobody has measured a theme's titles)
+    if (l.ruler.known() && face != TITLES) || face == ICONS { l.wide(text, size, face) } else { v.measure_text(text, l.font(size, face)) }
+}
+
+/// Rows and buttons are made taller for a finger. Not on Android: there everything's a fifth larger already.
+pub fn Look.roomy(l: Look) -> bool { l.touch && !l.native }
+
+/// The same with no view at hand: laying text out as it comes.
+pub fn Look.wide(l: Look, text: str, size: f32, face: u8 = SANS) -> f32 { l.ruler.sum(text, size * l.text, face) }
+
+/// Ctrl, as the shell says it.
+pub fn Look.ctrl(l: Look) -> ui.Mods { if l.swaps { ui.Mods { cmd: true } } else { ui.Mods { ctrl: true } } }
+/// The key of an app's shortcuts: ⌘ on a Mac and Ctrl elsewhere.
+pub fn Look.main(l: Look) -> ui.Mods { if l.mac { ui.Mods { cmd: true } } else { l.ctrl() } }
+/// The keys that were really down.
+pub fn Look.held(l: Look, m: ui.Mods) -> ui.Mods { if l.swaps { ui.Mods { cmd: m.ctrl, ctrl: m.cmd, ..m } } else { m } }

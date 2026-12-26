@@ -1,0 +1,64 @@
+namespace daemon.chats
+
+fn call(name: str, input: str) -> str { doing_said(name, daemon.cursor(input)) }
+
+test "a call in plain words" {
+    assert call("Bash", "{\"command\":\"\\n  ls -l\\nrm x\"}") == "Bash ls -l"
+    assert call("Bash", "{\"command\":\"ls\",\"description\":\" List  the\\nfiles \"}") == "List the files"
+    assert call("Read", "{\"file_path\":\"/w/src/main.rs\"}") == "Read main.rs" && call("NotebookEdit", "{\"notebook_path\":\"/w/a.ipynb/\"}") == "NotebookEdit a.ipynb"
+    assert call("WebSearch", "{\"query\":\"clocks\"}") == "WebSearch clocks" && call("TodoWrite", "{}") == "TodoWrite"
+    assert call("mcp__mesh__chats", "{\"host\":\"Attic\",\"all\":true,\"of\":[\"a\",2],\"none\":null,\"gone\":[]}") == "Mesh / Chats Attic · True · a, 2"
+}
+
+fn chat() -> Chat { Chat { busy: true, turn_began: .Some(10.0) } }
+fn uses(name: str, input: str) -> str { "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":${daemon.quoted(name)},\"input\":$input}]}}" }
+
+test "its turn's two latest calls, and what they look at" {
+    let c = chat()
+    assert c.note_doing(said(uses("Read", "{\"file_path\":\"/a\"}")), 11.0) && c.note_doing(said(uses("mcp__emission__click", "{}")), 12.0)
+    assert c.note_doing(said(uses("mcp__multiplex__read_terminal", "{\"terminal\":\"w1\"}")), 13.0) && !c.note_doing(said("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}"), 14.0)
+    assert c.doing.len() == 2 && c.doing[0].at == 12.0 && c.peeked("browser") is .Some(_) && c.peeks.len() == 2
+    if c.peeked("terminal") is .Some(p) { assert p.id == .Some("w1") } else { assert false }
+    c.turn_began = .Some(20.0)
+    assert c.note_doing(said(uses("Glob", "{\"pattern\":\"*.rs\"}")), 21.0) && c.doing.len() == 1 && c.peeks.len() == 0
+}
+
+fn begun(block: str, by: str) -> str { "{\"type\":\"stream_event\",\"parent_tool_use_id\":$by,\"event\":{\"type\":\"content_block_start\",\"content_block\":$block}}" }
+
+test "whether one of its agents is at the browser" {
+    let c = chat()
+    let click = "{\"type\":\"tool_use\",\"name\":\"mcp__emission__click\"}"
+    assert c.note_acting(said(begun(click, "null"))) && c.acting && !c.note_acting(said(begun(click, "\"sub\"")))
+    assert !c.note_acting(said(begun("{\"type\":\"thinking\"}", "null"))) && !c.note_acting(said(begun("{\"type\":\"text\"}", "null"))) && c.acting
+    assert c.note_acting(said(begun("{\"type\":\"tool_use\",\"name\":\"Bash\"}", "\"sub\""))) && !c.acting
+    c.streamed = true
+    assert c.note_acting(said(begun(click, "null"))) && !c.note_acting(said("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"}]}}")) && c.acting
+}
+
+fn streams(event: str) -> str { "{\"type\":\"stream_event\",\"event\":$event}" }
+
+fn text(i: u64, t: str) -> str { streams("{\"type\":\"content_block_delta\",\"index\":$i,\"delta\":{\"type\":\"text_delta\",\"text\":\"$t\"}}") }
+
+test "the message it's writing, said again to who comes in the middle of it" {
+    let c = chat()
+    assert c.writing_so_far().len() == 0
+    c.note_writing(said(streams("{\"type\":\"message_start\"}")))
+    c.note_writing(said(streams("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}")))
+    c.note_writing(said(streams("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hm\"}}")))
+    assert c.writing_so_far().len() == 3 && c.writing_so_far()[2].contains("\"thinking\":\"hm\"")
+    // (the thought is in its transcript by now: only its place is said)
+    c.note_writing(said("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\"}]}}"))
+    assert c.writing_so_far().len() == 0
+    c.note_writing(said(streams("{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}")))
+    c.note_writing(said(text(1, "The clock ")))
+    c.note_writing(said(text(1, "keeps\\n")))
+    // (a subagent's is none of it)
+    c.note_writing(said("{\"type\":\"stream_event\",\"parent_tool_use_id\":\"sub\",\"event\":{\"type\":\"message_start\"}}"))
+    let again = c.writing_so_far()
+    assert again.len() == 4 && again[0].contains("message_start") && again[1].contains("\"index\":0") && again[2].contains("\"index\":1") && again[3].contains("The clock keeps\\n")
+    let d = chat()
+    for m in again { d.note_writing(said(m)) }
+    assert d.writing_so_far().len() == 4 && d.writing_so_far()[3] == again[3]
+    c.note_writing(said("{\"type\":\"result\"}"))
+    assert c.writing_so_far().len() == 0
+}

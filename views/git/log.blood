@@ -1,0 +1,249 @@
+/// The log: a commit's slice of the graph, its marks and title (two lines of it at most), and at the end how much it changed,
+/// who made it and how long ago.
+namespace views.git
+
+const STEP: f32 = 12.0
+const PAD: f32 = 9.0
+const COLS_MOST: u64 = 10
+/// A commit's marks drawn before its title, at most (its tooltip has them all), and the least a longer title is left beside them.
+const MARKS: u64 = 4
+const TITLE_LEAST: f32 = 220.0
+/// What's drawn past what's in sight.
+const OVER: f32 = 300.0
+
+/// A row as it's laid for its width.
+struct RowLaid { sha: str, title: Vec<str>, w: f32, over: bool = false, chips: f32 = 0.0, h: f32 }
+
+/// How wide a row's slice of the graph is.
+fn lanes_wide(cols: u64) -> f32 { PAD * 2.0 + (std.num.clamp<u64>(cols, 1, COLS_MOST) - 1).to_f32() * STEP }
+fn lane_x(col: u64) -> f32 { PAD + std.num.min<u64>(col, COLS_MOST).to_f32() * STEP }
+
+fn face_of(l: look.Look) -> f32 { std.f32.round(line_of(l) * 0.72) }
+fn faces_wide(co: u64, size: f32) -> f32 { size + co.to_f32() * std.f32.round(size * 0.6) }
+fn when_wide(l: look.Look) -> f32 { kit.SMALL * l.text * 2.6 }
+
+fn mark_words(m: client.GitMark, roomy: bool) -> str { match m { .Pull(p) => "${p.number}", .Ref(name, _) => if roomy { name.clone() } else { client.middle_cut(name, 12) } } }
+fn mark_wide(l: look.Look, m: client.GitMark, roomy: bool) -> f32 {
+    let glyph = kit.icon_size(l, kit.SMALL) + 3.0
+    let face = if m is .Ref(_, k) && k is .Head { look.SANS_BOLD } else { look.SANS_MEDIUM }
+    14.0 + std.f32.ceil(l.wide(mark_words(m, roomy), kit.SMALL, face)) + if m is .Pull(_) || roomy && face == look.SANS_BOLD { glyph } else { 0.0 }
+}
+
+fn row_laid(l: look.Look, r: client.GitRow, g: Room, cols: u64, beside: u64) -> RowLaid {
+    let inner = g.across - lanes_wide(cols) - 6.0 - 8.0
+    let end = when_wide(l) + 6.0 + faces_wide(beside, face_of(l)) + 6.0 + end_marks(l, r)
+    let n = std.num.min<u64>(r.marks.len(), MARKS)
+    let taken: f32 = 0.0
+    for i in 0..n { taken += mark_wide(l, r.marks[i], g.roomy) + 5.0 }
+    let number: f32 = if r.number == "" { 0.0 } else { std.f32.ceil(l.wide(r.number, kit.TEXT)) + 5.0 }
+    let face = if r.own { look.SANS_MEDIUM } else { look.SANS }
+    let whole = number + l.wide(r.title, kit.TEXT, face) + 12.0
+    // (a commit whose marks would squeeze its title has them over it, and the title the row's width to itself)
+    let over = n > 0 && !(g.wide && inner - end - taken >= std.num.min<f32>(TITLE_LEAST, whole))
+    let w = std.num.max<f32>(inner - end - number - if over { 0.0 } else { taken }, 30.0)
+    let title = clamped(l, r.title, kit.TEXT, w, 2, face)
+    let chips: f32 = 0.0
+    if over {
+        let (x, lines): (f32, f32) = (0.0, 1.0)
+        for i in 0..n { let m = mark_wide(l, r.marks[i], g.roomy); if x > 0.0 && x + m > inner { x = 0.0; lines += 1.0 }; x += m + 5.0 }
+        chips = 6.0 + lines * chip_h(l) + (lines - 1.0) * 5.0
+    }
+    let h = std.num.max<f32>(g.line, title_tall(l, title.len())) + chips
+    RowLaid { sha: r.commit.sha.clone(), title, w, over, chips, h }
+}
+
+/// What's before the faces at a row's end: the chat's mark, a merge's caret, its lines.
+fn end_marks(l: look.Look, r: client.GitRow) -> f32 {
+    let w: f32 = 0.0
+    if r.made is .Some(_) { w += kit.icon_size(l, kit.SMALL) + 6.0 }
+    if r.merge { w += kit.icon_size(l, kit.SMALL) + 10.0 }
+    let d = delta_wide(l, r.commit.added, r.commit.removed, kit.SMALL)
+    if d > 0.0 { w += d + 6.0 }
+    w
+}
+
+const MORE_H: f32 = kit.SHORT + 16.0
+
+/// The log, `g.log` tall.
+fn draw_log(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let n = k.rows.len()
+    if n == 0 {
+        if !k.view.reading && k.view.is_repo() { said_only(l, mut v, words.git.no_commits(), g.main, muted(l)) }
+        return
+    }
+    let from = row_at(k.tops, k.drawn - OVER)
+    let to = std.num.min<u64>(n, row_at(k.tops, k.drawn + std.num.max<f32>(g.log, 200.0) + OVER) + 1)
+    v.scroll("rows", ui.Box { w: .Fixed(g.across + SIDES), h: .Fill, pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: if k.view.more { 0.0 } else { 10.0 } } }) { mut v =>
+        v.spacer("above", .Fill, .Fixed(k.tops[from]))
+        for i in from..to { if i < k.view.rows.len() { log_row(s, at, g, i, mut v) } }
+        v.spacer("below", .Fill, .Fixed(k.tops[n] - k.tops[to]))
+        if k.view.more { v.row("more", ui.Box { h: .Fixed(MORE_H), justify: .Center, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 10.0 } }) { mut v => kit.button(l, s.kit, mut v, "button", kit.Button { label: words.git.show_more(), kind: .Flat, small: true }, msg(at, .More)) } }
+    }
+}
+
+/// The row at `y` of heights added up.
+fn row_at(tops: Vec<f32>, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, if tops.len() > 1 { tops.len() - 2 } else { 0 })
+    while lo < hi { let mid = (lo + hi + 1) / 2; if tops[mid] <= y { lo = mid } else { hi = mid - 1 } }
+    lo
+}
+
+fn log_row(s: views.Model, at: views.At, g: Room, i: u64, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let r = k.view.rows[i]
+    let q = k.rows[i]
+    let docked = k.view.pull is .None && k.view.card is .Some(c) && c.sha != "" && r.commit.sha.starts_with(c.sha)
+    let lit = k.view.lit != "" && k.view.lit == r.commit.sha
+    let bg: Option<ui.Color> = if docked { .Some(picked_ink(l)) } else if lit { .Some(kit.glaze_on(l, ground(l), l.c.accent_bg_color, 0.1)) } else { .None }
+    let over: Option<ui.Color> = if docked || lit { .None } else { .Some(hover_ink(l)) }
+    let st = v.style(ui.Style { radius: l.control(), bg, hover_bg: over })
+    let lane = lanes_wide(k.view.cols)
+    v.stack_ix(i, ui.Box { w: .Fixed(g.across), h: .Fixed(q.h), style: st }) { mut v =>
+        draw_lane(l, r, lane, q.h, g.line, mut v)
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: lane + 6.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+            if q.over { over_marks(s, at, r, g, g.across - lane - 14.0, q.chips, mut v) }
+            v.row("line", ui.Box { gap: 6.0 }) { mut v =>
+                row_title(s, at, g, r, q, mut v)
+                row_end(s, at, r, k.view.beside, g.line, mut v)
+            }
+        }
+    }
+    v.on_click(msg(at, .Card(r.commit.sha.clone())))
+    kit.tip(l, s.kit, mut v, client.commit_tip(r.commit, r.made, s.app.zone))
+}
+
+fn over_marks(s: views.Model, at: views.At, r: client.GitRow, g: Room, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let faint = v.style(ui.Style { opacity: if r.dim { kit.faded(l, 0.6) } else { 1.0 } })
+    v.stack("marks", ui.Box { w: .Fixed(w), h: .Fixed(h), style: faint }) { mut v =>
+        let (x, y): (f32, f32) = (0.0, 3.0)
+        for i in 0..std.num.min<u64>(r.marks.len(), MARKS) {
+            let m = mark_wide(l, r.marks[i], g.roomy)
+            if x > 0.0 && x + m > w { x = 0.0; y += chip_h(l) + 5.0 }
+            views.part(mut v, "at ${i}", ui.Rect.new(x, y, m, chip_h(l))) { mut v => mark(s, at, r.marks[i], g.roomy, mut v) }
+            x += m + 5.0
+        }
+    }
+}
+
+fn row_title(s: views.Model, at: views.At, g: Room, r: client.GitRow, q: RowLaid, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let faint = v.style(ui.Style { opacity: if r.dim { kit.faded(l, 0.6) } else { 1.0 } })
+    v.row("title", ui.Box { w: .Fill, gap: 5.0, style: faint }) { mut v =>
+        if !q.over { for i in 0..std.num.min<u64>(r.marks.len(), MARKS) { v.row_at("mark", i, ui.Box { w: .Hug, h: .Fixed(g.line), align: .Center }) { mut v => mark(s, at, r.marks[i], g.roomy, mut v) } } }
+        if r.number != "" { kit.one(l, mut v, "number", r.number, kit.TEXT, muted(l), g.line) }
+        title_of(l, mut v, "words", q.title, q.w, kit.ink(l), if r.own { look.SANS_MEDIUM } else { look.SANS })
+    }
+}
+
+fn row_end(s: views.Model, at: views.At, r: client.GitRow, beside: u64, line: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    v.row("end", ui.Box { w: .Hug, h: .Fixed(line), gap: 6.0, align: .Center }) { mut v =>
+        if r.made is .Some(_) { kit.icon(l, mut v, "made", .LinksSpark, kit.SMALL, chat_ink(l)) }
+        if r.merge {
+            let small = kit.icon_size(l, kit.SMALL) + 4.0
+            let st = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze_on(l, ground(l), l.c.window_fg_color, 0.1)) })
+            v.row("merge", ui.Box { w: .Fixed(small), h: .Fixed(small), align: .Center, justify: .Center, style: st }) { mut v => kit.icon(l, mut v, "icon", if r.opened { .PanDown } else { .PanEnd }, kit.SMALL, muted(l)) }
+            v.on_click(msg(at, .Merge(r.commit.sha.clone())))
+            kit.tip(l, s.kit, mut v, if r.opened { words.git.hide_merged() } else { words.git.show_merged() })
+        }
+        delta(l, mut v, "delta", r.commit.added, r.commit.removed, kit.SMALL)
+        let size = face_of(l)
+        let who: Vec<wire.GitWho> = [wire.GitWho { name: r.commit.author.clone(), email: r.commit.email.clone() }]
+        for w in r.commit.co { who.push(w.clone()) }
+        v.row("who", ui.Box { w: .Fixed(faces_wide(beside, size)), h: .Fixed(size) }) { mut v => faces(s, at, mut v, who, size, ground(l), "row ${r.commit.sha}") }
+        let ink = v.style(ui.Style { color: .Some(muted(l)), font: l.font(kit.SMALL), text_align: .Some(.Right) })
+        v.text_box("when", client.time_short(r.commit.at.to_f64(), s.app.now.to_f64() / 1000.0), .Fixed(when_wide(l)), .Fixed(l.line(kit.SMALL)), ink)
+    }
+}
+
+/// People's pictures, the first (the author) in front and the others half behind. A press says who they are.
+fn faces(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, who: Vec<wire.GitWho>, size: f32, under: ui.Color, about: str) {
+    let l = s.look
+    let step = std.f32.round(size * 0.6)
+    let n = std.num.min<u64>(who.len(), 1 + client.PICTURED)
+    v.stack("faces", ui.Box { w: .Fixed(faces_wide(n - 1, size)), h: .Fixed(size) }) { mut v =>
+        for b in 0..n {
+            let i = n - 1 - b
+            let x = i.to_f32() * step
+            if i + 1 < n { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - 1.5, -1.5, size + 3.0, size + 3.0), fill: under, radius: size / 2.0 + 1.5 }) }
+            v.stack_ix(i, ui.Box { w: .Fixed(x + size), h: .Fixed(size), pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.face(l, s.kit, mut v, "face", who[i].name, size, face_key(who[i].email)) }
+        }
+    }
+    v.on_click(.Kit(.Wake))
+    kit.opens(s.kit, mut v, views.menu(at, .Git, "people", about), .Button)
+}
+
+/// A row's slice of the graph: its lanes, a dot level with its first line for its commit, a ring for a merge; faint for a commit
+/// the branch hasn't.
+fn draw_lane(l: look.Look, r: client.GitRow, w: f32, h: f32, line: f32, mut v: ui.View<views.Msg>) {
+    let ring = r.commit.parents.len() > 1
+    let alpha: f32 = if r.dim { 0.45 } else { 1.0 }
+    let (mid, x) = (line / 2.0, lane_x(r.lane.col))
+    let edge: f32 = if ring { 4.0 } else { 0.0 }
+    let dot = on_page(l, if r.made is .Some(_) { l.c.git_chat } else { lane_ink(l, r.lane.id) }, alpha)
+    v.canvas("lane", ui.Size { w, h }) { mut c, _t =>
+        for (col, id) in r.lane.through { curve(mut c, lane_x(col), 0.0, lane_x(col), h, on_page(l, lane_ink(l, id), alpha)) }
+        for (col, id) in r.lane.into { curve(mut c, lane_x(col), 0.0, x, mid - edge, on_page(l, lane_ink(l, id), alpha)) }
+        for (col, id) in r.lane.out { curve(mut c, x, mid + edge, lane_x(col), h, on_page(l, lane_ink(l, id), alpha)) }
+        // (a ring's open: the lines stop at it)
+        c.arc(ui.canvas.Pt.new(x, mid), if ring { 3.1 } else { 2.0 }, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: if ring { 1.8 } else { 4.0 }, ink: dot })
+    }
+}
+
+fn curve(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.6, ink }
+    if (x0 - x1).abs() < 0.1 { c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st); return }
+    let m = (y0 + y1) / 2.0
+    c.cubic_bezier(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x0, m), ui.canvas.Pt.new(x1, m), ui.canvas.Pt.new(x1, y1), st)
+}
+
+// ---- marks
+
+fn chip_h(l: look.Look) -> f32 { std.f32.round(line_of(l) * 0.74) }
+
+/// A branch, a tag or a pull request on a commit.
+fn mark(s: views.Model, at: views.At, m: client.GitMark, roomy: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    match m {
+        .Pull(p) => pull_chip(s, at, p, "", mut v)
+        .Ref(_, kind) => {
+            let accent = l.c.link(l.dark)
+            let tag = readable(l, l.c.git_tag)
+            let bg: Option<ui.Color> = match kind { .Head => .Some(on_page(l, accent, 0.16)), .Local => .Some(on_page(l, accent, 0.1)), .Remote => .None, .Tag => .Some(on_page(l, tag, 0.16)) }
+            let ink = match kind { .Head | .Local => accent, .Remote => look.readable(muted(l), ground(l), kit.ink(l)), .Tag => tag }
+            // (one with no ground of its own is read on a picked row's too)
+            ink = look.readable(ink, bg ?? picked_ink(l), kit.ink(l))
+            let edged = kind is .Remote
+            let st = v.style(ui.Style { bg, radius: chip_h(l) / 2.0, border: if edged { .Some(on_page(l, l.c.window_fg_color, 0.22)) } else { .None }, border_w: if edged { 1.0 } else { 0.0 } })
+            v.row("chip", ui.Box { w: .Fixed(mark_wide(l, m, roomy)), h: .Fixed(chip_h(l)), gap: 3.0, align: .Center, justify: .Center, style: st }) { mut v =>
+                if roomy && kind is .Head { kit.icon(l, mut v, "icon", .LinksBranch, kit.SMALL, accent) }
+                exact(l, mut v, "name", mark_words(m, roomy), kit.SMALL, ink, if kind is .Head { look.SANS_BOLD } else { look.SANS_MEDIUM })
+            }
+        }
+    }
+}
+
+/// A pull request's number in the colour of where it stands; a press shows what it says in the dock.
+fn pull_chip(s: views.Model, at: views.At, p: wire.PullInfo, tip: str, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let shut = p.state == "closed"
+    let bg = on_page(l, pull_ink(l, p.state), if shut || p.state == "" { 0.09 } else { 0.16 })
+    let ink = look.readable(pull_ink(l, p.state), bg, kit.ink(l))
+    let st = v.style(ui.Style { bg: .Some(bg), radius: chip_h(l) / 2.0 })
+    let w = mark_wide(l, .Pull(p.clone()), true)
+    v.stack("pull", ui.Box { w: .Fixed(w), h: .Fixed(chip_h(l)), style: st }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, gap: 3.0, align: .Center, justify: .Center }) { mut v =>
+            kit.icon(l, mut v, "icon", .LinksMerge, kit.SMALL, ink)
+            exact(l, mut v, "number", "${p.number}", kit.SMALL, ink, look.SANS_MEDIUM)
+        }
+        if shut { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(7.0 + kit.icon_size(l, kit.SMALL) + 3.0, std.f32.round(chip_h(l) / 2.0), w - 17.0 - kit.icon_size(l, kit.SMALL), 1.0), fill: ink }) }
+    }
+    v.on_click(msg(at, .Pull(p.clone())))
+    let view = s.seats[s.seat(at)].git.view
+    let repo = if view.page is .Some(q) { q.repo.clone() } else { "" }
+    kit.tip(l, s.kit, mut v, if tip != "" { tip.clone() } else { client.pull_title(p, repo) })
+}

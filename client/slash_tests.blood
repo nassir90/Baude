@@ -1,0 +1,24 @@
+namespace client
+
+test "Baude's own come first and the best match leads" {
+    let all = all_commands("{\"commands\":[{\"name\":\"compact\",\"description\":\"Clear history but keep a summary\\nmore\",\"argumentHint\":\"<instructions>\"},{\"name\":\"new\",\"description\":\"theirs\"}]}")
+    assert [c.name.clone() for c in all] == ["new", "cd", "btw", "login", "logout", "compact"]
+    assert all[5].agents && !all[0].agents
+    assert all[matching_commands(all, "c")[0]].name == "cd"
+    assert all[matching_commands(all, "cle")[0]].name == "new"
+    assert all[matching_commands(all, "summary")[0]].name == "compact"
+    assert matching_commands(all, "zzz").len() == 0
+    assert all[0].line() == "also /clear · Start a fresh session"
+    assert all[5].line() == "<instructions> · Clear history but keep a summary"
+}
+
+test "a message can be one of Baude's own" {
+    assert own_command("/clear") == .Some(.New)
+    assert own_command("/cd ../other") == .Some(.Cd("../other"))
+    assert own_command("/cd") == .Some(.Cd("~"))
+    assert own_command(" /login --sso  --email a@b.c ") == .Some(.Login(["--sso", "--email", "a@b.c"]))
+    assert own_command("/logout later") is .None
+    assert own_command("explain /login") is .None
+    assert own_command("/compact") is .None
+    assert own_command("/btw what's\nthat") == .Some(.Btw("what's\nthat"))
+}

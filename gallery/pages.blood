@@ -1,0 +1,165 @@
+/// The gallery's other pages: what pages and dialogs are made of, what's over them, tabs and edges.
+namespace widgets
+
+const NAMES: [str; 3] = ["Opus 5.6", "Sonnet 5.5", "Haiku 4.5"]
+const STRIP: f32 = 800.0
+
+priv fn has(s: Model, what: str) -> bool { s.on.contains(what) }
+
+priv fn parts(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let k = s.kit
+    let w: f32 = 500.0
+    v.row("cols", ui.Box { h: .Hug, gap: 32.0 }) { mut v =>
+        v.col("left", ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+            kit.heading(l, mut v, "head", "Appearance", w) { mut v => kit.button(l, k, mut v, "reset", kit.Button { label: "Reset", small: true, kind: .Flat }, .Did("reset")) }
+            kit.card(l, mut v, "card", w) { mut v =>
+                kit.row_of(l, mut v, "wrap", w, kit.Row { title: "Wrap long lines", about: "Code and output go on under themselves where they're wider than the chat.", end: 48.0 }, |mut v: ui.View<Msg>| {}) { mut v =>
+                    kit.switch(l, mut v, "wrap", "Wrap long lines", has(s, "wrap"), .Flip("wrap"))
+                }
+                kit.card_rule(l, mut v, "r1")
+                kit.row_of(l, mut v, "model", w, kit.Row { title: "Model", end: 140.0 }, |mut v: ui.View<Msg>| {}) { mut v => kit.drop(l, k, mut v, "model", "Model", "Opus 5.6", "models") }
+                kit.card_rule(l, mut v, "r2")
+                kit.row_of(l, mut v, "bot", w, kit.Row { title: "Juniper", about: "garden", start: 32.0, end: 16.0, live: true }, |mut v: ui.View<Msg>| kit.face(l, k, mut v, "f", "Juniper", 32.0)) { mut v => kit.icon(l, mut v, "go", .PanEnd, 16.0, kit.dim(l)) }
+                v.on_click(.Did("row"))
+                kit.card_rule(l, mut v, "r3")
+                kit.row_of(l, mut v, "off", w, kit.Row { title: "Not on this system", off: true, end: 48.0 }, |mut v: ui.View<Msg>| {}) { mut v => kit.switch(l, mut v, "never", "Not on this system", false, .Wake, true) }
+            }
+            v.row("checks", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+                kit.check(l, mut v, "a", "Include tools", has(s, "tools"), .Flip("tools"))
+                kit.check(l, mut v, "b", "Ticked", true, .Did("no"), true)
+                kit.radio(l, mut v, "c", "This chat", !has(s, "all"), .Flip("all"))
+                kit.radio(l, mut v, "d", "All chats", has(s, "all"), .Flip("all"))
+            }
+            v.row("segs", ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+                for name in ["Login", "Token", "Folder"] { kit.segment(l, mut v, name, name, s.tab == name); v.on_click(.Page(name.clone())) }
+            }
+            kit.slider(l, mut v, "slider", "Volume", s.level, 240.0, 0.0, |x: f32| -> Msg { .Level(x) })
+            kit.banner(l, mut v, "banner", "Can't connect to garden at the moment", w, 70.0, |mut v: ui.View<Msg>| kit.button(l, k, mut v, "again", kit.Button { label: "Retry", small: true }, .Did("retry")), .NoConnection)
+            v.col("fold", ui.Box { h: .Hug }) { mut v =>
+                let t = kit.moving(l, mut v, "fold", has(s, "fold"), .Fold)
+                kit.folding(l, mut v, "head", "3 more", has(s, "fold"), t)
+                v.on_click(.Flip("fold"))
+                let line = kit.lead(l, kit.TEXT)
+                kit.reveal(l, mut v, "body", t, w, line * 3.0) { mut v => folded(l, mut v) }
+                kit.text(l, mut v, "after", "What's under it", kit.TEXT, kit.ink(l))
+            }
+        }
+        v.col("right", ui.Box { w: .Fixed(420.0), h: .Hug, gap: 14.0 }) { mut v =>
+            v.row("badges", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                kit.badge(l, mut v, "open", "Open", l.c.success_color)
+                kit.badge(l, mut v, "draft", "Draft", l.c.window_fg_color)
+                kit.badge(l, mut v, "changes", "Changes", l.c.destructive_color, .LinksMerge)
+                kit.count(l, mut v, "n", 3, l.c.accent_bg_color, l.c.accent_fg_color)
+                kit.count(l, mut v, "m", 120, l.c.accent_bg_color, l.c.accent_fg_color)
+                kit.tag(l, mut v, "tag", "garden")
+                kit.key_cap(l, mut v, "keys", "<Primary>k")
+            }
+            v.row("chips", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                kit.chip(l, mut v, "week", "Past 7 days", has(s, "week"), .Flip("week"))
+                kit.chip(l, mut v, "bots", "Bots only", has(s, "bots"), .Flip("bots"))
+                kit.chip(l, mut v, "one", "Juniper", true, .Did("juniper"), .Some(.Did("without juniper")))
+            }
+            v.row("dots", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                kit.dot(l, mut v, "work", l.c.accent_color, true)
+                kit.dot(l, mut v, "work2", l.c.success_color, true)
+                kit.dot(l, mut v, "wait", l.c.warning_color)
+                kit.dot(l, mut v, "fail", l.c.destructive_color)
+                kit.outcome(l, k, mut v, "o1", .Running)
+                kit.outcome(l, k, mut v, "o2", .Done)
+                kit.outcome(l, k, mut v, "o3", .Stopped)
+                kit.outcome(l, k, mut v, "o4", .Failed)
+            }
+            let shares: [f32; 4] = [0.0, 0.08, 0.42, 1.0]
+            for i in 0..4 { let part = shares[i]; v.row_ix(i, ui.Box { h: .Hug }) { mut v => kit.meter(l, mut v, "m", part, "${(part * 100.0).to_u64()} %", 220.0) } }
+            kit.progress(l, mut v, "p", 0.4, 220.0)
+            kit.progress(l, mut v, "going", -1.0, 220.0)
+            kit.usage(l, mut v, "usage", [
+                kit.Limit { name: "Session", part: 0.42, said: "42 %", resets: "3:20 PM" }, kit.Limit { name: "Week", part: 0.1, said: "10 %", resets: "Mon" },
+                kit.Limit { name: "Opus", part: 0.9, said: "90 %", resets: "Mon" }, kit.Limit { name: "Extra", part: 0.0, said: "0 %" }
+            ], 400.0)
+            kit.framed(l, mut v, "field", 240.0, 34.0, has(s, "tools")) { mut v => typed(l, mut v) }
+            kit.empty(l, k, mut v, "none", .FolderOpen, "No projects", "Open a folder and its chats are listed here.", 420.0, 170.0) { mut v => kit.button(l, k, mut v, "open", kit.Button { label: "Open folder" }, .Did("open")) }
+        }
+    }
+}
+
+priv fn strips(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let k = s.kit
+    let all: Vec<kit.TabLook> = []
+    for id in s.tabs { all.push(kit.TabLook { id, name: if id == 1 { "Chat" } else { "page ${id}.rs" }, icon: if id == 1 { .Claude } else { .TextXGeneric }, tip: "src/page ${id}.rs", shuts: id != 1, glows: id == 4 }) }
+    kit.tabs(l, k, mut v, "strip", s.strip, all.view_of(), s.front, STRIP, 31.0, s.now, |e: kit.TabEv| -> Msg { .Tabs(e.clone()) }, "Close")
+    v.row("split", ui.Box { h: .Hug }) { mut v =>
+        let side = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color) })
+        if s.side_open { v.row("side", ui.Box { w: .Fixed(s.side), h: .Fixed(300.0), style: side, align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "w", "side ${s.side.to_u64()}", kit.TEXT, kit.ink(l)) } }
+        kit.splitter(l, mut v, "edge", true, 300.0, true, |by: f32, how: ui.DragKind| -> Msg { .Pull(by, how) }, .Side(200.0))
+        if !s.side_open { kit.text(l, mut v, "shut", "side shut", kit.TEXT, kit.ink(l)) }
+        v.scroll("long", ui.Box { w: .Fixed(300.0), h: .Fixed(300.0) }) { mut v => for i in 0..60 { v.text_box("${i}", "Line ${i}", .Fixed(280.0), .Fixed(24.0), v.style(ui.Style { font: l.font(kit.TEXT), color: .Some(kit.ink(l)) })) } }
+    }
+}
+
+priv fn overs(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let k = s.kit
+    v.row("asks", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        for name in ["Question", "Dialog", "Sheet", "Notice", "Popover"] { kit.button(l, k, mut v, name, kit.Button { label: name.clone() }, .Flip(name.clone())) }
+    }
+}
+
+/// Over the page, last.
+priv fn over_page(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let k = s.kit
+    let room = v.vp()
+    if has(s, "Popover") {
+        kit.popover(l, mut v, "pop", room, ui.Rect.new(380.0, 24.0, 80.0, 34.0), 280.0, 160.0) { mut v =>
+            hung(l, k, mut v)
+        }
+    }
+    // At the window's foot: its menu opens upward. And two pictures of one thing, one going as the other comes.
+    v.stack("foot", ui.Box { h: .Fill, pad: kit.pads(24.0, room.h - 96.0, 0.0, 0.0) }) { mut v =>
+        v.row("row", ui.Box { h: .Hug, gap: 16.0, align: .Center }) { mut v =>
+            kit.drop(l, k, mut v, "foot", "Foot", "Opus 5.6", "models")
+            kit.button(l, k, mut v, "swap", kit.Button { label: "Swap" }, .Flip("Swap"))
+            let to = kit.moving(l, mut v, "swap", has(s, "Swap"))
+            kit.crossfade(l, mut v, "both", to, 90.0, 18.0, |mut v: ui.View<Msg>| kit.text(l, mut v, "a", "Shut", kit.TEXT, kit.ink(l)), |mut v: ui.View<Msg>| kit.text(l, mut v, "b", "Open", kit.TEXT, kit.ink(l)))
+        }
+    }
+    let t = kit.moving(l, mut v, "dialog", has(s, "Dialog"))
+    if t > 0.0 {
+        kit.dialog(l, mut v, "dialog", room, t, has(s, "Dialog"), "Rename", 460.0, 0.0) { mut v =>
+            asked(l, k, mut v)
+        }
+        v.on_click(.Flip("Dialog"))
+    }
+    let q = kit.moving(l, mut v, "question", has(s, "Question"))
+    if q > 0.0 {
+        kit.alert(l, s.kit, mut v, "ask", room, q, has(s, "Question"), 380.0, "Move to Trash?", "\u{201c}Fix the slow clock\u{201d} and what's under it go to the Trash. They're there for 30 days.", 2, |mut v: ui.View<Msg>, _w: f32| {}) { mut v, each =>
+            kit.answer(l, k, mut v, "no", "Cancel", .Plain, each, .Flip("Question"))
+            kit.answer(l, k, mut v, "yes", "Move to Trash", .Destructive, each, .Flip("Question"))
+        }
+    }
+    let h = kit.moving(l, mut v, "sheet", has(s, "Sheet"))
+    if h > 0.0 { kit.sheet(l, mut v, "sheet", room, h, has(s, "Sheet"), "Sheet", 360.0) { mut v => sheeted(l, k, mut v) } }
+    let n = kit.moving(l, mut v, "notice", has(s, "Notice"))
+    if n > 0.0 {
+        kit.toasts(l, mut v, "toasts", room, 24.0) { mut v =>
+            kit.toast(l, mut v, "one", n, "Transcript copied", 420.0, 0.0) { mut v => }
+            kit.toast(l, mut v, "two", n, "3 things are running", 420.0, 60.0) { mut v => kit.button(l, k, mut v, "undo", kit.Button { label: "Details", small: true }, .Did("details")) }
+        }
+    }
+}
+
+priv fn typed(l: look.Look, mut v: ui.View<Msg>) { v.row("in", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => kit.text(l, mut v, "t", "A box to type in", kit.TEXT, kit.ink(l)) } }
+priv fn sheeted(l: look.Look, k: kit.State, mut v: ui.View<Msg>) { v.col("in", ui.Box { h: .Hug, pad: ui.Insets.all(24.0) }) { mut v => kit.button(l, k, mut v, "shut", kit.Button { label: "Close" }, .Flip("Sheet")) } }
+priv fn folded(l: look.Look, mut v: ui.View<Msg>) { v.col("lines", ui.Box { h: .Hug, pad: ui.Insets.xy(24.0, 0.0) }) { mut v => for i in 0..3 { kit.para(l, mut v, "${i}", NAMES[i], kit.TEXT, kit.dim(l), 300.0) } } }
+priv fn asked(l: look.Look, k: kit.State, mut v: ui.View<Msg>) {
+    kit.dialog_top(l, mut v, 458.0, 90.0, "Rename Session", "garden", |mut v: ui.View<Msg>| kit.button(l, k, mut v, "no", kit.Button { label: "Cancel" }, .Flip("Dialog"))) { mut v => kit.button(l, k, mut v, "yes", kit.Button { label: "Save", kind: .Suggested }, .Did("saved")) }
+    v.col("body", ui.Box { h: .Hug, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+        kit.para(l, mut v, "p", "A press in here goes nowhere else.", kit.TEXT, kit.ink(l), 400.0)
+        kit.button(l, k, mut v, "more", kit.Button { label: "Another question" }, .Flip("Question"))
+        kit.drop(l, k, mut v, "drop", "Model", "Opus 5.6", "models")
+    }
+}
+priv fn hung(l: look.Look, k: kit.State, mut v: ui.View<Msg>) { v.col("in", ui.Box { h: .Hug, pad: ui.Insets.all(16.0), gap: 8.0 }) { mut v => kit.para(l, mut v, "t", "Three things are running. The restart waits for them.", kit.TEXT, kit.ink(l), 248.0); kit.button(l, k, mut v, "ok", kit.Button { label: "Fine", small: true }, .Flip("Popover")) } }

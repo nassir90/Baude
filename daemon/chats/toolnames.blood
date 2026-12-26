@@ -1,0 +1,40 @@
+/// What the tools of an agent here are called in every app, as the host's Info says it: Baude's own servers', and those of the
+/// servers its agents have said they have.
+namespace daemon.chats
+
+const OWN_SERVERS: [str; 9] = ["mesh", "chat", "host", "emission", "multiplex", "baude", "meta", "signal", "app"]
+/// Baude's own tools whose names in words don't say it.
+const OWN_NAMED: [str; 4] = ["mcp__emission__javascript_tool", "mcp__emission__save_pdf", "mcp__emission__tabs_context", "mcp__mesh__call_op"]
+
+/// The servers its agents have had, by the names they're configured as.
+priv fn servers_had(h: daemon.Host) -> Vec<str> { daemon.texts_at(daemon.cursor(daemon.js.line_of(h.core.identity)), "mcp_servers") }
+
+/// An agent has begun: its servers known from now on.
+priv fn learn_servers(mut h: daemon.Host, line: str) needs { daemon.Here } {
+    let names = servers_had(h)
+    let had = names.len()
+    let it = daemon.list_at(daemon.cursor(line), "mcp_servers")
+    while daemon.next_of(mut it) is .Some(s) {
+        let name = daemon.text_at(s, "name")
+        if name != "" && !names.any(|n| n == name) { names.push(name) }
+    }
+    if names.len() == had { return }
+    names.sort()
+    daemon.js.put(mut h.core.identity, "mcp_servers", daemon.js.parse(daemon.quoted_all(names)) ?? .Null)
+    keep_identity(mut h)
+}
+
+/// Info's tool_names.
+priv fn tool_names(h: daemon.Host) -> str {
+    let servers = std.BTreeMap.new<str, str>()
+    for name in servers_had(h) { if name != "" { servers.insert(client.server_key(name), client.server_title(name)) } }
+    for name in OWN_SERVERS { servers.insert(name.clone(), client.server_title(name)) }
+    let of = daemon.Fields.new()
+    for key in servers.keys_cloned() { of.text(key, servers.get_view(key) ?? "") }
+    let tools = daemon.Fields.new()
+    // ("Mesh / Call operation": its server's title is said apart)
+    for name in OWN_NAMED { let label = std.text.splitn(client.tool_label(name), " / ", 2); tools.text(name, label[label.len() - 1]) }
+    let f = daemon.Fields.new()
+    f.raw("servers", of.finish()); f.raw("tools", tools.finish())
+    f.finish()
+}

@@ -1,0 +1,150 @@
+/// What the app asks of the shell round it: its connections, and what only the platform can do.
+/// Each call's `data` and answer are JSON unless it says otherwise. A shell that can't do one answers with an error.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum Do {
+    // Connections, each by a key of its own: no answer but `opened`, `closed` and `line`. Open's data: where it goes, a wire `Where`
+    // {via: ssh | unix, dest | path}; "" for the one place the shell knows by itself (this computer's host, or the server's way to that host).
+    // Close's data: "silent" where nothing more came by it, so whatever it shared isn't gone by again.
+    Open, Close, Send
+    // The Baude server's account.
+    Me, SignIn, SignOut
+    /// Opens an address in the person's browser. data: the address; or {picture: base64, folder?}: one with no file here, in its default app, or shown in its folder;
+    /// or {name, data: base64}: another computer's page, film, sound or PDF, kept here and opened (the Mac app's).
+    Url
+    /// Puts text on the clipboard. data: the text.
+    Copy
+    /// Reads the clipboard. answer: {text, html?, files: [path], picture?: base64, media, small, w, h}, what's there of them: a picture only where there are no text and
+    /// no files, made ready as `Read`'s `attach` does.
+    Paste
+    /// Asks for files. data: {title, many, folders, types: [extension], at}. answer: {files: [{path, name, size, data?: base64}]}, empty if cancelled; data where there's no path to read.
+    Pick
+    /// Asks where to save, and saves. data: {name, text? | data?: base64}. answer: {path}, "" if cancelled.
+    Save
+    /// Reads a file of this computer's. data: {path, most, at?: from how far in it}. answer: {data: base64, size}.
+    /// With `attach`: made ready to go with a message, answer {name, size, media, data?, small?: base64 PNG at most 144 across, w, h}. A picture is one Claude takes (a
+    /// kind it reads, at most 1568 across and 3,750,000 bytes), a PDF is as it is; `media` is "" for anything else ({folder: true} for a folder; {pieces: true} where a page's own can be read with `at`), whose path goes in the message instead, or itself a piece at a time.
+    /// With `url` and no path: a picture on the web, fetched, 32 MB and a minute at most. Nothing of this computer's network is asked, nor by a redirect. (The Mac's and Android's.)
+    /// With `thumb`: {data}, the system's own small picture of the file, a PNG at most so many across; refused where it has none. (The Mac's only.)
+    /// With `pdf`: {pages}, how large each page of it is, "612 792,…"; and with `page` (the first is 1), `wide` and `slot` too that page, so many pixels wide, comes as a
+    /// frame of that number (Web's). (The Mac's only.)
+    /// With `look`: {path, name, size, folder, there}, nothing read; `there` is false where there's no such file or folder.
+    Read
+    /// Writes one of the app's own files (settings, drafts), under its own folder. data: {name, text}.
+    Keep
+    /// Reads one back. data: {name}. answer: {text}, "" if there's none.
+    Kept
+    /// A notification. data: {id, title, body, picture?: base64, open?: {host, id, area?: "inbox"}: what pressing it shows, button?: words}.
+    Notify
+    /// Takes notifications back. data: {id}.
+    Unnotify
+    /// Runs a program of this computer's. data: {argv, cwd, stdin}; with {file, line}, that file's opened in an editor: `argv`, or the one found. answer: {code, out, err}.
+    Run
+    /// Shows a file in its folder. data: the path.
+    Reveal
+    /// The dock's or tab's badge. data: the text, "" for none.
+    Badge
+    /// Starts or stops the microphone; its sound comes through `sound`. data: {on, rate, echo?: true to take out what the app itself plays}.
+    Mic
+    /// Plays sound: as it comes, {id, rate, pcm: base64, end?: that was all}; a whole one, {id, file: a path | sound: base64, at?, pause?, speed?};
+    /// {id, stop: true}. `playing` and `played` say how it goes. A film of this computer's, the Mac app's alone (a phone's plays one given as `data`, and another host's): {id, film: the number its frames come
+    /// as (Web's frame), file: a path, wide: its frames' longer side at most}, answered {length, w, h}; then {id, film, at?, pause?, mute?} and
+    /// {id, film, stop: true}. A small one that goes round, a GIF too: {id, film, data: base64, loop: true, w, h, cut?: its middle fills that}. One of another host's: {id, film, far: its name, size, first: base64, its first 512 kB, wide}; `wants` {id, at, most} asks for more of it, given by {id, film, piece: at, data | failed: true}, and `playing` says how far it's `ready` and whether it `waits`. At its end it's `playing`, not on; `played` with `failed` if it broke off.
+    Play
+    /// Brings a window of the app's in front of everything, out of the Dock if it's there. data: {window: its number}.
+    /// (Which windows there are is `views.Model.windows`: the shell opens one for each. `s.open_window(page)`, `s.close_window(n)`.)
+    Window
+    /// A web page laid over a part of the window (Emission). data: {id: a number, do, …}. It shows where the window draws
+    /// `v.surface(key, id, w, h)`, and is out of sight while that isn't drawn; what's drawn over it needs `Style.overlay: true` or it's under it.
+    /// do: open {url?, html?, profile?: a UUID, "none" to keep nothing, agent?, scripts?: [{code, end?, frames?: in its frames too, world?: "page" for the page's own}], block?: trackers, keys?: [chords it may keep]},
+    /// load {url | html}, back, forward, reload {fresh?}, stop, focus, close,
+    /// eval {code (a function's body, may await), args?, world?} → {value}, shot {width?, path?} → {path, w, h}, pdf {path?} → {path},
+    /// find {text, back?} → {found}, zoom {level}, tracking {block}, reply {ask, ok, text?, user?, password?, files?}, forget {profile}.
+    /// frame {data: base64}: no page of this computer's but a picture of one elsewhere, shown in its place under the same number, answered once it's in
+    /// sight; presses go through it to what the window draws there. The web does this one and its close.
+    /// app {url?}: the person's Emission itself, brought forward, on the Mac only.
+    /// blur (the drawing has the keys again). Else it answers {}. What happens to it is heard as `web`.
+    Web
+    /// A window itself: `window` says which, else the one the person's in. data: {window?, title?, dark?, scale?, full?, zoomed?, small?, front?, cursor?: a CSS name, "" the drawing's own,
+    /// motion?: false for none}. `dark` and `scale` are every window's.
+    Look
+    /// Puts more than text on the clipboard. data: {text?, html?, png?: base64 or a path, files?: [path]}.
+    Clip
+    /// A picture of the window as it is. data: {path?}. answer: {path}, a PNG; {data: base64} where there's no file to give.
+    Shot
+    /// Faces for the code font. data: {family}. answer: {}: the next frame has it.
+    Font
+    /// Record's notebooks (records.json in its folder), and being the one Record that runs here. data: {do, …}.
+    /// open → {folder, text, broken: it's there and isn't text, copy: the folder it began as a copy of} or {running}: another Record is, and was asked to come forward;
+    /// save {text, pages: [[path, text]]}: whole, or not at all; aside: the file kept under another name; took {n, yes}: `notes` was taken in.
+    /// Baude's: show {chat?, host?, notebook?}, Record in front with that.
+    Notes
+    /// Hears speech on this computer. data: {do, …}: dictate {to: a number, input: which model, "" for its own choice}: the microphone's on and its
+    /// words are for `to`, route {to}: from here on they're for that one, mute {on}, stop. What's heard comes through `speech`.
+    /// call {to, input, voice}: the same, and what's to be said is read aloud: say {turn, text}, hush. `turn` counts from 0, one more at each onset
+    /// and each hush: what's to be said in one that's gone isn't. check {input, voice}: whether their models are there.
+    /// codex {to}: a call whose hearing and speaking are a host's (views/voice/codex.blood): the microphone comes as `opus` news, 20 ms each, and
+    /// opus {data} is played; chime, once it's connected; hush, mute and stop as in a call.
+    /// models → {rows: [{dep, name, fix: the command that gets it, present, path}]}. card {on, name, …}: the small card over other apps
+    /// (views/voice/card.blood).
+    Speech
+    /// The feedback notes Baude has saved on this computer, followed while `on`: `saved` says one came, changed or went. data: {on}.
+    /// answer: {notes: [{folder, text: its feedback.md, at, captures: [paths], issue?: its issue.json, resolution?, resolved?}]}, the newest first.
+    Saved
+    /// Follows folders of this computer's, these and no others: `folders` news say which of them changed, twice a second at most. data: {folders: [path]}. answer: {}.
+    Folders
+    /// Ends the app, once what it keeps is written. The host goes on; stopping that is asked of the host itself. No answer.
+    Quit
+    /// This app's own updates (client/update.blood). data: {do: mine | stamp | feed {url} | get {url, code, size} | unpack {code, sha256} | place {code, to: its name} | launcher {on?}: whether the suite's apps are in the person's Applications, or put there or taken away}. The Mac's shell has them all; Android's has mine (its answer says `installs`), feed, get (with `metered`: whether it may on a
+    /// network that is, else it's refused as "metered"; `update` news say how far it is), unpack ("other app", "other key" where it can't be put over this one) and place, which hands it to Android.
+    Update
+    /// The phone's own name, key and trusted hosts, on Android alone (client/phone.blood). data: {do: make}: a new key in its keystore, in place of any it had;
+    /// {do: read}: looked at again; {do: rename, name}: "" for the one Android gives it; {do: trust, key, kind, fingerprint}: the key that host showed; {do: restart}: the app started again; {do: restore, session}: a chat of its own back out of its trash; {do: reach, hosts}: the others it can reach, and the models they serve. `phone` says how it is after.
+    Phone
+    /// A Bot's browser on the phone itself, on Android alone (client/phone_browser.blood). data: {do: open, host, bot, name, words, look} | {do: serving, on, said} | {do: acting, on} | {do: call, id, call}. answer: {};
+    /// what it says is heard as `phone_browser`.
+    Browser
+}
+
+/// What the shell says unasked: `Heard` with no host. `op` and `body`:
+/// woke {}: the computer was asleep. net {up}. looks {dark, still: Reduce Motion, contrast, clear: less transparency}. front {on}: the app's in front.
+/// seen {on}: any of the window's in sight. kept {text}: settings.json, as another app or window has just written it. files {window, do: over|leave|drop, x, y, files: [{path, name, size, folder}]}: dragged over the window from outside.
+/// go {way: back|forward, by: swipe|button, x, y}. menu {id}: chosen in the menu bar. opened {…}: a notification pressed, its `open`; or {url}.
+/// speech {to, what: onset|partial|said|cut|done|failed, text}, {what: receiving, on}, {what: speaking, on}, {what: checked, text: what's missing}, {what: opus, text}, {what: card, press: pause|end|send}, {what: gone, text: why}: what's heard (client/dictation.blood).
+/// sound {rate, pcm: base64, 16-bit mono}. playing {id, at, length, on}, in seconds. played {id}.
+/// web {id, what, …}: title {title}, address {url, back, forward, secure}, loading {on, part}, icon {url}, open {url, front}: it wants a new window,
+/// failed {url, error}, crashed {}, focus {on}, key {key, cmd…}, ask {ask, kind: alert|confirm|prompt|sign_in|files, message, default, host, realm,
+/// again, many, folders, page} until `reply`, download {n, name, path, part?, done?, error?}, said {body}: its script's
+/// window.webkit.messageHandlers.baude.postMessage.
+/// notes {n, changes}: another host's Record changed this computer's notebooks, `Do.Notes`'s took is the answer. asked {chat?, host?, notebook?}: what a later
+/// start of Record was to show. update {part}: of the package that's coming; {go}: Update was pressed outside the app's pages. phone {name, device, pid, key: its public line, unread?, unmade?: why it couldn't be, runs?: it has a host of its own, reached as `phone`, trash [{id, name}]: what's in that one's}: a phone's app, as it starts and after each `Do.Phone`. host_key {key, address, kind, fingerprint}: a host that's being
+/// reached shows a key nobody has said yes to. phone_browser {is: hello, host, bot | again: in front once more | answer, id, result|error | bye, note, urls | gone}: the browser on the phone. saved {}: a feedback note on this computer came, changed or went (`Do.Saved`). folders {folders: [path]}: something in these changed (`Do.Folders`).
+/// told {all: [{host, id}]}: the notifications an earlier run of the app left up, on a phone. fell {said, fault: "SIGNAL SECONDS"}: how the run before this one ended there, as `Reports.trapped` and
+/// `Reports.fell` read it. holds {}: what the caches hold is asked, for `Do.Phone`'s {do: holds, held: [{name, count, bytes?}]}.
+pub const SHELL: str = ""
+
+/// The shell says something unasked.
+pub fn App.shell_says(mut a: App, op: str, body: str) {
+    // The connections made before are gone or silent: found out now, not when their time's up.
+    if op == "woke" || (op == "net" && body.contains("true")) { a.look_again() }
+    if op == "kept" { a.prefs_again(text_at(std.json.Cursor.new(body), "text")); return }
+    if op == "update" { if UpdatePart.read(body).go { a.updates.wanted() } else { a.updates.coming_in(UpdatePart.read(body).part); return } }
+    if op == "phone" { a.phone.told(body); a.reports.phone = true; a.reports.pid = a.phone.pid; return }
+    if op == "fell" { a.reports.ended(body); return }
+    if op == "told" { a.told_before(body); return }
+    if op == "host_key" { a.phone.shown(body); return }
+    if op == "phone_browser" { a.phone_browser_says(body); return }
+    a.heard.push(Heard { host: SHELL, op: op.clone(), body: body.clone() })
+}
+
+pub struct Out { pub kind: Do, pub host: str = "", pub data: str = "" }
+
+/// Its number past the connections' and the account's, for a shell in another language.
+pub fn Do.at(d: Do) -> u8 {
+    match d {
+        .Url => 0, .Copy => 1, .Paste => 2, .Pick => 3, .Save => 4, .Read => 5, .Keep => 6, .Kept => 7, .Notify => 8, .Unnotify => 9, .Run => 10
+        .Reveal => 11, .Badge => 12, .Mic => 13, .Play => 14, .Window => 15, .Web => 16, .Look => 17
+        .Clip => 18, .Shot => 19, .Font => 20, .Notes => 21, .Speech => 22, .Quit => 23, .Saved => 24, .Update => 25, .Phone => 26, .Browser => 27, .Folders => 28, _ => 255
+    }
+}

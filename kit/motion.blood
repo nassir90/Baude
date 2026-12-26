@@ -1,0 +1,321 @@
+/// Things that move, on one clock, and all still where animations are off (`look.still`).
+namespace kit
+
+const TAU: f32 = 6.2831853
+
+/// Ease in and out, the same both ways.
+pub fn ease(t: f32) -> f32 {
+    let x = std.num.clamp<f32>(t, 0.0, 1.0)
+    if x < 0.5 { 4.0 * x * x * x } else { let y = 2.0 - 2.0 * x; 1.0 - y * y * y / 2.0 }
+}
+
+/// How long things take: a page of settings or a fold, a bar or a dialog, a switch.
+@derive(Copy, Eq)
+pub enum Pace { Quick, Usual, Fold }
+
+/// 1 when it's open, 0 when it's shut, and every place between on the way there, and on the way back. Ask for it by the same name
+/// each draw, shut too, and draw the thing for as long as it's over 0.
+pub fn moving<Msg>(l: look.Look, mut v: ui.View<Msg>, name: str, open: bool, pace: Pace = .Usual) -> f32 {
+    let to: f32 = if open { 1.0 } else { 0.0 }
+    let t = std.num.clamp<f32>(moved(l, mut v, name, to, pace), 0.0, 1.0)
+    // (a spring's last thousandth takes as long as all before it)
+    if t < 0.002 { 0.0 } else if t > 0.998 { 1.0 } else { t }
+}
+
+/// A number on its way to `to`: a height, a place, a width.
+pub fn moved<Msg>(l: look.Look, mut v: ui.View<Msg>, name: str, to: f32, pace: Pace = .Usual) -> f32 {
+    let s = ui.motion.Spring { duration: match pace { .Quick => 0.15, .Usual => 0.25, .Fold => 0.26 }, bounce: 0.0 }
+    let at = v.spring(name, to, ui.motion.Token { enter: s, exit: s })
+    if l.still { to } else { at }
+}
+
+/// Something that folds: its top part, `t` of its height, nothing at 0. What's in it is laid out whole.
+pub fn reveal<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h: f32, fill: |mut ui.View<Msg>| -> ()) {
+    if t <= 0.0 { return }
+    let box = v.style(ui.Style { clip_children: t < 1.0 })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(std.f32.round(h * t * 2.0) / 2.0), style: box }) { mut v => v.stack("whole", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => fill(mut v) } }
+}
+
+/// Something that comes up to its place as it shows: `dy` points under it at 0, and clear.
+pub fn slide<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h: f32, dy: f32, fill: |mut ui.View<Msg>| -> ()) {
+    if t <= 0.0 { return }
+    let box = v.style(ui.Style { opacity: t })
+    let at = std.f32.round(dy * (1.0 - t) * 2.0) / 2.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h + at), pad: pads(0.0, at, 0.0, 0.0), style: box }) { mut v => v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => fill(mut v) } }
+}
+
+/// One thing going as another comes in its place, both at their full size: `t` as `moving` gives it, 0 the first, 1 the second.
+pub fn crossfade<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, w: f32, h: f32, was: |mut ui.View<Msg>| -> (), now: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if t < 1.0 { v.stack("was", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { opacity: 1.0 - t }) }) { mut v => was(mut v) } }
+        if t > 0.0 { v.stack("now", ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { opacity: t }) }) { mut v => now(mut v) } }
+    }
+}
+
+/// Turning, all of them together, 0.8 s a turn: eight spokes.
+pub fn spinner<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    let s = icon_size(l, size)
+    let still = l.still
+    v.canvas(key, ui.Size { w: s, h: s }) { mut c, _t =>
+        let u = s / 24.0
+        let drift = if still { ui.canvas.Drift.Still } else { ui.canvas.Drift.Spin { rad_per_s: TAU / 0.8 } }
+        for i in 0..8 {
+            let a = i.to_f32() * TAU / 8.0
+            // A spoke is short arcs one after another, as only arcs turn by themselves.
+            for n in 0..6 {
+                let r = 5.5 + n.to_f32()
+                let half = (if n == 0 || n == 5 { 0.65f32 } else { 1.0f32 }) / r
+                c.arc(ui.canvas.Pt { x: s / 2.0, y: s / 2.0 }, r * u, a - half, a + half, ui.canvas.StrokeStyle { width: 1.4 * u, ink: color, drift })
+            }
+        }
+    }
+}
+
+// Tips.
+
+/// Till a tip shows, and how soon after one another's shows at once: nanoseconds.
+const TIP_WAIT: u64 = 500000000
+const TIP_NEXT: u64 = 300000000
+
+/// The one under the pointer: shown once `due` has passed.
+struct Tip { id: ui.Id = ui.NO_KEY, window: u64 = 0, words: str = "", keys: str = "", at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0), x: f32 = 0.0, y: f32 = 0.0, due: u64 = 0, shown: bool = false, pressed: bool = false }
+
+/// After NOTE, that it's a tip: nothing a screen reader would say either.
+const TIP: str = "\u{2064}"
+
+/// `tip` where there's no State at hand.
+pub fn tip_of<Msg>(mut v: ui.View<Msg>, words: str) { v.describe(0, "${NOTE}${TIP}${words}${NOTE}") }
+
+/// What the node just drawn is for, shown when the pointer rests on it.
+pub fn tip<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, words: str, keys: str = "") {
+    if words == "" && keys == "" { return }
+    v.describe(0, "${NOTE}${TIP}${words}${NOTE}${if keys == "" { "" } else { accel(l, keys) }}")
+}
+
+/// Once a loop, from the shell, with every window's scene: what the pointer rests on, and what scrolled. True: that window has a tip or a
+/// scrollbar to show, move or take away.
+pub fn State.hover<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) -> bool {
+    let window = scene.slab.v.window
+    let dark = k.covered.contains(window)
+    let bar = if dark { false } else { k.bar_turn(mut scene, now) }
+    k.step_over(mut scene, now)
+    k.hand_over(mut scene, now)
+    if dark { return if k.tip.window == window { k.untip(now) } else { false } }
+    k.tip_turn(mut scene, now) || bar
+}
+
+/// Whether anybody can see that window, as its shell says.
+pub fn State.seen(mut k: State, window: u64, on: bool) {
+    if k.covered.contains(window) != on { return }
+    if on { k.covered.retain(|w| w != window) } else { k.covered.push(window) }
+}
+
+/// Put on what takes presses or drags but is nothing to stop at with Tab: an edge, a grip. (`cover` says so too.)
+pub fn no_stop<Msg>(mut v: ui.View<Msg>) { v.describe(0, "${NOTE}x   ") }
+
+/// Put last on a button or a row that can't be pressed now. It keeps its key, its press and its message: where a press lands is what was
+/// drawn, what it does is up to who hears it, who asks whether it can be done as things are then. So one that comes before the frame that
+/// lights it isn't lost, one on what's off does nothing, and neither goes to what's behind. `ui.DISABLED` would drop the press.
+/// `name` is what it's called, for a screen reader. `Style.caret_ink: kit.shape(.Default)` on it keeps the arrow.
+pub fn unlit<Msg>(mut v: ui.View<Msg>, name: str) {
+    v.describe(0, "${NOTE}u   ")
+    v.describe(0, "${name}, dimmed")
+}
+
+/// Tab came to something that's no stop: on to the next that is, the way it was going. A press on what's unlit leaves the keys where they were.
+priv fn State.step_over<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
+    let window = scene.slab.v.window
+    let at = scene.focused()
+    let was = k.stops.lookup(window) ?? ui.NO_KEY
+    if at == was { return }
+    k.stops.insert(window, at)
+    if at != k.menu_id(window) { k.lent = false }
+    // (what menus are drawn in has them for an open one, for what's to come, or as one closes, till they're back; else Tab came by it)
+    if at == ui.NO_KEY || at == k.menu_id(window) && (k.open.len() > 0 || k.lent || k.awaits() || k.owes.contains(window)) { return }
+    let why = noted(scene, at)
+    if why == 0 { return }
+    if !scene.focus_visible() {
+        if why == 117 && was != ui.NO_KEY && scene.control(was) is .Some(_) { k.keys_on(mut scene, was, now) }
+        return
+    }
+    let all: Vec<ui.Id> = []
+    for t in scene.routing.displayed.tabs { let id = ui.Id { bits: t.owner.key }; if scene.control(id) is .Some(_) { all.push(id) } }
+    let n = all.len()
+    let i = for j in 0..n { if all[j] == at { break j } } else { return }
+    // (from the next that is one, it was going back)
+    let back = for j in 1..n { let next = all[(i + j) % n]; if noted(scene, next) == 0 { break next == was } } else { false }
+    for step in 1..n {
+        let to = all[if back { (i + n - step) % n } else { (i + step) % n }]
+        if noted(scene, to) == 0 { k.keys_on(mut scene, to, now); return }
+    }
+}
+
+/// The keys to what's owed them, once it's drawn.
+priv fn State.hand_over<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) {
+    let window = scene.slab.v.window
+    let .Some(id) = k.owes.lookup(window) else { return }
+    if k.awaits() { return }
+    let menu = id == ui.NO_KEY
+    let to = if !menu { id } else if k.open.len() == 0 { ui.NO_KEY } else if k.open[0].search.len() > 0 { k.box } else { k.menu_id(window) }
+    // Not a menu's that has closed since, nor back from under one that has opened since.
+    if menu != (k.open.len() > 0) || to != ui.NO_KEY && scene.focused() == to { let _ = k.owes.remove(window); return }
+    // (asleep under a dialog that what was picked opened, it can't have them: asked for again with every frame, they'd be taken from the dialog)
+    if to == ui.NO_KEY || scene.rect_of(to) is .None || !menu && scene.control(to) is .None {
+        // (what had them went with what was picked, as is known once the menu's off the window: `layer` is a point across then)
+        if !menu && (scene.rect_of(k.left) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)).w <= 1.0 { let _ = k.owes.remove(window) }
+        return
+    }
+    scene.later.push(ui.engine.Later<Msg> { due_ns: now, msg: Msg.hear(.KeysTo { id, window }) })
+}
+
+priv fn State.keys_on<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, to: ui.Id, now: u64) {
+    let window = scene.slab.v.window
+    // (`stops` is still where they are now: a frame drawn before they're there would step again)
+    k.going.insert(window, to)
+    scene.later.push(ui.engine.Later<Msg> { due_ns: now, msg: Msg.hear(.KeysTo { id: to, window }) })
+}
+
+/// What's noted of it that keeps Tab from it: o a cover, x no stop, u unlit; 0 for nothing.
+priv fn noted<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> u8 {
+    let decl = scene.slab.v.decl
+    for m in decl.marks {
+        if m.value_len < 4 || decl.id[m.node.to_u64()] != id { continue }
+        let said = decl.bytes.view_of()[m.value_at.to_u64()..m.value_at.to_u64() + 4]
+        if said[0] == 0xe2 && said[1] == 0x81 && said[2] == 0xa3 && (said[3] == 111 || said[3] == 120 || said[3] == 117) { return said[3] }
+    }
+    0
+}
+
+priv fn State.tip_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) -> bool {
+    let window = scene.slab.v.window
+    let mine = k.tip.window == window
+    // (a press is a state of the pointer's own: what's pressed keeps its tip away till the pointer has left it, whatever opens meanwhile)
+    if mine && !scene.pressed().is_none() && k.tip.id != ui.NO_KEY { k.quiet = k.tip.id }
+    if !(scene.eph.pointer is .Hovers) || scene.is_dragging() { return if mine { k.untip(now) } else { false } }
+    let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
+    let (id, node) = under(scene, x, y)
+    let still = k.rested == window && x == k.rest_x && y == k.rest_y
+    k.rested = window
+    k.rest_x = x
+    k.rest_y = y
+    // (a tap's down and up may come at once: nothing's pressed any more by now, and it was all the same)
+    if k.down != k.looked { k.looked = k.down; k.quiet = id }
+    if k.quiet != ui.NO_KEY && !(scene.rect_of(k.quiet) is .Some(r) && inside(r, x, y)) { k.quiet = ui.NO_KEY }
+    if id == ui.NO_KEY || id == k.quiet { return if mine { k.untip(now) } else { false } }
+    if !mine || k.tip.id != id {
+        // What came under a pointer that rests, a row that moved up or a page that opened, says nothing till the pointer moves.
+        if still { return if mine { k.untip(now) } else { false } }
+        let was = k.tip.shown
+        let _ = k.untip(now)
+        let soon = now < k.tipped + TIP_NEXT
+        k.tip = Tip { id, window, at: scene.slab.shown.presented[node], due: if soon { now } else { now + TIP_WAIT } }
+        if !soon { scene.later.push(ui.engine.Later<Msg> { due_ns: now + TIP_WAIT, msg: Msg.hear(.Wake) }) }
+        if !soon { return was }
+    }
+    // Pressed, it's gone till the pointer has been elsewhere.
+    if !scene.pressed().is_none() { k.quiet = id; k.tip.pressed = true; let was = k.tip.shown; k.tip.shown = false; return was }
+    let (words, keys) = said(scene, id)
+    if k.tip.shown {
+        // What it says may change under it.
+        if words == k.tip.words && keys == k.tip.keys { return false }
+        k.tip.words = words
+        k.tip.keys = keys
+        return true
+    }
+    if k.tip.pressed || now < k.tip.due { return false }
+    k.tip.shown = true
+    k.tip.words = words
+    k.tip.keys = keys
+    k.tip.x = x
+    k.tip.y = y
+    k.tip.at = scene.slab.shown.presented[node]
+    true
+}
+
+/// When it has to be asked again though nothing happens.
+priv fn State.untip(mut k: State, now: u64) -> bool {
+    let was = k.tip.shown
+    if was { k.tipped = now }
+    k.tip = Tip {}
+    was
+}
+
+/// The last thing drawn there with a tip, and nothing over it that covers it (`cover`, an open menu).
+priv fn under<Msg>(scene: ui.Scene<Msg>, x: f32, y: f32) -> (ui.Id, u64) {
+    let decl = scene.slab.v.decl
+    let shown = scene.slab.shown
+    let over: u64 = 0
+    let (id, at): (ui.Id, u64) = (ui.NO_KEY, 0)
+    for m in decl.marks {
+        if m.value_len < 4 { continue }
+        let from = m.value_at.to_u64()
+        let b = decl.bytes.view_of()[from..from + 4]
+        if !(b[0] == 0xe2 && b[1] == 0x81 && b[2] == 0xa3) || !(b[3] == 0xe2 || b[3] == 109 || b[3] == 111) { continue }
+        let n = m.node.to_u64()
+        if n >= shown.presented.len() || shown.id[n] != decl.id[n] { continue }
+        if !inside(shown.presented[n], x, y) || !(shown.clip[n].w <= 0.0 && shown.clip[n].h <= 0.0 || inside(shown.clip[n], x, y)) { continue }
+        if b[3] != 0xe2 { if n > over { over = n } } else if n >= at { id = decl.id[n]; at = n }
+    }
+    if at < over { (ui.NO_KEY, 0) } else { (id, at) }
+}
+
+priv fn said<Msg>(scene: ui.Scene<Msg>, id: ui.Id) -> (str, str) {
+    let decl = scene.slab.v.decl
+    for m in decl.marks {
+        if m.value_len < 6 || decl.id[m.node.to_u64()] != id { continue }
+        let from = m.value_at.to_u64()
+        if decl.bytes.view_of()[from] != 0xe2 || decl.bytes.view_of()[from + 3] != 0xe2 { continue }
+        let all = std.text.from_utf8_lossy(decl.bytes.view_of()[from + 6..from + m.value_len.to_u64()])
+        let cut = std.text.find_sub_in(all, 0, all.len, NOTE) ?? all.len
+        return (all[0..cut].clone(), if cut < all.len { all[cut + 3..all.len].clone() } else { "" })
+    }
+    ("", "")
+}
+
+/// Put on what covers the window while it's there, a dialog's shade: what's under it has no tips.
+pub fn cover<Msg>(mut v: ui.View<Msg>) { v.describe(0, "${NOTE}o   ") }
+
+/// The tip that's showing, last of all in every window's root.
+pub fn tips<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>) {
+    let t = k.tip
+    if !t.shown || t.window != v.window { return }
+    let room = v.vp()
+    let size = SMALL
+    let line = lead(l, size)
+    let most = std.num.min<f32>(400.0 * l.text, room.w - EDGE * 2.0 - 12.0)
+    let keys = if t.keys == "" { 0.0 } else { std.f32.ceil(l.width(mut v, t.keys, 9.0)) + 9.0 }
+    // Broken where it's too long, and where it's more than a line itself.
+    let lines: Vec<str> = []
+    let wide: f32 = 0.0
+    for part in t.words.split("\n") { broken(l, mut v, part, size, most - keys, mut lines) }
+    for s in lines { wide = std.num.max<f32>(wide, std.f32.ceil(l.width(mut v, s, size))) }
+    let (w, h) = (wide + keys + 12.0, line * lines.len().to_f32() + 3.0)
+    // Beside what it's for, never over it: under it, else over it.
+    let tall = t.at.h > 60.0
+    let y = if tall { t.y + 14.0 } else { t.at.y + t.at.h + 5.0 }
+    if y + h > room.h - 4.0 { y = (if tall { t.y } else { t.at.y }) - h - 5.0 }
+    let x = std.f32.round(std.num.clamp<f32>(t.x + 10.0, 4.0, std.num.max<f32>(room.w - w - 4.0, 4.0)))
+    y = std.f32.round(std.num.max<f32>(y, 4.0))
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let c = l.c
+    let box = v.style(ui.Style { bg: .Some(c.dialog_bg_color), radius: l.control() })
+    let ink = v.style(ui.Style { color: .Some(look.mix(c.dialog_bg_color, c.window_fg_color, c.window_fg_color.a)), font: l.font(size) })
+    let dim = v.style(ui.Style { color: .Some(look.mix(c.dialog_bg_color, c.window_fg_color, c.window_fg_color.a * 0.55)), font: l.font(9.0), text_align: .Some(.Right) })
+    v.stack("kit-tip", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over, pad: pads(x, y, 0.0, 0.0) }) { mut v =>
+        shadow(l, mut v, w, h, 6.0, false)
+        v.stack("box", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: ui.Insets.xy(6.0, 1.5) }) { mut v =>
+            v.col("words", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => for i in 0..lines.len() { v.text_box("${i}", lines[i], .Fixed(wide), .Fixed(line), ink) } }
+            if keys > 0.0 { v.text_box("keys", t.keys, .Fixed(w - 12.0), .Fixed(line), dim) }
+        }
+    }
+}
+
+/// `s` in lines no wider than `most`, broken at spaces.
+priv fn broken<Msg>(l: look.Look, mut v: ui.View<Msg>, s: str, size: f32, most: f32, mut out: Vec<str>) {
+    let row = ""
+    for w in s.split(" ") {
+        let to = if row == "" { w.clone() } else { "${row} ${w}" }
+        if row != "" && l.width(mut v, to, size) > most { out.push(row); row = w.clone() } else { row = to }
+    }
+    out.push(row)
+}

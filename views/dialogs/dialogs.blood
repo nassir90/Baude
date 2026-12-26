@@ -1,0 +1,156 @@
+/// Hosts, access, dependencies, mesh versions and the other dialogs.
+namespace views.dialogs
+
+pub enum Msg {
+    None
+    /// A dialog's Cancel or Close.
+    Shut
+    /// The person pressed the button that does it: only these send a host anything (restart.blood).
+    Quit
+    RestartApp
+    RestartHost { host: str, now: bool }
+    /// A chat a restart waits for, shown.
+    See { host: str, id: str }
+    /// A restart is due to be asked again, or Mesh to be looked at.
+    Tick
+    /// Mesh's: these hosts put on the newest code; and what a row's buttons ask first.
+    Update(Vec<str>)
+    AskRestart(str)
+    Details(str)
+    AskRemove(str)
+    Remove(str)
+    RenameHost(str)
+    /// Changelog's Show N more, and a commit pressed in Mesh.
+    AllCommits
+    Commit(str)
+    /// A key or a press in the open question's box, its caret, and its answer.
+    Typed(ui.InputEvent)
+    Blink(u64)
+    Named
+    /// This app's own update (update.blood): looked at again, Check for Updates or Retry, Update, Restart & Update, and its release notes.
+    UpdatesTick
+    ApartDue
+    UpdatesCheck
+    UpdateAsk
+    UpdateGo
+    UpdateNotes
+    /// Open a folder on a host: a row, a key or its button.
+    Folder(FolderDo)
+    /// This phone's page and its key (phone.blood).
+    Phone(PhoneDo)
+}
+
+/// What's pressed on This phone. `Trust`: Yes to a host's key.
+pub enum PhoneDo { Copy, Read, AskNew, Make, AskName, Open(str), Trash(str), Restore(str), Trust(client.SeenKey) }
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State {
+    restarts: client.Restarts = client.Restarts {}, log: Log = Log {}, held: str = ""
+    /// The hosts whose restart is kept paused after See Thread, while the chat's looked at: said by the health light, till its dialog is
+    /// opened again and closed, or it waits no longer.
+    pub paused: Vec<str> = []
+}
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat {
+    /// The box of the question that has one.
+    field: kit.Field = kit.Field {}
+    folders: Folders = Folders {}
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match move m {
+        .None => {}
+        .Shut => { let _ = s.shut(at) }
+        .Quit => { let _ = s.shut(at); quit(mut s) }
+        .RestartApp => { let _ = s.shut(at); restart_app(mut s) }
+        .RestartHost { host, now } => { let _ = s.shut(at); restart_host(mut s, host, now) }
+        .See { host, id } => { keep_paused(mut s); let _ = s.shut(at); s.show(at, views.Page.chat(host, id)) }
+        .Tick => restarts_due(mut s)
+        .Update(hosts) => update(mut s, hosts)
+        .AskRestart(host) => open_waiting(mut s, at, host, false)
+        .Details(host) => open_waiting(mut s, at, host, true)
+        .AskRemove(host) => ask_first(mut s, at, "remove", host)
+        .Remove(host) => { let _ = s.shut(at); s.app.remove_host(host) }
+        .RenameHost(host) => ask_name(mut s, at, host)
+        .AllCommits => { s.areas.dialogs.log.all = true }
+        .Commit(sha) => open_changelog(mut s, at, sha)
+        .Typed(ev) => if folder_for(s, at) is .Some(_) { folder_typed(mut s, at, move ev, mut cmds) } else { name_typed(mut s, at, move ev, mut cmds) }
+        .Folder(x) => { folder_does(mut s, at, x); blink_name(mut s, at, mut cmds) }
+        .Blink(ns) => name_blinked(mut s, at, ns, mut cmds)
+        .Named => if naming_phone(s, at) { phone_named(mut s, at) } else { named(mut s, at) }
+        .Phone(x) => phone_does(mut s, at, x)
+        .UpdatesTick => updates_tick(mut s)
+        .ApartDue => { s.touch(.Composer); s.touch(.Chat) }
+        .UpdatesCheck => updates_check(mut s)
+        .UpdateAsk => update_ask(mut s, at)
+        .UpdateGo => { let _ = s.shut(at); let next = s.app.updates.go(); updates_next(mut s, move next) }
+        .UpdateNotes => if s.app.updates.ready() is .Some(r) { s.app.out.push(client.Out { kind: .Url, data: r.page.clone() }) }
+    }
+}
+
+/// What this area asked for with `s.app.ask(…, .Dialogs, tag, …)` or `s.app.call(.Dialogs, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) { let (at, what) = views.asked(r.tag); if what.starts_with("log ") { log_read(mut s, r) } else if what.starts_with("folders ") { folders_came(mut s, at, what, r) } else if what == "paste" && s.seated(at) { pasted(mut s, at, r) } else if r.tag.starts_with("update ") { updates_told(mut s, r) } else if r.tag == "apart" { apart_told(mut s, r) } else if r.tag == "restart app" { app_restarts(mut s, r) } else if r.tag == "quit" || r.tag == "update" || r.tag.starts_with("restart ") { restart_said(mut s, r) } }
+
+/// Something a host said that nobody asked for. Call `s.touch(.Dialogs)` if it changes what's drawn.
+/// The phone's shell says Update was pressed outside the app's pages.
+pub fn heard(mut s: views.Model, h: client.Heard) { if h.host == client.SHELL && h.op == "update" { updates_tick(mut s) } }
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == PHONE_PAGE { phone_page(s, at, room, mut v) }
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match o.what {
+        "quit" => quit_dialog(s, o, room, mut v)
+        "update app" => update_dialog(s, o, room, mut v)
+        "restart" => app_dialog(s, o, room, mut v)
+        "daemon" | "waiting" => host_dialog(s, o, room, mut v)
+        "changelog" => changelog_dialog(s, o, room, mut v)
+        "mesh" => mesh_dialog(s, o, room, mut v)
+        "remove" => remove_dialog(s, o, room, mut v)
+        "name" => name_dialog(s, o, room, mut v)
+        "host_folder" => folder_dialog(s, o, room, mut v)
+        "new_key" => new_key_dialog(s, o, room, mut v)
+        "phone_name" => phone_name_dialog(s, o, room, mut v)
+        "host_key" => host_key_dialog(s, o, room, mut v)
+        _ => {}
+    }
+}
+
+/// What's in a menu it named with `views.menu(at, .Dialogs, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "mesh" { mesh_closed(mut s) } else if o.what == "waiting" { waiting_closed(mut s) } else if o.what == "host_key" { key_closed(mut s, o.id) } }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    page.what == "host_folder" && folder_after(mut s, at, mut w, t_ns)
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = s.now(); if page.what == PHONE_PAGE { views.Title { text: words.this_phone.title(), icon: .Phone } } else { views.Title {} } }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

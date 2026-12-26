@@ -1,0 +1,39 @@
+/// RTP's header (RFC 3550): the numbers a call's packets of sound go by.
+namespace daemon.peer
+
+/// The largest packet Opus makes.
+const OPUS_MOST: u64 = 1275
+/// 20 ms, at Opus's 48 kHz.
+const PACKET_TIME: u32 = 960
+
+struct Sound {
+    ssrc: u32
+    seq: u32
+    time: u32
+    begun: bool = false
+}
+
+/// The next packet: its header, and `opus` after it.
+fn Sound.packet(mut s: Sound, kind: u32, opus: [u8]) -> Vec<u8> {
+    // (the first of its talk is marked)
+    let out: Vec<u8> = [128, ((kind & 127) | (if s.begun { 0u32 } else { 128 })).to_u8(), (s.seq >> 8).to_u8(), (s.seq & 255).to_u8()]
+    for x in [s.time, s.ssrc] { for by in [24u32, 16, 8, 0] { out.push(((x >> by) & 255).to_u8()) } }
+    for b in opus { out.push(b) }
+    s.begun = true
+    s.seq = (s.seq + 1) & 0xffff
+    s.time = ((s.time.to_u64() + PACKET_TIME.to_u64()) & 0xffff_ffff).to_u32()
+    out
+}
+
+/// What a packet of that kind carries, past whom it's of, its extension and what fills it up; nothing if it isn't one.
+fn payload(m: [u8], kind: u32) -> [u8] {
+    if m.len < 12 || (m[0] >> 6) != 2 || (m[1] & 127).to_u32() != kind { return m[0..0] }
+    let from = 12 + (m[0] & 15).to_u64() * 4
+    if (m[0] & 16) != 0 {
+        if from + 4 > m.len { return m[0..0] }
+        from += 4 + ((m[from + 2].to_u64() << 8) | m[from + 3].to_u64()) * 4
+    }
+    let to = m.len
+    if (m[0] & 32) != 0 { let fill = m[to - 1].to_u64(); if fill == 0 || fill > to { return m[0..0] }; to -= fill }
+    if from >= to { m[0..0] } else { m[from..to] }
+}

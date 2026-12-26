@@ -1,0 +1,43 @@
+namespace daemon.machine
+
+fn pulls_in(t: str) -> Vec<PullNamed> { let out: Vec<PullNamed> = []; pulls_named(mut out, t); out }
+
+test "the pull requests a text names" {
+    assert pulls_in("As #12 says, and https://github.com/example/shop/pull/7#x") == [PullNamed { repo: "", number: 12 }, PullNamed { repo: "example/shop", number: 7 }]
+    assert pulls_in("a#1 &#39; #12-a #1234567 #12345678 #3.") == [PullNamed { repo: "", number: 1234567 }, PullNamed { repo: "", number: 3 }]
+    assert without_code("a `#1` b ```\n#2\n``` c `d\n#3") == "a   b   c `d\n#3"
+}
+
+test "commands that run git" {
+    assert runs_git("cd a && git push") && runs_git("gh pr list") && !runs_git("digit x") && !runs_git("cat .git")
+}
+
+test "what git says it did" {
+    let c = ChatRead {}
+    c.answer("git commit; git push; gh pr create", "t1", "[topic abcdef1] Fix it\n[main (root-commit) 1234567] One\n[detached HEAD abcdef1] no\n   1234567..89abcde  topic -> origin/topic\n * [new branch]      fresh -> fresh\nUpdating 1234567..89abcde\nhttps://github.com/example/shop/pull/12\n")
+    let said = ["${e.kind} ${e.branch} ${e.sha} ${e.subject}" for e in c.events]
+    assert said == ["commit topic abcdef1 Fix it", "commit main 1234567 One", "push origin/topic 89abcde pushed topic to origin/topic",
+        "push fresh  pushed fresh to fresh", "merge  89abcde fast-forwarded to 89abcde", "pr   opened #12"]
+    assert c.worked() == ["topic", "main", "origin/topic", "fresh"]
+    assert c.events[5].url == "https://github.com/example/shop/pull/12"
+}
+
+test "a chat is read on from where it was" {
+    provide { std.sys.MemFs } {
+        let call = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"As #12 says\"},{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"git commit -m x\"}}]}}"
+        let answer = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"[topic abcdef1] Fix it\\n 1 file changed\"}]}}"
+        std.sys.Fs.write_atomic("/chat.jsonl", "${call}\n${answer[0..40]}")?
+        let c = ChatRead {}
+        c.read("/chat.jsonl")
+        assert c.events.len() == 0 && c.links == [PullNamed { repo: "", number: 12 }]
+        std.sys.Fs.write_atomic("/chat.jsonl", "${call}\n${answer}\n")?
+        for _ in 0..2 {
+            c.read("/chat.jsonl")
+            assert c.worked() == ["topic"] && c.events[0].subject == "Fix it" && c.events[0].call == "t1" && c.links.len() == 1
+        }
+        // (cut short: begun again)
+        std.sys.Fs.write_atomic("/chat.jsonl", "${call}\n")?
+        c.read("/chat.jsonl")
+        assert c.events.len() == 0
+    }
+}

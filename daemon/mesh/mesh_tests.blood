@@ -1,0 +1,552 @@
+/// Whole meshes in memory: each host a `Mesh`, what each says to be done done between them.
+namespace daemon.mesh
+
+struct SimEnd { host: u64, wire: u64 }
+/// A wire between two hosts. Its second end answers a hello, and takes a join, as a host's served connection does.
+struct SimWire { a: SimEnd, b: SimEnd, joined: bool = false }
+
+struct Sim {
+    hosts: Vec<Mesh> = []
+    wires: Vec<SimWire> = []
+    /// Hosts nobody gets to.
+    down: Vec<u64> = []
+    /// What each host was told past its links, in order ("1 given …").
+    log: Vec<str> = []
+    /// Who last opened a connection to a host here.
+    origins: Vec<MeshOrigin> = []
+    files: Vec<(u64, str, str)> = []
+    /// Members that linked with a shell where they linked to.
+    shells: Vec<str> = []
+    clock: f64 = 0.0
+}
+
+const SIM_WALL: f64 = 1700000000.0
+
+fn sim_id(n: u64) -> str { "${n + 1}0000000-0000-4000-8000-00000000000${n + 1}" }
+
+fn sim_host(n: u64) -> Mesh {
+    let m = Mesh { id: sim_id(n), name: "host$n", group: "test", host: "host$n.local", key: key_of(n.to_u8() + 1), given: true, wall: SIM_WALL }
+    m.publish()
+    m
+}
+
+fn Sim.of(n: u64) -> Sim { Sim { hosts: [sim_host(i) for i in 0..n] } }
+
+fn sim_place(n: u64) -> wire.Where { wire.Where { via: .Unix, path: .Some("/sim/$n") } }
+
+/// `a` told to link to `b`, over a socket.
+fn Sim.link(mut s: Sim, a: u64, b: u64) needs { std.sys.Random } {
+    assert s.hosts[a].make_link(sim_place(b), "there") == ""
+    s.settle()
+}
+
+fn Sim.connect(mut s: Sim, a: u64, wired: u64, at: str, met: bool) needs { std.sys.Random } {
+    let words = at.split(if met { ":" } else { "/" })
+    let b = (std.num.parse_u64(words[words.len() - 1]) ?? 99) % 5000
+    if b >= s.hosts.len() || s.down.contains(b) || s.down.contains(a) { return s.hosts[a].wire_closed(wired, "Connection refused (os error 61)", false) }
+    let there = s.hosts[b].token()
+    s.wires.push(SimWire { a: SimEnd { host: a, wire: wired }, b: SimEnd { host: b, wire: there }, joined: met })
+    if met { s.hosts[b].met(there) }
+    s.hosts[a].wire_opened(wired)
+}
+
+/// A line written at one end read at the other.
+fn Sim.say(mut s: Sim, from: u64, wired: u64, line: str) needs { std.sys.Random } {
+    let .Some(i) = s.wires.find_index({ w => w.a.host == from && w.a.wire == wired || w.b.host == from && w.b.wire == wired }) else { return }
+    let second = s.wires[i].a.host == from && s.wires[i].a.wire == wired
+    let (host, there) = if second { (s.wires[i].b.host, s.wires[i].b.wire) } else { (s.wires[i].a.host, s.wires[i].a.wire) }
+    if !second || s.wires[i].joined { return s.hosts[host].wire_line(there, line) }
+    if line.starts_with("{\"op\":\"hello\"") {
+        let hello = s.hosts[host].hello().write()
+        let back = s.wires[i].a.wire
+        return s.hosts[from].wire_line(back, "{\"op\":\"hello\",\"server\":$hello}")
+    }
+    s.wires[i].joined = true
+    s.hosts[host].join(there, line)
+}
+
+fn Sim.cut(mut s: Sim, host: u64, wired: u64) needs { std.sys.Random } {
+    let .Some(i) = s.wires.find_index({ w => w.a.host == host && w.a.wire == wired || w.b.host == host && w.b.wire == wired }) else { return }
+    let .Some(w) = s.wires.try_remove(i) else { return }
+    if w.a.host == host && w.a.wire == wired { s.hosts[w.b.host].wire_closed(w.b.wire, "", false) } else { s.hosts[w.a.host].wire_closed(w.a.wire, "", false) }
+}
+
+fn Sim.step(mut s: Sim, h: u64) -> bool needs { std.sys.Random } {
+    let todo = std.mem.take(mut s.hosts[h].todo)
+    let any = todo.len() > 0
+    for what in move todo {
+        match move what {
+            .Ssh { wire: w, dest, .. } => s.hosts[h].wire_closed(w, "ssh: Could not resolve hostname $dest: nodename nor servname provided, or not known", false)
+            .Socket { wire: w, path } => s.connect(h, w, path, false)
+            .Address { wire: w, at } => s.connect(h, w, at, true)
+            .Write { wire: w, text } => { for line in std.text.lines(text) { if line != "" { s.log_app(h, w, line); s.say(h, w, line) } } }
+            .Close { wire: w } => s.cut(h, w)
+            .End { wire: w } => s.cut(h, w)
+            .Serve { here, origin } => { s.log.push("$h serves ${origin.member == "" }"); s.origins.push(move origin); let _ = here }
+            .Given { here, line } => { s.log.push("$h given $line"); s.hosts[h].says(here, "{\"op\":\"answer\",\"by\":$h}") }
+            .HangUp { .. } => s.log.push("$h hangs up")
+            .Opened { here } => { s.log.push("$h opened"); s.hosts[h].says(here, "{\"op\":\"ask\",\"by\":$h}") }
+            .Line { line, .. } => s.log.push("$h told $line")
+            .Closed { why, .. } => s.log.push("$h closed $why")
+            .Keep { file, text } => s.kept(h, file, text)
+            .KeepSecret { file, text } => s.kept(h, file, text)
+            .Admit { operator, level, member, by } => if by == "" { s.shells.push("$h $level $operator$member") } else { s.log.push("$h admits $operator $level $member $by") }
+            .Joined { why, .. } => s.log.push("$h joined $why")
+            .Unlinked { member, by } => s.log.push("$h unlinked $member by $by")
+            _ => {}
+        }
+    }
+    for w in [l.wire for l in s.hosts[h].links] {
+        loop {
+            let out = std.bytes.Bytes.with_capacity(LINK_PIECE)
+            s.hosts[h].fill(w, 0, mut out)
+            if out.len() == 0 { break }
+            any = true
+            let said = try { out.to_str()?.clone() } catch { _ => "" }
+            for line in std.text.lines(said) { if line != "" { s.say(h, w, line) } }
+        }
+    }
+    any
+}
+
+/// What's written to an app's own connection (one with no wire to another host).
+fn Sim.log_app(mut s: Sim, h: u64, w: u64, line: str) { if w >= 900000 { s.log.push("$h app $line") } }
+
+fn Sim.kept(mut s: Sim, h: u64, file: str, text: str) {
+    s.files.retain({ f => f.0 != h || f.1 != file })
+    s.files.push((h, file.clone(), text.clone()))
+}
+
+fn Sim.file(s: Sim, h: u64, file: str) -> str {
+    for f in s.files { if f.0 == h && f.1 == file { return f.2.clone() } }
+    ""
+}
+
+fn Sim.settle(mut s: Sim) needs { std.sys.Random } {
+    for round in 0..400 {
+        let any = false
+        for h in 0..s.hosts.len() {
+            s.hosts[h].tick()
+            if s.step(h) { any = true }
+        }
+        if !any { return }
+    }
+    assert false
+}
+
+/// Time goes by, in steps of a second.
+fn Sim.wait(mut s: Sim, seconds: u64) needs { std.sys.Random } {
+    for i in 0..seconds {
+        s.clock += 1.0
+        for h in 0..s.hosts.len() {
+            s.hosts[h].now = s.clock
+            s.hosts[h].wall = SIM_WALL + s.clock
+            if s.down.contains(h) { continue }
+            for w in [l.wire for l in s.hosts[h].links] { if s.wires.any({ x => x.a.host == h && x.a.wire == w || x.b.host == h && x.b.wire == w }) { s.hosts[h].heard(w, s.clock, 0) } }
+        }
+        s.settle()
+    }
+}
+
+/// A host's gone: every wire of its cut, at both ends.
+fn Sim.lose(mut s: Sim, h: u64) needs { std.sys.Random } {
+    s.down.push(h)
+    let all = std.mem.take(mut s.wires)
+    for w in all {
+        if w.a.host != h && w.b.host != h { s.wires.push(w.clone()); continue }
+        s.hosts[w.a.host].wire_closed(w.a.wire, "", false)
+        s.hosts[w.b.host].wire_closed(w.b.wire, "", false)
+    }
+    s.settle()
+}
+
+fn Sim.sees(s: Sim, h: u64) -> Vec<str> { [s.hosts[h].name_of(m) for m in s.hosts[h].nearest()] }
+
+test "two hosts linked see each other, and keep each other's keys" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        assert s.sees(0) == ["host1"] && s.sees(1) == ["host0"]
+        assert s.hosts[0].pinned(sim_id(1)) == key_of(2).public && s.hosts[1].pinned(sim_id(0)) == key_of(1).public
+        assert s.shells == ["1 host_write ${sim_id(0)}"]
+        assert s.hosts[0].outs[0].state == .Linked && s.hosts[0].outs[0].id == sim_id(1)
+        // (remembered as it was made)
+        let again = sim_host(0)
+        again.load(MeshFiles { pins: s.file(0, "mesh-pins.json"), seen: s.file(0, "mesh-seen.json"), links: s.file(0, "links.json") }, [])
+        assert again.pinned(sim_id(1)) == key_of(2).public
+        assert again.outs.len() == 1 && again.outs[0].id == sim_id(1) && again.outs[0].name == "host1" && again.outs[0].place.path == .Some("/sim/1")
+    }
+}
+
+test "a member two links away is reached through the one between" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(3)
+        s.link(0, 1)
+        s.link(1, 2)
+        assert s.sees(0) == ["host1", "host2"] && s.sees(2) == ["host1", "host0"]
+        let asker = wire.Sender { name: .Some("Ada") }
+        let _ = s.hosts[0].reach(sim_id(2), .Some(asker), "", "")
+        s.settle()
+        assert s.log == ["2 serves false", "0 opened", "2 given {\"op\":\"ask\",\"by\":0}", "0 told {\"op\":\"answer\",\"by\":2}"]
+        assert s.origins[0].member == sim_id(0) && s.origins[0].verified && s.origins[0].operator == ""
+        let .Some(sender) = s.origins[0].sender.clone() else { assert false; return }
+        assert sender.name == .Some("Ada")
+        // (the one between is gone: the tunnel's told)
+        s.lose(1)
+        assert s.log.contains("0 closed the link to host1 dropped") && s.log.contains("2 hangs up")
+    }
+}
+
+test "an app's connection relayed to another member" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        s.hosts[0].relay(900001, "7", sim_id(1), .None, "", "")
+        s.settle()
+        assert s.log[1] == "0 app {\"op\":\"relayed\",\"req\":7,\"to\":\"${sim_id(1)}\"}"
+        s.hosts[0].wire_line(900001, "{\"op\":\"sessions\",\"req\":8}")
+        s.settle()
+        assert s.log.contains("1 given {\"op\":\"sessions\",\"req\":8}") && s.log.contains("0 app {\"op\":\"answer\",\"by\":1}")
+        s.hosts[0].wire_closed(900001, "", false)
+        s.settle()
+        assert s.log.contains("1 hangs up") && s.hosts[0].heres.len() == 0 && s.hosts[1].heres.len() == 0
+        // (nobody: said so, as a request's answered)
+        s.hosts[0].relay(900002, "9", "nobody", .None, "", "")
+        s.wait(60)
+        assert s.log[s.log.len() - 1].starts_with("0 app {\"op\":\"error\",\"req\":9,\"error\":\"nobody isn't in the mesh now\"")
+    }
+}
+
+test "a link that dropped is made again, and what waited for it goes on" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        s.lose(1)
+        assert s.sees(0).len() == 0 && s.hosts[0].outs[0].state == .Dropped && s.hosts[0].outs[0].error == "the link to host1 dropped"
+        let _ = s.hosts[0].reach(sim_id(1), .None, "", "")
+        s.wait(3)
+        assert s.log.len() == 0
+        s.down = []
+        s.wait(12)
+        assert s.sees(0) == ["host1"] && s.log.contains("0 opened")
+    }
+}
+
+test "a member that's deactivated is linked to nothing here till it's activated" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        assert s.hosts[0].change(.Deactivate, wire.Where {}, sim_id(1))
+        s.settle()
+        assert s.sees(0).len() == 0 && s.sees(1).len() == 0 && s.hosts[0].outs[0].state == .Inactive
+        // (nor by a link from there)
+        assert s.hosts[1].make_link(sim_place(0), "there") == ""
+        s.settle()
+        assert s.hosts[1].outs[0].error == "deactivated on host0"
+        assert s.file(0, "links.json").contains("\"active\":false") && s.file(0, "links.json").contains("\"inactive\":[\"${sim_id(1)}\"]")
+        assert s.hosts[0].change(.Activate, wire.Where {}, sim_id(1))
+        s.settle()
+        assert s.sees(0) == ["host1"]
+        assert !s.hosts[0].change(.Activate, wire.Where {}, sim_id(5))
+    }
+}
+
+test "one that's unlinked is forgotten, key and all" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        assert s.hosts[0].change(.Unlink, sim_place(1), "")
+        s.settle()
+        assert s.sees(0).len() == 0 && s.hosts[0].outs.len() == 0 && s.hosts[0].pinned(sim_id(1)) == ""
+        assert s.hosts[0].unlinked == [sim_id(1)]
+    }
+}
+
+test "a host with another key than the one it had isn't linked" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        s.lose(1)
+        s.down = []
+        s.hosts[1].key = key_of(77)
+        s.wait(20)
+        assert s.sees(0).len() == 0
+        assert s.hosts[0].outs[0].error.starts_with("host1 has another key than the one it was first linked with")
+    }
+}
+
+test "members learned of through another are linked straight, each end proved by its key" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(3)
+        for i in 0..3 { s.hosts[i].listening(["127.0.0.1:${5000 + i}"]) }
+        s.link(0, 1)
+        s.link(1, 2)
+        s.wait(8)
+        assert s.sees(0) == ["host1", "host2"] && s.hosts[0].links.len() == 2 && s.hosts[2].links.len() == 2
+        // (so the one between may go)
+        s.lose(1)
+        assert s.sees(0) == ["host2"] && s.sees(2) == ["host0"]
+        assert s.file(0, "links.json").contains("\"found\":[{\"id\":\"${sim_id(2)}\"")
+    }
+}
+
+test "a stranger at its own address is told nothing and turned away" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        s.hosts[0].met(900005)
+        s.hosts[0].wire_line(900005, meet_line("stranger", "0123456789abcdef").trim())
+        s.settle()
+        assert s.log == ["0 app {\"nonce\":\"\",\"sig\":\"\",\"error\":\"not known on host0 yet\"}"]
+        // (nor one that says it's a member it isn't)
+        s.log = []
+        s.hosts[0].met(900006)
+        s.hosts[0].wire_line(900006, meet_line(sim_id(1), "0123456789abcdef").trim())
+        s.settle()
+        s.hosts[0].wire_line(900006, met_line(key_of(9).sign("anything")).trim())
+        s.settle()
+        assert s.log.len() == 2 && s.log[1].contains(NOT_WHO) && s.hosts[0].meetings.len() == 0
+    }
+}
+
+test "a tunnel's opened by who signed it, once, or not at all" {
+    let m = sim_host(0)
+    let _ = m.pin(wire.HostHello { id: sim_id(1), key: .Some(key_of(2).public.clone()) })
+    let signed = signed_body(sim_id(0), sim_id(1), SIM_WALL.to_i64(), "0123456789abcdef", .None, MeshActs {})
+    let open = MeshOpen { to: .Some(sim_id(0)), r#from: .Some(sim_id(1)), signed: .Some(signed.clone()), sig: .Some(key_of(2).sign(signed)) }
+    let .Some(o) = m.opener(open) else { assert false; return }
+    assert o.verified && o.member == sim_id(1)
+    assert m.opener(open).is_none()
+    let unsigned = open.clone()
+    unsigned.signed = .None
+    assert m.opener(unsigned).is_none()
+    let late = signed_body(sim_id(0), sim_id(1), SIM_WALL.to_i64() - 1000, "1123456789abcdef", .None, MeshActs {})
+    assert m.opener(MeshOpen { to: .Some(sim_id(0)), r#from: .Some(sim_id(1)), signed: .Some(late.clone()), sig: .Some(key_of(2).sign(late)) }).is_none()
+    let other = signed_body(sim_id(0), sim_id(1), SIM_WALL.to_i64(), "2123456789abcdef", .None, MeshActs {})
+    assert m.opener(MeshOpen { to: .Some(sim_id(0)), r#from: .Some(sim_id(1)), signed: .Some(other.clone()), sig: .Some(key_of(3).sign(other)) }).is_none()
+    // (one whose key isn't known is said to be, and gets nothing)
+    let new = signed_body(sim_id(0), sim_id(2), SIM_WALL.to_i64(), "3123456789abcdef", .None, MeshActs {})
+    let .Some(n) = m.opener(MeshOpen { to: .Some(sim_id(0)), r#from: .Some(sim_id(2)), signed: .Some(new.clone()), sig: .Some(key_of(3).sign(new)) }) else { assert false; return }
+    assert !n.verified
+}
+
+test "whose each machine is goes round with its record, and opens as them" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(3)
+        let ada = operator_id(key_of(7).public)
+        assert s.hosts[0].take_card(sim_id(0), .Some(ada_card(sim_id(0), key_of(1))))
+        s.hosts[0].publish()
+        s.link(0, 1)
+        s.link(1, 2)
+        assert s.hosts[2].operator_of(sim_id(0)) == ada && s.hosts[2].machines_of(ada) == [sim_id(0)]
+        let _ = s.hosts[0].reach(sim_id(2), .None, ada, "ask")
+        s.settle()
+        assert s.origins[0].operator == ada && s.origins[0].acting == ada && s.origins[0].most == "ask"
+        // (and it's kept, as it was signed)
+        let again = sim_host(2)
+        again.load(MeshFiles { pins: s.file(2, "mesh-pins.json"), operators: s.file(2, "operators.json") }, [])
+        assert again.operator_of(sim_id(0)) == ada && again.had_card(sim_id(0)) && !again.had_card(sim_id(1))
+        // (one of a member whose key isn't: whoever came by its id would be Ada's)
+        let lost = sim_host(2)
+        lost.load(MeshFiles { operators: s.file(2, "operators.json") }, [])
+        assert !lost.had_card(sim_id(0)) && lost.todo.any({ d => d is .Keep { file, text } && file == "operators.json" && !text.contains(sim_id(0)) })
+    }
+}
+
+test "an invitation lets one new machine in, at its level, once" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        let ada = operator_id(key_of(7).public)
+        assert s.hosts[0].invite("host_read", ada).2 == words.operators.none_yet()
+        let _ = s.hosts[0].take_card(sim_id(0), .Some(ada_card(sim_id(0), key_of(1))))
+        assert s.hosts[0].invite("host_read", ada).2 == words.operators.no_address()
+        s.hosts[0].listening(["127.0.0.1:5000"])
+        let (text, until, why) = s.hosts[0].invite("host_read", ada)
+        assert why == "" && until > SIM_WALL.to_i64()
+        let .Some(code) = InviteCode.read(text, true) else { assert false; return }
+        s.settle()
+        let sam = key_of(8)
+        let guest = s.hosts[1].hello()
+        guest.operator = .Some(card_taken(card_made(sam, CardSaid { operator: operator_id(sam.public), key: sam.public.clone(), name: "Sam" }, sim_id(1), key_of(2).public, 5.0), key_of(2)))
+        let nonce = "0123456789abcdef"
+        let hello = invited_line(guest, nonce, code.invite, invite_proof(code.secret, sim_id(0), sim_id(1), key_of(2).public, nonce))
+        // (somebody who's seen the line, without the key it names)
+        s.hosts[0].met(900001)
+        s.hosts[0].wire_line(900001, hello.trim())
+        s.settle()
+        s.hosts[0].wire_line(900001, met_line(key_of(9).sign("x")).trim())
+        s.settle()
+        assert s.hosts[0].invites.len() == 1 && s.hosts[0].pinned(sim_id(1)) == ""
+        s.log = []
+        s.hosts[0].met(900002)
+        s.hosts[0].wire_line(900002, hello.trim())
+        s.settle()
+        let theirs = daemon.text_at(std.json.Cursor.new(s.log[0].replace("0 app ", "")), "nonce")
+        s.hosts[0].wire_line(900002, met_line(key_of(2).sign(meeting_text("dialer", sim_id(0), sim_id(1), nonce, theirs))).trim())
+        s.settle()
+        assert s.log.contains("0 admits ${operator_id(sam.public)} host_read ${sim_id(1)} $ada")
+        assert s.hosts[0].invites.len() == 0 && s.hosts[0].pinned(sim_id(1)) == key_of(2).public && s.file(0, "operator-invites.json") == "{}"
+        s.log = []
+        s.hosts[0].met(900003)
+        s.hosts[0].wire_line(900003, hello.trim())
+        s.settle()
+        assert s.log[0].contains(wire.quoted(words.operators.bad_code()))
+    }
+}
+
+test "a code given to somebody makes their machine a member" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        let ada = operator_id(key_of(7).public)
+        let sam = key_of(8)
+        let _ = s.hosts[0].take_card(sim_id(0), .Some(ada_card(sim_id(0), key_of(1))))
+        s.hosts[0].listening(["127.0.0.1:5000"])
+        let (text, _, _) = s.hosts[0].invite("baude_write", ada)
+        assert s.hosts[1].use_invite("nonsense").1 == words.operators.bad_code()
+        assert s.hosts[1].use_invite(text).1 == words.operators.none_yet()
+        let _ = s.hosts[1].take_card(sim_id(1), .Some(card_taken(card_made(sam, CardSaid { operator: operator_id(sam.public), key: sam.public.clone(), name: "Sam" }, sim_id(1), key_of(2).public, 5.0), key_of(2))))
+        assert s.hosts[1].use_invite("nonsense").1 == words.operators.bad_code()
+        assert s.hosts[1].use_invite(text).1 == ""
+        s.settle()
+        assert s.shells.len() == 0
+        assert s.log == ["0 admits ${operator_id(sam.public)} baude_write ${sim_id(1)} $ada", "1 joined "]
+        assert s.sees(0) == ["host1"] && s.sees(1) == ["host0"]
+        assert s.hosts[1].operator_of(sim_id(0)) == ada && s.hosts[0].operator_of(sim_id(1)) == operator_id(sam.public)
+        // (it's good once)
+        let c = sim_host(2)
+        let mina = key_of(9)
+        let _ = c.take_card(sim_id(2), .Some(card_taken(card_made(mina, CardSaid { operator: operator_id(mina.public), key: mina.public.clone(), name: "Mina" }, sim_id(2), key_of(3).public, 5.0), key_of(3))))
+        s.hosts.push(move c)
+        s.log = []
+        assert s.hosts[2].use_invite(text).1 == ""
+        s.settle()
+        assert s.log == ["2 joined ${words.operators.bad_code()}"]
+        assert s.hosts[2].pinned(sim_id(0)) == "" && s.hosts[2].outs.len() == 0 && s.sees(0) == ["host1"]
+        // (the link's kept as any straight one is)
+        s.lose(1)
+        s.down = []
+        s.wait(20)
+        assert s.sees(1) == ["host0"]
+    }
+}
+
+test "an isolated host dials nothing and takes nobody" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.hosts[0].isolated = true
+        s.hosts[0].dir = "/tmp/x"
+        assert s.hosts[0].make_link(sim_place(1), "there").contains("in no mesh")
+        s.link(1, 0)
+        assert s.hosts[1].outs[0].error.contains("/tmp/x rather than") && s.sees(0).len() == 0
+    }
+}
+
+test "links a test host left behind aren't tried again" {
+    let m = sim_host(0)
+    m.load(MeshFiles { links: "{\"links\":[{\"where\":{\"via\":\"unix\",\"path\":\"/gone/s\"}},{\"where\":{\"via\":\"unix\",\"path\":\"/gone/t\"},\"id\":\"a\"},{\"where\":{\"via\":\"ssh\",\"dest\":\"box\"},\"active\":false},{\"where\":{\"via\":\"ssh\",\"dest\":\"-oProxyCommand=x\"}}],\"inactive\":[\"b\",\"../c\"]}" }, ["/gone/s", "/gone/t"])
+    assert [place_said(o.place) for o in m.outs] == ["/gone/t", "box"]
+    assert m.outs[1].state == .Inactive && m.inactive == ["b"]
+}
+
+fn place_said(w: wire.Where) -> str { MeshPlace.At { place: w.clone() }.said() }
+
+test "a member not reached for a week is forgotten, whose it was too, unless a level names it" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        let _ = s.hosts[1].take_card(sim_id(1), .Some(ada_card(sim_id(1), key_of(2))))
+        s.link(1, 0)
+        s.lose(1)
+        assert s.hosts[0].pinned(sim_id(1)) != ""
+        s.hosts[0].wall += KEEP_FOUND_S + 7200.0
+        s.hosts[0].now += KEEP_FOUND_S + 7200.0
+        s.hosts[0].ruled = [sim_id(1)].to_vec()
+        s.hosts[0].reroute()
+        assert s.hosts[0].pinned(sim_id(1)) != "" && s.hosts[0].had_card(sim_id(1))
+        s.hosts[0].ruled = []
+        s.hosts[0].reroute()
+        assert s.hosts[0].pinned(sim_id(1)) == "" && !s.hosts[0].had_card(sim_id(1))
+        s.settle()
+        assert !s.file(0, "operators.json").contains(sim_id(1))
+    }
+}
+
+test "an unlinked machine isn't anybody's, and what its id was given goes" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        let ada = operator_id(key_of(7).public)
+        let _ = s.hosts[1].take_card(sim_id(1), .Some(ada_card(sim_id(1), key_of(2))))
+        s.link(0, 1)
+        assert s.hosts[0].operator_of(sim_id(1)) == ada
+        s.hosts[0].by = "sam"
+        assert s.hosts[0].change(.Unlink, sim_place(1), "")
+        assert !s.hosts[0].had_card(sim_id(1))
+        s.settle()
+        assert s.log.contains("0 unlinked ${sim_id(1)} by sam") && !s.file(0, "operators.json").contains(sim_id(1))
+    }
+}
+
+test "a link that always has more to send is there as long as some of it goes" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        s.link(0, 1)
+        let _ = s.hosts[0].reach(sim_id(1), .None, "", "")
+        s.settle()
+        let here = s.hosts[0].heres[0].token
+        for i in 0..80 { s.hosts[0].says(here, "{\"op\":\"x\",\"text\":\"${"y".repeat(32000)}\"}") }
+        let (wired, link) = (s.hosts[0].links[0].wire, s.hosts[0].links[0].token)
+        // (32 KB taken between two looks, and as much written again: as many wait at each)
+        let waiting: u64 = 0
+        for i in 0..40 {
+            s.hosts[0].now += 0.5
+            let out = std.bytes.Bytes.new()
+            s.hosts[0].fill(wired, waiting, mut out)
+            waiting += out.len()
+            s.hosts[0].heard(wired, s.hosts[0].now, waiting)
+            assert waiting > 0 && s.hosts[0].link_at(link).is_some()
+            waiting -= std.num.min(waiting, LINK_PIECE)
+        }
+        // (none of it taken any more)
+        for i in 0..36 {
+            s.hosts[0].now += 0.5
+            let out = std.bytes.Bytes.new()
+            s.hosts[0].fill(wired, waiting, mut out)
+            waiting += out.len()
+            s.hosts[0].heard(wired, s.hosts[0].now, waiting)
+        }
+        assert s.hosts[0].link_at(link).is_none()
+    }
+}
+
+test "a chat with less than its machine opens nothing to a host that wouldn't hold it to that" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(3)
+        s.hosts[2].acts = false
+        s.link(0, 1)
+        s.link(1, 2)
+        // (through another that does, and straight)
+        for (from, most, acting) in [(0u64, "ask", ""), (1u64, "", "ada"), (0u64, "none", "ada")] {
+            s.log = []
+            let _ = s.hosts[from].reach(sim_id(2), .None, acting, most)
+            s.settle()
+            assert s.log == ["$from closed host2 runs older code that can't limit an agent: update it first"]
+        }
+        assert s.origins.len() == 0
+        let _ = s.hosts[0].reach(sim_id(2), .None, "", "")
+        let _ = s.hosts[0].reach(sim_id(1), .None, "", "ask")
+        s.settle()
+        assert s.origins.len() == 2 && s.log.contains("0 opened")
+        // (said by a word that isn't true, it isn't said)
+        let odd = peer_hello(std.json.Cursor.new("{\"id\":\"${sim_id(2)}\",\"acts\":\"true\"}"), false)
+        assert odd is .Some(h) && h.acts.is_none()
+    }
+}
+
+test "a machine that links over ssh gets its level by its own name, not its operator's" {
+    provide { std.sys.Random.Live } {
+        let s = Sim.of(2)
+        let _ = s.hosts[0].take_card(sim_id(0), .Some(ada_card(sim_id(0), key_of(1))))
+        s.link(0, 1)
+        assert s.hosts[1].operator_of(sim_id(0)) == operator_id(key_of(7).public)
+        assert s.shells == ["1 host_write ${sim_id(0)}"]
+    }
+}

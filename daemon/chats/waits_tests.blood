@@ -1,0 +1,23 @@
+namespace daemon.chats
+
+const DAY: f64 = 86_400.0
+
+fn told_of(chat: str, offset: i64, made: f64, followed: bool) -> Wait { Wait { chat: chat.clone(), offset, until: made + DAY, notify: true, key: .Some("$chat-$offset"), of_chat: true, followed } }
+
+fn kept(waits: Vec<Wait>, now: f64) -> Vec<str> { ["${w.chat} ${w.offset}" for w in kept_at_start(waits, |c: str| -> bool { c != "gone" }, "here", now)] }
+
+test "a host updated never replays a day of old waits" {
+    let now = 1_000_000.0
+    assert kept([told_of("a", i.to_i64() * 1000, now - 20_000.0 + i.to_f64() * 600.0, false) for i in 0..15], now).len() == 0
+    assert kept([told_of("a", 5, now - 120.0, false)], now) == ["a 5"] && kept([told_of("a", 5, now - 601.0, false)], now).len() == 0
+    assert kept([told_of("a", 5, now - 3600.0, true)], now) == ["a 5"] && kept([told_of("a", 5, now - 21_601.0, true)], now).len() == 0
+}
+
+test "of a waiter's waits on one chat only the latest is taken up" {
+    let now = 1_000_000.0
+    let far = told_of("gone", 7, now - 60.0, true)
+    far.host = .Some("other")
+    assert kept([told_of("a", 5, now - 300.0, true), told_of("a", 900, now - 60.0, true), told_of("a", 300, now - 120.0, true), far, told_of("gone", 1, now, true)], now) == ["a 900", "gone 7"]
+    // (its own calls' waits as they were, but for one that ran out)
+    assert kept([Wait { chat: "a", offset: 3, until: now + 60.0 }, Wait { chat: "a", offset: 2 }, Wait { chat: "a", offset: 1, until: now }], now) == ["a 3", "a 2"]
+}

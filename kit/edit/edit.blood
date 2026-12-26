@@ -1,0 +1,665 @@
+/// One editor for every place text is typed.
+///
+/// **Who carries the keys.** Blood's `platform_field` hands the whole field to the platform, which then draws and wraps it
+/// its own way: no chips, no live Markdown, a box that wraps unlike the page. So the text, its layout, its caret and its
+/// drawing are ours on every platform, on a plain node with `on_input`, and the platform is only asked for what it alone
+/// has: its input methods. That's one small helper each, all told the same (`kit.typing`: the text round the caret, what's
+/// being composed and where the caret is on screen) and all answering with the same events (`Composing`, `Text`, keys):
+///
+/// - Mac: Blood's window already is an NSTextInputClient, and hands composed text to a focused node once it's told where
+///   the caret is. It ignores the text to replace, which the accent popup, dictation and corrections give, and knows
+///   nothing of the text round the caret: `desktop/native/ime.m` adds both, and the spelling checker.
+/// - Web: `web/page/ime.js`, an unseen <textarea> at the caret holding the caret's own paragraph, so a phone's keyboard,
+///   its corrections and the candidate list have what they need.
+/// - Android: the same, with an unseen EditText (`android/java/org/bloodlang/ui/BloodEditor.java`), whose keyboard corrects as anywhere.
+///
+/// Fingers get their own handles on the selection: neither the page nor Android has text of ours to put its on.
+///
+/// **State** is `Edit`, the caller's. `Edit.apply` changes it by one event and says what the caller has to do (`Did`).
+/// It needs no window. Offsets are bytes of `Edit.text`.
+namespace kit
+
+/// What ↩ does. ⌘↩ sends in either, ⇧↩ breaks the line in either.
+@derive(Copy, Eq, Show)
+pub enum Enter { Breaks, Sends }
+
+/// What Tab does: moves list items and code in and out and is the caller's elsewhere, types a tab, or is always the caller's.
+@derive(Copy, Eq, Show)
+pub enum Tab { Lists, Types, Leaves }
+
+@derive(Copy, Eq, Show)
+pub struct Rules {
+    /// More than one line. A box without them turns line breaks into spaces.
+    pub lines: bool = true
+    pub enter: Enter = .Breaks
+    pub tab: Tab = .Leaves
+    /// Markdown is styled as it's typed, lists carry on, "- " is a bullet.
+    pub markdown: bool = false
+    pub read_only: bool = false
+    /// Misspelt words are marked, where the platform has a checker.
+    pub spell: bool = false
+    /// A word is a step to undo (Record's pages), not all that's typed without moving.
+    pub undo_words: bool = false
+    /// [[Page]] is a link, as on Record's pages and a Bot's.
+    pub pages: bool = false
+    /// A list is open over the box: ↑ ↓ ⇞ ⇟ ↩ and Tab are its (`Did.List`).
+    pub list: bool = false
+    /// ↑ on the first row and ↓ on the last leave the box (`Did.Out`) and don't go to the text's start and end.
+    pub leaves: bool = false
+    /// Keys let go and ⌘ ⇧ ⌥ ⌃ are handed to the app too (`Did.Pass`): one held down has a use of its own there.
+    pub ups: bool = false
+    /// It's in a page that scrolls itself (`kit.page`): a wheel it has no use of is handed on too (`Did.Pass`).
+    pub rolls: bool = false
+    pub mac: bool = true
+}
+
+/// One character to the caret, shown as a chip, sent as `text`.
+@derive(Eq)
+pub struct Atom { pub text: str, pub label: str, pub icon: str = "" }
+
+/// What the caller has to do about an event.
+@derive(Eq, Show)
+pub enum Did {
+    /// Not the box's.
+    Pass
+    /// The box's: the caret, the selection or the place scrolled to may be another.
+    Took
+    /// The text is another.
+    Changed
+    Send
+    Escape
+    /// ↑ past the first row, ↓ past the last: `x` is the caret's, from the box's left edge.
+    Out { down: bool, x: f32 }
+    Tab { back: bool }
+    /// A key for the list that's open over the box. Give it back with `Rules.list` off if the list doesn't want it.
+    List { key: ui.KeyIn }
+    /// Put `text` on the clipboard. The text is another when it was cut.
+    Copy { text: str, cut: bool }
+    /// Read the clipboard: its text to `Edit.paste`, its files and picture are the caller's.
+    Paste
+    /// Open the menu here, from the box's corner.
+    Menu { x: f32, y: f32 }
+    /// A press with ⌘ held on a link: where it goes. `at` is the text's byte there.
+    Link { at: u64, to: str }
+    /// Show the emoji and symbols (the Mac's shell does by itself).
+    Symbols
+    /// A press on an atom.
+    Atom { n: u64 }
+}
+
+/// The word being typed after a "/", "@" or whatever starts a list.
+@derive(Eq, Show)
+pub struct Trigger { pub from: u64, pub to: u64, pub sign: u8, pub query: str }
+
+@derive(Copy, Eq, Show)
+pub struct Span { pub from: u64, pub to: u64 }
+
+/// A misspelt word, or a slip of grammar, and what could stand there instead.
+@derive(Eq, Show)
+pub struct Slip { pub from: u64, pub to: u64, pub grammar: bool = false, pub fixes: Vec<str> = [] }
+
+@derive(Copy, Eq)
+enum StepKind { Type, Rub, Cut, Said, Other }
+
+struct Step { at: u64, gone: str, put: str, anchor: u64, caret: u64, anchor_to: u64, caret_to: u64, kind: StepKind, group: u64 }
+
+pub struct Edit {
+    /// As shown: bullets are bullets, an atom is one character. `Edit.value` is what's sent.
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// The caret stands at the end of the row before, not at the start of the one its offset begins.
+    pub before: bool = false
+    pub rules: Rules = Rules {}
+    pub focused: bool = false
+    /// Goes up with every change of the text.
+    pub rev: u64 = 1
+    /// What's being composed, a stretch of `text`.
+    pub composing: Option<Span> = .None
+    /// What a phone's keyboard is composing: words that are in the text already, as they were at `rev`.
+    marked: Option<(Span, u64)> = .None
+    pub atoms: Vec<Atom> = []
+    /// Marked by find, the one that's gone to, and what the platform's checker found (`Rules.spell`).
+    pub found: Vec<Span> = []
+    pub found_at: u64 = 0
+    pub slips: Vec<Slip> = []
+    /// Points from the text's top to the box's.
+    pub scroll: f32 = 0.0
+    /// The same from its left, for a box whose lines aren't wrapped.
+    pub across: f32 = 0.0
+    pub shape: kit.edit.Shape = kit.edit.Shape {}
+    /// What a screen reader calls the box, when its hint won't do.
+    pub name: str = ""
+    /// The caller's looks for stretches of the text, in order: `Edit.tint`.
+    pub tints: Vec<kit.edit.Tint> = []
+    /// Words in it that aren't the text's: `Edit.insert`.
+    puts: Vec<kit.edit.Put> = []
+    /// The pointer's shape over it. `Edit.points` says when it's to be another.
+    pub pointer: ui.PointerCursor = .Text
+    /// Room under lines: `Edit.leave`.
+    gaps: Vec<kit.edit.Gap> = []
+    pub laid: kit.edit.Laid = kit.edit.Laid {}
+    done: Vec<Step> = []
+    undone: Vec<Step> = []
+    group: u64 = 0
+    /// Whose words `Edit.say` last put in, and the step they're in.
+    says: u64 = 0
+    said: u64 = 0
+    /// The caret hasn't moved since the last step: typing goes on with it.
+    joined: bool = false
+    /// The column ↑ and ↓ keep to.
+    column: Option<f32> = .None
+    /// What ⌃K took, for ⌃Y.
+    killed: str = ""
+    grab: Option<Grab> = .None
+    /// The keys came with no press, and the caret may be past the box's end: the next tick shows it.
+    unseen: bool = false
+    clock: Clock = Clock {}
+}
+
+/// A press that's still down: what it selected, and how much at a time it goes on by.
+@derive(Copy)
+struct Grab { from: u64, to: u64, clicks: u32, x: f32, y: f32 }
+
+@derive(Copy)
+struct Clock { typed: u64 = 0, now: u64 = 0, asked: bool = false, beats: bool = false }
+
+pub fn Edit.new(text: str, rules: Rules) -> Edit {
+    let e = Edit { rules }
+    e.set(text)
+    e
+}
+
+const ATOM: u32 = 0xF0000
+
+fn clean(text: str, lines: bool) -> str {
+    let b: [u8] = text
+    let plain = true
+    for c in b { if (c < 32 && (c != 10 || !lines)) || c == 127 || c >= 0xf3 || c == 0xe2 { plain = false; break } }
+    if plain { return text.clone() }
+    let out = std.text.with_capacity(text.len)
+    let i: u64 = 0
+    while i < text.len {
+        let (c, n) = ui.utf8_scalar(b, i, text.len)
+        if c == 13 { if i + 1 >= text.len || b[i + 1] != 10 { out.push(if lines { "\n" } else { " " }) } }
+        else if c == 10 || c == 0x2028 || c == 0x2029 { out.push(if lines { "\n" } else { " " }) }
+        else if c == 9 { out.push(if lines { "\t" } else { " " }) }
+        else if c >= 32 && c != 127 && (c < ATOM || c > ATOM + 0xffff) { out.push(text[i..i + n]) }
+        i += n
+    }
+    out
+}
+
+/// Another text, from outside: a draft, a name to change. The caret is at its end and there's nothing to undo.
+pub fn Edit.set(mut e: Edit, text: str) {
+    let t = clean(text, e.rules.lines)
+    e.text = if e.rules.markdown { kit.edit.with_bullets(t) } else { move t }
+    e.anchor = e.text.len
+    e.caret = e.text.len
+    e.before = false
+    e.composing = .None
+    e.atoms = []
+    e.done = []
+    e.undone = []
+    e.joined = false
+    e.column = .None
+    e.scroll = 0.0
+    e.across = 0.0
+    e.tints = []
+    e.grab = .None
+    e.changed()
+}
+
+/// The same box's text as another head wrote it: only what differs is put in, and the caret stays by its words.
+pub fn Edit.follow(mut e: Edit, text: str) {
+    let t = clean(text, e.rules.lines)
+    if e.rules.markdown { t = kit.edit.with_bullets(t) }
+    if t == e.text || e.expand(0, e.text.len) == t { return }
+    let head = std.bytes.common_prefix_len(e.text, t)
+    head = std.num.min(e.text.floor_char_boundary(head), t.floor_char_boundary(head))
+    let tail: u64 = 0
+    let a: [u8] = e.text
+    let b: [u8] = t
+    while tail < a.len - head && tail < b.len - head && a[a.len - 1 - tail] == b[b.len - 1 - tail] { tail += 1 }
+    while tail > 0 && (a[a.len - tail] & 192) == 128 { tail -= 1 }
+    let to = a.len - tail
+    let put = t[head..t.len - tail].clone()
+    let anchor = carried(e.anchor, head, to, put.len)
+    let caret = carried(e.caret, head, to, put.len)
+    e.group += 1
+    e.replace(head, to, move put, anchor, caret, .Other)
+}
+
+/// The same draft as it was written in another window or on another device: a caret at its end is at its end still, to go on from.
+pub fn Edit.catch_up(mut e: Edit, text: str) {
+    let end = e.caret == e.text.len && e.anchor == e.caret
+    e.follow(text)
+    if end { let n = e.text.len; e.select(n, n) }
+}
+
+/// Somebody else's change to it, put in while it's being written in: the caret stays by its words, and what was typed can still be
+/// undone, but for what was done before something that change went over.
+pub fn Edit.take_in(mut e: Edit, text: str) {
+    let done = std.mem.take(mut e.done)
+    let undone = std.mem.take(mut e.undone)
+    e.follow(text)
+    if e.done.len() == 0 { e.done = move done; e.undone = move undone; return }
+    let s = e.done[0].clone()
+    e.done = carried_steps(done, s.at, s.at + s.gone.len, s.put.len, false)
+    e.undone = carried_steps(undone, s.at, s.at + s.gone.len, s.put.len, true)
+    e.joined = false
+}
+
+/// The steps as they are once `from` to `to` was changed for `put` more letters; `again`: those to be done again.
+fn carried_steps(all: Vec<Step>, from: u64, to: u64, put: u64, again: bool) -> Vec<Step> {
+    let kept: Vec<Step> = []
+    let a = from
+    let b = to
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        let s = all[i].clone()
+        let (now, then) = if again { (s.gone.len, s.put.len) } else { (s.put.len, s.gone.len) }
+        let c = a
+        let d = b
+        if a >= s.at + now { c = a - now + then; d = b - now + then }
+        else if b <= s.at { s.at = s.at - (b - a) + put }
+        else { let group = s.group; kept.retain(|k| k.group != group); break }
+        // (where the caret was before it, and after)
+        let (f0, t0, f1, t1) = if again { (a, b, c, d) } else { (c, d, a, b) }
+        s.anchor = carried(s.anchor, f0, t0, put)
+        s.caret = carried(s.caret, f0, t0, put)
+        s.anchor_to = carried(s.anchor_to, f1, t1, put)
+        s.caret_to = carried(s.caret_to, f1, t1, put)
+        a = c
+        b = d
+        kept.push(move s)
+    }
+    [kept[kept.len() - 1 - k].clone() for k in 0..kept.len()]
+}
+
+/// What's dictated, as far as it's heard, with what was there before it; as the box has it. A caret after the last word stays there. It's
+/// all one step, `run` telling one dictation from another, and what's typed meanwhile is a step of its own.
+pub fn Edit.say(mut e: Edit, l: look.Look, text: str, run: u64) -> str {
+    let last = e.at_last()
+    if e.says != run { e.says = run; e.said = 0; e.unspace(text) }
+    let rev = e.rev
+    e.follow(text)
+    let changed = e.rev != rev
+    if changed { e.one_step() }
+    if last {
+        let n = e.text.len
+        e.select(n, n)
+        if changed { let i = e.done.len() - 1; e.done[i].anchor_to = n; e.done[i].caret_to = n }
+    }
+    e.fit(l)
+    e.value()
+}
+
+/// The caret's after all of it, and nothing's selected.
+pub fn Edit.at_last(e: Edit) -> bool { e.anchor == e.text.len && e.caret == e.text.len }
+
+/// The space that was typed as its key went down, and that's taken back as the key's held, was never there to undo.
+fn Edit.unspace(mut e: Edit, text: str) {
+    let n = e.done.len()
+    if n == 0 || e.text != "${text} " { return }
+    let s = e.done[n - 1].clone()
+    if !(s.kind is .Type) || !s.put.ends_with(" ") || s.at + s.put.len != e.text.len { return }
+    let end = e.text.len - 1
+    e.splice(end, end + 1, "")
+    if s.put.len == 1 && s.gone == "" { let _ = e.done.try_pop() }
+    else { e.done[n - 1].put = s.put[0..s.put.len - 1].clone(); e.done[n - 1].anchor_to = end; e.done[n - 1].caret_to = end }
+    e.anchor = end
+    e.caret = end
+    e.changed()
+}
+
+/// The step just made goes in with the one before it, if that's of the same dictation.
+fn Edit.one_step(mut e: Edit) {
+    let .Some(s) = e.done.try_pop() else { return }
+    s.kind = .Said
+    let n = e.done.len()
+    if n > 0 && e.said != 0 && e.done[n - 1].group == e.said {
+        let p = e.done[n - 1].clone()
+        let was = "${e.text[0..s.at]}${s.gone}${e.text[s.at + s.put.len..e.text.len]}"
+        let from = std.num.min<u64>(p.at, s.at)
+        let to = std.num.max<u64>(p.at + p.put.len, s.at + s.gone.len)
+        let gone = "${was[from..p.at]}${p.gone}${was[p.at + p.put.len..to]}"
+        e.done[n - 1] = Step { at: from, gone: move gone, put: e.text[from..to - s.gone.len + s.put.len].clone(), anchor_to: s.anchor_to, caret_to: s.caret_to, ..p }
+        return
+    }
+    e.said = s.group
+    e.done.push(move s)
+}
+
+fn carried(at: u64, from: u64, to: u64, put: u64) -> u64 { if at <= from { at } else if at >= to { at - to + from + put } else { std.num.min(at, from + put) } }
+
+pub fn Edit.select(mut e: Edit, anchor: u64, caret: u64) {
+    e.settle()
+    e.anchor = ui.edit_snap(e.text, 0, e.text.len, anchor)
+    e.caret = ui.edit_snap(e.text, 0, e.text.len, caret)
+    e.before = false
+    e.joined = false
+    e.column = .None
+    e.clock.typed = e.clock.now
+    e.laid.follow = true
+}
+
+pub fn Edit.select_all(mut e: Edit) { e.select(0, e.text.len) }
+
+pub fn Edit.selection(e: Edit) -> Span { Span { from: std.num.min(e.anchor, e.caret), to: std.num.max(e.anchor, e.caret) } }
+
+pub fn Edit.empty(e: Edit) -> bool { e.text.len == 0 }
+
+/// `from..to` with its atoms written out.
+fn Edit.expand(e: Edit, from: u64, to: u64) -> str {
+    if e.atoms.len() == 0 { return e.text[from..to].clone() }
+    let out = std.text.with_capacity(to - from + 64)
+    let b: [u8] = e.text
+    let at = from
+    let i = from
+    while i < to {
+        if b[i] < 0xf3 { i += 1; continue }
+        let (c, n) = ui.utf8_scalar(b, i, to)
+        if c >= ATOM && (c - ATOM).to_u64() < e.atoms.len() {
+            out.push(e.text[at..i])
+            out.push(e.atoms[(c - ATOM).to_u64()].text)
+            at = i + n
+        }
+        i += n
+    }
+    out.push(e.text[at..to])
+    out
+}
+
+/// What's sent: atoms as their text, bullets as "-".
+pub fn Edit.value(e: Edit) -> str { let t = e.expand(0, e.text.len); if e.rules.markdown { kit.edit.to_markdown(t) } else { move t } }
+
+/// The selected text, as it's copied.
+pub fn Edit.selected(e: Edit) -> str {
+    let s = e.selection()
+    let t = e.expand(s.from, s.to)
+    if e.rules.markdown { kit.edit.to_markdown(t) } else { move t }
+}
+
+/// The atom at `at`, if one starts there.
+pub fn Edit.atom_at(e: Edit, at: u64) -> Option<u64> {
+    if at >= e.text.len || e.text.byte(at) < 0xf3 { return .None }
+    let (c, _) = ui.utf8_scalar(e.text, at, e.text.len)
+    if c >= ATOM && (c - ATOM).to_u64() < e.atoms.len() { .Some((c - ATOM).to_u64()) } else { .None }
+}
+
+// Changing it
+
+fn Edit.changed(mut e: Edit) {
+    e.rev += 1
+    e.column = .None
+    e.before = false
+    e.clock.typed = e.clock.now
+    e.laid.stale = true
+    e.laid.follow = true
+}
+
+fn Edit.splice(mut e: Edit, from: u64, to: u64, put: str) {
+    let out = std.text.with_capacity(e.text.len - (to - from) + put.len)
+    out.push(e.text[0..from])
+    out.push(put)
+    out.push(e.text[to..e.text.len])
+    e.text = move out
+    carry(mut e.found, from, to, put.len)
+    let apart = put.starts_with(" ") || put.starts_with("\n")
+    let keep: Vec<Slip> = []
+    for s in e.slips {
+        // (a space after a word leaves it the word it was)
+        if s.to < from || s.to == from && from == to && apart { keep.push(s.clone()) }
+        else if s.from > to { keep.push(Slip { from: s.from - to + from + put.len, to: s.to - to + from + put.len, grammar: s.grammar, fixes: s.fixes.clone() }) }
+    }
+    e.slips = move keep
+    if e.tints.len() > 0 {
+        e.tints = [kit.edit.Tint { from: carried(t.from, from, to, put.len), to: carried(t.to, from, to, put.len), ..t } for t in e.tints if t.from < from || t.to > to]
+    }
+    for x in mut e.puts { x.at = carried(x.at, from, to, put.len) }
+}
+
+pub fn Edit.tint(mut e: Edit, move tints: Vec<kit.edit.Tint>) {
+    if e.tints.len() == 0 && tints.len() == 0 { return }
+    e.tints = move tints
+    e.laid.stamp = .None
+}
+
+fn carry(mut spans: Vec<Span>, from: u64, to: u64, put: u64) {
+    if spans.len() == 0 { return }
+    spans = [Span { from: carried(s.from, from, to, put), to: carried(s.to, from, to, put) } for s in spans if s.to < from || s.from > to]
+}
+
+/// One step: `from..to` becomes `put`.
+fn Edit.replace(mut e: Edit, from: u64, to: u64, move put: str, anchor: u64, caret: u64, kind: StepKind) {
+    let gone = e.text[from..to].clone()
+    e.splice(from, to, put)
+    let joins = e.joined && e.done.len() > 0
+    let merged = false
+    if joins {
+        let last = e.done.len() - 1
+        if e.done[last].kind == kind {
+            if kind is .Type && gone.len == 0 && e.done[last].at + e.done[last].put.len == from {
+                let starts = e.rules.undo_words && put != " " && put != "\n" && (e.done[last].put.ends_with(" ") || e.done[last].put.ends_with("\n"))
+                if starts { e.group += 1 } else { e.done[last].put.push(put); merged = true }
+            } else if kind is .Rub && put.len == 0 && e.done[last].put.len == 0 {
+                if e.done[last].at == to { let was = std.mem.replace(mut e.done[last].gone, ""); e.done[last].gone = "${gone}${was}"; e.done[last].at = from; merged = true }
+                else if e.done[last].at == from { e.done[last].gone.push(gone); merged = true }
+            }
+        }
+        if merged { e.done[last].anchor_to = anchor; e.done[last].caret_to = caret }
+    }
+    if !merged {
+        e.done.push(Step { at: from, gone: move gone, put: move put, anchor: e.anchor, caret: e.caret, anchor_to: anchor, caret_to: caret, kind, group: e.group })
+        if e.done.len() > 1000 { let _ = e.done.try_remove(0) }
+    }
+    e.undone.clear()
+    e.anchor = anchor
+    e.caret = caret
+    e.joined = true
+    e.changed()
+}
+
+/// What's underlined: it's being composed.
+fn Edit.underlined(e: Edit) -> Option<Span> {
+    if e.composing is .Some(c) { return .Some(c) }
+    if e.marked is .Some(m) && m.1 == e.rev && e.focused { return .Some(m.0) }
+    .None
+}
+
+/// `from..to` becomes `put`, by a phone's keyboard. What it does to the word it's composing goes on with the step that word was typed in, so
+/// undoing takes back the typing and not each candidate; what it rubs out goes together, and another word for one that was done is alone.
+fn Edit.amend(mut e: Edit, from: u64, to: u64, move put: str) -> Did {
+    let caret = from + put.len
+    let n = e.done.len()
+    if e.marked is .Some(m) && m.1 == e.rev && m.0.from <= from && to <= m.0.to && n > 0 {
+        let s = e.done[n - 1]
+        if s.kind is .Type && s.at <= from && to <= s.at + s.put.len && s.anchor_to == e.anchor && s.caret_to == e.caret {
+            let words = "${s.put[0..from - s.at]}${put}${s.put[to - s.at..s.put.len]}"
+            e.splice(from, to, put)
+            e.done[n - 1].put = move words
+            e.done[n - 1].anchor_to = caret
+            e.done[n - 1].caret_to = caret
+            e.undone.clear()
+            e.anchor = caret
+            e.caret = caret
+            // (what's typed next goes on with it only from its end)
+            e.joined = caret == e.done[n - 1].at + e.done[n - 1].put.len
+            e.changed()
+            return .Changed
+        }
+    }
+    if put == "" && to == e.caret && e.anchor == e.caret {
+        if !e.joined || n == 0 || !(e.done[n - 1].kind is .Rub) { e.group += 1 }
+        e.replace(from, to, "", from, from, .Rub)
+        return .Changed
+    }
+    e.make(kit.edit.Change { from, to, put: move put, anchor: caret, caret }, .Other)
+}
+
+/// Ends what's being composed, its words kept.
+fn Edit.settle(mut e: Edit) {
+    let .Some(c) = e.composing else { return }
+    e.composing = .None
+    let words = e.text[c.from..c.to].clone()
+    e.splice(c.from, c.to, "")
+    e.anchor = c.from
+    e.caret = c.from
+    e.replace(c.from, c.from, move words, c.to, c.to, .Type)
+}
+
+/// Puts `text` where the selection is, as one step.
+fn Edit.put(mut e: Edit, move text: str, kind: StepKind) {
+    let s = e.selection()
+    let end = s.from + text.len
+    if s.from != s.to || !(kind is .Type) { e.joined = e.joined && kind is .Type && s.from == s.to }
+    // (what's typed after something was rubbed out is undone by itself)
+    let last = if e.done.len() > 0 { e.done[e.done.len() - 1].kind } else { kind }
+    if !e.joined || last != kind { e.group += 1 }
+    let line = kit.edit.line_from(e.text, s.from)
+    e.replace(s.from, s.to, move text, end, end, kind)
+    e.bullets(line)
+}
+
+/// Makes real bullets of the lines just changed, in the step that called for them: one ⌘Z takes a paste back whole.
+fn Edit.bullets(mut e: Edit, from: u64) {
+    if !e.rules.markdown { return }
+    let probe = e.text[from..e.caret]
+    // (only a line with "- " or its like at its start has any to make)
+    if !kit.edit.may_have_bullets(probe) { return }
+    let lines = kit.edit.read(e.text, .Some(e.caret))
+    let swaps = kit.edit.bullets(e.text, lines, kit.edit.line_at(lines, from), kit.edit.line_at(lines, e.caret))
+    if swaps.len() == 0 { return }
+    let a = swaps[0].from
+    let z = swaps[swaps.len() - 1].to
+    let part: Vec<kit.edit.Swap> = []
+    let shift: u64 = 0
+    let caret = e.caret
+    let grown: i64 = 0
+    for s in swaps {
+        if s.to <= caret { grown += s.put.len.to_i64() - (s.to - s.from).to_i64() }
+        part.push(kit.edit.Swap { from: s.from - a + shift, to: s.to - a + shift, put: s.put.clone() })
+    }
+    let put = kit.edit.swapped(e.text[a..z].clone(), part)
+    let to = (caret.to_i64() + grown).to_u64()
+    e.joined = false
+    e.replace(a, z, move put, to, to, .Other)
+    e.joined = false
+}
+
+fn Edit.make(mut e: Edit, move c: kit.edit.Change, kind: StepKind) -> Did {
+    e.group += 1
+    e.joined = false
+    let kit.edit.Change { from, to, put, anchor, caret } = move c
+    e.replace(from, to, move put, anchor, caret, kind)
+    e.joined = false
+    .Changed
+}
+
+/// Puts `text` over `from..to`: what a list picked, a correction.
+pub fn Edit.replace_with(mut e: Edit, from: u64, to: u64, text: str) {
+    e.settle()
+    let t = clean(text, e.rules.lines)
+    let end = from + t.len
+    let _ = e.make(kit.edit.Change { from, to, put: move t, anchor: end, caret: end }, .Other)
+}
+
+/// Puts an atom over `from..to`, a space after it.
+pub fn Edit.put_atom(mut e: Edit, from: u64, to: u64, move atom: Atom) {
+    e.settle()
+    let sign = std.text.from_scalar(ATOM + e.atoms.len().to_u32())
+    e.atoms.push(move atom)
+    let put = if to < e.text.len && e.text.byte(to) == 32 { move sign } else { "${sign} " }
+    let end = from + 5
+    let _ = e.make(kit.edit.Change { from, to, put: move put, anchor: end, caret: end }, .Other)
+}
+
+/// Text from the clipboard. An address pasted over words links them.
+pub fn Edit.paste(mut e: Edit, text: str) -> Did {
+    if e.rules.read_only || text.len == 0 { return .Took }
+    e.settle()
+    let t = clean(text, e.rules.lines)
+    let s = e.selection()
+    let bare = t.trim()
+    if e.rules.markdown && s.to > s.from && (bare.starts_with("https://") || bare.starts_with("http://")) && !bare.contains(" ") && !bare.contains("\n") && !e.text[s.from..s.to].contains("\n") {
+        let put = "[${e.text[s.from..s.to]}](${bare})"
+        let end = s.from + put.len
+        return e.make(kit.edit.Change { from: s.from, to: s.to, put: move put, anchor: end, caret: end }, .Other)
+    }
+    e.joined = false
+    e.put(move t, .Other)
+    e.joined = false
+    .Changed
+}
+
+/// Nothing before now can be undone: what's there was decided, or written by somebody else.
+pub fn Edit.forget(mut e: Edit) { e.done = []; e.undone = []; e.joined = false }
+
+pub fn Edit.can_undo(e: Edit) -> bool { e.done.len() > 0 }
+pub fn Edit.can_redo(e: Edit) -> bool { e.undone.len() > 0 }
+
+pub fn Edit.undo(mut e: Edit) -> Did {
+    e.settle()
+    if e.done.len() == 0 { return .Took }
+    let group = e.done[e.done.len() - 1].group
+    while e.done.len() > 0 && e.done[e.done.len() - 1].group == group {
+        let .Some(s) = e.done.try_pop() else { break }
+        e.splice(s.at, s.at + s.put.len, s.gone)
+        e.anchor = s.anchor
+        e.caret = s.caret
+        e.undone.push(move s)
+    }
+    e.joined = false
+    e.changed()
+    .Changed
+}
+
+pub fn Edit.redo(mut e: Edit) -> Did {
+    e.settle()
+    if e.undone.len() == 0 { return .Took }
+    let group = e.undone[e.undone.len() - 1].group
+    while e.undone.len() > 0 && e.undone[e.undone.len() - 1].group == group {
+        let .Some(s) = e.undone.try_pop() else { break }
+        e.splice(s.at, s.at + s.gone.len, s.put)
+        e.anchor = s.anchor_to
+        e.caret = s.caret_to
+        e.done.push(move s)
+    }
+    e.joined = false
+    e.changed()
+    .Changed
+}
+
+/// The word the caret is at the end of, when it starts with one of `signs` at a word's start and isn't in code.
+/// With `spaces` what's typed after the sign may have them. Only for what's being typed: none for text that was pasted, put
+/// back or gone to.
+pub fn Edit.trigger(e: Edit, signs: str, spaces: bool = false) -> Option<Trigger> {
+    if e.anchor != e.caret || e.composing is .Some(_) || !e.joined || e.done.len() == 0 { return .None }
+    if !(e.done[e.done.len() - 1].kind is .Type | .Rub) { return .None }
+    let b: [u8] = e.text
+    let i = e.caret
+    let gap = false
+    while i > 0 && b[i - 1] != 10 {
+        i -= 1
+        if b[i] == 32 || b[i] == 9 { if !spaces { return .None }; gap = true; continue }
+        if !signs.contains(std.text.from_scalar(b[i].to_u32())) { continue }
+        let starts = i == 0 || b[i - 1] <= 32 || b[i - 1] == 40 || b[i - 1] == 91 || b[i - 1] == 123 || b[i - 1] == 34 || b[i - 1] == 39
+        if !starts || (i + 1 < e.caret && b[i + 1] == 32) { if gap || !starts { continue }; return .None }
+        // (a word that goes on past the caret is one that's there already)
+        if e.caret < b.len && !spaces && (std.text.is_ascii_alnum(b[e.caret]) || b[e.caret] == 95 || b[e.caret] >= 128) { return .None }
+        if e.rules.markdown {
+            let lines = kit.edit.read(b, .Some(e.caret))
+            let l = lines[kit.edit.line_at(lines, i)]
+            if l.look is .Code || l.look is .Fence { return .None }
+            for m in kit.edit.marks(b, l) { if m.kind is .Inline && m.from < i && i < m.to { return .None } }
+            // (a "`" that isn't closed yet)
+            let ticks: u64 = 0
+            for k in l.from..i { if b[k] == 96 { ticks += 1 } }
+            if ticks % 2 == 1 { return .None }
+        }
+        return .Some(Trigger { from: i, to: e.caret, sign: b[i], query: e.text[i + 1..e.caret].clone() })
+    }
+    .None
+}

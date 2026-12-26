@@ -1,0 +1,18 @@
+namespace daemon.accounts
+
+test "when a limit resets is read from the words, as the Rust host reads them" {
+    provide { std.sys.Host } {
+        let now = 1_765_000_000.0 // 2025-12-06T05:46:40Z
+        assert said_reset("You've hit your 5-hour limit · resets 3:20pm (Europe/Dublin)", now) == .Some(1_765_034_400.0)
+        assert said_reset("resets Dec 1, 9am (Europe/Dublin)", now) == .Some(1_796_115_600.0)
+        assert said_reset("resets 5am (UTC)", now) == .Some(1_765_083_600.0)
+        assert said_reset("resets 25 (UTC)", now) is .None
+        assert said_reset("resets 3pm (Nowhere/Here)", now) is .None
+        // (in July Dublin's an hour on)
+        assert said_reset("resets 3:20pm (Europe/Dublin)", 1_783_000_000.0) == .Some(1_783_002_000.0)
+        assert said_reset("resets at noon", now) is .None
+        assert said_reset("resets 3:7pm (UTC)", now) is .None
+        assert said_reset("resets 3pm (../../etc)", now) is .None
+        assert said_reset("resets Feb 30, 9am (UTC)", now) is .None
+    }
+}

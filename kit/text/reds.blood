@@ -1,0 +1,71 @@
+/// Phrases said in red in a text, and what a Markdown text says, for looking them up.
+namespace kit.text
+
+/// The phrases of `reds` in the text, red: whole words, a line's break the same as a space, the longest there is at each place. What's in
+/// code or a link stays as it is.
+fn redden(mut r: Rich, reds: Vec<str>, l: look.Look) {
+    let all = found(reds, r.text)
+    if all.len() == 0 { return }
+    let out = Rich {}
+    let from: u64 = 0
+    let k: u64 = 0
+    for u in r.runs {
+        let plain = u.style.link == 0 && u.style.atom == 0.0 && u.style.bg is .None && !(u.style.face is look.MONO | look.MONO_BOLD | look.MONO_ITALIC)
+        while from < u.to {
+            while k < all.len() && all[k].1 <= from { k += 1 }
+            let red = k < all.len() && all[k].0 <= from
+            let to = if k >= all.len() { u.to } else { std.num.min<u64>(u.to, if red { all[k].1 } else { all[k].0 }) }
+            out.push(r.text[from..to], if red && plain { Style { color: l.c.error_color, ..u.style } } else { u.style })
+            from = to
+        }
+    }
+    r = move out
+}
+
+/// Where they're said, from and to.
+pub fn found(phrases: Vec<str>, text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < text.len {
+        if at > 0 && in_word(text.byte(at - 1)) { at += 1; continue }
+        let end: u64 = 0
+        for p in phrases { let e = said_at(p, text, at); if e > end && !(e < text.len && in_word(text.byte(e))) { end = e } }
+        if end > 0 { out.push((at, end)); at = end } else { at += 1 }
+    }
+    out
+}
+
+fn in_word(c: u8) -> bool { c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c == 45 || c >= 128 }
+
+/// Where the phrase ends if it's said there, or 0.
+fn said_at(phrase: str, text: str, from: u64) -> u64 {
+    let at = from
+    for i in 0..phrase.len {
+        if phrase.byte(i) == 32 {
+            let was = at
+            while at < text.len && text.byte(at) <= 32 { at += 1 }
+            if at == was { return 0 }
+        } else {
+            if at >= text.len || text.byte(at) != phrase.byte(i) { return 0 }
+            at += 1
+        }
+    }
+    at
+}
+
+/// What a Markdown text says, its paragraphs, items, headings and cells each by themselves: no code of several lines, no pictures and no
+/// addresses.
+pub fn said_blocks(src: str, l: look.Look) -> Vec<str> {
+    let p = Prose.new(src.clone())
+    read(mut p, l, Paper {}, l.c.window_fg_color, Names {})
+    let out: Vec<str> = []
+    for b in p.blocks {
+        if !(b.sort is .Words | .Head | .Table) { continue }
+        for f in b.flows {
+            let words: Vec<str> = []
+            for w in f.rich.text.split_whitespace() { if !w.contains("://") { words.push(w.clone()) } }
+            if words.len() > 0 { out.push(std.text.join(words, " ")) }
+        }
+    }
+    out
+}

@@ -1,0 +1,66 @@
+namespace daemon.accounts
+
+fn ended_at(at: f64, model: str, turn: str) -> Turn { Turn { at, host: "h", session: "s", turn: turn.clone(), model: model.clone(), input: 10, output: 5 } }
+
+test "turns are added up once each, an alias under the full name its family ran on next" {
+    provide { std.sys.Clock.Live } {
+        let got = usage_of([ended_at(100.0, "opus", "a"), ended_at(200.0, "claude-opus-5-5", "b"), ended_at(300.0, "claude-opus-5-5", "b")], 400.0)
+        let c = daemon.cursor(got)
+        let .Some(models) = daemon.node_at(c, "models") else { assert false; return }
+        let it = models
+        let .Some(first) = daemon.next_of(mut it) else { assert false; return }
+        assert daemon.text_at(first, "model") == "claude-opus-5-5"
+        assert daemon.int_at(first, "turns") == 2
+        assert daemon.int_at(first, "tokens") == 30
+        assert daemon.next_of(mut it) is .None
+    }
+}
+
+fn took(at: f64, who: str, id: str, tokens: i64, seconds: f64) -> Turn {
+    Turn { at, host: "h", session: "s", turn: id.clone(), model: "claude-opus-5-5", input: tokens, seconds: .Some(seconds), operator: who.clone() }
+}
+
+test "each person's turns are theirs, the most first, and a minute's are a turn's over the time it took" {
+    provide { std.sys.Clock.Live } {
+        let now = 100000.0 * 60.0
+        let c = usage_of([
+            took(now - 60.0, "ada", "a", 600, 120.0), took(now - 60.0, "sam", "b", 1000, 60.0),
+            took(now - RATE_S, "", "c", 7200, 7200.0), took(now - 2.0 * RATE_S, "ada", "d", 100, 60.0),
+        ], now)
+        let people: Vec<str> = []
+        let .Some(it) = daemon.node_at(daemon.cursor(c), "operators") else { assert false; return }
+        let each = it
+        while daemon.next_of(mut each) is .Some(o) { people.push(daemon.text_at(o, "operator")) }
+        assert std.text.join(people, ",") == ",sam,ada"
+        let rates: Vec<str> = []
+        let .Some(r) = daemon.node_at(daemon.cursor(c), "rate") else { assert false; return }
+        let every = r
+        while daemon.next_of(mut every) is .Some(o) { rates.push("${daemon.text_at(o, "operator")} ${(daemon.int_at(o, "at") - now.to_i64()) / 60} ${daemon.int_at(o, "tokens")}") }
+        assert std.text.join(rates, ",") == "ada -3 300,ada -2 300,sam -2 1000"
+    }
+}
+
+test "a result's tokens are its models' since the last one, else its usage's, and its model the chat's family's" {
+    let m = daemon.cursor(r#"{"type":"result","uuid":"u","duration_ms":2500,"usage":{"input_tokens":1},"model_usage_since_last_result":{"claude-haiku-4-5":{"inputTokens":3,"outputTokens":90},"claude-opus-5-5":{"inputTokens":10,"cacheReadInputTokens":7,"outputTokens":20}}}"#)
+    let t = turn_of(m, "opus[1m]")
+    assert t.model == "claude-opus-5-5"
+    assert t.input == 13
+    assert t.cache_read == 7
+    assert t.output == 110
+    assert t.seconds == .Some(2.5)
+    let plain = turn_of(daemon.cursor(r#"{"type":"result","usage":{"input_tokens":4,"output_tokens":2.9}}"#), "codex/gpt")
+    assert plain.model == "codex/gpt"
+    assert plain.input == 4
+    assert plain.output == 2
+}
+
+test "a turn's row is read back as it was" {
+    let t = Turn { at: 12.3456, host: "h", session: "s", turn: "u", model: "m", effort: .Some("high"), input: 1, cache_write: 2, cache_read: 3, output: 4, operator: "ada", seconds: .Some(1.5) }
+    let line = t.write("0123456789abcdef", 58)
+    assert line.contains("\"commit\":\"0123456789ab\"")
+    let .Some(back) = Turn.read(line) else { assert false; return }
+    assert back.operator == "ada"
+    assert back.cache_read == 3
+    assert back.at == 12.346
+    assert Turn.read("{\"kind\":\"turn_ended\",\"app\":\"baude\",\"host\":\"h\",\"session\":\"s\",\"at\":1}") is .None
+}

@@ -1,0 +1,41 @@
+/// Sizes, ages and times as the host says them.
+namespace daemon
+
+/// A size as Kubernetes writes one (1.2GiB), N/A without a number.
+pub fn iec(n: Option<f64>) -> str {
+    let .Some(bytes) = n else { return "N/A" }
+    let v = if bytes > 0.0 { bytes } else { 0.0 }
+    let i: u64 = 0
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    while i < 4 && v >= 1024.0 { v = v / 1024.0; i += 1 }
+    "${std.text.fmt_f64_fixed_ties_even(v, if i == 0 { 0 } else { 1 })}${units[i]}"
+}
+
+fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// An age as kubectl writes one, closer the younger it is: 45s, 3m05s, 42m, 5h07m, 3d.
+pub fn age(seconds: f64) -> str {
+    let s: i64 = if seconds > 0.0 { seconds.to_i64() } else { 0 }
+    if s < 60 { return "${s}s" }
+    if s < 600 { return "${s / 60}m${two(s % 60)}s" }
+    if s < 3600 { return "${s / 60}m" }
+    if s < 86400 { return "${s / 3600}h${two(s % 3600 / 60)}m" }
+    "${s / 86400}d"
+}
+
+/// A time in full, local: 00:00 Mon 4th May 2020.
+pub fn full_time(at: f64) -> str needs { std.sys.Clock } {
+    if at > 9000000000.0 || at < -9000000000.0 { return "" }
+    let t = std.time.Timestamp { ns: std.f64.floor(at).to_i64() * 1_000_000_000 }
+    let z = try { std.time.local(t)? } catch { _ => std.time.utc(t) }
+    "${std.time.format_civil(z, "%H:%M %a")} ${words.time.day_of_month(z.date.day.to_u64())} ${std.time.format_civil(z, "%B %Y")}"
+}
+
+/// A path as people say it: its home folder as ~, what's in it ~/….
+pub fn tilde(path: str) -> str needs { std.sys.Env } {
+    let whole = home()
+    let end = whole.len
+    while end > 0 && whole.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 || !path.starts_with(whole[0..end]) { return path.clone() }
+    if path.len == end || path.byte(end) == '/' { "~${path[end..path.len]}" } else { path.clone() }
+}

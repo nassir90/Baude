@@ -1,0 +1,262 @@
+/// Files of any kind and size sent with a message to a chat: each to its chat's own host, a piece at a
+/// time (attach_file), never held whole; then the message says where it is there, for its agent to open. One cut short goes on
+/// from what its host has of it, however often the connection goes meanwhile. The message waits in the outbox till they're there.
+namespace client
+
+/// How much of a file one request has, and the most of them on their way at once.
+const FILE_PIECE: u64 = 262144
+const PIECES_OUT: u64 = 16
+/// How often a host may say it's got to somewhere else than was sent before it's given up on.
+const LOST_MOST: u64 = 20
+/// The tags its answers come back by (ask.blood): a host's, and this computer's.
+const FILE_SENT: str = "\u{1}file "
+const FILE_READ: str = "\u{1}piece "
+
+/// The tags the Inbox hears of its replies' files by: one's there or can't be, and more of one is.
+pub const HANDED: str = "handed"
+pub const SENDING: str = "sending"
+
+/// A file of a reply to an ask, to go to the chat that asked; and what became of it: what the reply says of it, or why it can't.
+pub struct Giving { pub msg: str, pub host: str, pub chat: str, pub file: Attachment }
+pub struct Handed { pub msg: str, pub file: str, pub line: str = "", pub why: str = "" }
+
+/// A file of a message, on its way.
+struct Upload {
+    /// Which go at it this is: what's answered to one before it is nobody's.
+    n: u64
+    /// The message's id, and the file's.
+    msg: str
+    id: str
+    host: str
+    chat: str
+    name: str
+    path: str
+    size: u64
+    /// Where its host had got to as this go began; what's before it is only read again, for the whole's sha256.
+    from: u64 = 0
+    begun: bool = false
+    /// Read and hashed so far, and whether the last of it is on its way.
+    to: u64 = 0
+    hash: std.crypto.Sha256 = std.crypto.Sha256.new()
+    ended: bool = false
+    reading: bool = false
+    /// The pieces on their way: where each ends, and when it went.
+    out: Vec<(u64, u64)> = []
+    many: u64 = 1
+    lost: u64 = 0
+    least: u64 = 0xffffffff
+}
+
+/// It isn't in the message itself: a file of this computer's, sent to the chat's host.
+pub fn Attachment.given(x: Attachment) -> bool { x.path != "" }
+
+/// Whether a chat's host is another computer's: a path of this one's says nothing to its agent.
+pub fn App.elsewhere(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].key != HERE } else { false } }
+
+pub fn App.takes_files(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].info.takes_files } else { false } }
+
+/// A size as it's said: "120 bytes", "4 kB", "1.2 MB", "3.4 GB".
+pub fn file_size(n: u64) -> str {
+    if n < 1000 { return "$n bytes" }
+    if n < 1000000 { return "${(n + 500) / 1000} kB" }
+    if n < 1000000000 { return megabytes(n) }
+    words.telemetry.size_gb(std.text.fmt_f64_fixed_ties_even(n.to_f64() / 1.0e9, 1))
+}
+
+/// How many pieces to have on their way at once, by how long one took to be answered and the least one has: more till they
+/// wait for one another about half a second, so a connection's kept full however far its host is, and fewer once what else
+/// goes by it would wait behind them for seconds.
+fn pace(many: u64, took: u64, least: u64) -> u64 {
+    let waited = if took > least { took - least } else { 0 }
+    if took > 3000 && waited > least { std.num.max<u64>(many / 2, 1) }
+    else if waited < 500 { std.num.min<u64>(many + 1, PIECES_OUT) }
+    else if waited > 1000 && many > 3 { many - 1 }
+    else { many }
+}
+
+/// What's said under a message while a file of it is on its way: "Sending room.mp4: 40.0 MB of 104.0 MB"; "" with none.
+pub fn App.sending_said(a: App, msg: str) -> str {
+    let .Some(k) = a.outbox.uploads.find_index(|u| u.msg == msg) else { return "" }
+    let u = a.outbox.uploads[k]
+    words.attachments.sending(cut_middle(u.name, 40), file_size(u.had()), file_size(u.size))
+}
+
+/// How much of it its host has.
+fn Upload.had(u: Upload) -> u64 {
+    if !u.begun || u.to <= u.from { return u.from }
+    if u.out.len() == 0 { u.to } else { std.num.max<u64>(u.out[0].0 - std.num.min<u64>(u.out[0].0, FILE_PIECE), u.from) }
+}
+
+/// Whether the message's files are all with its host, its words naming them then. Else the next of them is on its way, or the
+/// message is back in its box, with why.
+fn App.files_there(mut a: App, i: u64) -> bool {
+    let .Some(n) = a.outbox.sends[i].files.find_index(|f| f.given()) else { return true }
+    let (msg, host, chat) = (a.outbox.sends[i].id.clone(), a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone())
+    if a.outbox.uploads.any(|u| u.msg == msg) { return false }
+    let f = a.outbox.sends[i].files[n].clone()
+    if !a.takes_files(host) {
+        let name = if a.host_at(host) is .Some(k) { a.hosts[k].called() } else { host.clone() }
+        a.give_back(i, words.attachments.host_old(name, f.name))
+        return false
+    }
+    a.file_begun(msg, host, chat, f)
+    false
+}
+
+priv fn App.file_begun(mut a: App, msg: str, host: str, chat: str, f: Attachment) {
+    a.outbox.uploads.push(Upload { n: 0, msg: msg.clone(), id: f.id.clone(), host: host.clone(), chat: chat.clone(), name: f.name.clone(), path: f.path.clone(), size: f.size })
+    let k = a.outbox.uploads.len() - 1
+    a.file_from(k)
+}
+
+/// A file of a reply to an ask, for the host of the chat that asked: the Inbox has it in a `Handed` once it's there, or can't be.
+fn App.file_for_ask(mut a: App, g: Giving) {
+    if a.outbox.uploads.any(|u| u.msg == g.msg) { return }
+    let why = if g.chat == "" { words.attachments.asker_gone(g.file.name) } else if !a.takes_files(g.host) {
+        let name = if a.host_at(g.host) is .Some(k) { a.hosts[k].called() } else { g.host.clone() }
+        words.attachments.host_old(name, g.file.name)
+    } else { "" }
+    if why != "" { a.hand(Handed { msg: g.msg.clone(), file: g.file.id.clone(), why: move why }); return }
+    a.file_begun(g.msg, g.host, g.chat, g.file)
+}
+
+priv fn App.hand(mut a: App, move h: Handed) {
+    a.outbox.handed.push(move h)
+    a.replies.push(Reply { area: .Inbox, tag: HANDED, host: "", op: "native", body: "" })
+}
+
+/// No more of a message's files goes: it's taken back.
+pub fn App.files_stop(mut a: App, msg: str) { a.outbox.uploads.retain(|u| u.msg != msg) }
+
+/// How far one has got has changed: an ask's reply is the Inbox's to draw.
+priv fn App.file_moved(mut a: App, msg: str) {
+    a.outbox.moved += 1
+    if !a.outbox.sends.any(|m| m.id == msg) { a.replies.push(Reply { area: .Inbox, tag: SENDING, host: "", op: "native", body: "" }) }
+}
+
+/// A message's words with what's said of a file its chat's host has now.
+fn with_file(was: str, line: str) -> str {
+    if was.trim() == "" { line.clone() } else { "${was}${if was.contains("\nAttached file: [") || was.starts_with("Attached file: [") { "\n" } else { "\n\n" }}$line" }
+}
+
+/// One's begun, or gone on with: how much of it is there is asked first.
+fn App.file_from(mut a: App, k: u64) {
+    a.outbox.goes += 1
+    let u = a.outbox.uploads[k].clone()
+    a.outbox.uploads[k] = Upload { n: a.outbox.goes, msg: u.msg.clone(), id: u.id.clone(), host: u.host.clone(), chat: u.chat.clone(), name: u.name.clone(), path: u.path.clone(), size: u.size, lost: u.lost, many: u.many }
+    let ask = a.outbox.uploads[k].asked()
+    let _ = a.ask(u.host, .Composer, "$FILE_SENT${a.outbox.goes}", ask.write())
+    a.file_moved(u.msg)
+}
+
+fn Upload.asked(u: Upload) -> wire.AttachFile { wire.AttachFile { session: u.chat.clone(), id: u.id.clone(), name: u.name.clone(), size: u.size.to_i64() } }
+
+/// As many pieces as may be are on their way; one's read at a time.
+fn App.file_on(mut a: App, k: u64) {
+    let u = a.outbox.uploads[k]
+    if u.reading || u.ended || !u.begun || u.out.len() >= u.many { return }
+    if u.to == u.size { a.file_piece(k, ""); return }
+    let most = std.num.min<u64>(FILE_PIECE, if u.to < u.from { u.from - u.to } else { u.size - u.to })
+    let (n, path, at) = (u.n, u.path.clone(), u.to)
+    a.outbox.uploads[k].reading = true
+    a.call(.Composer, "$FILE_READ$n", .Read, "{\"path\":${quoted(path)},\"at\":$at,\"most\":$most}")  // (untyped: the shell's own)
+}
+
+/// What's just been read of it goes: `data`, base64, up to where it's read to. The last says the whole's sha256.
+fn App.file_piece(mut a: App, k: u64, data: str, long: u64 = 0) {
+    let u = a.outbox.uploads[k].clone()
+    let ask = u.asked()
+    ask.offset = .Some((u.to - long).to_i64())
+    ask.data = .Some(data.clone())
+    if u.to == u.size {
+        let all = u.hash.clone()
+        a.outbox.uploads[k].ended = true
+        ask.sha256 = .Some(hexed(all.finish()))
+    }
+    a.outbox.uploads[k].out.push((u.to, a.now))
+    let _ = a.ask(u.host, .Composer, "$FILE_SENT${u.n}", ask.write())
+}
+
+priv fn hexed(b: [u8]) -> str {
+    let out = ""
+    for x in b { let d = x.to_u64(); out.push("0123456789abcdef"[d / 16..d / 16 + 1]); out.push("0123456789abcdef"[d % 16..d % 16 + 1]) }
+    out
+}
+
+fn App.upload_of(a: App, tag: str, mark: str) -> Option<u64> {
+    let n = try { std.num.parse_i64(tag[mark.len..tag.len])?.to_u64() } catch { _ => return .None }
+    a.outbox.uploads.find_index(|u| u.n == n)
+}
+
+/// This computer has read a piece of one, or can't.
+fn App.file_read_came(mut a: App, tag: str, body: str, error: str) {
+    let .Some(k) = a.upload_of(tag, FILE_READ) else { return }
+    a.outbox.uploads[k].reading = false
+    let (name, size, at) = (a.outbox.uploads[k].name.clone(), a.outbox.uploads[k].size, a.outbox.uploads[k].to)
+    // (a page has the files picked in it till it's loaded again)
+    if error != "" { let gone = a.outbox.uploads[k].path.starts_with("dropped:"); a.file_wont(k, if gone { words.attachments.pick_again(name) } else { words.attachments.unread(name, error) }); return }
+    let c = std.json.Cursor.new(body)
+    let data = text_at(c, "data")  // (untyped: the shell's own)
+    let raw = from_base64(data)
+    if size_at(c, "size") != size || raw.len() == 0 || at + raw.len() > size { a.file_wont(k, words.attachments.changed(name)); return }
+    a.outbox.uploads[k].hash.update(raw.view_of())
+    a.outbox.uploads[k].to = at + raw.len()
+    // (what its host has already is only hashed)
+    if at >= a.outbox.uploads[k].from { a.file_piece(k, data, raw.len()) }
+    a.file_on(k)
+}
+
+/// Its host has said how much of it is there.
+fn App.file_answered(mut a: App, tag: str, c: std.json.Cursor, why: Option<str>) {
+    let .Some(k) = a.upload_of(tag, FILE_SENT) else { return }
+    if why is .Some(w) { a.file_wont(k, w); return }
+    let r = wire.FileAttached.read(c)
+    let u = a.outbox.uploads[k].clone()
+    if r.path != "" { a.file_is(k, r.path); return }
+    let have = std.num.min<u64>(std.num.max<i64>(r.have, 0).to_u64(), u.size)
+    if !u.begun {
+        a.outbox.uploads[k].begun = true
+        a.outbox.uploads[k].from = have
+    } else {
+        let .Some((end, went)) = a.outbox.uploads[k].out.try_remove(0) else { return }
+        // (its host is somewhere else: asked where, and gone on from there)
+        if end != have || u.ended && a.outbox.uploads[k].out.len() == 0 {
+            a.outbox.uploads[k].lost += 1
+            if u.lost >= LOST_MOST { a.file_wont(k, words.attachments.changed(u.name)) } else { a.file_from(k) }
+            return
+        }
+        let took = a.now - std.num.min<u64>(went, a.now)
+        a.outbox.uploads[k].least = std.num.min<u64>(u.least, took)
+        a.outbox.uploads[k].many = pace(u.many, took, a.outbox.uploads[k].least)
+    }
+    a.file_moved(u.msg)
+    a.file_on(k)
+}
+
+/// All of it is there, at `path`: its message says so in its place, and goes once the others are too.
+fn App.file_is(mut a: App, k: u64, path: str) {
+    let .Some(u) = a.outbox.uploads.try_remove(k) else { return }
+    a.outbox.moved += 1
+    // (on this computer it's said where the one it's a copy of is)
+    let from = if a.elsewhere(u.host) || u.path.starts_with("dropped:") { "" } else { ", copied from `${u.path}`" }
+    let line = "Attached file: [${leaf_of(path)}](<$path>) (${file_size(u.size)}$from)"
+    let .Some(i) = a.outbox.sends.find_index(|m| m.id == u.msg) else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), line: move line }); return }
+    a.outbox.sends[i].text = with_file(a.outbox.sends[i].text, line)
+    a.outbox.sends[i].files.retain(|f| f.id != u.id || f.id == "")
+    a.outbox.kept += 1
+    a.outbox_news()
+    a.pump(u.host, u.chat)
+}
+
+/// It can't be sent: its message is back in its box, with why.
+fn App.file_wont(mut a: App, k: u64, why: str) {
+    let .Some(u) = a.outbox.uploads.try_remove(k) else { return }
+    if a.outbox.sends.find_index(|m| m.id == u.msg) is .Some(i) { a.give_back(i, why) } else { a.hand(Handed { msg: u.msg.clone(), file: u.id.clone(), why: why.clone() }); return }
+    a.pump(u.host, u.chat)
+}
+
+/// Taken off a box: what a host may have of it is let go of there.
+pub fn App.file_unwanted(mut a: App, host: str, chat: str, f: Attachment) {
+    if !f.given() || chat == "" || !a.there(host) || !a.takes_files(host) { return }
+    a.tell(host, wire.AttachFile { session: chat.clone(), id: f.id.clone(), name: f.name.clone(), size: f.size.to_i64(), r#drop: .Some(true) }.write())
+}

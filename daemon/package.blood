@@ -1,0 +1,25 @@
+/// Baude's host: keeps the chats, runs their agents, and answers every app over a socket.
+Package {
+    name: "daemon"
+    entry: "daemon.main"
+    caps: [.Clock, .Fs, .Stdio, .Env, .Process, .Net, .Random, .Scheduler, .Tty]
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../wire" } },
+        Dep { name: "words", source: .Path { path: "../words" } },
+        Dep { name: "client", source: .Path { path: "../client" } },
+        Dep { name: "browsers", source: .Path { path: "../browsers" }, caps: [.Env, .Fs] },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Tty] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "yaml", source: .Blood },
+        Dep { name: "toml", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "time", source: .Blood, caps: [.Fs] },
+    ]
+    ffi: Ffi {
+        symbols: ["host_*"]
+        macos: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c"], libs: ["objc"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        linux: Link { c_sources: ["native/host.c", "native/machine.c", "native/menubar.c", "native/peer.c", "native/srtp.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+    }
+}

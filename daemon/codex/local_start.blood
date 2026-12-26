@@ -1,0 +1,57 @@
+/// A chat on a model of this machine started: the command line of pi-claude, or of apple-claude, which take claude's own
+/// flags and speak as claude does (the chat's wire is Claude's).
+namespace daemon.codex
+
+pub struct LocalStart {
+    /// "pi" or "apple", as `daemon.chats.program` says.
+    pub program: str
+    pub model: str
+    /// What its program knows the session by: the chat's id, unless it's another's.
+    pub session: str
+    pub effort: str = ""
+    /// What the chat's told besides (a Bot's memory, the Shared docs), "" for nothing; and its tools' --mcp-config, "" for none.
+    pub told: str = ""
+    pub tools: str = ""
+    /// Meta's own: its instructions in place of the program's, and what it reads files with.
+    pub meta: bool = false
+    pub system: str = ""
+    pub reads: Vec<str> = []
+    pub within: Within = .Free
+}
+
+/// The command line, its program first (`apple`: apple-claude, "" for none); refused where the chat's to be contained, as neither has a sandbox.
+pub fn local_start(h: daemon.Host, s: LocalStart, apple: str) -> Vec<str> needs { daemon.Here } fails { Refused } {
+    let why = unheld(s.within, s.model)
+    if why.len > 0 { fail Refused { why } }
+    let out: Vec<str> = []
+    if s.program == "apple" {
+        if apple.len == 0 { fail Refused { why: "apple-claude isn't built" } }
+        out.push(apple.clone())
+    } else {
+        // (this same program, as pi-claude)
+        let own = h.env("BAUDE_PI_CLAUDE")
+        if own.len > 0 { out.push(own) } else { out.push(daemon.own_exe()); out.push("pi-claude") }
+    }
+    for x in local_args(s) { out.push(x.clone()) }
+    out
+}
+
+pub fn local_args(s: LocalStart) -> Vec<str> {
+    let out: Vec<str> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio",
+        "--forward-subagent-text", "--permission-mode", "manual",
+    ]
+    let pi = s.program != "apple"
+    if s.model.len > 0 { out.push("--model"); out.push(s.model.clone()) }
+    out.push("--resume")
+    out.push(s.session.clone())
+    if s.meta {
+        if s.system.len > 0 { out.push("--system-prompt"); out.push(s.system.clone()) }
+        out.push("--tools")
+        out.push(std.text.join(s.reads, ","))
+    }
+    if pi && s.effort.len > 0 { out.push("--effort"); out.push(s.effort.clone()) }
+    if pi && s.told.len > 0 { out.push("--append-system-prompt"); out.push(s.told.clone()) }
+    if s.tools.len > 0 && (pi || s.meta) { out.push("--mcp-config"); out.push(s.tools.clone()) }
+    out
+}

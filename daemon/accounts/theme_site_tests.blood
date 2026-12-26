@@ -1,0 +1,26 @@
+namespace daemon.themes
+
+test "a version's newer by its numbers" {
+    assert newer("1.10", "1.9")
+    assert newer("2", "1.9.9")
+    assert newer("1.2.1", "1.2")
+    assert !newer("1.2", "1.2")
+    assert !newer("", "")
+    assert newer("1", "")
+}
+
+test "an offer's address is read as the index's page would" {
+    let base = "https://themes.test/apps/themes.json"
+    assert joined(base, "a.baudetheme") == "https://themes.test/apps/a.baudetheme"
+    assert joined(base, "/b.baudetheme") == "https://themes.test/b.baudetheme"
+    assert joined(base, "//other.test/c") == "https://other.test/c"
+    assert joined(base, "http://other.test/d") == "http://other.test/d"
+    assert joined(base, "file:///etc/passwd") == ""
+}
+
+test "an offer for another wire isn't taken" {
+    assert works(daemon.cursor("{}"))
+    assert works(daemon.cursor("{\"baude\":{\"wire_min\":1}}"))
+    assert !works(daemon.cursor("{\"baude\":{\"wire_min\":100000}}"))
+    assert !works(daemon.cursor("{\"baude\":{\"wire_max\":1}}"))
+}

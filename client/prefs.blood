@@ -1,0 +1,668 @@
+/// settings.json, which Baude shares with Record and with its other windows: what each setting
+/// is when unset, and how one's changed without losing what another app or window wrote.
+///
+/// Every value is kept as it was written, by its key, and read when asked for. So a key this
+/// version doesn't know, or one in a shape it can't read, goes back into the file untouched.
+namespace client
+
+@derive(Copy, Eq)
+pub enum Flag {
+    FullWidth, CodeWrap, Notify, AutoUpdate, MeteredUpdates, RestartOnRebuild, MetaCodeMode, MetaCommands
+    FilesGallery, DismissedOpen, CodeViewer, TaskLogWrap, KubeLogWrap
+    SignalReader, SignalLsp, SignalTools
+}
+
+@derive(Copy, Eq)
+pub enum Word {
+    Theme, Accent, Appearance, CodeFont, Editor, NewHost, NewHostName, LinkedMedia
+    InboxView, SubscriptionView, SubscriptionSort, MetaModel, MetaEffort, SignalModel
+    DockerContext, DockerInspect, KubeContext, KubeServer
+}
+
+@derive(Copy, Eq)
+pub enum Names { GroupsMade, GroupsShown, HostsShown, Folded, InboxFolded, ReadOnlyChats, MetaChats, KubeFolded }
+
+@derive(Copy, Eq)
+pub enum Scale { Text, Icon, Zoom }
+
+@derive(Copy, Eq)
+pub enum Grouping { Folder, Created, Updated }
+
+@derive(Copy, Eq)
+pub enum HostsPage { Subscriptions, Deps, Access }
+
+@derive(Copy, Eq)
+pub enum Resources { Docker, Kube }
+
+/// A host filter's pick: every host, or the ones with these keys.
+@derive(Eq)
+pub enum Picked { All, Keys(Vec<str>) }
+
+/// A chat taken off the list while its host was away.
+pub struct Hidden { pub updated: Option<f64> = .None, pub dead: bool = false, pub at: f64 = 0.0 }
+
+@derive(Copy, Eq)
+pub struct SignalSwitches { pub on: bool, pub links: bool }
+
+pub struct Prefs {
+    keys: Map<str, str> = Map.new<str, str>()
+    /// The file held something that isn't settings (cut short, or broken by hand): it must not
+    /// be written over.
+    pub broken: bool = false
+}
+
+pub const ACCENTS: [str; 9] = ["blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate"]
+pub const CODE_FONTS: [str; 8] = ["JetBrains Mono", "IBM Plex Mono", "Fira Code", "Source Code Pro", "Geist Mono", "Cascadia Code", "Inconsolata", "CommitMono"]
+pub const MAC_CODE_FONTS: [str; 2] = ["SF Mono", "Menlo"]
+
+/// Older versions' names: read under the new one, and left in the file for them.
+const RENAMED: [(str, str); 10] = [
+    ("referencer", "signal"),
+    ("referencer_agent", "signal_reader"),
+    ("referencer_agent_model", "signal_model"),
+    ("referencer_agent_budget", "signal_budget"),
+    ("referencer_agent_context", "signal_context"),
+    ("referencer_agent_effort", "signal_effort"),
+    ("referencer_evidence", "signal_evidence"),
+    ("referencer_lsp", "signal_lsp"),
+    ("referencer_tool_schemas", "signal_tool_schemas"),
+    ("referencer_mcp_schemas", "signal_mcp_schemas"),
+]
+
+const SIGNAL_CHATS: u64 = 500
+const META_CHATS: u64 = 20
+
+// ------------------------------------------------------------------------------ the file --
+
+/// `text` is the file as it's read, "" when there's none: only then is it a new installation,
+/// whose text is full width.
+pub fn Prefs.read(text: str) -> Prefs {
+    let p = Prefs {}
+    if text.trim().is_empty() {
+        p.set_flag(.FullWidth, true)
+        return p
+    }
+    let .Some(keys) = fields(text) else { return Prefs { broken: true } }
+    p.keys = keys
+    for (old, new) in RENAMED {
+        if p.keys.contains_str(new) { continue }
+        if p.keys.get_cloned_str(old) is .Some(v) { p.keys.insert(new.clone(), v) }
+    }
+    p
+}
+
+pub fn Prefs.write(p: Prefs) -> str {
+    let flat = object(p.keys)
+    let out = try { std.json.format_pretty(flat)? } catch { _ => flat.clone() }
+    out.push("\n")
+    out
+}
+
+/// What to save when this window changed `base` into `mine` and the file now says `theirs`:
+/// their file with only what was changed here, chat by chat and name by name where a setting
+/// holds many.
+pub fn Prefs.merge(base: Prefs, mine: Prefs, theirs: Prefs) -> Prefs {
+    if theirs.broken { return mine.clone() }
+    Prefs { keys: merged(base.keys, mine.keys, theirs.keys), broken: mine.broken }
+}
+
+/// Both say the same, in whatever order.
+pub fn Prefs.same(a: Prefs, b: Prefs) -> bool {
+    a.keys.len() == b.keys.len() && a.keys.keys_view().all { k => a.keys.get_cloned_str(k) == b.keys.get_cloned_str(k) }
+}
+
+fn merged(base: Map<str, str>, mine: Map<str, str>, theirs: Map<str, str>) -> Map<str, str> {
+    let out = theirs.clone()
+    mine.for_each { k, v =>
+        let was = base.get_cloned_str(k)
+        if was != .Some(v.clone()) {
+            let now = theirs.get_cloned_str(k)
+            let kept = if now is .Some(n) && now != was { both(was ?? "", v, n) } else { v.clone() }
+            // (last: where the order says which changed last, this one did)
+            out.shift_remove(k)
+            out.insert(k.clone(), kept)
+        }
+    }
+    base.for_each { k, _v => if !mine.contains_str(k) { let _ = out.shift_remove(k) } }
+    out
+}
+
+/// One setting changed in both places.
+fn both(was: str, mine: str, theirs: str) -> str {
+    if fields(mine) is .Some(m) {
+        if fields(theirs) is .Some(t) { return object(merged(fields(was) ?? Map.new<str, str>(), m, t)) }
+    }
+    if names_in(mine) is .Some(m) {
+        if names_in(theirs) is .Some(t) {
+            let b = names_in(was) ?? []
+            let out = [n.clone() for n in t if m.contains(n) || !b.contains(n)]
+            for n in m { if !b.contains(n) && !out.contains(n) { out.push(n.clone()) } }
+            return name_list(out)
+        }
+    }
+    mine.clone()
+}
+
+// ------------------------------------------------------------------------------ switches --
+
+fn Flag.key(f: Flag) -> str {
+    match f {
+        .FullWidth => "full_width"
+        .CodeWrap => "code_wrap"
+        .Notify => "notify"
+        .AutoUpdate => "auto_update"
+        .MeteredUpdates => "metered_updates"
+        .RestartOnRebuild => "restart_on_rebuild"
+        .MetaCodeMode => "meta_code_mode"
+        .MetaCommands => "meta_commands"
+        .FilesGallery => "files_gallery"
+        .DismissedOpen => "inbox_dismissed_open"
+        .CodeViewer => "code_viewer"
+        .TaskLogWrap => "task_log_wrap"
+        .KubeLogWrap => "kube_log_wrap"
+        .SignalReader => "signal_reader"
+        .SignalLsp => "signal_lsp"
+        .SignalTools => "signal_tool_schemas"
+    }
+}
+
+/// `SignalLsp` unset is on where language servers are installed: ask with `flag_or`.
+fn Flag.unset(f: Flag) -> bool {
+    f is .Notify || f is .MetaCommands || f is .CodeViewer || f is .CodeWrap || f is .TaskLogWrap || f is .SignalReader
+}
+
+pub fn Prefs.flag(p: Prefs, f: Flag) -> bool { p.flag_or(f, f.unset()) }
+
+pub fn Prefs.flag_or(p: Prefs, f: Flag, unset: bool) -> bool { yes_no(p.raw(f.key())) ?? unset }
+
+pub fn Prefs.set_flag(mut p: Prefs, f: Flag, on: bool) { p.put(f.key(), if on { "true" } else { "false" }) }
+
+// --------------------------------------------------------------------------------- words --
+
+fn Word.key(w: Word) -> str {
+    match w {
+        .Theme => "theme"
+        .Accent => "accent"
+        .Appearance => "appearance"
+        .CodeFont => "code_font"
+        .Editor => "editor"
+        .NewHost => "new_session_host"
+        .NewHostName => "new_session_host_name"
+        .LinkedMedia => "linked_media"
+        .InboxView => "inbox_view"
+        .SubscriptionView => "subscription_view"
+        .SubscriptionSort => "subscription_sort"
+        .MetaModel => "meta_model"
+        .MetaEffort => "meta_effort"
+        .SignalModel => "signal_model"
+        .DockerContext => "docker_context"
+        .DockerInspect => "docker_inspect"
+        .KubeContext => "kube_context"
+        .KubeServer => "kube_context_server"
+    }
+}
+
+/// What it is while unset. "" where there's nothing to fall back to: no theme or accent of
+/// their own, claude's effort, no editor.
+fn Word.unset(w: Word) -> str {
+    match w {
+        .Appearance => "system"
+        .CodeFont => "JetBrains Mono"
+        .LinkedMedia => "below"
+        .InboxView => "asks"
+        .SubscriptionView => "host"
+        .MetaModel => "haiku"
+        .SignalModel => "sonnet"
+        .DockerInspect => "json"
+        _ => ""
+    }
+}
+
+pub fn Prefs.word(p: Prefs, w: Word) -> str {
+    let got = words_of(p.raw(w.key())) ?? ""
+    let odd = match w {
+        .Accent => !ACCENTS.any { a => a == got }
+        .LinkedMedia => got != "beside" && got != "below"
+        .InboxView => got != "pictures"
+        .SubscriptionView => got != "provider" && got != "none"
+        .SubscriptionSort => got != "usage" && got != "-usage" && got != "reset" && got != "-reset"
+        .DockerInspect => got != "yaml"
+        _ => got.trim().is_empty()
+    }
+    if odd { return w.unset().clone() }
+    // (names older versions gave Codex's models)
+    if w is .MetaModel && got == "codex" { return "codex/default" }
+    if w is .MetaModel && got.starts_with("gpt-") { return "codex/${got}" }
+    got
+}
+
+/// "" unsets it.
+pub fn Prefs.set_word(mut p: Prefs, w: Word, to: str) {
+    if to.is_empty() { p.unset(w.key()) } else { p.put(w.key(), quoted(to)) }
+}
+
+/// The code font's choices: ours, then the machine's own, then whichever is picked or running
+/// and in neither.
+pub fn Prefs.code_fonts(p: Prefs, mac: bool, running: str) -> Vec<str> {
+    let out = [f.clone() for f in CODE_FONTS]
+    if mac { for f in MAC_CODE_FONTS { out.push(f.clone()) } }
+    for f in [p.word(.CodeFont), running.clone()] {
+        if !f.is_empty() && !out.contains(f) { out.push(f.clone()) }
+    }
+    out
+}
+
+/// Said under the code font while the app still runs with another; "" once it's the same.
+pub fn Prefs.code_font_note(p: Prefs, running: str, app: str) -> str {
+    let font = p.word(.CodeFont)
+    if font == running { "" } else { words.shared_settings.code_font_next_start(font, app) }
+}
+
+/// The themes to pick from, by name: "" is Baude's own.
+pub fn Prefs.themes(p: Prefs, installed: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for t in installed { if !out.contains(t) { out.push(t.clone()) } }
+    let picked = p.word(.Theme)
+    if !out.contains(picked) { out.push(picked) }
+    out
+}
+
+pub fn theme_label(name: str) -> str {
+    if name.is_empty() { words.meta_settings.effort_default() } else { name.clone() }
+}
+
+/// "teal" as Settings shows it.
+pub fn capital(name: str) -> str {
+    let out = ""
+    let first = true
+    for c in name.chars() {
+        out.push_char(if first { std.text.upper_char(c) } else { c })
+        first = false
+    }
+    out
+}
+
+pub fn effort_label(level: str) -> str {
+    match level {
+        "off" => words.mode_effort.effort_off()
+        "low" => words.mode_effort.effort_low()
+        "medium" => words.mode_effort.effort_medium()
+        "high" => words.mode_effort.effort_high()
+        "xhigh" => words.mode_effort.effort_xhigh()
+        "max" => words.mode_effort.effort_max()
+        _ => capital(level)
+    }
+}
+
+// ------------------------------------------------------------------------ sizes and zoom --
+
+fn Scale.key(s: Scale) -> str {
+    match s { .Text => "text_scale", .Icon => "icon_scale", .Zoom => "zoom_default" }
+}
+
+/// The least and the most it can be; its step is 0.1.
+pub fn Scale.range(s: Scale) -> (f64, f64) { if s is .Zoom { (0.6, 2.5) } else { (0.7, 2.0) } }
+
+fn Scale.fit(s: Scale, x: f64) -> f64 {
+    let (low, high) = s.range()
+    std.f64.round(std.f64.clamp(x, low, high) * 100.0) / 100.0
+}
+
+pub fn Prefs.scale(p: Prefs, s: Scale) -> f64 {
+    let x = p.number(s.key()) ?? 1.0
+    s.fit(if x == 0.0 { 1.0 } else { x })
+}
+
+pub fn Prefs.set_scale(mut p: Prefs, s: Scale, to: f64) { p.put_number(s.key(), s.fit(to)) }
+
+pub fn Prefs.step_scale(mut p: Prefs, s: Scale, up: bool) {
+    p.set_scale(s, p.scale(s) + if up { 0.1 } else { -0.1 })
+}
+
+/// The chat's text zoom: the Global Scale till ⌘+ or ⌘− moved it.
+pub fn Prefs.zoom(p: Prefs) -> f64 {
+    let x = p.number("zoom") ?? 0.0
+    if x > 0.0 { Scale.Zoom.fit(x) } else { p.scale(.Zoom) }
+}
+
+@derive(Copy, Eq)
+pub enum ZoomTo { In, Out, Reset }
+
+/// ⌘+, ⌘− and ⌘0 in the chat. Where it's at now, or `.None` when it was already there and
+/// there's nothing to say or save.
+pub fn Prefs.zoom_to(mut p: Prefs, to: ZoomTo) -> Option<f64> {
+    let was = p.zoom()
+    let own = p.keys.contains_str("zoom")
+    // (reset forgets it, so it follows the Global Scale from then on)
+    if to is .Reset { p.keys.shift_remove("zoom") } else { p.put_number("zoom", Scale.Zoom.fit(was + if to is .In { 0.1 } else { -0.1 })) }
+    if p.zoom() == was {
+        if !own { p.keys.shift_remove("zoom") }
+        return .None
+    }
+    .Some(p.zoom())
+}
+
+/// The toast after `zoom_to`.
+pub fn zoom_words(zoom: f64) -> str { words.chat_zoom.toast("${std.f64.round(zoom * 100.0).to_u64()}") }
+
+/// The code view's own text size.
+pub fn Prefs.code_zoom(p: Prefs) -> f64 { p.number("code_zoom") ?? 1.0 }
+pub fn Prefs.set_code_zoom(mut p: Prefs, to: f64) { p.put_number("code_zoom", Scale.Zoom.fit(to)) }
+
+/// What the side panel was last dragged to; `.None` opens it at its usual width.
+pub fn Prefs.panel_width(p: Prefs) -> Option<f64> { p.number("panel_width") }
+pub fn Prefs.set_panel_width(mut p: Prefs, to: f64) { p.put_number("panel_width", std.f64.round(to)) }
+
+pub fn Prefs.signal_budget(p: Prefs) -> f64 { p.number("signal_budget") ?? 5.0 }
+pub fn Prefs.set_signal_budget(mut p: Prefs, dollars: f64) { p.put_number("signal_budget", dollars) }
+
+/// How much of its room a part of the Git page has (0 to 1), once its divider's been dragged.
+pub fn Prefs.git_share(p: Prefs, part: str) -> Option<f64> { number_of(p.entry("git_shares", part)) }
+pub fn Prefs.set_git_share(mut p: Prefs, part: str, share: f64) { p.put_entry("git_shares", part, number_text(share)) }
+
+// ------------------------------------------------------------------------- lists of names --
+
+fn Names.key(n: Names) -> str {
+    match n {
+        .GroupsMade => "group_names"
+        .GroupsShown => "sidebar_groups"
+        // (the sidebar's hosts filter, and its groups folded or, for Archived, opened: the Rust app forgets both)
+        .HostsShown => "sidebar_hosts"
+        .Folded => "sidebar_folded"
+        .InboxFolded => "inbox_folded"
+        .ReadOnlyChats => "read_only_sessions"
+        .MetaChats => "meta_chats"
+        .KubeFolded => "kube_folded"
+    }
+}
+
+pub fn Prefs.names(p: Prefs, n: Names) -> Vec<str> { names_in(p.raw(n.key())) ?? [] }
+
+pub fn Prefs.has_name(p: Prefs, n: Names, name: str) -> bool { p.names(n).contains(name) }
+
+pub fn Prefs.set_names(mut p: Prefs, n: Names, to: Vec<str>) {
+    if to.is_empty() { p.unset(n.key()) } else { p.put(n.key(), name_list(to)) }
+}
+
+/// `name` in the list or not; put in, it goes last.
+pub fn Prefs.set_name(mut p: Prefs, n: Names, name: str, on: bool) {
+    let all = p.names(n)
+    all.retain { x => x != name }
+    if on { all.push(name.clone()) }
+    p.set_names(n, all)
+}
+
+/// One of Meta's own chats begun, with whether it runs commands. Older ones than the last 20
+/// come back into the sidebar.
+pub fn Prefs.meta_began(mut p: Prefs, chat: str, commands: bool) {
+    p.set_name(.MetaChats, chat, true)
+    let all = p.names(.MetaChats)
+    if all.len() > META_CHATS { all.drop_front(all.len() - META_CHATS) }
+    p.put_entry("meta_started", chat, if commands { "true" } else { "false" })
+    let started = p.entries("meta_started")
+    started.retain { k, _v => all.contains(k) }
+    p.set_names(.MetaChats, all)
+    p.put("meta_started", object(started))
+}
+
+/// Whether that chat of Meta's was started to run commands; `.None` for an older version's,
+/// which Meta doesn't go on with.
+pub fn Prefs.meta_commands_of(p: Prefs, chat: str) -> Option<bool> { yes_no(p.entry("meta_started", chat)) }
+
+// ----------------------------------------------------------------------------- the sidebar --
+
+pub fn Prefs.grouping(p: Prefs) -> Grouping {
+    match words_of(p.raw("sidebar_group")) ?? "" {
+        "created" => .Created
+        // ("date": an older version's name)
+        "updated" | "date" => .Updated
+        _ => .Folder
+    }
+}
+
+pub fn Prefs.set_grouping(mut p: Prefs, g: Grouping) {
+    p.put("sidebar_group", match g { .Folder => "\"folder\"", .Created => "\"created\"", .Updated => "\"updated\"" })
+}
+
+/// The group each chat was put in here, by its id: "" took it out of the one it was in.
+pub fn Prefs.chat_groups(p: Prefs) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    p.entries("chat_groups").for_each { chat, raw => if words_of(raw) is .Some(g) { out.insert(chat.clone(), g) } }
+    out
+}
+
+pub fn Prefs.put_in_group(mut p: Prefs, chat: str, group: str) { p.put_entry("chat_groups", chat, quoted(group)) }
+
+/// As if it had never been moved.
+pub fn Prefs.forget_group(mut p: Prefs, chat: str) { p.drop_entry("chat_groups", chat) }
+
+pub fn Prefs.hidden(p: Prefs) -> Map<str, Hidden> {
+    let out = Map.new<str, Hidden>()
+    p.entries("hidden_remote").for_each { chat, raw =>
+        let c = std.json.Cursor.new(raw)
+        let updated: Option<f64> = if node_at(c, "updated") is .Some(_) { .Some(num_at(c, "updated")) } else { .None }
+        out.insert(chat.clone(), Hidden { updated, dead: flag_at(c, "dead"), at: num_at(c, "at") })
+    }
+    out
+}
+
+/// A chat of a host that isn't there, taken off the list.
+pub fn Prefs.hide(mut p: Prefs, chat: str, updated: Option<f64>, at: f64) {
+    let o = Map.new<str, str>()
+    if updated is .Some(u) { o.insert("updated", number_text(u)) }
+    o.insert("dead", "true")
+    o.insert("at", number_text(at))
+    p.put_entry("hidden_remote", chat, object(o))
+}
+
+pub fn Prefs.unhide(mut p: Prefs, chat: str) { p.drop_entry("hidden_remote", chat) }
+
+/// Where New session starts, as it was picked: its key and the name to say while it isn't
+/// known. `.None` is this machine.
+pub fn Prefs.new_host(p: Prefs) -> Option<(str, str)> {
+    let key = p.word(.NewHost)
+    if key.is_empty() || key == HERE { return .None }
+    let name = p.word(.NewHostName)
+    .Some((key.clone(), if name.is_empty() { key } else { name }))
+}
+
+pub fn Prefs.set_new_host(mut p: Prefs, key: str, name: str) {
+    // (written even for this machine: "" from another window would read as its older pick)
+    p.put("new_session_host", quoted(if key == HERE { "" } else { key }))
+    p.put("new_session_host_name", quoted(name))
+}
+
+// ------------------------------------------------------------------------ each page's own --
+
+fn HostsPage.key(h: HostsPage) -> str {
+    match h { .Subscriptions => "subscription_hosts", .Deps => "deps_hosts", .Access => "access_hosts" }
+}
+
+/// `.None` while it's never been picked: `Prefs.picked` in list.blood says what that shows.
+pub fn Prefs.hosts_for(p: Prefs, page: HostsPage) -> Option<Picked> {
+    let raw = p.raw(page.key())
+    if words_of(raw) is .Some(w) { return if w == "all" { .Some(.All) } else { .None } }
+    if names_in(raw) is .Some(keys) { .Some(.Keys(keys)) } else { .None }
+}
+
+pub fn Prefs.set_hosts_for(mut p: Prefs, page: HostsPage, to: Picked) {
+    p.put(page.key(), match to { .All => "\"all\"", .Keys(keys) => name_list(keys) })
+}
+
+/// A theme's options as they're picked, by the option's id.
+pub fn Prefs.theme_options(p: Prefs, theme: str) -> Map<str, str> {
+    let out = Map.new<str, str>()
+    let all = fields(p.entry("theme_options", theme)) ?? Map.new<str, str>()
+    all.for_each { k, raw => if words_of(raw) is .Some(v) { out.insert(k.clone(), v) } }
+    out
+}
+
+pub fn Prefs.set_theme_option(mut p: Prefs, theme: str, option: str, choice: str) {
+    let all = fields(p.entry("theme_options", theme)) ?? Map.new<str, str>()
+    all.insert(option.clone(), quoted(choice))
+    p.put_entry("theme_options", theme, object(all))
+}
+
+/// `.None` for a browser never switched: its page has its own default.
+pub fn Prefs.browser_read_only(p: Prefs, id: str) -> Option<bool> { yes_no(p.entry("browser_read_only", id)) }
+pub fn Prefs.set_browser_read_only(mut p: Prefs, id: str, on: bool) { p.put_entry("browser_read_only", id, if on { "true" } else { "false" }) }
+
+/// A chat's Signal switches; a new chat's are off, with its links shown.
+pub fn Prefs.signal(p: Prefs, chat: str) -> SignalSwitches {
+    let c = std.json.Cursor.new(p.entry("signal_chats", chat))
+    try { SignalSwitches { on: c.index(0)?.as_bool()?, links: c.index(1)?.as_bool()? } } catch { _ => SignalSwitches { on: false, links: true } }
+}
+
+/// The last 500 chats' are kept, the ones changed longest ago dropped first.
+pub fn Prefs.set_signal(mut p: Prefs, chat: str, to: SignalSwitches) {
+    let all = p.entries("signal_chats")
+    all.shift_remove(chat)
+    all.insert(chat.clone(), "[${to.on},${to.links}]")
+    if all.len() > SIGNAL_CHATS {
+        let over = all.len() - SIGNAL_CHATS
+        let i: u64 = 0
+        all.retain { _k, _v => i += 1; i > over }
+    }
+    p.put("signal_chats", object(all))
+}
+
+fn Resources.key(r: Resources) -> str { if r is .Docker { "docker_filters" } else { "kube_filters" } }
+
+/// The values shown in each filtered column of a page; a column that isn't in it shows all.
+pub fn Prefs.filters(p: Prefs, of: Resources, page: str) -> Map<str, Vec<str>> {
+    let out = Map.new<str, Vec<str>>()
+    let all = fields(p.entry(of.key(), page)) ?? Map.new<str, str>()
+    all.for_each { column, raw => if names_in(raw) is .Some(v) { out.insert(column.clone(), v) } }
+    out
+}
+
+/// `.None` shows them all again.
+pub fn Prefs.set_filter(mut p: Prefs, of: Resources, page: str, column: str, shown: Option<Vec<str>>) {
+    let all = fields(p.entry(of.key(), page)) ?? Map.new<str, str>()
+    match shown {
+        .Some(v) => { all.insert(column.clone(), name_list(v)) }
+        .None => { all.shift_remove(column) }
+    }
+    p.put_entry(of.key(), page, object(all))
+}
+
+/// Settings Baude only passes on (`claude_models`: the models claude listed last, for when its
+/// host is away), as JSON; "" while unset.
+pub fn Prefs.raw(p: Prefs, key: str) -> str { p.keys.get_cloned_str(key) ?? "" }
+pub fn Prefs.set_raw(mut p: Prefs, key: str, json: str) { p.put(key, compact(json)) }
+
+// ---------------------------------------------------------------------------------- JSON --
+
+fn Prefs.put(mut p: Prefs, key: str, raw: str) { p.keys.insert(key.clone(), raw.clone()) }
+fn Prefs.unset(mut p: Prefs, key: str) { let _ = p.keys.shift_remove(key) }
+fn Prefs.number(p: Prefs, key: str) -> Option<f64> { number_of(p.raw(key)) }
+fn Prefs.put_number(mut p: Prefs, key: str, x: f64) { p.put(key, number_text(x)) }
+
+fn Prefs.entries(p: Prefs, key: str) -> Map<str, str> { fields(p.raw(key)) ?? Map.new<str, str>() }
+
+fn Prefs.entry(p: Prefs, key: str, of: str) -> str {
+    let .Some(raw) = p.keys.get_view_str(key) else { return "" }
+    let c = std.json.Cursor.new(raw)
+    if node_at(c, of) is .Some(v) { raw_of(v) } else { "" }
+}
+
+fn Prefs.put_entry(mut p: Prefs, key: str, of: str, raw: str) {
+    let all = p.entries(key)
+    all.insert(of.clone(), raw.clone())
+    p.put(key, object(all))
+}
+
+fn Prefs.drop_entry(mut p: Prefs, key: str, of: str) {
+    let all = p.entries(key)
+    if !all.contains_str(of) { return }
+    all.shift_remove(of)
+    p.put(key, object(all))
+}
+
+fn yes_no(raw: str) -> Option<bool> {
+    if raw == "true" { .Some(true) } else if raw == "false" { .Some(false) } else { .None }
+}
+
+fn number_of(raw: str) -> Option<f64> {
+    if raw.is_empty() { return .None }
+    let c = std.json.Cursor.new(raw)
+    let got: Option<f64> = try { .Some(c.as_f64()?) } catch { _ => .None }
+    got
+}
+
+fn number_text(x: f64) -> str {
+    let out = ""
+    out.push_f64_shortest_compact(x)
+    out
+}
+
+fn words_of(raw: str) -> Option<str> {
+    if !raw.starts_with("\"") { return .None }
+    let c = std.json.Cursor.new(raw)
+    let got: Option<str> = try { .Some(c.as_str()?) } catch { _ => .None }
+    got
+}
+
+/// An object's values as they're written, by key, in its order; `.None` if it isn't one.
+fn fields(raw: str) -> Option<Map<str, str>> {
+    let got: Option<Map<str, str>> = try { .Some(fields_of(raw)?) } catch { _ => .None }
+    got
+}
+
+fn fields_of(raw: str) -> Map<str, str> fails { std.json.Bad, std.Malformed } {
+    let c = std.json.Cursor.new(raw)
+    let out = Map.new<str, str>()
+    while c.next_field()? is .Some(f) {
+        out.insert(f.key_str()?, compact(std.text.from_utf8_slice(f.value.raw()?)?))
+    }
+    out
+}
+
+/// A list of names; `.None` if it's anything else.
+fn names_in(raw: str) -> Option<Vec<str>> {
+    if !raw.starts_with("[") { return .None }
+    let got: Option<Vec<str>> = try { .Some(std.json.decode<Vec<str>>(raw)?) } catch { _ => .None }
+    got
+}
+
+fn name_list(names: Vec<str>) -> str {
+    let out = "["
+    for n in names {
+        if out.len > 1 { out.push(",") }
+        out.push(quoted(n))
+    }
+    out.push("]")
+    out
+}
+
+fn object(m: Map<str, str>) -> str {
+    let out = "{"
+    m.for_each { k, raw =>
+        if out.len > 1 { out.push(",") }
+        out.push(quoted(k))
+        out.push(":")
+        out.push(raw)
+    }
+    out.push("}")
+    out
+}
+
+/// Without the space between its parts, so the same value written two ways is the same text.
+fn compact(raw: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let quote = false
+    let i: u64 = 0
+    while i < raw.len {
+        let b = raw.byte(i)
+        if quote && b == 92 { i += 2; continue }
+        if b == 34 { quote = !quote }
+        else if !quote && (b == 32 || b == 9 || b == 10 || b == 13) {
+            out.push(raw[from..i])
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(raw[from..raw.len])
+    out
+}

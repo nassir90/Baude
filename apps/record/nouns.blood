@@ -1,0 +1,298 @@
+/// The nouns a chat's replies take as known that nothing introduced: "the platform", "the current job", when no "a platform" or "a job" is
+/// said anywhere in it, and the notes don't mention one. rust/nouns is the other app's; this reads a sentence as that does.
+///
+/// Each word gets its kind (nouns_words.blood), and they're put together into noun phrases. A phrase's last noun, in the singular, is
+/// what it's about. That's introduced by "a" or "an" before it anywhere in the chat, or by any mention in the notes. A "the" phrase whose
+/// noun isn't introduced is marked, unless it names itself: a code name (with _ in it) or a capitalised one.
+namespace record
+
+/// What every chat has, introduced or not.
+const ALWAYS_KNOWN: [str; 3] = ["user", "conversation", "chat"]
+
+@derive(Eq)
+enum Article { None, The, A, Other }
+
+@derive(Eq)
+struct Phrase {
+    text: str
+    article: Article
+    named: bool
+    /// Its nouns in the singular, the last what it's about.
+    nouns: Vec<str>
+    /// Those with a word in -s straight after: that may be what they do ("the server logs errors"), and then the phrase is about them.
+    doers: Vec<str>
+}
+
+/// A text's phrases once it's read: a paragraph, an item or a cell at a time, so that none runs from one into the next.
+pub struct Phrases { all: Vec<Phrase> = [] }
+
+@derive(Copy, Eq)
+enum Kind { Determiner, Modifier, Noun, Other }
+
+/// One thing that has to be so for a kind to change: what's looked at (T, A, B, W), how far off, a kind or two, a word.
+struct Need { sort: u8, far: i64, kinds: (u8, u8), word: str }
+struct Rule { from: u8, to: u8, needs: Vec<Need> }
+
+/// Knows words.
+pub struct Tagger { rules: Vec<Rule> = [] }
+
+pub fn Tagger.new() -> Tagger {
+    let t = Tagger {}
+    for line in CHANGES.split("\n") {
+        let parts = [x.clone() for x in line.split(" ")]
+        let r = Rule { from: parts[0].byte(0), to: parts[0].byte(1), needs: [] }
+        for i in 1..parts.len() {
+            let p = parts[i]
+            let colon: u64 = 1
+            while p.byte(colon) != 58 { colon += 1 }
+            let what = p[colon + 1..p.len].clone()
+            let less = p.byte(1) == 45
+            let far = (std.text.parse_u64(p[(if less { 2 } else { 1 })..colon].clone()) ?? 0).to_i64()
+            r.needs.push(Need { sort: p.byte(0), far: if less { 0 - far } else { far }, kinds: (what.byte(0), if what.len > 1 { what.byte(1) } else { 0 }), word: what })
+        }
+        t.rules.push(move r)
+    }
+    t
+}
+
+/// A word's kind by itself, 0 for one that isn't known.
+fn kind_alone(word: str) -> u8 {
+    let w = std.text.lower(word)
+    let lo: u64 = 0
+    let hi: u64 = KNOWN_WORDS.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        while mid > lo && KNOWN_WORDS.byte(mid - 1) != 10 { mid -= 1 }
+        let end = mid
+        while KNOWN_WORDS.byte(end) != 10 { end += 1 }
+        // (the word, a space and its kind)
+        let n = end - 2 - mid
+        let i: u64 = 0
+        while i < n && i < w.len && KNOWN_WORDS.byte(mid + i) == w.byte(i) { i += 1 }
+        if i == n && i == w.len { return KNOWN_WORDS.byte(end - 1) }
+        let before = if i == w.len { true } else if i == n { false } else { w.byte(i) < KNOWN_WORDS.byte(mid + i) }
+        if before { hi = mid } else { lo = end + 1 }
+    }
+    0
+}
+
+fn starts_alike(a: str, b: str) -> bool {
+    for i in 0..std.num.min<u64>(a.len, b.len) { if std.text.ascii_lower(a.byte(i)) != std.text.ascii_lower(b.byte(i)) { return false } }
+    true
+}
+
+fn Need.holds(n: Need, words: Vec<str>, kinds: Vec<u8>, at: u64) -> bool {
+    let i = at.to_i64() + n.far
+    let many = kinds.len().to_i64()
+    match n.sort {
+        // T
+        84 => i >= 0 && i < many && kinds[i.to_u64()] == n.kinds.0
+        // A
+        65 => {
+            if i < 0 { return false }
+            let (from, to) = if n.far < 0 { (i, at.to_i64()) } else { (at.to_i64(), i) }
+            let k = from
+            while k < to && k < many { if kinds[k.to_u64()] == n.kinds.0 { return true }; k += 1 }
+            false
+        }
+        // B
+        66 => at > 0 && kinds[at - 1] == n.kinds.0 && at + 1 < kinds.len() && kinds[at + 1] == n.kinds.1
+        _ => i >= 0 && i < many && starts_alike(words[i.to_u64()], n.word)
+    }
+}
+
+/// Each word's kind among the others, as KNOWN_WORDS has them.
+fn Tagger.tags(t: Tagger, words: Vec<str>) -> Vec<u8> {
+    let kinds: Vec<u8> = [kind_alone(w) for w in words]
+    for r in t.rules {
+        for i in 0..kinds.len() {
+            if kinds[i] != r.from { continue }
+            let all = true
+            for n in r.needs { if !n.holds(words, kinds, i) { all = false; break } }
+            if all { kinds[i] = r.to }
+        }
+    }
+    kinds
+}
+
+/// Never in a noun phrase, whatever kind they have ("the 3 are fine", "the new one works").
+const APART: [str; 11] = ["are", "be", "been", "former", "had", "is", "latter", "one", "ones", "was", "were"]
+/// How a word with a verb's short form ends: "the user can't", "the job'll".
+const SHORT: [str; 6] = ["n't", "'ll", "'re", "'ve", "'d", "'m"]
+/// One of them already.
+const SAME: [str; 10] = ["atlas", "axis", "canvas", "gas", "iris", "lens", "news", "plus", "series", "species"]
+const IRREGULAR: [(str, str); 21] = [
+    ("analyses", "analysis"), ("axes", "axis"), ("canvases", "canvas"), ("children", "child"), ("criteria", "criterion"), ("feet", "foot"), ("halves", "half"),
+    ("hypotheses", "hypothesis"), ("indices", "index"), ("knives", "knife"), ("leaves", "leaf"), ("lenses", "lens"), ("lives", "life"), ("matrices", "matrix"),
+    ("men", "man"), ("mice", "mouse"), ("quizzes", "quiz"), ("shelves", "shelf"), ("vertices", "vertex"), ("wolves", "wolf"), ("women", "woman")
+]
+
+fn any_letter(w: str, digits: bool) -> bool {
+    let at: u64 = 0
+    while at < w.len { let d = w.decode_char(at); if std.text.is_alphabetic(d.c) || (digits && std.text.is_alphanumeric(d.c)) { return true }; at += d.len }
+    false
+}
+
+/// What each word is in a noun phrase: its kind, but a word that isn't known, or one that's taken for a verb where only a noun can be
+/// ("the build failed"), goes by its place and its ending.
+fn Tagger.kinds(t: Tagger, words: Vec<str>) -> Vec<Kind> {
+    let tags = t.tags(words)
+    let out: Vec<Kind> = []
+    for i in 0..words.len() {
+        let low = std.text.lower(words[i])
+        let first = i == 0
+        let after: Kind = if first { .Other } else { out[i - 1] }
+        let s_end = low.ends_with("s")
+        let participle = low.ends_with("ing") || low.ends_with("ed")
+        // ("the backend restarts the platform": an -s word between a noun and another phrase is what the noun does)
+        let next: u8 = if i + 1 < tags.len() { tags[i + 1] } else { 0 }
+        let does = !first && after is .Noun && s_end && !low.ends_with("ss") && (next == 68 || next == 79 || next == 82 || (i + 1 < words.len() && ["up", "out", "down", "off", "back"].any(|x| x == words[i + 1])))
+        // ("the clients reconnect": a word that isn't known after several of something is what they do)
+        let many_do = !first && after is .Noun && words[i - 1].ends_with("s") && !s_end
+        let k = tags[i]
+        let kind: Kind = if low == "'s" || (low == "'" && !first && words[i - 1].ends_with("s")) { .Modifier }
+            else if !any_letter(low, true) || APART.any(|x| x == low) || SHORT.any(|x| low.ends_with(x)) { .Other }
+            else if !any_letter(low, false) { .Modifier }
+            else if k == 68 { .Determiner }
+            else if k == 74 || k == 77 { .Modifier }
+            else if k == 78 || k == 69 || k == 0 {
+                if does { .Other } else if k != 0 { .Noun } else if low.ends_with("ly") || many_do { .Other } else if participle { .Modifier } else { .Noun }
+            }
+            else if k == 86 {
+                if participle { .Modifier }
+                // ("the build failed", "the old build failed"; but "the first runs hourly", "the job's done")
+                else if !first && after is .Determiner { .Noun }
+                else if !first && after is .Modifier && !s_end && !words[i - 1].starts_with("'") { .Noun }
+                else { .Other }
+            } else { .Other }
+        out.push(kind)
+    }
+    out
+}
+
+/// A noun in the singular ("caches" is "cache"), so one is known by the other.
+fn singular(noun: str) -> str {
+    for x in IRREGULAR { if x.0 == noun { return x.1.clone() } }
+    let one = if noun.ends_with("s") { noun[0..noun.len - 1].clone() } else { noun.clone() }
+    // (status, analysis; but menus, and the short names of things: apis, gpus)
+    let whole = SAME.any(|x| x == noun) || noun.ends_with("ss") || noun.ends_with("ias") || ((noun.ends_with("us") || noun.ends_with("is")) && one.len > 3 && kind_alone(one) == 0)
+    if noun.len < 4 || !noun.ends_with("s") || whole { return noun.clone() }
+    if noun.ends_with("ies") {
+        let stem = noun[0..noun.len - 3].clone()
+        return if stem.len < 2 || (kind_alone(one) != 0 && kind_alone("${stem}y") == 0) { one } else { "${stem}y" }
+    }
+    if !noun.ends_with("es") { return one }
+    let stem = noun[0..noun.len - 2].clone()
+    let hisses = ["ss", "sh", "ch", "x", "zz", "us", "ias", "o"].any(|x| stem.ends_with(x))
+    if hisses && kind_alone(one) == 0 { stem } else { one }
+}
+
+/// Where each word and mark of a text is. A name stays whole (build_app, client-side, main.rs, and/or); a possessive's 's is a word of
+/// its own.
+fn spans(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < text.len {
+        while at < text.len && std.text.is_whitespace(text.decode_char(at).c) { at += text.decode_char(at).len }
+        let end = at
+        while end < text.len && !std.text.is_whitespace(text.decode_char(end).c) { end += text.decode_char(end).len }
+        if at < end { word_spans(text, at, end, mut out) }
+        at = end
+    }
+    out
+}
+
+/// Whether what's left of a word is an s and no other letter, or none at all.
+fn only_s(text: str, from: u64, to: u64) -> bool {
+    let at = if from < to && text.byte(from) == 115 { from + 1 } else { from }
+    while at < to { let d = text.decode_char(at); if std.text.is_alphanumeric(d.c) { return false }; at += d.len }
+    true
+}
+
+fn word_spans(text: str, start: u64, end: u64, mut out: Vec<(u64, u64)>) {
+    let from = start
+    let i = start
+    let before = false
+    while i < end {
+        let d = text.decode_char(i)
+        let next = i + d.len
+        let alnum = std.text.is_alphanumeric(d.c)
+        let within = before && next < end && std.text.is_alphanumeric(text.decode_char(next).c)
+        let possessive = (d.c == 39 || d.c == 0x2019) && only_s(text, next, end)
+        // , ; ( ) [ ] " and the like part words wherever they are
+        let parts = d.c == 44 || d.c == 59 || d.c == 40 || d.c == 41 || d.c == 91 || d.c == 93 || d.c == 34 || d.c == 0x201C || d.c == 0x201D || d.c == 0x2014 || d.c == 0x2026
+        before = alnum
+        if (alnum || d.c == 95 || (within && !parts)) && !possessive { i = next; continue }
+        if from < i { out.push((from, i)) }
+        if possessive {
+            let to = if next < end && text.byte(next) == 115 { next + 1 } else { next }
+            out.push((i, to))
+            // (what's after a possessive's s is only marks)
+            let k = to
+            while k < end { let n = text.decode_char(k).len; out.push((k, k + n)); k += n }
+            return
+        }
+        out.push((i, next))
+        from = next
+        i = next
+    }
+    if from < end { out.push((from, end)) }
+}
+
+fn capital(w: str) -> bool { if w == "" { return false }; let c = w[0..w.decode_char(0).len].clone(); std.text.lower(c) != c }
+
+/// The noun phrases of one paragraph, its lines' breaks as spaces.
+fn Tagger.phrases_in(t: Tagger, text: str) -> Vec<Phrase> {
+    let at = spans(text)
+    let words: Vec<str> = [text[x.0..x.1].clone().replace("’", "'").clone() for x in at]
+    let kinds = t.kinds(words)
+    let out: Vec<Phrase> = []
+    let i: u64 = 0
+    while i < words.len() {
+        let from = i
+        let article: Article = if kinds[i] is .Determiner { match std.text.lower(words[i]) { "the" => .The, "a" | "an" => .A, _ => .Other } } else { .None }
+        let first = if article is .None { from } else { from + 1 }
+        let end = first
+        while end < words.len() && kinds[end] is .Noun | .Modifier { end += 1 }
+        // (it ends in a noun: "the job running" is about the job)
+        let last = end
+        while last > first && !(kinds[last - 1] is .Noun) { last -= 1 }
+        if last == first { i = std.num.max<u64>(end, from + 1); continue }
+        let p = Phrase { text: text[at[from].0..at[last - 1].1].clone(), article, named: false, nouns: [], doers: [] }
+        for k in first..last {
+            if words[k].contains("_") || capital(words[k]) { p.named = true }
+            if !(kinds[k] is .Noun) { continue }
+            let one = singular(std.text.lower(words[k]))
+            if k + 1 < last && words[k + 1].ends_with("s") && words[k + 1] != "'s" { p.doers.push(one.clone()) }
+            p.nouns.push(move one)
+        }
+        out.push(move p)
+        i = last
+    }
+    out
+}
+
+/// What a text says, its paragraphs, items and cells each by themselves.
+pub fn Tagger.read(t: Tagger, blocks: Vec<str>) -> Phrases {
+    let out = Phrases {}
+    for b in blocks { for p in t.phrases_in(std.text.join(b.split_whitespace(), " ")) { out.all.push(p.clone()) } }
+    out
+}
+
+/// The phrases a chat's replies take as known, in the order they're said, each once. `said`: its messages, and whether each is a reply (what
+/// the person typed only introduces); `known`: the notes' pages.
+pub fn unexplained(said: Vec<(Phrases, bool)>, known: Vec<Phrases>) -> Vec<str> {
+    let introduced = Set.new<str>()
+    for x in ALWAYS_KNOWN { let _ = introduced.insert(x.clone()) }
+    for k in known { for p in k.all { for n in p.nouns { let _ = introduced.insert(n.clone()) } } }
+    for m in said { for p in m.0.all { if p.article is .A { let _ = introduced.insert(p.nouns[p.nouns.len() - 1].clone()) } } }
+    let out: Vec<str> = []
+    for m in said {
+        if !m.1 { continue }
+        for p in m.0.all {
+            if !(p.article is .The) || p.named || introduced.contains(p.nouns[p.nouns.len() - 1]) || p.doers.any(|d| introduced.contains(d)) || out.contains(p.text) { continue }
+            out.push(p.text.clone())
+        }
+    }
+    out
+}

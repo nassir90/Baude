@@ -1,0 +1,99 @@
+/// The models each account of Codex's and Antigravity's has, as last listed, and when they're looked for again.
+namespace daemon.codex
+
+pub struct Catalog {
+    pub profile: str
+    /// As they're listed; `.None` till they have been.
+    pub models: Option<std.json.Value> = .None
+    /// When it's looked at again, in ms on `h.mono`; 0: now.
+    due: u64 = 0
+    looking: bool = false
+    /// Asked for while it was being looked at: looked at once more after.
+    again: bool = false
+}
+
+pub struct Catalogs { all: Vec<Catalog> = [] }
+
+priv fn Catalogs.at(mut c: Catalogs, profile: str) -> u64 {
+    if c.all.find_index(|x| x.profile == profile) is .Some(i) { return i }
+    c.all.push(Catalog { profile: profile.clone() })
+    c.all.len() - 1
+}
+
+/// An account's models, `.None` for one not listed yet.
+pub fn Catalogs.of(c: Catalogs, profile: str) -> Option<std.json.Value> {
+    for x in c.all { if x.profile == profile { return x.models.clone() } }
+    .None
+}
+
+/// Whether it's to be looked at now: true once, till `done`.
+pub fn Catalogs.begin(mut c: Catalogs, profile: str, mono: u64) -> bool {
+    let i = c.at(profile)
+    if c.all[i].looking || c.all[i].due > mono { return false }
+    c.all[i].looking = true
+    true
+}
+
+/// Looked at: again in `ms`, or at once if it was asked for meanwhile (true then).
+pub fn Catalogs.done(mut c: Catalogs, profile: str, mono: u64, ms: u64) -> bool {
+    let i = c.at(profile)
+    c.all[i].looking = false
+    c.all[i].due = if c.all[i].again { 0 } else { mono + ms }
+    let again = c.all[i].again
+    c.all[i].again = false
+    again
+}
+
+/// To be looked at as soon as it can be.
+pub fn Catalogs.hurry(mut c: Catalogs, profile: str) {
+    let i = c.at(profile)
+    c.all[i].due = 0
+    if c.all[i].looking { c.all[i].again = true }
+}
+
+/// What it has now. Whether that's news.
+pub fn Catalogs.put(mut c: Catalogs, profile: str, models: std.json.Value) -> bool {
+    let i = c.at(profile)
+    if c.all[i].models is .Some(was) { if daemon.js.line_of(was) == daemon.js.line_of(models) { return false } }
+    c.all[i].models = .Some(models.clone())
+    true
+}
+
+/// It has none to show: signed out.
+pub fn Catalogs.forget(mut c: Catalogs, profile: str) { let i = c.at(profile); c.all[i].models = .None }
+
+/// Said by a chat of its own meanwhile: not looked for again for `ms`.
+pub fn Catalogs.fresh(mut c: Catalogs, profile: str, mono: u64, ms: u64) { let i = c.at(profile); c.all[i].due = mono + ms }
+
+/// A disposable session of agy's: whether an account's signed in, and what it offers.
+pub struct Probe {
+    pub launch: AgyLaunch
+    /// An account's folder, "" for the CLI's own: it's run where that really is.
+    pub exe: str = ""
+    pub folder: str = ""
+    pub vars: Map<str, str> = Map.new()
+    /// A folder of the host's own with nothing in it.
+    pub cwd: str
+    pub profile: str = ""
+    pub seconds: u64 = 90
+}
+
+pub fn agy_probe(p: Probe) -> (bool, Vec<std.json.Value>) needs { daemon.Away } {
+    try { std.sys.Fs.make_dir_all(p.cwd)? } catch { _ => return (false, []) }
+    let t = try { talk(p.launch.argv, p.cwd, p.launch.env, p.seconds)? } catch { _ => return (false, []) }
+    let s = Session.of(AgyStart { cwd: p.cwd.clone(), model: "antigravity/default", profile: p.profile.clone() })
+    let io = Io.new()
+    s.now = daemon.now()
+    s.start(mut io)
+    loop {
+        for line in io.write { t.say(line) }
+        io.write.clear()
+        io.emit.clear()
+        if s.opened.is_some() || io.kill { break }
+        let line = match move t.hear() { .Line { text } => text, .Gone { .. } | .Late => break }
+        s.now = daemon.now()
+        s.out(line, mut io)
+    }
+    t.end()
+    (s.opened ?? false, agy_models(s.config))
+}

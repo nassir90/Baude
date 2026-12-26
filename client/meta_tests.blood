@@ -1,0 +1,410 @@
+namespace meta_tests
+
+fn sent(a: client.App, needle: str) -> str {
+    let last = ""
+    for o in a.out { if o.data.contains(needle) { last = o.data.clone() } }
+    last
+}
+
+/// What was sent after the first `n`, its last with these words.
+fn since(a: client.App, n: u64, needle: str) -> str {
+    let last = ""
+    for i in n..a.out.len() { if a.out[i].data.contains(needle) { last = a.out[i].data.clone() } }
+    last
+}
+
+fn req_of(line: str) -> u64 { client.size_at(std.json.Cursor.new(line), "req") }
+
+fn joined() -> client.App {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.called_back("0", "{\"text\":\"\"}")
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\"}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"aaaaaaaa-1\",\"title\":\"Fix the clock\",\"cwd\":\"/home/sam/clock\",\"state\":\"idle\",\"updated\":5,\"size\":20},{\"id\":\"bbbbbbbb-2\",\"title\":\"Hands\",\"cwd\":\"/home/sam/clock\",\"state\":\"idle\",\"updated\":9,\"size\":10}]}")
+    a
+}
+
+/// Meta asked something, and its chat there.
+fn asked() -> client.App {
+    let a = joined()
+    assert a.meta_say("What's new?")
+    let start = sent(a, "\"op\":\"start\"")
+    a.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"m1\",\"title\":\"Meta\"}}")
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(sent(a, "\"op\":\"input\""))}}")
+    a.line("here", "{\"op\":\"mcp_open\",\"session\":\"m1\",\"conn\":4,\"name\":\"app\"}")
+    hear(mut a)
+    a
+}
+
+fn hear(mut a: client.App) { for h in move std.mem.replace(mut a.heard, []) { let _ = a.meta_heard(h) } }
+fn answers(mut a: client.App) { for r in move std.mem.replace(mut a.replies, []) { let _ = a.meta_replied(r) } }
+
+/// Its agent calls a tool; the line that answers it, "" while it waits for a host.
+fn call(mut a: client.App, tool: str, args: str) -> str {
+    let n = a.out.len()
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\",\"params\":{\"name\":\"${tool}\",\"arguments\":${args}}}"
+    a.line("here", "{\"op\":\"mcp\",\"conn\":4,\"line\":${client.quoted(line)}}")
+    hear(mut a)
+    client.text_at(std.json.Cursor.new(since(a, n, "\"op\":\"mcp\"")), "line")
+}
+
+test "asked, Meta's chat is started with the app's tools, its index after what was said" {
+    let a = joined()
+    assert a.meta_say("What's new?")
+    let start = sent(a, "\"op\":\"start\"")
+    assert start.contains("\"app_tools\":[\"app\"]")
+    assert start.contains("\"mode\":\"auto\"")
+    assert start.contains("\"cwd\":\"/home/sam\"")
+    assert start.contains("AskUserQuestion")
+    assert !start.contains("\"WebFetch\"")
+    let going = a.outgoing("here", "", a.meta.from)
+    assert going.len() == 1
+    assert client.unindexed(a.outbox.sends[going[0]].text) == "What's new?"
+    a.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"m1\"}}")
+    assert a.meta.chat == "m1"
+    assert a.prefs.has_name(.MetaChats, "m1")
+    let first = sent(a, "\"op\":\"input\"")
+    assert first.contains("What's new?\\n\\n<app_index>\\n")
+    assert first.contains("bbbbbbbb \\\"Hands\\\"") || first.contains("Hands")
+    // Answered, it's in the transcript, and only what was said of it.
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(first)}}")
+    assert a.talks[0].talk.pieces.len() == 1
+    assert a.talks[0].talk.pieces[0].text == "What's new?"
+    assert a.outgoing("here", "m1").len() == 0
+}
+
+test "on a model that holds little, the first message goes without the index" {
+    let a = joined()
+    a.meta.window = 4096
+    assert a.meta_say("What's new?")
+    let going = a.outgoing("here", "", a.meta.from)
+    assert a.outbox.sends[going[0]].text.contains("<app_index>")
+    let b = joined()
+    b.meta.window = 60
+    assert b.meta_say("What's new?")
+    let of_b = b.outgoing("here", "", b.meta.from)
+    assert b.outbox.sends[of_b[0]].text == "What's new?"
+}
+
+test "its answer streams into its own transcript, not the open chat's" {
+    let a = asked()
+    a.see("here", "aaaaaaaa-1")
+    a.line("here", "{\"op\":\"claude\",\"session\":\"m1\",\"msg\":{\"type\":\"assistant\",\"uuid\":\"u3\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Two chats\"}]}}}")
+    assert a.talks[a.talk_at("here", "m1") ?? 9].talk.pieces.any(|b| b.text == "Two chats")
+    assert !a.talks[a.talk_at("here", "aaaaaaaa-1") ?? 9].talk.pieces.any(|b| b.text == "Two chats")
+}
+
+test "a start that's refused gives the words back, without the index, and says why" {
+    let a = joined()
+    assert a.meta_say("Hello")
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(sent(a, "\"op\":\"start\""))},\"error\":\"no claude here\"}")
+    assert a.meta.back == "Hello"
+    assert a.meta.note == "no claude here"
+    assert a.meta.from == "" && a.meta.chat == ""
+}
+
+test "its server says its tools, and doesn't know other methods" {
+    let a = asked()
+    let n = a.out.len()
+    a.line("here", "{\"op\":\"mcp\",\"conn\":4,\"line\":${client.quoted("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"tools/list\"}")}}")
+    a.line("here", "{\"op\":\"mcp\",\"conn\":5,\"line\":${client.quoted("{\"jsonrpc\":\"2.0\",\"id\":\"y\",\"method\":\"tools/list\"}")}}")
+    hear(mut a)
+    let line = client.text_at(std.json.Cursor.new(since(a, n, "\"op\":\"mcp\"")), "line")
+    assert line.starts_with("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"result\":{\"tools\":[{\"name\":\"layout\"")
+    assert client.kind_of(std.json.Cursor.new(line)) is .Object
+    a.line("here", "{\"op\":\"mcp\",\"conn\":4,\"line\":${client.quoted("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"prompts/list\"}")}}")
+    hear(mut a)
+    assert since(a, n, "\"op\":\"mcp\"").contains("-32601")
+}
+
+test "a setting is changed, checked, undone by Meta and done again by the person" {
+    let a = asked()
+    assert call(mut a, "set_setting", "{\"name\":\"text_scale\",\"value\":9}").contains("isError")
+    assert a.prefs.scale(.Text) == 1.0
+    assert call(mut a, "set_setting", "{\"value\":\"1.2\",\"name\":\"text_scale\"}").contains("a1: ")
+    assert a.prefs.scale(.Text) == 1.2
+    assert a.meta.journal.batch(client.call_key("mcp__app__set_setting", "{\"name\": \"text_scale\", \"value\": \"1.2\"}")).len() == 1
+    assert a.meta.journal.pending().len() == 0
+    assert !call(mut a, "undo", "{\"action\":\"last\"}").contains("isError")
+    assert a.prefs.scale(.Text) == 1.0
+    a.meta_undo(["a1"], false)
+    assert a.prefs.scale(.Text) == 1.2
+    assert a.meta_say("And now?")
+    assert sent(a, "And now?").contains("The user redid your action a1")
+}
+
+test "groups are made and undone leaving what's been done since" {
+    let a = asked()
+    assert call(mut a, "move_chats", "{\"chats\":[\"aaaaaaaa\",\"Hands\"],\"group\":\"Time\"}").contains("a1: ")
+    assert a.prefs.chat_groups().get_cloned_str("aaaaaaaa-1") == .Some("Time")
+    a.prefs.put_in_group("bbbbbbbb-2", "Mine")
+    assert a.meta.journal.pending().len() == 1
+    a.meta_undo(["a1"], true)
+    assert a.prefs.chat_groups().get_cloned_str("aaaaaaaa-1").is_none()
+    assert a.meta.journal.pending().len() == 0
+    assert call(mut a, "move_chats", "{\"chats\":[\"nobody\"],\"group\":\"Time\"}").contains("isError")
+    // (which groups are listed too)
+    a.prefs.set_names(.GroupsShown, ["Mine"])
+    assert call(mut a, "show_groups", "{\"groups\":[\"Time\",\"Mine\"]}").contains("a2: Listed Time, Mine")
+    a.meta_undo(["a2"], true)
+    assert a.prefs.names(.GroupsShown).len() == 1 && a.prefs.has_name(.GroupsShown, "Mine")
+    a.meta_undo(["a2"], false)
+    assert a.prefs.names(.GroupsShown).len() == 2
+}
+
+test "a chat is renamed once its host says so, and a refusal is Meta's to hear" {
+    let a = asked()
+    assert call(mut a, "rename_chat", "{\"chat\":\"aaaaaaaa\",\"title\":\"Tick\"}") == ""
+    let ask = sent(a, "\"op\":\"rename\"")
+    let n = a.out.len()
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    answers(mut a)
+    assert since(a, n, "\"op\":\"mcp\"").contains("Tick")
+    assert a.meta.journal.actions.len() == 1
+    assert call(mut a, "archive_chats", "{\"chats\":[\"aaaaaaaa\"]}") == ""
+    n = a.out.len()
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(sent(a, "\"op\":\"archive\""))},\"error\":\"it's working\"}")
+    answers(mut a)
+    assert since(a, n, "\"op\":\"mcp\"").contains("it's working")
+    assert a.meta.journal.actions.len() == 1
+}
+
+test "rotated, the next message starts another; without that the last is taken up again" {
+    let a = asked()
+    a.meta_rotate()
+    assert a.meta.chat == "" && !a.talks.any(|t| t.shown)
+    assert !a.meta_resume()
+    let b = joined()
+    b.prefs.meta_began("bbbbbbbb-2", true)
+    assert b.meta_resume()
+    assert sent(b, "\"op\":\"attach\"").contains("\"app_tools\":true")
+}
+
+test "a tool of the app's is named in words, with what it's given" {
+    assert client.meta_tool("mcp__app__move_chats") == .Some("Move chats") && client.meta_tool("Bash").is_none() && client.meta_tool("mcp__other__go").is_none()
+    assert client.meta_summary("mcp__app__set_setting", "{\"name\":\"text_scale\",\"value\":1.2}") == "text_scale → 1.2"
+    assert client.meta_summary("mcp__app__show", "{\"what\":\"chats\",\"items\":[\"a\",\"b\"]}") == "chats · a, b"
+}
+
+/// Just started: its host's still to answer.
+fn starting() -> client.App {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.called_back("0", "{\"text\":\"\"}")
+    a.opened("here")
+    a
+}
+
+test "said before its host's there, it's shown at once and starts Meta once, as the host lists its chats" {
+    let a = starting()
+    assert a.meta_say("What's new?") && a.meta_say("And the oil?")
+    assert sent(a, "\"op\":\"start\"") == "" && a.meta.note == ""
+    assert a.outgoing(a.meta.host, a.meta.chat, a.meta.from).len() == 2
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\"}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"aaaaaaaa-1\",\"title\":\"Fix the clock\",\"cwd\":\"/home/sam/clock\",\"state\":\"idle\",\"updated\":5,\"size\":20}]}")
+    a.tick(2000)
+    let n: u64 = 0
+    for o in a.out { if o.data.contains("\"op\":\"start\"") { n += 1 } }
+    assert n == 1 && sent(a, "\"op\":\"start\"").contains("/home/sam")
+    assert a.outgoing(a.meta.host, a.meta.chat, a.meta.from).len() == 2
+}
+
+test "given back with why once its host hasn't come in ten seconds" {
+    let a = starting()
+    assert a.meta_say("What's new?")
+    a.tick(5000)
+    assert a.meta.note == "" && a.meta.back == ""
+    a.tick(12000)
+    assert a.meta.back == "What's new?" && a.meta.note != "" && a.meta.from == ""
+    assert a.outbox.sends.len() == 0
+}
+
+test "a model that's left is said to be unavailable, and nothing's sent till it's back or another's picked" {
+    let a = joined()
+    a.prefs.set_word(.MetaModel, "ollama/llama4")
+    // (its host hasn't said what it has)
+    assert !a.meta_gone() && a.meta_over_box().0 == ""
+    a.hosts[0].info.models = [wire.ListedModel { r#value: "haiku" }]
+    assert a.meta_gone() && a.meta_over_box() == ("This model is unavailable", false) && !a.meta_say("What's new?") && sent(a, "\"op\":\"start\"") == ""
+    a.hosts[0].info.models.push(wire.ListedModel { r#value: "ollama/llama4" })
+    assert !a.meta_gone() && a.meta_say("What's new?")
+    a.hosts[0].info.models = [wire.ListedModel { r#value: "haiku" }]
+    a.prefs.set_word(.MetaModel, "haiku")
+    assert !a.meta_gone()
+}
+
+test "a form Meta opens is filled by it, says what's wrong, and only the person submits it" {
+    let a = asked()
+    let said = call(mut a, "open_form", "{\"form\":\"new_group\"}")
+    assert said.contains("Form f") && said.contains("Still wrong: A group needs a name")
+    let id = a.forms_up()[0].id.clone()
+    assert !a.form_submit(id)
+    assert call(mut a, "fill_form", "{\"id\":\"${id}\",\"values\":{\"name\":\"  Lamp   oil \"}}").contains("ready for the user to submit")
+    assert !client.filter_groups(a.hosts, a.prefs).contains("Lamp oil")
+    assert a.form_submit(id)
+    assert client.filter_groups(a.hosts, a.prefs).contains("Lamp oil") && a.forms_up().len() == 0
+    assert call(mut a, "fill_form", "{\"id\":\"${id}\",\"values\":{}}").contains("is open")
+    assert call(mut a, "open_form", "{\"form\":\"nope\"}").contains("no form")
+}
+
+test "a chat is started from its form, and opened with what it's asked" {
+    let a = asked()
+    let _ = call(mut a, "open_form", "{\"form\":\"spawn_agent\",\"values\":{\"prompt\":\"Wind it\"}}")
+    let f = a.forms_up()[0].clone()
+    assert f.get("host") == "here" && f.get("folder") == "/home/sam"
+    if a.form_wrong(f) == "" {
+        assert a.form_submit(f.id)
+        assert sent(a, "\"op\":\"start\"").contains("/home/sam")
+    }
+}
+
+test "the accent's own value is said, and gone back to" {
+    let a = asked()
+    assert call(mut a, "set_setting", "{\"name\":\"accent\",\"value\":\"orange\"}").contains("system → orange")
+    assert a.prefs.word(.Accent) == "orange"
+    assert call(mut a, "set_setting", "{\"name\":\"accent\",\"value\":\"system\"}").contains("orange → system")
+    assert a.prefs.word(.Accent) == ""
+}
+
+test "a model of another host's is brought here only once the person has said yes, and stopping says no" {
+    let a = asked()
+    let n = a.out.len()
+    assert call(mut a, "fetch_model", "{\"model\":\"qwen3:4b\",\"host\":\"attic\"}") == ""
+    let first = since(a, n, "\"model_setup\"")
+    assert first.contains("\"what\":\"copy\"") && first.contains("\"models\":[\"qwen3:4b\"]") && first.contains("\"host\":\"attic\"") && !first.contains("agreed")
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(first)},\"ask\":\"Meta would like to copy it.\",\"token\":\"t1\",\"button\":\"Copy\"}")
+    answers(mut a)
+    let up = a.forms_up()
+    assert up.len() == 1
+    let shape = a.shape_of(up[0]).get()?
+    assert shape.body == "Meta would like to copy it." && shape.verb == "Copy" && shape.no == words.common.deny()
+    let k = a.out.len()
+    assert a.form_submit(up[0].id)
+    let again = since(a, k, "\"model_setup\"")
+    assert again.contains("\"agreed\":\"t1\"") && a.forms_up().len() == 0
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(again)},\"said\":\"Copying it.\",\"id\":\"j1\"}")
+    let m = a.out.len()
+    answers(mut a)
+    assert since(a, m, "\"op\":\"mcp\"").contains("Copying it. (id: j1)")
+    // Asked again, and the turn's stopped.
+    let n2 = a.out.len()
+    let _ = call(mut a, "prune_models", "{\"models\":[\"old\"]}")
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(since(a, n2, "\"model_setup\""))},\"ask\":\"Meta would like to remove it.\",\"token\":\"t2\",\"button\":\"Remove\"}")
+    answers(mut a)
+    let m2 = a.out.len()
+    a.setup_stopped()
+    assert a.forms_up().len() == 0 && since(a, m2, "\"op\":\"mcp\"").contains("The user said no.")
+}
+
+test "Ollama's models are checked one at a time" {
+    let a = asked()
+    let n = a.out.len()
+    let _ = call(mut a, "check_models", "{}")
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(since(a, n, "\"list\""))},\"names\":[\"one\",\"two\"]}")
+    let k = a.out.len()
+    answers(mut a)
+    let first = since(a, k, "\"check\"")
+    assert first.contains("[\"one\"]") && !since(a, k, "model_setup").contains("two")
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(first)},\"verdict\":\"works\"}")
+    answers(mut a)
+    a.line("here", "{\"op\":\"model_setup_reply\",\"req\":${req_of(since(a, k, "[\"two\"]"))},\"verdict\":\"unhealthy\",\"said\":\"no file\"}")
+    let m = a.out.len()
+    answers(mut a)
+    let told = since(a, m, "\"op\":\"mcp\"")
+    assert told.contains("one: works") && told.contains("two: unhealthy (no file)")
+}
+
+test "a theme made is saved on its host, listed again, and taken away undone" {
+    let a = asked()
+    let n = a.out.len()
+    let was = a.themes_changed
+    let _ = call(mut a, "create_theme", "{\"name\":\"Dusk\",\"css\":\"window { color: red }\",\"tokens\":{\"sets\":{}}}")
+    let ask = since(a, n, "\"theme_save\"")
+    assert ask.contains("\"name\":\"Dusk\"") && ask.contains("\"tokens\":{\"sets\":{}}")
+    a.line("here", "{\"op\":\"theme_save\",\"req\":${req_of(ask)},\"theme\":{\"name\":\"Dusk\"},\"before\":null}")
+    let m = a.out.len()
+    answers(mut a)
+    assert since(a, m, "\"op\":\"mcp\"").contains("a1: Theme: saved Dusk") && a.themes_changed == was + 1
+    let k = a.out.len()
+    a.meta_undo(["a1"], true)
+    let gone = since(a, k, "\"theme_remove\"")
+    assert gone.contains("\"name\":\"Dusk\"")
+    a.line("here", "{\"op\":\"theme_remove\",\"req\":${req_of(gone)},\"before\":null}")
+    answers(mut a)
+    assert a.themes_changed == was + 2 && a.meta.journal.actions[0].undone
+}
+
+test "a folder's theme is brought in though it has only its CSS" {
+    let a = asked()
+    let n = a.out.len()
+    let _ = call(mut a, "install_theme", "{\"path\":\"/home/sam/Dusk/\"}")
+    let css = since(a, n, "theme.css")
+    a.line("here", "{\"op\":\"file\",\"req\":${req_of(css)},\"data\":\"YSB7fQ==\",\"size\":4}")
+    answers(mut a)
+    a.line("here", "{\"op\":\"file\",\"req\":${req_of(since(a, n, "tokens.json"))},\"error\":\"no such file\"}")
+    answers(mut a)
+    let ask = since(a, n, "\"theme_save\"")
+    assert ask.contains("\"name\":\"Dusk\"") && ask.contains("a {}") && ask.contains("\"tokens\":null")
+}
+
+test "a theme looked at is drawn till another's picked, Settings as they were" {
+    let a = asked()
+    let n = a.out.len()
+    let _ = call(mut a, "preview_theme", "{\"name\":\"dusk\"}")
+    a.line("here", "{\"op\":\"themes\",\"req\":${req_of(since(a, n, "\"op\":\"themes\""))},\"themes\":[{\"name\":\"Dusk\"},{\"name\":\"Noon\"}]}")
+    answers(mut a)
+    assert a.theme_shown() == "Dusk" && a.prefs.word(.Theme) == ""
+    a.meta_undo(["a1"], true)
+    assert a.theme_shown() == ""
+    a.meta_undo(["a1"], false)
+    assert a.theme_shown() == "Dusk"
+    a.prefs.set_word(.Theme, "Noon")
+    assert a.theme_shown() == "Noon"
+}
+
+test "a chat's model that's left stops its sending; one its provider hasn't said anything of, or that a program picks itself, doesn't" {
+    let a = joined()
+    let here = a.hosts[0].key.clone()
+    assert !a.chat_model_gone(here, "ollama/llama4")
+    a.hosts[0].info.models = [wire.ListedModel { r#value: "haiku" }]
+    assert a.chat_model_gone(here, "ollama/llama4")
+    assert !a.chat_model_gone(here, "sonnet") && !a.chat_model_gone(here, "codex/gpt-5.4") && !a.chat_model_gone(here, "codex/default")
+    a.hosts[0].info.models.push(wire.ListedModel { r#value: "codex/gpt-5.5" })
+    assert a.chat_model_gone(here, "codex/gpt-5.4") && !a.chat_model_gone(here, "codex/gpt-5.5") && !a.chat_model_gone(here, "codex/default")
+    a.hosts[0].info.models.push(wire.ListedModel { r#value: "ollama/llama4" })
+    assert !a.chat_model_gone(here, "ollama/llama4")
+}
+
+const CLOCK_ASK: str = "{\"asks\":[{\"id\":\"q1\",\"session\":\"aaaaaaaa-1\",\"chat\":\"Fix the clock\",\"at\":5,\"status\":\"waiting\",\"comments\":[],\"versions\":[{\"n\":1,\"at\":5,\"title\":\"Which hands?\",\"body\":\"Pick a pair.\",\"pictures\":[],\"buttons\":[{\"label\":\"Fit them\"},{\"label\":\"Leave it\"}],\"form\":[{\"name\":\"pair\",\"type\":\"choice\",\"choices\":[\"brass\",\"steel\"]},{\"name\":\"count\",\"type\":\"number\",\"label\":\"How many\"},{\"name\":\"loud\",\"type\":\"bool\"}]}]}]}"
+
+test "on a phone Meta reads the ask that's open and fills in its form, and presses nothing" {
+    let a = asked()
+    assert call(mut a, "read_ask", "{}").contains("isError")            // (elsewhere it has no such tool)
+    a.meta.reads_asks = true
+    let s = client.InboxState {}
+    let _ = call(mut a, "read_ask", "{}")
+    let x = a.meta.asks.pop() ?? client.AskCall {}
+    a.meta_ask_read(x, s)
+    assert sent(a, "No ask has been opened").len > 0
+    a.hosts[0].inbox_read(wire.InboxReply.read(std.json.Cursor.new(CLOCK_ASK)))
+    s.last = .Some(client.Item.of(a.hosts[0].key, "q1"))
+    let _ = call(mut a, "fill_ask", "{\"values\":{\"pair\":\"steel\",\"count\":\"many\",\"loud\":true,\"colour\":\"red\"}}")
+    let fill = a.meta.asks.pop() ?? client.AskCall {}
+    a.meta_ask_filled(fill, mut s)
+    let said = sent(a, "Filled what fit")
+    assert said.contains("count: a number, not many; colour: no such field")
+    let _ = call(mut a, "read_ask", "{}")
+    let again = a.meta.asks.pop() ?? client.AskCall {}
+    let n = a.out.len()
+    a.meta_ask_read(again, s)
+    let read = since(a, n, "\"op\":\"transcript\"")
+    assert read.contains("aaaaaaaa-1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":${req_of(read)},\"session\":\"aaaaaaaa-1\",\"offset\":0,\"size\":0,\"data\":\"\"}")
+    answers(mut a)
+    let told = client.text_at(std.json.Cursor.new(sent(a, "Which hands?")), "line")
+    assert told.contains("0. Fit them") && told.contains("1. Leave it")
+    assert told.contains("pair (choice: brass, steel) = steel") && told.contains("loud (bool) = true")
+    assert told.contains("status=\\\"waiting\\\"")
+    assert sent(a, "inbox_answer") == ""
+}

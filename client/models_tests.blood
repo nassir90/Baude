@@ -1,0 +1,504 @@
+namespace client_tests
+
+priv fn rows_of(json: str) -> Vec<client.ModelRow> {
+    // (as a host lists its Claude's)
+    let out: Vec<client.ModelRow> = []
+    let items = std.json.Cursor.new(json)
+    while client.next_of(mut items) is .Some(m) { out.push(client.ModelRow.listed(wire.ListedModel.read(m))) }
+    out
+}
+
+/// A provider's rows.
+priv fn served(json: str) -> Vec<client.ModelRow> {
+    let out: Vec<client.ModelRow> = []
+    let items = std.json.Cursor.new(json)
+    while client.next_of(mut items) is .Some(m) { out.push(client.ModelRow.served(wire.ProviderModel.read(m))) }
+    out
+}
+
+priv fn info_of(json: str) -> wire.Info { wire.Info.read(std.json.Cursor.new(json)) }
+priv fn keys(m: client.Models) -> str { let out = ""; for x in m.list { out.push("${x.key};") }; out }
+priv fn labels(m: client.Models) -> str { let out = ""; for x in m.list { out.push("${x.label};") }; out }
+priv fn found(m: client.Models, value: str) -> str { if m.find(value) is .Some(i) { m.list[i].value.clone() } else { "(none)" } }
+
+priv fn claude_rows() -> Vec<client.ModelRow> {
+    rows_of(r#"[
+        {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},
+        {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportsEffort":true,"supportedEffortLevels":["low","medium","high"],"supportsFastMode":true},
+        {"value":"claude-haiku-4-5","resolvedModel":"claude-haiku-4-5","displayName":"Haiku 4.5"}
+    ]"#)
+}
+
+test "a model no host lists goes by the name its id reads as" {
+    let cases = [
+        ("claude-opus-4-7", "Opus 4.7")
+        ("claude-opus-4-7[1m]", "Opus 4.7 (1M context)")
+        ("claude-sonnet-4-20250514", "Sonnet 4")
+        ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "Haiku 4.5")
+        ("anthropic/claude-opus-4-1@20250805", "Opus 4.1")
+        ("claude-3-5-sonnet-20241022", "Sonnet 3.5")
+        ("claude-3-haiku-20240307", "Haiku 3")
+        ("opus", "Opus")
+        ("sonnet", "Sonnet")
+        ("sonnet[1m]", "Sonnet (1M context)")
+        ("gpt-5.4-codex", "GPT 5.4 codex")
+        ("gpt-5-2025-08-07", "GPT 5")
+        ("codex/gpt-5.4-codex", "GPT 5.4 codex")
+        ("codex/default", "Codex")
+        ("ollama/qwen3:4b", "qwen3:4b")
+        ("openai/desk/org/model", "org/model")
+        ("agent/studio/ollama/qwen3:4b", "qwen3:4b")
+        ("agent/studio/claude-opus-4-7", "Opus 4.7")
+        ("claude-opus-next", "claude-opus-next")
+        ("mystery", "mystery")
+        ("claude-opus-4-日本語日本語", "claude-opus-4-日本語日本語")
+        ("gpt-5é日本語", "GPT 5é日本語")
+    ]
+    for c in cases { assert client.unlisted_name(c.0) == c.1 }
+    assert client.slug("agent/studio/ollama/qwen3:4b") == "qwen3:4b"
+    assert client.slug("claude-opus-4-7") == "claude-opus-4-7"
+}
+
+test "the effort shown is always one its menu has" {
+    let m = client.Models.of(rows_of(r#"[{"value":"local/test","supportedEffortLevels":["low","high"],"defaultEffort":"high"}]"#)).list[0].clone()
+    assert m.effort("low") == "low" && m.effort("") == "high" && m.effort("removed") == "high"
+    m.usual_effort = ""
+    assert m.effort("") == "low"
+    m.efforts.clear()
+    assert m.effort("low") == ""
+}
+
+test "models of one name but another digest are told apart" {
+    let m = client.Models.of(served(r#"[
+        {"value":"ollama/coder:latest","digest":"sha256:b31e04f9aa","window":32768},
+        {"value":"ollama/coder:latest","digest":"sha256:7f22595c11","window":32768},
+        {"value":"ollama/coder:latest","window":32768},
+        {"value":"ollama/qwen3:8b","digest":"sha256:aaaa"},
+        {"value":"ollama/qwen3:8b","digest":"sha256:aaaa"}
+    ]"#))
+    assert labels(m) == "coder:latest (b31e04f);coder:latest (7f22595);qwen3:8b;"
+    assert keys(m) == "ollama/coder:latest@b31e04f;ollama/coder:latest@7f22595;ollama/qwen3:8b;"
+    // (what differs is said: a window, where those differ)
+    assert labels(client.Models.of(served(r#"[{"value":"m","digest":"sha256:1","window":32768},{"value":"m","digest":"sha256:2","window":131072}]"#))) == "m (32k);m (128k);"
+    // (one digest, loaded with another window: the same model)
+    assert client.Models.of(served(r#"[{"value":"m","digest":"sha256:1","window":4096},{"value":"m","digest":"sha256:1","window":32768}]"#)).list.len() == 1
+}
+
+test "Apple's model is one entry where its version and window are" {
+    let one = client.Models.of(served(r#"[{"value":"apple","displayName":"Apple Foundation Model","version":"3","window":32768},{"value":"apple","displayName":"Apple Foundation Model","version":"3","window":32768},{"value":"apple","displayName":"Apple Foundation Model"}]"#))
+    assert labels(one) == "Apple Foundation Model;"
+    // (a host that doesn't say makes no one of two others, wherever it's listed)
+    for list in [
+        r#"[{"value":"apple"},{"value":"apple","version":"3"},{"value":"apple","version":"4"}]"#
+        r#"[{"value":"apple","version":"3"},{"value":"apple"},{"value":"apple","version":"4"}]"#
+        r#"[{"value":"apple","version":"3"},{"value":"apple","version":"4"},{"value":"apple"}]"#
+    ] { assert keys(client.Models.of(served(list))) == "apple@v3;apple@v4;" }
+    assert keys(client.Models.of(served(r#"[{"value":"apple","window":8192},{"value":"apple","window":8200}]"#))) == "apple@8192;apple@8200;"
+    let both = client.Models.of(served(r#"[{"value":"apple","displayName":"Apple","version":"3","window":4096},{"value":"apple","displayName":"Apple","version":"4","window":32768}]"#))
+    assert both.list[0].label == "Apple (4k, v3)" && both.list[0].key == "apple@4k-v3"
+}
+
+test "fast mode is each listed model's own" {
+    let m = client.Models.of(rows_of(r#"[{"value":"codex/default","supportsFastMode":true},{"value":"codex/one","supportsFastMode":true},{"value":"codex/two","supportsFastMode":false},{"value":"codex/legacy"}]"#))
+    assert m.list[0].fast && m.list[1].fast && !m.list[2].fast && !m.list[3].fast
+}
+
+test "the default shows the model it resolves to" {
+    let m = client.Models.of(claude_rows())
+    assert m.list.len() == 2 && m.usual == "claude-opus-5-5"
+    let .Some(shown) = m.shown("") else { assert false; return }
+    assert shown.value == "opus" && shown.efforts.len() == 3 && shown.fast
+    let .Some(haiku) = m.shown("claude-haiku-4-5") else { assert false; return }
+    assert haiku.efforts.is_empty() && !haiku.fast
+    let .Some(other) = m.shown("claude-fable-5-2") else { assert false; return }
+    assert other.label == "Fable 5.2" && other.slug() == "claude-fable-5-2"
+    assert found(m, "claude-opus-5-5") == "opus"
+    assert client.Models.none().shown("").is_none()
+}
+
+test "aliases match dated ids without joining window sizes or providers" {
+    let listed = rows_of(r#"[
+        {"value":"opus","description":"Opus 5.5 · Advanced"},
+        {"value":"claude-opus-5-5-20261001"},
+        {"value":"opus[1m]","description":"Opus 5.5 (1M context) · Long"},
+        {"value":"claude-opus-5-5[1m]"},
+        {"value":"claude-opus-5-4"},
+        {"value":"codex/opus","displayName":"Opus 5.5"}
+    ]"#)
+    let m = client.Models.of(listed)
+    assert keys(m) == "opus;opus[1m];claude-opus-5-4;codex/opus;"
+    assert found(m, "claude-opus-5-5") == "opus"
+    assert found(m, "claude-opus-5-5[1m]") == "opus[1m]"
+    assert found(m, "claude-opus-5-4") == "claude-opus-5-4"
+    listed.reverse()
+    let turned = client.Models.of(listed)
+    assert found(turned, "opus") == "claude-opus-5-5-20261001"
+    assert found(turned, "opus[1m]") == "claude-opus-5-5[1m]"
+    let mixed = rows_of(r#"[{"value":"Opus"}]"#)
+    for r in listed { mixed.push(r.clone()) }
+    assert found(client.Models.of(mixed), "claude-opus-5-5") == "Opus"
+}
+
+test "one model cased otherwise on two hosts is listed once" {
+    let m = client.Models.of(served(r#"[{"value":"ollama/Qwen3:8B"},{"value":"ollama/qwen3:8b"},{"value":"ollama/llama3"}]"#))
+    assert keys(m) == "ollama/Qwen3:8B;ollama/llama3;"
+    assert found(m, "OLLAMA/qwen3:8b") == "ollama/Qwen3:8B"
+}
+
+test "a listed model goes by its host's name wherever it runs" {
+    let rows = claude_rows()
+    for r in served(r#"[{"value":"ollama/qwen3:4b","displayName":"Qwen 3 4B"}]"#) { rows.push(r.clone()) }
+    let m = client.Models.of(rows)
+    assert m.name("claude-opus-5-5") == "Opus 5.5"
+    assert m.name("agent/studio/ollama/qwen3:4b") == "Qwen 3 4B"
+    assert m.name("claude-opus-4-1") == "Opus 4.1"
+    let .Some(there) = m.shown("agent/studio/ollama/qwen3:4b") else { assert false; return }
+    assert there.label == "Qwen 3 4B"
+}
+
+test "families, by the program, then the name, then the value" {
+    let cases = [
+        ("codex/default", "Default", "openai", "GPT")
+        ("codex/gpt-5", "GPT-5", "openai", "GPT")
+        ("antigravity/sonnet", "Sonnet", "gemini", "Antigravity")
+        ("antigravity/x", "X", "gemini", "Antigravity")
+        ("ollama/gemini", "Gemini", "gemini", "Gemini")
+        ("ollama/llama", "Llama", "meta", "Llama")
+        ("ollama/deepseek", "DeepSeek", "deepseek", "DeepSeek")
+        ("opus", "Opus 5.5", "claude", "Claude")
+        ("ollama/qwen3:8b", "qwen3:8b", "qwen", "Qwen")
+        ("ollama/devstral", "devstral", "mistral", "Mistral")
+        ("openai/x/o3", "o3", "openai", "GPT")
+        ("ollama/phi4", "phi4", "microsoft", "Phi")
+        ("ollama/dolphin", "dolphin", "", "Other")
+        ("ollama/yi:6b", "yi:6b", "yi", "Yi")
+        ("apple", "Apple Foundation Model", "apple", "Apple")
+        ("ollama/gemma3:4b", "gemma3:4b", "gemma", "Gemma")
+        ("ollama/granite4", "granite4", "ibm", "Granite")
+        ("ollama/kimi-k2", "kimi-k2", "kimi", "Kimi")
+        ("ollama/glm-4.6", "glm-4.6", "zhipu", "GLM")
+        ("ollama/nemotron-mini", "nemotron-mini", "nvidia", "Nemotron")
+        ("ollama/command-r", "command-r", "cohere", "Command")
+        ("ollama/aya:8b", "aya:8b", "cohere", "Command")
+        ("ollama/minimax-m2", "minimax-m2", "minimax", "MiniMax")
+        ("ollama/smollm2", "smollm2", "huggingface", "SmolLM")
+        ("ollama/olmo2", "olmo2", "ai2", "OLMo")
+        ("ollama/tulu3", "tulu3", "ai2", "OLMo")
+        ("ollama/internlm2", "internlm2", "internlm", "InternLM")
+        ("ollama/step-3", "step-3", "stepfun", "Step")
+        ("ollama/baichuan2", "baichuan2", "baichuan", "Baichuan")
+        ("mystery", "Mystery", "", "Other")
+    ]
+    for c in cases { assert client.family(c.0, c.1) == c.2 && client.family_label(c.0, c.1) == c.3 }
+    assert client.model_icon("opus", "Opus") == "baude-model-claude-symbolic"
+}
+
+test "the picker's rows are under their families, and typing leaves those with every word" {
+    let rows = claude_rows()
+    for r in served(r#"[{"value":"ollama/qwen3:8b"},{"value":"ollama/mystery"}]"#) { rows.push(r.clone()) }
+    for r in rows_of(r#"[{"value":"claude-opus-4-1"}]"#) { rows.push(r.clone()) }
+    let m = client.Models.of(rows)
+    let all = m.menu("")
+    assert all.len() == 3 && all[0].heading == "Claude" && all[0].at.len() == 3 && all[1].heading == "Qwen" && all[2].heading == "Other"
+    let some = m.menu(" claude  OPUS ")
+    assert some.len() == 1 && some[0].at.len() == 2
+    assert m.menu("opus qwen").len() == 0
+}
+
+test "models the chat's host reaches are offered though the app isn't connected there" {
+    let info = info_of(r#"{"id":"here","init":{"models":[{"value":"opus"}]},"providers":[{"id":"ollama","models":[{"value":"ollama/both","digest":"a"}]}],
+        "mesh":{"members":[{"id":"studio","providers":[{"id":"ollama","http":true,"models":[{"id":"both","value":"ollama/both","digest":"a"},{"id":"big","value":"ollama/big"}]}]}]}}"#)
+    let rows = client.host_rows(info)
+    let own = client.host_rows(info)
+    for r in client.reached_rows(info) { rows.push(r.clone()) }
+    let m = client.Models.of(rows)
+    assert keys(m) == "opus;ollama/both;ollama/big;"
+    assert m.list[1].offered_by(own) && !m.list[2].offered_by(own)
+}
+
+test "a chat's model is ticked by its own host's one of that name" {
+    let here = served(r#"[{"value":"ollama/coder","digest":"sha256:aaaaaaaa"}]"#)
+    let there = served(r#"[{"value":"ollama/coder","digest":"sha256:bbbbbbbb"}]"#)
+    let rows = served(r#"[{"value":"ollama/coder","digest":"sha256:aaaaaaaa"},{"value":"ollama/coder","digest":"sha256:bbbbbbbb"}]"#)
+    let m = client.Models.of(rows)
+    assert m.key_on(here, "ollama/coder") == "ollama/coder@aaaaaaa"
+    assert m.key_on(there, "ollama/coder") == "ollama/coder@bbbbbbb"
+    assert m.key_on([], "ollama/other") == "ollama/other"
+    assert m.of_build("ollama/coder", client.Build { digest: "sha256:bbbbbbbb" }) == .Some(1)
+    assert m.of_build("ollama/coder", client.Build {}).is_none()
+    assert m.by_key("ollama/coder@bbbbbbb") == .Some(1)
+}
+
+// The header's settings
+
+test "fast mode leaves the effort be, and a new model has its own" {
+    let o = client.ChatOptions.of(wire.Session { model: "codex/default", effort: "high", fast: true })
+    for on in [false, true] {
+        o.apply(.Fast(on))
+        assert o.fast == on && o.effort == "high"
+    }
+    o.apply(.Model("codex/other"))
+    assert !o.fast && o.effort == ""
+}
+
+test "Antigravity's modes are its program's, whatever its model's called" {
+    let model = "antigravity/demo-codex"
+    let said = ""
+    for m in client.permission_modes(model) { said.push("${m.value};"); assert client.mode_label(model, m.value) == m.label }
+    assert said == "default;acceptEdits;plan;auto;bypassPermissions;"
+    let o = client.ChatOptions {}
+    o.apply(.Model(model.clone()))
+    assert o.mode_shown() == "auto"
+    o.apply(.Mode("plan"))
+    o.apply(.Model("antigravity/default"))
+    assert o.mode_shown() == "plan"
+    o.mode = "dontAsk"
+    assert o.mode_shown() == "default"
+    o.apply(.Model("codex/demo"))
+    assert o.mode == "" && o.mode_shown() == "default"
+    assert client.mode_label("codex/demo", "plan") == "" && client.mode_label("openai/demo-codex", "dontAsk") != ""
+    assert client.permission_modes("codex/demo").len() == 3 && client.permission_modes("opus").len() == 6
+    assert client.default_mode("gpt-5-codex") == "default"
+}
+
+test "a new chat starts in its model's mode" {
+    let o = client.ChatOptions {}
+    assert o.mode_shown() == "auto"
+    o.apply(.Model("codex/gpt-6.3-astra"))
+    assert o.mode_shown() == "default"
+    o.apply(.Mode("bypassPermissions"))
+    o.apply(.Model("codex/o3"))
+    assert o.mode == "bypassPermissions"
+    o.apply(.Model("opus"))
+    assert o.mode == "" && o.mode_shown() == "auto"
+    o.apply(.Mode("acceptEdits"))
+    o.apply(.Model("codex/default"))
+    assert o.mode_shown() == "default"
+}
+
+test "a listed chat's header takes nothing of what's picked for a new one" {
+    let draft = client.ChatOptions { model: "opus", mode: "plan", effort: "high", fast: true }
+    assert draft.for_header(.None, "") == draft
+    let chat = draft.for_header(.Some(wire.Session {}), "codex/test")
+    assert chat.model == "codex/test" && chat.mode_shown() == "default" && chat.effort == "" && !chat.fast
+    let listed = draft.for_header(.Some(wire.Session { model: "default" }), "opus")
+    assert listed.model == "opus" && listed.mode_shown() == "default"
+    assert client.ChatOptions {}.for_header(.None, "opus").mode_shown() == "auto"
+}
+
+test "a setting's note, and when it starts a new conversation" {
+    let m = client.Models.of(claude_rows())
+    let same = client.setting_note(.Model("claude-haiku-4-5"), "opus", m)
+    assert same.text == "Model → Haiku 4.5" && !same.fresh
+    let other = client.setting_note(.Model("codex/default"), "opus", m)
+    assert other.text == "Model → Codex: a new conversation" && other.fresh
+    assert client.setting_note(.Mode("bypassPermissions"), "codex/x", m).text == "Permission mode → Bypass Permissions"
+    assert client.setting_note(.Effort("xhigh"), "opus", m).text == "Thinking effort → Extra-high effort"
+    assert client.starts_again("opus", "codex/x") && client.starts_again("ollama/a", "ollama/b") && !client.starts_again("opus", "sonnet")
+}
+
+// Its foot
+
+test "a model on the person's own machines costs nothing" {
+    assert client.runs_free("ollama/qwen3:8b") && client.runs_free("agent/studio/mlx") && client.runs_free("openai/mesh-ab12cd-ollama/llama3")
+    assert !client.runs_free("openai/work/gpt-6") && !client.runs_free("claude-opus-5-5")
+    assert client.cost_text(.Some(0.0), "ollama/qwen3:8b") == "$$0.00 (local)"
+    assert client.cost_text(.Some(0.0), "claude-opus-5-5") == "$$0.0000"
+    assert client.cost_text(.None, "codex/default") == words.status_bar.cost_unreported()
+    assert client.cost_text(.Some(0.125), "codex/default") == "$$0.1250"
+}
+
+test "tokens are written short" {
+    assert client.fmt_tokens(950) == "950" && client.fmt_tokens(24500) == "24.5k" && client.fmt_tokens(200000) == "200k" && client.fmt_tokens(3931407) == "3.9M"
+}
+
+test "a smaller window only stops an idle chat past it" {
+    let model = "claude-opus-5-5"
+    let small = wire.ContextUsage { totaltokens: .Some(50000), maxtokens: .Some(40000) }
+    assert client.context_exhausted(.Some(small.clone()), model, false)
+    assert !client.context_exhausted(.Some(small.clone()), model, true)
+    assert !client.context_exhausted(.Some(small.clone()), "codex/gpt-5", false)
+    let meter = client.context_meter(.Some(small), model, client.Windows.new(), 0)
+    assert meter.said == "50k / 40k" && meter.fill == 1.0 && meter.fullness() == .Full
+    for limit in [0i64, 50000, 200000] { assert !client.context_exhausted(.Some(wire.ContextUsage { totaltokens: .Some(50000), maxtokens: .Some(limit) }), model, false) }
+    assert !client.context_exhausted(.None, model, false)
+}
+
+test "the context meter says its share, and its model's window before it's said" {
+    let usage = wire.ContextUsage.read(std.json.Cursor.new(r#"{"totalTokens":50000,"maxTokens":200000,"categories":[{"name":"Messages","tokens":30000},{"name":"Tools","tokens":20000},{"name":"Deferred","tokens":5,"kind":"deferred"}]}"#))
+    let windows = client.Windows.new()
+    let m = client.context_meter(.Some(usage.clone()), "m", windows, 0)
+    assert m.said == "50k / 200k" && m.fill == 0.25 && m.bar && m.fullness() == .Fine
+    assert m.tip == "Context window usage: 25%\nMessages: 30k\nTools: 20k"
+    assert windows.remember("m", .Some(usage.clone())) && !windows.remember("m", .Some(usage)) && !windows.remember("n", .None)
+    // (its next chat's, before it says)
+    let kept = client.Windows.read(windows.write())
+    let next = client.context_meter(.None, "m", kept, 0)
+    assert next.said == "— / 200k" && next.fill == 0.0 && next.tip.contains("200,000 tokens")
+    assert client.context_meter(.None, "listed", kept, 32768).said == "— / 32.8k"
+    assert client.context_meter(.None, "never-seen", kept, 0).said == "—"
+    assert kept.likely("ollama/x", 0) == .Some(32768) && kept.likely("m", 5) == .Some(200000) && kept.likely("opus", 0).is_none()
+    // (a model that says no window: words, no bar)
+    let open = client.context_meter(.Some(wire.ContextUsage { totaltokens: .Some(24000), showwithoutlimit: true }), "x", kept, 0)
+    assert open.said == "context: 24k" && !open.bar
+}
+
+// Its subscription
+
+priv fn accounts_of(json: str) -> wire.AccountsReply { wire.AccountsReply.read(std.json.Cursor.new(json)) }
+
+test "two Claude subscriptions make a picker, one doesn't" {
+    let r = accounts_of(r#"{"accounts":[{"id":"a1","provider":"claude","name":"Fun Account","kind":"token"},{"id":"c1","provider":"codex","name":"Work Codex","kind":"token"}],"disabled":["a1"]}"#)
+    let .Some(p) = client.account_picker("claude", .None, "a1", r) else { assert false; return }
+    assert p.choices.len() == 2 && p.choices[0].label == "CLI default" && p.choices[1].label == "Fun Account"
+    assert p.picked == 1 && p.choices[1].dimmed && !p.choices[0].dimmed
+    assert client.account_picker("codex", .None, "", r).is_some()
+    assert client.account_picker("claude", .None, "", accounts_of("{}")).is_none()
+    assert client.account_picker("ollama", .None, "", r).is_none()
+    // (Antigravity's own sign-in only once it's there)
+    assert client.account_picker("antigravity", .None, "", accounts_of(r#"{"accounts":[{"id":"g","provider":"antigravity","name":"G"}]}"#)).is_none()
+    assert client.account_picker("antigravity", .None, "", accounts_of(r#"{"antigravity_cli":true,"accounts":[{"id":"g","provider":"antigravity","name":"G"}]}"#)).is_some()
+    assert client.program_of("ollama/llama3") == "" && client.program_of("") == "" && client.program_of("codex/gpt-6") == "codex" && client.program_of("opus") == "claude"
+}
+
+test "a listed chat's own subscription is picked, and one since removed is listed as that" {
+    let r = accounts_of(r#"{"accounts":[{"id":"work","provider":"claude","name":"Work"}]}"#)
+    let on = wire.Session { account: .Some(wire.Account { id: "work", name: "Work" }), account_disabled: true }
+    let .Some(p) = client.account_picker("claude", .Some(on.clone()), "", r) else { assert false; return }
+    assert p.picked == 1 && p.choices[1].dimmed && !p.choices[0].dimmed
+    on.account_gone = true
+    let .Some(gone) = client.account_picker("claude", .Some(on), "", r) else { assert false; return }
+    assert gone.choices.len() == 3 && gone.picked == 2 && gone.choices[2].gone && !gone.choices[1].dimmed
+    assert client.account_picker("claude", .Some(wire.Session { taken_up: .Some(false) }), "", r).is_none()
+    let msg = client.use_account("draft", p.choices[1].id)
+    assert msg.session == .Some("draft") && msg.id == .Some("work") && msg.what == .Use
+}
+
+test "a used up subscription is dimmed as a disabled one is, and what's sent to it waits" {
+    let r = accounts_of(r#"{"accounts":[{"id":"a1","provider":"claude","name":"Fun Account"}],"last_usage":{
+        "":{"read":1,"usage":[{"key":"five_hour","name":"5 hours","percent":40}]},"a1":{"read":1,"usage":[{"key":"seven_day","name":"7 days","percent":100}]}}}"#)
+    let .Some(p) = client.account_picker("claude", .None, "", r) else { assert false; return }
+    assert !p.choices[0].dimmed && p.choices[1].dimmed
+    let chat = wire.Session { model: "opus" }
+    assert !client.asleep(chat, .Some(r.clone()))
+    chat.account = .Some(wire.Account { id: "a1" })
+    assert client.asleep(chat, .Some(r)) && !client.asleep(chat, .None)
+    let one: Vec<wire.UsageLimit> = [wire.UsageLimit { key: "gemini_week", percent: 100.0 }, wire.UsageLimit { key: "claude_gpt_week", percent: 10.0 }]
+    assert !client.limits_used_up(one, "antigravity")
+    assert !client.limits_used_up([wire.UsageLimit { key: "seven_day_opus", percent: 100.0 }], "claude")
+    assert !client.limits_used_up([wire.UsageLimit { key: "overage", percent: 100.0 }], "codex")
+    assert client.limits_used_up([wire.UsageLimit { key: "primary", percent: 100.0 }], "codex")
+}
+
+// Where it runs
+
+/// How many places a model has with another host's `there` beside its own.
+priv fn places(there: str) -> u64 {
+    let own = r#"[{"id":"ollama","models":[{"id":"repo","value":"ollama/a","displayName":"Sample","version":"1","window":4096}]}]"#
+    let info = a_host("here", own, a_member("m", "[{\"id\":\"p\",\"models\":[${there}]}]"))
+    if client.place_picker(info, "local", "", "ollama/a") is .Some(p) { p.choices.len() } else { 0 }
+}
+
+test "one model on two providers, by the versions and windows they say, and by its name where one gives no id" {
+    assert places(r#"{"value":"x","displayName":"sample","version":"1","window":4096}"#) == 2
+    assert places(r#"{"value":"x","displayName":"Sample","version":"1","window":8192}"#) == 1
+    assert places(r#"{"value":"x","displayName":"Sample","version":"1","window":8192,"digest":"abc"}"#) == 2
+    assert places(r#"{"value":"x","displayName":"Sample","version":"2","window":4096}"#) == 1
+}
+
+test "one row can switch between two hosts and back" {
+    let info = info_of(r#"{"id":"here","providers":[{"id":"ollama","models":[{"id":"sample","value":"ollama/sample","digest":"same"}]}],
+        "mesh":{"members":[{"id":"remote","name":"Studio","providers":[{"id":"ollama","models":[{"id":"sample","value":"ollama/sample","digest":"same"}]}]}]}}"#)
+    let .Some(p) = client.place_picker(info, "local", "", "ollama/sample") else { assert false; return }
+    assert p.choices.len() == 2 && p.picked == 0 && p.choices[1].source == "ollama/sample"
+    let .Some(there) = client.place_picker(info, "local", "", p.choices[1].value) else { assert false; return }
+    assert there.choices[there.picked].host == "Studio" && there.choices[0].value == "ollama/sample" && there.choices[1].value == "agent/remote/ollama/sample"
+    let .Some(mine) = client.place_picker(info, "Studio 2", "remote", "ollama/sample") else { assert false; return }
+    assert mine.choices[1].host == "local"
+}
+
+test "a model told apart only by its version is run where it is" {
+    let info = info_of(r#"{"id":"here","providers":[{"id":"apple","models":[{"value":"apple","version":"3","window":4096}]}],
+        "mesh":{"members":[{"id":"studio","providers":[{"id":"apple","models":[{"value":"apple","version":"4","window":4096}]}]}]}}"#)
+    assert client.routed(info, "apple", client.Build { version: "3", window: 4096 }) == "apple"
+    assert client.routed(info, "apple", client.Build { version: "4", window: 4096 }) == "agent/studio/apple"
+}
+
+test "a model only another host has is run there" {
+    let info = info_of(r#"{"id":"here","providers":[{"id":"ollama","models":[{"value":"ollama/both","digest":"a"},{"value":"ollama/named","digest":"a"}]}],
+        "mesh":{"members":[
+            {"id":"studio","name":"Studio","providers":[
+                {"id":"ollama","http":true,"models":[{"id":"both","value":"ollama/both","digest":"a"},{"id":"named","value":"ollama/named","digest":"b"},{"id":"big","value":"ollama/big"}]},
+                {"id":"mlx","models":[{"value":"mlx-sample"}]}]},
+            {"id":"other","providers":[{"id":"ollama","http":true,"models":[{"id":"big","value":"ollama/big"}]}]}]}}"#)
+    let any = client.Build {}
+    assert client.routed(info, "ollama/both", client.Build { digest: "a" }) == "ollama/both"
+    assert client.routed(info, "OLLAMA/both", any) == "ollama/both"
+    assert client.routed(info, "ollama/named", client.Build { digest: "b" }) == "openai/mesh-studio-ollama/named"
+    assert client.routed(info, "ollama/big", any) == "openai/mesh-studio-ollama/big"
+    assert client.routed(info, "mlx-sample", any) == "agent/studio/mlx-sample"
+    assert client.routed(info, "opus", any) == "opus"
+    let .Some(p) = client.place_picker(info, "local", "", "openai/mesh-studio-ollama/big") else { assert false; return }
+    assert p.face() == "Studio / ollama" && p.choices.len() == 2
+}
+
+priv fn a_host(id: str, own: str, others: str) -> wire.Info { info_of("{\"id\":\"${id}\",\"providers\":${own},\"mesh\":{\"members\":[${others}]}}") }
+priv fn has_one(model: str, window: u64) -> str {
+    "[{\"id\":\"ollama\",\"http\":true,\"models\":[{\"id\":\"${model}\",\"value\":\"ollama/${model}\",\"window\":${window}}]}]"
+}
+priv fn a_member(id: str, providers: str) -> str { "{\"id\":\"${id}\",\"providers\":${providers}}" }
+
+test "a new chat moved to another host keeps its model where it is" {
+    let here = a_host("here", has_one("small", 4096), a_member("studio", has_one("big", 8192)))
+    let studio = a_host("studio", has_one("big", 8192), a_member("here", has_one("small", 4096)))
+    let desk = a_host("desk", "[]", "${a_member("here", has_one("small", 4096))},${a_member("studio", has_one("big", 8192))}")
+    assert client.moved(here, studio, "openai/mesh-studio-ollama/big") == "ollama/big"
+    assert client.moved(here, desk, "openai/mesh-studio-ollama/big") == "openai/mesh-studio-ollama/big"
+    assert client.moved(here, studio, "ollama/small") == "openai/mesh-here-ollama/small"
+    assert client.moved(here, studio, "opus") == "opus"
+    assert client.model_window(here, "ollama/small") == 4096 && client.model_window(here, "openai/mesh-studio-ollama/big") == 8192 && client.model_window(here, "opus") == 0
+}
+
+test "a chat stays on its host while its model runs on another" {
+    let info = info_of(r#"{"id":"here","providers":[{"id":"ollama","name":"Ollama","models":[{"id":"sample","value":"ollama/sample","digest":"a"}]}],
+        "mesh":{"members":[{"id":"studio","name":"Studio","providers":[
+            {"id":"mlx","http":true,"models":[{"id":"sample","value":"mlx-sample"}]},
+            {"id":"other","models":[{"id":"sample","value":"other","digest":"b"}]},
+            {"id":"agent","models":[{"id":"sample","value":"ollama/sample"}]}]}]}}"#)
+    let .Some(p) = client.place_picker(info, "local", "", "ollama/sample") else { assert false; return }
+    assert p.face() == "local / Ollama" && p.choices.len() == 3
+    assert p.choices[1].value == "openai/mesh-studio-mlx/sample" && p.choices[2].value == "agent/studio/ollama/sample"
+    let .Some(there) = client.place_picker(info, "local", "", p.choices[1].value) else { assert false; return }
+    assert there.picked == 1
+    assert client.place_picker(info, "local", "", "opus").is_none()
+}
+
+test "Apple's model lists the hosts that have it" {
+    let apple = r#"{"id":"apple","name":"Apple","models":[{"value":"apple","displayName":"Apple Foundation Model","version":"3"}]}"#
+    let older = r#"{"id":"apple","name":"Apple","models":[{"value":"apple","displayName":"Apple Foundation Model","version":"2"}]}"#
+    let alone = a_host("here", "[${apple}]", "")
+    let .Some(one) = client.place_picker(alone, "local", "", "apple") else { assert false; return }
+    assert one.choices.len() == 1 && one.face() == "local / Apple"
+    let several = a_host("here", "[${apple}]", "{\"id\":\"studio\",\"name\":\"Studio\",\"providers\":[${apple}]},{\"id\":\"older\",\"providers\":[${older}]}")
+    let .Some(p) = client.place_picker(several, "local", "", "apple") else { assert false; return }
+    assert p.choices.len() == 2 && p.choices[1].host == "Studio" && p.choices[1].value == "agent/studio/apple"
+    let .Some(there) = client.place_picker(several, "local", "", "agent/studio/apple") else { assert false; return }
+    assert there.picked == 1
+}
+
+test "a provider's endpoint is named as the hosts name it" {
+    assert client.endpoint_id("Studio-1234-5678", "ollama") == "mesh-studio12-ollama"
+    assert client.endpoint_id("ab", "My Server.1") == "mesh-ab-my-server-1"
+    // (over 17 characters: its first ten, then its SHA-1's first six)
+    assert client.endpoint_id("ab", "a-very-long-provider-name") == "mesh-ab-a-very-lon-3e8c1b"
+}
+
+test "an alias no host lists is the first of Claude's models that has it in its name" {
+    let m = client.Models.of(claude_rows())
+    assert found(m, "haiku") == "(none)"
+    let .Some(i) = m.entry("haiku") else { assert false; return }
+    assert m.list[i].label == "Haiku 4.5"
+    let .Some(o) = m.entry("opus") else { assert false; return }
+    assert m.list[o].label == "Opus 5.5"
+    assert m.entry("mystery") is .None
+}

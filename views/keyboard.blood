@@ -1,0 +1,36 @@
+/// A phone's keyboard takes room from the page: what's being written stays in sight over it.
+namespace views
+
+/// Between a box and the edge of what it scrolls in.
+const CLEAR: f32 = 12.0
+
+/// What the box with the keys scrolls in, as it last was: when it's lower than it was, the keyboard rose.
+@derive(Copy, Eq, Show)
+pub struct Risen { of: ui.Id = ui.Id.none(), in_h: f32 = 0.0 }
+
+/// After a window's laid out: the page is scrolled as far as it takes for the box to be over the keyboard, its caret where
+/// the box is taller than what's left. True when it moved.
+fn risen(mut s: Model, i: u64, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    let on = w.focused()
+    if !s.look.touch || on.is_none() { s.windows[i].risen = Risen {}; return false }
+    let decl = w.slab.v.decl
+    let .Some(n) = decl.find(on) else { return false }
+    let around = ui.Id.none()
+    let at = n.to_u64()
+    while at > 0 {
+        let up = decl.parent[at].to_u64()
+        if up >= at { break }
+        at = up
+        if decl.kind[at] is .Scroll { around = decl.id[at]; break }
+    }
+    let .Some(view) = w.rect_of(around) else { s.windows[i].risen = Risen {}; return false }
+    let was = std.mem.replace(mut s.windows[i].risen, Risen { of: on, in_h: view.h })
+    if was.of != on || view.h >= was.in_h - 1.0 { return false }
+    let .Some(it) = w.rect_of(on) else { return false }
+    if it.h > view.h - CLEAR * 2.0 { if kit.typing(w) is .Some(t) { it = t.at } }
+    let by = std.num.max<f32>(it.y + it.h + CLEAR - view.y - view.h, 0.0)
+    if by < 0.5 { return false }
+    let _ = w.eph.scroll_by(around, by, w.scroll_of(around) + by, t_ns)
+    w.invalidate()
+    true
+}

@@ -1,0 +1,112 @@
+/// What moves by itself while nothing else changes: the working dots, a box's caret, the dots under a working chat's box, what
+/// turns. A shell that can (`look.Look.beats`) changes only their ink, their angle or how much of them shows, in what the window
+/// shows already, and gives it that: nothing is drawn, laid out or measured again. For the others the views are drawn again.
+namespace views
+
+/// How often the working dots change, in milliseconds: an opacity looks smooth at that.
+pub const BEAT: u64 = 100
+/// The dots under a working chat's box.
+pub const STEP: u64 = 350
+/// What turns: sixty times a second.
+const TURN: u64 = 16000000
+
+/// Those in one window, by the places of what's drawn with them.
+pub struct Beats {
+    pulses: Vec<u64> = []
+    /// Where a caret's drawn, its ink, and when it last moved.
+    carets: Vec<(u64, ui.Color, u64)> = []
+    /// Three dots, one of them first since when, and how far apart.
+    steps: Vec<(u64, u64, f32)> = []
+    turning: Vec<u64> = []
+    /// A theme's marks, each sliding by behind its hole, and how many seconds once round takes.
+    marks: Vec<(u64, f32)> = []
+    /// When something of it changes next, of the clock frames go by.
+    pub due: u64 = 0
+}
+
+pub fn Beats.any(b: Beats) -> bool { b.pulses.len() + b.carets.len() + b.steps.len() + b.turning.len() + b.marks.len() > 0 }
+
+/// Put on a working dot, and on three of them that come one by one.
+fn beating(mut v: ui.View<Msg>) { v.describe(0, "${kit.NOTE}p") }
+fn stepping(mut v: ui.View<Msg>, since: u64, apart: f32) { v.describe(0, "${kit.NOTE}d${since}|${apart}") }
+
+/// What moves in a window that has just been drawn, `anew` or only painted again: then what turned still does. The scene itself
+/// isn't to go on for that.
+pub fn beats_of(s: Model, window: u32, was: Beats, anew: bool, mut w: ui.Scene<Msg>) -> Beats {
+    let b = Beats {}
+    if s.look.still { return b }
+    if !anew { b.turning = was.turning.clone() }
+    else { for k in 0..w.slab.v.decl.canvases.len() { if w.slab.v.decl.canvases[k].drifts { w.slab.v.decl.canvases[k].drifts = false; if placed_in_sight(w.slab.shown, w.slab.v.decl.canvases[k].node.to_u64()) { b.turning.push(k) } } } }
+    let looked = s.windows[s.window(At { window })].looked
+    let decl = w.slab.v.decl
+    let shown = w.slab.shown
+    for m in decl.marks {
+        if m.value_len < 4 { continue }
+        let from = m.value_at.to_u64()
+        let all = decl.bytes.view_of()[from..from + m.value_len.to_u64()]
+        let n = m.node.to_u64()
+        if all[0] != 0xe2 || all[1] != 0x81 || all[2] != 0xa3 || !(all[3] == 112 || all[3] == 99 || all[3] == 100 || all[3] == 119) || n >= shown.style.len() { continue }
+        if !placed_in_sight(shown, n) { continue }
+        if all[3] == 112 { if looked { b.pulses.push(n) }; continue }
+        let words = std.text.from_utf8_lossy(all[4..all.len])
+        if all[3] == 119 { b.marks.push((n, try { std.num.parse_f32(words)? } catch { _ => 1.6 })); continue }
+        let parts = words.split("|")
+        if parts.len() != 2 { continue }
+        let one = try { std.num.parse_u64(parts[0])? } catch { _ => continue }
+        if all[3] == 100 { b.steps.push((n, one, try { std.num.parse_f32(parts[1])? } catch { _ => 0.0 })) }
+        else if one < decl.paints.len() { b.carets.push((one, decl.paints[one].mark.fill, try { std.num.parse_u64(parts[1])? } catch { _ => 0 })) }
+    }
+    b
+}
+
+priv fn placed_in_sight(shown: ui.engine.Shown, n: u64) -> bool {
+    if n >= shown.presented.len() || n >= shown.clip.len() { return false }
+    let (r, c) = (shown.presented[n], shown.clip[n])
+    !(c.w > 0.0 || c.h > 0.0) || (r.y + r.h > c.y && r.y < c.y + c.h && r.x + r.w > c.x && r.x < c.x + c.w)
+}
+
+/// All of it as it is now, `t` by the clock of frames: seen with the next `encode`.
+pub fn Beats.go(mut b: Beats, s: Model, window: u32, mut w: ui.Scene<Msg>, t: u64) {
+    let next = t + 60000000000
+    if b.turning.len() > 0 {
+        for k in b.turning { if k < w.slab.v.decl.canvases.len() { w.slab.v.decl.canvases[k].drifts = true } }
+        ui.engine.refresh_hover_sidecars(w.slab.v.decl, t, mut w.slab.shown)
+        for k in b.turning { if k < w.slab.v.decl.canvases.len() { w.slab.v.decl.canvases[k].drifts = false } }
+        next = t + TURN
+    }
+    if b.pulses.len() > 0 {
+        let ink = views.sidebar.working(s, At { window })
+        for n in b.pulses { if n < w.slab.shown.style.len() { w.slab.shown.style[n].color = .Some(ink) } }
+        next = std.num.min<u64>(next, t + BEAT * 1000000)
+    }
+    for (n, ink, typed) in b.carets {
+        let (lit, left) = kit.caret_lit(typed, t)
+        if n < w.slab.v.decl.paints.len() { w.slab.v.decl.paints[n].mark.fill = if lit { ink } else { ink.with_alpha(0.0) } }
+        next = std.num.min<u64>(next, t + left)
+    }
+    for (n, period) in b.marks {
+        // (its picture is two boxes further in: what slides, then that)
+        if n + 2 >= w.slab.shown.presented.len() { continue }
+        let r = w.slab.shown.presented[n]
+        let place = kit.turn_of(t / 1000000, period)
+        w.slab.shown.presented[n + 2].x = r.x - place.to_f32() * r.w
+        next = std.num.min<u64>(next, t + kit.mark_ms(period) * 1000000)
+    }
+    let now = s.now()
+    for (n, since, apart) in b.steps {
+        if n >= w.slab.shown.presented.len() { continue }
+        let (count, left) = stepped(since, now)
+        let r = w.slab.shown.presented[n]
+        w.slab.shown.clip[n] = ui.Rect { x: r.x, y: r.y, w: apart * count.to_f32(), h: r.h }
+        next = std.num.min<u64>(next, t + left * 1000000)
+    }
+    b.due = next
+}
+
+/// How many of the three show, and how long till one more does.
+fn stepped(since: u64, now: u64) -> (u64, u64) {
+    let past = if now > since { now - since } else { 0 }
+    (past / STEP % 3 + 1, STEP - past % STEP)
+}
+
+pub fn Beats.now(b: Beats, t: u64) -> bool { b.any() && t >= b.due }

@@ -1,0 +1,229 @@
+/// Codex's App Server asked something once, from a job: the models an account has, a plan's limits.
+namespace daemon.codex
+
+/// Where a ChatGPT plan's limits are read.
+pub const USAGE_URL: str = "https://chatgpt.com/backend-api/wham/usage"
+
+/// What it says of a sign-in with no ChatGPT plan.
+const SIGN_IN_ERRORS: [str; 2] = ["codex account authentication required", "chatgpt authentication required"]
+
+/// The most a picture shown in a chat has.
+const MOST_IMAGE: u64 = 8388608
+
+/// Its command line for an account ("": the CLI's own sign-in): one kept apart has its sign-in in its own folder.
+pub fn server_args(exe: str, profile: str) -> Vec<str> {
+    let out = [exe.clone()]
+    if profile.len > 0 { out.push("-c"); out.push("cli_auth_credentials_store=\"file\"") }
+    out.push("app-server")
+    out.push("--listen")
+    out.push("stdio://")
+    out
+}
+
+/// Why it didn't answer: what it said, with its error's code; that it ended; or that its time was over.
+pub enum NoAnswer { Said { code: i64, why: str }, Gone { code: i64 }, Late }
+
+pub fn NoAnswer.why(n: NoAnswer, late: str) -> str {
+    match n {
+        .Said { why, .. } => why.clone()
+        .Gone { code } => "App Server exited (${if code == -1 { "None" } else { "$code" }})"
+        .Late => late.clone()
+    }
+}
+
+/// Asks it something and waits for the answer; what it asks meanwhile is refused.
+priv fn exchange(mut t: Talk, id: u64, method: str, move params: std.json.Value) -> std.json.Value needs { std.sys.Clock } fails { NoAnswer } {
+    t.say(daemon.js.line_of(daemon.js.obj([("id", daemon.js.n(id)), ("method", daemon.js.s(method)), ("params", move params)])))
+    loop {
+        let line = match move t.hear() { .Line { text } => text, .Gone { code } => fail .Gone { code }, .Late => fail .Late }
+        let .Some(msg) = daemon.js.message(line) else { continue }
+        let asks = daemon.js.text_in(msg, "method")
+        if asks.len > 0 {
+            if msg.get_view("id") is .Some(rid) {
+                let error = daemon.js.obj([("code", daemon.js.i(-32601)), ("message", daemon.js.s("Unsupported Codex request: $asks"))])
+                if is_id(rid) { t.say(daemon.js.line_of(daemon.js.obj([("id", rid.to_owned()), ("error", move error)]))) }
+            }
+            continue
+        }
+        if daemon.js.opt_int(msg, "id") != .Some(id.to_i64()) { continue }
+        if daemon.js.some(msg, "error") is .Some(e) {
+            let why = daemon.js.said_in(e, "message")
+            fail .Said { code: daemon.js.opt_int(e, "code") ?? 0, why: if why.len > 0 { why } else { "Codex request failed" } }
+        }
+        return part(msg, "result")
+    }
+}
+
+priv fn initialize(mut t: Talk) needs { std.sys.Clock } fails { NoAnswer } {
+    let client = daemon.js.obj([("name", daemon.js.s("baude")), ("version", daemon.js.s("0.1"))])
+    let _ = exchange(mut t, 1, "initialize", daemon.js.obj([("clientInfo", move client)]))?
+    t.say("{\"method\":\"initialized\"}")
+}
+
+/// What couldn't be found out, as it's said.
+pub struct Failed { pub why: str }
+
+priv fn opened(server: AppServer, seconds: u64) -> Talk needs { daemon.Away } fails { Failed } {
+    try { talk(server_args(server.exe, server.profile), "", server.env, seconds)? } catch { e => fail Failed { why: daemon.os_text(e, server.exe) } }
+}
+
+/// Every page of what `model/list` lists.
+priv fn pages(mut t: Talk) -> Vec<std.json.Value> needs { std.sys.Clock } fails { NoAnswer, Failed } {
+    initialize(mut t)?
+    let out: Vec<std.json.Value> = []
+    let cursors = Set.new<str>()
+    let cursor = ""
+    let id: u64 = 2
+    loop {
+        let got = exchange(mut t, id, "model/list", if cursor.len > 0 { daemon.js.obj([("cursor", daemon.js.s(cursor))]) } else { nothing() })?
+        id += 1
+        if got.get_view("data") is .Some(data) {
+            for at in 0..data.len() { if data.at_view(at) is .Some(m) { if m.is_object() { out.push(m.to_owned()) } } }
+        }
+        cursor = daemon.js.text_in(got, "nextCursor")
+        if cursor.len == 0 { return out }
+        if !cursors.insert(cursor.clone()) { fail Failed { why: "Codex model list returned a repeated cursor" } }
+    }
+}
+
+/// The models an account has, without a thread: as `choices` takes them.
+pub fn list_models(server: AppServer, seconds: u64) -> Vec<std.json.Value> needs { daemon.Away } fails { Failed } {
+    let t = opened(server, seconds)?
+    let why = ""
+    let got = try { pages(mut t)? } catch { Failed { why: w } => { why = w; [] }, NoAnswer.Said { why: w, .. } => { why = w; [] }, NoAnswer.Gone { code } => { why = NoAnswer.Gone { code }.why(""); [] }, NoAnswer.Late => { why = "Codex model list timed out"; [] } }
+    t.end()
+    if why.len > 0 { fail Failed { why } }
+    got
+}
+
+/// A plan's limits as its App Server says them, which signs in again first where its sign-in has run out; `.None` for a
+/// sign-in without a ChatGPT plan.
+pub fn server_limits(server: AppServer, seconds: u64) -> Option<std.json.Value> needs { daemon.Away } fails { Failed } {
+    let t = opened(server, seconds)?
+    let got: Result<std.json.Value, NoAnswer> = try {
+        initialize(mut t)?
+        .Ok(exchange(mut t, 2, "account/rateLimits/read", daemon.js.obj([("excludeResetCreditDetails", daemon.js.b(true))]))?)
+    } catch { e => .Err(e) }
+    t.end()
+    match got {
+        .Ok(answer) => { if daemon.js.some(answer, "rateLimits") is .Some(l) { if l.is_object() { return .Some(l.to_owned()) } }; .None }
+        .Err(no) => {
+            if no is .Said { code, why } { if code == -32600 && no_plan(why.lower()) { return .None } }
+            fail Failed { why: no.why("Codex rate limits timed out") }
+        }
+    }
+}
+
+priv fn no_plan(why: str) -> bool {
+    for t in SIGN_IN_ERRORS { if why.contains(t) { return true } }
+    false
+}
+
+/// Why a plan's limits couldn't be read.
+pub enum NoLimits { SignedOut, Failed { why: str } }
+
+/// A ChatGPT plan's quota, read without a turn: `.None` for an account that has none (an API key). Codex owns its
+/// sign-in: one that has run out is renewed by its App Server, which gives the reading too.
+pub fn read_limits(server: AppServer, seconds: u64) -> Option<std.json.Value> needs { daemon.Away } fails { NoLimits } {
+    let path = daemon.join(server.home, "auth.json")
+    let auth: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch { _ => .None }
+    if auth.is_none() && server.profile.len > 0 { fail .SignedOut }
+    let .Some(tokens) = auth_tokens(auth.clone() ?? "") else {
+        if auth.is_some() || server.exe.len == 0 { return .None }
+        return try { server_limits(server, seconds)? } catch { Failed { why } => fail .Failed { why } }
+    }
+    let headers: Vec<(str, str)> = [
+        ("Authorization", "Bearer ${tokens.access_token}"), ("Accept", "application/json"), ("User-Agent", "codex-cli"),
+        ("Origin", "https://chatgpt.com"), ("Referer", "https://chatgpt.com/"),
+    ]
+    if tokens.account_id.len > 0 { headers.push(("ChatGPT-Account-Id", tokens.account_id.clone())) }
+    let got = daemon.fetch(daemon.Request { url: server.usage.clone(), headers, timeout_ms: seconds * 1000, most: 16777216 })
+    if got.failed.len > 0 { fail .Failed { why: "Codex usage request failed: ${got.failed}" } }
+    if got.status == 401 && server.exe.len > 0 { return try { server_limits(server, seconds)? } catch { Failed { why } => fail .Failed { why } } }
+    if got.status >= 400 { fail .Failed { why: "Codex usage request failed (${got.status})" } }
+    try { usage_snapshot(got.text())? } catch { _ => fail .Failed { why: "Codex returned invalid usage data" } }
+}
+
+// ---- what a wire asked for
+
+/// The job behind an `Ask`: its answer, for `Wire.back`.
+pub fn answer(ask: Ask) -> str needs { daemon.Away } {
+    match ask {
+        .CodexLimits { server } => {
+            let fresh = try { read_limits(server, 15)? } catch { _ => .None }
+            daemon.js.line_of(daemon.js.obj([("fresh", fresh ?? daemon.js.null())]))
+        }
+        .Picture { path } => daemon.js.line_of(picture(path)),
+        .Records { brain, thread, wanted, taken } => daemon.js.line_of(daemon.js.obj([("found", daemon.js.list(records(brain, thread, wanted, taken)))])),
+    }
+}
+
+/// A picture's type by its name, else PNG.
+pub fn image_type(path: str) -> str {
+    let name = daemon.base_name(path).lower()
+    for (kind, ends) in [
+        ("image/jpeg", ".jpg .jpeg .jpe"), ("image/gif", ".gif"), ("image/webp", ".webp"), ("image/bmp", ".bmp"), ("image/svg+xml", ".svg"),
+        ("image/tiff", ".tif .tiff"), ("image/vnd.microsoft.icon", ".ico"), ("image/heic", ".heic"), ("image/heif", ".heif"), ("image/avif", ".avif"),
+    ] {
+        for end in ends.split(" ") { if name.ends_with(end) && name.len > end.len { return kind.clone() } }
+    }
+    "image/png"
+}
+
+priv fn picture(path: str) -> std.json.Value needs { std.sys.Fs, daemon.Native } {
+    let odd = ""
+    let data = try {
+        if std.sys.Fs.stat(path)?.len > MOST_IMAGE { odd = "${daemon.base_name(path)} is too large to show"; Vec.new<u8>() }
+        else { std.sys.Fs.read(path)? }
+    } catch { e => { odd = daemon.os_text(e, path); Vec.new<u8>() } }
+    if odd.len > 0 { return daemon.js.obj([("error", daemon.js.s(odd))]) }
+    daemon.js.obj([("media_type", daemon.js.s(image_type(path))), ("data", daemon.js.s(std.enc.base64_str(data.view_of(), .Standard)))])
+}
+
+// ---- agy's records of its subagents
+
+/// The subagents' conversations found, and what their transcripts have had added.
+priv fn records(brain: str, thread: str, wanted: Vec<Wanted>, taken: Vec<str>) -> Vec<std.json.Value> needs { std.sys.Fs } {
+    let out: Vec<std.json.Value> = []
+    let gone = taken.clone()
+    for w in wanted {
+        let conversation = w.conversation.clone()
+        if conversation.len == 0 { conversation = found(daemon.join(brain, "$thread/.system_generated/subagents"), w, gone) }
+        if conversation.len == 0 { continue }
+        gone.push(conversation.clone())
+        let path = daemon.join(brain, "$conversation/.system_generated/logs/transcript.jsonl")
+        let (lines, offset) = added(path, w.offset)
+        out.push(daemon.js.obj([("tool", daemon.js.s(w.tool)), ("conversation", daemon.js.s(conversation)), ("offset", daemon.js.n(offset)), ("lines", daemon.js.texts(lines))]))
+    }
+    out
+}
+
+/// The whole lines a file has from `offset`, and where the next begins.
+priv fn added(path: str, offset: u64) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    let data = try { std.sys.Fs.read(path)? } catch { _ => return ([], offset) }
+    if data.len() <= offset { return ([], offset) }
+    let end = data.len()
+    while end > offset && data[end - 1] != '\n' { end -= 1 }
+    if end == offset { return ([], offset) }
+    (split_lines(std.text.from_utf8_lossy(data.view_of()[offset..end])), end)
+}
+
+/// The conversation of a subagent: the oldest record made since it was started, of its role, that's no other's.
+priv fn found(folder: str, w: Wanted, taken: Vec<str>) -> str needs { std.sys.Fs } {
+    let best = ""
+    let best_at: f64 = 0.0
+    let names = try { std.sys.Fs.list(folder)? } catch { _ => return "" }
+    for entry in names {
+        let name = entry.name.clone()
+        if !name.ends_with(".json") { continue }
+        let path = daemon.join(folder, name)
+        let made: f64 = try { std.sys.Fs.stat(path)?.modified.ns.to_f64() / 1.0e9 } catch { _ => continue }
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        let .Some(record) = daemon.js.message(text) else { continue }
+        let conversation = daemon.js.text_in(record, "conversationId")
+        if conversation.len == 0 || taken.contains(conversation) || made < w.since - 5.0 { continue }
+        if w.role.len > 0 && daemon.js.text_in(part(record, "subagentDescriptor"), "role") != w.role { continue }
+        if best.len == 0 || made < best_at || (made == best_at && conversation < best) { best = conversation; best_at = made }
+    }
+    best
+}

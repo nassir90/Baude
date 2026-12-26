@@ -1,0 +1,391 @@
+/// Claude Code's chats on this machine that the host hasn't taken up: a terminal's, and Claude Desktop's. Listed in the
+/// Desktop group, read as they are; anything that writes takes one up first. Only each transcript's start is read, once.
+namespace daemon.chats
+
+const HEAD: u64 = 65_536
+/// How often they're looked at, and Claude Desktop's own list of its chats, in ms.
+const PLAIN_LOOK: i64 = 5_000
+const DESKTOP_LOOK: i64 = 30_000
+
+/// A chat of Claude Desktop's, as its own list has it.
+pub struct DesktopChat {
+    pub cwd: Option<str> = .None
+    pub title: Option<str> = .None
+    /// Archived there: not listed here.
+    pub archived: bool = false
+    /// Claude's id of the chat Desktop has it under.
+    pub parent: Option<str> = .None
+    pub used: Option<f64> = .None
+    pub created: Option<f64> = .None
+    /// Earlier transcripts that are copies of it: not listed apart.
+    pub prior: Vec<str> = []
+}
+
+/// What's read of a transcript's start, its size and time then.
+struct PlainHead {
+    size: u64 = 0
+    time: i64 = 0
+    from_desktop: bool = false
+    cwd: Option<str> = .None
+    title: Option<str> = .None
+    created: Option<f64> = .None
+    last_prompt: Option<f64> = .None
+}
+
+/// One listed only.
+pub struct Plain {
+    pub id: str
+    pub path: str
+    pub cwd: str = ""
+    pub title: Option<str> = .None
+    pub parent: Option<str> = .None
+    pub desktop: bool = false
+    pub used: f64 = 0.0
+    /// As heads list it (JSON).
+    pub line: str = ""
+}
+
+/// What a look at them keeps for the next one.
+pub struct PlainSeen {
+    heads: std.BTreeMap<str, PlainHead> = std.BTreeMap.new<str, PlainHead>()
+    desktop: std.BTreeMap<str, DesktopChat> = std.BTreeMap.new<str, DesktopChat>()
+    desktop_at: Option<i64> = .None
+}
+
+/// A look's end: those listed, and the earlier copies of a chat's conversation, by its id.
+pub struct PlainFound { pub listed: Vec<Plain> = [], pub copies: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new<str, Vec<str>>() }
+
+pub struct Plains {
+    pub found: PlainFound = PlainFound {}
+    seen: PlainSeen = PlainSeen {}
+    /// When they were last looked at, on the host's clock in ms.
+    at: Option<u64> = .None
+    looking: bool = false
+}
+
+// Claude Desktop's list
+
+fn desktop_dir() -> str needs { std.sys.Env } {
+    if std.os.macos() && (std.sys.Env.var("XDG_CONFIG_HOME") ?? "") == "" { return "${daemon.home()}/Library/Application Support/Claude" }
+    "${daemon.xdg("XDG_CONFIG_HOME", ".config")}/Claude"
+}
+
+/// Each name in a folder; none for one that can't be read.
+fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let all = try { std.sys.Fs.list(dir)? } catch { _ => return [] }
+    [e.name.clone() for e in all]
+}
+
+/// What Desktop has one under, by its own ids: nothing once it's detached; else its lineage; else the chat that started it
+/// beside itself; else the one it's a copy of.
+fn desktop_link(c: std.json.Cursor) -> str {
+    if daemon.opt_flag(c, "lineageDetached") == .Some(true) { return "" }
+    if daemon.node_at(c, "lineage") is .Some(l) {
+        let (id, kind, by) = (daemon.text_at(l, "sessionId"), daemon.text_at(l, "kind"), daemon.text_at(l, "initiator"))
+        if id != "" && ["side_session", "hand_off", "suggested_task", "fork"].any(|k| k == kind) && (by == "claude" || by == "user") { return id }
+    }
+    if daemon.node_at(c, "spawnedFrom") is .Some(s) {
+        if daemon.opt_flag(s, "sideSession") == .Some(true) { if daemon.opt_text(s, "sessionId") is .Some(id) { return id } }
+    }
+    daemon.text_at(c, "forkedFromSessionId")
+}
+
+/// The first of these times of Desktop's that it has, in ms there, `.None` for none.
+fn desktop_time(c: std.json.Cursor, keys: Vec<str>) -> Option<f64> {
+    for key in keys { if daemon.opt_num(c, key) is .Some(ms) { if ms > 0.0 { return .Some(ms / 1000.0) } } }
+    .None
+}
+
+/// Its chats by Claude's id for them; none without Desktop.
+pub fn desktop_chats(base: str) -> std.BTreeMap<str, DesktopChat> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let put_away: Vec<str> = []
+    // (Claude's ids by Desktop's own)
+    let ids: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    for account in names_in(base) {
+        for org in names_in("${base}/${account}") {
+            let dir = "${base}/${account}/${org}"
+            for name in names_in(dir) {
+                if name != "archived-sessions.idx" && !(name.starts_with("local_") && name.ends_with(".json")) { continue }
+                let text = try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => continue }
+                if !daemon.is_json(text) { continue }
+                let c = daemon.cursor(text)
+                if name == "archived-sessions.idx" { for id in daemon.texts_at(c, "archived") { put_away.push(id.clone()) }; continue }
+                let cli = daemon.text_at(c, "cliSessionId")
+                if cli == "" { continue }
+                if daemon.some_text(c, "sessionId") is .Some(id) { ids.insert(id, cli) }
+                files.push(text)
+            }
+        }
+    }
+    let out: std.BTreeMap<str, DesktopChat> = std.BTreeMap.new<str, DesktopChat>()
+    for text in files {
+        let c = daemon.cursor(text)
+        let (id, own) = (daemon.text_at(c, "cliSessionId"), daemon.text_at(c, "sessionId"))
+        let over = ids.get_cloned(desktop_link(c)) ?? ""
+        let title = daemon.some_text(c, "title")
+        if title is .None { title = daemon.some_text(c, "worktreeName") }
+        out.insert(id.clone(), DesktopChat {
+            cwd: daemon.some_text(c, "cwd"),
+            title: title,
+            archived: daemon.opt_flag(c, "isArchived") == .Some(true) || own != "" && put_away.any(|a| a == own),
+            parent: if over == "" || over == id { .None } else { .Some(over) },
+            used: desktop_time(c, ["lastTurnEdgeAt", "lastActivityAt", "createdAt"]),
+            created: desktop_time(c, ["createdAt"]),
+            prior: daemon.texts_at(c, "priorCliSessionIds"),
+        })
+    }
+    out
+}
+
+// A transcript's start, and its end
+
+/// Up to 64 KiB of a file, from a place.
+fn piece(path: str, from: u64) -> str needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return "" }
+    let part = std.bytes.Bytes.with_capacity(HEAD)
+    let _ = try { std.sys.Fs.read_at(fd, from, HEAD, mut part)? } catch { _ => 0 }
+    try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+    // (cut inside a letter, at either end: those lines aren't whole, and aren't read)
+    std.text.from_utf8_lossy(part.view_of())
+}
+
+/// When the last prompt in a transcript's end was typed: only that puts one of Desktop's higher, not a touch or a reply.
+fn last_typed(path: str, size: u64) -> f64 needs { std.sys.Fs } {
+    let last = 0.0
+    for line in std.text.lines(piece(path, if size > HEAD { size - HEAD } else { 0 })) {
+        if !line.contains("\"user\"") || !daemon.is_json(line) { continue }
+        let c = daemon.cursor(line)
+        if !is_prompt(c) { continue }
+        if daemon.opt_text(c, "timestamp") is .Some(t) { if time_of(t) is .Some(at) { last = at } }
+    }
+    last
+}
+
+/// A text without the tagged parts it begins with: <system-reminder>…</system-reminder>, <command-name>….
+pub fn untagged(text: str) -> str {
+    let rest = text.trim_start()
+    while rest.starts_with("<") {
+        let n: u64 = 1
+        while n < rest.len {
+            let b = rest.byte(n)
+            if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 || b == 95 { n += 1 } else { break }
+        }
+        if n == 1 { break }
+        let close = "</${rest[1..n]}>"
+        let .Some(at) = std.text.find_sub_in(rest, 0, rest.len, close) else { return "" }
+        rest = rest[at + close.len..rest.len].clone().trim_start()
+    }
+    rest
+}
+
+/// A prompt's words as a title: those of its first text that has any past its tagged parts.
+fn title_in(message: std.json.Cursor) -> Option<str> {
+    let texts: Vec<str> = []
+    if daemon.field(message, "content") is .Some(c) { if daemon.as_text(c) is .Some(s) { texts.push(s) } }
+    let it = daemon.list_at(message, "content")
+    while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") { texts.push(daemon.text_at(b, "text")) } }
+    for t in texts {
+        if is_image_scale_note(t) { continue }
+        let words = titled(untagged(t))
+        if words != "" { return .Some(words) }
+    }
+    .None
+}
+
+fn read_head(path: str, size: u64, time: i64) -> PlainHead needs { std.sys.Fs } {
+    let head = PlainHead { size, time }
+    let named: Option<str> = .None
+    let summary: Option<str> = .None
+    for line in std.text.lines(piece(path, 0)) {
+        if !daemon.is_json(line) { continue }
+        let c = daemon.cursor(line)
+        if !daemon.is_object(c) { continue }
+        let kind = daemon.text_at(c, "type")
+        if named is .None && kind == "custom-title" { named = filled(.Some(client.one_line(daemon.text_at(c, "customTitle"), 80))) }
+        if summary is .None && kind == "summary" { summary = filled(.Some(client.one_line(daemon.text_at(c, "summary"), 100_000))) }
+        if head.cwd is .None {
+            head.from_desktop = daemon.text_at(c, "entrypoint") == "claude-desktop"
+            head.cwd = daemon.some_text(c, "cwd")
+        }
+        if head.created is .None { if daemon.opt_text(c, "timestamp") is .Some(t) { head.created = time_of(t) } }
+        if head.title is .None && kind == "user" && !daemon.flag_at(c, "isSidechain") && !daemon.flag_at(c, "isMeta") && !daemon.flag_at(c, "turnCompanion") {
+            if daemon.node_at(c, "message") is .Some(m) { head.title = title_in(m) }
+        }
+        if head.cwd is .Some(_) && (head.title is .Some(_) || named is .Some(_)) && head.created is .Some(_) { break }
+    }
+    if named is .Some(_) { head.title = named } else if head.title is .None { head.title = summary }
+    head
+}
+
+// The look
+
+/// Every chat of Claude Code's here but those `taken` (the host's own chats' ids, and their agents').
+pub fn plain_look(mut seen: PlainSeen, config: str, taken: std.BTreeMap<str, bool>, now: f64) -> PlainFound needs { std.sys.Fs, std.sys.Env } {
+    let ms = (now * 1000.0).to_i64()
+    if (if seen.desktop_at is .Some(at) { ms - at >= DESKTOP_LOOK } else { true }) {
+        seen.desktop = desktop_chats("${desktop_dir()}/claude-code-sessions")
+        seen.desktop_at = .Some(ms)
+    }
+    let prior: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    for e in seen.desktop.entries_cloned() { for p in e.1.prior { prior.insert(p.clone(), true) } }
+    let heads: std.BTreeMap<str, PlainHead> = std.BTreeMap.new<str, PlainHead>()
+    let ids: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    let rows: Vec<(Plain, PlainRow)> = []
+    for project in names_in("${config}/projects") {
+        for name in names_in("${config}/projects/${project}") {
+            // (its own transcript is named by its id; an older Claude Code's agent-….jsonl beside it is a subagent's)
+            if !name.ends_with(".jsonl") || name.len != 42 { continue }
+            let id = name[0..36].clone()
+            if !daemon.is_id(id) || taken.contains(id) || ids.contains(id) { continue }
+            let path = "${config}/projects/${project}/${name}"
+            let st = try { daemon.stat_of(path)? } catch { _ => continue }
+            if !(st.kind is .File) || st.len == 0 { continue }
+            let (size, time) = (st.len, st.modified.ns)
+            let was = seen.heads.get_cloned(path)
+            let head = PlainHead {}
+            let known = false
+            let same = false
+            // (a start doesn't change as its file grows: read again only if that's shorter, or wasn't all there)
+            if was is .Some(w) {
+                if size >= w.size && (w.size >= HEAD || w.size == size) { known = true }
+                same = w.size == size && w.time == time && w.last_prompt is .Some(_)
+                head = PlainHead { size, time, from_desktop: w.from_desktop, cwd: w.cwd.clone(), title: w.title.clone(), created: w.created, last_prompt: w.last_prompt }
+            }
+            if !known { head = read_head(path, size, time) }
+            let its = seen.desktop.get_cloned(id)
+            // (Desktop's own: hidden while it's archived there, and once it's gone from its list)
+            let gone = its is .None && head.from_desktop && seen.desktop.len() > 0 && !prior.contains(id)
+            let away = if its is .Some(d) { d.archived } else { false }
+            if gone || away { heads.insert(path, move head); continue }
+            let used = seconds(time)
+            let row = PlainRow { size, created: head.created }
+            let one = Plain { id: id.clone(), path: path.clone(), cwd: head.cwd.clone() ?? "", title: head.title.clone(), desktop: its is .Some(_) }
+            if its is .Some(d) {
+                if d.used is .Some(at) {
+                    if !same { head.last_prompt = .Some(last_typed(path, size)) }
+                    used = std.num.max<f64>(at, head.last_prompt ?? 0.0)
+                }
+                if d.title is .Some(t) { one.title = .Some(t.clone()) }
+                if d.cwd is .Some(c) { one.cwd = c.clone() }
+                if d.created is .Some(at) { row.created = .Some(at) }
+                one.parent = d.parent.clone()
+                row.elsewhere = now - seconds(time) < 60.0
+            }
+            one.used = used
+            ids.insert(id, true)
+            heads.insert(path, move head)
+            rows.push((move one, row))
+        }
+    }
+    seen.heads = move heads
+    // (an earlier copy of a conversation goes with the chat it became, once that one's here)
+    let into: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    for e in seen.desktop.entries_cloned() {
+        if !(ids.contains(e.0) || taken.contains(e.0) || e.1.archived) { continue }
+        for p in e.1.prior { if !seen.desktop.contains(p) { into.insert(p.clone(), e.0.clone()) } }
+    }
+    let copies: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new<str, Vec<str>>()
+    for r in rows {
+        let .Some(to) = into.get_cloned(r.0.id) else { continue }
+        let all: Vec<str> = copies.get_cloned(to) ?? []
+        all.push(r.0.path.clone())
+        copies.insert(to, all)
+    }
+    let listed: Vec<Plain> = []
+    for (one, row) in move rows {
+        if into.contains(one.id) { continue }
+        let n: u64 = if copies.get_cloned(one.id) is .Some(c) { c.len() } else { 0 }
+        let line = plain_line(one, row, n)
+        let it = one.clone()
+        it.line = line
+        listed.push(move it)
+    }
+    PlainFound { listed, copies }
+}
+
+@derive(Copy)
+struct PlainRow { size: u64, created: Option<f64> = .None, elsewhere: bool = false }
+
+fn plain_line(p: Plain, r: PlainRow, copies: u64) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", p.id); f.opt_text("title", p.title); f.opt_text("cwd", filled(.Some(p.cwd.clone()))); f.text("group", words.sidebar.desktop_group())
+    f.opt_num("created", r.created); f.num("said", p.used); f.num("updated", p.used)
+    if p.parent is .Some(of) { f.text("fork_from", of) }
+    f.int("size", r.size.to_i64()); f.text("state", "stopped"); f.text("transcript", p.path)
+    f.flag("archived", false); f.flag("desktop", p.desktop); f.flag("elsewhere", r.elsewhere); f.flag("taken_up", false)
+    if copies > 0 { f.raw("copies", "${copies}") }
+    f.finish()
+}
+
+// The host's side
+
+/// They're looked at again, if it's time and somebody's here to be told of them.
+priv fn look_at_plain(mut h: daemon.Host) needs { daemon.Here } {
+    if h.chats.plain.looking || h.conns.len() == 0 { return }
+    if h.chats.plain.at is .Some(at) { if (h.mono - at).to_i64() < PLAIN_LOOK { return } }
+    h.chats.plain.looking = true
+    let taken: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    for i in h.chats.each() {
+        taken.insert(h.chats.all[i].meta.id.clone(), true)
+        if h.chats.all[i].meta.cli_id is .Some(cli) { taken.insert(cli.clone(), true) }
+    }
+    let seen = std.mem.replace(mut h.chats.plain.seen, PlainSeen {})
+    let _ = h.job("plain", .Chats { work: .Plain { seen, config: claude_home(h), taken, now: h.now } })
+}
+
+priv fn plain_looked(mut h: daemon.Host, move seen: PlainSeen, move found: PlainFound) {
+    h.chats.plain.seen = move seen
+    h.chats.plain.looking = false
+    h.chats.plain.at = .Some(h.mono)
+    // (one taken up while they were looked at isn't listed twice)
+    let left: Vec<Plain> = []
+    for p in found.listed { if !h.chats.has(p.id) { left.push(p.clone()) } }
+    found.listed = move left
+    let was = h.chats.plain.found
+    let same = was.listed.len() == found.listed.len() && was.copies.len() == found.copies.len()
+    if same { for i in 0..found.listed.len() { if found.listed[i].line != was.listed[i].line { same = false; break } } }
+    h.chats.plain.found = move found
+    if !same { h.changed() }
+}
+
+/// One listed only, by its id.
+pub fn plain_of(h: daemon.Host, id: str) -> Option<Plain> {
+    if h.chats.has(id) { return .None }
+    let .Some(i) = h.chats.plain.found.listed.find_index(|p| p.id == id) else { return .None }
+    .Some(h.chats.plain.found.listed[i].clone())
+}
+
+/// The folders of those listed only.
+pub fn plain_folders(h: daemon.Host) -> Vec<str> { [p.cwd.clone() for p in h.chats.plain.found.listed if p.cwd != ""] }
+
+/// Earlier copies of a chat's conversation, by its agent's id for it: they're listed, and deleted, with it.
+priv fn copies_of(h: daemon.Host, m: Meta) -> Vec<str> { h.chats.plain.found.copies.get_cloned(m.agent_id()) ?? [] }
+
+/// (whoever may read the host's files may read it, and only they: it's nobody's of Baude's)
+priv fn plain_listed(p: Plain) -> daemon.Listed { daemon.Listed { id: p.id.clone(), shared: daemon.core.Shared { id: p.id.clone(), only: true }, line: p.line.clone() } }
+
+/// A request of one listed only that reads it, answered.
+priv fn plain_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, p: Plain) needs { daemon.Here } {
+    if m.op == "attach" {
+        let f = daemon.Fields.op("attached")
+        f.raw("session", daemon.core.listed_to(h, who.conn, plain_listed(p)))
+        h.reply_line(who, f.finish())
+        return
+    }
+    let .Some(what) = reading_of(m, 0) else { return }
+    let finder: Finder = .Agent { path: .Some(p.path.clone()), id: p.id.clone(), config: claude_home(h) }
+    let _ = h.job("read", .Chats { work: .Read { conn: who.conn, req: who.req.clone(), id: p.id.clone(), dir: h.dir.clone(), finder, what: move what } })
+}
+
+/// One listed only made one of the host's, as it was listed: before anything that writes to it.
+priv fn plain_taken(mut h: daemon.Host, conn: u64, p: Plain) needs { daemon.Here } fails { No } {
+    let f = daemon.Fields.op("start")
+    f.text("adopt", p.id); f.text("cwd", p.cwd); f.opt_text("title", p.title); f.text("group", words.sidebar.desktop_group())
+    take_in(mut h, conn, p.id, daemon.cursor(f.finish()), ahead(h)?)?
+    let .Some(i) = h.chats.at(p.id) else { return }
+    h.chats.all[i].meta.desktop = p.desktop
+    h.chats.all[i].meta.fork_from = p.parent.clone()
+    save(mut h, p.id)
+    h.chats.plain.found.listed.retain(|x| x.id != p.id)
+}

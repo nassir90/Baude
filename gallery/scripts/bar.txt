@@ -1,0 +1,20 @@
+# page strips
+wait 200
+to 400 200
+wheel -100
+wait 400
+rolled 60 140
+to 526 110
+wait 60
+down
+by 0 60
+wait 60
+by 0 60
+wait 80
+up
+wait 60
+to 400 200
+rolled 400 900
+to 300 60
+wait 2300
+wait 1200

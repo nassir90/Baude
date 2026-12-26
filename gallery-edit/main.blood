@@ -1,0 +1,191 @@
+/// Text boxes in a window of their own, worked by lines of EDIT_DRIVE through the window's real events:
+/// key CHORD, type TEXT, press X,Y [TIMES], shift X,Y (a press with ⇧), drag X,Y X,Y…, wheel N, rest MS, shot PATH, say (every box's text).
+/// EDIT_SCENE: chat, tall (a box for each height), long (200 KB), page, code. After each line it says how long the busiest turn worked, of this thread's own
+/// time: a key's way to its frame.
+namespace gallery
+
+extern service Host { fn clock(id: i32) -> u64 = "clock_gettime_nsec_np"; }
+/// CLOCK_THREAD_CPUTIME_ID: the frame clock's wait isn't in it.
+const WORKED: i32 = 16
+
+enum Msg { In(u64, ui.InputEvent), Tick(u64) }
+
+struct Box { e: kit.Edit, hint: str, send: f32 = 0.0 }
+
+struct Model { l: look.Look, boxes: Vec<Box>, now: u64 = 0, clip: str = "", said: str = "", w: f32 }
+
+const WORDS: str = "# Release plan for **Friday**\nAsk @juniper about the [release notes](https://example.com/notes) and run `cargo test` first, then *wait* for it.\n- check the login fix, which is a long item that has to go on to a second row\n  - and the settings page\n1. one\n> the build is green on staging, and this quote goes on for so long that it wraps\n```\nlet ok = deploy(\"prod\");\n```\n日本語 and 👩‍👩‍👧 emoji"
+
+fn scene(name: str, l: look.Look, w: f32) -> Vec<Box> {
+    let chat = kit.Rules { markdown: true, tab: .Lists }
+    let out: Vec<Box> = []
+    let add = kit.edit.Shape { width: w - 40.0 }
+    if name == "page" {
+        let e = kit.Edit.new(WORDS, chat); e.shape = kit.edit.Shape { page: true, signs: .Unseen, pad_x: 24.0, ..add }; out.push(Box { e: move e, hint: "" })
+    } else if name == "code" {
+        let e = kit.Edit.new("fn main() {\n\tlet x = 1;\n\tprintln!(\"{}\", x); // a line long enough that it goes past the edge of a narrow box, and then some\n}\n", kit.Rules { tab: .Types })
+        e.shape = kit.edit.Shape { code: true, numbers: true, most: 200.0, ..add }; out.push(Box { e: move e, hint: "" })
+    } else if name == "tall" {
+        for n in 1..13 {
+            let t = ""
+            for i in 0..n { if i > 0 { t.push("\n") }; t.push(if i % 3 == 1 { "- item ${i + 1}" } else { "row ${i + 1} of ${n}" }) }
+            let e = kit.Edit.new(t, chat); e.shape = kit.edit.Shape { most: 180.0, corner_w: 60.0, corner_h: 36.0, ..add }; e.caret = e.text.len; e.anchor = e.caret; out.push(Box { e: move e, hint: "", send: 1.0 })
+        }
+    } else if name == "long" {
+        let t = ""
+        let i: u64 = 0
+        while t.len < 200000 { i += 1; t.push(if i % 6 == 0 { "- item ${i} with `code`\n" } else { "Line ${i} of a long draft with **bold** words in it that go on until they have to wrap somewhere.\n" }) }
+        let e = kit.Edit.new(t, chat); e.shape = kit.edit.Shape { most: 220.0, corner_w: 100.0, corner_h: 36.0, ..add }; out.push(Box { e: move e, hint: "", send: 1.0 })
+    } else {
+        for (text, hint) in [("", "Message"), ("One row of it", ""), (WORDS, "")] {
+            let e = kit.Edit.new(text, chat); e.shape = kit.edit.Shape { most: 220.0, corner_w: 100.0, corner_h: 36.0, ..add }; out.push(Box { e: move e, hint: hint.clone(), send: 1.0 })
+        }
+        let f = kit.Edit.new("a name to change", kit.Rules { lines: false }); f.shape = add; out.push(Box { e: move f, hint: "Name" })
+        let p = kit.Edit.new("secret", kit.Rules { lines: false }); p.shape = kit.edit.Shape { masked: true, ..add }; out.push(Box { e: move p, hint: "Token" })
+        let m = kit.Edit.new("see  for it, teh end", kit.Rules { markdown: true }); m.shape = add
+        m.put_atom(4, 4, kit.Atom { text: "@juniper", label: "Juniper" })
+        m.found = [kit.Span { from: 0, to: 3 }]
+        let n = m.text.len
+        m.slips = [kit.Slip { from: n - 7, to: n - 4 }]
+        out.push(Box { e: move m, hint: "" })
+    }
+    for i in 0..out.len() { out[i].e.fit(l) }
+    out
+}
+
+fn id(i: u64) -> ui.Id { ui.Id.root().child("page").child("b${i}").child("edit") }
+
+fn draw(_id: ui.app.Main, s: Model, mut v: ui.View<Msg>) {
+    let l = s.l
+    let bg = v.style(ui.Style { bg: .Some(l.c.window_bg_color) })
+    let well = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: 12.0, clip_children: true })
+    v.col("page", ui.Box { w: .Fill, h: .Fill, style: bg, pad: ui.Insets.all(20.0), gap: 12.0 }) { mut v =>
+        for i in 0..s.boxes.len() {
+            v.stack("b${i}", ui.Box { style: well }) { mut v => s.boxes[i].e.draw(mut v, l, "edit", s.boxes[i].hint, |move ev: ui.InputEvent| -> Msg { .In(i, move ev) }) }
+        }
+    }
+}
+
+fn on(mut s: Model, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    let i = match m { .In(i, _) => i, .Tick(i) => i }
+    match move m {
+        .In(_, ev) => {
+            match s.boxes[i].e.apply(s.l, move ev) {
+                .Copy { text, .. } => s.clip = move text
+                .Paste => { let _ = s.boxes[i].e.paste(s.clip); s.boxes[i].e.fit(s.l) }
+                .Send => s.said = "sent ${s.boxes[i].e.value()}"
+                .Escape => s.said = "escape"
+                _ => {}
+            }
+        }
+        .Tick(_) => s.boxes[i].e.tick(s.l, s.now)
+    }
+    if s.boxes[i].e.next() is .Some(d) { cmds.after(d, .Tick(i)) }
+}
+
+fn shell(s: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) { sh.window_with(ui.app.MAIN, "Boxes", ui.app.WindowSpec.standard(s.w, if s.boxes.len() > 8 { 1900.0 } else { 720.0 })) }
+
+fn code(name: str) -> i32 {
+    match name {
+        "enter" => 13, "esc" => 27, "tab" => 9, "space" => 32, "back" => 127, "del" => 0xF728, "up" => 0xF700, "down" => 0xF701, "left" => 0xF702, "right" => 0xF703
+        "home" => 0xF729, "end" => 0xF72B, "pgup" => 0xF72C, "pgdn" => 0xF72D, _ => name.byte(0).to_i32()
+    }
+}
+
+fn number(s: str) -> i64 { try { std.num.parse_i64(s)? } catch { _ => 0 } }
+
+fn pair(p: str) -> (i32, i32) {
+    let c = std.text.find_byte_in(p, 0, p.len, 44)
+    if c >= p.len { return (0, 0) }
+    (number(p[0..c].clone()).to_i32() * 16, number(p[c + 1..p.len].clone()).to_i32() * 16)
+}
+
+/// Posts what a line says; how many events that was.
+fn post(sh: ui.Window, line: str) -> u64 needs { ui.WindowHost } {
+    let parts = line.split(" ")
+    let verb = parts[0]
+    let rest = if line.len > verb.len { line[verb.len + 1..line.len].clone() } else { "" }
+    if verb == "type" { for c in rest.chars() { let _ = if c.to_i32() == 32 { sh.post_event(ui.engine.EV_KEY, 0, 32, 0) } else { sh.post_event(ui.engine.EV_TEXT, 0, 0, c.to_i32()) } }; return rest.len }
+    if verb == "key" {
+        let mods: u32 = 0
+        let name = rest.clone()
+        for m in rest.split("+") { if m == "cmd" { mods = mods | 1 } else if m == "shift" { mods = mods | 2 } else if m == "opt" { mods = mods | 4 } else if m == "ctrl" { mods = mods | 8 } else { name = m.clone() } }
+        let _ = sh.post_event(ui.engine.EV_KEY, mods, code(name), 0)
+        return 1
+    }
+    if verb == "press" || verb == "shift" || verb == "drag" || verb == "hold" {
+        let mods: u32 = if verb == "shift" { 2 } else { 0 }
+        let (x, y) = pair(parts[1])
+        let times = if verb == "press" && parts.len() > 2 { number(parts[2]) } else { 1 }
+        let _ = sh.post_event(ui.engine.EV_MOVE, mods, x, y)
+        for n in 0..times {
+            let _ = sh.post_event(ui.engine.EV_DOWN, mods, x, y)
+            if verb == "drag" || verb == "hold" { for k in 2..parts.len() { let (a, b) = pair(parts[k]); let _ = sh.post_event(ui.engine.EV_MOVE, mods, a, b); x = a; y = b } }
+            if verb != "hold" { let _ = sh.post_event(ui.engine.EV_UP, mods, x, y) }
+            let _ = n
+        }
+        return 4
+    }
+    if verb == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, number(rest).to_i32() * 16); return 1 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { Host, ui.WindowHost, std.sys.Clock.Live, std.sys.SystemStdio, std.sys.SystemEnv } {
+        let l = look.Look.of((std.sys.Env.var("EDIT_LOOK") ?? "dark") != "light")
+        if std.sys.Env.var("EDIT_TEXT") is .Some(_) { l.text = 1.3 }
+        let w = std.num.max<i64>(number(std.sys.Env.var("EDIT_WIDTH") ?? "0"), 0).to_f32()
+        if w == 0.0 { w = 640.0 }
+        let name = std.sys.Env.var("EDIT_SCENE") ?? "chat"
+        let steps = (std.sys.Env.var("EDIT_DRIVE") ?? "").split("\n")
+        let fonts = std.sys.Env.var("EDIT_FONTS") ?? ""
+        let s = Model { l, boxes: scene(name, l, w), w }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let at: u64 = 0
+        let ready: u64 = 0
+        let loops: u64 = 0
+        let worst: u64 = 0
+        let ruled = false
+        let t0 = Host.clock(WORKED)
+        while r.next(mut s, shell, draw, on) {
+            let now = std.sys.Clock.now()
+            let took = Host.clock(WORKED) - t0
+            s.now = r.now_ns()
+            loops += 1
+            let again = false
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(slot) {
+                    if !ruled {
+                        ruled = true
+                        look.mac_faces(mut slot.sh, fonts, "JetBrainsMono[wght].ttf", "JetBrainsMono[wght].ttf", "JetBrainsMono-Italic[wght].ttf")
+                        s.l.ruler.measure(slot.sh)
+                        for i in 0..s.boxes.len() { s.boxes[i].e.fit(s.l) }
+                        again = true
+                        ready = now + 1000000000
+                    } else {
+                        if took > worst && ready > 0 && at > 0 { worst = took }
+                        if now >= ready && at <= steps.len() {
+                            if at > 0 { std.sys.Stdio.eprintln("${steps[at - 1]}: worked ${worst / 1000} us") }
+                            worst = 0
+                            if at == steps.len() { let _ = slot.sh.post_event(ui.engine.EV_QUIT, 0, 0, 0) } else {
+                                let line = steps[at].clone()
+                                if line.starts_with("shot ") { let _ = slot.sh.screenshot(line[5..line.len].clone()) }
+                                if line == "say" { for b in s.boxes { std.sys.Stdio.eprintln("  [${b.e.anchor},${b.e.caret}] ${if b.e.focused { "*" } else { " " }} ${b.e.text}") }; std.sys.Stdio.eprintln("  ${s.said}") }
+                                let n = post(slot.sh, line)
+                                ready = now + (if line.starts_with("rest ") { number(line[5..line.len].clone()).to_u64() } else { 60 + n * 4 }) * 1000000
+                            }
+                            at += 1
+                        }
+                    }
+                    let _ = slot.sh.post_event(ui.engine.EV_TICK, 0, 0, 0)
+                    r.restore_slot(ix, move slot)
+                }
+            }
+            if again { r.invalidate(ui.app.MAIN) }
+            t0 = Host.clock(WORKED)
+        }
+        0
+    }
+}

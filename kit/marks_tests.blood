@@ -1,0 +1,18 @@
+namespace kit_tests
+
+priv fn red(m: image.Image, x: u64, y: u64) -> u8 { m.pixels[(y * m.w.to_u64() + x) * 4] }
+
+test "regions are drawn on a picture" {
+    let m = image.Image { w: 60, h: 50, pixels: Vec.filled<u8>(60 * 50 * 4, 0) }
+    let png = try { std.enc.base64_str(image.png_encode(m)?.view_of(), .Standard) } catch { _ => "" }
+    assert kit.png_size(png) == (60, 50)
+    let out = kit.marked(png, [(20, 25, 30, 20)], ui.Color.from_rgb(0xff0000, 1.0))
+    assert kit.png_size(out) == (60, 50)
+    let back = try { image.decode(std.enc.base64_decode_vec(std.bytes.of_str(out).view_of(), .Standard)?.view_of(), image.Caps.default())? } catch { _ => image.Image { w: 0, h: 0, pixels: [] } }
+    // Its edge and its tab are drawn, what's inside and outside isn't.
+    assert red(back, 20, 35) == 255
+    assert red(back, 30, 7) == 255
+    assert red(back, 35, 35) == 0
+    assert red(back, 5, 5) == 0
+    assert kit.marked("no picture", [], ui.Color.from_rgb(0xff0000, 1.0)) == ""
+}

@@ -1,0 +1,168 @@
+/// The folders accounts are signed in in: made here for one, or the person's own; and what a Claude one shares with
+/// the host's own Claude folder.
+namespace daemon.accounts
+
+/// What a Codex account's folder starts with: its sign-in kept in a file there, not the keychain.
+pub const CODEX_CONFIG: str = "cli_auth_credentials_store = \"file\"\n"
+
+/// What an account's Claude folder shares with the host's own.
+const SHARED: [str; 8] = ["projects", "CLAUDE.md", "commands", "agents", "skills", "plugins", "hooks", "output-styles"]
+
+/// Where things are for this person, read once as the host starts: a job is given it with its work.
+pub struct Places {
+    /// The accounts' own folder: `profiles.sqlite`, and the folders made here.
+    pub root: str = ""
+    /// The host's own Claude folder, and its config file (beside that folder unless it's one named by the environment).
+    pub claude: str = ""
+    pub claude_json: str = ""
+}
+
+pub fn Places.of(home: str, vars: Map<str, str>) -> Places {
+    let config = vars.get_cloned_str("XDG_CONFIG_HOME") ?? ""
+    let own = vars.get_cloned_str("CLAUDE_CONFIG_DIR") ?? ""
+    Places {
+        root: "${if config != "" { config } else { "${home}/.config" }}/baude/accounts",
+        claude: if own != "" { own.clone() } else { "${home}/.claude" },
+        claude_json: if own != "" { "${own}/.claude.json" } else { "${home}/.claude.json" },
+    }
+}
+
+/// Whether a folder was made here, and so goes with its account.
+pub fn Places.made(p: Places, folder: str) -> bool {
+    let lead = "${p.root}/"
+    folder.starts_with(lead) && folder.len > lead.len && !folder[lead.len..folder.len].contains("/")
+}
+
+/// Whether something's there: a link counts, wherever it leads.
+priv fn there(path: str) -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.lstat(path)?; true } catch { _ => false }
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.lstat(path)?.kind is .Symlink } catch { _ => false }
+}
+
+/// A file's text, "" if there's none to read.
+pub fn text_of(path: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+}
+
+/// A new file of this user's alone. Fails if there's one.
+priv fn write_new(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    let wrote: Result<(), std.sys.IoError> = try { std.sys.Fs.write_all(fd, text)?; .Ok(()) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}
+
+/// A folder made here given settings of its own: a copy of the host's settings.json, and a .claude.json with the
+/// host's MCP servers.
+pub fn own_settings(p: Places, folder: str) needs { std.sys.Fs } {
+    let mine = "${folder}/settings.json"
+    let theirs = "${p.claude}/settings.json"
+    if is_link(mine) { try { std.sys.Fs.remove(mine)? } catch { _ => {} } }
+    if !there(mine) && daemon.is_file(theirs) {
+        // (made private from the start: a copy first would leave it readable for a moment)
+        try { write_new(mine, std.sys.Fs.read_text(theirs)?, 0o600)? } catch { _ => {} }
+    }
+    let config = "${folder}/.claude.json"
+    if there(config) { return }
+    let kept = text_of(p.claude_json)
+    if !daemon.is_json(kept) { return }
+    let .Some(servers) = daemon.node_at(daemon.cursor(kept), "mcpServers") else { return }
+    if !daemon.is_object(servers) || !daemon.truthy(servers) { return }
+    let f = daemon.Fields.new()
+    f.raw("mcpServers", daemon.raw_of(servers))
+    try { write_new(config, daemon.pretty(f.finish()), 0o600)? } catch { _ => {} }
+}
+
+/// An account's Claude folder given links to what it shares with the host's own.
+pub fn share(p: Places, folder: str) needs { std.sys.Fs } {
+    for name in SHARED {
+        let (mine, theirs) = ("${folder}/${name}", "${p.claude}/${name}")
+        if there(mine) || daemon.real(theirs) == daemon.real(mine) { continue }
+        if name == "projects" {
+            try { std.sys.Fs.make_dir_all(theirs)? } catch { _ => {} }
+        } else if !there(theirs) { continue }
+        try { std.sys.Fs.symlink(theirs, mine)? } catch { _ => {} }
+    }
+    if p.made(folder) && is_link("${folder}/settings.json") { own_settings(p, folder) }
+}
+
+/// The folder a new Claude account signs in in.
+pub fn new_claude_folder(p: Places, id: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "${p.root}/claude-${id}"
+    make_root(p)?
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    share(p, folder)
+    own_settings(p, folder)
+    folder
+}
+
+/// The accounts' folder, this user's alone if it's made now.
+pub fn make_root(p: Places) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if daemon.is_dir(p.root) { return }
+    let above = daemon.parent(p.root)
+    if above != "" { std.sys.Fs.make_dir_all(above)? }
+    try { std.sys.Fs.create_dir_mode(p.root, 0o700)? } catch { e => if !daemon.is_dir(p.root) { fail e } }
+}
+
+/// A new folder for an account: `prefix` and eight characters nobody has.
+pub fn make_folder(p: Places, prefix: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    make_root(p)?
+    let tries: u64 = 0
+    loop {
+        let folder = "${p.root}/${prefix}${daemon.new_id()[0..8]}"
+        let made: Result<(), std.sys.IoError> = try { std.sys.Fs.create_dir_mode(folder, 0o700)?; .Ok(()) } catch { e => .Err(e) }
+        match made {
+            .Ok(_) => return folder
+            .Err(e) => if !there(folder) || tries >= 99 { fail e }
+        }
+        tries += 1
+    }
+}
+
+/// The home of a Codex account signed in with an OpenAI API key, as `codex login --with-api-key` leaves one.
+pub fn codex_key_home(p: Places, key: str) -> str needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let home = make_folder(p, "codex-")?
+    let f = daemon.Fields.new()
+    f.text("auth_mode", "apikey")
+    f.text("OPENAI_API_KEY", key)
+    let auth = daemon.pretty(f.finish())
+    let made: Result<(), std.sys.IoError> = try {
+        write_new("${home}/config.toml", CODEX_CONFIG, 0o666)?
+        write_new("${home}/auth.json", auth, 0o600)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if made is .Err(e) { drop_folder(p, home); fail e }
+    home
+}
+
+/// A folder made here gone with all in it; anyone else's is left alone.
+pub fn drop_folder(p: Places, folder: str) needs { std.sys.Fs } {
+    if p.made(folder) { try { std.sys.Fs.remove_tree(folder)? } catch { _ => {} } }
+}
+
+/// The `projects` folders of accounts that keep chats of their own: those that aren't links to the host's.
+pub fn own_projects(folders: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in folders {
+        let projects = "${f}/projects"
+        if daemon.is_dir(projects) && !is_link(projects) { out.push(projects) }
+    }
+    out
+}
+
+/// The account a chat of Claude's own is under, found by whose folder has its transcript; "" for none.
+pub fn profile_with(folders: Vec<(str, str)>, session: str) -> str needs { std.sys.Fs } {
+    for f in folders {
+        let projects = "${f.1}/projects"
+        if is_link(projects) { continue }
+        let dirs = try { std.sys.Fs.list(projects)? } catch { _ => continue }
+        for d in dirs { if there("${projects}/${d.name}/${session}.jsonl") { return f.0.clone() } }
+    }
+    ""
+}
+
+/// An account's id: 32 hex digits.
+pub fn new_account_id() -> str needs { std.sys.Random } { std.text.replace(daemon.new_id(), "-", "") }

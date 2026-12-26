@@ -1,0 +1,64 @@
+namespace daemon.mesh
+
+test "ssh is asked for a connection of its own" {
+    let plain = std.text.join(ssh_argv("", "box", false), " ")
+    assert plain == "ssh -T -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o Compression=yes -o ControlMaster=no -o ControlPath=none -- box ~/.local/bin/baude-headless connect"
+    let strict = ssh_argv("/x/ssh", "box.local", true)
+    assert strict[0] == "/x/ssh" && strict.contains("StrictHostKeyChecking=yes") && strict[strict.len() - 2] == "box.local"
+}
+
+test "another member's provider has the same id here each time" {
+    assert endpoint_id("6A781C5E-d48f", "ollama") == "mesh-6a781c5e-ollama"
+    assert endpoint_id("6a781c5e-d48f", "openai/my-long-endpoint-name") == "mesh-6a781c5e-openai-my--${std.enc.hex_str(std.crypto.sha1("openai/my-long-endpoint-name"))[0..6]}"
+    assert endpoint_id("m1", "openai/x") == "mesh-m1-openai-x"
+}
+
+test "what runs here is told of other members' models" {
+    let s = Sim.of(2)
+    s.hosts[1].own.providers = ["{\"id\":\"ollama\",\"name\":\"Ollama\",\"http\":true,\"models\":[{\"value\":\"ollama/q\",\"displayName\":\"Q\",\"id\":\"q\",\"window\":4096}]}", "{\"id\":\"apple\",\"name\":\"Apple\",\"models\":[{\"value\":\"apple\",\"version\":\"3\"}]}"].to_vec()
+    s.hosts[1].publish()
+    provide { std.sys.Random.Live } { s.link(0, 1) }
+    let line = "{${endpoints_json(s.hosts[0], "http://127.0.0.1:9/mesh", "k")}}"
+    assert daemon.is_json(line)
+    let c = std.json.Cursor.new(line)
+    assert daemon.raw_at(c, "agents") == "[{\"provider\":\"apple\",\"provider_name\":\"Apple\",\"host\":\"${sim_id(1)}\",\"host_name\":\"host1\",\"models\":[{\"value\":\"apple\",\"version\":\"3\"}]}]"
+    assert daemon.raw_at(c, "endpoints").starts_with("[{\"id\":\"mesh-20000000-ollama\",\"name\":\"Ollama on host1\"") && daemon.raw_at(c, "endpoints").contains("\"url\":\"http://127.0.0.1:9/mesh/${sim_id(1)}/ollama\",\"key\":\"k\",\"models\":[{\"displayName\":\"Q\",\"id\":\"q\",\"window\":4096}]")
+    // (with no proxy there's nothing to reach them by)
+    assert endpoints_json(s.hosts[0], "", "").starts_with("\"endpoints\":[],\"agents\":[{")
+}
+
+test "a host's told of what it may use of the others', and only as it changes" {
+    let s = Sim.of(3)
+    s.hosts[1].name = "Zeta"
+    s.hosts[2].name = "alpha"
+    s.hosts[1].own.deciders = ["{\"name\":\"z\"}"]
+    s.hosts[2].own.deciders = ["{\"name\":\"a\"}", "{\"name\":\"b\"}"]
+    for i in 1..3 { s.hosts[i].publish() }
+    provide { std.sys.Random.Live } { s.link(0, 1); s.link(1, 2) }
+    assert s.hosts[0].member_deciders() == [(sim_id(2), "alpha", "{\"name\":\"a\"}"), (sim_id(2), "alpha", "{\"name\":\"b\"}"), (sim_id(1), "Zeta", "{\"name\":\"z\"}")]
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.mesh.ready = true
+        h.mesh.m = s.hosts[0].clone()
+        publish(mut h, ["{\"id\":\"ollama\"}"], [])
+        let seq = h.mesh.m.seq
+        assert h.mesh.m.records[h.mesh.m.record_at(h.mesh.m.id) ?? 99].info.providers == ["{\"id\":\"ollama\"}"]
+        publish(mut h, ["{\"id\":\"ollama\"}"], [])
+        assert h.mesh.m.seq == seq
+    }
+}
+
+test "heads are told of the mesh as the wire has it" {
+    let h = daemon.Host.blank()
+    let s = Sim.of(3)
+    provide { std.sys.Random.Live } {
+        s.link(0, 1)
+        s.link(1, 2)
+    }
+    h.mesh.m = s.hosts[0].clone()
+    let line = mesh_view(h)
+    let v = wire.MeshView.read(std.json.Cursor.new(line))
+    assert v.members.len() == 2 && v.members[0].name == "host1" && v.members[0].hops == 1 && v.members[1].through == "host1"
+    assert v.links.len() == 1 && v.links[0].id == sim_id(1) && v.links[0].active == .Some(true) && line.contains("\"state\":\"linked\"")
+    assert v.gone.len() == 0 && v.inactive.len() == 0
+}

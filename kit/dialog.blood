@@ -1,0 +1,20 @@
+/// The numbers of the one card every dialog has: over a shade, in the window's middle (views/frame/parts.blood draws it).
+namespace kit
+
+pub const DIALOG_RADIUS: f32 = 14.0
+/// The least there is between a dialog and the window's edge.
+pub const DIALOG_APART: f32 = 24.0
+
+/// The room inside a dialog that asks for `w` by `h` (0: as tall as what's in it, and this is the most), its edge taken off.
+/// `beside`: how much of the window stays free at each side.
+pub fn dialog_room(window: ui.Size, w: f32, h: f32, beside: f32 = DIALOG_APART) -> ui.Size {
+    let most = std.num.max<f32>(window.h - DIALOG_APART * 2.0, 60.0)
+    let wide = std.num.min<f32>(w, std.num.max<f32>(window.w - beside * 2.0, 60.0))
+    ui.Size { w: wide - 2.0, h: (if h > 0.0 { std.num.min<f32>(h, most) } else { most }) - 2.0 }
+}
+
+/// How black the shade is: 0.45 in the dark, 0.3 in the light, as a browser lays it.
+pub fn shade_of(l: look.Look) -> f32 {
+    let a: f32 = if l.dark { 0.45 } else { 0.3 }
+    if l.linear { 1.0 - std.f32.pow(1.0 - a, 2.2) } else { a }
+}

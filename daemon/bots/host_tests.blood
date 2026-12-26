@@ -1,0 +1,159 @@
+/// Bots on a host: a data folder made for each test, jobs run where they're asked for.
+namespace bots_tests
+
+fn hosting(dir: str, files: Vec<(str, str)>) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    let h = daemon.Host.blank()
+    h.dir = dir.clone()
+    h.now = 1000.0
+    for f in files { daemon.keep("${dir}/sessions/${f.0}.json", f.1) }
+    daemon.chats.start(mut h)
+    daemon.bots.start(mut h)
+    h.conns.push(daemon.Conn { id: 5 })
+    h
+}
+
+/// What it writes written, every job of Bots' done, and those it leads to.
+fn jobs(mut h: daemon.Host) needs { daemon.Here, daemon.Away } {
+    // (and all that's to be on the disk is put there, as the loop would have it)
+    written(mut h)
+    while h.todo.len() > 0 {
+        let all = std.mem.replace(mut h.todo, [])
+        for d in move all { if (move d) is .Job { tag, work, .. } { did(mut h, tag, move work) } }
+        written(mut h)
+    }
+}
+fn did(mut h: daemon.Host, tag: str, move work: daemon.Work) needs { daemon.Here, daemon.Away } {
+    if (move work) is .Bots(w) { daemon.bots.done(mut h, tag, .Job { got: daemon.bots.work(move w) }) }
+}
+fn written(mut h: daemon.Host) needs { daemon.Here, daemon.Away } {
+    let works = h.written_now()
+    while works.len() > 0 {
+        for w in move works { did(mut h, w.0, move w.1) }
+        works = h.written_now()
+    }
+}
+
+fn asked(mut h: daemon.Host, line: str) -> str needs { daemon.Here, daemon.Away } {
+    let _ = daemon.heard(mut h, 5, line)
+    jobs(mut h)
+    let last: str = ""
+    while daemon.next_line(mut h, 0) is .Some(l) { last = l }
+    last
+}
+fn at(line: str, key: str) -> str { daemon.text_at(daemon.cursor(line), key) }
+fn read(path: str) -> str needs { daemon.Here, daemon.Away } { try { std.sys.Fs.read_text(path)? } catch { _ => "!none" } }
+
+test "a chat made a Bot has a folder of its name, a picture and docs, and keeps them when it's named anew" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = hosting(d, [("a1", r#"{"id":"a1","cwd":"/w","created":1.0}"#), ("b1", r#"{"id":"b1","cwd":"/w","created":2.0}"#)])
+        let made = asked(mut h, r#"{"op":"bot","req":1,"session":"a1","bot":{"name":" Ada  Bot ","picture":"aGk="}}"#)
+        assert at(made, "op") == "bot_set" && made.contains(r#""bot":{"name":"Ada Bot","since":1000"#) && !made.contains(r#""picture":null"#)
+        assert read("${d}/bots/Ada Bot/picture") == "hi" && read("${d}/bots/Ada Bot/memory.seen.md") == "" && read("${d}/bots/Ada Bot/docs.seen.json") == "{}"
+        assert read("${d}/sessions/a1.json").contains(r#""bot_folder": "Ada Bot""#)
+        assert at(asked(mut h, r#"{"op":"bot_picture","req":2,"session":"a1"}"#), "picture") == "aGk="
+        // (another of the same name, whatever its case)
+        let _ = asked(mut h, r#"{"op":"bot","session":"b1","bot":{"name":"ada bot"}}"#)
+        assert daemon.is_dir("${d}/bots/ada bot 2")
+        let _ = asked(mut h, r#"{"op":"memory","session":"a1","text":"likes tea"}"#)
+        // (named anew: moved with all in it, its since and picture kept)
+        h.now = 2000.0
+        assert asked(mut h, r#"{"op":"bot","session":"a1","bot":{"name":"Mina"}}"#).contains(r#""since":1000"#)
+        assert !daemon.is_dir("${d}/bots/Ada Bot") && read("${d}/bots/Mina/docs/Home.md") == "likes tea" && read("${d}/bots/Mina/picture") == "hi"
+        assert !read("${d}/sessions/a1.json").contains("bot_moving")
+        // (its picture taken away, then it's no Bot any more and its folder's left)
+        assert asked(mut h, r#"{"op":"bot","session":"a1","bot":{"name":"Mina","picture":""}}"#).contains(r#""picture":null"#)
+        assert asked(mut h, r#"{"op":"bot","session":"a1","bot":null}"#).contains(r#""bot":null"#) && daemon.is_dir("${d}/bots/Mina")
+        assert at(asked(mut h, r#"{"op":"memory","session":"a1"}"#), "error") == "not a Bot"
+        assert at(asked(mut h, r#"{"op":"bot","session":"a1","bot":{"name":" "}}"#), "error") == "a Bot has a name"
+        assert at(asked(mut h, r#"{"op":"bot","session":"zz","bot":{"name":"x"}}"#), "error") == "no session zz"
+        assert at(asked(mut h, r#"{"op":"bot","session":"a1","bot":{"name":"x","picture":"a?b="}}"#), "error").starts_with("invalid base64 picture")
+        assert !is_a_bot(h, "a1")
+    }
+}
+fn is_a_bot(h: daemon.Host, id: str) -> bool { if h.chats.at(id) is .Some(i) { h.chats.all[i].meta.is_bot() } else { false } }
+
+test "a folder a crash left half moved is moved as the host starts, and one of before names gets one" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let _ = daemon.write_whole("${d}/bots/Old/docs/Home.md", "one", 0, true)?
+        let _ = daemon.write_whole("${d}/bots/b1/memory.md", "two", 0, true)?
+        let h = hosting(d, [("a1", r#"{"id":"a1","cwd":"/w","bot":{"name":"New"},"bot_folder":"New","bot_moving":"Old"}"#), ("b1", r#"{"id":"b1","cwd":"/w","bot":{"name":"Sam"}}"#)])
+        jobs(mut h)
+        assert read("${d}/bots/New/docs/Home.md") == "one" && !daemon.is_dir("${d}/bots/Old")
+        assert read("${d}/bots/Sam/docs/Home.md") == "two" && read("${d}/bots/Sam/memory.md") == "!none"
+        assert daemon.is_dir("${d}/bots/Sam/.git")
+    }
+}
+
+const FAMILY: Vec<(str, str)> = [
+    ("top", r#"{"id":"top","cwd":"/w","bot":{"name":"Top"},"bot_folder":"Top"}"#),
+    ("sub", r#"{"id":"sub","cwd":"/w","bot":{"name":"Sub"},"bot_folder":"Sub","spawned_by":"mid"}"#),
+    ("mid", r#"{"id":"mid","cwd":"/w","spawned_by":"top"}"#),
+    ("kid", r#"{"id":"kid","cwd":"/w","spawned_by":"sub","bot_of":{"id":"sub","name":"Sub","host":null}}"#),
+    ("far", r#"{"id":"far","cwd":"/w","bot_of":{"id":"x1","name":"There","host":"host-2"}}"#),
+    ("own", r#"{"id":"own","cwd":"/w","spawned_by":"gone"}"#),
+]
+
+/// What a chat's told, once it's been looked at.
+fn told(mut h: daemon.Host, id: str) -> (str, str) needs { daemon.Here, daemon.Away } {
+    let i = h.chats.at(id) ?? 0
+    h.chats.all[i].sight = .Some(daemon.chats.see(daemon.chats.to_see(h, i)))
+    daemon.bots.told(mut h, id)
+}
+
+test "whose each chat is, and what its agent's told of them" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let _ = daemon.write_whole("${d}/bots/Top/docs/Home.md", "top knows", 0, true)?
+        let _ = daemon.write_whole("${d}/bots/Sub/docs/Home.md", "sub knows", 0, true)?
+        let h = hosting(d, FAMILY)
+        jobs(mut h)
+        assert [bot_named(daemon.bots.bot_of(h, x)) for x in ["top", "sub", "mid", "kid", "far", "own"]] == ["top", "sub", "top", "sub", "x1", ""]
+        assert [bot_named(daemon.bots.listed_bot(h, x)) for x in ["top", "sub", "mid"]] == ["", "top", "top"]
+        assert daemon.bots.bot_of(h, "mid") == .Some(daemon.bots.BotRef { id: "top", name: "Top", host: "host-1" })
+        assert bot_named(daemon.bots.remote_bot(h, "far")) == "x1" && daemon.bots.remote_bot(h, "kid") is .None
+        // (a Bot's child: its Bot's memory, and that of the one above it)
+        let (kid, no) = told(mut h, "kid")
+        assert kid.starts_with("You are working as a child of the Bot Sub.") && kid.contains("<memory>\nsub knows\n</memory>") && kid.contains("Top (top)'s memory:\n<memory>\ntop knows") && no == ""
+        let (sub, folder) = told(mut h, "sub")
+        assert sub.starts_with("You are Sub, a Bot") && sub.contains("child of the Bot Top") && folder == "${d}/bots/Sub/docs"
+        let i = h.chats.at("far") ?? 0
+        h.chats.all[i].remote_bot_memory = .Some("far knows")
+        assert told(mut h, "far").0.contains("far knows") && told(mut h, "own").0.starts_with("Your MCP tools")
+    }
+}
+fn bot_named(x: Option<daemon.bots.BotRef>) -> str { if x is .Some(b) { b.id.clone() } else { "" } }
+
+test "a Bot's finished child is archived ten minutes after it was last at work" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = hosting("${dir.path()}", FAMILY)
+        let i = h.chats.at("kid") ?? 0
+        daemon.bots.child_finished(mut h, "kid", true)
+        assert !h.chats.all[i].meta.bot_child_done
+        daemon.bots.child_finished(mut h, "kid", false)
+        assert h.chats.all[i].meta.bot_child_archive_at == .Some(1600.0)
+        h.chats.all[i].busy = true
+        assert daemon.bots.at_work(h, "sub") && !daemon.bots.at_work(h, "own")
+        h.now = 1700.0
+        daemon.bots.look(mut h)
+        assert h.chats.all[i].meta.bot_child_archive_at is .None && !h.chats.all[i].meta.archived
+        h.chats.all[i].busy = false
+        daemon.bots.look(mut h)
+        h.now = 2299.0
+        daemon.bots.look(mut h)
+        assert !h.chats.all[i].meta.archived
+        h.now = 2300.0
+        daemon.bots.look(mut h)
+        h.write_now()
+        assert h.chats.all[i].meta.archived && read("${dir.path()}/sessions/kid.json").contains(r#""archived": true"#)
+    }
+}

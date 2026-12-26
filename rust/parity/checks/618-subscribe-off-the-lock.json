@@ -1,7 +1,0 @@
-{
-  "id": "618-subscribe-off-the-lock",
-  "rows": [],
-  "feature": "An app that connects to a host with many chats doesn't hold up the others",
-  "check": "Given a host with hundreds of chats and several apps connected to it, when some of the apps connect again over and over while chats are renamed, then the other apps' requests are answered as quickly as before, and every app ends up showing the chats' current titles.",
-  "gpui": ""
-}

@@ -1,0 +1,664 @@
+/// What Claude's browser tools ask of a browser, a JSON line each, and what they're answered (client-core/src/emission/control.rs). Input is a person's: the
+/// pointer goes there and presses, keys come one at a time; what changes a page is done in the order it came. Everything else is the page's script's.
+namespace emission
+
+/// The browser itself: `ask` waits for its answer, `rest` lets time go by.
+pub shareable service Pages {
+    fn ask(what: str, most: u64) -> std.json.Value fails { Why };
+    fn rest(ms: u64);
+    fn now() -> u64;
+    /// The person's home folder, and where what's saved goes.
+    fn home() -> str;
+    fn saves() -> str;
+    fn there(path: str) -> bool;
+}
+
+const KEY_GAP: u64 = 30
+const TYPE_GAP: u64 = 12
+const LOAD_MS: u64 = 30000
+const JS_MS: u64 = 120000
+const PDF_MS: u64 = 60000
+const SHOT_MS: u64 = 10000
+const NEAR: u64 = 1
+const CAME: str = "30, 1500"
+const SHOT_MOST: f64 = 1568.0
+const POINTER_KEPT: u64 = 8
+
+/// What's kept between requests.
+pub struct Kept {
+    /// Each tab's last screenshot's pixels to the page's.
+    pub scales: Vec<(str, f64)> = []
+    /// Each tab's last read_page: what was asked, and what it gave.
+    pub reads: Vec<(str, str, str)> = []
+    /// The tab Claude's at.
+    pub acted: str = ""
+    /// Input waiting its turn, and the one being done.
+    line: Vec<u64> = []
+    next: u64 = 0
+    doing: u64 = 0
+    /// What Claude last did with the pointer, numbered, as JSON.
+    pub pointer: Vec<str> = []
+    seq: u64 = 0
+}
+
+pub fn Kept.ticket(mut k: Kept) -> u64 { k.next += 1; k.line.push(k.next); k.next }
+pub fn Kept.turn(mut k: Kept, t: u64) -> bool { if k.doing == 0 && k.line.len() > 0 && k.line[0] == t { k.doing = t; true } else { false } }
+pub fn Kept.done(mut k: Kept, t: u64) { k.line.retain(|x| x != t); if k.doing == t { k.doing = 0 } }
+fn Kept.go_on(mut k: Kept) { let t = k.doing; if t != 0 { k.done(t) } }
+fn Kept.forget(mut k: Kept, tab: str) { k.scales.retain(|x| x.0 != tab); k.reads.retain(|x| x.0 != tab); if k.acted == tab { k.acted = "" } }
+fn Kept.scale(k: Kept, tab: str) -> Option<f64> { for x in k.scales { if x.0 == tab { return .Some(x.1) } }; .None }
+
+/// A request, read as leniently as its askers write: a number may be text, and text a number.
+pub struct Asked { pub v: std.json.Value, pub op: str, pub pane: bool }
+
+pub fn Asked.of(line: str) -> Asked {
+    let a = Asked { v: browsers.parsed(if line.trim() == "" { "{}" } else { line }), op: "", pane: false }
+    a.op = a.text("op")
+    a.pane = a.yes("from_pane")
+    a
+}
+pub fn Asked.has(a: Asked, key: str) -> bool { if a.v.get_view(key) is .Some(x) { !x.is_null() } else { false } }
+pub fn Asked.text(a: Asked, key: str) -> str {
+    let .Some(x) = a.v.get_view(key) else { return "" }
+    if x.is_number() { x.encode() } else { x.as_str() ?? "" }
+}
+pub fn Asked.num(a: Asked, key: str) -> Option<f64> {
+    let .Some(x) = a.v.get_view(key) else { return .None }
+    if x.as_str() is .Some(s) { let v = browsers.parsed(s); return v.as_f64() }
+    x.as_f64()
+}
+pub fn Asked.yes(a: Asked, key: str) -> bool {
+    let .Some(x) = a.v.get_view(key) else { return false }
+    if x.as_bool() is .Some(b) { return b }
+    if x.as_str() is .Some(s) { return s != "" }
+    if x.as_f64() is .Some(n) { return n != 0.0 }
+    !x.is_null()
+}
+fn Asked.whole(a: Asked, key: str, other: i64) -> i64 { if a.num(key) is .Some(n) { n.to_i64() } else { other } }
+fn Asked.raw(a: Asked, key: str) -> str { if a.v.get_view(key) is .Some(x) { x.encode() } else { "null" } }
+fn Asked.frames(a: Asked) -> Vec<str> fails { Why } { frame_parts(a.text("ref"), a.text("frame"))? }
+
+/// An answer's members, and what Claude's to be told beside it.
+pub struct Reply { said: str = "", pub note: str = "" }
+
+pub fn Reply.json(r: Reply) -> str {
+    let o = "{${r.said}"
+    if r.note != "" { if r.said != "" { o.push(",") }; o.push("\"note\":${wire.quoted(r.note)}") }
+    o.push("}")
+    o
+}
+fn Reply.add(mut r: Reply, key: str, json: str) { if r.said != "" { r.said.push(",") }; r.said.push("\"$key\":$json") }
+fn Reply.say(mut r: Reply, key: str, text: str) { r.add(key, wire.quoted(text)) }
+pub fn Reply.tell(mut r: Reply, note: str) { if r.note != "" { r.note.push(" ") }; r.note.push(note) }
+
+fn js_num(n: f64) -> str { if n == n.floor() && n.abs() < 1e15 { "${n.to_i64()}" } else { "$n" } }
+fn tenth(n: f64) -> f64 { (n * 10.0).round() / 10.0 }
+
+fn call(op: str, tab: str, more: str) -> str { "{\"op\":\"$op\",\"tab\":${wire.quoted(tab)}$more}" }
+fn told(op: str, tab: str, more: str) needs { Pages } fails { Why } { let _ = Pages.ask(call(op, tab, more), 10000)? }
+fn now_there() -> std.json.Value needs { Pages } fails { Why } { Pages.ask("{\"op\":\"now\"}", 10000)? }
+
+/// A script in the tab's page: what it gave.
+fn run(tab: str, code: str, page: bool) -> std.json.Value needs { Pages } fails { Why } {
+    let body = "return JSON.stringify(await (async () => { $code\n})() ?? null);"
+    let v = Pages.ask(call("eval", tab, ",\"code\":${wire.quoted(body)},\"world\":\"${if page { "page" } else { "" }}\""), JS_MS)?
+    let text = browsers.text_in(v, "value")
+    try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null }
+}
+
+/// A script in the page or a frame of it: what it gave, and where the frame is. `page`: as the page's own code runs, else with `em` at hand.
+fn js(tab: str, body: str, frame: Vec<str>, page: bool) -> (std.json.Value, Offset) needs { Pages } fails { Why } {
+    if frame.len() == 0 { return (run(tab, if page { body.clone() } else { "$PAGE_JS$body" }, page)?, Offset {}) }
+    let e = run(tab, in_frame(frame, body, page), false)?
+    if e.get_view(CROSS) is .Some(c) { fail Why { text: "frame ${browsers.text_in(c, "frame")} is ${another_site(browsers.text_in(c, "origin"))}: this system's browser can't reach into another site's frame" } }
+    let off = Offset {}
+    if e.get_view("off") is .Some(o) { if o.len() == 4 { off = Offset { x: num_at(o, 0), y: num_at(o, 1), sx: num_at(o, 2), sy: num_at(o, 3) } } }
+    if page {
+        let at = if e.get_view(AT) is .Some(x) { x.encode() } else { "[]" }
+        return (run(tab, FRAME_PAGE.replace("__PATH__", at).replace("__BODY__", body), true)?, off)
+    }
+    (if e.get_view(IN) is .Some(x) { x.to_owned() } else { std.json.Value.Null }, off)
+}
+
+fn num_at(v: std.json.Value, i: u64) -> f64 { if v.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+fn num_in(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+fn yes_in(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+fn list_in(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+/// A tab as it's told of: one of `now`'s.
+fn described(now: std.json.Value, t: std.json.Value, acted: str) -> str {
+    let id = browsers.text_in(t, "tab")
+    let o = "\"tab\":${wire.quoted(id)},\"title\":${wire.quoted(browsers.text_in(t, "title"))},\"url\":${wire.quoted(browsers.text_in(t, "url"))},\"loading\":${yes_in(t, "loading")},\"selected\":${browsers.text_in(now, "selected") == id}"
+    if id == acted { o.push(",\"acted\":true") }
+    let asks = ""
+    for p in list_in(now, "prompts") { if browsers.text_in(p, "tab") == id { if asks != "" { asks.push(",") }; asks.push(p.encode()) } }
+    if asks != "" { o.push(",\"prompts\":[$asks]") }
+    o
+}
+
+pub fn all_tabs(now: std.json.Value, acted: str) -> str {
+    let o = ""
+    for t in list_in(now, "tabs") { if o != "" { o.push(",") }; o.push("{${described(now, t, acted)}}") }
+    "[$o]"
+}
+
+fn reply_of(kept: std.sync.Mutex<Kept>, tab: str) -> Reply needs { Pages } fails { Why } {
+    let now = now_there()?
+    let acted = kept.with { mut k => k.acted.clone() }
+    for t in list_in(now, "tabs") { if browsers.text_in(t, "tab") == tab { return Reply { said: described(now, t, acted) } } }
+    fail Why { text: "tab $tab has closed: tabs_context lists the open ones" }
+}
+
+/// The tab a request is for, brought to the front: the one it names, else the one in front, else a new one.
+fn tab_for(kept: std.sync.Mutex<Kept>, a: Asked) -> str needs { Pages } fails { Why } {
+    let now = now_there()?
+    let want = a.text("tab")
+    let id = if want == "" { browsers.text_in(now, "selected") } else { want.clone() }
+    if !list_in(now, "tabs").any(|t| browsers.text_in(t, "tab") == id) {
+        if want != "" { fail Why { text: "no tab $want: tabs_context lists them" } }
+        id = browsers.text_in(Pages.ask("{\"op\":\"open\",\"url\":\"about:blank\"}", 10000)?, "tab")
+    }
+    if browsers.text_in(now, "selected") != id { told("select", id, "")? }
+    if !a.pane { kept.with { mut k => k.acted = id.clone() } }
+    id
+}
+
+fn loading(now: std.json.Value, tab: str) -> bool { for t in list_in(now, "tabs") { if browsers.text_in(t, "tab") == tab { return yes_in(t, "loading") } }; false }
+
+/// The tab once its page has loaded, half a minute at most and a moment at least; the person's own hand isn't kept waiting.
+fn settled(kept: std.sync.Mutex<Kept>, a: Asked, tab: str, began: u64) -> Reply needs { Pages } fails { Why } {
+    if !a.pane {
+        // (what was asked is done: the next isn't held while only its answer waits on the page)
+        kept.with { mut k => k.go_on() }
+        while true {
+            let waited = Pages.now() - began
+            if waited >= 350 {
+                let now = now_there()?
+                if waited >= LOAD_MS || !loading(now, tab) || list_in(now, "prompts").any(|p| browsers.text_in(p, "tab") == tab) { break }
+            }
+            Pages.rest(if waited < 350 { 350 - waited } else { 100 })
+        }
+        kept.with { mut k => k.acted = tab.clone() }
+    }
+    reply_of(kept, tab)?
+}
+
+fn pointed(kept: std.sync.Mutex<Kept>, a: Asked, kind: str, x: f64, y: f64, more: str) {
+    if a.pane { return }
+    kept.with { mut k => {
+        k.seq += 1
+        k.pointer.push("{\"seq\":${k.seq},\"kind\":\"$kind\",\"x\":${js_num(tenth(x))},\"y\":${js_num(tenth(y))}$more}")
+        if k.pointer.len() > POINTER_KEPT { let _ = k.pointer.try_remove(0) }
+    } }
+}
+
+@derive(Copy)
+struct Spot { x: f64, y: f64 }
+
+/// Where a request points: a ref's middle, scrolled to first, or x and y as the last screenshot had them.
+fn point(kept: std.sync.Mutex<Kept>, a: Asked, tab: str) -> (Spot, str) needs { Pages } fails { Why } {
+    let ref = a.text("ref")
+    if ref != "" {
+        let (c, off) = js(tab, "return await em.centre(em.get(${wire.quoted(ref)}))", a.frames()?, false)?
+        return (Spot { x: off.x + off.sx * num_in(c, "x"), y: off.y + off.sy * num_in(c, "y") }, browsers.text_in(c, "covered"))
+    }
+    let (.Some(x), .Some(y)) = (a.num("x"), a.num("y")) else { fail Why { text: "a ref, or x and y, says where" } }
+    let k = scale_for(kept, a, tab)
+    (Spot { x: x / k, y: y / k }, "")
+}
+fn scale_for(kept: std.sync.Mutex<Kept>, a: Asked, tab: str) -> f64 { if a.yes("css") { 1.0 } else { kept.with { mut k => k.scale(tab) ?? 1.0 } } }
+
+fn at_text(p: Spot) -> str { ",\"x\":${js_num(p.x)},\"y\":${js_num(p.y)}" }
+
+/// A page's size, and a picture of `part` of it (all of it, for none) as wide and tall as `sized` says.
+fn page_size(tab: str) -> Spot needs { Pages } fails { Why } {
+    let (v, _) = js(tab, "return {w: innerWidth, h: innerHeight}", [], false)?
+    Spot { x: std.num.max(num_in(v, "w"), 1.0), y: std.num.max(num_in(v, "h"), 1.0) }
+}
+fn picture(tab: str, more: str) -> std.json.Value needs { Pages } fails { Why } {
+    Pages.rest(120)
+    try { Pages.ask(call("shot", tab, more), SHOT_MS)? } catch { e => fail Why { text: "no screenshot: ${e.text}" } }
+}
+fn Reply.shown(mut r: Reply, v: std.json.Value) {
+    r.say("image", browsers.text_in(v, "image"))
+    r.add("mime", "\"image/jpeg\"")
+    r.add("width", js_num(num_in(v, "w")))
+    r.add("height", js_num(num_in(v, "h")))
+}
+
+fn screenshot(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let s = page_size(tab)?
+    let k = std.num.min(if a.num("width") is .Some(w) { std.num.max(w, 100.0) / s.x } else { SHOT_MOST_LONG / std.num.max(s.x, s.y) }, 1.0)
+    let v = picture(tab, ",\"size\":[${js_num(std.num.max((s.x * k).round(), 1.0))},${js_num(std.num.max((s.y * k).round(), 1.0))}],\"quality\":82")?
+    kept.with { mut q => { q.scales.retain(|x| x.0 != tab); q.scales.push((tab.clone(), k)) } }
+    let r = reply_of(kept, tab)?
+    r.shown(v)
+    r.tell("x and y for click, scroll and zoom are this picture's pixels")
+    r
+}
+const SHOT_MOST_LONG: f64 = 768.0
+
+fn zoom(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let g: Vec<f64> = [x.as_f64() ?? 0.0 for x in list_in(a.v, "region")]
+    if g.len() != 4 || g[2] <= g[0] || g[3] <= g[1] { fail Why { text: "zoom needs a region: [x0, y0, x1, y1], the screenshot's pixels, x1 past x0, y1 past y0" } }
+    let .Some(k) = kept.with { mut q => q.scale(tab) } else { fail Why { text: "zoom is of a screenshot's region: take one first" } }
+    let s = page_size(tab)?
+    let (x0, y0) = (std.num.max(g[0] / k, 0.0), std.num.max(g[1] / k, 0.0))
+    let (x1, y1) = (std.num.min(g[2] / k, s.x), std.num.min(g[3] / k, s.y))
+    if x1 - x0 < 1.0 || y1 - y0 < 1.0 { fail Why { text: "that region is off the page (the screenshot is ${js_num((s.x * k).round())} by ${js_num((s.y * k).round())})" } }
+    // (two of the picture's dots for each of the page's: as sharp as it's drawn)
+    let (w, h) = ((x1 - x0) * 2.0, (y1 - y0) * 2.0)
+    let fit = std.num.min(SHOT_MOST / std.num.max(w, h), 1.0)
+    let v = picture(tab, ",\"part\":[${js_num(x0)},${js_num(y0)},${js_num(x1 - x0)},${js_num(y1 - y0)}],\"size\":[${js_num(std.num.max((w * fit).round(), 1.0))},${js_num(std.num.max((h * fit).round(), 1.0))}],\"quality\":90")?
+    let r = reply_of(kept, tab)?
+    r.shown(v)
+    r.add("region", "[${js_num(g[0].round())},${js_num(g[1].round())},${js_num(g[2].round())},${js_num(g[3].round())}]")
+    r.tell("x and y for click and scroll are still the screenshot's pixels")
+    r
+}
+
+fn save_pdf(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let r = reply_of(kept, tab)?
+    let t = browsers.parsed(r.json())
+    let name = client.pdf_name(browsers.text_in(t, "title"), browsers.text_in(t, "url"))
+    let given = a.text("path")
+    let asked = if given.starts_with("~") { "${Pages.home()}${given[1..given.len]}" } else if given == "" || given.starts_with("/") { given.clone() } else { "${Pages.saves()}/$given" }
+    let path = ""
+    if asked == "" || asked.ends_with("/") {
+        let stem = "${if asked == "" { "${Pages.saves()}/" } else { asked }}${name[0..name.len - 4]}"
+        path = "$stem.pdf"
+        let n: u64 = 2
+        while Pages.there(path) { path = "$stem ($n).pdf"; n += 1 }
+    } else {
+        path = if std.text.lower(asked).ends_with(".pdf") { asked } else { "$asked.pdf" }
+        if Pages.there(path) { fail Why { text: "$path is there already: give another path" } }
+    }
+    let v = try { Pages.ask(call("pdf", tab, ",\"path\":${wire.quoted(path)},\"data\":${a.yes("data")}"), PDF_MS)? } catch { e => fail Why { text: "no PDF: ${e.text}" } }
+    r.add("bytes", js_num(num_in(v, "bytes")))
+    if a.yes("data") { r.say("name", name); r.say("data", browsers.text_in(v, "data")) } else { r.say("path", path) }
+    r
+}
+
+fn read_page(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let ref = a.text("ref")
+    let most = a.whole("max_chars", 30000)
+    let root = if ref == "" { "document.body" } else { "em.get(${wire.quoted(ref)})" }
+    let (v, _) = js(tab, "return em.read($root, ${a.text("filter") == "all"}, $most, ${if ref == "" { "$NEAR" } else { "null" }})", a.frames()?, false)?
+    let text = browsers.text_in(v, "text")
+    if yes_in(v, "cut") { text.push("\n(… cut short: read a part with ref_id, or look with find)") }
+    let (above, below) = (num_in(v, "above").to_i64(), num_in(v, "below").to_i64())
+    if above > 0 || below > 0 {
+        let off = if above > 0 && below > 0 { "$above elements above and $below below" } else if above > 0 { "$above elements above" } else { "$below elements below" }
+        text.push("\n(Not listed: $off, more than a screen from what's shown. Scroll, or find, reaches them.)")
+    }
+    if text.contains("- iframe ") { text.push("\n(What's in a frame isn't listed: give frame (its ref) to read_page, find, get_page_text, type, scroll or javascript_tool, and they work in it. Refs inside a frame need no frame.)") }
+    let r = reply_of(kept, tab)?
+    let asked = "${browsers.text_in(browsers.parsed(r.json()), "url")}\n${a.text("filter")}\n$ref\n${a.text("frame")}\n$most"
+    let sum = browsers.hex(std.crypto.sha1(std.bytes.of_str(text).view_of()))
+    let same = kept.with { mut k => {
+        let was = k.reads.any(|x| x.0 == tab && x.1 == asked && x.2 == sum)
+        k.reads.retain(|x| x.0 != tab)
+        if !was { k.reads.push((tab.clone(), asked.clone(), sum.clone())) }
+        was
+    } }
+    r.say("page", if same { "Unchanged since your last read_page of this tab. (Read again if you no longer have it.)" } else { text })
+    r
+}
+
+fn javascript(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let frame = a.frames()?
+    if !a.has("text") {
+        let (v, _) = js(tab, a.text("code"), frame, true)?
+        let r = reply_of(kept, tab)?
+        r.add("result", v.encode())
+        return r
+    }
+    let bodies = repl_bodies(a.text("text"))
+    let check = "const bodies = ${listed(bodies)}, AF = (async () => {}).constructor; let why = null;for (let i = 0; i < bodies.length; i++) {  try { new AF(bodies[i]); return {at: i}; } catch (e) {    if (!(e instanceof SyntaxError)) return {unchecked: true}; why = String(e); } }return {why}"
+    let (got, _) = js(tab, check, [], false)?
+    let from: u64 = 0
+    let to = bodies.len()
+    if got.get_view("at") is .Some(n) { from = n.as_u64() ?? 0; to = from + 1 }
+    else if !yes_in(got, "unchecked") { let why = browsers.text_in(got, "why"); fail Why { text: if why == "" { "SyntaxError" } else { why } } }
+    for i in from..to {
+        let ran = try js(tab, REPL_RUN.replace("BODY", bodies[i]), frame, true)
+        match move ran {
+            .Ok(x) => {
+                if x.0.get_view(THREW) is .Some(e) { fail Why { text: e.as_str() ?? e.encode() } }
+                let r = reply_of(kept, tab)?
+                r.add("result", x.0.encode())
+                return r
+            }
+            .Err(e) => { if i + 1 == to || !e.text.contains("SyntaxError") { fail e } }
+        }
+    }
+    fail Why { text: "SyntaxError" }
+}
+
+fn click(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let mods = "["
+    for m in list_in(a.v, "modifiers") { let s = m.as_str() ?? ""; if s == "shift" || s == "ctrl" || s == "alt" || s == "cmd" { if mods.len > 1 { mods.push(",") }; mods.push("\"$s\"") } }
+    mods.push("]")
+    let (p, covered) = point(kept, a, tab)?
+    let began = Pages.now()
+    let count = std.num.max(a.whole("count", 1), 1)
+    let shown = if a.has("press") { 1 } else { std.num.min(count, 3) }
+    pointed(kept, a, "click", p.x, p.y, if shown > 1 { ",\"count\":$shown" } else { "" })
+    let button = a.text("button")
+    if button == "right" {
+        told("move", tab, at_text(p))?
+        let _ = js(tab, "const x = ${js_num(p.x)}, y = ${js_num(p.y)}, mods = $mods;$RIGHT_CLICK_JS", [], false)?
+    } else {
+        told("click", tab, "${at_text(p)},\"button\":\"${if button == "middle" { "middle" } else { "left" }}\",\"count\":$count,\"mods\":$mods,\"press\":${a.whole("press", 0)}")?
+    }
+    // (its window never has the keys: what's pressed is given them by script)
+    let focus = "const el = document.elementFromPoint(${js_num(p.x)}, ${js_num(p.y)});const f = el && el.closest('input, textarea, select, [contenteditable], button, a[href], [tabindex]'); if (f && f.focus) f.focus(); return true"
+    let _ = try js(tab, focus, [], false)
+    let k = scale_for(kept, a, tab)
+    let r = settled(kept, a, tab, began)?
+    r.add("clicked", "[${js_num((p.x * k).round())},${js_num((p.y * k).round())}]")
+    if covered != "" { r.say("covered_by", covered) }
+    r
+}
+
+fn drag(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let k = scale_for(kept, a, tab)
+    let path = list_in(a.v, "path")
+    if path.len() < 2 { fail Why { text: "a drag needs a path of two points at least" } }
+    let began = Pages.now()
+    let (all, short) = ("", "")
+    for i in 0..path.len() {
+        let (x, y) = (num_at(path[i], 0) / k, num_at(path[i], 1) / k)
+        all.push("${if i > 0 { "," } else { "" }}[${js_num(x)},${js_num(y)}]")
+        if i < 40 { short.push("${if i > 0 { "," } else { "" }}[${js_num(tenth(x))},${js_num(tenth(y))}]") }
+    }
+    pointed(kept, a, "drag", num_at(path[0], 0) / k, num_at(path[0], 1) / k, ",\"path\":[$short]")
+    told("drag", tab, ",\"path\":[$all]")?
+    let r = settled(kept, a, tab, began)?
+    r.add("dragged", "${path.len()}")
+    r
+}
+
+fn type_text(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let frame = a.frames()?
+    let aim = if a.yes("anywhere") { "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true" } else { "em.typed = em.aim(${if a.text("ref") == "" { "null" } else { wire.quoted(a.text("ref")) }}, ${if a.text("query") == "" { "null" } else { wire.quoted(a.text("query")) }});return true" }
+    let _ = js(tab, aim, frame, false)?
+    for c in a.text("text").chars() {
+        let s = ""
+        s.push_char(c)
+        told("char", tab, ",\"text\":${wire.quoted(s)}")?
+        Pages.rest(TYPE_GAP)
+    }
+    let (v, _) = js(tab, "const el = em.typed;if (!el || !el.isConnected) return null;const v = 'value' in el ? String(el.value) : el.textContent;return v.length > 2000 ? v.slice(0, 2000) + '…' : v", frame, false)?
+    let r = reply_of(kept, tab)?
+    if v.is_null() { r.tell("the field's gone (the page changed)") } else { r.add("value", v.encode()) }
+    r
+}
+
+fn key_name(k: str) -> str {
+    match std.text.lower(k) {
+        "return" | "enter" => "Enter", "esc" | "escape" => "Escape", "tab" => "Tab", "backspace" => "Backspace", "delete" | "del" => "Delete", "space" => "Space"
+        "up" => "Up", "down" => "Down", "left" => "Left", "right" => "Right", "home" => "Home", "end" => "End", "pageup" => "PageUp", "pagedown" => "PageDown", _ => k.clone()
+    }
+}
+
+/// One key with those held, as the browser is asked for it.
+pub fn combo(text: str) -> str {
+    let parts = std.text.split(text, "+")
+    let mods: Vec<str> = []
+    for i in 0..parts.len() - 1 {
+        let m = match std.text.lower(parts[i]) { "shift" => "shift", "ctrl" | "control" => "ctrl", "alt" | "option" => "alt", "cmd" | "command" | "meta" | "super" => "cmd", _ => "" }
+        if m != "" && !mods.any(|x| x == m) { mods.push(move m) }
+    }
+    let k = key_name(parts[parts.len() - 1])
+    let low = std.text.lower(k)
+    if k.len == 1 && low != k { k = move low; if !mods.any(|x| x == "shift") { mods.push("shift") } }
+    mods.sort()
+    ",\"name\":${wire.quoted(k)},\"mods\":${listed(mods)}"
+}
+
+fn keys(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let all = a.text("keys").split_whitespace()
+    if all.len() == 0 { fail Why { text: "key needs keys: Enter, Tab, cmd+a, Escape, …" } }
+    let began = Pages.now()
+    for one in all { told("key", tab, combo(one))?; Pages.rest(KEY_GAP) }
+    settled(kept, a, tab, began)?
+}
+
+fn under(x: f64, y: f64) -> str {
+    "let el = document.elementFromPoint(${js_num(x)}, ${js_num(y)});while (el && el !== document.body && el !== document.documentElement && !(el.scrollHeight > el.clientHeight + 2 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) && !(el.scrollWidth > el.clientWidth + 2 && /(auto|scroll)/.test(getComputedStyle(el).overflowX))) el = el.parentElement;const inner = !!el && el !== document.body && el !== document.documentElement;const s = inner ? el : document.scrollingElement;"
+}
+
+fn scroll(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let (dx, dy) = (a.whole("dx", 0), a.whole("dy", 600))
+    let by = "s.scrollBy({left: $dx, top: $dy, behavior: 'instant'});"
+    if a.pane && a.has("x") {
+        let (p, _) = point(kept, a, tab)?
+        let _ = try js(tab, "${under(p.x, p.y)}${by}return true", [], true)
+        return Reply { said: "\"scrolled\":[$dx,$dy]" }
+    }
+    let frame = a.frames()?
+    let (c, off) = js(tab, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", frame, false)?
+    let p = Spot { x: off.x + off.sx * num_in(c, "x"), y: off.y + off.sy * num_in(c, "y") }
+    if a.has("ref") || a.has("x") {
+        p = point(kept, a, tab)?.0
+        off = js(tab, "return null", frame, false)?.1
+    }
+    pointed(kept, a, "scroll", p.x, p.y, "${if dx != 0 { ",\"dx\":$dx" } else { "" }}${if dy != 0 { ",\"dy\":$dy" } else { "" }}")
+    let fx = (p.x - off.x) / if off.sx == 0.0 { 1.0f64 } else { off.sx }
+    let fy = (p.y - off.y) / if off.sy == 0.0 { 1.0f64 } else { off.sy }
+    let done = "${under(fx, fy)}${by}await em.sleep(120);const came = await em.changes(${wire.quoted(browsers.text_in(c, "sid"))}, $CAME, true);return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}"
+    let (v, _) = js(tab, done, frame, false)?
+    let r = reply_of(kept, tab)?
+    if v.get_view("where") is .Some(w) { r.add("scrolled", w.encode()) }
+    r.add("by", "\"script\"")
+    r.say("in_view", browsers.text_in(v, "came"))
+    r
+}
+
+fn wait(kept: std.sync.Mutex<Kept>, a: Asked) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let began = Pages.now()
+    let kind = if a.text("ref") != "" { "ref" } else if a.text("selector") != "" { "selector" } else if a.text("text") != "" { "text" } else { "" }
+    if kind == "" {
+        Pages.rest((std.num.clamp(a.num("seconds") ?? 1.0, 0.0, 30.0) * 1000.0).to_u64())
+        let r = reply_of(kept, tab)?
+        r.add("waited", js_num(tenth((Pages.now() - began).to_f64() / 1000.0)))
+        return r
+    }
+    let most = a.num("timeout") ?? 10.0
+    most = std.num.min(if most > 0.0 { most } else { 10.0 }, 30.0)
+    let want = a.text(kind)
+    let gone = a.yes("gone")
+    let frame = a.frames()?
+    while true {
+        let met = try js(tab, "return em.met({\"$kind\": ${wire.quoted(want)}})", frame, false)
+        if met is .Ok(x) {
+            if x.0.as_str() is .Some(why) { fail Why { text: why } }
+            let shown = x.0.as_bool() ?? !x.0.is_null()
+            if shown != gone {
+                let r = reply_of(kept, tab)?
+                r.add("waited", js_num(tenth((Pages.now() - began).to_f64() / 1000.0)))
+                return r
+            }
+        }
+        let _ = reply_of(kept, tab)?
+        if (Pages.now() - began).to_f64() >= most * 1000.0 { fail Why { text: if gone { "${wire.quoted(want)} was still there after ${js_num(most)} s" } else { "${wire.quoted(want)} didn't show in ${js_num(most)} s" } } }
+        Pages.rest(200)
+    }
+    fail Why { text: "" }
+}
+
+const COPY_JS: str = r#"const el = document.activeElement;if (el && el.type === 'password') return {text: '', handled: false};const data = new DataTransfer();const ev = new ClipboardEvent(cut ? 'cut' : 'copy', {clipboardData: data, bubbles: true, cancelable: true});const handled = !(el || document.body).dispatchEvent(ev);let text = data.getData('text/plain');if (!text && !handled) {  if (el && 'value' in el && typeof el.selectionStart === 'number')    text = el.value.slice(el.selectionStart, el.selectionEnd);  else text = String(getSelection());  if (text && cut) document.execCommand('delete');}return {text: text || '', handled}"#
+const PASTE_JS: str = r#"const el = document.activeElement;const data = new DataTransfer(); data.setData('text/plain', text);const ev = new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true});if (!(el || document.body).dispatchEvent(ev)) return true;if (!em.editable(el)) return false;if (!document.execCommand('insertText', false, text) && 'value' in el)  em.setValue(el, el.value.slice(0, el.selectionStart) + text + el.value.slice(el.selectionEnd));return true"#
+const TEXT_JS: str = r#"const el = document.querySelector('main, article, [role=main]') || document.body;const t = (el.innerText || ''); return t.length > cap ? t.slice(0, cap) + '\n(… ' + (t.length - cap) + ' more characters)' : t"#
+const CONSOLE_READ: str = r#"const log = window[Symbol.for('emission.console')] || [];let re = null;try { re = p ? new RegExp(p) : null; } catch (e) { re = {test: x => x.includes(p)}; }const got = log.filter(e => (!re || re.test(e.text)) && (!errors || e.level === 'error')).slice(-most);if (clear) log.length = 0; return got"#
+const NETWORK_READ: str = r#"const K = Symbol.for('emission.network');const since = window[K] ?? -1;const got = [...performance.getEntriesByType('navigation'), ...performance.getEntriesByType('resource')].filter(e => e.startTime > since && (!p || e.name.includes(p))).slice(-most).map(e => ({url: e.name, type: e.initiatorType || e.entryType, status: e.responseStatus || null, ms: Math.round(e.duration), bytes: e.transferSize || null}));if (clear) window[K] = performance.now(); return got"#
+const FORM_JS: str = r#"const el = em.get(ref);if (el.tagName === 'SELECT') {  const o = [...el.options].find(o => o.value === String(v) || o.text.trim() === String(v));  if (!o) throw new Error('no option ' + v + ': ' + [...el.options].map(o => o.text.trim()).join(', '));  em.setValue(el, o.value); return o.text.trim(); }if (el.type === 'checkbox' || el.type === 'radio') {  const want = v === true || v === 'true' || v === 'on' || v === 1;  if (el.checked !== want) el.click(); return el.checked; }if (!['INPUT', 'TEXTAREA'].includes(el.tagName)) throw new Error(ref + ' is a ' + el.tagName.toLowerCase() + ', not a field');em.setValue(el, String(v ?? '')); return el.value"#
+
+/// A request that's one script: `key` holds what it gave.
+fn scripted(kept: std.sync.Mutex<Kept>, a: Asked, code: str, key: str, page: bool, frame: Vec<str>) -> Reply needs { Pages } fails { Why } {
+    let tab = tab_for(kept, a)?
+    let (v, _) = js(tab, code, frame, page)?
+    let r = reply_of(kept, tab)?
+    r.add(key, v.encode())
+    r
+}
+
+/// What's asked, done.
+fn op(kept: std.sync.Mutex<Kept>, a: Asked, profile: str) -> Reply needs { Pages } fails { Why } {
+    match a.op {
+        "tabs" => {
+            let now = now_there()?
+            let acted = kept.with { mut k => k.acted.clone() }
+            Reply { said: "\"profile\":${wire.quoted(profile)},\"tabs\":${all_tabs(now, acted)},\"downloads\":${if now.get_view("downloads") is .Some(d) { d.encode() } else { "[]" }}" }
+        }
+        "select_tab" => reply_of(kept, tab_for(kept, a)?)?
+        "new_tab" => {
+            let url = a.text("url")
+            let id = browsers.text_in(Pages.ask("{\"op\":\"open\",\"url\":${wire.quoted(client.web_address(if url == "" { "about:blank" } else { url }, Pages.home()))}}", 10000)?, "tab")
+            settled(kept, a, id, Pages.now())?
+        }
+        "close_tab" => {
+            let id = tab_for(kept, a)?
+            if list_in(now_there()?, "tabs").len() == 1 { let _ = Pages.ask("{\"op\":\"open\",\"url\":\"about:blank\"}", 10000)? }
+            told("close", id, "")?
+            let acted = kept.with { mut k => { k.forget(id); k.acted.clone() } }
+            Reply { said: "\"closed\":${wire.quoted(id)},\"tabs\":${all_tabs(now_there()?, acted)}" }
+        }
+        "navigate" => {
+            let id = tab_for(kept, a)?
+            let began = Pages.now()
+            match a.text("url") {
+                "back" => told("back", id, "")?, "forward" => told("forward", id, "")?, "reload" => told("reload", id, "")?
+                url => told("load", id, ",\"url\":${wire.quoted(client.web_address(url, Pages.home()))}")?
+            }
+            settled(kept, a, id, began)?
+        }
+        "screenshot" => screenshot(kept, a)?
+        "zoom" => zoom(kept, a)?
+        "save_pdf" => save_pdf(kept, a)?
+        "read_page" => read_page(kept, a)?
+        "find" => {
+            if a.text("query").trim() == "" { fail Why { text: "find needs a query" } }
+            let tab = tab_for(kept, a)?
+            let (v, _) = js(tab, "return em.find(${wire.quoted(a.text("query"))}, ${a.whole("limit", 10)})", a.frames()?, false)?
+            let r = reply_of(kept, tab)?
+            r.add("found", if v.get_view("found") is .Some(f) { f.encode() } else { "[]" })
+            if yes_in(v, "partly") { r.tell("nothing matches every word: the closest") }
+            r
+        }
+        "get_text" => scripted(kept, a, "const cap = ${a.whole("max_chars", 50000)};$TEXT_JS", "text", false, a.frames()?)?
+        "javascript" => javascript(kept, a)?
+        "click" => click(kept, a)?
+        "drag" => drag(kept, a)?
+        "hover" => {
+            let tab = tab_for(kept, a)?
+            let (p, _) = point(kept, a, tab)?
+            pointed(kept, a, "hover", p.x, p.y, "")
+            told("move", tab, at_text(p))?
+            if a.pane { return Reply { said: "\"hovered\":true" } }
+            Pages.rest(80)
+            reply_of(kept, tab)?
+        }
+        "type" => type_text(kept, a)?
+        "copy" => {
+            let tab = tab_for(kept, a)?
+            let (v, _) = js(tab, "const cut = ${a.yes("cut")};$COPY_JS", [], false)?
+            let r = reply_of(kept, tab)?
+            r.say("text", browsers.text_in(v, "text"))
+            r.add("handled", "${yes_in(v, "handled")}")
+            r
+        }
+        "paste" => scripted(kept, a, "const text = ${wire.quoted(a.text("text"))};$PASTE_JS", "pasted", false, [])?
+        "key" => keys(kept, a)?
+        "scroll" => scroll(kept, a)?
+        "wait" => wait(kept, a)?
+        "console" => scripted(kept, a, "const p = ${wire.quoted(a.text("pattern"))}, errors = ${a.yes("onlyErrors")}, most = ${std.num.max(a.whole("limit", 100), 1)}, clear = ${a.yes("clear")};$CONSOLE_READ", "console", true, [])?
+        "network" => scripted(kept, a, "const p = ${wire.quoted(a.text("urlPattern"))}, most = ${std.num.max(a.whole("limit", 100), 1)}, clear = ${a.yes("clear")};$NETWORK_READ", "requests", false, [])?
+        "form_input" => {
+            if a.text("ref") == "" { fail Why { text: "form_input needs the field's ref" } }
+            scripted(kept, a, "const ref = ${wire.quoted(a.text("ref"))}, v = ${a.raw("value")};$FORM_JS", "value", false, a.frames()?)?
+        }
+        "resize" => {
+            let (w, h) = (a.whole("width", 0), a.whole("height", 0))
+            if w < 200 || w > 3640 || h < 200 || h > 2100 { fail Why { text: "width between 200 and 3640, height between 200 and 2100" } }
+            let tab = tab_for(kept, a)?
+            let _ = Pages.ask("{\"op\":\"size\",\"w\":$w,\"h\":$h}", 10000)?
+            if a.pane { return reply_of(kept, tab)? }
+            Pages.rest(300)
+            let s = page_size(tab)?
+            let r = reply_of(kept, tab)?
+            r.add("size", "{\"width\":${js_num(s.x)},\"height\":${js_num(s.y)}}")
+            r
+        }
+        "prompts" => Reply { said: "\"prompts\":${if now_there()?.get_view("prompts") is .Some(p) { p.encode() } else { "[]" }}" }
+        "answer_prompt" => {
+            let yes = !a.has("accept") || a.yes("accept")
+            let text = if a.has("text") { wire.quoted(a.text("text")) } else { "null" }
+            let files = if a.v.get_view("files") is .Some(f) { f.encode() } else { "[]" }
+            let _ = Pages.ask("{\"op\":\"reply\",\"id\":${wire.quoted(a.text("id"))},\"ok\":$yes,\"text\":$text,\"user\":${wire.quoted(a.text("user"))},\"password\":${wire.quoted(a.text("password"))},\"files\":${if yes { files } else { "[]" }}}", 10000)?
+            Pages.rest(300)
+            let acted = kept.with { mut k => k.acted.clone() }
+            Reply { said: "\"ok\":true,\"tabs\":${all_tabs(now_there()?, acted)}" }
+        }
+        "sites" => {
+            let v = Pages.ask("{\"op\":\"cookies\"}", 10000)?
+            Reply { said: "\"profile\":${wire.quoted(profile)},\"sites\":${listed(sites_of([x.as_str() ?? "" for x in list_in(v, "domains")]))}" }
+        }
+        "add_cookies" => { let v = Pages.ask("{\"op\":\"cookies\",\"add\":${a.raw("cookies")}}", 10000)?; Reply { said: "\"added\":${js_num(num_in(v, "added"))}" } }
+        // (the person's own way out: a Bot's tools have none)
+        "exit_nodes" | "exit_node" => {
+            if !a.pane { fail Why { text: "Exit Node is the person's to choose" } }
+            if a.op == "exit_node" && a.text("node") == "" { fail Why { text: "Missing Exit Node" } }
+            let v = Pages.ask(std.json.encode<ExitAsk>(ExitAsk { op: "exit", node: if a.op == "exit_node" { a.text("node") } else { "" } }), 20000)?
+            Reply { said: "\"exit_node\":${wire.quoted(if v.get_view("exit_node") is .Some(x) { x.as_str() ?? "" } else { "" })},\"exit_nodes\":${if v.get_view("exit_nodes") is .Some(x) { x.encode() } else { "[]" }}" }
+        }
+        _ => fail Why { text: "no such request: ${a.op}" }
+    }
+}
+
+/// Which network the pages go by, asked of the shell's part of this program; with `node`, set.
+@derive(std.Json)
+struct ExitAsk { pub op: str, @std.Json(omit_empty: true) pub node: str = "" }
+
+const INPUT: [str; 15] = ["click", "drag", "hover", "type", "key", "scroll", "form_input", "navigate", "new_tab", "close_tab", "select_tab", "answer_prompt", "resize", "copy", "paste"]
+const DIFFED: [str; 6] = ["click", "type", "key", "form_input", "navigate", "wait"]
+
+/// The op, with what changed on the page meanwhile when Claude's to know.
+fn diffed(kept: std.sync.Mutex<Kept>, a: Asked, profile: str) -> Reply needs { Pages } fails { Why } {
+    if a.pane || !DIFFED.any(|x| x == a.op) { return op(kept, a, profile)? }
+    let tab = tab_for(kept, a)?
+    let frame = a.frames()?
+    let sid = if (try js(tab, "return em.snap()", frame, false)) is .Ok(x) { x.0.as_str() ?? "" } else { "" }
+    let r = op(kept, a, profile)?
+    if sid != "" { if (try js(tab, "return await em.changes(${wire.quoted(sid)}, $CAME)", frame, false)) is .Ok(x) { r.say("changed", x.0.as_str() ?? "") } }
+    r
+}
+
+/// Input waits its turn behind what came before it.
+pub fn Asked.waits(a: Asked) -> bool { INPUT.any(|x| x == a.op) }
+
+/// A request answered. `t`: its place in the line, come up; 0 for what doesn't wait.
+pub fn answered(kept: std.sync.Mutex<Kept>, a: Asked, t: u64, profile: str, note: str) -> str needs { Pages } {
+    let r = try diffed(kept, a, profile)
+    if t != 0 { kept.with { mut k => k.done(t) } }
+    match move r {
+        .Ok(x) => { if note != "" { x.tell(note) }; x.json() }
+        .Err(e) => "{\"error\":${wire.quoted(e.text)}}"
+    }
+}

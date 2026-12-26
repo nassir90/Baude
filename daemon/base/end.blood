@@ -1,0 +1,101 @@
+/// A program started, or a connection, waited on by whoever has a poller of its own (a job, or a process of its own):
+/// what it says, what it's told and how much of that has gone.
+namespace daemon
+
+/// One end of something that talks: what's come and not been read, and what's to go.
+pub struct End {
+    pub from: i32 = -1
+    pub to: i32 = -1
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    seen: u64 = 0
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    asks_from: u8 = 0
+    asks_to: u8 = 0
+    /// Nothing more goes to it once what's waiting has.
+    pub closing: bool = false
+    pub over: bool = false
+}
+
+pub fn End.say(mut e: End, text: str) { if e.to >= 0 && !e.closing { e.out.push_bytes(std.bytes.of_str(text).view_of()) } }
+
+pub fn End.say_bytes(mut e: End, bytes: [u8]) { if e.to >= 0 && !e.closing { e.out.push_bytes(bytes) } }
+
+pub fn End.waiting(e: End) -> u64 { e.out.len() - e.sent }
+
+/// What's waiting sent, as far as it's taken.
+pub fn End.flush(mut e: End) needs { Native } {
+    while e.to >= 0 && e.out.len() > e.sent {
+        let n = Native.write(e.to, e.out.view_range(e.sent, e.out.len()))
+        if n < 0 {
+            if n != Native.again().to_i64() { e.out.clear(); e.sent = 0; e.closing = true }
+            break
+        }
+        e.sent += n.to_u64()
+        if e.sent == e.out.len() { e.out.clear(); e.sent = 0 } else if e.sent > 1_048_576 { e.out.consume(e.sent); e.sent = 0 }
+    }
+}
+
+/// What's come taken in; `over` once it said its last.
+pub fn End.take(mut e: End, mut buf: Vec<u8>) needs { Native } {
+    if e.from < 0 { return }
+    let n = Native.read(e.from, mut buf.view_of_mut())
+    if n == Native.again().to_i64() { return }
+    if n <= 0 { e.over = true; return }
+    e.got.push_bytes(buf.view_of()[0..n.to_u64()])
+}
+
+/// All that has come and not been read, taken out of it.
+pub fn End.all(mut e: End) -> Vec<u8> { let all = e.got.view_of().to_vec(); e.got.clear(); e.seen = 0; all }
+
+pub fn End.line(mut e: End) -> Option<str> { line_from(mut e.got, mut e.seen) }
+
+/// Asked of the poller again as it is now: `reads`, whether more is wanted of it.
+pub fn End.ask(mut e: End, mut poll: std.sys.Poller, token: u64, reads: bool) needs { std.sys.Poll, Native } {
+    e.flush()
+    if e.closing && e.out.len() == 0 && e.to >= 0 && e.to != e.from {
+        ask(mut poll, e.to, token, 0, mut e.asks_to)
+        Native.close(e.to)
+        e.to = -1
+    }
+    let (r, w): (u8, u8) = (if reads && !e.over { 1 } else { 0 }, if e.waiting() > 0 { 2 } else { 0 })
+    ask(mut poll, e.from, token, if e.to == e.from { r | w } else { r }, mut e.asks_from)
+    if e.to != e.from { ask(mut poll, e.to, token, w, mut e.asks_to) }
+}
+
+pub fn End.close(mut e: End, mut poll: std.sys.Poller, token: u64) needs { std.sys.Poll, Native } {
+    if e.from >= 0 { ask(mut poll, e.from, token, 0, mut e.asks_from); Native.close(e.from) }
+    if e.to >= 0 && e.to != e.from { ask(mut poll, e.to, token, 0, mut e.asks_to); Native.close(e.to) }
+    e.from = -1
+    e.to = -1
+    e.over = true
+}
+
+/// Where a started program's errors go: `Taken`, to `Begun.errs`.
+pub enum Errs { Drop, File { path: str }, Taken }
+
+pub struct Begun { pub pid: i32, pub end: End, pub errs: End = End {} }
+
+pub struct NotBegun { pub why: str }
+
+/// The most a secret may be: what any pipe takes at once.
+pub const MOST_SECRET: u64 = 16_384
+
+/// Starts a program. `detached`: it outlives this one.
+pub fn begin(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool) -> Begun needs { Native } fails { NotBegun } {
+    begin_with(argv, env, cwd, errs, input, detached, "")?
+}
+
+/// The same with something only it may know, read from its descriptor 3.
+pub fn begin_with(argv: Vec<str>, env: Map<str, str>, cwd: str, errs: Errs, input: bool, detached: bool, secret: str) -> Begun needs { Native } fails { NotBegun } {
+    let args: Vec<u8> = []
+    for a in argv { put(mut args, a) }
+    let envs: Vec<u8> = []
+    env.for_each { k, v => put(mut envs, "$k=$v") }
+    let file = match errs { .File { path } => path.clone(), .Drop | .Taken => "" }
+    let flags = (if detached { 1 } else { 0 }) | (if input { 2 } else { 0 }) | (match errs { .File { .. } => 16, .Drop => 4, .Taken => 0 })
+    let (to, from, err): (i32, i32, i32) = (-1, -1, -1)
+    let pid = Native.spawn(args.view_of(), envs.view_of(), c(cwd).view_of(), c(file).view_of(), std.bytes.of_str(secret).view_of(), flags, 0, 0, mut to, mut from, mut err)
+    if pid < 0 { fail NotBegun { why: why(pid) } }
+    Begun { pid, end: End { from, to }, errs: End { from: err } }
+}

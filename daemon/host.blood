@@ -1,0 +1,787 @@
+/// The host: everything it keeps, owned by the loop's one thread, and what a part asks of it. Nothing here waits or
+/// touches the machine: what's asked for is put in `todo` and in streams' queues, and the loop (loop.blood) does it
+/// before it waits again. So a part can be tried in a test with a `Host.blank()`, and what it asked for read there.
+namespace daemon
+
+@derive(Copy, Eq, Show)
+pub enum Part { Core, Chats, Codex, Accounts, Mesh, Bots, Machine, Tools }
+
+/// Who asked: the connection, and the request's number as it was written ("null" when it gave none).
+pub struct Who {
+    pub conn: u64 = 0
+    pub req: str = "null"
+}
+
+/// A request as it came: `wire.Git.read(m.at())` reads it typed.
+pub struct Message {
+    pub op: str = ""
+    pub line: str = "{}"
+}
+
+pub fn Message.at(m: Message) -> std.json.Cursor from { m } { std.json.Cursor.new(m.line) }
+
+/// It as a value whose fields keep their order; Null if it isn't JSON.
+pub fn Message.value(m: Message) -> std.json.Value {
+    try { std.json.decode<std.json.Value>(m.line)? } catch { _ => .Null }
+}
+
+/// Whom a connection is, when it isn't simply this machine's own user: another host's member, through the mesh, or a chat's
+/// own tools. It comes from the connection (its signed tunnel, its chat), never from what a request says of itself.
+pub struct Origin {
+    pub member: str = ""
+    /// It's proven to be that member: one that isn't gets nothing.
+    pub verified: bool = false
+    /// The operator that member acts for, by its checked card; "" for a machine that has none.
+    pub operator: str = ""
+    /// The operator the chat that asks acts for, "" if it's no chat's.
+    pub acting: str = ""
+    /// The chat here whose own tools these are, "" for a connection through the mesh.
+    pub chat: str = ""
+    /// The most its agent's policy leaves it.
+    pub most: daemon.core.Level = .HostWrite
+    /// Who its messages are from, as the wire has a sender (JSON), "" if it doesn't say.
+    pub sender: str = ""
+}
+
+/// The app at the other end: its name, and the commit it was built from ("" unknown).
+pub struct Head {
+    pub client: str = ""
+    pub commit: str = ""
+}
+
+/// A task's script's connection: its run, and the Bot it acts as.
+pub struct Script {
+    pub run: str = ""
+    pub bot: str = ""
+    pub bot_name: str = ""
+}
+
+/// A chat as heads list it.
+pub struct Listed {
+    pub id: str = ""
+    pub archived: bool = false
+    /// Whose it is, and whom it's shared with.
+    pub shared: daemon.core.Shared = daemon.core.Shared {}
+    /// Its JSON (wire.Session), nulls the schema has no place for left out, without `seen` and `can`: those are each
+    /// reader's own, and put in as it's sent (JSON too, "null" for none).
+    pub line: str = ""
+    pub ended: str = "null"
+    /// What this machine's own operator has seen of it, and what each other who's opened it has.
+    pub seen: str = "null"
+    pub seen_by: Vec<(str, str)> = []
+}
+
+/// What's queued for a connection, in the order it's sent.
+pub enum Queued {
+    Text { line: str },
+    /// A reply that promises what's being written: `disk.blood`.
+    Held { line: str, waits: Waits },
+    /// What others are told of it: nothing, if it couldn't be written.
+    IfKept { line: str, waits: Waits },
+    /// The listing as it is when its turn comes: of several waiting only the last counts.
+    Listing { n: u64 },
+    /// A subscribe's answer: all there is, with its request's number.
+    Whole { req: str },
+    /// This host alone, for a head told whole listings.
+    Info { line: str },
+}
+
+/// One that let others by: `reply`, or else something told, that nobody hears of if it wasn't kept.
+struct Late { line: str, waits: Waits, reply: bool }
+
+pub struct Conn {
+    pub id: u64 = 0
+    /// The stream it's on; 0 for one a part serves itself (`h.serve`).
+    pub stream: u64 = 0
+    pub part: Part = .Core
+    pub tag: str = ""
+    pub subscribed: bool = false
+    pub archived: bool = false
+    /// It's told what's changed, not every chat again.
+    pub changes: bool = false
+    pub shows_chats: bool = false
+    pub origin: Option<Origin> = .None
+    pub head: Option<Head> = .None
+    /// The chat (or a task's Bot) its tools act for: its hello's `as`.
+    pub acting: str = ""
+    pub task: Option<Script> = .None
+    pub queue: std.VecDeque<Queued> = std.VecDeque.new<Queued>()
+    /// Replies that have waited for the disk so long that what came after them went first.
+    late: Vec<Late> = []
+    /// The newest listing queued.
+    pub listing: u64 = 0
+    /// What it was last told: each chat's text and this host's, as hashes; none before its subscribe's answered.
+    pub told: Option<Map<str, u64>> = .None
+    pub told_info: u64 = 0
+    /// The whole listing last sent (a hash, 0 none), while nothing said since has said otherwise.
+    pub said: u64 = 0
+    /// The app, by its hello; and who it was last told is here (JSON).
+    pub client: str = ""
+    pub people: str = ""
+    /// What it asked last, for the errors telemetry keeps.
+    pub asked: daemon.accounts.Asks = daemon.accounts.Asks {}
+}
+
+/// A program to start. Its folder and what of the environment differs from this process's.
+pub struct Command {
+    pub argv: Vec<str> = []
+    pub cwd: str = ""
+    /// Where it is when that isn't a folder; else it isn't started.
+    pub or_in: str = ""
+    pub env: Vec<(str, str)> = []
+    pub unset: Vec<str> = []
+    /// Nothing of this process's environment is passed on, only `env`.
+    pub clear: bool = false
+    /// Its input is a pipe `h.write` fills; else nothing.
+    pub input: bool = false
+    pub err: Err = .Lines
+    /// Bytes as they come (`Ev.Bytes`), not lines.
+    pub bytes: bool = false
+    /// In a terminal of this size: rows, columns.
+    pub pty: Option<(u16, u16)> = .None
+    /// A session of its own, so it outlives this process (`setsid`); else a process group of its own.
+    pub detached: bool = false
+    /// A secret it reads from a descriptor, whose number replaces `{fd}` in `env`.
+    pub secret: str = ""
+}
+
+pub fn command(move argv: Vec<str>) -> Command { Command { argv } }
+
+/// Where a program's stderr goes.
+pub enum Err {
+    /// `Ev.ErrLine`s.
+    Lines,
+    Drop,
+    /// With its stdout.
+    Merged,
+    /// On the end of a file.
+    File { path: str },
+}
+
+/// What a stream (a program, a connection dialled or accepted or handed over) says to the part it's for.
+pub enum Ev {
+    /// Dialled and there, or its program started.
+    Opened,
+    /// It couldn't be: nothing more comes.
+    Failed { why: str },
+    /// A listener's: a stream that came in, of the same part and tag.
+    Accepted { id: u64 },
+    Line { text: str },
+    ErrLine { text: str },
+    Bytes { bytes: Vec<u8> },
+    /// All that was written has been taken.
+    Drained,
+    /// The other end closed (a program's: its stdout). A program's `Exit` still comes.
+    Closed,
+    /// Its exit code, or the signal that ended it (code is then minus it), once its pipes ended or 100 ms after.
+    Exit { code: i64, signal: i64 },
+}
+
+/// A program run to its end.
+pub struct Ran {
+    /// Its exit code, minus the signal that ended it; -9 for one ended by its timeout.
+    pub code: i64 = 0
+    pub out: Vec<u8> = []
+    pub err: Vec<u8> = []
+    pub timed_out: bool = false
+    /// Why it couldn't be started, "" if it was.
+    pub failed: str = ""
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 && !r.timed_out && r.failed == "" }
+pub fn Ran.text(r: Ran) -> str { std.text.from_utf8_lossy(r.out) }
+pub fn Ran.err_text(r: Ran) -> str { std.text.from_utf8_lossy(r.err) }
+
+pub struct Request {
+    pub method: str = "GET"
+    pub url: str = ""
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    pub timeout_ms: u64 = 30_000
+    pub most: u64 = 33_554_432
+    /// Its body as it comes (`Done.HttpPart`), not whole at the end.
+    pub stream: bool = false
+    /// Never by way of the environment's proxy.
+    pub straight: bool = false
+}
+
+pub struct Answer {
+    /// 0 when there was no answer: `failed` says why.
+    pub status: u64 = 0
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    pub failed: str = ""
+}
+
+pub fn Answer.ok(a: Answer) -> bool { a.status >= 200 && a.status < 300 }
+pub fn Answer.text(a: Answer) -> str { std.text.from_utf8_lossy(a.body) }
+
+/// What a part asked for and has now: `T` is the part's own `Got`.
+pub enum Done<T> {
+    Job { got: T },
+    Ran { ran: Ran },
+    /// An answer's beginning, for a request with `stream`: its status and headers.
+    HttpHead { answer: Answer },
+    HttpPart { bytes: Vec<u8> },
+    /// The whole answer; with `stream`, that it's over.
+    Http { answer: Answer },
+}
+
+/// A job's work: a part's own `Work`, a value with all it needs in it. The part's `work(w) -> Got` does it on another
+/// thread, with files, programs, the clock and the network but nothing of the host's.
+pub enum Work {
+    Core { work: daemon.core.Work },
+    Chats { work: daemon.chats.Work },
+    Codex { work: daemon.codex.Work },
+    Accounts { work: daemon.accounts.Work },
+    Mesh { work: daemon.mesh.Work },
+    Bots { work: daemon.bots.Work },
+    Machine { work: daemon.machine.Work },
+    Tools { work: daemon.tools.Work },
+}
+
+pub enum Got {
+    Core { got: daemon.core.Got },
+    Chats { got: daemon.chats.Got },
+    Codex { got: daemon.codex.Got },
+    Accounts { got: daemon.accounts.Got },
+    Mesh { got: daemon.mesh.Got },
+    Bots { got: daemon.bots.Got },
+    Machine { got: daemon.machine.Got },
+    Tools { got: daemon.tools.Got },
+}
+
+/// What the loop's to do, in order.
+pub enum Do {
+    Start { id: u64, command: Command },
+    /// A unix socket's path, or `host:port`.
+    Dial { id: u64, to: str },
+    Listen { id: u64, on: str },
+    Signal { id: u64, signal: i32 },
+    /// To the program alone, not what it started.
+    SignalOne { id: u64, signal: i32 },
+    CloseInput { id: u64 },
+    Resize { id: u64, rows: u16, cols: u16 },
+    /// Closed, whatever it is; a program's group is killed.
+    End { id: u64 },
+    Job { id: u64, tag: str, work: Work },
+    Http { id: u64, part: Part, tag: str, request: Request },
+    Stop { restart: bool },
+}
+
+pub struct Timer {
+    pub part: Part
+    pub tag: str
+    pub due: u64
+}
+
+/// A program, or a connection: what's come of it and what's to go.
+pub struct Stream {
+    pub id: u64
+    pub part: Part
+    pub tag: str
+    pub kind: Kind
+    pub bytes: bool = false
+    /// Its descriptors, -1 once closed (one for a socket or a terminal, in both).
+    from: i32 = -1
+    to: i32 = -1
+    err: i32 = -1
+    pub pid: i64 = 0
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    seen: u64 = 0
+    got_err: std.bytes.Bytes = std.bytes.Bytes.new()
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    /// Written to it once what was written on the disk just before is there.
+    held: Vec<(Waits, Vec<u8>)> = []
+    paused: bool = false
+    /// Closed once what's queued has gone.
+    closing: bool = false
+    /// When bytes last came or were taken, ms on `h.mono`.
+    pub heard: u64 = 0
+    /// When bytes last came.
+    pub came: u64 = 0
+    exit: Option<i64> = .None
+    exited: u64 = 0
+    /// The program that's run, and since when, ms on `h.mono`.
+    program: str = ""
+    began: u64 = 0
+    /// What the poll was last asked of each descriptor: 1 to read, 2 to write.
+    asks_from: u8 = 0
+    asks_to: u8 = 0
+    asks_err: u8 = 0
+    /// Dialled and not there yet; a listener on a path, whose own are this user's.
+    dialling: bool = false
+    /// A listener that couldn't take one in (no file left for it): not asked of again till then, ms on `h.mono`.
+    rests: u64 = 0
+    /// All that was written went, and its part hasn't been told.
+    drained: bool = false
+    local: bool = false
+    /// `h.run`'s: kept whole till its end; when it's had its time, and whether it had.
+    whole: bool = false
+    due: u64 = 0
+    timed_out: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Child, Pty, Socket, Listener }
+
+/// What it was started with.
+pub struct Options {
+    pub state: str = ""
+    pub socket: str = ""
+    pub name: str = ""
+    pub group: str = ""
+    pub idle_ms: u64 = 1_800_000
+    pub exit_ms: u64 = 14_400_000
+    pub auto_update: bool = false
+    pub follow_checkout: bool = false
+    pub mesh: bool = false
+    /// On a data folder that isn't this user's own, and not told to join: in no mesh.
+    pub isolated: bool = false
+    pub no_menu_bar: bool = false
+}
+
+pub struct Host {
+    pub options: Options = Options {}
+    /// Its id, name and group, as server.json keeps them.
+    pub id: str = ""
+    pub name: str = ""
+    pub group: str = ""
+    /// The machine's own name.
+    pub host: str = ""
+    /// The data folder, the person's, the source checkout, and this program's path.
+    pub dir: str = ""
+    pub home: str = ""
+    pub checkout: str = ""
+    pub exe: str = ""
+    /// The words it was started with, for the one that takes its place.
+    pub args: Vec<str> = []
+    pub pid: i64 = 0
+    /// The commit it was built from, and when that was made (0 unknown).
+    pub commit: str = ""
+    pub made: i64 = 0
+    pub vars: Map<str, str> = Map.new<str, str>()
+
+    /// The wall clock in seconds, and one that never goes back in ms: as this turn of the loop began.
+    pub now: f64 = 0.0
+    pub mono: u64 = 0
+
+    pub conns: Vec<Conn> = []
+    /// Those that have hung up while something they asked for still waits: it's done with the rights they had.
+    parted: Vec<Conn> = []
+    pub streams: Vec<Stream> = []
+    pub timers: Vec<Timer> = []
+    pub todo: Vec<Do> = []
+    /// Who's attached to each chat, and whether they watch it live.
+    pub viewers: Map<str, Vec<(u64, bool)>> = Map.new<str, Vec<(u64, bool)>>()
+    /// Programs let go of whose end is still to be taken.
+    orphans: Vec<i32> = []
+    disk: Disk = Disk {}
+    next: u64 = 16
+
+    pub dirty: bool = false
+    pub info_dirty: bool = false
+    pub stopped: bool = false
+    pub restart: bool = false
+    /// Its agents that it waits for as it stops, and how many there were.
+    pub left: u64 = 0
+    pub total: u64 = 0
+    /// It couldn't be served after all.
+    pub failed: bool = false
+
+    pub core: daemon.core.State = daemon.core.State {}
+    pub chats: daemon.chats.State = daemon.chats.State {}
+    pub codex: daemon.codex.State = daemon.codex.State {}
+    pub accounts: daemon.accounts.State = daemon.accounts.State {}
+    pub mesh: daemon.mesh.State = daemon.mesh.State {}
+    pub bots: daemon.bots.State = daemon.bots.State {}
+    pub machine: daemon.machine.State = daemon.machine.State {}
+    pub tools: daemon.tools.State = daemon.tools.State {}
+}
+
+/// One with nothing in it, for a test.
+pub fn Host.blank() -> Host { Host { id: "host-1", name: "test", host: "test", dir: "/data", home: "/home/me" } }
+
+/// A number never given before: streams', connections' and jobs' are all of these.
+pub fn Host.token(mut h: Host) -> u64 { h.next += 1; h.next }
+
+/// A variable of this process's environment, "" for none.
+pub fn Host.env(h: Host, name: str) -> str { h.vars.get(name) ?? "" }
+
+// What's said to connections
+
+/// The answer to `who`: a JSON object without its `req`, which is put in here.
+pub fn Host.reply(mut h: Host, who: Who, v: std.json.Value) { h.reply_line(who, std.json.encode(v)) }
+pub fn Host.reply_line(mut h: Host, who: Who, line: str) {
+    let whole = with_req(line, who.req)
+    if line.starts_with("{\"op\":\"error\"") { daemon.accounts.errored(mut h, who, line) }
+    // (nulls the wire has no place for are left out, as the Rust host leaves them)
+    let said = daemon.schema.unnulled(whole) ?? whole
+    let .Some(waits) = h.disk.waits(h.mono) else { return h.send_line(who.conn, move said) }
+    let i = h.conn_at(who.conn)
+    if i < h.conns.len() { h.conns[i].queue.push_back(.Held { line: move said, waits: move waits }) }
+}
+
+/// `{"a":1}` with its request's number first.
+pub fn with_req(line: str, req: str) -> str {
+    let o = "{\"req\":"
+    o.push(req)
+    if line.len > 2 { o.push(",") }
+    o.push(line[1..line.len])
+    o
+}
+
+/// It couldn't be done, in words shown to the person.
+pub fn Host.fail(mut h: Host, who: Who, text: str) { h.reply_line(who, refusal(text)) }
+
+/// Refused: the code (`wire`'s ErrorCode as it's written), what it is, and why.
+pub fn Host.refuse(mut h: Host, who: Who, code: str, what: str, why: str) {
+    h.reply_line(who, "{\"op\":\"error\",\"error\":${wire.quoted(what)},\"code\":${wire.quoted(code)},\"detail\":${wire.quoted(why)}}")
+}
+
+/// Its asker hasn't the level this needs here.
+pub fn Host.denied(mut h: Host, who: Who, level: daemon.core.Level) { h.denied_as(who, level, "access.needs") }
+
+/// The same for a request about a chat. Writing in one somebody else started takes Host Write, or a share of it, as Baude
+/// Write only asks of others': it's told that.
+pub fn Host.denied_chat(mut h: Host, who: Who, level: daemon.core.Level, chat: str) {
+    if level == .BaudeWrite && !h.started(who.conn, chat) { h.denied_as(who, .HostWrite, "access.needs_share") } else { h.denied(who, level) }
+}
+
+fn Host.denied_as(mut h: Host, who: Who, level: daemon.core.Level, words: str) {
+    let why = daemon.copy.say_with(words, [("level", daemon.copy.text(level.title())), ("host", daemon.copy.text(h.name))])
+    h.reply_line(who, "{\"op\":\"error\",\"error\":\"access denied\",\"code\":\"access_denied\",\"detail\":${wire.quoted(why)},\"denied\":${wire.quoted(level.name())}}")
+}
+
+/// A line to one connection; one that's gone hears nothing.
+pub fn Host.send(mut h: Host, conn: u64, v: std.json.Value) { h.send_line(conn, std.json.encode(v)) }
+pub fn Host.send_line(mut h: Host, conn: u64, move line: str) {
+    let i = h.conn_at(conn)
+    if i < h.conns.len() { h.conns[i].queue.push_back(.Text(move line)) }
+}
+
+/// Something a chat did, to those attached to it: with `live` only those watching it live, never `except` (0: nobody left out).
+pub fn Host.event(mut h: Host, chat: str, v: std.json.Value, live: bool, except: u64) { h.event_line(chat, std.json.encode(v), live, except) }
+pub fn Host.event_line(mut h: Host, chat: str, line: str, live: bool, except: u64) {
+    let to = [v.0 for v in h.watching(chat) if v.0 != except && (!live || v.1)]
+    for conn in to { h.send_line(conn, line.clone()) }
+}
+
+/// The same of something that's so only once what was written for it in this turn is on the disk: nobody's told if it can't be.
+pub fn Host.event_if_kept(mut h: Host, chat: str, line: str, live: bool, except: u64) {
+    let .Some(w) = h.disk.waits(h.mono) else { return h.event_line(chat, line, live, except) }
+    for v in h.watching(chat) {
+        if v.0 == except || live && !v.1 { continue }
+        let i = h.conn_at(v.0)
+        if i < h.conns.len() { h.conns[i].queue.push_back(.IfKept { line: line.clone(), waits: Waits { from: w.from, upto: w.upto, since: w.since } }) }
+    }
+}
+
+/// To every connection there is.
+pub fn Host.tell_all(mut h: Host, line: str) { for i in 0..h.conns.len() { h.conns[i].queue.push_back(.Text(line.clone())) } }
+
+/// The index of a connection, past the last if it's gone.
+pub fn Host.conn_at(h: Host, conn: u64) -> u64 { h.conns.find_index(|c| c.id == conn) ?? h.conns.len() }
+/// A connection, or one that's hung up while what it asked for waits.
+pub fn Host.conn(h: Host, conn: u64) -> Option<view Conn> {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() && conn != 0 { return h.parted.get_view(h.parted.find_index(|c| c.id == conn) ?? h.parted.len()) }
+    h.conns.get_view(i)
+}
+
+/// What waited has been done: those that hung up meanwhile and have nothing more to come are forgotten.
+pub fn Host.part(mut h: Host) {
+    let over = [c.id for c in h.parted if !daemon.chats.waits_for(h, c.id)]
+    if over.len() == 0 { return }
+    let chats = [k.clone() for k in h.viewers.keys_view()]
+    h.parted.retain(|c| !over.any(|o| o == c.id))
+    for conn in over { for chat in chats { h.detach(chat, conn) }; gone(mut h, conn) }
+}
+
+/// It's another host's (its rules judge it), not one of this machine's own.
+pub fn Host.member(h: Host, conn: u64) -> bool { if h.conn(conn) is .Some(c) { c.origin is .Some(_) } else { false } }
+
+/// Who's attached to a chat, and whether each watches it live.
+pub fn Host.watching(h: Host, chat: str) -> Vec<(u64, bool)> { h.viewers.get(chat) ?? [] }
+pub fn Host.attach(mut h: Host, chat: str, conn: u64, live: bool) {
+    let all = [v for v in h.watching(chat) if v.0 != conn]
+    all.push((conn, live))
+    h.viewers.insert(chat.clone(), move all)
+}
+pub fn Host.detach(mut h: Host, chat: str, conn: u64) {
+    let all = [v for v in h.watching(chat) if v.0 != conn]
+    if all.len() == 0 { let _ = h.viewers.remove(chat) } else { h.viewers.insert(chat.clone(), move all) }
+}
+
+/// What a connection may do on this host. This machine's own user has all of it.
+pub fn Host.level(h: Host, conn: u64) -> daemon.core.Level {
+    let .Some(c) = h.conn(conn) else { return .None }
+    if c.origin is .Some(o) { h.core.access.level(o) } else { .HostWrite }
+}
+
+/// The operator a connection acts for: its chat's, else its machine's, "" for one with none. (Who did something is this,
+/// never what a request says.)
+pub fn Host.operator(h: Host, conn: u64) -> str {
+    let .Some(c) = h.conn(conn) else { return "" }
+    let .Some(o) = c.origin else { return h.core.access.owner.clone() }
+    h.core.access.who(o)
+}
+
+/// Whose drafts and unread marks its are: "" for this machine's own user's (a chat's `composer` and `seen`), else the key they're
+/// kept by in `drafts` and `seen_by`.
+pub fn Host.reader(h: Host, conn: u64) -> str {
+    let .Some(c) = h.conn(conn) else { return "" }
+    if c.origin is .Some(o) { h.core.access.reader(o) } else { "" }
+}
+
+/// What it may do with a chat.
+pub fn Host.reach(h: Host, conn: u64, chat: str) -> daemon.core.Reach {
+    let .Some(c) = h.conn(conn) else { return .None }
+    if c.origin is .Some(o) { h.core.access.reach(o, daemon.chats.shared(h, chat)) } else { .Write }
+}
+
+/// Whether a chat's its own to share, move, rewind and delete: whoever started it, or anybody with Host Write.
+pub fn Host.owns(h: Host, conn: u64, chat: str) -> bool {
+    let .Some(c) = h.conn(conn) else { return false }
+    if c.origin is .Some(o) { h.core.access.owns(o, daemon.chats.shared(h, chat)) } else { true }
+}
+
+/// Whether a chat's one that all it acts for started.
+fn Host.started(h: Host, conn: u64, chat: str) -> bool {
+    let .Some(c) = h.conn(conn) else { return false }
+    if c.origin is .Some(o) { h.core.access.all_started(o, daemon.chats.shared(h, chat)) } else { true }
+}
+
+/// Whether it may do what needs this level, with a chat ("" for none): reading one needs Baude Read or a share of it,
+/// writing to one Baude Write there: its own, a share to write, or Host Write.
+pub fn Host.allowed(h: Host, conn: u64, level: daemon.core.Level, chat: str) -> bool {
+    if chat == "" || level == .HostRead || level == .HostWrite { return h.level(conn).has(level) }
+    h.reach(conn, chat).has(if level == .BaudeWrite { .Write } else { .Read })
+}
+
+/// The listing isn't what it was: heads are told at the loop's next look (twice a second).
+pub fn Host.changed(mut h: Host) { h.dirty = true }
+/// What this host says of itself (Info) isn't.
+pub fn Host.info_changed(mut h: Host) { h.info_dirty = true }
+
+// Programs and connections
+
+/// Starts a program for a part: what it says comes to the part's `child`. Its id is good at once: `write` can follow.
+pub fn Host.child(mut h: Host, part: Part, tag: str, move c: Command) -> u64 {
+    let id = h.stream(part, tag, if c.pty is .Some(_) { .Pty } else { .Child }, c.bytes)
+    h.todo.push(.Start { id, command: move c })
+    id
+}
+
+/// Runs a program to its end and gives all it said to `done` as `Done.Ran`. A timeout of 0 is none; one that passes kills it.
+pub fn Host.run(mut h: Host, part: Part, tag: str, move c: Command, timeout_ms: u64, input: [u8]) -> u64 {
+    let id = h.stream(part, tag, .Child, true)
+    let i = h.stream_at(id)
+    h.streams[i].whole = true
+    if timeout_ms > 0 { h.streams[i].due = h.mono + timeout_ms }
+    c.input = input.len > 0
+    c.bytes = true
+    h.todo.push(.Start { id, command: move c })
+    if input.len > 0 { h.write(id, input); h.close_input(id) }
+    id
+}
+
+/// Dials a unix socket's path or `host:port`, for a part: `Ev.Opened` or `Ev.Failed`, then its lines (or bytes).
+pub fn Host.dial(mut h: Host, part: Part, tag: str, to: str, bytes: bool) -> u64 {
+    let id = h.stream(part, tag, .Socket, bytes)
+    h.todo.push(.Dial { id, to: to.clone() })
+    id
+}
+
+/// Listens on a unix socket's path or `host:port`: each that comes in is an `Ev.Accepted`.
+pub fn Host.listen(mut h: Host, part: Part, tag: str, on: str, bytes: bool) -> u64 {
+    let id = h.stream(part, tag, .Listener, bytes)
+    h.todo.push(.Listen { id, on: on.clone() })
+    id
+}
+
+/// Takes a connection over (after `join` or `relay`): no request of it is answered any more, its lines are the part's.
+/// What was queued for it goes first. The stream's id, 0 if it's gone.
+pub fn Host.take(mut h: Host, conn: u64, part: Part, tag: str) -> u64 {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return 0 }
+    let id = h.conns[i].stream
+    drain(mut h, i)
+    drop_conn(mut h, conn)
+    let s = h.stream_at(id)
+    if s == h.streams.len() { return 0 }
+    h.streams[s].part = part
+    h.streams[s].tag = tag.clone()
+    id
+}
+
+/// Puts bytes on a stream's queue: it never waits.
+pub fn Host.write(mut h: Host, id: u64, bytes: [u8]) {
+    let i = h.stream_at(id)
+    if i == h.streams.len() || h.streams[i].closing { return }
+    if h.streams[i].kind != .Socket {
+        let waits = h.disk.waits(h.mono)
+        if waits is .None && h.streams[i].held.len() > 0 { waits = .Some(Waits { from: h.disk.asked, upto: h.disk.asked }) }
+        if waits is .Some(w) { h.streams[i].held.push((Waits { from: w.from, upto: w.upto, since: w.since }, bytes.to_vec())); return }
+    }
+    h.streams[i].out.push_bytes(bytes)
+}
+
+/// How much of what was written the system hasn't taken yet.
+pub fn Host.pending(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.out.len() - s.sent } else { 0 } }
+/// When bytes last came or were taken, in `h.mono`'s ms: it moves within a long line too.
+pub fn Host.heard(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.heard } else { 0 } }
+/// A program's process id, 0 before it's started and once it's gone.
+pub fn Host.pid_of(h: Host, id: u64) -> i64 { if h.stream_of(id) is .Some(s) { s.pid } else { 0 } }
+
+/// Nothing more is read of it till `resume`.
+pub fn Host.pause(mut h: Host, id: u64) { let i = h.stream_at(id); if i < h.streams.len() { h.streams[i].paused = true } }
+pub fn Host.resume(mut h: Host, id: u64) { let i = h.stream_at(id); if i < h.streams.len() { h.streams[i].paused = false } }
+
+/// Its input ends once what's queued has gone.
+pub fn Host.close_input(mut h: Host, id: u64) { h.todo.push(.CloseInput { id }) }
+/// Asks a program's whole group to end; `kill` makes it.
+pub fn Host.term(mut h: Host, id: u64) { h.todo.push(.Signal { id, signal: 15 }) }
+pub fn Host.kill(mut h: Host, id: u64) { h.todo.push(.Signal { id, signal: 9 }) }
+pub fn Host.signal(mut h: Host, id: u64, signal: i32) { h.todo.push(.Signal { id, signal }) }
+pub fn Host.resize(mut h: Host, id: u64, rows: u16, cols: u16) { h.todo.push(.Resize { id, rows, cols }) }
+pub fn Host.signal_one(mut h: Host, id: u64, signal: i32) { h.todo.push(.SignalOne { id, signal }) }
+/// When bytes last came, whatever was taken since: whether the other end is there, on a way that swallows what it's given.
+pub fn Host.came(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.came } else { 0 } }
+
+/// How much of a line that hasn't ended has come.
+pub fn Host.unread(h: Host, id: u64) -> u64 { if h.stream_of(id) is .Some(s) { s.got.len() } else { 0 } }
+
+/// Lets go of a stream now: a connection's closed, a program's group killed. Nothing more is heard of it.
+pub fn Host.end(mut h: Host, id: u64) { h.todo.push(.End { id }) }
+
+// A connection without a socket: a chat asked for from another host
+
+/// A connection whose lines the part gives (`given`) and whose lines out it takes (`taken`), judged as `origin`.
+pub fn Host.serve(mut h: Host, part: Part, tag: str, move origin: Origin) -> u64 {
+    let id = h.token()
+    h.conns.push(Conn { id, part, tag: tag.clone(), origin: .Some(move origin) })
+    id
+}
+
+/// The next line for a served connection, None if there's none. Take one only when the link has room: of the listings
+/// waiting only the newest is ever made.
+pub fn Host.taken(mut h: Host, conn: u64) -> Option<str> {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return .None }
+    next_line(mut h, i)
+}
+
+/// Whether something waits for it.
+pub fn Host.waiting(h: Host, conn: u64) -> bool { if h.conn(conn) is .Some(c) { c.queue.len() > 0 } else { false } }
+
+/// A served connection's over.
+pub fn Host.hang_up(mut h: Host, conn: u64) { drop_conn(mut h, conn) }
+
+// Work done elsewhere, and later
+
+/// Does work on another thread: what comes of it is given to the part's `done`, with this tag.
+pub fn Host.job(mut h: Host, tag: str, move work: Work) -> u64 {
+    let id = h.token()
+    h.todo.push(.Job { id, tag: tag.clone(), work: move work })
+    id
+}
+
+/// Asks over http(s): `Done.Http` comes to `done`.
+pub fn Host.http(mut h: Host, part: Part, tag: str, move request: Request) -> u64 {
+    let id = h.token()
+    h.todo.push(.Http { id, part, tag: tag.clone(), request: move request })
+    id
+}
+
+/// The part's `tick(tag)` in so many ms. One already waiting under that tag is moved, not doubled.
+pub fn Host.after(mut h: Host, part: Part, tag: str, ms: u64) {
+    h.cancel(part, tag)
+    h.timers.push(Timer { part, tag: tag.clone(), due: h.mono + ms })
+}
+pub fn Host.cancel(mut h: Host, part: Part, tag: str) { h.timers.retain(|t| t.part != part || t.tag != tag) }
+
+/// Everything's to end: the loop tells heads, gives programs their time and leaves; with `restart` it starts again.
+pub fn Host.halt(mut h: Host, restart: bool) {
+    if h.stopped { return }
+    h.stopped = true
+    h.restart = restart
+    h.todo.push(.Stop { restart })
+}
+
+// What the loop uses
+
+pub fn Host.stream_at(h: Host, id: u64) -> u64 { h.streams.find_index(|s| s.id == id) ?? h.streams.len() }
+pub fn Host.stream_of(h: Host, id: u64) -> Option<view Stream> { h.streams.get_view(h.stream_at(id)) }
+
+pub fn Host.stream(mut h: Host, part: Part, tag: str, kind: Kind, bytes: bool) -> u64 {
+    let id = h.token()
+    h.streams.push(Stream { id, part, tag: tag.clone(), kind, bytes, heard: h.mono, came: h.mono })
+    id
+}
+
+/// All that's queued for a connection put on its stream.
+pub fn drain(mut h: Host, i: u64) {
+    let id = h.conns[i].stream
+    while next_line(mut h, i) is .Some(line) {
+        h.write(id, line)
+        h.write(id, "\n")
+    }
+}
+
+/// A connection's gone: every part told, its attachments with it.
+pub fn drop_conn(mut h: Host, conn: u64) {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return }
+    let told = h.conns[i].subscribed && h.conns[i].head is .Some(_)
+    let left = h.conns.remove(i) ?? Conn {}
+    if daemon.chats.waits_for(h, conn) { h.parted.push(move left) }
+    if told { h.info_dirty = true }
+    let chats = [k.clone() for k in h.viewers.keys_view()]
+    for chat in chats { h.detach(chat, conn) }
+    gone(mut h, conn)
+}
+
+/// The next line of a connection's queue made: a listing says what there is now, not when it was queued.
+pub fn next_line(mut h: Host, i: u64) -> Option<str> {
+    while h.conns[i].late.find_index(|l| h.disk.ready(l.waits)) is .Some(at) {
+        let .Some(l) = h.conns[i].late.try_remove(at) else { break }
+        if l.reply { return .Some(kept_or_not(h, l.line, l.waits)) }
+        if h.disk.refused(l.waits) is .None { return .Some(l.line.clone()) }
+    }
+    loop {
+        if h.conns[i].queue.front() is .Some(q) {
+            match q {
+                .Held { waits, .. } | .IfKept { waits, .. } => if !h.disk.ready(waits) && h.mono < waits.since + REPLY_HOLDS_MS { return .None }
+                _ => {}
+            }
+        }
+        let .Some(q) = h.conns[i].queue.pop_front() else { return .None }
+        match move q {
+            .Held { line, waits } => {
+                if h.disk.ready(waits) { return .Some(kept_or_not(h, line, waits)) }
+                h.conns[i].late.push(Late { line: line.clone(), waits: move waits, reply: true })
+            }
+            .IfKept { line, waits } => {
+                if !h.disk.ready(waits) { h.conns[i].late.push(Late { line: line.clone(), waits: move waits, reply: false }) }
+                else if h.disk.refused(waits) is .None { return .Some(move line) }
+            }
+            .Text(line) => return .Some(move line),
+            .Listing(n) => {
+                if n != h.conns[i].listing { continue }
+                let line = daemon.core.listing(mut h, i)
+                if line != "" { return .Some(move line) }
+            }
+            .Whole(req) => return .Some(daemon.core.whole(mut h, i, req)),
+            .Info(line) => return .Some(move line),
+        }
+    }
+}
+
+/// A reply, or that what it promised couldn't be written.
+fn kept_or_not(h: Host, line: str, waits: Waits) -> str {
+    let .Some(no) = h.disk.refused(waits) else { return line.clone() }
+    if line.contains("\"op\":\"error\"") { return line.clone() }
+    with_req(no, raw_req(std.json.Cursor.new(line)))
+}

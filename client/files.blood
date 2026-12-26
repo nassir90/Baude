@@ -1,0 +1,322 @@
+/// The Files page's state: a chat's folder as a tree, or one folder of it as a gallery. Every folder is read through its host, so a
+/// chat on any host shows its own files. What it wants asked is put in `asks`; `took` takes the answers.
+namespace client
+
+@derive(Eq)
+pub struct FileEntry {
+    pub path: str
+    pub name: str
+    pub dir: bool = false
+    pub size: i64 = 0
+    pub modified: f64 = 0.0
+    /// git ignores it.
+    pub ignored: bool = false
+}
+
+/// A request for a host; the answer's number is the tag to take it by.
+pub struct FilesAsk { pub host: str, pub body: str, pub n: u64 }
+
+/// `at`: when it was last read; `late`: it changed while it was being read.
+struct Folder { entries: Vec<FileEntry> = [], read: bool = false, asked: bool = false, error: str = "", at: u64 = 0, late: bool = false }
+struct FilesWaiting { n: u64, host: str, chat: str, folder: Option<str> }
+
+/// How a chat's page was left.
+struct FilesPlace { root: str = "", open: Vec<str> = [], picked: str = "", gallery: Option<str> = .None }
+
+/// A row of the tree: what it is, how deep, and the lines that join it to its folder.
+pub struct TreeRow {
+    pub entry: FileEntry
+    pub open: bool = false
+    /// At each level over it, whether that folder's line goes on past this row.
+    pub passing: Vec<bool> = []
+    /// The last in its folder: its line ends here.
+    pub last: bool = false
+    /// Open, with something in it: a line starts under its icon.
+    pub joins: bool = false
+}
+
+pub struct FilesView {
+    pub host: str = ""
+    pub chat: str = ""
+    pub cwd: str = ""
+    now: FilesPlace = FilesPlace {}
+    chats: Map<str, FilesPlace> = Map.new<str, FilesPlace>()
+    folders: Map<str, Folder> = Map.new<str, Folder>()
+    waiting: Vec<FilesWaiting> = []
+    pub asks: Vec<FilesAsk> = []
+    n: u64 = 0
+    /// Now, as it was last told, in milliseconds.
+    clock: u64 = 0
+    /// Go up with what's drawn.
+    pub stamp: u64 = 0
+}
+
+pub fn FilesView.root(v: FilesView) -> str { v.now.root.clone() }
+pub fn FilesView.picked(v: FilesView) -> str { v.now.picked.clone() }
+pub fn FilesView.gallery(v: FilesView) -> Option<str> { v.now.gallery.clone() }
+
+pub fn join_path(folder: str, name: str) -> str { if folder.ends_with("/") { "${folder}${name}" } else { "${folder}/${name}" } }
+pub fn parent_path(path: str) -> str {
+    let (_, folder) = name_and_folder(path_bare(path))
+    if folder == "" { "/" } else { folder }
+}
+pub fn path_bare(path: str) -> str {
+    let to = path.len
+    while to > 1 && path.byte(to - 1) == 47 { to -= 1 }
+    path[0..to].clone()
+}
+/// Whether a path is a folder's, or in it.
+pub fn path_under(path: str, folder: str) -> bool { let f = path_bare(folder); path == f || f == "/" && path.starts_with("/") || path.starts_with("${f}/") }
+
+/// The page is a chat's: as it was left, or its folder the first time (its repository's top, once the host has said it).
+pub fn FilesView.show(mut v: FilesView, host: str, chat: str, cwd: str, gallery: bool) {
+    if v.host == host && v.chat == chat && v.cwd == cwd { return }
+    let was = "${v.host} ${v.chat}"
+    if v.host != host { v.folders = Map.new<str, Folder>(); v.waiting.clear() }
+    if v.now.root != "" { v.chats.insert(was, std.mem.replace(mut v.now, FilesPlace {})) } else { v.now = FilesPlace {} }
+    v.host = host.clone()
+    v.chat = chat.clone()
+    v.cwd = cwd.clone()
+    v.stamp += 1
+    if v.chats.lookup("${host} ${chat}") is .Some(p) { v.now = p.clone(); v.old(v.in_sight()); v.want(); return }
+    if cwd == "" { return }
+    if gallery { v.now.gallery = .Some("") }
+    let r = wire.Git { what: .Page, limit: .Some(1), follow: .Some(true) }
+    if chat != "" { r.session = .Some(chat.clone()) }
+    v.ask(.None, r.write())
+}
+
+fn FilesView.ask(mut v: FilesView, move folder: Option<str>, body: str) {
+    v.n += 1
+    v.waiting.push(FilesWaiting { n: v.n, host: v.host.clone(), chat: v.chat.clone(), folder })
+    v.asks.push(FilesAsk { host: v.host.clone(), body: body.clone(), n: v.n })
+}
+
+fn FilesView.starts(mut v: FilesView, top: str) {
+    v.now.root = if top != "" && path_under(v.cwd, top) { path_bare(top) } else { path_bare(v.cwd) }
+    if v.now.gallery is .Some(g) { if g == "" { v.now.gallery = .Some(v.now.root.clone()) } }
+    v.want()
+}
+
+/// The folders shown: the root and those open in it, or the gallery's.
+pub fn FilesView.in_sight(v: FilesView) -> Vec<str> {
+    let all: Vec<str> = []
+    if v.now.gallery is .Some(g) { if g != "" { all.push(g.clone()) } } else {
+        if v.now.root != "" { all.push(v.now.root.clone()) }
+        for f in v.now.open { if v.sees(f) { all.push(f.clone()) } }
+    }
+    all
+}
+
+/// These are to be read again as they're wanted; what's there stays till that's come.
+fn FilesView.old(mut v: FilesView, folders: Vec<str>) {
+    for f in folders { if v.folders.lookup(f) is .Some(x) { let y = x.clone(); if y.read { y.read = false; y.asked = false } else { y.late = y.asked }; v.folders.insert(f.clone(), y) } }
+}
+
+/// Something in that folder changed on the disk.
+pub fn FilesView.changed(mut v: FilesView, folder: str) { v.old([folder.clone()]); v.want() }
+
+/// The time now, in milliseconds; those read `most` ago or longer are read again, where nothing says that they change.
+pub fn FilesView.ages(mut v: FilesView, now: u64, most: Option<u64>) {
+    v.clock = now
+    let .Some(most) = most else { return }
+    let due: Vec<str> = []
+    for f in v.in_sight() { if v.folders.lookup(f) is .Some(x) { if x.read && x.at > 0 && x.at + most <= now { due.push(f.clone()) } } }
+    if due.len() > 0 { v.old(due); v.want() }
+}
+
+/// Reads what's shown and isn't read: the root, the folders open in it, the gallery's.
+fn FilesView.want(mut v: FilesView) {
+    for f in v.in_sight() {
+        let x = v.folders.lookup(f) ?? Folder {}
+        if x.read || x.asked { continue }
+        x.asked = true
+        v.folders.insert(f.clone(), x)
+        v.ask(.Some(f.clone()), wire.ListDir { path: .Some(f.clone()) }.write())
+    }
+}
+
+/// Whether a folder's in sight: every one over it's open.
+fn FilesView.sees(v: FilesView, folder: str) -> bool {
+    let f = folder.clone()
+    while f != v.now.root {
+        if !path_under(f, v.now.root) || !v.now.open.contains(f) || f == "/" { return false }
+        f = parent_path(f)
+    }
+    true
+}
+
+/// A host's answer. True if it's one of these, and changed what's drawn.
+pub fn FilesView.took(mut v: FilesView, n: u64, body: str, error: str) -> bool {
+    let .Some(i) = v.waiting.find_index(|w| w.n == n) else { return false }
+    let .Some(w) = v.waiting.try_remove(i) else { return false }
+    if w.host != v.host { return false }
+    let .Some(folder) = w.folder else {
+        if w.chat != v.chat || v.now.root != "" { return false }
+        v.starts(if error == "" { text_at(std.json.Cursor.new(body), "top") } else { "" })
+        v.stamp += 1
+        return true
+    }
+    let had = v.folders.lookup(folder) ?? Folder {}
+    let x = Folder { read: !had.late, at: v.clock }
+    // (its host can't be reached now: what was shown stays)
+    if error != "" { if had.entries.len() > 0 { x.entries = had.entries.clone() } else { x.error = error.clone() } } else {
+        let d = wire.Dir.read(std.json.Cursor.new(body))
+        x.error = d.error.clone()
+        for e in d.entries { if e.name != ".git" { x.entries.push(FileEntry { path: join_path(folder, e.name), name: e.name.clone(), dir: e.dir, size: e.size, modified: e.modified, ignored: e.ignored }) } }
+        x.entries.sort_by { a, b => (if a.dir { 0u8 } else { 1u8 }).cmp(if b.dir { 0u8 } else { 1u8 }).then(a.name.lower().cmp(b.name.lower())).then(a.name.cmp(b.name)) }
+    }
+    let same = had.at > 0 && x.error == had.error && x.entries == had.entries
+    v.folders.insert(folder, x)
+    if had.late { v.want() }
+    if !same { v.stamp += 1 }
+    !same
+}
+
+/// Its host went, and is back: what was asked of it is asked again.
+pub fn FilesView.lost(mut v: FilesView) {
+    let start = v.waiting.any(|w| w.folder is .None && w.chat == v.chat) && v.now.root == ""
+    v.waiting.clear()
+    v.again()
+    if start { let cwd = v.cwd.clone(); v.cwd = ""; v.show(v.host.clone(), v.chat.clone(), cwd, v.now.gallery is .Some(_)) }
+}
+
+/// Every folder read again; what's there stays till it's come.
+pub fn FilesView.again(mut v: FilesView) {
+    for f in v.folders.keys() { if v.folders.lookup(f) is .Some(x) { let y = x.clone(); y.read = false; y.asked = false; v.folders.insert(f.clone(), y) } }
+    v.want()
+    v.stamp += 1
+}
+
+/// A folder pressed: opened, or shut.
+pub fn FilesView.press(mut v: FilesView, folder: str) {
+    v.now.picked = folder.clone()
+    if v.now.open.find_index(|f| f == folder) is .Some(i) { let _ = v.now.open.try_remove(i) } else {
+        v.now.open.push(folder.clone())
+        // (one opened again shows what it had, and is read again)
+        if v.folders.lookup(folder) is .Some(x) { if x.read { let y = x.clone(); y.read = false; y.asked = false; v.folders.insert(folder.clone(), y) } }
+    }
+    v.want()
+    v.stamp += 1
+}
+
+pub fn FilesView.pick(mut v: FilesView, path: str) { v.now.picked = path.clone(); v.stamp += 1 }
+
+/// The tree opened down to a path, and it picked; one that's elsewhere is a tree of its own.
+pub fn FilesView.reveal(mut v: FilesView, path: str, folder: bool) {
+    let to = path_bare(path)
+    v.now.gallery = .None
+    if v.now.root == "" || !path_under(to, v.now.root) {
+        v.now.root = if folder { to.clone() } else { parent_path(to) }
+        v.now.open.clear()
+    }
+    let f = if folder { to.clone() } else { parent_path(to) }
+    while f != v.now.root && path_under(f, v.now.root) && f != "/" {
+        if !v.now.open.contains(f) { v.now.open.push(f.clone()) }
+        f = parent_path(f)
+    }
+    v.now.picked = to
+    v.want()
+    v.stamp += 1
+}
+
+/// The gallery of a folder, of the tree's own for "", or the tree again.
+pub fn FilesView.show_gallery(mut v: FilesView, on: bool, folder: str = "") {
+    v.now.gallery = if on { .Some(if folder == "" { v.now.root.clone() } else { folder.clone() }) } else { .None }
+    v.old(v.in_sight())
+    v.want()
+    v.stamp += 1
+}
+
+/// The gallery's folder up one, no further than the tree's.
+pub fn FilesView.up(mut v: FilesView) { if v.now.gallery is .Some(g) { if g != v.now.root { v.show_gallery(true, parent_path(g)) } } }
+
+/// The folder shown: the gallery's, or the tree's.
+pub fn FilesView.folder(v: FilesView) -> str { match v.now.gallery { .Some(g) => g.clone(), .None => v.now.root.clone() } }
+
+/// What's in a folder, once it's been read; why not, if it can't be.
+pub fn FilesView.entries(v: FilesView, folder: str) -> Vec<FileEntry> { match v.folders.lookup(folder) { .Some(x) => x.entries.clone(), .None => [] } }
+pub fn FilesView.is_read(v: FilesView, folder: str) -> bool { v.folders.lookup(folder) is .Some(x) && (x.read || x.entries.len() > 0) }
+pub fn FilesView.why(v: FilesView, folder: str) -> str { match v.folders.lookup(folder) { .Some(x) => x.error.clone(), .None => "" } }
+pub fn FilesView.is_dir(v: FilesView, path: str) -> bool {
+    if path == v.now.root { return true }
+    v.folders.lookup(parent_path(path)) is .Some(x) && x.entries.any(|e| e.path == path && e.dir)
+}
+
+/// The tree as it's shown, from the top.
+pub fn FilesView.rows(v: FilesView) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    v.walk(v.now.root, [], mut out)
+    out
+}
+
+fn FilesView.walk(v: FilesView, folder: str, passing: Vec<bool>, mut out: Vec<TreeRow>) {
+    let .Some(x) = v.folders.lookup(folder) else { return }
+    let n = x.entries.len()
+    for i in 0..n {
+        let e = x.entries[i]
+        let at = out.len()
+        let open = e.dir && v.now.open.contains(e.path)
+        out.push(TreeRow { entry: e.clone(), open, passing: passing.clone(), last: i + 1 == n })
+        if !open { continue }
+        let under = passing.clone()
+        under.push(i + 1 < n)
+        v.walk(e.path, under, mut out)
+        out[at].joins = out.len() > at + 1
+    }
+}
+
+// ---- what a file is
+
+@derive(Copy, Eq)
+pub enum FileKind { Text, Picture, Sound, Video, Paper, Pack }
+
+/// By its name's ending; what isn't known is text until it's read.
+pub fn file_kind(name: str) -> FileKind {
+    let end = " ${std.text.ascii_lower_str(lang_of(name))} "
+    if " png jpg jpeg gif webp bmp svg ico tif tiff avif heic heif jxl ".contains(end) { return .Picture }
+    if " mp3 wav ogg oga opus flac m4a aac aiff wma ".contains(end) { return .Sound }
+    if " mp4 mov mkv webm avi m4v mpg mpeg ogv ".contains(end) { return .Video }
+    if end == " pdf " { return .Paper }
+    if " zip tar gz tgz 7z bz2 xz zst rar ".contains(end) { return .Pack }
+    .Text
+}
+
+pub fn is_markdown_file(name: str) -> bool { let low = std.text.ascii_lower_str(name); low.ends_with(".md") || low.ends_with(".markdown") }
+
+// ---- the gallery
+
+/// A file in the gallery: how wide for its height, and whether it's shown as a picture.
+pub struct GalleryFile { pub entry: FileEntry, pub shape: f32 = 1.0, pub picture: bool = false }
+@derive(Copy)
+pub struct GalleryTile { pub file: u64, pub w: f32 }
+pub struct GalleryRow { pub tiles: Vec<GalleryTile> = [], pub h: f32 = 0.0 }
+
+pub const GALLERY_ROW: f32 = 120.0
+pub const GALLERY_GAP: f32 = 4.0
+
+/// What a picture's shape is taken for until it's read, and always for which row it's in.
+pub const GALLERY_SHAPE: f32 = 1.4
+
+/// As many files in a row as fill the width at `GALLERY_ROW` high, the last row left at that. Which files share a row and how
+/// tall it is never hang on the pictures' own shapes, so nothing moves up or down as they come: they only share out the row's width.
+pub fn gallery_rows(files: Vec<GalleryFile>, w: f32) -> Vec<GalleryRow> {
+    let out: Vec<GalleryRow> = []
+    let (from, taken, shapes): (u64, f32, f32) = (0, 0.0, 0.0)
+    for i in 0..files.len() {
+        taken += if files[i].picture { GALLERY_SHAPE } else { 1.0 }
+        shapes += files[i].shape
+        let gaps = GALLERY_GAP * (i - from).to_f32()
+        let full = taken * GALLERY_ROW + gaps >= w
+        if !full && i + 1 < files.len() { continue }
+        let row = GalleryRow { h: if full { std.num.max<f32>((w - gaps) / taken, 24.0) } else { GALLERY_ROW } }
+        let each = (w - gaps) / shapes
+        if !full { each = std.num.min<f32>(each, GALLERY_ROW) }
+        for k in from..i + 1 { row.tiles.push(GalleryTile { file: k, w: files[k].shape * each }) }
+        out.push(row)
+        from = i + 1
+        taken = 0.0
+        shapes = 0.0
+    }
+    out
+}

@@ -1,0 +1,529 @@
+/// Every area of the app, joined up once. An area is a folder here: its state, its messages, what it does with a reply and with
+/// what a host says. Adding one means a line in each list below and in client.Area.
+namespace views
+
+/// What each area keeps.
+pub struct Areas {
+    pub frame: views.frame.State = views.frame.State {}
+    pub sidebar: views.sidebar.State = views.sidebar.State {}
+    pub chat: views.chat.State = views.chat.State {}
+    pub composer: views.composer.State = views.composer.State {}
+    pub inbox: views.inbox.State = views.inbox.State {}
+    pub git: views.git.State = views.git.State {}
+    pub files: views.files.State = views.files.State {}
+    pub work: views.work.State = views.work.State {}
+    pub memory: views.memory.State = views.memory.State {}
+    pub record: views.record.State = views.record.State {}
+    pub browser: views.browser.State = views.browser.State {}
+    pub signal: views.signal.State = views.signal.State {}
+    pub tasks: views.tasks.State = views.tasks.State {}
+    pub meta: views.meta.State = views.meta.State {}
+    pub resources: views.resources.State = views.resources.State {}
+    pub terminal: views.terminal.State = views.terminal.State {}
+    pub settings: views.settings.State = views.settings.State {}
+    pub accounts: views.accounts.State = views.accounts.State {}
+    pub access: views.access.State = views.access.State {}
+    pub palette: views.palette.State = views.palette.State {}
+    pub feedback: views.feedback.State = views.feedback.State {}
+    pub telemetry: views.telemetry.State = views.telemetry.State {}
+    pub voice: views.voice.State = views.voice.State {}
+    pub dialogs: views.dialogs.State = views.dialogs.State {}
+}
+
+/// A message for one area.
+pub enum AreaMsg {
+    Frame(views.frame.Msg)
+    Sidebar(views.sidebar.Msg)
+    Chat(views.chat.Msg)
+    Composer(views.composer.Msg)
+    Inbox(views.inbox.Msg)
+    Git(views.git.Msg)
+    Files(views.files.Msg)
+    Work(views.work.Msg)
+    Memory(views.memory.Msg)
+    Record(views.record.Msg)
+    Browser(views.browser.Msg)
+    Signal(views.signal.Msg)
+    Tasks(views.tasks.Msg)
+    Meta(views.meta.Msg)
+    Resources(views.resources.Msg)
+    Terminal(views.terminal.Msg)
+    Settings(views.settings.Msg)
+    Accounts(views.accounts.Msg)
+    Access(views.access.Msg)
+    Palette(views.palette.Msg)
+    Feedback(views.feedback.Msg)
+    Telemetry(views.telemetry.Msg)
+    Voice(views.voice.Msg)
+    Dialogs(views.dialogs.Msg)
+}
+
+fn area_on(mut s: Model, at: At, move m: AreaMsg, mut cmds: ui.Cmds<Msg>) {
+    if !s.seated(at) { return }
+    match move m {
+        .Frame(x) => { s.touch(.Frame); views.frame.on(mut s, at, move x, mut cmds) }
+        .Sidebar(x) => { s.touch(.Sidebar); views.sidebar.on(mut s, at, move x, mut cmds) }
+        .Chat(x) => { s.touch(.Chat); views.chat.on(mut s, at, move x, mut cmds) }
+        .Composer(x) => { s.touch(.Composer); views.composer.on(mut s, at, move x, mut cmds) }
+        .Inbox(x) => { s.touch(.Inbox); views.inbox.on(mut s, at, move x, mut cmds) }
+        .Git(x) => { s.touch(.Git); views.git.on(mut s, at, move x, mut cmds) }
+        .Files(x) => { s.touch(.Files); views.files.on(mut s, at, move x, mut cmds) }
+        .Work(x) => { s.touch(.Work); views.work.on(mut s, at, move x, mut cmds) }
+        .Memory(x) => { s.touch(.Memory); views.memory.on(mut s, at, move x, mut cmds) }
+        .Record(x) => { s.touch(.Record); views.record.on(mut s, at, move x, mut cmds) }
+        .Browser(x) => { s.touch(.Browser); views.browser.on(mut s, at, move x, mut cmds) }
+        .Signal(x) => { s.touch(.Signal); views.signal.on(mut s, at, move x, mut cmds) }
+        .Tasks(x) => { s.touch(.Tasks); views.tasks.on(mut s, at, move x, mut cmds) }
+        .Meta(x) => { s.touch(.Meta); views.meta.on(mut s, at, move x, mut cmds) }
+        .Resources(x) => { s.touch(.Resources); views.resources.on(mut s, at, move x, mut cmds) }
+        .Terminal(x) => { s.touch(.Terminal); views.terminal.on(mut s, at, move x, mut cmds) }
+        .Settings(x) => { s.touch(.Settings); views.settings.on(mut s, at, move x, mut cmds) }
+        .Accounts(x) => { s.touch(.Accounts); views.accounts.on(mut s, at, move x, mut cmds) }
+        .Access(x) => { s.touch(.Access); views.access.on(mut s, at, move x, mut cmds) }
+        .Palette(x) => { s.touch(.Palette); views.palette.on(mut s, at, move x, mut cmds) }
+        .Feedback(x) => { s.touch(.Feedback); views.feedback.on(mut s, at, move x, mut cmds) }
+        .Telemetry(x) => { s.touch(.Telemetry); views.telemetry.on(mut s, at, move x, mut cmds) }
+        .Voice(x) => { s.touch(.Voice); views.voice.on(mut s, at, move x, mut cmds) }
+        .Dialogs(x) => { s.touch(.Dialogs); views.dialogs.on(mut s, at, move x, mut cmds) }
+    }
+}
+
+/// Hands on what came in since: replies to who asked, news to everybody.
+pub fn settle(mut s: Model) {
+    while s.app.replies.len() > 0 {
+        for r in move std.mem.replace(mut s.app.replies, []) {
+            s.touch(r.area)
+            match r.area {
+                .Frame => views.frame.replied(mut s, r)
+                .Sidebar => views.sidebar.replied(mut s, r)
+                .Chat => views.chat.replied(mut s, r)
+                .Composer => views.composer.replied(mut s, r)
+                .Inbox => views.inbox.replied(mut s, r)
+                .Git => views.git.replied(mut s, r)
+                .Files => views.files.replied(mut s, r)
+                .Work => views.work.replied(mut s, r)
+                .Memory => views.memory.replied(mut s, r)
+                .Record => views.record.replied(mut s, r)
+                .Browser => views.browser.replied(mut s, r)
+                .Signal => views.signal.replied(mut s, r)
+                .Tasks => views.tasks.replied(mut s, r)
+                .Meta => views.meta.replied(mut s, r)
+                .Resources => views.resources.replied(mut s, r)
+                .Terminal => views.terminal.replied(mut s, r)
+                .Settings => views.settings.replied(mut s, r)
+                .Accounts => views.accounts.replied(mut s, r)
+                .Access => views.access.replied(mut s, r)
+                .Palette => views.palette.replied(mut s, r)
+                .Feedback => views.feedback.replied(mut s, r)
+                .Telemetry => views.telemetry.replied(mut s, r)
+                .Voice => views.voice.replied(mut s, r)
+                .Dialogs => views.dialogs.replied(mut s, r)
+            }
+        }
+    }
+    while s.app.meta.panes.len() > 0 { for x in move std.mem.replace(mut s.app.meta.panes, []) { views.frame.lay_asked(mut s, x) } }
+    for x in move std.mem.replace(mut s.app.meta.asks, []) { views.inbox.asked_by_meta(mut s, x) }
+    for h in move std.mem.replace(mut s.app.heard, []) {
+        views.frame.heard(mut s, h)
+        views.sidebar.heard(mut s, h)
+        views.chat.heard(mut s, h)
+        views.composer.heard(mut s, h)
+        views.inbox.heard(mut s, h)
+        views.git.heard(mut s, h)
+        views.files.heard(mut s, h)
+        views.work.heard(mut s, h)
+        views.memory.heard(mut s, h)
+        views.record.heard(mut s, h)
+        views.browser.heard(mut s, h)
+        views.signal.heard(mut s, h)
+        views.tasks.heard(mut s, h)
+        views.meta.heard(mut s, h)
+        views.resources.heard(mut s, h)
+        views.terminal.heard(mut s, h)
+        views.settings.heard(mut s, h)
+        views.accounts.heard(mut s, h)
+        views.access.heard(mut s, h)
+        views.palette.heard(mut s, h)
+        views.feedback.heard(mut s, h)
+        views.telemetry.heard(mut s, h)
+        views.voice.heard(mut s, h)
+        views.dialogs.heard(mut s, h)
+    }
+    views.settings.dress(mut s)
+    views.frame.deal(mut s)
+    views.frame.restarts(mut s)
+    views.dialogs.ask_key(mut s)
+    s.tell()
+}
+
+/// Draws a page in the room it has.
+fn draw_page(s: Model, at: At, page: Page, room: ui.Size, mut v: ui.View<Msg>) {
+    match page.area {
+        .Frame => views.frame.draw(s, at, page, room, mut v)
+        .Sidebar => views.sidebar.draw(s, at, page, room, mut v)
+        .Chat => views.chat.draw(s, at, page, room, mut v)
+        .Composer => views.composer.draw(s, at, page, room, mut v)
+        .Inbox => views.inbox.draw(s, at, page, room, mut v)
+        .Git => views.git.draw(s, at, page, room, mut v)
+        .Files => views.files.draw(s, at, page, room, mut v)
+        .Work => views.work.draw(s, at, page, room, mut v)
+        .Memory => views.memory.draw(s, at, page, room, mut v)
+        .Record => views.record.draw(s, at, page, room, mut v)
+        .Browser => views.browser.draw(s, at, page, room, mut v)
+        .Signal => views.signal.draw(s, at, page, room, mut v)
+        .Tasks => views.tasks.draw(s, at, page, room, mut v)
+        .Meta => views.meta.draw(s, at, page, room, mut v)
+        .Resources => views.resources.draw(s, at, page, room, mut v)
+        .Terminal => views.terminal.draw(s, at, page, room, mut v)
+        .Settings => views.settings.draw(s, at, page, room, mut v)
+        .Accounts => views.accounts.draw(s, at, page, room, mut v)
+        .Access => views.access.draw(s, at, page, room, mut v)
+        .Palette => views.palette.draw(s, at, page, room, mut v)
+        .Feedback => views.feedback.draw(s, at, page, room, mut v)
+        .Telemetry => views.telemetry.draw(s, at, page, room, mut v)
+        .Voice => views.voice.draw(s, at, page, room, mut v)
+        .Dialogs => views.dialogs.draw(s, at, page, room, mut v)
+    }
+}
+
+/// Draws the inside of what's open over the window.
+fn draw_over(s: Model, o: Over, room: ui.Size, mut v: ui.View<Msg>) {
+    match o.area {
+        .Frame => views.frame.over(s, o, room, mut v)
+        .Sidebar => views.sidebar.over(s, o, room, mut v)
+        .Chat => views.chat.over(s, o, room, mut v)
+        .Composer => views.composer.over(s, o, room, mut v)
+        .Inbox => views.inbox.over(s, o, room, mut v)
+        .Git => views.git.over(s, o, room, mut v)
+        .Files => views.files.over(s, o, room, mut v)
+        .Work => views.work.over(s, o, room, mut v)
+        .Memory => views.memory.over(s, o, room, mut v)
+        .Record => views.record.over(s, o, room, mut v)
+        .Browser => views.browser.over(s, o, room, mut v)
+        .Signal => views.signal.over(s, o, room, mut v)
+        .Tasks => views.tasks.over(s, o, room, mut v)
+        .Meta => views.meta.over(s, o, room, mut v)
+        .Resources => views.resources.over(s, o, room, mut v)
+        .Terminal => views.terminal.over(s, o, room, mut v)
+        .Settings => views.settings.over(s, o, room, mut v)
+        .Accounts => views.accounts.over(s, o, room, mut v)
+        .Access => views.access.over(s, o, room, mut v)
+        .Palette => views.palette.over(s, o, room, mut v)
+        .Feedback => views.feedback.over(s, o, room, mut v)
+        .Telemetry => views.telemetry.over(s, o, room, mut v)
+        .Voice => views.voice.over(s, o, room, mut v)
+        .Dialogs => views.dialogs.over(s, o, room, mut v)
+    }
+}
+
+/// Puts in what's in an area's menu.
+fn fill_menu(s: Model, at: At, a: client.Area, what: str, id: str, mut m: kit.Menu<Msg>) {
+    match a {
+        .Frame => views.frame.menu(s, at, what, id, mut m)
+        .Sidebar => views.sidebar.menu(s, at, what, id, mut m)
+        .Chat => views.chat.menu(s, at, what, id, mut m)
+        .Composer => views.composer.menu(s, at, what, id, mut m)
+        .Inbox => views.inbox.menu(s, at, what, id, mut m)
+        .Git => views.git.menu(s, at, what, id, mut m)
+        .Files => views.files.menu(s, at, what, id, mut m)
+        .Work => views.work.menu(s, at, what, id, mut m)
+        .Memory => views.memory.menu(s, at, what, id, mut m)
+        .Record => views.record.menu(s, at, what, id, mut m)
+        .Browser => views.browser.menu(s, at, what, id, mut m)
+        .Signal => views.signal.menu(s, at, what, id, mut m)
+        .Tasks => views.tasks.menu(s, at, what, id, mut m)
+        .Meta => views.meta.menu(s, at, what, id, mut m)
+        .Resources => views.resources.menu(s, at, what, id, mut m)
+        .Terminal => views.terminal.menu(s, at, what, id, mut m)
+        .Settings => views.settings.menu(s, at, what, id, mut m)
+        .Accounts => views.accounts.menu(s, at, what, id, mut m)
+        .Access => views.access.menu(s, at, what, id, mut m)
+        .Palette => views.palette.menu(s, at, what, id, mut m)
+        .Feedback => views.feedback.menu(s, at, what, id, mut m)
+        .Telemetry => views.telemetry.menu(s, at, what, id, mut m)
+        .Voice => views.voice.menu(s, at, what, id, mut m)
+        .Dialogs => views.dialogs.menu(s, at, what, id, mut m)
+    }
+}
+
+/// Draws a menu's row that its area draws.
+fn draw_row(s: Model, at: At, a: client.Area, what: str, id: str, name: str, mut v: ui.View<Msg>) {
+    match a {
+        .Frame => views.frame.row(s, at, what, id, name, mut v)
+        .Sidebar => views.sidebar.row(s, at, what, id, name, mut v)
+        .Chat => views.chat.row(s, at, what, id, name, mut v)
+        .Composer => views.composer.row(s, at, what, id, name, mut v)
+        .Inbox => views.inbox.row(s, at, what, id, name, mut v)
+        .Git => views.git.row(s, at, what, id, name, mut v)
+        .Files => views.files.row(s, at, what, id, name, mut v)
+        .Work => views.work.row(s, at, what, id, name, mut v)
+        .Memory => views.memory.row(s, at, what, id, name, mut v)
+        .Record => views.record.row(s, at, what, id, name, mut v)
+        .Browser => views.browser.row(s, at, what, id, name, mut v)
+        .Signal => views.signal.row(s, at, what, id, name, mut v)
+        .Tasks => views.tasks.row(s, at, what, id, name, mut v)
+        .Meta => views.meta.row(s, at, what, id, name, mut v)
+        .Resources => views.resources.row(s, at, what, id, name, mut v)
+        .Terminal => views.terminal.row(s, at, what, id, name, mut v)
+        .Settings => views.settings.row(s, at, what, id, name, mut v)
+        .Accounts => views.accounts.row(s, at, what, id, name, mut v)
+        .Access => views.access.row(s, at, what, id, name, mut v)
+        .Palette => views.palette.row(s, at, what, id, name, mut v)
+        .Feedback => views.feedback.row(s, at, what, id, name, mut v)
+        .Telemetry => views.telemetry.row(s, at, what, id, name, mut v)
+        .Voice => views.voice.row(s, at, what, id, name, mut v)
+        .Dialogs => views.dialogs.row(s, at, what, id, name, mut v)
+    }
+}
+
+/// Says a page has come into sight, or gone from it.
+fn tell_shown(mut s: Model, at: At, page: Page, here: bool) {
+    match page.area {
+        .Frame => views.frame.shown(mut s, at, page, here)
+        .Sidebar => views.sidebar.shown(mut s, at, page, here)
+        .Chat => views.chat.shown(mut s, at, page, here)
+        .Composer => views.composer.shown(mut s, at, page, here)
+        .Inbox => views.inbox.shown(mut s, at, page, here)
+        .Git => views.git.shown(mut s, at, page, here)
+        .Files => views.files.shown(mut s, at, page, here)
+        .Work => views.work.shown(mut s, at, page, here)
+        .Memory => views.memory.shown(mut s, at, page, here)
+        .Record => views.record.shown(mut s, at, page, here)
+        .Browser => views.browser.shown(mut s, at, page, here)
+        .Signal => views.signal.shown(mut s, at, page, here)
+        .Tasks => views.tasks.shown(mut s, at, page, here)
+        .Meta => views.meta.shown(mut s, at, page, here)
+        .Resources => views.resources.shown(mut s, at, page, here)
+        .Terminal => views.terminal.shown(mut s, at, page, here)
+        .Settings => views.settings.shown(mut s, at, page, here)
+        .Accounts => views.accounts.shown(mut s, at, page, here)
+        .Access => views.access.shown(mut s, at, page, here)
+        .Palette => views.palette.shown(mut s, at, page, here)
+        .Feedback => views.feedback.shown(mut s, at, page, here)
+        .Telemetry => views.telemetry.shown(mut s, at, page, here)
+        .Voice => views.voice.shown(mut s, at, page, here)
+        .Dialogs => views.dialogs.shown(mut s, at, page, here)
+    }
+}
+
+/// Says what was open over the window has closed.
+fn tell_closed(mut s: Model, o: Over) {
+    match o.area {
+        .Frame => views.frame.closed(mut s, o)
+        .Sidebar => views.sidebar.closed(mut s, o)
+        .Chat => views.chat.closed(mut s, o)
+        .Composer => views.composer.closed(mut s, o)
+        .Inbox => views.inbox.closed(mut s, o)
+        .Git => views.git.closed(mut s, o)
+        .Files => views.files.closed(mut s, o)
+        .Work => views.work.closed(mut s, o)
+        .Memory => views.memory.closed(mut s, o)
+        .Record => views.record.closed(mut s, o)
+        .Browser => views.browser.closed(mut s, o)
+        .Signal => views.signal.closed(mut s, o)
+        .Tasks => views.tasks.closed(mut s, o)
+        .Meta => views.meta.closed(mut s, o)
+        .Resources => views.resources.closed(mut s, o)
+        .Terminal => views.terminal.closed(mut s, o)
+        .Settings => views.settings.closed(mut s, o)
+        .Accounts => views.accounts.closed(mut s, o)
+        .Access => views.access.closed(mut s, o)
+        .Palette => views.palette.closed(mut s, o)
+        .Feedback => views.feedback.closed(mut s, o)
+        .Telemetry => views.telemetry.closed(mut s, o)
+        .Voice => views.voice.closed(mut s, o)
+        .Dialogs => views.dialogs.closed(mut s, o)
+    }
+}
+
+/// Asks a page to give its box the keys.
+fn give_keys(mut s: Model, at: At, page: Page) {
+    match page.area {
+        .Frame => views.frame.focused(mut s, at, page)
+        .Sidebar => views.sidebar.focused(mut s, at, page)
+        .Chat => views.chat.focused(mut s, at, page)
+        .Composer => views.composer.focused(mut s, at, page)
+        .Inbox => views.inbox.focused(mut s, at, page)
+        .Git => views.git.focused(mut s, at, page)
+        .Files => views.files.focused(mut s, at, page)
+        .Work => views.work.focused(mut s, at, page)
+        .Memory => views.memory.focused(mut s, at, page)
+        .Record => views.record.focused(mut s, at, page)
+        .Browser => views.browser.focused(mut s, at, page)
+        .Signal => views.signal.focused(mut s, at, page)
+        .Tasks => views.tasks.focused(mut s, at, page)
+        .Meta => views.meta.focused(mut s, at, page)
+        .Resources => views.resources.focused(mut s, at, page)
+        .Terminal => views.terminal.focused(mut s, at, page)
+        .Settings => views.settings.focused(mut s, at, page)
+        .Accounts => views.accounts.focused(mut s, at, page)
+        .Access => views.access.focused(mut s, at, page)
+        .Palette => views.palette.focused(mut s, at, page)
+        .Feedback => views.feedback.focused(mut s, at, page)
+        .Telemetry => views.telemetry.focused(mut s, at, page)
+        .Voice => views.voice.focused(mut s, at, page)
+        .Dialogs => views.dialogs.focused(mut s, at, page)
+    }
+}
+
+/// Offers a key to a page. True when it took it.
+fn offer(mut s: Model, at: At, page: Page, p: Press) -> bool {
+    match page.area {
+        .Frame => views.frame.pressed(mut s, at, page, p)
+        .Sidebar => views.sidebar.pressed(mut s, at, page, p)
+        .Chat => views.chat.pressed(mut s, at, page, p)
+        .Composer => views.composer.pressed(mut s, at, page, p)
+        .Inbox => views.inbox.pressed(mut s, at, page, p)
+        .Git => views.git.pressed(mut s, at, page, p)
+        .Files => views.files.pressed(mut s, at, page, p)
+        .Work => views.work.pressed(mut s, at, page, p)
+        .Memory => views.memory.pressed(mut s, at, page, p)
+        .Record => views.record.pressed(mut s, at, page, p)
+        .Browser => views.browser.pressed(mut s, at, page, p)
+        .Signal => views.signal.pressed(mut s, at, page, p)
+        .Tasks => views.tasks.pressed(mut s, at, page, p)
+        .Meta => views.meta.pressed(mut s, at, page, p)
+        .Resources => views.resources.pressed(mut s, at, page, p)
+        .Terminal => views.terminal.pressed(mut s, at, page, p)
+        .Settings => views.settings.pressed(mut s, at, page, p)
+        .Accounts => views.accounts.pressed(mut s, at, page, p)
+        .Access => views.access.pressed(mut s, at, page, p)
+        .Palette => views.palette.pressed(mut s, at, page, p)
+        .Feedback => views.feedback.pressed(mut s, at, page, p)
+        .Telemetry => views.telemetry.pressed(mut s, at, page, p)
+        .Voice => views.voice.pressed(mut s, at, page, p)
+        .Dialogs => views.dialogs.pressed(mut s, at, page, p)
+    }
+}
+
+/// Lets a page see where things came to be.
+fn page_after(mut s: Model, at: At, page: Page, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    match page.area {
+        .Frame => views.frame.after(mut s, at, page, mut w, t_ns)
+        .Sidebar => views.sidebar.after(mut s, at, page, mut w, t_ns)
+        .Chat => views.chat.after(mut s, at, page, mut w, t_ns)
+        .Composer => views.composer.after(mut s, at, page, mut w, t_ns)
+        .Inbox => views.inbox.after(mut s, at, page, mut w, t_ns)
+        .Git => views.git.after(mut s, at, page, mut w, t_ns)
+        .Files => views.files.after(mut s, at, page, mut w, t_ns)
+        .Work => views.work.after(mut s, at, page, mut w, t_ns)
+        .Memory => views.memory.after(mut s, at, page, mut w, t_ns)
+        .Record => views.record.after(mut s, at, page, mut w, t_ns)
+        .Browser => views.browser.after(mut s, at, page, mut w, t_ns)
+        .Signal => views.signal.after(mut s, at, page, mut w, t_ns)
+        .Tasks => views.tasks.after(mut s, at, page, mut w, t_ns)
+        .Meta => views.meta.after(mut s, at, page, mut w, t_ns)
+        .Resources => views.resources.after(mut s, at, page, mut w, t_ns)
+        .Terminal => views.terminal.after(mut s, at, page, mut w, t_ns)
+        .Settings => views.settings.after(mut s, at, page, mut w, t_ns)
+        .Accounts => views.accounts.after(mut s, at, page, mut w, t_ns)
+        .Access => views.access.after(mut s, at, page, mut w, t_ns)
+        .Palette => views.palette.after(mut s, at, page, mut w, t_ns)
+        .Feedback => views.feedback.after(mut s, at, page, mut w, t_ns)
+        .Telemetry => views.telemetry.after(mut s, at, page, mut w, t_ns)
+        .Voice => views.voice.after(mut s, at, page, mut w, t_ns)
+        .Dialogs => views.dialogs.after(mut s, at, page, mut w, t_ns)
+    }
+}
+
+/// How a page is named on a tab, a pane or the window.
+pub fn title_of(s: Model, page: Page) -> Title {
+    let t = area_title(s, page)
+    if t.text == "" { t.text = if page.area is .Chat { views.frame.chat_name(s, page.host, page.id) } else { views.frame.called(page.area, page.what) } }
+    move t
+}
+
+priv fn area_title(s: Model, page: Page) -> Title {
+    match page.area {
+        .Frame => views.frame.titled(s, page)
+        .Sidebar => views.sidebar.titled(s, page)
+        .Chat => views.chat.titled(s, page)
+        .Composer => views.composer.titled(s, page)
+        .Inbox => views.inbox.titled(s, page)
+        .Git => views.git.titled(s, page)
+        .Files => views.files.titled(s, page)
+        .Work => views.work.titled(s, page)
+        .Memory => views.memory.titled(s, page)
+        .Record => views.record.titled(s, page)
+        .Browser => views.browser.titled(s, page)
+        .Signal => views.signal.titled(s, page)
+        .Tasks => views.tasks.titled(s, page)
+        .Meta => views.meta.titled(s, page)
+        .Resources => views.resources.titled(s, page)
+        .Terminal => views.terminal.titled(s, page)
+        .Settings => views.settings.titled(s, page)
+        .Accounts => views.accounts.titled(s, page)
+        .Access => views.access.titled(s, page)
+        .Palette => views.palette.titled(s, page)
+        .Feedback => views.feedback.titled(s, page)
+        .Telemetry => views.telemetry.titled(s, page)
+        .Voice => views.voice.titled(s, page)
+        .Dialogs => views.dialogs.titled(s, page)
+    }
+}
+
+/// What an area keeps over a restart for one place, "" for nothing.
+fn kept_of(s: Model, at: At, a: client.Area) -> str {
+    match a {
+        .Frame => views.frame.keep(s, at)
+        .Sidebar => views.sidebar.keep(s, at)
+        .Chat => views.chat.keep(s, at)
+        .Composer => views.composer.keep(s, at)
+        .Inbox => views.inbox.keep(s, at)
+        .Git => views.git.keep(s, at)
+        .Files => views.files.keep(s, at)
+        .Work => views.work.keep(s, at)
+        .Memory => views.memory.keep(s, at)
+        .Record => views.record.keep(s, at)
+        .Browser => views.browser.keep(s, at)
+        .Signal => views.signal.keep(s, at)
+        .Tasks => views.tasks.keep(s, at)
+        .Meta => views.meta.keep(s, at)
+        .Resources => views.resources.keep(s, at)
+        .Terminal => views.terminal.keep(s, at)
+        .Settings => views.settings.keep(s, at)
+        .Accounts => views.accounts.keep(s, at)
+        .Access => views.access.keep(s, at)
+        .Palette => views.palette.keep(s, at)
+        .Feedback => views.feedback.keep(s, at)
+        .Telemetry => views.telemetry.keep(s, at)
+        .Voice => views.voice.keep(s, at)
+        .Dialogs => views.dialogs.keep(s, at)
+    }
+}
+
+fn give_back(mut s: Model, at: At, a: client.Area, text: str) {
+    match a {
+        .Frame => views.frame.kept(mut s, at, text)
+        .Sidebar => views.sidebar.kept(mut s, at, text)
+        .Chat => views.chat.kept(mut s, at, text)
+        .Composer => views.composer.kept(mut s, at, text)
+        .Inbox => views.inbox.kept(mut s, at, text)
+        .Git => views.git.kept(mut s, at, text)
+        .Files => views.files.kept(mut s, at, text)
+        .Work => views.work.kept(mut s, at, text)
+        .Memory => views.memory.kept(mut s, at, text)
+        .Record => views.record.kept(mut s, at, text)
+        .Browser => views.browser.kept(mut s, at, text)
+        .Signal => views.signal.kept(mut s, at, text)
+        .Tasks => views.tasks.kept(mut s, at, text)
+        .Meta => views.meta.kept(mut s, at, text)
+        .Resources => views.resources.kept(mut s, at, text)
+        .Terminal => views.terminal.kept(mut s, at, text)
+        .Settings => views.settings.kept(mut s, at, text)
+        .Accounts => views.accounts.kept(mut s, at, text)
+        .Access => views.access.kept(mut s, at, text)
+        .Palette => views.palette.kept(mut s, at, text)
+        .Feedback => views.feedback.kept(mut s, at, text)
+        .Telemetry => views.telemetry.kept(mut s, at, text)
+        .Voice => views.voice.kept(mut s, at, text)
+        .Dialogs => views.dialogs.kept(mut s, at, text)
+    }
+}
+
+pub const AREAS: [client.Area; 24] = [.Frame, .Sidebar, .Chat, .Composer, .Inbox, .Git, .Files, .Work, .Memory, .Browser, .Signal, .Tasks, .Meta, .Resources, .Terminal, .Settings, .Accounts, .Access, .Palette, .Feedback, .Telemetry, .Voice, .Dialogs, .Record]
+
+pub fn area_named(name: str) -> client.Area {
+    for a in AREAS { if "${a}" == name { return a } }
+    .Chat
+}

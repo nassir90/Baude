@@ -1,0 +1,21 @@
+namespace daemon
+
+test "ages are closer the younger they are" {
+    assert age(45.9) == "45s"
+    assert age(185.0) == "3m05s"
+    assert age(2520.0) == "42m"
+    assert age(18420.0) == "5h07m"
+    assert age(259200.0) == "3d"
+    assert age(-5.0) == "0s"
+}
+
+test "sizes are Kubernetes' own" {
+    assert iec(.Some(1288490189.0)) == "1.2GiB"
+    assert iec(.Some(12.0)) == "12B"
+    assert iec(.Some(134217728.0)) == "128.0MiB"
+    assert iec(.None) == "N/A"
+}
+
+test "a time in full" {
+    provide { std.sys.Clock.Fixed } { assert full_time(1588550400.0).ends_with("May 2020") }
+}

@@ -1,0 +1,20 @@
+namespace daemon.tools
+
+test "codex's lines are read as a call reads them" {
+    let sdp = voice_line(r#"{"method":"thread/realtime/sdp","params":{"sdp":"v=0"}}"#) ?? VoiceLine {}
+    assert sdp.asks && sdp.method == "thread/realtime/sdp" && sdp.sdp == .Some("v=0") && sdp.id == ""
+    // (a request of Codex's: its id said back as it came, null too)
+    assert (voice_line(r#"{"id":"x7","method":"tool/call","params":{}}"#) ?? VoiceLine {}).id == "\"x7\""
+    assert (voice_line(r#"{"id":null,"method":"m"}"#) ?? VoiceLine {}).id == "null"
+    let account = voice_line(r#"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#) ?? VoiceLine {}
+    assert account.number == .Some(2) && account.account == "chatgpt" && !account.asks
+    assert (voice_line(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#) ?? VoiceLine {}).thread == .Some("t1")
+    assert (voice_line(r#"{"id":3,"error":{"message":"no"}}"#) ?? VoiceLine {}).error == .Some("no")
+    let voices = voice_line(r#"{"id":2,"result":{"selected":"a","voices":[{"voice":"a","name":"A"},"junk",{"voice":"b"}]}}"#) ?? VoiceLine {}
+    assert (voices.voices ?? []).len() == 1
+    assert (voice_line(r#"{"id":2,"result":{"voices":"no"}}"#) ?? VoiceLine {}).voices is .None
+    // (what isn't an object says nothing; a method that isn't text is still one)
+    assert !(voice_line(r#"[1,"thread/realtime/sdp"]"#) ?? VoiceLine { asks: true }).asks
+    assert voice_line("not json") is .None
+    assert (voice_line(r#"{"id":1,"method":null,"result":{}}"#) ?? VoiceLine {}).asks
+}

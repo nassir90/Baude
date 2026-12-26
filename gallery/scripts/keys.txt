@@ -1,0 +1,33 @@
+# page over
+wait 300
+press Dialog
+wait 400
+key tab
+wait 60
+keys Cancel
+key tab
+wait 60
+keys Save
+key tab
+wait 60
+keys Another question
+key tab
+wait 60
+key tab
+wait 60
+keys Cancel
+shift tab
+wait 60
+shift tab
+wait 60
+keys Another question
+shift tab
+wait 60
+shift tab
+wait 60
+keys Cancel
+key tab
+wait 60
+key enter
+wait 60
+show did saved

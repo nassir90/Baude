@@ -1,0 +1,55 @@
+# page buttons
+wait 300
+at Go on
+wait 60
+shape arrow
+press Go on
+wait 100
+show did nothing
+press Which way
+wait 100
+lack The long way
+press Quickly
+wait 100
+show did nothing
+at Agree
+shape hand
+both Agree | Go on
+wait 100
+show did went
+at Go on
+shape hand
+both Agree | Go on
+wait 100
+show did agree off
+shape arrow
+both Agree | Which way
+wait 200
+show The long way
+key escape
+wait 200
+lack The long way
+both Agree | Quickly
+wait 100
+show did agree off
+both Agree | Quickly
+wait 100
+show did quickly on
+press Agree
+wait 100
+press Agree
+wait 60
+key tab
+wait 60
+keys Go on
+press Agree
+wait 100
+shift tab
+wait 100
+key tab
+wait 60
+keys Agree
+press Go on
+wait 100
+keys Agree
+show did agree off

@@ -1,0 +1,250 @@
+/// What a paper skin has besides colours: card stock, foil and liquid glass, and which of them a chat, a Bot or an ask is on. Everything
+/// picked is picked by CRC-32 of an id, so it's the same in every app and every time.
+namespace look
+
+/// A card's look.
+@derive(Copy, Eq, Show)
+pub enum Card { Note, Tag, Kraft, Ticket, Airmail, Evergreen, Greeting, Postcard, Letter, Blob }
+
+pub fn Card.named(s: str) -> Option<Card> {
+    match s {
+        "note" => .Some(.Note)
+        "tag" => .Some(.Tag)
+        "kraft" => .Some(.Kraft)
+        "ticket" => .Some(.Ticket)
+        "airmail" => .Some(.Airmail)
+        "evergreen" => .Some(.Evergreen)
+        "greeting" => .Some(.Greeting)
+        "postcard" => .Some(.Postcard)
+        "letter" => .Some(.Letter)
+        "blob" => .Some(.Blob)
+        _ => .None
+    }
+}
+
+/// One of each kind of paper, and glass.
+pub const PAPERS: [Card; 5] = [.Postcard, .Kraft, .Evergreen, .Greeting, .Blob]
+pub fn Card.nth(c: Card) -> u64 { if c == .Blob { 4 } else { c.stock().nth() } }
+
+/// What it's printed on.
+@derive(Copy, Eq, Show)
+pub enum Stock { Postcard, Kraft, Evergreen, Greeting }
+
+pub fn Card.stock(c: Card) -> Stock { match c { .Kraft | .Tag => .Kraft, .Evergreen => .Evergreen, .Greeting => .Greeting, _ => .Postcard } }
+
+/// Its place in `Papers.sheets`.
+pub fn Stock.nth(s: Stock) -> u64 { match s { .Postcard => 0, .Kraft => 1, .Evergreen => 2, .Greeting => 3 } }
+
+@derive(Copy, Eq, Show)
+pub enum Trim { Rule, Ribbon, Stamp }
+@derive(Copy, Eq, Show)
+pub enum Ornament { Bauble, Holly, Star, None }
+
+/// What a Bot's own card has: its paper, its trim, and what hangs on it.
+@derive(Copy, Eq, Show)
+pub struct Own { pub paper: Stock, pub trim: Trim, pub hangs: Ornament }
+
+/// One paper: its colours, and the picture repeated over it ("" for none), by its key in the app's pictures.
+pub struct Sheet { pub paper: ui.Color, pub ink: ui.Color, pub dim: Option<ui.Color> = .None, pub texture: str = "", pub radius: f32 = 4.0 }
+
+@derive(Copy)
+pub struct Foil { pub from: ui.Color, pub to: ui.Color, pub ink: ui.Color, pub rule: ui.Color, pub radius: f32 = 6.0 }
+
+@derive(Copy)
+pub struct Glass { pub fill: ui.Color, pub edge: ui.Color, pub radius: f32 = 14.0 }
+
+/// A drop of liquid glass: its ground from top to bottom, the same of the Inbox's, a gloss and a rim.
+pub struct Blob {
+    pub top: ui.Color, pub foot: ui.Color, pub inbox_top: ui.Color, pub inbox_foot: ui.Color, pub inbox_ink: ui.Color
+    pub tints: Vec<ui.Color> = []
+    pub rim: ui.Color, pub gloss: ui.Color, pub shadow: ui.Color, pub ink: ui.Color, pub dim: ui.Color, pub radius: f32 = 20.0
+}
+
+pub struct Papers {
+    /// It dresses something of the app's: cards, foil, glass. Else nothing below counts.
+    pub on: bool = false
+    pub sheets: Vec<Sheet> = []
+    pub gold: ui.Color = GOLD
+    pub stamp: ui.Color = GOLD
+    pub stamp_ink: ui.Color = GOLD
+    pub postmark: ui.Color = GOLD
+    pub divider: ui.Color = GOLD
+    pub twine: ui.Color = GOLD
+    /// The cards of a Bot, of a chat with one or two under it, of one with more, and of one by itself. `.None`: on no card.
+    bot: Option<Card> = .None
+    group: Option<Card> = .None
+    big: Option<Card> = .None
+    leaf: Vec<Option<Card>> = []
+    /// The Inbox's row is in foil or a drop of glass; its asks too.
+    pub foil: Option<Foil> = .None
+    pub foiled: bool = false
+    pub blobbed: bool = false
+    /// Its row in the left bar, a drop too.
+    pub dropped: bool = false
+    pub blob: Option<Blob> = .None
+    pub glass: Option<Glass> = .None
+}
+
+const GOLD: ui.Color = ui.Color { r: 1.0, g: 0.651, b: 0.147, a: 1.0 }
+const LEAF: [str; 6] = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
+const TINTS: u64 = 8
+
+/// One of `n`, the same every time for `key`.
+pub fn pick(key: str, n: u64) -> u64 { if n == 0 { 0 } else { std.hash.crc32(std.bytes.of_str(key).view_of()).to_u64() % n } }
+
+/// The card a chat's on, by its id and how many are under it.
+pub fn Papers.card(p: Papers, key: str, kids: u64, bot: bool) -> Option<Card> {
+    if !p.on { return .None }
+    let c = if bot { p.bot } else if kids >= 3 { p.big } else if kids > 0 { p.group } else { p.leaf[pick(key, p.leaf.len())] }
+    if c == .Some(Card.Blob) && p.blob is .None { .None } else { c }
+}
+
+priv fn told(c: Option<Card>) -> u64 {
+    let .Some(x) = c else { return 0 }
+    match x { .Note => 1, .Tag => 2, .Kraft => 3, .Ticket => 4, .Airmail => 5, .Evergreen => 6, .Greeting => 7, .Postcard => 8, .Letter => 9, .Blob => 10 }
+}
+
+/// Another number where chats may be on other cards.
+pub fn Papers.sort(p: Papers) -> u64 {
+    if !p.on { return 0 }
+    let n: u64 = if p.blob is .Some(_) { 2 } else { 1 }
+    for c in [p.bot, p.group, p.big] { n = n * 11 + told(c) }
+    for c in p.leaf { n = (n * 11 + told(c)) % 1000000007 }
+    n
+}
+
+/// Whether a card's ground isn't all one colour.
+pub fn Papers.uneven(p: Papers, c: Card) -> bool { c == .Blob || p.on && p.sheets[c.stock().nth()].texture != "" }
+
+/// A Bot's own, where Bots are on paper.
+pub fn Papers.own(p: Papers, key: str) -> Option<Own> {
+    if !p.on || p.bot is .None || p.bot == .Some(Card.Blob) { return .None }
+    // (the order they're counted in is every app's: ornaments, trims, papers)
+    let n = pick(key, 48)
+    let papers = [Stock.Greeting, Stock.Evergreen, Stock.Postcard, Stock.Kraft]
+    let trims = [Trim.Rule, Trim.Ribbon, Trim.Stamp]
+    let hung = [Ornament.Bauble, Ornament.Holly, Ornament.Star, Ornament.None]
+    .Some(Own { paper: papers[n % 4], trim: trims[n / 4 % 3], hangs: hung[n / 12] })
+}
+
+pub fn Stock.card(s: Stock) -> Card { match s { .Postcard => .Postcard, .Kraft => .Kraft, .Evergreen => .Evergreen, .Greeting => .Greeting } }
+
+/// The card an ask's on, by its Bot's chat, or by its own id where no Bot asks it: the sidebar's card for two chats, or one of those for one.
+pub fn Papers.asked(p: Papers, key: str) -> Option<Card> {
+    if !p.on { return .None }
+    if p.blobbed && p.blob is .Some(_) { return .Some(.Blob) }
+    let all: Vec<Card> = []
+    if p.group is .Some(c) { if c != .Blob { all.push(c) } }
+    for one in p.leaf { if one is .Some(c) { if c != .Blob && !all.any(|x| x == c) { all.push(c) } } }
+    if all.len() == 0 { all.push(.Postcard) }
+    .Some(all[pick(key, all.len())])
+}
+
+/// The tint of the drop it's on.
+pub fn Papers.tint(p: Papers, key: str) -> Option<ui.Color> {
+    let .Some(b) = p.blob else { return .None }
+    if b.tints.len() == 0 { .None } else { .Some(b.tints[pick(key, b.tints.len())]) }
+}
+
+/// This look for what's on that card: its ink, its ground, and what's mixed of them.
+pub fn Look.card_look(l: Look, c: Card) -> Look {
+    let p = l.skin.papers
+    let out = l.clone()
+    let (ground, ink) = if c == .Blob {
+        if p.blob is .Some(b) { (mix(l.c.frame, b.inbox_foot.with_alpha(1.0), b.inbox_foot.a), b.ink) } else { return out }
+    } else { let s = p.sheets[c.stock().nth()]; (s.paper.with_alpha(1.0), s.ink.with_alpha(1.0)) }
+    let dark = lightness(ground) < 0.2
+    out.c.frame = ground
+    out.c.view_bg_color = ground
+    out.c.sidebar_bg_color = ground
+    out.c.window_fg_color = ink
+    out.c.view_fg_color = ink
+    out.c.accent_color = readable(l.c.accent_color, ground, ink)
+    out.c.borders = ink.with_alpha(0.18)
+    out.c.rule = ink.with_alpha(0.18)
+    // What's pressed first is sealing-wax red, gold on dark paper.
+    if c != .Blob {
+        out.c.accent_bg_color = if dark { p.gold } else { WAX }
+        out.c.accent_fg_color = if dark { ground } else { WAX_INK }
+        out.skin.primary = .None
+    }
+    // Forms and tables stand on a lighter field of the same paper.
+    out.field = .Some(if dark { mix(ground, ink, 0.12) } else { mix(ground, WHITE, 0.55) })
+    out
+}
+const WAX: ui.Color = ui.Color { r: 0.479, g: 0.0103, b: 0.0160, a: 1.0 }
+const WAX_INK: ui.Color = ui.Color { r: 1.0, g: 0.939, b: 0.839, a: 1.0 }
+
+/// A colour of the skin's under two keys, else that one.
+priv fn hue_in(j: std.json.Cursor, part: str, key: str, or: str) -> ui.Color {
+    let own: Option<ui.Color> = if at(j, part) is .Some(x) { hue(text(x, key)) } else { .None }
+    own ?? hue(or) ?? WHITE
+}
+
+priv fn names_in(j: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if at(j, key) is .Some(all) {
+        let list = all
+        loop {
+            let one = try { list.next_elem()? } catch { _ => .None }
+            let .Some(n) = one else { break }
+            out.push(try { n.as_str()? } catch { _ => "" })
+        }
+    }
+    out
+}
+
+/// The first and the last of a list of colours, else those two.
+priv fn pair(j: std.json.Cursor, key: str, a: str, b: str) -> (ui.Color, ui.Color) {
+    let all = names_in(j, key)
+    if all.len() == 0 { return (hue(a) ?? WHITE, hue(b) ?? WHITE) }
+    (hue(all[0]) ?? hue(a) ?? WHITE, hue(all[all.len() - 1]) ?? hue(b) ?? WHITE)
+}
+
+/// What skin.json says of them.
+fn Papers.of(j: std.json.Cursor) -> Papers {
+    let p = Papers {}
+    let (cards, surfaces) = (at(j, "cards"), at(j, "surfaces"))
+    if cards is .None && surfaces is .None { return move p }
+    p.on = true
+    for (part, paper, ink) in [("postcard", "#f6eedb", "#2a1d14"), ("kraft", "#c4a074", "#3a2614"), ("evergreen", "#1e4634", "#f6eedb"), ("greeting", "#8e1520", "#fbefd5")] {
+        let s = Sheet { paper: hue_in(j, part, "paper", paper), ink: hue_in(j, part, "ink", ink) }
+        if at(j, part) is .Some(x) { s.dim = hue(text(x, "dim")); s.radius = num(x, "radius", 4.0); if text(x, "texture") != "" { s.texture = "theme:${text(x, "texture")}" } }
+        p.sheets.push(move s)
+    }
+    p.gold = hue(text(j, "gold")) ?? hue("#ffd36b") ?? GOLD
+    p.stamp = hue_in(j, "postcard", "stamp", "#c8261d")
+    p.stamp_ink = hue_in(j, "postcard", "stampInk", "#ffe9b0")
+    p.postmark = hue_in(j, "postcard", "postmark", "#662929a1")
+    p.divider = hue_in(j, "postcard", "divider", "#473d1f59")
+    p.twine = hue_in(j, "kraft", "twine", "#e3c999")
+    let (bot, group, big): (str, str, str) = if cards is .Some(x) { (text(x, "bot"), text(x, "group"), text(x, "big")) } else { ("", "", "") }
+    p.bot = Card.named(if bot == "" { "greeting" } else { bot })
+    p.group = Card.named(if group == "" { "postcard" } else { group })
+    p.big = Card.named(if big == "" { "letter" } else { big })
+    if cards is .Some(x) { for n in names_in(x, "leaf") { p.leaf.push(Card.named(n)) } }
+    if p.leaf.len() == 0 { for n in LEAF { p.leaf.push(Card.named(n)) } }
+    if at(j, "glass") is .Some(x) { p.glass = .Some(Glass { fill: hue_in(j, "glass", "fill", "#94091430"), edge: hue_in(j, "glass", "edge", "#24ffffff"), radius: num(x, "radius", 14.0) }) }
+    if at(j, "blob") is .Some(x) {
+        let (top, foot) = pair(x, "fill", "#e0ffffff", "#bfe9f8ff")
+        let (inbox_top, inbox_foot) = if names_in(x, "inbox").len() > 0 { pair(x, "inbox", "#e0ffffff", "#bfe9f8ff") } else { (top, foot) }
+        let ink = hue_in(j, "blob", "ink", "#0b2a57")
+        let tints: Vec<ui.Color> = []
+        for t in names_in(x, "tints") { if tints.len() < TINTS { if hue(t) is .Some(c) { tints.push(c) } } }
+        p.blob = .Some(Blob {
+            top, foot, inbox_top, inbox_foot, inbox_ink: hue(text(x, "inboxInk")) ?? ink, tints: move tints, rim: hue_in(j, "blob", "rim", "#f2ffffff"), gloss: hue_in(j, "blob", "gloss", "#bfffffff")
+            shadow: hue_in(j, "blob", "shadow", "#2e063d70"), ink, dim: hue_in(j, "blob", "dim", "#46658a"), radius: num(x, "radius", 20.0)
+        })
+    }
+    if surfaces is .Some(x) {
+        p.blobbed = text(x, "inbox") == "blob" && p.blob is .Some(_)
+        let row = if text(x, "inboxRow") != "" { text(x, "inboxRow") } else { text(x, "inbox") }
+        p.dropped = row == "blob" && p.blob is .Some(_)
+        p.foiled = text(x, "inbox") == "foil" && !p.dropped
+    }
+    if p.foiled {
+        let r: f32 = if at(j, "foil") is .Some(x) { num(x, "radius", 6.0) } else { 6.0 }
+        p.foil = .Some(Foil { from: hue_in(j, "foil", "from", "#a3141c"), to: hue_in(j, "foil", "to", "#5e0b10"), ink: hue_in(j, "foil", "ink", "#f7dc8a"), rule: hue_in(j, "foil", "rule", "#e6bd5a"), radius: r })
+    }
+    p
+}

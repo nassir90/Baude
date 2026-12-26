@@ -1,0 +1,86 @@
+namespace daemon.accounts
+
+fn counts_at(at: i64, n: i64, own: str) -> str {
+    "{\"at\":$at,\"from\":${at - 60},\"app\":\"baude\",\"counts\":[{\"kind\":\"op\",\"name\":\"send\",\"count\":$n,\"seconds\":0.5,\"max\":0.25},{\"kind\":\"function\",\"name\":\"m:f\",\"count\":1,\"seconds\":1.0,\"own\":$own,\"within\":[{\"kind\":\"op\",\"name\":\"send\",\"seconds\":$own}]},{\"kind\":\"subprocess\",\"name\":\"git\",\"count\":1,\"seconds\":0.1,\"failures\":{\"nonzero\":1}}]}"
+}
+
+test "counts are added up, the most times first and functions last, and rolled up without their app" {
+    let rows: Vec<str> = [counts_at(100, 2, "0.5"), counts_at(160, 3, "0.25")]
+    let t = Tallies {}
+    for r in rows { t.add(daemon.cursor(r)) }
+    let i = t.at("baude", "menu", "x")
+    t.all[i].count = 9
+    let got = t.sorted()
+    let names: Vec<str> = [x.name.clone() for x in got]
+    assert std.text.join(names, ",") == "x,send,git,m:f"
+    assert got[1].count == 5
+    assert got[1].seconds == 1.0
+    assert got[2].write(true).contains("\"failures\":{\"nonzero\":2}")
+    assert got[3].own == .Some(0.75)
+    assert got[3].within[0].seconds == 0.75
+    let rolled = roll_counts(rows, 3600)
+    assert rolled.len() == 1
+    let c = daemon.cursor(rolled[0])
+    assert daemon.num_at(c, "at") == 160.0
+    assert daemon.num_at(c, "from") == 40.0
+    assert daemon.int_at(c, "span") == 3600
+    let first = daemon.list_at(c, "counts")
+    let .Some(one) = daemon.next_of(mut first) else { assert false; return }
+    assert daemon.node_at(one, "app") is .None
+    let picks = picks_of("baude", got, 0.0)
+    assert picks.len() == 1
+    assert daemon.text_at(daemon.cursor(picks[0].2), "name") == "send"
+}
+
+fn sample_row(at: i64, used: i64, pressure: str) -> str {
+    "{\"at\":$at,\"load\":[1.0,2.0,3.0],\"memory_used\":$used,\"memory_pressure\":\"$pressure\",\"procs\":[{\"app\":\"host\",\"pid\":1,\"cpu\":10.0,\"rss\":100}]}"
+}
+
+fn snapshot(at: i64, change: i64) -> str {
+    "{\"at\":$at,\"app\":\"baude\",\"pid\":3,\"objects\":10,\"totals\":[{\"name\":\"dict\",\"bytes\":100}],\"held\":[{\"name\":\"dict\",\"count\":1,\"count_change\":$change}]}"
+}
+
+test "samples are their means and their worst, snapshots their last with its changes added up" {
+    let got = roll_samples([sample_row(0, 10, "normal"), sample_row(30, 21, "warning")], 60)
+    assert got.len() == 1
+    let c = daemon.cursor(got[0])
+    assert daemon.int_at(c, "memory_used") == 15
+    assert daemon.text_at(c, "memory_pressure") == "warning"
+    assert got[0].contains("\"procs\":[{\"app\":\"host\",\"pid\":1,\"cpu\":10.0,\"rss\":100}]") || got[0].contains("\"procs\":[{\"app\":\"host\",\"pid\":1,\"cpu\":10,\"rss\":100}]")
+    let snaps = roll_memory([snapshot(0, 1), snapshot(10, 2)], 600)
+    assert snaps.len() == 1
+    let held = daemon.list_at(daemon.cursor(snaps[0]), "held")
+    let .Some(one) = daemon.next_of(mut held) else { assert false; return }
+    assert daemon.int_at(one, "count_change") == 3
+    assert daemon.int_at(daemon.cursor(snaps[0]), "pid") == 3
+    assert daemon.node_at(daemon.cursor(snaps[0]), "sites") is .None
+    // (a minute each, and one of another version of the code)
+    assert roll_samples([sample_row(0, 1, "normal"), sample_row(61, 1, "normal"), daemon.set_field(sample_row(62, 1, "normal"), "commit", "\"b\"")], 60).len() == 3
+}
+
+test "rows get longer as they get old" {
+    assert span_of("metrics", 1) == 0
+    assert span_of("metrics", 2) == 60
+    assert span_of("metrics", 8) == 3600
+    assert span_of("memory", 2) == 600
+    assert span_of("counters", 2) == 3600
+    assert span_of("events", 100) == 0
+}
+
+test "what the native half says of a machine is read" {
+    let s = Looked {}
+    let (tick, page) = said_by_native(mut s, "load 0.50 1.25 2.00\ndisk 1000 400\ntick 100 4096\nbattery 87 1\nidle 12.500\nproc 42 1.500000 2048\nown rss 77\npressure warning\n")
+    assert tick == 100.0
+    assert page == 4096
+    assert s.load.len() == 3
+    assert s.load[1] == 1.25
+    assert s.disk == .Some((1000, 400))
+    assert s.battery == .Some(87)
+    assert s.charging == .Some(true)
+    assert s.idle == .Some(12.5)
+    assert s.running[0].pid == 42
+    assert s.running[0].rss == 2048
+    assert s.own[0].1 == 77
+    assert s.pressure == "warning"
+    assert kb_of("VmRSS:\t   12 kB\n", "VmRSS:") == .Some(12288)
+}

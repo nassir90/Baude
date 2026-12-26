@@ -1,0 +1,91 @@
+/// Logs followed on a connection till it closes: a program's output and errors together, sent a tenth of a second's worth
+/// at a time, then how it ended.
+namespace daemon.machine
+
+const FOLLOW_BATCH_MS: u64 = 100
+const FOLLOW_KILL_MS: u64 = 3000
+
+pub struct Follow {
+    /// Its own among this host's: its tags carry it.
+    n: u64
+    who: daemon.Who
+    /// The program's stream, 0 till it's started.
+    stream: u64 = 0
+    decoder: daemon.Decoder = daemon.Decoder {}
+    /// Read, and not sent yet.
+    text: str = ""
+    waiting: bool = false
+}
+
+fn follow_at(h: daemon.Host, n: u64) -> Option<u64> { h.machine.follows.find_index(|f: Follow| -> bool { f.n == n }) }
+
+fn docker_end(code: i64, said: str) -> str {
+    let f = daemon.Fields.op("docker_end")
+    f.int("code", code)
+    if said != "" { f.text("said", said) }
+    f.finish()
+}
+
+pub fn docker_follow_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    let c = m.at()
+    let bad = option_like(c, ["context", "page", "id"])
+    if bad != "" { h.reply_line(who, docker_end(1, bad)); return }
+    if daemon.opt_text(c, "what") is .None { h.fail(who, "docker_follow takes logs"); return }
+    h.machine.followed += 1
+    let n = h.machine.followed
+    h.machine.follows.push(Follow { n, who: who.clone() })
+    let _ = h.job("follow $n", .Machine { work: .DockerLog { line: m.line.clone(), docker: h.machine.docker.clone() } })
+}
+
+/// What its program is, or why there's none. One whose connection has gone since isn't started.
+pub fn follow_ready(mut h: daemon.Host, n: u64, argv: Vec<str>, why: str) needs { daemon.Here } {
+    let .Some(i) = follow_at(h, n) else { return }
+    if why != "" { h.reply_line(h.machine.follows[i].who.clone(), docker_end(1, why)); drop_follow(mut h, n); return }
+    let program = daemon.command(argv.clone())
+    program.err = .Merged
+    program.bytes = true
+    h.machine.follows[i].stream = h.child(.Machine, "follow $n", program)
+}
+
+pub fn follow_heard(mut h: daemon.Host, n: u64, move ev: daemon.Ev) {
+    let .Some(i) = follow_at(h, n) else { return }
+    match move ev {
+        .Bytes { bytes } => {
+            let read = h.machine.follows[i].decoder.decode(bytes.view_of())
+            h.machine.follows[i].text.push(read)
+            if !h.machine.follows[i].waiting { h.machine.follows[i].waiting = true; h.after(.Machine, "says $n", FOLLOW_BATCH_MS) }
+        }
+        .Failed { why } => { h.reply_line(h.machine.follows[i].who.clone(), docker_end(1, why)); drop_follow(mut h, n) }
+        .Exit { code, signal: _ } => {
+            follow_says(mut h, n)
+            h.reply_line(h.machine.follows[i].who.clone(), docker_end(code, ""))
+            drop_follow(mut h, n)
+        }
+        _ => {}
+    }
+}
+
+/// What's been read since the last time.
+pub fn follow_says(mut h: daemon.Host, n: u64) {
+    let .Some(i) = follow_at(h, n) else { return }
+    h.machine.follows[i].waiting = false
+    if h.machine.follows[i].text == "" { return }
+    let f = daemon.Fields.op("docker_text")
+    f.text("text", h.machine.follows[i].text)
+    h.machine.follows[i].text = ""
+    h.reply_line(h.machine.follows[i].who.clone(), f.finish())
+}
+
+fn drop_follow(mut h: daemon.Host, n: u64) {
+    h.cancel(.Machine, "says $n")
+    h.machine.follows.retain(|f: Follow| -> bool { f.n != n })
+}
+
+/// A connection's gone: what it followed is told to end, and made to if it hasn't in three seconds.
+pub fn leave_follows(mut h: daemon.Host, conn: u64) {
+    let gone: Vec<(u64, u64)> = [(f.n, f.stream) for f in h.machine.follows if f.who.conn == conn]
+    for g in gone {
+        if g.1 != 0 { h.term(g.1); h.after(.Machine, "kill ${g.1}", FOLLOW_KILL_MS) }
+        drop_follow(mut h, g.0)
+    }
+}

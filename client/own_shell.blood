@@ -1,0 +1,105 @@
+/// What Emission's windows and the Mac's shell say to each other of what isn't one page's (`Do.Web`), and the files Emission keeps, each a struct.
+namespace client
+
+/// Asked of the shell: `does` is what, the rest what it needs.
+@derive(std.Json)
+pub struct ShellAsk {
+    @std.Json(rename: "do") pub does: str
+    @std.Json(omit_empty: true) pub id: Option<u32> = .None
+    @std.Json(omit_empty: true) pub profile: str = ""
+    @std.Json(omit_empty: true) pub name: str = ""
+    /// The network a profile's pages go by; `hold`: they go nowhere if it can't be had.
+    @std.Json(omit_empty: true) pub node: str = ""
+    @std.Json(omit_empty: true) pub hold: Option<bool> = .None
+    /// A file still coming.
+    @std.Json(omit_empty: true) pub n: Option<u64> = .None
+    /// Another browser's profile, and whether its passwords come too.
+    @std.Json(omit_empty: true) pub browser: str = ""
+    @std.Json(omit_empty: true) pub path: str = ""
+    @std.Json(omit_empty: true) pub firefox: Option<bool> = .None
+    @std.Json(omit_empty: true) pub passwords: Option<bool> = .None
+    /// Where a password's filled in, and whose.
+    @std.Json(omit_empty: true) pub site: str = ""
+    @std.Json(omit_empty: true) pub user: str = ""
+    /// The Bot's profile and id sign-ins go to, and of which sites.
+    @std.Json(omit_empty: true) pub to: str = ""
+    @std.Json(omit_empty: true) pub bot: str = ""
+    @std.Json(omit_empty: true) pub sites: Vec<str> = []
+    /// A Bot's browser wanted here: taken though it's in use, and how many panels of this app's look at it now.
+    @std.Json(omit_empty: true) pub force: Option<bool> = .None
+    @std.Json(omit_empty: true) pub watched: Option<u64> = .None
+}
+pub fn ShellAsk.text(a: ShellAsk) -> str { std.json.encode<ShellAsk>(a) }
+
+/// A small file of the app's own, asked for or written.
+@derive(std.Json)
+pub struct ShellFile { pub name: str, @std.Json(omit_empty: true) pub text: Option<str> = .None }
+pub fn ShellFile.text(a: ShellFile) -> str { std.json.encode<ShellFile>(a) }
+pub fn ShellFile.read(text: str) -> str { let f: Option<ShellText> = try { .Some(std.json.decode<ShellText>(text)?) } catch { _ => .None }; if f is .Some(x) { x.text.clone() } else { "" } }
+@derive(std.Json)
+struct ShellText { pub text: str = "" }
+
+@derive(std.Json)
+pub struct ShellWindow { pub window: u32 }
+pub fn ShellWindow.text(a: ShellWindow) -> str { std.json.encode<ShellWindow>(a) }
+
+@derive(std.Json)
+pub struct ShellPick { pub title: str = "", pub many: bool = false, pub folders: bool = false }
+pub fn ShellPick.text(a: ShellPick) -> str { std.json.encode<ShellPick>(a) }
+
+@derive(std.Json)
+pub struct PickedFile { pub path: str = "" }
+
+/// Another browser's profile on this computer.
+@derive(std.Json, Eq, Show)
+pub struct Elsewhere { pub browser: str = "", pub name: str = "", pub path: str = "", pub firefox: bool = false }
+
+/// A Bot with a browser here: its profile, its name, its id.
+@derive(std.Json, Eq, Show)
+pub struct BotHere { pub id: str = "", pub name: str = "", pub bot: str = "" }
+
+/// What the shell answers any of it with, or tells of a network: what it doesn't say is empty.
+@derive(std.Json)
+pub struct ShellSaid {
+    pub profile: str = ""
+    pub profiles: Vec<Elsewhere> = []
+    pub bots: Vec<BotHere> = []
+    pub domains: Vec<str> = []
+    pub files: Vec<PickedFile> = []
+    pub cookies: u64 = 0
+    pub count: u64 = 0
+    pub skipped: u64 = 0
+    /// How many passwords came with them; -1 if they weren't asked for.
+    pub passwords: i64 = -1
+    pub why: str = ""
+    pub site: str = ""
+    pub users: Vec<str> = []
+    pub filled: bool = false
+    pub exit_nodes: Vec<Vec<str>> = []
+    pub exit_node: str = ""
+    /// A Bot whose browser is here, and the page of it that's in front; 0 when it's gone.
+    pub bot: str = ""
+    pub slot: u32 = 0
+    pub offline: bool = false
+}
+pub fn ShellSaid.read(text: str) -> ShellSaid { try { std.json.decode<ShellSaid>(text)? } catch { _ => ShellSaid {} } }
+
+/// News of a file: still coming (`part` of it), or `done`, with why if it didn't come.
+@derive(std.Json)
+pub struct ShellDownload { pub n: u64 = 0, pub name: str = "", pub path: str = "", pub part: f64 = 0.0, pub done: bool = false, pub error: str = "" }
+pub fn ShellDownload.read(text: str) -> ShellDownload { try { std.json.decode<ShellDownload>(text)? } catch { _ => ShellDownload {} } }
+
+@derive(std.Json)
+struct KeptMarks { pub bookmarks: Vec<Bookmarked> = [] }
+@derive(std.Json)
+struct KeptLoads { pub files: Vec<Loaded> = [] }
+
+pub fn kept_marks(all: Vec<Bookmarked>) -> str { std.json.encode<KeptMarks>(KeptMarks { bookmarks: all.clone() }) }
+pub fn marks_back(text: str) -> Vec<Bookmarked> {
+    let k = try { std.json.decode<KeptMarks>(text)? } catch { _ => KeptMarks {} }
+    [x.clone() for x in k.bookmarks if x.url != ""]
+}
+
+/// (one still coming isn't written, nor a private window's)
+pub fn kept_loads(all: Vec<Loaded>) -> str { std.json.encode<KeptLoads>(KeptLoads { files: [x.clone() for x in all if x.n == 0 && !x.passing] }) }
+pub fn loads_back(text: str) -> Vec<Loaded> { let k = try { std.json.decode<KeptLoads>(text)? } catch { _ => KeptLoads {} }; k.files.clone() }

@@ -1,0 +1,287 @@
+/// The databases page's sums, with nothing drawn: what a server's called, which database opens first, a schema's tables laid out, the
+/// diagram's view (zoomed and moved as d3-zoom does, kept over the diagram, fitted, a card in the middle, the minimap), what Find
+/// finds, and the line that says what's read.
+namespace client
+
+/// Where a card is.
+@derive(Copy, Eq, Show)
+pub struct CardAt { pub x: f32 = 0.0, pub y: f32 = 0.0, pub w: f32 = 0.0, pub h: f32 = 0.0 }
+
+/// A foreign key among the tables shown: from which of them and its column, to which.
+@derive(Eq)
+pub struct Tie { pub from: u64, pub from_column: str, pub to: u64, pub to_column: str }
+
+/// A server as its picker lists it: its container, its engine and version.
+pub fn server_label(s: wire.DbServer) -> str {
+    if s.version == "" { s.container.clone() } else { "${s.container} (${if s.engine == "arango" { "ArangoDB" } else { "Postgres" }} ${s.version})" }
+}
+
+/// The database a server opens on: its first that isn't "postgres", else its first.
+pub fn first_database(names: Vec<str>) -> Option<str> {
+    for n in names { if n != "postgres" { return .Some(n.clone()) } }
+    if names.len() > 0 { .Some(names[0].clone()) } else { .None }
+}
+
+/// A database's schemas: "public" first, then the rest by name. None: "public".
+pub fn schemas(tables: Vec<wire.DbTable>) -> Vec<str> {
+    let all: Vec<str> = []
+    for t in tables { if !all.contains(t.schema) { all.push(t.schema.clone()) } }
+    all.sort_by(|a, b| (a != "public").cmp(b != "public").then(a.cmp(b)))
+    if all.len() == 0 { all.push("public") }
+    all
+}
+
+/// One schema's tables by name, and the foreign keys among them.
+pub fn in_schema(tables: Vec<wire.DbTable>, links: Vec<wire.DbLink>, schema: str) -> (Vec<wire.DbTable>, Vec<Tie>) {
+    let shown = [t.clone() for t in tables if t.schema == schema]
+    shown.sort_by(|a, b| a.name.cmp(b.name))
+    let at = Map.new<str, u64>()
+    for i in 0..shown.len() { at.insert(shown[i].name.clone(), i) }
+    let ties: Vec<Tie> = []
+    for l in links {
+        if (l.from_schema != "" && l.from_schema != schema) || (l.to_schema != "" && l.to_schema != schema) { continue }
+        let (.Some(a), .Some(b)) = (at.get_cloned_str(l.from_table), at.get_cloned_str(l.to_table)) else { continue }
+        ties.push(Tie { from: a, from_column: l.from_column.clone(), to: b, to_column: l.to_column.clone() })
+    }
+    (shown, ties)
+}
+
+/// What a card's head says at its right: about how many rows, or what it is.
+pub fn card_sub(t: wire.DbTable) -> str {
+    match t.kind {
+        "" | "r" | "p" => words.databases.rows("${t.rows}")
+        "v" => words.databases.view()
+        "m" => words.databases.materialized_view()
+        "f" => words.databases.foreign_table()
+        _ => ""
+    }
+}
+
+/// A column's type, with ? where it may be null.
+pub fn column_type(c: wire.DbColumn) -> str { if c.null { "${c.type}?" } else { c.type.clone() } }
+
+/// Where cards of these sizes go. Linked tables in columns, each one right of the tables it references, in an order that keeps links
+/// short; the ones without links in a grid beside them.
+pub fn cards_laid(sizes: Vec<(f32, f32)>, links: Vec<(u64, u64)>, gap: f32) -> Vec<(f32, f32)> {
+    let n = sizes.len()
+    let parents: Vec<Vec<u64>> = [[] for _ in 0..n]
+    let children: Vec<Vec<u64>> = [[] for _ in 0..n]
+    for (c, p) in links {
+        if c == p || c >= n || p >= n { continue }
+        if !parents[c].contains(p) { parents[c].push(p) }
+        if !children[p].contains(c) { children[p].push(c) }
+    }
+    for i in 0..n { parents[i].sort_by(|a, b| a.cmp(b)) }
+    let ranks = ranked(parents)
+    let most: u64 = 0
+    for r in ranks { most = std.num.max<u64>(most, r) }
+    let out: Vec<(f32, f32)> = [(0.0, 0.0) for _ in 0..n]
+    let order: Vec<f64> = [0.0 for _ in 0..n]
+    let x: f32 = 0.0
+    let tall: f32 = 0.0
+    for r in 0..most + 1 {
+        // (its place among its parents, then the ones more is linked to, then as they came)
+        let col: Vec<(f64, u64, u64)> = []
+        for i in 0..n {
+            if ranks[i] != r || (parents[i].len() == 0 && children[i].len() == 0) { continue }
+            let mean: f64 = -1.0
+            if parents[i].len() > 0 { mean = 0.0; for p in parents[i] { mean += order[p] }; mean /= parents[i].len().to_f64() }
+            col.push((mean, children[i].len(), i))
+        }
+        if col.len() == 0 { continue }
+        col.sort_by(|a, b| (if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { Ordering.Equal }).then(b.1.cmp(a.1)).then(a.2.cmp(b.2)))
+        let (y, wide): (f32, f32) = (0.0, 0.0)
+        for k in 0..col.len() {
+            let i = col[k].2
+            out[i] = (x, y)
+            order[i] = k.to_f64()
+            tall = std.num.max<f32>(tall, y + sizes[i].1)
+            y += sizes[i].1 + gap / 2.0
+            wide = std.num.max<f32>(wide, sizes[i].0)
+        }
+        x += wide + gap * 1.6
+    }
+    // (columns about as tall as the linked part, or a square alone)
+    let rest: Vec<(f32, u64)> = []
+    let area: f32 = 0.0
+    for i in 0..n { if parents[i].len() == 0 && children[i].len() == 0 { rest.push((sizes[i].1, i)); area += sizes[i].0 * sizes[i].1 } }
+    let high = std.num.max<f32>(tall, std.f32.sqrt(area * 0.6))
+    for r in rest { high = std.num.max<f32>(high, r.0) }
+    rest.sort_by(|a, b| (if a.0 > b.0 { Ordering.Less } else if a.0 < b.0 { Ordering.Greater } else { Ordering.Equal }).then(a.1.cmp(b.1)))
+    let (y, wide): (f32, f32) = (0.0, 0.0)
+    for (h, i) in rest {
+        if y > 0.0 && y + h > high { x += wide + gap; y = 0.0; wide = 0.0 }
+        out[i] = (x, y)
+        y += h + gap / 2.0
+        wide = std.num.max<f32>(wide, sizes[i].0)
+    }
+    out
+}
+
+/// The longest chain of references below each table; a ring of them is cut where it closes.
+priv fn ranked(parents: Vec<Vec<u64>>) -> Vec<u64> {
+    let n = parents.len()
+    let rank: Vec<u64> = [0 for _ in 0..n]
+    let done: Vec<bool> = [false for _ in 0..n]
+    let on: Vec<bool> = [false for _ in 0..n]
+    for start in 0..n {
+        if done[start] { continue }
+        let path: Vec<(u64, u64)> = [(start, 0)]
+        on[start] = true
+        while path.len() > 0 {
+            let (i, k) = path[path.len() - 1]
+            if k < parents[i].len() {
+                path[path.len() - 1] = (i, k + 1)
+                let p = parents[i][k]
+                if !done[p] && !on[p] { on[p] = true; path.push((p, 0)) }
+                continue
+            }
+            let r: u64 = 0
+            for p in parents[i] { if done[p] { r = std.num.max<u64>(r, rank[p] + 1) } }
+            rank[i] = r
+            done[i] = true
+            on[i] = false
+            let _ = path.try_remove(path.len() - 1)
+        }
+    }
+    rank
+}
+
+// ---- the view
+
+/// How much bigger it's drawn, and where the diagram's corner is in the view.
+@derive(Copy, Eq, Show)
+pub struct Eye { pub k: f32 = 1.0, pub x: f32 = 40.0, pub y: f32 = 40.0 }
+
+/// Closer is only bigger, no easier to read.
+pub const EYE_MOST: f32 = 2.0
+/// A step of the buttons and of ⌘ + and −.
+pub const EYE_STEP: f32 = 1.2
+
+/// The box round the cards.
+pub fn round_all(cards: Vec<CardAt>) -> Option<(f32, f32, f32, f32)> {
+    if cards.len() == 0 { return .None }
+    let (a, b, c, d) = (cards[0].x, cards[0].y, cards[0].x + cards[0].w, cards[0].y + cards[0].h)
+    for s in cards { a = std.num.min<f32>(a, s.x); b = std.num.min<f32>(b, s.y); c = std.num.max<f32>(c, s.x + s.w); d = std.num.max<f32>(d, s.y + s.h) }
+    .Some((a, b, c, d))
+}
+
+pub fn Eye.on_canvas(e: Eye, x: f32, y: f32) -> (f32, f32) { ((x - e.x) / e.k, (y - e.y) / e.k) }
+
+/// The scale at which they just fit, 30 clear of the edges.
+priv fn fit_scale(cards: Vec<CardAt>, w: f32, h: f32) -> f32 {
+    let .Some(b) = round_all(cards) else { return 1.0 }
+    std.num.max<f32>(std.num.min<f32>((w - 60.0) / std.num.max<f32>(b.2 - b.0, 1.0), (h - 60.0) / std.num.max<f32>(b.3 - b.1, 1.0)), 0.01)
+}
+
+/// To that scale, as far as it goes (out to a half, or a little less than fits), the point (px, py) of the view staying where it is.
+pub fn Eye.zoom(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32, k: f32, px: f32, py: f32) {
+    let (cx, cy) = e.on_canvas(px, py)
+    e.k = std.num.clamp<f32>(k, std.num.min<f32>(0.5, 0.8 * fit_scale(cards, w, h)), EYE_MOST)
+    e.x = px - cx * e.k
+    e.y = py - cy * e.k
+    e.keep(cards, w, h)
+}
+
+pub fn Eye.pan(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32, dx: f32, dy: f32) { e.x += dx; e.y += dy; e.keep(cards, w, h) }
+
+/// Kept over the diagram: the view's middle stays over the cards' box; the way the view is wider than it, it's in the middle.
+pub fn Eye.keep(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32) {
+    let .Some(b) = round_all(cards) else { return }
+    e.x += e.k * back_over(0.0 - e.x / e.k - (b.0 - w / 2.0 / e.k), (w - e.x) / e.k - (b.2 + w / 2.0 / e.k))
+    e.y += e.k * back_over(0.0 - e.y / e.k - (b.1 - h / 2.0 / e.k), (h - e.y) / e.k - (b.3 + h / 2.0 / e.k))
+}
+priv fn back_over(lo: f32, hi: f32) -> f32 { if hi > lo { (lo + hi) / 2.0 } else if lo < 0.0 { lo } else { std.num.max<f32>(hi, 0.0) } }
+
+/// All of it seen; a few small tables no closer than 1.2.
+pub fn Eye.fit(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32) {
+    let .Some(b) = round_all(cards) else { return }
+    e.k = std.num.min<f32>(1.2, fit_scale(cards, w, h))
+    e.x = (w - (b.2 - b.0) * e.k) / 2.0 - b.0 * e.k
+    e.y = (h - (b.3 - b.1) * e.k) / 2.0 - b.1 * e.k
+    e.keep(cards, w, h)
+}
+
+/// A card in the middle, near enough to read, its head a third down.
+pub fn Eye.show(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32, card: CardAt, head: f32) {
+    e.k = std.num.clamp<f32>(e.k, 0.9, EYE_MOST)
+    e.x = w / 2.0 - (card.x + card.w / 2.0) * e.k
+    e.y = h / 3.0 - (card.y + head) * e.k
+    e.keep(cards, w, h)
+}
+
+/// The small map: where it is in the view, how small, and the point of the diagram at its corner.
+@derive(Copy, Eq, Show)
+pub struct Small { pub at: CardAt, pub k: f32, pub x: f32, pub y: f32 }
+
+/// None without cards, or in a small view.
+pub fn minimap(cards: Vec<CardAt>, w: f32, h: f32, most_w: f32, most_h: f32, pad: f32) -> Option<Small> {
+    if w < 360.0 || h < 260.0 { return .None }
+    let .Some(b) = round_all(cards) else { return .None }
+    let m = 0.04 * std.num.max<f32>(b.2 - b.0, b.3 - b.1)
+    let (wide, high) = (b.2 - b.0 + 2.0 * m, b.3 - b.1 + 2.0 * m)
+    let k = std.num.min<f32>(most_w / std.num.max<f32>(wide, 1.0), most_h / std.num.max<f32>(high, 1.0))
+    .Some(Small { at: CardAt { x: w - pad - wide * k, y: h - pad - high * k, w: wide * k, h: high * k }, k, x: b.0 - m, y: b.1 - m })
+}
+
+/// The view with that point of the small map in its middle.
+pub fn Eye.look_at(mut e: Eye, cards: Vec<CardAt>, w: f32, h: f32, m: Small, x: f32, y: f32) {
+    let cx = m.x + (std.num.clamp<f32>(x, m.at.x, m.at.x + m.at.w) - m.at.x) / m.k
+    let cy = m.y + (std.num.clamp<f32>(y, m.at.y, m.at.y + m.at.h) - m.at.y) / m.k
+    e.x = w / 2.0 - cx * e.k
+    e.y = h / 2.0 - cy * e.k
+    e.keep(cards, w, h)
+}
+
+// ---- what's said and found
+
+/// What Find finds, in any case: a table (its name: None) or one of its columns, by number.
+pub fn tables_like(tables: Vec<wire.DbTable>, q: str) -> Vec<(u64, Option<u64>)> {
+    let want = q.trim().lower()
+    let out: Vec<(u64, Option<u64>)> = []
+    if want == "" { return out }
+    for i in 0..tables.len() {
+        if tables[i].name.lower().contains(want) { out.push((i, .None)) }
+        for k in 0..tables[i].columns.len() { if tables[i].columns[k].name.lower().contains(want) { out.push((i, .Some(k))) } }
+    }
+    out
+}
+
+/// Database, schema, tables, foreign keys, read-only, and how long a fresh read took.
+pub fn diagram_summary(database: str, schema: str, tables: u64, links: u64, took: f64) -> str {
+    let part: Vec<str> = [database.clone(), schema.clone(), words.databases.tables("${tables}"), words.databases.foreign_keys(links), words.databases.read_only()]
+    if took > 0.0 { part.push(words.databases.read_in(fixed(took, 2))) }
+    std.text.join(part, " · ")
+}
+
+/// A table's first rows: its columns, in the table's order, and each row's cells: the text, and whether it's null.
+pub fn rows_read(table: wire.DbTable, rows: Vec<str>) -> (Vec<str>, Vec<Vec<(str, bool)>>) {
+    let read: Vec<Vec<(str, (str, bool))>> = []
+    for r in rows {
+        let one: Vec<(str, (str, bool))> = []
+        let c = std.json.Cursor.new(r)
+        while db_field(mut c) is .Some(f) { one.push((try { f.key_str()? } catch { _ => "" }, cell_text(f.value))) }
+        read.push(move one)
+    }
+    let cols = [c.name.clone() for c in table.columns if read.any(|r| r.any(|x| x.0 == c.name))]
+    if cols.len() == 0 && read.len() > 0 { for x in read[0] { cols.push(x.0.clone()) } }
+    let cells: Vec<Vec<(str, bool)>> = []
+    for r in read {
+        let line: Vec<(str, bool)> = []
+        for c in cols { line.push(if r.find_index(|x| x.0 == c) is .Some(k) { (r[k].1.0.clone(), r[k].1.1) } else { (words.databases.null(), true) }) }
+        cells.push(move line)
+    }
+    (cols, cells)
+}
+
+priv fn db_field(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }
+
+/// NULL, a text as it is, anything else as JSON; cut at 120 letters.
+priv fn cell_text(c: std.json.Cursor) -> (str, bool) {
+    if wire.null(c) { return (words.databases.null(), true) }
+    let text = match try { c.kind()? } catch { _ => .Null } { .Str => wire.str_of(c), _ => wire.raw_of(c) }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len && n < 120 { at += 1; while at < text.len && text.byte(at) >= 0x80 && text.byte(at) < 0xc0 { at += 1 }; n += 1 }
+    (if at < text.len { "${text[0..at]}…" } else { text }, false)
+}

@@ -1,0 +1,24 @@
+namespace record
+
+fn after(text: str, o: Org) -> str { if o is .Put { from, to, put, .. } { "${text[0..from]}${put}${text[to..text.len]}" } else { "${o}" } }
+
+test "a heading goes past its sibling, all under it with it" {
+    let text = "# One\nbody\n## In it\n\n# Two\nmore\n"
+    let o = org(text, 2, 2, 2, .Down, false)
+    assert after(text, o) == "# Two\nmore\n\n# One\nbody\n## In it\n"
+    if o is .Put { caret, .. } { assert after(text, o)[caret..caret + 3] == "One" }
+    let two = "# One\nbody\n# Two\nmore"
+    assert after(two, org(two, 13, 13, 13, .Up, false)) == "# Two\nmore\n# One\nbody"
+    assert org(two, 0, 0, 0, .Up, false) == .Stay
+    assert org("plain", 0, 0, 0, .Up, false) == .Not
+    assert org("```\n# not one\n```", 6, 6, 6, .Down, false) == .Not
+}
+
+test "a heading's level, one to six, and its children's with Shift" {
+    let text = "# Top\ntext\n## Sub\n# Next"
+    assert after(text, org(text, 0, 0, 0, .Right, false)) == "## Top\ntext\n## Sub\n# Next"
+    assert after(text, org(text, 0, 0, 0, .Right, true)) == "## Top\ntext\n### Sub\n# Next"
+    assert after(text, org(text, 0, 18, 18, .Right, false)) == "## Top\ntext\n### Sub\n# Next"
+    assert org(text, 0, 0, 0, .Left, false) == .Stay
+    assert org(text, 7, 7, 7, .Left, false) == .Not
+}

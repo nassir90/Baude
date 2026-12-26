@@ -1,0 +1,481 @@
+/// The wire's rules, judged on lines as they're written: what a host sends has no null where the schema lets none be
+/// (`unnulled`), a line it's sent is a request it knows (`not_a_request`), and what a tool sends is the schema's
+/// (`stranger`). Said word for word as the Rust host says it (baude-wire's unnull.rs, and serde's errors): agents read them.
+namespace daemon.schema
+
+@derive(Copy, Eq) pub enum Shape { Any, Text, Whole, Number, Flag, Nothing, Struct, Open, Map, List, Tuple, Word, Either, Same }
+pub struct Node { pub shape: Shape, pub name: str, pub a: u32, pub b: u32, pub null: bool }
+pub struct Member { pub key: str, pub node: u32, pub must: bool }
+pub struct See { pub entity: u32, pub list: u32, pub map: u32 }
+pub struct Entity { pub name: str, pub a: u32, pub b: u32 }
+pub struct Prop { pub key: str, pub see: u32, pub null: bool }
+pub struct Op { pub op: str, pub node: u32, pub a: u32, pub b: u32 }
+
+/// Where an op is among OPS.
+fn op_at(op: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = OPS.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at: view str = OPS[mid].op
+        if at == op { return .Some(mid) }
+        if at < op { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Is it an op a host takes?
+pub fn is_request(op: str) -> bool { if op_at(op) is .Some(at) { OPS[at].node != 0 } else { false } }
+
+/// Is it an op of the schema's, asked or said?
+pub fn known(op: str) -> bool { op_at(op).is_some() }
+
+fn kind_of(c: std.json.Cursor) -> std.json.Kind { try { c.kind()? } catch { _ => .Null } }
+fn raw_of(c: std.json.Cursor) -> [u8] from { c } { try { c.raw()? } catch { _ => b"" } }
+fn field_of(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }
+fn item_of(mut c: std.json.Cursor) -> Option<std.json.Cursor> { try { c.next_elem()? } catch { _ => .None } }
+fn key_of(f: std.json.Field) -> str { try { f.key_str()? } catch { _ => "" } }
+
+/// The text of the line's own field, `.None` if it has none or it's something else.
+pub fn field_text(line: str, key: str) -> Option<str> {
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return .None }
+    let got: Option<std.json.Cursor> = try { c.get_field(key)? } catch { _ => .None }
+    let v = got?
+    if !(kind_of(v) is .Str) { return .None }
+    try { .Some(v.as_str()?) } catch { _ => .None }
+}
+
+// ---- nulls left out
+
+struct Cut { from: u64, to: u64 }
+
+/// Where "null" is written in a line, so what holds none isn't gone into.
+fn nulls_in(line: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < line.len {
+        let found = std.bytes.find(line, at, line.len, b"null")
+        if found >= line.len { break }
+        out.push(found)
+        at = found + 4
+    }
+    out
+}
+
+fn any_in(nulls: [u64], from: u64, to: u64) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = nulls.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if nulls[mid] < from { lo = mid + 1 } else { hi = mid }
+    }
+    lo < nulls.len && nulls[lo] < to
+}
+
+fn prop_of(f: std.json.Field, a: u32, b: u32) -> Option<u64> {
+    for i in a.to_u64()..b.to_u64() { if f.key_eq(PROPS[i].key) { return .Some(i) } }
+    .None
+}
+
+/// Where the next thing of a list or object starts, past the comma and blanks after what ended at `end`.
+fn next_at(line: [u8], end: u64) -> u64 {
+    let at = std.json.skip_ws(line, end)
+    if at < line.len && line[at] == ',' { std.json.skip_ws(line, at + 1) } else { at }
+}
+
+/// Where a member's value is, the one before it (or the brace) having ended at `end`.
+fn place(line: [u8], end: u64, f: std.json.Field) -> (u64, u64) {
+    let colon = std.json.skip_ws(line, next_at(line, end) + f.key_raw.len + 2)
+    let from = std.json.skip_ws(line, colon + 1)
+    (from, from + raw_of(f.value).len)
+}
+
+/// Members cut out of an object as it's gone through: each with its comma.
+struct Cutting { kept: bool, end: u64, open: Option<u64> }
+
+/// The member whose value ends at `to`, kept or not.
+fn Cutting.at(mut g: Cutting, line: [u8], to: u64, keep: bool, mut cuts: Vec<Cut>) {
+    // (its key starts past the brace or comma, and the blanks after it)
+    let start = next_at(line, g.end)
+    if keep {
+        if g.open is .Some(o) { cuts.push(Cut { from: o, to: start }); g.open = .None }
+        g.kept = true
+    } else if g.kept {
+        cuts.push(Cut { from: g.end, to })
+    } else if g.open.is_none() { g.open = .Some(start) }
+    g.end = to
+}
+
+fn Cutting.close(g: Cutting, mut cuts: Vec<Cut>) { if g.open is .Some(o) { cuts.push(Cut { from: o, to: g.end }) } }
+
+/// `c`, which is at `from`, gone through for the nulls its closed entities can't hold.
+fn inner(line: [u8], c: std.json.Cursor, from: u64, see: u32, nulls: [u64], mut cuts: Vec<Cut>) {
+    if see == 0 || !any_in(nulls, from, from + raw_of(c).len) { return }
+    let at = see.to_u64()
+    let kind = kind_of(c)
+    let it = c
+    if SEES[at].entity != 0 {
+        if !(kind is .Object) { return }
+        let e = SEES[at].entity.to_u64()
+        let a = ENTITIES[e].a
+        let b = ENTITIES[e].b
+        let strict = false
+        let look = c
+        while field_of(mut look) is .Some(f) {
+            if kind_of(f.value) is .Null { if prop_of(f, a, b) is .Some(p) { if !PROPS[p].null { strict = true; break } } }
+        }
+        let g = Cutting { kept: false, end: from + 1, open: .None }
+        while field_of(mut it) is .Some(f) {
+            let p = prop_of(f, a, b)
+            let keep = !(strict && kind_of(f.value) is .Null && !(if p is .Some(i) { PROPS[i].null } else { false }))
+            let (at_value, to) = place(line, g.end, f)
+            g.at(line, to, keep, mut cuts)
+            if keep { if p is .Some(i) { inner(line, f.value, at_value, PROPS[i].see, nulls, mut cuts) } }
+        }
+        g.close(mut cuts)
+        return
+    }
+    if kind is .Array && SEES[at].list != 0 {
+        let end = from + 1
+        while item_of(mut it) is .Some(v) {
+            let start = next_at(line, end)
+            inner(line, v, start, SEES[at].list, nulls, mut cuts)
+            end = start + raw_of(v).len
+        }
+    } else if kind is .Object && SEES[at].map != 0 {
+        let end = from + 1
+        while field_of(mut it) is .Some(f) {
+            let (start, to) = place(line, end, f)
+            inner(line, f.value, start, SEES[at].map, nulls, mut cuts)
+            end = to
+        }
+    }
+}
+
+/// The line without the fields given as null that the schema doesn't let be null, its own and its closed entities';
+/// `.None` when there's none, so a big line that's right is never copied.
+pub fn unnulled(line: str) -> Option<str> {
+    let bytes: [u8] = line
+    let nulls = nulls_in(bytes)
+    if nulls.len() == 0 { return .None }
+    let it = std.json.Cursor.new(line)
+    if !(kind_of(it) is .Object) { return .None }
+    let op = op_at(field_text(line, "op")?)?
+    let cuts: Vec<Cut> = []
+    let g = Cutting { kept: false, end: std.json.skip_ws(bytes, 0) + 1, open: .None }
+    while field_of(mut it) is .Some(f) {
+        let (from, to) = place(bytes, g.end, f)
+        if !any_in(nulls, from, to) { g.at(bytes, to, true, mut cuts); continue }
+        let p = prop_of(f, OPS[op].a, OPS[op].b)
+        let keep = !(kind_of(f.value) is .Null) || (if p is .Some(i) { PROPS[i].null } else { false })
+        g.at(bytes, to, keep, mut cuts)
+        if keep { if p is .Some(i) { inner(bytes, f.value, from, PROPS[i].see, nulls, mut cuts) } }
+    }
+    g.close(mut cuts)
+    if cuts.len() == 0 { return .None }
+    cuts.sort_by { (a: Cut, b: Cut) -> Ordering => a.from.cmp(b.from) }
+    let out = ""
+    let at: u64 = 0
+    for cut in cuts {
+        if cut.from < at { continue }
+        out.push(line[at..cut.from])
+        at = cut.to
+    }
+    out.push(line[at..line.len])
+    .Some(out)
+}
+
+// ---- what isn't the schema's
+
+/// What of a value isn't the schema's: a field a closed entity in it doesn't have.
+fn strange(c: std.json.Cursor, see: u32) -> Option<str> {
+    if see == 0 { return .None }
+    let at = see.to_u64()
+    let kind = kind_of(c)
+    let it = c
+    if SEES[at].entity != 0 {
+        if !(kind is .Object) { return .None }
+        let e = SEES[at].entity.to_u64()
+        let a = ENTITIES[e].a
+        let b = ENTITIES[e].b
+        if first_extra(c, a, b) is .Some(k) { return .Some(".$k: ${ENTITIES[e].name} has no such field") }
+        for i in a.to_u64()..b.to_u64() {
+            let look = c
+            while field_of(mut look) is .Some(f) {
+                if !f.key_eq(PROPS[i].key) || kind_of(f.value) is .Null { continue }
+                if strange(f.value, PROPS[i].see) is .Some(bad) { return .Some(".${PROPS[i].key}$bad") }
+            }
+        }
+        return .None
+    }
+    if SEES[at].list != 0 {
+        if !(kind is .Array) { return .None }
+        let n: u64 = 0
+        while item_of(mut it) is .Some(v) {
+            if strange(v, SEES[at].list) is .Some(bad) { return .Some("[$n]$bad") }
+            n += 1
+        }
+    } else if SEES[at].map != 0 && kind is .Object {
+        while field_of(mut it) is .Some(f) {
+            if strange(f.value, SEES[at].map) is .Some(bad) { return .Some("[${daemon.debug(key_of(f))}]$bad") }
+        }
+    }
+    .None
+}
+
+fn first_extra(c: std.json.Cursor, a: u32, b: u32) -> Option<str> {
+    let least: Option<str> = .None
+    let it = c
+    while field_of(mut it) is .Some(f) {
+        if prop_of(f, a, b).is_some() { continue }
+        let k = key_of(f)
+        let less = if least is .Some(l) { k < l } else { true }
+        if less { least = .Some(move k) }
+    }
+    least
+}
+
+/// What of a message isn't the schema's (its op, a field), `.None` when it's all right.
+pub fn stranger(line: str) -> Option<str> {
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return .Some("not an object") }
+    let named = field_text(line, "op")
+    let found: Option<u64> = if named is .Some(op) { op_at(op) } else { .None }
+    let .Some(at) = found else {
+        let got: Option<std.json.Cursor> = try { c.get_field("op")? } catch { _ => .None }
+        let said = if got is .Some(v) { std.text.from_utf8_lossy(raw_of(v)) } else { "null" }
+        return .Some("no op $said in the schema")
+    }
+    let op: view str = OPS[at].op
+    if first_extra(c, OPS[at].a, OPS[at].b) is .Some(k) { return .Some("$op.$k: $op has no such field") }
+    let it = c
+    while field_of(mut it) is .Some(f) {
+        if kind_of(f.value) is .Null { continue }
+        if prop_of(f, OPS[at].a, OPS[at].b) is .Some(p) {
+            if strange(f.value, PROPS[p].see) is .Some(bad) { return .Some("$op.${PROPS[p].key}$bad") }
+        }
+    }
+    .None
+}
+
+// ---- a request read
+
+/// Why a line isn't a request a host knows: its op is no request's, or its fields aren't that request's.
+pub enum NotARequest { UnknownOp { said: str }, Invalid { said: str } }
+
+/// `.None` for a request; else why it isn't one, as the Rust host says it (`no request "x"`, ``op: missing field `y` ``).
+pub fn not_a_request(line: str) -> Option<NotARequest> {
+    let op = field_text(line, "op") ?? ""
+    let node: u32 = if op_at(op) is .Some(at) { OPS[at].node } else { 0 }
+    if node == 0 { return .Some(.UnknownOp { said: "no request ${daemon.debug(op)}" }) }
+    if wrong(std.json.Cursor.new(line), node) is .Some(why) { return .Some(.Invalid { said: "$op: $why" }) }
+    .None
+}
+
+/// What's there, as serde names it when it's not what it wants.
+fn unexpected(c: std.json.Cursor) -> str {
+    match kind_of(c) {
+        .Null => "null",
+        .Bool => "boolean `${std.text.from_utf8_lossy(raw_of(c))}`",
+        .Number => "number",
+        .Str => "string ${daemon.debug(try { c.as_str()? } catch { _ => "" })}",
+        .Array => "sequence",
+        .Object => "map",
+    }
+}
+
+fn not_a(c: std.json.Cursor, wanted: str) -> Option<str> { .Some("invalid type: ${unexpected(c)}, expected $wanted") }
+
+/// Why a value isn't of a kind, `.None` when it is.
+fn wrong(c: std.json.Cursor, node: u32) -> Option<str> {
+    let at = node.to_u64()
+    let kind = kind_of(c)
+    if NODES[at].null && kind is .Null { return .None }
+    let a = NODES[at].a
+    let b = NODES[at].b
+    match NODES[at].shape {
+        .Any => .None,
+        .Same => wrong(c, a),
+        .Text => if kind is .Str { .None } else { not_a(c, "a string") },
+        .Flag => if kind is .Bool { .None } else { not_a(c, "a boolean") },
+        .Nothing => if kind is .Null { .None } else { not_a(c, "unit") },
+        .Number => if kind is .Number { .None } else { not_a(c, "a JSON number") },
+        .Whole => {
+            if !(kind is .Number) { return not_a(c, "a JSON number") }
+            for d in raw_of(c) { if !(d >= '0' && d <= '9' || d == '-') { return .Some("expected a JSON integer") } }
+            .None
+        }
+        .List => {
+            if !(kind is .Array) { return not_a(c, "a sequence") }
+            let it = c
+            while item_of(mut it) is .Some(v) { if wrong(v, a) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Tuple => {
+            let size = (b - a).to_u64()
+            if !(kind is .Array) { return not_a(c, "a tuple of size $size") }
+            let it = c
+            let n: u64 = 0
+            while item_of(mut it) is .Some(v) {
+                if n < size { if wrong(v, KIDS[a.to_u64() + n]) is .Some(why) { return .Some(why) } }
+                n += 1
+            }
+            if n < size { .Some("invalid length $n, expected a tuple of size $size") }
+            else if n > size { .Some("invalid length $n, expected fewer elements in array") }
+            else { .None }
+        }
+        .Map => {
+            if !(kind is .Object) { return not_a(c, "a map") }
+            let it = c
+            while field_of(mut it) is .Some(f) { if wrong(f.value, a) is .Some(why) { return .Some(why) } }
+            .None
+        }
+        .Word => {
+            if kind is .Object {
+                let it = c
+                let n: u64 = 0
+                while field_of(mut it) is .Some(_) { n += 1 }
+                if n != 1 { return .Some("invalid value: map, expected map with a single key") }
+                return not_a(c, "string or map")
+            }
+            if !(kind is .Str) { return not_a(c, "string or map") }
+            let word = try { c.as_str()? } catch { _ => "" }
+            for i in a.to_u64()..b.to_u64() { if WORDS[i] == word { return .None } }
+            .Some("unknown variant `$word`, ${one_of(a.to_u64(), b.to_u64())}")
+        }
+        .Either => {
+            for i in a.to_u64()..b.to_u64() { if wrong(c, KIDS[i]).is_none() { return .None } }
+            .Some("data did not match any variant of untagged enum ${NODES[at].name}")
+        }
+        .Struct | .Open => {
+            if kind is .Array && NODES[at].shape is .Struct { return row_wrong(c, at) }
+            if !(kind is .Object) { return not_a(c, "struct ${NODES[at].name}") }
+            let it = c
+            while field_of(mut it) is .Some(f) {
+                for i in a.to_u64()..b.to_u64() {
+                    if !f.key_eq(FIELDS[i].key) { continue }
+                    if wrong(f.value, FIELDS[i].node) is .Some(why) { return .Some(why) }
+                    break
+                }
+            }
+            for i in a.to_u64()..b.to_u64() {
+                if !FIELDS[i].must { continue }
+                let has = false
+                let look = c
+                while field_of(mut look) is .Some(f) { if f.key_eq(FIELDS[i].key) { has = true; break } }
+                if !has { return .Some("missing field `${FIELDS[i].key}`") }
+            }
+            .None
+        }
+    }
+}
+
+/// A struct given as a list of its fields' values, which serde takes too.
+fn row_wrong(c: std.json.Cursor, at: u64) -> Option<str> {
+    let a = NODES[at].a.to_u64()
+    let size = NODES[at].b.to_u64() - a
+    let it = c
+    let n: u64 = 0
+    while item_of(mut it) is .Some(v) {
+        if n < size { if wrong(v, FIELDS[a + n].node) is .Some(why) { return .Some(why) } }
+        n += 1
+    }
+    if n < size { .Some("invalid length $n, expected struct ${NODES[at].name} with $size element${if size == 1 { "" } else { "s" }}") }
+    else if n > size { .Some("invalid length $n, expected fewer elements in array") }
+    else { .None }
+}
+
+fn one_of(a: u64, b: u64) -> str {
+    if b - a == 1 { return "expected `${WORDS[a]}`" }
+    if b - a == 2 { return "expected `${WORDS[a]}` or `${WORDS[a + 1]}`" }
+    let out = "expected one of "
+    for i in a..b {
+        if i > a { out.push(", ") }
+        out.push("`")
+        out.push(WORDS[i])
+        out.push("`")
+    }
+    out
+}
+
+// ---- a value of one of the schema's types
+
+/// The type of that name (`Task`, `InboxButton`, `TaskReply`); a name the schema hasn't is a mistake of ours.
+pub fn named(name: str) -> u32 {
+    for i in 0..NODES.len {
+        if NODES[i].name == name && !NODES[i].null { return i.to_u32() }
+    }
+    assert false
+    0
+}
+
+/// The plain type of that shape: a text, a flag, a number.
+pub fn plain(shape: Shape) -> u32 {
+    for i in 0..NODES.len { if NODES[i].shape == shape && !NODES[i].null { return i.to_u32() } }
+    0
+}
+
+/// Why a value isn't of that type, as serde says it; `.None` when it is.
+pub fn misfit(v: std.json.Value, node: u32) -> Option<str> {
+    let line = v.encode()
+    wrong(std.json.Cursor.new(line), node)
+}
+
+/// A value of that type as the Rust host has it once it's read: a struct's fields in the schema's order, without those it
+/// doesn't know; a map's in order of key.
+pub fn fitted(v: std.json.Value, node: u32) -> std.json.Value {
+    let at = node.to_u64()
+    if v is .Null { return .Null }
+    let a = NODES[at].a
+    let b = NODES[at].b
+    match NODES[at].shape {
+        .Same => fitted(v, a),
+        .List => {
+            let .List { items } = v else { return v.clone() }
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(fitted(items.get(i), a)) }
+            daemon.js.list(move out)
+        }
+        .Tuple => {
+            let .List { items } = v else { return v.clone() }
+            let out: Vec<std.json.Value> = []
+            for i in 0..items.len() { out.push(fitted(items.get(i), KIDS[a.to_u64() + i])) }
+            daemon.js.list(move out)
+        }
+        .Map => {
+            let .Object { keys, values } = v else { return v.clone() }
+            let out: Vec<(str, std.json.Value)> = []
+            for i in 0..keys.len() { out.push((keys.get(i).clone(), fitted(values.get(i), a))) }
+            out.sort_by { (x: (str, std.json.Value), y: (str, std.json.Value)) -> Ordering => x.0.cmp(y.0) }
+            daemon.js.obj(move out)
+        }
+        .Either => {
+            for i in a.to_u64()..b.to_u64() { if misfit(v, KIDS[i]).is_none() { return fitted(v, KIDS[i]) } }
+            v.clone()
+        }
+        .Struct | .Open => {
+            let .Object { keys, values } = v else { return v.clone() }
+            let out: Vec<(str, std.json.Value)> = []
+            for i in a.to_u64()..b.to_u64() {
+                if v.get_view(FIELDS[i].key) is .Some(m) { out.push((FIELDS[i].key.clone(), fitted(m, FIELDS[i].node))) }
+            }
+            if NODES[at].shape is .Open {
+                let rest: Vec<(str, std.json.Value)> = []
+                for k in 0..keys.len() {
+                    let ours = false
+                    for i in a.to_u64()..b.to_u64() { if FIELDS[i].key == keys.get(k) { ours = true } }
+                    if !ours { rest.push((keys.get(k).clone(), values.get(k).clone())) }
+                }
+                rest.sort_by { (x: (str, std.json.Value), y: (str, std.json.Value)) -> Ordering => x.0.cmp(y.0) }
+                for r in move rest { out.push(move r) }
+            }
+            daemon.js.obj(move out)
+        }
+        .Any | .Text | .Whole | .Number | .Flag | .Nothing | .Word => v.clone(),
+    }
+}
+
+/// An object of anything, and a list of anything.
+pub fn any_map() -> u32 { for i in 0..NODES.len { if NODES[i].shape is .Map && !NODES[i].null && NODES[NODES[i].a.to_u64()].shape is .Any { return i.to_u32() } }; 0 }
+pub fn any_list() -> u32 { for i in 0..NODES.len { if NODES[i].shape is .List && !NODES[i].null { return i.to_u32() } }; 0 }

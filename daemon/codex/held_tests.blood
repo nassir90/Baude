@@ -1,0 +1,67 @@
+namespace daemon.codex
+
+priv fn thread_in(mode: str, within: Within) -> Wire { .Codex { thread: Thread.of(Start { cwd: "/w", model: "codex/o3", mode: mode.clone(), within, writable: ["/mem"] }) } }
+
+/// What a chat's sent as it opens and starts a turn, Codex saying it has `sandbox`.
+priv fn run_in(mode: str, within: Within, sandbox: str, mut io: Io) -> str {
+    let w = thread_in(mode, within)
+    w.start(mut io, 1.0)
+    w.input("{\"type\":\"user\",\"message\":{\"content\":\"go\"}}", mut io, 1.0)
+    w.out("{\"id\":1,\"result\":{}}", mut io, 1.0)
+    w.out("{\"id\":2,\"result\":{\"thread\":{\"id\":\"t\"},\"sandbox\":$sandbox}}", mut io, 1.0)
+    w.input("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"bypassPermissions\"}}", mut io, 1.0)
+    w.out("{\"id\":9,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"command\":\"id\",\"itemId\":\"i\"}}", mut io, 1.0)
+    std.text.join(io.write, "\n")
+}
+
+test "a sandbox a policy demands is Codex's own, whatever the chat's mode, and nothing's approved out of it" {
+    for mode in ["default", "auto", "bypassPermissions"] {
+        let io = Io.new()
+        let sent = run_in(mode, .Workspace, "{\"type\":\"workspaceWrite\",\"networkAccess\":false}", mut io)
+        assert !io.kill
+        assert sent.contains("\"sandbox\":\"workspace-write\"")
+        assert sent.contains("\"writable_roots\":[\"/mem\"],\"network_access\":false,\"exclude_tmpdir_env_var\":true,\"exclude_slash_tmp\":true")
+        assert sent.contains("\"sandboxPolicy\":{\"type\":\"workspaceWrite\",\"writableRoots\":[\"/mem\"],\"networkAccess\":false,\"excludeTmpdirEnvVar\":true,\"excludeSlashTmp\":true}")
+        assert sent.contains("\"approvalPolicy\":\"never\"") && !sent.contains("on-request")
+        assert !sent.contains("ull-access") && !sent.contains("dangerFullAccess")
+        assert sent.contains("{\"id\":9,\"result\":{\"decision\":\"decline\"}}")
+    }
+    let io = Io.new()
+    let sent = run_in("bypassPermissions", .ReadOnly, "{\"type\":\"readOnly\"}", mut io)
+    assert sent.contains("\"sandbox\":\"read-only\"") && sent.contains("\"sandboxPolicy\":{\"type\":\"readOnly\",\"networkAccess\":false}")
+    assert !sent.contains("on-request")
+}
+
+test "a thread that isn't held as demanded, or doesn't say, isn't run" {
+    for said in ["{\"type\":\"dangerFullAccess\"}", "{\"type\":\"workspaceWrite\",\"networkAccess\":true}", "null"] {
+        let io = Io.new()
+        let sent = run_in("default", .Workspace, said, mut io)
+        assert io.kill
+        assert !sent.contains("turn/start")
+    }
+    let loose = Io.new()
+    let _ = run_in("default", .ReadOnly, "{\"type\":\"workspaceWrite\"}", mut loose)
+    assert loose.kill
+}
+
+test "what it really has is said back: as it opens, then as each turn's taken" {
+    let w = thread_in("bypassPermissions", .Free)
+    let io = Io.new()
+    w.start(mut io, 1.0)
+    w.out("{\"id\":1,\"result\":{}}", mut io, 1.0)
+    w.out("{\"id\":2,\"result\":{\"thread\":{\"id\":\"t\"},\"sandbox\":{\"type\":\"dangerFullAccess\"}}}", mut io, 1.0)
+    let .Some(open) = io.sandbox else { assert false; return }
+    assert open.on == .Some(false) && open.by == "Codex"
+    w.input("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":\"default\"}}", mut io, 1.0)
+    w.input("{\"type\":\"user\",\"message\":{\"content\":\"go\"}}", mut io, 1.0)
+    io.sandbox = .None
+    w.out("{\"id\":3,\"result\":{}}", mut io, 1.0)
+    let .Some(turn) = io.sandbox else { assert false; return }
+    assert turn.on == .Some(true) && turn.why == "Writes only in its folder"
+}
+
+test "agy and pi are refused where a sandbox is demanded, and one that isn't known is the strictest" {
+    assert unheld(.Free, "Antigravity") == ""
+    assert unheld(.ReadOnly, "Antigravity") == "Antigravity has no sandbox, and Baude Write starts only sandboxed chats"
+    assert within(.Unknown) == .ReadOnly && within(.None) == .Free
+}

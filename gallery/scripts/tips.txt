@@ -1,0 +1,17 @@
+# page tips
+wait 200
+at Sidebar on
+wait 300
+lack kit
+wait 300
+at Menu
+wait 60
+down
+wait 60
+up
+key escape
+to 300 500
+wait 700
+press All hosts
+to 950 340
+wait 800

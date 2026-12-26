@@ -1,0 +1,28 @@
+namespace daemon.codex
+
+priv fn v(text: str) -> std.json.Value { daemon.js.parse(text) ?? .Null }
+
+priv fn shown(name: str, args: str) -> str { let (n, i) = to_claude(name, v(args)); "$n ${daemon.js.line_of(i)}" }
+
+priv fn back(name: str, input: str, was: str) -> str { daemon.js.line_of(from_claude(name, v(input), v(was))) }
+
+test "pi's calls read as Claude's" {
+    assert shown("bash", "{\"command\":\"ls\",\"timeout\":5}") == "Bash {\"command\":\"ls\"}"
+    assert shown("read", "{\"path\":\"/a\",\"offset\":null,\"limit\":3}") == "Read {\"file_path\":\"/a\",\"limit\":3}"
+    assert shown("edit", "{\"path\":\"/a\",\"edits\":[{\"oldText\":\"x\",\"newText\":\"y\"}]}") == "Edit {\"file_path\":\"/a\",\"old_string\":\"x\",\"new_string\":\"y\"}"
+    assert shown("edit", "{\"path\":\"/a\",\"edits\":[{\"oldText\":\"x\",\"newText\":\"y\"},{\"oldText\":\"p\",\"newText\":\"q\"}]}") == "MultiEdit {\"file_path\":\"/a\",\"edits\":[{\"old_string\":\"x\",\"new_string\":\"y\"},{\"old_string\":\"p\",\"new_string\":\"q\"}]}"
+    assert shown("find", "{\"pattern\":\"*.rs\",\"path\":null}") == "Glob {\"pattern\":\"*.rs\"}"
+    assert shown("mcp__host__x", "{\"a\":1}") == "mcp__host__x {\"a\":1}" && shown("other", "null") == "other {}"
+    assert pi_tool("Glob") == "find" && pi_tool("WebSearch") == ""
+}
+
+test "answers go back as pi's" {
+    assert back("Edit", "{\"old_string\":\"x\",\"new_string\":\"z\"}", "{\"path\":\"/a\",\"edits\":[{\"oldText\":\"x\",\"newText\":\"y\"}]}") == "{\"path\":\"/a\",\"edits\":[{\"oldText\":\"x\",\"newText\":\"z\"}]}"
+    assert back("Bash", "{\"command\":\"pwd\"}", "{\"command\":\"ls\",\"timeout\":5}") == "{\"command\":\"pwd\",\"timeout\":5}"
+    assert back("Read", "null", "{\"path\":\"/a\"}") == "{\"path\":\"/a\"}"
+    assert back("Write", "{\"file_path\":\"/b\",\"content\":\"hi\"}", "{\"path\":\"/a\",\"content\":\"x\"}") == "{\"path\":\"/b\",\"content\":\"hi\"}"
+    // (what pi asked, shown as Claude's and allowed as it was)
+    let pi = "{\"path\":\"/a\",\"edits\":[{\"oldText\":\"1\",\"newText\":\"2\"},{\"oldText\":\"3\",\"newText\":\"4\"}]}"
+    let (name, input) = to_claude("edit", v(pi))
+    assert daemon.js.line_of(from_claude(name, input, v(pi))) == pi
+}

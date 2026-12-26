@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What a change would do to one person.",
+  "properties": {
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
+    },
+    "name": {
+      "type": "string",
+      "description": "Their name."
+    },
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The chat it's about (null: the host)."
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "That chat's title."
+    },
+    "was": {
+      "type": "string",
+      "description": "Their level now."
+    },
+    "now": {
+      "type": "string",
+      "description": "Their level after."
+    },
+    "gains": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What they could do that they can't now."
+    },
+    "loses": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What they couldn't do any more."
+    }
+  },
+  "required": [
+    "who",
+    "name",
+    "was",
+    "now"
+  ],
+  "additionalProperties": false
+}

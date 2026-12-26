@@ -1,0 +1,55 @@
+/// A schedule's times of day, on the host's own clock.
+namespace daemon.bots
+
+fn stamp_at(t: f64) -> std.time.Timestamp { std.time.Timestamp { ns: (t * 1000000000.0).to_i64() } }
+
+/// Seconds the host's clock is ahead of UTC at a time.
+fn ahead_at(secs: i64) -> i64 needs { std.sys.Clock } { try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: secs * 1000000000 })? } catch { _ => 0 } }
+
+/// When a local date and time is, UTC seconds. One the clocks skip is an hour on; one they have twice, the first.
+pub fn local_seconds(day: std.time.Date, hour: i64, minute: i64) -> i64 needs { std.sys.Clock } {
+    let civil = std.time.days_from_civil(day) * 86400 + hour * 3600 + minute * 60
+    let before = civil - ahead_at(civil - 86400)
+    if ahead_at(before) == civil - before { return before }
+    let after = civil - ahead_at(civil + 86400)
+    if ahead_at(after) == civil - after { after } else { before }
+}
+
+/// When a schedule fires next after a time: `every` minutes on, or the next time of day it's on.
+pub fn KeptTrigger.next_run(t: KeptTrigger, after: f64) -> f64 needs { std.sys.Clock } {
+    if t.every is .Some(n) { if n != 0 { return after + (n * 60).to_f64() } }
+    let at = t.at ?? "09:00"
+    let cut = daemon.place_of(at, ":") ?? 0
+    let hour = daemon.parse_int(at[0..cut].clone()) ?? 9
+    let minute = if cut + 1 < at.len { daemon.parse_int(at[cut + 1..].clone()) ?? 0 } else { 0i64 }
+    let days = (t.days ?? []).clone()
+    let from = after.floor().to_i64()
+    let today = std.time.at_offset(std.time.Timestamp { ns: from * 1000000000 }, ahead_at(from)).date
+    for ahead in 0i64..8i64 {
+        let day = std.time.add_days(today, ahead)
+        let when = local_seconds(day, hour, minute).to_f64()
+        if days.any(|d| d == weekday_n(day)) && when > after { return when }
+    }
+    after + 86400.0
+}
+
+/// When a schedule's next is due that was to be at `next`. The computer's clock may have gone back since that was worked out (it was
+/// a year ahead with a flat battery, say): then not when the old time comes again, but as from now. One that ran just before the clock
+/// was put right by a little doesn't run a second time for that.
+pub fn KeptTrigger.due_by(t: KeptTrigger, next: f64, now: f64) -> f64 needs { std.sys.Clock } {
+    let first = t.next_run(now)
+    if next > t.next_run(first) + 1.0 { first } else { next }
+}
+
+/// 0 for a Monday.
+fn weekday_n(d: std.time.Date) -> i64 {
+    match std.time.weekday(d) { .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6 }
+}
+
+/// A local time to the minute, as a schedule's event has it.
+fn iso_minutes(t: f64) -> str needs { std.sys.Clock } { let s = t.floor().to_i64(); std.time.format_civil(std.time.at_offset(stamp_at(t), ahead_at(s)), "%Y-%m-%dT%H:%M") }
+
+/// A time where the clock's so many seconds ahead of UTC.
+fn time_there(t: f64, offset: i64) -> str { std.time.format_civil(std.time.at_offset(stamp_at(t.floor()), offset), "%Y-%m-%d %H:%M:%S") }
+
+fn round3(x: f64) -> f64 { (x * 1000.0).round() / 1000.0 }

@@ -1,0 +1,42 @@
+namespace daemon.codex
+
+test "the gate lets one model's requests through at a time" {
+    let g = Gate {}
+    assert g.enter(1, "m1") && g.enter(2, "m1")
+    // (one for another waits for them to finish, and more for the one it has wait behind it)
+    assert !g.enter(3, "m2") && !g.enter(4, "m1")
+    assert g.leave(1, 10).len() == 0
+    assert g.leave(2, 20) == [3] && g.model == "m2"
+    assert g.leave(3, 30) == [4] && g.model == "m1"
+    assert g.leave(4, 40).len() == 0
+    assert !g.unload_if_idle(99, 60) && g.unload_if_idle(100, 60) && g.model == ""
+}
+
+test "one that goes while it waits lets the others through" {
+    let g = Gate {}
+    assert g.enter(1, "m1") && !g.enter(2, "m2") && !g.enter(3, "m1")
+    assert g.leave(2, 0) == [3]
+    assert !g.unload_if_idle(1000, 10)
+}
+
+test "how many tokens a chat's request holds, from the server's log" {
+    let f = Flights {}
+    f.start(1, "101")
+    assert daemon.js.line_of(f.of("101")) == "{\"prompt_tokens\":null,\"read\":0,\"sure\":true}"
+    f.line("INFO Generation queued: request=abc model=x prompt_tokens=1234 max=4096")
+    f.line("INFO Prefill progress: request=abc tokens=512/1234")
+    assert daemon.js.line_of(f.of("101")) == "{\"prompt_tokens\":1234,\"read\":512,\"sure\":true}"
+    // (two before the server says the first's: neither's sure)
+    f.start(2, "202")
+    f.start(3, "303")
+    f.line("Prefill started: request=def prompt_tokens=77")
+    f.line("Prefill completed: request=def prompt_tokens=77")
+    assert daemon.js.line_of(f.of("202")) == "{\"prompt_tokens\":77,\"read\":77,\"sure\":false}"
+    f.end(1)
+    assert daemon.js.line_of(f.of("101")) == "{}" && daemon.js.line_of(f.each()).contains("\"303\":")
+}
+
+test "whose a request is, by its path" {
+    assert gate_path("/c/12/v1/chat/completions?x") == ("12", "/v1/chat/completions?x") && gate_path("/c/x/v1") == ("", "/c/x/v1") && gate_path("/v1/models") == ("", "/v1/models")
+    assert generates("/v1/chat/completions/?a=1") && !generates("/v1/models")
+}

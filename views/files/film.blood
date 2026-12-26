@@ -1,0 +1,268 @@
+/// A film in the large view: it plays there from when it's in its place till it's left, over a bar with how far it is.
+/// Untyped: the shell's own requests and answers.
+namespace views.files
+
+struct Film {
+    /// What the shell calls it, and the number its frames come under.
+    id: str
+    slot: u32
+    /// Which of the view's it is.
+    item: u64
+    name: str
+    on: bool = true
+    muted: bool = false
+    failed: bool = false
+    at: f64 = 0.0
+    length: f64 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Another host's, read as it's played: how large it is (0: not known yet), which stretches of its bytes are here, in order, and whether it waits for more.
+    far: bool = false
+    size: i64 = 0
+    here: Vec<(i64, i64)> = []
+    waits: bool = false
+    /// Where along its line the pointer has it, not let go yet.
+    pulled: Option<f32> = .None
+}
+
+const FILM_BAR: f32 = 820.0
+const FILM_FOOT: f32 = 8.0
+const FILM_BUTTON: f32 = 28.0
+/// The longer side of its frames, at most.
+const FRAMES: f32 = 1920.0
+/// How much of another host's is asked for at once (the shell's PIECE).
+const A_PIECE: i64 = 524288
+
+fn film_call(mut s: views.Model, window: u32, f: Film, more: str) {
+    s.app.call(.Files, views.At { window }.tag("film ${f.id}"), .Play, "{\"id\":${client.quoted(f.id)},\"film\":${f.slot}${more}}")  // (untyped: the shell's own request)
+}
+
+/// Pictures that move by themselves are begun as they come into sight, and stopped once they've gone from it. Where nothing's to move a GIF
+/// stands as it is, and a film at its first picture.
+pub fn movers(mut s: views.Model) {
+    for n in s.kit.pictures.to_stop() { s.app.call(.Files, "moves ${n}", .Play, "{\"id\":\"moves ${n}\",\"film\":${n},\"stop\":true}") }  // (untyped: the shell's own request)
+    for b in s.kit.pictures.to_begin() {
+        if s.look.still && !s.kit.pictures.is_film(b.key) { s.kit.pictures.stuck(b.slot); continue }
+        let data = base64_of(s, b.key)
+        // (untyped: the shell's own request)
+        s.app.call(.Files, "moves ${b.slot}", .Play, "{\"id\":\"moves ${b.slot}\",\"film\":${b.slot},\"data\":${client.quoted(data)},\"loop\":true,\"mute\":true,\"pause\":${s.look.still},\"w\":${b.w},\"h\":${b.h},\"cut\":${b.cut}}")
+    }
+}
+
+fn moved(mut s: views.Model, said: str, r: client.Reply) {
+    let slot = try { std.num.parse_i64(said)?.to_u32() } catch { _ => return }
+    if r.error != "" { s.kit.pictures.stuck(slot); s.touch(.Files); return }
+    let c = std.json.Cursor.new(r.body)
+    s.kit.pictures.sized(slot, client.num_at(c, "w").to_f32(), client.num_at(c, "h").to_f32())
+}
+
+/// It stops, and its last frame is let go of.
+fn film_ends(mut s: views.Model, i: u64) {
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    s.areas.files.large[i].film = .None
+    s.kit.pictures.still(f.slot)
+    if !f.failed { film_call(mut s, s.areas.files.large[i].window, f, ",\"stop\":true") }
+    s.touch(.Files)
+}
+
+/// After a frame: the film in sight is begun once it's `there`, and one that was stepped away from stopped.
+fn film_goes(mut s: views.Model, i: u64, there: bool) -> bool {
+    let (window, at) = (s.areas.files.large[i].window, s.areas.files.large[i].at)
+    let item = s.areas.files.large[i].items[at].clone()
+    if s.areas.files.large[i].film is .Some(f) {
+        if f.item == at { return false }
+        film_ends(mut s, i)
+        return true
+    }
+    if !item.film || !there { return false }
+    // One thing plays at a time.
+    hush_films(mut s)
+    let _ = views.chat.paused(mut s, views.At { window })
+    let far = item.host != "" && item.path != ""
+    let f = Film { id: "film ${s.app.token()}", slot: FILMS + window, item: at, name: item.name.clone(), far, waits: far }
+    s.kit.pictures.live(f.slot, window.to_u64())
+    let size = stage_of(s.windows[s.window(views.At { window })].room, s.edges)
+    let wide = std.num.min<f32>(std.num.max<f32>(size.w, size.h) * 2.0, FRAMES).to_u64()
+    if far { want_piece(mut s, i, f, 0, A_PIECE) }
+    else { film_call(mut s, window, f, ",${if item.path != "" { "\"file\":${client.quoted(item.path)}" } else { "\"data\":${client.quoted(base64_of(s, item.key))}" }},\"wide\":${wide}") }
+    s.areas.files.large[i].film = .Some(f)
+    s.touch(.Files)
+    true
+}
+
+/// Some of another host's film asked of it.
+priv fn want_piece(mut s: views.Model, i: u64, f: Film, at: i64, most: i64) {
+    let item = s.areas.files.large[i].items[f.item].clone()
+    let ask = wire.ReadFile { path: .Some(item.path.clone()), limit: .Some(most), offset: .Some(at) }
+    if item.session != "" { ask.session = .Some(item.session.clone()) }
+    let _ = s.app.ask(item.host, .Files, views.At { window: s.areas.files.large[i].window }.tag("reel ${at} ${f.id}"), ask.write())
+}
+
+/// It came, or didn't: the first begins the film, and any other goes to it as it plays.
+fn piece_said(mut s: views.Model, said: str, r: client.Reply) {
+    let part = said.splitn(" ", 2)
+    let at = try { std.num.parse_i64(part[0])? } catch { _ => return }
+    if face_piece_said(mut s, part[1], at, r) { return }
+    let .Some(i) = film_at(s, part[1]) else { return }
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    let window = s.areas.files.large[i].window
+    let got = wire.File.read(std.json.Cursor.new(r.body))
+    let bad = r.error != "" || got.error != "" || got.data == ""
+    if f.size > 0 {
+        if !bad { s.areas.files.large[i].film = .Some(Film { here: with_stretch(f.here, at, at + bytes_in(got.data)), ..f.clone() }); s.touch(.Files) }
+        film_call(mut s, window, f, ",\"piece\":${at},${if bad { "\"failed\":true" } else { "\"data\":\"${got.data}\"" }}")
+        return
+    }
+    if bad { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); s.touch(.Files); return }
+    s.areas.files.large[i].items[f.item].weighs = got.size.to_u64()
+    film_call(mut s, window, f, ",\"far\":${client.quoted(f.name)},\"size\":${got.size},\"first\":\"${got.data}\",\"wide\":${FRAMES.to_u64()}")
+    s.areas.files.large[i].film = .Some(Film { size: got.size, here: with_stretch([], 0, bytes_in(got.data)), ..f })
+    s.touch(.Files)
+}
+
+/// How many bytes there are in some base64.
+priv fn bytes_in(data: str) -> i64 { data.len.to_i64() / 4 * 3 - (if data.ends_with("==") { 2 } else if data.ends_with("=") { 1 } else { 0 }) }
+
+/// Those stretches with one more, in order, each apart from the next.
+fn with_stretch(here: Vec<(i64, i64)>, from: i64, to: i64) -> Vec<(i64, i64)> {
+    let (a, b) = (from, to)
+    let out: Vec<(i64, i64)> = []
+    for x in here { if x.1 < a || x.0 > b { out.push(x) } else { a = std.num.min<i64>(a, x.0); b = std.num.max<i64>(b, x.1) } }
+    out.push((a, b))
+    out.sort_by(|x, y| if x.0 < y.0 { .Less } else if x.0 == y.0 { .Equal } else { .Greater })
+    out
+}
+
+/// Any that plays is paused.
+pub fn hush_films(mut s: views.Model) {
+    for i in 0..s.areas.files.large.len() { if s.areas.files.large[i].film is .Some(f) && f.on && !f.failed { film_turned(mut s, i) } }
+}
+
+/// It's paused, or goes on.
+fn film_turned(mut s: views.Model, i: u64) {
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    if f.failed { return }
+    if !f.on { let _ = views.chat.paused(mut s, views.At { window: s.areas.files.large[i].window }) }
+    film_call(mut s, s.areas.files.large[i].window, f, ",\"pause\":${f.on}")
+    s.areas.files.large[i].film = .Some(Film { on: !f.on, ..f })
+    s.touch(.Files)
+}
+
+fn film_did(mut s: views.Model, i: u64, move what: Do) {
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    if f.failed { return }
+    let window = s.areas.files.large[i].window
+    match what {
+        .Turn => { film_turned(mut s, i); return }
+        .Mute => { film_call(mut s, window, f, ",\"mute\":${!f.muted}"); s.areas.files.large[i].film = .Some(Film { muted: !f.muted, ..f }) }
+        .Along(far) => s.areas.files.large[i].film = .Some(Film { pulled: .Some(std.num.clamp<f32>(far, 0.0, 1.0)), ..f })
+        .Seek => {
+            let .Some(far) = f.pulled else { return }
+            let to = far.to_f64() * f.length
+            let said = ""
+            said.push_f64(to, 2)
+            film_call(mut s, window, f, ",\"at\":${said}")
+            s.areas.files.large[i].film = .Some(Film { pulled: .None, at: to, ..f })
+        }
+        .Unpull => s.areas.files.large[i].film = .Some(Film { pulled: .None, ..f })
+        _ => {}
+    }
+    s.touch(.Files)
+}
+
+fn film_at(s: views.Model, id: str) -> Option<u64> { s.areas.files.large.find_index(|l| l.film is .Some(f) && f.id == id) }
+
+/// The answer to one of those: how large it is, or why it can't be played.
+fn film_said(mut s: views.Model, id: str, r: client.Reply) {
+    let .Some(i) = film_at(s, id) else { return }
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    if r.error != "" { s.areas.files.large[i].film = .Some(Film { failed: true, on: false, ..f }); s.touch(.Files); return }
+    let c = std.json.Cursor.new(r.body)
+    let (w, h) = (client.num_at(c, "w").to_f32(), client.num_at(c, "h").to_f32())
+    if w > 0.0 && h > 0.0 { s.areas.files.large[i].film = .Some(Film { w, h, length: client.num_at(c, "length"), ..f }) }
+    s.touch(.Files)
+}
+
+/// What the shell says of it as it plays.
+fn film_heard(mut s: views.Model, h: client.Heard) {
+    let c = std.json.Cursor.new(h.body)
+    if h.op == "wants" && face_wants(mut s, client.text_at(c, "id"), client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64()) { return }
+    let .Some(i) = film_at(s, client.text_at(c, "id")) else { return }
+    let .Some(f) = s.areas.files.large[i].film.clone() else { return }
+    if h.op == "wants" { want_piece(mut s, i, f, client.num_at(c, "at").to_i64(), client.num_at(c, "most").to_i64()); return }
+    if h.op == "played" { s.areas.files.large[i].film = .Some(Film { on: false, failed: true, ..f }) }
+    else { s.areas.files.large[i].film = .Some(Film { on: client.flag_at(c, "on"), at: client.num_at(c, "at"), length: client.num_at(c, "length"), waits: client.flag_at(c, "waits"), ..f }) }
+    s.touch(.Files)
+}
+
+/// A round button of its bar.
+priv fn film_button(l: look.Look, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, name: str, move msg: views.Msg) {
+    let box = v.style(ui.Style { hover_bg: .Some(white(l, 0.12)), pressed_bg: .Some(white(l, 0.12)), radius: FILM_BUTTON / 2.0, transition: .Snap, caret_ink: kit.shape(.Pointer) })
+    v.row(key, ui.Box { w: .Fixed(FILM_BUTTON), h: .Fixed(FILM_BUTTON), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.on_click(move msg)
+        kit.icon(l, mut v, "icon", icon, 16.0, ui.Color.from_rgb(0xffffff, 1.0))
+    }
+    v.describe(0, name)
+}
+
+/// Under it: play or pause, a line to go along, how far it is and how long, and whether it's heard. Or that it can't be played.
+fn film_bar(s: views.Model, at: views.At, g: Large, room: ui.Size, stage: ui.Rect, mut v: ui.View<views.Msg>) {
+    let .Some(f) = g.film else { return }
+    if g.leaving || f.item != g.at { return }
+    let l = s.look
+    let ink = ui.Color.from_rgb(0xffffff, 1.0)
+    if f.failed {
+        let box = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.7)), radius: 10.0 })
+        v.col("cannot", ui.Box { w: .Fixed(room.w), h: .Fixed(stage.y * 2.0 + stage.h), align: .Center, justify: .Center }) { mut v =>
+            v.col("said", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(16.0, 8.0), style: box }) { mut v => kit.text(l, mut v, "why", words.linked_media.not_played(f.name), kit.TEXT, ink) }
+        }
+        return
+    }
+    if f.waits {
+        v.col("waits", ui.Box { w: .Fixed(room.w), h: .Fixed(stage.y * 2.0 + stage.h), align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "more", 32.0, ink) }
+    }
+    let wide = std.num.min<f32>(room.w - 32.0, FILM_BAR)
+    let share = if f.pulled is .Some(p) { p } else if f.length > 0.0 { std.num.clamp<f32>((f.at / f.length).to_f32(), 0.0, 1.0) } else { 0.0 }
+    let now = if f.pulled is .Some(p) { p.to_f64() * f.length } else { f.at }
+    let time = "${views.chat.clock_said(now)} / ${views.chat.clock_said(f.length)}"
+    let time_w = std.f32.ceil(l.width(mut v, time, 12.0)) + 1.0
+    let line = std.num.max<f32>(wide - 2.0 * FILM_BUTTON - time_w - 3.0 * 6.0, 10.0)
+    let pulled = f.pulled is .Some(_)
+    v.col("foot", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: FILM_FOOT + s.edges.bottom } }) { mut v =>
+        v.row("film", ui.Box { w: .Fixed(wide), h: .Fixed(FILM_BUTTON), gap: 6.0, align: .Center }) { mut v =>
+            film_button(l, mut v, "turn", if f.on { .MediaPlaybackPause } else { .MediaPlaybackStart }, if f.on { words.linked_media.pause() } else { words.linked_media.play_file(f.name) }, say(at, .Turn))
+            v.stack("line", ui.Box { w: .Fixed(line), h: .Fixed(FILM_BUTTON), style: v.style(ui.Style { caret_ink: kit.shape(.Pointer) }) }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 12.0, line, 4.0), fill: white(l, 0.22), radius: 2.0 })
+                // (by its bytes, not its time; all of it here is a plain line)
+                for x in f.here {
+                    if x.1 - x.0 >= f.size { continue }
+                    let (a, b) = ((x.0.to_f64() / f.size.to_f64()).to_f32() * line, (x.1.to_f64() / f.size.to_f64()).to_f32() * line)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, 12.0, b - a, 4.0), fill: white(l, 0.45), radius: 2.0 })
+                }
+                if share > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 12.0, line * share, 4.0), fill: l.c.accent_bg_color, radius: 2.0 }) }
+            }
+            v.on_input { move ev: ui.InputEvent =>
+                let far = ev.x / std.num.max<f32>(ev.rect.w, 1.0)
+                match ev.kind {
+                    .Down { button, .. } => if button is .Left { .Send(say(at, .Along(far))) } else { .Take }
+                    .Move => if pulled { .Send(say(at, .Along(far))) } else { .Pass }
+                    .Up { .. } => .Send(say(at, .Seek))
+                    .Cancel => .Send(say(at, .Unpull))
+                    _ => .Pass
+                }
+            }
+            kit.text(l, mut v, "time", time, 12.0, white(l, 0.75))
+            film_button(l, mut v, "mute", if f.muted { .AudioVolumeMuted } else { .AudioVolumeHigh }, if f.muted { words.linked_media.unmute() } else { words.linked_media.mute() }, say(at, .Mute))
+        }
+    }
+}
+
+test "what's here of a film is told in stretches, joined as what's between them comes" {
+    let a = with_stretch([], 0, 10)
+    let b = with_stretch(a, 70, 80)
+    assert b.len() == 2 && b[0] == (0, 10) && b[1] == (70, 80)
+    let c = with_stretch(with_stretch(b, 40, 50), 10, 40)
+    assert c.len() == 2 && c[0] == (0, 50) && c[1] == (70, 80)
+    assert with_stretch(c, 45, 75) == [(0, 80)]
+    assert bytes_in("YWJj") == 3 && bytes_in("YWI=") == 2 && bytes_in("YQ==") == 1
+}

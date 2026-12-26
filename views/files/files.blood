@@ -1,0 +1,92 @@
+/// The side panel's Files page, file views and editors.
+namespace views.files
+
+pub enum Msg {
+    /// In the large view.
+    Large(Do)
+    /// In a file read as code.
+    Code(CodeDo)
+    /// In the folder.
+    Tree(TreeDo)
+    /// In a Markdown file.
+    Paper(PaperDo)
+}
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State { large: Vec<Large> = [], pics: Vec<Pic> = [], papers: Vec<Paper> = [], followed: Vec<str> = [], faces: Vec<Face> = [], lengths: Map<str, Seen> = Map.new<str, Seen>() }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { code: Code = Code {}, tree: Tree = Tree {} }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match move m {
+        .Large(d) => did(mut s, at, move d, mut cmds)
+        .Code(d) => code_did(mut s, at, move d, mut cmds)
+        .Tree(d) => tree_did(mut s, at, move d)
+        .Paper(d) => paper_did(mut s, at, move d, mut cmds)
+    }
+}
+
+/// What this area asked for with `s.app.ask(…, .Files, tag, …)` or `s.app.call(.Files, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if said(mut s, r) { return }
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("code ") { code_came(mut s, at, what[5..what.len], r) }
+    if what.starts_with("paper ") { paper_came(mut s, at, what[6..what.len].clone(), r) }
+    if what.starts_with("tree ") { tree_came(mut s, at, what[5..what.len], r) }
+    if what.starts_with("pic ") { pic_came(mut s, what[4..what.len].clone(), r) }
+    if what == "path" { s.toast(at, words.code_view.path_copied()) }
+    if what == "paste" { let i = s.seat(at); if s.seats[i].files.code.finding { let _ = s.seats[i].files.code.box.paste(r.body); search(mut s, i, true); code_fits(mut s, at) } }
+    s.touch(.Files)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Files)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { if h.op == "wants" || h.op == "playing" || h.op == "played" { film_heard(mut s, h) } else if h.op == "folders" && h.host == client.SHELL { disk_changed(mut s, h.body) } }
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == "code" { draw_code(s, at, room, mut v) } else { draw_tree(s, at, room, mut v) }
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.what == "large" { draw_large(s, o, room, mut v) }
+    if o.what == "paper" { draw_paper(s, o, room, mut v) }
+}
+
+/// What's in a menu it named with `views.menu(at, .Files, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { if what == "row" { row_menu(s, at, id, mut m) } else if what == "large" { large_menu(s, at, mut m) } }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "paper" { s.areas.files.papers.retain(|p| p.window != o.at.window) } }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { if page.what != "code" { tree_here(mut s, at, here) } else if here { code_shown(mut s, at, page) } }
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { if page.what == "code" { s.focus(at.window, lines_place(at)) } }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if page.what == "code" { code_pressed(mut s, at, p) } else { false }
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if page.what == "code" { code_after(mut s, at, page, mut w, t_ns) } else { tree_after(mut s, at, mut w, t_ns) }
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    if page.what != "code" { return views.Title { text: words.lookup.files(), icon: .Folder } }
+    views.Title { text: name_of(page.id), tip: client.pretty_path(page.id, home_of(s, page.host)), icon: .TextXGeneric, host: page.host.clone() }
+}
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

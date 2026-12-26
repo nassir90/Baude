@@ -1,0 +1,54 @@
+/// What the menu bar item says, as the reference's own tests have it (menubar.rs), and what a pick in it does.
+namespace core_menu_tests
+
+fn glance(id: str, name: str, doing: daemon.core.Doing, said: f64) -> daemon.core.Glance { daemon.core.Glance { id: id.clone(), name: name.clone(), doing, said } }
+
+test "sessions are listed asking first" {
+    let none = daemon.core.says([])
+    assert none.title == "Baude"
+    assert none.line == "0 sessions, none running"
+    let got = daemon.core.says([glance("a", "Old", .Between, 1.0), glance("b", "", .Working, 2.0), glance("c", "x".repeat(60), .Asking, 3.0), glance("d", "Done", .Stopped, 4.0), glance("e", "Trips", .Between, 9.0)])
+    assert got.title == "Baude · 1 asking"
+    assert got.line == "5 sessions, 4 running"
+    assert std.text.join([r.id.clone() for r in got.rows], " ") == "c b e a"
+    assert got.rows[0].text == "${"x".repeat(48)} — asking"
+    assert got.rows[1].text == "(untitled) — working"
+    assert got.rows[2].text == "Trips — waiting for you"
+    assert daemon.core.says([glance("b", "", .Working, 2.0)]).title == "Baude · 1 working"
+    let many = daemon.core.says([glance("${100 + n}", "One", .Working, n.to_f64()) for n in 0..20])
+    assert many.rows.len() == 12
+    assert many.rows[0].id == "119"
+}
+
+fn line(restart: bool, left: u64, total: u64) -> str { daemon.core.says_stopping(restart, left, total).line }
+
+test "stopping takes the sessions' place" {
+    assert daemon.core.says_stopping(false, 0, 0).title == "Baude · stopping"
+    assert line(false, 0, 0) == "Daemon stopping…"
+    assert line(false, 2, 3) == "Daemon stopping — 2 of 3 processes to stop"
+    assert line(false, 0, 3) == "Daemon stopping — every process stopped"
+    assert line(true, 1, 1) == "Daemon restarting — 1 of 1 process to stop"
+    assert daemon.core.says_stopping(true, 0, 0).title == "Baude · restarting"
+}
+
+test "a name with a line's end in it stays one line of the item's" {
+    let line = daemon.core.says([glance("a", "One\ntwo\u{1f}three", .Working, 1.0)]).line_of()
+    assert line.ends_with("\u{1f}a\u{1f}One two three — working\n")
+}
+
+test "a chat picked goes to the Baude here that connected last, and Quit ends the host" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.core.menu = 7
+        let chat = "5d000000-0000-4000-8000-000000000001"
+        for n in 1..4 { h.conns.push(daemon.Conn { id: n, stream: n, client: "baude-blood", shows_chats: n != 3 }) }
+        daemon.core.child(mut h, 7, "menu", .Line("open $chat"))
+        assert h.conns[0].queue.len() == 0 && h.conns[1].queue.len() == 1 && h.conns[2].queue.len() == 0
+        // (nobody's here: Baude's started on it)
+        h.conns.clear()
+        daemon.core.child(mut h, 7, "menu", .Line("open $chat"))
+        assert h.todo.len() == 1
+        daemon.core.child(mut h, 7, "menu", .Line("quit"))
+        assert h.stopped && !h.restart
+    }
+}

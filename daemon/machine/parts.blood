@@ -1,0 +1,20 @@
+/// What a screen's part is called, told from its words: the apps count what's pressed as `Screen.dialog|copy:key`
+/// where a part has no name of its own there.
+namespace daemon.machine
+
+/// The part of a screen whose copy has `key`.
+pub fn part_by_copy(screen: str, key: str) -> Option<str> {
+    if key == "" || key.contains("\n") || key.contains("\t") { return .None }
+    let i = UI_PARTS.find_index(|e: (str, str)| -> bool { e.0 == screen })?
+    let keys = UI_PARTS[i].1
+    let mark = "\n$key\t"
+    let at = std.text.find_sub_in(keys, 0, keys.len, mark)? + mark.len
+    .Some(keys[at..byte_from(keys, at, '\n')].clone())
+}
+
+/// A count's name as it's kept: `Screen.dialog/Part`, or `Screen.dialog/(key)` for words no part of it has.
+pub fn counted_name(name: str) -> str {
+    let .Some(i) = daemon.place_of(name, "|copy:") else { return name.clone() }
+    let (screen, key) = (name[0..i].clone(), name[i + 6..name.len].clone())
+    "$screen/${part_by_copy(screen, key) ?? "($key)"}"
+}

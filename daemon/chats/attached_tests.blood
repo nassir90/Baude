@@ -1,0 +1,156 @@
+namespace chats_tests
+
+const FILE: str = "aaaaaaaa-0000-4000-8000-000000000001"
+const OTHER: str = "aaaaaaaa-0000-4000-8000-000000000002"
+const THIRD: str = "aaaaaaaa-0000-4000-8000-000000000003"
+
+fn sha(data: str) -> str { daemon.hex(std.crypto.sha256(data)) }
+
+/// A file's piece for the chat "tea", in `dir`.
+fn piece(dir: str, id: str, name: str, size: u64, offset: u64, data: str, sha256: str) -> daemon.chats.Piece {
+    daemon.chats.Piece {
+        root: "$dir/attachments", host: "desk", chat: "tea", id: id.clone(), name: daemon.chats.safe_name(name), size, offset,
+        data: std.enc.base64_str(data, .Standard), sha256: sha256.clone(), floor: 0,
+    }
+}
+fn take(p: daemon.chats.Piece, move going: Option<daemon.chats.Going>) -> daemon.chats.Took needs { daemon.Here, daemon.Away } { p.take(move going) }
+fn sent(dir: str, id: str, name: str, data: str) -> daemon.chats.Took needs { daemon.Here, daemon.Away } { take(piece(dir, id, name, data.len, 0, data, sha(data)), .None) }
+fn files_in(dir: str) -> Vec<str> needs { daemon.Here, daemon.Away } {
+    let all = [e.name.clone() for e in try { std.sys.Fs.list("$dir/attachments/tea")? } catch { _ => Vec.new<std.sys.DirEntry>() }]
+    all.sort()
+    all
+}
+fn reads(dir: str, tool: str, path: str) -> bool needs { daemon.Here, daemon.Away } { daemon.chats.reads_attached(dir, "tea", tool, "{\"file_path\":${daemon.quoted(path)}}") }
+fn part(id: str) -> str { ".$id.part" }
+
+test "a file's name is made a safe one" {
+    for (given, kept) in [
+        ("room.mp4", "room.mp4"), ("../../.ssh/authorized_keys", "authorized_keys"), ("/etc/passwd", "passwd"), ("..\\..\\Windows\\a.exe", "a.exe"),
+        ("..", "file"), (".", "file"), ("", "file"), ("a/", "file"), (".bashrc", "bashrc"), ("...hidden", "hidden"),
+        ("My room (1).mp4", "My_room__1_.mp4"), ("a\nb\0c\u{202e}4pm.sh", "a_b_c_4pm.sh"), ("$$(rm -rf ~)`x`;'\".txt", "__rm_-rf____x____.txt"),
+        ("NUL.txt", "_NUL.txt"), ("com1", "_com1"), ("Zürich 部屋.mov", "Zürich_部屋.mov"),
+    ] { assert daemon.chats.safe_name(given) == kept }
+    let long = ""
+    for _ in 0..400u64 { long.push("部") }
+    let safe = daemon.chats.safe_name("$long.mp4")
+    assert safe.len <= 150 && safe.len > 140 && safe.ends_with("部.mp4")
+}
+
+test "a file comes in pieces, and is whole only at the end" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}"
+        let all = "the whole of the room"
+        let a = take(piece(dir, FILE, "room.mp4", 21, 0, "", ""), .None)
+        assert a.have == 0 && a.path == "" && a.why == ""
+        let b = take(piece(dir, FILE, "room.mp4", 21, 0, all[0..9], ""), move a.going)
+        assert b.have == 9 && b.path == "" && files_in(dir) == [part(FILE)]
+        // (said again, its answer lost, or from too far on: where it's got to is said, nothing's written)
+        let c = take(piece(dir, FILE, "room.mp4", 21, 0, all[0..9], ""), move b.going)
+        assert c.have == 9
+        let d = take(piece(dir, FILE, "room.mp4", 21, 15, all[15..21], ""), move c.going)
+        assert d.have == 9 && d.path == ""
+        // (the host started again meanwhile: gone on with. The last said twice: answered as it was)
+        for _ in 0..2u64 {
+            let last = take(piece(dir, FILE, "room.mp4", 21, 9, all[9..21], sha(all).upper()), .None)
+            assert last.have == 21 && last.path == "$dir/attachments/tea/room.mp4" && last.going is .None
+        }
+        assert std.sys.Fs.read_text("$dir/attachments/tea/room.mp4")? == all
+        assert files_in(dir) == [".$FILE.done", "room.mp4"]
+        assert (std.sys.Fs.stat("$dir/attachments/tea/room.mp4")?.mode & 0o777) == 0o600
+        assert (std.sys.Fs.stat("$dir/attachments/tea")?.mode & 0o777) == 0o700
+        // (an empty one's a file too; a name there already is never written over)
+        assert std.sys.Fs.read_text(sent(dir, OTHER, "empty.txt", "").path)? == ""
+        assert sent(dir, THIRD, "room.mp4", "second").path.ends_with("/room-2.mp4")
+        assert std.sys.Fs.read_text("$dir/attachments/tea/room.mp4")? == all
+    }
+}
+
+test "no link leads out of a chat's folder" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}/state"
+        let out = "${tmp.path()}/out"
+        let its = "$dir/attachments/tea"
+        std.sys.Fs.make_dir_all(its)?
+        std.sys.Fs.make_dir_all(out)?
+        daemon.keep("$out/target", "kept")
+        // (a link where its name goes: another name; one where its temporary file goes: not written through)
+        std.sys.Fs.symlink("$out/target", "$its/room.mp4")?
+        std.sys.Fs.symlink("$out/made", "$its/new.mp4")?
+        assert sent(dir, FILE, "room.mp4", "new").path == "$its/room-2.mp4"
+        assert sent(dir, OTHER, "new.mp4", "new").path == "$its/new-2.mp4"
+        std.sys.Fs.symlink("$out/target", "$its/${part(THIRD)}")?
+        assert sent(dir, THIRD, "c.mp4", "new").why != ""
+        // (the chat's folder itself one, or the folder of them all)
+        std.sys.Fs.rename(its, "$dir/was")?
+        std.sys.Fs.symlink(out, its)?
+        assert sent(dir, FILE, "d.mp4", "new").why != ""
+        std.sys.Fs.remove(its)?
+        std.sys.Fs.rename("$dir/attachments", "$dir/gone")?
+        std.sys.Fs.symlink(out, "$dir/attachments")?
+        assert sent(dir, FILE, "e.mp4", "new").why != ""
+        assert std.sys.Fs.read_text("$out/target")? == "kept" && std.sys.Fs.list(out)?.len() == 1
+    }
+}
+
+test "a disk keeps its floor, and one that isn't what was sent, or is given up or left, is let go of" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}"
+        let big = piece(dir, FILE, "room.mp4", 3_100_000_000, 0, "", "")
+        big.floor = daemon.chats.FILES_FLOOR
+        big.free = .Some(4_000_000_000)
+        let why = take(big, .None).why
+        for said in ["desk", "4.0 GB", "3.1 GB", "1.0 GB", "room.mp4"] { assert why.contains(said) }
+        assert files_in(dir) == []
+        big.size = 3_000_000_000
+        assert take(big, .None).why == ""
+        big.dropped = true
+        let none = take(big, .None)
+        assert none.have == 0 && none.why == "" && files_in(dir) == []
+        // (another's sha256; more than was said)
+        assert take(piece(dir, FILE, "room.mp4", 5, 0, "wrong", sha("right")), .None).why.contains("room.mp4")
+        assert take(piece(dir, FILE, "room.mp4", 3, 0, "wrong", ""), .None).why != "" && files_in(dir) == []
+        let _ = take(piece(dir, FILE, "room.mp4", 9, 0, "half", ""), .None)
+        daemon.chats.sweep_files("$dir/attachments", daemon.now())
+        assert files_in(dir).len() == 1
+        daemon.chats.sweep_files("$dir/attachments", daemon.now() + 259_260.0)
+        assert files_in(dir) == []
+    }
+}
+
+test "one id is one file, and what's named is what's in it" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}"
+        let all = "half room"
+        let a = take(piece(dir, FILE, "room.mp4", 9, 0, "half", ""), .None)
+        // (a smaller one of its id, while it's going: refused, the first left as it was)
+        let b = take(piece(dir, FILE, "other.mp4", 2, 0, "no", ""), move a.going)
+        assert b.why != "" && b.going is .Some(_)
+        // (something else wrote to it: told where it is now, and it's not named by what was heard)
+        daemon.keep("$dir/attachments/tea/${part(FILE)}", "halves")
+        let c = take(piece(dir, FILE, "room.mp4", 9, 4, all[4..9], sha(all)), move b.going)
+        assert c.have == 6 && c.path == ""
+        assert take(piece(dir, FILE, "room.mp4", 9, 6, all[6..9], sha(all)), move c.going).why != "" && files_in(dir) == []
+        // (longer than the file: begun again)
+        daemon.keep("$dir/attachments/tea/${part(FILE)}", "something else")
+        let d = take(piece(dir, FILE, "room.mp4", 9, 4, all[4..9], sha(all)), .None)
+        assert d.have == 0
+        assert take(piece(dir, FILE, "room.mp4", 9, 0, all, sha(all)), move d.going).have == 9
+        assert take(piece(dir, FILE, "other.mp4", 2, 0, "no", ""), .None).why != ""
+        // (its agent reads what was attached unasked, and nothing else)
+        daemon.keep("$dir/secret", "no")
+        let at = "$dir/attachments/tea"
+        assert reads(dir, "Read", "$at/room.mp4") && !reads(dir, "Write", "$at/room.mp4") && !reads(dir, "Read", "$dir/secret")
+        assert !reads(dir, "Read", "$at/../../secret") && !reads(dir, "Read", "room.mp4") && !reads(dir, "Read", at)
+        std.sys.Fs.rename(at, "$dir/elsewhere")?
+        std.sys.Fs.symlink("$dir/elsewhere", at)?
+        assert !reads(dir, "Read", "$at/room.mp4")
+    }
+}

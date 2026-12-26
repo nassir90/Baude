@@ -1,0 +1,391 @@
+/// The list over the box while an @ or a / is typed: chats and Bots, what the chat's folder has, commands. It narrows with what's
+/// typed, the arrows light a row, Enter, Tab or a press puts it in the text.
+namespace views.composer
+
+const AT: u8 = 64
+const SLASH: u8 = 47
+const WIDE: f32 = 520.0
+const ROWS_MOST: f32 = 360.0
+const LINE: f32 = 24.0
+const SHOWN_MOST: u64 = 100
+const NAME_MOST: u64 = 36
+const SMALL: f32 = 12.0
+
+/// One row: a name, or a command.
+struct Pick { name: client.Name, command: bool = false }
+
+fn Pick.key(p: Pick) -> str { "${p.name.surface}\n${p.name.host}\n${p.name.chat}\n${p.name.line}" }
+
+struct List {
+    sign: u8
+    /// Where the sign is in the text.
+    from: u64
+    query: str = ""
+    words: Vec<str> = []
+    rows: Vec<Pick> = []
+    matched: u64 = 0
+    lit: u64 = 0
+    /// An arrow's been used: Enter takes the lit row even after a space.
+    moved: bool = false
+    /// Where the pointer was as the list came up under it, and whether it's moved since: at rest it lights nothing.
+    rest: Option<(f32, f32)> = .None
+    live: bool = false
+    /// The lit row is to be brought in sight.
+    reveal: bool = true
+}
+
+// ---- what's in it
+
+/// The name the open @ list's lit row says.
+pub fn pointed(c: Seat) -> Option<client.Name> {
+    let l = c.list?
+    if l.lit < l.rows.len() { .Some(l.rows[l.lit].name.clone()) } else { .None }
+}
+
+fn folder_book(s: views.Model, i: u64) -> Option<u64> {
+    let c = s.seats[i].composer
+    let (host, cwd) = whose_folder(s, c)
+    s.areas.composer.books.find_index(|b| b.host == host && b.cwd == cwd)
+}
+
+fn whose_folder(s: views.Model, c: Seat) -> (str, str) {
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { return (c.host.clone(), s.app.hosts[h].sessions[j].cwd.clone()) }
+    let cwd = if s.app.new_cwd != "" { s.app.new_cwd.clone() } else if s.app.host_at(s.app.new_host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+    (s.app.new_host.clone(), cwd)
+}
+
+/// A list just opened: the chats as they are now, and what the folder has asked for where it isn't known.
+fn stock(mut s: views.Model, i: u64, sign: u8) {
+    if sign == SLASH {
+        let (host, _) = whose_folder(s, s.seats[i].composer)
+        let init = if s.app.host_at(host) is .Some(h) { s.app.hosts[h].info.init.clone() } else { "" }
+        s.areas.composer.commands = client.all_commands(init)
+        return
+    }
+    let now = s.now().to_f64() / 1000.0
+    s.areas.composer.chats = client.chat_names(s.app.hosts, now)
+    let (host, cwd) = whose_folder(s, s.seats[i].composer)
+    ask_folder(mut s, host, cwd)
+}
+
+/// What a folder on a host has, as far as it's known.
+pub fn book_of(s: views.Model, host: str, cwd: str) -> Option<u64> { s.areas.composer.books.find_index(|b| b.host == host && b.cwd == cwd) }
+
+/// Asks a host what a folder of its has, unless it's known: its answers come to the @ lists and ⌘K.
+pub fn ask_folder(mut s: views.Model, host: str, cwd: str) {
+    if cwd == "" { return }
+    let now = s.now().to_f64() / 1000.0
+    let k = match book_of(s, host, cwd) {
+        .Some(k) => k
+        .None => {
+            // (a few folders' are kept: the longest unasked goes)
+            if s.areas.composer.books.len() >= 6 { let _ = s.areas.composer.books.try_remove(0) }
+            s.areas.composer.books.push(client.Book { host: host.clone(), cwd: cwd.clone() })
+            s.areas.composer.books.len() - 1
+        }
+    }
+    if !s.app.there(host) { return }
+    for body in s.areas.composer.books[k].ask(now) { let _ = s.app.ask(host, .Composer, "names:${cwd}", body) }
+}
+
+fn names_came(mut s: views.Model, r: client.Reply) {
+    let cwd = r.tag[6..r.tag.len].clone()
+    let .Some(k) = s.areas.composer.books.find_index(|b| b.host == r.host && b.cwd == cwd) else { return }
+    if s.areas.composer.books[k].told(r) is .Some(more) { let _ = s.app.ask(r.host, .Composer, r.tag, more) }
+    for i in 0..s.seats.len() {
+        if s.seats[i].composer.list is .Some(l) { if l.sign == AT && folder_book(s, i) is .Some(b) && b == k { search(mut s, i) } }
+    }
+    if s.areas.composer.other is .Some(o) { if o.host == r.host && o.cwd == cwd { other_search(mut s) } }
+    views.palette.folder_came(mut s, r.host, cwd)
+    if s.record { views.record.folder_came(mut s, r.host, cwd) }
+}
+
+/// The rows for what's typed now. The one lit stays lit if an arrow lit it.
+fn found(s: views.Model, was: List, host: str, book: Option<u64>) -> List {
+    let l = was.clone()
+    let old = if l.moved && l.lit < l.rows.len() { Option.Some(l.rows[l.lit].name.clone()) } else { Option<client.Name>.None }
+    l.rows = []
+    if l.sign == SLASH {
+        let found = client.matching_commands(s.areas.composer.commands, l.query)
+        l.matched = found.len()
+        for k in found {
+            let c = s.areas.composer.commands[k]
+            l.rows.push(Pick { name: client.Name { surface: "/${c.name}", canonical: c.name.clone(), icon: if c.agents { "baude-claude-symbolic" } else { "" }, line: c.line(), tip: c.about.clone() }, command: true })
+        }
+    } else {
+        let q = client.Query.of(l.query, host, s.now().to_f64() / 1000.0)
+        let hits: Vec<client.Hit> = []
+        q.look(s.areas.composer.chats, 0, mut hits)
+        if book is .Some(k) { q.look(s.areas.composer.books[k].names, 1, mut hits) }
+        l.matched = hits.len()
+        for h in client.best(move hits, SHOWN_MOST) {
+            let name = if h.list == 0 { s.areas.composer.chats[h.at].clone() } else { s.areas.composer.books[book ?? 0].names[h.at].clone() }
+            l.rows.push(Pick { name: move name })
+        }
+        l.words = q.words.clone()
+    }
+    l.lit = 0
+    l.reveal = true
+    if old is .Some(o) {
+        l.lit = l.rows.find_index(|r| r.name.surface == o.surface && r.name.host == o.host && r.name.chat == o.chat && r.name.canonical == o.canonical) ?? std.num.min<u64>(was.lit, if l.rows.len() > 0 { l.rows.len() - 1 } else { 0 })
+    }
+    l
+}
+
+fn search(mut s: views.Model, i: u64) {
+    let .Some(was) = s.seats[i].composer.list else { return }
+    let (host, _) = whose_folder(s, s.seats[i].composer)
+    let l = found(s, was, host, folder_book(s, i))
+    s.seats[i].composer.edit.rules.list = l.rows.len() > 0
+    s.seats[i].composer.list = .Some(move l)
+}
+
+// ---- opened, narrowed, picked from
+
+fn shut_list(mut s: views.Model, i: u64) {
+    s.seats[i].composer.list = .None
+    s.seats[i].composer.edit.rules.list = false
+}
+
+/// What a change to a box's text does to its list.
+enum Follow { Nothing, Shut, Open(List), Look(List) }
+
+/// A list opens as one of `signs` is typed, follows what's typed after it, and goes with it. `was`: the text's length before.
+fn followed(e: kit.Edit, up: Option<List>, was: u64, signs: str) -> Follow {
+    let at: Option<kit.Trigger> = .None
+    if up is .Some(l) {
+        let now = if l.sign == AT { e.trigger("@", true) } else { e.trigger("/") }
+        if now is .Some(t) && t.from == l.from { at = .Some(move t) }
+    }
+    let opens = false
+    if at is .None && e.text.len == was + 1 {
+        let now = e.trigger(signs)
+        if now is .Some(t) && t.query == "" { at = .Some(move t); opens = true }
+    }
+    let .Some(t) = move at else { return if up is .Some(_) { .Shut } else { .Nothing } }
+    let query = if t.sign == SLASH { t.query.lower() } else { if t.query.starts_with("{") { t.query[1..t.query.len].clone() } else { t.query.clone() } }
+    if t.sign == SLASH && query.contains("/") { return .Shut }
+    if opens { return .Open(List { sign: t.sign, from: t.from, query: move query }) }
+    let .Some(l) = up else { return .Nothing }
+    if l.query == query { return .Nothing }
+    let n = l.clone()
+    n.query = move query
+    n.moved = false
+    .Look(move n)
+}
+
+/// (words that name nothing are only words)
+fn only_words(l: List) -> bool { l.rows.len() == 0 && l.query.trim().contains(" ") }
+
+fn follow_list(mut s: views.Model, i: u64, was: u64) {
+    match followed(s.seats[i].composer.edit, s.seats[i].composer.list, was, "@/") {
+        .Nothing => return
+        .Shut => { shut_list(mut s, i); return }
+        .Open(l) => { stock(mut s, i, l.sign); s.seats[i].composer.list = .Some(l.clone()) }
+        .Look(l) => s.seats[i].composer.list = .Some(l.clone())
+    }
+    search(mut s, i)
+    if s.seats[i].composer.list is .Some(l) { if only_words(l) { shut_list(mut s, i) } }
+}
+
+/// Before a key goes to the text: Enter after more than one word, with no arrow used, is the text's own, and the list goes.
+fn before_key(mut s: views.Model, i: u64, ev: ui.InputEvent) {
+    let .Some(l) = s.seats[i].composer.list else { return }
+    if ev.kind is .Key { key, .. } { if key is .Enter && l.sign == AT && !l.moved && l.query.trim().contains(" ") { shut_list(mut s, i) } }
+}
+
+fn list_key(mut s: views.Model, i: u64, key: ui.KeyIn) {
+    let .Some(was) = s.seats[i].composer.list else { return }
+    if was.rows.len() == 0 { return }
+    let lit = was.lit
+    if stepped(was, key) is .Some(l) { s.seats[i].composer.list = .Some(move l) } else { pick(mut s, i, lit) }
+}
+
+/// An arrow's or a page's step along it; .None: the key takes the lit row.
+fn stepped(was: List, key: ui.KeyIn) -> Option<List> {
+    let l = was.clone()
+    let last = l.rows.len() - 1
+    match key {
+        .Down => l.lit = std.num.min<u64>(l.lit + 1, last)
+        .Up => l.lit = if l.lit > 0 { l.lit - 1 } else { 0 }
+        .PageDown => l.lit = std.num.min<u64>(l.lit + 10, last)
+        .PageUp => l.lit = if l.lit > 10 { l.lit - 10 } else { 0 }
+        _ => return .None
+    }
+    l.moved = true
+    l.reveal = true
+    .Some(move l)
+}
+
+/// Puts the row in the text, a space after it.
+fn pick(mut s: views.Model, i: u64, n: u64) {
+    let .Some(l) = s.seats[i].composer.list else { return }
+    if n >= l.rows.len() { return }
+    let took = l.clone()
+    shut_list(mut s, i)
+    take_row(mut s.seats[i].composer.edit, took, n)
+    s.seats[i].composer.edit.fit(s.look)
+    wrote(mut s, i)
+}
+
+fn take_row(mut e: kit.Edit, l: List, n: u64) {
+    let name = l.rows[n].name.surface.clone()
+    let put = if l.rows[n].command { "${name} " } else { "${client.mention_text(name)} " }
+    let to = std.num.max<u64>(e.selection().to, l.from)
+    if to < e.text.len && e.text.byte(to) == 32 { to += 1 }
+    e.replace_with(l.from, to, put)
+}
+
+/// The pointer's over the list, there: moved since it came up under it, it lights rows.
+fn list_over(mut s: views.Model, i: u64, x: f32, y: f32) {
+    let .Some(was) = s.seats[i].composer.list else { return }
+    if !was.live { s.seats[i].composer.list = .Some(under(was, x, y)) }
+}
+
+fn under(was: List, x: f32, y: f32) -> List {
+    let l = was.clone()
+    if l.rest is .Some((a, b)) { if std.f32.abs(x - a) + std.f32.abs(y - b) > 2.0 { l.live = true } } else { l.rest = .Some((x, y)) }
+    l
+}
+
+// ---- drawn
+
+fn list_id(i: u64) -> ui.Id { ui.key("window").child("names").index(i) }
+
+fn in_list(s: views.Model, i: u64, id: ui.Id) -> bool { if s.seats[i].composer.list is .Some(l) { among(l, i, id) } else { false } }
+
+fn among(l: List, nth: u64, id: ui.Id) -> bool {
+    let rows = list_id(nth).child("list").child("rows")
+    id == rows || l.rows.any(|r| rows.child(r.key()) == id)
+}
+
+/// The lists open in a window, over everything in it but its menus.
+pub fn lists(s: views.Model, window: u32, room: ui.Size, mut v: ui.View<views.Msg>) {
+    for i in 0..s.seats.len() {
+        if s.seats[i].at.window != window || !s.seats[i].composer.open { continue }
+        let c = s.seats[i].composer
+        if c.list is .Some(l) { list(s, i, l, Hung { at: s.seats[i].at, spot: c.spot, mark: c.edit.rect_of(s.look, l.from), book: folder_book(s, i) }, room, mut v) }
+    }
+    other_list(s, window, room, mut v)
+}
+
+/// What a list hangs over: its box, where in that its sign is, the folder it searches, and whether the box is no chat's (`Other`).
+struct Hung { at: views.At, spot: ui.Rect, mark: ui.Rect, book: Option<u64>, other: bool = false }
+
+fn list(s: views.Model, i: u64, x: List, c: Hung, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (at, mark, other) = (c.at, c.mark, c.other)
+    if c.spot.w <= 0.0 { return }
+    let foot = l.line(SMALL)
+    let w = std.num.min<f32>(WIDE, room.w - 16.0)
+    let row_h = std.num.max<f32>(LINE, l.line(kit.TEXT))
+    // Over the sign's line, all of it on the screen: fewer rows where there's no room for them.
+    let bottom = c.spot.y + mark.y - 6.0
+    let most = std.num.max<f32>(std.num.min<f32>(ROWS_MOST, bottom - 8.0 - 12.0 - foot), row_h)
+    let tall = std.num.min<f32>(row_h * x.rows.len().to_f32(), most)
+    let h = tall + foot + 8.0 + if tall > 0.0 { 4.0 } else { 0.0 }
+    let left = std.num.max<f32>(std.num.min<f32>(c.spot.x + mark.x - 10.0, room.w - w - 8.0), 8.0)
+    let top = std.num.max<f32>(bottom - h, 8.0)
+    let ground = l.c.dialog_bg_color
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let plate = v.style(ui.Style { bg: .Some(ground), radius: look.RADIUS_POPOVER, clip_children: true })
+    v.stack("names", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over }) { mut v => v.stack_ix(i, ui.Box { w: .Fixed(left + w), h: .Fixed(top + h), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        kit.shadow(l, mut v, w, h, look.RADIUS_POPOVER, false)
+        v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 4.0, pad: ui.Insets.all(4.0), style: plate }) { mut v =>
+            if tall > 0.0 {
+                v.scroll("rows", ui.Box { w: .Fixed(w - 8.0), h: .Fixed(tall) }) { mut v => for n in 0..x.rows.len() { list_row(s, at, other, x, n, w - 8.0, row_h, ground, mut v) } }
+            }
+            v.row("foot", ui.Box { w: .Fixed(w - 8.0), h: .Fixed(foot), align: .Center }) { mut v =>
+                let dim = look.mix(ground, l.c.window_fg_color, 0.55)
+                let more = if x.sign == AT && c.book is .Some(k) { s.areas.composer.books[k].busy } else { false }
+                if more { v.text_box("more", "•••"[0..(s.now() / STEP_MS % 3 + 1) * 3], .Fixed(22.0), .Fixed(foot), v.style(ui.Style { color: .Some(dim), font: l.font(SMALL) })) }
+                v.space()
+                let said = if x.matched == 0 { words.meta.nothing_found() } else { words.meta.found("${x.matched}") }
+                words_of(l, mut v, "count", said, SMALL, dim, std.f32.ceil(l.wide(said, SMALL)) + 1.0)
+            }
+        }
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            .Move => .Send(.In(at, .Composer(if other { .OtherOver(e.rect.x + e.x, e.rect.y + e.y) } else { .Over(e.rect.x + e.x, e.rect.y + e.y) })))
+            .Down { .. } => .Send(.In(at, .Composer(if other { .OtherKeys } else { .Keys })))
+            _ => .Pass
+        } }
+    } }
+}
+
+priv fn list_row(s: views.Model, at: views.At, other: bool, x: List, n: u64, w: f32, h: f32, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let r = x.rows[n]
+    let fg = l.c.window_fg_color
+    let on = n == x.lit
+    let here = if on { look.mix(ground, fg, 0.1) } else { ground }
+    let ink = look.mix(here, fg, if r.name.faint { 0.6 } else { 1.0 })
+    let dim = look.mix(here, fg, if r.name.faint { 0.33 } else { 0.55 })
+    let hover = if x.live && !on { Option.Some(look.mix(ground, fg, 0.06)) } else { Option<ui.Color>.None }
+    let side = if r.command { 14.0f32 } else { 18.0f32 }
+    // (by its name, not its place: rows come in while one's being pressed)
+    let key = r.key()
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(here) } else { .None }, hover_bg: hover, radius: l.control() }) }) { mut v =>
+        v.on_click(.In(at, .Composer(if other { .OtherTake(key.clone()) } else { .Take(key.clone()) })))
+        v.row("mark", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+            if r.name.bot { kit.face(l, s.kit, mut v, "face", r.name.surface, 18.0, views.sidebar.photo_by(s, r.name.host, r.name.chat)) }
+            else if r.name.icon != "" {
+                let which = match r.name.icon { "pr_open" | "pr_merged" | "pr_closed" => look.Icon.LinksMerge, "issue_closed" => look.Icon.LinksIssue, "claude" => look.Icon.LinksClaude, _ => look.Icon.named(r.name.icon) }
+                kit.icon(l, mut v, "icon", if which is .None { .LinksFile } else { which }, side, if r.command { dim } else { ink })
+            }
+        }
+        let name = client.cut_middle(r.name.surface, NAME_MOST)
+        let used = lit(l, mut v, "name", name, x.words, true, kit.TEXT, ink, std.num.min<f32>(320.0, w - 46.0))
+        let room = w - 12.0 - 18.0 - 8.0 - used - 8.0
+        if r.name.line != "" && room > 24.0 { let _ = lit(l, mut v, "line", cut_to(l, r.name.line, SMALL, room - 2.0), x.words, false, SMALL, dim, room) }
+    }
+    if r.name.tip != "" { kit.tip(l, s.kit, mut v, r.name.tip) }
+    v.describe(0u8, r.name.surface)
+}
+
+/// One line with what was typed bold in it; how wide it is.
+priv fn lit(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, typed: Vec<str>, letters: bool, size: f32, color: ui.Color, most: f32) -> f32 {
+    let spans = client.lit_spans(text, typed, letters)
+    let parts: Vec<(str, bool)> = []
+    let at: u64 = 0
+    for s in spans {
+        if s.0 > at { parts.push((text[at..s.0].clone(), false)) }
+        parts.push((text[s.0..s.1].clone(), true))
+        at = s.1
+    }
+    if at < text.len { parts.push((text[at..text.len].clone(), false)) }
+    let wide: f32 = 0.0
+    for p in parts { wide += l.wide(p.0, size, if p.1 { look.SANS_BOLD } else { look.SANS }) }
+    let w = std.num.min<f32>(std.f32.ceil(wide) + 1.0, most)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(l.line(size)), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        for i in 0..parts.len() {
+            let face = if parts[i].1 { look.SANS_BOLD } else { look.SANS }
+            v.row_ix(i, ui.Box { w: .Fixed(l.wide(parts[i].0, size, face)) }) { mut v => v.text_box("t", parts[i].0, .Fixed(l.wide(parts[i].0, size, face) + 1.0), .Fixed(l.line(size)), v.style(ui.Style { color: .Some(color), font: l.font(size, face) })) }
+        }
+    }
+    w
+}
+
+/// The lit row's brought in sight. True when it moved.
+fn list_after(mut s: views.Model, i: u64, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let .Some(was) = s.seats[i].composer.list else { return false }
+    let l = was.clone()
+    let moved = in_sight(mut s, mut l, i, folder_book(s, i), mut w, t_ns)
+    s.seats[i].composer.list = .Some(move l)
+    moved
+}
+
+fn in_sight(mut s: views.Model, mut l: List, nth: u64, book: Option<u64>, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if book is .Some(k) { if l.sign == AT && s.areas.composer.books[k].busy { let now = s.now(); s.app.wake_by((now / STEP_MS + 1) * STEP_MS) } }
+    if !l.reveal || l.rows.len() == 0 { return false }
+    let id = list_id(nth).child("list").child("rows")
+    let .Some(r) = w.rect_of(id) else { return false }
+    l.reveal = false
+    let h = std.num.max<f32>(LINE, s.look.line(kit.TEXT))
+    let y = h * l.lit.to_f32()
+    let at = w.scroll_of(id)
+    let to = if y < at { y } else if y + h > at + r.h { y + h - r.h } else { at }
+    if to == at { return false }
+    let _ = w.eph.scroll_by(id, to - at, to, t_ns)
+    w.invalidate()
+    true
+}

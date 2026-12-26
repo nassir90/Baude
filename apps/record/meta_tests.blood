@@ -1,0 +1,112 @@
+namespace record_meta_tests
+
+fn page(name: str, text: str) -> record.Page { record.Page { name: name.clone(), text: text.clone() } }
+fn work() -> record.Store {
+    record.Store { open: "w", notebooks: [
+        record.Notebook { id: "w", name: "Work", pages: [page("Home", "See [[Plans:Launch]].\n\nShip on Monday."), page("Notes", "Draft"), page("Plans", "p"), page("Plans:Launch", "go")] }
+        record.Notebook { id: "g", name: "Garden", pages: [page("Home", "Beans.")] }
+    ] }
+}
+
+fn did(mut s: record.Store, tool: str, args: str) -> str {
+    match s.meta(tool, args, "w", "a1", "new1", 5.0) { .Err(e) => "no: ${e}", .Ok(r) => match r { .Changed(x, said) => "${x.label} | ${said}", .Lit(p, said) => "${std.text.join(p, ",")} | ${said}", .Said(t) => t.clone() } }
+}
+
+fn change(mut s: record.Store, tool: str, args: str) -> record.Change {
+    if s.meta(tool, args, "w", "a1", "new1", 5.0) is .Ok(r) { if r is .Changed(x, _) { return x.clone() } }
+    record.Change { label: "none" }
+}
+
+test "pages are added, edited and deleted at once, and undone as they were" {
+    let s = work()
+    let before = s.written()
+    let turn: Vec<record.Change> = [change(mut s, "add_page", "{\"page\":\" Log : Today \",\"text\":\"day\"}"), change(mut s, "edit_page", "{\"page\":\"log:today\",\"old_text\":\"day\",\"new_text\":\"night\"}"), change(mut s, "delete_page", "{\"page\":\"notes\"}"), change(mut s, "add_notebook", "{\"name\":\"Trips\"}")]
+    assert turn[0].label == "Added Today" && turn[1].label == "Edited Today" && turn[2].label == "Deleted Notes" && turn[3].label == "Made Trips"
+    let i = s.book("w") ?? 9
+    assert s.notebooks[i].text("Log:Today") == "night" && !s.notebooks[i].has("Notes") && s.notebooks[0].id == "new1"
+    let marks = s.notebooks[i].marks(turn)
+    assert marks.any(|m| m.0 == "Log:Today" && m.1 is .Added) && marks.any(|m| m.0 == "Notes" && m.1 is .Gone) && marks.len() == 2
+    for k in 0..4 { s.unchange(turn[3 - k]) }
+    assert s.written() == before
+}
+
+test "what can't be done changes nothing and says why" {
+    let s = work()
+    let before = s.written()
+    assert did(mut s, "delete_page", "{\"page\":\"Home\"}") == "no: Home can't be deleted."
+    assert did(mut s, "add_page", "{\"page\":\"Notes\"}").contains("propose_edit changes its text")
+    assert did(mut s, "edit_page", "{\"page\":\"Home\",\"old_text\":\"n\",\"new_text\":\"m\"}").starts_with("no: old_text is in the page ")
+    assert did(mut s, "edit_page", "{\"page\":\"Nope\",\"new_text\":\"m\"}") == "no: There's no page \"Nope\" in this notebook. Its pages: Home, Notes, Plans, Plans:Launch."
+    assert did(mut s, "move_pages", "{\"pages\":[\"Plans\"],\"under\":\"Plans:Launch\"}") == "no: Plans can't go under itself."
+    assert did(mut s, "add_notebook", "{\"name\":\"garden\"}") == "no: There's a notebook called garden already"
+    assert s.written() == before
+    assert s.meta("add_page", "{\"page\":\"X\"}", "", "a1", "n", 0.0) is .Err(_)
+    assert did(mut s, "highlight_pages", "{\"pages\":[\"launch\",\"Notes\"]}") == "Plans:Launch,Notes | Highlighted 2 pages in the pages' list."
+}
+
+test "pages moved take their links along, in the notebook, and go to another with those under them" {
+    let s = work()
+    let x = change(mut s, "move_pages", "{\"pages\":[\"Plans\"],\"under\":\"Notes\"}")
+    assert x.label == "Moved Plans under Notes" && s.notebooks[0].text("Home").contains("[[Notes:Plans:Launch]]")
+    s.unchange(x)
+    assert s.notebooks[0].text("Home").contains("[[Plans:Launch]]") && s.notebooks[0].has("Plans:Launch") && !s.notebooks[0].has("Notes:Plans")
+    let y = change(mut s, "move_pages", "{\"pages\":[\"Plans\"],\"under\":\"\",\"to_notebook\":\"garden\"}")
+    assert y.label == "Moved Plans from Work into Garden" && s.notebooks[1].text("Plans:Launch") == "go" && !s.notebooks[0].has("Plans")
+    s.unchange(y)
+    assert s.notebooks[0].text("Plans:Launch") == "go" && s.notebooks[1].pages.len() == 1
+}
+
+test "a proposed change waits on its passage as the page is written in" {
+    let s = work()
+    assert did(mut s, "propose_edit", "{\"page\":\"Home\",\"old_text\":\"Monday\",\"new_text\":\"Friday\"}") == "Edit new1 to Home shown on the page, waiting for the user to accept or reject it."
+    let was = s.notebooks[0].text("Home")
+    let now = "Top.\n${was}"
+    s.notebooks[0].write("Home", now)
+    s.follow("w", "Home", was, now)
+    let e = s.edits[0].clone()
+    assert !e.gone && e.accepted(now) == .Some(now.replace("Monday", "Friday"))
+    let (t, ids) = s.tracked("w", "Home", now)
+    assert ids.len() == 1 && t.proposals[0].old == "Monday" && t.proposals[0].new == "Friday"
+    // Kept over a restart.
+    let back = record.Store.read(s.written()) ?? record.Store {}
+    assert back.edits == s.edits
+    let over = now.replace("Monday", "Mon")
+    s.follow("w", "Home", now, over)
+    assert s.edits[0].gone && s.edits[0].accepted(over) is .None
+    // (undone, it's on its passage again; written anew, or taken out whole and put back, as well)
+    s.follow("w", "Home", over, now)
+    assert !s.edits[0].gone && s.edits[0].accepted(now) == .Some(now.replace("Monday", "Friday"))
+    s.follow("w", "Home", now, "")
+    assert s.edits[0].gone
+    s.follow("w", "Home", "", now)
+    assert !s.edits[0].gone && s.edits[0].at(now) == .Some(now.find("Monday")?)
+    // (letters typed right before it or after it that are as its own first or last are still beside it)
+    for typed in ["MMonday", "Mondayy"] {
+        let s = work()
+        let _ = did(mut s, "propose_edit", "{\"page\":\"Home\",\"old_text\":\"Monday\",\"new_text\":\"Friday\"}")
+        let was = s.notebooks[0].text("Home")
+        let now = was.replace("Monday", typed)
+        s.follow("w", "Home", was, now)
+        assert !s.edits[0].gone && s.edits[0].accepted(now) == .Some(was.replace("Monday", typed.replace("Monday", "Friday")))
+    }
+}
+
+test "a change to what one puts in is taken into it, and one that changes nothing goes" {
+    let s = work()
+    let _ = did(mut s, "propose_edit", "{\"page\":\"Home\",\"old_text\":\"Monday\",\"new_text\":\"Friday\"}")
+    let _ = did(mut s, "propose_edit", "{\"page\":\"Home\",\"old_text\":\"on Friday.\",\"new_text\":\"after review.\"}")
+    assert s.edits.len() == 1 && s.edits[0].old == "on Monday." && s.edits[0].new == "after review."
+    assert did(mut s, "list_edits", "{}") == "{\"id\":\"new1\",\"page\":\"Home\",\"old_text\":\"on Monday.\",\"new_text\":\"after review.\",\"by\":\"you\"}"
+    assert did(mut s, "revise_edit", "{\"id\":\"new1\",\"new_text\":\"on Monday.\"}") == "Edit new1 to Home is withdrawn." && s.edits.len() == 0
+    assert did(mut s, "withdraw_edit", "{\"id\":\"zz\"}") == "no: No edit with the id \"zz\" is waiting in Work."
+    let _ = did(mut s, "propose_edit", "{\"page\":\"Notes\",\"old_text\":\"\",\"new_text\":\"More\"}")
+    assert s.edits[0].accepted("Draft") == .Some("Draft\nMore")
+}
+
+test "it's told the open notebook with its pages, or which there are" {
+    let s = work()
+    let said = s.told("w", "local", "", [("Home", "/f/Home.md")])
+    assert said.starts_with("<notebook host=\"local\" name=\"Work\">\n<page name=\"Home\" file=\"/f/Home.md\">\nSee [[Plans:Launch]].")
+    assert said.ends_with("The chat read's folder: none (no chat is read beside the notes)\n</notebook>")
+    assert s.told("", "local", "", []) == "<no-notebook-open host=\"local\"/>\n<notebook name=\"Work\">Home, Notes, Plans, Plans:Launch</notebook>\n<notebook name=\"Garden\">Home</notebook>"
+}

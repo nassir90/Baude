@@ -1,0 +1,530 @@
+/// A chat of pi's as Claude Code's: Baude's stream-json lines and pi's records (its RPC mode: a line of JSON each) in, and
+/// what each is told out. Nothing is read or started here: `Pio` says what's to be done.
+namespace daemon.codex
+
+/// What came of a line.
+pub struct Pio {
+    /// Lines for pi, and for Baude.
+    pub pi: Vec<str> = []
+    pub out: Vec<str> = []
+    /// Its model's server is to be got ready, and pi started: `booted` or `not_booted` is told how that went.
+    pub boot: bool = false
+}
+
+/// A message, or a revert, waiting for pi to have started.
+enum Waiting { Prompt { text: str, images: Vec<std.json.Value>, uuid: str }, Rewind { rid: str, request: std.json.Value } }
+
+/// What an answer of pi's is for.
+enum PiFor {
+    /// A message: an error ends the turn.
+    Message
+    /// revert.ts's mark on a message: the message itself goes once pi has taken that.
+    Marked { text: str, images: Vec<std.json.Value>, steer: bool }
+    Recount
+    Usage { rid: str }
+}
+
+struct PiTurn { began: u64, text: str = "", messages: u64 = 0, error: str = "", used: PiUsage = PiUsage {} }
+
+/// A question put to Baude: the dialog of pi's it answers, what pi asked with, and Claude's name of the tool.
+struct PiAsk { rid: str, dialog: str, was: std.json.Value, name: str }
+
+@derive(Copy, Eq)
+enum PiPhase { Idle, Starting, Ready }
+
+pub struct PiChat {
+    pub model: PiModel
+    pub window: i64
+    pub session: str
+    pub cwd: str
+    pub mode: str = "default"
+    pub level: str = "off"
+    /// The tools it was given (--tools), "" for pi's own.
+    pub tools: str = ""
+    /// It has instructions of its caller's own (Meta's).
+    pub own_system: bool = false
+    pub keeps: bool = true
+    /// What pi adds to its session is said, for the chat's own host to keep.
+    pub relay: bool = false
+    /// What its ids are made with, and the clock, in ms.
+    pub seed: str = ""
+    pub now: u64 = 0
+    phase: PiPhase = .Idle
+    /// Why pi can't run, "" when it can.
+    pub failed: str = ""
+    pub running: bool = false
+    made: u64 = 0
+    pending: Vec<(str, PiFor)> = []
+    asks: Vec<PiAsk> = []
+    queue: Vec<Waiting> = []
+    usages: Vec<str> = []
+    turn: Option<PiTurn> = .None
+    /// The reverts asked for: the message's uuid, and the request to answer.
+    rewinds: Vec<(str, str)> = []
+    pub tally: Tally = Tally {}
+    mid: str = ""
+}
+
+/// A permission mode as Claude says it.
+pub fn pi_mode(said: str) -> str { if said.len == 0 || said == "manual" { "default" } else { said.clone() } }
+
+pub fn PiChat.in_turn(c: PiChat) -> bool { c.turn is .Some(_) }
+
+priv fn PiChat.id(mut c: PiChat, prefix: str) -> str {
+    c.made += 1
+    "$prefix${daemon.hex(std.crypto.sha256(std.bytes.of_str("${c.seed} ${c.made}").view_of()))[0..24]}"
+}
+
+// ---- saying things
+
+priv fn PiChat.emit(c: PiChat, mut io: Pio, kind: str, move more: Vec<(str, std.json.Value)>) {
+    let all: Vec<(str, std.json.Value)> = [("type", daemon.js.s(kind)), ("session_id", daemon.js.s(c.session))]
+    for x in move more { all.push(move x) }
+    io.out.push(daemon.js.line_of(daemon.js.obj(move all)))
+}
+
+priv fn PiChat.system(c: PiChat, mut io: Pio, subtype: str, move more: Vec<(str, std.json.Value)>) {
+    let all: Vec<(str, std.json.Value)> = [("subtype", daemon.js.s(subtype))]
+    for x in move more { all.push(move x) }
+    c.emit(mut io, "system", move all)
+}
+
+priv fn pi_reply(mut io: Pio, rid: str, move answer: std.json.Value) {
+    let response = daemon.js.obj([("subtype", daemon.js.s("success")), ("request_id", daemon.js.s(rid)), ("response", move answer)])
+    io.out.push(daemon.js.line_of(daemon.js.obj([("type", daemon.js.s("control_response")), ("response", move response)])))
+}
+
+/// How much of a window is used, as Baude's told.
+priv fn usage_said(used: i64, size: i64) -> std.json.Value {
+    daemon.js.obj([
+        ("categories", daemon.js.list([])), ("totalTokens", daemon.js.i(used)), ("maxTokens", daemon.js.i(size)),
+        ("percentage", daemon.js.f(if size > 0 { used.to_f64() * 100.0 / size.to_f64() } else { 0.0 })),
+    ])
+}
+
+priv fn tokens_said(u: PiUsage) -> std.json.Value {
+    daemon.js.obj([("input_tokens", daemon.js.i(u.input)), ("output_tokens", daemon.js.i(u.output)), ("cache_read_input_tokens", daemon.js.i(u.cache_read)), ("cache_creation_input_tokens", daemon.js.i(u.cache_write))])
+}
+
+priv fn pi_text(text: str) -> std.json.Value { daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text))]) }
+
+priv fn pi_thinking(text: str) -> std.json.Value { daemon.js.obj([("type", daemon.js.s("thinking")), ("thinking", daemon.js.s(text)), ("signature", daemon.js.s(""))]) }
+
+// ---- telling pi
+
+/// A command of pi's, its answer kept for (`.None`: not looked at).
+priv fn PiChat.send(mut c: PiChat, mut io: Pio, kind: str, move more: Vec<(str, std.json.Value)>, move answer: Option<PiFor>) {
+    if !c.running { return }
+    c.made += 1
+    let id = "b${c.made}"
+    let all: Vec<(str, std.json.Value)> = [("type", daemon.js.s(kind))]
+    for x in move more { all.push(move x) }
+    all.push(("id", daemon.js.s(id)))
+    if move answer is .Some(a) { c.pending.push((id, move a)) }
+    io.pi.push(daemon.js.line_of(daemon.js.obj(move all)))
+}
+
+priv fn PiChat.send_prompt(mut c: PiChat, mut io: Pio, text: str, images: Vec<std.json.Value>, steer: bool, move answer: Option<PiFor>) {
+    let more: Vec<(str, std.json.Value)> = [("message", daemon.js.s(text))]
+    if images.len() > 0 { more.push(("images", daemon.js.list(images.clone()))) }
+    // (sent at the turn: taken into it once its tools' calls are done, before the model's next reply)
+    if steer { more.push(("streamingBehavior", daemon.js.s("steer"))) }
+    c.send(mut io, "prompt", move more, move answer)
+}
+
+/// A dialog of pi's answered with a verdict (JSON), or cancelled.
+priv fn PiChat.answer(c: PiChat, mut io: Pio, dialog: str, verdict: Option<std.json.Value>) {
+    if !c.running { return }
+    let last = if verdict is .Some(v) { ("value", daemon.js.s(daemon.js.line_of(v))) } else { ("cancelled", daemon.js.b(true)) }
+    io.pi.push(daemon.js.line_of(daemon.js.obj([("type", daemon.js.s("extension_ui_response")), ("id", daemon.js.s(dialog)), move last])))
+}
+
+priv fn PiChat.recount(mut c: PiChat, mut io: Pio) { c.send(mut io, "get_messages", [], .Some(.Recount)) }
+
+// ---- Baude's lines
+
+/// A line of Baude's.
+pub fn PiChat.heard(mut c: PiChat, line: str, mut io: Pio) {
+    let msg = daemon.js.message(line) ?? return
+    match daemon.js.text_in(msg, "type") {
+        "control_request" => c.control(daemon.js.text_in(msg, "request_id"), part(msg, "request"), mut io)
+        "control_response" => {
+            let response = part(msg, "response")
+            let answer = part(response, "response")
+            if daemon.js.text_in(response, "subtype") != "success" || !answer.is_object() { answer = denial("Permission denied") }
+            c.permitted(daemon.js.text_in(response, "request_id"), answer, mut io)
+        }
+        "user" => {
+            let (text, images) = c.said_by_user(member(part(msg, "message"), "content"))
+            c.prompt(text, images, daemon.js.text_in(msg, "uuid"), true, mut io)
+        }
+        _ => {}
+    }
+}
+
+priv fn denial(why: str) -> std.json.Value { daemon.js.obj([("behavior", daemon.js.s("deny")), ("message", daemon.js.s(why))]) }
+
+priv fn PiChat.said_by_user(c: PiChat, content: std.json.Value) -> (str, Vec<std.json.Value>) {
+    if content.as_str() is .Some(s) { return (s, []) }
+    let texts: Vec<str> = []
+    let images: Vec<std.json.Value> = []
+    for i in 0..(if content.is_array() { content.len() } else { 0 }) {
+        let .Some(b) = content.at_view(i) else { continue }
+        match daemon.js.text_in(b, "type") {
+            "text" => texts.push(daemon.js.text_in(b, "text"))
+            "image" => {
+                let src = part(b, "source")
+                if daemon.js.text_in(src, "type") != "base64" { continue }
+                images.push(daemon.js.obj([("type", daemon.js.s("image")), ("data", daemon.js.s(daemon.js.text_in(src, "data"))), ("mimeType", daemon.js.s(daemon.js.text_in(src, "media_type")))]))
+            }
+            _ => {}
+        }
+    }
+    if images.len() > 0 && !c.model.sees() {
+        texts.push("[${images.len()} image(s) ${c.model.name} can't see]")
+        images.clear()
+    }
+    (std.text.join(texts, "\n"), images)
+}
+
+priv fn PiChat.ready(c: PiChat) -> bool { c.phase == .Ready && c.failed.len == 0 }
+
+priv fn PiChat.control(mut c: PiChat, rid: str, request: std.json.Value, mut io: Pio) {
+    match daemon.js.text_in(request, "subtype") {
+        "initialize" => {
+            let model = daemon.js.obj([("value", daemon.js.s(c.model.value)), ("resolvedModel", daemon.js.s(c.model.repo)), ("displayName", daemon.js.s(c.model.name))])
+            pi_reply(mut io, rid, daemon.js.obj([("commands", daemon.js.list([])), ("current_permission_mode", daemon.js.s(c.mode)), ("models", daemon.js.list([move model]))]))
+            let tools: Vec<str> = []
+            for t in (if c.tools.len > 0 { c.tools.clone() } else { "Read,Bash,Edit,Write" }).split(",") { if pi_tool(t.trim()).len > 0 { tools.push(t.trim()) } }
+            c.system(mut io, "init", [("cwd", daemon.js.s(c.cwd)), ("model", daemon.js.s(c.model.name)), ("tools", daemon.js.texts(tools)), ("permissionMode", daemon.js.s(c.mode))])
+        }
+        "get_context_usage" => {
+            if c.ready() { c.send(mut io, "get_session_stats", [], .Some(.Usage { rid: rid.clone() })) }
+            else if c.model.kind == .Ollama && c.own_system && c.phase != .Ready {
+                // (Meta's: its first message is next, made to fit the window Ollama loads it with)
+                c.usages.push(rid.clone())
+                c.start(mut io)
+            } else { c.usage(mut io, rid, daemon.js.null()) }
+        }
+        "get_settings" => {
+            let applied = daemon.js.obj([("model", daemon.js.s(c.model.value)), ("effort", if c.model.thinking { daemon.js.s(c.level) } else { daemon.js.null() })])
+            pi_reply(mut io, rid, daemon.js.obj([("applied", move applied)]))
+        }
+        "apply_flag_settings" => {
+            let settings = part(request, "settings")
+            if settings.get_view("effortLevel") is .Some(e) {
+                c.level = pi_level(c.model, e.as_str() ?? "")
+                if c.ready() { c.send(mut io, "set_thinking_level", [("level", daemon.js.s(c.level))], .None) }
+            }
+            pi_reply(mut io, rid, nothing())
+        }
+        "set_permission_mode" => {
+            let mode = daemon.js.text_in(request, "mode")
+            if mode.len > 0 { c.mode = mode }
+            pi_reply(mut io, rid, nothing())
+            c.system(mut io, "status", [("status", daemon.js.null()), ("permissionMode", daemon.js.s(c.mode))])
+        }
+        "rewind_conversation" => { if c.keeps { c.rewind(rid, request, mut io) } else { pi_reply(mut io, rid, nothing()) } }
+        "interrupt" => {
+            c.deny_all("Interrupted by the user", mut io)
+            if c.ready() { c.send(mut io, "abort", [], .None) }
+            pi_reply(mut io, rid, nothing())
+        }
+        _ => pi_reply(mut io, rid, nothing())
+    }
+}
+
+priv fn PiChat.usage(c: PiChat, mut io: Pio, rid: str, said: std.json.Value) {
+    let size = daemon.js.opt_int(said, "contextWindow") ?? 0
+    pi_reply(mut io, rid, usage_said(c.tally.used(said), if size != 0 { size } else { c.window }))
+}
+
+// ---- starting
+
+priv fn PiChat.start(mut c: PiChat, mut io: Pio) { if c.phase == .Idle { c.phase = .Starting; io.boot = true } }
+
+/// Its model's server answers and pi runs, on the model as its server has it now; `again`: a session taken up again.
+pub fn PiChat.booted(mut c: PiChat, model: PiModel, window: i64, again: bool, mut io: Pio) {
+    c.model = model.clone()
+    c.window = window
+    c.running = true
+    if again { c.recount(mut io) }
+    c.begun(mut io)
+}
+
+/// It can't run, for a reason.
+pub fn PiChat.not_booted(mut c: PiChat, why: str, mut io: Pio) { c.failed = why.clone(); c.begun(mut io) }
+
+priv fn PiChat.begun(mut c: PiChat, mut io: Pio) {
+    c.phase = .Ready
+    let waiting = c.queue.clone()
+    c.queue.clear()
+    for w in move waiting {
+        match move w {
+            .Prompt { text, images, uuid } => c.prompt(text, images, uuid, false, mut io)
+            .Rewind { rid, request } => c.rewind(rid, request, mut io)
+        }
+    }
+    let usages = c.usages.clone()
+    c.usages.clear()
+    for rid in usages { c.usage(mut io, rid, daemon.js.null()) }
+}
+
+// ---- turns
+
+/// `again`: just sent, not one that waited.
+priv fn PiChat.prompt(mut c: PiChat, text: str, images: Vec<std.json.Value>, uuid: str, again: bool, mut io: Pio) {
+    if again && c.failed.len > 0 && c.model.kind != .Mlx && !c.running && c.turn is .None {
+        // (its server wasn't there, or the model wouldn't load: tried again with this message)
+        c.failed = ""
+        c.phase = .Idle
+    }
+    if c.phase != .Ready {
+        c.queue.push(.Prompt { text: text.clone(), images: images.clone(), uuid: uuid.clone() })
+        c.start(mut io)
+        return
+    }
+    let busy = c.in_turn()
+    if !busy { c.turn = .Some(PiTurn { began: c.now }) }
+    if c.failed.len > 0 {
+        c.err(c.failed)
+        c.end_turn(mut io)
+        return
+    }
+    c.tally.sent_message(chars_in(text) + IMAGE_CHARS * images.len().to_i64())
+    if uuid.len > 0 {
+        // (kept on the message as pi saves it, matched by its text: what a revert names)
+        let mark = daemon.js.line_of(daemon.js.obj([("uuid", daemon.js.s(uuid)), ("text", daemon.js.s(text))]))
+        c.send_prompt(mut io, "/baude-uuid $mark", [], false, .Some(.Marked { text: text.clone(), images: images.clone(), steer: busy }))
+    } else { c.send_prompt(mut io, text, images, busy, .Some(.Message)) }
+}
+
+priv fn PiChat.err(mut c: PiChat, why: str) { if c.turn.take() is .Some(t) { let u = t; u.error = why.clone(); c.turn = .Some(u) } }
+
+priv fn PiChat.end_turn(mut c: PiChat, mut io: Pio) {
+    let .Some(t) = c.turn.take() else { return }
+    if t.error.len > 0 && t.text.len == 0 { c.assistant(mut io, c.id("msg_"), [pi_text("⚠ ${t.error}")], []) }
+    c.emit(mut io, "result", [
+        ("subtype", daemon.js.s("success")), ("is_error", daemon.js.b(t.error.len > 0)), ("result", daemon.js.s(if t.text.len > 0 { t.text } else { t.error })),
+        ("num_turns", daemon.js.n(if t.messages > 0 { t.messages } else { 1 })), ("duration_ms", daemon.js.n(c.now - t.began)), ("total_cost_usd", daemon.js.i(0)), ("usage", tokens_said(t.used)),
+    ])
+}
+
+priv fn PiChat.assistant(c: PiChat, mut io: Pio, id: str, move content: Vec<std.json.Value>, move more: Vec<(str, std.json.Value)>) {
+    let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s(id)), ("role", daemon.js.s("assistant")), ("model", daemon.js.s(c.model.repo)), ("content", daemon.js.list(move content))]
+    for x in move more { m.push(move x) }
+    c.emit(mut io, "assistant", [("message", daemon.js.obj(move m))])
+}
+
+/// pi's session moved back to before a message of yours, a turn at it stopped and what was to follow dropped. Answered
+/// once revert.ts says it's done.
+priv fn PiChat.rewind(mut c: PiChat, rid: str, request: std.json.Value, mut io: Pio) {
+    if c.phase != .Ready { c.queue.push(.Rewind { rid: rid.clone(), request: request.clone() }); c.start(mut io); return }
+    if c.failed.len > 0 || !c.running {
+        pi_reply(mut io, rid, rewound_said(false, if c.failed.len > 0 { c.failed.clone() } else { "pi isn't running" }))
+        return
+    }
+    c.deny_all("The user reverted this", mut io)
+    c.tally.forget()
+    let uuid = daemon.js.text_in(request, "target_message_uuid")
+    let to = daemon.js.obj([("uuid", if uuid.len > 0 { daemon.js.s(uuid) } else { daemon.js.null() }), ("index", int_or_null(daemon.js.opt_int(request, "baude_prompt_index"))), ("count", int_or_null(daemon.js.opt_int(request, "baude_prompt_count")))])
+    c.rewinds.push((uuid, rid.clone()))
+    c.send(mut io, "clear_queue", [], .None)
+    c.send_prompt(mut io, "/baude-rewind ${daemon.js.line_of(to)}", [], false, .None)
+}
+
+priv fn rewound_said(ok: bool, why: str) -> std.json.Value {
+    if ok { daemon.js.obj([("rewound", daemon.js.b(true))]) } else { daemon.js.obj([("rewound", daemon.js.b(false)), ("error", daemon.js.s(why))]) }
+}
+
+// ---- pi's records
+
+/// pi has ended; `log`: where what it said is.
+pub fn PiChat.pi_ended(mut c: PiChat, log: str, mut io: Pio) {
+    c.running = false
+    if c.in_turn() { c.err("pi stopped (see $log)"); c.end_turn(mut io) }
+    c.failed = "pi stopped"
+}
+
+/// The tokens MLX's server says the request in flight has.
+pub fn PiChat.flight(mut c: PiChat, tokens: i64, sure: bool, mut io: Pio) {
+    if !c.in_turn() || c.tally.compacting { return }
+    if c.tally.flight(tokens, sure) { c.system(mut io, "baude_context", [("usage", usage_said(tokens, MLX_WINDOW))]) }
+}
+
+/// A line of pi's.
+pub fn PiChat.record(mut c: PiChat, line: str, mut io: Pio) {
+    let r = daemon.js.message(line) ?? return
+    match daemon.js.text_in(r, "type") {
+        "response" => c.responded(r, mut io)
+        "message_start" => {
+            if daemon.js.text_in(part(r, "message"), "role") != "assistant" { return }
+            c.mid = c.id("msg_")
+            let head = daemon.js.obj([("id", daemon.js.s(c.mid)), ("model", daemon.js.s(c.model.repo)), ("role", daemon.js.s("assistant")), ("content", daemon.js.list([]))])
+            c.stream(mut io, [("type", daemon.js.s("message_start")), ("message", move head)])
+        }
+        "message_update" => c.updated(part(r, "assistantMessageEvent"), mut io)
+        "message_end" => {
+            let m = part(r, "message")
+            if daemon.js.text_in(m, "role") == "assistant" { c.tally.measured(m); c.replied(m, mut io) }
+        }
+        "tool_execution_end" => {
+            let content = member(part(r, "result"), "content")
+            c.tally.tool_result(content_chars(content))
+            let block = daemon.js.obj([
+                ("type", daemon.js.s("tool_result")), ("tool_use_id", daemon.js.s_or_null(daemon.js.opt_text(r, "toolCallId"))), ("content", daemon.js.s(pi_result(content))),
+                ("is_error", daemon.js.b(daemon.js.flag_in(r, "isError"))),
+            ])
+            c.emit(mut io, "user", [("message", daemon.js.obj([("role", daemon.js.s("user")), ("content", daemon.js.list([move block]))]))])
+        }
+        "extension_ui_request" => c.dialog(r, mut io)
+        "compaction_start" => c.tally.compaction_started()
+        "compaction_end" => {
+            let done = daemon.js.some(r, "result").is_some()
+            c.tally.compaction_ended(done, daemon.js.opt_int(part(r, "result"), "estimatedTokensAfter"))
+            if done { c.system(mut io, "compact_boundary", []) }
+        }
+        "agent_settled" => c.end_turn(mut io)
+        _ => {}
+    }
+}
+
+priv fn PiChat.stream(c: PiChat, mut io: Pio, move event: Vec<(str, std.json.Value)>) { c.emit(mut io, "stream_event", [("event", daemon.js.obj(move event))]) }
+
+priv fn PiChat.updated(c: PiChat, e: std.json.Value, mut io: Pio) {
+    let index = ("index", daemon.js.i(daemon.js.int_in(e, "contentIndex")))
+    let delta = daemon.js.text_in(e, "delta")
+    match daemon.js.text_in(e, "type") {
+        "text_start" => c.stream(mut io, [("type", daemon.js.s("content_block_start")), move index, ("content_block", pi_text(""))])
+        "thinking_start" => c.stream(mut io, [("type", daemon.js.s("content_block_start")), move index, ("content_block", pi_thinking(""))])
+        "text_delta" => c.stream(mut io, [("type", daemon.js.s("content_block_delta")), move index, ("delta", daemon.js.obj([("type", daemon.js.s("text_delta")), ("text", daemon.js.s(delta))]))])
+        "thinking_delta" => c.stream(mut io, [("type", daemon.js.s("content_block_delta")), move index, ("delta", daemon.js.obj([("type", daemon.js.s("thinking_delta")), ("thinking", daemon.js.s(delta))]))])
+        "text_end" | "thinking_end" => c.stream(mut io, [("type", daemon.js.s("content_block_stop")), move index])
+        _ => {}
+    }
+}
+
+priv fn PiChat.responded(mut c: PiChat, r: std.json.Value, mut io: Pio) {
+    let id = daemon.js.text_in(r, "id")
+    let .Some(at) = c.pending.find_index(|p| p.0 == id) else { return }
+    let (_, what) = c.pending.remove(at) ?? return
+    match move what {
+        .Message => {
+            if daemon.js.flag_in(r, "success") || !c.in_turn() { return }
+            let why = daemon.js.text_in(r, "error")
+            c.err(if why.len > 0 { why } else { "pi didn't take the message" })
+            c.end_turn(mut io)
+        }
+        .Marked { text, images, steer } => c.send_prompt(mut io, text, images, steer, .Some(.Message))
+        .Recount => {
+            let all = member(part(r, "data"), "messages")
+            let msgs: Vec<std.json.Value> = []
+            for i in 0..(if all.is_array() { all.len() } else { 0 }) { if all.at_view(i) is .Some(m) { msgs.push(m.to_owned()) } }
+            c.tally.recount(msgs)
+        }
+        .Usage { rid } => c.usage(mut io, rid, part(part(r, "data"), "contextUsage"))
+    }
+}
+
+priv fn pi_result(content: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for i in 0..(if content.is_array() { content.len() } else { 0 }) {
+        let .Some(p) = content.at_view(i) else { continue }
+        let kind = daemon.js.text_in(p, "type")
+        out.push(if kind == "text" { daemon.js.text_in(p, "text") } else { "[${if kind.len > 0 { kind } else { "content" }}]" })
+    }
+    std.text.join(out, "\n")
+}
+
+/// A reply of the model's, whole.
+priv fn PiChat.replied(mut c: PiChat, m: std.json.Value, mut io: Pio) {
+    let content: Vec<std.json.Value> = []
+    let text = ""
+    let parts = member(m, "content")
+    for i in 0..(if parts.is_array() { parts.len() } else { 0 }) {
+        let .Some(p) = parts.at_view(i) else { continue }
+        match daemon.js.text_in(p, "type") {
+            "text" => { let t = daemon.js.text_in(p, "text"); if t.len > 0 { content.push(pi_text(t)); text.push(t) } }
+            "thinking" => { let t = daemon.js.text_in(p, "thinking"); if t.len > 0 { content.push(pi_thinking(t)) } }
+            "toolCall" => {
+                let (name, input) = to_claude(daemon.js.text_in(p, "name"), part(p, "arguments"))
+                content.push(daemon.js.obj([("type", daemon.js.s("tool_use")), ("id", daemon.js.s_or_null(daemon.js.opt_text(p, "id"))), ("name", daemon.js.s(name)), ("input", move input)]))
+            }
+            _ => {}
+        }
+    }
+    let stop = daemon.js.text_in(m, "stopReason")
+    let why = daemon.js.text_in(m, "errorMessage")
+    if stop == "error" && why.len > 0 {
+        content.push(pi_text("⚠ $why"))
+        text.push("⚠ $why")
+        c.err(why)
+    }
+    if content.len() == 0 { return }
+    let u = pi_usage(m)
+    let reason = match stop { "length" => daemon.js.s("max_tokens"), "toolUse" => daemon.js.s("tool_use"), "stop" => daemon.js.s("end_turn"), _ => daemon.js.null() }
+    let id = if c.mid.len > 0 { c.mid.clone() } else { c.id("msg_") }
+    c.assistant(mut io, id, move content, [("stop_reason", move reason), ("usage", tokens_said(u))])
+    if c.turn.take() is .Some(was) {
+        let t = was
+        t.messages += 1
+        if text.len > 0 { t.text = text }
+        t.used = PiUsage { input: t.used.input + u.input, output: t.used.output + u.output, cache_read: t.used.cache_read + u.cache_read, cache_write: t.used.cache_write + u.cache_write }
+        c.turn = .Some(t)
+    }
+}
+
+// ---- its questions
+
+priv fn PiChat.dialog(mut c: PiChat, d: std.json.Value, mut io: Pio) {
+    let id = daemon.js.text_in(d, "id")
+    let method = daemon.js.text_in(d, "method")
+    if method == "notify" {
+        let n = daemon.js.message(daemon.js.text_in(d, "message")) ?? return
+        match daemon.js.text_in(n, "baude") {
+            "rewound" => {
+                c.recount(mut io)
+                let uuid = daemon.js.text_in(n, "uuid")
+                let .Some(at) = c.rewinds.find_index(|r| r.0 == uuid) else { return }
+                let (_, rid) = c.rewinds.remove(at) ?? return
+                let why = daemon.js.text_in(n, "why")
+                pi_reply(mut io, rid, rewound_said(daemon.js.flag_in(n, "ok"), if why.len > 0 { why } else { "pi wouldn't revert" }))
+            }
+            "pi_session" => { if c.relay { c.system(mut io, "baude_pi_session", [("header", member(n, "header")), ("from", member(n, "from")), ("entries", member(n, "entries"))]) } }
+            _ => {}
+        }
+        return
+    }
+    let ask = if method == "input" { daemon.js.message(daemon.js.text_in(d, "title")) ?? nothing() } else { nothing() }
+    if daemon.js.text_in(ask, "baude") != "can_use_tool" {
+        // (only ask.ts's are for Baude)
+        if one_of(method, ["select", "confirm", "input", "editor"]) { c.answer(mut io, id, .None) }
+        return
+    }
+    if c.mode == "bypassPermissions" { c.answer(mut io, id, .Some(daemon.js.obj([("behavior", daemon.js.s("allow"))]))); return }
+    let was = part(ask, "input")
+    let (name, input) = to_claude(daemon.js.text_in(ask, "tool"), was)
+    let rid = c.id("req_")
+    c.asks.push(PiAsk { rid: rid.clone(), dialog: id, was: if was.is_object() { was } else { nothing() }, name: name.clone() })
+    let request = daemon.js.obj([
+        ("subtype", daemon.js.s("can_use_tool")), ("tool_name", daemon.js.s(name)), ("input", move input), ("tool_use_id", daemon.js.s_or_null(daemon.js.opt_text(ask, "id"))),
+    ])
+    io.out.push(daemon.js.line_of(daemon.js.obj([("type", daemon.js.s("control_request")), ("request_id", daemon.js.s(rid)), ("request", move request)])))
+}
+
+priv fn PiChat.permitted(mut c: PiChat, rid: str, answer: std.json.Value, mut io: Pio) {
+    let .Some(at) = c.asks.find_index(|a| a.rid == rid) else { return }
+    let a = c.asks.remove(at) ?? return
+    if daemon.js.text_in(answer, "behavior") == "allow" {
+        let input = from_claude(a.name, part(answer, "updatedInput"), a.was)
+        c.answer(mut io, a.dialog, .Some(daemon.js.obj([("behavior", daemon.js.s("allow")), ("input", move input)])))
+        return
+    }
+    let why = daemon.js.text_in(answer, "message")
+    c.answer(mut io, a.dialog, .Some(denial(if why.len > 0 { why } else { "The user said no to this." })))
+}
+
+priv fn PiChat.deny_all(mut c: PiChat, why: str, mut io: Pio) {
+    let rids = [a.rid.clone() for a in c.asks]
+    for rid in rids { c.permitted(rid, denial(why), mut io) }
+}

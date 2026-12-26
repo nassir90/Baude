@@ -1,0 +1,349 @@
+/// Talking with a chat: what's said becomes its messages, and its replies are read aloud as they're written. Told what's heard and the
+/// time, as `Ears` is; what's wanted of the shell, or of a host's Codex, is in `Spoken.out`.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum VoiceOut {
+    /// OpenAI's voice, through a host signed in to Codex: it hears and speaks by itself.
+    Codex
+    /// Pocket TTS on this computer.
+    Pocket
+}
+
+@derive(Copy, Eq, Show)
+pub enum VoiceIn { Streaming, ParakeetV3, ParakeetV2, Whisper }
+
+/// As the helper and a kept choice have it (Rust's names).
+pub fn VoiceIn.key(i: VoiceIn) -> str { match i { .Streaming => "streaming", .ParakeetV3 => "parakeet-v3", .ParakeetV2 => "parakeet-v2", .Whisper => "whisper" } }
+pub fn VoiceIn.label(i: VoiceIn) -> str { match i { .Streaming => "CPU / NeMo Streaming", .ParakeetV3 => "CPU / Parakeet TDT v3", .ParakeetV2 => "CPU / Parakeet TDT v2", .Whisper => "CPU / Whisper Base" } }
+
+pub fn voice_names() -> Vec<str> { ["alba", "marius", "anna", "fantine", "javert", "cosette", "jean", "eponine", "azelma"] }
+pub fn voice_inputs() -> Vec<VoiceIn> { [.Streaming, .ParakeetV3, .ParakeetV2, .Whisper] }
+
+// ---- what was chosen
+
+/// Which models hear and speak. One choice for every chat, and one for each Bot, and Meta, that has its own.
+@derive(Eq, Show)
+pub struct VoiceChoice {
+    pub output: VoiceOut = .Codex
+    pub input: VoiceIn = .Streaming
+    pub voice: str = "alba"
+    /// Which host's Codex: "" the chat's own, "." this computer's.
+    pub provider: str = ""
+}
+
+pub struct VoiceChoices { pub all: Vec<(str, VoiceChoice)> = [] }
+
+/// `whose` is "" for every chat's, "meta", or "${host}/${chat}" for a Bot.
+pub fn VoiceChoices.of(c: VoiceChoices, whose: str) -> VoiceChoice {
+    for (w, v) in c.all { if w == whose { return v.clone() } }
+    for (w, v) in c.all { if w == "" { return v.clone() } }
+    VoiceChoice {}
+}
+
+/// Whether it has one of its own, and not everybody's.
+pub fn VoiceChoices.own(c: VoiceChoices, whose: str) -> bool { whose != "" && c.all.any(|x| x.0 == whose) }
+
+pub fn VoiceChoices.put(mut c: VoiceChoices, whose: str, move v: VoiceChoice) {
+    if c.all.find_index(|x| x.0 == whose) is .Some(i) { c.all[i] = (whose.clone(), move v) } else { c.all.push((whose.clone(), move v)) }
+}
+
+pub fn VoiceChoices.text(c: VoiceChoices) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for (whose, v) in c.all {
+        w.begin_object()
+        w.field_str("whose", whose)
+        w.field_str("output", if v.output is .Codex { "codex" } else { "pocket" })
+        w.field_str("input", v.input.key())
+        w.field_str("voice", v.voice)
+        w.field_str("provider", v.provider)
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}
+
+pub fn voice_choices(text: str) -> VoiceChoices {
+    let c = VoiceChoices {}
+    let top = std.json.Cursor.new(text)
+    while next_of(mut top) is .Some(v) {
+        let input = text_at(v, "input")
+        let voice = text_at(v, "voice")
+        c.all.push((text_at(v, "whose"), VoiceChoice {
+            output: if text_at(v, "output") == "pocket" { .Pocket } else { .Codex }
+            input: voice_inputs().find(|i| i.key() == input) ?? .Streaming
+            voice: if voice_names().contains(voice) { voice } else { "alba" }
+            provider: text_at(v, "provider")
+        }))
+    }
+    c
+}
+
+/// As it can be used: Codex only for a chat on a Codex model.
+pub fn VoiceChoice.effective(c: VoiceChoice, codex: bool) -> VoiceChoice { VoiceChoice { output: if codex { c.output } else { .Pocket }, ..c.clone() } }
+
+// ---- what's read aloud of a reply
+
+/// Its words without code or marks, as much as anybody listens to.
+pub fn spoken_prose(text: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for part in text.split("```") {
+        if n % 2 == 0 { if out != "" { out.push(" ") }; out.push(part) }
+        n += 1
+    }
+    let clean = out.replace("*", "").replace("`", "").replace("#", "").trim()
+    let short = ""
+    let k: u64 = 0
+    for c in clean.chars() { if k == 1000 { break }; short.push_char(c); k += 1 }
+    short
+}
+
+/// Which of a reply has been given to the voice. Only whole sentences go, and the last of it once it's all written: what's still being
+/// written may come out otherwise.
+pub struct Narration { joined: Option<str> = .None, spoken: str = "", began: Option<u64> = .None, last: u64 = 0 }
+
+/// The call began in the middle of this: what's there already isn't read.
+pub fn Narration.join(mut n: Narration, text: str) { n.joined = .Some(text.clone()) }
+
+/// What of it to say now. `turn` is another number each time it's been spoken over.
+pub fn Narration.next(mut n: Narration, whole: str, settled: bool, turn: u64) -> Option<str> {
+    let text = whole.clone()
+    if n.joined is .Some(before) {
+        if !text.starts_with(before) { if settled { n = Narration {} }; return .None }
+        text = text[before.len..].clone()
+    }
+    if !settled && n.last == text.len { return .None }
+    n.last = text.len
+    if n.began is .Some(b) { if b != turn { if settled { n = Narration {} }; return .None } }
+    let clean = spoken_prose(text)
+    if settled {
+        let tail = (if clean.starts_with(n.spoken) { clean[n.spoken.len..].clone() } else { clean.clone() }).trim()
+        n = Narration {}
+        return if tail == "" { .None } else { .Some(tail) }
+    }
+    if !clean.starts_with(n.spoken) { return .None }
+    let rest = clean[n.spoken.len..].clone()
+    let least: u64 = if n.spoken == "" { 40 } else { 115 }
+    let end: u64 = 0
+    for i in least..rest.len {
+        let b = rest.byte(i)
+        if (b == 46 || b == 33 || b == 63 || b == 59 || b == 58) && i + 1 < rest.len && (rest.byte(i + 1) == 32 || rest.byte(i + 1) == 10) { end = i + 1 }
+    }
+    if end == 0 { return .None }
+    n.spoken.push(rest[0..end])
+    n.began = .Some(turn)
+    .Some(rest[0..end].trim())
+}
+
+// ---- the call
+
+/// "Approve request" said aloud, or "Deny request"; nothing short of it.
+pub fn spoken_decision(text: str) -> Option<bool> {
+    let t = std.text.lower(text.trim())
+    while t.ends_with(".") || t.ends_with("!") { t = t[0..t.len - 1].clone() }
+    if t == "approve request" || t == "approve this request" { .Some(true) } else if t == "deny request" || t == "deny this request" { .Some(false) } else { .None }
+}
+
+@derive(Eq, Show)
+pub enum CallDo {
+    /// The microphone's on, its words for that one.
+    Begin(u64)
+    /// Read aloud, unless it's been spoken over since: the number is `Spoken.turn`.
+    Say(u64, str)
+    /// What's being read aloud stops.
+    Hush
+    Mute(bool)
+    Stop
+}
+
+@derive(Eq, Show)
+pub enum CallSays {
+    /// A turn of the person's, whole. `now`: ahead of what's queued.
+    Said(str, bool)
+    /// It's over, and why.
+    Failed(str)
+}
+
+pub struct Spoken {
+    pub to: u64
+    pub output: VoiceOut
+    pub input: VoiceIn
+    /// Call, not Call →: a turn goes when Space or Enter sends it, never by itself.
+    pub manual: bool = false
+    pub muted: bool = false
+    pub out: Vec<CallDo> = []
+    /// How often it's been spoken over or stopped: what was to be said before is not said after.
+    pub turn: u64 = 0
+    /// The microphone gives sound; somebody's speaking into it; a reply's being heard.
+    pub receiving: bool = false
+    pub hearing: bool = false
+    pub speaking: bool = false
+    /// Whether a reply can be stopped now, by the button in Send's place.
+    pub stopping: bool = false
+    /// How loud what's heard is, 0 to 1.
+    pub level: f32 = 0.0
+    /// A call through Codex: how far its connection is, and what it has said by itself (codex_call.blood).
+    pub codex: CodexTalk = CodexTalk {}
+    narration: Narration = Narration {}
+    silent: bool = false
+    cancelled: bool = false
+    words: Vec<HeardWord> = []
+    text: str = ""
+    due: Option<u64> = .None
+    decoding: u64 = 0
+    sending: bool = false
+    at_once: bool = false
+    key: Option<(u64, bool)> = .None
+    /// What was being asked as the person began to speak: an "approve" is for that, never for one that came since.
+    asked: Option<str> = .None
+    caption: Caption = Caption {}
+    /// The caption is a turn that's gone, and since when.
+    gone: Option<u64> = .None
+    steady: u64 = 0
+}
+
+pub fn spoken_call(to: u64, choice: VoiceChoice, manual: bool, now: u64) -> Spoken { Spoken { to, output: choice.output, input: choice.input, manual, steady: now, out: [.Begin(to)] } }
+
+/// Only a call that takes turns here has its turns sent by a key.
+pub fn Spoken.by_hand(c: Spoken) -> bool { c.manual && !(c.output is .Codex) }
+
+pub fn Spoken.heard(mut c: Spoken, to: u64, move w: HeardWord) { if to == c.to || to == 0 { c.words.push(w) } }
+
+fn joined_said(a: str, b: str) -> str { let t = b.trim(); if t == "" { a.clone() } else if a == "" { move t } else { "${a} ${t}" } }
+
+/// Everything heard is taken. `busy`: the last turn hasn't gone yet. `request`: the one thing asked of the person, "" for none.
+pub fn Spoken.look(mut c: Spoken, now: u64, busy: bool, request: str) -> Vec<CallSays> {
+    if c.output is .Codex { return c.look_codex(now, busy, request) }
+    let out: Vec<CallSays> = []
+    for w in move std.mem.replace(mut c.words, []) {
+        if w is .Onset || w is .Partial(_) || w is .Said(_) { if c.asked is .None { c.asked = .Some(request.clone()) } }
+        match move w {
+            .Onset => {
+                // (spoken over: the shell has gone quiet by itself, and counts as this does)
+                c.turn += 1
+                c.silent = true
+                c.speaking = false
+                c.hearing = true
+                c.steady = now
+                c.decoding += 1
+                c.due = .None
+            }
+            .Partial(t) => { c.decoding = std.num.max<u64>(c.decoding, 1); c.captioned(joined_said(c.text, t)) }
+            .Said(t) => { c.hearing = false; c.finished(t, now) }
+            .Failed(why) => { out.push(.Failed(why)); return out }
+            .Cut => {}
+            .Done => { out.push(.Failed("Voice disconnected. Restart voice to reconnect.")); return out }
+        }
+    }
+    c.caption.tick()
+    if c.gone is .Some(at) { if since(now, at) > 3000 { c.caption = Caption {}; c.gone = .None } }
+    if busy || c.decoding > 0 { return out }
+    if c.due is .Some(at) {
+        if now >= at {
+            c.due = .None
+            c.sending = false
+            let text = std.mem.replace(mut c.text, "")
+            let asked = std.mem.take(mut c.asked)
+            c.caption = Caption {}
+            // (an answer to something else than what's asked now is nobody's)
+            if spoken_decision(text) is .Some(_) { if asked != .Some(request.clone()) { return out } }
+            c.cancelled = false
+            out.push(.Said(text, std.mem.replace(mut c.at_once, false)))
+        }
+    }
+    out
+}
+
+fn Spoken.captioned(mut c: Spoken, text: str) { if c.gone is .Some(_) { c.gone = .None; c.caption = Caption {} }; c.caption.partial(text) }
+
+fn Spoken.finished(mut c: Spoken, piece: str, now: u64) {
+    if c.decoding > 0 { c.decoding -= 1 }
+    c.text = joined_said(c.text, piece)
+    c.captioned(c.text)
+    if c.text == "" {
+        // (a noise: no send is left waiting for the next words)
+        if c.decoding == 0 { c.sending = false; c.asked = .None }
+        c.due = .None
+    } else if c.by_hand() { c.due = if c.sending { .Some(now) } else { .None } }
+    else { c.due = .Some(now + send_after(c.text, if c.input is .Streaming { FAST_PAUSE } else { PAUSE })) }
+}
+/// The silence that ends a phrase in a call where words come as they're said.
+const FAST_PAUSE: u64 = 420
+
+/// Enter, or Space held: what's been said goes, once its last words are in.
+pub fn Spoken.send(mut c: Spoken, at_once: bool, now: u64) {
+    if c.text == "" && c.decoding == 0 { return }
+    c.sending = true
+    c.at_once = at_once
+    if c.text != "" { c.due = .Some(now) }
+}
+
+pub fn Spoken.press_send(mut c: Spoken, at_once: bool, now: u64) { c.key = .Some((now, at_once)) }
+/// Space came up. False: it wasn't down for this.
+pub fn Spoken.key_up(mut c: Spoken, now: u64) -> bool {
+    let .Some((at, at_once)) = std.mem.take(mut c.key) else { return false }
+    if since(now, at) >= HOLD_SEND { c.send(at_once, now) }
+    true
+}
+/// The held key's chip: its words, how full, how far out.
+pub fn Spoken.chip(c: Spoken, now: u64) -> Option<(str, f32, f32)> {
+    let (at, at_once) = c.key?
+    let held = since(now, at).to_f32()
+    .Some((if at_once { "Send now" } else { "Send" }, std.num.min<f32>(held / HOLD_SEND.to_f32(), 1.0), eased(held / GROWS)))
+}
+
+/// What's being said, as far as it's drawn, and all of it that isn't sent.
+pub fn Spoken.caption(c: Spoken) -> str { if c.output is .Codex { let state = c.codex.says(); if state != "" { return state } }; c.caption.shown.clone() }
+pub fn Spoken.unsent(c: Spoken) -> str { if c.gone is .Some(_) { "" } else { c.caption.target.trim() } }
+
+/// The microphone's strength in its button: it breathes while somebody's speaking.
+pub fn Spoken.pulse(c: Spoken, now: u64) -> f32 {
+    if c.stopping || !c.hearing { return 1.0 }
+    0.79 + 0.21 * std.f32.cos(since(now, c.steady).to_f32() / 1000.0 * 6.2831855 / 1.85)
+}
+
+// ---- what's said back
+
+pub fn Spoken.say(mut c: Spoken, text: str) { if !c.silent { c.out.push(.Say(c.turn, text.clone())) } }
+
+/// The chat's reply so far, or `settled`.
+pub fn Spoken.reply(mut c: Spoken, text: str, settled: bool) {
+    // (Codex's own voice is given whole replies)
+    if c.output is .Codex { if !settled || c.already(text) { return } }
+    if c.narration.next(text, settled, c.turn) is .Some(part) { c.say(part) }
+}
+pub fn Spoken.join_reply(mut c: Spoken, text: str) { c.narration.join(text) }
+
+/// The person's turn has begun in the chat: its answer is to be heard.
+pub fn Spoken.resume(mut c: Spoken) { c.silent = false; c.narration = Narration {} }
+pub fn Spoken.user_turn(mut c: Spoken) { if c.decoding == 0 && c.text == "" { c.resume() } }
+
+/// The Stop button: this reply isn't heard any further. The call goes on.
+pub fn Spoken.cancel(mut c: Spoken, now: u64) {
+    c.turn += 1
+    c.silent = true
+    c.speaking = false
+    c.stopping = false
+    c.cancelled = true
+    c.steady = now
+    c.out.push(.Hush)
+}
+
+pub fn Spoken.update(mut c: Spoken, working: bool) {
+    if !working && !c.speaking { c.cancelled = false }
+    c.stopping = (working || c.speaking) && !c.cancelled
+}
+
+pub fn Spoken.mute(mut c: Spoken) { c.muted = !c.muted; c.level = 0.0; c.out.push(.Mute(c.muted)) }
+
+/// When it's to be looked at again though nothing's heard: 0 for not.
+pub fn Spoken.wake(c: Spoken, now: u64) -> u64 {
+    if c.words.len() > 0 || c.key is .Some(_) || c.caption.moves() || c.hearing { return now + 16 }
+    let at: u64 = 0
+    // (while the last turn hasn't gone it's asked again, not at every frame)
+    if c.due is .Some(t) { if c.decoding == 0 { at = first_of(at, std.num.max<u64>(t, now + 50)) } }
+    if c.gone is .Some(t) { at = first_of(at, t + 3001) }
+    at
+}

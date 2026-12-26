@@ -1,8 +1,0 @@
-{
- "id": "806-voice-keeps-the-box-still",
- "rows": [],
- "feature": "A chat's box stays where it is, whatever voice is doing (BaudeInternal#806)",
- "check": "Given a chat's box on a phone, empty or with a draft that reaches its buttons, when its button is held, dictation starts, listens, is paused, stopped, sent or fails, or a call connects, listens and hears a long sentence, then the box and the words in it are exactly where they are with voice off and the same words in it: no line of text, status or button comes above or under it. The microphone is in the box's right-hand place while it's on: dim until it's open, then in the accent colour. A tap turns it off and keeps the draft, its last words with it. In a call with an empty box, what's heard is in the box, dim, on one line, and never in the draft. Stopped or sent, and another chat opened within the second, the microphone stays off there; tapped twice, it stops and no call starts; a hold the system takes away starts nothing.",
- "android": "./gradlew :app:testDebugUnitTest --tests '*Screens.voiceStates' --tests '*VoiceInputTest*': the place of the box's text in every state, and a picture of each in build/screenshots/<theme>/voice-states",
- "gpui": "the same states, to compare: SHOT=chat SCENE_SETUP=rust/scenes/voice-states.sh rust/scenes/scenes.sh OUT"
-}

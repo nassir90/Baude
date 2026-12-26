@@ -1,0 +1,59 @@
+namespace daemon.accounts
+
+test "a listing says whether a model takes tools and what it reads" {
+    let e = Endpoint { id: "or", name: "Router", url: "http://127.0.0.1:1/v1" }
+    let sonnet = endpoint_model(daemon.cursor(r#"{"id":"anthropic/claude-sonnet-4","name":"Anthropic: Claude Sonnet 4","context_length":200000,"supported_parameters":["tools","tool_choice"],"architecture":{"input_modalities":["text","image"]}}"#), e, 0)
+    let .Some(m) = sonnet else { assert false; return }
+    assert m.value == "openai/or/anthropic/claude-sonnet-4"
+    assert m.name == "Anthropic: Claude Sonnet 4"
+    assert m.window == 200000
+    assert std.text.join(m.input, ",") == "text,image"
+    assert endpoint_model(daemon.cursor(r#"{"id":"some/base-model","supported_parameters":["max_tokens"]}"#), e, 0) is .None
+    let .Some(plain) = endpoint_model(daemon.cursor(r#"{"id":"local-llama"}"#), e, 0) else { assert false; return }
+    assert std.text.join(plain.input, ",") == "text"
+    assert plain.window == DEFAULT_WINDOW
+}
+
+test "Ollama is where its settings or its own variable say, read as Ollama reads it" {
+    let none: Map<str, str> = Map.new()
+    assert ollama_url("{}", none) == "http://127.0.0.1:11434"
+    let vars: Map<str, str> = Map.new()
+    vars.insert("OLLAMA_HOST", "0.0.0.0:8000")
+    assert ollama_url("{}", vars) == "http://127.0.0.1:8000"
+    assert ollama_url(r#"{"ollama_url":"https://box.lan/"}"#, vars) == "https://box.lan:443"
+    assert ollama_url(r#"{"ollama_url":"box.lan"}"#, none) == "http://box.lan:11434"
+}
+
+test "an Ollama model that only embeds isn't one to talk to, and its window is what it's loaded with" {
+    assert ollama_model("e", r#"{"capabilities":["embedding"]}"#, 0, 1, "") is .None
+    let .Some(m) = ollama_model("q", r#"{"capabilities":["completion","tools","thinking"],"model_info":{"q.context_length":8192},"parameters":"num_ctx 16384\nstop x"}"#, 0, 1, "") else { assert false; return }
+    assert m.window == 8192
+    assert m.thinking
+    let .Some(n) = ollama_model("q", "{}", 2048, 1, "") else { assert false; return }
+    assert n.window == 2048
+}
+
+test "settings.json's endpoints, a key its variable's where it names one" {
+    let vars: Map<str, str> = Map.new()
+    vars.insert("K", "made-up")
+    let got = endpoints(r#"{"endpoints":[{"id":"a","name":"A","url":"http://h:1/v1/","key":"$K"},{"id":"Bad Id","url":"http://h"},{"id":"b","url":"ftp://h"}]}"#, vars)
+    assert got.len() == 1
+    assert got[0].url == "http://h:1/v1"
+    assert got[0].key == "made-up"
+}
+
+test "deciders are kept as given, what isn't one left out" {
+    assert slug("Spam / Not spam?") == "spam-not-spam"
+    assert slug("!!!") == "decider"
+    assert decider_id_ok("spam-1")
+    assert !decider_id_ok("Spam")
+    assert !decider_id_ok("-x")
+    assert clean_url(" http://studio:8000/v1/systemone/ ") == "http://studio:8000"
+    assert clean_url("https://user@[::1]:9/v1") == "https://user@[::1]:9"
+    assert clean_url("ftp://x") == ""
+    assert clean_url("http://") == ""
+    let kept = read_deciders(r#"[{"id":"spam","name":"Spam","url":"http://localhost:8000/v1/systemone"},{"id":"Bad Id","url":"http://localhost:1"},{"id":"nourl","url":"nope"},{"id":"unnamed","url":"http://h:2"},7]"#)
+    assert kept.len() == 2
+    assert kept[0].url == "http://localhost:8000"
+    assert kept[1].name == "unnamed"
+}

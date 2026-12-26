@@ -1,0 +1,67 @@
+namespace daemon.mesh
+
+fn key_of(n: u8) -> MeshKey { MeshKey.of([n; 32]) ?? MeshKey { seed: [], public: "" } }
+
+/// Ada's card for a member, taken by it.
+fn ada_card(member: str, m: MeshKey) -> wire.OperatorCard {
+    let ada = key_of(7)
+    card_taken(card_made(ada, CardSaid { operator: operator_id(ada.public), key: ada.public.clone(), name: "Ada", color: "#AA3355", at: 100.0 }, member, m.public, 200.0), m)
+}
+
+test "an operator's id is made from their key" {
+    assert operator_id("11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=") == "21fe31df-a154-8261-a26b-f854046fd227"
+    assert operator_id("") == "" && operator_id("AAAA") == ""
+}
+
+test "a card says who a member acts for" {
+    let m = key_of(1)
+    let card = ada_card("mac", m)
+    let .Some(said) = card_checked(card, "mac", m.public) else { assert false; return }
+    assert said.operator == operator_id(key_of(7).public) && said.name == "Ada" && said.color == "#AA3355" && said.picture == "" && said.at == 100.0 && said.since == 200.0
+    assert card.profile.starts_with("{\"operator\":\"")
+    assert card.profile.ends_with("\"name\":\"Ada\",\"color\":\"#AA3355\",\"picture\":null,\"at\":100.0}")
+}
+
+test "a card is good for one member with one key" {
+    let (m, other) = (key_of(1), key_of(2))
+    let card = ada_card("mac", m)
+    assert card_checked(card, "linux", m.public).is_none()
+    assert card_checked(card, "mac", other.public).is_none()
+    assert card_checked(card, "mac", "").is_none()
+}
+
+test "a card its member hasn't taken is nobody's" {
+    let (m, eve) = (key_of(1), key_of(9))
+    // (Eve says the machine is hers: her own profile, her own certificate for it)
+    let hers = card_made(eve, CardSaid { operator: operator_id(eve.public), key: eve.public.clone(), name: "Eve" }, "mac", m.public, 1.0)
+    assert card_checked(hers, "mac", m.public).is_none()
+    assert card_checked(card_taken(hers, eve), "mac", m.public).is_none()
+    assert card_checked(card_taken(hers, m), "mac", m.public).is_some()
+}
+
+test "a card changed on the way, or signed by somebody else, isn't believed" {
+    let (m, eve) = (key_of(1), key_of(9))
+    let card = ada_card("mac", m)
+    let renamed = card.clone()
+    renamed.profile = card.profile.replace("Ada", "Eve")
+    assert card_checked(renamed, "mac", m.public).is_none()
+    // (Eve's machine, under Ada's profile)
+    let e = key_of(3)
+    let forged = card.clone()
+    forged.cert = card_cert(operator_id(key_of(7).public), "evil", e.public, 200.0)
+    forged.cert_sig = eve.sign(forged.cert)
+    assert card_checked(card_taken(forged, e), "evil", e.public).is_none()
+    // (Eve's key, under Ada's id)
+    let taken = card_made(eve, CardSaid { operator: operator_id(key_of(7).public), key: eve.public.clone(), name: "Ada" }, "evil", e.public, 1.0)
+    assert card_checked(card_taken(taken, e), "evil", e.public).is_none()
+}
+
+test "times with a fraction count, as the Rust host writes them" {
+    let m = key_of(1)
+    let ada = key_of(7)
+    let said = CardSaid { operator: operator_id(ada.public), key: ada.public.clone(), name: "Ada", at: 1766643000.123 }
+    let card = card_taken(card_made(ada, said, "mac", m.public, 1766643001.5), m)
+    assert card.profile.ends_with("\"at\":1766643000.123}")
+    let .Some(got) = card_checked(card, "mac", m.public) else { assert false; return }
+    assert got.at == 1766643000.123 && got.since == 1766643001.5
+}

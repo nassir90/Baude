@@ -501,8 +501,7 @@ class DockerRow(Obj):
             project's name.
         name (string): Its name.
         cells (array of string): Each column's text.
-        keys (array of number, string or None): Each column's sort key: a number, text, or null for nothing
-            (last).
+        keys (array of any): Each column's sort key: a number or text.
         tones (array of string): Each column's tone (ok, warn, bad), or empty.
         tips (array of string): Each column's tooltip, or empty (an age's: its time in full).
         filters (array of string): What each column's filter goes by, where it isn't the column's text, else
@@ -747,14 +746,11 @@ class InboxPicture(Obj):
 
 
 class InboxPictureData(Obj):
-    """A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes,
-    or a file on the host itself to copy it from.
+    """A picture given with an ask (inbox_raise, inbox_revise): its bytes.
 
         name (string): Its name, as the body and buttons use it (letters, digits, . _ -).
         mime (string or None): What it is (found from its bytes, if none).
-        data (string): Its bytes, base64 (none: path has it).
-        path (string): The file on this host it's copied from, whatever its size (taken only from a program on the host
-            itself, not from another host).
+        data (string): Its bytes, base64.
     """
 
 
@@ -802,10 +798,6 @@ class Info(Obj):
             again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't
             say would refuse an inbox_say with one, may queue a message its agent has had, and start another
             chat.
-        takes_files (boolean): true: it takes files sent for a chat's agent (attach_file); one that doesn't say
-            has to be updated for that.
-        agent_pages (boolean): true: it takes a transcript's agent and negative offset, and a subagents' before: a
-            subagent's page opens at its end. One that doesn't say is asked for all of it, from its start.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -916,8 +908,7 @@ class KubeRow(Obj):
     """An object's row.
 
         cells (array of string): Each column's text.
-        keys (array of number, string, array of integer or None): Each column's sort key: a number, a list of
-            numbers compared in turn, text, or null for nothing (last).
+        keys (array of any): Each column's sort key: a number, a list of numbers or text.
         tones (array of string): Each column's tone (ok, warn, bad), or empty.
         tips (array of string): Each column's tooltip, or empty (an age's: its time in full).
         name (string): The object's name.
@@ -958,7 +949,7 @@ class KubeShare(Obj):
 
         name (string): The namespace or node.
         cells (array of string): Each column's text.
-        keys (array of number, string or None): Each column's number (the name's, its text in lower case), or null where there's
+        keys (array of any): Each column's number (the name's, its text in lower case), or null where there's
             none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an "Other (n)"
             row adds up.
     """
@@ -1361,8 +1352,6 @@ class Session(Obj):
         commands (array of Command): What its agent is running; none once its agent's gone.
         running_tasks (array of string): The task_ids of background tasks and subagents its agent is running
             now; none once its agent's gone.
-        running_subagents (array of Subagent): The subagents its agent is running now; none once its agent's
-            gone.
         cut (number or None): When the host process stopped its agent at a turn or asking (shutting down, a
             quit, a restart), so a head can offer to carry it on; null once a user message is sent to it.
         bot (BotListing or None): A Bot's; null for a chat.
@@ -1440,7 +1429,7 @@ class Session(Obj):
             user wrote in it since. Ended and not seen: every head keeps its notification of it, and its dot,
             till it is; then every head takes them back.
     """
-    _refs = {"commands": "Command", "running_subagents": "Subagent", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
+    _refs = {"commands": "Command", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
              "browser": "BotRef", "bot_of": "BotOf", "task_run": "TaskRunRef", "account": "Account",
              "held": "HeldMessage", "asks": "Ask", "ended": "TurnEnd", "seen": "TurnEnd"}
 
@@ -1485,28 +1474,6 @@ class StoredSender(Obj):
     """
 
 
-class Subagent(Obj):
-    """A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
-
-        id (string): Its Agent call's tool_use_id: what a head knows a subagent by.
-        task (string): Its task_id, once its agent's said it: its transcript is agent-<task>.jsonl.
-        what (string): What it was started for, 80 characters at most.
-        kind (string): The kind of subagent, where its call names one.
-        since (number): When it started, epoch seconds.
-        parent (string): The Agent call of the subagent that started it, if one did.
-    """
-
-
-class SubagentDone(Obj):
-    """What a stretch of a subagent's transcript says it's done.
-
-        tool_uses (integer): Its tool calls.
-        total_tokens (integer): The tokens its last reply there had in play: input, cache and output.
-        first (integer): When its first message there was (ms since 1970).
-        last (integer): When its last message there was (ms since 1970).
-    """
-
-
 class SubagentFile(Obj):
     """One of a session's subagents' files, from where the client's copy is.
 
@@ -1516,9 +1483,7 @@ class SubagentFile(Obj):
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         data (string): What's new of it, in whole lines (a meta.json whole).
-        done (SubagentDone): What its lines before the request's before say it's done (left out unless that was asked).
     """
-    _refs = {"done": "SubagentDone"}
 
 
 class Tab(Obj):
@@ -1893,11 +1858,10 @@ class TelemetryHeld(Obj):
 
 
 class TelemetryLine(Obj):
-    """A line of code the line profiler timed, or a whole function where the build it runs carries no line numbers (a
-    released host's).
+    """A line of code the line profiler timed.
 
-        file (string): Its file: under the checkout, relative to it; empty for a whole function.
-        line (integer): Its line number; 0 for a whole function.
+        file (string): Its file: under the checkout, relative to it.
+        line (integer): Its line number.
         function (string): The function it's in.
         code (string or None): The line's text, stripped.
         hits (integer): Times it ran.
@@ -2565,8 +2529,6 @@ class BotDocsReply(Obj):
         revision (string): The document revision to use when reviewing it.
         change ('added' | 'removed' | 'moved' | 'edited' | None):
         from (string or None): The old path of a moved document.
-        copy_of (string): This is the answering host's last copy of the Shared docs, to read only: the name of the host
-            that keeps them.
     """
 
 
@@ -2878,16 +2840,6 @@ class File(Obj):
     """
 
 
-class FileAttached(Obj):
-    """attach_file's answer.
-
-        session (string): The chat's id.
-        id (string): The file's id.
-        have (integer): How much of it is there, in bytes: where its next piece goes.
-        path (string): Where it is on the host, once all of it is there.
-    """
-
-
 class FixesReply(Obj):
     """fixes' answer: list {repo, items, can_write, locations}, or an error (gh's, or what was asked for); shot {data};
     the rest {}.
@@ -3168,8 +3120,6 @@ class MemoryReply(Obj):
         seen (string or None): What the user's accepted of it.
         mtime (number or None): Its mtime (ns; a phone's, seconds).
         path (string): Where it is, on the host.
-        copy_of (string): This is the answering host's last copy of the Shared docs, to read only: the name of the host
-            that keeps them.
     """
 
 
@@ -3530,12 +3480,9 @@ class TranscriptReply(Obj):
     """Whole lines of its transcript, as they are, byte for byte.
 
         session (string): The session's id.
-        agent (string): The subagent's file it's of (left out for the session's own).
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         size (integer): The transcript's size.
-        line (integer): Where the line that data starts part way through begins (left out if data starts at a line's
-            start).
         data (string): The lines.
     """
 
@@ -3602,8 +3549,7 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "Record": Record, "RestartBlocker": RestartBlocker, "RestartState": RestartState, "Running": Running,
          "Sender": Sender, "ServerAccount": ServerAccount, "ServerHost": ServerHost, "ServerPair": ServerPair,
          "ServerPaired": ServerPaired, "ServerPairing": ServerPairing, "ServerSignIn": ServerSignIn,
-         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "Subagent": Subagent,
-         "SubagentDone": SubagentDone, "SubagentFile": SubagentFile,
+         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "SubagentFile": SubagentFile,
          "Tab": Tab, "Task": Task, "TaskBinding": TaskBinding, "TaskChoice": TaskChoice, "TaskField": TaskField,
          "TaskLogLine": TaskLogLine, "TaskRun": TaskRun, "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger,
          "TaskVariable": TaskVariable, "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters,
@@ -3654,6 +3600,7 @@ Obj._types.update(TYPES)
 
 
 CLI_DEFAULT = "CLI default"  # (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)
+PICTURE_MAX = 20000000  # (a picture's file's bytes the host takes at most: an MP4's; it checks an image's own limit)
 BATCH_MAX = 25  # (a batch's actions at most, as browser_batch takes: schema's constants)
 
 
@@ -4508,28 +4455,6 @@ class Ops(Area):
         return self._call("attach", {"session": session, "live": live, "answers": answers, "app_tools": app_tools,
                                      "always_allow": always_allow, "env": env}, host, Obj)
 
-    def attach_file(self, *, session=None, id=None, name=None, size=None, offset=None, data=None, sha256=None, drop=None,
-                    host=None):
-        """attach_file (AttachFile): A file for a chat's agent, sent with a message to it: a piece at a time, in
-        order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may
-        write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's
-        takes_files). Answered with how much of it is there; the message then names its path.
-
-            session (string): The chat it's for.
-            id (string): The file's id, the client's pick (a uuid): each of its pieces has it, and one sent
-                again by it goes on from where it was.
-            name (string): Its name. The host makes a safe file name of it, and numbers one that's taken.
-            size (integer): How big all of it is, in bytes.
-            offset (integer): Where in it data goes: how much of it is there already, else nothing is written
-                and the answer says how much is.
-            data (string): This piece of it, base64. None: how much of it is there is asked.
-            sha256 (string): All of its sha256 in hex, with its last piece: it has its name only if that's what
-                came.
-            drop (boolean): true: it's not wanted after all, and what's there of it is let go of.
-        """
-        return self._call("attach_file", {"session": session, "id": id, "name": name, "size": size, "offset":
-                                        offset, "data": data, "sha256": sha256, "drop": drop}, host, Obj)
-
     def autofix(self, *, session=None, on=None, host=None):
         """autofix (Autofix): A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; off; or as
         it is, on left out. Refused, saying why, if the branch has no open pull request or gh can't ask GitHub.
@@ -4549,7 +4474,7 @@ class Ops(Area):
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
 
     def bot_docs(self, *, session=None, action=None, path=None, text=None, was=None, review=None, seen=None,
-                 revision=None, decision=None, copy=None, host=None):
+                 revision=None, decision=None, host=None):
         """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
 
             session (string): The Bot's session id.
@@ -4562,12 +4487,10 @@ class Ops(Area):
             seen (string): The accepted text after reviewing a document.
             revision (string): The document revision being reviewed.
             decision (boolean): Accept (true) or reject (false) a page addition, removal or move.
-            copy (boolean): Shared docs (list, read): where another host keeps them, answer from this host's last copy
-                (the reply's copy_of says whose).
         """
         return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text, "was": was,
                                        "review": review, "seen": seen, "revision": revision,
-                                       "decision": decision, "copy": copy}, host, BotDocsReply)
+                                       "decision": decision}, host, BotDocsReply)
 
     def bot_picture(self, *, session=None, host=None):
         """bot_picture (BotPicture): A Bot's picture.
@@ -4983,17 +4906,14 @@ class Ops(Area):
         """
         return self._call("inbox_dismiss", {"ask": ask, "quiet": quiet}, host, Obj)
 
-    def inbox_picture(self, *, ask=None, version=None, name=None, offset=None, limit=None, host=None):
-        """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
+    def inbox_picture(self, *, ask=None, version=None, name=None, host=None):
+        """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes.
 
             ask (string): The ask's id.
             version (integer): Its version (1 for the first).
             name (string): The picture's name.
-            offset (integer): Where in it to start (0 if none).
-            limit (integer): How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes
-                in one answer).
         """
-        return self._call("inbox_picture", {"ask": ask, "version": version, "name": name, "offset": offset, "limit": limit}, host, Obj)
+        return self._call("inbox_picture", {"ask": ask, "version": version, "name": name}, host, Obj)
 
     def inbox_press(self, *, ask=None, button=None, values=None, as_=None, version=None, host=None):
         """inbox_press (InboxPress): A button of a waiting ask pressed, with its form's values: its task told
@@ -5317,7 +5237,7 @@ class Ops(Area):
         """
         return self._call("mcp_relay", {"run": run, "name": name, "token": token}, host, Obj)
 
-    def memory(self, *, session=None, text=None, seen=None, base_mtime=None, copy=None, host=None):
+    def memory(self, *, session=None, text=None, seen=None, base_mtime=None, host=None):
         """memory (Memory): A Bot's memory (the file its agent keeps it in, on the host), after writing text if it's
         given: refused (error, with the memory as the Bot left it) if the Bot's written it since base_mtime.
 
@@ -5325,11 +5245,9 @@ class Ops(Area):
             text (string): What to write.
             seen (string): What the user's accepted of it.
             base_mtime (number or None): The mtime the text was written against, as memory gave it.
-            copy (boolean): Shared docs, read: where another host keeps them, answer from this host's last copy (the
-                reply's copy_of says whose).
         """
         return self._call("memory", {"session": session, "text": text, "seen": seen,
-                                     "base_mtime": base_mtime, "copy": copy}, host, MemoryReply)
+                                     "base_mtime": base_mtime}, host, MemoryReply)
 
     def multiplex(self, *, bot=None, call=None, host=None):
         """multiplex (Multiplex): A Bot's terminal tool's request to the terminals here:
@@ -5609,7 +5527,7 @@ class Ops(Area):
         """
         return self._call("stop", {"session": session, "restart": restart}, host, Obj)
 
-    def subagents(self, *, session=None, name=None, metas=None, before=None, have=None, limit=None, host=None):
+    def subagents(self, *, session=None, name=None, metas=None, have=None, limit=None, host=None):
         """subagents (Subagents): A session's subagents' files (in the folder beside its transcript).
 
             session (string): The session's id.
@@ -5617,14 +5535,10 @@ class Ops(Area):
                 subagent. None: all of them. A host that doesn't know it sends all of them.
             metas (boolean): Only the files that say what each subagent is (agent-….meta.json), and of them only those
                 that have changed, for a page listing them. A host that doesn't know it sends all of them.
-            before (integer): With name: not its lines, but what those that start before here come to (SubagentFile's
-                done), for a page that shows its end without having read the rest. Sent only to a host whose hello says
-                it takes it (Info's agent_pages).
             have (object): Where the client's copy of each is: {name: [size, mtime]}.
             limit (integer): All of them together, at most.
         """
-        return self._call("subagents", {"session": session, "name": name, "metas": metas, "before": before,
-                                        "have": have, "limit": limit}, host, SubagentsReply)
+        return self._call("subagents", {"session": session, "name": name, "metas": metas, "have": have, "limit": limit}, host, SubagentsReply)
 
     def subscribe(self, *, archived=None, changes=None, host=None):
         """subscribe (Subscribe): The host's sessions, now and on every change, and ping; turn_ended as each of its
@@ -5879,19 +5793,15 @@ class Ops(Area):
         """themes (Themes): The themes this host keeps, each worked out (Settings → Theme, on every app)."""
         return self._call("themes", {}, host, ThemesReply)
 
-    def transcript(self, *, session=None, agent=None, offset=None, limit=None, exact=None, host=None):
+    def transcript(self, *, session=None, offset=None, limit=None, host=None):
         """transcript (Transcript): Whole lines of a session's transcript.
 
             session (string): The session's id.
-            agent (string): One of its subagents' transcripts instead of its own (a SubagentFile's name:
-                agent-….jsonl). Sent only to a host whose hello says it takes it (Info's agent_pages).
-            offset (integer): From here. Negative: that much of its end (sent only to a host with Info's agent_pages).
+            offset (integer): From here.
             limit (integer): This much at most.
-            exact (boolean): Just that much, though it ends part way through a line: a long line (a picture's) read
-                in pieces. (A host from before it sends on to the line's end.)
         """
-        return self._call("transcript", {"session": session, "agent": agent, "offset": offset,
-                                         "limit": limit, "exact": exact}, host, TranscriptReply)
+        return self._call("transcript", {"session": session, "offset": offset,
+                                         "limit": limit}, host, TranscriptReply)
 
     def trust_folder(self, *, session=None, folder=None, config=None, host=None):
         """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's

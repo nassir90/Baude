@@ -1,0 +1,289 @@
+/// Subagents: what the open chat's agents started, the newest first, each under the one that started it. One opens into its own
+/// transcript, drawn as a chat's is.
+namespace views.work
+
+/// A chat's subagents whose page is to open: a card's View. Taken up by that window's side panel.
+struct Wanted { window: u32, host: str, id: str, call: str }
+
+/// Opens the side panel on a subagent's own page; on their list for one it doesn't have (yet).
+pub fn open_agent(mut s: views.Model, at: views.At, host: str, chat: str, call: str) {
+    // (from inside a subagent's own transcript, its chat is the one they're both of)
+    let id = if std.text.find_sub_in(chat, 0, chat.len, " ") is .Some(n) { chat[0..n].clone() } else { chat.clone() }
+    s.areas.work.wanted = .Some(Wanted { window: at.window, host: host.clone(), id, call: call.clone() })
+    s.show_side(at, views.Page.of(.Work, "subagents"))
+    s.touch(.Work)
+}
+
+/// The name a subagent's transcript goes by among the chats'.
+fn agent_talk(id: str, call: str) -> str { "${id} ${call}" }
+
+fn find_agent(k: Known, call: str) -> Option<client.TaskRow> {
+    if call == "" { return .None }
+    for r in k.agents.live { if r.key == call { return .Some(r.clone()) } }
+    for r in k.agents.done { if r.key == call { return .Some(r.clone()) } }
+    .None
+}
+
+// ---- keeping up
+
+/// Brings the page's rows, and the transcript that's open, up to what the chat and its host say. True when something drawn changed.
+fn agents_now(mut s: views.Model, at: views.At) -> bool {
+    let (host, id) = chat_of(s, at)
+    let .Some(talk) = s.app.talk_at(host, id) else { return false }
+    if s.areas.work.known(host, id) is .None { s.areas.work.chats.push(Known { host: host.clone(), id: id.clone() }) }
+    let c = s.areas.work.known(host, id) ?? 0
+    let i = s.seat(at)
+    let k = s.seats[i].work.at(host, id)
+    let now = s.now()
+    let session: Option<wire.Session> = if listing(s, host, id) is .Some(p) { .Some(s.app.hosts[p.0].sessions[p.1].clone()) } else { .None }
+    let changed = false
+    // (who started whom is in their files, not in what the chat says)
+    let files = std.mem.replace(mut s.areas.work.chats[c].files, client.AgentFiles {})
+    s.app.talks[talk].talk.work.take_files(mut files)
+    if session is .Some(x) { s.app.talks[talk].talk.work.take_running(files, x) }
+    s.areas.work.chats[c].files = move files
+    let stamp = ui.stamp_mix(s.app.talks[talk].talk.work.rev, 11)
+    if session is .Some(x) {
+        stamp = ui.stamp_mix(stamp, if x.state is .Stopped { 1 } else { 2 })
+        for t in x.running_tasks { stamp = ui.stamp_mix(stamp, hash(t)) }
+        for a in x.running_subagents { stamp = ui.stamp_mix(stamp, hash(a.id)) }
+    }
+    let due = s.areas.work.chats[c].agents.due
+    if stamp != s.areas.work.chats[c].agents_stamp || due > 0 && now >= due {
+        let rows = s.app.talks[talk].talk.work.agent_rows(session)
+        s.areas.work.chats[c].agents_clock.see(rows, now)
+        s.areas.work.chats[c].agents = s.areas.work.chats[c].agents_clock.fold(move rows, now)
+        s.areas.work.chats[c].agents_stamp = stamp
+        changed = true
+    }
+    if s.areas.work.wanted.clone() is .Some(g) {
+        if g.window == at.window && g.host == host && g.id == id {
+            let known = find_agent(s.areas.work.chats[c], g.call) is .Some(_)
+            s.areas.work.wanted = .None
+            agent_open(mut s, at, k, c, if known { g.call.clone() } else { "" })
+            changed = true
+        }
+    }
+    changed = agent_read(mut s, at, k, c, talk, session) || changed
+    let due = s.areas.work.chats[c].agents.due
+    if due > now { s.later(at, due - now + 50, .Work(.Again), "work.again.${at.window}.${at.pane}") }
+    if changed { s.touch(.Work) }
+    changed
+}
+
+/// One's page opens, or shuts (""): its row grows into it, and it goes back there.
+fn agent_open(mut s: views.Model, at: views.At, k: u64, c: u64, call: str) {
+    let i = s.seat(at)
+    let was = s.seats[i].work.spots[k].agent.clone()
+    if was == call { return }
+    if was != "" { s.seats[i].work.spots[k].agent_was = was; s.seats[i].work.spots[k].agent_shut = s.now() }
+    s.seats[i].work.spots[k].agent = call.clone()
+    if call == "" { s.later(at, SHUT, .Work(.Again), "work.shut.${at.window}.${at.pane}"); return }
+    s.areas.work.chats[c].files.show("")
+    s.areas.work.chats[c].files.show(call)
+    let name = agent_talk(s.areas.work.chats[c].id, call)
+    let host = s.areas.work.chats[c].host.clone()
+    let n = s.app.side_talk(host, name)
+    s.app.talks[n].talk = client.Talk { side: true }
+    s.app.changed_talk(n)
+}
+/// How long after it's shut a page has gone back into its row.
+const SHUT: u64 = 450
+
+/// Asks for what's new of their files, and gives what's come of the one shown to the transcript that's drawn.
+fn agent_read(mut s: views.Model, at: views.At, k: u64, c: u64, talk: u64, session: Option<wire.Session>) -> bool {
+    let i = s.seat(at)
+    let (host, id) = (s.areas.work.chats[c].host.clone(), s.areas.work.chats[c].id.clone())
+    let call = s.seats[i].work.spots[k].agent.clone()
+    // (put away while another chat was shown, for the room it took: read again)
+    if call != "" && s.app.talk_at(host, agent_talk(id, call)) is .None { s.seats[i].work.spots[k].agent = ""; agent_open(mut s, at, k, c, call) }
+    let .Some(x) = session else { return false }
+    let task = if s.app.talks[talk].talk.work.agent(call) is .Some(t) { s.app.talks[talk].talk.work.tasks[t].id.clone() } else { "" }
+    let body = s.areas.work.chats[c].files.ask(id, task, x.subagents)
+    if body != "" {
+        s.areas.work.chats[c].files_at = x.subagents
+        let _ = s.app.ask(host, .Work, at.tag("files ${id}"), body)
+    }
+    false
+}
+
+fn took_files(mut s: views.Model, at: views.At, r: client.Reply, id: str) {
+    let .Some(c) = s.areas.work.known(r.host, id) else { return }
+    let files = std.mem.replace(mut s.areas.work.chats[c].files, client.AgentFiles {})
+    let call = files.shown.call.clone()
+    let body: Option<str> = if r.op == "err" || r.op == "lost" { .None } else { .Some(r.body.clone()) }
+    // The transcript drawn is the one read on: lent for the while.
+    let n: Option<u64> = if call != "" { s.app.talk_at(r.host, agent_talk(id, call)) } else { .None }
+    if n is .Some(q) { files.shown.talk = std.mem.replace(mut s.app.talks[q].talk, client.Talk { side: true }) }
+    files.take(body, s.areas.work.chats[c].files_at)
+    if n is .Some(q) {
+        s.app.talks[q].talk = std.mem.replace(mut files.shown.talk, client.Talk { side: true })
+        let runs = if find_agent(s.areas.work.chats[c], call) is .Some(w) { w.mark is .Running } else { false }
+        if files.shown.read { s.app.talks[q].talk.ready(runs) }
+        s.app.changed_talk(q)
+    }
+    s.areas.work.chats[c].files = move files
+    if s.seated(at) { let _ = agents_now(mut s, at) }
+    s.touch(.Work)
+}
+
+/// The transcript that's open is laid and followed as a chat's; one that's shut is let go.
+fn agent_follow(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let (host, id) = chat_of(s, at)
+    let i = s.seat(at)
+    let call = ""
+    if s.seats[i].work.spot(host, id) is .Some(k) {
+        call = s.seats[i].work.spots[k].agent.clone()
+        if call == "" && s.now() < s.seats[i].work.spots[k].agent_shut + SHUT { call = s.seats[i].work.spots[k].agent_was.clone() }
+    }
+    let name = if call == "" { "" } else { agent_talk(id, call) }
+    if s.seats[i].work.reads != name || s.seats[i].work.reads_on != host { agent_left(mut s, at); s.seats[i].work.reads = name.clone(); s.seats[i].work.reads_on = host.clone() }
+    if name == "" { return false }
+    views.chat.follow(mut s, at, .Work, host, name, "", mut w, t_ns, .Some(agent_frame(at).child("talk")))
+}
+
+fn agent_frame(at: views.At) -> ui.Id { views.place(at, .Work).child("subagents").child("square").child("frame") }
+
+/// No subagent's transcript is shown in that place any more.
+fn agent_left(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if s.seats[i].work.reads == "" { return }
+    let name = std.mem.replace(mut s.seats[i].work.reads, "")
+    views.palette.drop_find(mut s, at)
+    let host = s.seats[i].work.reads_on.clone()
+    views.chat.left(mut s, at)
+    s.app.unsee(host, name)
+}
+
+/// Back shuts it; Escape lets a selection in it go; copying is its transcript's.
+fn agent_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
+    let (host, id) = chat_of(s, at)
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].work.spot(host, id) else { return false }
+    if s.seats[i].work.spots[k].agent == "" { return false }
+    if p is .Find { views.palette.open_find(mut s, at, "", .Work, .None, .Some(agent_frame(at))); return true }
+    if views.chat.key(mut s, at, p) { return true }
+    if !(p is .Escape | .Back) { return false }
+    if s.areas.work.known(host, id) is .Some(c) { agent_open(mut s, at, k, c, "") }
+    s.touch(.Work)
+    true
+}
+
+// ---- drawing
+
+fn draw_agents(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (host, id) = chat_of(s, at)
+    let seat = s.seats[s.seat(at)].work
+    let .Some(k) = seat.spot(host, id) else { no_agents(l, s.kit, mut v); return }
+    let .Some(n) = s.areas.work.known(host, id) else { no_agents(l, s.kit, mut v); return }
+    let spot = seat.spots[k]
+    let known = s.areas.work.chats[n]
+    let one = if spot.agent != "" { spot.agent.clone() } else { spot.agent_was.clone() }
+    let row = find_agent(known, one)
+    let rows = Rows { live: known.agents.live.clone(), done: known.agents.done.clone(), finished: spot.agents_finished, agents: true }
+    v.stack("subagents", ui.Box { h: .Fill }) { mut v =>
+        let t = v.spring("grow ${id}", if spot.agent != "" && row is .Some(_) { 1.0 } else { 0.0 }, GROW)
+        let .Some(r) = row else { agent_list(s, at, rows, spot, room, mut v); return }
+        // (within a point of shut, it's the list again: a press in the spring's last moments reaches a row)
+        if t <= 0.001 || spot.agent == "" && t * room.h < 1.0 { agent_list(s, at, rows, spot, room, mut v); return }
+        let from = TOP
+        for x in pieces(l, rows, spot) { if x.row is .Some(q) { if q.key == one { from = x.y + 1.0 } } }
+        if t < 0.999 { parting(s, at, rows, spot, room, one, t, seat.scrolled, mut v) }
+        agent_page(s, at, host, id, r, room, t, from - seat.scrolled, mut v)
+        // On its way back it's a row already, for a press.
+        if spot.agent == "" {
+            views.part(mut v, "again", ui.Rect.new(LEFT, from - seat.scrolled, room.w - LEFT - RIGHT, row_tall(l, r.line != ""))) { mut v =>
+                v.col("row", ui.Box { h: .Fill }) { mut v => at_once(at, r.key, mut v) }
+            }
+        }
+    }
+}
+
+fn no_agents(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>) {
+    cards(mut v, "list") { mut v => card(l, mut v, "rows") { mut v => empty(l, k, mut v, words.side_panel.no_subagents()) } }
+}
+
+fn agent_list(s: views.Model, at: views.At, rows: Rows, spot: Spot, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let w = room.w - LEFT - RIGHT - 2.0
+    cards(mut v, "list") { mut v => agent_cards(s, at, rows, w, mut v) }
+}
+
+fn agent_cards(s: views.Model, at: views.At, rows: Rows, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if rows.live.len() > 0 || rows.done.len() == 0 {
+        card(l, mut v, "rows") { mut v =>
+            if rows.live.len() == 0 { empty(l, s.kit, mut v, words.side_panel.no_subagents()) }
+            for i in 0..rows.live.len() { agent_row(s, at, rows.live[i], i > 0, true, false, w, mut v) }
+        }
+    }
+    if rows.done.len() == 0 { return }
+    fold_line(l, mut v, "finished", words.meta.finished(), rows.finished, msg(at, .Finished))
+    if rows.finished { card(l, mut v, "done") { mut v => for i in 0..rows.done.len() { agent_row(s, at, rows.done[i], i > 0, true, false, w, mut v) } } }
+}
+
+/// Opens it as the press goes down: what's pressed is another node by the time it's let go, while the rows are on their way back.
+fn at_once(at: views.At, call: str, mut v: ui.View<views.Msg>) {
+    v.on_drag(|e| if e.kind is .Start { .Some(msg(at, .Agent(call.clone()))) } else { .None })
+}
+
+/// `live`: it can be pressed, which a row can't while one opens. `moves`: it's on its way back to where it stands.
+fn agent_row(s: views.Model, at: views.At, r: client.TaskRow, ruled: bool, live: bool, moves: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let tall = row_tall(l, r.line != "")
+    let grey = v.style(ui.Style { opacity: if r.mark is .Running { 1.0 } else { fade(l, 0.55) } })
+    let point = v.style(ui.Style { hover_bg: if live { .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.04)) } else { .None } })
+    let deep: f32 = if r.depth > 0 { r.depth.to_f32() * INDENT - 6.0 + PAD } else { 0.0 }
+    v.col("a ${r.key}", ui.Box { style: point }) { mut v =>
+        if ruled { rule(l, mut v, "rule") }
+        v.row("line", ui.Box { h: .Fixed(tall), gap: PAD, align: .Center, style: grey, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            branches(l, mut v, r.depth, r.on, tall)
+            mark(s, mut v, r.mark)
+            two_lines(l, mut v, r.title, false, r.line, std.num.max<f32>(w - PAD * 4.0 - 32.0 - deep, 20.0))
+            kit.icon(l, mut v, "go", .GoNext, 16.0, kit.dim(l))
+        }
+        if live { if moves { at_once(at, r.key, mut v) } else { v.on_click(msg(at, .Agent(r.key.clone()))) } }
+        v.describe(0, "${r.title}: ${mark_said(r.mark)}")
+    }
+}
+
+/// One's page: its row at the top, saying more, and what it did under it, set in as the main chat is. `t` of the way there.
+fn agent_page(s: views.Model, at: views.At, host: str, id: str, r: client.TaskRow, room: ui.Size, t: f32, from: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let about = agent_about(s, host, id, r)
+    let tall = row_tall(l, r.line != "")
+    let head = std.num.max<f32>(row_tall(l, about != ""), HEAD)
+    let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let shown = v.style(ui.Style { opacity: std.num.clamp<f32>(t * 1.6 - 0.6, 0.0, 1.0) })
+    let cut = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color.with_alpha(0.0)), clip_children: true })
+    let (top, bottom) = (between(t, from + tall, head), between(t, from + tall, room.h))
+    let inside = ui.Size { w: std.num.max<f32>(room.w - 8.0, 40.0), h: std.num.max<f32>(room.h - head - 8.0, 20.0) }
+    v.col("square", ui.Box { w: .Fixed(room.w), h: .Fixed(std.num.max<f32>(bottom, top)), style: cut, pad: ui.Insets { left: 0.0, top: top + 6.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+            // (as large as it'll be all the while: what's in it isn't laid again on the way)
+            let find = views.palette.find_height(s, at)
+            if find > 0.0 { views.palette.draw_find(s, at, inside.w, mut v) }
+            let left = ui.Size { w: inside.w, h: std.num.max<f32>(inside.h - find, 20.0) }
+            v.col("talk", ui.Box { w: .Fixed(left.w), h: .Fixed(left.h) }) { mut v => views.chat.transcript(s, at, host, agent_talk(id, r.key), left, mut v) }
+        }
+    }
+    views.part(mut v, "head", ui.Rect.new(0.0, between(t, from + (tall - head) / 2.0, 0.0), room.w, head)) { mut v =>
+        v.row("line", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: shown, pad: ui.Insets { left: 15.0, top: 0.0, right: 21.0, bottom: 0.0 } }) { mut v =>
+            mark(s, mut v, r.mark)
+            v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
+            two_lines(l, mut v, r.title, false, about, room.w - 36.0 - 16.0 - 12.0 - WIDE - 6.0)
+            small(s, mut v, "back", .GoPrevious, words.side_panel.all_subagents(), msg(at, .Agent("")))
+        }
+    }
+}
+
+/// What its page says of it: its type, how it ended when its mark can't say, its numbers, what it's at now.
+fn agent_about(s: views.Model, host: str, id: str, r: client.TaskRow) -> str {
+    let .Some(talk) = s.app.talk_at(host, id) else { return "" }
+    let w = s.app.talks[talk].talk.work
+    let .Some(n) = w.agent(r.key) else { return "" }
+    let t = w.tasks[n]
+    let session: Option<wire.Session> = if listing(s, host, id) is .Some(p) { .Some(s.app.hosts[p.0].sessions[p.1].clone()) } else { .None }
+    let told = if t.told { t.usage } else if s.areas.work.known(host, id) is .Some(c) { if s.areas.work.chats[c].files.shown.call == r.key { s.areas.work.chats[c].files.shown.usage } else { t.usage } } else { t.usage }
+    t.describe(t.now(session), told)
+}

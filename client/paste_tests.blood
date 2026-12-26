@@ -1,0 +1,24 @@
+namespace client_tests
+
+fn md(html: str) -> str { client.html_to_markdown(html) ?? "(plain)" }
+
+test "paste: a web page's lists, headings, links and code are Markdown" {
+    assert md("<meta charset='utf-8'><p>Plan:</p><ul><li>one <b>bold</b></li><li>two<ul><li>inner</li></ul></li></ul><p>after</p>") == "Plan:\n\n- one **bold**\n- two\n  - inner\n\nafter"
+    assert md("<h2>Steps</h2><ol><li>open <a href=\"https://e.com\">the page</a></li><li>run <code>make</code></li></ol>") == "## Steps\n\n1. open [the page](https://e.com)\n2. run `make`"
+    assert md("<p>see</p><pre><code>fn f() {\n    1\n}</code></pre>") == "see\n\n```\nfn f() {\n    1\n}\n```"
+    assert md("<p>He said</p><blockquote><p>wait &amp; see</p></blockquote>") == "He said\n\n> wait & see"
+}
+
+test "paste: an editor's copy is its plain text" {
+    assert md("<div style=\"white-space: pre;\"><div><span style=\"color:#f00\">fn</span> main() {</div><div>    x</div></div>") == "(plain)"
+    assert md("<p>only words</p>") == "(plain)"
+    assert md("<table><tr><td>a</td><td>b</td></tr></table>") == "(plain)"
+}
+
+test "paste: a document's wrapper isn't bold, and its bold and italic spans are" {
+    assert md("<b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><ul><li><span>a</span></li><li><span style=\"font-weight:700\">b</span></li></ul></b>") == "- a\n- **b**"
+    assert md("<ul><li><span style=\"font-weight:700;font-style:italic\">x</span></li></ul>") == "- ***x***"
+    assert md("Version:0.9\r\nStartHTML:0000000105\r\n<html><body><ul><li><b>hi</b></li></ul></body></html>") == "- **hi**"
+    assert md("<meta name=\"CocoaVersion\" content=\"2575\"><p class=\"p1\"><b>Plan</b></p><p class=\"p1\">one</p><p class=\"p1\">two</p>") == "**Plan**\none\ntwo"
+    assert md("<p>a <b>word </b>then</p>") == "a **word** then"
+}

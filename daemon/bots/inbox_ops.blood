@@ -1,0 +1,476 @@
+/// What's asked of the Inbox: raised, revised and withdrawn by whoever asks; answered, dismissed and sent on by whoever may
+/// write to the asking chat.
+namespace daemon.bots
+
+const ASK_WAIT_MOST: f64 = 600.0
+
+/// One of its requests, `draft_save` of an ask's box too. What comes with files is judged, they're kept by a job, and it's
+/// judged again as it all is by then.
+fn inbox_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let run = daemon.opt_text(c, "run")
+    if m.op == "inbox_raise" || m.op == "inbox_withdraw" || m.op == "inbox_wait" || m.op == "inbox_revise" {
+        if h.conn(who.conn) is .Some(x) {
+            // (a task's script's: on this machine's own socket, never through the mesh)
+            if run is .Some(_) { if x.origin is .Some(_) && x.task is .None { h.denied(who, .HostWrite); return } }
+            else if m.op != "inbox_revise" && x.origin is .Some(_) && x.acting == "" { h.denied(who, .BaudeWrite); return }
+        }
+    }
+    let files = has_files(m) && (m.op == "inbox_raise" || m.op == "inbox_revise" || m.op == "inbox_say")
+    try {
+        if files {
+            may_give(h, who.conn, m)?
+            let _ = h.job("inbox", .Bots { work: .KeepFiles { who: who.clone(), m: m.clone(), folder: "${inbox_folder(h)}/pictures" } })
+        } else { inbox_do(mut h, who, m, AskFiles {})? }
+    } catch {
+        daemon.Said { text } => h.fail(who, if text == "" { "invalid request" } else { text }),
+        Lacks { level } => lacking(mut h, who, level),
+    }
+}
+
+/// Its files are kept.
+fn inbox_kept(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, files: AskFiles) needs { daemon.Here } {
+    if files.wrong != "" { h.fail(who, files.wrong); return }
+    try { inbox_do(mut h, who, m, files)? } catch {
+        daemon.Said { text } => h.fail(who, if text == "" { "invalid request" } else { text }),
+        Lacks { level } => lacking(mut h, who, level),
+    }
+}
+
+/// Whether what comes with files may be done at all, before any is kept.
+fn may_give(h: daemon.Host, conn: u64, m: daemon.Message) fails { daemon.Said, Lacks } {
+    let c = m.at()
+    if daemon.opt_text(c, "run") is .Some(run) {
+        if run_held(h, run, daemon.text_at(c, "token")) is .None { fail wrong(words.host_errors.no_run()) }
+        return
+    }
+    match m.op {
+        "inbox_raise" => { let _ = own_chat(h, conn, daemon.text_at(c, "session"))? }
+        "inbox_revise" => { let _ = find_ask(h, conn, daemon.text_at(c, "ask"), "", true)? }
+        _ => {
+            let i = find_to_answer(h, conn, daemon.text_at(c, "ask"), "")?
+            let _ = writer_for(h, conn, h.bots.inbox.asks[i].session)?
+        }
+    }
+}
+
+fn inbox_do(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, files: AskFiles) needs { daemon.Here } fails { daemon.Said, Lacks } {
+    match m.op {
+        "inbox" => { let line = inbox_reply(h, who.conn); h.reply_line(who, line) }
+        "draft_save" => ask_draft(mut h, who, m)?
+        "inbox_wait" => ask_wait(mut h, who, m)?
+        "inbox_picture" => ask_picture(mut h, who, m)?
+        "inbox_raise" => { let id = ask_raise(mut h, who.conn, m, files)?; h.reply_line(who, raised_line(id, 1, "")) }
+        "inbox_revise" => { let line = ask_revise(mut h, who.conn, m, files)?; h.reply_line(who, line) }
+        "inbox_route" => ask_route(mut h, who, m)?
+        "inbox_send_now" => ask_send_now(mut h, who, m)?
+        "inbox_withdraw" => { ask_withdraw(mut h, who.conn, m)?; ask_done(mut h, who, m) }
+        "inbox_thread_reply" => { ask_reply(mut h, who.conn, m)?; ask_done(mut h, who, m) }
+        "inbox_press" => { ask_press(mut h, who.conn, m)?; ask_done(mut h, who, m) }
+        "inbox_say" => { ask_say(mut h, who.conn, m, files)?; ask_done(mut h, who, m) }
+        "inbox_dismiss" => { ask_dismiss(mut h, who.conn, m)?; ask_done(mut h, who, m) }
+        "inbox_remove" => { ask_remove(mut h, who.conn, m)?; ask_done(mut h, who, m) }
+        _ => h.no_op(who, m.op)
+    }
+}
+
+fn done_line(id: str, deliver: str) -> str {
+    let f = daemon.Fields.op("inbox_done")
+    f.text("ask", id)
+    if deliver != "" { f.text("deliver", deliver) }
+    f.finish()
+}
+fn ask_done(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) { h.reply_line(who, done_line(daemon.text_at(m.at(), "ask"), "")) }
+
+fn raised_line(id: str, version: u64, answered: str) -> str {
+    let f = daemon.Fields.op("inbox_raised")
+    f.text("ask", id)
+    f.raw("version", "${version}")
+    if answered != "" { f.raw("answered", answered) }
+    f.finish()
+}
+
+/// The chat a request of its own tools' names: refused if they aren't its, they may not write to it, or it's gone or archived.
+fn own_chat(h: daemon.Host, conn: u64, chat: str) -> u64 fails { daemon.Said } {
+    let .Some(i) = h.chats.at(chat) else { fail wrong(words.inbox.not_own()) }
+    if h.chats.all[i].deleting is .Some(_) || acting(h, conn) != chat || is_script(h, conn) || !h.allowed(conn, .BaudeWrite, chat) { fail wrong(words.inbox.not_own()) }
+    if h.chats.all[i].meta.archived { fail wrong(words.inbox.chat_archived()) }
+    i
+}
+
+/// find_ask, to answer it: somebody who sees it and may not write to its chat is told so, not that there's none.
+fn find_to_answer(h: daemon.Host, conn: u64, id: str, said_as: str) -> u64 fails { daemon.Said, Lacks } {
+    try { find_ask(h, conn, id, said_as, true)? } catch { daemon.Said { text } => {
+        if h.bots.inbox.at(id) is .Some(i) {
+            let chat = h.bots.inbox.asks[i].session
+            // (writing in a chat somebody else started takes Host Write, or a share of it)
+            if h.chats.has(chat) && ask_open(h, conn, chat, false) { fail Lacks { level: if h.owns(conn, chat) { .BaudeWrite } else { .HostWrite } } }
+        }
+        fail wrong(text)
+    } }
+}
+
+/// The place of an ask of a run's, asked for with its token.
+fn run_ask(h: daemon.Host, run: str, token: str, id: str) -> u64 fails { daemon.Said } {
+    if run_held(h, run, token) is .None { fail wrong(words.host_errors.no_run()) }
+    let .Some(i) = h.bots.inbox.at(id) else { fail no_ask(id) }
+    if h.bots.inbox.asks[i].run != run { fail wrong(words.inbox.not_yours()) }
+    i
+}
+
+// ---- its asker's
+
+/// Raised by a chat's own tools, or a task's script for its run's Bot.
+fn ask_raise(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) -> str needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let a = KeptAsk { id: new_ask_id(), at: h.now }
+    let given = given_by(m, files)?
+    if daemon.opt_text(c, "run") is .Some(run) {
+        let .Some(held) = run_held(h, run, daemon.text_at(c, "token")) else { fail wrong(words.host_errors.no_run()) }
+        given = run_masked(h, held.bot, run, move given)
+        a.session = held.bot.clone()
+        a.task = held.task.clone()
+        a.task_name = held.name.clone()
+        a.run = run
+    } else {
+        a.session = daemon.text_at(c, "session")
+        let _ = own_chat(h, conn, a.session)?
+        a.chat = chat_name(h, a.session)
+    }
+    a.versions.push(version_from(given, .None, "", h.now)?)
+    a.bot = bot_name(h, a.session)
+    if h.chats.at(a.session) is .Some(i) { a.for_operator = asked_of(h.chats.all[i].meta) }
+    let id = a.id.clone()
+    put_ask(mut h, move a)
+    let put = h.bots.inbox.at(id) ?? 0
+    if h.bots.inbox.asks[put].run != "" {
+        let x = h.bots.inbox.asks[put].clone()
+        run_log(mut h, x.session, x.run, "ask", x.title(), "")
+    }
+    id
+}
+
+fn put_ask(mut h: daemon.Host, move a: KeptAsk) needs { daemon.Here } {
+    let id = a.id.clone()
+    h.bots.inbox.put(move a)
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+}
+
+fn ask_withdraw(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let i = if daemon.opt_text(c, "run") is .Some(run) { run_ask(h, run, daemon.text_at(c, "token"), id)? } else { own_ask(h, conn, id, daemon.text_at(c, "session"))? }
+    if h.bots.inbox.asks[i].status is .Waiting {
+        h.bots.inbox.asks[i].status = .Withdrawn
+        h.bots.inbox.asks[i].proposal = .None
+        h.bots.inbox.asks[i].done = .Some(h.now)
+    }
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+}
+
+/// Put anew: by its script, its chat's own tools (one they've been answered too: the answer they weren't told yet comes
+/// with it), or somebody who may write to its chat while it waits.
+fn ask_revise(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) -> str needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let run = daemon.opt_text(c, "run")
+    let given = given_by(m, files)?
+    let i: u64 = 0
+    let by: str = ""
+    if run is .Some(r) {
+        i = run_ask(h, r, daemon.text_at(c, "token"), id)?
+        given = run_masked(h, h.bots.inbox.asks[i].session, r, move given)
+    } else {
+        if h.bots.inbox.at(id) is .Some(j) { if h.bots.inbox.asks[j].question != "" { fail wrong("a chat's questions are its model's call's: they aren't revised") } }
+        i = find_ask(h, conn, id, "", true)?
+        by = bot_name(h, h.bots.inbox.asks[i].session)
+    }
+    let a = h.bots.inbox.asks[i].clone()
+    let own = run is .Some(_) || a.is_chats() && acting(h, conn) == a.session && !is_script(h, conn)
+    let reopens = own && a.status is .Answered
+    if !(a.status is .Waiting) && !reopens { fail wrong(words.inbox.not_waiting()) }
+    let untold = ""
+    if reopens && a.tell { if a.answer is .Some(x) { untold = x.json() } }
+    let last: Option<KeptVersion> = if a.last() is .Some(v) { .Some(v.to_owned()) } else { .None }
+    a.put(version_from(given, last, by, h.now)?)
+    a.reopen()
+    let n = a.versions.len()
+    h.bots.inbox.asks[i] = move a
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+    raised_line(id, n, untold)
+}
+
+/// Its chat's own word in its thread, to what was written there: it waits again.
+fn ask_reply(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let text = daemon.text_at(c, "text")
+    let i = find_ask(h, conn, id, "", true)?
+    let a = h.bots.inbox.asks[i].clone()
+    if daemon.trimmed(text).len == 0 { fail wrong("nothing to reply") }
+    if a.question != "" || !a.is_chats() || acting(h, conn) != a.session || is_script(h, conn) { fail wrong(words.inbox.reply_not_yours()) }
+    if !(a.status is .Waiting || a.status is .Answered) || !a.comments.any(|x| x.by == "") { fail wrong(words.inbox.reply_nothing_written()) }
+    let pressed = if a.answer is .Some(x) { x.button != -1 } else { false }
+    if a.has_pending() || a.status is .Answered && pressed { fail wrong(words.inbox.reply_answered_since()) }
+    let by = chat_name(h, a.session)
+    a.comments.push(KeptComment { id: daemon.new_id(), text: daemon.shorten(text, ASK_REPLY_MOST), at: h.now, by: if by == "" { "?" } else { by } })
+    a.reopen()
+    a.comment = ""
+    a.replied = .None
+    h.bots.inbox.asks[i] = move a
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+}
+
+/// A wait for its answer: a chat's model's, ten minutes at most, or a script's, as long as it says.
+fn ask_wait(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let given = daemon.opt_num(c, "timeout")
+    if daemon.opt_text(c, "run") is .Some(run) {
+        let i = run_ask(h, run, daemon.text_at(c, "token"), id)?
+        let end: Option<u64> = if given is .Some(s) { .Some(h.mono + (std.num.max(s, 0.0) * 1000.0).to_u64()) } else { .None }
+        let holds = h.bots.inbox.asks[i].status is .Waiting && (given ?? 1.0) > 0.0
+        if holds { run_waits(mut h, run, true) }
+        h.bots.inbox.waits.push(AskWait { who: who.clone(), ask: id, run, holds, end })
+    } else {
+        let chat = daemon.text_at(c, "session")
+        let _ = own_ask(h, who.conn, id, chat)?
+        let s = std.num.min(std.num.max(given ?? ASK_WAIT_MOST, 0.0), ASK_WAIT_MOST)
+        h.bots.inbox.waits.push(AskWait { who: who.clone(), ask: id, turns: ended_turns(h, chat), chat, end: .Some(h.mono + (s * 1000.0).to_u64()) })
+    }
+    settle_waits(mut h)
+}
+
+// ---- its answerer's
+
+/// The button a press picks of its latest version, and its form's values: what's left out as the form has it.
+fn picked(a: KeptAsk, c: std.json.Cursor) -> (u64, Values) fails { daemon.Said } {
+    let v = KeptVersion {}
+    if a.last() is .Some(at) { v = at.to_owned() }
+    if daemon.opt_int(c, "version") is .Some(n) { if n != v.n { fail wrong(words.inbox.changed()) } }
+    let button = daemon.opt_int(c, "button") ?? -1
+    if button < 0 || button >= v.buttons.len().to_i64() { fail wrong(words.inbox.no_button("${button}")) }
+    if v.form.len() == 0 { return (button.to_u64(), Values {}) }
+    let all = Values {}
+    for f in v.form { if f.r#default is .Some(d) { all.set(f.name, d) } }
+    if daemon.node_at(c, "values") is .Some(given) { for x in Values.read(given).all { all.set(x.0, x.1) } }
+    let json = all.json()
+    (button.to_u64(), answered(daemon.cursor(json), v.form)?)
+}
+
+/// Whoever answers: their operator's id, "" for a chat's own tools and somebody with none.
+fn answerer(h: daemon.Host, conn: u64) -> str { if acting(h, conn) == "" { h.operator(conn) } else { "" } }
+
+/// Its model's question answered as its permission request is: `answers` ({question: answer}), or words, or neither.
+fn answer_question(mut h: daemon.Host, a: KeptAsk, answers: Option<str>, said: str) needs { daemon.Here } fails { daemon.Said } {
+    let .Some(i) = h.chats.at(a.session) else { fail wrong(words.inbox.not_waiting()) }
+    let .Some(k) = h.chats.all[i].asked(a.question) else { fail wrong(words.inbox.not_waiting()) }
+    let input = "{}"
+    if daemon.node_at(daemon.cursor(h.chats.all[i].asks[k].raw), "request") is .Some(r) { if daemon.node_at(r, "input") is .Some(x) { if daemon.is_object(x) { input = daemon.raw_of(x) } } }
+    let f = daemon.Fields.new()
+    if answers is .Some(x) {
+        f.text("behavior", "allow")
+        f.raw("updatedInput", daemon.set_field(input, "answers", x))
+    } else {
+        f.text("behavior", "deny")
+        f.text("message", if said != "" { "The user didn't pick from your questions; they wrote instead:\n\n${said}" } else { "The user chose not to answer. Carry on without their answers, or ask in your reply." })
+    }
+    if !daemon.chats.answer_ask(mut h, a.session, a.question, f.finish()) { fail wrong(words.inbox.not_waiting()) }
+}
+
+fn ask_press(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.Here } fails { daemon.Said, Lacks } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let named = daemon.opt_text(c, "as")
+    let i = find_to_answer(h, conn, id, named ?? "")?
+    let a = h.bots.inbox.asks[i].clone()
+    let writer = writer_for(h, conn, a.session)?
+    let by: str = ""
+    if a.question == "" {
+        if named is .Some(bot) {
+            let acts = acting(h, conn)
+            if (bot != a.session && (a.sent_to == "" || bot != a.sent_to)) || (acts != "" && acts != bot) { fail no_ask(id) }
+            by = bot_name(h, bot)
+            if by == "" { by = if bot == a.sent_to && a.sent_to_name != "" { a.sent_to_name.clone() } else { "Bot" } }
+        }
+    }
+    if !(a.status is .Waiting) { fail wrong(words.inbox.not_waiting()) }
+    let (n, values) = picked(a, c)?
+    let v = KeptVersion {}
+    if a.last() is .Some(at) { v = at.to_owned() }
+    let label = v.buttons[n].label.clone()
+    if a.question != "" {
+        let answers = question_answers(if a.questions is .Some(q) { q.clone() } else { [] }, v.form, n, values)
+        answer_question(mut h, a, answers, "")?
+        a.close(.Answered, .Some(AskAnswer { button: n.to_i64(), label, values, operator: answerer(h, conn), at: h.now }), h.now)
+        h.bots.inbox.asks[i] = move a
+        save_ask(mut h, id)
+        tell_ask(mut h, id)
+        return
+    }
+    if by != "" && (named ?? "") != a.sent_to {
+        // (a Bot's own pick on an ask of its chat's: a proposal for the person to take)
+        a.proposal = .Some(wire.InboxProposal { model: by.clone(), name: by, status: .Ready, button: .Some(n.to_i64()), values: values.json() })
+        h.bots.inbox.asks[i] = move a
+        save_ask(mut h, id)
+        tell_ask(mut h, id)
+        return
+    }
+    let chats = a.is_chats()
+    let was_done = a.done
+    a.close(.Answered, .Some(AskAnswer { button: n.to_i64(), label: label.clone(), values: values.clone(), by: by.clone(), operator: if by == "" { answerer(h, conn) } else { "" }, at: h.now }), h.now)
+    if chats { a.set_writer("", writer); a.tell = true } else { a.done = was_done }
+    let line = if values.all.len() == 0 { label } else { "${label} ${values.json()}" }
+    answer_logged(mut h, a, line, if values.all.len() == 0 { "" } else { values.json() })
+    h.bots.inbox.asks[i] = move a
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+    if chats { deliver_soon(mut h) }
+}
+
+/// An answer in its run's log, for an ask of a task's.
+fn answer_logged(mut h: daemon.Host, a: KeptAsk, line: str, values: str) needs { daemon.Here } {
+    if a.run != "" { run_log(mut h, a.session, a.run, "answer", line, values) }
+}
+
+/// Written to in words, with files or without: its chat's told it as a message once it's idle.
+fn ask_say(mut h: daemon.Host, conn: u64, m: daemon.Message, files: AskFiles) needs { daemon.Here } fails { daemon.Said, Lacks } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let i = find_to_answer(h, conn, id, "")?
+    let a = h.bots.inbox.asks[i].clone()
+    let writer = writer_for(h, conn, a.session)?
+    // (sent again, its app never told it was taken: it was, whatever's become of the ask since)
+    let given = daemon.text_at(c, "id")
+    if !daemon.is_id(given) { given = "" }
+    if given != "" && a.taken.any(|t| t == given) { return }
+    let text = daemon.text_at(c, "text")
+    let empty = daemon.trimmed(text).len == 0
+    let cut = daemon.shorten(text, ASK_TEXT_MOST)
+    if a.question != "" {
+        if empty { fail wrong("nothing to send") }
+        if !(a.status is .Waiting) { fail wrong(words.inbox.not_waiting()) }
+        answer_question(mut h, a, .None, cut)?
+        a.close(.Answered, .Some(AskAnswer { button: -1, text: .Some(cut), operator: answerer(h, conn), at: h.now }), h.now)
+        a.took(given)
+        h.bots.inbox.asks[i] = move a
+        save_ask(mut h, id)
+        tell_ask(mut h, id)
+        return
+    }
+    let .Some(at) = h.chats.at(a.session) else { fail wrong(words.host_errors.no_task()) }
+    if files.attached.any(|x| daemon.text_at(daemon.cursor(x), "kind") == "document") && daemon.chats.program(h.chats.all[at].meta.model) != "claude" { fail wrong("this chat's model takes images, not PDFs") }
+    if empty && files.attached.len() == 0 { fail wrong("nothing to send") }
+    if h.chats.all[at].deleting is .Some(_) { fail wrong(words.host_errors.no_task()) }
+    if a.is_chats() && h.chats.all[at].meta.archived { fail wrong(words.inbox.chat_archived()) }
+    if !(a.status is .Waiting || a.status is .Answered) { fail wrong(words.inbox.not_waiting()) }
+    let cid = daemon.new_id()
+    a.took(given)
+    a.comments.push(KeptComment { id: cid.clone(), text: cut, at: h.now, pending: true, attachments: if files.attached.len() == 0 { "" } else { listed(files.attached) } })
+    a.replied = if a.last() is .Some(v) { .Some(v.n) } else { .None }
+    a.close(.Answered, .Some(AskAnswer { button: -1, operator: answerer(h, conn), at: h.now }), h.now)
+    a.join_comments()
+    a.drop_writer("")
+    a.set_writer(cid, writer)
+    a.tell = true
+    a.comment = cid
+    answer_logged(mut h, a, daemon.shorten(text, 200), "")
+    h.bots.inbox.asks[i] = move a
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+    deliver_soon(mut h)
+}
+
+/// Closed without an answer; `quiet`: its asker isn't told.
+fn ask_dismiss(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.Here } fails { daemon.Said, Lacks } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let hush = daemon.flag_at(c, "quiet")
+    let i = find_to_answer(h, conn, id, "")?
+    let a = h.bots.inbox.asks[i].clone()
+    let writer: Option<daemon.chats.Writer> = if hush && a.question == "" { .None } else { .Some(writer_for(h, conn, a.session)?) }
+    if !(a.status is .Waiting) { fail wrong(words.inbox.not_waiting()) }
+    if a.question != "" { answer_question(mut h, a, .None, "")?; hush = true }
+    a.close(.Answered, .Some(AskAnswer { button: -2, operator: answerer(h, conn), dismissed: true, quiet: hush, at: h.now }), h.now)
+    if writer is .Some(w) { a.set_writer("", w) }
+    a.tell = !hush
+    answer_logged(mut h, a, if hush { "dismissed quietly" } else { "dismissed" }, "")
+    h.bots.inbox.asks[i] = move a
+    save_ask(mut h, id)
+    tell_ask(mut h, id)
+    deliver_soon(mut h)
+}
+
+fn ask_remove(mut h: daemon.Host, conn: u64, m: daemon.Message) needs { daemon.Here } fails { daemon.Said } {
+    let id = daemon.text_at(m.at(), "ask")
+    let i = find_ask(h, conn, id, "", true)?
+    if !(h.bots.inbox.asks[i].status is .Stopped) { fail wrong(words.inbox.not_stopped()) }
+    drop_ask(mut h, id)
+}
+
+/// Taken out, and everyone told it's gone.
+fn drop_ask(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.bots.inbox.at(id) else { return }
+    let a = h.bots.inbox.asks[i].clone()
+    let _ = h.bots.inbox.asks.try_remove(i)
+    save_ask(mut h, id)
+    tell_of(mut h, a, true)
+}
+
+/// One of its versions' pictures.
+fn ask_picture(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) fails { daemon.Said } {
+    let c = m.at()
+    let i = find_ask(h, who.conn, daemon.text_at(c, "ask"), "", false)?
+    let n = daemon.opt_int(c, "version") ?? 0
+    if n < 1 || n > h.bots.inbox.asks[i].versions.len().to_i64() { fail wrong("no version ${daemon.raw_at(c, "version")}") }
+    let name = daemon.text_at(c, "name")
+    let v = h.bots.inbox.asks[i].versions[n.to_u64() - 1]
+    let .Some(p) = v.pictures.find_index(|x| x.name == name) else { fail wrong("no picture ${name}") }
+    let path = "${inbox_folder(h)}/pictures/${v.pictures[p].sha}"
+    let mime = v.pictures[p].mime.clone()
+    let _ = h.job("inbox", .Bots { work: .AskPicture { who: who.clone(), path, mime } })
+}
+
+/// What's written in its box and not sent: kept, and the same operator's other apps told.
+fn ask_draft(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let id = daemon.text_at(c, "ask")
+    let i = find_ask(h, who.conn, id, "", true)?
+    let operator = h.operator(who.conn)
+    let own = h.core.access.owner.clone()
+    let f = daemon.Fields.op("error")
+    match daemon.save_draft(h.bots.inbox.asks[i].draft_of(operator, own), c, h.now) {
+        .TooLong => {
+            f.text("error", "invalid data type")
+            f.text("code", "invalid_data_type")
+            h.reply_line(who, f.finish())
+        }
+        .Stale { draft } => {
+            f.text("ask", id)
+            f.text("error", "written before the last send")
+            f.text("code", "stale_draft")
+            f.raw("draft", draft)
+            h.reply_line(who, f.finish())
+        }
+        .Saved { draft, new } => {
+            if new {
+                h.bots.inbox.asks[i].put_draft(operator, own, draft)
+                save_ask(mut h, id)
+                let chat = h.bots.inbox.asks[i].session.clone()
+                let line = "{\"op\":\"draft_changed\",\"ask\":${daemon.quoted(id)},\"draft\":${draft}}"
+                for k in 0..h.conns.len() {
+                    let other = h.conns[k].id
+                    if other != who.conn && h.conns[k].subscribed && h.operator(other) == operator && ask_open(h, other, chat, true) { h.send_line(other, line.clone()) }
+                }
+            }
+            let s = daemon.Fields.op("draft_saved")
+            s.text("ask", id)
+            s.raw("draft", draft)
+            h.reply_line(who, s.finish())
+        }
+    }
+}

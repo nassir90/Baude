@@ -1,0 +1,407 @@
+/// Telemetry's own sampling: this machine every 5 s (30 s while nobody's at it), its apps' processes every 30 s (2 min),
+/// the host's counts every minute. With telemetry off, the machine alone every minute, unless that's off too.
+namespace daemon.accounts
+
+const SAMPLE_MS: u64 = 5_000
+const AWAY_SAMPLE_MS: u64 = 30_000
+const MACHINE_MS: u64 = 60_000
+const PROCS_MS: u64 = 30_000
+const AWAY_PROCS_MS: u64 = 120_000
+const AWAY_MS: u64 = 300_000
+const COUNTS_MS: u64 = 60_000
+const DISK_GAP_S: f64 = 180.0
+const AIM_S: f64 = 600.0
+const COUNTED_MOST: u64 = 2000
+/// A part's turn on the loop shorter than this isn't counted.
+const TURN_COUNTED_S: f64 = 0.0005
+
+/// An op counted: how often, its seconds, the longest.
+pub struct Counting {
+    pub kind: str, pub name: str, pub count: i64, pub seconds: f64, pub most: f64
+    /// A program's: how many of its runs failed, by how (nonzero, signal, timeout, unstarted).
+    pub failures: Vec<(str, i64)> = []
+}
+
+pub struct Sampler {
+    /// The processes sampled: this one's, and each app's that's told it something.
+    pub pids: Vec<(i64, str)> = []
+    /// Each one's CPU seconds, as last seen.
+    pub cpu: Map<i64, (f64, f64)> = Map.new()
+    pub io: Option<(f64, i64, i64)> = .None
+    pub procs_at: Option<u64> = .None
+    pub told_at: u64 = 0
+    pub idle: Option<f64> = .None
+    /// Which sampling this is: one begun before the switches changed counts for nothing.
+    pub turn: u64 = 0
+    pub counts: Vec<Counting> = []
+    pub since: f64 = 0.0
+    pub counted_at: u64 = 0
+    pub aimed: i64 = 0
+    /// What each app profiles, as last picked: the wire's TelemetryPick list.
+    pub picked: Map<str, str> = Map.new()
+    /// How many of each kind it held in the last snapshot.
+    pub held: Vec<i64> = []
+}
+
+/// Begun again, as the switches have it.
+pub fn sample_again(mut h: daemon.Host) needs { daemon.Here } {
+    h.accounts.sampler.turn += 1
+    if h.accounts.sampler.pids.len() == 0 { h.accounts.sampler.pids.push((h.pid, "host")) }
+    if h.accounts.sampler.since == 0.0 { h.accounts.sampler.since = h.now; h.accounts.sampler.counted_at = h.mono; h.accounts.sampler.told_at = h.mono }
+    if h.accounts.sampler.aimed == 0 { h.accounts.sampler.aimed = (h.now / AIM_S).floor().to_i64() }
+    h.cancel(.Accounts, "sample")
+    // (the first is only what the next is told from, unless it's the machine alone that's sampled)
+    if h.accounts.tel.on || h.accounts.tel.machine { look_now(mut h, h.accounts.tel.on, h.accounts.tel.on) }
+}
+
+/// An app here told something: its process is sampled from now on.
+pub fn heard_from(mut h: daemon.Host, pid: i64, app: str) {
+    h.accounts.sampler.told_at = h.mono
+    if pid <= 0 || !h.accounts.tel.on { return }
+    for i in 0..h.accounts.sampler.pids.len() { if h.accounts.sampler.pids[i].0 == pid { h.accounts.sampler.pids[i] = (pid, app.clone()); return } }
+    h.accounts.sampler.pids.push((pid, app.clone()))
+}
+
+priv fn look_now(mut h: daemon.Host, procs: bool, first: bool) needs { daemon.Here } {
+    let pids: Vec<i64> = if procs { [p.0 for p in h.accounts.sampler.pids] } else { [] }
+    let _ = h.job("sampled:${h.accounts.sampler.turn}", .Accounts { work: .Sample { home: h.home.clone(), pids, procs, first } })
+}
+
+/// Nobody's at this machine: nothing touched, or (where that can't be told) nothing told and no chat in front, for 5 min.
+priv fn away(h: daemon.Host) -> bool {
+    if h.accounts.sampler.idle is .Some(s) { return s * 1000.0 > AWAY_MS.to_f64() }
+    h.accounts.tel.fronts.len() == 0 && h.mono > h.accounts.sampler.told_at + AWAY_MS
+}
+
+/// The timer's: counts written, picks made again, and a look at the machine.
+pub fn sample_now(mut h: daemon.Host) needs { daemon.Here } {
+    if !h.accounts.tel.on { if h.accounts.tel.machine { look_now(mut h, false, false) }; return }
+    let gone = away(h)
+    if h.mono >= h.accounts.sampler.counted_at + COUNTS_MS { flush_counts(mut h) }
+    let turn = (h.now / AIM_S).floor().to_i64()
+    if h.accounts.tel.profiling && turn != h.accounts.sampler.aimed {
+        h.accounts.sampler.aimed = turn
+        let _ = h.job("aimed", .Accounts { work: .Aim { dir: telemetry_dir(h), now: h.now } })
+    }
+    let every = if gone { AWAY_PROCS_MS } else { PROCS_MS }
+    let procs = match h.accounts.sampler.procs_at { .Some(at) => h.mono >= at + every, .None => true }
+    if procs { h.accounts.sampler.procs_at = .Some(h.mono) }
+    look_now(mut h, procs, false)
+}
+
+fn versions(mut f: daemon.Fields, h: daemon.Host) {
+    f.opt_text("commit", if h.commit == "" { .None } else { .Some(cut(h.commit, 12)) })
+    f.int("wire", daemon.constants.VERSION)
+}
+
+/// The machine as it was looked at: a row of it, one of the host's own memory with its processes, and the next look.
+pub fn sampled(mut h: daemon.Host, turn: u64, procs: bool, first: bool, s: Looked) needs { daemon.Here } {
+    if turn != h.accounts.sampler.turn { return }
+    h.accounts.sampler.idle = s.idle
+    let rows: Vec<(str, f64, str)> = []
+    let running = if procs { said_of_procs(mut h, s, first) } else { "" }
+    let (read, wrote): (Option<i64>, Option<i64>) = (.None, .None)
+    if s.io is .Some(now) {
+        if h.accounts.sampler.io is .Some(was) {
+            let gap = h.now - was.0
+            if gap > 0.0 && gap <= DISK_GAP_S { read = .Some(rate_of(now.0, was.1, gap)); wrote = .Some(rate_of(now.1, was.2, gap)) }
+        }
+        h.accounts.sampler.io = .Some((h.now, now.0, now.1))
+    }
+    if !first {
+        let f = daemon.Fields.new()
+        f.num("at", places(h.now, 1000.0))
+        f.raw("load", if s.load.len() == 3 { "[${s.load[0]},${s.load[1]},${s.load[2]}]" } else { "null" })
+        two_of(mut f, "memory", s.memory)
+        two_of(mut f, "swap", s.swap)
+        f.opt_text("memory_pressure", if s.pressure == "" { .None } else { .Some(s.pressure.clone()) })
+        f.raw("memory_stall", if s.stall is .Some(x) { "$x" } else { "null" })
+        if procs { f.raw("procs", running) }
+        two_of(mut f, "disk", s.disk)
+        f.raw("disk_read", int_or_null(read))
+        f.raw("disk_write", int_or_null(wrote))
+        f.raw("battery", int_or_null(s.battery))
+        f.raw("battery_charging", if s.charging is .Some(on) { "$on" } else { "null" })
+        versions(mut f, h)
+        rows.push(("metrics", h.now, f.finish()))
+        if procs && s.own.len() > 0 {
+            let totals: Vec<str> = ["{\"name\":\"${o.0}\",\"bytes\":${o.1}}" for o in s.own]
+            let m = daemon.Fields.new()
+            m.num("at", places(h.now, 1000.0))
+            m.text("app", "host")
+            m.int("pid", h.pid)
+            m.raw("totals", "[${std.text.join(totals, ",")}]")
+            m.raw("held", held_now(mut h))
+            versions(mut m, h)
+            rows.push(("memory", h.now, m.finish()))
+        }
+    }
+    keep_rows(mut h, rows)
+    h.after(.Accounts, "sample", if !h.accounts.tel.on { MACHINE_MS } else if away(h) { AWAY_SAMPLE_MS } else { SAMPLE_MS })
+}
+
+priv fn two_of(mut f: daemon.Fields, key: str, v: Option<(i64, i64)>) {
+    f.raw("${key}_total", if v is .Some(x) { "${x.0}" } else { "null" })
+    f.raw("${key}_used", if v is .Some(x) { "${x.1}" } else { "null" })
+}
+
+/// What the host holds, by kind: how many of each now, and how many more than in the snapshot before.
+fn held_now(mut h: daemon.Host) -> str {
+    let now: Vec<(str, i64)> = [("chats", h.chats.all.len().to_i64()), ("connections", h.conns.len().to_i64()), ("streams", h.streams.len().to_i64()), ("timers", h.timers.len().to_i64())]
+    let out: Vec<str> = []
+    for i in 0..now.len() {
+        let was = if i < h.accounts.sampler.held.len() { "${now[i].1 - h.accounts.sampler.held[i]}" } else { "null" }
+        out.push("{\"name\":\"${now[i].0}\",\"count\":${now[i].1},\"bytes\":null,\"count_change\":$was,\"bytes_change\":null}")
+    }
+    h.accounts.sampler.held = [x.1 for x in now]
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn int_or_null(v: Option<i64>) -> str { if v is .Some(n) { "$n" } else { "null" } }
+
+priv fn rate_of(now: i64, was: i64, gap: f64) -> i64 { let r = ((now - was).to_f64() / gap).round_ties_even(); if r > 0.0 { r.to_i64() } else { 0 } }
+
+/// Each process's CPU since it was last seen, in percent, and its memory; an app's that's gone is forgotten.
+priv fn said_of_procs(mut h: daemon.Host, s: Looked, first: bool) -> str {
+    let out: Vec<str> = []
+    let kept: Vec<(i64, str)> = []
+    for p in h.accounts.sampler.pids.clone() {
+        let .Some(i) = s.running.find_index({ r => r.pid == p.0 }) else {
+            if p.1 == "host" { kept.push(p.clone()); continue }
+            let _ = h.accounts.sampler.cpu.remove(p.0)
+            let had = h.accounts.tel.fronts.len()
+            h.accounts.tel.fronts.retain { f => f.0 != p.0 }
+            if h.accounts.tel.fronts.len() != had { h.info_changed() }
+            continue
+        }
+        kept.push(p.clone())
+        let now = s.running[i].cpu
+        let cpu = "null"
+        if h.accounts.sampler.cpu.get_cloned(p.0) is .Some(was) { if h.now > was.0 { let used = now - was.1; cpu = "${places((if used > 0.0 { used } else { 0.0 }) / (h.now - was.0) * 100.0, 10.0)}" } }
+        h.accounts.sampler.cpu.insert(p.0, (h.now, now))
+        if !first { out.push("{\"app\":${daemon.quoted(p.1)},\"pid\":${p.0},\"cpu\":$cpu,\"rss\":${s.running[i].rss}}") }
+    }
+    h.accounts.sampler.pids = move kept
+    "[${std.text.join(out, ",")}]"
+}
+
+// The host's own ops
+
+/// An op of the host's handled, its seconds.
+pub fn count_op(mut h: daemon.Host, op: str, seconds: f64) {
+    if op != "ping" { count(mut h, "op", op, seconds) }
+}
+
+/// A part's turn on the loop, from `began` till now, kept where it took long enough to matter: so that a host with nothing to
+/// do has nothing to write of itself. Now, for the next.
+pub fn count_turn(mut h: daemon.Host, name: str, began: i64) -> i64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now().to_i64()
+    let seconds = (now - began).to_f64() / 1000000000.0
+    if seconds >= TURN_COUNTED_S { count(mut h, "callback", name, seconds) }
+    now
+}
+
+/// A program's run over, or never begun: `how` it failed, "" where it didn't.
+pub fn count_program(mut h: daemon.Host, program: str, seconds: f64, how: str) {
+    let name = program_name(program)
+    if name == "" { return }
+    count(mut h, "subprocess", name, seconds)
+    if how == "" { return }
+    let .Some(i) = h.accounts.sampler.counts.find_index({ c => c.kind == "subprocess" && c.name == name }) else { return }
+    if h.accounts.sampler.counts[i].failures.find_index({ f => f.0 == how }) is .Some(j) { h.accounts.sampler.counts[i].failures[j].1 += 1 }
+    else { h.accounts.sampler.counts[i].failures.push((how.clone(), 1)) }
+}
+
+/// A program by its file's name, never what it was given.
+fn program_name(path: str) -> str { cut(if daemon.last_place_of(path, "/") is .Some(i) { path[i + 1..path.len].clone() } else { path.clone() }, 64) }
+
+/// What a tag's of, without whose: "health" of "health:12" and of "health 12".
+pub fn tag_kind(tag: str) -> str {
+    let n: u64 = 0
+    while n < tag.len { let b = tag.byte(n); if !(b >= 'a' && b <= 'z' || b == '-' || b == '_') { break }; n += 1 }
+    tag[0..n].clone()
+}
+
+fn count(mut h: daemon.Host, kind: str, said: str, seconds: f64) {
+    if !h.accounts.tel.on { return }
+    let name = cut(said, 64)
+    for i in 0..h.accounts.sampler.counts.len() {
+        if h.accounts.sampler.counts[i].name != name || h.accounts.sampler.counts[i].kind != kind { continue }
+        h.accounts.sampler.counts[i].count += 1
+        h.accounts.sampler.counts[i].seconds += seconds
+        if seconds > h.accounts.sampler.counts[i].most { h.accounts.sampler.counts[i].most = seconds }
+        return
+    }
+    // (so many names at most a minute: they come from whoever asks)
+    if h.accounts.sampler.counts.len() < COUNTED_MOST { h.accounts.sampler.counts.push(Counting { kind: kind.clone(), name, count: 1, seconds, most: seconds }) }
+}
+
+pub fn flush_counts(mut h: daemon.Host) needs { daemon.Here } {
+    let since = h.accounts.sampler.since
+    h.accounts.sampler.since = h.now
+    h.accounts.sampler.counted_at = h.mono
+    let all = std.mem.take(mut h.accounts.sampler.counts)
+    if all.len() == 0 || !h.accounts.tel.on { return }
+    let counts: Vec<str> = []
+    for c in all {
+        let f = daemon.Fields.new()
+        f.text("kind", c.kind)
+        f.text("name", c.name)
+        f.int("count", c.count)
+        f.num("seconds", places(c.seconds, 1000000.0))
+        f.num("max", places(c.most, 1000000.0))
+        if c.failures.len() > 0 { let how = daemon.Fields.new(); for x in c.failures { how.int(x.0, x.1) }; f.raw("failures", how.finish()) }
+        counts.push(f.finish())
+    }
+    let f = daemon.Fields.new()
+    f.num("at", places(h.now, 1000.0))
+    f.num("from", places(since, 1000.0))
+    f.text("app", "host")
+    f.raw("counts", "[${std.text.join(counts, ",")}]")
+    versions(mut f, h)
+    keep_rows(mut h, [("counters", h.now, f.finish())])
+}
+
+/// Picks made again: told if they're others.
+pub fn aimed(mut h: daemon.Host, picks: Vec<(str, str)>) {
+    let news = false
+    for p in picks { if (h.accounts.sampler.picked.get_cloned_str(p.0) ?? "[]") != p.1 { news = true }; h.accounts.sampler.picked.insert(p.0.clone(), p.1.clone()) }
+    if news { h.info_changed() }
+}
+
+/// An error of the host's own, kept as one that happened now: `trace` is who sent what failed, "" for nobody.
+pub fn note_error(mut h: daemon.Host, kind: str, what: str, message: str, print: str, op: str, code: str, trace: str) needs { daemon.Here } {
+    if !h.accounts.tel.on { return }
+    let f = daemon.Fields.new()
+    f.text("kind", kind)
+    f.text("fingerprint", print)
+    f.text("type", what)
+    f.text("message", message)
+    f.int("count", 1)
+    f.num("first", h.now)
+    f.num("last", h.now)
+    if op != "" { f.text("wire_op", op) }
+    if code != "" { f.text("code", code) }
+    if trace != "" && daemon.is_object(daemon.cursor(trace)) {
+        f.raw("trace", trace)
+        let c = daemon.cursor(trace)
+        if daemon.node_at(c, "from") is .Some(from) { f.raw("senders", "[${sender_row(from, daemon.text_at(c, "id"), 1, h.now)}]") }
+    }
+    if error_row(daemon.cursor(f.finish()), "host", Ver { commit: h.commit.clone(), wire: .Some(daemon.constants.VERSION) }) is .Some(r) { keep_errors(mut h, [r.clone()]) }
+}
+
+// A last run that never shut down
+
+/// Marked as running; a marker that's there already is of a host that was killed, ran out of memory or crashed.
+pub fn marked_running(mut h: daemon.Host) needs { daemon.Starting } {
+    let path = "${telemetry_dir(h)}/running.json"
+    let c = daemon.cursor(text_of(path))
+    if daemon.opt_int(c, "pid") is .Some(pid) {
+        let since = if daemon.opt_num(c, "at") is .Some(at) { ", running since ${std.time.format_civil(std.time.utc(std.time.Timestamp { ns: at.floor().to_i64() * 1_000_000_000 }), "%Y-%m-%dT%H:%M:%SZ")}" } else { "" }
+        note_error(mut h, "crash", "exit", "the host (pid $pid$since) stopped without shutting down: killed, out of memory, or a crash outside its own code", "crash:exit", "", "", "")
+    }
+    let dir = telemetry_dir(h)
+    try { daemon.make_private_dir(dir)?; let _ = daemon.write_whole(path, "{\"pid\":${h.pid},\"at\":${h.now}}", 0, false)? } catch { _ => {} }
+}
+
+/// The host's ending as it should: its counts and errors kept, and its marker taken away.
+pub fn sampling_over(mut h: daemon.Host) needs { daemon.Here } {
+    errored_kept(mut h)
+    let path = "${telemetry_dir(h)}/running.json"
+    h.accounts.sampler.turn += 1
+    h.cancel(.Accounts, "sample")
+    flush_counts(mut h)
+    if h.accounts.tel.errors_due { h.cancel(.Accounts, "errors"); flush_errors(mut h) }
+    h.put(.Gone { path, after: "" })
+}
+
+// Errors answered
+
+/// An error's first line.
+fn plain_line(text: str) -> str {
+    let all = daemon.splitlines(text.trim())
+    if all.len() == 0 { "" } else { cut(all[0], ERROR_TEXT) }
+}
+
+priv fn is_hex_byte(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F' }
+
+/// How long an address (0x1f) or an id (8 hex, a dash, 27 hex or dashes) at a place is; 0 for neither.
+priv fn id_at(t: str, at: u64) -> u64 {
+    if t.byte(at) == '0' && at + 2 < t.len && t.byte(at + 1) == 'x' && is_hex_byte(t.byte(at + 2)) {
+        let end = at + 2
+        while end < t.len && is_hex_byte(t.byte(end)) { end += 1 }
+        return end - at
+    }
+    if at + 36 > t.len || t.byte(at + 8) != '-' { return 0 }
+    for i in 0..36 { let b = t.byte(at + i); if !(is_hex_byte(b) || b == '-' && i >= 8) { return 0 } }
+    36
+}
+
+/// The same with each number, address and id a #: errors that differ only by those are one.
+fn shape_of(text: str) -> str {
+    let (t, out, at): (str, str, u64) = (plain_line(text), "", 0)
+    while at < t.len {
+        let n = id_at(t, at)
+        if n == 0 { while at + n < t.len && t.byte(at + n) >= '0' && t.byte(at + n) <= '9' { n += 1 } }
+        if n > 0 { out.push("#"); at += n } else { out.push_byte(t.byte(at)); at += 1 }
+    }
+    cut(out, 120)
+}
+
+/// A connection's latest requests, each by its number: its op, and its trace if it sent one (JSON, "" for none); and what its
+/// hello said it is, for one with no trace of its own.
+pub struct Asks {
+    pub all: Vec<(str, str, str)> = []
+    pub app: str = "", pub commit: str = "", pub here: bool = false
+}
+const ASKS: u64 = 64
+const ERRORED: u64 = 256
+
+/// A request's come.
+pub fn asking(mut h: daemon.Host, conn: u64, op: str, req: str, c: std.json.Cursor) {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return }
+    if op == "hello" { h.conns[i].asked.app = daemon.text_at(c, "client"); h.conns[i].asked.commit = daemon.text_at(c, "commit"); h.conns[i].asked.here = daemon.flag_at(c, "here") }
+    let trace = if daemon.node_at(c, "trace") is .Some(t) { if daemon.is_object(t) { daemon.raw_of(t) } else { "" } } else { "" }
+    h.conns[i].asked.all.retain { a => a.0 != req }
+    h.conns[i].asked.all.push((req.clone(), op.clone(), trace))
+    if h.conns[i].asked.all.len() > ASKS { let _ = h.conns[i].asked.all.try_remove(0) }
+}
+
+/// An error's being answered: kept, with who asked and what, till it's next looked for (its asker may be gone by then).
+pub fn errored(mut h: daemon.Host, who: daemon.Who, line: str) {
+    let i = h.conn_at(who.conn)
+    if i == h.conns.len() || !h.accounts.tel.on || h.accounts.errored.len() >= ERRORED { return }
+    let (op, trace) = ("", "")
+    for a in h.conns[i].asked.all { if a.0 == who.req { op = a.1.clone(); trace = a.2.clone() } }
+    if trace == "" {
+        let f = daemon.Fields.new()
+        let c = h.conns[i]
+        f.text("app", if c.asked.app == "" { "?" } else { c.asked.app })
+        let from: Option<str> = if c.origin is .Some(o) { .Some(o.member.clone()) } else if c.asked.here { .Some(h.id.clone()) } else { .None }
+        f.opt_text("host", from)
+        f.raw("pid", "null")
+        f.opt_text("commit", if c.asked.commit == "" { .None } else { .Some(c.asked.commit.clone()) })
+        trace = "{\"from\":${f.finish()}}"
+    }
+    h.accounts.errored.push((op, trace, line.clone()))
+}
+
+fn errored_kept(mut h: daemon.Host) needs { daemon.Here } {
+    if h.accounts.errored.len() == 0 { return }
+    let all = std.mem.replace(mut h.accounts.errored, [])
+    for e in all { error_answered(mut h, e.0, e.1, e.2) }
+}
+
+/// An error answered to a request: kept as the host's own, one for each op and code (or what it says, for one with none).
+/// `trace`: who sent the request (the wire's Trace).
+pub fn error_answered(mut h: daemon.Host, op: str, trace: str, line: str) needs { daemon.Here } {
+    let c = daemon.cursor(line)
+    if daemon.text_at(c, "op") != "error" { return }
+    let what = if op == "" { "?" } else { op }
+    let said = daemon.text_at(c, "error")
+    let code = daemon.text_at(c, "code")
+    if code == "" { code = daemon.text_at(c, "denied") }
+    let message = plain_line(said)
+    note_error(mut h, "wire", cut(what, ERROR_TEXT), if message == "" { what } else { message }, "wire:$what:${if code == "" { shape_of(said) } else { code }}", op, code, trace)
+}

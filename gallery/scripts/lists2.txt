@@ -1,0 +1,101 @@
+# page lists
+wait 200
+press Everything
+wait 100
+to 1073 395
+wait 60
+down
+wait 60
+up
+wait 100
+show Search hosts
+down
+up
+wait 100
+lack Search hosts
+down
+up
+wait 100
+show Search hosts
+type gar
+wait 80
+lack cellar
+key enter
+wait 100
+show garden
+lack Search hosts
+lack Restart Daemon
+press Everything
+wait 80
+to 1073 395
+down
+up
+wait 80
+key escape
+wait 80
+lack Search hosts
+show Restart Daemon
+key escape
+wait 80
+lack Restart Daemon
+press Everything
+wait 80
+to 900 395
+down
+up
+wait 80
+lack Restart Daemon
+press Everything
+wait 80
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key right
+wait 100
+show Search hosts
+key left
+wait 60
+lack Search hosts
+key right
+wait 80
+key down
+key enter
+wait 80
+show Kubernetes on garden
+press All hosts
+wait 80
+to 950 340
+wait 60
+also
+wait 60
+show Search hosts
+to 950 304
+also
+wait 60
+show Search hosts
+type att
+wait 60
+lack cellar
+key back
+key back
+key back
+wait 60
+show cellar
+right
+wait 100
+lack Search hosts
+show Move to Trash
+key escape
+wait 60
+lack Move to Trash
+press All hosts
+wait 80
+type zz
+wait 60
+key escape
+wait 60
+lack Search hosts

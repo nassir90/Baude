@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A host's agent profiles listed, or one set or removed (host_write).",
+  "properties": {
+    "op": {
+      "const": "agent_profiles",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "set": {
+      "$ref": "AgentProfile.json",
+      "description": "One made or changed, by its name."
+    },
+    "remove": {
+      "type": "string",
+      "description": "One's name."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,389 @@
+/// The command palette, the glossary and every list of names to pick.
+namespace views.palette
+
+pub enum Msg {
+    None
+    /// ⌘K.
+    Open
+    /// A key or a press in its search.
+    Typed(ui.InputEvent)
+    Blink(u64)
+    /// The row pressed, by `key_of` its name.
+    Pick(str)
+    /// A chat's row, picked.
+    Chat { host: str, id: str }
+    /// A row of the open chat's folder, picked: its name, its kind, its file, its dim line.
+    Name { host: str, name: str, kind: str, path: str, line: str, leads: client.Leads }
+    /// The dots at its foot go on.
+    Beat
+    /// Find's box, its caret, its ↑ (true) and ↓, its ×.
+    Find(ui.InputEvent)
+    FindBlink(u64)
+    FindStep(bool)
+    FindShut
+    /// The search across chats: a key or a press in its box, its caret, what's due, a pill, the row pressed.
+    AllTyped(ui.InputEvent)
+    AllBlink(u64)
+    AllTick
+    AllNarrow(Narrow)
+    AllPick(u64)
+}
+
+/// What ⌘K lists, and what picking each does. The app hands it over: `listed` asks Record for its own, and has Baude's here.
+pub struct Things {
+    pub names: Vec<client.Name> = []
+    picks: Vec<views.Msg> = []
+}
+
+pub fn Things.add(mut t: Things, move n: client.Name, move does: views.Msg) { t.names.push(move n); t.picks.push(move does) }
+
+/// Every host's chats, newest first: a pick shows the chat.
+pub fn Things.add_chats(mut t: Things, s: views.Model, at: views.At) {
+    for n in move client.chat_names(s.app.hosts, s.now().to_f64() / 1000.0) {
+        let does = views.Msg.In(at, .Palette(.Chat { host: n.host.clone(), id: n.chat.clone() }))
+        t.add(move n, move does)
+    }
+}
+
+/// ☰'s rows, which are the window's commands: a command there is one here.
+pub fn Things.add_commands(mut t: Things, s: views.Model, at: views.At, host: str) {
+    t.add(client.Name.plain(words.sidebar.new_session(), "document-new-symbolic", "do", host), .In(at, .Frame(.Key(.New))))
+    let m = kit.Menu<views.Msg> {}
+    views.frame.menu(s, at, "main", "", mut m)
+    for x in m.items {
+        if x.label == "" || x.disabled { continue }
+        if x.msg is .Some(does) { t.add(client.Name.plain(bare(x.label), if x.checked == .Some(true) { "object-select-symbolic" } else { "open-menu-symbolic" }, "do", host), does.clone()) }
+    }
+}
+
+/// What the open chat's folder has: files, branches, pull requests, issues, cluster objects.
+pub fn Things.add_folder(mut t: Things, s: views.Model, at: views.At, host: str, cwd: str) {
+    let .Some(k) = views.composer.book_of(s, host, cwd) else { return }
+    for n in s.areas.composer.books[k].names {
+        let does = views.Msg.In(at, .Palette(.Name { host: n.host.clone(), name: n.surface.clone(), kind: n.kind.clone(), path: n.path.clone(), line: if n.line == "" { n.what.clone() } else { n.line.clone() }, leads: n.leads.clone() }))
+        t.add(n.clone(), move does)
+    }
+}
+
+/// Settings' pages, by name.
+pub fn Things.add_settings(mut t: Things, at: views.At, host: str) {
+    for p in views.settings.PAGES {
+        t.add(client.Name.plain(views.settings.page_title(p), "emblem-system-symbolic", "do", host, words.window.settings_title()), .In(at, .Settings(.Open(p.clone()))))
+    }
+}
+
+fn listed(s: views.Model, at: views.At, host: str) -> Things {
+    if s.record { return views.record.things(s, at, host) }
+    let t = Things {}
+    t.add_chats(s, at)
+    let i = s.seat(at)
+    t.add_folder(s, at, host, s.seats[i].palette.cwd)
+    t.add_commands(s, at, host)
+    t.add_settings(at, host)
+    t
+}
+
+/// What tells one name from the others, whatever the list's order: of two alike in all of it either will do.
+fn key_of(n: client.Name) -> str { "${n.kind}\n${n.host}\n${n.chat}\n${n.path}\n${n.surface}" }
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State { pub none: bool = false }
+
+/// What a window's ⌘K has while it's open.
+@derive(std.Default)
+pub struct Seat {
+    field: kit.Field = kit.Field {}
+    /// The open chat's host: its names come first.
+    host: str = ""
+    /// Its folder, "" for none.
+    cwd: str = ""
+    things: Things = Things {}
+    shown: Vec<u64> = []
+    matched: u64 = 0
+    pick: u64 = 0
+    /// The arrows have picked it: it stays picked as names come.
+    moved: bool = false
+    /// Where its list is scrolled to, and that the picked row is to be brought into sight.
+    top: f32 = 0.0
+    reveal: bool = false
+    /// A pane's find.
+    pub find: Find = Find {}
+    /// ⇧⌘F, while it's open.
+    all: All = All {}
+}
+
+/// The name ⌘K's picked row says, while it's open.
+pub fn picked(p: Seat) -> Option<client.Name> { if p.pick < p.shown.len() { .Some(p.things.names[p.shown[p.pick]].clone()) } else { .None } }
+
+const WIDE: f32 = 760.0
+const HIGH: f32 = 520.0
+/// Rows at most.
+const SHOWN_MOST: u64 = 400
+/// A page key's step.
+const PAGE: i64 = 10
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    match move m {
+        .None => {}
+        .Open => open(mut s, at)
+        .Typed(ev) => {
+            let l = s.look.clone()
+            let did = s.seats[i].palette.field.hear(l, move ev)
+            match move did {
+                .Changed => { s.seats[i].palette.moved = false; search(mut s, i) }
+                .List { key } => match key {
+                    .Up => step(mut s, i, -1)
+                    .Down => step(mut s, i, 1)
+                    .PageUp => step(mut s, i, 0 - PAGE)
+                    .PageDown => step(mut s, i, PAGE)
+                    .Enter => {
+                        let p = s.seats[i].palette
+                        if p.pick < p.shown.len() { let key = key_of(p.things.names[p.shown[p.pick]]); go(mut s, at, key, mut cmds) }
+                        return
+                    }
+                    _ => {}
+                }
+                .Escape => { let _ = s.shut(at); return }
+                .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { search(mut s, i) } }
+                .Paste => s.app.call(.Palette, at.tag("paste"), .Paste, "")
+                _ => {}
+            }
+            blink(mut s, at, mut cmds)
+        }
+        .Blink(ns) => { if is_up(s, at) { let l = s.look.clone(); s.seats[i].palette.field.blinked(l, ns); blink(mut s, at, mut cmds) } }
+        .Pick(key) => go(mut s, at, key, mut cmds)
+        .Chat { host, id } => if s.record { views.record.read_chat(mut s, at, host, id) } else { s.show(at, views.Page.chat(host, id)) }
+        .Name { host, name, kind, path, line, leads } => go_to(mut s, at, host, name, kind, path, line, leads)
+        .Beat => { if busy(s, at) { s.later(at, BEAT_MS, .Palette(.Beat), "palette.beat") } }
+        .Find(ev) => find_typed(mut s, at, move ev, mut cmds)
+        .FindBlink(ns) => { if s.seats[i].palette.find.open { let l = s.look.clone(); s.seats[i].palette.find.field.blinked(l, ns); blink_find(mut s, at, mut cmds) } }
+        // (its box has the keys after a press on a button, so Enter goes on and Escape closes it)
+        .FindStep(back) => { step_find(mut s, at, back); keys_to_find(mut s, at) }
+        .FindShut => shut_find(mut s, at)
+        .AllTyped(ev) => all_on(mut s, at, move ev, mut cmds)
+        .AllBlink(ns) => { if all_up(s, at) { let l = s.look.clone(); s.seats[i].palette.all.field.blinked(l, ns); blink_all(mut s, at, mut cmds) } }
+        .AllTick => all_tick(mut s, at)
+        .AllNarrow(how) => narrowed(mut s, at, how)
+        .AllPick(n) => { s.seats[i].palette.all.search.choose(n); all_chosen(mut s, at) }
+    }
+}
+
+/// How long each of the three dots takes, as under a chat's box.
+const BEAT_MS: u64 = 350
+
+/// Its folder's names are still coming.
+fn busy(s: views.Model, at: views.At) -> bool {
+    if !is_up(s, at) { return false }
+    let p = s.seats[s.seat(at)].palette
+    if views.composer.book_of(s, p.host, p.cwd) is .Some(k) { s.areas.composer.books[k].busy } else { false }
+}
+
+/// A name of the folder's, where it is: a file as a link to it in the chat opens it, a branch in Git's history, an object in its cluster, a table in its
+/// database's diagram, a pull request or an issue on GitHub. What has no page of its own here says what it is.
+fn go_to(mut s: views.Model, at: views.At, host: str, name: str, kind: str, path: str, line: str, leads: client.Leads) {
+    if s.record { let _ = views.record.go_to_name(mut s, at, name); return }
+    if path != "" { views.chat.open_file(mut s, views.At { window: at.window, pane: s.windows[s.window(at)].chat }, views.chat.Linked { host: host.clone(), path: path.clone() }); return }
+    let url = client.hub_page(name)
+    if url != "" { if !views.feedback.open_issue(mut s, at, url) { s.app.call(.Palette, "url", .Url, url) }; return }
+    if views.signal.opens(mut s, at, name) { return }
+    if kind == "branch" { views.git.show_in_git(mut s, at, name, "", ""); return }
+    if kind == "commit" { views.git.show_in_git(mut s, at, "", name, ""); return }
+    if leads.context != "" { views.resources.show_object(mut s, at, host, leads.context, leads.kind, leads.space, if leads.kind == "" { "" } else { name }); return }
+    if leads.server != "" { views.resources.show_table(mut s, at, host, leads.server, leads.database, "", if leads.table { name } else { "" }); return }
+    if kind == "k8s" { if views.resources.bring(mut s, at.window, "kube", host) { return }; s.open(at, views.Over { area: .Resources, kind: .Full, what: "kube", id: host.clone() }); return }
+    s.toast(at, if line == "" { name.clone() } else { "${name}: ${line}" }, "", .None, 4000)
+}
+
+/// More names of a folder's came: they're in the lists open over it.
+pub fn folder_came(mut s: views.Model, host: str, cwd: str) {
+    for i in 0..s.seats.len() {
+        if is_up(s, s.seats[i].at) && s.seats[i].palette.host == host && s.seats[i].palette.cwd == cwd { again(mut s, i) }
+    }
+}
+
+fn is_up(s: views.Model, at: views.At) -> bool { s.is_open(at, .Palette, "names") }
+
+fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].palette.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.Blink(b.1)))) }
+}
+
+/// ⌘K. In it again it stays as it is.
+pub fn open(mut s: views.Model, was: views.At) {
+    let at = views.At { window: was.window }
+    if is_up(s, at) { return }
+    s.shut_menus(at)
+    let i = s.seat(at)
+    let w = s.window(at)
+    let host = s.windows[w].page_at(s.windows[w].chat).host.clone()
+    s.seats[i].palette = Seat { find: std.mem.take(mut s.seats[i].palette.find), field: kit.Field.new(s.look, "", true), host: if host == "" { s.app.new_host.clone() } else { host } }
+    let cwd = if !s.record && views.composer.chat_at(s, s.windows[w].page_at(s.windows[w].chat).host, s.windows[w].page_at(s.windows[w].chat).id) is .Some((h, j)) { s.app.hosts[h].sessions[j].cwd.clone() } else if s.record { views.record.folder_read(s) } else { "" }
+    s.seats[i].palette.cwd = cwd.clone()
+    let from = s.seats[i].palette.host.clone()
+    views.composer.ask_folder(mut s, from, cwd)
+    gather(mut s, i)
+    let o = views.Over { area: .Palette, kind: .Dialog, what: "names", w: WIDE, h: HIGH }
+    s.open(at, move o)
+    if busy(s, at) { s.later(at, BEAT_MS, .Palette(.Beat), "palette.beat") }
+    let n = s.windows[w].over.len()
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[n - 1]).child("top"), "search"))
+}
+
+/// The names there are now.
+fn gather(mut s: views.Model, i: u64) {
+    let (at, host) = (s.seats[i].at, s.seats[i].palette.host.clone())
+    s.seats[i].palette.things = listed(s, at, host)
+    search(mut s, i)
+}
+
+fn search(mut s: views.Model, i: u64) {
+    let p = s.seats[i].palette
+    let hits: Vec<client.Hit> = []
+    client.Query.of(p.field.text(), p.host, s.now().to_f64() / 1000.0).look(p.things.names, 0, mut hits)
+    let matched = hits.len()
+    let shown: Vec<u64> = []
+    for h in client.best(move hits, SHOWN_MOST) { shown.push(h.at) }
+    s.seats[i].palette.pick = 0
+    s.seats[i].palette.shown = move shown
+    s.seats[i].palette.matched = matched
+    s.seats[i].palette.reveal = true
+}
+
+fn step(mut s: views.Model, i: u64, by: i64) {
+    let n = s.seats[i].palette.shown.len()
+    if n == 0 { return }
+    let to = std.num.clamp<i64>(s.seats[i].palette.pick.to_i64() + by, 0, n.to_i64() - 1)
+    s.seats[i].palette.pick = to.to_u64()
+    s.seats[i].palette.moved = true
+    s.seats[i].palette.reveal = true
+}
+
+/// Does what picking that name does.
+fn go(mut s: views.Model, at: views.At, key: str, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let does: Option<views.Msg> = .None
+    let t = s.seats[i].palette.things
+    if t.names.find_index(|n| key_of(n) == key) is .Some(n) { does = .Some(t.picks[n].clone()) }
+    let _ = s.shut(at)
+    if move does is .Some(m) { cmds.send(move m) }
+}
+
+/// A command's name without the … that says it asks for more.
+fn bare(name: str) -> str { if name.ends_with("…") { name[0..name.len - 3].clone() } else { name.clone() } }
+
+/// What this area asked for with `s.app.ask(…, .Palette, tag, …)` or `s.app.call(.Palette, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("search ") && s.seated(at) { all_replied(mut s, at, what, r); return }
+    if what == "all paste" && s.seated(at) && all_up(s, at) {
+        let i = s.seat(at)
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let l = s.look.clone()
+        if text != "" { s.seats[i].palette.all.field.put(l, text); all_typed(mut s, at) }
+        return
+    }
+    if what == "find paste" && s.seated(at) {
+        let i = s.seat(at)
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        if text == "" || !s.seats[i].palette.find.open { return }
+        let l = s.look.clone()
+        s.seats[i].palette.find.field.put(l, text)
+        look_for(mut s, at)
+        return
+    }
+    if what == "paste" && s.seated(at) && is_up(s, at) {
+        let i = s.seat(at)
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        if text == "" { return }
+        let l = s.look.clone()
+        s.seats[i].palette.field.put(l, text)
+        search(mut s, i)
+    }
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Palette)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if !h.op.contains("session") { return }
+    for i in 0..s.seats.len() {
+        if is_up(s, s.seats[i].at) { again(mut s, i) }
+    }
+}
+
+/// The list made again as names come: the same name stays picked, and it stays where it's scrolled to.
+fn again(mut s: views.Model, i: u64) {
+    let p = s.seats[i].palette
+    let was: Option<str> = if p.moved && p.pick < p.shown.len() { .Some(key_of(p.things.names[p.shown[p.pick]])) } else { .None }
+    let (pick, top) = (p.pick, p.top)
+    gather(mut s, i)
+    if was is .Some(_) { s.seats[i].palette.pick = same_pick(was, pick, s.seats[i].palette.things.names, s.seats[i].palette.shown) }
+    s.seats[i].palette.top = top
+    s.touch(.Palette)
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) { if o.what == "transcripts" { chats(s, o, room, mut v) } else { names(s, o, room, mut v) } }
+
+/// What's in a menu it named with `views.menu(at, .Palette, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { if s.seated(o.at) { let i = s.seat(o.at); if o.what == "transcripts" { s.seats[i].palette.all = All {}; s.not_later("search all") } else { s.seats[i].palette = Seat { find: std.mem.take(mut s.seats[i].palette.find) } } } }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if page.what == "transcripts" { return all_after(mut s, at, mut w, t_ns) }
+    if page.what != "names" { return false }
+    let i = s.seat(at)
+    let n = s.windows[s.window(at)].over.find_index(|o| o.area is .Palette && o.what == "names")
+    let .Some(k) = n else { return false }
+    let list = views.place_over(s.windows[s.window(at)].over[k]).child("body").child("list")
+    let .Some(box) = w.rect_of(list) else { return false }
+    let top = w.scroll_of(list)
+    let moved = false
+    if s.seats[i].palette.reveal {
+        s.seats[i].palette.reveal = false
+        let y = s.seats[i].palette.pick.to_f32() * ROW
+        let all = s.seats[i].palette.shown.len().to_f32() * ROW
+        let to = if y < top { y } else if y + ROW > top + box.h { y + ROW - box.h } else { top }
+        if to != top { moved = w.eph.scroll_by(list, to - top, std.num.max<f32>(all - box.h, 0.0), t_ns); top = to }
+    }
+    if s.seats[i].palette.top != top { s.seats[i].palette.top = top; moved = true }
+    if moved { w.invalidate() }
+    moved
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }
+
+/// Which row stays picked as the list is made again: the same name, else the same place in it.
+fn same_pick(was: Option<str>, at: u64, names: Vec<client.Name>, shown: Vec<u64>) -> u64 {
+    if was is .Some(to) { for i in 0..shown.len() { if key_of(names[shown[i]]) == to { return i } } }
+    if shown.len() == 0 { 0 } else { std.num.min<u64>(at, shown.len() - 1) }
+}

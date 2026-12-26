@@ -10,6 +10,13 @@
     "session": {
       "type": "string",
       "description": "The chat's session id."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Whose app it's in: a chat in front silences only their own notifications."
     }
   },
   "required": [

@@ -1,0 +1,217 @@
+namespace record_tests
+
+fn there(id: str, pages: Vec<(str, str)>) -> record.Held { record.Held { id: id.clone(), name: "Attic", pages: pages.clone() } }
+fn took(ids: Vec<str>) -> wire.NotesReply { wire.NotesReply { done: ids.clone() } }
+fn host(pages: Vec<(str, str)>) -> record.Hosted {
+    let h = record.Hosted { host: "attic" }
+    let _ = h.listed([there("a", pages)], "")
+    h
+}
+
+test "a page changed here is sent with what it was, and once" {
+    let h = host([("Home", "one\ntwo\n"), ("Log", "x")])
+    assert h.outgoing() == "" && !h.unsent()
+    h.books[0].write("Home", "one\nTWO\n")
+    h.books[0].write("New", "n")
+    h.books[0].remove("Log")
+    assert h.unsent() && h.waiting(h.books[0]) == ["Home", "New", "Log"]
+    assert h.outgoing() == r#"{"op":"notes","action":"write","changes":[{"id":"a","pages":{"Home":"one\nTWO\n","New":"n","Log":null},"was":{"Home":"one\ntwo\n","Log":"x"}}]}"#
+    // (nothing more while it's on its way)
+    h.books[0].write("Home", "one\nTWO!\n")
+    assert h.outgoing() == ""
+    assert h.answered(took(["a"]), "").len() == 0
+    assert h.outgoing() == r#"{"op":"notes","action":"write","changes":[{"id":"a","pages":{"Home":"one\nTWO!\n"},"was":{"Home":"one\nTWO\n"}}]}"#
+    let _ = h.answered(took(["a"]), "")
+    assert !h.unsent() && h.outgoing() == ""
+}
+
+test "what's changed there comes in beside what's changed here" {
+    let h = host([("Home", "one\ntwo\nthree\n"), ("Log", "x")])
+    h.books[0].write("Home", "ONE\ntwo\nthree\n")
+    let (new, said) = h.listed([there("a", [("Home", "one\ntwo\nTHREE\n"), ("Log", "y")])], "")
+    assert new == [("a", "Home"), ("a", "Log")] && said.len() == 0
+    assert h.books[0].text("Home") == "ONE\ntwo\nTHREE\n" && h.books[0].text("Log") == "y"
+    assert h.waiting(h.books[0]) == ["Home"]
+}
+
+test "the same words changed in both places are said, and neither is written over" {
+    let h = host([("Home", "one\ntwo\n"), ("Log", "x")])
+    h.books[0].write("Home", "one\nmine\n")
+    h.books[0].write("Log", "xy")
+    let (new, said) = h.listed([there("a", [("Home", "one\ntheirs\n"), ("Log", "x")])], "")
+    assert new == [("a", "Home")] && said == ["Someone else changed Home. The edits overlap."]
+    assert h.books[0].text("Home") == "one\nmine\n" && h.why(h.books[0], "Home") != "" && h.why(h.books[0], "Log") == ""
+    // (the rest goes on, and it's said once)
+    assert h.outgoing() == r#"{"op":"notes","action":"write","changes":[{"id":"a","pages":{"Log":"xy"},"was":{"Log":"x"}}]}"#
+    let _ = h.answered(took(["a"]), "")
+    let (_, again) = h.listed([there("a", [("Home", "one\ntheirs\n"), ("Log", "xy")])], "")
+    assert again.len() == 0 && h.waiting(h.books[0]) == ["Home"]
+    // Kept over a restart, and given up for theirs.
+    let back = record.hosted_read(record.hosted_written([h.clone()]))
+    assert back.len() == 1 && back[0].host == "attic" && back[0].why(back[0].books[0], "Home") != "" && back[0].blind
+    let n = h.books[0].clone()
+    assert !h.discard(mut n, "Log") && h.discard(mut n, "Home") && n.text("Home") == "one\ntheirs\n"
+    h.books[0] = n.clone()
+    assert !h.unsent() && record.hosted_written([h.clone()]) == ""
+}
+
+const PAGE: str = "a map\n\nTuesday\n\neight"
+
+/// Tuesday changed on both, and another line on each.
+fn clash() -> record.Hosted {
+    let h = host([("Home", PAGE)])
+    h.books[0].write("Home", "two maps\n\nThursday\n\neight")
+    let _ = h.listed([there("a", [("Home", "a map\n\nWednesday\n\nnine")])], "")
+    h
+}
+fn waits(h: record.Hosted) -> Vec<(str, str)> { [(e.old.clone(), e.new.clone()) for e in h.clashes(h.books[0], "Attic")] }
+
+test "the same line changed in both places waits to be decided, the others are in, and nothing's sent till then" {
+    for accept in [true, false] {
+        let h = clash()
+        assert h.books[0].text("Home") == "two maps\n\nThursday\n\nnine" && waits(h) == [("Thursday\n", "Wednesday\n")]
+        assert h.outgoing() == "" && h.why(h.books[0], "Home") != ""
+        // (written on elsewhere in the page, kept through a restart, listed again)
+        h.books[0].write("Home", "two maps\n\nThursday\n\nnine sharp")
+        assert h.outgoing() == ""
+        let h = record.hosted_read(record.hosted_written([h.clone()]))[0].clone()
+        let _ = h.listed([there("a", [("Home", "a map\n\nWednesday\n\nnine")])], "")
+        assert waits(h) == [("Thursday\n", "Wednesday\n")] && h.outgoing() == ""
+        let e = h.clashes(h.books[0], "Attic")[0].clone()
+        if accept { h.books[0].write("Home", e.accepted(h.books[0].text("Home")) ?? "") } else { let n = h.books[0].clone(); h.keep_ours(n, e) }
+        let day = if accept { "Wednesday" } else { "Thursday" }
+        let out = h.outgoing()
+        assert out.contains("two maps\\n\\n${day}\\n\\nnine sharp") && out.contains("\"was\":{\"Home\":\"a map\\n\\nWednesday")
+        assert waits(h).len() == 0 && h.why(h.books[0], "Home") == ""
+        let _ = h.answered(took(["a"]), "")
+        assert !h.unsent()
+    }
+}
+
+test "a page that waits to be decided follows its host" {
+    let h = clash()
+    let _ = h.listed([there("a", [("Home", "a map\n\nFriday\n\nnine\n\nten")])], "")
+    assert h.books[0].text("Home") == "two maps\n\nThursday\n\nnine\n\nten" && waits(h) == [("Thursday\n", "Friday\n")]
+    // (written the same here: nothing's left to decide)
+    h.books[0].write("Home", "two maps\n\nFriday\n\nnine\n\nten")
+    assert h.outgoing().contains("two maps") && waits(h).len() == 0
+    // (given up: the host's)
+    let h = clash()
+    let n = h.books[0].clone()
+    assert h.discard(mut n, "Home") && n.text("Home") == "a map\n\nWednesday\n\nnine"
+    h.books[0] = n.clone()
+    assert !h.unsent() && waits(h).len() == 0
+    // (named another here, undecided: its host is told it's deleted from what it never had, so it keeps what it wrote)
+    let h = host([("Home", ""), ("Plan", PAGE)])
+    h.books[0].write("Plan", "a map\n\nThursday\n\neight")
+    let _ = h.listed([there("a", [("Home", ""), ("Plan", "a map\n\nWednesday\n\neight")])], "")
+    assert waits(h) == [("Thursday\n", "Wednesday\n")]
+    let text = h.books[0].text("Plan")
+    h.books[0].remove("Plan")
+    h.books[0].write("Trip", text)
+    let out = h.outgoing()
+    assert out.contains("\"Plan\":null") && out.contains("\"was\":{\"Plan\":\"a map\\n\\nThursday") && waits(h).len() == 0
+}
+
+test "typed before its box has the page as it is: both go in, and the same line is to be decided" {
+    let h = host([("Home", PAGE)])
+    let _ = h.listed([there("a", [("Home", "a map\n\nTuesday\n\nnine")])], "")
+    let n = h.books[0].clone()
+    h.typed(mut n, "Home", PAGE, "a map\n\nTuesday!\n\neight")
+    assert n.text("Home") == "a map\n\nTuesday!\n\nnine"
+    h.books[0] = n.clone()
+    assert waits(h).len() == 0 && h.outgoing().contains("Tuesday!")
+    let _ = h.answered(took(["a"]), "")
+    let _ = h.listed([there("a", [("Home", "a map\n\nTuesday!\n\nten")])], "")
+    let n = h.books[0].clone()
+    h.typed(mut n, "Home", "a map\n\nTuesday!\n\nnine", "a map\n\nTuesday!\n\nnine!")
+    h.books[0] = n.clone()
+    assert h.books[0].text("Home").ends_with("nine!") && waits(h) == [("nine!", "ten")] && h.outgoing() == ""
+}
+
+test "decided while another page is on its way, it's sent after that" {
+    let h = clash()
+    h.books[0].write("Trip", "two")
+    assert h.outgoing().contains("Trip")
+    let e = h.clashes(h.books[0], "Attic")[0].clone()
+    let n = h.books[0].clone()
+    h.keep_ours(n, e)
+    let _ = h.answered(took(["a"]), "")
+    assert h.waiting(h.books[0]) == ["Home"] && h.outgoing().contains("Thursday")
+}
+
+test "an answer that's lost: it's listed first, and what got there isn't a change of somebody else's" {
+    let h = host([("Home", "Meet at")])
+    h.books[0].write("Home", "Meet at 3pm")
+    let _ = h.outgoing()
+    let _ = h.answered(took([]), "gone")
+    h.books[0].write("Home", "Meet at 4pm")
+    assert h.blind && h.outgoing() == ""
+    let back = record.hosted_read(record.hosted_written([h.clone()]))
+    let (new, said) = back[0].listed([there("a", [("Home", "Meet at 3pm")])], "")
+    assert new.len() == 0 && said.len() == 0 && back[0].books[0].text("Home") == "Meet at 4pm"
+    assert back[0].outgoing().contains(r#""was":{"Home":"Meet at 3pm"}"#)
+}
+
+test "a notebook made and one deleted, here and there" {
+    let h = record.Hosted { host: "attic" }
+    let _ = h.listed([there("a", [("Home", "1")]), there("b", [("Home", "2")])], "")
+    h.books.push(record.Notebook { id: "c", name: "New", pages: [record.Page { name: "Home", text: "" }], fresh: true })
+    assert h.outgoing() == ""
+    h.books[2].name = "Plans"
+    h.books[2].fresh = false
+    h.drop_book("a")
+    let _ = h.books.try_remove(0)
+    assert h.outgoing() == r#"{"op":"notes","action":"write","changes":[{"id":"a","drop":true},{"id":"c","name":"Plans","new":true}]}"#
+    let _ = h.answered(took(["a", "c"]), "")
+    assert !h.unsent()
+    // (one gone there goes here, unless it's open)
+    let _ = h.listed([], "b")
+    assert h.books.len() == 1 && h.books[0].id == "b"
+    let _ = h.listed([], "")
+    assert h.books.len() == 0
+}
+
+test "a refusal of one page of a Bot's docs leaves the others taken" {
+    let h = record.Hosted { host: "attic" }
+    let _ = h.listed([there("bot:shared", [("Home", "1"), ("Log", "2")])], "")
+    h.books[0].write("Home", "1!")
+    h.books[0].write("Log", "2!")
+    let _ = h.outgoing()
+    let said = h.answered(wire.NotesReply { conflicts: [("bot:shared", "Log")], written_pages: [("bot:shared", ["Home"])], error: "x" }, "")
+    assert said.len() == 1 && h.blind && h.waiting(h.books[0]) == ["Log"]
+}
+
+test "ours changed from another machine take both changes" {
+    let s = record.Store {}
+    s.add("a", "Garden", 1.0)
+    s.notebooks[0].write("Home", "ONE\ntwo\n")
+    s.notebooks[0].write("Log", "x")
+    let raw = r#"[{"id":"a","name":"Yard","pages":{"Home":"one\nTWO\n","Log":null,"New":"n"},"was":{"Home":"one\ntwo\n","Log":"x"}},{"id":"b","new":true,"name":"Made","pages":{"Home":"m"}},{"id":"zz","pages":{"Home":"?"}}]"#
+    let _ = s.take_changes(raw, 2.0)
+    let i = s.book("a") ?? 9
+    assert s.notebooks.len() == 2 && s.notebooks[i].name == "Yard" && s.notebooks[i].text("Home") == "ONE\nTWO\n" && !s.notebooks[i].has("Log") && s.notebooks[i].text("New") == "n"
+    assert s.notebooks[s.book("b") ?? 9].text("Home") == "m"
+    let _ = s.take_changes(r#"[{"id":"a","drop":true}]"#, 3.0)
+    assert s.book("a") is .None
+}
+
+test "a notebook its host wouldn't delete is back, said till it's opened, and not asked for again" {
+    let h = record.Hosted { host: "attic" }
+    let _ = h.listed([there("a", [("Home", "1"), ("Log", "x")])], "")
+    h.books[0].write("Home", "2")
+    let _ = h.outgoing()
+    let _ = h.answered(took([]), "gone")
+    let _ = h.listed([there("a", [("Home", "1"), ("Log", "x")])], "")
+    let _ = h.books.try_remove(0)
+    h.drop_book("a")
+    assert h.outgoing().contains("drop")
+    assert h.answered(took([]), "").len() == 0 && h.kept("a") == "Attic" && h.outgoing() == ""
+    // (kept over a restart, and said as the app starts)
+    let back = record.hosted_read(record.hosted_written([h.clone()]))[0].clone()
+    assert back.left_over() == ("Attic", "", true)
+    let _ = h.listed([there("a", [("Home", "1"), ("Log", "y"), ("New", "n")])], "")
+    assert h.books.len() == 1 && h.books[0].text("Log") == "y" && h.books[0].has("New") && !h.unsent() && h.outgoing() == "" && h.kept("a") == "Attic" && h.told_kept() == ["Attic"] && h.told_kept().len() == 0
+    h.looked_at("a")
+    assert h.kept("a") == "" && record.hosted_written([h.clone()]) == ""
+}

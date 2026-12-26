@@ -1,0 +1,607 @@
+/// What the host keeps of each chat: sessions/<id>.json, read as it starts and written as it changes. What's another part's
+/// own (its Auto-fix, its task's run) is kept as it was written; so is any field this version doesn't know.
+namespace daemon.chats
+
+/// Who a message, a wait or a chat came from, by whom it's judged each time it's delivered.
+@derive(Eq)
+pub enum Writer {
+    /// This host's own user, or the host itself.
+    Host
+    Member { by: StartedBy }
+    /// Kept without one that can be told: allowed nothing.
+    Nobody
+}
+
+/// The start's options for its agent.
+@derive(Eq)
+pub struct Options {
+    pub system: Option<str> = .None
+    pub add_dirs: Vec<str> = []
+    pub allowed_tools: Vec<str> = []
+    pub disallowed_tools: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct StartedBy {
+    /// The member whose connection it was, and whether that was proven.
+    pub id: str
+    pub verified: bool = false
+    /// Its operator, the one the chat it came from acts for, and the most that chat's policy left it (as written).
+    pub operator: str = ""
+    pub acting: str = ""
+    pub most: str = ""
+    /// It was a chat's tools here, which one, and whether that chat was this machine's own user's.
+    pub chat: bool = false
+    pub session: str = ""
+    pub ours: bool = false
+}
+
+@derive(Eq)
+pub struct Bot { pub name: str, pub since: Option<f64> = .None }
+
+/// A Bot's reference, as a chat of its has it. `host` and `name` null, or not there at all.
+@derive(Eq)
+pub struct BotOf { pub id: str, pub raw: str }
+
+/// How a turn ended: the uuid of its last message and its transcript's size then.
+@derive(Eq)
+pub struct TurnEnd { pub uuid: str, pub size: i64 }
+
+/// A message waiting in a chat's queue. `content` and `sender` as they were written ("null" for no sender, "" for one not said).
+@derive(Eq)
+pub struct Turn {
+    pub id: str
+    pub text: str = ""
+    pub content: str = "\"\""
+    pub at: Option<f64> = .None
+    pub sender: str = ""
+}
+
+@derive(Eq)
+pub struct Queue {
+    pub turns: Vec<Turn> = []
+    pub upto: Option<str> = .None
+    pub rev: i64 = 0
+}
+
+pub struct QueueWriter { pub turn: str, pub writer: Writer }
+
+/// Another chat's or a subagent's turn a chat waits on.
+@derive(Eq)
+pub struct Wait {
+    pub writer: Option<Writer> = .None
+    pub chat: str
+    /// Its host's id, `.None` for this one.
+    pub host: Option<str> = .None
+    /// A chat's, not a subagent's.
+    pub of_chat: bool = false
+    pub text: Option<str> = .None
+    pub offset: i64 = 0
+    pub title: Option<str> = .None
+    pub until: f64 = 0.0
+    pub notify: bool = false
+    pub skip: Option<i64> = .None
+    pub key: Option<str> = .None
+    pub asked: bool = false
+    pub followed: bool = false
+}
+
+/// A report for a chat, kept till it's taken in.
+@derive(Eq)
+pub struct Report {
+    pub writer: Option<Writer> = .None
+    pub id: str
+    pub text: str
+    /// Raw JSON, "" for none.
+    pub sender: str = ""
+    pub key: Option<str> = .None
+    pub retry: Option<f64> = .None
+    pub at: f64 = 0.0
+}
+
+/// The resumes after usage limits that haven't got a turn through, in a row.
+@derive(Copy, Eq)
+pub struct Resumed { pub n: i64, pub at: f64 }
+
+pub struct Profile { pub program: str, pub account: str }
+
+/// How far one operator has read it.
+pub struct SeenBy { pub operator: str, pub at: TurnEnd }
+
+pub struct Extra { pub key: str, pub value: str }
+
+pub struct Meta {
+    pub id: str = ""
+    pub cwd: str = ""
+    pub model: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub mode: Option<str> = .None
+    pub next_mode: Option<str> = .None
+    pub group: Option<str> = .None
+    pub title: Option<str> = .None
+    pub prompt: Option<str> = .None
+    pub created: f64 = 0.0
+    pub said: Option<f64> = .None
+    pub options: Options = Options {}
+    pub fork_from: Option<str> = .None
+    pub ask_timeout: Option<f64> = .None
+    pub ask_default: Option<str> = .None
+    pub ephemeral: bool = false
+    pub grace: Option<f64> = .None
+    pub spawned_by: Option<str> = .None
+    pub start_key: Option<str> = .None
+    pub draft: bool = false
+    pub listed_only: bool = false
+    /// The account its agent runs under, by program ("" is the program's own sign-in), in their names' order.
+    pub profiles: Vec<Profile> = []
+    pub account_picked: bool = false
+    pub fast: bool = false
+    pub started_by: Option<StartedBy> = .None
+    /// Raw JSON, "" for none: the tasks' own.
+    pub task_run: str = ""
+    pub bot: Option<Bot> = .None
+    pub bot_folder: Option<str> = .None
+    pub bot_moving: Option<str> = .None
+    pub bot_of: Option<BotOf> = .None
+    pub bot_child_done: bool = false
+    pub bot_child_reused: bool = false
+    pub app_tools: Vec<str> = []
+    pub bot_child_archive_at: Option<f64> = .None
+    pub shared: bool = false
+    pub archived: bool = false
+    pub cli_id: Option<str> = .None
+    pub path: Option<str> = .None
+    pub written: Option<u64> = .None
+    pub cut: Option<f64> = .None
+    pub rotated: Option<f64> = .None
+    pub rotating: bool = false
+    pub thread_of: Option<str> = .None
+    pub last_thread: Option<str> = .None
+    pub ended: Option<TurnEnd> = .None
+    pub seen: Option<TurnEnd> = .None
+    /// Raw JSON, "" for none, as `context_kept` made it or its file has it.
+    pub context: str = ""
+    /// What its agent said of itself as it started: raw JSON, "" for none.
+    pub init: str = ""
+    /// Its box's draft: raw JSON, "" for none (drafts.blood).
+    pub composer: str = ""
+    pub queue: Option<Queue> = .None
+    pub queue_writers: Vec<QueueWriter> = []
+    pub queue_paused: bool = false
+    /// Messages held for it, each raw JSON with an id and a text.
+    pub held: Vec<str> = []
+    pub senders: i64 = 0
+    pub taken: Vec<str> = []
+    /// Given its agent, and not known to have been taken in; when the turn going on was last written to. Kept in a file of
+    /// their own (given.blood): the Rust host drops fields it doesn't know.
+    pub given: Vec<Given> = []
+    /// Queued messages that were given an agent that can't be told to have read them: only a person sends them again.
+    pub waiting: Vec<str> = []
+    pub turning: Option<f64> = .None
+    pub dropped: Vec<str> = []
+    pub waits_on: Vec<Wait> = []
+    pub reports: Vec<Report> = []
+    pub resume_at: Option<f64> = .None
+    pub resumed: Option<Resumed> = .None
+    /// Raw JSON, "" for none: the bots part's own.
+    pub autofix: str = ""
+    pub autofix_note: Option<str> = .None
+    /// Raw JSON, "" for none: who may see and use it.
+    pub access: str = ""
+    pub browser_profile: Option<str> = .None
+    pub desktop: bool = false
+    pub codex_started: bool = false
+    /// Raw JSON, "" for none: a Bot's routines from before tasks.
+    pub routines: str = ""
+    /// The operator whose chat it is, "" while that isn't known.
+    pub operator: str = ""
+    /// Whose message began its turn.
+    pub turn_by: str = ""
+    /// Whom it's shared with, whether it's only theirs, and what its agent may do: raw JSON as the wire has them, "" for none.
+    pub shares: str = ""
+    pub only: bool = false
+    /// The agent profile it has.
+    pub agent_profile: Option<str> = .None
+    pub policy: str = ""
+    /// A copy that only answers questions: it has no tools.
+    pub asks: bool = false
+    /// Each operator's own draft and place read, but the machine's own, whose are `composer` and `seen`.
+    pub drafts: Vec<Extra> = []
+    pub seen_by: Vec<SeenBy> = []
+    /// Fields this version doesn't know, kept.
+    pub extra: Vec<Extra> = []
+}
+
+/// The id its agent knows it by.
+pub fn Meta.agent_id(m: Meta) -> str {
+    match m.cli_id { .Some(c) => if c == "" { m.id.clone() } else { c.clone() }, .None => m.id.clone() }
+}
+
+pub fn Meta.is_bot(m: Meta) -> bool { m.bot is .Some(_) }
+
+pub fn Meta.bot_name(m: Meta) -> Option<str> { match m.bot { .Some(b) => .Some(b.name.clone()), .None => .None } }
+
+/// The account its agent runs under with a program, "" for the program's own sign-in.
+pub fn Meta.profile(m: Meta, program: str) -> str {
+    for p in m.profiles { if p.program == program { return p.account.clone() } }
+    ""
+}
+
+pub fn Meta.set_profile(mut m: Meta, program: str, account: str) {
+    for p in mut m.profiles { if p.program == program { p.account = account.clone(); return } }
+    m.profiles.push(Profile { program: program.clone(), account: account.clone() })
+    m.profiles.sort_by(|a, b| a.program.cmp(b.program))
+}
+
+/// The browser its own profile is, if it was started with one: what its browser tools drive and what it lists.
+pub fn Meta.profile_browser(m: Meta) -> Option<str> {
+    let .Some(asked) = m.browser_profile else { return .None }
+    let .Some(name) = profile_name(asked) else { return .None }
+    .Some("{\"id\":${daemon.quoted("profile:${name}")},\"name\":${daemon.quoted(name)}}")
+}
+
+/// A browser profile's name as it's kept: its words, one space apart, 60 characters at most.
+pub fn profile_name(asked: str) -> Option<str> {
+    let named = daemon.tidy(asked, 60)
+    if named == "" { .None } else { .Some(named) }
+}
+
+/// A rotated Bot's conversation's own: what the Bot doesn't keep once it's carried on afresh.
+pub fn Meta.clear_thread(mut m: Meta) {
+    m.path = .None; m.cli_id = .None; m.title = .None; m.prompt = .None; m.said = .None; m.written = .None; m.cut = .None
+    m.context = ""; m.codex_started = false; m.fork_from = .None; m.desktop = false; m.ended = .None; m.seen = .None
+}
+
+/// A Bot's own: what its past thread doesn't take.
+pub fn Meta.clear_bot(mut m: Meta) {
+    m.bot = .None; m.autofix = ""; m.held = []; m.waits_on = []; m.reports = []; m.routines = ""; m.task_run = ""
+    m.spawned_by = .None; m.start_key = .None; m.rotated = .None; m.last_thread = .None; m.composer = ""
+    m.bot_folder = .None; m.bot_moving = .None; m.queue = .None; m.queue_writers = []; m.waiting = []
+}
+
+priv fn some_num(c: std.json.Cursor) -> f64 { daemon.as_num(c) ?? 0.0 }
+
+pub fn Writer.read(c: std.json.Cursor) -> Writer {
+    if daemon.as_text(c) is .Some(s) { return if s == "Host" { .Host } else { .Nobody } }
+    if daemon.node_at(c, "Member") is .Some(m) { return .Member { by: StartedBy.read(m) } }
+    .Nobody
+}
+
+pub fn Writer.write(w: Writer) -> str {
+    match w {
+        .Host => "\"Host\"",
+        .Nobody => "\"Unknown\"",
+        .Member { by } => "{\"Member\":${by.write()}}",
+    }
+}
+
+pub fn StartedBy.read(c: std.json.Cursor) -> StartedBy {
+    StartedBy {
+        id: daemon.text_at(c, "id"), verified: daemon.flag_at(c, "verified"), operator: daemon.text_at(c, "operator"),
+        acting: daemon.text_at(c, "acting"), most: daemon.text_at(c, "most"), chat: daemon.flag_at(c, "chat"), ours: daemon.flag_at(c, "ours"),
+        session: daemon.text_at(c, "session"),
+    }
+}
+
+pub fn StartedBy.write(s: StartedBy) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", s.id); f.flag("verified", s.verified)
+    word(mut f, "operator", s.operator); word(mut f, "acting", s.acting); word(mut f, "most", s.most)
+    set(mut f, "chat", s.chat); set(mut f, "ours", s.ours); word(mut f, "session", s.session)
+    f.finish()
+}
+
+pub fn TurnEnd.read(c: std.json.Cursor) -> TurnEnd { TurnEnd { uuid: daemon.text_at(c, "uuid"), size: daemon.int_at(c, "size") } }
+
+pub fn TurnEnd.write(t: TurnEnd) -> str { "{\"uuid\":${daemon.quoted(t.uuid)},\"size\":${t.size}}" }
+
+pub fn end_or_null(t: Option<TurnEnd>) -> str { match t { .Some(e) => e.write(), .None => "null" } }
+
+pub fn Turn.read(c: std.json.Cursor) -> Turn {
+    Turn {
+        id: daemon.text_at(c, "id"), text: daemon.text_at(c, "text"),
+        content: match daemon.field(c, "content") { .Some(v) => daemon.raw_of(v), .None => "\"\"" },
+        at: daemon.opt_num(c, "at"),
+        sender: match daemon.field(c, "sender") { .Some(v) => daemon.raw_of(v), .None => "" },
+    }
+}
+
+pub fn Turn.write(t: Turn) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", t.id); f.text("text", t.text); f.raw("content", t.content)
+    if t.at is .Some(at) { f.num("at", at) }
+    if t.sender != "" { f.raw("sender", t.sender) }
+    f.finish()
+}
+
+/// Its sender, "" for none, whether it was said as none or not at all.
+pub fn Turn.from(t: Turn) -> str { if t.sender == "null" { "" } else { t.sender.clone() } }
+
+pub fn Queue.read(c: std.json.Cursor) -> Queue {
+    let q = Queue { upto: daemon.opt_text(c, "upto"), rev: daemon.int_at(c, "rev") }
+    let it = daemon.list_at(c, "turns")
+    while daemon.next_of(mut it) is .Some(x) { q.turns.push(Turn.read(x)) }
+    q
+}
+
+pub fn turns_json(turns: Vec<Turn>) -> str {
+    let o = "["
+    for i in 0..turns.len() { if i > 0 { o.push(",") }; o.push(turns[i].write()) }
+    o.push("]")
+    o
+}
+
+pub fn Queue.write(q: Queue) -> str {
+    "{\"turns\":${turns_json(q.turns)},\"upto\":${daemon.quoted_or_null(q.upto)},\"rev\":${q.rev}}"
+}
+
+pub fn Wait.read(c: std.json.Cursor) -> Wait {
+    Wait {
+        writer: match daemon.node_at(c, "writer") { .Some(w) => .Some(Writer.read(w)), .None => .None },
+        chat: daemon.text_at(c, "session"), host: daemon.opt_text(c, "host"), of_chat: daemon.text_at(c, "kind") == "chat",
+        text: daemon.opt_text(c, "text"), offset: daemon.int_at(c, "offset"), title: daemon.opt_text(c, "title"),
+        until: daemon.num_at(c, "until"), notify: daemon.flag_at(c, "notify"), skip: daemon.opt_int(c, "skip"),
+        key: daemon.opt_text(c, "key"), asked: daemon.flag_at(c, "asked"), followed: daemon.flag_at(c, "followed"),
+    }
+}
+
+pub fn Wait.write(w: Wait) -> str {
+    let f = daemon.Fields.new()
+    if w.writer is .Some(by) { f.raw("writer", by.write()) }
+    f.text("session", w.chat); f.opt_text("host", w.host); f.text("kind", if w.of_chat { "chat" } else { "subagent" })
+    f.opt_text("text", w.text); f.int("offset", w.offset); f.opt_text("title", w.title); f.num("until", w.until)
+    if w.notify { f.flag("notify", true) }
+    if w.skip is .Some(n) { f.int("skip", n) }
+    if w.key is .Some(k) { f.text("key", k) }
+    if w.asked { f.flag("asked", true) }
+    if w.followed { f.flag("followed", true) }
+    f.finish()
+}
+
+pub fn Report.read(c: std.json.Cursor) -> Report {
+    Report {
+        writer: match daemon.node_at(c, "writer") { .Some(w) => .Some(Writer.read(w)), .None => .None },
+        id: daemon.text_at(c, "id"), text: daemon.text_at(c, "text"), sender: daemon.raw_at(c, "sender"),
+        key: daemon.opt_text(c, "key"), retry: daemon.opt_num(c, "retry"), at: daemon.num_at(c, "at"),
+    }
+}
+
+pub fn Report.write(r: Report) -> str {
+    let f = daemon.Fields.new()
+    if r.writer is .Some(by) { f.raw("writer", by.write()) }
+    f.text("id", r.id); f.text("text", r.text); f.raw_or_null("sender", r.sender)
+    if r.key is .Some(k) { f.text("key", k) }
+    if r.retry is .Some(at) { f.num("retry", at) }
+    if r.at != 0.0 { f.num("at", r.at) }
+    f.finish()
+}
+
+priv fn Options.read(c: std.json.Cursor) -> Options {
+    Options {
+        system: daemon.opt_text(c, "system"), add_dirs: daemon.texts_at(c, "add_dirs"),
+        allowed_tools: daemon.texts_at(c, "allowed_tools"), disallowed_tools: daemon.texts_at(c, "disallowed_tools"),
+    }
+}
+
+priv fn Options.write(o: Options) -> str {
+    let f = daemon.Fields.new()
+    if o.system is .Some(s) { f.text("system", s) }
+    if o.add_dirs.len() > 0 { f.raw("add_dirs", daemon.quoted_all(o.add_dirs)) }
+    if o.allowed_tools.len() > 0 { f.raw("allowed_tools", daemon.quoted_all(o.allowed_tools)) }
+    if o.disallowed_tools.len() > 0 { f.raw("disallowed_tools", daemon.quoted_all(o.disallowed_tools)) }
+    f.finish()
+}
+
+/// A chat's file: `.None` for one that isn't a chat's (no JSON object, or no id).
+pub fn Meta.of(text: str) -> Option<Meta> {
+    if !daemon.is_json(text) { return .None }
+    let it = daemon.cursor(text)
+    if !daemon.is_object(it) { return .None }
+    let m = Meta {}
+    while daemon.next_field(mut it) is .Some(x) { m.take(daemon.key_of(x), x.value) }
+    if m.id == "" { .None } else { .Some(m) }
+}
+
+priv fn whole(c: std.json.Cursor) -> Option<u64> {
+    let .Some(n) = daemon.as_int(c) else { return .None }
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+priv fn strings(c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    if !(daemon.kind_of(c) is .Array) { return out }
+    let it = c
+    while daemon.next_of(mut it) is .Some(x) { if daemon.as_text(x) is .Some(s) { out.push(s) } }
+    out
+}
+
+priv fn flag(c: std.json.Cursor) -> bool { daemon.kind_of(c) is .Bool && daemon.truthy(c) }
+
+priv fn raw(c: std.json.Cursor) -> str { if daemon.kind_of(c) is .Null { "" } else { daemon.raw_of(c) } }
+
+priv fn Meta.take(mut m: Meta, key: str, v: std.json.Cursor) {
+    // (null is a field that says nothing, as older hosts wrote "none")
+    if daemon.kind_of(v) is .Null { return }
+    if key == "id" { m.id = daemon.as_text(v) ?? "" }
+    else if key == "cwd" { m.cwd = daemon.as_text(v) ?? "" }
+    else if key == "model" { m.model = daemon.as_text(v) }
+    else if key == "effort" { m.effort = daemon.as_text(v) }
+    else if key == "mode" { m.mode = daemon.as_text(v) }
+    else if key == "next_permission_mode" { m.next_mode = daemon.as_text(v) }
+    else if key == "group" { m.group = daemon.as_text(v) }
+    else if key == "title" { m.title = daemon.as_text(v) }
+    else if key == "prompt" { m.prompt = daemon.as_text(v) }
+    else if key == "created" { m.created = some_num(v) }
+    else if key == "said" { m.said = daemon.as_num(v) }
+    else if key == "options" { m.options = Options.read(v) }
+    else if key == "fork_from" { m.fork_from = daemon.as_text(v) }
+    else if key == "ask_timeout" { m.ask_timeout = daemon.as_num(v) }
+    else if key == "ask_default" { m.ask_default = daemon.as_text(v) }
+    else if key == "ephemeral" { m.ephemeral = flag(v) }
+    else if key == "grace" { m.grace = daemon.as_num(v) }
+    else if key == "spawned_by" { m.spawned_by = daemon.as_text(v) }
+    else if key == "start_key" { m.start_key = daemon.as_text(v) }
+    else if key == "draft" { m.draft = flag(v) }
+    else if key == "listed_only" { m.listed_only = flag(v) }
+    else if key == "profiles" {
+        let it = v
+        while daemon.next_field(mut it) is .Some(p) { m.set_profile(daemon.key_of(p), daemon.as_text(p.value) ?? "") }
+    }
+    else if key == "account_picked" { m.account_picked = flag(v) }
+    else if key == "fast" { m.fast = flag(v) }
+    else if key == "started_by" { m.started_by = .Some(StartedBy.read(v)) }
+    else if key == "task_run" { m.task_run = raw(v) }
+    else if key == "bot" { m.bot = .Some(Bot { name: daemon.text_at(v, "name"), since: daemon.opt_num(v, "since") }) }
+    else if key == "bot_folder" { m.bot_folder = daemon.as_text(v) }
+    else if key == "bot_moving" { m.bot_moving = daemon.as_text(v) }
+    else if key == "bot_of" { m.bot_of = .Some(BotOf { id: daemon.text_at(v, "id"), raw: daemon.raw_of(v) }) }
+    else { m.take_more(key, v) }
+}
+
+priv fn Meta.take_more(mut m: Meta, key: str, v: std.json.Cursor) {
+    if key == "bot_child_done" { m.bot_child_done = flag(v) }
+    else if key == "bot_child_reused" { m.bot_child_reused = flag(v) }
+    else if key == "app_tools" { m.app_tools = strings(v) }
+    else if key == "bot_child_archive_at" { m.bot_child_archive_at = daemon.as_num(v) }
+    else if key == "shared" { m.shared = flag(v) }
+    else if key == "archived" { m.archived = flag(v) }
+    else if key == "cli_id" { m.cli_id = daemon.as_text(v) }
+    else if key == "path" { m.path = daemon.as_text(v) }
+    else if key == "written" { m.written = whole(v) }
+    else if key == "cut" { m.cut = daemon.as_num(v) }
+    else if key == "rotated" { m.rotated = daemon.as_num(v) }
+    else if key == "rotating" { m.rotating = flag(v) }
+    else if key == "thread_of" { m.thread_of = daemon.as_text(v) }
+    else if key == "last_thread" { m.last_thread = daemon.as_text(v) }
+    else if key == "ended" { m.ended = .Some(TurnEnd.read(v)) }
+    else if key == "seen" { m.seen = .Some(TurnEnd.read(v)) }
+    else if key == "context_usage" { m.context = context_read(v) }
+    else if key == "init" { m.init = raw(v) }
+    else if key == "composer" { m.composer = raw(v) }
+    else if key == "queue" { m.queue = .Some(Queue.read(v)) }
+    else if key == "queue_writers" {
+        let it = v
+        while daemon.next_field(mut it) is .Some(p) { m.queue_writers.push(QueueWriter { turn: daemon.key_of(p), writer: Writer.read(p.value) }) }
+    }
+    else if key == "queue_paused" { m.queue_paused = flag(v) }
+    else if key == "held" { let it = v; while daemon.next_of(mut it) is .Some(x) { m.held.push(daemon.raw_of(x)) } }
+    else if key == "senders" { m.senders = daemon.as_int(v) ?? 0 }
+    else if key == "taken" { m.taken = strings(v) }
+    else if key == "dropped" { m.dropped = strings(v) }
+    else if key == "waits_on" { let it = v; while daemon.next_of(mut it) is .Some(x) { m.waits_on.push(Wait.read(x)) } }
+    else if key == "reports" { let it = v; while daemon.next_of(mut it) is .Some(x) { m.reports.push(Report.read(x)) } }
+    else if key == "resume_at" { m.resume_at = daemon.as_num(v) }
+    else if key == "resumed" { m.resumed = .Some(Resumed { n: daemon.int_at(v, "n"), at: daemon.num_at(v, "at") }) }
+    else if key == "autofix" { m.autofix = raw(v) }
+    else if key == "autofix_note" { m.autofix_note = daemon.as_text(v) }
+    else if key == "access" { m.access = raw(v) }
+    else if key == "browser_profile" { m.browser_profile = daemon.as_text(v) }
+    else if key == "desktop" { m.desktop = flag(v) }
+    else if key == "codex_started" { m.codex_started = flag(v) }
+    else if key == "routines" { m.routines = raw(v) }
+    else if key == "operator" { m.operator = daemon.as_text(v) ?? "" }
+    else if key == "turn_by" { m.turn_by = daemon.as_text(v) ?? "" }
+    else if key == "asks" { m.asks = flag(v) }
+    else if key == "shares" { m.shares = raw(v) }
+    else if key == "only" { m.only = flag(v) }
+    else if key == "profile" { m.agent_profile = daemon.as_text(v) }
+    else if key == "policy" { m.policy = raw(v) }
+    else if key == "drafts" { let it = v; while daemon.next_field(mut it) is .Some(p) { m.drafts.push(Extra { key: daemon.key_of(p), value: daemon.raw_of(p.value) }) } }
+    else if key == "seen_by" { let it = v; while daemon.next_field(mut it) is .Some(p) { m.seen_by.push(SeenBy { operator: daemon.key_of(p), at: TurnEnd.read(p.value) }) } }
+    // (network chats have no tags: P102)
+    else if key != "tags" { m.extra.push(Extra { key: key.clone(), value: daemon.raw_of(v) }) }
+}
+
+priv fn some(mut f: daemon.Fields, key: str, v: Option<str>) { if v is .Some(s) { f.text(key, s) } }
+priv fn word(mut f: daemon.Fields, key: str, v: str) { if v != "" { f.text(key, v) } }
+priv fn some_n(mut f: daemon.Fields, key: str, v: Option<f64>) { if v is .Some(n) { f.num(key, n) } }
+priv fn set(mut f: daemon.Fields, key: str, v: bool) { if v { f.flag(key, true) } }
+priv fn given(mut f: daemon.Fields, key: str, v: str) { if v != "" { f.raw(key, v) } }
+priv fn many(mut f: daemon.Fields, key: str, v: Vec<str>) { if v.len() > 0 { f.raw(key, daemon.quoted_all(v)) } }
+
+priv fn raws(items: Vec<str>) -> str {
+    let o = "["
+    for i in 0..items.len() { if i > 0 { o.push(",") }; o.push(items[i]) }
+    o.push("]")
+    o
+}
+
+/// As its file has it, on one line: what says nothing left out.
+pub fn Meta.write(m: Meta) -> str { m.write_with(m.init) }
+
+/// The same with `init`, which is held apart from it while its chat's here.
+pub fn Meta.write_with(m: Meta, init: str) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", m.id); f.text("cwd", m.cwd)
+    some(mut f, "model", m.model); some(mut f, "effort", m.effort); some(mut f, "mode", m.mode)
+    some(mut f, "next_permission_mode", m.next_mode); some(mut f, "group", m.group); some(mut f, "title", m.title)
+    some(mut f, "prompt", m.prompt)
+    f.num("created", m.created)
+    some_n(mut f, "said", m.said)
+    f.raw("options", m.options.write())
+    some(mut f, "fork_from", m.fork_from); some_n(mut f, "ask_timeout", m.ask_timeout); some(mut f, "ask_default", m.ask_default)
+    set(mut f, "ephemeral", m.ephemeral); some_n(mut f, "grace", m.grace)
+    some(mut f, "spawned_by", m.spawned_by); some(mut f, "start_key", m.start_key)
+    set(mut f, "draft", m.draft); set(mut f, "listed_only", m.listed_only)
+    let p = daemon.Fields.new()
+    for x in m.profiles { p.text(x.program, x.account) }
+    f.raw("profiles", p.finish())
+    set(mut f, "account_picked", m.account_picked); set(mut f, "fast", m.fast)
+    if m.started_by is .Some(by) { f.raw("started_by", by.write()) }
+    given(mut f, "task_run", m.task_run)
+    if m.bot is .Some(b) {
+        let x = daemon.Fields.new()
+        x.text("name", b.name)
+        some_n(mut x, "since", b.since)
+        f.raw("bot", x.finish())
+    }
+    some(mut f, "bot_folder", m.bot_folder); some(mut f, "bot_moving", m.bot_moving)
+    if m.bot_of is .Some(b) { f.raw("bot_of", b.raw) }
+    set(mut f, "bot_child_done", m.bot_child_done); set(mut f, "bot_child_reused", m.bot_child_reused)
+    many(mut f, "app_tools", m.app_tools); some_n(mut f, "bot_child_archive_at", m.bot_child_archive_at)
+    set(mut f, "shared", m.shared); set(mut f, "archived", m.archived)
+    some(mut f, "cli_id", m.cli_id); some(mut f, "path", m.path)
+    if m.written is .Some(n) { f.raw("written", "${n}") }
+    some_n(mut f, "cut", m.cut); some_n(mut f, "rotated", m.rotated); set(mut f, "rotating", m.rotating)
+    some(mut f, "thread_of", m.thread_of); some(mut f, "last_thread", m.last_thread)
+    if m.ended is .Some(e) { f.raw("ended", e.write()) }
+    if m.seen is .Some(e) { f.raw("seen", e.write()) }
+    given(mut f, "context_usage", m.context); given(mut f, "init", init); given(mut f, "composer", m.composer)
+    m.write_more(mut f)
+    f.finish()
+}
+
+priv fn Meta.write_more(m: Meta, mut f: daemon.Fields) {
+    if m.queue is .Some(q) { f.raw("queue", q.write()) }
+    if m.queue_writers.len() > 0 {
+        let by = daemon.Fields.new()
+        for w in m.queue_writers { by.raw(w.turn, w.writer.write()) }
+        f.raw("queue_writers", by.finish())
+    }
+    set(mut f, "queue_paused", m.queue_paused)
+    if m.held.len() > 0 { f.raw("held", raws(m.held)) }
+    if m.senders != 0 { f.int("senders", m.senders) }
+    many(mut f, "taken", m.taken)
+    many(mut f, "dropped", m.dropped)
+    if m.waits_on.len() > 0 { f.raw("waits_on", raws([w.write() for w in m.waits_on])) }
+    if m.reports.len() > 0 { f.raw("reports", raws([r.write() for r in m.reports])) }
+    some_n(mut f, "resume_at", m.resume_at)
+    if m.resumed is .Some(r) { f.raw("resumed", "{\"n\":${r.n},\"at\":${daemon.num(r.at)}}") }
+    given(mut f, "autofix", m.autofix); some(mut f, "autofix_note", m.autofix_note); given(mut f, "access", m.access)
+    some(mut f, "browser_profile", m.browser_profile); set(mut f, "desktop", m.desktop); set(mut f, "codex_started", m.codex_started)
+    given(mut f, "routines", m.routines)
+    word(mut f, "operator", m.operator); word(mut f, "turn_by", m.turn_by)
+    given(mut f, "shares", m.shares); set(mut f, "only", m.only); some(mut f, "profile", m.agent_profile); given(mut f, "policy", m.policy)
+    set(mut f, "asks", m.asks)
+    if m.drafts.len() > 0 {
+        let by = daemon.Fields.new()
+        for d in m.drafts { by.raw(d.key, d.value) }
+        f.raw("drafts", by.finish())
+    }
+    if m.seen_by.len() > 0 {
+        let by = daemon.Fields.new()
+        for x in m.seen_by { by.raw(x.operator, x.at.write()) }
+        f.raw("seen_by", by.finish())
+    }
+    for x in m.extra { f.raw(x.key, x.value) }
+}

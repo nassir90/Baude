@@ -1,0 +1,386 @@
+/// The lookups of the folders chats are open in: what's read, asked and run for each, and the links their replies have.
+namespace views.signal
+
+/// One folder on its host: what's known of its names, and the chats open in it.
+struct Net {
+    host: str
+    cwd: str
+    g: client.signal.Signal
+    chats: Vec<Read> = []
+    /// When its host's catalogue and its databases were asked for, 0 for never.
+    listed: u64 = 0
+    based: u64 = 0
+    /// The databases last listed, whose tables are read a few at a time; and which list it is.
+    bases: Vec<Base> = []
+    round: u64 = 0
+}
+
+/// A chat's links, and what its host's glossary said.
+struct Read {
+    chat: str
+    asked: u64 = 0
+    glossary: str = ""
+    /// What the links were made of: the names' number, the look's, and when.
+    made: u64 = 0
+    looks: u64 = 0
+    at: u64 = 0
+    seal: str = ""
+    names: kit.text.Names = kit.text.Names {}
+    /// The first piece its reader reads, and how far it was told the chat.
+    from: u64 = 0
+    told: u64 = 0
+}
+
+const GLOSSARY_MS: u64 = 60000
+const LISTED_MS: u64 = 600000
+/// What comes in this long is one change of the links.
+const TOGETHER_MS: u64 = 120
+const BASES_MOST: u64 = 24
+
+fn cwd_of(s: views.Model, host: str, chat: str) -> (str, str) {
+    let .Some(h) = s.app.host_at(host) else { return ("", "") }
+    let .Some(j) = s.app.hosts[h].sessions.find_index(|c| c.id == chat) else { return ("", "") }
+    (s.app.hosts[h].sessions[j].cwd.clone(), s.app.hosts[h].sessions[j].cli_id.clone())
+}
+
+fn net_of(s: views.Model, host: str, chat: str) -> Option<u64> {
+    if chat == "" { return .None }
+    s.areas.signal.nets.find_index(|n| n.host == host && n.chats.any(|c| c.chat == chat))
+}
+
+fn chat_in(s: views.Model, k: u64, chat: str) -> Option<u64> { s.areas.signal.nets[k].chats.find_index(|c| c.chat == chat) }
+
+/// A chat's shown: its folder's names are read, looked up as its switches say, and made its links. Asked as each frame's laid out.
+pub fn reading(mut s: views.Model, host: str, chat: str) {
+    if chat == "" { return }
+    let (cwd, cli) = cwd_of(s, host, chat)
+    if cwd == "" { return }
+    let k = s.areas.signal.nets.find_index(|n| n.host == host && n.cwd == cwd) ?? s.areas.signal.nets.len()
+    if k == s.areas.signal.nets.len() { s.areas.signal.nets.push(Net { host: host.clone(), cwd: cwd.clone(), g: client.signal.Signal.of(host, cwd, host == client.HERE) }); s.areas.signal.nets[k].g.tooled(s.areas.signal.tools) }
+    let c = chat_in(s, k, chat) ?? s.areas.signal.nets[k].chats.len()
+    if c == s.areas.signal.nets[k].chats.len() { s.areas.signal.nets[k].chats.push(Read { chat: chat.clone() }) }
+    let x = s.app.prefs.signal(chat)
+    if !x.on && !x.links { links_made(mut s, k, c); return }
+    if s.areas.signal.nets[k].g.runs && !s.areas.signal.tools_read { s.areas.signal.tools_read = true; run(mut s, "tools", client.signal.tools_script(false), "") }
+    if s.app.there(host) {
+        let now = s.now()
+        let asked = s.areas.signal.nets[k].chats[c].asked
+        if asked == 0 || now > asked + GLOSSARY_MS {
+            s.areas.signal.nets[k].chats[c].asked = now
+            let _ = s.app.ask(host, .Signal, "net ${k} names ${chat}", wire.SignalNames { cwd: .Some(cwd.clone()), session: .Some(chat.clone()), cli_id: if cli == "" { .None } else { .Some(move cli) } }.write())
+        }
+        if s.areas.signal.nets[k].listed == 0 || now > s.areas.signal.nets[k].listed + LISTED_MS {
+            s.areas.signal.nets[k].listed = now
+            let _ = s.app.ask(host, .Signal, "net ${k} listed", wire.Catalogue { cwd: .Some(cwd.clone()), wait: .Some(true) }.write())
+        }
+        if x.on && (s.areas.signal.nets[k].based == 0 || now > s.areas.signal.nets[k].based + LISTED_MS) {
+            s.areas.signal.nets[k].based = now
+            let _ = s.app.ask(host, .Signal, "net ${k} servers", wire.Databases { what: .Servers }.write())
+        }
+    }
+    if x.on { follow(mut s, k, c); base_next(mut s, k) }
+    pump(mut s, k)
+    links_made(mut s, k, c)
+}
+
+/// A reply that's drawn, by its row's key.
+pub fn said(mut s: views.Model, host: str, chat: str, key: u64, text: str) {
+    let .Some(k) = net_of(s, host, chat) else { return }
+    let on = s.app.prefs.signal(chat).on
+    s.areas.signal.nets[k].g.read(chat, key, text, on)
+}
+
+fn run(mut s: views.Model, tag: str, script: str, stdin: str) {
+    s.app.call(.Signal, tag, .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${client.quoted(script)}],\"cwd\":\"/\",\"stdin\":${client.quoted(stdin)}}")
+}
+
+/// The next script of its, if one's wanted.
+fn pump(mut s: views.Model, k: u64) {
+    if s.areas.signal.nets[k].g.to_keep() is .Some((script, stdin)) { run(mut s, "kept", script, stdin) }
+    if s.areas.signal.nets[k].g.next() is .Some(script) { run(mut s, "net ${k} looked", script, ""); s.touch(.Signal) }
+}
+
+fn turned_on(mut s: views.Model, k: u64, chat: str) {
+    s.areas.signal.nets[k].g.start(chat)
+    for r in mut s.areas.signal.nets[k].g.readers { if r.chat == chat { r.start() } }
+    pump(mut s, k)
+}
+
+/// Off: what it was doing is let go. What that was, for the toast.
+fn turned_off(mut s: views.Model, k: u64, chat: str) -> str {
+    halted(mut s, k, chat)
+    s.areas.signal.nets[k].g.stop(chat)
+}
+
+/// A reader at work is ended by a file of its own.
+fn halted(mut s: views.Model, k: u64, chat: str) {
+    for r in s.areas.signal.nets[k].g.readers.clone() { if (chat == "" || r.chat == chat) && r.part is .Some(_) { run(mut s, "halted", ": > '${r.halt}'", "") } }
+}
+
+/// Its reader switched off, or on again, for every chat.
+fn readers(mut s: views.Model, on: bool) {
+    for k in 0..s.areas.signal.nets.len() {
+        if !on { halted(mut s, k, "") }
+        for r in mut s.areas.signal.nets[k].g.readers { if on { r.start() } else { r.stop() } }
+        for c in mut s.areas.signal.nets[k].chats { c.told = 0 }
+        s.areas.signal.nets[k].g.rev += 1
+    }
+}
+
+// ---- the reader
+
+/// The chat as it is now goes to its reader, which reads on between turns.
+fn follow(mut s: views.Model, k: u64, c: u64) {
+    if !s.areas.signal.nets[k].g.runs || !s.app.prefs.flag(.SignalReader) { return }
+    let (host, chat) = (s.areas.signal.nets[k].host.clone(), s.areas.signal.nets[k].chats[c].chat.clone())
+    let .Some(t) = s.app.talk_at(host, chat) else { return }
+    let n = s.app.talks[t].talk.pieces.len()
+    if n == 0 || !s.app.talks[t].talk.loaded || s.app.busy(host, chat) { return }
+    let last = s.app.talks[t].talk.pieces[n - 1].rev + n
+    if last == s.areas.signal.nets[k].chats[c].told { return }
+    s.areas.signal.nets[k].chats[c].told = last
+    let first = s.app.talks[t].talk.first
+    if s.areas.signal.nets[k].chats[c].from == 0 { s.areas.signal.nets[k].chats[c].from = first }
+    let from = s.areas.signal.nets[k].chats[c].from
+    let events: Vec<client.signal.Event> = []
+    for i in 0..n {
+        if first + i < from { continue }
+        let p = s.app.talks[t].talk.pieces[i]
+        match p.sort {
+            .User | .From | .Start => events.push(client.signal.Event { who: .You, text: p.text.clone() })
+            .Reply => events.push(client.signal.Event { who: .Reply, text: p.text.clone() })
+            .Call => {
+                let x = s.app.talks[t].talk.calls[p.n]
+                events.push(client.signal.Event { who: .Call, text: "${x.name} ${x.input}" })
+                if x.output != "" { events.push(client.signal.Event { who: .Result, text: x.output.clone() }) }
+            }
+            _ => {}
+        }
+    }
+    if !events.any(|e| e.who == .Reply) { return }
+    let r = s.areas.signal.nets[k].g.readers.find_index(|x| x.chat == chat) ?? s.areas.signal.nets[k].g.readers.len()
+    if r == s.areas.signal.nets[k].g.readers.len() {
+        let model = s.app.prefs.word(.SignalModel)
+        let called = views.frame.models_of(s, host).name(model)
+        let halt = "/tmp/baude-signal-${s.app.uuid()}"
+        s.areas.signal.nets[k].g.readers.push(client.signal.Reader { chat: chat.clone(), model, called: if called == "" { client.signal.first_up(s.app.prefs.word(.SignalModel)) } else { called }, budget: s.app.prefs.signal_budget(), halt })
+    }
+    s.areas.signal.nets[k].g.readers[r].follow(move events)
+    read_on(mut s, k, r)
+}
+
+/// Its next part is read, if one's due.
+fn read_on(mut s: views.Model, k: u64, r: u64) {
+    let now = s.now().to_f64() / 1000.0
+    let x = s.areas.signal.nets[k].g.readers[r].clone()
+    let did = x.next(s.areas.signal.nets[k].g, now)
+    let .Some((command, stdin)) = did else { return }
+    let chat = x.chat.clone()
+    s.areas.signal.nets[k].g.readers[r] = move x
+    s.areas.signal.nets[k].g.rev += 1
+    run(mut s, "net ${k} part ${chat}", command, stdin)
+    s.touch(.Signal)
+}
+
+fn part_came(mut s: views.Model, k: u64, chat: str, out: str, checked: bool) {
+    let .Some(r) = s.areas.signal.nets[k].g.readers.find_index(|x| x.chat == chat) else { return }
+    let now = s.now().to_f64() / 1000.0
+    let x = s.areas.signal.nets[k].g.readers[r].clone()
+    let next = if checked { x.checked(out, now); "" } else { x.came(s.areas.signal.nets[k].g, out, now) }
+    s.areas.signal.nets[k].g.readers[r] = move x
+    s.areas.signal.nets[k].g.rev += 1
+    if next != "" { run(mut s, "net ${k} checked ${chat}", next, ""); return }
+    if s.app.prefs.signal(chat).on && s.app.prefs.flag(.SignalReader) && !s.app.busy(s.areas.signal.nets[k].host, chat) { read_on(mut s, k, r) }
+}
+
+// ---- what's answered
+
+fn net_came(mut s: views.Model, r: client.Reply) {
+    let part = r.tag.splitn(" ", 4)
+    let k = try { std.num.parse_u64(part[1])? } catch { _ => return }
+    if k >= s.areas.signal.nets.len() || part.len() < 3 { return }
+    let c = std.json.Cursor.new(r.body)
+    s.touch(.Signal)
+    s.touch(.Chat)
+    match part[2] {
+        "looked" => { let out = if r.error == "" { client.text_at(c, "out") } else { "" }; s.areas.signal.nets[k].g.came(out); pump(mut s, k) }
+        "part" => { let out = if r.error == "" { client.text_at(c, "out") } else { "" }; part_came(mut s, k, part[3], out, false) }
+        "checked" => { let out = if r.error == "" { client.text_at(c, "out") } else { "" }; part_came(mut s, k, part[3], out, true) }
+        "names" => {
+            if r.error != "" { return }
+            let x = wire.SignalNamesReply.read(c)
+            if x.error != "" { return }
+            if chat_in(s, k, part[3]) is .Some(i) { s.areas.signal.nets[k].chats[i].glossary = x.glossary.clone() }
+            s.areas.signal.nets[k].g.remembered(x, part[3].clone())
+        }
+        "listed" => if r.error == "" {
+            s.areas.signal.nets[k].g.catalogued(r.body)
+            pump(mut s, k)
+            // (the rest of it is still being found)
+            if client.flag_at(std.json.Cursor.new(r.body), "busy") { let _ = s.app.ask(r.host, .Signal, r.tag, wire.Catalogue { cwd: .Some(s.areas.signal.nets[k].cwd.clone()), wait: .Some(true) }.write()) }
+        }
+        "servers" => {
+            if r.error != "" { return }
+            let x = wire.DatabasesReply.read(c)
+            let all: Vec<Base> = []
+            for (server, names) in x.databases { for d in names { if all.len() < BASES_MOST { all.push(Base { server: server.clone(), engine: if x.servers.find_index(|y| y.container == server) is .Some(i) { x.servers[i].engine.clone() } else { "" }, database: d.clone() }) } } }
+            s.areas.signal.nets[k].bases = move all
+            s.areas.signal.nets[k].round += 1
+            base_next(mut s, k)
+        }
+        "base" => {
+            let of = part[3].splitn(" ", 2)
+            let n = std.text.parse_u64(of[of.len() - 1]) ?? 0
+            if of[0] != "${s.areas.signal.nets[k].round}" || n >= s.areas.signal.nets[k].bases.len() { return }
+            let b = s.areas.signal.nets[k].bases[n].clone()
+            s.areas.signal.nets[k].bases[n].came = true
+            // (one that took too long counts all the same, once it's here)
+            if r.error == "" { s.areas.signal.nets[k].g.tabled(wire.DatabasesReply.read(c), b.server, b.engine, b.database) }
+            base_next(mut s, k)
+            pump(mut s, k)
+        }
+        _ => {}
+    }
+}
+
+/// What's kept of Claude Code's tools, for every folder.
+fn tools_came(mut s: views.Model, r: client.Reply) {
+    if r.error != "" { return }
+    let tools = client.signal.Tools.read(client.text_at(std.json.Cursor.new(r.body), "out"))  // (untyped: the shell's own answer, as every script's here)
+    if tools.empty() { return }
+    for n in mut s.areas.signal.nets { n.g.tooled(tools) }
+    s.areas.signal.tools = move tools
+    s.touch(.Signal)
+    s.touch(.Chat)
+}
+
+/// The databases asked for their tables at once, and how long each has before another takes its turn.
+const BASES_AT_ONCE: u64 = 4
+const BASE_MS: u64 = 10_000
+
+struct Base { server: str, engine: str, database: str, asked: u64 = 0, came: bool = false }
+
+/// The next databases' tables, a few at once: one that hangs holds up its own turn, and that only a while.
+fn base_next(mut s: views.Model, k: u64) {
+    let (now, host, round) = (s.now(), s.areas.signal.nets[k].host.clone(), s.areas.signal.nets[k].round)
+    let on: u64 = 0
+    let soonest: u64 = 0
+    for b in s.areas.signal.nets[k].bases { if b.asked != 0 && !b.came && now < b.asked + BASE_MS { on += 1; if soonest == 0 || b.asked + BASE_MS < soonest { soonest = b.asked + BASE_MS } } }
+    let more = false
+    for n in 0..s.areas.signal.nets[k].bases.len() {
+        if s.areas.signal.nets[k].bases[n].asked != 0 { continue }
+        if on >= BASES_AT_ONCE { more = true; break }
+        on += 1
+        s.areas.signal.nets[k].bases[n].asked = std.num.max<u64>(now, 1)
+        let (server, database) = (s.areas.signal.nets[k].bases[n].server.clone(), s.areas.signal.nets[k].bases[n].database.clone())
+        let _ = s.app.ask(host, .Signal, "net ${k} base ${round} ${n}", wire.Databases { what: .Schema, container: .Some(server), database: .Some(database) }.write())
+    }
+    if more && soonest != 0 { s.wake_at(soonest) }
+}
+
+// ---- the links
+
+/// The words of a chat's replies that are links: the names found, unless its links are hidden.
+pub fn links_of(s: views.Model, host: str, chat: str) -> view kit.text.Names from { s } {
+    if net_of(s, host, chat) is .Some(k) { if chat_in(s, k, chat) is .Some(c) { return s.areas.signal.nets[k].chats[c].names } }
+    s.areas.signal.nothing
+}
+
+/// How a name's link looks. .None: it's drawn as a plain link.
+fn tag_of(l: look.Look, x: client.signal.Link) -> kit.text.Tag {
+    let icon = icon_of(x.icon)
+    match x.look {
+        .Found => kit.text.Tag { color: l.c.accent_color, line: .Some(l.c.accent_color), icon, tip: x.tip.clone() }
+        .Several(n) => kit.text.Tag { color: l.c.accent_color, line: .Some(l.c.accent_color), icon, count: n, tip: x.tip.clone() }
+        .Pending => kit.text.Tag { color: kit.solid(l, l.c.accent_color, 0.55), tip: x.tip.clone() }
+        .NotFound => kit.text.Tag { color: ui.Color.srgb(138, 138, 138, 1.0), line: .Some(ui.Color.srgb(192, 192, 192, 1.0)), tip: x.tip.clone() }
+        .Stale => kit.text.Tag { color: ui.Color.srgb(194, 123, 0, 1.0), line: .Some(ui.Color.srgb(194, 123, 0, 1.0)), wave: true, icon, tip: x.tip.clone() }
+    }
+}
+
+fn icon_of(name: str) -> look.Icon {
+    match name {
+        "" => .None
+        "arango" => .LinksArango, "claude" => .LinksClaude, "cli" => .LinksCli, "code" => .LinksCode, "config" => .LinksConfig, "db" => .LinksDb, "env" => .LinksEnv
+        "external" => .LinksExternal, "file" => .LinksFile, "folder" => .LinksFolder, "git" => .LinksGit, "issue" => .LinksIssue, "k8s" => .LinksK8s, "merge" => .LinksMerge
+        "package" => .LinksPackage, "route" => .LinksRoute, "service" => .LinksService
+        _ => .LinksCode
+    }
+}
+
+/// Made again once what's known of its names has changed, all of a moment's at once.
+fn links_made(mut s: views.Model, k: u64, c: u64) {
+    let chat = s.areas.signal.nets[k].chats[c].chat.clone()
+    let hidden = !s.app.prefs.signal(chat).links
+    let rev = if hidden { 0 } else { s.areas.signal.nets[k].g.rev + 1 }
+    let x = s.areas.signal.nets[k].chats[c]
+    if x.made == rev && x.looks == s.looks { return }
+    let now = s.now()
+    if x.at != 0 && now < x.at + TOGETHER_MS && !hidden { s.wake_at(x.at + TOGETHER_MS); return }
+    let l = s.look.clone()
+    let out = kit.text.Names {}
+    let seal = "${s.looks}"
+    let zone = s.app.zone.clone()
+    let all = if hidden { [] } else { s.areas.signal.nets[k].g.names(chat) }
+    for r in all {
+        if !client.signal.linked(r) { continue }
+        let link = r.link(zone)
+        // (a file's says its whole path, as any file's name in a chat does)
+        let whole = r.copied(s.areas.signal.nets[k].g.root)
+        if r.found() && link.tip != "" && whole.ends_with("/${link.tip}") { link.tip = whole }
+        let to = client.signal.address(r.surface)
+        let prose = s.areas.signal.nets[k].g.in_prose(chat, r)
+        seal.push("\n${r.surface} ${if prose { "p" } else { "" }} ${r.icon()} ${r.of("state")} ${link.tip}")
+        match link.look { .Several(n) => seal.push(" ${n}"), .Pending => seal.push(" …"), .NotFound => seal.push(" ?"), .Stale => seal.push(" ~"), .Found => {} }
+        if r.kind == "pr" && r.found() && r.of("url") != "" {
+            to = r.of("url")
+            let color = match r.of("state").lower() { "merged" => l.c.signal_pr_merged, "closed" => l.c.signal_pr_closed, _ => l.c.signal_pr_open }
+            if kit.text.pull_of(to) is .Some((repo, number)) { out.pills.insert(kit.text.pull_key(repo, number), kit.text.Pill { color, struck: r.of("state").lower() == "closed" }) }
+        }
+        out.tags.insert(to.clone(), tag_of(l, link))
+        out.spans.insert(r.surface.clone(), to.clone())
+        if !prose { continue }
+        if kit.text.one_word(r.surface) { out.links.insert(r.surface.clone(), move to) } else { out.phrases.push((r.surface.clone(), move to)) }
+    }
+    s.areas.signal.nets[k].chats[c].made = rev
+    s.areas.signal.nets[k].chats[c].looks = s.looks
+    s.areas.signal.nets[k].chats[c].at = now
+    // (its replies are laid again only for links that aren't as they were)
+    if seal == s.areas.signal.nets[k].chats[c].seal { return }
+    s.areas.signal.revs += 1
+    out.rev = s.areas.signal.revs
+    s.areas.signal.nets[k].chats[c].seal = move seal
+    s.areas.signal.nets[k].chats[c].names = move out
+    s.touch(.Chat)
+    s.touch(.Signal)
+}
+
+// ---- asked of it
+
+fn names_of(s: views.Model, at: views.At) -> Vec<client.signal.Ref> {
+    let (host, chat) = chat_there(s, at)
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.names(chat) } else { [] }
+}
+
+fn listing(s: views.Model, at: views.At, want: str) -> client.signal.Listing { client.signal.listing(names_of(s, at), want, s.app.zone) }
+
+/// A name as the chat there means it.
+fn ref_of(s: views.Model, at: views.At, name: str) -> Option<client.signal.Ref> {
+    let (host, chat) = chat_there(s, at)
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.of_any(chat, name) } else { .None }
+}
+
+fn root_of(s: views.Model, at: views.At) -> str {
+    let (host, chat) = chat_there(s, at)
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.root.clone() } else { "" }
+}
+
+fn can_look(s: views.Model, at: views.At) -> bool { let (host, chat) = chat_there(s, at); if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.runs } else { false } }
+
+fn again(mut s: views.Model, at: views.At, names: Vec<str>) {
+    let (host, chat) = chat_there(s, at)
+    let .Some(k) = net_of(s, host, chat) else { return }
+    s.areas.signal.nets[k].g.refresh(names)
+    pump(mut s, k)
+    s.touch(.Chat)
+}

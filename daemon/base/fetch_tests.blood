@@ -1,0 +1,73 @@
+/// Requests over real sockets, to a server of the test's own on this machine.
+namespace daemon
+
+/// Answers each connection with the next of `says`, and gives what each asked.
+fn standing_in(on: std.os.Fd, says: Vec<str>) -> Vec<str> needs { std.sys.Net } {
+    let heard: Vec<str> = []
+    for text in says {
+        let peer = std.sys.Net.accept(on) catch { _ => break }
+        let got = std.bytes.Bytes.new()
+        loop {
+            if (std.sys.Net.recv(peer, mut got) ?? 0) == 0 { break }
+            if whole(std.text.from_utf8_lossy(got.view_of())) { break }
+        }
+        heard.push(std.text.from_utf8_lossy(got.view_of()))
+        std.sys.Net.send(peer, std.bytes.of_str(text).view_of()) ?? ()
+        std.sys.Net.close(move peer) ?? ()
+    }
+    heard
+}
+
+/// A request whose body has come (the tests' bodies are "{}").
+fn whole(text: str) -> bool {
+    if !text.contains("\r\n\r\n") { return false }
+    !text.contains("content-length: 2") && !text.contains("Content-Length: 2") || text.ends_with("{}")
+}
+
+fn reply(status: str, headers: str, body: str) -> str { "HTTP/1.1 $status\r\n${headers}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body" }
+
+test "a request is asked and its answer read, whatever its status; a redirect is followed, its key not taken elsewhere" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move here) ?? () }
+        let there = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move there) ?? () }
+        let port = std.sys.Net.local_port(here)?
+        let other = std.sys.Net.local_port(there)?
+        let first: Vec<str> = [reply("200 OK", "X-Kind: a\r\n", "hello"), reply("429 Too Many Requests", "Retry-After: 7\r\n", "slow"), reply("302 Found", "Location: http://127.0.0.1:$other/moved\r\n", ""), reply("200 OK", "", "far too much")]
+        let second: Vec<str> = [reply("200 OK", "", "moved")]
+        scope {
+            let a: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork { standing_in(here, first) }
+            let b: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork { standing_in(there, second) }
+            let plain = fetch(Request { url: "http://127.0.0.1:$port/one?x=1", headers: [("X-Asks", "me")] })
+            let busy = fetch(Request { method: "POST", url: "http://127.0.0.1:$port/two", body: std.bytes.of_str("{}") })
+            let moved = fetch(Request { url: "http://127.0.0.1:$port/three", headers: [("Authorization", "Bearer made-up")] })
+            let big = fetch(Request { url: "http://127.0.0.1:$port/four", most: 5 })
+            let asked = a.join_ok()
+            let asked_there = b.join_ok()
+            assert plain.failed == "" && plain.status == 200 && std.text.from_utf8_lossy(plain.body.view_of()) == "hello"
+            let kind = ""
+            for (name, value) in plain.headers { if std.text.lower(name) == "x-kind" { kind = value.clone() } }
+            assert kind == "a"
+            assert busy.status == 429 && busy.failed == "" && !busy.ok()
+            assert asked[0].starts_with("GET /one?x=1 HTTP/1.1\r\n") && std.text.lower(asked[0]).contains("x-asks: me")
+            assert asked[1].starts_with("POST /two ") && asked[1].ends_with("{}")
+            assert std.text.from_utf8_lossy(moved.body.view_of()) == "moved"
+            assert asked[2].contains("Bearer made-up") && !asked_there[0].contains("made-up")
+            assert big.failed == "its answer is too large"
+        }
+    }
+}
+
+test "nothing there, and what isn't a request, are said" {
+    provide { std.sys.Host, Native } {
+        // (a port that was free a moment ago)
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        let port = std.sys.Net.local_port(l) ?? 1
+        std.sys.Net.close(move l)?
+        let a = fetch(Request { url: "http://127.0.0.1:$port/", timeout_ms: 2000 })
+        assert a.status == 0 && a.failed != ""
+        assert fetch(Request { url: "not an address" }).failed == "its address isn't one"
+        assert fetch(Request { method: "BREW", url: "http://127.0.0.1/" }).failed == "BREW isn't a method"
+    }
+}

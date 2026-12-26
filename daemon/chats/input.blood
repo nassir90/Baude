@@ -1,0 +1,303 @@
+/// What's said to a chat: a message of its own user's, given its agent once, whoever sends it again.
+namespace daemon.chats
+
+/// Whether something said to a chat's agent is more than a message to it, and takes Host Write: what configures what holds
+/// it in, or isn't known. None: reads, stops and what holds it tighter, for whoever got this far. (Whoever may write to a
+/// chat has its agent do what it may, answers to what it asks with them.)
+fn configures(msg: std.json.Cursor) -> Option<bool> {
+    let kind = daemon.text_at(msg, "type")
+    if kind == "user" || kind == "realtime_message" || kind == "control_response" { return .Some(false) }
+    if kind != "control_request" { return .Some(true) }
+    let .Some(r) = daemon.node_at(msg, "request") else { return .Some(true) }
+    match daemon.text_at(r, "subtype") {
+        "get_settings" | "get_context_usage" | "interrupt" | "stop_task" | "initialize" => .None
+        "set_permission_mode" => {
+            let mode = daemon.opt_text(r, "mode")
+            if mode is .Some(_) && safe_mode(mode) { .None } else { .Some(true) }
+        }
+        "apply_flag_settings" => {
+            let .Some(s) = daemon.node_at(r, "settings") else { return .Some(true) }
+            if !daemon.is_object(s) { return .Some(true) }
+            let (some, more) = (false, false)
+            let it = s
+            while daemon.next_field(mut it) is .Some(x) { some = true; let key = daemon.key_of(x); if key != "effortLevel" && key != "fastMode" { more = true } }
+            .Some(more || !some)
+        }
+        "rewind_conversation" | "set_model" | "set_effort" | "background_tasks" => .Some(false)
+        _ => .Some(true)
+    }
+}
+
+/// input: `m.msg` for the chat's agent.
+priv fn on_input(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let msg = daemon.raw_at(m.at(), "msg")
+    if configures(daemon.cursor(msg)) is .Some(more) {
+        let lacks = writer_of(h, who.conn).lacks(h, id, more)
+        if lacks != .None { h.reply_line(who, "{\"op\":\"error\",\"error\":${daemon.quoted(words.agent_access.required(lacks.title()))},\"code\":\"access_denied\",\"denied\":\"${lacks.name()}\"}"); return }
+    }
+    let kind = daemon.text_at(daemon.cursor(msg), "type")
+    if kind == "user" {
+        try { message(mut h, id, who.conn, m, msg, false, "")? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    } else if kind == "control_response" {
+        try { on_answer(mut h, id, who.conn, msg)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    } else if kind == "control_request" {
+        try { request(mut h, id, who.conn, msg)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    } else if kind == "realtime_message" {
+        try { voiced(mut h, id, who.conn, msg)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    } else { to_agent(mut h, id, msg) }
+    if who.req != "null" { h.reply_line(who, "{\"op\":\"accepted\",\"session\":${daemon.quoted(id)}}") }
+}
+
+/// Something said in a voice call, answered already by the model that hears it: put in the chat's history and its Codex's,
+/// without a turn of its own.
+priv fn voiced(mut h: daemon.Host, id: str, conn: u64, msg: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    let m = h.chats.all[i].meta
+    if program(m.model) != "codex" || !h.chats.all[i].keeps_transcript() || m.ephemeral || m.archived || writer_of(h, conn).lacks(h, id, true) != .None || !h.watching(id).any(|v| v.0 == conn) {
+        fail No { text: "Cannot record voice in this chat" }
+    }
+    let c = daemon.cursor(msg)
+    let role = daemon.text_at(c, "role")
+    if role != "user" && role != "assistant" { fail No { text: "Invalid voice role" } }
+    let text = daemon.trimmed(daemon.text_at(c, "text")).to_owned()
+    if text == "" || text.len > 65536 { fail No { text: "Invalid voice text" } }
+    ensure(mut h, id)?
+    let uuid = daemon.new_id()
+    let message = "{\"role\":\"$role\",\"content\":[{\"type\":\"text\",\"text\":${daemon.quoted(text)}}]}"
+    keep_record(mut h, id, role, message, uuid)
+    say(mut h, id, "{\"type\":\"$role\",\"uuid\":\"$uuid\",\"message\":$message}", true, 0)
+    to_agent(mut h, id, msg)
+    if role != "user" { return }
+    if h.chats.all[i].meta.draft {
+        h.chats.all[i].meta.draft = false
+        if (h.chats.all[i].meta.prompt ?? "") == "" { h.chats.all[i].meta.prompt = .Some(text) }
+    }
+    let clock = h.chats.all[i].meta.bot_child_archive_at is .Some(_)
+    h.chats.all[i].meta.bot_child_archive_at = .None
+    if h.chats.all[i].meta.bot_child_done || clock { h.chats.all[i].meta.bot_child_done = false; h.chats.all[i].meta.bot_child_reused = true }
+    h.chats.all[i].meta.said = .Some(h.now)
+    save(mut h, id)
+    h.changed()
+}
+
+/// A user's message, whole (`task`: who it's from if it's a task's run's, and nobody's otherwise). One it has already (sent again, by a head not sure it arrived) is answered and not passed on.
+priv fn message(mut h: daemon.Host, id: str, conn: u64, m: daemon.Message, msg: str, start: bool, task: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    let given = daemon.text_at(daemon.cursor(msg), "uuid")
+    let uuid = if daemon.is_id(given) { given } else { daemon.new_id() }
+    if h.chats.all[i].meta.knows(uuid) { return }
+    let msg = if program(h.chats.all[i].meta.model) == "claude" { msg } else { as_files(h, i, msg)? }
+    let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
+    if content == "" { content = "\"\"" }
+    let sender = sent_by(h, conn, m.at())
+    if sender == "" { sender = task.clone() }
+    let writer = writer_of(h, conn)
+    if !start && conn != 0 && subscription_out(h, id) {
+        desktop_ready(mut h, id)?
+        // (its subscription's out: kept behind what's queued, and sent once it's back)
+        let q = h.chats.all[i].meta.queued()
+        q.turns.push(Turn { id: uuid, text: text_of(content, "\n\n"), content, at: .Some(h.now), sender: if sender == "" { "null" } else { sender } })
+        h.chats.all[i].meta.queue_paused = true
+        set_queue(mut h, id, q.turns, q.upto, writer, not_kept(h).text)
+        return
+    }
+    let turn = Turn { id: uuid.clone(), text: text_of(content, "\n"), content, at: .Some(h.now), sender }
+    hand(mut h, id, conn, Given { turn, writer, sent: uuid, later: h.chats.all[i].busy }, msg, daemon.is_id(given))?
+}
+
+/// A message as its look left it, its documents files now.
+fn as_files(h: daemon.Host, i: u64, msg: str) -> str fails { No } {
+    let .Some(s) = h.chats.all[i].sight else { return msg.clone() }
+    if s.unkept != "" { fail No { text: s.unkept.clone() } }
+    if s.msg == "" { msg.clone() } else { s.msg.clone() }
+}
+
+priv fn not_kept(h: daemon.Host) -> No { No { text: "The message couldn't be kept on ${h.name}'s disk, so it wasn't sent" } }
+
+/// A message given to its agent, started if there's none; let go of again if it can't be. `named`: it came with an id of its
+/// own, so it may come again.
+priv fn hand(mut h: daemon.Host, id: str, conn: u64, g: Given, msg: str, named: bool) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    desktop_ready(mut h, id)?
+    ensure(mut h, id)?
+    // (taken, and on the disk as taken, before its agent has it: sent again after a crash here, it isn't said twice)
+    let sent = g.sent.clone()
+    let sender = g.turn.from()
+    if named { h.chats.all[i].meta.took(sent) }
+    let from = h.disk.asked
+    h.chats.all[i].meta.given.push(Given { turn: g.turn.clone(), writer: g.writer.clone(), sent: sent.clone(), later: g.later })
+    try { give(mut h, id, conn, sent, msg, sender)? } catch { No { text, reply, level } => {
+        h.chats.all[i].meta.taken.retain(|t| t != sent)
+        h.chats.all[i].meta.given.retain(|x| x.sent != sent)
+        fail No { text, reply, level }
+    } }
+    else_undo(mut h, from, .Sent { id: id.clone(), sent, waits: conn == 0 })
+}
+
+/// What's kept as given it, written to its agent, and those who have the chat open told.
+priv fn give(mut h: daemon.Host, id: str, conn: u64, uuid: str, msg: str, sender: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    let at_turn = h.chats.all[i].busy
+    let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
+    if content == "" { content = "\"\"" }
+    let speaks = sender == "" || daemon.text_at(daemon.cursor(sender), "kind") == "operator"
+    if sender != "" {
+        // (kept before it's sent: what an agent's been given always has its writer)
+        if !h.chats.all[i].meta.ephemeral { let _ = h.must_put(.Field { path: senders_path(h.dir, id), key: uuid.clone(), value: sender.clone() }, daemon.refusal(not_kept(h).text)) }
+        h.chats.all[i].meta.senders += 1
+    }
+    let line = daemon.set_field(msg, "uuid", daemon.quoted(uuid))
+    let by = daemon.text_at(daemon.cursor(sender), "operator")
+    // (its agent's told who's speaking when it isn't the one whose chat it is; one from before there were operators is this
+    // machine's own)
+    let owner = if h.chats.all[i].meta.operator != "" { h.chats.all[i].meta.operator.clone() } else if h.chats.all[i].meta.started_by is .None { h.core.access.owner.clone() } else { "" }
+    if !speaks { line = daemon.set_path(line, ["message", "content"], said_by(sender, content)) }
+    else if owner != "" && sender != "" && by != owner { line = daemon.set_path(line, ["message", "content"], said_to_agent(sender, daemon.core.operator_name(h, owner), content)) }
+    h.chats.all[i].meta.cut = .None
+    h.chats.all[i].meta.resume_at = .None
+    h.chats.all[i].meta.said = .Some(h.now)
+    if h.chats.all[i].meta.draft {
+        h.chats.all[i].meta.draft = false
+        if (h.chats.all[i].meta.prompt ?? "") == "" { h.chats.all[i].meta.prompt = .Some(text_of(content, "\n")) }
+        h.chats.all[i].meta.bot_child_reused = true
+    }
+    if conn != 0 && speaks { if h.chats.all[i].meta.ended is .Some(e) { h.chats.all[i].meta.set_seen(h.reader(conn), e.clone()) } }
+    if !at_turn { h.chats.all[i].meta.turn_by = if by != "" { by } else { h.chats.all[i].meta.operator.clone() } }
+    let clock = h.chats.all[i].meta.bot_child_archive_at is .Some(_)
+    h.chats.all[i].meta.bot_child_archive_at = .None
+    if h.chats.all[i].meta.bot_child_done || clock { h.chats.all[i].meta.bot_child_done = false; h.chats.all[i].meta.bot_child_reused = true }
+    let undo: Undo = .Turn { id: id.clone(), turning: h.chats.all[i].meta.turning, busy: h.chats.all[i].busy }
+    h.chats.all[i].meta.turning = .Some(h.now)
+    must_save(mut h, id, not_kept(h).text, .Some(move undo))
+    to_agent(mut h, id, line)
+    keep_sent(mut h, id, daemon.raw_at(daemon.cursor(line), "message"), uuid, at_turn)
+    if at_turn && !h.chats.all[i].keeps_transcript() { h.chats.all[i].sent_at_turn = true }
+    h.chats.all[i].turn_began = .Some(h.now)
+    h.chats.all[i].busy = true
+    h.chats.all[i].touched = h.mono
+    let shown = if daemon.node_at(daemon.cursor(line), "message") is .Some(x) { daemon.raw_of(x) } else { "{}" }
+    h.event_if_kept(id, claude_line(id, "{\"type\":\"_said\",\"uuid\":${daemon.quoted(uuid)},\"message\":$shown}"), true, conn)
+    h.changed()
+}
+
+/// A message's words: its text, or its text blocks' with `between` them.
+priv fn text_of(content: str, between: str) -> str {
+    let c = daemon.cursor(content)
+    if daemon.as_text(c) is .Some(t) { return t }
+    let out: Vec<str> = []
+    if daemon.kind_of(c) is .Array {
+        let it = c
+        while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") { out.push(daemon.text_at(b, "text")) } }
+    }
+    std.text.join(out, between)
+}
+
+/// A control request for its agent: its model, its mode, its settings kept as they're asked for, and the request passed on.
+priv fn request(mut h: daemon.Host, id: str, conn: u64, msg: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = daemon.cursor(msg)
+    let rid = daemon.raw_at(c, "request_id")
+    let kind = if daemon.node_at(c, "request") is .Some(r) { daemon.text_at(r, "subtype") } else { "" }
+    let starting = if h.chats.all[i].agent is .Some(a) { a.initializing } else { false }
+    if kind == "initialize" {
+        if h.chats.all[i].init.len() > 0 && !starting {
+            let out = daemon.set_field(h.chats.init_of(i), "current_permission_mode", daemon.quoted_or_null(h.chats.all[i].meta.mode))
+            if !other_account(h, h.chats.all[i].meta) { out = daemon.set_field(out, "models", claude_models(h)) }
+            h.send_line(conn, claude_line(id, control(rid, out)))
+            return
+        }
+        h.chats.all[i].init_wanted.push(daemon.Who { conn, req: rid.clone() })
+        try { ensure(mut h, id)? } catch { No { text, reply, level } => {
+            h.chats.all[i].init_wanted.retain(|w| !(w.conn == conn && w.req == rid))
+            let why = No { text, reply, level }.words()
+            h.send_line(conn, claude_line(id, refused_line(rid, why)))
+        } }
+        return
+    }
+    let r = daemon.node_at(c, "request") ?? c
+    if kind == "set_model" {
+        if filled(daemon.opt_text(r, "model")) is .Some(model) {
+            if program(.Some(model.clone())) != program(h.chats.all[i].meta.model) {
+                try { pick_other(mut h, id, model)? } catch { No { text, reply, level } => { h.send_line(conn, claude_line(id, refused_line(rid, text))); return } }
+                h.send_line(conn, claude_line(id, control(rid, "{}")))
+                // (heads waiting on its initialize: the new program's started for them)
+                if h.chats.all[i].init_wanted.len() > 0 { ensure(mut h, id)? }
+                return
+            }
+            // (a run on another host is of the model it was started with: the next message starts the new one)
+            let was = h.chats.all[i].meta.model.clone() ?? ""
+            if !h.chats.all[i].busy && was != model && (daemon.codex.proxied(was) is .Some(_) || daemon.codex.proxied(model) is .Some(_)) {
+                let_agent_go(mut h, id)
+                h.chats.all[i].init.clear()
+            }
+            h.chats.all[i].meta.model = .Some(model)
+            if h.chats.all[i].cancel_other_mode() { note(mut h, id, "mode_cancelled", words.chat_header.mode_cancelled()) }
+        }
+    }
+    let mode: Option<str> = if kind == "set_permission_mode" { filled(daemon.opt_text(r, "mode")) } else { .None }
+    if mode is .Some(m) { h.chats.all[i].prepare_mode(m) }
+    if kind == "set_effort" { if filled(daemon.opt_text(r, "effort")) is .Some(e) { h.chats.all[i].meta.effort = .Some(e) } }
+    if kind == "apply_flag_settings" {
+        if daemon.node_at(r, "settings") is .Some(s) {
+            if daemon.field(s, "effortLevel") is .Some(e) { h.chats.all[i].meta.effort = daemon.as_text(e) }
+            if daemon.field(s, "fastMode") is .Some(_) { h.chats.all[i].meta.fast = daemon.flag_at(s, "fastMode") && ["claude", "codex"].any(|p| p == program(h.chats.all[i].meta.model)) }
+        }
+    }
+    if !["get_context_usage", "get_settings", "interrupt"].any(|k| k == kind) { save(mut h, id); h.changed() }
+    if kind == "rewind_conversation" {
+        // (its queue waits: the turn it stops isn't one to send the next at)
+        h.chats.all[i].queue_held = h.chats.all[i].busy
+        ensure(mut h, id)?
+    }
+    if kind == "get_context_usage" && h.chats.all[i].meta.context != "" {
+        h.send_line(conn, claude_line(id, control(rid, h.chats.all[i].meta.context)))
+        return
+    }
+    if h.chats.all[i].runs() {
+        if kind == "interrupt" { refuse_asks(mut h, id) }
+        if kind == "interrupt" && h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.now) }
+        let key = "srv_${h.token()}"
+        let out = daemon.set_field(msg, "request_id", daemon.quoted(key))
+        if mode is .Some(m) {
+            h.chats.all[i].request_mode(key, m, daemon.flag_at(r, "save_for_next_launch"))
+            // (that's the host's to do, not the agent's)
+            out = daemon.set_field(out, "request", without(r, "save_for_next_launch"))
+        }
+        h.chats.all[i].routes.push(Route { id: key.clone(), who: daemon.Who { conn, req: rid } })
+        to_agent(mut h, id, out)
+        // (its window changed: asked after it, so every app's count is the new one's)
+        if kind == "set_model" || kind == "rewind_conversation" { ask_context(mut h, id) }
+        return
+    }
+    let reply = match kind {
+        "get_settings" => "{\"applied\":{\"model\":${daemon.quoted_or_null(h.chats.all[i].meta.model)},\"effort\":${daemon.quoted_or_null(h.chats.all[i].meta.effort)},\"fastMode\":${h.chats.all[i].meta.fast}}}",
+        "interrupt" => "{\"running\":false}",
+        _ => "{}",
+    }
+    h.send_line(conn, claude_line(id, control(rid, reply)))
+}
+
+priv fn refused_line(rid: str, why: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":$rid,\"error\":${daemon.quoted(why)}}}"
+}
+
+/// An object without one of its fields.
+priv fn without(c: std.json.Cursor, key: str) -> str {
+    let f = daemon.Fields.new()
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) {
+        let k = daemon.key_of(x)
+        if k != key { f.raw(k, daemon.raw_of(x.value)) }
+    }
+    f.finish()
+}
+
+/// Those who have it open and may write to it told its queue.
+pub fn tell_queue(mut h: daemon.Host, id: str, except: u64) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let q = if h.chats.all[i].meta.queue is .Some(q) { q.write() } else { Queue {}.write() }
+    let line = "{\"op\":\"queue_changed\",\"session\":${daemon.quoted(id)},\"queue\":$q}"
+    let to = [v.0 for v in h.watching(id) if v.0 != except]
+    for conn in to { if h.reach(conn, id).has(.Write) { h.send_line(conn, line.clone()) } }
+}

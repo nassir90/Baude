@@ -1,0 +1,108 @@
+/// Meta's two tools for the Inbox, a phone's: the ask that's open there (or was last), read, and its form filled in for the person to check. Which
+/// ask that is is the Inbox's to know, so a call waits in `asks` till the views have asked it (views/inbox).
+namespace client
+
+/// A call about that ask: read, or filled in with `values` (a JSON object).
+pub struct AskCall { by: Caller = Caller {}, pub read: bool = false, pub values: str = "{}" }
+
+/// As tools/list has them.
+fn ask_tools() -> str {
+    "[{\"name\":\"read_ask\",\"description\":${quoted(words.inbox.read_ask_tool())},\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},{\"name\":\"fill_ask\",\"description\":${quoted(words.inbox.fill_ask_tool())},\"inputSchema\":{\"type\":\"object\",\"required\":[\"values\"],\"properties\":{\"values\":{\"type\":\"object\"}}}}]"
+}
+
+/// The app's own tools, and those where it's a phone's.
+fn App.meta_tools(a: App) -> str {
+    if !a.meta.reads_asks { return META_TOOLS.clone() }
+    let more = ask_tools()
+    "${META_TOOLS[0..META_TOOLS.len - 1]},${more[1..more.len]}"
+}
+
+/// The ask it was called for, answered: `why` where there's none, or what's in it, its run's log and its chat to be read after it.
+pub fn App.meta_ask_read(mut a: App, x: AskCall, s: InboxState) {
+    let .Some(item) = s.last else { a.meta_said(x.by, "No ask has been opened in the Inbox.", true); return }
+    let .Some(r) = any_ask(a.hosts, item) else { a.meta_said(x.by, words.inbox.not_waiting(), true); return }
+    let about = s.described(r)
+    if r.ask.run == "" { a.meta_ask_chat(x.by, r.host, r.ask.session, about, "(the asking chat"); return }
+    a.meta_ask(x.by, [(r.host.clone(), wire.TaskRunGet { session: r.ask.session.clone(), run: r.ask.run.clone() }.write())], .AskLog { host: r.host.clone(), chat: r.ask.session.clone(), about })
+}
+
+/// The end of the chat that asked, after what's known of its ask.
+fn App.meta_ask_chat(mut a: App, by: Caller, host: str, chat: str, about: str, who: str) {
+    let .Some(c) = a.session_of(host, chat) else { a.meta_said(by, "${about}\n${who} isn't listed here)"); return }
+    let size = std.num.max<i64>(c.size, 0).to_u64()
+    let from = if size > READ_BYTES { size - READ_BYTES } else { 0 }
+    let asks: Vec<(str, str)> = [(host.clone(), wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(READ_BYTES.to_i64()) }.write())]
+    a.meta_ask(by, asks, .AskChat { about: about.clone(), who: who.clone() })
+}
+
+/// A run's log as it's read: its last lines.
+fn run_log(body: str) -> str {
+    let r = wire.TaskRunReply.read(std.json.Cursor.new(body))
+    let from = if r.log.len() > 200 { r.log.len() - 200 } else { 0 }
+    let out: Vec<str> = []
+    for i in from..r.log.len() { out.push(r.log[i].text.clone()) }
+    if out.len() == 0 { "(empty)" } else { std.text.join(out, "\n") }
+}
+
+pub fn App.meta_ask_filled(mut a: App, x: AskCall, mut s: InboxState) {
+    let .Some(item) = s.last else { a.meta_said(x.by, "No ask has been opened in the Inbox.", true); return }
+    let r = any_ask(a.hosts, item)
+    let .Some(r) = r else { a.meta_said(x.by, words.inbox.not_waiting(), true); return }
+    if !r.waiting() || r.latest() is .None { a.meta_said(x.by, words.inbox.not_waiting(), true); return }
+    let wrong = s.fill_in(r, x.values)
+    a.meta_said(x.by, if wrong.len() == 0 { "Filled, for the person to check and press a button." } else { "Filled what fit. Didn't fit: ${std.text.join(wrong, "; ")}." })
+}
+
+/// An ask as Meta reads it: its title, body, buttons by index, form and what's in it now, its task and run.
+pub fn InboxState.described(s: InboxState, a: AskRef) -> str {
+    let .Some(v) = a.latest() else { return "(it has no version)" }
+    let x = a.ask
+    let out = "<ask id=\"${x.id}\" status=\"${x.status.text()}\" "
+    if x.run == "" { out.push("chat=\"${a.asker}\" session=\"${x.session}\" ") } else { out.push("task=\"${x.task_name}\" task_id=\"${x.task}\" run=\"${x.run}\" ") }
+    out.push("bot=\"${x.bot}\" host=\"${a.host_name}\" version=\"${x.versions.len()}\">\n")
+    if v.title != "" { out.push("Title: ${v.title}\n") }
+    out.push(v.body.trim())
+    out.push("\n\n")
+    out.push(words.inbox.buttons_said())
+    out.push("\n")
+    for i in 0..v.buttons.len() { out.push("${i}. ${v.buttons[i].label}\n") }
+    if v.form.len() > 0 {
+        out.push(words.inbox.form_said())
+        out.push("\n")
+        let now = s.values(a)
+        for i in 0..v.form.len() {
+            let f = v.form[i]
+            let given = match now[i] { .On(b) => "${b}", .Text(t) => t.clone() }
+            let picks = if f.choices.len() > 0 { ": ${std.text.join(f.choices, ", ")}" } else { "" }
+            let label = if f.label is .Some(l) { if l != "" { " \"${l}\"" } else { "" } } else { "" }
+            out.push("- ${f.name} (${f.r#type.text()}${picks})${label} = ${given}\n")
+        }
+    }
+    if x.proposal is .Some(p) { out.push("A model's answer (${p.name}, ${p.status.text()}): button ${if p.button is .Some(b) { "${b}" } else { "none" }}, ${p.text}\n") }
+    if x.sent_to_name != "" { out.push(words.inbox.sent_to(x.sent_to_name)); out.push("\n") }
+    out.push("</ask>")
+    out
+}
+
+/// Values put in its form where they fit its fields: what didn't, said.
+pub fn InboxState.fill_in(mut s: InboxState, a: AskRef, values: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    let .Some(v) = a.latest() else { return wrong }
+    let item = a.item()
+    let c = std.json.Cursor.new(values)
+    if !(kind_of(c) is .Object) { return wrong }
+    while next_member(mut c) is .Some(m) {
+        let given = match kind_of(m.value) { .Null => "", .Str => wire.str_of(m.value), _ => raw_of(m.value) }
+        let .Some(i) = v.form.find_index(|f| m.key_eq(f.name)) else { wrong.push("${try { m.key_str()? } catch { _ => "" }}: no such field"); continue }
+        let f = v.form[i]
+        let choices = f.choices
+        match f.r#type {
+            .Bool => if given.lower() is "true" | "false" { s.fill(item, f, .On(given.lower() == "true")) } else { wrong.push("${f.name}: on or off (true or false), not ${given}") }
+            .Number => if number_json(given) is .Some(n) && n != "" { s.fill(item, f, .Text(move given)) } else { wrong.push("${f.name}: a number, not ${given}") }
+            .Choice => if choices.contains(given) { s.fill(item, f, .Text(move given)) } else { wrong.push("${f.name}: one of ${std.text.join(choices, ", ")}, not ${given}") }
+            _ => s.fill(item, f, .Text(move given))
+        }
+    }
+    s.touched = true
+    wrong
+}

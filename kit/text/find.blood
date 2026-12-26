@@ -1,0 +1,40 @@
+/// Words looked for in a text, whatever's a capital in either.
+namespace kit.text
+
+/// A text in small letters, each as long as it was, so that what's found is at the same place in both: a letter whose small one is longer
+/// or shorter stays as it is.
+pub fn small(text: str) -> str {
+    if plain(text) { return std.text.ascii_lower_str(text) }
+    let all = std.text.lower(text)
+    if all.len == text.len { return all }
+    let out: str = ""
+    for c in text.chars() {
+        let one: str = ""
+        one.push_char(c)
+        let low = std.text.lower(one)
+        out.push(if low.len == one.len { low } else { one })
+    }
+    out
+}
+
+fn plain(text: str) -> bool {
+    for i in 0..text.len { if text.byte(i) >= 128 { return false } }
+    true
+}
+
+/// Whether a text has these words, in small letters (`small`) already.
+pub fn has_words(text: str, words: str) -> bool {
+    if words == "" { return false }
+    if !plain(words) { return small(text).contains(words) }
+    let i: u64 = 0
+    let first = words.byte(0)
+    while i + words.len <= text.len {
+        if std.text.ascii_lower(text.byte(i)) == first {
+            let k: u64 = 1
+            while k < words.len && std.text.ascii_lower(text.byte(i + k)) == words.byte(k) { k += 1 }
+            if k == words.len { return true }
+        }
+        i += 1
+    }
+    false
+}

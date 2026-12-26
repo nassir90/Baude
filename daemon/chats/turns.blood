@@ -1,0 +1,329 @@
+/// What a chat's agent says, taken in: its turn as it goes, its end, and what's told of them.
+namespace daemon.chats
+
+/// A line of an agent's. One that's been replaced since says nothing.
+priv fn agent_says(mut h: daemon.Host, id: str, child: u64, line: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].has_child(child) { return }
+    h.chats.all[i].touched = h.mono
+    let s = said(line)
+    // (a turn's end was kept as it came, before its transcript was measured)
+    if s.kind != "result" { keep_heard(mut h, id, s, line) }
+    if hosts_own(mut h, id, line) { return }
+    if s.kind == "system" && daemon.text_at(daemon.cursor(line), "subtype") == "codex_context" {
+        if daemon.node_at(daemon.cursor(line), "usage") is .Some(u) { keep_context(mut h, id, daemon.raw_of(u)) }
+    }
+    match s.kind {
+        "control_response" => answered(mut h, id, line),
+        "control_request" => asked(mut h, id, line),
+        _ => told(mut h, id, s, line),
+    }
+}
+
+/// Its answer to something it was asked: for the host itself, or for whoever asked.
+priv fn answered(mut h: daemon.Host, id: str, line: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(r) = daemon.node_at(daemon.cursor(line), "response") else { return }
+    let rid = daemon.text_at(r, "request_id")
+    let ok = daemon.text_at(r, "subtype") == "success"
+    let gave = daemon.raw_at(r, "response")
+    let starting = if h.chats.all[i].agent is .Some(a) { a.initializing } else { false }
+    if rid == "baude_1" && starting {
+        h.chats.all[i].initialized()
+        let out = line.clone()
+        if ok {
+            if !daemon.is_object(daemon.cursor(gave)) { gave = "{}" }
+            h.chats.set_init(i, gave)
+            let other = other_account(h, h.chats.all[i].meta)
+            if !other && program(h.chats.all[i].meta.model) == "claude" { learn(mut h, gave) }
+            out = daemon.set_path(out, ["response", "response"], if other { gave } else { daemon.set_field(gave, "models", models_here(h)) })
+            save(mut h, id)
+            h.info_changed()
+            if h.chats.all[i].meta.context == "" { ask_context(mut h, id) }
+        }
+        for who in std.mem.take(mut h.chats.all[i].init_wanted) {
+            h.send_line(who.conn, claude_line(id, daemon.set_path(out, ["response", "request_id"], who.req)))
+        }
+        h.changed()
+        return
+    }
+    if renamed(mut h, id, rid, ok) { return }
+    if rid != "" && (h.chats.all[i].context_route ?? "") == rid {
+        h.chats.all[i].context_route = .None
+        if ok { keep_context(mut h, id, gave) }
+        if h.chats.all[i].context_pending { ask_context(mut h, id) }
+        return
+    }
+    let line = line.clone()
+    // (a mode it was asked for: kept once it takes it, and what waited on a permission let through)
+    let through: Vec<str> = []
+    if h.chats.all[i].finish_mode(rid, ok, daemon.text_at(r, "error"), mut through) {
+        must_save(mut h, id, not_on_disk(h), if ok { .None } else { .Some(.NextMode { id: id.clone() }) })
+        if !ok { line = daemon.set_path(line, ["response", "next_permission_mode"], daemon.quoted(BYPASS)) }
+        for x in through { to_agent(mut h, id, x) }
+        h.changed()
+    }
+    let .Some(at) = h.chats.all[i].routes.find_index(|x| x.id == rid) else { return }
+    let who = daemon.Who { conn: h.chats.all[i].routes[at].who.conn, req: h.chats.all[i].routes[at].who.req.clone() }
+    h.chats.all[i].routes.retain(|x| x.id != rid)
+    if ok && daemon.raw_at(daemon.cursor(gave), "running") == "false" {
+        h.chats.all[i].busy = false
+        h.chats.all[i].interrupted = .None
+        if h.chats.all[i].meta.turning is .Some(_) { h.chats.all[i].meta.turning = .None; save(mut h, id) }
+        h.changed()
+    }
+    h.send_line(who.conn, claude_line(id, daemon.set_path(line, ["response", "request_id"], who.req)))
+}
+
+priv fn Chat.initialized(mut c: Chat) {
+    let .Some(a) = move std.mem.take(mut c.agent) else { return }
+    a.initializing = false
+    c.agent = .Some(move a)
+}
+
+/// Anything else it says: its turn, going on or over.
+priv fn told(mut h: daemon.Host, id: str, s: Said, line: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let stream = s.kind == "stream_event"
+    let result = s.kind == "result"
+    let out = line.clone()
+    if s.kind == "system" && s.subtype == "init" { learn_servers(mut h, line) }
+    if s.kind == "system" && s.subtype == "init" && program(h.chats.all[i].meta.model) != "codex" && daemon.is_id(s.session)
+        && s.session != h.chats.all[i].meta.agent_id() {
+        h.chats.all[i].meta.cli_id = .Some(s.session.clone())
+        h.chats.all[i].meta.path = .None
+        save(mut h, id)
+        h.changed()
+    }
+    if (stream || s.kind == "assistant") && s.top() {
+        if !h.chats.all[i].busy { h.chats.all[i].turn_began = .Some(h.now); h.chats.all[i].busy = true; h.changed()
+            // (one it begins by itself)
+            h.chats.all[i].meta.turning = .Some(h.now)
+            save(mut h, id)
+        }
+        h.chats.all[i].meta.heard_back()
+        if s.kind == "assistant" { answering(mut h, id) }
+    }
+    // (its request was answered, if only with the limit it's at, which may have its agent stopped before the turn's end is read)
+    if s.kind == "rate_limit_event" { h.chats.all[i].meta.heard_back() }
+    if stream && s.parent() is .None { h.chats.all[i].streamed = true }
+    h.chats.all[i].note_writing(s)
+    if (stream || s.kind == "assistant") && h.chats.all[i].note_acting(s) { h.changed() }
+    if s.kind == "assistant" && s.top() && h.chats.all[i].note_doing(s, h.now) { h.changed() }
+    if h.chats.all[i].track.follow(s, h.now) { h.changed() }
+    if result { out = turn_ended(mut h, id, s, line) }
+    // (a stream's event writes nothing in its transcript)
+    if !stream { scan_soon(mut h, id) }
+    if result { save(mut h, id); h.changed() }
+    say(mut h, id, out, true, 0)
+    if progress(s) {
+        // (a burst of replies needs one count more, once the one going has come)
+        if h.chats.all[i].context_route is .Some(_) { h.chats.all[i].context_pending = true } else { ask_context(mut h, id) }
+    }
+    else if result || s.kind == "system" && s.subtype == "compact_boundary" { ask_context(mut h, id) }
+    if result {
+        let followed = h.chats.all[i].sent_at_turn
+        h.chats.all[i].sent_at_turn = false
+        let failed = if s.subtype == "error_during_execution" { "stopped" } else if s.errs { "failed" } else { "" }
+        daemon.accounts.turn_over(mut h, id, daemon.cursor(line))
+        after_turn(mut h, id, s.result_text(), failed, followed)
+        drop_waits(mut h, id)
+        if h.chats.all[i].runs() { queue_next(mut h, id, false) }
+    }
+}
+
+/// A turn's over: kept, and told to every head that lists the chat, so one too short for a listing to see isn't missed.
+/// The result as it goes on to those attached, under an id of its own.
+priv fn turn_ended(mut h: daemon.Host, id: str, s: Said, line: str) -> str needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return line.clone() }
+    over(mut h, id, line)
+    daemon.accounts.turn_ended(mut h, id, daemon.cursor(line))
+    h.chats.all[i].busy = false
+    h.chats.all[i].interrupted = .None
+    h.chats.all[i].quiet()
+    asks_gone(mut h, id)
+    h.chats.all[i].meta.turn_done()
+    h.chats.all[i].meta.said = .Some(h.now)
+    h.chats.all[i].meta.cut = .None
+    let size = own_size(h)
+    h.chats.all[i].meta.written = size
+    let out = line.clone()
+    let end: Option<TurnEnd> = .None
+    if size is .Some(n) {
+        if h.chats.all[i].meta.spawned_by is .None && h.chats.all[i].meta.task_run == "" {
+            let uuid = if daemon.is_id(s.uuid) { s.uuid.clone() } else { daemon.new_id() }
+            let long = n.to_i64()
+            out = daemon.set_field(line, "uuid", daemon.quoted(uuid))
+            end = .Some(TurnEnd { uuid: uuid.clone(), size: long })
+            h.chats.all[i].meta.ended = .Some(TurnEnd { uuid, size: long })
+            // (a place read past its end is another conversation's)
+            let past = if h.chats.all[i].meta.seen is .Some(seen) { seen.size > long } else { false }
+            if past { h.chats.all[i].meta.seen = .None }
+            h.chats.all[i].meta.seen_by.retain(|x| x.at.size <= long)
+        }
+    }
+    let f = daemon.Fields.op("turn_ended")
+    f.text("session", id)
+    f.raw("uuid", if end is .Some(e) { daemon.quoted(e.uuid) } else { "null" })
+    f.raw("size", if end is .Some(e) { "${e.size}" } else { "null" })
+    f.opt_text("result", s.result_str())
+    f.flag("is_error", s.errs)
+    f.raw("cost", daemon.raw_at(s.all, "total_cost_usd"))
+    f.raw("turns", daemon.raw_at(s.all, "num_turns"))
+    f.raw("duration_ms", daemon.raw_at(s.all, "duration_ms"))
+    let line = f.finish()
+    let archived = h.chats.all[i].meta.archived
+    let to = [c.id for c in h.conns if c.subscribed && (c.archived || !archived)]
+    for conn in to { if h.reach(conn, id).has(.Read) { h.send_line(conn, line.clone()) } }
+    out
+}
+
+/// What an agent said, or its end, that can't be taken in before something's looked at on the disk: how long its transcript
+/// is now it's done writing, or whether a file it asks to read is one its user attached. What it says behind it waits.
+pub struct Measuring { chat: str, first: Heard, behind: Vec<Heard> = [] }
+/// What was seen: the size, `.None` for no transcript.
+pub struct Measured { pub size: Option<u64> = .None, pub attached: bool = false }
+
+/// What to look at.
+pub struct ToMeasure { finder: Finder, dir: str, id: str, tool: str = "", input: str = "" }
+
+fn measure(t: ToMeasure) -> Measured needs { std.sys.Fs } {
+    if t.tool != "" { return Measured { attached: reads_attached(t.dir, t.id, t.tool, t.input) } }
+    let .Some(path) = t.finder.find() else { return Measured {} }
+    Measured { size: try { .Some(daemon.stat_of(path)?.len) } catch { _ => .None } }
+}
+
+/// Whether what's been heard waits: for its own look, or behind what waits already.
+priv fn waits_to_hear(mut h: daemon.Host, x: Heard) -> bool needs { daemon.Here } {
+    if h.chats.measuring.find_index(|m| m.chat == x.chat) is .Some(at) { h.chats.measuring[at].behind.push(x.clone()); return true }
+    let .Some(i) = h.chats.at(x.chat) else { return false }
+    if !h.chats.all[i].has_child(x.child) { return false }
+    let to = ToMeasure { finder: h.chats.all[i].finder(h.dir, claude_home(h)), dir: h.dir.clone(), id: x.chat.clone() }
+    if x.gone is .None {
+        if x.line.contains("\"can_use_tool\"") {
+            let .Some(a) = Ask.of(x.line) else { return false }
+            if a.tool() != "Read" || h.chats.all[i].allowed.any(|t| t == "Read") { return false }
+            to.tool = "Read"
+            to.input = a.input()
+        } else {
+            if !x.line.contains("\"result\"") { return false }
+            let s = said(x.line)
+            if s.kind != "result" { return false }
+            keep_heard(mut h, x.chat, s, x.line)
+        }
+    } else { keep_unread(mut h, x.chat) }
+    // (what the host itself writes of it is on the disk first)
+    let tag = "measure"
+    if h.chats.all[i].keeps_transcript() { let _ = h.put_work(tag, .Chats { work: .Measure { id: x.chat.clone(), to } }) }
+    else { let _ = h.job(tag, .Chats { work: .Measure { id: x.chat.clone(), to } }) }
+    h.chats.measuring.push(Measuring { chat: x.chat.clone(), first: x.clone() })
+    true
+}
+
+/// It's been looked at: that's taken in, and then what waited behind it.
+priv fn measured(mut h: daemon.Host, id: str, move got: Measured) needs { daemon.Here } {
+    let .Some(at) = h.chats.measuring.find_index(|m| m.chat == id) else { return }
+    let .Some(m) = h.chats.measuring.try_remove(at) else { return }
+    h.chats.measured = .Some(got)
+    take_heard(mut h, m.first)
+    h.chats.measured = .None
+    for k in 0..m.behind.len() { h.chats.heard.push_front(m.behind[m.behind.len() - 1 - k].clone()) }
+}
+
+/// How long its transcript is as its own agent left it, `.None` for none: as it was just measured.
+priv fn own_size(h: daemon.Host) -> Option<u64> { if h.chats.measured is .Some(m) { m.size } else { .None } }
+
+/// A whole message in its own conversation: no streamed fragment, nothing of a subagent's.
+priv fn progress(s: Said) -> bool {
+    if !s.top() { return false }
+    if s.kind == "assistant" { return true }
+    if s.kind != "user" { return false }
+    let it = s.blocks()
+    while daemon.next_of(mut it) is .Some(b) { if is_block(b, "tool_result") { return true } }
+    false
+}
+
+/// How much of its window it's used, asked of it. (Codex says it itself.)
+priv fn ask_context(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if program(h.chats.all[i].meta.model) == "codex" || !h.chats.all[i].runs() { return }
+    let key = "srv_${h.token()}"
+    h.chats.all[i].context_pending = false
+    h.chats.all[i].context_route = .Some(key.clone())
+    to_agent(mut h, id, "{\"type\":\"control_request\",\"request_id\":\"$key\",\"request\":{\"subtype\":\"get_context_usage\"}}")
+}
+
+/// What it said of it, kept.
+priv fn keep_context(mut h: daemon.Host, id: str, usage: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let kept = context_kept(daemon.cursor(usage))
+    if kept == "" { return }
+    let shown = context_listing(kept) != context_listing(h.chats.all[i].meta.context)
+    h.chats.all[i].meta.context = kept
+    if !h.chats.all[i].busy { save(mut h, id) }
+    if shown { h.changed() }
+}
+
+/// Its transcript read on for what its agent's last message wrote, off the loop: one read at a time for each chat, one
+/// wanted meanwhile done after it.
+pub fn scan_soon(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].scanning { h.chats.all[i].scan_again = true; return }
+    h.chats.all[i].scanning = true
+    let to = h.chats.all[i].to_scan(h.dir, claude_home(h))
+    let _ = h.job("scan", .Chats { work: .Scan { id: id.clone(), to } })
+}
+
+/// What such a read found.
+priv fn scan_done(mut h: daemon.Host, id: str, move t: Transcript) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    // (a path found before the chat's moved on to another that's there isn't put back over it)
+    let stale = if h.chats.all[i].meta.path is .Some(p) { (t.path.clone() ?? "") != p && (t.asked.clone() ?? "") != p } else { false }
+    if !stale { if scanned(mut h, id, move t) { h.changed() } }
+    h.chats.all[i].scanning = false
+    now_read(mut h, id)
+    if h.chats.all[i].scan_again || stale { h.chats.all[i].scan_again = false; scan_soon(mut h, id) }
+}
+
+/// An agent's process has ended.
+priv fn agent_gone(mut h: daemon.Host, id: str, child: u64, code: i64) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].has_child(child) { return }
+    let (stopping, restarting) = if h.chats.all[i].agent is .Some(a) { (a.stopping, a.restarting) } else { (false, false) }
+    let at_turn = h.chats.all[i].busy
+    let why = "claude exited ($code)"
+    renames_over(mut h, id, true)
+    keep_unread(mut h, id)
+    if at_turn && !h.stopped && !restarting { cut_short(mut h, id, if stopping { "stopped" } else { why }, if stopping { "stopped" } else { "failed" }) }
+    agent_over(mut h, id)
+    drop_waits(mut h, id)
+    h.chats.all[i].agent = .None
+    tell_routes(mut h, id)
+    h.chats.all[i].context_route = .None
+    h.chats.all[i].context_pending = false
+    h.chats.all[i].busy = false
+    h.chats.all[i].interrupted = .None
+    h.chats.all[i].quiet()
+    asks_gone(mut h, id)
+    h.chats.all[i].meta.agent_ended()
+    look_for_given(mut h, id)
+    tasks_ended(mut h, id, restarting)
+    for who in std.mem.take(mut h.chats.all[i].init_wanted) {
+        h.send_line(who.conn, claude_line(id, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":${who.req},\"error\":${daemon.quoted(why)}}}"))
+    }
+    // (one that ended idle claims nothing another program wrote)
+    if !h.chats.all[i].meta.desktop || at_turn { h.chats.all[i].meta.written = own_size(h) }
+    scan_soon(mut h, id)
+    save(mut h, id)
+    if !h.stopped && !restarting {
+        let f = daemon.Fields.op("exited")
+        f.text("session", id)
+        f.int("code", code)
+        if stopping { f.flag("stopped", true) }
+        h.event_line(id, f.finish(), true, 0)
+    }
+    h.changed()
+    // (deleted while it ran: its files go now that nothing writes them)
+    if h.chats.all[i].deleting is .Some(_) { throw_away(mut h, id); return }
+    if at_turn { queue_next(mut h, id, h.chats.all[i].meta.given.len() > 0) }
+}

@@ -1,0 +1,331 @@
+/// The subscription accounts kept on this host, as one value: everything `profiles.sqlite` holds. A change alters the
+/// value and gives the statements that write it, so the loop decides at once and a job does the writing (`file.blood`).
+namespace daemon.accounts
+
+/// The usage key of Codex's CLI's own sign-in, and Antigravity's (Claude's is "", an account's its id).
+pub const CODEX_CLI: str = "codex"
+pub const ANTIGRAVITY_CLI: str = "antigravity"
+
+/// Why it couldn't be done, in the words the apps show.
+pub struct Refused { pub why: str }
+
+pub struct Account {
+    pub id: str
+    /// claude, codex or antigravity.
+    pub provider: str
+    pub name: str
+    /// folder or token (Claude), profile (Codex, Antigravity); "" if the row says none.
+    pub kind: str
+    /// Its token, or its folder. Never in a message or the log: `Account` has no `Show`.
+    pub credential: str = ""
+}
+
+@derive(Copy)
+pub struct Switch { pub disabled: bool = false, pub auto_disable: bool = false }
+
+/// What one of an Antigravity account's own sessions last said of itself.
+pub struct AgySession {
+    /// Its usage key, and its own id.
+    pub profile: str
+    pub session: str
+    pub used: Option<i64> = .None
+    pub size: Option<i64> = .None
+    pub cost: Option<f64> = .None
+    pub currency: str = ""
+    pub seen: f64 = 0.0
+}
+
+/// What an Antigravity account's sessions said, together: the latest one's context, and their cost in dollars.
+pub struct Tracked {
+    pub context_used: Option<i64> = .None
+    pub context_size: Option<i64> = .None
+    pub cost_usd: Option<f64> = .None
+    pub sessions: u64 = 0
+    pub seen: f64 = 0.0
+}
+
+pub struct Store {
+    pub accounts: Vec<Account> = []
+    /// The account each provider's new chats take.
+    pub defaults: Map<str, str> = Map.new()
+    /// The account a chat of Claude's own runs under, by the chat's id.
+    pub sessions: Map<str, str> = Map.new()
+    pub switches: Map<str, Switch> = Map.new()
+    /// The subscriptions that carry their chats on as a limit resets.
+    pub resumes: Vec<str> = []
+    /// Those disabled by themselves, and till when.
+    pub autooff: Map<str, Option<f64>> = Map.new()
+    pub natives: Vec<AgySession> = []
+}
+
+/// One statement for the file.
+pub struct Write { pub sql: str, pub args: Vec<bsqlite.OwnedVal> }
+
+priv fn text(s: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(s) }
+
+priv fn write(sql: str, move args: Vec<bsqlite.OwnedVal>) -> Write { Write { sql: sql.clone(), args: move args } }
+
+pub fn is_provider(p: str) -> bool { p == "claude" || p == "codex" || p == "antigravity" }
+
+priv fn provider_order(p: str) -> u64 { if p == "claude" { 0 } else if p == "codex" { 1 } else if p == "antigravity" { 2 } else { 3 } }
+
+/// Where every account is in `accounts`, by provider then name.
+pub fn Store.listing(k: Store) -> Vec<u64> {
+    let at = [i for i in 0..k.accounts.len()]
+    at.sort_by { (a: u64, b: u64) -> Ordering =>
+        let (x, y) = (provider_order(k.accounts[a].provider), provider_order(k.accounts[b].provider))
+        if x != y { x.cmp(y) } else { std.text.lower(k.accounts[a].name).cmp(std.text.lower(k.accounts[b].name)) }
+    }
+    at
+}
+
+/// Where an account is ("": the CLI's own sign-in, which has none).
+pub fn Store.find(k: Store, id: str) -> Option<u64> {
+    if id == "" { return .None }
+    k.accounts.find_index { a => a.id == id }
+}
+
+pub fn Store.has(k: Store, id: str) -> bool { k.find(id) is .Some(_) }
+
+/// "" for an account that isn't here.
+pub fn Store.provider_of(k: Store, id: str) -> str { if k.find(id) is .Some(i) { k.accounts[i].provider.clone() } else { "" } }
+
+/// The account of a provider's that's meant by an id or a name; "" for none.
+pub fn Store.meant(k: Store, provider: str, given: str) -> str {
+    if k.provider_of(given) == provider { return given.clone() }
+    let .Some(i) = k.accounts.find_index(|a| a.provider == provider && a.name == given) else { return "" }
+    k.accounts[i].id.clone()
+}
+
+pub fn Store.kind_of(k: Store, id: str) -> str { if k.find(id) is .Some(i) { k.accounts[i].kind.clone() } else { "" } }
+
+/// The account a new chat on `provider`'s models takes ("": the CLI's own sign-in).
+pub fn Store.selected(k: Store, provider: str) -> str { k.defaults.get_cloned_str(provider) ?? "" }
+
+pub fn Store.disabled(k: Store, key: str) -> bool { if k.switches.get_view_str(key) is .Some(s) { s.disabled } else { false } }
+
+/// The usage keys whose switch is on, in order.
+pub fn Store.switched(k: Store, which: Switch -> bool from { which }) -> Vec<str> {
+    let out: Vec<str> = []
+    k.switches.for_each { key, s => if which(s) { out.push(key.clone()) } }
+    out.sort()
+    out
+}
+
+/// What a subscription's usage is kept and said under.
+pub fn usage_key(provider: str, profile: str) -> str {
+    if profile != "" { return profile.clone() }
+    if provider == "claude" { "" } else if provider == "antigravity" { ANTIGRAVITY_CLI.clone() } else { CODEX_CLI.clone() }
+}
+
+/// The provider a usage key's subscription is of.
+pub fn Store.key_provider(k: Store, key: str) -> str {
+    if key == CODEX_CLI || key == ANTIGRAVITY_CLI { return key.clone() }
+    let of = k.provider_of(key)
+    if of == "" { "claude" } else { of }
+}
+
+/// Fails unless the usage key names a subscription here.
+pub fn Store.check_key(k: Store, key: str) fails { Refused } {
+    if key != "" && key != CODEX_CLI && key != ANTIGRAVITY_CLI && !k.has(key) { fail Refused { why: words.subscriptions.gone() } }
+}
+
+/// Whether there's a space of any kind in a token: one pasted with a line break or a sentence.
+priv fn has_space(s: str) -> bool { std.text.split_whitespace(s).len() > 1 }
+
+/// A Claude setup token or Anthropic API key as pasted, trimmed.
+pub fn check_token(given: str) -> str fails { Refused } {
+    let t = given.trim()
+    if t == "" || has_space(t) { fail Refused { why: words.subscriptions.enter_token() } }
+    t
+}
+
+pub fn check_openai_key(given: str) -> str fails { Refused } {
+    let t = given.trim()
+    if t == "" || has_space(t) { fail Refused { why: words.subscriptions.enter_openai_key() } }
+    t
+}
+
+/// Any Claude credential but a setup token is sent to claude as an API key.
+pub fn is_api_key(token: str) -> bool { !token.starts_with("sk-ant-oat") }
+
+/// A new account's name, trimmed.
+pub fn Store.check_name(k: Store, provider: str, given: str) -> str fails { Refused } {
+    let name = given.trim()
+    if !is_provider(provider) || name == "" { fail Refused { why: words.subscriptions.enter_name() } }
+    if k.accounts.any({ a => a.provider == provider && a.name == name }) { fail Refused { why: words.subscriptions.name_in_use() } }
+    name
+}
+
+/// A new account kept under `id`; `kind` "" is the provider's usual one.
+pub fn Store.add(mut k: Store, id: str, provider: str, given: str, credential: str, kind: str) -> Vec<Write> fails { Refused } {
+    let name = k.check_name(provider, given)?
+    if credential == "" { fail Refused { why: words.subscriptions.enter_token() } }
+    let as_kind = if kind != "" { kind.clone() } else if provider == "claude" { "token" } else { "profile" }
+    let out = [write("INSERT INTO profiles VALUES (?,?,?,?,?)", [text(id), text(provider), text(name), text(credential), text(as_kind)])]
+    k.accounts.push(Account { id: id.clone(), provider: provider.clone(), name, kind: as_kind, credential: credential.clone() })
+    out
+}
+
+pub fn Store.rename(mut k: Store, id: str, given: str) -> Vec<Write> fails { Refused } {
+    let name = given.trim()
+    if name == "" { fail Refused { why: words.subscriptions.enter_name() } }
+    let .Some(at) = k.find(id) else { fail Refused { why: words.subscriptions.gone() } }
+    let provider = k.accounts[at].provider.clone()
+    if k.accounts.any({ a => a.id != id && a.provider == provider && a.name == name }) { fail Refused { why: words.subscriptions.name_in_use() } }
+    k.accounts[at].name = name.clone()
+    [write("UPDATE profiles SET name=? WHERE id=?", [text(name), text(id)])]
+}
+
+/// A Claude token account's token replaced.
+pub fn Store.replace_token(mut k: Store, id: str, given: str) -> Vec<Write> fails { Refused } {
+    let token = check_token(given)?
+    let .Some(at) = k.find(id) else { fail Refused { why: words.subscriptions.gone() } }
+    if k.accounts[at].provider != "claude" || k.accounts[at].kind != "token" { fail Refused { why: words.subscriptions.gone() } }
+    k.accounts[at].credential = token.clone()
+    [write("UPDATE profiles SET credential=? WHERE id=? AND provider='claude' AND kind='token'", [text(token), text(id)])]
+}
+
+/// An account gone, and all that was kept of it. Given back, for its folder to be signed out of and removed.
+pub fn Store.remove(mut k: Store, id: str) -> (Account, Vec<Write>) fails { Refused } {
+    let .Some(at) = k.find(id) else { fail Refused { why: words.subscriptions.gone() } }
+    let .Some(gone) = k.accounts.try_remove(at) else { fail Refused { why: words.subscriptions.gone() } }
+    k.defaults.retain { _, p => p != id }
+    let _ = k.switches.remove(id)
+    k.resumes.retain { r => r != id }
+    let _ = k.autooff.remove(id)
+    k.natives.retain { n => n.profile != id }
+    let out: Vec<Write> = []
+    for sql in [
+        "DELETE FROM profiles WHERE id=?", "DELETE FROM defaults WHERE profile=?", "DELETE FROM switches WHERE key=?",
+        "DELETE FROM resumes WHERE key=?", "DELETE FROM autooff WHERE key=?", "DELETE FROM antigravity_usage WHERE profile=?",
+    ] { out.push(write(sql, [text(id)])) }
+    (gone, out)
+}
+
+/// The account a new chat on `provider`'s models takes from now on.
+pub fn Store.select(mut k: Store, provider: str, profile: str) -> Vec<Write> fails { Refused } {
+    if profile != "" && k.provider_of(profile) != provider { fail Refused { why: words.subscriptions.gone() } }
+    k.defaults.insert(provider.clone(), profile.clone())
+    [write("INSERT OR REPLACE INTO defaults VALUES (?,?)", [text(provider), text(profile)])]
+}
+
+/// A subscription's disabled or auto-disable switch turned on or off (`.None`: as it is).
+pub fn Store.set_switch(mut k: Store, key: str, disabled: Option<bool>, auto_disable: Option<bool>) -> Vec<Write> fails { Refused } {
+    k.check_key(key)?
+    let was = k.switches.get_cloned_str(key) ?? Switch {}
+    let now = Switch { disabled: disabled ?? was.disabled, auto_disable: auto_disable ?? was.auto_disable }
+    let out: Vec<Write> = []
+    if now.disabled || now.auto_disable {
+        k.switches.insert(key.clone(), now)
+        out.push(write("INSERT OR REPLACE INTO switches VALUES (?,?,?)", [text(key), bsqlite.OwnedVal.bool(now.disabled), bsqlite.OwnedVal.bool(now.auto_disable)]))
+    } else {
+        let _ = k.switches.remove(key)
+        out.push(write("DELETE FROM switches WHERE key=?", [text(key)]))
+    }
+    if disabled is .Some(_) {
+        let _ = k.autooff.remove(key)
+        out.push(write("DELETE FROM autooff WHERE key=?", [text(key)]))
+    }
+    out
+}
+
+pub fn Store.set_auto_resume(mut k: Store, key: str, on: bool) -> Vec<Write> fails { Refused } {
+    k.check_key(key)?
+    k.resumes.retain { r => r != key }
+    if !on { return [write("DELETE FROM resumes WHERE key=?", [text(key)])] }
+    k.resumes.push(key.clone())
+    k.resumes.sort()
+    [write("INSERT OR REPLACE INTO resumes VALUES (?)", [text(key)])]
+}
+
+/// A subscription seen used up: disabled if its auto-disable is on and it isn't already. Nothing to write: it wasn't.
+pub fn Store.exhausted(mut k: Store, key: str, until: Option<f64>) -> Vec<Write> {
+    let was = k.switches.get_cloned_str(key) ?? Switch {}
+    if was.disabled || !was.auto_disable { return [] }
+    let out = try { k.set_switch(key, .Some(true), .None)? } catch { Refused { .. } => return [] }
+    k.autooff.insert(key.clone(), until)
+    let till: bsqlite.OwnedVal = if until is .Some(t) { .Real(t) } else { .Null }
+    out.push(write("INSERT OR REPLACE INTO autooff VALUES (?,?)", [text(key), move till]))
+    out
+}
+
+/// Till when one that's disabled is off, noted: it's enabled again then.
+pub fn Store.mark_auto_off(mut k: Store, key: str, until: Option<f64>) -> Vec<Write> {
+    k.autooff.insert(key.clone(), until)
+    let till: bsqlite.OwnedVal = if until is .Some(t) { .Real(t) } else { .Null }
+    [write("INSERT OR REPLACE INTO autooff VALUES (?,?)", [text(key), move till])]
+}
+
+/// Those disabled by themselves as they were used up and not enabled since, with till when.
+pub fn Store.auto_off(k: Store) -> Vec<(str, Option<f64>)> {
+    let out: Vec<(str, Option<f64>)> = []
+    k.autooff.for_each { key, until => if k.disabled(key) { out.push((key.clone(), until)) } }
+    out
+}
+
+/// A chat put on an account by hand.
+pub fn Store.use_session(mut k: Store, session: str, profile: str) -> Vec<Write> {
+    if session == "" { return [] }
+    k.sessions.insert(session.clone(), profile.clone())
+    [write("INSERT OR REPLACE INTO sessions VALUES (?,?)", [text(session), text(profile)])]
+}
+
+/// A chat seen running under an account, unless it's known to be on one.
+pub fn Store.remember_session(mut k: Store, session: str, profile: str) -> Vec<Write> {
+    if session == "" || profile == "" || k.sessions.contains_str(session) { return [] }
+    k.sessions.insert(session.clone(), profile.clone())
+    [write("INSERT OR IGNORE INTO sessions VALUES (?,?)", [text(session), text(profile)])]
+}
+
+/// The latest context and cost one of Antigravity's own sessions said, kept by its account.
+pub fn Store.note_native(mut k: Store, move said: AgySession) -> Vec<Write> {
+    if said.session == "" { return [] }
+    said.profile = usage_key("antigravity", said.profile)
+    let used: bsqlite.OwnedVal = if said.used is .Some(n) { .Int(n) } else { .Null }
+    let size: bsqlite.OwnedVal = if said.size is .Some(n) { .Int(n) } else { .Null }
+    let cost: bsqlite.OwnedVal = if said.cost is .Some(n) { .Real(n) } else { .Null }
+    let currency: bsqlite.OwnedVal = if said.currency != "" { text(said.currency) } else { .Null }
+    let out = [write("INSERT OR REPLACE INTO antigravity_usage VALUES (?,?,?,?,?,?,?)",
+        [text(said.session), text(said.profile), move used, move size, move cost, move currency, .Real(said.seen)])]
+    k.natives.retain { n => n.profile != said.profile || n.session != said.session }
+    k.natives.push(move said)
+    out
+}
+
+pub fn Store.tracked(k: Store, profile: str) -> Option<Tracked> {
+    let key = usage_key("antigravity", profile)
+    let t = Tracked {}
+    for n in k.natives {
+        if n.profile != key { continue }
+        if t.sessions == 0 || n.seen >= t.seen { t.context_used = n.used; t.context_size = n.size; t.seen = n.seen }
+        if n.currency == "USD" && n.cost is .Some(c) { t.cost_usd = .Some((t.cost_usd ?? 0.0) + c) }
+        t.sessions += 1
+    }
+    if t.sessions == 0 { .None } else { .Some(t) }
+}
+
+/// The credential of an account of `provider`'s; one that's gone is what a chat says as it starts.
+pub fn Store.credential(k: Store, provider: str, id: str) -> str fails { Refused } {
+    let .Some(at) = k.find(id) else { fail Refused { why: words.subscriptions.session_account_gone() } }
+    let a = k.accounts[at]
+    if a.provider != provider || a.credential == "" { fail Refused { why: words.subscriptions.session_account_gone() } }
+    a.credential.clone()
+}
+
+pub fn Store.home_of(k: Store, provider: str, id: str) -> str fails { Refused } {
+    let .Some(at) = k.find(id) else { fail Refused { why: words.subscriptions.gone() } }
+    let a = k.accounts[at]
+    if a.provider != provider { fail Refused { why: words.subscriptions.gone() } }
+    a.credential.clone()
+}
+
+pub fn codex_home(k: Store, profile: str) -> str fails { Refused } { k.home_of("codex", profile)? }
+
+pub fn antigravity_home(k: Store, profile: str) -> str fails { Refused } { k.home_of("antigravity", profile)? }
+
+/// The folder of a Claude account that has one.
+pub fn claude_folder(k: Store, profile: str) -> str fails { Refused } {
+    if k.kind_of(profile) != "folder" { fail Refused { why: words.subscriptions.gone() } }
+    k.home_of("claude", profile)?
+}

@@ -1,0 +1,265 @@
+/// A page's tables, drawn as tables while the caret's elsewhere, what a change does to their rows in them.
+namespace views.memory
+
+// (its rows are a point less apart than the blank lines round it)
+const TABLE_GAP: f32 = -1.0
+const TO_PAGE: str = "baude-page:"
+
+fn piped(line: str) -> bool { line.trim().starts_with("|") }
+
+/// "|---|:-:|": what's under a table's first row.
+fn divides(line: str) -> bool {
+    let t = line.trim()
+    let (dash, bar) = (false, false)
+    for i in 0..t.len { let c = t.byte(i); if c == 45 { dash = true } else if c == 124 { bar = true } else if c != 58 && c != 32 && c != 9 { return false } }
+    dash && bar
+}
+
+/// All its lines are a table's rows.
+fn rows_only(text: str) -> bool { for x in text.split("\n") { if !piped(x) { return false } }; true }
+
+fn line_text(t: Sheet, lines: Vec<kit.edit.Line>, n: u64) -> str { t.e.text[lines[n].from..lines[n].to].clone() }
+
+/// The tables to be drawn as such: first line and last. Not one that's being written in, nor one a change goes over the edge of.
+fn Sheet.grids(t: Sheet, lines: Vec<kit.edit.Line>, tracked: client.Tracked) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !t.e.text.contains("|") { return out }
+    let a = t.e.laid.line_of(std.num.min<u64>(t.e.caret, t.e.anchor))
+    let z = t.e.laid.line_of(std.num.max<u64>(t.e.caret, t.e.anchor))
+    let writing = t.e.focused && !t.quiet || t.e.caret != t.e.anchor
+    let code = false
+    let n: u64 = 0
+    while n < lines.len() {
+        let line = line_text(t, lines, n)
+        if line.trim().starts_with("```") { code = !code }
+        if code || n + 1 >= lines.len() || !line.contains("|") || !divides(line_text(t, lines, n + 1)) { n += 1; continue }
+        let to = n + 1
+        while to + 1 < lines.len() && line_text(t, lines, to + 1).trim() != "" && line_text(t, lines, to + 1).contains("|") { to += 1 }
+        let (from, end) = (lines[n].from, lines[to].to)
+        let whole = !(writing && a <= to && z >= n) && !t.e.found.any(|x| x.from < end && x.to > from)
+        for i in 0..tracked.proposals.len() {
+            let p = tracked.proposals[i]
+            let .Some(at) = tracked.placed(i) else { continue }
+            let first = breaks(tracked.kept[0..at])
+            // (its own lines are gone: what it puts in stands between the table's, which then isn't drawn as one)
+            if p.old == "" { if first > n && first <= to { whole = false }; continue }
+            let last = first + std.num.max<u64>(line_count(p.old), 1) - 1
+            if last < n || first > to { continue }
+            if p.adds() { if last < to && (last <= n || !rows_only(p.green().trim())) { whole = false }; continue }
+            if first < n || last > to || first <= n + 1 && last >= n || p.new != "" && !rows_only(p.new.trim()) { whole = false }
+        }
+        if whole { out.push((n, to)) }
+        n = to + 1
+    }
+    out
+}
+
+/// "[[Page|words]]" as a link the table's own reader knows: its "|" isn't the end of a cell.
+fn linked(line: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while std.text.find_sub_in(line, i, line.len, "[[") is .Some(a) {
+        let .Some(z) = std.text.find_sub_in(line, a + 2, line.len, "]]") else { break }
+        let inside = line[a + 2..z].clone()
+        let (page, words) = (inside.clone(), inside.clone())
+        if std.text.find_sub_in(inside, 0, inside.len, "|") is .Some(b) { page = inside[0..if b > 0 && inside.byte(b - 1) == 92 { b - 1 } else { b }].clone(); words = inside[b + 1..inside.len].clone() }
+        out.push(line[i..a])
+        out.push("[${words}](<${TO_PAGE}${page.trim()}>)")
+        i = z + 2
+    }
+    out.push(line[i..line.len])
+    out
+}
+
+fn Sheet.lay_tables(mut t: Sheet, l: look.Look, grids: Vec<(u64, u64)>, lines: Vec<kit.edit.Line>, struck: Vec<bool>, tracked: client.Tracked, last: u64, ground: ui.Color, red: ui.Color, green: ui.Color) {
+    let was = std.mem.replace(mut t.tables, [])
+    let room = t.w - t.e.shape.pad_x * 2.0
+    for g in grids {
+        let src = ""
+        let rows: Vec<TableRow> = []
+        for n in g.0..g.1 + 1 {
+            src.push(linked(t.e.text[lines[n].from..lines[n].to]))
+            src.push("\n")
+            if n != g.0 + 1 { rows.push(TableRow { line: n, of: .None, struck: struck[n] }) }
+            if n == g.0 { continue }
+            for i in 0..tracked.proposals.len() {
+                let p = tracked.proposals[i]
+                if p.new == "" || p.old == "" { continue }
+                let .Some(at) = tracked.placed(i) else { continue }
+                if std.num.min<u64>(breaks(tracked.kept[0..at]) + std.num.max<u64>(line_count(p.old), 1) - 1, last) != n { continue }
+                let words = p.green()
+                if !rows_only(words.trim()) { continue }
+                for x in words.trim().split("\n") { src.push(linked(x)); src.push("\n"); rows.push(TableRow { line: n, of: .Some(i), struck: false }) }
+            }
+        }
+        let prose = kit.text.Prose.new(src.clone())
+        for k in 0..was.len() { if was[k].prose.src == src { std.mem.swap(mut prose, mut was[k].prose); was[k].prose.src = ""; break } }
+        let _ = prose.fit(room, l, paper(ground), kit.text.Names {})
+        let marks: Vec<kit.text.Mark> = []
+        if prose.blocks.len() > 0 {
+            let cols = std.num.max<u64>(prose.blocks[0].cols.len(), 1)
+            for r in 0..rows.len() {
+                if !rows[r].struck && rows[r].of is .None { continue }
+                for c in 0..cols {
+                    let f = r * cols + c
+                    if f >= prose.blocks[0].flows.len() { break }
+                    let start = prose.blocks[0].flows[f].start
+                    let to = start + prose.blocks[0].flows[f].rich.text.len
+                    marks.push(kit.text.Mark { from: kit.text.Place { block: 0, at: start.to_u32() }, to: kit.text.Place { block: 0, at: to.to_u32() }, color: if rows[r].struck { red } else { green } })
+                    if rows[r].struck { for u in mut prose.blocks[0].flows[f].rich.runs { u.style.strike = true } }
+                }
+            }
+        }
+        t.tables.push(Table { from: g.0, to: g.1, prose: move prose, marks: move marks, rows: move rows })
+    }
+}
+
+fn paper(ground: ui.Color) -> kit.text.Paper { kit.text.Paper { size: kit.TEXT, over: .Some(ground) } }
+
+/// Where the change's rows are, from its top.
+fn Table.current_at(g: Table, i: u64) -> Option<(f32, f32)> {
+    if g.prose.blocks.len() == 0 { return .None }
+    let out: Option<(f32, f32)> = .None
+    for r in 0..g.rows.len() { if g.rows[r].of == .Some(i) && r + 1 < g.prose.blocks[0].rows.len() { out = .Some((if out is .Some(o) { o.0 } else { g.prose.blocks[0].rows[r] }, g.prose.blocks[0].rows[r + 1])) } }
+    out
+}
+
+fn Table.row_at(g: Table, y: f32) -> u64 {
+    let n: u64 = 0
+    if g.prose.blocks.len() > 0 { for r in 0..g.rows.len() { if r < g.prose.blocks[0].rows.len() && y >= g.prose.blocks[0].rows[r] { n = r } } }
+    n
+}
+
+/// Its letters pressed: a link followed, a change picked, or else the caret put in that cell, where the table's Markdown is.
+fn Sheet.on_table(mut t: Sheet, l: look.Look, i: u64, move ev: ui.InputEvent) -> SheetDid {
+    if i >= t.tables.len() { return .None }
+    t.now = std.num.max<u64>(t.now, ev.time_ns)
+    let ground = t.laid.ground
+    let hit = t.tables[i].prose.hit(l, paper(ground), ev.x, ev.y)
+    match ev.kind {
+        .Move => {
+            t.tables[i].over = hit
+            let held = t.grab
+            if held is .Some(g) { t.grab = if g.table == i { .Some(Grab { to_x: ev.x, to_y: ev.y, ..g }) } else { .None } }
+            .None
+        }
+        .Up { .. } => t.let_go(l, i, ev.x, ev.y)
+        .Cancel => { t.grab = .None; .None }
+        .Leave => { t.tables[i].over = .Nothing; .None }
+        .Wheel { dx, dy } => { if std.f32.abs(dx) > std.f32.abs(dy) { let _ = t.tables[i].prose.slide(0, dx, 0.0) } else { t.round(ev) }; .None }
+        .Down { button, .. } => {
+            let right = button is .Right
+            if !(button is .Left) && !right { return .None }
+            if hit is .Link { link, .. } && link > 0 && !right { return .Follow(table_link(t.tables[i].prose.links[link.to_u64() - 1].url)) }
+            if hit is .Turn { block } && !right { t.tables[i].prose.turn(block, l, paper(ground)); t.laid = Laid {}; return .None }
+            if t.tables[i].rows.len() == 0 { return .None }
+            let r = t.tables[i].rows[std.num.min<u64>(t.tables[i].row_at(ev.y), t.tables[i].rows.len() - 1)]
+            if r.of is .Some(n) { return .Pick(n) }
+            // (its letters can be dragged over: it's shown as it's written once that's let go)
+            if !right { t.grab = .Some(Grab { table: i, x: ev.x, y: ev.y, to_x: ev.x, to_y: ev.y }); return .None }
+            t.on_link = web_of(if hit is .Link { link, .. } && link > 0 { .Some(table_link(t.tables[i].prose.links[link.to_u64() - 1].url)) } else { .None })
+            let at = t.byte_in(l, i, r, ev.x, ev.y)
+            t.write_from(at, at)
+            t.pressed()
+            .Menu { x: ev.x, y: ev.y }
+        }
+        _ => .None
+    }
+}
+
+/// Let go: what was dragged over is picked in the page, or the caret's in the cell that was pressed.
+fn Sheet.let_go(mut t: Sheet, l: look.Look, i: u64, x: f32, y: f32) -> SheetDid {
+    let .Some(g) = std.mem.take(mut t.grab) else { return .None }
+    if g.table != i { return .None }
+    let last = t.tables[i].rows.len()
+    if last == 0 { return .None }
+    let a = t.tables[i].rows[std.num.min<u64>(t.tables[i].row_at(g.y), last - 1)]
+    let z = t.tables[i].rows[std.num.min<u64>(t.tables[i].row_at(y), last - 1)]
+    let from = t.byte_in(l, i, a, g.x, g.y)
+    // (a change's own rows aren't in the page yet)
+    t.write_from(from, if g.far(x, y) && z.of is .None { t.byte_in(l, i, z, x, y) } else { from })
+    .None
+}
+
+fn Grab.far(g: Grab, x: f32, y: f32) -> bool { std.f32.abs(x - g.x) >= 4.0 || std.f32.abs(y - g.y) >= 4.0 }
+
+fn Sheet.write_from(mut t: Sheet, from: u64, to: u64) {
+    t.quiet = false
+    t.e.focused = true
+    t.e.select(from, to)
+}
+
+/// A table's marks, with what's being dragged over in it.
+fn Sheet.marks_of(t: Sheet, l: look.Look, i: u64) -> Vec<kit.text.Mark> {
+    let out = t.tables[i].marks.clone()
+    if t.grab is .Some(g) {
+        if g.table == i && g.far(g.to_x, g.to_y) {
+            let (a, z) = (t.tables[i].prose.place_at(l, g.x, g.y), t.tables[i].prose.place_at(l, g.to_x, g.to_y))
+            let back = z.before(a)
+            out.push(kit.text.Mark { from: if back { z } else { a }, to: if back { a } else { z }, color: l.c.accent_bg_color.with_alpha(0.35) })
+        }
+    }
+    out
+}
+
+fn table_link(url: str) -> LinkTo { if url.starts_with(TO_PAGE) { .Page(url[TO_PAGE.len..url.len].clone()) } else { .Uri(url.clone()) } }
+
+/// The page's byte nearest to a point of its table: the letters of a cell are in the page in the same order, its signs between.
+fn Sheet.byte_in(t: Sheet, l: look.Look, i: u64, r: TableRow, x: f32, y: f32) -> u64 {
+    let lines = kit.edit.lines_of(t.e.text)
+    let (from, to) = (lines[r.line].from, lines[r.line].to)
+    let g = t.tables[i]
+    let cols = g.prose.blocks[0].cols.len()
+    let p = g.prose.place_at(l, x, y)
+    let (f, into) = g.prose.blocks[0].flow_at(p.at.to_u64())
+    let c = if cols > 0 { f % cols } else { 0 }
+    // To the cell…
+    let at = from
+    while at < to && (t.e.text.byte(at) == 32 || t.e.text.byte(at) == 9) { at += 1 }
+    if at < to && t.e.text.byte(at) == 124 { at += 1 }
+    let n: u64 = 0
+    let deep: u64 = 0
+    while at < to && n < c {
+        let b = t.e.text.byte(at)
+        if b == 91 { deep += 1 } else if b == 93 && deep > 0 { deep -= 1 } else if b == 92 { at += 1 } else if b == 124 && deep < 2 { n += 1 }
+        at += 1
+    }
+    while at < to && t.e.text.byte(at) == 32 { at += 1 }
+    // …and to the letter in it.
+    let shown = g.prose.blocks[0].flows[f].rich.text
+    let k: u64 = 0
+    while at < to && k < into {
+        let b = t.e.text.byte(at)
+        if b == 124 && deep < 2 { break }
+        if b == 91 { deep += 1 } else if b == 93 && deep > 0 { deep -= 1 }
+        if b == shown.byte(k) { k += 1 }
+        at += 1
+    }
+    std.num.min<u64>(at, to)
+}
+
+fn Sheet.table_out(t: Sheet, i: u64, mut v: ui.View<views.Msg>, l: look.Look, ground: ui.Color, tint: ui.Color, to: client.Area, at: views.At) {
+    let g = t.tables[i]
+    let (x, wide, h) = (t.e.shape.pad_x, t.w - t.e.shape.pad_x * 2.0, g.prose.h)
+    if g.y >= t.h || g.y + h <= 0.0 { return }
+    let top = std.num.max<f32>(g.y, 0.0)
+    let cut = v.style(ui.Style { clip_children: true })
+    v.stack_at("table", i, ui.Box { w: .Fixed { pt: x + wide }, h: .Fixed { pt: std.num.min<f32>(g.y + h, t.h) }, pad: ui.Insets { left: x, top, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        let shape = v.style(ui.Style { clip_children: true, caret_ink: kit.shape(g.over.shape()) })
+        let off = top - g.y
+        v.stack("grid", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: std.num.min<f32>(h - off, t.h - top) }, style: shape }) { mut v =>
+            for r in 0..g.rows.len() {
+                let now = g.rows[r].of == .Some(t.laid.current) || (t.marked is .Some(m) && g.rows[r].line >= m.0 && g.rows[r].line <= m.1)
+                if now && r + 1 < g.prose.blocks[0].rows.len() { kit.text.fill(mut v, 1.0, g.prose.blocks[0].rows[r] - off, wide - 2.0, g.prose.blocks[0].rows[r + 1] - g.prose.blocks[0].rows[r], tint) }
+            }
+            // (what's past the page's top is over the box's: a list may start above its own top, room at an edge can't be less than none)
+            v.list("moved", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: std.num.min<f32>(h - off, t.h - top) } }, ui.ListAt { first: 0, end: 1, anchor: 0, top: 0.0 - off, sticky: .None, count: 1 }) { mut v =>
+                v.stack_ix(0, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: h } }) { mut v => g.prose.draw(mut v, "words", l, paper(ground), t.marks_of(l, i), off, off + t.h, g.over) }
+            }
+        }
+        v.on_input { move ev: ui.InputEvent => if ev.kind is .Down { .. } | .Up { .. } | .Cancel | .Move | .Leave | .Wheel { .. } { .Send(send(to, at, table_ev(i, off, move ev))) } else { .Pass } }
+    }
+    let _ = cut
+}
+
+fn table_ev(i: u64, off: f32, move ev: ui.InputEvent) -> SheetEv { ev.y += off; .Table(i, move ev) }

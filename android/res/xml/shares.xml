@@ -1,0 +1,7 @@
+<!-- The person's Bots in the share sheet: each a shortcut of this category (Bots.java), for anything shared -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="baude.blood.MainActivity">
+        <data android:mimeType="*/*" />
+        <category android:name="baude.blood.BOT" />
+    </share-target>
+</shortcuts>

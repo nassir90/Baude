@@ -1,0 +1,61 @@
+/// What another app shared, on a phone: put in the chat that's opened next, or in the Bot's it was given to. Nothing's sent. And
+/// the Bots the phone's share sheet has.
+namespace views
+
+/// Its words, and its files as `Do.Pick` answers them.
+pub struct Shared { pub text: str = "", pub files: str = "" }
+
+/// How many Bots a share sheet is told of.
+const SHEET: u64 = 15
+
+/// {text, files: [{path, name, size}], to?: {host, id}}: what was shared, and the chat it was given to.
+pub fn Model.share_in(mut s: Model, c: std.json.Cursor) {
+    s.shared = .Some(Shared { text: client.text_at(c, "text"), files: if client.node_at(c, "files") is .Some(f) { client.raw_of(f) } else { "" } })  // (untyped: from before the rule)
+    s.touch(.Sidebar)
+    if client.node_at(c, "to") is .Some(to) {
+        let id = client.text_at(to, "id")  // (untyped: from before the rule)
+        if id != "" { s.open_from(FIRST, "", client.text_at(to, "host"), id); return }  // (untyped: from before the rule)
+    }
+    // (it goes to a chat opened from here on, not to the one that happens to be open)
+    let before = s.sight(0)
+    s.windows[0].in_side = false
+    s.windows[0].at_home = true
+    s.seen_after(0, before)
+}
+
+/// A chat's in front: what's waiting is in its box, after what's there.
+pub fn Model.share_out(mut s: Model) -> bool {
+    let .Some(x) = s.shared.clone() else { return false }
+    let w = s.windows[0]
+    if w.at_home || w.at_side() { return false }
+    let page = w.page_at(w.now())
+    if !(page.area is .Chat) || page.what != "" { return false }
+    s.shared = .None
+    s.touch(.Sidebar)
+    views.composer.give(mut s, page.host, page.id, x.text, x.files)
+    true
+}
+
+/// The Bots, the one something was last said to first, each with its picture or its letters' colours: `{"bots":[…]}`.
+pub fn Model.bots_out(s: Model) -> str {
+    let all: Vec<(f64, client.Item, str)> = []
+    for h in s.app.hosts {
+        for x in h.sessions {
+            if x.archived || x.draft { continue }
+            let .Some(b) = x.bot else { continue }
+            if b.name.trim() == "" { continue }
+            let at = x.said ?? (x.updated ?? 0.0)
+            all.push((at, client.Item.of(h.key, x.id), b.name.clone()))
+        }
+    }
+    all.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    let out = "{\"bots\":["  // (untyped: from before the rule)
+    for i in 0..std.num.min<u64>(all.len(), SHEET) {
+        let (_, to, name) = all[i].clone()
+        let (top, foot, ink) = kit.shades(s.look.c, kit.colour(name))
+        out.push("${if i > 0 { "," } else { "" }}{\"host\":${client.quoted(to.host)},\"id\":${client.quoted(to.id)},\"name\":${client.quoted(name)},\"letters\":${client.quoted(kit.initials(name))}")
+        out.push(",\"top\":\"${hex(top, 1.0)[0..6]}\",\"foot\":\"${hex(foot, 1.0)[0..6]}\",\"ink\":\"${hex(ink, 1.0)[0..6]}\",\"picture\":\"${s.picture_of(to.host, to.id)}\"}")
+    }
+    out.push("]}")
+    move out
+}

@@ -1,0 +1,132 @@
+/// The chats' files: read as the host starts, written as they change.
+namespace daemon.chats
+
+/// Every chat the host kept. One that can't be read is said and left alone.
+pub fn load(dir: str) -> State needs { daemon.Starting } {
+    let s = State {}
+    let files = try { std.sys.Fs.list("${dir}/sessions")? } catch { _ => return s }
+    files.sort_by(|a, b| a.name.cmp(b.name))
+    for f in files {
+        let path = "${dir}/sessions/${f.name}"
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+        let .Some(m) = Meta.of(text) else {
+            // (a folder, or a write cut short by a crash: neither's a chat)
+            std.sys.Stdio.eprintln("baude-server: ${path}: not a chat's file")
+            continue
+        }
+        let c = Chat { meta: move m }
+        if c.meta.bot is .Some(_) { c.scan.picture_mtime = mtime_of("${bot_dir(dir, c.meta)}/picture") }
+        if c.meta.attribute() { let _ = write(dir, c, c.meta.init) }
+        c.read_given(dir)
+        let _ = s.put(move c)
+    }
+    s
+}
+
+/// Files of before writers were kept say who wrote nothing: that's this host's own user, stamped once, before anything is
+/// sent. Whether something was.
+pub fn Meta.attribute(mut m: Meta) -> bool {
+    let any = false
+    if m.queue_writers.len() == 0 {
+        if m.queue is .Some(q) { for t in q.turns { m.queue_writers.push(QueueWriter { turn: t.id.clone(), writer: .Host }); any = true } }
+    }
+    for w in mut m.waits_on { if w.writer is .None { w.writer = .Some(.Host); any = true } }
+    for r in mut m.reports { if r.writer is .None { r.writer = .Some(.Host); any = true } }
+    any
+}
+
+fn chat_path(dir: str, id: str) -> str { "${dir}/sessions/${id}.json" }
+
+/// A chat's file as it's to be. `init`: what its agent said of itself.
+pub fn Chat.file(c: Chat, init: str) -> str {
+    let line = c.meta.write_with(init)
+    try { std.json.format_pretty(line)? } catch { _ => line }
+}
+
+/// As the host starts: whether it's written (one with no file is).
+priv fn write(dir: str, c: Chat, init: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    if !c.kept() { return true }
+    let path = chat_path(dir, c.meta.id)
+    try { daemon.write_whole(path, c.file(init), 0, false)? } catch { e => { std.sys.Stdio.eprintln("baude-server: ${path}: ${e}"); false } }
+}
+
+/// Writes a chat's file as it is now: nothing for one that's gone, or has none.
+pub fn save(mut h: daemon.Host, id: str) { put_chat(mut h, id, .None) }
+
+/// The same, where what's answered hangs on it: if it can't be written, that's `why` instead, and what `undo` says is done.
+priv fn must_save(mut h: daemon.Host, id: str, why: str, move undo: Option<Undo>) {
+    let from = h.disk.asked
+    put_chat(mut h, id, .Some(daemon.refusal(why)))
+    if move undo is .Some(u) { else_undo(mut h, from, move u) }
+}
+priv fn not_on_disk(h: daemon.Host) -> str { "It couldn't be kept on ${h.name}'s disk" }
+
+fn put_chat(mut h: daemon.Host, id: str, refusal: Option<str>) {
+    let .Some(i) = h.chats.at(id) else { return }
+    // (a message is written down before it's said to be taken, and let go of after: a crash between loses none)
+    let path = chat_path(h.dir, id)
+    let given = h.chats.all[i].given_to_keep()
+    if given != "" {
+        let from = h.disk.asked
+        let _ = h.must_put(.Whole { path: given_path(h.dir, id), bytes: std.bytes.of_str(given).view_of().to_vec(), mode: 0 }, refusal ?? "")
+        h.chats.all[i].given_kept = given
+        else_undo(mut h, from, .Given { id: id.clone() })
+    }
+    if h.chats.all[i].kept() {
+        let whole: daemon.Put = .Whole { path: path.clone(), bytes: std.bytes.of_str(h.chats.all[i].file(h.chats.init_of(i))).view_of().to_vec(), mode: 0 }
+        if refusal is .Some(no) { let _ = h.must_put(move whole, no) } else { h.put(move whole) }
+    }
+    if h.chats.all[i].given_kept != "" && h.chats.all[i].meta.given_text() == "" {
+        h.put(.Gone { path: given_path(h.dir, id), after: path })
+        h.chats.all[i].given_kept = ""
+    }
+}
+
+/// Where a Bot's own files are (its memory, its picture, its past threads'): its folder's by its name, or by its id. The
+/// host's Shared notebook's is `shared`.
+pub fn bot_dir(dir: str, m: Meta) -> str {
+    if m.shared { return "${dir}/shared" }
+    if m.bot_folder is .Some(f) { if f != "" && f != "." && f != ".." && !f.contains("/") { return "${dir}/bots/${f}" } }
+    "${dir}/bots/${m.id}"
+}
+
+/// Claude's folder: its transcripts are in it.
+pub fn claude_home(h: daemon.Host) -> str {
+    let own = h.env("CLAUDE_CONFIG_DIR")
+    if own != "" { own } else { "${h.home}/.claude" }
+}
+
+pub fn Chat.finder(c: Chat, dir: str, config: str) -> Finder {
+    if c.keeps_transcript() { return .Kept { path: "${dir}/transcripts/${c.meta.id}.jsonl" } }
+    .Agent { path: c.meta.path.clone(), id: c.meta.agent_id(), config: config.clone() }
+}
+
+pub fn Chat.to_scan(c: Chat, dir: str, config: str) -> ToScan {
+    ToScan {
+        finder: c.finder(dir, config),
+        picture: if c.meta.is_bot() { .Some("${bot_dir(dir, c.meta)}/picture") } else { .None },
+        read: c.scan.clone(),
+    }
+}
+
+/// What a scan found kept, with its transcript's path if it's another. Whether the listing's to change.
+pub fn scanned(mut h: daemon.Host, id: str, move t: Transcript) -> bool needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return false }
+    // (read before the Bot was rotated: that's its thread's now)
+    if h.chats.all[i].meta.last_thread is .Some(last) {
+        if h.chats.at(last) is .Some(l) { if t.path is .Some(p) && (h.chats.all[l].meta.path.clone() ?? "") == p { return false } }
+    }
+    let moved = false
+    if !h.chats.all[i].keeps_transcript() {
+        if t.path is .Some(p) {
+            let now = h.chats.all[i].meta.path.clone() ?? ""
+            // (a path found before the chat moved on to another, still there: not put back over it)
+            if now != p && (now == "" || (t.asked.clone() ?? "") == now) { h.chats.all[i].meta.path = .Some(p.clone()); moved = true }
+        }
+    }
+    let was = h.chats.all[i].scan
+    let other = moved || was.signature != t.signature || was.subagents_time != t.subagents_time || was.path != t.path || was.picture_mtime != t.picture_mtime
+    h.chats.all[i].scan = move t
+    if moved { save(mut h, id) }
+    other
+}

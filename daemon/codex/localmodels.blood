@@ -1,0 +1,110 @@
+/// What a token takes in a local model's cache, and what each model loaded here now is said as, for telemetry.
+namespace daemon.codex
+
+const KV_BYTES: i64 = 2
+
+/// A chat on a local model: its session, its title, the tokens it holds, and its agent's process.
+pub struct LocalChat { pub session: str, pub title: Option<str> = .None, pub model: str, pub tokens: Option<i64> = .None, pub pid: i64 = 0 }
+
+priv fn above_0(v: std.json.Value, key: str) -> Option<i64> { let n = daemon.js.opt_int(v, key)?; if n > 0 { .Some(n) } else { .None } }
+
+/// A key of a config, its text model's where it has one.
+priv fn of_config(config: std.json.Value, key: str) -> Option<i64> {
+    if above_0(part(config, "text_config"), key) is .Some(n) { .Some(n) } else { above_0(config, key) }
+}
+
+/// The bytes a token takes in an MLX model's cache, by its config.json.
+pub fn mlx_token_bytes(config: std.json.Value) -> Option<i64> {
+    let layers = of_config(config, "num_hidden_layers")
+    let heads = of_config(config, "num_attention_heads")
+    let kinds = member(part(config, "text_config"), "layer_types")
+    if !kinds.is_array() { kinds = member(config, "layer_types") }
+    if kinds.is_array() && kinds.len() > 0 {
+        let n: i64 = 0
+        for i in 0..kinds.len() { if kinds.at_view(i) is .Some(k) { if (k.as_str() ?? "") != "linear_attention" { n += 1 } } }
+        layers = .Some(n)
+    }
+    let kv = if of_config(config, "num_key_value_heads") is .Some(n) { n } else { heads? }
+    let dim = if of_config(config, "head_dim") is .Some(n) { n } else { of_config(config, "hidden_size")? / heads? }
+    let l = layers?
+    if l == 0 || dim == 0 { .None } else { .Some(2 * l * kv * dim * KV_BYTES) }
+}
+
+/// A count of an Ollama model's, or its counts for each layer.
+priv fn ints(v: std.json.Value) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..(if v.is_array() { v.len() } else { 0 }) { if v.at_view(i) is .Some(x) { if x.as_i64() is .Some(n) { out.push(n) } } }
+    out
+}
+
+/// The bytes a token takes in an Ollama model's cache, by its /api/show's model_info; `kind`: OLLAMA_KV_CACHE_TYPE.
+pub fn ollama_token_bytes(info: std.json.Value, kind: str) -> Option<i64> {
+    let arch = daemon.js.opt_text(info, "general.architecture")?
+    let layers = daemon.js.opt_int(info, "$arch.block_count")?
+    let said = info.get_view("$arch.attention.head_count")?.to_owned()
+    let heads: i64 = 0
+    if said.is_array() { let all = ints(said); if all.len() == 0 { return .None }; for n in all { if n > heads { heads = n } } } else { heads = said.as_i64()? }
+    let total = heads * layers
+    if info.get_view("$arch.attention.head_count_kv") is .Some(kv) {
+        if kv.is_array() { total = 0; for n in ints(kv.to_owned()) { total += n } } else if kv.as_i64() is .Some(n) { total = n * layers }
+    }
+    let each: Option<i64> = if heads != 0 { if daemon.js.opt_int(info, "$arch.embedding_length") is .Some(e) { .Some(e / heads) } else { .None } } else { .None }
+    let key = if daemon.js.opt_int(info, "$arch.attention.key_length") is .Some(n) { n } else { each? }
+    let value = if daemon.js.opt_int(info, "$arch.attention.value_length") is .Some(n) { n } else { each? }
+    if key == 0 || value == 0 { return .None }
+    let per = match kind { "q8_0" => 1.0, "q4_0" => 0.5, _ => 2.0 }
+    .Some((total.to_f64() * (key + value).to_f64() * per).to_i64())
+}
+
+priv fn int_or_null(x: Option<i64>) -> std.json.Value { if x is .Some(v) { daemon.js.i(v) } else { daemon.js.null() } }
+
+priv fn chat_said(c: LocalChat, held: Option<i64>, per: Option<i64>) -> std.json.Value {
+    let cache: Option<i64> = if per is .Some(p) { if held is .Some(h) { .Some(h * p) } else { .None } } else { .None }
+    daemon.js.obj([("session", daemon.js.s(c.session)), ("title", daemon.js.s_or_null(c.title)), ("tokens", int_or_null(c.tokens)), ("cache", int_or_null(cache))])
+}
+
+/// Those with the most context first.
+priv fn by_context(chats: Vec<LocalChat>) -> Vec<LocalChat> {
+    let out: Vec<LocalChat> = []
+    for c in chats {
+        let at: u64 = 0
+        while at < out.len() && (out[at].tokens ?? 0) >= (c.tokens ?? 0) { at += 1 }
+        out.insert(at, c.clone()) ?? ()
+    }
+    out
+}
+
+/// The model MLX's server holds, by its /baude/status, with the chats on it: `model` is ours of its repo where there is
+/// one, `config` its config.json. None where it holds none.
+pub fn mlx_loaded(status: std.json.Value, models: Vec<Mlx>, config: std.json.Value, chats: Vec<LocalChat>) -> Option<std.json.Value> {
+    let repo = daemon.js.opt_text(status, "model")?
+    let value = ""
+    let name = daemon.base_name(repo)
+    for m in models { if m.repo == repo && value.len == 0 { value = m.value.clone(); if m.name.len > 0 { name = m.name.clone() } } }
+    let per = mlx_token_bytes(config)
+    let flight = part(status, "flight")
+    let on: Vec<std.json.Value> = []
+    if value.len > 0 {
+        for c in by_context(chats) { if c.model == value { on.push(chat_said(c, .Some(if c.pid > 0 { daemon.js.int_in(part(flight, "${c.pid}"), "read") } else { 0 }), per)) } }
+    }
+    .Some(daemon.js.obj([
+        ("provider", daemon.js.s("mlx")), ("model", daemon.js.s(if value.len > 0 { value } else { repo })), ("name", daemon.js.s(name)),
+        ("bytes", int_or_null(daemon.js.opt_int(status, "bytes"))), ("vram", daemon.js.null()), ("chats", daemon.js.list(move on)),
+    ]))
+}
+
+/// One of Ollama's loaded models, by its entry of /api/ps, with the chats on it; `per` as `ollama_token_bytes` has it.
+pub fn ollama_loaded(entry: std.json.Value, per: Option<i64>, chats: Vec<LocalChat>) -> Option<std.json.Value> {
+    let name = daemon.js.text_in(entry, "name")
+    if name.len == 0 { name = daemon.js.text_in(entry, "model") }
+    if name.len == 0 { return .None }
+    let window = daemon.js.int_in(entry, "context_length")
+    let on: Vec<std.json.Value> = []
+    for c in by_context(chats) {
+        if c.model != "ollama/$name" { continue }
+        let held = c.tokens
+        if held is .Some(t) { if window != 0 && t > window { held = .Some(window) } }
+        on.push(chat_said(c, held, per))
+    }
+    .Some(daemon.js.obj([("provider", daemon.js.s("ollama")), ("model", daemon.js.s("ollama/$name")), ("name", daemon.js.s(name)), ("bytes", int_or_null(daemon.js.opt_int(entry, "size"))), ("vram", int_or_null(daemon.js.opt_int(entry, "size_vram"))), ("chats", daemon.js.list(move on))]))
+}

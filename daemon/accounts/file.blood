@@ -1,0 +1,109 @@
+/// `profiles.sqlite`: the accounts as the Rust host keeps them, the same tables in the same file (0600, its folder 0700).
+/// All of this runs in jobs. An error never says a statement's values: a token is one of them.
+namespace daemon.accounts
+
+const TABLES: str = "BEGIN;
+CREATE TABLE IF NOT EXISTS profiles (id TEXT PRIMARY KEY, provider TEXT, name TEXT, credential TEXT, kind TEXT, UNIQUE(provider, name));
+CREATE TABLE IF NOT EXISTS defaults (provider TEXT PRIMARY KEY, profile TEXT);
+CREATE TABLE IF NOT EXISTS sessions (session TEXT PRIMARY KEY, profile TEXT);
+CREATE TABLE IF NOT EXISTS switches (key TEXT PRIMARY KEY, disabled INTEGER, auto INTEGER);
+CREATE TABLE IF NOT EXISTS resumes (key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS autooff (key TEXT PRIMARY KEY, until REAL);
+CREATE TABLE IF NOT EXISTS antigravity_usage (session TEXT, profile TEXT, used INTEGER, size INTEGER, cost REAL, currency TEXT, seen REAL, PRIMARY KEY (profile, session));
+COMMIT;"
+
+/// How long another program's write is waited for.
+const BUSY_MS: i64 = 5000
+
+/// What the file holds, and when it was last written (its time in nanoseconds; 0: it isn't there).
+pub struct Kept { pub store: Store, pub stamp: i64 }
+
+pub fn file_in(root: str) -> str { "${root}/profiles.sqlite" }
+
+/// When the file was last written, 0 if it isn't there: the loop reads it again only when this changes.
+pub fn stamp_of(root: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file_in(root)))?.modified.ns } catch { _ => 0 }
+}
+
+priv fn cell(rows: bsqlite.RowSet, row: u64, column: u64) -> str {
+    if rows.cell(row, column) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn cell_int(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<i64> {
+    if rows.cell(row, column) is .Some(v) { v.as_i64() } else { .None }
+}
+
+/// A number, whichever way it's kept: SQLite gives a whole one in a REAL column back as a float, elsewhere as it came.
+priv fn cell_num(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<f64> {
+    let .Some(v) = rows.cell(row, column) else { return .None }
+    if v.as_f64() is .Some(x) { return .Some(x) }
+    if v.as_i64() is .Some(n) { .Some(n.to_f64()) } else { .None }
+}
+
+priv fn read_all(mut db: bsqlite.Database) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    let k = Store {}
+    let rows = db.query("SELECT id,provider,name,kind,credential FROM profiles")?
+    for i in 0..rows.len() {
+        k.accounts.push(Account { id: cell(rows, i, 0), provider: cell(rows, i, 1), name: cell(rows, i, 2), kind: cell(rows, i, 3), credential: cell(rows, i, 4) })
+    }
+    rows = db.query("SELECT provider,profile FROM defaults")?
+    for i in 0..rows.len() { k.defaults.insert(cell(rows, i, 0), cell(rows, i, 1)) }
+    rows = db.query("SELECT session,profile FROM sessions")?
+    for i in 0..rows.len() { k.sessions.insert(cell(rows, i, 0), cell(rows, i, 1)) }
+    rows = db.query("SELECT key,disabled,auto FROM switches")?
+    for i in 0..rows.len() {
+        k.switches.insert(cell(rows, i, 0), Switch { disabled: (cell_int(rows, i, 1) ?? 0) != 0, auto_disable: (cell_int(rows, i, 2) ?? 0) != 0 })
+    }
+    rows = db.query("SELECT key FROM resumes ORDER BY key")?
+    for i in 0..rows.len() { k.resumes.push(cell(rows, i, 0)) }
+    rows = db.query("SELECT key,until FROM autooff")?
+    for i in 0..rows.len() { k.autooff.insert(cell(rows, i, 0), cell_num(rows, i, 1)) }
+    rows = db.query("SELECT session,profile,used,size,cost,currency,seen FROM antigravity_usage")?
+    for i in 0..rows.len() {
+        k.natives.push(AgySession {
+            session: cell(rows, i, 0), profile: cell(rows, i, 1), used: cell_int(rows, i, 2), size: cell_int(rows, i, 3),
+            cost: cell_num(rows, i, 4), currency: cell(rows, i, 5), seen: cell_num(rows, i, 6) ?? 0.0,
+        })
+    }
+    k
+}
+
+/// What's in the file now; a file that isn't there is an empty store, and a read never makes it.
+pub fn read(root: str) -> Kept needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stamp = stamp_of(root)
+    if stamp == 0 { return Kept { store: Store {}, stamp: 0 } }
+    let db = bsqlite.Database.open(file_in(root))?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(BUSY_MS))
+    Kept { store: read_all(mut db)?, stamp }
+}
+
+/// The folder and the file, for this user only.
+priv fn prepare(root: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+    daemon.make_private_dir(root)?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file_in(root)), .Append, 0o600)?
+    std.sys.Fs.close(move fd)?
+    daemon.set_mode(file_in(root), 0o600)?
+}
+
+/// The writes done, all or none, and what the file holds after: what another program wrote meanwhile is in it.
+pub fn apply(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError, bsqlite.Error } {
+    prepare(root)?
+    put_in(root, writes)?
+}
+
+priv fn put_in(root: str, writes: Vec<Write>) -> Kept needs { std.sys.Fs, daemon.Native } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(file_in(root))?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(BUSY_MS))
+    let _ = db.exec(TABLES)?
+    db.transaction_immediate { mut d => for w in writes { let _ = d.exec_params(w.sql, w.args.view_of())? } }?
+    let store = read_all(mut db)?
+    Kept { store, stamp: stamp_of(root) }
+}
+
+/// `apply`, a failure as it's said.
+pub fn applied(root: str, writes: Vec<Write>) -> Result<Kept, str> needs { std.sys.Fs, daemon.Native } {
+    try { prepare(root)? } catch { e => return .Err(daemon.os_text(e, file_in(root))) }
+    try { .Ok(put_in(root, writes)?) } catch { e => .Err("${e}") }
+}

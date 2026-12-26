@@ -1,0 +1,55 @@
+namespace client_tests
+
+priv fn an_issue(n: u64, status: str, updated: u64, more: str) -> str {
+    "{\"number\":${n},\"key\":${n},\"issue_location\":\"acme/notes\",\"title\":\"Issue ${n}\",\"status\":\"${status}\",\"updated\":${updated},\"thread\":[],\"working\":null${more}}"
+}
+
+priv fn a_list(move items: Vec<str>, writes: bool) -> client.Fixes {
+    let x = client.Fixes {}
+    x.came(wire.FixesReply { repo: "acme/notes", items, can_write: writes }, "", 100.0)
+    x
+}
+
+test "what's ongoing comes first, the newest first, with the notes not filed yet" {
+    let x = a_list([an_issue(3, "merged", 30, ""), an_issue(7, "open", 10, ""), an_issue(8, "open", 20, ""), an_issue(5, "ready", 5, "")], true)
+    let note = client.Unfiled { id: "n1", body: "{\"op\":\"feedback\",\"text\":\"Never filed\\nmore\",\"captures\":[{},{}]}" }
+    let all = x.all([note])
+    assert std.text.join([f.key.clone() for f in all], " ") == "5 8 7 n1 3"
+    assert all[3].title == "Never filed"
+    assert all[3].body == "more"
+    assert all[3].captures == 2
+    assert all[1].place_said() == "notes#8"
+    assert all[3].place_said() == ""
+    assert client.fixes_listed(all, false, "").len() == 4
+    assert client.fixes_listed(all, false, "3").len() == 5
+    assert x.waiting() == 1
+}
+
+test "what the bar says, and which pull request a round can go on from" {
+    let pr = ",\"pr\":{\"number\":9,\"url\":\"u\",\"state\":\"OPEN\",\"head\":\"fix/4\",\"cross\":false}"
+    let x = a_list([an_issue(4, "ready", 1, pr)], false)
+    assert x.issues[0].ours
+    assert x.issues[0].pr == 9
+    assert x.hint(x.issues[0]) == words.fixes.write_access("acme/notes")
+    let w = client.fix_of("{\"number\":4,\"key\":\"4\",\"issue_location\":\"acme/notes\",\"status\":\"working\",\"working\":{\"machine\":\"Attic\",\"round\":1}}")
+    assert x.hint(w) == words.fixes.running_on("notes#4", "Attic")
+    let bad = a_list([an_issue(4, "open", 1, ",\"error\":\"no room\"")], true)
+    assert bad.hint(bad.issues[0]) == words.fixes.fix_failed("no room")
+}
+
+test "a list that can't be read keeps what was there" {
+    let x = a_list([an_issue(4, "open", 1, "")], true)
+    x.came(wire.FixesReply {}, "no way through\nmore", 200.0)
+    assert x.issues.len() == 1
+    assert x.foot(client.Zone {}) == words.fixes.read_failed("no way through")
+}
+
+test "a picture in what someone wrote is a link" {
+    assert client.unpictured("see ![a](b), wow! [c](d)!") == "see [a](b), wow! [c](d)!"
+}
+
+test "a GitHub address is an issue's by its repository and number" {
+    assert client.issue_at("https://github.com/acme/notes/issues/14") is .Some((r, n)) && r == "acme/notes" && n == 14
+    assert client.issue_at("https://github.com/acme/notes/issues/14#issuecomment-2") is .Some((_, n)) && n == 14
+    for u in ["https://github.com/acme/notes/pull/14", "https://github.com/acme/notes/issues", "https://github.com/acme/notes/issues/new", "https://example.com/acme/notes/issues/14"] { assert client.issue_at(u).is_none() }
+}

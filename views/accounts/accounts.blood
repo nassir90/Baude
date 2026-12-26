@@ -1,0 +1,476 @@
+/// Subscriptions, sign-ins, model providers. Settings draws `page` as one of its own; the dialogs over it are this area's.
+/// What's known and asked is `client.AccountsState`'s.
+namespace views.accounts
+
+/// The lines typed in its dialogs.
+@derive(Copy, Eq)
+pub enum Box { Name, Token, Folder, Code, Key }
+const BOXES: u64 = 6
+fn Box.at(b: Box) -> u64 { match b { .Name => 0, .Token => 1, .Folder => 2, .Code => 3, .Key => 4 } }
+
+pub enum Msg {
+    /// Group By and Sort By.
+    View(str)
+    Sort(str)
+    Do(str, str, client.AccountDo)
+    /// The Hosts filter: one picked, alone or with the others.
+    Pick(str, bool)
+    Add
+    AddOn(str)
+    Kind(str)
+    Router(bool)
+    RouterSave
+    RouterRemove
+    Edit(Box, ui.InputEvent)
+    Blink(Box, u64)
+    Tab(client.AccountSource)
+    Submit
+    Continue
+    Device
+    CancelSignIn
+    Remove
+    Copy(str, str)
+    Page(str)
+    Close
+    /// Tab in a subscription's dialog, from that stop of its: on, or back.
+    Step(str, bool)
+    /// Time to look whether something's to be read again.
+    Tick
+}
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State {
+    pub known: client.AccountsState = client.AccountsState {}
+    boxes: Vec<kit.Edit> = []
+    /// The page is in sight, and the next look at it is on its way.
+    shown: bool = false
+    ticking: bool = false
+    /// The host picked in Add a Subscription.
+    add_on: str = ""
+    /// OpenRouter's dialog.
+    router_on: bool = false
+    router_busy: bool = false
+    router_said: str = ""
+    /// The one Remove asks about.
+    leaving: Option<client.AccountCard> = .None
+    clock: u64 = 0
+}
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { pub none: bool = false }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Accounts(move m)) }
+fn secs(s: views.Model) -> f64 { s.app.now.to_f64() / 1000.0 }
+
+/// The hosts there are, as the page's filter lists them, and those it shows.
+fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
+fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked(.Subscriptions, false) }
+fn keys(s: views.Model) -> Vec<str> { let p = picked(s); [c.host.clone() for c in choices(s) if p.has(c.key)] }
+
+// ---- what's done
+
+/// Carries out what came of something done or heard.
+pub fn carry(mut s: views.Model, at: views.At, move did: client.Did) {
+    for tag in did.close { s.app.end_alone(tag) }
+    for r in did.ask {
+        if r.more_of != "" { s.app.more_alone(r.more_of, r.body) }
+        else if r.alone { s.app.ask_alone(r.host, .Accounts, r.tag, r.body) }
+        else { let _ = s.app.ask(r.host, .Accounts, r.tag, r.body, r.stays) }
+    }
+    for text in did.tell { s.toast(at, text) }
+    for url in did.open { s.app.call(.Accounts, "url", .Url, url) }
+    s.touch(.Accounts)
+}
+
+/// The page came into sight: what's known is drawn, and read again.
+pub fn begin(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    s.areas.accounts.shown = true
+    read(mut s, at)
+    if !s.areas.accounts.ticking { s.areas.accounts.ticking = true; cmds.after(std.time.millis(1000), msg(at, .Tick)) }
+}
+
+pub fn end(mut s: views.Model) { s.areas.accounts.shown = false; s.areas.accounts.known.hide() }
+
+fn read(mut s: views.Model, at: views.At) {
+    let keys = keys(s)
+    let now = secs(s)
+    let did = s.areas.accounts.known.show(s.app.hosts, keys, now)
+    carry(mut s, at, move did)
+}
+
+/// The dialog of its own that's over the page, if there is one: "kind", "form", "router", "remove".
+fn dialog(s: views.Model, at: views.At) -> str {
+    for o in s.windows[s.window(at)].over { if o.area is .Accounts { return o.what.clone() } }
+    ""
+}
+
+fn show(mut s: views.Model, at: views.At, what: str, first: Option<Box>) {
+    while dialog(s, at) != "" { if !s.shut(at) { break } }
+    s.open(at, views.Over { area: .Accounts, kind: .Dialog, what: what.clone(), w: match what { "kind" => 400.0, "form" => FORM_W, _ => 420.0 } })
+    if first is .Some(b) { to_box(mut s, at, b) }
+}
+
+/// The keys to one of the dialog's boxes.
+fn to_box(mut s: views.Model, at: views.At, b: Box) {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return }
+    let id = box_id(s.windows[w].over[n - 1], b)
+    s.focus(at.window, id)
+}
+
+fn box_id(o: views.Over, b: Box) -> ui.Id {
+    let inside = views.place_over(o)
+    let form = inside.child("card").child("in").child("all").child("form")
+    match b {
+        .Name => form.child("name").child("text")
+        .Token | .Folder => form.child("source").child("text")
+        .Key => form.child("key").child("text")
+        _ => form.child("sign-in").child("code").child("box").child("text")
+    }
+}
+
+fn empty_boxes(mut s: views.Model) {
+    s.areas.accounts.boxes.clear()
+    for i in 0..BOXES { let e = views.parts.field(s.look, "", i == Box.at(.Token) || i == Box.at(.Key)); s.areas.accounts.boxes.push(move e) }
+}
+
+fn typed(s: views.Model, b: Box) -> str { if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[b.at()].value() } else { "" } }
+
+/// What's typed goes into the form it's typed for.
+fn fill(mut s: views.Model) {
+    let (name, token, folder, code) = (typed(s, .Name), typed(s, .Token), typed(s, .Folder), typed(s, .Code))
+    if std.mem.take(mut s.areas.accounts.known.form) is .Some(f) {
+        f.name = move name
+        f.token = move token
+        f.folder = move folder
+        f.code = move code
+        s.areas.accounts.known.form = .Some(move f)
+    }
+}
+
+/// Opens a subscription's dialog on `did`, what `open_form` gave.
+/// The box for a new token of a subscription's, over that place.
+pub fn replace_token(mut s: views.Model, at: views.At, host: str, a: wire.Account) {
+    let did = s.areas.accounts.known.open_form(s.app.hosts, host, .Token, "claude", .Some(a.clone()))
+    opened(mut s, at, move did)
+}
+
+fn opened(mut s: views.Model, at: views.At, move did: client.Did) {
+    if dialog(s, at) == "kind" { let _ = s.shut(at) }
+    empty_boxes(mut s)
+    let first: Option<Box> = .None
+    if s.areas.accounts.known.form is .Some(f) {
+        first = match f.kind { .Add => .Some(.Name), .Rename => .Some(.Name), .Token => .Some(.Token), .SignInAgain => .None }
+        if f.kind is .Rename {
+            let name = f.name.clone()
+            s.areas.accounts.boxes[0].set(name)
+            s.areas.accounts.boxes[0].select_all()
+            s.areas.accounts.boxes[0].fit(s.look)
+        }
+        show(mut s, at, "form", first)
+    }
+    carry(mut s, at, move did)
+}
+
+fn card_of(s: views.Model, host: str, key: str) -> Option<client.AccountCard> {
+    let .Some(h) = s.areas.accounts.known.of(host) else { return .None }
+    for c in h.cards(secs(s), s.app.zone) { if c.key == key { return .Some(c.clone()) } }
+    .None
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let now = secs(s)
+    match m {
+        .View(v) => { let to = client.next_view(s.app.prefs.word(.SubscriptionView), v); s.app.prefs.set_word(.SubscriptionView, to); s.app.keep_prefs() }
+        .Sort(v) => { let to = client.next_sort(s.app.prefs.word(.SubscriptionSort), v); s.app.prefs.set_word(.SubscriptionSort, to); s.app.keep_prefs() }
+        .Do(host, key, what) => {
+            let .Some(c) = card_of(s, host, key) else { return }
+            if what is .Remove { s.areas.accounts.leaving = .Some(move c); show(mut s, at, "remove", .None); return }
+            let did = s.areas.accounts.known.does(s.app.hosts, c, what)
+            if what is .Rename | .SignInAgain { opened(mut s, at, move did) } else { carry(mut s, at, move did) }
+        }
+        .Remove => {
+            if std.mem.take(mut s.areas.accounts.leaving) is .Some(c) {
+                let did = s.areas.accounts.known.remove(s.app.hosts, c)
+                carry(mut s, at, move did)
+            }
+            let _ = s.shut(at)
+        }
+        .Pick(key, add) => {
+            let to = picked(s).click(choices(s), key, add)
+            s.app.prefs.set_hosts_for(.Subscriptions, to)
+            s.app.keep_prefs()
+            read(mut s, at)
+        }
+        .Add => {
+            let shown = keys(s)
+            s.areas.accounts.add_on = if shown.len() > 0 { shown[0].clone() } else { "" }
+            show(mut s, at, "kind", .None)
+            need(mut s, at)
+        }
+        .AddOn(host) => { s.areas.accounts.add_on = host; need(mut s, at) }
+        .Kind(provider) => {
+            let host = s.areas.accounts.add_on.clone()
+            // (that host hasn't it)
+            if s.areas.accounts.known.of(host) is .Some(h) { if h.is_missing(provider) { return } }
+            let did = s.areas.accounts.known.open_form(s.app.hosts, host, .Add, provider, .None)
+            opened(mut s, at, move did)
+        }
+        .Router(on) => {
+            empty_boxes(mut s)
+            s.areas.accounts.router_on = on
+            s.areas.accounts.router_busy = false
+            s.areas.accounts.router_said = ""
+            show(mut s, at, "router", .Some(.Key))
+        }
+        .RouterSave => {
+            let key = typed(s, .Key)
+            if s.areas.accounts.router_busy || key.trim() == "" { return }
+            router(mut s, at, client.openrouter_add(s.areas.accounts.add_on, key))
+        }
+        .RouterRemove => { if !s.areas.accounts.router_busy { router(mut s, at, client.openrouter_remove(s.areas.accounts.add_on)) } }
+        .Edit(b, ev) => {
+            if s.areas.accounts.boxes.len() != BOXES { return }
+            s.areas.accounts.clock = std.num.max<u64>(s.areas.accounts.clock, ev.time_ns)
+            let did = s.areas.accounts.boxes[b.at()].apply(s.look, ev.clone())
+            match move did {
+                .Changed => fill(mut s)
+                .Send => sent(mut s, at, b, mut cmds)
+                .Escape => { let _ = s.shut(at) }
+                .Copy { text, cut } => { s.app.call(.Accounts, "copy", .Copy, text); if cut { fill(mut s) } }
+                .Paste => s.app.call(.Accounts, at.tag("paste ${b.at()}"), .Paste, "")
+                .Tab { back } => step(mut s, at, b, back)
+                _ => {}
+            }
+            blink(mut s, at, b, mut cmds)
+        }
+        .Blink(b, ns) => {
+            if s.areas.accounts.boxes.len() != BOXES { return }
+            s.areas.accounts.clock = std.num.max<u64>(s.areas.accounts.clock, ns)
+            s.areas.accounts.boxes[b.at()].tick(s.look, ns)
+            blink(mut s, at, b, mut cmds)
+        }
+        .Tab(source) => {
+            if std.mem.take(mut s.areas.accounts.known.form) is .Some(f) { f.pick_source(source); s.areas.accounts.known.form = .Some(move f) }
+            if source is .Folder { if s.areas.accounts.known.form is .Some(f) { if f.source is .Folder { to_box(mut s, at, .Folder) } } }
+        }
+        .Submit => {
+            fill(mut s)
+            // (Folder's button with nothing in its box yet: there first)
+            if s.areas.accounts.known.form is .Some(f) { if f.wants_folder() { to_box(mut s, at, .Folder); return } }
+            let did = s.areas.accounts.known.submit(s.app.hosts)
+            carry(mut s, at, move did)
+        }
+        .Continue => {
+            fill(mut s)
+            // (the last code's still being looked at: what's typed stays)
+            if s.areas.accounts.known.form is .Some(f) { if f.card is .Some(c) { if c.checking { return } } }
+            let did = s.areas.accounts.known.go_on()
+            if s.areas.accounts.boxes.len() == BOXES { s.areas.accounts.boxes[Box.at(.Code)].set(""); s.areas.accounts.boxes[Box.at(.Code)].fit(s.look) }
+            carry(mut s, at, move did)
+        }
+        .Device => { let did = s.areas.accounts.known.device_instead(s.app.hosts); carry(mut s, at, move did) }
+        .CancelSignIn => { let did = s.areas.accounts.known.cancel_sign_in(); carry(mut s, at, move did) }
+        .Copy(text, said) => { s.app.call(.Accounts, "copy", .Copy, text); s.toast(at, said) }
+        .Page(url) => s.app.call(.Accounts, "url", .Url, url)
+        .Close => { let _ = s.shut(at) }
+        .Step(from, back) => go_from(mut s, at, from, back)
+        .Tick => {
+            s.areas.accounts.ticking = s.areas.accounts.shown
+            if !s.areas.accounts.shown { return }
+            // (a host that's come or gone since is on the page, or off it)
+            let shown = [h.key.clone() for h in s.areas.accounts.known.shown()]
+            if shown != keys(s) { read(mut s, at) } else {
+                let did = s.areas.accounts.known.tick(s.app.hosts, now)
+                carry(mut s, at, move did)
+            }
+            cmds.after(std.time.millis(1000), msg(at, .Tick))
+        }
+    }
+}
+
+/// The host picked to add one on says what it has.
+fn need(mut s: views.Model, at: views.At) {
+    let host = s.areas.accounts.add_on.clone()
+    let did = s.areas.accounts.known.need(s.app.hosts, host, secs(s))
+    carry(mut s, at, move did)
+}
+
+fn router(mut s: views.Model, at: views.At, move did: client.Did) {
+    s.areas.accounts.router_busy = true
+    s.areas.accounts.router_said = ""
+    carry(mut s, at, move did)
+}
+
+fn blink(mut s: views.Model, at: views.At, b: Box, mut cmds: ui.Cmds<views.Msg>) {
+    if s.areas.accounts.boxes.len() != BOXES { return }
+    if s.areas.accounts.boxes[b.at()].next() is .Some(d) { cmds.after(d, msg(at, .Blink(b, s.areas.accounts.clock + d.ns.to_u64()))) }
+}
+
+/// Enter in a box: what the button beside or under it does.
+fn sent(mut s: views.Model, at: views.At, b: Box, mut cmds: ui.Cmds<views.Msg>) {
+    match b {
+        .Code => cmds.send(msg(at, .Continue))
+        .Key => cmds.send(msg(at, .RouterSave))
+        _ => if s.areas.accounts.known.form is .Some(f) { if f.ready() && f.card is .None { cmds.send(msg(at, .Submit)) } }
+    }
+}
+
+/// Where Tab stops in a subscription's dialog, in its order: the name, the source's box, the sign-in's card or the dialog's button,
+/// then the switcher, then Close.
+fn stops(s: views.Model, o: views.Over) -> Vec<(str, ui.Id)> {
+    let inside = views.place_over(o).child("card")
+    let form = inside.child("in").child("all").child("form")
+    let out: Vec<(str, ui.Id)> = []
+    let .Some(f) = s.areas.accounts.known.form else { return out }
+    if f.kind is .Add | .Rename { out.push(("name", form.child("name").child("text"))) }
+    if f.kind is .Token || f.kind is .Add && !(f.source is .Login) { out.push(("source", form.child("source").child("text"))) }
+    if f.card is .Some(c) {
+        let card = form.child("sign-in")
+        if c.link != "" { out.push(("link", card.child("line").child("link"))) }
+        if c.code_box || c.address_box {
+            out.push(("code", card.child("code").child("box").child("text")))
+            if !c.checking && typed(s, .Code).trim() != "" { out.push(("continue", card.child("code").child("go"))) }
+        }
+        if c.device_code != "" { out.push(("copy", card.child("device").child("copy"))) }
+        if c.again { out.push(("again", card.child("buttons").child("again"))) }
+        if c.device { out.push(("device", card.child("buttons").child("device"))) }
+        if c.cancel { out.push(("cancel", card.child(if beside(s, o.at, c) { "code" } else { "buttons" }).child("cancel"))) }
+    }
+    if f.button() != "" && f.ready() { out.push(("go", form.child("go"))) }
+    if f.switches() { for x in f.sources { out.push((x.tab(), form.child("tabs").child(x.tab()))) } }
+    out.push(("close", inside.child("foot").child("close")))
+    out
+}
+
+/// How wide a subscription's dialog is: what's to be typed in a sign-in's box can be read beside Continue and Cancel.
+const FORM_W: f32 = 480.0
+
+/// Whether a sign-in's Cancel is on the line of its Continue: where nothing else goes under them, and there's room.
+fn beside(s: views.Model, at: views.At, c: client.SignInCard) -> bool {
+    c.cancel && (c.code_box || c.address_box) && !c.device && !c.again && s.windows[s.window(at)].room.w >= FORM_W + 40.0
+}
+
+fn go_from(mut s: views.Model, at: views.At, from: str, back: bool) {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return }
+    let all = stops(s, s.windows[w].over[n - 1])
+    if all.len() == 0 { return }
+    let to = if all.find_index(|x| x.0 == from) is .Some(i) { (i + if back { all.len() - 1 } else { 1 }) % all.len() } else { 0 }
+    let id = all[to].1
+    s.focus(at.window, id)
+}
+
+/// The keys to go on from the thing just drawn, as `stops` has them.
+fn stop(mut v: ui.View<views.Msg>, at: views.At, name: str) {
+    v.on_key(.Tab, ui.Mods {}, msg(at, .Step(name.clone(), false)))
+    v.on_key(.Tab, ui.Mods { shift: true }, msg(at, .Step(name.clone(), true)))
+}
+
+/// Tab in a box.
+fn step(mut s: views.Model, at: views.At, b: Box, back: bool) {
+    match b {
+        .Name => go_from(mut s, at, "name", back)
+        .Token | .Folder => go_from(mut s, at, "source", back)
+        .Code => go_from(mut s, at, "code", back)
+        .Key => {
+            let w = s.window(at)
+            let n = s.windows[w].over.len()
+            if n == 0 { return }
+            let id = views.place_over(s.windows[w].over[n - 1]).child("card").child("foot").child(if back { "close" } else { "go" })
+            s.focus(at.window, id)
+        }
+    }
+}
+
+/// What this area asked for with `s.app.ask(…, .Accounts, tag, …)` or `s.app.call(.Accounts, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.op == "native" {
+        let (at, what) = views.asked(r.tag)
+        if r.error == "" && what.starts_with("paste ") && s.areas.accounts.boxes.len() == BOXES {
+            let n = what.byte(6).to_u64() - 48
+            let text = client.text_at(std.json.Cursor.new(r.body), "text")
+            if n < BOXES && text != "" {
+                let _ = s.areas.accounts.boxes[n].paste(text)
+                s.areas.accounts.boxes[n].fit(s.look)
+                fill(mut s)
+            }
+        }
+        let _ = at
+        return
+    }
+    views.frame.accounts_said(mut s, r)
+    let at = views.At {}
+    let had = s.areas.accounts.known.form is .Some(_)
+    let now = secs(s)
+    let did = s.areas.accounts.known.replied(s.app.hosts, r, now)
+    if r.tag.starts_with("openrouter:") {
+        s.areas.accounts.router_busy = false
+        if did.tell.len() > 0 && r.op != "ok" && client.refused_with(r) != "" { s.areas.accounts.router_said = client.refused_with(r); did.tell.clear() }
+        else { for w in s.windows.clone() { if dialog(s, views.At { window: w.id }) == "router" { let _ = s.shut(views.At { window: w.id }) } } }
+    }
+    carry(mut s, at, move did)
+    // Done with: its dialog goes too.
+    if had && s.areas.accounts.known.form is .None { for w in s.windows.clone() { if dialog(s, views.At { window: w.id }) == "form" { let _ = s.shut(views.At { window: w.id }) } } }
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Accounts)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.op != "sessions" { return }
+    let now = secs(s)
+    let did = s.areas.accounts.known.listed(s.app.hosts, h.host, now)
+    if did.ask.len() + did.tell.len() > 0 { carry(mut s, views.At {}, move did) }
+}
+
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// What's in one of its menus: "hosts", those the page shows; "add", the hosts to add one on; "card", a subscription's ⋮, about "<host>\n<key>".
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "add" {
+        m.least = 220.0
+        for c in choices(s) { m.add(kit.Item<views.Msg> { label: c.name.clone(), checked: .Some(c.host == s.areas.accounts.add_on), msg: .Some(msg(at, .AddOn(c.host.clone()))) }) }
+        return
+    }
+    if what == "hosts" {
+        views.parts.hosts_menu(picked(s), choices(s), mut m, |key: str, add: bool| -> views.Msg { msg(at, .Pick(key.clone(), add)) })
+        return
+    }
+    let parts = id.split("\n")
+    if what != "card" || parts.len() != 2 { return }
+    let .Some(c) = card_of(s, parts[0], parts[1]) else { return }
+    m.least = 250.0
+    m.hang = .Right
+    for section in c.menu() {
+        m.line()
+        for i in section { m.add(kit.Item<views.Msg> { label: i.label.clone(), checked: i.ticked, msg: .Some(msg(at, .Do(c.host.clone(), c.key.clone(), i.does))) }) }
+    }
+}
+
+/// None of its menus draws a row itself.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    if o.what == "form" { let did = s.areas.accounts.known.close_form(); carry(mut s, o.at, move did) }
+    if o.what == "remove" { s.areas.accounts.leaving = .None }
+    if o.what == "form" || o.what == "router" { s.areas.accounts.boxes.clear() }
+}
+
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

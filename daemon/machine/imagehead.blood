@@ -1,0 +1,103 @@
+/// A picture's kind and size from its first bytes, without decoding it: PNG, JPEG, GIF, WebP and an MP4's video.
+namespace daemon.machine
+
+@derive(Copy, Eq, Show) pub struct PictureSize { pub width: u64, pub height: u64 }
+
+/// What data is, by its first bytes ("" what isn't known).
+pub fn picture_mime(d: [u8]) -> str {
+    if d.len() >= 8 && d[0..8] == b"\x89PNG\r\n\x1a\n" { return "image/png" }
+    if d.len() >= 3 && d[0..3] == b"\xff\xd8\xff" { return "image/jpeg" }
+    if begins(d, 0, "GIF87a") || begins(d, 0, "GIF89a") { return "image/gif" }
+    if begins(d, 0, "RIFF") && begins(d, 8, "WEBP") { return "image/webp" }
+    if d.len() >= 12 && begins(d, 4, "ftyp") { return "video/mp4" }
+    ""
+}
+
+fn be16(d: [u8], i: u64) -> Option<u64> { if i + 2 > d.len() { .None } else { .Some((d[i].to_u64() << 8) | d[i + 1].to_u64()) } }
+fn le16(d: [u8], i: u64) -> Option<u64> { if i + 2 > d.len() { .None } else { .Some((d[i + 1].to_u64() << 8) | d[i].to_u64()) } }
+fn le24(d: [u8], i: u64) -> Option<u64> {
+    if i + 3 > d.len() { .None } else { .Some((d[i + 2].to_u64() << 16) | (d[i + 1].to_u64() << 8) | d[i].to_u64()) }
+}
+fn be32(d: [u8], i: u64) -> Option<u64> { .Some((be16(d, i)? << 16) | be16(d, i + 2)?) }
+
+/// The size a picture's header says.
+pub fn picture_size(d: [u8], mime: str) -> Option<PictureSize> {
+    if mime == "image/png" {
+        if !begins(d, 12, "IHDR") { return .None }
+        return .Some(PictureSize { width: be32(d, 16)?, height: be32(d, 20)? })
+    }
+    if mime == "image/gif" { return .Some(PictureSize { width: le16(d, 6)?, height: le16(d, 8)? }) }
+    if mime == "image/jpeg" { return jpeg_size(d) }
+    if mime == "video/mp4" { return mp4_size(d) }
+    if mime != "image/webp" { return .None }
+    if begins(d, 12, "VP8X") { return .Some(PictureSize { width: le24(d, 24)? + 1, height: le24(d, 27)? + 1 }) }
+    if begins(d, 12, "VP8 ") { return .Some(PictureSize { width: le16(d, 26)? & 16383, height: le16(d, 28)? & 16383 }) }
+    if begins(d, 12, "VP8L") {
+        let b = le16(d, 21)? | (le16(d, 23)? << 16)
+        return .Some(PictureSize { width: (b & 16383) + 1, height: ((b >> 14) & 16383) + 1 })
+    }
+    .None
+}
+
+fn jpeg_size(d: [u8]) -> Option<PictureSize> {
+    let i: u64 = 2
+    while i + 9 < d.len() {
+        let marker = d[i + 1]
+        if d[i] != 255 || marker == 255 { i += 1; continue }
+        // (a frame's start, but not a table of codes, an extension or a table of conditioning)
+        if marker >= 192 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
+            return .Some(PictureSize { width: be16(d, i + 7)?, height: be16(d, i + 5)? })
+        }
+        i += 2 + be16(d, i + 2)?
+    }
+    .None
+}
+
+@derive(Copy) struct Mp4Box { kind: u64, at: u64, end: u64 }
+
+const MOOV: u64 = 1836019574
+const TRAK: u64 = 1953653099
+const TKHD: u64 = 1953196132
+
+/// An MP4's boxes from start to end: their type, where their insides start and end.
+fn mp4_boxes(d: [u8], start: u64, end: u64) -> Vec<Mp4Box> {
+    let out: Vec<Mp4Box> = []
+    let i = start
+    while i + 8 <= end {
+        let .Some(said) = be32(d, i) else { break }
+        let .Some(kind) = be32(d, i + 4) else { break }
+        let size = said
+        let head: u64 = 8
+        if said == 1 {
+            let .Some(high) = be32(d, i + 8) else { break }
+            let .Some(low) = be32(d, i + 12) else { break }
+            // (no file is as long as the high half can say)
+            size = if high > 65535 { end } else { (high << 32) | low }
+            head = 16
+        } else if said == 0 { size = end - i }
+        if size < head { break }
+        out.push(Mp4Box { kind, at: i + head, end: std.num.min<u64>(i + size, end) })
+        i += size
+    }
+    out
+}
+
+/// The size an MP4's video is shown at: its first track with a size, turned a quarter as its matrix says.
+fn mp4_size(d: [u8]) -> Option<PictureSize> {
+    for moov in mp4_boxes(d, 0, d.len()) {
+        if moov.kind != MOOV { continue }
+        for trak in mp4_boxes(d, moov.at, moov.end) {
+            if trak.kind != TRAK { continue }
+            for b in mp4_boxes(d, trak.at, trak.end) {
+                if b.kind != TKHD || b.at >= d.len() { continue }
+                let m = b.at + (if d[b.at] == 1 { 52 } else { 40 })
+                let turned = be32(d, m)? == 0 && be32(d, m + 4)? != 0
+                let w = be32(d, m + 36)? >> 16
+                let h = be32(d, m + 40)? >> 16
+                if w == 0 || h == 0 { continue }
+                return .Some(if turned { PictureSize { width: h, height: w } } else { PictureSize { width: w, height: h } })
+            }
+        }
+    }
+    .None
+}

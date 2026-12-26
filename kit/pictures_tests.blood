@@ -1,0 +1,21 @@
+namespace kit_tests
+
+test "a closed window's images are forgotten, another's stay" {
+    // (a page numbers what's made by itself, with no window to upload to)
+    let p = kit.Pictures { page: true }
+    let l = look.Look.of(true)
+    p.start(l, 2.0, 3)
+    let _ = p.make()
+    let one = p.count_all()
+    assert one > 14
+    p.start(l, 2.0, 4)
+    let _ = p.make()
+    assert p.count_all() == one * 2
+    p.closed(3)
+    assert p.count_all() == one
+    p.closed(4)
+    assert p.count_all() == 0
+    p.start(l, 2.0, 3)
+    let _ = p.make()
+    assert p.count_all() == one
+}

@@ -1,0 +1,191 @@
+/// Signal's page in the side panel: a filter, the chat's switch and its reader's, how the lookups stand, the reader's row, the names by
+/// kind; a name's card; the reader's own page. Rust's `signal_ui.rs`.
+namespace views.signal
+
+fn filter(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    s.seats[i].signal.clock = std.num.max<u64>(s.seats[i].signal.clock, ev.time_ns)
+    let did = s.seats[i].signal.want.apply(s.look, ev.clone())
+    match move did {
+        .Copy { text, .. } => s.app.call(.Signal, "copy", .Copy, text)
+        .Paste => s.app.call(.Signal, at.tag("paste"), .Paste, "")
+        .Escape => { s.seats[i].signal.want.set(""); s.seats[i].signal.want.fit(s.look) }
+        _ => {}
+    }
+    filter_blink(mut s, at, mut cmds)
+}
+
+fn filter_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].signal.want.next() is .Some(d) { cmds.after(d, tag(at, .Blink(s.seats[i].signal.clock + d.ns.to_u64()))) }
+}
+
+fn status_mark(l: look.Look, status: client.signal.Status) -> (look.Icon, ui.Color) {
+    match status {
+        .Resolved => (.ObjectSelect, l.c.success_color)
+        .Ambiguous => (.ViewMore, kit.ink(l))
+        .NotFound => (.DialogQuestion, kit.dim(l))
+        .Stale => (.DialogWarning, l.c.warning_color)
+        .Pending => (.ContentLoading, kit.dim(l))
+    }
+}
+
+fn reader_of(s: views.Model, at: views.At) -> Option<client.signal.Reader> {
+    let (host, chat) = chat_there(s, at)
+    let .Some(k) = net_of(s, host, chat) else { return .None }
+    if !s.app.prefs.signal(chat).on || !s.app.prefs.flag(.SignalReader) { return .None }
+    for r in s.areas.signal.nets[k].g.readers { if r.chat == chat { return .Some(r.clone()) } }
+    .None
+}
+
+fn reader_mark(r: client.signal.Reader) -> client.TaskMark { match r.mark() { .Running => .Running, .Failed => .Failed, .Stopped => .Interrupted, .Done => .Done } }
+
+fn panel(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let seat = s.seats[s.seat(at)].signal
+    let (host, chat) = chat_there(s, at)
+    let x = switches(s, at)
+    let net = net_of(s, host, chat)
+    v.col("page", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        if seat.card != "" { if ref_of(s, at, seat.card) is .Some(r) { card(s, at, r, room, mut v); return } }
+        let reader = reader_of(s, at)
+        if seat.reading { if reader is .Some(r) { reader_page(s, at, r, room, mut v); return } }
+        let w = room.w - views.work.LEFT - views.work.RIGHT
+        let list = listing(s, at, seat.want.value())
+        let looks = can_look(s, at)
+        views.work.cards(mut v, "list") { mut v =>
+            v.row("top", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let button = if looks { views.work.WIDE + 6.0 } else { 0.0 }
+                views.parts.draw_field(l, mut v, "filter", seat.want, words.signal.filter(), w - button, |move ev: ui.InputEvent| -> views.Msg { tag(at, .Filter(move ev)) })
+                if looks {
+                    let none = list.not_found.len() == 0
+                    kit.button(l, s.kit, mut v, "again", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, w: views.work.WIDE, disabled: none, tip: words.signal.search_again() }, tag(at, .AgainAll))
+                }
+            }
+            v.row("switches", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                if looks {
+                    let model = views.frame.models_of(s, host).name(s.app.prefs.word(.SignalModel))
+                    if model == "" { model = client.signal.first_up(s.app.prefs.word(.SignalModel)) }
+                    let reads = s.app.prefs.flag(.SignalReader)
+                    kit.segment(l, mut v, "reader", model, reads)
+                    v.on_click(tag(at, .Reads(!reads)))
+                    kit.tip(l, s.kit, mut v, words.signal.reader_tip())
+                    let tools = s.app.prefs.flag(.SignalTools)
+                    kit.segment(l, mut v, "tools", words.lookup.tools(), tools)
+                    v.on_click(tag(at, .Tools(!tools)))
+                    kit.tip(l, s.kit, mut v, words.signal.tools_tip())
+                }
+                v.space()
+                views.parts.switch(l, mut v, "master", words.signal.this_chat(), x.on, tag(at, .Run(!x.on)))
+                kit.tip(l, s.kit, mut v, words.signal.this_chat())
+            }
+            if !x.on && list.groups.len() == 0 && seat.want.value() == "" { views.work.wrapped(l, mut v, "off", words.signal.off(), kit.TEXT, kit.dim(l), w, look.SANS, true); return }
+            if list.summary != "" {
+                v.row("summary", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => kit.line(l, mut v, "said", list.summary, kit.SMALL, kit.dim(l), w) }
+                if net is .Some(k) { if chat_in(s, k, chat) is .Some(c) { let from = s.areas.signal.nets[k].chats[c].glossary.clone(); if from != "" { kit.tip(l, s.kit, mut v, words.signal.glossary(from)) } } }
+            }
+            if x.on { if net is .Some(k) {
+                let busy = s.areas.signal.nets[k].g.busy(chat)
+                v.row("status", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    if busy { kit.spinner(l, s.kit, mut v, "busy", 14.0, kit.dim(l)) }
+                    views.work.wrapped(l, mut v, "said", s.areas.signal.nets[k].g.status_text(chat), kit.SMALL, kit.ink(l), w - if busy { 22.0 } else { 0.0 })
+                }
+            } }
+            if reader is .Some(r) { reader_row(s, at, r, w, mut v) }
+            if list.groups.len() == 0 { views.work.empty(l, s.kit, mut v, words.signal.empty()); return }
+            for g in list.groups {
+                v.col(g.kind, ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0 }) { mut v =>
+                    kit.line(l, mut v, "heading", g.title, kit.TEXT, kit.dim(l, 0.6), w, look.SANS_BOLD)
+                    views.work.card(l, mut v, "names") { mut v =>
+                        for i in 0..g.rows.len() {
+                            if i > 0 { views.work.rule(l, mut v, "rule ${i}") }
+                            name_row(s, at, g.rows[i], w - 2.0, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn name_row(s: views.Model, at: views.At, n: client.signal.Row, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (icon, tint) = status_mark(l, n.status)
+    let before = kit.icon_size(l, 16.0)
+    let inner = w - 16.0 - before - 8.0
+    let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
+    v.row("name ${n.surface}", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0), style: ground }) { mut v =>
+        kit.icon(l, mut v, "icon", icon, 16.0, tint)
+        v.col("words", ui.Box { w: .Fixed(inner), h: .Hug }) { mut v =>
+            kit.line(l, mut v, "name", n.surface, 13.0, kit.ink(l), inner, look.MONO)
+            if n.line != "" { kit.line(l, mut v, "line", n.line, kit.SMALL, kit.dim(l), inner) }
+        }
+    }
+    v.on_click(tag(at, .Card(n.surface.clone())))
+    v.describe(0, n.surface)
+    kit.tip(l, s.kit, mut v, if n.tip == "" { n.surface } else { n.tip })
+}
+
+// ---- the reader: a model session that reads along
+
+fn reader_row(s: views.Model, at: views.At, r: client.signal.Reader, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    views.work.card(l, mut v, "reader-row") { mut v =>
+        let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
+        v.row("reader", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(views.work.row_tall(l, true)), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0), style: ground }) { mut v =>
+            views.work.mark(s, mut v, reader_mark(r))
+            views.work.two_lines(l, mut v, r.called, false, r.line(), w - 2.0 - 24.0 - 52.0)
+            kit.icon(l, mut v, "goes", .GoNext, 16.0, kit.dim(l))
+        }
+        v.on_click(tag(at, .Reader(true)))
+        v.describe(0, "${r.called}: ${r.line()}")
+    }
+}
+
+fn head(s: views.Model, mut v: ui.View<views.Msg>, w: f32, title: str, tip: str, move back: views.Msg) {
+    let l = s.look
+    v.row("head", ui.Box { w: .Fixed(w), h: .Fixed(views.work.HEAD), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, small: true, w: views.work.WIDE, tip: tip.clone() }, move back)
+        views.work.two_lines(l, mut v, title, false, "", w - 16.0 - views.work.WIDE - 6.0)
+    }
+}
+
+/// Its row as its header, back at the end, and its chat set into the panel as a subagent's is.
+fn reader_page(s: views.Model, at: views.At, r: client.signal.Reader, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let line = r.line()
+    let tall = std.num.max<f32>(views.work.HEAD, views.work.row_tall(l, line != ""))
+    v.row("head", ui.Box { w: .Fixed(room.w), h: .Fixed(tall), gap: 6.0, align: .Center, pad: ui.Insets { left: 15.0, top: 0.0, right: 21.0, bottom: 0.0 } }) { mut v =>
+        views.work.mark(s, mut v, reader_mark(r))
+        v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
+        views.work.two_lines(l, mut v, r.called, false, line, room.w - 36.0 - 16.0 - 12.0 - views.work.WIDE - 6.0)
+        views.work.small(s, mut v, "back", .GoPrevious, words.signal.all_names(), tag(at, .Reader(false)))
+    }
+    let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let w = room.w - 8.0 - 24.0
+    v.col("square", ui.Box { w: .Fixed(room.w), h: .Fixed(std.num.max<f32>(room.h - tall, 20.0)), pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+            v.scroll("reader-chat", ui.Box { h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+                v.col("lines", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v => for i in 0..r.lines.len() { reader_line(l, mut v, "line ${i}", r.lines[i], w) } }
+            }
+        }
+    }
+}
+
+/// The reader's chat, for what scrolls it.
+fn reader_chat(at: views.At) -> ui.Id { views.place(at, .Signal).child("page").child("square").child("frame").child("reader-chat") }
+
+fn reader_line(l: look.Look, mut v: ui.View<views.Msg>, key: str, x: client.signal.Line, w: f32) {
+    match x.kind {
+        .Part | .Done => views.work.wrapped(l, mut v, key, x.text, kit.SMALL, kit.dim(l), w)
+        .Refused => v.row(key, ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => views.work.wrapped(l, mut v, "said", x.text, kit.SMALL, l.c.warning_color, w - 10.0) }
+        .Said => views.work.wrapped(l, mut v, key, x.text, kit.TEXT, kit.ink(l), w)
+        .Names => v.row(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fill, style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) })
+            v.col("names", ui.Box { w: .Fixed(w - 20.0), h: .Hug, gap: 2.0 }) { mut v =>
+                let lines = x.text.split("\n")
+                for j in 0..lines.len() { views.work.wrapped(l, mut v, "said ${j}", lines[j], kit.SMALL, kit.ink(l), w - 20.0) }
+            }
+        }
+    }
+}

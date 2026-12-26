@@ -1,0 +1,36 @@
+/// A box's draft, as its host keeps it: what's written in a box and not sent, the same on every app that shows it. The last
+/// write wins. One written before the draft's last send (its epoch's less) isn't kept, so what was sent never comes back into
+/// the box; a send empties it and starts the next epoch, once however often it's told.
+namespace daemon
+
+pub enum DraftKept {
+    /// The draft as it is now; `new`: it's to be kept and the other apps told.
+    Saved { draft: str, new: bool }
+    /// Written before the last send: the draft as it is.
+    Stale { draft: str }
+    TooLong
+}
+
+/// `was`: the draft kept now (a ChatDraft, "" for none); `asked`: a draft_save.
+pub fn save_draft(was: str, asked: std.json.Cursor, now: f64) -> DraftKept {
+    let text = text_at(asked, "text")
+    if shorten(text, daemon.constants.DRAFT_CHARS_MAX.to_u64()).len < text.len { return .TooLong }
+    let old = if was == "" { "{\"text\":\"\",\"rev\":0}" } else { was.clone() }
+    let c = cursor(old)
+    let epoch = int_at(c, "epoch")
+    let sent = opt_text(asked, "sent")
+    let sent_was = opt_text(c, "sent")
+    if sent is .Some(_) && sent == sent_was { return .Saved { draft: old, new: false } }
+    let at = int_at(asked, "epoch")
+    if at < epoch { return .Stale { draft: old } }
+    let sends = sent is .Some(_)
+    let f = Fields.new()
+    f.text("text", if sends { "" } else { text })
+    f.int("rev", int_at(c, "rev") + 1)
+    f.int("epoch", at + (if sends { 1i64 } else { 0i64 }))
+    let id = (sent ?? "").clone()
+    f.opt_text("sent", if id != "" { .Some(id) } else { sent_was })
+    f.opt_text("head", if opt_text(asked, "head") is .Some(head) { .Some(shorten(head, 64)) } else { .None })
+    f.num("at", now)
+    .Saved { draft: f.finish(), new: true }
+}

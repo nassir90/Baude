@@ -1,0 +1,135 @@
+/// Record's notebooks on any host, for an agent outside the apps (`baude-daemon mcp`): what they are, their pages, and the
+/// edits it proposes, which wait on the notebook's host for the user to accept or reject in Record.
+namespace daemon.tools
+
+/// A notebook's name as it's shown.
+fn notebook_name(nb: std.json.Value) -> str {
+    let name = std.text.join(daemon.words_of(daemon.js.text_in(nb, "name")), " ")
+    if name == "" { "Untitled" } else { name }
+}
+
+/// The names of a notebook's pages, in the order of their bytes.
+fn page_names(nb: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if daemon.js.at(nb, "pages") is .Some(.Object { keys, .. }) { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out.sort_by { (x: str, y: str) -> Ordering => std.Ord.cmp(x, y) }
+    out
+}
+
+fn short_page(name: str) -> str {
+    let own = if daemon.last_place_of(name, ":") is .Some(at) { name[at + 1..name.len].clone() } else { name.clone() }
+    if own == "" { name.clone() } else { own }
+}
+
+/// The page a name means: its name, any case, or its own name past its parents'.
+pub fn page_named(pages: Vec<str>, given: str) -> Option<str> {
+    let name = daemon.trimmed(given).to_owned()
+    if pages.contains(name) { return .Some(name) }
+    let lower = std.text.lower(name)
+    let any: Vec<str> = []
+    let own: Vec<str> = []
+    for p in pages {
+        if std.text.lower(p) == lower { any.push(p.clone()) }
+        if std.text.lower(short_page(p)) == lower { own.push(p.clone()) }
+    }
+    if any.len() == 1 { return .Some(any[0].clone()) }
+    if own.len() == 1 { return .Some(own[0].clone()) }
+    .None
+}
+
+/// Home first, then by name in any case.
+pub fn sorted_pages(pages: Vec<str>) -> Vec<str> {
+    let out = pages.clone()
+    out.sort_by { (x: str, y: str) -> Ordering =>
+        if x == "Home" || y == "Home" { return if x == y { Ordering.Equal } else if x == "Home" { Ordering.Less } else { Ordering.Greater } }
+        std.Ord.cmp(std.text.lower(x), std.text.lower(y))
+    }
+    out
+}
+
+fn edit_said(e: std.json.Value) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("id", member(e, "id")), ("page", member(e, "page")), ("old_text", member(e, "old")), ("new_text", member(e, "new"))]
+    if daemon.js.some(e, "by") is .Some(by) { m.push(("by", by.to_owned())) }
+    if daemon.js.text_in(e, "status") != "pending" { m.push(("status", member(e, "status"))) }
+    if daemon.js.flag_in(e, "gone") { m.push(("note", daemon.js.s("what it replaces isn't on the page any more: revise its old_text, or withdraw it"))) }
+    daemon.js.obj(move m)
+}
+
+/// An edit as proposing, revising and withdrawing one say it.
+fn edit_answer(got: std.json.Value) -> std.json.Value {
+    let e = member(got, "edit")
+    let id = daemon.js.text_in(e, "id")
+    let took = [daemon.js.said(x) for x in items_of(got, "took_in")]
+    let words = "Edit $id is taken back."
+    if daemon.js.text_in(e, "status") == "pending" {
+        let joined = if took.len() == 0 { "" } else { " It took in ${std.text.join(took, ", ")}, now taken back." }
+        words = "Edit $id waits on ${daemon.js.text_in(e, "page")} for the user to accept or reject in Record; nothing is written until they accept (list_edits with all says which).$joined"
+    }
+    let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s(id)), ("page", member(e, "page")), ("status", member(e, "status")), ("text", daemon.js.s(words))]
+    if took.len() > 0 { m.push(("took_in", daemon.js.texts(took))) }
+    daemon.js.obj(move m)
+}
+
+fn notebook_call(c: Call) -> Said needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let name: view str = c.tool
+    let notebook = given_text(a, "notebook")?
+    let page = given_text(a, "page")?
+    let id = given_text(a, "id")?
+    let old = given_text(a, "old_text")?
+    let new = given_text(a, "new_text")?
+    let all = given_flag(a, "all")?
+    let at = where_is(c, text(a, "host"))?
+    if one_of(name, ["propose_edit", "revise_edit", "withdraw_edit"]) {
+        let m: Vec<(str, std.json.Value)> = [("notebook", daemon.js.s(needed(notebook, "notebook")?))]
+        if name == "propose_edit" { m.push(("page", daemon.js.s(needed(page, "page")?))) } else { m.push(("id", daemon.js.s(needed(id, "id")?))) }
+        if name != "withdraw_edit" {
+            m.push(("new_text", daemon.js.s(needed(new, "new_text")?)))
+            maybe_text(mut m, "old_text", old)
+            m.push(("by", daemon.js.s(c.setup.agent ?? "")))
+        }
+        let which = if name == "propose_edit" { "edit_propose" } else if name == "revise_edit" { "edit_revise" } else { "edit_withdraw" }
+        return told_json(edit_answer(ask_for(c, at, op(which, move m), "EditReply", 30.0)?))
+    }
+    if name == "list_edits" {
+        let got = edits(c, at, notebook, page, all)?
+        let m: Vec<(str, std.json.Value)> = [("notebook", daemon.js.s_or_null(notebook)), ("waiting", daemon.js.list([edit_said(e) for e in items_of(got, "edits")]))]
+        if all == .Some(true) { m.push(("decided", daemon.js.list([edit_said(e) for e in items_of(got, "decided")]))) }
+        return told_json(daemon.js.obj(move m))
+    }
+    let got = ask_for(c, at, op("notes", []), "NotesReply", 60.0)?
+    if daemon.js.opt_text(got, "error") is .Some(e) { fail Fail { text: e } }
+    let books = items_of(got, "notebooks")
+    if name == "list_notebooks" {
+        let listed = daemon.js.list([daemon.js.obj([("name", daemon.js.s(notebook_name(b))), ("pages", daemon.js.n(page_names(b).len()))]) for b in books])
+        return told_json(daemon.js.obj([("host", daemon.js.s_or_null(named(c, at).name)), ("notebooks", listed)]))
+    }
+    let nb = notebook_named(books, notebook ?? "")?
+    let pages = page_names(nb)
+    let texts = member(nb, "pages")
+    if name == "list_pages" {
+        let listed = daemon.js.list([daemon.js.obj([("page", daemon.js.s(p)), ("chars", daemon.js.n(chars(daemon.js.text_in(texts, p))))]) for p in sorted_pages(pages)])
+        return told_json(daemon.js.obj([("notebook", daemon.js.s(notebook_name(nb))), ("pages", listed)]))
+    }
+    if name != "read_page" { fail Fail { text: "no tool $name" } }
+    let asked = page ?? ""
+    let .Some(found) = page_named(pages, asked) else { fail Fail { text: "There's no page ${daemon.debug(asked)} in ${notebook_name(nb)}: list_pages lists them." } }
+    let waiting = edits(c, at, .Some(daemon.js.text_in(nb, "id")), .Some(found.clone()), .None)?
+    told_json(daemon.js.obj([("notebook", daemon.js.s(notebook_name(nb))), ("page", daemon.js.s(found)), ("text", member(texts, found)),
+        ("edits_waiting", daemon.js.list([edit_said(e) for e in items_of(waiting, "edits")]))]))
+}
+
+fn edits(c: Call, at: Where, notebook: Option<str>, page: Option<str>, all: Option<bool>) -> std.json.Value needs { Hands } fails { Fail } {
+    let m: Vec<(str, std.json.Value)> = []
+    maybe_text(mut m, "notebook", notebook)
+    maybe_text(mut m, "page", page)
+    if all is .Some(x) { m.push(("all", daemon.js.b(x))) }
+    ask_for(c, at, op("edits", move m), "EditsReply", 30.0)?
+}
+
+fn notebook_named(books: Vec<std.json.Value>, given: str) -> std.json.Value fails { Fail } {
+    let name = std.text.join(daemon.words_of(given), " ")
+    for b in books { if daemon.js.text_in(b, "id") == name { return b.clone() } }
+    for b in books { if std.text.lower(notebook_name(b)) == std.text.lower(name) { return b.clone() } }
+    fail Fail { text: "There's no notebook ${daemon.debug(name)}: list_notebooks lists them." }
+}

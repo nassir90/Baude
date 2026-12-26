@@ -1,0 +1,174 @@
+/// A form an ask or a task carries: its fields checked as they're taken, the values given for them made their types', and
+/// how they're said to a model.
+namespace daemon.bots
+
+/// The fields a form has, at most.
+const FIELDS_MOST: u64 = 30
+/// Characters of a form's text.
+const FIELD_TEXT_MOST: u64 = 20000
+
+/// A form's values, by its fields' names in their order: each as JSON (true, 5, "a text").
+@derive(Eq) pub struct Values { pub all: Vec<(str, str)> = [] }
+
+pub fn Values.get(v: Values, name: str) -> Option<str> { if v.all.find_index(|x| x.0 == name) is .Some(i) { .Some(v.all[i].1.clone()) } else { .None } }
+
+pub fn Values.set(mut v: Values, name: str, json: str) {
+    v.all.retain(|x| x.0 != name)
+    let at = v.all.find_index(|x| x.0.cmp(name) == .Greater) ?? v.all.len()
+    let _ = try { v.all.insert(at, (name.clone(), json.clone()))? } catch { NotFound => () }
+}
+
+pub fn Values.json(v: Values) -> str { let f = daemon.Fields.new(); for x in v.all { f.raw(x.0, x.1) }; f.finish() }
+
+pub fn Values.read(c: std.json.Cursor) -> Values {
+    let v = Values {}
+    if !daemon.is_object(c) { return v }
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) { v.set(daemon.key_of(x), daemon.raw_of(x.value)) }
+    v
+}
+
+/// A value as text: a text itself, anything else as JSON has it.
+pub fn said_value(json: str) -> str { let c = daemon.cursor(json); daemon.as_text(c) ?? json.clone() }
+
+pub fn field_name(name: str) -> bool {
+    if name.len == 0 || name.len > 40 || std.text.is_ascii_digit(name.byte(0)) { return false }
+    for i in 0..name.len { if !(std.text.is_ascii_alnum(name.byte(i)) || name.byte(i) == 95) { return false } }
+    true
+}
+
+/// A form's field as an ask or a task takes it, read from any JSON; or what's wrong with it.
+pub fn clean_field(c: std.json.Cursor) -> wire.TaskField fails { daemon.Said } {
+    let name = daemon.opt_text(c, "name") ?? ""
+    if !field_name(name) { fail daemon.Said { text: "a form field needs a name (letters, digits, _)" } }
+    let kind: wire.TaskFieldType = match daemon.opt_text(c, "type") ?? "" { "number" => .Number, "bool" => .Bool, "choice" => .Choice, _ => .Text }
+    let out = wire.TaskField { name: name.clone(), r#type: kind }
+    let label = daemon.tidy(daemon.opt_text(c, "label") ?? "", 80)
+    if label != "" { out.label = .Some(label) }
+    if kind is .Choice {
+        if daemon.field(c, "choices") is .Some(list) {
+            let it = list
+            if daemon.kind_of(it) is .Array {
+                while daemon.next_of(mut it) is .Some(x) {
+                    if out.choices.len() == 50 { break }
+                    match daemon.kind_of(x) {
+                        .Str => out.choices.push(daemon.shorten(daemon.as_text(x) ?? "", 80))
+                        .Number => out.choices.push(daemon.shorten(daemon.raw_of(x), 80))
+                        .Bool => out.choices.push(if daemon.truthy(x) { "True" } else { "False" })
+                        .Null | .Array | .Object => {}
+                    }
+                }
+            }
+        }
+        if out.choices.len() == 0 { fail daemon.Said { text: "${name}: a choice needs its choices" } }
+    }
+    if daemon.truthy_at(c, "required") { out.required = .Some(true) }
+    if daemon.node_at(c, "default") is .Some(d) { out.r#default = .Some(coerce(out, d)?) }
+    out
+}
+
+/// A form's fields, each cleaned.
+pub fn clean_form(c: std.json.Cursor) -> Vec<wire.TaskField> fails { daemon.Said } {
+    let out: Vec<wire.TaskField> = []
+    if !(daemon.kind_of(c) is .Array) { return out }
+    let it = c
+    while daemon.next_of(mut it) is .Some(x) { out.push(clean_field(x)?) }
+    if out.len() > FIELDS_MOST { fail daemon.Said { text: "a form has ${FIELDS_MOST} fields at most" } }
+    out
+}
+
+pub fn form_json(form: Vec<wire.TaskField>) -> str {
+    let o = "["
+    for i in 0..form.len() { if i > 0 { o.push(",") }; o.push(form[i].write()) }
+    o.push("]")
+    o
+}
+
+/// Plain digits (12, -1.5, .5, 2e3), a whole one without its fraction; "" for anything else.
+pub fn number_of(given: str) -> str {
+    let text = daemon.trimmed(given)
+    let at: u64 = if text.starts_with("+") || text.starts_with("-") { 1 } else { 0 }
+    let whole = digits_from(text, mut at)
+    let part: u64 = 0
+    if at < text.len && text.byte(at) == 46 { at += 1; part = digits_from(text, mut at) }
+    if whole + part == 0 { return "" }
+    if at < text.len && (text.byte(at) == 101 || text.byte(at) == 69) {
+        at += 1
+        if at < text.len && (text.byte(at) == 43 || text.byte(at) == 45) { at += 1 }
+        if digits_from(text, mut at) == 0 { return "" }
+    }
+    if at != text.len { return "" }
+    let n: f64 = std.num.parse_f64(text) ?? 0.0 / 0.0
+    if n != n || n - n != 0.0 { return "" }
+    if n.to_i64().to_f64() == n && n < 9007199254740992.0 && n > -9007199254740992.0 { return "${n.to_i64()}" }
+    daemon.num(n)
+}
+
+priv fn digits_from(text: str, mut at: u64) -> u64 {
+    let from = at
+    while at < text.len && std.text.is_ascii_digit(text.byte(at)) { at += 1 }
+    at - from
+}
+
+/// A value, any JSON somebody typed for it, as its field takes it (JSON too), or what's wrong.
+pub fn coerce(f: wire.TaskField, given: std.json.Cursor) -> str fails { daemon.Said } {
+    let kind = daemon.kind_of(given)
+    match f.r#type {
+        .Number => {
+            let n = if kind is .Bool { "" } else { number_of(daemon.as_text(given) ?? daemon.raw_of(given)) }
+            if n == "" { fail daemon.Said { text: "${f.name} is a number" } }
+            n
+        }
+        .Bool => {
+            let said = std.text.lower(daemon.as_text(given) ?? daemon.raw_of(given))
+            if said == "true" || said == "yes" || said == "1" || said == "on" { "true" }
+            else if said == "false" || said == "no" || said == "0" || said == "off" || said == "" { "false" }
+            else { fail daemon.Said { text: "${f.name} is true or false" } }
+        }
+        .Text | .Choice | .Unknown => {
+            let text = if kind is .Null { "" } else { daemon.as_text(given) ?? daemon.raw_of(given) }
+            if f.r#type is .Choice && !f.choices.contains(text) { fail daemon.Said { text: "${f.name} is one of ${std.text.join(f.choices, ", ")}" } }
+            daemon.quoted(daemon.shorten(text, FIELD_TEXT_MOST))
+        }
+    }
+}
+
+/// The values of an answer to a form (an object of its fields, or that as text), or everything that's wrong with it.
+pub fn answered(given: std.json.Cursor, form: Vec<wire.TaskField>) -> Values fails { daemon.Said } {
+    let inner = daemon.as_text(given) ?? ""
+    let got = if inner != "" && daemon.is_json(inner) { daemon.cursor(inner) } else { given }
+    if !daemon.is_object(got) { fail daemon.Said { text: "the answer isn't an object of the form's fields" } }
+    let out = Values {}
+    let wrong: Vec<str> = []
+    for f in form {
+        let must = f.required ?? false
+        let .Some(v) = daemon.field(got, f.name) else { if must { wrong.push("${f.name} is missing") }; continue }
+        try {
+            let took = coerce(f, v)?
+            if must && took == "\"\"" { wrong.push("${f.name} is required: it can't be empty") }
+            out.set(f.name, took)
+        } catch { daemon.Said { text } => wrong.push(text) }
+    }
+    let it = got
+    while daemon.next_field(mut it) is .Some(x) {
+        let k = daemon.key_of(x)
+        if !form.any(|f| f.name == k) { wrong.push("${k} isn't one of the form's fields") }
+    }
+    if wrong.len() > 0 { fail daemon.Said { text: std.text.join(wrong, "; ") } }
+    out
+}
+
+/// A field as a model's told it.
+pub fn field_said(f: wire.TaskField) -> str {
+    let kind = match f.r#type {
+        .Choice => "one of ${std.text.join([daemon.quoted(c) for c in f.choices], ", ")}"
+        .Number => "a number"
+        .Bool => "true or false"
+        .Text | .Unknown => "text"
+    }
+    let out = "- ${f.name}: ${kind}"
+    let label = f.label ?? ""
+    if label != "" { out.push(" (${label})") }
+    if f.required ?? false { out.push(" (required)") }
+    out
+}

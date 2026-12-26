@@ -1,0 +1,35 @@
+namespace daemon_tests
+
+test "a line is read where it lies, whatever its fields are" {
+    let c = daemon.cursor("{\"a\":\"x\",\"n\":7,\"f\":1.5,\"none\":null,\"list\":[\"p\",1,\"q\"],\"in\":{\"b\":true},\"empty\":[]}")
+    assert daemon.text_at(c, "a") == "x"
+    assert daemon.text_at(c, "n") == ""
+    assert daemon.int_at(c, "n") == 7
+    assert daemon.opt_int(c, "f").is_none()
+    assert daemon.num_at(c, "f") == 1.5
+    assert daemon.field(c, "none").is_some()
+    assert daemon.node_at(c, "none").is_none()
+    assert daemon.texts_at(c, "list") == ["p", "q"]
+    assert daemon.raw_at(c, "in") == "{\"b\":true}"
+    assert daemon.truthy_at(c, "in")
+    assert !daemon.truthy_at(c, "empty")
+    assert !daemon.truthy_at(c, "none")
+    assert daemon.field(daemon.cursor("[1]"), "a").is_none()
+}
+
+test "numbers are written as the files have them" {
+    assert daemon.num(1.0) == "1.0"
+    assert daemon.num(1735100000.25) == "1735100000.25"
+    assert daemon.num(0.0 / 0.0) == "0"
+}
+
+test "an object's fields are set and dropped, the rest as they were" {
+    let o = "{\"a\":1.50,\"b\":{\"c\":\"\\u00e9\"},\"d\":[]}"
+    assert daemon.set_field(o, "a", "2") == "{\"a\":2,\"b\":{\"c\":\"\\u00e9\"},\"d\":[]}"
+    assert daemon.set_field(o, "z", "null") == "{\"a\":1.50,\"b\":{\"c\":\"\\u00e9\"},\"d\":[],\"z\":null}"
+    assert daemon.without_field(o, "b") == "{\"a\":1.50,\"d\":[]}"
+    assert daemon.set_path("{\"r\":{\"id\":1,\"s\":2}}", ["r", "id"], "\"x\"") == "{\"r\":{\"id\":\"x\",\"s\":2}}"
+    assert daemon.set_path("{}", ["r", "id"], "1") == "{\"r\":{\"id\":1}}"
+    assert daemon.pretty("{\"a\":[1,2],\"b\":{},\"c\":[]}") == "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": {},\n  \"c\": []\n}"
+    assert daemon.raw_at(daemon.cursor(daemon.pretty("{\"a\":{\"b\":\"x\\n  y\",\"c\":[1,2]}}")), "a") == "{\"b\": \"x\\n  y\",\"c\": [1,2]}"
+}

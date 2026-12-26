@@ -1,0 +1,30 @@
+/// The notes Baude saved on this computer, as Ongoing Feedback lists them.
+namespace client_tests
+
+priv fn a_saved(folder: str, said: str, more: str = "") -> str { "{\"folder\":\"/n/${folder}\",\"text\":\"# Feedback 2026-12-25 14:05\\n\\n${said}\\n\\n## Context\\n\\nx\",\"at\":5,\"captures\":[\"/n/${folder}/capture-1.png\"]${more}}" }
+
+priv fn filed_as(n: u64, repo: str) -> str { ",\"issue\":{\"number\":${n},\"url\":\"https://example.test/${n}\"${repo}}" }
+
+test "a note saved on this computer is read as it was written" {
+    let z = client.Zone { shifts: [client.Shift { since: 0, offset: 3600 }], h24: true }
+    let all = client.saved_notes("{\"notes\":[${a_saved("a", "# The list jumps\\nwhen I scroll")},${a_saved("b", "(no text)", ",\"resolution\":\" \",\"resolved\":9")}]}", z)
+    assert all.len() == 2
+    assert z.stamp(all[0].at) == "2026-12-25 14:05"
+    let fixes = client.Fixes {}.all([], all)
+    assert fixes[0].title == "The list jumps"
+    assert fixes[0].body == "when I scroll"
+    assert fixes[0].status == client.FIX_SAVED && fixes[0].captures == 1
+    assert all[1].text == ""
+    assert fixes[1].status == client.FIX_RESOLVED
+    assert !fixes[1].ongoing()
+}
+
+test "a note filed as an issue goes with it, one filed where it can't be read stands by itself" {
+    let x = a_list([an_issue(7, "open", 10, "")], true)
+    let notes = client.saved_notes("{\"notes\":[${a_saved("a", "one", filed_as(7, ""))},${a_saved("b", "two", filed_as(7, ",\"repo\":\"else/where\""))},${a_saved("c", "three")}]}", client.Zone {})
+    let all = x.all([], notes)
+    assert std.text.join([f.key.clone() for f in all], " ") == "7 /n/c /n/b"
+    assert all[0].notes.len() == 1 && all[0].captures == 1
+    assert all[2].status == client.FIX_FILED
+    assert x.hint(all[2]) == words.fixes.filed_unreadable()
+}

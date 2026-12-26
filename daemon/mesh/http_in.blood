@@ -1,0 +1,241 @@
+/// The requests of what runs here to other members' models, as HTTP has them, and where each goes: pure functions, that
+/// proxy.blood gives what comes on its connections.
+namespace daemon.mesh
+
+/// A request's body, at most (it's carried whole, base64, in one message).
+const ASK_BODY_MAX: u64 = 268435456
+/// Its first line and headers, at most.
+const ASK_HEAD_MAX: u64 = 65536
+
+/// A request's first line and headers, their names as they came.
+struct AskHead { method: str = "", path: str = "", old: bool = false, headers: Vec<(str, str)> = [] }
+
+fn AskHead.header(a: AskHead, name: str) -> Option<str> {
+    let low = std.text.lower(name)
+    for h in a.headers { if std.text.lower(h.0) == low { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// Where a request's headers end in what's come: how many bytes they and the blank line are.
+fn head_end(b: [u8]) -> Option<u64> {
+    let i: u64 = 0
+    while i + 1 < b.len {
+        if b[i] == '\n' && b[i + 1] == '\n' { return .Some(i + 2) }
+        if b[i] == '\n' && b[i + 1] == '\r' && i + 2 < b.len && b[i + 2] == '\n' { return .Some(i + 3) }
+        i += 1
+    }
+    .None
+}
+
+/// It read, None for what's no request of HTTP/1.
+fn AskHead.read(text: str) -> Option<AskHead> {
+    let lines = std.text.split(text, "\n")
+    let first = std.text.split(lines[0].trim_end().clone(), " ")
+    if first.len() != 3 || first[0] == "" || !first[2].starts_with("HTTP/1.") { return .None }
+    let a = AskHead { method: first[0].clone(), path: first[1].clone(), old: first[2] == "HTTP/1.0" }
+    // (a proxy's way to ask: with the host before the path)
+    if a.path.starts_with("http://") { let rest = a.path[7..a.path.len].clone(); a.path = if daemon.place_of(rest, "/") is .Some(i) { rest[i..rest.len].clone() } else { "/" } }
+    if !a.path.starts_with("/") { return .None }
+    for i in 1..lines.len() {
+        let line = lines[i].trim_end().clone()
+        if line == "" { continue }
+        let at = daemon.place_of(line, ":")?
+        if at == 0 || line.byte(at - 1) == ' ' { return .None }
+        a.headers.push((line[0..at].clone(), line[at + 1..line.len].trim().clone()))
+    }
+    .Some(move a)
+}
+
+/// A body as it comes: so many bytes, or in chunks till one of none.
+struct AskBody { left: u64 = 0, chunked: bool = false, whole: bool = false, got: std.bytes.Bytes }
+
+enum BodyRead { More, Whole, TooBig, Bad }
+
+/// The body a request says it has.
+fn AskBody.of(a: AskHead) -> Option<AskBody> {
+    let coding = std.text.lower(a.header("Transfer-Encoding") ?? "")
+    if coding != "" { return if coding == "chunked" { .Some(AskBody { chunked: true, got: std.bytes.Bytes.new() }) } else { .None } }
+    let .Some(said) = a.header("Content-Length") else { return .Some(AskBody { whole: true, got: std.bytes.Bytes.new() }) }
+    let n = try { std.num.parse_u64(said)? } catch { _ => return .None }
+    .Some(AskBody { left: n, whole: n == 0, got: std.bytes.Bytes.new() })
+}
+
+/// What's come of it taken out of `from`.
+fn AskBody.take(mut b: AskBody, mut from: std.bytes.Bytes) -> BodyRead {
+    if b.whole { return .Whole }
+    if !b.chunked {
+        if b.left + b.got.len() > ASK_BODY_MAX { return .TooBig }
+        let n = std.num.min(b.left, from.len())
+        b.got.push_bytes(from.view_range(0, n))
+        from.consume(n)
+        b.left -= n
+        b.whole = b.left == 0
+        return if b.whole { .Whole } else { .More }
+    }
+    loop {
+        // (a chunk's bytes, then its line's end)
+        if b.left > 0 {
+            let n = std.num.min(b.left, from.len())
+            // (the last two are its line's end)
+            let of_it = if b.left > 2 { std.num.min(n, b.left - 2) } else { 0u64 }
+            b.got.push_bytes(from.view_range(0, of_it))
+            from.consume(n)
+            b.left -= n
+            if b.got.len() > ASK_BODY_MAX { return .TooBig }
+            if b.left > 0 { return .More }
+        }
+        let all = from.view_of()
+        let .Some(end) = first_of(all, '\n') else { return if all.len > 1024 { .Bad } else { .More } }
+        let line = std.text.from_utf8_lossy(all[0..end]).trim().clone()
+        let size = if daemon.place_of(line, ";") is .Some(i) { line[0..i].trim().clone() } else { line.clone() }
+        let .Some(n) = hex_number(size) else { return .Bad }
+        if n > ASK_BODY_MAX { return .TooBig }
+        from.consume(end + 1)
+        if n == 0 { b.whole = true; return .Whole }
+        b.left = n + 2
+    }
+}
+
+fn first_of(b: [u8], what: u8) -> Option<u64> {
+    for i in 0..b.len { if b[i] == what { return .Some(i) } }
+    .None
+}
+
+fn hex_number(s: str) -> Option<u64> {
+    if s == "" || s.len > 12 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len {
+        let c = s.byte(i)
+        let d: u8 = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { return .None }
+        n = n * 16 + d.to_u64()
+    }
+    .Some(n)
+}
+
+/// The namespace a member's Ollama models have at /v2/ (the proxy's key's mark for it, so what doesn't know the key can't
+/// name one).
+fn namespace_of(key: str, member: str) -> str { "m${std.enc.hex_str(std.crypto.sha256("$key/$member"))[0..24]}" }
+
+/// Whether two are the same, in as long for any two of a length.
+fn same_text(a: str, b: str) -> bool {
+    if a.len != b.len { return false }
+    let d: u8 = 0
+    for i in 0..a.len { d = d | (a.byte(i) ^ b.byte(i)) }
+    d == 0
+}
+
+/// A provider's id: a word, or two with a slash between (openai/<endpoint>).
+fn is_provider_id(s: str) -> bool {
+    let words = std.text.split(s, "/")
+    if words.len() > 2 || s.contains("..") { return false }
+    for w in words {
+        if w.len == 0 || w.len > 64 { return false }
+        for i in 0..w.len {
+            let c = w.byte(i)
+            let plain = c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+            if !plain && (i == 0 || c != '_' && c != '.' && c != ':' && c != '-') { return false }
+        }
+    }
+    true
+}
+
+/// %XX as the bytes they are.
+fn url_plain(s: str) -> str {
+    let o: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len {
+        if s.byte(i) == '%' && i + 3 <= s.len {
+            if hex_number(s[i + 1..i + 3]) is .Some(n) { o.push(n.to_u8()); i += 3; continue }
+        }
+        o.push(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(o.view_of())
+}
+
+/// Where a request goes: to a member, as `op` with these fields (its body is `infer`'s last); or nowhere, and why.
+/// `space`: the /v2/ namespace it came by, which what it's told to look at next is given in too.
+enum AskTo {
+    Member { member: str, fields: str, space: str, body: bool }
+    Nowhere { status: i64, why: str }
+}
+
+fn ask_to(a: AskHead, key: str, members: Vec<str>) -> AskTo {
+    let reads = a.method == "GET" || a.method == "HEAD"
+    if !reads && a.method != "POST" { return .Nowhere { status: 405, why: "GET, HEAD or POST" } }
+    // (its query kept, as it was asked: the member checks the path)
+    let parts = std.text.split(a.path, "/")
+    let part = [(if i < parts.len() { parts[i].clone() } else { "" }) for i in 0..5]
+    let from = [(if i < parts.len() { let left: Vec<str> = [parts[j].clone() for j in i..parts.len()]; std.text.join(left, "/") } else { "" }) for i in 0..5]
+    if part[1] == "v2" && reads {
+        // (this machine's Ollama pulling a member's model: no key, the namespace says whose)
+        for m in members {
+            if !same_text(namespace_of(key, m), part[2]) { continue }
+            let path = "/v2/library/${part[3]}${if from[4] == "" { "" } else { "/${from[4]}" }}"
+            return .Member { member: m.clone(), fields: "\"op\":\"files\",\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted(path)},\"headers\":${headers_kept(a, ["Range", "Accept"])}", space: part[2].clone(), body: false }
+        }
+        return .Nowhere { status: 404, why: "not a member's models" }
+    }
+    let said = (a.header("Authorization") ?? "").clone()
+    let given = if said.starts_with("Bearer ") { said[7..said.len].trim().clone() } else { said.trim().clone() }
+    if given == "" { given = (a.header("x-api-key") ?? "").clone() }
+    if !same_text(given, key) { return .Nowhere { status: 401, why: "not this proxy's key" } }
+    if part[1] == "files" && parts.len() >= 4 && daemon.is_id(part[2]) && reads {
+        return .Member { member: part[2].clone(), fields: "\"op\":\"files\",\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted("/${from[3]}")},\"headers\":${headers_kept(a, ["Range"])}", space: "", body: false }
+    }
+    let provider = url_plain(part[3])
+    if parts.len() < 4 || part[1] != "mesh" || !daemon.is_id(part[2]) || !is_provider_id(provider) { return .Nowhere { status: 404, why: "not a member's provider: /mesh/<member>/<provider>/..." } }
+    .Member { member: part[2].clone(), fields: "\"op\":\"infer\",\"provider\":${wire.quoted(provider)},\"method\":${wire.quoted(a.method)},\"path\":${wire.quoted("/${from[4]}")},\"headers\":${headers_kept(a, ["Content-Type", "Accept"])}", space: "", body: true }
+}
+
+fn headers_kept(a: AskHead, names: Vec<str>) -> str {
+    let f = daemon.Fields.new()
+    for n in names { if a.header(n) is .Some(v) { f.text(n, v) } }
+    f.finish()
+}
+
+fn status_words(status: i64) -> str {
+    match status {
+        200 => "OK", 206 => "Partial Content", 301 => "Moved Permanently", 302 => "Found", 304 => "Not Modified", 307 => "Temporary Redirect", 400 => "Bad Request", 401 => "Unauthorized"
+        403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 413 => "Payload Too Large", 416 => "Range Not Satisfiable", 429 => "Too Many Requests"
+        500 => "Internal Server Error", 502 => "Bad Gateway", 503 => "Service Unavailable", _ => "Status"
+    }
+}
+
+/// An answer that's an error of the proxy's own.
+fn refusal_page(status: i64, why: str) -> str {
+    let body = "{\"error\":{\"message\":${wire.quoted(why)}}}"
+    "HTTP/1.1 $status ${status_words(status)}\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: ${body.len}\r\n\r\n$body"
+}
+
+/// An answer's beginning, from the member's infer_head: the status and the headers that are kept. In chunks, but for a HEAD
+/// (its length is the file's) and a client of before them.
+fn answer_head(c: std.json.Cursor, asks_head: bool, old: bool, space: str, port: u64) -> str {
+    let said = daemon.opt_int(c, "status") ?? 502
+    let status = if said >= 100 && said <= 999 { said } else { 502 }
+    let o = "HTTP/1.1 $status ${status_words(status)}\r\nconnection: close\r\n"
+    if daemon.node_at(c, "headers") is .Some(all) {
+        let it = all
+        while daemon.next_field(mut it) is .Some(f) {
+            let name = daemon.key_of(f)
+            let value = daemon.as_text(f.value) ?? daemon.raw_of(f.value)
+            let kept = name == "Content-Type" || name == "Content-Range" || name == "Accept-Ranges" || name == "Location" || name == "Content-Length" && asks_head
+            if !kept || value.contains("\r") || value.contains("\n") { continue }
+            // (127.0.0.1 by another name: Ollama follows a redirect to the host it asked, and stops only at one elsewhere)
+            if name == "Location" && space != "" { value = "http://[::ffff:127.0.0.1]:$port${if value.starts_with("/v2/library/") { "/v2/$space/${value[12..value.len]}" } else { value.clone() }}" }
+            o.push("$name: $value\r\n")
+        }
+    }
+    if !asks_head && !old { o.push("transfer-encoding: chunked\r\n") }
+    o.push("\r\n")
+    o
+}
+
+/// A chunk's size as it's written before it.
+fn chunk_size(n: u64) -> str {
+    let b: [u8; 4] = [(n >> 24).to_u8(), (n >> 16 & 0xffu64).to_u8(), (n >> 8 & 0xffu64).to_u8(), (n & 0xffu64).to_u8()]
+    let s = daemon.hex(b)
+    let i: u64 = 0
+    while i + 1 < s.len && s.byte(i) == '0' { i += 1 }
+    s[i..s.len].clone()
+}

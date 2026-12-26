@@ -1,0 +1,416 @@
+/// A chat begun: a new one, a copy of another, or one of Claude Code's own taken up.
+namespace daemon.chats
+
+/// start: answered once it's there; what's said to it first is on its way to its agent.
+priv fn on_start(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    // (one of a Bot's on another host is told its memory, which is fetched first: started_with, once it's here or can't be)
+    if !daemon.bots.fetch_for_start(mut h, who, m) { started_with(mut h, who, m, "") }
+}
+
+pub fn started_with(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, memory: str) needs { daemon.Here } {
+    prepare(mut h, Beginning { who: who.clone(), m: m.clone(), memory: memory.clone() })
+}
+
+/// Something that waits for its folder to be looked at: a chat to be begun, or one to be given another folder. `own`: the
+/// host's own start, by the key it's known by. `on`: the chat there is already, and what's been asked of it since.
+pub struct Beginning { n: u64 = 0, who: daemon.Who, m: daemon.Message, memory: str = "", own: str = "", on: str = "", behind: Vec<(daemon.Who, daemon.Message)> = [] }
+
+/// What to look at for it.
+pub struct ToPrepare {
+    what: str = "", adopt: str = "", config: str = "", cwd: str = "", see: ToSee
+    /// The one it's a copy of: its folder and its transcript.
+    its: str = "", of: Finder
+    /// The folder of the chat it's lent to by: trusted where that one is.
+    trusts: str = "", places: daemon.accounts.Places
+}
+
+/// What was there.
+pub struct Prepared {
+    /// What it was looked at for: the op, or "adopt".
+    pub what: str = ""
+    /// The real folder, or why it can't be had.
+    pub cwd: str = ""
+    pub why: str = ""
+    pub its: str = ""
+    pub there: bool = false
+    pub sight: Sight = Sight {}
+    /// A conversation of Claude Code's own to take up: where, how long, when written (ns), or why that isn't known.
+    pub adopt: Option<str> = .None
+    pub len: u64 = 0
+    pub written: i64 = 0
+    pub unread: str = ""
+}
+
+fn to_prepare(h: daemon.Host, b: Beginning) -> ToPrepare {
+    // (what's asked of a chat there is, is of `on`)
+    let asked = if b.m.op == "start" { wire.Start.read(b.m.at()) } else { wire.Start {} }
+    let conn = b.who.conn
+    let to = ToPrepare {
+        config: claude_home(h), of: .Kept { path: "" }, places: h.accounts.places.clone(),
+        see: ToSee { paths: daemon.codex.start_files(h), vars: h.vars.clone(), dir: h.dir.clone(), home: h.home.clone(), finder: .Kept { path: "" }, was: h.chats.claude.clone(), named: h.env("BAUDE_CLAUDE"), path: h.env("PATH"), pi: daemon.codex.pi_path(h.vars, h.home), mac: std.os.macos() },
+    }
+    to.what = b.m.op.clone()
+    if b.on != "" {
+        if plain_of(h, b.on) is .Some(p) { to.what = "adopt"; to.adopt = p.id.clone(); to.cwd = if p.cwd == "" { "~" } else { p.cwd.clone() }; return to }
+    }
+    let of = if b.m.op == "start" { asked.fork_from ?? "" } else { b.on.clone() }
+    let origin: Option<u64> = if of == "" { .None } else { h.chats.at(of) }
+    if b.m.op == "set_cwd" {
+        to.cwd = filled(wire.SetCwd.read(b.m.at()).cwd) ?? "~"
+        if origin is .Some(o) { to.see.folders = [f.clone() for f in h.chats.all[o].meta.options.add_dirs] }
+        return to
+    }
+    let under = (asked.spawned_by ?? "").clone()
+    if b.m.op == "circumvent" {
+        if origin is .Some(o) { to.cwd = h.chats.all[o].meta.cwd.clone() }
+        under = of.clone()
+    } else {
+        to.adopt = (asked.adopt ?? "").clone()
+        if to.adopt != "" { to.cwd = filled(asked.cwd) ?? "~"; return to }
+        let asks = conn != 0 && !h.level(conn).has(.BaudeWrite)
+        if !asks { to.cwd = (asked.cwd ?? "").clone(); to.see.folders = asked.add_dirs.clone() }
+        if origin is .Some(o) {
+            to.its = h.chats.all[o].meta.cwd.clone()
+            to.of = h.chats.all[o].finder(h.dir, claude_home(h))
+            if to.cwd == "" { to.cwd = to.its.clone() }
+        }
+        if asked.task_run is .Some(t) { under = if daemon.bots.run_came(h, t.run, t.token) is .Some(r) { r.bot.clone() } else { "" } }
+    }
+    if to.cwd == "" { to.cwd = "~" }
+    // (whoever's Bot it's to be of)
+    let near: Vec<str> = [of.clone(), under.clone()]
+    if asked.bot_of is .Some(bot) { near.push(bot.id.clone()) }
+    to.see.texts = daemon.bots.told_files(h, near)
+    if (conn == 0 || h.level(conn) == .HostWrite) && daemon.is_id(under) { if h.chats.at(under) is .Some(p) { to.trusts = h.chats.all[p].meta.cwd.clone() } }
+    to
+}
+
+/// The look: a job's.
+fn look_ahead(t: ToPrepare) -> Prepared needs { daemon.Starting } {
+    let p = Prepared { what: t.what.clone() }
+    if t.adopt != "" {
+        if daemon.is_id(t.adopt) { p.adopt = find_transcript(t.adopt, t.config) }
+        if p.adopt is .Some(path) { try { let st = daemon.stat_of(path)?; p.len = st.len; p.written = st.modified.ns } catch { e => { p.unread = daemon.os_text(e, path) } } }
+    }
+    let dir = daemon.real(daemon.expand(t.cwd))
+    if daemon.is_dir(dir) { p.cwd = dir.clone() } else { p.why = "not a folder here: ${dir}" }
+    if t.its != "" { p.its = daemon.real(daemon.expand(t.its)) }
+    p.there = t.of.find() is .Some(_)
+    let to = t.see.clone()
+    to.cwd = p.cwd.clone()
+    p.sight = see(to)
+    if t.trusts != "" && p.why == "" { inherit_trust(t.places, t.trusts, p.cwd) }
+    p
+}
+
+/// Its folder looked at, then it's done (`prepared`).
+priv fn prepare(mut h: daemon.Host, move b: Beginning) {
+    b.n = h.token()
+    let _ = h.job("prepare", .Chats { work: .Prepare { n: b.n, to: to_prepare(h, b) } })
+    h.chats.beginning.push(move b)
+}
+
+priv fn prepared(mut h: daemon.Host, n: u64, move p: Prepared) needs { daemon.Here } {
+    let .Some(at) = h.chats.beginning.find_index(|b| b.n == n) else { return }
+    let .Some(b) = h.chats.beginning.try_remove(at) else { return }
+    if p.sight.claude.path != "" { h.chats.claude = p.sight.claude.clone() }
+    daemon.codex.programs_found(mut h, p.sight.codex, p.sight.agy, p.sight.pi)
+    h.chats.prepared = .Some(move p)
+    h.chats.prefetched = b.memory.clone()
+    if b.own != "" {
+        let why = try { let _ = begin(mut h, 0, b.m)?; "" } catch { No { text, reply, level } => No { text, reply, level }.words() }
+        if why != "" { daemon.bots.not_begun(mut h, b.own, why) }
+    }
+    else if b.m.op == "start" { answer_start(mut h, b.who, b.m) }
+    else { asked_for(mut h, b.who, b.m) }
+    h.chats.prefetched = ""
+    h.chats.prepared = .None
+    for (who, m) in b.behind { asked_for(mut h, who, m) }
+    h.part()
+}
+
+/// Whether what's being done has been looked at, for that.
+priv fn ready_for(h: daemon.Host, what: str) -> bool { if h.chats.prepared is .Some(p) { p.what == what } else { false } }
+
+/// Whether something asked of a chat waits behind what's being looked at for it.
+priv fn begins_first(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) -> bool {
+    if h.chats.prepared is .Some(_) || PASS.any(|op| op == m.op) { return false }
+    let .Some(at) = h.chats.beginning.find_index(|b| b.on == id && b.on != "") else { return false }
+    h.chats.beginning[at].behind.push((who.clone(), m.clone()))
+    true
+}
+
+/// What was seen for what's being begun, its folder with it.
+priv fn ahead(h: daemon.Host) -> Prepared fails { No } {
+    let .Some(p) = h.chats.prepared else { fail No { text: "its folder wasn't looked at first" } }
+    p.clone()
+}
+pub fn Prepared.folder(p: Prepared) -> str fails { No } {
+    if p.why != "" { fail No { text: p.why.clone() } }
+    p.cwd.clone()
+}
+
+fn answer_start(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let (id, forked) = try { begin(mut h, who.conn, m)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    let .Some(i) = h.chats.at(id) else { return }
+    let f = daemon.Fields.op("started")
+    f.raw("session", daemon.core.listed_to(h, who.conn, one_listed(h, h.chats.all[i])))
+    if forked is .Some(yes) { f.flag("forked", yes) }
+    h.reply_line(who, f.finish())
+}
+
+/// A chat the host starts itself, once its folder's been looked at: `asked` is a start's line, `key` its start_key. If it
+/// can't be, `daemon.bots.not_begun` is told why.
+pub fn start_own(mut h: daemon.Host, asked: str, key: str) {
+    prepare(mut h, Beginning { who: daemon.Who {}, m: daemon.Message { op: "start", line: asked.clone() }, own: key.clone() })
+}
+
+/// The chat there is for it, and whether it's a copy (nothing said of that for one that was there).
+priv fn begin(mut h: daemon.Host, conn: u64, m: daemon.Message) -> (str, Option<bool>) needs { daemon.Here } fails { No } {
+    let c = m.at()
+    let seen = ahead(h)?
+    // (the host's own: nobody's connection, and nothing's refused it)
+    let from: Option<daemon.Origin> = if h.conn(conn) is .Some(k) { k.origin.clone() } else { .None }
+    let host_write = conn == 0 || h.level(conn) == .HostWrite
+    let adopt = daemon.text_at(c, "adopt")
+    if adopt != "" { take_in(mut h, conn, adopt, c, seen)?; return (adopt, .None) }
+    // (sent again by whoever sent it, never told it was started: the chat it started. BaudeInternal#743)
+    let key = daemon.text_at(c, "start_key")
+    if daemon.is_id(key) {
+        for i in h.chats.each() {
+            let x = h.chats.all[i]
+            let by = if x.meta.started_by is .Some(b) { b.id.clone() } else { "" }
+            if (x.meta.start_key ?? "") == key && x.deleting is .None && by == (if from is .Some(o) { o.member.clone() } else { "" }) { return (x.meta.id.clone(), .None) }
+        }
+    }
+    let ephemeral = daemon.flag_at(c, "ephemeral")
+    let of = daemon.text_at(c, "fork_from")
+    let origin: Option<u64> = if of == "" { .None } else { h.chats.at(of) }
+    // Starting a chat needs Baude Write. Somebody a chat's shared with to ask may start only a copy of it that answers.
+    let asks = conn != 0 && !h.level(conn).has(.BaudeWrite)
+    if asks { if !(ephemeral && origin is .Some(_) && h.reach(conn, of).has(.Ask)) { fail No { level: .BaudeWrite } } }
+    if !host_write && widens(c) { fail No { level: .HostWrite } }
+    let source = copied(h, of, origin, ephemeral, seen.there)?
+    if asks && source is .None { fail No { text: "no conversation here to fork: ${of}" } }
+    let cwd = seen.folder()?
+    if source is .Some(o) {
+        let its = h.chats.all[o].meta.cwd.clone()
+        if cwd != seen.its { fail No { text: "a fork runs in its session's folder: ${its}" } }
+    }
+    let prompt = daemon.text_at(c, "prompt")
+    let model: Option<str> = if asks { .None } else { filled(daemon.opt_text(c, "model")) }
+    if model is .None { if source is .Some(o) { model = filled(h.chats.all[o].meta.model) } }
+    if !can_run(h, model) { if daemon.flag_at(c, "draft") { model = .None } else { fail not_here(h, model) } }
+    let runs = program(model)
+    let options = if asks { Options {} } else { options_of(c)? }
+    let app_tools: Vec<str> = if asks { [] } else { app_tools_of(c, runs, ephemeral)? }
+    not_its(runs, model, options, app_tools, source is .Some(_))?
+    // (a task's run's: nested under its Bot, kept in its record)
+    let came: Option<daemon.bots.Came> = .None
+    if daemon.node_at(c, "task_run") is .Some(t) {
+        came = daemon.bots.run_came(h, daemon.text_at(t, "run"), daemon.text_at(t, "token"))
+        if came is .None { fail No { text: words.host_errors.no_run() } }
+    }
+    let under = if came is .Some(r) { r.bot.clone() } else { daemon.text_at(c, "spawned_by") }
+    let spawned_by: Option<str> = if daemon.is_id(under) { .Some(under.clone()) } else { .None }
+    let spawner: Option<u64> = if daemon.is_id(under) { h.chats.at(under) } else { .None }
+    // (under another chat, what it says goes into that one as its turns end: as writing to it)
+    if came is .None && conn != 0 && spawner is .Some(_) { if !h.allowed(conn, .BaudeWrite, under) { fail No { level: .BaudeWrite } } }
+    // (it works as the chat that started it would: not for somebody who couldn't run a shell here themselves)
+    let lends: Option<u64> = if host_write { spawner } else { .None }
+    let parent: Option<u64> = if origin is .Some(o) { .Some(o) } else if spawner is .Some(p) { .Some(p) } else { .None }
+    let id = daemon.new_id()
+    let x = Chat { environment: if daemon.node_at(c, "env") is .Some(env) { environment(env) } else { [] } }
+    x.meta = Meta {
+        id: id.clone(), cwd, model, effort: filled(daemon.opt_text(c, "effort")), title: filled(daemon.opt_text(c, "title")),
+        group: .Some(daemon.opt_text(c, "group") ?? h.group), prompt: .Some(prompt.clone()), created: h.now, options, app_tools, ephemeral, spawned_by,
+        ask_default: .Some(if daemon.text_at(c, "ask_default") == "allow" { "allow" } else { "deny" }),
+        start_key: if daemon.is_id(key) { .Some(key) } else { .None },
+        draft: daemon.flag_at(c, "draft") && daemon.trimmed(prompt).len == 0,
+        fast: daemon.flag_at(c, "fast") && (runs == "claude" || runs == "codex"),
+        operator: if conn == 0 { h.core.access.owner.clone() } else { h.operator(conn) }, asks,
+    }
+    if from is .Some(o) { x.meta.started_by = .Some(started_of(h, o)) }
+    else if came is .Some(r) {
+        if r.by != "" {
+            // (whoever set the task, or changed what it runs)
+            let by = StartedBy.read(daemon.cursor(r.by))
+            x.meta.operator = h.core.access.who(by.origin())
+            x.meta.started_by = .Some(by)
+        }
+    }
+    let task = ""
+    if came is .Some(r) {
+        x.meta.task_run = "{\"bot\":${daemon.quoted(r.bot)},\"task\":${daemon.quoted(r.task)},\"run\":${daemon.quoted(r.run)},\"name\":${daemon.quoted(r.name)}}"
+        task = clean_sender("{\"kind\":\"host\",\"name\":${daemon.quoted("Task “${r.name}”")},\"host\":${daemon.quoted(h.id)},\"host_name\":${daemon.quoted(h.name)},\"session\":${daemon.quoted(r.bot)},\"task\":${daemon.quoted(r.task)},\"run\":${daemon.quoted(r.run)}}")
+    }
+    if daemon.opt_num(c, "ask_timeout") is .Some(n) { if n != 0.0 { x.meta.ask_timeout = .Some(n) } }
+    if daemon.opt_num(c, "grace") is .Some(n) { if ephemeral && n > 0.0 { x.meta.grace = .Some(std.num.min<f64>(n, daemon.constants.GRACE_MAX_S.to_f64())) } }
+    if daemon.opt_text(c, "browser_profile") is .Some(p) { x.meta.browser_profile = profile_name(p) }
+    if source is .Some(o) { x.meta.fork_from = .Some(h.chats.all[o].meta.agent_id()) }
+    x.meta.mode = .Some(mode_of(runs, if asks { "plan" } else { start_mode(h, c, runs, lends, host_write, parent is .Some(_)) }))
+    if parent is .Some(p) {
+        for y in h.chats.all[p].meta.profiles { x.meta.profiles.push(Profile { program: y.program.clone(), account: y.account.clone() }) }
+        if !ephemeral { x.meta.bot_of = passed_on(h, h.chats.all[p].meta) }
+    }
+    if x.meta.profiles.len() == 0 { for p in ["antigravity", "claude", "codex"] { x.meta.set_profile(p, "") } }
+    if spawner is .Some(p) {
+        if host_write {
+            // (as anything it does that one could have done: BaudeInternal#636)
+            for t in h.chats.all[p].meta.options.allowed_tools { if !x.meta.options.allowed_tools.any(|a| a == t) { x.meta.options.allowed_tools.push(t.clone()) } }
+            x.allow(h.chats.all[p].allowed)
+        }
+        // (contained as it is: its own policy would be the host's default)
+        x.meta.agent_profile = h.chats.all[p].meta.agent_profile.clone()
+        x.meta.policy = h.chats.all[p].meta.policy.clone()
+    }
+    if daemon.node_at(c, "bot_of") is .Some(b) {
+        if !ephemeral { if daemon.bots.clean_ref(daemon.text_at(b, "id"), daemon.text_at(b, "name"), daemon.text_at(b, "host"), "") is .Some(r) { x.meta.bot_of = .Some(BotOf { id: r.id.clone(), raw: r.json() }) } }
+    }
+    if daemon.opt_text(c, "account") is .Some(a) {
+        // (the subscription it's started on: "" its program's own sign-in)
+        // (by its name too, as start_session's says; the Rust host takes its id alone)
+        let of = if a == "" { "" } else { h.accounts.store.meant(runs, a) }
+        if a != "" && of == "" { fail No { text: "no subscription account ${daemon.debug(a)}" } }
+        if a != "" && !host_write { fail No { level: .HostWrite } }
+        x.meta.set_profile(runs, of)
+    }
+    // (said now, not at its first message: a program with no sandbox, a folder it can't have)
+    x.holds = seen.sight.holds
+    let _ = launch(h, x)?
+    x.touched = h.mono
+    if h.chats.prefetched != "" { x.remote_bot_memory = .Some(h.chats.prefetched.clone()) }
+    if daemon.flag_at(c, "attach") {
+        x.attached = true
+        if daemon.opt_flag(c, "answers") ?? true { x.answerers.push(conn) }
+        h.attach(id, conn, true)
+    }
+    let apps = x.meta.app_tools.clone()
+    let _ = h.chats.put(move x)
+    // (its head's own tools, run by its agent as relays to it)
+    if conn != 0 { daemon.mesh.apps_begin(mut h, conn, id, apps) }
+    try {
+        if daemon.trimmed(prompt).len > 0 {
+            if h.chats.at(id) is .Some(n) { h.chats.all[n].sight = .Some(seen.sight.clone()) }
+            message(mut h, id, conn, m, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${daemon.quoted(prompt)}},\"parent_tool_use_id\":null,\"session_id\":\"\"}", true, task)?
+        }
+        must_save(mut h, id, not_on_disk(h), .Some(.New { id: id.clone() }))
+        if h.chats.at(id) is .Some(i) { h.chats.all[i].sight = .None }
+    } catch { No { text, reply, level } => { forget(mut h, id); fail No { text, reply, level } } }
+    if came is .Some(r) { daemon.bots.add_chat(mut h, r.run, r.bot, id) }
+    if source is .Some(o) { h.put(.Copy { from: senders_path(h.dir, h.chats.all[o].meta.id), to: senders_path(h.dir, id) }) }
+    h.changed()
+    (id, .Some(source is .Some(_)))
+}
+
+/// Whether a start asks for more than Baude Write gives: anything that would loosen what holds its agent in, or have it act as
+/// this machine's user. (An environment, a Bot, a browser's profile and a chat taken up are core's to refuse: route.blood.)
+fn widens(c: std.json.Cursor) -> bool {
+    let mode = daemon.text_at(c, "mode")
+    daemon.texts_at(c, "allowed_tools").len() > 0 || daemon.text_at(c, "ask_default") == "allow" || daemon.text_at(c, "account") != "" ||
+        !["", "default", "manual", "plan", "acceptEdits"].any(|m| m == mode)
+}
+
+/// Whose conversation it takes a copy of: none for a throwaway of a chat with nothing said yet.
+fn copied(h: daemon.Host, of: str, origin: Option<u64>, ephemeral: bool, there: bool) -> Option<u64> fails { No } {
+    if of == "" { return .None }
+    if origin is .Some(o) {
+        if ephemeral && !there { return .None }
+        if there && !h.chats.all[o].keeps_transcript() { return .Some(o) }
+    }
+    fail No { text: "no conversation here to fork: ${of}" }
+}
+
+/// Whether a model can be run here. Claude's always: with no claude here, its turn says what's missing. (Another member's
+/// is run there: while it's reached.)
+pub fn can_run(h: daemon.Host, model: Option<str>) -> bool {
+    daemon.codex.can_run(h, filled(model) ?? "")
+}
+
+fn words_of(c: std.json.Cursor, field: str) -> Vec<str> fails { No } {
+    let given = daemon.texts_at(c, field)
+    if given.any(|w| daemon.trimmed(w).len == 0 || w.starts_with("-")) { fail No { text: "${field} is a list of words, none starting with -" } }
+    given
+}
+
+fn options_of(c: std.json.Cursor) -> Options fails { No } {
+    Options {
+        system: filled(daemon.opt_text(c, "system")), add_dirs: words_of(c, "add_dirs")?,
+        allowed_tools: words_of(c, "allowed_tools")?, disallowed_tools: words_of(c, "disallowed_tools")?,
+    }
+}
+
+/// Codex, pi and Apple's model have the same app's tools, and take Meta's prompt.
+fn relays_meta(runs: str, app_tools: Vec<str>) -> bool { (runs == "codex" || runs == "pi" || runs == "apple") && app_tools.len() == 1 && app_tools[0] == "app" }
+
+/// What only Claude Code takes, asked of another program.
+fn not_its(runs: str, model: Option<str>, o: Options, app_tools: Vec<str>, copy: bool) fails { No } {
+    if runs == "claude" { return }
+    let fields: Vec<str> = []
+    if o.system is .Some(_) && !relays_meta(runs, app_tools) { fields.push("system") }
+    if o.add_dirs.len() > 0 { fields.push("add_dirs") }
+    if o.allowed_tools.len() > 0 { fields.push("allowed_tools") }
+    if o.disallowed_tools.len() > 0 { fields.push("disallowed_tools") }
+    if copy { fields.push("fork_from") }
+    if fields.len() > 0 { fail No { text: "${std.text.join(fields, ", ")}: claude's, not ${model ?? "default"}'s" } }
+}
+
+/// A head's own tools, run by the agent as relays to it.
+fn app_tools_of(c: std.json.Cursor, runs: str, ephemeral: bool) -> Vec<str> fails { No } {
+    let tools = daemon.texts_at(c, "app_tools")
+    if tools.len() > 4 || tools.any(|t| !daemon.is_id(t)) { fail No { text: "app_tools is a list of up to 4 names" } }
+    if tools.len() == 0 { return tools }
+    if runs != "claude" && !relays_meta(runs, tools) { fail No { text: "app_tools are a head's own, Meta's (app), on every program but Antigravity" } }
+    if ephemeral { fail No { text: "app_tools are for a chat that's kept, not an ephemeral one" } }
+    if tools.any(|t| daemon.mesh.RESERVED.to_vec().any(|r| r == t)) { fail No { text: "app_tools can't be named ${std.text.join(daemon.mesh.RESERVED.to_vec(), ", ")}" } }
+    tools
+}
+
+/// The mode it begins in: what's asked for, else that of the chat that starts it, and no stronger than that. (`lends`: it's for
+/// somebody who may run a shell here.)
+fn start_mode(h: daemon.Host, c: std.json.Cursor, runs: str, spawner: Option<u64>, lends: bool, has_parent: bool) -> str {
+    let given = filled(daemon.opt_text(c, "mode"))
+    let theirs: Option<str> = if spawner is .Some(p) { h.chats.all[p].meta.mode.clone() } else { .None }
+    let under = daemon.is_id(daemon.text_at(c, "spawned_by"))
+    // (one whose parent's on another host: auto, as an agent's start_session gave it)
+    let mode = given ?? (theirs.clone() ?? (if under && lends { "auto" } else { "default" }))
+    if daemon.flag_at(c, "ephemeral") && runs == "codex" { return "default" }
+    if !(has_parent && under || daemon.flag_at(c, "as_meta")) || mode == "auto" || safe_mode(.Some(mode.clone())) { return mode }
+    if theirs is .Some(t) { if mode_rank(mode) <= mode_rank(t) { return mode } }
+    "auto"
+}
+
+/// The Bot a chat started by this one is of.
+fn passed_on(h: daemon.Host, m: Meta) -> Option<BotOf> {
+    if m.is_bot() { return if daemon.bots.itself(m, h.id) is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.json() }) } else { .None } }
+    if m.bot_of is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.raw.clone() }) } else { .None }
+}
+
+/// adopt: a conversation of Claude Code's own, begun in a terminal or in Claude Desktop, made one of the host's.
+fn take_in(mut h: daemon.Host, conn: u64, id: str, c: std.json.Cursor, seen: Prepared) needs { daemon.Here } fails { No } {
+    if !daemon.is_id(id) { fail No { text: "not a session's id: ${daemon.debug(id)}" } }
+    if !h.chats.has(id) {
+        let .Some(path) = seen.adopt else { fail No { text: "no conversation ${id} here to take up" } }
+        let cwd = seen.folder()?
+        let model = filled(daemon.opt_text(c, "model"))
+        if !can_run(h, model) { fail not_here(h, model) }
+        if seen.unread != "" { fail No { text: seen.unread.clone() } }
+        let desktop = if plain_of(h, id) is .Some(p) { p.desktop } else { false }
+        if desktop && h.now - seconds(seen.written) < 60.0 { fail No { text: words.host_errors.active_elsewhere() } }
+        let x = Chat {}
+        x.meta = Meta {
+            id: id.clone(), cwd, desktop, written: if desktop { .Some(seen.len) } else { .None }, model, effort: filled(daemon.opt_text(c, "effort")), title: filled(daemon.opt_text(c, "title")),
+            group: .Some(daemon.opt_text(c, "group") ?? h.group), prompt: .Some(""), created: h.now, path: .Some(path.clone()), said: .Some(seconds(seen.written)),
+            ask_default: .Some("deny"), operator: h.operator(conn),
+        }
+        x.meta.mode = .Some(mode_of(program(x.meta.model), filled(daemon.opt_text(c, "mode")) ?? "default"))
+        x.meta.set_profile("claude", "")
+        x.touched = h.mono
+        let _ = h.chats.put(move x)
+        must_save(mut h, id, not_on_disk(h), .Some(.New { id: id.clone() }))
+        scan_soon(mut h, id)
+    }
+    let .Some(i) = h.chats.at(id) else { return }
+    if daemon.node_at(c, "env") is .Some(env) { h.chats.all[i].environment = environment(env) }
+    h.changed()
+}

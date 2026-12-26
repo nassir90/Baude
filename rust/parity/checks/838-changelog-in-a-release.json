@@ -1,7 +1,0 @@
-{
- "id": "838-changelog-in-a-release",
- "rows": [],
- "feature": "Changelog lists the running version's commits in a released app (BaudeInternal#838)",
- "check": "Given the released app installed on a machine with no checkout of Baude, when ☰ → Changelog is opened, then its header names the running version's commit and when it was made, and it lists that version's commits, newest first, merges left out, 50 and then Show more. While they're read, the spinner is in the middle of the dialog.",
- "gpui": "cargo test -p client-core --lib -- prefs::"
-}

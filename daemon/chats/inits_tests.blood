@@ -1,0 +1,26 @@
+namespace daemon.chats
+
+test "what agents say of themselves is held once, and let go of with the last chat that has it" {
+    let p = Inits {}
+    let one = "{\"commands\":[{\"name\":\"tidy\"}],\"models\":[\"opus\"]}"
+    let a = p.hold(one)
+    let b = p.hold(one)
+    let c = p.hold("{\"commands\":[],\"models\":[\"opus\"]}")
+    assert a == b && a != c && a[3] == c[3]
+    assert p.text(a) == one && p.text(c) == "{\"commands\":[],\"models\":[\"opus\"]}"
+    p.drop(a)
+    assert p.text(b) == one
+    p.drop(b)
+    p.drop(c)
+    let d = p.hold("{\"commands\":[]}")
+    assert p.text(d) == "{\"commands\":[]}" && d.len() == 2
+    assert p.text(p.hold("null")) == "" && p.text([]) == ""
+}
+
+test "one that said nothing of itself is kept, and isn't none" {
+    let p = Inits {}
+    let held = p.hold("{}")
+    assert held.len() == 1 && p.text(held) == "{}" && p.hold("").len() == 0
+    p.drop(held)
+    assert p.text([]) == ""
+}

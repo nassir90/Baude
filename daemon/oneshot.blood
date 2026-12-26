@@ -1,0 +1,256 @@
+/// `baude-daemon oneshot` (the baude-oneshot command): one chat on a host, this machine's, another's over ssh (--host) or a
+/// member of the mesh's (--member), started with a prompt or carried on with --resume, and what its Claude says on stdout as
+/// JSON lines, as `claude -p --output-format stream-json` writes them. The first line out is
+/// {"type":"baude","event":"started"|"attached","session":{…},"host","host_id"}.
+///
+/// With --input each line on stdin is a message for Claude (another of the user's, or a control_response). Without it what
+/// Claude asks is denied, unless --ask-timeout leaves it to the host. It ends with 0; 1 if the turn's result was an error or
+/// Claude ended first; 2 if the host couldn't be reached or refused; 3 if the host went before the turn's end. In a Bot task's
+/// run the chat is listed under that Bot.
+namespace daemon
+
+const MODES: [str; 6] = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"]
+const ONESHOT_USAGE: str = "usage: baude-oneshot [--host DEST | --member ID] [--group G] [--cwd DIR] [--model M] [--effort E] [--mode MODE] [--title T] [--system TEXT] [--add-dir DIR]... [--allow RULE]... [--deny RULE]... [--fork-from SESSION] [--resume SESSION] [--follow] [--input] [--partial] [--ask-timeout S [--ask-default allow|deny]] PROMPT"
+
+/// What it was told, "" for what wasn't said.
+pub struct Oneshot {
+    pub prompt: Option<str> = .None
+    pub host: str = ""
+    pub member: str = ""
+    pub group: str = ""
+    pub cwd: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub mode: str = ""
+    pub title: str = ""
+    pub system: str = ""
+    pub add_dirs: Vec<str> = []
+    pub allow: Vec<str> = []
+    pub deny: Vec<str> = []
+    pub fork_from: str = ""
+    pub resume: str = ""
+    pub follow: bool = false
+    pub partial: bool = false
+    pub input: bool = false
+    pub ask_timeout: Option<f64> = .None
+    pub ask_default: str = ""
+}
+
+pub fn oneshot_asked(args: Vec<str>) -> Oneshot fails { CliError } {
+    let a = Oneshot {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "--follow" => { a.follow = true; continue }
+            "--partial" => { a.partial = true; continue }
+            "--input" => { a.input = true; continue }
+            "-h" | "--help" => fail CliError { why: ONESHOT_USAGE }
+            "--host" | "--member" | "--group" | "--cwd" | "--model" | "--effort" | "--mode" | "--title" | "--system" | "--add-dir" | "--allow" | "--deny" | "--fork-from" | "--resume" | "--ask-timeout" | "--ask-default" => {}
+            _ => {
+                if arg.starts_with("-") { fail CliError { why: "unrecognized argument: $arg" } }
+                if a.prompt is .Some(_) { fail CliError { why: "one prompt only, not also ${quoted(arg)}" } }
+                a.prompt = .Some(arg)
+                continue
+            }
+        }
+        if i == args.len() { fail CliError { why: "$arg needs a value" } }
+        let v = args[i].clone()
+        i += 1
+        match arg {
+            "--host" => { a.host = v }
+            "--member" => { a.member = v }
+            "--group" => { a.group = v }
+            "--cwd" => { a.cwd = v }
+            "--model" => { a.model = v }
+            "--effort" => { a.effort = v }
+            "--mode" => { if !MODES.any(|m| m == v) { fail CliError { why: "--mode is one of default, acceptEdits, plan, auto, dontAsk, bypassPermissions" } }; a.mode = v }
+            "--title" => { a.title = v }
+            "--system" => { a.system = v }
+            "--add-dir" => a.add_dirs.push(v)
+            "--allow" => a.allow.push(v)
+            "--deny" => a.deny.push(v)
+            "--fork-from" => { a.fork_from = v }
+            "--resume" => { a.resume = v }
+            "--ask-timeout" => { a.ask_timeout = .Some(try { std.num.parse_f64(v)? } catch { _ => fail CliError { why: "--ask-timeout takes seconds" } }) }
+            _ => { if v != "allow" && v != "deny" { fail CliError { why: "--ask-default is allow or deny" } }; a.ask_default = v }
+        }
+    }
+    if a.prompt is .None && !a.input { fail CliError { why: "a prompt, or --input" } }
+    if a.follow && !a.input { fail CliError { why: "--follow needs --input: claude goes on while it's followed, and only stdin's end can end it" } }
+    if a.resume != "" && (a.ask_timeout is .Some(_) || a.ask_default != "") {
+        fail CliError { why: "--ask-timeout and --ask-default are a new session's: a resumed one keeps what it was started with" }
+    }
+    a
+}
+
+/// A folder as it's said to the host: on this machine, from where this was run; on another, as it was typed.
+fn said_folder(path: str, away: bool) -> str needs { std.sys.Host } {
+    if away || path == "" { return path.clone() }
+    let whole = expand(path)
+    if whole.starts_with("/") { whole } else { join(real("."), whole) }
+}
+
+/// The start's line. A task's run says its Bot, and on the run's own host the run itself.
+fn oneshot_start(a: Oneshot, prompt: str) -> str needs { std.sys.Host } {
+    let away = a.host != "" || a.member != ""
+    let f = Fields.op("start")
+    f.raw("req", "1")
+    f.text("prompt", prompt)
+    for x in [("model", a.model.clone()), ("effort", a.effort.clone()), ("group", a.group.clone()), ("title", a.title.clone()), ("system", a.system.clone()), ("fork_from", a.fork_from.clone()), ("ask_default", a.ask_default.clone()), ("cwd", said_folder(a.cwd, away))] {
+        if x.1 != "" { f.text(x.0, x.1) }
+    }
+    f.text("mode", if a.mode == "" { "default" } else { a.mode })
+    f.raw("add_dirs", quoted_all([said_folder(d, away) for d in a.add_dirs]))
+    f.raw("allowed_tools", quoted_all(a.allow))
+    f.raw("disallowed_tools", quoted_all(a.deny))
+    if a.ask_timeout is .Some(s) { f.num("ask_timeout", s) }
+    f.flag("attach", true)
+    f.flag("answers", a.input)
+    let bot = std.sys.Env.var("BAUDE_SPAWNED_BY") ?? ""
+    if is_id(bot) {
+        f.text("spawned_by", bot)
+        let (run, token) = (std.sys.Env.var("BAUDE_TASK_RUN") ?? "", std.sys.Env.var("BAUDE_TASK_TOKEN") ?? "")
+        if !away && run != "" && token != "" { f.raw("task_run", "{\"run\":${quoted(run)},\"token\":${quoted(token)}}") }
+    }
+    f.finish()
+}
+
+fn denied_line(id: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${id},\"response\":{\"behavior\":\"deny\",\"message\":\"Nobody was there to ask (baude-oneshot, without --input).\"}}}"
+}
+
+/// A line out. Once nobody reads them (`| head -1`) there are none, but the turn's still seen to its end.
+fn say_line(mut open: bool, line: str) needs { Native } {
+    if !open { return }
+    let all = std.bytes.of_str("$line\n")
+    let at: u64 = 0
+    while at < all.len() {
+        let n = Native.write(1, all.view_range(at, all.len()))
+        if n == Native.again().to_i64() { let _ = Native.wait(1, 1, -1); continue }
+        if n <= 0 { open = false; return }
+        at += n.to_u64()
+    }
+}
+
+fn say_input(line: HostLine, mut req: u64, session: str, message: str) needs { Native } fails { CliError } {
+    req += 1
+    line.put("{\"op\":\"input\",\"req\":$req,\"session\":${quoted(session)},\"msg\":$message}")?
+}
+
+/// The command: how it ends.
+fn oneshot(args: Vec<str>, socket: str) -> u8 needs { std.sys.Host, Native } {
+    Native.no_pipe_signal()
+    try { one_turn(oneshot_asked(args)?, socket)? } catch { CliError { why } => { std.sys.Stdio.eprintln("baude-oneshot: $why"); 2 } }
+}
+
+fn one_turn(a: Oneshot, socket: str) -> u8 needs { std.sys.Host, Native } fails { CliError } {
+    let line = HostLine.open(socket, a.host)?
+    if a.member != "" { line.through(a.member)? }
+    // (hello first: its answer says which host this is, for the first line out)
+    line.put("{\"op\":\"hello\",\"req\":0}")?
+    let resumed = a.resume != ""
+    let denies = !a.input && a.ask_timeout is .None
+    // (turns whose results are still to come)
+    let owed: u64 = 0
+    let prompt = a.prompt.clone()
+    if resumed { line.put("{\"op\":\"attach\",\"req\":1,\"session\":${quoted(a.resume)},\"live\":true,\"answers\":${a.input}}")? }
+    else {
+        let text = prompt ?? ""
+        prompt = .None
+        if std.text.trim(text) != "" { owed = 1 }
+        line.put(oneshot_start(a, text))?
+    }
+    let (req, session, open): (u64, str, bool) = (1, a.resume.clone(), true)
+    let (host, host_id) = ("null", "null")
+    let code: Option<u8> = .None
+    let typed = HostLine { to: -1, from: 0 }
+    let reading = false
+    let lost = true
+    let pinged: u64 = std.sys.Clock.now() / 1_000_000
+    loop {
+        let sent = ""
+        if line.taken() is .Some(text) {
+            let c = cursor(text)
+            let (its, asked) = (text_at(c, "session"), opt_int(c, "req"))
+            match text_at(c, "op") {
+                "hello" => if node_at(c, "server") is .Some(s) { host = quoted_or_null(opt_text(s, "name")); host_id = quoted_or_null(opt_text(s, "id")) }
+                "error" => if asked is .Some(_) {
+                    std.sys.Stdio.eprintln("baude-oneshot: ${opt_text(c, "error") ?? "it refused"}")
+                    code = .Some(2)
+                    lost = false
+                    break
+                }
+                "started" | "attached" => if asked == .Some(1) {
+                    let state = ""
+                    if node_at(c, "session") is .Some(s) { state = text_at(s, "state"); if session == "" { session = text_at(s, "id") } }
+                    // (a turn going on as it's attached: its result isn't this one's)
+                    if resumed && (state == "working" || state == "waiting") { owed += 1 }
+                    say_line(mut open, "{\"type\":\"baude\",\"event\":\"${if resumed { "attached" } else { "started" }}\",\"session\":${raw_at(c, "session")},\"host\":$host,\"host_id\":$host_id}")
+                    if denies {
+                        let asks = list_at(c, "asks")
+                        while next_of(mut asks) is .Some(x) { say_input(line, mut req, session, denied_line(raw_at(x, "request_id")))? }
+                    }
+                    let first = prompt.clone()
+                    prompt = .None
+                    if first is .Some(p) {
+                        owed += 1
+                        say_input(line, mut req, session, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${quoted(p)}},\"parent_tool_use_id\":null,\"session_id\":\"\"}")?
+                    }
+                    reading = a.input
+                }
+                "exited" => if its != "" && its == session {
+                    let ended = raw_at(c, "code")
+                    say_line(mut open, "{\"type\":\"baude\",\"event\":\"exited\",\"code\":${if ended == "" { "null" } else { ended }}}")
+                    if code is .None { code = .Some(1) }
+                    lost = false
+                    break
+                }
+                "claude" => if its != "" && its == session { if node_at(c, "msg") is .Some(m) {
+                    let kind = text_at(m, "type")
+                    if kind != "stream_event" || a.partial { say_line(mut open, raw_at(c, "msg")) }
+                    if denies && kind == "control_request" { if node_at(m, "request") is .Some(r) { if text_at(r, "subtype") == "can_use_tool" { sent = denied_line(raw_at(m, "request_id")) } } }
+                    if kind == "result" {
+                        if owed > 0 { owed -= 1 }
+                        if owed == 0 {
+                            code = .Some(if flag_at(m, "is_error") { 1 } else { 0 })
+                            if !a.follow { lost = false; break }
+                        }
+                    }
+                } }
+                _ => {}
+            }
+        } else {
+            let text: Option<str> = if reading { typed.taken() } else { .None }
+            if text is .Some(said) { sent = std.text.trim(said).clone() }
+            else {
+                let now: u64 = std.sys.Clock.now() / 1_000_000
+                let every = constants.PING_S.to_u64() * 1000
+                if now >= pinged + every { pinged = now; line.put("{\"op\":\"ping\"}")?; continue }
+                let ready = Native.either(line.from, if reading { typed.from } else { -1 }, (pinged + every - now).to_i32())
+                if ready < 0 { fail CliError { why: why(ready) } }
+                if ready & 1 != 0 { if !line.more() { break } }
+                if ready & 2 != 0 { if !typed.more() {
+                    // (a last line that nothing ended)
+                    reading = false
+                    sent = std.text.trim(std.text.from_utf8_lossy(typed.got.view_of())).clone()
+                    if a.follow && sent == "" { lost = false; break }
+                } }
+            }
+            if sent != "" && !is_json(sent) { std.sys.Stdio.eprintln("baude-oneshot: not JSON: ${tidy(sent, 80)}"); sent = "" }
+        }
+        if sent != "" && session != "" {
+            // (a turn of its own, whose result's waited for)
+            if text_at(cursor(sent), "type") == "user" { owed += 1 }
+            say_input(line, mut req, session, sent)?
+            if a.follow && a.input && !reading { lost = false; break }
+        }
+    }
+    if lost && code is .None && !(a.follow && a.input) {
+        std.sys.Stdio.eprintln("baude-oneshot: lost the connection to the host before the turn ended")
+        code = .Some(3)
+    }
+    if session != "" { try { line.put("{\"op\":\"detach\",\"session\":${quoted(session)}}")? } catch { CliError { .. } => () } }
+    code ?? 0
+}

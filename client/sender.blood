@@ -1,0 +1,87 @@
+/// Who a message to a chat is from when that isn't its person: the line its host puts at the message's head.
+namespace client
+
+pub struct Sender {
+    /// bot, chat, subagent, host, operator, or a newer host's word.
+    pub kind: str = "host"
+    pub name: str = ""
+    pub host: str = ""
+    pub host_name: str = ""
+    /// The chat it's from.
+    pub session: str = ""
+    pub bot: str = ""
+    pub task: str = ""
+    pub task_name: str = ""
+    pub run: str = ""
+    /// How the turn of a run's chat ended: finished, stopped or failed.
+    pub over: str = ""
+    /// The operator whose words they are (kind operator), or whose chat, Bot or machine it is.
+    pub operator: str = ""
+}
+
+/// "&lt;" and the like as they're read.
+pub fn unescape(text: str) -> str {
+    if !text.contains("&") { return text.clone() }
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&amp;", "&")
+}
+
+/// The value of name="…" in a tag's inside.
+pub fn attr_of(tag: str, name: str) -> Option<str> {
+    let key = "${name}=\""
+    let at = std.text.find_sub_in(tag, 0, tag.len, key)?
+    let end = std.text.find_sub_in(tag, at + key.len, tag.len, "\"")?
+    let value = tag[at + key.len..end].clone()
+    .Some(unescape(value))
+}
+
+priv fn part(tag: str, name: str) -> str { (attr_of(tag, " ${name}") ?? "").trim() }
+
+/// A message's sender and its words without the line, if its host put one at its head.
+pub fn said_by(text: str) -> Option<(Sender, str)> {
+    if !text.starts_with("<baude-sender") { return .None }
+    let head = std.text.find_sub_in(text, 0, text.len, ">")?
+    let tag = text[13..head]
+    if tag.contains("<") || tag.len > 0 && tag.byte(0) != 32 { return .None }
+    let close = std.text.find_sub_in(text, head, text.len, "</baude-sender>")?
+    if text[head + 1..close].contains("<") { return .None }
+    let end = close + 15
+    if end < text.len && text.byte(end) != 10 { return .None }
+    let skip: u64 = if end >= text.len { 0 } else if end + 1 < text.len && text.byte(end + 1) == 10 { 2 } else { 1 }
+    let kind = part(tag, "kind")
+    let s = Sender {
+        kind: if kind == "" { "host" } else { move kind }
+        name: part(tag, "name"), host: part(tag, "host"), host_name: part(tag, "host_name"), session: part(tag, "session"), bot: part(tag, "bot")
+        task: part(tag, "task"), task_name: part(tag, "task_name"), run: part(tag, "run"), over: part(tag, "over"), operator: part(tag, "operator")
+    }
+    .Some((move s, text[end + skip..text.len].clone()))
+}
+
+pub fn Sender.of(s: wire.Sender) -> Sender {
+    let kind = s.kind.text()
+    Sender {
+        kind: if kind == "" { "host" } else { move kind }
+        name: s.name.clone() ?? "", host: s.host.clone() ?? "", host_name: s.host_name.clone() ?? "", session: s.session.clone() ?? "", bot: s.bot.clone() ?? ""
+        task: s.task.clone() ?? "", task_name: s.task_name.clone() ?? "", run: s.run.clone() ?? "", over: s.over.text(), operator: s.operator.clone() ?? ""
+    }
+}
+
+/// "Ada, a Bot on lab-mac", "subagent “List”".
+pub fn Sender.called(s: Sender) -> str {
+    let named = s.name != ""
+    let who = match s.kind {
+        "bot" => if named { words.senders.bot(s.name) } else { words.senders.bot_unnamed() }
+        "chat" => if named { words.senders.chat(s.name) } else { words.senders.chat_unnamed() }
+        "subagent" => if named { words.senders.subagent(s.name) } else { words.senders.subagent_unnamed() }
+        "host" => if named { s.name.clone() } else { words.senders.host_unnamed() }
+        _ => if named { s.name.clone() } else { words.senders.another() }
+    }
+    if s.host_name != "" && s.kind != "host" { words.senders.on(who, s.host_name) } else { move who }
+}
+
+/// "from <who>", then a run's "<task> run" and how its turn ended when that wasn't by finishing.
+pub fn Sender.from_line(s: Sender) -> Vec<str> {
+    let parts = [words.common.from_who(s.called())]
+    if s.task_name != "" && s.run != "" { parts.push(words.senders.task_run(s.task_name)) }
+    if s.over == "stopped" { parts.push(words.task_notes.stopped()) } else if s.over == "failed" { parts.push(words.task_notes.failed()) }
+    parts
+}

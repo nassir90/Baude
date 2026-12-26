@@ -1,0 +1,42 @@
+/// Artifacts: what the open chat's agent published, or linked to, the newest first.
+namespace views.work
+
+const OPENS: f32 = 64.0
+
+fn artifacts_of(s: views.Model, at: views.At) -> Vec<client.Artifact> {
+    let (host, id) = chat_of(s, at)
+    if id == "" { return [] }
+    if s.app.talk_at(host, id) is .Some(t) { s.app.talks[t].talk.work.artifacts.list.clone() } else { [] }
+}
+
+fn copy_link(mut s: views.Model, at: views.At, url: str) {
+    s.app.call(.Work, "copy", .Copy, url)
+    s.toast(at, words.tabs.link_copied())
+}
+
+fn draw_artifacts(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let list = artifacts_of(s, at)
+    let w = room.w - LEFT - RIGHT - 2.0
+    v.stack("artifacts", ui.Box { h: .Fill }) { mut v => cards(mut v, "list") { mut v => card(l, mut v, "rows") { mut v =>
+        if list.len() == 0 { empty(l, s.kit, mut v, words.side_panel.no_artifacts()) }
+        for i in 0..list.len() {
+            let a = list[i]
+            let light = v.style(ui.Style { hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.04)) })
+            v.col("a ${a.url}", ui.Box { style: light }) { mut v =>
+                if i > 0 { rule(l, mut v, "rule") }
+                v.row("line", ui.Box { h: .Fixed(row_tall(l, a.line() != "")), gap: PAD, align: .Center, pad: ui.Insets { left: PAD, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                    let icon = look.Icon.named(a.icon_name())
+                    kit.icon(l, mut v, "icon", if icon is .None { .WebBrowser } else { icon }, 16.0, l.c.accent_bg_color)
+                    two_lines(l, mut v, a.called(), false, a.line(), std.num.max<f32>(w - PAD - 16.0 - PAD * 3.0 - OPENS - WIDE - 6.0, 20.0))
+                    kit.button(l, s.kit, mut v, "open", kit.Button { label: words.common.open(), w: OPENS, tip: a.url.clone() }, msg(at, .Open(a.url.clone())))
+                    small(s, mut v, "copy", .EditCopy, words.artifacts.copy_link(), msg(at, .Link(a.url.clone())))
+                }
+                v.on_click(msg(at, .Open(a.url.clone())))
+                kit.opens(s.kit, mut v, views.frame.link(at, a.url), .Pointer)
+                v.describe(0, a.called())
+                kit.tip(l, s.kit, mut v, a.tooltip())
+            }
+        }
+    } } }
+}

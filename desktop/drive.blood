@@ -1,0 +1,426 @@
+/// For the tests: works the windows as a person would, through their own events, from the script in BAUDE_DRIVE (or the file BAUDE_DRIVE_FILE names).
+/// One verb a line. A step that doesn't come true within 4 s (`patience MS` changes it) is FAILED, and the app quits.
+///
+/// NAME is what a control is called (part of it; `=NAME` is all of it; `NAME#2` the second there is), or a place: `@X,Y`.
+/// MODS and CHORD: cmd, shift, opt, ctrl joined with +, then a key for a CHORD: a letter, or enter esc tab space backspace delete up down left right
+/// home end pageup pagedown f1…f12 plus.
+///
+/// Waiting: see NAME, gone NAME, show TEXT, lack TEXT, rest MS, up (the chat is scrolled away from its end), end, windows N, copied TEXT, still MS
+/// (nothing has been drawn for that long).
+/// Pointer: press NAME, right NAME, middle NAME, double NAME, triple NAME, hover NAME, drag NAME -> NAME, drag NAME by DX,DY, grab NAME, over NAME,
+/// rush NAME | TEXT (pressed and typed at once, as what waited while the app was busy comes),
+/// drop, wheel POINTS (over the chat), scroll NAME DX,DY, fling NAME DY (a trackpad's, with its momentum), with MODS VERB… (any of these, those keys held).
+/// Keys: type TEXT, enter, key CHORD, hold CHORD MS (it repeats), down CHORD, let CHORD, mods MODS (held alone; none lets go).
+/// Window: window N (which the next verbs are for: 0 the first), resize W,H, close, quit.
+/// (With no window Blood's own one-line fields neither copy nor paste; what goes through client.Do does, on a clipboard of the test's own.)
+/// Outside: dropfiles NAME <- PATH | PATH, dragfiles the same (held over it), dragaway, clipboard TEXT, shell OP JSON (as if the Mac had said it) (shell choose {"title":"…"}: that item of the menu bar), call WHAT DATA (a client.Do by its name; its answer's printed, as is all the Mac says),
+/// answered TEXT (or it was said since the last `call`).
+/// call looked {"on":false}: another app came to the front, and with true this one did.
+/// page X,Y,W,H: where web page 1 (`call Web {"do":"open","id":1,…}`) is shown; nothing takes it away.
+/// opened N: that many more windows, as ⌘N makes them.
+/// Seeing: turns (how often the loop has woken so far), first (waits for the first frame), drawn (how many frames there have been), sizes (a window went through while its edge was dragged, those without a frame of their own, how long the frames took), longest (it went without looking at the keys and pointer since the last `longest`), shot PATH (a picture now), frames FOLDER (every frame drawn from now on: 0001.png…, each said with its time; `frames` alone stops), list (every
+/// control and where it is), words (everything on screen), say TEXT.
+namespace desktop
+
+struct Post { at: u64, kind: u32, mods: u32 = 0, a: i32 = 0, b: i32 = 0 }
+
+struct Drive {
+    steps: Vec<str> = []
+    at: u64 = 0
+    since: u64 = 0
+    ready: u64 = 0
+    patience: u64 = 4000
+    /// Events still to come, each at its time.
+    posts: Vec<Post> = []
+    window: u32 = 0
+    mods: u32 = 0
+    x: i32 = 0
+    y: i32 = 0
+    frames: str = ""
+    drawn: u64 = 0
+    drew: u64 = 0
+    all: u64 = 0
+    /// What only the native side can do, for the loop to pass on: its number and its JSON.
+    asks: Vec<(str, str)> = []
+    calls: Vec<(str, str)> = []
+    more: u32 = 0
+    page: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    answers: str = ""
+    failed: bool = false
+    /// Verbs still come while it runs, so having done them all isn't the end.
+    live: bool = false
+    done: bool = false
+}
+
+priv fn driver() -> Drive needs { std.sys.Env, std.sys.Fs } {
+    let d = Drive {}
+    let script = std.sys.Env.var("BAUDE_DRIVE") ?? ""
+    let file = std.sys.Env.var("BAUDE_DRIVE_FILE") ?? ""
+    if file != "" { script = try { std.sys.Fs.read_text(file)? } catch { _ => "say no script at ${file}\nsee nothing" } }
+    for line in script.split("\n") { if line.trim() != "" { d.steps.push(line.trim().clone()) } }
+    d
+}
+
+fn Drive.on(d: Drive) -> bool { if d.live { d.at < d.steps.len() || d.posts.len() > 0 } else { d.steps.len() > 0 && d.at <= d.steps.len() } }
+
+/// Every verb is done, or one failed.
+fn Drive.over(d: Drive) -> bool { d.done || !d.live && d.steps.len() > 0 && d.at > d.steps.len() }
+
+/// When it next has something to do, in the clock's milliseconds; 0 for never.
+fn Drive.next(d: Drive, ms: u64) -> u64 {
+    if !d.on() { return 0 }
+    let soon = std.num.max<u64>(d.ready, ms + 15)
+    for p in d.posts { soon = std.num.min<u64>(soon, p.at) }
+    soon
+}
+
+priv struct Named { word: str, nth: u64, whole: bool }
+
+priv fn named(name: str) -> Named {
+    let n = Named { word: name.clone(), nth: 1, whole: false }
+    if std.text.find_sub_in(name, 0, name.len, "#") is .Some(i) {
+        let after = number(name[i + 1..name.len])
+        if after > 0 { n.nth = after.to_u64(); n.word = name[0..i].clone() }
+    }
+    if n.word.starts_with("=") { n.whole = true; n.word = n.word[1..n.word.len].clone() }
+    n
+}
+
+priv fn find(w: ui.Scene<views.Msg>, name: str) -> Option<ui.Rect> {
+    if name.starts_with("@") {
+        let (x, y) = pair(name[1..name.len])
+        return .Some(ui.Rect { x, y, w: 0.0, h: 0.0 })
+    }
+    let n = named(name)
+    let seen = ui.engine.Projected.new(w.slab.v.decl.len() + 64)
+    w.project_controls(mut seen)
+    let left = n.nth
+    for hit in seen.hits {
+        let said = w.a11y.speak(hit.id)
+        if !(if n.whole { said == n.word } else { said.contains(n.word) }) { continue }
+        left -= 1
+        if left == 0 { return .Some(hit.at) }
+    }
+    .None
+}
+
+priv fn pair(s: str) -> (f32, f32) {
+    let parts = s.split(",")
+    let x = if parts.len() > 0 { number(parts[0].trim()) } else { 0 }
+    let y = if parts.len() > 1 { number(parts[1].trim()) } else { 0 }
+    (x.to_f32(), y.to_f32())
+}
+
+/// What's before and after a word, trimmed; all of it and "" where the word isn't there.
+priv fn split_at(s: str, by: str) -> (str, str) {
+    match std.text.find_sub_in(s, 0, s.len, by) {
+        .Some(i) => (s[0..i].trim().clone(), s[i + by.len..s.len].trim().clone())
+        .None => (s.trim().clone(), "")
+    }
+}
+
+priv fn last_gap(s: str) -> Option<u64> {
+    let i = s.len
+    while i > 0 { i -= 1; if s.byte(i) == 32 { return .Some(i) } }
+    .None
+}
+
+priv fn mods_of(s: str) -> u32 {
+    let m: u32 = 0
+    for part in s.split("+") {
+        if part == "cmd" { m = m | 1 } else if part == "shift" { m = m | 2 } else if part == "opt" { m = m | 4 } else if part == "ctrl" { m = m | 8 }
+    }
+    m
+}
+
+/// A key's code, 0 for one that's only a character.
+priv fn key_code(name: str) -> i32 {
+    let names = ["enter", "esc", "tab", "space", "backspace", "delete", "up", "down", "left", "right", "home", "end", "pageup", "pagedown"]
+    let codes: [i32; 14] = [13, 27, 9, 32, 127, 0xF728, 0xF700, 0xF701, 0xF702, 0xF703, 0xF729, 0xF72B, 0xF72C, 0xF72D]
+    for i in 0..names.len { if names[i] == name { return codes[i] } }
+    if name.len > 1 && name.starts_with("f") && number(name[1..name.len]) > 0 { return 0xF703 + number(name[1..name.len]).to_i32() }
+    0
+}
+
+/// A chord as the Mac sends it: a key press for what has a name or a modifier, else typed text.
+priv fn chord(s: str, at: u64, repeat: bool) -> Post {
+    let mods = mods_of(s)
+    let parts = s.split("+")
+    let last = parts[parts.len() - 1].clone()
+    if last == "plus" { last = "+" }
+    let more: u32 = if repeat { 16 } else { 0 }
+    let code = key_code(last)
+    if code != 0 { return Post { at, kind: ui.engine.EV_KEY, mods: mods | more, a: code } }
+    let c: i32 = 0
+    for x in last.chars() { c = x.to_i32() }
+    if (mods & 13) != 0 { return Post { at, kind: ui.engine.EV_KEY, mods: mods | more, a: c } }
+    if (mods & 2) != 0 && c >= 97 && c <= 122 { c -= 32 }
+    Post { at, kind: ui.engine.EV_TEXT, mods: mods | more, b: c }
+}
+
+fn Drive.move_to(mut d: Drive, at: u64, x: i32, y: i32) {
+    d.x = x
+    d.y = y
+    d.posts.push(Post { at, kind: ui.engine.EV_MOVE, mods: d.mods, a: x, b: y })
+}
+
+/// Presses `button` `times` where the pointer is.
+fn Drive.click(mut d: Drive, at: u64, button: u32, times: u64) {
+    let mods = d.mods | (button << 16)
+    for i in 0..times {
+        d.posts.push(Post { at: at + i * 60, kind: ui.engine.EV_DOWN, mods, a: d.x, b: d.y })
+        d.posts.push(Post { at: at + i * 60 + 20, kind: ui.engine.EV_UP, mods, a: d.x, b: d.y })
+    }
+}
+
+/// Along a line in steps, as a hand's would.
+fn Drive.glide(mut d: Drive, at: u64, x: i32, y: i32) -> u64 {
+    let (from_x, from_y) = (d.x, d.y)
+    for i in 1..11 { d.move_to(at + i * 16, from_x + (x - from_x) * i.to_i32() / 10, from_y + (y - from_y) * i.to_i32() / 10) }
+    at + 176
+}
+
+priv fn middle(r: ui.Rect) -> (i32, i32) { (((r.x + r.w / 2.0) * 16.0).to_i32(), ((r.y + r.h / 2.0) * 16.0).to_i32()) }
+
+/// The events that are due go in. Between frames, so each is answered on its own.
+priv fn Drive.deliver(mut d: Drive, mut slot: ui.app.WindowSlot<Win, views.Msg>, ms: u64) needs { ui.WindowHost } {
+    let left: Vec<Post> = []
+    for p in d.posts {
+        if p.at <= ms { let _ = slot.sh.post_event(p.kind, p.mods, p.a, p.b) } else { left.push(p.clone()) }
+    }
+    d.posts = move left
+}
+
+/// `drawn`: a frame came of this turn.
+fn Drive.step(mut d: Drive, mut slot: ui.app.WindowSlot<Win, views.Msg>, i: u64, windows: u64, ms: u64) needs { ui.WindowHost, std.os.Libc, Native } {
+    if !d.on() || i != d.window.to_u64() { return }
+    if d.since == 0 { d.since = ms; d.drew = ms }
+    d.deliver(mut slot, ms)
+    if d.posts.len() > 0 || ms < d.ready { return }
+    if d.at == d.steps.len() { if !d.live { d.at += 1 }; return }
+    let line = d.steps[d.at].clone()
+    let (verb, what) = verb_of(line)
+    let held = d.mods
+    if verb == "with" {
+        let (mods, rest) = verb_of(what)
+        d.mods = mods_of(mods)
+        d.posts.push(Post { at: ms, kind: ui.engine.EV_MODS, mods: d.mods })
+        let (v, w) = verb_of(rest)
+        verb = move v
+        what = move w
+    }
+    let done = d.act(mut slot, windows, ms, verb, what)
+    if held != d.mods && verb != "mods" {
+        d.mods = held
+        if done { d.posts.push(Post { at: last_of(d.posts, ms), kind: ui.engine.EV_MODS, mods: held }) } else { d.posts.clear() }
+    }
+    if done {
+        d.at += 1
+        d.since = ms
+        d.ready = last_of(d.posts, ms) + if verb == "rest" { number(what).to_u64() } else if d.posts.len() > 0 || verb == "press" { 80 } else { 0 }
+        tell("ok ${line}")
+        d.deliver(mut slot, ms)
+    } else if ms - d.since > d.patience {
+        tell("FAILED ${line}")
+        d.failed = true
+        d.posts.clear()
+        d.at = if d.live { d.at + 1 } else { d.steps.len() }
+        d.ready = ms
+    }
+}
+
+priv fn verb_of(line: str) -> (str, str) {
+    let cut = std.text.find_sub_in(line, 0, line.len, " ") ?? line.len
+    (line[0..cut].clone(), line[cut..line.len].trim().clone())
+}
+
+priv fn last_of(posts: Vec<Post>, ms: u64) -> u64 {
+    let last = ms
+    for p in posts { last = std.num.max<u64>(last, p.at) }
+    last
+}
+
+/// Everything drawn as text.
+priv fn words_of(slot: ui.app.WindowSlot<Win, views.Msg>) -> str { std.text.from_utf8_lossy(slot.session.scene.slab.v.decl.bytes.view_of()) }
+
+fn Drive.act(mut d: Drive, mut slot: ui.app.WindowSlot<Win, views.Msg>, windows: u64, ms: u64, verb: str, what: str) -> bool needs { ui.WindowHost, std.os.Libc, Native } {
+    if verb == "see" { return find(slot.session.scene, what) is .Some(_) }
+    if verb == "gone" { return find(slot.session.scene, what) is .None }
+    if verb == "show" { return words_of(slot).contains(what) }
+    if verb == "lack" { return !words_of(slot).contains(what) }
+    if verb == "up" || verb == "end" || verb == "rest" {
+        let below = views.from_end(slot.session.scene)
+        if verb != "end" { tell("  at ${slot.session.scene.scroll_of(views.list_id())} below ${below}") }
+        return if verb == "up" { below > 500.0 } else if verb == "end" { below <= 1.0 } else { true }
+    }
+    if verb == "still" { return ms - std.num.max<u64>(d.drew, d.since) >= number(what).to_u64() }
+    if verb == "windows" { return windows == number(what).to_u64() }
+    if verb == "turns" { tell("turns ${Native.turns()}"); return true }
+    if verb == "first" { return d.all > 0 }
+    if verb == "drawn" { tell("drawn ${d.all}"); return true }
+    if verb == "longest" { tell("longest ${Native.longest(0)} us, ${Native.longest(1)} us of work"); return true }
+    if verb == "sizes" { tell("sizes ${Native.sizes(0)}, ${Native.sizes(1)} without a frame, ${Native.sizes(2)} us in all, ${Native.sizes(3)} us the longest, ${Native.sizes(4)} us the shortest"); return true }
+    if verb == "page" {
+        let n = [number(x).to_f32() for x in what.split(",")]
+        d.page = if n.len() == 4 { ui.Rect { x: n[0], y: n[1], w: n[2], h: n[3] } } else { ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+        return true
+    }
+    if verb == "opened" { d.more += number(what).to_u32(); return true }
+    if verb == "patience" { d.patience = number(what).to_u64(); return true }
+    if verb == "window" { d.window = number(what).to_u32(); return true }
+    if verb == "say" { tell(what); return true }
+    if verb == "words" { tell(words_of(slot)); return true }
+    if verb == "list" {
+        let seen = ui.engine.Projected.new(slot.session.scene.slab.v.decl.len() + 64)
+        slot.session.scene.project_controls(mut seen)
+        for hit in seen.hits { tell("  ${hit.at.x},${hit.at.y} ${hit.at.w}x${hit.at.h} ${slot.session.scene.a11y.speak(hit.id)}") }
+        return true
+    }
+    if verb == "shot" { return slot.sh.screenshot(what) }
+    if verb == "frames" { d.frames = what.clone(); return true }
+    if verb == "press" || verb == "right" || verb == "middle" || verb == "double" || verb == "triple" || verb == "hover" || verb == "grab" || verb == "over" {
+        let .Some(r) = find(slot.session.scene, what) else { return false }
+        let (x, y) = middle(r)
+        if verb == "over" { let _ = d.glide(ms, x, y); return true }
+        d.move_to(ms, x, y)
+        if verb == "press" { d.click(ms, 0, 1) }
+        else if verb == "right" { d.click(ms, 1, 1) }
+        else if verb == "middle" { d.click(ms, 2, 1) }
+        else if verb == "double" { d.click(ms, 0, 2) }
+        else if verb == "triple" { d.click(ms, 0, 3) }
+        else if verb == "grab" { d.posts.push(Post { at: ms + 16, kind: ui.engine.EV_DOWN, mods: d.mods, a: x, b: y }) }
+        return true
+    }
+    if verb == "rush" {
+        let (name, said) = split_at(what, "|")
+        let .Some(r) = find(slot.session.scene, name) else { return false }
+        let (x, y) = middle(r)
+        d.move_to(ms, x, y)
+        d.posts.push(Post { at: ms, kind: ui.engine.EV_DOWN, mods: d.mods, a: x, b: y })
+        d.posts.push(Post { at: ms, kind: ui.engine.EV_UP, mods: d.mods, a: x, b: y })
+        for c in said.chars() { d.posts.push(Post { at: ms, kind: ui.engine.EV_TEXT, b: c.to_i32() }) }
+        return true
+    }
+    if verb == "drop" { d.posts.push(Post { at: ms, kind: ui.engine.EV_UP, mods: d.mods, a: d.x, b: d.y }); return true }
+    if verb == "drag" {
+        let by = what.contains(" by ") && !what.contains("->")
+        let (from, to) = split_at(what, if by { " by " } else { "->" })
+        let .Some(r) = find(slot.session.scene, from) else { return false }
+        let (x, y) = middle(r)
+        let (tx, ty) = if by {
+            let (dx, dy) = pair(to)
+            (x + (dx * 16.0).to_i32(), y + (dy * 16.0).to_i32())
+        } else {
+            let .Some(t) = find(slot.session.scene, to) else { return false }
+            middle(t)
+        }
+        d.move_to(ms, x, y)
+        d.posts.push(Post { at: ms + 16, kind: ui.engine.EV_DOWN, mods: d.mods, a: x, b: y })
+        let end = d.glide(ms + 32, tx, ty)
+        d.posts.push(Post { at: end + 32, kind: ui.engine.EV_UP, mods: d.mods, a: tx, b: ty })
+        return true
+    }
+    if verb == "wheel" {
+        // Over the chat.
+        d.move_to(ms, 700 * 16, 300 * 16)
+        d.posts.push(Post { at: ms, kind: ui.engine.EV_SCROLL, mods: d.mods, b: number(what).to_i32() * 16 })
+        return true
+    }
+    if verb == "scroll" || verb == "fling" {
+        let cut = last_gap(what) ?? 0
+        let .Some(r) = find(slot.session.scene, what[0..cut].trim()) else { return false }
+        let (x, y) = middle(r)
+        d.move_to(ms, x, y)
+        if verb == "scroll" {
+            let (dx, dy) = pair(what[cut..what.len].trim())
+            d.posts.push(Post { at: ms, kind: ui.engine.EV_SCROLL, mods: d.mods, a: (dx * 16.0).to_i32(), b: (dy * 16.0).to_i32() })
+            return true
+        }
+        // Fingers for ten frames, then what they set going, dying away.
+        let whole = number(what[cut..what.len].trim()).to_f32()
+        let precise = ui.engine.WHEEL_PRECISE
+        for i in 0..10 {
+            let phase = if i == 0 { ui.engine.WHEEL_PHASE_BEGAN } else { ui.engine.WHEEL_PHASE_CHANGED }
+            d.posts.push(Post { at: ms + i * 8, kind: ui.engine.EV_SCROLL, mods: d.mods | precise | (phase << 16), b: (whole * 0.04 * 16.0).to_i32() })
+        }
+        d.posts.push(Post { at: ms + 80, kind: ui.engine.EV_SCROLL, mods: d.mods | precise | (ui.engine.WHEEL_PHASE_ENDED << 16) })
+        let left = whole * 0.6
+        for i in 0..60 {
+            let part = left * 0.08
+            left -= part
+            let phase = if i == 0 { ui.engine.WHEEL_PHASE_BEGAN } else { ui.engine.WHEEL_PHASE_CHANGED }
+            d.posts.push(Post { at: ms + 88 + i * 8, kind: ui.engine.EV_SCROLL, mods: d.mods | precise | (phase << 19), b: (part * 16.0).to_i32() })
+        }
+        d.posts.push(Post { at: ms + 568, kind: ui.engine.EV_SCROLL, mods: d.mods | precise | (ui.engine.WHEEL_PHASE_ENDED << 19) })
+        return true
+    }
+    if verb == "type" { for c in what.chars() { d.posts.push(Post { at: ms, kind: ui.engine.EV_TEXT, b: c.to_i32() }) }; return true }
+    if verb == "enter" { d.posts.push(Post { at: ms, kind: ui.engine.EV_KEY, mods: d.mods, a: 13 }); return true }
+    if verb == "key" || verb == "down" || verb == "let" {
+        let p = chord(what, ms, false)
+        if verb != "let" { d.posts.push(p.clone()) }
+        if verb != "down" { d.posts.push(Post { at: ms + 20, kind: ui.engine.EV_KEY_UP, mods: p.mods, a: if p.a != 0 { p.a } else { p.b } }) }
+        return true
+    }
+    if verb == "hold" {
+        let cut = last_gap(what) ?? what.len
+        let (keys, long) = (what[0..cut].trim().clone(), number(what[cut..what.len].trim()).to_u64())
+        d.posts.push(chord(keys, ms, false))
+        let t: u64 = 400
+        while t < long { d.posts.push(chord(keys, ms + t, true)); t += 33 }
+        let p = chord(keys, ms + long, false)
+        d.posts.push(Post { at: ms + long, kind: ui.engine.EV_KEY_UP, mods: p.mods, a: if p.a != 0 { p.a } else { p.b } })
+        return true
+    }
+    if verb == "mods" { d.mods = mods_of(what); d.posts.push(Post { at: ms, kind: ui.engine.EV_MODS, mods: d.mods }); return true }
+    if verb == "resize" {
+        let (w, h) = pair(what)
+        slot.sh.set_logical_size(w.to_u32(), h.to_u32())
+        d.posts.push(Post { at: ms, kind: ui.engine.EV_RESIZE, a: (w * 16.0).to_i32(), b: (h * 16.0).to_i32() })
+        return true
+    }
+    if verb == "close" { d.posts.push(Post { at: ms, kind: ui.engine.EV_QUIT }); d.window = 0; return true }
+    if verb == "quit" { d.done = true; return true }
+    if verb == "dropfiles" || verb == "dragfiles" {
+        let (name, files) = split_at(what, "<-")
+        let .Some(r) = find(slot.session.scene, name) else { return false }
+        let paths = ""
+        for f in files.split("|") { if paths != "" { paths.push(",") }; paths.push(client.quoted(f.trim())) }
+        let (x, y) = (((r.x + r.w / 2.0)).to_i64(), ((r.y + r.h / 2.0)).to_i64())
+        d.asks.push(("files", "{\"do\":\"${if verb == "dropfiles" { "drop" } else { "over" }}\",\"x\":${x},\"y\":${y},\"paths\":[${paths}]}"))
+        return true
+    }
+    if verb == "dragaway" { d.asks.push(("files", "{\"do\":\"leave\"}")); return true }
+    if verb == "clipboard" || verb == "copied" || verb == "shell" || verb == "call" || verb == "answered" { return d.outside(verb, what) }
+    tell("no such verb: ${verb}")
+    d.since = 0
+    false
+}
+
+/// What came of the last `copied`, from the native side.
+fn Drive.outside(mut d: Drive, verb: str, what: str) -> bool needs { std.os.Libc, Native } {
+    if verb == "copied" { return clip().contains(what) }
+    if verb == "clipboard" { set_clip(what); return true }
+    if verb == "answered" { return d.answers.contains(what) }
+    let (op, body) = verb_of(what)
+    if verb == "call" { d.answers = ""; d.calls.push((move op, move body)); return true }
+    d.asks.push((move op, if body == "" { "{}" } else { move body }))
+    true
+}
+
+/// Call after a window was drawn.
+fn Drive.drew(mut d: Drive, mut slot: ui.app.WindowSlot<Win, views.Msg>, i: u64, ms: u64) needs { ui.WindowHost, std.os.Libc, Native } {
+    if !d.on() || i != d.window.to_u64() { return }
+    d.drew = ms
+    d.all += 1
+    if d.frames == "" { return }
+    d.drawn += 1
+    let name = "${d.drawn}"
+    while name.len < 4 { name = "0${name}" }
+    let _ = slot.sh.screenshot("${d.frames}/${name}.png")
+    tell("frame ${name} ${ms}")
+}
+
+priv fn number(s: str) -> i64 { try { std.num.parse_i64(s.trim())? } catch { _ => 0 } }
+
+priv fn tell(line: str) needs { std.os.Libc } { let _ = try { std.os.Libc.write(1, std.bytes.of_str("${line}\n").view_of())? } catch { _ => 0 } }

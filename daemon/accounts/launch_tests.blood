@@ -1,0 +1,61 @@
+namespace daemon.accounts
+
+fn on_accounts() -> State fails { Refused } {
+    let s = State {}
+    let _ = s.store.add("tok", "claude", "Token", "sk-ant-oat01-made-up", "")?
+    let _ = s.store.add("key", "claude", "Key", "sk-ant-api-made-up", "")?
+    s
+}
+
+test "a token goes on a pipe, and nothing else that would sign claude in" {
+    provide { std.sys.MemFs } {
+        let s = on_accounts()?
+        let env = vars([("HOME", "/h"), ("ANTHROPIC_API_KEY", "other"), ("CLAUDE_CONFIG_DIR", "/k")])
+        let own = claude_launch(s, env, "")?
+        assert own.token is .None && own.env.len() == 3
+        let l = claude_launch(s, env, "tok")?
+        assert l.token == .Some(("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "sk-ant-oat01-made-up"))
+        // (a token's account keeps the host's own folder)
+        assert l.env.len() == 2 && l.env.contains("CLAUDE_CONFIG_DIR") && !l.env.contains("ANTHROPIC_API_KEY")
+        l.env.for_each { _, v => assert !v.contains("made-up") }
+        assert claude_launch(s, env, "key")?.token == .Some(("CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "sk-ant-api-made-up"))
+        let why = try { let _ = claude_launch(s, env, "gone")?; "" } catch { Refused { why } => why }
+        assert why == words.subscriptions.session_account_gone()
+    }
+}
+
+test "a folder's account runs in its folder, with its links made again" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir("/tmp", "launch")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let s = State { places: Places.of(dir, vars([])) }
+        let folder = new_claude_folder(s.places, "f")?
+        let _ = s.store.add("f", "claude", "Folder", folder, "folder")?
+        keep("${dir}/.claude/agents/one.md", "x")?
+        let l = claude_launch(s, vars([("CLAUDE_CODE_OAUTH_TOKEN", "x"), ("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/s"), ("CLAUDE_CONFIG_DIR", "/k")]), "f")?
+        assert l.token is .None && l.env.len() == 1 && l.env.get_cloned_str("CLAUDE_CONFIG_DIR") == .Some(folder.clone())
+        assert l.folder == folder
+        share(s.places, l.folder)
+        assert text_of("${folder}/agents/one.md") == "x"
+    }
+}
+
+test "codex runs in its account's home, once it's signed in there" {
+    provide { std.sys.MemFs } {
+        let k = Store {}
+        let _ = k.add("c", "codex", "Codex", "/homes/c", "")?
+        let env = vars([("OPENAI_API_KEY", "other"), ("HOME", "/h")])
+        assert codex_environment(k, env, .None)?.len() == 2
+        let _ = k.select("codex", "c")?
+        assert codex_environment(k, env, .Some(""))?.contains("OPENAI_API_KEY")
+        assert codex_signed_in(env, "") && !codex_signed_in(codex_environment(k, env, .None)?, "c")
+        keep("/homes/c/auth.json", "{}")?
+        let e = codex_environment(k, env, .None)?
+        assert codex_signed_in(e, "c") && e.len() == 2 && e.get_cloned_str("CODEX_HOME") == .Some("/homes/c")
+    }
+}
+
+test "what a Claude Code running this host gives its children isn't passed on" {
+    let e = claude_env(vars([("CLAUDECODE", "1"), ("CLAUDE_CODE_SIMPLE", "1"), ("CLAUDE_CODE_SSE_PORT", "9"), ("PATH", "/bin")]))
+    assert e.len() == 2 && e.contains("CLAUDE_CODE_SSE_PORT") && e.contains("PATH")
+}

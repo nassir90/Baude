@@ -1,0 +1,258 @@
+/// What's written goes by one thread of its own, in the order it was asked for, so a slow disk never holds the loop up. What
+/// was already so before this was: a reply goes once what its request wrote is on the disk, an agent's told and a program or a
+/// job begins after what was written before it, and all of it's written before the host leaves.
+namespace daemon
+
+/// A reply waiting on the disk holds what's behind it on its connection, to keep their order, for so many ms; then they pass it.
+const REPLY_HOLDS_MS: u64 = 250
+
+/// Something to do on the disk. A folder that isn't there is made.
+pub enum Put {
+    /// With the disk full it stays as it was, and the host goes on with what it has in memory; `strict`: that's a failure too,
+    /// as any other is.
+    Whole { path: str, bytes: Vec<u8>, mode: u32, strict: bool = false },
+    /// A line added at a file's end, but if `after` (as in Gone) couldn't be written.
+    Line { path: str, line: str, after: str },
+    /// One field of a JSON file, the rest of it left as it is. A file that can't be read is left alone.
+    Field { path: str, key: str, value: str },
+    /// A file's copy, when it's there and is JSON.
+    Copy { from: str, to: str },
+    /// Left where it is if `after` (a path, "" for none) couldn't be written the last time.
+    Gone { path: str, after: str },
+    /// A folder and all in it.
+    Tree { path: str },
+    /// Nothing for one that isn't there.
+    Move { from: str, to: str },
+    /// A part's own, that writes more than one thing: what comes of it is given to its `done`, as a job's is.
+    Work { id: u64, tag: str, work: Work },
+    /// What there was no room for on the disk, again.
+    Again,
+}
+
+/// One waiting: the numbers of the first and last asked for in it, and what those say that mustn't fail.
+struct ToWrite { first: u64, last: u64, musts: Vec<(u64, str)> = [], put: Put }
+struct Flying { first: u64, last: u64, musts: Vec<(u64, str)> = [] }
+
+pub struct Disk {
+    /// Each write asked for has the next number; how many there had been as the loop began what it's doing.
+    asked: u64 = 0
+    turn: u64 = 0
+    waiting: Vec<ToWrite> = []
+    flying: Vec<Flying> = []
+    /// Those that failed and mattered, by number, with what's answered instead.
+    failed: Vec<(u64, str)> = []
+    /// Programs and jobs to begin once so many are written.
+    later: Vec<(u64, Do)> = []
+    /// Something waits for room on the disk; when it's tried again, ms on `h.mono`.
+    short: bool = false
+    again: u64 = 0
+}
+
+/// A reply that waits: for the writes after `from` up to `upto`.
+pub struct Waits { from: u64, upto: u64, since: u64 = 0 }
+
+/// Everything up to this number is on the disk, or has failed.
+pub fn Disk.done(d: Disk) -> u64 {
+    if d.flying.len() > 0 { return d.flying[0].first - 1 }
+    if d.waiting.len() > 0 { return d.waiting[0].first - 1 }
+    d.asked
+}
+
+/// The loop turns to something else: what it writes from here on is that one's.
+fn Disk.begin(mut d: Disk) { d.turn = d.asked }
+
+/// What's said now waits for this; none when nothing's been written for it.
+fn Disk.waits(d: Disk, now: u64) -> Option<Waits> { if d.asked > d.turn { .Some(Waits { from: d.turn, upto: d.asked, since: now }) } else { .None } }
+fn Disk.ready(d: Disk, w: Waits) -> bool { d.done() >= w.upto }
+/// What's answered instead, when one of those that mattered failed.
+fn Disk.refused(d: Disk, w: Waits) -> Option<str> {
+    for f in d.failed { if f.1 != "" && f.0 > w.from && f.0 <= w.upto { return .Some(f.1.clone()) } }
+    .None
+}
+
+fn Disk.push(mut d: Disk, move put: Put, must: Option<str>) -> u64 {
+    d.asked += 1
+    let n = d.asked
+    let musts: Vec<(u64, str)> = if must is .Some(said) { [(n, said.clone())] } else { [] }
+    // (of several whole ones waiting for a path the newest is enough, unless something else has been asked since)
+    if put is .Whole { path, .. } {
+        let i = d.waiting.len()
+        while i > 0 {
+            i -= 1
+            if d.waiting[i].put is .Whole { path: p, .. } { if p != path { continue } } else { break }
+            d.waiting[i].put = move put
+            d.waiting[i].last = n
+            for m in musts { d.waiting[i].musts.push(m.clone()) }
+            return n
+        }
+    }
+    d.waiting.push(ToWrite { first: n, last: n, musts, put: move put })
+    n
+}
+
+/// Writes a file whole. It can't fail but for the disk, and then it's said in the log and kept in memory, as before.
+pub fn Host.keep(mut h: Host, path: str, text: str) { h.put(.Whole { path: path.clone(), bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0 }) }
+pub fn Host.put(mut h: Host, move put: Put) { let _ = h.disk.push(move put, .None) }
+
+/// Each look: what the disk had no room for is tried again.
+fn Host.try_short(mut h: Host) {
+    if !h.disk.short || h.mono < h.disk.again || h.disk.waiting.any(|x| x.put is .Again) { return }
+    h.disk.again = h.mono + AGAIN_MS
+    h.put(.Again)
+}
+
+/// The same for what's promised: if it fails, what's answered in this turn is `refusal` (an error's line) instead, what's
+/// written to programs in it isn't, and the part's `unkept` is told its number, to put back what it had. With no words the part's
+/// told, and nothing else changes.
+pub fn Host.must_put(mut h: Host, move put: Put, refusal: str) -> u64 { h.disk.push(move put, .Some(refusal.clone())) }
+pub fn refusal(text: str) -> str { "{\"op\":\"error\",\"error\":${wire.quoted(text)}}" }
+/// In a refusal: what the machine said of the write that failed.
+pub const ITS_WORDS: str = "(its words)"
+
+/// A part's work on the writer's own thread, in its turn among what's written.
+pub fn Host.put_work(mut h: Host, tag: str, move work: Work) -> u64 {
+    let id = h.token()
+    h.put(.Work { id, tag: tag.clone(), work: move work })
+    id
+}
+
+/// What's next for the writer: everything waiting, once it's done with what it had.
+fn Disk.next(mut d: Disk) -> Vec<Put> {
+    let out: Vec<Put> = []
+    if d.flying.len() > 0 { return out }
+    for a in move std.mem.take(mut d.waiting) {
+        let ToWrite { first, last, musts, put } = move a
+        d.flying.push(Flying { first, last, musts: move musts })
+        out.push(move put)
+    }
+    out
+}
+
+/// All that waits written here and now, as the loop has it done, for a check that has no loop.
+pub fn Host.write_now(mut h: Host) needs { Away } { let _ = h.written_now() }
+
+/// The same; what parts were to do in between is given, for the check to do.
+pub fn Host.written_now(mut h: Host) -> Vec<(str, Work)> needs { Away } {
+    let last = Written {}
+    let works: Vec<(str, Work)> = []
+    while h.disk.done() < h.disk.asked {
+        let bad: Vec<(u64, str)> = []
+        let i: u64 = 0
+        for p in move h.disk.next() {
+            match move p {
+                .Work { tag, work, .. } => works.push((move tag, move work))
+                other => { let why = put_on_disk(other, mut last); if why != "" { bad.push((i, why)) } }
+            }
+            i += 1
+        }
+        for n in h.disk.wrote(bad) { unkept(mut h, n) }
+    }
+    works
+}
+
+/// The writer's done with those: `bad`, those that failed by their place, and why. The numbers of the ones that mattered.
+fn Disk.wrote(mut d: Disk, bad: Vec<(u64, str)>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for b in bad {
+        if b.0 >= d.flying.len() { continue }
+        let said = wire.quoted(b.1)
+        for m in d.flying[b.0].musts { out.push(m.0); d.failed.push((m.0, m.1.replace(ITS_WORDS, said[1..said.len - 1]))) }
+    }
+    d.flying.clear()
+    while d.failed.len() > 256 { let _ = d.failed.try_remove(0) }
+    out
+}
+
+/// What the writer goes on with from one to the next.
+pub struct Written {
+    /// The paths last written that couldn't be.
+    bad: Vec<str> = []
+    /// What a full disk had no room for, in order: written once it has (`Again`). What was promised to be kept is so again then,
+    /// though nothing more happens to it.
+    short: Vec<Short> = []
+}
+/// A file whole, or lines for its end.
+struct Short { path: str, bytes: Vec<u8>, mode: u32 = 0, line: bool = false }
+
+/// How often what the disk had no room for is tried again.
+const AGAIN_MS: u64 = 2_000
+
+fn Written.whole_is_there(mut w: Written, path: str) { w.bad.retain(|b| b != path); w.short.retain(|s| s.path != path) }
+fn Written.no_room(mut w: Written, move s: Short) {
+    if !w.bad.any(|b| b == s.path) { w.bad.push(s.path.clone()) }
+    if !s.line { w.short.retain(|x| x.path != s.path) }
+    w.short.push(move s)
+}
+/// A file's text as it's to be: what waits for room, else what's there.
+fn Written.text_of(w: Written, path: str) -> str needs { Away } fails { std.sys.IoError, std.Malformed } {
+    if w.short.find_index(|s| s.path == path && !s.line) is .Some(i) { return std.text.from_utf8_lossy(w.short[i].bytes.view_of()) }
+    if is_file(path) { std.sys.Fs.read_text(path)? } else { "{}" }
+}
+
+/// Written, or it waits for room: "". Why not when it failed for anything else, or is `strict`.
+fn put_whole(path: str, bytes: Vec<u8>, mode: u32, strict: bool, mut w: Written) -> str needs { Away } {
+    let why = ""
+    let there = try { write_whole(path, bytes.view_of(), mode, strict)? } catch { e => { why = unwritten(path, e); false } }
+    if there { w.whole_is_there(path); return "" }
+    if why == "" { w.no_room(Short { path: path.clone(), bytes: bytes.clone(), mode }); return "" }
+    if !w.bad.any(|b| b == path) { w.bad.push(path.clone()) }
+    why
+}
+
+fn put_line(path: str, line: str, mut w: Written) -> str needs { Away } {
+    let later = w.short.any(|s| s.path == path)
+    if !later {
+        try { std.sys.Fs.make_dir_all(parent(path))?; add_line(path, line)?; return "" } catch { e => {
+            if !full(e) { return unwritten(path, e) }
+            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not added to (kept in memory)") }
+        } }
+    }
+    w.short.push(Short { path: path.clone(), bytes: std.bytes.of_str(line).view_of().to_vec(), line: true })
+    ""
+}
+
+/// What waited for room, tried again in its order.
+fn put_again(mut w: Written) needs { Away } {
+    for s in move std.mem.take(mut w.short) {
+        if s.line { let _ = put_line(s.path, std.text.from_utf8_lossy(s.bytes.view_of()), mut w) }
+        else { let _ = put_whole(s.path, s.bytes, s.mode, false, mut w) }
+    }
+}
+
+/// Puts one on the disk: "" (it's there, or kept in memory while the disk's full), or why it isn't.
+fn put_on_disk(p: Put, mut w: Written) -> str needs { Away } {
+    match p {
+        .Whole { path, bytes, mode, strict } => put_whole(path, bytes, mode, strict, mut w)
+        .Line { path, line, after } => if after != "" && w.bad.any(|b| b == after) { "" } else { put_line(path, line, mut w) }
+        .Field { path, key, value } => try {
+            let had = w.text_of(path)?
+            if !is_json(had) || !is_object(cursor(had)) { return "" }
+            put_whole(path, std.bytes.of_str(pretty(set_field(had, key, value))).view_of().to_vec(), 0, false, mut w)
+        } catch { std.Malformed { .. } => "", e => unwritten(path, e) }
+        .Copy { from, to } => {
+            let text = try { std.sys.Fs.read_text(from)? } catch { _ => return "" }
+            if !is_json(text) { return "" }
+            try { let _ = write_whole(to, text, 0, false)?; "" } catch { e => unwritten(to, e) }
+        }
+        .Gone { path, after } => {
+            if after != "" && w.bad.any(|b| b == after) { return "" }
+            w.short.retain(|s| s.path != path)
+            try { std.sys.Fs.remove(path)?; "" } catch { e => if e.kind is .NotFound { "" } else { unwritten(path, e) } }
+        }
+        .Tree { path } => {
+            w.short.retain(|s| !s.path.starts_with("$path/"))
+            try { std.sys.Fs.remove_tree(path)?; "" } catch { e => if e.kind is .NotFound { "" } else { unwritten(path, e) } }
+        }
+        .Move { from, to } => {
+            for s in mut w.short { if s.path == from { s.path = to.clone() } else if s.path.starts_with("$from/") { s.path = "$to${s.path[from.len..s.path.len]}" } }
+            if !(is_file(from) || is_dir(from)) { return "" }
+            try { std.sys.Fs.make_dir_all(parent(to))?; std.sys.Fs.rename(from, to)?; "" } catch { e => unwritten(from, e) }
+        }
+        .Again => { put_again(mut w); "" }
+        .Work { .. } => ""
+    }
+}
+fn unwritten(path: str, e: std.sys.IoError) -> str needs { std.sys.Stdio, Native } {
+    std.sys.Stdio.eprintln("baude-server: ${path}: ${e}")
+    os_text(e, "")
+}

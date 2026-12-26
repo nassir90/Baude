@@ -1,0 +1,298 @@
+/// The app's own forms brought up by Meta (open_form, fill_form) for the person to finish and submit, which it never does itself: a host, a group,
+/// a chat to start. Their fields, what's still wrong with them, what Meta's told of them, and what submitting one does.
+namespace client
+
+const FORMS_ARE: [(str, str); 3] = [
+    ("add_host", "add a host Baude reaches over ssh"), ("new_group", "make a group of chats")
+    ("spawn_agent", "start an agent (a session) on a host: the host, then what it offers to run, the folder, group and prompt")
+]
+
+pub struct FormField {
+    pub name: str
+    pub label: str
+    /// What it is, as Meta's told.
+    pub what: str
+    pub hint: str = ""
+    /// Several lines.
+    pub long: bool = false
+    /// One of these: (value, label).
+    pub choice: bool = false
+    pub options: Vec<(str, str)> = []
+}
+
+/// `heading`: "" for only a question, its `body`. `no`: what its other button reads, where that isn't Cancel.
+pub struct FormShape { pub heading: str, pub body: str = "", pub verb: str, pub no: str = "", pub fields: Vec<FormField> }
+
+@derive(Copy, Eq)
+pub enum FormState { Open, Going, Done, Cancelled }
+
+pub struct MetaForm {
+    pub id: str
+    pub name: str
+    pub values: Map<str, str>
+    pub state: FormState = .Open
+    /// What came of it, or why it was refused.
+    pub said: str = ""
+    /// Goes up as Meta fills it: the fields' boxes then take what's in it.
+    pub filled: u64 = 0
+    /// Another app's than Baude (Record's): as it is now, and what's wrong with it, both kept level by that app, which submits it too.
+    pub own: Option<FormShape> = .None
+    pub wrong: str = ""
+}
+
+pub fn MetaForm.get(f: MetaForm, name: str) -> str { f.values.get_cloned_str(name) ?? "" }
+
+/// Hosts a chat may be started on, this computer's first.
+fn App.form_hosts(a: App) -> Vec<(str, str)> {
+    let all = [h.clone() for h in a.hosts if h.link is .Joined]
+    all.sort_by(|x, y| if x.key == HERE { .Less } else if y.key == HERE { .Greater } else { host_label(x).lower().cmp(host_label(y).lower()) })
+    [(h.key.clone(), host_label(h)) for h in all]
+}
+
+fn App.form_models(a: App, host: str) -> Vec<(str, str)> {
+    let .Some(i) = a.host_at(host) else { return [] }
+    let own = host_rows(a.hosts[i].info)
+    [(m.value.clone(), m.label.clone()) for m in Models.of(own).list if m.value != "" && m.value != "codex/default"]
+}
+
+fn App.form_home(a: App, host: str) -> str { if a.host_at(host) is .Some(i) { if a.hosts[i].home != "" { return a.hosts[i].home.clone() } }; "~" }
+
+/// The form by its name, as it is now: what a chat can be started with follows the host picked.
+pub fn App.form_shape(a: App, name: str, host: str) -> Option<FormShape> {
+    match name {
+        "add_host" => .Some(FormShape { heading: words.new_session.add_host(), verb: words.common.add(), fields: [
+            FormField { name: "destination", label: words.new_session.host(), what: "user@host, or an alias in ~/.ssh/config", hint: words.new_session.host_placeholder() }
+        ] })
+        "new_group" => .Some(FormShape { heading: words.new_session.new_group(), body: words.new_session.group_body(), verb: words.common.create(), fields: [
+            FormField { name: "name", label: words.meta_app.its_name(), what: "the group's name", hint: words.meta_app.its_name() }
+        ] })
+        "spawn_agent" => .Some(FormShape { heading: words.new_session.start_chat(), verb: words.new_session.start(), fields: [
+            FormField { name: "host", label: words.new_session.host(), what: "the host it runs on", choice: true, options: a.form_hosts() }
+            FormField { name: "agent", label: words.common.model(), what: "what runs it: one of the host's", choice: true, options: a.form_models(host) }
+            FormField { name: "folder", label: words.common.folder(), what: "the folder it starts in, on that host", hint: a.form_home(host) }
+            FormField { name: "group", label: words.new_session.group(), what: "its group (or empty)" }
+            FormField { name: "prompt", label: words.common.prompt(), what: "what it's asked first", long: true }
+        ] })
+        _ => .None
+    }
+}
+
+pub fn App.shape_of(a: App, f: MetaForm) -> Option<FormShape> { if f.own is .Some(x) { .Some(x.clone()) } else { a.form_shape(f.name, f.get("host")) } }
+
+/// Each choice one of its own: by its value or its label, else as it was, else the first. The host first: the rest follow it.
+fn App.form_settle(a: App, name: str, mut to: Map<str, str>, was: Map<str, str>) {
+    for pass in 0..2 {
+        let .Some(shape) = a.form_shape(name, to.get_cloned_str("host") ?? "") else { return }
+        for f in shape.fields {
+            if !f.choice || (pass == 0 && f.name != "host") { continue }
+            let now = to.get_cloned_str(f.name) ?? ""
+            let old = was.get_cloned_str(f.name) ?? ""
+            let pick = f.options.find_index(|o| o.0 == now || o.1.lower() == now.lower()) ?? (f.options.find_index(|o| o.0 == old) ?? 0)
+            let _ = to.insert(f.name.clone(), if pick < f.options.len() { f.options[pick].0.clone() } else { "" })
+        }
+    }
+    if name == "spawn_agent" && (to.get_cloned_str("folder") ?? "") == "" { let _ = to.insert("folder", a.form_home(to.get_cloned_str("host") ?? "")) }
+}
+
+/// What's still wrong with it, which its button's off for; "" for nothing.
+pub fn App.form_wrong(a: App, f: MetaForm) -> str {
+    if f.own is .Some(_) { return f.wrong.clone() }
+    match f.name {
+        "add_host" => if is_ssh_dest(f.get("destination").trim()) { "" } else { "Where ssh goes: user@host, or an alias in ~/.ssh/config" }
+        "new_group" => {
+            let n = unbroken(f.get("name"))
+            if n == "" { words.new_session.group_needs_name() } else if filter_groups(a.hosts, a.prefs).contains(n) { words.new_session.group_exists(n) } else { "" }
+        }
+        _ => {
+            let host = f.get("host")
+            let .Some(i) = a.form_hosts().find_index(|h| h.0 == host) else { return "Pick a host that's up" }
+            let model = f.get("agent")
+            if a.form_models(host).any(|m| m.0 == model) { "" } else { "${a.form_hosts()[i].1} offers nothing to run" }
+        }
+    }
+}
+
+fn App.form_state(a: App, f: MetaForm) -> str { let p = a.form_wrong(f); if p == "" { "It's ready for the user to submit." } else { "Still wrong: ${p}" } }
+
+/// Its fields as Meta's told them: what each is, its value, and a choice's options.
+fn App.form_told(a: App, f: MetaForm, shape: FormShape) -> str {
+    let rows: Vec<str> = []
+    for x in shape.fields {
+        let row = "{\"name\":${quoted(x.name)},\"what\":${quoted(x.what)},\"value\":${quoted(f.get(x.name))}"
+        if x.choice { row.push(",\"options\":[${std.text.join([quoted("${o.1} (${o.0})") for o in x.options], ",")}]") }
+        row.push("}")
+        rows.push(row)
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+/// The values a call gives.
+pub fn form_given(c: std.json.Cursor) -> Vec<(str, str)> {
+    let given: Vec<(str, str)> = []
+    if node_at(c, "values") is .Some(all) {
+        let fields = all
+        while next_member(mut fields) is .Some(f) { given.push((key_in(f), if kind_of(f.value) is .Str { wire.str_of(f.value) } else { raw_of(f.value) })) }
+    }
+    given
+}
+
+/// A form of that app's own comes up; what Meta's told.
+pub fn App.form_up(mut a: App, move f: MetaForm) -> str {
+    let .Some(shape) = a.shape_of(f) else { return "" }
+    a.meta.count += 1
+    f.id = "f${a.meta.count}"
+    let said = "Form ${f.id} (${shape.heading}) is up for the user to finish and submit; you don't submit it. Its fields: ${a.form_told(f, shape)}. ${a.form_state(f)}"
+    a.meta.forms.push(move f)
+    said
+}
+
+/// It's filled as Meta says: which form that is, if it's open.
+pub fn App.form_given_to(mut a: App, id: str, given: Vec<(str, str)>) -> Option<u64> {
+    let i = a.meta.forms.find_index(|f| f.id == id && f.state is .Open)?
+    a.form_fill(i, given)
+    a.meta.forms[i].filled += 1
+    .Some(i)
+}
+
+pub fn App.form_filled(a: App, f: MetaForm) -> str { "Filled. ${a.form_state(f)}" }
+
+/// open_form (form, values) and fill_form (id, values).
+fn App.meta_form_call(mut a: App, by: Caller, tool: str, c: std.json.Cursor) {
+    let given = form_given(c)
+    if tool == "open_form" {
+        let name = text_at(c, "form").trim()
+        let values = Map.new<str, str>()
+        for g in given { let _ = values.insert(g.0.clone(), g.1.clone()) }
+        a.form_settle(name, mut values, Map.new<str, str>())
+        let .Some(shape) = a.form_shape(name, values.get_cloned_str("host") ?? "") else {
+            a.meta_said(by, "There's no form ${quoted(name)}: they're ${std.text.join([f.0.clone() for f in FORMS_ARE], ", ")}.", true)
+            return
+        }
+        a.meta.count += 1
+        let f = MetaForm { id: "f${a.meta.count}", name, values: move values }
+        a.meta_said(by, "Form ${f.id} (${shape.heading}) is up for the user to finish and submit; you don't submit it. Its fields: ${a.form_told(f, shape)}. ${a.form_state(f)}")
+        a.meta.forms.push(move f)
+        return
+    }
+    let id = text_at(c, "id").trim()
+    let .Some(i) = a.meta.forms.find_index(|f| f.id == id && f.state is .Open) else { a.meta_said(by, "No form ${quoted(id)} is open.", true); return }
+    a.form_fill(i, given)
+    a.meta.forms[i].filled += 1
+    a.meta_said(by, "Filled. ${a.form_state(a.meta.forms[i])}")
+}
+
+/// Values given to its fields. With another host, what it offers and its home follow unless they're given too.
+fn App.form_fill(mut a: App, i: u64, given: Vec<(str, str)>) {
+    let was = a.meta.forms[i].values.clone()
+    let to = was.clone()
+    if given.any(|g| g.0 == "host" && g.1 != (was.get_cloned_str("host") ?? "")) { let _ = to.remove("agent"); let _ = to.remove("folder") }
+    let name = a.meta.forms[i].name.clone()
+    if a.meta.forms[i].own is .Some(x) {
+        for f in x.fields { for g in given { if f.name == g.0 {
+            let now = if !f.choice { g.1.clone() } else if f.options.find_index(|o| o.0 == g.1 || o.1.lower() == g.1.lower()) is .Some(n) { f.options[n].0.clone() } else { continue }
+            let _ = to.insert(f.name.clone(), now)
+        } } }
+        a.meta.forms[i].values = move to
+        a.meta.forms[i].said = ""
+        return
+    }
+    let .Some(shape) = a.form_shape(name, "") else { return }
+    for g in given { if shape.fields.any(|f| f.name == g.0) { let _ = to.insert(g.0.clone(), g.1.clone()) } }
+    a.form_settle(name, mut to, was)
+    a.meta.forms[i].values = move to
+    a.meta.forms[i].said = ""
+}
+
+/// The person changed a field. True when others followed it.
+pub fn App.form_set(mut a: App, id: str, field: str, value: str) -> bool {
+    let .Some(i) = a.meta.forms.find_index(|f| f.id == id && f.state is .Open) else { return false }
+    if field != "host" { a.meta.forms[i].said = ""; let _ = a.meta.forms[i].values.insert(field.clone(), value.clone()); return false }
+    a.form_fill(i, [(field.clone(), value.clone())])
+    true
+}
+
+pub fn App.form_over(mut a: App, i: u64, said: str) {
+    a.meta.forms[i].state = .Done
+    a.meta.forms[i].said = said.clone()
+    let f = a.meta.forms[i].clone()
+    let heading = if a.shape_of(f) is .Some(s) { s.heading } else { f.name.clone() }
+    a.meta.journal.told.push("(The user submitted the form ${f.id}, ${heading}: ${said})")
+}
+
+pub fn App.form_cancel(mut a: App, id: str) {
+    let .Some(i) = a.meta.forms.find_index(|f| f.id == id && f.state is .Open) else { return }
+    a.meta.forms[i].state = .Cancelled
+    if a.meta.forms[i].name == SETUP_FORM { a.setup_answered(id, false); return }
+    let heading = if a.shape_of(a.meta.forms[i]) is .Some(s) { s.heading } else { "" }
+    a.meta.journal.told.push("(The user cancelled the form ${id}, ${heading}.)")
+}
+
+/// The person's press of its button: nothing else submits it. False while something's wrong with it.
+pub fn App.form_submit(mut a: App, id: str) -> bool {
+    let .Some(i) = a.meta.forms.find_index(|f| f.id == id && f.state is .Open) else { return false }
+    let f = a.meta.forms[i].clone()
+    if a.form_wrong(f) != "" { return false }
+    match f.name {
+        "model_setup" => { a.meta.forms[i].state = .Done; a.setup_answered(id, true) }
+        "add_host" => {
+            let to = f.get("destination").trim()
+            if a.add_host(to).is_none() { return false }
+            a.form_over(i, to)
+        }
+        "new_group" => {
+            let n = unbroken(f.get("name"))
+            a.prefs.make_group(n, "")
+            a.keep_prefs()
+            a.form_over(i, n)
+        }
+        _ => {
+            let model = f.get("agent")
+            let folder = f.get("folder").trim()
+            let group = unbroken(f.get("group"))
+            let start = wire.Start {
+                cwd: .Some(if folder == "" { "~" } else { folder }), model: .Some(model.clone()), mode: .Some(default_mode(model))
+                group: if group == "" { .None } else { .Some(group) }, attach: .Some(true)
+            }
+            a.meta.forms[i].state = .Going
+            let _ = a.ask(f.get("host"), .Meta, "form ${id}", start.write())
+        }
+    }
+    true
+}
+
+/// Its host's answer to a chat a form started: the chat, to be opened, once it's there.
+pub fn App.form_replied(mut a: App, r: Reply) -> Option<(str, str)> {
+    if !r.tag.starts_with("form ") { return .None }
+    let id = r.tag[5..r.tag.len].clone()
+    let .Some(i) = a.meta.forms.find_index(|f| f.id == id) else { return .None }
+    let c = std.json.Cursor.new(r.body)
+    let chat = if node_at(c, "session") is .Some(s) { text_at(s, "id") } else { "" }
+    let host = a.meta.forms[i].get("host")
+    if chat == "" {
+        let why = if r.error != "" { r.error.clone() } else { text_at(c, "error") }
+        a.meta.forms[i].state = .Open
+        a.meta.forms[i].said = words.new_session.host_refused(if a.host_at(host) is .Some(h) { host_label(a.hosts[h]) } else { host.clone() }, why)
+        return .None
+    }
+    a.form_over(i, words.new_session.start_chat())
+    let first = a.meta.forms[i].get("prompt").trim()
+    if first != "" { let _ = a.send_to(host.clone(), chat.clone(), first, []) }
+    .Some((host, chat))
+}
+
+/// Those over the box: still to be submitted, and a chat being started.
+pub fn App.forms_up(a: App) -> Vec<MetaForm> { [f.clone() for f in a.meta.forms if f.state is .Open | .Going] }
+
+/// The form a call of open_form brought up, by what it answered.
+pub fn form_of(all: Vec<MetaForm>, tool: str, output: str) -> Option<MetaForm> {
+    if base_tool(tool) != "open_form" || !output.starts_with("Form ") { return .None }
+    let id = output[5..std.text.find_sub_in(output, 5, output.len, " ") ?? output.len]
+    let i = all.find_index(|f| f.id == id)?
+    .Some(all[i].clone())
+}
+
+/// What became of it, for its call's card.
+pub fn MetaForm.became(f: MetaForm) -> str { match f.state { .Done => words.meta.form_done(f.said), .Cancelled => words.meta.cancelled(), _ => "" } }
+
+/// A number that changes as it's submitted or cancelled.
+pub fn MetaForm.how(f: MetaForm) -> u64 { match f.state { .Open => 1, .Going => 2, .Done => 3, .Cancelled => 4 } }

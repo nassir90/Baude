@@ -1,8 +1,0 @@
-{
-  "id": "817-icons-not-characters",
-  "rows": [],
-  "feature": "A button's picture is an icon from the app's set, never a typed character (BaudeInternal#817)",
-  "check": "Given Mesh open, when its header and a host's row are looked at, then Close and the row's ⋮ are icons of the app's set (schema/icons), as Rename's pen and Remove's bin no longer are: they're words in the ⋮. The same for every other dialog's close, Settings' smaller and larger, a toast's close, Send Feedback's save and a capture's remove, a name's remove in Access, a waiting message's send, and the ticks in Emission's profile menu.",
-  "gtk": "",
-  "gpui": "frontend_gpui::prefs_kit::{icon_button, close_button}"
-}

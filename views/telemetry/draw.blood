@@ -1,0 +1,190 @@
+/// Settings' Telemetry page drawn: the host and its switches, then each group. What's in them is client/telemetry.blood's.
+namespace views.telemetry
+
+const SPARK_W: f32 = 150.0
+const SPARK_H: f32 = 26.0
+/// A history's column: its marks and the number after them.
+const COL: f32 = 220.0
+const IN: f32 = 24.0
+const LEVELS: [f32; 5] = [0.08, 0.25, 0.45, 0.7, 1.0]
+
+fn said(at: views.At, move m: Msg) -> views.Msg { .In(at, .Telemetry(move m)) }
+
+fn logo(app: str) -> look.Icon {
+    match app { "record" => .AppRecord, "emission" => .AppEmission, "multiplex" => .AppMultiplex, _ => .AppBaude }
+}
+
+/// Its groups, `w` wide, one under another.
+pub fn groups(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.areas.telemetry.page
+    let host = if s.app.host_at(p.host) is .Some(i) { s.app.hosts[i].called() } else { "" }
+    v.col("telemetry", ui.Box { w: .Fixed(w), h: .Hug, gap: 24.0 }) { mut v =>
+        views.parts.boxed(l, mut v, "top", w) { mut v =>
+            let only = s.app.hosts.len() < 2
+            // (the menu's Settings', which keeps the pick)
+            views.parts.row(l, mut v, "host", w - 2.0, words.new_session.host(), "", 0.0, { mut _v => {} }, views.parts.drop_w(l, host), { mut v => views.parts.drop(s, mut v, "host", words.new_session.host(), host, views.menu(at, .Settings, "telemetry"), only) })
+            switches(s, at, w - 2.0, mut v)
+        }
+        for g in p.shown() {
+            v.col(g.key, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+                if g.title != "" { views.parts.para(l, mut v, "heading", g.title, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
+                views.parts.boxed(l, mut v, "card", w) { mut v =>
+                    group_in(s, at, g, w - 2.0, mut v)
+                }
+            }
+        }
+    }
+}
+
+fn switches(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let on = s.areas.telemetry.page.switches()
+    for i in 0..on.len() {
+        views.parts.rule(s.look, mut v, "rule ${i}")
+        draw_row(s, at, "switch ${i}", on[i], w, mut v)
+    }
+}
+
+fn group_in(s: views.Model, at: views.At, g: client.TelemetryGroup, w: f32, mut v: ui.View<views.Msg>) {
+    if g.days.len() > 0 { grid(s, g.days, w, mut v) }
+    if g.procs.len() > 0 { table(s, at, g, w, mut v) }
+    for i in 0..g.rows.len() {
+        if i > 0 || g.days.len() > 0 { views.parts.rule(s.look, mut v, "rule ${i}") }
+        draw_row(s, at, "row ${i}", g.rows[i], w, mut v)
+    }
+}
+
+fn draw_row(s: views.Model, at: views.At, key: str, r: client.TelemetryRow, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let before: f32 = if r.app == "" { 0.0 } else { kit.icon_size(l, 16.0) }
+    let face = if r.mono { look.MONO } else { look.SANS }
+    if r.kind is .Switch(what) {
+        views.parts.row(l, mut v, key, w, r.title, r.under, 0.0, { mut _v => {} }, 48.0, { mut v =>
+            views.parts.switch(l, mut v, "switch", r.title, r.on, if r.off { said(at, .None) } else { said(at, .Turn(what, !r.on)) })
+        }, r.off)
+        if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
+        return
+    }
+    let opens = r.kind is .Opens
+    let open = opens && s.areas.telemetry.open(r)
+    let arrow: f32 = if opens { kit.icon_size(l, 14.0) + 6.0 } else { 0.0 }
+    // (what's after the title keeps to two thirds of the row, each cut in its middle)
+    let most = (w - 26.0) * 0.66 - arrow
+    let end: f32 = 0.0
+    let wide: Vec<f32> = []
+    for x in r.values {
+        let had = if x == "" { 0.0f32 } else { std.num.min<f32>(std.f32.ceil(l.wide(x, kit.TEXT, face)) + 1.0, std.num.max<f32>(most - end, 0.0)) }
+        wide.push(had)
+        end += if had > 0.0 { had + 6.0 } else { 0.0 }
+    }
+    end = std.num.max<f32>(end - 6.0, 0.0) + arrow
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        views.parts.row(l, mut v, "head", w, r.title, r.under, before, { mut v => kit.icon(l, mut v, "logo", logo(r.app), 16.0, kit.ink(l)) }, end, { mut v =>
+            values(l, r, wide, face, mut v)
+            if opens { kit.icon(l, mut v, "arrow", .PanDown, 14.0, if open { kit.ink(l) } else { kit.dim(l, 0.7) }) }
+        }, r.off, opens)
+        if opens { v.on_click(said(at, .Fold(r.key.clone()))); v.describe(0, r.title) }
+        if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
+        if open {
+            for i in 0..r.rows.len() {
+                views.parts.rule(l, mut v, "rule ${i}")
+                v.row("in ${i}", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: IN, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => draw_row(s, at, "row", r.rows[i], w - IN, mut v) }
+            }
+        }
+    }
+}
+
+/// It ends where the row does: letters set closer than they were measured leave no gap after it.
+fn value(l: look.Look, key: str, said: str, w: f32, face: u8, mut v: ui.View<views.Msg>) {
+    let ink = v.style(ui.Style { color: .Some(kit.dim(l)), font: l.font(kit.TEXT, face), text_align: .Some(.Right) })
+    let shown = kit.cut(l, mut v, said, kit.TEXT, w, face)
+    v.text_box(key, shown, .Fixed(w), .Fixed(l.line(kit.TEXT)), ink)
+}
+
+fn values(l: look.Look, r: client.TelemetryRow, wide: Vec<f32>, face: u8, mut v: ui.View<views.Msg>) {
+    for i in 0..r.values.len() { if wide[i] > 0.0 { value(l, "value ${i}", r.values[i], wide[i], face, mut v) } }
+}
+
+/// The year, a week to a column. Where it's wider than the page, the newest weeks show.
+fn grid(s: views.Model, days: Vec<client.TokenDay>, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let weeks = (days.len() + 6) / 7
+    let fits = std.num.max<f32>((w - 24.0 + 3.0) / 14.0, 1.0).to_u64()
+    let from = if weeks > fits { weeks - fits } else { 0 }
+    let none = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, LEVELS[0])) })
+    v.row("year", ui.Box { w: .Fixed(w), h: .Hug, gap: 3.0, justify: .Center, pad: ui.Insets.all(12.0) }) { mut v =>
+        for k in from..weeks {
+            v.col_ix(k, ui.Box { w: .Fixed(11.0), h: .Hug, gap: 3.0 }) { mut v =>
+                for d in k * 7..std.num.min<u64>(k * 7 + 7, days.len()) {
+                    let n = std.num.min<u8>(days[d].level, 4).to_u64()
+                    let style = if n == 0 { none } else { v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.accent_bg_color, LEVELS[n])) }) }
+                    v.row_ix(d, ui.Box { w: .Fixed(11.0), h: .Fixed(11.0), style }) { mut _v => {} }
+                    kit.tip(l, s.kit, mut v, days[d].tip)
+                }
+            }
+        }
+    }
+}
+
+/// Each process with its last ten minutes. On a narrow page the marks give way to the numbers.
+fn table(s: views.Model, at: views.At, g: client.TelemetryGroup, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let inner = w - 24.0
+    let wide = inner - (COL + 12.0) * 2.0 >= 140.0
+    let col: f32 = if wide { COL } else { 76.0 }
+    let first = std.num.max<f32>(inner - (col + 12.0) * 2.0, 40.0)
+    let by_memory = s.areas.telemetry.page.by_memory
+    v.col("processes", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        v.row("heads", ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+            kit.line(l, mut v, "name", words.telemetry.process(), kit.TEXT, kit.dim(l), first)
+            for memory in [false, true] {
+                let name = if memory { words.telemetry.memory_history() } else { words.telemetry.cpu_history() }
+                let on = by_memory == memory
+                v.row(if memory { "memory" } else { "cpu" }, ui.Box { w: .Fixed(col), h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                    kit.line(l, mut v, "name", name, kit.TEXT, kit.dim(l), std.num.min<f32>(std.f32.ceil(l.wide(name, kit.TEXT)) + 1.0, col - 14.0))
+                    if on { kit.icon(l, mut v, "arrow", .PanDown, 12.0, kit.dim(l)) }
+                }
+                v.on_click(said(at, .Sort(memory)))
+                v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+            }
+        }
+        for i in 0..g.procs.len() {
+            let x = g.procs[i]
+            v.row_ix(i, ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0, align: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+                v.row("who", ui.Box { w: .Fixed(first), h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                    kit.icon(l, mut v, "logo", logo(x.app), 16.0, kit.ink(l))
+                    kit.line(l, mut v, "name", x.name, kit.TEXT, kit.ink(l), std.num.max<f32>(first - 10.0 - kit.icon_size(l, 16.0), 10.0))
+                }
+                v.row("cpu", ui.Box { w: .Fixed(col), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    if wide { spark(l, x.cpus, mut v) }
+                    right(l, x.cpu, col - (if wide { SPARK_W + 6.0 } else { 0.0 }), false, mut v)
+                }
+                v.row("memory", ui.Box { w: .Fixed(col), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    if wide { spark(l, x.rsses, mut v) }
+                    right(l, x.rss, col - (if wide { SPARK_W + 6.0 } else { 0.0 }), false, mut v)
+                }
+            }
+        }
+        v.col("line", ui.Box { w: .Fixed(inner), h: .Hug, pad: ui.Insets.xy(0.0, 4.0) }) { mut v => views.parts.rule(l, mut v, "rule") }
+        v.row("total", ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0 }) { mut v =>
+            kit.line(l, mut v, "name", words.telemetry.total(), kit.TEXT, kit.ink(l), first, look.SANS_BOLD)
+            v.row("cpu", ui.Box { w: .Fixed(col), h: .Hug }) { mut v => right(l, g.total_cpu, col, true, mut v) }
+            v.row("memory", ui.Box { w: .Fixed(col), h: .Hug }) { mut v => right(l, g.total_rss, col, true, mut v) }
+        }
+    }
+}
+
+fn right(l: look.Look, text: str, w: f32, bold: bool, mut v: ui.View<views.Msg>) {
+    let style = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, if bold { look.SANS_BOLD } else { look.SANS }), text_align: .Some(.Right) })
+    v.text_box("value", text, .Fixed(w), .Fixed(l.line(kit.TEXT)), style)
+}
+
+/// Ten minutes of marks, each two points across.
+fn spark(l: look.Look, points: Vec<Option<(f32, f32)>>, mut v: ui.View<views.Msg>) {
+    let ink = kit.dim(l, 0.9)
+    let at: Vec<(f32, f32)> = []
+    for p in points { if p is .Some(x) { at.push((1.0 + (SPARK_W - 2.0) * x.0, SPARK_H - 2.0 - (SPARK_H - 4.0) * x.1)) } }
+    v.canvas("marks", ui.Size { w: SPARK_W, h: SPARK_H }) { mut c, _t =>
+        for p in at { c.arc(ui.canvas.Pt { x: p.0, y: p.1 }, 0.5, 0.0, 6.2832, ui.canvas.StrokeStyle { width: 1.0, ink }) }
+    }
+}

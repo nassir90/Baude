@@ -1,0 +1,73 @@
+namespace daemon.peer
+
+test "an answer is read for what a call needs" {
+    let e = End.read("v=0\r\na=group:BUNDLE 0 1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 96\r\na=ice-ufrag:u\r\na=ice-pwd:p\r\na=fingerprint:SHA-256 AB:CD\r\na=setup:passive\r\na=mid:0\r\na=rtpmap:96 opus/48000/2\r\na=candidate:1 1 udp 2130706431 192.0.2.7 3478 typ host\r\na=candidate:2 1 tcp 1671430143 192.0.2.7 443 typ host tcptype passive\r\na=candidate:3 1 udp 5 x.local 3 typ host\r\nm=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\na=candidate:1 1 udp 2130706431 192.0.2.7 3478 typ host\r\n")
+    assert e.ufrag == "u" && e.pwd == "p" && e.digest == "sha-256" && e.proof == "AB:CD" && e.setup == "passive" && e.opus == 96
+    assert e.at.len() == 1 && e.at[0].ip == "192.0.2.7" && e.at[0].port == 3478
+    assert e.media.len() == 2 && e.media[0].on && !e.media[1].on && e.media[1].mid == "1"
+    let again = End.read(e.write())
+    assert again.ufrag == "u" && again.proof == "AB:CD" && again.opus == 96 && again.at.len() == 1 && !again.media[1].on
+}
+
+test "addresses as bytes" {
+    assert ip_bytes("10.77.0.1") == [10u8, 77, 0, 1].to_vec()
+    let six = ip_bytes("2001:db8::7")
+    assert six.len() == 16 && six[0] == 32 && six[1] == 1 && six[2] == 13 && six[3] == 184 && six[15] == 7
+}
+
+/// All each end has to send given to the other, but what `lost` counts down to.
+fn pass(mut a: Channel, mut b: Channel, mut lost: u64, now: u64) {
+    loop {
+        let (x, y) = (std.mem.take(mut a.packets), std.mem.take(mut b.packets))
+        if x.len() + y.len() == 0 { return }
+        for p in x { if lost > 0 { lost -= 1 } else { b.take(p.view_of(), now) } }
+        for p in y { a.take(p.view_of(), now) }
+    }
+}
+
+test "a data channel opens from both ends at once, and texts come whole, in order, though some are lost" {
+    // (its numbers near where they go round)
+    let a = Channel.new(true, 5000, [0u8, 0, 0, 9, 255, 255, 255, 254].to_vec().view_of())
+    let b = Channel.new(false, 5000, [0u8, 0, 0, 5, 255, 255, 255, 255].to_vec().view_of())
+    a.stream = 1
+    a.start(1)
+    b.start(1)
+    let lost: u64 = 0
+    pass(mut a, mut b, mut lost, 1)
+    assert a.up && b.up && b.stream == 1
+    let long = std.text.repeat("lamp ", 700)
+    lost = 2
+    a.say(long, 10)
+    a.say("wick", 10)
+    pass(mut a, mut b, mut lost, 10)
+    assert b.said.len() == 0
+    a.tick(1200)
+    pass(mut a, mut b, mut lost, 1200)
+    assert b.said.len() == 2 && b.said[0] == long && b.said[1] == "wick"
+    assert a.out.len() == 0
+    b.say("back", 1300)
+    pass(mut a, mut b, mut lost, 1300)
+    assert a.said.len() == 1 && a.said[0] == "back"
+}
+
+test "a packet of sound has the next number and time, and goes round" {
+    let s = Sound { ssrc: 0x01020304, seq: 0xffff, time: 0xffff_ffff }
+    let first = s.packet(111, [9u8, 8, 7].to_vec().view_of())
+    assert first == [128u8, 239, 255, 255, 255, 255, 255, 255, 1, 2, 3, 4, 9, 8, 7].to_vec()
+    let next = s.packet(111, [6u8].to_vec().view_of())
+    assert next == [128u8, 111, 0, 0, 0, 0, 3, 191, 1, 2, 3, 4, 6].to_vec()
+    assert payload(first.view_of(), 111).to_vec() == [9u8, 8, 7].to_vec()
+    assert payload(first.view_of(), 96).len == 0
+}
+
+test "what's round a packet's sound is taken off, and one that lies about it carries nothing" {
+    // one more source, an extension of one word, two of filling
+    let m = [177u8, 111, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 190, 222, 0, 1, 1, 1, 1, 1, 5, 6, 0, 2].to_vec()
+    assert payload(m.view_of(), 111).to_vec() == [5u8, 6].to_vec()
+    m[19] = 200
+    assert payload(m.view_of(), 111).len == 0
+    m[19] = 1
+    m[27] = 255
+    assert payload(m.view_of(), 111).len == 0
+    assert payload(m.view_of()[0..14], 111).len == 0
+}

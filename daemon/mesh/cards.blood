@@ -1,0 +1,100 @@
+/// Which operator a member acts for, as its record carries it: the operator's profile, and a certificate that this member,
+/// with this key, acts for them, each signed with the operator's key; and the same certificate signed by the member's own
+/// (`taken`), or anybody could make another's machine theirs. A record passes through other people's hosts, so a card's
+/// believed only if all three check and the certificate names the member and the key the mesh has pinned for it. An
+/// operator's id is made from their key: it either is that key's or it isn't.
+namespace daemon.mesh
+
+/// The longest profile or certificate read.
+const CARD_MAX: u64 = 4096
+
+/// An operator as their card's profile has them.
+pub struct CardSaid {
+    pub operator: str
+    pub key: str
+    pub name: str
+    /// #RRGGBB, "" for none.
+    pub color: str = ""
+    /// Their picture's SHA-256 in hex, "" for none.
+    pub picture: str = ""
+    /// When the profile was signed (seconds): the newest wins.
+    pub at: f64 = 0.0
+    /// When the member was made theirs.
+    pub since: f64 = 0.0
+}
+
+/// #RRGGBB, else "".
+pub fn valid_color(s: str) -> str {
+    if s.len != 7 || s.byte(0) != '#' { return "" }
+    let low = std.text.lower(s)
+    if std.enc.is_lower_hex(low[1..7]) { std.text.upper(low) } else { "" }
+}
+
+/// A picture's hash, else "".
+pub fn valid_hash(s: str) -> str { if s.len == 64 && std.enc.is_lower_hex(s) { s.clone() } else { "" } }
+
+/// The id of the operator with this key (base64): the first 16 bytes of its SHA-256, as a version 8 UUID; "" if it's no key.
+pub fn operator_id(key: str) -> str {
+    let .Some(b) = decode64(key) else { return "" }
+    if b.len() != 32 { return "" }
+    let hash = std.crypto.sha256(b)
+    let id: [u8; 16] = [0u8; 16]
+    for i in 0..16 { id[i] = hash[i] }
+    id[6] = (id[6] & 0x0fu8) | 0x80u8
+    id[8] = (id[8] & 0x3fu8) | 0x80u8
+    let h = std.enc.hex_str(id)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// A profile's text, to sign.
+pub fn card_profile(p: CardSaid) -> str {
+    let o = "{\"operator\":${wire.quoted(p.operator)},\"key\":${wire.quoted(p.key)},\"name\":${wire.quoted(p.name)}"
+    o.push(",\"color\":${if p.color == "" { "null" } else { wire.quoted(p.color) }}")
+    o.push(",\"picture\":${if p.picture == "" { "null" } else { wire.quoted(p.picture) }},\"at\":${daemon.num(p.at)}}")
+    o
+}
+
+/// A certificate's text, to sign: `member`, with the key `member_key`, acts for the operator.
+pub fn card_cert(operator: str, member: str, member_key: str, at: f64) -> str {
+    "{\"operator\":${wire.quoted(operator)},\"member\":${wire.quoted(member)},\"key\":${wire.quoted(member_key)},\"at\":${daemon.num(at)}}"
+}
+
+/// A card made where the operator's key is: good once its member's taken it (`card_taken`).
+pub fn card_made(key: MeshKey, profile: CardSaid, member: str, member_key: str, now: f64) -> wire.OperatorCard {
+    let text = card_profile(profile)
+    let cert = card_cert(profile.operator, member, member_key, now)
+    wire.OperatorCard { profile_sig: key.sign(text), cert_sig: key.sign(cert), profile: move text, cert: move cert }
+}
+
+/// The same card, taken by the member it's for.
+pub fn card_taken(card: wire.OperatorCard, member: MeshKey) -> wire.OperatorCard {
+    let taken = card.clone()
+    taken.taken = .Some(member.sign(card.cert))
+    taken
+}
+
+/// A profile alone, if its signature checks and its id is its key's.
+pub fn profile_checked(text: str, sig: str) -> Option<CardSaid> {
+    if text.len > CARD_MAX { return .None }
+    let p = line_object(text)?
+    let operator = daemon.text_at(p, "operator")
+    let key = valid_key(daemon.text_at(p, "key"))?
+    if operator != operator_id(key) || !signed_by(key, text, sig) { return .None }
+    let name = daemon.core.clean_name(daemon.text_at(p, "name"))
+    .Some(CardSaid {
+        name: if name == "" { daemon.shorten(operator, 8) } else { name }
+        color: valid_color(daemon.text_at(p, "color")), picture: valid_hash(daemon.text_at(p, "picture"))
+        at: daemon.num_at(p, "at"), operator: move operator, key: move key
+    })
+}
+
+/// Who a card says `member` acts for, if all of it checks; `member_key`: the one pinned for that member.
+pub fn card_checked(card: wire.OperatorCard, member: str, member_key: str) -> Option<CardSaid> {
+    if card.cert.len > CARD_MAX || member_key == "" { return .None }
+    let said = profile_checked(card.profile, card.profile_sig)?
+    let c = line_object(card.cert)?
+    if daemon.text_at(c, "operator") != said.operator || daemon.text_at(c, "member") != member || daemon.text_at(c, "key") != member_key { return .None }
+    if !signed_by(said.key, card.cert, card.cert_sig) || !signed_by(member_key, card.cert, card.taken ?? "") { return .None }
+    said.since = daemon.num_at(c, "at")
+    .Some(said)
+}

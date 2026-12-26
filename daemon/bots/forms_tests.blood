@@ -1,0 +1,32 @@
+namespace daemon_tests
+
+fn field_in(json: str) -> wire.TaskField { try { daemon.bots.clean_field(daemon.cursor(json))? } catch { daemon.Said { text } => wire.TaskField { name: "!${text}" } } }
+fn values_in(json: str, form: Vec<wire.TaskField>) -> str { try { daemon.bots.answered(daemon.cursor(json), form)?.json() } catch { daemon.Said { text } => "!${text}" } }
+
+test "a form's fields are cleaned" {
+    let f = field_in(r#"{"name":"jobs","type":"number","label":"  How   many ","default":"4","required":1}"#)
+    assert f.write() == r#"{"name":"jobs","label":"How many","type":"number","default":4,"required":true}"#
+    assert field_in(r#"{"name":"9x"}"#).name == "!a form field needs a name (letters, digits, _)"
+    assert field_in(r#"{"name":"c","type":"choice"}"#).name == "!c: a choice needs its choices"
+    assert field_in(r#"{"name":"c","type":"choice","choices":["a",7,true,null]}"#).choices == ["a", "7", "True"]
+    assert field_in(r#"{"name":"c","type":"choice","choices":["a"],"default":"b"}"#).name == "!c is one of a"
+    assert field_in(r#"{"name":"t","type":"odd"}"#).r#type == .Text
+}
+
+test "numbers are plain digits" {
+    let got = [daemon.bots.number_of(t) for t in ["4", " 4.0 ", "+1.5", "-.5", "2e3", "1e999", "", "4x", "e5", "0x10", "."]]
+    assert got == ["4", "4", "1.5", "-0.5", "2000", "", "", "", "", "", ""]
+}
+
+test "an answer's values are its fields'" {
+    let form: Vec<wire.TaskField> = [field_in(r#"{"name":"b","type":"bool"}"#), field_in(r#"{"name":"a","required":true}"#), field_in(r#"{"name":"n","type":"number"}"#)]
+    assert values_in(r#"{"b":"Yes","a":"x","n":2.50}"#, form) == r#"{"a":"x","b":true,"n":2.5}"#
+    assert values_in(r#""{\"a\":\"x\"}""#, form) == r#"{"a":"x"}"#
+    assert values_in(r#"{"b":"maybe","n":true,"z":1}"#, form) == "!b is true or false; a is missing; n is a number; z isn't one of the form's fields"
+    assert values_in(r#"{"a":""}"#, form) == "!a is required: it can't be empty"
+    assert values_in("[1]", form) == "!the answer isn't an object of the form's fields"
+}
+
+test "a field is said to a model" {
+    assert daemon.bots.field_said(field_in(r#"{"name":"c","type":"choice","label":"Pick","choices":["a","b"],"required":true}"#)) == "- c: one of \"a\", \"b\" (Pick) (required)"
+}

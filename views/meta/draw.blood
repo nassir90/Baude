@@ -1,0 +1,216 @@
+/// How Meta's page is drawn: its transcript is the chat's drawing, its box starts and ends where a chat's does.
+namespace views.meta
+
+const SIDE: f32 = 10.0
+const TOP: f32 = 4.0
+const CAPTION: f32 = look.FONT_CAPTION * 0.8
+const STATUS: f32 = 26.0
+const MOST: f32 = 220.0
+/// Its mark's room, at the box's left.
+const MARK: f32 = 26.0
+const BUTTON: f32 = look.COMPOSER_BUTTON
+const INSET: f32 = look.COMPOSER_INSET
+
+fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
+
+/// What's in the corner: a held key's chip, Send, the microphone, Stop.
+struct Corner { chip: bool, send: bool, mic: bool, stops: bool }
+
+fn corner(s: views.Model, at: views.At) -> Corner {
+    let on = views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta)
+    let chip = views.voice.chip(s, at, .Meta) is .Some(_)
+    let bare = s.areas.meta.edit.empty() && !(s.record && views.record.has_quote(s))
+    let stops = views.voice.stops(s, at, .Meta) || !on && bare && working(s) && s.app.meta.chat != ""
+    let send = !bare && !views.voice.listens(s, at, .Meta) && !chip
+    Corner { chip, send, stops, mic: on || (!send && !stops && !chip && s.areas.voice.here) }
+}
+
+fn corner_w(s: views.Model, at: views.At) -> f32 {
+    let c = corner(s, at)
+    let n: f32 = (if c.chip { 1.0 } else { 0.0 }) + (if c.send { 1.0 } else { 0.0 }) + (if c.mic { 1.0 } else { 0.0 }) + if c.stops { 1.0 } else { 0.0 }
+    (std.num.max<f32>(n, 1.0) + 1.0) * (BUTTON + INSET) + INSET + if c.chip { views.voice.CHIP } else { 0.0 }
+}
+
+fn shape(l: look.Look, width: f32, corner: f32) -> kit.edit.Shape {
+    let line = 15.0 * l.text
+    kit.edit.Shape {
+        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(on_view(l, l.c.meta_composer)), pad_x: 6.0, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
+        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: MOST
+        corner_w: corner, corner_h: BUTTON + INSET
+    }
+}
+
+fn card_w(room: f32) -> f32 { std.num.max<f32>(room - SIDE * 2.0, 80.0) }
+
+/// Laid out at this width, where the room has just changed. A call's words are shown where nothing's typed, as quiet as a hint.
+fn laid(s: views.Model, at: views.At, width: f32) -> kit.Edit {
+    let e = s.areas.meta.edit.clone()
+    let want = shape(s.look, width, corner_w(s, at))
+    let said = if e.empty() { views.voice.caption(s, at, .Meta) } else { "" }
+    if said != "" { e.set(said); want.color = .Some(on_view(s.look, s.look.c.window_fg_color.with_alpha(0.55))) }
+    if said != "" || e.shape != want { e.shape = want; e.fit(s.look) }
+    e
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == "shell" { draw_shell(s, at, room, mut v); return }
+    let l = s.look
+    let m = s.app.meta
+    let e = laid(s, at, card_w(room.w) - 2.0 - MARK)
+    let tall = e.height()
+    let small = l.line(CAPTION)
+    let over = if s.record { views.record.over_box_tall(s) } else { 0.0 }
+    // (a passage that's quoted stands in the box, over the words)
+    let quote = if s.record { views.record.quote_tall(s, card_w(room.w)) } else { 0.0 }
+    let up = forms_h(s, card_w(room.w), room.h * 0.6)
+    let (note, wrong) = s.app.meta_over_box()
+    let foot = TOP + over + up + results_h(s, room.h * 0.4, room.w - SIDE * 2.0) + bar_h(s) + quote + tall + 2.0 + STATUS + if note != "" { small + 4.0 } else { 0.0 }
+    let find = views.palette.find_height(s, at)
+    if find > 0.0 { views.palette.draw_find(s, at, room.w, mut v) }
+    views.chat.transcript(s, at, m.host, m.chat, ui.Size { w: room.w, h: std.num.max<f32>(room.h - foot - find, 0.0) }, mut v)
+    v.col("foot", ui.Box { h: .Fixed(foot) }) { mut v =>
+        v.spacer("top", .Fill, .Fixed(TOP))
+        if s.record { views.record.over_box(s, at, room.w, mut v) }
+        forms(s, at, card_w(room.w), room.h * 0.6, SIDE, mut v)
+        results(s, at, room.w - SIDE * 2.0, room.h * 0.4, SIDE, mut v)
+        bar(s, at, room.w, mut v)
+        if note != "" {
+            v.row("over", ui.Box { h: .Fixed(small + 4.0), pad: ui.Insets.xy(SIDE * 2.0, 0.0) }) { mut v =>
+                v.text_box("note", note, .Fill, .Fixed(small), v.style(ui.Style { color: .Some(if wrong { l.c.error_color } else { on_view(l, l.c.window_fg_color.with_alpha(0.55)) }), font: l.font(CAPTION) }))
+            }
+        }
+        input(s, at, e, card_w(room.w), tall, SIDE, quote, mut v)
+        status(s, at, room.w, mut v)
+    }
+}
+
+/// Its box, `w` wide, `side` from the edges; `quote`: how much of it over the words a quoted passage has.
+fn input(s: views.Model, at: views.At, e: kit.Edit, w: f32, tall: f32, side: f32, quote: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let card = v.style(ui.Style { bg: .Some(on_view(l, l.c.meta_composer)), radius: l.boxed(), border_w: 1.0, border: .Some(on_view(l, l.c.rule)) })
+    let over = ui.Insets { left: 0.0, top: quote, right: 0.0, bottom: 0.0 }
+    v.row("line", ui.Box { h: .Fixed(quote + tall + 2.0), pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+        v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(quote + tall + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
+            if quote > 0.0 { views.record.draw_quote(s, at, w - 2.0, mut v) }
+            v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(quote + tall), align: .Center, justify: .End, pad: over }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
+            v.row("words", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), pad: ui.Insets { left: MARK, ..over } }) { mut v =>
+                e.draw(mut v, l, "text", first_line(words.meta.send_tip(words.meta_settings.title(), send_key(l))), |move ev: ui.InputEvent| -> views.Msg { .In(at, .Meta(.Edit(move ev))) })
+            }
+            v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(quote + tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET } }) { mut v =>
+                v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(look.mix(on_view(l, l.c.meta_composer), ui.Color { a: 1.0, ..l.c.window_fg_color }, 0.1)), radius: 8.0 }) }) { mut v =>
+                    v.on_click(.In(at, .Meta(.Attach)))
+                    glyph(l, mut v, .ListAdd, on_view(l, l.c.window_fg_color))
+                }
+                kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
+                v.describe(0u8, words.attachments.attach_tip())
+                let c = corner(s, at)
+                let paper = on_view(l, l.c.meta_composer)
+                if views.voice.chip(s, at, .Meta) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
+                if c.send { button(s, at, false, mut v) }
+                if c.mic { views.voice.mic(s, at, .Meta, box_id(s, at), paper, true, if views.voice.calls(s, at, .Meta) || views.voice.listens(s, at, .Meta) { "Turn microphone off" } else { "Start voice" }, mut v) }
+                if c.stops { button(s, at, true, mut v) }
+            }
+        }
+    }
+}
+
+fn first_line(text: str) -> str { text[0..std.text.find_sub_in(text, 0, text.len, "\n") ?? text.len].clone() }
+
+fn glyph(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
+    let size = std.f32.round(look.ICON * l.icons)
+    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
+    v.decorative()
+}
+
+/// A model's name as Meta's host lists it.
+fn name_on(s: views.Model, host: u64, model: str) -> str {
+    let all = client.Models.of(client.host_rows(s.app.hosts[host].info))
+    if all.entry(model) is .Some(i) { all.list[i].label.clone() } else { all.name(model) }
+}
+
+/// The model the next message will use, its effort, and whether it runs commands.
+fn next_model(s: views.Model) -> str {
+    let model = s.app.prefs.meta_model()
+    let named = client.unlisted_name(model)
+    if s.app.host_at(s.app.meta_host()) is .Some(i) { named = name_on(s, i, model) }
+    let effort = s.app.prefs.word(.MetaEffort)
+    if effort != "" && effort != "default" { named.push(", "); named.push(client.effort_label(effort)) }
+    if !s.record && s.app.prefs.meta_runs_commands() { words.meta.with_commands(named) } else { named }
+}
+
+fn button(s: views.Model, at: views.At, stops: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    // (its model gone: it can't be sent to, and the line over the box says why)
+    let off = !stops && s.app.meta_gone()
+    let ground = on_view(l, l.c.meta_composer)
+    let ink = if stops { l.c.destructive_color } else { l.c.view_fg_color.with_alpha(l.c.view_fg_color.a * if off { 0.5 } else { 1.0 }) }
+    let (calm, over): (f32, f32) = if stops { (0.22, 0.32) } else { (0.1, 0.15) }
+    let full = ui.Color { a: 1.0, ..ink }
+    let box = v.style(ui.Style { bg: .Some(look.mix(ground, full, calm)), hover_bg: .Some(look.mix(ground, full, if off { calm } else { over })), radius: 8.0 })
+    v.row("send", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.on_click(.In(at, .Meta(if stops { .Stop } else { .Send })))
+        glyph(l, mut v, if stops { .MediaPlaybackStop } else { .Return }, ink)
+    }
+    // (a tip before the name: a node is called by the last thing said of it)
+    if !stops && !off { kit.tip(l, s.kit, mut v, words.meta.send_tip(next_model(s), send_key(l))) }
+    v.describe(0u8, if stops { "Stop" } else { "Send" })
+    if off { kit.unlit(mut v, "Send") }
+}
+
+/// Rotate at the left, then its model; what it's cost and its context at the right.
+fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let dim = on_view(l, l.c.window_fg_color.with_alpha(0.55))
+    let size = CAPTION
+    let h = l.line(size)
+    let ink = v.style(ui.Style { color: .Some(dim), font: l.font(size) })
+    let x = s.app.meta_session()
+    let model = s.app.prefs.meta_model()
+    let usage: Option<wire.ContextUsage> = .None
+    if x is .Some(c) { if c.model != "" { model = c.model.clone() }; usage = c.context.clone() }
+    let named = client.unlisted_name(model)
+    let spent: Option<f64> = .None
+    if s.app.talk_at(s.app.meta.host, s.app.meta.chat) is .Some(i) { if s.app.talks[i].talk.cost > 0.0 { spent = .Some(s.app.talks[i].talk.cost) } }
+    let window: u64 = 0
+    if s.app.host_at(if s.app.meta.host != "" { s.app.meta.host.clone() } else { s.app.meta_host() }) is .Some(i) {
+        named = name_on(s, i, model)
+        window = client.model_window(s.app.hosts[i].info, model)
+    }
+    let meter = client.context_meter(usage, model, s.areas.composer.windows, window)
+    v.row("status", ui.Box { h: .Fixed(STATUS), gap: 12.0, align: .Center, pad: ui.Insets.xy(SIDE + 2.0, 0.0) }) { mut v =>
+        let turn = words.sidebar.rotate()
+        let press = v.style(ui.Style { hover_bg: .Some(on_view(l, l.c.window_fg_color.with_alpha(0.08))), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0) })
+        v.row("rotate", ui.Box { w: .Hug, h: .Fixed(h + 2.0), align: .Center, style: press }) { mut v =>
+            v.on_click(.In(at, .Meta(.Rotate)))
+            v.text_box("text", turn, .Fixed(l.wide(turn, size) + 1.0), .Fixed(h), ink)
+        }
+        // (all three have their room, there or not, so nothing after them moves)
+        let wide = std.f32.ceil(l.wide("•••", size)) + 1.0
+        let at_work = working(s)
+        v.row("dots", ui.Box { w: .Fixed(wide), h: .Fixed(h) }) { mut v =>
+            if at_work {
+                let lit = if s.look.beats { 3 } else { s.now() / views.STEP % 3 + 1 }
+                let marked = kit.working_mark(l, s.kit, mut v, "mark", 13.0 / l.icons * l.text, s.now())
+                if !marked { v.text_box("lit", "•••"[0..lit * 3], .Fixed(wide), .Fixed(h), ink) }
+                if s.look.beats && !marked { views.stepping(mut v, 0, l.wide("•", size)) }
+            }
+        }
+        if at_work {
+            kit.tip(l, s.kit, mut v, words.common.working())
+            v.describe(0u8, words.common.working())
+        }
+        let price = client.cost_text(spent, model)
+        // (its name whole before the bar's as long as a chat's: the bar gives way down to its count)
+        let left = width - (SIDE + 2.0) * 2.0 - l.wide(turn, size) - 13.0 - wide - std.f32.ceil(l.wide(price, size)) - 1.0 - 48.0
+        let count = std.f32.ceil(l.wide(meter.said, size * 0.85)) + 12.0
+        let bar = std.num.max<f32>(count, std.num.min<f32>(views.composer.METER, left - std.f32.ceil(l.wide(named, size)) - 1.0))
+        v.text_box("model", views.composer.cut_to(l, named, size, left - bar), .Fill, .Fixed(h), ink)
+        v.row("cost", ui.Box { w: .Hug, h: .Fixed(h) }) { mut v => v.text_box("text", price, .Fixed(std.f32.ceil(l.wide(price, size)) + 1.0), .Fixed(h), ink) }
+        kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())
+        // (as a chat's: the count in the bar)
+        if meter.bar { views.composer.bar(l, mut v, meter, dim, bar) } else { v.text_box("context", meter.said, .Fixed(l.wide(meter.said, size) + 1.0), .Fixed(h), ink) }
+        kit.tip(l, s.kit, mut v, meter.tip)
+        v.describe(0u8, meter.tip)
+    }
+}

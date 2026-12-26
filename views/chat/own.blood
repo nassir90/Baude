@@ -1,0 +1,92 @@
+/// The box under a question's Other, where the person writes an answer of their own.
+namespace views.chat
+
+/// One of them: its row's key, which question of it, and what's in it. The form (`client.AskState`) has the words too: they're what's sent.
+pub struct Own { key: u64, question: u64, e: kit.Edit, clock: u64 = 0 }
+
+fn own_at(c: Seat, key: u64, question: u64) -> Option<u64> { c.owns.find_index(|o| o.key == key && o.question == question) }
+
+/// Where one is laid.
+struct Laid { key: u64, question: u64, bit: Bit }
+
+/// The boxes the rows have, each as wide as it's laid and with what the form says. One whose row is gone goes.
+fn own_ready(mut s: views.Model, i: u64, l: look.Look) {
+    let want: Vec<Laid> = []
+    for c in s.seats[i].chat.cells {
+        if c.ask == 0 { continue }
+        for b in c.bits {
+            if !(b.what is .Field) { continue }
+            if b.act is .Other { question } { want.push(Laid { key: c.key, question, bit: b.clone() }) }
+        }
+    }
+    s.seats[i].chat.owns.retain(|o| o.key == NOTED || want.any(|w| w.key == o.key && w.question == o.question))
+    let ground = if s.areas.chat.tool is .Some(q) { q.c.view_bg_color } else { l.c.view_bg_color }
+    for w in want {
+        let b = w.bit.clone()
+        if own_at(s.seats[i].chat, w.key, w.question) is .None {
+            s.seats[i].chat.owns.push(Own { key: w.key, question: w.question, e: kit.Edit.new(b.text, kit.Rules { lines: false, enter: .Sends, mac: l.mac }) })
+        }
+        let .Some(n) = own_at(s.seats[i].chat, w.key, w.question) else { continue }
+        // (inside its edge, a point wide)
+        let h = b.at.h - 2.0
+        let shape = kit.edit.Shape { width: b.at.w - 2.0, size: BODY, pad_x: 8.0, pad_y: std.num.max<f32>((h - l.line(BODY)) / 2.0, 0.0), least: h, most: h, ground: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(look.mix(ground, b.color.with_alpha(1.0), b.color.a)) }
+        if s.seats[i].chat.owns[n].e.shape == shape { continue }
+        s.seats[i].chat.owns[n].e.shape = shape
+        s.seats[i].chat.owns[n].e.fit(l)
+    }
+}
+
+fn own_on(mut s: views.Model, at: views.At, key: u64, question: u64, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.areas.chat.look.clone()
+    let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
+    s.seats[i].chat.owns[n].clock = std.num.max<u64>(s.seats[i].chat.owns[n].clock, e.time_ns)
+    let did = s.seats[i].chat.owns[n].e.apply(l, move e)
+    match move did {
+        .Changed => own_wrote(mut s, at, key, question)
+        .Copy { text, cut } => { s.app.call(.Chat, at.tag("copied"), .Copy, text); if cut { own_wrote(mut s, at, key, question) } }
+        .Paste => s.app.call(.Chat, at.tag("paste own ${key} ${question}"), .Paste, "")
+        .Escape => { if key == NOTED { let _ = s.shut(at) } else { box_again(mut s, at) }; return }
+        .Send => if key == NOTED { mark_saved(mut s, at); return }
+        _ => {}
+    }
+    own_blink(mut s, at, key, question, mut cmds)
+}
+
+fn own_blink(mut s: views.Model, at: views.At, key: u64, question: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
+    if s.seats[i].chat.owns[n].e.next() is .Some(d) { cmds.after(d, .In(at, .Chat(.Blink(key, question, s.seats[i].chat.owns[n].clock + d.ns.to_u64())))) }
+}
+
+fn own_tick(mut s: views.Model, at: views.At, key: u64, question: u64, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.areas.chat.look.clone()
+    let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
+    s.seats[i].chat.owns[n].clock = std.num.max<u64>(s.seats[i].chat.owns[n].clock, ns)
+    s.seats[i].chat.owns[n].e.tick(l, ns)
+    own_blink(mut s, at, key, question, mut cmds)
+}
+
+fn own_pasted(mut s: views.Model, at: views.At, key: u64, question: u64, text: str) {
+    let i = s.seat(at)
+    let l = s.areas.chat.look.clone()
+    let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
+    let _ = s.seats[i].chat.owns[n].e.paste(text)
+    s.seats[i].chat.owns[n].e.fit(l)
+    own_wrote(mut s, at, key, question)
+}
+
+/// What's in it is another: it's the form's answer.
+fn own_wrote(mut s: views.Model, at: views.At, key: u64, question: u64) {
+    let i = s.seat(at)
+    let .Some(n) = own_at(s.seats[i].chat, key, question) else { return }
+    let .Some((_, x)) = ask_of(s, at, key) else { return }
+    let me = client.Item.of(s.seats[i].chat.host, s.seats[i].chat.chat)
+    let text = s.seats[i].chat.owns[n].e.value()
+    s.areas.chat.asks.own_words(me, x.request_id, question, move text)
+    s.seats[i].chat.answers += 1
+    s.seats[i].chat.turn += 1
+}
+
+fn number(t: str) -> u64 { try { std.num.parse_i64(t)?.to_u64() } catch { _ => 0 } }

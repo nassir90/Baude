@@ -1,0 +1,397 @@
+/// A host's restart, and its update: what a restart waits for, or would stop, as the host itself says it, and the same said of every
+/// machine of the mesh. A window holds one `Restarts`, calls `tick` with every tick, hands `replied` its answers, and
+/// carries out the `Did` each gives (`App.carry`). While something of it's shown it's asked again every two seconds.
+namespace client
+
+const RESTART_LOOK_MS: u64 = 2000
+/// A busy host on code too old to keep a restart is asked again after this long.
+const RESTART_AGAIN_MS: u64 = 5000
+
+/// What a host said of its restart, as last asked.
+pub enum RestartSaid { Told(wire.RestartStatusReply), Older, Silent(str) }
+
+struct RestartOf { host: str, said: RestartSaid }
+struct RestartAgain { host: str, at: u64 }
+
+pub struct Restarts {
+    /// The host whose dialog is shown.
+    pub shown: str = ""
+    /// Mesh is shown: every host's.
+    pub mesh: bool = false
+    /// This computer's host is stopping: the app may go too.
+    pub quits: bool = false
+    said: Vec<RestartOf> = []
+    asking: Vec<str> = []
+    again: Vec<RestartAgain> = []
+    due: u64 = 0
+}
+
+/// A thing that holds a restart. `chat` opens with See Thread, on `host`.
+pub struct Holding { pub title: str, pub tip: str, pub kind: wire.RestartBlockerKind, pub waiting: bool, pub host: str = "", pub chat: str = "", pub bot: bool = false }
+
+pub struct RestartDialog {
+    pub heading: str
+    /// What waits, and what a restart forced would stop.
+    pub lines: Vec<str> = []
+    /// `known` is false while what's running there isn't.
+    pub known: bool = false
+    pub rows: Vec<Holding> = []
+    /// Restart and Force Restart are offered.
+    pub can: bool = false
+}
+
+// ---- asked
+
+pub fn Restarts.show(mut r: Restarts, host: str) { r.shown = host.clone(); r.due = 0 }
+
+pub fn Restarts.tick(mut r: Restarts, hosts: Vec<Host>, now: u64) -> Did {
+    let d = Did.none()
+    for h in hosts { if !(h.link is .Joined) { r.said.retain(|x| x.host != h.key); r.asking.retain(|x| x != h.key) } }
+    if (r.mesh || r.shown != "") && now >= r.due {
+        r.due = now + RESTART_LOOK_MS
+        for h in hosts {
+            if !(h.link is .Joined) || h.phone || !r.mesh && h.key != r.shown || r.asking.contains(h.key) { continue }
+            r.asking.push(h.key.clone())
+            d.add(Did.one(h.key, "restart status", wire.RestartStatus {}.write()))
+        }
+    }
+    for x in move std.mem.replace(mut r.again, []) {
+        if now < x.at { r.again.push(x.clone()) } else { d.add(Did.one(x.host, "restart older free", wire.Quit { if_idle: .Some(true), restart: .Some(true) }.write())) }
+    }
+    d
+}
+
+/// When `tick` has something to do next; 0 for never.
+pub fn Restarts.next(r: Restarts) -> u64 {
+    let at: u64 = if r.mesh || r.shown != "" { std.num.max<u64>(r.due, 1) } else { 0 }
+    for x in r.again { if at == 0 || x.at < at { at = x.at } }
+    at
+}
+
+/// Restart it: once nothing's running there, or now, whatever is.
+pub fn Restarts.restart(mut r: Restarts, host: str, now: bool) -> Did {
+    r.again.retain(|x| x.host != host)
+    if r.shown == host { r.shown = "" }
+    Did.one(host, if now { "restart now" } else { "restart free" }, wire.Restart { r#do: if now { .Now } else { .Free } }.write())
+}
+
+/// Onto the mesh's newest code, once nothing's running there.
+pub fn Restarts.update(r: Restarts, host: str) -> Did { let _ = r.mesh; Did.one(host, "update", wire.UpdateNow {}.write()) }
+
+/// Quit Baude with its host process, whatever runs. The person's been asked before: a host with nothing running is gone as soon as this is
+/// sent, even one asked `if_idle`, so there's no asking it first.
+pub fn Restarts.quit(mut r: Restarts, hosts: Vec<Host>) -> Did {
+    if !hosts.any(|h| h.key == HERE && h.link is .Joined) { r.quits = true; return Did.none() }
+    Did.one(HERE, "quit", wire.Quit {}.write())
+}
+
+pub fn Restarts.replied(mut r: Restarts, hosts: Vec<Host>, a: Reply, now: u64) -> Did {
+    let c = std.json.Cursor.new(a.body)
+    let host = a.host
+    let name = machine(find_host(hosts, host))
+    let older = a.op == "err" && text_at(c, "code") == "unsupported_operation"
+    if a.tag == "restart status" {
+        r.asking.retain(|x| x != host)
+        r.said.retain(|x| x.host != host)
+        if a.op == "lost" { return Did.none() }
+        r.said.push(RestartOf { host: host.clone(), said: if a.op != "err" { .Told(wire.RestartStatusReply.read(c)) } else if older { .Older } else { .Silent(a.error.clone()) } })
+        return Did.none()
+    }
+    if a.tag == "update" {
+        if a.op == "err" || a.op == "lost" { return Did.told(words.mesh_versions.update_failed(name, a.error)) }
+        if wire.Updating.read(c).restart is .Some(_) { if r.shown == "" { r.show(host) } }
+        return Did.told(words.mesh_versions.updating(name))
+    }
+    if a.tag == "quit" {
+        if a.op == "quitting" || a.op == "lost" { r.quits = true; return Did.none() }
+        return Did.told(words.code_apart.quit_failed(if a.error != "" { a.error.clone() } else { "busy" }))
+    }
+    if !a.tag.starts_with("restart ") { return Did.none() }
+    let at_once = a.tag == "restart now" || a.tag == "restart older now"
+    let restarting = words.host_status.restarting(if host == HERE { words.host_menu.daemon() } else { name.clone() })
+    // (it stops at once: its connection may go before its answer's through)
+    if a.op == "quitting" || a.op == "lost" && at_once { return Did.told(move restarting) }
+    if a.op == "restart_pending" {
+        if wire.RestartPending.read(c).restart is .Some(s) { if s.paused || s.blockers.len() > 0 { return Did.told(restart_said(host, name, restart_waits(s.paused, s.blockers.len()))) } }
+        return Did.told(move restarting)
+    }
+    if a.op == "busy" {
+        let b = wire.Busy.read(c)
+        r.again.push(RestartAgain { host: host.clone(), at: now + RESTART_AGAIN_MS })
+        // (said the first time only)
+        return if a.tag == "restart older free" && r.said.any(|x| x.host == host && x.said is .Older) { Did.none() } else {
+            r.said.push(RestartOf { host: host.clone(), said: .Older })
+            Did.told(restart_said(host, name, restart_waits(false, std.num.max<u64>(b.sessions.len(), 1))))
+        }
+    }
+    if older && !a.tag.starts_with("restart older") {
+        return Did.one(host, if at_once { "restart older now" } else { "restart older free" }, wire.Quit { if_idle: if at_once { .None } else { .Some(true) }, restart: .Some(true) }.write())
+    }
+    Did.told(restart_said(host, name, words.hosts.restart_failed(a.error)))
+}
+
+/// Another host's by its name.
+fn restart_said(host: str, name: str, move said: str) -> str { if host == HERE { said } else { words.hosts.restart_on(name, said) } }
+
+fn restart_waits(paused: bool, n: u64) -> str { if paused { words.hosts.restart_paused() } else { words.hosts.restart_waiting(n) } }
+
+fn find_host(hosts: Vec<Host>, key: str) -> Host {
+    for h in hosts { if h.key == key { return h.clone() } }
+    Host { key: key.clone() }
+}
+
+// ---- shown
+
+fn Restarts.known(r: Restarts, h: Host) -> Option<view RestartSaid> from { r } {
+    let .Some(i) = r.said.find_index(|x| x.host == h.key) else { return .None }
+    .Some(r.said[i].said)
+}
+
+/// The host keeps a restart: by what it lists, or, that being seconds late from a busy one, by its last answer.
+pub fn Restarts.waits(r: Restarts, h: Host) -> bool {
+    if h.info.restart is .Some(_) { return true }
+    if r.known(h) is .Some(said) && restart_status(said, h) is .Some(s) { s.pending } else { false }
+}
+
+/// Its dialog's shut: nothing's asked, and what it said isn't gone by later.
+pub fn Restarts.shut(mut r: Restarts, host: str) { r.shown = ""; r.said.retain(|x| x.host != host) }
+
+/// What it said; one on code older than the question, by what it lists of a restart waiting there.
+fn restart_status(said: RestartSaid, h: Host) -> Option<wire.RestartStatusReply> {
+    match said {
+        .Told(s) => .Some(s.clone())
+        .Older => if h.info.restart is .Some(s) { .Some(wire.RestartStatusReply { to: s.to.clone(), pending: true, paused: s.paused, blockers: s.blockers.clone(), may_restart: true }) } else { .None }
+        .Silent(_) => .None
+    }
+}
+
+/// What's waited for, or stopped: a Bot's by its name, a chat elsewhere by the host it's on.
+fn holding(hosts: Vec<Host>, h: Host, these: Vec<wire.RestartBlocker>) -> Vec<Holding> {
+    let out: Vec<Holding> = []
+    for b in these {
+        let bot = ""
+        for s in h.sessions { if s.id == b.session && b.session != "" { if s.bot is .Some(x) { bot = x.name.clone() } } }
+        let title = if b.kind is .Chat && bot != "" { bot.clone() } else if b.name != "" { b.name.clone() } else if b.what != "" { b.what.clone() } else { words.hosts.restart_hidden() }
+        let on = if b.host == "" { h.key.clone() } else { "" }
+        if b.host != "" { for x in hosts { if x.id == b.host { on = x.key.clone() } } }
+        out.push(Holding { tip: if b.what != "" && b.what != title { "${title}\n${b.what}" } else { title.clone() }, title: move title, kind: b.kind, waiting: b.waiting,
+            chat: if on == "" { "" } else { b.session.clone() }, host: move on, bot: bot != "" })
+    }
+    out
+}
+
+/// What it restarts onto, and once what; "" with none pending.
+fn restart_line(s: wire.RestartStatusReply) -> str {
+    if !s.pending { return "" }
+    let n = s.blockers.len()
+    // (one only an app asked for: onto the code it runs)
+    if s.to == "" { return restart_waits(s.paused, n) }
+    let version = short_commit(s.to)
+    if s.paused { words.mesh_versions.update_held(version) } else if n == 0 { words.mesh_versions.update_ready(version) } else { words.mesh_versions.update_waiting(n, version) }
+}
+
+/// A commit as the rows have it; a version that isn't one whole.
+fn short_commit(to: str) -> str {
+    for i in 0..to.len { let b = to.byte(i); if !(b >= 48 && b <= 57 || b >= 97 && b <= 102 || b >= 65 && b <= 70) { return to.clone() } }
+    to[0..std.num.min<u64>(to.len, 7)].clone()
+}
+
+pub fn Restarts.dialog(r: Restarts, hosts: Vec<Host>) -> RestartDialog {
+    let h = find_host(hosts, r.shown)
+    let name = machine(h)
+    let d = RestartDialog { heading: words.hosts.restart_heading(name) }
+    if !(h.link is .Joined) { d.lines.push(words.hosts.down(name)); return d }
+    let .Some(said) = r.known(h) else { d.lines.push(words.hosts.restart_asking(name)); return d }
+    if said is .Silent(why) { d.lines.push(words.hosts.restart_unanswered(name, why)); return d }
+    // (it takes a restart as it always has: whether it lets this one is its own to say)
+    let .Some(s) = restart_status(said, h) else { d.lines.push(words.hosts.restart_older(name)); d.can = true; return d }
+    let line = restart_line(s)
+    if line != "" { d.lines.push(move line) }
+    if s.may_restart {
+        if s.blockers.len() > 0 { d.lines.push(words.hosts.force_stops()) }
+        if s.left.len() > 0 { d.lines.push(words.hosts.restart_left(s.left.len())) }
+        if s.cuts > 0 { d.lines.push(words.hosts.force_cuts(s.cuts.to_u64())) }
+        if said is .Older { d.lines.push(words.hosts.restart_older_lists(name)) }
+    } else { d.lines.push(words.hosts.restart_refused(name)) }
+    d.known = true
+    d.rows = holding(hosts, h, s.blockers)
+    d.rows.append_move(holding(hosts, h, s.left))
+    d.can = s.may_restart
+    d
+}
+
+/// Mesh's lines under a machine: its update waiting and for what, or that it can't say.
+fn Restarts.lines(r: Restarts, hosts: Vec<Host>, h: Host) -> Vec<str> {
+    let name = machine(h)
+    let .Some(said) = r.known(h) else { return [] }
+    if said is .Silent(why) { return [words.hosts.restart_unanswered(name, why)] }
+    let .Some(s) = restart_status(said, h) else { return [words.hosts.restart_older(name)] }
+    let line = restart_line(s)
+    if line == "" { return [] }
+    let rows = holding(hosts, h, s.blockers)
+    let named = std.text.join([rows[i].title.clone() for i in 0..std.num.min<u64>(rows.len(), 3)], ", ")
+    if named == "" { return [move line] }
+    [move line, if rows.len() > 3 { words.mesh_versions.holding_more(named, "${rows.len() - 3}") } else { move named }]
+}
+
+// ---- the machines of the mesh
+
+/// The code something runs, and how it stands against the mesh's newest: "" where there's nothing to say.
+pub struct Code { pub commit: str = "", pub made: Option<i64> = .None, pub behind: i64 = 0 }
+
+pub struct MachineRow { pub title: str, pub code: Code, pub standing: str, pub old: bool }
+
+pub struct Machine {
+    pub id: str
+    pub name: str
+    /// Its host here, "" for one this app doesn't know: what Rename, Remove, Update and Restart are asked with.
+    pub key: str = ""
+    pub mine: bool = false
+    /// The operator whose machine it is, "" where nobody's known.
+    pub operator: str = ""
+    pub phone: bool = false
+    /// Why it isn't reached, "" while it is.
+    pub down: str = ""
+    pub rows: Vec<MachineRow> = []
+    pub restart: Vec<str> = []
+}
+
+/// Update shows on it: some of it is behind, and it's there to ask.
+pub fn Machine.can_update(m: Machine) -> bool { m.can_restart() && m.rows.any(|r| r.code.behind > 0) }
+
+pub fn Machine.can_restart(m: Machine) -> bool { m.key != "" && m.down == "" && !m.phone }
+
+/// This computer first and the mesh as its host has it, then the other hosts known here by name, then those the mesh
+/// reached lately.
+pub fn App.machines(a: App, r: Restarts) -> Vec<Machine> {
+    let out: Vec<Machine> = []
+    let from = a.hosts.find_index(|h| h.key == HERE && h.link is .Joined)
+    if from is .None { from = a.hosts.find_index(|h| h.link is .Joined && h.info.mesh.members.len() > 0) }
+    let newest = if from is .Some(i) { a.hosts[i].info.mesh.newest.clone() } else { "" }
+    if from is .Some(i) {
+        let own = a.hosts[i].id
+        out.push(a.machine(r, .Some(i), own, "", false, Code.of(a.hosts[i].info.commit, a.hosts[i].info.made, a.hosts[i].info.behind), a.hosts[i].info.heads, true))
+        for m in a.hosts[i].info.mesh.members {
+            if m.id == own || a.removed.contains(m.id) { continue }
+            let one = a.machine(r, a.hosts.find_index(|h| h.id == m.id), m.id, m.name, m.dial == .Some(false), Code.of(m.commit, m.made, m.behind), m.heads, true)
+            if one.operator == "" { one.operator = m.operator.clone() }
+            out.push(move one)
+        }
+    }
+    let rest: Vec<(str, u64)> = []
+    for i in 0..a.hosts.len() { if !out.any(|m| m.key == a.hosts[i].key || m.id == a.hosts[i].id && m.id != "") { rest.push((std.text.ascii_lower_str(host_label(a.hosts[i])), i)) } }
+    rest.sort_by(|x, y| x.0.cmp(y.0))
+    for x in rest {
+        let h = a.hosts[x.1].clone()
+        out.push(a.machine(r, .Some(x.1), h.id, "", h.phone, Code.of(h.info.commit, h.info.made, h.info.behind), h.info.heads, false))
+    }
+    if from is .Some(i) {
+        for g in a.hosts[i].info.mesh.gone {
+            if g.id == "" || a.removed.contains(g.id) || out.any(|m| m.id == g.id) { continue }
+            let name = if g.name != "" { g.name.clone() } else { g.id[0..std.num.min<u64>(g.id.len, 8)].clone() }
+            out.push(Machine { id: g.id.clone(), down: words.hosts.down(name), name: move name })
+        }
+    }
+    // (when the newest was made, by whichever runs it)
+    let made: Option<i64> = .None
+    for m in out { for x in m.rows { if x.code.commit == newest && newest != "" { if x.code.made is .Some(_) { made = x.code.made } } } }
+    for m in mut out { for x in mut m.rows { x.stands(newest, made) } }
+    out
+}
+
+/// The same by whose they are, for a list with headings: yours first, the other operators' by name, then those of nobody known.
+/// One heading of "" with all of them where there are no operators.
+pub fn App.machines_of(a: App, r: Restarts) -> Vec<(str, Vec<Machine>)> {
+    let all = a.machines(r)
+    let you = a.you()
+    if you == "" && !all.any(|m| m.operator != "") { return [("", move all)] }
+    let ids: Vec<str> = []
+    for m in all { if m.operator != "" && m.operator != you && !ids.contains(m.operator) { ids.push(m.operator.clone()) } }
+    ids.sort_by(|x, y| a.operator_name(x).lower().cmp(a.operator_name(y).lower()).then(x.cmp(y)))
+    if you != "" { let _ = try ids.insert(0, you.clone()) }
+    ids.push("")
+    let out: Vec<(str, Vec<Machine>)> = []
+    for id in ids {
+        let own = [m.clone() for m in all if m.operator == id]
+        if own.len() == 0 { continue }
+        out.push((if id == you && id != "" { words.operators.your_machines() } else if id == "" { words.operators.no_operator() } else { a.operator_name(id) }, move own))
+    }
+    out
+}
+
+/// What Update All is asked of: your own machines that are behind, nobody else's.
+pub fn App.to_update(a: App, r: Restarts) -> Vec<Machine> {
+    let you = a.you()
+    [m.clone() for m in a.machines(r) if m.can_update() && (m.operator == "" || m.operator == you)]
+}
+
+fn Code.of(commit: str, made: Option<i64>, behind: Option<i64>) -> Code { Code { commit: commit.clone(), made, behind: behind ?? 0 } }
+
+fn MachineRow.stands(mut x: MachineRow, newest: str, made: Option<i64>) {
+    if x.code.commit == "" || newest == "" { return }
+    if x.code.commit == newest { x.standing = words.mesh_versions.newest(); return }
+    x.old = true
+    if x.code.behind > 0 { x.standing = words.mesh_versions.behind(x.code.behind.to_u64()); return }
+    if x.code.made is .Some(at) { if made is .Some(n) { if at < n { x.standing = words.mesh_versions.older(); return } } }
+    x.old = false
+}
+
+fn App.machine(a: App, r: Restarts, at: Option<u64>, id: str, named: str, phone: bool, code: Code, heads: Vec<wire.Head>, listed: bool) -> Machine {
+    let m = Machine { id: id.clone(), name: if named != "" { named.clone() } else { id[0..std.num.min<u64>(id.len, 8)].clone() }, phone }
+    if at is .Some(i) {
+        let h = a.hosts[i].clone()
+        m.key = h.key.clone()
+        m.mine = h.key == HERE
+        m.operator = h.info.operator.clone()
+        m.name = if m.mine && h.name != "" { h.name.clone() } else { host_label(h) }
+        m.phone = phone || h.phone
+        // (one the mesh lists is there, whether or not this app has reached it yet)
+        if h.off { m.down = words.hosts.deactivated(m.name) }
+        else if h.link is .Away { m.down = words.hosts.down(m.name) }
+        else if h.link is .Joining && !listed { m.down = words.hosts.looking(m.name) }
+        if m.down == "" && !m.phone { m.restart = r.lines(a.hosts, h) }
+    }
+    if m.down != "" { return m }
+    m.rows.push(MachineRow { title: if m.phone { words.mesh_versions.android() } else { words.host_menu.daemon() }, code: code.clone(), standing: "", old: false })
+    if m.phone { return m }
+    for h in heads {
+        let title = match h.client { "baude" => words.mesh_versions.baude(), "record" => words.mesh_versions.record(), "emission" => words.mesh_versions.emission(), "baude-android" => words.mesh_versions.android(), _ => h.client.clone() }
+        m.rows.push(MachineRow { title: move title, code: Code.of(h.commit, h.made, h.behind), standing: "", old: false })
+    }
+    m
+}
+
+// ---- before it's asked
+
+/// What's running on a host as far as this app has heard: the chats at a turn, asking or running something, then the terminals, tasks and
+/// agent runs it said a restart there waits for. Nothing's asked to tell, so a question before Quit or Restart can say it and send nothing.
+pub fn running_on(hosts: Vec<Host>, key: str) -> Vec<Holding> {
+    let out: Vec<Holding> = []
+    let h = find_host(hosts, key)
+    for c in h.sessions {
+        let busy = c.state is .Working | .Waiting || c.commands.len() > 0 || c.running_tasks.len() > 0 || c.task_runs.len() > 0
+        if !busy { continue }
+        let bot = c.bot is .Some(_)
+        let title = if c.bot is .Some(b) { b.name.clone() } else { chat_title(c) }
+        let what = if c.commands.len() > 0 { c.commands[0].what.clone() } else { "" }
+        out.push(Holding { tip: if what != "" { "${title}\n${what}" } else { title.clone() }, title: move title, kind: .Chat, waiting: c.state is .Waiting, host: h.key.clone(), chat: c.id.clone(), bot })
+    }
+    if h.info.restart is .Some(r) {
+        for x in holding(hosts, h, r.blockers) { if x.chat == "" || !out.any(|y| y.chat == x.chat && y.host == x.host) { out.push(x.clone()) } }
+    }
+    out
+}
+
+/// What Quit says it stops, a line each: the host itself where nothing's known to run on it.
+pub fn quit_stops(hosts: Vec<Host>) -> Vec<str> {
+    let name = find_host(hosts, HERE).name.clone()
+    if name == "" { name = host_label(find_host(hosts, HERE)) }
+    let own = "${name}'s host process"
+    let lines: Vec<str> = []
+    for x in running_on(hosts, HERE) {
+        let what = if x.tip.starts_with("${x.title}\n") { " (${x.tip[x.title.len + 1..x.tip.len]})" } else { "" }
+        lines.push("• ${own}: ${x.title}${what}")
+    }
+    if lines.len() == 0 { lines.push("• ${own}") }
+    lines
+}

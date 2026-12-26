@@ -1,0 +1,694 @@
+/// The window round the work: header bar, bars at its sides, tabs and tiles, what's open over it, and the keys that work anywhere.
+namespace views.frame
+
+pub enum Msg {
+    /// A key that works anywhere in the window.
+    Key(Tap)
+    /// A side bar shown or put away.
+    Left
+    Right
+    /// A side bar's edge pulled: the right one's, by how far, and where in the pull it is.
+    Pull(bool, f32, ui.DragKind)
+    /// The gap between two tiles pulled: which, by how far, the room they share, and where in the pull it is.
+    Part(Vec<u64>, f32, f32, ui.DragKind)
+    /// A tab picked (0 the chat's), a tab or tile closed, a tile pressed.
+    Front(u32)
+    Shut(u32)
+    Active(u32)
+    /// The tabs slid sideways, and one dragged along.
+    Along(f32, bool)
+    /// The side panel's switcher slid sideways: by how far, from where, how far it can be, and the page shown, from 1.
+    Slide(f32, f32, f32, u64)
+    Tab(u32, f32, ui.DragKind)
+    /// A tile taken hold of anywhere in it, to be carried.
+    Lift(u32)
+    /// The wheel turned over the chat with ⌘ or Ctrl held, by how far.
+    Turned(f32)
+    /// A tile carried by its bar, and where the pointer is.
+    Carry(u32, f32, f32, ui.DragKind)
+    /// The pointer over an empty chat with the theme's scene behind it: moved, pressed, let go or gone (0 to 4).
+    Scene(f32, f32, u8)
+    /// The side panel pressed in.
+    InSide
+    /// Picked in a link's menu: its page in the person's browser, in Baude's own, or its address copied.
+    Outside(str)
+    Inside(str)
+    CopyLink(str)
+    /// A page of the side panel picked.
+    Side(views.Page)
+    /// A press beside what's open over the window, and where.
+    Beside(f32, f32)
+    /// A toast's button, and a toast gone.
+    Button(u64)
+    Gone(u64)
+    /// The button of a notice shown lately.
+    Again(u64)
+    /// What that host's restart waits for.
+    Details(str)
+    /// On a phone's width, back to the page before.
+    Home
+    /// This phone's own page, from the list.
+    Phone
+    /// From a chat's side page there, straight to the list.
+    List
+    /// Pressed where the press itself did what there's to do.
+    Ask
+    /// A header button's popover, as wide as that, from where its button is.
+    Pop(str, f32, ui.Id, ui.Rect)
+    /// What the chat runs on, picked: a model by its key, a level, a mode, fast mode, a subscription, where its model runs.
+    Model(str)
+    Effort(str)
+    Mode(str)
+    Fast(bool)
+    Account(str)
+    Place(str)
+    /// In the list of what can be opened beside: one lit, one opened.
+    Lit(str)
+    Put(str)
+    /// On a phone's width, a setting's list as a sheet.
+    Sheet(str)
+    /// A row of it: it closes, and what it does is done.
+    /// A row of the list in a sheet: which list, which row, and its name.
+    Picked(str, u64, str)
+    /// The search over it: something came to it, and its caret's next blink.
+    Seek(ui.InputEvent)
+    SeekBlink(u64)
+    /// A view over the window, on that host.
+    Host(str, str)
+    Do(Act)
+}
+
+/// What ☰ does that has nothing to say.
+@derive(Copy, Eq, Show)
+pub enum Act { Record, Copy, ReadOnly, Wide, Wrap, Usage, Settings, Changelog, Mesh, Feedback, Ongoing, Restart, Daemon, Quit }
+
+@derive(Copy, Eq, Show)
+pub enum Tap { Left, LeftFind, Right, Meta, Shell, Alone, Escape, Shut, Find, Bigger, Smaller, Normal, Back, Forward, Up, Copy, All, New, Window, Beside, Names, Transcripts, Settings, Feedback }
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State {
+    /// This machine's host's health as its light was pressed: what's let go by that is still read.
+    health: wire.Health = wire.Health {}
+    /// This machine's browser was asked for, and hasn't come up.
+    browsing: bool = false
+    /// The models a chat on each host can be given.
+    models: Map<str, client.Models> = Map.new<str, client.Models>()
+    /// Of those, what each host runs itself or through its mesh.
+    able: Map<str, client.Models> = Map.new<str, client.Models>()
+    no_models: client.Models = client.Models.none()
+    /// Each host's subscriptions, as it last listed them.
+    pub accounts: Map<str, wire.AccountsReply> = Map.new<str, wire.AccountsReply>()
+    /// Models that go once their chat's turn is over, modes asked, and those refused.
+    moves: Vec<Move> = []
+    modes: Vec<ModeAsked> = []
+    refused: Vec<ModeRefused> = []
+    serial: u64 = 0
+    /// What ☰ says of the subscription it's about.
+    spent: Option<Spent> = .None
+    /// The least its row is tall while ☰ is open: no row under it moves from beneath a pointer as the answer comes.
+    held: f32 = 0.0
+    /// The hosts that are to restart, each said once (restarts.blood).
+    waits: Vec<Wait> = []
+}
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    /// Where a bar's or a gap's edge was as it was taken hold of.
+    was: f32 = 0.0
+    shares: Vec<f32> = []
+    /// The tabs: how far they're slid, the one held and how far it's been pulled, and when one was last let go of.
+    along: f32 = 0.0
+    /// How many moves of a finger have slid them.
+    fingers: u64 = 0
+    held: u32 = 0
+    x: f32 = 0.0
+    landed: u64 = 0
+    /// How far the wheel's been turned towards the next size of the text.
+    turned: f32 = 0.0
+    /// How far the side panel's switcher is slid sideways.
+    slid: f32 = 0.0
+    /// Which page was shown as it was slid by hand, from 1: another shown, it's slid to that.
+    slid_on: u64 = 0
+    /// What a new chat here is to run with.
+    pub draft: client.ChatOptions = client.ChatOptions {}
+    /// The one lit in the list of what can be opened beside.
+    lit: str = ""
+    /// What a sheet's list is searched for.
+    seek: kit.Field = kit.Field {}
+    /// The subscription the header named as the window was last kept, and for which chat: said till its host is asked again.
+    named: Named = Named {}
+}
+
+@derive(std.Json)
+struct Named { host: str = "", id: str = "", account: str = "" }
+
+/// How far the wheel turns for a step of the text's size.
+const STEP: f32 = 20.0
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let w = s.window(at)
+    match m {
+        // (an open menu is the first to have it, whatever else would: its own keys come only once it's drawn)
+        .Key(k) => if k is .Escape && s.kit.open_now() != "" { cmds.send(.Kit(.MenuBack)) } else { tapped(mut s, at, k, mut cmds) }
+        .Left => s.show_left(at, !s.windows[w].left.shown)
+        .Right => if s.windows[w].turned() { s.set_beside(at, !s.windows[w].beside.shown) } else if s.windows[w].side_open() { s.hide_side(at) } else { s.show_side(at, s.windows[w].side.clone()) }
+        .Pull(right, by, how) => pull(mut s, at, right, by, how)
+        .Part(path, by, room, how) => part(mut s, at, path, by, room, how)
+        .Front(n) => s.bring(at, n)
+        .Shut(n) => { let _ = s.close(views.At { window: at.window, pane: n }) }
+        .Active(n) => s.activate(at, n)
+        .Slide(by, was, most, on) => {
+            let i = s.seat(at)
+            if s.seats[i].frame.slid_on != on { s.seats[i].frame.slid_on = on; s.seats[i].frame.slid = was }
+            s.seats[i].frame.slid = std.num.clamp<f32>(s.seats[i].frame.slid + by, 0.0, most)
+        }
+        .Along(by, notch) => along(mut s, at, by, notch)
+        .Tab(n, dx, how) => {
+            // (what's dragged isn't clicked: it comes to the front as it's taken hold of)
+            if how is .Start && s.windows[w].front != n { s.bring(at, n) }
+            drag_tab(mut s, at, n, dx, how)
+        }
+        .Lift(n) => { s.activate(at, n); s.windows[w].carried = .Some(Carried { pane: n }) }
+        // (a step for each so many points, whether a wheel's notch or two fingers' brought them)
+        .Turned(by) => {
+            let i = s.seat(at)
+            s.seats[i].frame.turned += by
+            if std.f32.abs(s.seats[i].frame.turned) >= STEP { zoom(mut s, at, if s.seats[i].frame.turned < 0.0 { .In } else { .Out }); s.seats[i].frame.turned = 0.0 }
+        }
+        .Carry(n, x, y, how) => carry(mut s, at, n, x, y, how)
+        .InSide => s.windows[w].side_keys = true
+        .Scene(x, y, what) => views.scene_at(mut s, at, x, y, what)
+        .Side(page) => s.show_side(at, page)
+        .Beside(x, y) => {
+            let on_it = if s.windows[w].card is .Some(r) { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h } else { false }
+            if !on_it { let _ = s.shut(at) }
+        }
+        .Button(n) => {
+            for t in s.windows[w].toasts { if t.n == n { if t.does is .Some(x) { cmds.send(x.clone()) } } }
+            s.windows[w].toasts.retain(|t| t.n != n)
+        }
+        .Again(n) => {
+            for t in s.windows[w].recent { if t.n == n { if t.does is .Some(x) { cmds.send(x.clone()) } } }
+            s.shut_menus(at)
+        }
+        .Gone(n) => s.windows[w].toasts.retain(|t| t.n != n)
+        .Details(host) => views.dialogs.open_waiting(mut s, at, host, true)
+        .Home => home(mut s, at)
+        .Phone => views.dialogs.open_phone(mut s, at)
+        .Outside(url) => s.app.call(.Frame, at.tag("url"), .Url, url)
+        .Inside(url) => views.browser.open(mut s, at, url)
+        .CopyLink(url) => { s.app.call(.Frame, at.tag("copied"), .Copy, url); s.toast(at, words.tabs.link_copied()) }
+        .List => { let w = s.window(at); let before = s.sight(w); s.windows[w].in_side = false; s.windows[w].at_home = true; s.seen_after(w, before) }
+        .Ask => {}
+        .Pop(what, wide, id, from) => {
+            s.flip(at, views.Over { area: if what == "signal" { .Signal } else { .Frame }, kind: .Popover, what: what.clone(), by: id, from, w: wide })
+            if what == "health" && s.is_open(at, .Frame, "health") { health_seen(mut s) }
+        }
+        .Model(key) => { s.shut_menus(at); if key != "" && key != model_key(s, at) { pick_model(mut s, at, key) } }
+        .Effort(e) => { if e != runs(s, at).effort { set(mut s, at, .Effort(e)) } }
+        .Mode(m) => { if m != runs(s, at).mode_shown() || s.areas.frame.modes.len() > 0 { set(mut s, at, .Mode(m)) } }
+        .Fast(on) => set(mut s, at, .Fast(on))
+        .Account(id) => pick_account(mut s, at, id)
+        .Place(to) => set(mut s, at, .Model(to))
+        .Lit(k) => s.seats[s.seat(at)].frame.lit = move k
+        .Put(k) => open_beside(mut s, at, k)
+        .Sheet(what) => {
+            let i = s.seat(at)
+            s.seats[i].frame.seek = kit.Field.new(s.look, "", true)
+            s.open(at, views.Over { area: .Frame, kind: .Dialog, what: "pick", id: what, w: 280.0 })
+            // (with fingers the search waits for a press: a phone's keyboard would be over the list)
+            let over = s.windows[s.window(at)].over
+            if !s.look.touch { s.focus(at.window, kit.field_id(views.place_over(over[over.len() - 1]).child("seek"), "for")) }
+        }
+        .Seek(e) => seek(mut s, at, move e, mut cmds)
+        .SeekBlink(ns) => { let i = s.seat(at); let l = s.look.clone(); s.seats[i].frame.seek.blinked(l, ns); if s.seats[i].frame.seek.blink() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) } }
+        .Picked(what, i, name) => {
+            let m = kit.Menu<views.Msg> {}
+            menu(s, at, what, "", mut m)
+            // (as the list is now, not as it was drawn)
+            if i >= m.items.len() || m.items[i].label != name || m.items[i].disabled { return }
+            if m.items[i].msg is .Some(x) { let _ = s.shut(at); cmds.send(x.clone()) }
+        }
+        .Host(view, host) => over_all(mut s, at, view, host)
+        .Do(a) => act(mut s, at, a, mut cmds)
+    }
+}
+
+/// A host's own report of a kill for want of memory is let go once it's been read.
+priv fn health_seen(mut s: views.Model) {
+    let .Some(i) = s.app.host_at(client.HERE) else { return }
+    s.areas.frame.health = s.app.hosts[i].info.health.clone()
+    if !s.app.hosts[i].info.health.items.any(|x| x.kind is .Oom) { return }
+    s.app.tell(client.HERE, wire.HealthSeen { kind: .Oom }.write())
+}
+
+/// The host's own way to Emission.
+priv fn ask_browser(mut s: views.Model) { let _ = s.app.ask(client.HERE, .Frame, "browser", wire.BrowserOpen {}.write()) }
+
+/// A view laid over the whole window, on a host.
+priv fn over_all(mut s: views.Model, at: views.At, view: str, host: str) {
+    if view == "browser" && host == client.HERE {
+        // Emission's own window, on this screen; pressed again while that's asked, nothing.
+        if s.areas.frame.browsing { return }
+        s.areas.frame.browsing = true
+        if s.own_sign_in || s.look.touch { ask_browser(mut s) } else { s.app.call(.Frame, "own browser", .Web, "{\"do\":\"app\"}") }
+        return
+    }
+    if view == "browser" {
+        // (its own browser is signed in as its operator)
+        if barred_there(mut s, at, host) { return }
+        let page = views.Page { area: .Browser, what: "default", host: host.clone() }
+        // (a page of the web's, and a phone, have one window)
+        if s.own_sign_in || s.look.touch { s.show(at, page) } else { let _ = s.open_alone(page) }
+        return
+    }
+    if views.resources.bring(mut s, at.window, view, host) { return }
+    s.open(at, views.Over { area: if view == "terminal" { .Terminal } else { .Resources }, kind: .Full, what: view.clone(), id: host.clone() })
+}
+
+priv fn act(mut s: views.Model, at: views.At, a: Act, mut cmds: ui.Cmds<views.Msg>) {
+    let page = s.here(at)
+    match a {
+        .ReadOnly => if page.id != "" { let on = !s.app.prefs.has_name(.ReadOnlyChats, page.id); s.app.prefs.set_name(.ReadOnlyChats, page.id, on); s.app.keep_prefs(); s.touch(.Composer); s.touch(.Chat) }
+        .Wide => { let on = !s.app.prefs.flag(.FullWidth); s.app.prefs.set_flag(.FullWidth, on); s.app.keep_prefs(); s.looks += 1 }
+        .Wrap => { let on = !s.app.prefs.flag_or(.CodeWrap, !s.look.touch); s.app.prefs.set_flag(.CodeWrap, on); s.app.keep_prefs(); s.looks += 1 }
+        .Usage => cmds.send(.In(at, .Settings(.Open("subscriptions"))))
+        .Settings => cmds.send(.In(at, .Settings(.Open(""))))
+        .Changelog => views.dialogs.open_changelog(mut s, at, "")
+        .Mesh => views.dialogs.open_mesh(mut s, at)
+        .Feedback => cmds.send(.In(at, .Feedback(.Show)))
+        .Ongoing => s.show(at, views.Page.of(.Feedback, "ongoing"))
+        .Copy => views.dialogs.copy_transcript(mut s, at)
+        .Record => s.app.call(.Frame, "record", .Notes, if page.area is .Chat { "{\"do\":\"show\",\"chat\":${client.quoted(page.id)},\"host\":${client.quoted(page.host)}}" } else { "{\"do\":\"show\"}" })
+        // (Record has nothing running of its own to ask about)
+        .Restart if s.record => views.dialogs.restart_app(mut s)
+        .Restart | .Daemon | .Quit => views.dialogs.ask_first(mut s, at, if a is .Restart { "restart" } else if a is .Daemon { "daemon" } else { "quit" }, client.HERE)
+    }
+    let _ = cmds.len()
+}
+
+/// The gap between two tiles pulled `by` points from where it was taken hold of.
+priv fn part(mut s: views.Model, at: views.At, path: Vec<u64>, by: f32, room: f32, how: ui.DragKind) {
+    let w = s.window(at)
+    let i = s.seat(at)
+    if how is .Start { s.seats[i].frame.shares = s.windows[w].tiles.shares(path) }
+    s.windows[w].tiles.set_shares(path, s.seats[i].frame.shares)
+    if !(how is .Cancel) { s.windows[w].tiles.pull(path, by, room) }
+}
+
+/// One page back on a phone's width: from the side panel to the chat, from the chat to the list.
+/// What the page in front has open of its own goes first: a commit to its log, a subagent to their list.
+fn home(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    if (s.windows[w].at_side() || s.windows[w].split() && s.windows[w].side_keys) && !s.windows[w].at_home {
+        let pane = views.At { window: at.window }
+        let page = s.side_page(pane)
+        if views.offer(mut s, pane, page, .Back) { return }
+    } else if !s.windows[w].at_home && !(s.here(views.At { window: at.window, pane: s.windows[w].now() }).area is .Chat) && s.press(at, .Back) { return }
+    let before = s.sight(w)
+    if s.windows[w].at_side() { s.windows[w].in_side = false } else { s.windows[w].at_home = true }
+    s.seen_after(w, before)
+}
+
+/// A bar's edge pulled `by` points from where it was taken hold of. Pulled nearly shut it's shut, and out again it's back.
+fn pull(mut s: views.Model, at: views.At, right: bool, by: f32, how: ui.DragKind) {
+    let w = s.window(at)
+    let i = s.seat(at)
+    let edges = s.edges
+    let room = s.windows[w].room
+    let turned = right && s.windows[w].turned()
+    if how is .Start {
+        let p = s.windows[w].places(s.look, room, edges, 1.0, 1.0)
+        let shown = if turned { s.windows[w].beside.shown } else if right { s.windows[w].right.shown } else { s.windows[w].left.shown }
+        s.seats[i].frame.was = if !shown { 0.0 } else if right { p.right_w } else { p.left_w }
+        // (pulled out again, it's only a bar's page once more: whatever filled the window is over)
+        s.windows[w].alone = .None
+    }
+    let want = s.seats[i].frame.was + (if right { 0.0 - by } else { by })
+    let before = s.sight(w)
+    let bar = if turned { s.windows[w].beside } else if right { s.windows[w].right } else { s.windows[w].left }
+    match how {
+        // (a phone's go once they're let go of there)
+        .Start | .Move => { bar.shown = want > SHUTS || turned; bar.pulled = .Some(want) }
+        .End => {
+            bar.shown = want > SHUTS
+            // The width it's drawn at is kept; one let go shut keeps the width it had.
+            if want > SHUTS {
+                let p = s.windows[w].places(s.look, room, edges, 1.0, 1.0)
+                bar.w = if right { p.right_w } else { p.left_w }
+            } else if s.seats[i].frame.was > 0.0 { bar.w = s.seats[i].frame.was }
+            bar.pulled = .None
+        }
+        .Cancel => { bar.shown = s.seats[i].frame.was > 0.0; if bar.shown { bar.w = s.seats[i].frame.was }; bar.pulled = .None }
+    }
+    if turned { s.windows[w].beside = bar } else if right { s.windows[w].right = bar } else { s.windows[w].left = bar }
+    s.seen_after(w, before)
+}
+
+/// What a key does another way in Record. False for one that does the same.
+priv fn record_tapped(mut s: views.Model, at: views.At, k: Tap) -> bool {
+    let w = s.window(at)
+    match k {
+        .Meta => if s.windows[w].right.shown && s.side_page(at).area is .Meta { s.hide_side(at) } else { s.show_side(at, views.Page.of(.Meta)) }
+        .Shell | .Beside | .LeftFind => {}
+        .New | .Window => views.record.new_book(mut s, at)
+        _ => return false
+    }
+    true
+}
+
+fn tapped(mut s: views.Model, at: views.At, k: Tap, mut cmds: ui.Cmds<views.Msg>) {
+    let w = s.window(at)
+    if s.record && record_tapped(mut s, at, k) { return }
+    // (its terminals have its keys)
+    if s.multiplex && !(k is .Escape | .Shut) { return }
+    // (a browser's window, and its printing)
+    if s.emission && k is .Beside { cmds.send(.In(views.At { window: at.window, pane: 1 }, .Browser(.Own(.Print)))); return }
+    if s.windows[w].only && (k is .Left | .LeftFind | .Right | .Meta | .Shell | .Alone | .Beside | .New | .Names | .Transcripts | .Settings | .Feedback) { return }
+    match k {
+        .Left => s.show_left(at, !s.windows[w].left.shown)
+        .LeftFind => { s.show_left(at, true); s.focus(at.window, views.search_id()) }
+        .Right => if s.windows[w].side_open() { s.hide_side(at) } else { s.show_side(at, s.windows[w].side.clone()) }
+        .Meta => {
+            let n = s.windows[w].now()
+            if s.windows[w].page_at(n).area is .Meta {
+                let back = s.windows[w].under_meta
+                s.bring(at, if s.windows[w].pane(back) is .Some(_) { back } else { 0 })
+            } else { s.show(at, views.Page { area: .Meta }) }
+        }
+        .Alone => {
+            let before = s.sight(w)
+            match s.windows[w].alone {
+                .Some(was) => { s.windows[w].left.shown = was.0; s.windows[w].right.shown = was.1; s.windows[w].alone = .None }
+                .None => { s.windows[w].alone = .Some((s.windows[w].left.shown, s.windows[w].right.shown)); s.windows[w].left.shown = false; s.windows[w].right.shown = false }
+            }
+            s.seen_after(w, before)
+        }
+        .Escape => { if views.resources.took(mut s, at, .Escape) || s.shut(at) || views.chat.paused(mut s, at) { return }; if s.windows[w].asking { if !views.voice.escape(mut s, views.At { window: at.window }, .Meta) { shut_shell(mut s, at) }; return }; let _ = s.press(at, .Escape) }
+        .Shut => {
+            if s.shut(at) || s.press(at, .Shut) { return }
+            // With nothing left to close in it, a window beside others goes; the only one stays.
+            if !s.close(views.At { window: at.window, pane: s.windows[w].now() }) && s.windows.len() > 1 { cmds.send(.Closed) }
+        }
+        .Find => { let _ = s.press(at, .Find) }
+        .Bigger => if !s.press(at, .Bigger) { zoom(mut s, at, .In) }
+        .Smaller => if !s.press(at, .Smaller) { zoom(mut s, at, .Out) }
+        .Normal => if !s.press(at, .Normal) { zoom(mut s, at, .Reset) }
+        .Back => { if !s.press(at, .Back) { s.travel(at, false) } }
+        .Forward => { if !s.press(at, .Forward) { s.travel(at, true) } }
+        .Up => { let _ = s.press(at, .Up) }
+        .Copy => { let _ = s.press(at, .Copy) }
+        .All => { let _ = s.press(at, .All) }
+        .New => new_chat(mut s, at)
+        .Window if s.emission => cmds.send(.In(at, .Browser(.Own(.Window))))
+        .Window => {
+            let n = s.open_window(views.Page.chat(s.app.new_host, ""))
+            let i = s.window(views.At { window: n })
+            s.windows[i].from = at.window
+        }
+        .Beside => { let o = views.Over { area: .Frame, kind: .Dialog, what: "beside", w: 220.0, shade: false }; if !s.is_open(at, .Frame, "beside") { s.seats[s.seat(at)].frame.lit = "chat"; s.open(at, move o) } }
+        .Names | .Transcripts => {
+            let what = if k is .Names { "names" } else { "transcripts" }
+            if s.is_open(at, .Palette, what) { let _ = s.shut(at) } else if k is .Names { views.palette.open(mut s, at) } else { views.palette.open_all(mut s, at) }
+        }
+        .Settings => cmds.send(.In(at, .Settings(.Open(""))))
+        .Feedback => cmds.send(.In(at, .Feedback(.Open)))
+        .Shell => shell(mut s, at)
+    }
+}
+
+/// The chat's text a step larger or smaller, kept, and said for a second.
+priv fn zoom(mut s: views.Model, at: views.At, to: client.ZoomTo) {
+    let .Some(now) = s.app.prefs.zoom_to(to) else { return }
+    s.app.keep_prefs()
+    s.looks += 1
+    s.toast(at, client.zoom_words(now), "", .None, 1000, "zoom")
+}
+
+fn new_chat(mut s: views.Model, at: views.At) {
+    s.revision += 1
+    s.show(at, views.Page.chat(s.app.new_host, ""))
+}
+
+/// Meta's box in a line under the main area, or put back.
+priv fn shell(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    let place = views.At { window: at.window }
+    let page = views.Page.of(.Meta, "shell")
+    if s.windows[w].page_at(s.windows[w].now()).area is .Meta { s.keys_to_page(at.window); return }
+    if s.windows[w].right.shown && s.side_page(at).area is .Meta { let beside = s.side_page(at); views.give_keys(mut s, place, beside); return }
+    if s.windows[w].asking { shut_shell(mut s, at); return }
+    s.windows[w].asking = true
+    s.windows[w].back = s.windows[w].focused
+    views.tell_shown(mut s, place, page, true)
+    views.give_keys(mut s, place, page)
+    s.touch(.Frame)
+}
+
+/// Meta's shell goes, and what had the keys has them again. Meta calls it when it's done.
+pub fn shut_shell(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    if !s.windows[w].asking { return }
+    views.voice.let_go(mut s, .Meta)
+    s.windows[w].asking = false
+    views.tell_shown(mut s, views.At { window: at.window }, views.Page.of(.Meta, "shell"), false)
+    if !s.windows[w].back.is_none() { s.focus(at.window, s.windows[w].back) }
+    s.touch(.Frame)
+}
+
+const KINDS: [str; 5] = ["chat", "terminal", "browser", "kube", "docker"]
+priv fn kind_name(k: str) -> str { match k { "chat" => words.chats.chat(), "terminal" => words.multiplex.terminal_menu(), "browser" => words.bot_browser.title(), "kube" => words.window.kubernetes(), _ => words.window.docker() } }
+
+/// What's to be opened in a tile beside the one with the keys: ↑ ↓ and Enter, a letter, or a press.
+priv fn beside_list(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let lit = s.seats[s.seat(at)].frame.lit.clone()
+    let k: u64 = 0
+    for i in 0u64..5u64 { if KINDS[i] == lit { k = i } }
+    v.key(.Down, ui.Mods {}, msg(at, .Lit(KINDS[(k + 1) % 5].clone())))
+    v.key(.Up, ui.Mods {}, msg(at, .Lit(KINDS[(k + 4) % 5].clone())))
+    v.key(.Enter, ui.Mods {}, msg(at, .Put(lit.clone())))
+    v.col("kinds", ui.Box { h: .Hug, gap: 2.0, pad: ui.Insets.all(6.0) }) { mut v =>
+        for i in 0..5 {
+            let name = kind_name(KINDS[i])
+            v.key(ch(std.text.lower(name)), ui.Mods {}, msg(at, .Put(KINDS[i].clone())))
+            let on = v.style(ui.Style { radius: l.control(), bg: if KINDS[i] == lit { .Some(kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, if KINDS[i] == lit { 0.1 } else { 0.06 })) })
+            v.row_ix(i, ui.Box { h: .Fixed(30.0), align: .Center, style: on, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l)) }
+            v.on_click(msg(at, .Put(KINDS[i].clone())))
+        }
+    }
+}
+
+/// Whether that host needs more of you than you have for a shell or a browser on it; says so.
+priv fn barred_there(mut s: views.Model, at: views.At, host: str) -> bool {
+    let .Some(why) = s.app.refused(host, .HostWrite) else { return false }
+    s.toast(at, why)
+    true
+}
+
+/// Opened beside the tile with the keys, at its right.
+priv fn open_beside(mut s: views.Model, at: views.At, kind: str) {
+    let _ = s.shut(at)
+    let w = s.window(at)
+    let host = s.here(at).host
+    let from = views.At { window: at.window, pane: s.windows[w].active }
+    // (a shell there, or its own browser)
+    if (kind == "terminal" || kind == "browser") && barred_there(mut s, at, host) { return }
+    match kind {
+        "chat" => { let _ = s.split(from, s.here(at), false) }
+        "terminal" => { let _ = s.split(from, views.Page { area: .Terminal, host }, false) }
+        "browser" => { let _ = s.split(from, views.Page { area: .Browser, what: "default", host }, false) }
+        _ => over_all(mut s, at, kind, host)
+    }
+}
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if s.app.wedge_said(r) { s.touch(.Composer); return }
+    if r.tag.starts_with("set ") { set_answered(mut s, r) }
+    else if r.tag.starts_with("usage ") { usage_answered(mut s, r) }
+    else if r.tag == "accounts" {
+        // A host that knows of none has none to pick.
+        if r.op != "lost" { s.areas.frame.accounts.insert(r.host.clone(), if r.error == "" { wire.AccountsReply.read(std.json.Cursor.new(r.body)) } else { wire.AccountsReply {} }) }
+    } else if r.tag.starts_with("account ") {
+        let parts = r.tag.splitn(" ", 3)
+        if parts.len() < 3 { return }
+        if r.error != "" { s.app.op_refused(r.host, parts[1], r.error); s.touch(.Composer) } else { s.note(r.host, parts[1], words.subscriptions.account_note(parts[2]), false) }
+        ask_accounts(mut s, r.host)
+    } else if r.tag == "menu paste" {
+        let text = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "text") } else { "" }
+        if text != "" { views.menu_pasted(mut s, text) }
+    } else if views.asked(r.tag).1 == "seek" && r.error == "" {
+        let i = s.seat(views.asked(r.tag).0)
+        let l = s.look.clone()
+        s.seats[i].frame.seek.put(l, client.text_at(std.json.Cursor.new(r.body), "text"))  // (untyped: from before the rule)
+    } else if r.tag == "own browser" { if r.error != "" { ask_browser(mut s) } else { s.areas.frame.browsing = false }
+    } else if r.tag == "browser" { s.areas.frame.browsing = false; if r.error != "" { s.toast(views.At {}, r.error) }
+    } else if r.tag == "record" && r.error != "" { s.toast(views.At {}, words.window.record_not_started(r.error)) }
+}
+
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    match h.op {
+        // (what the hosts had when they were last here)
+        "recalled" => learn_models(mut s)
+        "joined" => { learn_models(mut s); ask_accounts(mut s, h.host) }
+        "sessions" => {
+            if client.node_at(std.json.Cursor.new(h.body), "server") is .Some(_) { learn_models(mut s) }
+            listed(mut s, h.host)
+        }
+        "claude" => mode_answered(mut s, h)
+        // (picked in this computer's menu bar)
+        "show_chat" => if h.host == client.HERE { s.show_picked(client.text_at(std.json.Cursor.new(h.body), "session")) }
+        _ => {}
+    }
+}
+
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// The frame's own menus: the header's.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match o.what {
+        "health" => health(s, o.at, room, mut v)
+        "pick" => sheet(s, o, room, mut v)
+        "beside" => beside_list(s, o.at, mut v)
+        _ => {}
+    }
+}
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+/// The window's own: the subscription its header names, so that a start draws the header as it'll stay.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    if at.pane != 0 { return "" }
+    let page = s.here(at)
+    let h = heading(s, at)
+    if h.accounts == 0 || page.host == "" { return "" }
+    std.json.encode<Named>(Named { host: page.host.clone(), id: page.id.clone(), account: h.account.clone() })
+}
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    let n = s.seat(at)
+    s.seats[n].frame.named = try { std.json.decode<Named>(text)? } catch { _ => Named {} }
+}
+
+namespace views
+
+/// Offers a key to what's in front: what's open over the window, else the side panel's page when it has the keys, else the pane's.
+fn Model.press(mut s: Model, at: At, p: Press) -> bool {
+    let w = s.window(at)
+    let n = s.windows[w].now()
+    let page = s.windows[w].page_at(n)
+    let side = s.windows[w].side.clone()
+    if s.windows[w].right.shown && s.windows[w].side_keys { if offer(mut s, At { window: at.window }, side, p) { return true } }
+    offer(mut s, At { window: at.window, pane: n }, page, p)
+}
+
+/// Brings a tab, or with 0 the tiles, to the front.
+pub fn Model.bring(mut s: Model, at: At, n: u32) {
+    let w = s.window(at)
+    if n != 0 && s.windows[w].pane(n) is .None { return }
+    let before = s.sight(w)
+    s.windows[w].front = n
+    s.windows[w].side_keys = false
+    s.reads(w)
+    views.frame.reveal_tab(mut s, At { window: at.window })
+    s.record_step(w)
+    s.seen_after(w, before)
+    s.keys_to_page(at.window)
+}
+
+/// The tile the person pressed in: the header, the left bar's mark and the side panel follow a chat's.
+pub fn Model.activate(mut s: Model, at: At, n: u32) {
+    let w = s.window(at)
+    s.windows[w].side_keys = false
+    if s.windows[w].active == n || !s.windows[w].tiled().contains(n) { return }
+    s.windows[w].active = n
+    if s.windows[w].page_at(n).area is .Chat { s.windows[w].chat = n }
+    s.touch(.Frame)
+}
+
+/// Two fingers sideways over the main area: back or forward. What's wide there and slid under them had them first, and pages that go
+/// sideways themselves have them always.
+pub fn Model.swiped(mut s: Model, window: u32, on: bool, x: f32, y: f32) {
+    let at = At { window }
+    let w = s.window(at)
+    let page = s.windows[w].page_at(s.windows[w].now())
+    if s.windows[w].id != window || s.windows[w].over.len() > 0 || s.kit.open_now() != "" || !(page.area is .Chat | .Inbox | .Feedback) { return }
+    let main = s.windows[w].places(s.look, s.windows[w].room, s.edges, if s.windows[w].left.shown { 1.0 } else { 0.0 }, if s.windows[w].right.shown { 1.0 } else { 0.0 }).main
+    if !main.contains(x, y) || s.seats.any(|q| q.at.window == window && (q.chat.page.slides() || q.inbox.page.slides() || q.inbox.list.slides())) { return }
+    s.travel(at, on)
+}
+
+/// A quick stroke of a finger sideways, from there: on a phone's width the next of a chat's pages or the one before (Settings' are taken along by the finger: swipe.blood).
+/// What's wide there slid under the finger instead, and pages that go sideways themselves have it always.
+pub fn Model.flicked(s: Model, at: At, on: bool, x: f32, y: f32) -> Option<Msg> {
+    let w = s.windows[s.window(at)]
+    if s.kit.open_now() != "" { return .None }
+    if w.over.len() > 0 || !w.narrow() || w.at_home || w.split() || s.record { return .None }
+    let p = w.places(s.look, w.room, s.edges, 1.0, 1.0, views.frame.pages_h(s))
+    if !(if w.in_side { p.right } else { p.main }).contains(x, y) || s.seats.any(|q| q.at.window == at.window && q.chat.page.slides()) { return .None }
+    let all: Vec<Page> = [Page.of(.Chat)]
+    for q in side_pages(s, at) { all.push(q.clone()) }
+    let now = if w.in_side { s.side_page(at) } else { s.here(at) }
+    if !w.in_side && (!(now.area is .Chat) || now.what != "") || now.area is .Files | .Git | .Browser { return .None }
+    let i = all.find_index(|q| q.area == now.area && (q.area is .Chat || q.what == now.what)) ?? 0
+    if if on { i + 1 >= all.len() } else { i == 0 } { return .None }
+    let to = all[if on { i + 1 } else { i - 1 }].clone()
+    .Some(.In(at, .Frame(if to.area is .Chat { .Home } else { .Side(to) })))
+}
+
+/// Back or forward through what was shown, as a browser. What's gone since is passed over: a chat its host no longer has here, a file
+/// once it can't be read (`passed_over`), a page of a notebook that isn't the open one.
+pub fn Model.travel(mut s: Model, at: At, on: bool) {
+    let w = s.window(at)
+    let to = s.windows[w].step
+    loop {
+        if on && to + 1 >= s.windows[w].steps.len() || !on && to == 0 { return }
+        to = if on { to + 1 } else { to - 1 }
+        let p = s.windows[w].steps[to].page
+        if p.area is .Record && !views.record.stands(s, p) { continue }
+        if !(p.area is .Chat && p.what == "" && p.id != "" && s.app.there(p.host) && s.app.session(p.host, p.id) is .None) { break }
+    }
+    let page = s.windows[w].steps[to].page.clone()
+    let file = page.area is .Files && page.what == "code" && !s.windows[w].panes.any(|p| p.page.same(page))
+    show_step(mut s, at, to)
+    if file { s.windows[w].going = .Some(on) }
+}
+
+fn show_step(mut s: Model, at: At, to: u64) {
+    let w = s.window(at)
+    let page = s.windows[w].steps[to].page.clone()
+    let kept = std.mem.replace(mut s.windows[w].steps, [])
+    s.show(at, page)
+    s.windows[w].steps = move kept
+    s.windows[w].step = to
+}
+
+/// The file in that place is gone. True when Back or Forward had only just opened it: its tab goes, and they go on past it, or stay
+/// where they were with nothing further on.
+pub fn Model.passed_over(mut s: Model, at: At) -> bool {
+    let w = s.window(at)
+    let .Some(on) = s.windows[w].going else { return false }
+    let to = s.windows[w].step
+    if s.windows[w].now() != at.pane || to >= s.windows[w].steps.len() { return false }
+    s.windows[w].going = .None
+    let _ = s.close(at)
+    let _ = s.windows[w].steps.try_remove(to)
+    if s.windows[w].steps.len() == 0 { s.windows[w].step = 0; return true }
+    // (the one they came from)
+    let from = std.num.min<u64>(if on { std.num.max<u64>(to, 1) - 1 } else { to }, s.windows[w].steps.len() - 1)
+    s.windows[w].step = from
+    s.travel(at, on)
+    if s.windows[w].step == from { show_step(mut s, at, from) }
+    true
+}

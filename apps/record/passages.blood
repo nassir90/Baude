@@ -1,0 +1,81 @@
+/// Passages of chats, kept: on a notebook's Bookmarks page (Baude's notesync/src/bookmarks.rs writes the same), and as a link that finds
+/// the passage again by its words (client-core/src/record/transcripts.rs).
+namespace record
+
+pub const BOOKMARKS: str = "Bookmarks"
+const TITLE_WORDS: u64 = 8
+
+fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in text.replace("\u{2063}", "").split_whitespace() { if w != "" { out.push(w.clone()) } }
+    out
+}
+fn some_of(all: Vec<str>, from: u64, to: u64) -> str { let out: Vec<str> = []; for i in from..std.num.min<u64>(to, all.len()) { out.push(all[i].clone()) }; std.text.join(out, " ") }
+
+/// Its first words, as its heading.
+fn heading_of(text: str) -> str {
+    let all = words_of(text)
+    let t = some_of(all, 0, TITLE_WORDS)
+    while t != "" && (t.ends_with(".") || t.ends_with(",") || t.ends_with(";") || t.ends_with(":")) { t = t[0..t.len - 1].clone() }
+    if all.len() > TITLE_WORDS { t.push("…") }
+    t
+}
+
+/// The page with that passage first on it: `chat` its chat's title, `session` its transcript's, `at` when, as YYYY-MM-DD HH:MM.
+pub fn bookmarked(page: str, passage: str, chat: str, session: str, at: str) -> str {
+    let quote = passage.trim()
+    let out: Vec<str> = ["## ${heading_of(quote)}", ""]
+    for line in quote.split("\n") { let t = line.trim_end(); out.push(if t == "" { ">" } else { "> ${t}" }) }
+    out.push("")
+    let named = some_of(words_of(chat), 0, 10000)
+    out.push("*From [${if named == "" { "chat:${session}" } else { named.clone() }}](chat:${session}), ${at}*")
+    let head: Vec<str> = []
+    let rest: Vec<str> = []
+    let fenced = false
+    for line in page.split("\n") {
+        if line.trim_start().starts_with("```") { fenced = !fenced }
+        if rest.len() > 0 || (!fenced && line.starts_with("## ")) { rest.push(line.clone()) } else { head.push(line.clone()) }
+    }
+    while head.len() > 0 && blank(head[head.len() - 1]) { head.truncate(head.len() - 1) }
+    while rest.len() > 0 && blank(rest[rest.len() - 1]) { rest.truncate(rest.len() - 1) }
+    let top = if head.len() == 0 { "# ${BOOKMARKS}" } else { std.text.join(head, "\n") }
+    "${top}\n\n${std.text.join(out, "\n")}\n${if rest.len() > 0 { "\n${std.text.join(rest, "\n")}\n" } else { "" }}"
+}
+
+const CITE: str = "baude-chat:"
+const CITE_WORDS: u64 = 8
+
+fn encoded(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out.replace("-", "%2D").replace("!", "%21").replace("*", "%2A").replace("'", "%27").replace("(", "%28").replace(")", "%29")
+}
+fn decoded(text: str) -> str { let out = ""; std.enc.push_percent_decode_lossy(mut out, text); out }
+fn letters(text: str) -> u64 { let n: u64 = 0; for c in text.chars() { let _ = c; n += 1 }; n }
+
+/// A link to a passage of a chat, in Markdown, to paste into notes.
+pub fn citation(session: str, message: str, passage: str) -> str {
+    let all = words_of(passage)
+    let said = some_of(all, 0, all.len())
+    let piece = if all.len() <= CITE_WORDS * 2 { encoded(said) } else { "${encoded(some_of(all, 0, CITE_WORDS))},${encoded(some_of(all, all.len() - CITE_WORDS, all.len()))}" }
+    let shown = ""
+    let n: u64 = 0
+    for c in said.chars() { if n == 60 { break }; n += 1; shown.push_char(c) }
+    if letters(said) > 60 { let cut = try { std.text.rfind(shown, " ")? } catch { _ => shown.len }; shown = shown[0..cut].clone(); shown.push("…") }
+    shown = shown.replace("[", "").replace("]", "").replace("*", "").replace("`", "").replace("@", "")
+    "[“${shown}”](${CITE}${encoded(session)}?message=${encoded(message)}&length=${letters(said)}#:~:text=${piece})"
+}
+
+/// The chat a link in the notes is to, by its session, and the words to find in it: a citation's, or a bookmark's source.
+pub fn chat_link(uri: str) -> Option<(str, str)> {
+    if uri.starts_with("chat:") && uri.len > 5 { return .Some((uri[5..uri.len].clone(), "")) }
+    if !uri.starts_with(CITE) { return .None }
+    let rest = uri[CITE.len..uri.len].clone()
+    let text = ""
+    let mark = rest.find("#:~:text=") ?? rest.len
+    if mark < rest.len { text = rest[mark + 9..rest.len].clone(); rest = rest[0..mark].clone() }
+    let to = rest.find("?") ?? rest.len
+    let first = ""
+    for p in text.split(",") { if !p.ends_with("-") { first = decoded(p); break } }
+    .Some((decoded(rest[0..to]), first))
+}

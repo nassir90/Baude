@@ -1,9 +1,0 @@
-{
- "id": "802-scenes-on-linux",
- "rows": [],
- "feature": "The desktop app's scenes compile on every system",
- "check": "Given a pull request that changes the desktop app, when its checks run on Linux, then the app is checked with the feature its scenes are drawn with (snapshot) too, and a scene that only compiles on a Mac fails them.",
- "gtk": "",
- "gpui": "web-check.yml: The desktop app's scenes",
- "tests": ""
-}

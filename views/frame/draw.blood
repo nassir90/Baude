@@ -1,0 +1,83 @@
+/// A window drawn: the header, the left bar, the main area with its tabs or tiles, the side panel, and what's over them.
+namespace views
+
+/// The container an area is drawn in, for the ids of what's in it: `views.place(at, area).child("box")…` is what `v.col("box", …)`
+/// at the top of that area's drawing makes. Pages of the main area and the side panel are the same for every area.
+pub fn place(at: At, area: client.Area = .Chat) -> ui.Id {
+    let w = ui.key("window")
+    if at.pane != 0 { return w.child("pane").index(at.pane.to_u64()).child("page") }
+    if area is .Sidebar | .Record { w.child("left").child("page") } else if area is .Meta { w.child("shell").child("page") } else { w.child("side").child("page") }
+}
+
+/// The inside of what's open over the window: the ids of what an area draws in `over`.
+pub fn place_over(o: Over) -> ui.Id {
+    let at = ui.key("window").child("over").index(o.n)
+    match o.kind { .Full => at.child("in"), .Dialog => at.child("middle").child("in"), _ => at.child("place").child("in") }
+}
+
+/// One window. The shell calls this for each it has; `views.draw` is the first.
+pub fn draw_window(s: Model, window: u32, mut v: ui.View<Msg>) {
+    if !s.inside() { sign_in_page(s, mut v); return }
+    let i = s.window(At { window })
+    let w = s.windows[i]
+    let at = At { window }
+    let full = ui.Size { w: v.width(), h: v.height() }
+    // (a capture that's pending has a bar under everything)
+    let room = ui.Size { w: full.w, h: full.h - views.feedback.bar_height(s, window) }
+    let left = v.spring("left", if w.left.shown { 1.0 } else { 0.0 }, SLIDE)
+    let right = v.spring("right", if w.right.shown { 1.0 } else { 0.0 }, SLIDE)
+    let p = w.places(s.look, room, s.edges, left, right, views.frame.pages_h(s))
+    let l = s.look
+    let ground = v.style(ui.Style { bg: if scene_seen(s, window) { .None } else { .Some(l.c.sidebar_bg_color) }, snap_children: true })
+    v.stack("window", ui.Box { h: .Fill, style: ground }) { mut v =>
+        draw_scene(s, window, mut v)
+        views.frame.keys(s, at, mut v)
+        if l.skin.on { grounds(s, window, p, mut v) }
+        if p.left.w > 0.0 {
+            part(mut v, "left", p.left) { mut v =>
+                v.col("page", ui.Box { w: .Fixed(p.left_w), h: .Fill }) { mut v => draw_page(s, at, s.listed(), ui.Size { w: p.left_w, h: p.left.h }, mut v) }
+            }
+        }
+        if p.main.w > 0.0 { views.frame.main(s, at, p, mut v) }
+        if p.right.w > 0.0 { views.frame.side(s, at, p, mut v) }
+        views.frame.header(s, at, p, mut v)
+        if p.foot.h > 0.0 { views.frame.pages_row(s, at, p.foot, mut v) }
+        if !p.narrow { views.frame.edges(s, at, p, mut v) } else if w.split() { views.frame.beside_edge(s, at, p, mut v) }
+        kit.bar(l, s.kit, mut v, false)
+        views.composer.lists(s, window, room, mut v)
+        views.feedback.bar(s, at, full, mut v)
+        views.frame.overlays(s, at, full, mut v)
+        let open = s.kit.open_now()
+        kit.layer(l, s.kit, mut v, |name, mut m| fill_named(s, name, mut m), |move row, mut v| row_named(s, open, row, mut v))
+        kit.tips(l, s.kit, mut v)
+    }
+}
+
+/// What a theme gives the header and the left bar to stand on.
+priv fn grounds(s: Model, window: u32, p: views.frame.Places, mut v: ui.View<Msg>) {
+    let l = s.look
+    // (with no gutters all but the left bar is the page's paper)
+    if l.skin.flush && !p.narrow && !(l.skin.glass is .Some(_)) {
+        let paper = v.style(ui.Style { bg: .Some(l.c.view_bg_color) })
+        part(mut v, "page-ground", ui.Rect.new(p.left.right(), 0.0, p.header.right() - p.left.right(), p.left.bottom())) { mut v => v.rect("in", ui.Box { h: .Fill, style: paper }) }
+    }
+    if p.left.w > 0.0 {
+        let r = if l.skin.tall && !p.narrow { ui.Rect.new(p.left.x, 0.0, p.left.w, p.left.bottom()) } else { p.left }
+        // (over a scene it's glass, but where its chats are on cards of their own: they stand on the scene)
+        let bare = l.skin.glass is .Some(_) && scene_seen(s, window)
+        let under = if bare && l.skin.papers.on { v.style(ui.Style { clip_children: true }) } else if bare { v.style(side_ground(l) ?? ui.Style {}) } else { v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color), clip_children: true }) }
+        part(mut v, "left-ground", r) { mut v => v.stack("in", ui.Box { h: .Fixed(r.h), style: under }) { mut v => if !bare { kit.coats(l, s.kit, mut v, .Side, p.left_w, r.h) } } }
+    }
+    if p.header.w > 0.0 && !(p.narrow && p.left.w > 0.0) && !(l.skin.glass is .Some(_)) {
+        let r = ui.Rect.new(p.bar_x, p.header.y, p.header.right() - p.bar_x, if p.narrow { p.header.h - 8.0 } else { p.header.h })
+        part(mut v, "head-ground", r) { mut v => kit.coats(l, s.kit, mut v, .Header, r.w, r.h) }
+    }
+}
+
+pub const SLIDE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.2, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.2, bounce: 0.0 } }
+
+/// Something at its place in the window, whatever else is there.
+@inline
+pub fn part(mut v: ui.View<Msg>, key: str, at: ui.Rect, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed(at.x + at.w), h: .Fixed(at.y + at.h), pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}

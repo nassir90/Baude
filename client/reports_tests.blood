@@ -1,0 +1,204 @@
+namespace client
+
+fn said(on: bool, pid: u64) -> str { "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"pid\":${pid},\"traces\":true,\"telemetry\":{\"on\":${if on { "true" } else { "false" }}}}}" }
+
+fn collecting(on: bool) -> App {
+    let a = App.new(1, false)
+    a.reports.pid = 77
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", said(on, 5))
+    a.out.clear()
+    a
+}
+
+/// The telemetry sent since last looked.
+fn reported(mut a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in std.mem.replace(mut a.out, []) { if x.kind is .Send && op_of_any(x.data) == "telemetry" { out.push(x.data.clone()) } }
+    out
+}
+
+/// Whether these stand in it, in this order.
+fn said_in_turn(line: str, words: Vec<str>) -> bool {
+    let from: u64 = 0
+    for x in words { if std.text.find_sub_in(line, from, line.len, x) is .Some(at) { from = at + x.len } else { return false } }
+    true
+}
+
+fn op_of_any(data: str) -> str { text_at(std.json.Cursor.new(data), "op") }
+
+fn kept(mut a: App, ok: bool) {
+    let n = a.asked.find_index(|x| x.tag == REPORT) ?? 0
+    a.line("here", "{\"op\":\"${if ok { "telemetry_kept" } else { "error" }}\",\"req\":${a.asked[n].req},\"error\":\"no\"}")
+}
+
+test "a host that collects is told which process this is; one that doesn't is told nothing" {
+    let a = collecting(true)
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1 && said_in_turn(t[0], ["\"app\":\"baude\"", "\"pid\":77"])
+    kept(mut a, true)
+    a.tick(1200)
+    assert reported(mut a).len() == 0
+    let b = collecting(false)
+    b.used(.Menu, "MainMenu.menu/Settings")
+    b.tick(100000)
+    assert reported(mut b).len() == 0
+}
+
+test "a chat opened, in front and left is told in that order, by its host's id" {
+    let a = collecting(true)
+    a.tick(1100)
+    kept(mut a, true)
+    let _ = reported(mut a)
+    a.looked_at([Item.of("here", "s1")], .Some(Item.of("here", "s1")))
+    a.looked_at([Item.of("here", "s1"), Item.of("here", "s2")], .Some(Item.of("here", "s2")))
+    a.tick(1200)
+    let t = reported(mut a)
+    assert t.len() == 1
+    assert said_in_turn(t[0], ["chat_opened", "\"host\":\"h1\"", "\"session\":\"s1\"", "chat_front", "chat_opened", "chat_left", "chat_front"])
+    // (not kept: told again)
+    kept(mut a, false)
+    a.tick(1300)
+    let again = reported(mut a)
+    assert again.len() == 1 && said_in_turn(again[0], ["chat_opened", "chat_front", "chat_opened", "chat_left", "chat_front"])
+}
+
+test "what's used goes once a minute, an op with how long its host took" {
+    let a = collecting(true)
+    a.tick(1100)
+    kept(mut a, true)
+    a.used(.Screen, "Changelog.dialog")
+    a.used(.Screen, "Changelog.dialog")
+    let req = a.ask("here", .Git, "x", wire.Git { what: .Log }.write())
+    a.tick(1600)
+    a.line("here", "{\"op\":\"git\",\"req\":${req}}")
+    let _ = reported(mut a)
+    a.tick(30000)
+    assert reported(mut a).len() == 0
+    a.tick(62000)
+    let t = reported(mut a)
+    assert t.len() == 1
+    assert said_in_turn(t[0], ["\"counters\":", "Changelog.dialog", "\"count\":2", "\"git\"", "\"count\":1", "\"seconds\":0.5"])
+}
+
+test "a request says whose it is only where its host takes that" {
+    let a = collecting(true)
+    a.updates.mine.commit = "4e07238aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let _ = a.ask("here", .Git, "x", wire.Git { what: .Log }.write())
+    a.tell("here", "{\"op\":\"ping\"}")
+    let t = text_at(node_at(std.json.Cursor.new(a.out[0].data), "trace").get()?, "id")
+    assert a.out[0].data.contains("\"commit\":\"4e07238aaaaa\"")
+    assert a.out[0].data.contains("\"host\":\"h1\"")
+    assert t.len == 32 && op_of_any(a.out[0].data) == "git"
+    assert a.out[1].data == "{\"op\":\"ping\"}"
+    let b = App.new(1, false)
+    b.opened("here")
+    b.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\"}}")
+    b.out.clear()
+    let _ = b.ask("here", .Git, "x", wire.Git { what: .Log }.write())
+    assert !b.out[0].data.contains("trace")
+}
+
+test "what's told says the commit it runs and the wire's version" {
+    let a = App.new(1, false)
+    a.reports.pid = 77
+    a.updates.mine.commit = "0123456789abcdef"
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", said(true, 5))
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1 && said_in_turn(t[0], ["\"commit\":\"0123456789ab\"", "\"wire\":${wire.VERSION}"])
+}
+
+test "a run that ended by a fault is told of by the next, again if it wasn't kept" {
+    let a = collecting(true)
+    a.reports.fell("5 1766000000\n0   baude   0x01 faulted + 40\n1   libsystem_platform.dylib   0x02 _sigtramp + 56\n2   libsystem_c.dylib   0x03 abort + 9\n3   baude   0x04 wheel_turned + 12\n4   baude   0x05 main + 3\n")
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1
+    assert said_in_turn(t[0], ["\"errors\":", "\"crash\"", "SIGTRAP in wheel_turned", "\"main + 3\",\"wheel_turned + 12\",\"abort + 9\""])
+    kept(mut a, false)
+    a.tick(1300)
+    assert reported(mut a)[0].contains("SIGTRAP")
+    kept(mut a, true)
+    a.tick(1500)
+    assert reported(mut a).len() == 0
+}
+
+test "a run that ended by a trap of Blood's is told of with where it was and what was on screen; one that only ended isn't" {
+    let a = collecting(true)
+    a.reports.trapped("screen Changelog.dialog\nnoise\nblood trap: bounds_check in views.git.draw at views/git/git.blood:41: index 5 out of bounds for len 1\n\nended 1766000000\n")
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1
+    assert said_in_turn(t[0], ["\"errors\":", "\"crash\"", "crash@views/git/git.blood:41:bounds_check", "\"trap\"", "\"line\":41"])
+    assert t[0].contains("\"screen\":\"Changelog.dialog\"") && t[0].contains("\"function\":\"views.git.draw\"")
+    let b = collecting(true)
+    b.reports.trapped("screen Changelog.dialog\nnoise\n\nended 1766000000\n")
+    b.tick(1100)
+    assert !reported(mut b)[0].contains("trap")
+}
+
+test "a phone tells the host that's in the app, as a phone; a message refused is an error, once with how often" {
+    let a = App.new(1, false)
+    a.shell_says("phone", "{\"name\":\"Hall\",\"runs\":true,\"pid\":88}")
+    a.shell_says("fell", "{\"said\":\"blood trap: bounds_check in views.git.draw at views/git/git.blood:41: index 5\",\"fault\":\"5 1766000000\"}")
+    a.signed_in("sam")
+    a.tick(1000)
+    a.opened("phone")
+    a.line("phone", said(true, 88))
+    a.out.clear()
+    a.reports.refused("input", "", "no session 41", a.now)
+    a.reports.refused("input", "", "no session 42", a.now)
+    a.reports.refused("transcript", "", "no", a.now)
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1 && said_in_turn(t[0], ["\"app\":\"phone\"", "\"pid\":88", "\"kind\":\"crash\"", "\"kind\":\"send\"", "\"count\":2"])
+    assert a.hello(false).contains("baude-android")
+}
+
+test "a request has the phone's trace on it only once its link is up and that hello said its host takes them" {
+    for takes in [false, true] {
+        let a = App.new(1, false)
+        a.shell_says("phone", "{\"name\":\"Hall\",\"runs\":true,\"pid\":88}")
+        a.signed_in("sam")
+        a.tick(1000)
+        a.opened("phone")
+        a.out.clear()
+        a.send("phone", "{\"op\":\"usage\"}")
+        assert !a.out.any({ x => x.data.contains("\"trace\"") })
+        a.line("phone", if takes { said(true, 88) } else { "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"pid\":88}}" })
+        a.out.clear()
+        a.send("phone", "{\"op\":\"usage\"}")
+        assert a.out.len() == 1
+        if takes { assert said_in_turn(a.out[0].data, ["{\"trace\":{", "\"app\":\"baude-android\"", "\"pid\":88", "\"op\":\"usage\""]) }
+        else { assert a.out[0].data == "{\"op\":\"usage\"}" }
+        a.out.clear()
+        a.send("phone", "{\"op\":\"ping\"}")
+        assert a.out[0].data == "{\"op\":\"ping\"}"
+    }
+}
+
+test "a refusal's code is told as text, in a line a host can read" {
+    let a = collecting(true)
+    a.reports.refused("input", "access_denied", "Host Write is needed on Workshop", a.now)
+    a.tick(1100)
+    let t = reported(mut a)
+    assert t.len() == 1 && t[0].contains("\"code\":\"access_denied\"")
+}
+
+test "what a host never keeps is told three times and then let go of" {
+    let a = collecting(true)
+    a.reports.refused("input", "", "no", a.now)
+    for i in 0..3 {
+        a.tick(1100 + i * 200)
+        let t = reported(mut a)
+        assert t.len() == 1 && t[0].contains("\"errors\":")
+        kept(mut a, false)
+    }
+    a.tick(2100)
+    assert reported(mut a).len() == 0
+}

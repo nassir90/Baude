@@ -1,0 +1,416 @@
+/// Edits proposed to the pages of Record's notebooks, on the notebooks' host: proposed, revised, taken back, listed, and
+/// accepted or rejected. Nothing here writes a page: an edit's accepted by whoever puts its text in the page (Record).
+/// A place in a page is said in characters, and worked with here as an offset in its bytes.
+namespace daemon.bots
+
+/// How many decided edits are kept.
+const DECIDED_KEPT: u64 = 200
+const PAGES_NAMED: u64 = 40
+const EDITOR_MOST: u64 = 80
+
+/// The notebooks here and the edits proposed to them.
+pub struct EditDesk { pub edits: Vec<wire.Edit> = [], pub books: Vec<RecordBook> = [], pub changed: bool = false }
+
+/// A waiting edit as it is on its page now. `edit`: which, `t`: when it was proposed.
+struct Span { at: u64, old: str, r#new: str, edit: u64, t: f64 }
+fn Span.end(s: Span) -> u64 { s.at + s.old.len }
+
+/// A piece of a page's staged text: where it is there (`from` to `to`), where in the page's own (`was` to `was_to`), and
+/// the edit it's of.
+struct Piece { from: u64, to: u64, was: u64, was_to: u64, edit: Option<u64> }
+
+/// A proposed change as it's kept: a new edit, or put together with those it touches.
+struct Plan { at: u64, old: str, r#new: str, into: Vec<u64> = [] }
+
+fn chars_before(text: str, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(at, text.len) { if (text.byte(i) & 0xc0) != 0x80 { n += 1 } }
+    n + if at > text.len { at - text.len } else { 0 }
+}
+
+/// The offset of a page's nth character (past its end: as far past it).
+fn offset_of(text: str, n: i64) -> u64 {
+    let left = n.to_u64()
+    let at: u64 = 0
+    while left > 0 && at < text.len { at += text.decode_char(at).len; left -= 1 }
+    at + left
+}
+
+fn cut(text: str, a: u64, b: u64) -> str {
+    let to = std.num.min(b, text.len)
+    text[std.num.min(a, to)..to].clone()
+}
+
+fn at_place(text: str, at: u64, what: str) -> bool { at + what.len <= text.len && text[at..at + what.len] == what }
+
+/// The first `most` characters.
+fn first_chars(text: str, most: u64) -> str { cut(text, 0, offset_of(text, most.to_i64())) }
+
+/// Who an edit's said to be by, "" for nobody.
+fn editor(by: str) -> str { first_chars(one_line(by), EDITOR_MOST) }
+
+fn RecordBook.full_name(b: RecordBook) -> str { let n = one_line(b.name); if n == "" { "Untitled" } else { n } }
+
+/// A page's text as it reads with edits applied, and its pieces.
+fn staged(text: str, spans: Vec<Span>) -> (str, Vec<Piece>) {
+    let sorted = spans.clone()
+    sorted.sort_by { (x: Span, y: Span) -> Ordering =>
+        if x.at != y.at { return std.Ord.cmp(x.at, y.at) }
+        if (x.old == "") != (y.old == "") { return if x.old == "" { Ordering.Less } else { Ordering.Greater } }
+        if x.t < y.t { Ordering.Less } else if x.t > y.t { Ordering.Greater } else { std.Ord.cmp(x.edit, y.edit) }
+    }
+    let out = ""
+    let pieces: Vec<Piece> = []
+    let at: u64 = 0
+    for s in sorted {
+        if s.at < at { continue }
+        if s.at > at {
+            pieces.push(Piece { from: out.len, to: out.len + s.at - at, was: at, was_to: s.at, edit: .None })
+            out.push(cut(text, at, s.at))
+        }
+        pieces.push(Piece { from: out.len, to: out.len + s.r#new.len, was: s.at, was_to: s.end(), edit: .Some(s.edit) })
+        out.push(s.r#new)
+        at = s.end()
+    }
+    let rest = cut(text, at, text.len)
+    pieces.push(Piece { from: out.len, to: out.len + rest.len, was: at, was_to: text.len, edit: .None })
+    out.push(rest)
+    (out, pieces)
+}
+
+fn staged_at(pieces: Vec<Piece>, at: u64) -> u64 {
+    for p in pieces { if p.was <= at && at <= p.was_to { return if p.edit is .None { p.from + (at - p.was) } else { p.from } } }
+    at
+}
+
+/// Where a place in the staged text is in the page's own: the last such place, or the first.
+fn kept_at(pieces: Vec<Piece>, at: u64, last: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for p in pieces {
+        let places: Vec<u64> = []
+        if p.edit is .None { if p.from <= at && at <= p.to { places.push(p.was + (at - p.from)) } }
+        else { if at == p.from { places.push(p.was) }; if at == p.to { places.push(p.was_to) } }
+        for x in places {
+            if found is .Some(f) { if (last && x > f) || (!last && x < f) { found = .Some(x) } } else { found = .Some(x) }
+        }
+    }
+    found
+}
+
+/// Every place `want` starts, none in another.
+fn find_all(text: str, want: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while want.len > 0 && at + want.len <= text.len {
+        let .Some(i) = daemon.place_of(text[at..text.len], want) else { break }
+        out.push(at + i)
+        at += i + want.len
+    }
+    out
+}
+
+/// Where a proposed change goes, and the text it replaces; `near`: the nearest to there if there are several.
+fn place_change(text: str, old: str, near: Option<u64>) -> (u64, str) fails { daemon.Said } {
+    if old == "" { return (text.len, "") }
+    let wants: Vec<str> = [old.clone()]
+    let bare = daemon.trimmed(old).to_owned()
+    if bare != old && bare != "" { wants.push(bare) }
+    for want in wants {
+        let at = find_all(text, want)
+        if at.len() == 0 { continue }
+        if near is .Some(n) {
+            let by = chars_before(text, n)
+            let pick = at[0]
+            let far: u64 = 0xffffffffffffffff
+            for i in at { let c = chars_before(text, i); let d = if c > by { c - by } else { by - c }; if d < far { far = d; pick = i } }
+            return (pick, want.clone())
+        }
+        if at.len() == 1 { return (at[0], want.clone()) }
+        fail wrong("old_text is in the page ${at.len()} times: give more of what's around it, so it's there once.")
+    }
+    fail wrong("old_text isn't in the page as it is now: copy it exactly from the page as it is now.")
+}
+
+fn plan(text: str, spans: Vec<Span>, old: str, new: str, near: Option<u64>) -> Plan fails { daemon.Said } {
+    if old == new { fail wrong("new_text is old_text: that changes nothing.") }
+    let (view, pieces) = staged(text, spans)
+    if old == "" {
+        let gap = if view != "" && !view.ends_with("\n") && !new.starts_with("\n") { "\n" } else { "" }
+        return Plan { at: text.len, old: "", r#new: "$gap$new" }
+    }
+    let seen_near: Option<u64> = if near is .Some(n) { .Some(staged_at(pieces, n)) } else { .None }
+    let (at, found) = try { place_change(view, old, seen_near)? } catch { e => {
+        // (it's there, but not once)
+        if find_all(view, old).len() > 0 || find_all(view, daemon.trimmed(old).to_owned()).len() > 0 { fail wrong(e.text) }
+        let (k, was) = try { place_change(text, old, near)? } catch { _ => fail wrong(e.text) }
+        return over(text, spans, k, was, new)
+    } }
+    let end = at + found.len
+    let hit: Vec<Piece> = []
+    for p in pieces { if p.edit is .Some(_) { if (p.from < end && p.to > at) || (p.from == p.to && at < p.from && p.from < end) { hit.push(p.clone()) } } }
+    if hit.len() == 0 {
+        let from = kept_at(pieces, at, true) ?? 0
+        return Plan { at: from, old: cut(text, from, kept_at(pieces, end, false) ?? text.len), r#new: new.clone() }
+    }
+    let first = hit[0].clone()
+    let last = hit[hit.len() - 1].clone()
+    let s0 = std.num.min(at, first.from)
+    let s1 = std.num.max(end, last.to)
+    let k0 = if s0 == first.from { first.was } else { kept_at(pieces, at, true) ?? 0 }
+    let k1 = if s1 == last.to { last.was_to } else { kept_at(pieces, end, false) ?? text.len }
+    Plan { at: k0, old: cut(text, k0, k1), r#new: "${cut(view, s0, at)}${new}${cut(view, end, s1)}", into: [p.edit ?? 0 for p in hit] }
+}
+
+/// A change to the page's own text, which the waiting edits have already changed: over those it touches.
+fn over(text: str, spans: Vec<Span>, k: u64, was: str, new: str) -> Plan {
+    let end = k + was.len
+    let from = k
+    let to = end
+    let into: Vec<u64> = []
+    for s in spans {
+        if s.at < end && s.end() > k {
+            if into.len() == 0 { from = std.num.min(k, s.at) }
+            to = std.num.max(to, s.end())
+            into.push(s.edit)
+        }
+    }
+    if into.len() == 0 { return Plan { at: k, old: was.clone(), r#new: new.clone() } }
+    Plan { at: from, old: cut(text, from, to), r#new: "${cut(text, from, k)}${new}${cut(text, end, to)}", into }
+}
+
+// ---- the notebooks' edits
+
+fn EditDesk.book(d: EditDesk, notebook: str) -> RecordBook fails { daemon.Said } {
+    let name = one_line(notebook)
+    for b in d.books { if b.id == name { return b.clone() } }
+    for b in d.books { if std.text.lower(b.full_name()) == std.text.lower(name) { return b.clone() } }
+    fail wrong("There's no notebook ${daemon.quoted(name)}: list_notebooks lists them.")
+}
+
+fn page_of(b: RecordBook, name: str) -> str fails { daemon.Said } {
+    let names = b.page_names()
+    if daemon.tools.page_named(names, name) is .Some(p) { return p }
+    let shown: Vec<str> = []
+    for p in daemon.tools.sorted_pages(names) { if shown.len() < PAGES_NAMED { shown.push(p.clone()) } }
+    fail wrong("There's no page ${daemon.quoted(name)} in ${b.full_name()}. Its pages: ${std.text.join(shown, ", ")}.")
+}
+
+fn EditDesk.is_waiting(d: EditDesk, i: u64, b: RecordBook) -> bool { d.edits[i].notebook == b.id && d.edits[i].status is .Pending }
+
+/// The waiting edits on a page, where each is now, and the page's text.
+fn EditDesk.spans(d: EditDesk, b: RecordBook, page: str) -> (str, Vec<Span>) {
+    let text = b.text(page)
+    let out: Vec<Span> = []
+    for i in 0..d.edits.len() {
+        if !d.is_waiting(i, b) || d.edits[i].page != page { continue }
+        let e = d.edits[i].clone()
+        let near = place(text, e.start)
+        let at: u64 = 0
+        if e.old == "" { at = text.len }
+        else if at_place(text, near ?? 0, e.old) { at = near ?? 0 }
+        else { at = try { place_change(text, e.old, near)?.0 } catch { _ => continue } }
+        out.push(Span { at, old: e.old, r#new: e.r#new, edit: i, t: e.t ?? 0.0 })
+    }
+    (text, out)
+}
+
+/// A place in a page, if it's one.
+fn place(text: str, start: Option<i64>) -> Option<u64> { if start is .Some(n) { if n >= 0 { return .Some(offset_of(text, n)) } }; .None }
+
+fn EditDesk.waiting_named(d: EditDesk, b: RecordBook, id: str) -> u64 fails { daemon.Said } {
+    for i in 0..d.edits.len() { if d.is_waiting(i, b) && d.edits[i].id == id { return i } }
+    fail wrong("No edit with the id ${daemon.quoted(id)} is waiting in ${b.full_name()}.")
+}
+
+/// An edit's answer; one that changes nothing now is taken back, and of the decided the oldest are let go of.
+fn EditDesk.done(mut d: EditDesk, i: u64, took_in: Vec<str>) -> daemon.Fields {
+    d.changed = true
+    if d.edits[i].status is .Pending && d.edits[i].old == d.edits[i].r#new { d.edits[i].status = .Withdrawn }
+    let f = daemon.Fields.op("edit")
+    f.raw("edit", edit_json(d.edits[i]))
+    if took_in.len() > 0 { f.raw("took_in", daemon.quoted_all(took_in)) }
+    let decided: u64 = 0
+    for e in d.edits { if !(e.status is .Pending) { decided += 1 } }
+    if decided > DECIDED_KEPT {
+        let drop = decided - DECIDED_KEPT
+        let kept: Vec<wire.Edit> = []
+        for e in d.edits { if drop > 0 && !(e.status is .Pending) { drop -= 1 } else { kept.push(e.clone()) } }
+        d.edits = move kept
+    }
+    f
+}
+
+/// An edit as it's kept and said.
+fn edit_json(e: wire.Edit) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", e.id)
+    f.text("notebook", e.notebook)
+    f.text("page", e.page)
+    f.text("old", e.old)
+    f.text("new", e.r#new)
+    if e.start is .Some(n) { f.int("start", n) }
+    f.text("status", e.status.text())
+    if e.t is .Some(t) { f.num("t", t) }
+    if e.by is .Some(by) { f.text("by", by) }
+    if e.gone is .Some(g) { f.flag("gone", g) }
+    f.finish()
+}
+
+fn EditDesk.propose(mut d: EditDesk, c: std.json.Cursor, now: f64) -> daemon.Fields needs { std.sys.Random } fails { daemon.Said } {
+    let b = d.book(daemon.text_at(c, "notebook"))?
+    let page = page_of(b, daemon.text_at(c, "page"))?
+    let (text, spans) = d.spans(b, page)
+    let p = plan(text, spans, daemon.text_at(c, "old_text"), daemon.text_at(c, "new_text"), place(text, daemon.opt_int(c, "near")))?
+    let by = editor(daemon.text_at(c, "by"))
+    let start: Option<i64> = .Some(chars_before(text, p.at).to_i64())
+    if p.into.len() == 0 {
+        let id = daemon.new_id()
+        d.edits.push(wire.Edit { id: "${id[0..8]}${id[9..11]}", notebook: b.id.clone(), page, old: p.old, r#new: p.r#new, start, status: .Pending, t: .Some(now), by: if by == "" { .None } else { .Some(by) } })
+        return d.done(d.edits.len() - 1, [])
+    }
+    let took: Vec<str> = []
+    for k in 1..p.into.len() {
+        d.edits[p.into[k]].status = .Withdrawn
+        took.push(d.edits[p.into[k]].id.clone())
+    }
+    let i = p.into[0]
+    d.edits[i].old = p.old
+    d.edits[i].r#new = p.r#new
+    d.edits[i].start = start
+    if by != "" { d.edits[i].by = .Some(by) }
+    d.done(i, took)
+}
+
+fn EditDesk.revise(mut d: EditDesk, c: std.json.Cursor) -> daemon.Fields fails { daemon.Said } {
+    let b = d.book(daemon.text_at(c, "notebook"))?
+    let i = d.waiting_named(b, daemon.text_at(c, "id"))?
+    let (text, spans) = d.spans(b, d.edits[i].page)
+    let e = d.edits[i].clone()
+    let new = daemon.text_at(c, "new_text")
+    let asked = daemon.opt_text(c, "old_text")
+    if e.old == "" && (asked ?? "") == "" && !new.starts_with("\n") {
+        let before: Vec<Span> = []
+        for s in spans { if s.edit != i && (s.old != "" || s.t < (e.t ?? 0.0)) { before.push(s.clone()) } }
+        let view = staged(text, before).0
+        if view != "" && !view.ends_with("\n") { new = "\n$new" }
+    }
+    if asked is .Some(want) {
+        if want != e.old {
+            let near = place(text, e.start)
+            for s in spans { if s.edit == i { near = .Some(s.at) } }
+            let (at, old) = place_change(text, want, near)?
+            if spans.any(|s| s.edit != i && s.at < at + old.len && s.end() > at) { fail wrong("That's in the passage another pending edit replaces: revise that one.") }
+            d.edits[i].start = .Some(chars_before(text, at).to_i64())
+            d.edits[i].old = old
+        }
+    }
+    d.edits[i].r#new = new
+    let by = editor(daemon.text_at(c, "by"))
+    if by != "" { d.edits[i].by = .Some(by) }
+    d.done(i, [])
+}
+
+fn EditDesk.settle(mut d: EditDesk, c: std.json.Cursor, as_what: wire.EditStatus) -> daemon.Fields fails { daemon.Said } {
+    let b = d.book(daemon.text_at(c, "notebook"))?
+    let i = d.waiting_named(b, daemon.text_at(c, "id"))?
+    d.edits[i].status = as_what
+    d.done(i, [])
+}
+
+/// Edits made elsewhere (Meta's), taken in: those waiting, on a notebook here, not here already.
+fn EditDesk.adopt(mut d: EditDesk, c: std.json.Cursor, now: f64) -> daemon.Fields {
+    let out: Vec<str> = []
+    let it = daemon.list_at(c, "edits")
+    while daemon.next_of(mut it) is .Some(x) {
+        let e = wire.Edit.read(x)
+        if !(e.status is .Pending) || d.edits.any(|k| k.id == e.id) || !d.books.any(|b| b.id == e.notebook) { continue }
+        let by = editor(e.by ?? "")
+        let taken = wire.Edit { id: e.id, notebook: e.notebook, page: e.page, old: e.old, r#new: e.r#new, start: .Some(e.start ?? 0), status: .Pending, t: .Some(e.t ?? now), by: .Some(if by == "" { "Meta" } else { by }) }
+        out.push(edit_json(taken))
+        d.edits.push(taken)
+        d.changed = true
+    }
+    let f = daemon.Fields.op("edits")
+    f.raw("edits", "[${std.text.join(out, ",")}]")
+    f
+}
+
+/// Those waiting, page by page, each where it is now; `all`: those decided too.
+fn EditDesk.listed(d: EditDesk, c: std.json.Cursor) -> daemon.Fields fails { daemon.Said } {
+    let books: Vec<RecordBook> = []
+    let wanted = daemon.text_at(c, "notebook")
+    if wanted != "" { books.push(d.book(wanted)?) } else { for b in d.books { if b.id != "" { books.push(b.clone()) } } }
+    let all = daemon.flag_at(c, "all")
+    let out: Vec<str> = []
+    let decided: Vec<str> = []
+    let asked = daemon.text_at(c, "page")
+    for b in books {
+        let page = if asked == "" { "" } else { page_of(b, asked)? }
+        let pages: Vec<str> = []
+        for i in 0..d.edits.len() { if d.is_waiting(i, b) && (page == "" || d.edits[i].page == page) && !pages.any(|p| p == d.edits[i].page) { pages.push(d.edits[i].page.clone()) } }
+        for p in daemon.tools.sorted_pages(pages) {
+            let (text, spans) = d.spans(b, p)
+            spans.sort_by { (x: Span, y: Span) -> Ordering => if x.at == y.at { std.Ord.cmp(x.edit, y.edit) } else { std.Ord.cmp(x.at, y.at) } }
+            for s in spans {
+                let e = d.edits[s.edit].clone()
+                e.start = .Some(chars_before(text, s.at).to_i64())
+                out.push(edit_json(e))
+            }
+            for i in 0..d.edits.len() {
+                if !d.is_waiting(i, b) || d.edits[i].page != p || spans.any(|s| s.edit == i) { continue }
+                let e = d.edits[i].clone()
+                e.gone = .Some(true)
+                out.push(edit_json(e))
+            }
+        }
+        if all { for e in d.edits { if e.notebook == b.id && !(e.status is .Pending) && (page == "" || e.page == page) { decided.push(edit_json(e)) } } }
+    }
+    let f = daemon.Fields.op("edits")
+    f.raw("edits", "[${std.text.join(out, ",")}]")
+    if all { f.raw("decided", "[${std.text.join(decided, ",")}]") }
+    f
+}
+
+/// An edit op's answer.
+pub fn EditDesk.op(mut d: EditDesk, op: str, c: std.json.Cursor, now: f64) -> daemon.Fields needs { std.sys.Random } fails { daemon.Said } {
+    match op {
+        "edit_propose" => d.propose(c, now)?
+        "edit_revise" => d.revise(c)?
+        "edit_withdraw" => d.settle(c, .Withdrawn)?
+        "edit_decide" => d.settle(c, if daemon.flag_at(c, "accept") { .Accepted } else { .Rejected })?
+        "edit_adopt" => d.adopt(c, now)
+        _ => d.listed(c)?
+    }
+}
+
+// ---- from before they were the host's
+
+/// The edits waiting in records.json, which Record proposed in its notebooks' conversations and in Meta's. `rest`: what
+/// records.json has besides its notebooks.
+pub fn imported(books: Vec<RecordBook>, rest: str, now: f64) -> Vec<wire.Edit> {
+    let out: Vec<wire.Edit> = []
+    for b in books { if b.id != "" { said_edits(books, daemon.list_at(daemon.cursor(b.raw), "messages"), b.id, now, mut out) } }
+    if daemon.node_at(daemon.cursor(rest), "meta") is .Some(meta) { said_edits(books, daemon.list_at(meta, "messages"), "", now, mut out) }
+    out
+}
+
+fn said_edits(books: Vec<RecordBook>, messages: std.json.Cursor, of: str, now: f64, mut out: Vec<wire.Edit>) {
+    let it = messages
+    while daemon.next_of(mut it) is .Some(m) {
+        let all = daemon.list_at(m, "proposals")
+        while daemon.next_of(mut all) is .Some(p) {
+            let .Some(page) = daemon.opt_text(p, "page") else { continue }
+            let id = loose_text(p, "id")
+            let notebook = daemon.opt_text(p, "notebook") ?? of
+            if daemon.text_at(p, "status") != "pending" || out.any(|e| e.id == id) || notebook == "" || !books.any(|b| b.id == notebook) { continue }
+            let by = editor(loose_text(p, "by"))
+            out.push(wire.Edit { id, notebook, page, old: loose_text(p, "old"), r#new: loose_text(p, "new"), start: .Some(daemon.int_at(p, "start")), status: .Pending, t: .Some(daemon.opt_num(p, "t") ?? now), by: .Some(if by == "" { "Meta" } else { by }) })
+        }
+    }
+}
+
+/// Text, from any JSON that's one value (a number's digits); "" from null.
+fn loose_text(c: std.json.Cursor, key: str) -> str {
+    let .Some(v) = daemon.node_at(c, key) else { return "" }
+    daemon.as_text(v) ?? (if daemon.kind_of(v) is .Null { "" } else { daemon.raw_of(v) })
+}

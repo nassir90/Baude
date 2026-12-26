@@ -1,0 +1,769 @@
+/// Lines of code, any number of them: numbered, coloured, scrolled both ways as one, selected across. A diff is drawn with it,
+/// and so is a file. Only what's in sight is drawn, and coloured a stretch at a time as it comes near.
+namespace kit.lines
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Same, Added, Removed
+    /// Where a stretch of a diff starts: its words are the code it's in.
+    Hunk
+    /// A file's name over its lines.
+    Head
+    /// Something said under them.
+    Note
+}
+
+pub struct Line {
+    pub kind: Kind = .Same
+    /// Its number before and after, 0 where it has none.
+    pub old: u64 = 0
+    pub new: u64 = 0
+    /// Its words, in `Lines.text`; or its own.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub said: str = ""
+    /// What a hunk or a head has at its end; and lines added and removed, a head's.
+    pub end: str = ""
+    pub plus: str = ""
+    pub less: str = ""
+    /// It goes on past what's shown.
+    pub cut: bool = false
+    /// Which of `names` it's coloured as: whose lines are one text.
+    pub part: u64 = 0
+}
+
+/// What a person did to it.
+@derive(Copy)
+pub enum Act {
+    Down { x: f32, y: f32, clicks: u8, shift: bool }
+    Move { x: f32, y: f32 }
+    Up
+    Wheel { dx: f32, dy: f32 }
+    Leave
+}
+
+/// Somewhere in the lines: which, and how many bytes into it.
+@derive(Copy, Eq)
+pub struct Place { pub line: u64 = 0, pub at: u64 = 0 }
+
+@derive(Copy, Eq)
+enum Grip { None, Words, Up { at: f32 }, Across { at: f32 }, Pan }
+
+/// A stretch of a line that goes somewhere when it's pressed: from and to in bytes, and the app's number for it.
+@derive(Copy) struct Link { line: u64, from: u64, to: u64, n: u64 }
+
+/// Something found: the bytes of line `line` from `from` to `to`.
+@derive(Copy, Eq)
+pub struct Hit { pub line: u64 = 0, pub from: u64 = 0, pub to: u64 = 0 }
+
+/// A stretch in one colour, up to a byte.
+@derive(Copy)
+struct Ink { to: u64, color: ui.Color }
+
+/// One text's colours: a part's lines as they were, or as they are now. Those before line `next` have theirs, `len` bytes.
+struct Hue { made: bool = false, runs: Vec<Ink> = [], starts: Vec<(u64, u64)> = [], painter: Option<kit.text.Painter> = .None, next: u64 = 0, len: u64 = 0 }
+
+pub struct Lines {
+    pub text: str = ""
+    pub lines: Vec<Line> = []
+    /// Each part's language: a name or a file's ending.
+    pub names: Vec<str> = []
+    /// The numbers before and after, not one of them.
+    pub two: bool = false
+    /// A file, not a diff: no room for its signs.
+    pub plain: bool = false
+    /// Long lines go on under themselves; else they're scrolled to.
+    pub wrap: bool = false
+    /// A line that stands out, and the first and last of those shaded.
+    pub marked: Option<u64> = .None
+    pub shade: Option<(u64, u64)> = .None
+    /// What was found, in order, and which of it is looked at.
+    pub hits: Vec<Hit> = []
+    pub found: Option<u64> = .None
+    /// No numbers: something read, not code that's pointed at by line.
+    pub bare: bool = false
+    /// Points at text size 1, and a line's height against it.
+    pub size: f32 = 10.0
+    pub lead: f32 = 1.5
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    x: f32 = 0.0
+    y: f64 = 0.0
+    // The longest line's letters, and the last number.
+    widest: u64 = 0
+    last: u64 = 0
+    // One letter's width, a line's height, and what they were worked out for.
+    cell: f32 = 6.0
+    tall: f32 = 15.0
+    dark: bool = false
+    // Wrapped: how many rows there are before each line, and after the last; and the letters in a row they're for.
+    rows: Vec<u64> = []
+    across: u64 = 0
+    links: Vec<Link> = []
+    /// The link just pressed, till it's taken; and whether the pointer's on one.
+    pub hit: Option<u64> = .None
+    on_link: bool = false
+    // Two for a part: as it was, and as it is.
+    hues: Vec<Hue> = []
+    from: Option<Place> = .None
+    to: Place = Place {}
+    unit: u8 = 1
+    first: (Place, Place) = nowhere()
+    grip: Grip = .None
+    moved: bool = false
+    mouse: (f32, f32) = corner()
+    /// Nanoseconds, as `tick` was last told; when it was last scrolled.
+    now: u64 = 0
+    rolled: u64 = 0
+    held: u64 = 0
+    speed: f32 = 0.0
+    near: bool = false
+    /// Goes up with what's drawn.
+    pub rev: u64 = 0
+}
+
+fn nowhere() -> (Place, Place) { (Place {}, Place {}) }
+fn corner() -> (f32, f32) { (0.0, 0.0) }
+
+/// How long the scrollbars stay once it's still, and within what of an edge a selection scrolls it.
+const LINGER: u64 = 2000000000
+const EDGE: f32 = 24.0
+/// How many bytes are coloured at a time.
+const STRETCH: u64 = 60000
+
+pub fn Lines.of(move text: str, move lines: Vec<Line>, move names: Vec<str>, two: bool, size: f32) -> Lines {
+    let l = Lines { text: move text, lines: move lines, names: move names, two, size }
+    for x in l.lines {
+        l.last = std.num.max<u64>(l.last, std.num.max<u64>(x.old, x.new))
+        // (letters, as near as bytes say: what's drawn is measured)
+        if x.kind is .Same | .Added | .Removed { l.widest = std.num.max<u64>(l.widest, letters(l.text, x.from, x.to)) }
+    }
+    for _ in 0..l.names.len() * 2 { l.hues.push(Hue {}) }
+    l
+}
+
+priv fn letters(s: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { if s.byte(i) & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+fn code(k: Kind) -> bool { k is .Same | .Added | .Removed }
+
+/// The room a line's number takes, and all that's before its words.
+fn Lines.numbers(l: Lines) -> f32 {
+    let n: u64 = 1
+    let k = l.last
+    while k >= 10 { n += 1; k /= 10 }
+    if l.plain { std.num.max<u64>(n, 2).to_f32() * l.cell + 8.0 } else { std.num.max<u64>(n, 3).to_f32() * l.cell + 12.0 }
+}
+fn Lines.before(l: Lines) -> f32 { if l.bare { 10.0 } else if l.plain { l.numbers() + 10.0 } else { l.both() } }
+fn Lines.both(l: Lines) -> f32 { l.numbers() * (if l.two { 2.0 } else { 1.0 }) + l.cell * 3.0 }
+
+fn Lines.wide(l: Lines) -> f32 { if l.wrap { l.w } else { l.whole() } }
+fn Lines.whole(l: Lines) -> f32 { l.before() + (l.widest + 2).to_f32() * l.cell + 12.0 }
+fn Lines.all(l: Lines) -> f64 { l.row_of(l.lines.len()).to_f64() * l.tall.to_f64() + 4.0 }
+
+/// The row line `i` starts on.
+fn Lines.row_of(l: Lines, i: u64) -> u64 { if l.wrap && i < l.rows.len() { l.rows[i] } else { i } }
+
+/// The line a row's in, the last for one past them.
+fn Lines.line_on(l: Lines, row: u64) -> u64 {
+    if l.lines.len() == 0 { return 0 }
+    let last = l.lines.len() - 1
+    if !l.wrap || l.rows.len() <= last { return std.num.min<u64>(row, last) }
+    let (lo, hi): (u64, u64) = (0, last)
+    while lo < hi { let mid = (lo + hi + 1) / 2; if l.rows[mid] <= row { lo = mid } else { hi = mid - 1 } }
+    lo
+}
+
+/// Where line `i`'s rows start in it: at a word where there's one, else wherever it's full.
+fn Lines.breaks(l: Lines, k: look.Look, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let r = l.lines[i]
+    if !l.wrap || !code(r.kind) || r.to - r.from <= l.across { return out }
+    let (at, has, start, word): (u64, f32, u64, u64) = (r.from, 0.0, r.from, r.from)
+    let most = l.across.to_f32() + 0.01
+    while at < r.to {
+        let b = l.text.byte(at)
+        let next = at + 1
+        while next < r.to && l.text.byte(next) & 0xc0 == 0x80 { next += 1 }
+        let w: f32 = if b < 0x80 { 1.0 } else { k.wide(l.text[at..next], l.size, look.MONO) / l.cell }
+        // (a space may hang past the edge: the word after it is what goes on below)
+        if has + w > most && b != 32 {
+            start = if word > start { word } else { at }
+            out.push(start - r.from)
+            has = 0.0
+            for j in start..at { if l.text.byte(j) < 0x80 { has += 1.0 } else if l.text.byte(j) & 0xc0 != 0x80 { let e = j + 1; while e < at && l.text.byte(e) & 0xc0 == 0x80 { e += 1 }; has += k.wide(l.text[j..e], l.size, look.MONO) / l.cell } }
+        }
+        has += w
+        at = next
+        if b == 32 || b == 9 { word = at }
+    }
+    out
+}
+
+/// The rows laid for this width, if they aren't.
+fn Lines.lay(mut l: Lines, k: look.Look) {
+    let across = if l.wrap { std.num.max<u64>(std.num.max<f32>((l.w - l.before() - 12.0) / l.cell, 0.0).to_u64(), 8) } else { 0 }
+    if across == l.across && (!l.wrap || l.rows.len() == l.lines.len() + 1) { return }
+    // (what was at the top stays there)
+    let row = (l.y / std.num.max<f32>(l.tall, 1.0).to_f64()).to_u64()
+    let top = if l.across > 0 && l.rows.len() == l.lines.len() + 1 { l.rows_line(row) } else { row }
+    l.across = across
+    l.rows.clear()
+    if l.wrap {
+        let n: u64 = 0
+        for i in 0..l.lines.len() { l.rows.push(n); n += if l.lines[i].to - l.lines[i].from <= across { 1 } else { l.breaks(k, i).len() } }
+        l.rows.push(n)
+        l.x = 0.0
+    }
+    if row > 0 { l.y = l.row_of(std.num.min<u64>(top, l.lines.len())).to_f64() * l.tall.to_f64() }
+    l.rev += 1
+}
+fn Lines.rows_line(l: Lines, row: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, l.lines.len())
+    while lo < hi { let mid = (lo + hi + 1) / 2; if l.rows[mid] <= row { lo = mid } else { hi = mid - 1 } }
+    lo
+}
+
+/// The first line in sight.
+pub fn Lines.top(l: Lines) -> u64 { l.line_on((l.y / l.tall.to_f64()).to_u64()) }
+
+/// Call before it's drawn, with its room. True when what's drawn is no longer right.
+pub fn Lines.fit(mut l: Lines, w: f32, h: f32, k: look.Look) -> bool {
+    let cell = k.wide("0000000000", l.size, look.MONO) / 10.0
+    let tall = std.f32.round(l.size * k.text * l.lead)
+    let changed = w != l.w || h != l.h || cell != l.cell || tall != l.tall || l.dark != k.dark
+    if tall != l.tall && l.tall > 0.0 { l.y = l.y / l.tall.to_f64() * tall.to_f64() }
+    if l.dark != k.dark { for i in 0..l.hues.len() { l.hues[i] = Hue {} } }
+    l.w = w; l.h = h; l.cell = cell; l.tall = tall; l.dark = k.dark
+    l.lay(k)
+    l.keep_in()
+    // The parts in sight are coloured, a stretch a call: a big one takes many.
+    let (a, b) = l.sight()
+    for i in a..b {
+        if !code(l.lines[i].kind) { continue }
+        let n = l.lines[i].part * 2 + if l.lines[i].kind is .Removed { 0 } else { 1 }
+        if n < l.hues.len() && !l.hues[n].made { l.colour(n, k); l.rev += 1; return true }
+    }
+    if changed { l.rev += 1 }
+    changed
+}
+
+/// The lines in sight, from and past the last.
+fn Lines.sight(l: Lines) -> (u64, u64) {
+    let a = (l.y / l.tall.to_f64()).to_u64()
+    let b = a + (l.h / l.tall).to_u64() + 2
+    if l.wrap { return (l.line_on(a), std.num.min<u64>(l.line_on(b) + 1, l.lines.len())) }
+    (std.num.min<u64>(a, l.lines.len()), std.num.min<u64>(b, l.lines.len()))
+}
+
+/// Whether there's a part in sight that isn't coloured yet: `fit` it again.
+pub fn Lines.busy(l: Lines) -> bool {
+    if l.speed != 0.0 && l.grip is .None { return true }
+    if l.grip is .Words && l.moved && (l.mouse.1 < EDGE || l.mouse.1 > l.h - EDGE || l.mouse.0 < EDGE || l.mouse.0 > l.w - EDGE) { return true }
+    let (a, b) = l.sight()
+    for i in a..b { if code(l.lines[i].kind) { let n = l.lines[i].part * 2 + if l.lines[i].kind is .Removed { 0 } else { 1 }; if n < l.hues.len() && !l.hues[n].made { return true } } }
+    false
+}
+
+/// Colours some more of one side of a part: its lines as they were (with those taken out), or as they are (with those put in), as one text.
+fn Lines.colour(mut l: Lines, n: u64, k: look.Look) {
+    let h = std.mem.replace(mut l.hues[n], Hue {})
+    let p = std.mem.replace(mut h.painter, .None) ?? kit.text.Painter.of(l.names[n / 2])
+    let not: Kind = if n % 2 == 0 { .Added } else { .Removed }
+    let style = kit.text.Style { size: l.size, face: look.MONO, color: k.c.view_fg_color }
+    let done = h.len
+    let runs: Vec<kit.text.Run> = []
+    while h.next < l.lines.len() && h.len < done + STRETCH {
+        let i = h.next
+        h.next += 1
+        let x = l.lines[i]
+        if x.part != n / 2 || !code(x.kind) || x.kind == not { continue }
+        h.starts.push((i, h.len))
+        let end = h.len + x.to - x.from + 1
+        runs.clear()
+        p.line(l.text[x.from..x.to], h.len, end, style, k, mut runs)
+        for q in runs { h.runs.push(Ink { to: q.to, color: q.style.color }) }
+        h.len = end
+    }
+    h.made = h.next >= l.lines.len()
+    if !h.made { h.painter = .Some(move p) }
+    l.hues[n] = move h
+}
+
+fn Lines.keep_in(mut l: Lines) {
+    let most = std.num.max<f64>(l.all() - l.h.to_f64(), 0.0)
+    l.y = std.num.clamp<f64>(l.y, 0.0, most)
+    l.x = std.num.clamp<f32>(l.x, 0.0, std.num.max<f32>(l.wide() - l.w, 0.0))
+}
+
+fn Lines.scroll(mut l: Lines, dx: f32, dy: f32) { l.x += dx; l.y += dy.to_f64(); l.keep_in(); l.rolled = l.now; l.rev += 1 }
+
+/// From letter `at` of line `line` on, `long` letters are a link, the app's number `n`.
+pub fn Lines.link(mut l: Lines, line: u64, at: u64, long: u64, n: u64) {
+    if line >= l.lines.len() { return }
+    let s = l.text[l.lines[line].from..l.lines[line].to]
+    let k: u64 = 0
+    for _ in 0..at { if k < s.len { k = kit.text.after(s, k) } }
+    let to = k
+    for _ in 0..long { if to < s.len { to = kit.text.after(s, to) } }
+    if to > k { l.links.push(Link { line, from: k, to, n }) }
+}
+
+fn Lines.link_at(l: Lines, k: look.Look, x: f32, y: f32) -> Option<u64> {
+    if l.links.len() == 0 || x < l.before() { return .None }
+    let down = l.y + y.to_f64()
+    if down < 0.0 { return .None }
+    if l.wrap {
+        let p = l.at(k, x, y)
+        for q in l.links { if q.line == p.line && p.at >= q.from && p.at < q.to { return .Some(q.n) } }
+        return .None
+    }
+    let i = (down / l.tall.to_f64()).to_u64()
+    for q in l.links {
+        if q.line != i { continue }
+        let left = l.before() - l.x
+        if x >= left + l.along(k, Place { line: i, at: q.from }) && x <= left + l.along(k, Place { line: i, at: q.to }) { return .Some(q.n) }
+    }
+    .None
+}
+
+/// Where it's scrolled, and back there: for the same text read again.
+pub fn Lines.place(l: Lines) -> (f32, f64) { (l.x, l.y) }
+pub fn Lines.put(mut l: Lines, at: (f32, f64)) { l.x = at.0; l.y = at.1; l.rev += 1 }
+
+/// Line `i` a third down, if it isn't in sight.
+pub fn Lines.show(mut l: Lines, i: u64) {
+    let at = l.row_of(i).to_f64() * l.tall.to_f64()
+    if at >= l.y && at + l.tall.to_f64() <= l.y + l.h.to_f64() { return }
+    l.go(i)
+}
+
+/// Line `i` a third down, wherever it is now.
+pub fn Lines.go(mut l: Lines, i: u64) {
+    l.y = l.row_of(i).to_f64() * l.tall.to_f64() - l.h.to_f64() / 3.0
+    l.keep_in()
+    l.rolled = l.now
+    l.rev += 1
+}
+
+/// What was found that's looked at, in sight sideways too.
+pub fn Lines.show_hit(mut l: Lines, k: look.Look) {
+    let .Some(n) = l.found else { return }
+    if n >= l.hits.len() { return }
+    let h = l.hits[n]
+    l.show(h.line)
+    if l.wrap { return }
+    let (a, b) = (l.along(k, Place { line: h.line, at: h.from }), l.along(k, Place { line: h.line, at: h.to }))
+    let room = l.w - l.before() - 16.0
+    if a < l.x || b > l.x + room { l.x = if b < room { 0.0 } else { a - room / 3.0 }; l.keep_in(); l.rev += 1 }
+}
+
+/// Where a point is in the lines.
+fn Lines.at(l: Lines, k: look.Look, x: f32, y: f32) -> Place {
+    if l.lines.len() == 0 { return Place {} }
+    let down = l.y + y.to_f64()
+    let row = if down <= 0.0 { 0 } else { (down / l.tall.to_f64()).to_u64() }
+    let i = l.line_on(row)
+    let r = l.lines[i]
+    if !code(r.kind) { return Place { line: i } }
+    let starts = l.breaks(k, i)
+    let sub = std.num.min<u64>(row - std.num.min<u64>(l.row_of(i), row), starts.len() - 1)
+    let at = starts[sub]
+    let end = if sub + 1 < starts.len() { starts[sub + 1] } else { r.to - r.from }
+    let want = x + l.x - l.before()
+    if want <= 0.0 { return Place { line: i, at } }
+    let s = l.text[r.from..r.to]
+    let has: f32 = 0.0
+    while at < end {
+        let next = kit.text.after(s, at)
+        // (past a row's last letter is still that row: before what goes on below)
+        if next == end && sub + 1 < starts.len() { break }
+        let w = if s.byte(at) < 0x80 { l.cell } else { k.wide(s[at..next], l.size, look.MONO) }
+        if has + w / 2.0 > want { break }
+        has += w
+        at = next
+    }
+    Place { line: i, at }
+}
+
+/// How far along its line a place is.
+fn Lines.along(l: Lines, k: look.Look, p: Place, from: u64 = 0) -> f32 {
+    let r = l.lines[p.line]
+    let s = l.text[r.from..r.to]
+    let to = std.num.min<u64>(p.at, s.len)
+    if to <= from { return 0.0 }
+    let plain = true
+    for i in from..to { if s.byte(i) >= 0x80 { plain = false; break } }
+    if plain { (to - from).to_f32() * l.cell } else { k.wide(s[from..to], l.size, look.MONO) }
+}
+
+pub fn Place.before(a: Place, b: Place) -> bool { a.line < b.line || a.line == b.line && a.at < b.at }
+
+fn Lines.around(l: Lines, p: Place) -> (Place, Place) {
+    let r = l.lines[p.line]
+    if l.unit == 3 { return (Place { line: p.line }, Place { line: p.line, at: r.to - r.from }) }
+    if l.unit < 2 || !code(r.kind) { return (p, p) }
+    let (a, b) = kit.text.word_at(l.text[r.from..r.to], p.at)
+    (Place { line: p.line, at: a }, Place { line: p.line, at: b })
+}
+
+fn Lines.reach(mut l: Lines, k: look.Look) {
+    let p = l.at(k, l.mouse.0, std.num.clamp<f32>(l.mouse.1, 0.0, std.num.max<f32>(l.h - 1.0, 0.0)))
+    if l.unit < 2 { l.to = p; return }
+    let (a, b) = l.around(p)
+    if a.before(l.first.0) { l.from = .Some(l.first.1); l.to = a } else { l.from = .Some(l.first.0); l.to = if b.before(l.first.1) { l.first.1 } else { b } }
+}
+
+pub fn Lines.on(mut l: Lines, a: Act, k: look.Look) {
+    l.rev += 1
+    match a {
+        // One way at a time, as a trackpad is moved.
+        .Wheel { dx, dy } => { l.speed = 0.0; if dx.abs() > dy.abs() { l.scroll(dx, 0.0) } else { l.scroll(0.0, dy) } }
+        .Down { x, y, clicks, shift } => {
+            l.mouse = (x, y)
+            l.speed = 0.0
+            l.moved = false
+            if l.lines.len() == 0 { return }
+            if x > l.w - 14.0 && l.all() > l.h.to_f64() + 1.0 {
+                let (ty, long) = kit.text.thumb(l.y.to_f32(), l.h, l.all().to_f32())
+                l.grip = .Up { at: if y >= ty && y < ty + long { y - ty } else { long / 2.0 } }
+                l.drag(k, x, y)
+                return
+            }
+            if y > l.h - 14.0 && l.wide() > l.w + 1.0 {
+                let (tx, long) = kit.text.thumb(l.x, l.w, l.wide())
+                l.grip = .Across { at: if x >= tx && x < tx + long { x - tx } else { long / 2.0 } }
+                l.drag(k, x, y)
+                return
+            }
+            if k.touch { l.grip = .Pan; l.held = l.now; return }
+            l.grip = .Words
+            let p = l.at(k, x, y)
+            if shift && l.from is .Some(_) { l.unit = 1; l.moved = true; l.to = p; return }
+            l.unit = std.num.min<u8>(std.num.max<u8>(clicks, 1), 3)
+            l.first = l.around(p)
+            l.from = .Some(l.first.0)
+            l.to = l.first.1
+        }
+        .Move { x, y } => l.drag(k, x, y)
+        .Up => { if !l.moved && (l.grip is .Words && l.unit == 1 || l.grip is .Pan) { l.hit = l.link_at(k, l.mouse.0, l.mouse.1) }; if l.grip is .Pan && l.now > l.held + 80000000 { l.speed = 0.0 }; l.grip = .None }
+        .Leave => l.near = false
+    }
+}
+
+fn Lines.drag(mut l: Lines, k: look.Look, x: f32, y: f32) {
+    let was = l.mouse
+    match l.grip {
+        .None => { l.near = x > l.w - 14.0 || y > l.h - 14.0; l.mouse = (x, y); l.on_link = !l.near && l.link_at(k, x, y) is .Some(_) }
+        .Words => {
+            if !l.moved && (x - was.0).abs() < 3.0 && (y - was.1).abs() < 3.0 { return }
+            l.moved = true
+            l.mouse = (x, y)
+            l.reach(k)
+        }
+        .Up { at } => {
+            let (_, long) = kit.text.thumb(l.y.to_f32(), l.h, l.all().to_f32())
+            let share = std.num.clamp<f32>((y - at) / std.num.max<f32>(l.h - long, 1.0), 0.0, 1.0)
+            l.y = share.to_f64() * std.num.max<f64>(l.all() - l.h.to_f64(), 0.0)
+            l.rolled = l.now
+            l.mouse = (x, y)
+        }
+        .Across { at } => {
+            let (_, long) = kit.text.thumb(l.x, l.w, l.wide())
+            let share = std.num.clamp<f32>((x - at) / std.num.max<f32>(l.w - long, 1.0), 0.0, 1.0)
+            l.x = share * std.num.max<f32>(l.wide() - l.w, 0.0)
+            l.rolled = l.now
+            l.mouse = (x, y)
+        }
+        .Pan => {
+            if !l.moved && (x - was.0).abs() < 8.0 && (y - was.1).abs() < 8.0 { return }
+            l.moved = true
+            let by = was.1 - y
+            l.scroll(was.0 - x, by)
+            let dt = std.num.max<f32>((l.now - std.num.min<u64>(l.held, l.now)).to_f32() / 1000000000.0, 0.004)
+            l.speed = l.speed * 0.5 + by / dt * 0.5
+            l.held = l.now
+            l.mouse = (x, y)
+        }
+    }
+}
+
+/// What moves by itself: a selection held at an edge, lines let go as they're flung. Once a frame while `busy`. True when there's
+/// something to draw.
+pub fn Lines.tick(mut l: Lines, now_ns: u64, k: look.Look) -> bool {
+    let dt = std.num.min<f32>((now_ns - std.num.min<u64>(l.now, now_ns)).to_f32() / 1000000000.0, 0.05)
+    let shown = l.barred()
+    l.now = now_ns
+    if l.grip is .Words && l.moved {
+        let (x, y) = l.mouse
+        let dx = over(x, l.w)
+        let dy = over(y, l.h)
+        if dx != 0.0 || dy != 0.0 { l.scroll(dx * 14.0 * dt, dy * 14.0 * dt); l.reach(k); return true }
+    }
+    if l.speed != 0.0 && l.grip is .None {
+        l.scroll(0.0, l.speed * dt)
+        l.speed *= std.f32.exp(-2.6 * dt)
+        if l.speed.abs() < 12.0 { l.speed = 0.0 }
+        return true
+    }
+    if shown != l.barred() { l.rev += 1; return true }
+    false
+}
+
+/// How far past an edge's margin a pointer is.
+priv fn over(at: f32, room: f32) -> f32 { std.num.clamp<f32>(if at < EDGE { at - EDGE } else if at > room - EDGE { at - (room - EDGE) } else { 0.0 }, -200.0, 200.0) }
+
+/// When the scrollbars go, 0 for never.
+pub fn Lines.wakes(l: Lines) -> u64 { if l.rolled > 0 && l.now < l.rolled + LINGER { l.rolled + LINGER } else { 0 } }
+
+fn Lines.barred(l: Lines) -> bool { l.near || l.grip is .Up { .. } | .Across { .. } || l.rolled > 0 && l.now < l.rolled + LINGER }
+
+// ---- what's selected
+
+pub fn Lines.selection(l: Lines) -> Option<(Place, Place)> {
+    let a = l.from?
+    if a == l.to { return .None }
+    .Some(if a.before(l.to) { (a, l.to) } else { (l.to, a) })
+}
+
+/// False when nothing was selected.
+pub fn Lines.let_go(mut l: Lines) -> bool { let had = l.selection() is .Some(_); l.from = .None; l.grip = .None; l.rev += 1; had }
+
+pub fn Lines.select_all(mut l: Lines) {
+    if l.lines.len() == 0 { return }
+    let n = l.lines.len() - 1
+    l.from = .Some(Place {})
+    l.to = Place { line: n, at: l.lines[n].to - l.lines[n].from }
+    l.rev += 1
+}
+
+/// The code that's selected: not the names and marks between it.
+pub fn Lines.copied(l: Lines) -> str {
+    let .Some((a, b)) = l.selection() else { return "" }
+    let out = ""
+    let any = false
+    for i in a.line..b.line + 1 {
+        let r = l.lines[i]
+        if !code(r.kind) { continue }
+        let n = r.to - r.from
+        let from = if i == a.line { std.num.min<u64>(a.at, n) } else { 0 }
+        let to = if i == b.line { std.num.min<u64>(b.at, n) } else { n }
+        if any { out.push("\n") }
+        any = true
+        out.push(l.text[r.from + from..r.from + to])
+    }
+    out
+}
+
+// ---- drawn
+
+/// Fills its room. `ground` is what it's on.
+pub fn Lines.draw<Msg>(l: Lines, mut v: ui.View<Msg>, key: str, k: look.Look, ground: ui.Color, send: |Act| -> Msg) {
+    let clip = v.style(ui.Style { clip_children: true, caret_ink: if l.grip is .None && !l.near && !l.on_link { kit.shape(.Text) } else { .None } })
+    v.stack(key, ui.Box { w: .Fixed(l.w), h: .Fixed(l.h), style: clip }) { mut v =>
+        let (a, b) = l.sight()
+        let picked = l.selection()
+        for i in a..b { l.line(mut v, k, i, (l.row_of(i).to_f64() * l.tall.to_f64() - l.y).to_f32(), ground, picked) }
+        if l.barred() { l.bars(mut v, k, ground) }
+    }
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, clicks } => if button is .Left { .Send(send(.Down { x: e.x, y: e.y, clicks: std.num.min<u32>(clicks, 3).to_u8(), shift: e.mods.shift })) } else { .Pass }
+        .Move => if l.grip is .None && (e.x > l.w - 14.0 || e.y > l.h - 14.0) == l.near && (l.link_at(k, e.x, e.y) is .Some(_)) == l.on_link { .Take } else { .Send(send(.Move { x: e.x, y: e.y })) }
+        .Up { .. } => .Send(send(.Up))
+        .Cancel => .Send(send(.Up))
+        .Wheel { dx, dy, .. } => .Send(send(.Wheel { dx, dy }))
+        .Leave => if l.near { .Send(send(.Leave)) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+fn fill<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32 = 0.0) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius }) } }
+
+/// Words with their middle on the line's.
+fn say<Msg>(mut v: ui.View<Msg>, k: look.Look, words: str, x: f32, y: f32, h: f32, w: f32, size: f32, color: ui.Color, face: u8 = look.MONO) {
+    if words != "" { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, y, w + 2.0, h), color, font: k.font(size, face) }) }
+}
+
+fn Lines.line<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, i: u64, y: f32, ground: ui.Color, picked: Option<(Place, Place)>) {
+    let r = l.lines[i]
+    let (h, size) = (l.tall, l.size)
+    let muted = look.mix(ground, k.c.window_fg_color, k.c.window_fg_color.a * 0.55)
+    if r.kind is .Head | .Hunk | .Note {
+        let x: f32 = 12.0
+        if r.kind is .Note { say(mut v, k, r.said, x, y, h, l.w, size, muted); return }
+        if r.kind is .Head {
+            fill(mut v, 0.0, y, l.w, h, look.mix(ground, k.c.window_fg_color, 0.07))
+            let w = k.wide(r.said, size, look.MONO_BOLD)
+            say(mut v, k, r.said, x, y, h, w, size, kit.ink(k), look.MONO_BOLD)
+            x += w + 10.0
+            for (words, ink) in [(r.plus.clone(), k.c.diff_added), (r.less.clone(), k.c.diff_removed), (r.end.clone(), muted)] {
+                if words == "" { continue }
+                let wide = k.wide(words, size, look.MONO_BOLD)
+                say(mut v, k, words, x, y, h, wide, size, ink, look.MONO_BOLD)
+                x += wide + l.cell
+            }
+            return
+        }
+        fill(mut v, 0.0, y, l.w, h, look.mix(ground, k.c.accent_color, 0.08))
+        let end = k.wide(r.end, size, look.MONO)
+        say(mut v, k, "⋯", x, y, h, l.cell * 2.0, size, muted)
+        let room = l.w - 24.0 - l.cell - 16.0 - end
+        say(mut v, k, cut(k, r.said, size, room), x + l.cell + 8.0, y, h, room, size, muted)
+        say(mut v, k, r.end, l.w - 12.0 - end, y, h, end, size, look.mix(ground, muted, 0.8))
+        return
+    }
+    let under = ground
+    if r.kind is .Added { under = look.mix(ground, k.c.diff_added_line, k.c.diff_added_line.a) }
+    if r.kind is .Removed { under = look.mix(ground, k.c.diff_removed_line, k.c.diff_removed_line.a) }
+    if l.shade is .Some((a, b)) { if i >= a && i <= b { under = if k.dark { look.mix(under, ui.Color.srgb(120, 160, 255, 1.0), 0.08) } else { look.mix(under, ui.Color.srgb(53, 132, 228, 1.0), 0.06) } } }
+    let stands = l.marked is .Some(m) && m == i
+    if stands { under = if k.dark { look.mix(under, ui.Color.srgb(255, 214, 102, 1.0), 0.2) } else { look.mix(under, ui.Color.srgb(255, 200, 0, 1.0), 0.22) } }
+    let left = l.before()
+    let x = left - l.x
+    let size_of = r.to - r.from
+    let starts = l.breaks(k, i)
+    if under != ground { fill(mut v, 0.0, y, l.w, h * starts.len().to_f32(), under) }
+    let hit = l.hit_from(i)
+    for q in 0..starts.len() {
+        let (from, to) = (starts[q], if q + 1 < starts.len() { starts[q + 1] } else { size_of })
+        let top = y + h * q.to_f32()
+        if top > l.h || top + h < 0.0 { continue }
+        // What's found, and over it what's selected.
+        for n in hit..l.hits.len() {
+            let z = l.hits[n]
+            if z.line != i || z.from >= to { break }
+            if z.to <= from { continue }
+            let (a, b) = (std.num.max<u64>(z.from, from), std.num.min<u64>(z.to, to))
+            let start = std.num.max<f32>(x + l.along(k, Place { line: i, at: a }, from), left)
+            let ink = if l.found is .Some(m) && m == n { k.c.found_current } else { k.c.found_match }
+            fill(mut v, start, top, x + l.along(k, Place { line: i, at: b }, from) - start, h, look.mix(under, ink, ink.a), 2.0)
+        }
+        if picked is .Some((a, b)) {
+            let first = if i > a.line { from } else { std.num.max<u64>(a.at, from) }
+            let last = if i < b.line { to } else { std.num.min<u64>(b.at, to) }
+            if i >= a.line && i <= b.line && first <= last && (first < last || size_of == 0 && i < b.line) {
+                // (one with nothing in it, or that's gone on from, shows that it's among them)
+                let on = if i < b.line && q + 1 == starts.len() { l.cell * 0.6 } else { 0.0 }
+                let start = std.num.max<f32>(x + l.along(k, Place { line: i, at: first }, from), left)
+                fill(mut v, start, top, x + l.along(k, Place { line: i, at: last }, from) + on - start, h, look.mix(under, k.c.accent_bg_color, 0.3))
+            }
+        }
+        l.words(mut v, k, i, from, to, x, left, top, under)
+    }
+    for q in l.links {
+        if q.line != i { continue }
+        let row: u64 = 0
+        while row + 1 < starts.len() && starts[row + 1] <= q.from { row += 1 }
+        let (a, b) = (std.num.max<f32>(x + l.along(k, Place { line: i, at: q.from }, starts[row]), left), x + l.along(k, Place { line: i, at: q.to }, starts[row]))
+        fill(mut v, a, y + h * row.to_f32() + std.f32.round(h / 2.0 + size * k.text * 0.55), b - a, 1.0, look.mix(under, l.ink_at(i, q.from, k), 0.9))
+    }
+    if r.cut { let end = x + l.along(k, Place { line: i, at: size_of }); if end > left { say(mut v, k, "…", end, y, h, l.cell, size, muted) } }
+    // The numbers stay as the words go sideways: over them.
+    if l.x > 0.0 { fill(mut v, 0.0, y, left, h, under) }
+    let faint = if stands { look.mix(under, k.c.window_fg_color, k.c.window_fg_color.a) } else { look.mix(under, k.c.window_fg_color, k.c.window_fg_color.a * 0.41) }
+    let each = l.numbers()
+    if l.bare {}
+    else if l.two { l.number(mut v, k, r.old, 0.0, y, each, faint); l.number(mut v, k, r.new, each, y, each, faint) }
+    else { l.number(mut v, k, if r.new > 0 { r.new } else { r.old }, 0.0, y, each, faint, if stands { look.MONO_BOLD } else { look.MONO }) }
+    if r.kind is .Added { say(mut v, k, "+", left - l.cell * 2.0, y, h, l.cell, size, k.c.diff_added) }
+    if r.kind is .Removed { say(mut v, k, "-", left - l.cell * 2.0, y, h, l.cell, size, k.c.diff_removed) }
+}
+
+/// The first thing found on line `i` or past it.
+fn Lines.hit_from(l: Lines, i: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, l.hits.len())
+    while lo < hi { let mid = (lo + hi) / 2; if l.hits[mid].line < i { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+fn Lines.number<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, n: u64, x: f32, y: f32, w: f32, color: ui.Color, face: u8 = look.MONO) {
+    if n == 0 { return }
+    let said = "${n}"
+    let wide = said.len.to_f32() * l.cell
+    say(mut v, k, said, x + w - wide, y, l.tall, wide, l.size, color, face)
+}
+
+/// A row's words in their colours, what's in sight of them.
+fn Lines.words<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, i: u64, from: u64, upto: u64, x: f32, left: f32, y: f32, under: ui.Color) {
+    let r = l.lines[i]
+    let s = l.text[r.from..r.to]
+    let n = r.part * 2 + if r.kind is .Removed { 0 } else { 1 }
+    let plain = k.c.view_fg_color
+    let at = from
+    let has = x
+    let start: Option<u64> = if n < l.hues.len() { l.hues[n].start_of(i) } else { .None }
+    let run: u64 = match start { .Some(b) => l.hues[n].run_at(b + from), .None => 0 }
+    while at < upto && has < l.w {
+        let to = upto
+        let color = plain
+        if start is .Some(b) {
+            if run < l.hues[n].runs.len() {
+                let q = l.hues[n].runs[run]
+                to = std.num.min<u64>(if q.to > b { q.to - b } else { 0 }, upto)
+                color = q.color
+                run += 1
+                if to <= at { continue }
+            }
+        }
+        let piece = s[at..to]
+        let ascii = true
+        for j in 0..piece.len { if piece.byte(j) >= 0x80 { ascii = false; break } }
+        let w = if ascii { piece.len.to_f32() * l.cell } else { k.wide(piece, l.size, look.MONO) }
+        // (of a long piece only what's in sight is drawn)
+        if has + w > left && !blank(piece) {
+            if ascii && piece.len > 400 {
+                let skip = if has < left { std.num.min<u64>(((left - has) / l.cell).to_u64(), piece.len) } else { 0 }
+                let end = std.num.min<u64>(skip + (l.w / l.cell).to_u64() + 2, piece.len)
+                say(mut v, k, piece[skip..end], has + skip.to_f32() * l.cell, y, l.tall, (end - skip).to_f32() * l.cell, l.size, look.mix(under, color, color.a))
+            } else { say(mut v, k, piece, has, y, l.tall, w, l.size, look.mix(under, color, color.a)) }
+        }
+        has += w
+        at = to
+    }
+}
+
+/// The colour of a letter of line `i`.
+fn Lines.ink_at(l: Lines, i: u64, at: u64, k: look.Look) -> ui.Color {
+    let n = l.lines[i].part * 2 + if l.lines[i].kind is .Removed { 0 } else { 1 }
+    if n < l.hues.len() && l.hues[n].made { if l.hues[n].start_of(i) is .Some(b) { let r = l.hues[n].run_at(b + at); if r < l.hues[n].runs.len() { return l.hues[n].runs[r].color } } }
+    k.c.view_fg_color
+}
+
+priv fn blank(s: str) -> bool { for i in 0..s.len { if s.byte(i) != 32 { return false } }; true }
+
+/// Where line `i` starts in the text it was coloured in.
+fn Hue.start_of(h: Hue, i: u64) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, h.starts.len())
+    while lo < hi { let mid = (lo + hi) / 2; if h.starts[mid].0 < i { lo = mid + 1 } else { hi = mid } }
+    if lo < h.starts.len() && h.starts[lo].0 == i { .Some(h.starts[lo].1) } else { .None }
+}
+
+/// The run a byte's in.
+fn Hue.run_at(h: Hue, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, h.runs.len())
+    while lo < hi { let mid = (lo + hi) / 2; if h.runs[mid].to <= at { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+/// Cut to a width, with an ellipsis.
+fn cut(k: look.Look, words: str, size: f32, w: f32) -> str {
+    if k.wide(words, size, look.MONO) <= w { return words.clone() }
+    let cell = k.wide("0", size, look.MONO)
+    let n = std.num.max<f32>(w / cell - 1.0, 0.0).to_u64()
+    let at: u64 = 0
+    for _ in 0..n { if at < words.len { at = kit.text.after(words, at) } }
+    "${words[0..at]}…"
+}
+
+fn Lines.bars<Msg>(l: Lines, mut v: ui.View<Msg>, k: look.Look, ground: ui.Color) {
+    let ink = look.mix(ground, k.c.view_fg_color, 0.32)
+    let wide: f32 = if l.near || l.grip is .Up { .. } | .Across { .. } { 7.0 } else { 5.0 }
+    // (in a layer of their own, over the words)
+    v.stack("bars", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v =>
+        if l.all() > l.h.to_f64() + 1.0 { let (y, long) = kit.text.thumb(l.y.to_f32(), l.h, l.all().to_f32()); fill(mut v, l.w - wide - 3.0, y + 3.0, wide, long - 6.0, ink, wide / 2.0) }
+        if l.wide() > l.w + 1.0 { let (x, long) = kit.text.thumb(l.x, l.w, l.wide()); fill(mut v, x + 3.0, l.h - wide - 3.0, long - 6.0, wide, ink, wide / 2.0) }
+    }
+}

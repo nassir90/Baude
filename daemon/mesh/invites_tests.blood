@@ -1,0 +1,28 @@
+namespace daemon.mesh
+
+const SECRET: str = "AAECAwQFBgcICQoLDA0ODw"
+const JOINER_KEY: str = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+
+test "an invitation's proof is the one every host makes" {
+    assert invite_proof(SECRET, "inviter", "joiner", JOINER_KEY, "nonce-1") == "0sLjarHU5K4E4YhbwJbTu3kkK/qvS/DL/QFWapLJIqM="
+}
+
+test "a proof is good for one joiner, one key, one line" {
+    let p = invite_proof(SECRET, "inviter", "joiner", JOINER_KEY, "nonce-1")
+    assert invite_proved(SECRET, "inviter", "joiner", JOINER_KEY, "nonce-1", p)
+    assert !invite_proved(SECRET, "inviter", "other", JOINER_KEY, "nonce-1", p)
+    assert !invite_proved(SECRET, "inviter", "joiner", key_of(4).public, "nonce-1", p)
+    assert !invite_proved(SECRET, "inviter", "joiner", JOINER_KEY, "nonce-2", p)
+    assert !invite_proved(SECRET, "another", "joiner", JOINER_KEY, "nonce-1", p)
+    assert !invite_proved("AAAAAAAAAAAAAAAAAAAAAA", "inviter", "joiner", JOINER_KEY, "nonce-1", p)
+    assert !invite_proved("", "inviter", "joiner", JOINER_KEY, "nonce-1", "") && !invite_proved(SECRET, "inviter", "joiner", JOINER_KEY, "nonce-1", "")
+}
+
+test "a code is written and read" {
+    let text = "eyJ2IjoxLCJpZCI6Imludml0ZXIiLCJrZXkiOiIxMXFZQVlLeENyZlZTLzdUeVdRSE9nN2hjdlBhcGlNbHJ3SWFhUGNIVVJvPSIsIm5hbWUiOiJNYWMiLCJhZGRyZXNzZXMiOlsiMTAwLjY0LjAuMTo0NzAwMCJdLCJpbnZpdGUiOiJpLTEiLCJzZWNyZXQiOiJBQUVDQXdRRkJnY0lDUW9MREEwT0R3IiwidW50aWwiOjE3NjY2MjA4MDB9"
+    let .Some(c) = InviteCode.read(" ${text[0..40]}\n${text[40..text.len]} ", false) else { assert false; return }
+    assert c.id == "inviter" && c.key == JOINER_KEY && c.name == "Mac" && c.addresses == ["100.64.0.1:47000"]
+    assert c.invite == "i-1" && c.secret == SECRET && c.until == 1766620800
+    assert c.write() == text
+    for no in ["", "hello", "e30", text[0..60].clone()] { assert InviteCode.read(no, false).is_none() }
+}

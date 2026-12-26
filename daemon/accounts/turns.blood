@@ -1,0 +1,308 @@
+/// Turns and their tokens: what a turn's result says it used, the row kept of it, and rows added up by day, by operator,
+/// by model, and by the minute for the last hour.
+namespace daemon.accounts
+
+/// How long before now a rate goes back.
+const RATE_S: f64 = 3600.0
+const ALIASES: [str; 4] = ["opus", "sonnet", "haiku", "fable"]
+
+/// A turn that ended on this host. A count it doesn't say is below 0.
+pub struct Turn {
+    pub at: f64 = 0.0
+    pub host: str = ""
+    pub session: str = ""
+    pub seconds: Option<f64> = .None
+    pub turn: str = ""
+    pub model: str = ""
+    pub effort: Option<str> = .None
+    pub input: i64 = 0
+    pub cache_write: i64 = 0
+    pub cache_read: i64 = 0
+    pub output: i64 = 0
+    /// Its input as rows of before had it: the cache's in it.
+    pub with_cache: i64 = 0
+    /// Whose message began it: "" where that isn't known.
+    pub operator: str = ""
+}
+
+/// The family a model name is of (opus, from opus, opus[1m] or claude-opus-5-5[1m]), "" for none.
+fn family_of(model: str) -> str {
+    let plain = ""
+    let (from, deep): (u64, bool) = (0, false)
+    for i in 0..model.len {
+        let c = model.byte(i)
+        if c == '[' && !deep { plain.push(model[from..i]); deep = true }
+        if c == ']' && deep { deep = false; from = i + 1 }
+    }
+    // (an unclosed [ is kept as it was)
+    if deep { plain = model.clone() } else { plain.push(model[from..model.len]) }
+    let parts = std.text.split(plain, "-")
+    for a in ALIASES { if parts.any({ p => p == a }) { return a.clone() } }
+    ""
+}
+
+priv fn count_at(c: std.json.Cursor, key: str) -> i64 {
+    let n = daemon.opt_num(c, key) ?? 0.0
+    if n > 0.0 { n.trunc().to_i64() } else { 0 }
+}
+
+/// What a turn's result (Claude Code's) says it used: a row, but for whose and where it was. `model` is the chat's.
+pub fn turn_of(m: std.json.Cursor, model: str) -> Turn {
+    let out = Turn { turn: daemon.text_at(m, "uuid") }
+    if daemon.opt_num(m, "duration_ms") is .Some(ms) { out.seconds = .Some(ms / 1000.0) }
+    let since = daemon.node_at(m, "model_usage_since_last_result")
+    if since is .Some(by) {
+        let it = by
+        while daemon.next_field(mut it) is .Some(f) {
+            out.input += count_at(f.value, "inputTokens")
+            out.cache_write += count_at(f.value, "cacheCreationInputTokens")
+            out.cache_read += count_at(f.value, "cacheReadInputTokens")
+            out.output += count_at(f.value, "outputTokens")
+        }
+    } else if daemon.node_at(m, "usage") is .Some(u) {
+        out.input = count_at(u, "input_tokens")
+        out.cache_write = count_at(u, "cache_creation_input_tokens")
+        out.cache_read = count_at(u, "cache_read_input_tokens")
+        out.output = count_at(u, "output_tokens")
+    }
+    out.model = model_of(since, daemon.node_at(m, "modelUsage"), model)
+    out
+}
+
+/// The model a turn ran on: of those its result says it used, the one of the chat's model's family that wrote the most
+/// (of any, if none is), else the chat's.
+priv fn model_of(since: Option<std.json.Cursor>, all: Option<std.json.Cursor>, model: str) -> str {
+    let family = family_of(model)
+    for one in [since, all] {
+        let .Some(by) = one else { continue }
+        let used: Vec<(str, f64)> = []
+        let it = by
+        // (in their names' order, as the first of the most is taken)
+        while daemon.next_field(mut it) is .Some(f) { let k = daemon.key_of(f); if k != "" { used.push((k, daemon.opt_num(f.value, "outputTokens") ?? 0.0)) } }
+        used.sort_by { a, b => a.0.cmp(b.0) }
+        let same = family != "" && used.any({ u => family_of(u.0) == family })
+        let best: Option<(str, f64)> = .None
+        for u in used {
+            if same && family_of(u.0) != family { continue }
+            if best is .Some(b) { if u.1 <= b.1 { continue } }
+            best = .Some(u.clone())
+        }
+        if best is .Some(b) { return b.0.clone() }
+    }
+    model.clone()
+}
+
+pub fn cut(text: str, most: u64) -> str {
+    let n: u64 = 0
+    for i in 0..text.len {
+        if text.byte(i) & 0xC0 != 0x80 { if n == most { return text[0..i].clone() }; n += 1 }
+    }
+    text.clone()
+}
+
+pub fn places(x: f64, by: f64) -> f64 { (x * by).round_ties_even() / by }
+
+/// The row kept of it: `commit` and `wire` are the host's own.
+pub fn Turn.write(t: Turn, commit: str, wire: i64) -> str {
+    let f = daemon.Fields.new()
+    f.num("at", places(t.at, 1000.0))
+    f.text("app", "host")
+    f.text("kind", "turn_ended")
+    f.text("host", cut(t.host, 200))
+    f.text("session", cut(t.session, 200))
+    if t.seconds is .Some(s) { if s >= 0.0 { f.num("seconds", places(s, 1000.0)) } }
+    if t.turn != "" { f.text("turn", cut(t.turn, 200)) }
+    if t.model != "" { f.text("model", cut(t.model, 200)) }
+    if t.effort is .Some(e) { if e != "" { f.text("effort", cut(e, 200)) } }
+    f.int("tokens_input", t.input)
+    f.int("tokens_cache_write", t.cache_write)
+    f.int("tokens_cache_read", t.cache_read)
+    f.int("tokens_out", t.output)
+    f.opt_text("commit", if commit == "" { .None } else { .Some(cut(commit, 12)) })
+    f.int("wire", wire)
+    f.opt_text("operator", if t.operator == "" { .None } else { .Some(t.operator.clone()) })
+    f.finish()
+}
+
+/// A kept row, `.None` for one that isn't a turn's end this host said.
+pub fn Turn.read(line: [u8]) -> Option<Turn> {
+    let c = std.json.Cursor.new(line)
+    if daemon.text_at(c, "kind") != "turn_ended" || daemon.text_at(c, "app") != "host" { return .None }
+    .Some(Turn {
+        at: daemon.opt_num(c, "at") ?? 0.0, host: daemon.text_at(c, "host"), session: daemon.text_at(c, "session"), seconds: daemon.opt_num(c, "seconds"),
+        turn: daemon.text_at(c, "turn"), model: daemon.text_at(c, "model"), effort: daemon.opt_text(c, "effort"),
+        input: count_at(c, "tokens_input"), cache_write: count_at(c, "tokens_cache_write"), cache_read: count_at(c, "tokens_cache_read"),
+        output: count_at(c, "tokens_out"), with_cache: count_at(c, "tokens_in"), operator: daemon.text_at(c, "operator"),
+    })
+}
+
+/// Turns added up.
+@derive(Copy, Eq)
+pub struct Sum {
+    pub turns: i64 = 0
+    pub tokens: i64 = 0
+    pub input: i64 = 0
+    pub cache_write: i64 = 0
+    pub cache_read: i64 = 0
+    pub output: i64 = 0
+    pub with_cache: i64 = 0
+}
+
+priv fn Sum.add(mut s: Sum, t: Turn) {
+    s.turns += 1
+    s.input += t.input
+    s.cache_write += t.cache_write
+    s.cache_read += t.cache_read
+    s.output += t.output
+    s.with_cache += t.with_cache
+    s.tokens += t.input + t.cache_write + t.cache_read + t.output + t.with_cache
+}
+
+priv fn Sum.write(s: Sum, mut f: daemon.Fields) {
+    f.int("turns", s.turns)
+    f.int("tokens", s.tokens)
+    f.int("input", s.input)
+    f.int("cache_write", s.cache_write)
+    f.int("cache_read", s.cache_read)
+    f.int("output", s.output)
+    f.int("input_with_cache", s.with_cache)
+}
+
+/// The day a time is on this machine, as YYYY-MM-DD.
+pub fn day_of(at: f64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: at.floor().to_i64() * 1_000_000_000 }
+    std.time.format_civil(try { std.time.local(t)? } catch { _ => std.time.utc(t) }, "%Y-%m-%d")
+}
+
+/// A turn's tokens (but those read from its cache) put to each minute of the last hour it took, evenly.
+priv fn spread(mut rate: Map<str, (i64, str, f64, f64)>, t: Turn, now: f64) {
+    if t.at < now - RATE_S || t.at > now { return }
+    let took = t.seconds ?? 0.0
+    if took < 1.0 { took = 1.0 }
+    let began = t.at - took
+    let tokens = (t.input + t.cache_write + t.output).to_f64()
+    // (one that began before the hour did: only its part in the hour)
+    let minute = ((if began > now - RATE_S { began } else { now - RATE_S }) / 60.0).floor().to_i64()
+    let last = (t.at / 60.0).floor().to_i64()
+    while minute <= last {
+        let from = minute.to_f64() * 60.0
+        let to = from + 60.0
+        let share = ((if to < t.at { to } else { t.at }) - (if from > began { from } else { began })) / took
+        if share > 0.0 {
+            let key = "${minute} ${t.operator}"
+            let had = rate.get_cloned_str(key) ?? (minute, t.operator.clone(), 0.0, 0.0)
+            rate.insert(key, (minute, t.operator.clone(), had.2 + tokens * share, had.3 + t.output.to_f64() * share))
+        }
+        minute += 1
+    }
+}
+
+priv fn days_json(days: Map<str, Sum>) -> str {
+    let keys = days.keys()
+    keys.sort()
+    let out: Vec<str> = []
+    for day in keys {
+        let f = daemon.Fields.new()
+        f.text("day", day)
+        (days.get_cloned_str(day) ?? Sum {}).write(mut f)
+        out.push(f.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The most turns, then tokens, first; then by model and effort, one with an effort before one without.
+priv fn ranked(table: Vec<(str, Option<str>, Sum)>) -> str {
+    let all = table.clone()
+    all.sort_by { a, b =>
+        if a.2.turns != b.2.turns { b.2.turns.cmp(a.2.turns) }
+        else if a.2.tokens != b.2.tokens { b.2.tokens.cmp(a.2.tokens) }
+        else if a.0 != b.0 { a.0.cmp(b.0) }
+        else if (a.1 is .None) != (b.1 is .None) { if a.1 is .None { .Greater } else { .Less } }
+        else { (a.1 ?? "").cmp(b.1 ?? "") }
+    }
+    let out: Vec<str> = []
+    for x in all {
+        let f = daemon.Fields.new()
+        f.text("model", x.0)
+        f.opt_text("effort", x.1)
+        x.2.write(mut f)
+        out.push(f.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn tally(mut table: Vec<(str, Option<str>, Sum)>, model: str, effort: Option<str>, t: Turn) {
+    let at = table.find_index({ x => x.0 == model && x.1 == effort }) ?? table.len()
+    if at == table.len() { table.push((model.clone(), effort.clone(), Sum {})) }
+    table[at].2.add(t)
+}
+
+/// The host's own turns added up, as the wire's TelemetryUsage: `turns` in the order they were kept.
+pub fn usage_of(turns: Vec<Turn>, now: f64) -> str needs { std.sys.Clock } {
+    // (each family's full model ids, as the turns that ran on them said, in time's order)
+    let ids: Vec<(f64, str, str)> = []
+    for t in turns { if t.model.starts_with("claude-") { let f = family_of(t.model); if f != "" { ids.push((t.at, f, t.model.clone())) } } }
+    ids.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let seen: Map<str, bool> = Map.new()
+    let days: Map<str, Sum> = Map.new()
+    let people: Map<str, Map<str, Sum>> = Map.new()
+    let rate: Map<str, (i64, str, f64, f64)> = Map.new()
+    let (models, combos): (Vec<(str, Option<str>, Sum)>, Vec<(str, Option<str>, Sum)>) = ([], [])
+    for t in turns {
+        let id = if t.turn == "" { "${t.at.round_ties_even().to_i64()}" } else { t.turn.clone() }
+        let key = "${t.host}\n${t.session}\n${id}"
+        if seen.contains_str(key) { continue }
+        seen.insert(key, true)
+        let day = day_of(t.at)
+        let sum = days.get_cloned_str(day) ?? Sum {}
+        sum.add(t)
+        days.insert(day.clone(), sum)
+        let theirs = people.remove(t.operator) ?? Map.new<str, Sum>()
+        let mine = theirs.get_cloned_str(day) ?? Sum {}
+        mine.add(t)
+        theirs.insert(day, mine)
+        people.insert(t.operator.clone(), move theirs)
+        spread(mut rate, t, now)
+        if t.model == "" { continue }
+        let model = full_name(ids, t.model, t.at)
+        tally(mut models, model, .None, t)
+        tally(mut combos, model, t.effort, t)
+    }
+    let f = daemon.Fields.new()
+    f.raw("days", days_json(days))
+    f.raw("models", ranked(models))
+    f.raw("combos", ranked(combos))
+    // (who used the most first)
+    let who: Vec<(str, i64)> = []
+    people.for_each { k, v => let n: i64 = 0; v.for_each { _, s => n += s.tokens }; who.push((k.clone(), n)) }
+    who.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } }
+    let listed: Vec<str> = []
+    for w in who {
+        let .Some(theirs) = people.get_view_str(w.0) else { continue }
+        listed.push("{\"operator\":${if w.0 == "" { "null" } else { daemon.quoted(w.0) }},\"days\":${days_json(theirs)}}")
+    }
+    f.raw("operators", "[${std.text.join(listed, ",")}]")
+    let minutes: Vec<(i64, str, f64, f64)> = []
+    rate.for_each { _, v => minutes.push(v.clone()) }
+    minutes.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let rates: Vec<str> = []
+    for m in minutes {
+        rates.push("{\"at\":${m.0 * 60},\"operator\":${if m.1 == "" { "null" } else { daemon.quoted(m.1) }},\"tokens\":${m.2.round().to_i64()},\"output\":${m.3.round().to_i64()}}")
+    }
+    f.raw("rate", "[${std.text.join(rates, ",")}]")
+    f.finish()
+}
+
+/// An alias as the full id the next turn of its family ran on: a model with its window, one that has it too.
+priv fn full_name(ids: Vec<(f64, str, str)>, model: str, at: f64) -> str {
+    let family = family_of(model)
+    if family == "" || model.starts_with("claude-") { return model.clone() }
+    let first = ""
+    for i in ids {
+        if i.1 != family || i.0 < at { continue }
+        if first == "" { first = i.2.clone() }
+        if !model.contains("[1m]") { return first }
+        if i.2.contains("[1m]") { return i.2.clone() }
+    }
+    if first == "" { model.clone() } else { first }
+}

@@ -1,0 +1,159 @@
+/// Files as the host keeps them: written whole or not at all, folders that are this person's alone. Paths are
+/// paths.blood's.
+namespace daemon
+
+/// Seconds a host that's ending gives what runs in it.
+pub const GRACE_S: u64 = 10
+
+/// Writes a file whole: beside it first, then in its place, so a reader never sees half of one. Its folder's made if
+/// it isn't there. A mode of 0 is the usual one. With a full disk the file stays as it was: false, and said once, unless
+/// it's `strict` (then it fails, as anything else does).
+pub fn write_whole(path: str, bytes: [u8], mode: u32, strict: bool) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, Native } fails { std.sys.IoError } {
+    let folder = parent(path)
+    let n = try { std.sys.Random.bytes(6)? } catch { _ => Vec.new<u8>() }
+    let tmp = join(folder, ".${base_name(path)}.${hex(n.view_of())}.tmp")
+    let put: std.Result<(), std.sys.IoError> = try {
+        if folder != "" { std.sys.Fs.make_dir_all(folder)? }
+        write_new(tmp, bytes, if mode == 0 { 0o666 } else { mode })?
+        std.sys.Fs.rename(tmp, path)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    match put {
+        .Ok(_) => { let _ = Native.refused(c(path).view_of(), 0); true }
+        .Err(e) => {
+            try { std.sys.Fs.remove(tmp)? } catch { _ => {} }
+            if strict || !full(e) { fail e }
+            if Native.refused(c(path).view_of(), 1) == 1 { std.sys.Stdio.eprintln("baude-server: disk full: $path not saved (kept in memory; the one before stays)") }
+            false
+        }
+    }
+}
+
+fn write_new(tmp: str, bytes: [u8], mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), .Truncate, mode)?
+    let wrote: std.Result<(), std.sys.IoError> = try { std.sys.Fs.write_all(fd, bytes)?; .Ok(()) } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}
+
+/// No space left, or no quota.
+fn full(e: std.sys.IoError) -> bool { let n = errno_of(e.kind); n == std.os.ENOSPC || n == (if std.os.linux() { 122 } else { 69 }) }
+
+/// The errno of a failure, 0 for one that has none.
+pub fn errno_of(k: std.sys.IoKind) -> i32 {
+    match k {
+        .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .Exists => std.os.EEXIST, .NotDir => std.os.ENOTDIR,
+        .IsDir => std.os.EISDIR, .Invalid => std.os.EINVAL, .NotEmpty => std.os.ENOTEMPTY, .TimedOut => std.os.ETIMEDOUT,
+        .BrokenPipe => std.os.EPIPE, .WouldBlock => std.os.EAGAIN, .Other(code) => code, .UnexpectedEof => 0
+    }
+}
+
+/// JSON kept as the host's files are: compact.
+pub fn keep(path: str, line: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, Native } {
+    try { let _ = write_whole(path, line, 0, false)? } catch { e => std.sys.Stdio.eprintln("baude-server: $path: $e") }
+}
+
+/// Sets a file's or folder's mode.
+pub fn set_mode(path: str, mode: u32) needs { Native } fails { std.sys.IoError } {
+    let e = Native.chmod(c(path).view_of(), mode)
+    if e != 0 { fail std.sys.io_of(e, path) }
+}
+
+/// A folder, and those it's in that aren't there, made this person's alone (0700). One that's there is left as it is.
+pub fn make_private_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path == "" || is_dir(path) { return }
+    make_private_dir(parent(path))?
+    std.sys.Fs.create_dir_mode(path, 0o700)?
+}
+
+/// The same, and it fails if it's another user's; one others may look into is closed to them.
+pub fn own_dir(path: str) needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    make_private_dir(path)?
+    if Native.owner(c(path).view_of()) != Native.uid().to_i64() { fail std.sys.io(.Denied, path) }
+    if (std.sys.Fs.stat(path)?.mode & 0o077) != 0 { set_mode(path, 0o700)? }
+}
+
+pub fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let o: str = ""
+    for b in bytes { o.push_byte(digits.byte((b >> 4).to_u64())); o.push_byte(digits.byte((b & 15).to_u64())) }
+    o
+}
+
+/// An id anything here may have: 1 to 64 letters, digits, `_` or `-`, a letter or digit first.
+pub fn is_id(id: str) -> bool {
+    if id.len == 0 || id.len > 64 { return false }
+    for i in 0..id.len {
+        let b = id.byte(i)
+        let plain = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !plain && (i == 0 || (b != '_' && b != '-')) { return false }
+    }
+    true
+}
+
+/// A random id (a version 4 UUID).
+pub fn new_id() -> str needs { std.sys.Random } {
+    let b = try { std.sys.Random.bytes(16)? } catch { _ => Vec.new<u8>() }
+    assert b.len() == 16
+    b[6] = (b[6] & 15) | 0x40
+    b[8] = (b[8] & 63) | 0x80
+    let h = hex(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// Its first characters, so many at most.
+pub fn shorten(text: str, most: u64) -> str {
+    let n: u64 = 0
+    for (at, _) in std.text.char_indices(text) {
+        if n == most { return text[0..at].clone() }
+        n += 1
+    }
+    text.clone()
+}
+
+/// On one line, its spaces made one each, and shortened.
+pub fn tidy(text: str, most: u64) -> str { shorten(std.text.join(std.text.split_whitespace(text), " "), most) }
+
+/// A line on stdout, at once.
+pub fn print(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out("$line\n")? } catch { _ => {} } }
+
+/// Whether a time that was set at most so many seconds ahead is still to come. (One further off was set before the computer's clock went back: it's come.)
+pub fn still_ahead(at: f64, now: f64, most: f64) -> bool { at > now && at <= now + most }
+
+/// The wall clock in seconds.
+pub fn now() -> f64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_f64() / 1000000000.0 }
+
+/// The host's own folder, unless it's told another.
+pub fn state_home() -> str needs { std.sys.Env } { join(xdg("XDG_DATA_HOME", ".local/share"), "baude/server") }
+
+/// Where its socket is.
+pub fn runtime_dir() -> str needs { std.sys.Env, Native } {
+    let own = std.sys.Env.var("BAUDE_RUNTIME_DIR") ?? ""
+    if own != "" { return own }
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if run != "" { return join(run, "baude") }
+    let dir = join(xdg("XDG_STATE_HOME", ".local/state"), "baude/run")
+    if join(dir, "host.sock.lock").len <= 100 { dir } else { "/tmp/baude-${Native.uid()}" }
+}
+
+/// A file's failure as apps are told of it: "No such file or directory (os error 2): /path".
+pub fn os_text(e: std.sys.IoError, path: str) -> str needs { Native } {
+    let n = errno_of(e.kind)
+    let said = if n == 0 { "$e" } else { "${why(n)} (os error $n)" }
+    if path == "" { said } else { "$said: $path" }
+}
+
+/// A line put at a file's end, the file made if it isn't there.
+pub fn add_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } { add_text(path, "$line\n")? }
+
+/// The same of whole lines, all of them or none: half of one, as a disk that fills leaves it, would take the next with it.
+pub fn add_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o666)?
+    let wrote: std.Result<(), std.sys.IoError> = try {
+        let had = std.sys.Fs.size(fd)?
+        try { std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())? } catch { e => { try { std.sys.Fs.truncate(fd, had)? } catch { _ => {} }; fail e } }
+        .Ok(())
+    } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}

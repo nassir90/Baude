@@ -1,0 +1,128 @@
+/// What an @name on a page is, or a name in a chat read or in Meta's replies, in a card under the pointer while it rests there: its
+/// row in @'s list, and under it its kind and its full place. One of a chat's can go in the notes.
+namespace views.record
+
+struct NameCard { name: client.Name, x: f32, y: f32, chat: bool = false }
+
+const CARD_W: f32 = 390.0
+/// Before it comes, and how long it stays once the pointer has left the name.
+const CARD_MS: u64 = 300
+const CARD_LINGER: u64 = 350
+/// The row with To notes under one of a chat's.
+const CARD_FOOT: f32 = 34.0
+
+/// The pointer moved on the page, or something was pressed or typed there.
+fn hover_name(mut s: views.Model, at: views.At, ev: ui.InputEvent) {
+    let k = s.seat(at)
+    let same = "record.card${at.window}.${at.pane}"
+    if !(ev.kind is .Move | .Leave) {
+        if ev.kind is .Down { .. } | .Key { .. } | .Text { .. } | .Wheel { .. } { s.not_later(same); if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None; s.touch(.Record) } }
+        return
+    }
+    // (a move is only heard as the pointer comes on to something to press, or off it)
+    let under = if ev.kind is .Move { s.seats[k].record.sheet.name_under(views.memory.page_look(s), ev.x, ev.y) } else { Option<str>.None }
+    if under is .Some(name) {
+        if s.seats[k].record.card is .Some(c) { if c.name.surface.lower() == name.lower() { s.not_later(same); return } }
+        s.later(at, CARD_MS, .Record(.Card(name, ev.x, ev.y)), same)
+    } else if s.seats[k].record.card is .Some(_) { s.later(at, CARD_LINGER, .Record(.Uncard), same) } else { s.not_later(same) }
+}
+
+fn card_of(mut s: views.Model, at: views.At, name: str, x: f32, y: f32) {
+    let k = s.seat(at)
+    let page = s.here(at)
+    let notes = page.area is .Record && page.what == "page"
+    s.seats[k].record.card = if what_is(s, at, name) is .Some(n) { .Some(NameCard { name: n.clone(), x, y, chat: !notes }) } else { .None }
+    s.touch(.Record)
+}
+
+/// What has that name: the chat's own that it's in, a notebook, a page, a chat, or one of the read chat's folder.
+fn what_is(s: views.Model, at: views.At, name: str) -> Option<client.Name> {
+    let page = s.here(at)
+    if !(page.area is .Record && page.what == "page") {
+        let c = s.seats[s.seat(at)].chat
+        if views.signal.name_in(s, c.host, c.chat, name) is .Some(n) { return .Some(n.clone()) }
+    }
+    let low = name.lower()
+    for n in things(s, at, "").names { if n.surface.lower() == low { return .Some(n.clone()) } }
+    .None
+}
+
+/// The pointer moved in a chat's replies, or something else was done there (`moved` is false).
+pub fn over_name(mut s: views.Model, at: views.At, moved: bool) {
+    let k = s.seat(at)
+    let same = "record.card${at.window}.${at.pane}"
+    let (url, x, y) = s.seats[k].chat.page.pointed()
+    let name = views.signal.linked(url)
+    if !moved {
+        s.not_later(same)
+        s.seats[k].record.over = name.clone()
+        if s.seats[k].record.card is .Some(_) { s.seats[k].record.card = .None; s.touch(.Record); s.touch(.Chat) }
+        return
+    }
+    if name == s.seats[k].record.over { return }
+    s.seats[k].record.over = name.clone()
+    let up = if s.seats[k].record.card is .Some(c) { c.name.surface.clone() } else { "" }
+    if name == "" { if up != "" { s.later(at, CARD_LINGER, .Record(.Uncard), same) } else { s.not_later(same) } }
+    else if name == up { s.not_later(same) }
+    else { s.later(at, CARD_MS, .Record(.Card(name, x, y)), same) }
+}
+
+/// A name pressed in a chat's replies: opened where there's somewhere to go, else what it is is said, to put in the notes.
+pub fn press_name(mut s: views.Model, at: views.At, name: str) {
+    if views.signal.opens(mut s, at, name) || go_to_name(mut s, at, name, false) { return }
+    let n = what_is(s, at, name) ?? client.Name { surface: name.clone() }
+    let url = client.hub_page(if n.canonical != "" { n.canonical.clone() } else { n.surface.clone() })
+    if url != "" { s.app.call(.Record, "url", .Url, url); return }
+    s.toast(at, card_line(n), TO_NOTES, .Some(msg(at, .ToNotes(name.clone()))), 6000)
+}
+
+const TO_NOTES: str = "To notes"
+
+/// "- @name: " at the end of the page of notes shown (Home if none), the caret after it to say what it means.
+fn to_notes(mut s: views.Model, at: views.At, name: str) {
+    let k = s.seat(at)
+    s.seats[k].record.card = .None
+    s.touch(.Chat)
+    let .Some(i) = here(s) else { return }
+    let last = s.areas.record.store.notebooks[i].page.clone()
+    let page = if last != "" && s.areas.record.store.notebooks[i].has(last) { last } else { record.HOME.clone() }
+    let text = s.areas.record.store.notebooks[i].text(page)
+    if text != "" && !text.ends_with("\n") { text.push("\n") }
+    text.push("- ${client.mention_text(name)}: ")
+    s.areas.record.store.notebooks[i].write(page, text)
+    s.areas.record.turn += 1
+    s.areas.record.end_of = page.clone()
+    open_page(mut s, at, page)
+}
+
+/// The pointer's on the card, or left it.
+fn on_card(mut s: views.Model, at: views.At, on: bool) {
+    let same = "record.card${at.window}.${at.pane}"
+    if on { s.not_later(same) } else { s.later(at, CARD_LINGER, .Record(.Uncard), same) }
+}
+
+pub fn draw_card(s: views.Model, at: views.At, wide: f32, high: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let r = s.seats[s.seat(at)].record
+    let .Some(c) = r.card else { return }
+    let about = if c.name.what != "" { c.name.what.clone() } else { match c.name.kind { "page" => "Page", "notebook" => "Notebook", _ => "" } }
+    if c.name.tip != "" { about = if about == "" { c.name.tip.clone() } else { "${about} · ${c.name.tip}" } }
+    let w = std.num.min<f32>(CARD_W, wide - 16.0)
+    let h = views.palette.ROW + 8.0 + if c.chat { CARD_FOOT } else if about == "" { 0.0 } else { l.line(kit.TEXT) + 4.0 }
+    let left = std.num.max<f32>(std.num.min<f32>(c.x, wide - w - 8.0), 8.0)
+    let top = std.num.max<f32>(if c.y + 14.0 + h + 8.0 <= high { c.y + 14.0 } else { c.y - 14.0 - h }, 0.0)
+    let plate = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: look.RADIUS_POPOVER, clip_children: true })
+    v.stack("card", ui.Box { w: .Fixed(left + w), h: .Fixed(top + h), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        kit.shadow(l, mut v, w, h, look.RADIUS_POPOVER, false)
+        v.col("plate", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 2.0, pad: ui.Insets.all(4.0), style: plate }) { mut v =>
+            views.palette.name_row(l, s.kit, mut v, 0, c.name, [], false, w - 8.0, msg(at, .Named(c.name.surface.clone())))
+            if c.chat {
+                v.row("foot", ui.Box { w: .Fixed(w - 8.0), h: .Fixed(CARD_FOOT - 2.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                    v.row("room", ui.Box { w: .Fill }) { mut v => kit.line(l, mut v, "text", about, kit.TEXT, kit.dim(l), w - 120.0) }
+                    kit.button(l, s.kit, mut v, "notes", kit.Button { label: TO_NOTES, small: true }, msg(at, .ToNotes(c.name.surface.clone())))
+                }
+            } else if about != "" { v.row("about", ui.Box { h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => kit.line(l, mut v, "text", about, kit.TEXT, kit.dim(l), w - 20.0) } }
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<views.Msg> { match ev.kind { .Move => .Send(msg(at, .OnCard(true))), .Leave => .Send(msg(at, .OnCard(false))), _ => .Pass } })
+    }
+}

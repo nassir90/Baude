@@ -1,0 +1,552 @@
+/// The names in a reply worth looking up: which words are one, what each may be by its shape, and which are never links.
+/// Rust's `signal/names.rs`. Nothing here asks anybody anything.
+namespace client.signal
+
+const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+const CODE_ENDS: str = " py pyi ts tsx js jsx mjs cjs rs go java kt rb sh bash yaml yml toml json md css scss html sql tf tsl tsp mmd svg ini cfg conf blood "
+const MORE_ENDS: str = " lock txt log csv png jpg jpeg gif webp pdf xml tpl j2 mako dockerfile env example sample bak "
+
+fn small(b: u8) -> bool { b >= 97 && b <= 122 }
+fn large(b: u8) -> bool { b >= 65 && b <= 90 }
+fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+fn letter(b: u8) -> bool { small(b) || large(b) }
+/// A letter, a digit or _; anything past ASCII is taken for a letter.
+fn wordy(b: u8) -> bool { letter(b) || digit(b) || b == 95 || b >= 128 }
+fn hex(b: u8) -> bool { digit(b) || b >= 97 && b <= 102 }
+/// One of a few bytes.
+fn among(b: u8, of: str) -> bool { for i in 0..of.len { if of.byte(i) == b { return true } }; false }
+
+fn all_of(t: str, from: u64, to: u64, is: |u8| -> bool) -> bool { for i in from..to { if !is(t.byte(i)) { return false } }; true }
+fn any_of(t: str, is: |u8| -> bool) -> bool { for i in 0..t.len { if is(t.byte(i)) { return true } }; false }
+
+/// Where a run of such bytes from `at` ends.
+fn run_of(t: str, at: u64, is: |u8| -> bool) -> u64 { let i = at; while i < t.len && is(t.byte(i)) { i += 1 }; i }
+
+/// Where an identifier that starts at `at` ends; `at` itself when none does.
+fn word_end(t: str, at: u64) -> u64 { if at < t.len && (letter(t.byte(at)) || t.byte(at) == 95) { run_of(t, at, wordy) } else { at } }
+
+fn is_word(t: str) -> bool { t != "" && word_end(t, 0) == t.len }
+/// a.b.c, each an identifier.
+fn is_dotted(t: str) -> bool { t != "" && t.split(".").all(|p| is_word(p)) }
+
+/// "…" or "..." at the end taken off.
+fn without_dots(t: str) -> str { if t.ends_with("…") { t[0..t.len - 3].clone() } else if t.ends_with("...") { t[0..t.len - 3].clone() } else { t.clone() } }
+
+/// The one spelling of a name as it's written: trimmed, its spaces one, a hash cut short without its dots.
+pub fn name_key(text: str) -> str {
+    let t = std.text.join(text.split_whitespace(), " ")
+    let bare = without_dots(t)
+    if bare.len < t.len && bare.len >= 7 && all_of(bare, bare.len - 7, bare.len, hex) { bare } else { t }
+}
+
+/// A commit's hash as people write one: 7 to 12 of its digits, or all of them, letters and numbers both.
+pub fn hashlike(t: str) -> bool {
+    (t.len >= 7 && t.len <= 12 || t.len == 40 || t.len == 64) && all_of(t, 0, t.len, hex) && any_of(t, small) && any_of(t, digit)
+}
+
+/// a..b or a...b, as git writes a range of commits.
+pub fn commit_range(t: str) -> Option<(str, str)> {
+    let at = std.text.find_sub_in(t, 0, t.len, "..")?
+    let to = if at + 2 < t.len && t.byte(at + 2) == 46 { at + 3 } else { at + 2 }
+    let (a, b) = (t[0..at].clone(), t[to..t.len].clone())
+    if hashlike(a) && hashlike(b) { .Some((move a, move b)) } else { .None }
+}
+
+/// The part before a call's brackets, and whether there was a call at the end. None if the brackets don't match.
+fn called(t: str) -> (str, bool) {
+    if !t.ends_with(")") { return (t.clone(), false) }
+    let open = t.len - 1
+    while open > 0 && t.byte(open - 1) != 40 && t.byte(open - 1) != 41 { open -= 1 }
+    if open == 0 || t.byte(open - 1) != 40 { return (t.clone(), false) }
+    (t[0..open - 1].clone(), true)
+}
+
+/// Without its [0]s and [*]s.
+fn without_indexes(t: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < t.len {
+        if t.byte(i) == 91 {
+            let end = std.text.find_byte_in(t, i, t.len, 93)
+            if end < t.len { out.push(t[from..i]); from = end + 1; i = end }
+        }
+        i += 1
+    }
+    out.push(t[from..t.len])
+    out
+}
+
+/// Whether it looks like code: a call, a dotted name, snake_case, camelCase, or two words as one in PascalCase.
+pub fn symbolish(t: str) -> bool {
+    let (head, call) = called(t)
+    if head == "" || t.contains(" ") && !call { return false }
+    let name = without_indexes(head)
+    if !is_dotted(name) { return false }
+    if call || name.contains(".") { return true }
+    let from: u64 = 0
+    while from < name.len && name.byte(from) == 95 { from += 1 }
+    if from > 0 && from < name.len && small(name.byte(from)) { return true }
+    for i in 1..name.len - 1 { if name.byte(i) == 95 && (small(name.byte(i - 1)) || digit(name.byte(i - 1))) { return true } }
+    if name.contains("_") { return false }
+    let first = run_of(name, 1, |b| small(b) || digit(b))
+    if small(name.byte(0)) { let end = run_of(name, 0, small); return end < name.len && large(name.byte(end)) }
+    large(name.byte(0)) && first > 1 && first < name.len && large(name.byte(first))
+}
+
+@derive(Copy, Eq)
+pub enum Span { One, Shape, Pair, Query, Excerpt }
+
+/// What a piece of code between backticks is when it's more than one name: {a, b}, key: value, ?a=b, or some code.
+pub fn span_of(said: str) -> Span {
+    let t = name_key(said)
+    if symbolish(t) { return .One }
+    if is_shape(t) { return .Shape }
+    if std.text.find_sub_in(t, 0, t.len, ": ") is .Some(at) {
+        let given = t[at + 2..t.len].clone()
+        let (key, value) = (t[0..at].clone(), std.text.trim_matches(given, "\"'").trim())
+        if is_dotted(key) && (small(key.byte(0)) || key.byte(0) == 95) && value != "" && all_of(value, 0, value.len, |b| wordy(b) || b == 46 || b == 45) {
+            let low = value.lower()
+            let plain = low == "true" || low == "false" || low == "null" || low == "none" || low == "yes" || low == "no"
+            let two = false
+            for i in 1..value.len { if letter(value.byte(i)) && letter(value.byte(i - 1)) { two = true } }
+            return if two && !plain || value.len >= 3 && all_of(value, 0, value.len, digit) { .Pair } else { .One }
+        }
+    }
+    if t.starts_with("?") && t.contains("=") && !t.contains(" ") { let rest = t[1..t.len].clone(); if rest.split("&").all(|p| p.contains("=") && word_end(p, 0) > 0) { return .Query } }
+    let words: u64 = 0
+    let near = false
+    for i in 0..t.len { if wordy(t.byte(i)) { words += 1; if i > 0 && wordy(t.byte(i - 1)) && !digit(t.byte(i - 1)) { near = true } } }
+    let marked = any_of(t, |b| among(b, "=[\"'(")) || t.contains("->")
+    if near && marked && words >= 3 && !t.contains("://") && !t.starts_with("-") && !t.starts_with("$") && method_of(t) == "" { .Excerpt } else { .One }
+}
+
+/// name: {a, b?, …}, or [{…}]: at least two names in it.
+fn is_shape(t: str) -> bool {
+    let open = std.text.find_byte_in(t, 0, t.len, 123)
+    if open == t.len || !(t.ends_with("}") || t.ends_with("}]")) { return false }
+    let head = t[0..open].trim()
+    if head.ends_with("[") { head = head[0..head.len - 1].trim() }
+    if head != "" {
+        if !(head.ends_with(":") || head.ends_with("=")) || !is_dotted(head[0..head.len - 1].trim()) { return false }
+    }
+    let close = t.len - (if t.ends_with("]") { 2 } else { 1 })
+    if close <= open { return false }
+    let names: u64 = 0
+    let inside = t[open + 1..close].clone()
+    for p in inside.split(",") {
+        let w = p.trim()
+        if w == "…" || w == "..." { continue }
+        if w.ends_with("?") { w = w[0..w.len - 1].clone() }
+        if !is_word(w) { return false }
+        names += 1
+    }
+    names >= 2
+}
+
+/// Its HTTP method, when it starts with one and a space: "" if not.
+fn method_of(t: str) -> str {
+    let end = run_of(t, 0, large)
+    if end >= 3 && end < t.len && t.byte(end) == 32 { for m in METHODS { if m == t[0..end] { return m.clone() } } }
+    ""
+}
+
+/// Kubernetes' kinds, by their names and kubectl's short ones.
+const KUBE: [(str, str); 25] = [
+    ("Pod", " po pod pods "), ("Deployment", " deploy deployment deployments "), ("Service", " svc service services "),
+    ("StatefulSet", " sts statefulset statefulsets "), ("DaemonSet", " ds daemonset daemonsets "), ("ReplicaSet", " rs replicaset replicasets "),
+    ("Job", " job jobs "), ("CronJob", " cj cronjob cronjobs "), ("ConfigMap", " cm configmap configmaps "), ("Secret", " secret secrets "),
+    ("Ingress", " ing ingress ingresses "), ("Namespace", " ns namespace namespaces "), ("ServiceAccount", " sa serviceaccount serviceaccounts "),
+    ("PersistentVolumeClaim", " pvc persistentvolumeclaim persistentvolumeclaims "), ("HorizontalPodAutoscaler", " hpa horizontalpodautoscaler horizontalpodautoscalers "),
+    ("NetworkPolicy", " netpol networkpolicy networkpolicies "), ("Role", " role roles "), ("RoleBinding", " rolebinding rolebindings "),
+    ("ClusterRole", " clusterrole clusterroles "), ("StorageClass", " sc storageclass storageclasses "), ("Rollout", " rollout rollouts "),
+    ("Certificate", " cert certificate certificates "), ("HTTPRoute", " httproute httproutes "), ("Gateway", " gateway gateways "), ("CustomResourceDefinition", " crd crds ")
+]
+
+pub fn kube_kind(word: str) -> str {
+    let w = " ${word.lower()} "
+    for (kind, said) in KUBE { if said.contains(w) { return kind.clone() } }
+    ""
+}
+
+fn is_kube_name(t: str) -> bool {
+    t != "" && t.len <= 253 && all_of(t, 0, t.len, |b| small(b) || digit(b) || b == 46 || b == 45) && !among(t.byte(0), ".-") && !among(t.byte(t.len - 1), ".-")
+}
+
+pub enum Kube { No, Object { kind: str, name: str }, Name { name: str }, Values { path: str }, Field { path: str }, Context { arn: str } }
+
+fn is_key(t: str) -> bool { t != "" && (letter(t.byte(0)) || t.byte(0) == 95) && all_of(t, 1, t.len, |b| wordy(b) || b == 45) }
+
+/// A name written as Kubernetes is talked about.
+pub fn kube_name(said: str) -> Kube {
+    let t = name_key(said)
+    let v = std.text.trim_matches(t, "{}- ").trim()
+    if v.starts_with("$.") { v = v[1..v.len].clone() }
+    if v.starts_with(".Values.") { let path = v[8..v.len].clone(); if path.split(".").all(|p| is_key(p)) { return .Values { path: path.clone() } } }
+    let f = if t.starts_with(".") { t[1..t.len].clone() } else { t.clone() }
+    if (f.starts_with("spec.") || f.starts_with("metadata.")) && without_indexes(f).split(".").all(|p| is_key(p)) { return .Field { path: without_indexes(f) } }
+    if t.starts_with("arn:aws:eks:") && t.contains(":cluster/") && !t.contains(" ") { return .Context { arn: t } }
+    let slash = std.text.find_byte_in(t, 0, t.len, 47)
+    if slash > 0 && slash < t.len && is_kube_name(t[slash + 1..t.len]) && ending_of(t) == "" {
+        let word = t[0..run_of(t, 0, |b| letter(b) || digit(b))]
+        if word.len == slash || word.len < slash && t.byte(word.len) == 46 { let kind = kube_kind(word); if kind != "" { return .Object { kind, name: t[slash + 1..t.len].clone() } } }
+    }
+    if t.len >= 4 && t.len <= 63 && t.contains("-") && any_of(t, small) && !is_uuid(t) && t.split("-").all(|p| p != "" && all_of(p, 0, p.len, |b| small(b) || digit(b))) { return .Name { name: t } }
+    .No
+}
+
+fn is_uuid(t: str) -> bool { t.len == 36 && all_of(t, 0, t.len, |b| hex(b) || b == 45) && t.byte(8) == 45 && t.byte(13) == 45 }
+
+/// A file's ending where it's one of those looked for, in small letters: "" for any other.
+fn ending_of(path: str) -> str {
+    let at = path.len
+    while at > 0 && path.byte(at - 1) != 46 && path.byte(at - 1) != 47 { at -= 1 }
+    if at < 2 || path.byte(at - 1) != 46 { return "" }
+    let end = path[at..path.len].lower()
+    if CODE_ENDS.contains(" ${end} ") || MORE_ENDS.contains(" ${end} ") { end } else { "" }
+}
+
+fn is_code_file(path: str) -> bool { let end = ending_of(path); end != "" && CODE_ENDS.contains(" ${end} ") }
+
+pub enum Ran { No, File { path: str }, Module { path: str }, Flag { flag: str }, Script { name: str } }
+
+fn is_flag(t: str) -> bool { t.len > 2 && t.starts_with("--") && letter(t.byte(2)) && all_of(t, 3, t.len, |b| wordy(b) || b == 45) }
+
+/// A command as replies write one, where it runs something that can be found: a file, a module, a flag, a package's script.
+pub fn command_of(said: str) -> Ran {
+    let t = name_key(said)
+    let words: Vec<str> = t.split_whitespace()
+    while words.len() > 0 {
+        let eq = std.text.find_byte_in(words[0], 0, words[0].len, 61)
+        if eq == 0 || eq == words[0].len || !all_of(words[0], 0, eq, |b| large(b) || digit(b) || b == 95) { break }
+        let _ = words.try_remove(0)
+    }
+    if words.len() < 2 || t.len > 160 || !all_of(words[0], 0, words[0].len, |b| wordy(b) || among(b, "./~-")) { return .No }
+    if is_flag(words[0]) && words.len() == 2 { return .Flag { flag: words[0].clone() } }
+    for i in 1..words.len() - 1 {
+        if words[i] == "-m" && last_name(words[i - 1]).starts_with("python") && is_dotted(words[i + 1]) { return .Module { path: "${words[i + 1].replace(".", "/")}.py" } }
+    }
+    for w in words {
+        if w.starts_with("-") || any_of(w, |b| among(b, "<$*")) || w.contains("://") { continue }
+        let eq = std.text.find_byte_in(w, 0, w.len, 61)
+        let p = std.text.trim_matches(if eq < w.len { w[eq + 1..w.len].clone() } else { w.clone() }, "\"'")
+        if is_code_file(p) && all_of(p, 0, p.len, |b| wordy(b) || among(b, "./~@+-")) { return .File { path: p } }
+    }
+    if (words[0] == "npm" || words[0] == "pnpm" || words[0] == "yarn") && (words.len() == 2 || words.len() == 3 && words[1] == "run") { return .Script { name: words[words.len() - 1].clone() } }
+    if small(words[0].byte(0)) {
+        for i in 1..words.len() { let f = words[i][0..std.text.find_byte_in(words[i], 0, words[i].len, 61)]; if is_flag(f) { return .Flag { flag: f.clone() } } }
+    }
+    .No
+}
+
+/// What's after a path's last slash.
+pub fn last_name(path: str) -> str { let at = path.len; while at > 0 && path.byte(at - 1) != 47 { at -= 1 }; path[at..path.len].clone() }
+/// What's before it, "" for none.
+pub fn folder_of(path: str) -> str { let at = path.len; while at > 0 && path.byte(at - 1) != 47 { at -= 1 }; if at == 0 { "" } else { path[0..at - 1].clone() } }
+
+/// `a.rs:12` or `a.rs:12:3`: the path, and the line ("" for none).
+pub fn at_line(said: str) -> (str, i64) {
+    let (path, line): (str, i64) = (said.clone(), 0)
+    for _ in 0..2 {
+        let cut = path.len
+        while cut > 0 && digit(path.byte(cut - 1)) { cut -= 1 }
+        if cut == path.len || cut < 2 || path.byte(cut - 1) != 58 { break }
+        line = std.text.parse_i64(path[cut..path.len]) catch { _ => 0 }
+        path = path[0..cut - 1].clone()
+    }
+    (move path, line)
+}
+
+fn in_route(b: u8) -> bool { wordy(b) || among(b, "./{}<>:~*-") }
+
+fn is_route(t: str) -> bool {
+    if method_of(t) != "" { let p = t[method_of(t).len + 1..t.len].trim(); return (p.starts_with("/") || p.starts_with("…/") || p.starts_with(".../")) && !p.contains(" ") }
+    if t.contains(" ") { return false }
+    if t.starts_with("…/") || t.starts_with(".../") { return t.len > 4 && all_of(t, 3, t.len, in_route) }
+    if !t.starts_with("/") { return false }
+    let bare = without_dots(t)
+    let end = std.text.find_byte_in(bare, 1, bare.len, 47)
+    let first = bare[1..end]
+    let known = first == "api" || first == "private" || first == "internal" || first == "auth" || first.starts_with("__") || first.len > 1 && first.byte(0) == 118 && all_of(first, 1, first.len, digit)
+    known && all_of(bare, end, bare.len, in_route)
+}
+
+fn is_env(t: str) -> bool { t.contains("_") && large(t.byte(0)) && !t.ends_with("_") && !t.contains("__") && all_of(t, 0, t.len, |b| large(b) || digit(b) || b == 95) }
+
+/// owner/name#12, #12, PR #12, pull request #12.
+fn is_pull(t: str) -> bool {
+    let at = std.text.find_byte_in(t, 0, t.len, 35)
+    if at + 1 >= t.len || !all_of(t, at + 1, t.len, digit) { return false }
+    let head = t[0..at].trim().lower()
+    head == "" || head == "pr" || head == "pull request" || std.text.count(head, "/") == 1 && !head.starts_with("/") && !head.ends_with("/") && all_of(head, 0, head.len, |b| wordy(b) || among(b, "./-"))
+}
+
+/// What a name may be by its shape, "" if it doesn't look like one: a guess that looking it up settles.
+pub fn kind_of(text: str) -> str {
+    let t = name_key(text)
+    if t == "" || t.len > 200 { return "" }
+    if is_route(t) { return "route" }
+    if hashlike(t) || commit_range(t) is .Some(_) { return "commit" }
+    if is_env(t) { return "env" }
+    if is_pull(t) { return "pr" }
+    if is_flag(t) { return "cli" }
+    match kube_name(t) { .No => {}, .Values { .. } | .Field { .. } => return "config", _ => return "k8s" }
+    if t.contains(" ") {
+        let first = last_name(t.split_whitespace()[0])
+        let runs = !(command_of(t) is .No)
+        if first == "kubectl" || first == "kubectx" || first == "oc" || first == "helm" { return if runs { "cli" } else { "" } }
+        return if t.contains("(") && symbolish(t) || span_of(t) != .One { "symbol" } else if runs { "cli" } else { "" }
+    }
+    let (path, _) = at_line(t)
+    if path.starts_with("@") { return "" }
+    if path.contains("/") {
+        if !all_of(path, 0, path.len, |b| wordy(b) || among(b, ".@+~/-")) { return "" }
+        let dotted = last_name(path).contains(".")
+        return if !path.ends_with("/") && !among(path.byte(0), "/~.") && !dotted { "branch" } else { "file" }
+    }
+    if ending_of(path) != "" && all_of(path, 0, path.len, |b| wordy(b) || among(b, ".@+-")) { return "file" }
+    if symbolish(t) || span_of(t) != .One { "symbol" } else { "" }
+}
+
+/// Linked only once it's found: some code, a command or a flag, a bare name-with-dashes.
+pub fn quiet(surface: str) -> bool { span_of(surface) == .Excerpt || kind_of(surface) == "cli" || kube_name(surface) is .Name { .. } }
+
+const CLOUDS: [str; 41] = [
+    "cloudflare", "vercel", "netlify", "supabase", "firebase", "shopify", "aws", "amazon web services", "gcp", "google cloud", "google cloud platform", "azure", "microsoft azure",
+    "heroku", "digitalocean", "digital ocean", "fly.io", "linode", "akamai", "fastly", "hetzner", "ovh", "ovhcloud", "render.com", "railway.app", "planetscale", "upstash", "appwrite",
+    "auth0", "okta", "stripe", "twilio", "sendgrid", "mailgun", "sentry", "datadog", "new relic", "github pages", "oracle cloud", "ibm cloud", "alibaba cloud"
+]
+
+/// A cloud provider's name, or one and words after it (AWS Lambda): never a link. All in small letters it's as likely this code's own.
+pub fn cloud_provider(surface: str) -> bool {
+    let name = surface.trim()
+    let low = name.lower()
+    if name == low { return false }
+    loop {
+        for c in CLOUDS { if c == low { return true } }
+        if low == "backblaze" { return true }
+        let cut = low.len
+        while cut > 0 && low.byte(cut - 1) != 32 { cut -= 1 }
+        if cut == 0 { return false }
+        low = low[0..cut - 1].clone()
+    }
+}
+
+const TOOLS: str = " Agent Task Bash BashOutput Edit MultiEdit Write Read Glob Grep LS NotebookEdit NotebookRead WebFetch WebSearch TodoWrite ExitPlanMode KillShell KillBash Skill SlashCommand AskUserQuestion ListMcpResourcesTool ReadMcpResourceTool TaskOutput TaskStop "
+pub fn is_tool(name: str) -> bool { !name.contains(" ") && (TOOLS.contains(" ${name} ") || name.starts_with("mcp__")) }
+
+/// Claude Code's own kinds of subagent.
+pub const BUILT_IN: [(str, str); 5] = [
+    ("general-purpose", "researches, searches and runs multi-step tasks (all tools)"), ("Explore", "searches a codebase fast, read-only"),
+    ("Plan", "designs an implementation plan, read-only"), ("statusline-setup", "configures the status line"), ("output-style-setup", "creates an output style")
+]
+
+/// Whether "tool" is said right beside it.
+fn by_tool(before: str, after: str) -> bool {
+    let b = before[before.floor_char_boundary(before.len - std.num.min<u64>(before.len, 40))..before.len].lower()
+    let a = after[0..after.floor_char_boundary(std.num.min<u64>(after.len, 40))].lower()
+    has_word("${b} ${a}", "tool") || has_word("${b} ${a}", "tools")
+}
+
+fn has_word(t: str, w: str) -> bool {
+    let from: u64 = 0
+    while std.text.find_sub_in(t, from, t.len, w) is .Some(i) {
+        if (i == 0 || !wordy(t.byte(i - 1))) && (i + w.len == t.len || !wordy(t.byte(i + w.len))) { return true }
+        from = i + 1
+    }
+    false
+}
+
+/// A name in backticks that's one of Claude Code's: "tool", "subagent", "skill", or "". A tool whose name is a plain word counts
+/// only with "tool" beside it.
+fn tool_kind(name: str, before: str, after: str, agents: Vec<str>, skills: Vec<str>) -> str {
+    if is_tool(name) {
+        if large(name.byte(0)) && name.len > 1 && all_of(name, 1, name.len, small) { return if by_tool(before, after) { "tool" } else { "" } }
+        return "tool"
+    }
+    let own = false
+    for (n, _) in BUILT_IN { if n == name { own = true } }
+    if (own || agents.any(|a| a == name)) && (!own || name.contains("-")) { return "subagent" }
+    if skills.any(|x| x == name) && (name.contains("-") || name.contains(":")) { "skill" } else { "" }
+}
+
+const HINTS: str = " Deployment StatefulSet DaemonSet CronJob Job Service Ingress ConfigMap Secret Pod Namespace HelmRelease Rollout pod deployment service namespace context "
+
+/// A word beside a name as a kind of object's: "" for any other.
+fn hinted(w: str) -> str {
+    let one = if w.ends_with("s") && !HINTS.contains(" ${w} ") { w[0..w.len - 1].clone() } else { w.clone() }
+    if one == "" || !HINTS.contains(" ${one} ") { return "" }
+    if one == "context" { return one }
+    let kind = kube_kind(one)
+    if kind == "" { one } else { kind }
+}
+
+/// The kind a reply gives a name: "the `x` Deployment", "Service `x`", "the `staging` context". "" for none.
+fn kube_hint(before: str, after: str) -> str {
+    if after.len > 1 && after.byte(0) == 32 { let w = after.trim_start(); let near = w[0..run_of(w, 0, letter)].clone(); let hint = hinted(near); if hint != "" { return hint } }
+    if !before.ends_with(" ") { return "" }
+    let b = before.trim_end()
+    let from = b.len
+    while from > 0 && letter(b.byte(from - 1)) { from -= 1 }
+    let last = b[from..b.len].clone()
+    hinted(last)
+}
+
+/// A name found in a reply. `strong`: shown before it's found.
+pub struct Candidate { pub surface: str, pub kind: str, pub strong: bool, pub hint: str = "" }
+
+/// A stretch of a reply outside its code blocks: some prose, or what's between two backticks.
+pub struct Stretch { pub from: u64, pub to: u64, pub code: bool }
+
+/// A reply's stretches, line by line; `blocks` gets where its code blocks' lines are.
+pub fn stretches(text: str, mut blocks: Vec<(u64, u64)>) -> Vec<Stretch> {
+    let out: Vec<Stretch> = []
+    let at: u64 = 0
+    let fenced = false
+    while at < text.len {
+        let end = std.text.find_byte_in(text, at, text.len, 10)
+        let line = text[at..end].trim_start()
+        if line.starts_with("```") || line.starts_with("~~~") { fenced = !fenced; at = end + 1; continue }
+        if fenced { blocks.push((at, end)); at = end + 1; continue }
+        let from = at
+        while from < end {
+            let open = std.text.find_byte_in(text, from, end, 96)
+            let shut = if open < end { std.text.find_byte_in(text, open + 1, end, 96) } else { end }
+            if open >= end || shut >= end { out.push(Stretch { from, to: end, code: false }); break }
+            if shut == open + 1 { out.push(Stretch { from, to: shut + 1, code: false }); from = shut + 1; continue }
+            if open > from { out.push(Stretch { from, to: open, code: false }) }
+            out.push(Stretch { from: open + 1, to: shut, code: true })
+            from = shut + 1
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// Whether a name can end at `to`.
+fn ends(t: str, to: u64) -> bool { to >= t.len || !(wordy(t.byte(to)) || t.byte(to) == 47 || t.byte(to) == 45) }
+
+/// Where the plain name that starts at `i` ends and what kind it is: shapes that are rarely ordinary words. `i` when none does.
+fn plain_at(t: str, i: u64) -> (u64, str) {
+    let b = t.byte(i)
+    // a call: name() or a.name()
+    let e = word_end(t, i)
+    if e > i {
+        while e + 1 < t.len && t.byte(e) == 46 && word_end(t, e + 1) > e + 1 { e = word_end(t, e + 1) }
+        if e + 1 < t.len && t.byte(e) == 40 && t.byte(e + 1) == 41 && ends(t, e + 2) { return (e + 2, "symbol") }
+    }
+    if large(b) {
+        let m = run_of(t, i, large)
+        if m < t.len && t.byte(m) == 32 && METHODS.any(|x| x == t[i..m]) {
+            let p = run_of(t, m, |c| c == 32)
+            let q = if std.text.matches_at(t, p, "…") { p + 3 } else if std.text.matches_at(t, p, "...") { p + 3 } else { p }
+            if q < t.len && t.byte(q) == 47 {
+                let end = run_of(t, q, in_route)
+                while end > q + 1 && !(wordy(t.byte(end - 1)) || among(t.byte(end - 1), "}>*-")) { end -= 1 }
+                if end > q + 1 && ends(t, end) { return (end, "route") }
+            }
+        }
+        let env = run_of(t, i, |c| large(c) || digit(c) || c == 95)
+        if ends(t, env) && is_env(t[i..env]) { return (env, "env") }
+    }
+    for head in ["PR #", "pull request #"] { if std.text.matches_at(t, i, head) { let end = run_of(t, i + head.len, digit); if end > i + head.len && ends(t, end) { return (end, "pr") } } }
+    if hex(b) { let end = run_of(t, i, hex); if ends(t, end) && hashlike(t[i..end]) { return (end, "commit") } }
+    let end = run_of(t, i, |c| wordy(c) || among(c, ".@+/-"))
+    if end < t.len && t.byte(end) == 35 && digit(if end + 1 < t.len { t.byte(end + 1) } else { 0 }) {
+        let to = run_of(t, end + 1, digit)
+        if ends(t, to) && std.text.count(t[i..end], "/") == 1 && is_pull(t[i..to]) { return (to, "pr") }
+    }
+    while end > i && t.byte(end - 1) == 46 { end -= 1 }
+    if end > i && is_code_file(t[i..end]) && !last_name(t[i..end]).starts_with(".") {
+        for _ in 0..2 { if end + 1 < t.len && t.byte(end) == 58 && digit(t.byte(end + 1)) { end = run_of(t, end + 1, digit) } }
+        if ends(t, end) { return (end, "file") }
+    }
+    (i, "")
+}
+
+/// Whether a name can start at `i`: nothing of another word, path or address right before it.
+fn starts(t: str, i: u64) -> bool { i == 0 || !(wordy(t.byte(i - 1)) || among(t.byte(i - 1), "/.@$-`")) }
+
+/// Past a Markdown link or a web address at `i`: `i` when there's neither.
+fn past_link(t: str, i: u64) -> u64 {
+    if t.byte(i) == 91 {
+        let shut = std.text.find_byte_in(t, i, t.len, 93)
+        if shut + 1 < t.len && t.byte(shut + 1) == 40 { let end = std.text.find_byte_in(t, shut, t.len, 41); if end < t.len { return end + 1 } }
+        return i
+    }
+    if t.byte(i) == 104 && (std.text.matches_at(t, i, "https://") || std.text.matches_at(t, i, "http://")) { return run_of(t, i, |b| b > 32) }
+    i
+}
+
+const STOP: str = " main master develop development dev staging stage production prod test tests testing default public private local remote origin upstream head data user users job jobs app apps api web www db docs doc src lib libs build dist bin config configs settings index vendor node_modules kube-system kube-public kube-node-lease read-only follow-up built-in real-time end-to-end e-mail re-run set-up sign-in sign-up log-in opt-in opt-out up-to-date top-level one-off well-known long-running self-hosted open-source third-party back-end front-end server-side client-side e.g i.e "
+
+/// Distinctive enough to be a link wherever it's written.
+pub fn distinctive(name: str) -> bool {
+    if name.len < 4 || name.starts_with("_") || !any_of(name, |b| digit(b) || among(b, "-_./")) || STOP.contains(" ${name.lower()} ") { return false }
+    let from: u64 = if name.byte(0) == 118 { 1 } else { 0 }
+    // (a version, a time, a date)
+    !(all_of(name, from, name.len - 1, |b| digit(b) || among(b, ".:/-")) && wordy(name.byte(name.len - 1)))
+}
+
+/// Whether a name is linked in prose, not only between backticks.
+pub fn in_prose(surface: str) -> bool { surface.contains(" ") || distinctive(surface) || surface.len > 3 && plain_at(surface, 0).0 == surface.len }
+
+/// Adds a name once; a stronger mention of it counts.
+fn put_name(mut out: Vec<Candidate>, mut seen: Map<str, u64>, c: Candidate) {
+    if cloud_provider(c.surface) { return }
+    if seen.get_cloned_str(c.surface) is .Some(k) { if c.strong { out[k].strong = true }; if c.hint != "" { out[k].hint = c.hint.clone(); out[k].kind = c.kind.clone() }; return }
+    seen.insert(c.surface.clone(), out.len())
+    out.push(c.clone())
+}
+
+/// The names in a reply worth looking up, in the order it says them. `has` gives the kind of a name the folder's catalogue has, or "".
+pub fn candidates(text: str, agents: Vec<str>, skills: Vec<str>, has: |str| -> str) -> Vec<Candidate> {
+    let out: Vec<Candidate> = []
+    let seen: Map<str, u64> = Map.new<str, u64>()
+    let blocks: Vec<(u64, u64)> = []
+    let parts = stretches(text, mut blocks)
+    for i in 0..parts.len() {
+        let p = parts[i]
+        let said = text[p.from..p.to].clone()
+        if p.code {
+            let before = if i > 0 && !parts[i - 1].code { text[parts[i - 1].from..parts[i - 1].to].clone() } else { "" }
+            let after = if i + 1 < parts.len() && !parts[i + 1].code { text[parts[i + 1].from..parts[i + 1].to].clone() } else { "" }
+            let key = name_key(said)
+            let tool = tool_kind(said, before, after, agents, skills)
+            let hint = if is_kube_name(said) { kube_hint(before, after) } else { "" }
+            let known = has(key)
+            let kind = kind_of(said)
+            if tool != "" { put_name(mut out, mut seen, Candidate { surface: said, kind: tool, strong: true }) }
+            else if hint != "" { put_name(mut out, mut seen, Candidate { surface: said, kind: "k8s", strong: hint != "context", hint }) }
+            else if known != "" && (kind == "" || kind == "symbol" || kind == "k8s" || kind == "branch") { put_name(mut out, mut seen, Candidate { surface: key, kind: known, strong: true }) }
+            else if kind != "" { put_name(mut out, mut seen, Candidate { surface: key, kind, strong: !quiet(said) }) }
+            else if said.len >= 7 && said.len <= 12 && all_of(said, 0, said.len, digit) { put_name(mut out, mut seen, Candidate { surface: said, kind: "commit", strong: false }) }
+            continue
+        }
+        let at: u64 = 0
+        while at < said.len {
+            let past = past_link(said, at)
+            if past > at { at = past; continue }
+            if !starts(said, at) || !(wordy(said.byte(at)) || among(said.byte(at), "@+-")) { at += 1; continue }
+            let (end, kind) = plain_at(said, at)
+            if end > at { put_name(mut out, mut seen, Candidate { surface: name_key(said[at..end]), kind, strong: false }); at = end; continue }
+            let e = run_of(said, at, |b| wordy(b) || among(b, ".@/-"))
+            while e > at && !wordy(said.byte(e - 1)) { e -= 1 }
+            if e == at { at += 1; continue }
+            let w = said[at..e].clone()
+            if e + 5 <= said.len && std.text.matches_at(said, e, " tool") && is_tool(w) && (e + 5 == said.len || !wordy(said.byte(e + 5))) { put_name(mut out, mut seen, Candidate { surface: "${w} tool", kind: "tool", strong: true }) }
+            else if distinctive(w) { let kind = has(w); if kind != "" { put_name(mut out, mut seen, Candidate { surface: w, kind, strong: true }) } }
+            at = e
+        }
+    }
+    // (in a code block only the routes)
+    for (from, to) in blocks {
+        let line = text[from..to].clone()
+        for i in 0..line.len {
+            if !large(line.byte(i)) || !starts(line, i) { continue }
+            let (end, kind) = plain_at(line, i)
+            if kind == "route" { put_name(mut out, mut seen, Candidate { surface: name_key(line[i..end]), kind, strong: false }) }
+        }
+    }
+    out
+}

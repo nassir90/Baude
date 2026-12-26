@@ -1,0 +1,111 @@
+/// What a kubectl failure means, from all it wrote: a title, why, and the command that mends it if one does.
+namespace daemon.machine
+
+pub struct KubeFault { pub title: str, pub why: str, pub fix: Option<str> = .None }
+
+/// How a context signs in, by the kubeconfig alone.
+pub struct KubeSignin { pub context: str = "", pub command: str = "", pub profile: str = "" }
+
+fn KubeFault.json(d: KubeFault, said: str) -> str {
+    let f = daemon.Fields.new()
+    f.text("title", d.title)
+    f.text("why", d.why)
+    f.opt_text("fix", d.fix)
+    f.text("said", said)
+    f.finish()
+}
+
+/// A log line without klog's head (E1028 09:57:43.663194    9199 memcache.go:381] ).
+fn without_klog(line: str) -> str {
+    let head = line.len > 6 && (line.byte(0) == 'E' || line.byte(0) == 'W' || line.byte(0) == 'I' || line.byte(0) == 'F') && digits_end(line, 1) == 5 && line.byte(5) == ' '
+    if !head { return line.clone() }
+    let .Some(end) = daemon.place_of(line, "] ") else { return line.clone() }
+    let w = daemon.words_of(line[0..end])
+    if w.len() == 4 && all_digits(w[2]) is .Some(_) && w[3].contains(":") { line[end + 2..line.len].clone() } else { line.clone() }
+}
+
+/// A line without the words it starts with, if it does.
+fn past(line: str, words: str) -> str { if line.starts_with(words) { line[words.len..line.len].clone() } else { line.clone() } }
+
+/// The first (or last) of the lines a pattern is in, whatever its letters' case.
+fn told_by(lines: Vec<str>, pattern: str, last: bool = false) -> Option<str> {
+    let m = try { regex.Matcher.compile("(?i)$pattern", budget: .Runtime)? } catch { _ => return .None }
+    let found: Option<str> = .None
+    for l in lines {
+        if (found is .Some(_) && !last) || !regex.is_match(m, l) { continue }
+        found = .Some(past(past(l, "aws: [ERROR]: "), "Unable to connect to the server: "))
+    }
+    found
+}
+
+/// The program named in "exec: executable NAME" where `after` follows it, "" for none.
+fn plugin_in(text: str, after: str) -> str {
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len, "exec: executable ") is .Some(i) {
+        at = i + 17
+        let end = at
+        while end < text.len && !space_at(text, end) { end += 1 }
+        if end > at && text[end..text.len].starts_with(after) { return text[at..end].clone() }
+    }
+    ""
+}
+
+pub fn kube_diagnose(said: str, signin: KubeSignin) -> KubeFault needs { std.sys.Env } {
+    let lines: Vec<str> = []
+    for l in daemon.splitlines(said) { let t = tidied(without_klog(l)); if t != "" && !lines.contains(t) { lines.push(t) } }
+    let text = std.text.join(lines, "\n")
+    if daemon.place_of(text, "The config profile (") is .Some(i) {
+        let from = i + 20
+        let end = byte_from(text, from, ')')
+        if end > from && text[end..text.len].starts_with(") could not be found") {
+            let profile = text[from..end].clone()
+            return KubeFault { title: words.kube.aws_profile_missing(profile), why: text[i..end + 20].clone(), fix: .Some("aws configure sso --profile $profile") }
+        }
+    }
+    let login = if signin.profile == "" { "aws sso login" } else { "aws sso login --profile ${signin.profile}" }
+    if told_by(lines, r#"Token has expired and refresh failed|SSO session .*(expired|invalid)|Error loading SSO Token|UnauthorizedSSOTokenError|sso.*expired"#) is .Some(why) { return KubeFault { title: words.kube.aws_expired(), why: why.clone(), fix: .Some(login) } }
+    if told_by(lines, r#"Unable to locate credentials|ExpiredToken|security token included in the request is (expired|invalid)"#) is .Some(why) { return KubeFault { title: words.kube.aws_no_credentials(), why: why.clone(), fix: .Some(login) } }
+    if told_by(lines, r#"Reauthentication|gcloud auth login|problem refreshing your current auth tokens"#) is .Some(why) {
+        return KubeFault { title: words.kube.gcloud_expired(), why: if daemon.last_place_of(why, " (err: ") is .Some(i) { why[i + 7..why.len].clone() } else { why.clone() }, fix: .Some("gcloud auth login") }
+    }
+    if told_by(lines, r#"AADSTS\d+|az login|kubelogin"#) is .Some(why) {
+        return KubeFault { title: words.kube.azure_expired(), why: if daemon.place_of(why, "AADSTS") is .Some(i) { why[i..why.len].clone() } else { why.clone() }, fix: .Some("az login") }
+    }
+    let missing = plugin_in(text, " not found")
+    if missing != "" { return KubeFault { title: words.kube.not_installed(missing), why: words.kube.not_on_path(missing, std.sys.Env.var("PATH") ?? "") } }
+    if told_by(lines, r#"cannot support interactive mode|standard input is not a terminal"#) is .Some(why) {
+        return KubeFault { title: words.kube.needs_terminal(), why: why.clone(), fix: if signin.context == "" { .None } else { .Some("kubectl --context ${signin.context} get namespaces") } }
+    }
+    if told_by(lines, r#"must be logged in to the server|provide credentials|\(Unauthorized\)"#, true) is .Some(why) {
+        return KubeFault { title: words.kube.credentials_refused(), why: why.clone(), fix: if signin.command == "aws" { .Some(login) } else { .None } }
+    }
+    if told_by(lines, r#"\(Forbidden\)|is forbidden:"#, true) is .Some(why) { return KubeFault { title: words.kube.not_allowed(), why: past(why, "Error from server (Forbidden): ") } }
+    if told_by(lines, r#"x509:|certificate"#, true) is .Some(why) { return KubeFault { title: words.kube.untrusted_certificate(), why: why.clone() } }
+    if told_by(lines, r#"was refused|connection refused"#, true) is .Some(why) {
+        let here = false
+        for host in ["127.0.0.1", "localhost", "[::1]", "host.docker.internal"] { if why.contains("$host:") || why.contains("$host/") { here = true } }
+        return KubeFault { title: if here { words.kube.not_running() } else { words.kube.unreachable() }, why: why.clone() }
+    }
+    if told_by(lines, r#"no such host|i/o timeout|Unable to connect to the server|timed out|network is unreachable"#, true) is .Some(why) { return KubeFault { title: words.kube.unreachable(), why: why.clone() } }
+    let failed = plugin_in(text, " failed with exit code ")
+    let last = if lines.len() > 0 { lines[lines.len() - 1].clone() } else { "" }
+    if failed == "" { return KubeFault { title: words.kube.kubectl_failed(), why: last } }
+    for l in lines { if !l.contains("exec:") { last = l.clone(); break } }
+    KubeFault { title: words.kube.signin_failed(failed), why: last }
+}
+
+/// How a context signs in: the program its user runs, and the AWS profile that's given.
+fn kube_signin(mut k: KubeKept, context: str) -> KubeSignin needs { Runs, daemon.Native } {
+    let out = KubeSignin { context: context.clone() }
+    let said = try { kube_run(mut k, "kubectl", ["config", "view", "--minify", "--context", context.clone(), "-o", "json"], 10)? } catch { _ => return out }
+    if !daemon.is_json(said) { return out }
+    let users = items_of(within(said, "users"))
+    if users.len() == 0 { return out }
+    let run = within(users[0], "user.exec")
+    let program = said_true(member(run, "command"))
+    out.command = daemon.base_name(program)
+    for e in items_of(member(run, "env")) { if said_raw(member(e, "name")) == "AWS_PROFILE" { out.profile = said_true(member(e, "value")) } }
+    let args = items_of(member(run, "args"))
+    for i in 1..args.len() { if out.profile == "" && said_raw(args[i - 1]) == "--profile" { out.profile = said_raw(args[i]) } }
+    out
+}

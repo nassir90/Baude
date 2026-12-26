@@ -1,0 +1,547 @@
+/// Links made from here: those made by hand (by ssh, or a socket on this machine), and those straight to members learned of
+/// through others, at their own address or by ssh at the names they're known by. Each is tried place by place, told of as
+/// it's news, and tried again after its waits (backoff.blood).
+namespace daemon.mesh
+
+/// A host has this long to answer a hello or a join.
+const OPEN_S: f64 = 20.0
+/// A try at a link begun this lately goes on when there's news of the network: it's as good as a new one.
+const FRESH_S: f64 = 2.0
+/// Of two members that both look for the other, the one with the higher id waits this long: one link's made, not two.
+const AFTER_YOU_S: f64 = 5.0
+
+@derive(Copy, Eq, Show)
+pub enum OutState { Waiting, Connecting, Linked, Dropped, Inactive }
+
+pub fn OutState.text(s: OutState) -> str {
+    match s { .Waiting => "waiting", .Connecting => "connecting", .Linked => "linked", .Dropped => "dropped", .Inactive => "inactive" }
+}
+
+/// How far a try at a place is.
+@derive(Copy, Eq, Show)
+enum TryStage { Connecting, Hello, Meeting, Joining, Linked }
+
+/// A place that couldn't be linked at, why, and whether a host process there answered (and turned it down).
+struct PlaceFailure { place: MeshPlace, error: str, reached: bool }
+
+/// This host's an invitation's guest: what the code said. `new`: its host's key wasn't known here before.
+struct MeshGuest { invite: str, secret: str, addresses: Vec<str>, new: bool }
+
+pub struct MeshOut {
+    pub token: u64
+    pub place: wire.Where
+    /// The member it's to, "" till it's known.
+    pub id: str = ""
+    pub name: str = ""
+    pub active: bool = true
+    /// One straight to a member learned of through others.
+    pub direct: bool = false
+    pub state: OutState = .Connecting
+    pub error: str = ""
+    /// An invitation it's made with, till it is.
+    guest: Option<MeshGuest> = .None
+    /// Its link, 0 for none.
+    pub link: u64 = 0
+    waits: Backoff
+    /// It's being tried now, not waiting to be.
+    trying: bool = false
+    /// Tried again as soon as it can be.
+    woken: bool = false
+    due: f64 = 0.0
+    first: bool = true
+    // (this pass over its places)
+    places: Vec<MeshPlace> = []
+    at: u64 = 0
+    failed: Vec<PlaceFailure> = []
+    /// Failures of names not tried this time: said again.
+    kept: Vec<LinkFailure> = []
+    partly: bool = false
+    changes: u64 = 0
+    net: bool = false
+    // (and this try at one)
+    wire: u64 = 0
+    stage: TryStage = .Connecting
+    began: f64 = 0.0
+    by: f64 = 0.0
+    said: Vec<str> = []
+    nonce: str = ""
+    peer: Option<wire.HostHello> = .None
+}
+
+pub fn MeshOut.new(token: u64, move place: wire.Where, active: bool) -> MeshOut {
+    MeshOut { token, place, active, state: if active { .Connecting } else { .Inactive }, waits: Backoff.new(.Retry) }
+}
+
+/// The place this try's at.
+fn MeshOut.here(o: MeshOut) -> MeshPlace { if o.at > 0 && o.at <= o.places.len() { o.places[o.at - 1].clone() } else { .At { place: o.place.clone() } } }
+
+/// How a place's said: where ssh goes, a socket's path, an address.
+fn MeshPlace.said(p: MeshPlace) -> str { match p { .At(place) => if place.via is .Unix { (place.path ?? "").clone() } else { (place.dest ?? "").clone() }, .Direct(at) => at.clone() } }
+
+fn Mesh.out_at(m: Mesh, token: u64) -> Option<u64> { m.outs.find_index({ o => o.token == token }) }
+fn Mesh.out_of_wire(m: Mesh, wired: u64) -> Option<u64> { m.outs.find_index({ o => o.wire == wired && wired != 0 }) }
+
+/// A member's waits for links straight to it.
+fn Mesh.waits_of(mut m: Mesh, member: str) -> u64 {
+    if m.waits.find_index({ w => w.member == member }) is .Some(i) { return i }
+    m.waits.push(MeshWaits { member: member.clone(), waits: Backoff.new(.Found) })
+    m.waits.len() - 1
+}
+
+/// Is a link straight to member still wanted: it's known (its record here, or it's been linked to straight this last week),
+/// not deactivated or unlinked here, hasn't refused one, isn't this host, and isn't linked to otherwise (by a link other
+/// than `but`'s own, or another being made from here).
+fn Mesh.wants(m: Mesh, member: str, but: u64) -> bool {
+    if member == "" || member == m.id || m.inactive.contains(member) || m.unlinked.contains(member) || m.refused.contains(member) { return false }
+    let known = m.record_at(member).is_some() || m.found.any({ f => f.id == member && m.wall - f.seen <= KEEP_FOUND_S })
+    if !known { return false }
+    let mine = if m.out_at(but) is .Some(i) { m.outs[i].link } else { 0 }
+    !m.links.any({ l => l.token != mine && l.peer.id == member }) && !m.outs.any({ o => o.token != but && o.id == member })
+}
+
+/// Links straight to members reached only through others begun, and to those remembered.
+fn Mesh.discover(mut m: Mesh) {
+    if m.stopped || m.isolated { return }
+    let routes = m.routes()
+    let who: Vec<str> = []
+    for r in routes { if r.hops > 1 { put_in_order(mut who, r.member) } }
+    // (and one that was reached and isn't now, that says where it can be linked to: not left till whoever was between is
+    // back)
+    for r in m.records { if route_to(routes, r.id).is_none() && m.straight_to(r.id).len() > 0 { put_in_order(mut who, r.id) } }
+    for f in m.found { if m.wall - f.seen <= KEEP_FOUND_S { put_in_order(mut who, f.id) } }
+    for member in who {
+        if !m.wants(member, 0) { continue }
+        let places = m.places(member)
+        if places.len() == 0 { continue }
+        let place = wire.Where {}
+        for p in places { if p is .At(w) { place = w.clone(); break } }
+        let token = m.token()
+        let out = MeshOut.new(token, move place, true)
+        out.id = member.clone()
+        out.name = m.name_of(member)
+        out.direct = true
+        out.state = .Waiting
+        out.due = m.now + (if member > m.id { AFTER_YOU_S } else { 0.0 })
+        m.outs.push(move out)
+        m.changed()
+    }
+}
+
+/// Links straight to members no longer reached (or to `only`), that were waiting to be tried again: tried now.
+fn Mesh.hurry(mut m: Mesh, only: str) {
+    let routes = m.routes()
+    for i in 0..m.outs.len() {
+        let id = m.outs[i].id.clone()
+        if m.outs[i].state != .Dropped || !m.outs[i].active || id == "" { continue }
+        if only == "" { if !m.outs[i].direct || route_to(routes, id).is_some() { continue } } else if only != id { continue }
+        if m.waits.find_index({ w => w.member == id }) is .Some(w) { m.waits[w].waits.soon() }
+        m.outs[i].woken = true
+    }
+}
+
+/// Links that are down and waiting (`only`: to that member, and those made by hand, by which it may be reached) tried now,
+/// if their waits say so: for what's asked of a member (`asked`), or a sign that the network's back. One being tried is
+/// left to it: a slow one that's asked for again and again would never be made.
+fn Mesh.hasten(mut m: Mesh, only: str, asked: bool) {
+    for i in 0..m.outs.len() {
+        if !m.outs[i].active || m.outs[i].state == .Linked || m.outs[i].trying { continue }
+        let due = false
+        if m.outs[i].direct {
+            let id = m.outs[i].id.clone()
+            if only != "" && only != id { continue }
+            if m.waits.find_index({ w => w.member == id }) is .Some(w) { due = if asked { m.waits[w].waits.asked_for(m.now) } else { m.waits[w].waits.may_be_back() } }
+        } else {
+            due = if asked { m.outs[i].waits.asked_for(m.now) } else { m.outs[i].waits.may_be_back() }
+        }
+        if due { m.outs[i].woken = true }
+    }
+}
+
+/// This machine's network changed, or it's woken: every link that's down for the network tried again now (one in the
+/// middle of a try begun anew: a connection begun with no network waits out its time however soon the network's back), and
+/// one that's up asked whether it's there.
+pub fn Mesh.network_changed(mut m: Mesh, change: NetworkChange) {
+    for i in 0..m.links.len() { m.ask_link(i); m.links[i].judged = m.now + ANSWERS_S }
+    let due: Vec<str> = []
+    for i in 0..m.waits.len() { if m.waits[i].waits.network_changed() { due.push(m.waits[i].member.clone()) } }
+    let again: u64 = 0
+    for i in 0..m.outs.len() {
+        if !m.outs[i].active || m.outs[i].state == .Linked { continue }
+        let now = if m.outs[i].direct { due.contains(m.outs[i].id) } else { m.outs[i].waits.network_changed() }
+        if m.outs[i].trying {
+            if m.outs[i].stage != .Joining && m.now - m.outs[i].began >= FRESH_S {
+                let wired = m.outs[i].wire
+                m.outs[i].wire = 0
+                m.outs[i].trying = false
+                m.outs[i].woken = true
+                m.to_do(.End { wire: wired })
+            }
+        } else if now { m.outs[i].woken = true }
+        if m.outs[i].trying || now || m.outs[i].woken { again += 1 }
+    }
+    if again > 0 {
+        let why = if change == .Woke { "woke" } else { "the network changed" }
+        m.log("mesh: $why: $again link${if again > 1 { "s" } else { "" }} tried again")
+    }
+}
+
+// ---- a pass over its places
+
+/// Whatever's due begun, and what's waited out let go of.
+fn Mesh.dials_tick(mut m: Mesh) needs { std.sys.Random } {
+    let tokens = [o.token for o in m.outs]
+    for t in tokens {
+        let .Some(i) = m.out_at(t) else { continue }
+        if m.outs[i].link != 0 || m.stopped { continue }
+        if m.outs[i].trying { if m.now >= m.outs[i].by { m.try_late(i) }; continue }
+        if !m.outs[i].woken && m.now < m.outs[i].due { continue }
+        if m.outs[i].direct && m.outs[i].guest.is_none() && !m.wants(m.outs[i].id, t) {
+            m.outs.retain({ o => o.token != t })
+            m.changed()
+            continue
+        }
+        if !m.outs[i].active { m.outs[i].woken = false; m.outs[i].due = m.now + 1000000000.0; continue }
+        // (straight to a member: what's left of the last try's wait first)
+        if m.outs[i].direct && m.outs[i].guest.is_none() && m.outs[i].first {
+            m.outs[i].first = false
+            let w = m.waits_of(m.outs[i].id)
+            let left = m.waits[w].waits.left(m.now)
+            if left > 0.0 { m.outs[i].woken = false; m.outs[i].due = m.now + left; continue }
+        }
+        m.begin(i)
+    }
+}
+
+fn Mesh.begin(mut m: Mesh, i: u64) needs { std.sys.Random } {
+    let id = m.outs[i].id.clone()
+    let places: Vec<MeshPlace> = []
+    let direct = m.outs[i].direct
+    if m.outs[i].guest is .Some(g) { for a in g.addresses { places.push(.Direct { at: a.clone() }) } }
+    else if direct { places = m.places(id) } else {
+        // (one made by hand: where it says, else the member's own address)
+        places.push(.At { place: m.outs[i].place.clone() })
+        if id != "" { for a in m.straight_to(id) { places.push(.Direct { at: a.clone() }) } }
+    }
+    let kept: Vec<LinkFailure> = []
+    let partly = false
+    let changes: u64 = 0
+    if direct {
+        // (those that didn't resolve skipped; after a network change, only those that failed for it, when others failed
+        // otherwise)
+        let w = m.waits_of(id)
+        let _ = m.waits[w].waits.named([p.key() for p in places])
+        kept = m.waits[w].waits.skip.clone()
+        if std.mem.take(mut m.waits[w].waits.only) is .Some(only) {
+            partly = true
+            for f in m.waits[w].waits.errors { if !only.contains(f.name) && failure_of(kept, f.name).is_none() { kept.push(f.clone()) } }
+        }
+        changes = m.waits[w].waits.changes
+    }
+    m.outs[i].places = move places
+    m.outs[i].kept = move kept
+    m.outs[i].partly = partly
+    m.outs[i].changes = changes
+    m.outs[i].at = 0
+    m.outs[i].failed = []
+    m.outs[i].net = false
+    m.outs[i].trying = true
+    m.outs[i].woken = false
+    m.next_place(i)
+}
+
+fn Mesh.next_place(mut m: Mesh, i: u64) needs { std.sys.Random } {
+    loop {
+        if m.outs[i].at >= m.outs[i].places.len() { return m.pass_over(i, 0.0, "") }
+        let place = m.outs[i].places[m.outs[i].at].clone()
+        m.outs[i].at += 1
+        if m.outs[i].direct {
+            if failure_of(m.outs[i].kept, place.key()) is .Some(f) {
+                m.outs[i].net = m.outs[i].net || link_network(f.error)
+                m.outs[i].failed.push(PlaceFailure { place: move place, error: f.error.clone(), reached: f.reached })
+                continue
+            }
+        }
+        let wired = m.token()
+        m.outs[i].wire = wired
+        m.outs[i].stage = .Connecting
+        m.outs[i].began = m.now
+        m.outs[i].said = []
+        m.outs[i].peer = .None
+        m.outs[i].by = m.now + (if place is .Direct(_) { MEET_STEP_S } else { OPEN_S })
+        match place {
+            .Direct(at) => m.to_do(.Address { wire: wired, at: at.clone() })
+            .At(w) => match w.via {
+                .Unix => m.to_do(.Socket { wire: wired, path: w.path ?? "" })
+                _ => {
+                    let dest = w.dest ?? ""
+                    if !is_ssh_dest(dest) { return m.try_failed(i, "nowhere ssh can go", false) }
+                    m.to_do(.Ssh { wire: wired, dest: move dest, strict: w.strict == .Some(true) })
+                }
+            }
+        }
+        return
+    }
+}
+
+// ---- a try at one
+
+/// Its wire's there: said hello to, as anybody who connects does, or met, at a member's own address.
+fn Mesh.try_opened(mut m: Mesh, i: u64) needs { std.sys.Random } {
+    let wired = m.outs[i].wire
+    if m.outs[i].here() is .Direct(_) {
+        let nonce = daemon.new_id()
+        m.outs[i].nonce = nonce.clone()
+        m.outs[i].stage = .Meeting
+        m.outs[i].by = m.now + MEET_STEP_S
+        let line = if m.outs[i].guest is .Some(g) { invited_line(m.hello(), nonce, g.invite, invite_proof(g.secret, m.outs[i].id, m.id, m.key.public, nonce)) } else { meet_line(m.id, nonce) }
+        return m.to_do(.Write { wire: wired, text: move line })
+    }
+    m.outs[i].stage = .Hello
+    m.to_do(.Write { wire: wired, text: "{\"op\":\"hello\",\"client\":\"host\",\"version\":$MESH_VERSION}\n" })
+}
+
+fn Mesh.try_line(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
+    let c = line_object(line)
+    let op = if c is .Some(c) { daemon.opt_text(c, "op") ?? "" } else { "" }
+    if op == "ping" { return }
+    match m.outs[i].stage {
+        .Hello => {
+            let .Some(c) = c else { return m.not_a_host(i) }
+            if op != "hello" { return m.not_a_host(i) }
+            let peer: Option<wire.HostHello> = if daemon.field(c, "server") is .Some(s) { peer_hello(s, m.given) } else { .None }
+            m.join_there(i, peer)
+        }
+        .Meeting => {
+            let at = m.outs[i].here().said()
+            let .Some(c) = c else { return m.try_failed(i, "$at: it didn't answer", false) }
+            let why = daemon.opt_text(c, "error") ?? ""
+            if why != "" { return m.try_failed(i, why, true) }
+            let member = m.outs[i].id.clone()
+            let nonce = m.outs[i].nonce.clone()
+            let theirs = daemon.opt_text(c, "nonce") ?? ""
+            let peer: Option<wire.HostHello> = if daemon.field(c, "host") is .Some(h) { peer_hello(h, m.given) } else { .None }
+            let there = if peer is .Some(p) { p.id == member } else { false }
+            let key = m.pinned(member)
+            if !there || key == "" || !signed_by(key, meeting_text("listener", member, m.id, nonce, theirs), daemon.opt_text(c, "sig") ?? "") {
+                return m.try_failed(i, "$at: another host is there", false)
+            }
+            let sig = m.key.sign(meeting_text("dialer", member, m.id, nonce, theirs))
+            m.to_do(.Write { wire: m.outs[i].wire, text: met_line(sig) })
+            m.join_there(i, peer)
+        }
+        .Joining => {
+            let was = m.outs[i].peer.clone()
+            let theirs: Option<wire.HostHello> = .None
+            let why = "it didn't answer"
+            if c is .Some(c) {
+                let said = daemon.opt_text(c, "error") ?? ""
+                if said != "" { why = said }
+                if op == "joined" { if daemon.field(c, "host") is .Some(h) { theirs = peer_hello(h, m.given) } }
+            }
+            let .Some(was) = was else { return }
+            let .Some(theirs) = theirs else { return m.try_failed(i, why, true) }
+            if theirs.id != was.id { return m.try_failed(i, why, true) }
+            if !m.pin(theirs) { return m.try_failed(i, wrong_key(theirs), true) }
+            let wired = m.outs[i].wire
+            if m.outs[i].here() is .At(w) { m.outs[i].place = w.clone() }
+            m.outs[i].id = theirs.id.clone()
+            m.outs[i].name = was.name ?? ""
+            m.outs[i].error = ""
+            m.outs[i].state = .Linked
+            m.outs[i].stage = .Linked
+            m.outs[i].trying = false
+            m.outs[i].wire = 0
+            m.unlinked.retain({ u => u != theirs.id })
+            m.save()
+            let (token, direct) = (m.outs[i].token, m.outs[i].direct)
+            if m.outs[i].guest.is_some() { m.outs[i].guest = .None; m.to_do(.Joined { token, why: "" }) }
+            if !m.start_link(wired, theirs, token, direct) { m.to_do(.End { wire: wired }) }
+        }
+        _ => {}
+    }
+}
+
+fn wrong_key(peer: wire.HostHello) -> str { "${peer.name ?? ""} has another key than the one it was first linked with: unlink it to link it again" }
+
+fn Mesh.not_a_host(mut m: Mesh, i: u64) needs { std.sys.Random } { m.try_failed(i, m.ssh_said(i, "${m.outs[i].here().said()} isn't a Baude host"), false) }
+
+/// What ssh said, if it did, in place of what's known here.
+fn Mesh.ssh_said(m: Mesh, i: u64, instead: str) -> str {
+    if m.outs[i].said.any({ s => s.contains("No such file or directory") || s.contains("not found") }) { return "Baude's commands aren't installed on ${m.outs[i].here().said()}" }
+    if m.outs[i].said.len() == 0 { instead.clone() } else { std.text.join(m.outs[i].said, "; ") }
+}
+
+/// A host process there has answered: asked to take this connection as a link.
+fn Mesh.join_there(mut m: Mesh, i: u64, peer: Option<wire.HostHello>) needs { std.sys.Random } {
+    let .Some(peer) = peer else { return m.try_failed(i, "it gave no id Baude can use", true) }
+    if peer.id == m.id { return m.try_failed(i, "that's this host", true) }
+    let direct = m.outs[i].direct
+    if direct && m.outs[i].id != peer.id { return m.try_failed(i, "another host, ${peer.name ?? ""}, is there", true) }
+    if m.inactive.contains(peer.id) {
+        let wired = m.outs[i].wire
+        m.outs[i].id = peer.id.clone()
+        m.outs[i].name = (peer.name ?? "").clone()
+        m.outs[i].active = false
+        m.outs[i].state = .Inactive
+        m.outs[i].trying = false
+        m.outs[i].wire = 0
+        m.to_do(.End { wire: wired })
+        m.save()
+        return m.changed()
+    }
+    m.outs[i].peer = .Some(peer.clone())
+    m.outs[i].stage = .Joining
+    m.outs[i].by = m.now + OPEN_S
+    let join = wire.Join { req: .Some(0), host: .Some(m.hello()), straight: if direct { .Some(true) } else { .None } }
+    m.to_do(.Write { wire: m.outs[i].wire, text: "${join.write()}\n" })
+}
+
+/// Its wire closed, or it's had its time, before it was linked.
+fn Mesh.try_late(mut m: Mesh, i: u64) needs { std.sys.Random } {
+    let said = m.outs[i].here().said()
+    let direct = m.outs[i].here() is .Direct(_)
+    match m.outs[i].stage {
+        .Connecting => if direct { m.try_failed(i, "$said: timed out", false) } else { m.try_failed(i, m.ssh_said(i, "$said didn't answer"), false) }
+        .Hello => m.try_failed(i, m.ssh_said(i, "$said didn't answer"), false)
+        .Meeting => m.try_failed(i, "$said: it didn't answer", false)
+        _ => m.try_failed(i, "it didn't answer", true)
+    }
+}
+
+/// One place failed: the next is tried, unless a host there refused, or it's taken a minute.
+fn Mesh.try_failed(mut m: Mesh, i: u64, error: str, reached: bool) needs { std.sys.Random } {
+    let wired = m.outs[i].wire
+    m.outs[i].wire = 0
+    if wired != 0 { m.to_do(.End { wire: wired }) }
+    let place = m.outs[i].here()
+    m.outs[i].net = m.outs[i].net || link_network(error)
+    let key = place.key()
+    if m.outs[i].direct && !reached && link_unresolved(error) && key.ends_with(".local") {
+        // (a .local name, mostly a guess, that didn't resolve on this network: not again till it changes)
+        let w = m.waits_of(m.outs[i].id)
+        if m.waits[w].waits.changes == m.outs[i].changes { put_failure(mut m.waits[w].waits.skip, LinkFailure { name: move key, error: error.clone() }) }
+    }
+    m.outs[i].failed.push(PlaceFailure { place: move place, error: error.clone(), reached })
+    if refusal(error) || m.now - m.outs[i].began > 60.0 { return m.pass_over(i, 0.0, "") }
+    m.next_place(i)
+}
+
+fn refusal(error: str) -> bool { error.starts_with("unlinked on") || error.starts_with("deactivated on") }
+
+/// It was linked, and dropped: mostly the network; said as it is.
+fn Mesh.out_dropped(mut m: Mesh, i: u64, why: str) needs { std.sys.Random } {
+    m.outs[i].failed = []
+    m.outs[i].net = true
+    m.pass_over(i, std.num.max(m.now - m.outs[i].began, 0.001), why)
+}
+
+/// Every place tried, or a link dropped (`held` seconds after its try began, with `why`): told of if it's news, and tried
+/// again after its waits.
+fn Mesh.pass_over(mut m: Mesh, i: u64, held: f64, why: str) needs { std.sys.Random } {
+    let direct = m.outs[i].direct
+    let id = m.outs[i].id.clone()
+    let failed = std.mem.take(mut m.outs[i].failed)
+    m.outs[i].trying = false
+    let detail = if failed.len() == 0 { why.clone() } else if direct { telling(failed) } else { failed[0].error.clone() }
+    if m.outs[i].guest is .Some(g) {
+        // (an invitation's tried once: whoever used it is told, and nothing of it's kept)
+        let (token, new) = (m.outs[i].token, g.new)
+        m.outs.retain({ o => o.token != token })
+        if new { m.unpin([id.clone()]) }
+        m.to_do(.Joined { token, why: detail })
+        return m.changed()
+    }
+    if direct {
+        // (refused there: not tried again this run, till it's activated here)
+        if failed.find_index({ f => refusal(f.error) }) is .Some(r) {
+            m.log("mesh: no link straight to ${m.name_of(id)}: ${failed[r].error}")
+            put_in_order(mut m.refused, id)
+            let token = m.outs[i].token
+            m.outs.retain({ o => o.token != token })
+            return m.changed()
+        }
+    }
+    if !m.outs[i].active { m.outs[i].due = m.now; return }
+    // (told of only as it's news: one that fails as it did before is no change for every app to be sent)
+    let news = m.outs[i].state != .Dropped || m.outs[i].error != detail
+    m.outs[i].state = .Dropped
+    m.outs[i].error = detail.clone()
+    let errors = [LinkFailure { name: f.place.key(), error: f.error.clone(), reached: f.reached } for f in failed]
+    let unit = random_unit()
+    let net = m.outs[i].net
+    let wait = 0.0
+    if direct {
+        let w = m.waits_of(id)
+        if held > 0.0 { m.waits[w].waits.errors = []; m.waits[w].waits.held(held) }
+        if m.outs[i].partly && errors.len() > 0 { wait = m.waits[w].waits.partly(m.now, errors) } else {
+            let straight = m.outs[i].places.any({ p => p is .Direct(_) })
+            wait = m.waits[w].waits.failed(m.now, unit, net, if straight { .Some(.Straight) } else { .None }, errors)
+        }
+    } else {
+        if held > 0.0 { m.outs[i].waits.held(held) }
+        // (turned down by ssh, say, and its own address not answering: not asked again every few seconds)
+        let settled = errors.any({ e => !link_network(e.error) })
+        m.outs[i].waits.turned_down(settled)
+        let off = detail.starts_with("deactivated on")
+        wait = m.outs[i].waits.failed(m.now, unit, net, if off { .Some(.Off) } else if settled { .Some(.Settled) } else { .None }, [])
+    }
+    m.outs[i].due = m.now + wait
+    if news { m.changed() }
+}
+
+/// From 0 up to 1.
+fn random_unit() -> f64 needs { std.sys.Random } {
+    let b = try { std.sys.Random.bytes(2)? } catch { _ => [128u8, 0u8].to_vec() }
+    (b[0].to_f64() * 256.0 + b[1].to_f64()) / 65536.0
+}
+
+/// ssh's own prefix to what it says (ssh: connect to host … port 22: ), left out of a failure said with its name.
+fn ssh_words(error: str) -> str {
+    let e = error.trim().clone()
+    if e.starts_with("ssh: ") { e = e[5..e.len].clone() }
+    let start = "connect to host "
+    if !e.starts_with(start) { return e }
+    let words = e.split(" ")
+    // (connect to host NAME port 22: …)
+    if words.len() < 7 || words[4] != "port" || !words[5].ends_with(":") { return e }
+    let skip = start.len + words[3].len + " port ".len + words[5].len + 1
+    if skip >= e.len { "" } else { e[skip..e.len].clone() }
+}
+
+/// Of a pass's failures, in the order tried, the error that says most of why there's no link: a host's own word; else a
+/// name that resolved and answered (refused, keys, timed out); else that none resolved. Said with the name it was.
+fn telling(failed: Vec<PlaceFailure>) -> str {
+    if failed.all({ f => link_unresolved(f.error) && !f.reached }) {
+        return words.host_status.none_resolved(std.text.join([f.place.key() for f in failed], ", "))
+    }
+    let i = failed.find_index({ f => f.reached }) ?? (failed.find_index({ f => (f.place is .At(_)) && !link_unresolved(f.error) }) ?? (failed.find_index({ f => !link_unresolved(f.error) }) ?? 0))
+    let f = failed[i].clone()
+    if f.reached || (f.place is .Direct(_)) { return f.error.clone() }
+    let said = f.place.key()
+    if std.text.lower(f.error).contains("port 22: connection refused") { return words.host_status.remote_login_off(said) }
+    words.host_status.failed_at(said, ssh_words(f.error))
+}
+
+/// Once a minute: records of members out of reach for an hour let go of; members linked to straight before kept while in
+/// reach, let go of a week out of it; links straight to members no longer wanted looked at again; pins of members gone for a
+/// week forgotten.
+fn Mesh.reroute(mut m: Mesh) {
+    let known = m.records.len()
+    m.expire()
+    let routes = m.routes()
+    let old = false
+    let wall = m.wall
+    let kept: Vec<MeshFound> = []
+    for f in move std.mem.take(mut m.found) {
+        let f = move f
+        let near = route_to(routes, f.id).is_some()
+        if near && wall - f.seen > 3600.0 { f.seen = wall; old = true }
+        else if !near && wall - f.seen > KEEP_FOUND_S { old = true; continue }
+        kept.push(move f)
+    }
+    m.found = move kept
+    if old { m.save() }
+    if m.forget_gone(routes) { old = true }
+    for i in 0..m.outs.len() { if m.outs[i].direct && !m.wants(m.outs[i].id, m.outs[i].token) { m.outs[i].woken = true } }
+    if old || m.records.len() != known { m.changed() }
+}

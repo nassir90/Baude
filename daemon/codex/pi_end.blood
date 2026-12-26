@@ -1,0 +1,37 @@
+/// A process of pi-claude's own: what it starts, what it's told and hears, each looked at as there's something.
+namespace daemon.codex
+
+/// What a pi-claude of ours may use: all of the machine, on one thread.
+pub bundle Alone = { std.sys.Host, daemon.Native }
+
+/// Ms between tries where there's no room for what's said.
+const AWHILE: i64 = 20
+
+/// Said on a descriptor (1: to whoever started this one), whole.
+pub fn tell(to: i32, text: str) needs { daemon.Native, std.sys.Clock } {
+    let all = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at < all.len() {
+        let n = daemon.Native.write(to, all.view_of()[at..all.len()])
+        if n < 0 { if n == daemon.Native.again().to_i64() { std.sys.Clock.sleep(std.time.millis(AWHILE)); continue }; return }
+        at += n.to_u64()
+    }
+}
+
+pub fn aside(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+/// This process's environment, whole.
+pub fn own_env() -> Map<str, str> needs { std.sys.Env } {
+    let out: Map<str, str> = Map.new()
+    for e in std.sys.Env.vars_bytes() { out.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
+    out
+}
+
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// A signal among what's come of this process's own that asks it to stop.
+pub fn asked_to_stop(signals: i32, mut buf: Vec<u8>) -> bool needs { daemon.Native } {
+    let n = daemon.Native.read(signals, mut buf.view_of_mut())
+    for i in 0..(if n > 0 { n.to_u64() } else { 0 }) { if buf[i] == 15 || buf[i] == 2 { return true } }
+    false
+}

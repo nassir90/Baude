@@ -1,0 +1,6 @@
+/// A theme package's 3D scene, worked out and said as drawing commands (list.blood): no window, no GPU.
+Package {
+    name: "scene"
+    caps: []
+    deps: [Dep { name: "math", source: .Blood }]
+}

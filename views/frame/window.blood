@@ -1,0 +1,637 @@
+/// A window: what's in its main area, its bars, what's open over it, and what areas ask of it.
+namespace views.frame
+
+/// A bar at a side: shown or not, how wide it was last left, and how wide a hand is dragging it now.
+@derive(Copy)
+pub struct Bar { pub shown: bool, pub w: f32, pub pulled: Option<f32> = .None }
+
+/// A page with a place of its own in the main area. Its number is the `pane` of its `views.At`.
+pub struct Pane {
+    pub n: u32
+    pub page: views.Page
+    /// It has a tab in the main area's bar; the Inbox and the tiles have none.
+    pub tab: bool = false
+}
+
+/// The tiles: panes side by side or one over another, to any depth.
+pub struct Split {
+    /// The pane, or 0 for more of these.
+    pub pane: u32 = 0
+    pub down: bool = false
+    pub parts: Vec<Split> = []
+    /// Its part of the room its parent has, all of them together 1.
+    pub share: f32 = 1.0
+}
+
+/// A notice at the window's foot; `at` and `until` in milliseconds since 1970.
+pub struct Toast { pub n: u64, pub text: str, pub button: str = "", pub does: Option<views.Msg> = .None, pub at: u64 = 0, pub until: u64 = 0, pub same: str = "" }
+
+/// How many notices the health light still lists.
+const RECENT: u64 = 30
+
+/// One step of what was shown, for Back and Forward.
+pub struct Step { pub page: views.Page }
+
+pub struct Window {
+    pub id: u32
+    /// The window ⌘N was pressed in: the shell opens this one beside it. 0 the last.
+    pub from: u32 = 0
+    /// It has the keys, in the app that's in front.
+    pub looked: bool = true
+    pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub left: Bar = Bar { shown: true, w: 250.0 }
+    pub right: Bar = Bar { shown: false, w: 0.0 }
+    /// The side panel's page.
+    pub side: views.Page = views.Page { area: .Work, what: "processes" }
+    pub panes: Vec<Pane> = []
+    pub tiles: Split = Split {}
+    /// The pane that fills the main area, 0 while it's the tiles.
+    pub front: u32 = 0
+    /// What was in front as Meta was opened: closing it goes back there.
+    pub under_meta: u32 = 0
+    /// The tile with the keys, and the chat's that the left bar, the header and the side panel are about.
+    pub active: u32 = 1
+    pub chat: u32 = 1
+    pub over: Vec<views.Over> = []
+    /// Where the last of those is, once it's drawn.
+    pub card: Option<ui.Rect> = .None
+    pub toasts: Vec<Toast> = []
+    /// The notices shown lately, the last first.
+    pub recent: Vec<Toast> = []
+    /// Room for the window's own buttons at the header's start (a Mac's three); the shell says.
+    pub inset: f32 = 8.0
+    /// What has the keys, as last drawn, and what's to have them once it's there.
+    pub focused: ui.Id = ui.Id.none()
+    pub wanted: Option<ui.Id> = .None
+    /// The box typed in last, and how many things were open over the window then.
+    typed: ui.Id = ui.Id.none()
+    typed_deep: u64 = 0
+    /// What gets the keys back from something opened now: what's had them, not a button pressed on the way.
+    keys_from: ui.Id = ui.Id.none()
+    /// A tile on its way somewhere else.
+    pub carried: Option<Carried> = .None
+    /// How far a message box reaches up from the window's foot: notices stand over it.
+    foot: f32 = 0.0
+    /// What the box with the keys scrolls in, on a phone.
+    risen: views.Risen = views.Risen {}
+    /// What had the keys when another app came to the front.
+    pub away: Option<ui.Id> = .None
+    /// The side panel's page that drew nothing: it isn't in this version.
+    bare: str = ""
+    /// The steps gone through, and the one shown.
+    pub steps: Vec<Step> = []
+    pub step: u64 = 0
+    /// Back (false) or forward opened a file again, which may be gone.
+    pub going: Option<bool> = .None
+    /// Both bars put away for the chat, and which were there.
+    pub alone: Option<(bool, bool)> = .None
+    /// How tall its header is at a phone's width.
+    pub head: f32 = 54.0
+    /// Meta's shell is under the main area, and what had the keys before it.
+    pub asking: bool = false
+    back: ui.Id = ui.Id.none()
+    /// The panes made so far, and what was opened over it.
+    made: u32 = 1
+    opened: u64 = 0
+    /// On a phone's width one page shows at a time: the left bar's, the chat's or the side panel's.
+    pub at_home: bool = true
+    /// What isn't in a tab has one of its own, the first, which stays: Baude's chat. Record's tabs can all be closed.
+    pub first: bool = true
+    pub in_side: bool = false
+    /// It's a phone's screen, whichever way it's held.
+    pub phone: bool = false
+    /// On a phone's side: a chat's other pages beside it, and how wide they are.
+    pub beside: Bar = Bar { shown: false, w: 0.0 }
+    /// The side panel was pressed in last, not the main area: its page is offered the window's keys first.
+    pub side_keys: bool = false
+    /// It's one page and its name: no bars, no tabs, and none of the keys that show them.
+    pub only: bool = false
+}
+
+/// The side panel's in sight: on a phone's width that's one page of several, and Back leaves it.
+fn Window.side_open(w: Window) -> bool { if w.split() { true } else if w.narrow() { w.in_side && !w.at_home } else { w.right.shown } }
+
+/// A phone on its side: a page at a time as upright, what a chat runs on in its bar, and its pages beside it if they're wanted there.
+pub fn Window.turned(w: Window) -> bool { w.phone && !w.only && w.room.w > w.room.h && w.room.h < PHONE }
+/// A chat with its other pages beside it, on a phone's side.
+pub fn Window.split(w: Window) -> bool { w.beside.shown && w.turned() && !w.at_home && w.chats() }
+/// A chat's what the window's about.
+fn Window.chats(w: Window) -> bool { let p = w.page_at(w.now()); p.area is .Chat && p.what == "" }
+/// One of a chat's other pages fills the screen, on a phone's width.
+pub fn Window.at_side(w: Window) -> bool { w.in_side && !w.split() }
+
+pub fn Window.new(id: u32) -> Window {
+    Window { id, panes: [Pane { n: 1, page: views.Page { area: .Chat } }], tiles: Split { pane: 1 } }
+}
+
+fn Window.as_record(mut w: Window) {
+    w.first = false
+    w.left.w = 200.0
+    w.side = views.Page.of(.Meta)
+    w.right.shown = true
+    w.right.w = 340.0
+    w.panes[0].page = views.Page.of(.Record)
+}
+
+/// That page and its name, and nothing round it.
+fn Window.as_alone(mut w: Window, page: views.Page) {
+    w.only = true
+    w.first = false
+    w.at_home = false
+    w.left.shown = false
+    w.right.shown = false
+    w.panes[0].page = page.clone()
+}
+
+pub fn Window.pane(w: Window, n: u32) -> Option<u64> { w.panes.find_index(|p| p.n == n) }
+
+/// The pane that fills the main area or has its keys.
+pub fn Window.now(w: Window) -> u32 { if w.front != 0 { w.front } else { w.active } }
+
+fn Window.page_at(w: Window, n: u32) -> views.Page { if w.pane(n) is .Some(i) { w.panes[i].page.clone() } else { views.Page { area: .Chat } } }
+
+fn Split.panes(t: Split, mut out: Vec<u32>) {
+    if t.pane != 0 { out.push(t.pane); return }
+    for p in t.parts { p.panes(mut out) }
+}
+
+/// One page at a time. A window not drawn yet has no width, and is taken for a wide one.
+pub fn Window.narrow(w: Window) -> bool { !w.only && w.room.w > 0.0 && w.room.w < NARROW || w.turned() }
+
+/// The panes laid out now, first to last.
+pub fn Window.tiled(w: Window) -> Vec<u32> { let out: Vec<u32> = []; w.tiles.panes(mut out); out }
+
+namespace views
+
+/// The window's number in `s.windows`.
+pub fn Model.window(s: Model, at: At) -> u64 { s.windows.find_index(|w| w.id == at.window) ?? 0 }
+
+/// The page that place is about: a pane's own; for the window itself (0), its chat's, which the left bar marks, the header
+/// names and the side panel is about.
+pub fn Model.here(s: Model, at: At) -> Page {
+    let w = s.windows[s.window(at)]
+    w.page_at(if at.pane == 0 { w.chat } else { at.pane })
+}
+
+/// The chat a place's Files and Git are about: the one that's there, or in Record the one read last.
+pub fn Model.about(s: Model, at: At) -> Page {
+    if !s.record { return s.here(at) }
+    let chat = views.record.chat_read(s)
+    if chat == "" { Page.of(.Record) } else { Page.chat(client.HERE, chat) }
+}
+
+/// Whether that place is in sight.
+pub fn Model.in_sight(s: Model, at: At) -> bool {
+    at.pane == 0 || s.sight(s.window(at)).any(|x| x.0 == at.pane)
+}
+
+/// Something of this area's changed: what's drawn of it is drawn again (`stamp`).
+pub fn Model.touch(mut s: Model, a: client.Area) {
+    while s.turns.len() < AREAS.len() { s.turns.push(0) }
+    s.turns[place_of(a)] += 1
+}
+
+fn place_of(a: client.Area) -> u64 {
+    for i in 0..AREAS.len() { if AREAS[i] == a { return i } }
+    0
+}
+
+/// For `v.col_rev(key, s.stamp(.Git, more), …)`: a number that changes with the area's `touch`es, the look and `more`, which
+/// has to count everything else that's read while drawing.
+pub fn Model.stamp(s: Model, a: client.Area, more: u64 = 0) -> u64 {
+    let i = place_of(a)
+    ui.stamp_mix(ui.stamp_mix(s.looks, if i < s.turns.len() { s.turns[i] } else { 0 }), more)
+}
+
+// ---- pages
+
+fn Model.new_pane(mut s: Model, w: u64, page: Page, tab: bool) -> u32 {
+    s.windows[w].made += 1
+    let n = s.windows[w].made
+    s.windows[w].panes.push(views.frame.Pane { n, page: page.clone(), tab })
+    s.seats.push(Seat { at: At { window: s.windows[w].id, pane: n } })
+    n
+}
+
+/// The pages in sight, each with its pane.
+fn Model.sight(s: Model, w: u64) -> Vec<(u32, Page)> {
+    let out: Vec<(u32, Page)> = []
+    let win = s.windows[w]
+    let narrow = win.narrow()
+    if if narrow { win.at_home } else { win.left.shown } { out.push((0, s.listed())) }
+    if if narrow { !win.at_home && (win.in_side || win.split()) } else { win.right.shown } { out.push((0, s.side_page(At { window: win.id }))) }
+    if narrow && (win.at_home || win.at_side()) { return move out }
+    if win.asking && !narrow { out.push((0, Page.of(.Meta, "shell"))) }
+    if win.front != 0 { out.push((win.front, win.page_at(win.front))); return move out }
+    if narrow { out.push((win.active, win.page_at(win.active))); return move out }
+    for n in win.tiled() { out.push((n, win.page_at(n))) }
+    out
+}
+
+/// Tells pages that came into sight or went from it since `before`.
+fn Model.seen_after(mut s: Model, w: u64, before: Vec<(u32, Page)>) {
+    let after = s.sight(w)
+    let id = s.windows[w].id
+    // (its side panel says how its work goes)
+    let under: Vec<(str, str)> = []
+    for win in s.windows { if win.narrow() && !win.at_home && win.at_side() { let p = win.page_at(win.now()); if p.area is .Chat && p.id != "" { under.push((p.host.clone(), p.id.clone())) } } }
+    if under.len() > 0 { s.app.covered(under.clone()) }
+    for x in before { if !after.any(|y| y.0 == x.0 && y.1.same(x.1)) { let at = At { window: id, pane: x.0 }; if s.seated(at) { tell_shown(mut s, at, x.1, false) } } }
+    for y in after { if !before.any(|x| y.0 == x.0 && y.1.same(x.1)) { tell_shown(mut s, At { window: id, pane: y.0 }, y.1, true) } }
+    // (after its chat's back in sight, or it'd be let go of and read anew)
+    if under.len() == 0 { s.app.covered([]) }
+    if s.record { views.record.tabs_are(mut s, w) }
+    s.touch(.Frame)
+}
+
+/// One of its kind, and no tab: the Inbox, Meta and the Shared notebook.
+priv fn alone(p: Page) -> bool { p.area is .Inbox | .Meta || shared_book(p) }
+/// The notebook every agent is told of, no chat's.
+pub fn shared_book(p: Page) -> bool { p.area is .Memory && p.what == client.SHARED_BOOK }
+
+/// The chat in front is what the side panel's about, in Record until another's shown.
+fn Model.reads(mut s: Model, w: u64) {
+    let n = s.windows[w].front
+    if s.record && n != 0 && (s.windows[w].page_at(n).area is .Chat || s.windows[w].page_at(n).what == "chat") { s.windows[w].chat = n }
+}
+
+/// Shows a page in the main area: a chat in the chat's own pane, the Inbox over it, anything else in a tab, the one it's in
+/// already if it is.
+pub fn Model.show(mut s: Model, at: At, page: Page) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    s.windows[w].going = .None
+    s.windows[w].at_home = false
+    s.windows[w].in_side = false
+    s.windows[w].side_keys = false
+    if page.area is .Chat && page.what == "" && !s.record {
+        let n = s.windows[w].chat
+        if s.windows[w].pane(n) is .Some(i) { s.windows[w].panes[i].page = page.clone() }
+        s.windows[w].front = 0
+        s.windows[w].active = n
+    } else {
+        let there = s.windows[w].panes.find_index(|p| p.page.same(page) || (alone(page) && p.page.area == page.area))
+        let n = if there is .Some(i) { s.windows[w].panes[i].page = page.clone(); s.windows[w].panes[i].n } else { s.new_pane(w, page, !alone(page)) }
+        if page.area is .Meta && s.windows[w].front != n { s.windows[w].under_meta = s.windows[w].front }
+        s.windows[w].front = n
+        s.reads(w)
+        views.frame.reveal_tab(mut s, At { window: at.window })
+    }
+    s.record_step(w)
+    s.seen_after(w, before)
+    s.keys_to_page(s.windows[w].id)
+}
+
+/// The page in a place is another from now on, there and nowhere else: a new session has its chat. The keys stay where they are.
+pub fn Model.became(mut s: Model, at: At, page: Page) {
+    let w = s.window(at)
+    let .Some(i) = s.windows[w].pane(at.pane) else { return }
+    let before = s.sight(w)
+    s.windows[w].panes[i].page = page.clone()
+    if s.windows[w].now() == at.pane { s.record_step(w) }
+    s.seen_after(w, before)
+}
+
+fn Model.record_step(mut s: Model, w: u64) {
+    let page = s.windows[w].page_at(s.windows[w].now())
+    if s.windows[w].steps.len() > 0 { if s.windows[w].steps[s.windows[w].step].page == page { return } }
+    if s.windows[w].steps.len() > 0 { s.windows[w].steps.truncate(s.windows[w].step + 1) }
+    s.windows[w].steps.push(views.frame.Step { page })
+    if s.windows[w].steps.len() > 100 { let _ = s.windows[w].steps.try_remove(0) }
+    s.windows[w].step = s.windows[w].steps.len() - 1
+}
+
+/// Shows a page in the side panel, opening it if it's shut.
+pub fn Model.show_side(mut s: Model, at: At, page: Page) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    s.windows[w].side = page.clone()
+    s.windows[w].right.shown = true
+    s.windows[w].alone = .None
+    s.windows[w].at_home = false
+    if !s.windows[w].split() { s.windows[w].in_side = true }
+    s.windows[w].side_keys = true
+    s.seen_after(w, before)
+    give_keys(mut s, At { window: at.window, pane: 0 }, page)
+}
+
+/// On a phone's side: the chat's other pages put beside it, or away again and the chat alone.
+fn Model.set_beside(mut s: Model, at: At, on: bool) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    s.windows[w].beside.shown = on
+    s.windows[w].in_side = false
+    s.windows[w].side_keys = false
+    s.seen_after(w, before)
+    s.keys_to_page(at.window)
+}
+
+/// The left bar shown or put away.
+pub fn Model.show_left(mut s: Model, at: At, yes: bool) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    s.windows[w].left.shown = yes
+    s.windows[w].alone = .None
+    s.seen_after(w, before)
+}
+
+pub fn Model.hide_side(mut s: Model, at: At) {
+    let w = s.window(at)
+    let before = s.sight(w)
+    s.windows[w].right.shown = false
+    s.windows[w].in_side = false
+    let had = s.windows[w].side_keys
+    s.windows[w].side_keys = false
+    s.seen_after(w, before)
+    // What had the keys in it is gone: the page in front has them.
+    if had { s.keys_to_page(at.window) }
+}
+
+/// Opens a page in a tile of its own beside `at`'s: at its right, or under it.
+pub fn Model.split(mut s: Model, at: At, page: Page, down: bool) -> At {
+    let w = s.window(at)
+    let before = s.sight(w)
+    let n = s.new_pane(w, page, false)
+    let beside = if at.pane != 0 { at.pane } else { s.windows[w].active }
+    let t = std.mem.replace(mut s.windows[w].tiles, views.frame.Split {})
+    s.windows[w].tiles = views.frame.beside(move t, beside, n, down)
+    s.windows[w].front = 0
+    s.windows[w].active = n
+    if page.area is .Chat { s.windows[w].chat = n }
+    s.seen_after(w, before)
+    let to = At { window: at.window, pane: n }
+    give_keys(mut s, to, page)
+    to
+}
+
+/// Closes a tab or a tile. The last chat's stays.
+pub fn Model.close(mut s: Model, at: At) -> bool {
+    let w = s.window(at)
+    let .Some(i) = s.windows[w].pane(at.pane) else { return false }
+    let tiled = s.windows[w].tiled()
+    if tiled.contains(at.pane) && (tiled.len() == 1 || at.pane == 1) { return false }
+    let before = s.sight(w)
+    let left = s.windows[w].panes[i].tab
+    let _ = s.windows[w].panes.try_remove(i)
+    if tiled.contains(at.pane) {
+        let t = std.mem.replace(mut s.windows[w].tiles, views.frame.Split {})
+        s.windows[w].tiles = views.frame.without(move t, at.pane)
+        if s.windows[w].active == at.pane { s.windows[w].active = 1 }
+        if s.windows[w].chat == at.pane { s.windows[w].chat = 1 }
+    }
+    if s.windows[w].chat == at.pane { s.windows[w].chat = 1 }
+    if s.windows[w].front == at.pane && !s.windows[w].first {
+        // The tab that's in its place now, or the last.
+        s.windows[w].front = 0
+        for j in 0..s.windows[w].panes.len() { if s.windows[w].panes[j].tab && (j <= i || s.windows[w].front == 0) { s.windows[w].front = s.windows[w].panes[j].n } }
+        s.reads(w)
+    } else if s.windows[w].front == at.pane {
+        // The tab at its left, or the chat.
+        s.windows[w].front = 0
+        if left { for j in 0..i { if s.windows[w].panes[j].tab { s.windows[w].front = s.windows[w].panes[j].n } } }
+    }
+    s.seen_after(w, before)
+    s.seats.retain(|x| x.at != at)
+    s.keys_to_page(at.window)
+    true
+}
+
+/// The side panel's pages for the chat it's about, in the switcher's order.
+pub fn side_pages(s: Model, at: At) -> Vec<Page> {
+    if s.record { return [Page.of(.Meta), Page.of(.Files), Page.of(.Git)] }
+    let out: Vec<Page> = []
+    if views.frame.chat_of(s, at) is .Some(_) {
+        if views.memory.has(s, at) { out.push(Page.of(.Memory)) }
+        out.push(Page.of(.Browser))
+        if views.tasks.has(s, at) { out.push(Page.of(.Tasks)) }
+    }
+    for w in ["subagents", "processes", "questions", "artifacts"] { out.push(Page.of(.Work, w)) }
+    out.push(Page.of(.Files))
+    out.push(Page.of(.Git))
+    out.push(Page.of(.Signal))
+    out
+}
+
+/// The side panel's page: the one picked, or for a chat that hasn't got it the first every chat has.
+fn Model.side_page(s: Model, at: At) -> Page {
+    let page = s.windows[s.window(at)].side.clone()
+    if side_pages(s, at).any(|q| q.area == page.area) { page } else if s.record { Page.of(.Meta) } else { Page.of(.Work, "subagents") }
+}
+
+// ---- over the window
+
+/// Opens a menu, popover, dialog or full view over the window. What had the keys has them again once it's closed.
+pub fn Model.open(mut s: Model, at: At, move o: Over) {
+    let w = s.window(at)
+    // One menu at a time: another takes its place.
+    if o.kind is .Menu | .Popover { s.shut_menus(at) }
+    s.windows[w].opened += 1
+    o.n = s.windows[w].opened
+    o.since = s.app.now
+    o.at = at
+    o.back = s.windows[w].wanted ?? s.windows[w].keys_from
+    // A dialog has the keys from the start; what opened it can give them to a box in it, after this.
+    if o.kind is .Dialog { s.windows[w].wanted = .Some(place_over(o)) }
+    if o.kind is .Dialog | .Full { s.app.used(.Screen, views.screen_entity(o.area, o.what, if o.area is .Settings { s.areas.settings.page } else { "" })) }
+    s.windows[w].over.push(move o)
+    s.kit.bar_off()
+    s.touch(.Frame)
+}
+
+/// What a menu's own button does: opens it, or closes it if it's open.
+pub fn Model.flip(mut s: Model, at: At, move o: Over) {
+    if s.is_open(at, o.area, o.what, o.id) { s.shut_menus(at) } else { s.open(at, move o) }
+}
+
+pub fn Model.is_open(s: Model, at: At, area: client.Area, what: str, id: str = "") -> bool {
+    s.windows[s.window(at)].over.any(|o| o.area == area && o.what == what && o.id == id)
+}
+
+/// Closes the innermost thing open over the window, and gives the keys back. False with nothing open.
+pub fn Model.shut(mut s: Model, at: At) -> bool {
+    let w = s.window(at)
+    if s.windows[w].over.len() == 0 { return false }
+    let last = s.windows[w].over.len() - 1
+    if s.windows[w].over[last].area is .Files && s.windows[w].over[last].what == "large" {
+        // (the voice card over it closes before it does)
+        if views.voice.uncard(mut s, at.window) { return true }
+        // It flies home first (`views.files.after_large` takes it away); what had the keys has them already.
+        if !views.files.leave(mut s, at.window) { return false }
+        let back = s.windows[w].over[last].back
+        s.windows[w].over[last].going = true
+        if !back.is_none() { s.focus(at.window, back) }
+        s.touch(.Frame)
+        return true
+    }
+    let .Some(o) = s.windows[w].over.try_remove(last) else { return false }
+    // (nothing had them, or it's gone: the page in front has)
+    if !o.back.is_none() { s.focus(at.window, o.back) } else if s.windows[w].over.len() == 0 && !s.look.touch { s.keys_to_page(at.window) }
+    s.touch(.Frame)
+    tell_closed(mut s, o)
+    true
+}
+
+/// Closes menus and popovers, down to a dialog or the window.
+pub fn Model.shut_menus(mut s: Model, at: At) {
+    loop {
+        let w = s.window(at)
+        let n = s.windows[w].over.len()
+        if n == 0 { return }
+        if !(s.windows[w].over[n - 1].kind is .Menu | .Popover) { return }
+        let _ = s.shut(at)
+    }
+}
+
+/// Says something at the window's foot for a moment, with a button if there's one. `same`: takes the place of the last with it,
+/// and isn't kept among the recent ones.
+pub fn Model.toast(mut s: Model, at: At, text: str, button: str = "", move does: Option<Msg> = .None, ms: u64 = 4000, same: str = "") {
+    let w = s.window(at)
+    s.windows[w].opened += 1
+    let t = views.frame.Toast { n: s.windows[w].opened, text: text.clone(), button: button.clone(), does: move does, at: s.app.now, until: s.app.now + ms, same: same.clone() }
+    // (the newest takes the last one's place)
+    s.windows[w].toasts.clear()
+    if same == "" {
+        try { s.windows[w].recent.insert(0, t.clone())? } catch { std.NotFound { .. } => {} }
+        s.windows[w].recent.truncate(views.frame.RECENT)
+    }
+    s.windows[w].toasts.push(move t)
+    s.wake_at(s.app.now + ms)
+    s.touch(.Frame)
+}
+
+/// What the app says once goes over the window in use.
+fn Model.tell(mut s: Model) {
+    // (Multiplex has nothing of chats, their limits neither)
+    if s.multiplex { s.app.toasts.clear(); return }
+    let now = s.windows.find_index(|w| w.looked)
+    let i = now ?? 0
+    for text in move std.mem.replace(mut s.app.toasts, []) {
+        // (one that has a button by now stays as it is: a host's restart is said by its answer and by the host itself, either first)
+        if !s.windows[i].toasts.any(|t| t.text == text && t.button != "") { s.toast(At { window: s.windows[i].id }, text) }
+    }
+}
+
+/// What was opened and drew nothing isn't in this version yet: it's put away, and said, before anybody sees it.
+fn Model.put_bare_away(mut s: Model, i: u64, w: ui.Scene<Msg>) -> bool {
+    let window = s.windows[i].id
+    let n = s.windows[i].over.len()
+    if n > 0 {
+        let o = s.windows[i].over[n - 1].clone()
+        if !o.going && bare(w, place_over(o)) {
+            let _ = s.shut(At { window })
+            s.toast(At { window }, views.frame.not_yet(views.frame.called(o.area, o.what)))
+            return true
+        }
+    }
+    let changed = false
+    for x in s.sight(i) {
+        let at = At { window, pane: x.0 }
+        if x.1.area is .Sidebar | .Chat || !bare(w, place(at, x.1.area)) { continue }
+        if x.0 != 0 {
+            let name = title_of(s, x.1).text
+            if s.close(at) { s.toast(At { window }, views.frame.not_yet(name)); return true }
+        } else if s.windows[i].bare != "${x.1.area}/${x.1.what}" { s.windows[i].bare = "${x.1.area}/${x.1.what}"; changed = true }
+    }
+    changed
+}
+
+priv fn bare(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    let decl = w.slab.v.decl
+    if decl.find(id) is .Some(n) { decl.end[n.to_u64()].to_u64() == n.to_u64() + 1 } else { false }
+}
+
+/// Notices whose time is up go.
+fn Model.end_toasts(mut s: Model) {
+    let now = s.app.now
+    for w in s.windows { for t in w.toasts { if t.until > now { s.wake_at(t.until) } } }
+    for i in 0..s.windows.len() {
+        if !s.windows[i].toasts.any(|t| t.until <= now) { continue }
+        s.windows[i].toasts.retain(|t| t.until > now)
+        s.touch(.Frame)
+    }
+}
+
+/// A quiet line of the app's own in a chat: a setting that changed, or why one didn't.
+pub fn Model.note(mut s: Model, host: str, chat: str, text: str, wrong: bool) {
+    s.app.note_in(host, chat, text, wrong)
+    s.touch(.Chat)
+}
+
+// ---- the keys
+
+/// Gives a box the keys, as soon as it's drawn.
+pub fn Model.focus(mut s: Model, window: u32, id: ui.Id) {
+    let w = s.window(At { window })
+    s.windows[w].wanted = .Some(id)
+    s.kit.keep_keys()
+}
+
+/// Another app came to the front, or this one did, with this window.
+pub fn Model.looked_at(mut s: Model, window: u32, on: bool) {
+    for w in mut s.windows { if w.id == window { w.looked = on } }
+    if on { s.last = window }
+}
+
+/// Gives the page in front the keys.
+pub fn Model.keys_to_page(mut s: Model, window: u32) {
+    let w = s.window(At { window })
+    let n = s.windows[w].now()
+    let page = s.windows[w].page_at(n)
+    give_keys(mut s, At { window, pane: n }, page)
+}
+
+namespace views.frame
+
+/// `n` put beside `by`, taking half its room.
+fn beside(move t: Split, by: u32, n: u32, down: bool, first: bool = false) -> Split {
+    if t.pane == by {
+        let share = t.share
+        return Split { down, share, parts: if first { [Split { pane: n, share: 0.5 }, Split { pane: by, share: 0.5 }] } else { [Split { pane: by, share: 0.5 }, Split { pane: n, share: 0.5 }] } }
+    }
+    if t.pane != 0 { return move t }
+    let parts: Vec<Split> = []
+    for p in move std.mem.replace(mut t.parts, []) {
+        if p.pane == by && t.down == down {
+            // Beside others the same way: they all give up a little for it.
+            let half = p.share / 2.0
+            parts.push(Split { pane: if first { n } else { by }, share: half })
+            parts.push(Split { pane: if first { by } else { n }, share: half })
+        } else { parts.push(beside(move p, by, n, down, first)) }
+    }
+    t.parts = move parts
+    move t
+}
+
+/// `n` taken out, those beside it having its room.
+fn without(move t: Split, n: u32) -> Split {
+    if t.pane != 0 { return move t }
+    let parts: Vec<Split> = []
+    let freed: f32 = 0.0
+    for p in move std.mem.replace(mut t.parts, []) {
+        if p.pane == n { freed = p.share; continue }
+        parts.push(without(move p, n))
+    }
+    if parts.len() == 1 {
+        let one = parts.pop() catch { _ => return Split { pane: 1 } }
+        one.share = t.share
+        return move one
+    }
+    let rest = 1.0 - freed
+    if rest > 0.0 { for p in mut parts { p.share = p.share / rest } }
+    t.parts = move parts
+    move t
+}
+
+/// The parts at `path`'s split, by their shares.
+fn Split.shares(t: Split, path: [u64]) -> Vec<f32> {
+    if path.len() > 1 { return if path[0] < t.parts.len() { t.parts[path[0]].shares(path[1..path.len()]) } else { [] } }
+    let out: Vec<f32> = []
+    for p in t.parts { out.push(p.share) }
+    out
+}
+
+fn Split.set_shares(mut t: Split, path: [u64], to: [f32]) {
+    if path.len() > 1 { if path[0] < t.parts.len() { t.parts[path[0]].set_shares(path[1..path.len()], to) }; return }
+    if to.len() != t.parts.len() { return }
+    for i in 0..to.len() { t.parts[i].share = to[i] }
+}

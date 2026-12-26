@@ -1,0 +1,465 @@
+/// Who may do what: on each host (Settings → Access), and with one chat or Bot (its Share). A change is tried first: the host says what it
+/// would do, from the code that enforces it, and only then is it made. Drawing it is views/access's.
+namespace client
+
+/// Somebody a level can be given to, as a page lists them.
+pub struct AccessPerson {
+    /// As the wire names them: "operator:<id>", "machine:<id>", "operators".
+    pub who: str
+    pub name: str
+    /// An operator's id, and their picture's hash; "" for a machine and for everybody.
+    pub id: str = ""
+    pub picture: str = ""
+    pub level: Level = .None
+    /// The level's their own, and can be taken away.
+    pub own: bool = false
+    /// It's their host: never changed.
+    pub owner: bool = false
+    pub you: bool = false
+    pub machine: bool = false
+    pub all: bool = false
+}
+
+/// What's known of one host's access.
+pub struct HostAccess {
+    pub host: str
+    pub state: Option<wire.AccessState> = .None
+    pub log: Vec<wire.AccessChange> = []
+    pub profiles: Vec<wire.AgentProfile> = []
+    /// It's a host of before: it has none of this.
+    pub old: bool = false
+    /// Why it wouldn't say.
+    pub said: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum AccessTo { Level(Level), Gone, Lent(Lent), Only(bool) }
+
+/// A line of what a change would do.
+pub struct TryLine { pub more: bool, pub text: str }
+
+/// A change looked at and not made yet.
+pub struct Trying {
+    pub host: str
+    /// The chat it's to; "" for the host itself.
+    pub chat: str = ""
+    pub who: str = ""
+    pub to: AccessTo
+    /// The change it takes back; "" for a new one.
+    pub undo: str = ""
+    /// The host has said what it would do.
+    pub told: bool = false
+    pub lines: Vec<TryLine> = []
+    pub warnings: Vec<str> = []
+    pub applying: bool = false
+    /// Why it couldn't be made, or tried.
+    pub said: str = ""
+    n: u64 = 0
+}
+
+/// A chat's Share.
+pub struct ChatAccess {
+    pub host: str
+    pub chat: str
+    pub known: bool = false
+    pub shares: Vec<wire.Share> = []
+    pub only: bool = false
+    pub people: Vec<wire.AccessWho> = []
+    pub said: str = ""
+}
+
+/// One it's shared with, or who could have it.
+pub struct SharePerson {
+    pub who: str
+    pub name: str
+    pub id: str = ""
+    pub picture: str = ""
+    pub you: bool = false
+    pub all: bool = false
+    /// What it's shared with them as, and what they may do with it, whatever that's from.
+    pub lent: Lent = .None
+    pub has: Lent = .None
+    pub why: str = ""
+}
+
+pub struct AccessPages {
+    pub hosts: Vec<HostAccess> = []
+    pub trying: Option<Trying> = .None
+    pub chat: Option<ChatAccess> = .None
+    n: u64 = 0
+}
+
+pub fn operator_who(id: str) -> str { "operator:${id}" }
+
+// ---- what's asked
+
+fn access_read(host: str) -> Vec<Request> {
+    [Request { host: host.clone(), tag: "access", body: wire.Access { log: .Some(true) }.write() }, Request { host: host.clone(), tag: "profiles", body: wire.AgentProfiles {}.write() }]
+}
+
+/// The page is in sight, about these hosts: each is read again, what's known of it drawn meanwhile.
+pub fn AccessPages.show(mut p: AccessPages, hosts: Vec<str>) -> Vec<Request> {
+    p.hosts.retain(|h| hosts.contains(h.host))
+    let out: Vec<Request> = []
+    for h in hosts {
+        if !p.hosts.any(|x| x.host == h) { p.hosts.push(HostAccess { host: h.clone() }) }
+        out.append_move(access_read(h))
+    }
+    out
+}
+
+pub fn AccessPages.of(p: AccessPages, host: str) -> Option<HostAccess> { for h in p.hosts { if h.host == host { return .Some(h.clone()) } }; .None }
+
+/// Share opened on a chat.
+pub fn AccessPages.open_chat(mut p: AccessPages, host: str, chat: str) -> Vec<Request> {
+    p.trying = .None
+    p.chat = .Some(ChatAccess { host: host.clone(), chat: chat.clone() })
+    if !p.hosts.any(|x| x.host == host) { p.hosts.push(HostAccess { host: host.clone() }) }
+    chat_read(host, chat)
+}
+
+fn chat_read(host: str, chat: str) -> Vec<Request> {
+    [
+        Request { host: host.clone(), tag: "chat ${chat}", body: wire.Access { session: .Some(chat.clone()) }.write() }
+        Request { host: host.clone(), tag: "who ${chat}", body: wire.AccessExplain { session: .Some(chat.clone()) }.write() }
+        Request { host: host.clone(), tag: "profiles", body: wire.AgentProfiles {}.write() }
+    ]
+}
+
+/// A null is a level of their own or a share taken away, which the types leave out where nothing's said.
+fn set_fields(t: Trying) -> str {
+    let out = if t.chat != "" { "\"session\":${quoted(t.chat)}," } else { "" }
+    match t.to {
+        .Only(on) => { out.push("\"only\":${on}"); return out }
+        .Level(l) => out.push("\"level\":${quoted(l.wire())}")
+        .Gone => out.push("\"level\":null")
+        .Lent(l) => out.push("\"share\":${if l is .None { "null" } else { quoted(l.wire()) }}")
+    }
+    out.push(",\"who\":${quoted(t.who)}")
+    out
+}
+
+/// A change to look at: the host says what it would do. What's already so isn't one, and takes back what was being tried.
+pub fn AccessPages.look_at(mut p: AccessPages, move t: Trying) -> Vec<Request> {
+    p.trying = .None
+    if t.undo == "" && p.is_now(t) { return [] }
+    p.n += 1
+    t.n = p.n
+    let ask = Request { host: t.host.clone(), tag: "try ${p.n}", body: "{\"op\":\"access_explain\",\"set\":{${set_fields(t)}}}" }
+    p.trying = .Some(move t)
+    [ask]
+}
+
+/// A change of the log's, to be taken back: looked at as any other.
+pub fn AccessPages.look_at_undo(mut p: AccessPages, host: str, id: str) -> Vec<Request> {
+    let .Some(h) = p.of(host) else { return [] }
+    for c in h.log {
+        if c.id != id { continue }
+        let to: AccessTo = if c.only { .Only(c.was == "only") } else if c.session != "" { .Lent(Lent.of(c.was)) } else if c.was == "" { .Gone } else { .Level(Level.of(c.was)) }
+        return p.look_at(Trying { host: host.clone(), chat: c.session.clone(), who: c.who.clone(), to, undo: id.clone() })
+    }
+    []
+}
+
+pub fn AccessPages.leave(mut p: AccessPages) { p.trying = .None }
+
+/// What was looked at, made so.
+pub fn AccessPages.apply(mut p: AccessPages) -> Vec<Request> {
+    if std.mem.take(mut p.trying) is .Some(t) {
+        let can = t.told && !t.applying
+        let ask = Request { host: t.host.clone(), tag: "apply ${t.n}", body: if t.undo != "" { wire.AccessSet { undo: .Some(t.undo.clone()) }.write() } else { "{\"op\":\"access_set\",${set_fields(t)}}" } }
+        if can { t.applying = true; t.said = "" }
+        p.trying = .Some(move t)
+        return if can { [ask] } else { [] }
+    }
+    []
+}
+
+/// A profile made or changed, or taken away.
+pub fn profile_set(host: str, name: str, sandbox: wire.AgentPolicySandbox, level: Level) -> Request {
+    Request { host: host.clone(), tag: "profile set", body: wire.AgentProfiles { r#set: .Some(wire.AgentProfile { name: name.clone(), policy: wire.AgentPolicy { sandbox, level: wire.AgentPolicyLevel.of(level.wire()) } }) }.write() }
+}
+pub fn profile_remove(host: str, name: str) -> Request { Request { host: host.clone(), tag: "profile remove", body: wire.AgentProfiles { remove: .Some(name.clone()) }.write() } }
+/// The profile a chat's agent has from its next start.
+pub fn policy_set(host: str, chat: str, profile: str) -> Request { Request { host: host.clone(), tag: "policy", body: wire.AgentPolicySet { session: chat.clone(), profile: .Some(profile.clone()) }.write() } }
+
+// ---- what comes back
+
+/// What's to be said in passing, and read again, after an answer.
+pub struct AccessCame { pub tell: str = "", pub ask: Vec<Request> = [] }
+
+fn AccessPages.put(mut p: AccessPages, host: str, change: |mut HostAccess| -> ()) {
+    for h in mut p.hosts { if h.host == host { change(mut h) } }
+}
+
+/// An answer to anything asked here.
+pub fn AccessPages.took(mut p: AccessPages, r: Reply) -> AccessCame {
+    let c = std.json.Cursor.new(r.body)
+    let (what, about) = split_tag(r.tag)
+    match what {
+        "access" => p.state_came(r, c)
+        "profiles" | "profile" => {
+            if r.error != "" { return if what == "profile" { AccessCame { tell: words.access.failed(r.error) } } else { AccessCame {} } }
+            let all = wire.AgentProfilesReply.read(c).profiles
+            p.put(r.host) { mut h => h.profiles = all.clone() }
+        }
+        "policy" => if r.error != "" { return AccessCame { tell: words.access.failed(r.error) } }
+        "try" => p.tried(r, c, about)
+        "apply" => return p.applied(r, c, about)
+        "chat" => {
+            if r.error == "" { let a = wire.AccessReply.read(c); if real(a.state) { p.put(r.host) { mut h => h.state = .Some(a.state.clone()) } } }
+            if std.mem.take(mut p.chat) is .Some(x) {
+                if x.chat == about && x.host == r.host {
+                    x.said = r.error.clone()
+                    x.known = true
+                    if r.error == "" { if wire.AccessReply.read(c).chat is .Some(a) { x.shares = a.shares.clone(); x.only = a.only } }
+                }
+                p.chat = .Some(move x)
+            }
+        }
+        "who" => if std.mem.take(mut p.chat) is .Some(x) {
+            if x.chat == about && x.host == r.host && r.error == "" { x.people = wire.AccessExplained.read(c).people }
+            p.chat = .Some(move x)
+        }
+        _ => {}
+    }
+    AccessCame {}
+}
+
+/// "try 4" as its word and what it's about.
+fn split_tag(tag: str) -> (str, str) {
+    let gap = std.text.find_sub_in(tag, 0, tag.len, " ") ?? tag.len
+    (tag[0..gap].clone(), if gap < tag.len { tag[gap + 1..tag.len].clone() } else { "" })
+}
+
+/// A host of before answers `access` with rules of its own, and says no level.
+fn real(s: wire.AccessState) -> bool { !(s.level is .Unknown) }
+
+fn AccessPages.state_came(mut p: AccessPages, r: Reply, c: std.json.Cursor) {
+    let refused = r.error != ""
+    // (it knows the op and won't say, or it has nothing of the kind)
+    let denied = refused && (text_at(c, "code") == "access_denied" || r.op == "lost")
+    let a = if refused { wire.AccessReply {} } else { wire.AccessReply.read(c) }
+    p.put(r.host) { mut h =>
+        h.said = if denied { r.error.clone() } else { "" }
+        h.old = !denied && !real(a.state)
+        if h.old { h.state = .None }
+        if real(a.state) { h.state = .Some(a.state.clone()); h.log = a.log.clone() }
+    }
+}
+
+fn AccessPages.tried(mut p: AccessPages, r: Reply, c: std.json.Cursor, n: str) {
+    if std.mem.take(mut p.trying) is .Some(t) {
+        if "${t.n}" == n {
+            t.told = r.error == ""
+            t.said = r.error.clone()
+            let a = wire.AccessExplained.read(c)
+            t.lines = lines_of(a.changes)
+            t.warnings = a.warnings.clone()
+        }
+        p.trying = .Some(move t)
+    }
+}
+
+fn lines_of(changes: Vec<wire.AccessDiff>) -> Vec<TryLine> {
+    let out: Vec<TryLine> = []
+    for d in changes {
+        if d.gains.len() > 0 { out.push(TryLine { more: true, text: words.access.gains(d.name, std.text.join(d.gains, ", ")) }) }
+        if d.loses.len() > 0 { out.push(TryLine { more: false, text: words.access.loses(d.name, std.text.join(d.loses, ", ")) }) }
+    }
+    out
+}
+
+fn AccessPages.applied(mut p: AccessPages, r: Reply, c: std.json.Cursor, n: str) -> AccessCame {
+    let undone = false
+    let chat = ""
+    if std.mem.take(mut p.trying) is .Some(t) {
+        if "${t.n}" == n {
+            undone = t.undo != ""
+            chat = t.chat.clone()
+            if r.error != "" { t.applying = false; t.said = words.access.failed(r.error); p.trying = .Some(move t); return AccessCame {} }
+        } else { p.trying = .Some(move t) }
+    }
+    if r.error != "" { return AccessCame { tell: words.access.failed(r.error) } }
+    let a = wire.AccessSetReply.read(c)
+    let at = r.host.clone()
+    for i in 0..p.hosts.len() {
+        if p.hosts[i].host != at { continue }
+        if real(a.state) { p.hosts[i].state = .Some(a.state.clone()) }
+        if a.change.id == "" || p.hosts[i].log.any(|x| x.id == a.change.id) { continue }
+        let log: Vec<wire.AccessChange> = [a.change.clone()]
+        log.append_move(std.mem.take(mut p.hosts[i].log))
+        p.hosts[i].log = move log
+    }
+    let out = AccessCame { tell: if undone { words.access.undone() } else { "" } }
+    if std.mem.take(mut p.chat) is .Some(x) {
+        if x.host == r.host && x.chat == a.session {
+            if a.chat is .Some(now) { x.shares = now.shares.clone(); x.only = now.only }
+            out.ask = chat_read(x.host, x.chat)
+        }
+        p.chat = .Some(move x)
+    }
+    out
+}
+
+/// A host said something changed its access or its people: read again if it's on the page.
+pub fn AccessPages.again(p: AccessPages, host: str) -> Vec<Request> { if p.hosts.any(|h| h.host == host && !h.old) { access_read(host) } else { [] } }
+
+// ---- as it's listed
+
+fn operator_of(s: wire.AccessState, id: str) -> Option<wire.Operator> { for o in s.operators { if o.id == id { return .Some(o.clone()) } }; .None }
+
+/// How somebody the wire names is called: `me` is the operator of the person at this app.
+pub fn who_named(s: wire.AccessState, who: str, me: str) -> AccessPerson {
+    if who == "operators" { return AccessPerson { who: who.clone(), name: words.access.every_operator(), all: true } }
+    let id = if who.starts_with("operator:") { who[9..who.len].clone() } else { "" }
+    if id != "" {
+        let o = operator_of(s, id) ?? wire.Operator { id: id.clone(), name: words.operators.unknown_operator() }
+        return AccessPerson { who: who.clone(), name: o.name.clone(), id: id.clone(), picture: o.picture.clone(), you: id == me, owner: id == s.owner }
+    }
+    let machine = if who.starts_with("machine:") { who[8..who.len].clone() } else { who.clone() }
+    for m in s.machines { if m.id == machine { return AccessPerson { who: who.clone(), name: m.name.clone(), machine: true } } }
+    AccessPerson { who: who.clone(), name: move machine, machine: true }
+}
+
+fn has_grant(s: wire.AccessState, who: str) -> bool { s.grants.any(|g| g.who == who) }
+
+/// The level somebody's been given, whatever a rule for everybody adds.
+fn level_set(s: wire.AccessState, who: str) -> Level { for g in s.grants { if g.who == who { return Level.of(g.level.text()) } }; .None }
+
+/// A host's people: its owner, the operators named there by name, everybody's rule; then the machines with nobody.
+pub fn HostAccess.people(h: HostAccess, me: str) -> Vec<AccessPerson> {
+    let .Some(s) = h.state else { return [] }
+    let out: Vec<AccessPerson> = []
+    if s.owner != "" { let o = who_named(s, operator_who(s.owner), me); o.level = .HostWrite; out.push(move o) }
+    let named: Vec<AccessPerson> = []
+    let machines: Vec<AccessPerson> = []
+    // (a machine of the owner's has the host already, whatever an old rule for it says)
+    let theirs: Vec<str> = if operator_of(s, s.owner) is .Some(o) { o.machines.clone() } else { [] }
+    for m in s.machines { machines.push(who_named(s, "machine:${m.id}", me)) }
+    for g in s.grants {
+        let x = who_named(s, g.who, me)
+        if x.owner || x.all || (x.machine && theirs.any(|m| x.who == "machine:${m}")) { continue }
+        if !x.machine { named.push(move x) } else if !machines.any(|m| m.who == x.who) { machines.push(move x) }
+    }
+    named.sort_by { a, b => a.name.lower().cmp(b.name.lower()).then(a.who.cmp(b.who)) }
+    machines.sort_by { a, b => a.name.lower().cmp(b.name.lower()).then(a.who.cmp(b.who)) }
+    named.push(who_named(s, "operators", me))
+    named.append_move(move machines)
+    for x in mut named { x.level = level_set(s, x.who); x.own = x.id != "" && has_grant(s, x.who) }
+    out.append_move(move named)
+    out
+}
+
+/// The operators it knows that have no level of their own yet.
+pub fn HostAccess.others(h: HostAccess, me: str) -> Vec<AccessPerson> {
+    let .Some(s) = h.state else { return [] }
+    [who_named(s, operator_who(o.id), me) for o in s.operators if o.id != s.owner && !has_grant(s, operator_who(o.id))]
+}
+
+/// What the person at this app may do there.
+pub fn HostAccess.yours(h: HostAccess) -> Level { if h.state is .Some(s) { Level.of(s.level.text()) } else { .None } }
+pub fn HostAccess.editable(h: HostAccess) -> bool { if h.state is .Some(s) { s.editable } else { false } }
+
+fn AccessPages.is_now(p: AccessPages, t: Trying) -> bool {
+    if t.chat != "" {
+        let .Some(x) = p.chat else { return false }
+        return match t.to { .Only(on) => x.only == on, .Lent(l) => lent_to(x.shares, t.who) == l, _ => false }
+    }
+    let .Some(h) = p.of(t.host) else { return false }
+    let .Some(s) = h.state else { return false }
+    // (an operator's None is a rule too: what every operator has isn't theirs)
+    match t.to { .Level(l) => level_set(s, t.who) == l && (has_grant(s, t.who) || !t.who.starts_with("operator:")), .Gone => !has_grant(s, t.who), _ => false }
+}
+
+fn lent_to(shares: Vec<wire.Share>, who: str) -> Lent { for x in shares { if x.who == who { return Lent.of(x.level.text()) } }; .None }
+
+/// A line of the log: what it says, what's under it, and whether it can be taken back still.
+pub struct LogLine { pub id: str, pub who: str, pub text: str, pub at: f64, pub about: str = "", pub undone: bool = false }
+
+fn level_said(c: wire.AccessChange, l: str) -> str { if c.session != "" { Lent.of(l).name() } else { Level.of(l).name() } }
+
+pub fn HostAccess.lines(h: HostAccess, me: str) -> Vec<LogLine> {
+    let s = h.state ?? wire.AccessState {}
+    let out: Vec<LogLine> = []
+    for c in h.log {
+        let by = if c.by == "" { words.operators.no_operator() } else { who_named(s, operator_who(c.by), me).name }
+        let who = who_named(s, c.who, me).name
+        let text = if c.only { words.access.only_shared() } else if c.was == "" { words.access.changed(by, who, level_said(c, c.now)) } else { words.access.changed_from(by, who, level_said(c, c.was), level_said(c, c.now)) }
+        out.push(LogLine { id: c.id.clone(), who: c.who.clone(), text, at: c.at, about: c.title.clone(), undone: h.log.any(|x| x.undoes == c.id) })
+    }
+    out
+}
+
+/// An agent's profile as it's said: what it may write, and the most its tools may do; with no sandbox it has the machine, whatever its level says.
+pub fn policy_said(p: wire.AgentPolicy, host: str) -> str {
+    match p.sandbox {
+        .Workspace => "${words.access.sandbox_workspace()} · ${Level.of(p.level.text()).name()}"
+        .ReadOnly => "${words.access.sandbox_read_only()} · ${Level.of(p.level.text()).name()}"
+        _ => words.access.sandbox_off(host)
+    }
+}
+
+/// How a chat's agent is really contained now, whatever its profile asks for.
+pub fn sandbox_said(c: wire.Session, host: str) -> str {
+    match c.sandbox.on {
+        .Some(true) => words.access.sandbox_on(if c.sandbox.by != "" { c.sandbox.by } else { program_name(c.model) })
+        // (its profile changed as it ran: it's started again with the next message)
+        .Some(false) => if c.policy.sandbox is .Workspace | .ReadOnly { words.access.sandbox_next() } else { words.access.sandbox_off(host) }
+        .None => words.access.sandbox_unknown()
+    }
+}
+fn program_name(model: str) -> str { if model.starts_with("codex/") { "Codex" } else { "Claude Code" } }
+
+/// Whoever may write to it has the machine: it's said by what's so where that's known, else by what was asked.
+pub fn lends_host(c: wire.Session) -> bool { match c.sandbox.on { .Some(on) => !on, .None => !(c.policy.sandbox is .Workspace | .ReadOnly) } }
+
+/// Those a chat's shared with, by name, everybody's rule last: what they have of it from the host as well is in `has`.
+pub fn AccessPages.sharing(p: AccessPages, me: str) -> Vec<SharePerson> {
+    let .Some(x) = p.chat else { return [] }
+    let s = if p.of(x.host) is .Some(h) { h.state ?? wire.AccessState {} } else { wire.AccessState {} }
+    let out: Vec<SharePerson> = []
+    for h in x.shares {
+        let n = who_named(s, h.who, me)
+        let l = Lent.of(h.level.text())
+        let one = SharePerson { who: h.who.clone(), name: n.name.clone(), id: n.id.clone(), picture: n.picture.clone(), you: n.you, all: n.all, lent: l, has: l }
+        for w in x.people { if w.who == h.who { one.has = Lent.of(w.level); one.why = w.why.clone() } }
+        out.push(move one)
+    }
+    out.sort_by { a, b => (if a.all { 1u64 } else { 0u64 }).cmp(if b.all { 1u64 } else { 0u64 }).then(a.name.lower().cmp(b.name.lower())) }
+    out
+}
+
+/// Those it can be shared with besides: not whoever started it, whose it is.
+pub fn AccessPages.shareable(p: AccessPages, starter: str, me: str) -> Vec<AccessPerson> {
+    let .Some(x) = p.chat else { return [] }
+    let .Some(h) = p.of(x.host) else { return [] }
+    let .Some(s) = h.state else { return [] }
+    let whose = if starter != "" { starter.clone() } else { s.owner.clone() }
+    let out: Vec<AccessPerson> = [who_named(s, operator_who(o.id), me) for o in s.operators if o.id != whose && o.id != me && !x.shares.any(|y| y.who == operator_who(o.id))]
+    if !x.shares.any(|y| y.who == "operators") { out.push(who_named(s, "operators", me)) }
+    out
+}
+
+// ---- a chat started below Host Write
+
+/// Whether an agent started there for you is kept in a sandbox, whatever's picked: you're below Host Write.
+pub fn App.held(a: App, host: str) -> bool { a.host_at(host) is .Some(_) && !a.level(host).has(.HostWrite) }
+
+/// A mode such an agent may be in: those that ask before what its sandbox doesn't keep in.
+pub fn mode_held(mode: str) -> bool { match mode { "" | "default" | "manual" | "acceptEdits" | "plan" => true, _ => false } }
+
+/// Why such an agent can't be on a model: its program's sandbox doesn't keep the host's keys from it, or it has none.
+pub fn model_barred(model: str) -> Option<str> {
+    match program(model) {
+        "codex" => .Some(words.access.reads_keys("Codex"))
+        "antigravity" => .Some(words.access.no_sandbox_program("Antigravity"))
+        _ => .None
+    }
+}
+
+/// A start as that host takes it: in Manual where its model's own mode would be more, on the host's own choice of subscription.
+fn hold(mut start: wire.Start) {
+    if start.mode is .Some(m) { if !mode_held(m) { start.mode = .Some("default") } }
+    start.account = .None
+}

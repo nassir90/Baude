@@ -1,0 +1,201 @@
+/// Kubernetes, Docker and databases.
+namespace views.resources
+
+pub enum Msg {
+    None
+    /// Something done in Docker's page or Kubernetes': its number, and what.
+    F(u64, Ev)
+}
+
+/// What the app keeps once: each of them that's shown somewhere, or was over a window and will be where it was.
+pub struct State {
+    frames: Vec<Frame> = []
+    made: u64 = 0
+    /// What the next of them that's opened goes to.
+    visit: Option<Visit> = .None
+}
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { pub none: bool = false }
+
+/// Something to be shown in Kubernetes (`on`: its context; `part`: its kind and namespace) or in Databases (the server; the database and
+/// its schema).
+struct Visit { which: Which, on: str, part: (str, str), name: str }
+
+/// A cluster in Kubernetes, at an object of its where one's named.
+pub fn show_object(mut s: views.Model, at: views.At, host: str, context: str, kind: str, space: str, name: str) {
+    visit(mut s, at, host, Visit { which: .Kube, on: context.clone(), part: (kind.clone(), space.clone()), name: name.clone() })
+}
+
+/// A database's diagram, at a table of its.
+pub fn show_table(mut s: views.Model, at: views.At, host: str, server: str, database: str, schema: str, table: str) {
+    visit(mut s, at, host, Visit { which: .Databases, on: server.clone(), part: (database.clone(), schema.clone()), name: table.clone() })
+}
+
+fn visit(mut s: views.Model, at: views.At, host: str, v: Visit) {
+    s.shut_menus(at)
+    s.areas.resources.visit = .Some(v.clone())
+    let at = views.At { window: at.window }
+    if bring(mut s, at.window, v.which.word(), host) { return }
+    s.open(at, views.Over { area: .Resources, kind: .Full, what: v.which.word(), id: host.clone() })
+    s.touch(.Resources)
+}
+
+/// Where that page goes now, if it was opened to go somewhere.
+fn visits(s: views.Model, which: Which) -> Option<Visit> { if s.areas.resources.visit is .Some(v) { if v.which == which { return .Some(v.clone()) } }; .None }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let _ = at.pane
+    match move m { .None => {}, .F(n, e) => does(mut s, n, move e, mut cmds) }
+}
+
+/// What this area asked for with `s.app.ask(…, .Resources, tag, …)` or `s.app.call(.Resources, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if std.text.starts_with(r.tag, "log") { log_came(mut s, r) }
+    else if std.text.starts_with(r.tag, "paste ") { pasted(mut s, r) }
+    else if std.text.starts_with(r.tag, "kc") { kube_contexts_came(mut s, r) }
+    else if std.text.starts_with(r.tag, "kw") { kube_told(mut s, r) }
+    else if std.text.starts_with(r.tag, "f") { docker_came(mut s, r) }
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Resources)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { if h.op == "joined" { joined(mut s, h.host) } }
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if s.areas.resources.frames.find_index(|f| f.at == at && f.which.word() == page.what) is .Some(i) { whole(s, s.areas.resources.frames[i], room, mut v) }
+    else if which_of(page.what) is .Some(_) { v.col("bar", ui.Box { h: .Fill }) { mut v => } }
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.kind is .Full {
+        if s.areas.resources.frames.find_index(|f| f.at.pane == 0 && f.at.window == o.at.window && f.which.word() == o.what) is .Some(i) { whole(s, s.areas.resources.frames[i], room, mut v) }
+        // (its ground on its first frame, before it's made: what draws nothing is put away as not built)
+        else { v.col("bar", ui.Box { h: .Fill }) { mut v => } }
+        return
+    }
+    if o.what == "remove" { removing(s, o, room, mut v) }
+    if o.what == "delete" { deleting(s, o, room, mut v) }
+}
+
+/// What's in a menu it named with `views.menu(at, .Resources, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let part = what.splitn("/", 3)
+    if part.len() < 2 { return }
+    let n = try { std.num.parse_u64(part[1])? } catch { _ => 0 }
+    let .Some(i) = frame_at(s, n) else { return }
+    let f = s.areas.resources.frames[i]
+    if f.picks.any(|p| s.kit.shows(p.0)) { m.beside = f.picks.clone() }
+    match part[0] {
+        "context" => {
+            m.least = 220.0
+            m.search = words.kube.filter()
+            m.none = words.kube.no_context_match()
+            m.roomy = true
+            m.hang = .Left
+            let over = ""
+            for c in client.contexts_grouped(f.contexts) {
+                if c.1 != over { if c.1 == "" { m.line() } else { m.head(c.1) }; over = c.1.clone() }
+                m.add(kit.Item<views.Msg> { label: c.0.clone(), checked: .Some(c.0 == f.context), msg: .Some(msg(at, n, .Context(c.0.clone()))) })
+            }
+        }
+        "dbserver" => {
+            m.least = 220.0
+            m.hang = .Left
+            for k in 0..f.db.servers.len() { m.add(kit.Item<views.Msg> { label: client.server_label(f.db.servers[k]), checked: .Some(f.db.server == .Some(k)), msg: .Some(msg(at, n, .Db(.Server(k)))) }) }
+        }
+        "dbbase" => {
+            m.least = 180.0
+            m.hang = .Left
+            for x in f.db.names() { m.add(kit.Item<views.Msg> { label: x.clone(), checked: .Some(x == f.db.base), msg: .Some(msg(at, n, .Db(.Base(x.clone())))) }) }
+        }
+        "dbspace" => {
+            m.least = 180.0
+            m.hang = .Left
+            for x in f.db.spaces { m.add(kit.Item<views.Msg> { label: x.clone(), checked: .Some(x == f.db.space), msg: .Some(msg(at, n, .Db(.Space(x.clone())))) }) }
+        }
+        "spaces" => {
+            m.least = 240.0
+            m.search = words.kube.filter()
+            m.roomy = true
+            m.hang = .Left
+            m.add(kit.Item<views.Msg> { label: words.kube.all_namespaces(), checked: .Some(f.kube.only is .None), msg: .Some(msg(at, n, .Spaces)) })
+            m.line()
+            // (one shown that the cluster didn't list is there too: one gone to by a link)
+            let all = f.kube.spaces.clone()
+            for x in f.kube.only ?? [] { if !all.contains(x) { all.push(x.clone()) } }
+            all.sort()
+            for x in all { m.add(kit.Item<views.Msg> { label: x.clone(), checked: .Some((f.kube.only ?? []).contains(x)), msg: .Some(msg(at, n, .SpacePick(x.clone(), false))), also: .Some(msg(at, n, .SpacePick(x.clone(), true))) }) }
+        }
+        "boxes" => {
+            m.least = 140.0
+            m.hang = .Right
+            let .Some(k) = f.tab() else { return }
+            for c in f.dock[k].boxes { m.add(kit.Item<views.Msg> { label: if c.init { words.kube.init_container(c.name) } else { c.name.clone() }, checked: .Some(c.name == f.dock[k].box), msg: .Some(msg(at, n, .Box(c.name.clone()))) }) }
+        }
+        "values" => {
+            let c = try { std.num.parse_u64(id)? } catch { _ => 0 }
+            if c >= f.table.columns.len() { return }
+            m.least = 240.0
+            m.search = words.kube.filter()
+            m.roomy = true
+            m.hang = .Left
+            let picked = f.table.picked.get_cloned_str(f.table.columns[c].title) ?? []
+            for x in f.table.values(c) {
+                m.add(kit.Item<views.Msg> { label: client.value_label(x.0, x.1), on: picked.contains(x.0), msg: .Some(msg(at, n, .Value(c, x.0.clone(), false))), also: .Some(msg(at, n, .Value(c, x.0.clone(), true))) })
+            }
+        }
+        "row" => {
+            m.least = 140.0
+            m.hang = .Right
+            if f.can.get_cloned_str(id) is .Some(can) { for a in can.acts { m.item(act_name(a), msg(at, n, .Act(a.clone(), id.clone()))) } }
+        }
+        _ => {}
+    }
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it: its logs stop and its shells end; its page is there when it's opened again.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    if !(o.kind is .Full) { return }
+    if s.areas.resources.frames.find_index(|f| f.at.pane == 0 && f.at.window == o.at.window && f.which.word() == o.what && f.over == o.n) is .Some(i) { let_go(mut s, i) }
+}
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let .Some(which) = which_of(page.what) else { return }
+    if here && moved(mut s, at, page) { return }
+    if here { let i = made(mut s, at, which); if !s.areas.resources.frames[i].live { open(mut s, i, page.host) } }
+    else if s.areas.resources.frames.find_index(|f| f.at == at && f.which == which) is .Some(i) { s.areas.resources.frames[i].live = false; if which is .Kube { kube_rest(mut s, i) } }
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
+    if s.areas.resources.frames.find_index(|f| f.at == at && f.which.word() == page.what) is .Some(i) { s.focus(at.window, hold_id(s, s.areas.resources.frames[i])) }
+}
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let .Some(i) = s.areas.resources.frames.find_index(|f| f.at == at && f.which.word() == page.what) else { return false }
+    key(mut s, i, p)
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    views.Title { text: match page.what { "docker" => words.window.docker(), "databases" => words.window.database_schemas(), _ => words.window.kubernetes() }, icon: match page.what { "docker" => .PackageXGeneric, "databases" => .LinksDb, _ => .KubeBaudeKubeWorkloads }, host: if page.host == "" { "" } else { host_name(s, page.host) } }
+}
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

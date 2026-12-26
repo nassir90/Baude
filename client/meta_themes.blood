@@ -1,0 +1,127 @@
+/// Meta's tools for themes: one made or replaced on this app's host, one brought in from a folder or a CSS file there, one drawn
+/// for a look with Settings left as it is. Each is undone as its other actions are.
+namespace client
+
+const THEME_TOOLS: str = r#"[{"name":"create_theme","description":"Make a theme on this machine, or replace one: its CSS and its colours. A theme sets colours, not sizes. It isn't picked: preview_theme draws it, set_setting theme picks it.","inputSchema":{"type":"object","properties":{"name":{"type":"string","description":"1 to 40 letters, digits, spaces, - or _."},"css":{"type":"string","description":"Its theme.css: GTK CSS, drawn over the desktop apps'."},"tokens":{"type":"object","description":"Its tokens.json: a design tokens resolver document whose sets go over Baude's, then its theme modifier's light or dark context; colours of the libadwaita and baude groups."}},"required":["name"]}},{"name":"install_theme","description":"Install a theme from a folder on this machine (its theme.css and tokens.json) or from a .css file.","inputSchema":{"type":"object","properties":{"path":{"type":"string","description":"The folder's or the file's absolute path."},"name":{"type":"string","description":"Left out: the folder's or the file's."}},"required":["path"]}},{"name":"preview_theme","description":"Draw an installed theme in this app's windows for a look; the Theme setting stays as it is.","inputSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}]"#
+
+/// A theme being made: its files still to be read, `reading` the one that's asked for; then it's saved.
+struct ThemeCall { n: u64, by: Caller, key: str, host: str, name: str, files: wire.ThemeFiles = wire.ThemeFiles {}, reading: str = "", rest: Vec<(str, str)> = [], saving: bool = false }
+
+/// The most of a theme's file that a host keeps, and a byte to tell one that's over it by.
+const THEME_FILE_MOST: i64 = 262145
+
+/// A theme drawn for a look, and what Settings said then: another picked there ends it.
+struct ThemeLook { name: str, over: str }
+
+/// The theme that's drawn: the one being looked at, else the one picked.
+pub fn App.theme_shown(a: App) -> str {
+    let picked = a.prefs.word(.Theme)
+    if a.meta.preview is .Some(p) { if p.over == picked { return p.name.clone() } }
+    picked
+}
+
+/// One was picked by the person: a look at another is over.
+pub fn App.theme_picked(mut a: App) { a.meta.preview = .None }
+
+fn App.themes_new(mut a: App) { a.themes_changed += 1; a.listings += 1 }
+
+fn App.preview_put(mut a: App, name: str) {
+    a.meta.preview = if name == "" { .None } else { .Some(ThemeLook { name: name.clone(), over: a.prefs.word(.Theme) }) }
+    a.listings += 1
+}
+
+/// "Dusk" of /themes/Dusk/ and of /themes/Dusk.css.
+fn theme_named(path: str) -> str {
+    let parts = [p.clone() for p in path.split("/") if p != ""]
+    if parts.len() == 0 { return "" }
+    let last = parts[parts.len() - 1].clone()
+    if last.ends_with(".css") { last[0..last.len - 4].clone() } else { last }
+}
+
+/// True for one of these tools.
+fn App.theme_call(mut a: App, by: Caller, tool: str, args: str) -> bool {
+    if !(tool is "create_theme" | "install_theme" | "preview_theme") { return false }
+    let c = std.json.Cursor.new(args)
+    let host = a.meta_host()
+    if !a.there(host) { a.meta_said(by, words.meta_prompt.host_away(if a.host_at(host) is .Some(i) { host_label(a.hosts[i]) } else { words.senders.local() }), true); return true }
+    let path = given(c, "path") ?? ""
+    let name = given(c, "name") ?? theme_named(path)
+    if tool == "install_theme" && path == "" { a.meta_said(by, words.meta_prompt.r#needs("path"), true); return true }
+    if name == "" { a.meta_said(by, words.meta_prompt.r#needs("name"), true); return true }
+    a.meta.count += 1
+    let call = ThemeCall { n: a.meta.count, by: by.clone(), key: call_key(tool, args), host, name }
+    if tool == "preview_theme" { let _ = a.ask(call.host.clone(), .Meta, "theme ${call.n}", wire.Themes {}.write()); a.meta.themes.push(move call); return true }
+    if tool == "create_theme" {
+        call.files.css = given(c, "css") ?? ""
+        // (some write the document as text)
+        if node_at(c, "tokens") is .Some(t) { call.files.tokens = if kind_of(t) is .Str { wire.str_of(t) } else { raw_of(t) } }
+    } else if path.ends_with(".css") { call.rest = [("css", path.clone())] }
+    else { call.rest = [("css", "${path}/theme.css"), ("tokens", "${path}/tokens.json")] }
+    a.theme_on(move call)
+    true
+}
+
+/// Its next file asked for, or all of it saved.
+fn App.theme_on(mut a: App, move call: ThemeCall) {
+    let tag = "theme ${call.n}"
+    if call.rest.try_remove(0) is .Some(next) {
+        call.reading = next.0.clone()
+        let _ = a.ask(call.host.clone(), .Meta, tag, wire.ReadFile { path: .Some(next.1.clone()), limit: .Some(THEME_FILE_MOST) }.write())
+    } else {
+        call.reading = ""
+        call.saving = true
+        let _ = a.ask(call.host.clone(), .Meta, tag, theme_put(call.name, .Some(call.files.clone())))
+    }
+    a.meta.themes.push(move call)
+}
+
+/// What puts a theme's files as they're given; with none, the theme goes.
+fn theme_put(name: str, files: Option<wire.ThemeFiles>) -> str {
+    match files {
+        .Some(f) => wire.ThemeSave { name: name.clone(), css: .Some(f.css.clone()), tokens: .Some(f.tokens.clone()) }.write()
+        .None => wire.ThemeRemove { name: name.clone() }.write()
+    }
+}
+
+/// Its host's answer. True when `r` was one.
+fn App.theme_replied(mut a: App, r: Reply) -> bool {
+    if !r.tag.starts_with("theme ") { return false }
+    let n = std.text.parse_u64(r.tag[6..r.tag.len]) ?? 0
+    let .Some(i) = a.meta.themes.find_index(|c| c.n == n) else { return true }
+    let .Some(call) = a.meta.themes.try_remove(i) else { return true }
+    let c = std.json.Cursor.new(r.body)
+    if call.reading != "" {
+        let f = if r.error != "" { wire.File { error: r.error.clone() } } else { wire.File.read(c) }
+        if f.error == "" {
+            let text = std.text.from_utf8_lossy(from_base64(f.data).view_of())
+            if call.reading == "css" { call.files.css = text } else { call.files.tokens = text }
+        }
+        // (a folder may have only one of them)
+        if call.rest.len() == 0 && call.files.css == "" && call.files.tokens == "" { a.meta_said(call.by, if f.error != "" { f.error.clone() } else { words.kube.no_value() }, true); return true }
+        a.theme_on(move call)
+        return true
+    }
+    if r.error != "" { a.meta_said(call.by, r.error, true); return true }
+    if call.saving {
+        let got = wire.ThemeSaved.read(c)
+        let label = words.meta_actions.theme_saved(call.name)
+        let id = a.meta.journal.record(call.key, label, .Theme { host: call.host.clone(), name: call.name.clone(), before: got.before.clone(), after: call.files.clone() })
+        a.themes_new()
+        a.meta.shown = .Setting("theme")
+        a.meta_said(call.by, "${id}: ${label}")
+        return true
+    }
+    let all = wire.ThemesReply.read(c).themes
+    let .Some(k) = all.find_index(|t| t.name.lower() == call.name.lower()) else {
+        a.meta_said(call.by, words.meta_prompt.bad_value("theme", std.text.join([t.name.clone() for t in all], ", "), call.name), true)
+        return true
+    }
+    if all[k].error != "" { a.meta_said(call.by, all[k].error, true); return true }
+    let (before, after) = (if a.meta.preview is .Some(p) { p.name.clone() } else { "" }, all[k].name.clone())
+    a.preview_put(after)
+    let label = words.meta_actions.theme_previewed(after)
+    let id = a.meta.journal.record(call.key, label, .Preview { before: move before, after: move after })
+    a.meta.shown = .Setting("theme")
+    a.meta_said(call.by, "${id}: ${label}")
+    true
+}

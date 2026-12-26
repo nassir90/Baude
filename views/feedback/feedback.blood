@@ -1,0 +1,722 @@
+/// Send Feedback and the ongoing feedback page. What a note is, and what's sent of it, is client/feedback.blood.
+namespace views.feedback
+
+pub enum Msg {
+    None
+    /// The key: the dialog with a picture of what's there now; while a capture's pending, that capture.
+    Open
+    /// The menu's: the dialog as it was left.
+    Show
+    /// Either again (true for the menu's), once what was kept may have been read.
+    Held(bool)
+    /// A picture asked for hasn't come in this long: the dialog opens without it.
+    Late(u64)
+    /// Its box's text, the caret's blink, and a press beside the text.
+    Edit(ui.InputEvent)
+    Blink(u64)
+    Focus
+    /// What's written is kept, once typing has stopped.
+    Keep
+    Cancel
+    Save
+    Attach
+    /// Another capture: the bar at the window's foot, then the picture once that's gone.
+    Add
+    Back
+    Capture
+    Grab
+    /// A capture pressed, and its ✕.
+    Mark(u64)
+    Drop(u64)
+    /// The pointer on the picture being marked.
+    Pen(ui.InputEvent)
+    Clear
+    Done
+    Issue(str)
+    /// Ongoing Feedback: one pressed in the list, Ongoing or All, read again, the narrow page's list or its one.
+    Pick(str)
+    /// A before or after pressed.
+    Large(str)
+    Every(bool)
+    Read
+    Deep(bool)
+    /// What to ask for, typed; a press on words, by what they're kept as and how wide they are.
+    Reply(ui.InputEvent)
+    ReplyBlink(u64)
+    Words(str, f32, f32, f32)
+    /// Merge or Discard pressed: asked first. Then what's done.
+    Sure(str)
+    Do(wire.FixesWhat)
+}
+
+const SEND: str = "send"
+const MARK: str = "mark"
+const MERGE: str = "merge"
+const DISCARD: str = "discard"
+const ONGOING: str = "ongoing"
+const NOTE_FILE: str = "feedback.json"
+const SHOTS_FILE: str = "feedback-captures.json"
+const UNFILED_FILE: str = "feedback-unfiled.json"
+/// Save waits this long to hear the note's kept.
+const KEEPS_MOST: u64 = 2000
+const FILES: u32 = 3
+/// Asked every 50 ms, and no longer than ten seconds.
+const WAITS_MOST: u32 = 200
+/// The key waits this long for its picture.
+const LATE_MS: i64 = 300
+/// The bar is off the screen by then.
+const GONE_MS: i64 = 120
+
+/// What the app keeps once: one note is written at a time, whichever window it's in.
+pub struct State {
+    pub note: client.Note = client.Note {}
+    edit: kit.Edit = kit.Edit {}
+    clock: u64 = 0
+    saving: bool = false
+    /// The Capture bar shows, in that window.
+    bar: u32 = 0
+    /// The picture asked for: its number, whether the bar asked, and the words on screen then with the window's width.
+    wait: u64 = 0
+    /// The one the dialog didn't wait for: it was shown without, and may have been closed since.
+    late: u64 = 0
+    by_bar: bool = false
+    looking: u32 = 0
+    seen: Vec<client.Seen> = []
+    width: f32 = 0.0
+    /// Pictures so far, each kept under its number.
+    made: u64 = 0
+    /// The capture being marked, whether it's just been taken, and the drag on it, in points of what's shown.
+    marking: u64 = 0
+    fresh: bool = false
+    drag: Option<(f32, f32, f32, f32)> = .None
+    asked: bool = false
+    /// How many of its kept files have been read back, and how often opening it has waited for them.
+    back: u32 = 0
+    held: bool = false
+    waits: u32 = 0
+    unfiled: Vec<client.Unfiled> = []
+    /// Why the last one saved wasn't filed, till it's known where it goes.
+    unsaid: Option<str> = .None
+    /// Where the hosts would file it, "" till one has said; what each said; and the one that last gave a note back.
+    repo: str = ""
+    places: Vec<Place> = []
+    gave_back: str = ""
+    /// The note Save was pressed on, till it's known to be kept, and when that's not waited for any more.
+    keeping: str = ""
+    keep_by: u64 = 0
+    keep_at: views.At = views.At {}
+    /// The note the full disk had no room for, while a host files it: its box stays open till that's done.
+    straight: str = ""
+    /// Ongoing Feedback: what a host last said, the one picked, and whether every one's listed.
+    fixes: client.Fixes = client.Fixes {}
+    /// The notes Baude saved on this computer, and whether they're followed.
+    notes: Vec<client.SavedNote> = []
+    follows: bool = false
+    picked: str = ""
+    /// The issue a link was to, picked once it's listed.
+    linked: Option<(str, u64)> = .None
+    every: bool = false
+    reading: bool = false
+    /// The host it's read from, "" till one with GitHub has answered; those without that were asked since, and what the first of them said.
+    source: str = ""
+    without: Vec<str> = []
+    refused: Option<Refused> = .None
+    /// When it's read next, and once more after something was done; 0 for not.
+    next_read: u64 = 0
+    again: u64 = 0
+    busy: bool = false
+    reply: kit.Edit = kit.Edit {}
+    reply_clock: u64 = 0
+    pics: Vec<Pic> = []
+    wrote: Vec<Wrote> = []
+    looks: u64 = 0
+}
+
+/// Where a host files, as it said: `repo` "" where it has nowhere to.
+struct Place { host: str, repo: str }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat {
+    /// Where the page is narrow: the one picked shows, not the list.
+    deep: bool = false
+    wide: f32 = 0.0
+}
+
+priv fn open_as(s: views.Model, at: views.At, what: str) -> bool { s.is_open(at, .Feedback, what) }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match m {
+        .None => {}
+        .Open => {
+            if s.areas.feedback.bar != 0 { capture(mut s, at, mut cmds); return }
+            if held(mut s, at, false, mut cmds) { return }
+            if open_as(s, at, SEND) || open_as(s, at, MARK) || s.areas.feedback.wait != 0 { return }
+            if s.areas.feedback.note.shots.len() > 0 { show(mut s, at); return }
+            let n = shoot(mut s, at, false)
+            cmds.after(std.time.millis(LATE_MS), .In(at, .Feedback(.Late(n))))
+        }
+        .Held(shown) => { s.areas.feedback.held = false; on(mut s, at, if shown { .Show } else { .Open }, mut cmds) }
+        .Show => { if held(mut s, at, true, mut cmds) { return }; s.areas.feedback.bar = 0; if !open_as(s, at, SEND) && !open_as(s, at, MARK) { show(mut s, at) } }
+        .Late(n) => if s.areas.feedback.wait == n && !s.areas.feedback.by_bar && !open_as(s, at, SEND) { s.areas.feedback.late = n; show(mut s, at) }
+        .Edit(ev) => {
+            let r = ev.rect
+            if views.voice.typed(mut s, at, .Note, ev, ui.Rect { x: r.x + r.w - CORNER - 28.0, y: r.y + r.h + FOOT - CORNER - 28.0, w: 28.0, h: 28.0 }, mut cmds) { return }
+            s.areas.feedback.clock = std.num.max<u64>(s.areas.feedback.clock, ev.time_ns)
+            let did = s.areas.feedback.edit.apply(s.look, ev.clone())
+            match move did {
+                .Changed => typed(mut s, at, mut cmds)
+                .Send => save(mut s, at)
+                .Escape => { let _ = s.shut(at) }
+                .Copy { text, cut } => { s.app.call(.Feedback, "copy", .Copy, text); if cut { typed(mut s, at, mut cmds) } }
+                .Paste => s.app.call(.Feedback, "paste", .Paste, "")
+                _ => {}
+            }
+            blink(mut s, at, mut cmds)
+        }
+        .Blink(ns) => { s.areas.feedback.clock = std.num.max<u64>(s.areas.feedback.clock, ns); s.areas.feedback.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
+        .Focus => focus_note(mut s, at)
+        .Keep => { s.areas.feedback.saving = false; keep_note(mut s) }
+        .Cancel => { s.areas.feedback.straight = ""; forget_note(mut s); let _ = s.shut(at) }
+        .Save => save(mut s, at)
+        .Attach => { s.areas.feedback.note.transcripts = !s.areas.feedback.note.transcripts; keep_note(mut s); s.touch(.Feedback) }
+        .Add => {
+            if s.areas.feedback.note.shots.len() >= client.SHOTS_MOST { return }
+            let over = under(s, at)
+            let _ = s.shut(at)
+            // (with a page or a menu open under it there's nothing to go to: that's what's meant)
+            if over { capture(mut s, at, mut cmds) } else { s.areas.feedback.bar = at.window; s.touch(.Feedback) }
+        }
+        .Back => { s.areas.feedback.bar = 0; show(mut s, at) }
+        .Capture => capture(mut s, at, mut cmds)
+        .Grab => { let _ = shoot(mut s, at, true) }
+        .Mark(n) => mark(mut s, at, n, false)
+        .Drop(n) => { s.areas.feedback.note.shots.retain(|x| x.n != n); s.kit.pictures.drop(picture_of(n)); keep_shots(mut s); s.touch(.Feedback) }
+        .Pen(ev) => pen(mut s, at, ev)
+        .Clear => { if marked(s) is .Some(i) { s.areas.feedback.note.shots[i].marks.clear(); keep_shots(mut s); s.touch(.Feedback) } }
+        .Done => { let _ = s.shut(at) }
+        .Issue(url) => s.app.call(.Feedback, "url", .Url, url)
+        .Large(path) => large(mut s, at, path)
+        .Pick(key) => { pick(mut s, key); let k = s.seat(at); s.seats[k].feedback.deep = true; s.touch(.Feedback) }
+        .Every(every) => { s.areas.feedback.every = every; keep_picked(mut s); s.touch(.Feedback) }
+        .Read => { read_fixes(mut s); s.touch(.Feedback) }
+        .Deep(deep) => { let k = s.seat(at); s.seats[k].feedback.deep = deep; s.touch(.Feedback) }
+        .Reply(ev) => reply(mut s, at, ev, mut cmds)
+        .ReplyBlink(ns) => { s.areas.feedback.reply_clock = std.num.max<u64>(s.areas.feedback.reply_clock, ns); s.areas.feedback.reply.tick(s.look, ns); reply_blink(mut s, at, mut cmds) }
+        .Words(key, x, y, w) => press_words(mut s, key, x, y, w)
+        .Sure(what) => if s.areas.feedback.fixes.can_write && !s.areas.feedback.busy { s.open(at, views.Over { area: .Feedback, kind: .Dialog, what: what.clone(), w: 400.0 }) }
+        .Do(what) => { if open_as(s, at, MERGE) || open_as(s, at, DISCARD) { let _ = s.shut(at) }; act_on(mut s, at, what); s.touch(.Feedback) }
+    }
+}
+
+// ---- the note
+
+/// Something else is open under the dialog.
+fn under(s: views.Model, at: views.At) -> bool { s.windows[s.window(at)].over.any(|o| !(o.area is .Feedback)) }
+
+/// Opening it waits for what was kept: a note half written is there before anything is typed, and its captures before another's taken.
+fn held(mut s: views.Model, at: views.At, shown: bool, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    if s.areas.feedback.back >= FILES || s.areas.feedback.waits >= WAITS_MOST { return false }
+    if s.areas.feedback.held { return true }
+    s.areas.feedback.held = true
+    s.areas.feedback.waits += 1
+    cmds.after(std.time.millis(50), .In(at, .Feedback(.Held(shown))))
+    true
+}
+
+fn show(mut s: views.Model, at: views.At) {
+    s.areas.feedback.edit = kit.Edit.new(s.areas.feedback.note.text, kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true, mac: s.look.mac })
+    let n = s.areas.feedback.edit.text.len
+    s.areas.feedback.edit.select(n, n)
+    s.areas.feedback.edit.name = words.feedback.title()
+    let room = s.windows[s.window(at)].room
+    s.areas.feedback.edit.shape = note_shape(s, dialog_w(room), room)
+    s.areas.feedback.edit.fit(s.look)
+    s.open(at, views.Over { area: .Feedback, kind: .Dialog, what: SEND, w: SEND_W })
+    focus_note(mut s, at)
+    // Where it would go is what the toast says.
+    if s.areas.feedback.repo == "" { ask_where(mut s) }
+    s.touch(.Feedback)
+}
+
+fn focus_note(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    for i in 0..s.windows[w].over.len() {
+        let o = s.windows[w].over[i]
+        if o.area is .Feedback && o.what == SEND { let id = text_id(o); s.focus(at.window, id); return }
+    }
+}
+
+/// The note's box, for what's spoken into it (views/voice).
+pub fn writes(s: views.Model) -> bool { s.windows.any(|w| w.over.any(|o| o.area is .Feedback && o.what == SEND)) }
+pub fn note_text(s: views.Model) -> str { s.areas.feedback.edit.value() }
+pub fn note_at_last(s: views.Model) -> bool { s.areas.feedback.edit.at_last() }
+pub fn put_said(mut s: views.Model, at: views.At, text: str, run: u64) -> str {
+    let l = s.look.clone()
+    let has = s.areas.feedback.edit.say(l, text, run)
+    s.areas.feedback.note.text = has.clone()
+    if !s.is_later(NOTE_FILE) { s.later(at, 400, .Feedback(.Keep), NOTE_FILE) }
+    has
+}
+
+fn typed(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    s.areas.feedback.note.text = s.areas.feedback.edit.value()
+    if s.areas.feedback.saving { return }
+    s.areas.feedback.saving = true
+    cmds.after(std.time.millis(400), .In(at, .Feedback(.Keep)))
+}
+
+fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    if s.areas.feedback.edit.next() is .Some(d) { cmds.after(d, .In(at, .Feedback(.Blink(s.areas.feedback.clock + d.ns.to_u64())))) }
+}
+
+fn write(mut s: views.Model, name: str, text: str) { s.app.call(.Feedback, "keep", .Keep, "{\"name\":\"${name}\",\"text\":${client.quoted(text)}}") }
+fn keep_note(mut s: views.Model) { let t = s.areas.feedback.note.kept(); write(mut s, NOTE_FILE, t) }
+fn keep_shots(mut s: views.Model) { let t = client.shots_kept(s.areas.feedback.note.shots); write(mut s, SHOTS_FILE, t) }
+fn keep_unfiled(mut s: views.Model) { let t = client.unfiled_kept(s.areas.feedback.unfiled); write(mut s, UNFILED_FILE, t) }
+
+fn forget_note(mut s: views.Model) {
+    for x in s.areas.feedback.note.shots { s.kit.pictures.drop(picture_of(x.n)) }
+    s.areas.feedback.note = client.Note {}
+    s.areas.feedback.edit.set("")
+    keep_note(mut s)
+    keep_shots(mut s)
+}
+
+// ---- captures
+
+fn picture_of(n: u64) -> str { "feedback ${n}" }
+
+/// Asks for a picture of the window as it is; the words in it are read from the next frame.
+fn shoot(mut s: views.Model, at: views.At, by_bar: bool) -> u64 {
+    s.areas.feedback.made += 1
+    let n = s.areas.feedback.made
+    s.areas.feedback.wait = n
+    s.areas.feedback.by_bar = by_bar
+    s.areas.feedback.looking = at.window
+    s.areas.feedback.seen = []
+    s.app.call(.Feedback, at.tag("shot ${n}"), .Shot, "{}")
+    n
+}
+
+fn capture(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    s.areas.feedback.bar = 0
+    s.touch(.Feedback)
+    cmds.after(std.time.millis(GONE_MS), .In(at, .Feedback(.Grab)))
+}
+
+/// The picture's here, or won't be.
+fn shot(mut s: views.Model, at: views.At, n: u64, png: str) {
+    let mine = s.areas.feedback.wait == n
+    let by_bar = s.areas.feedback.by_bar
+    if !mine { return }
+    s.areas.feedback.wait = 0
+    let (w, h) = kit.png_size(png)
+    let took = w > 0 && h > 0 && s.areas.feedback.note.shots.len() < client.SHOTS_MOST
+    if took {
+        let scale = w.to_f32() / std.num.max<f32>(s.areas.feedback.width, 1.0)
+        let seen = std.mem.replace(mut s.areas.feedback.seen, [])
+        for t in mut seen { t.x *= scale; t.y *= scale; t.w *= scale; t.h *= scale }
+        s.kit.pictures.put_base64(picture_of(n), png)
+        s.areas.feedback.note.shots.push(client.Shot { n, png: png.clone(), w, h, seen: move seen })
+        keep_shots(mut s)
+    }
+    if by_bar {
+        if took { mark(mut s, at, n, true); return }
+        s.toast(at, "Couldn't capture the window", "", .None, 4000)
+    }
+    if !open_as(s, at, SEND) && s.areas.feedback.late != n { show(mut s, at) }
+    s.touch(.Feedback)
+}
+
+fn marked(s: views.Model) -> Option<u64> { let n = s.areas.feedback.marking; s.areas.feedback.note.shots.find_index(|x| x.n == n) }
+
+fn mark(mut s: views.Model, at: views.At, n: u64, fresh: bool) {
+    views.voice.let_go(mut s, .Note)
+    s.areas.feedback.marking = n
+    s.areas.feedback.fresh = fresh
+    s.areas.feedback.drag = .None
+    s.open(at, views.Over { area: .Feedback, kind: .Dialog, what: MARK, w: MARK_W, h: MARK_H })
+    s.touch(.Feedback)
+}
+
+/// Drags over the picture add regions; a right press takes the newest there away.
+fn pen(mut s: views.Model, at: views.At, ev: ui.InputEvent) {
+    let .Some(i) = marked(s) else { return }
+    let k = s.areas.feedback.note.shots[i].w.to_f32() / std.num.max<f32>(ev.rect.w, 1.0)
+    match ev.kind {
+        .Down { button, .. } => {
+            if button is .Left { s.areas.feedback.drag = .Some((ev.x, ev.y, ev.x, ev.y)) }
+            else if button is .Right { if s.areas.feedback.note.shots[i].unmark(ev.x * k, ev.y * k) { keep_shots(mut s) } }
+        }
+        .Move => if s.areas.feedback.drag is .Some(d) { s.areas.feedback.drag = .Some((d.0, d.1, ev.x, ev.y)) }
+        .Up { .. } => if s.areas.feedback.drag is .Some(d) {
+            s.areas.feedback.drag = .None
+            if s.areas.feedback.note.shots[i].mark(d.0 * k, d.1 * k, ev.x * k, ev.y * k) { keep_shots(mut s) }
+        }
+        .Cancel => s.areas.feedback.drag = .None
+        _ => return
+    }
+    let _ = at.pane
+    s.touch(.Feedback)
+}
+
+// ---- saving and filing
+
+/// The host a note goes to: one that has somewhere to file it, the open chat's before others; while none is known to, one that
+/// hasn't said.
+fn a_host(s: views.Model) -> Option<str> {
+    let here = s.here(views.At { window: views.FIRST }).host
+    let all: Vec<str> = []
+    if here != "" && s.app.there(here) { all.push(here.clone()) }
+    for h in s.app.hosts { if h.link is .Joined && h.key != here { all.push(h.key.clone()) } }
+    for h in all { if s.areas.feedback.places.any(|p| p.host == h && p.repo != "") { return .Some(h.clone()) } }
+    for h in all { if !s.areas.feedback.places.any(|p| p.host == h) { return .Some(h.clone()) } }
+    if all.len() > 0 { .Some(all[0].clone()) } else { .None }
+}
+
+/// What was open, for whoever reads it.
+fn context_of(s: views.Model, at: views.At) -> Vec<str> {
+    let out: Vec<str> = []
+    let page = s.here(views.At { window: at.window })
+    // (a page of notes is no chat: its notebook's named instead)
+    if s.record { out.push("notebook: ${views.record.name(s)}"); page = views.record.read_now(s, at) }
+    let folder = if page.id == "" { s.app.new_cwd.clone() } else { "" }
+    if page.id != "" {
+        let title = ""
+        if s.app.host_at(page.host) is .Some(h) {
+            for x in s.app.hosts[h].sessions { if x.id == page.id { title = x.title.clone(); folder = x.cwd.clone() } }
+            out.push("session: ${page.id} (${title})")
+            out.push("host: ${s.app.hosts[h].own_name()}")
+        }
+    }
+    // (the words come with the "- " a host puts before each line itself)
+    let line = words.report.folder_line(folder)
+    out.push(if line.starts_with("- ") { line[2..line.len].clone() } else { move line })
+    out.push("app: ${s.called()} in Blood")
+    let mine = s.app.updates.mine.clone()
+    if mine.runs != "" { out.push("phone: ${s.called()} for Android ${mine.name} on ${mine.runs}") }
+    if s.record {
+        let (program, code) = views.record.made(s)
+        if program != "" { out.push("program: $program") }
+        if code != "" { out.push("code: $code") }
+    }
+    let theme = s.app.prefs.word(.Theme)
+    out.push("theme: ${if theme == "" { "" } else { "$theme, " }}${if s.look.dark { "dark" } else { "light" }}")
+    let room = s.windows[s.window(at)].room
+    out.push("window: ${room.w.to_i64()} x ${room.h.to_i64()}")
+    out
+}
+
+fn save(mut s: views.Model, at: views.At) {
+    if open_as(s, at, SEND) { s.areas.feedback.note.text = s.areas.feedback.edit.value() }
+    if !s.areas.feedback.note.can_save() || s.areas.feedback.keeping != "" || s.areas.feedback.straight != "" { return }
+    let pictures: Vec<str> = []
+    for x in s.areas.feedback.note.shots {
+        let r: Vec<(i64, i64, i64, i64)> = []
+        for m in x.marks { r.push((m.x, m.y, m.w, m.h)) }
+        pictures.push(if r.len() == 0 { "" } else { kit.marked(x.png, r, s.look.c.accent_bg_color) })
+    }
+    let transcripts: Vec<(str, str)> = if s.areas.feedback.note.transcripts { s.app.open_transcripts() } else { [] }
+    let context = context_of(s, at)
+    let u = s.areas.feedback.note.to_file(s.app.token(), context, transcripts, pictures)
+    u.at = (s.now() / 1000).to_f64()
+    s.areas.feedback.keeping = u.id.clone()
+    s.areas.feedback.keep_by = s.now() + KEEPS_MOST
+    s.areas.feedback.keep_at = at
+    s.areas.feedback.unfiled.push(move u)
+    let t = client.unfiled_kept(s.areas.feedback.unfiled)
+    s.app.call(.Feedback, at.tag("keep note"), .Keep, "{\"name\":\"${UNFILED_FILE}\",\"text\":${client.quoted(t)}}")
+    s.wake_at(s.areas.feedback.keep_by)
+}
+
+/// It's kept, or it isn't and a host can file it from here all the same: the box shuts. Else it stays, saying why.
+fn saved(mut s: views.Model, at: views.At, why: str) {
+    let id = std.mem.replace(mut s.areas.feedback.keeping, "")
+    if id == "" { return }
+    let full = why == client.DISK_FULL
+    if full && a_host(s) is .Some(_) {
+        s.areas.feedback.straight = move id
+        if s.areas.feedback.repo != "" { s.toast(at, words.feedback.disk_full_filing(s.areas.feedback.repo), "", .None, 10000, "feedback") }
+        file_due(mut s)
+        return
+    }
+    if full {
+        s.areas.feedback.unfiled.retain(|u| u.id != id)
+        s.toast(at, words.feedback.disk_full_kept(), "", .None, 10000, "feedback")
+        return
+    }
+    if why != "" && a_host(s) is .None {
+        s.areas.feedback.unfiled.retain(|u| u.id != id)
+        s.toast(at, why, "", .None, 4000, "feedback")
+        return
+    }
+    forget_note(mut s)
+    let _ = s.shut(at)
+    s.toast(at, if s.areas.feedback.repo == "" { words.feedback.saved() } else { words.feedback.saved_filing() }, "", .None, 6000, "feedback")
+    file_due(mut s)
+}
+
+/// Asks a host for each note that's due. A note stays with the host it was given to, which knows it from another by its id.
+fn file_due(mut s: views.Model) {
+    let now = s.now()
+    s.wake_at(now + client.FILE_EVERY_MS)
+    for i in 0..s.areas.feedback.unfiled.len() {
+        if s.areas.feedback.unfiled[i].going || s.areas.feedback.unfiled[i].due > now || s.areas.feedback.unfiled[i].id == s.areas.feedback.keeping { continue }
+        let host = s.areas.feedback.unfiled[i].host.clone()
+        if host == "" { match a_host(s) { .Some(h) => host = move h, .None => { s.wake_at(now + 3000); continue } } }
+        if !s.app.there(host) { s.wake_at(now + 3000); continue }
+        s.areas.feedback.unfiled[i].host = host.clone()
+        s.areas.feedback.unfiled[i].going = true
+        s.areas.feedback.unfiled[i].due = now + client.FILE_EVERY_MS
+        s.areas.feedback.unfiled[i].tries += 1
+        let (id, body) = (s.areas.feedback.unfiled[i].id.clone(), s.areas.feedback.unfiled[i].body.clone())
+        let _ = s.app.ask(host, .Feedback, "file ${id}", body)
+    }
+}
+
+fn filed(mut s: views.Model, id: str, r: client.Reply) {
+    let .Some(i) = s.areas.feedback.unfiled.find_index(|u| u.id == id) else { return }
+    if r.error == "" {
+        let f = wire.FeedbackFiled.read(std.json.Cursor.new(r.body))
+        let _ = s.areas.feedback.unfiled.try_remove(i)
+        s.areas.feedback.unsaid = .None
+        if f.repo != "" { s.areas.feedback.repo = f.repo.clone() }
+        keep_unfiled(mut s)
+        if s.areas.feedback.straight == id {
+            s.areas.feedback.straight = ""
+            forget_note(mut s)
+            let at = s.areas.feedback.keep_at
+            if open_as(s, at, SEND) { let _ = s.shut(at) }
+        }
+        let url = f.url.clone()
+        s.toast(views.At {}, client.filed_said(f.repo, ""), words.feedback.open_issue(), if url == "" { .None } else { .Some(.In(views.At {}, .Feedback(.Issue(url)))) }, 8000, "feedback")
+        return
+    }
+    s.areas.feedback.unfiled[i].going = false
+    // (one that only lost its connection may have filed it: it's asked again, once it's back)
+    if r.op != "lost" { s.areas.feedback.gave_back = s.areas.feedback.unfiled[i].host.clone(); s.areas.feedback.unfiled[i].host = "" }
+    else { s.areas.feedback.unfiled[i].due = s.now() + 3000; s.wake_at(s.areas.feedback.unfiled[i].due) }
+    keep_unfiled(mut s)
+    if passed_on(mut s) { return }
+    if s.areas.feedback.straight == id {
+        // (the box still has it: Save asks again)
+        s.areas.feedback.straight = ""
+        s.areas.feedback.unfiled.retain(|u| u.id != id)
+        s.toast(views.At {}, if s.areas.feedback.repo == "" { words.feedback.disk_full_kept() } else { client.filed_said(s.areas.feedback.repo, r.error) }, "", .None, 10000, "feedback")
+        return
+    }
+    if s.areas.feedback.unfiled[i].tries != 1 { return }
+    s.areas.feedback.unsaid = .Some(r.error.clone())
+    if s.areas.feedback.repo == "" { ask_where(mut s) } else { say_unfiled(mut s) }
+}
+
+/// Asks each host that hasn't said it can.
+fn ask_where(mut s: views.Model) {
+    let ask: Vec<str> = []
+    for h in s.app.hosts { if h.link is .Joined && !s.areas.feedback.places.any(|p| p.host == h.key && p.repo != "") { ask.push(h.key.clone()) } }
+    for h in ask { let _ = s.app.ask(h, .Feedback, "target", wire.Feedback { check: .Some(true) }.write()) }
+}
+
+fn where_came(mut s: views.Model, r: client.Reply) {
+    if r.op == "lost" { return }
+    let repo = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "repo") } else { "" }
+    s.areas.feedback.places.retain(|p| p.host != r.host)
+    s.areas.feedback.places.push(Place { host: r.host.clone(), repo: repo.clone() })
+    let known = repo != ""
+    if known { s.areas.feedback.repo = move repo }
+    if passed_on(mut s) { return }
+    if known { say_unfiled(mut s) }
+}
+
+/// A host with nowhere to file gave a note back, and another has somewhere: that one has it at once, whichever was heard of first.
+fn passed_on(mut s: views.Model) -> bool {
+    let by = s.areas.feedback.gave_back.clone()
+    if by == "" || !s.areas.feedback.places.any(|p| p.host == by && p.repo == "") || !s.areas.feedback.places.any(|p| p.host != by && p.repo != "" && s.app.there(p.host)) { return false }
+    s.areas.feedback.gave_back = ""
+    s.areas.feedback.unsaid = .None
+    for i in 0..s.areas.feedback.unfiled.len() { if s.areas.feedback.unfiled[i].host == "" && !s.areas.feedback.unfiled[i].going { s.areas.feedback.unfiled[i].due = 0; s.areas.feedback.unfiled[i].tries = 0 } }
+    file_due(mut s)
+    true
+}
+
+/// Why the last one saved is still here, once it's known where it goes.
+fn say_unfiled(mut s: views.Model) {
+    if s.areas.feedback.repo == "" { return }
+    let .Some(why) = s.areas.feedback.unsaid.clone() else { return }
+    s.areas.feedback.unsaid = .None
+    s.toast(views.At {}, client.filed_said(s.areas.feedback.repo, why), "", .None, 10000, "feedback")
+}
+
+/// What this area asked for with `s.app.ask(…, .Feedback, tag, …)` or `s.app.call(.Feedback, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag.starts_with("file ") { filed(mut s, r.tag[5..r.tag.len], r); return }
+    if r.tag == "saved notes" { notes_came(mut s, r); return }
+    if r.tag.starts_with("note pic ") { put_pic(mut s, r.tag[9..r.tag.len].clone(), if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "data") } else { "" }); s.touch(.Feedback); return }
+    if r.tag == "target" { where_came(mut s, r); return }
+    if r.tag == "paste reply" {
+        let _ = s.areas.feedback.reply.paste(client.text_at(std.json.Cursor.new(r.body), "text"))
+        s.areas.feedback.reply.fit(s.look)
+        s.touch(.Feedback)
+        return
+    }
+    if r.tag == "paste" {
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        if text == "" { return }
+        let _ = s.areas.feedback.edit.paste(text)
+        s.areas.feedback.edit.fit(s.look)
+        s.areas.feedback.note.text = s.areas.feedback.edit.value()
+        keep_note(mut s)
+        return
+    }
+    if r.tag.starts_with("kept ") { kept_came(mut s, r.tag[5..r.tag.len], client.text_at(std.json.Cursor.new(r.body), "text")); return }
+    if r.tag == "fixes list" { fixes_came(mut s, r); s.touch(.Feedback); return }
+    if r.tag.starts_with("fixes shot ") {
+        put_pic(mut s, r.tag[11..r.tag.len].clone(), if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "data") } else { "" })
+        s.touch(.Feedback)
+        return
+    }
+    let (at, what) = views.asked(r.tag)
+    if what == "keep note" { saved(mut s, at, r.error); s.touch(.Feedback); return }
+    if what.starts_with("fixes did ") { acted(mut s, at, what[10..what.len], r); s.touch(.Feedback); return }
+    if !what.starts_with("shot ") && !what.starts_with("read ") { return }
+    let n = try { std.num.parse_i64(what[5..what.len])?.to_u64() } catch { _ => 0 }
+    let c = std.json.Cursor.new(r.body)
+    // (a desktop's is a file, read next)
+    let path = client.text_at(c, "path")
+    if what.starts_with("shot ") && r.error == "" && path != "" {
+        s.app.call(.Feedback, at.tag("read ${n}"), .Read, "{\"path\":${client.quoted(path)},\"most\":30000000}")
+        return
+    }
+    shot(mut s, at, n, if r.error == "" { client.text_at(c, "data") } else { "" })
+}
+
+fn kept_came(mut s: views.Model, name: str, text: str) {
+    s.areas.feedback.back += 1
+    if text == "" { return }
+    if name == NOTE_FILE {
+        if s.areas.feedback.note.text != "" { return }
+        let n = client.Note.back(text)
+        s.areas.feedback.note.text = n.text.clone()
+        s.areas.feedback.note.transcripts = n.transcripts
+        if s.areas.feedback.edit.empty() { s.areas.feedback.edit.set(n.text); s.areas.feedback.edit.fit(s.look) }
+    } else if name == SHOTS_FILE {
+        if s.areas.feedback.note.shots.len() > 0 { return }
+        let shots = client.shots_back(text, s.areas.feedback.made + 1)
+        s.areas.feedback.made += shots.len()
+        for x in shots { s.kit.pictures.put_base64(picture_of(x.n), x.png) }
+        s.areas.feedback.note.shots = move shots
+    } else if name == UNFILED_FILE {
+        for u in client.unfiled_back(text) { if !s.areas.feedback.unfiled.any(|x| x.id == u.id) { s.areas.feedback.unfiled.push(u.clone()) } }
+        file_due(mut s)
+    }
+    s.touch(.Feedback)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Feedback)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.host == client.SHELL && h.op == "saved" && s.areas.feedback.follows { ask_notes(mut s, true) }
+    // (one that's come back may be the one that can file what another gave back: not a minute later; and a link to an issue of there opens here)
+    if h.op == "joined" && (s.areas.feedback.unfiled.len() > 0 || s.areas.feedback.repo == "") { ask_where(mut s) }
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    if o.what == SEND { views.voice.let_go(mut s, .Note); keep_note(mut s); return }
+    if o.what != MARK { return }
+    s.areas.feedback.marking = 0
+    s.areas.feedback.drag = .None
+    let fresh = s.areas.feedback.fresh
+    s.areas.feedback.fresh = false
+    // (what had the keys was the capture pressed: it's the note that's gone back to)
+    if fresh { show(mut s, o.at) } else { focus_note(mut s, o.at) }
+}
+
+/// A frame of the window was laid out: its words are read if a picture of it is being taken, and the note wraps at the width it has.
+pub fn look_at(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>) {
+    if !s.areas.feedback.asked && s.inside() {
+        s.areas.feedback.asked = true
+        for name in [NOTE_FILE, SHOTS_FILE, UNFILED_FILE] { s.app.call(.Feedback, "kept ${name}", .Kept, "{\"name\":\"${name}\"}") }
+    }
+    if s.areas.feedback.looking == window && window != 0 {
+        s.areas.feedback.looking = 0
+        s.areas.feedback.width = w.vp().w
+        s.areas.feedback.seen = views.words_seen(w)
+    }
+    let at = views.At { window }
+    if !open_as(s, at, SEND) { return }
+    let want = note_shape(s, dialog_w(w.vp()), w.vp())
+    if s.areas.feedback.edit.shape == want { return }
+    s.areas.feedback.edit.shape = want
+    s.areas.feedback.edit.fit(s.look)
+}
+
+/// Time passed: a note that's due is asked about again.
+pub fn passed(mut s: views.Model) {
+    if s.areas.feedback.unfiled.len() > 0 { file_due(mut s) }
+    read_due(mut s)
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == ONGOING { ongoing(s, at, room, mut v) }
+}
+
+/// A link to an issue of where feedback's filed opens it in Ongoing Feedback. False: it's to something else.
+pub fn open_issue(mut s: views.Model, at: views.At, url: str) -> bool {
+    if s.record { return false }
+    let .Some((repo, number)) = client.issue_at(url) else { return false }
+    if !s.areas.feedback.places.any(|p| p.repo.lower() == repo.lower()) { return false }
+    s.areas.feedback.linked = .Some((repo, number))
+    let k = s.seat(at)
+    s.seats[k].feedback.deep = true
+    s.show(at, views.Page.of(.Feedback, ONGOING))
+    true
+}
+
+/// What's in a menu it named with `views.menu(at, .Feedback, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = at.pane
+    if page.what != ONGOING { return }
+    if here { read_fixes(mut s); keep_picked(mut s) }
+    let on = here || in_sight(s)
+    if on != s.areas.feedback.follows { ask_notes(mut s, on) }
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if page.what != ONGOING || !(p is .Back | .Escape) { return false }
+    let k = s.seat(at)
+    if !s.seats[k].feedback.deep || !narrow_at(s, at) { return false }
+    s.seats[k].feedback.deep = false
+    s.touch(.Feedback)
+    true
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = t_ns
+    if page.what != ONGOING { return false }
+    let .Some(r) = w.rect_of(views.place(at, .Feedback).child("ongoing")) else { return false }
+    let k = s.seat(at)
+    s.seats[k].feedback.wide = r.w
+    lay(mut s, r.w)
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = s.now(); if page.what == ONGOING { views.Title { text: words.feedback.title(), tip: words.window.feedback_tab_tip(), icon: .MailSend } } else { views.Title {} } }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

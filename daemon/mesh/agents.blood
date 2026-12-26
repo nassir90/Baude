@@ -1,0 +1,351 @@
+/// An agent run here for a caller on another host: a model the caller can't reach as an API (Apple's, MLX's), run by its
+/// program in an empty folder of its own, with no tools of its own. Its MCP servers are relays (`mcp-relay`) that connect
+/// to this host and are carried to the caller. What it says goes back as out and err lines, then exit.
+namespace daemon.mesh
+
+struct AgentHere {
+    id: str
+    token: str
+    model: str
+    chat: str
+    /// The caller's member id, "" for one at this machine; its connection, and its request till it's answered.
+    member: str
+    conn: u64
+    asked: Option<daemon.Who>
+    /// Its program, 0 till it's begun; what it was told till then, and whether its input was closed.
+    child: u64 = 0
+    early: Vec<str> = []
+    shut: bool = false
+    folder: str
+    /// Told to end; made to by then if it hasn't (0: it has been).
+    over: bool = false
+    kill_at: u64 = 0
+    /// Its MCP servers' relays: a number, and the relay's connection.
+    relays: Vec<(u64, u64)> = []
+}
+
+pub struct Agents { runs: Vec<AgentHere> = [], next: u64 = 1 }
+
+const AGENT_GRACE_MS: u64 = 5000
+const AGENT_SERVERS: u64 = 16
+
+fn Agents.by_conn(a: Agents, conn: u64) -> Option<u64> { a.runs.find_index({ r => r.conn == conn && !r.over }) }
+fn Agents.by_child(a: Agents, child: u64) -> Option<u64> { a.runs.find_index({ r => r.child == child }) }
+fn Agents.by_relay(a: Agents, conn: u64) -> Option<u64> { a.runs.find_index({ r => r.relays.any({ x => x.1 == conn }) }) }
+
+/// Whether a path is under one of a session's own entries (its first part has one of `ids` in it), going nowhere else.
+fn session_path(path: str, ids: Vec<str>) -> bool {
+    let parts = std.text.split(std.text.replace(path, "\\", "/"), "/")
+    if parts.any(|p: str| -> bool { p == "" || p == "." || p == ".." }) { return false }
+    let first = parts[0].clone()
+    ids.any(|i: str| -> bool { first.contains(i) })
+}
+
+/// A pi session file, said to be `cwd`'s.
+fn session_in(data: [u8], cwd: str) -> std.bytes.Bytes {
+    let end = data.len
+    for i in 0..data.len { if data[i] == '\n' { end = i; break } }
+    let head = std.text.from_utf8_lossy(data[0..end])
+    let ours = cwd != "" && daemon.is_json(head) && daemon.is_object(daemon.cursor(head)) && daemon.text_at(daemon.cursor(head), "type") == "session"
+    let out = std.bytes.Bytes.new()
+    if !ours { out.push_bytes(data) } else {
+        out.push_bytes(std.bytes.of_str(daemon.set_field(head, "cwd", daemon.quoted(cwd))).view_of())
+        out.push_bytes(data[end..data.len])
+    }
+    out
+}
+
+/// pi's session's files (a path and its bytes as base64 each) written under `root`. False if one couldn't be.
+fn sessions_written(root: str, files: str, ids: Vec<str>, cwd: str) -> bool needs { daemon.Away } {
+    let ok = true
+    let it = std.json.Cursor.new(files)
+    while daemon.next_field(mut it) is .Some(f) {
+        let path = daemon.key_of(f)
+        if !session_path(path, ids) { continue }
+        let .Some(said) = daemon.as_text(f.value) else { continue }
+        let .Some(data) = decode64(said) else { ok = false; continue }
+        let to = daemon.join(root, path)
+        let wrote = try { std.sys.Fs.make_dir_all(daemon.parent(to))?; daemon.write_whole(to, session_in(data.view_of(), cwd).view_of(), 0o600, true)? } catch { _ => false }
+        ok = ok && wrote
+    }
+    ok
+}
+
+/// What its program's run with, past its own path.
+fn agent_args(a: std.json.Cursor, pi: bool, resume: str, servers: str) -> Vec<str> {
+    let out: Vec<str> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--permission-prompt-tool", "stdio", "--permission-mode", "manual", "--model", daemon.text_at(a, "model"),
+    ]
+    if resume != "" { out.push("--resume"); out.push(resume.clone()) }
+    let effort = daemon.text_at(a, "effort")
+    if pi && effort != "" { out.push("--effort"); out.push(effort) }
+    for x in ["--tools", "", "--mcp-config"] { out.push(x.clone()) }
+    out.push(servers.clone())
+    if daemon.opt_text(a, "system_prompt") is .Some(s) { out.push("--system-prompt"); out.push(s) }
+    if pi { if daemon.opt_text(a, "append_system_prompt") is .Some(s) { out.push("--append-system-prompt"); out.push(s) } }
+    if !keeps_session(a) { out.push("--no-session-persistence") }
+    out
+}
+
+fn keeps_session(a: std.json.Cursor) -> bool { daemon.opt_flag(a, "persist") ?? true }
+
+/// Its MCP servers, each this program relaying one to the caller.
+fn relay_servers(exe: str, socket: str, run: str, token: str, names: Vec<str>) -> str {
+    let all = daemon.Fields.new()
+    for n in names {
+        let one = daemon.Fields.new()
+        one.text("command", exe)
+        one.raw("args", daemon.quoted_all(["mcp-relay", "--socket", socket.clone(), run.clone(), n.clone(), token.clone()]))
+        all.raw(n, one.finish())
+    }
+    let f = daemon.Fields.new()
+    f.raw("mcpServers", all.finish())
+    f.finish()
+}
+
+/// The program that runs one of this machine's models for others, and whether it's pi's; why not, when it can't.
+fn agent_program(a: AgentAsked) -> (str, bool, str) needs { daemon.Away } {
+    let w = a.on
+    let model = a.model
+    if daemon.codex.proxied(model) is .Some(_) { return ("", false, "not a model run as an agent here: $model") }
+    let served = model.starts_with("ollama/") || model.starts_with("openai/")
+    let mlx: Vec<daemon.codex.Mlx> = if served { [] } else { w.mlx() }
+    let program = daemon.codex.program_of(model, [m.value.clone() for m in mlx])
+    if program != "pi" && program != "apple" { return ("", false, "not a model run as an agent here: ${if model == "" { "None" } else { model }}") }
+    let cant = words.host_errors.cant_run(a.host, model)
+    if program == "apple" { let exe = w.apple(); return (exe.clone(), false, if exe == "" { cant } else { "" }) }
+    let runs = if served { daemon.chats.executable(w.pi(), "") is .Some(_) } else {
+        w.mlx_missing().len() == 0 && mlx.any(|m: daemon.codex.Mlx| -> bool { m.value == model && w.has(m.repo) })
+    }
+    if !runs { return ("", true, cant) }
+    let named = w.env("BAUDE_PI_CLAUDE")
+    (if named != "" { named } else { daemon.join(daemon.parent(a.exe), "pi-claude") }, true, "")
+}
+
+/// An agent asked for, and what a job finds for it: its program (`pi`: pi's), or why it can't be; its folder's made then.
+pub struct AgentAsked {
+    pub id: str
+    pub line: str
+    pub model: str
+    pub resume: str
+    pub host: str
+    pub exe: str
+    pub on: daemon.codex.Where
+    pub folder: str
+    pub program: str = ""
+    pub pi: bool = false
+    pub why: str = ""
+}
+
+fn AgentAsked.keeps(a: AgentAsked) -> bool { a.pi && a.resume != "" && keeps_session(daemon.cursor(a.line)) }
+fn AgentAsked.sessions(a: AgentAsked) -> str { daemon.join(a.folder, "sessions") }
+
+fn agent_made(move a: AgentAsked) -> AgentAsked needs { daemon.Away } {
+    let (program, pi, not) = agent_program(a)
+    a.program = program
+    a.pi = pi
+    a.why = not
+    if a.why != "" { return a }
+    a.why = try { std.sys.Fs.create_dir_mode(a.folder, 0o700)?; "" } catch { e => daemon.os_text(e, "") }
+    if a.why != "" || !a.keeps() { return a }
+    let files = if daemon.node_at(daemon.cursor(a.line), "sessions") is .Some(s) { daemon.raw_of(s) } else { "{}" }
+    if !sessions_written(a.sessions(), files, [a.resume.clone()], daemon.real(a.folder)) {
+        try { std.sys.Fs.remove_tree(a.folder)? } catch { _ => {} }
+        a.why = words.agent_proxy.pi_not_written()
+    }
+    a
+}
+
+/// `agent`: a model of this machine's run here for the caller.
+fn agent_start(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { daemon.Here } {
+    if h.mesh.agents.by_conn(who.conn) is .Some(_) { return h.fail(who, "this connection runs an agent already") }
+    let model = daemon.text_at(c, "model")
+    let resume = daemon.text_at(c, "resume")
+    if !daemon.is_id(resume) { resume = "" }
+    let some = try { std.sys.Random.bytes(28)? } catch { _ => return h.fail(who, "no random bytes here") }
+    let (id, token) = (daemon.hex(some.view_of()[0..8]), daemon.hex(some.view_of()[8..24]))
+    let folder = daemon.join(daemon.accounts.tmp_dir(h), "baude-agent-${daemon.hex(some.view_of()[24..28])}")
+    let member = if h.conn(who.conn) is .Some(k) { if k.origin is .Some(o) { o.member.clone() } else { "" } } else { "" }
+    let a = AgentAsked { id: id.clone(), line: daemon.raw_of(c), model: model.clone(), resume: resume.clone(), host: h.name.clone(), exe: h.exe.clone(), on: daemon.codex.Where { vars: h.vars.clone(), home: h.home.clone() }, folder: folder.clone() }
+    h.mesh.agents.runs.push(AgentHere { id, token, model, chat: resume, member, conn: who.conn, asked: .Some(daemon.Who { conn: who.conn, req: who.req.clone() }), folder })
+    let _ = h.job("agent", .Mesh { work: .Agent { a } })
+}
+
+/// Its program's found and its folder's made: started, unless its caller has gone or had enough of it.
+fn agent_ready(mut h: daemon.Host, move a: AgentAsked) needs { daemon.Here } {
+    let .Some(i) = h.mesh.agents.runs.find_index({ r => r.id == a.id }) else { return }
+    if a.why != "" || h.mesh.agents.runs[i].over || h.conn(h.mesh.agents.runs[i].conn) is .None {
+        if a.why == "" { folder_gone(mut h, a.folder) }
+        let asked = std.mem.take(mut h.mesh.agents.runs[i].asked)
+        let _ = h.mesh.agents.runs.try_remove(i)
+        if a.why != "" { if asked is .Some(who) { h.fail(who, a.why) } }
+        return
+    }
+    let c = daemon.cursor(a.line)
+    let names: Vec<str> = []
+    for n in daemon.texts_at(c, "servers") { if daemon.is_id(n) && names.len() < AGENT_SERVERS { names.push(n.clone()) } }
+    let argv: Vec<str> = [a.program.clone()]
+    for x in agent_args(c, a.pi, a.resume, relay_servers(h.exe, h.options.socket, a.id, h.mesh.agents.runs[i].token, names)) { argv.push(x.clone()) }
+    let command = daemon.Command { argv, cwd: a.folder.clone(), clear: true, input: true }
+    let its = daemon.accounts.claude_env(h.vars)
+    for k in its.keys_view() { command.env.push((k.clone(), its.get(k) ?? "")) }
+    let cwd = ""
+    let taken: u64 = 0
+    for ch in daemon.text_at(c, "cwd").chars() { if taken == 4096 { break }; cwd.push_char(ch); taken += 1 }
+    command.env.push(("BAUDE_TOOLS_CWD", cwd))
+    if a.keeps() { command.env.push(("BAUDE_PI_SESSIONS", a.sessions())); command.env.push(("BAUDE_PI_RELAY", "1")) }
+    let child = h.child(.Mesh, "agent", move command)
+    h.mesh.agents.runs[i].child = child
+    // (what its caller said to it meanwhile)
+    for text in std.mem.take(mut h.mesh.agents.runs[i].early) { h.write(child, text) }
+    if h.mesh.agents.runs[i].shut { h.close_input(child) }
+}
+
+fn folder_gone(mut h: daemon.Host, folder: str) { h.put(.Tree { path: folder.clone() }) }
+
+/// What its program does.
+fn agent_child(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = h.mesh.agents.by_child(id) else { return }
+    let conn = h.mesh.agents.runs[i].conn
+    match move ev {
+        .Opened => {
+            let run = h.mesh.agents.runs[i].id.clone()
+            if std.mem.take(mut h.mesh.agents.runs[i].asked) is .Some(who) { h.reply_line(who, "{\"op\":\"agent_started\",\"run\":\"$run\"}") }
+        }
+        .Failed(why) => {
+            let asked = std.mem.take(mut h.mesh.agents.runs[i].asked)
+            agent_end(mut h, i)
+            let _ = h.mesh.agents.runs.try_remove(i)
+            if asked is .Some(who) { h.fail(who, why) }
+        }
+        .Line(text) => agent_said(mut h, conn, "out", text)
+        .ErrLine(text) => agent_said(mut h, conn, "err", text)
+        .Exit { code, signal } => {
+            h.send_line(conn, "{\"op\":\"exit\",\"code\":$code}")
+            agent_end(mut h, i)
+            let _ = h.mesh.agents.runs.try_remove(i)
+        }
+        _ => {}
+    }
+}
+
+fn agent_said(mut h: daemon.Host, conn: u64, op: str, text: str) {
+    if text.trim().len > 0 { h.send_line(conn, "{\"op\":\"$op\",\"line\":${daemon.quoted(text)}}") }
+}
+
+/// A run told to end, its folder and relays let go of. Its program's end is still said to the caller.
+fn agent_end(mut h: daemon.Host, i: u64) needs { daemon.Here } {
+    if h.mesh.agents.runs[i].over { return }
+    h.mesh.agents.runs[i].over = true
+    h.mesh.agents.runs[i].kill_at = h.mono + AGENT_GRACE_MS
+    let child = h.mesh.agents.runs[i].child
+    if child != 0 { h.close_input(child); h.term(child) }
+    let relays = std.mem.take(mut h.mesh.agents.runs[i].relays)
+    for r in relays { relay_shut(mut h, r.1) }
+    // (one that hasn't begun is let go of as its folder's made)
+    if child != 0 { let folder = h.mesh.agents.runs[i].folder.clone(); folder_gone(mut h, folder) }
+}
+
+/// A relay's connection closed once what's queued for it has gone: its process sees its socket's end.
+fn relay_shut(mut h: daemon.Host, conn: u64) {
+    let stream = h.take(conn, .Mesh, "shut")
+    if stream == 0 { return h.hang_up(conn) }
+    h.close_input(stream)
+    h.mesh.ending.push((stream, h.mono + 1000))
+}
+
+/// What the caller says to its run.
+fn agent_told(mut h: daemon.Host, i: u64, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let child = h.mesh.agents.runs[i].child
+    match m.op {
+        "in" => if daemon.opt_text(c, "line") is .Some(line) { if child == 0 { h.mesh.agents.runs[i].early.push("$line\n") } else { h.write(child, "$line\n") } }
+        "close" => { if child == 0 { h.mesh.agents.runs[i].shut = true } else { h.close_input(child) } }
+        "kill" => agent_end(mut h, i)
+        "mcp" => {
+            let n = relay_number(c)
+            let .Some(r) = h.mesh.agents.runs[i].relays.find_index({ x => x.0 == n }) else { return }
+            let relay = h.mesh.agents.runs[i].relays[r].1
+            if daemon.opt_text(c, "line") is .Some(line) { h.send_line(relay, mcp_line(line)) }
+        }
+        "mcp_close" => {
+            let n = relay_number(c)
+            let .Some(r) = h.mesh.agents.runs[i].relays.find_index({ x => x.0 == n }) else { return }
+            let .Some((_, relay)) = h.mesh.agents.runs[i].relays.try_remove(r) else { return }
+            relay_shut(mut h, relay)
+        }
+        _ => {}
+    }
+}
+
+/// The relay a line's for, 0 for none.
+fn relay_number(c: std.json.Cursor) -> u64 { let n = daemon.int_at(c, "conn"); if n > 0 { n.to_u64() } else { 0 } }
+
+fn mcp_line(line: str) -> str { "{\"op\":\"mcp_line\",\"line\":${daemon.quoted(line)}}" }
+
+/// `mcp_relay` from a relay of a run's program. False: it's no run's here.
+fn agent_relay(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
+    let run = daemon.text_at(c, "run")
+    let name = daemon.text_at(c, "name")
+    let .Some(i) = h.mesh.agents.runs.find_index({ r => r.id == run && !r.over }) else { return false }
+    if !same_text(daemon.text_at(c, "token"), h.mesh.agents.runs[i].token) || !daemon.is_id(name) { return false }
+    let n = h.mesh.agents.next
+    h.mesh.agents.next += 1
+    h.mesh.agents.runs[i].relays.push((n, conn))
+    h.send_line(h.mesh.agents.runs[i].conn, "{\"op\":\"mcp_open\",\"conn\":$n,\"name\":${daemon.quoted(name)}}")
+    true
+}
+
+/// `mcp_line` from a relay, carried to its run's caller. False: the connection's no run's relay.
+fn agent_relayed(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
+    let .Some(i) = h.mesh.agents.by_relay(conn) else { return false }
+    let .Some(r) = h.mesh.agents.runs[i].relays.find_index({ x => x.1 == conn }) else { return false }
+    let n = h.mesh.agents.runs[i].relays[r].0
+    if daemon.opt_text(c, "line") is .Some(line) { h.send_line(h.mesh.agents.runs[i].conn, "{\"op\":\"mcp\",\"conn\":$n,\"line\":${daemon.quoted(line)}}") }
+    true
+}
+
+/// A connection gone: its run ended, if it was a caller's; its run's caller told, if it was a relay.
+fn agents_gone(mut h: daemon.Host, conn: u64) {
+    if h.mesh.agents.by_conn(conn) is .Some(i) { h.mesh.agents.runs[i].kill_at = 1; return }
+    let .Some(i) = h.mesh.agents.by_relay(conn) else { return }
+    let .Some(r) = h.mesh.agents.runs[i].relays.find_index({ x => x.1 == conn }) else { return }
+    let .Some((n, _)) = h.mesh.agents.runs[i].relays.try_remove(r) else { return }
+    h.send_line(h.mesh.agents.runs[i].conn, "{\"op\":\"mcp_close\",\"conn\":$n}")
+}
+
+/// Runs whose caller's gone ended, and those that didn't heed it made to.
+fn agents_look(mut h: daemon.Host) needs { daemon.Here } {
+    let now = h.mono
+    for i in 0..h.mesh.agents.runs.len() {
+        let r = h.mesh.agents.runs[i]
+        if r.kill_at == 0 || now < r.kill_at { continue }
+        if !r.over { agent_end(mut h, i); continue }
+        if r.child != 0 { h.kill(r.child) }
+        h.mesh.agents.runs[i].kill_at = 0
+    }
+}
+
+/// Every run here ended, as the host does: one that doesn't heed it is made to.
+fn agents_stop(mut h: daemon.Host) needs { daemon.Here } {
+    for i in 0..h.mesh.agents.runs.len() { agent_end(mut h, i) }
+    if h.mesh.agents.runs.len() > 0 { h.after(.Mesh, "agents", AGENT_GRACE_MS) }
+}
+
+/// The runs here whose program hasn't ended: a host that's ending waits for them.
+pub fn agents_left(h: daemon.Host) -> u64 { h.mesh.agents.runs.len() }
+
+/// What a restart waits for of these: each agent run here for a chat on another host.
+fn agent_blockers(h: daemon.Host) -> Vec<str> {
+    [{
+        let host = if r.member == "" { "?" } else { h.mesh.m.name_of(r.member) }
+        let f = daemon.Fields.new()
+        f.text("kind", "agent")
+        f.text("name", r.model)
+        if r.chat != "" { f.text("session", r.chat) }
+        if r.member != "" { f.text("host", r.member) }
+        f.text("what", words.hosts.restart_agent(r.model, host))
+        f.finish()
+    } for r in h.mesh.agents.runs if !r.over]
+}

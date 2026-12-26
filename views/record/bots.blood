@@ -1,0 +1,93 @@
+/// Record's other list in the drawer: the picked machine's Bots, each under the one that started it, as Baude's left bar has them. One
+/// pressed opens its memory in a tab (views/memory).
+namespace views.record
+
+struct BotRow {
+    id: str
+    name: str
+    picture: Option<f64> = .None
+    depth: u64 = 0
+}
+
+fn bots(s: views.Model) -> Vec<BotRow> {
+    let out: Vec<BotRow> = []
+    let .Some(h) = s.app.host_at(whose(s)) else { return out }
+    let mine: Vec<wire.Session> = []
+    for c in s.app.hosts[h].sessions { if c.bot is .Some(_) && !c.archived { mine.push(c.clone()) } }
+    mine.sort_by(|a, b| client.chat_title(a).lower().cmp(client.chat_title(b).lower()))
+    for c in mine { if !mine.any(|x| x.id == (c.spawned_by ?? "")) { under(mine, c, 0, mut out) } }
+    out
+}
+
+/// A Bot's notebook, which is its memory: its machine's Bots are listed beside it.
+fn show_bot(mut s: views.Model, at: views.At, host: str, id: str) {
+    let key = if host == "" { client.HERE } else { host }
+    pick_host(mut s, at, key)
+    let store = s.areas.record.store
+    if store.books_tab != "bots" || store.books_folded { s.areas.record.store.books_tab = "bots"; s.areas.record.store.books_folded = false; changed(mut s) }
+    let p = views.Page.of(.Memory)
+    p.host = key.clone()
+    p.id = id.clone()
+    s.show(at, p)
+}
+
+fn under(all: Vec<wire.Session>, c: wire.Session, depth: u64, mut out: Vec<BotRow>) {
+    if out.any(|r| r.id == c.id) { return }
+    out.push(BotRow { id: c.id.clone(), name: client.chat_title(c), picture: if c.bot is .Some(b) { b.picture } else { .None }, depth })
+    for x in all { if (x.spawned_by ?? "") == c.id { under(all, x, depth + 1, mut out) } }
+}
+
+fn bot_h(r: BotRow) -> f32 { (if r.depth == 0 { views.sidebar.BOT_ROW } else { ROW }) + SPACE }
+
+fn bots_h(rows: Vec<BotRow>) -> f32 {
+    let h: f32 = 0.0
+    for r in rows { h += bot_h(r) }
+    h
+}
+
+/// How far in its picture starts, in its row.
+fn bot_x(depth: u64) -> f32 { PAD + if depth == 0 { views.sidebar.BOT_START } else { START + depth.to_f32() * STEP } }
+
+fn draw_bots(s: views.Model, at: views.At, rows: Vec<BotRow>, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let front = s.windows[s.window(at)]
+    let shown = front.page_at(front.front)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let on = front.front != 0 && shown.area is .Memory && shown.id == r.id
+        let h = bot_h(r) - SPACE
+        let side: f32 = if r.depth == 0 { views.sidebar.AVATAR } else { views.sidebar.SUB_AVATAR }
+        let gap: f32 = if r.depth == 0 { PAD } else { views.sidebar.GAP }
+        let x = bot_x(r.depth)
+        v.stack_ix(i, ui.Box { h: .Fixed(h + SPACE), pad: ui.Insets { left: SIDE, top: SPACE, right: SIDE, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { radius: if r.depth == 0 { 10.0 } else { 6.0 }, bg: if on { .Some(ink(l, 0.1)) } else { .None }, hover_bg: .Some(ink(l, if on { 0.13 } else { 0.05 })) })
+            v.row("line", ui.Box { h: .Fixed(h), gap, align: .Center, style: st, pad: ui.Insets { left: x, top: 0.0, right: PAD + views.sidebar.END, bottom: 0.0 } }) { mut v =>
+                kit.face(l, s.kit, mut v, "picture", r.name, side, views.sidebar.photo_of(whose(s), r.id, r.picture))
+                let face = if r.depth == 0 { look.SANS_SEMIBOLD } else { look.SANS }
+                let said = kit.cut(l, mut v, r.name, kit.TEXT, w - SIDE * 2.0 - x - side - gap - PAD - views.sidebar.END, face)
+                kit.text(l, mut v, "name", said, kit.TEXT, if r.depth == 0 { kit.ink(l) } else { kit.solid(l, l.c.window_fg_color, 0.85) }, face)
+            }
+            bot_lines(l, rows, i, h, mut v)
+        }
+        v.describe(if on { ui.SELECTED } else { 0u8 }, r.name)
+        v.on_click(msg(at, .Bot(r.id.clone())))
+    }
+}
+
+/// From under a Bot's picture down to each of those it started.
+fn bot_lines(l: look.Look, rows: Vec<BotRow>, i: u64, h: f32, mut v: ui.View<views.Msg>) {
+    let d = rows[i].depth
+    let c = kit.solid(l, l.c.window_fg_color, 0.35)
+    for level in 0..d + 1 {
+        let goes = false
+        for n in i + 1..rows.len() { if rows[n].depth <= level { break }; if rows[n].depth == level + 1 { goes = true; break } }
+        let x = bot_x(level) + views.sidebar.LINE
+        if level == d {
+            let from = h / 2.0 + (if d == 0 { views.sidebar.AVATAR } else { views.sidebar.SUB_AVATAR }) / 2.0 + 1.0
+            if goes && from < h { kit.text.fill(mut v, x, from, 1.0, h - from, c) }
+        } else if level + 1 == d {
+            kit.text.fill(mut v, x, 0.0 - SPACE, 1.0, (if goes { h } else { h / 2.0 }) + SPACE, c)
+            kit.text.fill(mut v, x, h / 2.0, bot_x(d) - 4.0 - x, 1.0, c)
+        } else if goes { kit.text.fill(mut v, x, 0.0 - SPACE, 1.0, h + SPACE, c) }
+    }
+}

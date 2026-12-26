@@ -1,0 +1,61 @@
+namespace daemon.codex
+
+test "which program runs a model" {
+    let mlx: Vec<str> = ["my-own"]
+    for (model, want) in [("opus", "claude"), ("", "claude"), ("apple", "apple"), ("ollama/qwen3:4b", "pi"), ("mlx-qwen", "pi"), ("agent/abc/apple", "apple"), ("codex/default", "codex"), ("my-own", "pi")] {
+        assert program_of(model, mlx) == want
+    }
+    assert slug("Qwen3 4B_MLX") == "mlx-qwen3-4b-mlx" && slug("--A  b.5!") == "mlx-a-b.5"
+    assert proxied("agent/m/x/y") == .Some(("m", "x/y")) && proxied("agent/m/") is .None && proxied("m/x") is .None
+    assert fast_capable("") && fast_capable("claude-opus-9") && !fast_capable("sonnet") && !fast_capable("codex/opus")
+}
+
+test "the MLX models of settings.json, and those found" {
+    let st = daemon.js.parse("{\"mlx_models\":[{\"value\":\"mlx-mine\",\"repo\":\"a/Mine\",\"displayName\":\"Mine (MLX)\",\"thinking\":1},{\"value\":\"mlx-qwen3-4b\",\"repo\":\"x/y\",\"displayName\":\"Taken\"},{\"value\":\"mlx-nameless\",\"repo\":\"x/y\"},3]}") ?? .Null
+    let added = mlx_added(st, mlx_own())
+    assert added.len() == 1 && added[0].name == "Mine" && added[0].thinking && added[0].input == ["text"]
+    let found = mlx_found(added, [
+        Downloaded { repo: "/m/Mine", name: "Mine", size: 1, vision: false, place: "folder" },
+        Downloaded { repo: "b/New", name: "New", size: 1, vision: true, place: "Hugging Face" },
+        Downloaded { repo: "a/Mine", name: "Mine", size: 1, vision: false, place: "Hugging Face" },
+    ])
+    assert std.text.join(["${m.value} ${m.found} ${m.input.len()}" for m in found], "; ") == "mlx-new Hugging Face 2; mlx-mine-folder folder 1"
+}
+
+/// Files in a folder of the test's own, written over each time.
+priv fn lay(root: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (path, text) in files {
+        let at = daemon.join(root, path)
+        std.sys.Fs.make_dir_all(daemon.parent(at))?
+        std.sys.write_text(at, text)?
+    }
+}
+
+test "what's downloaded: the Hugging Face cache's, LM Studio's and a folder of settings.json's, whole ones to talk to" {
+    provide { std.sys.Host, daemon.Native } {
+        let home = daemon.real(".tmp/models-home")
+        std.sys.Fs.make_dir_all(home)?
+        home = daemon.real(".tmp/models-home")
+        lay(home, [
+            (".cache/huggingface/hub/models--org--Good/refs/main", "abc\n"),
+            (".cache/huggingface/hub/models--org--Good/snapshots/abc/config.json", "{\"vision_config\":{}}"),
+            (".cache/huggingface/hub/models--org--Good/snapshots/abc/chat_template.jinja", "x"),
+            (".cache/huggingface/hub/models--org--Good/snapshots/abc/model.safetensors", "12345"),
+            // (a shard that hasn't come)
+            (".cache/huggingface/hub/models--org--Half/snapshots/s/config.json", "{}"),
+            (".cache/huggingface/hub/models--org--Half/snapshots/s/tokenizer_config.json", "{\"chat_template\":\"t\"}"),
+            (".cache/huggingface/hub/models--org--Half/snapshots/s/a.safetensors", "1"),
+            (".cache/huggingface/hub/models--org--Half/snapshots/s/model.safetensors.index.json", "{\"weight_map\":{\"w\":\"a.safetensors\",\"v\":\"b.safetensors\"}}"),
+            (".lmstudio/models/maker/Small/config.json", "{}"), (".lmstudio/models/maker/Small/tokenizer_config.json", "{\"chat_template\":\"t\"}"), (".lmstudio/models/maker/Small/m.safetensors", "123"),
+            // (one that can't be talked to)
+            ("mine/Embeds/config.json", "{}"), ("mine/Embeds/m.safetensors", "1"),
+            ("mine/Own/config.json", "{}"), ("mine/Own/chat_template.json", "{}"), ("mine/Own/m.safetensors", "1234567"),
+            (".config/baude/settings.json", "{\"mlx_dirs\":[\"~/mine\",\"~/nowhere\",4]}"),
+        ])?
+        let w = Where { vars: Map.new(), home: home.clone() }
+        assert std.text.join(["${d.repo} ${d.size} ${d.vision} ${d.place}" for d in w.downloaded()], "; ") == "org/Good 5 true Hugging Face; $home/.lmstudio/models/maker/Small 3 false LM Studio; $home/mine/Own 7 false folder"
+        assert w.has("org/Good") && w.has("$home/mine/Own") && w.has("~/mine/Own") && !w.has("org/None")
+        assert w.mlx_port() == 48151 && w.pi() == "$home/.local/share/baude/pi/node_modules/.bin/pi"
+        assert w.mlx_missing() == [words.model_providers.pi_missing("$home/.local/share/baude/pi"), words.model_providers.mlx_vlm_missing()]
+    }
+}

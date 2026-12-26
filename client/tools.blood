@@ -1,0 +1,1453 @@
+/// What a tool call's card says: its tool's name in words, its one line, what its buttons open and how that reads best,
+/// how it stands, and which permission it waits on. A call's input is its JSON as it came, read when a card needs it.
+namespace client
+
+/// Lines of a write, an edit's side or an argument shown at most: a huge one drawn whole holds the window up.
+pub const MOST_LINES: u64 = 2000
+priv const MOST_BYTES: u64 = 65536
+/// Characters of an output shown at most.
+priv const MOST_OUTPUT: u64 = 200000
+/// A string of an ask longer than this comes from its host cut here, with … after it.
+priv const ASK_PREVIEW: u64 = 400
+
+// Reading an input
+
+fn next_member(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }
+
+fn key_in(f: std.json.Field) -> str { try { f.key_str()? } catch { _ => "" } }
+
+/// The field's text; `.None` where there's none, or it's something else.
+fn str_in(c: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(v) = node_at(c, key) else { return .None }
+    if kind_of(v) is .Str { .Some(wire.str_of(v)) } else { .None }
+}
+
+/// Null, "", [] and {}: not worth a row.
+priv fn nothing_in(v: std.json.Cursor) -> bool {
+    match kind_of(v) {
+        .Null => true
+        .Str => try { v.as_str_raw()?.len == 0 } catch { _ => true }
+        .Array => { let c = v; next_of(mut c).is_none() }
+        .Object => { let c = v; next_member(mut c).is_none() }
+        _ => false
+    }
+}
+
+/// A value as JSON with no spaces, or on lines two spaces deeper each when `deep` says how deep it starts.
+fn put_json(mut out: std.text.Builder, v: std.json.Cursor, deep: Option<u64>) {
+    let within = if deep is .Some(d) { Option.Some<u64>(d + 1) } else { Option.None<u64> }
+    let any = false
+    match kind_of(v) {
+        .Str => out.push_str(quoted(wire.str_of(v)))
+        .Array => {
+            out.push_str("[")
+            let items = v
+            while next_of(mut items) is .Some(x) {
+                if any { out.push_str(",") }
+                any = true
+                put_line(mut out, within)
+                put_json(mut out, x, within)
+            }
+            if any { put_line(mut out, deep) }
+            out.push_str("]")
+        }
+        .Object => {
+            out.push_str("{")
+            let fields = v
+            while next_member(mut fields) is .Some(f) {
+                if any { out.push_str(",") }
+                any = true
+                put_line(mut out, within)
+                out.push_str(quoted(key_in(f)))
+                out.push_str(if deep.is_some() { ": " } else { ":" })
+                put_json(mut out, f.value, within)
+            }
+            if any { put_line(mut out, deep) }
+            out.push_str("}")
+        }
+        _ => out.push_str(raw_of(v))
+    }
+}
+
+priv fn put_line(mut out: std.text.Builder, deep: Option<u64>) {
+    let .Some(d) = deep else { return }
+    out.push_str("\n")
+    for _ in 0..d { out.push_str("  ") }
+}
+
+fn json_line(v: std.json.Cursor) -> str {
+    let out = std.text.Builder.new()
+    put_json(mut out, v, .None)
+    out.finish()
+}
+
+fn json_pages(v: std.json.Cursor) -> str {
+    let out = std.text.Builder.new()
+    put_json(mut out, v, .Some(0))
+    out.finish()
+}
+
+// Names
+
+/// The byte `n` characters in, or the end.
+fn chars_end(text: str, n: u64) -> u64 {
+    // (no character is over four bytes, nor under one)
+    if text.len <= n { return text.len }
+    let at: u64 = 0
+    let left = n
+    while left > 0 && at < text.len {
+        at += std.text.scalar_len(text.byte(at))
+        left -= 1
+    }
+    std.num.min<u64>(at, text.len)
+}
+
+fn first_line(text: str) -> view str from { text } { text[0..std.text.find_sub_in(text, 0, text.len, "\n") ?? text.len] }
+
+/// snake_case, camelCase and kebab-case as lower-case words: file_path → "file path", -n → "n".
+pub fn humanize(name: str) -> str {
+    let out = std.text.with_capacity(name.len + 4)
+    let from: u64 = 0
+    // (what's before a place is a small letter or a digit: a capital there starts a word)
+    let low = false
+    for i in 0..name.len {
+        let b = name.byte(i)
+        let up = std.text.is_ascii_upper(b)
+        let gap = b == 95 || b == 45 || std.text.is_ascii_space(b)
+        if gap || up && low {
+            put_word(mut out, name[from..i])
+            from = if gap { i + 1 } else { i }
+        }
+        low = std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b)
+    }
+    put_word(mut out, name[from..name.len])
+    std.text.lower(out)
+}
+
+priv fn put_word(mut out: str, word: str) {
+    if word.len == 0 { return }
+    if out.len > 0 { out.push(" ") }
+    out.push(word)
+}
+
+priv fn title_words(name: str) -> str {
+    let out = ""
+    for w in std.text.split_views(humanize(name), " ") { put_word(mut out, capital(w)) }
+    out
+}
+
+/// A server of Baude's own, by its key in its tools' names.
+priv fn own_server(key: str) -> str {
+    match key {
+        "mesh" => "Mesh", "chat" => "Chat", "host" => "Host", "emission" => "Emission", "multiplex" => "Multiplex"
+        "baude" | "app" => "Baude", "meta" => "Meta", "signal" => "Signal", _ => ""
+    }
+}
+
+/// A server whose name isn't cased as words are.
+priv fn brand(name: str) -> str {
+    match std.text.lower(name) {
+        "github" => "GitHub", "gitlab" => "GitLab", "gmail" => "Gmail", "gdrive" | "google_drive" => "Google Drive"
+        "gcal" | "google_calendar" => "Google Calendar", "slack" => "Slack", "notion" => "Notion", "linear" => "Linear"
+        "jira" => "Jira", "figma" => "Figma", "postgres" => "Postgres", "sqlite" => "SQLite", "playwright" => "Playwright"
+        "sentry" => "Sentry", _ => ""
+    }
+}
+
+/// Baude's own tools whose names in words don't say it.
+priv fn own_tool(name: str) -> str {
+    match name {
+        "mcp__emission__tabs_context" => "Tabs", "mcp__emission__javascript_tool" => "Run JavaScript"
+        "mcp__emission__save_pdf" => "Save as PDF", "mcp__mesh__call_op" => "Call operation", _ => ""
+    }
+}
+
+/// A server's name as Claude Code puts it in its tools' names.
+pub fn server_key(server: str) -> str { keyed(server, "_") }
+
+/// Text as a key: every character but a letter, a digit, _ and - is `other`.
+fn keyed(text: str, other: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    let at: u64 = 0
+    while at < text.len {
+        let b = text.byte(at)
+        if word_byte(b) { std.text.push_byte(mut out, b) } else { out.push(other) }
+        at += std.text.scalar_len(b)
+    }
+    out
+}
+
+/// A server's title from the name it's configured as.
+pub fn server_title(configured: str) -> str {
+    let name = configured.clone()
+    if name.starts_with("claude.ai") && name.len > 9 && std.text.is_ascii_space(name.byte(9)) { name = name[9..name.len].trim() }
+    if name.starts_with("plugin:") { name = after_last(name, ":").to_owned() }
+    let own = own_server(name)
+    if own != "" { return own }
+    let known = brand(name)
+    if known != "" { return known }
+    if name == std.text.lower(name) {
+        let said = title_words(name)
+        if said != "" { return said }
+    }
+    name
+}
+
+fn after_last(text: str, mark: str) -> view str from { text } {
+    let at = try { std.text.rfind(text, mark)? + mark.len } catch { _ => 0 }
+    text[at..text.len]
+}
+
+/// A tool's own name, less its server's: "mcp__mesh__chats" is "chats".
+pub fn base_tool(name: str) -> view str from { name } { after_last(name, "__") }
+
+/// 8-4-4-4-12 hex digits: a server known only by an id.
+priv fn is_id(name: str) -> bool {
+    if name.len != 36 { return false }
+    for i in 0..36u64 {
+        let b = name.byte(i)
+        let ok = if i == 8 || i == 13 || i == 18 || i == 23 { b == 45 } else { std.text.is_ascii_digit(b) || b >= 97 && b <= 102 }
+        if !ok { return false }
+    }
+    true
+}
+
+/// A server's key less where it came from: claude_ai_Slack is Slack, plugin_tester_gallery is gallery.
+priv fn bare_server(key: str) -> view str from { key } {
+    if key.starts_with("claude_ai_") { return key[10..key.len] }
+    if key.starts_with("plugin_") {
+        if std.text.find_sub_in(key, 7, key.len, "_") is .Some(at) { if at > 7 { return key[at + 1..key.len] } }
+    }
+    key[0..key.len]
+}
+
+/// A tool as every app names it, never mcp__…: an MCP server's as "Server / Tool", any other's own name. An agent that
+/// names a call by a whole script has it cut to a line.
+pub fn tool_label(name: str) -> str { tool_label_among(name, wire.ToolNames {}) }
+
+/// The same, by the titles its host says its servers and their tools gave themselves (Info's tool_names).
+pub fn tool_label_among(name: str, said: wire.ToolNames) -> str {
+    let split = if name.starts_with("mcp__") { std.text.find_sub_in(name, 5, name.len, "__") } else { Option.None<u64> }
+    // (mcp__foo__ names no tool: as it is)
+    let .Some(first) = split else { return short_name(name) }
+    if first + 2 >= name.len { return short_name(name) }
+    let end = first
+    let source = own_server(name[5..first])
+    // (a server's key can have __ in it: the longest known one it starts with)
+    for s in said.servers {
+        let to = 5 + s.0.len
+        if (to > end || source == "") && to + 2 < name.len && std.text.matches_at(name, 5, s.0) && std.text.matches_at(name, to, "__") && s.1 != "" {
+            end = to
+            source = s.1.clone()
+        }
+    }
+    let bare = bare_server(name[5..end])
+    let tool = name[end + 2..name.len]
+    let title = own_tool(name)
+    if title == "" { if said.tools.find_index(|t| t.0 == name) is .Some(i) { title = said.tools[i].1.clone() } }
+    if title == "" {
+        // (slack_send_message of Slack's: Send message)
+        let own = bare.len + 1
+        let twice = tool.len > own && tool.byte(bare.len) == 95 && std.text.is_char_boundary(tool, own) && std.text.eq_ignore_ascii_case(tool[0..bare.len], bare)
+        let rest = if twice { tool[own..tool.len] } else { tool }
+        title = capital(humanize(rest))
+        if title == "" { title = rest.clone() }
+    }
+    if source == "" && !is_id(bare) { source = brand(bare) }
+    if source == "" && !is_id(bare) {
+        // (one written in its own case, a connector's "PostHog", is kept as it's written)
+        source = if std.text.lower(bare) == bare { title_words(bare) } else { std.text.replace(bare.to_owned(), "_", " ") }
+    }
+    if source == "" { source = words.tool_calls.mcp() }
+    "${source} / ${title}"
+}
+
+priv fn short_name(name: str) -> str {
+    let line = first_line(name)
+    let to = chars_end(line, 40)
+    if to < line.len { "${line[0..to]}…" } else { line.to_owned() }
+}
+
+/// Tools in a line, as they're named: what a compaction says the conversation had used.
+pub fn tools_said(names: Vec<str>) -> str {
+    let out = ""
+    for n in names { if out != "" { out.push(", ") }; out.push(tool_label(n)) }
+    out
+}
+
+/// A call by its tool's name and its input.
+pub struct NamedCall { pub name: str, pub input: str }
+
+/// An MCP tool an Antigravity chat called, kept as a command with {ServerName, ToolName, Arguments} before its host named
+/// it as one: as its host would name it now. `.None` for any other call, which is as it came.
+pub fn call_renamed(name: str, input: str) -> Option<NamedCall> {
+    if name != "Bash" { return .None }
+    let c = std.json.Cursor.new(input)
+    let server = text_at(c, "ServerName").trim()
+    let tool = text_at(c, "ToolName").trim()
+    if server == "" || tool == "" || node_at(c, "command").is_some() { return .None }
+    let args = "{}"
+    if node_at(c, "Arguments") is .Some(a) {
+        if kind_of(a) is .Object { args = raw_of(a) }
+        else if kind_of(a) is .Str {
+            let inner = wire.str_of(a)
+            if whole_object(inner) { args = move inner }
+        }
+    }
+    .Some(NamedCall { name: "mcp__${server_key(server)}__${tool}", input: move args })
+}
+
+priv fn whole_object(text: str) -> bool {
+    let c = std.json.Cursor.new(text)
+    kind_of(c) is .Object && (try { c.skip_value()?; true } catch { _ => false })
+}
+
+// What a tool is
+
+pub fn is_shell(name: str) -> bool { base_tool(name) is "Bash" | "BashOutput" | "PowerShell" }
+
+/// A subagent's call, whoever runs it.
+pub fn is_agent(name: str) -> bool { base_tool(name) is "Task" | "Agent" }
+
+/// The tools a chat's model asks its person with: their cards are the ask, as the Inbox shows it.
+pub fn asks_person(name: str) -> bool { name == "mcp__chat__ask_user" || name == "mcp__chat__revise_ask" }
+
+/// Whether a call joins those before and after it in a folded run. What the person is asked, fills in or was given to
+/// look at never hides in one, and nor do the mesh's cards.
+pub fn folds(name: str) -> bool {
+    !(asks_person(name) || name == "mcp__mesh__start_session" || name == "mcp__mesh__start_subagent" || name == "mcp__mesh__message_chat" || base_tool(name) is "open_form" | "Artifact")
+}
+
+/// What a card's first button says: Command, Prompt, Diff or Input.
+pub fn input_word(name: str) -> str {
+    match base_tool(name) {
+        "Bash" | "BashOutput" | "PowerShell" => words.common.command()
+        "Task" | "Agent" => words.common.prompt()
+        "Edit" | "MultiEdit" => words.tool_calls.diff()
+        _ => words.meta.input()
+    }
+}
+
+/// What its second one says.
+pub fn output_word(failed: bool) -> str { if failed { words.meta.error() } else { words.meta.output() } }
+
+/// Whether a call's whole result is only that it went through (an edit made, a skill started): the card says so already.
+pub fn said_nothing(name: str, output: str, failed: bool) -> bool {
+    if failed { return false }
+    let text = output.trim()
+    match base_tool(name) {
+        "Skill" => text.starts_with("Launching skill: ") && !text.contains("\n")
+        "Edit" | "MultiEdit" | "Write" => only_written(text)
+        "Codex file changes" => text == "completed"
+        _ => false
+    }
+}
+
+priv fn only_written(text: str) -> bool {
+    let said = text.clone()
+    // (Claude Code's note to itself after it: nothing to the person)
+    if text.ends_with(")") {
+        let at = try { std.text.rfind(text, "(file state is current in your context")? } catch { _ => 0 }
+        let inside = text[at..text.len - 1]
+        if at > 0 && std.text.is_ascii_space(text.byte(at - 1)) && !inside.contains(")") && !inside.contains("\n") { said = text[0..at].trim() }
+    }
+    for how in ["edited", "created", "written", "updated"] {
+        if said == "The file was ${how}" || said == "The file was ${how}." { return true }
+    }
+    // (a path with " (" after it is something more than the sentence)
+    let path = if said.starts_with("File created successfully at: ") { said[30..said.len].clone() }
+        else if said.starts_with("The file ") && said.ends_with(" has been updated successfully.") && said.len > 40 { said[9..said.len - 31].clone() }
+        else { "" }
+    path != "" && !path.contains("\n") && !path.contains(" (")
+}
+
+/// The tools a ToolSearch asks for by name ("select:a,b"), as they're named; none where it searches by words.
+fn selected_tools(name: str, input: std.json.Cursor, said: wire.ToolNames) -> Vec<str> {
+    let out: Vec<str> = []
+    if name != "ToolSearch" { return out }
+    let query = text_at(input, "query")
+    if !query.starts_with("select:") { return out }
+    let picked = query[7..query.len].clone()
+    for n in std.text.split_views(picked, ",") {
+        let tool = n.trim()
+        if tool != "" { out.push(tool_label_among(tool, said)) }
+    }
+    out
+}
+
+// Its one line
+
+/// Which of an input's fields says best what a call is for, the first the best.
+priv fn telling(key: str) -> u64 {
+    match key {
+        "description" => 0, "file_path" => 1, "notebook_path" => 2, "pattern" => 3, "url" => 4, "query" => 5, "prompt" => 6
+        "path" => 7, "skill" => 8, _ => 9
+    }
+}
+
+/// One line on what a call is for: its own description, else what it touches. A command without a description gets
+/// nothing: a description here is always the agent's words.
+pub fn tool_summary(name: str, input: str, said: wire.ToolNames = wire.ToolNames {}) -> str {
+    let c = std.json.Cursor.new(input)
+    if !(kind_of(c) is .Object) { return "" }
+    let picked = selected_tools(name, c, said)
+    if picked.len() > 0 { return std.text.join(picked, ", ") }
+    if name == "AskUserQuestion" { return questions_summary(c) }
+    if name == "mcp__mesh__call_op" { return text_at(c, "op") } // (untyped: a call's arguments as its agent wrote them, half said while it streams)
+    if name == "mcp__mesh__answer_task" { return answer_summary(c, "answer") }
+    if notes_tool(name) is .Some(t) { return notes_summary(t, c) }
+    let best: u64 = 9
+    let line = ""
+    let command = false
+    let fields = c
+    while next_member(mut fields) is .Some(f) {
+        if f.key_eq("command") && kind_of(f.value) is .Str { command = true }
+        let rank = telling(key_in(f))
+        if rank >= best || !(kind_of(f.value) is .Str) { continue }
+        let text = wire.str_of(f.value).trim()
+        if text == "" { continue }
+        best = rank
+        line = first_line(text).trim_end()
+        if rank == 0 { break }
+    }
+    if command && best > 0 { return "" }
+    line[0..chars_end(line, 120)].clone()
+}
+
+/// A tool of Record's Meta, without its server's name.
+pub fn notes_tool(name: str) -> Option<str> {
+    if !name.starts_with("mcp__app__") { return .None }
+    let t = name[10..name.len].clone()
+    if t is "propose_edit" | "revise_edit" | "withdraw_edit" | "list_edits" | "add_page" | "delete_page" | "edit_page" | "move_pages" | "add_notebook" | "highlight_pages" { .Some(t) } else { .None }
+}
+
+priv fn own_name(page: str) -> str { let parts = page.split(":"); parts[parts.len() - 1].trim().clone() }
+
+priv fn notes_summary(tool: str, c: std.json.Cursor) -> str {
+    match tool {
+        "add_notebook" => text_at(c, "name")
+        "move_pages" => {
+            let (from, to, under) = (text_at(c, "from_notebook"), text_at(c, "to_notebook"), own_name(text_at(c, "under")))
+            let names = std.text.join([own_name(p) for p in strings(c, "pages")], ", ")
+            "${names}${if from != "" && from != to { " (from ${from})" } else { "" }} → ${if under == "" { "the top" } else { under }}${if to != "" && from != to { " (into ${to})" } else { "" }}"
+        }
+        "highlight_pages" => std.text.join([own_name(p) for p in strings(c, "pages")], ", ")
+        _ => own_name(text_at(c, "page"))
+    }
+}
+
+/// The first question asked; once they're answered, "Header: answer · Header: answer".
+priv fn questions_summary(input: std.json.Cursor) -> str {
+    let .Some(all) = node_at(input, "questions") else { return "" }
+    let answers = node_at(input, "answers")
+    let out = ""
+    let items = all
+    while next_of(mut items) is .Some(q) {
+        let question = text_at(q, "question")
+        let .Some(a) = answers else { return first_line(question).to_owned() }
+        let answer = text_at(a, question)
+        if answer == "" { continue }
+        let header = text_at(q, "header")
+        if out != "" { out.push(" · ") }
+        out.push("${if header != "" { header } else { question }}: ${answer}")
+    }
+    cut_line(out)
+}
+
+/// A Bot's answer to its task's ask as "field = value · field = value", or its words' first line.
+priv fn answer_summary(c: std.json.Cursor, form: str) -> str {
+    let out = ""
+    if node_at(c, form) is .Some(answer) {
+        let fields = answer
+        while next_member(mut fields) is .Some(f) {
+            if out != "" { out.push(" · ") }
+            let said = if kind_of(f.value) is .Str { wire.str_of(f.value) } else { json_line(f.value) }
+            out.push("${key_in(f)} = ${first_line(said)}")
+        }
+    }
+    if out == "" { out = text_at(c, "text") }
+    cut_line(out)
+}
+
+priv fn cut_line(text: str) -> str {
+    let line = first_line(text)
+    let to = chars_end(line, 120)
+    if to < line.len { "${line[0..to]}…" } else { line.to_owned() }
+}
+
+/// A Bot's answer its host took: what its card says in place of the tool's name, and of its line. `.None` till it's
+/// taken, and for any other call.
+pub struct Answered { pub label: str, pub about: str }
+
+pub fn task_answered(name: str, output: str, failed: bool) -> Option<Answered> {
+    if failed || name != "mcp__mesh__answer_task" { return .None }
+    let c = std.json.Cursor.new(output)
+    let task = text_at(c, "task")
+    if task == "" { return .None }
+    .Some(Answered { label: words.tool_calls.answered_task(task), about: answer_summary(c, "values") })
+}
+
+// What its input opens
+
+@derive(Copy, Eq) pub enum TodoState { Done, UnderWay, ToDo }
+
+pub fn TodoState.mark(s: TodoState) -> str { match s { .Done => "☑", .UnderWay => "◐", .ToDo => "☐" } }
+
+pub struct Todo { pub state: TodoState, pub text: str }
+
+/// An argument's row in a table: its name in words, its value as text. An object's fields are rows of their own under
+/// its name, `level` deeper.
+pub struct ArgRow {
+    pub name: str
+    pub said: str = ""
+    /// Not text in the input (a number, a list…): in the code font.
+    pub mono: bool = false
+    /// Several lines, or long: in a box of its own.
+    pub block: bool = false
+    pub level: u64 = 0
+}
+
+pub struct AskedOption { pub label: str, pub about: str }
+pub struct AskedQuestion { pub question: str, pub options: Vec<AskedOption>, pub answer: Option<str> }
+
+/// One change of an edit: the lines it took out, then those it put in.
+pub struct Hunk {
+    pub old: Vec<str>
+    pub new: Vec<str>
+    /// How many lines more there are than are shown, of both sides.
+    pub more: u64
+    /// What it put in, whole: what Copy copies.
+    pub put_in: str
+}
+
+pub fn Hunk.of(old: str, new: str) -> Hunk {
+    let was = std.text.lines(old)
+    let is_now = std.text.lines(new)
+    let more = std.u64.saturating_sub(was.len(), MOST_LINES) + std.u64.saturating_sub(is_now.len(), MOST_LINES)
+    was.truncate(MOST_LINES)
+    is_now.truncate(MOST_LINES)
+    Hunk { old: was, new: is_now, more, put_in: new.clone() }
+}
+
+/// "… 12 more lines" under a change cut short, else "".
+pub fn Hunk.more_line(h: Hunk) -> str { if h.more > 0 { words.tool_calls.more_lines("${h.more}") } else { "" } }
+
+fn Hunk.size(h: Hunk) -> u64 {
+    let n: u64 = 0
+    for l in h.old { n += l.len + 1 }
+    for l in h.new { n += l.len + 1 }
+    n
+}
+
+/// An MCP tool a command runs by its own command: a chat's agent has one for each of its tools.
+pub struct ShellTool { pub name: str, pub label: str }
+
+/// What a call's first button opens. `lang` is a file's ending, a language's name, or "" for none.
+pub enum InputView {
+    /// An edit: "all occurrences" or "3 edits" ("" for neither) over its changes.
+    Diff { note: str, hunks: Vec<Hunk>, lang: str }
+    /// A write: how many lines, then the file.
+    Write { note: str, text: str, lang: str }
+    Todos(Vec<Todo>)
+    /// A search's pattern as it's written, its other arguments under it.
+    Pattern { pattern: str, lang: str, rest: Vec<ArgRow> }
+    /// A page fetched: its address (a link if `web`), and its prompt as Markdown.
+    Fetch { url: str, web: bool, prompt: str }
+    /// A subagent's prompt as Markdown, its other arguments under it.
+    Prompt { prompt: str, rest: Vec<ArgRow> }
+    /// The tools a ToolSearch asked for, a line each.
+    Selection { labels: Vec<str>, rest: Vec<ArgRow> }
+    Questions(Vec<AskedQuestion>)
+    /// A command, the MCP tools it runs, and its other arguments.
+    Shell { command: str, lang: str, tools: Vec<ShellTool>, rest: Vec<ArgRow> }
+    Table(Vec<ArgRow>)
+    /// Nothing a table can show.
+    Json(str)
+}
+
+/// A file's language, by its name's ending.
+pub fn lang_of(path: str) -> str {
+    let file = after_last(path, "/")
+    try { file[std.text.rfind(file, ".")? + 1..file.len].clone() } catch { _ => "" }
+}
+
+/// Colouring a very long change costs more than it's worth.
+priv fn diff_lang(hunks: Vec<Hunk>, path: str) -> str {
+    let size: u64 = 0
+    for h in hunks { size += h.size() }
+    if size > 100000 { "" } else { lang_of(path) }
+}
+
+/// What a call was given, as its kind reads best. Claude Code's own tools go by their exact names: a server's
+/// "mcp__x__Task" is that server's, a table.
+pub fn input_view(name: str, input: str, said: wire.ToolNames = wire.ToolNames {}) -> InputView {
+    let c = std.json.Cursor.new(input)
+    let labels = selected_tools(name, c, said)
+    if labels.len() > 0 { return .Selection { labels, rest: arg_rows(c, ["query"]) } }
+    match name {
+        "Edit" => if str_in(c, "file_path") is .Some(path) {
+            let hunks: Vec<Hunk> = [Hunk.of(text_at(c, "old_string"), text_at(c, "new_string"))]
+            let lang = diff_lang(hunks, path)
+            return .Diff { note: if flag_at(c, "replace_all") { words.tool_calls.all_occurrences() } else { "" }, hunks, lang }
+        }
+        "MultiEdit" => if str_in(c, "file_path") is .Some(path) {
+            let hunks: Vec<Hunk> = []
+            if node_at(c, "edits") is .Some(all) {
+                let edits = all
+                while next_of(mut edits) is .Some(e) { hunks.push(Hunk.of(text_at(e, "old_string"), text_at(e, "new_string"))) }
+            }
+            let lang = diff_lang(hunks, path)
+            return .Diff { note: words.tool_calls.edits("${hunks.len()}"), hunks, lang }
+        }
+        "mcp__app__propose_edit" | "mcp__app__revise_edit" | "mcp__app__edit_page" => if str_in(c, "new_text") is .Some(new) {
+            return .Diff { note: "", hunks: [Hunk.of(text_at(c, "old_text"), new)], lang: "" }
+        }
+        "Write" => if str_in(c, "file_path") is .Some(path) { return written(text_at(c, "content"), lang_of(path)) }
+        "TodoWrite" => {
+            let todos = todos_in(c)
+            if todos.len() > 0 { return .Todos(todos) }
+        }
+        "Grep" | "Glob" => if str_in(c, "pattern") is .Some(pattern) {
+            return .Pattern { pattern, lang: if name == "Grep" { "regex" } else { "glob" }, rest: arg_rows(c, ["pattern"]) }
+        }
+        "WebFetch" => if str_in(c, "url") is .Some(url) {
+            let web = url.starts_with("https://") || url.starts_with("http://")
+            return .Fetch { url, web, prompt: text_at(c, "prompt") }
+        }
+        "Task" | "Agent" => if str_in(c, "prompt") is .Some(prompt) {
+            return .Prompt { prompt, rest: arg_rows(c, ["prompt", "description"]) }
+        }
+        "AskUserQuestion" => if node_at(c, "questions") is .Some(all) { if kind_of(all) is .Array { return .Questions(questions_in(all, node_at(c, "answers"))) } }
+        _ => {}
+    }
+    let skip = already_said(name, c)
+    if is_shell(name) {
+        if str_in(c, "command") is .Some(command) {
+            skip.push("command")
+            let tools = shell_tools(command)
+            return .Shell { command, lang: if base_tool(name) == "PowerShell" { "powershell" } else { "bash" }, tools, rest: arg_rows(c, skip) }
+        }
+    }
+    let rows = arg_rows(c, skip)
+    if rows.len() == 0 && skip.len() > 0 { rows = arg_rows(c, []) }
+    if rows.len() > 0 { .Table(rows) } else if kind_of(c) is .Null { .Json(input.clone()) } else { .Json(json_pages(c)) }
+}
+
+/// The arguments the card's line has said whole: a card says each thing once.
+priv fn already_said(name: str, c: std.json.Cursor) -> Vec<str> {
+    let skip: Vec<str> = []
+    let about = text_at(c, "description").trim()
+    if about != "" && !about.contains("\n") && chars_end(about, 120) == about.len { skip.push("description") }
+    else if name == "Read" { skip.push("file_path") }
+    skip
+}
+
+priv fn written(content: str, move lang: str) -> InputView {
+    let lines = std.text.lines_views(content)
+    let note = words.tool_calls.line_count("${lines.len()}")
+    if lines.len() <= MOST_LINES { return .Write { note, text: content.trim_end(), lang } }
+    let out = std.text.Builder.new()
+    for i in 0..MOST_LINES { out.push_line(lines[i]) }
+    out.push_str(words.tool_calls.more_lines("${lines.len() - MOST_LINES}"))
+    .Write { note, text: out.finish(), lang }
+}
+
+priv fn todos_in(c: std.json.Cursor) -> Vec<Todo> {
+    let out: Vec<Todo> = []
+    let .Some(all) = node_at(c, "todos") else { return out }
+    let items = all
+    while next_of(mut items) is .Some(t) {
+        let text = text_at(t, "content")
+        if text == "" { text = text_at(t, "activeForm") }
+        out.push(Todo { state: match text_at(t, "status") { "completed" => .Done, "in_progress" => .UnderWay, _ => .ToDo }, text })
+    }
+    out
+}
+
+/// An option as {label, description}, or its label alone.
+priv fn option_in(o: std.json.Cursor) -> AskedOption {
+    let label = str_in(o, "label") ?? (if kind_of(o) is .Str { wire.str_of(o) } else { json_line(o) })
+    AskedOption { label, about: text_at(o, "description") }
+}
+
+priv fn options_in(q: std.json.Cursor) -> Vec<AskedOption> {
+    let out: Vec<AskedOption> = []
+    let .Some(all) = node_at(q, "options") else { return out }
+    let items = all
+    while next_of(mut items) is .Some(o) { out.push(option_in(o)) }
+    out
+}
+
+priv fn questions_in(all: std.json.Cursor, answers: Option<std.json.Cursor>) -> Vec<AskedQuestion> {
+    let out: Vec<AskedQuestion> = []
+    let items = all
+    while next_of(mut items) is .Some(q) {
+        let question = text_at(q, "question")
+        let answer: Option<str> = .None
+        if answers is .Some(a) { if node_at(a, question) is .Some(v) { answer = .Some(if kind_of(v) is .Str { wire.str_of(v) } else { json_line(v) }) } }
+        out.push(AskedQuestion { question, options: options_in(q), answer })
+    }
+    out
+}
+
+/// A call's arguments as a table's rows, in the order they were given, less the empty ones and those in `skip`.
+fn arg_rows(c: std.json.Cursor, skip: Vec<str>) -> Vec<ArgRow> {
+    let out: Vec<ArgRow> = []
+    put_rows(mut out, c, skip, 0)
+    out
+}
+
+priv fn put_rows(mut out: Vec<ArgRow>, c: std.json.Cursor, skip: Vec<str>, level: u64) {
+    if !(kind_of(c) is .Object) { return }
+    let fields = c
+    while next_member(mut fields) is .Some(f) {
+        let key = key_in(f)
+        if skip.contains(key) || nothing_in(f.value) { continue }
+        let name = humanize(key)
+        let kind = kind_of(f.value)
+        if kind is .Object && level < 2 {
+            out.push(ArgRow { name, level })
+            put_rows(mut out, f.value, [], level + 1)
+        } else if kind is .Array && level < 2 && wide_objects(f.value) {
+            out.push(ArgRow { name, level })
+            let items = f.value
+            while next_of(mut items) is .Some(x) { put_rows(mut out, x, [], level + 1) }
+        } else {
+            let said = clipped(plain_said(f.value))
+            let block = said.contains("\n") || chars_end(said, 200) < said.len
+            out.push(ArgRow { name, said, mono: !(kind is .Str), block, level })
+        }
+    }
+}
+
+/// A list of objects of more than one field each: rows under rows. Of one field, they're their values in a line.
+priv fn wide_objects(list: std.json.Cursor) -> bool {
+    let items = list
+    let wide = false
+    while next_of(mut items) is .Some(x) {
+        if !(kind_of(x) is .Object) { return false }
+        let fields = x
+        let _ = next_member(mut fields)
+        if next_member(mut fields).is_some() { wide = true }
+    }
+    wide
+}
+
+/// One of a list's in it: {"name": "x"} says "x". `.None` for a list in a list, or deeper, which is said as it is.
+priv fn item_said(x: std.json.Cursor) -> Option<str> {
+    if kind_of(x) is .Object {
+        let fields = x
+        let .Some(f) = next_member(mut fields) else { return .None }
+        return leaf_said(f.value)
+    }
+    leaf_said(x)
+}
+
+priv fn leaf_said(v: std.json.Cursor) -> Option<str> {
+    if kind_of(v) is .Array | .Object { .None } else { .Some(plain_said(v)) }
+}
+
+priv fn plain_said(v: std.json.Cursor) -> str {
+    match kind_of(v) {
+        .Str => wire.str_of(v)
+        .Bool => if wire.flag_of(v) { words.tool_calls.yes() } else { words.tool_calls.no() }
+        .Array => {
+            let out = std.text.Builder.new()
+            let items = v
+            while next_of(mut items) is .Some(x) {
+                let .Some(said) = item_said(x) else { return json_line(v) }
+                if !out.is_empty() { out.push_str(", ") }
+                out.push_str(said)
+            }
+            out.finish()
+        }
+        _ => json_line(v)
+    }
+}
+
+/// A huge argument cut to what can be drawn, … after it.
+priv fn clipped(text: str) -> str {
+    let lines: u64 = 0
+    let to = text.len
+    for i in 0..text.len {
+        if text.byte(i) != 10 { continue }
+        lines += 1
+        if lines == MOST_LINES && i + 1 < text.len { to = i; break }
+    }
+    to = std.num.min<u64>(to, MOST_BYTES)
+    if to == text.len { return text.clone() }
+    "${text[0..std.text.floor_char_boundary(text, to)]}\n…"
+}
+
+/// The MCP tools a command runs, each once, in the order it first names them: every word mcp__server__tool.
+pub fn shell_tools(command: str) -> Vec<ShellTool> {
+    let out: Vec<ShellTool> = []
+    let at: u64 = 0
+    while std.text.find_sub_in(command, at, command.len, "mcp__") is .Some(start) {
+        at = start + 5
+        while at < command.len && word_byte(command.byte(at)) { at += 1 }
+        if start > 0 && word_byte(command.byte(start - 1)) { continue }
+        let name = command[start..at]
+        let .Some(split) = std.text.find_sub_in(name, 5, name.len, "__") else { continue }
+        if split == 5 || split + 2 == name.len || out.any(|t| t.name == name) { continue }
+        out.push(ShellTool { name: name.clone(), label: tool_label(name) })
+    }
+    out
+}
+
+priv fn word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == 95 || b == 45 }
+
+/// Whether what a call was given says nothing its line doesn't, so there's no button to open it: a plain Read's path, a
+/// web search's words, and nothing at all (a call stopped before its input had come).
+pub fn input_redundant(name: str, input: str) -> bool {
+    let c = std.json.Cursor.new(input)
+    if nothing_in(c) { return true }
+    match name {
+        "Read" => !(["offset", "limit", "pages"].any(|k| if node_at(c, k) is .Some(v) { !(kind_of(v) is .Number) || wire.num_of(v) != 0.0 } else { false }))
+        "WebSearch" => {
+            let fields = c
+            while next_member(mut fields) is .Some(f) { if !f.key_eq("query") { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+// What its output opens
+
+/// How a call's output is drawn: a Read's file numbered and coloured, a subagent's report or a search's prose as Markdown,
+/// anything else as it is.
+pub enum OutputView { Read { lang: str }, Markdown, Plain }
+
+pub fn output_view(name: str, input: str, failed: bool) -> OutputView {
+    if failed { return .Plain }
+    match name {
+        "Read" => .Read { lang: lang_of(text_at(std.json.Cursor.new(input), "file_path")) }
+        "Task" | "Agent" | "WebSearch" => .Markdown
+        _ => .Plain
+    }
+}
+
+/// An output cut to what can be drawn, saying how long it is. Copy copies it whole.
+pub fn output_shown(text: str) -> str {
+    let to = chars_end(text, MOST_OUTPUT)
+    if to == text.len { return text.clone() }
+    "${text[0..to]}${words.tool_calls.cut_chars("${std.text.char_count(text)}")}"
+}
+
+/// A Read's output apart: the file's lines without their numbers, so a heading or an indent still starts its line when
+/// it's coloured, and where each part is in what's shown.
+pub struct ReadText {
+    pub shown: str
+    /// The numbers' places in `shown`, from and to.
+    pub gutters: Vec<(u64, u64)>
+    pub code: str
+    /// Where each line starts, in `code` and in `shown`.
+    pub starts: Vec<(u64, u64)>
+}
+
+pub fn ReadText.of(output: str) -> ReadText {
+    let shown = std.text.Builder.with_capacity(output.len)
+    let code = std.text.Builder.with_capacity(output.len)
+    let gutters: Vec<(u64, u64)> = []
+    let starts: Vec<(u64, u64)> = []
+    let text = output.trim_end()
+    for line in std.text.lines_views(text) {
+        if starts.len() > 0 { shown.push_str("\n"); code.push_str("\n") }
+        let cut = gutter_end(line)
+        if cut > 0 { gutters.push((shown.len(), shown.len() + cut)) }
+        starts.push((code.len(), shown.len() + cut))
+        shown.push_str(line)
+        code.push_str(line[cut..line.len])
+    }
+    ReadText { shown: shown.finish(), gutters, code: code.finish(), starts }
+}
+
+/// "   12→" is seven bytes of number before the line; 0 where a line has none.
+priv fn gutter_end(line: str) -> u64 {
+    let at: u64 = 0
+    while at < line.len && std.text.is_ascii_space(line.byte(at)) { at += 1 }
+    let digits = at
+    while at < line.len && std.text.is_ascii_digit(line.byte(at)) { at += 1 }
+    if at > digits && std.text.matches_at(line, at, "→") { at + 3 } else { 0 }
+}
+
+/// Where a place in `code` is in `shown`.
+pub fn ReadText.at(r: ReadText, place: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = r.starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if r.starts[mid].0 <= place { lo = mid } else { hi = mid }
+    }
+    if hi == 0 { place } else { r.starts[lo].1 + (place - r.starts[lo].0) }
+}
+
+// How it stands
+
+/// What's known of a call besides its words.
+@derive(Copy) pub struct CallState {
+    /// Its result has come.
+    pub came: bool = false
+    pub failed: bool = false
+    /// Its turn is over, or something was said after it: it isn't running, whether or not a result came.
+    pub ended: bool = false
+    /// Its turn was stopped, not just ended.
+    pub stopped: bool = false
+    /// Its result only said it goes on in the background, and it does.
+    pub background: bool = false
+    /// It went on in the background till its agent ended, and nothing said how it came out.
+    pub cut: bool = false
+}
+
+pub fn CallState.running(s: CallState) -> bool { !s.cut && (!s.came && !s.ended || s.background) }
+
+/// Marked "· interrupted" after its line, and not left spinning or looking done. A result that comes late clears it.
+pub fn CallState.interrupted(s: CallState) -> bool { s.cut || !s.failed && !s.came && s.stopped }
+
+/// Whether the person refused it, by what its result says: Deny's words here (`AskState.answer`), or Claude Code's own.
+pub fn refused(s: CallState, output: str) -> bool {
+    s.failed && (output.starts_with("The user denied this tool use.") || output.starts_with("The user doesn't want to proceed with this tool use."))
+}
+
+/// Whether it's waiting to be told it may run, or still doing it: only such a call can have an ask.
+pub fn CallState.open(s: CallState) -> bool { !s.came && !s.ended }
+
+/// Whether Claude Code could move it to the background now (its Ctrl+B): a command or a subagent running in the foreground.
+/// BashOutput reads one already there. One waiting on a permission isn't running yet: ask `asked_of` too.
+pub fn movable(name: str, s: CallState) -> bool {
+    s.running() && !s.background && !s.interrupted() && base_tool(name) is "Bash" | "PowerShell" | "Agent" | "Task"
+}
+
+/// What a card's border says, the strongest first.
+@derive(Copy, Eq) pub enum CardEdge { Failed, Interrupted, Asking, Plain }
+
+pub fn CallState.edge(s: CallState, asked: WaitsFor) -> CardEdge {
+    if s.failed { .Failed } else if s.interrupted() { .Interrupted } else if asked is .None { .Plain } else { .Asking }
+}
+
+/// A spinner at the line's end: not while it waits for the person, which isn't its own doing.
+pub fn CallState.spins(s: CallState, asked: WaitsFor) -> bool { s.running() && !s.interrupted() && asked is .None }
+
+/// Which buttons a card has besides its input's.
+@derive(Copy, Eq) pub struct CardButtons { pub view: bool, pub output: bool }
+
+/// `listed`: the side panel has this subagent's own page, and View opens it. A failure stays in reach beside it, and till
+/// it's listed what it gave back does.
+pub fn card_buttons(name: str, output: str, s: CallState, listed: bool) -> CardButtons {
+    let agent = is_agent(name)
+    CardButtons {
+        view: agent && (listed || !s.failed)
+        output: s.came && !said_nothing(name, output, s.failed) && (!agent || !listed || s.failed) && !(name == "mcp__mesh__answer_task" && task_answered(name, output, s.failed).is_some())
+    }
+}
+
+/// A folded run's line: "5 tool calls, 1 failed, 1 interrupted".
+pub fn run_line(total: u64, failed: u64, interrupted: u64) -> str {
+    let line = words.tool_calls.count("${total}")
+    if failed > 0 { line.push(words.tool_calls.failed("${failed}")) }
+    if interrupted > 0 { line.push(words.tool_calls.interrupted("${interrupted}")) }
+    line
+}
+
+/// What's open is kept by these keys: a call's input, its output, and a run by its first call.
+pub fn input_open_key(id: str) -> str { id.clone() }
+pub fn output_open_key(id: str) -> str { "out:${id}" }
+pub fn run_open_key(first: str) -> str { "run:${first}" }
+
+// What it waits on
+
+/// What a call waits on the person for, among its chat's asks: its place in them.
+@derive(Copy, Eq) pub enum WaitsFor { None, Permission(u64), Question(u64) }
+
+/// An ask names its tool and not its call, so it's the call's whose input it has. The last one that fits: the newest. A
+/// question's is by its tool alone: its input comes cut short, options and all, and its form is the call's own.
+pub fn asked_of(name: str, input: str, s: CallState, asks: Vec<wire.Ask>) -> WaitsFor {
+    // (nearly always there are none, and a long chat's calls aren't read for them)
+    if asks.len() == 0 || !s.open() { return .None }
+    let question = name == "AskUserQuestion"
+    let i = asks.len()
+    while i > 0 {
+        i -= 1
+        if asks[i].tool != name { continue }
+        if question { return .Question(i) }
+        if asks[i].input == "" || same_input(std.json.Cursor.new(asks[i].input), std.json.Cursor.new(input)) { return .Permission(i) }
+    }
+    .None
+}
+
+/// Whether all an ask says is what the call says too.
+priv fn same_input(ask: std.json.Cursor, call: std.json.Cursor) -> bool {
+    let fields = ask
+    while next_member(mut fields) is .Some(f) {
+        let .Some(v) = field_of(call, key_in(f)) else { return false }
+        if !same_value(f.value, v) { return false }
+    }
+    true
+}
+
+/// The field, null or not.
+priv fn field_of(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { c } {
+    let got: Option<std.json.Cursor> = try { c.get_field(key)? } catch { _ => .None }
+    got
+}
+
+/// Whether an ask's value is a call's, taking a host's cut into account. Only a string cut where hosts cut is taken for the
+/// longer one: a whole command must not pass for another with more after it.
+priv fn same_value(ask: std.json.Cursor, call: std.json.Cursor) -> bool {
+    if kind_of(ask) != kind_of(call) { return false }
+    match kind_of(ask) {
+        .Str => {
+            let a = wire.str_of(ask)
+            let b = wire.str_of(call)
+            if a == b { return true }
+            if !a.ends_with("…") { return false }
+            let head = a[0..a.len - 3]
+            head.len < b.len && b.starts_with(head) && std.text.char_count(head) == ASK_PREVIEW
+        }
+        .Array => {
+            let xs = ask
+            let ys = call
+            while next_of(mut xs) is .Some(x) {
+                let .Some(y) = next_of(mut ys) else { return false }
+                if !same_value(x, y) { return false }
+            }
+            next_of(mut ys).is_none()
+        }
+        .Object => members(ask) == members(call) && same_input(ask, call)
+        _ => raw_of(ask) == raw_of(call)
+    }
+}
+
+priv fn members(c: std.json.Cursor) -> u64 {
+    let n: u64 = 0
+    let fields = c
+    while next_member(mut fields).is_some() { n += 1 }
+    n
+}
+
+/// The asks no call shown waits on (an agent whose ask isn't its call's input, as Codex's computer use): each is a card of
+/// its own at the chat's end, so none is left with nothing to press. `placed`: `asked_of` of each call shown.
+pub fn asks_unplaced(asks: Vec<wire.Ask>, placed: Vec<WaitsFor>) -> Vec<u64> {
+    let taken: Set<u64> = Set.new<u64>()
+    for p in placed {
+        match p { .Permission(i) | .Question(i) => { let _ = taken.insert(i) }, .None => {} }
+    }
+    let out: Vec<u64> = []
+    for i in 0..asks.len() { if !taken.contains(i) { out.push(i) } }
+    out
+}
+
+/// What a card of its own calls the ask's tool.
+pub fn ask_label(tool: str, said: wire.ToolNames = wire.ToolNames {}) -> str { if tool == "" { words.asks.a_tool() } else { tool_label_among(tool, said) } }
+
+/// And what it says the ask would do: its description or title, else all of its input; "" where there's nothing.
+pub fn ask_about(input: str) -> str {
+    let c = std.json.Cursor.new(input)
+    if nothing_in(c) { return "" }
+    str_in(c, "description") ?? (str_in(c, "title") ?? json_line(c))
+}
+
+/// A call as it's shown, for what an ask opens. `run`: its folded run's key, "" on its own.
+pub struct ShownCall { pub id: str, pub run: str = "", pub asked: WaitsFor = .None, pub redundant: bool = false }
+
+/// What was opened for an ask, so it can be folded again once it's answered.
+pub struct AskOpener {
+    /// By the call: whether it was closed till the ask opened it.
+    priv ours: Map<str, bool>
+}
+
+pub fn AskOpener.new() -> AskOpener { AskOpener { ours: Map.new<str, bool>() } }
+
+/// Nothing asked and nothing opened: no need to look through the calls.
+pub fn AskOpener.idle(a: AskOpener, asks: u64) -> bool { asks == 0 && a.ours.is_empty() }
+
+/// Opens the run a call that asks is in, and what a permission would run, to judge it: once, so closed by the person it
+/// stays closed. It's folded again once it's answered, unless they'd opened it themselves; the run stays open. Says
+/// which calls changed.
+pub fn AskOpener.look(mut a: AskOpener, calls: Vec<ShownCall>, mut open: Set<str>) -> Vec<str> {
+    let changed: Vec<str> = []
+    for c in calls {
+        if c.asked is .None {
+            if a.ours.remove(c.id) is .Some(ours) { if ours && open.remove(input_open_key(c.id)) { changed.push(c.id.clone()) } }
+            continue
+        }
+        let grew = c.run != "" && open.insert(c.run.clone())
+        if c.asked is .Permission(_) && !c.redundant && !a.ours.contains_str(c.id) {
+            let ours = open.insert(input_open_key(c.id))
+            a.ours.insert(c.id.clone(), ours)
+            grew = grew || ours
+        }
+        if grew { changed.push(c.id.clone()) }
+    }
+    changed
+}
+
+// Its questions, as a form
+
+pub struct FormQuestion {
+    pub question: str
+    pub header: str
+    pub options: Vec<AskedOption>
+    pub many: bool
+    /// Beside `options`: which are picked.
+    pub picked: Vec<bool>
+    /// Other's picked, and what's written in its box.
+    pub other: bool = false
+    pub own: str = ""
+}
+
+/// An AskUserQuestion as it's filled in, made from the call's own input: the ask's comes cut short.
+pub struct QuestionForm { pub questions: Vec<FormQuestion> }
+
+pub fn QuestionForm.of(input: str) -> QuestionForm {
+    let form = QuestionForm { questions: [] }
+    let .Some(all) = node_at(std.json.Cursor.new(input), "questions") else { return form }
+    let items = all
+    while next_of(mut items) is .Some(q) {
+        let question = text_at(q, "question")
+        if question == "" { continue }
+        let options = options_in(q)
+        let picked = Vec.filled<bool>(options.len(), false)
+        form.questions.push(FormQuestion { question, header: text_at(q, "header"), options, many: flag_at(q, "multiSelect"), picked })
+    }
+    form
+}
+
+/// An option pressed, or Other (`.None`): the one pick, unless several may be.
+pub fn QuestionForm.pick(mut f: QuestionForm, question: u64, at: Option<u64>) {
+    if question >= f.questions.len() { return }
+    let many = f.questions[question].many
+    if !many {
+        for i in 0..f.questions[question].picked.len() { f.questions[question].picked[i] = false }
+        f.questions[question].other = false
+    }
+    if at is .Some(i) { if i < f.questions[question].picked.len() { f.questions[question].picked[i] = !f.questions[question].picked[i] } }
+    else { f.questions[question].other = !f.questions[question].other }
+}
+
+/// What was picked and written, comma-joined; "" for nothing yet.
+pub fn FormQuestion.answer(q: FormQuestion) -> str {
+    let out = ""
+    for i in 0..q.options.len() {
+        if !q.picked[i] { continue }
+        if out != "" { out.push(", ") }
+        out.push(q.options[i].label)
+    }
+    let own = q.own.trim()
+    if q.other && own != "" { if out != "" { out.push(", ") }; out.push(own) }
+    out
+}
+
+/// Something's picked or written in it.
+fn QuestionForm.begun(f: QuestionForm) -> bool { f.questions.any(|q| q.other || q.own != "" || q.picked.any(|on| on)) }
+
+/// Every option that was picked from is there.
+fn QuestionForm.has_room(f: QuestionForm, was: QuestionForm) -> bool { was.questions.all(|w| f.questions.any(|q| q.question == w.question && q.picked.len() >= w.picked.len())) }
+
+/// What was picked and written in the same questions before.
+fn QuestionForm.take(mut f: QuestionForm, was: QuestionForm) {
+    for i in 0..f.questions.len() {
+        let .Some(k) = was.questions.find_index(|q| q.question == f.questions[i].question) else { continue }
+        for n in 0..std.num.min<u64>(f.questions[i].picked.len(), was.questions[k].picked.len()) { f.questions[i].picked[n] = was.questions[k].picked[n] }
+        f.questions[i].other = was.questions[k].other
+        f.questions[i].own = was.questions[k].own.clone()
+    }
+}
+
+pub fn QuestionForm.ready(f: QuestionForm) -> bool { f.questions.len() > 0 && f.questions.all(|q| q.answer() != "") }
+
+/// The call's input with the answers in it: what allowing it sends back.
+pub fn QuestionForm.filled(f: QuestionForm, input: str) -> str {
+    let out = std.text.Builder.new()
+    out.push_str("{")
+    let fields = std.json.Cursor.new(input)
+    while next_member(mut fields) is .Some(m) {
+        if m.key_eq("answers") { continue }
+        out.push_str(quoted(key_in(m)))
+        out.push_str(":")
+        out.push_str(raw_of(m.value))
+        out.push_str(",")
+    }
+    out.push_str("\"answers\":{")
+    let any = false
+    for q in f.questions {
+        if any { out.push_str(",") }
+        any = true
+        out.push_str(quoted(q.question))
+        out.push_str(":")
+        out.push_str(quoted(q.answer()))
+    }
+    out.push_str("}}")
+    out.finish()
+}
+
+// What it made
+
+/// The Inbox's ask an ask_user or revise_ask call made or put anew, by its id; "" where its result says none.
+pub fn ask_made(output: str) -> str {
+    let c = std.json.Cursor.new(output)
+    let .Some(content) = node_at(c, "content") else { return text_at(c, "ask") }
+    let text = ""
+    let parts = content
+    while next_of(mut parts) is .Some(p) { text.push(text_at(p, "text")) }
+    text_at(std.json.Cursor.new(text), "ask")
+}
+
+/// A page Claude published, or a link to one.
+pub struct Artifact {
+    pub url: str
+    pub title: str = ""
+    pub path: str = ""
+    /// The icon its publisher named (chart, calendar…).
+    pub icon: str = ""
+    pub version: u64 = 0
+    pub about: str = ""
+    /// Its title is only its file's name, till the page is read.
+    pub guessed: bool = false
+}
+
+pub fn Artifact.called(a: Artifact) -> str { if a.title != "" { a.title.clone() } else if a.url != "" && is_site(a.url) { words.references.chatgpt_site() } else { words.artifacts.untitled() } }
+
+/// Its row's one line: which version, once there's more than one.
+pub fn Artifact.line(a: Artifact) -> str { if a.version > 1 { words.artifacts.link_version("${a.version}") } else { "" } }
+
+pub fn Artifact.tooltip(a: Artifact) -> str { if a.about != "" { a.about.clone() } else { a.url.clone() } }
+
+/// Its icon by freedesktop's name; "" for the globe.
+pub fn Artifact.icon_name(a: Artifact) -> str {
+    match a.icon {
+        "chart" | "dashboard" | "table" => "x-office-spreadsheet-symbolic", "calendar" => "x-office-calendar-symbolic", "map" => "baude-map-symbolic"
+        "code" => "utilities-terminal-symbolic", "doc" | "document" => "x-office-document-symbolic", "slides" | "deck" => "x-office-presentation-symbolic"
+        "image" => "image-x-generic-symbolic", "music" => "audio-x-generic-symbolic", "game" => "applications-games-symbolic", "mail" => "mail-unread-symbolic", _ => ""
+    }
+}
+
+/// The end of an artifact's address that starts at `at`; `at` where none does.
+priv fn artifact_end(text: str, at: u64) -> u64 {
+    if !std.text.matches_at(text, at, "https://claude.ai/") { return site_end(text, at) }
+    let to = at
+    for part in ["https://claude.ai/", "code/", "artifact/"] {
+        if std.text.matches_at(text, to, part) { to += part.len } else if part != "code/" { return at }
+    }
+    let id = to
+    while to < text.len && word_byte(text.byte(to)) { to += 1 }
+    if to == id { at } else { to }
+}
+
+/// Whether an artifact's address is a ChatGPT Site's.
+priv fn is_site(url: str) -> bool { !url.starts_with("https://claude.ai/") }
+
+/// Where a Site's address ends in `text`, its host's alone whichever of its pages is linked (a Site is one artifact); `at` for no Site.
+priv fn site_end(text: str, at: u64) -> u64 {
+    if !std.text.matches_at(text, at, "https://") { return at }
+    let from = at + 8
+    let to = from
+    while to < text.len && host_byte(text.byte(to)) && !(text.byte(to) == 46 && (to == from || text.byte(to - 1) == 46)) { to += 1 }
+    // (the longest that's a Site's name: another site's may only start as one, x.chatgpt.site.example.com)
+    while to > from {
+        for name in [".chatgpt.site", ".chatgpt-team.site"] { if to > from + name.len && std.text.matches_at(text, to - name.len, name) { return if to == text.len || text.byte(to) is 47 | 63 | 35 || address_ends(text, to) { to } else { at } } }
+        to -= 1
+    }
+    at
+}
+
+fn host_byte(b: u8) -> bool { b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 45 || b == 46 }
+
+/// Whether an address in prose ends at `at`: only punctuation left of its word, or something no address goes on with.
+fn address_ends(text: str, at: u64) -> bool {
+    let i = at
+    while i < text.len && text.byte(i) is 46 | 58 | 33 | 63 | 95 { i += 1 }
+    if i >= text.len { return true }
+    let b = text.byte(i)
+    if b >= 128 { return true }
+    let on = b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b is 47 | 35 | 45 | 64 | 38 | 61 | 43 | 36 | 37 | 126 | 92
+    !on
+}
+
+/// An artifact's address at `at`: where it ends, and where all that's written of it does (a Site's front page may have a slash). None for no
+/// artifact's, or for a page within a Site.
+priv fn artifact_at(text: str, at: u64) -> Option<(u64, u64)> {
+    let end = artifact_end(text, at)
+    if end == at { return .None }
+    if !std.text.matches_at(text, at, "https://claude.ai/") {
+        if end < text.len && text.byte(end) == 47 { return if address_ends(text, end + 1) { .Some((end, end + 1)) } else { .None } }
+        return if address_ends(text, end) { .Some((end, end)) } else { .None }
+    }
+    .Some((end, end))
+}
+
+/// The artifact `url` is the address of, whole.
+pub fn artifact_of(url: str) -> Option<str> {
+    let .Some((end, all)) = artifact_at(url, 0) else { return .None }
+    if all == url.len { .Some(url[0..end].clone()) } else { .None }
+}
+
+/// What a link to an artifact whose title isn't known reads as.
+priv fn unnamed_artifact(url: str) -> str { if is_site(url) { words.references.chatgpt_site() } else { words.references.claude_artifact() } }
+
+/// Every artifact a reply links to, in its order.
+pub fn artifact_links(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len, "https://") is .Some(start) {
+        let end = artifact_end(text, start)
+        at = std.num.max<u64>(end, start + 8)
+        if end > start { out.push(text[start..end].clone()) }
+    }
+    out
+}
+
+/// What a call to Codex's Sites does (create_site, get_deployment_status…); "" for any other tool.
+fn site_action(tool: str) -> str { if tool.starts_with(SITES) { tool[SITES.len..tool.len].clone() } else { "" } }
+
+const SITES: str = "mcp__codex_apps__sites."
+
+/// Whether a tool can publish an artifact: Claude's Artifact, or one of Sites' that deploys or tells how a deployment stands.
+pub fn publishes(tool: str) -> bool { base_tool(tool) == "Artifact" || site_action(tool).contains("deploy") }
+
+/// Whether a call joins those beside it in a folded run: one that published a page is told of by it, in its place.
+pub fn call_folds(name: str, input: str, output: str, failed: bool) -> bool {
+    folds(name) && !(publishes(name) && published(name, input, output, failed) is .Some(_))
+}
+
+/// The Site a Sites call says is up: "Site URL: <address>", its title under it where the host passed it on. One still being deployed has none.
+fn site_published(input: str, output: str) -> Option<Artifact> {
+    let url = ""
+    let title = ""
+    for line in output.split("\n") {
+        if url == "" && line.starts_with("Site URL: ") { url = line[10..line.len].trim().clone() }
+        if title == "" && line.starts_with("Site title: ") { title = line[12..line.len].trim().clone() }
+    }
+    let .Some(at) = artifact_of(url) else { return .None }
+    if title == "" { title = text_at(std.json.Cursor.new(input), PAGE_TITLE) }
+    .Some(Artifact { url: at, title })
+}
+
+/// What an Artifact call published, by what it was given and what came back: shown in place of its card.
+pub fn published(name: str, input: str, output: str, failed: bool) -> Option<Artifact> {
+    if failed || !publishes(name) { return .None }
+    if site_action(name) != "" { return site_published(input, output) }
+    let c = std.json.Cursor.new(input)
+    let a = Artifact { url: "", title: text_at(c, "title"), path: text_at(c, "file_path"), icon: text_at(c, "icon"), about: text_at(c, "description") }
+    let at: u64 = 0
+    while a.url == "" {
+        // "Published /tmp/a.html at https://claude.ai/artifact/…"
+        let .Some(start) = std.text.find_sub_in(output, at, output.len, "Published ") else { break }
+        at = start + 10
+        let to = at
+        while to < output.len && !std.text.is_ascii_space(output.byte(to)) { to += 1 }
+        if to == at || !std.text.matches_at(output, to, " at ") { continue }
+        let end = artifact_end(output, to + 4)
+        if end > to + 4 { a.path = output[at..to].clone(); a.url = output[to + 4..end].clone() }
+    }
+    if a.url == "" {
+        if str_in(c, "type_url").is_none() { return .None }
+        let links = artifact_links(output)
+        if links.len() == 0 { return .None }
+        a.url = links[0].clone()
+    }
+    if std.text.find_sub_in(output, 0, output.len, "(Version ") is .Some(v) {
+        let to = v + 9
+        while to < output.len && std.text.is_ascii_digit(output.byte(to)) { to += 1 }
+        a.version = try { std.text.parse_u64(output[v + 9..to])? } catch { _ => 0 }
+    }
+    if between(output, "Icon: \"", "\"") is .Some(icon) { if icon != "" { a.icon = icon } }
+    if a.title == "" { a.title = text_at(c, PAGE_TITLE) }
+    if a.title == "" { a.title = file_title(a.path); a.guessed = true }
+    .Some(a)
+}
+
+/// Where a published page's own title is put in its call's input, once it's read.
+const PAGE_TITLE: str = "_page_title"
+
+fn with_page_title(input: str, title: str) -> str {
+    let all = input.trim()
+    if !all.ends_with("}") { return input.clone() }
+    let own = "\"${PAGE_TITLE}\":${quoted(title)}}"
+    if all[1..all.len - 1].trim() == "" { "{${own}" } else { "${all[0..all.len - 1]},${own}" }
+}
+
+/// The <title> of a page, or the first heading of a Markdown one, from its start; "" for none.
+pub fn page_title(text: str) -> str {
+    let low = std.text.ascii_lower_str(text)
+    if std.text.find_sub_in(low, 0, low.len, "<title") is .Some(tag) {
+        if std.text.find_sub_in(low, tag, low.len, ">") is .Some(open) {
+            if std.text.find_sub_in(low, open, low.len, "</title>") is .Some(end) {
+                let said = ""
+                for w in std.text.replace(std.text.replace(std.text.replace(text[open + 1..end].clone(), "\n", " "), "\r", " "), "\t", " ").split(" ") { if w != "" { if said != "" { said.push(" ") }; said.push(w) } }
+                for (a, b) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&amp;", "&")] { said = std.text.replace(said, a, b) }
+                return said
+            }
+        }
+    }
+    for line in text.clone().split("\n") { if line.starts_with("# ") { return line[2..line.len].trim().clone() } }
+    ""
+}
+
+/// A file's name as a title: "ops-dashboard.html" is "Ops dashboard".
+fn file_title(path: str) -> str {
+    let file = after_last(path, "/")
+    let dot = try { std.text.rfind(file, ".")? } catch { _ => 0 }
+    let stem = file[0..if dot > 0 { dot } else { file.len }].clone()
+    capital(std.text.lower(std.text.replace(std.text.replace(stem, "-", " "), "_", " ")).trim())
+}
+
+/// A chat's artifacts, the newest first.
+pub struct Artifacts {
+    pub list: Vec<Artifact> = []
+    /// The titles the chat gave the Sites it made, by the first part of their addresses: only the call that makes one says it.
+    sites: Vec<(str, str)> = []
+}
+
+/// A call the chat made: a Site's title is kept, if it's one's making.
+fn Artifacts.made(mut l: Artifacts, name: str, input: str) {
+    if site_action(name) != "create_site" { return }
+    let c = std.json.Cursor.new(input)
+    let (slug, title) = (text_at(c, "slug"), text_at(c, "title"))      // (untyped: what Codex's Sites is called with)
+    if slug == "" || title == "" { return }
+    l.sites.retain(|x| x.0 != slug)
+    l.sites.push((slug, title))
+}
+
+/// The title the chat gave the Site at that address; "" for none.
+fn Artifacts.site_title(l: Artifacts, url: str) -> str {
+    if !is_site(url) { return "" }
+    if l.sites.find_index(|x| std.text.matches_at(url, 8, "${x.0}.")) is .Some(i) { l.sites[i].1.clone() } else { "" }
+}
+
+/// One seen: a new version replaces its row where it is, what it doesn't say kept from before; a new one is on top. A link
+/// says no title, so it never takes a known one's.
+pub fn Artifacts.add(mut l: Artifacts, move a: Artifact) {
+    if a.url == "" { return }
+    let .Some(i) = l.list.find_index(|x| x.url == a.url) else {
+        l.list.reverse()
+        l.list.push(a)
+        l.list.reverse()
+        return
+    }
+    let old = l.list[i].clone()
+    let known = old.title != "" && !old.guessed
+    let plain = unnamed_artifact(a.url)
+    if a.title == "" || old.title != "" && a.title == plain || a.guessed && known && old.title != plain { a.title = old.title.clone(); a.guessed = old.guessed }
+    if a.path == "" { a.path = old.path.clone() }
+    if a.icon == "" { a.icon = old.icon.clone() }
+    if a.version == 0 { a.version = old.version }
+    if a.about == "" { a.about = old.about.clone() }
+    l.list[i] = a
+}
+
+/// Its page's own title, read since: true if it's one that was guessed.
+fn Artifacts.titled(mut l: Artifacts, url: str, title: str) -> bool {
+    let .Some(i) = l.list.find_index(|a| a.url == url) else { return false }
+    l.list[i].title = title.clone()
+    l.list[i].guessed = false
+    true
+}
+
+/// The artifacts a reply links to, those not listed yet.
+pub fn Artifacts.linked(mut l: Artifacts, text: str) {
+    for url in artifact_links(text) {
+        if !l.list.any(|a| a.url == url) { let given = l.site_title(url); l.add(Artifact { url: url.clone(), title: if given != "" { given } else { unnamed_artifact(url) } }) }
+    }
+}

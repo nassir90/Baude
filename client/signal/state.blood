@@ -1,0 +1,319 @@
+/// One checkout's Signal on one host: the replies it was given, their names, what's being looked up and what was found. Its owner asks
+/// (`next` is a script to run where the folder is) and hands the answers back. Rust's `signal/mod.rs`.
+namespace client.signal
+
+/// A reply it was given: by its chat and its key there.
+struct Said { chat: str, key: u64, text: str, on: bool, names: Vec<str> = [], looked: bool = false, kept: bool = false }
+
+/// What's wanted of the shell: a script, and what its answer is for.
+pub struct Batch { pub script: str, wants: Vec<Want>, defined: bool, chat: str = "" }
+
+pub struct Signal {
+    pub host: str
+    pub cwd: str
+    /// It's this computer's, and programs can be run: git is asked. Else only what its host knows is linked.
+    pub runs: bool = false
+    /// The checkout's top, and owner/name of its repository on GitHub.
+    pub root: str = ""
+    pub github: str = ""
+    refs: Map<str, Ref> = Map.new<str, Ref>()
+    /// Shown before they're found.
+    strong: Set<str> = Set.new<str>()
+    pub defined: Vec<Defined> = []
+    ready: bool = false
+    catalogue: Map<str, Entry> = Map.new<str, Entry>()
+    pub tables: Vec<Table> = []
+    said: Vec<Said> = []
+    /// Each chat's names in the order its replies said them.
+    order: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    waiting: Vec<Want> = []
+    out: Option<Batch> = .None
+    /// Looked for with Signal off and not found: not said, and not looked for again till it's on.
+    missed: Set<str> = Set.new<str>()
+    pub readers: Vec<Reader> = []
+    /// What's kept of Claude Code's tools.
+    tools: Tools = Tools {}
+    /// Goes up as what it knows changes.
+    pub rev: u64 = 0
+}
+
+const SAID_MOST: u64 = 600
+const BATCH: u64 = 12
+
+pub fn Signal.of(host: str, cwd: str, runs: bool) -> Signal { Signal { host: host.clone(), cwd: cwd.clone(), runs, root: cwd.clone(), defined: defined_in(Heard {}), ready: !runs } }
+
+/// A chat's reply, as it's drawn. `on`: Signal is on for the chat; else only what's found is linked, and nothing is said to be missing.
+pub fn Signal.read(mut g: Signal, chat: str, key: u64, text: str, on: bool) {
+    if g.said.find_index(|x| x.key == key && x.chat == chat) is .Some(i) {
+        if g.said[i].text == text && (g.said[i].on || !on) { return }
+        g.said[i].text = text.clone()
+        g.said[i].kept = false
+        g.said[i].on = on
+        g.look(i)
+        return
+    }
+    if g.said.len() >= SAID_MOST { let _ = g.said.try_remove(0) }
+    g.said.push(Said { chat: chat.clone(), key, text: text.clone(), on })
+    g.look(g.said.len() - 1)
+}
+
+/// Finds a reply's names, and asks for those not known.
+fn Signal.look(mut g: Signal, i: u64) {
+    if !g.ready { return }
+    let (chat, on) = (g.said[i].chat.clone(), g.said[i].on)
+    let agents: Vec<str> = [d.name.clone() for d in g.defined if d.kind == "subagent"]
+    let skills: Vec<str> = [d.name.clone() for d in g.defined if d.kind == "skill"]
+    let found = candidates(g.said[i].text, agents, skills, |n| if g.catalogue.lookup(n) is .Some(e) { e.sort() } else { "" })
+    let names: Vec<str> = []
+    for c in found {
+        names.push(c.surface.clone())
+        if c.strong { let _ = g.strong.insert(c.surface.clone()) }
+        g.want(Want { surface: c.surface.clone(), kind: c.kind.clone(), hint: c.hint.clone() }, on)
+    }
+    let order = if g.order.lookup(chat) is .Some(o) { o.clone() } else { [] }
+    let had = order.len()
+    for n in names { if !order.contains(n) { order.push(n.clone()) } }
+    if order.len() != had { g.rev += 1 }
+    g.order.insert(chat, order)
+    g.said[i].names = names
+    g.said[i].looked = true
+}
+
+/// Looks one up, unless it's known or being looked for.
+fn Signal.want(mut g: Signal, w: Want, on: bool) {
+    let known = if g.refs.lookup(w.surface) is .Some(r) { if r.status == .Pending || !(on && g.runs && r.yes("catalogue")) { return }; true } else { false }
+    if !known && !on && g.missed.contains(w.surface) { return }
+    if !known {
+        if g.own(w) is .Some(r) { g.put(r); return }
+        if g.catalogue.lookup(w.surface) is .Some(e) {
+            let r = e.found(w.surface, g.tables)
+            g.put(r)
+            // (enough till Signal's on)
+            if !on { return }
+        } else if on && g.runs { g.put(Ref.new(w.surface, w.kind, .Pending)) }
+    }
+    if !g.runs { return }
+    if g.waiting.find_index(|x| x.surface == w.surface) is .Some(_) || g.out_has(w.surface) { return }
+    g.waiting.push(w.clone())
+}
+
+fn Signal.out_has(g: Signal, name: str) -> bool { if g.out is .Some(b) { b.wants.any(|w| w.surface == name) } else { false } }
+
+/// Claude Code's own names need nothing looked up.
+fn Signal.own(g: Signal, w: Want) -> Option<Ref> {
+    if w.kind == "tool" { return .Some(g.tools.found(w.surface)) }
+    if w.kind != "subagent" && w.kind != "skill" { return .None }
+    if g.defined.find_index(|d| d.kind == w.kind && d.name == w.surface) is .Some(i) { .Some(g.defined[i].found()) } else { .None }
+}
+
+fn Signal.put(mut g: Signal, r: Ref) { g.refs.insert(r.surface.clone(), r.clone()); g.rev += 1 }
+
+/// The next script to run, if one's wanted and none is running.
+pub fn Signal.next(mut g: Signal) -> Option<str> {
+    if !g.runs || g.out is .Some(_) { return .None }
+    if g.ready && g.waiting.len() == 0 { return .None }
+    let wants: Vec<Want> = []
+    if g.ready { while g.waiting.len() > 0 && wants.len() < BATCH { wants.push(g.waiting[0].clone()); let _ = g.waiting.try_remove(0) } }
+    let text = script(g.cwd, wants, !g.ready)
+    g.out = .Some(Batch { script: text.clone(), wants, defined: !g.ready })
+    g.rev += 1
+    .Some(text)
+}
+
+/// What a script wrote; "" when it couldn't be run.
+pub fn Signal.came(mut g: Signal, text: str) {
+    let .Some(b) = std.mem.take(mut g.out) else { return }
+    g.rev += 1
+    let h = Heard.read(text)
+    let top = h.first("top")
+    g.root = if top == "" { g.cwd.clone() } else { top }
+    g.github = github_of(h.first("origin"))
+    if b.defined {
+        g.defined = defined_in(h)
+        g.ready = true
+        for i in 0..g.said.len() { g.look(i) }
+        return
+    }
+    for i in 0..b.wants.len() {
+        let w = b.wants[i]
+        let r = if text == "" { Ref.missing(w.surface, w.kind, "it couldn't be looked for") } else { w.read(i, h, g.github) }
+        let asked = g.said.any(|x| x.on && x.names.contains(w.surface))
+        // (what the host knows of it, where the folder's files don't say)
+        if !r.found() {
+            if g.refs.lookup(w.surface) is .Some(old) { if old.found() { continue } }
+            if g.catalogue.lookup(w.surface) is .Some(e) { r = e.found(w.surface, g.tables) } else if db_named(w.surface, g.tables) is .Some(d) { r = d.clone() }
+        }
+        for x in mut g.said { if x.names.contains(w.surface) { x.kept = false } }
+        if r.found() || asked { g.put(r) } else { let _ = g.missed.insert(w.surface.clone()) }
+    }
+}
+
+/// Its host's catalogue came, or its databases' tables: what was missing is looked at again, and names only they have.
+pub fn Signal.catalogued(mut g: Signal, body: str) {
+    read_catalogue(body, mut g.catalogue)
+    g.again_known()
+}
+
+pub fn Signal.tabled(mut g: Signal, r: wire.DatabasesReply, server: str, engine: str, database: str) {
+    g.tables.retain(|t| !(t.server == server && t.database == database))
+    read_tables(r, server, engine, database, mut g.tables)
+    for t in g.tables { if g.catalogue.lookup(t.name) is .None { g.catalogue.insert(t.name.clone(), Entry { kind: "symbol", sources: [(if t.engine == "arango" { "Database collection" } else { "Database table" }, "${t.database}, ${t.engine}")] }) } }
+    g.again_known()
+}
+
+fn Signal.again_known(mut g: Signal) {
+    g.missed.clear()
+    let gone: Vec<str> = []
+    g.refs.for_each(|name, r| { if r.status == .NotFound { gone.push(name.clone()) } })
+    for n in gone { if g.catalogue.lookup(n) is .Some(e) { let r = e.found(n, g.tables); g.put(r) } }
+    for i in 0..g.said.len() { g.look(i) }
+    g.rev += 1
+}
+
+/// What the host's glossary has, found by another app of the person's: shown till it's looked up here.
+pub fn Signal.remembered(mut g: Signal, r: wire.SignalNamesReply, move chat: str) {
+    let order = if g.order.lookup(chat) is .Some(o) { o.clone() } else { [] }
+    for x in r.refs {
+        let f = Ref.read(x)
+        if !f.found() || f.surface == "" { continue }
+        if !order.contains(f.surface) { order.push(f.surface.clone()) }
+        if g.refs.lookup(f.surface) is .Some(_) { continue }
+        f.put("catalogue", "true")
+        g.refs.insert(f.surface.clone(), f)
+    }
+    g.order.insert(chat, order)
+    if r.root != "" && !g.runs { g.root = r.root.clone() }
+    g.rev += 1
+}
+
+/// Looks these up again, whatever was found before.
+pub fn Signal.refresh(mut g: Signal, names: Vec<str>) {
+    if !g.runs { return }
+    for n in names {
+        let kind = kind_of(n)
+        if g.refs.lookup(n) is .Some(r) { if kind == "" || r.kind == "tool" || r.kind == "subagent" || r.kind == "skill" { kind = r.kind.clone() } }
+        if kind == "" { kind = "file" }
+        let w = Want { surface: n.clone(), kind }
+        if g.own(w) is .Some(r) { g.put(r); continue }
+        g.put(Ref.new(n, w.kind, .Pending))
+        let _ = g.strong.insert(n.clone())
+        if g.out_has(n) || g.waiting.find_index(|x| x.surface == n) is .Some(_) { continue }
+        g.waiting.push(w)
+    }
+}
+
+/// On for a chat: its replies' names are looked up, those already looked at too.
+pub fn Signal.start(mut g: Signal, chat: str) {
+    for i in 0..g.said.len() { if g.said[i].chat == chat && !g.said[i].on { g.said[i].on = true; g.look(i) } }
+    g.rev += 1
+}
+
+pub fn Signal.stale(mut g: Signal, name: str) { if g.refs.lookup(name) is .Some(r) { let s = r.clone(); s.status = .Stale; g.put(s) } }
+
+/// Off for a chat: what's waiting for its replies is let go. What it was doing, for the toast.
+pub fn Signal.stop(mut g: Signal, chat: str) -> str {
+    let n = g.behind(chat)
+    let stopped: Vec<str> = []
+    if n > 0 { stopped.push(if n == 1 { "1 reply waiting" } else { "${n} replies waiting" }) }
+    for r in mut g.readers { if r.chat == chat { if r.part is .Some(p) { stopped.push("${r.called}'s reading (replies ${p.from} to ${p.to})") }; r.stop() } }
+    for x in mut g.said { if x.chat == chat { x.on = false } }
+    let left: Vec<str> = []
+    g.refs.for_each(|name, r| { if r.status == .Pending { left.push(name.clone()) } })
+    for name in left { if !g.said.any(|x| x.on && x.names.contains(name)) { let _ = g.refs.remove(name) } }
+    g.waiting.retain(|w| g.said.any(|x| x.on && x.names.contains(w.surface)))
+    g.rev += 1
+    std.text.join(stopped, ", ")
+}
+
+// ---- What's shown
+
+/// A name as a chat means it: what its reader decided, unless it's git's own.
+pub fn Signal.of_name(g: Signal, chat: str, name: str) -> Option<Ref> {
+    let known: Option<Ref> = if g.refs.lookup(name) is .Some(r) { .Some(r.clone()) } else { .None }
+    if known is .Some(k) { if k.status == .Resolved && (k.kind == "commit" || k.kind == "branch" || k.kind == "pr") { return known } }
+    for r in g.readers { if r.chat == chat { if r.picks.lookup(name) is .Some(p) { return .Some(p.clone()) } } }
+    known
+}
+
+/// A name picked in a list: as the chat means it, else what the folder's catalogue says of it.
+pub fn Signal.of_any(g: Signal, chat: str, name: str) -> Option<Ref> {
+    if g.of_name(chat, name) is .Some(r) { if r.found() { return .Some(r) } }
+    if g.catalogue.lookup(name) is .Some(e) { return .Some(e.found(name, g.tables)) }
+    g.of_name(chat, name)
+}
+
+/// The names of a chat, in its order: not guesses that came to nothing, nor what its reader calls plain words.
+pub fn Signal.names(g: Signal, chat: str) -> Vec<Ref> {
+    let out: Vec<Ref> = []
+    let order = if g.order.lookup(chat) is .Some(o) { o.clone() } else { [] }
+    for r in g.readers { if r.chat == chat { for n in r.named { if !order.contains(n) { order.push(n.clone()) } } } }
+    for n in order {
+        let .Some(r) = g.of_name(chat, n) else { continue }
+        if (r.status == .NotFound || r.status == .Pending) && !g.strong.contains(n) || r.yes("plain") { continue }
+        out.push(r)
+    }
+    out
+}
+
+/// Whether a name is linked in prose too, not only between backticks.
+pub fn Signal.in_prose(g: Signal, chat: str, r: Ref) -> bool {
+    if g.readers.any(|x| x.chat == chat && x.named.contains(r.surface)) { return true }
+    in_prose(r.surface) && (r.found() || g.strong.contains(r.surface))
+}
+
+/// Whether it's linked at all in a reply.
+pub fn linked(r: Ref) -> bool { !(r.yes("plain") || bare_issue(r.surface) || !r.found() && quiet(r.surface) && r.kind != "k8s") }
+
+pub fn Signal.known_as(g: Signal, name: str) -> str { if g.catalogue.lookup(name) is .Some(e) { e.known_as() } else { "" } }
+
+/// How many of a chat's replies still have names being looked up, and how many are done.
+fn Signal.behind(g: Signal, chat: str) -> u64 { g.said.count(|x| x.on && x.chat == chat && (!x.looked || x.names.any(|n| if g.refs.lookup(n) is .Some(r) { r.status == .Pending } else { false }))) }
+
+pub fn Signal.busy(g: Signal, chat: str) -> bool { g.behind(chat) > 0 || g.readers.any(|r| r.chat == chat && r.busy()) }
+
+/// "Looking up X (kind) · 2 replies waiting · 5 replies read".
+pub fn Signal.status_text(g: Signal, chat: str) -> str {
+    let parts: Vec<str> = []
+    let waiting = g.behind(chat)
+    let reading = ""
+    for r in g.readers { if r.chat == chat { if r.part is .Some(p) { reading = "${r.called}: reading part ${p.number} (replies ${p.from} to ${p.to})…" } } }
+    if waiting > 0 {
+        if g.out is .Some(b) { if b.wants.len() > 0 { parts.push("Looking up ${b.wants[0].surface} (${first_down(kind_words(b.wants[0].kind).0)})${if b.wants.len() > 1 { " and ${b.wants.len() - 1} more" } else { "" }}") } else { parts.push("Waiting to start") } } else { parts.push("Waiting to start") }
+    } else if reading != "" { parts.push(reading) }
+    if waiting > 0 { parts.push(if waiting == 1 { "1 reply waiting" } else { "${waiting} replies waiting" }) }
+    let read = g.said.count(|x| x.on && x.chat == chat) - waiting
+    parts.push(if read == 1 { "1 reply read" } else { "${read} replies read" })
+    std.text.join(parts, " · ")
+}
+
+/// What a toast says as it's switched.
+pub fn switched(on: bool, links: bool, stopped: str) -> str {
+    if on { "Signal is on for this chat: the names in its replies are looked up${if links { " and become links" } else { "" }}" }
+    else { "Signal stopped looking things up${if stopped == "" { "" } else { " (${stopped})" }}; its links stay" }
+}
+
+// ---- Where a place is now
+
+/// Asks where a place's line is now: `found_at` reads the answer.
+pub fn Loc.where_now(l: Loc, root: str) -> str {
+    let file = shell_word(l.path)
+    "cd ${shell_word(root)} && { [ -e ${file} ] || exit 0; echo there; [ -f ${file} ] && { sed -n '${l.line}p' ${file} | cut -c1-500; LC_ALL=C grep -n -F -e ${shell_word(l.said)} ${file} | cut -c1-500 | head -n 200; }; }"
+}
+
+fn apart(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// Its line now, 0 for a place with none; .None: it's lost.
+pub fn Loc.found_at(l: Loc, out: str) -> Option<i64> {
+    let lines = out.split("\n")
+    if lines[0] != "there" { return .None }
+    if l.line == 0 || l.said == "" { return .Some(l.line) }
+    if lines.len() > 1 && lines[1].trim() == l.said { return .Some(l.line) }
+    let best: Option<i64> = .None
+    for x in lines[std.num.min<u64>(2, lines.len())..lines.len()] {
+        let at = std.text.find_byte_in(x, 0, x.len, 58)
+        if at == x.len || x[at + 1..x.len].trim() != l.said { continue }
+        let n = std.text.parse_i64(x[0..at]) catch { _ => continue }
+        if best is .Some(b) { if apart(n, l.line) < apart(b, l.line) { best = .Some(n) } } else { best = .Some(n) }
+    }
+    best
+}

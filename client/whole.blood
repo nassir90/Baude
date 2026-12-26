@@ -1,0 +1,27 @@
+/// A whole chat as Markdown, for a notebook's export: its title and folder, then who said what.
+namespace client
+
+/// `lines`: its transcript, all of it.
+pub fn whole_chat(title: str, cwd: str, lines: Vec<u8>) -> str {
+    let t = Talk {}
+    t.page(lines.view_of())
+    t.ready(false)
+    let out: Vec<str> = ["# $title\n\n$cwd".trim().clone()]
+    for i in 0..t.len() {
+        let p = t.piece(i)
+        match p.sort {
+            .User | .From => out.push("**You:**\n\n${p.text}")
+            .Start => out.push("**Started with:**\n\n${p.text}")
+            .Reply => out.push("**Claude:**\n\n${p.text}")
+            .Compaction => out.push("*${words.compaction.compacted()}*")
+            _ => {}
+        }
+    }
+    std.text.join(out, "\n\n")
+}
+
+/// What a transcript's answer brought, and where the next read starts, none at its end.
+pub fn transcript_part(body: str) -> (Vec<u8>, Option<u64>) {
+    let r = wire.TranscriptReply.read(std.json.Cursor.new(body))
+    (from_base64(r.data), if r.next > r.offset && r.next < r.size { .Some(r.next.to_u64()) } else { .None })
+}

@@ -1,0 +1,257 @@
+/// What opens from the left bar: a row's menu, the lists of hosts and groups, and the questions asked before something's done.
+namespace views.sidebar
+
+/// Puts in sections of items, a rule between them, and what's under each. (Nothing is more than one menu in.)
+fn put(at: views.At, all: Vec<Vec<client.MenuItem>>, mut m: kit.Menu<views.Msg>) {
+    for n in 0..all.len() {
+        if n > 0 { m.line() }
+        for x in all[n] { if x.under.len() == 0 { m.add(item(at, x)) } else { m.sub(item(at, x), { mut u => put_under(at, x.under, mut u) }) } }
+    }
+}
+
+fn put_under(at: views.At, all: Vec<Vec<client.MenuItem>>, mut m: kit.Menu<views.Msg>) {
+    for n in 0..all.len() {
+        if n > 0 { m.line() }
+        for x in all[n] { m.add(item(at, x)) }
+    }
+}
+
+fn item(at: views.At, x: client.MenuItem) -> kit.Item<views.Msg> {
+    kit.Item<views.Msg> {
+        label: x.label.clone(), disabled: !x.on, tip: x.why.clone(), checked: if x.ticked { .Some(true) } else { .None }, danger: x.does == .Some(.Trash) || x.does == .Some(.TrashPicked)
+        msg: if x.does is .Some(d) { .Some(msg(at, .Do(d.clone()))) } else { .None }
+    }
+}
+
+/// What's in the menu `what` of this area's, for the kit to draw and pick from.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let i = s.seat(at)
+    let seat = s.seats[i].sidebar
+    let all = if what == "row" {
+        if seat.menu.chat == "" { client.picked_menu(seat.picks.picked.len()) }
+        else { client.row_menu(seat.menu, client.groups_menu(s.app.hosts, s.app.prefs, seat.menu.host, seat.menu.chat), seat.picks.cut.len()) }
+    } else if what == "group" { client.group_menu(s.app.prefs, id) }
+    else if what == "host" {
+        let host = if host_named(s, at) is .Some(h) { h.0.clone() } else { "" }
+        client.host_menu(host, if s.app.host_at(host) is .Some(h) { s.app.hosts[h].off } else { false })
+    } else { [] }
+    put(at, all, mut m)
+}
+
+/// The left bar's menus have no rows of its own drawing.
+pub fn row(_s: views.Model, _at: views.At, _what: str, _id: str, _name: str, mut _v: ui.View<views.Msg>) {}
+
+/// A right press on a row: its menu, or all the picked ones' where it's one of several.
+fn row_menu(mut s: views.Model, at: views.At, key: str, r: ui.Rect, x: f32, y: f32, ns: u64, window: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let .Some(row) = row_of(s, i, key) else { return }
+    if row.unsaved { return }
+    if s.seats[i].sidebar.picks.several(key) { s.seats[i].sidebar.menu = client.RowFacts {} }
+    else {
+        let .Some(f) = client.RowFacts.of(s.app.hosts, row.host, row.chat, row.depth) else { return }
+        if client.row_menu(f, [], 0).is_empty() { return }
+        s.seats[i].sidebar.menu = f
+    }
+    s.shut_menus(at)
+    cmds.send(.Kit(.MenuDown { what: views.menu(at, .Sidebar, "row", key), at: r, x, y, ns, by: .Pointer, window }))
+}
+
+/// Opens or closes one of the lists: "host", "hosts" or "groups".
+fn pop(mut s: views.Model, at: views.At, what: str, r: ui.Rect) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].sidebar.typed = ""
+    s.seats[i].sidebar.under = .None
+    s.seats[i].sidebar.said = box_new(l, "", 202.0 - kit.icon_size(l, 16.0), 34.0, kit.solid(l, l.c.window_fg_color, 0.08), false)
+    s.flip(at, views.Over { area: .Sidebar, kind: .Popover, what: what.clone(), from: r, w: 236.0 })
+    if s.is_open(at, .Sidebar, what) {
+        let w = s.window(at)
+        let o = s.windows[w].over[s.windows[w].over.len() - 1].clone()
+        s.focus(at.window, views.place_over(o).child("list").child("find-pick").child("pick"))
+    }
+}
+
+/// The inside of a list: a search, what's there, the picked one lit; for the groups, how the list is grouped too.
+fn picker(s: views.Model, at: views.At, what: str, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let seat = s.seats[s.seat(at)].sidebar
+    let find = seat.typed.trim().lower()
+    let row = one_h(l)
+    // (found so far, by which the held pointer's row is known)
+    let nth: u64 = 0
+    v.col("list", ui.Box { gap: GAP, pad: ui.Insets.all(6.0) }) { mut v =>
+        find_pick(s, at, mut v, if what == "groups" { words.sidebar.search_groups() } else { words.subscriptions.search_hosts() })
+        let hosts = if what == "hosts" { client.host_list(s.app.hosts, set_of(s, at), true) } else { hosts_to_start(s, at) }
+        let groups = client.filter_groups(s.app.hosts, s.app.prefs)
+        let n: u64 = 0
+        if what == "groups" { for g in groups { if client.group_label(g).lower().contains(find) { n += 1 } } } else { for h in hosts { if h.name.lower().contains(find) { n += 1 } } }
+        let most = rows_most(l, what, room.h)
+        v.scroll("rows", ui.Box { h: .Fixed(std.num.min<f32>(row * n.to_f32(), most)) }) { mut v =>
+            if what == "groups" {
+                let picked = s.app.prefs.names(.GroupsShown)
+                for k in 0..groups.len() {
+                    let g = groups[k]
+                    if !client.group_label(g).lower().contains(find) { continue }
+                    one(l, mut v, k, row, room.w - 12.0, .Folder, client.group_label(g), picked.contains(g), false, seat.under == .Some(nth))
+                    nth += 1
+                    pressed_one(at, mut v, { add => .PickGroup(g.clone(), add) }, if client.group_menu(s.app.prefs, g).is_empty() { "" } else { g })
+                }
+            } else {
+                let picked = s.app.prefs.names(.HostsShown)
+                let now = if client.chosen_host(hosts, s.app.prefs) is .Some(c) { c.key.clone() } else { "" }
+                for k in 0..hosts.len() {
+                    let h = hosts[k]
+                    if !h.name.lower().contains(find) { continue }
+                    one(l, mut v, k, row, room.w - 12.0, if h.host == client.HERE { .Computer } else { .NetworkServer }, h.name, if what == "hosts" { picked.contains(h.key) } else { h.key == now }, !h.there, seat.under == .Some(nth))
+                    nth += 1
+                    if what == "hosts" { pressed_one(at, mut v, { add => .PickHost(h.key.clone(), add) }, "") }
+                    else { pressed_one(at, mut v, { _add => .StartOn(h.key.clone(), h.name.clone()) }, "") }
+                }
+            }
+        }
+        if what == "groups" { v.col("how", ui.Box { h: .Fixed(how_h(l)) }) { mut v => how_grouped(s, at, room.w - 12.0, how_row(l), mut v) } }
+    }
+}
+
+/// What each row of a list does, in their order: those that are found.
+fn picks(s: views.Model, at: views.At, what: str, add: bool = false) -> Vec<Msg> {
+    let find = s.seats[s.seat(at)].sidebar.typed.trim().lower()
+    if what == "groups" { return [.PickGroup(g.clone(), add) for g in client.filter_groups(s.app.hosts, s.app.prefs) if client.group_label(g).lower().contains(find)] }
+    let hosts = if what == "hosts" { client.host_list(s.app.hosts, set_of(s, at), true) } else { hosts_to_start(s, at) }
+    [if what == "hosts" { Msg.PickHost(h.key.clone(), add) } else { .StartOn(h.key.clone(), h.name.clone()) } for h in hosts if h.name.lower().contains(find)]
+}
+
+/// A name in one of these lists, the space between its search and its rows, and what a row keeps free under it.
+const NAME: f32 = 13.0
+const APART: f32 = 2.0
+
+/// How far apart two rows are.
+fn one_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(34.0, l.line(NAME) + 12.0) + APART } }
+
+/// How tall what's under the groups is: a rule, "Group by", its three and New Group.
+fn how_h(l: look.Look) -> f32 { 1.0 + 24.0 + how_row(l) * 4.0 + 4.0 }
+fn how_row(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(33.0, l.line(NAME) + 12.0) } }
+
+/// How tall a list's rows are at most, in a room so tall: they scroll past it.
+fn rows_most(l: look.Look, what: str, tall: f32) -> f32 {
+    let row = one_h(l)
+    std.num.max<f32>(std.num.min<f32>(if what == "groups" { 440.0 } else { 420.0 }, tall) - 34.0 - 12.0 - GAP - if what == "groups" { GAP + how_h(l) } else { 0.0 }, row * 2.0)
+}
+
+/// The button that opened the list is still held: the row under the pointer is lit, and picked where it's let go. (The button has the pointer
+/// till then, so its rows hear nothing. They lie under the search, as `picker` draws them.)
+fn dragged(mut s: views.Model, at: views.At, what: str, x: f32, y: f32, up: bool, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let w = s.window(at)
+    let .Some(n) = s.windows[w].over.find_index(|o| o.area is .Sidebar && o.what == what) else { return }
+    let from = s.windows[w].over[n].from
+    let top = from.y + from.h + 9.0 + 6.0 + 34.0 + GAP
+    let all = picks(s, at, what)
+    let k = std.f32.floor((y - top) / one_h(s.look))
+    let near = std.f32.abs(x - from.x - from.w / 2.0) < 130.0
+    let within = y - top < rows_most(s.look, what, s.windows[w].room.h - from.y - from.h - 17.0)
+    let row = if near && within && k >= 0.0 && k < all.len().to_f32() { Option.Some(k.to_u64()) } else { Option<u64>.None }
+    if up {
+        s.seats[i].sidebar.under = .None
+        if row is .Some(r) { cmds.send(msg(at, all[r].clone())) }
+    } else if s.seats[i].sidebar.under != row { s.seats[i].sidebar.under = row } else { return }
+    s.touch(.Sidebar)
+}
+
+fn find_pick(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, label: str) {
+    let l = s.look
+    let ground = v.style(ui.Style { radius: 8.0, bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+    v.row("find-pick", ui.Box { h: .Fixed(34.0), align: .Center, style: ground, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        s.seats[s.seat(at)].sidebar.said.draw(mut v, l, "pick", label, { move ev => msg(at, .Box(.Said, move ev)) })
+    }
+}
+
+/// A row of a list: its icon, its name, lit where it's picked, faint where it isn't there.
+fn one(l: look.Look, mut v: ui.View<views.Msg>, k: u64, h: f32, w: f32, icon: look.Icon, name: str, on: bool, away: bool, under: bool = false) {
+    let lit = kit.glaze(l, l.c.accent_bg_color, 0.18)
+    let ground = v.style(ui.Style { radius: l.control(), bg: if on { .Some(if under { kit.glaze(l, l.c.accent_bg_color, 0.32) } else { lit }) } else if under { .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) } else { .None }, hover_bg: .Some(if on { lit } else { kit.glaze(l, l.c.window_fg_color, 0.08) }), opacity: if away { kit.faded(l, 0.5) } else { 1.0 }, transition: .Snap })
+    v.row_ix(k, ui.Box { h: .Fixed(h), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if l.roomy() { 0.0 } else { APART } } }) { mut v =>
+        v.row("in", ui.Box { h: .Fill, gap: 8.0, align: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            kit.icon(l, mut v, "icon", icon, 16.0, kit.ink(l))
+            let shown = kit.cut(l, mut v, name, NAME, w - 40.0)
+            kit.text(l, mut v, "name", shown, NAME, kit.ink(l))
+        }
+    }
+}
+
+/// A press picks it, with ⌘, Ctrl or Shift beside the others; the right button opens `menu`'s, a group's.
+fn pressed_one(at: views.At, mut v: ui.View<views.Msg>, does: |bool| -> Msg, menu: str) {
+    v.on_click(msg(at, does(false)))
+    let window = v.window
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, .. } => {
+            if button is .Left && (e.mods.cmd || e.mods.ctrl || e.mods.shift) { return .Send(msg(at, does(true))) }
+            if button is .Right && menu != "" { return .Send(msg(at, .Hang("group", menu.clone(), e.rect, e.rect.x + e.x, e.rect.y + e.y, e.time_ns, window))) }
+            .Pass
+        }
+        _ => .Pass
+    } }
+}
+
+fn how_grouped(s: views.Model, at: views.At, w: f32, row: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let rule = v.style(ui.Style { bg: .Some(l.c.borders) })
+    v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule })
+    v.spacer("under", .Fill, .Fixed(4.0))
+    v.row("by", ui.Box { h: .Fixed(24.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => kit.text(l, mut v, "name", words.sidebar.group_by(), kit.SMALL, kit.dim(l), look.SANS_BOLD) }
+    let now = s.app.prefs.grouping()
+    let k: u64 = 1000
+    for (g, name) in [(client.Grouping.Folder, words.common.folder()), (client.Grouping.Created, words.sidebar.created()), (client.Grouping.Updated, words.sidebar.updated())] {
+        one(l, mut v, k, row, w, if g == now { .ObjectSelect } else { .None }, name, false, false)
+        v.on_click(msg(at, .GroupBy(g)))
+        k += 1
+    }
+    one(l, mut v, k, row, w, .ListAdd, words.sidebar.new_group_ellipsis(), false, false)
+    v.on_click(msg(at, .Do(.NewGroup)))
+}
+
+/// Whether what's typed will do for an answer.
+fn can(q: Asking, typed: str) -> bool { match q.name { .None => true, .Host => client.is_ssh_dest(typed.trim()), _ => typed.trim() != "" } }
+
+/// A dialog: what's asked, a name to type where that's what it's for, Cancel and the answer.
+fn question(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let seat = s.seats[s.seat(at)].sidebar
+    let q = seat.ask
+    v.col("ask", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        let w = room.w - 40.0
+        v.col("head", ui.Box { gap: 0.0, align: .Center }) { mut v =>
+            let lines = wrapped(l, mut v, q.head, 14.0, w)
+            for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], 14.0, kit.ink(l), look.SANS_BOLD) } }
+        }
+        // (rotating one that's at work: what would stop, as its host lists it, each with its Stop)
+        let ends = q.sends.len() == 1 && q.sends[0].op == "rotate" && views.work.runs(s, q.sends[0].host, q.sends[0].chat)
+        if q.body != "" {
+            v.col("body", ui.Box { align: .Center }) { mut v =>
+                let lines = wrapped(l, mut v, if ends { words.sidebar.rotate_anyway_stops() } else { q.body }, kit.TEXT, w)
+                for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
+            }
+        }
+        if ends { views.work.draw_running(s, at, q.sends[0].host, q.sends[0].chat, w, mut v) }
+        if q.name is .Bot {
+            v.col("photo", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                kit.face(l, s.kit, mut v, "face", if seat.typed.trim() == "" { words.sidebar.bot() } else { seat.typed.trim().clone() }, 64.0, q.bot.photo)
+                v.row("does", ui.Box { gap: 6.0 }) { mut v =>
+                    kit.button(l, s.kit, mut v, "choose", kit.Button { label: words.bot_settings.choose_picture() }, msg(at, .Photo(true)))
+                    if q.bot.photo != "" { kit.button(l, s.kit, mut v, "remove", kit.Button { label: words.bot_settings.remove_picture() }, msg(at, .Photo(false))) }
+                }
+            }
+        }
+        if !(q.name is .None) {
+            let edge = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(l.c.accent_bg_color), bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) })
+            v.row("box", ui.Box { h: .Fixed(34.0), align: .Center, style: edge, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                seat.said.draw(mut v, l, "name", if q.name is .Host { words.new_session.host_placeholder() } else { words.common.name() }, { move ev => msg(at, .Box(.Said, move ev)) })
+            }
+        }
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            v.space()
+            kit.button(l, s.kit, mut v, "no", kit.Button { label: words.common.cancel() }, msg(at, .No))
+            kit.button(l, s.kit, mut v, "yes", kit.Button { label: q.yes.clone(), kind: if q.danger { .Destructive } else { .Suggested }, disabled: !can(q, seat.typed) }, msg(at, .Yes))
+        }
+    }
+}

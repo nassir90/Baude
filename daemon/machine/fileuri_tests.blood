@@ -1,0 +1,56 @@
+namespace daemon.machine
+
+fn paths(text: str, cwd: str) -> Vec<str> needs { std.sys.Env } {
+    let found: Set<str> = Set.new()
+    linked_paths(mut found, text, cwd)
+    let out = found.items()
+    out.sort()
+    out
+}
+
+test "a path, its line, and what's a web address" {
+    assert is_web("https://a.example/b")
+    assert is_web("mailto:someone")
+    assert !is_web("notes.md:12")
+    assert !is_web("notes.md:12:3")
+    assert !is_web("file:///a/b")
+    assert !is_web("/a/b")
+    let .Some(a) = target("/a/b.rs#L12-L20") else { assert false; return }
+    assert a.path == "/a/b.rs" && a.line == .Some(12)
+    let .Some(b) = target("file://localhost/a/b.rs:7") else { assert false; return }
+    assert b.path == "/a/b.rs" && b.line == .Some(7)
+    let .Some(c) = target("a#b.md") else { assert false; return }
+    assert c.path == "a#b.md" && c.line == .None
+    assert target("https://a.example") is .None
+}
+
+test "escapes are read, and what's none left" {
+    assert unescaped("/a%20b") == "/a b"
+    assert unescaped("100%") == "100%"
+    assert unescaped("%zz") == "%zz"
+}
+
+test "links, addresses and bare paths in a text" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/home/me")
+        assert paths("see [it](a/b.txt) and [that](<c d.txt>)", "/w") == ["/w/a/b.txt", "/w/c d.txt", "/w/d.txt"]
+        assert paths("at file:///x/y%20z.md now", "").contains("/x/y z.md")
+        assert paths("run ~/bin/tool and ./go.sh, ../up/x", "/w/in") == ["/home/me/bin/tool", "/w/in/go.sh", "/w/up/x"]
+        assert paths("in src/main.rs:12:3, not this", "/w") == ["/w/src/main.rs"]
+        assert paths("https://a.example/x/y.html", "/w").len() == 0
+        assert paths("no.file/ here", "/w").len() == 0
+    }
+}
+
+test "a transcript's line gives its texts' and its results'" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("HOME", "/home/me")
+        let found: Set<str> = Set.new()
+        transcript_paths(mut found, "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":[{\"type\":\"text\",\"text\":\"wrote /t/one.txt\"}]},{\"text\":\"/t/two.txt\"}]}}", "")
+        transcript_paths(mut found, "{\"type\":\"system\",\"message\":{\"content\":\"/t/three.txt\"}}", "")
+        transcript_paths(mut found, "{\"type\":\"assistant\",\"message\":{\"content\":\"/t/four.txt\"}}", "")
+        let all = found.items()
+        all.sort()
+        assert all == ["/t/four.txt", "/t/one.txt", "/t/two.txt"]
+    }
+}

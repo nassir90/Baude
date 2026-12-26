@@ -1,0 +1,57 @@
+namespace daemon.machine
+
+test "who made a commit with its author" {
+    let said = "Round it\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nco-authored-by: Bo Sample <bo@example.com>\r\nCo-authored-by: Claude <NoReply@anthropic.com>\nCo-authored-by: Ada <ada@example.com>\nCo-authored-by: nobody"
+    let names = [w.name.clone() for w in co_authors(said, "ada@example.com")]
+    assert names == ["Claude", "Bo Sample"]
+    assert co_authors("x\n\nCo-authored-by: <x@example.com>", "")[0].name == "x@example.com"
+}
+
+test "a merge of a pull request goes by its number and name" {
+    assert git_title("Fix it", "why") == "Fix it"
+    assert git_title("Merge pull request #12 from ada/totals", "\nTotals add up\n") == "#12 Totals add up"
+    assert git_title("Merge pull request #12 from ada/totals", "") == "#12 totals"
+    assert git_title("Merge pull request #12 from ada/totals", "Signed-off-by: Ada") == "#12 totals"
+    assert git_title("Merge pull request #12 from somewhere", "") == "Merge pull request #12 from somewhere"
+}
+
+test "a log's records are split where a hash follows" {
+    let sha = std.text.repeat("a", 40)
+    let r = records("\x1e${sha}\x1fone \x1e not\x1f\n\x1e${sha}\x1ftwo")
+    assert r.len() == 2
+    assert r[0].ends_with("not\x1f\n")
+    assert shortstat("\n 3 files changed, 10 insertions(+), 1 deletion(-)\n") == (3, 10, 1)
+    assert shortstat(" 1 file changed, 2 deletions(-)") == (1, 0, 2)
+}
+
+test "GitHub's addresses" {
+    assert github_of("git@github.com:example/shop.git") == .Some("example/shop")
+    assert github_of("https://github.com/example/shop.io/") == .Some("example/shop.io")
+    assert github_of("https://example.com/example/shop") == .None
+    assert github_login("123+ada@users.noreply.github.com") == .Some("ada")
+    assert github_login("ada@example.com") == .None
+    assert repo_like("a/b") && !repo_like("a/b/c") && !repo_like("a")
+    assert sha_like("abcd") && !sha_like("abc") && !sha_like("abcg")
+}
+
+test "branches as git lists them" {
+    let line = "refs/heads/topic\x00topic\x00aaaa\x00origin/topic\x00ahead 2, behind 13\x00/w/topic\x00\nrefs/remotes/origin/HEAD\x00origin/HEAD\x00aaaa\x00\x00\x00\x00origin/main\nrefs/remotes/origin/main\x00origin/main\x00bbbb\x00\x00\x00\x00\n"
+    let r = refs_listed(line)
+    assert r.main == "origin/main"
+    assert r.locals.len() == 1 && r.remotes.len() == 1 && r.names.len() == 2
+    assert r.locals[0].ahead == 2 && r.locals[0].behind == 13 && r.locals[0].worktree == .Some("/w/topic")
+    let trees = worktrees("worktree /w/topic\nHEAD aaaa\nbranch refs/heads/topic\n\nworktree /w/loose\nHEAD 0123456789\ndetached\n\n")
+    let all = checkouts(trees, r.locals)
+    assert all.len() == 2
+    assert all[0].label == .Some("topic — topic")
+    assert all[1].name is .None && all[1].rev == "0123456789"
+}
+
+test "what a commit did to its files" {
+    let files = numstat(["3\t1\ta.txt", "-\t-\tb.png", "0\t0\t", "old", "new", ""], 0)
+    assert files.len() == 3
+    assert files[0] == FileChange { path: "a.txt", added: .Some(3), removed: .Some(1) }
+    assert files[1].added is .None
+    assert files[2].was == .Some("old") && files[2].path == "new"
+    assert renamed_in("\nR100\x00old\x00new\x00", "new") == .Some("old")
+}

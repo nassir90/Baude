@@ -1,0 +1,260 @@
+/// A name Signal knows: what it is, how far looking it up got, where it is; and what each view says of it.
+/// Rust's `signal/refs.rs`.
+namespace client.signal
+
+/// Where a name is: a file and line, and what's there (`role`). `said`: that line as it was read, to find it again by.
+pub struct Loc { pub role: str, pub path: str, pub line: i64 = 0, pub note: str = "", pub rev: str = "", pub state: str = "", pub sha: str = "", pub branch: str = "", pub said: str = "" }
+
+/// path:line
+pub fn Loc.at(l: Loc) -> str { if l.line > 0 { "${l.path}:${l.line}" } else { l.path.clone() } }
+/// "role · path:line  (note)"
+pub fn Loc.text(l: Loc) -> str { "${l.role} · ${l.at()}${if l.note != "" { "  (${l.note})" } else { "" }}" }
+
+@derive(Copy, Eq)
+pub enum Status { Pending, Resolved, Ambiguous, NotFound, Stale }
+
+pub struct Ref {
+    pub surface: str
+    pub kind: str
+    pub status: Status = .Pending
+    pub canonical: str = ""
+    /// Why it wasn't found, or how its matches were told apart.
+    pub reason: str = ""
+    /// What was found, as the glossary keeps it: a JSON object (a commit's subject, a pull request's state, a tool's inputs…).
+    pub data: str = "{}"
+    pub locations: Vec<Loc> = []
+    /// What the host said of it in a line, for a kind nothing here knows.
+    pub summary: str = ""
+}
+
+pub fn Ref.new(surface: str, kind: str, status: Status) -> Ref { Ref { surface: surface.clone(), kind: kind.clone(), status, canonical: surface.clone() } }
+pub fn Ref.missing(surface: str, kind: str, reason: str) -> Ref { Ref { reason: reason.clone(), ..Ref.new(surface, kind, .NotFound) } }
+pub fn Ref.found(r: Ref) -> bool { r.status == .Resolved || r.status == .Ambiguous || r.status == .Stale }
+
+pub fn Ref.of(r: Ref, key: str) -> str { client.text_at(std.json.Cursor.new(r.data), key) }
+pub fn Ref.count(r: Ref, key: str) -> i64 { client.num_at(std.json.Cursor.new(r.data), key).to_i64() }
+pub fn Ref.yes(r: Ref, key: str) -> bool { client.flag_at(std.json.Cursor.new(r.data), key) }
+/// Whether `data` has it at all.
+pub fn Ref.has(r: Ref, key: str) -> bool { client.node_at(std.json.Cursor.new(r.data), key) is .Some(_) }
+pub fn Ref.each(r: Ref, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if client.node_at(std.json.Cursor.new(r.data), key) is .Some(list) { let e = list; while client.next_of(mut e) is .Some(x) { out.push(wire.str_of(x)) } }
+    out
+}
+/// A field of `data`'s `db`.
+pub fn Ref.db(r: Ref, key: str) -> str { if client.node_at(std.json.Cursor.new(r.data), "db") is .Some(d) { client.text_at(d, key) } else { "" } }
+
+/// Puts a field in `data`; an empty text isn't kept.
+pub fn Ref.set(mut r: Ref, key: str, text: str) { if text != "" { r.put(key, client.quoted(text)) } }
+/// The same, a value already JSON.
+pub fn Ref.put(mut r: Ref, key: str, json: str) {
+    let body = r.data[1..r.data.len - 1].clone()
+    r.data = "{${body}${if body.trim() == "" { "" } else { "," }}${client.quoted(key)}:${json}}"
+}
+
+fn status_of(said: str) -> Status {
+    match said { "resolved" => .Resolved, "ambiguous" => .Ambiguous, "not_found" => .NotFound, "stale" => .Stale, _ => .Pending }
+}
+
+/// One of a host's `signal_names`.
+pub fn Ref.read(r: wire.SignalRef) -> Ref {
+    let out = Ref { surface: r.surface.clone(), kind: r.kind.clone(), status: status_of(r.status), canonical: if r.canonical == "" { r.surface.clone() } else { r.canonical.clone() }, reason: r.reason.clone(), summary: r.summary.clone() }
+    if r.data.starts_with("{") { out.data = r.data.clone() }
+    for l in r.locations {
+        let c = std.json.Cursor.new(l)
+        out.locations.push(Loc { role: client.text_at(c, "role"), path: client.text_at(c, "path"), line: client.num_at(c, "line").to_i64(), note: client.text_at(c, "note"), rev: client.text_at(c, "rev"), state: client.text_at(c, "state"), sha: client.text_at(c, "commit_sha"), branch: client.text_at(c, "branch") })
+    }
+    out
+}
+
+/// The kinds in the order the page lists them.
+pub const KINDS: [str; 17] = ["file", "commit", "branch", "pr", "env", "constant", "symbol", "config", "service", "k8s", "package", "cli", "external", "tool", "subagent", "skill", "route"]
+
+/// A kind's word, for one of it and for many.
+pub fn kind_words(kind: str) -> (str, str) {
+    match kind {
+        "file" => (words.lookup.file(), words.lookup.files())
+        "commit" => (words.lookup.commit(), words.lookup.commits())
+        "branch" => (words.lookup.branch(), words.lookup.branches())
+        "pr" => (words.lookup.pull_request(), words.lookup.pull_requests())
+        "env" => (words.lookup.env_var(), words.lookup.env_vars())
+        "constant" => (words.lookup.constant(), words.lookup.constants())
+        "symbol" => (words.lookup.code_symbol(), words.lookup.code_symbols())
+        "config" => (words.lookup.config_key(), words.lookup.config_keys())
+        "service" => (words.lookup.r#service(), words.lookup.services())
+        "k8s" => (words.lookup.kubernetes_object(), words.lookup.kubernetes_objects())
+        "package" => (words.lookup.package(), words.lookup.packages())
+        "cli" => (words.common.command(), words.lookup.commands())
+        "external" => (words.lookup.external_tool(), words.lookup.external_tools())
+        "tool" => (words.lookup.tool(), words.lookup.tools())
+        "subagent" => (words.lookup.subagent_type(), words.lookup.subagent_types())
+        "skill" => (words.lookup.skill(), words.lookup.skills())
+        "route" => (words.lookup.http_route(), words.lookup.http_routes())
+        _ => (words.common.name(), words.common.name())
+    }
+}
+
+fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// An ISO time on the viewer's clock: 17 Oct 2026, 14:03. As it's written if it isn't one.
+pub fn date_said(iso: str, zone: client.Zone) -> str {
+    if iso == "" { return "" }
+    let ns = try { std.time.parse_rfc3339(iso.replace(" ", "T"))?.ns } catch { _ => return iso.clone() }
+    let m = zone.moment(ns.to_f64() / 1000000000.0)
+    "${m.date.day.to_u64()} ${std.time.month_short(m.date.month)} ${m.date.year}, ${two(m.hour)}:${two(m.minute)}"
+}
+
+pub fn first_up(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].upper()}${t[n..t.len]}" }
+fn first_down(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${t[0..n].lower()}${t[n..t.len]}" }
+pub fn letters(t: str, most: u64) -> str { let n: u64 = 0; let i: u64 = 0; while i < t.len && n < most { i += t.decode_char(i).len; n += 1 }; t[0..i].clone() }
+
+fn Ref.role_count(r: Ref, role: str) -> u64 { r.locations.count(|l| l.role == role) }
+
+/// Where an environment variable is kept secret, set and read, counted.
+fn Ref.env_counts(r: Ref) -> str {
+    let out: Vec<str> = []
+    for role in ["secret source", "set", "read"] { let n = r.role_count(role); if n > 0 { out.push("${n} ${role}") } }
+    if out.len() == 0 { words.lookup.env_var_mentioned() } else { std.text.join(out, ", ") }
+}
+
+fn Ref.described(r: Ref, head: str) -> str { let d = r.of("description"); if d == "" { head.clone() } else { "${head} · ${letters(d, 90)}" } }
+
+/// One line on what it is.
+pub fn Ref.said(r: Ref, zone: client.Zone) -> str {
+    match r.status {
+        .Pending => return words.lookup.looking_it_up()
+        .NotFound => return "Not found: ${r.reason}"
+        .Stale => return "Stale: ${first_down(words.lookup.stale())}"
+        _ => {}
+    }
+    if r.yes("plain") { return words.lookup.plain() }
+    if r.status == .Ambiguous {
+        let n = "${r.locations.len()}"
+        let pick = r.of("pick")
+        return if pick != "" { words.lookup.matches_pick(n, pick, r.reason) } else { words.lookup.matches(n, r.reason) }
+    }
+    match r.kind {
+        "commit" => return "${r.of("subject")} (${date_said(r.of("date"), zone)}, +${r.count("added")} −${r.count("removed")})"
+        "branch" => { if r.of("subject") != "" { return "${r.of("subject")} (${date_said(r.of("date"), zone)})" } }
+        "pr" => {
+            let state = r.of("state")
+            if state == "" { state = words.lookup.on_github() }
+            return "#${r.count("number")} ${r.of("title")} (${state})".replace("  ", " ")
+        }
+        "env" => return words.lookup.env_var_counts(r.env_counts())
+        "tool" => {
+            let name = r.of("tool")
+            if name == "" { name = r.canonical.clone() }
+            let n = r.inputs().len()
+            return r.described(if n > 0 { words.lookup.tool_inputs(n, name) } else { words.lookup.tool_named(name) })
+        }
+        "subagent" | "skill" => return r.described("${kind_words(r.kind).0} ${r.canonical}")
+        _ => {}
+    }
+    let note = r.of("note")
+    let bare = r.kind == "service" || r.kind == "k8s" || r.kind == "package" || r.kind == "cli" || r.kind == "external"
+    if bare || note != "" && r.locations.len() == 0 {
+        let head = if note == "" { kind_words(r.kind).0 } else { note }
+        if r.locations.len() == 0 { return head }
+        let l = r.locations[0]
+        return "${head} (${if l.path.starts_with("/") { last_name(l.path) } else { l.path.clone() }}${if l.line > 0 { ":${l.line}" } else { "" }})"
+    }
+    if r.locations.len() > 0 && (r.kind == "constant" || r.kind == "route" || r.kind == "symbol" || r.kind == "config") {
+        let l = r.locations[0]
+        let place = "${l.at()}${if l.note != "" { " (${l.note})" } else { "" }}"
+        return if l.rev != "" { words.lookup.located_on(first_up(l.role), place, l.rev) } else { words.lookup.located(first_up(l.role), place) }
+    }
+    if r.summary != "" { r.summary.clone() } else { r.canonical.clone() }
+}
+
+/// Its dim line in a list: the same, less what the icon already says.
+pub fn Ref.line(r: Ref, zone: client.Zone) -> str {
+    if r.status == .NotFound { return first_up(r.reason) }
+    if r.status == .Stale { return words.lookup.stale() }
+    if r.status == .Resolved && !r.yes("plain") {
+        if r.kind == "file" { return folder_of(std.text.trim_matches(r.canonical, "/")) }
+        if r.kind == "env" { return first_up(r.env_counts()) }
+    }
+    r.said(zone)
+}
+
+/// The line under its name in a popover or its card.
+pub fn Ref.status_text(r: Ref, zone: client.Zone) -> str {
+    match r.status {
+        .Pending => return words.lookup.looking_it_up()
+        .NotFound => return words.signal.status_not_found(r.reason)
+        .Stale => return words.signal.status_stale()
+        .Ambiguous => return if r.reason.trim() == "" { words.signal.match_count("${r.locations.len()}") } else { words.signal.status_matches("${r.locations.len()}", r.reason) }
+        _ => {}
+    }
+    let said = if r.kind == "env" { r.line(zone) } else { r.said(zone) }
+    if said.ends_with(".") || said.ends_with(")") { said } else { "${said}." }
+}
+
+/// What it is, as a popover's title says it; "" while it's looked up.
+pub fn Ref.label(r: Ref) -> str {
+    if r.status == .Pending { return "" }
+    if r.has("db") {
+        if r.db("table") == "" { return words.databases.database() }
+        return if r.db("engine") == "ArangoDB" { "Database collection" } else { words.databases.database_table() }
+    }
+    let defs: Vec<str> = [l.role.clone() for l in r.locations if l.role != "used"]
+    if r.kind == "symbol" && defs.len() > 0 && defs.all(|d| d == "table" || d == "column") {
+        return if defs.all(|d| d == "column") { words.signal.database_column() } else { words.databases.database_table() }
+    }
+    if r.of("context") != "" { return if r.yes("cluster_only") { words.lookup.kubeconfig_cluster() } else { words.lookup.kubeconfig_context() } }
+    if r.yes("issue") { return words.lookup.issue() }
+    kind_words(r.kind).0
+}
+
+/// A table or a column, by where it's defined or by a running database.
+pub fn Ref.is_db(r: Ref) -> bool {
+    if r.status == .Pending { return false }
+    if r.has("db") { return true }
+    let defs: Vec<str> = [l.role.clone() for l in r.locations if l.role != "used"]
+    r.kind == "symbol" && defs.len() > 0 && defs.all(|d| d == "table" || d == "column")
+}
+
+/// Its logo: a pull request's by where it stands, a database's for a table, a folder's.
+pub fn Ref.icon(r: Ref) -> str {
+    if r.kind == "pr" && r.of("state") != "" { return if r.yes("issue") { "issue" } else { "merge" } }
+    if r.has("db") || r.locations.any(|l| l.role == "table" || l.role == "column") { return if r.db("engine") == "ArangoDB" { "arango" } else { "db" } }
+    icon_for(r.kind, if r.locations.any(|l| l.role == "folder") { "folder" } else { "" })
+}
+
+pub fn icon_for(kind: str, role: str) -> str {
+    if role == "table" || role == "column" { return "db" }
+    match kind {
+        "file" => if role == "folder" { "folder" } else { "file" }
+        "commit" | "branch" | "pr" => "git"
+        "symbol" | "constant" => "code"
+        "tool" | "subagent" | "skill" => "claude"
+        "k8s" | "env" | "route" | "config" | "cli" | "package" | "service" | "external" => kind.clone()
+        _ => ""
+    }
+}
+
+/// A tool's input: its name, type, whether it's required, and what's said of it.
+pub struct Input { pub name: str, pub sort: str, pub required: bool, pub doc: str }
+
+pub fn Ref.inputs(r: Ref) -> Vec<Input> {
+    let out: Vec<Input> = []
+    if client.node_at(std.json.Cursor.new(r.data), "input") is .Some(list) {
+        let e = list
+        while client.next_of(mut e) is .Some(x) { out.push(Input { name: client.text_at(x, "name"), sort: letters(client.text_at(x, "type"), 200), required: client.flag_at(x, "required"), doc: client.text_at(x, "doc") }) }
+    }
+    out
+}
+
+const WORKLOADS: str = " Deployment StatefulSet DaemonSet CronJob Job ReplicaSet Pod Rollout Service "
+
+/// The names it could be running under in a cluster.
+pub fn Ref.run_names(r: Ref) -> Vec<str> {
+    if !(r.status == .Resolved || r.status == .Ambiguous) || r.of("context") != "" || r.has("db") { return [] }
+    if r.kind == "k8s" && !WORKLOADS.contains(" ${r.of("kind")} ") { return [] }
+    let all: Vec<str> = if r.kind == "k8s" || r.kind == "service" { [r.of("name"), r.surface.clone(), r.canonical.clone()] } else { [] }
+    for l in r.locations { if l.role == "folder" { all.push(last_name(std.text.trim_matches(l.path, "/"))) } }
+    let out: Vec<str> = []
+    for n in all { if n.len <= 63 && is_kube_name(n) && !n.contains(".") && !out.contains(n) { out.push(n.clone()) } }
+    out
+}

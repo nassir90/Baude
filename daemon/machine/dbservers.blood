@@ -1,0 +1,329 @@
+/// The Postgres and ArangoDB servers running here, in Docker and in local clusters' pods, and what they're asked: with psql
+/// or arangosh inside each one's own container, read-only.
+namespace daemon.machine
+
+pub struct DbServer {
+    /// Its container's name, or context/namespace/pod in a local cluster.
+    pub container: str
+    pub arango: bool = false
+    /// Who Postgres is read as.
+    pub user: str = ""
+    pub version: str = ""
+    /// What runs a program in it (a cluster's kubectl exec); none: docker exec.
+    pub exec: Vec<str> = []
+}
+
+/// The servers and databases last found, by when; and each database's schema, by its server and name.
+pub struct DbKept {
+    pub servers_at: f64 = 0.0
+    pub servers: Vec<DbServer> = []
+    pub databases: Map<str, (f64, Vec<str>)> = Map.new<str, (f64, Vec<str>)>()
+    pub schemas: Map<str, (f64, str)> = Map.new<str, (f64, str)>()
+    pub names_at: f64 = 0.0
+    pub names: Vec<DbName> = []
+}
+
+pub fn DbKept.merge(mut k: DbKept, move other: DbKept) {
+    if other.servers_at > k.servers_at { k.servers_at = other.servers_at; k.servers = other.servers.clone() }
+    if other.names_at > k.names_at { k.names_at = other.names_at; k.names = other.names.clone() }
+    for e in other.databases.entries() { k.databases.insert(e.0.clone(), e.1.clone()) }
+    for e in other.schemas.entries() { k.schemas.insert(e.0.clone(), e.1.clone()) }
+}
+
+const DB_LISTS_S: f64 = 30.0
+
+/// Why something couldn't be read, as it's shown.
+pub struct Unread { pub why: str }
+
+/// Docker as it's run here: where its installers put it, else by its name.
+pub fn docker_exe() -> str needs { std.sys.Env, std.sys.Fs } {
+    let told = daemon.expand(std.sys.Env.var("BAUDE_DOCKER") ?? "")
+    if told != "" && unrunnable(told) == "" { return told }
+    if std.sys.which("docker", .BinaryOnly) is .Some(p) { return p }
+    for p in ["~/.docker/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker", "~/.orbstack/bin/docker", "~/.rd/bin/docker", "/usr/bin/docker"] {
+        if unrunnable(daemon.expand(p)) == "" { return daemon.expand(p) }
+    }
+    "docker"
+}
+
+fn hidden_dep(key: str) -> bool needs { std.sys.Env } {
+    std.text.split(std.sys.Env.var("BAUDE_HIDE_DEPS") ?? "", ",").any(|k: str| -> bool { tidied(k) == key })
+}
+
+/// A program's output, or why it has none: its last line, or that it couldn't be run (`called`, how it's said).
+fn program_said(called: str, argv: Vec<str>, seconds: u64) -> str needs { Runs, daemon.Native } fails { Unread } {
+    let why = unrunnable(argv[0])
+    if why != "" { fail Unread { why: "$called: $why: ${daemon.debug(argv[0])}" } }
+    let ran = try { daemon.run(daemon.Run { argv: argv.clone(), seconds, limit: 67108864 })? } catch { e => { fail Unread { why: "$called: ${daemon.os_text(e, argv[0])}" } } }
+    if ran.late { fail Unread { why: "$called: timed out after $seconds seconds" } }
+    if ran.code == 0 { return ran.text() }
+    let said = last_line(tidied(if ran.err.len() == 0 { ran.text() } else { ran.said() }))
+    fail Unread { why: if said == "" { "$called exited with ${ran.code}" } else { said } }
+}
+
+/// docker's output.
+pub fn docker_said(args: Vec<str>, seconds: u64) -> str needs { Runs, daemon.Native } fails { Unread } {
+    if hidden_dep("docker") { fail Unread { why: "docker: not found" } }
+    let argv: Vec<str> = [docker_exe()]
+    for a in args { argv.push(a.clone()) }
+    program_said("docker", argv, seconds)?
+}
+
+/// An image's name without its registry and digest, and its tag.
+fn image_parts(image: str) -> (str, str) {
+    let last = daemon.base_name(image)
+    last = last[0..byte_from(last, 0, '@')].clone()
+    let colon = byte_from(last, 0, ':')
+    (last[0..colon].clone(), if colon < last.len { last[colon + 1..last.len].clone() } else { "" })
+}
+
+/// A variable's value among KEY=VALUEs; none if it isn't there.
+fn env_value(env: Vec<str>, key: str) -> Option<str> {
+    let found: Option<str> = .None
+    for e in env { if e.starts_with("${key}=") { found = .Some(e[key.len + 1..e.len].clone()) } }
+    found
+}
+
+/// docker inspect's lines (name, image, env, each JSON), as the servers among them.
+fn docker_servers_in(said: str) -> Vec<DbServer> {
+    let out: Vec<DbServer> = []
+    for line in daemon.splitlines(said) {
+        let parts = std.text.splitn(line, " ", 3)
+        if parts.len() < 3 || parts.any(|p: str| -> bool { !daemon.is_json(p) }) { continue }
+        let (Some(name), Some(image)) = (daemon.as_text(daemon.cursor(parts[0])), daemon.as_text(daemon.cursor(parts[1]))) else { continue }
+        let env = texts_of(parts[2])
+        let (repo, tag) = image_parts(image)
+        let container = without_start(name, "/")
+        if repo == "arangodb" { out.push(DbServer { container, arango: true, version: tag }); continue }
+        let major = env_value(env, "PG_MAJOR")
+        if major is .None && env_value(env, "PGDATA") is .None { continue }
+        out.push(DbServer { container, user: some_words(env_value(env, "POSTGRES_USER"), "postgres"), version: major ?? "" })
+    }
+    out.sort_by_key(|s: DbServer| -> str { s.container.clone() })
+    out
+}
+
+/// A JSON list's texts.
+fn texts_of(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = daemon.cursor(list)
+    if !(daemon.kind_of(c) is .Array) { return out }
+    while daemon.next_of(mut c) is .Some(x) { if daemon.as_text(x) is .Some(t) { out.push(t) } }
+    out
+}
+
+fn docker_servers() -> Vec<DbServer> needs { Runs, daemon.Native } fails { Unread } {
+    let ids = daemon.words_of(docker_said(["ps", "-q"], 30)?)
+    if ids.len() == 0 { return [] }
+    let args: Vec<str> = ["inspect", "--format", "{{json .Name}} {{json .Config.Image}} {{json .Config.Env}}"]
+    for id in ids { args.push(id.clone()) }
+    docker_servers_in(docker_said(args, 30)?)
+}
+
+/// An object in an object, empty if it's not there.
+fn part_of(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    if daemon.field(c, key) is .Some(x) && daemon.is_object(x) { x } else { daemon.cursor("{}") }
+}
+
+/// The servers in a context's running pods, from `kubectl get pods -o json`.
+fn pod_servers_in(context: str, kubectl: str, pods: str) -> Vec<DbServer> {
+    let out: Vec<DbServer> = []
+    if !daemon.is_json(pods) { return out }
+    let items = daemon.list_at(daemon.cursor(pods), "items")
+    while daemon.next_of(mut items) is .Some(p) {
+        if !daemon.is_object(p) || daemon.text_at(part_of(p, "status"), "phase") != "Running" { continue }
+        let ns = daemon.text_at(part_of(p, "metadata"), "namespace")
+        let pod = daemon.text_at(part_of(p, "metadata"), "name")
+        let containers = daemon.list_at(part_of(p, "spec"), "containers")
+        while daemon.next_of(mut containers) is .Some(c) {
+            if !daemon.is_object(c) { continue }
+            let (repo, tag) = image_parts(daemon.text_at(c, "image"))
+            let exec: Vec<str> = [kubectl.clone(), "--context", context.clone(), "exec", "-i", "-n", ns.clone(), pod.clone(), "-c", daemon.text_at(c, "name"), "--"]
+            let s = DbServer { container: "${context}/${ns}/${pod}", version: tag.clone(), exec }
+            if repo == "arangodb" { s.arango = true; out.push(s); continue }
+            if repo != "postgres" && repo != "postgresql" && repo != "postgis" { continue }
+            s.version = digits(tag)
+            let user: str = ""
+            let env = daemon.list_at(c, "env")
+            while daemon.next_of(mut env) is .Some(e) {
+                if daemon.is_object(e) && daemon.text_at(e, "name") == "POSTGRES_USER" && daemon.opt_text(e, "value") is .Some(v) { user = v }
+            }
+            s.user = if user == "" { "postgres" } else { user }
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// The contexts whose clusters are on this machine.
+fn local_contexts(mut k: KubeKept) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    [c.name.clone() for c in kube_contexts(mut k) if !c.cluster_only && kube_local(c.server ?? "")]
+}
+
+fn pod_servers(mut k: KubeKept) -> Vec<DbServer> needs { Runs, daemon.Native } {
+    let out: Vec<DbServer> = []
+    for c in local_contexts(mut k) {
+        let said = try { kube_get(mut k, c, ["pods", "--all-namespaces", "-o", "json", "--request-timeout=5s"], 10)? } catch { _ => "" }
+        for s in pod_servers_in(c, tool_of("kubectl"), said) { out.push(s.clone()) }
+    }
+    out.sort_by_key(|s: DbServer| -> str { s.container.clone() })
+    out
+}
+
+/// Every server that can be read here, kept half a minute; none and why only if there are none and Docker couldn't be asked.
+pub fn db_servers(mut d: DbKept, mut k: KubeKept) -> Vec<DbServer> needs { Runs, daemon.Native } fails { Unread } {
+    if daemon.now() - d.servers_at < DB_LISTS_S { return d.servers.clone() }
+    let why: str = ""
+    let out = try { docker_servers()? } catch { e => { why = e.why.clone(); [] } }
+    for s in pod_servers(mut k) { out.push(s.clone()) }
+    if out.len() == 0 && why != "" { fail Unread { why } }
+    d.servers = out.clone()
+    d.servers_at = daemon.now()
+    out
+}
+
+/// psql's command (-At) in the server's own container, as its own user, in a transaction that only reads.
+fn pg_argv(s: DbServer, database: str, sql: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = if s.exec.len() == 0 { [docker_exe(), "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", s.container.clone()] } else { s.exec.clone() }
+    if s.exec.len() > 0 { for a in ["env", "PGOPTIONS=-c default_transaction_read_only=on"] { argv.push(a.clone()) } }
+    for a in ["psql", "-X", "-q", "-U", s.user.clone(), "-d", database.clone(), "-At", "-v", "ON_ERROR_STOP=1", "-c", "begin transaction read only", "-c", sql.clone(), "-c", "rollback"] { argv.push(a.clone()) }
+    argv
+}
+
+/// What it answers.
+pub fn pg_query(s: DbServer, database: str, sql: str) -> str needs { Runs, daemon.Native } fails { Unread } {
+    if s.exec.len() == 0 && hidden_dep("docker") { fail Unread { why: "docker: not found" } }
+    program_said(if s.exec.len() == 0 { "docker" } else { "kubectl" }, pg_argv(s, database, sql), PG_S)?
+}
+
+const PG_S: u64 = 30
+
+const ARANGO_SH: str = r#"exec arangosh --quiet --console.history false --server.endpoint tcp://127.0.0.1:8529 --server.username "${ARANGO_USER:-root}" --server.password "$ARANGO_ROOT_PASSWORD" --javascript.execute-string "$1""#
+
+/// What a JavaScript program that only reads prints (JSON), run by arangosh in the server's container.
+pub fn arango_said(s: DbServer, js: str) -> str needs { Runs, daemon.Native } fails { Unread } {
+    let argv = arango_argv(s, js)
+    let why = unrunnable(argv[0])
+    if why != "" { fail Unread { why: "arangosh: $why: ${daemon.debug(argv[0])}" } }
+    let ran = try { daemon.run(daemon.Run { argv: argv.clone(), seconds: 90, limit: 67108864 })? } catch { e => { fail Unread { why: "arangosh: ${daemon.os_text(e, argv[0])}" } } }
+    if ran.late { fail Unread { why: "arangosh: timed out after 90 seconds" } }
+    arango_read(ran)?
+}
+
+fn arango_argv(s: DbServer, js: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let argv: Vec<str> = if s.exec.len() > 0 { s.exec.clone() } else { [docker_exe(), "exec", "-i", s.container.clone()] }
+    // (arangosh reads an @ of its command line's as a variable, unless there are two)
+    for a in ["sh", "-c", ARANGO_SH, "sh", std.text.replace("(function () {${js}\n})();", "@", "@@")] { argv.push(a.clone()) }
+    argv
+}
+
+/// The JSON it printed.
+fn arango_read(ran: daemon.RanHere) -> str fails { Unread } {
+    let text = tidied(ran.text())
+    let from: u64 = 0
+    while from < text.len && text.byte(from) != '[' && text.byte(from) != '{' { from += 1 }
+    if ran.code == 0 && from < text.len {
+        let json = text[from..text.len].clone()
+        if !daemon.is_json(json) { fail Unread { why: "arangosh: its answer isn't JSON" } }
+        return json
+    }
+    let last: str = ""
+    for l in daemon.splitlines("${ran.said()}\n$text") { if tidied(l) != "" { last = l.clone() } }
+    fail Unread { why: if last == "" { "arangosh exited with ${ran.code}" } else { without_log_head(last) } }
+}
+
+/// arangosh's log lines without their head: a time, [its process], a level, [a number] and {a topic}.
+fn without_log_head(line: str) -> str {
+    let w = std.text.splitn(line, " ", 6)
+    if w.len() < 6 || !w[1].starts_with("[") || !w[1].ends_with("]") || !w[3].starts_with("[") || !w[4].starts_with("{") || !w[4].ends_with("}") { return line.clone() }
+    w[5].clone()
+}
+
+/// How long servers are asked for their databases, all at once: one alone has longer.
+const LISTED_S: u64 = 8
+const LISTED_ALONE_S: u64 = 20
+
+const LIST_SQL: str = "select datname from pg_database where not datistemplate and datallowconn order by 1"
+
+/// Each server's databases, kept half a minute; all are asked at once, and one that doesn't answer in time goes by its last list, or has none.
+/// And why the first that has none has none.
+pub fn db_lists(mut d: DbKept, servers: Vec<DbServer>) -> (Map<str, Vec<str>>, str) needs { Runs, daemon.Native } {
+    let out = Map.new<str, Vec<str>>()
+    let why = ""
+    let left: Vec<DbServer> = []
+    for s in servers {
+        if d.databases.lookup(s.container) is .Some(kept) && daemon.now() - kept.0 < DB_LISTS_S { out.insert(s.container.clone(), kept.1.clone()) } else { left.push(s.clone()) }
+    }
+    // (a server may have no database called postgres, or none of its user's name: each is tried in turn)
+    for turn in 0..3 {
+        if left.len() == 0 { break }
+        let asked = left.clone()
+        left = []
+        let runs: Vec<daemon.Run> = [daemon.Run { argv: if s.arango { arango_argv(s, "print(JSON.stringify(db._databases()));") } else { pg_argv(s, if turn == 0 { "postgres" } else if turn == 1 { "template1" } else { s.user.clone() }, LIST_SQL) } } for s in asked]
+        let ran = daemon.run_all(runs, if servers.len() > 1 { LISTED_S } else { LISTED_ALONE_S })
+        for i in 0..asked.len() {
+            let s = asked[i].clone()
+            let said: Option<Vec<str>> = match ran[i] {
+                .Some(r) => if r.late { .None } else if s.arango { try { .Some(texts_of(arango_read(r)?)) } catch { _ => .None } } else if r.code == 0 { .Some(daemon.words_of(r.text())) } else { .None }
+                .None => .None
+            }
+            if said is .Some(names) { d.databases.insert(s.container.clone(), (daemon.now(), names.clone())); out.insert(s.container.clone(), names.clone()); continue }
+            let late = if ran[i] is .Some(r) { r.late } else { true }
+            if !late && !s.arango && turn < 2 { left.push(s); continue }
+            if d.databases.lookup(s.container) is .Some(kept) { out.insert(s.container.clone(), kept.1.clone()) }
+            else if why == "" { why = "${s.container}: ${words.lookup.database_no_list()}" }
+        }
+    }
+    (out, why)
+}
+
+/// Where a table, a collection or a database of some name is.
+pub struct DbName { pub name: str, pub container: str, pub arango: bool, pub database: str, pub table: bool }
+
+const TABLES_SQL: str = "select table_name from information_schema.tables where table_schema not in ('pg_catalog', 'information_schema') union all select matviewname from pg_matviews where schemaname not in ('pg_catalog', 'information_schema')"
+const COLLECTIONS_JS: str = "var out = {}; db._databases().forEach(n => { db._useDatabase(n); out[n] = db._collections().map(c => c.name()).filter(c => !c.startsWith('_')); }); print(JSON.stringify(out));"
+
+/// Every table and database here but those of a server's own postgres database, kept five minutes.
+pub fn db_names(mut d: DbKept, mut k: KubeKept) -> Vec<DbName> needs { Runs, daemon.Native } {
+    if daemon.now() - d.names_at < DB_NAMES_S { return d.names.clone() }
+    let servers = try { db_servers(mut d, mut k)? } catch { _ => [] }
+    let lists = db_lists(mut d, servers).0
+    // (each server and database whose tables are asked for: every one of ArangoDB's at once)
+    let asks: Vec<(u64, str)> = []
+    for i in 0..servers.len() {
+        if servers[i].arango { asks.push((i, "")); continue }
+        if lists.lookup(servers[i].container) is .Some(all) { for b in all { if b != "postgres" { asks.push((i, b.clone())) } } }
+    }
+    let found: Vec<Vec<DbName>> = [[] for _ in servers]
+    let at: u64 = 0
+    while at < asks.len() {
+        let some = asks[at..std.num.min<u64>(at + TABLES_AT_ONCE, asks.len())].to_vec()
+        at += some.len()
+        let runs: Vec<daemon.Run> = [daemon.Run { argv: if x.1 == "" { arango_argv(servers[x.0], COLLECTIONS_JS) } else { pg_argv(servers[x.0], x.1, TABLES_SQL) } } for x in some]
+        let ran = daemon.run_all(runs, if some.any(|x: (u64, str)| -> bool { x.1 == "" }) { LISTED_ALONE_S } else { LISTED_S })
+        for i in 0..some.len() {
+            let .Some(r) = ran[i] else { continue }
+            if r.late || r.code != 0 { continue }
+            let s = servers[some[i].0].clone()
+            let tables: Vec<(str, Vec<str>)> = []
+            if s.arango {
+                let json = try { arango_read(r)? } catch { _ => continue }
+                let c = daemon.cursor(json)
+                while daemon.next_field(mut c) is .Some(f) { tables.push((daemon.key_of(f), texts_of(daemon.raw_of(f.value)))) }
+            } else { tables.push((some[i].1.clone(), daemon.words_of(r.text()))) }
+            for t in tables {
+                if t.0 == "postgres" { continue }
+                found[some[i].0].push(DbName { name: t.0.clone(), container: s.container.clone(), arango: s.arango, database: t.0.clone(), table: false })
+                for n in t.1 { found[some[i].0].push(DbName { name: n.clone(), container: s.container.clone(), arango: s.arango, database: t.0.clone(), table: true }) }
+            }
+        }
+    }
+    let out: Vec<DbName> = []
+    for f in found { for n in f { out.push(n.clone()) } }
+    d.names = out.clone()
+    d.names_at = daemon.now()
+    out
+}
+
+pub const DB_NAMES_S: f64 = 300.0
+const TABLES_AT_ONCE: u64 = 8

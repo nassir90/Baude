@@ -1,7 +1,0 @@
-{
- "id": "842-opened-in-your-own-programs",
- "rows": [],
- "feature": "Files, folders and pages open in the person's own programs on every system (BaudeInternal#842)",
- "check": "Given a file on this machine, when it's opened from Record or Files, then the app the system opens it with has it. When it's shown in its folder, then the file manager shows that folder with the file picked (a folder: opens it). Given a page linked in a chat, when Open in your browser is clicked, then the person's browser has it, whether it's on this machine or its host's. A file that's gone since it was listed: its folder opens. On Windows too, with spaces in the names and however the path is written (/ or \\, or \\\\?\\ before it); there, a linked file that isn't a web page has no Open in your browser, as Windows would run a script.",
- "gpui": "rust/frontend-gpui/tests/opened_outside.rs (on Windows, run by .github/workflows/windows-check.yml; that the file's picked in its folder is to be looked at, as Explorer picks none there); frontend-gpui/src/outside.rs a_windows_path_is_given_as_its_shell_takes_it"
-}

@@ -1,0 +1,163 @@
+/// Export and the backup with the glossary and the chats: the chats the notes name, read whole from this computer's host, and what's
+/// been looked up in their folders, gathered before the zip's made.
+namespace views.record
+
+struct Gather {
+    n: u64
+    /// What it's for: "export", "zip" (the backup), or whose size: "one", "all".
+    why: str
+    books: Vec<record.Notebook>
+    chats: Vec<Whole> = []
+    folders: Vec<Looked> = []
+    /// Why something couldn't be read, "" while nothing's wrong.
+    wrong: str = ""
+}
+
+/// A chat being read, and the notebooks that name it.
+struct Whole { id: str, session: str, title: str, cwd: str, books: Vec<str>, got: Vec<u8> = [], done: bool = false }
+
+struct Looked { cwd: str, said: str = "", done: bool = false }
+
+const WHOLE_PAGE: i64 = 1048576
+
+/// Begins; one for the same thing still going is let go of.
+fn gather(mut s: views.Model, why: str, move books: Vec<record.Notebook>) {
+    s.areas.record.gathers.retain(|g| g.why != why)
+    s.areas.record.gathered += 1
+    let g = Gather { n: s.areas.record.gathered, why: why.clone(), books: move books }
+    if !s.app.there(client.HERE) { g.wrong = words.sidebar.no_connection() }
+    if s.app.host_at(client.HERE) is .Some(h) {
+        for b in g.books {
+            let (cited, named) = b.chats_named()
+            if cited.len() == 0 && named.len() == 0 { continue }
+            for c in s.app.hosts[h].sessions {
+                let session = if c.transcript != "" { stem(c.transcript) } else { c.id.clone() }
+                let title = client.chat_title(c)
+                if c.draft || !(cited.contains(c.id) || cited.contains(session) || (c.cli_id != "" && cited.contains(c.cli_id)) || named.contains(title)) { continue }
+                if g.chats.find_index(|x| x.id == c.id) is .Some(k) { g.chats[k].books.push(b.id.clone()); continue }
+                if c.cwd != "" && !g.folders.any(|f| f.cwd == c.cwd) { g.folders.push(Looked { cwd: c.cwd.clone() }) }
+                g.chats.push(Whole { id: c.id.clone(), session: move session, title: move title, cwd: c.cwd.clone(), books: [b.id.clone()] })
+            }
+        }
+    }
+    let n = g.n
+    let (chats, folders, ok) = ([c.id.clone() for c in g.chats], [f.cwd.clone() for f in g.folders], g.wrong == "")
+    s.areas.record.gathers.push(move g)
+    if ok {
+        for i in 0..chats.len() { let _ = s.app.ask(client.HERE, .Record, "whole $n $i", wire.Transcript { session: chats[i].clone(), offset: .Some(0), limit: .Some(WHOLE_PAGE) }.write()) }
+        for i in 0..folders.len() { let _ = s.app.ask(client.HERE, .Record, "looked $n $i", wire.SignalNames { cwd: .Some(folders[i].clone()) }.write()) }
+    }
+    gathered(mut s, n)
+}
+
+/// An answer for one: a chat's next lines, or a folder's names.
+fn gather_came(mut s: views.Model, r: client.Reply) {
+    let parts = [x.clone() for x in r.tag.split(" ")]
+    if parts.len() != 3 { return }
+    let (n, i) = (std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0)
+    let .Some(k) = s.areas.record.gathers.find_index(|g| g.n == n) else { return }
+    if parts[0] == "looked" {
+        if i >= s.areas.record.gathers[k].folders.len() { return }
+        s.areas.record.gathers[k].folders[i].done = true
+        if r.error == "" { s.areas.record.gathers[k].folders[i].said = glossary_of(r.body, s.app.zone) }
+    } else {
+        if i >= s.areas.record.gathers[k].chats.len() { return }
+        if r.error != "" { s.areas.record.gathers[k].chats[i].done = true; s.areas.record.gathers[k].wrong = r.error.clone() } else {
+            let (more, next) = client.transcript_part(r.body)
+            for b in more { s.areas.record.gathers[k].chats[i].got.push(b) }
+            if next is .Some(from) {
+                let _ = s.app.ask(client.HERE, .Record, r.tag, wire.Transcript { session: s.areas.record.gathers[k].chats[i].id.clone(), offset: .Some(from.to_i64()), limit: .Some(WHOLE_PAGE) }.write())
+            } else { s.areas.record.gathers[k].chats[i].done = true }
+        }
+    }
+    gathered(mut s, n)
+}
+
+/// What a folder's glossary has, a line for each name.
+fn glossary_of(body: str, zone: client.Zone) -> str {
+    let out: Vec<str> = []
+    for x in wire.SignalNamesReply.read(std.json.Cursor.new(body)).refs {
+        let n = client.signal.Ref.read(x)
+        if !n.found() { continue }
+        let (line, said) = ("- ${n.surface}: ${n.label()}", n.said(zone))
+        if said != "" { line.push(" · ${said}") }
+        out.push(move line)
+    }
+    std.text.join(out, "\n")
+}
+
+/// All of it's there: the zip's made.
+fn gathered(mut s: views.Model, n: u64) {
+    let .Some(k) = s.areas.record.gathers.find_index(|g| g.n == n) else { return }
+    let g = s.areas.record.gathers[k]
+    if g.wrong == "" && (g.chats.any(|c| !c.done) || g.folders.any(|f| !f.done)) { return }
+    let g = s.areas.record.gathers.try_remove(k) ?? Gather { n: 0, why: "", books: [] }
+    if g.wrong != "" {
+        if g.why == "export" { s.toast(views.At {}, "Couldn't export: ${g.wrong}", "", .None, 4000) }
+        // (the backup's the notes at least)
+        else if g.why == "zip" { back_up(mut s, record.zipped(record.zip_entries(g.books))) }
+        else { weighed(mut s, g.why, .None) }
+        return
+    }
+    let extras: Vec<record.Extra> = []
+    for b in g.books {
+        let said: Vec<str> = []
+        for f in g.folders { if f.said != "" && g.chats.any(|c| c.cwd == f.cwd && c.books.contains(b.id)) { said.push("## ${folder_of(s, f.cwd)}\n\n${f.said}") } }
+        if said.len() > 0 { extras.push(record.Extra { book: b.id.clone(), glossary: true, name: "", text: std.text.join(said, "\n\n") }) }
+        for c in g.chats {
+            if !c.books.contains(b.id) { continue }
+            let title = record.file_part(if c.title == "" { "Untitled chat" } else { c.title })
+            extras.push(record.Extra { book: b.id.clone(), glossary: false, name: "$title (${c.session[0..std.num.min<u64>(c.session.len, 8)]})", text: client.whole_chat(c.title, c.cwd, c.got) })
+        }
+    }
+    let zip = record.zipped(record.zip_entries(g.books, extras))
+    match g.why { "export" => send_zip(mut s, g.books, zip), "zip" => back_up(mut s, zip), _ => weighed(mut s, g.why, .Some(zip.len())) }
+}
+
+/// The question answered: the open notebook or all of them, in a zip where the person says.
+fn export(mut s: views.Model, all: bool, with: bool) {
+    let books: Vec<record.Notebook> = s.areas.record.store.notebooks.clone()
+    if !all { let open = s.areas.record.store.open.clone(); books.retain(|n| n.id == open) }
+    if books.len() == 0 { return }
+    s.areas.record.exports_all = all
+    if with { gather(mut s, "export", move books) } else { let zip = record.zipped(record.zip_entries(books)); send_zip(mut s, books, zip) }
+}
+
+fn send_zip(mut s: views.Model, books: Vec<record.Notebook>, zip: Vec<u8>) {
+    let named = if s.areas.record.exports_all || books.len() != 1 { "Notebooks" } else { record.file_part(books[0].full_name()) }
+    s.app.call(.Record, "export", .Save, "{\"name\":${client.quoted("${named}.zip")},\"data\":\"${std.enc.base64_str(zip, .Standard)}\"}")
+}
+
+/// Our notebooks, rolled into the one zip beside them.
+fn zip(mut s: views.Model) {
+    let (books, with): (Vec<record.Notebook>, bool) = if s.areas.record.home is .Some(ours) { (ours.notebooks.clone(), s.areas.record.store.backup_all) } else { (s.areas.record.store.notebooks.clone(), s.areas.record.store.backup_all) }
+    if !books.any(|n| n.pages.any(|p| !record.blank(p.text))) { return }
+    if with { gather(mut s, "zip", move books) } else { back_up(mut s, record.zipped(record.zip_entries(books))) }
+}
+
+fn back_up(mut s: views.Model, zip: Vec<u8>) { s.app.call(.Record, "zip", .Notes, "{\"do\":\"zip\",\"data\":\"${std.enc.base64_str(zip, .Standard)}\"}") }
+
+/// What Settings says each export would be: none while that's worked out.
+@derive(std.Default)
+struct Weight { alone: u64 = 0, whole: Option<u64> = .None, busy: bool = false }
+
+/// How big each export would be: as Settings opens.
+pub fn weigh(mut s: views.Model) {
+    let books = s.areas.record.store.notebooks.clone()
+    let mine = books.clone()
+    let open = s.areas.record.store.open.clone()
+    mine.retain(|n| n.id == open)
+    s.areas.record.weights = (Weight { alone: if mine.len() == 0 { 0u64 } else { record.zipped(record.zip_entries(mine)).len() }, busy: true }, Weight { alone: record.zipped(record.zip_entries(books)).len(), busy: true })
+    if mine.len() > 0 { gather(mut s, "one", move mine) }
+    gather(mut s, "all", move books)
+}
+
+fn weighed(mut s: views.Model, why: str, whole: Option<u64>) {
+    if why == "one" { s.areas.record.weights.0.whole = whole; s.areas.record.weights.0.busy = false } else { s.areas.record.weights.1.whole = whole; s.areas.record.weights.1.busy = false }
+    s.touch(.Settings)
+}
+
+fn weight_said(w: Weight) -> str {
+    if w.busy { return "Working out size…" }
+    if w.whole is .Some(n) { "${size_said(w.alone)}, or ${size_said(n)} with glossary and chats" } else { "${size_said(w.alone)}; with glossary and chats, not known" }
+}

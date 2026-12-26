@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Who has what in front on a host: all of it, as it changes, each chat only to those who may read it.",
+  "properties": {
+    "op": {
+      "const": "presence",
+      "description": "What it is."
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "$ref": "Presence.json"
+      },
+      "description": "Each app with someone at it."
+    }
+  },
+  "required": [
+    "op",
+    "people"
+  ],
+  "additionalProperties": false
+}

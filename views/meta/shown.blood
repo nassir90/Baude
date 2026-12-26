@@ -1,0 +1,130 @@
+/// What Meta's answers show and changed: chats to open, a setting, the changelog, a host's button; the bar for what it changed in the left bar;
+/// and a changed setting's Keep and Undo, on its call's card.
+namespace views.meta
+
+/// More than these wait for Show more.
+const ROWS: u64 = 12
+const ROW: f32 = 40.0
+const BAR: f32 = 30.0
+
+/// A word to press, on the page's ground.
+fn word(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32, move m: views.Msg) {
+    let h = l.line(size)
+    let press = v.style(ui.Style { hover_bg: .Some(l.c.window_fg_color.with_alpha(0.08)), radius: l.control(), pad: ui.Insets.xy(10.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h + 8.0), align: .Center, style: press }) { mut v =>
+        v.on_click(move m)
+        v.text_box("text", text, .Fixed(l.wide(text, size) + 1.0), .Fixed(h), v.style(ui.Style { color: .Some(on_view(l, l.c.window_fg_color)), font: l.font(size) }))
+    }
+}
+
+fn row_h(l: look.Look) -> f32 { std.num.max<f32>(ROW, l.line(kit.TEXT) + l.line(kit.SMALL) + 6.0) }
+
+/// How tall what it was asked to show is, `most` at most: 0 with nothing.
+fn results_h(s: views.Model, most: f32, width: f32) -> f32 {
+    let l = s.look
+    let h = match s.app.meta.shown {
+        .Nothing => 0.0
+        .Trash(host, id) => if s.app.session_of(host, id) is .Some(_) { l.line(kit.TEXT) + 12.0 } else { 0.0 }
+        .Setting(name) if views.settings.has_row(s, name) => views.settings.one_h(s, name, width)
+        .Setting(_) | .Changelog => l.line(kit.TEXT) + 8.0
+        .OpenHost(key) => if s.app.host_at(key) is .Some(_) { l.line(kit.TEXT) + 12.0 } else { 0.0 }
+        .Chats(all) => {
+            let n = if s.areas.meta.all { all.len() } else { std.num.min<u64>(all.len(), ROWS) }
+            n.to_f32() * row_h(l) + if n < all.len() { l.line(kit.SMALL) + 8.0 } else { 0.0 }
+        }
+    }
+    if h > 0.0 { std.num.min<f32>(h, most) + 6.0 } else { 0.0 }
+}
+
+/// What it was asked to show, over its box.
+fn results(s: views.Model, at: views.At, width: f32, most: f32, side: f32, mut v: ui.View<views.Msg>) {
+    let h = results_h(s, most, width)
+    if h <= 0.0 { return }
+    v.scroll("shows", ui.Box { h: .Fixed(h), pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 6.0 } }) { mut v => result(s, at, width, mut v) }
+}
+
+fn result(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    match s.app.meta.shown {
+        .Nothing => {}
+        .Trash(host, id) => if s.app.session_of(host, id) is .Some(c) {
+            let named = client.chat_title(c)
+            let label = "${words.trash.move_title(kit.cut(l, mut v, if named == "" { words.common.untitled() } else { named }, kit.TEXT, std.num.max<f32>(width - 220.0, 60.0)))}…"
+            kit.button(l, s.kit, mut v, "trash", kit.Button { label, kind: .Destructive }, .In(at, .Meta(.Trash(host.clone(), id.clone()))))
+        }
+        .Setting(name) if views.settings.has_row(s, name) => views.settings.one(s, at, name, width, mut v)
+        .Setting(name) => word(l, mut v, "setting", "${client.setting_title(name)} ›", kit.TEXT, .In(at, .Frame(.Do(.Settings))))
+        .Changelog => word(l, mut v, "changelog", "${words.changelog.title()} ›", kit.TEXT, .In(at, .Frame(.Do(.Changelog))))
+        .OpenHost(key) => {
+            if s.app.host_at(key) is .Some(i) { filled(l, mut v, "host", words.meta.open_item(client.host_label(s.app.hosts[i])), .In(at, .Meta(.Host(key.clone())))) }
+        }
+        .Chats(all) => {
+            let most = if s.areas.meta.all { all.len() } else { std.num.min<u64>(all.len(), ROWS) }
+            v.col("chats", ui.Box {}) { mut v =>
+                for i in 0..most { chat(s, at, all[i].0, all[i].1, i, width, mut v) }
+                if most < all.len() { word(l, mut v, "more", words.meta.show_more("${all.len() - most}"), kit.SMALL, .In(at, .Meta(.More))) }
+            }
+        }
+    }
+}
+
+fn filled(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, move m: views.Msg) {
+    let h = l.line(kit.TEXT)
+    let box = v.style(ui.Style { bg: .Some(l.primary().0), radius: l.control(), pad: ui.Insets.xy(12.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h + 12.0), align: .Center, style: box }) { mut v =>
+        v.on_click(move m)
+        v.text_box("text", text, .Fixed(l.wide(text, kit.TEXT) + 1.0), .Fixed(h), v.style(ui.Style { color: .Some(l.primary().1), font: l.font(kit.TEXT) }))
+    }
+}
+
+/// A chat's row: its name, and under it its folder, when it was last used and its group.
+fn chat(s: views.Model, at: views.At, host: str, id: str, n: u64, width: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let _ = at.pane
+    let title = words.common.untitled()
+    let about = ""
+    if s.app.session_of(host, id) is .Some(c) {
+        let named = client.chat_title(c)
+        if named != "" { title = named }
+        about = client.folder(c.cwd)
+        let used = client.last_used(c)
+        if used > 0.0 { if about != "" { about.push(" · ") }; about.push(client.time_ago(used, s.now().to_f64() / 1000.0)) }
+        let group = s.app.prefs.chat_groups().get_cloned_str(id) ?? (c.group.clone() ?? "")
+        if group != "" { about.push(" · "); about.push(words.meta_chats.group_named(group)) }
+    }
+    let press = v.style(ui.Style { hover_bg: .Some(l.c.window_fg_color.with_alpha(0.06)), radius: l.control() })
+    v.row_ix(n, ui.Box { h: .Fixed(row_h(l)), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: press }) { mut v =>
+        v.on_click(.Open(host.clone(), id.clone()))
+        kit.icon(l, mut v, "claude", .Claude, look.ICON, on_view(l, l.c.window_fg_color.with_alpha(0.7)))
+        let room = std.num.max<f32>(width - 70.0, 40.0)
+        v.col("words", ui.Box { w: .Fixed(room) }) { mut v =>
+            kit.line(l, mut v, "name", title, kit.TEXT, on_view(l, l.c.window_fg_color), room)
+            if about != "" { kit.line(l, mut v, "about", about, kit.SMALL, on_view(l, l.c.window_fg_color.with_alpha(0.55)), room) }
+        }
+        kit.icon(l, mut v, "go", .GoNext, look.ICON, on_view(l, l.c.window_fg_color.with_alpha(0.55)))
+    }
+}
+
+/// How tall the changes bar is, with the space under it: 0 with nothing to keep.
+fn bar_h(s: views.Model) -> f32 { if s.app.meta.journal.pending().len() == 0 { 0.0 } else { std.num.max<f32>(BAR, s.look.line(kit.SMALL) + 12.0) + 4.0 } }
+
+/// Over the box, while what Meta changed in the left bar is neither kept nor undone.
+fn bar(s: views.Model, at: views.At, room: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = s.app.meta.journal.pending()
+    if all.len() == 0 { return }
+    let ids = [x.id.clone() for x in all]
+    let said = "${words.meta.changes(all.len())} · ${std.text.join([x.label.clone() for x in all], " · ")}"
+    let ground = v.style(ui.Style { bg: .Some(on_view(l, l.c.accent_bg_color.with_alpha(0.12))), radius: 8.0 })
+    let size = kit.SMALL
+    v.row("changes", ui.Box { h: .Fixed(bar_h(s)), pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 4.0 } }) { mut v =>
+        v.row("bar", ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: ground }) { mut v =>
+            let words_w = l.wide(words.meta.keep(), size) + l.wide(words.common.undo(), size) + 42.0
+            let left = std.num.max<f32>(card_w(room) - 20.0 - 16.0 - words_w, 40.0)
+            kit.line(l, mut v, "said", said, size, on_view(l, l.c.window_fg_color), left)
+            v.space()
+            word(l, mut v, "keep", words.meta.keep(), size, .In(at, .Meta(.Keep(ids.clone()))))
+            word(l, mut v, "undo", words.common.undo(), size, .In(at, .Meta(.Undo(ids.clone(), true))))
+        }
+    }
+}

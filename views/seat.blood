@@ -1,0 +1,122 @@
+/// Where areas are drawn, what they can ask of the window, and what the window asks of them. ARCHITECTURE.md, "An area".
+namespace views
+
+/// A place an area is drawn in: a window, and in it a pane of the main area (a chat, a page, a file's code, a terminal, a
+/// browser), or 0 for the window itself: its left bar, its side panel and what's opened over it.
+@derive(Copy, Eq, Hash, Show)
+pub struct At { pub window: u32 = 1, pub pane: u32 = 0 }
+
+/// The first window, which every platform has.
+pub const FIRST: u32 = 1
+
+/// What's shown somewhere: which area draws it, and which of its things it is. Two equal ones are the same page.
+@derive(Eq, Show)
+pub struct Page {
+    pub area: client.Area
+    /// The area's own word for which of its pages: "" its only one, "processes", "subagents", "code"…
+    pub what: str = ""
+    /// The host's key, and the id there: a chat's, an ask's, a terminal's, a file's path.
+    pub host: str = ""
+    pub id: str = ""
+    /// The line a file's shown at.
+    pub line: u64 = 0
+    /// A file's version or diff, which is a tab of its own.
+    pub note: str = ""
+}
+
+pub fn Page.chat(host: str, id: str) -> Page { Page { area: .Chat, host: host.clone(), id: id.clone() } }
+pub fn Page.of(area: client.Area, what: str = "") -> Page { Page { area, what: what.clone() } }
+
+/// The same thing, whatever line it's at.
+pub fn Page.same(a: Page, b: Page) -> bool { a.area == b.area && a.what == b.what && a.host == b.host && a.id == b.id && a.note == b.note }
+
+/// How a tab, a pane's bar or a window names a page.
+pub struct Title { pub text: str = "", pub tip: str = "", pub icon: look.Icon = .None, pub host: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum OverKind {
+    /// Hangs from what opened it, as wide as `w`, with a tail. A press elsewhere, Escape and its own button close it.
+    Menu
+    /// As a menu, for more than a list of rows.
+    Popover
+    /// In the middle, over a shade. Takes every key and press till it's closed.
+    Dialog
+    /// The whole window, drawn by its area to the edges: the large picture, Kubernetes, Terminal.
+    Full
+}
+
+/// Something open over the window. Its area draws the inside of it with `over`.
+pub struct Over {
+    pub area: client.Area
+    pub kind: OverKind
+    /// The area's own word for it, and what it's about.
+    pub what: str
+    pub id: str = ""
+    /// What it hangs from, and where that was as it was pressed (`ui.InputEvent.rect`; a point is a rect of no size).
+    pub by: ui.Id = ui.Id.none()
+    pub from: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub w: f32 = 240.0
+    /// A popover that stands over what it hangs from, where there's too little room under it.
+    pub lift: bool = false
+    /// How tall a dialog is, 0 for as tall as what's in it; and whether the window behind it is shaded.
+    pub h: f32 = 0.0
+    pub shade: bool = true
+    /// The place that opened it: messages from inside it go there.
+    pub at: At = At {}
+    /// Set by `open`: its number, when, and what had the keys.
+    pub n: u64 = 0
+    pub since: u64 = 0
+    pub back: ui.Id = ui.Id.none()
+    pub going: bool = false
+}
+
+/// A key the window has taken, offered to what has the keys before the window does its own thing with it.
+@derive(Copy, Eq, Show)
+pub enum Press { Escape, Find, Shut, Bigger, Smaller, Normal, Back, Forward, Up, Copy, All }
+
+impl std.Default for Page { fn default() -> Page { Page { area: .Chat } } }
+
+/// What every area keeps for one place it's drawn in.
+pub struct Seat {
+    pub at: At
+    pub frame: views.frame.Seat = views.frame.Seat {}
+    pub sidebar: views.sidebar.Seat = views.sidebar.Seat {}
+    pub chat: views.chat.Seat = views.chat.Seat {}
+    pub composer: views.composer.Seat = views.composer.Seat {}
+    pub inbox: views.inbox.Seat = views.inbox.Seat {}
+    pub git: views.git.Seat = views.git.Seat {}
+    pub files: views.files.Seat = views.files.Seat {}
+    pub work: views.work.Seat = views.work.Seat {}
+    pub memory: views.memory.Seat = views.memory.Seat {}
+    pub record: views.record.Seat = views.record.Seat {}
+    pub browser: views.browser.Seat = views.browser.Seat {}
+    pub signal: views.signal.Seat = views.signal.Seat {}
+    pub tasks: views.tasks.Seat = views.tasks.Seat {}
+    pub meta: views.meta.Seat = views.meta.Seat {}
+    pub resources: views.resources.Seat = views.resources.Seat {}
+    pub terminal: views.terminal.Seat = views.terminal.Seat {}
+    pub settings: views.settings.Seat = views.settings.Seat {}
+    pub accounts: views.accounts.Seat = views.accounts.Seat {}
+    pub access: views.access.Seat = views.access.Seat {}
+    pub palette: views.palette.Seat = views.palette.Seat {}
+    pub feedback: views.feedback.Seat = views.feedback.Seat {}
+    pub telemetry: views.telemetry.Seat = views.telemetry.Seat {}
+    pub voice: views.voice.Seat = views.voice.Seat {}
+    pub dialogs: views.dialogs.Seat = views.dialogs.Seat {}
+}
+
+/// Whether that place is still there: an answer can come after its pane is closed.
+pub fn Model.seated(s: Model, at: At) -> bool { s.seats.find_index(|x| x.at == at) is .Some(_) }
+
+/// Its number in `s.seats`. A message, `shown` and `draw` only come for a place that's there.
+pub fn Model.seat(s: Model, at: At) -> u64 { s.seats.find_index(|x| x.at == at) ?? 0 }
+
+/// A tag for `s.app.ask` and `call` that says who asked, and back: `views.asked(r.tag)`.
+pub fn At.tag(at: At, what: str) -> str { "${at.window}.${at.pane} ${what}" }
+pub fn asked(tag: str) -> (At, str) {
+    let dot = std.text.find_sub_in(tag, 0, tag.len, ".") ?? 0
+    let gap = std.text.find_sub_in(tag, 0, tag.len, " ") ?? 0
+    if dot == 0 || gap < dot { return (At {}, tag.clone()) }
+    (At { window: number(tag[0..dot]), pane: number(tag[dot + 1..gap]) }, tag[gap + 1..tag.len].clone())
+}
+priv fn number(t: str) -> u32 { try { std.num.parse_i64(t)?.to_u32() } catch { _ => 0 } }

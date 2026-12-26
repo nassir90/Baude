@@ -1,0 +1,20 @@
+namespace browsers_tests
+
+test "a profile's id and socket are what the host works out" {
+    assert browsers.named_id("Default") == "d2fc1f17-830c-5be0-87f4-f503058a443b"
+    assert browsers.socket_of("/d/baude/emission-blood", "/run/x", 501, "p").starts_with("/run/x/emission-blood/")
+    let far = "/${"long".repeat(30)}"
+    assert browsers.socket_of("/d", far, 501, "p").starts_with("/tmp/emission-blood-501/")
+}
+
+test "a Bot's profile is made once, named after it, and numbered where the name is another's" {
+    let none: Vec<browsers.Profile> = []
+    let one = browsers.named_after(none, "b1", "Otter") ?? []
+    assert one.len() == 1 && one[0].name == "Otter" && one[0].bot == "b1"
+    assert browsers.named_after(one, "b1", "Otter") is .None
+    let two = browsers.named_after(one, "b2", "Otter") ?? []
+    assert two.len() == 2 && two[1].name == "Otter 2"
+    assert browsers.named_after(two, "b2", "Otter") is .None
+    let new = browsers.named_after(two, "b2", " Grey  heron ") ?? []
+    assert new.len() == 2 && new[1].name == "Grey heron"
+}

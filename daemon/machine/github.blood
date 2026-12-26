@@ -1,0 +1,371 @@
+/// GitHub through its own program, gh: whether it's signed in, a repository's pull requests (kept on disk for the next
+/// start), what one says, and who's who in its commits. All of it is a job's. gh is asked seldom, and left alone a while
+/// once it says no.
+namespace daemon.machine
+
+const PULLS_FRESH_S: f64 = 120.0
+const PULL_FIELDS: str = "number,title,state,isDraft,reviewDecision,headRefName,isCrossRepository,url"
+const GITHUB_S: u64 = 30
+const SIGNED_OUT_S: f64 = 300.0
+const GONE_S: f64 = 1800.0
+const STATE_S: f64 = 300.0
+const FACES_S: f64 = 600.0
+const NO_FACES_S: f64 = 300.0
+const FACE_PX: u64 = 40
+
+/// A pull request as the Git page has it.
+@derive(Eq) pub struct Pull {
+    pub number: i64
+    pub title: str = ""
+    /// open, draft, changes, merged or closed.
+    pub state: str = ""
+    pub url: str = ""
+    /// The branch it's from: none for a fork's.
+    pub head: Option<str> = .None
+}
+
+pub fn Pull.json(p: Pull) -> str {
+    let f = daemon.Fields.new()
+    f.int("number", p.number)
+    f.text("title", p.title)
+    f.text("state", p.state)
+    f.text("url", p.url)
+    f.opt_text("head", p.head)
+    f.finish()
+}
+
+/// A repository's, as last read.
+pub struct Pulls {
+    pub prs: Option<Vec<Pull>> = .None
+    pub at: f64 = 0.0
+    /// Not asked again until then.
+    pub paused: f64 = 0.0
+    /// gh said it's signed out.
+    pub out: bool = false
+}
+
+pub struct Faces { pub until: f64, pub urls: Map<str, str> }
+
+struct AskedHead { repo: str, head: str, at: f64, found: Option<Pull> }
+
+/// What's kept of GitHub's: a job is given a copy and gives it back.
+pub struct GhKept {
+    /// signed_in, signed_out or missing, when that was seen, and as whom.
+    pub state: str = ""
+    pub login: Option<str> = .None
+    pub seen: f64 = 0.0
+    pub pulls: Map<str, Pulls> = Map.new<str, Pulls>()
+    pub faces: Map<str, Faces> = Map.new<str, Faces>()
+    heads: Vec<AskedHead> = []
+}
+
+/// What a job gives back, with what others found meanwhile: the newer of each.
+pub fn GhKept.merge(mut g: GhKept, move other: GhKept) {
+    if other.seen > g.seen { g.state = other.state.clone(); g.login = other.login.clone(); g.seen = other.seen }
+    for e in other.pulls.entries() {
+        let newer = if g.pulls.lookup(e.0) is .Some(p) { e.1.at > p.at || (e.1.at == p.at && e.1.paused >= p.paused) } else { true }
+        if newer { g.pulls.insert(e.0.clone(), e.1.clone()) }
+    }
+    for e in other.faces.entries() {
+        let newer = if g.faces.lookup(e.0) is .Some(f) { e.1.until > f.until } else { true }
+        if newer { g.faces.insert(e.0.clone(), e.1.clone()) }
+    }
+    for h in other.heads {
+        g.heads.retain(|k: AskedHead| -> bool { k.repo != h.repo || k.head != h.head || k.at > h.at })
+        if !g.heads.any(|k: AskedHead| -> bool { k.repo == h.repo && k.head == h.head }) { g.heads.push(h.clone()) }
+    }
+}
+
+/// gh: BAUDE_GH (empty: none), else on PATH or Homebrew's.
+pub fn gh_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("BAUDE_GH") is .Some(gh) { return if gh == "" { .None } else { .Some(gh) } }
+    if std.sys.which("gh", .BinaryOnly) is .Some(p) { return .Some(p) }
+    for p in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"] { if daemon.is_file(p) { return .Some(p.clone()) } }
+    .None
+}
+
+fn asked_of_gh(args: Vec<str>, seconds: u64) -> Option<daemon.RanHere> needs { Runs } {
+    let gh = gh_path()?
+    let argv: Vec<str> = [gh]
+    for a in args { argv.push(a.clone()) }
+    try { .Some(daemon.run(daemon.Run { argv, env: ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"], seconds })?) } catch { _ => .None }
+}
+
+/// gh's JSON answer; none if it's missing, offline, or says no.
+pub fn gh_json(args: Vec<str>) -> Option<str> needs { Runs } {
+    let ran = asked_of_gh(args, 20)?
+    if ran.code != 0 || ran.late || !daemon.is_json(ran.text()) { .None } else { .Some(ran.text()) }
+}
+
+/// Whether gh can ask GitHub as this person: signed_in and as whom, signed_out, or missing.
+pub fn GhKept.look(mut g: GhKept, again: bool) -> str needs { Runs } {
+    if !again && g.seen > daemon.now() - STATE_S { return g.state.clone() }
+    g.login = .None
+    if gh_path() is .None { g.state = "missing" } else {
+        let signed = if asked_of_gh(["auth", "status", "--hostname", "github.com"], 20) is .Some(ran) { ran.code == 0 } else { false }
+        g.state = if signed { "signed_in" } else { "signed_out" }
+        if signed && gh_json(["api", "user"]) is .Some(user) { g.login = daemon.opt_text(daemon.cursor(user), "login") }
+    }
+    g.seen = daemon.now()
+    g.state.clone()
+}
+
+/// A picture's address that's GitHub's own, and nothing else.
+pub fn face_ok(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    for i in 0..url.len { if url.byte(i) <= ' ' || url.byte(i) == 127 { return false } }
+    let end: u64 = 8
+    while end < url.len && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
+    let place = url[8..end].clone()
+    if place.contains("@") { return false }
+    let host = place.clone()
+    if daemon.last_place_of(place, ":") is .Some(i) {
+        if place[i + 1..place.len] != "443" { return false }
+        host = place[0..i].clone()
+    }
+    host = std.text.lower(host)
+    if host == "github.com" { return true }
+    if !host.starts_with("avatars") { return false }
+    host[digits_end(host, 7)..host.len] == ".githubusercontent.com"
+}
+
+/// Each recent committer's picture, by email.
+pub fn GhKept.faces_of(mut g: GhKept, repo: str) -> Map<str, str> needs { Runs } {
+    if g.faces.lookup(repo) is .Some(f) { if f.until > daemon.now() { return f.urls.clone() } }
+    let urls = Map.new<str, str>()
+    let said = gh_json(["api", "repos/${repo}/commits?per_page=100"])
+    let listed = false
+    if said is .Some(text) {
+        let commits = daemon.cursor(text)
+        listed = daemon.kind_of(commits) is .Array
+        if listed { while daemon.next_of(mut commits) is .Some(c) { face_in(mut urls, c) } }
+    }
+    g.faces.insert(repo.clone(), Faces { until: daemon.now() + (if listed { FACES_S } else { NO_FACES_S }), urls: urls.clone() })
+    urls
+}
+
+fn face_in(mut urls: Map<str, str>, c: std.json.Cursor) {
+    let .Some(commit) = daemon.node_at(c, "commit") else { return }
+    let .Some(by) = daemon.node_at(commit, "author") else { return }
+    let .Some(person) = daemon.node_at(c, "author") else { return }
+    let email = daemon.text_at(by, "email")
+    let url = daemon.text_at(person, "avatar_url")
+    if email == "" || !face_ok(url) { return }
+    let mark = if url.contains("?") { "&" } else { "?" }
+    urls.insert(std.text.lower(email), "$url${mark}s=$FACE_PX")
+}
+
+// ---- a repository's pull requests
+
+fn one_line(t: str, most: u64) -> str {
+    let said: str = std.text.join(std.text.split_whitespace(t), " ")
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < said.len && n < most { at += said.decode_char(at).len; n += 1 }
+    said[0..at].clone()
+}
+
+/// One of gh's; none for one with no number.
+pub fn pull_in(c: std.json.Cursor) -> Option<Pull> {
+    let node = daemon.node_at(c, "number")?
+    let said: Option<i64> = if daemon.as_text(node) is .Some(t) { daemon.parse_int(t) } else { daemon.as_int(node) }
+    let number = said?
+    let stands = std.text.upper(daemon.text_at(c, "state"))
+    let state = if stands == "MERGED" || stands == "CLOSED" { std.text.lower(stands) }
+        else if std.text.upper(daemon.text_at(c, "reviewDecision")) == "CHANGES_REQUESTED" { "changes" }
+        else if daemon.flag_at(c, "isDraft") { "draft" } else { "open" }
+    let head = if daemon.flag_at(c, "isCrossRepository") { "" } else { daemon.text_at(c, "headRefName") }
+    .Some(Pull { number, title: one_line(daemon.text_at(c, "title"), 300), state, url: daemon.text_at(c, "url"), head: some_or_none(head) })
+}
+
+/// A later one of a number is in the first's place.
+fn put_pull(mut prs: Vec<Pull>, move p: Pull) {
+    if prs.find_index(|o: Pull| -> bool { o.number == p.number }) is .Some(i) { prs[i] = p } else { prs.push(p) }
+}
+
+/// gh's list; none if it isn't one, or one in it has no number.
+pub fn pulls_listed(said: str) -> Option<Vec<Pull>> {
+    if !daemon.is_json(said) { return .None }
+    let list = daemon.cursor(said)
+    if !(daemon.kind_of(list) is .Array) { return .None }
+    let prs: Vec<Pull> = []
+    while daemon.next_of(mut list) is .Some(c) { put_pull(mut prs, pull_in(c)?) }
+    .Some(prs)
+}
+
+/// A name as Python's quote has it with nothing safe: a repository's file is called that.
+pub fn percent_quoted(t: str) -> str {
+    let out: str = ""
+    for i in 0..t.len {
+        let b = t.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' || b == '~' { out.push(t[i..i + 1]) } else { out.push("%${std.text.upper(daemon.hex([b]))}") }
+    }
+    out
+}
+
+fn pulls_path(repo: str) -> str needs { std.sys.Env } {
+    daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${percent_quoted(repo)}.pulls.json")
+}
+
+fn Pulls.kept(repo: str) -> Pulls needs { std.sys.Fs, std.sys.Env } {
+    let said = try { std.sys.Fs.read_text(pulls_path(repo))? } catch { _ => return Pulls {} }
+    if !daemon.is_json(said) { return Pulls {} }
+    let c = daemon.cursor(said)
+    let .Some(at) = daemon.opt_num(c, "at") else { return Pulls {} }
+    if !(daemon.kind_of(daemon.list_at(c, "prs")) is .Array) { return Pulls {} }
+    let prs: Vec<Pull> = []
+    let list = daemon.list_at(c, "prs")
+    while daemon.next_of(mut list) is .Some(p) {
+        let .Some(number) = daemon.opt_int(p, "number") else { return Pulls {} }
+        put_pull(mut prs, Pull { number, title: daemon.text_at(p, "title"), state: daemon.text_at(p, "state"), url: daemon.text_at(p, "url"), head: daemon.opt_text(p, "head") })
+    }
+    Pulls { prs: .Some(prs), at, out: daemon.flag_at(c, "out") }
+}
+
+/// Kept for the next start, in the Rust host's own form.
+fn Pulls.keep(p: Pulls, repo: str) needs { std.sys.Fs, std.sys.Env } {
+    let out: str = "{\n \"at\": ${daemon.num(p.at)},\n \"out\": ${p.out},\n \"prs\": ["
+    let first = true
+    for x in p.prs ?? [] {
+        out.push(if first { "\n  {" } else { ",\n  {" })
+        first = false
+        out.push("\n   \"head\": ${daemon.quoted_or_null(x.head)},\n   \"number\": ${x.number},\n   \"state\": ${daemon.quoted(x.state)}")
+        out.push(",\n   \"title\": ${daemon.quoted(x.title)},\n   \"url\": ${daemon.quoted(x.url)}\n  }")
+    }
+    out.push(if first { "]\n}" } else { "\n ]\n}" })
+    let path = pulls_path(repo)
+    // (only a start's quicker for it: one that isn't written is read from GitHub again)
+    try { std.sys.Fs.make_dir_all(daemon.parent(path))?; std.sys.Fs.write_atomic(path, out)? } catch { _ => {} }
+}
+
+fn GhKept.pulls_at(mut g: GhKept, repo: str) -> Pulls needs { std.sys.Fs, std.sys.Env } {
+    if g.pulls.lookup(repo) is .Some(p) { return p.clone() }
+    let p = Pulls.kept(repo)
+    g.pulls.insert(repo.clone(), p.clone())
+    p
+}
+
+/// As last read; none if they never were, or gh is signed out.
+pub fn GhKept.pulls_states(mut g: GhKept, repo: str) -> Option<Vec<Pull>> needs { std.sys.Fs, std.sys.Env } {
+    if gh_path() is .None { return .None }
+    let p = g.pulls_at(repo)
+    if p.out { .None } else { p.prs.clone() }
+}
+
+/// Has gh said it's signed out, of any repository?
+pub fn GhKept.signed_out(g: GhKept) -> bool { g.pulls.entries().any(|e: (str, Pulls)| -> bool { e.1.out }) }
+
+/// A repository's pull requests, asked of GitHub if it's time (or `fresh`), else as last read.
+pub fn GhKept.pulls_read(mut g: GhKept, repo: str, fresh: bool) -> Option<Vec<Pull>> needs { Runs } {
+    if gh_path() is .None { return .None }
+    let p = g.pulls_at(repo)
+    let now = daemon.now()
+    if fresh || (now >= p.paused && now - p.at >= PULLS_FRESH_S) {
+        let ran = asked_of_gh(["pr", "list", "--repo", repo.clone(), "--state", "all", "--limit", "100", "--json", PULL_FIELDS], GITHUB_S)
+        let code: i64 = if ran is .Some(r) { r.code } else { -1 }
+        let err = if ran is .Some(r) { r.said() } else { "" }
+        let got: Option<Vec<Pull>> = if ran is .Some(r) { if code == 0 { pulls_listed(r.text()) } else { .None } } else { .None }
+        let t = daemon.now()
+        if got is .Some(prs) {
+            p = Pulls { prs: .Some(prs.clone()), at: t }
+            p.keep(repo)
+        } else if code == 4 || err.contains("gh auth login") {
+            p.out = true
+            p.at = t
+            p.paused = t + SIGNED_OUT_S
+            Pulls { prs: .Some([]), at: t, out: true }.keep(repo)
+        } else {
+            p.paused = t + (if err.contains("Could not resolve") { GONE_S } else { SIGNED_OUT_S })
+        }
+        g.pulls.insert(repo.clone(), p.clone())
+    }
+    if p.out { .None } else { p.prs.clone() }
+}
+
+/// A branch's latest pull request, its state open, merged or closed: out of those read, else asked of gh.
+pub fn GhKept.pull_from(mut g: GhKept, repo: str, head: str, prs: Vec<Pull>, fresh: bool) -> Option<Pull> needs { Runs } {
+    let best: Option<Pull> = .None
+    for p in prs {
+        if p.head != .Some(head.clone()) { continue }
+        if best is .Some(b) { if b.number > p.number { continue } }
+        best = .Some(p.clone())
+    }
+    if best is .Some(b) {
+        let state = if b.state == "draft" || b.state == "changes" { "open" } else { b.state.clone() }
+        return .Some(Pull { number: b.number, title: b.title.clone(), state, url: b.url.clone() })
+    }
+    let now = daemon.now()
+    g.heads.retain(|a: AskedHead| -> bool { now - a.at < PULLS_FRESH_S && !(fresh && a.repo == repo && a.head == head) })
+    for a in g.heads { if a.repo == repo && a.head == head { return a.found.clone() } }
+    let said = gh_json(["pr", "list", "--repo", repo.clone(), "--head", head.clone(), "--state", "all", "--limit", "1", "--json", "number,title,state,url"])?
+    let list = daemon.cursor(said)
+    if !(daemon.kind_of(list) is .Array) { return .None }
+    let found: Option<Pull> = .None
+    if daemon.next_of(mut list) is .Some(c) {
+        if pull_in(c) is .Some(p) { found = .Some(Pull { number: p.number, title: daemon.text_at(c, "title"), state: std.text.lower(daemon.text_at(c, "state")), url: p.url.clone() }) }
+    }
+    g.heads.push(AskedHead { repo: repo.clone(), head: head.clone(), at: daemon.now(), found: found.clone() })
+    found
+}
+
+// ---- one, and what it says
+
+pub struct PullPage {
+    pub pull: Pull
+    pub author: str = ""
+    /// When it was opened.
+    pub at: i64 = 0
+    pub base: str = ""
+    pub body: str = ""
+    /// Who else made its commits.
+    pub co: Vec<GitWho> = []
+    /// Why it couldn't be read, in gh's words.
+    pub error: str = ""
+}
+
+fn no_page(error: str) -> PullPage { PullPage { pull: Pull { number: 0 }, error: error.clone() } }
+
+pub fn pull_page(repo: str, number: i64) -> PullPage needs { Runs } {
+    let .Some(gh) = gh_path() else { return no_page(daemon.copy.say_with("deps.not_installed", [("dep", daemon.copy.text("gh"))])) }
+    let argv: Vec<str> = [gh, "pr", "view", "$number", "--repo", repo.clone(), "--json", "$PULL_FIELDS,body,author,baseRefName,createdAt,commits"]
+    let ran = try { daemon.run(daemon.Run { argv, env: ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"], seconds: GITHUB_S })? } catch { e => return no_page("$e") }
+    if ran.code != 0 { return no_page(tidied(ran.said())) }
+    page_in(ran.text())
+}
+
+pub fn page_in(said: str) -> PullPage {
+    if !daemon.is_json(said) { return no_page("not JSON") }
+    let c = daemon.cursor(said)
+    let .Some(pull) = pull_in(c) else { return no_page("no number") }
+    let author = if daemon.node_at(c, "author") is .Some(a) { daemon.text_at(a, "login") } else { "" }
+    let opened = daemon.text_at(c, "createdAt")
+    let at: i64 = if opened == "" { 0 } else { try { std.time.parse_rfc3339(opened)?.ns / 1_000_000_000 } catch { _ => 0 } }
+    PullPage { pull, author: author.clone(), at, base: daemon.text_at(c, "baseRefName"), body: daemon.text_at(c, "body").replace("\r\n", "\n"), co: others(author, c) }
+}
+
+/// A login without what gh puts about a bot's: app/NAME where it opens one, NAME[bot] where it commits.
+fn plain_login(login: str) -> str {
+    let t = login.clone()
+    while t.starts_with("app/") { t = t[4..t.len].clone() }
+    while t.ends_with("[bot]") { t = t[0..t.len - 5].clone() }
+    t
+}
+
+/// Who made its commits but whoever opened it, each once.
+fn others(opened: str, page: std.json.Cursor) -> Vec<GitWho> {
+    let found: Vec<GitWho> = []
+    let commits = daemon.list_at(page, "commits")
+    while daemon.next_of(mut commits) is .Some(c) {
+        let authors = daemon.list_at(c, "authors")
+        while daemon.next_of(mut authors) is .Some(who) {
+            let login = daemon.text_at(who, "login")
+            if login != "" && plain_login(login) == plain_login(opened) { continue }
+            let named = daemon.text_at(who, "name")
+            // (an account's picture is found by its login)
+            let email = if login != "" { "$login@users.noreply.github.com" } else { daemon.text_at(who, "email") }
+            if email == "" || found.any(|w: GitWho| -> bool { w.email == email }) { continue }
+            found.push(GitWho { name: if named != "" { named } else { login }, email })
+        }
+    }
+    found
+}

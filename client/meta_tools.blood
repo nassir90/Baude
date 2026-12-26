@@ -1,0 +1,660 @@
+/// What Meta's tools do in the app: read it, change its settings and its list, and take each change back. Settings and
+/// groups are changed at once; what a host has to do is asked of it, and the call answered when it has.
+namespace client
+
+/// The most of a chat read_chat gives, from its end, and the most app_index does.
+const READ_MOST: u64 = 12000
+const INDEX_MOST: u64 = 12000
+const READ_BYTES: u64 = 262144
+
+/// What a tool showed under its reply.
+pub enum Shown {
+    Nothing
+    /// A setting's row, by its name in the index.
+    Setting(str)
+    /// Chats to open: (host, chat).
+    Chats(Vec<(str, str)>)
+    Changelog
+    /// Buttons for the person to press, for what it doesn't do itself.
+    OpenHost(str)
+    Trash(str, str)
+}
+
+struct Regroup { chat: str, before: Option<str>, after: Option<str> }
+
+/// What an action changed, to put back or again.
+enum Change {
+    Setting { name: str, before: str, after: str }
+    /// Only what it touched, so undoing one leaves what's been done since.
+    Groups { chats: Vec<Regroup>, made: Vec<str>, gone: Vec<str> }
+    /// The groups the left bar lists, none for all of them.
+    Listed { before: Vec<str>, after: Vec<str> }
+    Rename { host: str, chat: str, before: str, after: str }
+    Archive { chats: Vec<(str, str)>, archived: bool }
+    /// The panes as JSON, as `views.frame` says them.
+    Layout { before: str, after: str }
+    /// A theme's files on its host; `before` none for one that wasn't there.
+    Theme { host: str, name: str, before: Option<wire.ThemeFiles>, after: wire.ThemeFiles }
+    /// The theme drawn for a look, "" for none.
+    Preview { before: str, after: str }
+}
+
+pub struct Action {
+    /// a1, a2…
+    pub id: str
+    pub label: str
+    pub turn: u64
+    pub undone: bool = false
+    /// Accepted: no longer waiting in the changes bar.
+    pub kept: bool = false
+    /// The call that made it, by `call_key`: its card's Keep and Undo take its actions together.
+    pub call: str = ""
+    change: Change
+}
+
+fn Action.is_setting(x: Action) -> bool { x.change is .Setting { .. } | .Theme { .. } | .Preview { .. } }
+
+/// Its actions this conversation, the turn it's at, and what it's to be told of with the next message.
+pub struct Journal { pub actions: Vec<Action> = [], turn: u64 = 0, told: Vec<str> = [] }
+
+/// A setting's changes stay on their call's card.
+pub fn Journal.batch(j: Journal, key: str) -> Vec<Action> { [x.clone() for x in j.actions if x.is_setting() && key != "" && x.call == key] }
+
+/// Every change of a setting's, for their calls' cards.
+pub fn Journal.settings(j: Journal) -> Vec<Action> { [x.clone() for x in j.actions if x.is_setting()] }
+
+/// A number that changes with anything done, kept or undone.
+pub fn Journal.stamp(j: Journal) -> u64 {
+    let n: u64 = j.actions.len()
+    for x in j.actions { n = std.u64.wrapping_mul(n, 3) + if x.undone { 2 } else if x.kept { 1 } else { 0 } }
+    n
+}
+
+/// The last turn's changes to the left bar that are neither kept nor undone: one bar for them all.
+pub fn Journal.pending(j: Journal) -> Vec<Action> {
+    let last: u64 = 0
+    for x in j.actions { if !x.undone && !x.kept && !x.is_setting() { last = std.num.max<u64>(last, x.turn) } }
+    [x.clone() for x in j.actions if !x.undone && !x.kept && !x.is_setting() && x.turn == last]
+}
+
+pub fn Journal.keep(mut j: Journal, ids: Vec<str>) { for i in 0..j.actions.len() { if ids.contains(j.actions[i].id) { j.actions[i].kept = true } } }
+
+fn Journal.record(mut j: Journal, call: str, label: str, move change: Change) -> str {
+    let id = "a${j.actions.len() + 1}"
+    j.actions.push(Action { id: id.clone(), label: label.clone(), turn: j.turn, call: call.clone(), change: move change })
+    id
+}
+
+/// What of an action can still be put back: not what a later turn changed again and had kept.
+fn Journal.reversible(j: Journal, x: Action) -> Option<Change> {
+    let c = x.change.clone()
+    for y in j.actions {
+        if y.turn <= x.turn || !y.kept || y.undone { continue }
+        match (c.clone(), y.change.clone()) {
+            (.Layout { .. }, .Layout { .. }) => return .None
+            (.Listed { .. }, .Listed { .. }) => return .None
+            (.Preview { .. }, .Preview { .. }) => return .None
+            (.Theme { host, name, .. }, .Theme { host: h, name: n, .. }) => if host == h && name == n { return .None }
+            (.Rename { host, chat, .. }, .Rename { host: h, chat: k, .. }) => if host == h && chat == k { return .None }
+            (.Archive { chats, archived }, .Archive { chats: newer, .. }) => {
+                chats.retain(|m| !newer.any(|n| n.0 == m.0 && n.1 == m.1))
+                if chats.len() == 0 { return .None }
+                c = .Archive { chats: move chats, archived }
+            }
+            (.Groups { chats, made, gone }, .Groups { chats: newer, made: added, gone: removed }) => {
+                chats.retain(|m| !newer.any(|n| n.chat == m.chat))
+                made.retain(|n| !added.contains(n) && !removed.contains(n) && !newer.any(|m| m.after == .Some(n.clone())))
+                gone.retain(|n| !added.contains(n) && !removed.contains(n) && !newer.any(|m| m.after == .Some(n.clone())))
+                if chats.len() == 0 && made.len() == 0 && gone.len() == 0 { return .None }
+                c = .Groups { chats: move chats, made: move made, gone: move gone }
+            }
+            _ => {}
+        }
+    }
+    .Some(move c)
+}
+
+/// What a call is known by, from the relay's side and its card's alike: its tool without the server's prefix, and its
+/// arguments with their keys in order.
+pub fn call_key(tool: str, args: str) -> str {
+    let name = tool.clone()
+    while std.text.find_sub_in(name, 0, name.len, "__") is .Some(at) { name = name[at + 2..name.len].clone() }
+    "${name}:${in_order(std.json.Cursor.new(args))}"
+}
+
+/// How Meta's page names a tool of the app's or the mesh's, in words with no server: Move chats. .None for any other tool.
+pub fn meta_tool(name: str) -> Option<str> {
+    if !(name.starts_with("mcp__app__") || name.starts_with("mcp__mesh__")) { return .None }
+    let bare = base_tool(name).to_owned()
+    let out = std.text.join(bare.split("_"), " ")
+    if out == "" { return .None }
+    .Some("${out[0..1].upper()}${out[1..out.len]}")
+}
+
+/// What such a call is for, on its card's line: "setting → value", else what it's given, " · " between.
+pub fn meta_summary(name: str, input: str) -> str {
+    let c = std.json.Cursor.new(input)
+    if !(kind_of(c) is .Object) { return "" }
+    if name == "mcp__app__set_setting" { return "${text_at(c, "name")} → ${if node_at(c, "value") is .Some(v) { said_plainly(v) } else { "" }}" }
+    let parts: Vec<str> = []
+    let fields = c
+    while next_member(mut fields) is .Some(f) { let x = said_plainly(f.value); if x != "" { parts.push(x) } }
+    cut_chars(std.text.join(parts, " · "), 200)
+}
+
+/// A value as a person writes it: words unquoted, a list with commas.
+fn said_plainly(v: std.json.Cursor) -> str {
+    match kind_of(v) {
+        .Str => unbroken(wire.str_of(v))
+        .Array => {
+            let out: Vec<str> = []
+            let items = v
+            while next_of(mut items) is .Some(x) { out.push(said_plainly(x)) }
+            std.text.join(out, ", ")
+        }
+        _ => json_line(v)
+    }
+}
+
+fn in_order(c: std.json.Cursor) -> str {
+    match kind_of(c) {
+        .Object => {
+            let rows: Vec<(str, str)> = []
+            let it = c
+            loop {
+                let got: Option<std.json.Field> = try { it.next_field()? } catch { _ => .None }
+                let .Some(f) = got else { break }
+                let k = try { f.key_str()? } catch { _ => "" }
+                rows.push((k, in_order(f.value)))
+            }
+            rows.sort_by(|x, y| if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal })
+            let parts = ["${quoted(r.0)}:${r.1}" for r in rows]
+            "{${std.text.join(parts, ",")}}"
+        }
+        .Array => {
+            let parts: Vec<str> = []
+            let it = c
+            while next_of(mut it) is .Some(x) { parts.push(in_order(x)) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        .Str => quoted(wire.str_of(c))
+        _ => raw_of(c).trim()
+    }
+}
+
+// ---- the index
+
+/// A chat as it names it: its id's first 8.
+fn short(id: str) -> str { if id.len > 8 { id[0..std.text.floor_char_boundary(id, 8)].clone() } else { id.clone() } }
+
+struct Known { host: str, name: str, chat: wire.Session }
+
+/// Every chat but its own, the last used first.
+fn App.meta_known(a: App) -> Vec<Known> {
+    let out: Vec<Known> = []
+    let own = a.prefs.names(.MetaChats)
+    for h in a.hosts {
+        let name = host_label(h)
+        for c in h.sessions { if !c.draft && !own.contains(c.id) { out.push(Known { host: h.key.clone(), name: name.clone(), chat: c.clone() }) } }
+    }
+    out.sort_by(|x, y| if last_used(x.chat) > last_used(y.chat) { .Less } else if last_used(x.chat) < last_used(y.chat) { .Greater } else { .Equal })
+    out
+}
+
+/// The chat it named: by its short id or its whole one, else by its title.
+fn App.meta_find(a: App, named: str) -> Result<(str, str), str> {
+    let want = named.trim()
+    let all = a.meta_known()
+    let found = [k.clone() for k in all if want != "" && (k.chat.id == want || short(k.chat.id) == want)]
+    if found.len() == 0 { found = [k.clone() for k in all if want != "" && chat_title(k.chat).lower() == want.lower()] }
+    if found.len() == 0 { return .Err(words.meta_prompt.no_chat(want)) }
+    if found.len() > 1 {
+        let ids = ["${k.chat.id} (${k.name})" for k in found]
+        return .Err(words.meta_prompt.which_chat(want, std.text.join(ids, ", ")))
+    }
+    .Ok((found[0].host.clone(), found[0].chat.id.clone()))
+}
+
+const PARTS: str = "settings, chats, groups, hosts, buttons, forms"
+const TRASH_DOES: str = "Move to Trash… a chat (items: its id), to the system's trash or its host's; asks first, and can't be undone here"
+const HOST_DOES: str = "Open a host (items: its name): the left bar lists its chats, and New session's on it"
+
+/// A part of the index, a line a row.
+fn App.meta_part(a: App, part: str) -> Option<Vec<str>> {
+    match part {
+        "settings" => {
+            let out: Vec<str> = []
+            for n in SETTINGS_MAY {
+                let note = setting_note_of(n)
+                out.push("${n} = ${a.prefs.meta_get(n)} (${setting_takes(n)}) · ${setting_title(n)}${if note == "" { "" } else { " · ${note}" }}")
+            }
+            .Some(out)
+        }
+        "chats" => {
+            let put = a.prefs.chat_groups()
+            let out: Vec<str> = []
+            for k in a.meta_known() {
+                let group = put.get_cloned_str(k.chat.id) ?? (k.chat.group.clone() ?? "")
+                let line = "${short(k.chat.id)} ${quoted(chat_title(k.chat))} · ${k.chat.cwd}"
+                if group != "" { line.push(" · group ${group}") }
+                line.push(" · ${k.name}")
+                if k.chat.archived { line.push(" · archived") }
+                out.push(line)
+            }
+            .Some(out)
+        }
+        "groups" => .Some(filter_groups(a.hosts, a.prefs))
+        "hosts" => .Some([host_label(h) for h in a.hosts])
+        "forms" => .Some(["${f.0} · ${f.1}" for f in FORMS_ARE])
+        "buttons" => .Some(["button:trash · ${TRASH_DOES}", "button:host · ${HOST_DOES}"])
+        _ => .None
+    }
+}
+
+/// The light index, with the first message.
+fn App.meta_index(a: App) -> str {
+    let all = a.meta_known()
+    let set = ["${n}=${a.prefs.meta_get(n)}" for n in SETTINGS_MAY]
+    let newest: Vec<str> = []
+    for k in all { if newest.len() == 5 { break }; newest.push("${short(k.chat.id)} ${quoted(chat_title(k.chat))}") }
+    "${words.meta_prompt.index_head(PARTS)}\nsettings: ${std.text.join(set, " ")}\nchats: ${all.len()} (newest: ${std.text.join(newest, ", ")})"
+}
+
+/// The end of a long text.
+fn tail(text: str, most: u64) -> str {
+    if text.len <= most { return text.clone() }
+    let at = text.len - most
+    while at < text.len && (text.byte(at) & 192) == 128 { at += 1 }
+    "…${text[at..text.len]}"
+}
+
+// ---- the settings it may change
+
+const SETTINGS_MAY: [str; 9] = ["accent", "theme", "text_scale", "icon_scale", "global_scale", "full_width", "group_by", "meta_model", "meta_effort"]
+
+pub fn setting_title(name: str) -> str {
+    match name {
+        "accent" => words.shared_settings.accent_colour()
+        "theme" => words.shared_settings.theme()
+        "text_scale" => words.meta_settings.text_scale()
+        "icon_scale" => words.meta_settings.icon_scale()
+        "global_scale" => words.meta_settings.global_scale()
+        "full_width" => words.meta_settings.full_width()
+        "group_by" => words.sidebar.group_by()
+        "meta_model" => words.common.model()
+        "meta_effort" => words.meta_settings.effort()
+        _ => ""
+    }
+}
+
+fn setting_note_of(name: str) -> str {
+    match name {
+        "accent" => "system: the system's"
+        "global_scale" => "what ⌘0 / Ctrl+0 goes back to"
+        "group_by" => "the left bar's chats, under their folders, the days they were made, or the days they were last used"
+        "meta_model" => "Meta's own model, from its next message"
+        "meta_effort" => "how hard Meta thinks, of the levels its model takes, from its next message"
+        _ => ""
+    }
+}
+
+fn scale_of(name: str) -> Option<Scale> { match name { "text_scale" => .Some(.Text), "icon_scale" => .Some(.Icon), "global_scale" => .Some(.Zoom), _ => .None } }
+
+fn setting_takes(name: str) -> str {
+    if scale_of(name) is .Some(s) { let r = s.range(); return "${number_text(r.0)} to ${number_text(r.1)}" }
+    match name { "accent" => std.text.join([a.clone() for a in ACCENTS], ", "), "full_width" => "true or false", "group_by" => "folder, created, updated", _ => "text" }
+}
+
+pub fn Prefs.meta_get(p: Prefs, name: str) -> str {
+    if scale_of(name) is .Some(s) { return number_text(p.scale(s)) }
+    match name {
+        "accent" => { let a = p.word(.Accent); if a == "" { "system" } else { a } }
+        "theme" => p.word(.Theme)
+        "full_width" => if p.flag(.FullWidth) { "true" } else { "false" }
+        "group_by" => match p.grouping() { .Folder => "folder", .Created => "created", .Updated => "updated" }
+        "meta_model" => p.meta_model()
+        "meta_effort" => { let e = p.word(.MetaEffort); if e == "" { "default" } else { e } }
+        _ => ""
+    }
+}
+
+/// `value` as the setting takes it, or .None.
+fn setting_checked(name: str, given: str) -> Option<str> {
+    let t = given.trim()
+    if scale_of(name) is .Some(s) {
+        let x = number_of(t)?
+        let r = s.range()
+        return if x >= r.0 && x <= r.1 { .Some(number_text(x)) } else { .None }
+    }
+    match name {
+        "full_width" => match t { "true" | "on" | "yes" => .Some("true"), "false" | "off" | "no" => .Some("false"), _ => .None }
+        "accent" => if t == "system" || ACCENTS.any(|a| a == t) { .Some(t) } else { .None }
+        "group_by" => if t is "folder" | "created" | "updated" { .Some(t) } else { .None }
+        _ => .Some(t)
+    }
+}
+
+fn Prefs.meta_set(mut p: Prefs, name: str, to: str) {
+    if scale_of(name) is .Some(s) { p.set_scale(s, number_of(to) ?? 1.0); return }
+    match name {
+        "accent" => p.set_word(.Accent, if to == "system" { "" } else { to })
+        "theme" => p.set_word(.Theme, to)
+        "full_width" => p.set_flag(.FullWidth, to == "true")
+        "group_by" => p.set_grouping(match to { "created" => .Created, "updated" => .Updated, _ => .Folder })
+        "meta_model" => p.set_word(.MetaModel, to)
+        "meta_effort" => p.set_word(.MetaEffort, if to == "default" { "" } else { to })
+        _ => {}
+    }
+}
+
+// ---- a call
+
+/// Who's to be answered; `conn` below 0 is the person, who pressed Undo or Redo.
+struct Caller { host: str = "", conn: i64 = -1, id: str = "" }
+
+enum Then {
+    Read
+    /// An ask's run is read, and then the chat that asked.
+    AskLog { host: str, chat: str, about: str }
+    AskChat { about: str, who: str }
+    Did { key: str, label: str, change: Change }
+    Turned { ids: Vec<str>, undo: bool, said: str }
+}
+
+/// A call that waits for hosts to do their part.
+struct Calling { n: u64, by: Caller, left: u64, wrong: str = "", got: str = "", then: Then }
+
+pub fn strings(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if node_at(c, key) is .Some(list) { let it = list; while next_of(mut it) is .Some(x) { out.push(wire.str_of(x)) } }
+    out
+}
+
+fn unbroken(text: str) -> str { std.text.join(text.split_whitespace(), " ") }
+
+fn App.meta_said(mut a: App, by: Caller, text: str, wrong: bool = false) {
+    if by.conn < 0 { if wrong { a.meta.note = text.clone() }; return }
+    a.meta_answer(by.host, by.conn, by.id, "\"result\":{\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}]${if wrong { ",\"isError\":true" } else { "" }}}")
+}
+
+fn App.meta_chats_of(a: App, names: Vec<str>) -> Result<Vec<(str, str)>, str> {
+    let out: Vec<(str, str)> = []
+    for n in names { match a.meta_find(n) { .Ok(x) => out.push(x), .Err(e) => return .Err(e) } }
+    .Ok(out)
+}
+
+fn App.meta_titles(a: App, items: Vec<(str, str)>) -> str {
+    if items.len() > 3 { return words.meta_chats.chats("${items.len()}") }
+    let out: Vec<str> = []
+    for x in items { if a.session_of(x.0, x.1) is .Some(c) { out.push("“${chat_title(c)}”") } }
+    std.text.join(out, ", ")
+}
+
+fn App.meta_call(mut a: App, by: Caller, tool: str, args: str) {
+    let c = std.json.Cursor.new(args)
+    let key = call_key(tool, args)
+    match tool {
+        "layout" | "set_layout" => a.meta_panes(by, key, tool, c)
+        "app_index" => {
+            let part = text_at(c, "section").trim()
+            let .Some(rows) = a.meta_part(part) else { a.meta_said(by, words.meta_prompt.no_part(part, PARTS), true); return }
+            let want = text_at(c, "filter").trim().lower()
+            let kept = [r.clone() for r in rows if want == "" || r.lower().contains(want)]
+            a.meta_said(by, if kept.len() == 0 { words.kube.no_value() } else { tail(std.text.join(kept, "\n"), INDEX_MOST) })
+        }
+        "set_setting" => {
+            let name = text_at(c, "name").trim()
+            if setting_title(name) == "" { a.meta_said(by, words.meta_prompt.no_setting(name), true); return }
+            let given = ""
+            if node_at(c, "value") is .Some(x) { given = if kind_of(x) is .Str { wire.str_of(x) } else { raw_of(x) } }
+            let .Some(to) = setting_checked(name, given) else { a.meta_said(by, words.meta_prompt.bad_value(name, setting_takes(name), given), true); return }
+            let before = a.prefs.meta_get(name)
+            a.prefs.meta_set(name, to)
+            a.keep_prefs()
+            let label = words.meta_actions.setting_changed(setting_title(name), before, to)
+            let id = a.meta.journal.record(key, label, .Setting { name: name.clone(), before, after: to })
+            a.meta.shown = .Setting(name)
+            a.meta_said(by, "${id}: ${label}")
+        }
+        "read_ask" if a.meta.reads_asks => a.meta.asks.push(AskCall { by: by.clone(), read: true })
+        "fill_ask" if a.meta.reads_asks => a.meta.asks.push(AskCall { by: by.clone(), values: if node_at(c, "values") is .Some(x) { raw_of(x) } else { "{}" } })
+        "open_form" | "fill_form" => a.meta_form_call(by, tool, c)
+        "show" => a.meta_show(by, text_at(c, "what").trim(), strings(c, "items"))
+        "highlight_chats" => match a.meta_chats_of(strings(c, "chats")) {
+            .Err(e) => a.meta_said(by, e, true)
+            .Ok(items) => { a.meta.marked = [chat_key(x.0, x.1) for x in items]; a.meta_said(by, words.meta_prompt.highlighted("${items.len()}")) }
+        }
+        "read_chat" => match a.meta_find(text_at(c, "chat")) {
+            .Err(e) => a.meta_said(by, e, true)
+            .Ok(x) => {
+                let size: u64 = if a.session_of(x.0, x.1) is .Some(k) { std.num.max<i64>(k.size, 0).to_u64() } else { 0 }
+                let from = if size > READ_BYTES { size - READ_BYTES } else { 0 }
+                a.meta_ask(by, [(x.0.clone(), wire.Transcript { session: x.1.clone(), offset: .Some(from.to_i64()), limit: .Some(READ_BYTES.to_i64()) }.write())], .Read)
+            }
+        }
+        "rename_chat" => match a.meta_find(text_at(c, "chat")) {
+            .Err(e) => a.meta_said(by, e, true)
+            .Ok(x) => {
+                let before = if a.session_of(x.0, x.1) is .Some(k) { chat_title(k) } else { "" }
+                let after = unbroken(text_at(c, "title"))
+                if after == "" { a.meta_said(by, words.meta_prompt.r#needs("title"), true); return }
+                let label = words.meta_actions.renamed(before, after)
+                a.meta_do(by, .Did { key, label, change: .Rename { host: x.0.clone(), chat: x.1.clone(), before, after } })
+            }
+        }
+        "archive_chats" | "unarchive_chats" => match a.meta_chats_of(strings(c, "chats")) {
+            .Err(e) => a.meta_said(by, e, true)
+            .Ok(all) => {
+                let archived = tool == "archive_chats"
+                // (only those it changes: undone, the rest are left as they were)
+                let items: Vec<(str, str)> = []
+                for x in all { if a.session_of(x.0, x.1) is .Some(k) { if k.archived != archived { items.push(x.clone()) } } }
+                let names = a.meta_titles(items)
+                let label = if archived { words.meta_chats.archived(names) } else { words.meta_chats.unarchived(names) }
+                a.meta_do(by, .Did { key, label, change: .Archive { chats: move items, archived } })
+            }
+        }
+        "move_chats" | "make_group" | "rename_group" | "delete_group" => a.meta_group(by, key, tool, c)
+        "show_groups" => {
+            let names = strings(c, "groups")
+            let to = [if n == words.sidebar.no_group() { "" } else { n.clone() } for n in names]
+            let before = a.prefs.names(.GroupsShown)
+            a.prefs.set_names(.GroupsShown, to)
+            a.keep_prefs()
+            let label = if names.len() == 0 { words.meta_chats.listed_every("group") } else { words.meta_chats.listed(std.text.join(names, ", ")) }
+            let id = a.meta.journal.record(key, label, .Listed { before: move before, after: move to })
+            a.meta_said(by, "${id}: ${label}")
+        }
+        "undo" | "redo" => {
+            let undo = tool == "undo"
+            let named = text_at(c, "action").trim()
+            let at: Option<u64> = .None
+            for i in 0..a.meta.journal.actions.len() {
+                let x = a.meta.journal.actions[i]
+                if named is "last" | "" { if x.undone != undo { at = .Some(i) } } else if x.id == named { at = .Some(i) }
+            }
+            let .Some(i) = at else { a.meta_said(by, words.meta_prompt.no_action(named), true); return }
+            let x = a.meta.journal.actions[i].clone()
+            let whole = undo && flag_at(c, "turn")
+            if !whole && x.undone == undo { a.meta_said(by, if undo { words.meta_prompt.undid(x.label) } else { words.meta_prompt.done_again(x.label) }); return }
+            let ids = [y.id.clone() for y in a.meta.journal.actions if if whole { y.turn == x.turn && !y.undone } else { y.id == x.id }]
+            a.meta_turn(by, ids, undo)
+        }
+        _ => a.meta_said(by, words.meta_prompt.no_tool(tool), true)
+    }
+}
+
+fn App.meta_show(mut a: App, by: Caller, what: str, items: Vec<str>) {
+    let first = if items.len() > 0 { items[0].trim() } else { "" }
+    if what == "button:host" {
+        let .Some(i) = a.hosts.find_index(|h| host_label(h).lower() == first.lower()) else {
+            a.meta_said(by, "No host ${quoted(first)}: they're ${std.text.join([host_label(h) for h in a.hosts], ", ")}.", true)
+            return
+        }
+        a.meta.shown = .OpenHost(a.hosts[i].key.clone())
+    } else if what == "button:trash" {
+        if first == "" { a.meta_said(by, "button:trash needs the chat (items: its id).", true); return }
+        match a.meta_find(first) { .Ok(x) => a.meta.shown = .Trash(x.0, x.1), .Err(e) => { a.meta_said(by, e, true); return } }
+    } else if what.starts_with("button:") {
+        a.meta_said(by, "There's no button ${what[7..what.len]}: they're trash, host (app_index buttons).", true)
+        return
+    } else if what.starts_with("setting:") {
+        let name = what[8..what.len].clone()
+        if setting_title(name) == "" { a.meta_said(by, words.meta_prompt.no_setting(name), true); return }
+        a.meta.shown = .Setting(name)
+    } else if what == "changelog" { a.meta.shown = .Changelog }
+    else { match a.meta_chats_of(items) { .Ok(all) => a.meta.shown = .Chats(all), .Err(e) => { a.meta_said(by, e, true); return } } }
+    a.meta_said(by, words.meta_prompt.shown())
+}
+
+/// Groups, and which chat's in which, are this app's settings.
+fn App.meta_group(mut a: App, by: Caller, key: str, tool: str, c: std.json.Cursor) {
+    let name = unbroken(text_at(c, "name"))
+    let group = unbroken(text_at(c, "group"))
+    if tool != "move_chats" && tool != "make_group" && group == "" { a.meta_said(by, words.meta_prompt.r#needs("group"), true); return }
+    if tool != "move_chats" && tool != "delete_group" && name == "" { a.meta_said(by, words.meta_prompt.r#needs("name"), true); return }
+    let (chats_were, names_were) = (a.prefs.chat_groups(), a.prefs.names(.GroupsMade))
+    let label = ""
+    match tool {
+        "move_chats" => match a.meta_chats_of(strings(c, "chats")) {
+            .Err(e) => { a.meta_said(by, e, true); return }
+            .Ok(items) => {
+                label = words.meta_chats.moved(a.meta_titles(items), if group == "" { words.meta_chats.no_group() } else { words.meta_chats.group_named(group) })
+                for x in items { a.prefs.put_in_group(x.1, group) }
+            }
+        }
+        "make_group" => { label = words.meta_chats.made_group(name); a.prefs.set_name(.GroupsMade, name, true) }
+        "rename_group" => { label = words.meta_chats.renamed_group(group, name); a.prefs.rename_group(group, name) }
+        _ => { label = words.meta_chats.deleted_group(group); let _ = a.prefs.delete_group(group) }
+    }
+    let (chats_now, names_now) = (a.prefs.chat_groups(), a.prefs.names(.GroupsMade))
+    let chats: Vec<Regroup> = []
+    chats_now.for_each { k, _v => if chats_were.get_cloned_str(k) != chats_now.get_cloned_str(k) { chats.push(Regroup { chat: k.clone(), before: chats_were.get_cloned_str(k), after: chats_now.get_cloned_str(k) }) } }
+    chats_were.for_each { k, v => if chats_now.get_cloned_str(k).is_none() { chats.push(Regroup { chat: k.clone(), before: .Some(v.clone()), after: .None }) } }
+    a.keep_prefs()
+    let made = [n.clone() for n in names_now if !names_were.contains(n)]
+    let gone = [n.clone() for n in names_were if !names_now.contains(n)]
+    let id = a.meta.journal.record(key, label, .Groups { chats: move chats, made: move made, gone: move gone })
+    a.meta_said(by, "${id}: ${label}")
+}
+
+/// Those actions undone, the newest first, or done again.
+fn App.meta_turn(mut a: App, by: Caller, ids: Vec<str>, undo: bool) {
+    let asks: Vec<(str, str)> = []
+    let lines: Vec<str> = []
+    let n = ids.len()
+    for k in 0..n {
+        let id = if undo { ids[n - 1 - k].clone() } else { ids[k].clone() }
+        let .Some(i) = a.meta.journal.actions.find_index(|x| x.id == id) else { continue }
+        let x = a.meta.journal.actions[i].clone()
+        if a.meta.journal.reversible(x) is .Some(c) { asks.append_move(a.meta_apply(c, undo)) }
+        lines.push(if undo { words.meta_prompt.undid(x.label) } else { words.meta_prompt.done_again(x.label) })
+    }
+    a.keep_prefs()
+    a.meta_ask(by, asks, .Turned { ids: ids.clone(), undo, said: std.text.join(lines, "\n") })
+}
+
+/// The person's own Undo or Redo: Meta's told of it with the next message.
+pub fn App.meta_undo(mut a: App, ids: Vec<str>, undo: bool) { a.meta.note = ""; a.meta_turn(Caller {}, ids, undo) }
+
+/// A change put back or made: what the app has at once, and what's to be asked of hosts.
+fn App.meta_apply(mut a: App, c: Change, undo: bool) -> Vec<(str, str)> {
+    let asks: Vec<(str, str)> = []
+    match c {
+        .Setting { name, before, after } => a.prefs.meta_set(name, if undo { before } else { after })
+        .Groups { chats, made, gone } => {
+            for x in chats { if (if undo { x.before.clone() } else { x.after.clone() }) is .Some(g) { a.prefs.put_in_group(x.chat, g) } else { a.prefs.forget_group(x.chat) } }
+            for n in made { a.prefs.set_name(.GroupsMade, n, !undo) }
+            for n in gone { a.prefs.set_name(.GroupsMade, n, undo) }
+        }
+        .Listed { before, after } => a.prefs.set_names(.GroupsShown, if undo { before.clone() } else { after.clone() })
+        .Layout { before, after } => a.meta_lay(if undo { before } else { after })
+        .Preview { before, after } => a.preview_put(if undo { before } else { after })
+        .Theme { host, name, before, after } => asks.push((host.clone(), theme_put(name, if undo { before.clone() } else { .Some(after.clone()) })))
+        .Rename { host, chat, before, after } => asks.push((host.clone(), wire.Rename { session: chat.clone(), title: .Some(if undo { before.clone() } else { after.clone() }) }.write()))
+        .Archive { chats, archived } => for x in chats {
+            asks.push((x.0.clone(), if archived != undo { wire.Archive { session: x.1.clone() }.write() } else { wire.Unarchive { session: x.1.clone() }.write() }))
+        }
+    }
+    asks
+}
+
+fn App.meta_do(mut a: App, by: Caller, move then: Then) {
+    let asks: Vec<(str, str)> = if then is .Did { change, .. } { a.meta_apply(change, false) } else { [] }
+    a.meta_ask(by, asks, move then)
+}
+
+/// Asks hosts for what a call takes; it's answered once they all have.
+fn App.meta_ask(mut a: App, by: Caller, asks: Vec<(str, str)>, move then: Then) {
+    for x in asks {
+        if !a.there(x.0) {
+            a.meta_said(by, words.meta_prompt.host_away(if a.host_at(x.0) is .Some(i) { host_label(a.hosts[i]) } else { x.0.clone() }), true)
+            return
+        }
+    }
+    a.meta.count += 1
+    let n = a.meta.count
+    a.meta.calls.push(Calling { n, by: by.clone(), left: asks.len(), then: move then })
+    for x in asks { let _ = a.ask(x.0, .Meta, "call ${n}", x.1) }
+    if asks.len() == 0 { a.meta_settled(n) }
+}
+
+/// A host's answer to one of those. True if it was.
+pub fn App.meta_replied(mut a: App, r: Reply) -> bool {
+    if a.setup_replied(r) || a.theme_replied(r) { return true }
+    if !r.tag.starts_with("call ") { return false }
+    let n = try { std.num.parse_i64(r.tag[5..r.tag.len])?.to_u64() } catch { _ => 0 }
+    let .Some(i) = a.meta.calls.find_index(|c| c.n == n) else { return true }
+    if r.op is "err" | "error" | "lost" {
+        let why = if r.error != "" { r.error.clone() } else { text_at(std.json.Cursor.new(r.body), "error") }
+        a.meta.calls[i].wrong = why
+    } else if a.meta.calls[i].then is .Read | .AskChat { .. } { a.meta.calls[i].got = conversation_of(r.body) }
+    else if a.meta.calls[i].then is .AskLog { .. } { a.meta.calls[i].got = run_log(r.body) }
+    a.meta.calls[i].left -= 1
+    if a.meta.calls[i].left == 0 { a.meta_settled(n) }
+    true
+}
+
+fn App.meta_settled(mut a: App, n: u64) {
+    let .Some(i) = a.meta.calls.find_index(|c| c.n == n) else { return }
+    let .Some(call) = a.meta.calls.try_remove(i) else { return }
+    let Calling { by, wrong, got, then, .. } = move call
+    match move then {
+        .Read => if wrong != "" { a.meta_said(by, words.meta_prompt.chat_unread(wrong), true) } else { a.meta_said(by, tail(got, READ_MOST)) }
+        .AskLog { host, chat, about } => {
+            let log = if wrong != "" { "(its run's log couldn't be read: ${wrong})" } else { got }
+            a.meta_ask_chat(by, host, chat, "${about}\n<run_log>\n${log}\n</run_log>", "(the asking Bot's chat")
+        }
+        .AskChat { about, who } => a.meta_said(by, "${about}\n${if wrong != "" { "${who} couldn't be read: ${wrong})" } else { tail(got, READ_MOST) }}")
+        .Did { key, label, change } => {
+            if wrong != "" { a.meta_said(by, wrong, true); return }
+            let id = a.meta.journal.record(key, label, move change)
+            a.meta_said(by, "${id}: ${label}")
+        }
+        .Turned { ids, undo, said } => {
+            if wrong != "" { a.meta_said(by, if undo { words.meta_actions.couldnt_undo("${said}: ${wrong}") } else { words.meta_actions.couldnt_redo(said, wrong) }, true); return }
+            for k in 0..a.meta.journal.actions.len() {
+                if !ids.contains(a.meta.journal.actions[k].id) { continue }
+                a.meta.journal.actions[k].undone = undo
+                let x = a.meta.journal.actions[k].clone()
+                if x.change is .Theme { .. } { a.themes_new() }
+                if by.conn < 0 { a.meta.journal.told.push("(The user ${if undo { "undid" } else { "redid" }} your action ${x.id}: ${x.label}.)") }
+            }
+            a.meta_said(by, said)
+        }
+    }
+}
+
+/// A chat as it reads it: what was said and replied, a line for each call.
+fn conversation_of(body: str) -> str {
+    let c = std.json.Cursor.new(body)
+    let from = size_at(c, "offset")
+    let t = Talk { start: from, cut: from > 0 }
+    t.page(bytes_of(c).view_of())
+    t.ready(false)
+    let out: Vec<str> = []
+    for p in t.pieces {
+        match p.sort { .User | .Start | .From => out.push("User: ${p.text}"), .Reply => out.push("Assistant: ${p.text}"), .Call => out.push("[${t.calls[p.n].name}]"), _ => {} }
+    }
+    std.text.join(out, "\n\n")
+}

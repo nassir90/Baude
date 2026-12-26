@@ -1,0 +1,232 @@
+/// Baude's copy by its key, for keys made while running and numbers grouped as the Rust host writes them:
+/// `say("kube.no_kubeconfig")`, `say_with("mesh.n_hosts", [("n", num(3))])`. (A key known as it's written is `words.group.key(…)`.)
+/// Messages are MessageFormat 2's part the copy uses: text with `{$$name}` or `{$$n :number}` (its thousands grouped),
+/// `\` before a character that's to be itself, or `.input {$$n :number}` and `.match $$n` with its variants.
+namespace daemon.copy
+
+pub struct Message { pub key: str, pub text: str }
+
+/// What a message is said with.
+pub enum Arg { Text { value: str }, Int { value: i64 }, Float { value: f64 }, Flag { value: bool }, Nothing }
+
+pub fn text(s: str) -> Arg { .Text { value: s.clone() } }
+pub fn num(n: i64) -> Arg { .Int { value: n } }
+pub fn count(n: u64) -> Arg { .Int { value: std.num.min<u64>(n, 9223372036854775807).to_i64() } }
+
+/// Any JSON as an argument.
+pub fn json(v: std.json.Value) -> Arg {
+    match v {
+        .Null => .Nothing,
+        .Bool { value } => .Flag { value },
+        .Str { value } => .Text { value: value.clone() },
+        .Number { .. } => if v.as_i64() is .Some(n) { .Int { value: n } } else { .Float { value: v.as_f64() ?? 0.0 } },
+        .List { .. } | .Object { .. } => .Text { value: v.encode() },
+    }
+}
+
+/// As text: a text as it is, a number as JSON writes it, a flag as true or false, nothing as null.
+pub fn plain(a: Arg) -> str {
+    match a {
+        .Text { value } => value.clone(),
+        .Int { value } => "$value",
+        .Float { value } => daemon.js.f(value).encode(),
+        .Flag { value } => if value { "true" } else { "false" },
+        .Nothing => "null",
+    }
+}
+
+/// With its thousands apart, and at most three places after the point; 0 for what's no number.
+pub fn number(a: Arg) -> str {
+    match a {
+        .Int { value } => grouped("$value"),
+        .Float { value } => {
+            let fixed = fixed3(value)
+            let dot = fixed.find(".") ?? fixed.len
+            let out = "${grouped(fixed[0..dot])}${fixed[dot..fixed.len]}"
+            while out.ends_with("0") { out = out[0..out.len - 1].clone() }
+            if out.ends_with(".") { out = out[0..out.len - 1].clone() }
+            out
+        }
+        .Text { .. } | .Flag { .. } | .Nothing => "0",
+    }
+}
+
+fn grouped(digits: str) -> str {
+    let from: u64 = if digits.starts_with("-") { 1 } else { 0 }
+    let out = digits[0..from].clone()
+    for i in from..digits.len {
+        if i > from && (digits.len - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+fn message(key: str) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = MESSAGES.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let at: view str = MESSAGES[mid].key
+        if at == key { return .Some(mid) }
+        if at < key { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+/// Is there such a message?
+pub fn has(key: str) -> bool { message(key).is_some() }
+
+/// What the message says; a key that isn't there is said as itself.
+pub fn say(key: str) -> str { say_with(key, []) }
+
+/// What the message says with these put in it.
+pub fn say_with(key: str, args: [(str, Arg)]) -> str {
+    let .Some(at) = message(key) else { return key.clone() }
+    said(MESSAGES[at].text, args) ?? key.clone()
+}
+
+fn arg_of(args: [(str, Arg)], name: str) -> Arg {
+    for a in args { if a.0 == name { return a.1.clone() } }
+    .Nothing
+}
+
+fn blanks(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len && (s.byte(i) == ' ' || s.byte(i) == '\n' || s.byte(i) == '\t' || s.byte(i) == '\r') { i += 1 }
+    i
+}
+
+/// Is `what` written at `at`? (which may be in the middle of a character)
+fn follows(s: str, at: u64, what: str) -> bool {
+    if at + what.len > s.len { return false }
+    for i in 0..what.len { if s.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+fn name_end(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { break }
+        i += 1
+    }
+    i
+}
+
+/// `{$$name :function}` at `at`: the name, its function and where it ends.
+fn placed(s: str, at: u64) -> Option<(str, str, u64)> {
+    let i = blanks(s, at + 1)
+    if i >= s.len || s.byte(i) != '$' { return .None }
+    let e = name_end(s, i + 1)
+    let name = s[i + 1..e].clone()
+    let function = ""
+    i = blanks(s, e)
+    if i < s.len && s.byte(i) == ':' {
+        e = name_end(s, i + 1)
+        function = s[i + 1..e].clone()
+        i = blanks(s, e)
+    }
+    if i >= s.len || s.byte(i) != '}' { return .None }
+    .Some((name, function, i + 1))
+}
+
+/// A pattern said, and where it ends: at `}}` when it's in braces.
+fn pattern(s: str, at: u64, quoted: bool, numbers: Vec<str>, args: [(str, Arg)]) -> Option<(str, u64)> {
+    let out = ""
+    let i = at
+    let from = at
+    while i < s.len {
+        let c = s.byte(i)
+        if c == '\\' {
+            out.push(s[from..i])
+            from = i + 1
+            i += 2
+        } else if quoted && follows(s, i, "}}") {
+            break
+        } else if c == '{' {
+            out.push(s[from..i])
+            let (name, function, end) = placed(s, i)?
+            let v = arg_of(args, name)
+            out.push(if function == "number" || numbers.contains(name) { number(v) } else { plain(v) })
+            i = end
+            from = end
+        } else { i += 1 }
+    }
+    let end = std.num.min<u64>(i, s.len)
+    if from < end { out.push(s[from..end]) }
+    .Some((out, end))
+}
+
+/// How well a variant's key fits: 0 the value itself, 1 its one or other, 2 anything.
+fn rank(numeric: bool, key: str, v: Arg) -> Option<u8> {
+    if key == "*" { return .Some(2) }
+    if !numeric { return if key == plain(v) { .Some(0) } else { .None } }
+    let n: Option<f64> = match v { .Int { value } => .Some(value.to_f64()), .Float { value } => .Some(value), .Text { .. } | .Flag { .. } | .Nothing => .None }
+    if parsed(key) is .Some(k) { if n is .Some(x) { if x == k { return .Some(0) } } }
+    if key == (if n == .Some(1.0) { "one" } else { "other" }) { .Some(1) } else { .None }
+}
+
+fn said(s: str, args: [(str, Arg)]) -> Option<str> {
+    let numbers: Vec<str> = []
+    let i = blanks(s, 0)
+    if i >= s.len || s.byte(i) != '.' { return .Some(pattern(s, 0, false, numbers, args)?.0) }
+    while follows(s, i, ".input") {
+        let (name, function, end) = placed(s, blanks(s, i + 6))?
+        if function == "number" { numbers.push(name) }
+        i = blanks(s, end)
+    }
+    if follows(s, i, "{{") { return .Some(pattern(s, i + 2, true, numbers, args)?.0) }
+    if !follows(s, i, ".match") { return .None }
+    i = blanks(s, i + 6)
+    let selectors: Vec<str> = []
+    while i < s.len && s.byte(i) == '$' {
+        let e = name_end(s, i + 1)
+        selectors.push(s[i + 1..e].clone())
+        i = blanks(s, e)
+    }
+    let best: Option<Vec<u8>> = .None
+    let out: Option<str> = .None
+    while i < s.len {
+        let ranks: Vec<u8> = []
+        let fits = true
+        let n: u64 = 0
+        while i < s.len && !follows(s, i, "{{") {
+            let from = i
+            let key = ""
+            if s.byte(i) == '|' {
+                let e = s[i + 1..s.len].find("|") ?? s.len
+                if e == s.len { return .None }
+                key = s[i + 1..i + 1 + e].clone()
+                i = i + e + 2
+            } else {
+                while i < s.len && blanks(s, i) == i && !follows(s, i, "{{") { i += 1 }
+                key = s[from..i].clone()
+            }
+            if n < selectors.len() {
+                if rank(numbers.contains(selectors[n]), key, arg_of(args, selectors[n])) is .Some(r) { ranks.push(r) } else { fits = false }
+            }
+            n += 1
+            i = blanks(s, i)
+        }
+        if i >= s.len { return .None }
+        let (words, end) = pattern(s, i + 2, true, numbers, args)?
+        i = blanks(s, end + 2)
+        if !fits { continue }
+        let better = if best is .Some(b) { sooner(ranks, b) } else { true }
+        if better { best = .Some(ranks); out = .Some(words) }
+    }
+    out
+}
+
+fn sooner(a: Vec<u8>, b: Vec<u8>) -> bool {
+    for i in 0..std.num.min<u64>(a.len(), b.len()) { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+fn fixed3(x: f64) -> str {
+    let out = ""
+    std.text.push_f64_ties_even(mut out, x, 3)
+    out
+}
+
+fn parsed(s: str) -> Option<f64> { try { .Some(std.num.parse_f64(s)?) } catch { _ => .None } }

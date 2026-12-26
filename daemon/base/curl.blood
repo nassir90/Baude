@@ -1,0 +1,212 @@
+/// A request by the machine's own curl: all that's asked over https, whose TLS is the system's, and every answer that's
+/// told as it comes. Its address and headers go to it on a pipe of its own (descriptor 3) and the body on its input: never
+/// among its arguments, which everybody on the machine can read. One request a run: redirects are fetch.blood's.
+namespace daemon
+
+const NO_CURL: str = "it's asked over https by curl, which isn't installed here"
+const UNREAD: str = "its answer couldn't be read"
+const TOO_LARGE: str = "its answer is too large"
+/// The most an answer's headers may be.
+const MOST_HEAD: u64 = 262_144
+/// How often it's looked whether the answer's still wanted.
+const LOOK_NS: u64 = 500_000_000
+
+/// Which curl (`exe` "": none), and all of its environment.
+pub struct Curl { pub exe: str = "", pub env: Map<str, str> = Map.new<str, str>() }
+
+/// The system's, else the first on PATH. Of the environment it has only whom to trust, and whose keychain; no proxy's name.
+pub fn curl_here() -> Curl needs { std.sys.Fs, std.sys.Env } {
+    let env = Map.new<str, str>()
+    for k in ["HOME", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"] { if std.sys.Env.var(k) is .Some(v) { env.insert(k.clone(), v) } }
+    let places: Vec<str> = ["/usr/bin", "/bin"]
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") { if p.starts_with("/") { places.push(p.clone()) } }
+    for p in places { if is_file("$p/curl") { return Curl { exe: "$p/curl", env } } }
+    Curl {}
+}
+
+/// Whoever's told of an answer as it comes. One of them false: it's asked no further.
+pub service Told {
+    /// Its status and headers.
+    fn head(answer: Answer) -> bool
+    fn part(bytes: Vec<u8>) -> bool
+    /// Whether it's still wanted.
+    fn wanted() -> bool
+}
+
+/// Nobody: it's given whole, at its end.
+layer Untold(): Told {
+    fn head(answer: Answer) -> bool { true }
+    fn part(bytes: Vec<u8>) -> bool { true }
+    fn wanted() -> bool { true }
+}
+
+struct Unasked { why: str }
+
+/// A value in curl's config.
+priv fn told_curl(v: str) -> str {
+    let out = "\""
+    for i in 0..v.len {
+        let c = v.byte(i)
+        if c == '"' || c == '\\' { out.push("\\") }
+        out.push(v[i..i + 1])
+    }
+    out.push("\"")
+    out
+}
+
+priv fn is_header(name: str, value: str) -> bool {
+    if name == "" { return false }
+    for i in 0..name.len { let c = name.byte(i); if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' && c != '.' { return false } }
+    for i in 0..value.len { let c = value.byte(i); if c < ' ' && c != '\t' || c == 127 { return false } }
+    true
+}
+
+/// What curl's to do, as its config has it.
+fn curl_config(r: Request, url: http.Url, by: Option<Proxy>, no_proxy: str) -> str fails { Unasked } {
+    let ms = "00${r.timeout_ms % 1000}"
+    let time = "${r.timeout_ms / 1000}.${ms[ms.len - 3..ms.len]}"
+    let c = "silent\nshow-error\nno-buffer\ninclude\nsuppress-connect-headers\ngloboff\ntlsv1.2\nheader = \"Expect:\"\n"
+    c.push("proto = \"=${if url.scheme is .Https { "https" } else { "http" }}\"\n")
+    c.push("url = ${told_curl(http.url_text(url))}\nmax-time = \"$time\"\nconnect-timeout = \"$time\"\n")
+    let sends = r.body.len() > 0 || r.method == "POST" || r.method == "PUT" || r.method == "PATCH"
+    if r.method == "HEAD" { c.push("head\n") } else if sends { c.push("request = \"${r.method}\"\ndata-binary = \"@-\"\n") } else if r.method != "GET" { c.push("request = \"${r.method}\"\n") }
+    let (kind, agent) = (false, false)
+    for (name, value) in r.headers {
+        if !is_header(name, value) { fail Unasked { why: "a header that can't be sent" } }
+        let low = std.text.lower(name)
+        if low == "content-length" { continue }
+        if low == "content-type" { kind = true }
+        if low == "user-agent" { agent = true }
+        // (one with nothing in it is said with a semicolon: with a colon it's one to leave out)
+        c.push("header = ${told_curl(if trimmed(value) == "" { "$name;" } else { "$name: $value" })}\n")
+    }
+    // (curl's own word for a body is a form's)
+    if sends && !kind { c.push("header = \"Content-Type:\"\n") }
+    if !agent { c.push("user-agent = \"baude-host\"\n") }
+    let gone: Option<Proxy> = if straight(url.host, no_proxy) { .None } else { by.clone() }
+    if gone is .Some(p) {
+        if p.tls { fail Unasked { why: "a proxy spoken to over https can't be gone by here" } }
+        c.push("noproxy = \"\"\nproxytunnel\nproxy = ${told_curl("http://${p.host}:${p.port}")}\n")
+        if p.auth != "" { c.push("proxy-header = ${told_curl("Proxy-Authorization: Basic ${p.auth}")}\n") }
+    } else { c.push("noproxy = \"*\"\n") }
+    if c.len > MOST_SECRET { fail Unasked { why: "its address and headers are too long to send" } }
+    c
+}
+
+/// One request, its redirect not followed. One with `stream` is told as it comes, but for a redirect.
+fn by_curl(curl: Curl, r: Request, url: http.Url, by: Option<Proxy>, no_proxy: str) -> Answer needs { Away, Told } {
+    if curl.exe == "" { return Answer { failed: NO_CURL } }
+    let config = try { curl_config(r, url, by, no_proxy)? } catch { Unasked { why } => return Answer { failed: why } }
+    let b = try { begin_with([curl.exe.clone(), "-q", "-K", "/dev/fd/3"], curl.env, "", .Taken, true, false, config)? } catch { NotBegun { why } => return Answer { failed: "curl: $why" } }
+    b.end.say_bytes(r.body.view_of())
+    b.end.closing = true
+    let gone = false
+    let a = try { curl_answered(mut b, r, url, by, mut gone)? } catch { e => Answer { failed: os_text(e, "") } }
+    if !gone {
+        let _ = Native.signal(b.pid, 9)
+        let code: i32 = 0
+        while Native.ended(b.pid, mut code) == 0 { std.sys.Clock.sleep(std.time.millis(2)) }
+    }
+    a
+}
+
+/// What's come of it. `gone`: it has ended, and its end was taken.
+priv fn curl_answered(mut b: Begun, r: Request, url: http.Url, by: Option<Proxy>, mut gone: bool) -> Answer needs { Away, Told } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let got: Result<Answer, std.sys.IoError> = try { .Ok(listened(mut b, mut poll, r, url, by, mut gone)?) } catch { e => .Err(e) }
+    b.end.close(mut poll, 1)
+    b.errs.close(mut poll, 2)
+    std.sys.Poll.close(mut poll)?
+    match move got { .Ok(a) => a, .Err(e) => fail e }
+}
+
+priv fn listened(mut b: Begun, mut poll: std.sys.Poller, r: Request, url: http.Url, by: Option<Proxy>, mut gone: bool) -> Answer needs { Away, Told } fails { std.sys.IoError } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let events: Vec<std.sys.PollEvent> = []
+    let before = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    let head: Option<Answer> = .None
+    let telling = false
+    let count: u64 = 0
+    // (curl keeps the time; this is for one that doesn't)
+    let ends = std.sys.Clock.now() + (r.timeout_ms + 2000) * 1_000_000
+    while !b.end.over || !b.errs.over {
+        let now = std.sys.Clock.now()
+        if now >= ends { return Answer { failed: "timed out" } }
+        if !Told.wanted() { return Answer { failed: "it was stopped" } }
+        b.end.ask(mut poll, 1, true)
+        b.errs.ask(mut poll, 2, true)
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if ends - now < LOOK_NS { ends - now } else { LOOK_NS }))?
+        for e in events {
+            if !(e.readable || e.hangup || e.error) { continue }
+            if e.token.raw == 2 { b.errs.take(mut buf) } else { b.end.take(mut buf) }
+        }
+        let came = b.end.all()
+        if came.len() == 0 { continue }
+        if head is .None {
+            before.push_bytes(came.view_of())
+            head = head_in(mut before)
+            let .Some(h) = head else { if before.len() > MOST_HEAD { return Answer { failed: UNREAD } }; continue }
+            came = before.view_of().to_vec()
+            before.clear()
+            telling = r.stream && !redirected(h)
+            if telling { if !Told.head(h) { return Answer { failed: "it was stopped" } } }
+            if came.len() == 0 { continue }
+        }
+        count += came.len()
+        if count > r.most { return Answer { status: (head ?? Answer {}).status, failed: TOO_LARGE } }
+        if telling { if !Told.part(came) { return Answer { failed: "it was stopped" } } } else { body.push_bytes(came.view_of()) }
+    }
+    let code: i32 = 0
+    while Native.ended(b.pid, mut code) == 0 {
+        if std.sys.Clock.now() >= ends { return Answer { failed: "timed out" } }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    gone = true
+    let .Some(a) = head else { return Answer { failed: if code == 0 { UNREAD } else { curl_why(code, std.text.from_utf8_lossy(b.errs.all().view_of()), url, by) } } }
+    if code != 0 { a.failed = curl_why(code, std.text.from_utf8_lossy(b.errs.all().view_of()), url, by) } else { a.body = body.view_of().to_vec() }
+    a
+}
+
+/// An answer's status and headers, taken off what's come once they're whole; what's said on the way to it (100, 103) is passed over.
+fn head_in(mut got: std.bytes.Bytes) -> Option<Answer> {
+    loop {
+        let at = std.bytes.find(got.view_of(), 0, got.len(), b"\r\n\r\n")
+        if at >= got.len() { return .None }
+        let lines = std.text.from_utf8_lossy(got.view_range(0, at)).split("\r\n")
+        got.consume(at + 4)
+        let first = std.text.splitn(lines[0], " ", 3)
+        let a = Answer { status: if first.len() > 1 { std.text.parse_u64(first[1]) ?? 0 } else { 0 } }
+        if a.status >= 100 && a.status < 200 { continue }
+        for i in 1..lines.len() { if place_of(lines[i], ":") is .Some(c) { a.headers.push((lines[i][0..c].clone(), trimmed(lines[i][c + 1..lines[i].len]).to_owned())) } }
+        return .Some(a)
+    }
+}
+
+/// Why curl couldn't, by its code and what it says.
+fn curl_why(code: i32, said: str, url: http.Url, by: Option<Proxy>) -> str {
+    let said = trimmed(said).to_owned()
+    if place_of(said, ") ") is .Some(i) { if said.starts_with("curl: (") { said = said[i + 2..said.len].clone() } }
+    if place_of(said, "\n") is .Some(i) { said = said[0..i].clone() }
+    if said.contains("CONNECT") {
+        let from = said.len
+        while from > 0 && said.byte(from - 1) >= '0' && said.byte(from - 1) <= '9' { from -= 1 }
+        // ("CONNECT tunnel failed, response 407", and older ones' "Received HTTP code 407 from proxy after CONNECT")
+        let told = if from < said.len { said[from..said.len].clone() } else if place_of(said, "HTTP code ") is .Some(i) { said[i + 10..(if i + 13 < said.len { i + 13 } else { said.len })].clone() } else { "" }
+        return "CONNECT proxy failed: proxy server ${if told == "" { "did not respond" } else { "responded $told" }}"
+    }
+    // (newer curls say only that they couldn't connect; at an address of this machine's own that's a refusal)
+    if code == 7 && by is .None && (url.host == "localhost" || url.host == "[::1]" || url.host == "::1" || url.host.starts_with("127.")) {
+        return "Connection refused (os error ${if std.os.macos() { "61" } else { "111" }})"
+    }
+    match code {
+        3 => "its address isn't one"
+        5 => "the proxy, ${if by is .Some(p) { p.host.clone() } else { "" }}, wasn't found"
+        6 => "${url.host} wasn't found"
+        28 => "timed out"
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 80 | 82 | 83 | 90 | 91 | 98 => "it isn't safely who it says: $said"
+        8 | 16 | 18 | 61 | 92 => UNREAD
+        _ => if said == "" { "curl ended ($code)" } else { said }
+    }
+}

@@ -1,0 +1,23 @@
+# page over
+wait 300
+press Foot
+wait 300
+show Haiku
+down
+up
+wait 300
+lack Haiku
+show did nothing
+press Swap
+wait 60
+show Shut
+show Open
+wait 400
+lack Shut
+press Swap
+wait 60
+show Shut
+show Open
+wait 400
+show Shut
+lack Open

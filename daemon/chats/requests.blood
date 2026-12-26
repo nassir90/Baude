@@ -1,0 +1,122 @@
+/// What's asked of a chat: opened, read, stopped, written to.
+namespace daemon.chats
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    asked_for(mut h, who, m)
+    hear(mut h)
+}
+
+/// What it does here; the rest is refused.
+const HERE: Vec<str> = ["agent_policy_set", "always_allow", "archive", "attach", "attach_file", "chat_size", "circumvent", "delete", "detach", "draft_save", "held", "input", "nest", "peek", "persist",
+    "queue", "rename", "resume_cancel", "rotate", "seen", "senders", "set_cwd", "stop", "subagents", "transcript", "trust_folder", "unarchive", "waits_on"]
+
+priv fn asked_for(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    // (what waited for a look as the host was told to end: not answered, so asked again of the next one. An agent started for it now
+    // would be told by nobody to end, and hold the host for all its grace)
+    if h.stopped { return }
+    if m.op == "start" { on_start(mut h, who, m); return }
+    if m.op == "search_chats" { search_chats(mut h, who, m); return }
+    if m.op == "agent_profiles" { on_profiles(mut h, who, m); return }
+    if !HERE.any(|op| op == m.op) { h.no_op(who, m.op); return }
+    let id = daemon.text_at(m.at(), "session")
+    if begins_first(mut h, who, id, m) { return }
+    if plain_of(h, id) is .Some(p) {
+        if ["attach", "transcript", "subagents", "chat_size"].any(|op| op == m.op) { plain_asked(mut h, who, m, p); return }
+        // (what lets go of it, or asks who wrote to it, takes nothing up)
+        if m.op == "detach" { h.detach(id, who.conn); return }
+        if !ready_for(h, "adopt") { prepare(mut h, Beginning { who: who.clone(), m: m.clone(), on: id.clone() }); return }
+        try { plain_taken(mut h, who.conn, p)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    }
+    let .Some(i) = h.chats.at(id) else { h.fail(who, "no session $id"); return }
+    if h.chats.all[i].deleting is .Some(_) { h.fail(who, "session $id is being deleted"); return }
+    if m.op == "detach" { h.chats.unread.retain(|u| u.0 != id || u.1.conn != who.conn) }
+    if (m.op == "circumvent" || m.op == "set_cwd") && !ready_for(h, m.op) { prepare(mut h, Beginning { who: who.clone(), m: m.clone(), on: id.clone() }); return }
+    if reads_first(mut h, who, id, m) || looks_first(mut h, who, id, m) || waits_to_start(mut h, who, id, m) { return }
+    if reading_of(m, h.chats.all[i].meta.senders) is .Some(what) {
+        let _ = h.job("read", .Chats { work: .Read { conn: who.conn, req: who.req.clone(), id: id.clone(), dir: h.dir.clone(), finder: h.chats.all[i].finder(h.dir, claude_home(h)), what: move what } })
+        return
+    }
+    match m.op {
+        "agent_policy_set" => on_policy(mut h, who, id, m),
+        "always_allow" => always_allow(mut h, who, id, m),
+        "archive" => archive(mut h, who, id, true),
+        "attach" => attach(mut h, who, id, m),
+        "attach_file" => attach_file(mut h, who, id, m),
+        "delete" => delete(mut h, who, id),
+        "detach" => {
+            h.detach(id, who.conn)
+            h.chats.all[i].answerers.retain(|c| c != who.conn)
+            h.chats.all[i].touched = h.mono
+            // (its last head has let go of a throwaway: it needn't wait for one to come back)
+            if h.chats.all[i].meta.ephemeral && h.chats.all[i].attached && h.reach(who.conn, id).has(.Write) { h.chats.all[i].meta.grace = .Some(daemon.constants.EPHEMERAL_S.to_f64()) }
+        }
+        "draft_save" => draft_save(mut h, who, id, m),
+        "held" => on_held(mut h, who, id, m),
+        "input" => on_input(mut h, who, id, m),
+        "peek" => on_peek(mut h, who, id),
+        "persist" => { h.chats.all[i].meta.reuse(); change(mut h, who, id, answer("persisted", id)) }
+        "queue" => on_queue(mut h, who, id, m),
+        "resume_cancel" => { h.chats.all[i].meta.resume_at = .None; change(mut h, who, id, answer("resume_cancelled", id)) }
+        "rotate" => on_rotate(mut h, who, id, m),
+        "seen" => on_seen(mut h, who, id, m),
+        "stop" => {
+            end_agent(mut h, id, false, daemon.flag_at(m.at(), "restart"))
+            h.reply_line(who, "{\"op\":\"stopped\",\"session\":${daemon.quoted(id)}}")
+        }
+        "trust_folder" => {
+            let c = m.at()
+            let _ = h.job("trust", .Chats { work: .Trust { conn: who.conn, req: who.req.clone(), id: id.clone(), places: h.accounts.places.clone(), folder: daemon.text_at(c, "folder"), config: daemon.text_at(c, "config"), cwd: h.chats.all[i].meta.cwd.clone() } })
+        }
+        "waits_on" => on_waits(mut h, who, id, m)
+        "unarchive" => archive(mut h, who, id, false),
+        _ => try {
+            if m.op == "nest" { nest(mut h, who, id, m)? } else if m.op == "circumvent" { circumvent(mut h, who, id, m)? } else if m.op == "rename" { rename(mut h, who, id, m)? } else { set_cwd(mut h, who, id, m)? }
+        } catch { No { text, reply, level } => No { text, reply, level }.tell(mut h, who) }
+    }
+}
+
+/// attach: who's told what its agent says from now on.
+priv fn attach(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let writes = h.reach(who.conn, id).has(.Write)
+    // (an environment and tools need Host Write: route.blood has judged it)
+    if daemon.node_at(m.at(), "env") is .Some(env) { h.chats.all[i].environment = environment(env) }
+    h.chats.all[i].allow(daemon.texts_at(m.at(), "always_allow"))
+    // (one that watches it live goes on doing so, attached again)
+    let live = daemon.flag_at(m.at(), "live") || h.watching(id).any(|v| v.0 == who.conn && v.1)
+    h.attach(id, who.conn, live)
+    h.chats.all[i].attached = true
+    // (its owner's app, back: its tools are carried to it from now. Nobody else's app answers in its place)
+    let tools = daemon.flag_at(m.at(), "app_tools")
+    if tools && h.owns(who.conn, id) { daemon.tools.apps_back(mut h, who.conn, id) }
+    let answers = writes && (daemon.opt_flag(m.at(), "answers") ?? true)
+    if answers || !writes || !tools { h.chats.all[i].answerers.retain(|c| c != who.conn) }
+    if answers { h.chats.all[i].answerers.push(who.conn) }
+    let f = daemon.Fields.op("attached")
+    f.raw("session", daemon.core.listed_to(h, who.conn, one_listed(h, h.chats.all[i])))
+    f.raw("asks", "[${std.text.join([a.raw.clone() for a in h.chats.all[i].asks], ",")}]")
+    f.raw_or_null("login", daemon.accounts.login_attached(h, who.conn, id))
+    f.flag("writes", writes)
+    // (a draft is its own operator's alone)
+    f.raw_or_null("draft", if writes { h.chats.all[i].meta.draft_of(h.reader(who.conn)) } else { "" })
+    let queue = if h.chats.all[i].meta.queue is .Some(q) { q.write() } else { "" }
+    f.raw_or_null("queue", if writes { queue } else { "" })
+    h.reply_line(who, f.finish())
+    // (the message it's in the middle of, which its transcript hasn't yet)
+    if live { for m in h.chats.all[i].writing_so_far() { h.send_line(who.conn, claude_line(id, m)) } }
+    daemon.bots.attached(mut h, who.conn, id)
+}
+
+/// Variables for its agent's own: one that isn't a name with a text left out.
+priv fn environment(given: std.json.Cursor) -> Vec<Env> {
+    let out: Vec<Env> = []
+    if !daemon.is_object(given) { return out }
+    let it = given
+    while daemon.next_field(mut it) is .Some(x) {
+        let key = daemon.key_of(x)
+        let .Some(value) = daemon.as_text(x.value) else { continue }
+        if key != "" && !key.contains("=") && !key.contains("\0") && !value.contains("\0") { out.push(Env { key, value }) }
+    }
+    out
+}

@@ -1,7 +1,0 @@
-{
- "id": "790-linked-view",
- "rows": [],
- "feature": "A table or Kubernetes object linked in a reply opens its view",
- "check": "Given a reply that names a running database's table, drawn as a link, when it's clicked, then the window's Databases view opens at the table, on the chat's host: the same as picking the name in the command palette, and the same in Baude and in Record. It does so too after the host's connection was lost and made again; a dialog opened while the table is still looked for keeps the keyboard, and the view opens once it's closed. A table no running database has opens the name's card, which says where it's defined. Given a name's card that lists where it's running in a cluster on this machine, when that row is clicked, then the card closes and the Kubernetes view opens at the object, in the window clicked in. Given either view, when Esc is pressed, then it closes.",
- "gpui": "Driven in Baude: fix-shots linked-view/"
-}

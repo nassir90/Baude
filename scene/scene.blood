@@ -1,0 +1,729 @@
+/// The scene itself: scene.json's models placed and moved, its lights and their colours, its slot's things (presents for chats, their names on
+/// their tags) where the physics has them, the camera and its shots, a press on one; and each frame of it as commands. After Baude's own
+/// (rust/scene/src/render.rs, backdrop.rs).
+namespace scene
+
+/// Which framing: `Home` while the chat's empty, `Inbox` under it, `Chat` once something's said.
+@derive(Copy, Eq)
+pub enum Shot { Home, Inbox, Chat }
+@derive(Copy, Eq)
+pub struct Box { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+/// Glass over the scene: it's blurred inside, round at its corners by `radius`.
+@derive(Copy, Eq)
+pub struct Pane { pub at: Box, pub radius: f32 }
+/// What a present stands for: a chat, a Bot or an ask, `kind` its word in the package ("chat", "bot", "ask").
+@derive(Eq)
+pub struct Item { pub key: str, pub label: str, pub kind: str }
+
+/// Something drawn: a shape, how it looks (`Scene.surfaces`), where, and its copies.
+@derive(Copy)
+struct Draw { shape: Shape, looks: u64, at: math.Mat4, copies: u32, many: u32, node: u64, tag: u32 = 0 }
+
+struct Move { kind: str, speed: f32, amount: f32, of: Vec<u64>, from: Vec<math.Mat4>, about: math.Vec3 }
+struct Lamp { at: math.Vec3, colour: math.Vec3, strength: f32, range: f32, cycle: Vec<math.Vec3>, period: f32, phase: f32 }
+struct Slot { key: str, label: Option<str>, draws: Vec<Draw>, from: Vec<math.Mat4>, body: Option<u64>, at: math.Mat4, tag: u32 = 0 }
+@derive(Copy)
+struct Held { slot: u64, x: f32, y: f32, moved: bool, point: math.Vec3, normal: math.Vec3 }
+
+@derive(Copy)
+struct Camera { pos: math.Vec3, at: math.Vec3, fov: f32, view: math.Mat4, proj: math.Mat4, both: math.Mat4, light: math.Mat4, right: math.Vec3, up: math.Vec3, sun: math.Vec3 }
+
+/// The pictures a frame's drawn into, by number, and how large.
+struct Targets { w: u32 = 0, h: u32 = 0, samples: u32 = 1, plain: u32 = 0, smooth: u32 = 0, depth: u32 = 0, copy: u32 = 0, bloom: Vec<(u32, u32, u32)> = [], blur: Vec<(u32, u32, u32)> = [] }
+
+const WHITE: u32 = 1
+const BLACK: u32 = 2
+const FLAT: u32 = 3
+const SHADOW: u32 = 4
+const BRIGHT: u32 = 5
+const DOWN: u32 = 6
+const UP: u32 = 7
+const LAST: u32 = 8
+/// `UP`, on nothing that's there.
+const SPREAD: u32 = 9
+/// What a corner without them has for a normal, a colour and the rest; and the one copy of what has no copies.
+const PLAIN: u32 = 10
+const ONE: u32 = 11
+const LAMPS: u64 = 8
+
+pub struct Scene {
+    j: std.json.Value
+    light: Light
+    hooks: Map<str, str>
+    font: str = ""
+    copies: bool = false
+    scale: f32
+    ids: u32 = 16
+    surfaces: Vec<Surface> = []
+    /// Its nodes' names, once each.
+    names: Vec<str> = []
+    draws: Vec<Draw> = []
+    moves: Vec<Move> = []
+    lamps: Vec<Lamp> = []
+    kinds: Map<str, Vec<Draw>> = Map.new<str, Vec<Draw>>()
+    slot: std.json.Value = .Null
+    slots: Vec<Slot> = []
+    shown: bool = false
+    physics: Option<Physics> = .None
+    settle: u32 = 0
+    shade: u32
+    /// The shaders made, by their hook and whether for the shadows; and the pipelines, by that and how each draws.
+    shaders: Map<str, u32> = Map.new<str, u32>()
+    pipes: Map<str, u32> = Map.new<str, u32>()
+    targets: Targets = Targets {}
+    cam: Camera
+    shot: Shot = .Home
+    /// The part of the area the shot's framed in: not what's behind the sidebar.
+    pub stage: Option<Box> = .None
+    pub frost: Vec<Pane> = []
+    w: f32 = 1.0
+    h: f32 = 1.0
+    last: Option<f64> = .None
+    frames: u64 = 0
+    held: Option<Held> = .None
+    pub still: bool = false
+    /// Frames since something changed: a still one is done after three.
+    pub drawn: u64 = 0
+    hovered: str = ""
+    /// Commands to come before the next frame's.
+    pub list: List
+}
+
+fn mat4() -> math.Mat4 { math.Mat4.IDENTITY }
+
+/// The scene of a package's `scene.json`, `files` giving its other files by name; what's wrong with it otherwise.
+pub fn Scene.open(json: [u8], files: |str| -> Option<Vec<u8>>, font: str) -> Result<Scene, str> {
+    let j = try { std.json.Value.parse_bytes(json)? } catch { _ => return .Err("its scene.json can't be read") }
+    let shade = std.num.min<u64>(std.num.max<u64>(count(part(j, "shadow"), "size", 1024), 16), 8192).to_u32()
+    let c = Camera { pos: math.Vec3.new(0.0, 2.9, 8.6), at: math.Vec3.new(0.0, 3.1, 0.0), fov: 40.0, view: mat4(), proj: mat4(), both: mat4(), light: mat4(), right: math.Vec3.X, up: math.Vec3.Y, sun: math.Vec3.Y }
+    let s = Scene { light: Light.read(j), hooks: Map.new<str, str>(), scale: std.num.min<f32>(std.num.max<f32>(num(j, "renderScale", 0.75), 0.3), 1.0), shade, cam: c, list: List {}, font: font.clone(), j }
+    s.list.dot(WHITE, 255, 255, 255)
+    s.list.dot(BLACK, 0, 0, 0)
+    s.list.dot(FLAT, 128, 128, 255)
+    s.list.floats(PLAIN, [0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+    s.list.floats(ONE, [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
+    s.list.target(SHADOW, shade, shade, 1, 2)
+    s.list.wide(BRIGHT, "bright", 1, 0); s.list.wide(DOWN, "down", 1, 0); s.list.wide(UP, "up", 1, 8); s.list.wide(SPREAD, "up", 1, 0); s.list.wide(LAST, "last", 3, 0)
+    let shaders_ = part(s.j, "shaders")
+    for name in keys(shaders_) {
+        let .Some(b) = files(text(shaders_, name)) else { return .Err("it has no ${text(shaders_, name)}") }
+        let t = std.text.from_utf8_lossy(b.view_of())
+        if t.contains("sceneColor") { s.copies = true }
+        let _ = s.hooks.insert(name.clone(), t)
+    }
+    if font != "" { if files(font) is .Some(b) { s.list.file(font, b.view_of()) } else { s.font = "" } }
+    let models: Map<str, Model> = Map.new<str, Model>()
+    let first: Map<str, u64> = Map.new<str, u64>()
+    let of = part(s.j, "models")
+    for name in keys(of) {
+        let path = text(of, name)
+        let .Some(b) = files(path) else { return .Err("it has no ${path}") }
+        s.list.file(path, b.view_of())
+        let beside: Vec<str> = []
+        // (a picture beside the model has to come before the commands that draw from it: read into a list of its own)
+        let more = List {}
+        let .Some(m) = Model.read(path, b.view_of(), mut more, mut s.ids, mut beside) else { return .Err("its ${path} can't be read") }
+        for x in beside { if files(x) is .Some(p) { s.list.file(x, p.view_of()) } }
+        s.list.b.push_bytes(more.b.view_of())
+        let _ = first.insert(name.clone(), s.surfaces.len())
+        for x in m.surfaces { s.surfaces.push(x.clone()) }
+        s.surfaces.push(Surface {})
+        let _ = models.insert(name.clone(), move m)
+    }
+    s.place_all(models, first)
+    s.camera(0.0, true)
+    .Ok(move s)
+}
+
+priv fn keys(v: std.json.Value) -> Vec<str> { match v { .Object { keys, .. } => { let out: Vec<str> = []; for i in 0..keys.len() { out.push(keys[i].clone()) }; out }, _ => [] } }
+priv fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(x) { if x.is_array() { for i in 0..x.len() { if x.at_view(i) is .Some(y) { out.push(y.to_owned()) } } } }
+    out
+}
+
+priv fn Scene.bodies(s: Scene) -> Physics { if s.physics is .Some(p) { p.clone() } else { Physics {} } }
+priv fn fours(v: std.json.Value, key: str) -> Option<[f32; 4]> { let n = numbers(v, key); if n.len() >= 4 { .Some([n[0], n[1], n[2], n[3]]) } else { .None } }
+
+priv fn Scene.name_of(mut s: Scene, name: str) -> u64 {
+    if s.names.find_index(|n| n == name) is .Some(i) { return i }
+    s.names.push(name.clone())
+    s.names.len() - 1
+}
+
+priv fn Scene.place_all(mut s: Scene, models: Map<str, Model>, first: Map<str, u64>) {
+    for p in items(s.j, "place") {
+        let from = s.draws.len()
+        for d in s.placed_(models, first, text(p, "model"), stood(p), text(p, "node"), text(p, "hook")) { s.draws.push(d) }
+        for a in items(p, "animate") {
+            let node = text(a, "node")
+            let of: Vec<u64> = []
+            for i in from..s.draws.len() { if node == "" || s.names[s.draws[i].node] == node { of.push(i) } }
+            let about = vec3(a, "pivot") ?? if of.len() > 0 { let d = s.draws[of[0]]; d.at.transform_point3(d.shape.middle()) } else { math.Vec3.ZERO }
+            let was: Vec<math.Mat4> = []
+            for i in of { was.push(s.draws[i].at) }
+            s.moves.push(Move { kind: text(a, "type"), speed: num(a, "speed", 1.0), amount: num(a, "amount", 0.0), of, from: was, about })
+        }
+    }
+    for l in items(s.j, "pointLights") {
+        if s.lamps.len() == LAMPS { break }
+        let cycle = part(l, "cycle")
+        let colours: Vec<math.Vec3> = []
+        for c in names(cycle, "colors") { colours.push(colour(c)) }
+        if colours.len() == 0 && !cycle.is_null() { colours.push(math.Vec3.ONE) }
+        s.lamps.push(Lamp { at: vec3(l, "position") ?? math.Vec3.ZERO, colour: hex(l, "color", "#ffffff"), strength: num(l, "intensity", 1.0), range: num(l, "distance", 5.0), cycle: colours, period: num(cycle, "period", 0.8), phase: num(cycle, "phase", 0.0) })
+    }
+    let ph = part(s.j, "physics")
+    if !ph.is_null() {
+        let hv = part(ph, "hover")
+        s.physics = .Some(Physics {
+            ground: num(ph, "ground", 0.0), pillar: fours(ph, "pillar"), walls: fours(ph, "bounds"), gravity: num(ph, "gravity", 9.8), round: text(ph, "shape") == "ball"
+            hover: if hv.is_null() { .None } else { .Some(Hover { spring: num(hv, "spring", 2.0), damping: num(hv, "damping", 1.6), wander: num(hv, "wander", 0.25), upright: num(hv, "upright", 1.5) }) }
+        })
+    }
+    for o in items(s.j, "slots") {
+        let all = names(o, "variants")
+        let more = part(o, "kinds")
+        for k in keys(more) { for n in names(more, k) { all.push(n.clone()) } }
+        for n in all { let made = s.placed_(models, first, text(o, "model"), mat4(), n, ""); let _ = s.kinds.insert(n.clone(), move made) }
+        s.slot = o.clone()
+    }
+}
+
+/// A model's shapes, stood at `at`: all of it, or only what's under the node `only`, moved to the middle; `hook` for what has none.
+priv fn Scene.placed_(mut s: Scene, models: Map<str, Model>, first: Map<str, u64>, model: str, at: math.Mat4, only: str, hook: str) -> Vec<Draw> {
+    let out: Vec<Draw> = []
+    let .Some(m) = models.get_view(model) else { return out }
+    let base = first.get(model) ?? 0
+    let root: Option<u64> = if only == "" { .None } else { m.node_named(only) }
+    if root is .Some(r) { s.walk(m, base, r, at.mul(m.nodes[r].at.try_inverse() ?? mat4()), hook, mut out, 0) }
+    else if only == "" { for r in m.roots { s.walk(m, base, r, at, hook, mut out, 0) } }
+    out
+}
+priv fn Scene.walk(mut s: Scene, m: Model, base: u64, i: u64, under: math.Mat4, hook: str, mut out: Vec<Draw>, deep: u64) {
+    if i >= m.nodes.len() || deep > 64 { return }
+    let at = under.mul(m.nodes[i].at)
+    if m.nodes[i].mesh is .Some(k) {
+        if k < m.meshes.len() {
+            for (shape, of) in m.meshes[k] {
+                let looks = base + match of { .Some(x) => std.num.min<u64>(x, m.surfaces.len()), .None => m.surfaces.len() }
+                if hook != "" && s.surfaces[looks].hook == "" {
+                    let own = s.surfaces[looks].clone()
+                    own.hook = hook.clone()
+                    s.surfaces.push(move own)
+                    looks = s.surfaces.len() - 1
+                }
+                let node = s.name_of(m.nodes[i].name)
+                out.push(Draw { shape, looks, at, copies: m.nodes[i].copies, many: m.nodes[i].many, node })
+            }
+        }
+    }
+    for c in m.nodes[i].under { s.walk(m, base, c, at, hook, mut out, deep + 1) }
+}
+
+priv fn stood(p: std.json.Value) -> math.Mat4 {
+    let r = numbers(p, "rotation")
+    let q = if r.len() >= 4 { turn(r) } else { math.Quat.from_rotation_y(num(p, "rotationY", 0.0)) }
+    let m = composed(vec3(p, "position") ?? math.Vec3.ZERO, q, vec3(p, "scale") ?? math.Vec3.splat(num(p, "scale", 1.0)))
+    if vec3(p, "offset") is .Some(o) { m.mul(math.Mat4.from_translation(o)) } else { m }
+}
+
+/// A key as a number that's the same every time, as Baude's own has it: a present's look is picked by it.
+fn key_number(key: str) -> u32 { std.hash.crc32(std.bytes.of_str(key)) }
+
+/// The `n`th place through a box, evenly, so each keeps its own as others come and go.
+fn scattered(n: u64, layout: std.json.Value) -> math.Vec3 {
+    let b = numbers(layout, "box")
+    if b.len() < 6 { b = [-3.0, 3.0, 1.0, 5.0, -1.0, 1.0] }
+    let out: Vec<f32> = []
+    for (k, g) in [(0u64, 0.8191725f64), (1, 0.6710436), (2, 0.5497005)] { let x = 0.5 + g * (n + 1).to_f64(); out.push(b[k * 2] + (b[k * 2 + 1] - b[k * 2]) * (x - std.f64.floor(x)).to_f32()) }
+    math.Vec3.new(out[0], out[1], out[2])
+}
+/// The `n`th place in rings about the middle, from the front: x, z and a turn.
+fn ringed(n: u64, layout: std.json.Value) -> (f32, f32, f32) {
+    let (r0, dr, gap) = (num(layout, "r0", 1.75), num(layout, "dr", 0.85), num(layout, "spacing", 0.95))
+    let (left, ring) = (n, 0u64)
+    loop {
+        let r = r0 + dr * ring.to_f32()
+        let span = 3.1415927 * std.num.max<f32>(1.3 - 0.1 * ring.to_f32(), 0.8)
+        let fits = std.num.max<u64>(std.num.max<f32>(r * span / gap, 0.0).to_u64(), 3)
+        if left < fits {
+            let a = 1.5707964 + ((left.to_f32() + 0.5) / fits.to_f32() - 0.5) * span
+            return (std.f32.cos(a) * r, std.f32.sin(a) * r, std.f32.sin(n.to_f32() * 2.3) * 0.4)
+        }
+        left -= fits
+        ring += 1
+    }
+}
+
+/// Whether it has presents, and how many at most.
+pub fn Scene.room(s: Scene) -> u64 { if s.slot.is_null() { 0 } else { count(s.slot, "max", 12) } }
+
+/// What its presents stand for: the first there's room for, each keeping its place as others come and go.
+pub fn Scene.set_items(mut s: Scene, all: Vec<Item>) {
+    if s.slot.is_null() { return }
+    let had = s.slots.clone()
+    let later = s.shown && had.len() > 0
+    let next: Vec<Slot> = []
+    for i in 0..std.num.min<u64>(all.len(), s.room()) {
+        let it = all[i]
+        if next.any(|n| n.key == it.key) { continue }
+        let one = if had.find_index(|h| h.key == it.key) is .Some(k) { let kept = had[k].clone(); let _ = had.remove(k) ?? kept; kept } else { s.stand(it, i, later) }
+        if (one.label ?? "\n") != it.label { one.label = .Some(it.label.clone()); s.name(mut one) }
+        next.push(move one)
+    }
+    let gone: Vec<u64> = []
+    for h in had { s.list.forget(h.tag); if h.body is .Some(b) { gone.push(b) } }
+    gone.sort_by(|a, b| b.cmp(a))
+    for g in gone {
+        if s.physics is .Some(_) { let ph = s.bodies(); let _ = ph.bodies.remove(g) ?? Body.new(math.Vec3.ONE, 1.0); s.physics = .Some(move ph) }
+        for n in mut next { if n.body is .Some(b) { if b > g { n.body = .Some(b - 1) } } }
+    }
+    if s.held is .Some(_) { s.held = .None; if s.physics is .Some(_) { let ph = s.bodies(); ph.pull = .None; s.physics = .Some(move ph) } }
+    s.slots = move next
+    s.shown = true
+    s.drawn = 0
+    s.settle = 270
+}
+
+/// A new present: which of its kind by its key, in the next place there is.
+priv fn Scene.stand(mut s: Scene, it: Item, n: u64, later: bool) -> Slot {
+    let kinds = names(part(s.slot, "kinds"), it.kind)
+    if kinds.len() == 0 { kinds = names(s.slot, "variants") }
+    let hash = key_number(it.key)
+    let variant = if kinds.len() > 0 { kinds[hash.to_u64() % kinds.len()].clone() } else { "" }
+    let draws = s.kinds.get(variant) ?? []
+    let (lo, hi) = (math.Vec3.splat(1000000000.0), math.Vec3.splat(-1000000000.0))
+    for d in draws {
+        if !(s.names[d.node].starts_with("box") || s.names[d.node] == variant || draws.len() == 1) { continue }
+        for c in 0u32..8u32 {
+            let (a, b) = (d.shape.lo, d.shape.hi)
+            let p = d.at.transform_point3(math.Vec3.new(if c & 1 == 0 { a.x } else { b.x }, if c & 2 == 0 { a.y } else { b.y }, if c & 4 == 0 { a.z } else { b.z }))
+            lo = lo.min(p); hi = hi.max(p)
+        }
+    }
+    if lo.x > hi.x { lo = math.Vec3.splat(-0.3); hi = math.Vec3.splat(0.3) }
+    let half = hi.sub(lo).scale(0.5)
+    let back = math.Mat4.from_translation(lo.add(hi).scale(-0.5))
+    let from: Vec<math.Mat4> = []
+    for d in draws { from.push(back.mul(d.at)) }
+    let layout = part(s.slot, "layout")
+    let at: Option<math.Vec3> = if text(layout, "type") == "scatter" { .Some(scattered(n, layout)) } else { .None }
+    let (x, z, turned) = match at { .Some(a) => (a.x, a.z, 0.0f32), .None => ringed(n, layout) }
+    let one = Slot { key: it.key.clone(), label: .None, draws, from, body: .None, at: mat4() }
+    if s.physics is .Some(_) {
+        let ph = s.bodies()
+        let b = Body.new(half, num(s.slot, "mass", 1.0))
+        b.p = math.Vec3.new(x, ph.ground + half.y + if later { 1.6 } else { 0.02 }, z)
+        b.q = math.Quat.from_rotation_y(turned)
+        if at is .Some(a) {
+            // (a floating one's home is its place: a new one rises to it, the first are there)
+            if !(ph.hover is .None) { b.home = .Some(a); b.phase = (hash % 1000).to_f32() / 1000.0; if !later { b.p.y = a.y } }
+            else { b.p.y = a.y }
+        }
+        one.body = .Some(ph.bodies.len())
+        ph.bodies.push(move b)
+        s.physics = .Some(move ph)
+    } else { one.at = math.Mat4.from_translation(math.Vec3.new(x, match at { .Some(a) => a.y, .None => half.y }, z)).mul(math.Mat4.from_rotation_y(turned)) }
+    one
+}
+
+/// Its name on its tag: drawn by the player, who has fonts.
+priv fn Scene.name(mut s: Scene, mut one: Slot) {
+    let t = part(s.slot, "tag")
+    if t.is_null() { return }
+    s.list.forget(one.tag)
+    s.ids += 1
+    one.tag = s.ids
+    s.list.op(6); s.list.u(s.ids); s.list.words(one.label ?? ""); s.list.words(std.json.encode(t)); s.list.words(s.font)
+    let node = text(t, "node")
+    if node == "" { node = "tag" }
+    for d in mut one.draws { if s.names[d.node] == node { d.tag = one.tag } }
+}
+
+// Pressing, and what's under the pointer.
+
+priv fn through(m: math.Mat4, p: math.Vec3) -> math.Vec3 {
+    let v = m.mul_vec4(math.Vec4.new(p.x, p.y, p.z, 1.0))
+    math.Vec3.new(v.x / v.w, v.y / v.w, v.z / v.w)
+}
+/// From the eye through a point of the picture: where from, and which way.
+priv fn Scene.ray(s: Scene, x: f32, y: f32) -> Option<(math.Vec3, math.Vec3)> {
+    let .Some(back) = s.cam.both.try_inverse() else { return .None }
+    let (nx, ny) = (x / s.w * 2.0 - 1.0, 1.0 - y / s.h * 2.0)
+    let near = through(back, math.Vec3.new(nx, ny, -1.0))
+    .Some((near, through(back, math.Vec3.new(nx, ny, 1.0)).sub(near).normalize_or_zero()))
+}
+/// The nearest present there, a little larger than it is, and where on it.
+priv fn Scene.hit(s: Scene, x: f32, y: f32) -> Option<(u64, math.Vec3)> {
+    let .Some(ph) = s.physics else { return .None }
+    let .Some((o, d)) = s.ray(x, y) else { return .None }
+    let best: Option<(f32, u64, math.Vec3)> = .None
+    for i in 0..s.slots.len() {
+        let .Some(k) = s.slots[i].body else { continue }
+        let b = ph.bodies[k]
+        let q = b.q.conjugate()
+        let (lo, ld) = (q.mul_vec3(o.sub(b.p)), q.mul_vec3(d))
+        let (t0, t1): (f32, f32) = (-1000000000.0, 1000000000.0)
+        let hit = true
+        for (from, way, half) in [(lo.x, ld.x, b.half.x), (lo.y, ld.y, b.half.y), (lo.z, ld.z, b.half.z)] {
+            let h = half * 1.15 + 0.05
+            if std.f32.abs(way) < 0.000001 { if std.f32.abs(from) > h { hit = false }; continue }
+            let (a, c) = ((-h - from) / way, (h - from) / way)
+            t0 = std.num.max<f32>(t0, std.num.min<f32>(a, c))
+            t1 = std.num.min<f32>(t1, std.num.max<f32>(a, c))
+        }
+        if hit && t0 <= t1 && t1 > 0.0 && (match best { .Some((t, _, _)) => t0 < t, .None => true }) { best = .Some((t0, i, lo.add(ld.scale(t0)))) }
+    }
+    match best { .Some((_, i, at)) => .Some((i, at)), .None => .None }
+}
+/// The key of the present there; "" for none.
+pub fn Scene.present_at(s: Scene, x: f32, y: f32) -> str { match s.hit(x, y) { .Some((i, _)) => s.slots[i].key.clone(), .None => "" } }
+
+/// The pointer's there now (none: gone from the scene); the present it came to hops. Gives back the one it's on.
+pub fn Scene.hover(mut s: Scene, at: Option<(f32, f32)>) -> str {
+    let key = match at { .Some((x, y)) => s.present_at(x, y), .None => "" }
+    if key != s.hovered {
+        if key != "" && !s.still { let _ = s.kick(key, 1.7, 0.9, true) }
+        s.hovered = key.clone()
+    }
+    key
+}
+/// One tapped jumps.
+pub fn Scene.tap(mut s: Scene, key: str) -> bool { s.kick(key, 2.2, 2.2, false) }
+priv fn Scene.kick(mut s: Scene, key: str, up: f32, floating: f32, turns: bool) -> bool {
+    let .Some(i) = s.slots.find_index(|x| x.key == key) else { return false }
+    let .Some(b) = s.slots[i].body else { return false }
+    if s.physics is .None { return false }
+    let ph = s.bodies()
+    if ph.bodies[b].home is .Some(_) { ph.bodies[b].v.y += floating }
+    else {
+        ph.bodies[b].v.y += up
+        // (its tag still to the front)
+        if turns { ph.bodies[b].w.y += if key_number(key) % 2 == 1 { 1.0 } else { -1.0 } }
+    }
+    ph.bodies[b].wake()
+    s.physics = .Some(move ph)
+    s.drawn = 0
+    true
+}
+
+/// A press: the present there is held on a string from that point of it, pulled about in the plane that faces the camera.
+pub fn Scene.press(mut s: Scene, x: f32, y: f32) -> bool {
+    s.held = .None
+    let .Some((slot, local)) = s.hit(x, y) else { return false }
+    let .Some(body) = s.slots[slot].body else { return false }
+    let ph = s.bodies()
+    let point = ph.bodies[body].world(local)
+    ph.bodies[body].wake()
+    ph.pull = .Some(Pull { body, local, to: point })
+    s.physics = .Some(move ph)
+    let n = s.cam.pos.sub(point)
+    n.y = 0.0
+    s.held = .Some(Held { slot, x, y, moved: false, point, normal: n.normalize_or_zero() })
+    s.drawn = 0
+    true
+}
+pub fn Scene.drag(mut s: Scene, x: f32, y: f32) {
+    let .Some(h) = s.held else { return }
+    if !h.moved && (x - h.x) * (x - h.x) + (y - h.y) * (y - h.y) < 36.0 { return }
+    h.moved = true
+    s.held = .Some(h)
+    let .Some((o, d)) = s.ray(x, y) else { return }
+    let across = d.dot(h.normal)
+    if std.f32.abs(across) < 0.00001 { return }
+    let at = o.add(d.scale(h.point.sub(o).dot(h.normal) / across))
+    let ph = s.bodies()
+    if ph.pull is .Some(p) { ph.pull = .Some(Pull { body: p.body, local: p.local, to: math.Vec3.new(at.x, std.num.max<f32>(at.y, ph.ground + 0.04), at.z) }) }
+    s.physics = .Some(move ph)
+    s.drawn = 0
+}
+/// Let go: one that wasn't moved is tapped, and its key given back.
+pub fn Scene.release(mut s: Scene, cancel: bool) -> str {
+    let .Some(h) = s.held else { return "" }
+    s.held = .None
+    if s.physics is .Some(_) { let ph = s.bodies(); ph.pull = .None; s.physics = .Some(move ph) }
+    if cancel || h.moved || h.slot >= s.slots.len() { return "" }
+    let key = s.slots[h.slot].key.clone()
+    let _ = s.tap(key)
+    key
+}
+pub fn Scene.holds(s: Scene) -> bool { !(s.held is .None) }
+pub fn Scene.set_still(mut s: Scene, still: bool) { if s.still != still { s.still = still; s.drawn = 0 } }
+/// Whether there's another frame to draw: a still scene's done after three.
+pub fn Scene.wants(s: Scene) -> bool { !s.still || s.drawn < 3 || s.holds() }
+/// Where a present is in the picture, for a test: its middle.
+pub fn Scene.where_is(s: Scene, key: str) -> Option<(f32, f32)> {
+    let .Some(i) = s.slots.find_index(|x| x.key == key) else { return .None }
+    let .Some(b) = s.slots[i].body else { return .None }
+    let .Some(ph) = s.physics else { return .None }
+    let p = through(s.cam.both, ph.bodies[b].p)
+    .Some(((p.x + 1.0) / 2.0 * s.w, (1.0 - p.y) / 2.0 * s.h))
+}
+
+// Each frame.
+
+/// The commands for a frame `w` by `h` points at `now` seconds, from `shot`; `dense`: pixels to a point. Drawn at the theme's own scale of that.
+pub fn Scene.frame(mut s: Scene, w: f32, h: f32, dense: f32, now: f64, shot: Shot) -> List {
+    s.w = std.num.max<f32>(w, 1.0)
+    s.h = std.num.max<f32>(h, 1.0)
+    let (rw, rh) = (std.num.max<u32>((s.w * dense * s.scale).to_u32(), 1), std.num.max<u32>((s.h * dense * s.scale).to_u32(), 1))
+    if s.targets.w != rw || s.targets.h != rh { s.sized(rw, rh) }
+    let dt: f32 = if s.last is .Some(was) { std.num.min<f64>(std.num.max<f64>(now - was, 0.0), 1.0 / 15.0).to_f32() } else { 0.0 }
+    let jump = s.last is .None
+    s.last = .Some(now)
+    if s.shot != shot { s.drawn = 0 }
+    s.shot = shot
+    let t = if s.still { num(s.j, "stillTime", 4.0) } else { now.to_f32() }
+    let busy = false
+    if s.physics is .Some(_) {
+        let ph = s.bodies()
+        busy = ph.moving()
+        ph.face = s.cam.pos
+        if s.settle > 0 { for _ in 0..s.settle { ph.step(1.0 / 60.0) }; s.settle = 0 }
+        else if !s.still || !(ph.pull is .None) { ph.step(if dt > 0.0 { dt } else { 1.0 / 60.0 }) }
+        else if s.drawn < 3 { for _ in 0..90 { ph.step(1.0 / 60.0) } }
+        s.physics = .Some(move ph)
+    }
+    s.camera(dt, jump)
+    s.animate(t)
+    for one in mut s.slots {
+        let m = one.at
+        if one.body is .Some(b) { if s.physics is .Some(ph) { m = ph.bodies[b].matrix() } }
+        for i in 0..one.draws.len() { one.draws[i].at = m.mul(one.from[i]) }
+    }
+    let l = s.list.clone()
+    s.list = List {}
+    l.op(20); l.u(rw); l.u(rh)
+    let block = s.block(t, s.lit(t))
+    let all = s.draws.clone()
+    for one in s.slots { for d in one.draws { all.push(d) } }
+    // (the shadows again every fourth frame while nothing moves)
+    if s.still || s.frames % 4 == 0 || busy { s.shadows(mut l, all, block) }
+    s.frames += 1
+    s.drawn += 1
+    s.surfaces_(mut l, all, block)
+    s.finish(mut l)
+    l.op(26)
+    l
+}
+
+priv fn Scene.sized(mut s: Scene, w: u32, h: u32) {
+    let old = s.targets.clone()
+    for id in [old.plain, old.smooth, old.depth, old.copy] { s.list.forget(id) }
+    for (id, _, _) in old.bloom { s.list.forget(id) }
+    for (id, _, _) in old.blur { s.list.forget(id) }
+    // (four or none is what every graphics card has; a copy of what's behind is taken as it's smoothed)
+    let samples: u32 = if s.copies || count(s.j, "samples", 4) > 1 { 4 } else { 1 }
+    let t = Targets { w, h, samples, plain: s.ids + 1, depth: s.ids + 2 }
+    s.ids += 2
+    s.list.target(t.plain, w, h, 1, 1)
+    s.list.target(t.depth, w, h, samples, 2)
+    if samples > 1 { s.ids += 1; t.smooth = s.ids; s.list.target(t.smooth, w, h, samples, 1) }
+    if s.copies { s.ids += 1; t.copy = s.ids; s.list.target(t.copy, w, h, 1, 1) }
+    for (many, blurred) in [(6u64, false), (4u64, true)] {
+        let (a, b) = (std.num.max<u32>(w / 2, 1), std.num.max<u32>(h / 2, 1))
+        let n: u64 = 0
+        while n < many && a >= 4 && b >= 4 {
+            s.ids += 1
+            s.list.target(s.ids, a, b, 1, 1)
+            if blurred { t.blur.push((s.ids, a, b)) } else { t.bloom.push((s.ids, a, b)) }
+            a = a / 2; b = b / 2; n += 1
+        }
+    }
+    s.targets = move t
+}
+
+/// Where the camera should be for the shot, and how wide it sees.
+priv fn Scene.framing(s: Scene) -> Option<(math.Vec3, math.Vec3, f32)> {
+    let c = part(s.j, "camera")
+    let at = s.staged()
+    let shots = part(c, "shots")
+    let base = part(shots, match s.shot { .Home => "desktop", .Inbox => "inbox", .Chat => "chat" })
+    if base.is_null() && s.shot == .Home { base = part(shots, "home") }
+    if base.is_null() { base = c.clone() }
+    if at.h > at.w { let tall = part(base, "portrait"); if !tall.is_null() { base = move tall } }
+    let .Some(p) = vec3(base, "position") else { return .None }
+    let .Some(a) = vec3(base, "target") else { return .None }
+    .Some((p, a, num(base, "fov", num(c, "fov", 40.0))))
+}
+priv fn Scene.staged(s: Scene) -> Box { s.stage ?? Box { x: 0.0, y: 0.0, w: s.w, h: s.h } }
+
+priv fn Scene.camera(mut s: Scene, dt: f32, jump: bool) {
+    let c = part(s.j, "camera")
+    let cam = s.cam
+    if s.framing() is .Some((pos, at, fov)) {
+        cam.fov = fov
+        let k: f32 = if jump || s.still { 1.0 } else { 1.0 - std.f32.exp(-3.2 * dt) }
+        cam.pos = cam.pos.add(pos.sub(cam.pos).scale(k))
+        cam.at = cam.at.add(at.sub(cam.at).scale(k))
+    }
+    let st = s.staged()
+    let tall = std.num.max<f32>(st.h, 1.0)
+    // (framed in the stage: widened so the scene's width fits a tall one, the picture's middle moved to the stage's)
+    let half = std.f32.tan(cam.fov * 3.1415927 / 360.0) * std.num.max<f32>(num(c, "fitAspect", 1.55) / (std.num.max<f32>(st.w, 1.0) / tall), 1.0) * s.h / tall
+    let f = 1.0 / std.f32.tan(std.num.min<f32>(2.0 * std.f32.atan(half), 2.0943952) / 2.0)
+    let (near, far) = (num(c, "near", 0.1), num(c, "far", 1200.0))
+    let nf = 1.0 / (near - far)
+    cam.view = math.Mat4.look_at_rh(cam.pos, cam.at, math.Vec3.Y)
+    cam.proj = math.Mat4.from_cols(math.Vec4.new(f / (s.w / s.h), 0.0, 0.0, 0.0), math.Vec4.new(0.0, f, 0.0, 0.0)
+        , math.Vec4.new(-((st.x + st.w / 2.0) / s.w * 2.0 - 1.0), -(1.0 - (st.y + st.h / 2.0) / s.h * 2.0), (far + near) * nf, -1.0), math.Vec4.new(0.0, 0.0, 2.0 * far * near * nf, 0.0))
+    cam.both = cam.proj.mul(cam.view)
+    let v = cam.view
+    cam.right = math.Vec3.new(v.x_axis.x, v.y_axis.x, v.z_axis.x)
+    cam.up = math.Vec3.new(v.x_axis.y, v.y_axis.y, v.z_axis.y)
+    let sun = (vec3(part(s.j, "sun"), "direction") ?? math.Vec3.new(-12.0, 18.0, 8.0)).normalize_or_zero()
+    cam.sun = if sun.length_sq() == 0.0 { math.Vec3.Y } else { sun }
+    let shadow = part(s.j, "shadow")
+    let mid = vec3(shadow, "center") ?? math.Vec3.new(0.0, 2.0, 0.0)
+    let e = num(shadow, "extent", 10.0)
+    cam.light = math.Mat4.orthographic_rh_no(-e, e, -e, e, 1.0, 60.0).mul(math.Mat4.look_at_rh(mid.add(cam.sun.scale(30.0)), mid, math.Vec3.Y))
+    s.cam = cam
+}
+
+priv fn about(p: math.Vec3, m: math.Mat4) -> math.Mat4 { math.Mat4.from_translation(p).mul(m).mul(math.Mat4.from_translation(p.scale(-1.0))) }
+priv fn Scene.animate(mut s: Scene, t: f32) {
+    let eye = s.cam.pos
+    for a in s.moves {
+        let p = a.about
+        let wave = std.f32.sin(t * a.speed) * a.amount
+        let m = match a.kind {
+            "faceCamera" => about(p, math.Mat4.from_rotation_y(std.f32.atan2(eye.x - p.x, eye.z - p.z) + wave))
+            "spin" => about(p, math.Mat4.from_rotation_y(t * a.speed))
+            "sway" => about(p, math.Mat4.from_rotation_y(wave))
+            "bob" => math.Mat4.from_translation(math.Vec3.new(0.0, wave, 0.0))
+            "pulse" => about(p, math.Mat4.from_scale(math.Vec3.splat(1.0 + wave)))
+            _ => continue
+        }
+        for k in 0..a.of.len() { s.draws[a.of[k]].at = m.mul(a.from[k]) }
+    }
+}
+
+/// The lamps now: where and how far, and in what light, four numbers each.
+priv fn Scene.lit(s: Scene, t: f32) -> (Vec<f32>, Vec<f32>) {
+    let (places, lights): (Vec<f32>, Vec<f32>) = ([], [])
+    for l in s.lamps {
+        let c = l.colour
+        if l.cycle.len() > 0 {
+            let k = t / l.period + l.phase
+            let step = std.f32.floor(k)
+            let n = l.cycle.len().to_i64()
+            let x = std.num.min<f32>(std.num.max<f32>((k - step - 0.82) / 0.18, 0.0), 1.0)
+            let i = (((step.to_i64() % n) + n) % n).to_u64()
+            let (a, b) = (l.cycle[i], l.cycle[(i + 1) % l.cycle.len()])
+            c = a.add(b.sub(a).scale(x * x * (3.0 - 2.0 * x)))
+        }
+        for x in [l.at.x, l.at.y, l.at.z, l.range] { places.push(x) }
+        for x in [c.x * l.strength, c.y * l.strength, c.z * l.strength, 0.0] { lights.push(x) }
+    }
+    (places, lights)
+}
+
+/// What draws a shape in that look (or its shadow), made the first time.
+priv fn Scene.pipe(mut s: Scene, mut l: List, m: Surface, d: Draw, shadow: bool) -> u32 {
+    let how: u32 = 1
+    if shadow { how += 2 + 32; if !m.both && m.cutoff < 0.0 { how += 4 } }
+    else {
+        if m.deep { how += 2 }
+        if !m.both { how += 4 }
+        if m.added { how += 8 } else if m.blend { how += 16 }
+    }
+    let samples: u32 = if shadow { 1 } else { s.targets.samples }
+    let of = "${shadow} ${m.hook}"
+    let key = "${of} ${how} ${samples}"
+    for k in d.shape.kept { key = "${key} ${k[0]} ${k[1]} ${k[2]} ${k[3]}" }
+    let had = s.pipes.get(key) ?? 0
+    if had != 0 { return had }
+    let by = s.shaders.get(of) ?? 0
+    if by == 0 {
+        s.ids += 1
+        by = s.ids
+        l.op(8); l.u(by); l.u(if shadow { 1 } else { 0 }); l.words(s.hooks.get(m.hook) ?? "")
+        let _ = s.shaders.insert(of, by)
+    }
+    s.ids += 1
+    l.op(9); l.u(s.ids); l.u(by); l.words(""); l.u(if shadow { 0 } else { 1 }); l.u(samples); l.u(how); l.u(5)
+    for i in 0u64..5u64 { l.u(i.to_u32()); for x in d.shape.kept[i] { l.u(x) } }
+    let _ = s.pipes.insert(key, s.ids)
+    s.ids
+}
+
+priv fn Scene.draw(mut s: Scene, mut l: List, d: Draw, shadow: bool) {
+    let m = s.surfaces[d.looks].clone()
+    let by = s.pipe(mut l, m, d, shadow)
+    l.op(23); l.u(by)
+    l.some(own(d.at, m, s.light.foggy).view_of())
+    let skin = or(d.tag, or(m.colour_tex, WHITE))
+    if shadow { l.u(1); l.u(skin) }
+    else {
+        // (what's solid is drawn before there's a copy of it)
+        let behind = if s.copies && (m.blend || m.added) { s.targets.copy } else { BLACK }
+        l.u(6)
+        for id in [skin, or(m.rough_tex, WHITE), or(m.normal_tex, FLAT), or(m.glow_tex, WHITE), behind, SHADOW] { l.u(id) }
+    }
+    for (id, from) in d.shape.corners { l.u(id); l.u(from) }
+    l.u(or(d.copies, ONE)); l.u(0)
+    l.u(d.shape.order); l.u(d.shape.wide); l.u(d.shape.from); l.u(d.shape.count); l.u(std.num.max<u32>(d.many, 1))
+}
+priv fn or(id: u32, other: u32) -> u32 { if id != 0 { id } else { other } }
+
+priv fn Scene.shadows(mut s: Scene, mut l: List, all: Vec<Draw>, block: Vec<f32>) {
+    l.pass(0, 0, SHADOW, 2 + 4, math.Vec3.ZERO)
+    l.block(block.view_of())
+    for d in all {
+        let (shades, clear) = (s.surfaces[d.looks].shades, s.surfaces[d.looks].blend || s.surfaces[d.looks].added || s.surfaces[d.looks].unlit)
+        if shades && !clear { s.draw(mut l, d, true) }
+    }
+    l.done()
+}
+
+/// What's drawn solid, one hook after another; then what's seen through, the farthest first.
+priv fn Scene.surfaces_(mut s: Scene, mut l: List, all: Vec<Draw>, block: Vec<f32>) {
+    let (solid, clear): (Vec<(i64, str, u64)>, Vec<(i64, f32, u64)>) = ([], [])
+    for i in 0..all.len() {
+        let d = all[i]
+        let (order, hook, through_) = (s.surfaces[d.looks].order, s.surfaces[d.looks].hook.clone(), s.surfaces[d.looks].blend || s.surfaces[d.looks].added)
+        if through_ { clear.push((order, d.at.transform_point3(d.shape.middle()).sub(s.cam.pos).length_sq(), i)) } else { solid.push((order, hook, i)) }
+    }
+    solid.sort_by(|a, b| { let o = a.0.cmp(b.0); if o != .Equal { return o }; let h = a.1.cmp(b.1); if h != .Equal { h } else { a.2.cmp(b.2) } })
+    clear.sort_by(|a, b| { let o = a.0.cmp(b.0); if o != .Equal { return o }; if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { a.2.cmp(b.2) } })
+    let t = s.targets.clone()
+    let (into, smoothed) = if t.smooth != 0 { (t.smooth, t.plain) } else { (t.plain, 0u32) }
+    // (what's seen through may show what's behind it bent: that's smoothed into a picture of its own first)
+    let twice = t.copy != 0 && clear.len() > 0
+    l.pass(into, if twice { t.copy } else { smoothed }, t.depth, 1 + 2 + if twice { 4 } else { 0 }, s.light.back)
+    l.block(block.view_of())
+    for (_, _, i) in solid { s.draw(mut l, all[i], false) }
+    if twice { l.done(); l.pass(into, smoothed, t.depth, 8, s.light.back); l.block(block.view_of()) }
+    for (_, _, i) in clear { s.draw(mut l, all[i], false) }
+    l.done()
+}
+
+/// The light that spills over, the glass panes' blur, and all of it into what's shown.
+priv fn Scene.finish(s: Scene, mut l: List) {
+    let (tg, lk) = (s.targets.clone(), s.light)
+    let levels = if lk.bloom > 0.0 { tg.bloom.len() } else { 0 }
+    if levels > 0 {
+        l.over(tg.bloom[0].0, BRIGHT, dots(tg.w, tg.h, lk.threshold).view_of(), [tg.plain], false)
+        for i in 1..levels { let (id, w, h) = tg.bloom[i - 1]; l.over(tg.bloom[i].0, DOWN, dots(w, h).view_of(), [id], false) }
+        for k in 1..levels { let (id, w, h) = tg.bloom[levels - k]; l.over(tg.bloom[levels - k - 1].0, UP, dots(w, h, 0.5 + lk.radius * 1.5).view_of(), [id], true) }
+    }
+    let panes = if tg.blur.len() > 1 { std.num.min<u64>(s.frost.len(), 8) } else { 0 }
+    if panes > 0 {
+        let (from, w, h) = (tg.plain, tg.w, tg.h)
+        for (id, a, b) in tg.blur { l.over(id, DOWN, dots(w, h).view_of(), [from], false); from = id; w = a; h = b }
+        for k in 1..tg.blur.len() { let (id, a, b) = tg.blur[tg.blur.len() - k]; l.over(tg.blur[tg.blur.len() - k - 1].0, SPREAD, dots(a, b, 1.5).view_of(), [id], false) }
+    }
+    let (sx, sy) = (tg.w.to_f32() / s.w, tg.h.to_f32() / s.h)
+    let (at, round): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..panes {
+        let p = s.frost[i]
+        for x in [p.at.x * sx, p.at.y * sy, (p.at.x + p.at.w) * sx, (p.at.y + p.at.h) * sy] { at.push(x) }
+        for x in [p.radius * sx, 0.0, 0.0, 0.0] { round.push(x) }
+    }
+    let b = Block {}
+    b.four([0.0, 0.0, if levels > 0 { lk.bloom / (std.num.max<u64>(levels, 2) - 1).to_f32() * 2.0 } else { 0.0 }, lk.exposure])
+    b.four([panes.to_f32(), 0.0, 0.0, 0.0])
+    b.eight(at.view_of()); b.eight(round.view_of())
+    l.over(SHOWN, LAST, b.n.view_of(), [tg.plain, if levels > 0 { tg.bloom[0].0 } else { BLACK }, if panes > 0 { tg.blur[0].0 } else { BLACK }], false)
+}

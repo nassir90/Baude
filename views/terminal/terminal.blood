@@ -1,0 +1,794 @@
+/// Terminals: each a program on a host, on a connection of its own (`client.App.ask_alone`), its screen kept and drawn here (../../term,
+/// ../../termview). ☰ → Terminal is all of a window's over it, in tabs; one opened beside a chat has a tile. Put away, they go on running.
+namespace views.terminal
+
+pub enum Msg {
+    /// What's done to one: its number, and what.
+    Do(u64, ui.InputEvent)
+    New
+    Tab(kit.TabEv)
+    /// Out of sight, all left running.
+    Hide
+    /// To a window of their own.
+    Out
+    /// The row of keys a finger has: one of them, and Ctrl held for the next.
+    /// From the row of keys: which terminal, and what.
+    Key(u64, ui.KeyIn)
+    Ctrl
+    /// Text's being picked past the edge: on a row.
+    Pull(u64)
+    /// A click of a mouse's wheel goes on in it.
+    Glide(u64)
+    /// It was told a picture wasn't whole yet.
+    Look
+    /// A Bot waits for one, or one glows.
+    Bots
+}
+
+struct Tab {
+    n: u64
+    host: str
+    t: term.Term
+    /// Asked of its host: only once its size is known.
+    asked: bool = false
+    /// Its id there, and what it's called till its program says.
+    id: str = ""
+    named: str = ""
+    /// Drawn somewhere.
+    seen: bool = false
+    /// Its connection, or whatever was to be there, is gone.
+    lost: bool = false
+    /// Another page's, drawn in it (a shell in a container): what it runs, and how that ended.
+    held: bool = false
+    argv: Vec<str> = []
+    ended: Option<i64> = .None
+    /// The folder it started in, and that it was there before the app was last closed: it may still run.
+    cwd: str = ""
+    again: bool = false
+    /// When it was found again, 0 for one that's new.
+    found: u64 = 0
+    /// Its connection went while its program ran.
+    cut: bool = false
+    /// Then its host was asked for it again, and when. What it said till then stays in sight until it's there.
+    back: bool = false
+    tried: u64 = 0
+    /// Why its host isn't there yet, as it says in it.
+    said: str = ""
+    /// When its program last said something.
+    changed: u64 = 0
+    /// Opened for a Bot, out of sight: started all the same.
+    early: bool = false
+    /// A Bot's tools have been at it; the row the line one ran last answers from, past its echo; how much it glows, when that was, and till when it's kept on.
+    bot: bool = false
+    since: Option<u64> = .None
+    glow: f32 = 0.0
+    glowed: u64 = 0
+    lit: u64 = 0
+}
+
+/// What the app keeps once.
+pub struct State {
+    tabs: Vec<Tab> = []
+    made: u64 = 0
+    bots: Bots = Bots {}
+}
+
+/// What one place it's drawn in keeps: its tabs, by number, and the one shown.
+pub struct Seat {
+    tabs: Vec<u64> = []
+    on: u64 = 0
+    strip: kit.Strip = kit.Strip {}
+    /// The view over the window it was last opened for, and whether a tile has been given its first.
+    over: u64 = 0
+    begun: bool = false
+    /// The host the last one was put on.
+    host: str = ""
+    ctrl: bool = false
+    w: f32 = 0.0
+}
+
+/// The page of a window that's only terminals.
+const OUT: str = "out"
+pub fn own_page() -> views.Page { views.Page { area: .Terminal, what: OUT } }
+
+const BAR: f32 = 46.0
+/// One found again that says at once that it ended, ended before.
+const JUST: u64 = 1500
+/// Between two tries to have one back whose connection went.
+const RETRY: u64 = 2000
+const STRIP: f32 = 34.0
+
+/// Menlo on a Mac, DejaVu Sans Mono elsewhere: 0.602 em across each, and as tall as they say.
+fn cells(l: look.Look) -> term.Cells { if l.native { term.Cells { w: 14.667 * 0.6, h: 19.0 } } else if l.mac { term.Cells { w: 16.0 * EM, h: 19.0 } } else { term.Cells { w: 14.667 * EM, h: 18.0 } } }
+const EM: f32 = 0.60205
+fn faces(l: look.Look) -> termview.Faces {
+    termview.Faces { size: if l.mac && !l.native { 16.0 } else { 14.667 }, face: look.TERM, bold: look.TERM_BOLD, italic: look.TERM_ITALIC, bold_italic: look.TERM_BOLD_ITALIC, signs: look.SIGNS_FACE, spare: if l.swaps { 1.0 } else { 0.0 } }
+}
+
+fn tab(s: views.Model, n: u64) -> Option<u64> { s.areas.terminal.tabs.find_index(|x| x.n == n) }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    match move m {
+        .Do(n, ev) => {
+            let .Some(k) = tab(s, n) else { return }
+            let glid = s.areas.terminal.tabs[k].t.glides()
+            // (a browser's page eases a mouse's wheel itself)
+            let .Some(e) = termview.event(ui.InputEvent { mods: s.look.held(ev.mods), ..ev }, s.now() * 1000000, s.look.still || s.kit.pictures.page) else { return }
+            // (Ctrl from the row of keys: with the next letter)
+            if s.seats[i].terminal.ctrl {
+                if e.kind is .Text { text } {
+                    s.seats[i].terminal.ctrl = false
+                    if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
+                    if text.len == 1 { s.areas.terminal.tabs[k].t.press(.Char(text.byte(0).to_u32()), vt.KeyMods { ctrl: true }); sent(mut s, k); return }
+                }
+            }
+            let did = s.areas.terminal.tabs[k].t.apply(move e, s.look.mac)
+            // (a page that has one of them has its own tabs)
+            if s.areas.terminal.tabs[k].held && did is .New | .Close | .Step { .. } | .Nth { .. } { sent(mut s, k); return }
+            match move did {
+                .Copy { text } => s.app.call(.Terminal, "copy", .Copy, text)
+                .Paste => s.app.call(.Terminal, "paste ${n}", .Paste, "")
+                .New => add(mut s, at, "")
+                .Close => end(mut s, at, n)
+                .Step { back } => step(mut s, at, back)
+                .Nth { n } => if n < s.seats[i].terminal.tabs.len() { pick(mut s, at, s.seats[i].terminal.tabs[n]) }
+                _ => {}
+            }
+            sent(mut s, k)
+            if tab(s, n) is .Some(k) { if s.areas.terminal.tabs[k].t.pulls() { cmds.after(std.time.millis(50), .In(at, .Terminal(.Pull(n)))) } }
+            if !glid { if tab(s, n) is .Some(k) { if s.areas.terminal.tabs[k].t.glides() { cmds.after(std.time.millis(8), .In(at, .Terminal(.Glide(n)))) } } }
+        }
+        .Glide(n) => {
+            let .Some(k) = tab(s, n) else { return }
+            if s.areas.terminal.tabs[k].t.gliding(s.now() * 1000000) { cmds.after(std.time.millis(8), .In(at, .Terminal(.Glide(n)))) }
+            let _ = s.areas.terminal.tabs[k].t.look(0)
+        }
+        .Pull(n) => {
+            let .Some(k) = tab(s, n) else { return }
+            if s.areas.terminal.tabs[k].t.pull() { let _ = s.areas.terminal.tabs[k].t.look(0); cmds.after(std.time.millis(50), .In(at, .Terminal(.Pull(n)))) }
+        }
+        .New => add(mut s, at, "")
+        .Tab(ev) => {
+            let ids = s.seats[i].terminal.tabs.clone()
+            let did = s.seats[i].terminal.strip.on(ev, ids, s.seats[i].terminal.w, s.now() * 1000000)
+            match did {
+                .Pick(n) => pick(mut s, at, n)
+                .Shut(n) => end(mut s, at, n)
+                .Move { id, to } => {
+                    s.seats[i].terminal.tabs.retain(|x| x != id)
+                    try { s.seats[i].terminal.tabs.insert(to, id)? } catch { std.NotFound { .. } => { s.seats[i].terminal.tabs.push(id) } }
+                }
+                .Nothing => {}
+            }
+        }
+        .Hide => hide(mut s, at)
+        .Out => out(mut s, at)
+        .Key(n, key) => {
+            let .Some(k) = tab(s, n) else { return }
+            if termview.key_of(key) is .Some(x) { s.areas.terminal.tabs[k].t.press(x, vt.KeyMods { ctrl: s.seats[i].terminal.ctrl }) }
+            s.seats[i].terminal.ctrl = false
+            if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
+            sent(mut s, k)
+        }
+        .Ctrl => { s.seats[i].terminal.ctrl = !s.seats[i].terminal.ctrl; s.touch(.Resources) }
+        .Look => {}
+        .Bots => bots_look(mut s)
+    }
+}
+
+/// A new one at the end of that place's tabs, on `host`, or where the last one was.
+fn add(mut s: views.Model, at: views.At, host: str) {
+    let i = s.seat(at)
+    let on = if host != "" { host.clone() } else { s.seats[i].terminal.host.clone() }
+    if on == "" { on = s.here(at).host.clone() }
+    if on == "" { on = first_host(s) }
+    let h = s.app.host_at(on)
+    if !s.app.there(on) {
+        s.toast(at, words.meta_prompt.host_away(if h is .Some(k) { s.app.hosts[k].name.clone() } else { on.clone() }))
+        if s.seats[i].terminal.tabs.len() == 0 && at.pane == 0 { hide(mut s, at) }
+        return
+    }
+    make(mut s, at, on)
+}
+
+priv fn first_host(s: views.Model) -> str { if s.multiplex || s.app.new_host == "" { client.HERE.clone() } else { s.app.new_host.clone() } }
+
+/// The same, on a host that may be yet to come.
+priv fn make(mut s: views.Model, at: views.At, on: str) {
+    let i = s.seat(at)
+    s.areas.terminal.made += 1
+    let n = s.areas.terminal.made
+    s.areas.terminal.tabs.push(Tab { n, host: on.clone(), t: blank(s) })
+    s.seats[i].terminal.host = on.clone()
+    s.seats[i].terminal.tabs.push(n)
+    pick(mut s, at, n)
+}
+
+/// One that runs `argv` (a shell without) in the folder `cwd`, called `title` till its program says.
+pub fn started_with(mut s: views.Model, at: views.At, cwd: str, title: str, move argv: Vec<str>) { let _ = tab_with(mut s, at, cwd, title, move argv, true) }
+
+/// Its number. Not in `front`, the one that's shown stays.
+fn tab_with(mut s: views.Model, at: views.At, cwd: str, title: str, move argv: Vec<str>, front: bool) -> u64 {
+    let i = s.seat(at)
+    s.areas.terminal.made += 1
+    let n = s.areas.terminal.made
+    let on = first_host(s)
+    s.areas.terminal.tabs.push(Tab { n, host: on.clone(), t: blank(s), argv: move argv, cwd: cwd.clone(), named: title.clone(), early: !front })
+    s.seats[i].terminal.host = move on
+    s.seats[i].terminal.tabs.push(n)
+    s.seats[i].terminal.begun = true
+    if front || s.seats[i].terminal.tabs.len() == 1 { pick(mut s, at, n) }
+    n
+}
+
+/// Its window has none till one's opened in it.
+pub fn none_yet(mut s: views.Model, at: views.At) { let i = s.seat(at); s.seats[i].terminal.begun = true }
+pub fn has_any(s: views.Model) -> bool { s.areas.terminal.tabs.len() > 0 }
+
+/// The terminal's colours: the theme's own ground and ink where it has some.
+fn colours(l: look.Look) -> term.Theme {
+    term.Theme.of(l.dark).on(rgb(l.skin.term), rgb(l.skin.term_ink))
+}
+priv fn rgb(c: Option<ui.Color>) -> Option<vt.Rgb> { if c is .Some(c) { .Some(vt.Rgb { r: ui.linear_to_srgb_u8(c.r), g: ui.linear_to_srgb_u8(c.g), b: ui.linear_to_srgb_u8(c.b) }) } else { .None } }
+priv fn blank(s: views.Model) -> term.Term { term.Term.new(80, 24, cells(s.look), colours(s.look)) }
+
+/// Its host is told to end its program: only left, that would run on there for a while.
+priv fn ended_there(mut s: views.Model, n: u64) { s.app.leave_alone("t${n}", wire.TerminalClose {}.write()) }
+
+fn pick(mut s: views.Model, at: views.At, n: u64) {
+    let i = s.seat(at)
+    s.seats[i].terminal.on = n
+    in_row(mut s, i)
+    keys(mut s, at)
+}
+
+/// The tab in front whole in the row of them, once that has a width.
+priv fn in_row(mut s: views.Model, i: u64) {
+    let (n, w) = (s.seats[i].terminal.on, s.seats[i].terminal.w)
+    let all = s.seats[i].terminal.tabs.len()
+    if w > 0.0 { if s.seats[i].terminal.tabs.find_index(|x| x == n) is .Some(k) { s.seats[i].terminal.strip.show(k, all, w) } }
+}
+
+fn step(mut s: views.Model, at: views.At, back: bool) {
+    let i = s.seat(at)
+    let all = s.seats[i].terminal.tabs.clone()
+    let on = s.seats[i].terminal.on
+    let .Some(k) = all.find_index(|x| x == on) else { return }
+    pick(mut s, at, all[if back { (k + all.len() - 1) % all.len() } else { (k + 1) % all.len() }])
+}
+
+/// Its program is stopped and its tab goes; with the last one, so does what they were in.
+fn end(mut s: views.Model, at: views.At, n: u64) {
+    if tab(s, n) is .Some(k) { ended_there(mut s, n); let _ = s.areas.terminal.tabs.try_remove(k) }
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].terminal.tabs.find_index(|x| x == n) else { return }
+    let _ = s.seats[i].terminal.tabs.try_remove(k)
+    let left = s.seats[i].terminal.tabs.len()
+    if left == 0 {
+        if at.pane == 0 { hide(mut s, at) }
+        else if s.here(at).what == OUT { gone(mut s, at.window) }
+        else { let _ = s.close(at) }
+    } else if s.seats[i].terminal.on == n { pick(mut s, at, s.seats[i].terminal.tabs[std.num.min<u64>(k, left - 1)]) }
+}
+
+/// A window of terminals with none left. (The last of Multiplex's is Multiplex's end.)
+priv fn gone(mut s: views.Model, window: u32) { if !s.close_window(window) && s.multiplex { s.app.out.push(client.Out { kind: .Quit }) } }
+
+/// All that a window has, ended, and the window with them.
+pub fn end_all(mut s: views.Model, window: u32) {
+    for i in 0..s.seats.len() {
+        if s.seats[i].at.window != window { continue }
+        for n in move std.mem.replace(mut s.seats[i].terminal.tabs, []) {
+            ended_there(mut s, n)
+            if tab(s, n) is .Some(k) { let _ = s.areas.terminal.tabs.try_remove(k) }
+        }
+    }
+    gone(mut s, window)
+}
+
+fn hide(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    if s.windows[w].over.len() == 0 { return }
+    if s.windows[w].over[s.windows[w].over.len() - 1].area is .Terminal { let _ = s.shut(at) }
+}
+
+/// The window's tabs go to one of their own.
+fn out(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let all = std.mem.replace(mut s.seats[i].terminal.tabs, [])
+    let (on, host) = (s.seats[i].terminal.on, s.seats[i].terminal.host.clone())
+    hide(mut s, at)
+    let w = s.open_alone(own_page())
+    let k = s.window(views.At { window: w })
+    let to = views.At { window: w, pane: s.windows[k].now() }
+    let j = s.seat(to)
+    for n in all { s.seats[j].terminal.tabs.push(n) }
+    s.seats[j].terminal.on = on
+    s.seats[j].terminal.host = move host
+    s.seats[j].terminal.begun = true
+    keys(mut s, to)
+}
+
+/// The view over a window that's open now, if it's this one's.
+fn view_over(s: views.Model, window: u32) -> Option<u64> { s.windows[s.window(views.At { window })].over.find_index(|o| o.area == .Terminal && o.what == "terminal") }
+
+/// What it's all drawn in, there.
+fn base(s: views.Model, at: views.At) -> ui.Id {
+    if at.pane == 0 { if view_over(s, at.window) is .Some(k) { return views.place_over(s.windows[s.window(at)].over[k]) } }
+    views.place(at, .Terminal)
+}
+fn screen_id(s: views.Model, at: views.At) -> ui.Id { base(s, at).child("round").child("body").child("screen") }
+
+fn keys(mut s: views.Model, at: views.At) { s.focus(at.window, screen_id(s, at)) }
+
+// ---- in another area's page
+
+/// One that runs `argv` on a host, for a page that draws it itself (`embedded`) and ends it (`stop`): its number.
+pub fn start(mut s: views.Model, host: str, move argv: Vec<str>, title: str) -> u64 {
+    s.areas.terminal.made += 1
+    let n = s.areas.terminal.made
+    s.areas.terminal.tabs.push(Tab { n, host: host.clone(), t: term.Term.new(80, 24, cells(s.look), colours(s.look)), held: true, argv: move argv, named: title.clone() })
+    n
+}
+pub fn stop(mut s: views.Model, n: u64) {
+    let .Some(k) = tab(s, n) else { return }
+    ended_there(mut s, n)
+    let _ = s.areas.terminal.tabs.try_remove(k)
+}
+/// Its program's exit status, once it's ended.
+pub fn over_with(s: views.Model, n: u64) -> Option<i64> { if tab(s, n) is .Some(k) { s.areas.terminal.tabs[k].ended } else { .None } }
+/// The node's "screen", `room` large.
+pub fn embedded(s: views.Model, at: views.At, n: u64, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let keys: f32 = if s.look.touch { 48.0 } else { 0.0 }
+    screen(s, at, n, ui.Size { w: room.w, h: std.num.max<f32>(room.h - keys, 0.0) }, mut v)
+    if keys > 0.0 { finger(s, at, n, room.w, keys, mut v) }
+}
+/// For `placed` of the area that draws it: as large as it's drawn, and its program knows whether it has the keys.
+pub fn held(mut s: views.Model, n: u64, id: ui.Id, w: ui.Scene<views.Msg>, now_ns: u64) -> bool {
+    let .Some(k) = tab(s, n) else { return false }
+    let .Some(r) = w.rect_of(id) else { return false }
+    s.areas.terminal.tabs[k].seen = true
+    let news = fitted(mut s, k, r, now_ns)
+    let keys = w.focused() == id
+    if s.areas.terminal.tabs[k].t.focused != keys { s.areas.terminal.tabs[k].t.focus(keys); sent(mut s, k); news = true }
+    news
+}
+
+/// What it has for its program goes there, and what the program put on the clipboard goes on it.
+fn sent(mut s: views.Model, k: u64) {
+    if k >= s.areas.terminal.tabs.len() { return }
+    // (typed before its host is there, it's kept till then)
+    let b = if s.areas.terminal.tabs[k].asked { s.areas.terminal.tabs[k].t.take_out() } else { [] }
+    let tag = "t${s.areas.terminal.tabs[k].n}"
+    if b.len() > 0 { s.app.more_alone(tag, wire.TerminalIn { data: .Some(std.enc.base64_str(b.view_of(), .Standard)) }.write()) }
+    if s.areas.terminal.tabs[k].t.take_copied() is .Some(text) { s.app.call(.Terminal, "copy", .Copy, text) }
+    if s.areas.terminal.tabs[k].seen { let _ = s.areas.terminal.tabs[k].t.look(s.now() * 1000000) }
+}
+
+/// Said in it, where its program would write, and that's the end of it.
+fn say_end(mut s: views.Model, k: u64, text: str) {
+    if s.areas.terminal.tabs[k].t.ended { return }
+    if text != "" { s.areas.terminal.tabs[k].t.feed(std.bytes.of_str("\r\n${text}\r\n")) }
+    s.areas.terminal.tabs[k].t.end()
+    if s.areas.terminal.tabs[k].seen { let _ = s.areas.terminal.tabs[k].t.look(0) }
+}
+
+/// What this area asked for with `s.app.ask(…, .Terminal, tag, …)` or `s.app.call(.Terminal, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if std.text.starts_with(r.tag, "paste ") {
+        let n = try { std.num.parse_u64(r.tag[6..r.tag.len])? } catch { _ => 0 }
+        let .Some(k) = tab(s, n) else { return }
+        if r.op == "err" || r.error != "" { return }
+        let c = std.json.Cursor.new(r.body)
+        s.areas.terminal.tabs[k].t.paste(client.text_at(c, "text"))
+        sent(mut s, k)
+        return
+    }
+    if !std.text.starts_with(r.tag, "t") { return }
+    let n = try { std.num.parse_u64(r.tag[1..r.tag.len])? } catch { _ => { return } }
+    let .Some(k) = tab(s, n) else { return }
+    let c = std.json.Cursor.new(r.body)
+    if r.op == "terminal_out" {
+        let data = wire.TerminalOut.read(c).data
+        let b = try { std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard)? } catch { _ => { return } }
+        s.areas.terminal.tabs[k].t.feed(b.view_of())
+        s.areas.terminal.tabs[k].changed = s.now()
+        sent(mut s, k)
+        if s.areas.terminal.tabs[k].held { s.touch(.Resources) }
+        if s.areas.terminal.tabs[k].seen && s.areas.terminal.tabs[k].t.stale { s.later(views.At {}, 160, .Terminal(.Look), "terminal look") }
+    } else if r.op == "terminal_opened" {
+        let o = wire.TerminalOpened.read(c)
+        if s.areas.terminal.tabs[k].back { rejoined(mut s, k) }
+        s.areas.terminal.tabs[k].id = o.id.clone()
+        s.areas.terminal.tabs[k].named = o.title.clone()
+        s.areas.terminal.tabs[k].cwd = o.cwd.clone()
+        if s.areas.terminal.tabs[k].again { s.areas.terminal.tabs[k].found = s.now() }
+        s.areas.terminal.tabs[k].again = false
+        s.touch(.Terminal)
+    } else if r.op == "terminal_end" {
+        // (what it said last is there to be read; a shell the person left goes)
+        let e = wire.TerminalEnd.read(c)
+        s.areas.terminal.tabs[k].ended = .Some(e.status ?? 0)
+        if s.areas.terminal.tabs[k].held { s.touch(.Resources); say_end(mut s, k, e.said); return }
+        if e.said != "" { say_end(mut s, k, e.said); return }
+        if s.areas.terminal.tabs[k].found != 0 && s.now() < s.areas.terminal.tabs[k].found + JUST { s.areas.terminal.tabs[k].ended = .None; anew(mut s, k); return }
+        // (a Bot's was the last hand at it: it's there to be read till it's closed)
+        if kept_to_read(s.areas.terminal.tabs[k]) { say_end(mut s, k, ""); s.touch(.Terminal); return }
+        for i in 0..s.seats.len() { if s.seats[i].terminal.tabs.contains(n) { let at = s.seats[i].at; end(mut s, at, n); return } }
+        s.app.end_alone(r.tag)
+        let _ = s.areas.terminal.tabs.try_remove(k)
+    } else if r.op == "lost" {
+        s.areas.terminal.tabs[k].cut = true
+        s.areas.terminal.tabs[k].back = false
+        s.areas.terminal.tabs[k].again = false
+        say_end(mut s, k, words.multiplex.host_gone())
+    }
+    // (its host has it no more: what it said last is there to be read)
+    else if (r.error != "" || r.op == "err") && s.areas.terminal.tabs[k].back { s.areas.terminal.tabs[k].again = false }
+    else if (r.error != "" || r.op == "err") && s.areas.terminal.tabs[k].again {
+        anew(mut s, k)
+    } else if r.error != "" || r.op == "err" { say_end(mut s, k, words.multiplex.not_started(r.error)) }
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Terminal)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
+
+// ---- where they are
+
+/// After each step of a window: every terminal in it is as large as it's drawn, and its program knows; one whose place is gone ends, or
+/// goes back over the window it was moved out of. True when there's something new to draw.
+pub fn placed(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>, now_ns: u64) -> bool {
+    let news = false
+    let here = views.At { window }
+    for k in 0..s.areas.terminal.tabs.len() { rejoin(mut s, k) }
+    if view_over(s, window) is .Some(k) {
+        let o = s.windows[s.window(here)].over[k].n
+        let i = s.seat(here)
+        if s.seats[i].terminal.over != o {
+            s.seats[i].terminal.over = o
+            let host = s.windows[s.window(here)].over[k].id.clone()
+            if s.seats[i].terminal.tabs.len() == 0 || host != "" { add(mut s, here, if host != "" { move host } else { s.app.new_host.clone() }) } else { keys(mut s, here) }
+            s.touch(.Terminal)
+            news = true
+        }
+    }
+    let shown: Vec<u64> = []
+    for i in 0..s.seats.len() {
+        let at = s.seats[i].at
+        // A page of it that had nothing kept for it: its first.
+        if at.window == window && at.pane != 0 && !s.seats[i].terminal.begun && s.seats[i].terminal.tabs.len() == 0 && s.here(at).area is .Terminal {
+            s.seats[i].terminal.begun = true
+            let host = s.here(at).host.clone()
+            make(mut s, at, if host != "" { move host } else { first_host(s) })
+            news = true
+        }
+        if at.window != window || s.seats[i].terminal.tabs.len() == 0 { continue }
+        if at.pane == 0 && view_over(s, window) is .None { continue }
+        let n = s.seats[i].terminal.on
+        let .Some(k) = tab(s, n) else { continue }
+        let .Some(r) = w.rect_of(screen_id(s, at)) else { continue }
+        shown.push(n)
+        if s.seats[i].terminal.w != r.w - 6.0 { s.seats[i].terminal.w = r.w - 6.0; in_row(mut s, i); news = true }
+        news = fitted(mut s, k, r, now_ns) || news
+        // (those kept from before are asked for at once, seen or not: their hosts end them if they're left)
+        for m in s.seats[i].terminal.tabs.clone() { if m != n { if tab(s, m) is .Some(x) { if (s.areas.terminal.tabs[x].again || s.areas.terminal.tabs[x].early) && !s.areas.terminal.tabs[x].asked { let _ = fitted(mut s, x, r, now_ns) } } } }
+        // (all of a place's tabs are drawn in the same one, so changing them moves no focus that they'd hear of)
+        let keys = w.focused() == screen_id(s, at) && s.windows[s.window(here)].looked
+        if s.areas.terminal.tabs[k].t.focused != keys { s.areas.terminal.tabs[k].t.focus(keys); sent(mut s, k); news = true }
+    }
+    // (kept from every window's own, so one in another isn't taken for hidden)
+    for i in 0..s.areas.terminal.tabs.len() {
+        let n = s.areas.terminal.tabs[i].n
+        if s.seats.any(|x| x.at.window == window && x.terminal.tabs.contains(n)) {
+            let was = s.areas.terminal.tabs[i].seen
+            s.areas.terminal.tabs[i].seen = shown.contains(n)
+            if was && !s.areas.terminal.tabs[i].seen { s.areas.terminal.tabs[i].t.focus(false); sent(mut s, i) }
+        }
+    }
+    news = homeless(mut s) || news
+    if news { s.touch(.Terminal) }
+    news
+}
+
+fn fitted(mut s: views.Model, k: u64, r: ui.Rect, now_ns: u64) -> bool {
+    let c = cells(s.look)
+    s.areas.terminal.tabs[k].t.cells = c
+    s.areas.terminal.tabs[k].t.recolor(colours(s.look))
+    let (cols, rows) = c.fit(r.w, r.h)
+    let tag = "t${s.areas.terminal.tabs[k].n}"
+    if s.areas.terminal.tabs[k].t.resize(cols, rows) && s.areas.terminal.tabs[k].asked && !s.areas.terminal.tabs[k].t.ended {
+        s.app.more_alone(tag, wire.TerminalResize { columns: cols.to_i64(), rows: rows.to_i64() }.write())
+    }
+    if !s.areas.terminal.tabs[k].asked && (s.areas.terminal.tabs[k].held || waited(mut s, k)) { asks(mut s, k); sent(mut s, k) }
+    let stale = s.areas.terminal.tabs[k].t.stale
+    s.areas.terminal.tabs[k].t.look(now_ns) && stale
+}
+
+/// Whether its host is there. Till it is, what keeps it is said in it.
+priv fn waited(mut s: views.Model, k: u64) -> bool {
+    let host = s.areas.terminal.tabs[k].host.clone()
+    if s.app.there(host) {
+        if s.areas.terminal.tabs[k].said != "" { s.areas.terminal.tabs[k].said = ""; s.areas.terminal.tabs[k].t.feed(std.bytes.of_str("\x1b[H\x1b[2J\x1b[3J")) }
+        return true
+    }
+    let why = if s.app.host_at(host) is .Some(h) { s.app.hosts[h].why.clone() } else { "" }
+    if why == "" || why == s.areas.terminal.tabs[k].said { return false }
+    s.areas.terminal.tabs[k].t.feed(std.bytes.of_str("\x1b[H\x1b[2J${words.multiplex.not_started(why)}\r\n"))
+    s.areas.terminal.tabs[k].said = move why
+    false
+}
+
+/// Its connection went and its host is there again, which keeps what no one's attached to for a while: it's asked for, a try every other second.
+priv fn rejoin(mut s: views.Model, k: u64) {
+    let x = s.areas.terminal.tabs[k]
+    if !x.cut || x.back || x.held || x.id == "" { return }
+    let host = x.host.clone()
+    if !s.app.there(host) { return }
+    if x.tried != 0 && s.now() < x.tried + RETRY { s.later(views.At {}, RETRY, .Terminal(.Look), "terminal back"); return }
+    s.areas.terminal.tabs[k].tried = s.now()
+    s.areas.terminal.tabs[k].back = true
+    s.areas.terminal.tabs[k].again = true
+    s.app.end_alone("t${s.areas.terminal.tabs[k].n}")
+    asks(mut s, k)
+}
+
+/// It's there: all it said comes again, on a clear screen.
+priv fn rejoined(mut s: views.Model, k: u64) {
+    cleared(mut s, k)
+    s.areas.terminal.tabs[k].cut = false
+    s.areas.terminal.tabs[k].back = false
+    s.areas.terminal.tabs[k].ended = .None
+    // (its window may be another size than when it was asked for)
+    s.app.more_alone("t${s.areas.terminal.tabs[k].n}", wire.TerminalResize { columns: s.areas.terminal.tabs[k].t.cols().to_i64(), rows: s.areas.terminal.tabs[k].t.rows().to_i64() }.write())
+}
+
+/// A terminal with nothing in it in its place, as large and with the keys if it had them.
+priv fn cleared(mut s: views.Model, k: u64) {
+    let t = blank(s)
+    let _ = t.resize(s.areas.terminal.tabs[k].t.cols(), s.areas.terminal.tabs[k].t.rows())
+    let focused = s.areas.terminal.tabs[k].t.focused
+    t.focus(focused)
+    s.areas.terminal.tabs[k].t = move t
+}
+
+/// What it ran ended while the app was closed: a new shell where that was.
+priv fn anew(mut s: views.Model, k: u64) {
+    s.app.end_alone("t${s.areas.terminal.tabs[k].n}")
+    cleared(mut s, k)
+    s.areas.terminal.tabs[k].again = false
+    s.areas.terminal.tabs[k].found = 0
+    s.areas.terminal.tabs[k].id = ""
+    s.areas.terminal.tabs[k].named = ""
+    asks(mut s, k)
+    s.touch(.Terminal)
+}
+
+/// Asks its host for it: the one that ran before, if it does still, or a new one.
+priv fn asks(mut s: views.Model, k: u64) {
+    s.areas.terminal.tabs[k].asked = true
+    let x = s.areas.terminal.tabs[k]
+    let title: Option<str> = if x.held || !x.again && x.named != "" { .Some(x.named.clone()) } else { .None }
+    let attach: Option<str> = if x.again { .Some(x.id.clone()) } else { .None }
+    let cwd: Option<str> = if x.cwd != "" { .Some(x.cwd.clone()) } else { .None }
+    let body = wire.Terminal { argv: x.argv.clone(), title: move title, cwd: move cwd, attach: move attach, columns: .Some(x.t.cols().to_i64()), rows: .Some(x.t.rows().to_i64()) }.write()
+    let (host, tag) = (x.host.clone(), "t${x.n}")
+    s.app.ask_alone(host, .Terminal, tag, body)
+}
+
+/// Terminals no place has any more.
+fn homeless(mut s: views.Model) -> bool {
+    let lost: Vec<(u64, str)> = []
+    for x in s.areas.terminal.tabs { let n = x.n; if !x.held && !s.seats.any(|y| y.terminal.tabs.contains(n)) { lost.push((n, x.host.clone())) } }
+    if lost.len() == 0 { return false }
+    for x in lost {
+        let .Some(k) = tab(s, x.0) else { continue }
+        if !s.areas.terminal.tabs[k].lost { ended_there(mut s, x.0); let _ = s.areas.terminal.tabs.try_remove(k); continue }
+        // Its window was closed: it's over the first one again, and shown.
+        s.areas.terminal.tabs[k].lost = false
+        let at = views.At { window: s.windows[0].id }
+        let i = s.seat(at)
+        s.seats[i].terminal.tabs.push(x.0)
+        s.seats[i].terminal.on = x.0
+        s.seats[i].terminal.host = x.1.clone()
+        if view_over(s, at.window) is .None { s.open(at, views.Over { area: .Terminal, kind: .Full, what: "terminal" }) }
+        keys(mut s, at)
+    }
+    true
+}
+
+// ---- drawn
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Terminal(move m)) }
+
+fn host_name(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(h) { s.app.hosts[h].name.clone() } else { host.clone() } }
+
+fn name_of(s: views.Model, x: Tab) -> str { if x.t.title.trim() != "" { x.t.title.clone() } else if x.named != "" { x.named.clone() } else { host_name(s, x.host) } }
+
+fn label(s: views.Model, x: Tab) -> str {
+    let name = name_of(s, x)
+    if x.t.ended { "${name} (${words.multiplex.ended()})" } else { move name }
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    body(s, at, room, page.what != OUT, mut v)
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let at = views.At { window: o.at.window }
+    bar(s, at, ui.Size { w: room.w, h: BAR }, false, mut v)
+    body(s, at, ui.Size { w: room.w, h: room.h - BAR }, false, mut v)
+}
+
+/// The top of a window that's only them.
+pub fn head(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) { bar(s, at, room, true, mut v) }
+
+/// "Terminal", or "Multiplex" in a window of their own, over the host's name, a new tab at the start, and at the end the way out to a window of their own and the ×.
+fn bar(s: views.Model, at: views.At, room: ui.Size, own: bool, mut v: ui.View<views.Msg>) {
+    let l = if own { s.head } else { s.look }
+    let on = if tab(s, s.seats[s.seat(at)].terminal.on) is .Some(k) { host_name(s, s.areas.terminal.tabs[k].host) } else { "" }
+    let inset = s.windows[s.window(at)].inset
+    let narrow = room.w < 560.0
+    v.stack("bar", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        v.col("title", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .Center }) { mut v =>
+            kit.text(l, mut v, "name", if own { words.deps.multiplex() } else { words.multiplex.terminal_menu() }, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+            if on != "" { kit.text(l, mut v, "host", on, 12.0, kit.dim(l)) }
+        }
+        v.row("start", ui.Box { w: .Hug, h: .Fixed(room.h), align: .Center, pad: ui.Insets { left: inset, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            kit.button(l, s.kit, mut v, "new", kit.Button { icon: .TabNew, kind: .Flat, tip: words.browser.new_tab() }, msg(at, .New))
+        }
+        if !own {
+            v.row("end", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, gap: 10.0, pad: ui.Insets { left: room.w - 280.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                // (a page or a phone has the one window)
+                if !s.own_sign_in && !l.touch && !narrow { kit.button(l, s.kit, mut v, "out", kit.Button { label: words.common.move_out(), kind: .Flat }, msg(at, .Out)) }
+                let disc = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.1)), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.15)), radius: 12.0 })
+                v.row("shut", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: disc }) { mut v => kit.icon(l, mut v, "x", .WindowClose, 16.0, kit.ink(l)) }
+                v.describe(0, words.common.close())
+                v.on_click(msg(at, .Hide))
+            }
+        }
+    }
+}
+
+/// The tabs, where there's more than one, and the one that's picked.
+fn body(s: views.Model, at: views.At, room: ui.Size, tile: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let i = s.seat(at)
+    let seat = s.seats[i].terminal
+    let gap: f32 = if tile { 0.0 } else if s.here(at).what == OUT { look.GAP_INSIDE } else { 8.0 }
+    // (what's round it is the frame's, as its bar is: the theme's scene, where there's one)
+    let round = v.style(ui.Style { bg: if tile || views.scene_seen(s, at.window) { .None } else { .Some(l.c.frame) } })
+    let line: f32 = if tile { 0.0 } else { 1.0 }
+    let (w, h) = (room.w - gap * 2.0, room.h - gap)
+    let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border_w: line, border: if tile { .None } else { .Some(kit.solid(l, l.c.borders)) }, clip_children: true })
+    v.col("round", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: round, pad: ui.Insets { left: gap, top: 0.0, right: gap, bottom: gap } }) { mut v =>
+        v.col("body", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: ui.Insets.all(line) }) { mut v =>
+            let many = seat.tabs.len() > 1
+            let strip = if s.multiplex { kit.strip_h(l, STRIP - 6.0) + 6.0 } else { STRIP }
+            let keys: f32 = if l.touch { 48.0 } else { 0.0 }
+            if many {
+                let all: Vec<kit.TabLook> = []
+                for n in seat.tabs { if tab(s, n) is .Some(k) { all.push(kit.TabLook { id: n, name: label(s, s.areas.terminal.tabs[k]) }) } }
+                v.col("tabs", ui.Box { w: .Fixed(w - line * 2.0), h: .Fixed(strip), pad: ui.Insets.all(3.0) }) { mut v =>
+                    kit.tabs(l, s.kit, mut v, "strip", seat.strip, all, seat.on, w - line * 2.0 - 6.0, strip - 6.0, s.now() * 1000000, |ev| msg(at, .Tab(ev.clone())), words.multiplex.close(), .None, s.multiplex)
+                }
+            }
+            screen(s, at, seat.on, ui.Size { w: w - line * 2.0, h: h - line * 2.0 - keys - if many { strip } else { 0.0 } }, mut v)
+            if l.touch { finger(s, at, s.seats[s.seat(at)].terminal.on, w - line * 2.0, keys, mut v) }
+        }
+    }
+}
+
+fn screen(s: views.Model, at: views.At, n: u64, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let found = tab(s, n)
+    let ground = if found is .Some(k) { termview.ground(s.areas.terminal.tabs[k].t) } else { l.c.view_bg_color }
+    let style = v.style(ui.Style { bg: .Some(ground), clip_children: true, caret_ink: kit.shape(.Text) })
+    v.stack("screen", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style }) { mut v =>
+        if found is .Some(k) {
+            termview.paint(s.areas.terminal.tabs[k].t, faces(l), mut v)
+            if s.areas.terminal.tabs[k].t.focused { kit.raw_typing(mut v, termview.caret(s.areas.terminal.tabs[k].t)) }
+            if s.areas.terminal.tabs[k].glow > 0.0 { kit.glow(l, mut v, "glow", ui.Rect { x: 0.0, y: 0.0, w: room.w, h: room.h }, room, ground, s.areas.terminal.tabs[k].glow) }
+        }
+    }
+    kit.raw_box(mut v, "screen", if found is .Some(k) { label(s, s.areas.terminal.tabs[k]) } else { words.multiplex.terminal_menu() }, if found is .Some(k) { s.areas.terminal.tabs[k].t.text() } else { "" })
+    v.on_input { move ev: ui.InputEvent =>
+        let .Some(k) = tab(s, n) else { return .Pass }
+        let .Some(e) = termview.event(ui.InputEvent { mods: l.held(ev.mods), ..ev.clone() }) else { return .Pass }
+        if s.areas.terminal.tabs[k].t.wants(e, l.mac) { .Send(msg(at, .Do(n, move ev))) } else { .Pass }
+    }
+}
+
+/// What a phone's keyboard hasn't.
+fn finger(s: views.Model, at: views.At, n: u64, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ctrl = s.seats[s.seat(at)].terminal.ctrl
+    v.row("keys", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+        let each = std.num.min<f32>((w - 32.0) / 7.0, 72.0)
+        kit.button(l, s.kit, mut v, "esc", kit.Button { label: words.multiplex.key_esc(), kind: .Flat, w: each, pad: 2.0 }, msg(at, .Key(n, .Escape)))
+        kit.button(l, s.kit, mut v, "tab", kit.Button { label: words.multiplex.key_tab(), kind: .Flat, w: each, pad: 2.0 }, msg(at, .Key(n, .Tab)))
+        kit.button(l, s.kit, mut v, "ctrl", kit.Button { label: words.multiplex.key_ctrl(), kind: .Flat, w: each, pad: 2.0, on: ctrl }, msg(at, .Ctrl))
+        kit.button(l, s.kit, mut v, "left", kit.Button { icon: .GoPrevious, kind: .Flat, w: each, tip: words.multiplex.key_left() }, msg(at, .Key(n, .Left)))
+        kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, w: each, tip: words.multiplex.key_up() }, msg(at, .Key(n, .Up)))
+        kit.button(l, s.kit, mut v, "down", kit.Button { icon: .GoDown, kind: .Flat, w: each, tip: words.multiplex.key_down() }, msg(at, .Key(n, .Down)))
+        kit.button(l, s.kit, mut v, "right", kit.Button { icon: .GoNext, kind: .Flat, w: each, tip: words.multiplex.key_right() }, msg(at, .Key(n, .Right)))
+    }
+}
+
+/// What's in a menu it named with `views.menu(at, .Terminal, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it: they go on running, and are there when it's opened again.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    let i = s.seat(views.At { window: o.at.window })
+    if s.seats[i].terminal.over == o.n { s.seats[i].terminal.over = 0 }
+}
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let i = s.seat(at)
+    if !here && page.what == OUT { for n in s.seats[i].terminal.tabs.clone() { if tab(s, n) is .Some(k) { s.areas.terminal.tabs[k].lost = true } } }
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = page.id.len; keys(mut s, at) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if !(p is .Shut) || page.what != OUT { return false }
+    end(mut s, at, s.seats[s.seat(at)].terminal.on)
+    true
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    views.Title { text: if page.what == OUT { words.deps.multiplex() } else { words.multiplex.terminal_menu() }, icon: .UtilitiesTerminal, host: if page.host == "" { "" } else { host_name(s, page.host) } }
+}
+
+/// What this place keeps over a restart, as JSON, and what it was given back: its terminals, but for those whose programs have ended.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    let seat = s.seats[s.seat(at)].terminal
+    let out = "{\"host\":${client.quoted(seat.host)},\"tabs\":["
+    let some = false
+    for n in seat.tabs {
+        let .Some(k) = tab(s, n) else { continue }
+        let x = s.areas.terminal.tabs[k]
+        if x.t.ended && !x.cut { continue }
+        if some { out.push(",") }
+        some = true
+        let title = if x.t.title.trim() != "" { x.t.title.clone() } else { x.named.clone() }
+        out.push("{\"host\":${client.quoted(x.host)},\"id\":${client.quoted(x.id)},\"title\":${client.quoted(title)},\"cwd\":${client.quoted(x.cwd)},\"on\":${n == seat.on}}")
+    }
+    out.push("]}")
+    if some { move out } else { "" }
+}
+
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    let .Some(list) = client.node_at(c, "tabs") else { return }
+    let i = s.seat(at)
+    let all = list
+    while client.next_of(mut all) is .Some(x) {
+        s.areas.terminal.made += 1
+        let n = s.areas.terminal.made
+        let id = client.text_at(x, "id")
+        s.areas.terminal.tabs.push(Tab { n, host: client.text_at(x, "host"), t: blank(s), again: id != "", id: move id, named: client.text_at(x, "title"), cwd: client.text_at(x, "cwd") })
+        s.seats[i].terminal.tabs.push(n)
+        if s.seats[i].terminal.on == 0 || client.flag_at(x, "on") { s.seats[i].terminal.on = n }
+    }
+    s.seats[i].terminal.host = client.text_at(c, "host")
+    s.seats[i].terminal.begun = s.seats[i].terminal.tabs.len() > 0
+}

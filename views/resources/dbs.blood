@@ -1,0 +1,632 @@
+/// The running databases of a host, read only: a schema's tables as a diagram, a card each and a curve for each foreign key, with a small
+/// map; Find lights tables and columns; a table's first rows under it.
+namespace views.resources
+
+/// Something done in the diagram.
+pub enum Db {
+    Server(u64)
+    Base(str)
+    Space(str)
+    /// The table that's selected: its first rows; and those away.
+    Rows
+    RowsShut
+    /// The line over them dragged, and put back.
+    Taller(f32, ui.DragKind)
+    TallAgain
+    /// The rows sideways, by columns.
+    Aside(i64)
+    /// Find's next (true), or the one before.
+    Step(bool)
+    /// In (1), out (−1) or all of it (0).
+    Zoom(i64)
+    /// The pointer: pressed, with how many clicks; moved; let go. And the wheel, which zooms or moves it.
+    Down(f32, f32, u32)
+    Move(f32, f32)
+    Up
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, fine: bool, zooms: bool }
+}
+
+/// A table on it.
+struct DbCard { at: client.CardAt, sub: str, name: str, cols: Vec<DbRow> }
+struct DbRow { name: str, kind: str, kind_w: f32, pk: bool, fk: bool, sure: bool }
+
+enum Held { No, Map, Card { i: u64, x: f32, y: f32, px: f32, py: f32 }, Ground { eye: client.Eye, px: f32, py: f32 } }
+
+struct DbRows { title: str, cols: Vec<str> = [], cells: Vec<Vec<(str, bool)>> = [] }
+
+/// What's read of a host's databases, and how it's looked at.
+struct Diagram {
+    servers: Vec<wire.DbServer> = []
+    bases: Vec<(str, Vec<str>)> = []
+    server: Option<u64> = .None
+    base: str = ""
+    /// All that was read of the database, and the schema that's shown: its tables by name, and their links.
+    all: Vec<wire.DbTable> = []
+    all_links: Vec<wire.DbLink> = []
+    space: str = "public"
+    spaces: Vec<str> = []
+    tables: Vec<wire.DbTable> = []
+    ties: Vec<client.Tie> = []
+    cards: Vec<DbCard> = []
+    took: f64 = 0.0
+    /// It's to be fitted once its place is known.
+    fits: bool = false
+    eye: client.Eye = client.Eye {}
+    /// Its place's size, as last laid out.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    on: Option<u64> = .None
+    held: Held = .No
+    /// What Find found, which of it is shown, and the column it is.
+    found: Vec<(u64, Option<u64>)> = []
+    nth: Option<u64> = .None
+    mark: str = ""
+    rows: Option<DbRows> = .None
+    rows_seq: u64 = 0
+    reading: bool = false
+    tall: f32 = ROWS_TALL
+    from: f32 = ROWS_TALL
+    aside: u64 = 0
+}
+
+const ROWS_TALL: f32 = 260.0
+const ROWS_LEAST: f32 = 90.0
+const CELL: f32 = 160.0
+const LETTER: f32 = 13.0
+
+priv fn dbs_tag(f: Frame, seq: u64, what: str) -> str { "f${f.n} ${seq} ${what} -" }
+
+fn stage_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("all").child("card").child("stage") }
+
+fn Diagram.spots(d: Diagram) -> Vec<client.CardAt> { [c.at for c in d.cards] }
+fn Diagram.container(d: Diagram) -> str { if d.server is .Some(i) { if i < d.servers.len() { return d.servers[i].container.clone() } }; "" }
+fn Diagram.names(d: Diagram) -> Vec<str> {
+    let on = d.container()
+    for (c, names) in d.bases { if c == on { return names.clone() } }
+    []
+}
+
+// ---- read
+
+/// The host's servers and their databases; then the first one's first is read.
+fn dbs_open(mut s: views.Model, i: u64) {
+    s.areas.resources.frames[i].seq += 1
+    let f = s.areas.resources.frames[i].clone()
+    s.areas.resources.frames[i].reading(false, true, words.databases.looking_for_servers())
+    s.areas.resources.frames[i].faulted = false
+    if f.body is .Missing { .. } { s.areas.resources.frames[i].body = .Empty }
+    let _ = s.app.ask(f.host, .Resources, dbs_tag(f, f.seq, "servers"), wire.Databases { what: .Servers }.write())
+}
+
+fn dbs_server(mut s: views.Model, i: u64, k: u64) {
+    if k >= s.areas.resources.frames[i].db.servers.len() { return }
+    s.areas.resources.frames[i].db.server = .Some(k)
+    let names = s.areas.resources.frames[i].db.names()
+    let was = s.areas.resources.frames[i].db.base.clone()
+    let want = if names.contains(was) { was } else { client.first_database(names) ?? "" }
+    if want != "" { dbs_base(mut s, i, want) }
+}
+
+fn dbs_base(mut s: views.Model, i: u64, name: str) {
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].db.base = name.clone()
+    s.areas.resources.frames[i].db.rows = .None
+    s.areas.resources.frames[i].db.reading = false
+    s.areas.resources.frames[i].reading(false, true, words.databases.reading(name))
+    let f = s.areas.resources.frames[i].clone()
+    let _ = s.app.ask(f.host, .Resources, dbs_tag(f, f.seq, "schema"), wire.Databases { what: .Schema, container: .Some(f.db.container()), database: .Some(name.clone()) }.write())
+}
+
+/// The selected table's first rows.
+fn dbs_rows(mut s: views.Model, i: u64) {
+    let f = s.areas.resources.frames[i].clone()
+    let .Some(k) = f.db.on else { return }
+    if k >= f.db.tables.len() { return }
+    let t = f.db.tables[k]
+    s.areas.resources.frames[i].db.rows_seq += 1
+    s.areas.resources.frames[i].db.reading = true
+    s.areas.resources.frames[i].db.aside = 0
+    // (another's, faded, till they're here)
+    let had = f.db.rows ?? DbRows { title: "" }
+    s.areas.resources.frames[i].db.rows = .Some(DbRows { title: "${t.schema}.${t.name}: ${words.databases.reading_rows()}", ..had })
+    let _ = s.app.ask(f.host, .Resources, dbs_tag(f, f.db.rows_seq + 1, "rows"), wire.Databases { what: .Rows, container: .Some(f.db.container()), database: .Some(f.db.base.clone()), schema: .Some(t.schema.clone()), table: .Some(t.name.clone()) }.write())
+}
+
+/// An answer to one of these.
+fn dbs_came(mut s: views.Model, i: u64, seq: u64, what: str, r: client.Reply, bad: str) {
+    let a = wire.DatabasesReply.read(std.json.Cursor.new(r.body))
+    let wrong = if bad != "" { bad.clone() } else { a.error.clone() }
+    if what == "rows" { if seq == s.areas.resources.frames[i].db.rows_seq { dbs_rows_came(mut s, i, a, wrong) }; return }
+    if seq != s.areas.resources.frames[i].seq { return }
+    s.areas.resources.frames[i].read()
+    if what == "servers" {
+        if a.missing.dep != "" || a.missing.name != "" { s.areas.resources.frames[i].db = Diagram {}; s.areas.resources.frames[i].missing(a.missing, words.window.database_schemas()); return }
+        if wrong != "" { s.areas.resources.frames[i].status = wrong; return }
+        if a.servers.len() == 0 { s.areas.resources.frames[i].db = Diagram {}; s.areas.resources.frames[i].status = words.databases.no_postgres(); return }
+        let was = s.areas.resources.frames[i].db.container()
+        if visits(s, .Databases) is .Some(to) { was = to.on.clone(); s.areas.resources.frames[i].db.base = to.part.0.clone() }
+        let k = a.servers.find_index(|x| x.container == was) ?? 0
+        s.areas.resources.frames[i].db.servers = a.servers.clone()
+        s.areas.resources.frames[i].db.bases = a.databases.clone()
+        dbs_server(mut s, i, k)
+        return
+    }
+    let name = s.areas.resources.frames[i].db.base.clone()
+    if wrong != "" { s.areas.resources.frames[i].status = "${name}: ${wrong}"; return }
+    let spaces = client.schemas(a.tables)
+    let space = s.areas.resources.frames[i].db.space.clone()
+    s.areas.resources.frames[i].db.all = a.tables.clone()
+    s.areas.resources.frames[i].db.all_links = a.links.clone()
+    s.areas.resources.frames[i].db.took = a.took
+    if visits(s, .Databases) is .Some(to) {
+        s.areas.resources.visit = .None
+        if to.part.1 != "" { space = to.part.1.clone() }
+        let l = s.look.clone()
+        s.areas.resources.frames[i].filter = views.parts.field(l, to.name)
+    }
+    if !spaces.contains(space) { space = spaces[0].clone() }
+    s.areas.resources.frames[i].db.spaces = move spaces
+    dbs_space(mut s, i, space)
+}
+
+priv fn dbs_rows_came(mut s: views.Model, i: u64, a: wire.DatabasesReply, wrong: str) {
+    let .Some(k) = s.areas.resources.frames[i].db.on else { return }
+    if s.areas.resources.frames[i].db.rows is .None || k >= s.areas.resources.frames[i].db.tables.len() { return }
+    let t = s.areas.resources.frames[i].db.tables[k].clone()
+    s.areas.resources.frames[i].db.reading = false
+    if wrong != "" { s.areas.resources.frames[i].db.rows = .Some(DbRows { title: "${t.schema}.${t.name}: ${wrong}" }); return }
+    let (cols, cells) = client.rows_read(t, a.rows)
+    s.areas.resources.frames[i].db.rows = .Some(DbRows { title: "${t.schema}.${t.name}: ${words.databases.first_rows("${a.rows.len()}")}", cols, cells })
+}
+
+/// One schema's tables, measured and laid out; all of them seen, or what Find finds in them.
+fn dbs_space(mut s: views.Model, i: u64, space: str) {
+    let l = s.look.clone()
+    let d = s.areas.resources.frames[i].db.clone()
+    let (tables, ties) = client.in_schema(d.all, d.all_links, space)
+    let cards = [card_of(l, t) for t in tables]
+    let at = client.cards_laid([(c.at.w, c.at.h) for c in cards], [(t.from, t.to) for t in ties], 56.0)
+    for k in 0..cards.len() { cards[k].at.x = at[k].0; cards[k].at.y = at[k].1 }
+    s.areas.resources.frames[i].body = .Table
+    s.areas.resources.frames[i].db.space = space.clone()
+    s.areas.resources.frames[i].db.on = .None
+    s.areas.resources.frames[i].db.held = .No
+    s.areas.resources.frames[i].db.rows = .None
+    s.areas.resources.frames[i].db.mark = ""
+    s.areas.resources.frames[i].db.tables = move tables
+    s.areas.resources.frames[i].db.ties = move ties
+    s.areas.resources.frames[i].db.cards = move cards
+    s.areas.resources.frames[i].db.fits = true
+    dbs_said(mut s, i)
+    if s.areas.resources.frames[i].filter.text.trim() != "" { dbs_find(mut s, i) }
+}
+
+priv fn dbs_said(mut s: views.Model, i: u64) {
+    let d = s.areas.resources.frames[i].db.clone()
+    s.areas.resources.frames[i].status = if d.cards.len() == 0 && d.server is .None { "" } else { client.diagram_summary(d.base, d.space, d.cards.len(), d.ties.len(), d.took) }
+}
+
+/// A card as wide as its widest line, up to a limit; what doesn't fit is cut.
+priv fn card_of(l: look.Look, t: wire.DbTable) -> DbCard {
+    let sub = client.card_sub(t)
+    let sub_w = l.wide(sub, LETTER)
+    let widest = l.wide(t.name, LETTER, look.SANS_BOLD) + sub_w + 24.0
+    let cols: Vec<DbRow> = []
+    for c in t.columns {
+        let kind = client.column_type(c)
+        let kind_w = l.wide(kind, LETTER)
+        widest = std.num.max<f32>(widest, l.wide(c.name, LETTER) + kind_w + 64.0)
+        cols.push(DbRow { name: c.name.clone(), kind: move kind, kind_w, pk: c.pk, fk: c.fk != "", sure: !c.null })
+    }
+    let w = std.num.min<f32>(look.SCHEMA_MAX_W * l.text, widest + 2.0 * look.SCHEMA_PAD)
+    let in = w - 2.0 * look.SCHEMA_PAD
+    for k in 0..cols.len() { cols[k].name = shortened(l, cols[k].name, in - 20.0 - cols[k].kind_w - 6.0, look.SANS) }
+    let h = l.text * (look.SCHEMA_HEAD_H + look.SCHEMA_ROW_H * std.num.max<u64>(cols.len(), 1).to_f32() + 6.0)
+    DbCard { at: client.CardAt { w, h }, sub, name: shortened(l, t.name, in - sub_w - 8.0, look.SANS_BOLD), cols }
+}
+
+priv fn shortened(l: look.Look, text: str, w: f32, face: u8) -> str {
+    if l.wide(text, LETTER, face) <= w + 0.5 { return text.clone() }
+    let n = text.len
+    while n > 1 {
+        n -= 1
+        while n > 1 && text.byte(n) >= 0x80 && text.byte(n) < 0xc0 { n -= 1 }
+        let part = "${text[0..n]}…"
+        if l.wide(part, LETTER, face) <= w { return part }
+    }
+    "…"
+}
+
+// ---- found and looked at
+
+/// What's typed is found: all of it lit, the first shown (a table of just that name before any).
+fn dbs_find(mut s: views.Model, i: u64) {
+    let q = s.areas.resources.frames[i].filter.text.trim().lower()
+    let d = s.areas.resources.frames[i].db.clone()
+    let found = client.tables_like(d.tables, q)
+    s.areas.resources.frames[i].db.nth = .None
+    s.areas.resources.frames[i].db.mark = ""
+    if d.cards.len() == 0 { return }
+    if q == "" { s.areas.resources.frames[i].db.found = []; dbs_said(mut s, i); return }
+    if found.len() == 0 { s.areas.resources.frames[i].db.found = []; s.areas.resources.frames[i].status = words.glossary.count("0", "0"); return }
+    let first = found.find_index(|m| m.1 is .None && d.tables[m.0].name.lower() == q) ?? 0
+    s.areas.resources.frames[i].db.found = move found
+    dbs_show(mut s, i, first)
+}
+
+fn dbs_step(mut s: views.Model, i: u64, on: bool) {
+    let n = s.areas.resources.frames[i].db.found.len()
+    if n == 0 { return }
+    let at = s.areas.resources.frames[i].db.nth ?? 0
+    dbs_show(mut s, i, if on { (at + 1) % n } else { (at + n - 1) % n })
+}
+
+priv fn dbs_show(mut s: views.Model, i: u64, nth: u64) {
+    let d = s.areas.resources.frames[i].db.clone()
+    let (k, col) = d.found[nth]
+    s.areas.resources.frames[i].db.nth = .Some(nth)
+    s.areas.resources.frames[i].db.mark = if col is .Some(c) { d.tables[k].columns[c].name.clone() } else { "" }
+    s.areas.resources.frames[i].status = words.glossary.count("${nth + 1}", "${d.found.len()}")
+    s.areas.resources.frames[i].db.on = .Some(k)
+    s.areas.resources.frames[i].db.fits = false
+    let e = d.eye
+    e.show(d.spots(), d.wide(), d.high(), d.cards[k].at, look.SCHEMA_HEAD_H * s.look.text)
+    s.areas.resources.frames[i].db.eye = e
+}
+
+fn Diagram.wide(d: Diagram) -> f32 { if d.w > 0.0 { d.w } else { 800.0 } }
+fn Diagram.high(d: Diagram) -> f32 { if d.h > 0.0 { d.h } else { 600.0 } }
+
+/// Its place was laid out: fitted into it, or kept over it. True if it's to be drawn again.
+fn dbs_placed(mut s: views.Model, i: u64, w: ui.Scene<views.Msg>) -> bool {
+    let .Some(r) = w.rect_of(stage_id(s, s.areas.resources.frames[i])) else { return false }
+    let d = s.areas.resources.frames[i].db.clone()
+    let cards = d.spots()
+    let e = d.eye
+    if d.fits && cards.len() > 0 { e.fit(cards, r.w, r.h) } else if r.w != d.w || r.h != d.h { e.keep(cards, r.w, r.h) } else { return false }
+    s.areas.resources.frames[i].db.fits = false
+    s.areas.resources.frames[i].db.w = r.w
+    s.areas.resources.frames[i].db.h = r.h
+    s.areas.resources.frames[i].db.eye = e
+    true
+}
+
+fn Diagram.map(d: Diagram) -> Option<client.Small> { client.minimap(d.spots(), d.wide(), d.high(), look.SCHEMA_MINI_W, look.SCHEMA_MINI_H, look.SCHEMA_MINI_PAD) }
+
+fn dbs_does(mut s: views.Model, i: u64, move e: Db) {
+    let at = s.areas.resources.frames[i].at
+    match move e {
+        .Server(k) => { dbs_server(mut s, i, k); return }
+        .Base(name) => { dbs_base(mut s, i, name); return }
+        .Space(name) => { s.areas.resources.frames[i].db.took = 0.0; dbs_space(mut s, i, name); return }
+        .Rows => { dbs_rows(mut s, i); return }
+        .RowsShut => { s.areas.resources.frames[i].db.rows = .None; s.areas.resources.frames[i].db.reading = false; return }
+        .Taller(dy, how) => {
+            if how is .Start { s.areas.resources.frames[i].db.from = s.areas.resources.frames[i].db.tall }
+            let d = s.areas.resources.frames[i].db.clone()
+            let room = d.high() + std.num.max<f32>(d.tall, ROWS_LEAST)
+            s.areas.resources.frames[i].db.tall = std.num.clamp<f32>(d.from - dy, ROWS_LEAST, std.num.max<f32>(room - 120.0, ROWS_LEAST))
+            return
+        }
+        .TallAgain => { s.areas.resources.frames[i].db.tall = ROWS_TALL; return }
+        .Aside(by) => {
+            let cols = if s.areas.resources.frames[i].db.rows is .Some(r) { r.cols.len().to_i64() } else { 0 }
+            let to = std.num.clamp<i64>(s.areas.resources.frames[i].db.aside.to_i64() + by, 0, std.num.max<i64>(cols - 1, 0))
+            s.areas.resources.frames[i].db.aside = to.to_u64()
+            return
+        }
+        .Step(on) => { dbs_step(mut s, i, on); return }
+        .Zoom(by) => {
+            let d = s.areas.resources.frames[i].db.clone()
+            let eye = d.eye
+            let (cards, w, h) = (d.spots(), d.wide(), d.high())
+            if by == 0 { eye.fit(cards, w, h) } else { eye.zoom(cards, w, h, if by > 0 { eye.k * client.EYE_STEP } else { eye.k / client.EYE_STEP }, w / 2.0, h / 2.0) }
+            s.areas.resources.frames[i].db.eye = eye
+        }
+        .Down(x, y, clicks) => {
+            let id = hold_id(s, s.areas.resources.frames[i])
+            s.focus(at.window, id)
+            let d = s.areas.resources.frames[i].db.clone()
+            if d.map() is .Some(m) {
+                if x >= m.at.x - 4.0 && x <= m.at.x + m.at.w + 4.0 && y >= m.at.y - 4.0 && y <= m.at.y + m.at.h + 4.0 {
+                    s.areas.resources.frames[i].db.held = .Map
+                    dbs_moved(mut s, i, x, y)
+                    return
+                }
+            }
+            if clicks > 2 { return }
+            let (cx, cy) = d.eye.on_canvas(x, y)
+            // (the one on top)
+            let hit: Option<u64> = .None
+            for k in 0..d.cards.len() { let c = d.cards[k].at; if c.x <= cx && cx <= c.x + c.w && c.y <= cy && cy <= c.y + c.h { hit = .Some(k) } }
+            s.areas.resources.frames[i].db.on = hit
+            if clicks == 2 { if hit is .Some(_) { dbs_rows(mut s, i) }; return }
+            s.areas.resources.frames[i].db.held = if hit is .Some(k) { .Card { i: k, x: d.cards[k].at.x, y: d.cards[k].at.y, px: x, py: y } } else { .Ground { eye: d.eye, px: x, py: y } }
+        }
+        .Move(x, y) => dbs_moved(mut s, i, x, y)
+        .Up => { s.areas.resources.frames[i].db.held = .No }
+        .Wheel { x, y, dx, dy, fine, zooms } => {
+            let d = s.areas.resources.frames[i].db.clone()
+            let eye = d.eye
+            let (cards, w, h) = (d.spots(), d.wide(), d.high())
+            if zooms { eye.zoom(cards, w, h, eye.k * std.f32.exp(0.0 - notch(dy, fine) * (if fine { 0.002f32 } else { 0.004 }) * 0.6931472), x, y) } else { eye.pan(cards, w, h, 0.0 - notch(dx, fine), 0.0 - notch(dy, fine)) }
+            s.areas.resources.frames[i].db.eye = eye
+        }
+    }
+}
+
+/// (a wheel's notch is 50 points, a fifth of a doubling; fingers go one to one)
+priv fn notch(a: f32, fine: bool) -> f32 { if fine || a == 0.0 { a } else if a.abs() >= 100.0 { a / 2.0 } else if a > 0.0 { std.num.max<f32>(a, 50.0) } else { std.num.min<f32>(a, -50.0) } }
+
+priv fn dbs_moved(mut s: views.Model, i: u64, x: f32, y: f32) {
+    let d = s.areas.resources.frames[i].db.clone()
+    let eye = d.eye
+    let (cards, w, h) = (d.spots(), d.wide(), d.high())
+    match d.held {
+        .No => return
+        .Map => if d.map() is .Some(m) { eye.look_at(cards, w, h, m, x, y) }
+        .Card { i: k, x: cx, y: cy, px, py } => {
+            if k >= d.cards.len() { return }
+            s.areas.resources.frames[i].db.cards[k].at.x = cx + (x - px) / eye.k
+            s.areas.resources.frames[i].db.cards[k].at.y = cy + (y - py) / eye.k
+            return
+        }
+        .Ground { eye: from, px, py } => { eye = from; eye.pan(cards, w, h, x - px, y - py) }
+    }
+    s.areas.resources.frames[i].db.eye = eye
+}
+
+// ---- drawn
+
+/// What the bar's pickers say: the server, its database, the schema.
+fn dbs_said_by(f: Frame) -> Vec<str> {
+    let d = f.db
+    let all: Vec<str> = []
+    if d.servers.len() > 0 { all.push(if d.server is .Some(i) { client.server_label(d.servers[i]) } else { words.databases.server_tip() }) }
+    if d.names().len() > 0 { all.push(d.base.clone()) }
+    if d.spaces.len() > 0 { all.push(d.space.clone()) }
+    all
+}
+
+/// Rows, and the buttons that zoom.
+fn dbs_buttons(s: views.Model, f: Frame, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let off = f.db.on is .None
+    let face = v.style(ui.Style { bg: .Some(kit.glaze(l, fg, 0.08)), hover_bg: if off { .None } else { .Some(kit.glaze(l, fg, 0.12)) }, radius: l.control(), opacity: if off { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } })
+    v.row("rows", ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 8.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: face }) { mut v => kit.text(l, mut v, "words", words.databases.rows_button(), kit.TEXT, kit.ink(l)) }
+    v.on_click(msg(f.at, f.n, .Db(.Rows)))
+    v.describe(0u8, words.databases.rows_button())
+    kit.tip(l, s.kit, mut v, words.databases.rows_tip())
+    if off { kit.unlit(mut v, words.databases.rows_button()) }
+    mini(s, mut v, "less", .ZoomOut, words.databases.zoom_out_tip(), msg(f.at, f.n, .Db(.Zoom(-1))))
+    mini(s, mut v, "more", .ZoomIn, words.databases.zoom_in_tip(), msg(f.at, f.n, .Db(.Zoom(1))))
+    mini(s, mut v, "fit", .ZoomFitBest, words.databases.fit_tip(), msg(f.at, f.n, .Db(.Zoom(0))))
+}
+
+/// The diagram, and the rows under it.
+fn dbs_draw(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if f.body is .Missing { .. } { left(s, f, room, mut v); return }
+    let d = f.db
+    let low = if d.rows is .None { 0.0 } else { std.num.clamp<f32>(d.tall, ROWS_LEAST, std.num.max<f32>(room.h - 120.0, ROWS_LEAST)) }
+    let size = ui.Size { w: room.w, h: room.h - low }
+    let faded = v.style(ui.Style { opacity: if f.faded { kit.faded(l, 0.4) } else { 1.0 }, clip_children: true })
+    v.col("card", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { bg: .Some(l.c.frame), radius: 8.0, clip_children: true }) }) { mut v =>
+        v.stack("stage", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h), style: faded }) { mut v => stage(s, f, size, mut v) }
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            .Down { button: .Left, clicks } => .Send(msg(f.at, f.n, .Db(.Down(e.x, e.y, clicks))))
+            .Move => if d.held is .No { .Pass } else { .Send(msg(f.at, f.n, .Db(.Move(e.x, e.y)))) }
+            .Up { .. } | .Cancel => .Send(msg(f.at, f.n, .Db(.Up)))
+            .Wheel { dx, dy, precise } => {
+                let aside = e.mods.shift && dx == 0.0
+                .Send(msg(f.at, f.n, .Db(.Wheel { x: e.x, y: e.y, dx: if aside { dy } else { dx }, dy: if aside { 0.0 } else { dy }, fine: precise, zooms: e.mods.ctrl || e.mods.cmd })))
+            }
+            _ => .Pass
+        } }
+        if d.rows is .Some(r) { dbs_under(s, f, r, ui.Size { w: room.w, h: low }, mut v) }
+    }
+}
+
+priv fn put(mut v: ui.View<views.Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32 = 0.0) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius }) } }
+priv fn ring(mut v: ui.View<views.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, width: f32, radius: f32) { if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color.with_alpha(0.0), radius, border_w: width, border_color: color }) } }
+
+priv fn stage(s: views.Model, f: Frame, size: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let d = f.db
+    let fg = l.c.window_fg_color
+    let ground = l.c.frame
+    let whole = ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }
+    let e = d.eye
+    // (dots, a dashed line for each row of them)
+    let step = look.SCHEMA_GRID * e.k
+    if d.cards.len() > 0 && step >= look.SCHEMA_GRID_MIN {
+        let ink = kit.glaze_on(l, ground, fg, 0.1)
+        v.canvas_static("dots", size) { mut c =>
+            let left = e.x - std.f32.floor(e.x / step) * step
+            let y = e.y - std.f32.floor(e.y / step) * step
+            while y < size.h { c.line(ui.canvas.Pt.new(left, y + 0.75), ui.canvas.Pt.new(size.w + step, y + 0.75), ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_DASH, dash_period: step, dash_duty: 1.5 / step }); y += step }
+        }
+    }
+    let near: Vec<u64> = []
+    if d.on is .Some(k) { for t in d.ties { if t.from == k { near.push(t.to) } else if t.to == k { near.push(t.from) } } }
+    for n in 0..d.ties.len() {
+        let t = d.ties[n]
+        if t.from >= d.cards.len() || t.to >= d.cards.len() { continue }
+        tie(l, d, t, d.on == .Some(t.from) || d.on == .Some(t.to), n, size, mut v)
+    }
+    let q = f.filter.text.trim().lower()
+    for i in 0..d.cards.len() {
+        let c = d.cards[i].at
+        let (x, y, w, h) = (e.x + c.x * e.k, e.y + c.y * e.k, c.w * e.k, c.h * e.k)
+        if x > size.w || x + w < 0.0 || y > size.h || y + h < 0.0 { continue }
+        v.col("table ${d.tables[i].name}", whole) { mut v => card_drawn(l, d, i, ui.Rect.new(x, y, w, h), q, near.contains(i), size.h, mut v) }
+        v.describe(if d.on == .Some(i) { ui.SELECTED } else { 0u8 }, d.tables[i].name)
+    }
+    if d.map() is .Some(m) { v.col("map", whole) { mut v => small(l, d, m, size, mut v) } }
+    if f.status != "" {
+        let tall = l.line(12.0)
+        let room = std.num.max<f32>(size.w - 24.0 - if d.map() is .Some(m) { m.at.w + 16.0 } else { 0.0 }, 60.0)
+        // (over a card it's still read: the stage's own ground is under it, as under the map)
+        let wide = std.num.min<f32>(l.width(mut v, f.status, 12.0), room) + 12.0
+        v.col("status's", whole) { mut v => put(mut v, 6.0, size.h - 13.0 - tall, wide, tall + 6.0, ground.with_alpha(0.94), 6.0) }
+        views.part(mut v, "status", ui.Rect.new(12.0, size.h - 10.0 - tall, room, tall)) { mut v => kit.line(l, mut v, "words", f.status, 12.0, kit.dim(l), room) }
+    }
+}
+
+priv fn row_y(d: Diagram, i: u64, column: str, text: f32) -> f32 {
+    let y = d.cards[i].at.y
+    if d.tables[i].columns.find_index(|c| c.name == column) is .Some(k) { y + text * (look.SCHEMA_HEAD_H + (k.to_f32() + 0.5) * look.SCHEMA_ROW_H) } else { y + text * look.SCHEMA_HEAD_H / 2.0 }
+}
+
+/// A foreign key: a curve from its column's row to the one it references, with a dot there.
+priv fn tie(l: look.Look, d: Diagram, t: client.Tie, hot: bool, n: u64, size: ui.Size, mut v: ui.View<views.Msg>) {
+    let e = d.eye
+    let (a, b) = (d.cards[t.from].at, d.cards[t.to].at)
+    let (ya, yb) = (row_y(d, t.from, t.from_column, l.text), row_y(d, t.to, t.to_column, l.text))
+    let back = a.x + a.w / 2.0 >= b.x + b.w / 2.0 && t.from != t.to
+    let (xa, xb, way): (f32, f32, f32) = if t.from == t.to { (a.x + a.w, a.x + a.w, 1.0) } else if back { (a.x, b.x + b.w, -1.0) } else { (a.x + a.w, b.x, 1.0) }
+    let bend = if t.from == t.to { 60.0 } else { std.num.max<f32>(40.0, (xb - xa).abs() / 2.0) }
+    let (ca, cb) = (xa + way * bend, if t.from == t.to { xb + bend } else { xb - way * bend })
+    let (left, right) = (std.num.min<f32>(std.num.min<f32>(xa, xb), std.num.min<f32>(ca, cb)), std.num.max<f32>(std.num.max<f32>(xa, xb), std.num.max<f32>(ca, cb)))
+    if e.x + right * e.k < 0.0 || e.x + left * e.k > size.w || e.y + std.num.max<f32>(ya, yb) * e.k < -4.0 || e.y + std.num.min<f32>(ya, yb) * e.k > size.h + 4.0 { return }
+    let ink = if hot { l.c.accent_bg_color } else { look.mix(l.c.frame, l.c.window_fg_color, 0.32) }
+    let dot = 6.0 * e.k
+    v.canvas_static("link ${n}", size) { mut c =>
+        c.cubic_bezier(point_at(e, xa, ya), point_at(e, ca, ya), point_at(e, cb, yb), point_at(e, xb, yb), ui.canvas.StrokeStyle { width: (if hot { look.SCHEMA_LINK_HOT } else { look.SCHEMA_LINK }) * e.k, ink })
+        let end = point_at(e, xb, yb)
+        c.line(ui.canvas.Pt.new(end.x - 0.05, end.y), ui.canvas.Pt.new(end.x + 0.05, end.y), ui.canvas.StrokeStyle { width: dot, ink, caps: ui.CAP_ROUND })
+    }
+}
+
+priv fn point_at(e: client.Eye, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(e.x + x * e.k, e.y + y * e.k) }
+
+const FOUND: u32 = 0xf5d42e
+
+/// A table: its name and how many rows, then its columns: what they're keys of, their names, their types.
+priv fn card_drawn(l: look.Look, d: Diagram, i: u64, r: ui.Rect, q: str, near: bool, floor: f32, mut v: ui.View<views.Msg>) {
+    let c = d.cards[i]
+    let fg = l.c.window_fg_color
+    let k = d.eye.k
+    let on = d.on == .Some(i)
+    let ground = look.mix(l.c.frame, l.c.schema_card, l.c.schema_card.a)
+    let find = ui.Color.from_rgb(FOUND, 1.0)
+    let round = 8.0 * k
+    let head = look.SCHEMA_HEAD_H * l.text * k
+    let line = look.SCHEMA_ROW_H * l.text * k
+    let pad = look.SCHEMA_PAD * k
+    let ink = look.mix(ground, fg, 1.0)
+    let quiet = look.mix(ground, fg, 0.55)
+    let title = look.mix(ground, l.c.schema_head, l.c.schema_head.a)
+    if q != "" && d.tables[i].name.lower().contains(q) { title = look.mix(title, find, 0.22) }
+    let edge = look.mix(ground, l.c.schema_border, l.c.schema_border.a)
+    // (the head's strip has the card's top corners, the rest its bottom ones)
+    put(mut v, r.x, r.y, r.w, r.h, title, round)
+    put(mut v, r.x, r.y + head, r.w, r.h - head, ground, round)
+    put(mut v, r.x, r.y + head, r.w, std.num.min<f32>(round * 2.0, r.h - head), ground)
+    put(mut v, r.x, r.y + head, r.w, 1.0, edge)
+    let (from, to) = (std.num.max<f32>((0.0 - r.y - head) / line, 0.0).to_u64(), std.num.min<u64>((std.num.max<f32>(floor - r.y - head, 0.0) / line).to_u64() + 1, c.cols.len()))
+    let small = LETTER * l.text * k < 2.5
+    for n in from..to {
+        let y = r.y + head + n.to_f32() * line
+        let name = d.tables[i].columns[n].name
+        if q != "" && name.lower().contains(q) { put(mut v, r.x, y, r.w, line, look.mix(ground, find, 0.16)) }
+        if on && d.mark != "" && d.mark == name { put(mut v, r.x, y, r.w, line, look.mix(ground, l.c.accent_bg_color, 0.2)) }
+        if n > 0 && !small { put(mut v, r.x + pad, y, r.w - 2.0 * pad, 0.6, look.mix(ground, fg, 0.18)) }
+        let x = r.x + pad
+        for (has, color) in [(c.cols[n].pk, l.c.schema_pk), (c.cols[n].fk, l.c.schema_fk)] { if has { put(mut v, x, y + line / 2.0 - 3.0 * k, 6.0 * k, 6.0 * k, color); x += 9.0 * k } }
+    }
+    ring(mut v, r.x, r.y, r.w, r.h, if on { l.c.accent_bg_color } else if near { l.c.schema_fk } else { edge }, if on || near { 2.0 } else { 1.0 }, round)
+    put_text(mut v, l, c.name, r.x + pad, r.y, head, r.w - 2.0 * pad, k, ink, look.SANS_BOLD)
+    put_end(mut v, l, c.sub, r.x + r.w - pad, r.y, head, k, quiet)
+    if small { return }
+    for n in from..to {
+        let y = r.y + head + n.to_f32() * line
+        put_text(mut v, l, c.cols[n].name, r.x + pad + 20.0 * k, y, line, r.w - 2.0 * pad, k, if c.cols[n].sure || c.cols[n].pk { ink } else { quiet }, look.SANS)
+        put_end(mut v, l, c.cols[n].kind, r.x + r.w - pad, y, line, k, quiet)
+    }
+}
+
+/// Words in the middle of a line `h` tall.
+priv fn put_text(mut v: ui.View<views.Msg>, l: look.Look, text: str, x: f32, y: f32, h: f32, w: f32, k: f32, color: ui.Color, face: u8) {
+    let tall = LETTER * k * l.text * 1.2273
+    if text != "" { let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y + (h - tall) / 2.0, w + 2.0, tall), color, font: l.font(LETTER * k, face) }) }
+}
+
+/// Words that end at `x`, as wide as they are at the size they're drawn: small letters stand further apart, so it isn't their width at 1 times `k`.
+priv fn put_end(mut v: ui.View<views.Msg>, l: look.Look, text: str, x: f32, y: f32, h: f32, k: f32, color: ui.Color) {
+    let w = std.f32.ceil(l.wide(text, LETTER * k))
+    put_text(mut v, l, text, x - w, y, h, w, k, color, look.SANS)
+}
+
+/// The small map: every table, what Find found marked, and what's in view clear in a greyed one.
+priv fn small(l: look.Look, d: Diagram, m: client.Small, size: ui.Size, mut v: ui.View<views.Msg>) {
+    let fg = l.c.window_fg_color
+    let ground = look.mix(l.c.frame, l.c.schema_card, l.c.schema_card.a)
+    let (x0, y0, x1, y1) = (m.at.x - 4.0, m.at.y - 4.0, m.at.x + m.at.w + 4.0, m.at.y + m.at.h + 4.0)
+    put(mut v, x0, y0, x1 - x0, y1 - y0, ground.with_alpha(0.94), 6.0)
+    ring(mut v, x0, y0, x1 - x0, y1 - y0, look.mix(ground, l.c.schema_border, l.c.schema_border.a), 1.0, 6.0)
+    for i in 0..d.cards.len() {
+        let c = d.cards[i].at
+        let color = if d.on == .Some(i) { l.c.accent_bg_color } else if d.found.any(|f| f.0 == i) { ui.Color.from_rgb(FOUND, 1.0) } else { look.mix(ground, fg, 0.38) }
+        put(mut v, m.at.x + (c.x - m.x) * m.k, m.at.y + (c.y - m.y) * m.k, std.num.max<f32>(c.w * m.k, 1.5), std.num.max<f32>(c.h * m.k, 1.5), color)
+    }
+    let (ax, ay) = d.eye.on_canvas(0.0, 0.0)
+    let (bx, by) = d.eye.on_canvas(size.w, size.h)
+    let (l0, t0) = (std.num.max<f32>(x0, m.at.x + (ax - m.x) * m.k), std.num.max<f32>(y0, m.at.y + (ay - m.y) * m.k))
+    let (r0, b0) = (std.num.min<f32>(x1, m.at.x + (bx - m.x) * m.k), std.num.min<f32>(y1, m.at.y + (by - m.y) * m.k))
+    let shade = kit.glaze_on(l, ground, ui.Color.from_rgb(0x000000, 1.0), if l.dark { 0.45 } else { 0.28 })
+    if r0 <= l0 || b0 <= t0 { put(mut v, x0, y0, x1 - x0, y1 - y0, shade, 6.0); return }
+    for (x, y, w, h) in [(x0, y0, x1 - x0, t0 - y0), (x0, b0, x1 - x0, y1 - b0), (x0, t0, l0 - x0, b0 - t0), (r0, t0, x1 - r0, b0 - t0)] { put(mut v, x, y, w, h, shade) }
+    ring(mut v, l0, t0, r0 - l0, b0 - t0, l.c.accent_bg_color, 1.5, 2.0)
+}
+
+/// A table's first rows. Its columns past the edge come by scrolling sideways.
+priv fn dbs_under(s: views.Model, f: Frame, r: DbRows, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ground = l.c.frame
+    let fg = l.c.window_fg_color
+    let rule = v.style(ui.Style { bg: .Some(kit.glaze_on(l, ground, fg, 0.12)) })
+    let top = kit.lead(l, kit.TEXT) + 16.0
+    let tall = kit.lead(l, 12.0) + 8.0
+    let fits = std.num.max<u64>(((room.w - 24.0) / CELL).to_u64(), 1)
+    let from = std.num.min<u64>(f.db.aside, if r.cols.len() > fits { r.cols.len() - fits } else { 0 })
+    // (one more, cut by the edge, says there are more)
+    let to = std.num.min<u64>(from + fits + 1, r.cols.len())
+    v.stack("under", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { bg: .Some(ground), clip_children: true }) }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+            v.rect("rule", ui.Box { w: .Fixed(room.w), h: .Fixed(1.0), style: rule })
+            v.row("title", ui.Box { w: .Fixed(room.w), h: .Fixed(top - 1.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                kit.line(l, mut v, "words", r.title, kit.TEXT, kit.ink(l), room.w - 24.0 - 30.0, look.SANS_BOLD)
+                v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => }
+                mini(s, mut v, "hide", .WindowClose, words.databases.hide_rows(), msg(f.at, f.n, .Db(.RowsShut)))
+            }
+            let dim = v.style(ui.Style { opacity: if f.db.reading { kit.faded(l, 0.5) } else { 1.0 } })
+            v.col("grid", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h - top), style: dim }) { mut v =>
+                if r.cols.len() > 0 {
+                    v.row("head", ui.Box { w: .Fixed(room.w), h: .Fixed(tall), pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        for c in from..to { v.row("col ${c}", ui.Box { w: .Fixed(CELL), h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, ground, fg, 0.06)) }) }) { mut v => kit.line(l, mut v, "words", r.cols[c], 12.0, kit.ink(l), CELL - 12.0, look.SANS_BOLD) } }
+                    }
+                    v.scroll("rows", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h - top - tall) }) { mut v =>
+                        v.col("in", ui.Box { w: .Fixed(room.w), h: .Hug, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v =>
+                            for n in 0..r.cells.len() {
+                                v.row("row ${n}", ui.Box { w: .Fixed(room.w - 12.0), h: .Fixed(tall) }) { mut v =>
+                                    for c in from..to { v.row("cell ${c}", ui.Box { w: .Fixed(CELL), h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => kit.line(l, mut v, "words", r.cells[n][c].0, 12.0, if r.cells[n][c].1 { kit.dim(l) } else { kit.ink(l) }, CELL - 12.0) } }
+                                }
+                                v.rect("rule ${n}", ui.Box { w: .Fixed((to - from).to_f32() * CELL), h: .Fixed(1.0), style: rule })
+                            }
+                        }
+                    }
+                }
+            }
+            v.on_input { move e: ui.InputEvent => match e.kind {
+                .Wheel { dx, dy, .. } => {
+                    let by = if e.mods.shift && dx == 0.0 { dy } else { dx }
+                    if by != 0.0 && (e.mods.shift || dx.abs() > dy.abs()) { .Send(msg(f.at, f.n, .Db(.Aside(if by > 0.0 { 1 } else { -1 })))) } else { .Pass }
+                }
+                _ => .Pass
+            } }
+        }
+        kit.splitter(l, mut v, "edge", false, room.w, false, |dy: f32, how: ui.DragKind| msg(f.at, f.n, .Db(.Taller(dy, how))), msg(f.at, f.n, .Db(.TallAgain)))
+    }
+}

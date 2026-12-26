@@ -1,0 +1,32 @@
+/// What somebody may do: with a host, and with one chat. Each level has all of those before it.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum Level { None, BaudeRead, HostRead, BaudeWrite, HostWrite }
+/// The levels there are to give, the least first.
+pub const LEVELS: [Level; 4] = [.BaudeRead, .HostRead, .BaudeWrite, .HostWrite]
+
+/// As the wire has it; anything else is none.
+pub fn Level.of(s: str) -> Level { match s { "baude_read" => .BaudeRead, "host_read" => .HostRead, "baude_write" => .BaudeWrite, "host_write" => .HostWrite, _ => .None } }
+pub fn Level.wire(l: Level) -> str { match l { .None => "none", .BaudeRead => "baude_read", .HostRead => "host_read", .BaudeWrite => "baude_write", .HostWrite => "host_write" } }
+pub fn Level.rank(l: Level) -> u64 { match l { .None => 0, .BaudeRead => 1, .HostRead => 2, .BaudeWrite => 3, .HostWrite => 4 } }
+pub fn Level.has(l: Level, least: Level) -> bool { l.rank() >= least.rank() }
+pub fn Level.name(l: Level) -> str {
+    match l { .None => words.access.level_none(), .BaudeRead => words.access.level_baude_read(), .HostRead => words.access.level_host_read(), .BaudeWrite => words.access.level_baude_write(), .HostWrite => words.access.level_host_write() }
+}
+pub fn Level.means(l: Level) -> str {
+    match l { .None => words.access.means_none(), .BaudeRead => words.access.means_baude_read(), .HostRead => words.access.means_host_read(), .BaudeWrite => words.access.means_baude_write(), .HostWrite => words.access.means_host_write() }
+}
+
+/// What somebody may do with a chat or a Bot.
+@derive(Copy, Eq, Show)
+pub enum Lent { None, Read, Ask, Write }
+pub const LENT: [Lent; 3] = [.Read, .Ask, .Write]
+
+pub fn Lent.of(s: str) -> Lent { match s { "read" => .Read, "ask" => .Ask, "write" => .Write, _ => .None } }
+pub fn Lent.wire(l: Lent) -> str { match l { .None => "none", .Read => "read", .Ask => "ask", .Write => "write" } }
+pub fn Lent.rank(l: Lent) -> u64 { match l { .None => 0, .Read => 1, .Ask => 2, .Write => 3 } }
+pub fn Lent.has(l: Lent, least: Lent) -> bool { l.rank() >= least.rank() }
+pub fn Lent.name(l: Lent) -> str { match l { .None => words.access.not_shared(), .Read => words.access.share_read(), .Ask => words.access.share_ask(), .Write => words.access.share_write() } }
+/// "" for not shared: its name says it.
+pub fn Lent.means(l: Lent) -> str { match l { .None => "", .Read => words.access.share_means_read(), .Ask => words.access.share_means_ask(), .Write => words.access.share_means_write() } }

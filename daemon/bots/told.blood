@@ -1,0 +1,176 @@
+/// What a chat's agent is told as it starts: a Bot's, who it is and its memory; a Bot's chat's, whose it is; every one's,
+/// the Shared docs. Read as the start's made: one small file for each Bot up its line.
+namespace daemon.bots
+
+/// A Bot's memory and where it's kept, as it was when the chat `by`, that's told of it, was looked at. Its folder's docs are
+/// made and looked after by its jobs (shelves.blood).
+fn memory_of(h: daemon.Host, by: str, m: daemon.chats.Meta) -> (str, str) fails { daemon.Said } {
+    let all = memory_files(h, m)
+    // (one from before docs, till its first job folds it in)
+    for p in all {
+        let at = daemon.chats.seen_at(h, by, p)
+        if at.why != "" { fail wrong(at.why) }
+        if at.text is .Some(t) { return (all[0].clone(), t.clone()) }
+    }
+    (all[0].clone(), "")
+}
+
+/// Where a Bot's memory is, and was before there were docs.
+fn memory_files(h: daemon.Host, m: daemon.chats.Meta) -> Vec<str> {
+    let folder = daemon.chats.bot_dir(h.dir, m)
+    ["${folder}/docs/${HOME_PAGE}", "${folder}/docs/${OLD_MEMORY}", "${folder}/${OLD_MEMORY}"]
+}
+
+/// The files of all that any of these chats' agents are told of: theirs that are Bots, their Bots', and those of the ones above.
+pub fn told_files(h: daemon.Host, ids: Vec<str>) -> Vec<str> {
+    let bots: Vec<str> = []
+    for id in ids {
+        if id == "" { continue }
+        if bot_of(h, id) is .Some(b) { bots.push(b.id.clone()) }
+        if listed_bot(h, id) is .Some(b) { bots.push(b.id.clone()) }
+    }
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bots.len() && at < 2 * FOREBEARS_MOST {
+        let id = bots[at].clone()
+        at += 1
+        if h.chats.at(id) is .Some(i) { if h.chats.all[i].meta.is_bot() { for p in memory_files(h, h.chats.all[i].meta) { if !out.any(|o| o == p) { out.push(p.clone()) } } } }
+        if parent_bot(h, id) is .Some(up) { if !bots.any(|b| b == up.id) { bots.push(up.id.clone()) } }
+    }
+    out
+}
+
+/// The Bots above one, nearest first, as far as they're here (one on another host ends the line: its own parent isn't known here).
+fn forebears(h: daemon.Host, by: str, bot: BotRef) -> Vec<Forebear> {
+    let seen: Vec<str> = [bot.id.clone()]
+    let out: Vec<Forebear> = []
+    let at = bot.id.clone()
+    while out.len() < FOREBEARS_MOST {
+        let .Some(up) = parent_bot(h, at) else { break }
+        if seen.any(|s| s == up.id) { break }
+        seen.push(up.id.clone())
+        let home: Option<u64> = if h.chats.at(up.id) is .Some(i) { if h.chats.all[i].meta.is_bot() { .Some(i) } else { .None } } else { .None }
+        let one = Forebear { bot: up.clone() }
+        if home is .Some(i) {
+            try { one.memory = memory_of(h, by, h.chats.all[i].meta)?.1 } catch { e => one.why = "its memory couldn't be read here (${e.text})" }
+        } else { one.why = if up.host != "" && up.host != h.id { "on another host; bot_docs reads its memory there" } else { "no longer a Bot on this host" } }
+        out.push(one)
+        if home is .None { break }
+        at = up.id.clone()
+    }
+    out
+}
+
+/// What a chat of `bot`'s is told of it. `remote`: its memory, fetched from the host it's on.
+fn child_told(h: daemon.Host, by: str, bot: BotRef, remote: Option<str>) -> str {
+    let memory = (remote ?? "").clone()
+    if remote is .None {
+        if h.chats.at(bot.id) is .Some(i) {
+            if h.chats.all[i].meta.is_bot() { memory = try { memory_of(h, by, h.chats.all[i].meta)?.1 } catch { _ => "" } }
+        }
+    }
+    "${child_said(bot.name, memory)}${forebears_said(forebears(h, by, bot))}"
+}
+
+/// Which Bot on another host a chat's told of: its memory's fetched there before the chat's agent starts, and kept as the
+/// chat's `remote_bot_memory`. None if its Bot's here, or it has none.
+pub fn remote_bot(h: daemon.Host, id: str) -> Option<BotRef> {
+    let .Some(b) = listed_bot(h, id) else { return .None }
+    if h.chats.has(b.id) || b.host == "" || b.host == h.id { .None } else { .Some(b) }
+}
+
+/// A chat's Bot's memory being fetched from the host it's on.
+pub struct FarMemory {
+    pub ask: u64
+    pub chat: str
+    pub said: str = ""
+    /// A start that waits for it, its chat not there yet.
+    pub start: Option<(daemon.Who, daemon.Message)> = .None
+}
+
+/// Before a chat's agent starts: its Bot's memory fetched, if that's on another host. Whether it's being: the agent waits
+/// for `memory_came` (to_chats.blood).
+pub fn fetch_memory(mut h: daemon.Host, chat: str) -> bool needs { daemon.Here } {
+    if h.bots.memories.any(|m| m.chat == chat) { return true }
+    let .Some(bot) = remote_bot(h, chat) else { return false }
+    let ask = ask_memory(mut h, bot)
+    h.bots.memories.push(FarMemory { ask, chat: chat.clone() })
+    true
+}
+
+fn ask_memory(mut h: daemon.Host, bot: BotRef) -> u64 needs { daemon.Here } {
+    daemon.mesh.ask(mut h, .Bots, "memory", bot.host, ["{\"op\":\"bot_docs\",\"session\":${daemon.quoted(bot.id)},\"action\":\"read\",\"path\":${daemon.quoted(HOME_PAGE)}}"], 10_000)
+}
+
+/// The same before a chat's started with something to say, if the Bot it's to be of is on another host: that start's gone on with
+/// once it's here.
+pub fn fetch_for_start(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) -> bool needs { daemon.Here } {
+    let c = m.at()
+    if daemon.flag_at(c, "ephemeral") || daemon.trimmed(daemon.text_at(c, "prompt")).len == 0 { return false }
+    let bot: Option<BotRef> = .None
+    if daemon.node_at(c, "bot_of") is .Some(b) {
+        if daemon.is_id(daemon.text_at(b, "id")) { bot = .Some(BotRef { id: daemon.text_at(b, "id"), name: daemon.text_at(b, "name"), host: daemon.text_at(b, "host") }) }
+    }
+    if bot is .None {
+        for key in ["fork_from", "spawned_by"] {
+            if bot is .None && h.chats.has(daemon.text_at(c, key)) { bot = bot_of(h, daemon.text_at(c, key)) }
+        }
+    }
+    let .Some(b) = bot else { return false }
+    if b.host == "" || b.host == h.id { return false }
+    let ask = ask_memory(mut h, b)
+    h.bots.memories.push(FarMemory { ask, chat: "", start: .Some((who.clone(), m.clone())) })
+    true
+}
+
+fn memory_told(mut h: daemon.Host, ask: u64, ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(n) = h.bots.memories.find_index(|m| m.ask == ask) else { return }
+    match ev {
+        .Line { text } => { h.bots.memories[n].said = text.clone(); return }
+        .Failed { .. } | .Closed => {}
+        _ => return
+    }
+    let chat = h.bots.memories[n].chat.clone()
+    let c = daemon.cursor(h.bots.memories[n].said)
+    let text = if daemon.text_at(c, "op") == "bot_docs" { daemon.text_at(c, "text") } else { "" }
+    let start = h.bots.memories[n].start.clone()
+    h.bots.memories.retain(|m| m.ask != ask)
+    if start is .Some((who, m)) {
+        // (one that's hung up says it again when it's back)
+        if h.conn(who.conn) is .Some(_) { daemon.chats.started_with(mut h, who, m, text) }
+        return
+    }
+    // (one that can't be reached: told as it was last)
+    if h.chats.at(chat) is .Some(i) { if text != "" { h.chats.all[i].remote_bot_memory = .Some(text) } }
+    memory_came(mut h, chat)
+}
+
+/// What a chat's agent is told after its program's own instructions, "" for nothing, and the folder a Bot's memory is in
+/// (its agent's to edit), "" for none.
+pub fn told(mut h: daemon.Host, id: str) -> (str, str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return ("", "") }
+    let m = h.chats.all[i].meta.clone()
+    let program = daemon.chats.program(m.model)
+    // (Meta on a local model: its own prompt says it all, and its window's small)
+    if m.app_tools.len() == 1 && m.app_tools[0] == "app" && (program == "apple" || program == "pi") { return ("", "") }
+    let remote = h.chats.all[i].remote_bot_memory.clone()
+    let parts: Vec<str> = []
+    let folder = ""
+    if m.is_bot() {
+        let name = (m.bot_name() ?? "").clone()
+        let (path, memory) = try { memory_of(h, id, m)? } catch { _ => ("${daemon.chats.bot_dir(h.dir, m)}/docs/${HOME_PAGE}", "") }
+        folder = daemon.parent(path)
+        parts.push(bot_system(if name == "" { "Bot" } else { name }, path, memory))
+        if parent_bot(h, id) is .Some(up) { parts.push(child_told(h, id, up, remote)) }
+        // (its docs kept in their history as they're read)
+        put_shelf(mut h, Shelved { chat: id.clone(), ask: .Version })
+    } else if bot_of(h, id) is .Some(b) { parts.push(child_told(h, id, b, remote)) }
+    // (its tools as commands in its shell)
+    let proxied = (m.model ?? "").starts_with("agent/")
+    if !proxied && !m.ephemeral && program != "apple" { parts.push(SHELL_TOLD.clone()) }
+    if !m.ephemeral && program != "apple" && h.bots.shared.told != "" { parts.push(h.bots.shared.told.clone()) }
+    (std.text.join(parts, "\n\n"), folder)
+}
+
+/// What every chat's agent is told of its tools in its shell.
+const SHELL_TOLD: str = "Your MCP tools are also commands in your shell, named as the tools are (mcp__<server>__<tool>), so Bash can script and pipe them: `mcp__mesh__hosts | jq '.[].name'`. Give the arguments as one JSON object (`mcp__mesh__read_chat '{\"session\": \"…\"}'`) or as `--name value` flags (a value that reads as JSON is taken as JSON); `<tool> --help` prints its schema, and `ls \"$$BAUDE_AGENT_DIR/bin\"` lists them. Text comes out on stdout, an image as the path of a file it was saved to, a failure on stderr with exit code 1. Prefer them for loops, filtering and chaining several calls in one command; a tool that asks for approval in this chat only runs as the MCP tool."

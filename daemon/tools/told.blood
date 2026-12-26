@@ -1,0 +1,68 @@
+/// One line said to a socket of another program of Baude's here (Emission's, Multiplex's), and the line it answers.
+namespace daemon.tools
+
+/// What came of it.
+enum Heard {
+    /// Its answer, an object with no error in it.
+    Said { line: str },
+    /// Nobody's there, so nothing was asked: it may be again.
+    Gone { why: str },
+    /// It was asked, or couldn't be: why.
+    Failed { why: str },
+    /// It answered that it can't: why.
+    Refused { why: str },
+}
+
+fn Heard.why(x: Heard) -> str { match x { .Said(_) => "", .Gone(why) | .Failed(why) | .Refused(why) => why.clone() } }
+
+/// One that's out: whose (a browser's call or a terminals'), and what's said when it ends or answers wrongly.
+struct Told { stream: u64, call: u64, ended: str, wrong: str }
+
+fn tell(mut h: daemon.Host, call: u64, path: str, line: str, ms: u64, ended: str, wrong: str) -> u64 {
+    let stream = h.dial(.Tools, "told", path, false)
+    h.write(stream, "$line\n")
+    h.tools.told.push(Told { stream, call, ended: ended.clone(), wrong: wrong.clone() })
+    h.after(.Tools, "told $stream", ms)
+    stream
+}
+
+/// What it says; None for one that isn't any more, or has no answer yet.
+fn heard(mut h: daemon.Host, id: u64, move ev: daemon.Ev) -> Option<(u64, Heard)> needs { daemon.Here } {
+    let .Some(i) = h.tools.told.find_index(|t| t.stream == id) else { return .None }
+    let t = h.tools.told[i]
+    let got: Heard = match move ev {
+        .Failed(why) => if none_there(why) { .Gone { why: coded(why) } } else { .Failed { why: coded(why) } }
+        .Closed => .Failed { why: t.ended.clone() }
+        .Line(text) => answer_said(text, t.wrong)
+        _ => return .None
+    }
+    let call = t.call
+    let _ = h.tools.told.try_remove(i)
+    h.cancel(.Tools, "told $id")
+    h.end(id)
+    .Some((call, got))
+}
+
+/// Its time's up.
+fn told_late(mut h: daemon.Host, id: u64) -> Option<(u64, Heard)> {
+    let .Some(i) = h.tools.told.find_index(|t| t.stream == id) else { return .None }
+    let call = h.tools.told[i].call
+    let _ = h.tools.told.try_remove(i)
+    h.end(id)
+    .Some((call, .Failed { why: "timed out" }))
+}
+
+/// Why something couldn't be reached or started, with the system's number after it, as Rust says it.
+fn coded(why: str) -> str needs { daemon.Native } {
+    for code in [std.os.ENOENT, std.os.ECONNREFUSED, std.os.EACCES, std.os.EPERM] { if why == daemon.why(code) { return "$why (os error $code)" } }
+    why.clone()
+}
+
+fn none_there(why: str) -> bool needs { daemon.Native } { why.contains(daemon.why(std.os.ENOENT)) || why.contains(daemon.why(std.os.ECONNREFUSED)) }
+
+fn answer_said(line: str, wrong: str) -> Heard {
+    if !daemon.is_json(line) || !daemon.is_object(daemon.cursor(line)) { return .Refused { why: wrong.clone() } }
+    let c = daemon.cursor(line)
+    if daemon.truthy_at(c, "error") { return .Refused { why: daemon.opt_text(c, "error") ?? daemon.raw_at(c, "error") } }
+    .Said { line: line.clone() }
+}

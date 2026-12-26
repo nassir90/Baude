@@ -1,0 +1,536 @@
+/// Who may do what, and what everyone uses: Settings' Access, Operator and Usage pages, and a chat's Share. What's known and asked is
+/// client/access.blood's, client/myself.blood's and client/spent.blood's; each page is drawn in a file of its own here.
+namespace views.access
+
+/// The lines typed in its pages and dialogs.
+@derive(Copy, Eq)
+pub enum Box { Name, Code, Profile }
+const BOXES: u64 = 3
+fn Box.at(b: Box) -> u64 { match b { .Name => 0, .Code => 1, .Profile => 2 } }
+
+pub enum Msg {
+    None
+    /// A change looked at: a level on a host (host, who), a chat's share, its "only" switch, one of the log taken back.
+    Try(str, str, client.Level)
+    /// Theirs taken away.
+    Gone(str, str)
+    Lend(str, client.Lent)
+    /// A host picked in Access's filter, alone or with the others.
+    Pick(str, bool)
+    Only(bool)
+    TakeBack(str, str)
+    Leave
+    Apply
+    /// A host's log, opened or shut.
+    Log(str)
+    /// A profile's dialog, "" for a new one's; what's picked in it; kept; taken away.
+    Profile(str, str)
+    Sandbox(wire.AgentPolicySandbox)
+    Most(client.Level)
+    KeepProfile
+    DropProfile(str, str)
+    /// The profile picked for the chat that's shared.
+    Policy(str)
+    Edit(Box, ui.InputEvent)
+    Blink(Box, u64)
+    Named
+    Color(str)
+    Photo
+    NoPhoto
+    Claim(str)
+    /// The dialogs of an invitation made, about that host ("" for the person's own), and of one used.
+    Invite(str)
+    InviteTo(str)
+    InviteAt(client.Level)
+    AskInvite
+    Join
+    AskJoin
+    Copy(str)
+    Close
+    Stretch(client.Stretch)
+    /// The pointer over a chart (1 the last hour, 2 the days), at that column; 0 for neither.
+    Point(u64, u64)
+    /// Time to read the last hour again.
+    Again
+}
+
+/// A profile being made or changed.
+struct Draft { host: str, was: str = "", sandbox: wire.AgentPolicySandbox = .Workspace, level: client.Level = .BaudeRead }
+
+/// What the app keeps once.
+pub struct State {
+    pub pages: client.AccessPages = client.AccessPages {}
+    pub me: client.Myself = client.Myself {}
+    pub spent: client.Spent = client.Spent {}
+    /// The page of Settings that's in sight, "" for none of these.
+    page: str = ""
+    logs: Vec<str> = []
+    boxes: Vec<kit.Edit> = []
+    draft: Option<Draft> = .None
+    /// The chart pointed at, and where.
+    chart: u64 = 0
+    column: u64 = 0
+    clock: u64 = 0
+}
+
+/// What one place it's drawn in keeps: nothing of its own.
+pub struct Seat { pub none: bool = false }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Access(move m)) }
+fn secs(s: views.Model) -> f64 { s.app.now.to_f64() / 1000.0 }
+/// How often the last hour is read again while it's in sight.
+const LATER: str = "access usage"
+
+/// The hosts there are to ask.
+fn hosts_here(s: views.Model) -> Vec<str> { [h.key.clone() for h in s.app.hosts if h.there() && !h.phone] }
+/// The hosts Access's filter lists, and those it shows.
+fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
+fn picked(s: views.Model) -> client.Picked { s.app.prefs.picked(.Access, false) }
+fn keys(s: views.Model) -> Vec<str> { let p = picked(s); [c.host.clone() for c in choices(s) if p.has(c.key)] }
+fn host_name(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(i) { s.app.hosts[i].own_name() } else { host.clone() } }
+
+/// Asked for this place; `kind` says whose the answer is.
+fn send(mut s: views.Model, at: views.At, kind: str, move asks: Vec<client.Request>) {
+    for q in asks { let _ = s.app.ask(q.host, .Access, at.tag("${kind} ${q.tag}"), q.body) }
+}
+
+// ---- in sight, and out of it
+
+/// One of Settings' pages came into sight: "access", "operator" or "usage".
+pub fn begin(mut s: views.Model, at: views.At, page: str) {
+    s.areas.access.page = page.clone()
+    s.areas.access.chart = 0
+    if s.areas.access.boxes.len() == 0 { empty_boxes(mut s) }
+    let hosts = hosts_here(s)
+    let now = secs(s)
+    match page {
+        "access" => { s.areas.access.pages.leave(); let asks = s.areas.access.pages.show(keys(s)); send(mut s, at, "pages", move asks) }
+        "operator" => { let asks = s.areas.access.me.show(s.app.hosts); send(mut s, at, "me", move asks) }
+        _ => {
+            meet(mut s)
+            let asks = s.areas.access.spent.show(hosts, now)
+            send(mut s, at, "spent", move asks)
+            s.later(at, client.SPENT_EVERY_MS, .Access(.Again), LATER)
+        }
+    }
+    s.touch(.Access)
+}
+
+pub fn end(mut s: views.Model) {
+    s.areas.access.page = ""
+    s.areas.access.pages.leave()
+    s.not_later(LATER)
+}
+
+/// Who's who, from every host that says.
+fn meet(mut s: views.Model) {
+    let all: Vec<wire.Operator> = []
+    for h in s.app.hosts { for o in h.info.mesh.operators { all.push(o.clone()) } }
+    s.areas.access.spent.meet(all)
+}
+
+/// Share, for a chat or a Bot.
+pub fn share(mut s: views.Model, at: views.At, host: str, chat: str) {
+    let asks = s.areas.access.pages.open_chat(host, chat)
+    send(mut s, at, "pages", move asks)
+    s.open(at, views.Over { area: .Access, kind: .Dialog, what: "share", id: client.chat_key(host, chat), w: 480.0 })
+    s.touch(.Access)
+}
+
+/// The dialog of its own that's on top, "" for none.
+fn dialog(s: views.Model, at: views.At) -> str {
+    for o in s.windows[s.window(at)].over { if o.area is .Access { return o.what.clone() } }
+    ""
+}
+
+/// A form over the page, the keys in its box.
+fn show(mut s: views.Model, at: views.At, what: str, b: Option<Box>) {
+    s.open(at, views.Over { area: .Access, kind: .Dialog, what: what.clone(), w: 460.0 })
+    let .Some(b) = b else { return }
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return }
+    let id = views.place_over(s.windows[w].over[n - 1]).child("card").child("in").child("all").child("form").child(if b is .Code { "code" } else { "name" }).child("text")
+    s.focus(at.window, id)
+}
+
+// ---- what's typed
+
+fn empty_boxes(mut s: views.Model) {
+    s.areas.access.boxes.clear()
+    for _i in 0..BOXES { let e = views.parts.field(s.look, ""); s.areas.access.boxes.push(move e) }
+}
+
+fn typed(s: views.Model, b: Box) -> str { if s.areas.access.boxes.len() == BOXES { s.areas.access.boxes[b.at()].value().trim().clone() } else { "" } }
+
+fn fill(mut s: views.Model, b: Box, text: str) {
+    if s.areas.access.boxes.len() != BOXES { empty_boxes(mut s) }
+    s.areas.access.boxes[b.at()].set(text)
+    s.areas.access.boxes[b.at()].fit(s.look)
+}
+
+fn typing(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, b: Box, hint: str, w: f32) {
+    if s.areas.access.boxes.len() != BOXES { return }
+    views.parts.draw_field(s.look, mut v, key, s.areas.access.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
+}
+
+fn blink(mut s: views.Model, at: views.At, b: Box, mut cmds: ui.Cmds<views.Msg>) {
+    if s.areas.access.boxes.len() != BOXES { return }
+    if s.areas.access.boxes[b.at()].next() is .Some(d) { cmds.after(d, msg(at, .Blink(b, s.areas.access.clock + d.ns.to_u64()))) }
+}
+
+fn entered(b: Box) -> Msg { match b { .Name => .Named, .Code => .AskJoin, .Profile => .KeepProfile } }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match m {
+        .None => {}
+        .Try(host, who, level) => { let asks = s.areas.access.pages.look_at(client.Trying { host, who, to: .Level(level) }); send(mut s, at, "pages", move asks) }
+        .Gone(host, who) => { let asks = s.areas.access.pages.look_at(client.Trying { host, who, to: .Gone }); send(mut s, at, "pages", move asks) }
+        .Pick(key, add) => {
+            let to = picked(s).click(choices(s), key, add)
+            s.app.prefs.set_hosts_for(.Access, to)
+            s.app.keep_prefs()
+            s.areas.access.pages.leave()
+            let asks = s.areas.access.pages.show(keys(s))
+            send(mut s, at, "pages", move asks)
+        }
+        .Lend(who, lent) => lend(mut s, at, who, .Lent(lent))
+        .Only(on) => lend(mut s, at, "", .Only(on))
+        .TakeBack(host, id) => { let asks = s.areas.access.pages.look_at_undo(host, id); send(mut s, at, "pages", move asks) }
+        .Leave => s.areas.access.pages.leave()
+        .Apply => { let asks = s.areas.access.pages.apply(); send(mut s, at, "pages", move asks) }
+        .Log(host) => if s.areas.access.logs.find_index(|h| h == host) is .Some(i) { let _ = s.areas.access.logs.try_remove(i) } else { s.areas.access.logs.push(host.clone()) }
+        .Profile(host, name) => {
+            let d = Draft { host: host.clone(), was: name.clone() }
+            if s.areas.access.pages.of(host) is .Some(h) { for p in h.profiles { if p.name == name && name != "" { d.sandbox = p.policy.sandbox; d.level = client.Level.of(p.policy.level.text()) } } }
+            s.areas.access.draft = .Some(move d)
+            fill(mut s, .Profile, name)
+            show(mut s, at, "profile", .Some(.Profile))
+        }
+        .Sandbox(x) => if std.mem.take(mut s.areas.access.draft) is .Some(d) { d.sandbox = x; s.areas.access.draft = .Some(move d) }
+        .Most(l) => if std.mem.take(mut s.areas.access.draft) is .Some(d) { d.level = l; s.areas.access.draft = .Some(move d) }
+        .KeepProfile => {
+            let name = typed(s, .Profile)
+            if name == "" { return }
+            let asks: Vec<client.Request> = []
+            if s.areas.access.draft is .Some(d) {
+                asks.push(client.profile_set(d.host, name, d.sandbox, d.level))
+                // (one by another name is another: the old one goes)
+                if d.was != "" && d.was != name { asks.push(client.profile_remove(d.host, d.was)) }
+            }
+            send(mut s, at, "pages", move asks)
+            let _ = s.shut(at)
+        }
+        .DropProfile(host, name) => { send(mut s, at, "pages", [client.profile_remove(host, name)]); if dialog(s, at) == "profile" { let _ = s.shut(at) } }
+        .Policy(name) => {
+            let ask: Vec<client.Request> = []
+            if s.areas.access.pages.chat is .Some(c) { ask.push(client.policy_set(c.host, c.chat, name)) }
+            send(mut s, at, "pages", move ask)
+        }
+        .Edit(b, ev) => {
+            if s.areas.access.boxes.len() != BOXES { return }
+            s.areas.access.clock = std.num.max<u64>(s.areas.access.clock, ev.time_ns)
+            let blurred = ev.kind is .Blur
+            let did = s.areas.access.boxes[b.at()].apply(s.look, ev.clone())
+            match move did {
+                .Send => cmds.send(msg(at, entered(b)))
+                // (the page's own box keeps the keys while Settings closes: what's in it is kept as when it's left)
+                .Escape => {
+                    if dialog(s, at) == "" && b is .Name && s.areas.access.me.me is .Some(_) { cmds.send(msg(at, .Named)) }
+                    let _ = s.shut(at)
+                }
+                .Copy { text, .. } => s.app.call(.Access, "copy", .Copy, text)
+                .Paste => s.app.call(.Access, at.tag("paste ${b.at()}"), .Paste, "")
+                _ => {}
+            }
+            // (a name is kept as its box is left)
+            if blurred && b is .Name && s.areas.access.me.me is .Some(_) { cmds.send(msg(at, .Named)) }
+            blink(mut s, at, b, mut cmds)
+        }
+        .Blink(b, ns) => {
+            if s.areas.access.boxes.len() != BOXES { return }
+            s.areas.access.clock = std.num.max<u64>(s.areas.access.clock, ns)
+            s.areas.access.boxes[b.at()].tick(s.look, ns)
+            blink(mut s, at, b, mut cmds)
+        }
+        .Named => { let name = typed(s, .Name); let asks = s.areas.access.me.set_name(name); send(mut s, at, "me", move asks) }
+        .Color(c) => { let asks = s.areas.access.me.set_color(c); send(mut s, at, "me", move asks) }
+        .Photo => s.app.call(.Access, at.tag("photo"), .Pick, "{\"title\":${client.quoted(words.bot_settings.choose_a_picture())},\"many\":false,\"types\":[\"png\",\"jpg\",\"jpeg\",\"gif\",\"webp\"]}")
+        .NoPhoto => { let asks = s.areas.access.me.set_picture(""); send(mut s, at, "me", move asks) }
+        .Claim(m) => { let asks = s.areas.access.me.claim(m); send(mut s, at, "me", move asks) }
+        .Invite(host) => {
+            let to = if host != "" { host } else { client.home_host(s.app.hosts) }
+            s.areas.access.me.invite = .Some(client.Invite { host: to })
+            show(mut s, at, "invite", .None)
+        }
+        .InviteTo(host) => if std.mem.take(mut s.areas.access.me.invite) is .Some(i) { i.host = host; i.code = ""; i.said = ""; s.areas.access.me.invite = .Some(move i) }
+        .InviteAt(l) => if std.mem.take(mut s.areas.access.me.invite) is .Some(i) { i.level = l; i.code = ""; i.said = ""; s.areas.access.me.invite = .Some(move i) }
+        .AskInvite => { let asks = s.areas.access.me.ask_invite(); send(mut s, at, "me", move asks) }
+        // (grey till somebody's set up here)
+        .Join => if s.areas.access.me.me is .Some(_) {
+            s.areas.access.me.join = .Some(client.Joining {})
+            fill(mut s, .Code, "")
+            show(mut s, at, "join", .Some(.Code))
+        }
+        .AskJoin => {
+            let code = typed(s, .Code)
+            if std.mem.take(mut s.areas.access.me.join) is .Some(j) { j.code = move code; s.areas.access.me.join = .Some(move j) }
+            let asks = s.areas.access.me.ask_join()
+            send(mut s, at, "me", move asks)
+        }
+        .Copy(text) => { s.app.call(.Access, "copy", .Copy, text); s.toast(at, words.subscriptions.code_copied()) }
+        .Close => { let _ = s.shut(at) }
+        .Stretch(x) => { s.areas.access.spent.stretch = x; s.areas.access.chart = 0 }
+        .Point(chart, column) => { s.areas.access.chart = chart; s.areas.access.column = column }
+        .Again => {
+            if s.areas.access.page != "usage" { return }
+            meet(mut s)
+            let asks = s.areas.access.spent.again(secs(s))
+            send(mut s, at, "spent", move asks)
+            s.later(at, client.SPENT_EVERY_MS, .Access(.Again), LATER)
+        }
+    }
+}
+
+fn lend(mut s: views.Model, at: views.At, who: str, to: client.AccessTo) {
+    let .Some(c) = s.areas.access.pages.chat else { return }
+    let t = client.Trying { host: c.host.clone(), chat: c.chat.clone(), who: who.clone(), to }
+    let asks = s.areas.access.pages.look_at(move t)
+    send(mut s, at, "pages", move asks)
+}
+
+// ---- what comes back
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    let (at, tag) = views.asked(r.tag)
+    let two = tag.splitn(" ", 2)
+    let kind = two[0].clone()
+    let mine = r.clone()
+    mine.tag = if two.len() > 1 { two[1].clone() } else { "" }
+    match kind {
+        "pages" => {
+            let came = s.areas.access.pages.took(mine)
+            if came.tell != "" { s.toast(at, came.tell) }
+            send(mut s, at, "pages", move came.ask)
+        }
+        "me" => {
+            let named = s.areas.access.me.known
+            let what = mine.tag.clone()
+            let came = s.areas.access.me.took(mine)
+            if came.tell != "" { s.toast(at, came.tell) }
+            if came.done && dialog(s, at) == "join" { let _ = s.shut(at) }
+            // (what's typed isn't written over by an answer to something else)
+            if what == "me" && !named || what == "set" && r.error == "" { let name = if s.areas.access.me.me is .Some(o) { o.name.clone() } else { "" }; if name != "" { fill(mut s, .Name, name) } }
+            send(mut s, at, "me", move came.ask)
+        }
+        "spent" => { meet(mut s); s.areas.access.spent.took(mine) }
+        "paste" => {
+            let b: Box = match mine.tag { "0" => .Name, "1" => .Code, _ => .Profile }
+            let text = client.text_at(std.json.Cursor.new(r.body), "text")
+            if s.areas.access.boxes.len() == BOXES && text != "" {
+                let _ = s.areas.access.boxes[b.at()].paste(text)
+                s.areas.access.boxes[b.at()].fit(s.look)
+            }
+        }
+        "photo" | "shrunk" => photo_came(mut s, at, kind, r)
+        _ => {}
+    }
+}
+
+/// The file picked, or the same made small.
+fn photo_came(mut s: views.Model, at: views.At, op: str, r: client.Reply) {
+    if r.error != "" { s.toast(at, words.bot_settings.unreadable(r.error)); return }
+    let c = std.json.Cursor.new(r.body)
+    let ready: Option<client.Ready> = .None
+    if op == "photo" {
+        let .Some(list) = client.node_at(c, "files") else { return }
+        let files = list
+        let .Some(f) = client.next_of(mut files) else { return }
+        if client.text_at(f, "data") == "" {
+            s.app.call(.Access, at.tag("shrunk"), .Read, "{\"path\":${client.quoted(client.text_at(f, "path"))},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+            return
+        }
+        ready = client.ready_of(client.raw_of(f), "")
+    } else { ready = client.ready_of(r.body, "") }
+    let png = if ready is .Some(a) { a.small.clone() } else { "" }
+    if png == "" { s.toast(at, words.bot_settings.unreadable(words.fixes.image_unreadable())); return }
+    let asks = s.areas.access.me.set_picture(png)
+    send(mut s, at, "me", move asks)
+}
+
+/// A host said something that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
+
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// One of Settings' pages, `w` wide, its parts in the container that's open.
+pub fn page(s: views.Model, at: views.At, which: str, w: f32, mut v: ui.View<views.Msg>) {
+    match which { "access" => hosts_page(s, at, w, mut v), "operator" => me_page(s, at, w, mut v), _ => usage_page(s, at, w, mut v) }
+}
+
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match o.what {
+        "share" => share_dialog(s, o.at, room, mut v)
+        "profile" => profile_dialog(s, o.at, room, mut v)
+        "invite" => invite_dialog(s, o.at, room, mut v)
+        "join" => join_dialog(s, o.at, room, mut v)
+        _ => {}
+    }
+}
+
+// ---- its menus
+
+const MENU_W: f32 = 360.0
+/// A row of a menu with a picture in it.
+const ADD_H: f32 = 32.0
+
+/// A level's or a share's row in its menu: ticked where it's the one, its name, and what it means under it.
+struct Choice { name: str, means: str, on: bool }
+
+fn picks_of(s: views.Model, what: str, id: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if what == "lent" {
+        let now = lent_now(s, id)
+        for l in client.LENT { out.push(Choice { name: l.name(), means: l.means(), on: l == now }) }
+        out.push(Choice { name: if now == .None { client.Lent.None.name() } else { words.common.remove() }, means: "", on: now == .None })
+        return out
+    }
+    let now = level_now(s, what, id)
+    // (an invitation and a profile are to somewhere)
+    if what == "level" || what == "most" { out.push(Choice { name: client.Level.None.name(), means: client.Level.None.means(), on: now == .None }) }
+    for l in client.LEVELS { out.push(Choice { name: l.name(), means: l.means(), on: l == now }) }
+    if what == "level" && own_level(s, id) { out.push(Choice { name: words.common.remove(), means: "", on: false }) }
+    out
+}
+
+/// "host\nwho" apart.
+fn two_of(id: str) -> (str, str) { let p = id.splitn("\n", 2); (p[0].clone(), if p.len() > 1 { p[1].clone() } else { "" }) }
+
+fn level_now(s: views.Model, what: str, id: str) -> client.Level {
+    match what {
+        "invited" => if s.areas.access.me.invite is .Some(i) { i.level } else { .None }
+        "most" => if s.areas.access.draft is .Some(d) { d.level } else { .None }
+        _ => { let (host, who) = two_of(id); for r in people_of(s, host) { if r.who == who { return r.level } }; .None }
+    }
+}
+
+/// It has a level of its own to take away.
+fn own_level(s: views.Model, id: str) -> bool { let (host, who) = two_of(id); if s.areas.access.pages.of(host) is .Some(h) { h.people(s.app.you()).any(|p| p.who == who && p.own) } else { false } }
+
+fn lent_now(s: views.Model, who: str) -> client.Lent { for r in sharers(s) { if r.who == who { return r.lent } }; .None }
+
+fn pick_h(l: look.Look, p: Choice) -> f32 { 14.0 + l.line(kit.TEXT) + (if p.means == "" { 0.0 } else { 2.0 + views.parts.tall(l, p.means, SAID, MENU_W - 60.0) }) }
+/// What a level means, under its name in a menu.
+const SAID: f32 = 11.0
+
+/// What's in a menu it named with `views.menu(at, .Access, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    match what {
+        "level" | "invited" | "most" => {
+            m.least = MENU_W
+            let (host, who) = two_of(id)
+            let all = picks_of(s, what, id)
+            let first: u64 = if what == "invited" { 0 } else { 1 }
+            for i in 0..all.len() {
+                let k = i + 1 - first
+                let last = k > client.LEVELS.len()
+                let to: client.Level = if k == 0 || last { .None } else { client.LEVELS[k - 1] }
+                if last { m.line() }
+                m.own("${i}", pick_h(s.look, all[i]), .Some(msg(at, if last { .Gone(host.clone(), who.clone()) } else { match what { "invited" => .InviteAt(to), "most" => .Most(to), _ => .Try(host.clone(), who.clone(), to) } })))
+            }
+        }
+        "lent" => {
+            m.least = MENU_W
+            let all = picks_of(s, what, id)
+            for i in 0..all.len() {
+                let to: client.Lent = if i < client.LENT.len() { client.LENT[i] } else { .None }
+                if to is .None { m.line() }
+                m.own("${i}", pick_h(s.look, all[i]), .Some(msg(at, .Lend(id.clone(), to))))
+            }
+        }
+        "add" => if s.areas.access.pages.of(id) is .Some(h) {
+            m.least = 240.0
+            for o in h.others(s.app.you()) { m.own(o.who, ADD_H, .Some(msg(at, .Try(id.clone(), o.who.clone(), .BaudeRead)))) }
+            m.own("", ADD_H, .Some(msg(at, .Invite(id.clone()))))
+        }
+        "with" => {
+            m.least = 240.0
+            for o in s.areas.access.pages.shareable(chat_starter(s), s.app.you()) { m.own(o.who, ADD_H, .Some(msg(at, .Lend(o.who.clone(), .Read)))) }
+        }
+        "hosts" => views.parts.hosts_menu(picked(s), choices(s), mut m, |key: str, add: bool| -> views.Msg { msg(at, .Pick(key.clone(), add)) })
+        "policy" => if s.areas.access.pages.chat is .Some(c) {
+            if s.areas.access.pages.of(c.host) is .Some(h) {
+                let now = if s.app.session(c.host, c.chat) is .Some(x) { x.profile.clone() } else { "" }
+                for p in h.profiles { m.add(kit.Item<views.Msg> { label: p.name.clone(), checked: .Some(p.name == now), msg: .Some(msg(at, .Policy(p.name.clone()))) }) }
+            }
+        }
+        "to" => {
+            let now = if s.areas.access.me.invite is .Some(i) { i.host.clone() } else { "" }
+            for h in s.app.hosts { if h.there() && !h.phone && h.info.operator != "" { m.add(kit.Item<views.Msg> { label: h.own_name(), checked: .Some(h.key == now), msg: .Some(msg(at, .InviteTo(h.key.clone()))) }) } }
+        }
+        _ => {}
+    }
+}
+
+/// A row of such a menu that it draws itself.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) {
+    let _ = at.pane
+    let l = s.look
+    if what == "add" || what == "with" { add_item(s, mut v, if what == "add" { if s.areas.access.pages.of(id) is .Some(h) { h.others(s.app.you()) } else { [] } } else { s.areas.access.pages.shareable(chat_starter(s), s.app.you()) }, name); return }
+    let all = picks_of(s, what, id)
+    let i = try { std.num.parse_i64(name)?.to_u64() } catch { _ => 0 }
+    if i >= all.len() { return }
+    let p = all[i]
+    let ink = kit.ink(l)
+    v.row("pick", ui.Box { gap: 8.0, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+        let side = kit.icon_size(l, 16.0)
+        v.row("tick", ui.Box { w: .Fixed(side), h: .Fixed(l.line(kit.TEXT)), align: .Center }) { mut v => if p.on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, ink) } }
+        v.col("words", ui.Box { w: .Fixed(MENU_W - 60.0), h: .Hug, gap: 2.0 }) { mut v =>
+            kit.text(l, mut v, "name", p.name, kit.TEXT, ink)
+            if p.means != "" { views.parts.para(l, mut v, "means", p.means, SAID, kit.dim(l, 0.65), MENU_W - 60.0) }
+        }
+    }
+    v.describe(if p.on { ui.SELECTED } else { 0u8 }, p.name)
+}
+
+/// Somebody to add, with their picture; "" for nobody known yet.
+fn add_item(s: views.Model, mut v: ui.View<views.Msg>, all: Vec<client.AccessPerson>, who: str) {
+    let l = s.look
+    let name = words.operators.invite()
+    v.row("one", ui.Box { h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        if all.find_index(|o| o.who == who) is .Some(i) {
+            name = called(all[i].name, all[i].you)
+            if all[i].id != "" { face(s, mut v, all[i].id, all[i].name, .SystemUsers, 22.0) }
+        }
+        kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l))
+    }
+    v.describe(0, name)
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    match o.what {
+        "share" => { s.areas.access.pages.leave(); s.areas.access.pages.chat = .None }
+        "profile" => s.areas.access.draft = .None
+        "invite" => s.areas.access.me.invite = .None
+        "join" => s.areas.access.me.join = .None
+        _ => {}
+    }
+}
+
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

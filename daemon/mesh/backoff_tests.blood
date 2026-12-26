@@ -1,0 +1,70 @@
+namespace daemon.mesh
+
+fn failures(net: str, other: str) -> Vec<LinkFailure> {
+    [LinkFailure { name: "a", error: other.clone() }, LinkFailure { name: "b", error: net.clone() }]
+}
+
+test "what the network mends is told from what it doesn't" {
+    for e in [
+        "ssh: connect to host x port 22: Network is unreachable", "ssh: connect to host x port 22: Operation timed out", "x didn't answer"
+        "Connection closed by remote host", "ssh: Could not resolve hostname x: nodename nor servname provided, or not known", "the link to x dropped"
+    ] { assert link_network(e) }
+    for e in ["me@x: Permission denied (publickey).", "Host key verification failed.", "Baude's commands aren't installed on x"] { assert !link_network(e) }
+    assert link_unresolved("ssh: Could not resolve hostname x") && !link_unresolved("timed out")
+}
+
+test "a long outage doesn't stretch the waits" {
+    let b = Backoff.new(.Retry)
+    let longest: f64 = 0.0
+    for n in 0..5000 { longest = std.num.max(longest, b.failed(10.0, (n % 100).to_f64() / 100.0, true, .None, [])) }
+    assert longest <= 18.0 && longest > 15.0
+    assert b.left(10.0) > 0.0
+    assert b.network_changed()
+    assert b.left(10.0) == 0.0 && b.tries == 0
+}
+
+test "a link just lost is tried every two seconds, one long gone less" {
+    let b = Backoff.new(.Retry)
+    for _ in 0..60 { assert b.failed(10.0, 1.0, true, .None, []) < 2.0 }
+    for _ in 0..4 { let _ = b.failed(10.0, 0.0, true, .None, []) }
+    assert b.failed(10.0, 0.0, true, .None, []) >= 12.0
+}
+
+test "a settled failure isn't hurried" {
+    let b = Backoff.new(.Retry)
+    let _ = b.failed(10.0, 0.5, false, .Some(.Settled), [])
+    assert !b.network_changed()
+    assert !b.may_be_back()
+    assert !b.asked_for(20.0)
+    let _ = b.failed(20.0, 0.5, true, .None, [])
+    assert !b.asked_for(20.5)
+    assert b.asked_for(23.0)
+    assert b.tries == 2
+    b.turned_down(true)
+    assert !b.may_be_back()
+    assert !b.asked_for(30.0)
+    assert b.network_changed()
+}
+
+test "a name that turned it down isn't asked again" {
+    let b = Backoff.new(.Found)
+    for _ in 0..6 { let _ = b.failed(10.0, 0.5, true, .None, failures("timed out", "me@a: Permission denied")) }
+    let left = b.left(10.0)
+    assert left > 20.0
+    assert b.may_be_back()
+    assert b.network_changed()
+    assert (b.only ?? []) == ["b"]
+    b.only = .None
+    assert b.partly(10.0, []) == left
+}
+
+test "names that didn't resolve are tried again as the names change" {
+    let b = Backoff.new(.Found)
+    assert !b.named(["a", "b"])
+    let _ = b.failed(10.0, 0.5, true, .None, failures("x", "y"))
+    b.skip.push(LinkFailure { name: "a", error: "x" })
+    assert !b.named(["a", "b"])
+    assert b.skip.len() == 1
+    assert b.named(["b", "c"])
+    assert b.skip.len() == 0 && b.errors.len() == 1 && b.left(10.0) == 0.0
+}

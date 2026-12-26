@@ -1,0 +1,256 @@
+/// What a theme's sheet says of a part (look/skin.blood), drawn: its ground, pictures, edges and shadows, laid under what's on the part.
+/// Only a part a theme dresses is drawn this way.
+namespace kit
+
+/// Wider and taller than any part: what goes along a side is this long, and cut to it.
+const LONG: f32 = 4000.0
+
+/// How a part's three coats take turns: the one that's always there, the one that gives way, those that are there while pointed at or held.
+enum Turn { Always, Rest { over: bool, down: bool }, Over { down: bool }, Down }
+
+/// A part's look, as it stands and as it's pointed at and pressed, under what's drawn next: the first thing in a stack the part's size.
+/// `wide`, `tall` 0: as large as that is (and with `tall` 0, no pictures). `r`: its corners where the sheet gives none. Nothing where no
+/// theme says anything of it.
+pub fn coats<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, part: look.Part, wide: f32, tall: f32, r: f32 = 0.0) {
+    let .Some(w) = l.worn(part) else { return }
+    let (over, down) = (w.over is .Some(_), w.down is .Some(_))
+    // (what's in a page stands on its paper, the rest on the bar or window whose look this is)
+    let under = if part == .Composer || part == .Bubble || part == .Tool { l.c.view_bg_color } else { l.c.frame }
+    coat(l, k, mut v, "coat", w.rest, under, wide, tall, r, if over || down { .Rest { over, down } } else { .Always })
+    if w.over is .Some(d) { coat(l, k, mut v, "coat-over", d, under, wide, tall, r, .Over { down }) }
+    if w.down is .Some(d) { coat(l, k, mut v, "coat-down", d, under, wide, tall, r, .Down) }
+}
+
+/// A theme gives this part a ground of its own, so it's drawn by `coats` and not as it always is.
+pub fn grounded(l: look.Look, part: look.Part) -> bool { if l.worn(part) is .Some(w) { w.rest.grounded() || w.over is .Some(_) } else { false } }
+
+/// A colour that lets what's under it through, as it comes out over `ground`: platforms mix one each their own way.
+priv fn as_seen(l: look.Look, ground: ui.Color, c: ui.Color) -> ui.Color { if c.a <= 0.0 || c.a >= 1.0 { c } else { glaze_on(l, ground, c.with_alpha(1.0), c.a) } }
+
+priv fn coat<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, d: look.Dress, under: ui.Color, wide: f32, tall: f32, r: f32, turn: Turn) {
+    let ground = d.on(under)
+    let edge = d.edge ?? 0.0
+    let sides = d.sides ?? [look.Tint {}, look.Tint {}, look.Tint {}, look.Tint {}]
+    let one = sides[0] == sides[1] && sides[1] == sides[2] && sides[2] == sides[3]
+    let c = d.corners ?? [r, r, r, r]
+    let most = if tall > 0.0 { std.num.min<f32>(tall, if wide > 0.0 { wide } else { tall }) / 2.0 } else { LONG }
+    let high: ui.Sizing = if tall > 0.0 { .Fixed(tall) } else { .Fill }
+    let shown = d.opacity ?? 1.0
+    let (rest, over, down): (f32, Option<f32>, Option<f32>) = match turn {
+        .Always => (shown, .None, .None)
+        .Rest { over, down } => (shown, if over { .Some(0.0) } else { .None }, if over || down { .Some(0.0) } else { .None })
+        .Over { down } => (0.0, .Some(shown), if down { .Some(0.0) } else { .None })
+        .Down => (0.0, .Some(0.0), .Some(shown))
+    }
+    let (blur, dy, dark) = cast(d)
+    let style = v.style(ui.Style {
+        bg: if d.ground is .Some(t) { .Some(as_seen(l, under, t.color())) } else { .None }
+        radii: .Some(ui.CornerRadii { tl: std.num.min<f32>(c[0], most), tr: std.num.min<f32>(c[1], most), br: std.num.min<f32>(c[2], most), bl: std.num.min<f32>(c[3], most) }), clip_children: true
+        border_w: if one { edge } else { 0.0 }, border: if one && edge > 0.0 { .Some(as_seen(l, ground, sides[0].color())) } else { .None }
+        shadow_blur: blur, shadow_dy: dy, shadow_alpha: dark
+        opacity: rest, hover_opacity: over, pressed_opacity: down, inherit_hover: over is .Some(_), transition: .Snap
+    })
+    let layers = d.layers ?? []
+    v.stack(key, ui.Box { w: if wide > 0.0 { .Fixed(wide) } else { .Fill }, h: high, style }) { mut v =>
+        if layers.len() == 0 { edges(l, mut v, d, ground, edge, sides, one) }
+        for i in 0..layers.len() {
+            let n = layers.len() - 1 - i
+            let size = if d.sizes.len() > 0 { d.sizes[n % d.sizes.len()] } else { (look.Span.Auto, look.Span.Auto) }
+            let place = if d.places.len() > 0 { d.places[n % d.places.len()] } else { (look.Place.Start(0.0), look.Place.Start(0.0)) }
+            lay_layer(l, ground, k, mut v, "layer${n}", layers[n], size, place, wide, tall)
+        }
+        if layers.len() > 0 { v.stack("edges", ui.Box { w: .Fill, h: high }) { mut v => edges(l, mut v, d, ground, edge, sides, one) } }
+    }
+}
+
+/// The shadow under it: how soft, how far down, how dark.
+priv fn cast(d: look.Dress) -> (f32, f32, f32) {
+    for s in d.shadows ?? [] { if !s.inset && s.blur > 0.0 { return (s.blur, s.y, (s.c ?? look.Tint {}).a.to_f32() / 255.0) } }
+    (0.0, 0.0, 0.0)
+}
+
+/// The shadows inside it, and its edge where the sides have colours of their own.
+priv fn edges<Msg>(l: look.Look, mut v: ui.View<Msg>, d: look.Dress, ground: ui.Color, edge: f32, sides: [look.Tint; 4], one: bool) {
+    let all = d.shadows ?? []
+    for i in 0..all.len() {
+        let s = all[all.len() - 1 - i]
+        if !s.inset { continue }
+        let c = (s.c ?? d.ink ?? look.Tint {}).color()
+        for (side, far) in [(0u64, s.y + s.spread), (1, s.spread - s.x), (2, s.spread - s.y), (3, s.x + s.spread)] {
+            if s.blur <= 0.0 { if far > 0.0 { band(mut v, side, edge, far, as_seen(l, ground, c)) }; continue }
+            // (a point at a time, less and less of it)
+            for n in 0..std.num.clamp<f32>(std.f32.ceil(far + s.blur / 2.0), 0.0, 24.0).to_u64() {
+                let much = std.num.clamp<f32>((far + s.blur / 2.0 - n.to_f32() - 0.5) / s.blur, 0.0, 1.0)
+                if much > 0.0 { band(mut v, side, edge + n.to_f32(), 1.0, as_seen(l, ground, c.with_alpha(c.a * much))) }
+            }
+        }
+    }
+    if !one && edge > 0.0 { for i in 0u64..4u64 { band(mut v, i, 0.0, edge, as_seen(l, ground, sides[i].color())) } }
+}
+
+/// Along one side (top, right, bottom, left), `from` points in from it and `thick`.
+priv fn band<Msg>(mut v: ui.View<Msg>, side: u64, from: f32, thick: f32, c: ui.Color) {
+    let _ = v.paint_rect(match side {
+        0 => ui.PaintRect { at: ui.Rect.new(from, from, LONG, thick), fill: c }
+        1 => ui.PaintRect { at: ui.Rect.new(-from, from, thick, LONG), fill: c, pin_x: .End }
+        2 => ui.PaintRect { at: ui.Rect.new(from, -from, LONG, thick), fill: c, pin_y: .End }
+        _ => ui.PaintRect { at: ui.Rect.new(from, from, thick, LONG), fill: c }
+    })
+}
+
+/// A look as one style, for what's as high as what's in it: its ground as the colour it comes to, one edge, its corners.
+pub fn plainly(l: look.Look, d: look.Dress, under: ui.Color, r: f32) -> ui.Style {
+    let ground = d.on(under)
+    let rim = (if d.sides is .Some(s) { s[0] } else { look.Tint {} }).color()
+    let (blur, dy, dark) = cast(d)
+    ui.Style {
+        bg: .Some(ground), radius: if d.corners is .Some(c) { c[0] } else { r }, clip_children: true
+        border_w: if rim.a > 0.0 { d.edge ?? 0.0 } else { 0.0 }, border: .Some(glaze_on(l, ground, rim.with_alpha(1.0), rim.a)), shadow_blur: blur, shadow_dy: dy, shadow_alpha: dark
+    }
+}
+
+/// A look painted flat at `at`, for a page that lays its own rows (the chat): its ground, edges and shadows, a gradient as the colour it
+/// comes to. Gives back that colour, which what's on it is mixed with.
+pub fn flat<Msg>(mut v: ui.View<Msg>, d: look.Dress, at: ui.Rect, under: ui.Color, r: f32) -> ui.Color {
+    let ground = d.on(under)
+    let edge = d.edge ?? 0.0
+    let sides = d.sides ?? [look.Tint {}, look.Tint {}, look.Tint {}, look.Tint {}]
+    let one = sides[0] == sides[1] && sides[1] == sides[2] && sides[2] == sides[3]
+    let round = std.num.min<f32>(if d.corners is .Some(c) { c[0] } else { r }, at.h / 2.0)
+    let (blur, dy, dark) = cast(d)
+    if dark > 0.0 {
+        // (soft in a few steps, each a little wider and fainter)
+        let steps = std.num.clamp<f32>(std.f32.ceil(blur / 2.0), 1.0, 6.0)
+        for n in 0..steps.to_u64() {
+            let far = blur / 2.0 * (n.to_f32() + 1.0) / steps
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x - far, at.y - far + dy, at.w + far * 2.0, at.h + far * 2.0), fill: ui.Color.srgb(0u8, 0u8, 0u8, dark / steps), radius: round + far })
+        }
+    }
+    for s in d.shadows ?? [] {
+        // (a line of light or dark past its edge)
+        if s.inset || s.blur > 0.0 { continue }
+        let c = (s.c ?? d.ink ?? look.Tint {}).color()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x + s.x - s.spread, at.y + s.y - s.spread, at.w + s.spread * 2.0, at.h + s.spread * 2.0), fill: look.mix(under, c.with_alpha(1.0), c.a), radius: round })
+    }
+    let seen = d.grounded() || edge > 0.0
+    let rim = sides[0].color()
+    if seen { let _ = v.paint_rect(ui.PaintRect { at, fill: ground, radius: round, border_w: if one { edge } else { 0.0 }, border_color: if one { look.mix(ground, rim.with_alpha(1.0), rim.a) } else { ui.Color.clear() } }) }
+    let all = d.shadows ?? []
+    for i in 0..all.len() {
+        let s = all[all.len() - 1 - i]
+        if !s.inset || s.blur > 2.0 { continue }
+        let c = (s.c ?? d.ink ?? look.Tint {}).color()
+        let c = look.mix(ground, c.with_alpha(1.0), c.a)
+        for (side, far) in [(0u64, s.y + s.spread), (1, s.spread - s.x), (2, s.spread - s.y), (3, s.x + s.spread)] { if far > 0.0 { strip(mut v, side, at, edge, far, c) } }
+    }
+    if !one && edge > 0.0 { for i in 0u64..4u64 { let c = sides[i].color(); strip(mut v, i, at, 0.0, edge, look.mix(ground, c.with_alpha(1.0), c.a)) } }
+    ground
+}
+
+/// Along one side of `at`, no longer than it.
+priv fn strip<Msg>(mut v: ui.View<Msg>, side: u64, at: ui.Rect, from: f32, thick: f32, c: ui.Color) {
+    let (w, h) = (at.w - from * 2.0, at.h - from * 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at: match side {
+        0 => ui.Rect.new(at.x + from, at.y + from, w, thick)
+        1 => ui.Rect.new(at.right() - from - thick, at.y + from, thick, h)
+        2 => ui.Rect.new(at.x + from, at.bottom() - from - thick, w, thick)
+        _ => ui.Rect.new(at.x + from, at.y + from, thick, h)
+    }, fill: c })
+}
+
+/// How a layer lies along one side: the room before and after it, and its length, 0 for all that's between.
+priv fn lies(span: look.Span, place: look.Place, own: f32, room: f32) -> (f32, f32, f32, ui.Align) {
+    let long = match span { .Auto => own, .Pt(n) => n, .Part { of, less } => if of >= 0.999 || room <= 0.0 { 0.0 } else { room * of - less } }
+    if long <= 0.0 {
+        let less = if span is .Part { less, .. } { less } else { 0.0 }
+        return match place { .Start(a) => (a, less - a, 0.0, .Start), .End(a) => (less - a, a, 0.0, .Start), _ => (less / 2.0, less / 2.0, 0.0, .Start) }
+    }
+    match place {
+        .Start(a) => (a, 0.0, long, .Start)
+        .End(a) => (0.0, a, long, .End)
+        .Middle => (0.0, 0.0, long, .Center)
+        .Part(q) => if room > 0.0 { ((room - long) * q, 0.0, long, .Start) } else { (0.0, 0.0, long, if q < 0.25 { .Start } else if q > 0.75 { .End } else { .Center }) }
+    }
+}
+
+priv fn lay_layer<Msg>(l: look.Look, ground: ui.Color, k: State, mut v: ui.View<Msg>, key: str, p: look.Paint, size: (look.Span, look.Span), place: (look.Place, look.Place), wide: f32, tall: f32) {
+    if p is .Linear { angle, stops } {
+        let (a, b) = if angle == 180.0 || angle == 90.0 { (stops[0].c, stops[1].c) } else { (stops[1].c, stops[0].c) }
+        let style = v.style(ui.Style { gradient: .Some(ui.Gradient { from: as_seen(l, ground, a.color()), to: as_seen(l, ground, b.color()), vertical: angle == 180.0 || angle == 0.0 }) })
+        v.rect(key, ui.Box { w: .Fill, h: if tall > 0.0 { .Fixed(tall) } else { .Fill }, style })
+    }
+    if p is .Picture { key: from, w: iw, h: ih } {
+        if tall <= 0.0 { return }
+        let whole: (look.Span, look.Span) = (.Part { of: 1.0, less: 0.0 }, .Part { of: 1.0, less: 0.0 })
+        let (sx, sy) = if iw == 0.0 { whole } else { size }
+        let (left, right, long, along) = lies(sx, place.0, iw, wide)
+        let (top, under, high, down) = lies(sy, place.1, ih, tall)
+        let h = if high > 0.0 { high } else { tall - top - under }
+        let w = if long > 0.0 { long } else if wide > 0.0 { wide - left - right } else { LONG }
+        if h <= 0.0 || w <= 0.0 { return }
+        // (one that's drawn out was made as large as it is)
+        let made = ui.Size { w: if iw == 0.0 { 64.0 } else if w == LONG { iw } else { w }, h }
+        let cut = v.style(ui.Style { clip_children: true })
+        let justify: ui.Justify = match along { .End => .End, .Center => .Center, _ => .Start }
+        v.row(key, ui.Box { w: .Fill, h: .Fixed(tall), align: down, justify, pad: pads(left, top, right, if high > 0.0 && down == .Start { 0.0 } else { under }) }) { mut v =>
+            v.stack("cut", ui.Box { w: if long > 0.0 { .Fixed(w) } else { .Fill }, h: .Fixed(h), style: cut }) { mut v => stretched(k.pictures, mut v, "picture", from, made, w, h) }
+        }
+    }
+}
+
+// ---- What it's drawn with
+
+/// Takes a theme's pictures, in place of the last one's.
+pub fn State.paints(mut k: State, art: look.Art) {
+    for old in k.pictures.names() { if old.starts_with("css ") || old.starts_with("paint ") { if !art.files.any(|x: (str, str)| -> bool { x.0 == old }) { k.pictures.drop(old) } } }
+    for (key, data) in art.files { k.pictures.put_base64(key, data) }
+    for (key, p) in art.paints { if painted(p) is .Some(png) { k.pictures.put(key, move png) } }
+}
+
+const SIDE: u64 = 64
+
+/// A gradient over a square, as CSS lays it.
+priv fn painted(p: look.Paint) -> Option<Vec<u8>> {
+    let s = SIDE.to_f32()
+    let stops: Vec<look.Stop> = match p { .Linear { stops, .. } => stops.clone(), .Radial { stops, .. } => stops.clone(), _ => return .None }
+    let rgba = Vec.with_capacity<u8>(SIDE * SIDE * 4)
+    let (sin, cos) = if p is .Linear { angle, .. } { (std.f32.sin(angle * 0.01745329), std.f32.cos(angle * 0.01745329)) } else { (0.0f32, 0.0f32) }
+    let half = (std.f32.abs(sin) + std.f32.abs(cos)) / 2.0
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let (px, py) = ((x.to_f32() + 0.5) / s, (y.to_f32() + 0.5) / s)
+            let t: f32 = match p {
+                .Radial { x: cx, y: cy, reach, .. } => away(px - cx, py - cy) / std.num.max<f32>(reaches(reach, cx, cy), 0.02)
+                _ => ((px - 0.5) * sin - (py - 0.5) * cos) / (half * 2.0) + 0.5
+            }
+            let c = blend(stops, t)
+            rgba.push(c.r)
+            rgba.push(c.g)
+            rgba.push(c.b)
+            rgba.push(c.a)
+        }
+    }
+    try { .Some(image.png_encode(image.Image { w: SIDE.to_u32(), h: SIDE.to_u32(), pixels: move rgba })?) } catch { _ => .None }
+}
+
+priv fn away(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+priv fn reaches(r: look.Reach, x: f32, y: f32) -> f32 {
+    let sides = [x, 1.0 - x, y, 1.0 - y]
+    let corners = [away(x, y), away(1.0 - x, y), away(x, 1.0 - y), away(1.0 - x, 1.0 - y)]
+    match r { .NearSide => least(sides), .FarSide => most(sides), .NearCorner => least(corners), .FarCorner => most(corners), .Pt(n) => n / SIDE.to_f32() }
+}
+
+priv fn least(a: [f32; 4]) -> f32 { std.num.min<f32>(std.num.min<f32>(a[0], a[1]), std.num.min<f32>(a[2], a[3])) }
+priv fn most(a: [f32; 4]) -> f32 { std.num.max<f32>(std.num.max<f32>(a[0], a[1]), std.num.max<f32>(a[2], a[3])) }
+
+priv fn blend(stops: Vec<look.Stop>, t: f32) -> look.Tint {
+    if t <= stops[0].at { return stops[0].c }
+    for i in 1..stops.len() {
+        if t > stops[i].at { continue }
+        let (a, b) = (stops[i - 1], stops[i])
+        let q = if b.at > a.at { (t - a.at) / (b.at - a.at) } else { 1.0 }
+        return a.c.toward(b.c, q)
+    }
+    stops[stops.len() - 1].c
+}

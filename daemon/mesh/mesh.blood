@@ -1,0 +1,466 @@
+/// The other machines, and connections carried for them. What's known of them, and what's to be done about it, is a value
+/// (members.blood); here it's told what happens on this host's streams, and what it says is done (turns.blood).
+namespace daemon.mesh
+
+/// What it keeps.
+pub struct State {
+    pub m: Mesh = Mesh { id: "", key: MeshKey { seed: [], public: "" } }
+    /// Its files are read: before that there's nothing to do.
+    ready: bool = false
+    wires: Vec<WireOn> = []
+    served: Vec<ServedOn> = []
+    parts: Vec<PartOn> = []
+    /// Connections told why they're turned away, each closed by then.
+    ending: Vec<(u64, u64)> = []
+    /// Invitations being used: the link's number and who asked.
+    joining: Vec<(u64, daemon.Who)> = []
+    /// Where it listens for other members: the stream, the address, tries at a port, when it's next looked at.
+    listener: u64 = 0
+    at: str = ""
+    tries: u64 = 0
+    listen_look: u64 = 0
+    net: NetworkSeen = NetworkSeen {}
+    net_look: u64 = 0
+    pub newest: str = ""
+    counts: Vec<MeshCount> = []
+    counting: bool = false
+    fetched: Option<u64> = .None
+    /// The proxy to other members' models.
+    pub proxy: Proxy = Proxy {}
+    /// Agents run here for other hosts, and chats' tools that are an app's.
+    agents: Agents = Agents {}
+    apps: Apps = Apps {}
+    /// mesh-endpoints.json as it was last written, but for who wrote it.
+    told: str = ""
+    /// The members known, read as the host starts, for as long as the mesh isn't up.
+    pinned: Vec<str> = []
+    /// Wires whose sockets are being looked at before they're connected to.
+    looking: Vec<u64> = []
+    /// What BAUDE_NETWORK_FILE says, as it was last read; and whether it's being read.
+    net_said: str = ""
+    net_reading: bool = false
+}
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    Git { run: daemon.GitRun }
+    /// Whether a socket's one to connect to.
+    Socket { wire: u64, path: str }
+    Network { file: str }
+    /// What an agent run here starts with.
+    Agent { a: AgentAsked }
+}
+pub enum Got {
+    /// What git said, None when it couldn't, or wasn't run.
+    Git { said: Option<str> }
+    Socket { wire: u64, path: str, why: str }
+    Network { said: str }
+    Agent { a: AgentAsked }
+}
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    let key = MeshKey.read(kept_text(h, "mesh-key"))
+    if key.is_none() {
+        let seed = try { std.sys.Random.bytes(32)? } catch { _ => Vec.new<u8>() }
+        assert seed.len() == 32
+        key = MeshKey.of(seed)
+        let .Some(k) = key else { return }
+        // (one that can't be kept isn't used: every member would know this host by a key it won't have tomorrow)
+        let kept = try { daemon.write_whole("${h.dir}/mesh-key", k.text(), 0o600, true)? } catch { e => { std.sys.Stdio.eprintln("mesh: mesh-key: $e"); false } }
+        if !kept { return }
+    }
+    let .Some(key) = key else { return }
+    let given = h.env("BAUDE_MESH_ADDRESS")
+    let m = Mesh {
+        id: h.id.clone(), name: h.name.clone(), group: h.group.clone(), host: h.host.clone(), key: move key, dir: h.dir.clone()
+        isolated: h.options.isolated, given: given != "", wall: h.now, now: h.mono.to_f64() / 1000.0, started: h.mono.to_f64() / 1000.0
+    }
+    m.own.commit = if h.commit == "" { .None } else { .Some(h.commit.clone()) }
+    m.own.made = if h.made == 0 { .None } else { .Some(h.made) }
+    let links = kept_text(h, "links.json")
+    let gone = [p.clone() for p in socket_paths(links) if !daemon.is_dir(daemon.parent(p))]
+    m.load(MeshFiles { pins: kept_text(h, "mesh-pins.json"), seen: kept_text(h, "mesh-seen.json"), operators: kept_text(h, "operators.json"), invites: kept_text(h, "operator-invites.json"), links }, gone)
+    m.publish()
+    h.core.access.owner = m.operator_of(h.id)
+    h.mesh.m = move m
+    let file = h.env("BAUDE_NETWORK_FILE")
+    if file != "" { h.mesh.net_said = try { std.sys.Fs.read_text(file)? } catch { _ => "" } }
+    h.mesh.ready = true
+    if std.os.macos() { let _ = h.run(.Mesh, "bonjour", daemon.command(["scutil", "--get", "LocalHostName"]), 10_000, []) }
+}
+
+/// What a file of the host's folder says, "" for one that isn't there.
+fn kept_text(h: daemon.Host, file: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("${h.dir}/$file")? } catch { _ => "" } }
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    if !h.mesh.ready { return h.fail(who, "the mesh's key couldn't be made") }
+    clock(mut h)
+    let c = m.at()
+    match m.op {
+        "join" | "relay" => {
+            // (a connection that came through the mesh is passed on to nobody: it would arrive as this machine)
+            let own = if h.conn(who.conn) is .Some(k) { k.stream != 0 && !(k.origin is .Some(_)) } else { false }
+            if !own { return if m.op == "join" { h.fail(who, "no host given") } else { h.refuse(who, "access_denied", "access denied", "only at this machine") } }
+            let stream = h.take(who.conn, .Mesh, "wire")
+            if stream == 0 { return }
+            let w = h.mesh.m.token()
+            h.mesh.wires.push(WireOn { wire: w, stream })
+            if m.op == "join" { return h.mesh.m.join(w, m.line) }
+            let chat = daemon.text_at(c, "as")
+            let from = relay_sender(h, chat, daemon.flag_at(c, "as_meta"), daemon.text_at(c, "as_agent"))
+            let (acting, most) = acts_of(h, chat)
+            h.mesh.m.relay(w, who.req, daemon.text_at(c, "to"), from, acting, most)
+        }
+        "link" => {
+            let place = place_in(c)
+            let said = if daemon.node_at(c, "where") is .Some(w) { daemon.raw_of(w) } else { "null" }
+            let why = h.mesh.m.make_link(place, said)
+            if why != "" { return h.fail(who, why) }
+            h.reply_line(who, "{\"op\":\"linking\",\"where\":$said}")
+        }
+        "unlink" | "activate" | "deactivate" => {
+            h.mesh.m.by = h.operator(who.conn)
+            let what: MeshChange = if m.op == "unlink" { .Unlink } else if m.op == "activate" { .Activate } else { .Deactivate }
+            let any = h.mesh.m.change(what, place_in(c), daemon.text_at(c, "id"))
+            h.reply_line(who, "{\"op\":\"${m.op}${if what == .Unlink { "ed" } else { "d" }}\",\"any\":$any}")
+        }
+        "operator_invite" => {
+            let level = daemon.text_at(c, "level")
+            if level != "none" && daemon.core.Level.of(level) == .None { return h.fail(who, words.operators.bad_code()) }
+            let (code, until, why) = h.mesh.m.invite(level, h.operator(who.conn))
+            if why != "" { return h.fail(who, why) }
+            h.reply_line(who, "{\"op\":\"operator_invite\",\"code\":${wire.quoted(code)},\"until\":$until}")
+        }
+        "operator_join" => {
+            let (token, why) = h.mesh.m.use_invite(daemon.text_at(c, "code"))
+            // (said as it is: only a link that couldn't be made is "couldn't be used")
+            if why != "" { return h.fail(who, why) }
+            h.mesh.joining.push((token, daemon.Who { conn: who.conn, req: who.req.clone() }))
+        }
+        "operator_claim" => claim(mut h, who, c)
+        "agent" => agent_start(mut h, who, c)
+        // (from a relay: which run or chat it's for)
+        "mcp_relay" => {
+            if agent_relay(mut h, who.conn, c) || app_relay(mut h, who.conn, c) { h.reply_line(who, "{\"op\":\"relaying\"}") } else { h.fail(who, "no such agent here") }
+        }
+        "mcp_line" => if !agent_relayed(mut h, who.conn, c) && !app_relayed(mut h, who.conn, c) { h.no_op(who, m.op) }
+        // (from an app, or a run's caller)
+        "in" | "close" | "kill" | "mcp" | "mcp_close" => {
+            if (m.op == "mcp" || m.op == "mcp_close") && app_told(mut h, who.conn, m) { return }
+            if h.mesh.agents.by_conn(who.conn) is .Some(i) { agent_told(mut h, i, m) } else { h.no_op(who, m.op) }
+        }
+        _ => h.no_op(who, m.op)
+    }
+}
+
+fn place_in(c: std.json.Cursor) -> wire.Where { if daemon.node_at(c, "where") is .Some(w) { wire.Where.read(w) } else { wire.Where {} } }
+
+/// An invitation's been used, or couldn't be: who used it told.
+fn joined(mut h: daemon.Host, token: u64, why: str) {
+    let .Some(i) = h.mesh.joining.find_index({ j => j.0 == token }) else { return }
+    let .Some((_, who)) = h.mesh.joining.try_remove(i) else { return }
+    if why != "" { return h.fail(who, words.operators.not_joined(why)) }
+    let member = if h.mesh.m.outs.find_index({ o => o.token == token }) is .Some(o) { h.mesh.m.outs[o].id.clone() } else { "" }
+    h.reply_line(who, "{\"op\":\"operator\",\"operator\":${operator_json(person(h, h.mesh.m.operator_of(member)))}}")
+}
+
+/// An operator as this host has heard of them.
+fn person(h: daemon.Host, operator: str) -> wire.Operator {
+    for p in h.mesh.m.people() { if p.id == operator { return p.clone() } }
+    wire.Operator { id: operator.clone() }
+}
+
+/// A machine made an operator's: signed here, where their key is, for the member named; or a card taken for this machine.
+fn claim(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { daemon.Here } {
+    let theirs = if h.conn(who.conn) is .Some(k) { k.origin is .Some(_) } else { true }
+    let owner = h.mesh.m.operator_of(h.id)
+    let member = daemon.text_at(c, "member")
+    if member != "" {
+        // (only the operator has their key used, with all of this machine theirs already)
+        if owner == "" { return h.fail(who, words.operators.none_yet()) }
+        if theirs && (h.operator(who.conn) != owner || !h.level(who.conn).has(.HostWrite)) { return h.fail(who, words.operators.not_yours()) }
+        let .Some(key) = MeshKey.read(h.core.key) else { return h.fail(who, words.operators.no_key()) }
+        if operator_id(key.public) != owner { return h.fail(who, words.operators.no_key()) }
+        let its = h.mesh.m.pinned(member)
+        if its == "" { return h.fail(who, words.operators.unknown_machine()) }
+        let had = h.mesh.m.operator_of(member)
+        if had != "" && had != owner { return h.fail(who, words.operators.taken()) }
+        let .Some(mine) = h.mesh.m.card_of(h.id) else { return h.fail(who, words.operators.none_yet()) }
+        let cert = card_cert(owner, member, its, h.now)
+        let card = wire.OperatorCard { profile: mine.profile, profile_sig: mine.profile_sig, cert_sig: key.sign(cert), cert }
+        return h.reply_line(who, "{\"op\":\"operator\",\"operator\":${operator_json(person(h, owner))},\"card\":${card.write()}}")
+    }
+    let .Some(given) = daemon.node_at(c, "card") else { return h.fail(who, words.operators.bad_card()) }
+    let card = card_taken(wire.OperatorCard.read(given), h.mesh.m.key)
+    let .Some(said) = card_checked(card, h.id, h.mesh.m.key.public) else { return h.fail(who, words.operators.bad_card()) }
+    // (from its own user; or, while it's nobody's, from that operator, who can do all there is here already)
+    if theirs && (owner != "" && owner != said.operator || h.operator(who.conn) != said.operator || !h.level(who.conn).has(.HostWrite)) { return h.fail(who, words.operators.not_yours()) }
+    set_card(mut h, card)
+    h.reply_line(who, "{\"op\":\"operator\",\"operator\":${operator_json(person(h, said.operator))}}")
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if !h.mesh.ready { return }
+    clock(mut h)
+    if tag == "proxy" { return proxy_child(mut h, id, move ev) }
+    if tag == "asked" { return proxy_told(mut h, id, move ev) }
+    if tag == "agent" { return agent_child(mut h, id, move ev) }
+    if id == h.mesh.listener {
+        match move ev {
+            .Opened => h.mesh.m.listening([h.mesh.at.clone()])
+            .Accepted(stream) => {
+                let w = h.mesh.m.token()
+                h.mesh.wires.push(WireOn { wire: w, stream })
+                h.mesh.m.met(w)
+            }
+            .Failed(_) | .Closed => {
+                h.mesh.listener = 0
+                // (its port's another program's: another, that its record says)
+                h.mesh.tries += 1
+                if h.mesh.tries < 20 { h.mesh.listen_look = 0 } else { h.mesh.tries = 0; h.mesh.m.listening([]) }
+            }
+            _ => {}
+        }
+        return
+    }
+    let .Some(i) = h.mesh.wires.find_index({ w => w.stream == id }) else { return }
+    let w = h.mesh.wires[i].clone()
+    match move ev {
+        .Opened => if !w.ssh { h.mesh.m.wire_opened(w.wire) }
+        .Line(text) => h.mesh.m.wire_line(w.wire, text)
+        .ErrLine(text) => h.mesh.m.wire_said(w.wire, text)
+        .Failed(why) => h.mesh.m.wire_closed(w.wire, why, false)
+        // (ssh says why on its stderr, till it's ended)
+        .Closed => h.mesh.m.wire_closed(w.wire, "", w.ssh)
+        .Exit { .. } => h.mesh.m.wire_closed(w.wire, "", false)
+        _ => {}
+    }
+}
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    if !h.mesh.ready { return }
+    clock(mut h)
+    if got is .Ran(ran) {
+        if tag != "bonjour" { return }
+        let name = ran.text().trim().clone()
+        if ran.ok() && is_ssh_dest(name) && !name.contains(".") && !name.contains("@") { h.mesh.m.bonjour = .Some("$name.local"); h.mesh.m.publish() }
+        return
+    }
+    let .Job(ours) = got else { return }
+    let said: Option<str> = .None
+    match move ours {
+        .Git { said: s } => said = move s
+        .Network { said: s } => { h.mesh.net_reading = false; h.mesh.net_said = move s; return }
+        .Socket { wire: w, path, why } => {
+            // (it may have been given up meanwhile)
+            if !h.mesh.looking.contains(w) { return }
+            h.mesh.looking.retain({ x => x != w })
+            if why != "" { return h.mesh.m.wire_closed(w, why, false) }
+            let stream = h.dial(.Mesh, "wire", path, false)
+            return h.mesh.wires.push(WireOn { wire: w, stream })
+        }
+        .Agent { a } => return agent_ready(mut h, move a)
+    }
+    if tag == "fetch" { h.mesh.counting = false; return }
+    if !tag.starts_with("count ") { return }
+    // (commits counted: "count COMMIT NEWEST")
+    h.mesh.counting = false
+    let w = tag.split(" ")
+    let .Some(i) = h.mesh.counts.find_index({ c => c.commit == w[1] && c.newest == w[2] }) else { return }
+    let n: Option<i64> = if said is .Some(t) { daemon.parse_int(t) } else { .None }
+    h.mesh.counts[i].n = n
+    if n.is_some() { h.mesh.counts[i].retry = 0; h.info_changed(); return }
+    // (git here hasn't one of them: counted again once origin's fetched)
+    let due = if h.mesh.fetched is .Some(at) { h.mono - at >= FETCH_MS } else { true }
+    h.mesh.counts[i].retry = if due { h.mono + 1 } else { h.mono + FETCH_MS }
+    if !due { return }
+    h.mesh.fetched = .Some(h.mono)
+    h.mesh.counting = true
+    let _ = h.job("fetch", .Mesh { work: .Git { run: daemon.GitRun { cwd: h.checkout.clone(), args: ["fetch", "-q", "origin"], uses: .Fetches, seconds: 120 } } })
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } { if tag == "due" { look_at(mut h) } else if tag == "agents" { agents_look(mut h) } }
+
+/// What's come of each wire since, and what's due.
+fn look_at(mut h: daemon.Host) needs { daemon.Here } {
+    if !h.mesh.ready { return }
+    clock(mut h)
+    for i in 0..h.mesh.wires.len() {
+        // (what it hears may end one)
+        if i >= h.mesh.wires.len() { break }
+        let (w, s) = (h.mesh.wires[i].wire, h.mesh.wires[i].stream)
+        h.mesh.m.heard(w, h.came(s).to_f64() / 1000.0, h.pending(s))
+    }
+    h.mesh.m.tick()
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .Git { run } => .Git { said: try { let ran = daemon.run_git(run)?; if ran.code == 0 && !ran.late { .Some(ran.text().trim().clone()) } else { .None } } catch { _ => .None } }
+        .Network { file } => .Network { said: try { std.sys.Fs.read_text(file)? } catch { _ => "" } }
+        .Socket { wire, path } => { let why = not_own_socket(path); .Socket { wire, path, why } }
+        .Agent { a } => .Agent { a: agent_made(move a) }
+    }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) {
+    // (one served here that core let go of: its tunnel's ended too)
+    if h.mesh.served.find_index({ s => s.conn == conn }) is .Some(i) {
+        let here = h.mesh.served[i].here
+        let _ = h.mesh.served.try_remove(i)
+        h.mesh.m.leave(here)
+    }
+    h.mesh.joining.retain({ j => j.1.conn != conn })
+    agents_gone(mut h, conn)
+    apps_gone(mut h, conn)
+}
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {
+    if !h.mesh.ready { return }
+    look_at(mut h)
+    asks_look(mut h)
+    agents_look(mut h)
+    for i in 0..h.mesh.ending.len() { if h.mono >= h.mesh.ending[i].1 { h.end(h.mesh.ending[i].0) } }
+    let now = h.mono
+    h.mesh.ending.retain({ e => now < e.1 })
+    network(mut h)
+    own(mut h)
+    proxy_look(mut h)
+    // (one git at a time)
+    if !h.mesh.counting && h.checkout != "" {
+        let c = uncounted(h)
+        if c != "" {
+            let newest = h.mesh.newest.clone()
+            if h.mesh.counts.find_index({ x => x.commit == c && x.newest == newest }) is .Some(i) { h.mesh.counts[i].retry = 0 }
+            else { h.mesh.counts.push(MeshCount { commit: c.clone(), newest: newest.clone() }) }
+            h.mesh.counting = true
+            let _ = h.job("count $c $newest", .Mesh { work: .Git { run: daemon.GitRun { cwd: h.checkout.clone(), args: ["rev-list", "--count", "$c..$newest"], seconds: 10 } } })
+        }
+    }
+}
+
+/// This machine's network looked at: its addresses, whether it's slept, and where to listen.
+fn network(mut h: daemon.Host) needs { daemon.Here } {
+    if h.mesh.m.isolated { return }
+    let file = h.env("BAUDE_NETWORK_FILE")
+    if file != "" && !h.mesh.net_reading { h.mesh.net_reading = true; let _ = h.job("network", .Mesh { work: .Network { file: file.clone() } }) }
+    let buf = Vec.filled<u8>(16384, 0)
+    let n = daemon.Native.addresses(mut buf.view_of_mut())
+    let all = if n > 0 { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) } else { "" }
+    let (now, slept): (Vec<str>, f64) = if file == "" { (addresses_of(all), 0.0) } else { network_file(h.mesh.net_said) }
+    let change = h.mesh.net.addresses(now)
+    if h.mono >= h.mesh.net_look {
+        h.mesh.net_look = h.mono + (NETWORK_TICK_S * 1000.0).to_u64()
+        let woke = h.mesh.net.clocks(h.now + slept, h.mono.to_f64() / 1000.0)
+        if woke.is_some() { change = woke }
+    }
+    if change is .Some(c) { h.mesh.m.network_changed(c) }
+    if h.mono < h.mesh.listen_look { return }
+    h.mesh.listen_look = h.mono + LISTEN_LOOK_MS
+    let given = h.env("BAUDE_MESH_ADDRESS")
+    let ip = if given == "" { tailscale_of(all) } else if ipv4(given).is_some() { given } else { "" }
+    let there = h.mesh.listener != 0 && ip != "" && h.mesh.at.starts_with("$ip:")
+    if there { return }
+    if h.mesh.listener != 0 { h.end(h.mesh.listener); h.mesh.listener = 0; h.mesh.tries = 0 }
+    if ip == "" { h.mesh.at = ""; return h.mesh.m.listening([]) }
+    h.mesh.at = "$ip:${mesh_port(h.id) + h.mesh.tries}"
+    h.mesh.listener = h.listen(.Mesh, "listen", h.mesh.at, false)
+}
+/// How often this machine's Tailscale address is looked at.
+const LISTEN_LOOK_MS: u64 = 5000
+
+/// What this host says of itself past its hello: said to the others as it changes.
+fn own(mut h: daemon.Host) {
+    let heads: Vec<str> = []
+    let all = daemon.core.heads(h)
+    let it = std.json.Cursor.new(all)
+    while daemon.next_of(mut it) is .Some(x) { heads.push(daemon.raw_of(x)) }
+    if h.mesh.m.name == h.name && h.mesh.m.own.heads == heads { return }
+    h.mesh.m.name = h.name.clone()
+    h.mesh.m.own.heads = move heads
+    h.mesh.m.publish()
+}
+
+/// What the other members may use of this host's: its providers and deciders, each a JSON object as a record has it. Said to
+/// them if it's changed.
+pub fn publish(mut h: daemon.Host, providers: Vec<str>, deciders: Vec<str>) needs { daemon.Here } {
+    if !h.mesh.ready || h.mesh.m.own.providers == providers && h.mesh.m.own.deciders == deciders { return }
+    clock(mut h)
+    h.mesh.m.own.providers = providers.clone()
+    h.mesh.m.own.deciders = deciders.clone()
+    h.mesh.m.publish()
+}
+
+/// The deciders of the members reached, as their records say them: each one's member, its name and its JSON, by name.
+pub fn member_deciders(h: daemon.Host) -> Vec<(str, str, str)> { h.mesh.m.member_deciders() }
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { if h.mesh.ready { [("mesh", mesh_view(h))] } else { [] } }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { agent_blockers(h) }
+
+/// Whether something of its keeps the host up with no app here: a link made from here, or one that's up.
+pub fn keeps(h: daemon.Host) -> bool { h.mesh.m.outs.len() > 0 || h.mesh.m.links.len() > 0 }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    h.mesh.m.stopped = true
+    agents_stop(mut h)
+    h.cancel(.Mesh, "due")
+    if h.mesh.proxy.listener != 0 { h.end(h.mesh.proxy.listener); h.mesh.proxy.listener = 0 }
+    if h.mesh.listener != 0 { h.end(h.mesh.listener); h.mesh.listener = 0 }
+    for i in 0..h.mesh.wires.len() { h.end(h.mesh.wires[i].stream) }
+    h.mesh.wires = []
+}
+
+/// A head has subscribed here: the other hosts are told of it.
+pub fn head_came(mut h: daemon.Host) needs { daemon.Here } { if h.mesh.ready { clock(mut h); own(mut h) } }
+
+// ---- for the other parts
+
+/// The members this host knows, by id (an old rule for everybody becomes a grant for each).
+pub fn known(h: daemon.Host) -> Vec<str> { if h.mesh.ready { h.mesh.m.known() } else { h.mesh.pinned.clone() } }
+
+/// Those, read as the host starts, before anything asks for them.
+pub fn pinned(mut h: daemon.Host) needs { daemon.Starting } {
+    let text = kept_text(h, "mesh-pins.json")
+    if !daemon.is_json(text) { return }
+    let it = std.json.Cursor.new(text)
+    while daemon.next_field(mut it) is .Some(f) { let id = daemon.key_of(f); if daemon.is_id(id) { h.mesh.pinned.push(id) } }
+}
+
+/// This machine's own card, "taken" by it.
+pub fn own_card(h: daemon.Host) -> Option<wire.OperatorCard> { h.mesh.m.card_of(h.id) }
+
+/// This machine's card, new or with another profile: kept, and said to every member. False: it doesn't check, or it's older.
+pub fn set_card(mut h: daemon.Host, card: wire.OperatorCard) -> bool needs { daemon.Here } {
+    if !h.mesh.ready { return false }
+    clock(mut h)
+    if !h.mesh.m.take_card(h.id, .Some(card.clone())) { return false }
+    h.core.access.owner = h.mesh.m.operator_of(h.id)
+    h.mesh.m.publish()
+    daemon.core.rules_changed(mut h)
+    true
+}
+
+/// Who a member acts for, "" for nobody known; and whether it has ever shown a card.
+pub fn operator_of(h: daemon.Host, member: str) -> str { h.mesh.m.operator_of(member) }
+pub fn had_card(h: daemon.Host, member: str) -> bool { h.mesh.m.had_card(member) }
+
+/// The operators heard of, by their checked cards.
+pub fn operators(h: daemon.Host) -> Vec<wire.Operator> { h.mesh.m.people() }
+
+/// A member as it's said.
+pub fn name_of(h: daemon.Host, member: str) -> str { h.mesh.m.name_of(member) }
+/// The members reached now, nearest first; and one by its id or its name, "" for none.
+pub fn reached(h: daemon.Host) -> Vec<str> { h.mesh.m.nearest() }
+pub fn member_named(h: daemon.Host, name: str) -> str { h.mesh.m.member_named(name) }

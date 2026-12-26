@@ -1,0 +1,100 @@
+/// The folder at the chat's foot: another picked, or /cd.
+namespace views.composer
+
+fn say_failed(mut s: views.Model, at: views.At, why: str) {
+    let c = s.seats[s.seat(at)].composer
+    let (host, chat) = (c.host.clone(), c.chat.clone())
+    let k = held(mut s, host, chat)
+    s.areas.composer.held[k].failed = why.clone()
+}
+
+/// Pressed: this computer's chooser, or that host's folders.
+fn change_folder(mut s: views.Model, at: views.At) {
+    let c = s.seats[s.seat(at)].composer
+    if c.chat != "" && !s.app.owned(c.host, c.chat) { return }
+    let host = if c.chat == "" { s.app.new_host.clone() } else { c.host.clone() }
+    if working(s, c) { say_failed(mut s, at, words.slash_commands.cd_busy()); return }
+    let gone = views.sidebar.in_the_way(s, at, host)
+    if host != client.HERE && gone != "" { s.toast(at, gone); return }
+    if host != client.HERE {
+        let (chat, from) = (c.chat.clone(), full_folder(s, at))
+        views.dialogs.ask_folder(mut s, at, host, chat, from)
+        // (the box has the keys after it, not the button that opened it)
+        let w = s.window(at)
+        let n = s.windows[w].over.len()
+        if n > 0 { s.windows[w].over[n - 1].back = box_id(at) }
+        return
+    }
+    s.app.call(.Composer, "folder:${at.tag(host)}\n${s.seats[s.seat(at)].composer.chat}", .Pick, "{\"title\":${client.quoted(words.sidebar.open_folder_tip())},\"folders\":true,\"at\":${client.quoted(full_folder(s, at))}}")
+}
+
+/// Where the chat is, or a new one would start.
+fn full_folder(s: views.Model, at: views.At) -> str {
+    let c = s.seats[s.seat(at)].composer
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { return s.app.hosts[h].sessions[j].cwd.clone() }
+    if s.app.new_cwd != "" { return s.app.new_cwd.clone() }
+    if s.app.host_at(s.app.new_host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+}
+
+fn folder_picked(mut s: views.Model, r: client.Reply) {
+    let (at, what) = views.asked(r.tag[7..r.tag.len].clone())
+    let cut = std.text.find_byte_in(what, 0, what.len, 10)
+    let chat = what[std.num.min<u64>(cut + 1, what.len)..what.len].clone()
+    if !s.seated(at) { return }
+    // (another chat's open there now: it isn't the one to move)
+    if s.seats[s.seat(at)].composer.chat != chat { return }
+    let .Some(list) = client.node_at(std.json.Cursor.new(r.body), "files") else { return }
+    let items = list
+    if client.next_of(mut items) is .Some(f) { let path = client.text_at(f, "path"); if path != "" { let _ = move_to(mut s, at, path) } }
+}
+
+/// The chat goes on in that folder from its next message; a new one starts there. False when it can't, and why is said.
+pub fn move_to(mut s: views.Model, at: views.At, path: str) -> bool {
+    let c = s.seats[s.seat(at)].composer
+    let (host, chat) = (if c.chat == "" { s.app.new_host.clone() } else { c.host.clone() }, c.chat.clone())
+    if working(s, c) { say_failed(mut s, at, words.slash_commands.cd_busy()); return false }
+    let .Some(h) = s.app.host_at(host) else { return false }
+    let to = joined(full_folder(s, at), path, s.app.hosts[h].home)
+    // (kept as the one last used there)
+    if chat == "" { s.areas.sidebar.folders.insert(host.clone(), to.clone()); s.app.new_cwd = move to; return true }
+    let _ = s.app.ask(host, .Composer, "cwd:${chat}\n${to}", wire.SetCwd { session: chat, cwd: .Some(to.clone()) }.write())
+    true
+}
+
+/// That chat goes on in that folder from its next message; at a turn it's said to wait.
+pub fn carry_to(mut s: views.Model, host: str, chat: str, path: str) {
+    if s.app.busy(host, chat) {
+        let k = held(mut s, host, chat)
+        s.areas.composer.held[k].failed = words.slash_commands.cd_busy()
+        return
+    }
+    let _ = s.app.ask(host, .Composer, "cwd:${chat}\n${path}", wire.SetCwd { session: chat.clone(), cwd: .Some(path.clone()) }.write())
+}
+
+/// The folder said for that chat of that host, "" for a new session there: nothing, if another's open by now.
+pub fn moved_to(mut s: views.Model, at: views.At, host: str, chat: str, path: str) {
+    let c = s.seats[s.seat(at)].composer
+    if c.chat != chat || host != if chat == "" { s.app.new_host.clone() } else { c.host.clone() } { return }
+    let _ = move_to(mut s, at, path)
+}
+
+/// `path` from the folder `from`: ~ is home, .. the one above.
+fn joined(from: str, path: str, home: str) -> str {
+    let p = path.trim()
+    let whole = if p == "~" { home.clone() } else if p.starts_with("~/") { "${home}/${p[2..p.len]}" } else if p.starts_with("/") { p.clone() } else { "${from}/${p}" }
+    let parts: Vec<str> = []
+    for x in whole.split("/") { if x == "" || x == "." { continue }; if x == ".." { parts.truncate(std.num.max<u64>(parts.len(), 1) - 1); continue }; parts.push(x.clone()) }
+    let out = ""
+    for x in parts { out.push("/"); out.push(x) }
+    if out == "" { "/" } else { out }
+}
+
+fn folder_answered(mut s: views.Model, r: client.Reply) {
+    let rest = r.tag[4..r.tag.len]
+    let cut = std.text.find_byte_in(rest, 0, rest.len, 10)
+    let (chat, to) = (rest[0..cut].clone(), rest[std.num.min<u64>(cut + 1, rest.len)..rest.len].clone())
+    let home = if s.app.host_at(r.host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+    if r.error == "" { s.note(r.host, chat, words.chat_notes.folder_kept(client.pretty_path(to, home)), false); return }
+    let k = held(mut s, r.host, chat)
+    s.areas.composer.held[k].failed = words.chat_notes.folder_not_changed(r.error)
+}

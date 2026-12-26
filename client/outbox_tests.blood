@@ -1,0 +1,696 @@
+namespace client_tests
+
+fn last(a: client.App) -> str { if a.out.len() == 0 { "" } else { a.out[a.out.len() - 1].data.clone() } }
+
+fn req_of(line: str) -> u64 { client.size_at(std.json.Cursor.new(line), "req") }
+
+/// The first host with its info saying it takes a message sent again once.
+fn once(mut a: client.App) { a.hosts[0].info.takes_once = true }
+
+test "a message leaves at once, the next waits its turn as a queued one, and each is its host's in order" {
+    let a = joined()
+    let one = a.send_to("here", "s1", " Why? \n", [])
+    let first = last(a)
+    assert first.contains("\"op\":\"input\"") && first.contains("\"content\":\"Why?\"") && first.contains(one)
+    assert a.outgoing("here", "s1").len() == 1
+    let two = a.send_to("here", "s1", "And how?", [])
+    assert last(a) == first
+    // (it goes behind the turn the first begins)
+    assert a.queue_of("here", "s1").len() == 1
+    assert a.outgoing("here", "s1").len() == 1
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(first)}}")
+    assert a.outgoing("here", "s1").len() == 0
+    let second = last(a)
+    assert second.contains("\"op\":\"queue\"") && second.contains(two)
+    a.line("here", "{\"op\":\"queue\",\"req\":${req_of(second)},\"session\":\"s1\",\"queue\":{\"turns\":[{\"id\":\"${two}\",\"text\":\"And how?\",\"content\":\"And how?\"}],\"rev\":1}}")
+    assert a.outbox.sends.len() == 0
+    assert a.queue_of("here", "s1").len() == 1
+    // (taken by its host, it's in sight till it's said)
+    a.line("here", "{\"op\":\"queue_changed\",\"session\":\"s1\",\"queue\":{\"turns\":[],\"rev\":2}}")
+    assert a.queue_of("here", "s1").len() == 1
+    a.line("here", said_line("s1", two, "And how?"))
+    // (an old answer brings nothing back)
+    a.line("here", "{\"op\":\"queue_changed\",\"session\":\"s1\",\"queue\":{\"turns\":[{\"id\":\"${two}\",\"text\":\"And how?\"}],\"rev\":1}}")
+    assert a.queue_of("here", "s1").len() == 0
+}
+
+fn said_line(chat: str, id: str, text: str) -> str { "{\"op\":\"claude\",\"session\":\"${chat}\",\"msg\":{\"type\":\"_said\",\"uuid\":\"${id}\",\"message\":{\"role\":\"user\",\"content\":${client.quoted(text)}}}}" }
+
+fn queue_line(chat: str, ids: Vec<str>, rev: u64) -> str {
+    let turns = std.text.join(["{\"id\":\"${i}\",\"text\":\"words of ${i}\",\"content\":\"words of ${i}\"}" for i in ids], ",")
+    "{\"op\":\"queue_changed\",\"session\":\"${chat}\",\"queue\":{\"turns\":[${turns}],\"rev\":${rev}}}"
+}
+
+/// A chat that's open and read, two messages queued in it.
+fn two_queued() -> client.App {
+    let a = joined()
+    a.see("here", "s2")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"offset\":0,\"next\":0,\"size\":0,\"data\":\"\"}")
+    a.line("here", queue_line("s2", ["q1", "q2"], 1))
+    assert a.talks[0].talk.loaded && a.queue_of("here", "s2").len() == 2
+    a
+}
+
+test "taken from the queue, messages stay in sight till they're said: joined, one by one, or not at all" {
+    let a = two_queued()
+    a.line("here", queue_line("s2", [], 2))
+    assert a.queue_of("here", "s2").len() == 2
+    a.line("here", said_line("s2", "new", "words of q1\n\nwords of q2"))
+    assert a.queue_of("here", "s2").is_empty() && a.talks[0].talk.pieces.len() == 1
+    // One sent now, the other still queued.
+    let b = two_queued()
+    b.line("here", queue_line("s2", ["q2"], 2))
+    assert b.queue_of("here", "s2").len() == 2 && b.queue_of("here", "s2")[0].id == "q1"
+    b.line("here", said_line("s2", "q1", "words of q1"))
+    assert b.queue_of("here", "s2").len() == 1 && b.talks[0].talk.pieces.len() == 1
+    // Deleted in another app: gone soon. Deleted here: gone at once.
+    b.line("here", queue_line("s2", [], 3))
+    b.tick(b.now + 3100)
+    assert b.queue_of("here", "s2").is_empty()
+    let c = two_queued()
+    c.drop_queued("here", "s2", "q1")
+    let ask = last(c)
+    assert c.queue_of("here", "s2").len() == 1
+    c.line("here", queue_line("s2", ["q2"], 2))
+    c.line("here", "{\"op\":\"queue\",\"req\":${req_of(ask)},\"session\":\"s2\",\"queue\":{\"turns\":[{\"id\":\"q2\",\"text\":\"words of q2\"}],\"rev\":2}}")
+    assert c.queue_of("here", "s2").len() == 1
+}
+
+test "sent as a turn ends, it's said before its answer comes, and shown once" {
+    let a = two_queued()
+    let id = a.send_to("here", "s2", "Third", [])
+    let ask = last(a)
+    a.line("here", queue_line("s2", [], 3))
+    assert a.queue_of("here", "s2").len() == 3
+    a.line("here", said_line("s2", "new", "words of q1\n\nwords of q2\n\nThird"))
+    assert a.queue_of("here", "s2").is_empty() && a.outgoing("here", "s2").is_empty()
+    a.line("here", "{\"op\":\"queue\",\"req\":${req_of(ask)},\"session\":\"s2\",\"queue\":{\"turns\":[],\"rev\":3}}")
+    assert a.queue_of("here", "s2").is_empty() && a.talks[0].talk.pieces.len() == 1 && id != ""
+}
+
+fn streams(ev: str) -> str { "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":{\"type\":\"stream_event\",\"event\":${ev}}}" }
+
+test "given to its agent as its host started again, a message is never out of sight, and stands above its answer" {
+    let a = two_queued()
+    a.closed("here", "cut")
+    a.tick(a.now + 60000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\"}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"working\",\"size\":0}]}")
+    a.line("here", "{\"op\":\"attached\",\"req\":0,\"session\":{\"id\":\"s2\"},\"writes\":true,\"queue\":{\"turns\":[{\"id\":\"q2\",\"text\":\"words of q2\"}],\"rev\":2}}")
+    // Read to its end, which is before it was written down.
+    let n = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[n].req},\"offset\":0,\"next\":0,\"size\":0,\"data\":\"\"}")
+    assert a.queue_of("here", "s2").len() == 2 && !a.wanted.any(|w| w.want is .Page)
+    // Its answer starts: it's read, and shown over what's come of that.
+    a.line("here", streams("{\"type\":\"message_start\"}"))
+    a.line("here", streams("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"The answer\"}}"))
+    let k = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    let page = "{\"type\":\"user\",\"uuid\":\"q1\",\"message\":{\"content\":\"words of q1\"}}\n"
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[k].req},\"offset\":0,\"next\":${page.len},\"size\":${page.len},\"data\":\"${b64(page)}\"}")
+    assert a.queue_of("here", "s2").len() == 1 && a.talks[0].talk.len() == 2
+    assert a.talks[0].talk.piece(0).text == "words of q1" && a.talks[0].talk.piece(1).text == "The answer"
+}
+
+test "taken while this app was away, they're in sight till the transcript's read" {
+    let a = two_queued()
+    a.closed("here", "cut")
+    assert a.queue_of("here", "s2").len() == 2
+    a.tick(a.now + 60000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\"}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"working\",\"size\":10}]}")
+    a.line("here", "{\"op\":\"attached\",\"req\":0,\"session\":{\"id\":\"s2\"},\"writes\":true,\"queue\":{\"turns\":[],\"rev\":2}}")
+    a.tick(a.now + 9000)
+    assert a.queue_of("here", "s2").len() == 2
+    let page = "{\"type\":\"user\",\"uuid\":\"new\",\"message\":{\"content\":\"words of q1\\n\\nwords of q2\"}}\n"
+    let n = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[n].req},\"offset\":0,\"next\":${page.len},\"size\":${page.len},\"data\":\"${b64(page)}\"}")
+    assert a.queue_of("here", "s2").is_empty() && a.talks[0].talk.pieces.len() == 1
+}
+
+test "written while its agent works it's queued from the start, its picture with it, and taken back whole" {
+    let a = joined()
+    let id = a.send_to("here", "s2", "Look", [client.Attachment { name: "a.png", media_type: "image/png", data: "QUJD" }])
+    let sent = last(a)
+    assert sent.contains("\"op\":\"queue\"") && sent.contains("\"QUJD\"")
+    let turn = "{\"id\":\"${id}\",\"text\":\"Look\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"},\"title\":\"a.png\"},{\"type\":\"text\",\"text\":\"Look\"}]}"
+    a.line("here", "{\"op\":\"queue\",\"req\":${req_of(sent)},\"session\":\"s2\",\"queue\":{\"turns\":[${turn}],\"rev\":1}}")
+    a.take_back("here", "s2", id)
+    assert a.queue_of("here", "s2").len() == 0
+    assert a.outbox.returned[0].text == "Look"
+    assert a.outbox.returned[0].files[0].name == "a.png"
+    assert last(a).contains("\"drop\":[\"${id}\"]")
+}
+
+test "sent now it goes into the turn, which is stopped only where that takes nothing" {
+    let a = joined()
+    a.line("here", "{\"op\":\"queue_changed\",\"session\":\"s2\",\"queue\":{\"turns\":[{\"id\":\"q1\",\"text\":\"one\"},{\"id\":\"q2\",\"text\":\"two\"}],\"rev\":3}}")
+    a.send_now("here", "s2", "q1")
+    let sent = last(a)
+    assert sent.contains("\"upto\":\"q1\"")
+    a.line("here", "{\"op\":\"queue\",\"req\":${req_of(sent)},\"session\":\"s2\",\"queue\":{\"turns\":[{\"id\":\"q2\",\"text\":\"two\"}],\"rev\":4}}")
+    assert last(a) == sent
+    a.send_now("here", "s2", "q2")
+    a.line("here", "{\"op\":\"queue\",\"req\":${req_of(last(a))},\"session\":\"s2\",\"queue\":{\"turns\":[{\"id\":\"q2\",\"text\":\"two\"}],\"upto\":\"q2\",\"rev\":5}}")
+    assert last(a).contains("interrupt")
+}
+
+test "an answer that's lost: it stays shown, and is sent again as itself once the host's back" {
+    let a = joined()
+    once(mut a)
+    let id = a.send_to("here", "s1", "Still there?", [])
+    a.closed("here", "gone")
+    assert a.outgoing("here", "s1").len() == 1
+    assert a.outbox.sends[0].unsure
+    assert a.outbox.returned.len() == 0
+    a.tick(9000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"takes_once\":true}}")
+    let again = ""
+    for o in a.out { if o.data.contains(id) { again = o.data.clone() } }
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(again)}}")
+    assert a.outbox.sends.len() == 0
+}
+
+test "refused, it goes back to its box and the next one goes" {
+    let a = joined()
+    let _ = a.send_to("here", "s1", "one", [])
+    let first = last(a)
+    let two = a.send_to("here", "s1", "two", [])
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(first)},\"error\":\"It's read only\"}")
+    assert a.outbox.returned.len() == 1
+    assert a.outbox.returned[0].text == "one" && a.outbox.returned[0].why == "It's read only"
+    assert last(a).contains(two)
+}
+
+test "a new session starts once however often it's pressed, and what was written meanwhile follows" {
+    let a = joined()
+    let one = a.start_chat("here", "box", wire.Start { cwd: .Some("/home/sam") }, "first", [])
+    let start = last(a)
+    assert start.contains("\"op\":\"start\"") && start.contains("start_key")
+    let _ = a.start_chat("here", "box", wire.Start {}, "second", [])
+    assert last(a) == start
+    assert a.outgoing("here", "", "box").len() == 2
+    a.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"n1\"}}")
+    assert a.outbox.begun[0].chat == "n1"
+    assert last(a).contains("\"session\":\"n1\"") && last(a).contains(one)
+}
+
+test "a new session that's refused gives everything back, in order" {
+    let a = joined()
+    let _ = a.start_chat("here", "box", wire.Start {}, "first", [])
+    let start = last(a)
+    let _ = a.start_chat("here", "box", wire.Start {}, "second", [])
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(start)},\"error\":\"not a folder here: /x\"}")
+    assert a.outbox.returned.len() == 1
+    assert a.outbox.returned[0].text == "first\n\nsecond"
+    assert a.outbox.sends.len() == 0
+}
+
+test "kept over a quit, one that may have been taken is sent again by its own id" {
+    let a = joined()
+    let id = a.send_to("here", "s1", "Say \"hi\"", [client.Attachment { name: "b.pdf", media_type: "application/pdf", data: "QQ==" }])
+    let kept = a.unsent()
+    let b = joined()
+    b.resend(kept)
+    assert last(b).contains(id) && last(b).contains("Say \\\"hi\\\"") && last(b).contains("b.pdf")
+}
+
+test "a spoken message is in sight at once and goes when its last words are in, what's sent after it behind it" {
+    let a = joined()
+    let one = a.send_to("here", "s1", "one two", [], false, true)
+    assert a.out.len() == 0 || !last(a).contains("one two")
+    assert a.outgoing("here", "s1").len() == 1
+    let two = a.send_to("here", "s1", "after", [])
+    assert !last(a).contains(two)
+    assert a.words_of(one, "one two three", false) && !last(a).contains("one two three")
+    assert a.words_of(one, "one two three four", true)
+    assert last(a).contains("one two three four") && last(a).contains(one)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(a))}}")
+    assert last(a).contains(two)
+}
+
+test "a spoken message nothing's heard of waits a moment to be shown, and goes nowhere if nothing comes" {
+    let a = joined()
+    a.tick(5000)
+    let one = a.send_to("here", "s1", "", [], false, true)
+    assert a.outgoing("here", "s1").len() == 0
+    a.tick(5200)
+    assert a.outgoing("here", "s1").len() == 1
+    let n = a.out.len()
+    assert !a.words_of(one, " ", true)
+    assert a.outbox.sends.len() == 0 && a.out.len() == n
+}
+
+test "a new session begun by speaking is started once its first words are in" {
+    let a = joined()
+    let id = a.start_chat("here", "box", wire.Start {}, "", [], true)
+    let n = a.out.len()
+    a.tick(1000)
+    assert a.out.len() == n && a.starting_from("box")
+    assert a.words_of(id, "Hello there", true)
+    assert last(a).contains("start_key")
+    let b = joined()
+    let none = b.start_chat("here", "box", wire.Start {}, "", [], true)
+    assert !b.words_of(none, "", true) && !b.starting_from("box") && b.outbox.sends.len() == 0
+}
+
+test "a chat attached to has its host's draft and queue, its answer being one that was waited for" {
+    let a = joined()
+    a.see("here", "s1")
+    let asked = ""
+    for o in a.out { if o.data.contains("\"op\":\"attach\"") { asked = o.data.clone() } }
+    assert asked != ""
+    a.line("here", "{\"op\":\"attached\",\"req\":${req_of(asked)},\"session\":{\"id\":\"s1\"},\"queue\":{\"turns\":[{\"id\":\"q1\",\"text\":\"Later\",\"content\":\"Later\"}],\"rev\":1},\"draft\":{\"text\":\"half a\",\"rev\":3,\"epoch\":0}}")
+    assert a.queue_of("here", "s1").len() == 1
+    assert a.outbox.drafts.len() == 1
+}
+
+/// A page of a chat's transcript, answering what was asked last.
+fn read_whole(mut a: client.App, page: str) {
+    let n = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[n].req},\"offset\":0,\"next\":${page.len},\"size\":${page.len},\"data\":\"${b64(page)}\"}")
+}
+
+fn a_record(who: str, id: str, text: str) -> str { "{\"type\":\"${who}\",\"uuid\":\"${id}\",\"message\":{\"content\":${client.quoted(text)}}}\n" }
+
+test "given to its host before its chat is read, a message is in sight throughout and in its own place, whether or not the transcript has it yet" {
+    for kept in [true, false] {
+        let a = joined()
+        a.see("here", "s2")
+        a.resend("[{\"id\":\"m9\",\"host\":\"here\",\"chat\":\"s2\",\"queued\":false,\"again\":true,\"content\":\"Another way\",\"text\":\"Another way\"}]")
+        assert a.outgoing("here", "s2").len() == 1
+        a.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(a))}}")
+        assert a.outgoing("here", "s2").len() == 1 && a.talks[0].talk.pieces.is_empty()
+        // (its host has it: it's kept to be shown, never to be sent again, nor does the next wait for it)
+        assert a.unsent().contains("\"has\":true")
+        let b = joined()
+        b.resend(a.unsent())
+        assert b.outgoing("here", "s2").len() == 1 && !b.out.any(|o| o.data.contains("m9"))
+        let next = a.send_to("here", "s2", "And then", [])
+        assert last(a).contains(next)
+        let page = "${a_record("user", "u1", "The first")}${a_record("assistant", "u2", "Yes.")}"
+        read_whole(mut a, if kept { "${page}${a_record("user", "m9", "Another way")}${a_record("assistant", "u3", "Yes again.")}" } else { page })
+        let got: Vec<str> = []
+        for p in a.talks[0].talk.pieces { got.push(p.text.clone()) }
+        let want: Vec<str> = if kept { ["The first", "Yes.", "Another way", "Yes again."] } else { ["The first", "Yes.", "Another way"] }
+        assert got == want
+        assert !a.outbox.sends.any(|m| m.id == "m9")
+    }
+}
+
+test "answered while its chat's transcript is still being read on, a message stands over its answer, and once" {
+    let a = joined()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"idle\",\"size\":10}]}")
+    a.see("here", "s2")
+    let first = a_record("user", "u1", "The first")
+    read_whole(mut a, first)
+    a.read_on(0)
+    let id = a.send_to("here", "s2", "Another way", [])
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(a))}}")
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":${a_record("assistant", "u3", "Yes again.").trim()}}")
+    let more = a_record("user", id, "Another way")
+    let n = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    let size = first.len + more.len
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[n].req},\"offset\":${first.len},\"next\":${size},\"size\":${size},\"data\":\"${b64(more)}\"}")
+    let got: Vec<str> = []
+    for p in a.talks[0].talk.pieces { got.push(p.text.clone()) }
+    assert got == ["The first", "Another way", "Yes again."] && a.outgoing("here", "s2").is_empty()
+}
+
+test "a chat that's gone on far past what's read of it has none of what was said before that at its end" {
+    let a = joined()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"idle\",\"size\":10}]}")
+    a.see("here", "s2")
+    read_whole(mut a, a_record("user", "u1", "The first"))
+    let _ = a.send_to("here", "s2", "Long answered", [])
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(a))}}")
+    a.start_over(0, a_record("user", "u1", "The first").len)
+    read_whole(mut a, a_record("user", "u1", "The first"))
+    // (it may be the host never had it: at the end while its end is where it was sent)
+    assert a.outgoing("here", "s2").len() == 1
+    a.talks[0].talk.start = 5000000
+    assert a.outgoing("here", "s2").is_empty()
+}
+
+test "sent as its chat was still being read, which then went on far past it: it isn't drawn at the end as the chat's opened again" {
+    let a = joined()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"idle\",\"size\":10}]}")
+    a.see("here", "s2")
+    let first = a_record("user", "u1", "The first")
+    read_whole(mut a, first)
+    a.read_on(0)
+    let id = a.send_to("here", "s2", "Another way", [])
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(last(a))}}")
+    assert a.outgoing("here", "s2").len() == 1
+    // Read from near its end, by then five million letters on.
+    a.start_over(0, 5000000)
+    let end = "half a line\n${a_record("assistant", "u9", "Line 1499")}"
+    let n = a.wanted.find_index(|w| w.want is .Page) ?? 99
+    let from = 5000000 - end.len
+    a.talks[0].talk.start = from
+    a.talks[0].next = from
+    a.talks[0].asked = from
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[n].req},\"offset\":$from,\"next\":5000000,\"size\":5000000,\"data\":\"${b64(end)}\"}")
+    assert a.outgoing("here", "s2").is_empty() && !a.talks[0].talk.pieces.any(|p| p.text == "Another way")
+    assert a.talks[0].talk.pieces.any(|p| p.text == "Line 1499") && !a.outbox.sends.any(|m| m.id == id && !m.old)
+}
+
+test "answered by an agent it started before its host says it has it, a message stands over its answer, and once" {
+    let a = joined()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"stopped\",\"size\":10}]}")
+    a.see("here", "s2")
+    let first = a_record("user", "u1", "The first")
+    read_whole(mut a, first)
+    let id = a.send_to("here", "s2", "Another way", [])
+    let ask = last(a)
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":${a_record("assistant", "u3", "Yes again.").trim()}}")
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    let got: Vec<str> = []
+    for p in a.talks[0].talk.pieces { if p.sort is .User | .Reply { got.push(p.text.clone()) } }
+    assert got == ["The first", "Another way", "Yes again."] && a.outgoing("here", "s2").is_empty() && id != ""
+}
+
+test "sent to a chat whose subscription is off, it's queued from the start" {
+    let a = joined()
+    let id = a.send_to("here", "s1", "When it's back", [], false, false, true)
+    assert last(a).contains("\"op\":\"queue\"") && last(a).contains(id)
+    assert a.outgoing("here", "s1").is_empty() && a.queue_of("here", "s1").len() == 1
+}
+
+fn listed(a: client.App, chat: str) -> str { if a.session("here", chat) is .Some(s) { client.chat_title(s) } else { "" } }
+
+fn draft_line(title: str, draft: bool) -> str { "{\"op\":\"sessions\",\"changed\":[{\"id\":\"d1\",\"title\":${title},\"draft\":${draft},\"state\":\"stopped\",\"size\":0}],\"gone\":[]}" }
+
+test "a new chat goes by its first message from the moment it's sent, whatever lists come before its host has named it" {
+    let a = joined()
+    a.line("here", draft_line("null", true))
+    assert listed(a, "d1") == "New session"
+    let _ = a.send_to("here", "d1", "## Fix the **gate**\nplease", [])
+    let sent = last(a)
+    assert listed(a, "d1") == "Fix the gate please" && a.called("here", "d1") == "Fix the gate please"
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(sent)}}")
+    a.line("here", draft_line("null", true))
+    assert listed(a, "d1") == "Fix the gate please"
+    a.line("here", draft_line("null", false))
+    assert listed(a, "d1") == "Fix the gate please"
+    a.line("here", draft_line("\"Fix the gate\"", false))
+    assert listed(a, "d1") == "Fix the gate" && a.called("here", "d1") == ""
+    a.line("here", draft_line("\"Gates\"", false))
+    assert listed(a, "d1") == "Gates"
+}
+
+test "one whose first message is refused is a new session again, and a chat that's going keeps its name" {
+    let a = joined()
+    a.line("here", draft_line("null", true))
+    let _ = a.send_to("here", "d1", "Fix the gate", [])
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(last(a))},\"error\":\"no\"}")
+    assert listed(a, "d1") == "New session"
+    a.line("here", draft_line("null", true))
+    assert listed(a, "d1") == "New session"
+    let was = listed(a, "s1")
+    let _ = a.send_to("here", "s1", "Another thing", [])
+    assert listed(a, "s1") == was
+}
+
+test "said straight to a chat whose host queues it instead, it's a queued one, not one its agent has" {
+    let a = joined()
+    let id = a.send_to("here", "s1", "When it's back", [])
+    let asked = last(a)
+    assert asked.contains("\"op\":\"input\"")
+    a.line("here", "{\"op\":\"queue_changed\",\"session\":\"s1\",\"queue\":{\"turns\":[{\"id\":\"${id}\",\"text\":\"When it's back\"}],\"rev\":1}}")
+    a.line("here", "{\"op\":\"accepted\",\"req\":${req_of(asked)},\"session\":\"s1\"}")
+    assert a.outgoing("here", "s1").is_empty() && a.queue_of("here", "s1").len() == 1 && a.outbox.sends.len() == 0
+    assert !a.outbox.said.any(|m| m.id == id)
+}
+
+/// What's been given to the host since the last look, by the ids of `ids` it holds, in order.
+fn given(mut a: client.App, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in std.mem.replace(mut a.out, []) { if o.data.contains("\"op\":\"input\"") || o.data.contains("\"op\":\"queue\"") { for id in ids { if o.data.contains(id) { out.push(id.clone()) } } } }
+    out
+}
+
+/// The host takes what it's given, one after another, till nothing more is.
+fn takes_all(mut a: client.App, ids: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for _ in 0..10 {
+        let line = ""
+        for o in a.out { if o.data.contains("\"op\":\"input\"") || o.data.contains("\"op\":\"queue\"") { line = o.data.clone() } }
+        if line == "" { break }
+        all.append_move(given(mut a, ids))
+        a.line("here", "{\"op\":\"ok\",\"req\":${req_of(line)}}")
+    }
+    all
+}
+
+fn is_back(mut a: client.App) {
+    a.tick(a.now + 31000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"takes_once\":true}}")
+}
+
+test "written while its host is away, messages are in the chat at once and go in order as it's back, one it may have had among them" {
+    let a = joined()
+    once(mut a)
+    let one = a.send_to("here", "s1", "One", [])
+    // The host takes it and goes before it says so.
+    a.closed("here", "restarting")
+    assert a.can_send("here", "s1")
+    let two = a.send_to("here", "s1", "Two", [])
+    let three = a.send_to("here", "s1", "Three", [])
+    let ids: Vec<str> = [one.clone(), two.clone(), three.clone()]
+    assert a.outbox.returned.is_empty()
+    assert a.outgoing("here", "s1").len() + a.queue_of("here", "s1").len() == 3
+    // Also with its first tries to come back failing.
+    a.tick(a.now + 3000)
+    a.closed("here", "refused")
+    assert a.can_send("here", "s1") && a.outbox.sends.len() == 3
+    let _ = given(mut a, ids)
+    // The app's quit, and started again before the host's back: they're all still there.
+    let b = client.App.new(8, false)
+    b.tick(a.now)
+    b.resend(a.unsent())
+    assert b.outgoing("here", "s1").len() + b.queue_of("here", "s1").len() == 3
+    is_back(mut a)
+    assert takes_all(mut a, ids) == ids
+    b.opened("here")
+    b.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"takes_once\":true}}")
+    assert takes_all(mut b, ids) == ids
+}
+
+test "one written alone while its host is away says it's waiting, can be cancelled, and is given back by a host turned off" {
+    let a = joined()
+    a.closed("here", "restarting")
+    let id = a.send_to("here", "s1", "One", [])
+    assert a.outgoing("here", "s1").len() == 1 && a.outbox.sends[0].unsure
+    a.cancel_send(id)
+    assert a.outbox.sends.is_empty() && a.outbox.returned.len() == 1 && a.outbox.returned[0].text == "One"
+    let again = a.send_to("here", "s1", "Two", [])
+    let _ = given(mut a, [again.clone()])
+    is_back(mut a)
+    assert !a.outbox.sends[0].unsure && takes_all(mut a, [again.clone()]) == [again]
+}
+
+test "with its host back, a message to the chat on screen goes only once that's attached to again" {
+    let a = two_queued()
+    a.closed("here", "restarting")
+    let id = a.send_to("here", "s2", "Meanwhile", [])
+    a.out.clear()
+    is_back(mut a)
+    assert !a.out.any(|o| o.data.contains(id))
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"idle\",\"size\":0}]}")
+    let order: Vec<str> = []
+    for o in a.out { if o.data.contains("\"op\":\"attach\"") { order.push("attach") } else if o.data.contains(id) { order.push("message") } }
+    assert order == ["attach", "message"]
+}
+
+fn lists_t1(mut a: client.App, more: str) { a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"t1\",\"title\":\"Beds\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"size\":10${more}}]}") }
+
+fn joins_t1(a: client.App) -> u64 { [1u64 for o in a.out if o.data.contains("\"op\":\"attach\"") && o.data.contains("t1")].len() }
+
+test "a chat its host only listed is joined again once it's taken up, and not before or twice" {
+    let a = joined()
+    lists_t1(mut a, ",\"taken_up\":false")
+    a.see("here", "t1")
+    assert joins_t1(a) == 1
+    lists_t1(mut a, ",\"taken_up\":false")
+    assert joins_t1(a) == 1
+    lists_t1(mut a, "")
+    assert joins_t1(a) == 2
+    lists_t1(mut a, "")
+    assert joins_t1(a) == 2
+}
+
+test "what's sent to a chat under another before its host has made it waits for that, then goes to it; it's back in the box if it can't be made" {
+    let a = joined()
+    a.out.clear()
+    let id = a.send_to("here", client.unmade("s1"), "Straight away", [])
+    assert !a.out.any(|o| o.data.contains(id)) && a.outgoing("here", client.unmade("s1")).len() == 1
+    a.chat_made("here", client.unmade("s1"), "n1")
+    assert last(a).contains(id) && last(a).contains("\"session\":\"n1\"") && a.outgoing("here", "n1").len() == 1
+
+    let a = joined()
+    a.out.clear()
+    let _ = a.send_to("here", client.unmade("s1"), "Straight away", [])
+    a.chat_unmade("here", client.unmade("s1"), "no room")
+    assert a.out.is_empty() && a.outbox.sends.is_empty() && a.outbox.returned.len() == 1 && a.outbox.returned[0].text == "Straight away"
+}
+
+fn lost(a: client.App) -> u64 { [1u64 for o in a.out if o.data.contains("\"adopt\":\"t1\"")].len() }
+
+/// t1 on screen, its host gone and back without it, and asked for again there.
+fn t1_lost(more: str) -> client.App {
+    let a = joined()
+    lists_t1(mut a, more)
+    a.see("here", "t1")
+    a.closed("here", "restarting")
+    is_back(mut a)
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[]}")
+    let asked = [o.data.clone() for o in a.out if o.data.contains("\"op\":\"attach\"") && o.data.contains("t1")]
+    a.line("here", "{\"op\":\"err\",\"req\":${req_of(asked[asked.len() - 1])},\"error\":\"no session t1\"}")
+    a
+}
+
+test "a chat its host lost is taken up again once, as it was, and joined; with nothing kept of it, it's said to be missing" {
+    let a = t1_lost(",\"model\":\"claude-opus-5-6\",\"effort\":\"low\",\"mode\":\"plan\",\"account\":{\"id\":\"acc\"}")
+    assert lost(a) == 1 && a.talks[0].why == ""
+    let start = last(a)
+    assert start.contains("\"model\":\"claude-opus-5-6\"") && start.contains("\"effort\":\"low\"") && start.contains("\"mode\":\"plan\"") && start.contains("\"cwd\":\"/home/sam\"") && start.contains("Beds")
+    let before = joins_t1(a)
+    a.line("here", "{\"op\":\"started\",\"req\":${req_of(start)},\"session\":{\"id\":\"t1\"}}")
+    assert joins_t1(a) == before + 1
+    assert [1u64 for o in a.out if o.data.contains("\"op\":\"accounts\"") && o.data.contains("acc")].len() == 1
+
+    let a = t1_lost("")
+    a.line("here", "{\"op\":\"err\",\"req\":${req_of(last(a))},\"error\":\"no conversation t1 here to take up\"}")
+    assert a.talks[0].why.starts_with("no session")
+    let joins = joins_t1(a)
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[]}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[]}")
+    assert lost(a) == 1 && joins_t1(a) == joins
+
+    let a = t1_lost("")
+    a.line("here", "{\"op\":\"err\",\"req\":${req_of(last(a))},\"error\":\"no room\"}")
+    assert a.chat_line("here", "t1", a.talks[0].why) is .Some(l) && l.kind is .Missing && l.text.contains("no room")
+
+    // Codex's can't be, and an empty one is a new session's to replace.
+    let a = t1_lost(",\"model\":\"codex/gpt\"")
+    assert lost(a) == 0 && a.talks[0].why.starts_with("no session")
+    let a = t1_lost(",\"draft\":true")
+    assert lost(a) == 0 && [1u64 for h in a.heard if h.op == "draft_lost" && h.body == "t1"].len() == 1
+}
+
+fn reads_t1(a: client.App) -> u64 { [1u64 for o in a.out if o.data.contains("\"op\":\"transcript\"") && o.data.contains("t1")].len() }
+
+test "a chat its host only lists is read on every two seconds while it's shown, as it's written elsewhere" {
+    let a = joined()
+    lists_t1(mut a, ",\"taken_up\":false")
+    a.see("here", "t1")
+    let page = [o.data.clone() for o in a.out if o.data.contains("\"op\":\"transcript\"") && o.data.contains("t1")]
+    a.line("here", "{\"op\":\"transcript\",\"req\":${req_of(page[0])},\"offset\":0,\"next\":0,\"size\":0,\"data\":\"\"}")
+    a.tick(4000)
+    assert reads_t1(a) == 2
+    a.tick(9000)
+    assert reads_t1(a) == 2
+}
+
+/// A file of this computer's, and what's asked of the shell and of the host for it.
+fn film(size: u64) -> client.Attachment { client.Attachment { name: "room.mp4", media_type: "", data: "", id: "f1", path: "/films/room.mp4", size } }
+
+fn pieces(mut a: client.App) -> Vec<str> { let out: Vec<str> = []; for x in a.out { if x.data.contains("\"op\":\"attach_file\"") { out.push(x.data.clone()) } }; out }
+
+/// The shell reads what it was asked for last: so many bytes of the file.
+fn read_last(mut a: client.App, size: u64, error: str = "") -> (u64, u64) {
+    let i = a.out.len()
+    while i > 0 && !(a.out[i - 1].kind is .Read) { i -= 1 }
+    if i == 0 { return (0, 0) }
+    i -= 1
+    let (id, c) = (a.out[i].host.clone(), std.json.Cursor.new(a.out[i].data))
+    let (at, most) = (client.size_at(c, "at"), client.size_at(c, "most"))
+    a.out.clear()
+    let n = std.num.min<u64>(most, size - at)
+    a.called_back(id, "{\"size\":$size,\"data\":${client.quoted(std.enc.base64_str(Vec.filled<u8>(n, 7).view_of(), .Standard))}}", error)
+    (at, n)
+}
+
+fn have(mut a: client.App, line: str, n: u64, path: str = "") { a.line("here", "{\"op\":\"file_attached\",\"req\":${req_of(line)},\"session\":\"s1\",\"id\":\"f1\",\"have\":$n${if path == "" { "" } else { ",\"path\":${client.quoted(path)}" }}}") }
+
+test "a file goes to its chat's host a piece at a time before its message, which names it there" {
+    let a = joined()
+    a.hosts[0].info.takes_files = true
+    let size: u64 = 300000
+    let id = a.send_to("here", "s1", "Watch it", [film(size)])
+    let first = pieces(mut a)
+    // (how much of it is there is asked first, and the message isn't sent)
+    assert first.len() == 1 && !first[0].contains("\"data\"") && !a.out.any(|x| x.data.contains("\"op\":\"input\""))
+    assert a.sending_said(id).contains("room.mp4")
+    a.out.clear()
+    have(mut a, first[0], 0)
+    assert read_last(mut a, size) == (0, 262144)
+    let one = pieces(mut a)
+    assert one.len() == 1 && one[0].contains("\"offset\":0") && !one[0].contains("sha256")
+    have(mut a, one[0], 262144)
+    assert read_last(mut a, size) == (262144, 37856)
+    let two = pieces(mut a)
+    assert two.len() == 1 && two[0].contains("\"offset\":262144") && two[0].contains("\"sha256\":\"")
+    a.out.clear()
+    have(mut a, two[0], size, "/h/attachments/s1/room.mp4")
+    assert last(a).contains("\"op\":\"input\"") && last(a).contains("Watch it\\n\\nAttached file: [room.mp4](</h/attachments/s1/room.mp4>) (300 kB, copied from `/films/room.mp4`)") && last(a).contains(id)
+    assert a.sending_said(id) == ""
+}
+
+test "a file whose connection went goes on from what its host has of it" {
+    let a = joined()
+    a.hosts[0].info.takes_files = true
+    let size: u64 = 300000
+    let _ = a.send_to("here", "s1", "", [film(size)])
+    let first = pieces(mut a)
+    a.out.clear()
+    have(mut a, first[0], 262144)
+    // (what's there already is only read, for the whole's sha256)
+    assert read_last(mut a, size) == (0, 262144)
+    assert pieces(mut a).len() == 0
+    assert read_last(mut a, size) == (262144, 37856)
+    let rest = pieces(mut a)
+    assert rest.len() == 1 && rest[0].contains("\"offset\":262144")
+    a.out.clear()
+    // Its host is somewhere else than was sent: it's asked where.
+    have(mut a, rest[0], 0)
+    let again = pieces(mut a)
+    assert again.len() == 1 && !again[0].contains("\"data\"")
+}
+
+test "a file that can't be read, or whose host is too old for it, comes back to the box with why" {
+    let a = joined()
+    let _ = a.send_to("here", "s1", "Watch it", [film(300)])
+    assert a.outbox.returned.len() == 1 && a.outbox.returned[0].files.len() == 1 && a.outbox.returned[0].why.contains("room.mp4")
+    a.outbox.returned.clear()
+    a.hosts[0].info.takes_files = true
+    let _ = a.send_to("here", "s1", "Watch it", [film(300)])
+    let first = pieces(mut a)
+    a.out.clear()
+    have(mut a, first[0], 0)
+    let _ = read_last(mut a, 300, "it's gone")
+    assert a.outbox.returned.len() == 1 && a.outbox.returned[0].why.contains("it's gone") && a.outbox.returned[0].text == "Watch it"
+}
+
+test "a file of this computer's is only ever taken from what this app kept itself" {
+    let kept = client.content_of("", [film(300)])
+    assert client.files_in(kept).len() == 0
+    let own = client.files_in(kept, true)
+    assert own.len() == 1 && own[0].path == "/films/room.mp4" && own[0].size == 300 && own[0].id == "f1"
+}
+
+test "a question waiting as the chat's opened is there whole, and one asked since" {
+    let a = joined()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"waiting\",\"size\":10}]}")
+    a.see("here", "s2")
+    let asked = ""
+    for o in a.out { if o.data.contains("\"op\":\"attach\"") { asked = o.data.clone() } }
+    a.line("here", "{\"op\":\"attached\",\"req\":${req_of(asked)},\"session\":{\"id\":\"s2\"},\"asks\":[{\"type\":\"control_request\",\"request_id\":\"q1\",\"request\":{\"subtype\":\"can_use_tool\",\"input\":{\"a\":[1,2]}}}]}")
+    assert a.asked_whole("here", "s2", "q1") == .Some("{\"a\":[1,2]}") && a.asked_whole("here", "s2", "q2") is .None
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":{\"type\":\"control_request\",\"request_id\":\"q2\",\"request\":{\"input\":{\"b\":3}}}}")
+    assert a.asked_whole("here", "s2", "q2") == .Some("{\"b\":3}")
+}

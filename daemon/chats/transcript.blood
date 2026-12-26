@@ -1,0 +1,259 @@
+/// What a chat's transcript says of it, read on from where it was last read: its title's words, its first and last times, how
+/// much was typed. Files are read by jobs, never on the loop.
+namespace daemon.chats
+
+@derive(Copy, Eq)
+pub struct Signature { pub dev: u64, pub inode: u64, pub size: u64, pub time: i64 }
+
+pub struct Transcript {
+    pub signature: Option<Signature> = .None
+    offset: u64 = 0
+    /// What its records name it: a custom title (a rename), an agent's name, a terminal claude's summary.
+    pub named: Option<str> = .None
+    pub agent_name: Option<str> = .None
+    pub summary: Option<str> = .None
+    pub first_prompt: Option<str> = .None
+    pub last_prompt: Option<str> = .None
+    /// Its first (or last) prompt's words, kept as it's read: a title's asked for far more often than it changes.
+    words: Option<str> = .None
+    pub prompts: i64 = 0
+    pub born: Option<f64> = .None
+    pub said: Option<f64> = .None
+    pub path: Option<str> = .None
+    /// Where it was looked for first: another in `path` means it isn't there any more.
+    pub asked: Option<str> = .None
+    pub subagents_time: i64 = 0
+    pub picture_mtime: Option<f64> = .None
+}
+
+/// Its title: a rename, else an agent's name, else a summary, else its first (or last) prompt's words.
+pub fn Transcript.title(t: Transcript) -> Option<str> {
+    if t.named is .Some(n) { return .Some(n.clone()) }
+    if t.agent_name is .Some(n) { return .Some(n.clone()) }
+    if t.summary is .Some(n) { return .Some(n.clone()) }
+    t.words.clone()
+}
+
+pub fn Transcript.modified(t: Transcript) -> Option<f64> {
+    if t.signature is .Some(s) { .Some(seconds(s.time)) } else { .None }
+}
+
+pub fn Transcript.size(t: Transcript) -> i64 { if t.signature is .Some(s) { s.size.to_i64() } else { 0 } }
+
+/// Nanoseconds as the host's seconds.
+pub fn seconds(ns: i64) -> f64 { ns.to_f64() / 1_000_000_000.0 }
+
+/// Where a chat's transcript is looked for.
+pub enum Finder {
+    /// The host's own, of an agent that keeps none.
+    Kept { path: str }
+    /// Claude's: where it was, else in any of its projects.
+    Agent { path: Option<str>, id: str, config: str }
+}
+
+pub fn Finder.find(f: Finder) -> Option<str> needs { std.sys.Fs } {
+    match f {
+        .Kept { path } => if daemon.is_file(path) { .Some(path.clone()) } else { .None },
+        .Agent { path, id, config } => {
+            if path is .Some(p) { if daemon.is_file(p) { return .Some(p.clone()) } }
+            find_transcript(id, config)
+        }
+    }
+}
+
+/// Claude's transcript of an id, in whichever of its projects it is. `config` is its folder (CLAUDE_CONFIG_DIR, else ~/.claude).
+pub fn find_transcript(id: str, config: str) -> Option<str> needs { std.sys.Fs } {
+    let all = try { std.sys.Fs.list("${config}/projects")? } catch { _ => return .None }
+    for d in all {
+        let path = "${config}/projects/${d.name}/${id}.jsonl"
+        if daemon.is_file(path) { return .Some(path) }
+    }
+    .None
+}
+
+/// A chat's transcript to be scanned: where it's looked for, its Bot's picture if it has one, and what's read of it so far.
+pub struct ToScan { pub finder: Finder, pub picture: Option<str>, pub read: Transcript }
+
+pub fn ToScan.scan(move s: ToScan) -> Transcript needs { std.sys.Fs } {
+    let kept = s.finder is .Kept { .. }
+    let path = s.finder.find()
+    let t = s.read.clone()
+    t.read(path)
+    t.subagents_time = if kept { 0 } else { subagents_time(path) }
+    t.path = path
+    t.asked = match s.finder { .Agent { path: first, .. } => first.clone(), .Kept { path: only } => .Some(only.clone()) }
+    t.picture_mtime = .None
+    if s.picture is .Some(p) { t.picture_mtime = mtime_of(p) }
+    t
+}
+
+pub fn mtime_of(path: str) -> Option<f64> needs { std.sys.Fs } {
+    try { .Some(seconds(daemon.stat_of(path)?.modified.ns)) } catch { _ => .None }
+}
+
+/// The folder of a transcript's subagents' own.
+pub fn subagent_dir(path: str) -> str {
+    let base = if path.ends_with(".jsonl") { path[0..path.len - 6].clone() } else { path.clone() }
+    "${base}/subagents"
+}
+
+/// A transcript's subagents' files, by name.
+pub fn subagent_files(path: str) -> Vec<(str, std.sys.Stat)> needs { std.sys.Fs } {
+    let out: Vec<(str, std.sys.Stat)> = []
+    let dir = subagent_dir(path)
+    let all = try { std.sys.Fs.list(dir)? } catch { _ => return out }
+    for e in all {
+        if e.name.starts_with(".") || !(e.name.ends_with(".jsonl") || e.name.ends_with(".meta.json")) { continue }
+        let st = try { std.sys.Fs.lstat("${dir}/${e.name}")? } catch { _ => continue }
+        if st.kind is .File { out.push((e.name.clone(), st)) }
+    }
+    out.sort_by(|a, b| a.0.cmp(b.0))
+    out
+}
+
+priv fn subagents_time(path: Option<str>) -> i64 needs { std.sys.Fs } {
+    let .Some(p) = path else { return 0 }
+    let newest: i64 = 0
+    for f in subagent_files(p) { if f.1.modified.ns > newest { newest = f.1.modified.ns } }
+    newest
+}
+
+/// Reads what's new in its file; from its start if it isn't the file it was, or isn't longer.
+pub fn Transcript.read(mut t: Transcript, path: Option<str>) needs { std.sys.Fs } {
+    let .Some(p) = path else { t = Transcript {}; return }
+    let st = try { daemon.stat_of(p)? } catch { _ => { t = Transcript {}; return } }
+    let now = Signature { dev: st.dev, inode: st.inode, size: st.len, time: st.modified.ns }
+    if t.signature is .Some(s) {
+        if s == now { return }
+        if s.dev != now.dev || s.inode != now.inode || s.size >= now.size { t = Transcript {} }
+    }
+    let untyped = t.first_prompt is .None
+    let lines = try { daemon.Lines.open(p, t.offset)? } catch { _ => return }
+    while lines.next_text() is .Some(line) { t.line(line) }
+    // (the first prompt never changes once it's there; till then it's the last-prompt record's)
+    if untyped { t.words = t.prompt_words() }
+    t.offset = lines.done
+    t.signature = .Some(now)
+    lines.close()
+}
+
+/// One record of it.
+pub fn Transcript.line(mut t: Transcript, line: str) {
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) || daemon.flag_at(c, "isSidechain") { return }
+    let kind = daemon.text_at(c, "type")
+    if kind == "custom-title" { if daemon.some_text(c, "customTitle") is .Some(n) { t.named = .Some(n) } }
+    else if kind == "agent-name" { if daemon.some_text(c, "agentName") is .Some(n) { t.agent_name = .Some(n) } }
+    else if kind == "last-prompt" { if daemon.some_text(c, "lastPrompt") is .Some(n) { t.last_prompt = .Some(n) } }
+    else if kind == "summary" { if daemon.some_text(c, "summary") is .Some(n) { t.summary = .Some(n) } }
+    if daemon.opt_text(c, "timestamp") is .Some(text) {
+        if time_of(text) is .Some(at) {
+            if t.born is .None { t.born = .Some(at) }
+            t.said = .Some(match t.said { .Some(s) => if s > at { s } else { at }, .None => at })
+        }
+    }
+    if is_prompt(c) {
+        t.prompts += 1
+        if t.first_prompt is .None {
+            let typed = match daemon.field(c, "message") { .Some(m) => prompt_texts(m), .None => [] }
+            t.first_prompt = .Some(if typed.len() > 0 { command_text(typed[0]) } else { "" })
+        }
+    }
+}
+
+pub fn Transcript.prompt_words(t: Transcript) -> Option<str> {
+    let words = match t.first_prompt {
+        .Some(p) => titled(p),
+        .None => match t.last_prompt { .Some(p) => titled(p), .None => return .None },
+    }
+    if words == "" { .None } else { .Some(words) }
+}
+
+/// 2026-01-02T03:04:05.678Z in seconds.
+pub fn time_of(text: str) -> Option<f64> {
+    let at = try { std.time.parse_rfc3339(text)?.ns } catch { _ => return .None }
+    let whole = std.i64.div_floor(at, 1_000_000_000)
+    .Some(whole.to_f64() + (at - whole * 1_000_000_000).to_f64() / 1_000_000_000.0)
+}
+
+/// Whether a text's one the host or Claude put in, not one that was typed.
+priv fn not_typed(text: str) -> bool {
+    let t = text.trim_start()
+    for lead in ["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", "[Request interrupted by user"] {
+        if t.starts_with(lead) { return true }
+    }
+    false
+}
+
+/// The parts of a user's message the person wrote: its texts, leading reminders taken off, what was put in left out.
+pub fn prompt_texts(message: std.json.Cursor) -> Vec<str> {
+    let texts: Vec<str> = []
+    if daemon.field(message, "content") is .Some(c) {
+        if daemon.as_text(c) is .Some(s) { texts.push(s) }
+        let it = daemon.list_at(message, "content")
+        while daemon.next_of(mut it) is .Some(b) { if is_block(b, "text") { texts.push(daemon.text_at(b, "text")) } }
+    }
+    let out: Vec<str> = []
+    for t in texts {
+        let said = strip_reminders(t)
+        if said.trim() != "" && !is_image_scale_note(said) && !not_typed(said) { out.push(said) }
+    }
+    out
+}
+
+/// A record the person typed.
+pub fn is_prompt(c: std.json.Cursor) -> bool {
+    if daemon.text_at(c, "type") != "user" { return false }
+    for key in ["isMeta", "turnCompanion", "isSidechain", "isCompactSummary"] { if daemon.truthy_at(c, key) { return false } }
+    let .Some(m) = daemon.field(c, "message") else { return false }
+    let pictured = false
+    let it = daemon.list_at(m, "content")
+    while daemon.next_of(mut it) is .Some(b) {
+        if is_block(b, "tool_result") { return false }
+        if is_block(b, "image") { pictured = true }
+    }
+    pictured || prompt_texts(m).len() > 0
+}
+
+/// A text without the <system-reminder> blocks a client put before it.
+pub fn strip_reminders(text: str) -> str {
+    let rest = text.clone()
+    let any = false
+    while true {
+        let after = rest.trim_start()
+        if !after.starts_with("<system-reminder>") { break }
+        let .Some(end) = std.text.find_sub_in(after, 0, after.len, "</system-reminder>") else { break }
+        rest = after[end + 18..after.len].clone()
+        any = true
+    }
+    if any { rest.trim_start() } else { text.clone() }
+}
+
+/// Claude Code's note of how a picture was made smaller, on lines of its own.
+pub fn is_image_scale_note(text: str) -> bool {
+    let any = false
+    for l in std.text.lines(text) {
+        let line = l.trim()
+        if line == "" { continue }
+        if !(line.starts_with("[Image: original ") && line.ends_with("to map to original image.]")) { return false }
+        any = true
+    }
+    any
+}
+
+/// '<command-name>/foo</command-name><command-args>x</command-args>' -> '/foo x'.
+pub fn command_text(text: str) -> str {
+    let .Some(name) = tagged(text, "command-name") else { return text.clone() }
+    "${name} ${tagged(text, "command-args") ?? ""}".trim()
+}
+
+priv fn tagged(text: str, name: str) -> Option<str> {
+    let open = "<${name}>"
+    let .Some(at) = std.text.find_sub_in(text, 0, text.len, open) else { return .None }
+    let from = at + open.len
+    let .Some(end) = std.text.find_sub_in(text, from, text.len, "</${name}>") else { return .None }
+    .Some(text[from..end].trim())
+}
+
+/// What was typed as a chat's title.
+pub fn titled(typed: str) -> str { client.pending_title(typed) }

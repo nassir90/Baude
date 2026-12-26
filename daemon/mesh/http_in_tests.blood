@@ -1,0 +1,79 @@
+namespace daemon.mesh
+
+fn head_of(text: str) -> AskHead { AskHead.read(text) ?? AskHead {} }
+fn bytes_of(s: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_bytes(s); b }
+const KEY_HERE: str = "s3cret"
+const THERE: str = "6a781c5e-d48f-47da-b0ef-7d74f962406d"
+
+test "a request's head is read as it comes" {
+    let text = "POST /mesh/x/ollama/v1/chat?a=b HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-type: application/json\r\nX-Api-Key:  k \r\n\r\nbody"
+    assert head_end(std.bytes.of_str(text).view_of()) == .Some(text.len - 4)
+    assert head_end(std.bytes.of_str("GET / HTTP/1.1\r\nHost: x\r\n").view_of()).is_none()
+    let a = head_of(text[0..text.len - 4])
+    assert a.method == "POST" && a.path == "/mesh/x/ollama/v1/chat?a=b" && !a.old && a.header("x-api-key") == .Some("k") && a.header("Content-Type") == .Some("application/json")
+    assert head_of("GET http://127.0.0.1:9/v2/ HTTP/1.0\n\n").path == "/v2/" && head_of("GET http://127.0.0.1:9/v2/ HTTP/1.0\n\n").old
+    for no in ["", "GET /", "GET / SPDY/3", "GET x HTTP/1.1", "GET / HTTP/1.1\r\nbad line", "GET / HTTP/1.1\r\nName : x"] { assert AskHead.read(no).is_none() }
+}
+
+test "a body comes by its length, or in chunks, however it's cut" {
+    let long = AskBody.of(head_of("POST / HTTP/1.1\r\nContent-Length: 5\r\n")) ?? AskBody { got: std.bytes.Bytes.new() }
+    let some = bytes_of("hel")
+    assert long.take(mut some) is .More
+    some.push_bytes("lo, more")
+    assert long.take(mut some) is .Whole && std.text.from_utf8_lossy(long.got.view_of()) == "hello" && some.len() == 6
+    let whole = "5\r\nhello\r\n1;x=y\r\n!\r\n00a\r\n0123456789\r\n0\r\n\r\n"
+    for step in [1u64, 2, 3, 7, 100] {
+        let b = AskBody.of(head_of("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n")) ?? AskBody { got: std.bytes.Bytes.new() }
+        let from = std.bytes.Bytes.new()
+        let at: u64 = 0
+        let done = false
+        while at < whole.len && !done {
+            let end = std.num.min(at + step, whole.len)
+            from.push_bytes(whole[at..end])
+            at = end
+            done = b.take(mut from) is .Whole
+        }
+        assert done && std.text.from_utf8_lossy(b.got.view_of()) == "hello!0123456789"
+    }
+    let bad = AskBody.of(head_of("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n")) ?? AskBody { got: std.bytes.Bytes.new() }
+    let odd = bytes_of("zz\r\n")
+    assert bad.take(mut odd) is .Bad
+    let big = AskBody.of(head_of("POST / HTTP/1.1\r\nContent-Length: 268435457\r\n")) ?? AskBody { got: std.bytes.Bytes.new() }
+    assert big.take(mut odd) is .TooBig
+    assert AskBody.of(head_of("POST / HTTP/1.1\r\nContent-Length: x\r\n")).is_none() && AskBody.of(head_of("POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n")).is_none()
+    assert [chunk_size(n) for n in [0u64, 9, 255, 65536]] == ["0", "9", "ff", "10000"]
+}
+
+fn asked_of(text: str) -> str {
+    match ask_to(head_of(text), KEY_HERE, ["m1", THERE]) {
+        .Member { member, fields, space, body } => "$member {$fields} $space $body"
+        .Nowhere { status, why } => "$status $why"
+    }
+}
+
+test "a request goes to the member its path names, with the key" {
+    assert asked_of("POST /mesh/$THERE/openai%2Flab/v1/chat?x=1 HTTP/1.1\r\nAuthorization: Bearer s3cret\r\nContent-Type: a/b\r\nCookie: c\r\n") == "$THERE {\"op\":\"infer\",\"provider\":\"openai/lab\",\"method\":\"POST\",\"path\":\"/v1/chat?x=1\",\"headers\":{\"Content-Type\":\"a/b\"}}  true"
+    assert asked_of("GET /mesh/$THERE/ollama HTTP/1.1\r\nx-api-key: s3cret\r\n") == "$THERE {\"op\":\"infer\",\"provider\":\"ollama\",\"method\":\"GET\",\"path\":\"/\",\"headers\":{}}  true"
+    assert asked_of("GET /files/$THERE/a/b.gguf HTTP/1.1\r\nx-api-key: s3cret\r\nRange: bytes=0-1\r\n") == "$THERE {\"op\":\"files\",\"method\":\"GET\",\"path\":\"/a/b.gguf\",\"headers\":{\"Range\":\"bytes=0-1\"}}  false"
+    for (no, why) in [
+        ("GET /mesh/$THERE/ollama/v1 HTTP/1.1\r\n", "401 not this proxy's key"), ("GET /mesh/$THERE/ollama/v1 HTTP/1.1\r\nAuthorization: Bearer s3creT\r\n", "401 not this proxy's key"),
+        ("PUT /mesh/$THERE/ollama/v1 HTTP/1.1\r\nx-api-key: s3cret\r\n", "405 GET, HEAD or POST"),
+        ("GET /mesh/$THERE/..%2Fx/v1 HTTP/1.1\r\nx-api-key: s3cret\r\n", "404 not a member's provider: /mesh/<member>/<provider>/..."),
+        ("GET /mesh/a%2Fb/ollama/v1 HTTP/1.1\r\nx-api-key: s3cret\r\n", "404 not a member's provider: /mesh/<member>/<provider>/..."),
+        ("GET /v2/m000000000000000000000000/x HTTP/1.1\r\n", "404 not a member's models"),
+    ] { assert asked_of(no) == why }
+}
+
+test "this machine's Ollama pulls a member's model by its namespace, and is sent on there" {
+    let space = namespace_of(KEY_HERE, THERE)
+    assert space.len == 25 && space.starts_with("m") && space != namespace_of("other", THERE)
+    assert asked_of("HEAD /v2/$space/qwen/blobs/sha256:ab HTTP/1.1\r\nAccept: x\r\n") == "$THERE {\"op\":\"files\",\"method\":\"HEAD\",\"path\":\"/v2/library/qwen/blobs/sha256:ab\",\"headers\":{\"Accept\":\"x\"}} $space false"
+    let moved = answer_head(std.json.Cursor.new("{\"status\":307,\"headers\":{\"Location\":\"/v2/library/qwen/x\",\"Set-Cookie\":\"a\"}}"), false, false, space, 5000)
+    assert moved == "HTTP/1.1 307 Temporary Redirect\r\nconnection: close\r\nLocation: http://[::ffff:127.0.0.1]:5000/v2/$space/qwen/x\r\ntransfer-encoding: chunked\r\n\r\n"
+}
+
+test "an answer's head keeps what a client goes by" {
+    let c = "{\"status\":206,\"headers\":{\"Content-Type\":\"text/plain\",\"Content-Length\":7,\"Content-Range\":\"bytes 0-6/9\",\"Location\":\"/a\\r\\nx: y\"}}"
+    assert answer_head(std.json.Cursor.new(c), true, false, "", 1) == "HTTP/1.1 206 Partial Content\r\nconnection: close\r\nContent-Type: text/plain\r\nContent-Length: 7\r\nContent-Range: bytes 0-6/9\r\n\r\n"
+    assert answer_head(std.json.Cursor.new("{\"status\":\"x\"}"), false, true, "", 1) == "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n"
+}

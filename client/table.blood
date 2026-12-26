@@ -1,0 +1,200 @@
+/// What the tables of Docker, Kubernetes and Databases are, with nothing drawn: rows sorted by any column (numbers before text, nothing
+/// last), the box and the column filters that hide some, and the words of the line under them.
+namespace client
+
+pub struct TableColumn { pub title: str, pub kind: str = "" }
+
+/// What a cell sorts by.
+@derive(Eq)
+pub enum SortKey { Numbers(Vec<f64>), Text(str), Nothing }
+
+pub struct TableRow {
+    pub id: str = ""
+    pub name: str = ""
+    pub cells: Vec<str> = []
+    pub keys: Vec<SortKey> = []
+    pub tones: Vec<str> = []
+    pub tips: Vec<str> = []
+    /// What each column's filter goes by, where it isn't its text.
+    pub filters: Vec<str> = []
+}
+
+pub struct Table {
+    pub page: str = ""
+    /// What its rows are, in a word for their count.
+    pub what: str = ""
+    pub columns: Vec<TableColumn> = []
+    pub rows: Vec<TableRow> = []
+    /// The column it's sorted by, and whether up.
+    pub by: u64 = 0
+    pub up: bool = true
+    /// By column title, the values shown; one that isn't in it shows all.
+    pub picked: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    /// The box's words, lowercase.
+    pub query: str = ""
+    /// Only rows of these namespaces (what's before the / in their ids), .None for all.
+    pub only: Option<Vec<str>> = .None
+    pub selected: str = ""
+    /// The rows shown, in order, and the columns that offer a filter.
+    pub shown: Vec<u64> = []
+    pub offers: Vec<bool> = []
+}
+
+/// A column offers a filter with at most this many values, each at most this long.
+const FILTER_MOST: u64 = 30
+const FILTER_LONGEST: u64 = 40
+
+pub fn SortKey.read(c: std.json.Cursor) -> SortKey {
+    let raw = wire.raw_of(c)
+    if raw == "" { return .Nothing }
+    let b = raw.byte(0)
+    if b == 34 { let t = wire.str_of(c); return if t == "" { .Nothing } else { .Text(move t) } }
+    if b == 91 {
+        let all: Vec<f64> = []
+        let it = c
+        while wire.next_of(mut it) is .Some(x) { all.push(wire.num_of(x)) }
+        return .Numbers(move all)
+    }
+    if raw == "true" { return .Numbers([1.0]) }
+    if raw == "false" { return .Numbers([0.0]) }
+    if b == 45 || b >= 48 && b <= 57 { .Numbers([wire.num_of(c)]) } else { .Nothing }
+}
+
+/// Numbers (and lists of them) first, then text, nothing last.
+pub fn SortKey.against(a: SortKey, b: SortKey) -> std.Ordering {
+    match a {
+        .Numbers(x) => {
+            let .Numbers(y) = b else { return .Less }
+            for i in 0..std.num.min<u64>(x.len(), y.len()) { if x[i] < y[i] { return .Less }; if x[i] > y[i] { return .Greater } }
+            x.len().cmp(y.len())
+        }
+        .Text(x) => match b { .Numbers(_) => .Greater, .Text(y) => x.cmp(y), .Nothing => .Less }
+        .Nothing => if b is .Nothing { .Equal } else { .Greater }
+    }
+}
+
+/// The rows of a host's answer: `rows`, as Docker's and the clusters' both are.
+pub fn read_rows(body: str) -> Vec<TableRow> {
+    let out: Vec<TableRow> = []
+    let .Some(all) = member_of(std.json.Cursor.new(body), "rows") else { return out }
+    while wire.next_of(mut all) is .Some(c) { out.push(read_row(c)) }
+    out
+}
+
+pub fn read_row(c: std.json.Cursor) -> TableRow {
+    let r = TableRow { id: text_at(c, "id"), name: text_at(c, "name") }
+    r.cells = texts_of(c, "cells")
+    r.tones = texts_of(c, "tones")
+    r.tips = texts_of(c, "tips")
+    r.filters = texts_of(c, "filters")
+    if member_of(c, "keys") is .Some(k) { let it = k; while wire.next_of(mut it) is .Some(x) { r.keys.push(SortKey.read(x)) } }
+    r
+}
+
+priv fn member_of(c: std.json.Cursor, name: str) -> Option<std.json.Cursor> { try { Option<std.json.Cursor>.Some(c.field(name)?) } catch { _ => .None } }
+
+priv fn texts_of(c: std.json.Cursor, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if member_of(c, name) is .Some(k) { let it = k; while wire.next_of(mut it) is .Some(x) { out.push(wire.str_of(x)) } }
+    out
+}
+
+pub fn TableRow.text(r: TableRow, i: u64) -> str { if i < r.cells.len() { r.cells[i].clone() } else { "" } }
+pub fn TableRow.tone(r: TableRow, i: u64) -> str { if i < r.tones.len() { r.tones[i].clone() } else { "" } }
+/// What column `i`'s filter goes by.
+pub fn TableRow.sorts_as(r: TableRow, i: u64) -> str { if i < r.filters.len() && r.filters[i] != "" { r.filters[i].clone() } else { r.text(i) } }
+/// Its own tip for a cell, else the cell's text where it's long enough to be cut short.
+pub fn TableRow.tip(r: TableRow, i: u64, kind: str = "") -> str {
+    if i < r.tips.len() && r.tips[i] != "" { return r.tips[i].clone() }
+    let t = r.text(i)
+    if std.text.char_count(t) > (if kind == "name" { 30u64 } else { 40u64 }) { move t } else { "" }
+}
+
+pub fn Table.row(t: Table, id: str) -> Option<u64> { t.rows.find_index(|r| r.id == id) }
+pub fn Table.filtering(t: Table, i: u64) -> bool { i < t.columns.len() && t.picked.contains_str(t.columns[i].title) }
+
+fn Table.keeps(t: Table, r: TableRow, skip: Option<u64>) -> bool {
+    if t.only is .Some(o) { let at = r.id.find("/") ?? 0; if !o.contains(r.id[0..at].clone()) { return false } }
+    if t.query != "" && !r.cells.any(|c| c.lower().contains(t.query)) { return false }
+    if t.picked.len() == 0 { return true }
+    for i in 0..t.columns.len() {
+        if skip == .Some(i) { continue }
+        if t.picked.get_view_str(t.columns[i].title) is .Some(p) { if !p.contains(r.sorts_as(i)) { return false } }
+    }
+    true
+}
+
+/// Call after anything of it changes: which rows show, in what order, and which columns offer a filter.
+pub fn Table.settle(mut t: Table) {
+    if t.by >= t.columns.len() { t.by = 0 }
+    let all: Vec<u64> = []
+    for i in 0..t.rows.len() { if t.keeps(t.rows[i], .None) { all.push(i) } }
+    let by = t.by
+    let none = SortKey.Nothing
+    all.sort_by { a, b =>
+        let x = if by < t.rows[a].keys.len() { t.rows[a].keys[by] } else { none }
+        let y = if by < t.rows[b].keys.len() { t.rows[b].keys[by] } else { none }
+        let o = x.against(y)
+        (if t.up { o } else { o.reverse() }).then(a.cmp(b))
+    }
+    t.shown = move all
+    t.offers = [t.offer(i) for i in 0..t.columns.len()]
+    if t.selected != "" && t.row(t.selected) is .None { t.selected = "" }
+}
+
+/// Words, not numbers, sizes or times; a few of them, some had by more than one row.
+fn Table.offer(t: Table, i: u64) -> bool {
+    if t.filtering(i) { return true }
+    let kind = t.columns[i].kind
+    if kind == "name" || kind == "age" || kind == "containers" || t.rows.len() == 0 { return false }
+    let seen = Set.new<str>()
+    let words: u64 = 0
+    for r in t.rows {
+        if i < r.keys.len() && r.keys[i] is .Numbers(_) { return false }
+        let v = r.sorts_as(i)
+        if v == "" { continue }
+        words += 1
+        if seen.contains(v) { continue }
+        if std.text.char_count(v) > FILTER_LONGEST || !has_letter(v) { return false }
+        seen.insert(move v)
+        if seen.len() > FILTER_MOST { return false }
+    }
+    seen.len() > 0 && (kind == "status" || seen.len() < words)
+}
+
+priv fn has_letter(t: str) -> bool { for i in 0..t.len { let b = t.byte(i) | 32; if b >= 97 && b <= 122 || t.byte(i) >= 128 { return true } }; false }
+
+/// Column `i`'s values in the rows everything else keeps, how many have each, and those picked that none has now.
+pub fn Table.values(t: Table, i: u64) -> Vec<(str, u64)> {
+    let n = Map.new<str, u64>()
+    for r in t.rows { if t.keeps(r, .Some(i)) { let v = r.sorts_as(i); let was = n.get_cloned_str(v) ?? 0; n.insert(move v, was + 1) } }
+    if i < t.columns.len() { if t.picked.get_cloned_str(t.columns[i].title) is .Some(p) { for v in p { if !n.contains_str(v) { n.insert(v.clone(), 0) } } } }
+    let out: Vec<(str, u64)> = []
+    n.for_each { v, k => out.push((v.clone(), k)) }
+    out.sort_by { a, b => (a.0 == "").cmp(b.0 == "").then(a.0.lower().cmp(b.0.lower())) }
+    out
+}
+
+pub fn value_label(v: str, n: u64) -> str { words.kube.value_count(if v == "" { words.kube.no_value() } else { v.clone() }, "${n}") }
+
+/// A value clicked in column `i`'s list; what it leaves picked there, `.None` for all.
+pub fn Table.pick(mut t: Table, i: u64, v: str, add: bool) -> Option<Vec<str>> {
+    if i >= t.columns.len() { return .None }
+    let title = t.columns[i].title.clone()
+    let now = pick_filter(t.picked.get_cloned_str(title) ?? [], v, add)
+    let empty = now.is_empty()
+    if empty { t.picked.shift_remove(title) } else { t.picked.insert(move title, now.clone()) }
+    t.settle()
+    if empty { .None } else { .Some(move now) }
+}
+
+/// A column's heading pressed: sorted by it, or the other way.
+pub fn Table.sort(mut t: Table, i: u64) {
+    if t.by == i { t.up = !t.up } else { t.by = i; t.up = true }
+    t.settle()
+}
+
+/// How many are shown, of how many.
+pub fn Table.count(t: Table) -> str {
+    if t.shown.len() == t.rows.len() { words.kube.count("${t.shown.len()}", t.what) } else { words.kube.count_of("${t.shown.len()}", t.what, "${t.rows.len()}") }
+}

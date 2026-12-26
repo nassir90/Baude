@@ -1,0 +1,519 @@
+/// Dictation: the keys and the button of the box spoken into, and what's heard put in it. What it all means is client/dictation.blood's;
+/// this has the box, the clock and the shell.
+namespace views.voice
+
+pub enum Msg {
+    None
+    /// It's time to look at what's heard, or at how long a key's been down.
+    Look
+    /// It's time to look at the call.
+    Talk
+    /// It's time to look at the card.
+    Card
+    /// A box's microphone went down; came up, on it or elsewhere; and was held. Its picker, by a key.
+    Down(Mic)
+    Up(Mic, bool)
+    Held(u64)
+    Picker(Mic)
+    Pick(Into, Picked)
+    /// Over another chat's box: to the chat that's talked with, and the call's end.
+    Go
+    End
+    /// Over a picture: its button, that window's; one of the card's; its name; and a chat to go on in.
+    Panel(u32)
+    Does(str)
+    Chats
+    Goes(str, str)
+}
+
+/// Something of the picker's.
+pub enum Picked { Output(client.VoiceOut), Input(client.VoiceIn), Hears(client.VoiceIn), Voice(str), Provider(str), Account(str), Dependencies }
+
+/// What the app keeps once: there's one microphone.
+pub struct State {
+    /// This shell can hear: the Mac's.
+    pub here: bool = false
+    pub ears: client.Ears = client.Ears {}
+    /// Which box is spoken into: where it's shown, and which chat's.
+    pub at: views.At = views.At {}
+    into: Into = .Chat
+    host: str = ""
+    chat: str = ""
+    /// Which dictation it is, for the box's undo.
+    run: u64 = 0
+    /// Space, or Enter, is down and what it's to do was settled as it went down.
+    space: bool = false
+    enter: bool = false
+    /// When it went down: by the key's own clock, and as that was heard of.
+    down_ns: u64 = 0
+    down_at: u64 = 0
+    /// What was let go of just now opens the picker.
+    opens: bool = false
+    behind: bool = false
+    /// The call, one at most, its own chat, and where in that chat's transcript it's read to.
+    call: Vec<client.Spoken> = []
+    call_at: views.At = views.At {}
+    call_to: Into = .Chat
+    call_host: str = ""
+    call_chat: str = ""
+    read: u64 = 0
+    cuts: u64 = 0
+    /// Its first turn has gone, and is making the chat: which start that is.
+    starting: str = ""
+    /// What's asked of the person there, as it was said aloud.
+    asked: str = ""
+    calls: u64 = 0
+    drawn: str = ""
+    /// The button's presses, whether this one was held, and where it is.
+    presses: u64 = 0
+    held: bool = false
+    spot: Option<Mic> = .None
+    choices: client.VoiceChoices = client.VoiceChoices {}
+    asked_kept: bool = false
+    /// Which of what's chosen isn't on this computer, said over the picker.
+    missing: str = ""
+    /// What the card over other apps shows, "" while there's none; and that words were lost, till when.
+    card: str = ""
+    missed: str = ""
+    missed_till: u64 = 0
+    /// The card that's open over a picture: for which call or dictation, in which window, since when, and what it says.
+    panel: u64 = 0
+    panel_in: u32 = 0
+    panel_at: u64 = 0
+    panel_said: str = ""
+    /// The chats under its name.
+    chats: Vec<client.Row> = []
+    /// Its host's end, when it's Codex's; and that account's voices for the picker, the one it has, or why there are none.
+    through: Through = Through {}
+    voices: Vec<(str, str)> = []
+    voice_now: str = ""
+    voices_say: str = ""
+    voices_req: u64 = 0
+    /// Replies to asks and what's said to Meta, waiting for their last words.
+    replies: Vec<Late> = []
+}
+
+/// What waits for its last words: from an ask's own box, `chat` being that ask; from a chat's that's replying to one; or Meta's.
+struct Late { id: str, at: views.At, from: Into, chat: client.Item, files: Vec<client.Attachment>, text: str }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { pub none: bool = false }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match m {
+        .None => {}
+        .Look => look(mut s)
+        .Talk => talk(mut s)
+        .Card => float(mut s)
+        .Down(m) => {
+            s.areas.voice.presses += 1
+            s.areas.voice.held = false
+            let on = calls(s, at, m.to) || listens(s, at, m.to)
+            s.areas.voice.spot = .Some(move m)
+            if !on { cmds.after(std.time.millis(MIC_HOLD), .In(at, .Voice(.Held(s.areas.voice.presses)))) }
+        }
+        .Up(m, on) => {
+            s.areas.voice.presses += 1
+            if std.mem.replace(mut s.areas.voice.held, false) || !on { return }
+            if s.areas.voice.ears.on.len() > 0 { if listens(s, at, m.to) { off(mut s) } }
+            else if only_heard(m.to) { if s.areas.voice.call.len() == 0 { begin(mut s, at, m.to, false, true); look(mut s) } }
+            else if calls(s, at, m.to) { hang_up(mut s) }
+            else { call(mut s, at, m.to, false) }
+            s.focus(at.window, m.text)
+        }
+        .Held(n) => {
+            if n != s.areas.voice.presses { return }
+            s.areas.voice.held = true
+            if s.areas.voice.spot.clone() is .Some(m) { open_picker(mut s, at, m, .Pointer, mut cmds) }
+        }
+        .Picker(m) => open_picker(mut s, at, m, .Key, mut cmds)
+        .Pick(to, p) => pick(mut s, at, to, move p, mut cmds)
+        .Go => { let page = views.Page.chat(s.areas.voice.call_host, s.areas.voice.call_chat); s.show(at, page) }
+        .End => hang_up(mut s)
+        .Panel(window) => {
+            s.areas.voice.panel = going(s)
+            s.areas.voice.panel_in = window
+            s.areas.voice.panel_at = s.now()
+            float(mut s)
+        }
+        .Does(what) => panel_does(mut s, at.window, what)
+        .Chats => open_chats(mut s, at, mut cmds)
+        .Goes(host, chat) => moves(mut s, at, host, chat)
+    }
+}
+
+// ---- which box
+
+/// The box at that place is the one spoken into, stopped or not.
+fn ours(s: views.Model, at: views.At, to: Into = .Chat) -> bool {
+    let v = s.areas.voice
+    if v.ears.on.len() == 0 || v.into != to { return false }
+    // (there's one of each of these in the whole app)
+    if to is .Meta | .Note { return true }
+    if v.at != at { return false }
+    if !(to is .Chat) { return true }
+    let (host, chat) = views.composer.whose(s, at)
+    host == v.host && chat == v.chat
+}
+
+/// It's being listened to for that place's box.
+pub fn listens(s: views.Model, at: views.At, to: Into = .Chat) -> bool { ours(s, at, to) && s.areas.voice.ears.on[0].listening() }
+/// Some of its words may be still to come: a send takes them along.
+pub fn speaks(s: views.Model, at: views.At, to: Into = .Chat) -> bool { ours(s, at, to) && s.areas.voice.ears.on[0].recording() }
+pub fn receives(s: views.Model, at: views.At, to: Into = .Chat) -> bool { calls(s, at, to) && s.areas.voice.call[0].receiving && !(is_codex(s) && !s.areas.voice.call[0].codex.online()) || ours(s, at, to) && s.areas.voice.ears.on[0].receiving() }
+
+/// The held key's chip over that box: its words, how full it is, how far it's grown out.
+pub fn chip(s: views.Model, at: views.At, to: Into = .Chat) -> Option<(str, f32, f32)> {
+    if calls(s, at, to) { return s.areas.voice.call[0].chip(s.now()) }
+    if !ours(s, at, to) { return .None }
+    let d = s.areas.voice.ears.on[0]
+    if d.label == "" { .None } else { .Some((d.label.clone(), d.fill, d.grown)) }
+}
+
+// ---- the box's keys
+
+/// A key of a box's, before the box has it. True: it's been taken.
+pub fn key(mut s: views.Model, at: views.At, ev: ui.InputEvent, to: Into = .Chat) -> bool {
+    if !s.areas.voice.here { return false }
+    let now = s.now()
+    match ev.kind {
+        .Key { key, repeat } => {
+            // (where nothing's sent as it's said, it's the box's own)
+            if key is .Enter { return !only_heard(to) && enter(mut s, at, to, ev.mods, repeat) }
+            if !(key is .Space) { return false }
+            if !repeat {
+                s.areas.voice.space = false
+                s.areas.voice.down_ns = ev.time_ns
+                s.areas.voice.down_at = now
+                if s.areas.voice.ears.drop_stale() { s.not_later(LOOK) }
+            }
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.opt { return false }
+            if calls(s, at, to) { if text_in(s, at, to) == "" { return call_space(mut s, ev.mods.shift, repeat, now) } }
+            if listens(s, at, to) {
+                if !repeat { s.areas.voice.ears.on[0].press_send(ev.mods.shift, now); s.areas.voice.space = true; look(mut s) }
+                return true
+            }
+            if repeat { return s.areas.voice.space || (ours(s, at, to) && !s.areas.voice.ears.on[0].recording()) }
+            hold(mut s, at, to, ev.mods.shift)
+            false
+        }
+        .KeyUp { key } => {
+            if key is .Enter { s.areas.voice.enter = false }
+            if key is .Space {
+                s.areas.voice.space = false
+                // (how long it was down is the key's to say: a busy app hears of both ends late)
+                let ns = s.areas.voice.down_ns
+                if ns != 0 && ev.time_ns >= ns { now = s.areas.voice.down_at + (ev.time_ns - ns) / 1000000 }
+                if s.areas.voice.call.len() > 0 { if s.areas.voice.call[0].key_up(now) { talk(mut s); return true } }
+                let configures = s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].label == "Configure"
+                if s.areas.voice.ears.key_up(now) { s.areas.voice.opens = configures; look(mut s); return true }
+            }
+            false
+        }
+        .Blur => {
+            s.areas.voice.enter = false
+            s.areas.voice.space = false
+            if ours(s, at, to) && s.areas.voice.ears.drop_stale() { s.not_later(LOOK) }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Enter sends what's been said, once however long it's down. With Shift or Option, or a list open to pick from, it's the box's own.
+fn enter(mut s: views.Model, at: views.At, to: Into, mods: ui.Mods, repeat: bool) -> bool {
+    if calls(s, at, to) && !mods.shift && !mods.opt && text_in(s, at, to) == "" {
+        if !s.areas.voice.call[0].by_hand() { return false }
+        let now = s.now()
+        if !repeat { s.areas.voice.call[0].send(false, now); talk(mut s) }
+        return true
+    }
+    if mods.shift || mods.opt || !listens(s, at, to) || to is .Chat && views.composer.picking(s, at) { return false }
+    if !repeat && !s.areas.voice.enter {
+        s.areas.voice.enter = true
+        let now = s.now()
+        s.areas.voice.ears.on[0].send(now, mut s.areas.voice.ears.out)
+        look(mut s)
+    }
+    true
+}
+
+/// Space went down in the box, and is typed: held on, it's taken back.
+fn hold(mut s: views.Model, at: views.At, to: Into, hands_free: bool) {
+    if s.areas.voice.ears.on.len() > 0 || s.areas.voice.call.len() > 0 { return }
+    if to is .Chat { let (host, chat) = views.composer.whose(s, at); if views.composer.read_only(s, host, chat) { return } }
+    if !last_in(s, at, to) { return }
+    begin(mut s, at, to, hands_free, false)
+    s.areas.voice.space = true
+    s.later(at, client.HOLD_DICTATE, .Voice(.Look), LOOK)
+}
+
+fn begin(mut s: views.Model, at: views.At, to: Into, hands_free: bool, clicked: bool) {
+    let text = text_in(s, at, to)
+    let (host, chat) = if to is .Chat { views.composer.whose(s, at) } else { ("", "") }
+    let now = s.now()
+    s.areas.voice.at = at
+    s.areas.voice.into = to.clone()
+    s.areas.voice.host = host
+    s.areas.voice.chat = chat
+    s.areas.voice.run += 1
+    s.areas.voice.ears.press(text, now, hands_free, only_heard(to), clicked)
+}
+
+/// Its button, or Escape: the microphone's off and the words stay.
+fn off(mut s: views.Model) {
+    let now = s.now()
+    if s.areas.voice.ears.on.len() == 0 { return }
+    s.areas.voice.ears.on[0].release(now, mut s.areas.voice.ears.out)
+    look(mut s)
+}
+
+/// Escape with nothing over the box: what's been heard stays in it. False: nobody's speaking into it.
+pub fn escape(mut s: views.Model, at: views.At, to: Into = .Chat) -> bool {
+    if !ours(s, at, to) { return false }
+    let text = s.areas.voice.ears.stop()
+    if text != text_in(s, at, to) { let _ = put(mut s, at, text) }
+    look(mut s)
+    true
+}
+
+/// The box, holding `text`, goes as message `id`, its last words after it: its words so far. It's listened on into the emptied box.
+pub fn leaves(mut s: views.Model, id: str, text: str) -> str {
+    let now = s.now()
+    let heard = s.areas.voice.ears.leave(id, text, now) ?? text.clone()
+    let _ = s.app.words_of(id, heard, false)
+    look_soon(mut s)
+    heard
+}
+
+/// The same for a reply to an ask, and for Meta: only sent whole. An ask's own box isn't listened to any more after it.
+pub fn replies(mut s: views.Model, at: views.At, chat: client.Item, move files: Vec<client.Attachment>, text: str, from: Into = .Chat) {
+    let id = s.app.uuid()
+    let now = s.now()
+    let heard = s.areas.voice.ears.leave(id, text, now, from is .Reply(_)) ?? text.clone()
+    s.areas.voice.replies.push(Late { id, at, chat: chat.clone(), from: from.clone(), files: move files, text: heard })
+    look_soon(mut s)
+}
+
+// ---- looking at what's heard
+
+const LOOK: str = "ears"
+
+fn look_soon(mut s: views.Model) { let at = resting(s); s.later(at, 1, .Voice(.Look), LOOK) }
+
+/// A place that's there as long as the app is.
+fn resting(s: views.Model) -> views.At { views.At { window: if s.windows.len() > 0 { s.windows[0].id } else { views.FIRST } } }
+
+fn look(mut s: views.Model) {
+    let now = s.now()
+    if s.areas.voice.ears.on.len() > 0 { follow(mut s, now) }
+    if s.areas.voice.ears.on.len() > 0 { take(mut s, now) }
+    for x in s.areas.voice.ears.settle(now) { settled(mut s, x) }
+    for x in s.areas.voice.ears.land(now) { views.composer.landed(mut s, x) }
+    ask(mut s)
+    let next = s.areas.voice.ears.wake(now)
+    if next == 0 { s.not_later(LOOK) } else { let at = resting(s); s.later(at, next - std.num.min<u64>(now, next), .Voice(.Look), LOOK) }
+    float(mut s)
+    seen(mut s)
+}
+
+/// What the ears want of the shell.
+fn ask(mut s: views.Model) {
+    for x in move std.mem.replace(mut s.areas.voice.ears.out, []) {
+        let data = match x {
+            .Begin(to) => "{\"do\":\"dictate\",\"to\":${to},\"input\":\"${input_of(s).key()}\"}"
+            .Route(to) => "{\"do\":\"route\",\"to\":${to}}"
+            .Stop => "{\"do\":\"stop\"}"
+            .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
+        }
+        s.app.call(.Voice, "ears", .Speech, data)
+    }
+}
+
+/// Which model hears: a Bot's own choice in its chat's box.
+fn input_of(s: views.Model) -> client.VoiceIn { let v = s.areas.voice; if !only_heard(v.into) { chosen(s, v.at, v.into).input } else { v.choices.of("").input } }
+
+/// A box shows another chat, or went: nothing need have been heard for the microphone to go along.
+pub fn box_moved(mut s: views.Model) { if s.areas.voice.ears.on.len() > 0 { look_soon(mut s) } }
+
+/// The chat in front has changed: what's said goes in its box from here on, and the one left keeps its own.
+fn follow(mut s: views.Model, now: u64) {
+    let at = s.areas.voice.at
+    if !(s.areas.voice.into is .Chat) {
+        let to = s.areas.voice.into.clone()
+        if !there(s, at, to) { let _ = s.areas.voice.ears.stop() }
+        return
+    }
+    let there = s.seated(at) && views.composer.is_open(s, at)
+    let (host, chat) = if there { views.composer.whose(s, at) } else { ("", "") }
+    if there && host == s.areas.voice.host && chat == s.areas.voice.chat && !views.composer.read_only(s, host, chat) { return }
+    let (from_host, from_chat) = (s.areas.voice.host.clone(), s.areas.voice.chat.clone())
+    if there && s.areas.voice.ears.on[0].listening() && !views.composer.read_only(s, host, chat) {
+        let text = views.composer.text_at(s, at)
+        if s.areas.voice.ears.retarget(text, now) is .Some(old) { s.areas.voice.ears.left_at(move old, from_host, from_chat) }
+        s.areas.voice.host = host
+        s.areas.voice.chat = chat
+        return
+    }
+    let .Some(d) = s.areas.voice.ears.on.try_pop() else { return }
+    if d.recording() { d.release(now, mut s.areas.voice.ears.out); s.areas.voice.ears.left_at(move d, from_host, from_chat) }
+}
+
+/// A new session's box goes on as its chat's, once that's there.
+pub fn became(mut s: views.Model, at: views.At, host: str, chat: str) {
+    if s.areas.voice.ears.on.len() == 0 || !(s.areas.voice.into is .Chat) || s.areas.voice.at != at || s.areas.voice.chat != "" { return }
+    s.areas.voice.host = host.clone()
+    s.areas.voice.chat = chat.clone()
+}
+
+fn take(mut s: views.Model, now: u64) {
+    let at = s.areas.voice.at
+    let to = s.areas.voice.into.clone()
+    let text = text_in(s, at, to)
+    let hands_free = s.areas.voice.ears.on[0].hands_free
+    let does = s.areas.voice.ears.on[0].look(text, now, mut s.areas.voice.ears.out)
+    match does {
+        .None => show(mut s, at, text)
+        .Some(.Send(at_once)) => { show(mut s, at, text); if to is .Meta { views.meta.send(mut s, at) } else { views.composer.send_dictated(mut s, at, at_once) } }
+        .Some(.Draft(last)) => {
+            s.areas.voice.ears.on.clear()
+            if last != "" && last != text { let _ = put(mut s, at, last) }
+        }
+        .Some(.Failed(why)) => {
+            let kept = s.areas.voice.ears.stop()
+            if kept != text { let _ = put(mut s, at, kept) }
+            if why.starts_with(NOT_HERE) { not_here(mut s, at, to) } else { s.toast(at, why) }
+        }
+        .Some(.Call) => { s.areas.voice.ears.on.clear(); call(mut s, at, to, !hands_free) }
+        .Some(.Configure) => s.areas.voice.ears.on.clear()
+    }
+}
+
+/// How the helper says a model isn't installed (desktop/speech/speech.m, `MISSING`). It looks before the microphone's opened: nothing's recorded.
+const NOT_HERE: str = "Install local speech models"
+
+/// Which model that is, whose settings have it, and where it's installed.
+fn not_here(mut s: views.Model, at: views.At, to: Into) {
+    let model = input_of(s).label()
+    let whose = if only_heard(to) { "" } else { chooser(s, at, to) }
+    let name = if to is .Meta { words.meta_settings.title() } else { let (host, chat) = views.composer.whose(s, at); s.app.chat_name(host, chat) }
+    let said = if s.areas.voice.choices.own(whose) && name != "" { words.voice.model_missing_chat(name, model) } else { words.voice.model_missing_default(model) }
+    s.toast(at, said, words.deps.title(), .Some(.In(at, .Settings(.Open("dependencies")))), 10000)
+}
+
+fn show(mut s: views.Model, at: views.At, was: str) {
+    let text = s.areas.voice.ears.on[0].rendered()
+    if text == was { return }
+    let has = put(mut s, at, text)
+    s.areas.voice.ears.on[0].placed(has)
+}
+
+fn settled(mut s: views.Model, x: client.Settled) {
+    if s.areas.voice.replies.find_index(|r| r.id == x.id) is .Some(i) {
+        s.areas.voice.replies[i].text = x.text.clone()
+        if !x.over { return }
+        let .Some(r) = s.areas.voice.replies.try_remove(i) else { return }
+        if x.why != "" { s.toast(r.at, x.why) }
+        if r.text.trim() == "" && r.files.len() == 0 { return }
+        match r.from {
+            .Reply(_) => views.inbox.say_heard(mut s, r.at, r.chat, r.text, r.files.clone())
+            .Meta => views.meta.say_heard(mut s, r.at, r.text)
+            _ => { let _ = views.inbox.say_from_chat(mut s, r.at, r.chat, r.text, r.files.clone()) }
+        }
+        return
+    }
+    if x.over && x.why != "" { s.toast(resting(s), x.why); missed(mut s, x.text.trim() == "") }
+    if x.over { views.composer.heard_out(mut s, x.id, x.text, x.why != "") } else { let _ = s.app.words_of(x.id, x.text, false) }
+}
+
+// ---- what comes from the shell
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag == "kept" { if r.error == "" { s.areas.voice.choices = client.voice_choices(client.text_at(std.json.Cursor.new(r.body), "text")) }; return }
+    if r.tag == "call" { if r.error != "" { call_heard(mut s, 0, .Failed(r.error.clone())) }; return }
+    if r.tag == CODEX { codex_came(mut s, r); return }
+    if r.tag == "voices" || r.tag == "voice" { voices_came(mut s, r); return }
+    if r.tag == "record" { if r.error != "" { s.toast(resting(s), "Could not save voice transcript: ${r.error}") }; return }
+    if r.tag != "ears" || r.error == "" { return }
+    s.areas.voice.ears.heard(0, .Failed(r.error.clone()))
+    look(mut s)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Voice)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.host != client.SHELL { return }
+    if h.op == "front" {
+        s.areas.voice.behind = !client.flag_at(std.json.Cursor.new(h.body), "on")
+        if s.areas.voice.behind { s.areas.voice.space = false; s.areas.voice.enter = false; if s.areas.voice.ears.drop_stale() { look(mut s) } }
+        float(mut s)
+        return
+    }
+    if h.op != "speech" { return }
+    let c = std.json.Cursor.new(h.body)
+    if client.text_at(c, "what") == "card" { card_pressed(mut s, client.text_at(c, "press")); return }
+    let (what, to, text) = (client.text_at(c, "what"), client.size_at(c, "to"), client.text_at(c, "text"))
+    if what == "checked" { s.areas.voice.missing = text; s.touch(.Frame); return }
+    if what == "opus" { codex_hears(mut s, text); return }
+    if s.areas.voice.call.len() > 0 {
+        if what == "receiving" { s.areas.voice.call[0].receiving = client.flag_at(c, "on"); s.touch(.Composer); return }
+        if what == "speaking" { s.areas.voice.call[0].speaking = client.flag_at(c, "on"); talk(mut s); return }
+        if what == "gone" { call_heard(mut s, 0, .Failed(if text == "" { GONE } else { text })); return }
+    }
+    if what == "receiving" { if s.areas.voice.ears.receives(client.flag_at(c, "on")) { seen(mut s) }; return }
+    if what == "gone" { s.areas.voice.ears.gone(text); look(mut s); return }
+    let w: client.HeardWord = if what == "onset" { .Onset } else if what == "partial" { .Partial(text) } else if what == "said" { .Said(text) }
+        else if what == "cut" { .Cut } else if what == "done" { .Done } else if what == "failed" { .Failed(text) } else { return }
+    if s.areas.voice.call.len() > 0 { if to == 0 || to == s.areas.voice.call[0].to { call_heard(mut s, to, move w); return } }
+    s.areas.voice.ears.heard(to, move w)
+    look(mut s)
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), o.what.len, room.w, v.node_count())
+}
+
+/// What's in a menu it named with `views.menu(at, .Voice, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { if what == "models" { picker(s, at, menu_for(id), mut m) } else if what == "inputs" { hearers(s, at, mut m) } else if what == "chats" { chats(s, at, mut m) } }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) {
+    let _ = (at.pane, id.len)
+    if what == "chats" { let i = try { std.num.parse_i64(name)?.to_u64() } catch { _ => return }; if i < s.areas.voice.chats.len() { views.sidebar.brief(s, s.areas.voice.chats, i, CHATS_W - 12.0, mut v) }; return }
+    if name == "missing" { v.col("why", ui.Box { pad: ui.Insets.xy(10.0, 6.0) }) { mut v => kit.text(s.look, mut v, "text", s.areas.voice.missing, kit.SMALL, kit.ink(s.look)) } }
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

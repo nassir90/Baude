@@ -1,0 +1,133 @@
+/// Text as the host reads and cuts it: words and lines, a number typed loosely, bytes that come in pieces.
+namespace daemon
+
+/// Its words, by any white space there is.
+pub fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    while at < text.len {
+        let d = text.decode_char(at)
+        if std.text.is_whitespace(d.c) {
+            if from is .Some(f) { out.push(text[f..at].clone()) }
+            from = .None
+        } else if from is .None { from = .Some(at) }
+        at += d.len
+    }
+    if from is .Some(f) { out.push(text[f..at].clone()) }
+    out
+}
+
+/// Without the white space round it, of any kind (`trim` takes only ASCII's).
+pub fn trimmed(text: str) -> view str {
+    let from: u64 = 0
+    while from < text.len {
+        let d = text.decode_char(from)
+        if !std.text.is_whitespace(d.c) { break }
+        from += d.len
+    }
+    let to = text.len
+    while to > from {
+        let before = text.char_start_before(to)
+        if !std.text.is_whitespace(text.decode_char(before).c) { break }
+        to = before
+    }
+    text[from..to]
+}
+
+/// Its lines, each ended by \r\n, \n or \r.
+pub fn splitlines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    let b: [u8] = text
+    while at < b.len {
+        if b[at] != 10 && b[at] != 13 { at += 1; continue }
+        out.push(text[from..at].clone())
+        at += if b[at] == 13 && at + 1 < b.len && b[at + 1] == 10 { 2 } else { 1 }
+        from = at
+    }
+    if from < text.len { out.push(text[from..text.len].clone()) }
+    out
+}
+
+/// Where a text first has another in it.
+pub fn place_of(text: str, what: str) -> Option<u64> { try { .Some(std.text.find(text, what)?) } catch { _ => .None } }
+/// Where it last has it.
+pub fn last_place_of(text: str, what: str) -> Option<u64> { try { .Some(std.text.rfind(text, what)?) } catch { _ => .None } }
+
+/// Its first character a capital, the rest small.
+pub fn capitalize(text: str) -> str {
+    if text.len == 0 { return "" }
+    let first = text.decode_char(0).len
+    let out = std.text.upper(text[0..first])
+    out.push(std.text.lower(text[first..text.len]))
+    out
+}
+
+/// A whole number, white space round it or not.
+pub fn parse_int(text: str) -> Option<i64> {
+    try { .Some(std.text.parse_i64(trimmed(text))?) } catch { std.Malformed { .. } => .None, std.Overflow => .None }
+}
+
+/// A whole number however it's given: cut to one, as text, or as a flag.
+pub fn loose_int(v: std.json.Value) -> Option<i64> {
+    match v {
+        .Number { .. } => match v.as_i64() { .Some(n) => .Some(n), .None => if v.as_f64() is .Some(f) { .Some(f.to_i64()) } else { .None } }
+        .Str { value } => parse_int(value)
+        .Bool { value } => .Some(if value { 1 } else { 0 })
+        .Null | .List { .. } | .Object { .. } => .None
+    }
+}
+
+/// A file's bytes as text, its lines ended by \n; none if they aren't text.
+pub fn decode_text(bytes: [u8]) -> Option<str> {
+    let text = try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed { .. } => return .None }
+    if !text.contains("\r") { return .Some(text) }
+    .Some(text.replace("\r\n", "\n").replace("\r", "\n"))
+}
+
+/// UTF-8 that comes in pieces: a character cut between two is said once it's whole, and what's no character is U+FFFD.
+pub struct Decoder { held: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+pub fn Decoder.decode(mut d: Decoder, chunk: [u8]) -> str {
+    d.held.push_bytes(chunk)
+    let whole = d.held.len() - unfinished(d.held.view_of())
+    let out = std.text.from_utf8_lossy(d.held.view_range(0, whole))
+    d.held.consume(whole)
+    out
+}
+
+/// How many bytes at the end begin a character that isn't all there.
+priv fn unfinished(b: [u8]) -> u64 {
+    for back in 1..=std.num.min(3u64, b.len) {
+        let x = b[b.len - back]
+        if x >= 128 && x < 192 { continue }
+        let whole: u64 = if x >= 194 && x < 224 { 2 } else if x >= 224 && x < 240 { 3 } else if x >= 240 && x < 245 { 4 } else { 0 }
+        if whole <= back { return 0 }
+        if back > 1 {
+            // (these leads take only some bytes after them)
+            let next = b[b.len - back + 1]
+            if (x == 224 && next < 160) || (x == 237 && next > 159) || (x == 240 && next < 144) || (x == 244 && next > 143) { return 0 }
+        }
+        return back
+    }
+    0
+}
+
+/// The id always given for `name`: version 5, in the OID namespace.
+pub fn uuid_v5(name: str) -> str { uuid_in([0x6bu8, 0xa7, 0xb8, 0x12, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8], name) }
+
+/// The same in a namespace of its own.
+pub fn uuid_in(space: [u8; 16], name: str) -> str {
+    let all = std.bytes.Bytes.with_capacity(16 + name.len)
+    all.push_bytes(space)
+    all.push_str(name)
+    let sum = std.crypto.sha1(all.view_of())
+    let hi = (std.bytes.load_u64_be(sum, 0) & 0xffff_ffff_ffff_0fff) | 0x5000
+    let lo = (std.bytes.load_u64_be(sum, 8) & 0x3fff_ffff_ffff_ffff) | 0x8000_0000_0000_0000
+    std.Uuid { hi, lo }.text()
+}
+
+/// Why something wasn't done, in words for whoever asked.
+@derive(Eq, Show) pub struct Said { pub text: str }

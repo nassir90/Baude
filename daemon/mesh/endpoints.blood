@@ -1,0 +1,102 @@
+/// mesh-endpoints.json, beside the host's socket: what runs here is told of the other members' models: those that serve
+/// HTTP as endpoints through the host's proxy (proxy.blood), those that serve no API (Apple's) as agents, the proxy itself,
+/// and this host. Written here, read by the host's tools, the lists of models and terminals.
+namespace daemon.mesh
+
+/// The id another member's provider has here as an endpoint: mesh-<the member's first 8>-<the provider's>, 31 characters at
+/// most, the same every run.
+pub fn endpoint_id(member: str, provider: str) -> str {
+    let slug: str = ""
+    let n: u64 = 0
+    let low = std.text.lower(provider)
+    for i in 0..low.len {
+        let b = low.byte(i)
+        // (a letter past ASCII is one dash, whatever its bytes)
+        if b & 0xc0 == 0x80 { continue }
+        n += 1
+        slug.push_byte(if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-' { b } else { '-' })
+    }
+    if n > 17 { slug = "${slug[0..10]}-${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(provider).view_of()))[0..6]}" }
+    let who: str = ""
+    let m = std.text.lower(member)
+    for i in 0..m.len { let b = m.byte(i); if who.len < 8 && (b >= 'a' && b <= 'z' || b >= '0' && b <= '9') { who.push_byte(b) } }
+    "mesh-$who-$slug"
+}
+
+/// A provider's id as it's written in a proxy's address.
+fn url_quoted(s: str) -> str {
+    let o: str = ""
+    for i in 0..s.len {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '-' || b == '.' || b == '_' || b == '~' { o.push_byte(b) }
+        else { o.push("%"); o.push(std.text.upper(daemon.hex([b]))) }
+    }
+    o
+}
+
+/// A model as its member says it; `served`: as an endpoint lists it, by its API id.
+fn model_line(c: std.json.Cursor, served: bool) -> str {
+    let f = daemon.Fields.new()
+    if !served { put_opt(mut f, "value", daemon.opt_text(c, "value")) }
+    put_opt(mut f, "displayName", daemon.opt_text(c, "displayName"))
+    put_opt(mut f, "id", daemon.opt_text(c, "id"))
+    if daemon.opt_int(c, "window") is .Some(n) { f.int("window", n) }
+    if !served { put_opt(mut f, "version", daemon.opt_text(c, "version")) }
+    put_opt(mut f, "digest", daemon.opt_text(c, "digest"))
+    if daemon.opt_flag(c, "tools") is .Some(b) { f.flag("tools", b) }
+    if daemon.node_at(c, "input") is .Some(_) { f.raw("input", daemon.quoted_all(daemon.texts_at(c, "input"))) }
+    if daemon.opt_flag(c, "thinking") is .Some(b) { f.flag("thinking", b) }
+    f.finish()
+}
+
+/// All of it but who wrote it: endpoints, agents and the proxy.
+pub fn endpoints_json(m: Mesh, url: str, key: str) -> str {
+    let endpoints: Vec<str> = []
+    let agents: Vec<str> = []
+    for r in m.routes() {
+        let .Some(i) = m.record_at(r.member) else { continue }
+        let info = m.records[i].info.clone()
+        let name = daemon.quoted_or_null(info.hello.name)
+        for p in info.providers {
+            let c = std.json.Cursor.new(p)
+            let id = daemon.text_at(c, "id")
+            let http = daemon.flag_at(c, "http")
+            let called = daemon.quoted_or_null(daemon.opt_text(c, "name"))
+            let models: Vec<str> = []
+            let it = daemon.list_at(c, "models")
+            while daemon.next_of(mut it) is .Some(x) { models.push(model_line(x, http)) }
+            let all = std.text.join(models, ",")
+            if !http {
+                agents.push("{\"provider\":${wire.quoted(id)},\"provider_name\":$called,\"host\":${wire.quoted(r.member)},\"host_name\":$name,\"models\":[$all]}")
+                continue
+            }
+            if url == "" { continue }
+            let title = "${daemon.opt_text(c, "name") ?? "None"} on ${info.hello.name ?? "None"}"
+            endpoints.push("{\"id\":${wire.quoted(endpoint_id(r.member, id))},\"name\":${wire.quoted(title)},\"provider\":${wire.quoted(id)},\"provider_name\":$called,\"host\":${wire.quoted(r.member)},\"host_name\":$name,\"url\":${wire.quoted("$url/${r.member}/${url_quoted(id)}")},\"key\":${wire.quoted(key)},\"models\":[$all]}")
+        }
+    }
+    let proxy = if url == "" { "null" } else { "{\"url\":${wire.quoted(url)},\"key\":${wire.quoted(key)}}" }
+    "\"endpoints\":[${std.text.join(endpoints, ",")}],\"agents\":[${std.text.join(agents, ",")}],\"proxy\":$proxy"
+}
+
+/// Whether a member's model calls tools, as its host says: one that says nothing of it does.
+pub fn calls_tools(h: daemon.Host, member: str, model: str) -> bool {
+    let .Some(i) = h.mesh.m.record_at(member) else { return true }
+    for p in h.mesh.m.records[i].info.providers {
+        let c = std.json.Cursor.new(p)
+        if daemon.flag_at(c, "http") { continue }
+        let it = daemon.list_at(c, "models")
+        while daemon.next_of(mut it) is .Some(x) { if daemon.text_at(x, "value") == model { return daemon.opt_flag(x, "tools") != .Some(false) } }
+    }
+    true
+}
+
+/// The mesh has changed: what runs here told, if that's news.
+fn told(mut h: daemon.Host) needs { daemon.Here } {
+    let now = endpoints_json(h.mesh.m, h.mesh.proxy.url, h.mesh.proxy.key)
+    if now == h.mesh.told { return }
+    let path = "${daemon.parent(h.options.socket)}/mesh-endpoints.json"
+    let line = "{\"pid\":${h.pid},$now,\"me\":{\"id\":${wire.quoted(h.id)},\"name\":${wire.quoted(h.name)}}}"
+    h.mesh.told = now
+    h.put(.Whole { path, bytes: std.bytes.of_str(line).view_of().to_vec(), mode: 0o600 })
+}

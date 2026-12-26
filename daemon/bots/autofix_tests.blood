@@ -1,0 +1,33 @@
+/// Auto-fix: what a pull request has that's new, how it's said, and a chat's followed on a host.
+namespace bots_tests
+
+test "a failed job's log is found by its page and said by its end" {
+    assert daemon.bots.actions_job("https://github.com/o/r/actions/runs/123/job/456?pr=7") == .Some(("123", "456"))
+    assert daemon.bots.actions_job("https://github.com/o/r/actions/runs/123") is .None && daemon.bots.actions_job("https://ci.example.com/build/9") is .None
+    let raw = "build\tRun tests\t2026-12-16T10:00:00.1234567Z ##[group]Run tests\nbuild\tRun tests\t2026-12-16T10:00:01.0000000Z \u{1b}[31merror[E0308]\u{1b}[0m: mismatched types\nbuild\tRun tests\t2026-12-16T10:00:01.5000000Z ^[[1m^[[93mwarning^[[0m: build failed\nbuild\tRun tests\t2026-12-16T10:00:02.0000000Z ##[endgroup]\nbuild\tRun tests\t2026-12-16T10:00:03.0000000Z ##[error]Process completed with exit code 101.\nj\tUNKNOWN STEP\t2026-12-16T10:00:04.0000000Z Cleaning up\n"
+    assert daemon.bots.job_log_end(raw) == .Some("Run tests\nerror[E0308]: mismatched types\nwarning: build failed\nProcess completed with exit code 101.")
+    let long = daemon.bots.job_log_end(std.text.join(["j\ts\t2026-12-16T10:00:00.0000000Z line $i" for i in 0..200], "\n")) ?? ""
+    assert daemon.splitlines(long).len() == 60 && long.ends_with("line 199") && long.starts_with("line 140")
+    assert daemon.bots.job_log_end("\n\n") is .None
+}
+
+const PULL: str = r#"{"state":"OPEN","mergeable":"CONFLICTING","baseRefName":"main","headRefOid":"abc","statusCheckRollup":[{"name":"ci","conclusion":"FAILURE","detailsUrl":"u"},{"context":"ok","state":"SUCCESS"}],"comments":[{"id":1,"body":"seen","createdAt":"2026-11-25T10:00:00Z","author":{"login":"x"}},{"id":2,"body":"mine","createdAt":"2026-11-25T10:00:00Z","author":{"login":"me"}},{"id":3,"body":"hey","createdAt":"2026-11-25T10:00:00Z","author":{"login":"stranger"},"authorAssociation":"NONE"}],"reviews":[{"id":"r","body":"","state":"CHANGES_REQUESTED","submittedAt":"2026-11-25T10:00:00Z","author":{"login":"boss"},"authorAssociation":"OWNER"}]}"#
+const PULLED: f64 = 1795600800.0
+
+test "what's new on a pull request is a check, a conflict and others' comments, each once" {
+    let af = daemon.bots.Followed { repo: "o/r", number: 7, seen: ["comment:1"] }
+    let r = daemon.bots.PullRead { me: "me", view: PULL.clone(), logs: [("ci", "error: boom")] }
+    let .Some(first) = af.looked(r, PULLED + 10.0, 300.0, .Some(PULLED - 5.0)) else { assert false; return }
+    assert [f.kind.clone() for f in first.1] == ["check", "conflict", "comment", "comment"]
+    let kept = first.0
+    assert kept.seen == ["comment:1", "comment:2"] && kept.failing == ["ci abc"] && kept.next == PULLED + 310.0
+    let said = kept.told()
+    assert said.starts_with("Pull request #7 (o/r) needs fixing.\n\n- Check failing: ci (u)\n  How its log ends:\n  ```\n  error: boom\n  ```\n- It conflicts with main.\n\nReview from boss, changes requested:\n\n- stranger commented\n\n")
+    // (as it's kept, and nothing of it twice)
+    let again = daemon.bots.Followed.read(kept.write())
+    assert again.write() == kept.write()
+    let .Some(second) = again.looked(r, PULLED + 20.0, 300.0, .None) else { assert false; return }
+    assert second.1.len() == 0
+    r.view = "{\"state\":\"MERGED\"}"
+    assert again.looked(r, PULLED + 20.0, 300.0, .None) is .None
+}

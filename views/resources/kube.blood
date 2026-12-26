@@ -1,0 +1,672 @@
+/// A host's Kubernetes: the clusters of its kubeconfig, a page of each kind of object kept live, an object's YAML, a pod's logs and shells.
+namespace views.resources
+
+/// What Kubernetes' page keeps beside what it has as Docker's does.
+struct Cluster {
+    all: Vec<wire.KubeContext> = []
+    server: str = ""
+    /// The context shown when it went from the kubeconfig: it's said till another's picked.
+    removed: str = ""
+    /// The kubeconfig had none when it was read: the first that's added is shown.
+    none_yet: bool = false
+    sections: Vec<wire.KubeSection> = []
+    /// Pages of custom resources, opened from their definitions.
+    custom: Vec<wire.KubePage> = []
+    at: Option<wire.KubePage> = .None
+    /// Whose logs and shells are docked.
+    docked: str = ""
+    spaces: Vec<str> = []
+    /// The namespaces shown, .None for all; and by cluster those it showed last.
+    only: Option<Vec<str>> = .None
+    chosen: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    nodes: i64 = 0
+    columns: Vec<client.TableColumn> = []
+    rows: Map<str, wire.KubeRow> = Map.new<str, wire.KubeRow>()
+    /// The object beside the table, as it was read: its id and version; what its text's links go to.
+    seen: str = ""
+    refs: Vec<wire.KubeRef> = []
+    /// To be selected once its page is in.
+    pending: str = ""
+    /// The list that's followed, by its tag; whether it's said anything yet, and how often it failed at once.
+    watch: str = ""
+    said: bool = false
+    fails: u64 = 0
+    home: Home = Home {}
+    /// The row pressed last, and when: pressed again at once it's opened.
+    pressed: str = ""
+    pressed_at: u64 = 0
+    asked: Asked = Asked {}
+    /// The row whose owner's being found.
+    owned: wire.KubeRow = wire.KubeRow {}
+}
+
+/// A pod that's to be deleted once that's said again.
+struct Asked { row: wire.KubeRow = wire.KubeRow {}, force: bool = false, context: str = "", server: str = "", local: bool = false }
+
+const LINES_AGAIN_MS: u64 = 1000
+const FAILED_AGAIN_MS: u64 = 5000
+const TWICE_MS: u64 = 500
+
+fn cluster(context: str, server: str) -> str { "${context}\n${server}" }
+
+fn Frame.spaced(f: Frame) -> bool { if f.kube.at is .Some(p) { p.namespaced } else { false } }
+/// The namespaces its rows are kept to.
+fn Frame.keeps(f: Frame) -> Option<Vec<str>> { if f.which is .Kube && f.spaced() { f.kube.only.clone() } else { .None } }
+fn Frame.at_home(f: Frame) -> bool { if f.kube.at is .Some(p) { p.source == "summary" } else { false } }
+/// A cluster of one node has no need of a column that says which.
+fn Frame.hides(f: Frame, i: u64) -> bool { f.which is .Kube && f.kube.nodes <= 1 && f.table.columns[i].title == "Node" }
+
+priv fn on_cluster(f: Frame, what: wire.KubeWhat) -> wire.Kube { wire.Kube { what, context: .Some(f.context.clone()), server: .Some(f.kube.server.clone()) } }
+
+// ---- the kubeconfig's contexts
+
+fn kube_open(mut s: views.Model, i: u64) {
+    kube_contexts(mut s, i)
+    kube_follow(mut s, i)
+}
+
+/// Nothing of its is followed while it isn't seen; its logs go on.
+fn kube_rest(mut s: views.Model, i: u64) {
+    kube_unwatch(mut s, i)
+    s.app.end_alone("kc${s.areas.resources.frames[i].n}")
+    s.not_later("kube contexts ${s.areas.resources.frames[i].n}")
+}
+
+fn kube_contexts(mut s: views.Model, i: u64) {
+    s.areas.resources.frames[i].seq += 1
+    let host = s.areas.resources.frames[i].host.clone()
+    s.areas.resources.frames[i].reading(false, false, words.kube.connecting(host_name(s, host)))
+    let _ = s.app.ask(host, .Resources, tag(s.areas.resources.frames[i], "contexts"), wire.Kube { what: .Contexts }.write())
+}
+
+/// Told as tools add and delete clusters.
+fn kube_follow(mut s: views.Model, i: u64) {
+    let (n, host) = (s.areas.resources.frames[i].n, s.areas.resources.frames[i].host.clone())
+    s.app.ask_alone(host, .Resources, "kc${n}", wire.KubeFollow { what: .Contexts }.write())
+}
+
+priv fn kube_known(mut s: views.Model, i: u64, r: wire.KubeReply, bad: str) {
+    let host = s.areas.resources.frames[i].host.clone()
+    let name = host_name(s, host)
+    if bad != "" { s.areas.resources.frames[i].wrong(name, bad); return }
+    if r.missing.dep != "" || r.missing.name != "" { s.areas.resources.frames[i].missing(r.missing, words.window.kubernetes()); return }
+    s.areas.resources.frames[i].read()
+    s.areas.resources.frames[i].faulted = false
+    kube_have(mut s, i, r.contexts)
+    s.areas.resources.frames[i].kube.none_yet = r.contexts.len() == 0 && r.error == ""
+    if r.error != "" { s.areas.resources.frames[i].say("${name}: ${r.error}", s.now()); return }
+    let now = s.areas.resources.frames[i].context.clone()
+    if r.contexts.len() == 0 && now != "" { kube_gone(mut s, i); return }
+    let was = s.areas.resources.frames[i].kube.removed.clone()
+    if was != "" { s.areas.resources.frames[i].body = .Gone; s.areas.resources.frames[i].status = words.kube.removed_status(was); return }
+    if r.contexts.len() == 0 {
+        s.areas.resources.frames[i].body = .Empty
+        s.areas.resources.frames[i].status = words.kube.no_context(if r.r#where != "" { r.r#where.clone() } else { words.kube.no_kubeconfig() })
+        return
+    }
+    if visits(s, .Kube) is .Some(to) {
+        if r.contexts.any(|c| c.name == to.on) { kube_context(mut s, i, to.on); return }
+        // (with no cluster said, the one shown last)
+        if to.on != "" { s.areas.resources.visit = .None }
+    }
+    let docked = s.areas.resources.frames[i].kube.docked.clone()
+    if now != "" && r.contexts.any(|c| c.name == now && cluster(c.name, c.server) == docked) {
+        if s.areas.resources.frames[i].kube.sections.len() == 0 { kube_context(mut s, i, now) } else { kube_load(mut s, i, true, false) }
+        return
+    }
+    let (last, server) = kube_last(s, host, s.areas.resources.frames[i])
+    kube_context(mut s, i, client.first_context(r.contexts, last, server))
+}
+
+/// The cluster shown last on that host.
+priv fn kube_last(s: views.Model, host: str, f: Frame) -> (str, str) {
+    if host == client.HERE { return (s.app.prefs.word(.KubeContext), s.app.prefs.word(.KubeServer)) }
+    let part = (f.last.get_cloned_str(host) ?? "").splitn("\n", 2)
+    if part.len() == 2 { (part[0].clone(), part[1].clone()) } else { ("", "") }
+}
+
+/// The contexts there are now; what was kept of one that's gone is let go of.
+priv fn kube_have(mut s: views.Model, i: u64, all: Vec<wire.KubeContext>) {
+    let host = s.areas.resources.frames[i].host.clone()
+    let (last, server) = kube_last(s, host, s.areas.resources.frames[i])
+    let was = s.areas.resources.frames[i].kube.all.clone()
+    for c in was {
+        if all.any(|x| x.name == c.name && x.server == c.server) { continue }
+        s.areas.resources.frames[i].kube.chosen.shift_remove(cluster(c.name, c.server))
+        if last != c.name || server != c.server { continue }
+        if host == client.HERE { s.app.prefs.set_word(.KubeContext, ""); s.app.prefs.set_word(.KubeServer, ""); s.app.keep_prefs() }
+        else { s.areas.resources.frames[i].last.shift_remove(host) }
+    }
+    s.areas.resources.frames[i].contexts = client.by_name([c.name.clone() for c in all])
+    s.areas.resources.frames[i].kube.all = all.clone()
+}
+
+/// They changed: the list keeps up. The one shown gone, so is its cluster; none shown as there was none, one is now.
+fn kube_contexts_came(mut s: views.Model, r: client.Reply) {
+    let .Some(i) = frame_at(s, try { std.num.parse_u64(r.tag[2..r.tag.len])? } catch { _ => 0 }) else { s.app.end_alone(r.tag); return }
+    if r.op != "kube_contexts" {
+        s.app.end_alone(r.tag)
+        if s.areas.resources.frames[i].live { s.later(s.areas.resources.frames[i].at, FAILED_AGAIN_MS, .Resources(.F(s.areas.resources.frames[i].n, .Contexts)), "kube contexts ${s.areas.resources.frames[i].n}") }
+        return
+    }
+    s.touch(.Resources)
+    let a = wire.KubeContexts.read(std.json.Cursor.new(r.body))
+    let f = s.areas.resources.frames[i].context.clone()
+    let server = s.areas.resources.frames[i].kube.server.clone()
+    if f == "" && s.areas.resources.frames[i].kube.removed == "" && a.contexts.len() > 0 && s.areas.resources.frames[i].kube.none_yet {
+        kube_known(mut s, i, wire.KubeReply { contexts: a.contexts.clone(), r#where: a.r#where.clone() }, "")
+        return
+    }
+    // (the first answer is what's being read already)
+    if s.areas.resources.frames[i].kube.all.len() == 0 { return }
+    kube_have(mut s, i, a.contexts)
+    if f != "" && !a.contexts.any(|c| c.name == f && c.server == server) { kube_gone(mut s, i) }
+}
+
+/// The context shown went from the kubeconfig: nothing read from it is kept. No other is picked for the person.
+fn kube_gone(mut s: views.Model, i: u64) {
+    let name = s.areas.resources.frames[i].context.clone()
+    if name == "" { return }
+    kube_unwatch(mut s, i)
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].hide()
+    s.areas.resources.frames[i].context = ""
+    s.areas.resources.frames[i].side = []
+    s.areas.resources.frames[i].table = client.Table {}
+    s.areas.resources.frames[i].can = Map.new<str, Can>()
+    s.areas.resources.frames[i].kube.leave()
+    s.areas.resources.frames[i].kube.removed = name.clone()
+    s.areas.resources.frames[i].kube.docked = ""
+    // (its logs and shells are over, and say so)
+    for k in 0..s.areas.resources.frames[i].dock.len() {
+        let t = s.areas.resources.frames[i].dock[k].clone()
+        if t.shell == 0 { s.app.end_alone("log${t.n}"); s.areas.resources.frames[i].dock[k].log.end() } else { views.terminal.stop(mut s, t.shell) }
+        s.areas.resources.frames[i].dock[k].dead = true
+        s.areas.resources.frames[i].dock[k].state = words.kube.removed_state()
+    }
+    s.areas.resources.frames[i].read()
+    s.areas.resources.frames[i].note_till = 0
+    s.areas.resources.frames[i].body = .Gone
+    s.areas.resources.frames[i].status = words.kube.removed_status(name)
+}
+
+fn Cluster.leave(mut c: Cluster) {
+    c.server = ""
+    c.sections = []
+    c.custom = []
+    c.spaces = []
+    c.rows = Map.new<str, wire.KubeRow>()
+    c.seen = ""
+    c.refs = []
+    c.pending = ""
+    c.home = Home {}
+    c.fails = 0
+}
+
+/// A cluster's kinds, namespaces and nodes, then its page.
+fn kube_context(mut s: views.Model, i: u64, name: str) {
+    let .Some(k) = s.areas.resources.frames[i].kube.all.find_index(|c| c.name == name) else { return }
+    let server = s.areas.resources.frames[i].kube.all[k].server.clone()
+    let key = cluster(name, server)
+    let host = s.areas.resources.frames[i].host.clone()
+    kube_unwatch(mut s, i)
+    if host == client.HERE { s.app.prefs.set_word(.KubeContext, name); s.app.prefs.set_word(.KubeServer, server); s.app.keep_prefs() }
+    else { s.areas.resources.frames[i].last.insert(host.clone(), key.clone()) }
+    let docked = s.areas.resources.frames[i].kube.docked.clone()
+    if docked != key { shut_dock(mut s, i) }
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].context = name.clone()
+    s.areas.resources.frames[i].hide()
+    s.areas.resources.frames[i].note_till = 0
+    s.areas.resources.frames[i].table.rows = []
+    s.areas.resources.frames[i].table.settle()
+    s.areas.resources.frames[i].kube.leave()
+    s.areas.resources.frames[i].kube.server = server
+    s.areas.resources.frames[i].kube.removed = ""
+    s.areas.resources.frames[i].kube.docked = key.clone()
+    s.areas.resources.frames[i].kube.only = s.areas.resources.frames[i].kube.chosen.get_cloned_str(key)
+    if s.areas.resources.frames[i].body is .Home | .Gone { s.areas.resources.frames[i].body = .Empty }
+    s.areas.resources.frames[i].reading(false, true, words.kube.connecting(name))
+    let f = s.areas.resources.frames[i]
+    let (t, body) = (tag(f, "connect"), on_cluster(f, .Connect).write())
+    let _ = s.app.ask(host, .Resources, t, body)
+}
+
+priv fn kube_connected(mut s: views.Model, i: u64, r: wire.KubeReply) {
+    s.areas.resources.frames[i].kube.sections = r.sections.clone()
+    s.areas.resources.frames[i].kube.spaces = [x.clone() for x in r.namespaces if x != ""]
+    s.areas.resources.frames[i].kube.nodes = r.nodes
+    let all: Vec<wire.KubePage> = []
+    for x in r.sections { for p in x.pages { all.push(p.clone()) } }
+    let was = s.areas.resources.frames[i].page.clone()
+    s.areas.resources.frames[i].kube.at = client.first_page(all, was)
+    kube_side(mut s, i)
+    kube_load(mut s, i, false, true)
+    if visits(s, .Kube) is .Some(to) {
+        s.areas.resources.visit = .None
+        if to.name != "" { kube_go(mut s, i, to.part.0, to.name, to.part.1, "") }
+    }
+}
+
+/// The kinds, as Freelens has them: a category of one is that kind's row. One the cluster hasn't is dimmed; one only some have is there
+/// only where it's served; nodes only where there's more than one.
+fn kube_side(mut s: views.Model, i: u64) {
+    let f = s.areas.resources.frames[i]
+    let context = f.context.clone()
+    let now = if f.kube.at is .Some(p) { client.page_key(p) } else { "" }
+    let side: Vec<Side> = []
+    for x in f.kube.sections {
+        let pages = [p.clone() for p in x.pages if (!p.optional || p.served) && (p.resource != "nodes" || f.kube.nodes > 1 || now == "nodes")]
+        if pages.len() == 0 { continue }
+        let icon = look.Icon.named(x.icon)
+        let single = pages.len() == 1 && pages[0].title == x.title
+        let section = if single { "" } else { x.title.clone() }
+        if !single { side.push(.Head { title: x.title.clone(), icon, folds: true }) }
+        for p in pages {
+            side.push(.Page { key: client.page_key(p), title: p.title.clone(), icon: if single { icon } else { .None }, nested: !single, section: section.clone(), off: if p.served { "" } else { words.kube.not_served(context, p.title) } })
+            if p.resource == "customresourcedefinitions" { for c in f.kube.custom { side.push(.Page { key: client.page_key(c), title: c.title.clone(), icon: .None, nested: true, section: section.clone(), off: "" }) } }
+        }
+    }
+    s.areas.resources.frames[i].page = now
+    s.areas.resources.frames[i].side = move side
+}
+
+fn kube_page(mut s: views.Model, i: u64, key: str) {
+    let to: Option<wire.KubePage> = .None
+    for x in s.areas.resources.frames[i].kube.sections { for p in x.pages { if to is .None && p.served && client.page_key(p) == key { to = .Some(p.clone()) } } }
+    for p in s.areas.resources.frames[i].kube.custom { if to is .None && client.page_key(p) == key { to = .Some(p.clone()) } }
+    if to is .None { return }
+    s.areas.resources.frames[i].hide()
+    s.areas.resources.frames[i].kube.seen = ""
+    s.areas.resources.frames[i].kube.at = move to
+    kube_side(mut s, i)
+    kube_load(mut s, i, false, true)
+}
+
+// ---- a page's objects
+
+/// `quiet`: nothing's said. `other`: another kind or cluster, so what's shown fades till it's here.
+fn kube_load(mut s: views.Model, i: u64, quiet: bool, other: bool) {
+    let context = s.areas.resources.frames[i].context.clone()
+    let .Some(p) = s.areas.resources.frames[i].kube.at.clone() else { if !quiet { if context != "" { kube_context(mut s, i, context) } else { kube_contexts(mut s, i) } }; return }
+    if context == "" { return }
+    kube_unwatch(mut s, i)
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].kube.fails = 0
+    if p.source == "summary" { kube_home(mut s, i, quiet, other); return }
+    s.areas.resources.frames[i].reading(quiet, other, words.kube.reading(p.title.lower(), context))
+    let f = s.areas.resources.frames[i]
+    let q = on_cluster(f, .List)
+    if p.crd != "" { q.crd = .Some(p.crd.clone()) } else { q.page = .Some(p.resource.clone()) }
+    let (host, t) = (f.host.clone(), tag(f, "list"))
+    let _ = s.app.ask(host, .Resources, t, q.write())
+}
+
+/// Whether there's nothing to show of an answer: it's said why.
+priv fn kube_failed(mut s: views.Model, i: u64, r: wire.KubeReply, bad: str) -> bool {
+    let context = s.areas.resources.frames[i].context.clone()
+    let ok = bad == "" && r.missing.dep == "" && r.missing.name == "" && !r.removed && r.fault.title == "" && r.error == ""
+    if ok { return false }
+    s.areas.resources.frames[i].kube.pending = ""
+    if bad != "" { s.areas.resources.frames[i].wrong(context, bad) }
+    else if r.missing.dep != "" || r.missing.name != "" { s.areas.resources.frames[i].missing(r.missing, words.window.kubernetes()) }
+    else if r.removed { kube_gone(mut s, i) }
+    else if r.fault.title != "" { s.areas.resources.frames[i].wrong(context, r.fault.title, r.fault.why, r.fault.fix, r.fault.said) }
+    else { s.areas.resources.frames[i].wrong(context, r.error) }
+    true
+}
+
+/// An answer to one of these.
+fn kube_came(mut s: views.Model, i: u64, seq: u64, what: str, rest: str, r: client.Reply, bad: str) {
+    let c = std.json.Cursor.new(r.body)
+    let same = seq == s.areas.resources.frames[i].seq
+    match what {
+        "contexts" => if same { kube_known(mut s, i, wire.KubeReply.read(c), bad) }
+        "connect" => if same { let a = wire.KubeReply.read(c); if !kube_failed(mut s, i, a, bad) { kube_connected(mut s, i, a) } }
+        "list" => if same { let a = wire.KubeReply.read(c); if !kube_failed(mut s, i, a, bad) { kube_listed(mut s, i, a) } }
+        "home" => {
+            // (one that was to be read now is read now the next time, if this answer's too late)
+            if !same { if rest == "now" { s.areas.resources.frames[i].kube.home.fresh = true }; return }
+            let a = wire.KubeReply.read(c)
+            if !kube_failed(mut s, i, a, bad) { kube_summed(mut s, i, a.summary) }
+        }
+        "yaml" => kube_read(mut s, i, seq, wire.KubeReply.read(c), bad)
+        "owner" => {
+            if s.areas.resources.frames[i].context != rest { return }
+            let a = wire.KubeReply.read(c)
+            if a.removed { kube_gone(mut s, i); return }
+            let q = s.areas.resources.frames[i].kube.owned.clone()
+            kube_go(mut s, i, if a.kind != "" { a.kind } else { q.owner_kind }, if a.name != "" { a.name } else { q.owner_name }, q.r#namespace, a.resource)
+        }
+        "act" => {
+            if s.areas.resources.frames[i].context != rest { return }
+            let a = wire.KubeReply.read(c)
+            if a.removed { kube_gone(mut s, i); return }
+            s.areas.resources.frames[i].say(if bad != "" { bad.clone() } else if a.said != "" { a.said.clone() } else { a.error.clone() }, s.now())
+            if bad == "" { kube_load(mut s, i, true, false) }
+        }
+        _ => {}
+    }
+}
+
+priv fn kube_listed(mut s: views.Model, i: u64, r: wire.KubeReply) {
+    let .Some(p) = s.areas.resources.frames[i].kube.at.clone() else { return }
+    // (a custom resource's is named as its definition names it there)
+    if p.crd != "" && r.page.title != "" {
+        p.title = r.page.title.clone()
+        p.namespaced = r.page.namespaced
+        let key = client.page_key(p)
+        if s.areas.resources.frames[i].kube.custom.find_index(|x| client.page_key(x) == key) is .Some(k) { s.areas.resources.frames[i].kube.custom[k] = p.clone() }
+        s.areas.resources.frames[i].kube.at = .Some(p.clone())
+        kube_side(mut s, i)
+    }
+    s.areas.resources.frames[i].kube.columns = [client.TableColumn { title: x.title.clone(), kind: x.kind.clone() } for x in r.columns]
+    kube_show(mut s, i, p, r.rows, r.metrics)
+    kube_watch(mut s, i)
+}
+
+/// Its rows, read or told: the object beside them stays, or goes with its row; one that was gone to is selected.
+fn kube_show(mut s: views.Model, i: u64, p: wire.KubePage, all: Vec<wire.KubeRow>, metrics: Option<bool>) {
+    let key = client.page_key(p)
+    let fresh = s.areas.resources.frames[i].table.page != key
+    let rows: Vec<client.TableRow> = []
+    let by = Map.new<str, wire.KubeRow>()
+    let can = Map.new<str, Can>()
+    for r in all {
+        let row = client.kube_row(r)
+        if key == "pods" { can.insert(row.id.clone(), Can { logs: true, shell: ["kubectl"], acts: ["delete", "force"], running: true }) }
+        by.insert(row.id.clone(), r.clone())
+        rows.push(move row)
+    }
+    let picked = s.app.prefs.filters(.Kube, key)
+    let now = s.now()
+    let columns = s.areas.resources.frames[i].kube.columns.clone()
+    let was = s.areas.resources.frames[i].table.selected.clone()
+    s.areas.resources.frames[i].kube.rows = move by
+    s.areas.resources.frames[i].can = move can
+    s.areas.resources.frames[i].extra = if (key == "pods" || key == "nodes") && metrics == .Some(false) { words.kube.no_metrics() } else { "" }
+    s.areas.resources.frames[i].rows(key, p.title.lower(), move columns, move rows, picked, now)
+    if key == "events" && fresh {
+        if s.areas.resources.frames[i].table.columns.find_index(|c| c.title == "Last Seen") is .Some(k) { s.areas.resources.frames[i].table.by = k; s.areas.resources.frames[i].table.settle() }
+    }
+    let to = std.mem.replace(mut s.areas.resources.frames[i].kube.pending, "")
+    if to != "" {
+        if s.areas.resources.frames[i].kube.rows.contains_str(to) { kube_select(mut s, i, to); s.areas.resources.frames[i].show_row = true; return }
+        let name = to.splitn("/", 2)
+        s.areas.resources.frames[i].say(words.kube.owner_missing(name[name.len() - 1], p.title.lower(), s.areas.resources.frames[i].context), now)
+        return
+    }
+    if was == "" || s.areas.resources.frames[i].details is .None { return }
+    if s.areas.resources.frames[i].kube.rows.contains_str(was) { kube_select(mut s, i, was) } else { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = "" }
+}
+
+/// Told of its rows as they change. (Not of Secrets, whose values would come with them, nor Helm's releases.)
+fn kube_watch(mut s: views.Model, i: u64) {
+    let f = s.areas.resources.frames[i]
+    let .Some(p) = f.kube.at else { return }
+    if p.source != "kubectl" || !f.live || f.kube.watch != "" || f.context == "" { return }
+    let q = wire.KubeFollow { what: .Watch, context: .Some(f.context.clone()), server: .Some(f.kube.server.clone()) }
+    if p.crd != "" { q.crd = .Some(p.crd.clone()) } else { q.page = .Some(p.resource.clone()) }
+    let (host, t) = (f.host.clone(), "kw${f.n} ${f.seq}")
+    s.areas.resources.frames[i].kube.watch = t.clone()
+    s.areas.resources.frames[i].kube.said = false
+    s.app.ask_alone(host, .Resources, t, q.write())
+}
+
+fn kube_unwatch(mut s: views.Model, i: u64) {
+    let t = std.mem.replace(mut s.areas.resources.frames[i].kube.watch, "")
+    if t != "" { s.app.end_alone(t) }
+    s.not_later("kube watch ${s.areas.resources.frames[i].n}")
+}
+
+/// What a followed list says. It ended: followed again, later if it failed; three times in a row, it's read every so often instead.
+fn kube_told(mut s: views.Model, r: client.Reply) {
+    let .Some(i) = s.areas.resources.frames.find_index(|f| f.kube.watch == r.tag) else { s.app.end_alone(r.tag); return }
+    let .Some(p) = s.areas.resources.frames[i].kube.at.clone() else { return }
+    let c = std.json.Cursor.new(r.body)
+    s.touch(.Resources)
+    if r.op == "kube_rows" {
+        let a = wire.KubeRows.read(c)
+        s.areas.resources.frames[i].kube.said = true
+        s.areas.resources.frames[i].kube.fails = 0
+        kube_show(mut s, i, p, a.rows, a.metrics)
+        if a.note != "" { s.areas.resources.frames[i].say(a.note, s.now()) }
+        return
+    }
+    kube_unwatch(mut s, i)
+    let end = wire.KubeEnd.read(c)
+    if end.removed { kube_gone(mut s, i); return }
+    let code = if r.op == "kube_end" { end.code } else { 1 }
+    let failed = code != 0 && !s.areas.resources.frames[i].kube.said
+    if failed {
+        s.areas.resources.frames[i].kube.fails += 1
+        if s.areas.resources.frames[i].kube.fails >= 3 {
+            s.areas.resources.frames[i].say(words.kube.cant_watch(p.title.lower(), if end.fault.title != "" { end.fault.title.lower() } else { words.kube.kubectl_exited("${code}") }, "${AGAIN_MS / 1000}"), s.now())
+            return
+        }
+    }
+    let (n, at) = (s.areas.resources.frames[i].n, s.areas.resources.frames[i].at)
+    s.later(at, if failed { FAILED_AGAIN_MS } else { LINES_AGAIN_MS }, .Resources(.F(n, .Watch)), "kube watch ${n}")
+}
+
+// ---- namespaces
+
+/// Only those, or all. The list has everything already; Home's sums are its host's to make again.
+fn kube_spaces(mut s: views.Model, i: u64, only: Option<Vec<str>>) {
+    let key = s.areas.resources.frames[i].kube.docked.clone()
+    if only is .Some(x) { s.areas.resources.frames[i].kube.chosen.insert(key, x.clone()) } else { s.areas.resources.frames[i].kube.chosen.shift_remove(key) }
+    s.areas.resources.frames[i].kube.only = only.clone()
+    if s.areas.resources.frames[i].at_home() { kube_load(mut s, i, false, true); return }
+    s.areas.resources.frames[i].table.only = s.areas.resources.frames[i].keeps()
+    s.areas.resources.frames[i].table.settle()
+    s.areas.resources.frames[i].count(s.now())
+    if s.areas.resources.frames[i].table.selected == "" { s.areas.resources.frames[i].details = .None }
+}
+
+/// Only that one's objects; from a kind that isn't in namespaces, its pods.
+fn kube_space(mut s: views.Model, i: u64, name: str) {
+    if s.areas.resources.frames[i].spaced() { kube_spaces(mut s, i, .Some([name.clone()])); return }
+    let key = s.areas.resources.frames[i].kube.docked.clone()
+    s.areas.resources.frames[i].kube.chosen.insert(key, [name.clone()])
+    s.areas.resources.frames[i].kube.only = .Some([name.clone()])
+    kube_page(mut s, i, "pods")
+}
+
+/// One of the list's, alone or one more.
+fn kube_space_picked(mut s: views.Model, i: u64, name: str, add: bool) {
+    let now = client.pick_filter(s.areas.resources.frames[i].kube.only.clone() ?? [], name, add)
+    now.sort()
+    kube_spaces(mut s, i, if now.len() == 0 { .None } else { .Some(move now) })
+}
+
+// ---- one of them
+
+fn kube_pressed(mut s: views.Model, i: u64, id: str) {
+    let twice = s.areas.resources.frames[i].kube.pressed == id && s.now() < s.areas.resources.frames[i].kube.pressed_at + TWICE_MS
+    s.areas.resources.frames[i].kube.pressed = if twice { "" } else { id.clone() }
+    s.areas.resources.frames[i].kube.pressed_at = s.now()
+    if !twice { kube_select(mut s, i, id); return }
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    let page = s.areas.resources.frames[i].page.clone()
+    if page == "namespaces" { kube_space(mut s, i, row.name); return }
+    if page != "customresourcedefinitions" { return }
+    // (its objects, a page after the definitions')
+    if !s.areas.resources.frames[i].kube.custom.any(|p| p.crd == row.name) {
+        s.areas.resources.frames[i].kube.custom.push(wire.KubePage { title: row.name.clone(), resource: row.name.clone(), crd: row.name.clone(), namespaced: true, served: true, source: "kubectl" })
+    }
+    kube_page(mut s, i, row.name)
+}
+
+/// Its YAML, beside the table; read again only when it's changed.
+fn kube_select(mut s: views.Model, i: u64, id: str) {
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    let .Some(p) = s.areas.resources.frames[i].kube.at.clone() else { return }
+    s.areas.resources.frames[i].table.selected = id.clone()
+    let seen = "${id} ${row.version}"
+    if s.areas.resources.frames[i].kube.seen == seen && p.source == "kubectl" && s.areas.resources.frames[i].details is .Some(_) { return }
+    s.areas.resources.frames[i].kube.seen = move seen
+    s.areas.resources.made += 1
+    let seq = s.areas.resources.made
+    let d = std.mem.take(mut s.areas.resources.frames[i].details) ?? Details { title: "" }
+    d.title = client.object_title(p.title, row.name, row.r#namespace)
+    d.reading = true
+    d.seq = seq
+    s.areas.resources.frames[i].details = .Some(move d)
+    let f = s.areas.resources.frames[i]
+    let q = on_cluster(f, .Yaml)
+    if p.crd != "" { q.crd = .Some(p.crd.clone()) } else { q.page = .Some(p.resource.clone()) }
+    if row.r#namespace != "" { q.r#namespace = .Some(row.r#namespace.clone()) }
+    q.name = .Some(row.name.clone())
+    let (host, t) = (f.host.clone(), "f${f.n} ${seq} yaml ${row.r#namespace}")
+    let _ = s.app.ask(host, .Resources, t, q.write())
+}
+
+priv fn kube_read(mut s: views.Model, i: u64, seq: u64, r: wire.KubeReply, bad: str) {
+    if r.removed { kube_gone(mut s, i); return }
+    let l = s.look.clone()
+    let .Some(d) = std.mem.take(mut s.areas.resources.frames[i].details) else { return }
+    if d.seq == seq {
+        let text = if bad != "" { "# ${bad}\n" } else if r.text != "" { r.text.clone() } else { "# ${r.error}\n" }
+        let was = d.lines.place()
+        d.lines = inspected(move text, if r.file != "" { r.file.clone() } else { "object.yaml" })
+        for k in 0..r.refs.len() { d.lines.link(r.refs[k].line.to_u64(), r.refs[k].column.to_u64(), r.refs[k].length.to_u64(), k) }
+        // (the same object read again stays where it was scrolled)
+        d.lines.put(was)
+        let _ = d.lines.fit(400.0, 400.0, l)
+        d.reading = false
+        s.areas.resources.frames[i].kube.refs = r.refs.clone()
+    }
+    s.areas.resources.frames[i].details = .Some(move d)
+}
+
+/// A name in the YAML pressed.
+fn kube_linked(mut s: views.Model, i: u64, k: u64) {
+    if k >= s.areas.resources.frames[i].kube.refs.len() { return }
+    let r = s.areas.resources.frames[i].kube.refs[k].clone()
+    if r.kind == "Namespace" { kube_space(mut s, i, r.name); return }
+    let from = s.areas.resources.frames[i].table.selected.splitn("/", 2)
+    kube_go(mut s, i, r.kind, r.name, if r.r#namespace != "" { r.r#namespace.clone() } else if from.len() == 2 { from[0].clone() } else { "" }, "")
+}
+
+/// What controls it: its host climbs from a ReplicaSet to its Deployment, from a Job to its CronJob.
+fn kube_owner(mut s: views.Model, i: u64, id: str) {
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    if row.owner_kind == "" || row.owner_name == "" { return }
+    s.areas.resources.frames[i].say(words.kube.finding(row.owner_kind, row.owner_name), s.now())
+    s.areas.resources.frames[i].kube.owned = row.clone()
+    let f = s.areas.resources.frames[i]
+    let q = on_cluster(f, .Owner)
+    q.kind = .Some(row.owner_kind.clone())
+    q.name = .Some(row.owner_name.clone())
+    if row.r#namespace != "" { q.r#namespace = .Some(row.r#namespace.clone()) }
+    let (host, t) = (f.host.clone(), tag(f, "owner", f.context))
+    let _ = s.app.ask(host, .Resources, t, q.write())
+}
+
+/// An object's page, with it selected once it's in.
+fn kube_go(mut s: views.Model, i: u64, kind: str, name: str, space: str, resource: str) {
+    let want = if resource != "" { resource.clone() } else { client.resource_of(kind) }
+    let to: Option<wire.KubePage> = .None
+    for x in s.areas.resources.frames[i].kube.sections { for p in x.pages { if to is .None && p.served && p.resource.splitn(".", 2)[0] == want { to = .Some(p.clone()) } } }
+    let .Some(p) = to else { s.areas.resources.frames[i].say(words.kube.no_page(kind, name), s.now()); return }
+    if p.namespaced && space != "" {
+        if s.areas.resources.frames[i].kube.only.clone() is .Some(only) {
+            if !only.contains(space) {
+                only.push(space.clone())
+                let key = s.areas.resources.frames[i].kube.docked.clone()
+                s.areas.resources.frames[i].kube.chosen.insert(key, only.clone())
+                s.areas.resources.frames[i].kube.only = .Some(move only)
+            }
+        }
+    }
+    let l = s.look.clone()
+    s.areas.resources.frames[i].filter = views.parts.field(l, "")
+    s.areas.resources.frames[i].note_till = 0
+    kube_page(mut s, i, client.page_key(p))
+    s.areas.resources.frames[i].kube.pending = client.kube_id(if p.namespaced { space } else { "" }, name)
+}
+
+// ---- a pod: its logs, a shell, deleting it
+
+fn kube_logs(mut s: views.Model, i: u64, id: str) {
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    let context = s.areas.resources.frames[i].context.clone()
+    let key = "logs ${context} ${id}"
+    if s.areas.resources.frames[i].dock.find_index(|t| t.key == key) is .Some(k) { s.areas.resources.frames[i].on = s.areas.resources.frames[i].dock[k].n; return }
+    if row.containers.len() == 0 { s.areas.resources.frames[i].say(words.kube.no_containers(row.name), s.now()); return }
+    let n = dock(mut s, i, key, "${row.name} · ${row.r#namespace}", "${context} · ${row.r#namespace} · ${row.name}", 0, "")
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+    s.areas.resources.frames[i].dock[k].boxes = row.containers.clone()
+    s.areas.resources.frames[i].dock[k].box = client.first_container(row.containers, row.r#default)
+    s.areas.resources.frames[i].dock[k].pod = (row.r#namespace.clone(), row.name.clone())
+    kube_log(mut s, i, n)
+}
+
+/// A tab's log from its start: its container's, this run's or the one before.
+fn kube_log(mut s: views.Model, i: u64, n: u64) {
+    let .Some(k) = s.areas.resources.frames[i].dock.find_index(|t| t.n == n) else { return }
+    let before = s.areas.resources.frames[i].dock[k].before
+    s.areas.resources.frames[i].dock[k].log = client.Log {}
+    s.areas.resources.frames[i].dock[k].follow = true
+    s.areas.resources.frames[i].dock[k].last = 0.0
+    s.areas.resources.frames[i].dock[k].most = 0.0
+    s.areas.resources.frames[i].dock[k].state = if before { words.kube.previous_run() } else { words.kube.following() }
+    let f = s.areas.resources.frames[i]
+    let t = f.dock[k]
+    let q = wire.KubeFollow { what: .Logs, context: .Some(f.context.clone()), server: .Some(f.kube.server.clone()), r#namespace: .Some(t.pod.0.clone()), pod: .Some(t.pod.1.clone()), container: .Some(t.box.clone()), previous: .Some(before) }
+    let host = f.host.clone()
+    s.app.ask_alone(host, .Resources, "log${n}", q.write())
+}
+
+fn kube_shell(mut s: views.Model, i: u64, id: str) {
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    let boxes = [c.clone() for c in row.containers if !c.init]
+    if boxes.len() == 0 { s.areas.resources.frames[i].say(words.kube.no_containers(row.name), s.now()); return }
+    let box = client.first_container(boxes, row.r#default)
+    let (context, server, host) = (s.areas.resources.frames[i].context.clone(), s.areas.resources.frames[i].kube.server.clone(), s.areas.resources.frames[i].host.clone())
+    let tip = "${row.name} · ${row.r#namespace} · ${context}"
+    let x = views.terminal.start(mut s, host, client.pod_shell(context, server, row.r#namespace, row.name, box), tip)
+    let _ = dock(mut s, i, "shell ${x}", "${row.name} · ${row.r#namespace}", tip, x)
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+    s.areas.resources.frames[i].dock[k].boxes = move boxes
+    s.areas.resources.frames[i].dock[k].box = move box
+    s.areas.resources.frames[i].dock[k].pod = (row.r#namespace.clone(), row.name.clone())
+    s.focus(s.areas.resources.frames[i].at.window, term_id(s, s.areas.resources.frames[i]))
+}
+
+/// Another of a tab's containers: its log, or a shell in it in place of the one there.
+fn kube_box(mut s: views.Model, i: u64, name: str) {
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+    let t = s.areas.resources.frames[i].dock[k].clone()
+    if t.dead || t.box == name && t.shell == 0 { return }
+    s.areas.resources.frames[i].dock[k].box = name.clone()
+    if t.shell == 0 { kube_log(mut s, i, t.n); return }
+    views.terminal.stop(mut s, t.shell)
+    let (context, server, host) = (s.areas.resources.frames[i].context.clone(), s.areas.resources.frames[i].kube.server.clone(), s.areas.resources.frames[i].host.clone())
+    let x = views.terminal.start(mut s, host, client.pod_shell(context, server, t.pod.0, t.pod.1, name), t.tip)
+    s.areas.resources.frames[i].dock[k].shell = x
+    s.areas.resources.frames[i].dock[k].state = ""
+    s.focus(s.areas.resources.frames[i].at.window, term_id(s, s.areas.resources.frames[i]))
+}
+
+fn kube_ask(mut s: views.Model, i: u64, force: bool, id: str) {
+    let .Some(row) = s.areas.resources.frames[i].kube.rows.get_cloned_str(id) else { return }
+    let context = s.areas.resources.frames[i].context.clone()
+    let local = s.areas.resources.frames[i].kube.all.any(|c| c.name == context && c.local)
+    s.areas.resources.frames[i].kube.asked = Asked { row: move row, force, context: move context, server: s.areas.resources.frames[i].kube.server.clone(), local }
+    s.open(s.areas.resources.frames[i].at, views.Over { area: .Resources, kind: .Dialog, what: "delete", id: "${s.areas.resources.frames[i].n}", w: 440.0 })
+}
+
+/// Only on the cluster it was asked of.
+fn kube_delete(mut s: views.Model, i: u64) {
+    let a = s.areas.resources.frames[i].kube.asked.clone()
+    if s.areas.resources.frames[i].context != a.context || s.areas.resources.frames[i].kube.server != a.server { return }
+    s.areas.resources.frames[i].say(if a.force { words.kube.force_deleting(a.row.name) } else { words.kube.deleting(a.row.name) }, s.now())
+    let f = s.areas.resources.frames[i]
+    let q = on_cluster(f, .Delete)
+    q.r#namespace = .Some(a.row.r#namespace.clone())
+    q.name = .Some(a.row.name.clone())
+    q.force = .Some(a.force)
+    let (host, t) = (f.host.clone(), tag(f, "act", f.context))
+    let _ = s.app.ask(host, .Resources, t, q.write())
+}

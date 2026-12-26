@@ -1,0 +1,90 @@
+namespace client_tests
+
+fn hears(mut r: client.Restarts, a: client.App, tag: str, op: str, body: str, error: str = "", host: str = "here") -> client.Did {
+    r.replied(a.hosts, client.Reply { area: .Dialogs, tag: tag.clone(), host: host.clone(), op: op.clone(), body: body.clone(), error: error.clone() }, 1000)
+}
+
+test "a restart's dialog says what it waits for, and what one forced stops" {
+    let a = started()
+    lists(mut a, "{\"id\":\"c1\",\"bot\":{\"name\":\"Gardener\"}}")
+    let r = client.Restarts {}
+    r.show("here")
+    // (this machine by its own name, as Mesh heads it)
+    a.hosts[a.host_at(client.HERE) ?? 0].name = "Workshop"
+    assert r.dialog(a.hosts).lines[0] == words.hosts.restart_asking("Workshop")
+    let d = r.tick(a.hosts, 1000)
+    assert d.ask.len() == 1 && d.ask[0].body.contains("restart_status")
+    // (one asked at a time)
+    assert r.tick(a.hosts, 9000).ask.is_empty()
+    let _ = hears(mut r, a, "restart status", "restart_status", "{\"op\":\"restart_status\",\"to\":\"0a1b2c3d4e\",\"pending\":true,\"cuts\":2,\"may_restart\":true,\"blockers\":[{\"kind\":\"chat\",\"session\":\"c1\",\"name\":\"Beds\",\"what\":\"cargo test\"}],\"left\":[{\"kind\":\"terminal\",\"name\":\"zsh\"}]}")
+    let x = r.dialog(a.hosts)
+    assert x.known && x.can && x.rows.len() == 2 && x.rows[0].title == "Gardener" && x.rows[0].bot && x.rows[0].tip == "Gardener\ncargo test" && x.rows[0].chat == "c1"
+    let lines = std.text.join(x.lines, "|")
+    assert lines == std.text.join([words.mesh_versions.update_waiting(1, "0a1b2c3"), words.hosts.force_stops(), words.hosts.restart_left(1), words.hosts.force_cuts(2)], "|")
+}
+
+test "a restart says what it does, on an older host too" {
+    let a = started()
+    let r = client.Restarts {}
+    assert r.restart("here", false).ask[0].body.contains("\"do\":\"free\"")
+    assert hears(mut r, a, "restart free", "restart_pending", "{\"restart\":{\"by\":\"head\",\"blockers\":[{\"kind\":\"chat\",\"name\":\"a\"}]}}").tell[0] == words.hosts.restart_waiting(1)
+    assert hears(mut r, a, "restart now", "lost", "").tell[0] == words.host_status.restarting(words.host_menu.daemon())
+    let old = hears(mut r, a, "restart free", "err", "{\"code\":\"unsupported_operation\"}", "unsupported operation")
+    assert old.ask.len() == 1 && old.ask[0].body.contains("\"if_idle\":true") && old.ask[0].body.contains("\"restart\":true")
+    assert hears(mut r, a, "restart older free", "busy", "{\"sessions\":[\"a\",\"b\"]}").tell[0] == words.hosts.restart_waiting(2)
+    assert r.next() == 6000 && r.tick(a.hosts, 6000).ask.len() == 1
+    // (said once, and asked again till it's idle)
+    assert hears(mut r, a, "restart older free", "busy", "{\"sessions\":[\"a\"]}").tell.is_empty() && r.next() == 6000
+    assert hears(mut r, a, "restart free", "err", "{}", "access denied").tell[0] == words.hosts.restart_failed("access denied")
+}
+
+test "a restart that waits is known by the host's answer before its list says so, and not once its dialog's shut" {
+    let a = client.App.new(5, false)
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\"}}")
+    let r = client.Restarts {}
+    r.show("here")
+    assert !r.waits(a.hosts[0])
+    let _ = hears(mut r, a, "restart status", "restart_status", "{\"op\":\"restart_status\",\"pending\":true,\"paused\":true,\"blockers\":[]}")
+    assert r.waits(a.hosts[0])
+    r.shut("here")
+    assert !r.waits(a.hosts[0]) && r.shown == ""
+}
+
+test "quitting says what's known to run, and sends nothing to know it" {
+    let a = started()
+    let r = client.Restarts {}
+    assert client.quit_stops(a.hosts).len() > 0 && a.out.is_empty()
+    assert !r.quit(a.hosts).ask[0].body.contains("if_idle") && !r.quits
+    let _ = hears(mut r, a, "quit", "lost", "")
+    assert r.quits
+    let b = client.App.new(3, false)
+    b.out.clear()
+    assert client.quit_stops(b.hosts).len() == 1 && b.out.is_empty()
+    let q = client.Restarts {}
+    assert q.quit(b.hosts).ask.is_empty() && q.quits
+}
+
+test "what runs on a host: chats at work, asking or running something, and no other" {
+    let a = client.App.new(5, false)
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\"}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"a\",\"title\":\"Beds\",\"state\":\"working\"},{\"id\":\"b\",\"title\":\"Paths\",\"state\":\"idle\"},{\"id\":\"c\",\"title\":\"Pond\",\"state\":\"idle\",\"commands\":[{\"id\":\"1\",\"what\":\"npm run dev\"}]},{\"id\":\"d\",\"title\":\"Gate\",\"state\":\"waiting\"}]}")
+    let on = client.running_on(a.hosts, client.HERE)
+    assert [x.title.clone() for x in on] == ["Beds", "Pond", "Gate"]
+    assert client.quit_stops(a.hosts)[1] == "• desk's host process: Pond (npm run dev)"
+}
+
+test "the mesh's machines, this one first, with how their code stands" {
+    let a = client.App.new(7, false)
+    a.tick(1000000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"commit\":\"aaaa\",\"made\":100,\"heads\":[{\"client\":\"record\",\"commit\":\"bbbb\",\"made\":50}],\"mesh\":{\"newest\":\"aaaa\",\"members\":[{\"id\":\"${ATTIC}\",\"name\":\"attic\",\"hops\":1,\"commit\":\"cccc\",\"behind\":3}],\"gone\":[{\"id\":\"zz\",\"name\":\"shed\"}]}}}")
+    let m = a.machines(client.Restarts {})
+    assert m.len() == 3 && m[0].mine && m[0].name == "desk" && m[1].name == "attic" && m[2].name == "shed"
+    assert m[0].rows.len() == 2 && m[0].rows[0].standing == words.mesh_versions.newest() && m[0].rows[1].standing == words.mesh_versions.older() && m[0].rows[1].title == "Record"
+    assert !m[0].can_update() && m[1].rows[0].standing == words.mesh_versions.behind(3) && m[1].can_update()
+    assert m[2].down == words.hosts.down("shed") && m[2].rows.is_empty() && !m[2].can_restart()
+}

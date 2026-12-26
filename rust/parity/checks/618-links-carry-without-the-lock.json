@@ -1,7 +1,0 @@
-{
-  "id": "618-links-carry-without-the-lock",
-  "rows": [],
-  "feature": "What's carried between hosts doesn't wait for the host's other work",
-  "check": "Given two linked hosts with many chats at work, when an app on one opens a chat, a terminal or a page of the other, then what it asks and is answered goes through at once, whatever the chats are doing. And given a third host reached through the second, then the same goes for what's passed on. And given a host that's deactivated while an app on it is connected, then it's told it was deactivated and by which host.",
-  "gpui": ""
-}

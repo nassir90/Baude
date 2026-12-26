@@ -1,0 +1,87 @@
+/// What a run says to its Bot: a table of the run, what it asks, how to answer, how it ended.
+namespace daemon.bots
+
+/// Characters of a run's ending said to its Bot, and lines of its output.
+const ENDING_MOST: u64 = 1500
+const ENDING_LINES: u64 = 10
+
+/// A text's last so many characters.
+fn tail_of(text: str, most: u64) -> str {
+    let n = std.text.char_count(text)
+    if n <= most { return text.clone() }
+    let skip = n - most
+    let i: u64 = 0
+    for (at, _) in std.text.char_indices(text) { if i == skip { return text[at..].clone() }; i += 1 }
+    ""
+}
+
+/// A word as a shell takes it.
+fn shell_word(w: str) -> str {
+    let plain = w != ""
+    for i in 0..w.len { let c = w.byte(i); if !(std.text.is_ascii_alnum(c) || "@%+=:,./-_".contains(w[i..i + 1])) { plain = false; break } }
+    if plain { w.clone() } else { "'${w.replace("'", "'\"'\"'")}'" }
+}
+
+/// A text as a code block, whatever fences are in it: a log's <module>, __init__ and #s are read as they are.
+pub fn fenced(text: str) -> str {
+    let most: u64 = 0
+    let run: u64 = 0
+    for i in 0..text.len { if text.byte(i) == 96 { run += 1; most = std.num.max(most, run) } else { run = 0 } }
+    let fence = std.text.repeat("`", std.num.max(most + 1, 3))
+    "${fence}\n${text}\n${fence}"
+}
+
+fn when_there(t: f64, offset: i64) -> str { if t == 0.0 { "" } else { time_there(t, offset) } }
+
+/// How a message about a run starts: the task failed, finished or asks, then a table of the run. `error`: "" for an ask,
+/// "done" for one that finished, else that it failed.
+pub fn asked_head(name: str, task: str, r: KeptRun, error: str, now: f64) -> str {
+    let offset = r.offset ?? 0
+    let ended = (r.ended ?? 0.0) != 0.0
+    let seconds: Option<f64> = if ended { r.seconds } else if r.started != 0.0 { .Some(now - r.started) } else { .None }
+    let lasted = if seconds is .Some(s) { words.tasks.asked_seconds(daemon.num((s * 10.0).round() / 10.0)) } else { "" }
+    let rows: Vec<(str, str)> = [
+        (words.tasks.asked_task(), task.clone()), (words.tasks.asked_run(), r.id.clone()), (words.tasks.asked_started(), when_there(r.started, offset)), (words.tasks.asked_ended(), when_there(r.ended ?? 0.0, offset)),
+        (words.tasks.asked_duration(), lasted), (words.tasks.asked_version(), (r.version ?? "").clone()), (words.tasks.asked_command(), (r.command ?? "").clone()), (words.tasks.asked_exit(), if r.exit is .Some(n) { "$n" } else { "" }),
+    ]
+    let out: Vec<str> = [words.tasks.asked(if error == "done" { "done" } else if error == "" { "ask" } else { "error" }, name), ""]
+    for x in rows {
+        if x.1 == "" { continue }
+        out.push("| ${x.0} | ${x.1.replace("|", "\\|").replace("\n", " ")} |")
+        if out.len() == 3 { out.push("|---|---|") }
+    }
+    std.text.join(out, "\n")
+}
+
+/// How an ask's to be answered. `tool`: with its answer_task tool; else in what it says.
+pub fn form_said(form: Vec<wire.TaskField>, tool: bool) -> str {
+    let fields = std.text.join([field_said(f) for f in form], "\n")
+    if !tool { return "${words.tasks.answer_json()}\n${fields}" }
+    if form.len() == 0 { words.tasks.answer_with_text() } else { "${words.tasks.answer_with()}\n${fields}" }
+}
+
+/// The values in what a Bot with no answer_task tool said: the JSON object in it.
+pub fn in_reply(text: str, form: Vec<wire.TaskField>) -> Values fails { daemon.Said } {
+    if daemon.place_of(text, "{") is .Some(a) {
+        if daemon.last_place_of(text, "}") is .Some(b) {
+            if a < b { let got = text[a..b + 1].clone(); if daemon.is_json(got) && daemon.is_object(daemon.cursor(got)) { return answered(daemon.cursor(got), form)? } }
+        }
+    }
+    fail wrong("the answer has no JSON object")
+}
+
+/// What a run that's ended says to its Bot: its table, that nothing's asked, then its last say(), else the end of its
+/// output. `log`: the end of its log, each line's kind and text.
+pub fn finished_text(t: KeptTask, r: KeptRun, log: Vec<(str, str)>, now: f64) -> str {
+    let end = ""
+    let said = [l.1.clone() for l in log if l.0 == "say"]
+    let lines = [l.1.clone() for l in log if l.0 == "out" || l.0 == "err"]
+    if said.len() > 0 { end = words.tasks.finished_said(tail_of(said[said.len() - 1], ENDING_MOST)) }
+    else if lines.len() > 0 {
+        let from = if lines.len() > ENDING_LINES { lines.len() - ENDING_LINES } else { 0 }
+        end = words.tasks.finished_output(tail_of(std.text.join([lines[i].clone() for i in from..lines.len()], "\n"), ENDING_MOST))
+    }
+    let why = r.error ?? ""
+    let head = asked_head(t.name, t.id, r, if why == "" { "done" } else { why }, now)
+    if end == "" { "${head}\n\n${words.tasks.finished()}" } else { "${head}\n\n${words.tasks.finished()}\n\n${end}" }
+}

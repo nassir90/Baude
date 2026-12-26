@@ -1,0 +1,120 @@
+/// agy's subagents, followed in its own records (#341): `<brain>/<thread>/.system_generated/subagents/*.json` names each
+/// one's conversation and role, and `<brain>/<conversation>/.system_generated/logs/transcript.jsonl` has its steps.
+namespace daemon.codex
+
+/// One of a session's subagents.
+pub struct Helper {
+    /// The call that started it.
+    tool: str
+    role: str
+    since: f64
+    /// Its own conversation, once it's found; how much of its transcript has been told.
+    conversation: str = ""
+    offset: u64 = 0
+    /// Its calls without a result yet, oldest first.
+    calls: Vec<str> = []
+    done: bool = false
+    report: Option<str> = .None
+}
+
+pub struct Helpers { brain: str, all: Vec<Helper> = [], taken: Vec<str> = [] }
+
+/// A subagent whose records are to be looked at: what a job needs of it.
+pub struct Wanted { pub tool: str, pub role: str, pub since: f64, pub conversation: str, pub offset: u64 }
+
+pub fn Helpers.started(mut h: Helpers, mut io: Io, tool: str, input: std.json.Value, now: f64) {
+    let role = daemon.js.said_in(input, "description")
+    h.all.push(Helper { tool: tool.clone(), role: role.clone(), since: now })
+    let says: Vec<(str, std.json.Value)> = [
+        ("task_id", daemon.js.s("agy-$tool")), ("tool_use_id", daemon.js.s(tool)), ("task_type", daemon.js.s("local_agent")), ("description", daemon.js.s(if role.len > 0 { role } else { "Subagent" })),
+    ]
+    let kind = daemon.js.said_in(input, "subagent_type")
+    if kind.len > 0 { says.push(("subagent_type", daemon.js.s(kind))) }
+    if daemon.js.opt_text(input, "prompt") is .Some(prompt) { says.push(("prompt", daemon.js.s(prompt))) }
+    system(mut io, "task_started", move says)
+}
+
+pub fn Helpers.open(h: Helpers) -> bool {
+    for x in h.all { if !x.done { return true } }
+    false
+}
+
+/// Its records to be looked at, off the loop.
+pub fn Helpers.look(h: Helpers, thread: str) -> Option<Ask> {
+    let wanted: Vec<Wanted> = []
+    for x in h.all {
+        if !x.done { wanted.push(Wanted { tool: x.tool.clone(), role: x.role.clone(), since: x.since, conversation: x.conversation.clone(), offset: x.offset }) }
+    }
+    if wanted.len() == 0 { return .None }
+    .Some(.Records { brain: h.brain.clone(), thread: thread.clone(), wanted, taken: h.taken.clone() })
+}
+
+/// What was found: `{"found": [{"tool", "conversation", "offset", "lines"}]}`, told as each one's messages.
+pub fn Helpers.read(mut h: Helpers, mut io: Io, answer: std.json.Value) {
+    let .Some(found) = answer.get_view("found") else { return }
+    for at in 0..found.len() {
+        let .Some(f) = found.at_view(at) else { break }
+        let tool = daemon.js.text_in(f, "tool")
+        let conversation = daemon.js.text_in(f, "conversation")
+        for i in 0..h.all.len() {
+            if h.all[i].tool != tool || h.all[i].done { continue }
+            if !h.taken.contains(conversation) { h.taken.push(conversation.clone()) }
+            h.all[i].conversation = conversation.clone()
+            h.all[i].offset = daemon.js.int_in(f, "offset").to_u64()
+            let .Some(lines) = f.get_view("lines") else { break }
+            for l in texts_of(lines) { if daemon.js.message(l) is .Some(step) { step_of(mut io, mut h.all[i], step) } }
+            break
+        }
+    }
+}
+
+/// An argument as agy records it: a string of JSON as what it holds.
+priv fn arg_of(v: std.json.Value) -> std.json.Value {
+    if v.as_str() is .Some(text) { if daemon.js.parse(text) is .Some(held) { return held.clone() } }
+    v.clone()
+}
+
+/// One of a subagent's steps, told as its message: the model's words and calls, a call's result, and the report it
+/// sends back (the task over).
+priv fn step_of(mut io: Io, mut x: Helper, step: std.json.Value) {
+    let index = daemon.js.said_in(step, "step_index")
+    let at = if index.len > 0 { index } else { "None" }
+    let kind = daemon.js.text_in(step, "type")
+    if kind == "PLANNER_RESPONSE" {
+        let content: Vec<std.json.Value> = []
+        let text = daemon.js.said_in(step, "content")
+        if text.trim().len > 0 { content.push(text_block(text)) }
+        let calls = if step.get_view("tool_calls") is .Some(c) { c.to_owned() } else { daemon.js.list([]) }
+        for i in 0..calls.len() {
+            let .Some(call) = calls.at_view(i) else { break }
+            let args: Vec<(str, std.json.Value)> = []
+            let given = part(call, "args")
+            for key in keys_of(given) { if given.get_view(key) is .Some(v) { args.push((key.clone(), arg_of(v))) } }
+            let input = daemon.js.obj(move args)
+            let raw = daemon.js.said_in(call, "name")
+            let id = "${x.tool}:$at:$i"
+            x.calls.push(id.clone())
+            if raw == "send_message" {
+                let message = daemon.js.opt_text(input, "Message")
+                if message.is_some() { x.report = message.clone() }
+                content.push(tool_block(id, "SendMessage", daemon.js.obj([("message", daemon.js.s_or_null(message)), ("to", daemon.js.s_or_null(daemon.js.opt_text(input, "Recipient")))])))
+                continue
+            }
+            let c = named_call(if raw.len > 0 { raw } else { "tool" }, input, "")
+            content.push(tool_block(id, c.name, c.input.clone()))
+        }
+        if content.len() > 0 { assistant(mut io, x.tool, "${x.tool}:$at", move content) }
+        return
+    }
+    if kind != "GENERIC" || x.calls.len() == 0 { return }
+    let id = x.calls.remove(0) ?? ""
+    let failed = daemon.js.text_in(step, "status") == "ERROR"
+    let (tail, _) = tail_of(daemon.js.said_in(step, if failed { "error" } else { "content" }), MOST_OUTPUT)
+    tool_result(mut io, x.tool, id, daemon.js.s(tail), failed)
+    if x.report.is_none() || x.calls.len() > 0 || x.done { return }
+    x.done = true
+    let says: Vec<(str, std.json.Value)> = [("task_id", daemon.js.s("agy-${x.tool}")), ("tool_use_id", daemon.js.s(x.tool)), ("status", daemon.js.s("completed"))]
+    let report = x.report.clone() ?? ""
+    if report.len > 0 { says.push(("summary", daemon.js.s(report))) }
+    system(mut io, "task_notification", move says)
+}

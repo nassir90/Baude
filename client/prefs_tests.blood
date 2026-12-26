@@ -1,0 +1,201 @@
+namespace client_tests
+
+fn no_prefs() -> client.Prefs { client.Prefs.read("{}") }
+
+test "a new installation is full width; an older file without the key keeps its narrow column" {
+    assert client.Prefs.read("").flag(.FullWidth)
+    assert !no_prefs().flag(.FullWidth)
+}
+
+test "what's unset is what the app starts with" {
+    let p = no_prefs()
+    assert p.flag(.Notify) && p.flag(.MetaCommands) && p.flag(.CodeViewer) && p.flag(.CodeWrap) && p.flag(.TaskLogWrap) && p.flag(.SignalReader)
+    assert !p.flag(.AutoUpdate) && !p.flag(.RestartOnRebuild) && !p.flag(.MetaCodeMode) && !p.flag(.KubeLogWrap) && !p.flag(.SignalTools)
+    assert p.flag_or(.SignalLsp, true) && !p.flag_or(.SignalLsp, false)
+    assert p.word(.CodeFont) == "JetBrains Mono"
+    assert p.word(.MetaModel) == "haiku"
+    assert p.word(.SignalModel) == "sonnet"
+    assert p.word(.LinkedMedia) == "below"
+    assert p.word(.Accent) == "" && p.word(.Theme) == ""
+    assert p.zoom() == 1.0 && p.code_zoom() == 1.0 && p.signal_budget() == 5.0
+    assert p.grouping() is .Folder
+    assert p.panel_width() is .None
+    assert p.signal("c") == client.SignalSwitches { on: false, links: true }
+}
+
+test "other apps' keys, and ours in a shape we can't read, go back as they were" {
+    let p = client.Prefs.read("{\"record_only\": {\"a\": [1, 2.50, null]}, \"code_wrap\": \"yes\", \"text_scale\": [], \"accent\": \"mauve\", \"notify\": false}")
+    assert p.flag(.CodeWrap) && p.scale(.Text) == 1.0 && p.word(.Accent) == "" && !p.flag(.Notify)
+    p.set_flag(.FullWidth, true)
+    let back = client.Prefs.read(p.write())
+    assert back.raw("record_only") == "{\"a\":[1,2.50,null]}"
+    assert back.raw("code_wrap") == "\"yes\"" && back.raw("text_scale") == "[]" && back.raw("accent") == "\"mauve\""
+    assert back.flag(.FullWidth) && back.same(p)
+}
+
+test "a file cut short is said to be broken, never taken for empty settings" {
+    assert client.Prefs.read("{\"theme\": \"No").broken
+    assert client.Prefs.read("[]").broken
+    assert !no_prefs().broken
+}
+
+test "older versions' names are read under the new ones, which win" {
+    let p = client.Prefs.read("{\"referencer_agent_model\":\"opus\",\"referencer_agent\":false,\"signal_reader\":true,\"sidebar_group\":\"date\"}")
+    assert p.word(.SignalModel) == "opus"
+    assert p.flag(.SignalReader)
+    assert p.grouping() is .Updated
+    assert p.write().contains("referencer_agent_model")
+}
+
+test "a change here keeps what another window wrote" {
+    let base = client.Prefs.read("{\"theme\":\"Dusk\",\"code_wrap\":false,\"chat_groups\":{\"a\":\"Work\",\"b\":\"Home\"},\"group_names\":[\"Work\",\"Home\"],\"editor\":\"vi\"}")
+    let mine = base.clone()
+    let theirs = base.clone()
+    mine.set_flag(.CodeWrap, true)
+    mine.put_in_group("c", "Work")
+    mine.put_in_group("a", "")
+    mine.set_name(.GroupsMade, "Later", true)
+    mine.set_word(.Editor, "")
+    theirs.set_word(.Theme, "Noon")
+    theirs.put_in_group("d", "Home")
+    theirs.set_name(.GroupsMade, "Work", false)
+    let all = client.Prefs.merge(base, mine, theirs)
+    assert all.flag(.CodeWrap) && all.word(.Theme) == "Noon" && all.word(.Editor) == ""
+    let groups = all.chat_groups()
+    assert groups.get_cloned_str("a") == .Some("") && groups.get_cloned_str("b") == .Some("Home")
+    assert groups.get_cloned_str("c") == .Some("Work") && groups.get_cloned_str("d") == .Some("Home")
+    assert all.names(.GroupsMade) == ["Home", "Later"]
+}
+
+test "the same key changed in both is as it was changed last" {
+    let base = client.Prefs.read("{\"theme\":\"Dusk\"}")
+    let mine = base.clone()
+    let theirs = base.clone()
+    mine.set_word(.Theme, "Noon")
+    theirs.set_word(.Theme, "Fog")
+    assert client.Prefs.merge(base, mine, theirs).word(.Theme) == "Noon"
+}
+
+test "sizes go in tenths between their least and most" {
+    let p = client.Prefs.read("{\"text_scale\":9,\"icon_scale\":0,\"zoom_default\":0.1}")
+    assert p.scale(.Text) == 2.0 && p.scale(.Icon) == 1.0 && p.scale(.Zoom) == 0.6
+    p.set_scale(.Text, 1.0)
+    p.step_scale(.Text, true)
+    assert p.scale(.Text) == 1.1
+    p.step_scale(.Text, false)
+    p.step_scale(.Text, false)
+    assert p.scale(.Text) == 0.9
+    for _ in 0..9 { p.step_scale(.Text, false) }
+    assert p.scale(.Text) == 0.7
+}
+
+test "the chat's zoom steps from where it is, stops at its ends, and goes back to the Global Scale" {
+    let p = no_prefs()
+    p.set_scale(.Zoom, 1.2)
+    assert p.zoom_to(.Reset) is .None
+    assert p.zoom() == 1.2
+    assert p.zoom_to(.In) == .Some(1.3)
+    assert p.zoom_to(.Reset) == .Some(1.2)
+    assert p.scale(.Zoom) == 1.2
+    // (following it again)
+    p.set_scale(.Zoom, 2.5)
+    assert p.zoom() == 2.5 && p.zoom_to(.In) is .None
+    p.set_scale(.Zoom, 1.0)
+    assert p.zoom() == 1.0
+    p.set_scale(.Zoom, 0.6)
+    assert p.zoom_to(.Out) is .None
+    assert client.zoom_words(1.1) == "Chat zoom 110%"
+}
+
+test "fonts and themes list what's picked though it isn't installed" {
+    let p = no_prefs()
+    p.set_word(.CodeFont, "Hack")
+    let fonts = p.code_fonts(true, "Hack")
+    assert fonts.contains("SF Mono") && fonts[fonts.len() - 1] == "Hack"
+    assert !p.code_fonts(false, "Hack").contains("Menlo")
+    assert p.code_font_note("Hack", "Baude") == ""
+    assert p.code_font_note("Menlo", "Baude") == "Hack from Baude's next start"
+    p.set_word(.Theme, "Gone")
+    assert p.themes(["Dusk"]) == ["", "Dusk", "Gone"]
+    assert client.theme_label("") == "Default" && client.capital("teal") == "Teal"
+    assert client.effort_label("xhigh") == "Extra-high effort" && client.effort_label("tiny") == "Tiny"
+}
+
+test "a chat's Signal switches are kept for the last 500 changed" {
+    let p = no_prefs()
+    for i in 0..502 { p.set_signal("c${i}", client.SignalSwitches { on: true, links: false }) }
+    assert !p.signal("c1").on && p.signal("c2").on && !p.signal("c2").links
+    p.set_signal("c2", client.SignalSwitches { on: true, links: true })
+    p.set_signal("new", client.SignalSwitches { on: true, links: true })
+    assert p.signal("c2").links && !p.signal("c3").on
+}
+
+test "Meta's own chats: the last 20, each with whether it runs commands" {
+    let p = no_prefs()
+    for i in 0..22 { p.meta_began("m${i}", i % 2 == 0) }
+    assert p.names(.MetaChats).len() == 20 && !p.has_name(.MetaChats, "m1")
+    assert p.meta_commands_of("m1") is .None && p.meta_commands_of("m21") == .Some(false)
+}
+
+test "hosts, hidden chats, filters and options read back as they were set" {
+    let p = no_prefs()
+    p.set_hosts_for(.Access, .Keys(["here", "h2"]))
+    p.set_hosts_for(.Deps, .All)
+    p.set_new_host("h2", "laptop")
+    p.hide("c1", .Some(5.5), 9.0)
+    p.set_filter(.Kube, "pods", "State", .Some(["Running"]))
+    p.set_theme_option("Dusk", "tint", "warm")
+    p.set_browser_read_only("b", true)
+    p.set_git_share("changes", 0.25)
+    let q = client.Prefs.read(p.write())
+    assert q.hosts_for(.Access) == .Some(.Keys(["here", "h2"])) && q.hosts_for(.Deps) == .Some(.All) && q.hosts_for(.Subscriptions) is .None
+    assert q.new_host() == .Some(("h2", "laptop"))
+    let h = q.hidden().get_cloned_str("c1") ?? client.Hidden {}
+    assert h.updated == .Some(5.5) && h.dead && h.at == 9.0
+    assert q.filters(.Kube, "pods").get_cloned_str("State") == .Some(["Running"])
+    assert q.filters(.Docker, "pods").is_empty()
+    assert q.theme_options("Dusk").get_cloned_str("tint") == .Some("warm")
+    assert q.browser_read_only("b") == .Some(true) && q.git_share("changes") == .Some(0.25)
+    q.set_new_host("here", "desk")
+    assert q.new_host() is .None
+    q.unhide("c1")
+    q.set_filter(.Kube, "pods", "State", .None)
+    assert q.hidden().is_empty() && q.filters(.Kube, "pods").is_empty()
+}
+
+fn wrote(mut a: client.App, text: str) { a.shell_says("kept", "{\"text\":${client.quoted(text)}}") }
+
+test "what another app writes in settings.json is taken at once, and not written back" {
+    let a = client.App.new(7, false)
+    wrote(mut a, "{\"accent\":\"red\"}")
+    assert a.prefs.word(.Accent) == "" && a.prefs_news == 0
+    a.called_back("0", "{\"text\":${client.quoted("{\"accent\":\"red\",\"ours\":1}")}}")
+    assert a.prefs.word(.Accent) == "red" && a.prefs_news == 1
+    a.out.clear()
+    wrote(mut a, "{\"accent\":\"teal\",\"ours\":1}")
+    assert a.prefs.word(.Accent) == "teal" && a.prefs_news == 2 && a.out.len() == 0
+    // The same again, and one that's cut short, change nothing.
+    wrote(mut a, "{\"ours\":1,\"accent\":\"teal\"}")
+    wrote(mut a, "{\"accent\":\"bl")
+    assert a.prefs.word(.Accent) == "teal" && a.prefs_news == 2 && a.out.len() == 0
+}
+
+test "a full disk is said once, and with room again the settings are written as they are by now" {
+    let a = client.App.new(7, false)
+    a.read_prefs()
+    a.called_back("0", "{\"text\":\"{}\"}")
+    for _ in 0..2 {
+        a.out.clear()
+        a.prefs.set_flag(.CodeWrap, true)
+        a.keep_prefs()
+        let id = a.out[0].host.clone()
+        a.called_back(id, "", client.DISK_FULL)
+    }
+    assert a.toasts == [words.ours.disk_full()]
+    a.out.clear()
+    a.was_written("")
+    assert a.out.len() == 1 && a.out[0].kind is .Keep && a.out[0].data.contains("code_wrap")
+    let id = a.out[0].host.clone()
+    a.called_back(id, "")
+    assert a.out.len() == 1 && a.toasts.len() == 1
+}

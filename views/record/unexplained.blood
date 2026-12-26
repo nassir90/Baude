@@ -1,0 +1,102 @@
+/// What the replies of a chat that's read take as known and nothing explains, red in them: "the platform", where nobody said what platform
+/// and no page of the notebook open mentions one (apps/record/nouns.blood finds them). It's looked for a moment after the chat last grew or
+/// the pages changed, a little at a time.
+namespace views.record
+
+/// How long a chat's left alone before it's looked through: more of it may be on its way.
+const QUIET_MS: u64 = 1500
+/// Between one part of the work and the next, and how many letters are read in one.
+const PART_MS: u64 = 16
+const PART: u64 = 6000
+
+/// A text that was read, by its number.
+struct ReadText { key: u64, words: record.Phrases }
+
+/// What's red in one chat.
+struct Reds {
+    host: str = ""
+    chat: str = ""
+    /// The chat as it was seen last, and whether it's to be looked through.
+    seen: u64 = 0
+    due: bool = true
+    all: Vec<str> = []
+    rev: u64 = 0
+    /// Its texts and the pages', as they were read.
+    texts: Vec<ReadText> = []
+}
+
+/// The phrases that are red in that chat's replies, and a number that's another when they are. Asked as it's drawn: if it grew since, it's
+/// looked through in a moment.
+pub fn reds_of(mut s: views.Model, host: str, chat: str) -> (Vec<str>, u64) {
+    let seen: u64 = 1
+    if s.app.talk_at(host, chat) is .Some(t) { for i in 0..s.app.talks[t].talk.len() { let p = s.app.talks[t].talk.piece(i); if said_in(p.sort) { seen = std.u64.wrapping_mul(seen ^ p.rev, 1099511628211) } } }
+    let k = if s.areas.record.reds.find_index(|r| r.host == host && r.chat == chat) is .Some(i) { i } else {
+        s.areas.record.reds.push(Reds { host: host.clone(), chat: chat.clone() })
+        s.areas.record.reds.len() - 1
+    }
+    if s.areas.record.reds[k].seen != seen {
+        s.areas.record.reds[k].seen = seen
+        s.areas.record.reds[k].due = true
+        s.later(views.At {}, QUIET_MS, .Record(.Nouns), "record.nouns")
+    }
+    (s.areas.record.reds[k].all.clone(), s.areas.record.reds[k].rev)
+}
+
+fn said_in(p: client.Sort) -> bool { p is .User | .From | .Start | .Reply }
+
+/// The pages changed, or another notebook's open.
+fn pages_differ(mut s: views.Model) {
+    if s.areas.record.reds.len() == 0 { return }
+    for k in 0..s.areas.record.reds.len() { s.areas.record.reds[k].due = true }
+    s.later(views.At {}, QUIET_MS, .Record(.Nouns), "record.nouns")
+}
+
+/// The chats shown looked through, a part of it at a time. (One that isn't shown waits till it is.)
+fn look_through(mut s: views.Model) {
+    let shown: Vec<(str, str)> = []
+    for c in s.seats { if c.chat.on { shown.push((c.chat.host.clone(), c.chat.chat.clone())) } }
+    s.areas.record.reds.retain(|r| shown.any(|x| x.0 == r.host && x.1 == r.chat))
+    for k in 0..s.areas.record.reds.len() {
+        if !s.areas.record.reds[k].due { continue }
+        if !look_at(mut s, k) { s.later(views.At {}, PART_MS, .Record(.Nouns), "record.nouns"); return }
+    }
+}
+
+/// True once it's done.
+fn look_at(mut s: views.Model, k: u64) -> bool {
+    let .Some(t) = s.app.talk_at(s.areas.record.reds[k].host, s.areas.record.reds[k].chat) else { s.areas.record.reds[k].due = false; return true }
+    let texts: Vec<str> = []
+    let replies: Vec<bool> = []
+    for i in 0..s.app.talks[t].talk.len() { let p = s.app.talks[t].talk.piece(i); if said_in(p.sort) { texts.push(p.text.clone()); replies.push(p.sort is .Reply) } }
+    if here(s) is .Some(i) { for p in s.areas.record.store.notebooks[i].pages { texts.push(record.without_to_learn(p.text)) } }
+    if s.areas.record.tagger.len() == 0 { s.areas.record.tagger.push(record.Tagger.new()) }
+    let had = std.mem.replace(mut s.areas.record.reds[k].texts, [])
+    let by = Map.new<u64, u64>()
+    for i in 0..had.len() { let _ = by.insert(had[i].key, i) }
+    let have: Vec<ReadText> = []
+    let read: u64 = 0
+    let whole = true
+    for x in texts {
+        let key = std.hash.fnv1a(std.bytes.of_str(x).view_of())
+        if by.get_view(key) is .Some(i) { have.push(had[i].clone()); continue }
+        if read >= PART { whole = false; break }
+        read += x.len
+        have.push(ReadText { key, words: s.areas.record.tagger[0].read(kit.text.said_blocks(x, s.look)) })
+    }
+    if !whole {
+        // (what was read before stays, for the rest of it)
+        let new = Set.new<u64>()
+        for h in have { let _ = new.insert(h.key) }
+        for h in had { if !new.contains(h.key) { have.push(h.clone()) } }
+        s.areas.record.reds[k].texts = move have
+        return false
+    }
+    let said: Vec<(record.Phrases, bool)> = []
+    let known: Vec<record.Phrases> = []
+    for i in 0..have.len() { if i < replies.len() { said.push((have[i].words.clone(), replies[i])) } else { known.push(have[i].words.clone()) } }
+    let all = record.unexplained(said, known)
+    s.areas.record.reds[k].texts = move have
+    s.areas.record.reds[k].due = false
+    if all != s.areas.record.reds[k].all { s.areas.record.reds[k].all = move all; s.areas.record.reds[k].rev += 1; s.touch(.Chat) }
+    true
+}

@@ -1,0 +1,241 @@
+/// Signal: names found in what is said, their cards and menus.
+namespace views.signal
+
+pub enum Msg {
+    None
+    /// This chat's Show links and Activate Signal; and whether its reader runs at all.
+    Links(bool)
+    Run(bool)
+    Reads(bool)
+    /// Claude Code's tools are shown with what they take.
+    Tools(bool)
+    /// The panel: its filter typed in, the caret's blink, the name whose card shows ("" for the list), the reader's own page.
+    Filter(ui.InputEvent)
+    Blink(u64)
+    Card(str)
+    Reader(bool)
+    /// Looked for again: one name, or all that weren't found.
+    Again(str)
+    AgainAll
+    /// What a press on its link does; a place of its, by its number; its object in Kubernetes; its table in Databases.
+    Press(str)
+    Place(str, u64)
+    /// A place as it was read when its name was looked up.
+    AsItWas
+    Cluster(str)
+    Object(Running)
+    Schema(str)
+    Url(str)
+    /// Its page in the side panel.
+    Show
+}
+
+/// What the app keeps once: the names of each folder chats are open in, by host.
+pub struct State {
+    /// What a chat that hasn't started has been set to: kept as its own once it has an id.
+    fresh: Option<client.SignalSwitches> = .None
+    nets: Vec<Net> = []
+    revs: u64 = 0
+    nothing: kit.text.Names = kit.text.Names {}
+    /// Where names run, by the names asked for.
+    runs: Vec<Runs> = []
+    /// The link the pointer was last on.
+    pointed: str = ""
+    /// What's kept of Claude Code's tools, and whether it was asked for.
+    tools: client.signal.Tools = client.signal.Tools {}
+    tools_read: bool = false
+}
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat {
+    want: kit.Edit = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends, tab: .Leaves })
+    clock: u64 = 0
+    card: str = ""
+    reading: bool = false
+    /// How many lines the reader's page had as it was last put at its end.
+    ended: u64 = 0
+}
+
+fn tag(at: views.At, move m: Msg) -> views.Msg { .In(at, .Signal(move m)) }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let was = switches(s, at)
+    let i = s.seat(at)
+    match m {
+        .None => {}
+        .Links(links) => set(mut s, at, client.SignalSwitches { on: was.on, links })
+        .Run(on) => set(mut s, at, client.SignalSwitches { on, links: was.links })
+        .Reads(on) => { s.app.prefs.set_flag(.SignalReader, on); s.app.keep_prefs(); readers(mut s, on) }
+        .Tools(on) => { s.app.prefs.set_flag(.SignalTools, on); s.app.keep_prefs(); if on && s.areas.signal.tools.empty() { run(mut s, "tools", client.signal.tools_script(true), "") } }
+        .Filter(ev) => filter(mut s, at, ev, mut cmds)
+        .Blink(ns) => {
+            s.seats[i].signal.clock = std.num.max<u64>(s.seats[i].signal.clock, ns)
+            s.seats[i].signal.want.tick(s.look, ns)
+            filter_blink(mut s, at, mut cmds)
+        }
+        .Card(name) => if s.windows[s.window(at)].over.len() > 0 { show_name(mut s, at, name) } else { s.seats[i].signal.card = name.clone(); s.seats[i].signal.reading = false }
+        .Reader(open) => s.seats[i].signal.reading = open
+        .Again(name) => again(mut s, at, [name.clone()])
+        .AgainAll => { let missing = listing(s, at, "").not_found; again(mut s, at, missing) }
+        .Press(name) => { let from = hung(s, at); s.shut_menus(at); press(mut s, at, name, from) }
+        .Place(name, n) => { s.shut_menus(at); open_place(mut s, at, name, n) }
+        .AsItWas => { s.shut_menus(at); s.toast(at, "That version of the file wasn't kept") }
+        .Cluster(name) => { s.shut_menus(at); open_cluster(mut s, at, name) }
+        .Object(r) => { s.shut_menus(at); views.resources.show_object(mut s, front(s, at), chat_there(s, at).0, r.context, r.kind, r.space, r.name) }
+        .Schema(name) => { s.shut_menus(at); if !open_table(mut s, at, name) { s.toast(at, "No running database has ${name}") } }
+        .Show => s.show_side(at, views.Page.of(.Signal))
+        .Url(url) => s.app.call(.Signal, "url", .Url, url)
+    }
+    s.touch(.Signal)
+}
+
+/// What this area asked for with `s.app.ask(…, .Signal, tag, …)` or `s.app.call(.Signal, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag.starts_with("net ") { net_came(mut s, r); return }
+    if r.tag.starts_with("runs ") { runs_came(mut s, r); return }
+    if r.tag == "tools" { tools_came(mut s, r); return }
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("place ") { place_came(mut s, at, what, r); return }
+    if what != "paste" { return }
+    let i = s.seat(at)
+    let _ = s.seats[i].signal.want.paste(client.text_at(std.json.Cursor.new(r.body), "text"))
+    s.seats[i].signal.want.fit(s.look)
+    s.touch(.Signal)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Signal)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = page.id.len
+    panel(s, at, room, mut v)
+}
+
+fn chat_there(s: views.Model, at: views.At) -> (str, str) {
+    let p = s.here(at)
+    if p.area is .Chat { return (p.host.clone(), p.id.clone()) }
+    let q = s.about(views.At { window: at.window })
+    if q.area is .Chat { (q.host.clone(), q.id.clone()) } else { ("", "") }
+}
+
+/// The pane a page's chat is in: where what it opens belongs.
+fn front(s: views.Model, at: views.At) -> views.At { if at.pane == 0 { views.At { window: at.window, pane: s.windows[s.window(at)].now() } } else { at } }
+
+/// The chat's two switches: a new one's are off, with its links shown.
+fn switches(s: views.Model, at: views.At) -> client.SignalSwitches {
+    let chat = chat_there(s, at).1
+    if chat == "" { if s.areas.signal.fresh is .Some(x) { return client.SignalSwitches { on: x.on, links: x.links } } }
+    s.app.prefs.signal(chat)
+}
+
+fn set(mut s: views.Model, at: views.At, to: client.SignalSwitches) {
+    let (host, chat) = chat_there(s, at)
+    let was = switches(s, at)
+    if chat == "" { s.areas.signal.fresh = .Some(to) } else { s.app.prefs.set_signal(chat, to); s.app.keep_prefs() }
+    if to.on != was.on {
+        let stopped = if net_of(s, host, chat) is .Some(k) { if to.on { turned_on(mut s, k, chat); "" } else { turned_off(mut s, k, chat) } } else { "" }
+        let said = client.signal.switched(to.on, to.links, stopped)
+        if to.on { s.toast(at, said, words.common.show(), .Some(.In(views.At { window: at.window }, .Signal(.Show))), 4000) } else { s.toast(at, said, "", .None, 4000) }
+    }
+    s.touch(.Signal)
+    s.touch(.Chat)
+}
+
+/// How the header's button looks: its colour, and what's said pointing at it.
+pub fn button_look(s: views.Model, at: views.At) -> (ui.Color, str) {
+    let x = switches(s, at)
+    let l = s.head
+    let (host, chat) = chat_there(s, at)
+    let net = net_of(s, host, chat)
+    // (in a header with an ink of its own, in that, and less of it while it's off: no accent's sure to show there. See-through, for the header may be a picture)
+    let own = s.look.ink_of(.Header, s.look.c.window_fg_color) != s.look.c.window_fg_color
+    let lit = if own { l.c.window_fg_color } else if l.skin.primary is .Some(p) { p.fill } else { l.c.accent_bg_color }
+    if x.on {
+        let hidden = if x.links { "" } else { "\nIts links are hidden (Show links)" }
+        let said = if net is .Some(k) { s.areas.signal.nets[k].g.status_text(chat) } else { "0 replies read" }
+        let busy = if net is .Some(k) { s.areas.signal.nets[k].g.busy(chat) } else { false }
+        return (lit, if busy { "Signal is working: ${said}.${hidden}\nClick to stop it (Activate Signal)" } else { "Signal is on: ${said}.${hidden}\nClick for its switches" })
+    }
+    if x.links { return (if own { kit.glaze(l, lit, 0.65) } else { kit.solid(l, lit, 0.5) }, words.signal_menu.tip_links()) }
+    if own { return (kit.glaze(l, lit, 0.5), words.signal_menu.tip_off()) }
+    (kit.ink(l), words.signal_menu.tip_off())
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.what == "name" { names_popover(s, o, room, mut v); return }
+    if o.what == "lookup" { lookup_popover(s, o, room, mut v); return }
+    let x = switches(s, o.at)
+    v.col("signal", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 10.0, pad: ui.Insets { left: 14.0, top: 12.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+        line(s, mut v, "links", words.signal_menu.show_links(), words.signal_menu.show_links_detail(), x.links, room.w - 28.0, tag(o.at, .Links(!x.links)))
+        line(s, mut v, "run", words.signal_menu.activate(), words.signal_menu.activate_detail(), x.on, room.w - 28.0, tag(o.at, .Run(!x.on)))
+    }
+}
+
+fn line(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, about: str, on: bool, w: f32, move msg: views.Msg) {
+    let l = s.look
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(std.num.max<f32>(if l.touch { 44.0 } else { 28.0 }, l.line(kit.TEXT))), align: .Center }) { mut v =>
+        kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), w - 60.0)
+        v.spacer("between", .Fill, .Fixed(1.0))
+        views.parts.switch(l, mut v, "switch", name, on, move msg)
+    }
+    kit.tip(l, s.kit, mut v, about)
+}
+
+/// What's in a menu it named with `views.menu(at, .Signal, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = page.id.len
+    if here { let (host, chat) = chat_there(s, at); reading(mut s, host, chat) }
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let i = s.seat(at)
+    if page.id.len > 0 || s.seats[i].signal.card == "" && !s.seats[i].signal.reading || !(p is .Escape | .Back) { return false }
+    s.seats[i].signal.card = ""
+    s.seats[i].signal.reading = false
+    s.touch(.Signal)
+    true
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    // (another chat's come into the pane, or a while has passed)
+    let (host, chat) = chat_there(s, at)
+    reading(mut s, host, chat)
+    // (the reader's page is at its end as it opens, and as lines come)
+    let i = s.seat(at)
+    let lines = if s.seats[i].signal.reading { if reader_of(s, at) is .Some(r) { r.lines.len() } else { 0 } } else { 0 }
+    if lines == s.seats[i].signal.ended { return false }
+    if lines == 0 { s.seats[i].signal.ended = 0; return false }
+    let id = reader_chat(at)
+    let (.Some(r), .Some(all)) = (w.rect_of(id), w.rect_of(id.child("lines"))) else { return false }
+    s.seats[i].signal.ended = lines
+    let most = std.num.max<f32>(all.h + 24.0 - r.h, 0.0)
+    let _ = w.eph.scroll_by(id, most - w.scroll_of(id), most, t_ns)
+    w.invalidate()
+    true
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

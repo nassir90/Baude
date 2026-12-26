@@ -1,0 +1,26 @@
+namespace daemon.codex
+
+test "the models here, as the accounts' part lists them" {
+    provide { std.sys.Host, daemon.Native } {
+        let w = place("look-here", [("LMSTUDIO_MODELS_DIR", "/nowhere")])
+        for (path, text) in [("mine/Own/config.json", "{\"num_hidden_layers\":1,\"num_attention_heads\":1,\"hidden_size\":8}"), ("mine/Own/chat_template.json", "{}"), ("mine/Own/m.safetensors", "1234567"), (".config/baude/settings.json", "{\"mlx_dirs\":[\"~/mine\"]}")] {
+            std.sys.Fs.make_dir_all(daemon.parent("${w.home}/$path"))?
+            std.sys.write_text("${w.home}/$path", text)?
+        }
+        let found = look_here(w.vars, w.home)
+        let mlx = found[found.len() - 1].clone()
+        // (its own list's models aren't downloaded there)
+        assert mlx.id == "mlx" && mlx.models.len() == 1 && mlx.error.len > 0
+        assert mlx.models[0].value == "mlx-own" && mlx.models[0].id == "${w.home}/mine/Own" && mlx.models[0].provider_name == "MLX"
+        script("${w.home}/bin/pi", "#!/bin/sh\n")?
+        assert pi_installed(w.vars, w.home) && !pi_installed(Map.new(), "/nowhere")
+        assert mlx_base_url(w.vars) == "http://127.0.0.1:48151/v1"
+        assert mlx_token_bytes(w.config_of("${w.home}/mine/Own")) == .Some(32)
+    }
+}
+
+test "the chats on local models, as they're given" {
+    let all = local_chats("[{\"session\":\"s\",\"title\":\"T\",\"model\":\"ollama/a\",\"tokens\":12,\"pid\":7},{\"session\":\"r\",\"model\":\"mlx-a\",\"tokens\":null}]")
+    assert all.len() == 2 && all[0].tokens == .Some(12) && all[0].pid == 7 && all[1].tokens is .None && all[1].title is .None
+    assert local_chats("no").len() == 0
+}

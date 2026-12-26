@@ -1,0 +1,32 @@
+/// The words a window shows, and where: what goes with a picture of it.
+namespace views
+
+fn words_seen(sc: ui.Scene<Msg>) -> Vec<client.Seen> {
+    let shown = sc.slab.shown
+    let decl = sc.slab.v.decl
+    let size = sc.vp()
+    let all = ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }
+    let out: Vec<client.Seen> = []
+    let rows = std.num.min<u64>(shown.id.len(), decl.len())
+    let p: u64 = 0
+    for i in 0..rows {
+        let seen = in_sight(shown.presented[i], shown.clip[i], all)
+        let there = shown.alpha[i] > 0.0 && seen.w > 0.0 && seen.h > 0.0
+        if there && decl.text_len[i] > 0 && (shown.kind[i] is .Text || shown.kind[i] is .Button) && decl.font[i].face != look.ICONS {
+            let at = decl.text_at[i].to_u64()
+            let r = shown.presented[i]
+            out.push(client.Seen { x: r.x, y: r.y, w: r.w, h: r.h, text: std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + decl.text_len[i].to_u64()]) })
+        }
+        while p < decl.paint_texts.len() && decl.paint_texts[p].node.to_u64() == i {
+            let t = decl.paint_texts[p]
+            p += 1
+            if !there || t.face == look.ICONS { continue }
+            let r = ui.Rect { x: shown.presented[i].x + t.x + t.shift_x, y: shown.presented[i].y + t.y + t.shift_y, w: t.w, h: t.h }
+            let s = cut(r, seen)
+            if s.w <= 0.0 || s.h <= 0.0 { continue }
+            let at = t.byte_off.to_u64()
+            out.push(client.Seen { x: r.x, y: r.y, w: r.w, h: r.h, text: std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + t.byte_len.to_u64()]) })
+        }
+    }
+    out
+}

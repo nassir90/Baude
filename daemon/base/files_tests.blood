@@ -1,0 +1,11 @@
+namespace daemon
+
+test "a path a full disk refused is said once, till it's written again" {
+    provide { Native } {
+        assert Native.refused(c("/made/up/chats.json").view_of(), 1) == 1
+        assert Native.refused(c("/made/up/chats.json").view_of(), 1) == 0
+        assert Native.refused(c("/made/up/tasks.json").view_of(), 1) == 1
+        assert Native.refused(c("/made/up/chats.json").view_of(), 0) == 0
+        assert Native.refused(c("/made/up/chats.json").view_of(), 1) == 1
+    }
+}

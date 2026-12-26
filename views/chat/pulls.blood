@@ -1,0 +1,109 @@
+/// Pull requests named in a chat: where each stands, asked of the chat's host, and the bare #12s that are its own repository's.
+namespace views.chat
+
+/// How long a repository's pull requests are gone by as they were read (the host reads GitHub no more often).
+const PULLS_FRESH: u64 = 120000000000
+
+/// A repository's pull requests as they were last read, by any host. `asked`: when, on the app's clock.
+struct Pulls { repo: str, asked: u64, all: Vec<wire.PullInfo> = [] }
+
+/// The repository a host's folder is a checkout of: "" for none, or not known yet.
+struct Repo { host: str, folder: str, asked: u64, repo: str = "" }
+
+/// Asks after what's in sight: the repositories linked to, and with a #12 about, the chat's folder's own.
+fn pulls_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) {
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    if chat == "" || !s.app.there(host) { return }
+    let (named, bare): (Vec<str>, bool) = ([], false)
+    {
+        let c = s.seats[i].chat
+        let n = c.page.row_at(1.0) ?? 0
+        while n < c.page.rows.len() && c.page.top_of(n) < c.page.h * 1.5 {
+            for p in c.page.rows[n].parts {
+                if p.prose.live { continue }
+                for k in p.prose.links { if kit.text.pull_of(k.url) is .Some((repo, _)) && !named.any(|r| r == repo) { named.push(repo) } }
+                bare = bare || numbered(p.prose.src)
+            }
+            n += 1
+        }
+    }
+    if named.len() == 0 && !bare { return }
+    let (folder, _) = folder_of(s, host, chat)
+    if folder == "" { return }
+    if bare {
+        if s.areas.chat.checkouts.find_index(|o| o.host == host && o.folder == folder) is .Some(k) {
+            if s.areas.chat.checkouts[k].asked + PULLS_FRESH <= t_ns { s.areas.chat.checkouts[k].asked = t_ns; ask_pulls(mut s, at, host, folder, "") }
+        } else {
+            s.areas.chat.checkouts.push(Repo { host: host.clone(), folder: folder.clone(), asked: t_ns })
+            ask_pulls(mut s, at, host, folder, "")
+        }
+    }
+    for repo in named {
+        let k = pulls_at(mut s, repo)
+        if s.areas.chat.pulls[k].asked > 0 && s.areas.chat.pulls[k].asked + PULLS_FRESH > t_ns { continue }
+        s.areas.chat.pulls[k].asked = std.num.max<u64>(t_ns, 1)
+        ask_pulls(mut s, at, host, folder, repo)
+    }
+    // (a chat opened after they were read)
+    if s.seats[i].chat.pulled != s.areas.chat.pulls_turn { tag_pulls(mut s, i) }
+}
+
+fn pulls_at(mut s: views.Model, repo: str) -> u64 {
+    let low = std.text.lower(repo)
+    if s.areas.chat.pulls.find_index(|p| p.repo == low) is .Some(k) { return k }
+    s.areas.chat.pulls.push(Pulls { repo: move low, asked: 0 })
+    s.areas.chat.pulls.len() - 1
+}
+
+/// Whether `said` may name a pull request without a link.
+fn numbered(said: str) -> bool {
+    for i in 1..said.len { if said.byte(i - 1) == 35 && said.byte(i) >= 48 && said.byte(i) <= 57 { return true } }
+    false
+}
+
+fn ask_pulls(mut s: views.Model, at: views.At, host: str, folder: str, repo: str) {
+    let _ = s.app.ask(host, .Chat, at.tag("pulls ${repo} ${folder}"), wire.Git { what: .Pulls, cwd: .Some(folder.clone()), repo: if repo == "" { .None } else { .Some(repo.clone()) } }.write())
+}
+
+/// A host said them. What it couldn't read (no gh there, or signed out) stays as it was.
+fn pulls_came(mut s: views.Model, what: str, r: client.Reply) {
+    if r.error != "" { return }
+    let cut = std.text.find_sub_in(what, 0, what.len, " ") ?? what.len
+    let (asked, folder) = (what[0..cut].clone(), what[std.num.min<u64>(cut + 1, what.len)..what.len].clone())
+    let c = std.json.Cursor.new(r.body)
+    if client.node_at(c, "error") is .Some(_) && client.text_at(c, "error") != "" { return }
+    let d = wire.GitReply.read(c)
+    let repo = if d.repo != "" { d.repo.clone() } else { asked.clone() }
+    if asked == "" { for k in 0..s.areas.chat.checkouts.len() { if s.areas.chat.checkouts[k].host == r.host && s.areas.chat.checkouts[k].folder == folder { s.areas.chat.checkouts[k].repo = d.repo.clone() } } }
+    if repo == "" || client.node_at(c, "prs") is .None { return }
+    let k = pulls_at(mut s, repo)
+    s.areas.chat.pulls[k].asked = std.num.max<u64>(s.areas.chat.pulls[k].asked, 1)
+    s.areas.chat.pulls[k].all = move d.prs
+    s.areas.chat.pulls_turn += 1
+    for i in 0..s.seats.len() { if s.seats[i].chat.on && s.seats[i].chat.chat != "" { tag_pulls(mut s, i) } }
+}
+
+/// What's known of them given to that transcript's words: the rows that name one are read again.
+fn tag_pulls(mut s: views.Model, i: u64) {
+    s.seats[i].chat.pulled = s.areas.chat.pulls_turn
+    let c = s.look.c
+    for p in s.areas.chat.pulls {
+        for x in p.all {
+            let color = match x.state { "open" => c.git_pr_open, "draft" => c.git_pr_draft, "changes" => c.git_pr_changes, "merged" => c.git_pr_merged, "closed" => c.git_pr_closed, _ => c.accent_color }
+            s.seats[i].chat.names.pills.insert(kit.text.pull_key(p.repo, "${x.number}"), kit.text.Pill { color, struck: x.state == "closed" })
+        }
+    }
+    let (folder, _) = folder_of(s, s.seats[i].chat.host, s.seats[i].chat.chat)
+    if s.areas.chat.checkouts.find_index(|o| o.host == s.seats[i].chat.host && o.folder == folder) is .Some(k) {
+        let repo = s.areas.chat.checkouts[k].repo.clone()
+        if repo != "" {
+            let q = pulls_at(mut s, repo)
+            for x in s.areas.chat.pulls[q].all { s.seats[i].chat.names.links.insert("#${x.number}", "https://github.com/${repo}/pull/${x.number}") }
+        }
+    }
+    s.seats[i].chat.names.rev += 1
+    for n in 0..s.seats[i].chat.page.rows.len() {
+        if s.seats[i].chat.page.rows[n].parts.any(|p| numbered(p.prose.src) || p.prose.src.contains("/pull/")) { s.seats[i].chat.page.changed(n) }
+    }
+    s.touch(.Chat)
+}

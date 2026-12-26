@@ -1,0 +1,210 @@
+/// How an agent's commands are contained as it's launched, what it's kept from, and what's said of it.
+namespace daemon.chats
+
+/// A profile's most characters, and how many a host keeps.
+const PROFILE_CHARS: u64 = 40
+const PROFILES_MAX: u64 = 64
+
+/// Under the home folder: what's in them makes somebody Host Write here, or somebody else elsewhere.
+const SECRETS: [str; 18] = [
+    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".config/gcloud", ".config/gh", ".config/baude", ".netrc", ".git-credentials",
+    ".local/share/keyrings", "Library/Keychains", ".codex/auth.json", ".claude/.credentials.json", ".claude.json", ".pi/agent/auth.json", ".gemini",
+]
+/// Where the programs' own settings are.
+const SETTINGS: [str; 6] = [".claude", ".codex", ".config", "Library/LaunchAgents", ".local/bin", "bin"]
+/// What a host keeps in its folder, whether it's written yet or not.
+const KEPT_THERE: [str; 9] = ["access.json", "access-log.jsonl", "operators.json", "operator-key", "operator-invites.json", "agent-profiles.json", "links.json", "sessions", "senders"]
+/// What Claude Code may have in its own environment that its commands aren't given: its sign-in, and the way to its other chats.
+const SIGN_INS: [str; 6] = [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_MESSAGING_SOCKET",
+]
+/// What git and the programs run by themselves later, outside any sandbox.
+const RUN_LATER: [str; 7] = [".git/config", ".git/config.worktree", ".git/hooks", ".mcp.json", ".claude", ".vscode", ".idea"]
+/// What programs need of an environment to run.
+const PLAIN: [str; 17] = [
+    "HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME",
+]
+
+/// The program with a sandbox that a chat's agent runs on, by its name; "" for none. (A model of another host's has its tools
+/// here, run by Baude itself with nothing round them.)
+fn sandboxed_by(m: Meta) -> str {
+    if local_claude(m.model) { return "Claude Code" }
+    if program(m.model) == "codex" { "Codex" } else { "" }
+}
+
+/// The containment to launch a chat's agent with, or why it can't be: its program has no sandbox, or its folder would let its
+/// files out of one. Worked out again at every launch: whoever started it may do less here by then.
+pub fn launch(h: daemon.Host, c: Chat) -> Sandbox needs { daemon.Here } fails { No } {
+    let sandbox = policy_of(h, c.meta).sandbox
+    if sandbox == .None { return .None }
+    let by = sandboxed_by(c.meta)
+    if by == "" { fail No { text: words.access.no_sandbox_program(c.meta.model.clone() ?? "") } }
+    // (Codex's keeps what's written in its folder, but reads the whole disk: this host's keys, and so its rights)
+    if by == "Codex" && starter_level(h, c.meta) != .HostWrite { fail No { text: words.access.reads_keys(by) } }
+    if !c.holds { fail No { text: words.access.not_in_home() } }
+    sandbox
+}
+
+/// The folders nothing contained may read or write, and nobody below Host Write is given files of.
+pub fn secret_folders(dir: str, home: str) -> Vec<str> needs { daemon.Starting } {
+    let out = [daemon.real(dir), daemon.real(daemon.join(daemon.xdg("XDG_STATE_HOME", ".local/state"), "baude")), daemon.real(daemon.runtime_dir())]
+    for s in SECRETS { out.push(daemon.real("$home/$s")) }
+    out
+}
+
+/// Whether a path is in one of those.
+pub fn secret(dir: str, home: str, path: str) -> bool needs { daemon.Starting } {
+    let at = daemon.real(daemon.expand(path))
+    secret_folders(dir, home).any(|f| daemon.under(at, f))
+}
+
+/// Whether a contained agent may work in a folder: not the home folder or one above it, nor where the programs' own settings
+/// and Baude's are (files changed there are run, or read, outside any sandbox).
+pub fn holds_agent(dir: str, home: str, folder: str) -> bool needs { daemon.Starting } {
+    if !folder.starts_with("/") { return false }
+    let at = daemon.real(folder)
+    if daemon.under(daemon.real(home), at) { return false }
+    for s in SETTINGS { if daemon.under(at, daemon.real("$home/$s")) { return false } }
+    for s in secret_folders(dir, home) { if daemon.under(at, s) || daemon.under(s, at) { return false } }
+    true
+}
+
+/// All there is in `top` but the way down to `own`, and what a host keeps there.
+fn beside_own(top: str, own: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in KEPT_THERE { out.push("$top/$name") }
+    let at = daemon.parent(own)
+    while daemon.under(at, top) {
+        for e in try { std.sys.Fs.list(at)? } catch { _ => [] } {
+            let path = "$at/${e.name}"
+            if !daemon.under(own, path) && !out.any(|o| o == path) { out.push(path) }
+        }
+        if at == top { break }
+        at = daemon.parent(at)
+    }
+    out
+}
+
+/// What a contained agent is kept from. `own`: a Bot's memory folder, in the host's own: everything beside it on the way there
+/// is kept from it instead.
+pub fn kept_from(dir: str, home: str, own: str) -> Vec<str> needs { daemon.Starting } {
+    let secrets: Vec<str> = []
+    let its = if own == "" { "" } else { daemon.real(own) }
+    for s in secret_folders(dir, home) {
+        if its != "" && daemon.under(its, s) { for x in beside_own(s, its) { if !secrets.any(|o| o == x) { secrets.push(x.clone()) } } }
+        else { secrets.push(s.clone()) }
+    }
+    secrets
+}
+
+/// Claude Code's settings for a contained agent (--settings, and no others: a project's own can't undo them). Its sandbox
+/// holds the commands it runs; its own file tools go by its permissions, so what it may not read or change is said to both.
+/// Without failIfUnavailable it would run with none, and say nothing. `secrets`: `kept_from`.
+pub fn claude_settings(secrets: Vec<str>, sandbox: Sandbox, cwd: str) -> str {
+    let deny: Vec<str> = []
+    for s in secrets { for tool in ["Read", "Edit"] { deny.push("$tool(/$s)"); deny.push("$tool(/$s/**)") } }
+    let no_write: Vec<str> = []
+    if sandbox == .ReadOnly {
+        for tool in ["Edit", "Write", "NotebookEdit"] { deny.push(tool.clone()) }
+        no_write.push(cwd.clone())
+    } else { for p in RUN_LATER { no_write.push("$cwd/$p") } }
+    // (its own file tools ask before they change some of these: whoever started it isn't who may say yes)
+    for p in no_write { deny.push("Edit(/$p)"); deny.push("Edit(/$p/**)") }
+    for s in secrets { no_write.push(s.clone()) }
+    let signs = std.text.join(["{\"name\":\"$n\",\"mode\":\"deny\"}" for n in SIGN_INS], ",")
+    let box = daemon.Fields.new()
+    box.flag("enabled", true); box.flag("failIfUnavailable", true); box.flag("allowUnsandboxedCommands", false); box.raw("excludedCommands", "[]")
+    box.raw("filesystem", "{\"denyRead\":${daemon.quoted_all(secrets)},\"denyWrite\":${daemon.quoted_all(no_write)}}")
+    box.raw("network", "{\"allowUnixSockets\":[],\"allowAllUnixSockets\":false}")
+    box.raw("credentials", "{\"envVars\":[$signs]}")
+    "{\"sandbox\":${box.finish()},\"permissions\":{\"deny\":${daemon.quoted_all(deny)},\"blockWritesOutsideWorkingDirectories\":true}}"
+}
+
+/// What a contained agent has of the host's environment: what programs need to run, and nothing that signs in.
+pub fn plain_env(vars: Map<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for k in vars.keys_view() { if PLAIN.any(|p| p == k) || k.starts_with("LC_") { out.push((k.clone(), vars.get(k) ?? "")) } }
+    out
+}
+
+/// What the agent that runs was started with, as it's said of it (not what the next would be).
+pub fn sandbox_json(h: daemon.Host, c: Chat) -> str {
+    let by = sandboxed_by(c.meta)
+    let f = daemon.Fields.new()
+    let Some(a) = c.agent else {
+        f.raw("on", "null"); f.raw("by", if by == "" { "null" } else { daemon.quoted(by) }); f.text("why", words.access.sandbox_unknown())
+        return f.finish()
+    }
+    if a.sandbox == .None { f.flag("on", false); f.raw("by", "null"); f.text("why", words.access.sandbox_off(h.name)) }
+    else { f.flag("on", true); f.raw("by", if by == "" { "null" } else { daemon.quoted(by) }); f.text("why", words.access.sandbox_on(by)) }
+    f.finish()
+}
+
+// Asked for
+
+fn built_in() -> Vec<(str, Policy)> {
+    [(words.access.profile_unrestricted(), Policy {}), (words.access.profile_workspace(), WORKSPACE), (words.access.profile_read_only(), READ_ONLY)]
+}
+
+fn profile_json(name: str, p: Policy, built: str) -> str { "{\"name\":${daemon.quoted(name)},\"policy\":${p.write()}$built}" }
+
+/// agent_profiles: the host's, and one of its own set or removed.
+priv fn on_profiles(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let had = h.chats.profiles.clone()
+    let set = daemon.node_at(m.at(), "set")
+    let gone = daemon.text_at(m.at(), "remove")
+    if set is .Some(x) {
+        let name = daemon.tidy(daemon.text_at(x, "name"), PROFILE_CHARS)
+        if name == "" || built_in().any(|p| p.0 == name) { h.fail(who, words.access.bad_profile()); return }
+        let p = Policy.read(daemon.raw_at(x, "policy"))
+        if h.chats.profiles.find_index(|o| o.0 == name) is .Some(at) { h.chats.profiles[at] = (name, p) }
+        else if h.chats.profiles.len() >= PROFILES_MAX { h.fail(who, words.access.many_profiles()); return }
+        else { h.chats.profiles.push((name, p)) }
+    }
+    if gone != "" {
+        for i in h.chats.each() {
+            if (h.chats.all[i].meta.agent_profile.clone() ?? "") == gone { h.chats.profiles = had; h.fail(who, words.access.profile_used()); return }
+        }
+        h.chats.profiles.retain(|p| p.0 != gone)
+    }
+    if set is .Some(_) || gone != "" {
+        let made = daemon.pretty("[${std.text.join([profile_json(p.0, p.1, "") for p in h.chats.profiles], ",")}]")
+        let from = h.disk.asked
+        let _ = h.must_put(.Whole { path: "${h.dir}/agent-profiles.json", bytes: std.bytes.of_str(made).view_of().to_vec(), mode: 0, strict: true }, daemon.refusal(not_on_disk(h)))
+        else_undo(mut h, from, .Profiles { had })
+        h.changed()
+    }
+    let shown: Vec<str> = []
+    for p in built_in() { shown.push(profile_json(p.0, p.1, ",\"built_in\":true")) }
+    for p in h.chats.profiles { shown.push(profile_json(p.0, p.1, ",\"built_in\":false")) }
+    h.reply_line(who, "{\"op\":\"agent_profiles\",\"profiles\":[${std.text.join(shown, ",")}]}")
+}
+
+/// agent_policy_set: a chat's own policy, its profile's, or none. Its agent has it from its next launch.
+priv fn on_policy(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let name = daemon.some_text(m.at(), "profile")
+    if name is .Some(n) { if profile(h, n) is .None { h.fail(who, words.access.no_profile()); return } }
+    let (was, had) = (h.chats.all[i].meta.agent_profile.clone(), h.chats.all[i].meta.policy.clone())
+    let own = daemon.raw_at(m.at(), "policy")
+    h.chats.all[i].meta.policy = if own == "" { "" } else { Policy.read(own).write() }
+    h.chats.all[i].meta.agent_profile = if own == "" { name } else { .None }
+    let no = try { let _ = launch(h, h.chats.all[i])?; "" } catch { No { text, .. } => text }
+    if no != "" {
+        h.chats.all[i].meta.agent_profile = was
+        h.chats.all[i].meta.policy = had
+        h.fail(who, no)
+        return
+    }
+    must_save(mut h, id, not_on_disk(h), .Some(.Held { id: id.clone(), profile: was, policy: had }))
+    h.chats.all[i].tools_changed = h.chats.all[i].agent is .Some(_)
+    h.changed()
+    let f = daemon.Fields.op("agent_policy_set")
+    f.text("session", id)
+    f.opt_text("profile", h.chats.all[i].meta.agent_profile)
+    f.raw("policy", policy_of(h, h.chats.all[i].meta).write())
+    f.raw("sandbox", sandbox_json(h, h.chats.all[i]))
+    h.reply_line(who, f.finish())
+}

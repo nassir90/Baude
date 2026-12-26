@@ -1,0 +1,10 @@
+/// A terminal: the screen a program writes to, and what's typed, picked, copied and pasted there. Knows nothing of Baude, nor how it's drawn (../termview).
+Package {
+    name: "term"
+    caps: []
+    test_caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

@@ -1,0 +1,113 @@
+/// What a Bot's terminal tools read and type here (client-core/src/terminal/{link,keys}.rs): the screen and the lines over it as text, where a line's answer
+/// begins, and keys by their names.
+namespace term
+
+/// The most lines read at once, the screen's and those over it.
+const READ_MOST: u64 = 2000
+
+/// A screen as it's read: its text, and where the cursor is on it, both from 1.
+pub struct Screenful { pub text: str, pub row: u64, pub col: u64, pub above: u64, pub more: u64 }
+
+/// Rows are counted from the first it ever had, so one stays the same row as the screen scrolls: the first that's still kept, the screen's first, and the end.
+pub fn Term.kept(t: Term) -> (u64, u64, u64) { let first = t.gone(); let top = first + t.t.scrollback_len(); (first, top, top + t.t.rows()) }
+
+/// A row's text, by that count.
+pub fn Term.line(t: Term, row: u64) -> str {
+    let (first, _, end) = t.kept()
+    if row < first || row >= end { return "" }
+    let (n, back) = (row - first, t.t.scrollback_len())
+    if n < back { return t.t.scrollback_row_text(n).trim_end() }
+    let up = if t.t.is_alt_screen() { 0 } else { t.t.viewport_offset() }
+    // (what's shown may be scrolled up over it, and a row's text is of what's shown)
+    if up == 0 { return t.t.row_text(n - back).trim_end() }
+    let all = vt.format_terminal_plain(t.t, 0).split("\n")
+    if n - back < all.len() { all[n - back].trim_end() } else { "" }
+}
+
+pub fn Term.lines(t: Term, from: u64, to: u64) -> Vec<str> { [t.line(i) for i in from..std.num.max<u64>(from, to)] }
+
+fn Term.at(t: Term) -> (u64, u64) { let c = t.t.cursor(); (c.col, t.kept().1 + c.row) }
+
+/// What's on its screen, that many lines before it too.
+pub fn Term.screenful(t: Term, above: u64) -> Screenful {
+    let (first, top, end) = t.kept()
+    let over = std.num.min<u64>(std.num.min<u64>(above, READ_MOST - std.num.min<u64>(end - top, READ_MOST)), top - first)
+    let (col, row) = t.at()
+    let lines = t.lines(top - over, end)
+    while lines.len() > over + 1 && lines[lines.len() - 1] == "" && row - (top - over) < lines.len() - 1 { lines.truncate(lines.len() - 1) }
+    Screenful { text: std.text.join(lines, "\n"), row: row - top + 1, col: col + 1, above: over, more: top - first - over }
+}
+
+/// The last 20 of the lines kept that have each of those words, whatever their case.
+pub fn Term.matching(t: Term, words: str) -> Vec<str> {
+    let (first, _, end) = t.kept()
+    let found = [l.clone() for l in t.lines(std.num.max<u64>(first, if end > READ_MOST { end - READ_MOST } else { 0 }), end) if has_words(l, words)]
+    let skip = if found.len() > 20 { found.len() - 20 } else { 0 }
+    [found[i].clone() for i in skip..found.len()]
+}
+
+pub fn has_words(text: str, words: str) -> bool {
+    let low = std.text.lower(text)
+    !std.text.split_whitespace(std.text.lower(words)).any(|w| !low.contains(w))
+}
+
+/// The row a line typed now, then Enter, has its answer from: the one after its echo. None for several lines.
+pub fn Term.answer_row(t: Term, text: str) -> Option<u64> {
+    let one = std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n")
+    if one.ends_with("\n") { one = one[0..one.len - 1].clone() }
+    if one.contains("\n") { return .None }
+    let (col, row) = t.at()
+    .Some(row + (col + std.text.char_count(one)) / std.num.max<u64>(t.t.cols(), 1) + 1)
+}
+
+/// Its text from that row on.
+pub fn Term.since(t: Term, row: u64) -> str {
+    let (first, _, end) = t.kept()
+    std.text.join(t.lines(std.num.max<u64>(std.num.max<u64>(first, row), if end > READ_MOST { end - READ_MOST } else { 0 }), end), "\n")
+}
+
+/// What's typed for a Bot, a new line as Enter: not the person's own typing.
+pub fn Term.type_for(mut t: Term, text: str, enter: bool) {
+    let out = std.text.replace(std.text.replace(text, "\r\n", "\r"), "\n", "\r")
+    if enter { out.push("\r") }
+    t.touched = false
+    t.send(std.bytes.of_str(out))
+}
+
+pub struct NoKey { pub why: str }
+
+const NAMED: [(str, str); 29] = [("enter", "\r"), ("return", "\r"), ("tab", "\t"), ("escape", "\x1b"), ("esc", "\x1b"), ("backspace", "\x7f"), ("delete", "\x1b[3~"), ("up", "\x1b[A"), ("down", "\x1b[B"), ("right", "\x1b[C"),
+    ("left", "\x1b[D"), ("home", "\x1b[H"), ("end", "\x1b[F"), ("pageup", "\x1b[5~"), ("pagedown", "\x1b[6~"), ("insert", "\x1b[2~"), ("space", " "), ("f1", "\x1bOP"), ("f2", "\x1bOQ"), ("f3", "\x1bOR"), ("f4", "\x1bOS"),
+    ("f5", "\x1b[15~"), ("f6", "\x1b[17~"), ("f7", "\x1b[18~"), ("f8", "\x1b[19~"), ("f9", "\x1b[20~"), ("f10", "\x1b[21~"), ("f11", "\x1b[23~"), ("f12", "\x1b[24~")]
+
+/// "Enter", "Up", "ctrl+c", "alt+b", "shift+tab", a character: what the program gets.
+pub fn key_bytes(name: str) -> str fails { NoKey } {
+    let parts = [p.clone() for p in std.text.split(name, "+")]
+    let base = parts[parts.len() - 1].clone()
+    if base == "" { fail NoKey { why: "no key in \"${name}\"" } }
+    let (shift, alt, ctrl) = (false, false, false)
+    for i in 0..parts.len() - 1 { match std.text.lower(parts[i]) { "shift" => shift = true, "alt" | "meta" | "option" => alt = true, "ctrl" | "control" => ctrl = true, _ => {} } }
+    let low = std.text.lower(base)
+    let found = ""
+    for k in NAMED { if k.0 == low { found = k.1.clone() } }
+    // (a key said by an escape, with one of these held: xterm's number for them in it)
+    let held: i32 = (if shift { 1i32 } else { 0i32 }) + (if alt { 2i32 } else { 0i32 }) + (if ctrl { 4i32 } else { 0i32 })
+    if held > 0 && low != "tab" && found != "" { let with = modified(found, 1 + held); if with != "" { return with } }
+    let out = if found != "" { if shift && low == "tab" { "\x1b[Z" } else { found.clone() } } else if std.text.char_count(base) == 1 { if shift { std.text.upper(base) } else { base.clone() } } else {
+        fail NoKey { why: "no key \"${base}\" (Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, PageDown, F1–F12, a character)" }
+    }
+    if ctrl {
+        if out.len != 1 { fail NoKey { why: "ctrl+${base} isn't a key a terminal is sent" } }
+        let b = std.text.upper(out).byte(0)
+        if b >= 64 && b <= 95 { let c = ""; c.push_byte(b & 0x1f); out = c } else if b == '?' { out = "\x7f" } else if b == ' ' || b == '2' { let c = ""; c.push_byte(0); out = c }
+    }
+    if alt { "\x1b${out}" } else { move out }
+}
+
+/// "\x1b[A" with Ctrl: "\x1b[1;5A". "" for a key that's not said so.
+priv fn modified(bytes: str, m: i32) -> str {
+    if bytes.starts_with("\x1bO") { return "\x1b[1;${m}${bytes[2..bytes.len]}" }
+    if !bytes.starts_with("\x1b[") { return "" }
+    let rest = bytes[2..bytes.len].clone()
+    if rest.ends_with("~") { "\x1b[${rest[0..rest.len - 1]};${m}~" } else { "\x1b[1;${m}${rest}" }
+}

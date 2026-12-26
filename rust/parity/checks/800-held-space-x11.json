@@ -1,9 +1,0 @@
-{
- "id": "800-held-space-x11",
- "rows": [],
- "feature": "Space held in the chat's box does under X11 what it does elsewhere",
- "check": "Given Linux under X11, the desktop's key repeat on, the chat's box empty and focused: when Space is held for 0.3 s and let go, then dictation starts; held for a second, then a call is offered while it's held; held for 1.7 s, then the voice settings are. No spaces are left in the box. While dictating, Space held sends once. Two quick taps are two spaces. When another window is gone to with Space down, and Space tapped in the box within a second of coming back, then that tap is a space of its own: it is typed, or, while dictating, sends nothing.",
- "gtk": "",
- "gpui": "by hand, or keys sent by XTEST to a focused window under Xvfb",
- "tests": "a_key_going_again_is_held_till_its_let_go"
-}

@@ -1,0 +1,182 @@
+/// A row drawn: everything flat on it first, then its words, then what's pressed, turning or typed in over them.
+namespace views.chat
+
+/// The part a theme dresses a cell's own box as.
+priv fn part_of(k: Kind) -> Option<look.Part> {
+    match k { .Said | .From | .Sending | .Queued | .Held | .Answer | .Told => .Some(.Bubble), .Card | .Ask | .Session | .Login => .Some(.Tool), .Post => .Some(.Ask), _ => .None }
+}
+
+fn paint(s: views.Model, at: views.At, seat: Seat, i: u64, mut v: ui.View<views.Msg>) {
+    let n = seat.page.rows[i].sort.to_u64()
+    if n >= seat.cells.len() { return }
+    if part_of(seat.cells[n].kind) is .Some(p) {
+        if p == .Bubble && s.areas.chat.said is .Some(q) { painted(s, at, seat, i, n, q, mut v); return }
+        if p == .Tool && s.areas.chat.tool is .Some(q) { painted(s, at, seat, i, n, q, mut v); return }
+    }
+    painted(s, at, seat, i, n, s.areas.chat.look, mut v)
+}
+
+/// `l`: the look of what it stands on (see `lay`).
+priv fn painted(s: views.Model, at: views.At, seat: Seat, i: u64, n: u64, l: look.Look, mut v: ui.View<views.Msg>) {
+    let c = seat.cells[n]
+    let key = c.key
+    if c.kind is .Post {
+        // (a plain card, as a message from another chat is; what's in it is the Inbox's)
+        if views.inbox.on_paper(s, client.Item.of(seat.host, c.post)) {}
+        else if kit.grounded(l, .Ask) { if l.worn(.Ask) is .Some(d) { let _ = kit.flat(mut v, d.rest, c.box, l.c.view_bg_color, l.card()) } }
+        else { let _ = v.paint_rect(ui.PaintRect { at: c.box, fill: solid(l, tint(l, 0.08)), radius: l.card() }) }
+        views.inbox.ask_draw(s, at, client.Item.of(seat.host, c.post), seat.page, i, c.box.x, c.box.w, mut v)
+        return
+    }
+    // What the row's own things stand on: colours are mixed with it here, as a browser would.
+    let ground = s.areas.chat.look.c.view_bg_color
+    let part: Option<look.Part> = if l.skin.on { part_of(c.kind) } else { .None }
+    let worn = if part is .Some(p) { kit.grounded(l, p) } else { false }
+    let top = seat.page.top_of(i)
+    for b in c.bits {
+        if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 {
+            if b.at == c.box && worn { if part is .Some(p) { if l.worn(p) is .Some(d) { ground = d.rest.on(ground) } } }
+            else if b.at == c.box && b.fill.a > 0.0 { ground = look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) }
+            continue
+        }
+        match b.what {
+            .Box => {
+                if b.at == c.box && worn { if part is .Some(p) { if l.worn(p) is .Some(d) { ground = kit.flat(mut v, d.rest, b.at, ground, l.card(b.radius)) } }; continue }
+                let fill = if b.fill.a > 0.0 { look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) } else { ui.Color.clear() }
+                let edged = b.border.a > 0.0
+                let _ = v.paint_rect(ui.PaintRect { at: b.at, fill, radius: if b.radius >= 8.0 { l.card(b.radius) } else { b.radius }, border_w: if edged { 1.0 } else { 0.0 }, border_color: look.mix(ground, b.border.with_alpha(1.0), b.border.a) })
+                if b.at == c.box && b.fill.a > 0.0 { ground = fill }
+            }
+            .Words => write(mut v, l, b, b.at, look.mix(ground, b.color.with_alpha(1.0), b.color.a))
+            _ => {}
+        }
+    }
+    for k in 0..seat.page.rows[i].parts.len() { seat.page.part(mut v, l, i, k) }
+    written(s, at, seat, i, l, ground, mut v)
+    // (a finger's over nothing: what it tapped)
+    let over = if l.touch { seat.tapped == key } else { seat.page.under_pointer() is .Some(r) && r == i }
+    for k in 0..c.bits.len() {
+        let b = c.bits[k]
+        if top + b.at.y > seat.page.h || top + b.at.y + b.at.h < 0.0 { continue }
+        match b.what {
+            .Button => {
+                // (one that's only there under the pointer comes and goes by degrees, and is pressed only while it's meant to be there)
+                let there = if !b.shy { 1.0 } else { v.spring("shy ${k}", if over { 1.0 } else { 0.0 }, COMES) }
+                if there > 0.01 { press(s, mut v, l, at, key, k, b, ground, (b.act is .Fold | .Input) && c.open || b.act is .Output && c.open_out, there, !b.shy || over) }
+            }
+            .Face => place(mut v, k, b.at) { mut v => if b.color.a > 0.0 { kit.person(l, s.kit, mut v, "face", b.text, b.color, b.at.w, b.tip) } else { kit.face(l, s.kit, mut v, "face", b.text, b.at.w, b.tip) } }
+            .Spin => place(mut v, k, b.at) { mut v => if !kit.working_mark(l, s.kit, mut v, "turning", b.at.w / l.icons, s.now()) { kit.spinner(l, s.kit, mut v, "turning", b.at.w / l.icons, look.mix(ground, b.color.with_alpha(1.0), b.color.a)) } }
+            .Picture => if b.act is .Picture(m) {
+                if m < c.shows.len() && c.shows[m].path != "" { place(mut v, k, b.at) { mut v => tile(s, mut v, l, at, c.shows[m], seat.host, b, key, m, ground) } }
+                else if m < c.shows.len() {
+                    place(mut v, k, b.at) { mut v => picture(s, mut v, l, at, c.shows[m].key, b.at.w, b.at.h, b.radius, c.shows.len() == 1 && c.kind is .Card | .Pictures | .Sending | .Queued, ground, look.mix(ground, b.border.with_alpha(1.0), b.border.a), c.shows[m].name, .Some((key, m))) }
+                }
+            }
+            .Field => if b.act is .Code {
+                place(mut v, 100000, b.at) { mut v =>
+                    let style = v.style(ui.Style {
+                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(if seat.code == "" { look.mix(ground, l.c.view_fg_color, 0.55) } else { l.c.view_fg_color }), radius: b.radius, border_w: 1.0
+                        border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a)), pad: ui.Insets.xy(8.0, (b.at.h - l.line(BODY)) / 2.0)
+                    })
+                    v.field("own", b.tip, seat.code, ui.FieldSpec { h: .Fixed(b.at.h), font: .Some(l.font(BODY)), style }, { move t => .In(at, .Chat(.Coded(move t))) })
+                    v.on_key(.Enter, ui.Mods {}, .In(at, .Chat(.Do(key, .CodeGo))))
+                }
+            } else if b.act is .Other { question } {
+                place(mut v, 100000 + question, b.at) { mut v =>
+                    let style = v.style(ui.Style {
+                        bg: .Some(look.mix(ground, b.fill.with_alpha(1.0), b.fill.a)), color: .Some(l.c.view_fg_color), radius: b.radius, border_w: 1.0
+                        border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a))
+                    })
+                    v.stack("around", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h), style }) { mut v =>
+                        if own_at(seat, key, question) is .Some(n) { seat.owns[n].e.draw(mut v, l, "own", words.asks.own_answer(), { move e => .In(at, .Chat(.Own(key, question, move e))) }) }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// An open summary's heading, held at the top while what's under it is read: shut from there, its mark's at the top again.
+fn held_up(s: views.Model, at: views.At, seat: Seat, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.areas.chat.look
+    let .Some(i) = seat.page.row_at(0.0) else { return }
+    let n = seat.page.rows[i].sort.to_u64()
+    if n >= seat.cells.len() { return }
+    let c = seat.cells[n]
+    if !(c.kind is .Compaction) || !c.open || c.about == "" { return }
+    let .Some(k) = c.bits.find_index(|b| b.what is .Button && b.act is .Fold) else { return }
+    let head = c.bits[k].at
+    let top = seat.page.top_of(i)
+    let h = head.h + 8.0
+    // Its own is in sight still, or it's all but gone.
+    if top + head.y >= 0.0 || top + seat.page.rows[i].h < h { return }
+    let (left, wide) = column(w, seat.around)
+    let key = c.key
+    v.stack("held-up", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, wide, h), fill: l.c.view_bg_color })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, h - 1.0, wide, 1.0), fill: solid(l, l.c.borders) })
+        for b in c.bits { if b.what is .Words && b.at.y + b.at.h / 2.0 >= head.y && b.at.y + b.at.h / 2.0 < head.y + head.h { write(mut v, l, b, ui.Rect { y: b.at.y - head.y + 4.0, ..b.at }, solid(l, b.color)) } }
+        place(mut v, 0, ui.Rect.new(left, 4.0, head.w, head.h)) { mut v =>
+            v.stack("button", ui.Box { w: .Fixed(head.w), h: .Fixed(head.h) }) { mut v =>
+                v.on_click(.In(at, .Chat(.Do(key, .FoldUp))))
+                v.describe(ui.EXPANDED, c.about)
+                if c.hint != "" { kit.tip(l, s.kit, mut v, c.hint) }
+            }
+        }
+    }
+}
+
+/// Words on one line, in the middle of `r`'s height as prose's lines are.
+fn write(mut v: ui.View<views.Msg>, l: look.Look, b: Bit, r: ui.Rect, color: ui.Color) {
+    let h = std.f32.ceil(b.size * l.text * 1.5)
+    let _ = v.paint_text(b.text, ui.PaintText { at: ui.Rect.new(r.x, r.y + (r.h - h) / 2.0, r.w + 2.0, h), color, font: l.font(b.size, b.face) })
+}
+
+/// How far down the window the first ask in sight starts: notices stand over it, never on its buttons.
+pub fn ask_top(s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> Option<f32> {
+    let c = s.seats[s.seat(at)].chat
+    let rows = rows_in(c, at).child("page").child("rows")
+    for x in c.cells { if (x.ask != 0 || x.kind is .Post && c.around.posts.any(|p| p.live)) && w.rect_of(rows.index(x.key)) is .Some(r) && r.h > 0.0 { return .Some(r.y) } }
+    .None
+}
+
+/// The words written under a question's Other, for `s.focus`.
+fn field_id(s: views.Model, at: views.At, key: u64, question: u64) -> ui.Id { rows_in(s.seats[s.seat(at)].chat, at).child("page").child("rows").index(key).child("bit").index(100000 + question).child("around").child("own") }
+
+/// A box of its own at a place of the row.
+@inline
+fn place(mut v: ui.View<views.Msg>, k: u64, at: ui.Rect, body: |mut ui.View<views.Msg>| -> ()) {
+    v.stack_at("bit", k, ui.Box { w: .Fixed(at.x + at.w), h: .Fixed(at.y + at.h), pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v => body(mut v) }
+}
+
+const COMES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.15, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.15, bounce: 0.0 } }
+
+fn press(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, key: u64, k: u64, b: Bit, ground: ui.Color, open: bool, there: f32 = 1.0, takes: bool = true) {
+    let hover = b.hover
+    // (nothing typed for Continue to send yet)
+    let off = b.off || b.act is .CodeGo && s.seats[s.seat(at)].chat.code.trim() == ""
+    // One with no words of its own is over what it's for, and lets it through.
+    let bare = b.text == ""
+    let fill = if b.fill.a > 0.0 { look.mix(ground, b.fill.with_alpha(1.0), b.fill.a) } else { ui.Color.clear() }
+    let over = if hover.a <= 0.0 { fill } else if bare { kit.glaze_on(l, ground, hover.with_alpha(1.0), hover.a) } else { look.mix(ground, hover.with_alpha(1.0), hover.a) }
+    let ink = look.mix(ground, b.color.with_alpha(1.0), b.color.a)
+    place(mut v, k, b.at) { mut v =>
+        let box = v.style(ui.Style { bg: .Some(fill), hover_bg: .Some(if off { fill } else { over }), radius: if b.radius > 0.0 && b.radius < 12.0 { l.control(b.radius) } else { b.radius }, border_w: if b.border.a > 0.0 { 1.0 } else { 0.0 }, border: .Some(look.mix(ground, b.border.with_alpha(1.0), b.border.a)), opacity: if off { kit.faded(l, 0.5) } else { there }, caret_ink: if off { kit.shape(.Default) } else { .None } })
+        v.stack("button", ui.Box { w: .Fixed(b.at.w), h: .Fixed(b.at.h), style: box }) { mut v =>
+            // (one that isn't lit takes its press too: what was just done may have lit it, with this not drawn since. `press_on` goes by how things are)
+            if takes { v.on_click(.In(at, .Chat(.Do(key, b.act)))) }
+            if !bare {
+                let w = l.wide(b.text, b.size, b.face)
+                let r = ui.Rect.new((b.at.w - w) / 2.0, 0.0, w, b.at.h)
+                write(mut v, l, b, r, ink)
+            }
+            let name = if b.face == look.ICONS || bare { b.tip.clone() } else { b.text.clone() }
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, name)
+            if b.tip != "" && !bare { kit.tip(l, s.kit, mut v, b.tip) } else if b.hint != "" { kit.tip(l, s.kit, mut v, b.hint) }
+            if off { kit.unlit(mut v, name) }
+        }
+        // (what a node hears itself is said once it's closed)
+        if b.act is .Circumvent && !b.off { kit.opens(s.kit, mut v, views.menu(at, .Chat, HAND, "${key}"), .Button) }
+    }
+}

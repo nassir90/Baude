@@ -1,0 +1,41 @@
+/// Signing in to a server, where the app has no host of its own: the phone's, whose fields the platform draws and edits. (The web page has a form of its own,
+/// for its password managers.)
+namespace views
+
+const FORM: f32 = 320.0
+const BOX_H: f32 = 44.0
+const FIELD_TEXT: f32 = 16.0
+
+priv fn form() -> ui.Id { ui.key("page").child("sign").child("form") }
+pub fn server_id() -> ui.Id { form().child("server") }
+pub fn name_id() -> ui.Id { form().child("name") }
+pub fn password_id() -> ui.Id { form().child("password") }
+
+fn sign_in_page(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    v.row("page", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(l.c.window_bg_color) }), pad: s.edges }) { mut v =>
+        if (s.app.signed is .Out | .Busy) && !s.own_sign_in { v.col("sign", ui.Box { h: .Fill, gap: 12.0, justify: .Center, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+            kit.text(l, mut v, "title", "Baude", 22.0, kit.ink(l), look.SANS_BOLD)
+            v.col("form", ui.Box { max_w: FORM, gap: 10.0 }) { mut v =>
+                field(s, mut v, "server", "Server address", s.server)
+                field(s, mut v, "name", "Name", s.name)
+                field(s, mut v, "password", "Password", "•".repeat(s.password.len))
+                v.on_key(.Enter, ui.Mods {}, .SignIn)
+                let busy = s.app.signed is .Busy
+                kit.button(l, s.kit, mut v, "go", kit.Button { label: if busy { words.server.signing_in() } else { "Sign in" }, kind: .Suggested, busy }, .SignIn)
+                // (Baude's own Android app has no server: hosts are reached by ssh, with the key on This phone)
+                if s.app.phone.here && !busy { kit.button(l, s.kit, mut v, "apart", kit.Button { label: words.this_phone.title() }, .Apart) }
+                if s.app.sign_error != "" { kit.para(l, mut v, "wrong", s.app.sign_error, kit.TEXT, l.c.error_color, FORM) }
+            }
+        } }
+    }
+}
+
+priv fn field(s: Model, mut v: ui.View<Msg>, key: str, name: str, value: str) {
+    let l = s.look
+    let box = v.style(ui.Style {
+        bg: .Some(l.c.dialog_bg_color), color: .Some(if value == "" { kit.dim(l) } else { kit.ink(l) }), radius: 8.0, border_w: 1.0, border: .Some(kit.solid(l, l.c.rule))
+        pad: ui.Insets.xy(12.0, 11.0)
+    })
+    v.platform_field(key, name, value, s.selection, s.revision, false, ui.FieldSpec { h: .Fixed(BOX_H), font: .Some(ui.Font.sized(FIELD_TEXT, ui.FACE_REGULAR)), style: box })
+}

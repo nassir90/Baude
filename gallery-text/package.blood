@@ -1,0 +1,12 @@
+/// Text and the page on their own, to look at and to drive in tests.
+Package {
+    name: "gallery-text"
+    entry: "prosewindow.main"
+    caps: [.Env, .Clock, .Stdio, .Fs]
+    deps: [
+        Dep { name: "look", source: .Path { path: "../look" } },
+        Dep { name: "kit", source: .Path { path: "../kit" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+}

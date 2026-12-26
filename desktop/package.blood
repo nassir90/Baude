@@ -1,0 +1,34 @@
+/// Baude for the Mac and for Linux: talks to the host on this computer over its socket, and to the rest of the mesh through it.
+/// What Blood has no way to do itself is in native/, in Objective-C, and in linux/, in C.
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Random]
+    deps: [
+        Dep { name: "client", source: .Path { path: "../client" } },
+        Dep { name: "views", source: .Path { path: "../views" } },
+        Dep { name: "look", source: .Path { path: "../look" } },
+        Dep { name: "kit", source: .Path { path: "../kit" } },
+        Dep { name: "words", source: .Path { path: "../words" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["getuid", "getpid", "usleep", "native_*"]
+        macos: Link {
+            c_sources: ["native/core.m", "native/before.m", "native/link.m", "native/app.m", "native/more.m", "native/film.m", "native/pages.m", "native/picture.m", "native/web.m", "native/fetch.m", "native/ime.m", "native/notes.m", "native/speech.m", "native/card.m", "native/models.m", "native/opus.m", "native/side.m", "native/saved.m", "native/update.m", "native/quits.m", "native/terms.m", "native/logo.m", "native/sign_ins.m", "native/route.m", "native/bots.m", "native/lent.m", "native/scene.m", "native/folders.m"]
+            libs: ["sqlite3"]
+            include_dirs: ["native"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Foundation", "CoreServices", "QuartzCore", "WebKit", "UserNotifications", "AVFoundation", "CoreMedia", "CoreVideo", "AudioToolbox", "CoreText", "ImageIO", "Network", "UniformTypeIdentifiers", "Security", "QuickLookThumbnailing", "Metal", "IOSurface", "Accelerate"]
+        }
+        // (libfontconfig and libdbus are there wherever Blood's own window is; what reads pictures is looked for when it's wanted)
+        linux: Link {
+            c_sources: ["linux/core.c", "linux/text.c", "linux/link.c", "linux/desk.c", "linux/window.c", "linux/picture.c", "linux/fonts.c", "linux/apps.c", "linux/clip.c", "linux/clip_wl.c", "linux/icon.c", "linux/fetch.c", "linux/saved.c", "linux/proof.c", "linux/links.c", "linux/notes.c", "linux/sound.c", "linux/speech.c", "linux/update.c", "linux/hash.c", "linux/fell.c", "linux/folders.c"]
+            include_dirs: ["linux"]
+            c_flags: ["-std=c23", "-I/usr/include/dbus-1.0", "-I/usr/lib/dbus-1.0/include", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include"]
+            // (the window's own, which `ui` would ask for by itself but for tools/linux-cc.sh's -U__ELF__; wgpu_native is what it draws with, tools/linux_wgpu.sh: inside the program)
+            libs: ["dbus-1", "fontconfig", "freetype", "harfbuzz", "wayland-client", "xkbcommon", "xcb", "xcb-randr", "wgpu_native", "z", "m"]
+        }
+    }
+}

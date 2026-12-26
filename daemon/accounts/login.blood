@@ -1,0 +1,336 @@
+/// A chat's sign-in, kept by the host and told every head attached to it: needed when its agent says so, signing in while
+/// one is run for it, then signed in or failed. And what a sign-in's program says, read.
+namespace daemon.accounts
+
+@derive(Copy, Eq)
+pub enum LoginState { Needed, SigningIn, SignedIn, Failed }
+
+pub fn LoginState.text(s: LoginState) -> str {
+    match s { .Needed => "needed", .SigningIn => "signing_in", .SignedIn => "signed_in", .Failed => "failed" }
+}
+
+@derive(Eq)
+pub struct Login {
+    pub state: LoginState
+    pub expired: bool = false
+    pub reason: Option<str> = .None
+    pub who: Option<str> = .None
+    /// The turn that said it's needed.
+    pub turn: Option<u64> = .None
+}
+
+/// As it's sent. Whose it is goes only to those that may read subscriptions (`named`).
+pub fn Login.write(l: Login, named: bool) -> str {
+    let f = daemon.Fields.new()
+    f.text("state", l.state.text())
+    f.flag("expired", l.expired)
+    f.opt_text("reason", l.reason)
+    f.opt_text("who", if named { l.who } else { .None })
+    if l.turn is .Some(n) { f.int("turn", n.to_i64()) }
+    f.finish()
+}
+
+@derive(Copy, Eq)
+pub enum SignKind { Login, Accounts, Token }
+
+/// A sign-in running for a chat: what kind, and on which connection.
+@derive(Copy, Eq)
+pub struct Signing { pub kind: SignKind, pub conn: u64 }
+
+pub struct ChatLogin {
+    pub login: Option<Login> = .None
+    /// What it was as the first sign-in began: what it goes back to if that's given up.
+    priv before: Option<Login> = .None
+    priv signing: Vec<Signing> = []
+    priv turns: u64 = 0
+    /// Whether this turn has said it's needed already.
+    priv heard: bool = false
+}
+
+/// What it was before, signing in again now.
+priv fn signing_in(before: Option<Login>) -> Login {
+    if before is .Some(b) { Login { state: .SigningIn, expired: b.expired, reason: b.reason.clone(), turn: b.turn } } else { Login { state: .SigningIn } }
+}
+
+/// The sign-in as it is now; whether that's news.
+priv fn ChatLogin.now(mut c: ChatLogin, move to: Option<Login>) -> bool {
+    if c.login == to { return false }
+    c.login = move to
+    true
+}
+
+/// As a head attaching is told it: one that finished isn't news.
+pub fn ChatLogin.attached(c: ChatLogin) -> Option<Login> {
+    if c.login is .Some(l) && l.state is .SignedIn { .None } else { c.login }
+}
+
+/// A sign-in began for the chat. Whether its heads are to be told.
+pub fn ChatLogin.began(mut c: ChatLogin, key: Signing) -> bool {
+    if c.signing.len() == 0 {
+        c.before = if c.login is .Some(l) && !(l.state is .SigningIn) { .Some(l.clone()) } else { .None }
+    }
+    if !c.signing.contains(key) { c.signing.push(key) }
+    let to = signing_in(c.before)
+    c.now(.Some(move to))
+}
+
+/// A sign-in is over: signed in (`who` as), failed (`why`), or given up (neither). Whether its heads are to be told.
+pub fn ChatLogin.ended(mut c: ChatLogin, key: Signing, who: Option<str>, why: Option<str>, signed_in: bool) -> bool {
+    // (another still runs: how this one ended is said, though the state's the same)
+    let again = c.signing.contains(key) && c.signing.len() > 1
+    c.signing.retain { s => s != key }
+    if signed_in {
+        let to: Option<Login> = .Some(Login { state: .SignedIn, who: who.clone() })
+        c.before = to.clone()
+        return c.now(move to) || again
+    }
+    if c.signing.len() > 0 {
+        let done = if c.before is .Some(b) { b.state is .SignedIn } else { false }
+        let to: Option<Login> = if done { c.before.clone() } else { .Some(signing_in(c.before)) }
+        return c.now(move to) || again
+    }
+    let before = std.mem.take(mut c.before)
+    let to: Option<Login> = if why is .Some(w) { .Some(Login { state: .Failed, reason: .Some(w.clone()) }) } else { move before }
+    c.now(move to)
+}
+
+/// The chat's agent said signing in is needed (`error`). Whether its heads are to be told.
+pub fn ChatLogin.needed(mut c: ChatLogin, p: Patterns, error: str) -> bool {
+    if !c.heard { c.turns += 1; c.heard = true }
+    let why = first_sentence(error)
+    let to = Login { state: .Needed, expired: regex.is_match(p.expired, error), reason: if why == "" { .None } else { .Some(why) }, turn: .Some(c.turns) }
+    if c.signing.len() > 0 { c.before = .Some(move to); false } else { c.now(.Some(move to)) }
+}
+
+/// Whatever sign-in ran for it is given up: it's as it was before.
+pub fn ChatLogin.stopped(mut c: ChatLogin) {
+    if c.signing.len() == 0 { return }
+    c.signing.clear()
+    let before = std.mem.take(mut c.before)
+    let _ = c.now(move before)
+}
+
+/// Its account's been signed in to elsewhere. Whether its heads are to be told.
+pub fn ChatLogin.well(mut c: ChatLogin) -> bool {
+    if c.signing.len() > 0 { c.before = .None; return false }
+    c.now(.None)
+}
+
+/// A turn that ended; one that ended well says the sign-in's fine again.
+pub fn ChatLogin.turn_over(mut c: ChatLogin, well: bool) -> bool {
+    c.heard = false
+    if !well || c.signing.len() > 0 { return false }
+    c.before = .None
+    c.now(.None)
+}
+
+/// What's looked for in an agent's words, made once as the host starts.
+pub struct Patterns { priv needs_login: regex.Matcher, priv expired: regex.Matcher }
+
+const NEEDS_LOGIN: str = r#"(?i)Please run /login|\brun /login\b|claude (?:auth )?login|claude setup-token|Invalid API key|OAuth token (?:has )?(?:expired|revoked)|\b(?:not|n't) (?:logged|signed) in|authentication_(?:error|failed)|Failed to authenticate|API Error: 401\b|\b(?:login|sign-in|session|token|credentials?)\b[^.\n]{0,40}\b(?:expired|time limit|cannot be renewed|revoked)|\b(?:log|sign) in again"#
+
+pub fn Patterns.new() -> Patterns fails { regex.Refused } {
+    Patterns {
+        needs_login: regex.Matcher.compile(NEEDS_LOGIN, budget: .Runtime)?,
+        expired: regex.Matcher.compile(r#"(?i)\b(?:expired|time limit|cannot be renewed|can't be renewed)\b"#, budget: .Runtime)?,
+    }
+}
+
+pub fn Patterns.asks_login(p: Patterns, text: str) -> bool { text != "" && regex.is_match(p.needs_login, text) }
+
+/// The error of a message of claude's that signing in again would fix.
+pub fn Patterns.login_error(p: Patterns, m: std.json.Cursor) -> Option<str> {
+    let kind = daemon.text_at(m, "type")
+    if kind == "result" {
+        let said = daemon.text_at(m, "result")
+        return if daemon.flag_at(m, "is_error") && p.asks_login(said) { .Some(said) } else { .None }
+    }
+    if kind != "assistant" || daemon.some_text(m, "parent_tool_use_id") is .Some(_) { return .None }
+    let error = daemon.text_at(m, "error")
+    let auth = error == "authentication_failed"
+    let body = daemon.node_at(m, "message")
+    let synthetic = if body is .Some(b) { daemon.text_at(b, "model") == "<synthetic>" } else { false }
+    if !(auth || synthetic || daemon.truthy_at(m, "is_api_error_message") || daemon.truthy_at(m, "isApiErrorMessage")) { return .None }
+    let said = ""
+    if body is .Some(b) && daemon.field(b, "content") is .Some(content) && daemon.kind_of(content) is .Array {
+        let it = content
+        while daemon.next_of(mut it) is .Some(part) {
+            if daemon.text_at(part, "type") == "text" { said.push(daemon.text_at(part, "text")) }
+        }
+    }
+    let text = said.trim()
+    if !auth && !p.asks_login(text) { return .None }
+    .Some(if text == "" { error } else { text })
+}
+
+/// A sign-in error as its card says why: its first sentence, 200 letters at most.
+pub fn first_sentence(said: str) -> str {
+    let text = without_escapes(said).trim()
+    let end = text.len
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if (b == '.' || b == '!' || b == '?') && i + 1 < text.len && std.text.is_whitespace(text.decode_char(i + 1).c) { end = i + 1; break }
+    }
+    let (at, letters): (u64, u64) = (0, 0)
+    while at < end && letters < 200 { at += text.decode_char(at).len; letters += 1 }
+    text[0..at].clone()
+}
+
+/// What a terminal reads as colour, a title or a link, taken out.
+pub fn without_escapes(text: str) -> str {
+    let out = str.with_capacity(text.len)
+    let (from, i): (u64, u64) = (0, 0)
+    while i < text.len {
+        let end = if text.byte(i) == 27 { escape_end(text, i) } else { i }
+        if end == i { i += 1; continue }
+        out.push(text[from..i])
+        from = end
+        i = end
+    }
+    out.push(text[from..text.len])
+    out
+}
+
+/// Past the escape that starts at `at`, or `at` where none is whole.
+priv fn escape_end(text: str, at: u64) -> u64 {
+    if at + 1 >= text.len { return at }
+    let kind = text.byte(at + 1)
+    let i = at + 2
+    if kind == '[' {
+        while i < text.len {
+            let b = text.byte(i)
+            if std.text.is_ascii_alpha(b) { return i + 1 }
+            if !(std.text.is_ascii_digit(b) || b == ';' || b == '?') { return at }
+            i += 1
+        }
+        return at
+    }
+    if kind != ']' { return at }
+    while i < text.len {
+        let b = text.byte(i)
+        if b == 7 { return i + 1 }
+        if b == 27 { return if i + 1 < text.len && text.byte(i + 1) == '\\' { i + 2 } else { at } }
+        i += 1
+    }
+    at
+}
+
+/// Whose a signed-in claude is, as `claude auth status --json` says; `.None`: it isn't signed in.
+pub fn signed_in_as(status: str) -> Option<str> {
+    let c = daemon.cursor(status)
+    if !daemon.flag_at(c, "loggedIn") { return .None }
+    let who = daemon.some_text(c, "email") ?? daemon.some_text(c, "authMethod") ?? "your account"
+    let extra: Vec<str> = []
+    if daemon.some_text(c, "orgName") is .Some(t) { extra.push(t) }
+    if daemon.some_text(c, "subscriptionType") is .Some(t) { extra.push(t) }
+    .Some(if extra.len() == 0 { who } else { "${who} (${std.text.join(extra, " · ")})" })
+}
+
+/// Why a sign-in failed: the last line it said that's an error, else (`any`) the last it said, else `otherwise`.
+pub fn failure_of(said: Vec<str>, any: bool, otherwise: str) -> str {
+    let i = said.len()
+    while i > 0 {
+        i -= 1
+        let low = std.text.lower(said[i])
+        if low.starts_with("login failed") || low.starts_with("error") { return said[i].clone() }
+    }
+    if any && said.len() > 0 { said[said.len() - 1].clone() } else { otherwise.clone() }
+}
+
+/// What a codex login has said so far: the page to open, and the device's code.
+pub struct CodexPage {
+    pub device: bool
+    pub page: str = ""
+    pub code: str = ""
+    /// The port here its browser is sent back to; 0 for none.
+    pub port: u16 = 0
+    priv after_code: bool = false
+}
+
+/// A line of its output (without escapes, trimmed). Whether there's something new to tell.
+pub fn CodexPage.line(mut c: CodexPage, line: str) -> bool {
+    let news = false
+    let link: Option<str> = if c.page == "" { link_in(line) } else { .None }
+    if link is .Some(url) {
+        c.port = if c.device { 0 } else { callback_port(url) }
+        c.page = url
+        news = true
+    } else if c.device && c.code == "" && (is_device_code(line) || c.after_code && !line.contains(" ")) {
+        c.code = line.clone()
+        news = true
+    }
+    c.after_code = c.code == "" && std.text.lower(line).contains("code")
+    news && c.page != ""
+}
+
+priv fn link_in(line: str) -> Option<str> {
+    let from = std.text.find_sub_in(line, 0, line.len, "https://")?
+    let to = from
+    while to < line.len {
+        let d = line.decode_char(to)
+        if std.text.is_whitespace(d.c) { break }
+        to += d.len
+    }
+    if to == from + 8 { return .None }
+    while line.byte(to - 1) == '.' || line.byte(to - 1) == ',' || line.byte(to - 1) == ')' { to -= 1 }
+    .Some(line[from..to].clone())
+}
+
+/// AB12-CD34: groups of three or more capitals and digits, two at least.
+priv fn is_device_code(line: str) -> bool {
+    let (groups, run): (u64, u64) = (0, 0)
+    for i in 0..line.len {
+        let b = line.byte(i)
+        if b == '-' { if run < 3 { return false }; groups += 1; run = 0; continue }
+        if !(std.text.is_ascii_upper(b) || std.text.is_ascii_digit(b)) { return false }
+        run += 1
+    }
+    groups >= 1 && run >= 3
+}
+
+priv fn here(host: str) -> bool { host == "127.0.0.1" || host == "localhost" }
+
+/// The port of the address here that a browser sign-in's page sends the browser back to; 0 for none.
+pub fn callback_port(page: str) -> u16 {
+    let url = try { std.url.parse(page)? } catch { _ => return 0 }
+    let back = try { std.url.query_param(url.query ?? "", "redirect_uri")? } catch { _ => return 0 }
+    let to = try { std.url.parse(back)? } catch { _ => return 0 }
+    if here(to.host) { to.port ?? 0 } else { 0 }
+}
+
+/// The query of the address a browser ended on, if it's a sign-in's; "" otherwise.
+pub fn callback_query(address: str) -> str {
+    let url = try { std.url.parse(address.trim())? } catch { _ => return "" }
+    if url.path.ends_with("/auth/callback") { url.query ?? "" } else { "" }
+}
+
+/// Where a sign-in's own server sends the browser on, if that's itself: its path and query.
+pub fn own_redirect(location: str, port: u16) -> Option<str> {
+    let url = try { std.url.resolve("http://127.0.0.1:${port}/", location)? } catch { _ => return .None }
+    if location.contains("://") && !(here(url.host) && url.port == .Some(port)) { return .None }
+    .Some(if url.query is .Some(q) { "${url.path}?${q}" } else { url.path.clone() })
+}
+
+/// Whether a CODEX_HOME's auth.json is a ChatGPT sign-in.
+pub fn is_chatgpt(auth: str) -> bool {
+    let c = daemon.cursor(auth)
+    if daemon.opt_text(c, "auth_mode") is .Some(mode) && mode != "chatgpt" { return false }
+    if daemon.node_at(c, "tokens") is .Some(t) { daemon.text_at(t, "access_token") != "" } else { false }
+}
+
+/// Whether it's signed in with an API key: paid for by use, with no limits.
+pub fn is_key_auth(auth: str) -> bool {
+    let c = daemon.cursor(auth)
+    daemon.text_at(c, "auth_mode") == "apikey" || daemon.truthy_at(c, "OPENAI_API_KEY") && !daemon.truthy_at(c, "tokens")
+}
+
+/// Whose a ChatGPT sign-in is: the email its id token names.
+pub fn codex_who(auth: str) -> Option<str> {
+    let tokens = daemon.node_at(daemon.cursor(auth), "tokens")?
+    let parts = std.text.split(daemon.text_at(tokens, "id_token"), ".")
+    if parts.len() < 2 { return .None }
+    let body = std.text.trim_matches(parts[1], "=")
+    let bytes = try { std.enc.base64_decode_vec(body, .UrlNoPad)? } catch { _ => return .None }
+    let claims = try { std.text.from_utf8_slice(bytes.view_of())? } catch { _ => return .None }
+    daemon.some_text(daemon.cursor(claims), "email")
+}

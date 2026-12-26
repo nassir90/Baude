@@ -1,0 +1,244 @@
+/// Record's store on this machine as the host has it: its notebooks (records.json), the edits proposed to them (edits.json),
+/// a digest of each notebook that a Record elsewhere compares its own with. What Record keeps besides is written back as it was.
+namespace daemon.bots
+
+const BACKUP_EVERY_NS: i64 = 600_000_000_000
+const BACKUPS: u64 = 50
+
+/// One of Record's notebooks as it keeps it: its id, name and pages (none for one from before pages), and all it has (`raw`).
+pub struct RecordBook { pub id: str = "", pub name: str = "", pub pages: Option<std.BTreeMap<str, str>> = .None, pub raw: str = "{}" }
+
+/// `rest`: what records.json has besides its notebooks.
+pub struct Records { pub books: Vec<RecordBook> = [], pub rest: str = "{}" }
+
+/// A change to a notebook, as a Record sends it. A page's text is none for one taken away.
+pub struct BookChange {
+    pub id: str = ""
+    pub name: Option<str> = .None
+    pub pages: Vec<(str, Option<str>)> = []
+    pub was: Option<std.BTreeMap<str, str>> = .None
+    pub made: bool = false
+    pub dropped: bool = false
+    pub raw: str = ""
+}
+
+pub fn RecordBook.page_names(b: RecordBook) -> Vec<str> { if b.pages is .Some(p) { p.keys_cloned() } else { [] } }
+pub fn RecordBook.text(b: RecordBook, page: str) -> str { if b.pages is .Some(p) { p.get_cloned(page) ?? "" } else { "" } }
+
+pub fn RecordBook.read(c: std.json.Cursor) -> RecordBook {
+    let b = RecordBook { id: daemon.text_at(c, "id"), name: daemon.text_at(c, "name"), raw: daemon.raw_of(c) }
+    if daemon.field(c, "pages") is .Some(p) { if daemon.is_object(p) { b.pages = .Some(texts_by_name(p)) } }
+    b
+}
+
+/// An object's texts by name; one that isn't text is empty.
+fn texts_by_name(c: std.json.Cursor) -> std.BTreeMap<str, str> {
+    let out = std.BTreeMap.new<str, str>()
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) { out.insert(daemon.key_of(x), daemon.as_text(x.value) ?? "") }
+    out
+}
+
+fn RecordBook.written(b: RecordBook) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", b.id)
+    f.text("name", b.name)
+    if b.pages is .Some(p) {
+        let all = daemon.Fields.new()
+        for e in p.entries_cloned() { all.text(e.0, e.1) }
+        f.raw("pages", all.finish())
+    }
+    let it = daemon.cursor(b.raw)
+    while daemon.next_field(mut it) is .Some(x) { let k = daemon.key_of(x); if k != "id" && k != "name" && k != "pages" { f.raw(k, daemon.raw_of(x.value)) } }
+    f.finish()
+}
+
+pub fn BookChange.read(c: std.json.Cursor) -> BookChange {
+    let out = BookChange { id: daemon.text_at(c, "id"), name: daemon.opt_text(c, "name"), made: daemon.flag_at(c, "new"), dropped: daemon.flag_at(c, "drop"), raw: daemon.raw_of(c) }
+    if daemon.node_at(c, "was") is .Some(w) { out.was = .Some(texts_by_name(w)) }
+    if daemon.node_at(c, "pages") is .Some(p) {
+        // (in the order of their names, the last of two by one name)
+        let all = std.BTreeMap.new<str, Option<str>>()
+        let it = p
+        while daemon.next_field(mut it) is .Some(x) { all.insert(daemon.key_of(x), daemon.as_text(x.value)) }
+        for e in all.entries_cloned() { out.pages.push((e.0.clone(), e.1.clone())) }
+    }
+    out
+}
+
+// ---- its files
+
+pub fn read_records(dir: str) -> Records needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+    let text = try { text_in("${dir}/records.json")? } catch { e => fail wrong("records.json: ${e.text}") }
+    let .Some(all) = text else { return Records {} }
+    if !daemon.is_json(all) { fail wrong("records.json: it isn't JSON") }
+    let c = daemon.cursor(all)
+    if !daemon.is_object(c) { return Records {} }
+    let out = Records { rest: daemon.without_field(all, "records") }
+    let it = daemon.list_at(c, "records")
+    while daemon.next_of(mut it) is .Some(b) { if daemon.is_object(b) { out.books.push(RecordBook.read(b)) } }
+    out
+}
+
+fn books_written(books: Vec<RecordBook>) -> str { "[${std.text.join([b.written() for b in books], ",")}]" }
+
+fn save_records(dir: str, r: Records) needs { Files, std.sys.Clock } fails { daemon.Said } {
+    let path = "${dir}/records.json"
+    back_up(dir)
+    let f = daemon.Fields.new()
+    f.raw("records", books_written(r.books))
+    let it = daemon.cursor(r.rest)
+    while daemon.next_field(mut it) is .Some(x) { f.raw(daemon.key_of(x), daemon.raw_of(x.value)) }
+    if daemon.field(daemon.cursor(r.rest), "notes") is .None { f.text("notes", "markdown") }
+    let ok = try { daemon.write_whole(path, daemon.pretty(f.finish()), 0, false)? } catch { e => fail wrong("records.json: ${daemon.os_text(e, path)}") }
+    if !ok { fail wrong("the disk is full") }
+}
+
+/// records.json copied to backups/ first, as Record does: not twice in ten minutes, the oldest of fifty taken away.
+fn back_up(dir: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, daemon.Native } {
+    let path = "${dir}/records.json"
+    if !there(path) { return }
+    let folder = "${dir}/backups"
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let kept: Vec<str> = []
+        for e in std.sys.Fs.list(folder)? { if e.name.starts_with("records-") && e.name.ends_with(".json") { kept.push(e.name.clone()) } }
+        kept.sort()
+        let now = std.sys.Clock.wall()
+        if kept.len() > 0 { if now.ns - std.sys.Fs.stat("${folder}/${kept[kept.len() - 1]}")?.modified.ns < BACKUP_EVERY_NS { return } }
+        let at = std.time.format_civil(try { std.time.local(now)? } catch { _ => std.time.utc(now) }, "%Y%m%d-%H%M%S")
+        let _ = std.sys.Fs.copy_file(path, "${folder}/records-${at}.json")?
+        let many = kept.len() + 1
+        for i in 0..(if many > BACKUPS { many - BACKUPS } else { 0 }) { std.sys.Fs.remove("${folder}/${kept[i]}")? }
+    } catch { e => std.sys.Stdio.eprintln("notes: no backup of records.json: ${daemon.os_text(e, "")}") }
+}
+
+/// The edits proposed to the notebooks, those from before they were the host's taken in the first time.
+pub fn read_edits(dir: str, r: Records, now: f64) -> Vec<wire.Edit> needs { Files } fails { daemon.Said } {
+    let .Some(text) = text_in("${dir}/edits.json")? else {
+        let old = imported(r.books, r.rest, now)
+        write_edits(dir, old)?
+        return old
+    }
+    if !daemon.is_json(text) { fail wrong("edits.json isn't JSON") }
+    let out: Vec<wire.Edit> = []
+    let it = daemon.list_at(daemon.cursor(text), "edits")
+    while daemon.next_of(mut it) is .Some(x) {
+        let whole = !(["id", "notebook", "page", "old", "new"].any(|k| daemon.opt_text(x, k) is .None))
+        let e = wire.Edit.read(x)
+        if whole && !(e.status is .Unknown) { out.push(e) }
+    }
+    out
+}
+
+pub fn write_edits(dir: str, edits: Vec<wire.Edit>) needs { Files } fails { daemon.Said } {
+    save_page("${dir}/edits.json", daemon.pretty("{\"edits\":[${std.text.join([edit_json(e) for e in edits], ",")}]}"), 0)?
+}
+
+/// A file as it was last written, in a word: when, and how big.
+pub fn written_at(path: str) -> str needs { std.sys.Fs } { if stat_at(path) is .Some(s) { "${s.modified.ns}:${s.len}" } else { "" } }
+
+// ---- changes made to them
+
+/// Changes made to notebooks, in place: the ids done. A page changed both here and there keeps both changes; one taken
+/// away there that's changed here stays.
+pub fn apply_changes(mut books: Vec<RecordBook>, changes: Vec<BookChange>, now: f64) -> Vec<str> {
+    let done: Vec<str> = []
+    for c in changes {
+        let found = books.find_index(|b| b.id == c.id)
+        if c.dropped {
+            if found is .Some(i) { let _ = books.try_remove(i) }
+            done.push(c.id.clone())
+            continue
+        }
+        let at: u64 = 0
+        if found is .Some(i) { at = i } else {
+            if !c.made { continue }
+            let fresh = RecordBook { id: c.id.clone(), pages: .Some(std.BTreeMap.new<str, str>()), raw: "{\"created\":${daemon.num(now)},\"folders\":[],\"messages\":[]}" }
+            // (the newest first)
+            let all: Vec<RecordBook> = [fresh]
+            for b in books { all.push(b.clone()) }
+            books = move all
+        }
+        if c.name is .Some(name) { books[at].name = name.clone() }
+        let pages = if books[at].pages is .Some(p) { p.clone() } else { std.BTreeMap.new<str, str>() }
+        for p in c.pages {
+            let here = pages.get_cloned(p.0)
+            let base: Option<str> = if c.was is .Some(w) { w.get_cloned(p.0) } else { .None }
+            if p.1 is .Some(text) {
+                let from = base ?? ""
+                pages.insert(p.0.clone(), if here is .Some(x) { if x == from { text.clone() } else { client.merge3(from, x, text) } } else { text.clone() })
+            }
+            // (taken away there: kept if it's changed here since)
+            else if base is .None || here is .None || here == base { let _ = pages.remove(p.0) }
+        }
+        books[at].pages = .Some(move pages)
+        done.push(c.id.clone())
+    }
+    done
+}
+
+// ---- as another's Record is given them
+
+/// A notebook as it's said: its id, name and pages.
+pub fn book_said(id: str, name: str, pages: std.BTreeMap<str, str>) -> str {
+    let all = daemon.Fields.new()
+    for e in pages.entries_cloned() { all.text(e.0, e.1) }
+    let f = daemon.Fields.new()
+    f.text("id", id)
+    f.text("name", name)
+    f.raw("pages", all.finish())
+    f.finish()
+}
+
+pub fn RecordBook.said(b: RecordBook) -> str { book_said(b.id, b.name, if b.pages is .Some(p) { p.clone() } else { std.BTreeMap.new<str, str>() }) }
+
+/// JSON as Record hashes it: ", " and ": " between, keys in the order of their bytes, every text as it is but what must be escaped.
+fn spaced(id: str, name: str, pages: std.BTreeMap<str, str>) -> str {
+    let o = "{\"id\": "
+    quote_plain(mut o, id)
+    o.push(", \"name\": ")
+    quote_plain(mut o, name)
+    o.push(", \"pages\": {")
+    let first = true
+    for e in pages.entries_cloned() {
+        if !first { o.push(", ") }
+        first = false
+        quote_plain(mut o, e.0)
+        o.push(": ")
+        quote_plain(mut o, e.1)
+    }
+    o.push("}}")
+    o
+}
+
+fn quote_plain(mut o: str, text: str) {
+    o.push("\"")
+    let from: u64 = 0
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if b >= 32 && b != 34 && b != 92 { continue }
+        o.push(text[from..i])
+        from = i + 1
+        if b == 34 { o.push("\\\"") } else if b == 92 { o.push("\\\\") } else if b == 10 { o.push("\\n") } else if b == 13 { o.push("\\r") }
+        else if b == 9 { o.push("\\t") } else if b == 8 { o.push("\\b") } else if b == 12 { o.push("\\f") }
+        else { o.push("\\u00"); o.push(daemon.hex([b])) }
+    }
+    o.push(text[from..text.len])
+    o.push("\"")
+}
+
+fn hashed(text: str, most: u64) -> str { std.enc.hex_str(std.crypto.sha1(text))[0..most].clone() }
+
+/// A notebook as it's said, in a few characters.
+pub fn digest(id: str, name: str, pages: std.BTreeMap<str, str>) -> str { hashed(spaced(id, name, pages), 16) }
+pub fn RecordBook.digest(b: RecordBook) -> str { digest(b.id, b.name, if b.pages is .Some(p) { p.clone() } else { std.BTreeMap.new<str, str>() }) }
+
+/// All the notebooks here, in a word; "" with no store.
+pub fn records_stamp(dir: str) -> str needs { std.sys.Fs, daemon.Native } {
+    if !there("${dir}/records.json") { return "" }
+    let r = try { read_records(dir)? } catch { _ => return "" }
+    let all: Vec<str> = []
+    for b in r.books { if b.id != "" { all.push(spaced(b.id, b.name, if b.pages is .Some(p) { p.clone() } else { std.BTreeMap.new<str, str>() })) } }
+    hashed("{\"books\": [${std.text.join(all, ", ")}]}", 16)
+}

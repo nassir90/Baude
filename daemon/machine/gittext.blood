@@ -1,0 +1,416 @@
+/// What git and gh write, read: a log's records, a commit's card, the branches. No program's run here.
+namespace daemon.machine
+
+pub const LOG_FORMAT: str = "%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%ct%x1f%D%x1f%s%x1f%b%x1f"
+
+@derive(Eq) pub struct GitWho { pub name: str, pub email: str }
+
+pub struct Commit {
+    pub sha: str = ""
+    pub parents: Vec<str> = []
+    pub author: str = ""
+    pub email: str = ""
+    pub at: i64 = 0
+    pub refs: Vec<str> = []
+    pub subject: str = ""
+    pub ct: i64 = 0
+    pub title: str = ""
+    pub files: i64 = 0
+    pub added: i64 = 0
+    pub removed: i64 = 0
+    pub co: Vec<GitWho> = []
+}
+
+pub struct Branch {
+    /// What git's given for it.
+    pub rev: str = ""
+    /// None for a detached checkout's.
+    pub name: Option<str> = .None
+    pub sha: Option<str> = .None
+    pub upstream: Option<str> = .None
+    pub ahead: i64 = 0
+    pub behind: i64 = 0
+    pub gone: bool = false
+    pub worktree: Option<str> = .None
+    pub label: Option<str> = .None
+    pub remote: bool = false
+    pub touched: bool = false
+}
+
+pub fn int_of(text: str) -> i64 { daemon.parse_int(text) ?? 0 }
+
+/// The digits a text begins with.
+fn digits(t: str) -> str { t[0..digits_end(t, 0)].clone() }
+
+fn is_hex(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+
+/// How many of its bytes from `at` are a hash's.
+fn hex_run(t: str, at: u64) -> u64 {
+    let i = at
+    while i < t.len && is_hex(t.byte(i)) { i += 1 }
+    i - at
+}
+
+fn has_space(t: str) -> bool {
+    let i: u64 = 0
+    while i < t.len {
+        if space_at(t, i) { return true }
+        i += t.decode_char(i).len
+    }
+    false
+}
+
+fn is_trailer(line: str) -> bool {
+    let low = std.text.lower(line)
+    for who in ["co-authored", "signed-off", "reviewed", "tested", "acked", "reported", "suggested", "helped"] {
+        if low.starts_with("${who}-by: ") { return true }
+    }
+    false
+}
+
+/// What the log and a card call a commit: its subject, but a GitHub merge of a pull request by #n and its name.
+pub fn git_title(subject: str, body: str) -> str {
+    let start = "Merge pull request #"
+    if !subject.starts_with(start) { return subject.clone() }
+    let n = digits(subject[start.len..subject.len])
+    let rest = subject[start.len + n.len..subject.len].clone()
+    if n == "" || !rest.starts_with(" from ") || rest.len == 6 { return subject.clone() }
+    for line in daemon.splitlines(body) {
+        let name = tidied(line)
+        if name == "" { continue }
+        if is_trailer(name) { break }
+        return "#${n} ${name}"
+    }
+    // (from owner/branch: by the branch's name)
+    let from = rest[6..rest.len].clone()
+    let slash = byte_from(from, 0, '/')
+    if slash == 0 || slash + 1 >= from.len || has_space(from) { return subject.clone() }
+    "#${n} ${from[slash + 1..from.len]}"
+}
+
+/// The records of a log in LOG_FORMAT: each begins at an \x1e a hash and an \x1f follow.
+pub fn records(out: str) -> Vec<str> {
+    let starts: Vec<u64> = []
+    let i = byte_from(out, 0, 30)
+    while i < out.len {
+        let run = hex_run(out, i + 1)
+        if run >= 40 && run <= 64 && i + 1 + run < out.len && out.byte(i + 1 + run) == 31 { starts.push(i) }
+        i = byte_from(out, i + 1, 30)
+    }
+    let all: Vec<str> = []
+    for k in 0..starts.len() {
+        let end = if k + 1 < starts.len() { starts[k + 1] } else { out.len }
+        all.push(out[starts[k] + 1..end].clone())
+    }
+    all
+}
+
+pub fn refs_of(field: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in std.text.split(field, ",") {
+        let t = tidied(r)
+        if t != "" { out.push(t) }
+    }
+    out
+}
+
+/// Without the spaces and tabs round it.
+fn unpadded(t: str) -> str {
+    let from: u64 = 0
+    let to = t.len
+    while from < to && (t.byte(from) == ' ' || t.byte(from) == '\t') { from += 1 }
+    while to > from && (t.byte(to - 1) == ' ' || t.byte(to - 1) == '\t') { to -= 1 }
+    t[from..to].clone()
+}
+
+/// Who one line of a message says made it too.
+fn co_author(line: str) -> Option<GitWho> {
+    let key = "co-authored-by:"
+    let t = unpadded(if line.ends_with("\r") { line[0..line.len - 1] } else { line[0..line.len] })
+    if t.len < key.len || !std.text.is_char_boundary(t, key.len) || std.text.lower(t[0..key.len]) != key { return .None }
+    let rest = t[key.len..t.len].clone()
+    let open = byte_from(rest, 0, '<')
+    if open >= rest.len || !rest.ends_with(">") { return .None }
+    let email = rest[open + 1..rest.len - 1].clone()
+    if email == "" || email.contains("<") || email.contains(">") || has_space(email) { return .None }
+    let name = unpadded(rest[0..open])
+    if name.contains("\r") { return .None }
+    // (one without a name goes by their email)
+    .Some(GitWho { name: if name == "" { email.clone() } else { name }, email })
+}
+
+/// Who a commit's message says made it with its author (its Co-Authored-By lines), each once.
+pub fn co_authors(message: str, author: str) -> Vec<GitWho> {
+    let found: Vec<GitWho> = []
+    let me = std.text.lower(author)
+    for line in std.text.split(message, "\n") {
+        let .Some(who) = co_author(line) else { continue }
+        let low = std.text.lower(who.email)
+        if low == me || found.any(|w: GitWho| -> bool { std.text.lower(w.email) == low }) { continue }
+        found.push(who)
+    }
+    found
+}
+
+/// One record of a log, without what it changed.
+pub fn commit_of(record: str) -> Option<Commit> {
+    let f = std.text.split(record, "\x1f")
+    if f.len() < 10 { return .None }
+    .Some(Commit {
+        sha: f[0].clone(), parents: daemon.words_of(f[1]), author: f[2].clone(), email: f[3].clone(), at: int_of(f[4]), ct: int_of(f[5]),
+        refs: refs_of(f[6]), subject: f[7].clone(), title: git_title(f[7], f[8]), co: co_authors(f[8], f[3]),
+    })
+}
+
+/// ` 3 files changed, 10 insertions(+), 2 deletions(-)` as its three numbers.
+pub fn shortstat(said: str) -> (i64, i64, i64) {
+    let files: i64 = 0
+    let added: i64 = 0
+    let removed: i64 = 0
+    for part in std.text.split(said, ",") {
+        let w = daemon.words_of(part)
+        if w.len() < 2 { continue }
+        if w[1].starts_with("file") { files = int_of(w[0]) }
+        if w[1].starts_with("insertion") { added = int_of(w[0]) }
+        if w[1].starts_with("deletion") { removed = int_of(w[0]) }
+    }
+    (files, added, removed)
+}
+
+/// owner/name of the GitHub repository an address is of, if it's one.
+pub fn github_of(url: str) -> Option<str> {
+    let at: u64 = 0
+    while std.text.find_sub_in(url, at, url.len, "github.com") is .Some(i) {
+        at = i + 10
+        if at >= url.len || (url.byte(at) != ':' && url.byte(at) != '/') { continue }
+        let end = url.len
+        if end > at + 1 && url.byte(end - 1) == '/' { end -= 1 }
+        if end > at + 5 && url[end - 4..end] == ".git" && url.byte(end - 5) != '/' { end -= 4 }
+        let rest = url[at + 1..end].clone()
+        if repo_like(rest) { return .Some(rest) }
+    }
+    .None
+}
+
+/// owner/name: letters, digits, dots, dashes and underscores round one slash.
+pub fn repo_like(t: str) -> bool {
+    let slash = byte_from(t, 0, '/')
+    if slash == 0 || slash + 1 >= t.len { return false }
+    let i: u64 = 0
+    while i < t.len {
+        if i != slash && t.byte(i) != '.' && t.byte(i) != '-' && !wordy(t, i) { return false }
+        i += t.decode_char(i).len
+    }
+    true
+}
+
+pub fn sha_like(t: str) -> bool {
+    if t.len < 4 || t.len > 64 { return false }
+    for i in 0..t.len { if !std.text.is_ascii_hexdigit(t.byte(i)) { return false } }
+    true
+}
+
+/// Every branch, local and remote, most recently changed first, from one listing.
+pub struct Refs {
+    pub locals: Vec<Branch> = []
+    pub remotes: Vec<Branch> = []
+    /// Each one's short name and its full one, in order.
+    pub names: Vec<(str, str)> = []
+    /// The default branch (what origin/HEAD points at).
+    pub main: str = ""
+}
+
+pub const REFS_FORMAT: str = "--format=%(refname)%00%(refname:short)%00%(objectname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(worktreepath)%00%(symref:short)"
+const REMOTES_MOST: u64 = 300
+
+/// A branch as the list has it before it's placed: no upstream, nothing ahead or behind, no checkout.
+pub fn plain_branch(rev: str) -> Branch { Branch { rev: rev.clone(), name: .Some(rev.clone()), label: .Some(rev.clone()) } }
+
+fn counted(track: str, what: str) -> i64 {
+    let .Some(at) = std.text.find_sub_in(track, 0, track.len, what) else { return 0 }
+    int_of(digits(track[at + what.len..track.len]))
+}
+
+fn some_or_none(t: str) -> Option<str> { if t == "" { .None } else { .Some(t.clone()) } }
+
+/// A listing in REFS_FORMAT, the checkouts' paths as they're written there.
+pub fn refs_listed(listed: str) -> Refs {
+    let refs = Refs {}
+    for line in daemon.splitlines(listed) {
+        let p = std.text.split(line, "\x00")
+        if p.len() != 7 { continue }
+        if p[0] == "refs/remotes/origin/HEAD" { refs.main = p[6].clone() }
+        if p[0].starts_with("refs/heads/") {
+            let b = plain_branch(p[1])
+            b.sha = .Some(p[2].clone())
+            b.upstream = some_or_none(p[3])
+            b.ahead = counted(p[4], "ahead ")
+            b.behind = counted(p[4], "behind ")
+            b.gone = p[4].contains("gone")
+            b.worktree = some_or_none(p[5])
+            b.label = .None
+            refs.locals.push(move b)
+        } else if p[6] == "" && p[1].contains("/") {
+            if refs.remotes.len() < REMOTES_MOST {
+                let b = plain_branch(p[1])
+                b.sha = .Some(p[2].clone())
+                b.remote = true
+                refs.remotes.push(move b)
+            }
+        } else { continue }
+        refs.names.push((p[1].clone(), p[0].clone()))
+    }
+    refs
+}
+
+/// One of `git worktree list --porcelain`'s.
+pub struct Tree { pub path: str = "", pub sha: Option<str> = .None, pub branch: Option<str> = .None }
+
+pub fn worktrees(listing: str) -> Vec<Tree> {
+    let trees: Vec<Tree> = []
+    // (each begins with its path)
+    for line in daemon.splitlines(listing) {
+        if line.starts_with("worktree ") { trees.push(Tree { path: line[9..line.len].clone() }); continue }
+        if trees.len() == 0 { continue }
+        let i = trees.len() - 1
+        if line.starts_with("HEAD ") { trees[i].sha = .Some(line[5..line.len].clone()) }
+        else if line.starts_with("branch refs/heads/") { trees[i].branch = .Some(line[18..line.len].clone()) }
+        else if line.starts_with("branch ") { trees[i].branch = .Some(line[7..line.len].clone()) }
+    }
+    trees
+}
+
+/// The branches to choose from: every checkout (a detached one too), then the other local branches, newest first. The
+/// checkouts have their paths real.
+pub fn checkouts(trees: Vec<Tree>, branches: Vec<Branch>) -> Vec<Branch> {
+    let out: Vec<Branch> = []
+    for t in trees {
+        let here = daemon.base_name(t.path)
+        let name = t.branch ?? ""
+        let known: Option<u64> = if name == "" { .None } else { branches.find_index(|b: Branch| -> bool { (b.name ?? "") == name }) }
+        if known is .Some(i) {
+            let b = branches[i].clone()
+            b.worktree = .Some(t.path.clone())
+            b.label = .Some("${name} — ${here}")
+            out.push(move b)
+        } else if name == "" {
+            let sha = t.sha ?? ""
+            out.push(Branch {
+                rev: if sha == "" { "HEAD" } else { sha.clone() }, sha: t.sha.clone(), worktree: .Some(t.path.clone()),
+                label: .Some(words.git.detached_at(sha[0..std.num.min(sha.len, 7u64)], here)),
+            })
+        }
+    }
+    let shown = [(b.name ?? "").clone() for b in out]
+    for b in branches {
+        if shown.contains(b.name ?? "") { continue }
+        let more = b.clone()
+        more.label = b.name.clone()
+        out.push(move more)
+    }
+    out
+}
+
+/// The GitHub user a noreply email names.
+pub fn github_login(email: str) -> Option<str> {
+    let end = "@users.noreply.github.com"
+    if !email.ends_with(end) { return .None }
+    let who = email[0..email.len - end.len].clone()
+    let d = digits_end(who, 0)
+    if d > 0 && d < who.len && who.byte(d) == '+' { who = who[d + 1..who.len].clone() }
+    if who == "" { return .None }
+    for i in 0..who.len { if !std.text.is_ascii_alnum(who.byte(i)) && who.byte(i) != '-' { return .None } }
+    .Some(who)
+}
+
+/// A file a commit changed: lines added and removed, none for a binary file's.
+@derive(Eq) pub struct FileChange {
+    pub path: str
+    /// What it was called, if the commit renamed it.
+    pub was: Option<str> = .None
+    pub added: Option<i64> = .None
+    pub removed: Option<i64> = .None
+}
+
+/// git's part of a commit's card.
+pub struct Card {
+    pub sha: str
+    pub parents: Vec<str>
+    pub author: str
+    pub email: str
+    pub at: i64
+    pub committer: str
+    pub ct: i64
+    pub message: str
+    pub co: Vec<GitWho>
+    pub files: Vec<FileChange>
+    pub login: Option<str>
+}
+
+pub const CARD_FORMAT: str = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B%x00"
+
+fn all_digits(t: str) -> Option<i64> { if t != "" && digits_end(t, 0) == t.len { .Some(int_of(t)) } else { .None } }
+
+fn without_breaks(t: str) -> str {
+    let i: u64 = 0
+    while i < t.len && t.byte(i) == '\n' { i += 1 }
+    t[i..t.len].clone()
+}
+
+/// git's --numstat -z from `parts[from]`: "added TAB removed TAB path", or for one renamed no path there, its old one and
+/// its new one after it.
+pub fn numstat(parts: Vec<str>, from: u64) -> Vec<FileChange> {
+    let files: Vec<FileChange> = []
+    let i = from
+    while i < parts.len() {
+        let f = std.text.splitn(without_breaks(parts[i]), "\t", 3)
+        i += 1
+        if f.len() < 3 { continue }
+        let path = f[2].clone()
+        let was: Option<str> = .None
+        if path == "" {
+            if i + 1 >= parts.len() { break }
+            was = .Some(parts[i].clone())
+            path = parts[i + 1].clone()
+            i += 2
+        }
+        files.push(FileChange { path, was, added: all_digits(f[0]), removed: all_digits(f[1]) })
+    }
+    files
+}
+
+pub fn card_of(info: str) -> Option<Card> {
+    let f = std.text.split(info, "\x00")
+    if f.len() < 9 { return .None }
+    .Some(Card {
+        sha: f[0].clone(), parents: daemon.words_of(f[1]), author: f[2].clone(), email: f[3].clone(), at: int_of(f[4]), committer: f[5].clone(),
+        ct: int_of(f[6]), message: tidied(f[7]), co: co_authors(f[7], f[3]), files: numstat(f, 8), login: github_login(f[3]),
+    })
+}
+
+/// What `path` was called, of a commit's renames (`--name-status -z`: how alike they are, the old name, the new one).
+pub fn renamed_in(out: str, path: str) -> Option<str> {
+    let p = std.text.split(without_breaks(out), "\x00")
+    let i: u64 = 0
+    while i + 3 <= p.len() {
+        if p[i + 2] == path { return .Some(p[i + 1].clone()) }
+        i += 3
+    }
+    .None
+}
+
+/// The lines of the log Record and the side panel read: %H %P %an %ae %at %D %s, an \x1f between.
+pub fn log_lines(text: str) -> Vec<Commit> {
+    let out: Vec<Commit> = []
+    for line in daemon.splitlines(text) {
+        let p = std.text.split(line, "\x1f")
+        if p.len() != 7 { continue }
+        out.push(Commit {
+            sha: p[0].clone(), parents: daemon.words_of(p[1]), author: p[2].clone(), email: p[3].clone(), at: int_of(p[4]), refs: refs_of(p[5]), subject: p[6].clone(),
+        })
+    }
+    out
+}
+
+/// The revs asked for that are ones (a revision, a ^sha), never an option.
+pub fn valid_revs(revs: Vec<str>) -> Vec<str> { [r.clone() for r in revs if r != "" && !r.starts_with("-")] }

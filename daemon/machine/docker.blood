@@ -1,0 +1,296 @@
+/// Docker here, for the apps' Docker view: the contexts (docker's, and Colima's and Podman's sockets found besides), a
+/// page's table, an object as JSON or YAML, a log, a command run in a container, and a container, a Compose project, an
+/// image, a volume or a network acted on. The docker program does it all, given only the arguments made here.
+namespace daemon.machine
+
+const DOCKER_S: u64 = 30
+const DOCKER_LOG_TAIL: i64 = 1000
+const DOCKER_CONTEXTS_S: f64 = 30.0
+const EXEC_S: f64 = 60.0
+const EXEC_MOST_S: f64 = 600.0
+const EXEC_BYTES: u64 = 4_194_304
+
+const DOCKER_SECTIONS: str = "[{\"title\":\"Containers\",\"icon\":\"baude-kube-workloads-symbolic\",\"pages\":[{\"title\":\"Running\",\"key\":\"running\",\"what\":\"running containers\"},{\"title\":\"All\",\"key\":\"containers\",\"what\":\"containers\"}]},{\"title\":\"Images\",\"icon\":\"package-x-generic-symbolic\",\"pages\":[{\"title\":\"Images\",\"key\":\"images\",\"what\":\"images\"}]},{\"title\":\"Volumes\",\"icon\":\"baude-kube-storage-symbolic\",\"pages\":[{\"title\":\"Volumes\",\"key\":\"volumes\",\"what\":\"volumes\"}]},{\"title\":\"Networks\",\"icon\":\"baude-kube-network-symbolic\",\"pages\":[{\"title\":\"Networks\",\"key\":\"networks\",\"what\":\"networks\"}]},{\"title\":\"Compose Projects\",\"icon\":\"view-grid-symbolic\",\"pages\":[{\"title\":\"Compose Projects\",\"key\":\"compose\",\"what\":\"Compose projects\"}]}]"
+const DOCKER_PAGES: [str; 6] = ["compose", "containers", "images", "networks", "running", "volumes"]
+
+/// A context, and docker's arguments that reach it.
+pub struct DockerContext { name: str, current: bool = false, args: Vec<str> = [] }
+
+/// The contexts last read, and when.
+pub struct DockerKept { at: f64 = 0.0, contexts: Vec<DockerContext> = [] }
+
+pub fn DockerKept.merge(mut k: DockerKept, move other: DockerKept) { if other.at > k.at { k.at = other.at; k.contexts = other.contexts.clone() } }
+
+/// What went wrong running docker: as it's told, and what docker itself said.
+pub struct DockerError { text: str, said: str }
+
+fn docker_error(text: str) -> DockerError { DockerError { text: text.clone(), said: text.clone() } }
+
+/// Why a program can't be started, as the system says it; "" if it can.
+fn cant_run(exe: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    match unrunnable(exe) { "" => "", "Permission denied" => "Permission denied (os error 13): $exe", _ => "No such file or directory (os error 2): $exe" }
+}
+
+/// argv as Rust writes a list of strings, and how a program ended by its time is told.
+fn late_said(argv: Vec<str>, seconds: str) -> str { "command [${std.text.join([daemon.debug(a) for a in argv], ", ")}] timed out after $seconds seconds" }
+
+fn docker_argv(args: Vec<str>, more: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<str> = [docker_exe()]
+    for a in args { out.push(a.clone()) }
+    for a in more { out.push(a.clone()) }
+    out
+}
+
+fn docker_run(args: Vec<str>, more: Vec<str>, seconds: u64 = DOCKER_S) -> str needs { Runs, daemon.Native } fails { DockerError } {
+    let argv = docker_argv(args, more)
+    let said = cant_run(argv[0])
+    if said != "" { fail DockerError { text: "docker: $said", said } }
+    let ran = try { daemon.run(daemon.Run { argv: argv.clone(), seconds, limit: 67_108_864 })? } catch { e => { let said = daemon.os_text(e, argv[0]); fail DockerError { text: "docker: $said", said } } }
+    if ran.late { let said = late_said(argv, "$seconds"); fail DockerError { text: "docker: $said", said } }
+    if ran.code == 0 { return ran.text() }
+    let said = tidied(if ran.err.len() > 0 { ran.said() } else { ran.text() })
+    let whole = if said == "" { words.docker.exited("${ran.code}") } else { said }
+    fail DockerError { text: whole.clone(), said: whole }
+}
+
+/// What a program beside docker said, "" if it isn't here or couldn't be run.
+fn quietly(program: str, args: Vec<str>) -> str needs { Runs } {
+    let .Some(exe) = std.sys.which(program, .BinaryOnly) else { return "" }
+    let argv: Vec<str> = [exe]
+    for a in args { argv.push(a.clone()) }
+    try { let ran = daemon.run(daemon.Run { argv, seconds: 10 })?; if ran.late { "" } else { ran.text() } } catch { _ => "" }
+}
+
+/// Colima's running profiles' sockets, by the names Colima gives their contexts.
+fn colima_sockets(listed: str, folder: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for p in docker_objects(listed) ?? [] {
+        if std.text.lower(any_text(p, "status")) != "running" { continue }
+        let name = some_words(some_or_none(any_text(p, "name")), "default")
+        out.push((if name == "default" { "colima" } else { "colima-$name" }, "$folder/$name/docker.sock"))
+    }
+    out
+}
+
+fn podman_socket() -> str needs { Runs, daemon.Native } {
+    if std.sys.which("podman", .BinaryOnly) is .None { return "" }
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if run == "" { run = "/run/user/${daemon.Native.uid()}" }
+    let path = if std.os.macos() { tidied(quietly("podman", ["machine", "inspect", "--format", "{{.ConnectionInfo.PodmanSocket.Path}}"])) } else { "$run/podman/podman.sock" }
+    let first = daemon.splitlines(path)
+    if first.len() > 0 && first[0] != "" && exists(first[0]) { path } else { "" }
+}
+
+fn docker_contexts(mut k: DockerKept, fresh: bool) -> Vec<DockerContext> needs { Runs, daemon.Native } {
+    if !fresh && k.contexts.len() > 0 && daemon.now() - k.at < DOCKER_CONTEXTS_S { return k.contexts.clone() }
+    let out: Vec<DockerContext> = []
+    let have: Vec<str> = []
+    let listed = try { docker_run(["context", "ls", "--format", "json"], [], 10)? } catch { _ => "" }
+    for c in docker_objects(listed) ?? [] {
+        let name = any_text(c, "Name")
+        if name == "" { continue }
+        have.push(name.clone())
+        have.push(any_text(c, "DockerEndpoint"))
+        out.push(DockerContext { name: name.clone(), current: daemon.truthy_at(daemon.cursor(c), "Current"), args: ["--context", name.clone()] })
+    }
+    if out.len() == 0 { out.push(DockerContext { name: "default", current: true }); have.push("default") }
+    let home = std.sys.Env.var("COLIMA_HOME") ?? ""
+    let found = colima_sockets(quietly("colima", ["list", "--json"]), if home == "" { daemon.join(daemon.home(), ".colima") } else { home })
+    let podman = podman_socket()
+    if podman != "" { found.push(("podman", podman)) }
+    for f in found {
+        let end = "unix://${f.1}"
+        if !have.contains(f.0) && !have.contains(end) { out.push(DockerContext { name: f.0.clone(), args: ["--host", end] }) }
+    }
+    k.at = daemon.now()
+    k.contexts = out.clone()
+    out
+}
+
+fn context_args(mut k: DockerKept, name: str) -> Vec<str> needs { Runs, daemon.Native } fails { DockerError } {
+    for c in docker_contexts(mut k, false) { if c.name == name { return c.args.clone() } }
+    fail docker_error(words.docker.no_such_context(name))
+}
+
+/// Why docker can't be reached, from what it said (JSON); on a Mac, what starts it is another command.
+fn docker_fault(mac: bool, said: str, context: str) -> str {
+    let low = std.text.lower(said)
+    let lines = [tidied(l) for l in daemon.splitlines(said) if tidied(l) != ""]
+    let why = if lines.len() > 0 { lines[lines.len() - 1].clone() } else { "" }
+    for l in lines { if std.text.lower(l).contains("cannot connect") || std.text.lower(l).contains("error") { why = l.clone(); break } }
+    let title = words.docker.failed()
+    let fix: Option<str> = .None
+    if low.contains("cannot connect to the docker daemon") || low.contains("is the docker daemon running") || low.contains("connection refused") || (low.contains("no such file or directory") && low.contains(".sock")) {
+        title = words.docker.not_running()
+        fix = .Some(if context == "colima" { "colima start" } else if context.starts_with("colima") { "colima start --profile ${if context.len > 7 { context[7..context.len] } else { "" }}" }
+            else if context == "podman" { if mac { "podman machine start" } else { "systemctl --user start podman.socket" } } else if mac { "open -a Docker" } else { "sudo systemctl start docker" })
+    } else if low.contains("permission denied") {
+        title = words.docker.not_allowed()
+        if !mac { fix = .Some("sudo usermod -aG docker $$USER") }
+    }
+    let f = daemon.Fields.new()
+    f.text("title", title)
+    f.text("why", why)
+    f.opt_text("fix", fix)
+    f.text("said", said)
+    f.finish()
+}
+
+fn docker_list(args: Vec<str>, page: str) -> str needs { Runs, daemon.Native } fails { DockerError } {
+    let more: Vec<str> = match page {
+        "running" => ["ps", "--no-trunc", "--format", "json"]
+        "containers" => ["ps", "--no-trunc", "--format", "json", "--all"]
+        "images" => ["image", "ls", "--format", "json"]
+        "volumes" => ["volume", "ls", "--format", "json"]
+        "networks" => ["network", "ls", "--no-trunc", "--format", "json"]
+        _ => ["compose", "ls", "--all", "--format", "json"]
+    }
+    let now = daemon.now()
+    let said = docker_run(args, more)?
+    let .Some(rows) = docker_rows(page, said, docker_argv(args, []), now) else { fail docker_error("docker's list isn't JSON") }
+    rows
+}
+
+/// The kind docker calls a page's objects.
+fn docker_kind(page: str) -> str { match page { "running" | "containers" => "container", "images" => "image", "volumes" => "volume", _ => "network" } }
+
+/// An object as docker describes it: its text, and the file it's saved as.
+fn docker_inspect(args: Vec<str>, page: str, id: str, yaml: bool) -> (str, str) needs { Runs, daemon.Native } fails { DockerError } {
+    let json: str = ""
+    if page == "compose" {
+        let .Some(all) = docker_objects(docker_run(args, ["compose", "-p", id.clone(), "ps", "--all", "--format", "json"])?) else { fail docker_error("docker's list isn't JSON") }
+        json = listed_json(all)
+    } else {
+        json = docker_run(args, [docker_kind(page), "inspect", id.clone()])?
+        if json == "" { json = "[]" }
+        if !daemon.is_json(json) { fail docker_error("docker's answer isn't JSON") }
+    }
+    if yaml { (yaml_of(json), "inspect.yaml") } else { ("${daemon.pretty(json)}\n", "inspect.json") }
+}
+
+fn docker_log_argv(args: Vec<str>, page: str, id: str, follow: bool, tail: i64) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let more: Vec<str> = if page == "compose" { ["compose", "-p", id.clone(), "logs", "--no-color"] } else { ["logs"] }
+    if follow { more.push("-f") }
+    more.push("--tail=$tail")
+    if page != "compose" { more.push(id.clone()) }
+    docker_argv(args, more)
+}
+
+fn has_log(page: str) -> bool { page == "running" || page == "containers" || page == "compose" }
+
+/// A command run to its end with nothing on its stdin, its stdout and stderr as they came.
+struct RanWhole { text: str, status: i64, late: bool = false, unstarted: str = "" }
+
+fn run_whole(argv: Vec<str>, seconds: f64, limit: u64) -> RanWhole needs { Runs, daemon.Native } {
+    let why = cant_run(argv[0])
+    if why != "" { return RanWhole { text: "", status: 127, unstarted: why } }
+    let run = daemon.Run { argv: argv.clone(), seconds: std.num.max<u64>(1, (seconds + 0.999).to_u64()), limit, merged: true, last: true }
+    let ran = try { daemon.run(run)? } catch { e => return RanWhole { text: "", status: 127, unstarted: daemon.os_text(e, argv[0]) } }
+    RanWhole { text: ran.text(), status: ran.code, late: ran.late }
+}
+
+fn docker_log(args: Vec<str>, page: str, id: str, tail: i64) -> str needs { Runs, daemon.Native } fails { DockerError } {
+    if !has_log(page) { fail docker_error("docker's logs are a container's or a Compose project's") }
+    let argv = docker_log_argv(args, page, id, false, if tail > 0 { tail } else { DOCKER_LOG_TAIL })
+    let ran = run_whole(argv, DOCKER_S.to_f64(), 67_108_864)
+    if ran.unstarted != "" { fail docker_error("docker: ${ran.unstarted}") }
+    if ran.late { fail docker_error("docker: ${late_said(argv, "$DOCKER_S")}") }
+    if ran.status == 0 { return ran.text }
+    let said = tidied(ran.text)
+    fail docker_error(if said == "" { words.docker.exited("${ran.status}") } else { said })
+}
+
+/// A command's output (its last 4 MB) and how it ended, for an app: stopped after `asked` seconds, a minute if it says none.
+pub fn command_ran(argv: Vec<str>, asked: f64) -> (str, i64) needs { Runs, daemon.Native } {
+    let seconds = if asked > 0.0 { std.num.min<f64>(asked, EXEC_MOST_S) } else { EXEC_S }
+    let ran = run_whole(argv, seconds, EXEC_BYTES)
+    if ran.unstarted != "" { return (ran.unstarted, 127) }
+    if ran.late { return ("${ran.text}${words.docker.exec_timed_out(std.text.fmt_f64_fixed_ties_even(seconds, 0))}", -9) }
+    (ran.text, ran.status)
+}
+
+/// A container, a Compose project or a thing of docker's started, stopped, restarted or removed: what's said of it.
+fn docker_act(args: Vec<str>, page: str, what: str, id: str) -> str needs { Runs, daemon.Native } fails { DockerError } {
+    let said: str = ""
+    if page == "compose" {
+        said = docker_run(args, ["compose", "-p", id.clone(), if what == "remove" { "down" } else { what.clone() }], 300)?
+    } else if page == "running" || page == "containers" {
+        if what == "remove" { let _ = docker_run(args, ["stop", id.clone()], 120)?; said = docker_run(args, ["rm", id.clone()], 120)? } else { said = docker_run(args, [what.clone(), id.clone()], 120)? }
+    } else if what == "remove" {
+        said = docker_run(args, [docker_kind(page), "rm", id.clone()], 120)?
+    } else { fail docker_error(words.docker.cant_do(what)) }
+    if tidied(said) != "" { return tidied(said) }
+    words.docker.done(what, if id.char_count() == 64 { first_chars(id, 12) } else { id.clone() })
+}
+
+/// The first of a request's names a program would take for an option: that one's said, "" if none is.
+fn option_like(c: std.json.Cursor, keys: Vec<str>) -> str {
+    for k in keys { if daemon.text_at(c, k).starts_with("-") { return "$k can't start with -" } }
+    ""
+}
+
+fn docker_reply(what: Option<str>) -> daemon.Fields { let f = daemon.Fields.op("docker"); if what is .Some(w) { f.text("what", w) }; f }
+
+/// A docker request's answer.
+pub fn docker_answer(line: str, mut k: DockerKept) -> str needs { daemon.Away } {
+    let c = daemon.cursor(line)
+    let what = daemon.text_at(c, "what")
+    let f = docker_reply(daemon.opt_text(c, "what"))
+    let bad = option_like(c, ["context", "page", "id"])
+    if bad != "" { f.text("error", bad); return f.finish() }
+    let missing = missing_dep("docker")
+    if missing != "" { f.raw("missing", missing); return f.finish() }
+    if what == "contexts" {
+        f.raw("contexts", listed_json(["{\"name\":${daemon.quoted(x.name)},\"current\":${x.current}}" for x in docker_contexts(mut k, true)]))
+        f.raw("sections", DOCKER_SECTIONS)
+        return f.finish()
+    }
+    try { docker_told(c, what, mut f, mut k)? } catch { e => { let g = docker_reply(daemon.opt_text(c, "what")); g.text("error", e.text); return g.finish() } }
+    f.finish()
+}
+
+fn docker_told(c: std.json.Cursor, what: str, mut f: daemon.Fields, mut k: DockerKept) needs { Runs, daemon.Native } fails { DockerError } {
+    let context = daemon.text_at(c, "context")
+    if context == "" { fail docker_error("docker needs a context") }
+    let page = daemon.text_at(c, "page")
+    if !one_of(page, DOCKER_PAGES) { fail docker_error("docker takes a page: ${std.text.join([p.clone() for p in DOCKER_PAGES], ", ")}") }
+    let args = context_args(mut k, context)?
+    if what == "list" {
+        let rows = try { docker_list(args, page)? } catch { e => { f.raw("fault", docker_fault(std.os.macos(), e.said, context)); return } }
+        f.raw("columns", columns_json(docker_columns(page)))
+        f.raw("rows", rows)
+        return
+    }
+    let id = daemon.text_at(c, "id")
+    if id == "" { fail docker_error("docker's ${if what == "" { "null" } else { what.clone() }} needs an id") }
+    match what {
+        "inspect" => { let (text, file) = docker_inspect(args, page, id, daemon.text_at(c, "format") == "yaml")?; f.text("text", text); f.text("file", file) }
+        "logs" => f.text("text", docker_log(args, page, id, daemon.int_at(c, "tail"))?)
+        "exec" => {
+            if page != "running" && page != "containers" { fail docker_error("docker's exec is a container's") }
+            let command = daemon.texts_at(c, "command")
+            if command.len() == 0 { fail docker_error("docker's exec needs a command: its argv") }
+            let more: Vec<str> = ["exec", id.clone()]
+            for a in command { more.push(a.clone()) }
+            let (text, status) = command_ran(docker_argv(args, more), daemon.num_at(c, "timeout"))
+            f.text("text", text)
+            f.int("status", status)
+        }
+        "start" | "stop" | "restart" | "remove" => f.text("said", docker_act(args, page, what, id)?)
+        _ => fail docker_error("docker takes contexts, list, inspect, logs, exec, start, stop, restart or remove")
+    }
+}
+
+/// What follows a log a docker_follow asks for: its program's argv, or why there's none.
+pub fn docker_followed(line: str, mut k: DockerKept) -> std.Result<Vec<str>, str> needs { daemon.Away } {
+    let missing = missing_said("docker", "window.docker")
+    if missing != "" { return .Err(missing) }
+    let c = daemon.cursor(line)
+    let page = daemon.text_at(c, "page")
+    let id = daemon.text_at(c, "id")
+    let args = try { context_args(mut k, daemon.text_at(c, "context"))? } catch { e => return .Err(e.text) }
+    if id == "" || !has_log(page) { return .Err("docker_follow's logs need a container's or a Compose project's page and id") }
+    let argv = docker_log_argv(args, page, id, true, DOCKER_LOG_TAIL)
+    let why = cant_run(argv[0])
+    if why == "" { .Ok(argv) } else { .Err(why) }
+}

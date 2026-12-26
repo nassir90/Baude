@@ -1,0 +1,176 @@
+/// The app's updates (update.blood) against a feed that's made up and signed here; what the shell would do is said by hand.
+namespace client_update_tests
+
+fn seed() -> Vec<u8> { Vec.filled<u8>(32, 7u8) }
+fn key() -> str { std.enc.base64_str(std.crypto.ed25519_public_slice(seed()), .Standard) }
+
+const SUM: str = "3f2a91c07be45d1e8a6f0c2b9d7e41a5c6b8f0e2d4a1c3b5e7f9a0b2c4d6e8f0"
+const FEED: str = "http://127.0.0.1:9/apps/apps.json"
+
+fn package(code: u64, sum: str = SUM) -> client.Release { client.Release { code, name: "0.2.$code", file: "baude-$code.zip", size: 48_312_064, sha256: sum.clone(), commit: "9e7909d0d4292f1b77d5d98c0d767d9d1939be0e", published: "2026-12-16T14:02:11Z", notes: "One\nTwo" } }
+
+/// A feed of these, each signed by `seed`; the one of code `bent` changed after.
+fn feed(all: Vec<client.Release>, bent: u64 = 0) -> str {
+    let out: Vec<str> = []
+    for r in all {
+        let sig = std.enc.base64_str(std.crypto.ed25519_sign_slice(seed(), r.signed_text("baude-blood", "aarch64-apple-darwin")), .Standard)
+        out.push("{\"app\":\"baude-blood\",\"target\":\"aarch64-apple-darwin\",\"versionCode\":${r.code},\"versionName\":\"${r.name}\",\"file\":\"${r.file}\",\"size\":${if r.code == bent { r.size + 1 } else { r.size }},\"sha256\":\"${r.sha256}\",\"commit\":\"${r.commit}\",\"publishedAt\":\"${r.published}\",\"notes\":${client.quoted(r.notes)},\"sig\":\"$sig\"}")
+    }
+    "{\"text\":${client.quoted("{\"apps\":[${std.text.join(out, ",")}]}")}}"
+}
+
+fn begun() -> client.Updates {
+    let u = client.Updates {}
+    let _ = u.told("mine", "{\"code\":10,\"name\":\"0.2.10\",\"commit\":\"4e07238aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"release\":true,\"bundled\":true,\"app\":\"baude-blood\",\"target\":\"aarch64-apple-darwin\"}", "")
+    u.from(FEED, key())
+    u
+}
+
+fn did(n: client.UpdateNext) -> str { if n.ask.len() == 0 { "" } else { client.text_at(std.json.Cursor.new(n.ask[0]), "do") } }
+
+test "off till there's a feed and a key, nothing's ever asked for" {
+    let u = client.Updates {}
+    let _ = u.told("mine", "{\"code\":10,\"release\":true,\"bundled\":true}", "")
+    for (url, k) in [("", ""), (FEED.clone(), ""), ("", key()), ("http://example.com/apps.json", key()), ("file:///etc/passwd", key())] {
+        u.from(url, k)
+        assert !u.on()
+        assert u.tick(1_000_000_000, true, true, false).ask.len() == 0 && u.check(5).ask.len() == 0
+    }
+}
+
+test "a newer one that's signed is fetched, compared with what was signed, and only then unpacked and offered" {
+    let u = begun()
+    let n = u.tick(20_000, true, false, false)
+    assert did(n) == "feed" && n.ask[0].contains(FEED)
+    n = u.told("feed", feed([package(9), package(12), package(11)]), "")
+    assert did(n) == "get" && n.ask[0].contains("http://127.0.0.1:9/apps/baude-12.zip")
+    assert did(u.told("get", "{\"size\":48312064,\"sha256\":\"$SUM\"}", "")) == "unpack"
+    assert u.ready() is .None
+    n = u.told("unpack", "{}", "")
+    assert !n.open
+    let r = u.ready() ?? client.Release {}
+    assert r.code == 12
+    assert r.label() == "0.2.12 (9e7909d)"
+    assert client.megabytes(r.size) == "48.3 MB"
+    // (put in place only by the person, and the app starts again once it has been)
+    assert did(u.go()) == "place"
+    assert u.told("place", "{}", "").restart
+}
+
+test "one that isn't signed by the key, or was changed since, is never fetched" {
+    let u = begun()
+    let _ = u.tick(20_000, true, false, false)
+    assert did(u.told("feed", feed([package(12)], 12), "")) == ""
+    assert u.status() == words.updates.other_key()
+    let other = begun()
+    other.from(FEED, std.enc.base64_str(std.crypto.ed25519_public_slice(Vec.filled<u8>(32, 9u8)), .Standard))
+    let _ = other.tick(20_000, true, false, false)
+    assert did(other.told("feed", feed([package(12)]), "")) == ""
+    assert other.ready() is .None
+}
+
+test "a download that isn't what was signed is never unpacked, and is said after three" {
+    let u = begun()
+    let now: u64 = 20_000
+    for i in 0..3 {
+        assert did(u.tick(now, true, false, false)) == "feed"
+        assert did(u.told("feed", feed([package(12)]), "")) == "get"
+        assert did(u.told("get", "{\"size\":48312064,\"sha256\":\"${"0".repeat(64)}\"}", "")) == ""
+        assert (u.found is .Failed(_)) == (i == 2)
+        now += 5_000_000
+    }
+    assert u.status() == words.update_bar.why_mismatched("0.2.12")
+}
+
+test "asked for while it's looking of itself, a download that's wrong is said at once" {
+    let u = begun()
+    assert did(u.tick(20_000, true, false, false)) == "feed"
+    assert did(u.check(20_001)) == ""
+    assert did(u.told("feed", feed([package(12)]), "")) == "get"
+    let _ = u.told("get", "{\"size\":48312064,\"sha256\":\"${"0".repeat(64)}\"}", "")
+    assert u.status() == words.update_bar.why_mismatched("0.2.12")
+}
+
+test "what runs already, and what's older, isn't offered; a person who asked is told how it stands" {
+    let u = begun()
+    assert did(u.check(5)) == "feed"
+    assert u.status() == words.update_bar.checking()
+    assert !u.told("feed", feed([package(10), package(8)]), "").open
+    assert u.status() == "Up to date · 0.2.10 (4e07238)"
+}
+
+test "by itself only a release, once nobody has used it for a minute and nothing's open, and once a version" {
+    let u = begun()
+    u.used = 20_000
+    let _ = u.tick(20_000, true, true, false)
+    let _ = u.told("feed", feed([package(12)]), "")
+    let _ = u.told("get", "{\"size\":48312064,\"sha256\":\"$SUM\"}", "")
+    let _ = u.told("unpack", "{}", "")
+    assert did(u.tick(40_000, true, true, false)) == ""
+    assert did(u.tick(90_000, false, true, false)) == ""
+    assert did(u.tick(101_000, true, false, false)) == ""
+    assert did(u.tick(112_000, true, true, false)) == "place"
+    let _ = u.told("place", "{}", "No space left on device")
+    assert did(u.tick(130_000, true, true, false)) != "place"
+    let own = begun()
+    own.mine.release = false
+    assert !own.by_itself()
+}
+
+test "a program that's rebuilt starts it again once its file has stopped changing and nobody uses it" {
+    let u = client.Updates {}
+    let step = 100_000
+    let now: u64 = 100_000
+    for (stamp, again) in [("a", false), ("a", false), ("b", false), ("c", false), ("c", false)] {
+        let n = u.tick(now, true, false, true)
+        assert n.restart == again && did(n) == "stamp"
+        let _ = u.told("stamp", "{\"stamp\":\"$stamp\"}", "")
+        now += step
+    }
+    assert !u.tick(now, false, false, true).restart
+    assert u.tick(now + step, true, false, true).restart
+}
+
+test "a package's address is its own or beside the feed's, and only by https or on this computer" {
+    assert client.beside("https://a.example/x/apps.json?v=1", "b.zip") == "https://a.example/x/b.zip"
+    assert client.beside("https://a.example/x/apps.json", "https://b.example/c.zip") == "https://b.example/c.zip"
+    assert client.beside("https://a.example/x/apps.json", "http://b.example/c.zip") == ""
+    assert client.beside("https://a.example/x/apps.json", "../c.zip") == ""
+}
+
+test "started again, it says whether it's what the restart was for" {
+    let u = begun()
+    assert u.went("{\"went\":{\"code\":10,\"to\":\"0.2.10 (4e07238)\"}}") == "Updated Baude to 0.2.10 (4e07238)"
+    assert u.went("{\"went\":{\"code\":12,\"to\":\"0.2.12\"}}") == "Restarted, but still running 0.2.10 (4e07238) instead of 0.2.12"
+    assert u.went("{}") == ""
+}
+
+test "on a phone one waits for a person on a metered network, and Android puts it in place" {
+    let u = client.Updates {}
+    let _ = u.told("mine", "{\"code\":10,\"name\":\"0.2.10\",\"release\":true,\"bundled\":true,\"installs\":true,\"app\":\"baude-blood\",\"target\":\"aarch64-apple-darwin\"}", "")
+    u.from(FEED, key())
+    assert did(u.tick(20_000, true, false, false)) == "feed"
+    assert u.told("feed", feed([package(12)]), "").ask[0].contains("\"metered\":false")
+    let _ = u.told("get", "", "metered")
+    assert u.found is .Waiting(_) && u.ready() is .None && !u.busy()
+    // (Update pressed: fetched all the same, and put in place without another question)
+    assert did(u.check(30_000)) == "feed"
+    assert u.told("feed", feed([package(12)]), "").ask[0].contains("\"metered\":true")
+    u.coming_in(0.5)
+    assert u.fetching() && u.part == 0.5
+    assert did(u.told("get", "{\"size\":48312064,\"sha256\":\"$SUM\"}", "")) == "unpack"
+    assert u.told("unpack", "{}", "").open
+    assert did(u.go()) == "place"
+    assert !u.told("place", "{}", "").restart
+}
+
+test "one that's signed for another app on the phone is refused and says so" {
+    let u = client.Updates {}
+    let _ = u.told("mine", "{\"code\":10,\"release\":true,\"bundled\":true,\"installs\":true,\"app\":\"baude-blood\",\"target\":\"aarch64-apple-darwin\"}", "")
+    u.from(FEED, key())
+    let _ = u.tick(20_000, true, false, false)
+    let _ = u.told("feed", feed([package(12)]), "")
+    let _ = u.told("get", "{\"size\":48312064,\"sha256\":\"$SUM\"}", "")
+    let _ = u.told("unpack", "", "other key")
+    assert u.status() == words.updates.other_key()
+}

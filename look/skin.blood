@@ -1,0 +1,443 @@
+/// How a theme dresses the app beyond its colours: what its sheet says of each part (look/css.blood), and what its package's skin.json
+/// says of corners, fonts, buttons and marks. Worked out once, when the theme's put on. Without a theme it's empty, and a part asks one
+/// field and is drawn as it always is.
+namespace look
+
+/// The parts of the app a sheet can dress, each by the path GTK's app has it at.
+@derive(Copy, Eq, Show)
+pub enum Part {
+    Header, HeadButton, HeadButtonOn, HeadEnd, HeadEndOn, HeadDrop, HeadDropOn
+    Side, SideTop, New, NewIcon, Act, ActOn, Find
+    Row, RowOn, RowOnWords, SubRow, Folder
+    Inside, Inbox, InboxTabs, Ask
+    Composer, Bubble, Reply, Tool, List
+}
+
+const BAR: str = "window.background box.baude-frame headerbar"
+const LEFT: str = "window.background box.baude-frame box.baude-sidebar.session-sidebar"
+const PAGE: str = "window.background box.baude-frame box.baude-inside"
+/// (as Baude's desktop app has it, without the `.session-sidebar` GTK's had: XP's rows have no ground of their own till one's open)
+const CHATS: str = "window.background box.baude-frame box.baude-sidebar list.navigation-sidebar"
+
+priv fn paths() -> Vec<(Part, str)> {
+    let start = "${BAR} > windowhandle > box.start > button.toggle.image-button"
+    let end = "${BAR} > windowhandle > box.end > box > button.toggle.image-button"
+    let drop = "${BAR} > windowhandle > box.end > box > menubutton.choice.model-picker > button.toggle"
+    let top = "${LEFT} > box.sidebar-top"
+    let row = "${CHATS} > row.chat-row"
+    [
+        (.Header, BAR.clone()), (.HeadButton, start.clone()), (.HeadButtonOn, "${start}:checked"), (.HeadEnd, end.clone()), (.HeadEndOn, "${end}:checked")
+        (.HeadDrop, drop.clone()), (.HeadDropOn, "${drop}:checked"), (.Side, LEFT.clone()), (.SideTop, top.clone())
+        (.New, "${top} > box:first-child > button.flat.sidebar-action"), (.NewIcon, "${top} > box:first-child > button.flat.sidebar-action > image")
+        (.Act, "${top} > box:last-child > button.flat.sidebar-action"), (.ActOn, "${top} > box:last-child > button.flat.sidebar-action.current"), (.Find, "${top} entry")
+        (.Row, row.clone()), (.RowOn, "${row}:selected"), (.RowOnWords, "${row}:selected label"), (.SubRow, "${row}.sub-row"), (.Folder, "${CHATS} > row label.sidebar-folder")
+        (.Inside, PAGE.clone()), (.Inbox, "${PAGE} box.inbox-page"), (.InboxTabs, "${PAGE} box.inbox-page box.inbox-tabs"), (.Ask, "${PAGE} box.inbox-page box.ask-card.card")
+        (.Composer, "${PAGE} box.composer-box"), (.Bubble, "${PAGE} box.user-bubble"), (.Reply, "${PAGE} box.user-bubble.inbox-reply"), (.Tool, "${PAGE} box.tool-card")
+        (.List, "window.background list.boxed-list")
+    ]
+}
+
+/// A part at rest, and where they differ, pointed at and pressed.
+pub struct Worn { pub rest: Dress, pub over: Option<Dress> = .None, pub down: Option<Dress> = .None }
+
+/// A button's three colours.
+@derive(Copy, Eq)
+pub struct Press { pub fill: ui.Color, pub ink: ui.Color, pub over: ui.Color }
+
+const WHITE: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+
+/// Art for something of any width: a picture whose ends are drawn as they are and whose middle is there as often as it takes. In points.
+pub struct Slices {
+    /// The picture's key; how many of its pixels are a point, and how high it's drawn.
+    pub key: str
+    pub dense: f32 = 1.0
+    pub left: f32
+    pub right: f32
+    pub high: f32
+    /// Where the words are on it: from the top, right, bottom and left.
+    pub pad: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    pub ink: Option<ui.Color> = .None
+}
+
+/// A picture of the package's, by its key in the app's pictures, and how large it's drawn.
+pub struct Mark { pub key: str, pub size: f32 }
+
+/// The side panel's pages as presents on a wooden shelf: pictures by their keys, and what their tags are written in.
+pub struct Shelf { pub wood: str, pub presents: Vec<str>, pub plates: Vec<Plate>, pub snow: ui.Color, pub tag: ui.Color, pub tag_ink: ui.Color, pub twine: ui.Color }
+/// The same pages as glossy balls: the one shown from top to bottom, the others, what's written under them and their shadow, and the glass they're on.
+@derive(Copy)
+pub struct Orbs { pub top: ui.Color, pub foot: ui.Color, pub idle_top: ui.Color, pub idle_foot: ui.Color, pub ink: ui.Color, pub shadow: ui.Color, pub bar_top: ui.Color, pub bar_foot: ui.Color }
+/// A present's front in its picture: its corners from the top left, x and y as shares of its sides (none: it has no label), and which way is out of it.
+pub struct Plate { pub at: Vec<f32>, pub out: (f32, f32) }
+
+pub struct Skin {
+    /// There's one: a sheet, or a skin.json.
+    pub on: bool = false
+    parts: Vec<(Part, Worn)> = []
+    /// The corners of what's pressed, of cards, and of the message box; below 0, not said.
+    pub control: f32 = -1.0
+    pub card: f32 = -1.0
+    pub composer: f32 = -1.0
+    /// Scrollbars always there, square and raised.
+    pub classic: bool = false
+    /// The header's height; 0, not said.
+    pub header: f32 = 0.0
+    /// The header isn't the frame's own colour: the page keeps clear of it.
+    pub apart: bool = false
+    /// No room round the page, nor an edge.
+    pub flush: bool = false
+    /// The left bar starts at the window's top, and has a row for its search.
+    pub tall: bool = false
+    pub finds: bool = false
+    /// The line under the message box: "", "quiet" or "accent".
+    pub status: str = ""
+    /// An empty chat says good morning, under its picture if there's one.
+    pub greets: bool = false
+    pub welcome: Option<Mark> = .None
+    /// What turns while a chat works: by itself, growing and shrinking too, once round in this many seconds.
+    pub working: Option<Mark> = .None
+    pub spins: bool = false
+    pub pulses: bool = false
+    pub period: f32 = 0.0
+    pub primary: Option<Press> = .None
+    /// The art of a browser's address, of a tab, and of the one in front.
+    pub address: Option<Slices> = .None
+    pub tab: Option<Slices> = .None
+    pub tab_on: Option<Slices> = .None
+    pub send: Option<Press> = .None
+    pub faces: Vec<ui.Color> = []
+    pub face_ink: ui.Color = WHITE
+    /// It has fonts of its own for headings, and for what's answered.
+    pub heads: bool = false
+    pub replies: bool = false
+    pub titled: bool = false
+    pub shelf: Option<Shelf> = .None
+    pub orbs: Option<Orbs> = .None
+    /// A terminal's ground and letters.
+    pub term: Option<ui.Color> = .None
+    pub term_ink: Option<ui.Color> = .None
+    /// The cards its chats, Bots and asks are on.
+    pub papers: Papers = Papers {}
+    /// Glass over the theme's 3D scene: only while there's one behind the window.
+    pub glass: Option<Frost> = .None
+}
+
+/// What stands on a scene: how much of the page's colour a pane keeps, its edge, the message box's own fill in an empty chat, the header's ink.
+@derive(Copy)
+pub struct Frost { pub fill: ui.Color, pub edge: ui.Color, pub radius: f32, pub pane: f32, pub ink: ui.Color }
+
+/// What a theme says of a part, if anything.
+pub fn Look.worn(l: Look, p: Part) -> Option<view Worn> {
+    if !l.skin.on { return .None }
+    for i in 0..l.skin.parts.len() { if l.skin.parts[i].0 == p { return .Some(l.skin.parts[i].1) } }
+    .None
+}
+
+/// The colour a part's words are in.
+pub fn Look.ink_of(l: Look, p: Part, or: ui.Color) -> ui.Color {
+    if l.worn(p) is .Some(w) { if w.rest.ink is .Some(t) { return t.color() } }
+    or
+}
+
+/// The colour a part comes to over `under`, taken together: what's mixed for things that stand on it.
+pub fn Dress.on(d: Dress, under: ui.Color) -> ui.Color {
+    let out = if d.ground is .Some(t) { let c = t.color(); mix(under, c.with_alpha(1.0), c.a) } else { under }
+    for p in d.layers ?? [] {
+        if p is .Linear { stops, .. } {
+            let c = stops[0].c.toward(stops[stops.len() - 1].c, 0.5).color()
+            return mix(out, c.with_alpha(1.0), c.a)
+        }
+    }
+    out
+}
+
+/// This look for what stands on a part a theme gives a ground or an ink of its own.
+pub fn Look.on(l: Look, p: Part, under: ui.Color) -> Look {
+    let out = l.clone()
+    if !l.skin.on { return out }
+    out.c.frame = under
+    if l.worn(p) is .Some(w) {
+        out.c.frame = w.rest.on(under)
+        if w.rest.ink is .Some(t) { out.c.window_fg_color = t.color() }
+    }
+    // (over a scene the bar has no ground, nor the left bar where its chats are on cards: the words are in the ink the theme has for that, and
+    // what's mixed for them is mixed over its glass, light or dark as the scene is and not as the look)
+    if p == .Header || p == .Side && l.skin.papers.on { if l.skin.glass is .Some(g) { out.c.window_fg_color = g.ink; out.c.view_fg_color = g.ink; out.c.frame = g.fill.with_alpha(1.0) } }
+    out.c.sidebar_bg_color = out.c.frame
+    out
+}
+
+/// For what's on the scene itself: the theme's ink for that, on its glass.
+pub fn Look.bare(l: Look) -> Look {
+    let .Some(g) = l.skin.glass else { return l.clone() }
+    let out = l.on(.Header, l.c.frame)
+    out.c.view_bg_color = g.fill.with_alpha(1.0)
+    out.c.card_bg_color = g.fill.with_alpha(1.0)
+    out
+}
+
+/// The same for a page's part, whose prose is on it too: links as they read there, however the sheet's ink and ground came out.
+pub fn Look.paper(l: Look, p: Part) -> Look {
+    let out = l.on(p, l.c.view_bg_color)
+    let (ground, ink) = (out.c.frame, l.ink_of(p, l.c.view_fg_color))
+    out.c.view_bg_color = ground
+    out.c.view_fg_color = ink
+    out.c.window_fg_color = ink
+    out.c.accent_color = readable(l.c.accent_color, ground, ink)
+    out
+}
+
+/// What the button that's meant to be pressed is filled with, and its words' colour: the theme's own, else the accent.
+pub fn Look.primary(l: Look) -> (ui.Color, ui.Color) { if l.skin.primary is .Some(p) { (p.fill, p.ink) } else { (l.c.accent_bg_color, l.c.accent_fg_color) } }
+
+/// Corners, where the theme has its own.
+pub fn Look.control(l: Look, or: f32 = 6.0) -> f32 { if l.skin.control >= 0.0 { l.skin.control } else { or } }
+pub fn Look.card(l: Look, or: f32 = 12.0) -> f32 { if l.skin.card >= 0.0 { l.skin.card } else { or } }
+
+/// How much of the ink quiet words are, `a` of it on the page's own ground: more over a scene, whose glass is no one colour.
+pub fn Look.quiet(l: Look, a: f32) -> f32 { if a >= 0.5 && l.skin.glass is .Some(_) { (1.0 + a) / 2.0 } else { a } }
+
+/// The face titles are written in: the theme's own, or `or`.
+pub fn Look.titles(l: Look, or: u8) -> u8 { if l.skin.titled { TITLES } else { or } }
+
+/// A message box's corners.
+pub fn Look.boxed(l: Look) -> f32 { if l.skin.composer >= 0.0 { l.skin.composer } else { l.card(RADIUS_COMPOSER) } }
+
+/// The colours a sheet can name, as GTK names them.
+priv fn names(c: Colors) -> Vec<(str, ui.Color)> {
+    [
+        ("window_bg_color", c.window_bg_color), ("window_fg_color", c.window_fg_color), ("view_bg_color", c.view_bg_color), ("view_fg_color", c.view_fg_color)
+        ("sidebar_bg_color", c.sidebar_bg_color), ("sidebar_fg_color", c.window_fg_color), ("card_bg_color", c.card_bg_color), ("card_fg_color", c.window_fg_color)
+        ("dialog_bg_color", c.dialog_bg_color), ("dialog_fg_color", c.window_fg_color), ("popover_bg_color", c.dialog_bg_color), ("popover_fg_color", c.window_fg_color)
+        ("headerbar_bg_color", c.window_bg_color), ("headerbar_fg_color", c.window_fg_color), ("borders", c.borders), ("accent_bg_color", c.accent_bg_color)
+        ("accent_fg_color", c.accent_fg_color), ("accent_color", c.accent_color), ("destructive_color", c.destructive_color), ("destructive_bg_color", c.destructive_color)
+        ("error_color", c.error_color), ("warning_color", c.warning_color), ("success_color", c.success_color), ("baude_rule", c.rule), ("baude_raised", c.raised)
+        ("baude_inside", c.inside), ("baude_frame", c.frame)
+    ]
+}
+
+priv fn tint_of(c: ui.Color) -> Tint { Tint { r: ui.linear_to_srgb_u8(c.r), g: ui.linear_to_srgb_u8(c.g), b: ui.linear_to_srgb_u8(c.b), a: rounded(c.a * 255.0) } }
+
+/// What a skin is drawn with: pictures as base64 by their keys, and those to be made (`kit.State.paints`).
+pub struct Art { pub files: Vec<(str, str)> = [], pub paints: Vec<(str, Paint)> = [] }
+
+/// A gradient the screen draws by itself: straight, from one colour to another.
+pub fn Paint.even(p: Paint) -> bool {
+    if p is .Linear { angle, stops } { stops.len() == 2 && stops[0].at == 0.0 && stops[1].at == 1.0 && (angle == 0.0 || angle == 90.0 || angle == 180.0 || angle == 270.0) } else { false }
+}
+
+/// Its pictures are noted, and what isn't drawn by itself becomes one.
+priv fn Art.takes(mut a: Art, mut d: Dress, sheet: Css) {
+    if d.layers is .None { return }
+    let out: Vec<Paint> = []
+    for l in d.layers ?? [] {
+        if l is .Picture { key, .. } {
+            if sheet.pictures.get_view_str(key) is .Some(t) { if !a.files.any(|x: (str, str)| -> bool { x.0 == key }) { a.files.push((key.clone(), t.to_owned())) } }
+            out.push(l.clone())
+        } else if l.even() { out.push(l.clone()) } else {
+            let known = ""
+            for (k, p) in a.paints { if p == l { known = k.clone() } }
+            if known == "" { known = "paint ${a.paints.len()}"; a.paints.push((known.clone(), l.clone())) }
+            out.push(.Picture { key: known, w: 0.0, h: 0.0 })
+        }
+    }
+    d.layers = .Some(move out)
+}
+
+/// The skin of a theme whose colours are on `c`: its sheet and what its options add, and its skin.json ("" for none).
+pub fn Skin.of(c: Colors, css: str, json: str) -> (Skin, Art) {
+    let s = Skin {}
+    let pictures = Art {}
+    if css == "" && json == "" { return (move s, move pictures) }
+    s.on = true
+    s.reads(c, json)
+    let sheet = Css {}
+    for (name, to) in names(c) { sheet.name(name, tint_of(to)) }
+    sheet.read(css)
+    s.term = if sheet.named("terminal_bg_color") is .Some(t) { .Some(t.color()) } else { .None }
+    s.term_ink = if sheet.named("terminal_fg_color") is .Some(t) { .Some(t.color()) } else { .None }
+    if sheet.empty() { return (move s, move pictures) }
+    for (part, p) in paths() {
+        let rest = sheet.dress(p)
+        let over = sheet.dress("${p}:hover")
+        let down = sheet.dress("${p}:hover:active")
+        pictures.takes(mut rest, sheet)
+        pictures.takes(mut over, sheet)
+        pictures.takes(mut down, sheet)
+        let same = over == rest
+        let still = down == over
+        if !rest.any() && same && still { continue }
+        s.parts.push((part, Worn { over: if same { .None } else { .Some(move over) }, down: if still { .None } else { .Some(move down) }, rest: move rest }))
+    }
+    for (part, w) in s.parts {
+        if part != .Header { continue }
+        s.apart = (w.rest.layers ?? []).len() > 0
+        if w.rest.ground is .Some(t) { let g = t.color(); if g.a > 0.0 && std.f32.abs(g.r - c.frame.r) + std.f32.abs(g.g - c.frame.g) + std.f32.abs(g.b - c.frame.b) >= 0.04 { s.apart = true } }
+    }
+    (move s, move pictures)
+}
+
+// ---- skin.json
+
+priv fn at(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { c } {
+    let got: Option<std.json.Cursor> = try { c.opt_field(key)? } catch { _ => .None }
+    got
+}
+priv fn text(c: std.json.Cursor, key: str) -> str { try { c.str_or(key, "")? } catch { _ => "" } }
+priv fn num(c: std.json.Cursor, key: str, or: f32) -> f32 { try { c.f64_or(key, or.to_f64())?.to_f32() } catch { _ => or } }
+/// A colour of a skin's: "#rrggbb", or "#aarrggbb".
+priv fn hue(s: str) -> Option<ui.Color> { if s.len == 9 { hex("#${s[3..9]}${s[1..3]}") } else { hex(s) } }
+
+priv fn press(c: std.json.Cursor, fill: ui.Color, ink: ui.Color) -> Press {
+    let bg = hue(text(c, "fill")) ?? fill
+    Press { fill: bg, ink: hue(text(c, "ink")) ?? ink, over: hue(text(c, "hover")) ?? bg }
+}
+
+/// `of` is which picture: "art" with its "ink", "selected" with its "selectedInk".
+priv fn slices(j: std.json.Cursor, part: str, of: str, ink: str) -> Option<Slices> {
+    let .Some(x) = at(j, part) else { return .None }
+    let twice = text(x, "${of}2x")
+    let file = if twice != "" { twice.clone() } else { text(x, of) }
+    let high = num(x, "height", 0.0)
+    if file == "" || high <= 0.0 { return .None }
+    let ends = numbers(x, "slice")
+    let pad = numbers(x, "padding")
+    if ends.len() < 2 { return .None }
+    let own = hue(text(x, ink))
+    .Some(Slices { key: "theme:${file}", dense: if twice != "" { 2.0 } else { 1.0 }, left: ends[0], right: ends[1], high, pad: if pad.len() == 4 { [pad[0], pad[1], pad[2], pad[3]] } else { [0.0, 0.0, 0.0, 0.0] }, ink: own })
+}
+priv fn numbers(c: std.json.Cursor, key: str) -> Vec<f32> {
+    if at(c, key) is .Some(all) { floats(all) } else { [] }
+}
+priv fn floats(c: std.json.Cursor) -> Vec<f32> {
+    let out: Vec<f32> = []
+    each(c, |n| out.push(try { n.as_f64()?.to_f32() } catch { _ => 0.0 }))
+    out
+}
+priv fn each(c: std.json.Cursor, of: |std.json.Cursor| -> ()) {
+    let list = c
+    loop {
+        let one = try { list.next_elem()? } catch { _ => .None }
+        let .Some(n) = one else { break }
+        of(n)
+    }
+}
+
+priv fn hues(c: std.json.Cursor, key: str) -> Vec<ui.Color> {
+    let out: Vec<ui.Color> = []
+    if at(c, key) is .Some(all) { each(all, |n| if hue(try { n.as_str()? } catch { _ => "" }) is .Some(to) { out.push(to) }) }
+    out
+}
+/// A skin's orbs, if its foot has them.
+priv fn orbs_of(j: std.json.Cursor) -> Option<Orbs> {
+    let .Some(on) = at(j, "surfaces") else { return .None }
+    if text(on, "bottomBar") != "orbs" { return .None }
+    let .Some(x) = at(j, "orbs") else { return .None }
+    let lit = hues(x, "colors")
+    if lit.len() == 0 { for h in ["#0a4fc0", "#2a9be8", "#9debff"] { lit.push(hue(h) ?? WHITE) } }
+    let idle = hues(x, "idle")
+    if idle.len() == 0 { idle = lit.clone() }
+    let bar = if at(j, "blob") is .Some(b) { hues(b, "bar") } else { [] }
+    if bar.len() < 2 { bar = [hue("#8cffffff") ?? WHITE, hue("#66d2f1ff") ?? WHITE] }
+    .Some(Orbs { top: lit[0], foot: lit[lit.len() - 1], idle_top: idle[0], idle_foot: idle[idle.len() - 1], ink: hue(text(x, "ink")) ?? ui.Color.from_rgb(0x0b2a57, 1.0), shadow: hue(text(x, "shadow")) ?? ui.Color.from_rgb(0x003c8c, 0.33), bar_top: bar[0], bar_foot: bar[1] })
+}
+
+/// A skin's shelf, if its foot is one and it has presents.
+priv fn shelf_of(j: std.json.Cursor) -> Option<Shelf> {
+    let .Some(on) = at(j, "surfaces") else { return .None }
+    if text(on, "bottomBar") != "shelf" { return .None }
+    let .Some(x) = at(j, "shelf") else { return .None }
+    let wood = text(x, "wood")
+    let s = Shelf { wood: if wood == "" { "" } else { "theme:${wood}" }, presents: [], plates: [], snow: hue(text(x, "snow")) ?? ui.Color.from_rgb(0xf2f6ff, 1.0), tag: hue(text(x, "tag")) ?? ui.Color.from_rgb(0xfbf5e6, 1.0), tag_ink: hue(text(x, "tagInk")) ?? ui.Color.from_rgb(0xa3141c, 1.0), twine: hue(text(x, "twine")) ?? ui.Color.from_rgb(0xd8c08a, 1.0) }
+    if at(x, "presents") is .Some(all) { each(all, |n| s.presents.push("theme:${try { n.as_str()? } catch { _ => "" }}")) }
+    if at(x, "faces") is .Some(all) {
+        each(all, |n| {
+            let p = Plate { at: [], out: (0.0, 0.0) }
+            if at(n, "plate") is .Some(four) { each(four, |q| for f in floats(q) { p.at.push(f) }) }
+            let out = numbers(n, "out")
+            if out.len() == 2 { p.out = (out[0], out[1]) }
+            s.plates.push(move p)
+        })
+    }
+    if s.presents.len() == 0 { .None } else { .Some(move s) }
+}
+
+priv fn Skin.reads(mut s: Skin, c: Colors, json: str) {
+    let j = std.json.Cursor.new(json)
+    if at(j, "shapes") is .Some(x) { s.control = num(x, "control", -1.0); s.card = num(x, "card", -1.0); s.composer = num(x, "composer", -1.0) }
+    s.classic = text(j, "scrollbars") == "classic"
+    s.papers = Papers.of(j)
+    if at(j, "header") is .Some(x) { s.header = num(x, "height", 0.0) }
+    s.flush = try { !j.bool_or("gutters", true)? } catch { _ => false }
+    if at(j, "sidebar") is .Some(x) { s.tall = text(x, "height") == "full"; s.finds = text(x, "search") == "row" }
+    s.status = text(j, "status")
+    if at(j, "welcome") is .Some(x) { s.greets = true; s.welcome = .Some(Mark { key: "theme:${text(x, "picture")}", size: num(x, "size", 40.0) }) }
+    if at(j, "working") is .Some(x) {
+        let how = text(x, "motion")
+        s.working = .Some(Mark { key: "theme:${text(x, "picture")}", size: num(x, "size", 0.0) })
+        s.spins = how.contains("spin")
+        s.pulses = how.contains("pulse")
+        s.period = num(x, "period", 1.6)
+    }
+    if at(j, "buttons") is .Some(x) {
+        // (the page's ink for a ground, the page for its ink)
+        let ink = mix(c.view_bg_color, ui.Color { a: 1.0, ..c.window_fg_color }, c.window_fg_color.a)
+        if text(x, "primary") == "ink" { s.primary = .Some(Press { fill: ink, ink: c.view_bg_color, over: mix(c.view_bg_color, ink, 0.85) }) }
+        else if at(x, "primary") is .Some(b) { s.primary = .Some(press(b, c.accent_bg_color, c.accent_fg_color)) }
+        if at(x, "send") is .Some(b) { s.send = .Some(press(b, c.accent_bg_color, WHITE)) }
+    }
+    s.address = slices(j, "address", "art", "ink")
+    s.tab = slices(j, "tabs", "art", "ink")
+    s.tab_on = slices(j, "tabs", "selected", "selectedInk")
+    if at(j, "avatars") is .Some(x) {
+        if at(x, "colors") is .Some(all) {
+            let list = all
+            loop {
+                let one = try { list.next_elem()? } catch { _ => .None }
+                let .Some(n) = one else { break }
+                if hue(try { n.as_str()? } catch { _ => "" }) is .Some(to) { s.faces.push(to) }
+            }
+        }
+        s.face_ink = hue(text(x, "ink")) ?? WHITE
+    }
+    if at(j, "fonts") is .Some(x) { s.heads = text(x, "heading") != ""; s.replies = text(x, "reply") != ""; s.titled = text(x, "title") != "" }
+    s.shelf = shelf_of(j)
+    s.orbs = orbs_of(j)
+}
+
+/// A scene lies behind the window: its glass, as skin.json has it, and the bar and the page kept apart.
+pub fn Skin.over_scene(mut s: Skin, json: str) {
+    let g = Frost { fill: hue("#94091430") ?? WHITE, edge: hue("#24ffffff") ?? WHITE, radius: 14.0, pane: 0.55, ink: WHITE }
+    let j = std.json.Cursor.new(json)
+    if at(j, "glass") is .Some(x) {
+        g.fill = hue(text(x, "fill")) ?? g.fill
+        g.edge = hue(text(x, "edge")) ?? g.edge
+        g.radius = num(x, "radius", 14.0)
+        g.pane = std.num.clamp<f32>(num(x, "pane", 0.55), 0.0, 1.0)
+    }
+    if at(j, "header") is .Some(x) { g.ink = hue(text(x, "ink")) ?? WHITE }
+    s.on = true
+    s.apart = true
+    s.glass = .Some(g)
+}
+/// Whether a package's skin dresses anything: one that's plain keeps its scene for the phone.
+pub fn dresses(json: str) -> bool {
+    let j = try { std.json.Value.parse(json)? } catch { _ => return false }
+    for k in ["surfaces", "cards"] { if j.get_view(k) is .Some(x) { if !x.is_null() && (!(x.is_object() || x.is_array()) || x.len() > 0) { return true } } }
+    false
+}
+/// The font its presents' tags are written in: its file, or "".
+pub fn label_font(json: str) -> str { if at(std.json.Cursor.new(json), "fonts") is .Some(x) { text(x, "label") } else { "" } }
+
+/// The files of a package's its skin.json names, by what for: "ui", "heading", "reply", "title", "welcome", "working", "texture", "art".
+pub fn skin_files(json: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let j = std.json.Cursor.new(json)
+    if at(j, "fonts") is .Some(x) { for k in ["ui", "heading", "reply", "title"] { let f = text(x, k); if f != "" { out.push((k.clone(), f)) } } }
+    for k in ["welcome", "working"] { if at(j, k) is .Some(x) { let f = text(x, "picture"); if f != "" { out.push((k.clone(), f)) } } }
+    if shelf_of(j) is .Some(x) { if x.wood != "" { out.push(("art", x.wood[6..x.wood.len].clone())) }; for f in x.presents { out.push(("art", f[6..f.len].clone())) } }
+    for (k, all) in [("address", ["art", "art2x"]), ("tabs", ["art", "art2x"]), ("tabs", ["selected", "selected2x"])] { if at(j, k) is .Some(x) { let f = text(x, all[1]); if f == "" { f = text(x, all[0]) }; if f != "" { out.push(("art", f)) } } }
+    for k in ["postcard", "kraft", "evergreen", "greeting"] { if at(j, k) is .Some(x) { let f = text(x, "texture"); if f != "" { out.push(("texture", f)) } } }
+    out
+}
+pub fn heading_weight(json: str) -> u64 { if at(std.json.Cursor.new(json), "fonts") is .Some(x) { num(x, "headingWeight", 700.0).to_u64() } else { 700 } }

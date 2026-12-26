@@ -1,0 +1,130 @@
+/// What a part here says to another member's host: a tunnel to it, as a stream that part dialled would be; or some requests
+/// asked of it in turn, their answers in order.
+namespace daemon.mesh
+
+/// A tunnel of a part's, `id` the number it knows it by, or one of `ask`'s.
+struct PartOn { here: u64, id: u64, part: daemon.Part, tag: str, ask: Option<Asking> = .None }
+
+/// Requests asked in turn: `at` the one waited on (0: its hello), numbered from 1; till when; how long each has.
+struct Asking { lines: Vec<str>, at: u64 = 0, by: u64 = 0, wait: u64 }
+
+const ASK_MS: u64 = 10_000
+const LOST: str = "lost the connection to its host before it answered"
+
+/// A connection to a member's host for a part, through the mesh: `Ev.Opened` or `Ev.Failed` comes to its `child`, then the
+/// host's `Ev.Line`s, and `Ev.Closed`. It's written to with `say_to`, and let go of with `leave_member`. `from`: whom what's
+/// asked is from; `chat`: the chat that asks, "" for none (the other host allows no more than whoever that chat's for has).
+pub fn reach(mut h: daemon.Host, part: daemon.Part, tag: str, to: str, from: Option<wire.Sender>, chat: str) -> u64 needs { daemon.Here } {
+    clock(mut h)
+    let (acting, most) = acts_of(h, chat)
+    let here = h.mesh.m.reach(to, from, acting, most)
+    let id = h.token()
+    h.mesh.parts.push(PartOn { here, id, part, tag: tag.clone() })
+    id
+}
+
+/// A line to a member's host, over a tunnel that's open.
+pub fn say_to(mut h: daemon.Host, id: u64, line: str) {
+    if h.mesh.parts.find_index({ p => p.id == id }) is .Some(i) { let here = h.mesh.parts[i].here; h.mesh.m.says(here, line) }
+}
+
+/// A part's done with its tunnel, or with what it asked: nothing more's heard of it.
+pub fn leave_member(mut h: daemon.Host, id: u64) {
+    let .Some(i) = h.mesh.parts.find_index({ p => p.id == id }) else { return }
+    let here = h.mesh.parts[i].here
+    let _ = h.mesh.parts.try_remove(i)
+    h.mesh.m.leave(here)
+}
+
+/// Requests (JSON objects, with no `req`) asked of a member's host in turn, each waited for so many ms, ten seconds at least.
+/// The part's `child` has each answer as a `Ev.Line`, in order (one refused is its `error`), then `Ev.Closed`; or
+/// `Ev.Failed`, with why it couldn't be reached, or was lost before it had answered them all.
+pub fn ask(mut h: daemon.Host, part: daemon.Part, tag: str, to: str, move requests: Vec<str>, wait_ms: u64) -> u64 needs { daemon.Here } {
+    let id = reach(mut h, part, tag, to, .None, "")
+    let i = h.mesh.parts.len() - 1
+    h.mesh.parts[i].ask = .Some(Asking { lines: move requests, wait: std.num.max(wait_ms, ASK_MS) })
+    id
+}
+
+/// Whom a chat here acts for elsewhere, and the most it may do there: "" for the machine's own operator, and for no limit.
+fn acts_of(h: daemon.Host, chat: str) -> (str, str) {
+    if chat == "" { return ("", "") }
+    let .Some(o) = daemon.chats.started_by(h, chat) else { return ("", "") }
+    // (one that isn't here, or whose start nobody's proven)
+    if !o.verified { return ("", "none") }
+    let most = if o.most == .HostWrite { "" } else { o.most.name() }
+    let who = daemon.chats.shared(h, chat).operator.clone()
+    let here = h.core.access.level(o)
+    if who == "" {
+        if o.member == h.id { return ("", most) }
+        // (a machine's that's nobody's: as this one, if it may do it all here; else nobody that a host elsewhere knows)
+        return ("", if here == .HostWrite { "" } else { "none" })
+    }
+    // (its machine named somebody else than whose it's taken for. A tunnel says one of them only, and it may do no more
+    // than either)
+    if o.acting != "" && o.acting != who { return ("", "none") }
+    if who != h.core.access.owner { return (move who, most) }
+    ("", if here == .HostWrite { "" } else { here.name() })
+}
+
+/// Who a relay's from (its `as`, `as_meta` or `as_agent`), as the host at its other end is told.
+fn relay_sender(h: daemon.Host, chat: str, meta: bool, agent: str) -> Option<wire.Sender> {
+    let s = wire.Sender { host: .Some(h.id.clone()), host_name: .Some(h.name.clone()) }
+    if meta || chat == "" && agent != "" {
+        s.kind = .Chat
+        s.name = .Some(if meta { "Meta" } else { daemon.tidy(agent, 200) })
+        return .Some(move s)
+    }
+    if !daemon.is_id(chat) { return .None }
+    let i = h.chats.at(chat)?
+    let bot = h.chats.all[i].meta.bot_name() ?? ""
+    s.kind = if bot != "" { .Bot } else { .Chat }
+    s.name = if bot != "" { .Some(bot) } else { h.chats.all[i].title() }
+    s.session = .Some(chat.clone())
+    .Some(move s)
+}
+
+/// What a part's tunnel says, to the part; or the next step of what it asked.
+fn part_told(mut h: daemon.Host, here: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = h.mesh.parts.find_index({ p => p.here == here }) else { return }
+    let (id, part, tag) = (h.mesh.parts[i].id, h.mesh.parts[i].part, h.mesh.parts[i].tag.clone())
+    let over = (ev is .Closed) || (ev is .Failed(_))
+    if h.mesh.parts[i].ask is .None {
+        if over { let _ = h.mesh.parts.try_remove(i) }
+        return daemon.child(mut h, part, id, tag, move ev)
+    }
+    if over {
+        let begun = h.mesh.parts[i].ask is .Some(a) && a.by > 0
+        let why = if begun { LOST } else if ev is .Failed(w) { w.clone() } else { LOST }
+        let _ = h.mesh.parts.try_remove(i)
+        return daemon.child(mut h, part, id, tag, .Failed { why })
+    }
+    let .Some(a) = h.mesh.parts[i].ask.clone() else { return }
+    if ev is .Line(line) {
+        let c = std.json.Cursor.new(line)
+        let mine = if a.at == 0 { (daemon.opt_text(c, "op") ?? "") == "hello" } else { (daemon.opt_int(c, "req") ?? 0) == a.at.to_i64() }
+        if !mine { return }
+        if a.at > 0 { daemon.child(mut h, part, id, tag, .Line { text: daemon.without_field(line, "req") }) }
+        a.at += 1
+        // (what it had to say may have been that it's done with it)
+        let .Some(now) = h.mesh.parts.find_index({ p => p.here == here }) else { return }
+        i = now
+    }
+    if a.at > a.lines.len() {
+        leave_member(mut h, id)
+        return daemon.child(mut h, part, id, tag, .Closed)
+    }
+    let next = if a.at == 0 { "{\"op\":\"hello\",\"client\":\"tool\",\"version\":$MESH_VERSION}" } else { daemon.with_req(a.lines[a.at - 1], "${a.at}") }
+    a.by = h.mono + a.wait
+    h.mesh.parts[i].ask = .Some(move a)
+    h.mesh.m.says(here, next)
+}
+
+/// Those that weren't answered in time.
+fn asks_look(mut h: daemon.Host) needs { daemon.Here } {
+    let late = [p.here for p in h.mesh.parts if p.ask is .Some(a) && a.by > 0 && h.mono >= a.by]
+    for here in late {
+        h.mesh.m.leave(here)
+        part_told(mut h, here, .Closed)
+    }
+}

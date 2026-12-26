@@ -1,0 +1,20 @@
+/// What a box holds over a quit: words its host hasn't taken, and enough to tell them from what it has.
+namespace client
+
+/// As JSON, for the shell to keep; "" for a box with nothing its host doesn't have.
+pub fn BoxDraft.kept(b: BoxDraft) -> str {
+    if b.text.trim() == "" && !b.dirty { return "" }
+    "{\"host\":${quoted(b.to.host)},\"id\":${quoted(b.to.id)},\"text\":${quoted(b.text)},\"base\":${quoted(b.base)},\"epoch\":${b.typed_in},\"dirty\":${b.dirty}}"
+}
+
+/// Given back as the app starts: shown at once, and settled with its host's as that comes.
+pub fn BoxDraft.back(c: std.json.Cursor, head: str) -> BoxDraft {
+    let b = BoxDraft.of(Item.of(text_at(c, "host"), text_at(c, "id")), false, head)
+    b.text = text_at(c, "text")
+    b.base = text_at(c, "base")
+    b.typed_in = size_at(c, "epoch").to_i64()
+    b.dirty = flag_at(c, "dirty")
+    b
+}
+
+pub fn BoxDraft.is_open(b: BoxDraft) -> bool { b.open }

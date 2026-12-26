@@ -1,0 +1,557 @@
+/// The runs of Bots' tasks: begun, their scripts started, their output kept, stopped, ended. A run's script is a program of
+/// this host's in a session of its own, ended as one; a bot task's is a turn of its Bot's (task_asks.blood).
+namespace daemon.bots
+
+const TASK_GRACE_MS: u64 = 5000
+const LOG_MOST: u64 = 4194304
+const LOG_TEXT_MOST: u64 = 20000
+/// Lines of a run's log kept at hand for what's said of its end.
+const LOG_TAIL: u64 = 200
+const SEEN_MOST: u64 = 2000
+const CHATS_KEPT: u64 = 50
+
+/// A request that waits for a Bot's tasks to be read.
+pub struct TaskAsked { who: daemon.Who, m: daemon.Message, chat: str }
+
+/// A run that's going.
+pub struct Held {
+    pub run: str = ""
+    pub chat: str = ""
+    pub task: KeptTask = KeptTask {}
+    pub started: f64 = 0.0
+    token: str = ""
+    /// Why it's being stopped, "" while it isn't.
+    pub stop: str = ""
+    stopped_on: Option<StoppedOn> = .None
+    /// Whom it acts for (who ran it, or for a trigger's, who set its task), as a chat's `started_by` is kept; "" for this
+    /// host's own user. The chats it starts have it as theirs.
+    pub by: str = ""
+    /// Somebody waits for its end: its Bot isn't told.
+    waited: bool = false
+    stop_on: Vec<str> = []
+    /// How many of its asks wait for input, since when, and how long it's waited in all: its time doesn't count that.
+    pub asking: u64 = 0
+    asked_at: u64 = 0
+    waited_ms: u64 = 0
+    /// Its script: when it began (0 not yet), its stream and process, when it's to be killed.
+    begun: u64 = 0
+    child: u64 = 0
+    pid: i64 = 0
+    late: bool = false
+    kill_at: u64 = 0
+    warned: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+}
+
+/// A run's log as it's being written: what isn't in its file yet, how long that is, its last lines.
+pub struct RunLog { run: str, file: str, size: u64 = 0, more: str = "", tail: Vec<(str, str)> = [] }
+
+/// A line of a run's log to be: its fields past the time and text are as the wire has them, "" for none.
+pub struct LogLine { pub kind: str = "", pub text: str = "", pub values: str = "", pub error: bool = false, pub session: str = "", pub over: str = "", pub variable: str = "", pub pictures: str = "" }
+
+pub struct Tasks {
+    stores: Vec<Store> = []
+    /// The Bots whose tasks are being read, and what waits for them.
+    opening: Vec<str> = []
+    waiting: Vec<TaskAsked> = []
+    pub going: Vec<Held> = []
+    pub asks: Vec<TaskAsk> = []
+    /// Chats a run started with something still to tell its Bot.
+    telling: Vec<Telling> = []
+    /// Reports with pictures to be kept, one at a time.
+    shows: Vec<TaskAsked> = []
+    logs: Vec<RunLog> = []
+    log_due: bool = false
+    /// Process groups told to end, and when they're made to.
+    ending: Vec<(i64, u64)> = []
+    /// The Python scripts run on, "" till it's found.
+    python: str = ""
+    /// The clock's zone, and the offset it was asked of.
+    zone: str = ""
+    zone_at: i64 = -1
+    warned: std.BTreeMap<str, std.BTreeMap<str, str>> = std.BTreeMap.new<str, std.BTreeMap<str, str>>()
+    /// When each push trigger was last looked at, by its chat and id.
+    polled: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    looked: u64 = 0
+    checked: u64 = 0
+    /// Where this host's listened to, as its scripts find it.
+    socket: str = ""
+    /// Scripts being written that a reply waits for.
+    promised: Vec<Promised> = []
+}
+
+/// A script being written, and what's undone if it can't be: a run begun with it, or a task set (what it was, none for a new one).
+pub struct Promised { n: u64, chat: str, script: str, run: str = "", task: str = "", was: Option<KeptTask> = .None }
+
+/// A write that was promised failed: whoever asked is refused, and what came of it is as it was.
+pub fn unkept(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    let .Some(at) = h.bots.tasks.promised.find_index(|p| p.n == n) else { return }
+    let p = h.bots.tasks.promised[at].clone()
+    let _ = h.bots.tasks.promised.try_remove(at)
+    let .Some(s) = store_at(mut h, p.chat) else { return }
+    let _ = h.bots.tasks.stores[s].scripts.remove(p.script)
+    if p.run != "" {
+        if h.bots.tasks.held(p.run) is .Some(g) {
+            let child = h.bots.tasks.going[g].child
+            let _ = h.bots.tasks.going.try_remove(g)
+            h.cancel(.Bots, "run ${p.run}")
+            if child != 0 { h.kill(child) }
+        }
+        h.bots.tasks.stores[s].drop_runs([p.run])
+    }
+    if p.task != "" {
+        if h.bots.tasks.stores[s].find(p.task) is .Some(i) {
+            match p.was { .Some(t) => h.bots.tasks.stores[s].tasks[i] = t.clone(), .None => { let _ = h.bots.tasks.stores[s].tasks.try_remove(i) } }
+        }
+        h.bots.tasks.stores[s].save()
+    }
+    written(mut h, s)
+    h.changed()
+}
+
+pub fn Tasks.held(t: Tasks, run: str) -> Option<u64> { t.going.find_index(|g| g.run == run) }
+
+// ---- a Bot's tasks, read once
+
+/// The place of a Bot's tasks, their folder as the Bot's is now; none till they've been read, which begins.
+fn store_at(mut h: daemon.Host, chat: str) -> Option<u64> {
+    let folder = folder_of(h, chat)
+    if folder == "" { return .None }
+    if h.bots.tasks.stores.find_index(|s| s.chat == chat) is .Some(i) { h.bots.tasks.stores[i].folder = "${folder}/tasks"; return .Some(i) }
+    if !h.bots.tasks.opening.any(|c| c == chat) {
+        h.bots.tasks.opening.push(chat.clone())
+        let _ = h.job("tasks", .Bots { work: .OpenTasks { chat: chat.clone(), folder: "${folder}/tasks" } })
+    }
+    .None
+}
+
+/// They've been read: a Bot's routines from before tasks are made ones, then what waited is answered.
+fn store_open(mut h: daemon.Host, chat: str, move st: Store) needs { daemon.Here } {
+    h.bots.tasks.opening.retain(|c| c != chat)
+    st.chat = chat.clone()
+    if h.chats.at(chat) is .Some(i) {
+        h.bots.tasks.stores.push(move st)
+        let s = h.bots.tasks.stores.len() - 1
+        let routines = h.chats.all[i].meta.routines.clone()
+        if routines != "" {
+            let it = daemon.cursor(routines)
+            while daemon.next_of(mut it) is .Some(r) {
+                let (t, prompt) = task_of_routine(r, h.now)
+                if h.bots.tasks.stores[s].find(t.id) is .Some(_) || h.bots.tasks.stores[s].tasks.len() >= TASKS_MOST { continue }
+                let _ = put_script(mut h, s, t, prompt)
+                h.bots.tasks.stores[s].tasks.push(t)
+            }
+            h.bots.tasks.stores[s].save()
+            written(mut h, s)
+            h.chats.all[i].meta.routines = ""
+            daemon.chats.save(mut h, chat)
+            std.sys.Stdio.eprintln("baude-server: routines of ${chat} moved to tasks")
+        }
+    }
+    let mine: Vec<TaskAsked> = []
+    let rest: Vec<TaskAsked> = []
+    for a in std.mem.replace(mut h.bots.tasks.waiting, []) { if a.chat == chat { mine.push(a.clone()) } else { rest.push(a.clone()) } }
+    h.bots.tasks.waiting = move rest
+    for a in mine { task_op(mut h, a.who, a.m) }
+    h.changed()
+}
+
+fn run_of(h: daemon.Host, chat: str, run: str) -> Option<KeptRun> {
+    let i = h.bots.tasks.stores.find_index(|s| s.chat == chat)?
+    h.bots.tasks.stores[i].runs.get_cloned(run)
+}
+
+fn keep_run(mut h: daemon.Host, chat: str, r: KeptRun) { if store_at(mut h, chat) is .Some(i) { put_run(mut h, i, r) } }
+fn put_run(mut h: daemon.Host, s: u64, r: KeptRun) {
+    h.bots.tasks.stores[s].put_run(r)
+    written(mut h, s)
+}
+
+// ---- its log
+
+/// A line of a run's log, its secrets masked; written with the others a moment on, so a script that says a great deal costs
+/// no more than a write of it.
+fn log_put(mut h: daemon.Host, chat: str, run: str, l: LogLine) needs { daemon.Here } {
+    let .Some(s) = store_at(mut h, chat) else { return }
+    if !h.bots.tasks.stores[s].runs.contains(run) { return }
+    let secrets = masks(h.bots.tasks.stores[s], run)
+    let text = daemon.shorten(mask_text(l.text, secrets), LOG_TEXT_MOST)
+    let f = daemon.Fields.new()
+    if l.pictures != "" { f.raw("pictures", l.pictures) }
+    f.num("at", round3(h.now))
+    f.text("kind", l.kind)
+    f.text("text", text)
+    if l.values != "" { f.raw("values", mask_json(l.values, secrets)) }
+    if l.error { f.flag("error", true) }
+    if l.session != "" { f.text("session", l.session) }
+    if l.over != "" { f.text("over", l.over) }
+    if l.variable != "" { f.text("variable", l.variable) }
+    let at = h.bots.tasks.logs.find_index(|x| x.run == run) ?? h.bots.tasks.logs.len()
+    if at == h.bots.tasks.logs.len() {
+        let file = "${h.bots.tasks.stores[s].folder}/runs/${run}.log"
+        h.bots.tasks.logs.push(RunLog { run: run.clone(), file: file.clone(), size: h.bots.tasks.stores[s].logged.get_cloned(run) ?? 0 })
+    }
+    if h.bots.tasks.logs[at].tail.len() >= 2 * LOG_TAIL { h.bots.tasks.logs[at].tail.drop_front(LOG_TAIL) }
+    h.bots.tasks.logs[at].tail.push((l.kind.clone(), text))
+    if h.bots.tasks.logs[at].size > LOG_MOST { return }
+    let line = f.finish()
+    h.bots.tasks.logs[at].size += line.len + 1
+    h.bots.tasks.stores[s].logged.insert(run.clone(), h.bots.tasks.logs[at].size)
+    h.bots.tasks.logs[at].more.push(line)
+    h.bots.tasks.logs[at].more.push("\n")
+    if !h.bots.tasks.log_due { h.bots.tasks.log_due = true; h.after(.Bots, "tasklog", 50) }
+}
+
+/// What's said since put in the runs' files; those of runs that are over let go of.
+fn flush_logs(mut h: daemon.Host) needs { daemon.Here } {
+    h.bots.tasks.log_due = false
+    for i in 0..h.bots.tasks.logs.len() {
+        if h.bots.tasks.logs[i].more == "" { continue }
+        let file = h.bots.tasks.logs[i].file.clone()
+        let more = std.mem.replace(mut h.bots.tasks.logs[i].more, "")
+        // (the line's end is put after it as it's added)
+        h.put(.Line { path: file, line: more[0..more.len - 1].clone(), after: "" })
+    }
+    let live = [g.run.clone() for g in h.bots.tasks.going]
+    for a in h.bots.tasks.asks { live.push(a.run.clone()) }
+    h.bots.tasks.logs.retain(|l| live.any(|r| r == l.run))
+}
+
+/// The last lines of a run's log, as its end's said from: each one's kind and text.
+fn log_tail(h: daemon.Host, run: str, most: u64) -> Vec<(str, str)> {
+    let .Some(i) = h.bots.tasks.logs.find_index(|l| l.run == run) else { return [] }
+    let all = h.bots.tasks.logs[i].tail
+    let from = if all.len() > most { all.len() - most } else { 0 }
+    [all[j].clone() for j in from..all.len()]
+}
+
+/// A line of a run's, and the run stopped if it has one of the texts it stops on.
+fn run_line(mut h: daemon.Host, run: str, l: LogLine) needs { daemon.Here } {
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    let chat = h.bots.tasks.going[g].chat.clone()
+    log_put(mut h, chat, run, l)
+    if h.bots.tasks.going[g].stop != "" || h.bots.tasks.going[g].stop_on.len() == 0 { return }
+    let seen = daemon.shorten(l.text, SEEN_MOST)
+    let .Some(k) = h.bots.tasks.going[g].stop_on.find_index(|t| seen.contains(t)) else { return }
+    let hit = h.bots.tasks.going[g].stop_on[k].clone()
+    let secrets: Vec<str> = if store_at(mut h, chat) is .Some(s) { masks(h.bots.tasks.stores[s], run) } else { [] }
+    let said = mask_text(l.text, secrets)
+    h.bots.tasks.going[g].stopped_on = .Some(StoppedOn { pattern: hit, kind: l.kind.clone(), line: daemon.shorten(said, SEEN_MOST) })
+    stop_run(mut h, run, words.tasks.stopped_on(daemon.shorten(said, ENDING_MOST)))
+}
+
+// ---- begun
+
+/// What a run's begun with, past its task.
+pub struct Begin { pub trigger: Option<KeptTrigger> = .None, pub kind: str = "manual", pub event: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(), pub given: str = "", pub by: str = "", pub waited: bool = false, pub script: str = "", pub stop_on: Vec<str> = [], pub description: Option<str> = .None, pub from: Option<str> = .None }
+
+/// A run of a task begun, or, one of it running already, kept as skipped: its record.
+fn begin_run(mut h: daemon.Host, chat: str, t: KeptTask, move b: Begin) -> KeptRun needs { daemon.Here } fails { daemon.Said } {
+    let .Some(s) = store_at(mut h, chat) else { fail wrong(words.host_errors.no_task()) }
+    let given: Option<std.json.Cursor> = if b.given == "" { .None } else { .Some(daemon.cursor(b.given)) }
+    let (inputs, missing) = if t.id == INLINE { (loose(given), Vec.new<str>()) } else { fill(t, b.event, if b.trigger is .Some(g) { g.fills.clone() } else { std.BTreeMap.new<str, str>() }, given)? }
+    if missing.len() > 0 { fail wrong(words.tasks.missing(std.text.join(missing, ", "))) }
+    let path = h.bots.tasks.stores[s].script_path(t)
+    let command: Option<str> = match t.runtime {
+        "python" => .Some("${shell_word(python_of(h))} -u ${shell_word(path)}")
+        "shell" => .Some("/bin/sh ${shell_word(path)}")
+        _ => .None
+    }
+    let texts: Vec<str> = []
+    for p in t.stop_on { if p != "" && !texts.any(|x| x == p) { texts.push(p.clone()) } }
+    for p in b.stop_on { if !texts.any(|x| x == p) { texts.push(p.clone()) } }
+    let trigger: Option<str> = if b.trigger is .Some(g) { .Some(g.id.clone()) } else { .None }
+    let run = KeptRun {
+        id: daemon.new_id().replace("-", "")[0..16].clone(), task: t.id.clone(), name: .Some(t.name.clone()), version: .Some(t.version.clone()), trigger, kind: b.kind.clone(),
+        payload: if b.event.len() > 0 { texts_json(b.event) } else { "" }, inputs: .Some(inputs), started: h.now, offset: .Some(ahead_at(h.now.to_i64())), asks: .Some(0), command,
+        stop_on: texts.clone(), description: b.description.clone(), from: b.from.clone(),
+    }
+    if t.id != INLINE && h.bots.tasks.going.any(|g| g.chat == chat && g.task.id == t.id) { return skipped(mut h, s, run) }
+    if b.script != "" {
+        let n = put_script(mut h, s, t, b.script)
+        if n > 0 { h.bots.tasks.promised.push(Promised { n, chat: chat.clone(), script: script_name(t), run: run.id.clone() }) }
+    }
+    put_run(mut h, s, run)
+    let token = "${daemon.new_id()}${daemon.new_id()}".replace("-", "")
+    h.bots.tasks.going.push(Held { run: run.id.clone(), chat: chat.clone(), task: t.clone(), started: h.now, token, by: b.by.clone(), waited: b.waited, stop_on: texts })
+    h.changed()
+    // (begun as the loop comes round, once whoever asked for it's been told its record)
+    h.after(.Bots, "run ${run.id}", 0)
+    run
+}
+
+/// One of it's still going: a record that it was skipped, the same one for as long as nothing else has happened.
+fn skipped(mut h: daemon.Host, s: u64, r: KeptRun) -> KeptRun needs { daemon.Here } {
+    let run = r.clone()
+    // (it stands for every firing while the task ran, whoever asked)
+    run.description = .None
+    run.from = .None
+    let last = h.bots.tasks.stores[s].latest(run.task, 1)
+    if last.len() > 0 {
+        let was = last[0].clone()
+        if was.status == "skipped" && was.kind == run.kind && was.trigger == run.trigger {
+            let n = (was.skips ?? 1) + 1
+            was.skips = .Some(n)
+            was.ended = .Some(h.now)
+            was.error = .Some(words.tasks.still_running_n("$n"))
+            put_run(mut h, s, was)
+            return was
+        }
+    }
+    run.status = "skipped"
+    run.ended = .Some(h.now)
+    run.seconds = .Some(0.0)
+    run.error = .Some(words.tasks.still_running())
+    put_run(mut h, s, run)
+    run
+}
+
+fn python_of(h: daemon.Host) -> str { if h.bots.tasks.python == "" { "python3" } else { h.bots.tasks.python.clone() } }
+
+/// A run that's begun, on its way: its variables looked at, then its script started, or its Bot asked.
+fn go(mut h: daemon.Host, run: str) needs { daemon.Here } {
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    if h.bots.tasks.going[g].child != 0 || h.bots.tasks.going[g].begun != 0 { return }
+    let (chat, t) = (h.bots.tasks.going[g].chat.clone(), h.bots.tasks.going[g].task.clone())
+    let .Some(s) = store_at(mut h, chat) else { let _ = h.bots.tasks.going.try_remove(g); h.changed(); return }
+    // (the Python's found as the host starts: the first runs may have to wait for it)
+    if t.runtime == "python" && h.bots.tasks.python == "" { h.after(.Bots, "run ${run}", 100); return }
+    h.bots.tasks.going[g].begun = h.mono
+    if h.bots.tasks.going[g].stop != "" { return run_ended(mut h, run, .None, "") }
+    let warned = if t.bindings.len() == 0 { std.BTreeMap.new<str, str>() } else { look_at_task(mut h, chat, t) }
+    for (name, w) in warned.entries_cloned() { log_put(mut h, chat, run, LogLine { kind: "warning", text: words.tasks.variable_warning(name, w), variable: name.clone() }) }
+    h.bots.tasks.going[g].warned = warned.clone()
+    if t.runtime == "bot" {
+        let script = h.bots.tasks.stores[s].script(t)
+        return ask_bot(mut h, TaskAsk { run: run.clone(), chat, task: t.id.clone(), name: t.name.clone(), text: script, live: true, after: .Run })
+    }
+    let r = h.bots.tasks.stores[s].runs.get_cloned(run) ?? KeptRun {}
+    let inputs = (r.inputs ?? Values {}).clone()
+    let path = h.bots.tasks.stores[s].script_path(t)
+    let cwd = if h.chats.at(chat) is .Some(i) { h.chats.all[i].meta.cwd.clone() } else { "" }
+    let other = h.bots.tasks.stores[s].folder.clone()
+    if cwd == "" { cwd = other.clone() }
+    let name = bot_name(h, chat)
+    let bot = "{\"id\":${daemon.quoted(chat)},\"name\":${daemon.quoted(if name == "" { "Bot" } else { name })},\"host\":${daemon.quoted(h.id)}}"
+    let sdk = h.tools.sdk.clone()
+    let was = h.env("PYTHONPATH")
+    let env: Vec<(str, str)> = [
+        ("BAUDE_SOCKET", h.bots.tasks.socket.clone()), ("BAUDE_TASK_RUN", run.clone()), ("BAUDE_SPAWNED_BY", chat.clone()), ("BAUDE_TASK_BOT", bot.clone()), ("BAUDE_BOT_OF", bot),
+        ("BAUDE_TASK_TOKEN", h.bots.tasks.going[g].token.clone()), ("BAUDE_TASK_INPUTS", inputs.json()), ("BAUDE_TASK_PAYLOAD", if r.payload == "" { "{}" } else { r.payload.clone() }),
+        ("BAUDE_TASK_NAME", t.name.clone()), ("BAUDE_WIRE_VERSION", "${daemon.constants.VERSION}"), ("BAUDE_TASK_VARS", for_script(t, warned)), ("PYTHONPATH", if was == "" { sdk } else { "${sdk}:${was}" }),
+    ]
+    for v in inputs.all { env.push(("BAUDE_IN_${std.text.upper(v.0)}", said_value(v.1))) }
+    let argv: Vec<str> = if t.runtime == "shell" { ["/bin/sh", path] } else { [python_of(h), "-u", path] }
+    let id = h.child(.Bots, "run ${run}", daemon.Command { argv, cwd, or_in: other, env, detached: true })
+    h.bots.tasks.going[g].child = id
+}
+
+/// What a run's script says and does.
+fn run_said(mut h: daemon.Host, run: str, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    let chat = h.bots.tasks.going[g].chat.clone()
+    match move ev {
+        .Opened => {
+            let pid = h.pid_of(id)
+            h.bots.tasks.going[g].pid = pid
+            if run_of(h, chat, run) is .Some(was) { let r = was; r.pid = .Some(pid); r.pgid = .Some(pid); keep_run(mut h, chat, r) }
+            if h.bots.tasks.going[g].stop != "" { end_script(mut h, g) }
+        }
+        .Failed { why } => run_ended(mut h, run, .None, "${why}: ${daemon.quoted(if h.bots.tasks.going[g].task.runtime == "shell" { "/bin/sh" } else { python_of(h) })}"),
+        .Line { text } => run_line(mut h, run, LogLine { kind: "out", text }),
+        .ErrLine { text } => run_line(mut h, run, LogLine { kind: "err", text }),
+        .Exit { code, .. } => {
+            let late = h.bots.tasks.going[g].late
+            let stopped = h.bots.tasks.going[g].stop != ""
+            // (what else is in its group is ended with it)
+            if (late || stopped) && h.bots.tasks.going[g].pid > 1 { h.bots.tasks.ending.push((h.bots.tasks.going[g].pid, std.num.max(h.bots.tasks.going[g].kill_at, h.mono + 1))) }
+            let why = if late { words.tasks.timed_out("${h.bots.tasks.going[g].task.timeout_s ?? TIMEOUT_S}") } else if stopped || code == 0 { "" } else { words.tasks.exited("$code") }
+            run_ended(mut h, run, .Some(code), why)
+        }
+        _ => {}
+    }
+}
+
+/// A run's script told to end, and made to in five seconds.
+fn end_script(mut h: daemon.Host, g: u64) {
+    let child = h.bots.tasks.going[g].child
+    if child == 0 || h.bots.tasks.going[g].kill_at != 0 { return }
+    h.bots.tasks.going[g].kill_at = h.mono + TASK_GRACE_MS
+    h.term(child)
+}
+
+/// A run's over: its record kept; its Bot handed its failure, or told it's finished, as the task has it.
+fn run_ended(mut h: daemon.Host, run: str, code: Option<i64>, error: str) needs { daemon.Here } {
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    let was = h.bots.tasks.going[g].clone()
+    let (chat, t) = (was.chat.clone(), was.task.clone())
+    let _ = h.bots.tasks.going.try_remove(g)
+    h.cancel(.Bots, "run ${run}")
+    for k in h.bots.tasks.polled.keys_cloned() { if k.starts_with("${chat} ") { let _ = h.bots.tasks.polled.remove(k) } }
+    let .Some(s) = store_at(mut h, chat) else { run_over(mut h, run); h.changed(); return }
+    let secrets = masks(h.bots.tasks.stores[s], run)
+    let r = h.bots.tasks.stores[s].runs.get_cloned(run) ?? KeptRun { id: run.clone(), task: t.id.clone() }
+    let bot = t.runtime == "bot"
+    let hand = ((error != "" && was.stop == "") || was.stopped_on is .Some(_)) && t.notify_failure && !bot && !r.handed
+    let told = ((error == "" && was.stop == "") || t.id == INLINE) && t.notify_exit && !bot && !was.waited
+    let why = if was.stop != "" { was.stop.clone() } else { mask_text(error, secrets) }
+    r.status = if was.stop != "" { "stopped" } else if error != "" { "failed" } else { "done" }
+    r.ended = .Some(h.now)
+    r.seconds = .Some(round3(h.now - r.started))
+    r.exit = code
+    r.error = if why == "" { .None } else { .Some(why.clone()) }
+    r.handed = r.handed || hand
+    if was.stopped_on is .Some(_) { r.stopped_on = was.stopped_on.clone() }
+    put_run(mut h, s, r)
+    run_over(mut h, run)
+    std.sys.Stdio.eprintln("baude-server: task ${daemon.quoted(t.name)} of ${chat}: ${r.status}${if error == "" { "" } else { " (${why})" }}")
+    h.changed()
+    if hand {
+        let log = std.text.join(["${l.0}: ${l.1}" for l in log_tail(h, run, 40)], "\n")
+        ask_bot(mut h, TaskAsk { run: run.clone(), chat, task: t.id.clone(), name: t.name.clone(), text: words.tasks.handed(why, fenced(log)), error: true })
+    } else if told {
+        let kept = run_of(h, chat, run) ?? r
+        let text = finished_text(t, kept, log_tail(h, run, LOG_TAIL), h.now)
+        let sender = own_sender(h, "host", words.tasks.sender(t.name), [("session", chat.clone()), ("task", t.id.clone()), ("run", run.clone())])
+        daemon.chats.report(mut h, chat, text, sender, "task:${if t.id == INLINE { run } else { t.id }}")
+    }
+    flush_logs(mut h)
+}
+
+/// A run stopped, why said in it: its script told to end at once, an ask of its Bot's let go of.
+fn stop_run(mut h: daemon.Host, run: str, why: str) needs { daemon.Here } {
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    h.bots.tasks.going[g].stop = why.clone()
+    let begun = h.bots.tasks.going[g].begun != 0
+    if h.bots.tasks.going[g].child != 0 { end_script(mut h, g) }
+    for n in [a.n for a in h.bots.tasks.asks if a.run == run && a.live] { ask_over(mut h, n, why, true, .None) }
+    // (one whose turn hasn't come round yet ends as it does)
+    if !begun { h.after(.Bots, "run ${run}", 0) }
+    settle_waits(mut h)
+}
+
+/// Every half second: runs past their time stopped, scripts that didn't end when told killed.
+fn look_at_runs(mut h: daemon.Host) needs { daemon.Here } {
+    for g in 0..h.bots.tasks.going.len() {
+        let x = h.bots.tasks.going[g].clone()
+        if x.child == 0 { continue }
+        if x.kill_at != 0 { if h.mono >= x.kill_at { h.kill(x.child) }; continue }
+        let waited = x.waited_ms + (if x.asking > 0 { h.mono - x.asked_at } else { 0 })
+        let most = std.num.max(x.task.timeout_s ?? TIMEOUT_S, 0i64).to_u64() * 1000
+        if h.mono - x.begun > most + waited { h.bots.tasks.going[g].late = true; end_script(mut h, g) }
+    }
+    let left: Vec<(i64, u64)> = []
+    for e in h.bots.tasks.ending {
+        if daemon.Native.signal(e.0.to_i32(), 0) != 0 { continue }
+        if h.mono >= e.1 { let _ = daemon.Native.signal(e.0.to_i32(), 9) } else { left.push(e) }
+    }
+    h.bots.tasks.ending = move left
+}
+
+/// A run waits for input (one more of its asks does), or not any more: its time stops, and it's said to be asking.
+fn run_waits(mut h: daemon.Host, run: str, on: bool) needs { daemon.Here } {
+    h.changed()
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    if !on && h.bots.tasks.going[g].asking == 0 { return }
+    if on { h.bots.tasks.going[g].asking += 1 } else { h.bots.tasks.going[g].asking -= 1 }
+    let n = h.bots.tasks.going[g].asking
+    if on && n == 1 { h.bots.tasks.going[g].asked_at = h.mono }
+    else if !on && n == 0 { h.bots.tasks.going[g].waited_ms += h.mono - h.bots.tasks.going[g].asked_at }
+    else { return }
+    let chat = h.bots.tasks.going[g].chat.clone()
+    if run_of(h, chat, run) is .Some(was) { if was.going() { let r = was; r.status = if on { "asking" } else { "running" }; keep_run(mut h, chat, r) } }
+}
+
+// ---- a run, as its script names it
+
+/// The same text, compared without telling how far it was.
+fn same_token(a: str, b: str) -> bool {
+    if a.len != b.len { return false }
+    let differ: u8 = 0
+    for i in 0..a.len { differ = differ | (a.byte(i) ^ b.byte(i)) }
+    differ == 0
+}
+
+/// A run that's going, as its token's holder: its Bot's chat, its task, and the task's name.
+pub struct RunHeld { pub bot: str = "", pub task: str = "", pub name: str = "" }
+
+fn run_held(h: daemon.Host, run: str, token: str) -> Option<RunHeld> {
+    let g = h.bots.tasks.held(run)?
+    let x = h.bots.tasks.going[g]
+    if same_token(token, x.token) { .Some(RunHeld { bot: x.chat.clone(), task: x.task.id.clone(), name: x.task.name.clone() }) } else { .None }
+}
+
+/// A line in a run's log; `values`: a form's, "" for none.
+fn run_log(mut h: daemon.Host, bot: str, run: str, kind: str, text: str, values: str) needs { daemon.Here } { log_put(mut h, bot, run, LogLine { kind: kind.clone(), text: text.clone(), values: values.clone() }) }
+
+fn run_stopping(h: daemon.Host, run: str) -> bool { if h.bots.tasks.held(run) is .Some(g) { h.bots.tasks.going[g].stop != "" } else { true } }
+
+fn secrets_of(h: daemon.Host, bot: str, run: str) -> Vec<str> { if h.bots.tasks.stores.find_index(|s| s.chat == bot) is .Some(i) { masks(h.bots.tasks.stores[i], run) } else { [] } }
+
+/// A picture's name with its secrets said as "secret"; and a body with its pictures' links named as they are then.
+fn mask_name(name: str, secrets: Vec<str>) -> str { mask_text(name, secrets).replace(MASK, "secret") }
+fn mask_body(body: str, names: Vec<str>, secrets: Vec<str>) -> str {
+    let out = body.clone()
+    for n in names { let to = mask_name(n, secrets); if to != n { out = out.replace("](${n})", "](${to})") } }
+    mask_text(out, secrets)
+}
+fn mask_buttons(all: Vec<wire.InboxButton>, secrets: Vec<str>) -> Vec<wire.InboxButton> {
+    let out: Vec<wire.InboxButton> = []
+    for x in all { let b = x.clone(); b.label = mask_text(b.label, secrets); if b.picture is .Some(p) { b.picture = .Some(mask_name(p, secrets)) }; out.push(b) }
+    out
+}
+fn mask_pictures(all: Vec<KeptPicture>, secrets: Vec<str>) -> Vec<KeptPicture> {
+    let out: Vec<KeptPicture> = []
+    for x in all {
+        let p = x.clone()
+        p.name = mask_name(x.name, secrets)
+        out.push(p)
+    }
+    out
+}
+
+/// What a script gives of an ask, its run's secrets masked in it.
+fn run_masked(h: daemon.Host, bot: str, run: str, move g: Given) -> Given {
+    let secrets = secrets_of(h, bot, run)
+    if secrets.len() == 0 { return g }
+    let out = g.clone()
+    let names: Vec<str> = if g.pictures is .Some(all) { [p.name.clone() for p in all] } else { [] }
+    if g.title is .Some(x) { out.title = .Some(mask_text(x, secrets)) }
+    if g.body is .Some(x) { out.body = .Some(mask_body(x, names, secrets)) }
+    if g.pictures is .Some(x) { out.pictures = .Some(mask_pictures(x, secrets)) }
+    if g.buttons is .Some(x) { out.buttons = .Some(mask_buttons(x, secrets)) }
+    if g.form is .Some(x) { out.form = .Some(mask_form(x, secrets)) }
+    out
+}
+
+fn version_masked(h: daemon.Host, bot: str, run: str, v: KeptVersion) -> KeptVersion {
+    let secrets = secrets_of(h, bot, run)
+    let out = v.clone()
+    if secrets.len() == 0 { return out }
+    out.title = mask_text(v.title, secrets)
+    out.body = mask_body(v.body, [p.name.clone() for p in v.pictures], secrets)
+    out.pictures = mask_pictures(v.pictures, secrets)
+    out.buttons = mask_buttons(v.buttons, secrets)
+    out.form = mask_form(v.form, secrets)
+    out
+}
+
+// ---- the chats a run starts
+
+/// The run a start names, as the chat it starts is of: its Bot's chat, its task and who ran it.
+pub struct Came { pub bot: str, pub task: str, pub run: str, pub name: str, pub by: str }
+
+pub fn run_came(h: daemon.Host, run: str, token: str) -> Option<Came> {
+    let x = run_held(h, run, token)?
+    let g = h.bots.tasks.held(run)?
+    .Some(Came { bot: x.bot, task: x.task, run: run.clone(), name: x.name, by: h.bots.tasks.going[g].by.clone() })
+}
+
+/// A chat a run started, kept in its record.
+pub fn add_chat(mut h: daemon.Host, run: str, bot: str, chat: str) needs { daemon.Here } {
+    if run_of(h, bot, run) is .Some(was) {
+        let r = was
+        r.chats.push(chat.clone())
+        if r.chats.len() > CHATS_KEPT { let over = r.chats.len() - CHATS_KEPT; r.chats.drop_front(over) }
+        keep_run(mut h, bot, r)
+    }
+}

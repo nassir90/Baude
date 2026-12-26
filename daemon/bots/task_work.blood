@@ -1,0 +1,170 @@
+/// What tasks have done by jobs: a run's log and pictures read, a script's pictures kept, a branch looked at, a background
+/// task's output, this machine's Python and its clock's zone.
+namespace daemon.bots
+
+const LOG_SHOWN: u64 = 2000
+const RUN_PICTURES_MOST: u64 = 50
+const RUN_PICTURES_GIVEN: u64 = 8
+const RUN_PICTURES_BYTES: u64 = 8_388_608
+
+/// A run's reply, with its log's last lines and, if they're asked for, the last of its pictures.
+fn run_log_line(said: str, base: str, pictures: bool) -> str needs { std.sys.Fs, daemon.Native } {
+    let all: Vec<str> = []
+    for l in daemon.splitlines((try { text_in("${base}.log")? } catch { _ => .None }) ?? "") { if daemon.is_json(l) { all.push(l.clone()) } }
+    if all.len() > LOG_SHOWN { all.drop_front(all.len() - LOG_SHOWN) }
+    let out = daemon.set_field(said, "log", listed(all))
+    if !pictures { return out }
+    let shown: Vec<(str, str)> = []
+    for l in all { let it = daemon.list_at(daemon.cursor(l), "pictures"); while daemon.next_of(mut it) is .Some(p) { shown.push((daemon.text_at(p, "name"), daemon.text_at(p, "mime"))) } }
+    if shown.len() > RUN_PICTURES_GIVEN { shown.drop_front(shown.len() - RUN_PICTURES_GIVEN) }
+    let back: Vec<str> = []
+    let room = RUN_PICTURES_BYTES
+    for k in 0..shown.len() {
+        let p = shown[shown.len() - 1 - k].clone()
+        let path = "${base}.pictures/${p.0}"
+        let size = if stat_at(path) is .Some(st) { st.len } else { continue }
+        if size > room { break }
+        let data = try { std.sys.Fs.read(path)? } catch { _ => continue }
+        room = if data.len() > room { 0 } else { room - data.len() }
+        let f = daemon.Fields.new()
+        f.text("name", p.0)
+        f.text("mime", p.1)
+        f.text("data", std.enc.base64_str(data, .Standard))
+        back.push(f.finish())
+    }
+    daemon.set_field(out, "pictures", listed([back[back.len() - 1 - j].clone() for j in 0..back.len()]))
+}
+
+/// A script's pictures kept with its run: their listing (JSON), and why they weren't, "" if they were.
+fn keep_run_pictures(folder: str, m: daemon.Message) -> (str, str) needs { Files } {
+    try { (run_pictures(folder, m)?, "") } catch { e => ("", e.text.clone()) }
+}
+
+fn run_pictures(folder: str, m: daemon.Message) -> str needs { Files } fails { daemon.Said } {
+    let have: Vec<str> = [e.name.clone() for e in try { std.sys.Fs.list(folder)? } catch { _ => Vec.new<std.sys.DirEntry>() }]
+    let n: u64 = 0
+    let count = daemon.list_at(m.at(), "pictures")
+    while daemon.next_of(mut count) is .Some(_) { n += 1 }
+    if have.len() + n > RUN_PICTURES_MOST { fail wrong(words.tasks.pictures_max("${RUN_PICTURES_MOST}")) }
+    let out: Vec<str> = []
+    let it = daemon.list_at(m.at(), "pictures")
+    while daemon.next_of(mut it) is .Some(p) {
+        let (k, data) = picture_in(p)?
+        if !k.mime.starts_with("image/") { fail wrong(words.inbox.bad_picture(k.name)) }
+        let name = k.name.clone()
+        let copy: u64 = 1
+        while have.any(|x| x == name) { copy += 1; name = "${copy}-${k.name}" }
+        have.push(name.clone())
+        try { daemon.make_private_dir(folder)?; let _ = daemon.write_whole("${folder}/${name}", data, 0, true)? } catch { e => fail wrong(daemon.os_text(e, "")) }
+        let f = daemon.Fields.new()
+        f.text("name", name)
+        f.text("mime", k.mime)
+        f.raw("size", "${k.size}")
+        f.raw("width", if k.width is .Some(w) { "$w" } else { "null" })
+        f.raw("height", if k.height is .Some(w) { "$w" } else { "null" })
+        out.push(f.finish())
+    }
+    listed(out)
+}
+
+/// A branch as a push trigger finds it: its head, and, if it's moved since it was seen, the push's event.
+pub struct Pushed { chat: str, task: str, trigger: str, seen: Option<str>, head: str = "", event: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(), wrong: str = "" }
+
+fn git_said(repo: str, args: Vec<str>) -> str needs { daemon.Away } fails { daemon.Said } {
+    if !daemon.is_dir(repo) { fail wrong("fatal: cannot change to '${repo}': No such file or directory") }
+    let r = try { daemon.run_git(daemon.GitRun { cwd: repo.clone(), args: args.clone() })? } catch { e => fail wrong(daemon.os_text(e, "git")) }
+    if r.code == 0 && !r.late { return daemon.trimmed(r.text()).to_owned() }
+    let said = daemon.splitlines(daemon.trimmed(if r.err.len() == 0 { r.text() } else { r.said() }).to_owned())
+    fail wrong(if said.len() == 0 { "git ${args[0]} failed" } else { said[said.len() - 1].clone() })
+}
+
+fn pushed(move p: Pushed, t: KeptTrigger) -> Pushed needs { daemon.Away } {
+    let repo = (t.repo ?? "").clone()
+    let branch = (t.branch ?? "").clone()
+    try {
+        p.head = git_said(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/${branch}^{commit}"])?
+        let seen = (t.seen ?? "").clone()
+        if seen != "" && seen != p.head {
+            let said = git_said(repo, ["log", "-1", "--format=%an%x00%s", p.head.clone()])?
+            let at = daemon.place_of(said, "\0")
+            p.event.insert("author", if at is .Some(i) { said[0..i].clone() } else { said.clone() })
+            p.event.insert("message", if at is .Some(i) { said[i + 1..].clone() } else { "" })
+            for x in [("repo", repo), ("branch", branch), ("before", seen), ("after", p.head.clone()), ("commit", p.head.clone())] { p.event.insert(x.0.clone(), x.1.clone()) }
+        }
+    } catch { e => { p.wrong = daemon.shorten(e.text, 300); p.event = std.BTreeMap.new<str, str>() } }
+    p
+}
+
+/// This machine's Python, as it says its own path; and its clock's zone.
+fn python_here(given: str) -> str needs { daemon.Away } {
+    if given != "" { return given.clone() }
+    let r = try { daemon.run(daemon.Run { argv: ["python3", "-c", "import sys; print(sys.executable)"], seconds: 20 })? } catch { _ => return "python3" }
+    let said = daemon.trimmed(r.text()).to_owned()
+    if r.code == 0 && said != "" { said } else { "python3" }
+}
+fn zone_here() -> str needs { daemon.Away } {
+    try { daemon.trimmed(daemon.run(daemon.Run { argv: ["date", "+%Z"], seconds: 10 })?.text()).to_owned() } catch { _ => "" }
+}
+
+/// Whether a line of a transcript names a file as a background task's output, its start or its end.
+pub fn line_names(line: str, file: str) -> bool {
+    let (writing, ended, close) = ("Output is being written to: ", "<output-file>", "</output-file>")
+    let at: u64 = 0
+    while at < line.len {
+        let rest = line[at..].clone()
+        let a = daemon.place_of(rest, writing)
+        let b = daemon.place_of(rest, ended)
+        if a is .None && b is .None { return false }
+        let name = ""
+        if (a ?? rest.len) < (b ?? rest.len) {
+            let from = (a ?? 0) + writing.len
+            let end = from
+            while end < rest.len && !(rest.byte(end) == 32 || (rest.byte(end) >= 9 && rest.byte(end) <= 13)) { end += 1 }
+            let stop = end
+            while stop > from && rest.byte(stop - 1) == '.' { stop -= 1 }
+            name = rest[from..stop].clone()
+            at += end
+        } else {
+            let from = (b ?? 0) + ended.len
+            let tail = rest[from..].clone()
+            if daemon.place_of(tail, close) is .Some(j) { name = daemon.trimmed(tail[0..j]).to_owned(); at += from + j + close.len } else { at += from }
+        }
+        if name != "" && name == file { return true }
+    }
+    false
+}
+
+fn names_output(transcript: str, file: str) -> bool needs { std.sys.Fs } {
+    let lines = try { daemon.Lines.open(transcript, 0)? } catch { _ => return false }
+    let found = false
+    while !found { let .Some(l) = lines.next_text() else { break }; found = line_names(l, file) }
+    lines.close()
+    found
+}
+
+fn output_line(finder: Option<daemon.chats.Finder>, path: str, most: u64) -> str needs { std.sys.Fs, daemon.Native } {
+    let f = daemon.Fields.op("file")
+    f.text("path", path)
+    let transcript = if finder is .Some(x) { x.find() ?? "" } else { "" }
+    if transcript == "" || !names_output(transcript, path) { f.text("error", "not a background task's output in that session"); return f.finish() }
+    try {
+        let size = std.sys.Fs.stat(path)?.len
+        let fd = std.sys.Fs.open(path, .Read)?
+        let got = std.bytes.Bytes.new()
+        let from = if size > most { size - most } else { 0 }
+        while got.len() < most {
+            let part = std.bytes.Bytes.with_capacity(65536)
+            let n = try { std.sys.Fs.read_at(fd, from + got.len(), std.num.min(65536u64, most - got.len()), mut part)? } catch { _ => 0 }
+            if n == 0 { break }
+            got.push_bytes(part.view_of())
+        }
+        std.sys.Fs.close(move fd)?
+        f.raw("size", "$size")
+        f.flag("truncated", size > most)
+        f.text("data", std.enc.base64_str(got.view_of(), .Standard))
+    } catch { e => {
+        let text = daemon.os_text(e, "")
+        f.text("error", if daemon.place_of(text, "] ") is .Some(i) { text[i + 2..].clone() } else { text })
+    } }
+    f.finish()
+}

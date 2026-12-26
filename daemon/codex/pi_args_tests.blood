@@ -1,0 +1,44 @@
+namespace daemon.codex
+
+test "pi-claude's flags" {
+    let a = pi_args(["-p", "--model", "ollama/qwen3:4b", "--resume", "abc", "--no-session-persistence", "--tools"])
+    assert a.model == "ollama/qwen3:4b" && a.resume == "abc" && !a.keep && a.tools is .None && !a.serve && a.boot == "" && a.system is .None
+    assert pi_args(["--serve"]).serve && pi_args(["--boot", "7"]).boot == "7" && pi_args([]).keep
+}
+
+priv fn launch(tools: bool) -> PiLaunch {
+    PiLaunch { pi: "/pi", dir: "/d", sessions: "/s", session: "abc", cwd: "/work", provider: "mlx", model: PiModel { value: "mlx-a", repo: "org/A", name: "A", tools }, level: "off" }
+}
+
+test "pi's command line" {
+    let p = launch(true)
+    let plain = std.text.join(p.argv(PiArgs {}), " ")
+    assert plain == "/pi --mode rpc --provider mlx --model org/A --session-dir /s --session-id abc --thinking off --no-extensions -e /d/ask.ts -e /d/revert.ts --no-skills --no-prompt-templates --no-themes --no-approve --offline --no-mcp --append-system-prompt The user's project is /work, the working folder: the files they mention are there, not in pi's own documentation."
+    p.relay = true
+    p.servers = pi_servers(daemon.js.parse("{\"mcpServers\":{\"baude\":{\"command\":\"b\",\"args\":[\"x\"],\"type\":\"stdio\"},\"web\":{\"url\":\"http://x\"}}}") ?? .Null)
+    assert p.servers.len() == 1 && daemon.js.line_of(p.servers[0].1) == "{\"command\":\"b\",\"args\":[\"x\"]}"
+    let own = std.text.join(p.argv(PiArgs { system: .Some("You are Meta"), tools: .Some("Read,MultiEdit, Edit,Nothing"), append: "left out" }), " ")
+    assert own.contains(" -e /d/session.ts -e builtin:mcp --tools read,edit,mcp__baude__* --system-prompt /d/system.md --no-context-files")
+    assert !own.contains("left out")
+    // (kept nowhere, nothing's told to its own host either)
+    let gone = std.text.join(p.argv(PiArgs { keep: false }), " ")
+    assert gone.contains(" --no-session ") && !gone.contains("session.ts")
+    assert std.text.join(launch(false).argv(PiArgs {}), " ").contains(" --no-tools ")
+}
+
+test "pi's files" {
+    let p = launch(true)
+    let files = p.files(PiArgs {}, 32768, daemon.js.obj([("apiKey", daemon.js.s("local"))]))
+    for (name, text) in files {
+        if name == "models.json" { assert text == "{\"providers\":{\"mlx\":{\"apiKey\":\"local\"}}}" }
+        if name == "settings.json" { assert text == "{}" }
+        if name == "mcp.json" { assert text == "{\"mcpServers\":{}}" }
+        if name == "ask.ts" { assert text.contains("can_use_tool") }
+    }
+    // (a small window: a quarter kept, what a reply may have or a quarter held back)
+    assert daemon.js.line_of(pi_settings(p.model, 8192)) == "{\"compaction\":{\"reserveTokens\":2048,\"keepRecentTokens\":2048}}"
+    p.model.thinking = true
+    assert daemon.js.line_of(pi_settings(p.model, 8192)) == "{\"compaction\":{\"reserveTokens\":4096,\"keepRecentTokens\":2048}}"
+    assert pi_folder("0f-A_9") == "0f-A_9" && pi_folder("../x").len == 32 && pi_folder("").len == 32
+    assert thousands(8192) == "8,192" && thousands(512) == "512" && thousands(1048576) == "1,048,576"
+}

@@ -1,0 +1,236 @@
+/// model_setup in words: what's asked first, what's answered, and how a copy or a build is going.
+namespace daemon.codex
+
+/// A window smaller than this is too small for an agent's tools.
+const TOOLS_WINDOW: i64 = 8192
+/// How many of a build's last lines are kept.
+const LOG_LINES: u64 = 12
+/// The macOS apple-claude's Package.swift needs.
+const APPLE_MAJOR: i64 = 26
+const APPLE_MINOR: i64 = 4
+/// What Ollama says of a model that only embeds, asked to talk.
+const NO_TALK: str = "does not support generate"
+
+/// What's answered, "" for what isn't said.
+pub struct SetupReply {
+    pub said: str = ""
+    pub ask: str = "", pub token: str = "", pub button: str = ""
+    pub names: Option<Vec<str>> = .None
+    pub verdict: str = ""
+    pub id: str = "", pub added: str = ""
+    pub running: Option<bool> = .None
+}
+
+pub fn said_only(text: str) -> SetupReply { SetupReply { said: text.clone() } }
+
+pub fn SetupReply.line(r: SetupReply) -> str {
+    let f = daemon.Fields.op("model_setup_reply")
+    for (key, value) in [("said", r.said.clone()), ("ask", r.ask.clone()), ("token", r.token.clone()), ("button", r.button.clone()), ("verdict", r.verdict.clone()), ("id", r.id.clone()), ("added", r.added.clone())] {
+        if value != "" { f.text(key, value) }
+        // (a check's answer says that there's nothing to say)
+        else if key == "said" && r.verdict != "" { f.raw(key, "null") }
+    }
+    if r.names is .Some(all) { f.raw("names", daemon.quoted_all(all)) }
+    if r.running is .Some(on) { f.flag("running", on) }
+    f.finish()
+}
+
+/// The question to put to the user first, unless it's the one they've said yes to: its token stands for `all` that's meant
+/// (what the question itself doesn't say: a model's files, a server's whole URL), so a yes is only ever to what's then done.
+pub fn unagreed(agreed: str, question: str, button: str, all: str) -> Option<SetupReply> {
+    let token = daemon.hex(std.crypto.sha256(std.bytes.of_str("${question.len} $question$all").view_of()))
+    if agreed == token { .None } else { .Some(SetupReply { ask: question.clone(), token, button: daemon.copy.say(button) }) }
+}
+
+/// A size as it's said: 4.7 GB.
+pub fn size_said(bytes: u64) -> str {
+    if bytes < 1_000 { return "$bytes B" }
+    if bytes < 1_000_000 { return "${(bytes + 500) / 1_000} KB" }
+    if bytes < 1_000_000_000 { return "${(bytes + 500_000) / 1_000_000} MB" }
+    "${gigabytes(bytes)} GB"
+}
+
+/// Its GB, to one place.
+pub fn gigabytes(bytes: u64) -> str { let tenths = (bytes + 50_000_000) / 100_000_000; "${tenths / 10}.${tenths % 10}" }
+
+pub fn models_counted(n: u64) -> str { "$n model${if n == 1 { "" } else { "s" }}" }
+
+/// The first `most` of a server's models.
+pub fn models_said(models: Vec<daemon.accounts.Model>, most: u64) -> str {
+    let names: Vec<str> = []
+    for m in models { if names.len() < most { names.push(shown_id(m)) } }
+    if names.len() == 0 { "none yet" } else { std.text.join(names, ", ") }
+}
+
+priv fn shown_id(m: daemon.accounts.Model) -> str { if m.id != "" { m.id.clone() } else { m.value.clone() } }
+
+/// One of Ollama's models in the report.
+pub fn ollama_line(m: daemon.accounts.Model) -> str {
+    let notes: Vec<str> = []
+    if m.size > 0 { notes.push(size_said(m.size.to_u64())) }
+    notes.push("window ${m.window}${if m.window < TOOLS_WINDOW { " (too small for an agent's tools: raise Ollama's context length)" } else { "" }}")
+    notes.push(if m.tools ?? false { "tools" } else { "no tools" })
+    if m.thinking { notes.push("thinks") }
+    if m.input.contains("image") { notes.push("sees images") }
+    "  ${shown_id(m)}: ${std.text.join(notes, ", ")}"
+}
+
+/// Models as Ollama names them (qwen3 for qwen3:latest), each with its size; refused for those it hasn't got.
+pub fn as_ollama_names(asked: Vec<str>, have: Vec<(str, u64)>) -> Vec<(str, u64)> fails { Refused } {
+    let out: Vec<(str, u64)> = []
+    let missing: Vec<str> = []
+    for name in asked {
+        let at = have.find_index({ m => m.0 == name }) ?? (have.find_index({ m => m.0 == "$name:latest" }) ?? have.len())
+        if at == have.len() { missing.push(name.clone()); continue }
+        let one = have[at].clone()
+        if !out.any({ m => m.0 == one.0 }) { out.push(one) }
+    }
+    if missing.len() == 0 { return out }
+    let names: Vec<str> = [m.0.clone() for m in have]
+    fail Refused { why: "Ollama has no ${std.text.join(missing, ", ")}: it has ${if names.len() == 0 { "none" } else { std.text.join(names, ", ") }}." }
+}
+
+/// Whether Ollama itself said it can't run the model. Anything else (no memory for it now, Ollama busy, gone, or still
+/// loading it, a sign-in wanted) is no fault of the model's.
+pub fn models_fault(error: str) -> bool {
+    if !(error.starts_with("400: ") || error.starts_with("404: ") || error.starts_with("500: ")) { return false }
+    let low = std.text.lower(error)
+    for w in ["memory", "insufficient", "timed out", "refused", "reset"] { if low.contains(w) { return false } }
+    true
+}
+
+/// Whether a macOS version runs Apple's model.
+pub fn runs_apples(version: str) -> bool {
+    let parts = version.split(".")
+    let major = daemon.parse_int(parts[0]) ?? 0
+    let minor = if parts.len() > 1 { daemon.parse_int(parts[1]) ?? 0 } else { 0 }
+    major > APPLE_MAJOR || major == APPLE_MAJOR && minor >= APPLE_MINOR
+}
+
+pub fn apple_needs() -> str { "macOS $APPLE_MAJOR.$APPLE_MINOR or later" }
+
+// ---- a model's files
+
+/// Where a model's files are, as `modelfiles` says it here or on another host.
+pub struct ModelFiles { pub ollama: bool, pub of: std.json.Value }
+
+pub fn ModelFiles.name(m: ModelFiles) -> str { daemon.js.text_in(m.of, if m.ollama { "name" } else { "repo" }) }
+pub fn ModelFiles.size(m: ModelFiles) -> u64 { size_in(m.of) }
+
+priv fn size_in(v: std.json.Value) -> u64 { let n = daemon.js.int_in(v, "size"); if n > 0 { n.to_u64() } else { 0 } }
+
+priv fn each_in(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let all = member(v, key)
+    for i in 0..(if all.is_array() { all.len() } else { 0 }) { if all.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+pub fn files_said(m: ModelFiles, host: str) -> str {
+    let lines: Vec<str> = []
+    if m.ollama {
+        lines.push("Ollama model ${m.name()} on $host, ${size_said(m.size())}: Ollama's models folder ${daemon.js.text_in(m.of, "dir")}")
+        lines.push("  manifest: ${daemon.js.text_in(m.of, "manifest")}")
+        for b in each_in(m.of, "blobs") {
+            let size = if daemon.js.opt_int(b, "size") is .Some(n) { "$n bytes" } else { "missing" }
+            lines.push("  blob: ${daemon.js.text_in(b, "path")} ($size)")
+        }
+        lines.push("  (copied to the same places under another Ollama's models folder, that Ollama lists it)")
+    } else {
+        lines.push("MLX model ${m.name()} on $host, ${size_said(m.size())}: snapshot ${daemon.js.text_in(m.of, "dir")}")
+        for f in each_in(m.of, "files") { lines.push("  ${daemon.js.text_in(f, "name")} (${size_in(f)} bytes)") }
+        lines.push("  (copied to models--<org>--<name>/snapshots/<revision>/ in another Hugging Face cache, with refs/main naming the revision, it's found there)")
+    }
+    std.text.join(lines, "\n")
+}
+
+// ---- in the background: a copy, a build
+
+@derive(Eq)
+pub enum SetupDoing { Copy { model: str, host: str, member: str }, BuildApple }
+@derive(Eq)
+pub enum SetupEnd { Going, Done { said: str }, Failed { why: str } }
+
+pub struct SetupJob {
+    pub id: str
+    pub doing: SetupDoing
+    pub end: SetupEnd = .Going
+    pub done: u64 = 0
+    pub total: u64 = 0
+    /// A build's last lines.
+    pub log: Vec<str> = []
+}
+
+pub fn SetupJob.going(j: SetupJob) -> bool { j.end is .Going }
+
+pub fn SetupJob.line(j: SetupJob) -> str {
+    match j.doing {
+        .Copy { model, host, .. } => {
+            let how = match j.end {
+                .Going => "${size_said(j.done)} of ${size_said(j.total)}"
+                .Done { .. } => "done"
+                .Failed { why } => "failed ($why)"
+            }
+            "Copying $model from $host: $how"
+        }
+        .BuildApple => match j.end {
+            .Going => "Building apple-claude"
+            .Done { said } => said.clone()
+            .Failed { why } => "apple-claude didn't build: $why"
+        }
+    }
+}
+
+/// What's told of it once it's over.
+pub fn SetupJob.told(j: SetupJob) -> str {
+    if j.end is .Done { said } { return said.clone() }
+    if j.end is .Failed { why } { if j.doing is .Copy { model, host, .. } { return "Copying $model from $host failed: $why" } }
+    j.line()
+}
+
+/// Begun, unless the same is going already ("" then). The last of the same is what's told of it from now.
+pub fn begin_setup(mut jobs: Vec<SetupJob>, id: str, doing: SetupDoing, total: u64) -> str {
+    if jobs.any({ j => j.doing == doing && j.going() }) { return "" }
+    jobs.retain { j => j.doing != doing }
+    jobs.push(SetupJob { id: id.clone(), doing: doing.clone(), total })
+    id.clone()
+}
+
+/// What Ollama says as it pulls, followed: its blobs' bytes so far, given up if it's of more than agreed.
+pub struct Pull { pub agreed: u64, blobs: Vec<(str, u64, u64)> = [], last: str = "", rest: str = "", pub why: str = "" }
+
+/// What's come of its answer, whole lines of it looked at.
+pub fn Pull.take(mut p: Pull, bytes: [u8]) {
+    p.rest.push(std.text.from_utf8_lossy(bytes))
+    while daemon.place_of(p.rest, "\n") is .Some(i) {
+        let line = p.rest[0..i].clone()
+        p.rest = p.rest[i + 1..p.rest.len].clone()
+        p.line(line)
+    }
+}
+
+pub fn Pull.line(mut p: Pull, line: str) {
+    let v = daemon.js.message(line) ?? return
+    if p.why != "" { return }
+    if daemon.js.opt_text(v, "error") is .Some(e) { p.why = "Ollama: $e"; return }
+    if daemon.js.opt_text(v, "digest") is .Some(digest) {
+        if daemon.js.opt_int(v, "total") is .Some(total) {
+            let size = if total > 0 { total.to_u64() } else { 0 }
+            let n = daemon.js.int_in(v, "completed")
+            let come = if n > 0 { n.to_u64() } else { 0 }
+            // (one blob after another, and not always how far a quick one got: one it's gone past is all there)
+            for i in 0..p.blobs.len() { if p.blobs[i].0 != digest { p.blobs[i].1 = p.blobs[i].2 } }
+            let at = p.blobs.find_index({ b => b.0 == digest }) ?? p.blobs.len()
+            if at == p.blobs.len() { p.blobs.push((digest.clone(), come, size)) } else { p.blobs[at].2 = size; if come > p.blobs[at].1 { p.blobs[at].1 = come } }
+            let all: u64 = 0
+            for b in p.blobs { all += b.2 }
+            if all > p.agreed { p.why = "the other host sends more than it said: stopped"; return }
+        }
+    }
+    if daemon.js.opt_text(v, "status") is .Some(s) { p.last = s }
+}
+
+pub fn Pull.done(p: Pull) -> u64 { let n: u64 = 0; for b in p.blobs { n += b.1 }; n }
+
+/// Why it isn't all here, "" when it is.
+pub fn Pull.ended(p: Pull) -> str { if p.why != "" { p.why.clone() } else if p.last == "success" { "" } else { "Ollama's pull ended at \"${p.last}\"" } }

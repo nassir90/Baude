@@ -1,0 +1,257 @@
+namespace client_tests
+
+fn facts() -> client.RowFacts { client.RowFacts { host: "here", chat: "c", title: "Chat" } }
+
+/// A menu's labels, a rule as |, a greyed item in ( ), a submenu with ▸.
+fn read_menu(m: Vec<Vec<client.MenuItem>>) -> str {
+    let out: Vec<str> = []
+    for s in 0..m.len() {
+        if s > 0 { out.push("|") }
+        for x in m[s] { out.push(if !x.under.is_empty() || x.does is .None { "${x.label} ▸" } else if x.on { x.label.clone() } else { "(${x.label})" }) }
+    }
+    std.text.join(out, ", ").replace(", |, ", " | ")
+}
+
+fn letters(m: Vec<Vec<client.MenuItem>>) -> str {
+    let out = ""
+    for s in m { for x in s { out.push(x.letter) } }
+    out
+}
+
+test "a chat's menu: what it makes, where it lives, keeping it or not" {
+    assert read_menu(client.row_menu(facts(), [], 0)) == "New session, Rename, Promote | Move to Group ▸, Share | Archive, Move to Trash"
+    assert read_menu(client.row_menu(client.RowFacts { busy: true, ..facts() }, [], 0)) == "New session, Rename, Promote | Move to Group ▸, Share, Stop | (Archive), Move to Trash"
+    assert read_menu(client.row_menu(client.RowFacts { there: false, ..facts() }, [], 0)) == "Move to Group ▸, Delete"
+}
+
+test "a Bot's menu, at rest and at a turn" {
+    let bot = client.RowFacts { bot: "Juniper", ..facts() }
+    let m = client.row_menu(bot, [], 2)
+    assert read_menu(m) == "Paste 2 Chats Here | New session, Bot Settings, Edit ▸, Turn Back into a Chat | Demote, Rotate | Move to Group ▸, Share | Archive, Move to Trash"
+    assert read_menu(m[1][2].under) == "Rename, Change Photo" && letters(m[1][2].under) == "rc"
+    let busy = client.RowFacts { busy: true, ..bot.clone() }
+    assert read_menu(client.row_menu(busy, [], 0)) == "New session, Bot Settings, Edit ▸, Turn Back into a Chat | (Demote), (Rotate) | Move to Group ▸, Share, Stop | (Archive), Move to Trash"
+}
+
+test "what a chat or its host can't do isn't offered" {
+    assert read_menu(client.row_menu(client.RowFacts { can_bot: false, ..facts() }, [], 0)).starts_with("New session, Rename |")
+    assert read_menu(client.row_menu(client.RowFacts { top: false, ..facts() }, [], 0)).starts_with("New session, Rename |")
+    // a Bot's own child can be a sub-Bot, and be kept; archived, it can't
+    let child = client.RowFacts { top: false, of_bot: true, clock: true, ..facts() }
+    assert read_menu(client.row_menu(child, [], 0)) == "New session, Rename, Promote | Move to Group ▸, Share | Persist, Archive, Move to Trash"
+    assert read_menu(client.row_menu(client.RowFacts { archived: true, ..child.clone() }, [], 0)) == "New session, Rename | Move to Group ▸, Share | Persist, Unarchive, Move to Trash"
+    let old = client.RowFacts { bot: "B", ops: ["bot"], ..facts() }
+    assert read_menu(client.row_menu(old, [], 3)) == "New session, Bot Settings, Edit ▸, Turn Back into a Chat | Move to Group ▸, Share | Archive, Move to Trash"
+    assert read_menu(client.row_menu(client.RowFacts { ops: ["stop"], ..old.clone() }, [], 3)).starts_with("New session, Rename |")
+    assert !read_menu(client.row_menu(client.RowFacts { shares: false, ..facts() }, [], 0)).contains("Share")
+    assert !read_menu(client.row_menu(client.RowFacts { taken_up: false, ..facts() }, [], 0)).contains("Share")
+}
+
+test "each item has a letter of its own" {
+    assert client.menu_letters(["Rename", "Run Again", "Archive", "Move to Group", "Move to Trash", "…"]) == ["r", "a", "c", "m", "t", ""]
+    assert letters(client.row_menu(facts(), [], 0)) == "nrpmsat"
+}
+
+test "the menu's facts are the row's, and there's none once the row's gone" {
+    let h = desk([wire.Session { state: .Waiting, model: "mlx-small", taken_up: .Some(false), ..chat("a", 1.0) }])
+    let .Some(f) = client.RowFacts.of([h.clone()], "here", "a", 1) else { return assert false }
+    assert f.busy && !f.can_bot && !f.top && !f.taken_up && f.there && f.cwd == "/p"
+    assert client.RowFacts.of([h.clone()], "here", "gone", 0) is .None
+}
+
+test "what an item asks of the host" {
+    let f = facts()
+    for (does, want) in [
+        (client.RowDo.Archive, "{\"op\":\"archive\",\"session\":\"c\"}"), (.Unarchive, "{\"op\":\"unarchive\",\"session\":\"c\"}"), (.Trash, "{\"op\":\"delete\",\"session\":\"c\"}"),
+        (.Unbot, "{\"op\":\"bot\",\"session\":\"c\",\"bot\":null}"), (.Rotate, "{\"op\":\"rotate\",\"session\":\"c\"}"), (.Demote, "{\"op\":\"rotate\",\"session\":\"c\",\"demote\":true}"),
+        (.Stop, "{\"op\":\"stop\",\"session\":\"c\"}"), (.Persist, "{\"op\":\"persist\",\"session\":\"c\"}"),
+    ] {
+        let .Some(s) = f.request(does) else { return assert false }
+        assert s.body == want
+    }
+    assert f.request(.Access) is .None && f.request(.MoveTo("x")) is .None
+    let (heading, said, go, again) = f.anyway(.Demote, "sleep 100")
+    assert heading == "Still Running in the Background" && said.contains("sleep 100") && go == "Rotate Anyway"
+    assert again.body == "{\"op\":\"rotate\",\"session\":\"c\",\"demote\":true,\"anyway\":true}"
+    assert again.refused([far("studio", [])], "it's busy").contains("it's busy")
+}
+
+test "a rename sends only a changed name that isn't blank" {
+    let long = std.text.repeat("界", 90)
+    assert client.new_name("Project", "   ") is .None && client.new_name("A B", " A   B ") is .None
+    assert client.new_name(long, "  ${long} ") is .None
+    assert client.new_name("old", long) == .Some(std.text.repeat("界", 80))
+    assert client.new_name("old", " New   name ") == .Some("New name")
+    let .Some(s) = facts().renamed("Better") else { return assert false }
+    assert s.body == "{\"op\":\"rename\",\"session\":\"c\",\"title\":\"Better\"}"
+    let .Some(b) = client.RowFacts { bot: "Juniper", ..facts() }.renamed("June") else { return assert false }
+    assert b.body == "{\"op\":\"bot\",\"session\":\"c\",\"bot\":{\"name\":\"June\"}}"
+}
+
+test "Move to Trash says whose, where to and what goes with it" {
+    let h = far("Studio", [
+        wire.Session { title: "Release planning", model: "codex/gpt-5", ..chat("a", 1.0) }, wire.Session { title: "Old title", copies: 2, ..bot("b", "Juniper", 1.0) }, wire.Session { title: "", ..chat("n", 1.0) },
+    ])
+    let (heading, body) = client.trash_words([h.clone()], "Studio", "a")
+    assert heading == "Move “Release planning” to the trash?"
+    assert body.contains("the trash on Studio") && body.ends_with("Codex keeps its own copy of this session.")
+    let b = client.trash_words([h.clone()], "Studio", "b")
+    assert b.0.contains("Juniper") && b.1.contains("2 earlier copies")
+    assert client.trash_words([h.clone()], "Studio", "n").0.contains("this session")
+}
+
+test "Move to Group lists the groups made and used, not a host's own, with the chat's ticked" {
+    let h = desk([wire.Session { group: .Some("mesh"), ..chat("a", 1.0) }, wire.Session { group: .Some("beta"), ..chat("b", 1.0) }])
+    h.info.group = "mesh"
+    let p = client.Prefs.read("{\"group_names\":[\"Alpha\"]}")
+    let m = client.groups_menu([h.clone()], p, "here", "a")
+    assert read_menu(m) == "Alpha, beta, No Group | New Group" && m[0][2].ticked && !m[0][0].ticked
+    p.put_in_group("a", "Alpha")
+    assert client.groups_menu([h.clone()], p, "here", "a")[0][0].ticked
+    assert client.groups_menu([h.clone()], p, "here", "b")[0][1].ticked
+    assert read_menu(client.group_menu(p, "Alpha")) == "Rename Group, Delete Group"
+    assert client.group_menu(p, "beta").is_empty() && client.group_menu(p, "").is_empty()
+}
+
+test "groups are renamed, joined, deleted and brought back, with what the filter had picked" {
+    let p = client.Prefs.read("{\"sidebar_groups\":[\"\",\"Away\",\"Work\"]}")
+    p.make_group(" Work ", "a")
+    p.make_group("Work", "b")
+    p.make_group("  ", "c")
+    p.rename_group("Work", "Review")
+    assert p.names(.GroupsShown) == ["", "Away", "Review"] && p.names(.GroupsMade) == ["Review"]
+    assert p.chat_groups().get_cloned_str("b") == .Some("Review")
+    let was = p.delete_group("Review")
+    assert p.names(.GroupsShown) == ["", "Away"] && p.names(.GroupsMade).is_empty() && p.chat_groups().get_cloned_str("a") == .Some("")
+    p.make_group("Other", "b")
+    p.undelete_group(was)
+    assert p.chat_groups().get_cloned_str("a") == .Some("Review") && p.chat_groups().get_cloned_str("b") == .Some("Other")
+    assert p.names(.GroupsShown) == ["", "Away", "Review"] && p.names(.GroupsMade) == ["Other", "Review"]
+    // renamed to one there already: they join it
+    p.rename_group("Review", "Other")
+    assert p.names(.GroupsMade) == ["Other"] && p.chat_groups().get_cloned_str("a") == .Some("Other")
+}
+
+/// Rows a, b, c and d under c.
+fn four() -> Vec<client.Row> { rows(desk([chat("a", 1.0), chat("b", 2.0), chat("c", 3.0), under("d", "c", 4.0)]), bare(), client.ListState {}) }
+fn picked(p: client.Picks) -> str { std.text.join(p.picked.items(), " ") }
+
+test "clicks pick one more, a run from the last, and let go" {
+    let r = four()
+    let p = client.Picks {}
+    assert !p.click(r, "here/a", false, false)
+    // a run with nothing picked is that row alone: the open chat isn't its start
+    assert p.click(r, "here/b", false, true) && picked(p) == "here/b"
+    p.click(r, "here/d", false, true)
+    assert picked(p) == "here/b here/c here/d" && p.several("here/c") && !p.several("here/a")
+    p.click(r, "here/c", true, false)
+    assert picked(p) == "here/b here/d"
+    p.click(r, "here/a", false, false)
+    assert picked(p) == ""
+    p.click(r, "here/d", true, false)
+    p.click(r, "here/a", false, true)
+    assert p.picked.len() == 4
+    p.cut_them()
+    assert p.picked.is_empty() && p.cut.len() == 4
+}
+
+test "several archived or trashed at once leave those at work or out of reach" {
+    let hosts = [desk([chat("a", 1.0), wire.Session { state: .Working, ..chat("b", 2.0) }]), client.Host { link: .Away, ..far("studio", [chat("x", 1.0)]) }]
+    let there: Vec<client.Host> = []
+    for h in hosts { there.push(h.clone()) }
+    let p = client.Picks {}
+    for k in ["here/a", "here/b", "studio/x", "here/gone"] { p.picked.insert(k.clone()) }
+    let .Some(ask) = p.to_trash(there) else { return assert false }
+    assert ask.0 == "Move 2 chats to the Trash?" && ask.2.len() == 2
+    let (sends, said) = p.archive(there)
+    assert sends.len() == 1 && sends[0].chat == "a" && said.starts_with("2 of them left as they are")
+    assert picked(p) == "here/b studio/x"
+}
+
+test "the chats cut go under a Bot of their host, the others stay cut" {
+    let p = client.Picks {}
+    for k in ["here/a", "studio/x"] { p.cut.insert(k.clone()) }
+    let (sends, said) = p.paste(client.RowFacts { bot: "Juniper", chat: "b", ..facts() })
+    assert sends.len() == 1 && sends[0].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"b\"}"
+    assert said.contains("Juniper") && p.cut.items() == ["studio/x"]
+}
+
+test "a drag carries what's picked, and goes under no chat of its own family above it" {
+    let r = four()
+    let p = client.Picks {}
+    for k in ["here/a", "here/b"] { p.picked.insert(k.clone()) }
+    assert p.dragged("here/a") == ["here/a", "here/b"] && p.dragged("here/c") == ["here/c"]
+    assert client.drag_label(p.dragged("here/a"), "a") == "2 chats" && client.drag_label(["here/c"], "c") == "c"
+    // (rows: heading, a, b, c, d)
+    assert client.can_drop(r, ["here/a", "here/b"], 3) && !client.can_drop(r, ["here/a", "here/b"], 2)
+    assert !client.can_drop(r, ["here/c"], 4) && !client.can_drop(r, ["here/a"], 0) && !client.can_drop(r, ["studio/a"], 3)
+    assert client.drop_on(r, ["here/a"], 3).0[0].body == "{\"op\":\"nest\",\"session\":\"a\",\"under\":\"c\"}"
+    assert client.drop_on(r, ["studio/a"], 3).0.is_empty() && client.drop_on(r, ["studio/a"], 3).1 != ""
+}
+
+test "a nested chat let go on a group comes out from under its parent first" {
+    let h = desk([chat("a", 1.0), under("d", "a", 2.0)])
+    let (now, first, said) = client.drop_in_group([h.clone()], ["here/a", "here/d"])
+    assert now == ["a"] && first.len() == 1 && first[0].body == "{\"op\":\"nest\",\"session\":\"d\",\"under\":\"\"}" && said == ""
+    let away = client.Host { link: .Away, ..h.clone() }
+    let none = client.drop_in_group([away], ["here/a", "here/d"])
+    assert none.0.is_empty() && none.1.is_empty() && none.2 != ""
+}
+
+test "☰ in its sections, with its checks, keys and splits" {
+    let p = client.Prefs.read("{\"read_only_sessions\":[\"watch\"],\"full_width\":true}")
+    let m = client.main_menu(p, "watch", false, true, true)
+    assert m.len() == 5 && m[3][0].does is .Usage
+    assert [x.label.clone() for x in m[0]] == ["Open in Record", "Copy Transcript for an Issue", "Read-only session"]
+    assert m[0][2].ticked == .Some(true) && m[0][2].on && m[1][1].ticked == .Some(true) && m[1][2].ticked == .Some(true)  // (long lines wrap unless that's switched off)
+    assert m[2].len() == 5 && m[2].all { x => x.split }
+    assert m[4][0].keys == "⌘," && m[4][7].label == "Quit Baude"
+    // archived: ticked and locked, whatever's picked for it
+    let a = client.main_menu(p, "write", true, false, false)
+    assert a.len() == 4 && a[0][2].ticked == .Some(true) && !a[0][2].on && a[3][3].keys == "Ctrl+."
+    assert client.main_menu(p, "write", false, false, false)[0][2].ticked == .Some(false)
+}
+
+test "whose usage ☰ shows, what it said last, and what to ask" {
+    let r = wire.AccountsReply {
+        accounts: [wire.Account { id: "w", provider: .Claude, name: "Work" }], defaults: wire.AccountsReplyDefaults { claude: "w" }
+        last_usage: [("w", wire.UsageReading {})], claude_cli: .Some(true)
+    }
+    let .Some(u) = client.usage_of(r, .Claude, "") else { return assert false }
+    assert u.name == "Work" && u.last is .Some(_) && u.ask == "{\"op\":\"accounts\",\"what\":\"usage\",\"provider\":\"claude\",\"id\":\"w\"}"
+    let .Some(cli) = client.usage_of(r, .Claude, "gone") else { return assert false }
+    assert cli.name == "CLI default" && cli.account == "" && cli.last is .None
+    assert client.usage_of(r, .Codex, "") is .None
+}
+
+test "on another person's host the menu has what you may do there, and says why the rest is greyed" {
+    let why = "Host Write is needed on Desk"
+    let held = client.RowFacts { needs: why.clone(), ..facts() }
+    assert read_menu(client.row_menu(held, [], 0)).starts_with("New session, Rename, (Promote) |")
+    assert client.row_menu(held, [], 0)[0][2].why == why
+    let bot = client.RowFacts { bot: "Juniper", needs: why.clone(), keeps: false, ..facts() }
+    let m = client.row_menu(bot, [], 0)
+    assert read_menu(m) == "New session, (Bot Settings), Edit ▸, Turn Back into a Chat | Demote, Rotate | Move to Group ▸"
+    assert m[0][2].under[0].all(|x| !x.on && x.why == why)
+    assert read_menu(client.row_menu(client.RowFacts { keeps: false, starts: false, ..facts() }, [], 0)) == "Rename, Promote | Move to Group ▸"
+    // Shared only to read or to ask.
+    assert read_menu(client.row_menu(client.RowFacts { can: .Read, keeps: false, ..facts() }, [], 0)) == "New session"
+    assert client.row_menu(client.RowFacts { can: .Ask, keeps: false, starts: false, ..facts() }, [], 0).is_empty()
+}
+
+fn greyed_for(need: str, f: client.RowFacts) -> str {
+    let out: Vec<str> = []
+    for sec in client.row_menu(f, [], 0) { for x in sec { if !x.on && x.why == need { out.push(x.label.clone()) }; for u in x.under { for y in u { if !y.on && y.why == need { out.push(y.label.clone()) } } } } }
+    std.text.join(out, ",")
+}
+
+test "on another person's host, below Host Write, what makes a Bot or changes one is greyed with why; the rest isn't" {
+    let need = words.access.r#needs(words.access.level_host_write(), "Attic")
+    let w = words.bot_settings.promote()
+    assert greyed_for(need, client.RowFacts { host: "h", chat: "c", needs: need.clone() }) == w
+    assert greyed_for(need, client.RowFacts { host: "h", chat: "c" }) == ""
+    assert greyed_for(need, client.RowFacts { host: "h", chat: "c", bot: "Fern", needs: need.clone() }) == std.text.join([words.bot_settings.settings(), words.common.rename(), words.sidebar.change_photo()], ",")
+    let h = client.Host { key: "h", name: "Attic", level: .Some(.BaudeWrite), sessions: [wire.Session { id: "c", model: "claude-opus-5-6" }] }
+    let .Some(f) = client.RowFacts.of([h.clone()], "h", "c", 0) else { return assert false }
+    assert f.needs == need
+}

@@ -1,0 +1,75 @@
+namespace daemon.accounts
+
+fn keep(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(daemon.parent(path))?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+fn vars(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let m: Map<str, str> = Map.new()
+    for p in pairs { m.insert(p.0.clone(), p.1.clone()) }
+    m
+}
+
+test "where accounts and Claude's own folder are" {
+    let p = Places.of("/home/ada", vars([]))
+    assert p.root == "/home/ada/.config/baude/accounts" && p.claude == "/home/ada/.claude" && p.claude_json == "/home/ada/.claude.json"
+    let q = Places.of("/home/ada", vars([("XDG_CONFIG_HOME", "/c"), ("CLAUDE_CONFIG_DIR", "/k")]))
+    assert q.root == "/c/baude/accounts" && q.claude == "/k" && q.claude_json == "/k/.claude.json"
+    assert q.made("/c/baude/accounts/claude-1") && !q.made("/c/baude/accounts") && !q.made("/c/baude/accounts/x/y") && !q.made("/home/ada/.codex")
+}
+
+test "a new Claude account's folder shares the host's chats and has settings of its own" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir("/tmp", "folders")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let p = Places.of(dir, vars([]))
+        keep("${dir}/.claude/settings.json", "{\"model\":\"opus\"}")?
+        keep("${dir}/.claude/skills/one/SKILL.md", "hello")?
+        keep("${dir}/.claude.json", "{\"userID\":\"x\",\"mcpServers\":{\"files\":{\"command\":\"f\"}}}")?
+        let mine = new_claude_folder(p, "abc")?
+        assert mine == "${dir}/.config/baude/accounts/claude-abc" && std.sys.Fs.stat(mine)?.mode & 0o777 == 0o700
+        assert std.sys.Fs.read_link("${mine}/projects")? == "${dir}/.claude/projects" && daemon.is_dir("${dir}/.claude/projects")
+        assert text_of("${mine}/skills/one/SKILL.md") == "hello" && !there("${mine}/hooks")
+        assert !is_link("${mine}/settings.json") && text_of("${mine}/settings.json") == "{\"model\":\"opus\"}"
+        assert std.sys.Fs.stat("${mine}/settings.json")?.mode & 0o777 == 0o600
+        assert text_of("${mine}/.claude.json") == "{\n  \"mcpServers\": {\n    \"files\": {\n      \"command\": \"f\"\n    }\n  }\n}"
+        // What's shared later is linked as a chat starts; what's its own stays.
+        keep("${dir}/.claude/CLAUDE.md", "rules")?
+        keep("${dir}/.claude/settings.json", "{}")?
+        share(p, mine)
+        assert text_of("${mine}/CLAUDE.md") == "rules" && text_of("${mine}/settings.json") == "{\"model\":\"opus\"}"
+        assert own_projects([mine.clone()]).len() == 0
+        drop_folder(p, "${dir}/.claude")
+        assert there("${dir}/.claude")
+        drop_folder(p, mine)
+        assert !there(mine) && text_of("${dir}/.claude/skills/one/SKILL.md") == "hello"
+    }
+}
+
+test "a Codex account with a key, as codex leaves one" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.Random.Live } {
+        let dir = std.os.temp_dir("/tmp", "folders")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let p = Places.of(dir, vars([]))
+        let home = codex_key_home(p, "sk-made-up")?
+        assert p.made(home) && home.contains("/codex-")
+        assert text_of("${home}/auth.json") == "{\n  \"auth_mode\": \"apikey\",\n  \"OPENAI_API_KEY\": \"sk-made-up\"\n}"
+        assert text_of("${home}/config.toml") == "cli_auth_credentials_store = \"file\"\n"
+        assert std.sys.Fs.stat("${home}/auth.json")?.mode & 0o777 == 0o600
+        assert codex_key_home(p, "sk-made-up")? != home
+    }
+}
+
+test "a chat is found under the account whose folder has it" {
+    provide { std.os.Libc, std.sys.SystemFs } {
+        let dir = std.os.temp_dir("/tmp", "folders")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        keep("${dir}/one/projects/-x/s1.jsonl", "")?
+        std.sys.Fs.make_dir_all("${dir}/two")?
+        std.sys.Fs.symlink("${dir}/one/projects", "${dir}/two/projects")?
+        let folders: Vec<(str, str)> = [("two", "${dir}/two"), ("one", "${dir}/one")]
+        assert profile_with(folders, "s1") == "one" && profile_with(folders, "s2") == ""
+        assert own_projects(["${dir}/one", "${dir}/two"]) == ["${dir}/one/projects"]
+    }
+}

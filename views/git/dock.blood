@@ -1,0 +1,364 @@
+/// The dock under the log: a commit, what it changed and what it says; a file's diff once it's picked, its lines numbered and
+/// coloured as code; or a pull request, and what it says.
+namespace views.git
+
+/// The files listed before the rest are asked for.
+const FILES: u64 = 12
+const SIDE: f32 = 12.0
+
+/// The dock's top: what names it whole, and under it who made it.
+struct Top { title: Vec<str>, w: f32, below: bool = false, h: f32 }
+
+fn dock_lead(l: look.Look) -> f32 { std.f32.round(kit.TEXT * l.text * 1.4) }
+fn bar_h(l: look.Look) -> f32 { line_of(l) + 9.0 }
+fn people_size(l: look.Look) -> f32 { std.f32.round(kit.SMALL * l.text * 1.6) }
+
+/// `lead`: how wide what's before the title is, 0 for nothing.
+fn top_of(l: look.Look, g: Room, title: str, buttons: u64, lead: f32) -> Top {
+    let ends = buttons.to_f32() * (kit.SHORT + 8.0)
+    let below = lead > 0.0 && !g.roomy
+    let w = std.num.max<f32>(if below { g.across - 2.0 - SIDE * 2.0 } else { g.across - 2.0 - SIDE - 5.0 - ends - if lead > 0.0 { lead + 8.0 } else { 0.0 } }, 40.0)
+    let lines = kit.wrap(l, title, kit.TEXT, w, look.SANS_BOLD)
+    let tall = lines.len().to_f32() * dock_lead(l)
+    let first = if below { bar_h(l) + tall + 4.0 } else { std.num.max<f32>(bar_h(l), tall + bar_h(l) - dock_lead(l)) }
+    Top { title: lines, w, below, h: first + std.num.max<f32>(people_size(l), small_of(l)) + 7.0 + 1.0 }
+}
+
+/// How tall what's over the dock's inside is.
+fn dock_top(s: views.Model, at: views.At, g: Room) -> f32 {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git.view
+    if k.pull is .Some(p) { return top_of(l, g, p.pull.title, if p.pull.url == "" { 1 } else { 2 }, mark_wide(l, .Pull(p.pull.clone()), true)).h }
+    let .Some(c) = k.card else { return 0.0 }
+    let .Some(card) = c.card else { return bar_h(l) }
+    if c.tab is .Commit { top_of(l, g, card.title().0, if card.said.url == "" { 1 } else { 2 }, 0.0).h } else { bar_h(l) + 1.0 }
+}
+
+/// The room inside the dock, under its top.
+fn dock_in(s: views.Model, at: views.At, g: Room) -> ui.Size { ui.Size { w: std.num.max<f32>(g.across - 2.0, 0.0), h: std.num.max<f32>(g.dock - GRIP - 2.0 - 8.0 - dock_top(s, at, g), 0.0) } }
+
+fn draw_dock(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let st = v.style(ui.Style { bg: .Some(l.c.inside), border: .Some(on_page(l, l.c.borders, 1.0)), border_w: 1.0, radius: l.card(kit.CARD), clip_children: true })
+    let room = dock_in(s, at, g)
+    v.col("around", ui.Box { h: .Fixed(g.dock), pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        grip(s, at, mut v, .Dock, g.across)
+        v.col("dock", ui.Box { w: .Fixed(g.across), h: .Fill, style: st, pad: ui.Insets.all(1.0) }) { mut v =>
+            if k.view.pull is .Some(p) { pull_dock(s, at, g, p, room, mut v) }
+            else if k.view.card is .Some(c) { commit_dock(s, at, g, c, room, mut v) }
+        }
+    }
+}
+
+fn close_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) { kit.button(s.look, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, msg(at, .Close)) }
+
+/// The title with its buttons, and who made it.
+fn draw_top(s: views.Model, at: views.At, t: Top, url: str, pull: Option<wire.PullInfo>, who: Vec<wire.GitWho>, about: str, sha: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let bar = bar_h(l)
+    v.col("top", ui.Box { h: .Fixed(t.h - 1.0), pad: ui.Insets { left: SIDE, top: 0.0, right: 5.0, bottom: 7.0 } }) { mut v =>
+        v.row("first", ui.Box { gap: 8.0 }) { mut v =>
+            if pull is .Some(p) { v.row("lead", ui.Box { w: .Hug, h: .Fixed(bar), align: .Center }) { mut v => pull_chip(s, at, p, "", mut v) } }
+            if t.below { v.space() } else { v.col("beside", ui.Box { w: .Fill, pad: ui.Insets.xy(0.0, (bar - dock_lead(l)) / 2.0) }) { mut v => dock_title(l, t, mut v) } }
+            v.row("buttons", ui.Box { w: .Hug, h: .Fixed(bar), gap: 8.0, align: .Center }) { mut v =>
+                if url != "" {
+                    kit.button(l, s.kit, mut v, "github", kit.Button { icon: .LinksExternal, kind: .Flat, small: true, tip: "${words.git.github_link()}\n${url}" }, msg(at, .Url(url.clone())))
+                    kit.opens(s.kit, mut v, views.frame.link(at, url), .Pointer)
+                }
+                close_button(s, at, mut v)
+            }
+        }
+        if t.below { v.col("below", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v => dock_title(l, t, mut v) } }
+        let size = people_size(l)
+        v.row("under", ui.Box { h: .Fixed(std.num.max<f32>(size, small_of(l))), gap: 7.0, align: .Center }) { mut v =>
+            let room = w - SIDE - 12.0
+            if who.len() > 0 { faces(s, at, mut v, who, size, l.c.inside, "dock"); room -= faces_wide(std.num.min<u64>(who.len() - 1, client.PICTURED), size) + 7.0 }
+            let end: f32 = if sha == "" { 0.0 } else { std.f32.ceil(l.wide(sha, kit.SMALL, look.MONO)) + 7.0 }
+            kit.line(l, mut v, "about", about, kit.SMALL, kit.dim(l), std.num.max<f32>(room - end, 20.0))
+            if sha != "" { exact(l, mut v, "sha", sha, kit.SMALL, kit.dim(l), look.MONO) }
+        }
+    }
+    edge(l, mut v, "rule")
+}
+
+fn dock_title(l: look.Look, t: Top, mut v: ui.View<views.Msg>) {
+    let st = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD) })
+    for i in 0..t.title.len() { v.text_box("title ${i}", t.title[i], .Fixed(t.w), .Fixed(dock_lead(l)), st) }
+}
+
+fn edge(l: look.Look, mut v: ui.View<views.Msg>, key: str) { v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(look.mix(l.c.inside, l.c.borders, l.c.borders.a)) }) }) }
+
+/// Something said in the dock's middle.
+fn dock_said(l: look.Look, mut v: ui.View<views.Msg>, words: str, room: ui.Size) { said_only(l, mut v, words, room.w, kit.dim(l)) }
+
+fn pull_dock(s: views.Model, at: views.At, g: Room, p: client.GitPullView, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = top_of(l, g, p.pull.title, if p.pull.url == "" { 1 } else { 2 }, mark_wide(l, .Pull(p.pull.clone()), true))
+    let who: Vec<wire.GitWho> = match p.page { .Some(q) => if q.author == "" { [] } else { q.people() }, .None => [] }
+    draw_top(s, at, t, p.pull.url, .Some(p.pull.clone()), who, p.about(s.app.now.to_f64() / 1000.0), "", room.w, mut v)
+    if p.page is .Some(q) { if q.body.trim() == "" { dock_said(l, mut v, words.git.pull_no_body(), room) } else { said_page(s, at, room, mut v) } }
+    else { dock_said(l, mut v, if p.why == "" { words.git.reading_pull() } else { p.why.clone() }, room) }
+}
+
+fn commit_dock(s: views.Model, at: views.At, g: Room, c: client.GitCardView, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    match c.card {
+        .None => v.row("top", ui.Box { h: .Fixed(bar_h(l)), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 5.0, bottom: 0.0 } }) { mut v => close_button(s, at, mut v) }
+        .Some(card) => if c.tab is .Commit {
+            let t = top_of(l, g, card.title().0, if card.said.url == "" { 1 } else { 2 }, 0.0)
+            draw_top(s, at, t, card.said.url, .None, card.people(), client.time_ago(card.said.at.to_f64(), s.app.now.to_f64() / 1000.0), if g.wide { short_sha(card.said.sha) } else { "" }, room.w, mut v)
+        } else { diff_top(s, at, card, c.tab, room.w, mut v) }
+    }
+    match c.pane() {
+        .Reading => dock_said(l, mut v, words.git.reading_commit(), room)
+        .Said(why) => dock_said(l, mut v, why, room)
+        .Commit => if c.card is .Some(card) { summary(s, at, g, card, room, mut v) }
+        _ => if k.lines.w > 0.0 { k.lines.draw(mut v, "lines", l, l.c.inside, |a| msg(at, .Lines(a))) }
+    }
+}
+
+fn short_sha(sha: str) -> str { sha[0..std.num.min<u64>(sha.len, 7)].clone() }
+
+/// Over a diff: back to the commit, the file's path (or how many there are), its lines added and removed.
+fn diff_top(s: views.Model, at: views.At, card: client.GitCard, tab: client.GitTab, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let path = if tab is .File(p) { p.clone() } else { "" }
+    let file = card.files.find_index(|f| path != "" && f.path == path)
+    v.row("bar", ui.Box { h: .Fixed(bar_h(l)), gap: 8.0, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, small: true, tip: words.git.back_to_commit() }, msg(at, .Tab(.Commit)))
+        let room = w - 10.0 - (kit.SHORT + 8.0) * 2.0
+        if file is .Some(n) {
+            let f = card.files[n]
+            let said = cut_start(l, f.named(), kit.TEXT, room - counts_wide(l, f) - 8.0)
+            exact(l, mut v, "path", said, kit.TEXT, kit.ink(l))
+            kit.tip(l, s.kit, mut v, f.named())
+            counts(l, mut v, f)
+        } else { total(l, mut v, card, room) }
+        v.space()
+        close_button(s, at, mut v)
+    }
+    edge(l, mut v, "rule")
+}
+
+fn counts(l: look.Look, mut v: ui.View<views.Msg>, f: client.GitFile) { if f.binary { exact(l, mut v, "binary", words.git.binary(), kit.TEXT, kit.dim(l)) } else { delta(l, mut v, "counts", f.added, f.removed, kit.TEXT) } }
+fn counts_wide(l: look.Look, f: client.GitFile) -> f32 { if f.binary { std.f32.ceil(l.wide(words.git.binary(), kit.TEXT)) } else { delta_wide(l, f.added, f.removed, kit.TEXT) } }
+
+/// How many files, the lines added and removed, and what a merge is beside.
+fn total(l: look.Look, mut v: ui.View<views.Msg>, card: client.GitCard, w: f32) {
+    let (files, added, removed, against) = card.total()
+    let room = w - delta_wide(l, added, removed, kit.TEXT) - 14.0 - std.f32.ceil(l.wide(files, kit.TEXT, look.SANS_BOLD))
+    v.row("total", ui.Box { w: .Hug, h: .Fixed(line_of(l)), gap: 7.0, align: .Center }) { mut v =>
+        exact(l, mut v, "files", files, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        delta(l, mut v, "lines", added, removed, kit.TEXT)
+        if against != "" && room > 20.0 { exact(l, mut v, "against", cut_end(l, against, kit.TEXT, room), kit.TEXT, kit.dim(l)) }
+    }
+}
+fn total_wide(l: look.Look, card: client.GitCard) -> f32 {
+    let (files, added, removed, against) = card.total()
+    std.f32.ceil(l.wide(files, kit.TEXT, look.SANS_BOLD)) + 7.0 + delta_wide(l, added, removed, kit.TEXT) + if against == "" { 0.0 } else { 7.0 + std.f32.ceil(l.wide(against, kit.TEXT)) }
+}
+
+// ---- what a commit changed and what it says
+
+fn files_w(g: Room, room: ui.Size) -> f32 { if g.across >= FILES_BESIDE { std.f32.round(room.w * 0.42) } else { room.w } }
+
+/// Beside each other where there's room, else one under the other.
+fn summary(s: views.Model, at: views.At, g: Room, card: client.GitCard, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if g.across < FILES_BESIDE { said_page(s, at, room, mut v); return }
+    let w = files_w(g, room)
+    v.row("both", ui.Box { h: .Fixed(room.h) }) { mut v =>
+        v.scroll("files", ui.Box { w: .Fixed(w), h: .Fill, pad: ui.Insets.xy(SIDE, 10.0) }) { mut v => draw_files(s, at, card, w - SIDE * 2.0, mut v) }
+        v.rect("rule", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(look.mix(l.c.inside, l.c.borders, l.c.borders.a)) }) })
+        v.stack("said", ui.Box { w: .Fixed(room.w - w - 1.0), h: .Fill }) { mut v => said_page(s, at, ui.Size { w: room.w - w - 1.0, h: room.h }, mut v) }
+    }
+}
+
+/// The page of what's said, laid by `said_now`: rows of sort 0 are Markdown, 1 the files, 2 what's under a commit's message.
+fn said_page(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    if k.said.w <= 0.0 { return }
+    v.stack("page", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets { left: SIDE, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
+        k.said.draw(mut v, "said", l, |a| msg(at, .Said(a)), |mut v, n| {
+            let w = room.w - SIDE * 2.0
+            match k.said.rows[n].sort {
+                0 => k.said.part(mut v, l, n, 0)
+                1 => if k.view.card is .Some(c) { if c.card is .Some(card) { draw_files(s, at, card, w, mut v) } }
+                _ => if k.view.card is .Some(c) { if c.card is .Some(card) { draw_notes(s, at, card, w, mut v) } }
+            }
+        })
+    }
+}
+
+/// A line of the files' list: how many there are, a folder, a file, and the rest of them.
+enum FileLine { Total, Folder(str), File(u64), More }
+
+fn file_lines(card: client.GitCard, every: bool) -> Vec<FileLine> {
+    let out: Vec<FileLine> = [.Total]
+    let all = every || card.files.len() <= FILES + 3
+    let left = if all { card.files.len() } else { FILES }
+    for (folder, inside) in client.folders(card.files) {
+        if left == 0 { break }
+        if folder != "" { out.push(.Folder(folder.clone())) }
+        for n in inside { if left == 0 { break }; left -= 1; out.push(.File(n)) }
+    }
+    if !all { out.push(.More) }
+    out
+}
+
+fn link_wide(l: look.Look, words: str) -> f32 { std.f32.ceil(l.wide(words, kit.SMALL)) + 12.0 }
+fn link_h(l: look.Look) -> f32 { small_of(l) + 4.0 }
+
+fn file_line_h(l: look.Look, x: FileLine, card: client.GitCard, w: f32) -> f32 {
+    match x {
+        .Total => line_of(l) + if card.files.len() > 1 && total_wide(l, card) + 8.0 + link_wide(l, words.git.whole_diff()) > w { link_h(l) } else { 0.0 }
+        .Folder(_) => small_of(l) + 9.0
+        .File(_) => line_of(l)
+        .More => link_h(l) + 4.0
+    }
+}
+
+fn files_tall(l: look.Look, card: client.GitCard, every: bool, w: f32) -> f32 {
+    let h: f32 = 0.0
+    for x in file_lines(card, every) { h += file_line_h(l, x, card, w) }
+    h
+}
+
+fn every_file(s: views.Model, at: views.At, card: client.GitCard) -> bool { s.seats[s.seat(at)].git.every_file == card.said.sha }
+
+fn draw_files(s: views.Model, at: views.At, card: client.GitCard, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = file_lines(card, every_file(s, at, card))
+    v.col("list", ui.Box { w: .Fixed(w) }) { mut v => for i in 0..all.len() { v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(file_line_h(l, all[i], card, w)) }) { mut v => file_line(s, at, card, all[i], w, mut v) } } }
+}
+
+fn file_line(s: views.Model, at: views.At, card: client.GitCard, x: FileLine, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    match x {
+        .Total => {
+            let (under, whole) = (file_line_h(l, .Total, card, w) > line_of(l), card.files.len() > 1)
+            v.row("first", ui.Box { h: .Fixed(line_of(l)), align: .Center }) { mut v =>
+                total(l, mut v, card, w)
+                v.space()
+                if whole && !under { link(s, mut v, "whole", words.git.whole_diff(), msg(at, .Tab(.All))) }
+            }
+            if whole && under { v.row("second", ui.Box { h: .Fixed(link_h(l)), align: .Center, justify: .End }) { mut v => link(s, mut v, "whole", words.git.whole_diff(), msg(at, .Tab(.All))) } }
+        }
+        .Folder(name) => v.col("folder", ui.Box { pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 2.0 } }) { mut v => exact(l, mut v, "name", cut_start(l, "${name}/", kit.SMALL, w), kit.SMALL, kit.dim(l)) }
+        .File(n) => {
+            let f = card.files[n]
+            let st = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.06)) })
+            v.row("file", ui.Box { w: .Fixed(w), h: .Fixed(line_of(l)), gap: 8.0, align: .Center, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                exact(l, mut v, "name", cut_end(l, client.name_and_folder(f.path).0, kit.TEXT, w - 24.0 - counts_wide(l, f)), kit.TEXT, kit.ink(l))
+                v.space()
+                counts(l, mut v, f)
+            }
+            v.on_click(msg(at, .Tab(.File(f.path.clone()))))
+            kit.tip(l, s.kit, mut v, f.named())
+        }
+        .More => v.row("rest", ui.Box { h: .Fixed(link_h(l) + 4.0), align: .End }) { mut v => link(s, mut v, "every", words.git.every_file(card.files.len()), msg(at, .EveryFile)) }
+    }
+}
+
+/// Small words that are pressed.
+fn link(s: views.Model, mut v: ui.View<views.Msg>, key: str, words: str, move m: views.Msg) {
+    let l = s.look
+    let st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.link(l.dark), 0.1)) })
+    v.row(key, ui.Box { w: .Fixed(link_wide(l, words)), h: .Fixed(link_h(l)), align: .Center, justify: .Center, style: st }) { mut v => exact(l, mut v, "words", words, kit.SMALL, l.c.link(l.dark)) }
+    v.on_click(move m)
+}
+
+/// What's under a commit's message.
+enum Note { Small(Vec<str>, bool, bool), Made(str, str), Pull(wire.PullInfo, Vec<str>) }
+
+fn notes_of(s: views.Model, at: views.At, card: client.GitCard, w: f32) -> Vec<Note> {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git.view
+    let out: Vec<Note> = []
+    let (when, by) = card.when(s.app.zone)
+    out.push(.Small(kit.wrap(l, when, kit.SMALL, w), false, by != ""))
+    if by != "" { out.push(.Small(kit.wrap(l, by, kit.SMALL, w), true, false)) }
+    if k.made_of(card.said.sha) is .Some(m) { out.push(.Made(m.subject.clone(), m.tool_use_id.clone())) }
+    out.push(.Small(kit.wrap(l, card.on(), kit.SMALL, w), true, false))
+    for p in card.said.prs { out.push(.Pull(p.clone(), clamped(l, p.title, kit.TEXT, std.num.max<f32>(w - mark_wide(l, .Pull(p.clone()), true) - 8.0, 40.0), 3))) }
+    out.push(.Small([], true, false))
+    out
+}
+
+/// A note's height with the room after it.
+fn note_h(l: look.Look, n: Note) -> f32 {
+    match n {
+        .Small(lines, _, close) => std.num.max<u64>(lines.len(), 1).to_f32() * small_of(l) + if close { 0.0 } else { 8.0 }
+        .Made(_, _) => kit.lead(l, kit.TEXT) + 10.0 + 8.0
+        .Pull(_, lines) => std.num.max<f32>(line_of(l), title_tall(l, lines.len())) + 8.0
+    }
+}
+
+fn notes_tall(s: views.Model, at: views.At, card: client.GitCard, w: f32) -> f32 {
+    let h: f32 = 0.0
+    for n in notes_of(s, at, card, w) { h += note_h(s.look, n) }
+    h + (kit.wrap(s.look, card.said.sha, kit.SMALL, w, look.MONO).len().to_f32() - 1.0) * small_of(s.look)
+}
+
+fn draw_notes(s: views.Model, at: views.At, card: client.GitCard, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = notes_of(s, at, card, w)
+    v.col("notes", ui.Box { w: .Fixed(w) }) { mut v =>
+        for i in 0..all.len() {
+            if i + 1 == all.len() { kit.para(l, mut v, "sha", card.said.sha, kit.SMALL, kit.dim(l), w, look.MONO); break }
+            v.col_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(note_h(l, all[i])) }) { mut v => note(s, at, all[i], w, mut v) }
+        }
+    }
+}
+
+fn note(s: views.Model, at: views.At, n: Note, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    match n {
+        .Small(lines, faint, _) => {
+            let st = v.style(ui.Style { color: .Some(if faint { kit.dim(l) } else { kit.ink(l) }), font: l.font(kit.SMALL) })
+            for i in 0..lines.len() { v.text_box("line ${i}", lines[i], .Fixed(w), .Fixed(small_of(l)), st) }
+        }
+        .Made(subject, call) => {
+            let ink = chat_ink(l)
+            let st = v.style(ui.Style { bg: .Some(look.mix(l.c.inside, ink, 0.18)), radius: l.control() })
+            v.row("made", ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 10.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                kit.icon(l, mut v, "icon", .LinksSpark, kit.SMALL, ink)
+                exact(l, mut v, "words", cut_end(l, words.git.made_by_chat_show(), kit.TEXT, w - 40.0), kit.TEXT, ink)
+            }
+            v.on_click(msg(at, .Made(call.clone())))
+            kit.tip(l, s.kit, mut v, subject)
+        }
+        .Pull(p, lines) => v.row("pull", ui.Box { gap: 8.0 }) { mut v =>
+            v.row("chip", ui.Box { w: .Hug, h: .Fixed(line_of(l)), align: .Center }) { mut v => pull_chip(s, at, p, "", mut v) }
+            title_of(l, mut v, "title", lines, w - mark_wide(l, .Pull(p.clone()), true) - 8.0, kit.ink(l), look.SANS)
+        }
+    }
+}
+
+// ---- diffs
+
+/// A diff's lines for the kit to draw: one file's (`only`), or every file's under its name.
+pub fn lines_of(d: client.Patch, only: Option<u64>, two: bool, size: f32) -> kit.lines.Lines {
+    let (lines, names): (Vec<kit.lines.Line>, Vec<str>) = ([], [])
+    for n in 0..d.files.len() {
+        if only is .Some(k) { if k != n { continue } }
+        let f = d.files[n]
+        let part = names.len()
+        names.push(client.name_and_folder(f.path).0.clone())
+        if only is .None {
+            lines.push(kit.lines.Line { kind: .Head, said: if f.was == "" { f.path.clone() } else { "${f.was} → ${f.path}" }, part, end: if f.binary { words.git.binary() } else { "" }
+                plus: if f.added > 0 { words.git.added(client.grouped(f.added.to_i64())) } else { "" }, less: if f.removed > 0 { words.git.removed(client.grouped(f.removed.to_i64())) } else { "" } })
+        }
+        for i in f.from..f.to {
+            let r = d.rows[i]
+            if r.kind is .Hunk { lines.push(kit.lines.Line { kind: .Hunk, said: "${d.words(r)}", end: "${r.old},${r.olds} → ${r.new},${r.news}", part }); continue }
+            lines.push(kit.lines.Line { kind: match r.kind { .Added => .Added, .Removed => .Removed, _ => .Same }, old: r.old, new: r.new, from: r.from, to: r.to, cut: d.goes_on(r), part })
+        }
+    }
+    let last = if only is .Some(k) { k + 1 == d.files.len() } else { true }
+    if d.cut && last { lines.push(kit.lines.Line { kind: .Note, said: words.git.cut_short() }) }
+    kit.lines.Lines.of(d.text.clone(), move lines, move names, two, size)
+}

@@ -1,0 +1,370 @@
+namespace client_tests
+
+/// A chat of these lines, read from its transcript or heard as they happened. ' stands for ".
+fn talk(lines: Vec<str>, live: bool = false) -> client.Talk {
+    let t = client.Talk {}
+    if live { t.ready(true) }
+    for l in lines { t.take(l.replace("'", "\""), live) }
+    t
+}
+fn me(uuid: str, text: str) -> str { "{'type':'user','uuid':'${uuid}','message':{'content':'${text}'}}" }
+fn reply(uuid: str, text: str) -> str { "{'type':'assistant','uuid':'${uuid}','message':{'content':[{'type':'text','text':'${text}'}]}}" }
+fn call(uuid: str, id: str, name: str = "Bash") -> str { "{'type':'assistant','uuid':'${uuid}','message':{'content':[{'type':'tool_use','id':'${id}','name':'${name}','input':{'command':'make'}}]}}" }
+fn result(uuid: str, id: str, text: str) -> str { "{'type':'user','uuid':'${uuid}','message':{'content':[{'type':'tool_result','tool_use_id':'${id}','content':'${text}'}]}}" }
+fn sorts(t: client.Talk) -> str { let out = ""; for p in t.pieces { if out != "" { out.push(" ") }; out.push("${p.sort}".replace("Sort.", "")) }; out }
+fn page(mut t: client.Talk, lines: Vec<str>) { let all = ""; for l in lines { all.push(l.replace("'", "\"")); all.push("\n") }; t.page(std.bytes.of_str(all).view_of()) }
+
+test "what a message is: only what was typed is the person's" {
+    let t = talk([
+        me("a", "<system-reminder>be nice</system-reminder>\\nhello"), me("b", "<local-command-stdout>x</local-command-stdout>"), me("c", "Caveat: the messages below")
+        me("d", "<command-name>/compact</command-name><command-args>keep it short</command-args>"), me("e", "a</pasted_content> b <pasted_content id=2>c")
+        me("f", "why does <command-name>x</command-name> show?"), me("g", "hi there\\n\\n<app_index>\\nsettings: x\\n</app_index>")
+        me("h", "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]")
+    ])
+    assert sorts(t) == "User User User User User"
+    assert t.pieces[0].text == "hello"
+    assert t.pieces[1].text == "/compact keep it short"
+    assert t.pieces[2].text == "a b c"
+    assert t.pieces[3].text == "why does <command-name>x</command-name> show?"
+    assert t.pieces[4].text == "hi there"
+}
+
+test "a message from another says whose it is, and a chat's first from outside is what it started with" {
+    let from = "<baude-sender name=\\'Ada\\' host=\\'h\\' host_name=\\'lab\\' session=\\'s\\' kind=\\'bot\\'>A message from Ada</baude-sender>\\n\\nYour limit has reset."
+    let t = talk(["{'type':'user','uuid':'u1','turnOrigin':'peer','message':{'content':'look into the build'}}", reply("r", "ok"), me("u2", from), me("u3", "and the tests")])
+    assert sorts(t) == "Start Reply From User"
+    assert t.pieces[2].text == "Your limit has reset."
+    assert t.senders[0].from_line()[0] == "from Ada, a Bot on lab"
+    assert t.senders[0].session == "s"
+    let run = client.Sender { kind: "subagent", name: "Why", task_name: "Deploy", run: "r1", over: "failed" }
+    assert run.from_line().len() == 3
+    assert run.from_line()[1] == "Deploy run"
+}
+
+test "an answer in the Inbox is a card, whoever's line is before it" {
+    let body = "<baude-inbox ask=\\'a1\\' title=\\'Merge it? Don&#x27;t wait\\' task=\\'Deploy\\'>\\n<pressed index=\\'0\\'>Merge</pressed>\\n<field label=\\'Branch\\'>main &amp; dev</field>\\n<ask>Should I merge?</ask>\\n</baude-inbox>"
+    let t = talk([me("a", body), me("b", "<baude-sender kind=\\'host\\' name=\\'Inbox\\'>A message</baude-sender>\\n\\n${body}"), me("c", "I mentioned <baude-inbox> in passing")])
+    assert sorts(t) == "Answer Answer User"
+    assert t.answers[1].title == "Merge it? Don't wait"
+    assert (t.answers[1].pressed ?? "") == "Merge"
+    assert t.answers[1].fields[0].value == "main & dev"
+    assert t.answers[1].ask == "Should I merge?"
+}
+
+test "a call shows as it runs, keeps its place, and its end is its own" {
+    let t = talk([me("u", "go"), call("a1", "t1")], true)
+    assert t.calls[0].state.running()
+    t.take(result("r1", "t1", "done").replace("'", "\""), true)
+    assert t.calls[0].output == "done"
+    assert !t.calls[0].state.running()
+    let left = talk([call("a", "t"), me("u", "next"), result("r", "t", "late")], true)
+    assert left.calls[0].output == "late"
+    assert !left.calls[0].state.interrupted()
+    let over = talk([call("a", "t"), "{'type':'result','uuid':'e'}"], true)
+    assert !over.calls[0].state.running()
+}
+
+test "a stop is said once: by the call it stopped, or by a line" {
+    let a = talk([call("a", "t"), me("s", "[Request interrupted by user for tool use]"), "{'type':'result','uuid':'e','is_error':true,'result':'aborted','subtype':'error'}"], true)
+    assert sorts(a) == "Call"
+    assert a.calls[0].state.interrupted()
+    let b = talk([reply("r", "so"), me("s", "[Request interrupted by user]"), "{'type':'assistant','uuid':'x','isApiErrorMessage':true,'message':{'content':[{'type':'text','text':'API Error: Request was aborted.'}]}}", "{'type':'result','uuid':'e','is_error':true,'result':'aborted','subtype':'error'}"], true)
+    assert sorts(b) == "Reply Stopped"
+    b.take("{\"type\":\"result\",\"uuid\":\"e2\",\"is_error\":true,\"subtype\":\"error\",\"result\":\"connection failed\"}", true)
+    assert sorts(b) == "Reply Stopped"
+    b.take(me("u9", "again").replace("'", "\""), true)
+    b.take("{\"type\":\"result\",\"uuid\":\"e3\",\"is_error\":true,\"subtype\":\"error\",\"result\":\"connection failed\"}", true)
+    assert sorts(b) == "Reply Stopped User Note"
+}
+
+test "a message sent shows at once and once, and can be reverted once its transcript has it" {
+    let t = talk([reply("r", "ok"), "{'type':'_said','uuid':'u1','message':{'content':'one'}}"], true)
+    assert sorts(t) == "Reply User"
+    assert t.pieces[1].uuid == ""
+    let rev = t.pieces[1].rev
+    t.take(reply("r2", "working").replace("'", "\""), true)
+    t.take(me("u1", "one").replace("'", "\""), true)
+    assert sorts(t) == "Reply User Reply"
+    assert t.pieces[1].uuid == "u1"
+    assert t.pieces[1].rev != rev
+    // Sent while a turn ran: its transcript has it as an attachment.
+    t.take("{\"type\":\"_said\",\"uuid\":\"u2\",\"message\":{\"content\":\"two\"}}", true)
+    t.take("{\"type\":\"attachment\",\"uuid\":\"z\",\"attachment\":{\"type\":\"queued_command\",\"prompt\":\"two\",\"source_uuid\":\"u2\"}}", true)
+    assert sorts(t) == "Reply User Reply User"
+    assert t.pieces[3].uuid == "u2"
+}
+
+test "a revert drops what came after what it keeps" {
+    let t = talk([me("u1", "first"), reply("r1", "one"), me("u2", "second"), reply("r2", "two"), "{'type':'last-prompt','rewound':true,'leafUuid':'r1'}", me("u3", "third")])
+    assert t.pieces.len() == 3
+    assert t.pieces[2].text == "third"
+    assert t.cuts == 1
+    t.take_back("u3")
+    assert sorts(t) == "User Reply"
+}
+
+test "a background task ends on its call's card, and without one as a line" {
+    let t = talk([call("a", "t"), result("r", "t", "Command running in background with ID: b7. Output is being written to: /tmp/b7.output"), "{'type':'result','uuid':'e'}"], true)
+    assert t.calls[0].state.running()
+    assert t.calls[0].task == "b7"
+    assert t.calls[0].file == "/tmp/b7.output"
+    let end = me("n", "<task-notification><task-id>b7</task-id><tool-use-id>t</tool-use-id><status>failed</status><summary>Background command \\'Rebuild the app\\' finished (exit code 2)</summary><result>Build failed</result></task-notification>")
+    t.take(end.replace("'", "\""), true)
+    assert sorts(t) == "Call"
+    assert t.calls[0].output == "Build failed"
+    assert t.calls[0].state.failed
+    assert !t.calls[0].state.running()
+    assert t.calls[0].end is .Some(e) && e.about == "Rebuild the app" && e.failed
+    let alone = talk([end])
+    assert sorts(alone) == "TaskNote"
+    assert alone.ends[0].what == "Background command"
+    assert alone.ends[0].about == "Rebuild the app"
+    assert alone.ends[0].ending == "failed (exit 2)"
+}
+
+test "a command that ended in the background has the end of what it wrote on its card, once that's read" {
+    let t = talk([call("a", "t"), result("r", "t", "Command running in background with ID: b7. Output is being written to: /tmp/b7.output"), "{'type':'result','uuid':'e'}"], true)
+    assert t.calls[0].unread() == ""
+    let end = me("n", "<task-notification><task-id>b7</task-id><tool-use-id>t</tool-use-id><output-file>/tmp/b7.output</output-file><status>completed</status><summary>Background command \\'Rebuild the app\\' completed (exit code 0)</summary></task-notification>")
+    t.take(end.replace("'", "\""), true)
+    assert t.calls[0].unread() == "/tmp/b7.output"
+    let summary = t.calls[0].output.clone()
+    t.printed("t", "\n")
+    assert t.calls[0].output == summary && t.calls[0].unread() != ""
+    t.printed("t", "part 1\npart 2\n")
+    assert t.calls[0].output == "part 1\npart 2\n" && t.calls[0].unread() == ""
+}
+
+test "a compaction is one mark with its summary under it" {
+    let t = talk([
+        "{'type':'system','subtype':'status','status':'compacting','uuid':'s0'}"
+        "{'type':'system','subtype':'compact_boundary','uuid':'b1','compactMetadata':{'trigger':'auto','preTokens':167000,'postTokens':18000,'durationMs':41000}}"
+        "{'type':'user','uuid':'s1','isCompactSummary':true,'message':{'content':'This session is being continued.\\n<system-reminder>\\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>\\n</system-reminder>\\nSummary: did things'}}"
+    ])
+    assert sorts(t) == "Compaction"
+    assert t.marks[0].tools.len() == 2
+    assert t.marks[0].summary == "This session is being continued.\n\nSummary: did things"
+    assert t.marks[0].line() == "Conversation compacted automatically · 167k tokens of context → 18k · 41s"
+}
+
+test "Claude Code's own events, errors and warnings are quiet lines" {
+    let t = talk([
+        "{'type':'assistant','uuid':'a','cwd':'/p/','message':{'content':[{'type':'text','text':'x'}]}}"
+        "{'type':'system','subtype':'vcs_state_changed','uuid':'1','kind':'push','branch':'main','cwd':'/p'}"
+        "{'type':'system','subtype':'vcs_state_changed','uuid':'2','kind':'commit','cwd':'/elsewhere'}"
+        "{'type':'system','subtype':'agents_killed','uuid':'3'}", "{'type':'system','subtype':'whatever','uuid':'4','level':'info','content':'no'}"
+        "{'type':'_stderr','claude':true,'text':'Ignoring 2 permissions.allow entries from x: this workspace has not been trusted. Set projects[\\'/p\\'].hasTrustDialogAccepted: true in /home/n/.claude.json.'}"
+        "{'type':'_stderr','text':'thread 1 already has an active writer'}", "{'type':'_stderr','text':'Codex: thread 1 already has an active writer'}"
+        "{'type':'assistant','uuid':'e1','isApiErrorMessage':true,'message':{'content':[{'type':'text','text':'API Error: 529 overloaded'}]}}"
+    ])
+    assert sorts(t) == "Reply Note Note Note Note Note ApiError"
+    assert t.pieces[1].text == "Pushed main"
+    assert t.notes[0].folder == ""
+    assert t.pieces[2].text == "Committed"
+    assert t.notes[1].folder == "/elsewhere"
+    assert t.notes[3].trust == "/p"
+    assert t.notes[3].config == "/home/n/.claude.json"
+}
+
+test "what an agent says as it dies stands under what it had written" {
+    let started: Vec<str> = ["{'type':'stream_event','event':{'type':'message_start'}}", "{'type':'stream_event','event':{'type':'content_block_start','index':0,'content_block':{'type':'text','text':''}}}"
+        "{'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'type':'text_delta','text':'The clock is'}}}", "{'type':'_stderr','claude':true,'text':'Killed'}"]
+    let t = talk(started.clone(), true)
+    assert sorts(t) == ""
+    t.idle()
+    assert sorts(t) == "Reply Note" && t.pieces[0].text == "The clock is"
+    // One that lives through it says it under the whole answer.
+    let u = talk(started, true)
+    u.take(reply("a", "The clock is slow").replace("'", "\""), true)
+    assert sorts(u) == "Reply Note" && u.pieces[0].text == "The clock is slow"
+}
+
+test "the API tried again is said only while it lasts" {
+    let retry = "{'type':'system','subtype':'api_retry','uuid':'r1','attempt':2,'max_retries':10,'error_status':529}"
+    let t = talk([retry.clone()], true)
+    assert t.retrying == "The API returned 529: retrying, attempt 2 of 10"
+    t.take(reply("a", "x").replace("'", "\""), true)
+    assert t.retrying == ""
+    assert talk([retry]).retrying == ""
+}
+
+test "what streams in keeps its place as it comes whole" {
+    let t = talk([me("u", "go")], true)
+    for e in ["{'type':'message_start'}", "{'type':'content_block_start','index':0,'content_block':{'type':'thinking','thinking':''}}", "{'type':'content_block_delta','index':0,'delta':{'thinking':'hm'}}"] {
+        t.take("{'type':'stream_event','event':${e}}".replace("'", "\""), true)
+    }
+    assert t.len() == 2
+    assert t.piece(1).text == "hm"
+    t.take("{\"type\":\"assistant\",\"uuid\":\"a1\",\"message\":{\"content\":[{\"type\":\"thinking\",\"thinking\":\"hm\"}]}}", true)
+    for e in ["{'type':'content_block_start','index':1,'content_block':{'type':'text','text':''}}", "{'type':'content_block_delta','index':1,'delta':{'text':'so'}}", "{'type':'content_block_delta','index':1,'delta':{'text':' it is'}}"] {
+        t.take("{'type':'stream_event','event':${e}}".replace("'", "\""), true)
+    }
+    assert sorts(t) == "User Thinking"
+    assert t.piece(2).text == "so it is"
+    // Stopped here: what was said stays.
+    t.take(me("s", "[Request interrupted by user]").replace("'", "\""), true)
+    assert sorts(t) == "User Thinking Reply Stopped"
+}
+
+test "a message heard from its middle on, then stopped, is whole at its own place once the transcript has it" {
+    let t = talk([me("u", "go")], true)
+    for e in ["{'type':'content_block_delta','index':0,'delta':{'text':'and ticks '}}"] { t.take("{'type':'stream_event','event':${e}}".replace("'", "\""), true) }
+    t.take(me("s", "[Request interrupted by user]").replace("'", "\""), true)
+    t.take(me("v", "on").replace("'", "\""), true)
+    page(mut t, [reply("a", "it goes and ticks")])
+    assert sorts(t) == "User Reply Stopped User"
+    assert t.pieces[1].text == "it goes and ticks"
+}
+
+fn streams_in(mut t: client.Talk, w: str) { t.take("{'type':'stream_event','event':{'type':'content_block_delta','index':0,'delta':{'text':'${w}'}}}".replace("'", "\""), true) }
+
+test "opened again while it answers: what's heard before the transcript is caught up stays under the message it answers" {
+    let t = talk([me("u", "go")], true)
+    streams_in(mut t, "hour ")
+    page(mut t, [me("v", "slowly")])
+    streams_in(mut t, "the hands")
+    assert sorts(t) == "User User" && t.stream.len() == 1 && t.stream[0].text == "hour the hands"
+    page(mut t, [reply("a", "every hour the hands fall")])
+    t.take(reply("a", "every hour the hands fall").replace("'", "\""), true)
+    t.idle()
+    assert sorts(t) == "User User Reply"
+}
+
+test "pages: a line cut between two, older ones before, and what a call further up came to" {
+    let t = client.Talk { start: 500, cut: true }
+    t.live(reply("r9", "live").replace("'", "\""))
+    let one = "half a line\n${result("r1", "t1", "noon")}\n${reply("r2", "it's noon").replace("it's", "it is")}\n${me("u2", "tha")}".replace("'", "\"")
+    t.page(std.bytes.of_str(one[0..60]).view_of())
+    t.page(std.bytes.of_str(one[60..one.len]).view_of())
+    t.ready(true)
+    assert sorts(t) == "Reply User Reply"
+    let key = t.first
+    let old = client.Talk { start: 0 }
+    page(mut old, ["{'type':'user','uuid':'u1','turnOrigin':'peer','message':{'content':'what time is it?'}}", call("a1", "t1")])
+    t.prepend(move old)
+    assert sorts(t) == "Start Call Reply User Reply"
+    assert t.calls[0].output == "noon"
+    assert t.first == key - 2
+    t.take(result("r5", "t1", "again").replace("'", "\""), true)
+    assert t.calls[0].output == "again"
+    // A revert into what came later.
+    t.take("{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"a1\"}", true)
+    assert sorts(t) == "Start Call"
+}
+
+test "a message's pictures are one piece before its text, and their size is known" {
+    let px = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEklEQVR4nGNgYGD4D8JgBpgBACncA/1zVwqMAAAAAElFTkSuQmCC"
+    let img = "{'type':'image','source':{'type':'base64','media_type':'image/png','data':'${px}'}}"
+    let t = talk(["{'type':'user','uuid':'u','message':{'content':[${img},${img},{'type':'text','text':'look'}]}}", "{'type':'user','uuid':'v','message':{'content':[${img}]}}"])
+    assert sorts(t) == "Pictures User Pictures"
+    assert t.pieces[0].count == 2
+    assert t.pictures[0].w == 2.0
+    assert t.pictures[0].h == 3.0
+}
+
+test "a call that's only streaming in isn't one of the chat's yet" {
+    let t = client.Talk {}
+    t.ready(true)
+    for e in ["{'type':'message_start'}", "{'type':'content_block_start','index':0,'content_block':{'type':'tool_use','id':'t1','name':'Bash'}}"] {
+        t.take("{'type':'stream_event','event':${e}}".replace("'", "\""), true)
+    }
+    assert t.len() == 1 && t.calls.len() == 0 && t.call_at(0) is .None
+    t.take(call("a", "t1").replace("'", "\""), true)
+    assert t.calls.len() == 1 && t.call_at(0) == .Some(0)
+}
+
+test "a revert read after what was sent on it was shown: all of it is there once, in its order" {
+    let t = client.Talk {}
+    t.take("{\"type\":\"user\",\"uuid\":\"one\",\"message\":{\"content\":\"one\"}}", false)
+    t.take("{\"type\":\"assistant\",\"uuid\":\"yes\",\"message\":{\"content\":\"yes\"}}", false)
+    t.take("{\"type\":\"user\",\"uuid\":\"two\",\"message\":{\"content\":\"two\"}}", false)
+    t.ready(false)
+    t.take_back("two")
+    // Sent and answered as it happened, then its host was gone for a while: the transcript's read on from before the revert.
+    t.live("{\"type\":\"_said\",\"uuid\":\"other\",\"message\":{\"role\":\"user\",\"content\":\"other\"}}")
+    t.live("{\"type\":\"assistant\",\"uuid\":\"no\",\"message\":{\"content\":\"no\"}}")
+    assert said(t) == "one yes other no"
+    t.take("{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"yes\"}", false)
+    t.take("{\"type\":\"user\",\"uuid\":\"other\",\"message\":{\"content\":\"other\"}}", false)
+    t.take("{\"type\":\"assistant\",\"uuid\":\"no\",\"message\":{\"content\":\"no\"}}", false)
+    assert said(t) == "one yes other no"
+}
+
+fn said(t: client.Talk) -> str { std.text.join([p.text.clone() for p in t.pieces], " ") }
+
+test "a question that's been answered has its answers in its call, as its result says them" {
+    let t = talk([
+        "{'type':'assistant','uuid':'a','message':{'content':[{'type':'tool_use','id':'q1','name':'AskUserQuestion','input':{'questions':[{'question':'Which oil?','header':'Oil','options':[]},{'question':'When?','header':'Hour','options':[]}]}}]}}"
+        "{'type':'user','uuid':'r','message':{'content':[{'type':'tool_result','tool_use_id':'q1','content':'User has answered your questions: \\\"Which oil?\\\"=\\\"The cheap, green one\\\", \\\"When?\\\"=\\\"At four\\\". You can now continue.'}]}}"
+    ])
+    assert client.tool_summary("AskUserQuestion", t.calls[0].input) == "Oil: The cheap, green one · Hour: At four"
+}
+
+test "what a reminder says in a summary stays, without its tags" {
+    let (text, _) = client.summary_tools("Before.\n<system-reminder>\nRead them again.\n</system-reminder>\nSummary:\n1. **Asked**")
+    assert text == "Before.\n\nRead them again.\n\nSummary:\n1. **Asked**"
+}
+
+fn ended(said: str, wrong: bool) -> str { "{\"type\":\"result\",\"uuid\":\"e${said.len}\",\"is_error\":$wrong,\"subtype\":\"${if wrong { "error" } else { "success" }}\",\"result\":\"$said\"}" }
+
+test "a summary streamed as blocks is under its mark, and a skill's text isn't one" {
+    let t = client.Talk {}
+    let skill = "{\"type\":\"user\",\"isSynthetic\":true,\"uuid\":\"k1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Base directory for this skill\"}]}}"
+    t.take(skill, true)
+    assert t.marks.len() == 0
+    t.take("{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\"}", true)
+    t.take("{\"type\":\"user\",\"isSynthetic\":true,\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"This session is being continued from a previous conversation that ran out of context.\"}]}}", true)
+    assert t.marks.len() == 1 && t.marks[0].summary.contains("ran out of context")
+    let before = t.pieces.len()
+    t.take("{\"type\":\"user\",\"isSynthetic\":true,\"uuid\":\"u2\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"This session is being continued from a previous conversation, and on.\"}]}}", true)
+    assert t.marks.len() == 2 && t.pieces.len() == before + 1
+}
+
+test "a turn that ended with the prompt too long says the context's full, till one ends otherwise or it's compacted" {
+    let a = talk([], true)
+    a.take(ended("Prompt is too long", true), true)
+    assert a.overfull
+    a.take(ended("Done.", false), true)
+    assert !a.overfull
+    a.take(ended("API Error: 400 prompt is too long: 210000 tokens > 200000 maximum", true), true)
+    assert a.overfull
+    a.take("{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"c\"}", true)
+    assert !a.overfull
+}
+
+test "a held answer given to its agent is there at once, once its record has come too, and gone if its host won't" {
+    let given = "<baude-sender kind='subagent' name='Read the log'>A message</baude-sender>\n\nIt went out."
+    let t = talk([me("a", "Look"), reply("b", "Looking.")])
+    t.give("h1", given)
+    assert sorts(t) == "User Reply From"
+    t.ungive("h1")
+    assert sorts(t) == "User Reply"
+    t.give("h1", given)
+    t.take(reply("c", "As I thought.").replace("'", "\""), true)
+    t.take("{\"type\":\"user\",\"uuid\":\"r9\",\"message\":{\"content\":${wire.quoted(given)}}}", false)
+    assert sorts(t) == "User Reply From Reply"
+    assert t.pieces[2].uuid == "r9"
+    // The same words again are another message.
+    t.take("{\"type\":\"user\",\"uuid\":\"r10\",\"message\":{\"content\":${wire.quoted(given)}}}", false)
+    assert sorts(t) == "User Reply From Reply From"
+}
+
+test "the last turn's said as it ends: its turns, its seconds, what was read, from its cache too, and what was written" {
+    let t = talk([me("a", "Look"), reply("b", "Looking.")])
+    t.loaded = true
+    assert t.last_turn == ""
+    t.live("{\"type\":\"result\",\"num_turns\":2,\"duration_ms\":1500,\"usage\":{\"input_tokens\":1000,\"output_tokens\":50,\"cache_read_input_tokens\":20000}}")
+    assert t.last_turn == "2 turns · 1.5s · ↓ 21k / ↑ 50 tok"
+    t.live("{\"type\":\"result\",\"num_turns\":1,\"duration_ms\":3000}")
+    assert t.last_turn == "2 turns · 1.5s · ↓ 21k / ↑ 50 tok"
+}
+
+test "a call with no answer yet is one, till it has it or another message is sent" {
+    let t = talk([me("a", "Look"), reply("b", "Looking.")])
+    t.loaded = true
+    assert !t.unanswered()
+    t.live("{\"type\":\"assistant\",\"uuid\":\"c\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"q1\",\"name\":\"Read\",\"input\":{}}]}}")
+    assert t.unanswered()
+    t.live("{\"type\":\"user\",\"uuid\":\"d\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"q1\",\"content\":\"It.\"}]}}")
+    assert !t.unanswered()
+}

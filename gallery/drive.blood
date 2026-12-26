@@ -1,0 +1,125 @@
+/// Works the window through its own events, from the script in GALLERY_DRIVE, a line each; `wait` is milliseconds.
+///   see NAME, gone NAME          a control by its name is, or isn't, on screen
+///   show TEXT, lack TEXT         text is drawn, or isn't (scrolled out of sight or not)
+///   rolled FROM TO               how far down what scrolls under the pointer is, in points
+///   at NAME [dx dy]              the pointer goes over it
+///   down, up, press NAME, twice NAME, right NAME (nothing named: where it is)
+///   both NAME | NAME             a press on each (`@ X Y`: at a place), the second before anything's drawn after the first
+///   also                         a press with ⇧
+///   middle NAME, shape NAME      the middle button; what the pointer looks like (hand, text, sideways, upways, arrow)
+///   keys NAME                    that control has the keys
+///   to X Y, by DX DY             the pointer moves there, in steps when it's held
+///   rush WORDS                   typed and pressed where the pointer is, before anything's drawn of it
+///   hurry, calm                  no rest at all between the steps after it, or the usual one
+///   key NAME, shift NAME, type TEXT, wheel POINTS, wait MS, shot PATH
+namespace widgets
+
+struct Drive { steps: Vec<str> = [], at: u64 = 0, since: u64 = 0, ready: u64 = 0, hurry: bool = false, x: f32 = 0.0, y: f32 = 0.0 }
+
+priv fn driver() -> Drive needs { std.sys.Env } {
+    let d = Drive {}
+    for line in (std.sys.Env.var("GALLERY_DRIVE") ?? "").split("\n") { if line.trim() != "" { d.steps.push(line.trim().clone()) } }
+    d
+}
+
+priv fn find(w: ui.Scene<Msg>, name: str) -> Option<ui.Rect> {
+    let seen = ui.engine.Projected.new(w.slab.v.decl.len() + 64)
+    w.project_controls(mut seen)
+    if name.starts_with("@") { return .Some(ui.Rect.new(num(word(name, 1)), num(word(name, 2)), 0.0, 0.0)) }
+    // (the one that's called that and least else)
+    let best: Option<ui.Rect> = .None
+    let least: u64 = 100000
+    for hit in seen.hits { let said = w.a11y.speak(hit.id); if said.contains(name) && said.len < least { least = said.len; best = .Some(hit.at) } }
+    best
+}
+
+priv fn word(line: str, n: u64) -> str {
+    let i: u64 = 0
+    for w in line.split(" ") { if w == "" { continue }; if i == n { return w.clone() }; i += 1 }
+    ""
+}
+priv fn num(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { _ => 0.0 } }
+
+fn Drive.post(mut d: Drive, sh: ui.Window, kind: u32) needs { ui.WindowHost } { let _ = sh.post_event(kind, 0, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32()) }
+
+fn Drive.step(mut d: Drive, mut slot: ui.app.WindowSlot<ui.app.Main, Msg>, now: u64) needs { ui.WindowHost, std.sys.Stdio } {
+    if d.steps.len() == 0 || d.at > d.steps.len() { return }
+    if now < d.ready { let _ = slot.sh.post_event(ui.engine.EV_TICK, 0, 0, 0); return }
+    if d.since == 0 { d.since = now; let _ = slot.sh.post_event(ui.engine.EV_TICK, 0, 0, 0) }
+    if d.at == d.steps.len() { d.at += 1; let _ = slot.sh.post_event(ui.engine.EV_QUIT, 0, 0, 0); return }
+    let line = d.steps[d.at].clone()
+    let cut = std.text.find_sub_in(line, 0, line.len, " ") ?? line.len
+    let verb = line[0..cut].clone()
+    let what = line[cut..line.len].trim().clone()
+    let done = true
+    let rest: u64 = if d.hurry { 0 } else { 40 }
+    let where_ = if what == "" { Option.Some(ui.Rect.new(d.x, d.y, 0.0, 0.0)) } else if verb == "at" || verb == "press" || verb == "twice" || verb == "right" || verb == "middle" || verb == "keys" || verb == "see" || verb == "gone" { find(slot.session.scene, what) } else { Option<ui.Rect>.None }
+    if verb == "see" { done = where_ is .Some(_) }
+    else if verb == "gone" { done = where_ is .None }
+    else if verb == "show" || verb == "lack" { done = std.text.from_utf8_lossy(slot.session.scene.slab.v.decl.bytes.view_of()).contains(what) == (verb == "show") }
+    else if verb == "rolled" {
+        let to = if slot.session.scene.scroll_range(d.x, d.y) is .Some(r) { slot.session.scene.scroll_of(ui.Id { bits: r.key }) } else { 0.0 }
+        done = to >= num(word(what, 0)) && to <= num(word(what, 1))
+    }
+    else if verb == "shape" { done = kit.shape_name(slot.sh.cursor) == what }
+    else if verb == "keys" { done = where_ is .Some(r) && slot.session.scene.rect_of(slot.session.scene.focused()) == .Some(r) }
+    else if verb == "at" || verb == "press" || verb == "twice" || verb == "right" || verb == "middle" {
+        if where_ is .Some(r) {
+            d.x = r.x + r.w / 2.0
+            d.y = r.y + r.h / 2.0
+            d.post(slot.sh, ui.engine.EV_MOVE)
+            let times: u64 = if verb == "at" { 0 } else if verb == "twice" { 2 } else { 1 }
+            for n in 0..times {
+                let side = if verb == "right" { 1u32 << 16 } else if verb == "middle" { 2u32 << 16 } else { 0 }
+                for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = slot.sh.post_event(kind, side, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32()) }
+            }
+        } else { done = false }
+    }
+    else if verb == "both" {
+        let bar = std.text.find_sub_in(what, 0, what.len, " | ") ?? what.len
+        let a = find(slot.session.scene, what[0..bar])
+        let b = find(slot.session.scene, what[std.num.min<u64>(bar + 3, what.len)..what.len])
+        if a is .Some(p) && b is .Some(q) {
+            for r in [p, q] {
+                d.x = r.x + r.w / 2.0
+                d.y = r.y + r.h / 2.0
+                for kind in [ui.engine.EV_MOVE, ui.engine.EV_DOWN, ui.engine.EV_UP] { d.post(slot.sh, kind) }
+            }
+        } else { done = false }
+    }
+    else if verb == "also" { for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { let _ = slot.sh.post_event(kind, 2, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32()) } }
+    else if verb == "down" { d.post(slot.sh, ui.engine.EV_DOWN) }
+    else if verb == "up" { d.post(slot.sh, ui.engine.EV_UP) }
+    else if verb == "to" { d.x = num(word(what, 0)); d.y = num(word(what, 1)); d.post(slot.sh, ui.engine.EV_MOVE) }
+    else if verb == "by" { d.x += num(word(what, 0)); d.y += num(word(what, 1)); d.post(slot.sh, ui.engine.EV_MOVE) }
+    else if verb == "type" { for c in what.chars() { let _ = slot.sh.post_event(ui.engine.EV_TEXT, 0, 0, c.to_i32()) } }
+    else if verb == "rush" {
+        for c in what.chars() { let _ = slot.sh.post_event(ui.engine.EV_TEXT, 0, 0, c.to_i32()) }
+        for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] { d.post(slot.sh, kind) }
+    }
+    else if verb == "key" { let _ = slot.sh.post_event(ui.engine.EV_KEY, 0, code(what), 0) }
+    else if verb == "shift" { let _ = slot.sh.post_event(ui.engine.EV_KEY, 2, code(what), 0) }
+    else if verb == "wheel" { let _ = slot.sh.post_event(ui.engine.EV_SCROLL, 0, 0, (num(what) * 16.0).to_i32()) }
+    else if verb == "hurry" || verb == "calm" { d.hurry = verb == "hurry" }
+    else if verb == "wait" { rest = num(what).to_u64() }
+    else if verb == "shot" { done = slot.sh.screenshot(what) }
+    else { std.sys.Stdio.eprintln("FAILED no such step: ${line}"); d.at = d.steps.len(); return }
+    if done {
+        d.at += 1
+        d.since = now
+        d.ready = now + rest * 1000000
+        std.sys.Stdio.eprintln("ok ${line}")
+    } else if now - d.since > 2000000000 {
+        let r = slot.session.scene.rect_of(slot.session.scene.focused()) ?? ui.Rect.new(-1.0, -1.0, 0.0, 0.0)
+        std.sys.Stdio.eprintln("FAILED ${line} (at ${d.x.to_i32()} ${d.y.to_i32()}, ${kit.shape_name(slot.sh.cursor)}, over ${slot.session.scene.a11y.speak(slot.session.scene.hovered())}, keys at ${r.x.to_i32()} ${r.y.to_i32()})")
+        d.at = d.steps.len()
+        d.ready = now
+    }
+    let _ = slot.sh.post_event(ui.engine.EV_TICK, 0, 0, 0)
+}
+
+priv fn code(name: str) -> i32 {
+    if name == "enter" { 13 } else if name == "tab" { 9 } else if name == "escape" { 27 } else if name == "back" { 127 } else if name == "space" { 32 }
+    else if name == "up" { 63232 } else if name == "down" { 63233 } else if name == "left" { 63234 } else if name == "right" { 63235 }
+    else if name == "home" { 63273 } else if name == "end" { 63275 } else { 0 }
+}

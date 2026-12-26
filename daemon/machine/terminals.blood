@@ -1,0 +1,280 @@
+/// Terminals the host runs (Multiplex's): a program in a pty here, its bytes carried to whoever's attached (a connection
+/// has one), what they type carried back. One is kept running a while once no one's attached, so an app that's been away
+/// attaches to it again; what it wrote lately is shown first, its program's questions to the terminal left out.
+namespace daemon.machine
+
+/// How long one with nobody at it runs on, how much of what it wrote is kept for one attaching, and how long after it's
+/// told to end it's told again.
+const TERMINAL_KEEP_MS: u64 = 600_000
+const TERMINAL_KEPT: u64 = 262_144
+const TOLD_AGAIN_MS: u64 = 60_000
+const SIGHUP: i32 = 1
+
+pub struct Terminal {
+    pub id: str
+    argv: Vec<str>
+    cwd: str
+    title: str
+    columns: i64
+    rows: i64
+    /// What it wrote, up to twice what's kept: cut seldom rather than at each piece.
+    kept: std.bytes.Bytes = std.bytes.Bytes.new()
+    clears: Clears
+    /// Who's attached: each one's request, which every answer of its terminal's carries.
+    viewers: Vec<daemon.Who> = []
+    status: Option<i64> = .None
+    /// Its program's stream.
+    stream: u64 = 0
+}
+
+fn Terminal.info(t: Terminal) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", t.id)
+    f.text("title", t.title)
+    f.raw("argv", daemon.quoted_all(t.argv))
+    f.text("cwd", t.cwd)
+    f.int("columns", t.columns)
+    f.int("rows", t.rows)
+    f.int("viewers", t.viewers.len().to_i64())
+    f.flag("running", t.status is .None)
+    f.finish()
+}
+
+fn terminal_at(h: daemon.Host, id: str) -> Option<u64> { h.machine.terminals.find_index(|t: Terminal| -> bool { t.id == id }) }
+
+/// The one a connection has.
+fn terminal_of(h: daemon.Host, conn: u64) -> Option<u64> {
+    h.machine.terminals.find_index(|t: Terminal| -> bool { t.viewers.any(|v: daemon.Who| -> bool { v.conn == conn }) })
+}
+
+fn side_of(n: i64) -> u16 { if n < 1 { 1 } else if n > 65535 { 65535 } else { n.to_u16() } }
+
+fn whole(c: std.json.Cursor, key: str) -> Option<i64> { let n = daemon.opt_int(c, key)?; if n == 0 { .None } else { .Some(n) } }
+
+/// terminal: a new one, or one already here.
+pub fn terminal_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    if terminal_of(h, who.conn) is .Some(_) || h.machine.opening.any(|o| o.conn == who.conn) { h.fail(who, "This connection already has a terminal open: one at a time"); return }
+    let c = m.at()
+    let columns = whole(c, "columns")
+    let rows = whole(c, "rows")
+    let id = daemon.text_at(c, "attach")
+    if id != "" {
+        let .Some(i) = terminal_at(h, id) else { h.fail(who, "no terminal $id here (terminals: the ones there are)"); return }
+        if columns is .Some(x) { if rows is .Some(y) { resize_to(mut h, i, x, y) } }
+        attach(mut h, who, i)
+        return
+    }
+    let argv = daemon.texts_at(c, "argv")
+    if argv.len() == 0 {
+        if daemon.node_at(c, "argv") is .Some(_) { h.fail(who, "argv is a list of strings"); return }
+        let shell = std.sys.Env.var("SHELL") ?? ""
+        argv = [if shell == "" { "/bin/sh" } else { shell }, "-l"]
+    }
+    h.machine.opening.push(Opening { conn: who.conn })
+    let ask = TermAsk { who: who.clone(), argv, folder: daemon.text_at(c, "cwd"), home: h.home.clone(), title: daemon.text_at(c, "title"), columns: columns ?? 80, rows: rows ?? 24 }
+    let _ = h.job("terminal", .Machine { work: .Opens { ask } })
+}
+
+/// A terminal asked for: what's to run in it, and where; why it can't be, "" if it can.
+pub struct TermAsk { pub who: daemon.Who, pub argv: Vec<str>, pub folder: str, pub home: str, pub title: str, pub columns: i64, pub rows: i64, pub why: str = "" }
+pub struct Opening { pub conn: u64, pub said: Vec<(daemon.Who, daemon.Message)> = [] }
+
+fn term_found(move a: TermAsk) -> TermAsk needs { daemon.Away } {
+    a.argv[0] = tool_of(a.argv[0])
+    if a.folder == "" || !daemon.is_dir(daemon.expand(a.folder)) { a.folder = a.home.clone() }
+    a.why = unrunnable(a.argv[0])
+    a
+}
+
+fn term_opens(mut h: daemon.Host, move a: TermAsk) needs { daemon.Here } {
+    let .Some(at) = h.machine.opening.find_index(|o| o.conn == a.who.conn) else { return }
+    let said = h.machine.opening[at].said.clone()
+    let _ = h.machine.opening.try_remove(at)
+    let i = open_terminal(mut h, a)
+    attach(mut h, a.who, i)
+    for x in said { on_mine(mut h, x.0, x.1) }
+}
+
+/// A cluster's program is the one the host uses for it.
+fn tool_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if name != "kubectl" && name != "helm" { return name.clone() }
+    let told = std.sys.Env.var("BAUDE_${std.text.upper(name)}") ?? ""
+    if told != "" { return told }
+    std.sys.which(name, .BinaryOnly) ?? name
+}
+
+/// Why a program can't be run, "" if it can.
+fn unrunnable(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if !name.contains("/") { return if std.sys.which(name, .BinaryOnly) is .Some(_) { "" } else { "No such file or directory" } }
+    let s = try { daemon.stat_of(name)? } catch { _ => return "No such file or directory" }
+    if s.kind is .File && s.mode & 0o111 != 0 { "" } else { "Permission denied" }
+}
+
+/// A program started in a pty of its own: its terminal's place. One that can't be run says why and ends with 127.
+fn open_terminal(mut h: daemon.Host, a: TermAsk) -> u64 needs { daemon.Here } {
+    let (argv, cwd, why) = (a.argv.clone(), a.folder.clone(), a.why.clone())
+    let (columns, rows) = (a.columns, a.rows)
+    let run: Vec<str> = if why == "" { argv.clone() } else { ["/bin/sh", "-c", "printf '%s\\r\\n' \"$$0\"; exit 127", "${argv[0]}: $why"] }
+    let id = std.text.replace(daemon.new_id(), "-", "")[0..12].clone()
+    let program = daemon.command(run)
+    program.cwd = daemon.expand(cwd)
+    program.env = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Multiplex")]
+    program.pty = .Some((side_of(rows), side_of(columns)))
+    program.bytes = true
+    let stream = h.child(.Machine, "terminal $id", program)
+    let title = if a.title != "" { a.title.clone() } else { daemon.base_name(argv[0]) }
+    h.machine.terminals.push(Terminal { id, argv, cwd, title, columns, rows, clears: Clears.new(std.num.max<i64>(rows, 1), std.num.max<i64>(columns, 1)), stream })
+    h.machine.terminals.len() - 1
+}
+
+fn resize_to(mut h: daemon.Host, i: u64, columns: i64, rows: i64) {
+    h.machine.terminals[i].columns = columns
+    h.machine.terminals[i].rows = rows
+    if h.machine.terminals[i].status is .Some(_) { return }
+    h.resize(h.machine.terminals[i].stream, side_of(rows), side_of(columns))
+    h.machine.terminals[i].clears.size(std.num.max<i64>(rows, 1), std.num.max<i64>(columns, 1))
+}
+
+fn out_line(data: [u8]) -> str { "{\"op\":\"terminal_out\",\"data\":\"${std.enc.base64_str(data, .Standard)}\"}" }
+fn end_line(status: i64) -> str { "{\"op\":\"terminal_end\",\"status\":$status}" }
+
+fn attach(mut h: daemon.Host, who: daemon.Who, i: u64) {
+    h.machine.terminals[i].viewers.push(who.clone())
+    h.cancel(.Machine, "left ${h.machine.terminals[i].id}")
+    let f = daemon.Fields.op("terminal_opened")
+    f.text("id", h.machine.terminals[i].id)
+    f.text("title", h.machine.terminals[i].title)
+    f.raw("argv", daemon.quoted_all(h.machine.terminals[i].argv))
+    f.text("cwd", h.machine.terminals[i].cwd)
+    h.reply_line(who, f.finish())
+    let n = h.machine.terminals[i].kept.len()
+    let shown = unasked(h.machine.terminals[i].kept.view_of()[if n > TERMINAL_KEPT { n - TERMINAL_KEPT } else { 0 }..n])
+    if shown.len() > 0 { h.reply_line(who, out_line(shown.view_of())) }
+    if h.machine.terminals[i].status is .Some(s) { h.reply_line(who, end_line(s)) }
+}
+
+/// A connection lets go of its terminal: with nobody left at it, one that's ended is forgotten, one that runs is given its
+/// time.
+pub fn leave_terminal(mut h: daemon.Host, conn: u64) {
+    let .Some(i) = terminal_of(h, conn) else { return }
+    h.machine.terminals[i].viewers.retain(|v: daemon.Who| -> bool { v.conn != conn })
+    if h.machine.terminals[i].viewers.len() > 0 { return }
+    if h.machine.terminals[i].status is .Some(_) { forget(mut h, i) } else { h.after(.Machine, "left ${h.machine.terminals[i].id}", TERMINAL_KEEP_MS) }
+}
+
+fn forget(mut h: daemon.Host, i: u64) {
+    h.cancel(.Machine, "left ${h.machine.terminals[i].id}")
+    h.cancel(.Machine, "clears ${h.machine.terminals[i].id}")
+    try { let _ = h.machine.terminals.remove(i)? } catch { _ => {} }
+}
+
+/// terminal_in, terminal_resize, terminal_close: to the terminal the connection has. Only what's wrong is answered.
+pub fn on_mine(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    if h.machine.opening.find_index(|o| o.conn == who.conn) is .Some(o) { h.machine.opening[o].said.push((who.clone(), m.clone())); return }
+    let .Some(i) = terminal_of(h, who.conn) else { h.fail(who, "${m.op}: this connection has no terminal"); return }
+    let c = m.at()
+    let runs = h.machine.terminals[i].status is .None
+    match m.op {
+        "terminal_in" => {
+            let typed = try { std.enc.base64_decode_vec(daemon.text_at(c, "data"), .Standard)? } catch { _ => { h.fail(who, "terminal_in's data is base64"); return } }
+            if runs { h.write(h.machine.terminals[i].stream, typed.view_of()) }
+        }
+        "terminal_resize" => {
+            let columns = daemon.opt_int(c, "columns")
+            let rows = daemon.opt_int(c, "rows")
+            if columns is .Some(x) { if rows is .Some(y) { resize_to(mut h, i, x, y); return } }
+            h.fail(who, "columns and rows are whole numbers")
+        }
+        _ => {
+            if runs { hung_up(mut h, i) }
+            leave_terminal(mut h, who.conn)
+        }
+    }
+}
+
+pub fn terminals_asked(mut h: daemon.Host, who: daemon.Who) {
+    h.reply_line(who, "{\"op\":\"terminals\",\"terminals\":${listed_json([t.info() for t in h.machine.terminals])}}")
+}
+
+fn shown_to(mut h: daemon.Host, i: u64, data: [u8]) {
+    if data.len == 0 { return }
+    h.machine.terminals[i].kept.push_bytes(data)
+    let n = h.machine.terminals[i].kept.len()
+    if n > 2 * TERMINAL_KEPT {
+        let last = h.machine.terminals[i].kept.view_of()[n - TERMINAL_KEPT..n].to_vec()
+        h.machine.terminals[i].kept.clear()
+        h.machine.terminals[i].kept.push_bytes(last)
+    }
+    let line = out_line(data)
+    let viewers = h.machine.terminals[i].viewers.clone()
+    for v in viewers { h.reply_line(v, line) }
+}
+
+/// What a terminal's program does.
+pub fn terminal_heard(mut h: daemon.Host, id: str, move ev: daemon.Ev) {
+    let .Some(i) = terminal_at(h, id) else { return }
+    match move ev {
+        .Bytes { bytes } => {
+            let drawn = h.machine.terminals[i].clears.take(bytes.view_of(), true)
+            shown_to(mut h, i, drawn.view_of())
+            if h.machine.terminals[i].clears.holds() { h.after(.Machine, "clears $id", CLEARS_HOLD) } else { h.cancel(.Machine, "clears $id") }
+        }
+        .Failed { why } => {
+            shown_to(mut h, i, "${h.machine.terminals[i].argv[0]}: $why\r\n")
+            ended(mut h, i, 127)
+        }
+        .Exit { code, signal: _ } => ended(mut h, i, code)
+        _ => {}
+    }
+}
+
+fn ended(mut h: daemon.Host, i: u64, status: i64) {
+    let held = h.machine.terminals[i].clears.flush()
+    shown_to(mut h, i, held.view_of())
+    h.machine.terminals[i].status = .Some(status)
+    let viewers = h.machine.terminals[i].viewers.clone()
+    for v in viewers { h.reply_line(v, end_line(status)) }
+    if viewers.len() == 0 { forget(mut h, i) }
+}
+
+/// The start of a sequence that was held for its rest, none of which came.
+pub fn terminal_flush(mut h: daemon.Host, id: str) {
+    let .Some(i) = terminal_at(h, id) else { return }
+    let held = h.machine.terminals[i].clears.flush()
+    shown_to(mut h, i, held.view_of())
+}
+
+/// When a closed terminal's program is told again, still there: a shell can lose the first, one that's just handing over to its last command. Not
+/// at once: some take a second one as "now".
+const HUP_AGAIN_MS: [u64; 2] = [1_000, 4_000]
+
+/// Its terminal's closed: it's told, with what it started, and again.
+fn hung_up(mut h: daemon.Host, i: u64) {
+    h.signal(h.machine.terminals[i].stream, SIGHUP)
+    let id = h.machine.terminals[i].id.clone()
+    for ms in HUP_AGAIN_MS { h.after(.Machine, "hup$ms $id", ms) }
+}
+
+/// Told again: it alone, not what it may have started to save its work as it heard.
+pub fn terminal_hup(mut h: daemon.Host, id: str) {
+    let .Some(i) = terminal_at(h, id) else { return }
+    if h.machine.terminals[i].status is .None { h.signal_one(h.machine.terminals[i].stream, SIGHUP) }
+}
+
+/// Nobody's been at it for long enough: told to end, and again if it doesn't.
+pub fn terminal_over(mut h: daemon.Host, id: str) {
+    let .Some(i) = terminal_at(h, id) else { return }
+    if h.machine.terminals[i].viewers.len() > 0 { return }
+    h.signal(h.machine.terminals[i].stream, SIGHUP)
+    h.after(.Machine, "left $id", TOLD_AGAIN_MS)
+}
+
+/// Those running, as a pending restart lists them: with somebody at them (it waits for those), or not (it ends those).
+pub fn terminals_running(h: daemon.Host, attended: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in h.machine.terminals {
+        if t.status is .Some(_) || (t.viewers.len() > 0) != attended { continue }
+        out.push("{\"kind\":\"terminal\",\"terminal\":${daemon.quoted(t.id)},\"name\":${daemon.quoted(t.title)},\"what\":${daemon.quoted(std.text.join(t.argv, " "))}}")
+    }
+    out
+}

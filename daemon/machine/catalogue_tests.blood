@@ -1,0 +1,105 @@
+namespace daemon.machine
+
+fn names_of(items: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = daemon.cursor("[$items]")
+    while daemon.next_of(mut c) is .Some(x) { out.push(daemon.text_at(x, "surface")) }
+    out
+}
+
+fn item_of(items: str, name: str) -> str {
+    let c = daemon.cursor("[$items]")
+    while daemon.next_of(mut c) is .Some(x) { if daemon.text_at(x, "surface") == name { return daemon.raw_of(x) } }
+    ""
+}
+
+/// Runs jobs, and those they lead to, until there are none.
+fn work_out(mut h: daemon.Host) needs { daemon.Here, daemon.Away } { for _ in 0..20 { if h.todo.len() == 0 { return }; work_off(mut h) } }
+
+test "a folder's names: files, branches, what its manifests, charts and overlays define" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = Shop { dir: daemon.real(folder("names")) }
+        let _ = s.git(["init", "-q", "-b", "main"])
+        std.sys.Fs.make_dir_all("${s.dir}/chart/templates")?
+        std.sys.Fs.make_dir_all("${s.dir}/over")?
+        std.sys.Fs.make_dir_all("${s.dir}/src")?
+        s.write("src/a.py", "x")
+        s.write("web.yaml", "kind: Service\nmetadata:\n  name: web\n")
+        s.write("chart/Chart.yaml", "apiVersion: v2\nname: app\n")
+        s.write("chart/values.yaml", "image: x\n")
+        s.write("chart/templates/run.yaml", "kind: Deployment\nmetadata:\n  name: {{ include \"app.fullname\" . }}-run\n")
+        s.write("deploy.sh", "helm upgrade --install prod \\\n  ./chart -n shop && echo done\n")
+        s.write("over/kustomization.yaml", "namePrefix: staging-\nresources:\n- ../web.yaml\nconfigMapGenerator:\n- name: settings\n")
+        let _ = s.git(["add", "."])
+        let _ = s.git(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-qm", "one"])
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KUBECONFIG", "${s.dir}/none")
+            std.sys.Env.TestControl.set("BAUDE_DOCKER", "${s.dir}/none")
+            std.sys.Env.TestControl.set("HOME", s.dir)
+            let read = read_names(s.dir, mut GitKept {}, mut KubeKept {}, DbKept {})
+            assert read.root == s.dir && daemon.is_json("[${read.items}]")
+            let names = names_of(read.items)
+            for n in ["a.py", "deploy.sh", "main", "web", "prod-app-run", "staging-web", "staging-settings"] { assert names.contains(n) }
+            assert item_of(read.items, "a.py").contains("\"summary\":\"src\",\"kind\":\"file\",\"path\":\"${s.dir}/src/a.py\"")
+            assert item_of(read.items, "prod-app-run").contains("\"what\":\"Deployment\",\"summary\":\"chart/templates/run.yaml\"")
+            assert item_of(read.items, "main").contains("\"icon\":\"git\"")
+        }
+    }
+}
+
+test "the contexts of a kubeconfig, what made their clusters, and what runs in a local one" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = daemon.real(folder("clusters"))
+        std.sys.Fs.write_atomic("$dir/config", "clusters:\n- cluster:\n    server: https://127.0.0.1:6443\n  name: k3d-dev\n- cluster:\n    server: https://AB.gr7.eu-west-1.eks.amazonaws.com\n  name: arn:aws:eks:eu-west-1:000000000000:cluster/prod\ncontexts:\n- context:\n    cluster: k3d-dev\n  name: k3d-dev\ncurrent-context: k3d-dev\n")?
+        std.sys.Fs.write_atomic("$dir/kubectl", "#!/bin/sh\ncase \"$$*\" in\n*deployments*) echo '{\"items\":[{\"metadata\":{\"name\":\"web\",\"namespace\":\"shop\"}}]}';;\n*) echo '{}';;\nesac\n")?
+        std.sys.Fs.write_atomic("$dir/docker", "#!/bin/sh\ncase \"$$*\" in\n'ps -aq') echo a1;;\n'ps -q') ;;\n*) printf 'dev\\t\\t\\t{\"6443/tcp\":[{\"HostPort\":\"6443\"}]}\\n';;\nesac\n")?
+        daemon.set_mode("$dir/kubectl", 0o700)?
+        daemon.set_mode("$dir/docker", 0o700)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KUBECONFIG", "$dir/config")
+            std.sys.Env.TestControl.set("BAUDE_KUBECTL", "$dir/kubectl")
+            std.sys.Env.TestControl.set("BAUDE_DOCKER", "$dir/docker")
+            let n = Names {}
+            add_clusters(mut n, mut KubeKept {})
+            assert n.order == ["k3d-dev", "dev", "arn:aws:eks:eu-west-1:000000000000:cluster/prod", "prod", "web"]
+            let .Some(web) = n.entries.lookup("web") else { assert false; return }
+            assert web.json("web", "/r").contains("\"what\":\"Deployment running\",\"summary\":\"k3d-dev · shop\",\"kind\":\"k8s\",\"path\":null")
+            let .Some(dev) = n.entries.lookup("dev") else { assert false; return }
+            assert dev.hint == "context" && dev.sources[0].0 == "k3d cluster"
+        }
+    }
+}
+
+test "the catalogue asked for: only a chat's folder, one that waits, and GitHub's list with it" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = Shop { dir: daemon.real(folder("asked")) }
+        let _ = s.git(["init", "-q", "-b", "main"])
+        let _ = s.git(["remote", "add", "origin", "https://github.com/o/r.git"])
+        s.write("a.txt", "x")
+        std.sys.Fs.make_dir_all("${s.dir}/bin")?
+        std.sys.Fs.write_atomic("${s.dir}/bin/body", GH_BODY)?
+        std.sys.Fs.write_atomic("${s.dir}/bin/gh", "#!/bin/sh\nprintf 'HTTP/2.0 200 OK\\r\\nEtag: a\\r\\n\\r\\n'; cat ${s.dir}/bin/body\n")?
+        daemon.set_mode("${s.dir}/bin/gh", 0o700)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("KUBECONFIG", "${s.dir}/none")
+            std.sys.Env.TestControl.set("BAUDE_DOCKER", "${s.dir}/none")
+            std.sys.Env.TestControl.set("BAUDE_GH", "${s.dir}/bin/gh")
+            std.sys.Env.TestControl.set("XDG_CACHE_HOME", "${s.dir}/cache")
+            std.sys.Env.TestControl.set("HOME", "/nowhere")
+            let h = host_in(s.dir)
+            assert asked_of(mut h, "catalogue", "{\"cwd\":\"relative\"}").contains(words.host_errors.not_absolute())
+            assert asked_of(mut h, "catalogue", "{\"cwd\":\"/etc\"}").contains(words.host_errors.not_session_folder())
+            assert asked_of(mut h, "catalogue", "{\"cwd\":\"${s.dir}\",\"wait\":true}") == ""
+            work_out(mut h)
+            let said = daemon.next_line(mut h, 0) ?? ""
+            assert daemon.is_json(said) && said.starts_with("{\"req\":3,\"op\":\"catalogue\",\"cwd\":\"${s.dir}\",\"items\":[") && said.ends_with("\"busy\":false}")
+            assert said.contains("\"surface\":\"a.txt\"") && said.contains("\"surface\":\"o/r#7\"")
+            let again = asked_of(mut h, "catalogue", "{\"cwd\":\"${s.dir}\"}")
+            assert again.contains("\"surface\":\"o/r#8\"") && h.todo.len() == 0
+        }
+    }
+}
+
+test "a folder's own path, as short as it can be said" {
+    for p in [("./chart", "chart"), ("", "."), ("over/../web.yaml", "web.yaml"), ("../x", "../x"), ("a/../..", ".."), ("/a/./b", "/a/b")] { assert short_path(p.0) == p.1 }
+}

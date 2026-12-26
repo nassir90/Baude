@@ -1,0 +1,52 @@
+/// What this part asks of the others that isn't here yet: each does nothing, or refuses saying so, till its own part has
+/// it, and then goes from here.
+namespace daemon.accounts
+
+/// How agy's run signed in in `folder`, a real path.
+fn agy_launch(h: daemon.Host, folder: str, login: bool) -> daemon.codex.AgyLaunch fails { Refused } {
+    let exe = h.codex.agy.clone()
+    if exe.len == 0 { fail Refused { why: "Antigravity isn't installed" } }
+    daemon.codex.agy_launch(exe, folder, h.vars, login)
+}
+
+/// Whether agy says it's signed in, run so; waits up to 45 s.
+fn agy_there(launch: daemon.codex.AgyLaunch, cwd: str) -> bool needs { daemon.Away } {
+    daemon.codex.agy_probe(daemon.codex.Probe { launch: daemon.codex.AgyLaunch { argv: launch.argv.clone(), env: launch.env.clone() }, cwd: cwd.clone(), seconds: 45 }).0
+}
+
+/// What a chat's agy said its account offers.
+fn agy_models(mut h: daemon.Host, profile: str, m: std.json.Cursor) {
+    if daemon.js.parse(daemon.raw_at(m, "models")) is .Some(models) { daemon.codex.agy_said(mut h, profile, models) }
+}
+
+/// Codex's and Antigravity's limits, read from their own.
+fn read_usage(provider: str, vars: Map<str, str>, home: str, folder: str) -> Used needs { daemon.Away } {
+    if provider == "codex" {
+        return match daemon.codex.codex_usage(vars, home, folder) {
+            .None => .None,
+            .SignedOut => .SignedOut,
+            .Failed { .. } => .Failed,
+            .Limits { limits } => .Limits { limits: limits.clone() }
+        }
+    }
+    let limits = daemon.codex.agy_usage(vars, home, folder)
+    if limits.len() == 0 { .None } else { .Limits { limits } }
+}
+
+/// What a chat's queued sent on, or, with nothing queued, told by its user to go on: its limit has reset.
+fn go_on(mut h: daemon.Host, id: str) needs { daemon.Here } { daemon.chats.resume(mut h, id) }
+
+/// Told to a chat between its turns by the host: `sender` is JSON; one of a `key` at a time.
+fn report(mut h: daemon.Host, to: str, text: str, sender: str, key: str) needs { daemon.Here } { daemon.chats.report(mut h, to, text, sender, key) }
+
+/// Apple's and MLX's models on this machine, and whether pi's here to run the others'.
+fn look_here(vars: Map<str, str>, home: str) -> (Vec<Found>, bool) needs { daemon.Away } {
+    (daemon.codex.look_here(vars, home), daemon.codex.pi_installed(vars, home))
+}
+fn mlx_base_url(vars: Map<str, str>) -> str { daemon.codex.mlx_base_url(vars) }
+
+/// This host's providers and deciders, said to the mesh if they're news to it.
+fn mesh_publish(mut h: daemon.Host) needs { daemon.Here } {
+    let (providers, deciders) = (local_providers(h), published_deciders(h))
+    daemon.mesh.publish(mut h, providers, deciders)
+}

@@ -1,0 +1,239 @@
+/// How the page shares its room, its colours, and words cut to fit.
+namespace views.git
+
+/// From this wide the branches and pull requests have a column of their own; from this wide the header has room for all of it.
+const WIDE: f32 = 720.0
+const ROOMY: f32 = 560.0
+/// In from the page's right edge, clear of a scrollbar; and that of the log and the dock.
+const END: f32 = 16.0
+const SIDES: f32 = 4.0
+const CLEAR: f32 = 10.0
+/// The column's width till it's dragged, the narrowest it's any use, and the room left beside it.
+const COLUMN: f32 = 232.0
+const COLUMN_LEAST: f32 = 150.0
+const BESIDE: f32 = 320.0
+/// How thick a divider is to the pointer.
+const GRIP: f32 = 7.0
+/// With this much room a commit's files are beside what it says, not over it.
+const FILES_BESIDE: f32 = 560.0
+
+/// A divider between two parts.
+@derive(Copy, Eq)
+pub enum Split {
+    /// The pull requests over the log.
+    Over
+    /// The column beside the log.
+    Side
+    /// The pull requests under the branches, in the column.
+    Pulls
+    /// The dock under it all.
+    Dock
+}
+
+/// Its name in the settings.
+fn Split.key(p: Split) -> str { match p { .Over => "pulls_over_log", .Side => "column", .Pulls => "pulls_in_column", .Dock => "dock" } }
+
+/// A share as dragged, made one it can have: the dock's always there, each of the others can be shut or have all the room.
+pub fn Split.fit(p: Split, share: f32, room: f32) -> f32 {
+    match p {
+        .Dock => std.num.clamp<f32>(share, 0.2, 0.8)
+        .Side => if share * room < COLUMN_LEAST / 2.0 { 0.0 } else { std.num.clamp<f32>(share * room, COLUMN_LEAST, std.num.max<f32>(room - BESIDE, COLUMN_LEAST)) / std.num.max<f32>(room, 1.0) }
+        _ => if share < 0.07 { 0.0 } else if share > 0.93 { 1.0 } else { share }
+    }
+}
+
+/// The page's parts, in points.
+@derive(Copy)
+struct Room {
+    w: f32
+    h: f32
+    /// A row's height in every list here, and a title's line where it wraps.
+    line: f32
+    lead: f32
+    wide: bool
+    roomy: bool
+    /// The column's width with its divider, 0 for none.
+    side: f32
+    /// The width of all beside it, and of the log and the dock in it.
+    main: f32
+    across: f32
+    /// What's over the lists, line by line: the header, where the branch stands, the folder.
+    head: f32
+    stands: f32
+    folder: f32
+    /// The pull requests over the log, and the log.
+    pulls: f32
+    log: f32
+    /// The dock with its divider, 0 for none.
+    dock: f32
+}
+
+const HEAD: f32 = 42.0
+
+fn line_of(l: look.Look) -> f32 { std.f32.round(kit.TEXT * l.text * 1.85) }
+fn lead_of(l: look.Look) -> f32 { std.f32.round(kit.TEXT * l.text * 1.35) }
+/// A small line's.
+fn small_of(l: look.Look) -> f32 { kit.lead(l, kit.SMALL) }
+
+/// The share a divider was dragged to, or is being.
+fn share(s: views.Model, at: views.At, p: Split) -> Option<f32> {
+    if s.seats[s.seat(at)].git.pull is .Some(d) { if d.0 == p { return .Some(d.1) } }
+    let kept = s.app.prefs.git_share(p.key())?
+    .Some(std.num.clamp<f32>(kept.to_f32(), 0.0, 1.0))
+}
+
+fn room_of(s: views.Model, at: views.At) -> Room {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let line = line_of(l)
+    let repo = k.view.is_repo()
+    let (wide, roomy) = (k.w >= WIDE, k.w >= ROOMY)
+    let side: f32 = 0.0
+    if wide && repo {
+        let part = match share(s, at, .Side) { .Some(x) => if x <= 0.0 { 0.0 } else { Split.Side.fit(x, k.w) * k.w }, .None => COLUMN }
+        side = part + GRIP
+    }
+    let main = k.w - side
+    let across = std.num.max<f32>(main - SIDES - CLEAR, 40.0)
+    let fixes = autofix_shown(s, at)
+    let stands: f32 = if roomy { 0.0 } else if fixes { std.num.max<f32>(32.0, small_of(l) + 12.0) } else if k.view.standing().len() > 0 { small_of(l) + 6.0 } else { 0.0 }
+    let folder: f32 = if repo && k.view.where_said(home(s, at)) != "" { small_of(l) + 4.0 } else { 0.0 }
+    let dock: f32 = if repo && (k.view.card is .Some(_) || k.view.pull is .Some(_)) { std.f32.round((share(s, at, .Dock) ?? 0.42) * k.h) } else { 0.0 }
+    let head = std.num.max<f32>(HEAD, l.line(kit.TEXT) + 18.0)
+    let lists = std.num.max<f32>(k.h - head - stands - folder - dock, 0.0)
+    let pulls: f32 = 0.0
+    if !wide && repo && k.pulls.len() > 0 {
+        let all: f32 = 0.0
+        for p in k.pulls { all += p.h }
+        pulls = GRIP + match share(s, at, .Over) { .Some(x) => std.f32.round(x * (lists - GRIP)), .None => std.num.min<f32>(all, std.f32.round(lists * 0.5)) }
+    }
+    Room { w: k.w, h: k.h, line, lead: lead_of(l), wide, roomy, side, main, across, head, stands, folder, pulls, log: std.num.max<f32>(lists - pulls, 0.0), dock }
+}
+
+// ---- colours
+
+fn ground(l: look.Look) -> ui.Color { l.c.sidebar_bg_color }
+/// Something see-through as it comes out on the page.
+fn on_page(l: look.Look, c: ui.Color, a: f32) -> ui.Color { look.mix(ground(l), c, c.a * a) }
+fn muted(l: look.Look) -> ui.Color { on_page(l, l.c.window_fg_color, 0.55) }
+fn picked_ink(l: look.Look) -> ui.Color { kit.glaze_on(l, ground(l), l.c.accent_bg_color, 0.18) }
+fn hover_ink(l: look.Look) -> ui.Color { kit.glaze_on(l, ground(l), l.c.window_fg_color, 0.06) }
+
+/// A colour the same in light and dark, as words can be read in it on either: its lightness 0.7 at least on dark, 0.48 at most on light.
+pub fn readable(l: look.Look, c: ui.Color) -> ui.Color {
+    let (r, g, b) = (ui.linear_to_srgb_u8(c.r).to_f32() / 255.0, ui.linear_to_srgb_u8(c.g).to_f32() / 255.0, ui.linear_to_srgb_u8(c.b).to_f32() / 255.0)
+    let (top, low) = (std.num.max<f32>(r, std.num.max<f32>(g, b)), std.num.min<f32>(r, std.num.min<f32>(g, b)))
+    let light = (top + low) / 2.0
+    let to = if l.dark { std.num.max<f32>(light, 0.7) } else { std.num.min<f32>(light, 0.48) }
+    if to == light { return c }
+    let d = top - low
+    let sat: f32 = if d <= 0.0 { 0.0 } else { d / (1.0 - std.f32.abs(2.0 * light - 1.0)) }
+    // The same hue and strength at the other lightness: each part keeps its place between the lowest and the highest.
+    let wide = sat * (1.0 - std.f32.abs(2.0 * to - 1.0))
+    ui.Color.srgb(byte(placed(r, low, d, to, wide)), byte(placed(g, low, d, to, wide)), byte(placed(b, low, d, to, wide)), c.a)
+}
+fn placed(x: f32, low: f32, d: f32, to: f32, wide: f32) -> f32 { to + wide * (if d <= 0.0 { 0.0 } else { (x - low) / d - 0.5 }) }
+fn byte(x: f32) -> u8 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// The chat's own commits' colour.
+fn chat_ink(l: look.Look) -> ui.Color { if l.dark { readable(l, l.c.git_chat) } else { l.c.git_chat } }
+
+fn lane_ink(l: look.Look, id: u64) -> ui.Color {
+    match id % 8 { 0 => l.c.git_lane_1, 1 => l.c.git_lane_2, 2 => l.c.git_lane_3, 3 => l.c.git_lane_4, 4 => l.c.git_lane_5, 5 => l.c.git_lane_6, 6 => l.c.git_lane_7, _ => l.c.git_lane_8 }
+}
+
+fn pull_ink(l: look.Look, state: str) -> ui.Color {
+    match state {
+        "open" => readable(l, l.c.git_pr_open)
+        "draft" => readable(l, l.c.git_pr_draft)
+        "changes" => readable(l, l.c.git_pr_changes)
+        "merged" => readable(l, l.c.git_pr_merged)
+        "closed" => readable(l, l.c.git_pr_closed)
+        _ => kit.ink(l)
+    }
+}
+
+// ---- words
+
+/// Words cut at their end to fit, … after them.
+fn cut_end(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
+    if l.wide(words, size, face) <= w + 0.01 { return words.clone() }
+    let room = w - l.wide("…", size, face)
+    let (lo, hi): (u64, u64) = (0, words.len)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        while mid < words.len && !words.is_char_boundary(mid) { mid += 1 }
+        if mid > hi { break }
+        if l.wide(words[0..mid], size, face) <= room { lo = mid } else { hi = mid - 1; while hi > lo && !words.is_char_boundary(hi) { hi -= 1 } }
+    }
+    "${words[0..lo].trim_end()}…"
+}
+
+/// Words cut at their start: a file's name is at the end of its path.
+fn cut_start(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
+    if l.wide(words, size, face) <= w + 0.01 { return words.clone() }
+    let room = w - l.wide("…", size, face)
+    let from: u64 = 0
+    while from < words.len {
+        from += 1
+        while from < words.len && !words.is_char_boundary(from) { from += 1 }
+        if l.wide(words[from..words.len], size, face) <= room { break }
+    }
+    "…${words[from..words.len]}"
+}
+
+/// Words over as many lines as they need, `most` of them at most, the last one cut.
+pub fn clamped(l: look.Look, words: str, size: f32, w: f32, most: u64, face: u8 = look.SANS) -> Vec<str> {
+    let all = kit.wrap(l, words, size, w, face)
+    if all.len() <= most { return all }
+    let out: Vec<str> = []
+    for i in 0..most - 1 { out.push(all[i].clone()) }
+    let rest = ""
+    for i in most - 1..all.len() { if rest != "" { rest.push(" ") }; rest.push(all[i]); if rest.len > 400 { break } }
+    out.push(cut_end(l, "${rest} …", size, w, face))
+    out
+}
+
+/// A title over its lines, level with what's beside it on a row's line.
+fn title_of(l: look.Look, mut v: ui.View<views.Msg>, key: str, lines: Vec<str>, w: f32, ink: ui.Color, face: u8, size: f32 = kit.TEXT) {
+    let (line, lead) = (line_of(l), lead_of(l))
+    let st = v.style(ui.Style { color: .Some(ink), font: l.font(size, face) })
+    v.col(key, ui.Box { w: .Fixed(w), pad: ui.Insets.xy(0.0, std.num.max<f32>((line - lead) / 2.0, 0.0)) }) { mut v => for i in 0..lines.len() { v.text_box("${i}", lines[i], .Fixed(w), .Fixed(lead), st) } }
+}
+fn title_tall(l: look.Look, lines: u64) -> f32 { std.num.max<f32>(line_of(l) - lead_of(l), 0.0) + lines.to_f32() * lead_of(l) }
+
+/// `words` in a box just as wide as they are: what's laid beside or round them goes by the ruler, not by a guess at them.
+fn exact(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
+    v.row(key, ui.Box { w: .Fixed(std.f32.ceil(l.wide(words, size, face))), h: .Fixed(l.line(size)), align: .Center }) { mut v => kit.text(l, mut v, "words", words, size, color, face) }
+}
+
+/// Lines added and removed, each in its colour.
+fn delta(l: look.Look, mut v: ui.View<views.Msg>, key: str, added: i64, removed: i64, size: f32) {
+    if added <= 0 && removed <= 0 { return }
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: l.wide(" ", size) }) { mut v =>
+        if added > 0 { exact(l, mut v, "more", words.git.added(client.grouped(added)), size, l.c.diff_added) }
+        if removed > 0 { exact(l, mut v, "less", words.git.removed(client.grouped(removed)), size, l.c.diff_removed) }
+    }
+}
+fn delta_wide(l: look.Look, added: i64, removed: i64, size: f32) -> f32 {
+    let w: f32 = 0.0
+    if added > 0 { w += std.f32.ceil(l.wide(words.git.added(client.grouped(added)), size)) }
+    if removed > 0 { w += std.f32.ceil(l.wide(words.git.removed(client.grouped(removed)), size)) }
+    if added > 0 && removed > 0 { w += l.wide(" ", size) }
+    w
+}
+
+/// A page with only something to say.
+fn said_only(l: look.Look, mut v: ui.View<views.Msg>, words: str, w: f32, ink: ui.Color) {
+    v.col("said", ui.Box { w: .Fixed(w), pad: ui.Insets.xy(12.0, 20.0) }) { mut v => kit.para(l, mut v, "words", words, kit.TEXT, ink, std.num.max<f32>(w - 24.0, 40.0), look.SANS, true) }
+}
+
+/// A divider: a thin line, brighter under the pointer, in a wider place to take hold of. The dock's card has an edge of its own.
+fn grip(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, p: Split, long: f32) {
+    let l = s.look
+    let upright = p is .Side
+    let held = v.style(ui.Style { caret_ink: kit.shape(if upright { .ResizeEW } else { .ResizeNS }) })
+    let line = v.style(ui.Style { bg: if p is .Dock { .None } else { .Some(on_page(l, l.c.borders, 1.0)) }, hover_bg: .Some(l.c.link(l.dark)), inherit_hover: true })
+    v.stack("grip ${p.key()}", ui.Box { w: .Fixed(if upright { GRIP } else { long }), h: .Fixed(if upright { long } else { GRIP }), style: held, pad: if upright { ui.Insets.xy(3.0, 0.0) } else { ui.Insets.xy(0.0, 3.0) } }) { mut v => v.rect("line", ui.Box { w: .Fill, h: .Fill, style: line }) }
+    v.on_drag { ev => .Some(msg(at, .Pulled(p, if upright { ev.dx } else { ev.dy }, ev.kind))) }
+}

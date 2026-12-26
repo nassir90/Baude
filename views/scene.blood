@@ -1,0 +1,245 @@
+/// A theme's 3D scene behind the windows, where its package has one: which windows show it, what of the window it's told (the framing, where glass
+/// lies on it, the chats its presents stand for), and all that's said of what lies over it: see-through, glass or opaque. Working it out is `scene/`'s, drawing it the
+/// shell's: `Model.scene_due` says when it wants commands, `scene_frame` gives them, and the shell says when it has shown them.
+namespace views
+
+/// Thirty pictures a second at most; and one that takes longer than this, five times over, stays still.
+const SCENE_EVERY: u64 = 33000000
+const SCENE_SLOW: u64 = 60000
+/// Which picture of the shell's it is (`ui.ImageId.external`).
+pub const SCENE_SLOT: u32 = 1
+
+struct Stage {
+    window: u32
+    it: scene.Scene
+    /// Commands are out, and it isn't shown yet.
+    out: bool = false
+    /// It has been shown.
+    seen: bool = false
+    due: u64 = 0
+    slow: u32 = 0
+    /// When its presents were last looked up.
+    looked: u64 = 0
+    items: Vec<scene.Item> = []
+    asked: (scene.Shot, f32, f32, Vec<scene.Pane>)
+    under: str = ""
+}
+
+pub struct Scenery {
+    /// The package it's in, "" for none; kept for the windows still to be opened.
+    sha: str = ""
+    pack: Vec<u8> = []
+    stages: Vec<Stage> = []
+    /// It can't be drawn here.
+    broken: bool = false
+    why: str = ""
+    /// Windows whose scene is to be let go of.
+    gone: Vec<u32> = []
+}
+
+/// What a theme's package has for it; empty for one with no scene.
+fn set_scene(mut s: Model, sha: str, move pack: Vec<u8>) {
+    if s.scenery.sha == sha { return }
+    for x in s.scenery.stages { s.scenery.gone.push(x.window) }
+    let gone = s.scenery.gone.clone()
+    s.scenery = Scenery { sha: sha.clone(), pack: move pack, gone }
+}
+
+fn scened(s: Model) -> bool { s.scenery.sha != "" && !s.scenery.broken }
+
+priv fn stage_of(s: Model, window: u32) -> Option<u64> { s.scenery.stages.find_index(|x| x.window == window) }
+
+/// Whether a window has a picture of it to show.
+fn scene_seen(s: Model, window: u32) -> bool { if stage_of(s, window) is .Some(i) { s.scenery.stages[i].seen } else { false } }
+
+/// When it wants its next commands, by the clock of frames; none: not before something changes.
+pub fn Model.scene_due(mut s: Model, window: u32, room: ui.Size, now: u64) -> Option<u64> {
+    if !scened(s) || !s.inside() { return .None }
+    let .Some(i) = stage_of(s, window) else { return .Some(0) }
+    if s.scenery.stages[i].out { return .None }
+    // (it moves only in the window that's looked at)
+    if s.scenery.stages[i].it.wants() && (s.windows[s.window(At { window })].looked || !s.scenery.stages[i].seen) { return .Some(s.scenery.stages[i].due) }
+    // (one that stays still is drawn again where something of the window's is elsewhere, or its presents are others)
+    let (shot, frost, _) = framed(s, window, room)
+    let was = s.scenery.stages[i].asked
+    if was.0 != shot || was.1 != room.w || was.2 != room.h || was.3 != frost || peopled(mut s, i, now) { return .Some(now) }
+    .None
+}
+
+/// Its presents, looked up once a second: whether they're others.
+priv fn peopled(mut s: Model, i: u64, now: u64) -> bool {
+    if s.scenery.stages[i].looked != 0 && now < s.scenery.stages[i].looked + 1000000000 { return false }
+    s.scenery.stages[i].looked = now
+    if s.scenery.stages[i].it.room() == 0 { return false }
+    let all = if s.multiplex || s.emission || s.record { [] } else { presents(s) }
+    if s.scenery.stages[i].items == all { return false }
+    s.scenery.stages[i].it.set_items(all)
+    s.scenery.stages[i].items = move all
+    true
+}
+
+/// The commands for a window's next picture, `room` its points and `dense` pixels to each.
+pub fn Model.scene_frame(mut s: Model, window: u32, room: ui.Size, dense: f32, now: u64) -> Option<Vec<u8>> {
+    if !scened(s) || room.w < 1.0 || room.h < 1.0 { return .None }
+    if stage_of(s, window) is .None { if !open_stage(mut s, window) { return .None } }
+    let .Some(i) = stage_of(s, window) else { return .None }
+    let (shot, frost, stage) = framed(s, window, room)
+    let _ = peopled(mut s, i, now)
+    s.scenery.stages[i].asked = (shot, room.w, room.h, frost.clone())
+    s.scenery.stages[i].it.stage = .Some(stage)
+    s.scenery.stages[i].it.frost = move frost
+    if s.look.still { s.scenery.stages[i].it.set_still(true) }
+    s.scenery.stages[i].out = true
+    s.scenery.stages[i].due = now + SCENE_EVERY
+    let l = s.scenery.stages[i].it.frame(room.w, room.h, dense, now.to_f64() / 1000000000.0, shot)
+    .Some(l.b)
+}
+
+/// The shell shows it now: how long it took to draw, in µs, and whether the processor had to. Gives back whether it's the window's first.
+pub fn Model.scene_shown(mut s: Model, window: u32, took: u64, by_hand: bool) -> bool {
+    let .Some(i) = stage_of(s, window) else { return false }
+    s.scenery.stages[i].out = false
+    let first = !s.scenery.stages[i].seen
+    if first { s.scenery.stages[i].seen = true; s.looks += 1 }
+    s.scenery.stages[i].slow = if took > SCENE_SLOW { s.scenery.stages[i].slow + 1 } else { 0 }
+    if by_hand || s.scenery.stages[i].slow >= 5 { s.scenery.stages[i].it.set_still(true) }
+    first
+}
+/// It can't be drawn here: the theme is its colours and skin.
+pub fn Model.scene_broke(mut s: Model) {
+    if s.scenery.broken { return }
+    s.scenery.broken = true
+    for x in s.scenery.stages { s.scenery.gone.push(x.window) }
+    s.scenery.stages = []
+    s.areas.settings.dressed = ""
+    views.settings.dress(mut s)
+}
+/// The windows whose scene the shell is to let go of.
+pub fn Model.scene_gone(mut s: Model) -> Vec<u32> {
+    for i in 0..s.scenery.stages.len() { let n = s.scenery.stages[i].window; if !s.windows.any(|w| w.id == n) { s.scenery.gone.push(n) } }
+    let gone = s.scenery.gone.clone()
+    if gone.len() > 0 { s.scenery.stages.retain(|x| !gone.contains(x.window)); s.scenery.gone = [] }
+    gone
+}
+
+priv fn open_stage(mut s: Model, window: u32) -> bool {
+    let a = try { zip.Archive.from_bytes(s.scenery.pack.view_of())? } catch { _ => { s.scene_broke(); return false } }
+    let .Some(json) = views.settings.file_in(a, "scene.json") else { s.scene_broke(); return false }
+    let label = look.label_font(views.settings.words_in(a, "skin.json"))
+    match scene.Scene.open(json.view_of(), |name: str| -> Option<Vec<u8>> { views.settings.file_in(a, name) }, label) {
+        .Ok(it) => { s.scenery.stages.push(Stage { window, it: move it, asked: (.Home, 0.0, 0.0, []) }); true }
+        .Err(why) => { s.scenery.why = why; s.scene_broke(); false }
+    }
+}
+
+/// The chats at the top of the left bar, for its presents.
+priv fn presents(s: Model) -> Vec<scene.Item> {
+    let out: Vec<scene.Item> = []
+    for r in views.sidebar.every_chat(s) {
+        if !(r.kind is .Chat | .Bot) || r.chat == "" { continue }
+        out.push(scene.Item { key: r.chat.clone(), label: r.title.clone(), kind: if r.kind is .Bot { "bot" } else { "chat" } })
+        if out.len() == 14 { break }
+    }
+    out
+}
+
+/// What a page has the scene as: framed for it, and whether it's glass over it.
+priv fn shot_of(s: Model, at: At, page: Page) -> scene.Shot {
+    if page.area is .Inbox { return .Inbox }
+    if page.area is .Chat && blank(s, at, page) { return .Home }
+    if page.area is .Record && page.id == "" { return .Home }
+    .Chat
+}
+/// A chat with nothing in it yet.
+fn blank(s: Model, at: At, page: Page) -> bool { page.area is .Chat && (page.id == "" || views.chat.is_blank(s, at)) }
+
+/// Pages whose own ground is there whatever lies behind the window: what's there in place of the chat (beside it they're on the side panel's glass).
+priv fn opaque(p: Page) -> bool { p.area is .Resources | .Terminal | .Browser | .Meta | .Memory }
+
+priv fn boxed(r: ui.Rect) -> scene.Box { scene.Box { x: r.x, y: r.y, w: std.num.max<f32>(r.w, 1.0), h: std.num.max<f32>(r.h, 1.0) } }
+/// How the scene's framed in a window, what of it is behind glass, and the part of it the framing is for.
+priv fn framed(s: Model, window: u32, room: ui.Size) -> (scene.Shot, Vec<scene.Pane>, scene.Box) {
+    let at = At { window }
+    let w = s.windows[s.window(at)]
+    let p = w.places(s.look, room, s.edges, if w.left.shown { 1.0 } else { 0.0 }, if w.right.shown { 1.0 } else { 0.0 })
+    let glass: Vec<scene.Pane> = []
+    let front = At { window, pane: w.now() }
+    let page = w.page_at(w.now())
+    if s.multiplex || s.emission || w.only { return (.Chat, glass, boxed(p.main)) }
+    if p.left.w > 0.0 && !s.look.skin.papers.on {
+        let top = if s.look.skin.tall && !p.narrow { 0.0 } else { p.left.y }
+        glass.push(scene.Pane { at: boxed(ui.Rect.new(p.left.x, top, p.left.w, p.left.bottom() - top)), radius: 0.0 })
+    }
+    let shot = shot_of(s, front, page)
+    if p.main.w > 0.0 {
+        if shot is .Home { glass.push(scene.Pane { at: boxed(views.composer.box_in(s, front, p.main)), radius: if s.look.skin.composer >= 0.0 { s.look.skin.composer } else { s.look.card(look.RADIUS_COMPOSER) } }) }
+        else if !opaque(page) { glass.push(scene.Pane { at: boxed(p.main), radius: if p.narrow { 0.0 } else { 4.0 } }) }
+    }
+    if p.right.w > 0.0 {
+        let r = views.frame.side_room(s, p)
+        glass.push(scene.Pane { at: boxed(r), radius: 0.0 })
+    }
+    (shot, glass, boxed(if p.main.w > 0.0 { p.main } else { p.left }))
+}
+
+// What lies over it. Everything that has a ground of its own asks here, and nobody else knows whether there's a scene.
+
+/// A pane's ground and edge: none under an empty chat, glass under the others, its own where it's worked in.
+fn pane_ground(s: Model, at: At, page: Page) -> (Option<ui.Color>, Option<ui.Color>) {
+    let c = s.look.c
+    // (a browser's page is a box set into the frame, as in the side panel: its bar and what's round it are the frame's)
+    let own = if page.area is .Inbox | .Browser { c.frame } else { c.view_bg_color }
+    let .Some(g) = s.look.skin.glass else { return (.Some(own), .Some(look.mix(c.view_bg_color, c.borders, c.borders.a))) }
+    // (Multiplex's and Emission's page has a box of its own, and the scene is round it)
+    if (s.multiplex || s.emission) && scene_seen(s, at.window) { return (.None, .Some(ui.Color.clear())) }
+    if opaque(page) { return (.Some(own), .Some(g.edge)) }
+    if shot_of(s, at, page) is .Home || (page.area is .Inbox && g.pane <= 0.0) { return (.None, .Some(ui.Color.clear())) }
+    (.Some(c.view_bg_color.with_alpha(g.pane)), .Some(g.edge))
+}
+/// The same for a side bar's page.
+fn side_ground(l: look.Look) -> Option<ui.Style> {
+    let .Some(g) = l.skin.glass else { return .None }
+    .Some(ui.Style { bg: .Some(l.c.view_bg_color.with_alpha(g.pane)), radius: 4.0, border_w: 1.0, border: .Some(g.edge), clip_children: true })
+}
+
+/// It, behind everything in the window; the window's own ground till there's a picture of it.
+fn draw_scene(s: Model, window: u32, mut v: ui.View<Msg>) {
+    if !scened(s) || !scene_seen(s, window) { return }
+    let .Some(slot) = ui.ExternalSlot.new(SCENE_SLOT) else { return }
+    v.image("scene", ui.Size { w: v.width(), h: v.height() }, ui.ImageId.external(slot))
+    v.decorative()
+}
+
+/// The pointer over an empty chat, where nothing of the window's is: a present hops as it's come to, is pulled about on a string, or opens its chat.
+fn scene_at(mut s: Model, at: At, x: f32, y: f32, what: u8) {
+    let .Some(i) = stage_of(s, at.window) else { return }
+    match what {
+        0 => if s.scenery.stages[i].it.holds() { s.scenery.stages[i].it.drag(x, y) } else {
+            let on = s.scenery.stages[i].it.hover(.Some((x, y)))
+            if on != s.scenery.stages[i].under { s.scenery.stages[i].under = move on; s.looks += 1 }
+        }
+        1 => { let _ = s.scenery.stages[i].it.press(x, y) }
+        2 => {
+            let key = s.scenery.stages[i].it.release(false)
+            if key != "" { for r in views.sidebar.every_chat(s) { if r.chat == key { s.show(at, Page.chat(r.host, r.chat)); break } } }
+        }
+        _ => {
+            // (gone from the pane, one that's held is held still)
+            if what == 4 && s.scenery.stages[i].it.holds() { return }
+            let _ = s.scenery.stages[i].it.release(true)
+            let _ = s.scenery.stages[i].it.hover(.None)
+            if s.scenery.stages[i].under != "" { s.scenery.stages[i].under = ""; s.looks += 1 }
+        }
+    }
+}
+/// Whether the pointer's on a present: it's a hand there.
+fn on_present(s: Model, window: u32) -> bool { if stage_of(s, window) is .Some(i) { s.scenery.stages[i].under != "" } else { false } }
+
+/// A window's presents, where they are, and how it's framed: for the tests.
+pub fn Model.scene_says(s: Model, window: u32) -> str {
+    let .Some(i) = stage_of(s, window) else { return if s.scenery.broken { "broken: ${s.scenery.why}" } else { "none" } }
+    let x = s.scenery.stages[i]
+    let out = "seen ${x.seen} still ${x.it.still} frames ${x.it.frames} under ${x.under}"
+    for t in x.items { if x.it.where_is(t.key) is .Some((a, b)) { out.push("|${t.key} ${a.to_i32()} ${b.to_i32()}") } }
+    out
+}

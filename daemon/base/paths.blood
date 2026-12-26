@@ -1,0 +1,86 @@
+/// Paths as people write them and as the disk has them.
+namespace daemon
+
+pub fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
+
+/// The folder of an XDG variable, else the one it stands for in the home folder.
+pub fn xdg(variable: str, fallback: str) -> str needs { std.sys.Env } {
+    if std.sys.Env.var(variable) is .Some(dir) { if dir != "" { return dir } }
+    join(home(), fallback)
+}
+
+pub fn join(folder: str, name: str) -> str {
+    if name.starts_with("/") || folder == "" { return name.clone() }
+    if folder.ends_with("/") { "${folder}${name}" } else { "${folder}/${name}" }
+}
+
+/// `~` and `~/x`, in the home folder.
+pub fn expand(path: str) -> str needs { std.sys.Env } {
+    if path == "~" { return home() }
+    if !path.starts_with("~/") { return path.clone() }
+    let at: u64 = 1
+    while at < path.len && path.byte(at) == '/' { at += 1 }
+    if at == path.len { home() } else { join(home(), path[at..path.len].clone()) }
+}
+
+/// `.` and `..` folded and no slash at the end, without looking at the disk.
+pub fn normpath(path: str) -> str {
+    let out: Vec<str> = []
+    for part in std.text.split(path, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { if out.len() > 0 { out.truncate(out.len() - 1) }; continue }
+        out.push(part.clone())
+    }
+    let said: str = ""
+    for part in out { said.push("/"); said.push(part) }
+    if said == "" { "/" } else { said }
+}
+
+pub fn base_name(path: str) -> str {
+    let end = path.len
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    let from = end
+    while from > 0 && path.byte(from - 1) != '/' { from -= 1 }
+    path[from..end].clone()
+}
+
+/// The folder a path is in ("" for one with none).
+pub fn parent(path: str) -> str {
+    let end = path.len
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    while end > 0 && path.byte(end - 1) != '/' { end -= 1 }
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    path[0..end].clone()
+}
+
+/// A path with its links followed; what isn't there is kept as it's written after the last folder that is.
+pub fn real(path: str) -> str needs { std.sys.Fs } {
+    let whole = try { std.sys.Fs.resolve(path)? } catch { _ => "" }
+    if whole != "" { return whole }
+    // (one that can't be followed to its end: a missing folder with `..` after it, or a file in a folder's place)
+    let out: str = ""
+    for part in std.text.split(path, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { out = parent(out); if out == "/" { out = "" }; continue }
+        let next = "${out}/${part}"
+        out = try { std.sys.Fs.resolve(next)? } catch { _ => next }
+    }
+    if out == "" { "/" } else { out }
+}
+
+/// Whether `path` is `folder` or in it (both real).
+pub fn under(path: str, folder: str) -> bool {
+    if folder == "" { return false }
+    path == folder || folder == "/" || (path.starts_with(folder) && path.byte(folder.len) == '/')
+}
+
+/// A file or folder as it is at the end of its links.
+pub fn stat_of(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = std.sys.Fs.stat(path)?
+    if !(s.kind is .Symlink) { return s }
+    std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } { try { stat_of(path)?.kind is .Dir } catch { _ => false } }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } { try { stat_of(path)?.kind is .File } catch { _ => false } }

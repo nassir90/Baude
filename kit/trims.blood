@@ -1,0 +1,173 @@
+/// The small pictures a paper skin's cards have on them, drawn here once in the skin's own colours at two pixels a point: a stamp, plain and
+/// postmarked, a tag's hole and its twine, a ticket's stub, and a Bot's bow, bauble, holly and star, in gold and in the stamp's red.
+namespace kit
+
+const TWICE: f32 = 2.0
+/// Looked at in so many places each way in a pixel, for its edges.
+const LOOKS: u64 = 4
+
+
+/// A picture being drawn: straight RGBA, 0 to 1, in sRGB as pictures are.
+struct Board { w: u64, h: u64, px: Vec<[f32; 4]> }
+
+fn Board.new(w: u64, h: u64) -> Board { Board { w: w * 2, h: h * 2, px: Vec.filled<[f32; 4]>(w * h * 4, [0.0, 0.0, 0.0, 0.0]) } }
+
+fn rgba_of(c: ui.Color) -> [f32; 4] { [ui.linear_to_srgb_u8(c.r).to_f32() / 255.0, ui.linear_to_srgb_u8(c.g).to_f32() / 255.0, ui.linear_to_srgb_u8(c.b).to_f32() / 255.0, c.a] }
+
+/// Lays a colour wherever `inside` says yes, as much of it at an edge as is covered.
+fn Board.lay(mut b: Board, box: ui.Rect, inside: |f32, f32| -> bool, colour: |f32, f32| -> [f32; 4]) {
+    let (x0, y0) = (std.num.max<f32>(std.f32.floor(box.x * TWICE), 0.0).to_u64(), std.num.max<f32>(std.f32.floor(box.y * TWICE), 0.0).to_u64())
+    let (x1, y1) = (std.num.min<u64>(std.num.max<f32>(std.f32.ceil(box.right() * TWICE), 0.0).to_u64(), b.w), std.num.min<u64>(std.num.max<f32>(std.f32.ceil(box.bottom() * TWICE), 0.0).to_u64(), b.h))
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let hit: f32 = 0.0
+            for k in 0..LOOKS * LOOKS {
+                let px = (x.to_f32() + ((k % LOOKS).to_f32() + 0.5) / LOOKS.to_f32()) / TWICE
+                let py = (y.to_f32() + ((k / LOOKS).to_f32() + 0.5) / LOOKS.to_f32()) / TWICE
+                if inside(px, py) { hit += 1.0 }
+            }
+            if hit == 0.0 { continue }
+            let c = colour((x.to_f32() + 0.5) / TWICE, (y.to_f32() + 0.5) / TWICE)
+            let a = c[3] * hit / (LOOKS * LOOKS).to_f32()
+            let was = b.px[y * b.w + x]
+            let out = a + was[3] * (1.0 - a)
+            if out <= 0.0 { continue }
+            let k = was[3] * (1.0 - a)
+            b.px[y * b.w + x] = [(c[0] * a + was[0] * k) / out, (c[1] * a + was[1] * k) / out, (c[2] * a + was[2] * k) / out, out]
+        }
+    }
+}
+
+fn Board.rect(mut b: Board, x: f32, y: f32, w: f32, h: f32, c: [f32; 4]) { b.lay(ui.Rect.new(x, y, w, h), |px, py| px >= x && px < x + w && py >= y && py < y + h, |_x, _y| c) }
+fn Board.disc(mut b: Board, x: f32, y: f32, r: f32, c: [f32; 4]) { b.lay(ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), |px, py| away(px - x, py - y) <= r, |_x, _y| c) }
+fn Board.ring(mut b: Board, x: f32, y: f32, r: f32, thick: f32, c: [f32; 4]) {
+    let far = r + thick / 2.0
+    b.lay(ui.Rect.new(x - far, y - far, far * 2.0, far * 2.0), |px, py| std.f32.abs(away(px - x, py - y) - r) <= thick / 2.0, |_x, _y| c)
+}
+fn Board.shape(mut b: Board, all: Vec<(f32, f32)>, c: [f32; 4]) { b.lay(around(all, 0.0), |x, y| within(all, x, y), |_x, _y| c) }
+/// Along a line through `all`, back to its start where it's `shut`.
+fn Board.line(mut b: Board, all: Vec<(f32, f32)>, thick: f32, shut: bool, c: [f32; 4]) { b.lay(around(all, thick), |x, y| near(all, x, y, shut) <= thick / 2.0, |_x, _y| c) }
+
+fn Board.png(b: Board) -> Vec<u8> {
+    let pixels = Vec.with_capacity<u8>(b.px.len() * 4)
+    for p in b.px { for n in 0u64..4u64 { pixels.push((std.num.clamp<f32>(p[n], 0.0, 1.0) * 255.0 + 0.5).to_u8()) } }
+    try { image.png_encode(image.Image { w: b.w.to_u32(), h: b.h.to_u32(), pixels: move pixels })? } catch { _ => [] }
+}
+
+priv fn around(all: Vec<(f32, f32)>, more: f32) -> ui.Rect {
+    let (l, t, r, b): (f32, f32, f32, f32) = (1000.0, 1000.0, -1000.0, -1000.0)
+    for p in all { l = std.num.min<f32>(l, p.0); t = std.num.min<f32>(t, p.1); r = std.num.max<f32>(r, p.0); b = std.num.max<f32>(b, p.1) }
+    ui.Rect.new(l - more, t - more, r - l + more * 2.0, b - t + more * 2.0)
+}
+
+/// Inside the shape `all` goes round, however often it goes round it.
+priv fn within(all: Vec<(f32, f32)>, x: f32, y: f32) -> bool {
+    let turns: i64 = 0
+    for i in 0..all.len() {
+        let (a, b) = (all[i], all[(i + 1) % all.len()])
+        let side = (b.0 - a.0) * (y - a.1) - (x - a.0) * (b.1 - a.1)
+        if a.1 <= y { if b.1 > y && side > 0.0 { turns += 1 } } else if b.1 <= y && side < 0.0 { turns -= 1 }
+    }
+    turns != 0
+}
+
+priv fn near(all: Vec<(f32, f32)>, x: f32, y: f32, shut: bool) -> f32 {
+    let out: f32 = 1000.0
+    let n = if shut { all.len() } else { all.len() - 1 }
+    for i in 0..n {
+        let (a, b) = (all[i], all[(i + 1) % all.len()])
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+        let long = dx * dx + dy * dy
+        let t = if long <= 0.0 { 0.0 } else { std.num.clamp<f32>(((x - a.0) * dx + (y - a.1) * dy) / long, 0.0, 1.0) }
+        out = std.num.min<f32>(out, away(x - a.0 - dx * t, y - a.1 - dy * t))
+    }
+    out
+}
+
+/// From the last of `all` along a curve.
+priv fn curve(mut all: Vec<(f32, f32)>, b: (f32, f32), c: (f32, f32), d: (f32, f32)) {
+    let a = all[all.len() - 1]
+    for i in 1..13 {
+        let t = i.to_f32() / 12.0
+        let u = 1.0 - t
+        let (p, q, r, s) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        all.push((a.0 * p + b.0 * q + c.0 * r + d.0 * s, a.1 * p + b.1 * q + c.1 * r + d.1 * s))
+    }
+}
+
+priv fn pointed(x: f32, y: f32, r: f32) -> Vec<(f32, f32)> {
+    let all: Vec<(f32, f32)> = []
+    for i in 0..10 {
+        let a = i.to_f32() * 0.62831853 - 1.57079633
+        let far = if i % 2 == 0 { r } else { r * 0.42 }
+        all.push((x + std.f32.cos(a) * far, y + std.f32.sin(a) * far))
+    }
+    all
+}
+
+/// A ball's colour, from where the light is on it to its far edge.
+priv fn shaded(c: f32, t: f32) -> f32 { std.num.min<f32>(c + 0.45, 1.0) * (1.0 - t) + c * 0.6 * t }
+
+/// Every one of them, by its key.
+pub fn State.trims(mut k: State, p: look.Papers) {
+    if !p.on { for old in k.pictures.names() { if old.starts_with("trim ") { k.pictures.drop(old) } }; return }
+    let (paper, stamp, star, mark, twine, gold) = (rgba_of(p.sheets[0].paper), rgba_of(p.stamp), rgba_of(p.stamp_ink), rgba_of(p.postmark), rgba_of(p.twine), rgba_of(p.gold))
+    for marked in [false, true] {
+        let b = Board.new(34, 34)
+        let (x, y, w, h): (f32, f32, f32, f32) = (6.0, 4.0, 22.0, 26.0)
+        b.rect(x - 3.0, y - 3.0, w + 6.0, h + 6.0, [1.0, 1.0, 1.0, 0.92])
+        b.rect(x, y, w, h, stamp)
+        let t = x - 0.75
+        while t < x + w + 3.0 { b.disc(t, y - 3.0, 1.5, paper); b.disc(t, y + h + 3.0, 1.5, paper); t += 4.5 }
+        t = y - 0.75
+        while t < y + h + 3.0 { b.disc(x - 3.0, t, 1.5, paper); b.disc(x + w + 3.0, t, 1.5, paper); t += 4.5 }
+        b.shape(pointed(x + w / 2.0, y + h / 2.0, w * 0.26), star)
+        if marked { b.ring(x - 1.0, y + h * 0.72, 10.0, 1.4, mark); b.ring(x - 1.0, y + h * 0.72, 7.2, 0.9, mark) }
+        k.pictures.put(if marked { "trim postmarked" } else { "trim stamp" }, b.png())
+    }
+    let hole = Board.new(20, 24)
+    hole.disc(12.5, 13.0, 4.0, [0.0, 0.0, 0.0, 0.4])
+    hole.ring(12.0, 12.0, 4.5, 1.6, twine)
+    hole.line([(8.0, 12.0), (0.0, 6.0)], 1.6, false, twine)
+    k.pictures.put("trim hole", hole.png())
+    for (tone, a) in [("gold", gold), ("red", stamp)] {
+        let whole: [f32; 4] = [a[0], a[1], a[2], 1.0]
+        let deep: [f32; 4] = [a[0] * 0.7, a[1] * 0.7, a[2] * 0.7, 1.0]
+        let bow = Board.new(38, 26)
+        for side in [-1.0f32, 1.0f32] {
+            let loop_: Vec<(f32, f32)> = [(19.0, 9.0)]
+            curve(mut loop_, (19.0 + side * 6.0, 0.0), (19.0 + side * 17.0, 1.0), (19.0 + side * 15.0, 9.0))
+            curve(mut loop_, (19.0 + side * 14.0, 15.0), (19.0 + side * 6.0, 14.0), (19.0, 9.0))
+            bow.shape(loop_, whole)
+            bow.line(loop_, 0.8, true, deep)
+            bow.shape([(19.0, 10.0), (19.0 + side * 7.0, 25.0), (19.0 + side * 3.0, 23.0), (19.0 + side, 25.0)], whole)
+        }
+        bow.disc(19.0, 9.5, 3.2, deep)
+        k.pictures.put("trim bow ${tone}", bow.png())
+        let ball = Board.new(18, 32)
+        let cap: [f32; 4] = [gold[0], gold[1], gold[2], 0.9]
+        ball.line([(9.0, 0.0), (9.0, 10.0)], 0.8, false, cap)
+        ball.rect(6.5, 9.0, 5.0, 3.5, cap)
+        ball.lay(ui.Rect.new(1.0, 13.5, 16.0, 16.0), |x, y| away(x - 9.0, y - 21.5) <= 8.0, |x, y| {
+            let t = std.num.clamp<f32>(away(x - 6.5, y - 17.0) / 12.0, 0.0, 1.0)
+            [shaded(a[0], t), shaded(a[1], t), shaded(a[2], t), 1.0]
+        })
+        k.pictures.put("trim bauble ${tone}", ball.png())
+        let holly = Board.new(24, 20)
+        for (cx, cy, turn) in [(8.0f32, 9.0f32, -0.5f32), (16.0f32, 9.0f32, 0.5f32)] {
+            let leaf: Vec<(f32, f32)> = [(-7.0, 0.0)]
+            for n in 0..4 { let q = n.to_f32() * 3.5; curve(mut leaf, (q - 6.0, -4.0), (q - 4.5, -1.5), (q - 3.5, -3.0)) }
+            for n in 0..4 { let q = n.to_f32() * 3.5; curve(mut leaf, (6.0 - q, 4.0), (4.5 - q, 1.5), (3.5 - q, 3.0)) }
+            let (sin, cos) = (std.f32.sin(turn), std.f32.cos(turn))
+            let there: Vec<(f32, f32)> = []
+            for d in leaf { there.push((cx + d.0 * cos - d.1 * sin, cy + d.0 * sin + d.1 * cos)) }
+            holly.shape(there, [0.12, 0.42, 0.22, 1.0])
+        }
+        for (x, y) in [(10.5f32, 13.0f32), (13.5f32, 13.0f32), (12.0f32, 15.5f32)] { holly.disc(x, y, 2.4, whole); holly.disc(x - 0.8, y - 0.8, 0.7, [1.0, 1.0, 1.0, 0.6]) }
+        k.pictures.put("trim holly ${tone}", holly.png())
+        let shine = Board.new(20, 20)
+        shine.shape(pointed(10.0, 10.5, 9.5), whole)
+        shine.shape(pointed(9.0, 9.0, 3.0), [1.0, 1.0, 1.0, 0.35])
+        k.pictures.put("trim star ${tone}", shine.png())
+    }
+}

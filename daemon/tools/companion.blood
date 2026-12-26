@@ -1,0 +1,72 @@
+/// Baude's other programs on this machine, as the host starts them: Emission, Multiplex.
+namespace daemon.tools
+
+/// One's program: `BAUDE_<NAME>_BIN` (a dash of its name a `_`), else the one beside this program, in the apps installed from the site, or on PATH. ""
+/// if there's none.
+pub fn companion(name: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    let own = std.sys.Env.var("BAUDE_${std.text.upper(name.replace("-", "_"))}_BIN") ?? ""
+    if own != "" && daemon.is_file(own) { return own }
+    let names = ["${name}-gpui", name.clone()]
+    let dirs: Vec<str> = [daemon.parent(daemon.own_exe())]
+    let apps = daemon.join(std.sys.Env.var("BAUDE_APPS_DIR") ?? daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/apps"), "gpui")
+    let installed = try { std.sys.Fs.read_text("${apps}/installed.json")? } catch { _ => "" }
+    if daemon.is_json(installed) {
+        if daemon.opt_int(daemon.cursor(installed), "version_code") is .Some(code) {
+            let version = "${apps}/${code}"
+            dirs.push(version.clone())
+            for e in (try { std.sys.Fs.list(version)? } catch { _ => [] }) {
+                let at = "${version}/${e.name}"
+                dirs.push("${at}/Contents/MacOS"); dirs.push("${at}/bin"); dirs.push(at)
+            }
+        }
+    }
+    for d in dirs { for n in names { if daemon.is_file("${d}/${n}") { return "${d}/${n}" } } }
+    for n in names {
+        for d in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+            let at = "${d}/${n}"
+            if d == "" || !daemon.is_file(at) || !(try { daemon.stat_of(at)?.mode % 2 == 1 } catch { _ => false }) { continue }
+            // (a command Baude wrote whose program's gone, a version an update let go of: not one to start)
+            let text = try { std.sys.Fs.read_text(at)? } catch { _ => "" }
+            return if !text.starts_with("#!/bin/sh\n# baude:") || daemon.is_file(wrapped(text)) { at } else { "" }
+        }
+    }
+    ""
+}
+
+/// The program a command Baude wrote runs: its exec's, quoted as a shell has it or a bare word.
+pub fn wrapped(script: str) -> str {
+    for l in std.text.split(script, "\n") {
+        if !l.starts_with("exec ") { continue }
+        let rest = l[5..l.len].clone()
+        if !rest.starts_with("'") { return std.text.split_whitespace(rest).get(0) ?? "" }
+        let out = ""
+        let i: u64 = 1
+        while i < rest.len {
+            if rest.byte(i) != '\'' { out.push(rest[i..i + 1]); i += 1; continue }
+            if rest[i..rest.len].starts_with("'\\''") { out.push("'"); i += 4; continue }
+            return out
+        }
+        return ""
+    }
+    ""
+}
+
+/// Starts one with a log its output goes on the end of, in a session of its own, so it outlives this host: its child's id.
+/// (By a shell, for its output is the file's and not this host's to read.)
+fn launch(mut h: daemon.Host, tag: str, exe: str, args: Vec<str>, log: str, detached: bool) -> u64 needs { daemon.Here } {
+    let argv: Vec<str> = ["/bin/sh", "-c", "l=$$1; shift; exec \"$$@\" >>\"$$l\" 2>&1", "sh", log.clone(), exe.clone()]
+    for a in args { argv.push(a.clone()) }
+    let c = daemon.command(move argv)
+    c.cwd = h.checkout.clone()
+    c.err = .Drop
+    c.detached = detached
+    if h.tools.run != "" { c.env = [("BAUDE_RUNTIME_DIR", h.tools.run.clone())] }
+    h.child(.Tools, tag, move c)
+}
+
+/// The last thing a log says.
+fn last_said(log: str) -> str needs { std.sys.Fs } {
+    let last = ""
+    for l in std.text.split(try { std.sys.Fs.read_text(log)? } catch { _ => "" }, "\n") { let t = daemon.trimmed(l); if t != "" { last = t.to_owned() } }
+    last
+}

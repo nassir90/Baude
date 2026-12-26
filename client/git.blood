@@ -1,0 +1,974 @@
+/// The Git page of one place it's drawn in: a branch's history as a log with lanes, what the branch tracks and came from, the
+/// pull requests the chat touches, and the dock with a commit or a pull request. Everything's read through the chat's
+/// host, so a chat on any host reads its own folder. What it wants asked is put in `asks`; `took` takes the answers.
+namespace client
+
+/// What the page is for: the open chat (its host, its id), and the folder it works in ("" none).
+@derive(Eq)
+pub struct GitTarget { pub host: str, pub session: str = "", pub folder: str = "" }
+
+/// A request for a host, the answer's number the tag to take it by.
+pub struct GitAsk { pub host: str, pub body: str, pub n: u64 }
+
+enum GitDoing {
+    Page(bool)
+    Pulls
+    Card(str)
+    CardGithub(str)
+    Pull(str, i64)
+    More
+    Merge(str)
+    /// A commit's diff, or one file's in it ("" all).
+    Patch(str, str)
+    Autofix(bool)
+}
+
+struct GitWaiting { n: u64, round: u64, host: str, folder: str, doing: GitDoing }
+
+/// A merge opened in a branch's history, and its own commits once they're read.
+struct GitMerge { sha: str, commits: Vec<wire.Commit> = [], read: bool = false }
+
+/// Where a log's scrolled to: the row at its top, and how far into it.
+@derive(Copy, Eq)
+pub struct GitScroll { pub row: u64 = 0, pub into: f64 = 0.0 }
+
+struct GitKept {
+    target: GitTarget
+    follow: bool
+    revs: Vec<str>
+    pinned: str
+    every: bool
+    opened: Vec<GitMerge>
+    opened_for: str
+    picked: str
+    pull: Option<(str, wire.PullInfo)>
+    closed: bool
+    count: u64
+    scroll: GitScroll
+}
+
+/// Chats whose page is kept as it was left, at most: the one left longest ago goes first.
+const GIT_KEPT: u64 = 50
+/// A page of the log.
+pub const LOG_STEP: u64 = 50
+/// A merge's own commits shown when it's opened.
+const MERGE_LIMIT: i64 = 200
+/// Seconds a card's branches and pull requests are shown before they're read again.
+const CARD_FRESH: f64 = 120.0
+/// Commits' diffs kept, the last shown.
+const DIFFS_KEPT: u64 = 8
+const CARDS_KEPT: u64 = 200
+/// Co-authors pictured beside an author, at most.
+pub const PICTURED: u64 = 2
+
+/// A file a commit changed.
+pub struct GitFile { pub path: str, pub was: str = "", pub added: i64 = 0, pub removed: i64 = 0, pub binary: bool = false }
+
+/// Its path, after the one it was renamed from.
+pub fn GitFile.named(f: GitFile) -> str { if f.was == "" { f.path.clone() } else { "${f.was} → ${f.path}" } }
+
+/// A commit's card: what the host said of it, its files read out.
+pub struct GitCard { pub said: wire.GitReply, pub files: Vec<GitFile> = [] }
+
+/// What the dock shows of its commit.
+@derive(Eq)
+pub enum GitTab { Commit, All, File(str) }
+
+struct GitAlone { path: str, patch: Patch = Patch {}, why: str = "", read: bool = false }
+
+/// The commit in the dock: being read, not there (error), or read.
+pub struct GitCardView {
+    pub sha: str
+    pub card: Option<GitCard> = .None
+    pub error: str = ""
+    pub tab: GitTab = .Commit
+    /// Its whole diff, once it's in, or why it couldn't be read.
+    pub patch: Option<Patch> = .None
+    pub why: Option<str> = .None
+    /// The diffs of files its whole one was cut short before the end of.
+    alone: Vec<GitAlone> = []
+}
+
+/// What the dock draws of its commit: which diff's (the whole one, or the file's own), which file of it.
+pub enum GitPane { Reading, Commit, Said(str), File(bool, u64), All }
+
+pub struct GitPullPage { pub author: str, pub at: i64, pub base: str, pub body: str, pub co: Vec<wire.GitWho> }
+
+/// The pull request in the dock: what it says once it's read, else why it couldn't be.
+pub struct GitPullView {
+    pub repo: str = ""
+    pub pull: wire.PullInfo = wire.PullInfo {}
+    pub page: Option<GitPullPage> = .None
+    pub why: str = ""
+    asked: f64 = -1.0
+}
+
+struct GitPullKept { host: str, repo: str, page: GitPullPage, pull: wire.PullInfo, at: f64 }
+struct GitCardKept { host: str, folder: str, sha: str, card: GitCard, at: f64 }
+struct GitPatchKept { host: str, folder: str, sha: str, patch: Patch }
+
+/// One row of the log as drawn.
+pub struct GitRow {
+    pub commit: wire.Commit
+    pub lane: LaneRow
+    /// A merge in a branch's own history, opened or not.
+    pub merge: bool = false
+    pub opened: bool = false
+    /// A commit the branch's parent has that it hasn't: drawn faint.
+    pub dim: bool = false
+    /// One of the branch's own commits.
+    pub own: bool = false
+    pub made: Option<wire.GitMade> = .None
+    pub marks: Vec<GitMark> = []
+    /// The pull request a merge brought in (#12), said before its title.
+    pub number: str = ""
+    pub title: str = ""
+}
+
+/// Where the branch shown stands beside another: the one it came from, or what it tracks.
+pub struct GitStanding { pub ahead: i64, pub behind: i64, pub of: str, pub gone: bool = false }
+
+/// A row of the branch list.
+pub struct GitBranchRow { pub rev: str, pub label: str, pub mine: bool, pub picked: bool, pub ahead: i64, pub behind: i64, pub tip: str }
+
+pub struct GitView {
+    pub target: Option<GitTarget> = .None
+    /// The time, epoch seconds: set it before anything's done here.
+    pub now: f64 = 0.0
+    /// What's to be asked of hosts, and said in toasts: whoever draws it takes them.
+    pub asks: Vec<GitAsk> = []
+    pub toasts: Vec<str> = []
+    waiting: Vec<GitWaiting> = []
+    n: u64 = 0
+    round: u64 = 0
+    /// Showing the branches the chat touched (as it goes on), not ones picked.
+    pub follow: bool = true
+    pub revs: Vec<str> = []
+    /// Another repository's folder (a link's), shown till the chat changes.
+    pub pinned: str = ""
+    pub every: bool = false
+    pub reading: bool = false
+    /// The refresh button's fetch, being done.
+    pub fetching: bool = false
+    pub page: Option<wire.GitReply> = .None
+    /// The host's words when the page couldn't be read at all.
+    pub failed: str = ""
+    pub commits: Vec<wire.Commit> = []
+    pub more: bool = false
+    asking_more: bool = false
+    opened: Vec<GitMerge> = []
+    opened_for: str = ""
+    /// The repository's pull requests as GitHub last said, and the branch's own.
+    pub pulls: Vec<wire.PullInfo> = []
+    pub pr: Option<wire.PullInfo> = .None
+    /// {email: picture URL} the repository's recent commits say.
+    pub people: Vec<(str, str)> = []
+    pub card: Option<GitCardView> = .None
+    /// A pull request picked: in the dock, in the commit's place.
+    pub pull: Option<GitPullView> = .None
+    pull_pages: Vec<GitPullKept> = []
+    /// The commit picked ("" the branch's latest), and the dock closed till one is.
+    picked: str = ""
+    closed: bool = false
+    cards: Vec<GitCardKept> = []
+    patches: Vec<GitPatchKept> = []
+    /// The log's to be scrolled to the commit in the dock, once (a link asked for it).
+    pub scroll_found: bool = false
+    after_merge: str = ""
+    then: str = ""
+    /// The row a link in the chat points at, lit.
+    pub lit: str = ""
+    view_wanted: Option<(u64, GitScroll)> = .None
+    /// Where the log's to be scrolled, once it's drawn; and where it is.
+    pub scroll_wanted: Option<GitScroll> = .None
+    pub scroll: GitScroll = GitScroll {}
+    /// The pull requests' list goes back to its top.
+    pub pulls_top: bool = false
+    pulls_for: str = ""
+    /// The repository and branch `pr` is for.
+    pr_for: str = ""
+    kept: Vec<GitKept> = []
+    pub autofix_asking: bool = false
+    /// What the chat was last seen doing: when it goes on, the page's read again.
+    went: str = ""
+    /// The log laid out, how many lanes across it is, and how many people a row's author is pictured with.
+    pub rows: Vec<GitRow> = []
+    pub cols: u64 = 0
+    pub beside: u64 = 0
+    /// Goes up with every change.
+    pub stamp: u64 = 0
+}
+
+/// The folder read: a link's other repository, else the chat's.
+pub fn GitView.folder(v: GitView) -> str {
+    if v.pinned != "" { return v.pinned.clone() }
+    match v.target { .Some(t) => t.folder.clone(), .None => "" }
+}
+
+priv fn GitView.host(v: GitView) -> str { match v.target { .Some(t) => t.host.clone(), .None => "" } }
+
+priv fn GitView.put(mut v: GitView, body: str, move doing: GitDoing) {
+    v.n += 1
+    let (host, folder) = (v.host(), v.folder())
+    v.waiting.push(GitWaiting { n: v.n, round: v.round, host: host.clone(), folder, doing })
+    v.asks.push(GitAsk { host, body: body.clone(), n: v.n })
+}
+
+/// Asks, if there's a folder to ask about. True if so.
+priv fn GitView.ask(mut v: GitView, r: wire.Git, move doing: GitDoing) -> bool {
+    let folder = v.folder()
+    if folder == "" || v.target is .None { return false }
+    let r2 = r.clone()
+    r2.cwd = .Some(folder)
+    v.put(r2.write(), move doing)
+    true
+}
+
+fn GitView.changed(mut v: GitView) { v.stamp += 1 }
+
+/// The open chat (none: none): another chat's page as it was left there, or a new one's (the branches it touched, at the
+/// top of their log); the same chat in another folder shows the branches it touched there. A `pick` (a palette's, a
+/// link's) after it is the one history that's read.
+pub fn GitView.show(mut v: GitView, target: Option<GitTarget>, read: bool = true) {
+    if target == v.target { return }
+    let same = match (v.target, target) { (.Some(a), .Some(b)) => a.host == b.host && a.session == b.session && a.session != "", _ => false }
+    if same {
+        v.target = target.clone()
+        v.follow = true
+        v.pinned = ""
+        if read { v.load() }
+        return
+    }
+    if v.target is .Some(old) && old.session != "" {
+        let k = v.keep(move old.clone())
+        v.kept.retain(|x| x.target.host != k.target.host || x.target.session != k.target.session)
+        v.kept.push(k)
+        if v.kept.len() > GIT_KEPT { let _ = v.kept.try_remove(0) }
+    }
+    let back: Option<GitKept> = .None
+    if target is .Some(t) {
+        if v.kept.find_index(|x| x.target.host == t.host && x.target.session == t.session) is .Some(i) {
+            let k = v.kept[i].clone()
+            let _ = v.kept.try_remove(i)
+            if k.target.folder == t.folder { back = .Some(k) }
+        }
+    }
+    v.target = target.clone()
+    v.bring_back(back)
+    if v.target is .Some(_) && read { v.load() }
+}
+
+/// The page as it is now, to bring back when its chat's shown again.
+priv fn GitView.keep(v: GitView, move target: GitTarget) -> GitKept {
+    let (count, scroll) = match v.view_wanted { .Some(w) => w, .None => (v.commits.len(), v.scroll_wanted ?? v.scroll) }
+    GitKept {
+        target, follow: v.follow, revs: v.revs.clone(), pinned: v.pinned.clone(), every: v.every,
+        opened: v.opened.filter({ m => m.read }), opened_for: v.opened_for.clone(), picked: v.picked.clone(),
+        pull: match v.pull { .Some(p) => .Some((p.repo.clone(), p.pull.clone())), .None => .None },
+        closed: v.closed, count, scroll,
+    }
+}
+
+/// A chat's page as `keep` had it (none: a new chat's), to be read again: its card and scroll once its log's in.
+priv fn GitView.bring_back(mut v: GitView, kept: Option<GitKept>) {
+    v.round += 1
+    v.follow = true; v.revs = []; v.pinned = ""; v.every = false; v.opened = []; v.opened_for = ""; v.picked = ""; v.closed = false
+    v.pull = .None
+    v.view_wanted = .Some((0, GitScroll {}))
+    if kept is .Some(k) {
+        v.follow = k.follow; v.revs = k.revs.clone(); v.pinned = k.pinned.clone(); v.every = k.every
+        v.opened = k.opened.clone(); v.opened_for = k.opened_for.clone(); v.picked = k.picked.clone(); v.closed = k.closed
+        if k.pull is .Some(p) { v.pull = .Some(GitPullView { repo: p.0.clone(), pull: p.1.clone() }) }
+        v.view_wanted = .Some((k.count, k.scroll))
+    }
+    v.scroll_wanted = .None; v.scroll = GitScroll {}; v.scroll_found = false
+    v.page = .None; v.failed = ""; v.commits = []; v.more = false; v.pulls = []; v.pr = .None; v.card = .None
+    v.lit = ""; v.went = ""; v.reading = false; v.fetching = false; v.then = ""; v.after_merge = ""
+    v.lay()
+}
+
+/// The history read again (fetch: the refresh button's: git fetch first, GitHub asked afresh; then: a commit to find).
+pub fn GitView.load(mut v: GitView, fetch: bool = false, r#then: str = "") {
+    v.round += 1
+    v.asking_more = false
+    // (a chat at work's page, read again at each step, keeps as many commits as were read)
+    let count = match v.view_wanted { .Some(w) => w.0, .None => v.commits.len() }
+    let steps = std.num.max<u64>((count + LOG_STEP - 1) / LOG_STEP, 1)
+    // (scrolled down it: room for what's new over what was read, or as many of the last fall off its end and what's read moves)
+    let down = v.view_wanted is .None && v.more && (v.scroll.row > 0 || v.scroll.into > 0.0)
+    let limit = if down { count + LOG_STEP } else { steps * LOG_STEP }
+    let r = wire.Git { what: .Page, follow: .Some(v.follow), every: .Some(v.every), fetch: .Some(fetch), limit: .Some(limit.to_i64()) }
+    if v.target is .Some(t) && t.session != "" { r.session = .Some(t.session.clone()) }
+    if !v.follow { r.revs = v.revs.clone() }
+    if r#then != "" { r.r#then = .Some(r#then.clone()) }
+    v.then = r#then.clone()
+    if v.ask(r, move .Page(fetch)) { v.reading = true; v.fetching = fetch }
+    v.changed()
+}
+
+/// The chat went on (`what`: its state and prompts, however written): its history read again.
+pub fn GitView.went_on(mut v: GitView, what: str) {
+    let before = v.went.clone()
+    v.went = what.clone()
+    if before != "" && before != what && !v.reading && v.target is .Some(_) { v.load() }
+}
+
+/// Every branch, remote branch and tag in one log, or not.
+pub fn GitView.set_every(mut v: GitView, every: bool) {
+    if every == v.every { return }
+    v.every = every
+    v.view_wanted = .Some((0, GitScroll {}))
+    v.load()
+}
+
+/// The branches shown, or asked for and being read: none while every one is.
+pub fn GitView.picks(v: GitView) -> Vec<str> {
+    if v.every { return [] }
+    if v.revs.len() > 0 { return v.revs.clone() }
+    match v.page { .Some(p) => p.picked.clone(), .None => [] }
+}
+
+/// A branch clicked in the list: it alone shown, or (add) with those shown already, or no longer; the last one stays.
+pub fn GitView.pick_branch(mut v: GitView, rev: str, add: bool) {
+    let revs: Vec<str> = if add { v.picks() } else { [] }
+    if revs.contains(rev) { revs.retain(|r| r != rev) } else { revs.push(rev.clone()) }
+    v.pick(revs)
+}
+
+/// Show these branches (several: their histories together), and no longer every one.
+pub fn GitView.pick(mut v: GitView, revs: Vec<str>) {
+    if revs.len() == 0 || revs == v.picks() { return }
+    v.every = false
+    v.revs = revs.clone()
+    v.follow = false
+    v.picked = ""
+    v.pull = .None
+    v.view_wanted = .Some((0, GitScroll {}))
+    v.load()
+}
+
+/// Show a branch (rev), or a commit (sha: a link) in the history of a branch that has it, the merge it came in by opened.
+/// folder: another repository's, till the chat changes.
+pub fn GitView.focus(mut v: GitView, rev: str, sha: str, folder: str) {
+    v.follow = false
+    v.pinned = folder.clone()
+    v.pull = .None
+    v.view_wanted = .Some((0, GitScroll {}))
+    v.scroll_wanted = .None
+    if rev != "" || sha != "" { v.revs = if rev != "" { [rev.clone()] } else { [] } }
+    v.load(false, sha)
+}
+
+priv fn bare(path: str) -> str { if path.len > 1 && path.ends_with("/") { path[0..path.len - 1].clone() } else { path.clone() } }
+
+/// A commit (sha) or branch the pointer is on in the chat, or neither: its row lit while it's there, if this history has
+/// it. repo: the folder it's in, if it's said. True if what's lit changed.
+pub fn GitView.point_at(mut v: GitView, sha: str, branch: str, repo: str) -> bool {
+    let lit = ""
+    if v.page is .Some(p) && p.top != "" && (repo == "" || bare(repo) == bare(p.top)) {
+        let name = branch.clone()
+        for start in ["refs/heads/", "refs/remotes/"] { if name.starts_with(start) { name = name[start.len..name.len].clone() } }
+        for r in v.rows {
+            let here = if sha != "" { r.commit.sha.starts_with(sha) } else { name != "" && r.commit.refs.any({ x => ref_named(x).0 == name }) }
+            if here { lit = r.commit.sha.clone(); break }
+        }
+    }
+    if lit == v.lit { return false }
+    v.lit = lit
+    v.changed()
+    true
+}
+
+/// The next page of the log.
+pub fn GitView.show_more(mut v: GitView) {
+    let .Some(p) = v.page else { return }
+    if v.asking_more { return }
+    let r = wire.Git { what: .Log, skip: .Some(v.commits.len().to_i64()), limit: .Some(LOG_STEP.to_i64()), first_parent: .Some(!p.every) }
+    if p.every { r.every = .Some(true) } else { r.revs = p.revs.clone() }
+    v.asking_more = v.ask(r, move .More)
+}
+
+/// A merge's own commits shown under it (the branch it merged, from where it left), or hidden again.
+pub fn GitView.toggle_merge(mut v: GitView, sha: str) {
+    if v.opened.find_index(|m| m.sha == sha) is .Some(i) { let _ = v.opened.try_remove(i); v.lay(); return }
+    let .Some(n) = v.commits.find_index(|c| c.sha == sha) else { return }
+    let parents = v.commits[n].parents.clone()
+    if parents.len() < 2 { return }
+    v.opened.push(GitMerge { sha: sha.clone() })
+    let _ = v.ask(wire.Git { what: .Log, revs: [parents[1].clone(), "^${parents[0]}"], limit: .Some(MERGE_LIMIT) }, move .Merge(sha.clone()))
+    v.lay()
+}
+
+/// A pull request picked: what it says in the dock.
+pub fn GitView.open_pull(mut v: GitView, pull: wire.PullInfo) {
+    v.closed = false
+    let repo = match v.page { .Some(p) => p.repo.clone(), .None => "" }
+    v.pull = .Some(GitPullView { repo, pull: pull.clone() })
+    v.read_pull(false)
+    v.changed()
+}
+
+/// What the dock's pull request says, read if it's due (fresh: whether or not); till it's in, what it last said.
+fn GitView.read_pull(mut v: GitView, fresh: bool) {
+    let .Some(view) = v.pull.clone() else { return }
+    let last = view.asked
+    let host = v.host()
+    if v.pull_pages.find_index(|k| k.host == host && k.repo == view.repo && k.pull.number == view.pull.number) is .Some(i) {
+        let k = v.pull_pages[i].clone()
+        last = std.num.max<f64>(last, k.at)
+        view.page = .Some(k.page)
+        view.pull = k.pull
+    }
+    let due = fresh || last < 0.0 || v.now - last >= CARD_FRESH
+    if due { view.asked = v.now }
+    let (repo, number) = (view.repo.clone(), view.pull.number)
+    v.pull = .Some(view)
+    if due { let _ = v.ask(wire.Git { what: .Pull, number: .Some(number), repo: if repo == "" { .None } else { .Some(repo.clone()) } }, move .Pull(repo, number)) }
+}
+
+/// Pull requests as GitHub has them now: the dock's, and those whose pages are kept.
+priv fn GitView.pulls_now(mut v: GitView, host: str, prs: Vec<wire.PullInfo>) {
+    let .Some(p) = v.page else { return }
+    let repo = p.repo.clone()
+    for pr in prs {
+        if v.pull is .Some(view) && view.repo == repo && view.pull.number == pr.number { let w = view.clone(); w.pull = pr.clone(); v.pull = .Some(w) }
+        for i in 0..v.pull_pages.len() { if v.pull_pages[i].host == host && v.pull_pages[i].repo == repo && v.pull_pages[i].pull.number == pr.number { v.pull_pages[i].pull = pr.clone() } }
+    }
+}
+
+/// A commit picked: in the dock, what it says.
+pub fn GitView.open_card(mut v: GitView, sha: str) {
+    v.pull = .None
+    v.picked = sha.clone()
+    v.closed = false
+    v.dock(sha)
+}
+
+/// The dock closed, till a commit's picked.
+pub fn GitView.close_dock(mut v: GitView) { v.closed = true; v.card = .None; v.pull = .None; v.changed() }
+
+/// The dock on the commit picked, or the branch's latest while none is.
+priv fn GitView.dock_latest(mut v: GitView) {
+    if v.closed { return }
+    let want = v.picked.clone()
+    if want == "" && v.commits.len() > 0 {
+        want = v.commits[0].sha.clone()
+        if v.page is .Some(p) && p.branch.sha != "" && v.commits.any({ c => c.sha == p.branch.sha }) { want = p.branch.sha.clone() }
+    }
+    if want == "" { v.card = .None; return }
+    if v.card is .Some(c) && c.sha == want { return }
+    v.dock(want)
+}
+
+priv fn GitView.dock(mut v: GitView, sha: str) {
+    let (host, folder) = (v.host(), v.folder())
+    let view = GitCardView { sha: sha.clone() }
+    let fresh = false
+    if v.cards.find_index(|k| k.host == host && k.folder == folder && k.sha == sha) is .Some(i) {
+        view.card = .Some(v.cards[i].card.clone())
+        fresh = v.now - v.cards[i].at < CARD_FRESH
+    }
+    if v.patches.find_index(|k| k.host == host && k.folder == folder && k.sha == sha) is .Some(i) { view.patch = .Some(v.patches[i].patch.clone()) }
+    if !fresh { let _ = v.ask(wire.Git { what: .Card, sha: .Some(sha.clone()) }, move .Card(sha.clone())) }
+    if view.patch is .None { let _ = v.ask(wire.Git { what: .Diff, sha: .Some(sha.clone()) }, move .Patch(sha.clone(), "")) }
+    v.card = .Some(view)
+    v.changed()
+}
+
+/// A tab of the dock's picked.
+pub fn GitView.open_tab(mut v: GitView, tab: GitTab) {
+    if v.card is .Some(c) {
+        let view = c.clone()
+        // (what's being read isn't taken away by a newer commit)
+        if tab != .Commit { v.picked = view.sha.clone() }
+        view.tab = tab.clone()
+        v.card = .Some(view)
+    }
+    v.changed()
+    v.read_alone()
+}
+
+/// The whole diff's part for a file, if it has all of it.
+priv fn GitCardView.part(c: GitCardView, path: str) -> Option<u64> {
+    let .Some(d) = c.patch else { return .None }
+    let at = d.files.find_index({ f => f.path == path })?
+    if !d.cut || at + 1 < d.files.len() { .Some(at) } else { .None }
+}
+
+/// The file shown read on its own, if the commit's whole diff was cut short before its end.
+priv fn GitView.read_alone(mut v: GitView) {
+    let .Some(c) = v.card else { return }
+    let .File(path) = c.tab else { return }
+    let cut = match c.patch { .Some(d) => d.cut, .None => false }
+    if !cut || c.part(path) is .Some(_) || c.alone.any({ a => a.path == path }) { return }
+    let view = c.clone()
+    let (sha, file) = (view.sha.clone(), path.clone())
+    view.alone.push(GitAlone { path: file.clone() })
+    v.card = .Some(view)
+    let _ = v.ask(wire.Git { what: .Diff, sha: .Some(sha.clone()), path: .Some(file.clone()) }, move .Patch(sha, file))
+}
+
+pub fn GitCardView.pane(c: GitCardView) -> GitPane {
+    if c.card is .None { return if c.error == "" { .Reading } else { .Said(c.error.clone()) } }
+    match c.tab {
+        .Commit => .Commit
+        .All => {
+            if c.why is .Some(w) { return .Said(w.clone()) }
+            let .Some(d) = c.patch else { return .Reading }
+            if d.files.len() == 0 { .Said(words.git.no_lines()) } else { .All }
+        }
+        .File(path) => {
+            if c.part(path) is .Some(at) { return c.of_file(false, at) }
+            if c.alone.find_index({ a => a.path == path }) is .Some(i) {
+                if !c.alone[i].read { return .Reading }
+                if c.alone[i].why != "" { return .Said(c.alone[i].why.clone()) }
+                return if c.alone[i].patch.files.len() > 0 { c.of_file(true, 0) } else { .Said(words.git.no_lines()) }
+            }
+            if c.why is .Some(w) { return .Said(w.clone()) }
+            if c.patch is .None { .Reading } else { .Said(words.git.no_lines()) }
+        }
+    }
+}
+
+priv fn GitCardView.of_file(c: GitCardView, alone: bool, at: u64) -> GitPane {
+    let d = c.shown_patch(alone)
+    if d.files[at].to > d.files[at].from { .File(alone, at) }
+    else if d.files[at].binary { .Said(words.git.binary_file()) }
+    else if d.files[at].was != "" { .Said(words.git.only_renamed(d.files[at].was)) }
+    else { .Said(words.git.no_lines()) }
+}
+
+/// The diff a pane's file is in.
+pub fn GitCardView.shown_patch(c: GitCardView, alone: bool) -> Patch {
+    if alone { if c.tab is .File(path) && c.alone.find_index({ a => a.path == path }) is .Some(i) { return c.alone[i].patch.clone() } }
+    match c.patch { .Some(d) => d.clone(), .None => Patch {} }
+}
+
+/// The Auto-fix switch turned on the chat's host.
+pub fn GitView.set_autofix(mut v: GitView, on: bool) {
+    let .Some(t) = v.target else { return }
+    if t.session == "" || v.folder() == "" { return }
+    v.autofix_asking = true
+    let body = wire.Autofix { session: t.session.clone(), on: .Some(on) }.write()
+    v.put(body, move .Autofix(on))
+    v.changed()
+}
+
+/// An answer come: `error` says why there's none.
+pub fn GitView.took(mut v: GitView, n: u64, body: str, error: str = "") {
+    let .Some(i) = v.waiting.find_index(|w| w.n == n) else { return }
+    let w = v.waiting[i].clone()
+    let _ = v.waiting.try_remove(i)
+    let here = w.host == v.host()
+    let same = here && w.folder == v.folder()
+    let good = match w.doing {
+        .Autofix(_) => true
+        .Pull(_, _) => here
+        // (a commit's the same however often the page around it is read again)
+        .Card(_) => same
+        .CardGithub(_) => same
+        .Patch(_, _) => same
+        _ => w.round == v.round
+    }
+    if !good { return }
+    v.changed()
+    let r = if error == "" && body != "" { wire.GitReply.read(std.json.Cursor.new(body)) } else { wire.GitReply {} }
+    let why = if error != "" { error.clone() } else { r.error.clone() }
+    match w.doing {
+        .Page(fetch) => {
+            v.reading = false
+            v.fetching = false
+            if error != "" { v.failed = error.clone(); return }
+            v.page_read(r, fetch)
+        }
+        .Pulls => {
+            if error != "" { return }
+            if r.prs.len() > 0 { v.pulls_now(w.host, r.prs); v.pulls = r.prs.clone() }
+            if r.pr is .Some(pr) { v.pulls_now(w.host, [pr.clone()]) }
+            v.pr = r.pr.clone()
+            for a in r.avatars { let e = std.text.lower(a.0); if !v.people.any({ p => p.0 == e }) { v.people.push((e, a.1.clone())) } }
+            v.lay()
+        }
+        .Card(sha) => v.card_read(w, sha, r, why)
+        .CardGithub(sha) => {
+            if error != "" { return }
+            for k in 0..v.cards.len() { if v.cards[k].host == w.host && v.cards[k].folder == w.folder && v.cards[k].sha == sha { v.cards[k].card.github(r) } }
+            if v.card is .Some(c) && c.sha == sha && c.card is .Some(_) {
+                let view = c.clone()
+                if view.card is .Some(k) { let card = k.clone(); card.github(r); view.card = .Some(card) }
+                v.card = .Some(view)
+            }
+        }
+        .Pull(repo, number) => v.pull_read(w, repo, number, r, why)
+        .More => {
+            v.asking_more = false
+            if why != "" { return }
+            v.more = r.commits.len() >= LOG_STEP
+            for c in r.commits { v.commits.push(c.clone()) }
+            v.lay()
+        }
+        .Merge(sha) => {
+            let .Some(k) = v.opened.find_index(|m| m.sha == sha) else { return }
+            v.opened[k].commits = r.commits.clone()
+            v.opened[k].read = true
+            v.lay()
+            if v.after_merge != "" { let after = v.after_merge.clone(); v.after_merge = ""; v.highlight(after) }
+        }
+        .Patch(sha, path) => v.patch_read(w, sha, path, r, why)
+        .Autofix(want) => {
+            v.autofix_asking = false
+            if why != "" { v.toasts.push(if want { words.autofix.couldnt(why) } else { words.autofix.couldnt_off(why) }) }
+        }
+    }
+}
+
+/// GitHub's part of a card: its author's account, the pull requests that have it.
+priv fn GitCard.github(mut c: GitCard, r: wire.GitReply) {
+    if r.login != "" { c.said.login = r.login.clone() }
+    if r.prs.len() > 0 { c.said.prs = r.prs.clone() }
+}
+
+pub fn GitCard.of(r: wire.GitReply) -> GitCard {
+    let c = GitCard { said: r.clone() }
+    c.said.files = []
+    // (each a list of its path, the lines added and removed, null for a binary file's, and what it was called or null)
+    for raw in r.files {
+        let it = std.json.Cursor.new(raw)
+        let f = GitFile { path: "" }
+        let n: u64 = 0
+        while next_of(mut it) is .Some(x) {
+            let null = wire.null(x)
+            if n == 0 { f.path = wire.str_of(x) }
+            else if n == 1 { if null { f.binary = true } else { f.added = wire.int_of(x) } }
+            else if n == 2 { if !null { f.removed = wire.int_of(x) } }
+            else if n == 3 { if !null { f.was = wire.str_of(x) } }
+            n += 1
+        }
+        if f.path != "" { c.files.push(f) }
+    }
+    c
+}
+
+priv fn GitView.card_read(mut v: GitView, w: GitWaiting, sha: str, r: wire.GitReply, why: str) {
+    let .Some(c) = v.card else { return }
+    if c.sha != sha { return }
+    let view = c.clone()
+    if why != "" { view.error = why.clone(); v.card = .Some(view); return }
+    let card = GitCard.of(r)
+    view.card = .Some(card.clone())
+    v.card = .Some(view)
+    v.cards.retain(|k| k.host != w.host || k.folder != w.folder || k.sha != sha)
+    if v.cards.len() >= CARDS_KEPT { let _ = v.cards.try_remove(0) }
+    v.cards.push(GitCardKept { host: w.host.clone(), folder: w.folder.clone(), sha: sha.clone(), card, at: v.now })
+    v.read_alone()
+    if r.remotes.len() > 0 && r.url != "" { let _ = v.ask(wire.Git { what: .Card, sha: .Some(r.sha.clone()), github: .Some(true) }, move .CardGithub(sha.clone())) }
+}
+
+priv fn GitView.pull_read(mut v: GitView, w: GitWaiting, repo: str, number: i64, r: wire.GitReply, why: str) {
+    let docked = v.pull is .Some(p) && p.repo == repo && p.pull.number == number
+    if why == "" {
+        let page = GitPullPage { author: r.author.clone(), at: r.at, base: r.base.clone(), body: r.body.clone(), co: r.co.clone() }
+        let now = wire.PullInfo { number }
+        if docked { if v.pull is .Some(p) { now = p.pull.clone() } }
+        if r.pr is .Some(p) {
+            now = p.clone()
+            // (its row says where it stands now too)
+            if v.page is .Some(g) && g.repo == repo {
+                for i in 0..v.pulls.len() { if v.pulls[i].number == number { v.pulls[i] = p.clone() } }
+                if v.pr is .Some(own) && own.number == number { v.pr = .Some(p.clone()) }
+                v.lay()
+            }
+        }
+        v.pull_pages.retain(|k| k.host != w.host || k.repo != repo || k.pull.number != number)
+        v.pull_pages.push(GitPullKept { host: w.host.clone(), repo: repo.clone(), page: page.clone(), pull: now.clone(), at: v.now })
+        if docked { if v.pull is .Some(p) { let view = p.clone(); view.page = .Some(page); view.pull = now; view.why = ""; v.pull = .Some(view) } }
+        return
+    }
+    // (what it said before stays, if it's been read)
+    if docked { if v.pull is .Some(p) && p.page is .None { let view = p.clone(); view.why = words.git.pull_unread(why); v.pull = .Some(view) } }
+}
+
+priv fn GitView.patch_read(mut v: GitView, w: GitWaiting, sha: str, path: str, r: wire.GitReply, why: str) {
+    let patch = if why == "" { Patch.of(r.text, r.truncated) } else { Patch {} }
+    if path == "" && why == "" {
+        v.patches.retain(|k| k.host != w.host || k.folder != w.folder || k.sha != sha)
+        if v.patches.len() >= DIFFS_KEPT { let _ = v.patches.try_remove(0) }
+        v.patches.push(GitPatchKept { host: w.host.clone(), folder: w.folder.clone(), sha: sha.clone(), patch: patch.clone() })
+    }
+    let .Some(c) = v.card else { return }
+    if c.sha != sha { return }
+    let view = c.clone()
+    if path == "" { if why == "" { view.patch = .Some(patch) } else { view.why = .Some(why.clone()) } }
+    else if view.alone.find_index({ a => a.path == path }) is .Some(i) { view.alone[i].patch = patch; view.alone[i].why = why.clone(); view.alone[i].read = true }
+    v.card = .Some(view)
+    v.read_alone()
+}
+
+/// Git isn't on the host: what to install.
+pub fn GitView.missing(v: GitView) -> bool { v.page is .Some(p) && p.missing.dep != "" }
+
+priv fn GitView.page_read(mut v: GitView, r: wire.GitReply, fresh: bool) {
+    v.failed = ""
+    let page = r.clone()
+    if page.missing.dep != "" { v.page = .Some(page); return }
+    if page.top == "" {
+        v.page = .Some(page)
+        v.commits = []
+        v.more = false
+        v.view_wanted = .None
+        v.scroll_wanted = .None
+        v.lay()
+        return
+    }
+    v.revs = page.picked.clone()
+    // (down to the last there was: `load` asked for more than that)
+    if page.found is .None && v.view_wanted is .None && v.commits.len() > 0 {
+        let last = v.commits[v.commits.len() - 1].sha.clone()
+        let upto = match page.commits.find_index({ c => c.sha == last }) { .Some(k) => k + 1, .None => v.commits.len() }
+        upto = std.num.max<u64>(upto, LOG_STEP)
+        if page.commits.len() > upto { page.commits.truncate(upto); page.more = true }
+    }
+    v.commits = page.commits.clone()
+    page.commits = []
+    v.more = page.more
+    if page.prs.len() > 0 { v.pulls = page.prs.clone() }
+    let shown = "${page.every}"
+    for x in page.picked { shown.push("\n"); shown.push(x) }
+    if v.opened_for != shown { v.opened = []; v.opened_for = shown }
+    if page.fetched == .Some(false) { v.toasts.push(words.git.fetch_failed()) }
+    let pulls_for = "${page.repo}\n${page.folder}\n${page.mine}"
+    if v.pulls_for != pulls_for { v.pulls_for = pulls_for; v.pulls_top = true }
+    let found = page.found.clone()
+    if found is .Some(_) { v.then = "" }
+    // (another repository's here now: its #12 isn't the one that was picked)
+    if v.pull is .Some(p) && p.repo != page.repo { v.pull = .None }
+    let (repo, name) = (page.repo.clone(), page.branch.name.clone())
+    // (the same branch's stays till GitHub has answered: its line, and all under it, would come and go)
+    let pr_for = "${repo}\n${name}"
+    if v.pr_for != pr_for || repo == "" { v.pr = .None; v.pr_for = pr_for }
+    v.page = .Some(page)
+    v.lay()
+    // GitHub's part: the pull requests as they stand now, and the branch's own
+    if repo != "" { let _ = v.ask(wire.Git { what: .Pulls, fresh: .Some(fresh), people: .Some(true), head: if name == "" { .None } else { .Some(name) } }, move .Pulls) }
+    if found is .Some(f) {
+        if f.merge != "" && !v.opened.any({ m => m.sha == f.merge }) { v.after_merge = f.sha.clone(); v.toggle_merge(f.merge) }
+        else { v.highlight(f.sha) }
+        v.view_wanted = .None
+    } else if v.then != "" {
+        let sha = v.then.clone()
+        v.then = ""
+        v.view_wanted = .None
+        v.open_card(sha)
+    } else {
+        if v.view_wanted is .Some(w) { v.scroll_wanted = .Some(w.1) }
+        v.view_wanted = .None
+        v.dock_latest()
+        v.read_pull(fresh)
+    }
+}
+
+/// A commit a link asked for: in the dock, the log scrolled to it.
+priv fn GitView.highlight(mut v: GitView, sha: str) { v.scroll_found = true; v.scroll_wanted = .None; v.open_card(sha) }
+
+/// The log laid out: in a branch's history (first parent only) a merge draws as if it had only its first parent, till
+/// it's opened and its own commits are under it.
+priv fn GitView.lay(mut v: GitView) {
+    v.stamp += 1
+    let rows: Vec<GitRow> = []
+    let lanes = Lanes {}
+    let every = v.page is .Some(p) && p.every
+    v.cols = 0
+    v.beside = 0
+    for c in v.commits {
+        let merge = !every && c.parents.len() > 1
+        let at: Option<u64> = if merge { v.opened.find_index(|m| m.sha == c.sha) } else { .None }
+        let read = match at { .Some(i) => v.opened[i].read, .None => false }
+        let drawn: Vec<str> = if merge && !read { [c.parents[0].clone()] } else { c.parents.clone() }
+        let r = v.row(c, move lanes.row(c.sha, drawn[..]))
+        r.merge = merge
+        r.opened = at is .Some(_)
+        rows.push(r)
+        if at is .Some(i) { for m in v.opened[i].commits { rows.push(v.row(m, move lanes.row(m.sha, m.parents[..]))) } }
+    }
+    for r in rows { v.cols = std.num.max<u64>(v.cols, r.lane.cols()); v.beside = std.num.max<u64>(v.beside, std.num.min<u64>(r.commit.co.len(), PICTURED)) }
+    v.rows = rows
+}
+
+priv fn GitView.row(v: GitView, c: wire.Commit, move lane: LaneRow) -> GitRow {
+    let r = GitRow { commit: c.clone(), lane, made: v.made_of(c.sha), marks: git_marks(c.refs, v.pulls) }
+    let (number, title) = title_number(c.title)
+    r.number = number
+    r.title = title
+    if v.page is .Some(p) { r.dim = p.theirs.contains(c.sha); r.own = p.own.contains(c.sha) }
+    r
+}
+
+/// The command of this chat's that made a commit, if one did.
+pub fn GitView.made_of(v: GitView, sha: str) -> Option<wire.GitMade> {
+    let .Some(p) = v.page else { return .None }
+    let i = p.made.find_index({ m => m.sha != "" && sha.starts_with(m.sha) })?
+    .Some(p.made[i].clone())
+}
+
+/// Whether the folder's a repository.
+pub fn GitView.is_repo(v: GitView) -> bool { v.page is .Some(p) && p.top != "" }
+
+fn tilde(path: str, home: str) -> str { if home != "" && path.starts_with(home) { "~${path[home.len..path.len]}" } else { path.clone() } }
+
+/// The top line: the repository's folder when it isn't the chat's own (home as ~), "Reading the history…" till it's
+/// first read, the folder when it isn't a repository.
+pub fn GitView.where_said(v: GitView, home: str) -> str {
+    let .Some(p) = v.page else { return if v.reading { words.git.reading_history() } else { v.failed.clone() } }
+    if p.top == "" { return tilde(p.folder, home) }
+    if bare(p.top) == bare(p.folder) { "" } else { tilde(p.top, home) }
+}
+
+/// Where the branch shown stands: beside the one it came from, and what it tracks where they differ.
+pub fn GitView.standing(v: GitView) -> Vec<GitStanding> {
+    let out: Vec<GitStanding> = []
+    let .Some(p) = v.page else { return out }
+    if p.top == "" { return out }
+    if p.parent is .Some(f) { out.push(GitStanding { ahead: f.ahead, behind: f.behind, of: if f.name.starts_with("origin/") { f.name[7..f.name.len].clone() } else { f.name.clone() } }) }
+    let b = p.branch
+    if b.upstream != "" && (b.gone || b.ahead + b.behind > 0) { out.push(GitStanding { ahead: b.ahead, behind: b.behind, of: b.upstream.clone(), gone: b.gone }) }
+    out
+}
+
+/// The same said in full, and the branch's pull request.
+pub fn GitView.info(v: GitView) -> str {
+    let .Some(p) = v.page else { return "" }
+    if p.top == "" { return "" }
+    said_with([
+        if p.every { words.git.every_branch() } else { "" },
+        branch_tracks(p.branch),
+        match p.parent { .Some(f) => came_from(f), .None => "" },
+        match v.pr { .Some(pr) => pull_title(pr, p.repo), .None => "" },
+    ], "\n")
+}
+
+/// The host's words for a folder that isn't a repository, "" for one that is.
+pub fn GitView.not_a_repo(v: GitView) -> str {
+    let .Some(p) = v.page else { return "" }
+    if p.top != "" { "" } else if p.error != "" { p.error.clone() } else { words.host_errors.not_a_repo() }
+}
+
+/// The branches to choose from, those the chat touched first.
+pub fn GitView.branches(v: GitView) -> Vec<GitBranchRow> {
+    let .Some(p) = v.page else { return [] }
+    let picks = v.picks()
+    p.branches.map({ b => GitBranchRow { rev: b.rev.clone(), label: b.label.clone(), mine: p.mine != "" && p.mine == b.rev, picked: picks.contains(b.rev), ahead: b.ahead, behind: b.behind, tip: branch_tip(b) } })
+}
+
+/// The pull requests this chat touches, and the branch shown's own, first if it's none of those.
+pub fn GitView.shown_pulls(v: GitView) -> Vec<wire.PullInfo> {
+    let .Some(p) = v.page else { return [] }
+    if p.top == "" || p.repo == "" || v.pulls.len() == 0 { return [] }
+    let out = touched_pulls(v.pulls, p.repo, p.heads, p.opened, p.links)
+    if v.pr is .Some(pr) && !out.any({ x => x.number == pr.number }) {
+        let all: Vec<wire.PullInfo> = [match v.pulls.find_index({ x => x.number == pr.number }) { .Some(i) => v.pulls[i].clone(), .None => pr.clone() }]
+        for x in out { all.push(x.clone()) }
+        return all
+    }
+    out
+}
+
+/// The picker's words: the branch shown (the one it's all placed by first), how many more, and its tooltip.
+pub fn GitView.picker(v: GitView) -> (str, u64, str) {
+    let tip = words.git.branches_tip()
+    let .Some(p) = v.page else { return ("", 0, tip) }
+    if v.every { return (words.git.every(), 0, tip) }
+    let picks = v.picks()
+    let first = ""
+    let names: Vec<str> = []
+    for b in p.branches {
+        if !picks.contains(b.rev) { continue }
+        let name = if b.name != "" { b.name.clone() } else { b.label.clone() }
+        if b.rev == p.branch.rev { first = name } else { names.push(name) }
+    }
+    if first != "" { let all: Vec<str> = [first]; for n in names { all.push(n.clone()) }; names = all }
+    if names.len() == 0 { return ("", 0, tip) }
+    (names[0].clone(), names.len() - 1, if names.len() > 1 { said_with(names, "\n") } else { tip })
+}
+
+/// Whether the Auto-fix switch shows (a host's chat, not Claude Desktop's, not a link's folder): while it's on, or while
+/// the branch shown is the chat's own and its pull request's open.
+pub fn GitView.autofix_shown(v: GitView, on: bool, desktop: bool) -> bool {
+    let .Some(p) = v.page else { return false }
+    let .Some(t) = v.target else { return false }
+    if t.session == "" || v.pinned != "" || desktop || p.top == "" { return false }
+    let open = v.pr is .Some(pr) && pr.state == "open" && p.branch.name != "" && p.mine == p.branch.name
+    on || open
+}
+
+/// Who made a commit: its author, and those they made it with.
+pub fn GitCard.people(c: GitCard) -> Vec<wire.GitWho> {
+    let out: Vec<wire.GitWho> = [wire.GitWho { name: c.said.author.clone(), email: c.said.email.clone() }]
+    for w in c.said.co { out.push(w.clone()) }
+    out
+}
+
+/// A card's title (a merged pull request's name, its message below in full) and the rest of its message, without the
+/// lines naming those it's pictured with.
+pub fn GitCard.title(c: GitCard) -> (str, str) {
+    let message = if c.said.co.len() == 0 { c.said.message.clone() } else { without_co(c.said.message, c.people()) }
+    let cut: u64 = 0
+    while cut < message.len && message.byte(cut) != '\n' { cut += 1 }
+    let subject = message[0..cut].clone()
+    let rest = message[cut..message.len].clone()
+    let named = commit_title(subject, rest)
+    if named != subject { (named, std.text.trim(message)) } else { (named, std.text.trim(rest)) }
+}
+
+/// When a commit was made in full, and who committed it if that's someone else or later ("" else).
+pub fn GitCard.when(c: GitCard, z: Zone) -> (str, str) {
+    let apart = c.said.ct - c.said.at
+    let other = c.said.committer != c.said.author || apart > 60 || apart < -60
+    (full_time(c.said.at, z), if other { words.git.committed_by(c.said.committer, full_time(c.said.ct, z)) } else { "" })
+}
+
+/// How many files, the lines added and removed, and against which parent for a merge ("" else).
+pub fn GitCard.total(c: GitCard) -> (str, i64, i64, str) {
+    let (added, removed): (i64, i64) = (0, 0)
+    for f in c.files { added += f.added; removed += f.removed }
+    let files = if c.said.more_files { words.git.more_files(grouped(c.files.len().to_i64())) } else { words.git.files(c.files.len()) }
+    (files, added, removed, if c.said.parents.len() > 1 { words.git.against_parent(sha_start(c.said.parents[0], 7)) } else { "" })
+}
+
+/// The branches that have it.
+pub fn GitCard.on(c: GitCard) -> str {
+    let all: Vec<str> = c.said.on.clone()
+    for r in c.said.remotes { all.push(r.clone()) }
+    if all.len() == 0 { return words.git.on_no_branch() }
+    let first = ""
+    for i in 0..std.num.min<u64>(all.len(), 8) { if i > 0 { first.push(", ") }; first.push(all[i]) }
+    if all.len() > 8 { words.git.on_branches_more(first, "${all.len() - 8}") } else { words.git.on_branches(first) }
+}
+
+/// A commit's files by the folder they're in ("" at the top), each its place among them, in git's order.
+pub fn folders(files: Vec<GitFile>) -> Vec<(str, Vec<u64>)> {
+    let all: Vec<(str, Vec<u64>)> = []
+    for n in 0..files.len() {
+        let folder = name_and_folder(files[n].path).1
+        match all.find_index({ x => x.0 == folder }) { .Some(i) => all[i].1.push(n), .None => all.push((folder, [n])) }
+    }
+    all
+}
+
+/// Under a pull request's title: where it stands, how long ago it was opened, the branch it's from and the one it's to
+/// go into.
+pub fn GitPullView.about(p: GitPullView, now: f64) -> str {
+    let (opened, into) = ("", "")
+    if p.page is .Some(g) {
+        if g.at > 0 { opened = time_ago(g.at.to_f64(), now) }
+        // (a fork's has no branch of this repository's to name)
+        if g.base != "" { into = if p.pull.head != "" { words.git.pull_into(p.pull.head, g.base) } else { words.git.pull_into_base(g.base) } }
+    }
+    said_with([pull_state(p.pull.state), opened, into], " · ")
+}
+
+/// Whoever opened it first, then those who worked on it.
+pub fn GitPullPage.people(g: GitPullPage) -> Vec<wire.GitWho> {
+    let out: Vec<wire.GitWho> = [wire.GitWho { name: g.author.clone(), email: "${g.author}@users.noreply.github.com" }]
+    for w in g.co { out.push(w.clone()) }
+    out
+}

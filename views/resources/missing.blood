@@ -1,0 +1,41 @@
+/// What a page shows in its place while a program it needs isn't on its host: Databases, Docker, Kubernetes and Git alike.
+namespace views.resources
+
+/// What's missing for `feature`: "Kubernetes needs kubectl", or "Git isn't installed" where its name is in the program's.
+pub fn lacks(d: wire.Dep, feature: str) -> str {
+    if d.name.lower().contains(feature.lower()) { words.deps.not_installed(d.name) } else { words.deps.r#needs(feature, d.name) }
+}
+
+/// It, in `room`: the command that installs it with Copy, or its page where the host's system has no command, then Try Again.
+pub fn missing(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, d: wire.Dep, title: str, id: str, room: ui.Size, move copied: views.Msg, move again: views.Msg) {
+    let l = s.look
+    v.scroll("missing", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v => v.col("in", ui.Box { w: .Fixed(room.w), h: .Hug, min_h: room.h, gap: 10.0, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", .PackageXGeneric, 32.0, kit.dim(l))
+        kit.pickable(l, s.kit, mut v, "title", id, title, 18.0, kit.ink(l), room.w - 48.0, look.SANS_BOLD, true)
+        if d.fix != "" { command(s, mut v, d.fix, room.w - 48.0, copied) } else if d.link != "" && !d.check {
+            kit.button(l, s.kit, mut v, "page", kit.Button { label: words.deps.install_page() }, views.frame.outside(at, d.link))
+            kit.opens(s.kit, mut v, views.frame.link(at, d.link), .Pointer)
+        }
+        again_button(s, mut v, again)
+    } }
+}
+
+/// A command to copy, with Copy, in `w`.
+priv fn command(s: views.Model, mut v: ui.View<views.Msg>, text: str, w: f32, move copied: views.Msg) {
+    let l = s.look
+    let box = v.style(ui.Style { radius: l.control(), bg: .Some(kit.glaze_on(l, l.c.frame, l.c.window_fg_color, 0.06)) })
+    v.row("fix", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 4.0), style: box }) { mut v =>
+        let wide = std.num.min<f32>(std.f32.ceil(l.width(mut v, text, 12.0, look.MONO)) + 1.0, w - 52.0)
+        kit.line(l, mut v, "text", text, 12.0, kit.ink(l), wide, look.MONO)
+        mini(s, mut v, "copy", .EditCopy, words.common.copy(), copied)
+    }
+}
+
+/// The button under what a page couldn't show, which reads it again.
+priv fn again_button(s: views.Model, mut v: ui.View<views.Msg>, move again: views.Msg) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let pill = v.style(ui.Style { radius: 17.0, bg: .Some(kit.glaze(l, fg, 0.1)), hover_bg: .Some(kit.glaze(l, fg, 0.15)) })
+    v.row("again", ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 12.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: pill }) { mut v => kit.text(l, mut v, "words", words.common.try_again(), kit.TEXT, kit.ink(l)) }
+    v.on_click(again)
+}

@@ -1,0 +1,126 @@
+/// What a chat's agent is at, as the lists show it: its turn's latest calls in plain words, what they look at, and whether any
+/// of its agents is at its browser's tools now.
+namespace daemon.chats
+
+const BROWSER_TOOL: str = "mcp__emission__"
+const TERMINAL_TOOL: str = "mcp__multiplex__"
+const DOING_KEPT: u64 = 2
+const SAID_MOST: u64 = 200
+
+/// What a call was for, in a line: the file, the pattern, the command's first line, the page, the search; any other's arguments,
+/// joined.
+fn call_for(name: str, input: std.json.Cursor) -> str {
+    match name {
+        "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
+            let path = arg(input, "file_path")
+            if path == "" { path = arg(input, "notebook_path") }
+            while path.ends_with("/") { path = path[0..path.len - 1].clone() }
+            daemon.base_name(path)
+        }
+        "Grep" | "Glob" => arg(input, "pattern")
+        "Bash" | "PowerShell" => {
+            for l in std.text.lines(arg(input, "command")) { if daemon.trimmed(l) != "" { return l.clone() } }
+            ""
+        }
+        "WebFetch" => arg(input, "url")
+        "WebSearch" => arg(input, "query")
+        _ => {
+            let all: Vec<str> = []
+            let it = input
+            while daemon.next_field(mut it) is .Some(f) {
+                let raw = daemon.raw_of(f.value)
+                if raw == "null" || raw == "\"\"" || raw == "[]" || raw == "{}" { continue }
+                if daemon.kind_of(f.value) is .Array {
+                    let parts: Vec<str> = []
+                    let of = f.value
+                    while daemon.next_of(mut of) is .Some(x) { parts.push(plain_said(x)) }
+                    all.push(std.text.join(parts, ", "))
+                } else { all.push(plain_said(f.value)) }
+            }
+            std.text.join(all, " · ")
+        }
+    }
+}
+
+/// One of its arguments, "" for none.
+fn arg(input: std.json.Cursor, key: str) -> str { if daemon.field(input, key) is .Some(v) { said_any(v) } else { "" } }
+
+fn plain_said(v: std.json.Cursor) -> str {
+    if daemon.as_text(v) is .Some(s) { return s }
+    if daemon.kind_of(v) is .Bool { return if daemon.truthy(v) { "True" } else { "False" } }
+    if daemon.kind_of(v) is .Null { "None" } else { daemon.raw_of(v) }
+}
+fn said_any(v: std.json.Cursor) -> str { if daemon.truthy(v) { plain_said(v) } else { "" } }
+
+/// A call in plain words: its own description, else its tool's name and what it was for.
+pub fn doing_said(name: str, input: std.json.Cursor) -> str {
+    let own = one_spaced(daemon.text_at(input, "description"))
+    let line = if own != "" { own } else { daemon.trimmed("${client.tool_label(name)} ${one_spaced(call_for(name, input))}").to_owned() }
+    daemon.shorten(line, SAID_MOST)
+}
+
+fn one_spaced(text: str) -> str { std.text.join([w.clone() for w in std.text.split_whitespace(text)], " ") }
+
+/// Its turn's own calls taken in: whether what's shown has changed.
+pub fn Chat.note_doing(mut c: Chat, s: Said, now: f64) -> bool {
+    let any = false
+    let it = s.blocks()
+    while daemon.next_of(mut it) is .Some(b) {
+        if !is_block(b, "tool_use") || daemon.opt_text(b, "id") is .None { continue }
+        let .Some(name) = daemon.opt_text(b, "name") else { continue }
+        // (a turn before's: gone)
+        let n = c.doing.len()
+        let old = if n > 0 { c.doing[n - 1].at < (c.turn_began ?? 0.0) } else { false }
+        if !c.busy || old { c.doing.clear(); c.peeks.clear() }
+        let input = daemon.field(b, "input") ?? daemon.cursor("{}")
+        if name.starts_with(BROWSER_TOOL) { c.look_at("browser", .None, now) }
+        else if name.starts_with(TERMINAL_TOOL) && !daemon.truthy_at(input, "host") {
+            if daemon.opt_text(input, "terminal") is .Some(t) { c.look_at("terminal", .Some(t), now) }
+        }
+        c.doing.push(Doing { text: doing_said(name, input), at: now })
+        if c.doing.len() > DOING_KEPT { let over = c.doing.len() - DOING_KEPT; c.doing.drop_front(over) }
+        any = true
+    }
+    any
+}
+
+fn Chat.look_at(mut c: Chat, kind: str, id: Option<str>, now: f64) {
+    c.peeks.retain(|p| p.kind != kind)
+    c.peeks.push(Peek { kind: kind.clone(), at: now, id: id.clone() })
+}
+
+/// Whether a block's a call, one of the browser's, and text.
+fn block_of(b: std.json.Cursor) -> (bool, bool, bool) {
+    let call = is_block(b, "tool_use") || is_block(b, "server_tool_use")
+    (call, call && daemon.text_at(b, "name").starts_with(BROWSER_TOOL), is_block(b, "text"))
+}
+
+/// Whether one of its agents is at the browser's tools once this has come: a call of theirs begun, and it is; another's call,
+/// or text, begun, and it isn't. Thinking and the rest leave it as it was. Text come whole after it was streamed says nothing.
+fn browsing(s: Said, was: bool, streamed: bool) -> bool {
+    let stream = s.kind == "stream_event"
+    let (calls, browser, text) = (false, false, false)
+    if stream {
+        let .Some(e) = s.object("event") else { return was }
+        if daemon.text_at(e, "type") != "content_block_start" { return was }
+        if daemon.node_at(e, "content_block") is .Some(b) { let x = block_of(b); calls = x.0; browser = x.1; text = x.2 }
+    } else {
+        let it = s.blocks()
+        while daemon.next_of(mut it) is .Some(b) { let x = block_of(b); calls = calls || x.0; browser = browser || x.1; text = text || x.2 }
+    }
+    if calls { return browser }
+    if !stream && streamed { return was }
+    if text { false } else { was }
+}
+
+/// Whether any of its turn's agents is; true if that's changed.
+pub fn Chat.note_acting(mut c: Chat, s: Said) -> bool {
+    let by = s.parent()
+    let was = c.acting_by.any(|a| a.by == by)
+    let on = browsing(s, was, c.streamed)
+    if on != was { if on { c.acting_by.push(Acting { by, on: true }) } else { c.acting_by.retain(|a| a.by != by) } }
+    let now = c.acting_by.len() > 0
+    if now == c.acting { return false }
+    c.acting = now
+    true
+}

@@ -1,0 +1,430 @@
+/// What a chat runs on: its model, effort, mode, fast mode, subscription and the host its model's on, as the header says
+/// them, and changing them.
+namespace views.frame
+
+/// A model of another program picked while the chat was answering: it goes once the turn's over.
+struct Move { host: str, chat: str, was: str, to: str }
+
+/// A mode asked of a chat's agent, till it answers.
+struct ModeAsked { host: str, chat: str, mode: str, id: str, since: u64 }
+/// One it didn't take, and why.
+struct ModeRefused { host: str, chat: str, mode: str, why: str }
+
+/// How long an agent may think over a mode before the chat says it hasn't answered.
+const MODE_WAITS: u64 = 30000
+
+/// What the header says of the chat it's about.
+struct Head {
+    title: str = ""
+    account: str = ""
+    accounts: u64 = 0
+    place: str = ""
+    places: u64 = 0
+    model: str = ""
+    slug: str = ""
+    mark: look.Icon = .None
+    effort: str = ""
+    efforts: u64 = 0
+    effort_tip: str = ""
+    /// Its program has no such setting at all.
+    no_effort: bool = false
+    mode: str = ""
+    modes: u64 = 0
+    has_fast: bool = false
+    fast: bool = false
+    fast_tip: str = ""
+    trouble: u64 = 0
+    /// Its host hasn't said yet what chats it has.
+    unknown: bool = false
+}
+
+/// The host a place's chat is on (a new one's: where it'd start), in `s.app.hosts`.
+fn host_of(s: views.Model, at: views.At) -> Option<u64> {
+    let page = s.here(at)
+    // (a blank chat's goes where its model does, whichever it was opened on)
+    if page.host != "" && !(page.area is .Chat && page.id == "" && s.app.host_at(s.app.new_host) is .Some(_)) { return s.app.host_at(page.host) }
+    if s.app.host_at(s.app.new_host) is .Some(i) { return .Some(i) }
+    if s.app.hosts.len() > 0 { Option.Some(0u64) } else { Option.None }
+}
+
+fn unlisted(s: views.Model, at: views.At) -> bool { if host_of(s, at) is .Some(i) { !s.app.hosts[i].listed } else { true } }
+
+/// The chat a place is about, in its host's list; `.None` for a new one.
+fn chat_of(s: views.Model, at: views.At) -> Option<(u64, u64)> {
+    let page = s.here(at)
+    if page.id == "" { return .None }
+    let i = s.app.host_at(page.host)?
+    let j = s.app.hosts[i].sessions.find_index(|c| c.id == page.id)?
+    .Some((i, j))
+}
+
+/// Which seat keeps what's picked for a new chat there: its pane's.
+fn draft_seat(s: views.Model, at: views.At) -> u64 { s.seat(views.At { window: at.window, pane: if at.pane == 0 { s.windows[s.window(at)].chat } else { at.pane } }) }
+
+/// The new session there is to be as that chat was.
+pub fn draft_as(mut s: views.Model, at: views.At, was: wire.Session) {
+    let n = draft_seat(s, at)
+    s.seats[n].frame.draft.model = was.model.clone()
+    s.seats[n].frame.draft.effort = was.effort.clone()
+    s.seats[n].frame.draft.mode = was.mode.clone()
+    s.seats[n].frame.draft.fast = was.fast
+    if was.group is .Some(g) { s.seats[n].frame.draft.group = g.clone() } else { s.seats[n].frame.draft.group = "" }
+}
+
+/// A new session goes to that host: a model picked before that it doesn't run, itself or through its mesh, is let go of for its usual one.
+pub fn draft_there(mut s: views.Model, at: views.At, host: str) {
+    let n = draft_seat(s, at)
+    let model = s.seats[n].frame.draft.model.clone()
+    let all = s.areas.frame.able.get_view_str(host) ?? s.areas.frame.no_models
+    if model == "" || all.list.len() == 0 || all.find(model) is .Some(_) { return }
+    s.seats[n].frame.draft.model = ""
+    s.seats[n].frame.draft.effort = ""
+    s.seats[n].frame.draft.fast = false
+}
+
+/// What the chat there runs with, or a new one will.
+pub fn runs(s: views.Model, at: views.At) -> client.ChatOptions {
+    let picked = s.seats[draft_seat(s, at)].frame.draft.clone()
+    let usual = if host_of(s, at) is .Some(i) { models_of(s, s.app.hosts[i].key).usual.clone() } else { "" }
+    if chat_of(s, at) is .Some((i, j)) {
+        let out = client.ChatOptions.of(s.app.hosts[i].sessions[j])
+        if out.mode == "" { out.mode = "default" }
+        if out.model == "" || out.model == "default" { out.model = usual }
+        return out
+    }
+    let out = picked.for_header(.None, usual)
+    // (one there starts in Manual)
+    if held(s, at) && !client.mode_held(out.mode_shown()) { out.mode = "default" }
+    out
+}
+
+/// Every model a chat on that host can be given.
+pub fn models_of(s: views.Model, host: str) -> view client.Models from { s } { s.areas.frame.models.get_view_str(host) ?? s.areas.frame.no_models }
+
+/// The program whose modes there are none of: only a host that offers them has them for its chats.
+fn has_modes(model: str) -> bool { client.program(model) is "claude" | "codex" | "antigravity" && !(client.runs_on(model) is "apple") }
+
+fn heading(s: views.Model, at: views.At) -> Head {
+    let h = Head {}
+    let page = s.here(at)
+    let chat = chat_of(s, at)
+    h.title = if page.area is .Chat { s.app.chat_name(page.host, page.id) } else { "" }
+    // (one whose host hasn't said yet what it has is no new one: nothing is said of it till then)
+    h.unknown = page.area is .Chat && page.id != "" && chat is .None && unlisted(s, at)
+    if h.title == "" && !h.unknown { h.title = words.sidebar.new_session() }
+    // (Meta has no chat the window is about: it's the page in front)
+    let win = s.windows[s.window(at)]
+    if win.page_at(win.now()).area is .Meta { h.title = words.meta_settings.title() }
+    h.trouble = s.app.troubles().len()
+    if s.app.host_at(client.HERE) is .Some(i) { h.trouble += s.app.hosts[i].info.health.items.len() }
+    h.trouble += s.areas.dialogs.paused.len()
+    let .Some(i) = host_of(s, at) else { return h }
+    let host = s.app.hosts[i].key.clone()
+    let on = runs(s, at)
+    let all = models_of(s, host)
+    let row = all.find(on.model)
+    if row is .Some(m) {
+        h.model = all.list[m].label.clone()
+        h.slug = all.list[m].slug()
+        h.mark = look.Icon.named(all.list[m].icon())
+        h.efforts = all.list[m].efforts.len()
+        h.effort = client.effort_label(all.list[m].effort(on.effort))
+        h.has_fast = all.list[m].fast
+    } else if on.model != "" {
+        h.model = all.name(on.model)
+        h.slug = client.slug(on.model)
+        h.mark = look.Icon.named(client.model_icon(on.model, h.model))
+    }
+    h.model = first(h.model, 30)
+    if h.efforts == 0 {
+        h.effort = words.meta_settings.effort()
+        h.effort_tip = words.meta_settings.no_effort(if h.model != "" { h.model } else { words.chat_header.this_model() })
+        // A program that never has any has no such button.
+        h.no_effort = client.runs_on(on.model) is "apple"
+    } else { h.effort_tip = words.chat_header.effort_tip() }
+    h.fast = on.fast
+    h.has_fast = h.has_fast || on.fast
+    h.fast_tip = if on.model.starts_with("codex/") { words.chat_header.codex_fast_tip() } else { words.chat_header.fast_tip() }
+    if has_modes(on.model) {
+        let mode = asked_mode(s, page.host, page.id) ?? on.mode_shown()
+        h.modes = client.permission_modes(on.model).len()
+        h.mode = client.mode_label(on.model, mode)
+        if h.mode == "" { h.mode = mode }
+    }
+    if places(s, at) is .Some(p) { h.places = p.choices.len(); h.place = p.face() }
+    if accounts(s, at) is .Some(a) { h.accounts = a.choices.len(); h.account = a.choices[a.picked].label.clone() }
+    else if s.areas.frame.accounts.get_view_str(host) is .None && !held(s, at) {
+        // (as it was named last time: the header is laid out as it'll stay from its first frame)
+        let was = s.seats[s.seat(views.At { window: at.window })].frame.named.clone()
+        if was.account != "" && was.host == page.host && was.id == page.id { h.accounts = 1; h.account = was.account }
+    }
+    h
+}
+
+/// The mode picked, while its agent thinks about it.
+fn asked_mode(s: views.Model, host: str, chat: str) -> Option<str> {
+    for a in s.areas.frame.modes { if a.host == host && a.chat == chat { return .Some(a.mode.clone()) } }
+    .None
+}
+
+/// Where the chat's model can run; `.None` for Claude's own.
+fn places(s: views.Model, at: views.At) -> Option<client.PlacePicker> {
+    let i = host_of(s, at)?
+    let on = runs(s, at)
+    if !client.has_places(on.model) { return .None }
+    let here = if s.app.host_at(client.HERE) is .Some(l) { s.app.hosts[l].id.clone() } else { "" }
+    client.place_picker(s.app.hosts[i].info, client.host_label(s.app.hosts[i]), here, on.model)
+}
+
+/// The subscriptions it can run under; `.None` with fewer than two.
+fn accounts(s: views.Model, at: views.At) -> Option<client.AccountPicker> {
+    let i = host_of(s, at)?
+    // (whose they are picks among them)
+    if held(s, at) { return .None }
+    let all = s.areas.frame.accounts.get_view_str(s.app.hosts[i].key)?
+    let program = client.program_of(runs(s, at).model)
+    if chat_of(s, at) is .Some((h, j)) { return client.account_picker(program, .Some(s.app.hosts[h].sessions[j].clone()), "", all) }
+    client.account_picker(program, .None, client.new_account(program, s.seats[draft_seat(s, at)].frame.draft.account, all), all)
+}
+
+// ---- picking
+
+/// A setting picked in the header, for the chat there or the one that'll start there.
+fn set(mut s: views.Model, at: views.At, move pick: client.Setting) {
+    let page = s.here(at)
+    let .Some((i, j)) = chat_of(s, at) else {
+        let n = draft_seat(s, at)
+        s.seats[n].frame.draft.apply(pick)
+        return
+    }
+    let busy = s.app.hosts[i].sessions[j].state is .Working | .Waiting
+    let was = s.app.hosts[i].sessions[j].model.clone()
+    if pick is .Model(to) {
+        s.areas.frame.moves.retain(|m| !(m.host == page.host && m.chat == page.id))
+        if to == was { return }
+        // One that starts its agent again would stop the reply: once the turn's over.
+        let bot = s.app.hosts[i].sessions[j].bot is .Some(_)
+        if busy && (client.program(was) == client.program(to) || bot) && client.starts_again(was, to) {
+            s.areas.frame.moves.push(Move { host: page.host.clone(), chat: page.id.clone(), was, to: to.clone() })
+            return
+        }
+    }
+    send_setting(mut s, page.host, page.id, pick)
+    if pick is .Mode(to) { if to == "bypassPermissions" { views.chat.allow_asked(mut s, at, page.host, page.id) } }
+}
+
+/// What its agent's asked, as the wire says it.
+fn asked_of(pick: client.Setting) -> str {
+    match pick {
+        .Model(m) => "{\"subtype\":\"set_model\",\"model\":${client.quoted(m)}}"
+        .Mode(m) => "{\"subtype\":\"set_permission_mode\",\"mode\":${client.quoted(m)},\"save_for_next_launch\":true}"
+        .Effort(e) => "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":${client.quoted(e)}}}"
+        .Fast(on) => "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"fastMode\":${on}}}"
+    }
+}
+
+fn send_setting(mut s: views.Model, host: str, chat: str, pick: client.Setting) {
+    s.areas.frame.serial += 1
+    let id = "baude-${s.now()}-${s.areas.frame.serial}"
+    let what = match pick { .Model(m) => "model ${m}", .Mode(m) => "mode ${m}", .Effort(e) => "effort ${e}", .Fast(on) => if on { "fast on" } else { "fast off" } }
+    if pick is .Mode(m) {
+        s.areas.frame.refused.retain(|r| !(r.host == host && r.chat == chat))
+        s.areas.frame.modes.retain(|r| !(r.host == host && r.chat == chat))
+        s.areas.frame.modes.push(ModeAsked { host: host.clone(), chat: chat.clone(), mode: m.clone(), id: id.clone(), since: s.now() })
+    }
+    let line = "{\"op\":\"input\",\"session\":${client.quoted(chat)},\"msg\":{\"type\":\"control_request\",\"request_id\":\"${id}\",\"request\":${asked_of(pick)}}}"
+    let _ = s.app.ask(host, .Frame, "set ${chat} ${what}", line)
+}
+
+/// A host took a setting, or wouldn't.
+fn set_answered(mut s: views.Model, r: client.Reply) {
+    let rest = r.tag[4..r.tag.len].clone()
+    let parts = rest.splitn(" ", 3)
+    if parts.len() < 3 { return }
+    let (chat, kind, to) = (parts[0].clone(), parts[1].clone(), parts[2].clone())
+    if r.error != "" {
+        s.areas.frame.modes.retain(|m| !(kind == "mode" && m.host == r.host && m.chat == chat))
+        s.app.op_refused(r.host, chat, r.error)
+        s.touch(.Composer)
+        return
+    }
+    s.app.op_refused(r.host, chat, "")
+    // A mode's said once its agent has taken it.
+    if kind == "mode" { return }
+    let pick: client.Setting = match kind { "model" => .Model(to), "effort" => .Effort(to), _ => .Fast(to == "on") }
+    noted(mut s, r.host, chat, pick)
+}
+
+/// Says in the chat that a setting's its own: nothing in one not written in yet.
+fn noted(mut s: views.Model, host: str, chat: str, move pick: client.Setting) {
+    let .Some(i) = s.app.host_at(host) else { return }
+    let .Some(j) = s.app.hosts[i].sessions.find_index(|c| c.id == chat) else { return }
+    if s.app.hosts[i].sessions[j].draft { return }
+    let n = client.setting_note(pick, s.app.hosts[i].sessions[j].model, models_of(s, host))
+    s.note(host, chat, n.text, false)
+}
+
+/// Something an agent said, looked through for its answer about a mode.
+fn mode_answered(mut s: views.Model, h: client.Heard) {
+    if s.areas.frame.modes.len() == 0 || !h.body.contains("control_response") { return }
+    let c = std.json.Cursor.new(h.body)
+    let .Some(m) = client.node_at(c, "msg") else { return }
+    if client.text_at(m, "type") != "control_response" { return }
+    let .Some(r) = client.node_at(m, "response") else { return }
+    let id = client.text_at(r, "request_id")
+    let .Some(k) = s.areas.frame.modes.find_index(|x| x.id == id) else { return }
+    let .Some(a) = s.areas.frame.modes.try_remove(k) else { return }
+    // Not in this run, but kept for its next: the foot has that from the chat itself.
+    if client.text_at(r, "next_permission_mode") == a.mode { return }
+    if client.text_at(r, "subtype") == "success" {     // (untyped: the agent's own answer)
+        // (its host's list says so a moment later: the header doesn't go back to the old one till then)
+        if s.app.host_at(a.host) is .Some(i) { if s.app.hosts[i].sessions.find_index(|c| c.id == a.chat) is .Some(j) { s.app.hosts[i].sessions[j].mode = a.mode.clone() } }
+        noted(mut s, a.host, a.chat, .Mode(a.mode.clone()))
+        return
+    }
+    s.areas.frame.refused.push(ModeRefused { host: a.host.clone(), chat: a.chat.clone(), mode: a.mode.clone(), why: client.text_at(r, "error") })
+}
+
+/// Its list came: a mode it's in now is no longer waited for or refused, and moves whose turn is over go.
+fn listed(mut s: views.Model, host: str) {
+    let .Some(i) = s.app.host_at(host) else { return }
+    let still: Vec<ModeAsked> = []
+    for a in move std.mem.replace(mut s.areas.frame.modes, []) {
+        let there = a.host == host && s.now() > a.since + 1000 && s.app.hosts[i].sessions.any(|c| c.id == a.chat && c.mode == a.mode)
+        if there { noted(mut s, a.host, a.chat, .Mode(a.mode.clone())) } else { still.push(move a) }
+    }
+    s.areas.frame.modes = move still
+    let no: Vec<ModeRefused> = []
+    for r in move std.mem.replace(mut s.areas.frame.refused, []) { if !(r.host == host && s.app.hosts[i].sessions.any(|c| c.id == r.chat && c.mode == r.mode)) { no.push(move r) } }
+    s.areas.frame.refused = move no
+    let later: Vec<Move> = []
+    for m in move std.mem.replace(mut s.areas.frame.moves, []) {
+        if m.host != host { later.push(move m); continue }
+        let .Some(j) = s.app.hosts[i].sessions.find_index(|c| c.id == m.chat) else { continue }
+        if s.app.hosts[i].sessions[j].state is .Working | .Waiting { later.push(move m); continue }
+        if s.app.hosts[i].sessions[j].model == m.was || s.app.hosts[i].sessions[j].model == "" { send_setting(mut s, m.host, m.chat, .Model(m.to.clone())) }
+    }
+    s.areas.frame.moves = move later
+}
+
+/// What a chat's foot says of its mode: one asked and not answered yet, refused, or saved for its next start. The second of
+/// each: it's an error.
+pub fn mode_lines(s: views.Model, host: str, chat: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let .Some(i) = s.app.host_at(host) else { return out }
+    let .Some(j) = s.app.hosts[i].sessions.find_index(|c| c.id == chat) else { return out }
+    let c = s.app.hosts[i].sessions[j]
+    let mode = if c.mode == "" { "default" } else { c.mode.clone() }
+    for a in s.areas.frame.modes {
+        if a.host == host && a.chat == chat && s.now() > a.since + MODE_WAITS && a.mode != mode && a.mode != c.next_permission_mode { out.push((words.chat_header.mode_waiting(named(c.model, a.mode)), false)) }
+    }
+    for r in s.areas.frame.refused {
+        // (one its host has saved for the chat's next start is said below, and is no refusal)
+        if r.host != host || r.chat != chat || r.mode == mode || r.mode == c.next_permission_mode { continue }
+        let why = r.why.trim()
+        if why.ends_with(".") { why = why[0..why.len - 1].clone() }
+        why = why.replace("bypassPermissions", named(c.model, "bypassPermissions"))
+        out.push((words.chat_header.mode_refused_still(named(c.model, r.mode), if why != "" { why } else { words.chat_header.agent_declined() }, named(c.model, mode)), true))
+    }
+    if c.next_permission_mode != "" && c.next_permission_mode != mode { out.push((words.chat_header.mode_next_launch(named(c.model, mode), named(c.model, c.next_permission_mode)), false)) }
+    out
+}
+
+priv fn named(model: str, mode: str) -> str { let l = client.mode_label(model, mode); if l != "" { l } else { mode.clone() } }
+
+/// A model picked by its key: as the chat's host runs it, else as its mesh does.
+fn pick_model(mut s: views.Model, at: views.At, key: str) {
+    let .Some(i) = host_of(s, at) else { return }
+    let host = s.app.hosts[i].key.clone()
+    let (value, build) = {
+        let all = models_of(s, host)
+        if all.by_key(key) is .Some(m) { (all.list[m].value.clone(), all.list[m].build.clone()) } else { (key.clone(), client.Build {}) }
+    }
+    if chat_of(s, at) is .None {
+        // A new chat goes where its model is.
+        let rows = client.host_rows(s.app.hosts[i].info)
+        if !rows.any(|r| std.text.eq_ignore_ascii_case(r.value, value) && r.build.fits(build)) {
+            for h in s.app.hosts { if h.there() && client.host_rows(h.info).any(|r| std.text.eq_ignore_ascii_case(r.value, value) && r.build.fits(build)) { host = h.key.clone(); break } }
+            if host != s.app.hosts[i].key { s.app.new_cwd = s.app.first_folder(host); s.app.new_host = host; set(mut s, at, .Model(value)); return }
+        }
+    }
+    let to = client.routed(s.app.hosts[i].info, value, build)
+    set(mut s, at, .Model(to))
+}
+
+/// The subscription a new chat's picker shows, to be said as it's started: `.None`, where there's no picker, leaves it
+/// to its host. (Its host starts one that names none on the CLI's own, whatever its default is.)
+pub fn picked_account(s: views.Model, at: views.At) -> Option<str> {
+    let shown = accounts(s, at)?
+    .Some(shown.choices[shown.picked].id.clone())
+}
+
+/// A subscription picked: the chat's, and what the next new one on its host takes.
+fn pick_account(mut s: views.Model, at: views.At, id: str) {
+    let page = s.here(at)
+    if chat_of(s, at) is .None { let n = draft_seat(s, at); s.seats[n].frame.draft.account = .Some(id.clone()); return }
+    let name = words.subscriptions.cli_default()
+    if s.areas.frame.accounts.get_view_str(page.host) is .Some(a) { for x in a.accounts { if x.id == id { name = x.name.clone() } } }
+    let _ = s.app.ask(page.host, .Frame, "account ${page.id} ${name}", client.use_account(page.id, id).write())
+}
+
+/// The models each host's chats can be given, made again when what a host offers has changed.
+fn learn_models(mut s: views.Model) {
+    let made = Map.new<str, client.Models>()
+    let able = Map.new<str, client.Models>()
+    for i in 0..s.app.hosts.len() {
+        let rows = client.host_rows(s.app.hosts[i].info)
+        let its: Vec<client.ModelRow> = []
+        for r in rows { its.push(r.clone()) }
+        for r in client.reached_rows(s.app.hosts[i].info) { its.push(r.clone()) }
+        able.insert(s.app.hosts[i].key.clone(), client.Models.of(its))
+        for j in 0..s.app.hosts.len() { if j != i { for r in client.host_rows(s.app.hosts[j].info) { rows.push(r.clone()) } } }
+        for r in client.reached_rows(s.app.hosts[i].info) { rows.push(r.clone()) }
+        made.insert(s.app.hosts[i].key.clone(), client.Models.of(rows))
+    }
+    s.areas.frame.models = move made
+    s.areas.frame.able = move able
+}
+
+/// The list's opened: read anew, for what's been disabled or used up since.
+pub fn accounts_again(mut s: views.Model, at: views.At) { if host_of(s, at) is .Some(i) { let host = s.app.hosts[i].key.clone(); ask_accounts(mut s, host) } }
+
+/// Settings was answered about a host's subscriptions: one added, renamed, removed or disabled is so in the header too.
+pub fn accounts_said(mut s: views.Model, r: client.Reply) {
+    if r.op != "accounts" || r.error != "" || !r.body.contains("\"accounts\":") { return }
+    let .Some(was) = s.areas.frame.accounts.get_view_str(r.host) else { return }
+    let now = wire.AccountsReply.read(std.json.Cursor.new(r.body))
+    let same = now.accounts.len() == was.accounts.len() && now.disabled == was.disabled && now.accounts.all(|a| was.accounts.any(|b| b.id == a.id && b.name == a.name))
+    if !same { ask_accounts(mut s, r.host) }
+}
+
+fn ask_accounts(mut s: views.Model, host: str) { let _ = s.app.ask(host, .Frame, "accounts", wire.Accounts { what: .List }.write()) }
+
+/// The picked model's key.
+fn model_key(s: views.Model, at: views.At) -> str {
+    let .Some(i) = host_of(s, at) else { return "" }
+    let all = models_of(s, s.app.hosts[i].key)
+    let on = runs(s, at)
+    if places(s, at) is .Some(p) {
+        let run = p.choices[p.picked].clone()
+        if all.of_build(run.source, run.build) is .Some(k) { return all.list[k].key.clone() }
+    }
+    if all.find(on.model) is .Some(k) { return all.key_on(client.host_rows(s.app.hosts[i].info), all.list[k].r#value) }
+    ""
+}
+
+/// Why a model can't be picked: a chat that's going can't be carried on by one of another program (a Bot is begun afresh on it), and
+/// an agent kept in a sandbox needs one that keeps it in.
+fn barred(s: views.Model, at: views.At, to: str) -> Option<str> {
+    if chat_of(s, at) is .Some((i, j)) {
+        let c = s.app.hosts[i].sessions[j]
+        if !c.draft && c.bot is .None && client.runs_on(to) != client.runs_on(runs(s, at).model) { return .Some(words.host_errors.other_model()) }
+    }
+    if held(s, at) { client.model_barred(to) } else { .None }
+}
+
+/// The agent there is kept in a sandbox whatever's picked: you're below Host Write on its host.
+fn held(s: views.Model, at: views.At) -> bool { if host_of(s, at) is .Some(i) { s.app.held(s.app.hosts[i].key) } else { false } }
+
+/// A chat's name, as the left bar has it; a new one's is "New session".
+fn chat_name(s: views.Model, host: str, id: str) -> str { s.app.chat_name(host, id) }

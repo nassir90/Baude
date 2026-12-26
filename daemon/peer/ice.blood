@@ -1,0 +1,231 @@
+/// ICE (RFC 8445) with STUN (RFC 8489): which of the ways between two ends' addresses works, and whether it still does. Only
+/// this machine's own addresses, as the Rust host has it: the service at the other end has a public one.
+namespace daemon.peer
+
+const REQUEST: u16 = 0x0001
+const SUCCESS: u16 = 0x0101
+/// Nothing heard on the chosen way for so long: it's lost, and every way is tried again.
+const LOST_MS: u64 = 5_000
+/// The chosen way asked again this often.
+const STILL_MS: u64 = 2_000
+const AGAIN_MS: u64 = 200
+
+/// A message as it came: `proven`, by the password it was checked with.
+pub struct Stun { pub kind: u16 = 0, pub id: Vec<u8> = [], pub user: str = "", pub names: bool = false, pub proven: bool = false }
+
+fn head(kind: u16, len: u64, id: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(kind); b.push_u16_be(len.to_u16()); b.push_u32_be(0x2112_a442); b.push_bytes(id)
+    b
+}
+
+fn attr(mut b: std.bytes.Bytes, kind: u16, value: [u8]) {
+    b.push_u16_be(kind); b.push_u16_be(value.len.to_u16()); b.push_bytes(value)
+    while b.len() % 4 != 0 { b.push_byte(0) }
+}
+
+/// A message whole: its attributes, the proof of who sent it, its checksum.
+pub fn sealed(kind: u16, id: [u8], attrs: [u8], key: str) -> Vec<u8> needs { Rtc } {
+    let most = head(kind, attrs.len + 24, id)
+    most.push_bytes(attrs)
+    let mac = Vec.filled<u8>(20, 0)
+    let _ = Rtc.hmac(bytes(key).view_of(), most.view_of(), mut mac.view_of_mut())
+    let b = head(kind, attrs.len + 32, id)
+    b.push_bytes(attrs)
+    attr(mut b, 0x0008, mac.view_of())
+    let sum = std.hash.crc32(b.view_of()) ^ 0x5354_554e
+    b.push_u16_be(0x8028); b.push_u16_be(4); b.push_u32_be(sum)
+    b.view_of().to_vec()
+}
+
+/// None if it isn't STUN.
+pub fn stun(m: [u8], key: str) -> Option<Stun> needs { Rtc } {
+    if m.len < 20 || m[0] > 3 || std.bytes.load_u32_be(m, 4) != 0x2112_a442 || std.bytes.load_u16_be(m, 2).to_u64() != m.len - 20 { return .None }
+    let s = Stun { kind: std.bytes.load_u16_be(m, 0), id: m[8..20].to_vec() }
+    let at: u64 = 20
+    while at + 4 <= m.len {
+        let kind = std.bytes.load_u16_be(m, at)
+        let len = std.bytes.load_u16_be(m, at + 2).to_u64()
+        let end = at + 4 + len
+        if end > m.len { return .None }
+        if kind == 0x0006 { s.user = std.text.from_utf8_lossy(m[at + 4..end]) }
+        if kind == 0x0025 { s.names = true }
+        if kind == 0x0008 && len == 20 {
+            let most = head(s.kind, at + 4, m[8..20])
+            most.push_bytes(m[20..at])
+            let mac = Vec.filled<u8>(20, 0)
+            let differs: u8 = if Rtc.hmac(bytes(key).view_of(), most.view_of(), mut mac.view_of_mut()) == 0 { 0 } else { 1 }
+            for i in 0u64..20 { differs = differs | (mac[i] ^ m[at + 4 + i]) }
+            s.proven = differs == 0
+            // (nothing after it is proven)
+            return .Some(s)
+        }
+        at = end + (4 - len % 4) % 4
+    }
+    .Some(s)
+}
+
+/// A way: one of our sockets to one of their addresses.
+struct Way {
+    sock: u32
+    ip: str
+    port: u32
+    asked: u64 = 0
+    asks: u64 = 0
+    /// The last requests on it not answered yet, and whether each names it the one.
+    out: Vec<(Vec<u8>, bool)> = []
+    works: bool = false
+    /// The other end's named it.
+    named: bool = false
+}
+
+pub struct Ice {
+    pub mine: End
+    pub theirs: End = End {}
+    /// We choose the way: the end that offered.
+    pub leads: bool
+    tie: u64
+    ways: Vec<Way> = []
+    chosen: Option<u64> = .None
+    /// The one we're about to choose, since when.
+    naming: Option<u64> = .None
+    named_at: u64 = 0
+    heard: u64 = 0
+}
+
+/// What's to be sent, and by which way.
+pub struct Send { pub sock: u32, pub ip: str, pub port: u32, pub data: Vec<u8> }
+
+pub fn Ice.up(i: Ice, now: u64) -> bool { i.chosen is .Some(_) && now < i.heard + LOST_MS }
+pub fn Ice.chose(i: Ice) -> bool { i.chosen is .Some(_) }
+
+/// By the chosen way.
+pub fn Ice.send(i: Ice, data: [u8]) -> Option<Send> {
+    let .Some(n) = i.chosen else { return .None }
+    .Some(Send { sock: i.ways[n].sock, ip: i.ways[n].ip.clone(), port: i.ways[n].port, data: data.to_vec() })
+}
+
+/// The other end's known: every way there is. `socks`: whether each of ours is IPv6.
+pub fn Ice.meet(mut i: Ice, move theirs: End, socks: Vec<bool>) {
+    let to = theirs.at.clone()
+    to.sort_by(|a, b| b.prio.cmp(a.prio))
+    for c in to {
+        for s in 0..socks.len() { if socks[s] == c.ip.contains(":") { i.way(s.to_u32(), c.ip, c.port) } }
+    }
+    i.theirs = move theirs
+}
+
+fn Ice.way(mut i: Ice, sock: u32, ip: str, port: u32) -> u64 {
+    if i.ways.find_index(|w| w.sock == sock && w.ip == ip && w.port == port) is .Some(n) { return n }
+    if i.ways.len() >= 100 { return 0 }
+    i.ways.push(Way { sock, ip: ip.clone(), port })
+    i.ways.len() - 1
+}
+
+fn Ice.ask(mut i: Ice, n: u64, now: u64) -> Send needs { Rtc, std.sys.Random } {
+    let id = try { std.sys.Random.bytes(12)? } catch { _ => Vec.filled<u8>(12, 7) }
+    let names = i.leads && (i.chosen == .Some(n) || i.naming == .Some(n))
+    let a = std.bytes.Bytes.new()
+    attr(mut a, 0x0006, bytes("${i.theirs.ufrag}:${i.mine.ufrag}").view_of())
+    let prio = std.bytes.Bytes.new()
+    prio.push_u32_be(1_853_824_767)
+    attr(mut a, 0x0024, prio.view_of())
+    let tie = std.bytes.Bytes.new()
+    tie.push_u64_be(i.tie)
+    attr(mut a, if i.leads { 0x802a } else { 0x8029 }, tie.view_of())
+    if names { attr(mut a, 0x0025, b"") }
+    let data = sealed(REQUEST, id.view_of(), a.view_of(), i.theirs.pwd)
+    i.ways[n].asked = now
+    i.ways[n].asks += 1
+    i.ways[n].out.push((move id, names))
+    if i.ways[n].out.len() > 8 { let _ = i.ways[n].out.try_remove(0) }
+    Send { sock: i.ways[n].sock, ip: i.ways[n].ip.clone(), port: i.ways[n].port, data: move data }
+}
+
+/// What's to be asked by now.
+pub fn Ice.tick(mut i: Ice, now: u64) -> Vec<Send> needs { Rtc, std.sys.Random } {
+    let out: Vec<Send> = []
+    if i.theirs.pwd == "" { return out }
+    // (the one we chose didn't answer to it: another)
+    if i.naming is .Some(n) { if now > i.named_at + 1000 { i.naming = .None; i.ways[n].works = false } }
+    let up = i.up(now)
+    for n in 0..i.ways.len() {
+        let every = if up { if i.chosen == .Some(n) { STILL_MS } else { continue } } else { std.num.min<u64>(AGAIN_MS << std.num.min<u64>(i.ways[n].asks / 8, 3), 1600) }
+        if i.ways[n].asks == 0 || now >= i.ways[n].asked + every { out.push(i.ask(n, now)) }
+    }
+    out
+}
+
+/// A STUN message that came: what it asks for.
+pub fn Ice.take(mut i: Ice, m: [u8], sock: u32, ip: str, port: u32, now: u64) -> Vec<Send> needs { Rtc, std.sys.Random } {
+    let out: Vec<Send> = []
+    if m.len < 2 { return out }
+    let asks = m[0] == 0 && m[1] == 1
+    let .Some(s) = stun(m, if asks { i.mine.pwd } else { i.theirs.pwd }) else { return out }
+    if !s.proven { return out }
+    if asks {
+        if !s.user.starts_with("${i.mine.ufrag}:") { return out }
+        out.push(Send { sock, ip: ip.clone(), port, data: sealed(SUCCESS, s.id.view_of(), mapped(ip, port, s.id.view_of()).view_of(), i.mine.pwd) })
+        // (they may ask before their answer's here: it's gone on with then)
+        if i.theirs.pwd == "" { return out }
+        let known = i.ways.len()
+        let n = i.way(sock, ip, port)
+        if i.chosen == .Some(n) { i.heard = now }
+        if s.names && !i.leads { i.ways[n].named = true; if i.ways[n].works { i.choose(n, now) } }
+        if n >= known || !i.ways[n].works { out.push(i.ask(n, now)) }
+        return out
+    }
+    if s.kind != SUCCESS { return out }
+    for n in 0..i.ways.len() {
+        let .Some(k) = i.ways[n].out.find_index(|x: (Vec<u8>, bool)| -> bool { x.0 == s.id }) else { continue }
+        let named = i.ways[n].out[k].1
+        let _ = i.ways[n].out.try_remove(k)
+        i.ways[n].works = true
+        if i.chosen == .Some(n) { i.heard = now }
+        if i.leads {
+            if named { i.choose(n, now) }
+            else if !i.up(now) && i.naming is .None { i.naming = .Some(n); i.named_at = now; out.push(i.ask(n, now)) }
+        } else if i.ways[n].named && !i.up(now) { i.choose(n, now) }
+        return out
+    }
+    out
+}
+
+fn Ice.choose(mut i: Ice, n: u64, now: u64) { i.chosen = .Some(n); i.naming = .None; i.heard = now }
+
+/// XOR-MAPPED-ADDRESS: where it's seen from.
+fn mapped(ip: str, port: u32, id: [u8]) -> std.bytes.Bytes {
+    let v = std.bytes.Bytes.new()
+    let raw = ip_bytes(ip)
+    v.push_byte(0); v.push_byte(if raw.len() == 4 { 1 } else { 2 })
+    v.push_u16_be((port ^ 0x2112).to_u16())
+    let mask = std.bytes.Bytes.new()
+    mask.push_u32_be(0x2112_a442); mask.push_bytes(id)
+    for k in 0..raw.len() { v.push_byte(raw[k] ^ mask.view_of()[k]) }
+    let a = std.bytes.Bytes.new()
+    attr(mut a, 0x0020, v.view_of())
+    a
+}
+
+/// An address's 4 or 16 bytes.
+pub fn ip_bytes(ip: str) -> Vec<u8> {
+    if !ip.contains(":") { return [number(x).to_u8() for x in std.text.split(ip, ".")] }
+    let halves = std.text.split(ip, "::")
+    let front = groups(halves[0])
+    let back = if halves.len() > 1 { groups(halves[1]) } else { [] }
+    while front.len() + back.len() < 16 { front.push(0) }
+    for b in back { front.push(b) }
+    front
+}
+
+fn groups(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if text == "" { return out }
+    for g in std.text.split(text, ":") {
+        if g.contains(".") { for b in ip_bytes(g) { out.push(b) }; continue }
+        let n: u32 = 0
+        for b in std.bytes.of_str(g).view_of() { n = (n << 4) | (std.enc.hex_nibble(b) ?? 0).to_u32() }
+        out.push((n >> 8).to_u8()); out.push((n & 255).to_u8())
+    }
+    out
+}

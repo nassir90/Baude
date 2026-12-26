@@ -1,0 +1,393 @@
+/// kube_follow, on a connection till it closes: the kubeconfig's contexts as they change, a pod's log as it's written, or a
+/// kind's list watched, its rows sent as they change. What kubectl writes is read on the loop; jobs make rows of it.
+namespace daemon.machine
+
+const WATCH_MS: u64 = 1000
+const HOLD_MS: u64 = 1000
+const BROKEN_AGAIN_MS: u64 = 300
+const BROKEN_TRIES: u64 = 3
+const KUBECONFIG_MS: u64 = 1000
+
+/// A watched list: its objects by what they're known by, and what its rows are made with. A job has it while it's at it.
+pub struct KubeWatch {
+    context: str = ""
+    page: KubePage = KubePage { title: "", resource: "" }
+    objects: Vec<(str, str, str)> = []
+    meters: KubeMeters = KubeMeters {}
+    /// The start of an event that isn't all there yet.
+    rest: str = ""
+    /// How many events this kubectl has said.
+    seen: u64 = 0
+}
+
+pub struct KubeFollow {
+    n: u64
+    who: daemon.Who
+    what: str
+    context: str
+    server: Option<str>
+    /// kubectl, and its arguments.
+    exe: str = ""
+    args: Vec<str> = []
+    stream: u64 = 0
+    decoder: daemon.Decoder = daemon.Decoder {}
+    text: str = ""
+    waiting: bool = false
+    /// When this kubectl was started (ms); a log's first second is kept back, in case it only says the kubeconfig was half written.
+    began: u64 = 0
+    held: bool = false
+    /// Its context has gone from the kubeconfig.
+    removed: bool = false
+    /// How many times it was started again for that; and for a watch, how many times it ended with nothing said.
+    broken: u64 = 0
+    fails: u64 = 0
+    /// A watch's list while no job has it.
+    list: Option<KubeWatch> = .None
+    /// How kubectl ended, till that's been seen to.
+    ended: Option<i64> = .None
+    said: str = ""
+    /// What's said of a list that can't be watched and is read instead.
+    note: str = ""
+    /// When its meters were last read (ms), and those not in its rows yet.
+    meters_at: u64 = 0
+    meters: Option<KubeMeters> = .None
+}
+
+fn kube_follow_at(h: daemon.Host, n: u64) -> Option<u64> { h.machine.kube_follows.find_index(|f: KubeFollow| -> bool { f.n == n }) }
+
+fn kube_end(code: i64, said: str, removed: bool) -> str {
+    let f = daemon.Fields.op("kube_end")
+    f.int("code", code)
+    if said != "" { f.text("said", said) }
+    if removed { f.flag("removed", true) }
+    f.finish()
+}
+
+pub fn kube_follow_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    let c = m.at()
+    let bad = option_like(c, ["context", "namespace", "pod", "container", "page", "crd"])
+    if bad != "" { h.reply_line(who, kube_end(1, bad, false)); return }
+    let what = daemon.text_at(c, "what")
+    if !one_of(what, ["contexts", "logs", "watch"]) { h.fail(who, "kube_follow takes contexts, logs or watch"); return }
+    h.machine.followed += 1
+    let n = h.machine.followed
+    let context = daemon.text_at(c, "context")
+    let f = KubeFollow { n, who: who.clone(), what: what.clone(), context: context.clone(), server: daemon.opt_text(c, "server") }
+    if what == "logs" {
+        f.args = kube_target(context, daemon.text_at(c, "server"))
+        for a in ["logs", if daemon.flag_at(c, "previous") { "--previous" } else { "-f" }, "--tail=$KUBE_LOG_TAIL", "-n", daemon.text_at(c, "namespace"), daemon.text_at(c, "pod"), "-c", daemon.text_at(c, "container")] { f.args.push(a.clone()) }
+    }
+    h.machine.kube_follows.push(f)
+    if what == "contexts" { let _ = h.job("contexts $n", .Machine { work: .Kubeconfig { seen: "", kube: h.machine.kube.clone() } }) } else { let _ = h.job("kube $n", .Machine { work: .KubeFollowed { line: m.line.clone(), kube: h.machine.kube.clone() } }) }
+    look_at_kubeconfig(mut h)
+}
+
+/// What a logs' or a watch's cluster is found to be: gone, or not to be watched (`why`), or the list to begin with.
+pub struct KubeFollowed { exe: str = "", removed: bool = false, why: str = "", list: Option<KubeWatch> = .None }
+
+pub fn kube_followed(line: str, mut k: KubeKept) -> KubeFollowed needs { daemon.Away } {
+    let c = daemon.cursor(line)
+    let context = daemon.text_at(c, "context")
+    if kube_removed(mut k, context, daemon.opt_text(c, "server")) { return KubeFollowed { removed: true } }
+    if daemon.text_at(c, "what") == "logs" { return KubeFollowed { exe: tool_of("kubectl"), why: cant_run(tool_of("kubectl")) } }
+    let p = try { kube_page(mut k, context, daemon.text_at(c, "page"), daemon.text_at(c, "crd"))? } catch { e => return KubeFollowed { why: e.last, removed: e.removed } }
+    if p.source != "kubectl" { return KubeFollowed { why: "that kind isn't watched" } }
+    let meters = kube_meters(mut k, context, p.resource)
+    KubeFollowed { exe: tool_of("kubectl"), list: .Some(KubeWatch { context, page: p, meters }) }
+}
+
+pub fn kube_follow_ready(mut h: daemon.Host, n: u64, move r: KubeFollowed) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    if r.removed || r.why != "" { end_kube_follow(mut h, i, 1, if r.removed { "" } else { r.why }, r.removed); return }
+    h.machine.kube_follows[i].exe = r.exe.clone()
+    if r.list is .Some(l) {
+        h.machine.kube_follows[i].args = ["--context", l.context.clone(), "get", l.page.resource.clone()]
+        if l.page.namespaced { h.machine.kube_follows[i].args.push("--all-namespaces") }
+        for a in ["--watch", "--output-watch-events", "-o", "json"] { h.machine.kube_follows[i].args.push(a.clone()) }
+        h.machine.kube_follows[i].list = .Some(l.clone())
+        h.machine.kube_follows[i].meters_at = h.mono
+        h.after(.Machine, "watch $n", WATCH_MS)
+    }
+    start_kubectl(mut h, i)
+}
+
+fn start_kubectl(mut h: daemon.Host, i: u64) {
+    let logs = h.machine.kube_follows[i].what == "logs"
+    let argv: Vec<str> = [h.machine.kube_follows[i].exe.clone()]
+    for a in h.machine.kube_follows[i].args { argv.push(a.clone()) }
+    let program = daemon.command(argv)
+    if logs { program.err = .Merged }
+    program.bytes = true
+    h.machine.kube_follows[i].decoder = daemon.Decoder {}
+    h.machine.kube_follows[i].began = h.mono
+    h.machine.kube_follows[i].held = logs
+    h.machine.kube_follows[i].said = ""
+    h.machine.kube_follows[i].stream = h.child(.Machine, "kube ${h.machine.kube_follows[i].n}", program)
+}
+
+fn end_kube_follow(mut h: daemon.Host, i: u64, code: i64, said: str, removed: bool) {
+    h.reply_line(h.machine.kube_follows[i].who.clone(), kube_end(code, said, removed))
+    drop_kube_follow(mut h, h.machine.kube_follows[i].n)
+}
+
+fn drop_kube_follow(mut h: daemon.Host, n: u64) {
+    for t in ["ksays", "watch", "again", "relist"] { h.cancel(.Machine, "$t $n") }
+    h.machine.kube_follows.retain(|f: KubeFollow| -> bool { f.n != n })
+}
+
+pub fn kube_heard(mut h: daemon.Host, n: u64, move ev: daemon.Ev) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    match move ev {
+        .Bytes { bytes } => {
+            let read = h.machine.kube_follows[i].decoder.decode(bytes.view_of())
+            h.machine.kube_follows[i].text.push(read)
+            if h.machine.kube_follows[i].what == "logs" && !h.machine.kube_follows[i].waiting { h.machine.kube_follows[i].waiting = true; h.after(.Machine, "ksays $n", FOLLOW_BATCH_MS) }
+        }
+        .ErrLine { text } => if h.machine.kube_follows[i].said.len < 65536 { h.machine.kube_follows[i].said.push("$text\n") }
+        .Failed { why } => { h.machine.kube_follows[i].said = why; kubectl_ended(mut h, i, 1) }
+        .Exit { code, signal: _ } => kubectl_ended(mut h, i, code)
+        _ => {}
+    }
+}
+
+/// A log's new text, once its first second is over.
+pub fn kube_says(mut h: daemon.Host, n: u64) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    let up = h.mono - h.machine.kube_follows[i].began
+    if h.machine.kube_follows[i].held && up < HOLD_MS { h.after(.Machine, "ksays $n", HOLD_MS - up); return }
+    h.machine.kube_follows[i].held = false
+    h.machine.kube_follows[i].waiting = false
+    say_log(mut h, i)
+}
+
+fn say_log(mut h: daemon.Host, i: u64) {
+    if h.machine.kube_follows[i].text == "" { return }
+    let f = daemon.Fields.op("kube_text")
+    f.text("text", h.machine.kube_follows[i].text)
+    h.machine.kube_follows[i].text = ""
+    h.reply_line(h.machine.kube_follows[i].who.clone(), f.finish())
+}
+
+fn kubectl_ended(mut h: daemon.Host, i: u64, code: i64) {
+    let n = h.machine.kube_follows[i].n
+    h.machine.kube_follows[i].stream = 0
+    h.machine.kube_follows[i].ended = .Some(code)
+    if h.machine.kube_follows[i].what == "watch" { watch_on(mut h, n); return }
+    if code != 0 && h.machine.kube_follows[i].held && h.machine.kube_follows[i].broken == 0 && !h.machine.kube_follows[i].removed && kube_config_broken(h.machine.kube_follows[i].text) {
+        h.machine.kube_follows[i].broken = 1
+        h.machine.kube_follows[i].text = ""
+        h.after(.Machine, "again $n", BROKEN_AGAIN_MS)
+        return
+    }
+    say_log(mut h, i)
+    if code == 0 || h.machine.kube_follows[i].removed { over(mut h, i, code, h.machine.kube_follows[i].removed); return }
+    let _ = h.job("over $n", .Machine { work: .KubeOver { context: h.machine.kube_follows[i].context.clone(), server: h.machine.kube_follows[i].server.clone(), kube: h.machine.kube.clone() } })
+}
+
+/// How it ended, with whether its context has gone.
+fn over(mut h: daemon.Host, i: u64, code: i64, removed: bool) { end_kube_follow(mut h, i, if removed && code == 0 { 1 } else { code }, "", removed) }
+
+/// What a job found: whether a follow's context has gone since kubectl ended.
+pub fn kube_over(mut h: daemon.Host, n: u64, gone: bool) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    let code = h.machine.kube_follows[i].ended ?? 0
+    if gone || h.machine.kube_follows[i].what == "logs" { over(mut h, i, code, gone); return }
+    watch_again(mut h, i, code)
+}
+
+pub fn kube_again(mut h: daemon.Host, n: u64) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    h.machine.kube_follows[i].ended = .None
+    start_kubectl(mut h, i)
+    if h.machine.kube_follows[i].what == "watch" { h.after(.Machine, "watch $n", WATCH_MS) }
+}
+
+/// Each second of a watch, and as its kubectl ends: what came since is given to a job, which makes rows if it changed any.
+pub fn watch_on(mut h: daemon.Host, n: u64) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    h.cancel(.Machine, "watch $n")
+    if h.machine.kube_follows[i].note != "" { return }
+    if h.mono - h.machine.kube_follows[i].meters_at >= KUBE_REFRESH_S.to_u64() * 1000 {
+        let resource = if h.machine.kube_follows[i].list is .Some(l) { l.page.resource.clone() } else { "" }
+        if resource != "" {
+            h.machine.kube_follows[i].meters_at = h.mono
+            let _ = h.job("meters $n", .Machine { work: .KubeMeters { context: h.machine.kube_follows[i].context.clone(), resource, kube: h.machine.kube.clone() } })
+        }
+    }
+    // (a job has the list: it's looked at again as that ends)
+    let .Some(l) = std.mem.take(mut h.machine.kube_follows[i].list) else { return }
+    let ended = h.machine.kube_follows[i].ended is .Some(_)
+    let meters = std.mem.take(mut h.machine.kube_follows[i].meters)
+    if h.machine.kube_follows[i].text == "" && meters is .None && !ended {
+        h.machine.kube_follows[i].list = .Some(l)
+        h.after(.Machine, "watch $n", WATCH_MS)
+        return
+    }
+    let text = std.mem.take(mut h.machine.kube_follows[i].text)
+    let _ = h.job("rows $n", .Machine { work: .KubeRowsOf { list: l, text, meters, kube: h.machine.kube.clone() } })
+}
+
+/// The events in what came put in the list, and its rows (a line) if that changed them.
+pub fn watched_rows(mut l: KubeWatch, text: str, meters: Option<KubeMeters>, mut k: KubeKept) -> str needs { Runs, daemon.Native } {
+    let changed = meters is .Some(_)
+    if meters is .Some(m) { l.meters = m.clone() }
+    let (events, rest) = watch_events("${l.rest}$text")
+    l.rest = rest
+    l.seen += events.len()
+    for (kind, raw) in events {
+        if !one_of(kind, ["ADDED", "MODIFIED", "DELETED"]) || !raw.starts_with("{") { continue }
+        let o = kube_object(raw)
+        let uid = o.uid()
+        let version = said_raw(o.at("metadata.resourceVersion"))
+        let at = l.objects.find_index(|x: (str, str, str)| -> bool { x.0 == uid })
+        if kind == "DELETED" { if at is .Some(j) { try { let _ = l.objects.remove(j)?; changed = true } catch { _ => {} } }; continue }
+        if at is .Some(j) {
+            if (if version != "" { l.objects[j].1 == version } else { l.objects[j].2 == raw }) { continue }
+            l.objects[j] = (uid, version, raw.clone())
+        } else { l.objects.push((uid, version, raw.clone())) }
+        changed = true
+    }
+    if changed { rows_line(l, "", mut k) } else { "" }
+}
+
+fn rows_line(l: KubeWatch, note: str, mut k: KubeKept) -> str needs { Runs, daemon.Native } {
+    let items = [x.2.clone() for x in l.objects]
+    let m = l.meters.clone()
+    m.now = daemon.now()
+    let columns = kube_columns(mut k, l.context, l.page, items)
+    let f = daemon.Fields.op("kube_rows")
+    f.raw("rows", kube_rows(items, columns, m, l.page.resource == "pods"))
+    f.raw("metrics", meters_json(l.page.resource, m))
+    f.text("note", note)
+    f.finish()
+}
+
+pub fn rows_made(mut h: daemon.Host, n: u64, move list: KubeWatch, line: str) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    if line != "" { h.reply_line(h.machine.kube_follows[i].who.clone(), line) }
+    let seen = list.seen
+    h.machine.kube_follows[i].list = .Some(move list)
+    let .Some(code) = h.machine.kube_follows[i].ended else { h.after(.Machine, "watch $n", WATCH_MS); return }
+    if h.machine.kube_follows[i].text != "" { watch_on(mut h, n); return }
+    if h.machine.kube_follows[i].removed { over(mut h, i, code, true); return }
+    if seen > 0 { h.machine.kube_follows[i].fails = 0; h.machine.kube_follows[i].broken = 0 }
+    if code == 0 { watch_again(mut h, i, 0); return }
+    let _ = h.job("over $n", .Machine { work: .KubeOver { context: h.machine.kube_follows[i].context.clone(), server: h.machine.kube_follows[i].server.clone(), kube: h.machine.kube.clone() } })
+}
+
+/// A watch whose kubectl ended is started again: soon after one that said something, later after one that failed, and after
+/// three of those the list is read every ten seconds instead.
+fn watch_again(mut h: daemon.Host, i: u64, code: i64) {
+    let n = h.machine.kube_follows[i].n
+    let seen: u64 = if h.machine.kube_follows[i].list is .Some(l) { l.seen } else { 0 }
+    let failed = code != 0 && seen == 0
+    if h.machine.kube_follows[i].list is .Some(l) { let fresh = l.clone(); fresh.seen = 0; fresh.rest = ""; h.machine.kube_follows[i].list = .Some(fresh) }
+    if failed && h.machine.kube_follows[i].broken < BROKEN_TRIES && kube_config_broken(h.machine.kube_follows[i].said) {
+        h.machine.kube_follows[i].broken += 1
+        h.after(.Machine, "again $n", BROKEN_AGAIN_MS)
+        return
+    }
+    if failed { h.machine.kube_follows[i].fails += 1 }
+    if h.machine.kube_follows[i].fails >= 3 { read_instead(mut h, n, true); return }
+    h.after(.Machine, "again $n", if failed { 5000 } else { 1000 })
+}
+
+pub fn read_instead(mut h: daemon.Host, n: u64, first: bool = false) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    let .Some(l) = std.mem.take(mut h.machine.kube_follows[i].list) else { return }
+    let why: Option<(i64, str)> = if first { .Some((h.machine.kube_follows[i].ended ?? 0, tidied(h.machine.kube_follows[i].said))) } else { .None }
+    if first { h.machine.kube_follows[i].note = "…" }
+    let _ = h.job("reads $n", .Machine { work: .KubeReads { list: l, note: h.machine.kube_follows[i].note.clone(), why, server: h.machine.kube_follows[i].server.clone(), kube: h.machine.kube.clone() } })
+}
+
+/// A list read whole: its rows' line ("" if it couldn't be), what's said of it, and whether its context has gone.
+pub fn list_read(mut l: KubeWatch, note: str, why: Option<(i64, str)>, server: Option<str>, mut k: KubeKept) -> (str, str, bool) needs { Runs, daemon.Native } {
+    let said = note.clone()
+    if why is .Some(w) {
+        let reason = if w.1 == "" { words.kube.kubectl_exited("${w.0}") } else { std.text.lower(kube_diagnose(w.1, KubeSignin {}).title) }
+        said = words.kube.cant_watch(std.text.lower(l.page.title), reason, "$KUBE_REFRESH_S")
+    }
+    let line: str = ""
+    let read: Option<Vec<str>> = try { .Some(kube_list(mut k, l.context, l.page, "")?) } catch { _ => .None }
+    if read is .Some(items) {
+        l.objects = [(kube_object(x).uid(), "", x.clone()) for x in items]
+        l.meters = kube_meters(mut k, l.context, l.page.resource)
+        line = rows_line(l, said, mut k)
+    }
+    (line, said, kube_gone(kube_contexts(mut k), l.context, server))
+}
+
+pub fn instead_read(mut h: daemon.Host, n: u64, move list: KubeWatch, line: str, note: str, gone: bool) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    if line != "" { h.reply_line(h.machine.kube_follows[i].who.clone(), line) }
+    if gone || h.machine.kube_follows[i].removed { over(mut h, i, 1, true); return }
+    h.machine.kube_follows[i].list = .Some(move list)
+    h.machine.kube_follows[i].note = note.clone()
+    h.after(.Machine, "relist $n", KUBE_REFRESH_S.to_u64() * 1000)
+}
+
+pub fn meters_read(mut h: daemon.Host, n: u64, move m: KubeMeters) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    h.machine.kube_follows[i].meters = .Some(move m)
+    h.machine.kube_follows[i].meters_at = h.mono
+}
+
+/// The kubeconfig looked at each second while something's followed: a job tells whether it says something else now.
+pub fn look_at_kubeconfig(mut h: daemon.Host) {
+    if h.machine.kube_follows.len() == 0 || h.machine.looking { return }
+    h.machine.looking = true
+    let _ = h.job("kubeconfig", .Machine { work: .Kubeconfig { seen: kubeconfig_key(h), kube: h.machine.kube.clone() } })
+}
+
+fn kubeconfig_key(h: daemon.Host) -> str { if h.machine.config_seen == "" { "-" } else { h.machine.config_seen.clone() } }
+
+/// What the kubeconfig says now, if that's not `seen`: its contexts as a kube_contexts line. One being written is waited for,
+/// till it's been the same for a third of a second. `seen` "": whatever it is.
+pub struct KubeconfigSeen { stamp: str = "", line: str = "" }
+
+pub fn kubeconfig_look(seen: str, mut k: KubeKept) -> KubeconfigSeen needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let stamp = kubeconfig_stamp()
+    if stamp == seen { return KubeconfigSeen { stamp } }
+    if seen != "" && seen != "-" {
+        for _ in 0..8 {
+            std.sys.Clock.sleep(std.time.millis(KUBE_SETTLE_MS))
+            let now = kubeconfig_stamp()
+            if now == stamp { break }
+            stamp = now
+        }
+    }
+    let f = daemon.Fields.op("kube_contexts")
+    put_kube_contexts(mut f, mut k)
+    KubeconfigSeen { stamp, line: f.finish() }
+}
+
+/// What the look found. The first only says how it is.
+pub fn kubeconfig_seen(mut h: daemon.Host, s: KubeconfigSeen) {
+    h.machine.looking = false
+    let first = h.machine.config_seen == ""
+    let changed = s.stamp != h.machine.config_seen
+    h.machine.config_seen = s.stamp.clone()
+    if h.machine.kube_follows.len() == 0 { h.machine.config_seen = ""; return }
+    h.after(.Machine, "kubeconfig", KUBECONFIG_MS)
+    if first || !changed { return }
+    for i in 0..h.machine.kube_follows.len() {
+        if h.machine.kube_follows[i].what == "contexts" { h.reply_line(h.machine.kube_follows[i].who.clone(), s.line); continue }
+        if h.machine.kube_follows[i].removed || !kube_gone(h.machine.kube.contexts, h.machine.kube_follows[i].context, h.machine.kube_follows[i].server) { continue }
+        h.machine.kube_follows[i].removed = true
+        if h.machine.kube_follows[i].stream != 0 { h.term(h.machine.kube_follows[i].stream) }
+    }
+}
+
+/// The contexts, for the one that's just asked to follow them.
+pub fn contexts_first(mut h: daemon.Host, n: u64, line: str) {
+    let .Some(i) = kube_follow_at(h, n) else { return }
+    h.reply_line(h.machine.kube_follows[i].who.clone(), line)
+}
+
+pub fn leave_kube_follows(mut h: daemon.Host, conn: u64) {
+    let gone: Vec<(u64, u64)> = [(f.n, f.stream) for f in h.machine.kube_follows if f.who.conn == conn]
+    for g in gone {
+        if g.1 != 0 { h.term(g.1); h.after(.Machine, "kill ${g.1}", FOLLOW_KILL_MS) }
+        drop_kube_follow(mut h, g.0)
+    }
+}

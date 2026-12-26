@@ -1,0 +1,130 @@
+/// MLX's server holds one model at a time. Its gate: requests for the model it has go ahead together, one for another
+/// waits for those to finish, and once one waits, more for the one it has wait behind it. And the requests in flight:
+/// how many tokens each holds, as the server's log says.
+namespace daemon.codex
+
+struct GateWaiting { id: u64, want: str }
+
+pub struct Gate {
+    /// The model it has, "" for none.
+    pub model: str = ""
+    running: Vec<u64> = []
+    waiting: Vec<GateWaiting> = []
+    /// When something was last asked of it, in ms.
+    pub last: u64 = 0
+}
+
+priv fn Gate.open_to(g: Gate, want: str) -> bool {
+    g.running.len() == 0 || g.model == want && !g.waiting.any(|w: GateWaiting| -> bool { w.want != want })
+}
+
+/// A request for a model has come: whether it goes ahead (else `leave` says when).
+pub fn Gate.enter(mut g: Gate, id: u64, want: str) -> bool {
+    if g.waiting.len() > 0 && g.running.len() == 0 || !g.open_to(want) { g.waiting.push(GateWaiting { id, want: want.clone() }); return false }
+    g.model = want.clone()
+    g.running.push(id)
+    true
+}
+
+/// A request's done, or whoever sent it has gone, waiting or not: those that go ahead now.
+pub fn Gate.leave(mut g: Gate, id: u64, now: u64) -> Vec<u64> {
+    if g.running.find_index(|r| r == id) is .Some(at) { let _ = g.running.remove(at) ?? 0; g.last = now }
+    if g.waiting.find_index(|w| w.id == id) is .Some(at) { let _ = g.waiting.remove(at) ?? GateWaiting { id: 0, want: "" } }
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < g.waiting.len() {
+        let want = g.waiting[at].want.clone()
+        // (the first of those waiting for it: its own kind don't hold it back)
+        if g.running.len() == 0 || g.model == want && !g.waiting.any(|w: GateWaiting| -> bool { w.want != want }) {
+            let w = g.waiting.remove(at) ?? return out
+            g.model = want
+            g.running.push(w.id)
+            out.push(w.id)
+        } else { at += 1 }
+    }
+    out
+}
+
+/// Whether the model's to be let go of: nothing asked of it for `after` ms.
+pub fn Gate.unload_if_idle(mut g: Gate, now: u64, after: u64) -> bool {
+    if g.model.len == 0 || g.running.len() > 0 || g.last + after > now { return false }
+    g.model = ""
+    true
+}
+
+// ---- the requests in flight
+
+struct Flying { id: u64, chat: str, tokens: Option<i64> = .None, read: i64 = 0, sure: bool = true, said: str = "" }
+
+/// The oldest first. `chat`: the pid of the chat that sent it, by the path it's sent by (/c/<pid>).
+pub struct Flights { all: Vec<Flying> = [] }
+
+/// One is sent on.
+pub fn Flights.start(mut f: Flights, id: u64, chat: str) {
+    let sure = true
+    // (more than one before the server says what the first holds: the order it says them in may not be theirs)
+    for i in 0..f.all.len() { if f.all[i].said.len == 0 { f.all[i].sure = false; sure = false } }
+    f.all.push(Flying { id, chat: chat.clone(), sure })
+}
+
+pub fn Flights.end(mut f: Flights, id: u64) { if f.all.find_index(|x| x.id == id) is .Some(at) { let _ = f.all.remove(at) ?? return } }
+
+priv fn after_word(line: str, before: str) -> str {
+    let at = (line.find(before) ?? line.len) + before.len
+    if at > line.len { return "" }
+    let end = at
+    while end < line.len && wordy(line.byte(end)) { end += 1 }
+    line[at..end]
+}
+
+/// A line of the server's log.
+pub fn Flights.line(mut f: Flights, line: str) {
+    let id = after_word(line, " request=")
+    if id.len == 0 { return }
+    let known = f.all.find_index(|x| x.said == id)
+    if line.contains("Generation queued: request=") || line.contains("Prefill started: request=") {
+        let n = std.text.parse_i64(after_word(line, " prompt_tokens=")) ?? return
+        if known.is_some() { return }
+        if f.all.find_index(|x| x.said.len == 0) is .Some(at) { f.all[at].said = id.clone(); f.all[at].tokens = .Some(n) }
+        return
+    }
+    let read = if line.contains("Prefill progress: request=") { after_word(line, " tokens=") } else if line.contains("Prefill completed: request=") { after_word(line, " prompt_tokens=") } else { "" }
+    if known is .Some(at) { let n: Option<i64> = try std.text.parse_i64(read); if n is .Some(n) { f.all[at].read = n } }
+}
+
+priv fn Flying.said_as(x: Flying) -> std.json.Value {
+    daemon.js.obj([("prompt_tokens", if x.tokens is .Some(n) { daemon.js.i(n) } else { daemon.js.null() }), ("read", daemon.js.i(x.read)), ("sure", daemon.js.b(x.sure))])
+}
+
+/// A chat's (the last it sent), as /baude/flight says it: an empty object for none.
+pub fn Flights.of(f: Flights, chat: str) -> std.json.Value {
+    let out = nothing()
+    for x in f.all { if x.chat == chat { out = x.said_as() } }
+    out
+}
+
+/// Every chat's, by its pid.
+pub fn Flights.each(f: Flights) -> std.json.Value {
+    let out = nothing()
+    for x in f.all { if x.chat.len > 0 { daemon.js.put(mut out, x.chat, x.said_as()) } }
+    out
+}
+
+/// The path a chat's request is really for, and the chat: /c/<its pid>/v1/... , "" for one that isn't a chat's.
+pub fn gate_path(path: str) -> (str, str) {
+    if path.starts_with("/c/") {
+        let rest = path[3..path.len]
+        let at = rest.find("/") ?? 0
+        if at > 0 && digits(rest[0..at]) { return (rest[0..at].clone(), rest[at..rest.len].clone()) }
+    }
+    ("", path.clone())
+}
+
+/// Whether the server says in its log that it queues a request for this path.
+pub fn generates(path: str) -> bool {
+    let end = path.find("?") ?? path.len
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let route = path[0..end].clone()
+    for g in ["/chat/completions", "/completions", "/responses", "/messages"] { if route.ends_with(g) { return true } }
+    false
+}

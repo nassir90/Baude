@@ -1,0 +1,116 @@
+namespace files_tests
+
+fn dir(names: str) -> str {
+    let o = "{\"op\":\"dir\",\"entries\":["
+    let first = true
+    for n in std.text.split(names, " ") {
+        if !first { o.push(",") }
+        first = false
+        let folder = n.ends_with("/")
+        o.push("{\"name\":\"${if folder { n[0..n.len - 1].clone() } else { n.clone() }}\",\"dir\":${folder}}")
+    }
+    o.push("]}")
+    o
+}
+
+fn opened() -> client.FilesView {
+    let v = client.FilesView {}
+    v.show("h", "c", "/r/sub", false)
+    assert v.asks.len() == 1 && v.root() == ""
+    assert v.took(1, "{\"top\":\"/r\"}", "")
+    assert v.root() == "/r" && v.asks.len() == 2 && v.asks[1].body.contains("list_dir")
+    assert v.took(2, dir("b.txt .git/ sub/ A.md Zed/"), "")
+    v
+}
+
+fn names(v: client.FilesView) -> str { let o = ""; for r in v.rows() { o.push("${r.passing.len()}${r.entry.name} ") }; o }
+
+test "a repository's tree opens at its top, folders first, by name" {
+    let v = opened()
+    assert names(v) == "0sub 0Zed 0A.md 0b.txt "
+    v.press("/r/sub")
+    assert v.asks.len() == 3 && v.took(3, dir("x y/"), "")
+    assert names(v) == "0sub 1y 1x 0Zed 0A.md 0b.txt "
+    let rows = v.rows()
+    assert rows[0].joins && !rows[3].joins && rows[1].passing[0] && rows[2].last && rows[5].last
+    v.press("/r/sub")
+    assert names(v) == "0sub 0Zed 0A.md 0b.txt "
+}
+
+test "shown a path, it opens down to it; one elsewhere is a tree of its own" {
+    let v = opened()
+    v.reveal("/r/sub/y/deep.txt", false)
+    assert v.picked() == "/r/sub/y/deep.txt" && v.asks.len() == 4
+    v.reveal("/other/place/", true)
+    assert v.root() == "/other/place" && v.asks.len() == 5
+}
+
+test "each chat's page is as it was left" {
+    let v = opened()
+    v.press("/r/sub")
+    v.show("h", "d", "/q", false)
+    assert v.root() == ""
+    assert v.took(4, "", "no repository") && v.root() == "/q"
+    v.show("h", "c", "/r/sub", false)
+    assert v.root() == "/r" && v.now.open.len() == 1
+}
+
+test "the gallery's button shows the folder that's on screen, whatever's picked" {
+    let v = opened()
+    v.pick("/r/Zed")
+    v.show_gallery(true)
+    assert v.folder() == "/r"
+    v.show_gallery(true, "/r/Zed")
+    v.up(); v.up()
+    assert v.folder() == "/r"
+    v.show_gallery(false)
+    assert v.gallery() is .None && names(v) == "0sub 0Zed 0A.md 0b.txt "
+}
+
+test "a gallery's rows fill the width, the last left as it is" {
+    let files: Vec<client.GalleryFile> = []
+    for i in 0..5 { files.push(client.GalleryFile { entry: client.FileEntry { path: "/${i}", name: "${i}" }, shape: 1.5, picture: true }) }
+    let rows = client.gallery_rows(files, 400.0)
+    assert rows.len() == 2 && rows[0].tiles.len() == 3 && rows[1].h == client.GALLERY_ROW
+    let w: f32 = 8.0
+    for t in rows[0].tiles { w += t.w }
+    assert (w - 400.0).abs() < 0.1
+}
+
+test "a gallery's rows stay where they are as its pictures' shapes come" {
+    let files: Vec<client.GalleryFile> = []
+    for i in 0..12 { files.push(client.GalleryFile { entry: client.FileEntry { path: "/${i}", name: "${i}" }, shape: client.GALLERY_SHAPE, picture: true }) }
+    let before = client.gallery_rows(files, 500.0)
+    for i in 0..12 { files[i].shape = if i % 3 == 0 { 0.4 } else { 3.0 } }
+    let then = client.gallery_rows(files, 500.0)
+    assert before.len() == then.len()
+    for r in 0..then.len() {
+        assert before[r].h == then[r].h && before[r].tiles.len() == then[r].tiles.len()
+        let w = client.GALLERY_GAP * (then[r].tiles.len() - 1).to_f32()
+        for t in then[r].tiles { w += t.w }
+        assert w < 500.1
+    }
+}
+
+test "a folder that changes is read again, what's there kept till then; another host's as it gets old" {
+    let v = opened()
+    v.ages(5000, .None)
+    v.changed("/r")
+    assert v.asks.len() == 3 && names(v) == "0sub 0Zed 0A.md 0b.txt "
+    // (changed once more while it's being read: read once more)
+    v.changed("/r")
+    assert v.asks.len() == 3
+    assert v.took(3, dir("sub/ c.txt"), "") && names(v) == "0sub 0c.txt " && v.asks.len() == 4
+    let was = v.stamp
+    assert !v.took(4, dir("sub/ c.txt"), "") && v.stamp == was
+    // (one nothing of is shown isn't read)
+    v.changed("/r/sub")
+    assert v.asks.len() == 4
+    v.ages(64999, .Some(60000))
+    assert v.asks.len() == 4
+    v.ages(65000, .Some(60000))
+    assert v.asks.len() == 5
+    // (its host is away: what was shown stays)
+    let _ = v.took(5, "", "No answer")
+    assert names(v) == "0sub 0c.txt " && v.why("/r") == ""
+}

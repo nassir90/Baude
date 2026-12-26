@@ -1,0 +1,315 @@
+/// The line under the box: whether it's working, its host and folder, what runs behind it, what's to be said of its mode, what
+/// it's spent and how full its context is.
+namespace views.composer
+
+/// Rust's small text on a desktop, under the box and over it: the tokens' 12.5 as 12 is to their body's 15.
+const CAPTION: f32 = look.FONT_CAPTION * 0.8
+const STEP_MS: u64 = views.STEP
+/// Nothing said for so long, and nothing of its running: the dots stand still.
+const ACTIVE_MS: u64 = 15000
+
+/// When a working chat's last piece came, and since when its dots go.
+struct Beat { host: str, chat: str, rev: u64, at: u64, since: u64 }
+
+enum Dots { None, Asking, Working(u64), Quiet }
+
+/// The dots of the chat this seat shows, and when they next change.
+fn beat(mut s: views.Model, i: u64) {
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    if line_of(s, s.seats[i].at) is .Some(x) { if x.waiting && !s.areas.composer.unseen { let now = s.now(); s.app.wake_by((now / STEP_MS + 1) * STEP_MS) } }
+    let k = s.areas.composer.beats.find_index(|b| b.host == host && b.chat == chat)
+    if !working(s, s.seats[i].composer) { if k is .Some(n) { let _ = s.areas.composer.beats.try_remove(n) }; return }
+    let rev = said_so_far(s, host, chat)
+    let now = s.now()
+    if k is .Some(n) { if s.areas.composer.beats[n].rev != rev { s.areas.composer.beats[n].rev = rev; s.areas.composer.beats[n].at = now } }
+    else { s.areas.composer.beats.push(Beat { host: host.clone(), chat: chat.clone(), rev, at: now, since: now }) }
+    if s.areas.composer.unseen { return }
+    let b = s.areas.composer.beats[s.areas.composer.beats.find_index(|b| b.host == host && b.chat == chat) ?? 0].clone()
+    // (a shell that moves them by itself is asked only when they stop)
+    if s.look.beats { if now < b.at + ACTIVE_MS { s.app.wake_by(b.at + ACTIVE_MS) }; return }
+    if dots(s, s.seats[i].composer) is .Working(_) { s.app.wake_by(b.since + ((now - b.since) / STEP_MS + 1) * STEP_MS) }
+}
+
+fn dots(s: views.Model, c: Seat) -> Dots {
+    let .Some((h, j)) = chat_at(s, c.host, c.chat) else { return .None }
+    let x = s.app.hosts[h].sessions[j]
+    if x.state is .Waiting { return .Asking }
+    if !(x.state is .Working) { return .None }
+    let now = s.now()
+    for b in s.areas.composer.beats {
+        if b.host != c.host || b.chat != c.chat { continue }
+        if now < b.at + ACTIVE_MS || x.commands.len() > 0 || x.running_tasks.len() > 0 || calling(s, c) { return .Working(if now > b.since { (now - b.since) / STEP_MS % 3 + 1 } else { 1 }) }
+        return .Quiet
+    }
+    .Working(1)
+}
+
+/// Whether a call of its has no answer yet.
+priv fn calling(s: views.Model, c: Seat) -> bool { if s.app.talk_at(c.host, c.chat) is .Some(t) { s.app.talks[t].talk.has_open() } else { false } }
+
+/// What the composer asked to be woken for: the dots go on, and what's typed is saved.
+fn ticked(mut s: views.Model) {
+    if s.areas.composer.due is .Some(d) { if d <= s.now().to_f64() / 1000.0 { save_due(mut s) } else { s.app.wake_by((d * 1000.0).to_u64() + 1) } }
+}
+
+/// How the background's button reads, "" for none: subagents and commands.
+fn behind(s: views.Model, c: Seat) -> str {
+    let .Some((h, j)) = chat_at(s, c.host, c.chat) else { return "" }
+    let (procs, agents) = running(s.app.hosts[h].sessions[j])
+    if procs + agents == 0 { return "" }
+    let out = if procs > 0 { words.status_bar.processes(procs) } else { "" }
+    if agents > 0 { if out != "" { out.push(" · ") }; out.push(words.status_bar.subagents(agents)) }
+    words.status_bar.running(out)
+}
+
+priv fn running(x: wire.Session) -> (u64, u64) {
+    let (procs, agents): (u64, u64) = (0, 0)
+    for c in x.commands { if c.background { procs += 1 } }
+    for id in x.running_tasks { if !x.commands.any(|c| c.id == id) { agents += 1 } }
+    (procs, agents)
+}
+
+/// The side panel's page for what runs: subagents where there are any.
+fn side_of(s: views.Model, at: views.At) -> str {
+    let c = s.seats[s.seat(at)].composer
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { if running(s.app.hosts[h].sessions[j]).1 > 0 { return "subagents" } }
+    "processes"
+}
+
+fn host_name(s: views.Model, c: Seat) -> str {
+    let key = if c.chat == "" { s.app.new_host.clone() } else { c.host.clone() }
+    if key == client.HERE { return words.senders.local() }
+    if s.app.host_at(key) is .Some(h) { client.host_label(s.app.hosts[h]) } else { "" }
+}
+
+/// The chat's folder, or where a new one starts, as people say it.
+fn folder_of(s: views.Model, c: Seat) -> str {
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { return client.pretty_path(s.app.hosts[h].sessions[j].cwd, s.app.hosts[h].home) }
+    let home = if s.app.host_at(s.app.new_host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+    client.pretty_path(if s.app.new_cwd == "" { home } else { s.app.new_cwd }, home)
+}
+
+/// As much of `text` as fits, with … after it.
+pub fn cut_to(l: look.Look, text: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
+    if l.wide(text, size, face) <= w { return text.clone() }
+    let (low, high): (u64, u64) = (0, text.len)
+    while low < high {
+        let mid = text.floor_char_boundary((low + high + 1) / 2)
+        if mid <= low { break }
+        if l.wide(text[0..mid], size, face) + l.wide("…", size, face) <= w { low = mid } else { high = mid - 1 }
+    }
+    if low == 0 { "" } else { "${text[0..low].trim_end()}…" }
+}
+
+/// How wide each part of the line is; one with no width isn't there.
+@derive(Copy)
+struct Foot { gap: f32 = 12.0, dots: f32 = 22.0, host: f32 = 0.0, folder: f32 = 0.0, tasks: f32 = 0.0, notes: f32 = 0.0, price: f32 = 0.0, meter: f32 = 0.0 }
+
+/// A part cut to less than this says nothing: it goes.
+const PART_LEAST: f32 = 34.0
+const NOTES_LEAST: f32 = 90.0
+
+/// The parts with a width, whose gaps are between them.
+priv fn Foot.parts(f: Foot) -> f32 {
+    let n: f32 = 0.0
+    for w in [f.dots, f.host, f.folder, f.tasks, f.notes, f.price, f.meter] { if w > 0.0 { n += 1.0 } }
+    n
+}
+
+fn Foot.wide(f: Foot) -> f32 { f.dots + f.host + f.folder + f.tasks + f.notes + f.price + f.meter + f.gap * std.num.max<f32>(f.parts() - 1.0, 0.0) }
+
+/// What's left of a part that gives up `by`.
+priv fn less(w: f32, by: f32) -> f32 { if by <= 0.0 { w } else if w - by < PART_LEAST { 0.0 } else { w - by } }
+
+/// The line in `room`, given what each part would like. What gives way, in this order: the folder, down to nothing, and what's
+/// said of the mode beside it; the gaps; what runs behind; the host; the dots; what's said. The price goes only where it and
+/// the meter can't both be there, and the meter is always whole, down to a room narrower than itself.
+fn share(room: f32, want: Foot) -> Foot {
+    let f = want
+    f.folder = 0.0
+    f.notes = std.num.min<f32>(want.notes, NOTES_LEAST)
+    f.gap = std.num.clamp<f32>(want.gap - (f.wide() - room) / std.num.max<f32>(f.parts() - 1.0, 1.0), 6.0, want.gap)
+    f.tasks = less(f.tasks, f.wide() - room)
+    f.host = less(f.host, f.wide() - room)
+    if f.wide() > room { f.dots = 0.0 }
+    f.notes = less(f.notes, f.wide() - room)
+    if f.wide() > room { f.price = 0.0 }
+    f.meter = std.num.max<f32>(std.num.min<f32>(f.meter, room), 0.0)
+    // What's over is the folder's and the notes', which have three fifths of it where both are long: they're the news.
+    let over = room - f.wide() + f.notes
+    if f.notes > 0.0 {
+        f.notes = std.num.min<f32>(want.notes, std.num.max<f32>(f.notes, std.num.max<f32>(over * 0.6, over - f.gap - want.folder)))
+        over -= f.notes
+    }
+    let folder = std.num.min<f32>(want.folder, over - f.gap)
+    // (not in the place of another that's gone or cut: it'd come and go as a side bar slides)
+    if f.tasks < want.tasks || f.host < want.host || f.dots < want.dots { return f }
+    if folder >= PART_LEAST || folder > 0.0 && folder == want.folder { f.folder = folder }
+    f
+}
+
+priv fn room_of(l: look.Look, text: str, size: f32, face: u8, more: f32) -> f32 { if text == "" { 0.0 } else { std.f32.ceil(l.wide(text, size, face)) + more } }
+
+/// How tall the line is: a line of words for each thing said of its mode.
+fn status_h(l: look.Look, lines: u64) -> f32 { std.num.max<f32>(STATUS, l.line(CAPTION) * std.num.max<u64>(lines, 1).to_f32()) }
+
+/// A part's button is as tall as the header's, whatever its words are.
+priv fn press_h(l: look.Look) -> f32 { std.num.max<f32>(24.0, l.line(CAPTION)) }
+
+/// What the host's plate says when it's pointed at: where that is, and the subscription the chat runs under.
+priv fn host_tip(s: views.Model, c: Seat) -> str {
+    let key = if c.chat == "" { s.app.new_host.clone() } else { c.host.clone() }
+    let address = if key == client.HERE { "" } else if s.app.host_at(key) is .Some(h) { s.app.hosts[h].address() } else { "" }
+    let out = if address == "" { words.status_bar.host_tip() } else { words.status_bar.host_tip_at(address) }
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { if s.app.hosts[h].sessions[j].account is .Some(a) { out.push("\n${words.subscriptions.account_line(a.name)}") } }
+    out
+}
+
+/// What the background's button says when it's pointed at: each thing that runs, and what a press does.
+priv fn tasks_tip(s: views.Model, c: Seat, said: str) -> str {
+    let out: Vec<str> = [said.clone()]
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) {
+        let x = s.app.hosts[h].sessions[j]
+        for q in x.commands { if q.background { out.push(if q.what == "" { words.task_notes.unnamed() } else { q.what.clone() }) } }
+        for id in x.running_tasks { if !x.commands.any(|q| q.id == id) { out.push(words.task_notes.unnamed()) } }
+    }
+    out.push(words.status_bar.open_panel())
+    std.text.join(out, "\n")
+}
+
+/// `width` is the card's; the line has it all but the two points either side its words stand in from.
+fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
+    let l = drawn_in(s, at)
+    let c = s.seats[s.seat(at)].composer
+    let dim = if l.skin.status == "accent" { l.c.accent_color } else { faded(l, if l.skin.status == "quiet" { 0.25 } else { l.quiet(0.55) }) }
+    let model = views.frame.runs(s, at).model
+    let (h, usage, cost) = {
+        if chat_at(s, c.host, c.chat) is .Some((h, j)) { (Option.Some(h), s.app.hosts[h].sessions[j].context.clone(), spent(s, c.host, c.chat)) }
+        else { (s.app.host_at(s.app.new_host), Option.None<wire.ContextUsage>, Option.None<f64>) }
+    }
+    let listed = if h is .Some(n) { client.model_window(s.app.hosts[n].info, model) } else { 0 }
+    let meter = client.context_meter(usage, model, s.areas.composer.windows, listed)
+    if s.app.talk_at(c.host, c.chat) is .Some(t) { if s.app.talks[t].talk.overfull { meter.fill = 1.0 } }
+    let price = client.cost_text(cost, model)
+    let doing = views.voice.doing(s, at)
+    if doing != "" { price = move doing }
+    let host = host_name(s, c)
+    let folder = folder_of(s, c)
+    // (after three spaces, in what room the folder leaves)
+    let last = if s.app.talk_at(c.host, c.chat) is .Some(i) { s.app.talks[i].talk.last_turn.clone() } else { "" }
+    let path_w = room_of(l, folder, CAPTION, look.SANS, 13.0)
+    let apart = if last == "" { 0.0 } else { l.wide("   ", CAPTION) }
+    let tasks = behind(s, c)
+    let notes = views.frame.mode_lines(s, c.host, c.chat)
+    let small = CAPTION * 0.85
+    let said: f32 = 0.0
+    for n in notes { said = std.num.max<f32>(said, room_of(l, n.0, CAPTION, look.SANS, 1.0)) }
+    let f = share(width - 4.0, Foot {
+        host: room_of(l, host, small, look.MONO, 11.0), folder: path_w + apart + room_of(l, last, CAPTION, look.SANS, 1.0), tasks: room_of(l, tasks, CAPTION * 0.9, look.SANS_BOLD, 13.0), notes: said
+        price: room_of(l, price, CAPTION, look.SANS, 1.0), meter: if meter.bar { std.num.max<f32>(METER, room_of(l, meter.said, small, look.SANS, 12.0)) } else { room_of(l, meter.said, CAPTION, look.SANS, 1.0) }
+    })
+    let line = l.line(CAPTION)
+    let press = press_h(l)
+    let pill = v.style(ui.Style { hover_bg: .Some(faded(l, 0.08)), radius: press / 2.0 })
+    v.row("status", ui.Box { h: .Fixed(status_h(l, notes.len())), align: .Center, pad: ui.Insets.xy(SIDE + 2.0, 0.0) }) { mut v =>
+        // (all three are always laid out, so nothing after them moves)
+        let now = dots(s, c)
+        let lit = match now { .None => 0u64, .Asking => 1, .Working(n) => n, .Quiet => 3 }
+        let asking = now is .Asking
+        if f.dots > 0.0 {
+            v.row("dots", ui.Box { w: .Fixed(f.dots), h: .Fixed(line) }) { mut v =>
+                let on = v.style(ui.Style { color: .Some(if asking { l.c.warning_color } else if now is .Quiet { faded(l, 0.33) } else { dim }), font: l.font(CAPTION) })
+                let steps = s.look.beats && now is .Working(_)
+                let marked = now is .Working(_) && kit.working_mark(l, s.kit, mut v, "mark", 13.0 / l.icons * l.text, s.now())
+                if lit > 0 && !marked { v.text_box("lit", if asking { "●" } else if steps { "•••" } else { "•••"[0..lit * 3] }, .Fixed(f.dots), .Fixed(line), on) }
+                if steps && !marked && s.areas.composer.beats.find(|b| b.host == c.host && b.chat == c.chat) is .Some(b) { views.stepping(mut v, b.since, l.wide("•", CAPTION)) }
+            }
+            if lit > 0 {
+                let what = if asking { words.status_bar.needs_you() } else { words.common.working() }
+                // (a tip before the name: a node is called by the last thing said of it)
+                kit.tip(l, s.kit, mut v, what)
+                v.describe(0u8, what)
+            }
+        }
+        if f.host > 0.0 {
+            if f.dots > 0.0 { v.spacer("g0", .Fixed(f.gap), .Fixed(1.0)) }
+            let plate = v.style(ui.Style { bg: .Some(faded(l, 0.08)), radius: look.RADIUS_STATUS })
+            v.row("host", ui.Box { w: .Fixed(f.host), h: .Fixed(l.line(small)), align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: plate }) { mut v => words_of(l, mut v, "name", cut_to(l, host, small, f.host - 10.0, look.MONO), small, dim, f.host - 10.0, look.MONO) }
+            kit.tip(l, s.kit, mut v, host_tip(s, c))
+        }
+        if f.folder > 0.0 {
+            if f.dots > 0.0 || f.host > 0.0 { v.spacer("g1", .Fixed(f.gap), .Fixed(1.0)) }
+            // (somebody else's chat isn't moved, only looked at)
+            let mine = c.chat == "" || s.app.owned(c.host, c.chat)
+            v.row("folder", ui.Box { w: .Fixed(f.folder), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if mine { pill } else { v.style(ui.Style {}) } }) { mut v =>
+                if mine { v.on_click(.In(at, .Composer(.Folder))) }
+                let path = std.num.min<f32>(f.folder, path_w) - 12.0
+                words_of(l, mut v, "path", cut_to(l, folder, CAPTION, path), CAPTION, dim, path)
+                let left = f.folder - path_w - apart
+                if last != "" && left >= PART_LEAST {
+                    v.spacer("apart", .Fixed(apart), .Fixed(1.0))
+                    words_of(l, mut v, "last", cut_to(l, last, CAPTION, left), CAPTION, dim, left)
+                }
+            }
+            kit.tip(l, s.kit, mut v, if mine { "${folder}\n${words.sidebar.open_folder_tip()}" } else { folder.clone() })
+            v.describe(0u8, "${words.common.folder()} ${folder}")
+        }
+        v.space()
+        // (a gap only where there's something before it, as `share` counts them)
+        let before = f.dots > 0.0 || f.host > 0.0 || f.folder > 0.0
+        if f.tasks > 0.0 {
+            if before { v.spacer("g2", .Fixed(f.gap), .Fixed(1.0)) }
+            before = true
+            v.row("tasks", ui.Box { w: .Fixed(f.tasks), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(faded(l, 0.08)), radius: l.control() }) }) { mut v =>
+                v.on_click(.In(at, .Composer(.Tasks)))
+                words_of(l, mut v, "said", cut_to(l, tasks, CAPTION * 0.9, f.tasks - 12.0, look.SANS_BOLD), CAPTION * 0.9, dim, f.tasks - 12.0, look.SANS_BOLD)
+            }
+            kit.tip(l, s.kit, mut v, tasks_tip(s, c, tasks))
+            v.describe(0u8, tasks)
+        }
+        if f.notes > 0.0 {
+            if before { v.spacer("g3", .Fixed(f.gap), .Fixed(1.0)) }
+            before = true
+            v.col("notes", ui.Box { w: .Fixed(f.notes), justify: .Center }) { mut v =>
+                for n in 0..notes.len() {
+                    words_of(l, mut v, "note${n}", cut_to(l, notes[n].0, CAPTION, f.notes), CAPTION, if notes[n].1 { l.c.error_color } else { dim }, f.notes)
+                    kit.tip(l, s.kit, mut v, notes[n].0)
+                }
+            }
+        }
+        if f.price > 0.0 {
+            if before { v.spacer("g4", .Fixed(f.gap), .Fixed(1.0)) }
+            before = true
+            words_of(l, mut v, "cost", price, CAPTION, dim, f.price)
+            kit.tip(l, s.kit, mut v, words.status_bar.cost_tip())
+        }
+        if before { v.spacer("g5", .Fixed(f.gap), .Fixed(1.0)) }
+        if meter.bar { bar(l, mut v, meter, dim, f.meter) } else { words_of(l, mut v, "meter", cut_to(l, meter.said, CAPTION, f.meter), CAPTION, dim, f.meter) }
+        kit.tip(l, s.kit, mut v, meter.tip)
+        v.describe(0u8, meter.tip)
+    }
+}
+
+pub const METER: f32 = 110.0
+
+/// The context meter: the count in the bar, dark over what's full and light over the rest.
+pub fn bar(l: look.Look, mut v: ui.View<views.Msg>, m: client.ContextMeter, dim: ui.Color, w: f32) {
+    let (h, r): (f32, f32) = (std.num.max<f32>(15.0, l.line(CAPTION * 0.85)), look.RADIUS_CONTEXT_METER)
+    let ground = l.c.view_bg_color
+    let full = match m.fullness() { .Full => l.c.destructive_color, .High => l.c.warning_color, .Fine => look.mix(l.c.accent_bg_color, ui.Color.srgb(0, 0, 0, 1.0), 0.2) }
+    let trough = v.style(ui.Style { bg: .Some(faded(l, 0.1)), radius: r, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(full), radius: r, clip_children: true })
+    let size = CAPTION * 0.85
+    let to = std.f32.round(w * m.fill.to_f32() * 2.0) / 2.0
+    let line = l.line(size)
+    let over = v.style(ui.Style { color: .Some(ground), font: l.font(size), text_align: .Some(.Center) })
+    let under = v.style(ui.Style { color: .Some(dim), font: l.font(size), text_align: .Some(.Center) })
+    v.stack("meter", ui.Box { w: .Fixed(w), h: .Fixed(h), style: trough }) { mut v =>
+        v.col("rest", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center }) { mut v => v.text_box("n", m.said, .Fixed(w), .Fixed(line), under) }
+        if to > 0.0 {
+            v.stack("fill", ui.Box { w: .Fixed(to), h: .Fixed(h), style: fill }) { mut v =>
+                v.col("full", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .Center }) { mut v => v.text_box("n", m.said, .Fixed(w), .Fixed(line), over) }
+            }
+        }
+    }
+}

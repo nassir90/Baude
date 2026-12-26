@@ -1,0 +1,320 @@
+/// pi-claude: stands in for `claude -p --input-format stream-json --output-format stream-json`, running pi (its RPC mode) on
+/// a model on this machine. One thread looks at Baude's lines, pi's and its signals; its model's server is got ready by
+/// another pi-claude (--boot), so nothing waits for that here. pi starts with the first message, and stops with this.
+namespace daemon.codex
+
+const BAUDE: u64 = 1
+const PI: u64 = 2
+const BOOT: u64 = 3
+const SIGNALLED: u64 = 4
+
+/// Between looks at the server's count of a turn's request.
+const FLIGHT_MS: u64 = 500
+/// What pi has to end by itself once its input's closed.
+const LAST_MS: u64 = 3_000
+
+struct PiRun {
+    args: PiArgs
+    chat: PiChat
+    here: Where
+    exe: str
+    baude: daemon.End
+    to: i32
+    pi: daemon.End = daemon.End {}
+    pi_pid: i32 = 0
+    boot: daemon.End = daemon.End {}
+    boot_pid: i32 = 0
+    /// This chat's part of the gate's paths, "" where it doesn't count requests.
+    route: str = ""
+    dir: str = ""
+    /// When the count's looked at next.
+    flight_at: u64 = 0
+}
+
+/// Its main: `--serve` keeps MLX's server, `--boot` gets a model's server ready; else a chat.
+pub fn pi_main(argv: Vec<str>) -> u8 needs { Alone } {
+    let a = pi_args(argv)
+    let here = Where { vars: own_env(), home: std.sys.Env.var("HOME") ?? "" }
+    let exe = daemon.own_exe()
+    let not = pi_misplaced(exe, here, a.serve || !(a.model.starts_with("ollama/") || a.model.starts_with("openai/")))
+    if not.len > 0 { aside("pi-claude: $not"); return 1 }
+    let why = if a.serve { pi_serve(here) } else if a.boot.len > 0 { tell(1, "${daemon.js.line_of(booted_for(here, a.model, a.boot, exe))}\n"); "" } else { pi_chat(here, a, exe, 0, 1) }
+    if why.len > 0 { aside("pi-claude: $why") }
+    if why.len > 0 { 1 } else { 0 }
+}
+
+/// Why this program mayn't run there, "" if it may: one that isn't installed keeps off this user's own pi folder and MLX's
+/// server, so it's given a data folder of its own, and a port where it's to use that server (`mlx`).
+fn pi_misplaced(exe: str, here: Where, mlx: bool) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    let own = daemon.own_home()
+    if own != "" && exe != "" && daemon.under(daemon.real(exe), daemon.real(daemon.join(own, ".local/share/baude/daemon"))) { return "" }
+    let how = "This build isn't installed: it runs only with a data folder (XDG_DATA_HOME) and a port for MLX's server (BAUDE_MLX_PORT) of its own"
+    if here.env("XDG_DATA_HOME") == "" { return "$how. No data folder was given." }
+    if own == "" { return "$how. This user's home folder can't be told." }
+    let dir = daemon.real(here.pi_dir())
+    for h in [own, here.home.clone()] { if h != "" && daemon.under(dir, daemon.real(daemon.join(h, ".local/share/baude"))) { return "$how. $dir is where the installed one's is." } }
+    if mlx && here.mlx_port() == MLX_PORT { return "$how. No port was given, or it's the installed one's." }
+    ""
+}
+
+/// How long a server has to say what it knows of a model, in ms, and Ollama to load one.
+const RESOLVE_MS: u64 = 3_000
+const LOAD_MS: u64 = 600_000
+
+/// The model asked for: one Ollama or another server serves, asked of it now, else one of MLX's.
+priv fn pi_model_of(here: Where, asked: str) -> PiModel needs { Alone } {
+    if daemon.accounts.resolve(here.vars, here.home, asked, RESOLVE_MS) is .Some(r) { return pi_served(r) }
+    mlx_asked(here.mlx(), asked)
+}
+
+/// A served model's server asked again (it may have started, or the model come, since), and Ollama's model loaded: its window
+/// is the one it's loaded with.
+priv fn served_ready(m: PiModel) -> std.json.Value needs { Alone } {
+    if m.error.len > 0 { return daemon.js.obj([("error", daemon.js.s(m.error))]) }
+    let window = m.window
+    if m.kind == .Ollama {
+        let now = daemon.accounts.ollama_loaded(m.url, RESOLVE_MS)
+        if !now.contains(m.repo) {
+            say_aside("loading ${m.repo} in Ollama…")
+            // (a request with no prompt loads it, and says so)
+            match daemon.accounts.ask_json("${m.url}/api/generate", daemon.js.line_of(daemon.js.obj([("model", daemon.js.s(m.repo)), ("stream", daemon.js.b(false))])), "", LOAD_MS) {
+                .Ok(_) => {}
+                .Err(why) => return daemon.js.obj([("error", daemon.js.s("Ollama didn't load ${m.repo}: $why"))])
+            }
+            now = daemon.accounts.ollama_loaded(m.url, RESOLVE_MS)
+        }
+        let n = now.get(m.repo) ?? 0
+        if n > 0 { window = n }
+        if window < SMALL_WINDOW { say_aside("${m.repo} has ${thousands(window)} tokens in Ollama, too few for pi's instructions and tools: give Ollama a longer context length (its Settings, or OLLAMA_CONTEXT_LENGTH) and start it again") }
+    } else if window < SMALL_WINDOW { say_aside("${m.repo} has ${thousands(window)} tokens at ${m.url}, too few for pi's instructions and tools: give it a longer context length") }
+    daemon.js.obj([("route", daemon.js.s("")), ("window", daemon.js.i(window)), ("model", m.said())])
+}
+
+/// Said to whoever's chat it is while they wait.
+priv fn say_aside(text: str) needs { Alone } { tell(1, "${daemon.js.line_of(daemon.js.obj([("said", daemon.js.s(text))]))}\n") }
+
+/// Its model's server got ready for a chat's process: what's said of it, on a line.
+fn booted_for(here: Where, model: str, user: str, exe: str) -> std.json.Value needs { Alone } {
+    let m = pi_model_of(here, model)
+    if m.kind != .Mlx { return served_ready(m) }
+    let why = if m.gone { "${m.value} isn't downloaded here now (its folder's gone, or not mounted)" } else { here.mlx_join(user, exe, true) }
+    if why.len > 0 { return daemon.js.obj([("error", daemon.js.s(why))]) }
+    // (one that counts each chat's requests has an answer here: a keeper from before that hasn't)
+    let got = daemon.fetch(daemon.Request { url: "${here.mlx_url()}/baude/flight?chat=$user", timeout_ms: 2000 })
+    let counts = got.failed.len == 0 && got.status < 400 && daemon.js.message(got.text()) is .Some(_)
+    daemon.js.obj([("route", daemon.js.s(if counts { "/c/$user" } else { "" })), ("window", daemon.js.i(MLX_WINDOW))])
+}
+
+/// A chat, its lines on `from` and what it says on `to`, till Baude closes its input or it's told to stop. Why it couldn't
+/// be, "" once it's over.
+fn pi_chat(here: Where, a: PiArgs, exe: str, from: i32, to: i32) -> str needs { Alone } {
+    let model = pi_model_of(here, a.model)
+    let cwd = here.env("BAUDE_TOOLS_CWD")
+    if cwd.len == 0 { cwd = daemon.real(".") }
+    let chat = PiChat {
+        window: model.window, session: if a.resume.len > 0 { a.resume.clone() } else { new_uuid() }, cwd, mode: pi_mode(a.mode), level: pi_level(model, a.effort),
+        tools: a.tools.clone() ?? "", own_system: a.system.is_some(), keeps: a.keep, relay: here.env("BAUDE_PI_RELAY") == "1", seed: new_uuid(), now: now_ms(), model,
+    }
+    let r = PiRun { args: a.clone(), chat, here: Where { vars: here.vars.clone(), home: here.home.clone() }, exe: exe.clone(), baude: daemon.End { from }, to }
+    let signals = daemon.Native.signals()
+    let buf = Vec.filled<u8>(65536, 0)
+    try {
+        let poll = std.sys.Poll.open()?
+        let asks: u8 = 0
+        daemon.ask(mut poll, signals, SIGNALLED, 1, mut asks)
+        let events: Vec<std.sys.PollEvent> = []
+        loop {
+            r.baude.ask(mut poll, BAUDE, true)
+            r.pi.ask(mut poll, PI, true)
+            r.boot.ask(mut poll, BOOT, true)
+            events.clear()
+            let _ = std.sys.Poll.wait(mut poll, mut events, r.wait_ns())?
+            r.chat.now = now_ms()
+            let stop = false
+            for e in events {
+                match e.token.raw {
+                    BAUDE => { if r.from_baude(mut buf) { stop = true } }
+                    PI => r.from_pi(mut poll, mut buf)
+                    BOOT => r.from_boot(mut poll, mut buf)
+                    _ => { if asked_to_stop(signals, mut buf) { stop = true } }
+                }
+            }
+            if stop { break }
+            r.look()
+        }
+        r.end(mut poll, mut buf)
+        std.sys.Poll.close(mut poll)?
+        ""
+    } catch { e => daemon.os_text(e, "") }
+}
+
+/// Till the count's looked at next: only through a turn that MLX's server is at.
+priv fn PiRun.wait_ns(r: PiRun) -> Option<u64> needs { std.sys.Clock } {
+    if r.route.len == 0 || !r.chat.in_turn() { return .None }
+    let now = now_ms()
+    .Some(if r.flight_at > now { (r.flight_at - now) * 1_000_000 } else { 0 })
+}
+
+/// What came of something, done.
+priv fn PiRun.does(mut r: PiRun, move io: Pio) needs { Alone } {
+    let Pio { pi, out, boot } = move io
+    let said = ""
+    for l in out { said.push(l); if !l.ends_with("\n") { said.push("\n") } }
+    if said.len > 0 { tell(r.to, said) }
+    for l in pi { r.pi.say(if l.ends_with("\n") { l } else { "$l\n" }) }
+    if boot { r.start_boot() }
+}
+
+/// Baude's lines; whether it has closed its end.
+priv fn PiRun.from_baude(mut r: PiRun, mut buf: Vec<u8>) -> bool needs { Alone } {
+    r.baude.take(mut buf)
+    while r.baude.line() is .Some(line) {
+        if line.trim().len == 0 { continue }
+        let io = Pio {}
+        r.chat.heard(line, mut io)
+        r.does(move io)
+    }
+    r.baude.over
+}
+
+priv fn PiRun.from_pi(mut r: PiRun, mut poll: std.sys.Poller, mut buf: Vec<u8>) needs { Alone } {
+    r.pi.take(mut buf)
+    while r.pi.line() is .Some(line) {
+        let io = Pio {}
+        r.chat.record(line, mut io)
+        r.does(move io)
+    }
+    if r.pi.over && r.pi.from >= 0 {
+        r.pi.close(mut poll, PI)
+        let io = Pio {}
+        r.chat.pi_ended(r.here.tilde(daemon.join(r.here.pi_dir(), "logs/pi.log")), mut io)
+        r.does(move io)
+    }
+}
+
+priv fn PiRun.start_boot(mut r: PiRun) needs { Alone } {
+    let argv: Vec<str> = [r.exe.clone(), "pi-claude", "--boot", "${daemon.Native.pid()}", "--model", r.chat.model.value.clone()]
+    let daemon.Begun { pid, end } = try { daemon.begin(argv, r.here.vars, "", .Drop, false, false)? } catch { daemon.NotBegun { why } => { r.not_booted(why); return } }
+    r.boot_pid = pid
+    r.boot = end
+}
+
+priv fn PiRun.not_booted(mut r: PiRun, why: str) needs { Alone } {
+    let io = Pio {}
+    r.chat.not_booted(why, mut io)
+    r.does(move io)
+}
+
+priv fn PiRun.from_boot(mut r: PiRun, mut poll: std.sys.Poller, mut buf: Vec<u8>) needs { Alone } {
+    r.boot.take(mut buf)
+    let line = r.boot.line()
+    while line is .Some(l) {
+        let more = daemon.js.text_in(daemon.js.message(l) ?? nothing(), "said")
+        if more.len == 0 { break }
+        aside(more)
+        line = r.boot.line()
+    }
+    if line is .None && !r.boot.over { return }
+    r.boot.close(mut poll, BOOT)
+    let said = daemon.js.message(line ?? "") ?? daemon.js.obj([("error", daemon.js.s("its model's server couldn't be got ready"))])
+    let why = daemon.js.text_in(said, "error")
+    if why.len > 0 { r.not_booted(why); return }
+    r.route = daemon.js.text_in(said, "route")
+    let window = daemon.js.opt_int(said, "window") ?? r.chat.window
+    if daemon.js.some(said, "model") is .Some(m) { r.chat.model = pi_model_said(m) }
+    let failed = r.start_pi(window)
+    if failed.len > 0 { r.not_booted(failed); return }
+    let io = Pio {}
+    let model = r.chat.model.clone()
+    r.chat.booted(model, window, r.args.resume.len > 0, mut io)
+    r.does(move io)
+}
+
+/// pi started, in a folder of this chat's own. Why it couldn't be, "" when it has been.
+priv fn PiRun.start_pi(mut r: PiRun, window: i64) -> str needs { Alone } {
+    let home = r.here.pi_dir()
+    if daemon.chats.executable(r.here.pi(), "") is .None { return "pi isn't installed (npm install @earendil-works/pi-coding-agent, in $home)" }
+    let node = daemon.chats.executable("node", r.here.env("PATH")) ?? ""
+    for at in [daemon.join(r.here.home, ".local/node/bin/node"), "/opt/homebrew/bin/node"] { if node.len == 0 { node = daemon.chats.executable(at, "") ?? "" } }
+    if node.len == 0 { return "node isn't installed" }
+    // (one that keeps no session has a name of its own, so two at once don't share a folder)
+    r.dir = daemon.join(home, "agents/${pi_folder(r.chat.session)}")
+    // (run on another host as an agent: a copy of the chat's host's sessions, to read from)
+    let sessions = r.here.env("BAUDE_PI_SESSIONS")
+    if sessions.len == 0 { sessions = daemon.join(home, "sessions") }
+    let (provider, config) = pi_provider(r.chat.model, window, r.here.mlx_port(), r.route)
+    let servers = if r.chat.model.tools { pi_servers(r.mcp_config()) } else { [] }
+    if !r.chat.model.tools { aside("${r.chat.model.name} can't call tools: it only talks here") }
+    let p = PiLaunch {
+        pi: daemon.real(r.here.pi()), dir: r.dir.clone(), sessions, session: r.chat.session.clone(), cwd: r.chat.cwd.clone(), provider, model: r.chat.model.clone(),
+        level: r.chat.level.clone(), relay: r.chat.relay, servers,
+    }
+    try {
+        for d in [home.clone(), daemon.join(home, "agents"), r.dir.clone()] { daemon.make_private_dir(d)? }
+        std.sys.Fs.make_dir_all(p.sessions)?
+        std.sys.Fs.make_dir_all(daemon.join(home, "logs"))?
+        for (name, text) in p.files(r.args, window, config) { std.sys.write_text(daemon.join(r.dir, name), text)? }
+    } catch { e => return daemon.os_text(e, "") }
+    let env = env_and(r.here.vars, [("PI_CODING_AGENT_DIR", r.dir.clone()), ("PI_OFFLINE", "1"), ("PI_SKIP_VERSION_CHECK", "1"), ("PI_TELEMETRY", "0")])
+    let argv: Vec<str> = [node]
+    for x in p.argv(r.args) { argv.push(x.clone()) }
+    let daemon.Begun { pid, end } = try { daemon.begin(argv, env, "", .File { path: daemon.join(home, "logs/pi.log") }, true, false)? } catch { daemon.NotBegun { why } => return why }
+    r.pi_pid = pid
+    r.pi = end
+    ""
+}
+
+/// --mcp-config, its JSON or the file it names.
+priv fn PiRun.mcp_config(r: PiRun) -> std.json.Value needs { std.sys.Fs, std.sys.Stdio } {
+    let raw = r.args.mcp.trim()
+    if raw.len == 0 { return nothing() }
+    let text = if raw.starts_with("{") { raw.clone() } else { std.sys.Fs.read_text(raw) ?? "" }
+    if daemon.js.message(text) is .Some(v) { return v }
+    aside("pi-claude: --mcp-config isn't JSON, nor a file of it")
+    nothing()
+}
+
+/// Through a turn, MLX's server's count of its request: said to Baude as it's known, so the bar doesn't stand still through
+/// a long read.
+priv fn PiRun.look(mut r: PiRun) needs { Alone } {
+    if r.route.len == 0 || !r.chat.in_turn() || now_ms() < r.flight_at { return }
+    r.flight_at = now_ms() + FLIGHT_MS
+    let got = daemon.fetch(daemon.Request { url: "${r.here.mlx_url()}/baude/flight?chat=${daemon.Native.pid()}", timeout_ms: FLIGHT_MS })
+    if got.failed.len > 0 { return }
+    let f = daemon.js.message(got.text()) ?? return
+    let tokens = daemon.js.opt_int(f, "prompt_tokens") ?? return
+    let io = Pio {}
+    r.chat.flight(tokens, daemon.js.flag_in(f, "sure"), mut io)
+    r.does(move io)
+}
+
+/// Over: pi's input closed, what it still says read, and it ended if it hasn't in a while; the key it was given gone from
+/// its folder.
+priv fn PiRun.end(mut r: PiRun, mut poll: std.sys.Poller, mut buf: Vec<u8>) needs { Alone } {
+    if r.boot.from >= 0 { let _ = daemon.Native.signal(r.boot_pid, 15); r.boot.close(mut poll, BOOT) }
+    r.baude.closing = true
+    if r.pi_pid > 0 && !r.pi.over {
+        r.pi.closing = true
+        let ends = now_ms() + LAST_MS
+        let killed = false
+        let events: Vec<std.sys.PollEvent> = []
+        while r.pi.from >= 0 {
+            r.pi.ask(mut poll, PI, true)
+            let now = now_ms()
+            if now >= ends { if killed { break }; let _ = daemon.Native.signal(r.pi_pid, 9); killed = true; ends = now + LAST_MS; continue }
+            events.clear()
+            try { let _ = std.sys.Poll.wait(mut poll, mut events, .Some((ends - now) * 1_000_000))? } catch { _ => break }
+            for e in events { if e.token.raw == PI { r.from_pi(mut poll, mut buf) } }
+        }
+    }
+    if r.dir.len > 0 { std.sys.write_text(daemon.join(r.dir, "models.json"), "{}") ?? () }
+}
+
+/// A version 4 UUID.
+pub fn new_uuid() -> str needs { std.sys.Random } {
+    let b = try { std.sys.Random.bytes(16)? } catch { _ => Vec.filled<u8>(16, 0) }
+    b[6] = (b[6] & 15) | 64
+    b[8] = (b[8] & 63) | 128
+    let h = daemon.hex(b.view_of())
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}

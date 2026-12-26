@@ -1,0 +1,176 @@
+/// The tool servers' side of the wire: a channel to a host on this machine's socket (hello, with `as`: a chat's own tools are
+/// judged as the operator that chat belongs to), or to a member of the mesh through it (relay, then hello through the tunnel);
+/// pings while it's kept, lines in and out. Blocking: each call has a task of its own.
+namespace daemon.tools
+
+/// Where a host is: this machine's (no id), or a member of the mesh reached through it.
+pub struct Where { pub host: Option<str> = .None }
+
+/// A time to wait, in nanoseconds.
+pub fn secs(s: f64) -> u64 { (std.num.max(s, 0.0) * 1000000000.0).to_u64() }
+
+pub linear struct Channel {
+    fd: std.os.Fd
+    poll: std.sys.Poller
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    seen: u64 = 0
+    /// Answers made here, read before what comes: a request the schema doesn't have, refused as it went.
+    held: Vec<std.json.Value> = []
+    gone: bool = false
+    /// When the next ping goes; 0 for a channel that isn't kept.
+    ping_at: u64 = 0
+    /// Whether it's given up when its call is cancelled.
+    heeds: bool = false
+}
+
+/// Refuses a socket that isn't this person's alone.
+fn own_socket(path: str) needs { std.sys.Fs, daemon.Native } fails { Fail } {
+    let slash = path.len
+    while slash > 0 && path.byte(slash - 1) != '/' { slash -= 1 }
+    let dir = if slash == 0 { "." } else if slash == 1 { "/" } else { path[0..slash - 1].clone() }
+    let folder = try { std.sys.Fs.stat(dir)? } catch { e => fail Fail { text: daemon.os_text(e, dir) } }
+    let socket = try { std.sys.Fs.stat(path)? } catch { e => fail Fail { text: daemon.os_text(e, path) } }
+    let mine = daemon.Native.uid().to_i64()
+    if !(folder.kind is .Dir) || daemon.Native.owner(daemon.c(dir)) != mine || daemon.Native.owner(daemon.c(path)) != mine || folder.mode & 0o022 != 0 || socket.mode & 0o170000 != 0o140000 {
+        fail Fail { text: "$path isn't this user's own: not connected to" }
+    }
+}
+
+fn connect(path: str) -> Channel needs { std.sys.Fs, daemon.Native, std.sys.Poll, std.sys.Net, std.os.Libc } fails { Fail } {
+    own_socket(path)?
+    let fd = try { std.os.unix_connect(path)? } catch { std.os.Errno { code } => fail Fail { text: "${daemon.why(code)} (os error $code)" } }
+    let poll = try {
+        let p = std.sys.Poll.open()?
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        p
+    } catch { e => { std.sys.Net.close_quiet(move fd); fail Fail { text: daemon.os_text(e, "") } } }
+    Channel { fd, poll }
+}
+
+pub fn Channel.close(move ch: Channel) needs { std.sys.Poll, std.sys.Net } {
+    let Channel { fd, poll, .. } = move ch
+    try { std.sys.Poll.close(mut poll)? } catch { _ => () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Sends a message, the fields given as null that can't be left out: false once the other end's gone.
+pub fn Channel.send(mut ch: Channel, msg: std.json.Value) -> bool needs { std.sys.Net } {
+    let line = msg.encode()
+    if daemon.schema.unnulled(line) is .Some(clean) { line = clean }
+    if daemon.schema.stranger(line) is .Some(bad) {
+        // (one of this end's own requests the schema hasn't: answered here, as if the other end had)
+        let op = daemon.js.text_in(msg, "op")
+        if daemon.js.some(msg, "req").is_some() && (daemon.schema.is_request(op) || !daemon.schema.known(op)) {
+            let req = if daemon.js.some(msg, "req") is .Some(r) { r.to_owned() } else { std.json.Value.Null }
+            ch.held.push(daemon.js.obj([("op", daemon.js.s("error")), ("req", req), ("error", daemon.js.s("invalid data type")), ("detail", daemon.js.s(bad))]))
+            return !ch.gone
+        }
+    }
+    if ch.gone { return false }
+    line.push("\n")
+    try { std.sys.Net.send(ch.fd, line)? } catch { _ => ch.gone = true }
+    !ch.gone
+}
+
+/// The next message, or none at the end: closed, silent for `timeout` (0: however long), or a line that isn't one.
+pub fn Channel.read(mut ch: Channel, c: Call, timeout: u64) -> Option<std.json.Value> needs { Hands } {
+    if ch.held.len() > 0 { return try { .Some(ch.held.remove(0)?) } catch { _ => .None } }
+    let quiet = std.sys.Clock.now()
+    loop {
+        let end = std.bytes.find(ch.got.view_of(), ch.seen, ch.got.len(), b"\n")
+        if end < ch.got.len() {
+            let line = std.text.from_utf8_lossy(ch.got.view_range(0, end))
+            ch.got.consume(end + 1)
+            ch.seen = 0
+            if daemon.trimmed(line) == "" { continue }
+            return daemon.js.message(line)
+        }
+        ch.seen = ch.got.len()
+        let at = std.sys.Clock.now()
+        if timeout > 0 && at - quiet >= timeout { return .None }
+        if ch.heeds && c.stopped() { return .None }
+        if ch.ping_at > 0 && at >= ch.ping_at {
+            let _ = ch.send(daemon.js.obj([("op", daemon.js.s("ping"))]))
+            ch.ping_at = at + secs(daemon.constants.PING_S.to_f64())
+        }
+        // (a fifth of a second at a time: a call that's cancelled, a ping that's due)
+        let wait: u64 = if timeout > 0 { std.num.min<u64>(200000000, quiet + timeout - at) } else { 200000000 }
+        let ready: Vec<std.sys.PollEvent> = []
+        let n = try { std.sys.Poll.wait(mut ch.poll, mut ready, .Some(wait))? } catch { _ => return .None }
+        if n == 0 { continue }
+        let read = try { std.sys.Net.recv_upto(ch.fd, mut ch.got, 262144)? } catch { _ => 0u64 }
+        if read == 0 { return .None }
+        quiet = std.sys.Clock.now()
+    }
+}
+
+/// The next message that isn't a ping.
+pub fn Channel.reply(mut ch: Channel, c: Call, timeout: u64) -> Option<std.json.Value> needs { Hands } {
+    loop {
+        let m = ch.read(c, timeout)?
+        if !is_op(m, "ping") { return .Some(m) }
+    }
+}
+
+/// Pings from now on, so the other end doesn't take its silence for gone.
+pub fn Channel.keep(mut ch: Channel) needs { std.sys.Clock } { ch.ping_at = std.num.max<u64>(std.sys.Clock.now(), 1) }
+
+pub fn is_op(m: std.json.Value, op: str) -> bool { daemon.js.text_in(m, "op") == op }
+
+/// The request a message answers.
+pub fn req_of(m: std.json.Value) -> i64 { daemon.js.opt_int(m, "req") ?? -1 }
+
+/// What an error reply says, as a person reads it: its error and its detail (nothing for any other message).
+pub fn refusal(m: std.json.Value) -> str {
+    if !is_op(m, "error") { return "" }
+    let parts: Vec<str> = []
+    for key in ["error", "detail"] { if text(m, key) is .Some(s) { parts.push(s) } }
+    std.text.join(parts, ": ")
+}
+
+/// Past hello: the channel and what the host says of itself.
+fn hello(move ch: Channel, c: Call, timeout: u64, what: str, here: bool) -> (Channel, std.json.Value) needs { Hands } fails { Fail } {
+    let m: Vec<(str, std.json.Value)> = [("op", daemon.js.s("hello")), ("client", daemon.js.s("tool")), ("version", daemon.js.i(daemon.constants.VERSION))]
+    if here {
+        m.push(("here", daemon.js.b(true)))
+        if c.setup.me is .Some(me) { m.push(("as", daemon.js.s(me))) }
+    }
+    let _ = ch.send(daemon.js.obj(move m))
+    let got = ch.reply(c, timeout)
+    if got is .Some(r) {
+        if is_op(r, "hello") {
+            let info = if daemon.js.some(r, "server") is .Some(s) { s.to_owned() } else { daemon.js.obj([]) }
+            return (ch, info)
+        }
+    }
+    ch.close()
+    let .Some(r) = got else { fail Fail { text: "$what didn't answer" } }
+    let said = refusal(r)
+    fail Fail { text: if said == "" { "$what isn't a Baude host" } else { said } }
+}
+
+/// Who a message is from, on one that goes to another host: a chat, a head's Meta, or an agent outside the apps.
+fn from_fields(c: Call, mut m: Vec<(str, std.json.Value)>) {
+    if c.setup.me is .Some(me) { m.push(("as", daemon.js.s(me))) }
+    if c.setup.meta { m.push(("as_meta", daemon.js.b(true))) }
+    if c.setup.agent is .Some(a) { if c.setup.me.is_none() && !c.setup.meta { m.push(("as_agent", daemon.js.s(a))) } }
+}
+
+/// A channel to a host wherever it is, past hello, and what the host says of itself.
+pub fn reach(c: Call, place: Where) -> (Channel, std.json.Value) needs { Hands } fails { Fail } {
+    let ten = secs(10.0)
+    let ch = connect(c.setup.socket)?
+    let .Some(host) = place.host else { return hello(move ch, c, ten, c.setup.socket, true)? }
+    let m: Vec<(str, std.json.Value)> = [("op", daemon.js.s("relay")), ("to", daemon.js.s(host)), ("req", daemon.js.i(0))]
+    from_fields(c, mut m)
+    let _ = ch.send(daemon.js.obj(move m))
+    let r = ch.reply(c, secs(std.num.max(10.0, daemon.constants.OPEN_S.to_f64() + 5.0)))
+    let there = if r is .Some(got) { is_op(got, "relayed") } else { false }
+    if !there {
+        ch.close()
+        let said = if r is .Some(got) { refusal(got) } else { "" }
+        fail Fail { text: if said == "" { "the host process here didn't answer" } else { said } }
+    }
+    // (it says all its models, half a megabyte of them, over whatever way there is)
+    hello(move ch, c, secs(30.0), host, false)?
+}

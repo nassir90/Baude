@@ -1,0 +1,105 @@
+/// Notifications: a chat opened in this app whose turn ends, or that starts waiting on the person, while they aren't
+/// looking at it. Only chats opened here, not every one of every host: other apps' are theirs to tell. One for each
+/// chat, a newer one in the older's place, taken back once its chat's been seen, in this app or any other.
+namespace client
+
+/// The most characters a notification says.
+const NOTICE_CHARS: u64 = 160
+
+struct Watched { host: str, chat: str, was: Dot, said: str = "", end: str = "", up: bool = false }
+
+pub struct Notices {
+    watched: Vec<Watched> = []
+    /// The `App.listings` last looked at.
+    at: u64 = 0
+    /// Up from an earlier run, their hosts' lists still to come.
+    before: Vec<Item> = []
+}
+
+/// What a notification of a chat is known by.
+pub fn notice_id(host: str, chat: str) -> str { "chat-${host}-${chat}" }
+
+/// Watched from now on, as it is now: nothing's said of how it got here.
+pub fn App.watch(mut a: App, host: str, chat: str) {
+    if chat == "" || a.notices.watched.any(|w| w.chat == chat && w.host == host) { return }
+    // (its host's list still coming: watched once it's there, not taken for idle and then said to wait)
+    let .Some(i) = a.host_at(host) else { return }
+    let .Some(k) = a.hosts[i].sessions.find_index(|s| s.id == chat) else { return }
+    a.notices.watched.push(Watched { host: host.clone(), chat: chat.clone(), was: Dot.of(a.hosts[i].sessions[k], false) })
+}
+
+/// Notifications that were up as the app began: its own from now on.
+fn App.told_before(mut a: App, body: str) { for x in StillUp.read(body).all { if x.host != "" && x.id != "" { a.notices.before.push(Item.of(x.host, x.id)) } } }
+
+/// Those whose host has listed its chats: watched as they are now, or taken back where nothing's left to tell.
+fn App.notices_back(mut a: App) {
+    if a.notices.before.len() == 0 { return }
+    for x in std.mem.replace(mut a.notices.before, []) {
+        let .Some(i) = a.host_at(x.host) else { a.notices.before.push(x.clone()); continue }
+        if !a.hosts[i].listed { a.notices.before.push(x.clone()); continue }
+        a.watch(x.host, x.id)
+        let had = false
+        for w in mut a.notices.watched { if w.chat == x.id && w.host == x.host { w.up = w.was is .Waiting | .Done; had = w.up } }
+        if !had { a.out.push(Out { kind: .Unnotify, data: NoticeGone { id: notice_id(x.host, x.id) }.text() }) }
+    }
+}
+
+/// What a turn ended with, for its notification.
+fn App.notice_end(mut a: App, host: str, c: std.json.Cursor) {
+    let e = wire.TurnEnded.read(c)
+    for w in mut a.notices.watched { if w.chat == e.session && w.host == host { w.end = e.uuid.clone(); w.said = plain_line(e.result, NOTICE_CHARS) } }
+}
+
+/// In front of you on any machine of the mesh, as its hosts say: somebody else looking at it silences nothing of yours.
+pub fn App.in_front(a: App, host: str, chat: str) -> bool {
+    let .Some(i) = a.host_at(host) else { return false }
+    let id = a.hosts[i].id
+    for h in a.hosts { for f in h.info.front { if f.session == chat && f.host == id && !a.is_other(f.operator) { return true } } }
+    false
+}
+
+/// Tells what's happened to the watched chats since this was last called. `open`: the chats shown in this app, watched from
+/// here on. `looking`: those in front of the person now, in a window of the app's that's the one in use. `meta`: Meta's chat.
+pub fn App.tell_notices(mut a: App, open: Vec<Item>, looking: Vec<Item>, meta: str = "") {
+    a.notices_back()
+    for x in open { a.watch(x.host, x.id) }
+    if a.notices.at == a.listings && !a.notices.watched.any(|w| w.up) { return }
+    a.notices.at = a.listings
+    let wanted = a.prefs.flag(.Notify)
+    let watched = std.mem.replace(mut a.notices.watched, [])
+    for w in mut watched {
+        let seen_here = looking.any(|x| x.id == w.chat && x.host == w.host)
+        if w.up && seen_here { a.unnotify(mut w) }
+        let .Some(i) = a.host_at(w.host) else { a.unnotify(mut w); continue }
+        // (away, its chats are as they were last)
+        let .Some(k) = a.hosts[i].sessions.find_index(|s| s.id == w.chat) else { if a.hosts[i].listed { a.unnotify(mut w) }; continue }
+        let s = a.hosts[i].sessions[k].clone()
+        let now = Dot.of(s, false)
+        let was = w.was
+        w.was = now
+        // (at work again, answered, or its end seen: what was said of it is over)
+        if w.up && now != was && !(now is .Waiting | .Done) { a.unnotify(mut w) }
+        if now == was || seen_here || !wanted { continue }
+        let body = if now is .Waiting { if s.asks.len() > 0 { ask_notice(s.asks[0], "Claude") } else { words.asks.waiting() } }
+            else if (now is .Done | .None) && (was is .Working | .Waiting) {
+                let ended = if s.ended is .Some(e) { e.uuid == w.end && w.said != "" } else { false }
+                if ended { w.said.clone() } else { words.meta.finished() }
+            } else { continue }
+        // (in front of the person on another machine: they see it)
+        if a.in_front(w.host, w.chat) { continue }
+        let title = if meta != "" && w.chat == meta { "Meta" } else if s.bot is .Some(b) { b.name.clone() } else { s.title.clone() }
+        if title.trim() == "" { title = words.sidebar.new_session() }
+        w.up = true
+        a.out.push(Out { kind: .Notify, data: Notice { id: notice_id(w.host, w.chat), title, body: one_line(body, NOTICE_CHARS), way: a.way_of(i), open: UpOne { host: w.host.clone(), id: w.chat.clone() }, button: words.common.open() }.text() })
+    }
+    a.notices.watched = move watched
+}
+
+/// What its host is reached by now.
+fn App.way_of(a: App, i: u64) -> str { if a.hosts[i].on is .Some(w) { a.hosts[i].ways[w].key.clone() } else { "" } }
+
+fn App.unnotify(mut a: App, mut w: Watched) {
+    if !w.up { return }
+    w.up = false
+    a.out.push(Out { kind: .Unnotify, data: NoticeGone { id: notice_id(w.host, w.chat) }.text() })
+}

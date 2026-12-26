@@ -1,0 +1,101 @@
+namespace record_tests
+
+fn page(name: str, text: str) -> record.Page { record.Page { name: name.clone(), text: text.clone() } }
+fn store(raw: str) -> record.Store { record.Store.read(raw) ?? record.Store { host: "refused" } }
+fn rows(n: record.Notebook, open: Vec<str>) -> str { std.text.join(["${r.page}${if r.empty { "?" } else { "" }}" for r in n.rows(open)], ", ") }
+
+const OLD: str = r##"{"records": [{"id": "a1", "name": "Plans", "pages": {"Home": "hi [[Ideas]] and [[ideas|them]] \"x\"\n", "Ideas": "x", "Gone": null},
+  "messages": [{"role": "user", "text": "q", "odd": [1, {"b": null}]}], "created": 1790000000.123456, "folders": ["/w"]}],
+  "meta": {"messages": [1]}, "markup": "all", "chats": [{"path": "/t/a.jsonl", "title": "A", "cwd": "/w"}], "later": 5}"##
+
+test "keeps what it doesn't know, and says the same again" {
+    let s = store(OLD)
+    assert s.markup == "all" && s.chats[0].title == "A" && !s.full_width && s.reading.path == ""
+    let once = s.written()
+    let back = store(once)
+    assert back.written() == once
+    let c = std.json.Cursor.new(once)
+    assert once.contains("\"meta\":{\"messages\": [1]}") && once.contains("\"later\":5") && once.contains("\"folders\":[\"/w\"]")
+    assert once.contains("\"created\":1790000000.123456") && once.contains("{\"role\": \"user\", \"text\": \"q\", \"odd\": [1, {\"b\": null}]}")
+    assert client.text_at(c, "notes") == "markdown"
+    assert back.notebooks[0].text("Home") == "hi [[Ideas]] and [[ideas|them]] \"x\"\n" && back.notebooks[0].has("Gone")
+}
+
+test "a file that isn't Record's is refused, and none is a new person's" {
+    assert record.Store.read("{\"records\": [") is .None
+    assert record.Store.read("[]") is .None
+    assert store("").full_width && !store("{\"records\":[]}").full_width
+}
+
+test "a glossary from before there were pages is Home, its chat the one read" {
+    let s = store(r##"{"records": [{"id": "a", "name": "S", "chat": {"path": "/c.jsonl", "title": "J", "cwd": "/r"},
+        "glossary": [{"term": "function", "meaning": "a recipe"}, {"term": "JSON", "meaning": ""}]}]}"##)
+    assert s.notebooks[0].text("Home") == "- **function**: a recipe\n\n## To learn\n- JSON"
+    assert s.chats[0].path == "/c.jsonl" && s.reading.title == "J"
+}
+
+test "a page renamed takes those under it and every link along" {
+    let n = record.Notebook { name: "N", pages: [page("Home", "[[Ideas]] [[ideas|them]] [[Ideas:Old]] [[Other]]"), page("Ideas", "[[+Old]] [[+Old|o]]"), page("Ideas:Old", ""), page("Other", "x")], open: ["Ideas:Old"], page: "Ideas" }
+    match n.rename("Ideas", "Plans/New") {
+        .Ok(m) => assert m.len() == 2
+        .Err(why) => assert why == ""
+    }
+    assert n.text("Home") == "[[Plans:New]] [[Plans:New|them]] [[Plans:New:Old]] [[Other]]"
+    assert n.text("Plans:New") == "[[+Old]] [[+Old|o]]"
+    assert n.page == "Plans:New" && n.open[0] == "Plans:New:Old"
+    assert n.rename("Other", "Home") is .Err(_)
+    assert n.rename("Home", "Other") is .Err(_)
+    assert n.rename("Other", "  ") is .Ok(_)
+    assert n.has("Other")
+}
+
+test "the left list: Home first, those under a page after it, linked and open ones too" {
+    let n = record.Notebook { name: "N", pages: [page("Home", "[[Work:Plans]] [[not yet]] [[@Rain]]"), page("Zebra", "z"), page("Work:Plans:Doors", "d"), page("apple", "a"), page("Left", " ")] }
+    assert rows(n, []) == "Home, apple, not yet?, Work?, Work:Plans?, Work:Plans:Doors, Zebra"
+    assert rows(n, ["Left"]) == "Home, apple, Left?, not yet?, Work?, Work:Plans?, Work:Plans:Doors, Zebra"
+    assert n.sweep([]) && !n.has("Left") && n.has("Home")
+    assert !n.sweep([])
+}
+
+test "where pages' files go" {
+    let a = record.Notebook { id: "1", name: "A/B", pages: [page("Home", ""), page("Work", "x"), page("Work:Plans", ""), page("work", "y")] }
+    let b = record.Notebook { id: "2", name: "a-b", pages: [page("Home", "")] }
+    let all = record.places([move a, move b])
+    assert std.text.join([p.path.clone() for p in all], " ") == "A-B (1)/Home.md A-B (1)/Work.md A-B (1)/Work/Plans.md A-B (1)/work (2).md a-b (2)/Home.md"
+    assert record.file_part(" .. ") == "Untitled"
+}
+
+test "to learn" {
+    assert record.to_learn("", "bearing") == "## To learn\n- bearing\n"
+    assert record.to_learn("Hi\n", "bearing") == "Hi\n\n## To learn\n- bearing\n"
+    assert record.to_learn("## to learn\n- a\n\n# Next\nx", "b") == "## to learn\n- a\n- b\n\n# Next\nx"
+}
+
+test "a new notebook" {
+    let s = store("")
+    s.add("aaaaaaaaaaaa", s.free_name("Shop"), 5.0)
+    s.add("bbbbbbbbbbbb", s.free_name("shop"), 6.0)
+    assert s.notebooks[0].name == "shop 2" && s.notebooks[0].is_blank()
+    s.notebooks[0].write("Home", "x")
+    assert !s.notebooks[0].is_blank()
+    assert store(s.written()).notebooks[1].fresh
+}
+
+test "a zip has the pages with words, and the old conversation" {
+    let s = store("{\"records\":[{\"id\":\"a\",\"name\":\"Plans\",\"pages\":{\"Home\":\"hello\",\"Ideas:Later\":\"  \"},\"messages\":[{\"role\":\"user\",\"text\":\"q\",\"quote\":\"a\\nb\"}]}]}")
+    let files = record.zip_entries(s.notebooks)
+    let names = [f.0.clone() for f in files]
+    assert std.text.join(names, " ") == "notes/Plans/Home.md conversations/Plans.md"
+    assert files[1].1 == "**You:**\n\n> a\n> b\n\nq"
+    let z = record.zipped(files)
+    assert z[0] == 80 && z[1] == 75 && z[z.len() - 22] == 80 && z[z.len() - 12] == 2
+}
+
+test "a zip has the chats its notes name, and the glossary, when they're asked for" {
+    let s = store("{\"records\":[{\"id\":\"a\",\"name\":\"Plans\",\"pages\":{\"Home\":\"see [“x”](baude-chat:ab%2D12?message=&length=1#:~:text=x), *From [A](chat:cd-34)*, @{Mend the clock}, @lamp.py and me@home\"}}]}")
+    let (cited, named) = s.notebooks[0].chats_named()
+    assert cited.contains("ab-12") && cited.contains("cd-34") && named.contains("Mend the clock") && named.contains("lamp.py") && !named.contains("home")
+    let files = record.zip_entries(s.notebooks, [record.Extra { book: "a", glossary: true, name: "", text: "- x" }, record.Extra { book: "a", glossary: false, name: "Clock (ab-12)", text: "# Clock" }])
+    let names = [f.0.clone() for f in files]
+    assert std.text.join(names, " ") == "notes/Plans/Home.md glossary/Plans.md chats/Plans/Clock (ab-12).md"
+}

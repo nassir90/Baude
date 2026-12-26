@@ -1,0 +1,1060 @@
+/// Baude on a Mac and on Linux: its windows, and between them and the app everything only the system can do.
+///
+/// The loop is Blood's `Runner.next` taken apart (`turn`), so it's known which window a message is for, and each window is drawn here (`paint`), twice when
+/// something moved, so no frame shows a chat short of its end. Nothing is waited for: native/ does it elsewhere and says so.
+namespace desktop
+
+extern service Native {
+    fn getuid() -> u32 = "getuid";
+    fn getpid() -> i32 = "getpid";
+    fn begin() -> u32 = "native_begin";
+    fn is_linux() -> u32 = "native_is_linux";
+    fn scene(window: u32, list: [u8]) = "native_scene";
+    fn scene_drawn(window: u32, mut out: [u64]) -> u64 = "native_scene_drawn";
+    fn system_faces(mut out: [u8]) -> u64 = "native_system_faces";
+    fn focus(window: u32, on: u32) = "native_focus";
+    fn is_record() -> u32 = "native_is_record";
+    fn is_emission() -> u32 = "native_is_emission";
+    fn is_multiplex() -> u32 = "native_is_multiplex";
+    fn end() = "native_end";
+    fn window(shell: u64, n: u32) = "native_window";
+    fn place(n: u32, x: i32, y: i32, w: i32, h: i32, full: u32) = "native_place";
+    fn ask(window: u32, what: u32, key: [u8], data: [u8]) = "native_ask";
+    fn peek(mut head: [u64]) -> u32 = "native_peek";
+    fn take(mut out: [u8]) = "native_take";
+    fn pretend(window: u32, op: [u8], json: [u8]) = "native_pretend";
+    fn set_clip(text: [u8]) = "native_set_clip";
+    fn clip(mut out: [u8]) -> u64 = "native_clip";
+    fn note(text: [u8]) = "native_note";
+    fn on_screen(text: [u8]) = "native_on_screen";
+    fn menus(json: [u8]) = "native_menus";
+    fn sleep(ms: u64, still: u32) = "native_sleep";
+    fn turns() -> u64 = "native_turns";
+    fn longest(work: u32) -> u64 = "native_longest";
+    fn pressed(set: u64) -> u64 = "native_pressed";
+    fn used(set: u64) -> u64 = "native_used";
+    fn quitting() -> u32 = "native_quitting";
+    fn quit_emissions(run: [u8]) = "native_quit_emissions";
+    fn quit_listens(run: [u8]) = "native_quit_listens";
+    fn home_listens(run: [u8]) = "native_home_listens";
+    fn link_listens(run: [u8]) = "native_link_listens";
+    fn link_answer(call: u64, line: [u8]) = "native_link_answer";
+    fn hand_over(run: [u8], line: [u8]) -> u32 = "native_hand_over";
+    fn logo(colour: [u8]) = "native_logo";
+    fn launchers(on: u32, mut out: [u8]) -> u64 = "native_launchers";
+    fn drawn(window: u32, w: u32, h: u32) = "native_drawn";
+    fn sizes(which: u32) -> u64 = "native_sizes";
+    fn strip(mut out: [i32]) -> u32 = "native_strip";
+    fn strip_free(yes: u32) = "native_strip_free";
+    fn places(window: u32, n: [i32]) = "native_places";
+    fn typing(window: u32, n: [u64], text: [u8]) = "native_typing";
+    fn shot(window: u32, key: [u8], path: [u8], pixels: [u8], w: u32, h: u32) = "native_shot";
+    fn faces(family: [u8], mut out: [u8]) -> u64 = "native_faces";
+    fn file(name: [u8], mut out: [u8]) -> u64 = "native_file";
+    fn came_with(name: [u8], mut out: [u8]) -> u64 = "native_came_with";
+    fn keep(name: [u8], bytes: [u8]) = "native_keep";
+    fn theme_faces(said: [u8], mut out: [u8]) -> u64 = "native_theme_faces";
+}
+
+@derive(Copy, Eq, Show)
+pub struct Win { pub n: u32 }
+
+/// One of the app's windows as the Mac has it.
+struct Room {
+    n: u32
+    /// Out of sight till it's where it was left and has been drawn; and again when the last one's closed.
+    shown: bool = false
+    placed: bool = false
+    fresh: bool = true
+    title: str = "Baude"
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    full: bool = false
+    zoomed: bool = false
+    scale: f32 = 1.0
+    /// What native/ last heard of its web pages' places.
+    places: Vec<i32> = []
+    /// A chat's browser, out of the side panel.
+    browser: bool = false
+    /// When the theme's scene wants its next picture, by the clock of frames; 0: not by itself.
+    scene: u64 = 0
+    /// What moves in it by itself, and whether it's in sight.
+    beats: views.Beats = views.Beats {}
+    seen: bool = true
+    /// Its number as images are kept by.
+    drawn: u64 = 0
+}
+
+struct State {
+    model: views.Model
+    rooms: Vec<Room> = []
+    /// Where the browser's own window was last left: the next one's there.
+    browser: Option<Room> = .None
+    path: str
+    /// What's on screen, as the shell last heard it.
+    on_screen: str = ""
+    headless: bool
+    quiet: bool
+    linux: bool = false
+    /// Settings' look: the system's own, unless one is picked.
+    follows: bool = true
+    dark: bool = true
+    still: bool = false
+    /// When it started, ms.
+    began: u64 = 0
+    scale: f32 = 1.0
+    code: str = "JetBrains Mono"
+    /// The theme whose fonts are on, and what they're called: a line each, what it's for and its six faces.
+    theme: str = ""
+    theme_faces: str = ""
+    quit: bool = false
+    /// The windows changed, or where they are: to be written down.
+    moved: bool = false
+    /// When something was drawn that hasn't been looked at for what's kept, 0 for nothing.
+    drawn: u64 = 0
+    kept: str = ""
+    /// When a motion was last given a frame, where no screen does it.
+    ticked: u64 = 0
+    /// To be drawn again though nothing was said to them.
+    stale: bool = false
+    fonts: bool = false
+    /// Pictures asked for: of which window (0 the one in front), who asked, and where to.
+    shots: Vec<(u32, str, str)> = []
+    /// What the shell found misspelt in the box that has the keys, for that box to hear as it hears what's typed (Linux; the Mac types it itself).
+    spelt: Vec<(u32, str)> = []
+    testing: bool = false
+    /// Where a test wants a web page shown.
+    page: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// What a test asked for itself was answered.
+    told: Vec<str> = []
+    /// A test's pipe of verbs.
+    verbs: i32 = -1
+    /// What moves by itself was drawn again.
+    beaten: bool = false
+}
+
+const BROUGHT: u32 = 0xffffffff
+const WINDOWS: str = "windows.json"
+/// What windows are opened with again is written down this long after they changed.
+const KEEP_MS: u64 = 1500
+const WIDE: f32 = 1100.0
+const TALL: f32 = 760.0
+/// Record's.
+/// One page's window.
+const ALONE_WIDE: i32 = 1180
+const OWN_WIDE: i32 = 1280
+const OWN_TALL: i32 = 900
+const ALONE_TALL: i32 = 820
+const RECORD_WIDE: f32 = 1320.0
+const RECORD_TALL: f32 = 860.0
+/// Multiplex's.
+/// Started for a terminal that never came, it goes.
+const EMPTY_MS: u64 = 60000
+const TERM_WIDE: f32 = 900.0
+const TERM_TALL: f32 = 580.0
+
+/// Where the host on this computer listens, as Baude's own apps work it out.
+priv fn socket_path() -> str needs { std.sys.Env, Native } {
+    let own = std.sys.Env.var("BAUDE_RUNTIME_DIR") ?? ""
+    if own != "" { return "${own}/host.sock" }
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if run != "" { return "${run}/baude/host.sock" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let state = std.sys.Env.var("XDG_STATE_HOME") ?? "${home}/.local/state"
+    let path = "${state}/baude/run/host.sock"
+    // A socket's path has to be short; past that it's in /tmp, by user id.
+    if path.len + 5 <= 100 { path } else { "/tmp/baude-${Native.getuid()}/host.sock" }
+}
+
+/// The folder it's in: `emission`, with the browsers' own, is beside it.
+priv fn run_of(path: str) -> str { path.strip_suffix("/host.sock") ?? path.clone() }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000).to_u64() }
+
+priv fn seed() -> u64 needs { std.sys.Random, std.sys.Clock } {
+    let b = try { std.sys.Random.bytes(8)? } catch { _ => [] }
+    if b.len() == 8 { std.bytes.load_u64_le(b.view_of(), 0) } else { std.sys.Clock.now() }
+}
+
+fn bytes(s: str) -> Vec<u8> { let out: Vec<u8> = []; out.push_bytes(std.bytes.of_str(s).view_of()); move out }
+
+/// A small file of the app's own, or with a + before its name one that came with it.
+priv fn file(name: str) -> Vec<u8> needs { Native } {
+    let key = bytes(name)
+    let out: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = Native.file(key.view_of(), mut out.view_of_mut())
+    if n > out.len() { out = Vec.filled<u8>(n, 0); let _ = Native.file(key.view_of(), mut out.view_of_mut()) }
+    out.truncate(n)
+    move out
+}
+
+/// What's on screen now, for what's told of a crash.
+priv fn shown(mut s: State) needs { Native } {
+    let now = s.model.on_screen()
+    if now != s.on_screen { Native.on_screen(std.bytes.of_str(now).view_of()); s.on_screen = move now }
+}
+
+priv fn said(f: |mut [u8]| -> u64) -> str {
+    let out: Vec<u8> = Vec.filled<u8>(4096, 0)
+    let n = f(mut out.view_of_mut())
+    std.text.from_utf8_lossy(out.view_of()[0..std.num.min<u64>(n, out.len())])
+}
+
+fn clip() -> str needs { Native } {
+    let out: Vec<u8> = Vec.filled<u8>(65536, 0)
+    let n = Native.clip(mut out.view_of_mut())
+    std.text.from_utf8_lossy(out.view_of()[0..n])
+}
+fn set_clip(text: str) needs { Native } { Native.set_clip(std.bytes.of_str(text).view_of()) }
+
+// ---- What native/ says, and what the app asks of it
+
+priv fn State.room(s: State, n: u32) -> Option<u64> { s.rooms.find_index(|r| r.n == n) }
+
+/// Hands the app what's come, for as long as a frame can spare; the rest next turn. True when anything did.
+priv fn hear(mut s: State, mut buf: Vec<u8>) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+    let until = std.sys.Clock.now() + 5000000
+    let head: [u64; 4] = [0, 0, 0, 0]
+    let any = false
+    while Native.peek(mut head) != 0 {
+        let (what, window, split, len) = (head[0].to_u32(), head[1].to_u32(), head[2], head[3])
+        if len > buf.len() { buf = Vec.filled<u8>(len * 5 / 4, 0) }
+        Native.take(mut buf.view_of_mut())
+        if what == 12 { s.model.kit.pictures.frame(buf.view_of()[0..len]); any = true; continue }
+        if split == 4 && buf[0] == 116 && buf[1] == 101 && buf[2] == 115 && buf[3] == 116 {
+            s.told.push("${if what == 9 { "refused " } else { "" }}${std.text.from_utf8_lossy(buf.view_of()[4..len])}")
+            any = true
+            continue
+        }
+        if what == 10 && s.testing { s.told.push("${std.text.from_utf8_lossy(buf.view_of()[0..split])} ${std.text.from_utf8_lossy(buf.view_of()[split..len])}") }
+        if what != 10 || !own(mut s, window, buf.view_of()[0..split], buf.view_of()[split..len]) {
+            if views.told(mut s.model, what, split.to_u32(), buf.view_of()[0..len]) { any = true }
+        } else { any = true }
+        if std.sys.Clock.now() > until { break }
+    }
+    // (a big message's room is let go of after it)
+    if buf.len() > 4194304 { buf = Vec.filled<u8>(65536, 0) }
+    any
+}
+
+/// What's said of the windows themselves. False for what the app's to hear too.
+priv fn own(mut s: State, window: u32, op: [u8], body: [u8]) -> bool needs { std.sys.Fs } {
+    let o = std.text.from_utf8_lossy(op)
+    if o == "frame" {
+        let .Some(i) = s.room(window) else { return true }
+        let c = std.json.Cursor.new(body)
+        s.rooms[i].full = client.flag_at(c, "full")
+        s.rooms[i].zoomed = client.flag_at(c, "zoomed")
+        // (while it fills the screen, what's kept is where it goes back to)
+        if !s.rooms[i].full && !s.rooms[i].zoomed {
+            s.rooms[i].x = client.num_at(c, "x").to_i32()
+            s.rooms[i].y = client.num_at(c, "y").to_i32()
+            s.rooms[i].w = client.num_at(c, "w").to_i32()
+            s.rooms[i].h = client.num_at(c, "h").to_i32()
+        }
+        s.moved = true
+        return true
+    }
+    // A Bot's tools ask something of a terminal here.
+    if o == "link" {
+        let c = std.json.Cursor.new(body)
+        views.terminal.asked(mut s.model, client.size_at(c, "n"), client.text_at(c, "line"), |path| try { std.sys.Fs.stat(path)?.kind is .Dir } catch { _ => false })
+        s.stale = true
+        return true
+    }
+    if o == "spelt" { s.spelt.push((window, client.text_at(std.json.Cursor.new(body), "text"))); return true }
+    // (the desktop's own font is another: Linux)
+    if o == "fonts" { s.fonts = true; return true }
+    if o == "zone" { s.model.app.zone = client.Zone.read(std.text.from_utf8_lossy(body)); s.stale = true; return true }
+    // (what the app does of it is the views' own)
+    if o == "seen" && s.room(window) is .Some(i) { s.rooms[i].seen = client.flag_at(std.json.Cursor.new(body), "on"); s.stale = true }
+    if o == "looked" {
+        s.model.looked_at(window, client.flag_at(std.json.Cursor.new(body), "on"))
+        s.stale = true
+        return true
+    }
+    if o == "go" {
+        let c = std.json.Cursor.new(body)
+        s.model.swiped(window, client.text_at(c, "way") == "forward", client.num_at(c, "x").to_f32(), client.num_at(c, "y").to_f32())
+        s.stale = true
+        return true
+    }
+    // A notification pressed.
+    if o == "opened" {
+        let c = std.json.Cursor.new(body)
+        let id = client.text_at(c, "id")
+        if id != "" { s.model.open_from(window, client.text_at(c, "area"), client.text_at(c, "host"), id) }
+    }
+    if o == "looks" {
+        let c = std.json.Cursor.new(body)
+        if s.follows { s.dark = client.flag_at(c, "dark"); s.model.set_dark(s.dark) }
+        s.still = client.flag_at(c, "still")
+        if s.model.look.still != s.still { s.model.repaint(look.Look { still: s.still, ..s.model.look.clone() }) }
+        return false
+    }
+    // The last window was closed and is out of sight: it's back.
+    if o == "reopen" || o == "opened" { for i in 0..s.rooms.len() { s.rooms[i].shown = true } }
+    o == "reopen"
+}
+
+/// Carries out what the app asked for.
+priv fn carry(mut s: State) needs { Native } {
+    while s.model.app.out.len() > 0 {
+        for o in move std.mem.replace(mut s.model.app.out, []) {
+            match o.kind {
+                .Open => ask(0, 100, o.host, if o.data == "" { s.path.clone() } else { "${s.path}\n${o.data}" })
+                .Close => ask(0, 101, o.host, o.data)
+                .Send => ask(0, 102, o.host, o.data)
+                .Me | .SignIn | .SignOut => {}
+                .Quit => {
+                    if o.data == "all" { Native.quit_emissions(std.bytes.of_str(run_of(s.path)).view_of()) }
+                    s.quit = true
+                }
+                .Look => look_at(mut s, o.host, o.data)
+                .Window => ask(window_in(o.data), 17, o.host, "{\"front\":true}")
+                .Shot => s.shots.push((window_in(o.data), o.host.clone(), client.text_at(std.json.Cursor.new(std.bytes.of_str(o.data).view_of()), "path")))
+                .Font => {
+                    let c = std.json.Cursor.new(std.bytes.of_str(o.data).view_of())
+                    let family = client.text_at(c, "family")
+                    if family != "" && family != s.code { s.code = move family; s.fonts = true }
+                    let theme = client.text_at(c, "id")
+                    if theme != s.theme {
+                        s.theme_faces = if theme == "" { "" } else { said(|out| Native.theme_faces(std.bytes.of_str(o.data).view_of(), mut out)) }
+                        s.theme = move theme
+                        s.fonts = true
+                    }
+                    ask(0, 20, o.host, "")
+                }
+                _ => ask(0, o.kind.at().to_u32(), o.host, o.data)
+            }
+        }
+        views.settle(mut s.model)
+    }
+}
+
+/// A test asks for one of these itself, by its name.
+priv fn State.called(mut s: State, what: str, data: str) {
+    for d in [
+        client.Do.Url, .Copy, .Paste, .Pick, .Save, .Read, .Keep, .Kept, .Notify, .Unnotify, .Run, .Reveal, .Badge, .Mic, .Play, .Window, .Web, .Look, .Clip, .Shot, .Font, .Notes, .Speech, .Saved, .Update
+    ] { if "${d}" == what || "${d}".ends_with(".${what}") { s.model.app.out.push(client.Out { kind: d, host: "test", data: data.clone() }) } }
+}
+
+priv fn window_in(data: str) -> u32 { client.size_at(std.json.Cursor.new(std.bytes.of_str(data).view_of()), "window").to_u32() }
+
+priv fn ask(window: u32, what: u32, key: str, data: str) needs { Native } { Native.ask(window, what, std.bytes.of_str(key).view_of(), std.bytes.of_str(data).view_of()) }
+
+/// What of `Do.Look` is the drawing's; the rest is native/'s.
+priv fn look_at(mut s: State, key: str, data: str) needs { Native } {
+    let raw = bytes(data)
+    let c = std.json.Cursor.new(raw.view_of())
+    if client.node_at(c, "dark") is .Some(_) { s.follows = false; s.dark = client.flag_at(c, "dark"); s.model.set_dark(s.dark) }
+    if client.node_at(c, "scale") is .Some(_) { s.scale = std.num.clamp<f32>(client.num_at(c, "scale").to_f32(), 0.5, 3.0); s.stale = true }
+    if client.node_at(c, "motion") is .Some(_) {
+        let still = s.still || !client.flag_at(c, "motion")
+        if s.model.look.still != still { s.model.repaint(look.Look { still, ..s.model.look.clone() }) }
+    }
+    ask(0, 17, key, data)
+}
+
+// ---- Fonts
+
+/// The faces look/look.blood lists, in its order.
+priv fn faces(s: State) -> ui.app.FontSet needs { Native } {
+    let f = ui.app.FontSet.new()
+    // (Linux: what the desktop uses, for words and then for its terminal, a line each)
+    let own: Vec<str> = if s.linux { [x.clone() for x in said(|out| Native.system_faces(mut out)).split("\n")] } else { [] }
+    if own.len() >= 10 { for i in 0u8..6u8 { f.add(look.SANS + i, own[i.to_u64()]) } } else {
+        for w in 0u8..4u8 { f.add(look.SANS + w, ".AppleSystemUIFont", w) }
+        f.add(look.SANS_ITALIC, ".AppleSystemUIFontItalic")
+        f.add(look.SANS_BOLD_ITALIC, ".AppleSystemUIFontEmphasizedItalic")
+    }
+    let family = bytes(s.code)
+    let names = said(|out| Native.faces(family.view_of(), mut out))
+    if names == "" { names = said(|out| Native.faces(std.bytes.of_str("JetBrains Mono").view_of(), mut out)) }
+    let face = look.MONO
+    for name in names.split("\n") { if face <= look.MONO_ITALIC { f.add(face, name.trim()); face += 1 } }
+    let term = if own.len() >= 10 { [own[6].clone(), own[7].clone(), own[8].clone(), own[9].clone()] } else { ["Menlo-Regular", "Menlo-Bold", "Menlo-Italic", "Menlo-BoldItalic"] }
+    f.add(look.TERM, term[0])
+    f.add(look.TERM_BOLD, term[1])
+    f.add(look.TERM_ITALIC, term[2])
+    f.add(look.TERM_BOLD_ITALIC, term[3])
+    f.add(look.SIGNS_FACE, said(|out| Native.came_with(std.bytes.of_str("fonts/NerdFontsSymbols/SymbolsNerdFontMono-Regular.ttf").view_of(), mut out)))
+    // (a theme's, over those: each what it's for, then its names from regular to bold and slanted)
+    for one in s.theme_faces.split("\n") {
+        let names = one.split("\t")
+        if names.len() < 7 { continue }
+        if names[0] == "ui" { for i in 0u8..6u8 { f.add(look.SANS + i, names[i.to_u64() + 1]) } }
+        if names[0] == "heading" { f.add(look.HEADING, names[1]) }
+        if names[0] == "title" { f.add(look.TITLES, names[1]) }
+        if names[0] == "reply" { for i in 0u8..6u8 { f.add(look.REPLY + i, names[i.to_u64() + 1]) } }
+    }
+    f.add(look.ICONS, said(|out| Native.came_with(std.bytes.of_str("icons.ttf").view_of(), mut out)))
+    f
+}
+
+/// How wide every letter is, from the file it was kept in, or measured now: that's half a second, once for each new system or code font.
+priv fn rule(mut s: State, sh: ui.Window) needs { Native, ui.WindowHost } {
+    let name = "ruler-${s.code}${if s.theme_faces == "" { "" } else { "-${s.theme[0..std.num.min<u64>(s.theme.len, 12)]}" }}.bin"
+    let r = look.Ruler {}
+    let own = s.theme_faces.starts_with("reply\t") || s.theme_faces.contains("\nreply\t")
+    let long = if own { look.RULER * 2 } else { look.RULER }
+    for at in ["+${name}", name.clone()] {
+        let raw = file(at)
+        if raw.len() != long * 4 { continue }
+        let n: Vec<f32> = Vec.with_capacity<f32>(long)
+        for i in 0..long { n.push(std.f32.from_bits(std.bytes.load_u32_le(raw.view_of(), i * 4))) }
+        if r.take(n.view_of()) && r.still(sh) { break }
+        r.n.clear()
+    }
+    if !r.known() {
+        r.measure(sh, own)
+        let raw: Vec<u8> = Vec.with_capacity<u8>(long * 4)
+        for x in r.n { let b = std.f32.to_bits(x); for k in 0u32..4u32 { raw.push(((b >> (k * 8)) & 255).to_u8()) } }
+        // (every test has a folder of its own, and would measure again: theirs is beside the program)
+        Native.keep(bytes(if s.headless { "+${name}" } else { move name }).view_of(), raw.view_of())
+    }
+    s.model.repaint(look.Look { ruler: move r, ..s.model.look.clone() })
+}
+
+// ---- Windows
+
+priv fn room_kept(c: std.json.Cursor, n: u32) -> Room {
+    Room {
+        n, x: client.num_at(c, "x").to_i32(), y: client.num_at(c, "y").to_i32(), w: client.num_at(c, "w").to_i32(), h: client.num_at(c, "h").to_i32()
+        full: client.flag_at(c, "full"), zoomed: client.flag_at(c, "zoomed")
+    }
+}
+
+/// Whether that window is a chat's browser, moved out of the side panel.
+priv fn is_browser(s: State, n: u32) -> bool {
+    for w in s.model.windows { if w.id == n { let p = w.page_at(1); return w.only && p.area is .Browser && p.what == "out" } }
+    false
+}
+
+priv fn place_said(r: Room) -> str { "\"x\":${r.x},\"y\":${r.y},\"w\":${r.w},\"h\":${r.h},\"full\":${r.full},\"zoomed\":${r.zoomed}" }
+
+/// The windows there were, or one.
+priv fn restore(mut s: State) needs { Native } {
+    let raw = file(WINDOWS)
+    let c = std.json.Cursor.new(raw.view_of())
+    if raw.len() > 0 && client.node_at(c, "browser") is .Some(b) { s.browser = .Some(room_kept(b, 0)) }
+    if raw.len() > 0 && client.node_at(c, "windows") is .Some(found) {
+        let all = found
+        while client.next_of(mut all) is .Some(w) {
+            let n = client.size_at(w, "n").to_u32()
+            if n == 0 { continue }
+            s.model.add_window(n)
+            if client.node_at(w, "page") is .Some(p) { s.model.kept_window(n, p) }
+            s.rooms.push(Room { browser: is_browser(s, n), ..room_kept(w, n) })
+        }
+        // (the first one had been closed and another left)
+        if s.rooms.len() > 0 && s.room(views.FIRST) is .None { let _ = s.model.close_window(views.FIRST) }
+    }
+}
+
+priv fn keep_windows(mut s: State) needs { Native } {
+    s.moved = false
+    s.drawn = 0
+    let out = "{\"windows\":["
+    for i in 0..s.rooms.len() {
+        let r = s.rooms[i].clone()
+        // (a private window's gone with the app)
+        if s.model.emission && views.browser.passing(s.model, r.n) { continue }
+        if !out.ends_with("[") { out.push(",") }
+        out.push("{\"n\":${r.n},${place_said(r)},\"page\":${s.model.keep_window(r.n)}}")
+        if r.browser { s.browser = .Some(move r) }
+    }
+    out.push("]")
+    if s.browser is .Some(b) { out.push(",\"browser\":{${place_said(b)}}") }
+    out.push("}")
+    if out == s.kept { return }
+    Native.keep(std.bytes.of_str(WINDOWS).view_of(), std.bytes.of_str(out).view_of())
+    s.kept = move out
+}
+
+/// Rooms for the app's windows, one each.
+priv fn furnish(mut s: State, r: ui.app.Runner<Win, views.Msg>) needs { Native } {
+    for w in s.model.windows {
+        if s.room(w.id) is .Some(_) { continue }
+        // Beside the one it came from, as large.
+        let from = if s.room(w.from) is .Some(k) { s.rooms[k].clone() } else if s.rooms.len() > 0 { s.rooms[s.rooms.len() - 1].clone() } else { Room { n: 0 } }
+        let browser = is_browser(s, w.id)
+        if browser && s.browser is .Some(b) {
+            s.rooms.push(Room { n: w.id, browser, x: b.x, y: b.y, w: b.w, h: b.h, full: b.full, zoomed: b.zoomed })
+            s.moved = true
+            continue
+        }
+        let (wide, tall) = if s.model.emission { (OWN_WIDE, OWN_TALL) } else if w.only { (ALONE_WIDE, ALONE_TALL) } else { (from.w, from.h) }
+        s.rooms.push(Room { n: w.id, browser, w: wide, h: tall, x: if from.w > 0 { from.x + 28 } else { 0 }, y: if from.w > 0 { from.y - 28 } else { 0 } })
+        s.moved = true
+    }
+    let i = s.rooms.len()
+    while i > 0 {
+        i -= 1
+        let n = s.rooms[i].n
+        if s.model.windows.any(|w| w.id == n) { continue }
+        if r.is_open(Win { n }) { Native.window(0, n) }
+        if s.rooms[i].browser { s.browser = .Some(s.rooms[i].clone()) }
+        s.model.kit.pictures.closed(s.rooms[i].drawn)
+        let _ = s.rooms.try_remove(i)
+        s.moved = true
+    }
+}
+
+priv fn spec(s: State, r: Room) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: if r.w > 0 { r.w.to_f32() } else if s.model.record { RECORD_WIDE } else if s.model.multiplex { TERM_WIDE } else if s.model.emission { OWN_WIDE.to_f32() } else { WIDE }, h: if r.h > 0 { r.h.to_f32() } else if s.model.record { RECORD_TALL } else if s.model.multiplex { TERM_TALL } else if s.model.emission { OWN_TALL.to_f32() } else { TALL } }
+            min: .Some(ui.app.Size { w: 360.0, h: 320.0 }), visible: r.shown || s.headless
+        }
+        theme: if s.model.look.dark { .Dark } else { .Light }, // (where nobody sees it what goes is gone at once, or its going would be drawn to the end)
+        motion: if !r.seen && r.shown { .Instant } else if s.model.look.still { .Instant } else { .Full }
+    }
+}
+
+priv fn opening(s: State) -> str { if s.model.record { "Record Blood" } else if s.model.multiplex { "Multiplex Blood" } else if s.model.emission { "Emission Blood" } else { "Baude Blood" } }
+
+priv fn shell(s: State, mut sh: ui.app.Shell<Win, views.Msg>) {
+    for r in s.rooms {
+        // (on Linux the title it's opened with is its name for the desktop, by which that finds its icon: linux/core.c, app_id)
+        sh.window_with(Win { n: r.n }, if s.linux && !r.placed { opening(s) } else { r.title.clone() }, spec(s, r))
+        // Nothing else sends this: it's the window's red button.
+        sh.on_close(.Closed)
+        // (Blood says which window has the keys only of one that asks: `turn` hears it, so what's sent then does nothing more)
+        if s.linux { sh.on_change(|_i| views.Msg.Wake) }
+    }
+    if s.verbs >= 0 { sh.fd(s.verbs, .Wake) }
+}
+
+/// The red button: the window's gone, or if it's the last one only out of sight, as a Mac's apps are. (On Linux nothing would bring it back: the app ends with it.)
+priv fn shut(mut s: State, n: u32) {
+    // (Multiplex's closing ends what runs in it, and it)
+    if s.model.multiplex { s.model.end_terminals(n); return }
+    if s.model.close_window(n) { return }
+    if s.linux { s.quit = true; return }
+    if s.room(n) is .Some(i) { s.rooms[i].shown = false }
+}
+
+priv fn on(mut s: State, n: u32, move msg: views.Msg, mut cmds: ui.Cmds<views.Msg>) needs { Native } {
+    s.model.pressed_ms = Native.pressed(0)
+    if msg is .Closed { shut(mut s, n); return }
+    let mine = std.mem.replace(mut cmds, ui.Cmds.new<views.Msg>())
+    cmds = views.on(mut s.model, move msg, move mine)
+}
+
+/// `Runner.next`, with each message told which window it's for. False when the app's over.
+priv fn turn(mut r: ui.app.Runner<Win, views.Msg>, mut s: State) -> bool needs { ui.WindowHost, Native } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let retries: u8 = 0
+    let mode: u8 = 1
+    let at: u64 = 0
+    let info = ui.WindowInfo {}
+    let pump = ui.app.TurnPump<views.Msg>.Done
+    loop {
+        if mode != 0 {
+            let was = mode
+            mode = 0
+            if was == 3 { r.sh.begin_change_probe(r.slot_id(at), info) } else { r.sh.clear() }
+            shell(s, mut r.sh)
+            if was == 1 { r.reconcile_windows(); pump = r.begin_pre_shell() } else { pump = r.finish_shell_change(at, info) }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if retries < 4 { retries += 1; mode = 1; pump = .Done; continue }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let sp = r.begin_step()
+                    if !(sp is .Done) { pump = move sp; continue }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0 { r.sample_clock() }
+                let qp = r.maybe_queue_quit()
+                if !(qp is .Done) { pump = move qp; continue }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            }
+            .Draw { slot } => {
+                let id = r.slot_id(slot)
+                let leased = r.take_slot(slot)
+                if move leased is .Some(w) {
+                    defer r.restore_slot(slot, move w)
+                    draw(s, id.n, mut w.session.scene.draft)
+                }
+                pump = r.after_draw()
+            }
+            .On { slot, msg } => {
+                let n = if slot is .Some(i) { r.slot_id(i).n } else { 0 }
+                let sink = r.begin_on_any(slot)
+                on(mut s, n, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            }
+            .ShellChange { slot, info: i } => { if s.linux { Native.focus(r.slot_id(slot).n, if i.focused { 1 } else { 0 }) }; at = slot; info = i; mode = 3; pump = .Done }
+        }
+    }
+    clean = true
+    !r.should_exit()
+}
+
+priv fn draw(s: State, n: u32, mut v: ui.View<views.Msg>) {
+    // (every size is laid out anew: said by asking for it, or Blood moves what's there about meanwhile)
+    let _ = v.width()
+    if s.page.w == 0.0 || n != views.FIRST { views.draw_window(s.model, n, mut v); return }
+    // A test's web page, laid over the window: number 1.
+    v.stack("test", ui.Box { h: .Fill }) { mut v =>
+        views.draw_window(s.model, n, mut v)
+        views.part(mut v, "page", s.page) { mut v => v.surface("web", 1, .Fixed(s.page.w), .Fixed(s.page.h)) }
+    }
+}
+
+/// How many pixels a point has in a window `wide` points across. (Of a window on a screen of Linux Blood tells no size in pixels, only its screen's.)
+priv fn density(sh: ui.Window, wide: f32) -> f32 needs { ui.WindowHost } {
+    let px = sh.pixel_size().w
+    if px > 0 { return px.to_f32() / std.num.max<f32>(wide, 1.0) }
+    match sh.window_display() { .Some(d) => if d.scale > 0.0 { d.scale * sh.ui_scale() } else { 1.0 }, .None => 1.0 }
+}
+
+/// Draws a window that has anything new, and again at once if what it showed moved something.
+priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) -> bool needs { ui.WindowHost, Native } {
+    let n = w.id.n
+    if !w.session.has_work() {
+        let _ = w.sh.set_cursor(s.model.kit.pointer(w.session.scene))
+        beat(mut s, mut w, t)
+        return false
+    }
+    if views.ready(mut s.model, n, t) { w.session.scene.invalidate() }
+    let kind = w.session.scene.step_host_with_deferred(s, mut w.sh, |m, mut v| draw(m, n, mut v))
+    let anew = kind is .Rebuild { .. }
+    let passes: u8 = 0
+    let scale = density(w.sh, w.session.scene.vp().w)
+    loop {
+        let moved = views.after(mut s.model, n, mut w.session.scene, t, scale)
+        moved = s.model.kit.pictures.upload(mut w.sh, w.session.scene, t) || moved
+        if !moved || passes == 3 { break }
+        w.session.scene.invalidate()
+        let more = w.session.scene.step_host_with_deferred(s, mut w.sh, |m, mut v| draw(m, n, mut v))
+        if !(more is .Idle) { kind = more }
+        if more is .Rebuild { .. } { anew = true }
+        passes += 1
+    }
+    w.session.dirty = false
+    let _ = w.sh.set_cursor(s.model.kit.pointer(w.session.scene))
+    if s.room(n) is .Some(i) {
+        s.rooms[i].drawn = w.session.scene.slab.v.window
+        if !(kind is .Idle) { s.rooms[i].beats = views.beats_of(s.model, n, s.rooms[i].beats, anew, mut w.session.scene) }
+        s.rooms[i].beats.go(s.model, n, mut w.session.scene, t)
+    }
+    w.sh.encode(w.session.scene, kind)
+    typing(n, mut w.sh, w.session.scene)
+    lay_pages(mut s, n, w.session.scene)
+    let active = w.session.scene.wants_frame_now()
+    let _ = w.sh.present(mut w.session.scene, kind, active)
+    let size = w.session.scene.vp()
+    Native.drawn(n, (size.w * 16.0).to_u32(), (size.h * 16.0).to_u32())
+    !(kind is .Idle)
+}
+
+/// What moves by itself has gone on, and nothing else: drawn when that's due, never where nobody sees it.
+priv fn beat(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) needs { ui.WindowHost } {
+    let .Some(i) = s.room(w.id.n) else { return }
+    if !s.rooms[i].seen || !s.rooms[i].beats.now(t) { return }
+    s.rooms[i].beats.go(s.model, w.id.n, mut w.session.scene, t)
+    w.sh.encode(w.session.scene, .Paint)
+    // (not `active`: the runner takes that back at once, with another frame, as the scene itself asks for nothing)
+    let _ = w.sh.present(mut w.session.scene, .Paint, false)
+    s.beaten = true
+}
+
+/// The theme's scene behind it: the picture that's done is shown from now on (whether there's a new one), and the next asked for once it's due.
+priv fn scenery(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, i: u64, t: u64) -> bool needs { ui.WindowHost, ui.MacUnsafeHost, Native } {
+    let n = w.id.n
+    for gone in s.model.scene_gone() { let none: Vec<u8> = []; Native.scene(gone, none.view_of()) }
+    let said: [u64; 2] = [0, 0]
+    let drawn = Native.scene_drawn(n, mut said)
+    let fresh = false
+    if said[1] == 2 { s.model.scene_broke(); s.stale = true }
+    else if drawn != 0 {
+        if ui.ExternalSlot.new(views.SCENE_SLOT) is .Some(slot) { fresh = w.sh.bind_external(slot, .Surface, drawn, true) }
+        if !fresh { s.model.scene_broke(); s.stale = true }
+        else if s.model.scene_shown(n, said[0], said[1] == 1) { w.session.invalidate() }
+    }
+    if s.rooms[i].seen || s.headless {
+        let room = w.session.scene.vp()
+        if s.model.scene_due(n, room, t) is .Some(due) {
+            if due > t { s.rooms[i].scene = due }
+            else {
+                let dense = density(w.sh, room.w)
+                if s.model.scene_frame(n, room, dense, t) is .Some(b) { Native.scene(n, b.view_of()) }
+                s.rooms[i].scene = 0
+            }
+        } else { s.rooms[i].scene = 0 }
+    }
+    fresh
+}
+
+/// The pictures asked of this window. Read back here, made and written elsewhere.
+priv fn shoot(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>) needs { ui.WindowHost, Native } {
+    let left: Vec<(u32, str, str)> = []
+    for x in move std.mem.replace(mut s.shots, []) {
+        if x.0 != 0 && x.0 != w.id.n { if s.room(x.0) is .Some(_) { left.push(x.clone()) } else { s.model.app.called_back(x.1, "", "no such window") }; continue }
+        let _ = w.sh.present_offscreen(mut w.session.scene, .Paint, false)
+        let size = w.sh.pixel_size()
+        let pixels: Vec<u8> = Vec.filled<u8>(size.w.to_u64() * size.h.to_u64() * 4, 0)
+        let n = w.sh.read_pixels(mut pixels.view_of_mut())
+        Native.shot(w.id.n, std.bytes.of_str(x.1).view_of(), std.bytes.of_str(x.2).view_of(), pixels.view_of()[0..n], size.w, size.h)
+    }
+    s.shots = move left
+}
+
+/// The box that has the keys, for the Mac's input methods: where its caret is and what's written round it.
+priv fn typing(n: u32, mut sh: ui.Window, scene: ui.Scene<views.Msg>) needs { ui.WindowHost, Native } {
+    let none: Vec<u64> = []
+    match kit.typing(scene) {
+        .Some(t) => {
+            sh.set_ime_cursor(ui.ImeCursor.at(t.at, 0, 0))
+            let all: Vec<u64> = [t.rev, t.size, t.base, t.from, t.to, t.mark_from, t.mark_to, (if t.spell { 1u64 } else { 0u64 }) + if t.masked { 2u64 } else { 0u64 }]
+            Native.typing(n, all.view_of(), std.bytes.of_str(t.text).view_of())
+        }
+        .None => { sh.set_ime_cursor(ui.ImeCursor.inactive()); Native.typing(n, none.view_of(), std.bytes.of_str("").view_of()) }
+    }
+}
+
+/// Where web pages are, to go there with this frame.
+priv fn lay_pages(mut s: State, n: u32, w: ui.Scene<views.Msg>) needs { Native } {
+    let .Some(i) = s.room(n) else { return }
+    let all = w.surfaces()
+    if all.len == 0 && s.rooms[i].places.len() == 0 { return }
+    let out: Vec<i32> = []
+    for p in all {
+        let none = ui.engine.is_no_clip(p.clip)
+        for x in [
+            p.slot_id.to_i32(), if p.visible { 1 } else { 0 }, part(p.rect.x), part(p.rect.y), part(p.rect.w), part(p.rect.h)
+            if none { 0 } else { part(p.clip.x) }, if none { 0 } else { part(p.clip.y) }, if none { -1 } else { part(p.clip.w) }, if none { -1 } else { part(p.clip.h) }
+            part(p.radii.tl), 0
+        ] { out.push(x) }
+    }
+    Native.places(n, out.view_of())
+    s.rooms[i].places = move out
+}
+priv fn part(x: f32) -> i32 { (x * 16.0).to_i32() }
+
+/// A press in the strip at the window's top moves it, unless there's something there to press.
+priv fn strip(mut r: ui.app.Runner<Win, views.Msg>) needs { Native } {
+    let q: [i32; 3] = [0, 0, 0]
+    if Native.strip(mut q) == 0 { return }
+    let (x, y) = (q[1].to_f32() / 16.0, q[2].to_f32() / 16.0)
+    let .Some(ix) = r.find_slot(Win { n: q[0].to_u32() }) else { return }
+    let leased = r.take_slot(ix)
+    if move leased is .Some(w) {
+        let seen = ui.engine.Projected.new(w.session.scene.slab.v.decl.len() + 64)
+        w.session.scene.project_controls(mut seen)
+        let free = true
+        for h in seen.hits { if x >= h.at.x && x < h.at.x + h.at.w && y >= h.at.y && y < h.at.y + h.at.h { free = false } }
+        Native.strip_free(if free { 1 } else { 0 })
+        r.restore_slot(ix, move w)
+    }
+}
+
+/// (an answer can be a whole file)
+priv fn short(s: str) -> str {
+    if s.len <= 4000 { return s.clone() }
+    let n: u64 = 2000
+    while !s.is_char_boundary(n) { n -= 1 }
+    "${s[0..n]}… (${s.len} bytes)"
+}
+
+/// How long nothing has to be done, if nobody does anything: a minute at most, for the times shown.
+priv fn rest(s: State, d: Drive, now: u64) -> u64 {
+    let due = (now / 60000 + 1) * 60000
+    let tick = s.model.app.next_tick()
+    if tick != 0 { due = std.num.min<u64>(due, tick) }
+    if s.model.next_wake() != 0 { due = std.num.min<u64>(due, s.model.next_wake()) }
+    if s.drawn != 0 { due = std.num.min<u64>(due, s.drawn + KEEP_MS + 1) }
+    if now < s.began + 1500 { due = std.num.min<u64>(due, s.began + 1500) }
+    let driven = d.next(now)
+    if driven != 0 { due = std.num.min<u64>(due, driven) }
+    if due <= now { 1 } else { due - now }
+}
+
+/// There's something new for every window. One nobody can see, covered or minimised, is drawn once it's in sight again.
+priv fn again(mut s: State, mut r: ui.app.Runner<Win, views.Msg>) {
+    for i in 0..s.rooms.len() {
+        if !s.rooms[i].seen && s.rooms[i].shown { continue }
+        let .Some(ix) = r.find_slot(Win { n: s.rooms[i].n }) else { continue }
+        let leased = r.take_slot(ix)
+        if move leased is .Some(w) { w.session.invalidate(); r.restore_slot(ix, move w) }
+    }
+}
+
+/// How long till something that moves by itself is to go on.
+priv fn till_beat(s: State, t: u64) -> u64 {
+    let out: u64 = 60000
+    for r in s.rooms {
+        if r.scene != 0 { out = std.num.min<u64>(out, if r.scene <= t { 1 } else { (r.scene - t) / 1000000 + 1 }) }
+        if !r.seen || !r.beats.any() { continue }
+        let due = r.beats.due
+        out = std.num.min<u64>(out, if due <= t { 1 } else { (due - t) / 1000000 + 1 })
+    }
+    out
+}
+
+/// multiplex [--cwd DIR] [--title TITLE] [-- COMMAND ...]
+/// `--install` and `--uninstall`: this app and those beside it put in the person's Applications, with their commands, or taken out. It ends there: its code.
+/// (Only as an option of its own: never a word of a command after `--`, or another option's value.)
+priv fn installs() -> Option<u8> needs { std.sys.Env, std.os.Libc, Native } {
+    let on: Option<bool> = .None
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) {
+        i += 1
+        if a == "--" { break }
+        if a == "--cwd" || a == "--title" || a == "--session" { i += 1; continue }
+        if a != "--install" && a != "--uninstall" { continue }
+        let this = a == "--install"
+        if on is .Some(was) { if was != this { tell("Use --install or --uninstall, not both"); return .Some(1) } }
+        on = .Some(this)
+    }
+    let .Some(yes) = on else { return .None }
+    let all = said(|out| Native.launchers(if yes { 1 } else { 0 }, mut out))
+    if all.starts_with("!") { tell(all[1..all.len]); return .Some(1) }
+    if all == "" { tell(words.install.not_installed()); return .Some(0) }
+    for path in std.text.split(all, "\n") { tell(if yes { words.install.installed(path) } else { words.install.removed(path) }) }
+    .Some(0)
+}
+
+/// A part of a colour in two hexadecimal digits.
+priv fn two(part: f32) -> str {
+    let n = ui.linear_to_srgb_u8(part).to_u64()
+    let digits = "0123456789abcdef"
+    "${digits[n / 16..n / 16 + 1]}${digits[n % 16..n % 16 + 1]}"
+}
+
+/// What it was started with: a folder, a title and a command, and `--empty` for a window that waits for its first.
+struct Launch { cwd: str = "", title: str = "", argv: Vec<str> = [], asked: bool = false, empty: bool = false }
+
+priv fn launch() -> Launch needs { std.sys.Env } {
+    let (cwd, title) = ("", "")
+    let argv: Vec<str> = []
+    let (i, asked, empty): (u64, bool, bool) = (0, false, false)
+    while std.sys.Env.arg(i) is .Some(a) {
+        i += 1
+        if a == "--" { while std.sys.Env.arg(i) is .Some(x) { argv.push(x); i += 1; asked = true }; break }
+        if a == "--empty" { empty = true }
+        if a != "--cwd" && a != "--title" { continue }
+        let .Some(x) = std.sys.Env.arg(i) else { break }
+        i += 1
+        asked = true
+        if a == "--cwd" { cwd = x } else { title = x }
+    }
+    // (the folder it was started in, as the shell it was typed in says)
+    let here = std.sys.Env.var("PWD") ?? ""
+    if cwd == "~" || cwd.starts_with("~/") { cwd = "${std.sys.Env.var("HOME") ?? ""}${cwd[1..cwd.len]}" }
+    else if cwd == "" { cwd = here }
+    else if !cwd.starts_with("/") && here != "" { cwd = "${here}/${cwd}" }
+    Launch { cwd: move cwd, title: move title, argv: move argv, asked, empty }
+}
+
+/// A second start is a tab of the Multiplex that runs. (Not a test's own: each of those is by itself.)
+priv fn handed(l: Launch) -> bool needs { Native, std.sys.Env } {
+    if l.empty { return false }
+    for name in ["BAUDE_DUMP", "BAUDE_DRIVE", "BAUDE_DRIVE_FILE"] { if (std.sys.Env.var(name) ?? "") != "" { return false } }
+    let line = "{\"op\":\"open\",\"show\":true,\"cwd\":${client.quoted(l.cwd)},\"argv\":[${std.text.join([client.quoted(x) for x in l.argv], ",")}]"
+    if l.title != "" { line.push(",\"title\":${client.quoted(l.title)}") }
+    line.push("}")
+    Native.hand_over(std.bytes.of_str(run_of(socket_path())).view_of(), std.bytes.of_str(line).view_of()) != 0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.MacUnsafeHost, std.os.Libc, Native, Meter, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv, std.sys.SystemFs } {
+        if installs() is .Some(code) { return code }
+        let start = if Native.is_multiplex() != 0 { launch() } else { Launch {} }
+        if Native.is_multiplex() != 0 && handed(start) { return 0 }
+        let headless = Native.begin() != 0
+        let s = State { model: views.Model.new(seed(), false), path: socket_path(), headless, linux: Native.is_linux() != 0, began: now_ms(), quiet: (std.sys.Env.var("BAUDE_QUIET") ?? "") != "" }
+        let picked = std.sys.Env.var("BAUDE_LOOK") ?? ""
+        if picked != "" { s.follows = false; s.dark = picked != "light" }
+        s.model.set_dark(s.dark)
+        if s.linux { s.model.set_mac(false); s.model.look.swaps = true }
+        s.model.kit.pictures.plays = !s.linux
+        s.model.look.beats = true
+        s.model.areas.voice.here = true
+        let buf: Vec<u8> = Vec.filled<u8>(65536, 0)
+        // One program is all four apps: which, its bundle or BAUDE_APP says.
+        let is_record = Native.is_record() != 0
+        let is_multiplex = Native.is_multiplex() != 0
+        let is_emission = Native.is_emission() != 0
+        if is_record { s.model.as_record() } else if is_multiplex { s.model.as_multiplex() } else if is_emission { s.model.as_emission(std.sys.Env.var("HOME") ?? "", std.sys.Env.var("BAUDE_NEW_TAB") ?? "") }
+        // (so this computer's host samples it for Telemetry; the others tell it nothing)
+        if !is_emission && !is_multiplex { s.model.app.reports.pid = Native.getpid().to_i64(); s.model.app.reports.record = is_record }
+        // (the last run ended by a trap or a fault: this one says so)
+        s.model.app.reports.trapped(std.text.from_utf8_lossy(file("said-before.txt").view_of()))
+        let fault = file("fault.txt")
+        if fault.len() > 0 { s.model.app.reports.fell(std.text.from_utf8_lossy(fault.view_of())); Native.keep(bytes("fault.txt").view_of(), []) }
+        Native.menus(std.bytes.of_str(menus(if is_record { "Record" } else if is_multiplex { "Multiplex" } else if is_emission { "Emission" } else { "Baude" })).view_of())
+        let _ = hear(mut s, mut buf)
+        restore(mut s)
+        // (started by the menu bar's item on a chat: `--session ID`)
+        if std.sys.Env.arg(0) is .Some(a) { if a == "--session" { if std.sys.Env.arg(1) is .Some(id) { s.model.show_picked(id) } } }
+        if start.asked { s.model.start_terminal(start.cwd, start.title, start.argv.clone()) } else if start.empty { s.model.no_terminal() }
+        let (reached, waits) = (false, if start.empty { now_ms() + EMPTY_MS } else { 0 })
+        views.terminal.known(mut s.model, Native.getpid().to_i64(), std.sys.Env.var("HOME") ?? "", std.sys.Env.var("SHELL") ?? "")
+        // (its settings have the switch too)
+        if is_record { views.dialogs.launcher_ask(mut s.model) }
+        if is_emission { Native.quit_listens(std.bytes.of_str(run_of(s.path)).view_of()) }
+        else if !is_record && !is_multiplex { Native.home_listens(std.bytes.of_str(run_of(s.path)).view_of()) }
+        let r = ui.app.Runner.open<Win, views.Msg>()
+        defer r.close()
+        r.set_fonts(faces(s))
+        let drive = driver()
+        s.testing = drive.on()
+        let dump = dumper()
+        let seen: u64 = 0
+        let begun = is_record || is_multiplex || is_emission
+        if dump.verbs >= 0 { drive.live = true; s.verbs = dump.verbs }
+        s.model.app.tick(now_ms())
+        carry(mut s)
+        let minute = now_ms() / 60000
+        let accent = "not yet"
+        loop {
+            furnish(mut s, r)
+            if !turn(mut r, mut s) || Native.quitting() != 0 || s.quit || drive.over() { break }
+            // (the first window couldn't be opened, which Blood has said why: asked for again it can't either)
+            if seen == 0 && s.rooms.len() > 0 && r.open_count() == 0 { Native.end(); return 2 }
+            let now = now_ms()
+            s.model.app.tick(now)
+            // (what its own time brought is news too)
+            let ticked = s.model.app.replies.len() > 0
+            let came = hear(mut s, mut buf) || ticked
+            for x in move std.mem.replace(mut s.told, []) { drive.answers.push("${x}\n"); tell("  ${short(x)}") }
+            views.settle(mut s.model)
+            if !reached && !is_emission && views.terminal.reached(s.model) { reached = true; Native.link_listens(std.bytes.of_str(run_of(s.path)).view_of()) }
+            for x in views.terminal.answers(mut s.model) { Native.link_answer(x.0, std.bytes.of_str(x.1).view_of()) }
+            if waits != 0 && now > waits { waits = 0; if !views.terminal.has_any(s.model) { break } }
+            carry(mut s)
+            // (these two's logos take the accent; the others keep their own colours)
+            if !is_emission && !is_multiplex && s.model.app.prefs.word(.Accent) != accent && s.rooms.any(|x| x.placed && !x.fresh) {
+                accent = s.model.app.prefs.word(.Accent)
+                let colour = if s.model.look.c.accent(accent) is .Some(c) { "#${two(c.r)}${two(c.g)}${two(c.b)}" } else { "" }
+                Native.logo(std.bytes.of_str(colour).view_of())
+            }
+            if s.fonts { s.fonts = false; r.set_fonts(faces(s)); s.model.look.ruler.n.clear(); came = true }
+            if now / 60000 != minute { minute = now / 60000; came = true }
+            views.dialogs.updates_used(mut s.model, Native.used(0))
+            if s.model.woken() { came = true }
+            if came { views.dialogs.updates_seen(mut s.model) }
+            if came || s.stale { s.model.tell_outside(); shown(mut s); carry(mut s); again(mut s, mut r); s.stale = false }
+            strip(mut r)
+            // (the window the tests were at has been closed)
+            if s.rooms.len() < seen { if drive.window.to_u64() >= s.rooms.len() { drive.window = 0 }; if dump.window >= s.rooms.len() { dump.window = 0 } }
+            seen = s.rooms.len()
+            for i in 0..s.rooms.len() { settle_room(mut s, mut r, i, mut drive, mut dump) }
+            // (once there's a window to say it in: "Updated Baude to …" was gone before a slow start had drawn one)
+            if !begun && s.rooms.any(|x| x.placed && !x.fresh) { begun = true; views.dialogs.updates_begin(mut s.model) }
+            for x in move std.mem.replace(mut drive.asks, []) { Native.pretend(if drive.window.to_u64() < s.rooms.len() { s.rooms[drive.window.to_u64()].n } else { 1 }, std.bytes.of_str(x.0).view_of(), std.bytes.of_str(x.1).view_of()) }
+            if drive.page != s.page { s.page = drive.page; s.stale = true }
+            while drive.more > 0 { drive.more -= 1; let _ = s.model.open_window(views.Page.chat(s.model.app.new_host, "")) }
+            for x in move std.mem.replace(mut drive.calls, []) { if x.0 == "looked" || x.0 == "seen" || x.0 == "go" || x.0 == "opened" { let _ = own(mut s, s.rooms[drive.window.to_u64()].n, std.bytes.of_str(x.0).view_of(), std.bytes.of_str(x.1).view_of()) } else { s.called(x.0, x.1) } }
+            carry(mut s)
+            if s.moved || (s.drawn != 0 && now_ms() > s.drawn + KEEP_MS) { keep_windows(mut s) }
+            let ms = if dump.later.len() > 0 { 0 } else { rest(s, drive, now_ms()) }
+            let still = true
+            let due = false
+            for i in 0..r.open_count() {
+                let leased = r.take_slot(i)
+                if move leased is .Some(w) {
+                    // (a window on a screen is called back by it for each frame of a motion; with none, every 16 ms)
+                    if s.headless && w.session.scene.wants_frame_now() {
+                        let now = std.sys.Clock.now()
+                        if now >= s.ticked + 16000000 { due = true }
+                        if due { let _ = w.sh.post_event(ui.engine.EV_TICK, 0, 0, 0); ms = 0 } else { ms = std.num.min<u64>(ms, 1 + (s.ticked + 16000000 - now) / 1000000) }
+                    }
+                    if w.session.has_work() { ms = 0 }
+                    if w.session.has_work() || w.session.scene.wants_frame_now() || w.session.scene.next_deadline_ns() is .Some(_) { still = false }
+                    r.restore_slot(i, move w)
+                }
+            }
+            if due { s.ticked = std.sys.Clock.now() }
+            ms = std.num.min<u64>(ms, till_beat(s, r.now_ns()))
+            r.set_idle_wait_ms(ms)
+            Native.sleep(ms, if still { 1 } else { 0 })
+            // (what's done next is done now, however long nothing was)
+            s.model.app.tick(now_ms())
+            s.model.step_ms = s.model.app.now
+        }
+        s.model.app.leaving()
+        views.settle(mut s.model)
+        carry(mut s)
+        keep_windows(mut s)
+        s.model.ending()
+        carry(mut s)
+        Native.end()
+        if drive.failed { 1 } else { 0 }
+    }
+}
+
+/// One window's turn: put in its place when it's new, its tests' next step, and drawn.
+priv fn settle_room(mut s: State, mut r: ui.app.Runner<Win, views.Msg>, i: u64, mut drive: Drive, mut dump: Dump) needs { ui.WindowHost, ui.MacUnsafeHost, Native, Meter, std.os.Libc, std.sys.Clock } {
+    if i >= s.rooms.len() { return }
+    let n = s.rooms[i].n
+    let .Some(ix) = r.find_slot(Win { n }) else { return }
+    let count = r.open_count()
+    let t = r.now_ns()
+    let leased = r.take_slot(ix)
+    if move leased is .Some(w) {
+        // (not before it can be in the look that was picked: that's read from this computer's own files)
+        if s.rooms[i].fresh && !s.rooms[i].shown && !views.settings.ready(s.model) && now_ms() < s.began + 1500 { r.restore_slot(ix, move w); return }
+        // (at the start, and again once the fonts are others)
+        if !s.model.look.ruler.known() { rule(mut s, w.sh); w.session.invalidate() }
+        if !s.rooms[i].placed {
+            Native.window(w.sh.host_handle(), n)
+            let q = s.rooms[i].clone()
+            Native.place(n, q.x, q.y, q.w, q.h, (if q.full { 1 } else { 0 }) + (if q.zoomed { 2 } else { 0 }))
+            s.rooms[i].placed = true
+            r.wake_now()
+        } else if s.rooms[i].fresh { s.rooms[i].fresh = false; s.rooms[i].shown = !s.quiet; r.wake_now() }
+        // Clear of the Mac's own three buttons. (On Linux they're in a bar of the desktop's over the window.)
+        let inset: f32 = if s.rooms[i].full || s.linux { 8.0 } else { 91.0 }
+        let own = s.model.window(views.At { window: n })
+        if s.model.windows[own].inset != inset { s.model.windows[own].inset = inset; w.session.invalidate() }
+        let title = s.model.window_title(n)
+        if title != s.rooms[i].title { s.rooms[i].title = move title }
+        if s.scale != s.rooms[i].scale {
+            s.rooms[i].scale = s.scale
+            let _ = w.sh.set_ui_scale((s.scale * 1000.0).to_u64())
+            w.session.invalidate()
+            ask(n, 17, "", "{\"window\":${n},\"scale\":${s.scale}}")
+        }
+        drive.step(mut w, i, count, now_ms())
+        if s.headless {
+            // (no Mac window says how large it is)
+            let vp = w.session.scene.vp()
+            if vp.w.to_i32() != s.rooms[i].w || vp.h.to_i32() != s.rooms[i].h { s.rooms[i].w = vp.w.to_i32(); s.rooms[i].h = vp.h.to_i32(); s.moved = true }
+        }
+        s.model.kit.seen(w.session.window, s.rooms[i].seen || !s.rooms[i].shown)
+        s.model.kit.down = s.model.pressed_ms
+        if s.model.kit.hover(mut w.session.scene, t) { w.session.invalidate() }
+        for x in move std.mem.replace(mut s.spelt, []) {
+            if x.0 != n { s.spelt.push(move x); continue }
+            w.session.scene.input_serial_with(mut s, .Commit { text: x.1.clone(), composed: false }, 0, |m, mut v| draw(m, n, mut v), |mut m, move msg, move cmds| { on(mut m, n, move msg, mut cmds); cmds })
+            w.session.invalidate()
+        }
+        let fresh = scenery(mut s, mut w, i, t)
+        let painted = paint(mut s, mut w, t)
+        if fresh && !painted { w.sh.encode(w.session.scene, .Paint); let _ = w.sh.present(mut w.session.scene, .Paint, false) }
+        if painted { s.model.step_ms = now_ms(); views.sidebar.drawn(mut s.model, n) }
+        if painted { drive.drew(mut w, i, now_ms()); if s.drawn == 0 { s.drawn = now_ms() } }
+        if s.shots.len() > 0 { shoot(mut s, mut w) }
+        if s.beaten { s.beaten = false; dump.beat(i, now_ms()) }
+        dump.page = s.model.open_chat(n)
+        dump.scene = s.model.scene_says(n)
+        for line in dump.turn(mut w, i, now_ms(), s.model.look) { drive.steps.push(line.clone()) }
+        r.restore_slot(ix, move w)
+    }
+}

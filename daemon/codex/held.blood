@@ -1,0 +1,31 @@
+/// The sandbox a chat's policy demands, as each program here has one: Codex its own; agy and pi none, so they're refused.
+namespace daemon.codex
+
+/// What a chat's commands are held to, whatever its mode. `Free`: its mode's own sandbox, or none.
+@derive(Copy, Eq)
+pub enum Within { Free, Workspace, ReadOnly }
+
+/// A policy's sandbox. One this host doesn't know is the strictest, never none.
+pub fn within(sandbox: wire.AgentPolicySandbox) -> Within {
+    match sandbox { .None => .Free, .Workspace => .Workspace, .ReadOnly | .Unknown => .ReadOnly }
+}
+
+/// How contained Codex says a thread is: the type of the sandbox it answers with.
+pub fn sandbox_said(sandbox: std.json.Value) -> wire.SandboxState {
+    match daemon.js.text_in(sandbox, "type") {
+        "readOnly" => wire.SandboxState { on: .Some(true), by: "Codex", why: words.access.sandbox_read_only() }
+        "workspaceWrite" => wire.SandboxState { on: .Some(true), by: "Codex", why: words.access.sandbox_workspace() }
+        "dangerFullAccess" => wire.SandboxState { on: .Some(false), by: "Codex" }
+        _ => wire.SandboxState { by: "Codex" }
+    }
+}
+
+/// Whether what it said is at least what's demanded: one with the network isn't, nor one that doesn't say.
+pub fn holds_to(sandbox: std.json.Value, within: Within) -> bool {
+    let kind = daemon.js.text_in(sandbox, "type")
+    if within != .Free && daemon.js.truthy_in(sandbox, "networkAccess") { return false }
+    match within { .Free => true, .Workspace => kind == "workspaceWrite" || kind == "readOnly", .ReadOnly => kind == "readOnly" }
+}
+
+/// A program with no sandbox of its own (agy, pi): why it can't run where one's demanded, "" where none is.
+pub fn unheld(within: Within, program: str) -> str { if within == .Free { "" } else { words.access.no_sandbox_program(program) } }

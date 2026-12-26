@@ -1,0 +1,178 @@
+/// A chat's waits on other chats, followed by the host: one it asked to be told of (notify) till that chat's turn is over, its
+/// answer then sent to it as a message from that one; and, as the host starts, every wait its last stop cut short. Each is
+/// followed by a program of its own (daemon.tools), ended with it.
+namespace daemon.chats
+
+/// The tag of those programs: no chat's id.
+const WAITING: str = "wait"
+/// How long a notify wait is kept: when it was made is its `until` less this.
+const NOTIFY_S: f64 = 86_400.0
+/// One made longer ago isn't taken up as the host starts: its waiter's long moved on. Nor one its host didn't follow, unless
+/// it was made just now.
+const RESUME_MOST_S: f64 = 21_600.0
+const UNFOLLOWED_S: f64 = 600.0
+
+/// A wait being followed. `resumed`: taken up as the host started; `replaced`: put in another's place meanwhile.
+pub struct Following { child: u64, chat: str, wait: Wait, resumed: bool, replaced: bool, said: str = "" }
+
+/// The same wait: on the same chat of the same host, by the same key.
+fn Wait.same(a: Wait, b: Wait) -> bool { a.chat == b.chat && a.host == b.host && a.key == b.key }
+
+/// Whether a notify wait is recent enough to take up as the host starts.
+fn Wait.fresh(w: Wait, now: f64) -> bool {
+    if !w.notify || w.until <= 0.0 { return true }
+    let ago = now - (w.until - NOTIFY_S)
+    ago <= RESUME_MOST_S && (w.followed || ago <= UNFOLLOWED_S)
+}
+
+fn Wait.later(a: Wait, b: Wait) -> bool { a.offset > b.offset || a.offset == b.offset && a.until > b.until }
+
+/// Of a waiter's waits as the host starts, those to take up: not run out, on a chat that's there, recent, and of its notify
+/// waits on one chat only the latest.
+pub fn kept_at_start(waits: Vec<Wait>, here: |str| -> bool, own: str, now: f64) -> Vec<Wait> {
+    let some: Vec<Wait> = []
+    for w in waits {
+        let far = if w.host is .Some(host) { host != "" && host != own } else { false }
+        if !far && !here(w.chat) || w.until > 0.0 && w.until <= now || !w.fresh(now) { continue }
+        some.push(w.clone())
+    }
+    [w.clone() for w in some if !w.notify || !some.any(|o| o.notify && o.chat == w.chat && o.host == w.host && o.later(w))]
+}
+
+/// As the host starts.
+priv fn take_waits(mut h: daemon.Host) needs { daemon.Here } {
+    let there: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    for i in h.chats.each() { if !h.chats.all[i].meta.archived && h.chats.all[i].deleting is .None { there.insert(h.chats.all[i].meta.id.clone(), true) } }
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let n = h.chats.all[i].meta.waits_on.len()
+        if n == 0 { continue }
+        let kept: Vec<Wait> = if there.contains(id) { kept_at_start(h.chats.all[i].meta.waits_on, |x: str| -> bool { there.contains(x) }, h.id, h.now) } else { [] }
+        h.chats.all[i].meta.waits_on = kept.clone()
+        if kept.len() < n { save(mut h, id) }
+        for w in kept { follow(mut h, id, w, true, false) }
+    }
+}
+
+/// waits_on: what its agent waits on, or that it's done.
+priv fn on_waits(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = m.at()
+    let wrong = "waits_on needs on: {session, host (None: this one)}"
+    let .Some(on) = daemon.node_at(c, "on") else { h.fail(who, wrong); return }
+    let host = daemon.opt_text(on, "host")
+    if !daemon.is_id(daemon.text_at(on, "session")) || (if host is .Some(x) { !daemon.is_id(x) } else { false }) { h.fail(who, wrong); return }
+    let done = daemon.flag_at(c, "done")
+    let writer = writer_of(h, who.conn)
+    if !done {
+        // (its answer's said to this chat: whoever may write to it may ask for that)
+        let short = writer.lacks(h, id, false)
+        if short != .None { h.denied(who, short); return }
+    }
+    let notify = daemon.flag_at(on, "notify")
+    let skip = daemon.opt_int(on, "skip")
+    if skip is .Some(n) { if !notify || n < 0 || n > 1 { skip = .None } }
+    let w = Wait {
+        writer: .Some(writer), chat: daemon.text_at(on, "session"), host, of_chat: daemon.text_at(on, "kind") == "chat", text: daemon.opt_text(on, "text"),
+        offset: daemon.opt_int(on, "offset") ?? 0, title: if daemon.opt_text(on, "title") is .Some(t) { .Some(daemon.shorten(t, 200)) } else { .None },
+        until: daemon.opt_num(on, "until") ?? 0.0, notify, skip, key: filled(.Some(daemon.shorten(daemon.text_at(on, "key"), 64))), followed: notify,
+    }
+    if h.chats.all[i].meta.waits_on.find_index(|x| x.same(w)) is .Some(at) { w.asked = h.chats.all[i].meta.waits_on[at].asked }
+    let replaced = unfollow(mut h, id, w)
+    h.chats.all[i].meta.waits_on.retain(|x| !x.same(w))
+    if !done { h.chats.all[i].meta.waits_on.push(w.clone()) }
+    must_save(mut h, id, not_on_disk(h), .None)
+    if !done && notify { follow(mut h, id, w, false, replaced) }
+    h.reply_line(who, answer("waits_on", id).finish())
+}
+
+/// Not followed any more; whether it was.
+priv fn unfollow(mut h: daemon.Host, id: str, w: Wait) -> bool {
+    let .Some(at) = h.chats.following.find_index(|f| f.chat == id && f.wait.same(w)) else { return false }
+    let child = h.chats.following[at].child
+    h.chats.following.retain(|f| f.child != child)
+    h.kill(child)
+    true
+}
+
+priv fn follow(mut h: daemon.Host, id: str, w: Wait, resumed: bool, replaced: bool) {
+    let _ = unfollow(mut h, id, w)
+    let child = h.child(.Chats, WAITING, daemon.Command { argv: [h.exe.clone(), "follow", "--socket", h.options.socket.clone(), id.clone()], cwd: h.home.clone(), input: true })
+    let line = daemon.set_field(daemon.set_field(w.write(), "resumed", if resumed { "true" } else { "false" }), "replaced", if replaced { "true" } else { "false" })
+    h.write(child, "$line\n")
+    h.close_input(child)
+    h.chats.following.push(Following { child, chat: id.clone(), wait: w.clone(), resumed, replaced })
+}
+
+/// What a follower says, and its end.
+priv fn wait_ev(mut h: daemon.Host, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(at) = h.chats.following.find_index(|f| f.child == child) else { return }
+    match move ev {
+        .Line(text) => { h.chats.following[at].said = text.clone() }
+        .ErrLine(text) => std.sys.Stdio.eprintln("baude-server: ${h.chats.following[at].chat}: its wait on ${h.chats.following[at].wait.chat}: ${text}")
+        .Failed(_) | .Exit { .. } => {
+            let f = h.chats.following[at].clone()
+            h.chats.following.retain(|x| x.child != child)
+            // (the host stopping ended it, or it couldn't be followed: kept for the next start)
+            if h.stopped || !daemon.is_json(f.said) { return }
+            wait_over(mut h, f, daemon.cursor(f.said))
+        }
+        _ => {}
+    }
+}
+
+fn wait_over(mut h: daemon.Host, f: Following, got: std.json.Cursor) needs { daemon.Here } {
+    let id = f.chat.clone()
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].deleting is .Some(_) || h.chats.all[i].meta.archived || !h.chats.all[i].meta.waits_on.any(|x| x.same(f.wait)) { return }
+    let text = daemon.text_at(got, "text")
+    let s = daemon.Fields.new()
+    s.text("kind", if f.wait.of_chat { "chat" } else { "subagent" })
+    if f.wait.title is .Some(t) { s.text("name", t) }
+    let own = h.id.clone()
+    s.text("host", filled(.Some(daemon.text_at(got, "host"))) ?? filled(f.wait.host) ?? own)
+    if daemon.some_text(got, "host_name") is .Some(n) { s.text("host_name", n) }
+    s.text("session", f.wait.chat)
+    if daemon.some_text(got, "over") is .Some(o) { s.text("over", o) }
+    let sender = clean_sender(s.finish())
+    let writer = f.wait.writer ?? .Nobody
+    h.chats.all[i].meta.waits_on.retain(|x| !x.same(f.wait))
+    if daemon.flag_at(got, "asking") {
+        // (said once, then followed on to its turn's end)
+        let w = f.wait.clone()
+        w.asked = true
+        h.chats.all[i].meta.waits_on.push(w.clone())
+        save(mut h, id)
+        report_from(mut h, id, text, sender, "", writer)
+        follow(mut h, id, w, f.resumed, f.replaced)
+        return
+    }
+    // (its chat's had a later turn since, or it ran out, or was over with nothing said: nothing to tell)
+    if daemon.flag_at(got, "superseded") || f.wait.notify && daemon.flag_at(got, "quiet") { save(mut h, id); return }
+    if f.wait.notify { save(mut h, id); report_from(mut h, id, text, sender, "", writer); return }
+    // (a wait its own call was at, cut short by the host's stop: held, till somebody sends it or drops it)
+    let held = daemon.Fields.new()
+    held.text("id", daemon.new_id())
+    held.text("text", words.held_answer.told(if f.wait.of_chat { "message_chat" } else { "start_session" }, f.wait.chat, text))
+    held.text("shown", text)
+    held.raw("sender", sender)
+    held.num("at", h.now)
+    h.chats.all[i].meta.held.push(held.finish())
+    save(mut h, id)
+    h.changed()
+}
+
+/// Its turn's over, or its agent's gone: its agent's own waits let go of, but not those followed or to be told of.
+priv fn drop_waits(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.stopped || h.chats.all[i].meta.waits_on.len() == 0 { return }
+    let kept = [w.clone() for w in h.chats.all[i].meta.waits_on if w.notify || h.chats.following.any(|f| f.chat == id && f.wait.same(w))]
+    if kept.len() == h.chats.all[i].meta.waits_on.len() { return }
+    h.chats.all[i].meta.waits_on = kept
+    save(mut h, id)
+}
+
+/// None of its waits followed any more: it's put away, or deleted.
+priv fn unfollow_all(mut h: daemon.Host, id: str) {
+    for child in [f.child for f in h.chats.following if f.chat == id] { h.chats.following.retain(|f| f.child != child); h.kill(child) }
+}

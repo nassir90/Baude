@@ -1,0 +1,356 @@
+/// A chat's queue: what's waiting to be said to it, sent as its turns end, in order, one sender's together.
+namespace daemon.chats
+
+/// The queue as it is, empty for none.
+pub fn Meta.queued(m: Meta) -> Queue { if m.queue is .Some(q) { q.clone() } else { Queue {} } }
+pub fn Meta.has_queue(m: Meta) -> bool { if m.queue is .Some(q) { q.turns.len() > 0 } else { false } }
+
+pub fn Meta.has_queued(m: Meta, id: str) -> bool { if m.queue is .Some(q) { q.turns.any(|t| t.id == id) } else { false } }
+/// Whether it has something the host may send by itself.
+pub fn Meta.has_sendable(m: Meta) -> bool { if m.queue is .Some(q) { q.turns.any(|t| !m.waiting.any(|w| w == t.id)) } else { false } }
+
+/// Its queue as it's to be now, on the disk, and told to those who have it open. What's new in it is `writer`'s. All as it was,
+/// and `why` answered, when it can't be written.
+priv fn set_queue(mut h: daemon.Host, id: str, turns: Vec<Turn>, upto: Option<str>, writer: Writer, why: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let was = h.chats.all[i].meta.queue.clone()
+    let authors = [w.clone() for w in h.chats.all[i].meta.queue_writers]
+    h.chats.all[i].meta.put_queue(turns, upto, writer)
+    must_save(mut h, id, why, .Some(.Queued { id: id.clone(), queue: was, authors }))
+    tell_queue(mut h, id, 0)
+    h.changed()
+}
+
+pub fn Meta.put_queue(mut m: Meta, turns: Vec<Turn>, upto: Option<str>, writer: Writer) {
+    let was = m.queued()
+    let authors: Vec<QueueWriter> = []
+    for t in turns {
+        let by = if m.queue_writers.find_index(|w| w.turn == t.id) is .Some(at) { m.queue_writers[at].writer.clone() }
+            else if was.turns.any(|x| x.id == t.id) { Writer.Nobody } else { writer.clone() }
+        authors.push(QueueWriter { turn: t.id.clone(), writer: by })
+    }
+    m.queue_writers = authors
+    m.waiting.retain(|w| turns.any(|t| t.id == w))
+    let now: Option<str> = .None
+    if upto is .Some(u) { if turns.any(|t| t.id == u) { now = .Some(u.clone()) } }
+    m.queue = .Some(Queue { turns: [t.clone() for t in turns], upto: now, rev: was.rev + 1 })
+}
+
+/// The level whoever wrote a queued message lacks to have it delivered now.
+priv fn queue_lacks(h: daemon.Host, m: Meta, turn: str) -> daemon.core.Level {
+    if m.queue_writers.find_index(|w| w.turn == turn) is .Some(at) { return m.queue_writers[at].writer.lacks(h, m.id, false) }
+    Writer.Nobody.lacks(h, m.id, false)
+}
+
+/// queue: messages added and dropped, and one sent now with all before it.
+priv fn on_queue(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = m.at()
+    let adds: Vec<Turn> = []
+    let it = daemon.list_at(c, "add")
+    while daemon.next_of(mut it) is .Some(x) { adds.push(Turn.read(x)) }
+    let upto = daemon.opt_text(c, "upto")
+    // (one it has already, sent again, asks nothing new of it: answered as it was the first time)
+    if upto is .Some(_) || adds.any(|t| !h.chats.all[i].meta.knows(t.id)) {
+        let lacks = writer_of(h, who.conn).lacks(h, id, false)
+        if lacks != .None { h.denied(who, lacks); return }
+        try { desktop_ready(mut h, id)? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    }
+    let was = h.chats.all[i].meta.queued()
+    let ids = [d.clone() for d in daemon.texts_at(c, "drop") if daemon.is_id(d)]
+    let noted = false
+    for d in ids { if !h.chats.all[i].meta.dropped.any(|x| x == d) { h.chats.all[i].meta.dropped.push(d.clone()); noted = true } }
+    h.chats.all[i].meta.dropped = last_of(h.chats.all[i].meta.dropped, 64)
+    let turns: Vec<Turn> = []
+    for t in was.turns { if daemon.is_id(t.id) && !ids.any(|x| x == t.id) { ids.push(t.id.clone()); turns.push(t.clone()) } }
+    let had = turns.len()
+    let sender = sent_by(h, who.conn, c)
+    for t in adds {
+        // (one its agent's been given already, sent again by a head that never heard so, isn't queued behind it; nor one
+        // deleted since, from another)
+        if !daemon.is_id(t.id) || ids.any(|x| x == t.id) || h.chats.all[i].meta.taken.any(|x| x == t.id) || h.chats.all[i].meta.dropped.any(|x| x == t.id) { continue }
+        ids.push(t.id.clone())
+        turns.push(Turn { id: t.id.clone(), text: t.text.clone(), content: t.content.clone(), at: .Some(h.now), sender: if sender == "" { "null" } else { sender.clone() } })
+    }
+    let added = turns.len() > had
+    if added && turns_json(turns).len > daemon.constants.QUEUE_CHARS_MAX.to_u64() {
+        h.reply_line(who, "{\"op\":\"error\",\"error\":\"invalid data type\",\"code\":\"invalid_data_type\"}")
+        return
+    }
+    // (only a send-now of what's held is refused: something put behind it still gets there)
+    if upto is .Some(now) {
+        if was.turns.any(|t| t.id == now) {
+            let lacks = queue_lacks(h, h.chats.all[i].meta, now)
+            if lacks != .None { h.denied(who, lacks); return }
+        }
+    }
+    let to = if upto is .Some(_) { upto.clone() } else { was.upto.clone() }
+    if turns != was.turns || to != was.upto {
+        set_queue(mut h, id, turns, to, writer_of(h, who.conn), not_on_disk(h))
+    } else if noted { save(mut h, id) }
+    let out = turns.len() > 0 && subscription_out(h, id)
+    if out { h.chats.all[i].meta.queue_paused = true }
+    let now = upto is .Some(_) && !subscription_off(h, id)
+    // (a send-now while a turn's going, to a program that takes a message then: given to the turn now, never an interrupt.
+    // Not while a rewind holds the queue)
+    let busy = h.chats.all[i].busy
+    if busy && now && !h.chats.all[i].queue_held && steers(h.chats.all[i].meta.model) || !busy && (now || added && !h.chats.all[i].queue_left && !out) {
+        send_queue(mut h, id)
+        if busy { make_way(mut h, id, upto ?? "") }
+    }
+    h.reply_line(who, "{\"op\":\"queue\",\"session\":${daemon.quoted(id)},\"queue\":${h.chats.all[i].meta.queued().write()}}")
+}
+
+/// A message sent now, and taken, doesn't wait for what the turn runs: each of its commands and subagents goes on in the
+/// background (Claude Code's own request, one for each call).
+priv fn make_way(mut h: daemon.Host, id: str, sent: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    if program(c.meta.model) != "claude" || c.meta.has_queued(sent) { return }
+    for call in c.track.in_front(c.asked_tools()) {
+        to_agent(mut h, id, "{\"type\":\"control_request\",\"request_id\":\"srv_${h.token()}\",\"request\":{\"subtype\":\"background_tasks\",\"tool_use_id\":${daemon.quoted(call)}}}")
+    }
+}
+
+priv fn last_of(v: Vec<str>, n: u64) -> Vec<str> { if v.len() > n { v.view_of()[v.len() - n..v.len()].to_vec() } else { v.clone() } }
+
+/// What a run of queued messages says as one: their other blocks, then their texts.
+pub fn joined(run: Vec<Turn>) -> str {
+    let blocks: Vec<str> = []
+    let texts: Vec<str> = []
+    for t in run {
+        let c = daemon.cursor(t.content)
+        if daemon.as_text(c) is .Some(text) { if text != "" { texts.push(text) }; continue }
+        if !(daemon.kind_of(c) is .Array) { continue }
+        let it = c
+        while daemon.next_of(mut it) is .Some(b) {
+            if !is_block(b, "text") { blocks.push(daemon.raw_of(b)); continue }
+            let text = daemon.text_at(b, "text")
+            if text != "" { texts.push(text) }
+        }
+    }
+    let text = daemon.quoted(std.text.join(texts, "\n\n"))
+    if blocks.len() == 0 { return text }
+    if texts.len() > 0 { blocks.push("{\"type\":\"text\",\"text\":$text}") }
+    "[${std.text.join(blocks, ",")}]"
+}
+
+/// Its queue sent, up to where it was asked for, or all: what its writer may still have delivered. The rest stays, in order.
+/// What goes is out of the queue and kept as given in one write, so a crash neither loses nor doubles it.
+pub fn send_queue(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].meta.has_queue() && queue_looks_first(mut h, id) { return }
+    let q = h.chats.all[i].meta.queued()
+    let count = q.turns.len()
+    let asked = false
+    if q.upto is .Some(u) { if q.turns.find_index(|t| t.id == u) is .Some(at) { count = at + 1; asked = true } }
+    let going: Vec<Turn> = []
+    let rest: Vec<Turn> = []
+    h.chats.all[i].queue_access_held.clear()
+    for n in 0..q.turns.len() {
+        let t = q.turns[n]
+        // (one an agent may have read goes only as a person sends it: a send-now of it, or of one behind it)
+        if n < count && (asked || !h.chats.all[i].meta.waiting.any(|w| w == t.id)) {
+            if queue_lacks(h, h.chats.all[i].meta, t.id) == .None { going.push(t.clone()); continue }
+            h.chats.all[i].queue_access_held.push(t.id.clone())
+        }
+        rest.push(t.clone())
+    }
+    if going.len() == 0 {
+        // (a send-now that's over holds nothing put behind it)
+        if q.upto is .Some(_) { set_queue(mut h, id, q.turns, .None, .Host, "") }
+        return
+    }
+    h.chats.all[i].meta.queue_paused = false
+    h.chats.all[i].queue_held = false
+    h.chats.all[i].queue_left = false
+    try { desktop_ready(mut h, id)?; ensure(mut h, id)? } catch { No { text, reply, level } => {
+        note(mut h, id, "", No { text, reply, level }.words())
+        if q.upto is .Some(_) { set_queue(mut h, id, q.turns, .None, .Host, "") }
+        return
+    } }
+    // (a run from one sender goes as one message: under its own id alone, else a new one)
+    let runs: Vec<Run> = []
+    let busy = h.chats.all[i].busy
+    for t in going {
+        let same = if runs.len() > 0 { runs[runs.len() - 1].turns[0].from() == t.from() } else { false }
+        if same { runs[runs.len() - 1].turns.push(t.clone()) } else { runs.push(Run { sent: "", turns: [t.clone()] }) }
+    }
+    for r in mut runs { r.sent = if r.turns.len() == 1 { r.turns[0].id.clone() } else { daemon.new_id() } }
+    let was = h.chats.all[i].meta.queue.clone()
+    let authors = [w.clone() for w in h.chats.all[i].meta.queue_writers]
+    let taken = h.chats.all[i].meta.taken.clone()
+    for n in 0..runs.len() {
+        h.chats.all[i].meta.took(runs[n].sent)
+        for t in runs[n].turns {
+            if t.id != runs[n].sent { h.chats.all[i].meta.took(t.id) }
+            let by = if authors.find_index(|w| w.turn == t.id) is .Some(at) { authors[at].writer.clone() } else { Writer.Nobody }
+            h.chats.all[i].meta.given.push(Given { turn: t.clone(), writer: by, sent: runs[n].sent.clone(), later: busy || n > 0 })
+        }
+    }
+    h.chats.all[i].meta.put_queue(rest, .None, .Host)
+    let from = h.disk.asked
+    must_save(mut h, id, not_on_disk(h), .Some(.Queued { id: id.clone(), queue: was, authors }))
+    else_undo(mut h, from, .Taken { id: id.clone(), taken, sent: [r.sent.clone() for r in runs] })
+    tell_queue(mut h, id, 0)
+    h.changed()
+    for n in 0..runs.len() {
+        let line = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${joined(runs[n].turns)}}}"
+        try { give(mut h, id, 0, runs[n].sent, line, runs[n].turns[0].from())? } catch { No { text, reply, level } => {
+            note(mut h, id, "", No { text, reply, level }.words())
+            put_back(mut h, id, [r.sent.clone() for r in runs.view_of()[n..runs.len()]])
+            return
+        } }
+        unqueued(mut h, id, [t.id.clone() for t in runs[n].turns])
+    }
+}
+
+/// Messages of one sender's that go as one, and the id it goes under.
+priv struct Run { sent: str, turns: Vec<Turn> }
+
+/// Its queue sent now, or kept for its subscription to be back.
+priv fn wait_or_send(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !subscription_out(h, id) { send_queue(mut h, id); return }
+    h.chats.all[i].meta.queue_paused = true
+    save(mut h, id)
+}
+
+/// A turn's over, or its agent is (`lost`: with something it hadn't taken in, so nothing's sent it by itself: an agent that
+/// ends as it's spoken to would only be started again and again).
+priv fn queue_next(mut h: daemon.Host, id: str, lost: bool) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let any = h.chats.all[i].meta.has_queue()
+    let held = h.chats.all[i].queue_held || lost
+    h.chats.all[i].queue_held = false
+    h.chats.all[i].queue_left = held && any
+    if !held && any && !h.stopped && !h.chats.all[i].busy && h.chats.all[i].deleting is .None { wait_or_send(mut h, id) }
+}
+
+/// Queues that waited for their subscription, or for their writers' access, sent once that's back (each look).
+priv fn send_ready(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let c = h.chats.all[i]
+        if !c.meta.queue_paused && c.queue_access_held.len() == 0 || c.busy || c.queue_left || c.queue_held || c.meta.archived || !(c.deleting is .None) { continue }
+        let turns = c.meta.queued().turns
+        if turns.any(|t| (c.meta.queue_paused || c.queue_access_held.any(|x| x == t.id)) && queue_lacks(h, c.meta, t.id) == .None) && !subscription_out(h, id) { send_queue(mut h, id) }
+    }
+}
+
+/// As the host starts: queues a restart cut short sent, as at a turn's end.
+priv fn send_left(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        // (what its last agent may not have taken in is looked for first: given_found sends the rest)
+        if h.chats.all[i].meta.has_queue() && h.chats.all[i].meta.given.len() == 0 { wait_or_send(mut h, id) }
+    }
+}
+
+/// held: a message held for it sent, or let go of.
+priv fn on_held(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let which = daemon.text_at(m.at(), "id")
+    let .Some(at) = h.chats.all[i].meta.held.find_index(|x| daemon.text_at(daemon.cursor(x), "id") == which) else { h.fail(who, "no such message held for it"); return }
+    if daemon.flag_at(m.at(), "send") {
+        let text = daemon.raw_at(daemon.cursor(h.chats.all[i].meta.held[at]), "text")
+        try { message(mut h, id, who.conn, m, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$text}}", false, "")? } catch { No { text, reply, level } => { No { text, reply, level }.tell(mut h, who); return } }
+    }
+    h.chats.all[i].meta.held.retain(|x| daemon.text_at(daemon.cursor(x), "id") != which)
+    save(mut h, id)
+    h.changed()
+    h.reply_line(who, "{\"op\":\"held\",\"session\":${daemon.quoted(id)}}")
+}
+
+pub fn Meta.seen_of(m: Meta, who: str) -> Option<TurnEnd> {
+    if who == "" { return m.seen.clone() }
+    if m.seen_by.find_index(|x| x.operator == who) is .Some(at) { .Some(m.seen_by[at].at.clone()) } else { .None }
+}
+
+/// seen: read to its last turn's end.
+priv fn on_seen(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let by = h.reader(who.conn)
+    if h.chats.all[i].meta.ended is .Some(e) {
+        if h.chats.all[i].meta.seen_of(by) != .Some(e.clone()) && daemon.int_at(m.at(), "upto") >= e.size {
+            h.chats.all[i].meta.set_seen(by, e.clone())
+            save(mut h, id)
+            h.changed()
+        }
+    }
+    h.reply_line(who, "{\"op\":\"seen_set\",\"session\":${daemon.quoted(id)},\"seen\":${end_or_null(h.chats.all[i].meta.seen_of(by))}}")
+}
+
+pub fn Meta.set_seen(mut m: Meta, who: str, move at: TurnEnd) {
+    if who == "" { m.seen = .Some(at); return }
+    m.seen_by.retain(|x| x.operator != who)
+    m.seen_by.push(SeenBy { operator: who.clone(), at })
+    m.seen_by.sort_by(|a, b| a.operator.cmp(b.operator))
+}
+
+// What other parts put in a chat
+
+/// A message for it from another part, given its agent now: "" once it's taken, else why not. `content` and `sender` are JSON.
+/// (Said once it's been looked at: `look_first`.)
+pub fn take(mut h: daemon.Host, id: str, uuid: str, content: str, sender: str) -> str needs { daemon.Here } { take_from(mut h, id, uuid, content, sender, .Host) }
+
+priv fn take_from(mut h: daemon.Host, id: str, uuid: str, content: str, sender: str, writer: Writer) -> str needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return "no session $id" }
+    if h.chats.all[i].meta.knows(uuid) { return "" }
+    let kept = Given { turn: Turn { id: uuid.clone(), text: text_of(content, "\n\n"), content: content.clone(), at: .Some(h.now), sender: sender.clone() }, writer: writer.clone(), sent: uuid.clone(), later: h.chats.all[i].busy }
+    try { hand(mut h, id, 0, kept, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$content}}", true)?; "" } catch { No { text, reply, level } => No { text, reply, level }.words() }
+}
+
+/// The same, put at the end of its queue: "" once it's there.
+pub fn enqueue(mut h: daemon.Host, id: str, uuid: str, content: str, sender: str) -> str needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return "no session $id" }
+    if h.chats.all[i].meta.knows(uuid) { return "" }
+    let q = h.chats.all[i].meta.queued()
+    q.turns.push(Turn { id: uuid.clone(), text: text_of(content, "\n\n"), content: content.clone(), at: .Some(h.now), sender: if sender == "" { "null" } else { sender.clone() } })
+    set_queue(mut h, id, q.turns, q.upto, .Host, not_on_disk(h))
+    ""
+}
+
+pub fn queued(h: daemon.Host, id: str, uuid: str) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    h.chats.all[i].meta.queued().turns.any(|t| t.id == uuid)
+}
+
+/// Taken out again; false if it isn't there.
+pub fn unqueue(mut h: daemon.Host, id: str, uuid: str) -> bool needs { daemon.Here } {
+    if !queued(h, id, uuid) { return false }
+    let .Some(i) = h.chats.at(id) else { return false }
+    let q = h.chats.all[i].meta.queued()
+    set_queue(mut h, id, [t.clone() for t in q.turns if t.id != uuid], q.upto, .Host, not_on_disk(h))
+    true
+}
+
+/// Carried on, its subscription's limit having reset: by what's queued, or told to go on. (One turn, not two.)
+pub fn resume(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].meta.has_sendable() { h.chats.all[i].meta.queue_paused = false; send_queue(mut h, id); return }
+    if look_first(mut h, id, .Tick { part: .Chats, tag: "looked resume $id" }) { return }
+    let why = take(mut h, id, daemon.new_id(), daemon.quoted(words.limit_resume.message()), "")
+    if why != "" { std.sys.Stdio.eprintln("baude-server: ${id}: its resume not sent: ${why}"); return }
+    let n = if h.chats.all[i].meta.resumed is .Some(r) { r.n } else { 0 }
+    h.chats.all[i].meta.resumed = .Some(Resumed { n: n + 1, at: h.now })
+    save(mut h, id)
+    std.sys.Stdio.eprintln("baude-server: ${id}: resumed after its usage limit reset")
+}
+
+/// An ask of its answered by another part (the Inbox): false if it isn't waiting any more.
+pub fn answer_ask(mut h: daemon.Host, id: str, key: str, response: str) -> bool needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return false }
+    let .Some(at) = h.chats.all[i].asked(key) else { return false }
+    let line = h.chats.all[i].asks[at].answer(response)
+    try { on_answer(mut h, id, 0, line)?; true } catch { No { .. } => false }
+}
+
+/// Its turn stopped, as its Stop button does.
+pub fn interrupt(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].runs() { return }
+    refuse_asks(mut h, id)
+    if h.chats.all[i].busy && h.chats.all[i].interrupted is .None { h.chats.all[i].interrupted = .Some(h.now) }
+    to_agent(mut h, id, "{\"type\":\"control_request\",\"request_id\":\"srv_${h.token()}\",\"request\":{\"subtype\":\"interrupt\"}}")
+}

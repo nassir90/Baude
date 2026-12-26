@@ -1,0 +1,211 @@
+/// Settings → Operator: who the person is, which machines are theirs, somebody new let in, an invitation used. What's asked goes to the
+/// host the person's app is on (`home`), whose key signs for them.
+namespace client
+
+pub struct Invite {
+    /// The host they're invited to.
+    pub host: str
+    pub level: Level = .BaudeRead
+    pub code: str = ""
+    pub until: f64 = 0.0
+    pub busy: bool = false
+    pub said: str = ""
+}
+
+pub struct Joining {
+    pub code: str = ""
+    pub busy: bool = false
+    pub said: str = ""
+}
+
+/// A machine, and whose it is.
+pub struct MeshMachine {
+    /// Its member id, and its host's key here ("" while it isn't one of the app's).
+    pub id: str
+    pub host: str = ""
+    pub name: str
+    pub operator: str = ""
+    pub busy: bool = false
+    pub said: str = ""
+}
+
+
+struct Claim { member: str, said: str = "" }
+
+pub struct Myself {
+    pub home: str = ""
+    /// The home host has said who it knows.
+    pub known: bool = false
+    pub old: bool = false
+    pub me: Option<wire.Operator> = .None
+    pub others: Vec<wire.Operator> = []
+    /// Machines with nobody, as the home host has them.
+    free: Vec<wire.AccessMember> = []
+    /// Being kept.
+    pub busy: bool = false
+    pub said: str = ""
+    claims: Vec<Claim> = []
+    pub invite: Option<Invite> = .None
+    pub join: Option<Joining> = .None
+}
+
+/// The most a picture may be.
+pub const PICTURE_BYTES: u64 = 262144
+
+/// The colours to pick from, the same as every app of Baude's has.
+pub const OPERATOR_COLORS: [str; 8] = ["#257DE0", "#F47230", "#00B894", "#F2A600", "#EE7FAC", "#008A17", "#6A4CE2", "#EC4647"]
+
+/// The host a person's own things are asked of: this computer's, or where there's none, the first of the server's.
+pub fn home_host(hosts: Vec<Host>) -> str {
+    for h in hosts { if h.key == HERE { return h.key.clone() } }
+    for h in hosts { if h.there() && !h.phone { return h.key.clone() } }
+    ""
+}
+
+pub fn Myself.show(mut m: Myself, hosts: Vec<Host>) -> Vec<Request> {
+    let home = home_host(hosts)
+    if home != m.home { m.home = home.clone(); m.known = false; m.me = .None; m.others = []; m.free = [] }
+    if home == "" { [] } else { [Request { host: home, tag: "me", body: wire.Access {}.write() }] }
+}
+
+fn Myself.ask(m: Myself, tag: str, move body: str) -> Request { Request { host: m.home.clone(), tag: tag.clone(), body: move body } }
+
+/// Set up, or their name changed.
+pub fn Myself.set_name(mut m: Myself, name: str) -> Vec<Request> {
+    let to = name.trim()
+    if to == "" || m.busy { return [] }
+    if m.me is .Some(o) { if o.name == to { return [] } }
+    m.busy = true
+    m.said = ""
+    [m.ask("set", wire.OperatorSet { name: .Some(to.clone()) }.write())]
+}
+pub fn Myself.set_color(mut m: Myself, color: str) -> Vec<Request> {
+    m.said = ""
+    // (seen at once; what the host says puts it right)
+    if std.mem.take(mut m.me) is .Some(o) { o.color = color.clone(); m.me = .Some(move o) }
+    [m.ask("set", wire.OperatorSet { color: .Some(color.clone()) }.write())]
+}
+/// `picture` is base64; "" takes theirs away.
+pub fn Myself.set_picture(mut m: Myself, picture: str) -> Vec<Request> { m.busy = true; m.said = ""; [m.ask("set", wire.OperatorSet { picture: .Some(picture.clone()) }.write())] }
+
+/// A machine made the person's: signed where their key is, then taken by the machine.
+pub fn Myself.claim(mut m: Myself, member: str) -> Vec<Request> {
+    m.claims.retain(|c| c.member != member)
+    m.claims.push(Claim { member: member.clone() })
+    [m.ask("claim ${member}", wire.OperatorClaim { member: .Some(member.clone()) }.write())]
+}
+
+pub fn Myself.ask_invite(mut m: Myself) -> Vec<Request> {
+    if std.mem.take(mut m.invite) is .Some(i) {
+        let can = !i.busy
+        let ask = Request { host: i.host.clone(), tag: "invite", body: wire.OperatorInvite { level: wire.OperatorInviteLevel.of(i.level.wire()) }.write() }
+        if can { i.busy = true; i.said = "" }
+        m.invite = .Some(move i)
+        return if can { [ask] } else { [] }
+    }
+    []
+}
+
+pub fn Myself.ask_join(mut m: Myself) -> Vec<Request> {
+    if std.mem.take(mut m.join) is .Some(j) {
+        let can = !j.busy && j.code.trim() != ""
+        let code = j.code.trim().clone()
+        if can { j.busy = true; j.said = "" }
+        m.join = .Some(move j)
+        return if can { [m.ask("join", wire.OperatorJoin { code }.write())] } else { [] }
+    }
+    []
+}
+
+/// What an answer comes to: what's asked next, what's said in passing, and whether the dialog it was for is done with.
+pub struct MyCame { pub ask: Vec<Request> = [], pub tell: str = "", pub done: bool = false }
+
+pub fn Myself.took(mut m: Myself, r: Reply) -> MyCame {
+    let c = std.json.Cursor.new(r.body)
+    let (what, about) = split_tag(r.tag)
+    let out = MyCame {}
+    match what {
+        "me" => {
+            if r.host != m.home { return out }
+            let a = if r.error == "" { wire.AccessReply.read(c) } else { wire.AccessReply {} }
+            m.known = r.op != "lost"
+            m.old = m.known && !real(a.state) && text_at(c, "code") != "access_denied"
+            if real(a.state) {
+                m.me = operator_of(a.state, a.state.owner)
+                m.free = a.state.machines.clone()
+                m.others = [o.clone() for o in a.state.operators if o.id != a.state.owner]
+            }
+        }
+        "set" => {
+            m.busy = false
+            m.said = r.error.clone()
+            if r.error == "" { m.me = .Some(wire.OperatorReply.read(c).operator) } else { out.ask.push(m.ask("me", wire.Access {}.write())) }
+        }
+        "claim" => {
+            if r.error != "" { m.claim_failed(about, r.error) }
+            else if node_at(c, "card") is .Some(card) { out.ask.push(Request { host: about.clone(), tag: "take ${about}", body: "{\"op\":\"operator_claim\",\"card\":${raw_of(card)}}" }) }
+            else { m.claim_failed(about, words.operators.bad_card()) }
+        }
+        "take" => {
+            if r.error != "" { m.claim_failed(about, r.error) } else { m.claims.retain(|x| x.member != about); out.ask.push(m.ask("me", wire.Access {}.write())) }
+        }
+        "invite" => if std.mem.take(mut m.invite) is .Some(i) {
+            i.busy = false
+            i.said = r.error.clone()
+            if r.error == "" { let a = wire.OperatorInvited.read(c); i.code = a.code.clone(); i.until = a.until }
+            m.invite = .Some(move i)
+        }
+        "join" => {
+            if std.mem.take(mut m.join) is .Some(j) {
+                j.busy = false
+                j.said = if r.error == "" { "" } else { words.operators.join_failed(r.error) }
+                m.join = .Some(move j)
+            }
+            out.done = r.error == ""
+            if out.done { out.ask.push(m.ask("me", wire.Access {}.write())) }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn Myself.claim_failed(mut m: Myself, member: str, why: str) { for c in mut m.claims { if c.member == member { c.said = words.operators.claim_failed(why) } } }
+
+/// Every machine the home host's mesh knows, itself first: the person's, then those with nobody.
+pub fn Myself.machines(m: Myself, hosts: Vec<Host>) -> Vec<MeshMachine> {
+    let out: Vec<MeshMachine> = []
+    let .Some(me) = m.me else { return out }
+    let home = ""
+    for h in hosts { if h.key == m.home { home = h.id.clone(); out.push(MeshMachine { id: h.id.clone(), host: h.key.clone(), name: h.own_name(), operator: me.id.clone() }) } }
+    let ids: Vec<str> = me.machines.clone()
+    let names: Vec<str> = [machine_name(hosts, id) for id in me.machines]
+    let mine = ids.len()
+    for x in m.free { ids.push(x.id.clone()); names.push(if x.name != "" { x.name.clone() } else { machine_name(hosts, x.id) }) }
+    for h in hosts {
+        if h.key != m.home { continue }
+        for x in h.info.mesh.members { if x.operator == "" && !m.others.any(|o| o.machines.contains(x.id)) { ids.push(x.id.clone()); names.push(if x.name != "" { x.name.clone() } else { x.id.clone() }) } }
+    }
+    for i in 0..ids.len() {
+        if ids[i] == home || out.any(|o| o.id == ids[i]) { continue }
+        let one = MeshMachine { id: ids[i].clone(), host: ids[i].clone(), name: names[i].clone(), operator: if i < mine { me.id.clone() } else { "" } }
+        for c in m.claims { if c.member == ids[i] { one.busy = c.said == ""; one.said = c.said.clone() } }
+        out.push(move one)
+    }
+    out
+}
+
+/// Those of them this app knows by name; one that's been away since it started isn't.
+pub fn machines_named(hosts: Vec<Host>, ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids { let n = machine_name(hosts, id); if n != id { out.push(move n) } }
+    out
+}
+
+/// A member's name, as the home host's mesh has it.
+pub fn machine_name(hosts: Vec<Host>, id: str) -> str {
+    for h in hosts {
+        if h.id == id { return h.own_name() }
+        for x in h.info.mesh.members { if x.id == id && x.name != "" { return x.name.clone() } }
+    }
+    id.clone()
+}

@@ -1,0 +1,579 @@
+/// Side questions (/btw): asked beside the open chat, each answered by an agent of its own that knows the chat and changes nothing.
+/// A box over the list asks one; its thread opens under its line, or fills the page, with a box of its own for more.
+namespace views.work
+
+/// A question's thread is a place of its own, for the chat's drawing: this far past the panes a window has.
+pub const THREADS: u32 = 1000000
+
+pub enum SideAct {
+    /// Something of a box's: the one over the list (0), or a question's, by its key.
+    Edit(u64, ui.InputEvent)
+    Blink(u64, u64)
+    Send(u64)
+    Stop(u64)
+    /// Its thread under its line, opened or shut.
+    Turn(u64)
+    /// It fills the page; 0: back to the list.
+    Full(u64)
+}
+
+/// The boxes of a chat's side questions, the same wherever they're shown.
+struct Asking { host: str, id: str, boxes: Vec<(u64, kit.Edit)> = [] }
+
+fn side_rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, rolls: true, mac: l.mac } }
+
+fn State.box_of(mut k: State, host: str, id: str, key: u64, l: look.Look) -> (u64, u64) {
+    let a = k.asking.find_index(|x| x.id == id && x.host == host) ?? k.asking.len()
+    if a == k.asking.len() { k.asking.push(Asking { host: host.clone(), id: id.clone() }) }
+    let b = k.asking[a].boxes.find_index(|x| x.0 == key) ?? k.asking[a].boxes.len()
+    if b == k.asking[a].boxes.len() { k.asking[a].boxes.push((key, kit.Edit { name: words.side_panel.side_questions(), ..kit.Edit.new("", side_rules(l)) })) }
+    (a, b)
+}
+
+/// One of those boxes, for the @ list over it (views/composer/elsewhere.blood), and that back again.
+pub fn side_edit(s: views.Model, host: str, id: str, key: u64) -> Option<kit.Edit> {
+    for a in s.areas.work.asking { if a.id == id && a.host == host { for b in a.boxes { if b.0 == key { return .Some(b.1.clone()) } } } }
+    .None
+}
+pub fn side_back(mut s: views.Model, host: str, id: str, key: u64, move e: kit.Edit, wrote: bool) {
+    let (a, b) = s.areas.work.box_of(host, id, key, s.look)
+    s.areas.work.asking[a].boxes[b].1 = move e
+    if wrote { side_typed(mut s, client.Item.of(host, id), key) }
+    s.touch(.Work)
+}
+
+/// The place a question's thread is drawn in, and the name it goes by among the chats'.
+fn thread_at(at: views.At, key: u64) -> views.At { views.At { window: at.window, pane: THREADS + key.to_u32() } }
+fn thread_name(id: str, key: u64) -> str { "${id} btw${key}" }
+
+// ---- asking
+
+/// /btw in the chat's box: asked, with the side panel at it. False when it can't be here, so the box keeps it.
+pub fn ask_aside(mut s: views.Model, at: views.At, host: str, id: str, text: str) -> bool {
+    if text.trim() == "" { return true }
+    let me = client.Item.of(host, id)
+    let made = s.app.uuid()
+    let listed = if s.app.session(host, id) is .Some(x) { x.clone() } else { return false }
+    // (not asked, its words go back in the box over the list; one that has others in it leaves them where they were typed)
+    let other = if s.areas.work.side.of(me) is .Some(c) { c.draft.trim() != "" } else { false }
+    let away = s.app.host_at(host) is .None || !s.app.there(host)
+    let did = s.areas.work.side.ask(s.app.hosts, me, listed, text, made)
+    s.show_side(at, views.Page.of(.Work, "questions"))
+    side_did(mut s, at, me, move did)
+    !(away && other)
+}
+
+/// What came of something done: sent, told, and what's drawn made level with it.
+fn side_did(mut s: views.Model, at: views.At, me: client.Item, move did: client.Did) {
+    for r in move did.ask { let _ = s.app.ask(r.host, .Work, r.tag, r.body) }
+    for t in move did.tell { s.toast(at, t) }
+    boxes_now(mut s, me)
+    threads_now(mut s, me)
+    s.touch(.Work)
+}
+
+/// What a restart kept of them, there again before their chats are read.
+fn side_kept(mut s: views.Model, kept: std.json.Cursor) {
+    for me in s.areas.work.side.restore(kept) { boxes_now(mut s, me); threads_now(mut s, me) }
+    s.touch(.Work)
+}
+
+/// Its boxes have the words it has for them.
+fn boxes_now(mut s: views.Model, me: client.Item) {
+    let drafts: Vec<(u64, str)> = []
+    if s.areas.work.side.of(me) is .Some(c) {
+        drafts.push((0, c.draft.clone()))
+        for q in c.list { drafts.push((q.key, q.draft.clone())) }
+    }
+    for (key, text) in move drafts {
+        let (a, b) = s.areas.work.box_of(me.host, me.id, key, s.look)
+        if s.areas.work.asking[a].boxes[b].1.value() == text { continue }
+        s.areas.work.asking[a].boxes[b].1.set(text)
+        let n = s.areas.work.asking[a].boxes[b].1.text.len
+        s.areas.work.asking[a].boxes[b].1.select(n, n)
+        s.areas.work.asking[a].boxes[b].1.fit(s.look)
+    }
+}
+
+/// The threads as the chat's drawing reads them.
+fn threads_now(mut s: views.Model, me: client.Item) {
+    let fresh: Vec<(u64, client.Talk)> = []
+    if s.areas.work.side.of(me) is .Some(c) { for q in c.list { fresh.push((q.key, q.shown())) } }
+    for (key, talk) in move fresh {
+        let n = s.app.side_talk(me.host, thread_name(me.id, key))
+        s.app.talks[n].talk = move talk
+        s.app.changed_talk(n)
+    }
+}
+
+fn side_on(mut s: views.Model, at: views.At, host: str, id: str, move act: SideAct, mut cmds: ui.Cmds<views.Msg>) {
+    let me = client.Item.of(host, id)
+    let i = s.seat(at)
+    match move act {
+        .Edit(key, ev) => {
+            if key != 0 && s.seated(thread_at(at, key)) && views.chat.boxed_key(mut s, thread_at(at, key), ev) { return }
+            s.seats[i].work.box = key
+            let (a, b) = s.areas.work.box_of(host, id, key, s.look)
+            s.areas.work.clock_ns = std.num.max<u64>(s.areas.work.clock_ns, ev.time_ns)
+            let to: views.composer.Box = .Side { host: host.clone(), id: id.clone(), key }
+            let was = views.composer.names_before(mut s, at, to, ev)
+            let did = s.areas.work.asking[a].boxes[b].1.apply(s.look, ev.clone())
+            match move did {
+                .Send => side_send(mut s, at, me, key)
+                .Changed => side_typed(mut s, me, key)
+                .Escape => { if !views.composer.names_away(mut s, at, to) { cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) } }
+                .List { key: pressed } => views.composer.names_key(mut s, pressed)
+                .Copy { text, cut } => { s.app.call(.Work, "copy", .Copy, text); if cut { side_typed(mut s, me, key) } }
+                .Paste => s.app.call(.Work, at.tag("paste ${key}"), .Paste, "")
+                _ => {}
+            }
+            if !(ev.kind is .Blur) { views.composer.names_after(mut s, at, to, was, ev.rect) }
+            side_blink(mut s, at, me, key, mut cmds)
+        }
+        .Blink(key, ns) => {
+            let (a, b) = s.areas.work.box_of(host, id, key, s.look)
+            s.areas.work.clock_ns = std.num.max<u64>(s.areas.work.clock_ns, ns)
+            s.areas.work.asking[a].boxes[b].1.tick(s.look, ns)
+            side_blink(mut s, at, me, key, mut cmds)
+        }
+        .Send(key) => { side_send(mut s, at, me, key); s.focus(at.window, side_box(s, at, me, key)) }
+        .Stop(key) => { let did = s.areas.work.side.stop(me, key); side_did(mut s, at, me, move did) }
+        .Turn(key) => {
+            let open = if s.areas.work.side.of(me) is .Some(c) { c.list.any(|q| q.key == key && q.expanded) } else { false }
+            s.areas.work.side.expand(me, key, !open)
+        }
+        .Full(key) => side_fill(mut s, at, me, key)
+    }
+    s.touch(.Work)
+}
+
+fn side_fill(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
+    let i = s.seat(at)
+    let was: u64 = if s.areas.work.side.of(me) is .Some(c) { c.full ?? 0 } else { 0 }
+    if was == key { return }
+    for q in [key, was] { if q != 0 && s.seated(thread_at(at, q)) { views.palette.drop_find(mut s, thread_at(at, q)) } }
+    s.areas.work.side.fill(me, if key == 0 { .None } else { .Some(key) })
+    let k = s.seats[i].work.at(me.host, me.id)
+    s.seats[i].work.spots[k].side_was = was
+    if key != 0 { s.seats[i].work.box = key }
+    s.touch(.Work)
+}
+
+fn side_blink(mut s: views.Model, at: views.At, me: client.Item, key: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let (a, b) = s.areas.work.box_of(me.host, me.id, key, s.look)
+    if s.areas.work.asking[a].boxes[b].1.next() is .Some(d) { cmds.after(d, msg(at, .Side(.Blink(key, s.areas.work.clock_ns + d.ns.to_u64())))) }
+}
+
+fn side_typed(mut s: views.Model, me: client.Item, key: u64) {
+    let (a, b) = s.areas.work.box_of(me.host, me.id, key, s.look)
+    let text = s.areas.work.asking[a].boxes[b].1.value()
+    if key == 0 { s.areas.work.side.typed(me, text) } else { s.areas.work.side.typed_in(me, key, text) }
+}
+
+fn side_send(mut s: views.Model, at: views.At, me: client.Item, key: u64) {
+    side_typed(mut s, me, key)
+    let made = s.app.uuid()
+    let did = if key == 0 {
+        let listed = if s.app.session(me.host, me.id) is .Some(x) { x.clone() } else { return }
+        s.areas.work.side.ask_typed(s.app.hosts, me, listed, made)
+    } else { s.areas.work.side.follow_up(s.app.hosts, me, key, made) }
+    side_did(mut s, at, me, move did)
+    if key != 0 && s.seated(thread_at(at, key)) { views.chat.to_end(mut s, thread_at(at, key)) }
+}
+
+fn side_pasted(mut s: views.Model, at: views.At, key: u64, r: client.Reply) {
+    let text = client.text_at(std.json.Cursor.new(r.body), "text")
+    let (host, id) = chat_of(s, at)
+    if text == "" || id == "" { return }
+    let (a, b) = s.areas.work.box_of(host, id, key, s.look)
+    let _ = s.areas.work.asking[a].boxes[b].1.paste(text)
+    s.areas.work.asking[a].boxes[b].1.fit(s.look)
+    side_typed(mut s, client.Item.of(host, id), key)
+    s.touch(.Work)
+}
+
+/// A host's answer to one of these: their tags are the client's own.
+fn side_replied(mut s: views.Model, r: client.Reply) {
+    let did = s.areas.work.side.replied(r)
+    if client.side_chat(r) is .Some(me) { side_did(mut s, views.At {}, me, move did) }
+}
+
+/// A side question's agent said something, or its host was reached again.
+fn side_heard(mut s: views.Model, h: client.Heard) {
+    if h.op == "hello" { let _ = s.areas.work.reached.insert(h.host.clone()); return }
+    if h.op == "sessions" {
+        if !s.areas.work.reached.remove(h.host) { return }
+        let did = s.areas.work.side.reached(h.host)
+        for r in move did.ask { let _ = s.app.ask(r.host, .Work, r.tag, r.body) }
+        return
+    }
+    let .Some(me) = s.areas.work.side.whose(h) else { return }
+    let did = s.areas.work.side.heard(h)
+    side_did(mut s, views.At {}, me, move did)
+}
+
+// ---- for the chat's drawing of a thread
+
+/// The chat and the question a thread's name is of.
+fn thread_of(host: str, name: str) -> Option<(client.Item, u64)> {
+    let n = std.text.find_sub_in(name, 0, name.len, " btw")?
+    let key = try { std.num.parse_i64(name[n + 4..name.len])?.to_u64() } catch { _ => 0 }
+    if key == 0 { .None } else { .Some((client.Item.of(host, name[0..n].clone()), key)) }
+}
+
+/// Whether what was asked in that thread has a ⟳ now.
+pub fn takes_back(s: views.Model, host: str, name: str) -> bool {
+    let .Some((me, key)) = thread_of(host, name) else { return false }
+    let .Some(c) = s.areas.work.side.of(me) else { return false }
+    c.list.any(|q| q.key == key && q.takes_back())
+}
+
+/// ⟳ on a follow-up: it and all after it are hidden, its words are in its box till Esc or a send. False: no such thread's.
+pub fn take_back(mut s: views.Model, at: views.At, host: str, name: str, uuid: str) -> bool {
+    let .Some((me, key)) = thread_of(host, name) else { return false }
+    s.areas.work.side.revert_to(me, key, uuid)
+    let side = views.At { window: at.window }
+    side_did(mut s, side, me, client.Did.none())
+    s.focus(at.window, side_box(s, side, me, key))
+    true
+}
+
+/// The keys go back to the box under that thread.
+pub fn thread_keys(mut s: views.Model, at: views.At, host: str, name: str) {
+    let .Some((me, key)) = thread_of(host, name) else { return }
+    let side = views.At { window: at.window }
+    let i = s.seat(side)
+    s.seats[i].work.box = key
+    s.focus(at.window, side_box(s, side, me, key))
+}
+
+// ---- keeping up
+
+/// Every thread in sight is laid and followed as a chat's is; one that's not is let go.
+fn side_follow(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let (host, id) = chat_of(s, at)
+    let me = client.Item.of(host, id)
+    // The boxes, for the room there is.
+    let i = s.seat(at)
+    let shapes: Vec<(u64, f32)> = []
+    let open: Vec<(u64, bool)> = []
+    if s.areas.work.side.of(me) is .Some(c) {
+        for q in c.list { if c.full == .Some(q.key) || q.expanded && c.full is .None { open.push((q.key, c.full == .Some(q.key))) } }
+    }
+    let room = ui.Size { w: s.seats[i].work.w, h: s.seats[i].work.h }
+    if id != "" && room.w > 0.0 {
+        shapes.push((0, room.w - LEFT - RIGHT - 2.0))
+        for x in open { shapes.push((x.0, box_wide(room, x.1))) }
+        for x in shapes {
+            let (a, b) = s.areas.work.box_of(host, id, x.0, s.look)
+            let want = side_shape(s.look, x.1, x.0 == 0)
+            if s.areas.work.asking[a].boxes[b].1.shape != want { s.areas.work.asking[a].boxes[b].1.shape = want; s.areas.work.asking[a].boxes[b].1.fit(s.look) }
+        }
+    }
+    // Those shown no more.
+    let gone: Vec<(views.At, str, str)> = []
+    for x in s.seats { if x.at.window == at.window && x.at.pane >= THREADS && !open.any(|o| thread_at(at, o.0) == x.at && x.work.reads == thread_name(id, o.0)) { gone.push((x.at, x.work.reads_on.clone(), x.work.reads.clone())) } }
+    for (place, on, name) in move gone { side_left(mut s, place, on, name) }
+    let changed = false
+    for x in open {
+        let place = thread_at(at, x.0)
+        let name = thread_name(id, x.0)
+        if s.app.talk_at(host, name) is .None { threads_now(mut s, me) }
+        if !s.seated(place) { s.seats.push(views.Seat { at: place }) }
+        let n = s.seat(place)
+        s.seats[n].work.reads = name.clone()
+        s.seats[n].work.reads_on = host.clone()
+        let under = side_frame(at, x.0, x.1).child("talk")
+        changed = views.chat.follow(mut s, place, .Work, host, name, "", mut w, t_ns, .Some(under)) || changed
+    }
+    for x in open {
+        if !x.1 { continue }
+        let busy = if s.areas.work.side.of(me) is .Some(c) { c.list.any(|q| q.key == x.0 && q.busy) } else { false }
+        if busy { s.later(at, DOTS - s.now() % DOTS, .Work(.Again), "work.dots.${at.window}.${at.pane}") }
+    }
+    changed
+}
+
+fn side_left(mut s: views.Model, place: views.At, host: str, name: str) {
+    views.chat.left(mut s, place)
+    s.app.unsee(host, name)
+    s.seats.retain(|x| x.at != place)
+}
+
+/// The page went from sight.
+fn side_shut(mut s: views.Model, at: views.At) {
+    let gone: Vec<(views.At, str, str)> = []
+    for x in s.seats { if x.at.window == at.window && x.at.pane >= THREADS { gone.push((x.at, x.work.reads_on.clone(), x.work.reads.clone())) } }
+    for (place, on, name) in move gone { side_left(mut s, place, on, name) }
+}
+
+/// Escape puts back what's being taken back, then stops the answer, then goes back to the list.
+fn side_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
+    let (host, id) = chat_of(s, at)
+    let me = client.Item.of(host, id)
+    let (full, busy): (u64, bool) = (0, false)
+    let key = s.seats[s.seat(at)].work.box
+    if s.areas.work.side.of(me) is .Some(c) {
+        full = c.full ?? 0
+        if full != 0 { key = full }
+        busy = c.list.any(|q| q.key == key && q.busy)
+        if !c.list.any(|q| q.key == key) { key = 0 }
+    } else { key = 0 }
+    if p is .Find && key != 0 && s.seated(thread_at(at, key)) { views.palette.open_find(mut s, thread_at(at, key), "", .Work, .None, .Some(side_frame(at, key, full != 0))); return true }
+    if key != 0 && s.seated(thread_at(at, key)) && views.chat.key(mut s, thread_at(at, key), p) { return true }
+    if p is .Escape && key != 0 {
+        if s.areas.work.side.revert_off(me, key) { side_did(mut s, at, me, client.Did.none()); return true }
+        if busy { let did = s.areas.work.side.stop(me, key); side_did(mut s, at, me, move did); return true }
+    }
+    if !(p is .Escape | .Back) || full == 0 { return false }
+    side_fill(mut s, at, me, 0)
+    true
+}
+
+// ---- drawing
+
+const SHOW: str = "Show this side question"
+const HIDE: str = "Hide this side question"
+const OPEN: str = "Open this side question in the whole panel"
+const PILL: f32 = 0.06
+const ROUND: f32 = look.COMPOSER_BUTTON
+const ROUND_IN: f32 = look.COMPOSER_INSET
+/// About nine lines, then it scrolls.
+const BOX_MOST: f32 = 220.0
+const FOOT: f32 = 26.0
+/// A step of the dots that say it's working.
+const DOTS: u64 = 350
+
+/// As tall as another page's card with nothing in it.
+fn pill_tall(l: look.Look) -> f32 { 50.0 + line_of(l, kit.TEXT) }
+fn pill_ground(l: look.Look) -> ui.Color { look.mix(l.c.sidebar_bg_color, ui.Color { a: 1.0, ..l.c.window_fg_color }, PILL) }
+
+fn side_shape(l: look.Look, width: f32, pill: bool) -> kit.edit.Shape {
+    let line = 15.0 * l.text
+    kit.edit.Shape {
+        width, size: kit.TEXT, line: 15.0, signs: .OnLine, chat: true, ground: .Some(if pill { pill_ground(l) } else { l.c.inside }), pad_x: 10.0, pad_y: std.num.max<f32>(ROUND - line, 0.0) / 2.0 + ROUND_IN
+        least: if pill { pill_tall(l) - 2.0 } else { std.num.max<f32>(line, ROUND) + ROUND_IN * 2.0 }, most: BOX_MOST
+        corner_w: ROUND + ROUND_IN * 2.0, corner_h: ROUND + ROUND_IN
+    }
+}
+
+/// How wide a question's own box is inside its edge: under its line, or on its page.
+fn box_wide(room: ui.Size, full: bool) -> f32 { if full { room.w - 8.0 - 20.0 - 2.0 } else { room.w - LEFT - RIGHT - 2.0 - 8.0 - 20.0 - 2.0 } }
+
+fn boxed(s: views.Model, host: str, id: str, key: u64, width: f32) -> kit.Edit {
+    let e = kit.Edit.new("", side_rules(s.look))
+    if s.areas.work.asking.find_index(|x| x.id == id && x.host == host) is .Some(a) {
+        if s.areas.work.asking[a].boxes.find_index(|x| x.0 == key) is .Some(b) { e = s.areas.work.asking[a].boxes[b].1.clone() }
+    }
+    let want = side_shape(s.look, width, key == 0)
+    if e.shape != want { e.shape = want; e.fit(s.look) }
+    e
+}
+
+/// A box and its button, which stands level with the text's last line.
+fn side_card(s: views.Model, at: views.At, key: u64, e: kit.Edit, busy: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ground = if key == 0 { pill_ground(l) } else { l.c.inside }
+    let tall = e.height()
+    let edge = look.mix(ground, l.c.rule, l.c.rule.a)
+    let st = v.style(ui.Style { bg: .Some(ground), radius: if key == 0 { CARD } else { look.RADIUS_COMPOSER }, border_w: 1.0, border: .Some(edge) })
+    let last = e.rect_of(l, e.text.len)
+    let y = std.num.clamp<f32>(last.y + last.h / 2.0 - ROUND / 2.0, ROUND_IN, tall - ROUND - ROUND_IN)
+    v.stack("box", ui.Box { w: .Fixed(e.shape.width + 2.0), h: .Fixed(tall + 2.0), pad: ui.Insets.all(1.0), style: st }) { mut v =>
+        e.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { msg(at, .Side(.Edit(key, move ev))) })
+        v.row("corner", ui.Box { w: .Fixed(e.shape.width), h: .Fixed(tall), justify: .End, pad: ui.Insets { left: 0.0, top: y, right: ROUND_IN, bottom: 0.0 } }) { mut v =>
+            let off = !busy && e.value().trim() == ""
+            let ink = if busy { l.c.destructive_color } else { l.c.view_fg_color }
+            let (calm, over): (f32, f32) = if busy { (0.22, 0.32) } else { (0.1, if off { 0.1 } else { 0.15 }) }
+            let solid = ui.Color { a: 1.0, ..ink }
+            let b = v.style(ui.Style { bg: .Some(look.mix(ground, solid, calm)), hover_bg: .Some(look.mix(ground, solid, over)), radius: 8.0, opacity: if off { kit.faded(l, 0.4) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } })
+            v.row("send", ui.Box { w: .Fixed(ROUND), h: .Fixed(ROUND), align: .Center, justify: .Center, style: b }) { mut v =>
+                v.on_click(msg(at, .Side(if busy { .Stop(key) } else { .Send(key) })))
+                kit.icon(l, mut v, "icon", if busy { .MediaPlaybackStop } else { .Return }, 16.0, ink)
+            }
+            let tip = if busy { words.composer.stop() } else { words.side_questions.ask_tip(if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() }) }
+            v.describe(0u8, if busy { "Stop" } else { "Send" })
+            kit.tip(l, s.kit, mut v, tip)
+            if off { kit.unlit(mut v, "Send") }
+        }
+    }
+}
+
+fn side_box(s: views.Model, at: views.At, me: client.Item, key: u64) -> ui.Id {
+    if key == 0 { return views.place(at, .Work).child("questions").child("list").child("ask").child("box").child("text") }
+    let full = if s.areas.work.side.of(me) is .Some(c) { c.full == .Some(key) } else { false }
+    side_frame(at, key, full).child("own").child("box").child("text")
+}
+
+/// What a question's thread and its box are in.
+fn side_frame(at: views.At, key: u64, full: bool) -> ui.Id {
+    let page = views.place(at, .Work).child("questions")
+    if full { page.child("square").child("frame") } else { page.child("list").child("rows").child("q ${key}").child("inset").child("frame") }
+}
+
+/// How wide a row's question is, and how tall that makes its line.
+fn asked_wide(q: client.SideQuestion, w: f32) -> f32 { w - PAD - 6.0 - PAD - small_wide(2) - if q.mark() is .Some(_) { 16.0 + PAD } else { 0.0 } }
+fn asked_tall(l: look.Look, q: client.SideQuestion, w: f32) -> f32 { 16.0 + std.num.max<f32>(28.0, kit.para_h(l, q.question, kit.TEXT, asked_wide(q, w))) }
+
+struct Aside { key: u64, y: f32, h: f32 }
+
+/// Where the rows stand under the box, from the page's top.
+fn asides(s: views.Model, at: views.At, host: str, id: str, list: Vec<client.SideQuestion>, room: ui.Size) -> Vec<Aside> {
+    let w = room.w - LEFT - RIGHT - 2.0
+    let y = TOP + boxed(s, host, id, 0, w).height() + 2.0 + 8.0 + 1.0
+    let out: Vec<Aside> = []
+    for n in 0..list.len() {
+        let q = list[n]
+        let h = asked_tall(s.look, q, w) + (if n > 0 { 1.0 } else { 0.0 }) + if q.expanded { inset_tall(s, at, host, id, q, room) } else { 0.0 }
+        out.push(Aside { key: q.key, y, h })
+        y += h
+    }
+    out
+}
+
+fn inset_tall(s: views.Model, at: views.At, host: str, id: str, q: client.SideQuestion, room: ui.Size) -> f32 { find_tall(s, at, q.key) + talk_tall(s, at, q) + 22.0 + boxed(s, host, id, q.key, box_wide(room, false)).height() + 2.0 }
+/// The find bar over its thread.
+fn find_tall(s: views.Model, at: views.At, key: u64) -> f32 { if s.seated(thread_at(at, key)) { views.palette.find_height(s, thread_at(at, key)) } else { 0.0 } }
+fn talk_tall(s: views.Model, at: views.At, q: client.SideQuestion) -> f32 {
+    if q.blocks_shown() == 0 && !q.streams() { return 0.0 }
+    let place = thread_at(at, q.key)
+    std.num.max<f32>(if s.seated(place) { views.chat.tall(s, place) } else { 0.0 }, 1.0)
+}
+
+fn draw_questions(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let (host, id) = chat_of(s, at)
+    if id == "" { return }
+    let me = client.Item.of(host, id)
+    let seat = s.seats[s.seat(at)].work
+    let was: u64 = if seat.spot(host, id) is .Some(k) { seat.spots[k].side_was } else { 0 }
+    v.stack("questions", ui.Box { h: .Fill }) { mut v =>
+        let .Some(c) = s.areas.work.side.of(me) else { side_list(s, at, host, id, [], room, mut v); return }
+        let full = c.full ?? 0
+        let one = if full != 0 { full } else { was }
+        let t = v.spring("grow ${id}", if full != 0 { 1.0 } else { 0.0 }, GROW)
+        let at_row = c.list.find_index(|q| q.key == one)
+        let .Some(n) = at_row else { side_list(s, at, host, id, c.list, room, mut v); return }
+        if t <= 0.001 || full == 0 && t * room.h < 1.0 { side_list(s, at, host, id, c.list, room, mut v); return }
+        let places = asides(s, at, host, id, c.list, room)
+        let from = places[n].y - seat.scrolled
+        if t < 0.999 { side_parting(s, at, host, id, c.list, places, n, t, seat.scrolled, room, mut v) }
+        side_page(s, at, host, id, c.list[n], room, t, from, mut v)
+    }
+}
+
+fn side_list(s: views.Model, at: views.At, host: str, id: str, list: Vec<client.SideQuestion>, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - LEFT - RIGHT - 2.0
+    cards(mut v, "list") { mut v =>
+        v.col("ask", ui.Box { h: .Hug }) { mut v => side_card(s, at, 0, boxed(s, host, id, 0, w), false, mut v) }
+        if list.len() > 0 { card(l, mut v, "rows") { mut v => for n in 0..list.len() { side_row(s, at, host, id, list[n], n > 0, room, mut v) } } }
+    }
+}
+
+/// A question: its line, and its thread under it while that's open.
+fn side_row(s: views.Model, at: views.At, host: str, id: str, q: client.SideQuestion, ruled: bool, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - LEFT - RIGHT - 2.0
+    v.col("q ${q.key}", ui.Box { h: .Hug }) { mut v =>
+        if ruled { rule(l, mut v, "rule") }
+        v.row("line", ui.Box { h: .Fixed(asked_tall(l, q, w)), gap: PAD, align: .Center, pad: ui.Insets { left: PAD, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            if q.mark() is .Some(m) { mark(s, mut v, m) }
+            kit.para(l, mut v, "asked", q.question, kit.TEXT, kit.ink(l), asked_wide(q, w))
+            v.row("ends", ui.Box { w: .Hug, gap: BESIDE, align: .Center }) { mut v =>
+                small(s, mut v, "turn", if q.expanded { .ListRemove } else { .PanDown }, if q.expanded { HIDE } else { SHOW }, msg(at, .Side(.Turn(q.key))))
+                small(s, mut v, "full", .WindowMaximize, OPEN, msg(at, .Side(.Full(q.key))))
+            }
+        }
+        if q.expanded {
+            v.row("inset", ui.Box { h: .Hug, pad: ui.Insets { left: 6.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
+                v.col("frame", ui.Box { style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+                    let tall = talk_tall(s, at, q)
+                    let wide = w - 8.0
+                    if find_tall(s, at, q.key) > 0.0 { views.palette.draw_find(s, thread_at(at, q.key), wide, mut v) }
+                    if tall > 0.0 { v.col("talk", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v => if s.seated(thread_at(at, q.key)) { views.chat.transcript(s, thread_at(at, q.key), host, thread_name(id, q.key), ui.Size { w: wide, h: tall }, mut v) } } }
+                    v.col("own", ui.Box { h: .Hug, pad: ui.Insets.all(10.0) }) { mut v => side_card(s, at, q.key, boxed(s, host, id, q.key, box_wide(room, false)), q.busy, mut v) }
+                }
+            }
+        }
+    }
+}
+
+/// The page while one of its rows is `t` of the way to filling it: what's over that one goes up and off, what's under it down.
+fn side_parting(s: views.Model, at: views.At, host: str, id: str, list: Vec<client.SideQuestion>, places: Vec<Aside>, one: u64, t: f32, scrolled: f32, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - LEFT - RIGHT
+    let foot = places[one].y + places[one].h - scrolled
+    let edge = look.mix(l.c.sidebar_bg_color, l.c.borders, l.c.borders.a)
+    let cut = v.style(ui.Style { clip_children: true, snap_children: true })
+    v.stack("parting", ui.Box { h: .Fill, style: cut }) { mut v =>
+        let up = TOP - scrolled - t * std.num.max<f32>(foot, 0.0)
+        v.list("over", ui.Box.fill(), ui.ListAt { first: 0, end: 1, anchor: 0, top: up, sticky: .None, count: 1 }) { mut v =>
+            v.col("ask", ui.Box { h: .Hug, pad: ui.Insets { left: LEFT, top: 0.0, right: RIGHT, bottom: 0.0 } }) { mut v => side_card(s, at, 0, boxed(s, host, id, 0, w - 2.0), false, mut v) }
+        }
+        for n in 0..list.len() {
+            let y = places[n].y - scrolled + if n == one { -(places[n].y - scrolled) * t } else if n < one { -t * std.num.max<f32>(foot, 0.0) } else { t * room.h }
+            if y + places[n].h <= 0.0 || y >= room.h { continue }
+            v.list("piece ${n}", ui.Box.fill(), ui.ListAt { first: 0, end: 1, anchor: 0, top: y, sticky: .None, count: 1 }) { mut v =>
+                v.row("side", ui.Box { h: .Fixed(places[n].h), pad: ui.Insets { left: LEFT, top: 0.0, right: RIGHT, bottom: 0.0 } }) { mut v =>
+                    let (a, b): (f32, f32) = (if n == 0 { CARD } else { 0.0 }, if n + 1 == list.len() { CARD } else { 0.0 })
+                    let outer = v.style(ui.Style { bg: .Some(edge), radii: .Some(ends(a, b, 0.0)), opacity: if n == one { std.num.clamp<f32>(1.0 - t * 1.6, 0.0, 1.0) } else { 1.0 } })
+                    let inner = v.style(ui.Style { bg: .Some(l.c.inside), radii: .Some(ends(a, b, 1.0)), clip_children: true })
+                    v.col("edge", ui.Box { h: .Fill, style: outer, pad: ui.Insets { left: 1.0, top: 0.0, right: 1.0, bottom: 0.0 } }) { mut v =>
+                        v.col("row", ui.Box { h: .Fill, style: inner }) { mut v => if n != one { side_row(s, at, host, id, list[n], n > 0, room, mut v) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One filling the page: its question over its thread, its box and how full its context is under that.
+fn side_page(s: views.Model, at: views.At, host: str, id: str, q: client.SideQuestion, room: ui.Size, t: f32, from: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let tall = asked_tall(l, q, room.w - LEFT - RIGHT - 2.0)
+    let head = HEAD
+    let frame = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: 4.0, clip_children: true })
+    let shown = v.style(ui.Style { opacity: std.num.clamp<f32>(t * 1.6 - 0.6, 0.0, 1.0) })
+    let cut = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color.with_alpha(0.0)), clip_children: true })
+    let (top, bottom) = (between(t, from + tall, head), between(t, from + tall, room.h))
+    let inside = ui.Size { w: std.num.max<f32>(room.w - 8.0, 40.0), h: std.num.max<f32>(room.h - head - 8.0, 20.0) }
+    let e = boxed(s, host, id, q.key, box_wide(room, true))
+    let find = find_tall(s, at, q.key)
+    let foot = 10.0 + e.height() + 2.0 + FOOT
+    v.col("square", ui.Box { w: .Fixed(room.w), h: .Fixed(std.num.max<f32>(bottom, top)), style: cut, pad: ui.Insets { left: 0.0, top: top + 6.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+        v.col("frame", ui.Box { h: .Fill, style: frame, pad: ui.Insets.all(1.0) }) { mut v =>
+            let size = ui.Size { w: inside.w, h: std.num.max<f32>(inside.h - foot - find, 20.0) }
+            if find > 0.0 { views.palette.draw_find(s, thread_at(at, q.key), inside.w, mut v) }
+            v.col("talk", ui.Box { w: .Fixed(size.w), h: .Fixed(size.h) }) { mut v => if s.seated(thread_at(at, q.key)) { views.chat.transcript(s, thread_at(at, q.key), host, thread_name(id, q.key), size, mut v) } }
+            v.col("own", ui.Box { h: .Hug, pad: ui.Insets { left: 10.0, top: 10.0, right: 10.0, bottom: 0.0 } }) { mut v => side_card(s, at, q.key, e, q.busy, mut v) }
+            side_status(s, host, q, inside.w, mut v)
+        }
+    }
+    views.part(mut v, "head", ui.Rect.new(0.0, between(t, from + (tall - head) / 2.0, 0.0), room.w, head)) { mut v =>
+        v.row("line", ui.Box { h: .Fill, gap: PAD, align: .Center, style: shown, pad: ui.Insets { left: 15.0, top: 0.0, right: 21.0, bottom: 0.0 } }) { mut v =>
+            let mw: f32 = if q.mark() is .Some(m) { mark(s, mut v, m); 16.0 + PAD } else { 0.0 }
+            v.row("asked", ui.Box { h: .Fill, align: .Center }) { mut v => kit.line(l, mut v, "said", q.question, kit.TEXT, kit.ink(l), room.w - 36.0 - mw - PAD - WIDE) }
+            small(s, mut v, "back", .GoPrevious, words.side_questions.all(), msg(at, .Side(.Full(0))))
+        }
+    }
+}
+
+/// Dots while it answers, and how full its context is.
+fn side_status(s: views.Model, host: str, q: client.SideQuestion, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let size = look.FONT_CAPTION
+    let h = l.line(size)
+    let dim = kit.dim(l)
+    let ink = v.style(ui.Style { color: .Some(dim), font: l.font(size) })
+    let window: u64 = if s.app.host_at(host) is .Some(i) { client.model_window(s.app.hosts[i].info, q.asks_model()) } else { 0 }
+    let meter = client.context_meter(q.usage, q.asks_model(), client.Windows.new(), window)
+    v.row("status", ui.Box { w: .Fixed(w), h: .Fixed(FOOT), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("dots", ui.Box { w: .Fixed(22.0), h: .Fixed(h) }) { mut v => if q.busy { v.text_box("lit", "\u{2022}\u{2022}\u{2022}"[0..(s.now() / DOTS % 3 + 1) * 3], .Fixed(22.0), .Fixed(h), ink); v.describe(0u8, words.common.working()) } }
+        v.space()
+        v.row("context", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+            if meter.bar { views.composer.bar(l, mut v, meter, dim, views.composer.METER) } else { v.text_box("said", meter.said, .Fixed(l.wide(meter.said, size) + 1.0), .Fixed(h), ink) }
+            kit.tip(l, s.kit, mut v, meter.tip)
+        }
+    }
+}

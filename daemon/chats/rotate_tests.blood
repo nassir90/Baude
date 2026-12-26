@@ -1,0 +1,117 @@
+namespace chats_tests
+
+fn may(c: daemon.chats.Chat, anyway: bool, asking: bool) -> str { try { c.can_rotate(anyway, asking)?; "" } catch { daemon.chats.No { text, reply, .. } => "$text$reply" } }
+
+test "only a Bot is rotated, and not while it works, asks, or a task's ask waits on it" {
+    let c = daemon.chats.Chat {}
+    assert may(c, false, false) == words.host_errors.not_a_bot()
+    c.meta.bot = .Some(daemon.chats.Bot { name: "Tea" })
+    assert may(c, false, false) == ""
+    c.busy = true
+    assert may(c, true, false) == words.host_errors.at_a_turn()
+    c.busy = false
+    waiting(mut c, "r1", "Read")
+    assert may(c, false, false) == words.host_errors.at_a_turn()
+    c.asks.clear()
+    assert may(c, false, true) == words.host_errors.task_asking()
+    c.meta.queue = .Some(daemon.chats.Queue { turns: [daemon.chats.Turn { id: "t1", text: "later" }] })
+    assert may(c, false, false) == words.host_errors.at_a_turn()
+}
+
+fn to(model: str, mode: str) -> str {
+    let (m, e) = daemon.chats.launch_of(model, if mode == "" { .None } else { .Some(mode.clone()) }, .Some("high"))
+    "$m ${e ?? "-"}"
+}
+
+test "a Bot moved onto another kind of model keeps the mode and effort that program has" {
+    assert to("opus", "plan") == "plan high"
+    assert to("codex/gpt-5.5", "plan") == "default high"
+    assert to("codex/gpt-5.5", "auto") == "auto high"
+    assert to("antigravity/gemini-3", "acceptEdits") == "acceptEdits -"
+    assert to("apple", "auto") == "default -"
+    assert to("ollama/tiny", "auto") == "default high"
+    assert to("opus", "") == "default high"
+}
+
+/// A host with a Bot, its conversation in its transcript.
+const TEA: str = "{\"id\":\"tea\",\"cwd\":\"/w\",\"created\":1.0,\"said\":50.0,\"title\":\"Leaves\",\"bot\":{\"name\":\"Tea\"},\"bot_folder\":\"Tea\",\"spawned_by\":\"boss\",\"fork_from\":\"seed\",\"senders\":2,\"ended\":{\"uuid\":\"u1\",\"size\":9},\"composer\":{\"text\":\"half\",\"epoch\":1,\"updated\":3.0}"
+
+fn with_bot(dir: str, more: str) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    daemon.keep("$dir/.claude/projects/p/tea.jsonl", "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Hello\"}}\n")
+    daemon.keep("$dir/senders/tea.json", "{\"u0\":{\"kind\":\"operator\"}}")
+    let h = hosting([("tea.json", "$TEA$more}")], dir)
+    h.home = dir.clone()
+    h.vars.insert("CLAUDE_CONFIG_DIR", "$dir/.claude")
+    h
+}
+fn ask(mut h: daemon.Host, line: str) needs { daemon.Here, daemon.Away } {
+    daemon.chats.on(mut h, daemon.Who { conn: 1, req: "7" }, daemon.Message { op: daemon.text_at(daemon.cursor(line), "op"), line: line.clone() })
+    // (the looks it asks for, done here and now)
+    for id in [l.chat.clone() for l in h.chats.sighting] {
+        if h.chats.at(id) is .Some(i) { let s = daemon.chats.see(daemon.chats.to_see(h, i)); daemon.chats.seen(mut h, id, move s) }
+    }
+}
+
+test "a rotated Bot keeps its place, its name and its memory, and its thread its conversation" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let dir = "${tmp.path()}"
+        let h = with_bot(dir, "")
+        ask(mut h, "{\"op\":\"rotate\",\"session\":\"tea\"}")
+        assert h.chats.len() == 2
+        let .Some(b) = h.chats.at("tea") else { assert false; return }
+        let bot = h.chats.all[b]
+        let tid = bot.meta.last_thread.clone() ?? ""
+        let .Some(t) = h.chats.at(tid) else { assert false; return }
+        let thread = h.chats.all[t]
+        assert bot.meta.bot_name() == .Some("Tea") && bot.meta.bot_folder == .Some("Tea") && bot.meta.spawned_by == .Some("boss")
+        assert bot.said_at() == 50.0 && bot.meta.rotated is .Some(_) && bot.meta.senders == 3 && bot.meta.composer != ""
+        assert bot.meta.title is .None && bot.meta.ended is .None && bot.meta.seen is .Some(_) && bot.meta.fork_from is .None
+        assert bot.meta.agent_id() != "tea" && bot.finder(dir, "$dir/.claude").find() is .None
+        assert thread.meta.archived && !thread.meta.rotating && !thread.meta.is_bot() && thread.meta.title == .Some("Tea / Leaves")
+        assert thread.meta.thread_of == .Some("tea") && thread.meta.agent_id() == "tea" && thread.meta.fork_from == .Some("seed") && thread.meta.composer == ""
+        assert thread.meta.spawned_by is .None && thread.finder(dir, "$dir/.claude").find() == .Some("$dir/.claude/projects/p/tea.jsonl")
+        if thread.meta.bot_of is .Some(of) { assert of.id == "tea" } else { assert false }
+        h.write_now()
+        assert daemon.is_file("$dir/senders/$tid.json") && !daemon.is_file("$dir/senders/tea.json")
+        // (nothing said in it since)
+        ask(mut h, "{\"op\":\"rotate\",\"session\":\"tea\"}")
+        assert h.chats.len() == 2
+        // (as it's read again)
+        h.write_now()
+        let again = hosting([], dir)
+        assert again.chats.len() == 2 && again.chats.has(tid)
+    }
+}
+
+test "a demoted conversation is a chat of its own under the Bot" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let h = with_bot("${tmp.path()}", "")
+        ask(mut h, "{\"op\":\"rotate\",\"session\":\"tea\",\"demote\":true}")
+        let .Some(b) = h.chats.at("tea") else { assert false; return }
+        let .Some(t) = h.chats.at(h.chats.all[b].meta.last_thread ?? "") else { assert false; return }
+        let m = h.chats.all[t].meta
+        assert !m.archived && m.thread_of is .None && m.spawned_by == .Some("tea") && m.title == .Some("Leaves") && m.bot_child_reused && m.fork_from is .None
+        if m.bot_of is .Some(of) { assert of.id == "tea" && of.raw.contains("\"name\":\"Tea\"") } else { assert false }
+    }
+}
+
+test "a rotation cut short is finished if the Bot was kept, else undone" {
+    provide { std.sys.Host, daemon.Native } {
+        for done in [true, false] {
+            let tmp = std.r#test.TempDir.new()?
+            defer tmp.close_quiet()
+            let dir = "${tmp.path()}"
+            daemon.keep("$dir/transcripts/old.jsonl", "{}\n")
+            let h = hosting([("tea.json", if done { "$TEA,\"last_thread\":\"old\"}" } else { "$TEA}" }),
+                ("old.json", "{\"id\":\"old\",\"cwd\":\"/w\",\"archived\":true,\"rotating\":true,\"thread_of\":\"tea\",\"title\":\"Tea / Leaves\"}")], dir)
+            h.write_now()
+            assert h.chats.has("old") == done && daemon.is_file("$dir/sessions/old.json") == done
+            assert daemon.is_file("$dir/transcripts/tea.jsonl") != done
+            if h.chats.at("old") is .Some(i) { assert !h.chats.all[i].meta.rotating }
+        }
+    }
+}

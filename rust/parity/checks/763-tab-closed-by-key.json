@@ -1,7 +1,0 @@
-{
- "id": "763-tab-closed-by-key",
- "rows": [],
- "feature": "A tab closed by its key leaves the others (BaudeInternal#763)",
- "check": "Given two tabs in Emission, when Ctrl+W (⌘W on a Mac) is pressed, then the one in front is closed, the other is shown and can be typed in, and Emission is still running.",
- "gpui": "rust/frontend-gpui/tests/by-hand/emission.py shut (macOS, Linux)"
-}

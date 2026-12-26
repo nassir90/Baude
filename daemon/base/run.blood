@@ -1,0 +1,144 @@
+/// A program run to its end, with nothing or something on its stdin, a limit in time and one in size. It blocks: only a
+/// job runs one.
+namespace daemon
+
+pub struct RanHere {
+    /// Its exit code; the signal that ended it, below 0.
+    pub code: i64
+    pub out: std.bytes.Bytes
+    pub err: std.bytes.Bytes
+    /// More came than was asked for: it was ended there, and `out` is the first of it.
+    pub cut: bool = false
+    /// Its time was over: it was ended.
+    pub late: bool = false
+}
+
+pub struct Run {
+    pub argv: Vec<str>
+    pub cwd: str = ""
+    pub input: Option<str> = .None
+    /// Added to the host's own, each KEY=VALUE.
+    pub env: Vec<str> = []
+    pub seconds: u64 = 20
+    pub limit: u64 = 16777216
+    /// How much of its errors is kept.
+    pub err_limit: u64 = 65536
+    /// Its errors come with its output, as they're written.
+    pub merged: bool = false
+    /// It runs to its end however much it says, and the last of that is kept.
+    pub last: bool = false
+}
+
+pub fn RanHere.text(r: RanHere) -> str { std.text.from_utf8_lossy(r.out.view_of()) }
+
+pub fn RanHere.said(r: RanHere) -> str { std.text.from_utf8_lossy(r.err.view_of()) }
+
+/// The host's environment with `more` in it, each KEY=VALUE.
+pub fn env_with(more: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.text.from_utf8_lossy(e.key.view_of())
+        if more.any(|m: str| -> bool { m.starts_with(key) && m.len > key.len && m.byte(key.len) == '=' }) { continue }
+        out.push("${key}=${std.text.from_utf8_lossy(e.value.view_of())}")
+    }
+    for m in more { out.push(m.clone()) }
+    out
+}
+
+pub fn run(r: Run) -> RanHere needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    run_as(r, if r.env.len() > 0 { .Some(env_with(r.env)) } else { .None })?
+}
+
+/// The same with its whole environment given (none: the host's own), for a task that can't read the host's.
+pub fn run_as(r: Run, env: Option<Vec<str>>) -> RanHere needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let child = child_of(r, env)?
+    ended_by(r, move child, std.sys.Clock.now() + r.seconds * 1_000_000_000)
+}
+
+/// How long one that's done is still read for, its time over while another's was waited for.
+const LAST_READ_NS: u64 = 300_000_000
+
+/// Several at once, each to its end or to the same moment, `seconds` from now: none waits for another. .None for one that couldn't be started.
+pub fn run_all(all: Vec<Run>, seconds: u64) -> Vec<Option<RanHere>> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let ends = std.sys.Clock.now() + seconds * 1_000_000_000
+    let going: Vec<Option<std.sys.IoChild>> = Vec.new_linear<Option<std.sys.IoChild>>()
+    for r in all { going.push_linear(try { .Some(child_of(r, if r.env.len() > 0 { .Some(env_with(r.env)) } else { .None })?) } catch { _ => .None }) }
+    let out: Vec<Option<RanHere>> = []
+    let n: u64 = 0
+    going.drain_with { move c =>
+        match move c {
+            .Some(child) => out.push(.Some(ended_by(all[n], move child, std.num.max<u64>(ends, std.sys.Clock.now() + LAST_READ_NS))))
+            .None => out.push(.None)
+        }
+        n += 1
+    }
+    out
+}
+
+fn child_of(r: Run, env: Option<Vec<str>>) -> std.sys.IoChild needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let argv = r.argv.clone()
+    if r.merged { argv = ["/bin/sh", "-c", "exec \"$$0\" \"$$@\" 2>&1"]; for a in r.argv { argv.push(a.clone()) } }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.cwd = r.cwd.clone()
+    cmd.env = env.clone()
+    let how = std.sys.SpawnOptions.piped()
+    if r.input is .None { how.stdin = .Null }
+    let child = std.sys.spawn_io(cmd, how)?
+    if r.input is .Some(text) {
+        // (one that ends without reading it all: what it says is its answer)
+        try { child.write_all(text)? } catch { _ => {} }
+        child.close_stdin()
+    }
+    child
+}
+
+/// Read to its end, or to `ends`: it's ended there.
+fn ended_by(r: Run, move began: std.sys.IoChild, ends: u64) -> RanHere needs { std.sys.Process, std.sys.Clock } {
+    let child = began
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let cut = false
+    let late = false
+    let status: std.sys.Exit = .Unknown
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= ends { late = true; break }
+        let n: Option<u64> = try { .Some(child.read_stdout_within(mut out, ends - now)?) } catch { _ => .None }
+        let .Some(got) = n else { late = std.sys.Clock.now() >= ends; break }
+        if got == 0 { break }
+        if out.len() <= r.limit { continue }
+        if !r.last { cut = true; out.truncate(r.limit); break }
+        // (cut back at twice what's kept: seldom)
+        if out.len() > 2 * r.limit { out.consume(out.len() - r.limit) }
+    }
+    if r.last && out.len() > r.limit { out.consume(out.len() - r.limit) }
+    if !late && !cut {
+        // (its errors read to their end too, `err_limit` of them kept)
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= ends { late = true; break }
+            let got = try { child.read_stderr_within(mut err, ends - now)? } catch { _ => 0 }
+            if got == 0 { break }
+            if err.len() > r.err_limit { err.truncate(r.err_limit) }
+        }
+        late = late || std.sys.Clock.now() >= ends
+    }
+    if late || cut {
+        child.abort()
+        return RanHere { code: -9, out, err, cut, late }
+    }
+    let now = std.sys.Clock.now()
+    let ended = try { child.wait_within(if ends > now { ends - now } else { 0 })? } catch { _ => .None }
+    if ended is .Some(e) { status = e }
+    child.abort()
+    RanHere { code: code_of(status), out, err }
+}
+
+pub fn code_of(status: std.sys.Exit) -> i64 {
+    match status {
+        .Code { code } => code.to_i64()
+        .Signal { number } => 0 - number.to_i64()
+        .Unknown => -1
+    }
+}

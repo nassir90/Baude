@@ -1,0 +1,380 @@
+/// Each Bot's folder worked on by one thing at a time: its docs, memory and bookmarks read and written, it named and
+/// pictured, its docs kept in their history. What's asked waits its turn here; then it's looked at as the host is now, and
+/// what's slow (files, git) is a job.
+namespace daemon.bots
+
+/// The Shared notebook's id: laid out and answered as a Bot's docs are.
+pub const SHARED: str = "shared"
+const PICTURE_MOST: u64 = 2097152
+
+pub enum ShelfAsk {
+    /// Its docs made, a memory from before them folded in.
+    Settle
+    Version
+    Docs { asked: DocsAsk }
+    Memory { asked: MemoryAsk }
+    Marks
+    AddMark { mark: Bookmark }
+    /// `picture`: none as it was, empty taken away.
+    Name { name: str, picture: Option<Vec<u8>> }
+    Unname
+}
+
+pub struct Shelved { pub chat: str, pub ask: ShelfAsk, pub who: Option<daemon.Who> = .None }
+
+pub enum ShelfWork {
+    Settle, Version, Docs { asked: DocsAsk }, Memory { asked: MemoryAsk }, Marks, AddMark { mark: Bookmark },
+    Dress { new: bool, picture: Option<Vec<u8>> },
+}
+
+pub struct ShelfJob { pub chat: str, pub shelf: Shelf, pub work: ShelfWork, pub who: Option<daemon.Who> = .None }
+
+/// What came of one: its answer's line, or why there's none. `wrote`: the docs aren't as they were.
+pub struct ShelfGot { pub chat: str, pub folder: str, pub stamp: str, pub line: str = "", pub wrong: str = "", pub wrote: bool = false, pub dressed: Option<Option<f64>> = .None, pub who: Option<daemon.Who> = .None }
+
+fn put_shelf(mut h: daemon.Host, move s: Shelved) needs { daemon.Here } {
+    let chat = s.chat.clone()
+    // (its history's kept by any that waits, too)
+    if s.ask is .Version { if h.bots.shelves.any(|x| x.chat == chat) { return } }
+    h.bots.shelves.push(move s)
+    next_shelf(mut h, chat)
+}
+
+/// The next thing waiting for a chat's folder begun, if nothing's at it.
+fn next_shelf(mut h: daemon.Host, chat: str) needs { daemon.Here } {
+    while !h.bots.at_shelf.any(|c| c == chat) {
+        let .Some(i) = h.bots.shelves.find_index(|x| x.chat == chat) else { return }
+        let s = h.bots.shelves[i].clone()
+        let _ = try { h.bots.shelves.remove(i)? } catch { _ => return }
+        begin_shelf(mut h, move s)
+    }
+}
+
+fn begin_shelf(mut h: daemon.Host, move s: Shelved) needs { daemon.Here } {
+    let work: ShelfWork = match s.ask {
+        .Settle => .Settle,
+        .Version => .Version,
+        .Docs(asked) => .Docs { asked: asked.clone() },
+        .Memory(asked) => .Memory { asked: asked.clone() },
+        .Marks => .Marks,
+        .AddMark(mark) => .AddMark { mark: mark.clone() },
+        .Name { name, picture } => return name_it(mut h, s.chat, name, picture, s.who),
+        .Unname => {
+            if h.chats.at(s.chat) is .Some(i) {
+                let was = h.chats.all[i].meta.is_bot()
+                h.chats.all[i].meta.bot = .None
+                if was { h.chats.all[i].tools_changed = h.chats.all[i].agent is .Some(_) && has_tools(h.chats.all[i].meta) }
+                if was && h.chats.all[i].meta.app_tools.len() == 0 { daemon.mesh.apps_voice_scope(mut h, s.chat, false) }
+                daemon.chats.save(mut h, s.chat)
+                h.changed()
+            }
+            if s.who is .Some(w) { h.reply_line(w, bot_set(h, s.chat)) }
+            return
+        }
+    }
+    shelf_job(mut h, s.chat, work, s.who)
+}
+
+fn shelf_job(mut h: daemon.Host, chat: str, move work: ShelfWork, who: Option<daemon.Who>) {
+    let folder = folder_of(h, chat)
+    if folder == "" { if who is .Some(w) { h.fail(w, "no session ${chat}") }; return }
+    h.bots.at_shelf.push(chat.clone())
+    let stamp = (h.bots.stamps.get_cloned(folder) ?? "")
+    let _ = h.job("shelf", .Bots { work: .Shelf { job: ShelfJob { chat: chat.clone(), shelf: Shelf { folder, stamp }, work, who: who.clone() } } })
+}
+
+/// A chat's folder as a Bot's, "" for one that's gone.
+fn folder_of(h: daemon.Host, chat: str) -> str {
+    if chat == SHARED { return "${h.dir}/shared" }
+    if h.chats.at(chat) is .Some(i) { daemon.chats.bot_dir(h.dir, h.chats.all[i].meta) } else { "" }
+}
+
+fn is_bot(h: daemon.Host, chat: str) -> bool { if h.chats.at(chat) is .Some(i) { h.chats.all[i].meta.is_bot() } else { false } }
+
+/// Whether its agent has the host's tools.
+fn has_tools(m: daemon.chats.Meta) -> bool {
+    let program = daemon.chats.program(m.model)
+    !m.ephemeral && (program != "apple" || (m.app_tools.len() == 1 && m.app_tools[0] == "app"))
+}
+
+/// A Bot's answer once it's named or no longer one.
+fn bot_set(h: daemon.Host, chat: str) -> str {
+    let f = daemon.Fields.op("bot_set")
+    if h.chats.at(chat) is .Some(i) { f.raw("session", h.chats.all[i].entry(daemon.chats.beside(h, h.chats.all[i]), h.now)) }
+    f.finish()
+}
+
+/// A job on one's folder.
+fn shelf_work(move job: ShelfJob) -> ShelfGot needs { Gits } {
+    let s = job.shelf.clone()
+    let got = ShelfGot { chat: job.chat.clone(), folder: s.folder.clone(), stamp: s.stamp.clone(), who: job.who.clone() }
+    try {
+        match job.work {
+            .Settle => { let _ = docs_folder(s.folder)? }
+            .Version => { let _ = docs_folder(s.folder)?; s.version()? }
+            .Docs(asked) => { got.line = bot_docs(mut s, asked)?; got.wrote = asked.action == "write" || asked.action == "review" }
+            .Memory(asked) => { got.line = memory(mut s, asked)?; got.wrote = asked.text is .Some(_) }
+            .Marks => { got.line = bookmarks_now(s, job.chat)? }
+            .AddMark(mark) => { got.line = add_bookmark(mut s, job.chat, mark)?; got.wrote = true }
+            .Dress { new, picture } => { got.dressed = .Some(dress(s.folder, new, picture)?) }
+        }
+    } catch { e => got.wrong = e.text.clone() }
+    got.stamp = s.stamp.clone()
+    got
+}
+
+/// A Bot's folder as one's: its docs, what's accepted of its memory, its picture. When the picture was made.
+fn dress(folder: str, new: bool, picture: Option<Vec<u8>>) -> Option<f64> needs { Gits } fails { daemon.Said } {
+    let docs = docs_folder(folder)?
+    // (a new one's docs as they are now are what its changes are shown against)
+    if new { let _ = Review.open(docs)? }
+    let seen = "${folder}/memory.seen.md"
+    if !there(seen) { save_page(seen, "", 0)? }
+    let path = "${folder}/picture"
+    if picture is .Some(bytes) {
+        if bytes.len() > 0 { try { let _ = daemon.write_whole(path, bytes, 0, true)? } catch { e => fail wrong(daemon.os_text(e, "")) } }
+        else if there(path) { try { std.sys.Fs.remove(path)? } catch { e => fail wrong(daemon.os_text(e, "")) } }
+    }
+    daemon.chats.mtime_of(path)
+}
+
+fn shelf_done(mut h: daemon.Host, move got: ShelfGot) needs { daemon.Here } {
+    h.bots.at_shelf.retain(|c| c != got.chat)
+    if got.stamp != "" { h.bots.stamps.insert(got.folder.clone(), got.stamp.clone()) }
+    if got.wrote && got.wrong == "" {
+        h.info_changed()
+        if got.chat == SHARED { poke_shared(mut h) }
+    }
+    if got.dressed is .Some(at) {
+        if h.chats.at(got.chat) is .Some(i) { h.chats.all[i].scan.picture_mtime = at }
+        daemon.chats.save(mut h, got.chat)
+        h.changed()
+        got.line = bot_set(h, got.chat)
+    }
+    if got.who is .Some(w) { if got.wrong != "" { h.fail(w, got.wrong) } else { h.reply_line(w, got.line) } }
+    else if got.wrong != "" { std.sys.Stdio.eprintln("baude-server: ${got.chat}: its Bot's docs: ${got.wrong}") }
+    next_note(mut h)
+    next_shelf(mut h, got.chat)
+}
+
+// ---- its name
+
+/// A Bot's folder on its way to go by its name: its chat, where it is, the names other Bots' have; then the one that's its.
+pub struct Placing {
+    pub chat: str
+    pub name: str
+    pub picture: Option<Vec<u8>> = .None
+    pub who: Option<daemon.Who> = .None
+    pub root: str
+    pub before: str
+    pub used: Vec<str> = []
+    /// The name it was found, "" for none; the one it had till then.
+    pub leaf: str = ""
+    pub old: Option<str> = .None
+    pub moves: bool = false
+    pub settles: bool = false
+    pub wrong: str = ""
+}
+
+fn placing(h: daemon.Host, chat: str, name: str) -> Placing {
+    let used: Vec<str> = []
+    for j in h.chats.each() { if h.chats.all[j].meta.bot_folder is .Some(f) { used.push(std.text.lower(f)) } }
+    Placing { chat: chat.clone(), name: name.clone(), root: "${h.dir}/bots", before: folder_of(h, chat), used }
+}
+
+/// A name for it nobody's has, "" for none.
+fn leaf_for(p: Placing) -> str needs { std.sys.Fs } {
+    for n in folder_names(folder_base(p.name)) {
+        if !p.used.any(|u| u == std.text.lower(n)) && ("${p.root}/${n}" == p.before || !there("${p.root}/${n}")) { return n.clone() }
+    }
+    ""
+}
+
+/// It put there: the one it has moved, or one made.
+fn put_there(p: Placing) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native } fails { daemon.Said } {
+    let to = "${p.root}/${p.leaf}"
+    try { if daemon.is_dir(p.before) { std.sys.Fs.rename(p.before, to)? } else { daemon.make_private_dir(to)? } } catch { e => fail wrong(daemon.os_text(e, "")) }
+}
+
+fn place_work(move p: Placing) -> Placing needs { daemon.Away } {
+    if p.moves { try { put_there(p)? } catch { e => p.wrong = e.text.clone() } }
+    else { try { daemon.make_private_dir(p.root)?; p.leaf = leaf_for(p) } catch { e => p.wrong = daemon.os_text(e, "") } }
+    p
+}
+
+/// A chat made a Bot, or one named anew: its folder goes by its name. Left where it is while its agent's at a turn.
+fn name_it(mut h: daemon.Host, chat: str, name: str, picture: Option<Vec<u8>>, who: Option<daemon.Who>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { if who is .Some(w) { h.fail(w, "no session ${chat}") }; return }
+    let p = placing(h, chat, name)
+    p.picture = picture.clone()
+    p.who = who.clone()
+    if h.chats.all[i].meta.bot_name() == .Some(name.clone()) || h.chats.all[i].busy { return be_bot(mut h, p) }
+    h.bots.at_shelf.push(chat.clone())
+    let _ = h.job("shelf", .Bots { work: .Place { p } })
+}
+
+/// It has a name, or it's there. The move's kept before it's made, so one a crash cuts short is finished as the host starts.
+fn placed(mut h: daemon.Host, move p: Placing) needs { daemon.Here } {
+    h.bots.at_shelf.retain(|c| c != p.chat)
+    let at = h.chats.at(p.chat)
+    if p.wrong != "" {
+        if p.moves { if at is .Some(i) { h.chats.all[i].meta.bot_folder = p.old.clone(); h.chats.all[i].meta.bot_moving = .None; daemon.chats.save(mut h, p.chat) } }
+        if p.who is .Some(w) { h.fail(w, p.wrong) }
+        else { std.sys.Stdio.eprintln("baude-server: ${p.chat}: its Bot's folder not settled: ${p.wrong}") }
+        return next_shelf(mut h, p.chat)
+    }
+    let .Some(i) = at else { if p.who is .Some(w) { h.fail(w, "no session ${p.chat}") }; return next_shelf(mut h, p.chat) }
+    if p.moves {
+        let _ = h.bots.stamps.remove(p.before)
+        h.chats.all[i].meta.bot_moving = .None
+        return be_bot(mut h, p)
+    }
+    if p.leaf == "" || "${p.root}/${p.leaf}" == p.before || h.chats.all[i].busy { return be_bot(mut h, p) }
+    // (another took the name meanwhile)
+    let now = placing(h, p.chat, p.name)
+    p.used = now.used.clone()
+    let low = std.text.lower(p.leaf)
+    h.bots.at_shelf.push(p.chat.clone())
+    if p.used.any(|u| u == low) { let _ = h.job("shelf", .Bots { work: .Place { p } }); return }
+    p.old = h.chats.all[i].meta.bot_folder.clone()
+    p.moves = true
+    h.chats.all[i].meta.bot_folder = .Some(p.leaf.clone())
+    h.chats.all[i].meta.bot_moving = .Some(daemon.base_name(p.before))
+    daemon.chats.save(mut h, p.chat)
+    let _ = h.put_work("shelf", .Bots { work: .Place { p } })
+}
+
+fn be_bot(mut h: daemon.Host, p: Placing) needs { daemon.Here } {
+    let chat = p.chat.clone()
+    let .Some(i) = h.chats.at(chat) else { return }
+    if p.settles { daemon.chats.save(mut h, chat); return put_shelf(mut h, Shelved { chat, ask: .Settle }) }
+    let was = h.chats.all[i].meta.bot
+    let since = if was is .Some(b) { b.since ?? h.now } else { h.now }
+    let new = was is .None
+    h.chats.all[i].meta.bot = .Some(daemon.chats.Bot { name: p.name.clone(), since: .Some(since) })
+    h.chats.all[i].meta.bot_child_done = false
+    h.chats.all[i].meta.bot_child_archive_at = .None
+    if new { h.chats.all[i].tools_changed = h.chats.all[i].agent is .Some(_) && has_tools(h.chats.all[i].meta) }
+    // (a call that's in it has a Bot's tools from now)
+    if new && h.chats.all[i].meta.app_tools.len() == 0 { daemon.mesh.apps_voice_scope(mut h, chat, true) }
+    daemon.chats.save(mut h, chat)
+    h.changed()
+    shelf_job(mut h, chat, .Dress { new, picture: p.picture.clone() }, p.who)
+}
+
+/// The same for one that was a Bot already, as the host starts: only its folder.
+fn settle_name(mut h: daemon.Host, chat: str, name: str) {
+    let p = placing(h, chat, name)
+    p.settles = true
+    h.bots.at_shelf.push(chat.clone())
+    let _ = h.job("shelf", .Bots { work: .Place { p } })
+}
+
+/// As the host starts: a folder a crash left half moved is moved; one still by its chat's id is named after its Bot; its
+/// docs are made. Nothing here stops the host.
+fn settle(mut h: daemon.Host) needs { daemon.Starting } {
+    for id in h.chats.ids() {
+        if !is_bot(h, id) { continue }
+        try {
+            recover(mut h, id)?
+            let i = h.chats.at(id) ?? 0
+            if (h.chats.all[i].meta.bot_folder ?? "") == "" {
+                let name = (h.chats.all[i].meta.bot_name() ?? "").clone()
+                settle_name(mut h, id, if name == "" { "Bot" } else { name })
+            }
+            else if daemon.is_dir(folder_of(h, id)) { put_shelf(mut h, Shelved { chat: id.clone(), ask: .Settle }) }
+        } catch { e => std.sys.Stdio.eprintln("baude-server: ${id}: its Bot's folder not settled: ${e.text}") }
+    }
+}
+
+fn recover(mut h: daemon.Host, id: str) needs { daemon.Starting } fails { daemon.Said } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let old = (h.chats.all[i].meta.bot_moving ?? "").clone()
+    if !is_leaf(old) { return }
+    let before = "${h.dir}/bots/${old}"
+    let after = folder_of(h, id)
+    if daemon.is_dir(before) && !there(after) { try { std.sys.Fs.rename(before, after)? } catch { e => fail wrong(daemon.os_text(e, "")) } }
+    h.chats.all[i].meta.bot_moving = .None
+    daemon.chats.save(mut h, id)
+}
+
+// ---- what's asked
+
+/// When a bookmark was made, as it says it.
+fn date_of(at: f64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: (at * 1000000000.0).to_i64() }
+    std.time.format_civil(try { std.time.local(t)? } catch { _ => std.time.utc(t) }, "%Y-%m-%d %H:%M")
+}
+
+/// The chat a request's about, here and not going; else it's told.
+fn chat_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) -> Option<str> {
+    let id = daemon.text_at(m.at(), "session")
+    let .Some(i) = h.chats.at(id) else { h.fail(who, "no session ${id}"); return .None }
+    if h.chats.all[i].deleting is .Some(_) { h.fail(who, "session ${id} is being deleted"); return .None }
+    .Some(id)
+}
+
+/// What's wrong with a text that isn't base64.
+fn not_base64(p: str) -> str {
+    let n = p.len
+    while n > 0 && p.byte(n - 1) == '=' { n -= 1 }
+    for i in 0..n {
+        let b = p.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '+' || b == '/') { return "Invalid symbol ${b}, offset ${i}." }
+    }
+    if n % 4 == 1 { "Invalid input length: ${p.len}" } else { "Invalid padding" }
+}
+
+fn shelf_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let shared = daemon.text_at(c, "session") == SHARED && (m.op == "bot_docs" || m.op == "memory")
+    let chat = if shared { SHARED.clone() } else { if chat_asked(mut h, who, m) is .Some(id) { id } else { return } }
+    let ask: ShelfAsk = match m.op {
+        "bot_docs" => {
+            if !shared && !is_bot(h, chat) { return h.fail(who, words.host_errors.not_a_bot()) }
+            .Docs { asked: DocsAsk.read(c) }
+        }
+        "memory" => {
+            if !shared && !is_bot(h, chat) { return h.fail(who, words.host_errors.not_a_bot()) }
+            .Memory { asked: MemoryAsk.read(c) }
+        }
+        "bookmarks" | "bookmark_add" if !is_bot(h, chat) => return h.fail(who, words.host_errors.not_a_bot())
+        "bookmarks" => .Marks
+        "bookmark_add" => {
+            let .Some(mark) = bookmark_asked(c, date_of(h.now)) else { return h.fail(who, words.host_errors.bookmark_empty()) }
+            .AddMark { mark }
+        }
+        _ => {
+            let .Some(asked) = daemon.node_at(c, "bot") else { return put_shelf(mut h, Shelved { chat, ask: .Unname, who: .Some(who.clone()) }) }
+            let name = daemon.tidy(daemon.text_at(asked, "name"), BOT_NAME_MOST)
+            if name == "" { return h.fail(who, "a Bot has a name") }
+            let picture: Option<Vec<u8>> = .None
+            if daemon.opt_text(asked, "picture") is .Some(p) {
+                let big = "the picture is too big (2 MB at most)"
+                if p.len > (PICTURE_MOST + 2) / 3 * 4 { return h.fail(who, big) }
+                let bytes = try { std.enc.base64_decode_vec(p, .Standard)? } catch { std.Malformed { .. } => return h.fail(who, "invalid base64 picture: ${not_base64(p)}") }
+                if bytes.len() > PICTURE_MOST { return h.fail(who, big) }
+                picture = .Some(bytes)
+            }
+            .Name { name, picture }
+        }
+    }
+    put_shelf(mut h, Shelved { chat, ask, who: .Some(who.clone()) })
+}
+
+/// A Bot's picture: read beside whatever else is at its folder.
+fn picture_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    let .Some(id) = chat_asked(mut h, who, m) else { return }
+    let path = "${folder_of(h, id)}/picture"
+    let _ = h.job("picture", .Bots { work: .Picture { who: who.clone(), chat: id, path } })
+}
+
+fn picture_line(chat: str, path: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native } {
+    let f = daemon.Fields.op("bot_picture")
+    f.text("session", chat)
+    try { f.text("picture", std.enc.base64_str(std.sys.Fs.read(path)?, .Standard)) } catch { e => {
+        if !(e.kind is .NotFound) { return .Err(daemon.os_text(e, "")) }
+        f.raw("picture", "null")
+    } }
+    .Ok(f.finish())
+}

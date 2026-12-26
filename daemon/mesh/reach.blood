@@ -1,0 +1,164 @@
+/// Tunnels opened from here to another member's host: an app's connection relayed there, or a part's own questions. By
+/// another way if one drops or doesn't answer, waiting a while for one to come back if there's none. Nothing's been asked
+/// over it yet, so trying again asks nothing twice.
+namespace daemon.mesh
+
+/// How long what's asked of a member waits for a way there to come back.
+const HOLD_S: f64 = 15.0
+/// How long one way's given to answer, when there's another.
+const ANOTHER_S: f64 = 6.0
+
+struct MeshReach {
+    /// The end here it's to be.
+    token: u64
+    kind: HereKind
+    /// A relayed one's connection, and its request's number as it's written.
+    wire: u64 = 0
+    req: str = "null"
+    to: str
+    sender: Option<wire.Sender> = .None
+    acting: str = ""
+    most: str = ""
+    began: f64
+    /// Links tried already.
+    avoid: Vec<u64> = []
+    /// Why the last way wasn't one.
+    said: str = ""
+    /// The tunnel being opened, its link 0 while there's no way.
+    link: u64 = 0
+    tunnel: MeshTunnel = MESH_NOWHERE
+    label: str = ""
+    another: bool = false
+    /// Looked at again then.
+    by: f64 = 0.0
+}
+
+/// Is why a tunnel wasn't opened that a link on the way went, or a member on it hadn't heard of one yet (what another way,
+/// or another try, may not meet)?
+fn passing(why: str) -> bool { why.starts_with("the link to ") && why.ends_with(" dropped") || why.contains(" has no way to ") }
+
+/// A tunnel to a member for a part: its end's number, whose `Opened`, `Line`s and `Closed` come in `todo`. `sender`: who
+/// what's sent is from; `acting` and `most`: who the chat that asks acts for, and the most its tools may do, "" if none asks.
+pub fn Mesh.reach(mut m: Mesh, to: str, sender: Option<wire.Sender>, acting: str, most: str) -> u64 needs { std.sys.Random } {
+    let token = m.token()
+    m.reaches.push(MeshReach { token, kind: .Part, to: to.clone(), sender: sender.clone(), acting: acting.clone(), most: most.clone(), began: m.now })
+    m.look_for(token)
+    token
+}
+
+/// An app's connection made a tunnel to a member's host, `req` its request's number as it's written.
+pub fn Mesh.relay(mut m: Mesh, wired: u64, req: str, to: str, sender: Option<wire.Sender>, acting: str, most: str) needs { std.sys.Random } {
+    let token = m.token()
+    m.reaches.push(MeshReach { token, kind: .Relayed, wire: wired, req: req.clone(), to: to.clone(), sender: sender.clone(), acting: acting.clone(), most: most.clone(), began: m.now })
+    m.look_for(token)
+}
+
+fn Mesh.reach_at(m: Mesh, token: u64) -> Option<u64> { m.reaches.find_index({ r => r.token == token }) }
+
+/// A tunnel opened by the nearest way not tried yet, if there's one.
+fn Mesh.look_for(mut m: Mesh, token: u64) needs { std.sys.Random } {
+    let .Some(i) = m.reach_at(token) else { return }
+    let to = m.reaches[i].to.clone()
+    let said = m.reaches[i].said.clone()
+    if !daemon.is_id(to) { return m.reach_failed(token, "no such host") }
+    if to == m.id { return m.reach_failed(token, "that's this host") }
+    let label = m.name_of(to)
+    if m.inactive.contains(to) { return m.reach_failed(token, "$label is deactivated here") }
+    let avoid = m.reaches[i].avoid.clone()
+    let .Some(way) = route_to(m.routes_but(avoid), to) else {
+        // (gone a moment ago, or not back yet since this host started: its link's most likely being made; and whatever could
+        // reach it is tried now, not at its next retry: someone wants it)
+        m.hasten(to, true)
+        let lost = if m.lost.find_index({ l => l.member == to }) is .Some(l) { m.now - m.lost[l].at < JUST_LOST_S } else { false }
+        let soon = route_to(m.routes(), to).is_some() || lost || m.now - m.started < JUST_LOST_S && m.pinned(to) != ""
+        let why = if said == "" { "$label isn't in the mesh now" } else { said }
+        if !soon || m.now - m.reaches[i].began > HOLD_S { return m.reach_failed(token, why) }
+        // (each way's been tried: from the first again, as the mesh changes, or in a moment)
+        m.reaches[i].by = m.now + (if avoid.len() == 0 { 1.0 } else { 0.25 })
+        m.reaches[i].avoid = []
+        return
+    }
+    // (a host of before operators would take a chat's tools for this machine's own user)
+    let limited = m.reaches[i].acting != "" || m.reaches[i].most != ""
+    if limited && !m.goes_by_acts(to, way.link) { return m.reach_failed(token, words.access.host_older(label)) }
+    let others = avoid.clone()
+    others.push(way.link)
+    let another = route_to(m.routes_but(others), to).is_some()
+    let .Some(tunnel) = m.new_tunnel(way.link, .Here { here: token }) else { return m.reach_failed(token, "$label isn't in the mesh now") }
+    let left = std.num.max(OPEN_S - (m.now - m.reaches[i].began), 1.0)
+    m.reaches[i].link = way.link
+    m.reaches[i].tunnel = tunnel
+    m.reaches[i].label = move label
+    m.reaches[i].another = another
+    m.reaches[i].by = m.now + (if another { std.num.min(ANOTHER_S, left) } else { left })
+    let sender = m.reaches[i].sender.clone()
+    let acts = MeshActs { card: m.card_of(m.id), acting: m.reaches[i].acting.clone(), most: m.reaches[i].most.clone() }
+    let signed = signed_body(to, m.id, m.wall.to_i64(), daemon.new_id().replace("-", ""), sender, acts)
+    let sig = m.key.sign(signed)
+    let open = MeshOpen { to: .Some(move to), ttl: .Some(MESH_TTL), r#from: .Some(m.id.clone()), sender: if sender is .Some(s) { s.write() } else { "" }, signed: .Some(move signed), sig: .Some(move sig) }
+    m.first_to(way.link, frame_open(tunnel, open))
+}
+
+/// Whether a member says it goes by who a tunnel's opened for, and the most that may do there.
+fn Mesh.goes_by_acts(m: Mesh, to: str, link: u64) -> bool {
+    if m.record_at(to) is .Some(i) { if m.records[i].info.hello.acts == .Some(true) { return true } }
+    m.links.any({ l => l.token == link && l.peer.id == to && l.peer.acts == .Some(true) })
+}
+
+/// Its other end took it.
+fn Mesh.here_opened(mut m: Mesh, token: u64) {
+    let .Some(i) = m.reach_at(token) else { return }
+    let .Some(r) = m.reaches.try_remove(i) else { return }
+    m.heres.push(MeshHere { token, kind: r.kind, link: r.link, tunnel: r.tunnel, member: r.to.clone(), wire: r.wire, heard: m.now, pinged: m.now })
+    if r.kind == .Relayed {
+        m.to_do(.Write { wire: r.wire, text: "{\"op\":\"relayed\",\"req\":${r.req},\"to\":${wire.quoted(r.to)}}\n{\"op\":\"ping\"}\n" })
+    } else { m.to_do(.Opened { here: token }) }
+}
+
+/// It was closed before it was opened: another way's tried, unless it's a reason of the host's there.
+fn Mesh.reach_closed(mut m: Mesh, token: u64, why: str) {
+    let .Some(i) = m.reach_at(token) else { return }
+    if why != "" && !passing(why) { return m.reach_failed(token, why) }
+    if why != "" { m.reaches[i].said = why.clone() }
+    let link = m.reaches[i].link
+    m.reaches[i].avoid.push(link)
+    m.reaches[i].link = 0
+    if m.now - m.reaches[i].began > HOLD_S {
+        let said = if m.reaches[i].said == "" { "${m.reaches[i].label} didn't answer" } else { m.reaches[i].said.clone() }
+        return m.reach_failed(token, said)
+    }
+    // (looked for at once, but not in the midst of a link's end)
+    m.reaches[i].by = m.now
+}
+
+/// There's no tunnel to be had.
+fn Mesh.reach_failed(mut m: Mesh, token: u64, why: str) {
+    let .Some(i) = m.reach_at(token) else { return }
+    let .Some(r) = m.reaches.try_remove(i) else { return }
+    if r.kind == .Relayed { m.refuse_wire(r.wire, r.req, why) } else { m.to_do(.Closed { here: token, why: why.clone() }) }
+}
+
+/// Who asked has gone.
+fn Mesh.reach_left(mut m: Mesh, token: u64) {
+    let .Some(i) = m.reach_at(token) else { return }
+    let .Some(r) = m.reaches.try_remove(i) else { return }
+    if r.link != 0 { m.leave_tunnel(r.link, r.tunnel) }
+    if r.kind == .Relayed { m.to_do(.End { wire: r.wire }) }
+}
+
+fn Mesh.reaches_tick(mut m: Mesh, moved: bool) needs { std.sys.Random } {
+    for token in [r.token for r in m.reaches] {
+        let .Some(i) = m.reach_at(token) else { continue }
+        if m.reaches[i].link == 0 { if moved || m.now >= m.reaches[i].by { m.look_for(token) }; continue }
+        if m.now < m.reaches[i].by { continue }
+        // (this way didn't answer)
+        let (link, tunnel, another) = (m.reaches[i].link, m.reaches[i].tunnel, m.reaches[i].another)
+        let why = "${m.reaches[i].label} didn't answer"
+        m.leave_tunnel(link, tunnel)
+        if !another { m.reach_failed(token, why); continue }
+        m.reaches[i].said = move why
+        m.reaches[i].avoid.push(link)
+        m.reaches[i].link = 0
+        m.look_for(token)
+    }
+}

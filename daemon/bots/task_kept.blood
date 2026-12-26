@@ -1,0 +1,470 @@
+/// A Bot's tasks as they're kept in its folder (tasks/): tasks.json, scripts/<version>.<ext>, runs/<id>.json and
+/// runs/<id>.log (JSON lines), runs/<id>.pictures/. A task and a run are said on the wire as they're kept, with what's worked
+/// out added; who set a task is this host's to know, in its file only.
+namespace daemon.bots
+
+/// The task of a script run once, which isn't kept.
+pub const INLINE: str = "inline"
+
+pub struct KeptTrigger {
+    pub id: str = ""
+    /// "schedule" or "git_push".
+    pub kind: str = ""
+    pub every: Option<i64> = .None
+    pub at: Option<str> = .None
+    pub days: Option<Vec<i64>> = .None
+    pub next: Option<f64> = .None
+    pub repo: Option<str> = .None
+    pub branch: Option<str> = .None
+    pub poll_s: Option<i64> = .None
+    pub seen: Option<str> = .None
+    pub fills: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    pub fired: Option<f64> = .None
+    pub error: Option<str> = .None
+}
+
+pub struct KeptTask {
+    pub id: str = ""
+    pub name: str = ""
+    /// "python", "shell" or "bot".
+    pub runtime: str = "python"
+    pub version: str = ""
+    pub form: Vec<wire.TaskField> = []
+    pub triggers: Vec<KeptTrigger> = []
+    pub variables: Vec<wire.TaskVariable> = []
+    pub bindings: std.BTreeMap<str, wire.TaskBinding> = std.BTreeMap.new<str, wire.TaskBinding>()
+    pub notify_failure: bool = true
+    pub notify_exit: bool = false
+    pub timeout_s: Option<i64> = .None
+    pub stop_on: Vec<str> = []
+    pub paused: bool = false
+    /// Whoever other than this host's own user made it or wrote its script, as a chat's `started_by` is kept (JSON), "" for
+    /// none: its triggers' runs act for them, while they've Host Write. In no reply.
+    pub set_by: str = ""
+}
+
+/// The line of its output a run stopped on.
+pub struct StoppedOn { pub pattern: str = "", pub kind: str = "", pub line: str = "" }
+
+pub struct KeptRun {
+    pub id: str = ""
+    pub task: str = ""
+    pub name: Option<str> = .None
+    pub version: Option<str> = .None
+    pub trigger: Option<str> = .None
+    /// "manual", "schedule" or "git_push".
+    pub kind: str = "manual"
+    /// Its trigger's event, "" for none; and its form as filled. Each JSON.
+    pub payload: str = ""
+    pub inputs: Option<Values> = .None
+    /// "running", "asking", "done", "failed", "stopped" or "skipped".
+    pub status: str = "running"
+    pub started: f64 = 0.0
+    pub offset: Option<i64> = .None
+    pub ended: Option<f64> = .None
+    pub seconds: Option<f64> = .None
+    pub exit: Option<i64> = .None
+    pub error: Option<str> = .None
+    pub skips: Option<i64> = .None
+    pub asks: Option<i64> = .None
+    pub handed: bool = false
+    pub stop_on: Vec<str> = []
+    pub stopped_on: Option<StoppedOn> = .None
+    pub chats: Vec<str> = []
+    pub command: Option<str> = .None
+    pub pid: Option<i64> = .None
+    pub pgid: Option<i64> = .None
+    /// One line: what an inline run's script does (BaudeInternal#654).
+    pub description: Option<str> = .None
+    /// The chat that ran it by hand.
+    pub from: Option<str> = .None
+}
+
+pub fn KeptRun.going(r: KeptRun) -> bool { r.status == "running" || r.status == "asking" }
+
+/// One Bot's tasks: `folder` is its tasks/.
+pub struct Store {
+    /// The chat it's of.
+    pub chat: str = ""
+    pub folder: str = ""
+    pub tasks: Vec<KeptTask> = []
+    pub runs: std.BTreeMap<str, KeptRun> = std.BTreeMap.new<str, KeptRun>()
+    /// What's masked in each run going, longest first.
+    pub secrets: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new<str, Vec<str>>()
+    /// The scripts there are, by their files' names, and how long each run's log is.
+    pub scripts: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    pub logged: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    /// What's to be written of it: `written` hands it on.
+    puts: Vec<daemon.Put> = []
+    swept: bool = false
+}
+
+// ---- read and written
+
+fn one_of(text: str, all: Vec<str>) -> bool { all.any(|a| a == text) }
+
+fn ints_at(c: std.json.Cursor, key: str) -> Option<Vec<i64>> {
+    let .Some(v) = daemon.node_at(c, key) else { return .None }
+    if !(daemon.kind_of(v) is .Array) { return .None }
+    let out: Vec<i64> = []
+    let it = v
+    while daemon.next_of(mut it) is .Some(x) { if daemon.as_int(x) is .Some(n) { out.push(n) } }
+    .Some(out)
+}
+
+/// An object's fields that are texts (all of them said as text, with `any`).
+fn texts_in(c: std.json.Cursor, any: bool) -> std.BTreeMap<str, str> {
+    let out = std.BTreeMap.new<str, str>()
+    if !daemon.is_object(c) { return out }
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) {
+        if daemon.as_text(x.value) is .Some(t) { if t != "" || any { out.insert(daemon.key_of(x), t) } }
+        else if any { out.insert(daemon.key_of(x), daemon.raw_of(x.value)) }
+    }
+    out
+}
+
+pub fn texts_json(all: std.BTreeMap<str, str>) -> str {
+    let f = daemon.Fields.new()
+    for (k, v) in all.entries_cloned() { f.text(k, v) }
+    f.finish()
+}
+
+pub fn KeptTrigger.read(c: std.json.Cursor) -> KeptTrigger {
+    KeptTrigger {
+        id: daemon.text_at(c, "id"), kind: daemon.text_at(c, "kind"), every: daemon.opt_int(c, "every"), at: daemon.opt_text(c, "at"), days: ints_at(c, "days"),
+        next: daemon.opt_num(c, "next"), repo: daemon.opt_text(c, "repo"), branch: daemon.opt_text(c, "branch"), poll_s: daemon.opt_int(c, "poll_s"),
+        seen: daemon.opt_text(c, "seen"), fills: if daemon.node_at(c, "fills") is .Some(f) { texts_in(f, false) } else { std.BTreeMap.new<str, str>() },
+        fired: daemon.opt_num(c, "fired"), error: daemon.opt_text(c, "error"),
+    }
+}
+
+pub fn KeptTrigger.json(t: KeptTrigger) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", t.id)
+    f.text("kind", t.kind)
+    if t.every is .Some(n) { f.int("every", n) }
+    if t.at is .Some(x) { f.text("at", x) }
+    if t.days is .Some(all) { f.raw("days", listed(["$n" for n in all])) }
+    if t.next is .Some(n) { f.num("next", n) }
+    if t.repo is .Some(x) { f.text("repo", x) }
+    if t.branch is .Some(x) { f.text("branch", x) }
+    if t.poll_s is .Some(n) { f.int("poll_s", n) }
+    if t.seen is .Some(x) { f.text("seen", x) }
+    if t.fills.len() > 0 { f.raw("fills", texts_json(t.fills)) }
+    if t.fired is .Some(n) { f.num("fired", n) }
+    if t.error is .Some(x) { f.text("error", x) }
+    f.finish()
+}
+
+/// None for one this version can't read: it's left out, not the rest with it.
+pub fn KeptTask.read(c: std.json.Cursor) -> Option<KeptTask> {
+    let t = KeptTask {
+        id: daemon.text_at(c, "id"), name: daemon.text_at(c, "name"), runtime: daemon.text_at(c, "runtime"), version: daemon.text_at(c, "version"),
+        // (an older host's name for it)
+        notify_failure: daemon.opt_flag(c, "notify_failure") ?? daemon.opt_flag(c, "fallback") ?? true,
+        notify_exit: daemon.flag_at(c, "notify_exit"), timeout_s: daemon.opt_int(c, "timeout_s"), stop_on: daemon.texts_at(c, "stop_on"), paused: daemon.flag_at(c, "paused"),
+        set_by: if daemon.node_at(c, "set_by") is .Some(_) { daemon.raw_at(c, "set_by") } else { "" },
+    }
+    if t.id == "" || !one_of(t.runtime, ["python", "shell", "bot"]) { return .None }
+    let f = daemon.list_at(c, "form")
+    while daemon.next_of(mut f) is .Some(x) { t.form.push(wire.TaskField.read(x)) }
+    let g = daemon.list_at(c, "triggers")
+    while daemon.next_of(mut g) is .Some(x) { t.triggers.push(KeptTrigger.read(x)) }
+    let v = daemon.list_at(c, "variables")
+    while daemon.next_of(mut v) is .Some(x) { t.variables.push(wire.TaskVariable.read(x)) }
+    if daemon.node_at(c, "bindings") is .Some(b) { if daemon.is_object(b) { let it = b; while daemon.next_field(mut it) is .Some(x) { t.bindings.insert(daemon.key_of(x), wire.TaskBinding.read(x.value)) } } }
+    .Some(t)
+}
+
+fn variable_json(v: wire.TaskVariable) -> str {
+    let f = daemon.Fields.new()
+    f.text("name", v.name)
+    f.text("type", v.r#type.text())
+    if v.description != "" { f.text("description", v.description) }
+    f.finish()
+}
+
+/// Its fields, `kept` with those only its file has.
+fn KeptTask.fields(t: KeptTask, kept: bool) -> daemon.Fields {
+    let f = daemon.Fields.new()
+    f.text("id", t.id)
+    f.text("name", t.name)
+    f.text("runtime", t.runtime)
+    f.text("version", t.version)
+    f.raw("form", form_json(t.form))
+    f.raw("triggers", listed([g.json() for g in t.triggers]))
+    f.raw("variables", listed([variable_json(v) for v in t.variables]))
+    let b = daemon.Fields.new()
+    for (k, v) in t.bindings.entries_cloned() { b.raw(k, v.write()) }
+    f.raw("bindings", b.finish())
+    f.flag("notify_failure", t.notify_failure)
+    f.flag("notify_exit", t.notify_exit)
+    if t.timeout_s is .Some(n) { f.int("timeout_s", n) }
+    if t.stop_on.len() > 0 { f.raw("stop_on", daemon.quoted_all(t.stop_on)) }
+    f.flag("paused", t.paused)
+    if kept && t.set_by != "" { f.raw("set_by", t.set_by) }
+    f
+}
+
+pub fn KeptRun.read(c: std.json.Cursor) -> Option<KeptRun> {
+    let r = KeptRun {
+        id: daemon.text_at(c, "id"), task: daemon.text_at(c, "task"), name: daemon.opt_text(c, "name"), version: daemon.opt_text(c, "version"), trigger: daemon.opt_text(c, "trigger"),
+        kind: daemon.text_at(c, "kind"), status: daemon.text_at(c, "status"), started: daemon.num_at(c, "started"), offset: daemon.opt_int(c, "offset"), ended: daemon.opt_num(c, "ended"),
+        seconds: daemon.opt_num(c, "seconds"), exit: daemon.opt_int(c, "exit"), error: daemon.opt_text(c, "error"), skips: daemon.opt_int(c, "skips"), asks: daemon.opt_int(c, "asks"),
+        handed: daemon.flag_at(c, "handed"), stop_on: daemon.texts_at(c, "stop_on"), chats: daemon.texts_at(c, "chats"), command: daemon.opt_text(c, "command"), pid: daemon.opt_int(c, "pid"),
+        pgid: daemon.opt_int(c, "pgid"), description: daemon.opt_text(c, "description"), from: daemon.opt_text(c, "from"),
+    }
+    if r.id == "" || !one_of(r.status, ["running", "asking", "done", "failed", "stopped", "skipped"]) { return .None }
+    if daemon.node_at(c, "payload") is .Some(p) { if daemon.is_object(p) { r.payload = texts_json(texts_in(p, true)) } }
+    if daemon.node_at(c, "inputs") is .Some(p) { if daemon.is_object(p) { r.inputs = .Some(Values.read(p)) } }
+    if daemon.node_at(c, "stopped_on") is .Some(p) { r.stopped_on = .Some(StoppedOn { pattern: daemon.text_at(p, "pattern"), kind: daemon.text_at(p, "kind"), line: daemon.text_at(p, "line") }) }
+    .Some(r)
+}
+
+fn int_or_null(n: Option<i64>) -> str { if n is .Some(x) { "$x" } else { "null" } }
+
+/// As the wire's TaskRun, and as it's kept.
+pub fn KeptRun.json(r: KeptRun) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", r.id)
+    f.text("task", r.task)
+    f.opt_text("name", r.name)
+    f.opt_text("version", r.version)
+    f.opt_text("trigger", r.trigger)
+    f.text("kind", r.kind)
+    f.raw_or_null("payload", r.payload)
+    f.raw("inputs", if r.inputs is .Some(v) { v.json() } else { "null" })
+    f.text("status", r.status)
+    f.num("started", r.started)
+    f.raw("offset", int_or_null(r.offset))
+    f.opt_num("ended", r.ended)
+    f.opt_num("seconds", r.seconds)
+    f.raw("exit", int_or_null(r.exit))
+    if r.error is .Some(x) { f.text("error", x) }
+    if r.skips is .Some(n) { f.int("skips", n) }
+    f.raw("asks", int_or_null(r.asks))
+    if r.handed { f.flag("handed", true) }
+    if r.stop_on.len() > 0 { f.raw("stop_on", daemon.quoted_all(r.stop_on)) }
+    if r.stopped_on is .Some(on) { let s = daemon.Fields.new(); s.text("pattern", on.pattern); s.text("kind", on.kind); s.text("line", on.line); f.raw("stopped_on", s.finish()) }
+    if r.chats.len() > 0 { f.raw("chats", daemon.quoted_all(r.chats)) }
+    f.opt_text("command", r.command)
+    if r.pid is .Some(n) { f.int("pid", n) }
+    if r.pgid is .Some(n) { f.int("pgid", n) }
+    if r.description is .Some(x) { f.text("description", x) }
+    if r.from is .Some(x) { f.text("from", x) }
+    f.finish()
+}
+
+// ---- its folder
+
+/// A Bot's tasks read as they're kept (a job: up to a hundred runs a task). A run a host that was killed left going has
+/// stopped: its script's process group, if it's still that run's, is killed.
+pub fn open_store(folder: str) -> Store needs { daemon.Away } {
+    let st = Store { folder: folder.clone() }
+    let text = (try { text_in("${folder}/tasks.json")? } catch { _ => .None }) ?? ""
+    if daemon.is_json(text) {
+        let it = daemon.list_at(daemon.cursor(text), "tasks")
+        while daemon.next_of(mut it) is .Some(x) { if KeptTask.read(x) is .Some(t) { st.tasks.push(t) } }
+    }
+    for t in st.tasks { if (try { text_in(st.script_path(t))? } catch { _ => .None }) is .Some(script) { st.scripts.insert(script_name(t), script) } }
+    let groups = ""
+    let looked = false
+    for e in try { std.sys.Fs.list("${folder}/runs")? } catch { _ => Vec.new<std.sys.DirEntry>() } {
+        if e.name.ends_with(".log") { if stat_at("${folder}/runs/${e.name}") is .Some(x) { st.logged.insert(e.name[0..e.name.len - 4].clone(), x.len) } }
+        if !e.name.ends_with(".json") { continue }
+        let kept = (try { text_in("${folder}/runs/${e.name}")? } catch { _ => .None }) ?? ""
+        if !daemon.is_json(kept) { continue }
+        let .Some(r) = KeptRun.read(daemon.cursor(kept)) else { continue }
+        let run = r
+        if run.going() {
+            if !looked && (run.pgid ?? 0) > 1 { looked = true; groups = process_groups() }
+            reap(run, folder, groups)
+            run.status = "stopped"
+            if (run.ended ?? 0.0) == 0.0 { run.ended = .Some(run.started) }
+            if (run.error ?? "") == "" { run.error = .Some(words.tasks.host_stopped()) }
+        }
+        st.runs.insert(run.id.clone(), run)
+    }
+    st
+}
+
+/// Every process's group and command, a line each.
+fn process_groups() -> str needs { daemon.Away } {
+    try { daemon.run(daemon.Run { argv: ["ps", "-A", "-o", "pgid=,command="], seconds: 10 })?.text() } catch { _ => "" }
+}
+
+fn reap(run: KeptRun, folder: str, groups: str) needs { daemon.Native } {
+    let g = run.pgid ?? 0
+    if g <= 1 { return }
+    let mark = "${folder}/scripts/${run.version ?? ""}."
+    for line in daemon.splitlines(groups) {
+        let words = daemon.words_of(line)
+        if words.len() > 0 && words[0] == "$g" && line.contains(mark) { let _ = daemon.Native.signal(g.to_i32(), 9); return }
+    }
+}
+
+pub fn Store.find(st: Store, id: str) -> Option<u64> { st.tasks.find_index(|t| t.id == id) }
+
+pub fn Store.save(mut st: Store) { st.keep("tasks.json", daemon.pretty("{\"tasks\":${listed([t.fields(true).finish() for t in st.tasks])}}")) }
+
+fn Store.keep(mut st: Store, name: str, text: str) { st.puts.push(.Whole { path: "${st.folder}/${name}", bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0 }) }
+
+/// What's to be written of a Bot's tasks, handed to the writer.
+fn written(mut h: daemon.Host, s: u64) {
+    for p in move std.mem.take(mut h.bots.tasks.stores[s].puts) { h.put(move p) }
+    if !h.bots.tasks.stores[s].swept { return }
+    h.bots.tasks.stores[s].swept = false
+    let _ = h.put_work("tasks", .Bots { work: .SweepScripts { folder: "${h.bots.tasks.stores[s].folder}/scripts", used: h.bots.tasks.stores[s].used() } })
+}
+
+pub fn script_name(t: KeptTask) -> str { "${t.version}.${match t.runtime { "shell" => "sh", "bot" => "md", _ => "py" }}" }
+pub fn Store.script_path(st: Store, t: KeptTask) -> str { "${st.folder}/scripts/${script_name(t)}" }
+
+/// A version's script kept: the number of its write, which mustn't fail; 0 for one that's there.
+fn put_script(mut h: daemon.Host, s: u64, t: KeptTask, script: str) -> u64 {
+    let name = script_name(t)
+    if h.bots.tasks.stores[s].scripts.contains(name) { return 0 }
+    h.bots.tasks.stores[s].scripts.insert(name, script.clone())
+    h.must_put(.Whole { path: h.bots.tasks.stores[s].script_path(t), bytes: std.bytes.of_str(script).view_of().to_vec(), mode: 0 }, daemon.refusal(daemon.ITS_WORDS))
+}
+
+fn Store.script(st: Store, t: KeptTask) -> str { st.scripts.get_cloned(script_name(t)) ?? "" }
+
+/// The latest runs, newest first: one task's, or all of them with "".
+pub fn Store.latest(st: Store, task: str, most: u64) -> Vec<KeptRun> {
+    let all: Vec<(f64, str)> = []
+    for id in st.runs.keys_cloned() { if st.runs.get_view(id) is .Some(r) { if task == "" || r.task == task { all.push((r.started, id.clone())) } } }
+    all.sort_by(|a, b| if b.0 < a.0 { .Less } else if b.0 > a.0 { .Greater } else { .Equal })
+    let out: Vec<KeptRun> = []
+    for x in all { if out.len() == most { break }; if st.runs.get_cloned(x.1) is .Some(r) { out.push(r) } }
+    out
+}
+
+/// The versions some task has now, or some run kept was of.
+fn Store.used(st: Store) -> Vec<str> {
+    let used: Vec<str> = [t.version.clone() for t in st.tasks]
+    for id in st.runs.keys_cloned() { if st.runs.get_view(id) is .Some(r) { used.push((r.version ?? "").clone()) } }
+    used
+}
+
+fn script_version(name: str) -> str { if daemon.place_of(name, ".") is .Some(i) { name[0..i].clone() } else { name.clone() } }
+
+/// The scripts of no version that's used are taken away.
+fn Store.sweep(mut st: Store) {
+    st.swept = true
+    let used = st.used()
+    for name in st.scripts.keys_cloned() { let v = script_version(name); if !used.any(|u| u == v) { let _ = st.scripts.remove(name) } }
+}
+
+fn sweep_scripts(folder: str, used: Vec<str>) needs { daemon.Away } {
+    for e in try { std.sys.Fs.list(folder)? } catch { _ => return } {
+        let version = script_version(e.name)
+        if !used.any(|u| u == version) { try { std.sys.Fs.remove("${folder}/${e.name}")? } catch { _ => {} } }
+    }
+}
+
+fn Store.drop_runs(mut st: Store, ids: Vec<str>) {
+    for id in ids {
+        let _ = st.runs.remove(id)
+        let _ = st.secrets.remove(id)
+        let _ = st.logged.remove(id)
+        for ext in ["json", "log"] { st.puts.push(.Gone { path: "${st.folder}/runs/${id}.${ext}", after: "" }) }
+        st.puts.push(.Tree { path: "${st.folder}/runs/${id}.pictures" })
+    }
+}
+
+/// A task that's gone's runs, but those going.
+fn Store.forget(mut st: Store, task: str) {
+    st.drop_runs([r.id.clone() for r in st.latest(task, 1000000) if !r.going()])
+    st.sweep()
+}
+
+/// A run kept as it is now, its secrets masked; the task's oldest past a hundred let go of.
+fn Store.put_run(mut st: Store, r: KeptRun) {
+    let run = st.masked_run(r)
+    let task = run.task.clone()
+    st.keep("runs/${run.id}.json", daemon.pretty(run.json()))
+    st.runs.insert(run.id.clone(), run)
+    let all = st.latest(task, 1000000)
+    if all.len() <= RUNS_KEPT { return }
+    let old: Vec<str> = []
+    for i in RUNS_KEPT..all.len() { if !all[i].going() { old.push(all[i].id.clone()) } }
+    st.drop_runs(old)
+    if task == INLINE { st.sweep() }
+}
+const RUNS_KEPT: u64 = 100
+
+// ---- its secrets
+
+const MASK: str = "[secret]"
+const SECRETS_MOST: u64 = 50
+const SECRET_LEAST: u64 = 3
+
+fn masks(st: Store, run: str) -> Vec<str> { st.secrets.get_cloned(run) ?? [] }
+
+pub fn mask_text(text: str, secrets: Vec<str>) -> str {
+    let out = text.clone()
+    for s in secrets { out = out.replace(s, MASK) }
+    out
+}
+
+/// Any JSON with each secret in what it says masked.
+fn mask_json(json: str, secrets: Vec<str>) -> str {
+    if secrets.len() == 0 { return json.clone() }
+    let c = daemon.cursor(json)
+    match daemon.kind_of(c) {
+        .Str => daemon.quoted(mask_text(daemon.as_text(c) ?? "", secrets))
+        .Array => { let out: Vec<str> = []; let it = c; while daemon.next_of(mut it) is .Some(x) { out.push(mask_json(daemon.raw_of(x), secrets)) }; listed(out) }
+        .Object => { let f = daemon.Fields.new(); let it = c; while daemon.next_field(mut it) is .Some(x) { f.raw(daemon.key_of(x), mask_json(daemon.raw_of(x.value), secrets)) }; f.finish() }
+        _ => json.clone()
+    }
+}
+
+/// A form with each secret masked in what it shows: its labels, defaults and choices.
+fn mask_form(form: Vec<wire.TaskField>, secrets: Vec<str>) -> Vec<wire.TaskField> {
+    let out: Vec<wire.TaskField> = []
+    for x in form {
+        let f = x.clone()
+        if f.label is .Some(l) { f.label = .Some(mask_text(l, secrets)) }
+        if f.r#default is .Some(d) { f.r#default = .Some(mask_json(d, secrets)) }
+        f.choices = [mask_text(c, secrets) for c in x.choices]
+        out.push(f)
+    }
+    out
+}
+
+fn mask_values(v: Values, secrets: Vec<str>) -> Values {
+    let out = Values {}
+    for x in v.all { out.set(x.0, if x.1.starts_with("\"") { mask_json(x.1, secrets) } else { x.1.clone() }) }
+    out
+}
+
+/// A run with its secrets masked in what it shows.
+fn Store.masked_run(st: Store, r: KeptRun) -> KeptRun {
+    let secrets = masks(st, r.id)
+    let run = r.clone()
+    if secrets.len() == 0 { return run }
+    if r.name is .Some(x) { run.name = .Some(mask_text(x, secrets)) }
+    if r.error is .Some(x) { run.error = .Some(mask_text(x, secrets)) }
+    if r.inputs is .Some(v) { run.inputs = .Some(mask_values(v, secrets)) }
+    if r.payload != "" { run.payload = mask_json(r.payload, secrets) }
+    if r.stopped_on is .Some(on) { run.stopped_on = .Some(StoppedOn { pattern: mask_text(on.pattern, secrets), kind: on.kind.clone(), line: mask_text(on.line, secrets) }) }
+    run
+}
+
+fn long_enough(t: str) -> bool { std.text.char_count(daemon.trimmed(t)) >= SECRET_LEAST }
+
+/// A secret of a run's, masked from here on wherever it's said (each of its lines too). False: it's too short to be.
+fn Store.keep_secret(mut st: Store, run: str, value: str) -> bool fails { daemon.Said } {
+    if !long_enough(value) { return false }
+    let all = masks(st, run)
+    let parts: Vec<str> = [value.clone()]
+    for l in daemon.splitlines(value) { if long_enough(l) { parts.push(l.clone()) } }
+    for p in parts { if !all.any(|a| a == p) { all.push(p.clone()) } }
+    if all.len() > SECRETS_MOST { fail wrong(words.host_errors.secrets_max("$SECRETS_MOST")) }
+    all.sort_by(|a, b| b.len.cmp(a.len))
+    st.secrets.insert(run.clone(), all)
+    if st.runs.get_cloned(run) is .Some(r) { st.put_run(r) }
+    true
+}

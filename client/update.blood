@@ -1,0 +1,316 @@
+/// This app's own updates (Do.Update has the shell's part). Off until settings.json says where from and whose signature to take:
+/// `"update_feed": {"url": "https://…/apps.json", "key": "Ed25519's public half, base64"}`. The feed is Baude's own (sitefeed): a list
+/// `apps` of packages, each {app, target, versionCode, versionName, file, size, sha256, commit?, publishedAt?, releaseUrl?, notes?} and here
+/// `sig` over all of them (`Release.signed_text`). Nothing's fetched before both are set, nothing's downloaded that isn't signed, and nothing's
+/// unpacked that isn't the size and SHA-256 that were signed. It's put in this app's place only by Restart & Update.
+namespace client
+
+/// How often the feed's looked at, how long nobody has touched the app before it restarts by itself, and how often that's seen to.
+const UPDATE_LOOK_MS: u64 = 300_000
+const IDLE_MS: u64 = 60_000
+pub const UPDATE_TICK_MS: u64 = 10_000
+/// A download that wasn't what the feed says is tried again quietly this often before it's said.
+const MISMATCHES: u64 = 3
+/// The shell's word for a package it was told not to fetch on such a network.
+const METERED: str = "metered"
+
+/// A package the feed offers.
+pub struct Release {
+    pub code: u64 = 0
+    pub name: str = ""
+    pub file: str = ""
+    pub size: u64 = 0
+    pub sha256: str = ""
+    pub commit: str = ""
+    pub published: str = ""
+    pub page: str = ""
+    pub notes: str = ""
+    pub sig: str = ""
+}
+
+/// The build that runs, as its bundle says: `release` for one made to be given out, else a computer's own.
+/// `runs` is the phone it's on and its Android, "" on a computer.
+pub struct OwnBuild { pub code: u64 = 0, pub name: str = "", pub commit: str = "", pub release: bool = false, pub made: i64 = 0, pub folder: str = "", pub bundled: bool = false, pub app: str = "", pub target: str = "", pub runs: str = "" }
+
+pub fn OwnBuild.label(b: OwnBuild) -> str {
+    if b.release { return if b.commit == "" { b.name.clone() } else { words.updates.build_release(b.name, short_commit(b.commit)) } }
+    if b.commit == "" { words.updates.version_unknown() } else { words.updates.build_local(short_commit(b.commit)) }
+}
+
+pub fn Release.label(r: Release) -> str { if r.commit == "" { r.name.clone() } else { words.updates.build_release(r.name, short_commit(r.commit)) } }
+
+/// What's signed: every field on a line of its own, the notes last.
+pub fn Release.signed_text(r: Release, app: str, target: str) -> str {
+    "baude app 1\n$app\n$target\n${r.code}\n${r.name}\n${r.file}\n${r.size}\n${r.sha256}\n${r.commit}\n${r.published}\n${r.page}\n${r.notes}"
+}
+
+fn Release.signed_by(r: Release, app: str, target: str, key: str) -> bool {
+    // (a line's end in a field before the notes would make two packages of one text)
+    for x in [r.name.clone(), r.file.clone(), r.commit.clone(), r.published.clone(), r.page.clone()] { if x.contains("\n") { return false } }
+    let public = try { std.enc.base64_decode_vec(key, .Standard)? } catch { _ => return false }
+    let sig = try { std.enc.base64_decode_vec(r.sig, .Standard)? } catch { _ => return false }
+    if public.len() != 32 { return false }
+    let k: [u8; 32] = [0u8; 32]
+    for i in 0..32 { k[i] = public[i] }
+    std.crypto.ed25519_verify_bytes(k, r.signed_text(app, target), sig) == .Valid
+}
+
+/// The newest package for this app and computer that a feed lists, whoever signed it. `.None`: none, or it isn't a feed.
+pub fn newest_release(feed: str, app: str, target: str) -> Option<Release> {
+    let list = node_at(std.json.Cursor.new(feed), "apps")?
+    let best: Option<Release> = .None
+    while next_of(mut list) is .Some(p) {
+        if text_at(p, "app") != app || text_at(p, "target") != target { continue }
+        let r = Release {
+            code: size_at(p, "versionCode"), name: text_at(p, "versionName"), file: text_at(p, "file"), size: size_at(p, "size"), sha256: std.text.lower(text_at(p, "sha256"))
+            commit: text_at(p, "commit"), published: text_at(p, "publishedAt"), page: text_at(p, "releaseUrl"), notes: text_at(p, "notes"), sig: text_at(p, "sig")
+        }
+        if r.code == 0 || r.file == "" || r.size == 0 || r.sha256.len != 64 || !std.enc.is_lower_hex(r.sha256) { continue }
+        if if best is .Some(b) { r.code > b.code } else { true } { best = .Some(r) }
+    }
+    best
+}
+
+/// Whether something's fetched from there: https, or this computer itself.
+pub fn may_fetch(url: str) -> bool {
+    for own in ["http://127.0.0.1:", "http://localhost:"] { if url.starts_with(own) { return true } }
+    url.starts_with("https://") && url.len > 8
+}
+
+/// A package's address: its own, or beside the feed's. "" for one that isn't to be fetched.
+pub fn beside(feed: str, file: str) -> str {
+    if file.contains("://") { return if may_fetch(file) { file.clone() } else { "" } }
+    if file.starts_with("/") || file.contains("..") { return "" }
+    let end = feed.find("?") ?? feed.len
+    while end > 0 && feed.byte(end - 1) != '/' { end -= 1 }
+    "${feed[0..end]}$file"
+}
+
+/// `Waiting`: there's a newer one, and this network's paid for by what's sent: it's fetched once a person asks.
+pub enum UpdateFound { UpToDate, Waiting(Release), Ready(Release), Failed(str) }
+
+enum UpdateStage { Idle, Reading, Getting, Unpacking, Placing }
+
+pub struct Updates {
+    /// The shell has updates, and has said what build this is.
+    pub here: bool = false
+    /// The system puts a new version in place and starts it (Android), so there's nothing here to restart.
+    pub installs: bool = false
+    /// Fetched on a metered network too.
+    pub metered: bool = false
+    /// How much of the one that a person waits for has come.
+    pub part: f64 = 0.0
+    /// How often what's shown of it changed.
+    pub said: u64 = 0
+    /// The setting as it was last read, whole.
+    pub raw: str = ""
+    /// From settings.json, "" while it's off.
+    url: str = ""
+    key: str = ""
+    pub mine: OwnBuild = OwnBuild {}
+    pub found: UpdateFound = .UpToDate
+    stage: UpdateStage = .Idle
+    /// The one being fetched.
+    coming: Release = Release {}
+    /// A person asked for this look, so what's found is opened.
+    pub asked: bool = false
+    next: u64 = 0
+    /// Bad downloads of one version, and failed looks in a row.
+    bad: u64 = 0
+    bad_times: u64 = 0
+    failed: u64 = 0
+    /// When somebody last used a window, and the version an automatic restart went for: not again by itself.
+    pub used: u64 = 0
+    tried: u64 = 0
+    /// The program's file as it was when this began, and as last seen: rebuilt, it's another.
+    stamp: str = ""
+    rebuilt: bool = false
+    looked: u64 = 0
+    /// How long nobody may have touched it (a test's own, else IDLE_MS).
+    idle: u64 = IDLE_MS
+    /// Whether its apps are in the person's Applications: not known, no, yes; and whether that's where it is itself.
+    pub listed: Option<bool> = .None
+    pub lives: bool = false
+    /// The file as it was at the last look: one that's still being written isn't taken for the new one.
+    seen: str = ""
+}
+
+/// What the shell's to be asked, and what else is to be done.
+pub struct UpdateNext { pub ask: Vec<str> = [], pub open: bool = false, pub restart: bool = false, pub error: str = "" }
+
+/// Whether there's anywhere to update from, for a build that can be replaced.
+pub fn Updates.on(u: Updates) -> bool { u.url != "" && u.key != "" && u.mine.bundled && u.mine.code > 0 }
+pub fn Updates.busy(u: Updates) -> bool { !(u.stage is .Idle) }
+/// Whether it may restart onto a new version by itself: a computer's own build never does, it follows what's built here.
+pub fn Updates.by_itself(u: Updates) -> bool { u.on() && u.mine.release }
+pub fn Updates.ready(u: Updates) -> Option<Release> { if u.found is .Ready(r) { .Some(r.clone()) } else { .None } }
+
+/// The setting as it is now.
+pub fn Updates.from(mut u: Updates, url: str, key: str) {
+    let to = if may_fetch(url) { url.clone() } else { "" }
+    if u.url == to && u.key == key { return }
+    u.url = to
+    u.key = key.clone()
+    u.found = .UpToDate
+    u.stage = .Idle
+    u.next = 0
+    u.said += 1
+}
+
+/// How things stand, for Settings.
+pub fn Updates.status(u: Updates) -> str {
+    if u.busy() { return words.update_bar.checking() }
+    match u.found {
+        .UpToDate => words.update_bar.up_to_date_as(u.mine.label())
+        .Ready(_) | .Waiting(_) => words.update_bar.ready()
+        .Failed(why) => why.clone()
+    }
+}
+
+/// Check for Updates, and Retry. Pressed while it's looking of itself, how that ends is said as if it were asked for.
+pub fn Updates.check(mut u: Updates, now: u64) -> UpdateNext {
+    if !u.on() { return UpdateNext {} }
+    u.asked = true
+    if u.busy() { return UpdateNext {} }
+    u.look(now)
+}
+
+fn Updates.look(mut u: Updates, now: u64) -> UpdateNext {
+    u.stage = .Reading
+    if u.asked { u.said += 1 }
+    // (after two bad downloads in a row it rests for three looks, after more for twelve)
+    u.next = now + UPDATE_LOOK_MS * (if u.failed < 2 { 1 } else if u.failed == 2 { 3 } else { 12 })
+    UpdateNext { ask: [UpdateFeed { url: u.url.clone(), key: u.key.clone(), metered: u.metered }.text()] }
+}
+
+/// `free`: no window has a dialog or a menu open. `auto` and `follow` are the two switches.
+pub fn Updates.tick(mut u: Updates, now: u64, free: bool, auto: bool, follow: bool) -> UpdateNext {
+    if now < u.looked + UPDATE_TICK_MS { return UpdateNext {} }
+    u.looked = now
+    let idle = free && now >= u.used + u.idle
+    if follow && u.rebuilt && idle { u.rebuilt = false; u.stamp = u.seen.clone(); return UpdateNext { restart: true } }
+    let out = UpdateNext {}
+    if follow { out.ask.push("{\"do\":\"stamp\"}") } else { u.stamp = ""; u.rebuilt = false }
+    if !u.on() || u.busy() { return out }
+    if auto && u.by_itself() && idle { if u.found is .Ready(r) { if r.code != u.tried { let code = r.code; u.tried = code; out.ask.push(u.place()); return out } } }
+    if now >= u.next { let next = u.look(now); for x in next.ask { out.ask.push(x.clone()) } }
+    out
+}
+
+/// Update pressed on the system's own notice of it, or gone back to from its page for allowing it: looked for at the next tick, and put in place once it's here.
+pub fn Updates.wanted(mut u: Updates) { u.asked = true; u.now() }
+
+/// Looked for at the next tick, however lately it was.
+pub fn Updates.now(mut u: Updates) { u.next = 0; u.looked = 0 }
+
+/// Restart & Update pressed.
+pub fn Updates.go(mut u: Updates) -> UpdateNext { if u.found is .Ready(_) && !u.busy() { UpdateNext { ask: [u.place()] } } else { UpdateNext {} } }
+
+fn Updates.place(mut u: Updates) -> str {
+    u.stage = .Placing
+    let r = u.ready() ?? Release {}
+    "{\"do\":\"place\",\"code\":${r.code},\"to\":${quoted(r.label())}}"
+}
+
+fn Updates.fail(mut u: Updates, why: str) -> UpdateNext {
+    u.stage = .Idle
+    u.asked = false
+    u.found = .Failed(why.clone())
+    u.said += 1
+    UpdateNext {}
+}
+
+/// The shell's answer to what `did` asked.
+pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNext {
+    let c = std.json.Cursor.new(body)
+    if did == "mine" {
+        u.mine = OwnBuild { code: size_at(c, "code"), name: text_at(c, "name"), commit: text_at(c, "commit"), release: flag_at(c, "release"), made: num_at(c, "made").to_i64(), folder: text_at(c, "folder"), bundled: flag_at(c, "bundled"), app: text_at(c, "app"), runs: text_at(c, "runs"), target: text_at(c, "target") }
+        u.here = true
+        u.installs = flag_at(c, "installs")
+        if size_at(c, "idle") > 0 { u.idle = size_at(c, "idle") }
+        u.said += 1
+        return UpdateNext {}
+    }
+    if did == "launcher" {
+        if error == "" { u.listed = .Some(flag_at(c, "on")); u.lives = flag_at(c, "fixed"); u.said += 1 }
+        return UpdateNext {}
+    }
+    if did == "stamp" {
+        let now = text_at(c, "stamp")
+        if now == "" { return UpdateNext {} }
+        if u.stamp == "" { u.stamp = now.clone() } else { u.rebuilt = now != u.stamp && now == u.seen }
+        u.seen = now
+        return UpdateNext {}
+    }
+    if did == "feed" && u.stage is .Reading {
+        // (not to be reached now: nothing's said of it, unless a person asked)
+        if error != "" { return if u.asked { u.fail(words.updates.couldnt_update(error)) } else { u.stage = .Idle; UpdateNext {} } }
+        let .Some(r) = newest_release(text_at(c, "text"), u.mine.app, u.mine.target) else { return u.same() }
+        if r.code <= u.mine.code || (r.commit != "" && r.commit == u.mine.commit) { u.found = .UpToDate; return u.same() }
+        if !r.signed_by(u.mine.app, u.mine.target, u.key) { return u.fail(words.updates.other_key()) }
+        if u.found is .Waiting(have) { if have.code != r.code { u.found = .UpToDate } }
+        if u.ready() is .Some(have) { if have.code >= r.code { return u.same() } }
+        let from = beside(u.url, r.file)
+        if from == "" { return u.fail(words.updates.cant_read()) }
+        let ask = UpdateGet { url: from.clone(), code: r.code, size: r.size, metered: if u.installs { .Some(u.metered || u.asked) } else { .None } }.text()
+        u.part = 0.0
+        u.coming = r
+        u.stage = .Getting
+        return UpdateNext { ask: [ask] }
+    }
+    if did == "get" && u.stage is .Getting {
+        let r = u.coming.clone()
+        if error == METERED { u.stage = .Idle; u.found = .Waiting(r); u.said += 1; return UpdateNext {} }
+        if error != "" { return if u.asked { u.fail(words.updates.couldnt_update(error)) } else { u.stage = .Idle; UpdateNext {} } }
+        if size_at(c, "size") != r.size || text_at(c, "sha256") != r.sha256 {
+            u.failed += 1
+            u.bad_times = if u.bad == r.code { u.bad_times + 1 } else { 1 }
+            u.bad = r.code
+            if u.asked || u.bad_times >= MISMATCHES { return u.fail(words.update_bar.why_mismatched(r.name)) }
+            u.stage = .Idle
+            return UpdateNext {}
+        }
+        u.stage = .Unpacking
+        return UpdateNext { ask: ["{\"do\":\"unpack\",\"code\":${r.code},\"sha256\":\"${r.sha256}\"}"] }
+    }
+    if did == "unpack" && u.stage is .Unpacking {
+        let r = u.coming.clone()
+        if error != "" {
+            u.failed += 1
+            return u.fail(if error == "other app" { words.updates.not_this_app() } else if error == "other key" { words.updates.other_key() } else if error == "unwritable" { words.update_bar.why_unwritable(text_at(c, "folder")) } else { words.update_bar.why_unreadable(r.name) })
+        }
+        u.failed = 0
+        u.found = .Ready(r)
+        return u.same()
+    }
+    if did == "place" && u.stage is .Placing {
+        u.stage = .Idle
+        if error != "" { return UpdateNext { error: words.updates.couldnt_update(error) } }
+        return UpdateNext { restart: !u.installs }
+    }
+    UpdateNext {}
+}
+
+/// How much of it has come, as the shell says while it comes.
+pub fn Updates.coming_in(mut u: Updates, part: f64) { if u.stage is .Getting && u.asked { u.part = std.num.clamp<f64>(part, 0.0, 1.0); u.said += 1 } }
+/// A person waits for one that's coming.
+pub fn Updates.fetching(u: Updates) -> bool { u.asked && u.installs && (u.stage is .Getting || u.stage is .Unpacking) }
+
+/// The look's over: what a person asked for is opened if there is one.
+fn Updates.same(mut u: Updates) -> UpdateNext {
+    u.stage = .Idle
+    let open = u.asked && u.found is .Ready(_)
+    u.asked = false
+    u.said += 1
+    UpdateNext { open }
+}
+
+/// How the restart onto a new version went, from what the shell said of this build (`went`: what it was for). "" when it wasn't one.
+pub fn Updates.went(u: Updates, body: str) -> str {
+    let .Some(w) = node_at(std.json.Cursor.new(body), "went") else { return "" }
+    let to = text_at(w, "to")
+    if size_at(w, "code") == u.mine.code { words.update_bar.updated(to) } else { words.update_bar.mismatch(u.mine.label(), to) }
+}
+
+/// "48.3 MB".
+pub fn megabytes(n: u64) -> str { "${(n / 100_000) / 10}.${(n / 100_000) % 10} MB" }

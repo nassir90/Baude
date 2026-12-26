@@ -1,0 +1,171 @@
+/// A request by way of a proxy, as the environment names one: ALL_PROXY, HTTPS_PROXY or HTTP_PROXY (or in small letters), the first
+/// of them that's an address, for http and https alike; NO_PROXY's hosts are asked straight. The proxy opens a tunnel (CONNECT) to the
+/// host that's asked, and the request goes on in it as it would have: an https one's still kept from the proxy.
+namespace daemon
+
+const NAMES: [str; 6] = ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+/// How much a proxy may say before its tunnel's open.
+const PROXY_SAYS: u64 = 16_384
+
+pub struct Proxy {
+    pub host: str
+    pub port: u64
+    /// Its user and password, as they're sent ("": none).
+    pub auth: str = ""
+    /// It's spoken to over TLS, which isn't here.
+    pub tls: bool = false
+}
+
+/// The proxy these variables name, `.None` for none. One that isn't an HTTP proxy (SOCKS) isn't gone by, as the Rust host's isn't.
+pub fn proxy_of(given: Vec<(str, str)>) -> Option<Proxy> {
+    for name in NAMES {
+        for v in given { if v.0 == name { if proxy_at(v.1) is .Some(p) { return if p.port == 0 { .None } else { .Some(p) } } } }
+    }
+    .None
+}
+
+/// A proxy's address read: `.None` if it isn't one; port 0 for one that can't be gone by.
+fn proxy_at(text: str) -> Option<Proxy> {
+    let (scheme, rest) = if place_of(text, "://") is .Some(i) { (std.text.lower(text[0..i]), text[i + 3..text.len].clone()) } else { ("http", text.clone()) }
+    for i in 0..rest.len { let c = rest.byte(i); if c == '/' || c == '?' || c == '#' { rest = rest[0..i].clone(); break } }
+    for i in 0..rest.len { if rest.byte(i) <= ' ' || rest.byte(i) >= 127 { return .None } }
+    let auth = ""
+    if last_place_of(rest, "@") is .Some(i) {
+        let who = rest[0..i].clone()
+        rest = rest[i + 1..rest.len].clone()
+        let (user, word) = if place_of(who, ":") is .Some(k) { (who[0..k].clone(), who[k + 1..who.len].clone()) } else { (who.clone(), "") }
+        let whole = "${unescaped(user)}:${unescaped(word)}"
+        auth = std.enc.base64_str(std.bytes.of_str(whole).view_of(), .Standard)
+    }
+    let known = scheme == "http" || scheme == "https"
+    if !known && !scheme.starts_with("socks") { return .None }
+    let port: u64 = if scheme == "https" { 443 } else { 80 }
+    // (an address in brackets has colons of its own)
+    let colon = last_place_of(rest, ":")
+    if rest.ends_with("]") { colon = .None }
+    if colon is .Some(i) {
+        let digits = rest[i + 1..rest.len].clone()
+        let n = parse_int(digits) ?? 0
+        if n < 1 || n > 65535 { return .None }
+        port = n.to_u64()
+        rest = rest[0..i].clone()
+    }
+    if rest == "" { return .None }
+    .Some(Proxy { host: rest, port: if known { port } else { 0 }, auth, tls: scheme == "https" })
+}
+
+/// `%xx` read once.
+fn unescaped(t: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < t.len {
+        let c = t.byte(i)
+        if c == '%' && i + 2 < t.len && hex_at(t.byte(i + 1)) < 16 && hex_at(t.byte(i + 2)) < 16 { out.push(hex_at(t.byte(i + 1)) * 16 + hex_at(t.byte(i + 2))); i += 3; continue }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+fn hex_at(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
+
+/// Whether NO_PROXY names a host: itself, `*`, `.end`, `*end`, `start*` or `start.`. This machine's own names are never asked by a proxy.
+pub fn straight(host: str, no_proxy: str) -> bool {
+    let h = std.text.lower(host)
+    let bare = if h.len > 2 && h.starts_with("[") && h.ends_with("]") { h[1..h.len - 1].clone() } else { h.clone() }
+    if bare == "localhost" || bare == "::1" || bare.ends_with(".localhost") { return true }
+    if http.parse_ip(bare) is .Some(.V4 { addr }) { if addr >> 24 == 127 { return true } }
+    for each in std.text.split(no_proxy, ",") {
+        let e = std.text.lower(trimmed(each))
+        if e == "" { continue }
+        if e == "*" || e == h || e == bare { return true }
+        if e.starts_with("*") { if h.ends_with(e[1..e.len]) { return true } }
+        else if e.starts_with(".") { if h.ends_with(e) { return true } }
+        else if e.ends_with("*") { if h.starts_with(e[0..e.len - 1]) { return true } }
+        else if e.ends_with(".") && h.starts_with(e) { return true }
+    }
+    false
+}
+
+/// The proxy of this process's environment, and its NO_PROXY.
+pub fn proxy_here() -> (Option<Proxy>, str) needs { std.sys.Env } {
+    let given: Vec<(str, str)> = []
+    for name in NAMES { if std.sys.Env.var(name) is .Some(v) { given.push((name.clone(), v)) } }
+    (proxy_of(given), std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? ""))
+}
+
+/// The hosts a request goes to by the proxy (it can be sent on to others), and why the last tunnel wasn't opened.
+struct Tunnels { hosts: Vec<str> = [], why: str = "" }
+
+/// A host's asked for by name: a number in its address's place, which only `ByProxy` dials.
+layer Named(state: std.sync.Shared<std.sync.Mutex<Tunnels>>, no_proxy: str): http.HostLookup needs { http.HostLookup } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if straight(host, no_proxy) { return http.HostLookup.resolve(host)? }
+        let n = std.sync.Shared.with_mutex<Tunnels, u64>(state, |mut t: Tunnels| -> u64 { t.hosts.push(host.clone()); t.hosts.len() - 1 })
+        ["240.0.${n / 256}.${n % 256}"]
+    }
+}
+
+layer ByProxy(state: std.sync.Shared<std.sync.Mutex<Tunnels>>, proxy: Proxy): std.sys.Net needs { std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn connect(addr: std.sys.SocketAddr, timeout: Option<std.os.Timespec>) -> std.os.Fd fails { std.sys.IoError } {
+        let bits: u32 = 0
+        let port: u16 = 0
+        if addr is .V4 { ip, port: p } { bits = ip.bits(); port = p }
+        if bits >> 24 != 240 { return std.sys.Net.connect(addr, timeout)? }
+        let host = std.sync.Shared.with_mutex<Tunnels, str>(state, |mut t: Tunnels| -> str { t.hosts[(bits & 0xffff).to_u64()].clone() })
+        let ends = std.sys.Clock.now() + (if timeout is .Some(t) { t.sec.to_u64() * 1_000_000_000 + t.nsec.to_u64() } else { 30_000_000_000 })
+        let there: Option<std.sys.SocketAddr> = if proxy.tls { .None } else { proxy_addr(proxy) }
+        let .Some(at) = there else {
+            let why = if proxy.tls { "a proxy spoken to over https can't be gone by here" } else { "the proxy, ${proxy.host}, wasn't found" }
+            std.sync.Shared.with_mutex<Tunnels, ()>(state, |mut t: Tunnels| { t.why = why.clone() })
+            fail std.sys.io_of(std.os.ECONNREFUSED, "")
+        }
+        let fd = std.sys.Net.connect(at, timeout)?
+        let why = try { opened(fd, "$host:$port", proxy.auth, ends)? } catch { e => { std.sys.Net.close_quiet(move fd); fail e } }
+        if why == "" { return fd }
+        std.sync.Shared.with_mutex<Tunnels, ()>(state, |mut t: Tunnels| { t.why = why.clone() })
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io_of(std.os.ECONNREFUSED, "")
+    }
+    ..
+}
+
+fn proxy_addr(p: Proxy) -> Option<std.sys.SocketAddr> needs { http.HostLookup } {
+    let all = try { http.HostLookup.resolve(p.host)? } catch { _ => return .None }
+    for a in all { if http.parse_ip(a) is .Some(.V4 { addr }) { return .Some(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(addr), p.port.to_u16())) } }
+    .None
+}
+
+/// A tunnel asked of a proxy: "" once it's open, or why it isn't.
+fn opened(fd: std.os.Fd, to: str, auth: str, ends: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let ask = "CONNECT $to HTTP/1.1\r\nHost: $to\r\nProxy-Connection: Keep-Alive\r\n${if auth == "" { "" } else { "Proxy-Authorization: Basic $auth\r\n" }}\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(ask).view_of())?
+    let poll = std.sys.Poll.open()?
+    let said = try {
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        Result<str, std.sys.IoError>.Ok(tunnel_said(fd, mut poll, ends)?)
+    } catch { e => Result<str, std.sys.IoError>.Err(e) }
+    std.sys.Poll.close(mut poll)?
+    match move said { .Ok(why) => why, .Err(e) => fail e }
+}
+
+fn tunnel_said(fd: std.os.Fd, mut poll: std.sys.Poller, ends: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        let at = std.bytes.find(got.view_of(), 0, got.len(), b"\r\n\r\n")
+        if at < got.len() {
+            let first = std.text.from_utf8_lossy(got.view_range(0, at))
+            if place_of(first, "\r\n") is .Some(i) { first = first[0..i].clone() }
+            let parts = std.text.splitn(first, " ", 3)
+            let code = if parts.len() > 1 && first.starts_with("HTTP/1.") { parts[1].clone() } else { "" }
+            // (nothing's said in a tunnel before it's asked something)
+            if code == "200" && at + 4 == got.len() { return "" }
+            return "CONNECT proxy failed: proxy server responded ${if code == "" { "wrongly" } else { code }}"
+        }
+        if got.len() > PROXY_SAYS { return "CONNECT proxy failed: proxy server responded wrongly" }
+        let now = std.sys.Clock.now()
+        if now >= ends { fail std.sys.io(std.sys.IoKind.TimedOut, "") }
+        let ready: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(ends - now))? == 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut got, 4096)? == 0 { return "CONNECT proxy failed: proxy server did not respond" }
+    }
+}

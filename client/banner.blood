@@ -1,0 +1,122 @@
+/// What a chat says over its box and at its end: the one thing in its way from outside it, and what its host does with
+/// it of itself. The box asks `can_send` too: what's written stays in it while there's nobody to send it to. A host that's only just gone is waited for: what's sent is in its chat, and goes as it's back (outbox.blood).
+namespace client
+
+/// What's in the way, the first of these there is.
+/// (`Refused`: it couldn't be opened. `Asked`: something else asked about it.)
+@derive(Copy, Eq, Show)
+pub enum InTheWay { HostAway, Missing, Refused, Asked, Elsewhere, Dropped, Subscription, Retrying, Apart }
+
+/// What the line's button does: a new chat on that host, Settings' subscriptions, this computer's host ended and started again, or the restart that puts app and host on one code.
+@derive(Copy, Eq, Show)
+pub enum LineAct { None, NewChat, Subscriptions, RestartHost, Level(Older) }
+
+pub struct ChatLine {
+    pub kind: InTheWay
+    pub text: str
+    /// It's being waited out: three dots step after it.
+    pub waiting: bool = false
+    pub button: str = ""
+    pub act: LineAct = .None
+}
+
+/// There's someone to send to.
+pub fn ChatLine.can_send(l: ChatLine) -> bool { !(l.kind is .HostAway | .Missing | .Refused | .Dropped) }
+
+/// The line over a chat's box, if anything's in its way. `why`: what its host said to opening it ("" when it opened);
+/// `retrying`: the model's API being tried again, in words.
+pub fn App.chat_line(a: App, host: str, chat: str, why: str = "", retrying: str = "") -> Option<ChatLine> {
+    let at = a.host_at(host)
+    let .Some(i) = at else { return .Some(ChatLine { kind: .HostAway, text: if is_host_id(host) { "" } else { words.hosts.looking(host) } }) }   // (known by its id alone: the hosts haven't been said yet)
+    let mine = host == HERE
+    let label = host_label(a.hosts[i])
+    let name = if mine { "daemon" } else { label.clone() }
+    let start = if mine { "Daemon" } else { move label }
+    let there = a.hosts[i].there()
+    // (said from its first word of it, still connected while its agents finish)
+    let stopping = a.hosts[i].said_stopping(a.now)
+    if stopping != "" && !a.hosts[i].off { return .Some(ChatLine { kind: .HostAway, text: move stopping }) }
+    if !there {
+        if mine { if a.wedge_line() is .Some(l) { return .Some(l) } }
+        let dropped = a.hosts[i].dropped && !a.hosts[i].off
+        if !dropped { return .Some(ChatLine { kind: .HostAway, text: a.away(i, name) }) }
+        return .Some(ChatLine { kind: .Dropped, text: words.chat_tile.host_away(name), waiting: true })
+    }
+    if why.starts_with("no session") {
+        let because = if std.text.find_sub_in(why, 0, why.len, "\n") is .Some(n) { words.chat_banner.missing_because(start, why[n + 1..why.len]) } else { words.chat_banner.missing(start) }
+        return .Some(ChatLine { kind: .Missing, text: move because, button: words.chat_banner.new_chat(), act: .NewChat })
+    }
+    if why != "" { return .Some(ChatLine { kind: .Refused, text: words.chat_banner.refused(start, why) }) }
+    if a.talk_at(host, chat) is .Some(t) { if a.talks[t].refused != "" { return .Some(ChatLine { kind: .Asked, text: a.talks[t].refused.clone() }) } }
+    if a.hosts[i].sessions.find_index(|s| s.id == chat) is .Some(at) {
+        let s = a.hosts[i].sessions[at]
+        if s.desktop && s.elsewhere { return .Some(ChatLine { kind: .Elsewhere, text: words.chat_banner.active_elsewhere() }) }
+        let out = subscription_out(s, a.now.to_f64() / 1000.0)
+        if out != "" { return .Some(ChatLine { kind: .Subscription, text: move out, button: words.subscriptions.title(), act: .Subscriptions }) }
+    }
+    if retrying != "" { return .Some(ChatLine { kind: .Retrying, text: retrying.clone(), waiting: true }) }
+    if a.apart_now() is .Some(x) { return .Some(ChatLine { kind: .Apart, text: x.1.clone(), button: x.2.clone(), act: .Level(x.0) }) }
+    .None
+}
+
+/// What's wrong with the hosts, a line each, for the light at the window's top: one stopping or lost, a subscription out on one (once,
+/// however many chats run on it), and another host's health; this computer's own is `health_rows`.
+pub fn App.troubles(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = a.now.to_f64() / 1000.0
+    for i in 0..a.hosts.len() {
+        let h = a.hosts[i]
+        // (this machine by its own name, as its health is headed)
+        let label = machine(h)
+        let mine = h.key == HERE
+        let stopping = if h.off { "" } else { h.said_stopping(a.now) }
+        if stopping != "" { out.push(move stopping) }
+        else if !h.off && h.link is .Away && (!mine || h.sessions.len() == 0 || h.why == words.hosts.not_a_host()) { out.push(a.away(i, if mine { "daemon" } else { label.clone() })) }
+        let outs = Set.new<str>()
+        for c in h.sessions { let said = subscription_out(c, now); if said != "" { outs.insert(move said) } }
+        let all = outs.items()
+        all.sort()
+        for said in all { out.push("${label}: ${said}") }
+        if !mine { for r in health_rows(h.info.health, now, a.zone) { out.push("${label}: ${r.title}") } }
+    }
+    out
+}
+
+/// A chat's host wouldn't do something asked about it: said over its box till the chat's opened again or that's done.
+pub fn App.op_refused(mut a: App, host: str, chat: str, why: str) { if a.talk_at(host, chat) is .Some(i) { a.talks[i].refused = why.clone() } }
+
+/// What's in the way of a new session on this host: it's gone, stopping, or turned off. One still being looked for since the app was opened isn't.
+pub fn App.start_line(a: App, host: str) -> Option<ChatLine> {
+    let .Some(i) = a.host_at(host) else { return .None }
+    // (one that's stopping takes no more)
+    if a.hosts[i].said_stopping(a.now) == "" && (a.hosts[i].there() || a.hosts[i].link is .Joining) { return .None }
+    a.chat_line(host, "")
+}
+
+/// Whether a chat takes what's sent to it now.
+pub fn App.can_send(a: App, host: str, chat: str, why: str = "") -> bool {
+    let .Some(l) = a.chat_line(host, chat, why) else { return true }
+    l.can_send() || (l.kind is .HostAway | .Dropped) && a.comes_back(host)
+}
+
+fn App.away(a: App, i: u64, name: str) -> str {
+    let h = a.hosts[i]
+    if h.off { return words.hosts.deactivated(name) }
+    if h.link is .Joining { return if h.key == HERE { words.hosts.looking_here() } else { words.hosts.looking(name) } }
+    // (why this computer's isn't there is only how its socket's missing, unless something else answers on it)
+    if (h.key == HERE && h.why != words.hosts.not_a_host()) || h.why.trim().is_empty() { words.hosts.down(name) } else { words.hosts.down_because(name, h.why.trim()) }
+}
+
+/// A line at a chat's end: a restart cut its turn short (its Continue sends `words.cut_short.message`, `continuing` said
+/// till the chat isn't cut any more), or when its host carries it on by itself (its Cancel is `resume_cancel`).
+pub enum EndLine { Cut, Resumes(str) }
+
+pub fn end_lines(s: wire.Session, now: f64, z: Zone) -> Vec<EndLine> {
+    let out: Vec<EndLine> = []
+    if s.cut is .Some(_) { out.push(.Cut) }
+    if s.resume_at is .Some(at) {
+        let time = clock_time(at, z)
+        out.push(.Resumes(if is_today(at, now, z) { words.limit_resume.line(time) } else { words.limit_resume.line_day(day_name(at, z), time) }))
+    }
+    out
+}

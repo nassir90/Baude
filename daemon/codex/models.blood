@@ -1,0 +1,298 @@
+/// What runs a model besides Claude's: Apple's own on this machine, and MLX's downloaded here, which pi-claude runs on
+/// mlx-vlm's server; which program a model's value is run by, and what's missing for it. Where the others are served:
+/// the accounts' part.
+namespace daemon.codex
+
+pub const MLX_WINDOW: i64 = 32768
+const AGENT: str = "agent/"
+
+/// An MLX model: of our own list, of settings.json's, or found on this machine (`found`: where).
+pub struct Mlx {
+    pub value: str
+    /// Its repo at Hugging Face, or its folder.
+    pub repo: str
+    pub name: str = ""
+    pub input: Vec<str> = []
+    pub thinking: bool = false
+    pub found: str = ""
+}
+
+/// Those pi-claude knows by itself.
+pub fn mlx_own() -> Vec<Mlx> {
+    [
+        Mlx { value: "mlx-qwen3-4b", repo: "mlx-community/Qwen3-4B-Instruct-2507-4bit", name: "Qwen3 4B", input: ["text"] },
+        Mlx { value: "mlx-qwen3-8b", repo: "mlx-community/Qwen3-8B-4bit", name: "Qwen3 8B", input: ["text"], thinking: true },
+        Mlx { value: "mlx-gemma-3-4b", repo: "mlx-community/gemma-3-4b-it-4bit", name: "Gemma 3 4B", input: ["text", "image"] },
+        Mlx { value: "mlx-qwen3-vl-8b", repo: "lmstudio-community/Qwen3-VL-8B-Instruct-MLX-4bit", name: "Qwen3-VL 8B", input: ["text", "image"] },
+        Mlx { value: "mlx-ui-tars-7b", repo: "mlx-community/UI-TARS-1.5-7B-4bit", name: "UI-TARS 1.5 7B", input: ["text", "image"] },
+    ]
+}
+
+/// Those settings.json adds (its `mlx_models`), but for what `own` has.
+pub fn mlx_added(settings: std.json.Value, own: Vec<Mlx>) -> Vec<Mlx> {
+    let out: Vec<Mlx> = []
+    let all = member(settings, "mlx_models")
+    for i in 0..(if all.is_array() { all.len() } else { 0 }) {
+        let .Some(m) = all.at_view(i) else { continue }
+        let value = daemon.js.text_in(m, "value")
+        let repo = daemon.js.text_in(m, "repo")
+        let .Some(name) = daemon.js.opt_text(m, "displayName") else { continue }
+        if value.len == 0 || repo.len == 0 || own.any(|o: Mlx| -> bool { o.value == value }) { continue }
+        let input: Vec<str> = []
+        let said = member(m, "input")
+        for k in 0..(if said.is_array() { said.len() } else { 0 }) { if said.at_view(k) is .Some(x) { if x.as_str() is .Some(s) { input.push(s) } } }
+        if input.len() == 0 { input.push("text") }
+        out.push(Mlx { value, repo, name: if name.ends_with(" (MLX)") && name.len > 6 { name[0..(name.len - 6)].clone() } else { name.clone() }, input, thinking: daemon.js.truthy_in(m, "thinking") })
+    }
+    out
+}
+
+/// A model's folder on this machine: its repo or path, its name, the bytes of its weights, whether it sees, and where
+/// it was found.
+pub struct Downloaded { pub repo: str, pub name: str, pub size: u64, pub vision: bool, pub place: str }
+
+/// Those downloaded that `named` doesn't have, as our list would have them.
+pub fn mlx_found(named: Vec<Mlx>, downloaded: Vec<Downloaded>) -> Vec<Mlx> {
+    let taken: Vec<str> = [m.value.clone() for m in named]
+    let out: Vec<Mlx> = []
+    for first in [true, false] {
+        for d in downloaded {
+            if (d.place == "Hugging Face") != first || named.any(|m: Mlx| -> bool { m.repo == d.repo }) { continue }
+            let value = slug(d.name)
+            if one_of(value, taken) { value = slug("${d.name} ${d.place}") }
+            if one_of(value, taken) { continue }
+            taken.push(value.clone())
+            out.push(Mlx { value, repo: d.repo.clone(), name: d.name.clone(), input: if d.vision { ["text", "image"] } else { ["text"] }, found: d.place.clone() })
+        }
+    }
+    out
+}
+
+/// A model's value made from its name: mlx- and its letters, digits and dots, a dash for each run of anything else.
+pub fn slug(name: str) -> str {
+    let out = ""
+    let gap = false
+    for c in std.text.lower(name).chars() {
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' {
+            if gap && out.len > 0 { out.push("-") }
+            gap = false
+            out.push_char(c)
+        } else { gap = true }
+    }
+    "mlx-$out"
+}
+
+// ---- where they are
+
+/// The environment and the home folder what's here is looked for with.
+pub struct Where { pub vars: Map<str, str>, pub home: str }
+
+pub fn Where.env(w: Where, name: str) -> str { w.vars.get(name) ?? "" }
+
+priv fn Where.under(w: Where, xdg: str, own: str) -> str { let d = w.env(xdg); if d.len > 0 { d } else { daemon.join(w.home, own) } }
+
+/// Baude's Settings on this machine, as the apps save them; an empty object where there are none.
+pub fn Where.settings(w: Where) -> std.json.Value needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(daemon.join(w.under("XDG_CONFIG_HOME", ".config"), "baude/settings.json")) ?? ""
+    daemon.js.message(text) ?? nothing()
+}
+
+/// Where huggingface_hub keeps what it downloads.
+pub fn Where.hub(w: Where) -> str {
+    let own = w.env("HF_HUB_CACHE")
+    if own.len > 0 { return own }
+    let hf = w.env("HF_HOME")
+    daemon.join(if hf.len > 0 { hf } else { daemon.join(w.under("XDG_CACHE_HOME", ".cache"), "huggingface") }, "hub")
+}
+
+/// The other folders MLX's models are looked for in: LM Studio's, and those of settings.json's `mlx_dirs`.
+pub fn Where.mlx_dirs(w: Where, settings: std.json.Value) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<str> = [w.env("LMSTUDIO_MODELS_DIR"), daemon.join(w.home, ".lmstudio/models"), daemon.join(w.home, ".cache/lm-studio/models")]
+    let more = member(settings, "mlx_dirs")
+    for i in 0..(if more.is_array() { more.len() } else { 0 }) {
+        if more.at_view(i) is .Some(d) { if d.as_str() is .Some(s) { if s.trim().len > 0 { all.push(at_home(s, w.home)) } } }
+    }
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    for d in all {
+        if d.len == 0 || !daemon.is_dir(d) { continue }
+        let real = daemon.real(d)
+        if one_of(real, seen) { continue }
+        seen.push(real)
+        out.push(d.clone())
+    }
+    out
+}
+
+/// What's in a folder, by name.
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    match (try std.sys.Fs.list(dir)) {
+        .Ok(all) => { for e in all { out.push(e.name.clone()) } }
+        .Err(_) => {}
+    }
+    out.sort()
+    out
+}
+
+/// A model's folder as MLX loads it, if it's one to talk to with its weights there in full: their bytes, and whether it sees.
+priv fn mlx_folder(snap: str) -> Option<(u64, bool)> needs { std.sys.Fs } {
+    let config = daemon.js.message(std.sys.Fs.read_text(daemon.join(snap, "config.json")) ?? "")?
+    let all = names(snap)
+    if !all.any(|n: str| -> bool { n.starts_with("chat_template.") }) {
+        let tokenizer = daemon.js.message(std.sys.Fs.read_text(daemon.join(snap, "tokenizer_config.json")) ?? "")?
+        if !daemon.js.truthy_in(tokenizer, "chat_template") { return .None }
+    }
+    let size: u64 = 0
+    let weights: Vec<str> = []
+    for n in all {
+        if !n.ends_with(".safetensors") { continue }
+        // (one that's a link to a blob that isn't there isn't here)
+        match (try std.sys.Fs.stat(daemon.join(snap, n))) {
+            .Ok(s) => { size += s.len; weights.push(n.clone()) }
+            .Err(_) => {}
+        }
+    }
+    if weights.len() == 0 { return .None }
+    let index = daemon.js.message(std.sys.Fs.read_text(daemon.join(snap, "model.safetensors.index.json")) ?? "") ?? nothing()
+    let shards = part(index, "weight_map")
+    for key in keys_of(shards) { let file = daemon.js.text_in(shards, key); if file.len > 0 && !one_of(file, weights) { return .None } }
+    .Some((size, daemon.js.some(config, "vision_config").is_some()))
+}
+
+/// The snapshot of a repo's folder in the Hugging Face cache that refs/main names, else the newest.
+pub fn hub_snapshot(path: str) -> Option<str> needs { std.sys.Fs } {
+    let all = daemon.join(path, "snapshots")
+    let main: Option<str> = try std.sys.Fs.read_text(daemon.join(path, "refs/main"))
+    if main is .Some(main) {
+        let at = daemon.join(all, main.trim())
+        return if daemon.is_dir(at) { .Some(at) } else { .None }
+    }
+    let newest: Option<str> = .None
+    let when: i64 = 0
+    for n in names(all) {
+        if n.starts_with(".") { continue }
+        let at = daemon.join(all, n)
+        match (try std.sys.Fs.stat(at)) {
+            .Ok(s) => { if (s.kind is .Dir) && (newest is .None || s.modified.ns > when) { newest = .Some(at); when = s.modified.ns } }
+            .Err(_) => {}
+        }
+    }
+    newest
+}
+
+struct Finding { out: Vec<Downloaded> = [], seen: Vec<str> = [] }
+
+priv fn Finding.one(mut f: Finding, repo: str, snap: str, place: str) needs { std.sys.Fs } {
+    let .Some((size, vision)) = mlx_folder(snap) else { return }
+    let real = daemon.real(snap)
+    if one_of(real, f.seen) { return }
+    f.seen.push(real)
+    f.out.push(Downloaded { repo: repo.clone(), name: daemon.base_name(repo), size, vision, place: place.clone() })
+}
+
+priv fn Finding.hub(mut f: Finding, root: str) needs { std.sys.Fs } {
+    for d in names(root) {
+        if !d.starts_with("models--") { continue }
+        let rest = d[8..d.len]
+        let at = rest.find("--") ?? continue
+        if hub_snapshot(daemon.join(root, d)) is .Some(snap) { f.one("${rest[0..at]}/${rest[(at + 2)..rest.len]}", snap, "Hugging Face") }
+    }
+}
+
+/// The models with their weights on this machine: the Hugging Face cache's, LM Studio's, and those in the folders of
+/// settings.json.
+pub fn Where.downloaded(w: Where) -> Vec<Downloaded> needs { std.sys.Fs } {
+    let f = Finding {}
+    f.hub(w.hub())
+    let lm: Vec<str> = [daemon.real(daemon.join(w.home, ".lmstudio/models")), daemon.real(daemon.join(w.home, ".cache/lm-studio/models"))]
+    for root in w.mlx_dirs(w.settings()) {
+        let place = if one_of(daemon.real(root), lm) || std.text.replace(std.text.lower(root), "-", "").contains("lmstudio") { "LM Studio" } else { "folder" }
+        let todo: Vec<(str, u64)> = [(root.clone(), 0)]
+        let at: u64 = 0
+        while at < todo.len() {
+            let (d, depth) = todo[at].clone()
+            at += 1
+            let all = names(d)
+            if daemon.base_name(d) == "hub" || all.any(|n: str| -> bool { n.starts_with("models--") }) { f.hub(d); continue }
+            if daemon.is_file(daemon.join(d, "config.json")) { f.one(d, d, place); continue }
+            if depth < 2 { for n in all { let sub = daemon.join(d, n); if !n.starts_with(".") && daemon.is_dir(sub) { todo.push((sub, depth + 1)) } } }
+        }
+    }
+    f.out
+}
+
+/// Every MLX model pi-claude can be asked for: its own, settings.json's, then those found here.
+pub fn Where.mlx(w: Where) -> Vec<Mlx> needs { std.sys.Fs } {
+    let out = mlx_own()
+    for m in move mlx_added(w.settings(), mlx_own()) { out.push(move m) }
+    for m in move mlx_found(out, w.downloaded()) { out.push(move m) }
+    out
+}
+
+/// Whether a model's weights are here: its folder, or its repo in the Hugging Face cache.
+pub fn Where.has(w: Where, repo: str) -> bool needs { std.sys.Fs } {
+    let path = at_home(repo, w.home)
+    daemon.is_dir(if path.starts_with("/") { path } else { daemon.join(w.hub(), "models--${std.text.replace(repo, "/", "--")}") })
+}
+
+// ---- what runs them
+
+/// Where pi is installed, and pi-claude keeps its logs and sessions.
+pub fn Where.pi_dir(w: Where) -> str { daemon.join(w.under("XDG_DATA_HOME", ".local/share"), "baude/pi") }
+
+pub fn Where.pi(w: Where) -> str { let p = w.env("BAUDE_PI"); if p.len > 0 { p } else { daemon.join(w.pi_dir(), "node_modules/.bin/pi") } }
+
+priv fn Where.program(w: Where, name: str) -> str needs { std.sys.Fs } {
+    let path = w.env("PATH")
+    daemon.chats.executable(name, path) ?? (daemon.chats.executable(daemon.join(w.home, ".local/bin/$name"), "") ?? "")
+}
+
+/// mlx-vlm's server, "" if it isn't installed.
+pub fn Where.mlx_server(w: Where) -> str needs { std.sys.Fs } { w.program("mlx_vlm.server") }
+
+/// Where MLX's server is kept, behind its gate, unless BAUDE_MLX_PORT says.
+const MLX_PORT: u64 = 48151
+
+/// The port of that.
+pub fn Where.mlx_port(w: Where) -> u64 {
+    let n = std.text.parse_u64(w.env("BAUDE_MLX_PORT")) ?? 0
+    if n > 0 && n < 65536 { n } else { MLX_PORT }
+}
+
+/// What MLX's models need here and haven't, each with how it's put right: none when they run.
+pub fn Where.mlx_missing(w: Where) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let pi = w.pi()
+    if daemon.chats.executable(pi, "") is .None { out.push(words.model_providers.pi_missing(daemon.parent(daemon.parent(daemon.parent(pi))))) }
+    if w.mlx_server().len == 0 { out.push(if w.program("mlx_lm.server").len > 0 { words.model_providers.mlx_vlm_missing_lm() } else { words.model_providers.mlx_vlm_missing() }) }
+    out
+}
+
+/// apple-claude, "" where there's none: the one BAUDE_APPLE_CLAUDE names.
+pub fn Where.apple(w: Where) -> str needs { std.sys.Fs } { let p = w.env("BAUDE_APPLE_CLAUDE"); if p.len > 0 { daemon.chats.executable(p, "") ?? "" } else { "" } }
+
+// ---- a model's value
+
+/// The mesh's member that runs a model as an agent, and its value there.
+pub fn proxied(model: str) -> Option<(str, str)> {
+    if !model.starts_with(AGENT) { return .None }
+    let rest = model[AGENT.len..model.len]
+    let at = rest.find("/") ?? return .None
+    if at == 0 || at + 1 == rest.len { return .None }
+    .Some((rest[0..at].clone(), rest[(at + 1)..rest.len].clone()))
+}
+
+/// The program that runs a model, those of MLX's of this machine too (`mlx`: their values).
+pub fn program_of(model: str, mlx: Vec<str>) -> str {
+    let p = daemon.chats.program(if model.len > 0 { .Some(model.clone()) } else { .None })
+    if p == "claude" && one_of(model, mlx) { "pi" } else { p }
+}
+
+/// Whether Claude's fast mode might be on for a model (an Opus, or the CLI's default, which is one): its claude is started
+/// with it. The CLI itself says for sure.
+pub fn fast_capable(model: str) -> bool {
+    if daemon.chats.program(if model.len > 0 { .Some(model.clone()) } else { .None }) != "claude" { return false }
+    let m = std.text.lower(model)
+    m == "" || m == "default" || m.contains("opus")
+}

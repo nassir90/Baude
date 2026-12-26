@@ -1,0 +1,475 @@
+/// A chat's pictures: their bytes are read as they come near what's in sight and let go of when they're long out of it, so three hundred of
+/// them cost what a screenful does. A press opens them large, with all the chat's to step through.
+namespace views.chat
+
+/// Read in one step at most, in letters of base64: one that's larger goes alone.
+const AT_ONCE: u64 = 1500000
+/// How many are kept when none of them is in sight.
+const PICTURES: u64 = 60
+/// How many bytes those kept may be together, before the ones out of sight go.
+const WEIGHT: u64 = 12000000
+/// The largest file read for one, in bytes.
+const LARGEST: i64 = 25000000
+
+/// How large a PDF's first page or a film's first picture is asked for: enough for one that's alone.
+const FACE: u64 = 800
+
+/// Whether a file of that sort is shown by its first page or picture: this computer's, in the Mac's app.
+fn shown_small(s: views.Model, host: str, sort: Media) -> bool { (sort is .Pdf | .Video) && s.look.mac && !s.look.touch && views.files.own_file(s, host) }
+
+/// Whether a press on it opens it in the large view: one that's shown small, and another host's film, which plays there as it comes.
+fn opens_large(s: views.Model, host: str, sort: Media) -> bool { shown_small(s, host, sort) || sort is .Video && host != client.HERE && fetches(s) && s.kit.pictures.plays }
+
+/// One that's held, and when it was last near.
+struct Near { key: str, seen: u64 }
+
+/// A picture written in a message, by its file: asked for from the chat's host, there, or not to be had.
+@derive(Copy, Eq)
+enum Got { Asked, Here, Gone }
+
+fn on_the_web(path: str) -> bool { path.starts_with("https://") || path.starts_with("http://") }
+
+/// Whether the app can fetch a picture from the web itself: a page can't.
+pub fn fetches(s: views.Model) -> bool { s.look.native || s.look.mac && !(s.app.signed is .In) }
+
+/// The file a picture's address in a chat's words means, on the chat's host; a web one's is its address, "" for no file at all.
+fn file_meant(url: str, folder: str, home: str) -> str {
+    let u = url.trim()
+    if on_the_web(u) { return u.clone() }
+    if u.starts_with("file:") { return client.file_named(u) }
+    if u == "" || u.contains("://") || u.starts_with("data:") || u.starts_with("#") { return "" }
+    let path = client.unpercented(u)
+    if path.starts_with("/") { return path }
+    if path.starts_with("~/") { return if home == "" { "" } else { "${home}${path[1..path.len]}" } }
+    while path.starts_with("./") { path = path[2..path.len].clone() }
+    if folder == "" { "" } else { if folder.ends_with("/") { "${folder}${path}" } else { "${folder}/${path}" } }
+}
+
+/// Where a chat's files are: its folder, and its host's home.
+fn folder_of(s: views.Model, host: str, chat: str) -> (str, str) {
+    let home = if s.app.host_at(host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+    (if s.app.session(host, chat) is .Some(c) { c.cwd.clone() } else { "" }, move home)
+}
+
+fn file_key(host: str, path: str) -> str { "${host}:${path}" }
+
+/// The key a written picture's bytes are under; "" where there can't be any.
+fn written_key(s: views.Model, host: str, chat: str, url: str) -> str {
+    let (folder, home) = folder_of(s, host, chat)
+    let path = file_meant(url, folder, home)
+    if path == "" { "" } else { file_key(host, path) }
+}
+
+/// What's known by now of a laid row's written pictures: how large they are, or that they aren't to be had. True: lay it again.
+fn know_sizes(s: views.Model, host: str, chat: str, mut r: kit.page.Row, l: look.Look) -> bool {
+    let any = false
+    for k in 0..r.parts.len() {
+        let found = r.parts[k].prose.pictures(0.0, 1000000.0)
+        let paper = r.parts[k].paper
+        for x in found {
+            if x.known { continue }
+            let key = written_key(s, host, chat, x.url)
+            if key == "" { if !x.url.starts_with("http") { r.parts[k].prose.broken(x.url, l, paper); any = true }; continue }
+            match s.areas.chat.files.lookup(key) {
+                .Some(.Here) => { if s.kit.pictures.size(key) is .Some(z) { r.parts[k].prose.sized(x.url, z, l, paper) } else { r.parts[k].prose.broken(x.url, l, paper) }; any = true }
+                .Some(.Gone) => { r.parts[k].prose.broken(x.url, l, paper); any = true }
+                _ => {}
+            }
+        }
+    }
+    any
+}
+
+/// For a document outside the chats, its folder `folder`: what's known of a picture written in it, none till it's come or failed. No size: it isn't to be had.
+pub fn written_size(s: views.Model, host: str, folder: str, url: str) -> Option<ui.Size> {
+    let path = file_meant(url, folder, "")
+    if path == "" || on_the_web(path) && !fetches(s) { return .Some(ui.Size { w: 0.0, h: 0.0 }) }
+    let key = file_key(host, path)
+    match s.areas.chat.files.lookup(key) {
+        .Some(.Here) => .Some(s.kit.pictures.size(key) ?? ui.Size { w: 0.0, h: 0.0 })
+        .Some(.Gone) => .Some(ui.Size { w: 0.0, h: 0.0 })
+        _ => .None
+    }
+}
+
+/// The key of a picture's own file where that's a better copy than the one shown as `key`: more pixels, or as many less squeezed. "" till
+/// it's here, or where it isn't.
+pub fn better_copy(mut s: views.Model, at: views.At, host: str, path: str, key: str) -> str {
+    let from = if host == "" { client.HERE } else { host.clone() }
+    let own = file_key(from, path)
+    if path == "" || own == key { return "" }
+    want_file(mut s, at, from, path)
+    if !(s.areas.chat.files.lookup(own) is .Some(.Here)) { return "" }
+    let (Some(a), Some(b)) = (s.kit.pictures.size(key), s.kit.pictures.size(own)) else { return "" }
+    if b.w > a.w || b.w == a.w && b.h == a.h && heavy(s, own) > heavy(s, key) { own } else { "" }
+}
+
+fn heavy(s: views.Model, key: str) -> u64 { if s.kit.pictures.bytes(key) is .Some(x) { x.len() } else { 0 } }
+
+/// Reads one, or keeps it while it's in sight.
+pub fn want_written(mut s: views.Model, at: views.At, host: str, folder: str, url: str, t_ns: u64) {
+    let path = file_meant(url, folder, "")
+    if path == "" { return }
+    want_file(mut s, at, host, path)
+    kept_near(mut s, file_key(host, path), t_ns)
+}
+
+/// Draws one, a press on it its page's.
+pub fn draw_written(s: views.Model, at: views.At, host: str, folder: str, x: kit.text.Shown, l: look.Look, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    let path = file_meant(x.url, folder, "")
+    if path != "" { picture(s, mut v, l, at, file_key(host, path), x.at.w, x.at.h, 6.0, true, ground, ui.Color.clear(), x.alt, .None) }
+}
+
+/// One of a document's opens large out of its place there.
+pub fn open_written(mut s: views.Model, at: views.At, host: str, folder: str, url: str, by: ui.Id, from: ui.Rect) {
+    let path = file_meant(url, folder, "")
+    if on_the_web(path) { views.files.view_large(mut s, at, [views.files.Shown { key: file_key(host, path), name: web_name(path), url: path.clone() }], 0, by, from); return }
+    if path != "" { views.files.view_large(mut s, at, [views.files.Shown { key: file_key(host, path), name: views.files.name_of(path), host: if host == client.HERE { "" } else { host.clone() } }], 0, by, from) }
+}
+
+/// How tall a picture's taken to be that hasn't been read.
+const ROOM_FOR_ONE: f32 = 240.0
+
+/// Reads what's near what's in sight, a step's worth. True when there's more to do.
+fn pictures_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) -> bool {
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let near: Vec<str> = []
+    // Those written in the text, and how far down the view each is.
+    let written: Vec<(str, f32)> = []
+    // Files shown under what names them.
+    let faces: Vec<str> = []
+    let named: Vec<str> = []
+    {
+        let c = s.seats[i].chat
+        let n = c.page.row_at(1.0) ?? 0
+        // (a little over what's in sight too)
+        let up: f32 = 0.0
+        while n > 0 && up < c.page.h / 2.0 { n -= 1; up += c.page.rows[n].h }
+        while n < c.page.rows.len() && c.page.top_of(n) < c.page.h * 1.5 {
+            let k = c.page.rows[n].sort.to_u64()
+            if k < c.cells.len() { for b in c.cells[k].bits { if b.what is .Picture { if b.act is .Picture(m) { if m < c.cells[k].shows.len() { let x = c.cells[k].shows[m]; if x.path == "" { near.push(x.key.clone()) } else if x.sort is .Picture { named.push(x.path.clone()) } else if shown_small(s, host, x.sort) || x.sort is .Video && views.files.faced(s, host) { faces.push(x.path.clone()) } } } } } }
+            // (of a long reply only the ones there)
+            for p in c.page.rows[n].parts {
+                let down = c.page.top_of(n) + p.y
+                if !p.prose.live { for x in p.prose.pictures(-c.page.h / 2.0 - down, c.page.h * 1.5 - down) { written.push((x.url.clone(), down + x.at.y)) } }
+            }
+            n += 1
+        }
+    }
+    // Those seen large, and the ones beside it.
+    for key in views.files.looked_at(s, at.window) { near.push(key.clone()) }
+    let read: u64 = 0
+    let more = false
+    for key in near {
+        if s.kit.pictures.known(key) { kept_near(mut s, key, t_ns); continue }
+        if read > 0 && read >= AT_ONCE { more = true; break }
+        let size = read_picture(mut s, host, chat, key)
+        if size > 0 { read += size; kept_near(mut s, key, t_ns) }
+    }
+    // (one that hasn't come takes no room yet, so a whole chat of them would be in sight: each counts as `ROOM_FOR_ONE`, from where it's read)
+    let (tall, ends) = (s.seats[i].chat.page.h, s.seats[i].chat.page.follows)
+    let (folder, home) = folder_of(s, host, chat)
+    let turned: Vec<(str, f32)> = []
+    if ends { for k in 0..written.len() { turned.push(written[written.len() - 1 - k].clone()) } }
+    else {
+        for x in written { if x.1 >= 0.0 { turned.push(x.clone()) } }
+        for k in 0..written.len() { let x = written[written.len() - 1 - k]; if x.1 < 0.0 { turned.push(x.clone()) } }
+    }
+    let (down, up): (f32, f32) = (0.0, 0.0)
+    for (url, y) in turned {
+        let path = file_meant(url, folder, home)
+        if path == "" || on_the_web(path) && !fetches(s) { continue }
+        let key = file_key(host, path)
+        if s.areas.chat.files.lookup(key) is .Some(.Here | .Gone) { kept_near(mut s, key, t_ns); continue }
+        let past = if ends { tall - y + down > tall * 1.5 } else if y >= 0.0 { y + down > tall * 1.5 } else { up - y > tall * 0.5 }
+        if past { continue }
+        if y < 0.0 && !ends { up += ROOM_FOR_ONE } else { down += ROOM_FOR_ONE }
+        kept_near(mut s, key, t_ns)
+        want_file(mut s, at, host, path)
+    }
+    for path in named {
+        kept_near(mut s, file_key(host, path), t_ns)
+        want_file(mut s, at, host, path, if host == client.HERE { LARGEST } else { LIGHT })
+    }
+    for path in faces {
+        let key = file_key(host, path)
+        kept_near(mut s, key, t_ns)
+        if s.areas.chat.files.lookup(key) is .Some(_) { continue }
+        if host != client.HERE && !s.app.there(host) { continue }
+        s.areas.chat.files.insert(key.clone(), .Asked)
+        if host != client.HERE { views.files.look_at(mut s, host, path, chat); continue }
+        s.app.call(.Chat, at.tag("picture ${key}"), .Read, "{\"path\":${client.quoted(path)},\"thumb\":${FACE}}")  // (untyped: the shell's own request)
+    }
+    let_go_far(mut s, t_ns)
+    if read > 0 { s.touch(.Chat) }
+    more
+}
+
+/// What a picture on the web is called: the end of its address, without what's asked of it.
+fn web_name(url: str) -> str {
+    let end: u64 = 0
+    while end < url.len && url.byte(end) != 63 && url.byte(end) != 35 { end += 1 }
+    let name = views.files.name_of(url[0..end].clone())
+    if name == "" { words.images.untitled() } else { name }
+}
+
+/// Asks for a picture on the web; its answer reads as a file's.
+pub fn fetch(mut s: views.Model, area: client.Area, tag: str, url: str) {
+    s.app.call(area, tag, .Read, "{\"url\":${client.quoted(url)}}")  // (untyped: from before the rule)
+}
+
+/// A picture's file, asked for from its host unless it's here, or was.
+fn want_file(mut s: views.Model, at: views.At, host: str, path: str, most: i64 = LARGEST) {
+    let key = file_key(host, path)
+    if s.areas.chat.files.lookup(key) is .Some(_) { return }
+    if s.kit.pictures.has(key) { s.areas.chat.files.insert(key, .Here); return }
+    if on_the_web(path) {
+        if !fetches(s) { return }
+        s.areas.chat.files.insert(key.clone(), .Asked)
+        fetch(mut s, .Chat, at.tag("picture ${key}"), path)
+        return
+    }
+    if !s.app.there(host) { return }
+    s.areas.chat.files.insert(key.clone(), .Asked)
+    s.app.ask_file(host, .Chat, at.tag("picture ${key}"), path, s.seats[s.seat(at)].chat.chat.clone(), most)
+}
+
+fn kept_near(mut s: views.Model, key: str, t_ns: u64) {
+    if s.areas.chat.pictures.find_index(|p| p.key == key) is .Some(k) { s.areas.chat.pictures[k].seen = t_ns } else { s.areas.chat.pictures.push(Near { key: key.clone(), seen: t_ns }) }
+}
+
+/// The ones longest out of sight go, but for the last few that aren't heavy.
+fn let_go_far(mut s: views.Model, t_ns: u64) {
+    let all: u64 = 0
+    for p in s.areas.chat.pictures { all += heavy(s, p.key) }
+    while s.areas.chat.pictures.len() > PICTURES || all > WEIGHT && s.areas.chat.pictures.len() > 0 {
+        let oldest: u64 = 0
+        for k in 0..s.areas.chat.pictures.len() { if s.areas.chat.pictures[k].seen < s.areas.chat.pictures[oldest].seen { oldest = k } }
+        if s.areas.chat.pictures[oldest].seen + 2000000000 > t_ns { return }
+        let .Some(p) = s.areas.chat.pictures.try_remove(oldest) else { return }
+        all -= heavy(s, p.key)
+        s.kit.pictures.drop(p.key)
+        let _ = s.areas.chat.files.remove(p.key)
+    }
+}
+
+/// Reads the bytes of one that's in the talk or going out, and says how much there was to read; 0 where it isn't there.
+fn read_picture(mut s: views.Model, host: str, chat: str, key: str) -> u64 {
+    for k in 0..s.app.outbox.sends.len() {
+        if !key.starts_with(s.app.outbox.sends[k].id) { continue }
+        for n in 0..s.app.outbox.sends[k].files.len() {
+            if sent_key(s.app.outbox.sends[k].id, n) == key { s.kit.pictures.put_base64(key, s.app.outbox.sends[k].files[n].data); return s.app.outbox.sends[k].files[n].data.len }
+        }
+    }
+    let .Some(t) = s.app.talk_at(host, chat) else { return 0 }
+    if s.app.talks[t].talk.pictures.find_index(|p| p.key == key) is .Some(k) {
+        s.kit.pictures.put_base64(key, s.app.talks[t].talk.pictures[k].data)
+        return std.num.max<u64>(s.app.talks[t].talk.pictures[k].data.len, 1)
+    }
+    for c in 0..s.app.talks[t].talk.calls.len() {
+        if s.app.talks[t].talk.calls[c].pictures.len() == 0 { continue }
+        if s.app.talks[t].talk.calls[c].pictures.find_index(|p| p.key == key) is .Some(k) {
+            s.kit.pictures.put_base64(key, s.app.talks[t].talk.calls[c].pictures[k].data)
+            return std.num.max<u64>(s.app.talks[t].talk.calls[c].pictures[k].data.len, 1)
+        }
+    }
+    0
+}
+
+/// A picture that goes out keeps its name once it's the transcript's, so it's never drawn anew.
+fn sent_key(id: str, n: u64) -> str { "${id}/${n}" }
+
+/// A file asked for has come, or won't.
+fn picture_came(mut s: views.Model, key: str, r: client.Reply) {
+    // (its host went: it's asked for again once that's back)
+    if r.op == "lost" { let _ = s.areas.chat.files.remove(key); return }
+    let data = ""
+    if r.error == "" {
+        let c = std.json.Cursor.new(r.body)
+        let f = wire.File.read(c)
+        if f.error == "" && !f.truncated { data = f.data.clone() }
+        let long = client.num_at(c, "length")  // (untyped: the shell's own)
+        if long > 0.0 { s.areas.chat.lengths.insert(key.clone(), long) }
+    }
+    picture_put(mut s, key, data)
+}
+
+/// Another host's film was looked at (views/files/face.blood).
+pub fn face_came(mut s: views.Model, host: str, path: str, data: str, lost: bool) {
+    let key = file_key(host, path)
+    if !(s.areas.chat.files.lookup(key) is .Some(.Asked)) { return }
+    if lost { let _ = s.areas.chat.files.remove(key); return }
+    let long = views.files.film_length(s, host, path)
+    if long > 0.0 { s.areas.chat.lengths.insert(key.clone(), long) }
+    picture_put(mut s, key, data)
+}
+
+/// Its bytes are here to be drawn; "" where there are none to be had.
+fn picture_put(mut s: views.Model, key: str, data: str) {
+    let ok = false
+    if data != "" { s.kit.pictures.put_base64(key, data); ok = s.kit.pictures.size(key) is .Some(_) }
+    s.areas.chat.files.insert(key.clone(), if ok { .Here } else { .Gone })
+    if ok { if s.kit.pictures.size(key) is .Some(z) { if z.h > 0.0 { s.areas.chat.shapes.insert(key.clone(), std.num.clamp<f32>(z.w / z.h, NARROWEST, WIDEST)) } } }
+    for i in 0..s.seats.len() {
+        if !s.seats[i].chat.on || !key.starts_with("${s.seats[i].chat.host}:") { continue }
+        for n in 0..s.seats[i].chat.page.rows.len() {
+            if s.seats[i].chat.page.rows[n].parts.any(|p| p.prose.pictures(0.0, 1000000.0).any(|x| !x.known)) || shows_file(s.seats[i].chat, n, key) { s.seats[i].chat.page.changed(n) }
+        }
+        s.seats[i].chat.turn += 1
+    }
+    s.touch(.Chat)
+}
+
+/// Whether a row shows that file under what names it.
+fn shows_file(c: Seat, row: u64, key: str) -> bool {
+    let k = c.page.rows[row].sort.to_u64()
+    k < c.cells.len() && c.cells[k].shows.any(|x| x.path != "" && x.key == key)
+}
+
+/// A film or a PDF as the large view has it.
+fn file_shown(s: views.Model, host: str, chat: str, key: str, path: str, sort: Media) -> views.files.Shown {
+    views.files.Shown { key: key.clone(), name: views.files.name_of(path), path: path.clone(), host: if host == client.HERE { "" } else { host.clone() }, session: chat.clone(), film: sort is .Video, pdf: sort is .Pdf, weighs: weight(s, host, path) }
+}
+
+/// All the chat's pictures, and the films and PDFs the large view shows, in its order.
+fn all_pictures(s: views.Model, host: str, chat: str) -> Vec<views.files.Shown> {
+    let out: Vec<views.files.Shown> = []
+    let away = if host == client.HERE { "" } else { host.clone() }
+    let .Some(t) = s.app.talk_at(host, chat) else { return out }
+    let talk = s.app.talks[t].talk
+    let at = s.seats.find_index(|x| x.chat.on && x.chat.host == host && x.chat.chat == chat)
+    let (folder, home) = folder_of(s, host, chat)
+    for i in 0..talk.len() {
+        let p = talk.piece(i)
+        match p.sort {
+            .Pictures => for k in p.n..p.n + p.count { out.push(views.files.Shown { key: talk.pictures[k].key.clone(), host: away.clone() }) }
+            .Call => {
+                let .Some(c) = talk.call_at(i) else { continue }
+                let path = talk.calls[c].file_read()
+                if talk.calls[c].pictures.len() == 0 {
+                    if media_of(path) is .Some(m) { if opens_large(s, host, m) && !talk.calls[c].state.failed && !out.any(|o| o.path == path) { out.push(file_shown(s, host, chat, file_key(host, path), path, m)) } }
+                    continue
+                }
+                for x in talk.calls[c].pictures { out.push(views.files.Shown { key: x.key.clone(), name: views.files.name_of(path), path: path.clone(), host: away.clone() }) }
+            }
+            .Reply | .User => {
+                if at is .Some(n) {
+                    for c in s.seats[n].chat.cells {
+                        if c.piece != talk.first + i || !(c.kind is .Reply) { continue }
+                        for x in c.shows { if opens_large(s, host, x.sort) && !out.any(|o| o.key == x.key) { out.push(file_shown(s, host, chat, x.key, x.path, x.sort)) } else if x.sort is .Picture && !out.any(|o| o.key == x.key) { out.push(views.files.Shown { key: x.key.clone(), name: x.name.clone(), path: x.path.clone(), host: away.clone() }) } }
+                    }
+                }
+                if !p.text.contains("![") { continue }
+                for x in client.images(p.text) {
+                    let path = file_meant(x.name, folder, home)
+                    if path == "" { continue }
+                    let key = file_key(host, path)
+                    if s.areas.chat.files.lookup(key) is .Some(.Gone) || out.any(|o| o.key == key) { continue }
+                    if on_the_web(path) {
+                        if s.areas.chat.files.lookup(key) is .Some(.Here) { out.push(views.files.Shown { key: move key, name: web_name(path), url: move path }) }
+                        continue
+                    }
+                    out.push(views.files.Shown { key: move key, name: views.files.name_of(path), path: move path, host: away.clone() })
+                }
+            }
+            _ => {}
+        }
+    }
+    for m in s.app.outgoing(host, chat, "") {
+        let x = s.app.outbox.sends[m]
+        for n in 0..x.files.len() { if x.files[n].media_type.starts_with("image/") { out.push(views.files.Shown { key: sent_key(x.id, n), name: x.files[n].name.clone(), host: away.clone() }) } }
+    }
+    out
+}
+
+/// The node a row's picture is drawn in, by its key and its place among what the row draws.
+fn picture_id(s: views.Model, at: views.At, key: u64, k: u64) -> ui.Id { rows_in(s.seats[s.seat(at)].chat, at).child("page").child("rows").index(key).child("bit").index(k).child("picture") }
+
+/// One of a row's own pressed.
+fn see_large(mut s: views.Model, at: views.At, row: u64, nth: u64, by: ui.Id, from: ui.Rect) {
+    let .Some(n) = cell_of(s, at, row) else { return }
+    let i = s.seat(at)
+    if nth < s.seats[i].chat.cells[n].shows.len() { open_picture(mut s, at, s.seats[i].chat.cells[n].shows[nth].key.clone(), by, from) }
+}
+
+/// Opens the one with that key large, out of the node `by` at `from`, among all of the chat's.
+fn open_picture(mut s: views.Model, at: views.At, key: str, by: ui.Id, from: ui.Rect) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let all = all_pictures(s, host, chat)
+    let nth = all.find_index(|x| x.key == key) ?? all.len()
+    if nth == all.len() { all.push(views.files.Shown { key: key.clone(), host: if host == client.HERE { "" } else { move host } }) }
+    views.files.view_large(mut s, at, move all, nth, by, from)
+}
+
+/// One drawn in a row, `whole` or cut to its box; a quiet ground till it's here. `press`: its row's key and which of that row's it is, where a
+/// press opens it large.
+fn picture(s: views.Model, mut v: ui.View<views.Msg>, l: look.Look, at: views.At, key: str, w: f32, h: f32, radius: f32, whole: bool, ground: ui.Color, edge: ui.Color, name: str, press: Option<(u64, u64)>, file: str = "", label: str = "") {
+    let by = v.scope_id().child("picture")
+    let here = s.kit.pictures.has(key)
+    // (it's in one place at a time: here, or large)
+    let away = views.files.flying(s, by)
+    let box = v.style(ui.Style { bg: if here { .None } else { .Some(look.mix(ground, l.c.view_fg_color.with_alpha(1.0), 0.06)) }, radius, clip_children: true, border_w: if edge.a > 0.0 && !here { 1.0 } else { 0.0 }, border: .Some(edge), opacity: if away { 0.0 } else { 1.0 }, caret_ink: if here && press is .Some(_) { kit.shape(.Pointer) } else { .None } })
+    v.stack("picture", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
+        v.row("in", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v =>
+            if here { kit.picture(s.kit.pictures, mut v, "drawn", key, w, h, whole) }
+            else if s.kit.pictures.failed(key) || file != "" && s.areas.chat.files.lookup(key) is .Some(.Gone) { kit.icon(l, mut v, "none", .ImageXGeneric, std.num.min<f32>(24.0, h * 0.6), look.mix(ground, l.c.view_fg_color.with_alpha(1.0), 0.5)) }
+        }
+        if label != "" { named_on(mut v, l, w, h, radius, label, "") }
+    }
+    let name = if name == "" { words.images.unnamed() } else { name.clone() }
+    if !here { v.describe(0, name); return }
+    v.describe(0, words.images.click_tip(name))
+    let .Some((row, nth)) = press else { return }
+    let menued = s.kit.shows(menu_name(at))
+    let (key, path) = if file != "" { ("", "${FILE}${file}") } else { (key.clone(), if row_path(s, at, row) is .Some(p) { p } else { "" }) }
+    v.on_input { move ev: ui.InputEvent =>
+        match ev.kind {
+            .Down { button, .. } => if button is .Right || ev.mods.ctrl { .Send(.In(at, .Chat(.Right(key.clone(), path.clone(), by, ev.rect, ev.rect.x + ev.x, ev.rect.y + ev.y, ev.time_ns)))) } else if button is .Left { .Take } else { .Pass }
+            .Move => if menued { .Send(.Kit(.MenuAt { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })) } else { .Pass }
+            .Up { button } => if menued { .Send(.Kit(.MenuUp { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, ns: ev.time_ns, held: true, also: false })) } else if button is .Left && ev.x >= 0.0 && ev.y >= 0.0 && ev.x <= ev.rect.w && ev.y <= ev.rect.h { .Send(.In(at, .Chat(.Large(row, nth, by, ev.rect)))) } else { .Pass }
+            _ => kit.rolls<views.Msg>(ev, at.window.to_u64())
+        }
+    }
+}
+
+/// Where written pictures' nodes start among a row's.
+const WRITTEN: u64 = 200000
+
+/// The pictures written in a row's words, over the room its prose left them. A press on one is the page's.
+fn written(s: views.Model, at: views.At, seat: Seat, i: u64, l: look.Look, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    for k in 0..seat.page.rows[i].parts.len() {
+        let p = seat.page.rows[i].parts[k]
+        if p.rolls {
+            let tall = std.num.min<f32>(p.most, p.prose.h)
+            let cut = v.style(ui.Style { clip_children: true })
+            v.stack_at("rolls", k, ui.Box { w: .Fixed(p.x + p.prose.w), h: .Fixed(p.y + tall), pad: ui.Insets { left: p.x, top: p.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                v.stack("cut", ui.Box { w: .Fixed(p.prose.w), h: .Fixed(tall), style: cut }) { mut v =>
+                    v.list("rolls", ui.Box { w: .Fixed(p.prose.w), h: .Fixed(tall) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: -p.over, sticky: .None, count: 1 }) { mut v =>
+                        v.stack_ix(0, ui.Box { h: .Fixed(p.prose.h) }) { mut v => written_in(s, at, seat, p, k, 0.0, 0.0, l, ground, mut v) }
+                    }
+                }
+            }
+        }
+        else { written_in(s, at, seat, p, k, p.x, p.y, l, ground, mut v) }
+    }
+}
+
+fn written_in(s: views.Model, at: views.At, seat: Seat, p: kit.page.Part, k: u64, left: f32, top: f32, l: look.Look, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    for x in p.prose.pictures(0.0, 1000000.0) {
+        if !x.known || x.at.w <= 0.0 { continue }
+        let key = written_key(s, seat.host, seat.chat, x.url)
+        if key == "" { continue }
+        let n = WRITTEN + k * 1000 + x.block
+        place(mut v, n, ui.Rect.new(left + x.at.x, top + x.at.y, x.at.w, x.at.h)) { mut v => picture(s, mut v, l, at, key, x.at.w, x.at.h, 6.0, true, ground, ui.Color.clear(), x.alt, .None) }
+    }
+}
+
+/// The file a call's picture was read from, on the chat's host.
+fn row_path(s: views.Model, at: views.At, key: u64) -> Option<str> {
+    let c = call_of(s, at, key)?
+    let c2 = s.seats[s.seat(at)].chat
+    let (folder, home) = folder_of(s, c2.host, c2.chat)
+    let path = if c.file_read() == "" { "" } else { whole_path(c.file_read(), folder, home) }
+    if path == "" { .None } else { .Some(move path) }
+}

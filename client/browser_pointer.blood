@@ -1,0 +1,168 @@
+/// A Bot's pointer over its page: what its tools do with the mouse, played in turn, and the glow round the page while it's at them.
+/// Times are seconds of the app's clock. Sizes and times are schema/tokens' `pointer` and `vignette`.
+namespace client
+
+const GLIDE_LEAST: f64 = 0.16
+const GLIDE_MOST: f64 = 0.65
+const PRESS_S: f64 = 0.14
+const RING_S: f64 = 0.5
+const HINT_S: f64 = 0.6
+const IDLE_S: f64 = 6.0
+const FADE_S: f64 = 0.35
+const APPEAR_S: f64 = 0.15
+const GLOW_IN: f64 = 0.16
+const GLOW_OUT: f64 = 0.38
+const GLOW_HOLD: f64 = 0.32
+/// More steps than this waiting: it hurries.
+const BEHIND: u64 = 6
+const WAITING: u64 = 256
+
+@derive(Copy)
+enum PaneStep { Glide { to: PanePt, share: f64 }, Press(bool), Tap, Hint { dx: f64, dy: f64 } }
+@derive(Copy)
+enum PaneNow { Still, Glide { from: PanePt, to: PanePt, dur: f64 }, Tap }
+@derive(Copy)
+struct PaneMark { ring: bool, at: PanePt, since: f64, dx: f64, dy: f64 }
+
+/// A click's ring, spreading: its middle, its radius, how strong.
+@derive(Copy)
+pub struct PaneRing { pub at: PanePt, pub r: f64, pub a: f64 }
+/// A scroll's chevrons: where, which way, how far on (0 to 1), how strong.
+@derive(Copy)
+pub struct PaneHint { pub at: PanePt, pub dx: f64, pub dy: f64, pub k: f64, pub a: f64 }
+
+/// What's drawn now, in the page's points. Rings, chevrons and the arrow are the screen's size, whatever the page's is.
+pub struct PaneLook { pub at: Option<PanePt> = .None, pub alpha: f64 = 0.0, pub scale: f64 = 1.0, pub rings: Vec<PaneRing> = [], pub hints: Vec<PaneHint> = [], pub glow: f64 = 0.0 }
+
+pub struct PanePointer {
+    pub acting: bool = false
+    pub look: PaneLook = PaneLook {}
+    at: Option<PanePt> = .None
+    steps: Vec<PaneStep> = []
+    step: PaneNow = .Still
+    since: f64 = 0.0
+    down: bool = false
+    marks: Vec<PaneMark> = []
+    alpha: f64 = 0.0
+    glow: f64 = 0.0
+    seen: f64 = -1000000.0
+    moved: f64 = -1000000.0
+    looked: f64 = -1000000.0
+}
+
+fn far(a: PanePt, b: PanePt) -> f64 { let (x, y) = (a.x - b.x, a.y - b.y); std.f64.sqrt(x * x + y * y) }
+
+/// One thing the Bot did, after what's waiting. `ms` is the app's clock.
+pub fn PanePointer.play(mut p: PanePointer, e: wire.PointerEvent, ms: u64) {
+    let now = ms.to_f64() / 1000.0
+    let path: Vec<PanePt> = []
+    for q in e.path {
+        let c = std.json.Cursor.new(q)
+        let both: Vec<f64> = []
+        while next_of(mut c) is .Some(n) { both.push(wire.num_of(n)) }
+        if both.len() >= 2 { path.push(PanePt { x: both[0], y: both[1] }) }
+    }
+    if e.kind is .Drag && path.len() >= 2 {
+        p.steps.push(.Glide { to: path[0], share: 1.0 })
+        p.steps.push(.Press(true))
+        let whole: f64 = 0.0
+        for i in 1..path.len() { whole += far(path[i - 1], path[i]) }
+        if whole <= 0.0 { whole = 1.0 }
+        let total = std.f64.clamp(whole / 900.0, 0.35, 1.2)
+        for i in 1..path.len() { p.steps.push(.Glide { to: path[i], share: total * far(path[i - 1], path[i]) / whole }) }
+        p.steps.push(.Press(false))
+    } else {
+        p.steps.push(.Glide { to: PanePt { x: e.x, y: e.y }, share: 1.0 })
+        if e.kind is .Click { let n = if e.count < 1 { 1 } else if e.count > 3 { 3 } else { e.count }; for _ in 0..n { p.steps.push(.Tap) } }
+        if e.kind is .Scroll { p.steps.push(.Hint { dx: e.dx, dy: e.dy }) }
+    }
+    // Not drawn lately: the oldest are skipped, and the pointer is where they'd have left it.
+    if now - p.looked > 1.0 {
+        while p.steps.len() > WAITING {
+            if p.steps.try_remove(0) is .Some(x) { match x { .Glide { to, .. } => p.at = .Some(to), .Press(on) => p.down = on, _ => {} } }
+            p.step = .Still
+        }
+    }
+    p.seen = now
+    p.moved = now
+}
+
+fn PanePointer.going(p: PanePointer) -> bool { p.steps.len() > 0 || !(p.step is .Still) || p.marks.len() > 0 }
+fn PanePointer.shows(p: PanePointer, now: f64) -> bool {
+    (!(p.at is .None) || p.steps.len() > 0) && (p.acting || p.steps.len() > 0 || !(p.step is .Still) || now - p.seen < IDLE_S)
+}
+
+/// Something moves, or is about to: it's to be looked at again next frame. Else in `PanePointer.rest`.
+pub fn PanePointer.busy(p: PanePointer, ms: u64) -> bool {
+    let now = ms.to_f64() / 1000.0
+    p.going() || (p.alpha > 0.0 && p.alpha < 1.0) || (p.glow > 0.0 && p.glow < 1.0) || (p.glow > 0.0) != p.glows(now) || (p.alpha > 0.0) != p.shows(now)
+}
+/// Milliseconds till it changes by itself, 0 for never.
+pub fn PanePointer.rest(p: PanePointer, ms: u64) -> u64 {
+    let now = ms.to_f64() / 1000.0
+    if p.acting { return 0 }
+    if now - p.moved < GLOW_HOLD { return ((GLOW_HOLD - (now - p.moved)) * 1000.0).to_u64() + 1 }
+    if p.alpha > 0.0 && now - p.seen < IDLE_S { return ((IDLE_S - (now - p.seen)) * 1000.0).to_u64() + 1 }
+    0
+}
+fn PanePointer.glows(p: PanePointer, now: f64) -> bool { p.acting || p.going() || now - p.moved < GLOW_HOLD }
+
+/// `look` as it is at `ms`. `still`: things are where they're going at once.
+pub fn PanePointer.tick(mut p: PanePointer, ms: u64, still: bool) {
+    let now = ms.to_f64() / 1000.0
+    let dt = std.f64.clamp(now - p.looked, 0.0, 0.1)
+    p.looked = now
+    p.advance(now, still)
+    let shows = p.shows(now)
+    p.alpha = if shows { std.f64.min(p.alpha + dt / APPEAR_S, 1.0) } else { std.f64.max(p.alpha - dt / FADE_S, 0.0) }
+    if p.going() { p.moved = now }
+    let glows = p.glows(now)
+    p.glow = if glows { std.f64.min(p.glow + dt / GLOW_IN, 1.0) } else { std.f64.max(p.glow - dt / GLOW_OUT, 0.0) }
+    if still { p.alpha = if shows { 1.0 } else { 0.0 }; p.glow = if glows { 1.0 } else { 0.0 } }
+    let look = PaneLook { at: p.at, alpha: p.alpha, scale: if p.down { 0.82 } else { 1.0 }, glow: p.glow }
+    match p.step {
+        .Glide { from, to, dur } => {
+            let k = if dur > 0.0 { std.f64.clamp((now - p.since) / dur, 0.0, 1.0) } else { 1.0 }
+            let q = 2.0 - 2.0 * k
+            let e = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - q * q * q / 2.0 }
+            look.at = .Some(PanePt { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e })
+        }
+        .Tap => look.scale = 1.0 - 0.18 * std.f64.sin(std.f64.PI * std.f64.clamp((now - p.since) / PRESS_S, 0.0, 1.0))
+        .Still => {}
+    }
+    for m in p.marks {
+        let k = (now - m.since) / (if m.ring { RING_S } else { HINT_S })
+        if k >= 1.0 { continue }
+        if m.ring { look.rings.push(PaneRing { at: m.at, r: 5.0 + 22.0 * (1.0 - (1.0 - k) * (1.0 - k)), a: 0.9 * (1.0 - k) }) } else { look.hints.push(PaneHint { at: m.at, dx: m.dx, dy: m.dy, k, a: 1.0 - k * k }) }
+    }
+    p.marks.retain(|m| now - m.since < (if m.ring { RING_S } else { HINT_S }))
+    p.look = move look
+}
+
+fn PanePointer.advance(mut p: PanePointer, now: f64, still: bool) {
+    loop {
+        match p.step {
+            .Glide { to, dur, .. } => { if !still && now - p.since < dur { return }; p.at = .Some(to) }
+            .Tap => if !still && now - p.since < PRESS_S { return }
+            .Still => {}
+        }
+        p.step = .Still
+        let .Some(x) = p.steps.try_remove(0) else { return }
+        let quick = if p.steps.len() > BEHIND { 0.35 } else { 1.0 }
+        match x {
+            .Glide { to, share } => {
+                let .Some(from) = p.at else { p.at = .Some(to); continue }
+                let dur = (if share == 1.0 { std.f64.min(GLIDE_LEAST + far(from, to) / 1500.0, GLIDE_MOST) } else { std.f64.max(share, 0.03) }) * quick
+                p.step = .Glide { from, to, dur }
+                p.since = now
+            }
+            .Press(on) => p.down = on
+            .Tap => {
+                p.step = .Tap
+                p.since = now
+                if p.at is .Some(at) { p.marks.push(PaneMark { ring: true, at, since: now, dx: 0.0, dy: 0.0 }) }
+            }
+            .Hint { dx, dy } => if dx != 0.0 || dy != 0.0 { if p.at is .Some(at) { p.marks.push(PaneMark { ring: false, at, since: now, dx, dy }) } }
+        }
+    }
+}

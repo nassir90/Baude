@@ -1,0 +1,26 @@
+namespace client_tests
+
+const DOT: str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg=="
+
+test "attached: a picture's kind and size are read from its first bytes" {
+    assert client.media_of([0xff, 0xd8, 0xff, 0xe0]) == "image/jpeg"
+    assert client.media_of([0x25, 0x50, 0x44, 0x46, 0x2d]) == "application/pdf"
+    assert client.media_of([0x23, 0x20, 0x68]) == ""
+    let jpeg: [u8] = [0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02, 0x58, 0x03, 0x20, 0x03, 0x01, 0x22]
+    assert client.picture_size(jpeg) == (800, 600)
+    assert client.Attachment { name: "a.png", media_type: "image/png", data: DOT }.dims() == (3, 2)
+}
+
+test "attached: what the shell read is ready, and what's neither a picture nor a PDF isn't" {
+    let .Some(r) = client.ready_of("{\"name\":\"a.png\",\"data\":\"${DOT}\",\"small\":\"x\"}", "") else { assert false; return }
+    assert r.file.media_type == "image/png"
+    assert r.file.name == "a.png"
+    assert r.w == 3 && r.h == 2
+    assert client.ready_of("{\"name\":\"a.txt\",\"media\":\"\"}", "") is .None
+    assert client.ready_of("{\"name\":\"a.txt\",\"data\":\"aGVsbG8gdGhlcmU=\"}", "") is .None
+}
+
+test "attached: a long name is cut in its middle" {
+    assert client.cut_middle("notes.txt", 22) == "notes.txt"
+    assert client.cut_middle("a very long name of a picture.png", 11) == "a ver…e.png"
+}

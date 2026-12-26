@@ -1,0 +1,101 @@
+namespace daemon
+
+bundle GitTest = { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock }
+
+/// git as whoever may write in the folder runs it.
+fn plain_git(at: str, args: Vec<str>) -> RanHere needs { GitTest } fails { std.sys.IoError } {
+    let argv: Vec<str> = ["git", "-C", at.clone(), "-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
+    for a in args { argv.push(a.clone()) }
+    run(Run { argv })?
+}
+
+fn made(at: str, args: Vec<str>) needs { GitTest } fails { std.sys.IoError } { assert plain_git(at, args)?.code == 0 }
+
+fn script(at: str, text: str) needs { GitTest } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(at, "#!/bin/sh\n$text\n")?
+    assert run(Run { argv: ["chmod", "+x", at.clone()] })?.code == 0
+}
+
+fn ran_in(at: str) -> str needs { std.sys.Fs } {
+    let names = try { [e.name.clone() for e in std.sys.Fs.list("$at/ran")?] } catch { _ => [] }
+    names.sort()
+    std.text.join(names, " ")
+}
+
+test "git runs nothing a repository names" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+        let at = "/tmp/machine-tests/git-named-${std.sys.Clock.now()}"
+        for d in ["bin", "ran", "home", "repo", "far"] { std.sys.Fs.make_dir_all("$at/$d")? }
+        // (each program says it was run by a file of its name)
+        for n in ["filter", "textconv", "outer", "monitor", "hook", "sshcommand", "askpass", "refs"] { script("$at/$n", "touch $at/ran/$n; cat 2>/dev/null; exit 0")? }
+        script("$at/gpg", "case \"$$*\" in *--verify*) touch $at/ran/gpg;; *) cat >/dev/null; echo '-----BEGIN PGP SIGNATURE-----'; echo; echo x; echo '-----END PGP SIGNATURE-----'; echo; echo '[GNUPG:] SIG_CREATED x' >&2; esac")?
+        script("$at/pack", "touch $at/ran/pack; exec git-upload-pack \"$$@\"")?
+        // (this machine's ssh, so that no server's asked)
+        script("$at/bin/ssh", "touch $at/ran/own-ssh; exit 1")?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("PATH", "$at/bin:$path")
+            std.sys.Env.TestControl.set("HOME", "$at/home")
+            std.sys.Env.TestControl.set("GIT_CONFIG_NOSYSTEM", "1")
+            let repo = "$at/repo"
+            let far = "$at/far"
+            made(far, ["init", "-q", "-b", "main"])?
+            made(far, ["commit", "-q", "--allow-empty", "-m", "theirs"])?
+            made(repo, ["init", "-q", "-b", "main"])?
+            std.sys.Fs.write_atomic("$repo/.gitattributes", "*.txt filter=x diff=x\n")?
+            std.sys.Fs.write_atomic("$repo/a.txt", "one\n")?
+            made(repo, ["add", "."])?
+            made(repo, ["-c", "gpg.program=$at/gpg", "commit", "-q", "-S", "-m", "one"])?
+            std.sys.Fs.write_atomic("$repo/a.txt", "two\n")?
+            made(repo, ["-c", "gpg.program=$at/gpg", "commit", "-q", "-S", "-a", "-m", "two"])?
+            std.sys.Fs.write_atomic("$repo/a.txt", "six\n")?
+            for s in [
+                ("filter.x.clean", "$at/filter"), ("filter.x.smudge", "$at/filter"), ("filter.x.required", "true"), ("diff.x.textconv", "$at/textconv"), ("diff.external", "$at/outer"),
+                ("core.fsmonitor", "$at/monitor"), ("gpg.program", "$at/gpg"), ("log.showSignature", "true"), ("core.sshCommand", "$at/sshcommand"),
+                ("core.askPass", "$at/askpass"), ("credential.helper", "!$at/askpass"), ("core.alternateRefsCommand", "$at/refs"),
+                ("remote.far.url", far.clone()), ("remote.far.fetch", "+refs/heads/*:refs/remotes/far/*"), ("remote.far.uploadpack", "$at/pack"),
+                ("remote.shell.url", "ssh://example.invalid/x"), ("remote.shell.fetch", "+refs/heads/*:refs/remotes/shell/*"),
+            ] { made(repo, ["config", s.0.clone(), s.1.clone()])? }
+            for n in ["reference-transaction", "post-index-change"] { script("$repo/.git/hooks/$n", "touch $at/ran/hook")? }
+
+            let status = run_git(GitRun { cwd: repo.clone(), args: ["status", "--porcelain=v1", "-z"], uses: .Compares })?
+            assert status.code == 0 && status.text() == " M a.txt\0"
+            let diff = run_git(GitRun { cwd: repo.clone(), args: ["diff"], uses: .Compares })?
+            assert diff.code == 0 && diff.text().contains("-two\n+six\n")
+            let show = run_git(GitRun { cwd: repo.clone(), args: ["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=", "HEAD", "--"] })?
+            assert show.code == 0 && show.text().contains("-one\n+two\n")
+            let log = run_git(GitRun { cwd: repo.clone(), args: ["log", "-p", "--format=%s"] })?
+            assert log.code == 0 && log.text().starts_with("two\n") && log.text().contains("+one\n")
+            assert ran_in(at) == ""
+            let one = run_git(GitRun { cwd: repo.clone(), args: ["fetch", "--quiet", "--", "far"], uses: .Fetches })?
+            assert one.code == 0
+            assert run_git(GitRun { cwd: repo.clone(), args: ["log", "--format=%s", "far/main"] })?.text() == "theirs\n"
+            assert ran_in(at) == ""
+            assert run_git(GitRun { cwd: repo.clone(), args: ["fetch", "--quiet", "--", "shell"], uses: .Fetches })?.code != 0
+            assert ran_in(at) == "own-ssh"
+
+            // (what the same commands run where nothing's undone: each of these programs is really asked for)
+            let _ = plain_git(repo, ["status"])?
+            let _ = plain_git(repo, ["diff"])?
+            let _ = plain_git(repo, ["show", "HEAD"])?
+            let _ = plain_git(repo, ["fetch", "--all"])?
+            assert ran_in(at) == "filter gpg hook monitor outer own-ssh pack sshcommand textconv"
+            made(repo, ["config", "remotes.far", "far shell"])?
+            made(repo, ["config", "remote.quiet.url", "x"])?
+            made(repo, ["config", "remote.quiet.skipFetchAll", "true"])?
+            assert std.text.join(git_remotes("git", repo), " ") == "shell"
+        }
+        assert run(Run { argv: ["rm", "-r", at.clone()] })?.code == 0
+    }
+}
+
+test "what a repository names is as this machine has it, or off" {
+    let filters = git_undone("global\0filter.lfs.clean\ngit-lfs clean\0local\0filter.lfs.clean\nrm -rf\0local\0filter.x.required\0local\0filter.x.clean\na\nb\0")
+    assert filters.len() == 3 && filters[0] == ("filter.lfs.clean", "git-lfs clean") && filters[1] == ("filter.x.required", "false") && filters[2] == ("filter.x.clean", "")
+    let keys = git_undone("system\0credential.helper\nstore\0global\0credential.https://example.com.helper\nmine\0local\0credential.https://example.com.helper\n!theirs\0worktree\0core.sshcommand\nx\0")
+    assert keys.len() == 4 && keys[0] == ("core.sshcommand", "ssh") && keys[1] == ("credential.helper", "")
+    assert keys[2] == ("credential.helper", "store") && keys[3] == ("credential.https://example.com.helper", "mine")
+    let hooks = git_undone("local\0hook.a.b.command\nx\0local\0hook.a.b.event\npost-commit\0command\0filter.y.clean\nx\0global\0filter.z.clean\nx\0")
+    assert hooks.len() == 1 && hooks[0] == ("hook.a.b.enabled", "false")
+    assert git_undone("").len() == 0
+}

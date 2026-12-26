@@ -1,0 +1,167 @@
+/// Codex's models as Baude's model picker (and hello) has them, and what each can do: effort, fast mode.
+namespace daemon.codex
+
+pub struct Choice {
+    pub value: str
+    /// Codex's own name for it; none: the account's models aren't known yet.
+    pub resolved: Option<str> = .None
+    pub name: str = ""
+    pub description: Option<str> = .None
+    pub effort: Option<bool> = .None
+    pub levels: Option<Vec<str>> = .None
+    /// Said (even as none), or not said at all.
+    pub default_effort: Option<Option<str>> = .None
+    pub is_default: Option<bool> = .None
+    pub fast: Option<bool> = .None
+}
+
+pub fn default_choice() -> Choice { Choice { value: "codex/default", name: "Codex (default model)" } }
+
+/// As a host's Info lists it.
+pub fn Choice.listed(c: Choice) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if c.fast is .Some(on) { out.push(("supportsFastMode", daemon.js.b(on))) }
+    out.push(("value", daemon.js.s(c.value)))
+    if c.resolved is .Some(r) { out.push(("resolvedModel", daemon.js.s(r))) }
+    out.push(("displayName", daemon.js.s(c.name)))
+    if c.description is .Some(d) { out.push(("description", daemon.js.s(d))) }
+    if c.effort is .Some(on) { out.push(("supportsEffort", daemon.js.b(on))) }
+    if c.levels is .Some(l) { out.push(("supportedEffortLevels", daemon.js.texts(l))) }
+    if c.default_effort is .Some(e) { out.push(("defaultEffort", daemon.js.s_or_null(e))) }
+    if c.is_default is .Some(on) { out.push(("isDefault", daemon.js.b(on))) }
+    daemon.js.obj(move out)
+}
+
+priv fn flag(v: std.json.Value, key: str) -> Option<bool> { v.get_view(key)?.as_bool() }
+
+/// One as `listed` says it.
+pub fn Choice.of(v: std.json.Value) -> Option<Choice> {
+    let c = Choice {
+        value: daemon.js.opt_text(v, "value")?
+        resolved: daemon.js.opt_text(v, "resolvedModel")
+        name: daemon.js.opt_text(v, "displayName")?
+        description: daemon.js.opt_text(v, "description")
+        effort: flag(v, "supportsEffort")
+        is_default: flag(v, "isDefault")
+        fast: flag(v, "supportsFastMode")
+    }
+    if v.get_view("supportedEffortLevels") is .Some(l) { if l.is_array() { c.levels = .Some(texts_of(l)) } }
+    if v.get_view("defaultEffort") is .Some(e) { c.default_effort = .Some(e.as_str()) }
+    .Some(move c)
+}
+
+/// The texts of a list, anything else in it passed over.
+pub fn texts_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for at in 0..v.len() { if v.at_view(at) is .Some(x) { if x.as_str() is .Some(t) { out.push(t) } } }
+    out
+}
+
+pub fn catalog_of(v: std.json.Value) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    if !v.is_array() { return out }
+    for at in 0..v.len() { if v.at_view(at) is .Some(x) { if Choice.of(x) is .Some(c) { out.push(c.clone()) } } }
+    out
+}
+
+pub fn catalog_listed(catalog: Vec<Choice>) -> std.json.Value { daemon.js.list([c.listed() for c in catalog]) }
+
+/// The current catalog calls Fast "priority". Older app servers only advertise additionalSpeedTiers. Other tiers
+/// aren't Fast.
+priv fn fast_of(entry: std.json.Value) -> Option<bool> {
+    if entry.get_view("serviceTiers") is .Some(tiers) {
+        if tiers.is_array() {
+            for at in 0..tiers.len() { if tiers.at_view(at) is .Some(t) { if daemon.js.text_in(t, "id") == "priority" { return .Some(true) } } }
+            return .Some(false)
+        }
+    }
+    let tiers = entry.get_view("additionalSpeedTiers")?
+    if tiers.is_array() { .Some(texts_of(tiers).contains("fast")) } else { .None }
+}
+
+priv fn titled(word: str) -> str { if word.len == 0 { "" } else { "${word[0..1].upper()}${word[1..word.len].lower()}" } }
+
+const VARIANTS: [str; 4] = ["sol", "astra", "terra", "luna"]
+
+/// "GPT-5.5-terra" as people say it: "GPT 5.5 Terra".
+priv fn shown_name(said: str) -> str {
+    if !said.upper().starts_with("GPT-") { return said.clone() }
+    let name = "GPT ${said[4..said.len].clone().replace("-", " ")}"
+    let cut: u64 = name.rfind(" ") ?? 3
+    let variant = name[cut + 1..name.len].clone()
+    if one_of(variant.lower(), VARIANTS) { "${name[0..cut]} ${titled(variant)}" } else { name }
+}
+
+/// model/list's entries as the picker has them: the visible ones, and first the default by its alias.
+pub fn choices(entries: Vec<std.json.Value>) -> Vec<Choice> {
+    let found: Vec<Choice> = []
+    let alias = default_choice()
+    let seen: Vec<str> = []
+    for entry in entries {
+        let id = daemon.js.text_in(entry, "model")
+        if id.len == 0 { id = daemon.js.text_in(entry, "id") }
+        if id.len == 0 || id == "default" || seen.contains(id) || daemon.js.truthy_in(entry, "hidden") { continue }
+        seen.push(id.clone())
+        let levels: Vec<str> = []
+        if entry.get_view("supportedReasoningEfforts") is .Some(efforts) {
+            for at in 0..efforts.len() {
+                if efforts.at_view(at) is .Some(e) { let l = daemon.js.text_in(e, "reasoningEffort"); if l.len > 0 { levels.push(l) } }
+            }
+        }
+        let name = daemon.js.said_in(entry, "displayName")
+        let c = Choice {
+            value: "codex/$id"
+            resolved: .Some(id.clone())
+            name: shown_name(if name.len > 0 { name } else { id.clone() })
+            description: .Some(daemon.js.said_in(entry, "description"))
+            effort: .Some(levels.len() > 0)
+            levels: .Some(move levels)
+            default_effort: .Some(daemon.js.opt_text(entry, "defaultReasoningEffort"))
+            is_default: .Some(daemon.js.truthy_in(entry, "isDefault"))
+            fast: fast_of(entry)
+        }
+        if (c.is_default ?? false) && alias.resolved.is_none() {
+            alias = c.clone()
+            alias.value = "codex/default"
+            alias.name = "Codex (default model)"
+        }
+        found.push(move c)
+    }
+    let out: Vec<Choice> = [move alias]
+    for c in move found { out.push(move c) }
+    out
+}
+
+priv fn index_of(catalog: Vec<Choice>, value: str) -> Option<u64> {
+    for at in 0..catalog.len() { if catalog[at].value == value { return .Some(at) } }
+    .None
+}
+
+/// Whether a model has fast mode; no resolved listing yet means discovery is still pending (`.None`): a previously
+/// saved choice is kept during cold starts, but never inferred from a name.
+pub fn fast_support(catalog: Vec<Choice>, model: str) -> Option<bool> {
+    let known = false
+    let has = false
+    for c in catalog {
+        if c.resolved.is_some() { known = true }
+        if c.value == model && (c.fast ?? false) { has = true }
+    }
+    if known { .Some(has) } else { .None }
+}
+
+/// The selected model's own effort default where a prior setting doesn't apply.
+pub fn effort_of(catalog: Vec<Choice>, value: str, effort: Option<str>) -> Option<str> {
+    if resolved(catalog, value).len == 0 { return effort.clone() }
+    let .Some(at) = index_of(catalog, value) else { return effort.clone() }
+    let none: Vec<str> = []
+    let levels = catalog[at].levels.clone() ?? none
+    if effort is .Some(e) { if levels.contains(e) { return effort.clone() } }
+    if levels.len() == 0 { return .None }
+    if catalog[at].default_effort is .Some(d) { d.clone() } else { .None }
+}
+
+/// The model a value stands for, as Codex names it ("" when the catalog doesn't say).
+pub fn resolved(catalog: Vec<Choice>, value: str) -> str {
+    let .Some(at) = index_of(catalog, value) else { return "" }
+    catalog[at].resolved.clone() ?? ""
+}

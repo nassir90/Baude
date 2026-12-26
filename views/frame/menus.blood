@@ -1,0 +1,289 @@
+/// The header's drop-downs and ☰: what's in each.
+namespace views.frame
+
+/// Whether that's a page of the web's, that a browser can open.
+pub fn on_the_web(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    low.starts_with("https://") && low.len > 8 || low.starts_with("http://") && low.len > 7
+}
+
+/// A link's menu, wherever one's drawn: for `kit.opens(s.kit, mut v, link(at, url), .Pointer)`, or hung at a point.
+pub fn link(at: views.At, url: str) -> str { views.menu(at, .Frame, "link", url) }
+
+/// What opens one in the person's own browser.
+pub fn outside(at: views.At, url: str) -> views.Msg { msg(at, .Outside(url.clone())) }
+
+/// The same, hung at a point of the window: a page's words have their links there. Nothing for what isn't one.
+pub fn hang_link(at: views.At, url: str, x: f32, y: f32, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    if on_the_web(url) { cmds.send(.Kit(.MenuDown { what: link(at, url), at: ui.Rect.new(x, y, 1.0, 1.0), x, y, ns, by: .Pointer, window: at.window.to_u64() })) }
+}
+
+/// What a link's menu has: either browser for a page of the web's, and its address to copy.
+pub fn link_items(at: views.At, url: str, mut m: kit.Menu<views.Msg>) {
+    if on_the_web(url) {
+        m.item(words.html_links.open_in_your_browser(), msg(at, .Outside(url.clone())))
+        m.item(words.html_links.open_in_internal_browser(), msg(at, .Inside(url.clone())))
+    }
+    m.item(words.tabs.copy_link(), msg(at, .CopyLink(url.clone())))
+}
+
+/// What's in the frame's menu `what`.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    match what {
+        "main" => main_menu(s, at, mut m)
+        "chat" => chat_menu(s, at, mut m)
+        "home" => home_menu(s, at, mut m)
+        "model" => models(s, at, mut m)
+        "effort" => efforts(s, at, mut m)
+        "mode" => {
+            m.least = 215.0
+            m.tight = true
+            let on = runs(s, at)
+            let page = s.here(at)
+            let mode = asked_mode(s, page.host, page.id) ?? on.mode_shown()
+            let held = held(s, at)
+            for r in client.permission_modes(on.model) { if !held || client.mode_held(r.r#value) || r.r#value == mode { m.add(kit.Item<views.Msg> { label: r.label.clone(), checked: .Some(r.r#value == mode), msg: .Some(msg(at, .Mode(r.r#value.clone()))) }) } }
+        }
+        "account" => {
+            m.least = 240.0
+            m.tight = true
+            if accounts(s, at) is .Some(a) {
+                for i in 0..a.choices.len() {
+                    let c = a.choices[i]
+                    m.add(kit.Item<views.Msg> { label: c.label.clone(), faint: c.dimmed, disabled: c.gone, checked: .Some(i == a.picked), msg: .Some(if i == a.picked { msg(at, .Ask) } else { msg(at, .Account(c.id.clone())) }) })
+                }
+            } else {
+                let named = heading(s, at)
+                if named.accounts > 0 { m.add(kit.Item<views.Msg> { label: named.account.clone(), checked: .Some(true), msg: .Some(msg(at, .Ask)) }) }
+            }
+        }
+        "place" => {
+            m.least = 240.0
+            m.off = true
+            if places(s, at) is .Some(p) {
+                m.off = p.choices.len() < 2
+                for i in 0..p.choices.len() {
+                    let c = p.choices[i]
+                    if i == 0 || p.choices[i - 1].host != c.host { m.line(); m.head(c.host) }
+                    m.add(kit.Item<views.Msg> { label: c.provider.clone(), checked: .Some(i == p.picked), msg: .Some(msg(at, .Place(c.r#value.clone()))) })
+                }
+            }
+        }
+        "link" => link_items(at, id, mut m)
+        "meta provider" => views.settings.menu(s, at, "provider", "", mut m)
+        "meta model" => views.settings.menu(s, at, "model", "", mut m)
+        "meta effort" => views.settings.menu(s, at, "effort", "", mut m)
+        _ => {}
+    }
+    let _ = id.len
+}
+
+/// Every model the chat can run, under the names of their families.
+priv fn models(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let .Some(i) = host_of(s, at) else { return }
+    let all = models_of(s, s.app.hosts[i].key)
+    let picked = model_key(s, at)
+    m.pick = true
+    m.least = 290.0
+    m.most = 290.0
+    m.search = words.model_picker.search()
+    m.none = words.model_picker.none()
+    for g in all.menu("") {
+        m.head(g.heading)
+        for k in g.at {
+            let x = all.list[k]
+            let why = barred(s, at, x.r#value)
+            let off = why is .Some(_)
+            let slug = if x.slug() != x.label { x.slug() } else if x.label.len > 40 { x.label.clone() } else { "" }
+            if why is .Some(w) { slug = if slug == "" { w.clone() } else { "${slug}\n${w}" } }
+            m.add(kit.Item<views.Msg> {
+                label: first(x.label, 40), icon: look.Icon.named(x.icon()), words: "${x.label} ${x.r#value} ${g.heading}"
+                checked: .Some(x.key == picked), disabled: off, tip: slug, msg: .Some(msg(at, .Model(x.key.clone())))
+            })
+        }
+    }
+}
+
+priv fn efforts(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.least = 200.0
+    m.tight = true
+    m.off = true
+    let on = runs(s, at)
+    let .Some(i) = host_of(s, at) else { return }
+    let all = models_of(s, s.app.hosts[i].key)
+    let .Some(k) = all.find(on.model) else { return }
+    let now = all.list[k].effort(on.effort)
+    m.off = all.list[k].efforts.len() == 0
+    for e in all.list[k].efforts { m.add(kit.Item<views.Msg> { label: client.effort_label(e), checked: .Some(e == now), msg: .Some(msg(at, .Effort(e.clone()))) }) }
+}
+
+priv fn archived(s: views.Model, host: str, chat: str) -> bool {
+    let .Some(i) = s.app.host_at(host) else { return false }
+    s.app.hosts[i].sessions.any(|c| c.id == chat && c.archived)
+}
+
+priv fn main_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    let page = s.here(at)
+    let chat = page.id != ""
+    m.main = true
+    m.hang = .Middle
+    // (a phone has no keys for these)
+    if s.look.touch && w.room.w < NARROW && chat {
+        m.item(words.find.placeholder(), msg(at, .Key(.Find)))
+        m.item(words.transcript_search.title(), msg(at, .Key(.Transcripts)))
+        m.line()
+    }
+    m.item(words.bot_memory.open_in_record(), msg(at, .Do(.Record)))
+    m.item(words.window.copy_transcript(), msg(at, .Do(.Copy)))
+    // (one that's in the archive is, whatever's picked)
+    let kept = chat && archived(s, page.host, page.id)
+    m.add(kit.Item<views.Msg> { label: words.window.read_only(), checked: .Some(kept || chat && s.app.prefs.has_name(.ReadOnlyChats, page.id)), disabled: kept, msg: .Some(msg(at, .Do(.ReadOnly))) })
+    m.line()
+    if w.room.w >= NARROW { m.add(kit.Item<views.Msg> { label: words.window.maximise(), msg: .Some(msg(at, .Key(.Alone))) }) }
+    view_items(s, at, mut m)
+}
+
+/// The first page's ☰, on a phone's width: ☰ without what's one chat's.
+priv fn home_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.hang = .Middle
+    m.item(words.transcript_search.title(), msg(at, .Key(.Transcripts)))
+    m.line()
+    view_items(s, at, mut m)
+}
+
+/// How what's read looks, the views on a host, what's left of the subscription, and the app's own.
+priv fn view_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.add(kit.Item<views.Msg> { label: words.meta_settings.full_width(), checked: .Some(s.app.prefs.flag(.FullWidth)), msg: .Some(msg(at, .Do(.Wide))) })
+    m.add(kit.Item<views.Msg> { label: words.code_view.wrap(), checked: .Some(s.app.prefs.flag_or(.CodeWrap, !s.look.touch)), msg: .Some(msg(at, .Do(.Wrap))) })
+    m.line()
+    host_views(s, at, mut m)
+    m.line()
+    usage_item(s, at, mut m)
+    m.add(kit.Item<views.Msg> { label: words.window.settings_title(), keys: "<Primary>comma", msg: .Some(msg(at, .Do(.Settings))) })
+    m.item(words.changelog.title(), msg(at, .Do(.Changelog)))
+    m.item(words.mesh_versions.title(), msg(at, .Do(.Mesh)))
+    m.add(kit.Item<views.Msg> { label: words.fixes.send_feedback(), keys: "<Primary>period", msg: .Some(msg(at, .Do(.Feedback))) })
+    m.item(words.window.ongoing_feedback(), msg(at, .Do(.Ongoing)))
+    if s.app.host_at(client.HERE) is .Some(_) {
+        m.item(words.code_apart.restart_app("Baude"), msg(at, .Do(.Restart)))
+        m.item(words.code_apart.restart_daemon(), msg(at, .Do(.Daemon)))
+        m.item(words.code_apart.quit_app("Baude"), msg(at, .Do(.Quit)))
+    } else if s.app.signed is .In { m.item(words.server.sign_out(), .SignOut) }
+    else if s.app.goes_apart() { m.item("Sign in", .ToSignIn) }
+}
+
+/// ☰'s views over the whole window, each on a host: Record's has them too.
+pub fn host_views(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    // On the host picked beside New session (in a chat on a phone, where that isn't seen, the chat's own), or by the caret on another, the picked one staying as it is.
+    let hosts = client.host_list(s.app.hosts, s.list, false)
+    let now = if client.chosen_host(hosts, s.app.prefs) is .Some(h) { h.host.clone() } else { s.app.new_host.clone() }
+    // (a phone has one page at a time: from a chat, the chat's)
+    if s.windows[s.window(at)].narrow() { let here = s.here(at); if here.area is .Chat && here.id != "" && here.host != "" { now = here.host.clone() } }
+    for (name, view) in [(words.window.kubernetes(), "kube"), (words.window.docker(), "docker"), (words.window.database_schemas(), "databases"), (words.multiplex.terminal_menu(), "terminal"), (words.bot_browser.title(), "browser")] {
+        // (Terminal's name is the ones there are, on no host in particular)
+        let open = kit.Item<views.Msg> { label: name.clone(), split: true, search: words.subscriptions.search_hosts(), msg: .Some(msg(at, .Host(view.clone(), if view == "terminal" { "" } else { now.clone() }))) }
+        // (one host: a caret that's dimmed)
+        if hosts.len() < 2 { m.add(open); continue }
+        m.sub(open) { mut m =>
+            for h in hosts {
+                m.add(kit.Item<views.Msg> {
+                    label: h.name.clone(), icon: if h.host == client.HERE { .Computer } else { .NetworkServer }, checked: .Some(h.host == now), disabled: !h.there
+                    msg: .Some(msg(at, .Host(view.clone(), h.host.clone())))
+                })
+            }
+        }
+    }
+}
+
+/// The subscription a chat runs under, and what's left of it.
+pub fn usage_item(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let usage = usage_h(s, at)
+    if usage > 0.0 { m.own("usage", usage, .Some(msg(at, .Do(.Usage)))); m.line(); m.least = std.num.max<f32>(m.least, usage_wide(s, at) + 16.0) }
+}
+
+/// On a phone's width: ☰'s, as a page's own menu. What the chat runs on is in the row under the header (`runs_row`), but for the two
+/// it has no room for.
+priv fn chat_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    main_menu(s, at, mut m)
+    m.main = false
+    let h = heading(s, at)
+    if h.accounts > 0 || h.places > 1 { m.line() }
+    if h.accounts > 0 { m.add(to(at, words.subscriptions.account(), h.account, "account", true)) }
+    if h.places > 1 { m.add(to(at, words.meta_settings.provider(), h.place, "place", true)) }
+}
+
+priv fn to(at: views.At, label: str, now: str, what: str, on: bool) -> kit.Item<views.Msg> { kit.Item<views.Msg> { label: label.clone(), note: now.clone(), disabled: !on, msg: .Some(msg(at, .Sheet(what.clone()))) } }
+
+/// How wide the usage row is: a phone has less room than it would take.
+priv fn usage_wide(s: views.Model, at: views.At) -> f32 { std.num.min<f32>(300.0 * s.look.text, s.windows[s.window(at)].room.w - 40.0) }
+
+/// The usage row's height: the subscription's name, and its limits' lines and bars; 0 where there's none to show.
+fn usage_h(s: views.Model, at: views.At) -> f32 {
+    if usage(s, at) is .Some(u) { std.num.max<f32>(u.tall(s.look), s.areas.frame.held) } else { 0.0 }
+}
+
+/// A row the frame draws in a menu itself.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) {
+    if name == "usage" { if usage(s, at) is .Some(u) { usage_row(s.look, u, usage_wide(s, at) - 40.0, mut v) } }
+    let _ = (what.len, id.len)
+}
+
+/// A setting's list as a sheet, for a phone's width: the rows its drop-down has, searched where that is. It stops over the message box,
+/// and as far from the top.
+fn sheet(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let m = kit.Menu<views.Msg> {}
+    menu(s, o.at, o.id, "", mut m)
+    let hover = v.style(ui.Style { hover_bg: .Some(kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.08)), radius: l.control() })
+    let still = v.style(ui.Style { caret_ink: kit.shape(.Default) })
+    let searched = m.search != ""
+    // (one searched has its search and its rows as tall as each other: the owner's)
+    let tall: f32 = if searched { std.num.max<f32>(kit.TALL, l.line(kit.TEXT) + 8.0) } else if l.touch { 48.0 } else { 36.0 }
+    let w = s.windows[s.window(o.at)]
+    let clear = std.num.max<f32>(w.room.h - 2.0 * std.num.max<f32>(w.foot + 8.0, HEADER), 160.0)
+    let most = std.num.min<f32>(std.num.min<f32>(room.h, clear), 420.0) - (if searched { tall + 10.0 } else { 0.0 })
+    let field = s.seats[s.seat(o.at)].frame.seek
+    let ids = m.finds(if searched { field.text() } else { "" })
+    let all: f32 = 12.0
+    for i in ids { all += if m.items[i].label == "" { 8.0 } else { tall } }
+    if searched {
+        let at = o.at
+        v.row("seek", ui.Box { h: .Fixed(tall + 10.0), align: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => kit.field(l, mut v, "for", field, m.search, room.w - 12.0, |move e| msg(at, .Seek(move e))) }
+    }
+    v.scroll("rows", ui.Box { h: .Fixed(std.num.min<f32>(all, most)), pad: ui.Insets.all(6.0) }) { mut v =>
+        if ids.len() == 0 { v.row("none", ui.Box { h: .Fixed(tall), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "name", m.none, kit.TEXT, kit.dim(l)) } }
+        for i in ids {
+            let it = m.items[i]
+            if it.label == "" { v.spacer("gap${i}", .Fill, .Fixed(8.0)); continue }
+            v.row_ix(i, ui.Box { h: .Fixed(tall), gap: 8.0, align: .Center, style: if it.msg is .Some(_) { if it.disabled { still } else { hover } } else { ui.StyleId.none() }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                if !(it.icon is .None) { kit.icon(l, mut v, "mark", it.icon, 16.0, kit.ink(l)) }
+                let room = room.w - 24.0 - 12.0 - (if it.icon is .None { 0.0 } else { 24.0 }) - 24.0
+                kit.line(l, mut v, "name", it.label, kit.TEXT, if it.msg is .Some(_) && !it.disabled { kit.ink(l) } else { kit.dim(l) }, room)
+                v.space()
+                if it.checked == .Some(true) { kit.icon(l, mut v, "tick", .ObjectSelect, 16.0, kit.ink(l)) }
+            }
+            if it.msg is .Some(_) { v.on_click(msg(o.at, .Picked(o.id.clone(), i, it.label.clone()))); if it.disabled { kit.unlit(mut v, it.label) } }
+        }
+    }
+}
+
+/// Something came to a sheet's search: ↩ picks the first that's found, Escape shuts it.
+fn seek(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    match s.seats[i].frame.seek.hear(l, move e) {
+        .Send => {
+            let what = ""
+            for o in s.windows[s.window(at)].over { if o.area is .Frame && o.what == "pick" { what = o.id.clone() } }
+            let m = kit.Menu<views.Msg> {}
+            menu(s, at, what, "", mut m)
+            for n in m.finds(s.seats[i].frame.seek.text()) { if m.items[n].msg is .Some(_) && !m.items[n].disabled { cmds.send(msg(at, .Picked(what, n, m.items[n].label.clone()))); break } }
+        }
+        .Copy { text, .. } => s.app.call(.Frame, "copied", .Copy, text)
+        .Paste => s.app.call(.Frame, at.tag("seek"), .Paste, "")
+        .Escape => { let _ = s.shut(at) }
+        _ => {}
+    }
+    if s.seats[i].frame.seek.blink() is .Some(b) { cmds.after(b.0, msg(at, .SeekBlink(b.1))) }
+}

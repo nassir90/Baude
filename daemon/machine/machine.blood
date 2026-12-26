@@ -1,0 +1,334 @@
+/// Files, git, terminals, containers, clusters and databases here. A request's checked on the loop and answered by a job;
+/// a job's tag says who asked ("reply CONN REQ"), so its answer finds them.
+namespace daemon.machine
+
+/// What it keeps. A cache a job uses is moved into it and merged back, so two jobs at once read some of it twice and
+/// neither waits.
+pub struct State {
+    git: GitKept = GitKept {}
+    gh: GhKept = GhKept {}
+    /// What's read of each chat's transcript, by its path; and the files each links, by the chat.
+    reads: Map<str, ChatRead> = Map.new<str, ChatRead>()
+    linked: Map<str, Linked> = Map.new<str, Linked>()
+    terminals: Vec<Terminal> = []
+    /// Those being opened, and what their connections said meanwhile.
+    opening: Vec<Opening> = []
+    kube: KubeKept = KubeKept {}
+    dbs: DbKept = DbKept {}
+    names: Catalogues = Catalogues {}
+    docker: DockerKept = DockerKept {}
+    follows: Vec<Follow> = []
+    homes: Vec<KubeHome> = []
+    kube_follows: Vec<KubeFollow> = []
+    /// The kubeconfig as last looked at for its follows, "" with none; and whether a job's looking.
+    config_seen: str = ""
+    looking: bool = false
+    /// How many follows there have been: each one's number is its own.
+    followed: u64 = 0
+}
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    Dir { line: str },
+    /// A terminal's program looked for.
+    Opens { ask: TermAsk },
+    File { ask: FileAsk, linked: Linked },
+    Git { ask: GitAsk, caches: GitCaches },
+    /// The glossary's names for a folder.
+    Signal { line: str, places: Places, git: GitKept },
+    Databases { line: str, dbs: DbKept, kube: KubeKept },
+    /// A folder the catalogue's asked of; its names; its repositories; and one of those, read again.
+    Folder { cwd: Option<str>, wait: bool, places: Places },
+    Names { folder: str, git: GitKept, kube: KubeKept, dbs: DbKept },
+    DbNames { kube: KubeKept, dbs: DbKept },
+    Repos { folder: str, known: Vec<str>, git: GitKept },
+    Repo { list: RepoList, pause: GhPause },
+    Docker { line: str, docker: DockerKept },
+    /// What a docker_follow's program is to be.
+    DockerLog { line: str, docker: DockerKept },
+    Kube { line: str, kube: KubeKept },
+    /// Home: which cluster it's of; that cluster's totals; and the answer made of them.
+    KubeHome { line: str, kube: KubeKept },
+    KubeHomeRead { context: str, kube: KubeKept },
+    KubeHomeSay { said: KubeHomeSaid },
+    /// A follow's cluster; whether it's gone, when kubectl ended; a watch's rows, its meters, and its list read whole.
+    KubeFollowed { line: str, kube: KubeKept },
+    KubeOver { context: str, server: Option<str>, kube: KubeKept },
+    KubeRowsOf { list: KubeWatch, text: str, meters: Option<KubeMeters>, kube: KubeKept },
+    KubeMeters { context: str, resource: str, kube: KubeKept },
+    KubeReads { list: KubeWatch, note: str, why: Option<(i64, str)>, server: Option<str>, kube: KubeKept },
+    /// The kubeconfig, if it's not as it was `seen`.
+    Kubeconfig { seen: str, kube: KubeKept },
+}
+pub enum Got {
+    Said { answer: Answered },
+    Opens { ask: TermAsk },
+    File { answer: Answered, chat: str, linked: Linked },
+    Git { answer: Answered, caches: GitCaches },
+    Databases { answer: Answered, dbs: DbKept, kube: KubeKept },
+    Folder { cwd: Option<str>, folder: str, wait: bool, why: str },
+    Names { folder: str, names: FolderNames, kube: KubeKept, dbs: DbKept },
+    DbNames { kube: KubeKept, dbs: DbKept },
+    Repos { folder: str, repos: Vec<str>, lists: Vec<RepoList> },
+    Repo { list: RepoList, pause: GhPause },
+    Docker { answer: Answered, docker: DockerKept },
+    DockerLog { argv: Vec<str>, why: str, docker: DockerKept },
+    Kube { answer: Answered, kube: KubeKept },
+    KubeHome { asked: KubeHomeAsked, kube: KubeKept },
+    KubeHomeRead { read: KubeHomeRead, kube: KubeKept },
+    KubeFollowed { found: KubeFollowed, kube: KubeKept },
+    KubeOver { gone: bool, kube: KubeKept },
+    KubeRowsOf { list: KubeWatch, line: str, kube: KubeKept },
+    KubeMeters { meters: KubeMeters, kube: KubeKept },
+    KubeReads { list: KubeWatch, line: str, note: str, gone: bool, kube: KubeKept },
+    Kubeconfig { found: KubeconfigSeen, kube: KubeKept },
+}
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Here } {}
+
+fn reply_tag(who: daemon.Who) -> str { "reply ${who.conn} ${who.req}" }
+
+/// Who a job's for.
+fn asker(tag: str) -> daemon.Who {
+    let p = daemon.words_of(tag)
+    if p.len() < 3 { return daemon.Who {} }
+    daemon.Who { conn: int_of(p[1]).to_u64(), req: p[2].clone() }
+}
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    match m.op {
+        "list_dir" => list_asked(mut h, who, m)
+        "read_file" => read_file(mut h, who, m)
+        "git" => git_asked(mut h, who, m)
+        "signal_names" => { let _ = h.job(reply_tag(who), .Machine { work: .Signal { line: m.line.clone(), places: places_for(h), git: GitKept { exe: h.machine.git.exe.clone() } } }) }
+        "catalogue" => catalogue_asked(mut h, who, m)
+        "databases" => { let _ = h.job(reply_tag(who), .Machine { work: .Databases { line: m.line.clone(), dbs: h.machine.dbs.clone(), kube: h.machine.kube.clone() } }) }
+        "docker" => { let _ = h.job(reply_tag(who), .Machine { work: .Docker { line: m.line.clone(), docker: h.machine.docker.clone() } }) }
+        "docker_follow" => docker_follow_asked(mut h, who, m)
+        "kube" => {
+            let home = daemon.text_at(m.at(), "what") == "summary"
+            let _ = h.job(reply_tag(who), .Machine { work: if home { .KubeHome { line: m.line.clone(), kube: h.machine.kube.clone() } } else { .Kube { line: m.line.clone(), kube: h.machine.kube.clone() } } })
+        }
+        "kube_follow" => kube_follow_asked(mut h, who, m)
+        "terminal" => terminal_asked(mut h, who, m)
+        "terminals" => terminals_asked(mut h, who)
+        "terminal_in" | "terminal_resize" | "terminal_close" => on_mine(mut h, who, m)
+        _ => h.no_op(who, m.op)
+    }
+}
+
+/// Any folder's entries: a new session's folder is picked by browsing.
+fn list_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    if !daemon.expand(daemon.text_at(m.at(), "path")).starts_with("/") { h.fail(who, words.host_errors.not_absolute()); return }
+    let _ = h.job(reply_tag(who), .Machine { work: .Dir { line: m.line.clone() } })
+}
+
+/// A piece of a file: in the folder of a chat here, or one the chat asked of links; any, for whoever reads this host from
+/// elsewhere.
+pub fn read_file(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let ask = file_ask(h, who, m)
+    let linked = h.machine.linked.remove(ask.chat) ?? Linked {}
+    let _ = h.job(reply_tag(who), .Machine { work: .File { ask, linked } })
+}
+
+fn git_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let chat = daemon.text_at(m.at(), "session")
+    let ask = GitAsk { line: m.line.clone(), places: places_for(h), transcript: if chat != "" { daemon.chats.transcript_of(h, chat) } else { "" }, finder: if chat != "" { daemon.chats.looked_for(h, chat) } else { .None } }
+    let read = h.machine.reads.remove(ask.transcript) ?? ChatRead {}
+    let caches = GitCaches { git: std.mem.replace(mut h.machine.git, GitKept {}), gh: h.machine.gh.clone(), chat: read }
+    let _ = h.job(reply_tag(who), .Machine { work: .Git { ask, caches } })
+}
+
+fn answer(mut h: daemon.Host, who: daemon.Who, a: Answered) {
+    match a {
+        .Line { json } => h.reply_line(who, json)
+        .Failed { why } => h.fail(who, why)
+    }
+}
+
+/// What a job read of the clusters and databases, kept. A kubeconfig that says something else: the servers in its local
+/// clusters are looked for again.
+fn keep_read(mut h: daemon.Host, move kube: KubeKept, move dbs: DbKept) {
+    h.machine.dbs.merge(dbs)
+    keep_kube(mut h, kube)
+}
+
+fn keep_kube(mut h: daemon.Host, move kube: KubeKept) {
+    let changed = h.machine.kube.stamp != "" && kube.stamp != "" && kube.stamp != h.machine.kube.stamp
+    h.machine.kube.merge(kube)
+    if changed { h.machine.dbs.servers_at = 0.0; h.machine.dbs.databases = Map.new<str, (f64, Vec<str>)>() }
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    let of = after_word(tag)
+    if tag.starts_with("terminal ") { terminal_heard(mut h, of, move ev); return }
+    if tag.starts_with("follow ") { follow_heard(mut h, int_of(of).to_u64(), move ev); return }
+    if tag.starts_with("kube ") { kube_heard(mut h, int_of(of).to_u64(), move ev) }
+}
+
+/// A tag's part after its first word.
+fn after_word(tag: str) -> str { let i = byte_from(tag, 0, ' '); if i < tag.len { tag[i + 1..tag.len].clone() } else { "" } }
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    let n = int_of(after_word(tag)).to_u64()
+    match move got {
+        .Job { got } => match move got {
+            .Said { answer: a } => answer(mut h, asker(tag), a)
+            .Opens { ask } => term_opens(mut h, move ask)
+            .File { answer: a, chat, linked } => {
+                if chat != "" { h.machine.linked.insert(chat, linked) }
+                answer(mut h, asker(tag), a)
+            }
+            .Git { answer: a, caches } => {
+                let c = caches
+                if c.chat.path != "" { h.machine.reads.insert(c.chat.path.clone(), c.chat.clone()) }
+                h.machine.gh.merge(c.gh.clone())
+                h.machine.git.merge(c.git.clone())
+                answer(mut h, asker(tag), a)
+            }
+            .Databases { answer: a, dbs, kube } => { keep_read(mut h, kube, dbs); answer(mut h, asker(tag), a) }
+            .Folder { cwd, folder, wait, why } => if why != "" { catalogue_refused(mut h, asker(tag), cwd, why) } else { catalogue_of(mut h, asker(tag), cwd ?? "", folder, wait) }
+            .Names { folder, names, kube, dbs } => { keep_read(mut h, kube, dbs); names_read(mut h, folder, names) }
+            .DbNames { kube, dbs } => { keep_read(mut h, kube, dbs); tables_named(mut h) }
+            .Repos { folder, repos, lists } => repos_found(mut h, folder, repos, lists)
+            .Repo { list, pause } => repo_read(mut h, list, pause)
+            .Docker { answer: a, docker } => { h.machine.docker.merge(docker); answer(mut h, asker(tag), a) }
+            .DockerLog { argv, why, docker } => { h.machine.docker.merge(docker); follow_ready(mut h, n, argv, why) }
+            .Kube { answer: a, kube } => { keep_kube(mut h, kube); answer(mut h, asker(tag), a) }
+            .KubeHome { asked, kube } => { keep_kube(mut h, kube); home_found(mut h, asker(tag), asked) }
+            .KubeHomeRead { read, kube } => { keep_kube(mut h, kube); home_read(mut h, n, read) }
+            .KubeFollowed { found, kube } => { keep_kube(mut h, kube); kube_follow_ready(mut h, n, found) }
+            .KubeOver { gone: left, kube } => { keep_kube(mut h, kube); kube_over(mut h, n, left) }
+            .KubeRowsOf { list, line, kube } => { keep_kube(mut h, kube); rows_made(mut h, n, list, line) }
+            .KubeMeters { meters, kube } => { keep_kube(mut h, kube); meters_read(mut h, n, meters) }
+            .KubeReads { list, line, note, gone: left, kube } => { keep_kube(mut h, kube); instead_read(mut h, n, list, line, note, left) }
+            .Kubeconfig { found, kube } => { keep_kube(mut h, kube); if tag.starts_with("contexts ") { contexts_first(mut h, n, found.line) } else { kubeconfig_seen(mut h, found) } }
+        }
+        _ => {}
+    }
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    let of = after_word(tag)
+    if tag.starts_with("clears ") { terminal_flush(mut h, of) }
+    if tag.starts_with("hup") { terminal_hup(mut h, of) }
+    if tag.starts_with("left ") { terminal_over(mut h, of) }
+    if tag.starts_with("waits ") { answer_waiters(mut h, of, true) }
+    if tag.starts_with("says ") { follow_says(mut h, int_of(of).to_u64()) }
+    if tag.starts_with("ksays ") { kube_says(mut h, int_of(of).to_u64()) }
+    if tag.starts_with("watch ") { watch_on(mut h, int_of(of).to_u64()) }
+    if tag.starts_with("again ") { kube_again(mut h, int_of(of).to_u64()) }
+    if tag.starts_with("relist ") { read_instead(mut h, int_of(of).to_u64()) }
+    if tag == "homes" { look_at_homes(mut h) }
+    if tag == "kubeconfig" { look_at_kubeconfig(mut h) }
+    if tag.starts_with("kill ") { h.kill(int_of(of).to_u64()) }
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .Dir { line } => .Said { answer: .Line { json: list_dir(line) } }
+        .Opens { ask } => .Opens { ask: term_found(move ask) }
+        .File { ask, linked } => {
+            let kept = linked
+            let said = read_piece(ask, mut kept)
+            .File { answer: .Line { json: said }, chat: ask.chat.clone(), linked: kept }
+        }
+        .Git { ask, caches } => {
+            let kept = caches
+            let said = git_answer(ask, mut kept)
+            .Git { answer: said, caches: kept }
+        }
+        .Signal { line, places, git: kept } => { let g = kept; .Said { answer: signal_names(line, places, mut g) } }
+        .Databases { line, dbs, kube } => {
+            let d = dbs
+            let k = kube
+            let json = databases_answer(line, mut d, mut k)
+            .Databases { answer: .Line { json }, dbs: d, kube: k }
+        }
+        .Folder { cwd, wait, places } => { let (folder, why) = catalogued_folder(cwd ?? "", places); .Folder { cwd, folder, wait, why } }
+        .Names { folder, git: kept, kube, dbs } => {
+            let g = kept
+            let k = kube
+            let d = dbs
+            let names = read_names(folder, mut g, mut k, d)
+            .Names { folder, names, kube: k, dbs: d }
+        }
+        .DbNames { kube, dbs } => { let k = kube; let d = dbs; let _ = db_names(mut d, mut k); .DbNames { kube: k, dbs: d } }
+        .Repos { folder, known, git: kept } => {
+            let g = kept
+            let repos = if gh_path() is .Some(_) { repos_in(mut g, folder) } else { [] }
+            .Repos { folder, repos: repos.clone(), lists: [RepoList.load(r) for r in repos if !known.contains(r)] }
+        }
+        .Repo { list, pause } => { let l = list; let p = pause; l.read(mut p); .Repo { list: l, pause: p } }
+        .Docker { line, docker } => { let k = docker; let json = docker_answer(line, mut k); .Docker { answer: .Line { json }, docker: k } }
+        .DockerLog { line, docker } => {
+            let k = docker
+            match docker_followed(line, mut k) { .Ok(argv) => .DockerLog { argv, why: "", docker: k }, .Err(why) => .DockerLog { argv: [], why, docker: k } }
+        }
+        .Kube { line, kube } => { let k = kube; let said = kube_answer(line, mut k); .Kube { answer: said, kube: k } }
+        .KubeHome { line, kube } => { let k = kube; let asked = kube_home_asked(line, mut k); .KubeHome { asked, kube: k } }
+        .KubeHomeRead { context, kube } => { let k = kube; let read = kube_home_read(context, mut k); .KubeHomeRead { read, kube: k } }
+        .KubeHomeSay { said } => .Said { answer: .Line { json: kube_home_said(said) } }
+        .KubeFollowed { line, kube } => { let k = kube; let found = kube_followed(line, mut k); .KubeFollowed { found, kube: k } }
+        .KubeOver { context, server, kube } => { let k = kube; let left = kube_removed(mut k, context, server); .KubeOver { gone: left, kube: k } }
+        .KubeRowsOf { list, text, meters, kube } => {
+            let k = kube
+            let l = list
+            let line = watched_rows(mut l, text, meters, mut k)
+            .KubeRowsOf { list: l, line, kube: k }
+        }
+        .KubeMeters { context, resource, kube } => { let k = kube; let meters = kube_meters(mut k, context, resource); .KubeMeters { meters, kube: k } }
+        .KubeReads { list, note, why, server, kube } => {
+            let k = kube
+            let l = list
+            let (line, said, left) = list_read(mut l, note, why, server, mut k)
+            .KubeReads { list: l, line, note: said, gone: left, kube: k }
+        }
+        .Kubeconfig { seen, kube } => { let k = kube; let found = kubeconfig_look(seen, mut k); .Kubeconfig { found, kube: k } }
+    }
+}
+
+/// Where a job looks for programs: as the host does.
+fn job_place() -> daemon.deps.Where needs { std.sys.Env } {
+    let vars = Map.new<str, str>()
+    for e in std.sys.Env.vars_bytes() { vars.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
+    daemon.deps.Where { vars, home: daemon.home() }
+}
+
+/// The wire's Dep (JSON) of a program that isn't here, "" for one that is.
+fn missing_dep(key: str) -> str needs { daemon.Away } { daemon.deps.missing(job_place(), key) }
+
+/// What a feature can't do without it, in a line; "" with it here.
+fn missing_said(key: str, feature: str) -> str needs { daemon.Away } {
+    let asked = daemon.deps.Asked {}
+    let found = daemon.deps.info(mut asked, job_place(), key)
+    if found.present { "" } else { found.say(feature) }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) { h.machine.opening.retain(|o| o.conn != conn); leave_terminal(mut h, conn); leave_follows(mut h, conn); leave_kube_follows(mut h, conn) }
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {}
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [] }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { terminals_running(h, true) }
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { h.machine.terminals.any(|t: Terminal| -> bool { t.status is .None }) }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    for t in h.machine.terminals.clone() { if t.status is .None { h.signal(t.stream, SIGHUP) } }
+    for f in h.machine.follows.clone() { if f.stream != 0 { h.term(f.stream) } }
+    for f in h.machine.kube_follows.clone() { if f.stream != 0 { h.term(f.stream) } }
+}

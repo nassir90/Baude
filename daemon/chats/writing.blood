@@ -1,0 +1,54 @@
+/// Untyped: Claude's own events, read and said again as its program writes them.
+/// The message a chat's agent is writing, as far as it's come: nobody's transcript has it yet, so who attaches in the middle of it is told it
+/// again from its beginning, in the events they'd have heard. (Rust's host says only what comes after.)
+namespace daemon.chats
+
+/// A block of it: its kind ("text", "thinking", or a call's whole block as it began), and its words, none once it's been said whole.
+pub struct Written { pub kind: str, pub began: str = "", pub text: str = "", pub whole: bool = false }
+
+/// A line of its agent's own, taken into it.
+pub fn Chat.note_writing(mut c: Chat, s: Said) {
+    if s.parent() is .Some(_) { return }
+    if s.kind == "result" { c.writes.clear(); return }
+    if s.kind == "assistant" {
+        // (whole in its transcript from now on: only its place is kept, as those after it are counted by it)
+        for p in mut c.writes { p.whole = true; p.text = "" }
+        return
+    }
+    if s.kind != "stream_event" { return }
+    let .Some(e) = s.object("event") else { return }
+    match daemon.text_at(e, "type") {
+        "message_start" | "message_stop" => c.writes.clear()
+        "content_block_start" => {
+            let .Some(b) = daemon.node_at(e, "content_block") else { return }
+            let kind = daemon.text_at(b, "type")
+            let words = kind is "text" | "thinking"
+            c.writes.push(Written { kind: kind.clone(), began: if words { "" } else { daemon.raw_at(e, "content_block") }, text: if words { daemon.text_at(b, kind) } else { "" } })
+        }
+        "content_block_delta" => {
+            let .Some(d) = daemon.node_at(e, "delta") else { return }
+            let words = "${daemon.text_at(d, "text")}${daemon.text_at(d, "thinking")}"
+            if words == "" { return }
+            // (one that streams with no word of where a block began)
+            if c.writes.is_empty() { c.writes.push(Written { kind: "text" }) }
+            let n = c.writes.len()
+            if !c.writes[n - 1].whole { c.writes[n - 1].text.push(words) }
+        }
+        _ => {}
+    }
+}
+
+/// It said again, for one who's just attached: messages as its agent's own, none where nothing of it is unsaid.
+pub fn Chat.writing_so_far(c: Chat) -> Vec<str> {
+    if !c.busy || !c.writes.any(|p| p.text != "") { return [] }
+    let out: Vec<str> = [event("{\"type\":\"message_start\"}")]
+    for i in 0..c.writes.len() {
+        let p = c.writes[i]
+        let block = if p.began != "" { p.began.clone() } else { "{\"type\":${daemon.quoted(p.kind)},${daemon.quoted(p.kind)}:\"\"}" }
+        out.push(event("{\"type\":\"content_block_start\",\"index\":$i,\"content_block\":$block}"))
+        if p.text != "" { out.push(event("{\"type\":\"content_block_delta\",\"index\":$i,\"delta\":{\"type\":\"${p.kind}_delta\",${daemon.quoted(p.kind)}:${daemon.quoted(p.text)}}}")) }
+    }
+    move out
+}
+
+fn event(e: str) -> str { "{\"type\":\"stream_event\",\"event\":$e}" }

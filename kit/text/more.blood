@@ -1,0 +1,259 @@
+/// A reply that's still coming: what more on its end costs doesn't go up with how long it already is.
+///
+/// Reading goes on from where nothing written later can change what's before: the last block, the last item of a list, the last
+/// row of a table, the last line of code. A paragraph is read whole each time, for a mark in it may close one far back.
+namespace kit.text
+
+/// Source read and letters measured, in bytes.
+@derive(Copy)
+pub struct Did { pub read: u64 = 0, pub letters: u64 = 0 }
+
+@derive(Copy, Eq)
+enum Inside { None, Code, Table }
+
+/// Where reading goes on from.
+@derive(Copy)
+struct Tail {
+    /// In the source, the blocks and the links.
+    at: u64 = 0
+    block: u64 = 0
+    link: u64 = 0
+    /// The number of the item that starts there.
+    number: Option<u64> = .None
+    /// The space under the block before it, when what comes says nothing else.
+    gap: f32 = 0.0
+    /// That block goes on: what's before `at` of it stays. It starts at `from`, its lines after ``` or a table's head at `body`.
+    inside: Inside = .None
+    from: u64 = 0
+    body: u64 = 0
+    /// The links before it.
+    first: u64 = 0
+    /// A table's cells that stay.
+    kept: u64 = 0
+}
+
+/// What the rows of a table before its last ask of its columns.
+struct Known { cells: u64 = 0, whole: bool = false, least: Vec<f32> = [], want: Vec<f32> = [], grow: Vec<f32> = [] }
+
+/// The start of the line `at` is on.
+fn line_from(s: [u8], at: u64) -> u64 { let i = at; while i > 0 && s[i - 1] != 10 { i -= 1 }; i }
+
+fn empty(s: [u8], from: u64, to: u64) -> bool { for i in from..to { if s[i] != 32 && s[i] != 9 && s[i] != 13 { return false } }; true }
+
+/// The line before the one at `at` has nothing on it, or there's none.
+fn apart(s: [u8], at: u64) -> bool { at == 0 || empty(s, line_from(s, at - 1), at - 1) }
+
+/// How long a fence a line starts with, 0 for none.
+fn fence(s: [u8], at: u64) -> u64 {
+    if at >= s.len || s[at] != 96 && s[at] != 126 { return 0 }
+    let n = at
+    while n < s.len && s[n] == s[at] { n += 1 }
+    if n - at >= 3 { n - at } else { 0 }
+}
+
+/// Whether a line closes code that `opened`, at the fence it opened with.
+fn closes(s: [u8], from: u64, to: u64, opened: u64) -> bool {
+    let i = from
+    while i < to && i < from + 3 && s[i] == 32 { i += 1 }
+    if i >= to || s[i] != s[opened] { return false }
+    let n = fence(s, i)
+    n >= fence(s, opened) && empty(s, i + n, to)
+}
+
+/// Code's lines from `t.at` on. Where its text ends, where its last line starts, and past the line that closes it once that's
+/// whole.
+fn lines_of(s: [u8], t: Tail) -> (u64, u64, Option<u64>) {
+    let at = t.at
+    loop {
+        let end = std.bytes.find_byte(s, at, s.len, 10)
+        if closes(s, at, end, t.from) { return (at, at, if end < s.len { .Some(end + 1) } else { .None }) }
+        if end >= s.len { return (s.len, at, .None) }
+        at = end + 1
+    }
+}
+
+/// More of the code it ends in. False when there's more than that to read, from where the tail is now.
+fn read_code(mut p: Prose, ink: ui.Color, l: look.Look) -> bool {
+    let t = p.tail
+    let bytes: [u8] = p.src
+    for i in t.at..bytes.len { if bytes[i] == 13 || bytes[i] == 0 { p.tail = Tail { at: t.from, block: t.block, link: t.first, gap: t.gap }; return false } }
+    let (end, last, after) = lines_of(bytes, t)
+    let n = bytes.len
+    p.did.read += n - t.at
+    if end > t.body && bytes[end - 1] == 10 { end -= 1 }
+    let src = std.mem.replace(mut p.src, "")
+    grow(mut p.blocks[t.block], src, t.body, end - t.body)
+    p.src = move src
+    colour(mut p.blocks[t.block], ink, l)
+    p.blocks[t.block].to = if after is .Some(a) { a - 1 } else if n > t.body && last == n { n - 1 } else { n }
+    if after is .Some(a) { p.tail = Tail { at: a, block: t.block + 1, link: p.links.len(), gap: p.blocks[t.block].gap }; return a == n }
+    p.tail.at = last
+    true
+}
+
+/// What the last thing outside any list or quote is.
+@derive(Copy, Eq)
+enum Last { None, Plain, Item, Code, Table, Other }
+
+/// The last thing that nothing written later can make part of the one before it.
+struct End {
+    next: Tail
+    last: Last = .None
+    /// The links before one that may yet turn out to be.
+    unsure: Option<u64> = .None
+}
+
+/// How much is read again before what's new: a table's head.
+fn Tail.lead(t: Tail) -> u64 { if t.inside is .Table { t.body - t.from } else { 0 } }
+
+fn Reader.hear(mut r: Reader, mut x: End, bytes: [u8], t: Tail, batch: md.Batch, mut ins: md.Inlines, names: Names, l: look.Look) {
+    let lead = t.lead()
+    let base = t.at - lead
+    for i in 0..batch.events.len {
+        let e = batch.events[i]
+        let mid = r.holds.len() == 1 && r.holds[0].list && r.bars.len() == 0 && e is .Item { position: .Next, .. }
+        let sure = false
+        if r.holds.len() == 0 || mid {
+            let from = batch.sources[i].start
+            let again = from < lead
+            from = line_from(bytes, if again { t.from + from } else { base + from })
+            // Only a line that's whole says what it starts, unless it stands apart: `#` may be `#tag`, more of the words before.
+            sure = again || apart(bytes, from) || std.bytes.find_byte(bytes, from, bytes.len, 10) < bytes.len
+            if sure {
+                x.next = Tail { at: from, block: t.block + r.out.len(), link: if again { t.first } else { r.links.len() }, gap: if r.out.len() > 0 { r.out[r.out.len() - 1].gap } else { r.before ?? t.gap } }
+                x.last = match e { .Item { .. } => .Item, .Code { .. } => .Code, .Table { .. } => .Table, .Para { .. } => .Plain, .Heading { .. } => .Plain, .Rule => .Plain, _ => .Other }
+                x.unsure = .None
+            } else if x.unsure is .None { x.unsure = .Some(r.links.len()) }
+        }
+        r.event(e, batch, batch.sources[i], base, mut ins, names, l)
+        if sure { if e is .Item { kind: .Ordered { start }, .. } { x.next.number = .Some(start + r.ahead - std.num.min<u64>(r.behind, start + r.ahead)) } }
+    }
+}
+
+fn read(mut p: Prose, l: look.Look, paper: Paper, ink: ui.Color, names: Names) {
+    if p.tail.inside is .Code && read_code(mut p, ink, l) { return }
+    let t = p.tail
+    let old = t.block
+    // A table's head again, so that its next rows are rows.
+    let lead = t.lead()
+    p.links.truncate(t.link)
+    let r = Reader {
+        size: paper.size, em: paper.size * l.text / EM, ink, quiet: look.mix(paper.ground(l), ink, 0.85), accent: l.c.accent_color, shade: shade(l, paper), holds: [], bars: [], lists: 0, mark: "", mark_x: 0.0, task: 0, due: false,
+        from: 0, links: std.mem.replace(mut p.links, []), number: t.number, out: []
+    }
+    let e = End { next: Tail { at: t.at, block: old, link: t.link, number: t.number, gap: t.gap } }
+    let bytes: [u8] = p.src
+    p.did.read += bytes.len - t.at + lead
+    let stream = md.EventStream.new(.Gfm)
+    if lead > 0 { stream.feed(bytes[t.from..t.body], |batch, mut ins| { r.hear(mut e, bytes, t, batch, mut ins, names, l) }) }
+    stream.feed(bytes[t.at..bytes.len], |batch, mut ins| { r.hear(mut e, bytes, t, batch, mut ins, names, l) })
+    stream.finish(|batch, mut ins| { r.hear(mut e, bytes, t, batch, mut ins, names, l) })
+    let fresh = std.mem.replace(mut r.out, [])
+    p.links = std.mem.replace(mut r.links, [])
+    if lead > 0 {
+        let cols = p.blocks[old].cols.len()
+        if fresh.len() == 0 || !(fresh[0].sort is .Table) || fresh[0].cols.len() != cols {
+            // (it was no table's row after all: from its head again)
+            p.tail = Tail { at: t.from, block: old, link: t.first, gap: t.gap }
+            read(mut p, l, paper, ink, names)
+            return
+        }
+    }
+    if paper.reply {
+        for f in mut fresh { for w in mut f.flows { for u in mut w.rich.runs { if u.style.atom == 0.0 { u.style.face = look.reply_face(u.style.face) } } } }
+    }
+    let n = fresh.len()
+    let k: u64 = 0
+    for f in move fresh {
+        let at = old + k
+        k += 1
+        if k == 1 && lead > 0 { more_rows(mut p.blocks[at], move f, t.kept); continue }
+        if f.sort is .Code { f.hue = Hue.of(f.name) }
+        let shaded = if f.bars.len() > 0 { look.mix(paper.ground(l), ink, 0.85) } else { ink }
+        if at < p.blocks.len() {
+            // What was there and is the same keeps its lines, its scrolling and its turned table.
+            let same = p.blocks[at].sort == f.sort && p.blocks[at].flows.len() == f.flows.len()
+            if same {
+                f.turned = p.blocks[at].turned
+                f.over_x = p.blocks[at].over_x
+                f.over_y = p.blocks[at].over_y
+                f.size = p.blocks[at].size
+                f.w = p.blocks[at].w
+                if f.sort is .Code && f.name == p.blocks[at].name { carry(mut f, mut p.blocks[at]) }
+                else { for c in 0..f.flows.len() { keep(mut f.flows[c], mut p.blocks[at].flows[c]) } }
+            }
+            if f.sort is .Code { colour(mut f, shaded, l) }
+            p.blocks[at] = move f
+        } else {
+            if f.sort is .Code { colour(mut f, shaded, l) }
+            p.blocks.push(move f)
+        }
+    }
+    p.blocks.truncate(old + n)
+    if old > 0 { p.blocks[old - 1].gap = r.before ?? t.gap }
+    if !p.live { return }
+    let (next, last, unsure) = (e.next, e.last, e.unsure)
+    p.tail = next
+    // Further in, where the last block can't be another thing any more.
+    let src: [u8] = p.src
+    let line = line_from(src, src.len)
+    let i = next.block
+    if last is .Code {
+        let body = std.bytes.find_byte(src, next.at, src.len, 10) + 1
+        if fence(src, next.at) == 0 || body > src.len { return }
+        for k in next.at..src.len { if src[k] == 13 || src[k] == 0 { return } }
+        let q = Tail { at: body, block: i, link: next.link, inside: .Code, from: next.at, body, first: next.link, gap: next.gap }
+        let (_, at, after) = lines_of(src, q)
+        q.at = at
+        p.tail = if after is .Some(a) { Tail { at: a, block: i + 1, link: p.links.len(), gap: p.blocks[i].gap } } else { q }
+    } else if (last is .Plain | .Table) && line > next.at && apart(src, line) {
+        p.tail = Tail { at: line, block: p.blocks.len(), link: p.links.len(), gap: if p.blocks.len() > 0 { p.blocks[p.blocks.len() - 1].gap } else { 0.0 } }
+    } else if last is .Table && i < p.blocks.len() {
+        let body = std.bytes.find_byte(src, next.at, src.len, 10) + 1
+        if body < src.len { body = std.bytes.find_byte(src, body, src.len, 10) + 1 }
+        if line < body || body > src.len { return }
+        let half = p.blocks[i].to > line
+        let cells = p.blocks[i].flows.len() - (if half { p.blocks[i].cols.len() } else { 0 })
+        p.tail = Tail { at: line, block: i, link: if half { r.row_link } else { unsure ?? p.links.len() }, inside: .Table, from: next.at, body, first: next.link, kept: cells, gap: next.gap }
+    }
+}
+
+/// A table's rows from cell `kept` on, as they're read now: `f` has its head and them.
+fn more_rows(mut b: Block, move f: Block, kept: u64) {
+    let cols = b.cols.len()
+    let half: Vec<Flow> = []
+    let k = kept
+    while k < b.flows.len() { half.push(std.mem.replace(mut b.flows[k], Flow { rich: Rich {} })); k += 1 }
+    b.flows.truncate(kept)
+    let past = b.flows[kept - 1].start + b.flows[kept - 1].rich.text.len + 1
+    let head = f.flows[cols - 1].start + f.flows[cols - 1].rich.text.len + 1
+    b.to = f.to
+    b.gap = f.gap
+    k = 0
+    for c in move f.flows {
+        if k >= cols {
+            c.start = c.start - head + past
+            if k - cols < half.len() { keep(mut c, mut half[k - cols]) }
+            b.flows.push(move c)
+        }
+        k += 1
+    }
+}
+
+/// Lines already laid that what's written now leaves alone.
+fn keep(mut f: Flow, mut was: Flow) {
+    if was.laid.lines.len() == 0 { return }
+    // The looks up to the last one must be the same; the last may have grown.
+    let n = was.rich.runs.len()
+    if n == 0 || f.rich.runs.len() < n || !f.rich.text.starts_with(was.rich.text) { return }
+    for i in 0..n {
+        if f.rich.runs[i].style != was.rich.runs[i].style { return }
+        if i + 1 < n && f.rich.runs[i].to != was.rich.runs[i].to { return }
+    }
+    if f.rich.runs[n - 1].to < was.rich.runs[n - 1].to { return }
+    f.laid = std.mem.replace(mut was.laid, Laid {})
+    f.x = was.x
+    f.y = was.y
+    // What it was laid as: `place` lays from the last line on when there's more now.
+    f.laid.of = was.rich.text.len
+}

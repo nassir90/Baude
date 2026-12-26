@@ -1,0 +1,232 @@
+/// A Bot's tasks, their runs and forms. What they are and what's asked of their host is `client.TasksState`'s, one for each place
+/// they're shown in; `draw.blood` has the list and a task's page, `log.blood` a run's, `forms.blood` the dialogs.
+namespace views.tasks
+
+pub enum Msg {
+    /// A task's page, a run's, and back from either.
+    Task(str)
+    Run(str)
+    Back
+    Start(str)
+    Stop
+    /// Its triggers paused or not; its two notify switches (`true`: on a graceful exit).
+    Pause(str)
+    Notify(bool)
+    Unhook(str)
+    Finished
+    Output
+    Wrap
+    /// The chat a run was asked for in, or one it started.
+    Chat(str)
+    Form(client.TaskDialogKind)
+    Bind(str)
+    /// Something done in a run's log.
+    Read(kit.page.Act)
+    /// Something done in a dialog.
+    In(Put)
+    /// Time to look again.
+    Tick
+}
+
+/// What the app keeps once.
+pub struct State { pub none: bool = false }
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    pub t: client.TasksState = client.TasksState {}
+    /// Its Bot's agent is at work: when it's done the page is read again.
+    works: bool = false
+    /// It's in sight.
+    here: bool = false
+    log: Log = Log {}
+    boxes: Vec<Box> = []
+    /// The time by the last thing typed or the last blink, ns.
+    clock: u64 = 0
+}
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Tasks(move m)) }
+
+fn seconds(s: views.Model) -> f64 { s.app.now.to_f64() / 1000.0 }
+
+/// The Bot whose tasks its page shows there, its name, and whether it's at work: the open chat, or the one it's under.
+fn bot_of(s: views.Model, at: views.At) -> Option<(client.Item, str, bool)> {
+    let p = s.here(at)
+    if p.id == "" { return .None }
+    let h = s.app.host_at(p.host)?
+    let i = s.app.hosts[h].sessions.find_index(|x| x.id == p.id)?
+    let b = client.memory_of(s.app.hosts, client.Item { host: p.host.clone(), id: p.id.clone() }, s.app.hosts[h].sessions[i])?
+    let on = s.app.host_at(b.host)?
+    let .Some(k) = s.app.hosts[on].sessions.find_index(|x| x.id == b.id) else { return .Some((b, "", false)) }
+    let name = if s.app.hosts[on].sessions[k].bot is .Some(x) { x.name.clone() } else { "" }
+    .Some((b, name, s.app.hosts[on].sessions[k].state is .Working))
+}
+
+/// Whether the open chat has a Tasks page: it's a Bot's, or under one.
+pub fn has(s: views.Model, at: views.At) -> bool { bot_of(s, at) is .Some(_) }
+
+/// Sends what the page wants sent, says what it wants said, and wakes when it's next due.
+fn go(mut s: views.Model, at: views.At, move did: client.Did) {
+    for r in did.ask { let _ = s.app.ask(r.host, .Tasks, at.tag("t ${r.tag}"), r.body.clone()) }
+    for t in did.tell { s.toast(at, t, "", .None, 4000, "tasks") }
+    let i = s.seat(at)
+    if s.seats[i].tasks.here {
+        if s.seats[i].tasks.t.wake(seconds(s)) is .Some(t) { s.later(at, (std.num.max<f64>(t - seconds(s), 0.0) * 1000.0).to_u64() + 1, .Tasks(.Tick), "tasks.${at.window}.${at.pane}") }
+    }
+    s.touch(.Tasks)
+}
+
+/// The page's Bot taken up as the chat changes, and read again as a turn of its ends. True: something's another.
+fn now(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    let t = seconds(s)
+    let found = bot_of(s, at)
+    let was: Option<client.Item> = if s.seats[i].tasks.t.page is .Some(p) { .Some(p.bot.clone()) } else { .None }
+    let (bot, name, works): (Option<client.Item>, str, bool) = match found { .Some(f) => (.Some(f.0), f.1, f.2), .None => (.None, "", false) }
+    let changed = false
+    if bot != was {
+        let did = s.seats[i].tasks.t.show(s.app.hosts, bot, name, t)
+        s.seats[i].tasks.works = works
+        go(mut s, at, move did)
+        changed = true
+    } else if s.seats[i].tasks.works != works {
+        s.seats[i].tasks.works = works
+        if !works { let did = s.seats[i].tasks.t.refresh(s.app.hosts, t); go(mut s, at, move did) }
+    }
+    log_now(mut s, i)
+    changed
+}
+
+fn task_named(s: views.Model, i: u64, id: str) -> Option<wire.Task> {
+    let .Some(p) = s.seats[i].tasks.t.page else { return .None }
+    if p.task is .Some(t) { if t.id == id || id == "" { return .Some(t.clone()) } }
+    if p.tasks.find_index(|t| t.id == id) is .Some(k) { .Some(p.tasks[k].clone()) } else { .None }
+}
+
+fn run_named(s: views.Model, i: u64, id: str) -> Option<wire.TaskRun> {
+    let .Some(p) = s.seats[i].tasks.t.page else { return .None }
+    for r in p.runs { if r.id == id { return .Some(r.clone()) } }
+    for r in p.going { if r.id == id { return .Some(r.clone()) } }
+    for r in p.over { if r.run.id == id { return .Some(r.run.clone()) } }
+    .None
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let t = seconds(s)
+    let did = client.Did.none()
+    // (what's greyed says why, and does nothing)
+    let no = match m { .Start(_) | .Pause(_) | .Notify(_) | .Unhook(_) | .Bind(_) => barred(s, at), .Form(.Delete) | .Stop => kept_back(s, at), .Form(_) => barred(s, at), _ => "" }
+    if no != "" { return }
+    match move m {
+        .Tick => did = s.seats[i].tasks.t.tick(s.app.hosts, t)
+        .Task(id) => did = s.seats[i].tasks.t.open_task(s.app.hosts, id)
+        .Run(id) => { if run_named(s, i, id) is .Some(r) { did = s.seats[i].tasks.t.open_run(s.app.hosts, r, t) } }
+        .Back => did = s.seats[i].tasks.t.back(s.app.hosts, t)
+        .Start(id) => {
+            if task_named(s, i, id) is .Some(x) { did = s.seats[i].tasks.t.start(s.app.hosts, x) }
+            form_opened(mut s, at)
+        }
+        .Stop => { if s.seats[i].tasks.t.page is .Some(p) { if p.run is .Some(r) { let of = r.clone(); did = s.seats[i].tasks.t.stop(s.app.hosts, of) } } }
+        .Pause(id) => { if task_named(s, i, id) is .Some(x) { did = s.seats[i].tasks.t.pause(s.app.hosts, x, !(x.paused ?? false)) } }
+        .Notify(end) => {
+            if task_named(s, i, "") is .Some(x) {
+                did = if end { s.seats[i].tasks.t.notify_exit(s.app.hosts, x, !(x.notify_exit ?? false)) } else { s.seats[i].tasks.t.notify_failure(s.app.hosts, x, !(x.notify_failure ?? true)) }
+            }
+        }
+        .Unhook(id) => { if task_named(s, i, "") is .Some(x) { did = s.seats[i].tasks.t.remove_trigger(s.app.hosts, x, id) } }
+        .Finished => s.seats[i].tasks.t.fold()
+        .Output => { s.seats[i].tasks.t.output_toggle(); s.seats[i].tasks.log.page.follows = false }
+        .Wrap => { let on = !s.app.prefs.flag(.TaskLogWrap); s.app.prefs.set_flag(.TaskLogWrap, on); s.app.keep_prefs() }
+        .Chat(id) => { if s.seats[i].tasks.t.page is .Some(p) { let host = p.bot.host.clone(); s.show(at, views.Page.chat(host, id)) } }
+        .Form(kind) => { if task_named(s, i, "") is .Some(x) { s.seats[i].tasks.t.open_dialog(kind, x); form_opened(mut s, at) } }
+        .Bind(name) => {
+            if task_named(s, i, "") is .Some(x) {
+                if x.variables.find_index(|v| v.name == name) is .Some(k) { did = s.seats[i].tasks.t.open_bind(s.app.hosts, x, x.variables[k]); form_opened(mut s, at) }
+            }
+        }
+        .Read(act) => read(mut s, at, act, mut cmds)
+        .In(p) => did = put(mut s, at, move p, mut cmds)
+    }
+    go(mut s, at, move did)
+    form_now(mut s, at)
+    log_now(mut s, i)
+}
+
+/// What this area asked for with `s.app.ask(…, .Tasks, tag, …)` or `s.app.call(.Tasks, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    let (at, what) = views.asked(r.tag)
+    if !s.seated(at) { return }
+    if what.starts_with("paste ") { pasted(mut s, at, what[6..what.len], r); return }
+    if !what.starts_with("t ") { return }
+    let i = s.seat(at)
+    let mine = client.Reply { tag: what[2..what.len].clone(), ..r.clone() }
+    let did = s.seats[i].tasks.t.replied(s.app.hosts, mine, seconds(s))
+    go(mut s, at, move did)
+    form_now(mut s, at)
+    log_now(mut s, i)
+}
+
+/// Something a host said that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.op != "sessions" { return }
+    for i in 0..s.seats.len() {
+        if s.seats[i].tasks.t.page is .None { continue }
+        let at = s.seats[i].at
+        let did = s.seats[i].tasks.t.listed(s.app.hosts, h.host, seconds(s))
+        if did.ask.len() > 0 || did.tell.len() > 0 { go(mut s, at, move did) }
+    }
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    if !s.seated(o.at) { return }
+    let i = s.seat(o.at)
+    s.seats[i].tasks.t.close_dialog()
+    s.seats[i].tasks.boxes.clear()
+}
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = page.id.len
+    let i = s.seat(at)
+    s.seats[i].tasks.here = here
+    if !here || now(mut s, at) { return }
+    // (back in sight: what's known is there, and read again)
+    let did = s.seats[i].tasks.t.refresh(s.app.hosts, seconds(s))
+    go(mut s, at, move did)
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = page.id.len
+    if !(p is .Back) { return false }
+    let i = s.seat(at)
+    let .Some(x) = s.seats[i].tasks.t.page else { return false }
+    if x.at is .List { return false }
+    let did = s.seats[i].tasks.t.back(s.app.hosts, seconds(s))
+    go(mut s, at, move did)
+    log_now(mut s, i)
+    true
+}
+
+/// Its page was laid out, or something moved in it.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (page.id.len, t_ns)
+    let i = s.seat(at)
+    if w.rect_of(views.place(at, .Tasks).child("run").child("log")) is .Some(r) { s.seats[i].tasks.log.w = r.w; s.seats[i].tasks.log.h = r.h; s.seats[i].tasks.log.at = r }
+    let changed = now(mut s, at)
+    if log_fit(mut s, i) { changed = true }
+    if changed { s.touch(.Tasks) }
+    changed
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title { text: words.tasks.title(), icon: .Alarm } }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

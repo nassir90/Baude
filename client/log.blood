@@ -1,0 +1,80 @@
+/// A log that's followed: its newest lines, found in.
+namespace client
+
+/// The newest lines it keeps; the oldest go a tenth at a time.
+pub const LOG_LINES: u64 = 5000
+
+pub struct Log {
+    pub lines: Vec<str> = []
+    /// What came last and isn't ended yet.
+    rest: str = ""
+    /// How many went from the start since it was last asked (`Log.gone`).
+    cut: u64 = 0
+    /// The line the last find went to.
+    pub found: Option<u64> = .None
+    pub rev: u64 = 0
+}
+
+pub fn Log.add(mut g: Log, text: str) {
+    let whole = std.mem.replace(mut g.rest, "")
+    whole.push(text)
+    let from: u64 = 0
+    for i in 0..whole.len {
+        if whole.byte(i) != 10 { continue }
+        g.lines.push(plain(whole[from..i].clone()))
+        from = i + 1
+    }
+    g.rest = whole[from..whole.len].clone()
+    if g.lines.len() > LOG_LINES + LOG_LINES / 10 {
+        let n = g.lines.len() - LOG_LINES
+        g.lines = [g.lines[i].clone() for i in n..g.lines.len()]
+        g.cut += n
+        g.found = if g.found is .Some(f) { if f >= n { .Some(f - n) } else { .None } } else { .None }
+    }
+    g.rev += 1
+}
+
+/// The log ended: what was left unended is its last line.
+pub fn Log.end(mut g: Log) { if g.rest != "" { let t = std.mem.replace(mut g.rest, ""); g.lines.push(plain(t)); g.rev += 1 } }
+
+pub fn Log.clear(mut g: Log) { g.lines = []; g.rest = ""; g.cut = 0; g.found = .None; g.rev += 1 }
+
+pub fn Log.gone(mut g: Log) -> u64 { std.mem.replace(mut g.cut, 0) }
+
+/// The next line with `q` in it after the last found, round to the first.
+pub fn Log.next(mut g: Log, q: str) -> Option<u64> {
+    let want = q.lower()
+    let n = g.lines.len()
+    if want == "" || n == 0 { return .None }
+    let from = if g.found is .Some(f) { f + 1 } else { 0 }
+    for k in 0..n {
+        let i = (from + k) % n
+        if g.lines[i].lower().contains(want) { g.found = .Some(i); g.rev += 1; return .Some(i) }
+    }
+    .None
+}
+
+/// A line without the colours and the return a program puts in it for a terminal, and its tabs as spaces.
+priv fn plain(t: str) -> str {
+    let clean = true
+    for i in 0..t.len { if t.byte(i) < 32 { clean = false; break } }
+    if clean { return t.clone() }
+    let o = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < t.len {
+        let b = t.byte(i)
+        if b >= 32 { i += 1; continue }
+        o.push(t[from..i])
+        i += 1
+        if b == 9 { o.push("        "[0..8 - o.len % 8]) }
+        if b == 27 && i < t.len && t.byte(i) == 91 {
+            i += 1
+            while i < t.len && (t.byte(i) < 64 || t.byte(i) > 126) { i += 1 }
+            if i < t.len { i += 1 }
+        }
+        from = i
+    }
+    o.push(t[from..t.len])
+    o
+}

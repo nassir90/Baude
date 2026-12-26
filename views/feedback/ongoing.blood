@@ -1,0 +1,574 @@
+/// Ongoing Feedback: the feedback and where each stands on the left, the one picked on the right with each round of its fix, and
+/// under it what can be done. Read again while it's in sight, sooner while a round runs. What it holds is client/fixes.blood's.
+namespace views.feedback
+
+/// A page narrower than this shows the list, or the one pressed.
+const SPLIT: f32 = 640.0
+const PIC: f32 = 360.0
+
+/// A round's picture: asked for, its size once it's come, or not to be read.
+struct Pic { key: str, w: i64 = 0, h: i64 = 0, bad: bool = false }
+
+/// Something someone wrote, laid for the width it has.
+struct Wrote { key: str, src: str, w: f32, prose: kit.text.Prose }
+
+fn paper() -> kit.text.Paper { kit.text.Paper { size: kit.TEXT } }
+
+fn all_of(s: views.Model) -> Vec<client.Fix> { s.areas.feedback.fixes.all(s.areas.feedback.unfiled, s.areas.feedback.notes) }
+
+/// Reads the notes Baude saved on this computer, and is told of changes from then on; not any more with `on` false.
+fn ask_notes(mut s: views.Model, on: bool) { s.areas.feedback.follows = on; s.app.call(.Feedback, "saved notes", .Saved, "{\"on\":${on}}") }
+
+fn notes_came(mut s: views.Model, r: client.Reply) {
+    // (a shell that has none, a page's, keeps what there was: nothing)
+    if r.error != "" || !s.areas.feedback.follows { return }
+    s.areas.feedback.notes = client.saved_notes(r.body, s.app.zone)
+    keep_picked(mut s)
+    s.touch(.Feedback)
+}
+
+fn the_one(s: views.Model) -> Option<client.Fix> {
+    for f in all_of(s) { if f.key == s.areas.feedback.picked { return .Some(f.clone()) } }
+    .None
+}
+
+/// What a host without GitHub answered.
+struct Refused { reply: wire.FixesReply, why: str }
+
+/// Where feedback's read: this machine's own host where it has one; else the one GitHub's connected on, or while that isn't known
+/// the first that hasn't been asked.
+fn fixes_host(s: views.Model) -> Option<str> {
+    if s.app.host_at(client.HERE) is .Some(_) { return if s.app.there(client.HERE) { .Some(client.HERE.clone()) } else { .None } }
+    if s.areas.feedback.source != "" && s.app.there(s.areas.feedback.source) { return .Some(s.areas.feedback.source.clone()) }
+    if unasked(s) is .Some(h) { return .Some(h) }
+    for h in s.app.hosts { if h.link is .Joined { return .Some(h.key.clone()) } }
+    .None
+}
+
+/// A host that's there and hasn't been asked, while none is known to have GitHub.
+fn unasked(s: views.Model) -> Option<str> {
+    if s.app.host_at(client.HERE) is .Some(_) { return .None }
+    if s.areas.feedback.source != "" && s.app.there(s.areas.feedback.source) { return .None }
+    for h in s.app.hosts { if h.link is .Joined && !s.areas.feedback.without.contains(h.key) { return .Some(h.key.clone()) } }
+    .None
+}
+
+fn read_fixes(mut s: views.Model) {
+    if s.areas.feedback.reading { return }
+    if unasked(s) is .None { s.areas.feedback.without.clear() }
+    let .Some(host) = fixes_host(s) else { s.wake_at(s.now() + 1000); s.areas.feedback.next_read = s.now() + 1000; return }
+    s.areas.feedback.reading = true
+    // (a picture that couldn't be read is tried again)
+    s.areas.feedback.pics.retain(|p| !p.bad)
+    let _ = s.app.ask(host, .Feedback, "fixes list", wire.Fixes { what: .List }.write())
+}
+
+fn fixes_came(mut s: views.Model, r: client.Reply) {
+    s.areas.feedback.reading = false
+    let now = s.now()
+    let reply = if r.error == "" { wire.FixesReply.read(std.json.Cursor.new(r.body)) } else { wire.FixesReply {} }
+    let why = r.error.clone()
+    if why == "" && reply.error == "" && reply.repo != "" {
+        s.areas.feedback.source = r.host.clone()
+        s.areas.feedback.without.clear()
+        s.areas.feedback.refused = .None
+    } else if s.areas.feedback.source != r.host || (why == "" && reply.error == "") {
+        // (another may have it: only when none has is it said, as the first said it)
+        s.areas.feedback.source = ""
+        s.areas.feedback.without.push(r.host.clone())
+        if s.areas.feedback.refused is .None { s.areas.feedback.refused = .Some(Refused { reply: reply.clone(), why: why.clone() }) }
+        if unasked(s) is .Some(_) { read_fixes(mut s); return }
+        if std.mem.take(mut s.areas.feedback.refused) is .Some(first) { reply = first.reply; why = first.why }
+    }
+    s.areas.feedback.fixes.came(reply, why, now.to_f64() / 1000.0)
+    let every = if s.areas.feedback.fixes.issues.any(|f| f.status == client.FIX_WORKING) { client.FIXES_WORKING_MS } else { client.FIXES_EVERY_MS }
+    s.areas.feedback.next_read = now + every
+    s.wake_at(now + every)
+    keep_picked(mut s)
+}
+
+/// How wide the one picked is drawn, and its words laid for: words laid for another width aren't drawn.
+fn detail_wide(room: f32) -> f32 { std.num.min<f32>(if room < SPLIT { room } else { room - look.FIXES_LIST_WIDTH }, look.FIXES_DETAIL_MAX) }
+
+fn narrow_at(s: views.Model, at: views.At) -> bool { let w = s.seats[s.seat(at)].feedback.wide; w > 0.0 && w < SPLIT }
+
+/// What the one picked says, laid for the width it's drawn in, so a frame draws it and no more. True if any had to be.
+fn lay(mut s: views.Model, wide: f32) -> bool {
+    let inner = detail_wide(wide) - 36.0
+    let want: Vec<(str, str, f32)> = []
+    if the_one(s) is .Some(f) {
+        want.push(("body ${f.key}", f.body.clone(), inner))
+        for n in f.notes { if n.resolution is .Some(how) { want.push(("note ${n.folder}", how.clone(), inner - 26.0)) } }
+        for n in 0..f.thread.len() { want.push(("said ${f.key} ${n}", f.thread[n].text.clone(), if f.thread[n].state == "" { inner } else { inner - 26.0 })) }
+    }
+    if s.areas.feedback.looks != s.looks { s.areas.feedback.looks = s.looks; s.areas.feedback.wrote.clear() }
+    let had = std.mem.replace(mut s.areas.feedback.wrote, [])
+    let all: Vec<Wrote> = []
+    let moved = false
+    for x in want {
+        if x.1 == "" { continue }
+        if had.find_index(|h| h.key == x.0 && h.w == x.2 && h.src == x.1) is .Some(i) { all.push(had[i].clone()); continue }
+        let p = kit.text.Prose.new(client.unpictured(x.1))
+        let _ = p.fit(x.2, s.look, paper(), kit.text.Names {})
+        all.push(Wrote { key: x.0.clone(), src: x.1.clone(), w: x.2, prose: move p })
+        moved = true
+    }
+    s.areas.feedback.wrote = move all
+    moved
+}
+
+fn reply(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    s.areas.feedback.reply_clock = std.num.max<u64>(s.areas.feedback.reply_clock, ev.time_ns)
+    let did = s.areas.feedback.reply.apply(s.look, ev.clone())
+    match move did {
+        .Send => act_on(mut s, at, .Reply)
+        .Copy { text, .. } => s.app.call(.Feedback, "copy", .Copy, text)
+        .Paste => s.app.call(.Feedback, "paste reply", .Paste, "")
+        _ => {}
+    }
+    s.touch(.Feedback)
+    reply_blink(mut s, at, mut cmds)
+}
+
+fn reply_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    if s.areas.feedback.reply.next() is .Some(d) { cmds.after(d, .In(at, .Feedback(.ReplyBlink(s.areas.feedback.reply_clock + d.ns.to_u64())))) }
+}
+
+/// What's picked stays; where it's gone, the first listed is, and what was typed was about the one gone.
+fn keep_picked(mut s: views.Model) {
+    if s.areas.feedback.linked.clone() is .Some((repo, number)) {
+        for f in all_of(s) {
+            if f.number == number && f.location.lower() == repo.lower() { s.areas.feedback.linked = .None; pick(mut s, f.key); return }
+        }
+    }
+    let listed = client.fixes_listed(all_of(s), s.areas.feedback.every, s.areas.feedback.picked)
+    let was = s.areas.feedback.picked.clone()
+    if listed.any(|f| f.key == was) { look_up(mut s); return }
+    pick(mut s, if listed.len() > 0 { listed[0].key.clone() } else { "" })
+}
+
+fn pick(mut s: views.Model, key: str) {
+    if s.areas.feedback.picked != key { s.areas.feedback.reply = views.parts.field(s.look, "") }
+    s.areas.feedback.picked = key.clone()
+    look_up(mut s)
+}
+
+/// Asks for the pictures of the one picked.
+fn look_up(mut s: views.Model) {
+    let .Some(f) = the_one(s) else { return }
+    for note in f.notes { for n in 0..note.pictures.len() {
+        let key = "note ${note.folder} ${n}"
+        if s.areas.feedback.pics.any(|p| p.key == key) { continue }
+        s.areas.feedback.pics.push(Pic { key: key.clone() })
+        s.app.call(.Feedback, "note pic ${key}", .Read, "{\"path\":${client.quoted(note.pictures[n])},\"most\":30000000}")
+    } }
+    if f.status == client.FIX_SAVED && f.notes.len() == 0 {
+        for u in s.areas.feedback.unfiled.clone() {
+            if u.id != f.key { continue }
+            let c = std.json.Cursor.new(u.body)
+            let .Some(list) = client.node_at(c, "captures") else { return }
+            let each = list
+            let n: u64 = 0
+            while client.next_of(mut each) is .Some(x) { let png = client.text_at(x, "png"); put_pic(mut s, "note ${u.id} ${n}", png); n += 1 }
+        }
+        return
+    }
+    let .Some(host) = fixes_host(s) else { return }
+    for t in f.thread { for x in t.shots { for side in [x.before.clone(), x.after.clone()] {
+        let path = side.clone()
+        if path == "" || s.areas.feedback.pics.any(|p| p.key == path) { continue }
+        s.areas.feedback.pics.push(Pic { key: path.clone() })
+        let _ = s.app.ask(host, .Feedback, "fixes shot ${path}", wire.Fixes { what: .Shot, path: .Some(path) }.write())
+    } } }
+}
+
+fn put_pic(mut s: views.Model, key: str, png: str) {
+    let (w, h) = kit.png_size(png)
+    let good = w > 0 && h > 0
+    if good && !s.kit.pictures.has("fix ${key}") { s.kit.pictures.put_base64("fix ${key}", png) }
+    let p = Pic { key: key.clone(), w, h, bad: !good }
+    if s.areas.feedback.pics.find_index(|x| x.key == key) is .Some(i) { s.areas.feedback.pics[i] = move p } else { s.areas.feedback.pics.push(move p) }
+}
+
+fn act_on(mut s: views.Model, at: views.At, what: wire.FixesWhat) {
+    let .Some(f) = the_one(s) else { return }
+    let reply = what is .Reply
+    let text = s.areas.feedback.reply.value().trim()
+    if s.areas.feedback.busy || !s.areas.feedback.fixes.can_write || (reply && (text == "" || f.status != client.FIX_READY || !f.ours)) { return }
+    let .Some(host) = fixes_host(s) else { return }
+    s.areas.feedback.busy = true
+    let _ = s.app.ask(host, .Feedback, at.tag("fixes did ${what.text()}"), wire.Fixes { what, item: .Some(f.raw), text: if reply { .Some(text) } else { .None } }.write())
+}
+
+fn acted(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
+    s.areas.feedback.busy = false
+    let why = if r.error != "" { r.error.clone() } else { wire.FixesReply.read(std.json.Cursor.new(r.body)).error }
+    if why != "" { let end = std.text.find_sub_in(why, 0, why.len, "\n") ?? why.len; s.toast(at, why[0..end].clone()) }
+    else if what == "reply" { s.areas.feedback.reply = views.parts.field(s.look, "") }
+    read_fixes(mut s)
+    // (a round's first comment takes a few seconds)
+    s.areas.feedback.again = s.now() + 6000
+    s.wake_at(s.now() + 6000)
+}
+
+/// The clock: true while the page is in sight and due.
+fn read_due(mut s: views.Model) {
+    // (a shell that says nothing of what it kept)
+    if s.areas.feedback.keeping != "" { if s.now() >= s.areas.feedback.keep_by { let at = s.areas.feedback.keep_at; saved(mut s, at, "") } else { s.wake_at(s.areas.feedback.keep_by) } }
+    if !in_sight(s) { return }
+    let now = s.now()
+    let f = s.areas.feedback.again
+    if f != 0 && f <= now { s.areas.feedback.again = 0; read_fixes(mut s) }
+    if s.areas.feedback.next_read <= now || (s.areas.feedback.without.len() > 0 && unasked(s) is .Some(_)) { read_fixes(mut s) } else { s.wake_at(s.areas.feedback.next_read) }
+    if s.areas.feedback.again != 0 { s.wake_at(s.areas.feedback.again) }
+}
+
+fn in_sight(s: views.Model) -> bool {
+    for i in 0..s.windows.len() { for x in s.sight(i) { if x.1.area is .Feedback { return true } } }
+    false
+}
+
+// ---- drawn
+
+fn ongoing(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let x = s.areas.feedback.fixes
+    let all = all_of(s)
+    let narrow = room.w < SPLIT
+    let deep = s.seats[s.seat(at)].feedback.deep && the_one(s).is_some()
+    let side = if narrow { room.w } else { look.FIXES_LIST_WIDTH }
+    v.row("ongoing", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        if !(narrow && deep) { list(s, at, all, side, room.h, mut v) }
+        if narrow && !deep { return }
+        let w = if narrow { room.w } else { room.w - side }
+        if x.read && all.len() == 0 && (x.error != "" || x.repo == "") { nothing(l, s.kit, x, w, room.h, mut v); return }
+        v.col("right", ui.Box { w: .Fixed(w), h: .Fixed(room.h) }) { mut v =>
+            if narrow {
+                v.row("top", ui.Box { w: .Fixed(w), h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                    kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, small: true, tip: words.browser.back() }, said(at, .Deep(false)))
+                }
+            }
+            let one = the_one(s)
+            v.scroll("detail", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+                v.row("mid", ui.Box { w: .Fixed(w), h: .Hug, justify: .Center }) { mut v => if one is .Some(f) { detail(s, at, f, detail_wide(room.w), mut v) } }
+            }
+            if one is .Some(f) { foot(s, at, f, w, mut v) }
+        }
+    }
+}
+
+fn nothing(l: look.Look, k: kit.State, x: client.Fixes, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let off = x.repo == "" && x.error == ""
+    let tw = std.num.min<f32>(420.0, w - 32.0)
+    v.col("nothing", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+        kit.icon(l, mut v, "icon", .MailSend, 96.0, kit.dim(l, 0.275))
+        kit.pickable(l, k, mut v, "title", "fixes title", if off { words.fixes.not_connected() } else { words.fixes.unreadable() }, 22.0, kit.ink(l), tw, look.SANS_BOLD, true)
+        kit.pickable(l, k, mut v, "why", "fixes why", if off { words.fixes.not_connected_body() } else { x.error }, kit.TEXT, kit.dim(l), tw)
+    }
+}
+
+fn list(s: views.Model, at: views.At, all: Vec<client.Fix>, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let f = s.areas.feedback
+    let ink = l.c.window_fg_color
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+            for every in [false, true] {
+                let on = f.every == every
+                let name = if every { words.fixes.all() } else { words.fixes.ongoing() }
+                let ground = v.style(ui.Style { radius: l.control(), bg: if on { .Some(kit.glaze(l, ink, 0.12)) } else { .None }, hover_bg: .Some(kit.glaze(l, ink, if on { 0.12 } else { 0.06 })) })
+                v.row(if every { "all" } else { "now" }, ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(28.0, l.line(kit.TEXT) + 6.0)), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: ground }) { mut v => kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l)) }
+                v.on_click(said(at, .Every(every)))
+                v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+            }
+            v.spacer("between", .Fill, .Fixed(1.0))
+            kit.button(l, s.kit, mut v, "send", kit.Button { icon: .ListAdd, kind: .Flat, small: true, tip: words.fixes.send_feedback() }, said(at, .Open))
+            kit.button(l, s.kit, mut v, "again", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, tip: words.common.read_again(), disabled: f.reading }, said(at, .Read))
+        }
+        let rows = client.fixes_listed(all, f.every, f.picked)
+        v.scroll("rows", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+            v.col("in", ui.Box { w: .Fixed(w), h: .Hug, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                if rows.len() == 0 {
+                    v.row("none", ui.Box { w: .Fixed(w - 12.0), h: .Hug, justify: .Center, pad: ui.Insets { left: 0.0, top: 24.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.text(l, mut v, "said", if f.fixes.read { words.fixes.nothing_ongoing() } else { words.fixes.loading() }, kit.TEXT, kit.dim(l)) }
+                }
+                for i in 0..rows.len() { list_row(s, at, rows[i], w - 12.0, mut v) }
+            }
+        }
+        let note = f.fixes.foot(s.app.zone)
+        v.row("note", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(12.0, 8.0) }) { mut v => kit.line(l, mut v, "said", note, 12.0, kit.dim(l), w - 24.0) }
+    }
+}
+
+fn list_row(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ink = l.c.window_fg_color
+    let on = f.key == s.areas.feedback.picked
+    let ground = v.style(ui.Style { radius: l.control(8.0), bg: if on { .Some(kit.glaze(l, ink, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, ink, if on { 0.1 } else { 0.05 })) })
+    v.col(f.key, ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.xy(10.0, 8.0), style: ground }) { mut v =>
+        two_lines(l, mut v, "title", f.title, kit.TEXT, kit.ink(l), w - 20.0)
+        let place = f.place_said()
+        let said = "${if place == "" { "" } else { "${place} · " }}${client.time_ago(f.updated, s.now().to_f64() / 1000.0)}${if f.captures > 0 { words.fixes.captures(f.captures) } else { "" }}"
+        v.row("under", ui.Box { w: .Fixed(w - 20.0), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            pill(l, f.status, mut v)
+            kit.line(l, mut v, "said", said, 12.0, kit.dim(l), w - 20.0 - 8.0 - pill_wide(l, f.status))
+        }
+    }
+    v.on_click(said(at, .Pick(f.key.clone())))
+    v.describe(if on { ui.SELECTED } else { 0u8 }, f.title)
+}
+
+/// Words over two lines at most, the second cut.
+fn two_lines(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32, ink: ui.Color, w: f32) {
+    let lines = views.parts.wrap(l, text, size, w)
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        kit.line(l, mut v, "first", lines[0], size, ink, w)
+        if lines.len() > 1 { kit.line(l, mut v, "second", if lines.len() > 2 { "${lines[1]} ${lines[2]}" } else { lines[1] }, size, ink, w) }
+    }
+}
+
+fn pill_wide(l: look.Look, status: str) -> f32 { std.f32.ceil(l.wide(client.fix_status(status), 11.0)) + 1.0 + look.FIXES_STATUS_PAD * 2.0 }
+
+/// Where it stands: working in the accent, ready amber, merged green, rejected red, the rest faint.
+fn pill(l: look.Look, status: str, mut v: ui.View<views.Msg>) {
+    let amber = ui.Color.from_rgb(0xc88800, 1.0)
+    let (over, a, ink): (ui.Color, f32, ui.Color) = match status {
+        "working" => (l.c.accent_bg_color, 0.14, l.c.link(l.dark))
+        "ready" => (amber, 0.16, amber)
+        "merged" => (l.c.success_color, 0.14, l.c.success_color)
+        "rejected" => (l.c.destructive_color, 0.14, l.c.destructive_color)
+        _ => (l.c.window_fg_color, 0.08, kit.dim(l, 0.7))
+    }
+    let ground = v.style(ui.Style { radius: 4.0, bg: .Some(kit.glaze(l, over, a)) })
+    v.row("pill", ui.Box { w: .Fixed(pill_wide(l, status)), h: .Hug, justify: .Center, style: ground }) { mut v => kit.text(l, mut v, "said", client.fix_status(status), 11.0, ink) }
+}
+
+fn link(s: views.Model, l: look.Look, at: views.At, mut v: ui.View<views.Msg>, key: str, name: str, url: str) {
+    let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.xy(8.0, 2.0), style: ground }) { mut v => kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l)) }
+    v.on_click(said(at, .Issue(url.clone())))
+    kit.opens(s.kit, mut v, views.frame.link(at, url), .Pointer)
+    v.describe(0, name)
+}
+
+fn detail(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let inner = w - 36.0
+    let now = s.now().to_f64() / 1000.0
+    v.col("one", ui.Box { w: .Fixed(w), h: .Hug, gap: 14.0, pad: ui.Insets.xy(18.0, 14.0) }) { mut v =>
+        views.parts.para(l, mut v, "title", f.title, 20.0, kit.ink(l), inner, look.SANS_BOLD)
+        v.row("where", ui.Box { w: .Fixed(inner), h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            pill(l, f.status, mut v)
+            let place = f.place_said()
+            let said = "${if place == "" { "" } else { "${place} · " }}${if f.author == "" { "" } else { "${words.common.from_who(f.author)} · " }}${client.time_ago(f.created, now)}"
+            kit.text(l, mut v, "said", said, 12.0, kit.dim(l))
+            if f.url != "" { link(s, l, at, mut v, "issue", words.lookup.issue(), f.url) }
+            if f.pr != 0 { link(s, l, at, mut v, "pr", words.fixes.pr("${f.pr}"), f.pr_url) }
+        }
+        wrote(s, at, "body ${f.key}", f.body, inner, mut v)
+        for n in 0..f.thread.len() {
+            let e = f.thread[n]
+            // (a round that's running is said by the bar, and only while it is)
+            if e.state == "working" || (e.state == "" && e.text == "") { continue }
+            entry(s, at, f, n, inner, now, mut v)
+        }
+        if f.notes.len() == 0 && f.captures > 0 {
+            framed(l, mut v, "note", false, inner) { mut v => note_pics(s, at, f.key, f.captures, inner - 26.0, mut v) }
+        }
+        for n in 0..f.notes.len() {
+            let note = f.notes[n]
+            if note.pictures.len() == 0 && note.resolution is .None { continue }
+            framed(l, mut v, "note ${n}", false, inner) { mut v =>
+                if note.resolution is .Some(how) {
+                    kit.text(l, mut v, "resolved", words.fixes.resolved_at(s.app.zone.stamp(note.resolved)), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+                    if how == "" { kit.text(l, mut v, "no note", words.fixes.no_note(), 12.0, kit.dim(l)) } else { wrote(s, at, "note ${note.folder}", how, inner - 26.0, mut v) }
+                }
+                note_pics(s, at, note.folder, note.pictures.len(), inner - 26.0, mut v)
+            }
+        }
+    }
+}
+
+/// A note's own captures, two to a line.
+fn note_pics(s: views.Model, at: views.At, of: str, count: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let each = (w - 12.0) / 2.0
+    for n in 0..(count + 1) / 2 {
+        v.row_ix(n, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+            pic(s, at, mut v, "one", "note ${of} ${n * 2}", each)
+            if n * 2 + 1 < count { pic(s, at, mut v, "two", "note ${of} ${n * 2 + 1}", each) }
+        }
+    }
+}
+
+fn framed(l: look.Look, mut v: ui.View<views.Msg>, key: str, red: bool, w: f32, body: |mut ui.View<views.Msg>| -> ()) {
+    let card = v.style(ui.Style { radius: l.card(8.0), border_w: 1.0, border: .Some(if red { l.c.destructive_color } else { kit.solid(l, l.c.borders) }) })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets.xy(look.FIXES_ROUND_PAD_H + 1.0, look.FIXES_ROUND_PAD_V + 1.0), style: card }) { mut v => body(mut v) }
+}
+
+/// A round of the fix, or something someone said.
+fn entry(s: views.Model, at: views.At, f: client.Fix, n: u64, w: f32, now: f64, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let e = f.thread[n]
+    if e.state != "" {
+        framed(l, mut v, "round ${n}", e.state == "failed", w) { mut v => entry_in(s, at, f, n, w - 26.0, now, mut v) }
+    } else { v.col("said ${n}", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v => entry_in(s, at, f, n, w, now, mut v) } }
+}
+
+fn entry_in(s: views.Model, at: views.At, f: client.Fix, n: u64, w: f32, now: f64, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let e = f.thread[n]
+    v.row("who", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        kit.text(l, mut v, "name", if e.state == "" { e.author } else { client.fix_round(e.state) }, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        kit.text(l, mut v, "when", "${client.time_ago(e.at, now)}${if e.machine == "" { "" } else { " · ${e.machine}" }}", 12.0, kit.dim(l))
+    }
+    wrote(s, at, "said ${f.key} ${n}", e.text, w, mut v)
+    let each = (w - 12.0) / 2.0
+    for k in 0..e.shots.len() {
+        let x = e.shots[k]
+        if x.label != "" { views.parts.para(l, mut v, "label ${k}", x.label, kit.TEXT, kit.ink(l), w) }
+        v.row("shot ${k}", ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+            for after in [false, true] {
+                let path = if after { x.after.clone() } else { x.before.clone() }
+                v.col(if after { "after" } else { "before" }, ui.Box { w: .Fixed(each), h: .Hug, gap: 4.0 }) { mut v =>
+                    kit.text(l, mut v, "side", if after { words.fixes.after() } else { words.fixes.before() }, 12.0, kit.dim(l))
+                    if path == "" { views.parts.para(l, mut v, "none", if after { words.fixes.none() } else { words.fixes.not_there_before() }, 12.0, kit.dim(l), each) }
+                    else { pic(s, at, mut v, "pic", path, each) }
+                }
+            }
+        }
+    }
+}
+
+/// A picture in its place: turning while it's read, then itself, or why not.
+fn pic(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, path: str, w: f32) {
+    let l = s.look
+    let p = if s.areas.feedback.pics.find_index(|x| x.key == path) is .Some(i) { let x = s.areas.feedback.pics[i]; Pic { key: "", w: x.w, h: x.h, bad: x.bad } } else { Pic { key: "" } }
+    let k = if p.w > 0 && p.h > 0 { std.num.min<f32>(std.num.min<f32>((w - 2.0) / p.w.to_f32(), PIC / p.h.to_f32()), 1.0) } else { 0.0 }
+    let (pw, ph) = (std.f32.round(p.w.to_f32() * k), std.f32.round(p.h.to_f32() * k))
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), caret_ink: if k > 0.0 { kit.shape(.Pointer) } else { .None } })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(if k > 0.0 { ph + 2.0 } else { look.FIXES_IMAGE_SLOT }), align: .Center, justify: .Center, style: edge }) { mut v =>
+        if p.bad { kit.text(l, mut v, "bad", words.fixes.image_unreadable(), 12.0, kit.dim(l)) }
+        else if k == 0.0 { kit.spinner(l, s.kit, mut v, "wait", 16.0, kit.dim(l)) }
+        else { kit.picture(s.kit.pictures, mut v, "picture", "fix ${path}", pw, ph) }
+    }
+    if k > 0.0 { v.on_click(.In(at, .Feedback(.Large(path.clone())))); v.describe(0, path) }
+}
+
+/// One pressed, large, with the others of what's picked beside it.
+fn large(mut s: views.Model, at: views.At, path: str) {
+    let all: Vec<views.files.Shown> = []
+    let nth: u64 = 0
+    if the_one(s) is .Some(f) {
+        if path.starts_with("note ") {
+            for p in s.areas.feedback.pics { if !p.bad && (p.key.starts_with("note ${f.key} ") || f.notes.any(|n| p.key.starts_with("note ${n.folder} "))) { if p.key == path { nth = all.len() }; all.push(views.files.Shown { key: "fix ${p.key}" }) } }
+        } else {
+            for t in f.thread { for x in t.shots { for side in [x.before.clone(), x.after.clone()] {
+                if side == "" || !s.areas.feedback.pics.any(|p| p.key == side && p.w > 0 && !p.bad) { continue }
+                if side == path { nth = all.len() }
+                all.push(views.files.Shown { key: "fix ${side}", name: views.files.name_of(side) })
+            } } }
+        }
+    }
+    views.files.view_large(mut s, at, move all, nth, ui.key("fix-large"), ui.Rect.zero())
+}
+
+/// Markdown, its links pressed.
+fn wrote(s: views.Model, at: views.At, key: str, text: str, w: f32, mut v: ui.View<views.Msg>) {
+    if text == "" { return }
+    let l = s.look
+    // (laid once the page has been measured, by the next frame)
+    let .Some(i) = s.areas.feedback.wrote.find_index(|x| x.key == key && x.w == w) else { return }
+    let h = s.areas.feedback.wrote[i].prose.h
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        s.areas.feedback.wrote[i].prose.draw(mut v, "words", l, paper(), [], 0.0, h)
+    }
+    let of = key.clone()
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<views.Msg> { if ev.kind is .Up { .. } { .Send(said(at, .Words(of.clone(), ev.x, ev.y, ev.rect.w))) } else { .Pass } })
+}
+
+/// A press on words: the link there is opened.
+fn press_words(mut s: views.Model, key: str, x: f32, y: f32, w: f32) {
+    let .Some(i) = s.areas.feedback.wrote.find_index(|x| x.key == key && x.w == w) else { return }
+    let url = ""
+    if s.areas.feedback.wrote[i].prose.hit(s.look, paper(), x, y) is .Link { link, .. } {
+        let n = link.to_u64()
+        if n > 0 && n <= s.areas.feedback.wrote[i].prose.links.len() { url = s.areas.feedback.wrote[i].prose.links[n - 1].url.clone() }
+    }
+    if url != "" { s.app.call(.Feedback, "url", .Url, url) }
+}
+
+/// What can be done with the one picked, by where it stands; no bar where there's nothing to say or do.
+fn foot(s: views.Model, at: views.At, f: client.Fix, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let a = s.areas.feedback
+    let x = a.fixes
+    let writes = x.can_write && !a.busy
+    let replies = x.can_write && f.status == client.FIX_READY && f.ours
+    let hint = x.hint(f)
+    let fix = x.can_write && f.status == client.FIX_OPEN
+    let merge = x.can_write && f.status == client.FIX_READY
+    let reopen = x.can_write && f.status == client.FIX_REJECTED
+    let stop = x.can_write && f.status == client.FIX_WORKING && f.here
+    if hint == "" && !a.busy && !replies && !(fix || merge || reopen || stop) { return }
+    let inner = w - 28.0
+    let edge = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.borders)) })
+    v.rect("edge", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: edge })
+    v.col("foot", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets { left: 14.0, top: 8.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+        if hint != "" { views.parts.para(l, mut v, "hint", hint, 12.0, kit.dim(l), inner) }
+        let acts: Vec<(str, str, str, u8, Msg)> = []
+        if stop { acts.push(("stop", words.common.stop(), words.fixes.stop_tip(), 0u8, .Do(.Stop))) }
+        if reopen { acts.push(("reopen", words.fixes.reopen(), words.fixes.reopen_tip(), 0u8, .Do(.Reopen))) }
+        if merge {
+            acts.push(("discard", words.common.discard(), words.fixes.discard_tip(), 2u8, .Sure("discard")))
+            acts.push(("merge", words.fixes.merge(), words.fixes.merge_tip("${f.pr}"), 1u8, .Sure("merge")))
+        }
+        if fix { acts.push(("fix", words.fixes.fix_here(), words.fixes.fix_tip(f.key), 1u8, .Do(.Fix))) }
+        let taken: f32 = if a.busy { 24.0 } else { 0.0 }
+        for b in acts { taken += deed_w(l, b.1) + 8.0 }
+        if replies { taken += deed_w(l, words.common.send()) + 8.0 }
+        // (the box has a line of its own where the buttons leave it too little)
+        let apart = replies && inner - taken < 180.0
+        if apart { box_of(s, at, inner, mut v) }
+        v.row("deeds", ui.Box { w: .Fixed(inner), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            if replies && !apart { box_of(s, at, inner - taken, mut v) } else { v.spacer("room", .Fill, .Fixed(1.0)) }
+            if replies { deed(s, mut v, "reply", words.common.send(), words.fixes.send_tip(), 0u8, writes && a.reply.value().trim() != "", said(at, .Do(.Reply))) }
+            if a.busy { kit.spinner(l, s.kit, mut v, "busy", 16.0, kit.dim(l)) }
+            for b in acts { deed(s, mut v, b.0, b.1, b.2, b.3, writes, said(at, b.4.clone())) }
+        }
+    }
+}
+
+fn box_of(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    views.parts.draw_field(s.look, mut v, "box", s.areas.feedback.reply, words.fixes.ask_for_changes(), w, |move ev: ui.InputEvent| -> views.Msg { said(at, .Reply(move ev)) })
+}
+
+fn deed_w(l: look.Look, name: str) -> f32 { std.f32.ceil(l.wide(name, kit.TEXT, look.SANS_BOLD)) + 29.0 }
+
+/// 0 a plain one, 1 the one to press, 2 one that destroys.
+fn deed(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, tip: str, kind: u8, can: bool, move msg: views.Msg) {
+    let l = s.look
+    let (over, a, ink): (ui.Color, f32, ui.Color) = if kind == 1 { (l.c.accent_bg_color, 1.0, l.c.accent_fg_color) } else if kind == 2 { (l.c.destructive_color, 0.18, l.c.destructive_color) } else { (l.c.window_fg_color, 0.1, kit.ink(l)) }
+    let ground = v.style(ui.Style { radius: l.control(8.0), bg: .Some(kit.glaze(l, over, a)), opacity: if can { 1.0 } else { kit.faded(l, 0.5) }, caret_ink: if can { .None } else { kit.shape(.Default) } })
+    v.row(key, ui.Box { w: .Fixed(deed_w(l, name)), h: .Fixed(std.num.max<f32>(32.0, l.line(kit.TEXT) + 8.0)), align: .Center, justify: .Center, style: ground }) { mut v => kit.text(l, mut v, "name", name, kit.TEXT, ink, look.SANS_BOLD) }
+    v.on_click(move msg)
+    v.describe(0, name)
+    kit.tip(l, s.kit, mut v, tip)
+    if !can { kit.unlit(mut v, name) }
+}
+
+/// Merge or Discard, asked first.
+fn sure(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(f) = the_one(s) else { return }
+    let l = s.look
+    let merge = o.what == "merge"
+    let inner = room.w - 48.0
+    let place = f.place_said()
+    v.col("ask", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        views.parts.para(l, mut v, "heading", if merge { words.fixes.merge_heading(place) } else { words.fixes.discard_heading(place) }, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
+        views.parts.para(l, mut v, "body", if merge { words.fixes.merge_body("${f.pr}") } else { words.fixes.discard_body("${f.pr}") }, kit.TEXT, kit.ink(l), inner, look.SANS, true)
+        v.row("answers", ui.Box { w: .Fixed(inner), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let each = (inner - 12.0) / 2.0
+            views.parts.answer(s, mut v, "no", words.common.cancel(), .Plain, each, said(o.at, .Done))
+            views.parts.answer(s, mut v, "yes", if merge { words.fixes.merge() } else { words.common.discard() }, if merge { .Suggested } else { .Destructive }, each, said(o.at, .Do(if merge { .Merge } else { .Discard })))
+        }
+    }
+}

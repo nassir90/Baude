@@ -1,0 +1,268 @@
+/// Changes proposed to a page's text: each waits on its page, in its place as the page is written in, until the person accepts or
+/// rejects it. daemon-core/src/edits.rs has the same rules for the notebooks a host keeps.
+namespace record
+
+@derive(Eq)
+pub struct Edit {
+    pub id: str
+    pub book: str
+    pub page: str
+    /// The text it takes out, "" to add at the page's end, and what it puts in.
+    pub old: str
+    pub new: str
+    pub start: u64 = 0
+    /// Who proposed it.
+    pub by: str = "Meta"
+    /// Its passage was written over: it can only be rejected, unless that's undone.
+    pub gone: bool = false
+}
+
+pub fn Store.waiting(s: Store, book: str) -> Vec<Edit> { [e.clone() for e in s.edits if e.book == book && (s.page_there(book, e.page))] }
+fn Store.page_there(s: Store, book: str, page: str) -> bool { if s.book(book) is .Some(i) { s.notebooks[i].has(page) } else { false } }
+
+/// Where its passage is in the page as it is; an addition is at its end. .None: gone.
+pub fn Edit.at(e: Edit, text: str) -> Option<u64> {
+    if e.gone { return .None }
+    if e.old == "" { return .Some(text.len) }
+    if e.start + e.old.len <= text.len && std.text.find_sub_in(text, e.start, e.start + e.old.len, e.old) is .Some(_) { return .Some(e.start) }
+    let best: Option<u64> = .None
+    for at in all_of(text, e.old) {
+        let far = if at > e.start { at - e.start } else { e.start - at }
+        if best is .Some(b) { if far >= (if b > e.start { b - e.start } else { e.start - b }) { continue } }
+        best = .Some(at)
+    }
+    best
+}
+
+/// A stretch of a page as it reads with its edits in: from `seen` to `seen_to` there, `from` to `to` in the page, and whose.
+struct Piece { seen: u64, seen_to: u64, from: u64, to: u64, edit: Option<u64> }
+
+fn Store.staged(s: Store, book: str, page: str, text: str, but: str) -> (str, Vec<Piece>) {
+    let spans: Vec<(u64, u64)> = []
+    for k in 0..s.edits.len() { let e = s.edits[k]; if e.book == book && e.page == page && e.id != but && !e.clash() { if e.at(text) is .Some(at) { spans.push((at, k)) } } }
+    spans.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } })
+    let out = ""
+    let pieces: Vec<Piece> = []
+    let at: u64 = 0
+    for (start, k) in spans {
+        if start < at { continue }
+        if start > at { let seen = out.len; out.push(text[at..start]); pieces.push(Piece { seen, seen_to: out.len, from: at, to: start, edit: .None }) }
+        let seen = out.len
+        out.push(s.edits[k].new)
+        at = start + s.edits[k].old.len
+        pieces.push(Piece { seen, seen_to: out.len, from: start, to: at, edit: .Some(k) })
+    }
+    let seen = out.len
+    out.push(text[at..text.len])
+    pieces.push(Piece { seen, seen_to: out.len, from: at, to: text.len, edit: .None })
+    (out, pieces)
+}
+
+/// A place in the page as it reads, in the page as it is.
+fn kept_at(pieces: Vec<Piece>, at: u64, last: bool) -> u64 {
+    let best: Option<u64> = .None
+    for p in pieces {
+        let here: Option<u64> = if p.edit is .None && p.seen <= at && at <= p.seen_to { .Some(p.from + (at - p.seen)) }
+            else if p.edit is .Some(_) && at == p.seen_to && last { .Some(p.to) } else if p.edit is .Some(_) && at == p.seen && !last { .Some(p.from) } else { .None }
+        let .Some(x) = here else { continue }
+        best = .Some(if best is .Some(b) { if last { std.num.max<u64>(b, x) } else { std.num.min<u64>(b, x) } } else { x })
+    }
+    best ?? 0
+}
+
+fn said_of(e: Edit) -> str { "Edit ${e.id} to ${e.page} shown on the page, waiting for the user to accept or reject it." }
+
+/// A change proposed: `old` is found in the page as it reads with what waits already in it, and one that meets another that waits
+/// is taken into that.
+fn Store.propose(mut s: Store, book: str, page: str, old: str, new: str, id: str) -> Result<str, str> {
+    if old == new { return .Err("new_text is old_text: that changes nothing.") }
+    let .Some(i) = s.book(book) else { return .Err("No notebook is open.") }
+    let text = s.notebooks[i].text(page)
+    let (view, pieces) = s.staged(book, page, text, "")
+    if old == "" {
+        s.edits.push(Edit { id: id.clone(), book: book.clone(), page: page.clone(), old: "", new: "${if view != "" && !view.ends_with("\n") && !new.starts_with("\n") { "\n" } else { "" }}${new}", start: text.len })
+        return .Ok(said_of(s.edits[s.edits.len() - 1]))
+    }
+    let from: u64 = 0
+    let to: u64 = 0
+    let put = new.clone()
+    let hit: Vec<u64> = []
+    match place(view, old) {
+        .Ok((at, found)) => {
+            let end = at + found.len
+            let met = [p.clone() for p in pieces if p.edit is .Some(_) && (p.seen < end && p.seen_to > at || p.seen == p.seen_to && at < p.seen && p.seen < end)]
+            if met.len() == 0 { from = kept_at(pieces, at, true); to = kept_at(pieces, end, false) }
+            else {
+                let (a, z) = (met[0].clone(), met[met.len() - 1].clone())
+                let (s0, s1) = (std.num.min<u64>(at, a.seen), std.num.max<u64>(end, z.seen_to))
+                from = if s0 == a.seen { a.from } else { kept_at(pieces, at, true) }
+                to = if s1 == z.seen_to { z.to } else { kept_at(pieces, end, false) }
+                put = "${view[s0..at]}${new}${view[end..s1]}"
+                for p in met { if p.edit is .Some(k) { hit.push(k) } }
+            }
+        }
+        .Err(why) => {
+            // (in the page as it is, but a change that waits takes some of it out: said over that one)
+            if why.contains(" times: ") { return .Err(why) }
+            let at: u64 = 0
+            let found = ""
+            match place(text, old) { .Ok((a, f)) => { at = a; found = f }, .Err(_) => return .Err(why) }
+            from = at
+            to = at + found.len
+            let end = to
+            for p in pieces { if p.edit is .Some(k) { if p.from < end && p.to > at { hit.push(k); from = std.num.min<u64>(from, p.from); to = std.num.max<u64>(to, p.to) } } }
+            put = "${text[from..at]}${new}${text[end..to]}"
+        }
+    }
+    if hit.len() == 0 {
+        s.edits.push(Edit { id: id.clone(), book: book.clone(), page: page.clone(), old: text[from..to].clone(), new: put, start: from })
+        return .Ok(said_of(s.edits[s.edits.len() - 1]))
+    }
+    let k = hit[0]
+    let others = [s.edits[h].id.clone() for h in hit if h != k]
+    s.edits[k].old = text[from..to].clone()
+    s.edits[k].new = put
+    s.edits[k].start = from
+    s.edits[k].by = "Meta"
+    let e = s.edits[k].clone()
+    s.edits.retain(|x| !others.contains(x.id))
+    .Ok(s.settled(e))
+}
+
+/// One that takes out what it puts in isn't one.
+fn Store.settled(mut s: Store, e: Edit) -> str {
+    if e.old != e.new { return said_of(e) }
+    s.edits.retain(|x| x.id != e.id)
+    "Edit ${e.id} to ${e.page} is withdrawn."
+}
+
+fn Store.edit_of(s: Store, book: str, id: str) -> Result<u64, str> {
+    if s.edits.find_index(|e| e.id == id.trim() && e.book == book && !e.clash()) is .Some(k) { return .Ok(k) }
+    let name = if s.book(book) is .Some(i) { s.notebooks[i].full_name() } else { "" }
+    .Err("No edit with the id ${client.quoted(id)} is waiting in ${name}.")
+}
+
+fn Store.revise(mut s: Store, book: str, id: str, new: str, old: str) -> Result<str, str> {
+    let k = s.edit_of(book, id)?
+    let i = s.book(book) ?? 0
+    let page = s.edits[k].page.clone()
+    let text = s.notebooks[i].text(page)
+    let put = new.clone()
+    if s.edits[k].old == "" && old == "" && !new.starts_with("\n") {
+        let (view, _) = s.staged(book, page, text, s.edits[k].id)
+        if view != "" && !view.ends_with("\n") { put = "\n${new}" }
+    }
+    if old != "" && old != s.edits[k].old {
+        let (at, found) = place(text, old)?
+        for j in 0..s.edits.len() {
+            let e = s.edits[j]
+            if j == k || e.book != book || e.page != page || e.old == "" || e.clash() { continue }
+            if e.at(text) is .Some(x) { if x < at + found.len && x + e.old.len > at { return .Err("That's in the passage another pending edit replaces: revise that one.") } }
+        }
+        s.edits[k].old = found
+        s.edits[k].start = at
+        s.edits[k].gone = false
+    }
+    s.edits[k].new = put
+    s.edits[k].by = "Meta"
+    let e = s.edits[k].clone()
+    .Ok(s.settled(e))
+}
+
+fn Store.withdraw(mut s: Store, book: str, id: str) -> Result<str, str> {
+    let k = s.edit_of(book, id)?
+    let page = s.edits[k].page.clone()
+    let _ = s.edits.try_remove(k)
+    .Ok("Edit ${id.trim()} to ${page} is withdrawn.")
+}
+
+/// Every one that waits, a line each, in the order they're read.
+fn Store.edits_said(s: Store, book: str, page: str) -> str {
+    let out: Vec<str> = []
+    for e in s.in_order(book) {
+        if e.clash() || page != "" && e.page != page { continue }
+        out.push("{\"id\":${client.quoted(e.id)},\"page\":${client.quoted(e.page)},\"old_text\":${client.quoted(e.old)},\"new_text\":${client.quoted(e.new)},\"by\":${client.quoted(if e.by == "Meta" { "you" } else { e.by })}}")
+    }
+    if out.len() == 0 { "No edits are waiting." } else { std.text.join(out, "\n") }
+}
+
+/// Home's first, then page by page, down each.
+pub fn Store.in_order(s: Store, book: str) -> Vec<Edit> {
+    let .Some(i) = s.book(book) else { return [] }
+    let out: Vec<Edit> = []
+    for p in ordered(s.notebooks[i].pages) {
+        let text = s.notebooks[i].text(p)
+        let mine = [e.clone() for e in s.edits if e.book == book && e.page == p]
+        mine.sort_by({ (a: Edit, b: Edit) -> Ordering => (a.at(text) ?? text.len + 1).cmp(b.at(text) ?? text.len + 1) })
+        for e in mine { out.push(e.clone()) }
+    }
+    out
+}
+
+/// A page's text once an edit is accepted; .None when its passage isn't there.
+pub fn Edit.accepted(e: Edit, text: str) -> Option<str> {
+    let .Some(at) = e.at(text) else { return .None }
+    .Some(put_in(text, at, at + e.old.len, e.new))
+}
+
+/// A page was written in: its edits stay on their own passages, and one whose passage was written over has none till that's undone.
+pub fn Store.follow(mut s: Store, book: str, page: str, before: str, after: str) {
+    if before == after { return }
+    // (a "T" typed before "Two" is as well one typed after its first: it's taken where the passage stays whole, before it or after)
+    let least = std.num.min<u64>(before.len, after.len)
+    let from: u64 = 0
+    while from < least && before.byte(from) == after.byte(from) { from += 1 }
+    let tail: u64 = 0
+    while tail < least && before.byte(before.len - 1 - tail) == after.byte(after.len - 1 - tail) { tail += 1 }
+    let to = before.len - tail
+    for k in 0..s.edits.len() {
+        if s.edits[k].book != book || s.edits[k].page != page || s.edits[k].old == "" { continue }
+        if s.edits[k].gone {
+            // (what was written over it was undone: it's on its passage again)
+            let end = after.len - tail
+            let (lo, hi) = (std.num.min<u64>(from, end), std.num.max<u64>(from, end))
+            for at in all_of(after, s.edits[k].old) { if at < hi && at + s.edits[k].old.len > lo { s.edits[k].start = at; s.edits[k].gone = false; break } }
+            continue
+        }
+        let .Some(at) = s.edits[k].at(before) else { s.edits[k].gone = true; continue }
+        let end = at + s.edits[k].old.len
+        if to <= at { s.edits[k].start = at + after.len - before.len }
+        else if from >= end { s.edits[k].start = at }
+        else { s.edits[k].gone = true }
+    }
+}
+
+pub fn Store.edits_moved(mut s: Store, book: str, moved: Vec<(str, str)>) { for k in 0..s.edits.len() { if s.edits[k].book == book { s.edits[k].page = now_named(s.edits[k].page, moved) } } }
+
+/// A page's edits as the page is drawn with them; `.1`: which edit each is.
+pub fn Store.tracked(s: Store, book: str, page: str, text: str) -> (client.Tracked, Vec<str>) {
+    let t = client.Tracked { kept: text.clone() }
+    let ids: Vec<str> = []
+    for e in s.edits {
+        if e.book != book || e.page != page { continue }
+        ids.push(e.id.clone())
+        let at = if e.old == "" { Option.None<u64> } else { e.at(text) }
+        let .Some(at) = at else { t.proposals.push(client.Proposal { old: "", new: if e.new.starts_with("\n") { e.new[1..e.new.len].clone() } else { e.new.clone() }, start: text.len }); continue }
+        t.proposals.push(client.Proposal { old: e.old.clone(), new: e.new.clone(), start: at })
+    }
+    (move t, move ids)
+}
+
+fn edits_read(raw: str) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let c = std.json.Cursor.new(raw)
+    while client.next_of(mut c) is .Some(x) {
+        let by = client.text_at(x, "by")
+        out.push(Edit { id: client.text_at(x, "id"), book: client.text_at(x, "notebook"), page: client.text_at(x, "page"), old: client.text_at(x, "old"), new: client.text_at(x, "new"), start: client.size_at(x, "at"), by: if by == "" { "Meta" } else { by }, gone: client.flag_at(x, "gone") })
+    }
+    out
+}
+
+fn edits_written(all: Vec<Edit>) -> str {
+    let out: Vec<str> = []
+    for e in all {
+        if e.clash() { continue }
+        out.push("{\"id\":${client.quoted(e.id)},\"notebook\":${client.quoted(e.book)},\"page\":${client.quoted(e.page)},\"old\":${client.quoted(e.old)},\"new\":${client.quoted(e.new)},\"at\":${e.start},\"by\":${client.quoted(e.by)},\"gone\":${e.gone}}")
+    }
+    "[${std.text.join(out, ",")}]"
+}

@@ -1,0 +1,34 @@
+/// A chat copied as text for an issue.
+namespace client_report_tests
+
+fn talk(lines: Vec<str>) -> client.Talk {
+    let t = client.Talk {}
+    for l in lines { t.take(l, false) }
+    t
+}
+
+test "a copied chat says who said what, with its calls" {
+    let t = talk([
+        r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"hi"},"timestamp":"2026-12-06T10:00:00Z"}"#
+        r#"{"type":"assistant","uuid":"a1","message":{"model":"opus","content":[{"type":"text","text":"hello"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}"#
+        r#"{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a"}]}}"#
+    ])
+    let said = client.chat_report(client.Host { key: "attic" }, wire.Session { id: "c1", model: "opus" }, t, "", "today")
+    assert said.contains("Session: c1") && said.contains("## User · 2026-12-06 10:00:00\nhi") && said.contains("## Claude (opus)\nhello\n[tool Bash]") && said.contains("[Bash result]\na")
+    assert client.chat_report(client.Host { key: "attic" }, wire.Session {}, client.Talk {}, "", "") == "(nothing said yet)\n"
+}
+
+test "its top says what its agent said of itself, and each message its model and time" {
+    let t = talk([
+        r#"{"type":"system","subtype":"init","uuid":"i1","model":"claude-opus-5-6","claude_code_version":"9.9.9","tools":["Bash","Read"]}"#
+        r#"{"type":"assistant","uuid":"a1","timestamp":"2026-12-06T10:00:09.5Z","message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"one"}]}}"#
+        r#"{"type":"assistant","uuid":"a2","timestamp":"2026-12-06T10:00:10Z","message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"two"}]}}"#
+    ])
+    let said = client.chat_report(client.Host { key: "attic" }, wire.Session { id: "c1", model: "opus" }, t, "", client.copied_at(1766671509.0, client.Zone { shifts: [client.Shift { since: 0, offset: -16200 }] }))
+    let top = said[0..std.text.find_sub_in(said, 0, said.len, "\n\n") ?? 0].clone()
+    let rows: Vec<str> = []
+    for l in top.split("\n") { let cut = std.text.find_sub_in(l, 0, l.len, ":") ?? 0; rows.push("${l[0..cut]}=${l[cut + 1..l.len].trim()}") }
+    assert rows.contains("Model=claude-opus-5-6") && rows.contains("Picked=opus") && rows.contains("Claude Code=9.9.9") && rows.contains("Tools=Bash, Read")
+    assert rows.contains("Copied=2025-12-25 09:35:09 -0430")
+    assert said.contains("## Claude (claude-opus-5-6) · 2026-12-06 10:00:09\none") && said.contains("## Claude (claude-haiku-5-5) · 2026-12-06 10:00:10\ntwo")
+}

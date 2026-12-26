@@ -1,0 +1,731 @@
+/// Names looked up in a checkout of this computer's: one shell script asks git about a batch of them, and what it wrote is read
+/// here. It only reads. Rust's `signal/resolve.rs`.
+namespace client.signal
+
+/// The code a name's definition is looked for in.
+const CODE: str = "'*.py' '*.pyi' '*.ts' '*.tsx' '*.js' '*.jsx' '*.mjs' '*.cjs' '*.rs' '*.go' '*.sql' '*.blood'"
+const LEFT_OUT: str = "':(exclude)*.lock' ':(exclude)*-lock.json' ':(exclude)*.min.js' ':(exclude).baude'"
+
+/// `text` as one word of a shell's.
+pub fn shell_word(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
+
+/// `text` as itself in a pattern of grep -E's.
+fn literal(text: str) -> str {
+    let out = ""
+    for i in 0..text.len { if among(text.byte(i), ".[]*^$$+?(){}|\\") { out.push("\\") }; out.push(text[i..i + 1]) }
+    out
+}
+
+/// What's asked of git for one name.
+struct Want { surface: str, kind: str, hint: str = "" }
+
+/// What every part of the script uses: the checkout's top in $$T ("" outside one), the folder's place in it in $$P, its files in $$F.
+/// Outside a repository the person's home and / are never gone through.
+const START: str = "export LC_ALL=C GIT_OPTIONAL_LOCKS=0; D=$$PWD
+T=$$(git rev-parse --show-toplevel 2>/dev/null); P=$$(git rev-parse --show-prefix 2>/dev/null)
+s() { printf '\\001%s\\n' \"$$1\"; }
+[ -n \"$$T\" ] && cd \"$$T\"
+if [ -n \"$$T\" ]; then U=--untracked; elif [ \"$$D\" = \"$$HOME\" ] || [ \"$$D\" = / ]; then U=; else U=--no-index; fi
+g() { git -c core.quotepath=off \"$$@\" 2>/dev/null; }
+gg() { n=$$1; shift; [ -n \"$$U\" ] && g grep -n -I $$U \"$$@\" | cut -c1-500 | head -n \"$$n\"; }
+gl() { [ -n \"$$U\" ] && g grep -l -I $$U \"$$@\" | head -n 200 | tr '\\n' '\\0'; }
+if [ -n \"$$T\" ]; then F=$$(g ls-files --cached --others --exclude-standard); elif [ -n \"$$U\" ]; then F=$$(find . -maxdepth 6 -type f -not -path '*/.*' -not -path '*/node_modules/*' 2>/dev/null | head -n 10000 | cut -c3-); else F=; fi
+ff() { printf '%s\\n' \"$$F\" | grep -E -- \"$$1\" | head -n 400; }
+s top; printf '%s\\n' \"$$T\"
+s origin; g remote get-url origin
+"
+
+/// The subagents and skills defined for this folder and this person.
+const DEFINED: str = "s agents
+for k in \"$$PWD/.claude\" \"$${CLAUDE_CONFIG_DIR:-$$HOME/.claude}\"; do
+for f in \"$$k\"/agents/*.md; do [ -f \"$$f\" ] && { printf '\\002subagent %s\\n' \"$$f\"; head -n 12 \"$$f\" | cut -c1-600; }; done
+for f in \"$$k\"/skills/*/SKILL.md; do [ -f \"$$f\" ] && { printf '\\002skill %s\\n' \"$$f\"; head -n 12 \"$$f\" | cut -c1-600; }; done
+done
+"
+
+const ROUTES: str = "s routers; gg 3000 -E '[A-Za-z_][A-Za-z0-9_]*[[:space:]]*=[[:space:]]*APIRouter\\(' -- '*.py'
+s includes; gg 3000 -E 'include_router\\(' -- '*.py'
+s handlers; gg 5000 -E '@[A-Za-z_][A-Za-z0-9_]*\\.(get|post|put|patch|delete|head|options|api_route|websocket)\\(|^[[:space:]]*(async[[:space:]]+)?def[[:space:]]' -- $$(g grep -l -I $$U -E '@[A-Za-z_][A-Za-z0-9_]*\\.(get|post|put|patch|delete|head|options|api_route|websocket)\\(' -- '*.py' | head -n 300) ':(exclude).baude'
+"
+
+/// The script for a batch of names. Each one's answers come under its number.
+pub fn script(folder: str, batch: Vec<Want>, defined: bool) -> str {
+    let out = "cd ${shell_word(folder)} || exit 3\n${START}"
+    if defined { out.push(DEFINED) }
+    if batch.any(|w| w.kind == "route") { out.push(ROUTES) }
+    if batch.any(|w| w.kind == "env") { out.push("X=$$(gg 3000 -E 'env_prefix[[:space:]]*=[[:space:]]*[\"'\\''][A-Za-z0-9_]+' -- '*.py')\n") }
+    for i in 0..batch.len() { batch[i].ask(i, mut out) }
+    // (a line in another encoding would spoil the whole answer)
+    "{ ${out}\n} | { if command -v iconv >/dev/null; then iconv -c -f UTF-8 -t UTF-8; else cat; fi; }"
+}
+
+fn Want.ask(w: Want, i: u64, mut out: str) {
+    let q = shell_word(w.surface)
+    match w.kind {
+        "file" => ask_file(w.surface, i, mut out)
+        "commit" => ask_commit(w.surface, i, mut out)
+        "branch" => { ask_branch(w.surface, i, mut out); ask_file(w.surface, i, mut out) }
+        "env" | "constant" => {
+            out.push("s '${i} words'; gg 3000 -w -F -e ${q} -- . ${LEFT_OUT}\n")
+            out.push("s '${i} fields'; printf '%s\\n' \"$$X\" | while IFS=: read -r p n t; do x=$$(printf '%s' \"$$t\" | sed -n \"s/.*env_prefix[[:space:]]*=[[:space:]]*[\\\"']\\([A-Za-z0-9_]*\\)[\\\"'].*/\\1/p\"); [ -n \"$$x\" ] || continue; y=$$(printf '%s' \"$$x\" | tr a-z A-Z); case ${q} in \"$$y\"?*) z=${q}; f=$$(printf '%s' \"$${z#\"$$y\"}\" | tr A-Z a-z); g grep -n $$U -E \"^[[:space:]]*$$f[[:space:]]*[:=]\" -- \"$$p\" | head -n 3 | sed \"s/^/$$x /\";; esac; done\n")
+        }
+        "k8s" => {
+            let name = match kube_name(w.surface) { .Object { name, .. } => name.clone(), .Name { name } => name.clone(), _ => name_key(w.surface) }
+            out.push("s '${i} kube'; gl -w -F -e ${shell_word(name)} -- '*.yaml' '*.yml' | xargs -0 -r git -c core.quotepath=off grep -n -I $$U -E '^(kind:|metadata:|---)|^[[:space:]]+name:|^  [A-Za-z0-9_.-]+:[[:space:]]*$$' -- 2>/dev/null | head -n 20000\n")
+            if w.surface.contains("/") { ask_branch(w.surface, i, mut out); ask_file(w.surface, i, mut out) }
+        }
+        "config" => ask_config(w.surface, i, mut out)
+        "cli" => match command_of(w.surface) {
+            .File { path } => ask_file(path, i, mut out)
+            .Module { path } => ask_file(path, i, mut out)
+            .Flag { flag } => out.push("s '${i} flag'; gg 50 -F -e '\"${flag}\"' -e \"'${flag}'\" -- . ${LEFT_OUT}\n")
+            .Script { name } => out.push("s '${i} script'; gg 20 -F -e ${shell_word("\"${name}\":")} -- package.json '*/package.json'\n")
+            .No => if is_flag(w.surface) { out.push("s '${i} flag'; gg 50 -F -e '\"${w.surface}\"' -e \"'${w.surface}'\" -- . ${LEFT_OUT}\n") }
+        }
+        "symbol" => ask_symbol(w.surface, i, mut out)
+        _ => {}
+    }
+}
+
+fn ask_file(surface: str, i: u64, mut out: str) {
+    let (path, _) = at_line(surface)
+    let want = if path.starts_with("./") { path[2..path.len].clone() } else { path }
+    let bare = std.text.trim_matches(want, " ")
+    while bare.len > 1 && bare.ends_with("/") { bare = bare[0..bare.len - 1].clone() }
+    if bare == "" { return }
+    let there = if bare.starts_with("~/") { "\"$$HOME\"/${shell_word(bare[2..bare.len])}" } else { shell_word(bare) }
+    out.push("s '${i} there'; for p in ${there}${if bare.starts_with("/") || bare.starts_with("~") { "" } else { " \"$$P\"${there}" }}; do if [ -d \"$$p\" ]; then printf 'd%s\\n' \"$$p\"; elif [ -f \"$$p\" ]; then printf 'f%s\\n' \"$$p\"; fi; done\n")
+    if !bare.starts_with("/") && !bare.starts_with("~") { out.push("s '${i} files'; ff ${shell_word("(^|/)${literal(bare)}(/|$$)")}\n") }
+}
+
+fn ask_commit(surface: str, i: u64, mut out: str) {
+    let (from, to) = if commit_range(surface) is .Some((a, b)) { (a.clone(), b.clone()) } else { ("", surface.clone()) }
+    out.push("s '${i} commit'; c=$$(g rev-parse --verify --quiet ${shell_word("${to}^{commit}")}); if [ -n \"$$c\" ]; then g show -s --format='%H%n%an%n%aI%n%cI%n%s' \"$$c\"\n")
+    if from != "" {
+        out.push("b=$$(g rev-parse --verify --quiet ${shell_word("${from}^{commit}")}); s '${i} base'; printf '%s\\n' \"$$b\"; g rev-list --count \"$$b..$$c\"; s '${i} stat'; g diff --shortstat \"$$b\" \"$$c\"\n")
+    } else { out.push("s '${i} stat'; g show --shortstat --format= -m --first-parent \"$$c\"\n") }
+    out.push("s '${i} on'; r=$$(g for-each-ref --contains \"$$c\" --format='%(refname)' refs/heads refs/remotes | head -n 60); printf '%s\\n' \"$$r\"\n")
+    out.push("[ -n \"$$r\" ] || { s '${i} after'; g log --all -F --grep=\"$$(g show -s --format=%s \"$$c\")\" --format='%H %s' -n 50; }; fi\n")
+}
+
+fn ask_branch(surface: str, i: u64, mut out: str) {
+    let n = shell_word(surface)
+    out.push("s '${i} branch'; for r in refs/heads/${n} refs/remotes/${n}; do c=$$(g rev-parse --verify --quiet \"$$r\") || continue; printf '%s\\n' \"$$r\"; g log -1 --format='%H%n%cI%n%s' \"$$r\" --; up=$$(g rev-parse --abbrev-ref ${n}'@{upstream}'); b=$$up; [ -n \"$$b\" ] || b=$$(g symbolic-ref --short refs/remotes/origin/HEAD); printf '%s\\n%s\\n' \"$$up\" \"$$b\"; x=$${r#refs/heads/}; x=$${x#refs/remotes/*/}; g rev-parse --verify --quiet \"refs/remotes/origin/$$x\" >/dev/null && echo pushed || echo local; [ -n \"$$b\" ] && g rev-list --left-right --count \"$$b...$$r\"; break; done\n")
+}
+
+fn ask_config(surface: str, i: u64, mut out: str) {
+    let keys = config_path(surface)
+    if keys.len() < 2 { return }
+    out.push("s '${i} keys'; gl -E ${shell_word("^[[:space:]]*(- )?${literal(keys[keys.len() - 1])}:")} -- '*.yaml' '*.yml' | xargs -0 -r git -c core.quotepath=off grep -n -I $$U -E '^[[:space:]]*(- )?[A-Za-z_][A-Za-z0-9_-]*:' -- 2>/dev/null | cut -c1-200 | head -n 20000\n")
+}
+
+/// The keys of a dotted path into a YAML file.
+fn config_path(surface: str) -> Vec<str> {
+    let path = match kube_name(surface) { .Values { path } => path.clone(), .Field { path } => path.clone(), _ => name_key(surface) }
+    let keys: Vec<str> = [k.clone() for k in path.split(".") if k != ""]
+    if keys.all(|k| is_key(k)) { keys } else { [] }
+}
+
+/// A code name without its call and its indexes, and its last word.
+fn code_name(surface: str) -> (str, str) {
+    let name = without_indexes(called(surface).0)
+    let at = name.len
+    while at > 0 && name.byte(at - 1) != 46 { at -= 1 }
+    let last = name[at..name.len].clone()
+    (move name, move last)
+}
+
+fn ask_symbol(surface: str, i: u64, mut out: str) {
+    let (name, last) = code_name(surface)
+    if span_of(surface) != .One || !is_word(last) || !is_dotted(name) { out.push("s '${i} code'; gg 200 -F -e ${shell_word(name_key(surface))} -- ${CODE}\n"); return }
+    // (its definitions first: a name used everywhere would push them out)
+    out.push("s '${i} words'; gg 200 -E '(def|class|struct|trait|interface|type|enum|function|fn|func|const|let|var)[[:space:]]+(\\([^)]*\\)[[:space:]]*)?${last}([^A-Za-z0-9_]|$$)' -- ${CODE}; gg 2000 -w -F -e ${last} -- ${CODE}\n")
+    if name.contains(".") {
+        out.push("s '${i} classes'; gl -w -F -e ${last} -- ${CODE} | xargs -0 -r git -c core.quotepath=off grep -n -I $$U -E '^[[:space:]]*(export[[:space:]]+)?(pub[[:space:]]+)?(class|struct|impl|interface)[[:space:]]+' -- 2>/dev/null | cut -c1-200 | head -n 20000\n")
+        out.push("s '${i} used'; gg 20 -F -e ${shell_word(name)} -- ${CODE}\n")
+        ask_config(surface, i, mut out)
+    }
+    out.push("s '${i} modules'; ff '(^|/)${last}(/|\\.(py|pyi|ts|tsx|js|jsx|mjs|cjs|rs|go|blood)$$)'\n")
+}
+
+// ---- What it wrote
+
+/// The script's answers, by the name of each part.
+pub struct Heard { parts: Map<str, Vec<str>> = Map.new<str, Vec<str>>() }
+
+pub fn Heard.read(text: str) -> Heard {
+    let h = Heard {}
+    for part in text.split("\u{1}") {
+        let lines = part.split("\n")
+        if part == "" { continue }
+        let name = lines[0].clone()
+        let _ = lines.try_remove(0)
+        while lines.len() > 0 && lines[lines.len() - 1] == "" { let _ = lines.try_pop() }
+        h.parts.insert(name, lines)
+    }
+    h
+}
+
+pub fn Heard.of(h: Heard, name: str) -> Vec<str> { if h.parts.lookup(name) is .Some(v) { v.clone() } else { [] } }
+fn Heard.first(h: Heard, name: str) -> str { let v = h.of(name); if v.len() > 0 { v[0].clone() } else { "" } }
+
+/// owner/name of a GitHub repository, by its remote's address: "" for any other.
+pub fn github_of(url: str) -> str {
+    let at = (std.text.find_sub_in(url, 0, url.len, "github.com") ?? url.len) + 11
+    if at >= url.len { return "" }
+    let rest = url[at..url.len].trim()
+    if rest.ends_with("/") { rest = rest[0..rest.len - 1].clone() }
+    if rest.ends_with(".git") { rest = rest[0..rest.len - 4].clone() }
+    if std.text.count(rest, "/") == 1 { rest } else { "" }
+}
+
+/// A line grep found.
+struct Hit { path: str, line: i64, text: str }
+
+fn hits(lines: Vec<str>) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for l in lines {
+        let a = std.text.find_byte_in(l, 0, l.len, 58)
+        if a == l.len { continue }
+        let b = std.text.find_byte_in(l, a + 1, l.len, 58)
+        let n = std.text.parse_i64(l[a + 1..b]) catch { _ => continue }
+        out.push(Hit { path: l[0..a].clone(), line: n, text: if b < l.len { l[b + 1..l.len].clone() } else { "" } })
+    }
+    out
+}
+
+fn Hit.loc(h: Hit, role: str, note: str = "") -> Loc { Loc { role: role.clone(), path: h.path.clone(), line: h.line, note: note.clone(), said: h.text.trim() } }
+
+fn is_test(path: str) -> bool {
+    let base = last_name(path)
+    let p = "/${path}"
+    p.contains("/tests/") || p.contains("/test/") || p.contains("/__tests__/") || base.starts_with("test_") || base.contains(".test.") || base.contains(".spec.")
+}
+
+/// A name's answers read: what it is and where. `repo`: the checkout's name, for what isn't in it.
+pub fn Want.read(w: Want, i: u64, h: Heard, github: str) -> Ref {
+    let repo = last_name(h.first("top"))
+    if repo == "" { repo = "this folder" }
+    let r = match w.kind {
+        "commit" => read_commit(w.surface, i, h, github)
+        "branch" => { let b = read_branch(w.surface, i, h, github); if b.found() { b } else { read_file(w.surface, w.surface, i, h, repo) } }
+        "pr" => read_pull(w.surface, github)
+        "env" | "constant" => read_env(w.surface, i, h, repo)
+        "route" => read_route(w.surface, h)
+        "k8s" => {
+            let k = read_kube(w, i, h, repo)
+            if k.found() || !w.surface.contains("/") { k } else {
+                let b = read_branch(w.surface, i, h, github)
+                let other = if b.found() { b } else { read_file(w.surface, w.surface, i, h, repo) }
+                if other.found() { other } else { k }
+            }
+        }
+        "config" => { let c = read_config(w.surface, i, h); if c.found() { c } else { Ref.missing(w.surface, "config", "no YAML key or Helm helper has this name") } }
+        "cli" => read_command(w.surface, i, h, repo)
+        "symbol" => read_symbol(w.surface, i, h)
+        _ => read_file(w.surface, w.surface, i, h, repo)
+    }
+    r.surface = w.surface.clone()
+    r
+}
+
+fn shorter(a: str, b: str) -> Ordering { if a.len != b.len { a.len.cmp(b.len) } else { std.text.cmp(a, b) } }
+
+fn read_file(surface: str, said: str, i: u64, h: Heard, repo: str) -> Ref {
+    let (path, line) = at_line(said)
+    let want = if path.starts_with("./") { path[2..path.len].clone() } else { path }
+    let folder = want.ends_with("/")
+    while want.len > 1 && want.ends_with("/") { want = want[0..want.len - 1].clone() }
+    let (files, folders): (Vec<str>, Vec<str>) = ([], [])
+    for l in h.of("${i} there") { let p = l[1..l.len].clone(); if l.starts_with("d") { if !folders.contains(p) { folders.push(p) } } else if !files.contains(p) { files.push(p) } }
+    if files.len() + folders.len() > 1 { files.truncate(1); if files.len() > 0 { folders.clear() } else { folders.truncate(1) } }
+    if files.len() + folders.len() == 0 {
+        for f in h.of("${i} files") {
+            if f == want || f.ends_with("/${want}") { if !files.contains(f) { files.push(f.clone()) }; continue }
+            // (the folder of that name it's in)
+            let at = std.text.find_sub_in("/${f}", 0, f.len + 1, "/${want}/") ?? f.len
+            if at < f.len { let d = f[0..at + want.len].clone(); if !folders.contains(d) { folders.push(d) } }
+        }
+        if folder { files.clear() } else if files.len() > 0 { folders.clear() }
+    }
+    files.sort_by(|a, b| shorter(a, b))
+    folders.sort_by(|a, b| shorter(a, b))
+    let n = files.len() + folders.len()
+    if n == 0 { return Ref.missing(surface, "file", "no file or folder in ${repo} ends with ${want} (files git ignores, like build output, aren't searched)") }
+    let r = Ref.new(surface, "file", if n == 1 { .Resolved } else { .Ambiguous })
+    for f in files { if r.locations.len() < 40 { r.locations.push(Loc { role: "file", path: f.clone(), line }) } }
+    for f in folders { if r.locations.len() < 40 { r.locations.push(Loc { role: "folder", path: f.clone() }) } }
+    if n == 1 { r.canonical = r.locations[0].at() } else { r.reason = "${n} files end with ${want}" }
+    r
+}
+
+/// The number before `word` in git's "3 files changed, 5 insertions(+), 2 deletions(-)".
+fn stat_of(said: str, word: str) -> i64 {
+    for p in said.split(",") { if p.contains(word) { return std.text.parse_i64(p.split_whitespace()[0]) catch { _ => 0 } } }
+    0
+}
+
+fn nth(of: Vec<str>, k: u64) -> str { if k < of.len() { of[k].clone() } else { "" } }
+fn listed(of: Vec<str>) -> str { "[${std.text.join([client.quoted(x) for x in of], ",")}]" }
+
+fn read_commit(surface: str, i: u64, h: Heard, github: str) -> Ref {
+    let c = h.of("${i} commit")
+    let base = h.of("${i} base")
+    let ranged = commit_range(surface) is .Some(_)
+    if c.len() < 5 || ranged && (base.len() < 1 || base[0] == "") { return Ref.missing(surface, "commit", if h.first("top") == "" { "this folder isn't in a git repository" } else { "no commit with this hash in this repository or the others this chat worked in (it may be another kind of hash)" }) }
+    let r = Ref.new(surface, "commit", .Resolved)
+    r.set("sha", c[0]); r.set("author", c[1]); r.set("date", c[2]); r.set("committed", c[3]); r.set("subject", c[4])
+    let stat = std.text.join(h.of("${i} stat"), ",")
+    r.put("files", "${stat_of(stat, "file")}"); r.put("added", "${stat_of(stat, "insertion")}"); r.put("removed", "${stat_of(stat, "deletion")}")
+    let (own, far): (Vec<str>, Vec<str>) = ([], [])
+    for x in h.of("${i} on") {
+        if x.starts_with("refs/heads/") { if own.len() < 12 { own.push(x[11..x.len].clone()) } }
+        else if x.starts_with("refs/remotes/") && !x.ends_with("/HEAD") { if far.len() < 12 { far.push(x[13..x.len].clone()) } }
+    }
+    r.put("branches", listed(own)); r.put("remotes", listed(far))
+    r.canonical = c[0].clone()
+    if ranged { r.set("range", base[0]); if base.len() > 1 { r.put("count", "${std.text.parse_i64(base[1]) catch { _ => 0 }}") }; r.canonical = "${base[0]}..${c[0]}" }
+    if github != "" && far.len() > 0 { r.set("url", if ranged { "https://github.com/${github}/compare/${base[0]}...${c[0]}" } else { "https://github.com/${github}/commit/${c[0]}" }) }
+    if own.len() + far.len() == 0 {
+        r.put("rewritten", "true")
+        for x in h.of("${i} after") { if x.len > 41 && x[41..x.len] == c[4] && x[0..40] != c[0] { r.set("successor", x[0..40]); break } }
+    }
+    r
+}
+
+fn read_branch(surface: str, i: u64, h: Heard, github: str) -> Ref {
+    let b = h.of("${i} branch")
+    if b.len() < 4 { return Ref.missing(surface, "branch", "no branch of this name") }
+    let r = Ref.new(surface, "branch", .Resolved)
+    r.canonical = b[0].clone()
+    let far = b[0].starts_with("refs/remotes/")
+    let slash = std.text.find_byte_in(surface, 0, surface.len, 47)
+    let name = if far && slash < surface.len { surface[slash + 1..surface.len].clone() } else { surface.clone() }
+    r.set("ref", b[0]); r.set("name", name); r.set("sha", b[1]); r.set("date", b[2]); r.set("subject", b[3])
+    if !far { r.set("upstream", nth(b, 4)) }
+    r.set("base", nth(b, 5))
+    let pushed = far || nth(b, 6) == "pushed"
+    r.put("pushed", if pushed { "true" } else { "false" })
+    let counts = nth(b, 7).split_whitespace()
+    if counts.len() == 2 && nth(b, 5) != surface { r.put("behind", counts[0]); r.put("ahead", counts[1]) }
+    if github != "" && pushed { r.set("url", "https://github.com/${github}/tree/${name}") }
+    r
+}
+
+fn read_pull(surface: str, github: str) -> Ref {
+    let at = std.text.find_byte_in(surface, 0, surface.len, 35)
+    let head = surface[0..at].trim()
+    let repo = if head.contains("/") { head } else { github.clone() }
+    let n = std.text.parse_i64(surface[std.num.min<u64>(at + 1, surface.len)..surface.len]) catch { _ => 0 }
+    if repo == "" || n == 0 { return Ref.missing(surface, "pr", "no GitHub repository to look it up in") }
+    let r = Ref.new(surface, "pr", .Resolved)
+    r.canonical = "${repo}#${n}"
+    r.put("number", "${n}"); r.set("repo", repo); r.set("url", "https://github.com/${repo}/pull/${n}")
+    r
+}
+
+/// Where `name` stands by itself in a line, from `from`.
+fn word_in(text: str, name: str, from: u64) -> Option<u64> {
+    let at = from
+    while std.text.find_sub_in(text, at, text.len, name) is .Some(i) {
+        if (i == 0 || !wordy(text.byte(i - 1))) && (i + name.len >= text.len || !wordy(text.byte(i + name.len))) { return .Some(i) }
+        at = i + 1
+    }
+    .None
+}
+
+fn quote_off(t: str) -> str { if t.ends_with("\"") || t.ends_with("'") { t[0..t.len - 1].clone() } else { t.clone() } }
+
+/// `=`, not `==`, after an optional type.
+fn is_given(after: str) -> bool {
+    let t = after.trim_start()
+    if t.starts_with(":") { let at = std.text.find_byte_in(t, 0, t.len, 61); if at == t.len { return false }; t = t[at..t.len].clone() }
+    t.starts_with("=") && !t.starts_with("==")
+}
+
+/// What a line does with an environment variable's name, or a constant's.
+fn env_role(path: str, text: str, name: str) -> str {
+    let base = last_name(path).lower()
+    if path.lower().contains("doppler") { return "secret source" }
+    let .Some(i) = word_in(text, name, 0) else { return "used" }
+    let (before, after) = (text[0..i].clone(), text[i + name.len..text.len].clone())
+    let head = before.trim()
+    let first = head == "" || head == "export"
+    let next = after.trim_start()
+    if (base.starts_with(".env") || base.ends_with(".env")) && first && next.starts_with("=") { return "set" }
+    let yaml = base.ends_with(".yaml") || base.ends_with(".yml")
+    if yaml {
+        let h = quote_off(head)
+        let n = if next.starts_with("\"") || next.starts_with("'") { next[1..next.len].trim_start() } else { next.clone() }
+        if (h.trim() == "" || h.trim() == "-") && (n.starts_with(":") || n.starts_with("=")) { return "set" }
+        if (h.trim() == "name:" || h.trim() == "- name:") && (n == "" || n.starts_with("#")) { return "set" }
+    }
+    if (base.starts_with("dockerfile") || base.ends_with(".dockerfile") || base.ends_with(".containerfile")) && (head.upper() == "ENV" || head.upper() == "ARG") { return "set" }
+    if (base.ends_with(".sh") || base.ends_with(".bash") || base.ends_with(".zsh") || base.ends_with(".envrc")) && first && after.starts_with("=") { return "set" }
+    let b = quote_off(before).trim_end()
+    let quoted = before.ends_with("\"") || before.ends_with("'")
+    if quoted && (b.ends_with("environ[") || b.ends_with("environ.get(") || b.ends_with("getenv(") || b.ends_with("env::var(") || b.ends_with("process.env[") || b.ends_with("alias=") || b.ends_with("alias =")) { return "read" }
+    if before.ends_with("process.env.") || before.ends_with("import.meta.env.") { return "read" }
+    let code = is_source(path)
+    if !code && (before.ends_with("$$") || before.ends_with("$${")) { return "read" }
+    if code {
+        let words = head.split_whitespace()
+        if words.all(|w| w == "export" || w == "pub" || w == "const" || w == "let" || w == "var" || w == "static" || w == "final") && (is_given(after) || next == "=") { return "defined" }
+    }
+    if base.ends_with(".md") || base.ends_with(".rst") || base.ends_with(".txt") { return "doc" }
+    "used"
+}
+
+const SOURCES: str = " py pyi ts tsx js jsx mjs cjs rs go blood "
+fn is_source(path: str) -> bool { let end = ending_of(path); end != "" && SOURCES.contains(" ${end} ") }
+
+const ENV_ORDER: [str; 6] = ["read", "set", "secret source", "defined", "used", "doc"]
+
+/// Where a place goes in the list: what reads and sets it first, code before the rest, tests last.
+fn env_place(l: Loc) -> u64 { (ENV_ORDER.find_index(|o| o == l.role) ?? 9) * 4 + (if is_source(l.path) { 0 } else { 2 }) + (if is_test(l.path) { 1 } else { 0 }) }
+
+fn read_env(surface: str, i: u64, h: Heard, repo: str) -> Ref {
+    let all: Vec<(u64, Loc)> = []
+    for x in hits(h.of("${i} words")) { let l = x.loc(env_role(x.path, x.text, surface)); all.push((env_place(l), l)) }
+    for f in h.of("${i} fields") {
+        let at = std.text.find_byte_in(f, 0, f.len, 32)
+        let prefix = f[0..at].clone()
+        for x in hits([if at < f.len { f[at + 1..f.len].clone() } else { "" }]) {
+            let field = std.text.lower(surface[std.num.min<u64>(prefix.len, surface.len)..surface.len])
+            let l = x.loc("read", "settings field ${field} (env_prefix ${prefix})")
+            all.push((env_place(l), l))
+        }
+    }
+    let total = all.len()
+    all.sort_by(|a, b| if a.0 != b.0 { a.0.cmp(b.0) } else if a.1.path != b.1.path { std.text.cmp(a.1.path, b.1.path) } else { a.1.line.cmp(b.1.line) })
+    let r = Ref.new(surface, "env", .Resolved)
+    for x in all {
+        let most: u64 = match x.1.role { "secret source" | "defined" | "used" => 10, "doc" => 3, _ => 20 }
+        if r.locations.any(|l| l.path == x.1.path && l.line == x.1.line) || r.role_count(x.1.role) >= most { continue }
+        r.locations.push(x.1.clone())
+    }
+    if r.locations.any(|l| l.role == "read" || l.role == "set" || l.role == "secret source") { return r }
+    let defs = r.role_count("defined")
+    if defs > 0 {
+        r.kind = "constant"
+        if defs == 1 { r.canonical = "${r.locations[0].path}::${surface}" }
+        return r
+    }
+    r.status = .NotFound
+    r.reason = if r.locations.len() > 0 { "only mentioned (${total} places): nothing sets, reads or defines it" } else { "not in any file in ${repo}" }
+    r
+}
+
+/// What a line defines of a name: "" when it only uses it.
+fn def_role(path: str, text: str, name: str) -> str {
+    let from: u64 = 0
+    while word_in(text, name, from) is .Some(i) {
+        let role = def_at(path, text, i, name.len)
+        if role != "" { return role }
+        from = i + name.len
+    }
+    ""
+}
+
+fn def_at(path: str, text: str, i: u64, n: u64) -> str {
+    let (before, after) = (text[0..i].clone(), text[i + n..text.len].clone())
+    let bare = quote_off(before).trim_end().lower()
+    if bare.ends_with("create table") || bare.ends_with("create table if not exists") || bare.ends_with("create_table(") || bare.ends_with("__tablename__ =") || bare.ends_with("__tablename__=") { return "table" }
+    if (before.ends_with("\"") || before.ends_with("'")) && (bare.ends_with("column(") || bare.ends_with("foreignkey(")) { return "column" }
+    let inside = text.starts_with(" ") || text.starts_with("\t")
+    let words = before.split_whitespace()
+    let last = if words.len() > 0 && (before.ends_with(" ") || before.ends_with("\t")) { words[words.len() - 1].clone() } else { "" }
+    match last {
+        "def" => if after.trim_start().starts_with("(") { return if inside { "method" } else { "function" } }
+        "class" | "struct" | "trait" => return "class"
+        "interface" | "type" | "enum" => return "type"
+        "function" | "fn" | "func" => return "function"
+        "const" | "let" | "var" => if !inside { return "variable" }
+        _ => {}
+    }
+    if last.ends_with(")") && before.trim_start().starts_with("func (") { return "function" }
+    if i == 0 && is_given(after) { return "variable" }
+    if before.ends_with("self.") && is_given(after) { return "attribute" }
+    if inside && !path.ends_with(".sql") && words.all(|w| w == "readonly" || w == "public" || w == "private" || w == "pub") {
+        let a = (if after.starts_with("?") { after[1..after.len].clone() } else { after }).trim_start()
+        if a.starts_with(":") && !a.starts_with("::") { return "field" }
+    }
+    ""
+}
+
+fn indent_of(t: str) -> u64 { run_of(t, 0, |b| b == 32 || b == 9) }
+
+/// Whether a line of a file is inside the class `owner`: the nearest class above it that's less indented.
+fn in_class(classes: Vec<Hit>, path: str, line: i64, text: str, owner: str) -> bool {
+    let near: Option<u64> = .None
+    let deep = indent_of(text)
+    for k in 0..classes.len() { if classes[k].path == path && classes[k].line < line && indent_of(classes[k].text) < deep { near = .Some(k) } }
+    if near is .Some(k) { word_in(classes[k].text, owner, 0) is .Some(_) } else { false }
+}
+
+fn stem_of(path: str) -> str { let n = last_name(path); n[0..std.text.find_byte_in(n, 0, n.len, 46)].clone() }
+
+fn symbol_ref(surface: str, name: str, move locs: Vec<Loc>) -> Ref {
+    let defs = locs.count(|l| l.role != "used")
+    let r = Ref.new(surface, "symbol", if defs <= 1 { .Resolved } else { .Ambiguous })
+    r.canonical = if defs == 1 { "${locs[locs.find_index(|l| l.role != "used") ?? 0].path}::${name}" } else { name.clone() }
+    if defs > 1 { r.reason = "${defs} definitions" }
+    locs.truncate(std.num.min<u64>(locs.len(), 30))
+    r.locations = move locs
+    r
+}
+
+fn read_symbol(surface: str, i: u64, h: Heard) -> Ref {
+    let (name, last) = code_name(surface)
+    if span_of(surface) != .One || !is_word(last) || !is_dotted(name) {
+        let found = hits(h.of("${i} code"))
+        if found.len() == 0 { return Ref.missing(surface, "symbol", "this code isn't written anywhere in the repository") }
+        let r = Ref.new(surface, "symbol", if found.len() == 1 { .Resolved } else { .Ambiguous })
+        if found.len() > 1 { r.reason = "written in ${found.len()} places" }
+        for x in found { if r.locations.len() < 12 { r.locations.push(x.loc("code")) } }
+        return r
+    }
+    let all: Vec<Hit> = []
+    let seen = Set.new<str>()
+    for x in hits(h.of("${i} words")) { if seen.insert("${x.path}:${x.line}") { all.push(x.clone()) } }
+    let defs: Vec<(Hit, str)> = []
+    for x in all {
+        let role = def_role(x.path, x.text, last)
+        if role == "" || surface.ends_with(")") && !(role == "function" || role == "method" || role == "class" || role == "variable") { continue }
+        defs.push((x.clone(), role))
+    }
+    if defs.any(|d| !is_test(d.0.path)) { defs = [(d.0.clone(), d.1.clone()) for d in defs if !is_test(d.0.path)] }
+    if name.contains(".") {
+        let parts = name.split(".")
+        let owner = parts[parts.len() - 2].clone()
+        let classes = hits(h.of("${i} classes"))
+        let mine: Vec<Loc> = [d.0.loc(d.1) for d in defs if stem_of(d.0.path) == owner || last_name(folder_of(d.0.path)) == owner || in_class(classes, d.0.path, d.0.line, d.0.text, owner)]
+        if mine.len() > 0 { return symbol_ref(surface, name, move mine) }
+        let used = hits(h.of("${i} used"))
+        if used.len() > 0 {
+            let r = Ref.new(surface, "symbol", .Resolved)
+            r.canonical = name.clone()
+            for x in used { if r.locations.len() < 8 { r.locations.push(x.loc("used")) } }
+            return r
+        }
+        let c = read_config(surface, i, h)
+        if c.found() { return c }
+        return Ref.missing(surface, "symbol", "no module ${owner} defines ${last}, and ${name} isn't used in any code file")
+    }
+    if defs.len() > 0 { return symbol_ref(surface, name, [d.0.loc(d.1) for d in defs]) }
+    let modules: Vec<Loc> = []
+    for f in h.of("${i} modules") {
+        if stem_of(f) == last && is_source(f) { modules.push(Loc { role: "module", path: f.clone() }); continue }
+        let at = std.text.find_sub_in("/${f}", 0, f.len + 1, "/${last}/") ?? f.len
+        if at < f.len { let d = f[0..at + last.len].clone(); if !modules.any(|m| m.path == d) { modules.push(Loc { role: "folder", path: d }) } }
+    }
+    if modules.len() > 0 { return symbol_ref(surface, name, move modules) }
+    let r = Ref.missing(surface, "symbol", if all.len() == 0 { "not in any code file" } else { "used in ${all.len()} places but defined in no code file (a JSON field, a config key?)" })
+    for x in all { if r.locations.len() < 8 { r.locations.push(x.loc("used")) } }
+    r
+}
+
+/// The keys above a line of a YAML file, by how far each is indented.
+fn read_config(surface: str, i: u64, h: Heard) -> Ref {
+    let want = config_path(surface)
+    let r = Ref.new(surface, "config", .Resolved)
+    if want.len() < 2 { r.status = .NotFound; return r }
+    let above: Vec<(u64, str)> = []
+    let path = ""
+    for x in hits(h.of("${i} keys")) {
+        if x.path != path { path = x.path.clone(); above.clear() }
+        let deep = indent_of(x.text)
+        let t = x.text.trim_start()
+        if t.starts_with("- ") { t = t[2..t.len].trim_start(); deep += 2 }
+        while above.len() > 0 && above[above.len() - 1].0 >= deep { let _ = above.try_pop() }
+        above.push((deep, t[0..std.text.find_byte_in(t, 0, t.len, 58)].clone()))
+        if above.len() < want.len() { continue }
+        let off = above.len() - want.len()
+        let same = true
+        for k in 0..want.len() { if above[off + k].1 != want[k] { same = false } }
+        if same { r.locations.push(x.loc("key")) }
+    }
+    if r.locations.len() == 0 { r.status = .NotFound }
+    if r.locations.len() > 1 { r.status = .Ambiguous; r.reason = "${r.locations.len()} files set it" }
+    r
+}
+
+/// A command's flag or script where it's written. `why`: said when there's more than one place.
+fn command_at(surface: str, found: Vec<Hit>, role: str, why: str) -> Ref {
+    let r = Ref.new(surface, "cli", if found.len() == 1 || why == "" { .Resolved } else { .Ambiguous })
+    if found.len() > 1 { r.reason = why.clone() }
+    for x in found { if r.locations.len() < 12 { r.locations.push(x.loc(role)) } }
+    r
+}
+
+fn read_command(surface: str, i: u64, h: Heard, repo: str) -> Ref {
+    let ran = if is_flag(surface) { Ran.Flag { flag: surface.clone() } } else { command_of(surface) }
+    match ran {
+        .File { path } => { let r = read_file(surface, path, i, h, repo); r.kind = "cli"; r }
+        .Module { path } => { let r = read_file(surface, path, i, h, repo); r.kind = "cli"; r }
+        .Flag { flag } => { let found = hits(h.of("${i} flag")); if found.len() == 0 { Ref.missing(surface, "cli", "no code defines ${flag}") } else { command_at(surface, found, "flag", "${found.len()} places define ${flag}") } }
+        .Script { .. } => { let found = hits(h.of("${i} script")); if found.len() == 0 { Ref.missing(surface, "cli", "not a command this repository defines") } else { command_at(surface, found, "script", "") } }
+        .No => Ref.missing(surface, "cli", "not a command this repository defines")
+    }
+}
+
+/// A name some YAML file gives an object, by its kind, or a compose file's service.
+fn read_kube(w: Want, i: u64, h: Heard, repo: str) -> Ref {
+    let (kind, name) = match kube_name(w.surface) { .Object { kind, name } => (kind.clone(), name.clone()), .Name { name } => ("", name.clone()), _ => (if w.hint == "context" { "" } else { w.hint.clone() }, name_key(w.surface)) }
+    let all = hits(h.of("${i} kube"))
+    let r = Ref.new(w.surface, "k8s", .Resolved)
+    let (path, now, meta) = ("", "", false)
+    for x in all {
+        if x.path != path { path = x.path.clone(); now = ""; meta = false }
+        if x.text.starts_with("---") { now = ""; meta = false }
+        else if x.text.starts_with("kind:") { now = x.text[5..x.text.len].trim(); meta = false }
+        else if x.text.starts_with("metadata:") { meta = true }
+        else if meta && now != "" && std.text.trim_matches(x.text.trim(), "\"'").starts_with("name:") {
+            let said = std.text.trim_matches(x.text.trim()[5..x.text.trim().len].trim(), "\"'")
+            meta = false
+            if said == name && (kind == "" || kind == now) && r.locations.len() < 12 { r.locations.push(x.loc(now)) }
+        }
+    }
+    if r.locations.len() == 0 {
+        for x in all { if last_name(x.path).contains("compose") && x.text.trim_end() == "  ${name}:" { let c = Ref.new(w.surface, "service", .Resolved); c.locations.push(x.loc("compose service")); return c } }
+        return Ref.missing(w.surface, "k8s", "no manifest in ${repo} defines ${if kind == "" { "" } else { "a ${kind} " }}${name}")
+    }
+    r.set("kind", r.locations[0].role)
+    r.set("name", name)
+    if r.locations.len() > 1 { r.status = .Ambiguous; r.reason = "${r.locations.len()} manifests define it" }
+    r
+}
+
+/// The first text in quotes from `at`.
+fn quoted_from(t: str, at: u64) -> str {
+    let i = at
+    while i < t.len && t.byte(i) != 34 && t.byte(i) != 39 { i += 1 }
+    if i >= t.len { return "" }
+    t[i + 1..std.text.find_byte_in(t, i + 1, t.len, t.byte(i))].clone()
+}
+
+/// What prefix= gives in a call: "" for none.
+fn prefix_of(t: str) -> str { let at = std.text.find_sub_in(t, 0, t.len, "prefix") ?? t.len; if at < t.len { quoted_from(t, at) } else { "" } }
+
+/// A route's handler: FastAPI's, with its router's prefix and the one it's included under.
+fn read_route(surface: str, h: Heard) -> Ref {
+    let t = name_key(surface)
+    let method = method_of(t)
+    let path = if method == "" { t.clone() } else { t[method.len + 1..t.len].trim() }
+    if path.starts_with("…") || path.starts_with("...") { path = path[3..path.len].clone() }
+    let open = path.ends_with("…") || path.ends_with("...")
+    let want = without_dots(path)
+    let routers = hits(h.of("routers"))
+    let includes = hits(h.of("includes"))
+    let lines = hits(h.of("handlers"))
+    let r = Ref.new(surface, "route", .Resolved)
+    for k in 0..lines.len() {
+        let x = lines[k]
+        let d = x.text.trim_start()
+        if !d.starts_with("@") { continue }
+        let dot = std.text.find_byte_in(d, 0, d.len, 46)
+        let call = std.text.find_byte_in(d, 0, d.len, 40)
+        if dot >= call { continue }
+        let (router, verb) = (d[1..dot].clone(), d[dot + 1..call].upper())
+        let said = quoted_from(d, call)
+        let own = ""
+        for y in routers { if y.path == x.path && y.text.trim_start().starts_with(router) { own = prefix_of(y.text) } }
+        let stem = stem_of(x.path)
+        let under: Vec<str> = []
+        for y in includes {
+            let a = (std.text.find_sub_in(y.text, 0, y.text.len, "include_router(") ?? 0) + 15
+            let token = y.text[a..run_of(y.text, a, |b| wordy(b) || b == 46)].clone()
+            if token == "${stem}.${router}" || token == "${stem}_router" || token == "${stem}_${router}" || router != "router" && token == router { under.push(prefix_of(y.text)) }
+        }
+        if under.len() == 0 { under.push("") }
+        let fun = ""
+        for y in lines[k + 1..std.num.min<u64>(k + 16, lines.len())] {
+            if y.path != x.path { break }
+            let e = y.text.trim_start()
+            let at = std.text.find_sub_in(e, 0, e.len, "def ") ?? e.len
+            if at < e.len { fun = e[at + 4..word_end(e, at + 4)].clone(); break }
+        }
+        if method != "" && verb != method && verb != "API_ROUTE" { continue }
+        for u in under {
+            let full = "${u}${own}${said}".replace("//", "/")
+            if full == "" { full = "/" }
+            if !(full.ends_with(want) || open && full.starts_with(want)) { continue }
+            let l = x.loc("handler", "${if fun == "" { "" } else { "${fun}: " }}${if verb == "API_ROUTE" { method } else { verb }} ${full}")
+            r.locations.push(l)
+        }
+    }
+    if r.locations.len() == 0 { return Ref.missing(surface, "route", "no handler for this route (FastAPI routers, OpenAPI files, nginx locations)") }
+    if r.locations.len() > 1 { r.status = .Ambiguous; r.reason = "${r.locations.len()} handlers match" }
+    r
+}
+
+// ---- Claude Code's own names
+
+/// A subagent type or a skill, as its file says it.
+pub struct Defined { pub kind: str, pub name: str, pub path: str = "", pub description: str = "", pub model: str = "", pub tools: str = "" }
+
+/// Those a folder and its person have, and Claude Code's own.
+pub fn defined_in(h: Heard) -> Vec<Defined> {
+    let out: Vec<Defined> = [Defined { kind: "subagent", name: n.clone(), description: d.clone() } for (n, d) in BUILT_IN]
+    let marks: u64 = 0
+    let now: Option<Defined> = .None
+    let lines = h.of("agents")
+    lines.push("\u{2}end ")
+    for l in lines {
+        if l.starts_with("\u{2}") {
+            if std.mem.take(mut now) is .Some(d) { if !out.any(|o| o.kind == d.kind && o.name == d.name) { out.push(d.clone()) } }
+            let at = std.text.find_byte_in(l, 0, l.len, 32)
+            let (kind, path) = (l[1..at].clone(), l[std.num.min<u64>(at + 1, l.len)..l.len].clone())
+            if path == "" { continue }
+            let name = if kind == "skill" { last_name(folder_of(path)) } else { stem_of(path) }
+            now = .Some(Defined { kind, name, path })
+            marks = 0
+            continue
+        }
+        if l.trim() == "---" { marks += 1; continue }
+        if marks != 1 { continue }
+        let at = std.text.find_byte_in(l, 0, l.len, 58)
+        if at == l.len { continue }
+        let said = std.text.trim_matches(l[at + 1..l.len].trim(), "\"")
+        if std.mem.take(mut now) is .Some(d) {
+            let e = d.clone()
+            match l[0..at].trim() { "name" => { if e.kind == "subagent" && said != "" { e.name = said } }, "description" => e.description = said, "model" => e.model = said, "tools" => e.tools = said, _ => {} }
+            now = .Some(e)
+        }
+    }
+    out
+}
+
+pub fn Defined.found(d: Defined) -> Ref {
+    let r = Ref.new(d.name, d.kind, .Resolved)
+    r.set("name", d.name); r.set("description", d.description); r.set("model", d.model); r.set("tools", d.tools)
+    if d.path == "" { r.put("built_in", "true") } else { r.set("path", d.path); r.locations.push(Loc { role: "definition", path: d.path.clone(), line: 1 }) }
+    r
+}
+
+/// One of Claude Code's tools with no schema of it kept: what it does, and whether it asks first.
+pub fn tool_ref(surface: str) -> Ref {
+    let name = if surface.ends_with(" tool") { surface[0..surface.len - 5].clone() } else { surface.clone() }
+    if name == "Task" { name = "Agent" }
+    if !is_tool(name) { return Ref.missing(surface, "tool", "no tool by this name in Claude Code") }
+    let r = Ref.new(surface, "tool", .Resolved)
+    r.canonical = name.clone()
+    r.set("tool", name)
+    let (says, asks): (str, bool) = match name {
+        "Agent" => ("Launches a subagent to handle a task on its own, in its own context; only its final message comes back", false)
+        "Bash" => ("Runs a shell command", true)
+        "Read" => ("Reads a file", false)
+        "Write" => ("Writes a file", true)
+        "Edit" | "MultiEdit" => ("Edits a file by replacing exact text", true)
+        "Glob" => ("Finds files by name pattern", false)
+        "Grep" => ("Searches file contents (ripgrep)", false)
+        "TodoWrite" => ("Keeps a structured task list for the session", false)
+        "WebFetch" => ("Fetches a web page and reads it with a prompt", true)
+        "WebSearch" => ("Searches the web", true)
+        "NotebookEdit" => ("Edits a Jupyter notebook's cell", true)
+        "Skill" => ("Runs one of the skills available here", false)
+        _ => ("", false)
+    }
+    if says != "" { r.set("description", says); r.put("permission", if asks { "true" } else { "false" }) }
+    r
+}

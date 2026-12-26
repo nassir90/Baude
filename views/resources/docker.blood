@@ -1,0 +1,206 @@
+/// A host's Docker: its containers, images, volumes, networks and Compose projects, asked of the host.
+namespace views.resources
+
+fn host_name(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(h) { s.app.hosts[h].name.clone() } else { host.clone() } }
+
+/// An answer's own number and what was asked, in its tag.
+priv fn tag(f: Frame, what: str, rest: str = "") -> str { "f${f.n} ${f.seq} ${what} ${rest}" }
+
+/// Its contexts and its pages; then the one that's wanted is read.
+fn docker_contexts(mut s: views.Model, i: u64) {
+    s.areas.resources.frames[i].seq += 1
+    let host = s.areas.resources.frames[i].host.clone()
+    s.areas.resources.frames[i].reading(false, false, words.kube.connecting(host_name(s, host)))
+    let _ = s.app.ask(host, .Resources, tag(s.areas.resources.frames[i], "contexts"), wire.Docker { what: .Contexts }.write())
+}
+
+fn docker_context(mut s: views.Model, i: u64, name: str) {
+    let host = s.areas.resources.frames[i].host.clone()
+    if host == client.HERE { s.app.prefs.set_word(.DockerContext, name); s.app.keep_prefs() } else { s.areas.resources.frames[i].last.insert(host, name.clone()) }
+    s.areas.resources.frames[i].context = name.clone()
+    s.areas.resources.frames[i].hide()
+    shut_dock(mut s, i)
+    docker_load(mut s, i, false, true)
+}
+
+/// The page's objects. `other`: of another context or page, so what's shown fades till they're here.
+fn docker_load(mut s: views.Model, i: u64, quiet: bool, other: bool) {
+    let f = s.areas.resources.frames[i].clone()
+    let .Some(p) = f.pages.find_index(|p| p.key == f.page) else { if !quiet { docker_contexts(mut s, i) }; return }
+    if f.context == "" { return }
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].reading(quiet, other, words.kube.reading(if f.pages[p].what != "" { f.pages[p].what.clone() } else { f.pages[p].title.lower() }, f.context))
+    let _ = s.app.ask(f.host, .Resources, tag(s.areas.resources.frames[i], "list"), wire.Docker { what: .List, context: .Some(f.context.clone()), page: .Some(f.page.clone()) }.write())
+}
+
+/// An answer to one of these.
+fn docker_came(mut s: views.Model, r: client.Reply) {
+    let part = r.tag.splitn(" ", 4)
+    if part.len() < 4 { return }
+    let .Some(i) = frame_at(s, try { std.num.parse_u64(part[0][1..part[0].len])? } catch { _ => 0 }) else { return }
+    let seq = try { std.num.parse_u64(part[1])? } catch { _ => 0 }
+    let bad = if r.op == "err" || r.op == "lost" || r.error != "" { if r.error != "" { r.error.clone() } else { words.host_status.no_answer() } } else { "" }
+    let c = std.json.Cursor.new(r.body)
+    s.touch(.Resources)
+    if s.areas.resources.frames[i].which is .Databases { dbs_came(mut s, i, seq, part[2], r, bad); return }
+    if s.areas.resources.frames[i].which is .Kube { kube_came(mut s, i, seq, part[2], part[3], r, bad); return }
+    match part[2] {
+        "contexts" => if seq == s.areas.resources.frames[i].seq { docker_known(mut s, i, wire.DockerReply.read(c), bad) }
+        "list" => if seq == s.areas.resources.frames[i].seq { docker_listed(mut s, i, wire.DockerReply.read(c), r.body, bad) }
+        "inspect" => {
+            let l = s.look.clone()
+            let .Some(d) = std.mem.take(mut s.areas.resources.frames[i].details) else { return }
+            if d.seq == seq {
+                let a = wire.DockerReply.read(c)
+                let text = if bad != "" { "# ${bad}\n" } else if a.text != "" { a.text.clone() } else { "# ${a.error}\n" }
+                d.lines = inspected(text, if a.file != "" { a.file.clone() } else { "inspect.${part[3]}" })
+                let _ = d.lines.fit(400.0, 400.0, l)
+                d.reading = false
+            }
+            s.areas.resources.frames[i].details = .Some(move d)
+        }
+        "act" => {
+            if s.areas.resources.frames[i].context != part[3] { return }
+            let a = wire.DockerReply.read(c)
+            s.areas.resources.frames[i].say(if bad != "" { bad.clone() } else if a.said != "" { a.said.clone() } else { a.error.clone() }, s.now())
+            docker_load(mut s, i, true, false)
+        }
+        _ => {}
+    }
+}
+
+priv fn docker_known(mut s: views.Model, i: u64, r: wire.DockerReply, bad: str) {
+    let host = s.areas.resources.frames[i].host.clone()
+    let name = host_name(s, host)
+    if bad != "" { s.areas.resources.frames[i].wrong(name, bad); return }
+    if r.missing.dep != "" || r.missing.name != "" { s.areas.resources.frames[i].missing(r.missing, words.window.docker()); return }
+    let pages: Vec<wire.DockerPage> = []
+    let side: Vec<Side> = []
+    for x in r.sections {
+        let icon = look.Icon.named(x.icon)
+        let single = x.pages.len() == 1 && x.pages[0].title == x.title
+        if !single { side.push(.Head { title: x.title.clone(), icon, folds: false }) }
+        for p in x.pages {
+            side.push(.Page { key: p.key.clone(), title: p.title.clone(), icon: if single { icon } else { .None }, nested: !single, section: "", off: "" })
+            pages.push(p.clone())
+        }
+    }
+    let on = s.areas.resources.frames[i].page.clone()
+    if !pages.any(|p| p.key == on) { s.areas.resources.frames[i].page = if pages.any(|p| p.key == "running") { "running" } else if pages.len() > 0 { pages[0].key.clone() } else { "" } }
+    s.areas.resources.frames[i].side = move side
+    s.areas.resources.frames[i].pages = move pages
+    if r.error != "" { s.areas.resources.frames[i].read(); s.areas.resources.frames[i].status = "${name}: ${r.error}"; return }
+    let names = [x.name.clone() for x in r.contexts]
+    if names.len() == 0 { s.areas.resources.frames[i].read(); s.areas.resources.frames[i].status = words.docker.no_context(); return }
+    let want = if host == client.HERE { s.app.prefs.word(.DockerContext) } else { s.areas.resources.frames[i].last.get_cloned_str(host) ?? "" }
+    if !names.contains(want) { want = if r.contexts.find_index(|x| x.current) is .Some(k) { names[k].clone() } else { names[0].clone() } }
+    s.areas.resources.frames[i].contexts = client.by_name(move names)
+    docker_context(mut s, i, want)
+}
+
+priv fn docker_listed(mut s: views.Model, i: u64, r: wire.DockerReply, body: str, bad: str) {
+    let on = s.areas.resources.frames[i].context.clone()
+    if bad != "" { s.areas.resources.frames[i].wrong(on, bad); return }
+    if r.missing.dep != "" || r.missing.name != "" { s.areas.resources.frames[i].missing(r.missing, words.window.docker()); return }
+    if r.fault.title != "" { s.areas.resources.frames[i].wrong(on, r.fault.title, r.fault.why, r.fault.fix, r.fault.said); return }
+    if r.error != "" { s.areas.resources.frames[i].wrong(on, r.error); return }
+    let can = Map.new<str, Can>()
+    for x in r.rows { can.insert(x.id.clone(), Can { logs: x.logs, shell: x.shell.clone(), acts: x.actions.clone(), running: x.running }) }
+    s.areas.resources.frames[i].can = move can
+    let page = s.areas.resources.frames[i].page.clone()
+    let what = if s.areas.resources.frames[i].pages.find_index(|p| p.key == page) is .Some(k) { let p = s.areas.resources.frames[i].pages[k].clone(); if p.what != "" { p.what } else { p.title.lower() } } else { "" }
+    let picked = s.app.prefs.filters(.Docker, page)
+    s.areas.resources.frames[i].rows(page, what, [client.TableColumn { title: x.title.clone(), kind: x.kind.clone() } for x in r.columns], client.read_rows(body), picked, s.now())
+    // (what's beside the table went with its row)
+    if s.areas.resources.frames[i].table.selected == "" { s.areas.resources.frames[i].details = .None }
+}
+
+// ---- one of them
+
+fn docker_name(f: Frame, id: str) -> str { if f.table.row(id) is .Some(k) { f.table.rows[k].name.clone() } else { "" } }
+
+fn docker_select(mut s: views.Model, i: u64, id: str) {
+    let again = s.areas.resources.frames[i].table.selected == id
+    if s.areas.resources.frames[i].table.row(id) is .None || again && s.areas.resources.frames[i].details is .Some(_) { return }
+    s.areas.resources.frames[i].table.selected = id.clone()
+    let title = docker_name(s.areas.resources.frames[i], id)
+    s.areas.resources.frames[i].details = .Some(Details { title: move title })
+    docker_inspect(mut s, i)
+}
+
+/// What Docker says of the one selected, as JSON or YAML.
+fn docker_inspect(mut s: views.Model, i: u64) {
+    let form = if s.app.prefs.word(.DockerInspect) == "yaml" { "yaml" } else { "json" }
+    s.areas.resources.made += 1
+    let seq = s.areas.resources.made
+    let .Some(d) = std.mem.take(mut s.areas.resources.frames[i].details) else { return }
+    d.reading = true
+    d.seq = seq
+    s.areas.resources.frames[i].details = .Some(move d)
+    let f = s.areas.resources.frames[i].clone()
+    let body = wire.Docker { what: .Inspect, context: .Some(f.context.clone()), page: .Some(f.table.page.clone()), id: .Some(f.table.selected.clone()), format: if form == "yaml" { .Yaml } else { .Json } }
+    let _ = s.app.ask(f.host, .Resources, "f${f.n} ${seq} inspect ${form}", body.write())
+}
+
+fn inspected(move text: str, file: str) -> kit.lines.Lines {
+    let lines: Vec<kit.lines.Line> = []
+    let from: u64 = 0
+    let end = text.trim_end().len
+    for k in 0..end + 1 { if k == end || text.byte(k) == 10 { lines.push(kit.lines.Line { new: lines.len() + 1, from, to: k }); from = k + 1 } }
+    let g = kit.lines.Lines.of(move text, move lines, [file.clone()], false, 12.0)
+    g.bare = true
+    g
+}
+
+fn docker_logs(mut s: views.Model, i: u64, id: str) {
+    let f = s.areas.resources.frames[i].clone()
+    let name = docker_name(f, id)
+    if name == "" { return }
+    let key = "logs ${f.context} ${f.table.page} ${id}"
+    if f.dock.find_index(|t| t.key == key) is .Some(k) { s.areas.resources.frames[i].on = f.dock[k].n; return }
+    let n = dock(mut s, i, key, "${name} · ${f.context}", "${f.context} · ${name}", 0, words.kube.following())
+    s.app.ask_alone(f.host, .Resources, "log${n}", wire.DockerFollow { what: .Logs, context: .Some(f.context.clone()), page: .Some(f.table.page.clone()), id: .Some(id.clone()) }.write())
+}
+
+/// A shell in a container that's running: a terminal on its host, by the command the host gave.
+fn docker_shell(mut s: views.Model, i: u64, id: str) {
+    let f = s.areas.resources.frames[i].clone()
+    let name = docker_name(f, id)
+    let .Some(can) = f.can.get_cloned_str(id) else { return }
+    if can.shell.len() == 0 { return }
+    let title = "${name} · ${f.context}"
+    let x = views.terminal.start(mut s, f.host, can.shell, title)
+    let _ = dock(mut s, i, "shell ${x}", title, "${f.context} · ${name}", x)
+    s.focus(f.at.window, term_id(s, s.areas.resources.frames[i]))
+}
+
+/// Started, stopped or restarted; one that's to be removed is asked about first.
+fn docker_act(mut s: views.Model, i: u64, what: str, id: str) {
+    if what != "remove" { docker_run(mut s, i, what, id); return }
+    s.open(s.areas.resources.frames[i].at, views.Over { area: .Resources, kind: .Dialog, what: "remove", id: "${s.areas.resources.frames[i].n} ${id}", w: 440.0 })
+}
+
+fn docker_run(mut s: views.Model, i: u64, what: str, id: str) {
+    let f = s.areas.resources.frames[i].clone()
+    let name = docker_name(f, id)
+    if name == "" { return }
+    s.areas.resources.frames[i].say(match what { "start" => words.docker.starting(name), "stop" => words.docker.stopping(name), "restart" => words.docker.restarting(name), _ => words.docker.removing(name) }, s.now())
+    let does: wire.DockerWhat = match what { "start" => .Start, "stop" => .Stop, "restart" => .Restart, _ => .Remove }
+    let _ = s.app.ask(f.host, .Resources, tag(f, "act", f.context), wire.Docker { what: does, context: .Some(f.context.clone()), page: .Some(f.table.page.clone()), id: .Some(id.clone()) }.write())
+}
+
+fn act_name(what: str) -> str { match what { "start" => words.new_session.start(), "stop" => words.common.stop(), "restart" => words.shared_settings.restart(), "delete" => words.common.delete(), "force" => words.kube.force_delete(), _ => words.common.remove() } }
+
+/// "Remove container web?", where it is and what goes with it.
+fn docker_ask(f: Frame, id: str) -> (str, str) {
+    let name = docker_name(f, id)
+    let running = if f.can.get_cloned_str(id) is .Some(c) { c.running } else { false }
+    let (head, body) = match f.table.page {
+        "images" => (words.docker.remove_image_heading(name), words.docker.remove_image_body())
+        "volumes" => (words.docker.remove_volume_heading(name), words.docker.remove_volume_body())
+        "networks" => (words.docker.remove_network_heading(name), words.docker.remove_network_body())
+        "compose" => (words.docker.remove_compose_heading(name), words.docker.remove_compose_body())
+        _ => (words.docker.remove_container_heading(name), if running { words.docker.remove_running_body() } else { words.docker.remove_container_body() })
+    }
+    (move head, "${words.docker.on_context(f.context)}\n\n${body}")
+}

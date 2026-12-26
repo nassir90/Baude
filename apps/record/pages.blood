@@ -1,0 +1,224 @@
+/// A notebook's pages: their names (a page under another is its name, a colon, and its own), the [[links]] between them, and
+/// where each one's file goes. As client-core/src/record/pages.rs has it, so either app reads what the other wrote.
+namespace record
+
+/// A notebook's first page, never renamed or deleted.
+pub const HOME: str = "Home"
+/// The heading words heard but not understood yet go under.
+pub const TO_LEARN: str = "To learn"
+
+@derive(Eq, Show)
+pub struct Page { pub name: str, pub text: str }
+
+/// A [[target]] or [[target|label]] in a text, whole from `from` to `to`.
+pub struct Link { pub from: u64, pub to: u64, pub target: str, pub label: Option<str> }
+
+pub fn links(text: str) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let b: [u8] = text
+    let i: u64 = 0
+    while i + 4 < b.len {
+        if b[i] != 91 || b[i + 1] != 91 { i += 1; continue }
+        let from = i + 2
+        let j = from
+        while j < b.len && b[j] != 93 && b[j] != 124 && b[j] != 10 { j += 1 }
+        // (of [[[a]] the inner two open it)
+        if j == from || j >= b.len || b[j] == 10 { i += 1; continue }
+        let mid = j
+        if b[j] == 124 { j += 1; while j < b.len && b[j] != 93 && b[j] != 10 { j += 1 } }
+        if j + 1 >= b.len || b[j] != 93 || b[j + 1] != 93 { i += 1; continue }
+        let start = from
+        while start < mid && b[start] == 91 { start += 1 }
+        if start == mid { i += 1; continue }
+        out.push(Link { from: start - 2, to: j + 2, target: text[start..mid].clone(), label: if b[mid] == 124 { .Some(text[mid + 1..j].clone()) } else { .None } })
+        i = j + 2
+    }
+    out
+}
+
+pub fn blank(text: str) -> bool { text.trim() == "" }
+
+fn fold(text: str) -> str { std.text.lower(text) }
+
+/// Without the colons at its ends.
+fn bare(name: str) -> str {
+    let a: u64 = 0
+    let z = name.len
+    while a < z && name.byte(a) == 58 { a += 1 }
+    while z > a && name.byte(z - 1) == 58 { z -= 1 }
+    name[a..z].clone()
+}
+
+/// A page's own name, past those over it.
+pub fn short(name: str) -> str {
+    let i = name.len
+    while i > 0 && name.byte(i - 1) != 58 { i -= 1 }
+    if i == name.len { name.clone() } else { name[i..name.len].clone() }
+}
+
+/// The page it's under, "" at the top.
+pub fn parent(name: str) -> str {
+    let i = name.len
+    while i > 0 { i -= 1; if name.byte(i) == 58 { return name[0..i].clone() } }
+    ""
+}
+
+pub fn depth(name: str) -> u64 { let n: u64 = 0; for i in 0..name.len { if name.byte(i) == 58 { n += 1 } }; n }
+
+/// A page by a name given it: any case, / as :, Home when blank; one that isn't there as it's given.
+pub fn resolve(name: str, pages: Vec<Page>) -> str {
+    let raw = name.trim().clone()
+    if raw != "" { for p in pages { if p.name == raw { return raw } } }
+    let norm = bare(raw.replace("/", ":"))
+    if norm == "" || fold(norm) == "home" { return HOME.clone() }
+    for p in pages { if p.name == norm { return norm } }
+    let want = fold(norm)
+    for p in pages { if fold(p.name) == want { return p.name.clone() } }
+    norm
+}
+
+/// The page a link in `page` goes to: [[+Ideas]] is its own page under it.
+pub fn target(page: str, link: str, pages: Vec<Page>) -> str {
+    let t = link.trim().clone()
+    if !t.starts_with("+") { return resolve(t, pages) }
+    let rest = bare(t[1..t.len].trim().replace("/", ":"))
+    let base = if page == "" { HOME.clone() } else { resolve(page, pages) }
+    resolve(if rest == "" { base } else { "${base}:${rest}" }, pages)
+}
+
+/// How a link in `page` to `to` is written: +Ideas for one of its own.
+pub fn link_to(page: str, to: str) -> str {
+    if to.starts_with("${page}:") { "+${to[page.len + 1..to.len]}" } else { to.clone() }
+}
+
+/// `moved`'s pages renamed (old, new), and every link to any of them following.
+pub fn relinked(pages: Vec<Page>, moved: Vec<(str, str)>) -> Vec<Page> {
+    let out: Vec<Page> = []
+    for p in pages {
+        let there = now_named(p.name, moved)
+        let text = ""
+        let at: u64 = 0
+        for l in links(p.text) {
+            let to = target(p.name, l.target, pages)
+            let new = now_named(to, moved)
+            if new == to { continue }
+            text.push(p.text[at..l.from])
+            text.push("[[")
+            text.push(if l.target.trim().starts_with("+") { link_to(there, new) } else { new })
+            if l.label is .Some(x) { text.push("|"); text.push(x) }
+            text.push("]]")
+            at = l.to
+        }
+        text.push(p.text[at..p.text.len])
+        out.push(Page { name: move there, text: move text })
+    }
+    sorted(mut out)
+    out
+}
+
+pub fn now_named(name: str, moved: Vec<(str, str)>) -> str { for m in moved { if m.0 == name { return m.1.clone() } }; name.clone() }
+
+fn sorted(mut pages: Vec<Page>) { pages.sort_by({ (a: Page, b: Page) -> Ordering => a.name.cmp(b.name) }) }
+
+/// The order names are listed in: each part of the name in turn, any case, one before those under it.
+pub fn name_order(a: str, b: str) -> Ordering {
+    let x = fold(a).split(":")
+    let y = fold(b).split(":")
+    for i in 0..std.num.min<u64>(x.len(), y.len()) {
+        let c = x[i].cmp(y[i])
+        if !(c is .Equal) { return c }
+    }
+    x.len().cmp(y.len())
+}
+
+/// Its headings, each its level and its words, those in code left out.
+pub struct Heading { pub level: u64, pub words: str }
+
+/// A page without its To learn list: what's on it isn't known yet.
+pub fn without_to_learn(text: str) -> str {
+    let at: u64 = 0
+    let from: Option<u64> = .None
+    for l in text.split("\n") {
+        let n = heading_level(l)
+        if from is .Some(f) { if n > 0 { return "${text[0..f]}${text[at..text.len]}" } }
+        else if n > 0 && fold(l[n..l.len].trim()) == "to learn" { from = .Some(at) }
+        at += l.len + 1
+    }
+    if from is .Some(f) { text[0..f].clone() } else { text.clone() }
+}
+
+pub fn to_learn(text: str, term: str) -> str {
+    let lines = text.split("\n")
+    let at: u64 = 0
+    let found: Option<u64> = .None
+    for l in lines {
+        let n = heading_level(l)
+        if found is .Some(_) { if n > 0 { let head = trim_newlines(text[0..at]); return "${head}\n- ${term}\n\n${text[at..text.len]}" } }
+        else if n > 0 && fold(l[n..l.len].trim()) == "to learn" { found = .Some(at) }
+        at += l.len + 1
+    }
+    if found is .Some(_) { return "${trim_newlines(text)}\n- ${term}\n" }
+    let end = text.len
+    while end > 0 && text.byte(end - 1) <= 32 { end -= 1 }
+    "${text[0..end]}${if blank(text) { "" } else { "\n\n" }}## ${TO_LEARN}\n- ${term}\n"
+}
+
+priv fn trim_newlines(t: str) -> str { let n = t.len; while n > 0 && t.byte(n - 1) == 10 { n -= 1 }; t[0..n].clone() }
+
+pub fn heading_level(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len && line.byte(n) == 35 { n += 1 }
+    if n >= 1 && n <= 6 && n < line.len && (line.byte(n) == 32 || line.byte(n) == 9) { n } else { 0 }
+}
+
+// ---- files
+
+/// A name as one part of a path: what a file's name can't hold goes from it.
+pub fn file_part(name: str) -> str {
+    let clean = std.text.with_capacity(name.len)
+    let from: u64 = 0
+    for i in 0..name.len {
+        let x = name.byte(i)
+        if x != 47 && x != 92 && x != 58 && x >= 32 { continue }
+        clean.push(name[from..i])
+        clean.push("-")
+        from = i + 1
+    }
+    clean.push(name[from..name.len])
+    let cut = clean.trim_matches(" .")
+    let n = std.num.min<u64>(cut.len, 200)
+    while !cut.is_char_boundary(n) { n -= 1 }
+    if n == 0 { "Untitled" } else { cut[0..n].clone() }
+}
+
+/// `path`, or with a number if one of `taken` has it (on a Mac's disk Plans and plans are one file).
+fn fresh(path: str, mut taken: Set<str>) -> str {
+    let out = path.clone()
+    let n: u64 = 1
+    while !taken.insert(fold(out)) { n += 1; out = "${path} (${n})" }
+    out
+}
+
+/// Where a page's file goes: its notebook's id, its name, and the path under pages/ (or in an export's notes/).
+pub struct Place { pub book: str, pub page: str, pub path: str }
+
+pub fn places(books: Vec<Notebook>) -> Vec<Place> {
+    let folders = Set.new<str>()
+    let taken = Set.new<str>()
+    let named: Vec<str> = []
+    for n in books {
+        let own = file_part(base_name(n.name))
+        let twins: u64 = 0
+        for m in books { if m.host == n.host && fold(file_part(base_name(m.name))) == fold(own) { twins += 1 } }
+        named.push(fresh(if twins > 1 { "${own} (${n.id})" } else { move own }, mut folders))
+    }
+    let out: Vec<Place> = []
+    for i in 0..books.len() {
+        let folder = if books[i].host == "" { named[i].clone() } else { "hosts/${file_part(books[i].host)}/${named[i]}" }
+        for p in books[i].pages {
+            let parts = [file_part(x) for x in p.name.split(":")]
+            out.push(Place { book: books[i].id.clone(), page: p.name.clone(), path: "${fresh("${folder}/${std.text.join(parts, "/")}", mut taken)}.md" })
+        }
+    }
+    out
+}

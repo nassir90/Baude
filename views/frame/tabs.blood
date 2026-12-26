@@ -1,0 +1,176 @@
+/// The tabs over the main area: the chat's first, for good, then each page opened beside it. They share the bar down to a width
+/// a name can be read in, and past that it slides sideways. One can be dragged along to another place.
+namespace views.frame
+
+const TAB_GAP: f32 = 2.0
+const TAB_LEAST: f32 = 116.0
+const TAB_FOOT: f32 = 3.0
+/// How long after a tab's let go of the others may still be on their way.
+const LANDS_MS: u64 = 400
+
+/// The panes that have tabs, the chat's as 0 where it has one.
+fn Window.tabs(w: Window) -> Vec<u32> {
+    let out: Vec<u32> = if w.first { [0] } else { [] }
+    for p in w.panes { if p.tab { out.push(p.n) } }
+    out
+}
+
+/// How wide each tab is, and how far the bar can slide.
+priv fn tabs_across(n: u64, room: f32) -> (f32, f32) {
+    let k = n.to_f32()
+    let each = std.num.max<f32>((room - TAB_GAP * (k - 1.0)) / k, TAB_LEAST)
+    (each, std.num.max<f32>(each * k + TAB_GAP * (k - 1.0) - room, 0.0))
+}
+
+fn tabs(s: views.Model, at: views.At, w: Window, r: ui.Rect, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = w.tabs()
+    let (each, most) = tabs_across(all.len(), r.w)
+    let seat = s.seats[s.seat(at)].frame
+    // (named anew for each move of a finger, it's there at once; a wheel's notch, or a tab brought into sight, glides)
+    // (a window's first picture comes before its size is noted: it's drawn where `reveal_tab` will have it)
+    let stands = if w.room.w > 0.0 { std.num.clamp<f32>(seat.along, 0.0, most) } else if all.find_index(|x| x == w.front) is .Some(k) { slid_to(k, all.len(), seat.along, r.w) } else { 0.0 }
+    let slid = v.spring("slid${seat.fingers}", stands, views.SLIDE)
+    let moving = seat.held != 0 || s.now() < seat.landed + LANDS_MS
+    let clip = v.style(ui.Style { clip_children: true })
+    views.part(mut v, "tabs", r) { mut v =>
+        v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h - TAB_FOOT), style: clip }) { mut v =>
+            // The one held is drawn last, over the others.
+            for pass in 0u64..2u64 {
+                for i in 0..all.len() {
+                    let n = all[i]
+                    if (n != 0 && n == seat.held) != (pass == 1) { continue }
+                    let x = i.to_f32() * (each + TAB_GAP) - slid
+                    if moving && n != seat.held { x = v.spring("tab${n}", x, views.SLIDE) }
+                    if n != 0 && n == seat.held { let least = if w.first { each + TAB_GAP } else { 0.0 }; x = std.num.clamp<f32>(seat.x - seat.was, least - slid, std.num.max<f32>(r.w - each, least)) }
+                    if x + each <= 0.0 || x >= r.w { continue }
+                    let t = if n == 0 { views.Title { text: words.chats.chat(), tip: words.chats.chat(), icon: .Claude } } else { views.title_of(s, w.page_at(n)) }
+                    tab(s, at, n, t, x, each, w.front == n, mut v)
+                }
+            }
+        }
+        v.on_input { move e: ui.InputEvent => if e.kind is .Wheel { dx, dy, precise } { rolled(at, dx, dy, precise) } else { .Pass } }
+    }
+    let _ = l.dark
+}
+
+priv fn tab(s: views.Model, at: views.At, n: u32, t: views.Title, x: f32, w: f32, on: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let held = n != 0 && s.seats[s.seat(at)].frame.held == n
+    let bg: Option<ui.Color> = if held { .Some(kit.solid(l, l.c.window_fg_color, 0.12)) } else if on { .Some(ink(l, 0.1)) } else { .None }
+    let ground = v.style(ui.Style { radius: l.control(), bg, hover_bg: if held { bg } else { .Some(ink(l, if on { 0.1 } else { 0.07 })) }, clip_children: true })
+    let icon = if t.icon is .None { 0.0 } else { kit.icon_size(l, 14.0) + 8.0 }
+    // In the middle where there's room on both sides of it, else beside its ×.
+    let aside: f32 = if n != 0 && on && l.width(mut v, t.text, kit.TEXT, look.SANS) > w - 56.0 - icon { 26.0 } else { 0.0 }
+    let short = kit.cut(l, mut v, t.text, kit.TEXT, w - 14.0 - aside - icon)
+    // (partly out at the left, it hangs from its right end)
+    v.row_at("tab", n.to_u64(), ui.Box { w: .Fixed(x + w), h: .Fill, justify: if x < 0.0 { .End } else { .Start }, pad: ui.Insets { left: std.num.max<f32>(x, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("own", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+            v.stack("whole", ui.Box { w: .Fixed(w), h: .Fill, style: ground }) { mut v =>
+                v.row("said", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: aside, bottom: 0.0 } }) { mut v =>
+                    if icon > 0.0 { kit.icon(l, mut v, "icon", t.icon, 14.0, kit.ink(l)) }
+                    kit.text(l, mut v, "name", short, kit.TEXT, kit.ink(l))
+                }
+                // (the one in front has it; the middle button shuts any)
+                if n != 0 && on {
+                    v.row("end", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v => cross(l, mut v, words.common.close(), msg(at, .Shut(n))) }
+                }
+            }
+            v.describe(0, t.text)
+            v.on_click(msg(at, .Front(n)))
+            if n != 0 { v.on_drag { ev => .Some(msg(at, .Tab(n, ev.dx, ev.kind))) } }
+            kit.tip(l, s.kit, mut v, t.tip)
+        }
+        // (round it: a node that listens for itself is neither pressed nor dragged)
+        let menu = views.menu(at, .Record, "tab", "${n}")
+        let window = v.window
+        let has_menu = s.record && n != 0
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            .Down { button, .. } => if button is .Middle && n != 0 { .Send(msg(at, .Shut(n))) }
+                else if button is .Right && has_menu { .Send(.Kit(.MenuDown { what: menu.clone(), at: e.rect, x: e.rect.x + e.x, y: e.rect.y + e.y, ns: e.time_ns, by: .Pointer, window })) }
+                else { .Pass }
+            // (a wheel is offered to one node only)
+            .Wheel { dx, dy, precise } => rolled(at, dx, dy, precise)
+            _ => .Pass
+        } }
+    }
+}
+
+priv fn rolled(at: views.At, dx: f32, dy: f32, precise: bool) -> ui.Reply<views.Msg> { .Send(msg(at, .Along(if std.f32.abs(dx) >= std.f32.abs(dy) { dx } else { dy }, !precise))) }
+
+/// The tabs slid sideways: with the finger, or gliding there from a wheel's notch.
+fn along(mut s: views.Model, at: views.At, by: f32, notch: bool) {
+    let w = s.window(at)
+    let i = s.seat(at)
+    let (_, most) = tabs_across(s.windows[w].tabs().len(), main_width(s, w))
+    s.seats[i].frame.along = std.num.clamp<f32>(s.seats[i].frame.along + by, 0.0, most)
+    if !notch { s.seats[i].frame.fingers += 1 }
+}
+
+priv fn main_width(s: views.Model, w: u64) -> f32 {
+    let x = s.windows[w]
+    x.places(s.look, x.room, s.edges, if x.left.shown { 1.0 } else { 0.0 }, if x.right.shown { 1.0 } else { 0.0 }).main.w
+}
+
+/// The bar slid just far enough that the tab in front is all in sight.
+fn reveal_tab(mut s: views.Model, at: views.At) {
+    let w = s.window(at)
+    // (its tabs come back before a window's drawn: slid for a room of no width, they'd glide back from there in sight)
+    if s.windows[w].room.w == 0.0 { return }
+    let i = s.seat(at)
+    let all = s.windows[w].tabs()
+    let .Some(k) = all.find_index(|x| x == s.windows[w].front) else { return }
+    s.seats[i].frame.along = slid_to(k, all.len(), s.seats[i].frame.along, main_width(s, w))
+}
+
+/// How far `n` tabs, slid `along`, are slid in that room for the `k`th to be all in sight.
+priv fn slid_to(k: u64, n: u64, along: f32, room: f32) -> f32 {
+    let (each, most) = tabs_across(n, room)
+    let left = k.to_f32() * (each + TAB_GAP)
+    let slid = std.num.min<f32>(along, most)
+    if left < slid { slid = left }
+    if left + each > slid + room { slid = left + each - room }
+    slid
+}
+
+/// A tab dragged `dx` from where it was taken hold of: the others make room as its middle passes theirs.
+fn drag_tab(mut s: views.Model, at: views.At, n: u32, dx: f32, how: ui.DragKind) {
+    let w = s.window(at)
+    let i = s.seat(at)
+    let all = s.windows[w].tabs()
+    let (each, most) = tabs_across(all.len(), main_width(s, w))
+    let step = each + TAB_GAP
+    let slid = std.num.clamp<f32>(s.seats[i].frame.along, 0.0, most)
+    let .Some(k) = all.find_index(|x| x == n) else { return }
+    match how {
+        .Start => { s.seats[i].frame.was = 0.0 - (k.to_f32() * step - slid) }
+        // (what can be dragged has no click of its own: let go where it was taken hold of, it's a press)
+        .End if s.seats[i].frame.held == 0 => s.bring(at, n)
+        .End | .Cancel => { if s.seats[i].frame.held != 0 { s.seats[i].frame.held = 0; s.seats[i].frame.landed = s.now() }; return }
+        .Move => {
+            // (a press that only trembles isn't a drag)
+            if s.seats[i].frame.held == 0 { if std.f32.abs(dx) < 4.0 { return }; s.seats[i].frame.held = n; s.windows[w].front = n }
+            s.seats[i].frame.x = dx
+            let to = std.num.clamp<f32>(std.f32.round((dx - s.seats[i].frame.was + slid) / step), if s.windows[w].first { 1.0 } else { 0.0 }, (all.len() - 1).to_f32()).to_u64()
+            if to != k { s.windows[w].put_tab(n, all[to], to > k); if s.record { views.record.tabs_are(mut s, w) } }
+        }
+    }
+}
+
+/// A tab's pane put beside another's: after it, or before.
+fn Window.put_tab(mut w: Window, n: u32, by: u32, after: bool) {
+    let .Some(from) = w.pane(n) else { return }
+    let .Some(p) = w.panes.try_remove(from) else { return }
+    let .Some(to) = w.pane(by) else { w.panes.push(move p); return }
+    let rest: Vec<Pane> = []
+    let kept = std.mem.replace(mut w.panes, [])
+    let k: u64 = 0
+    let one = Option.Some(move p)
+    for q in move kept {
+        if k == to && !after { if one.take() is .Some(x) { rest.push(move x) } }
+        rest.push(move q)
+        if k == to && after { if one.take() is .Some(x) { rest.push(move x) } }
+        k += 1
+    }
+    w.panes = move rest
+}

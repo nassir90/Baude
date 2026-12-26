@@ -1,0 +1,87 @@
+/// The phone this app runs on, as Android's shell tells of it: its name in the mesh, its own ssh key, and the hosts' keys it hasn't been told to trust.
+/// The key is made and kept in Android's keystore; only its public line ever comes here.
+namespace client
+
+/// A key a host showed that isn't trusted yet: `key` is the host's here, `kind` the key's type as ssh names it on the wire.
+@derive(std.Json, Eq)
+pub struct SeenKey { pub key: str = "", pub address: str = "", pub kind: str = "", pub fingerprint: str = "" }
+
+pub struct Phone {
+    /// This is a phone's app, and its shell has said what follows.
+    pub here: bool = false
+    pub name: str = ""
+    /// What Android calls it: its name where it's been given none.
+    pub device: str = ""
+    /// The public key as a line of authorized_keys, "" for none.
+    pub line: str = ""
+    /// Why the key couldn't be read or made.
+    pub error: str = ""
+    pub making: bool = false
+    /// The code font it's drawn with, till it's started again: "" for the one it came with.
+    pub font: str = ""
+    pub seen: Vec<SeenKey> = []
+    /// Answered No or closed: not asked again while the app runs, or till the host's added or activated again.
+    passed: Vec<SeenKey> = []
+    /// A Bot's browser that's open here (phone_browser.blood).
+    pub shows: Option<PhoneShows> = .None
+    /// It has a host of its own, whose chats run in the app (phone_host.blood), and what's in that one's trash.
+    pub runs: bool = false
+    pub trash: Vec<Trashed> = []
+    /// The app's process.
+    pid: i64 = 0
+    /// What its agents' host was last told of the others, and the `App.listings` that was looked at in, and one.
+    reaches: str = ""
+    reached: u64 = 0
+}
+
+/// What the shell says of it: `phone` in shell.blood.
+fn Phone.told(mut p: Phone, body: str) {
+    let said = PhoneSaid.read(body)
+    p.here = true
+    p.making = false
+    p.name = if said.name == "" { said.device.clone() } else { said.name.clone() }
+    p.device = said.device.clone()
+    p.line = said.key.clone()
+    p.error = if said.unread != "" { words.phone_keys.unreadable(said.unread) } else if said.unmade != "" { words.phone_keys.not_made(said.unmade) } else { "" }
+    p.runs = said.runs
+    p.trash = said.trash.clone()
+    p.pid = said.pid
+}
+
+fn Phone.shown(mut p: Phone, body: str) {
+    let k: SeenKey = try { std.json.decode<SeenKey>(body)? } catch { _ => return }
+    if k.key == "" || k.fingerprint == "" || p.passed.contains(k) { return }
+    // (a host has one: another it shows takes the first's place)
+    p.seen.retain(|x| x.key != k.key)
+    p.seen.push(move k)
+}
+
+/// Another code font's been picked than the one it's drawn with.
+pub fn App.font_waits(a: App) -> bool { a.phone.here && a.prefs.word(.CodeFont) != (if a.phone.font == "" { "JetBrains Mono" } else { a.phone.font.clone() }) }
+
+/// The one asked about now.
+pub fn Phone.asks(p: Phone) -> Option<SeenKey> { if p.seen.len() > 0 { .Some(p.seen[0].clone()) } else { .None } }
+
+pub fn Phone.pass(mut p: Phone, k: SeenKey) { p.seen.retain(|x| x != k); if !p.passed.contains(k) { p.passed.push(k.clone()) } }
+
+fn Phone.ask_again(mut p: Phone, key: str) { p.passed.retain(|x| x.key != key) }
+
+/// Its name as it's kept: one line, 64 letters at most.
+pub fn phone_name(typed: str) -> str {
+    let words = [w.clone() for w in typed.replace("\n", " ").replace("\t", " ").split(" ") if w != ""]
+    let all = std.text.join(words, " ")
+    let n: u64 = 0
+    for i in 0..all.len { if (all.byte(i) & 0xc0) != 0x80 { n += 1; if n > 64 { return all[0..i].trim().clone() } } }
+    all
+}
+
+/// A key's type as ssh's own question names it.
+pub fn key_kind(kind: str) -> str {
+    if kind == "ssh-ed25519" { "ED25519" }
+    else if kind.starts_with("sk-ssh-ed25519") { "ED25519-SK" }
+    else if kind.starts_with("sk-ecdsa-") { "ECDSA-SK" }
+    else if kind.starts_with("ecdsa-") { "ECDSA" }
+    else if kind == "ssh-rsa" || kind.starts_with("rsa-") { "RSA" }
+    else if kind == "ssh-dss" { "DSA" }
+    else { std.text.upper(kind) }
+}

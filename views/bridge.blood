@@ -1,0 +1,46 @@
+/// For a platform that carries the wire itself (the web page, Android's View): what it tells the app, and what the app asks of it.
+namespace views
+
+/// `data` is a host's key then the text, split at `split`. False where nothing that shows can have changed by it.
+pub fn told(mut s: Model, what: u32, split: u32, data: [u8]) -> bool {
+    let at = std.num.min<u64>(split.to_u64(), data.len())
+    let host = std.text.from_utf8_lossy(data[0..at])
+    let text = std.text.from_utf8_lossy(data[at..data.len()])
+    match what {
+        0 => s.app.opened(host)
+        1 => s.app.closed(host, text)
+        2 => { s.app.line(host, text); if text == "{\"op\":\"ping\"}" { return false } }
+        3 => {
+            let anew = !(s.app.signed is .Checking)
+            s.app.signed_in(text)
+            // (all that was followed was let go of as they signed out: what's in sight is opened again)
+            if anew { for w in 0..s.windows.len() { s.seen_after(w, []) } }
+        }
+        4 => s.app.signed_out(text)
+        5 => s.app.sign_in(host, text)
+        6 => s.set_dark(text == "dark")
+        7 => s.server = move text
+        8 => s.app.called_back(host, text)
+        9 => s.app.called_back(host, "", text)
+        10 => s.app.shell_says(host, text)
+        11 => { s.app.hearing(host); return false }
+        _ => return false
+    }
+    settle(mut s)
+    true
+}
+
+/// How many bytes the oldest thing the app asked for takes, 0 when there's nothing. It's written, and gone, once `into` has the room:
+/// what it is, its host's length (4 bytes) and key, then its data.
+pub fn next_out(mut s: Model, mut into: [u8]) -> u64 {
+    if s.app.out.len() == 0 { return 0 }
+    let o = s.app.out[0]
+    let size = 5 + o.host.len + o.data.len
+    if into.len() < size { return size }
+    into[0] = match o.kind { .Open => 0, .Close => 1, .Send => 2, .Me => 3, .SignIn => 4, .SignOut => 5, _ => 6 + o.kind.at() }
+    std.bytes.store_u32_le_slice(mut into, 1, o.host.len.to_u32())
+    for i in 0..o.host.len { into[5 + i] = o.host.byte(i) }
+    for i in 0..o.data.len { into[5 + o.host.len + i] = o.data.byte(i) }
+    let _ = s.app.out.try_remove(0)
+    size
+}

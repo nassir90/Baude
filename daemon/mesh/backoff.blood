@@ -1,0 +1,177 @@
+/// How long a link waits after it fails, before it's tried again. The next of its steps after each failure (the last, from
+/// then on), each spread a fraction either way at random; from the start of them once it's held a while (`held`), or when
+/// this machine's network changes, if its last failure was the network's (`network_changed`). Of one reached by several
+/// names (a link straight to a member): each name's last error, names that didn't resolve skipped till the network or the
+/// names change, and only those that failed for the network tried at once when the network changes and others failed
+/// otherwise. `now` is the monotonic clock's, in seconds; `unit` a random number from 0 up to 1.
+namespace daemon.mesh
+
+/// Which waits (seconds) a link's tried again after.
+@derive(Copy, Eq, Show)
+pub enum LinkWaits {
+    /// One made by hand that's dropped, or couldn't be made for want of a network there: never long after, however long
+    /// it's been gone. A network that comes back says nothing where it was the other end's, or a Wi-Fi that kept this
+    /// machine's address: only trying tells.
+    Retry
+    /// One turned down there for what waiting doesn't mend.
+    Settled
+    /// One straight to a member that says where it can be linked to.
+    Straight
+    /// One to a member known only by names to guess at with ssh.
+    Found
+    /// One the other end's deactivated this host on.
+    Off
+}
+
+fn LinkWaits.steps(w: LinkWaits) -> Vec<f64> {
+    match w {
+        .Retry => {
+            // (what's lost shows as gone in every app, and is to be back within two seconds of its being there: must 4-80. So
+            // it's tried that often for a minute and a half of tries, and only what's away longer less)
+            let s = [1.0f64]
+            for _ in 0..60 { s.push(1.5) }
+            for x in [5.0f64, 10.0, 15.0] { s.push(x) }
+            s
+        }
+        .Settled => [1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 60.0, 120.0, 300.0]
+        .Straight => [1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0]
+        .Found => [1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0, 60.0, 120.0, 300.0, 600.0]
+        .Off => [30.0, 60.0, 120.0, 300.0]
+    }
+}
+
+/// Linked this long, then dropped: tried again soon, from the start of the waits.
+const LINK_HELD_S: f64 = 60.0
+/// One tried this lately isn't hurried by what's asked of its member.
+const LINK_JUST_TRIED_S: f64 = 3.0
+
+fn says_any(error: str, words: Vec<str>) -> bool {
+    let e = std.text.lower(error)
+    words.any({ w => e.contains(w) })
+}
+
+/// Is it ssh saying a name didn't resolve (a guess at a name, mostly: <name>.local)?
+pub fn link_unresolved(error: str) -> bool {
+    says_any(error, ["could not resolve hostname", "nodename nor servname", "name or service not known", "temporary failure in name resolution", "no address associated"])
+}
+
+/// Is it an error the network's coming back, or changing, can mend? Any but those a machine reached gives, which it'll say
+/// again: one not known of here is tried again soon rather than late.
+pub fn link_network(error: str) -> bool {
+    !says_any(error, [
+        "permission denied", "host key verification failed", "too many authentication failures", "aren't installed on", "isn't a baude host"
+        "has another key than", "that's this host", "another host", "it gave no id", "in no mesh", "nowhere ssh can go", "deactivated on", "unlinked on"
+    ])
+}
+
+/// A name's last failure, and whether a host process there answered.
+pub struct LinkFailure { pub name: str, pub error: str, pub reached: bool = false }
+
+pub struct Backoff {
+    waits: LinkWaits
+    pub tries: u64 = 0
+    net: bool = false
+    /// Some way there turned it down for good: signs that the network's back are no reason to ask it again.
+    settled: bool = false
+    till: f64 = 0.0
+    failed_at: Option<f64> = .None
+    /// Names that didn't resolve on this network: not tried till it, or they, change.
+    pub skip: Vec<LinkFailure> = []
+    names: Option<Vec<str>> = .None
+    pub errors: Vec<LinkFailure> = []
+    /// Try only these the next time.
+    pub only: Option<Vec<str>> = .None
+    pub changes: u64 = 0
+    resume: f64 = 0.0
+}
+
+pub fn Backoff.new(waits: LinkWaits) -> Backoff { Backoff { waits } }
+
+fn failure_of(all: Vec<LinkFailure>, name: str) -> Option<LinkFailure> {
+    for f in all { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+fn put_failure(mut all: Vec<LinkFailure>, move f: LinkFailure) {
+    all.retain({ x => x.name != f.name })
+    all.push(move f)
+}
+
+/// It failed (`net`: the network's fault; `errors`: each name's): how long to wait now, in seconds.
+pub fn Backoff.failed(mut b: Backoff, now: f64, unit: f64, net: bool, waits: Option<LinkWaits>, errors: Vec<LinkFailure>) -> f64 {
+    let steps = (waits ?? b.waits).steps()
+    let wait = steps[std.num.min(b.tries, steps.len() - 1)] * (0.8 + 0.4 * unit)
+    b.tries += 1
+    b.net = net
+    b.till = now + wait
+    b.failed_at = .Some(now)
+    b.resume = 0.0
+    for e in errors { put_failure(mut b.errors, e.clone()) }
+    wait
+}
+
+/// Its last failure was one waiting doesn't mend, somewhere it was tried.
+pub fn Backoff.turned_down(mut b: Backoff, settled: bool) { b.settled = settled }
+
+/// A try of only the names a network change had it try failed: their errors kept, and how long's left of the waits it was
+/// in, the step not counted.
+pub fn Backoff.partly(mut b: Backoff, now: f64, errors: Vec<LinkFailure>) -> f64 {
+    for e in errors { put_failure(mut b.errors, e.clone()) }
+    b.till = b.resume
+    b.left(now)
+}
+
+/// What it was waiting out may have changed: from the start of the waits, and due now.
+pub fn Backoff.soon(mut b: Backoff) { b.tries = 0; b.till = 0.0 }
+
+/// Something's asked of what it's to: tried now, if its last failure wasn't a moment ago, as `may_be_back`. Should it be?
+pub fn Backoff.asked_for(mut b: Backoff, now: f64) -> bool {
+    let .Some(at) = b.failed_at else { return false }
+    now - at >= LINK_JUST_TRIED_S && b.may_be_back()
+}
+
+/// There's a sign the network's back (another link's been made): tried now, if that's what it was down for, the waits
+/// after going on from where they were. Should it be?
+pub fn Backoff.may_be_back(mut b: Backoff) -> bool { !b.settled && b.for_the_network(false) }
+
+/// How long till it's due, if it's a new try at something that failed a moment ago.
+pub fn Backoff.left(b: Backoff, now: f64) -> f64 { std.num.max(b.till - now, 0.0) }
+
+/// It was linked `seconds`, and dropped: from the start of the waits, if that's a while.
+pub fn Backoff.held(mut b: Backoff, seconds: f64) { if seconds > LINK_HELD_S { b.tries = 0 } }
+
+/// This machine's network changed: names that didn't resolve tried again; and if its last failure was the network's, tried
+/// now, from the start of the waits (or only those of its names that failed for the network, at once, the waits going on).
+/// Should it be tried now?
+pub fn Backoff.network_changed(mut b: Backoff) -> bool {
+    b.skip.clear()
+    b.changes += 1
+    b.for_the_network(true)
+}
+
+/// Due now, if its last failure was the network's: all of it, or only its names that failed for that.
+priv fn Backoff.for_the_network(mut b: Backoff, from_the_start: bool) -> bool {
+    if !b.net { return false }
+    let net: Vec<str> = [f.name.clone() for f in b.errors if link_network(f.error)]
+    if net.len() > 0 && net.len() < b.errors.len() {
+        // (said twice before it's failed again: the wait it was in is still the one to go on with)
+        b.resume = std.num.max(b.till, b.resume)
+        b.only = .Some(move net)
+    } else {
+        b.only = .None
+        if from_the_start { b.tries = 0 }
+    }
+    b.till = 0.0
+    true
+}
+
+/// What it's reached by now: names that didn't resolve tried again if that's changed. Should it be tried now?
+pub fn Backoff.named(mut b: Backoff, names: Vec<str>) -> bool {
+    if b.names is .Some(had) { if had == names { return false } }
+    let was = b.skip.len() > 0
+    b.skip.clear()
+    b.errors.retain({ f => names.contains(f.name) })
+    b.names = .Some(names.clone())
+    if was { b.soon() }
+    was
+}

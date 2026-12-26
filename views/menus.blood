@@ -1,0 +1,90 @@
+/// The menus kit draws: what's in each, by name, and what kit's widgets say.
+namespace views
+
+impl kit.Hears for Msg { fn hear(move e: kit.Ev) -> Msg { .Kit(move e) } }
+
+/// A menu's name: its area's `what` (one word), the place it's in and what it's about. `kit.menu_button` and `kit.opens` take it;
+/// the area's `menu` puts in what's in it. One that's the same wherever it's drawn can be plainly "settings:language".
+pub fn menu(at: At, area: client.Area, what: str, id: str = "") -> str { "${area} ${at.window}.${at.pane} ${what} ${id}" }
+
+/// Back from a menu's name.
+fn menu_of(name: str) -> Option<(client.Area, At, str, str)> {
+    let short = name.splitn(":", 2)
+    if short.len() == 2 {
+        if short[0] == "settings" { return .Some((.Settings, At {}, short[1].clone(), "")) }
+        if short[0] == "accounts" { return .Some((.Accounts, At {}, short[1].clone(), "")) }
+    }
+    let p = name.splitn(" ", 4)
+    if p.len() < 4 { return .None }
+    let (at, _) = asked("${p[1]} ")
+    for a in AREAS { if "${a}" == p[0] { return .Some((a, at, p[2].clone(), p[3].clone())) } }
+    .None
+}
+
+fn fill_named(s: Model, name: str, mut m: kit.Menu<Msg>) { if menu_of(name) is .Some((a, at, what, id)) { if s.seated(at) { fill_menu(s, at, a, what, id, mut m) } } }
+
+fn row_named(s: Model, name: str, row: str, mut v: ui.View<Msg>) { if menu_of(name) is .Some((a, at, what, id)) { draw_row(s, at, a, what, id, row, mut v) } }
+
+fn kit_on(mut s: Model, move e: kit.Ev, mut cmds: ui.Cmds<Msg>) {
+    let was = s.kit.open_now()
+    let m = kit.Menu<Msg> {}
+    if s.kit.asks(e) is .Some(name) { fill_named(s, name, mut m) }
+    let of_words: Option<u32> = if e is .Said { by, window, .. } { if by is .Up { .Some(window.to_u32()) } else { .None } } else { .None }
+    if e is .Said { .. } { s.touch(.Frame); s.touch(.Composer); s.touch(.Dialogs) }
+    // (picked, the message box has the keys again: ⌘C there copies it)
+    if of_words is .Some(w) { if s.windows[s.window(At { window: w })].over.is_empty() && !s.look.touch { s.keys_to_page(w) } }
+    let l = s.look.clone()
+    kit.on(mut s.kit, l, move e, move m, mut cmds)
+    if s.kit.picked != "" {
+        let label = std.mem.replace(mut s.kit.picked, "")
+        if menu_of(was) is .Some((a, _, what, _)) { let of = menu_entity(a, what); if of != "" { s.app.used(.Menu, "${of}/${label}") } }
+    }
+    // A search over a menu copies and pastes as any box does.
+    for a in std.mem.replace(mut s.kit.wants, []) { match a { .Copy(text) => s.app.call(.Frame, "copy", .Copy, text), .Paste => s.app.call(.Frame, "menu paste", .Paste, "") } }
+    let now = s.kit.open_now()
+    // (what's typed right after a pick is for what it opens, if it opens something: held.blood)
+    if s.kit.just_chose() && now == "" && !s.look.touch { if s.kit.keeper() is .Some(k) { s.kit.await_pick(); cmds.focus(k) } }
+    if now == was { return }
+    if menu_of(now) is .Some((a, at, what, id)) { menu_opened(mut s, at, a, what, id) }
+    s.touch(.Frame)
+}
+
+/// What Telemetry calls a menu: its name in schema/ui, "" for one whose rows are the person's own (chats, hosts, pages), which nobody's told of.
+fn menu_entity(a: client.Area, what: str) -> str {
+    match a {
+        .Frame => match what { "main" => "MainMenu.menu", "effort" => "EffortMenu.menu", "mode" => "ModeMenu.menu", _ => "" }
+        .Record => if what == "main" { "MainMenu.menu" } else if what == "page" { "RecordPageMenu.menu" } else if what == "book" { "RecordNotebookMenu.menu" } else if what == "tab" { "RecordTabMenu.menu" } else { "" }
+        .Sidebar => match what { "row" => "SessionRowMenu.menu", "host" => "HostMenu.menu", _ => "" }
+        _ => ""
+    }
+}
+
+/// And a dialog or a full view.
+pub fn screen_entity(a: client.Area, what: str, page: str) -> str {
+    match a {
+        .Dialogs => match what { "changelog" => "Changelog.dialog", "mesh" => "MeshVersions.dialog", _ => "" }
+        .Settings => match page { "telemetry" => "Telemetry.dialog", "subscriptions" => "Subscriptions.dialog", "meta" => "MetaSettings.dialog", _ => "Settings.dialog" }
+        .Access => if what == "share" { "ShareSheet.dialog" } else { "" }
+        .Feedback => if what == views.feedback.SEND { "SendFeedback.dialog" } else { "" }
+        .Terminal => "Terminal.page"
+        .Resources => if what == "kube" { "Kubernetes.page" } else { "" }
+        .Files => if what == "large" { "ImageViewer.page" } else { "" }
+        _ => ""
+    }
+}
+
+/// The clipboard's text, for the search over the open menu.
+fn menu_pasted(mut s: Model, text: str) {
+    let m = kit.Menu<Msg> {}
+    fill_named(s, s.kit.open_now(), mut m)
+    let l = s.look.clone()
+    s.kit.pasted(l, m, text)
+    s.touch(.Frame)
+}
+
+/// A menu's just been opened: what it shows may want asking for.
+fn menu_opened(mut s: Model, at: At, a: client.Area, what: str, id: str) {
+    if a is .Frame && what == "account" { views.frame.accounts_again(mut s, at) }
+    if a is .Frame && (what == "main" || what == "chat" || what == "home") || a is .Record && what == "main" { views.frame.ask_usage(mut s, at) }
+    let _ = id.len
+}

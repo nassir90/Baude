@@ -1,0 +1,8 @@
+<!-- Baude's mark in the status bar: only its shape shows there -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="54" android:viewportHeight="54">
+    <group android:translateX="-27" android:translateY="-29">
+        <path android:fillColor="#ffffff"
+            android:pathData="M38,36h32a8,8 0,0 1,8 8v16a8,8 0,0 1,-8 8H52l-12,10v-10h-2a8,8 0,0 1,-8 -8V44a8,8 0,0 1,8 -8z" />
+    </group>
+</vector>

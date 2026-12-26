@@ -1,0 +1,48 @@
+namespace daemon.codex
+
+priv fn put_in(root: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for (path, text) in files {
+        let at = daemon.join(root, path)
+        std.sys.Fs.make_dir_all(daemon.parent(at))?
+        std.sys.write_text(at, text)?
+    }
+}
+
+priv fn header(s: Served, name: str) -> str { for (k, v) in s.headers { if k == name { return v.clone() } }; "" }
+
+test "a model's files by their paths, and nothing else" {
+    provide { std.sys.Host, daemon.Native } {
+        std.sys.Fs.make_dir_all(".tmp/files-home")?
+        let home = daemon.real(".tmp/files-home")
+        let hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        let other = "f123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        put_in(home, [
+            ("ollama/manifests/registry.ollama.ai/library/q/4b", "{\"config\":{\"digest\":\"sha256:$hex\"},\"layers\":[{\"digest\":\"nonsense\"}]}"),
+            ("ollama/manifests-v2/ollama.com/library/new/1b", "{\"config\":{\"digest\":\"sha256:$hex\"},\"layers\":[]}"),
+            ("ollama/blobs/sha256-$hex", "0123456789"), ("ollama/blobs/sha256-$other", "not named"),
+            ("hf/hub/models--org--M/refs/main", "r1"), ("hf/hub/models--org--M/snapshots/r1/config.json", "{}"),
+            ("hf/hub/models--org--M/snapshots/r1/sub/a.txt", "abc"), ("hf/hub/models--org--M/snapshots/r1/.secret", "no"), ("hf/secret", "no"),
+        ])?
+        let vars: Map<str, str> = Map.new()
+        vars.insert("OLLAMA_MODELS", "$home/ollama")
+        vars.insert("HF_HOME", "$home/hf")
+        let w = Where { vars, home: home.clone() }
+        let m = w.serve("/v2/library/q/manifests/4b", "")
+        assert m.status == 200 && m.file.ends_with("/library/q/4b") && header(m, "Content-Type") == MANIFEST_TYPE
+        assert w.serve("/v2/library/q/manifests/7b", "").status == 404
+        // (where Ollama writes them now)
+        assert w.serve("/v2/library/new/manifests/1b", "").status == 200 && w.serve("/v2/library/new/blobs/sha256:$hex", "bytes=0-1").length == 2
+        // (a blob goes by a redirect to itself first, then a Range of it)
+        let blob = "/v2/library/q/blobs/sha256:$hex"
+        assert w.serve(blob, "").status == 307 && header(w.serve(blob, ""), "Location") == "$blob?direct"
+        let b = w.serve("$blob?direct", "bytes=2-4")
+        assert b.status == 206 && b.from == 2 && b.length == 3 && header(b, "Content-Range") == "bytes 2-4/10"
+        assert w.serve(blob, "bytes=20-").status == 416 && w.serve(blob, "bytes=4-").length == 6 && w.serve(blob, "bytes=0-99").length == 10
+        assert w.serve("/v2/library/q/blobs/sha256:$other", "").status == 404
+        assert w.serve("/where/ollama/q:4b", "").text == "{\"name\":\"q:4b\",\"dir\":\"$home/ollama\",\"manifest\":\"$home/ollama/manifests/registry.ollama.ai/library/q/4b\",\"blobs\":[{\"digest\":\"sha256:$hex\",\"path\":\"$home/ollama/blobs/sha256-$hex\",\"size\":10}],\"size\":10}"
+        assert w.serve("/where/mlx/org/M", "").text == "{\"repo\":\"org/M\",\"dir\":\"$home/hf/hub/models--org--M/snapshots/r1\",\"revision\":\"r1\",\"files\":[{\"name\":\"config.json\",\"size\":2},{\"name\":\"sub/a.txt\",\"size\":3}],\"size\":5}"
+        assert w.serve("/mlx/org/M/sub/a.txt", "").length == 3
+        for bad in ["/mlx/org/M/.secret", "/mlx/org/M/none", "/mlx/org/None/config.json", "/etc/passwd", "/", "/where/mlx/a b/c"] { assert w.serve(bad, "").status == 404 }
+        assert !asks_a_file("/mlx/org/M/../../secret") && !asks_a_file("etc") && !asks_a_file("/a\\b") && asks_a_file("/mlx/a/b/c")
+    }
+}

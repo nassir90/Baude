@@ -1,0 +1,12 @@
+/// What parts may use of the machine: on the loop, and in a job.
+namespace daemon
+
+/// On the loop: the clock, random bytes; no files (written by `h.keep` and `h.put`, read by a job, or as the host starts). Nothing that waits (over 5 ms it's a job).
+pub bundle Here = { std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, Native }
+
+/// As the host starts, before anybody's served: its files are read here, once.
+pub bundle Starting = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, Native }
+
+/// In a job, on a thread of its own: it may wait. Programs are run here with `std.sys.command`; the environment is the
+/// host's as it was at its start.
+pub bundle Away = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, Native }

@@ -1,0 +1,20 @@
+namespace record
+
+test "a passage goes first on the Bookmarks page, as Baude writes it" {
+    let first = bookmarked("", " Backstudy cuts the review time by half\nonce the cards are spaced. ", "Backstudy  Research", "3bd7", "2026-12-16 10:17")
+    assert first == "# Bookmarks\n\n## Backstudy cuts the review time by half once…\n\n> Backstudy cuts the review time by half\n> once the cards are spaced.\n\n*From [Backstudy Research](chat:3bd7), 2026-12-16 10:17*\n"
+    let two = bookmarked(first, "Second.", "", "s2", "2026-12-17 09:00")
+    assert two.starts_with("# Bookmarks\n\n## Second\n\n> Second.\n\n*From [chat:s2](chat:s2), 2026-12-17 09:00*\n\n## Backstudy cuts")
+    assert two.ends_with("2026-12-16 10:17*\n")
+}
+
+test "a citation finds its chat and its words again" {
+    let c = citation("ab-12", "", "read the time on every call")
+    assert c == "[“read the time on every call”](baude-chat:ab%2D12?message=&length=27#:~:text=read%20the%20time%20on%20every%20call)"
+    let at = c.find("](") ?? 0
+    assert chat_link(c[at + 2..c.len - 1]) == .Some(("ab-12", "read the time on every call"))
+    let far = citation("s", "m", "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen")
+    assert far.contains("#:~:text=one%20two%20three%20four%20five%20six%20seven%20eight,ten%20eleven") && far.contains("…”](")
+    assert chat_link("baude-chat:s?message=&length=3#:~:text=before-,the%20words,end") == .Some(("s", "the words"))
+    assert chat_link("chat:3bd7") == .Some(("3bd7", "")) && chat_link("https://a.b") is .None
+}

@@ -1,0 +1,366 @@
+/// The programs a host's features need that aren't Baude's own (schema/deps, in deps_table.blood): where one is, and
+/// what's said of it. A way it's found is an env var (`decides`: set, even empty, it's the only answer), a name on PATH
+/// (but not `not`), a glob, a command that succeeds, a shared library's file, or a probe. Everything but `which` and
+/// `program` may wait: a job's.
+namespace daemon.deps
+
+/// Where things are looked for: the host's environment as it was at its start, and the person's folder.
+pub struct Where {
+    pub vars: Map<str, str> = Map.new()
+    pub home: str = ""
+}
+
+/// What each command and probe answered and when (ms), so ten rows that ask the same ask once: kept 30 s.
+pub struct Asked { pub ran: Map<str, (u64, bool)> = Map.new() }
+
+/// A probe's answer for one that wants a key it hasn't got.
+pub const WANTS_KEY: i64 = -401
+const RUN_KEPT_MS: u64 = 30_000
+
+/// The system, as the table names it.
+pub fn system() -> str { if std.os.target_os() == 1u8 { "macos" } else { "linux" } }
+
+fn entry(key: str) -> str {
+    for i in 0..DEPS.len() { if DEPS[i].0 == key { return DEPS[i].1.clone() } }
+    "null"
+}
+
+priv fn var(w: Where, name: str) -> str { w.vars.get_cloned_str(name) ?? "" }
+
+fn at_home(w: Where, path: str) -> str {
+    if path == "~" { w.home.clone() } else if path.starts_with("~/") { daemon.join(w.home, path[2..path.len].clone()) } else { path.clone() }
+}
+
+/// Where a program is: a runnable file of that name on PATH (a path: itself, if it runs). "" for none.
+pub fn which(w: Where, name: str) -> str needs { std.sys.Fs } {
+    if name == "" { "" } else { daemon.chats.executable(name, var(w, "PATH")) ?? "" }
+}
+
+/// Is it hidden (BAUDE_HIDE_DEPS: as if it weren't there)?
+pub fn hidden(w: Where, key: str) -> bool {
+    for name in std.text.split(var(w, "BAUDE_HIDE_DEPS"), ",") { if key != "" && name.trim() == key { return true } }
+    false
+}
+
+/// Whether a name fits a pattern whose `*` is any run of characters.
+fn fits(name: str, pattern: str) -> bool {
+    let (n, p): (u64, u64) = (0, 0)
+    let star: Option<(u64, u64)> = .None
+    while n < name.len {
+        if p < pattern.len && pattern.byte(p) == '*' { star = .Some((p, n)); p += 1; continue }
+        if p < pattern.len && pattern.byte(p) == name.byte(n) { p += 1; n += 1; continue }
+        let .Some(back) = star else { return false }
+        star = .Some((back.0, back.1 + 1))
+        p = back.0 + 1
+        n = back.1 + 1
+    }
+    while p < pattern.len && pattern.byte(p) == '*' { p += 1 }
+    p == pattern.len
+}
+
+/// Every path a pattern names, in order; a name that starts with a dot only where the pattern's does.
+fn globbed(pattern: str) -> Vec<str> needs { std.sys.Fs } {
+    let at: Vec<str> = [""]
+    for part in std.text.split(pattern, "/") {
+        if part == "" { continue }
+        let next: Vec<str> = []
+        for folder in at {
+            if !part.contains("*") { next.push("${folder}/${part}"); continue }
+            let names = try { std.sys.Fs.list(if folder == "" { "/" } else { folder })? } catch { _ => continue }
+            for e in names { if fits(e.name, part) && (!e.name.starts_with(".") || part.starts_with(".")) { next.push("${folder}/${e.name}") } }
+        }
+        at = move next
+    }
+    at.sort()
+    at
+}
+
+/// The first runnable path a pattern names, its ~ the person's folder.
+fn glob_first(w: Where, pattern: str) -> str needs { std.sys.Fs } {
+    for path in globbed(at_home(w, pattern)) {
+        try { if daemon.stat_of(path)?.mode & 0o111 != 0 { return path.clone() } } catch { _ => {} }
+    }
+    ""
+}
+
+/// Whether it's a way that gives a program's path.
+priv fn has_path(way: std.json.Cursor) -> bool {
+    daemon.text_at(way, "env") != "" || daemon.text_at(way, "which") != "" || daemon.text_at(way, "glob") != ""
+}
+
+priv fn path_of(w: Where, way: std.json.Cursor) -> str needs { std.sys.Fs } {
+    let name = daemon.text_at(way, "env")
+    if name != "" { return which(w, at_home(w, var(w, name))) }
+    name = daemon.text_at(way, "which")
+    if name != "" {
+        let exe = which(w, name)
+        return if exe == daemon.text_at(way, "not") { "" } else { exe }
+    }
+    glob_first(w, daemon.text_at(way, "glob"))
+}
+
+/// Whether this one decides: its env var's set.
+priv fn decides(w: Where, way: std.json.Cursor) -> bool {
+    daemon.flag_at(way, "decides") && w.vars.contains(daemon.text_at(way, "env"))
+}
+
+/// Its ways on this system ("detect", or "installed").
+priv fn ways(key: str, which_ways: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(by) = daemon.node_at(daemon.cursor(entry(key)), which_ways) else { return out }
+    let .Some(it) = daemon.node_at(by, system()) else { return out }
+    let e = it
+    while daemon.next_of(mut e) is .Some(way) { out.push(daemon.raw_of(way)) }
+    out
+}
+
+/// Where a program's found (its first env, which or glob way that finds it), "" for nowhere.
+pub fn program(w: Where, key: str) -> str needs { std.sys.Fs } {
+    for each in ways(key, "detect") {
+        let way = daemon.cursor(each)
+        if !has_path(way) { continue }
+        let path = path_of(w, way)
+        if path != "" || decides(w, way) { return path }
+    }
+    ""
+}
+
+/// docker as it's run here: where it was found, else by its name.
+pub fn docker(w: Where) -> str needs { std.sys.Fs } {
+    let path = program(w, "docker")
+    if path == "" { "docker" } else { path }
+}
+
+/// Whether a command succeeds within 10 s.
+priv fn ran(mut asked: Asked, w: Where, argv: Vec<str>) -> bool needs { daemon.Away } {
+    let key = std.text.join(argv, "\n")
+    let now = std.sys.Clock.now() / 1_000_000
+    if asked.ran.get_cloned_str(key) is .Some(was) { if now - was.0 < RUN_KEPT_MS { return was.1 } }
+    let exe = if argv.len() > 0 { which(w, argv[0]) } else { "" }
+    let ok = if exe == "" { false } else {
+        let with = argv.clone()
+        with[0] = exe
+        try { let r = daemon.run(daemon.Run { argv: move with, seconds: 10 })?; r.code == 0 && !r.late } catch { _ => false }
+    }
+    asked.ran.insert(key, (now, ok))
+    ok
+}
+
+/// Is a shared library of that file name here: in LD_LIBRARY_PATH's folders, then the system's (Debian's has a folder
+/// for each architecture)?
+fn library(w: Where, file: str) -> bool needs { std.sys.Fs } {
+    let dirs: Vec<str> = [d.clone() for d in std.text.split(var(w, "LD_LIBRARY_PATH"), ":")]
+    for d in ["/usr/lib64", "/usr/lib", "/usr/local/lib", "/run/current-system/sw/lib"] { dirs.push(d.clone()) }
+    try { for e in std.sys.Fs.list("/usr/lib")? { dirs.push("/usr/lib/${e.name}") } } catch { _ => {} }
+    dirs.any(|d: str| -> bool { d != "" && daemon.is_file(daemon.join(d, file)) })
+}
+
+/// What a way gives: whether it's found, and a probe's count.
+priv fn found(mut asked: Asked, w: Where, way: std.json.Cursor) -> (bool, Option<i64>) needs { daemon.Away } {
+    if has_path(way) { return (path_of(w, way) != "", .None) }
+    let probe = daemon.text_at(way, "probe")
+    if probe != "" {
+        let n = probed(mut asked, w, probe)
+        return (n is .Some(_), n)
+    }
+    let lib = daemon.text_at(way, "lib")
+    if lib != "" { return (library(w, lib), .None) }
+    let argv = daemon.texts_at(way, "run")
+    (argv.len() > 0 && ran(mut asked, w, argv), .None)
+}
+
+/// A probe's count, `.None` for not ready.
+priv fn probed(mut asked: Asked, w: Where, name: str) -> Option<i64> needs { daemon.Away } {
+    if name == "gh_signed_in" {
+        let exe = program(w, "gh")
+        return if exe != "" && ran(mut asked, w, [exe, "auth", "token"]) { .Some(1) } else { .None }
+    }
+    if name == "kube_contexts" {
+        let (kept, n) = (daemon.machine.KubeKept {}, 0i64)
+        for c in daemon.machine.kube_contexts(mut kept) { if !c.cluster_only { n += 1 } }
+        return if n > 0 { .Some(n) } else { .None }
+    }
+    if name == "ollama" {
+        let settings = daemon.accounts.text_of("${if var(w, "XDG_CONFIG_HOME") == "" { "${w.home}/.config" } else { var(w, "XDG_CONFIG_HOME") }}/baude/settings.json")
+        match daemon.accounts.ask_json("${daemon.accounts.ollama_url(settings, w.vars)}/api/tags", "", "", 2000) {
+            .Ok(t) => {
+                let (it, n): (std.json.Cursor, i64) = (daemon.list_at(daemon.cursor(t), "models"), 0)
+                while daemon.next_of(mut it) is .Some(_) { n += 1 }
+                return .Some(n)
+            }
+            .Err(why) => return if why.starts_with("401") { .Some(WANTS_KEY) } else { .None }
+        }
+    }
+    if name == "mlx" { for f in daemon.codex.look_here(w.vars, w.home) { if f.id == "mlx" && f.error == "" { return .Some(f.models.len().to_i64()) } } }
+    .None
+}
+
+priv fn finds(mut asked: Asked, w: Where, all: Vec<str>) -> (bool, Option<i64>) needs { daemon.Away } {
+    for each in all {
+        let way = daemon.cursor(each)
+        let got = found(mut asked, w, way)
+        if got.0 || decides(w, way) { return got }
+    }
+    (false, .None)
+}
+
+/// Whether this machine needs it at all: xvfb isn't where there's a display.
+fn needed(w: Where, key: str) -> bool {
+    let about = entry(key)
+    let e = daemon.cursor(about)
+    let .Some(by) = daemon.node_at(e, "detect") else { return false }
+    if daemon.node_at(by, system()) is .None { return false }
+    let display = system() == "macos" || var(w, "DISPLAY") != "" || var(w, "WAYLAND_DISPLAY") != ""
+    !(daemon.flag_at(e, "no_display") && display)
+}
+
+/// Which install command is this machine's, by /etc/os-release's text; "" for another Linux.
+fn platform_of(release: str) -> str {
+    let (id, like) = ("", "")
+    for line in std.text.split(release, "\n") {
+        if line.starts_with("ID=") && id == "" { id = std.text.replace(line[3..line.len].clone(), "\"", "") }
+        if line.starts_with("ID_LIKE=") && like == "" { like = std.text.replace(line[8..line.len].clone(), "\"", "") }
+    }
+    for name in std.text.split_whitespace("${id} ${like}") {
+        if name == "debian" || name == "ubuntu" || name == "linuxmint" || name == "pop" { return "debian" }
+        if name == "fedora" || name == "rhel" || name == "centos" { return "fedora" }
+        if name == "arch" || name == "manjaro" || name == "endeavouros" { return "arch" }
+    }
+    ""
+}
+
+fn platform() -> str needs { std.sys.Fs } {
+    if system() == "macos" { return "macos" }
+    platform_of(try { std.sys.Fs.read_text("/etc/os-release")? } catch { _ => "" })
+}
+
+/// That a program isn't here, and how it's installed.
+pub fn absent(key: str) -> str needs { std.sys.Fs } {
+    let e = daemon.cursor(entry(key))
+    let fix = if daemon.node_at(e, "install") is .Some(by) { daemon.text_at(by, platform()) } else { "" }
+    if fix == "" { words.deps.not_installed(daemon.text_at(e, "name")) } else { words.deps.not_installed_fix(daemon.text_at(e, "name"), fix) } // (untyped: the table of dependencies is this program's own JSON)
+}
+
+/// One dependency as it's said (the wire's Dep).
+pub struct Found {
+    pub key: str = ""
+    pub present: bool = false
+    /// The command that installs or starts it here.
+    pub fix: str = ""
+    /// What's said of it while it's there.
+    pub ready: str = ""
+    /// Where it was found.
+    pub path: str = ""
+}
+
+/// A program that's only looked for as a file (not one with a command to be run, or a probe): it doesn't wait.
+pub fn program_info(w: Where, key: str) -> Found needs { std.sys.Fs } {
+    let there = !hidden(w, key) && (!needed(w, key) || program(w, key) != "")
+    let out = Found { key: key.clone(), present: there }
+    if daemon.node_at(daemon.cursor(entry(key)), "install") is .Some(by) { out.fix = daemon.text_at(by, platform()) }
+    if there { out.ready = words.deps.installed(); out.path = program(w, key) }
+    out
+}
+
+/// The wire's Dep as JSON when it isn't here, "" when it is.
+pub fn missing(w: Where, key: str) -> str needs { daemon.Away } {
+    let asked = Asked {}
+    let got = info(mut asked, w, key)
+    if got.present { "" } else { got.write() }
+}
+
+/// Everything of a dependency's that can be known of this machine; `asked` is kept by whoever asks for several.
+pub fn info(mut asked: Asked, w: Where, key: str) -> Found needs { daemon.Away } {
+    let about = entry(key)
+    let e = daemon.cursor(about)
+    let got: (bool, Option<i64>) = if hidden(w, key) { (false, .None) } else if !needed(w, key) { (true, .None) } else { finds(mut asked, w, ways(key, "detect")) }
+    let on = platform()
+    let out = Found { key: key.clone(), present: got.0 }
+    if daemon.node_at(e, "install") is .Some(by) { out.fix = daemon.text_at(by, on) }
+    if got.0 {
+        let n = got.1 ?? 0
+        let said = if n == WANTS_KEY { "deps.running_key" } else { daemon.some_text(e, "ready") ?? "deps.installed" }
+        out.ready = daemon.copy.say_with(said, [("n", daemon.copy.num(n))])
+        out.path = program(w, key)
+        // (found some other way, a command that succeeds: the program its which way names, wherever it is)
+        for each in ways(key, "detect") { if out.path == "" { out.path = which(w, daemon.text_at(daemon.cursor(each), "which")) } }
+    } else if daemon.node_at(e, "start") is .Some(by) && finds(mut asked, w, ways(key, "installed")).0 {
+        out.fix = daemon.text_at(by, on)
+    }
+    out
+}
+
+priv fn or_none(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
+
+/// As it's sent.
+pub fn Found.write(d: Found) -> str {
+    let about = entry(d.key)
+    let e = daemon.cursor(about)
+    let f = daemon.Fields.new()
+    f.text("dep", d.key)
+    f.text("name", daemon.text_at(e, "name"))
+    if daemon.opt_text(e, "where") is .Some(at) { f.text("where", at) }
+    f.flag("present", d.present)
+    f.opt_text("fix", or_none(d.fix))
+    f.opt_text("link", daemon.opt_text(e, "link"))
+    f.opt_text("group", daemon.opt_text(e, "group"))
+    f.flag("check", daemon.opt_text(e, "of") is .Some(_))
+    f.opt_text("path", or_none(d.path))
+    f.opt_text("ready", if d.present { .Some(d.ready.clone()) } else { .None })
+    f.finish()
+}
+
+/// What a feature (a copy key) can't do without it, in a line: what's missing and how it's installed.
+pub fn Found.say(d: Found, feature: str) -> str {
+    let about = entry(d.key)
+    let e = daemon.cursor(about)
+    let (name, dep) = (daemon.copy.say(feature), daemon.text_at(e, "name"))
+    if d.fix != "" {
+        if std.text.lower(dep).contains(std.text.lower(name)) {
+            return daemon.copy.say_with("deps.not_installed_fix", [("dep", daemon.copy.text(dep)), ("fix", daemon.copy.text(d.fix))])
+        }
+        return daemon.copy.say_with("deps.needs_fix", [("feature", daemon.copy.text(name)), ("dep", daemon.copy.text(dep)), ("fix", daemon.copy.text(d.fix))])
+    }
+    let link = daemon.text_at(e, "link")
+    if link != "" { return daemon.copy.say_with("deps.needs_link", [("feature", daemon.copy.text(name)), ("dep", daemon.copy.text(dep)), ("link", daemon.copy.text(link))]) }
+    daemon.copy.say_with("deps.needs", [("feature", daemon.copy.text(name)), ("dep", daemon.copy.text(dep))])
+}
+
+/// Settings → Dependencies' groups, in its order.
+const GROUPS: [str; 8] = ["deps.providers", "deps.git_github", "window.kubernetes", "window.docker", "window.database_schemas",
+    "deps.multiplex", "mesh_versions.emission", "side_panel.signal"]
+
+priv fn group_of(key: str) -> u64 {
+    let g = daemon.text_at(daemon.cursor(entry(key)), "group")
+    let at: u64 = 0
+    for x in GROUPS { if x == g { return at }; at += 1 }
+    at
+}
+
+/// The keys of what this machine needs, in Settings → Dependencies' order: by group, then name; checks aside.
+fn listed(w: Where, checks: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    for e in DEPS {
+        let of = daemon.text_at(daemon.cursor(entry(e.0)), "of")
+        if needed(w, e.0) && (of != "") == checks { keys.push(e.0.clone()) }
+    }
+    keys.sort_by { (a: str, b: str) -> Ordering =>
+        let (x, y) = (if checks { 0 } else { group_of(a) }, if checks { 0 } else { group_of(b) })
+        if x != y { x.cmp(y) } else { std.text.lower(daemon.text_at(daemon.cursor(entry(a)), "name")).cmp(std.text.lower(daemon.text_at(daemon.cursor(entry(b)), "name"))) }
+    }
+    keys
+}
+
+/// Every dependency of this machine's: each check after its program, left out where the program isn't here.
+pub fn report(mut asked: Asked, w: Where) -> Vec<Found> needs { daemon.Away } {
+    let out: Vec<Found> = []
+    let checks = listed(w, true)
+    for key in listed(w, false) {
+        let got = info(mut asked, w, key)
+        let there = got.present
+        out.push(move got)
+        if !there { continue }
+        for c in checks { if daemon.text_at(daemon.cursor(entry(c)), "of") == key { out.push(info(mut asked, w, c)) } }
+    }
+    out
+}

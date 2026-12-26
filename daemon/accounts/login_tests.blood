@@ -1,0 +1,125 @@
+namespace daemon.accounts
+
+const ONE: Signing = Signing { kind: .Login, conn: 1 }
+const TWO: Signing = Signing { kind: .Accounts, conn: 2 }
+
+fn state_of(c: ChatLogin) -> str { if c.login is .Some(l) { l.state.text() } else { "" } }
+
+test "a chat that needs signing in, signed in for it" {
+    let p = Patterns.new()?
+    let c = ChatLogin {}
+    assert c.needed(p, "OAuth token has expired. Please run /login")
+    let .Some(l) = c.login else { assert false; return }
+    assert l.expired && l.reason == .Some("OAuth token has expired.") && l.turn == .Some(1)
+    // (the same turn says it twice: not two turns)
+    let _ = c.needed(p, "OAuth token has expired. Please run /login")
+    assert c.began(ONE) && state_of(c) == "signing_in"
+    assert c.ended(ONE, .Some("ada@example.com"), .None, true) && state_of(c) == "signed_in"
+    assert c.attached() is .None
+    assert c.turn_over(true) && c.login is .None
+    let _ = c.needed(p, "Invalid API key")
+    let .Some(again) = c.login else { assert false; return }
+    assert again.turn == .Some(2) && !again.expired
+}
+
+test "a sign-in given up goes back to what it was, one that failed says why" {
+    let p = Patterns.new()?
+    let c = ChatLogin {}
+    let _ = c.needed(p, "Not logged in")
+    let _ = c.began(ONE)
+    assert c.ended(ONE, .None, .None, false) && state_of(c) == "needed"
+    let _ = c.began(ONE)
+    assert c.ended(ONE, .None, .Some("Login failed: no"), false) && state_of(c) == "failed"
+}
+
+test "a sign-in stopped by a move is as it was before, and one well elsewhere is over" {
+    let p = Patterns.new()?
+    let c = ChatLogin {}
+    let _ = c.needed(p, "Not logged in")
+    let _ = c.began(ONE)
+    c.stopped()
+    assert state_of(c) == "needed"
+    assert c.well() && c.login is .None && !c.well()
+}
+
+test "of two sign-ins at once, the chat's signed in as the first ends well" {
+    let c = ChatLogin {}
+    let _ = c.began(ONE)
+    let _ = c.began(TWO)
+    assert c.ended(ONE, .None, .Some("no"), false) && state_of(c) == "signing_in"
+    assert c.ended(TWO, .Some("ada"), .None, true) && state_of(c) == "signed_in"
+    let d = ChatLogin {}
+    let _ = d.began(ONE)
+    let _ = d.began(TWO)
+    let _ = d.ended(ONE, .Some("ada"), .None, true)
+    let e = ChatLogin { login: d.login.clone(), before: d.before.clone(), signing: [TWO] }
+    // (the other given up leaves it signed in; one that says why it failed is what's shown)
+    let _ = d.ended(TWO, .None, .None, false)
+    assert state_of(d) == "signed_in"
+    assert e.ended(TWO, .None, .Some("no"), false) && state_of(e) == "failed"
+}
+
+test "a message says a sign-in is needed only as an error" {
+    let p = Patterns.new()?
+    assert p.login_error(json(r#"{"type":"result","is_error":true,"result":"API Error: 401 bad"}"#)) == .Some("API Error: 401 bad")
+    assert p.login_error(json(r#"{"type":"result","result":"API Error: 401 bad"}"#)) == .None
+    assert p.login_error(json(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"run /login"}]}}"#)) == .None
+    assert p.login_error(json(r#"{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Please run /login"}]}}"#)) == .Some("Please run /login")
+    assert p.login_error(json(r#"{"type":"assistant","error":"authentication_failed","message":{"content":[]}}"#)) == .Some("authentication_failed")
+    assert p.login_error(json(r#"{"type":"assistant","parent_tool_use_id":"t","error":"authentication_failed"}"#)) == .None
+    assert p.asks_login("Your session is past its time limit") && p.asks_login("You are not signed in") && !p.asks_login("The session went well")
+}
+
+test "whose it is goes only to those that may know" {
+    let l = Login { state: .SignedIn, who: .Some("ada") }
+    assert l.write(true) == r#"{"state":"signed_in","expired":false,"reason":null,"who":"ada"}"#
+    assert l.write(false) == r#"{"state":"signed_in","expired":false,"reason":null,"who":null}"#
+}
+
+test "escapes are taken out of a line, half ones left" {
+    assert without_escapes("\x1b[1;32mhi\x1b[0m \x1b]8;;https://a.b\x07link\x1b]8;;\x1b\\") == "hi link"
+    assert without_escapes("plain") == "plain"
+    assert without_escapes("\x1b[12") == "\x1b[12"
+}
+
+test "whose claude is" {
+    assert signed_in_as(r#"{"loggedIn":true,"email":"ada@example.com","orgName":"Org","subscriptionType":"max"}"#) == .Some("ada@example.com (Org · max)")
+    assert signed_in_as(r#"{"loggedIn":true,"authMethod":"token"}"#) == .Some("token")
+    assert signed_in_as(r#"{"loggedIn":false,"email":"x"}"#) == .None
+    assert signed_in_as("oops") == .None
+}
+
+test "a failed sign-in says its last error" {
+    assert failure_of(["a", "Error: no", "b"], true, "z") == "Error: no"
+    assert failure_of(["a", "b"], true, "z") == "b"
+    assert failure_of(["a", "b"], false, "z") == "z"
+    assert failure_of([], true, "z") == "z"
+}
+
+test "a codex login's page, and its device code" {
+    let b = CodexPage { device: false }
+    assert !b.line("Starting local login server")
+    assert b.line("open https://auth.example.com/x?a=1&redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback.")
+    assert b.port == 1455 && b.page.ends_with("callback")
+    let d = CodexPage { device: true }
+    assert d.line("https://auth.example.com/device") && d.port == 0
+    assert !d.line("Enter this one-time code")
+    assert d.line("AB12-CD345") && d.code == "AB12-CD345"
+    assert !is_device_code("AB-CD345") && !is_device_code("ABCD") && !is_device_code("ab12-cd34")
+}
+
+test "an address a browser ended on" {
+    assert callback_query(" http://localhost:1455/auth/callback?code=c&state=s ") == "code=c&state=s"
+    assert callback_query("http://localhost:1455/other?code=c") == ""
+    assert callback_query("nonsense") == ""
+    assert own_redirect("/success?x=1", 1455) == .Some("/success?x=1")
+    assert own_redirect("http://localhost:1455/success", 1455) == .Some("/success")
+    assert own_redirect("https://example.com/", 1455) == .None
+}
+
+test "a codex sign-in: ChatGPT's or a key's, and whose" {
+    let chat = r#"{"auth_mode":"chatgpt","tokens":{"access_token":"a","id_token":"h.eyJlbWFpbCI6ImFkYUBleGFtcGxlLmNvbSJ9.s"}}"#
+    assert is_chatgpt(chat) && !is_key_auth(chat) && codex_who(chat) == .Some("ada@example.com")
+    assert is_key_auth(r#"{"auth_mode":"apikey"}"#) && is_key_auth(r#"{"OPENAI_API_KEY":"k"}"#) && !is_chatgpt(r#"{"auth_mode":"apikey"}"#)
+    assert !is_key_auth("") && !is_chatgpt("") && codex_who("{}") == .None
+}

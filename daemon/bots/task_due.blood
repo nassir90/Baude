@@ -1,0 +1,169 @@
+/// Tasks' triggers: schedules that come due, branches pushed to; and what's looked at each second beside them.
+namespace daemon.bots
+
+/// As the host starts: its Python found, its clock's zone asked, and what chats still had to tell their Bots.
+fn start_tasks(mut h: daemon.Host) needs { daemon.Starting } {
+    h.bots.tasks.socket = daemon.real(h.options.socket)
+    let _ = h.job("tasks", .Bots { work: .Python { given: h.env("BAUDE_PYTHON") } })
+    let _ = h.job("tasks", .Bots { work: .Zone })
+    untold_chats(mut h)
+}
+
+/// Twice a second.
+fn look_at_tasks(mut h: daemon.Host) needs { daemon.Here } {
+    look_at_runs(mut h)
+    look_at_asks(mut h)
+    tell_bots(mut h)
+    if h.bots.tasks.looked != 0 && h.mono < h.bots.tasks.looked + 1000 { return }
+    h.bots.tasks.looked = std.num.max(h.mono, 1u64)
+    let done = h.disk.done()
+    h.bots.tasks.promised.retain(|p| p.n > done)
+    let offset = ahead_at(h.now.to_i64())
+    if h.bots.tasks.zone_at != offset { h.bots.tasks.zone_at = offset; let _ = h.job("tasks", .Bots { work: .Zone }) }
+    let bots: Vec<str> = []
+    for i in h.chats.each() { let c = h.chats.all[i]; if c.meta.is_bot() && !c.meta.archived && c.deleting is .None { bots.push(c.meta.id.clone()) } }
+    let checks = h.bots.tasks.checked == 0 || h.mono >= h.bots.tasks.checked + TASKS_CHECKED_MS
+    if checks { h.bots.tasks.checked = std.num.max(h.mono, 1u64) }
+    for chat in bots {
+        let .Some(s) = store_at(mut h, chat) else { continue }
+        if checks { for t in [x.clone() for x in h.bots.tasks.stores[s].tasks if x.bindings.len() > 0] { let _ = look_at_task(mut h, chat, t) } }
+        due(mut h, chat, s)
+    }
+}
+
+/// A task's bound variables looked at now: their warnings, kept and given back.
+fn look_at_task(mut h: daemon.Host, chat: str, t: KeptTask) -> std.BTreeMap<str, str> {
+    let said = warnings_of(h, t)
+    let key = "${chat} ${t.id}"
+    let was = if h.bots.tasks.warned.get_cloned(key) is .Some(w) { texts_json(w) } else { "{}" }
+    h.bots.tasks.warned.insert(key, said.clone())
+    if was != texts_json(said) { h.changed() }
+    said
+}
+
+/// A Bot's schedules that have come due run, and its push triggers' branches looked at by jobs, each when its time's come.
+fn due(mut h: daemon.Host, chat: str, s: u64) needs { daemon.Here } {
+    // (as the host ends nothing's begun: it's still due when it's there again)
+    if h.stopped { return }
+    let fires: Vec<(str, KeptTrigger)> = []
+    let moved = false
+    for i in 0..h.bots.tasks.stores[s].tasks.len() {
+        if h.bots.tasks.stores[s].tasks[i].paused { continue }
+        let id = h.bots.tasks.stores[s].tasks[i].id.clone()
+        for k in 0..h.bots.tasks.stores[s].tasks[i].triggers.len() {
+            let g = h.bots.tasks.stores[s].tasks[i].triggers[k].clone()
+            if g.kind == "schedule" {
+                if g.next is .Some(n) {
+                    if n > h.now {
+                        let due = g.due_by(n, h.now)
+                        if due != n { h.bots.tasks.stores[s].tasks[i].triggers[k].next = .Some(due); moved = true }
+                        continue
+                    }
+                    g.fired = .Some(h.now)
+                    g.next = .Some(g.next_run(h.now))
+                    h.bots.tasks.stores[s].tasks[i].triggers[k] = g.clone()
+                    fires.push((id.clone(), g))
+                }
+            } else if g.kind == "git_push" {
+                let key = "${chat} ${g.id}"
+                let every = std.num.max(g.poll_s ?? POLL_S, 1i64).to_u64() * 1000
+                if h.bots.tasks.polled.get_cloned(key) is .Some(at) { if h.mono - at < every { continue } }
+                h.bots.tasks.polled.insert(key, h.mono)
+                let _ = h.job("tasks", .Bots { work: .Look { p: Pushed { chat: chat.clone(), task: id.clone(), trigger: g.id.clone(), seen: g.seen.clone() }, t: g } })
+            }
+        }
+    }
+    if fires.len() == 0 { if moved { h.bots.tasks.stores[s].save(); h.changed() }; return }
+    for x in fires {
+        let .Some(i) = h.bots.tasks.stores[s].find(x.0) else { continue }
+        let t = h.bots.tasks.stores[s].tasks[i].clone()
+        let event = std.BTreeMap.new<str, str>()
+        event.insert("time", iso_minutes(h.now))
+        let why: Option<str> = try { fire(mut h, chat, t, x.1, "schedule", event)?; .None } catch { e => .Some(e.text.clone()) }
+        if h.bots.tasks.stores[s].tasks[i].triggers.find_index(|g| g.id == x.1.id) is .Some(k) { h.bots.tasks.stores[s].tasks[i].triggers[k].error = why }
+    }
+    h.bots.tasks.stores[s].save()
+    written(mut h, s)
+    h.changed()
+}
+
+/// A trigger's run: for whoever set its task, with the rights they have now.
+fn fire(mut h: daemon.Host, chat: str, t: KeptTask, g: KeptTrigger, kind: str, event: std.BTreeMap<str, str>) needs { daemon.Here } fails { daemon.Said } {
+    if t.set_by != "" {
+        let set = daemon.chats.StartedBy.read(daemon.cursor(t.set_by)).origin()
+        if !h.core.access.level(set).has(.HostWrite) { fail wrong(words.tasks.setter_lowered(setter_name(h, set), h.name)) }
+    }
+    // (one nobody else set: whoever its Bot's chat is for)
+    let by = t.set_by.clone()
+    if by == "" { if h.chats.at(chat) is .Some(i) { if h.chats.all[i].meta.started_by is .Some(b) { by = b.write() } } }
+    let _ = begin_run(mut h, chat, t, Begin { trigger: .Some(g.clone()), kind: kind.clone(), event: event.clone(), by })?
+}
+
+/// Who set a task, as people know them: their operator's name, else their machine's.
+fn setter_name(h: daemon.Host, set: daemon.Origin) -> str {
+    let who = h.core.access.who(set)
+    if who == "" { return h.mesh.m.name_of(set.member) }
+    if h.mesh.m.profile_of(who) is .Some(p) { p.name.clone() } else { daemon.shorten(who, 8) }
+}
+
+/// A branch was looked at: one moved since it was seen runs its task, unless that's running (it's looked at again after).
+fn push_seen(mut h: daemon.Host, p: Pushed) needs { daemon.Here } {
+    let .Some(s) = store_at(mut h, p.chat) else { return }
+    let .Some(i) = h.bots.tasks.stores[s].find(p.task) else { return }
+    let t = h.bots.tasks.stores[s].tasks[i].clone()
+    let .Some(k) = t.triggers.find_index(|g| g.id == p.trigger) else { return }
+    let g = t.triggers[k].clone()
+    if g.seen != p.seen { return }
+    let fires = p.event.len() > 0
+    if fires && h.bots.tasks.going.any(|x| x.chat == p.chat && x.task.id == p.task) { return }
+    let head: Option<str> = if p.wrong != "" { p.seen.clone() } else { .Some(p.head.clone()) }
+    let error: Option<str> = if p.wrong == "" { .None } else { .Some(p.wrong.clone()) }
+    if g.seen == head && g.error == error { return }
+    g.seen = head
+    g.error = error
+    if fires {
+        g.fired = .Some(h.now)
+        try { fire(mut h, p.chat, t, g, "git_push", p.event)? } catch { e => g.error = .Some(e.text.clone()) }
+    }
+    h.bots.tasks.stores[s].tasks[i].triggers[k] = g
+    h.bots.tasks.stores[s].save()
+    written(mut h, s)
+    h.changed()
+}
+
+/// Each run going, as a pending restart lists it (the wire's RestartBlocker).
+fn runs_blocking(h: daemon.Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in h.bots.tasks.going {
+        let f = daemon.Fields.new()
+        f.text("kind", "task")
+        f.text("session", g.chat)
+        f.text("task", g.task.id)
+        f.text("run", g.run)
+        f.text("name", g.task.name)
+        if g.asking > 0 { f.flag("waiting", true) }
+        f.text("what", if g.asking > 0 { words.tasks.waiting_input() } else { words.tasks.task_running() })
+        out.push(f.finish())
+    }
+    out
+}
+
+/// Whether tasks keep the host up: a run going, a trigger to fire.
+fn tasks_keep(h: daemon.Host) -> bool {
+    if h.bots.tasks.going.len() > 0 || h.bots.tasks.opening.len() > 0 { return true }
+    for s in h.bots.tasks.stores {
+        let .Some(i) = h.chats.at(s.chat) else { continue }
+        if !h.chats.all[i].meta.is_bot() || h.chats.all[i].meta.archived { continue }
+        for t in s.tasks { if !t.paused && t.triggers.any(|g| g.kind == "git_push" || (g.next ?? 0.0) != 0.0) { return true } }
+    }
+    false
+}
+
+/// A chat's gone, or archived: its runs stop; deleted, its tasks are let go of with its folder.
+fn tasks_gone(mut h: daemon.Host, chat: str, deleted: bool) needs { daemon.Here } {
+    for run in [g.run.clone() for g in h.bots.tasks.going if g.chat == chat] { stop_run(mut h, run, words.task_notes.stopped()) }
+    if !deleted { return }
+    for n in [a.n for a in h.bots.tasks.asks if a.chat == chat] { ask_over(mut h, n, words.host_errors.no_task(), true, .None) }
+    h.bots.tasks.stores.retain(|s| s.chat != chat)
+    h.bots.tasks.telling.retain(|x| x.chat != chat)
+}

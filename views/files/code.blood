@@ -1,0 +1,510 @@
+/// A file read as code, a tab of its own: a bar with its folder, where a line of Python is, its lines, and finding in it.
+namespace views.files
+
+/// What one place shows of a file.
+pub struct Code {
+    /// Which file it is: another is read afresh.
+    of: str = ""
+    host: str = ""
+    path: str = ""
+    line: u64 = 0
+    /// Not here yet; and why it won't be.
+    reading: bool = false
+    why: str = ""
+    lost: bool = false
+    text: client.CodeText = client.CodeText {}
+    lines: kit.lines.Lines = kit.lines.Lines {}
+    python: Option<client.Python> = .None
+    crumbs: Vec<client.CodeCrumb> = []
+    class: Option<client.CodeClass> = .None
+    class_shut: bool = false
+    finding: bool = false
+    find: client.CodeFind = client.CodeFind {}
+    box: kit.Edit = kit.Edit {}
+    clock: u64 = 0
+    /// The line to go to once it's laid out.
+    go: Option<u64> = .None
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Ctrl with the wheel: what isn't a whole step yet.
+    turned: f32 = 0.0
+    data: str = ""
+}
+
+pub enum CodeDo {
+    Rest
+    Lines(kit.lines.Act)
+    Box(ui.InputEvent)
+    Blink(u64)
+    Step(bool)
+    Find, Shut, Wrap, Show, Editor, Download, Class
+    Go(u64)
+}
+
+const CODE_BAR: f32 = 36.0
+const FIND_BAR: f32 = 38.0
+
+fn code_msg(at: views.At, move d: CodeDo) -> views.Msg { .In(at, .Files(.Code(move d))) }
+fn code_ground(l: look.Look) -> ui.Color { l.c.inside }
+fn code_faint(l: look.Look, a: f32) -> ui.Color { look.mix(code_ground(l), l.c.window_fg_color, l.c.window_fg_color.a * a) }
+
+/// Whether a file's this computer's own, for its own programs to open.
+pub fn own_file(s: views.Model, host: str) -> bool { !(s.app.signed is .In) && (host == "" || host == client.HERE) }
+
+/// The chat whose files these are: what lets a host read one its folder hasn't.
+fn chat_here(s: views.Model, at: views.At, host: str) -> str {
+    let p = s.about(views.At { window: at.window, pane: 0 })
+    if p.area is .Chat && p.host == host { p.id.clone() } else { "" }
+}
+
+/// Reads the page's file, if it isn't the one that's here; goes to its line.
+fn code_shown(mut s: views.Model, at: views.At, page: views.Page) {
+    let i = s.seat(at)
+    let of = "${page.host}|${page.id}|${page.note}"
+    if s.seats[i].files.code.of == of {
+        if page.line != s.seats[i].files.code.line { code_go(mut s, i, page.line) }
+        if s.seats[i].files.code.lost && s.app.there(page.host) { s.seats[i].files.code.lost = false; read_code(mut s, at) }
+        return
+    }
+    let was = std.mem.replace(mut s.seats[i].files.code, Code { of, host: page.host.clone(), path: page.id.clone() })
+    // (finding goes on in the next file)
+    s.seats[i].files.code.finding = was.finding
+    s.seats[i].files.code.box = was.box
+    s.seats[i].files.code.line = page.line
+    if page.id != "" { read_code(mut s, at) }
+}
+
+fn read_code(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    s.seats[i].files.code.reading = true
+    let (host, path) = (s.seats[i].files.code.host.clone(), s.seats[i].files.code.path.clone())
+    let ask = wire.ReadFile { path: .Some(path.clone()) }
+    let chat = chat_here(s, at, host)
+    if chat != "" { ask.session = .Some(chat) }
+    let _ = s.app.ask(host, .Files, at.tag("code ${path}"), ask.write())
+}
+
+/// The file's here, or can't be had.
+fn code_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
+    let i = s.seat(at)
+    if s.seats[i].files.code.path != path || !s.seats[i].files.code.reading { return }
+    s.seats[i].files.code.reading = false
+    if r.op == "lost" { s.seats[i].files.code.lost = true; s.seats[i].files.code.why = r.error.clone(); return }
+    let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File { error: r.error.clone() } }
+    if f.error != "" { if !s.passed_over(at) { s.seats[i].files.code.why = f.error.clone() }; return }
+    s.windows[s.window(at)].going = .None
+    let bytes = std.bytes.of_str(f.data)
+    let raw: Vec<u8> = try { std.enc.base64_decode_vec(bytes.view_of(), .Standard)? } catch { _ => [] }
+    if f.truncated || !client.is_text(raw.view_of()) { s.seats[i].files.code.why = words.file_view.not_text(); return }
+    s.seats[i].files.code.why = ""
+    s.seats[i].files.code.data = f.data.clone()
+    take_text(mut s, i, std.text.from_utf8_lossy(raw.view_of()))
+}
+
+fn take_text(mut s: views.Model, i: u64, raw: str) {
+    let t = client.code_text(raw)
+    let lines: Vec<kit.lines.Line> = []
+    for n in 0..t.lines.len() { lines.push(kit.lines.Line { new: n + 1, from: t.lines[n].0, to: t.lines[n].1 }) }
+    let path = s.seats[i].files.code.path.clone()
+    let name = name_of(path)
+    let end = client.lang_of(path)
+    let made = kit.lines.Lines.of(t.text.clone(), move lines, [if end != "" { end } else { name }], false, code_size(s))
+    made.plain = true
+    made.lead = 1.45
+    made.wrap = s.app.prefs.flag_or(.CodeWrap, !s.look.touch)
+    s.seats[i].files.code.python = if client.is_python(path) { .Some(client.Python.read(t)) } else { .None }
+    s.seats[i].files.code.lines = move made
+    s.seats[i].files.code.text = move t
+    if s.seats[i].files.code.finding { search(mut s, i, false) }
+    let line = s.seats[i].files.code.line
+    code_go(mut s, i, line)
+}
+
+fn code_size(s: views.Model) -> f32 { kit.TEXT * s.look.code * s.app.prefs.code_zoom().to_f32() }
+
+/// Marks a line (from 1; 0 none), and goes to it once there's room to.
+fn code_go(mut s: views.Model, i: u64, line: u64) {
+    s.seats[i].files.code.line = line
+    let n = s.seats[i].files.code.lines.lines.len()
+    s.seats[i].files.code.lines.marked = if line > 0 && line <= n { .Some(line - 1) } else { .None }
+    s.seats[i].files.code.lines.shade = .None
+    s.seats[i].files.code.crumbs = []
+    s.seats[i].files.code.class = .None
+    if s.seats[i].files.code.python is .Some(p) {
+        if line > 0 {
+            let (crumbs, class) = p.context(line)
+            if class is .Some(c) { if !c.related { s.seats[i].files.code.lines.shade = .Some((c.start - 1, c.end - 1)) } }
+            s.seats[i].files.code.crumbs = move crumbs
+            s.seats[i].files.code.class = move class
+        }
+    }
+    s.seats[i].files.code.go = if line > 0 { .Some(line - 1) } else { .None }
+    s.seats[i].files.code.lines.rev += 1
+}
+
+// ---- find
+
+/// Looks for what's typed, from what's at the top of the view.
+fn search(mut s: views.Model, i: u64, show: bool) {
+    let c = s.seats[i].files.code.lines.top()
+    let near = if s.seats[i].files.code.w > 0.0 { c } else { s.seats[i].files.code.line }
+    let query = s.seats[i].files.code.box.text.clone()
+    s.seats[i].files.code.find = client.CodeFind.search(s.seats[i].files.code.text, query, near)
+    found_now(mut s, i, show)
+}
+
+fn found_now(mut s: views.Model, i: u64, show: bool) {
+    let hits: Vec<kit.lines.Hit> = []
+    for h in s.seats[i].files.code.find.hits { hits.push(kit.lines.Hit { line: h.0, from: h.1, to: h.2 }) }
+    s.seats[i].files.code.lines.hits = move hits
+    s.seats[i].files.code.lines.found = s.seats[i].files.code.find.hit
+    s.seats[i].files.code.lines.rev += 1
+    if show { let l = s.look.clone(); s.seats[i].files.code.lines.show_hit(l) }
+}
+
+fn step_find(mut s: views.Model, i: u64, on: bool) {
+    if s.seats[i].files.code.find.hits.len() == 0 { search(mut s, i, true); return }
+    s.seats[i].files.code.find.step(on)
+    s.seats[i].files.code.lines.found = s.seats[i].files.code.find.hit
+    let l = s.look.clone()
+    s.seats[i].files.code.lines.show_hit(l)
+    s.seats[i].files.code.lines.rev += 1
+}
+
+fn open_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if s.seats[i].files.code.lines.lines.len() == 0 { return }
+    s.seats[i].files.code.finding = true
+    // (one line selected is what's looked for)
+    let picked = s.seats[i].files.code.lines.copied()
+    if picked != "" && !picked.contains("\n") { s.seats[i].files.code.box.set(picked) }
+    s.seats[i].files.code.box.select_all()
+    code_fits(mut s, at)
+    search(mut s, i, true)
+    s.focus(at.window, find_place(at))
+}
+
+fn find_place(at: views.At) -> ui.Id { views.place(at, .Files).child("code").child("find").child("box").child("words") }
+fn lines_place(at: views.At) -> ui.Id { views.place(at, .Files).child("code").child("well").child("lines") }
+
+fn shut_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    s.seats[i].files.code.finding = false
+    s.seats[i].files.code.find = client.CodeFind {}
+    found_now(mut s, i, false)
+    s.focus(at.window, lines_place(at))
+}
+
+fn code_did(mut s: views.Model, at: views.At, move d: CodeDo, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    match move d {
+        .Rest => {}
+        .Lines(a) => {
+            // (pressing in the text with finding open shuts it: what's under the pointer stays where it was)
+            if a is .Down { x, y, clicks, shift } {
+                if s.seats[i].files.code.finding && !(s.look.touch) {
+                    s.seats[i].files.code.finding = false
+                    s.seats[i].files.code.find = client.CodeFind {}
+                    found_now(mut s, i, false)
+                    s.seats[i].files.code.lines.on(.Wheel { dx: 0.0, dy: -FIND_BAR }, l)
+                }
+                s.seats[i].files.code.lines.on(.Down { x, y, clicks, shift }, l)
+            } else { s.seats[i].files.code.lines.on(a, l) }
+            if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), code_msg(at, .Rest)) }
+        }
+        .Box(e) => {
+            s.seats[i].files.code.clock = std.num.max<u64>(s.seats[i].files.code.clock, e.time_ns)
+            let back = e.mods.shift
+            match s.seats[i].files.code.box.apply(l, move e) {
+                .Changed => search(mut s, i, true)
+                .Send => step_find(mut s, i, !back)
+                .Escape => shut_find(mut s, at)
+                .Copy { text, cut } => { s.app.call(.Files, at.tag("copied"), .Copy, text); if cut { search(mut s, i, true) } }
+                .Paste => s.app.call(.Files, at.tag("paste"), .Paste, "")
+                _ => {}
+            }
+            code_blink(mut s, at, mut cmds)
+        }
+        .Blink(ns) => {
+            s.seats[i].files.code.clock = std.num.max<u64>(s.seats[i].files.code.clock, ns)
+            s.seats[i].files.code.box.tick(l, ns)
+            code_blink(mut s, at, mut cmds)
+        }
+        .Step(on) => step_find(mut s, i, on)
+        .Find => open_find(mut s, at)
+        .Shut => shut_find(mut s, at)
+        .Wrap => {
+            let on = !s.app.prefs.flag_or(.CodeWrap, !s.look.touch)
+            s.app.prefs.set_flag(.CodeWrap, on)
+            s.app.keep_prefs()
+        }
+        .Show => { let path = s.seats[i].files.code.path.clone(); show_in_files(mut s, at, path, false) }
+        .Editor => edit_file(mut s, at, s.seats[i].files.code.path.clone(), s.seats[i].files.code.line)
+        .Download => s.app.call(.Files, at.tag("save"), .Save, "{\"name\":${client.quoted(name_of(s.seats[i].files.code.path))},\"data\":${client.quoted(s.seats[i].files.code.data)}}")
+        .Class => s.seats[i].files.code.class_shut = !s.seats[i].files.code.class_shut
+        .Go(line) => code_go(mut s, i, line)
+    }
+    let _ = code_fits(mut s, at)
+}
+
+fn code_blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].files.code.finding && s.seats[i].files.code.box.next() is .Some(d) { cmds.after(d, code_msg(at, .Blink(s.seats[i].files.code.clock + d.ns.to_u64()))) }
+}
+
+/// The person's own editor (Settings' command, with {path} and {line}), at the line; without one, the shell finds one, else what opens such files.
+fn edit_file(mut s: views.Model, at: views.At, path: str, line: u64) {
+    let how = s.app.prefs.word(.Editor)
+    let argv = "["
+    for a in how.split(" ") {
+        if a == "" { continue }
+        if argv.len > 1 { argv.push(",") }
+        argv.push(client.quoted(a.replace("{path}", path).replace("{line}", "${std.num.max<u64>(line, 1)}")))
+    }
+    s.app.call(.Files, at.tag("open"), .Run, "{\"argv\":${argv}],\"file\":${client.quoted(path)},\"line\":$line}")
+}
+
+/// Keys of the page's: true if it took one.
+fn code_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
+    let i = s.seat(at)
+    if s.seats[i].files.code.lines.lines.len() == 0 { return false }
+    match p {
+        .Find => open_find(mut s, at)
+        .Bigger => code_zoom(mut s, s.app.prefs.code_zoom() + 0.1)
+        .Smaller => code_zoom(mut s, s.app.prefs.code_zoom() - 0.1)
+        .Normal => code_zoom(mut s, 1.0)
+        .Copy => { let t = s.seats[i].files.code.lines.copied(); if t == "" { return false }; s.app.call(.Files, at.tag("copied"), .Copy, t) }
+        .All => s.seats[i].files.code.lines.select_all()
+        .Escape => { if s.seats[i].files.code.finding { shut_find(mut s, at) } else if !s.seats[i].files.code.lines.let_go() { return false } }
+        _ => return false
+    }
+    code_fits(mut s, at)
+    s.touch(.Files)
+    true
+}
+
+/// Every code page's text, a step bigger or smaller; it's kept.
+fn code_zoom(mut s: views.Model, to: f64) {
+    s.app.prefs.set_code_zoom(to)
+    s.app.keep_prefs()
+}
+
+// ---- laid
+
+/// How tall what's over the code is: where the line is, its class.
+struct Head { crumbs: f32 = 0.0, class: f32 = 0.0, doc: Vec<str> = [], rows: Vec<(u64, u64)> = [], note: Vec<str> = [] }
+
+fn head_line(l: look.Look) -> f32 { l.line(kit.SMALL) + 4.0 }
+fn chip_line(l: look.Look) -> f32 { l.line(kit.SMALL) + 6.0 }
+fn chip_size(l: look.Look) -> f32 { kit.SMALL * l.code * 1.1 }
+fn chip_wide(l: look.Look, name: str) -> f32 { std.f32.ceil(l.wide(name, chip_size(l), look.MONO)) + 12.0 }
+
+fn head_of(s: views.Model, at: views.At, w: f32) -> Head {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    let h = Head {}
+    let room = std.num.max<f32>(w - 20.0, 40.0)
+    let note = note_of_file(s, at)
+    if note != "" { h.note = kit.wrap(l, note, kit.SMALL, room) }
+    if c.crumbs.len() > 0 { h.crumbs = head_line(l) }
+    if c.class is .Some(k) {
+        h.class = head_line(l)
+        if !c.class_shut {
+            if k.doc != "" { h.doc = kit.wrap(l, k.doc, kit.SMALL, room) }
+            let all = members_of(k)
+            let (first, x): (u64, f32) = (0, 0.0)
+            for n in 0..all.len() {
+                let wide = chip_wide(l, all[n].name)
+                if n > first && x + wide > room { h.rows.push((first, n)); first = n; x = 0.0 }
+                x += wide + 2.0
+            }
+            if first < all.len() { h.rows.push((first, all.len())) }
+        }
+    }
+    h
+}
+
+/// The class itself, then what's in it.
+fn members_of(k: client.CodeClass) -> Vec<client.CodeCrumb> {
+    let out: Vec<client.CodeCrumb> = [client.CodeCrumb { kind: "class", name: k.name.clone(), line: std.num.max<u64>(k.start, 1) }]
+    for m in k.members { out.push(m.clone()) }
+    out
+}
+
+fn note_of_file(s: views.Model, at: views.At) -> str {
+    let c = s.seats[s.seat(at)].files.code
+    let own = s.app.hosts.len() == 0 || c.host == s.app.hosts[0].key
+    if own { return "" }
+    if s.app.host_at(c.host) is .Some(h) { words.file_view.on_host(s.app.hosts[h].name.clone()) } else { "" }
+}
+
+fn Head.tall(h: Head, l: look.Look) -> f32 {
+    let t: f32 = 0.0
+    if h.note.len() > 0 { t += h.note.len().to_f32() * l.line(kit.SMALL) + 6.0 }
+    if h.crumbs + h.class > 0.0 { t += 10.0 + h.crumbs + h.class + h.doc.len().to_f32() * l.line(kit.SMALL) + h.rows.len().to_f32() * (chip_line(l) + 2.0) }
+    std.f32.ceil(t)
+}
+
+/// The lines and the box for their room. True when what's drawn is no longer right.
+fn code_fits(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let (w, h) = (s.seats[i].files.code.w, s.seats[i].files.code.h)
+    if w <= 0.0 || s.seats[i].files.code.lines.lines.len() == 0 { return false }
+    let finding = s.seats[i].files.code.finding
+    if finding {
+        let want = kit.edit.Shape { width: std.num.max<f32>(w - find_used(l), 40.0), size: kit.TEXT, pad_x: 8.0, pad_y: std.f32.round((28.0 - l.line(kit.TEXT)) / 2.0), least: 28.0, most: 28.0, ground: .Some(code_faint(l, 0.08)) }
+        if s.seats[i].files.code.box.shape != want {
+            s.seats[i].files.code.box.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+            s.seats[i].files.code.box.shape = want
+        }
+        s.seats[i].files.code.box.fit(l)
+    }
+    let over = CODE_BAR + head_of(s, at, w).tall(l) + if finding { FIND_BAR } else { 0.0 }
+    s.seats[i].files.code.lines.size = code_size(s)
+    s.seats[i].files.code.lines.wrap = s.app.prefs.flag_or(.CodeWrap, !s.look.touch)
+    let again = s.seats[i].files.code.lines.fit(w, std.num.max<f32>(h - over - 6.0, 20.0), l)
+    if s.seats[i].files.code.go is .Some(n) { s.seats[i].files.code.go = .None; s.seats[i].files.code.lines.go(n); return true }
+    again
+}
+
+fn find_used(l: look.Look) -> f32 { 16.0 + 4.0 * 4.0 + 28.0 * 3.0 + std.f32.ceil(std.num.max<f32>(l.wide("5,000 of 5,000+", kit.SMALL), 72.0)) }
+
+/// Its page was laid out: true when it's to be drawn again.
+fn code_after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    let again = s.seats[i].files.code.of == ""
+    code_shown(mut s, at, page)
+    if w.rect_of(views.place(at, .Files).child("code")) is .Some(r) { if r.w != s.seats[i].files.code.w || r.h != s.seats[i].files.code.h { s.seats[i].files.code.w = r.w; s.seats[i].files.code.h = r.h; again = true } }
+    let l = s.look.clone()
+    let rev = s.seats[i].files.code.lines.rev
+    if s.seats[i].files.code.lines.tick(t_ns, l) { again = true }
+    if code_fits(mut s, at) { again = true }
+    if w.eph.focus == lines_place(at) && !w.eph.pointer_focus { w.eph.pointer_focus = true; w.invalidate() }
+    if s.seats[i].files.code.lines.busy() { w.invalidate() }
+    if again || rev != s.seats[i].files.code.lines.rev { s.touch(.Files); return true }
+    false
+}
+
+// ---- drawn
+
+fn draw_code(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    v.col("code", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { bg: .Some(code_ground(l)), clip_children: true }) }) { mut v =>
+        code_bar(s, at, room.w, mut v)
+        if c.lines.lines.len() == 0 {
+            if c.why != "" || c.path == "" { v.col("said", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+                let said = kit.wrap(l, if c.path == "" { words.code_view.empty() } else { c.why.clone() }, kit.TEXT, std.num.max<f32>(room.w - 48.0, 40.0))
+                for n in 0..said.len() { exact(l, mut v, "line ${n}", said[n], kit.TEXT, code_faint(l, 0.55)) }
+            } }
+            return
+        }
+        code_head(s, at, room.w, mut v)
+        if c.finding { find_bar(s, at, room.w, mut v) }
+        v.col("well", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v => c.lines.draw(mut v, "lines", l, code_ground(l), |a| code_msg(at, .Lines(a))) }
+    }
+}
+
+/// The folder it's in, and the buttons.
+fn code_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    let own = own_file(s, c.host)
+    v.row("bar", ui.Box { h: .Fixed(CODE_BAR - 1.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { bg: .Some(l.c.window_bg_color) }) }) { mut v =>
+        let used = 20.0 + 30.0 * 4.0
+        let folder = client.pretty_path(client.parent_path(c.path), home_of(s, c.host))
+        v.row("folder", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if c.path != "" { exact(l, mut v, "words", start_cut(l, folder, kit.SMALL, std.num.max<f32>(w - used - 6.0, 20.0)), kit.SMALL, look.mix(l.c.window_bg_color, l.c.window_fg_color, 0.55)) } }
+        bar_button(s, at, mut v, "find", .SystemSearch, words.code_view.find_tip(), c.finding, .Find)
+        bar_button(s, at, mut v, "wrap", .Wrap, words.code_view.wrap(), s.app.prefs.flag_or(.CodeWrap, !s.look.touch), .Wrap)
+        bar_button(s, at, mut v, "files", .Folder, words.code_view.show_in_files(), false, .Show)
+        if own { bar_button(s, at, mut v, "editor", .DocumentEdit, words.code_view.open_in_editor(), false, .Editor) }
+        else { bar_button(s, at, mut v, "download", .GoBottom, words.file_view.download(), false, .Download) }
+    }
+    v.rect("under", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(look.mix(l.c.window_bg_color, l.c.borders, l.c.borders.a)) }) })
+}
+
+fn bar_button(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, tip: str, on: bool, move d: CodeDo) { kit.button(s.look, s.kit, mut v, key, kit.Button { icon, kind: .Flat, small: true, on, tip: tip.clone() }, code_msg(at, move d)) }
+
+fn home_of(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" } }
+
+/// Cut at its start, so its end stays.
+fn start_cut(l: look.Look, words: str, size: f32, w: f32) -> str {
+    if l.wide(words, size) <= w { return words.clone() }
+    let from: u64 = 0
+    while from < words.len && l.wide("…${words[from..words.len]}", size) > w { from = kit.text.after(words, from) }
+    "…${words[from..words.len]}"
+}
+
+/// Where the line is, and its class with what's in it.
+fn code_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    let h = head_of(s, at, w)
+    let tall = h.tall(l)
+    if tall == 0.0 { return }
+    let (line, small, dim) = (l.line(kit.SMALL), kit.SMALL, code_faint(l, 0.55))
+    let hover = v.style(ui.Style { radius: 4.0, hover_bg: .Some(code_faint(l, 0.08)) })
+    let held = v.style(ui.Style { radius: 5.0, bg: .Some(code_faint(l, 0.12)) })
+    let chip = v.style(ui.Style { radius: 5.0, hover_bg: .Some(code_faint(l, 0.08)) })
+    v.col("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+        for n in 0..h.note.len() { v.row("note ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", h.note[n], small, l.c.warning_color) } }
+        if h.crumbs > 0.0 {
+            v.row("where", ui.Box { h: .Fixed(h.crumbs), align: .Center, gap: 4.0, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+                let name = name_of(c.path)
+                let end = client.lang_of(name)
+                let stem = if end != "" { name[0..name.len - end.len - 1].clone() } else { name }
+                exact(l, mut v, "stem", stem, small, kit.ink(l))
+                for n in 0..c.crumbs.len() {
+                    exact(l, mut v, "sep ${n}", "›", small, dim)
+                    v.row("crumb ${n}", ui.Box { w: .Hug, h: .Fixed(line), align: .Center, style: hover, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", "${c.crumbs[n].kind} ${c.crumbs[n].name}", small, l.c.link(l.dark)) }
+                    v.on_click(code_msg(at, .Go(c.crumbs[n].line)))
+                }
+            }
+        }
+        let .Some(k) = c.class else { return }
+        v.row("class", ui.Box { h: .Fixed(h.class), gap: 6.0, align: .Center, style: hover, pad: ui.Insets.xy(2.0, 0.0) }) { mut v =>
+            kit.icon(l, mut v, "caret", if c.class_shut { .PanEnd } else { .PanDown }, 12.0, dim)
+            exact(l, mut v, "what", "${if k.related { words.code_view.related_class() } else { words.code_view.class_label() }}:", small, kit.ink(l))
+            for d in 0..k.decorators.len() { exact(l, mut v, "deco ${d}", "@${k.decorators[d]}", chip_size(l), kit.ink(l), look.MONO) }
+            v.row("name", ui.Box { w: .Hug, align: .Center }) { mut v =>
+                exact(l, mut v, "name", k.name, chip_size(l), kit.ink(l), look.MONO_BOLD)
+                if k.bases.len() > 0 { exact(l, mut v, "bases", "(${std.text.join(k.bases, ", ")})", chip_size(l), kit.ink(l), look.MONO) }
+            }
+            exact(l, mut v, "lines", words.code_view.lines("${k.start}", "${k.end}"), small, dim)
+        }
+        v.on_click(code_msg(at, .Class))
+        for n in 0..h.doc.len() { v.row("doc ${n}", ui.Box { h: .Fixed(line), align: .Center, pad: ui.Insets.xy(2.0, 0.0) }) { mut v => exact(l, mut v, "words", h.doc[n], small, dim) } }
+        let all = members_of(k)
+        for r in 0..h.rows.len() {
+            v.row("chips ${r}", ui.Box { h: .Fixed(chip_line(l) + 2.0), gap: 2.0 }) { mut v =>
+                for n in h.rows[r].0..h.rows[r].1 {
+                    let m = all[n]
+                    let now = m.line == c.line || m.kind == "def" && c.crumbs.any(|b| b.line == m.line)
+                    v.row("chip ${n}", ui.Box { w: .Fixed(chip_wide(l, m.name)), h: .Fixed(chip_line(l)), align: .Center, justify: .Center, style: if now { held } else { chip } }) { mut v => exact(l, mut v, "words", m.name, chip_size(l), kit.ink(l), look.MONO) }
+                    v.on_click(code_msg(at, .Go(m.line)))
+                    kit.tip(l, s.kit, mut v, words.code_view.member_tip(m.kind, m.name, "${m.line}"))
+                }
+            }
+        }
+    }
+}
+
+/// Words in a box as wide as they are, their middle on its line's.
+fn exact(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
+    v.row(key, ui.Box { w: .Fixed(std.f32.ceil(l.wide(words, size, face))), h: .Fixed(l.line(size)), align: .Center }) { mut v => kit.text(l, mut v, "words", words, size, color, face) }
+}
+
+fn find_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].files.code
+    let ground = v.style(ui.Style { radius: l.control(), bg: .Some(code_faint(l, 0.08)) })
+    v.row("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_BAR), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(c.box.shape.width), h: .Fixed(28.0), style: ground }) { mut v => c.box.draw(mut v, l, "words", words.code_view.find(), { move ev => code_msg(at, .Box(move ev)) }) }
+        v.row("count", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => exact(l, mut v, "words", c.find.label(), kit.SMALL, code_faint(l, 0.55)) }
+        bar_button(s, at, mut v, "back", .GoUp, words.find.previous(), false, .Step(false))
+        bar_button(s, at, mut v, "on", .GoDown, words.find.next(), false, .Step(true))
+        bar_button(s, at, mut v, "shut", .WindowClose, words.common.close(), false, .Shut)
+    }
+}

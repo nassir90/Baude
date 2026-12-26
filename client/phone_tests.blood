@@ -1,0 +1,109 @@
+/// The phone itself (phone.blood), as its shell tells of it.
+namespace client_phone_tests
+
+const SEEN: str = "{\"key\":\"ssh:sam@attic\",\"address\":\"attic\",\"kind\":\"ssh-ed25519\",\"fingerprint\":\"SHA256:one\"}"
+
+fn many(n: u64) -> str { let o = ""; for _ in 0..n { o.push("é") }; o }
+
+test "it's a phone once its shell says so, called as Android calls it till it's given a name" {
+    let a = client.App.new(1, false)
+    assert !a.phone.here
+    a.shell_says("phone", "{\"name\":\"\",\"device\":\"Lantern 7\",\"key\":\"\",\"unread\":\"locked\",\"unmade\":\"\"}")
+    assert a.phone.here && a.phone.name == "Lantern 7" && a.phone.error == words.phone_keys.unreadable("locked")
+    a.shell_says("phone", "{\"name\":\"Hall\",\"device\":\"Lantern 7\",\"key\":\"kind blob baude@x\"}")
+    assert a.phone.name == "Hall" && a.phone.line == "kind blob baude@x" && a.phone.error == ""
+}
+
+test "a name is one line of 64 letters at most" {
+    assert client.phone_name("  The \n hall\tphone ") == "The hall phone"
+    assert client.phone_name("   ") == ""
+    assert client.phone_name(many(70)) == many(64)
+}
+
+test "a key is asked about once, till its host is added again; another key of that host is another question" {
+    let a = client.App.new(1, false)
+    a.shell_says("host_key", SEEN)
+    a.shell_says("host_key", SEEN)
+    assert a.phone.seen.len() == 1
+    let k = a.phone.asks() ?? client.SeenKey { key: "", address: "", kind: "", fingerprint: "" }
+    a.phone.pass(k)
+    a.shell_says("host_key", SEEN)
+    assert a.phone.asks() is .None
+    a.shell_says("host_key", SEEN.replace("one", "two"))
+    assert a.phone.asks() is .Some(_)
+    a.phone.pass(a.phone.asks() ?? k)
+    let _ = a.add_host("sam@attic")
+    a.shell_says("host_key", SEEN)
+    assert a.phone.asks() is .Some(_)
+}
+
+test "a key's kind is said as ssh says it" {
+    for (kind, said) in [("ssh-ed25519", "ED25519"), ("ecdsa-sha2-nistp256", "ECDSA"), ("rsa-sha2-512", "RSA"), ("ssh-rsa", "RSA"), ("sk-ssh-ed25519@openssh.com", "ED25519-SK"), ("sk-ecdsa-sha2-nistp256@openssh.com", "ECDSA-SK"), ("odd", "ODD")] { assert client.key_kind(kind) == said }
+}
+
+test "a phone that runs chats is a host of its own from when it's signed in, told the models the others serve that take tools; the server's list doesn't drop it, and nothing's kept of it" {
+    let a = client.App.new(1, true)
+    a.tick(1000)
+    a.shell_says("phone", "{\"name\":\"Hall\",\"runs\":true,\"trash\":[{\"id\":\"t1\",\"name\":\"Old clock\"}]}")
+    a.tick(1100)
+    assert a.host_at(client.PHONE) is .None
+    assert a.phone.trash.len() == 1 && a.phone.trash[0].name == "Old clock"
+    a.signed_in("sam")
+    a.tick(1200)
+    a.line("hosts", "{\"op\":\"server_hosts\",\"hosts\":[{\"id\":\"h2\",\"name\":\"attic\",\"online\":true,\"seen\":1}]}")
+    assert a.host_at(client.PHONE) is .Some(_)
+    a.opened("phone")
+    a.line("phone", "{\"op\":\"hello\",\"server\":{\"id\":\"p1\",\"name\":\"Hall\"}}")
+    // (one given by where it is goes by its id once it's said it: not this one)
+    assert a.hosts.any(|h| h.key == client.PHONE && h.id == "p1") && a.host_at("p1") is .None
+    a.opened("h2")
+    a.line("h2", "{\"op\":\"hello\",\"server\":{\"id\":\"h2\",\"name\":\"attic\",\"providers\":[{\"id\":\"ollama\",\"name\":\"Ollama\",\"http\":true,\"models\":[{\"id\":\"quill:7b\",\"displayName\":\"Quill\",\"window\":4096},{\"id\":\"mute\",\"tools\":false}]}]}}")
+    a.out.clear()
+    a.tick(1300)
+    let said = ""
+    for o in a.out { if o.kind is .Phone { said = o.data.clone() } }
+    assert said.contains("\"do\":\"reach\"") && said.contains("\"id\":\"h2\"") && said.contains("quill:7b") && said.contains("4096") && !said.contains("mute") && !said.contains("\"id\":\"p1\"")
+    a.out.clear()
+    a.listings += 1
+    a.tick(1400)
+    assert !a.out.any(|o| o.kind is .Phone)
+    assert !a.hosts_kept().contains("\"key\":\"phone\"")
+}
+
+test "a phone's own hosts are reached with no server: kept as somebody signs out, tried again once their key's trusted, its key forgotten with them" {
+    let a = client.App.new(1, true)
+    a.tick(1000)
+    a.shell_says("phone", "{\"name\":\"Hall\",\"runs\":true}")
+    a.signed_out("")
+    a.tick(1100)
+    assert !a.goes_apart() && a.hosts.len() == 0
+    a.go_apart()
+    a.tick(1200)
+    assert a.goes_apart() && a.host_at(client.PHONE) is .Some(_)
+    assert a.add_host("sam@attic") == .Some("ssh:sam@attic")
+    a.closed("ssh:sam@attic", "the host's key isn't trusted yet")
+    a.shell_says("host_key", SEEN)
+    let .Some(k) = a.phone.asks() else { assert false; return }
+    a.out.clear()
+    a.trusts(k)
+    assert a.phone.asks() is .None && a.out.any(|o| o.kind is .Phone && o.data == "{\"do\":\"trust\",\"key\":\"ssh:sam@attic\",\"kind\":\"ssh-ed25519\",\"fingerprint\":\"SHA256:one\"}")
+    a.tick(1600)
+    assert a.out.any(|o| o.kind is .Open && o.host == "ssh:sam@attic")
+    a.opened("ssh:sam@attic")
+    a.line("ssh:sam@attic", "{\"op\":\"hello\",\"server\":{\"id\":\"h7\",\"name\":\"attic\"}}")
+    assert a.host_at("h7") is .Some(_)
+    a.signed_in("sam")
+    assert !a.goes_apart()
+    a.line("hosts", "{\"op\":\"server_hosts\",\"hosts\":[{\"id\":\"h2\",\"name\":\"cellar\",\"online\":true,\"seen\":1}]}")
+    assert a.host_at("h2") is .Some(_) && a.host_at("h7") is .Some(_)
+    a.signed_out("")
+    a.tick(1700)
+    assert a.goes_apart() && a.host_at("h2") is .None && a.host_at("ssh:sam@attic") is .Some(_)
+    a.out.clear()
+    a.remove_host("ssh:sam@attic")
+    assert a.out.any(|o| o.kind is .Phone && o.data == "{\"do\":\"forget\",\"key\":\"ssh:sam@attic\"}")
+    // (a sign-in that failed says why on its page)
+    a.serverless = false
+    a.signed_out("wrong")
+    assert !a.goes_apart()
+}

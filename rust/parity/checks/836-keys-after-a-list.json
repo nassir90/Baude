@@ -1,7 +1,0 @@
-{
- "id": "836-keys-after-a-list",
- "rows": [],
- "feature": "The keys aren't lost with a list that closes (BaudeInternal#836)",
- "check": "Given a chat open and the sidebar's hosts or groups list open over it, when Escape is pressed and something is typed, then it's in the chat's box, with nothing clicked in between; and when Ctrl+, (⌘, on a Mac) is pressed instead, then Settings opens.",
- "gpui": "cargo test -p frontend-gpui --lib -- prefs_kit::"
-}

@@ -1,0 +1,283 @@
+/// A glTF 2.0 binary, as far as a scene draws it: its meshes' triangles with place, normal, uv, colour and a vec4 _CUSTOM at each corner; the
+/// core PBR material, KHR_materials_emissive_strength, KHR_materials_unlit and the extras a hook reads; EXT_mesh_gpu_instancing; its nodes
+/// as a tree. What's at each corner isn't read here: a command says where in the file it is.
+namespace scene
+
+/// Triangles as they're drawn, and the box round them.
+@derive(Copy)
+struct Shape {
+    count: u32
+    /// Its order's buffer (0 for none), how many bytes each is in that, and where it starts.
+    order: u32
+    wide: u32
+    from: u32
+    lo: math.Vec3
+    hi: math.Vec3
+    /// Its places', normals', uvs', colours' and custom numbers' buffers, and where they start; how they're kept: how many, what kind, 1 as 0 to 1, step.
+    corners: [(u32, u32); 5]
+    kept: [[u32; 4]; 5]
+}
+fn Shape.middle(s: Shape) -> math.Vec3 { s.lo.add(s.hi).scale(0.5) }
+
+/// A picture a material's drawn with: which of the model's, and how.
+@derive(Copy)
+struct Skin { image: u64, repeats: bool, scale: f32 = 1.0 }
+
+struct Surface {
+    base: [f32; 4] = [0.8, 0.8, 0.8, 1.0]
+    metallic: f32 = 0.0
+    rough: f32 = 0.8
+    normal_scale: f32 = 1.0
+    bumpy: bool = false
+    glow: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    blend: bool = false
+    /// What's thinner than this isn't there; below 0, all is.
+    cutoff: f32 = -1.0
+    both: bool = false
+    unlit: bool = false
+    hook: str = ""
+    params: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    shades: bool = true
+    added: bool = false
+    deep: bool = true
+    order: i64 = 0
+    fog: bool = true
+    /// Its pictures' numbers.
+    colour_tex: u32 = 0
+    rough_tex: u32 = 0
+    normal_tex: u32 = 0
+    glow_tex: u32 = 0
+}
+
+struct Node { name: str, at: math.Mat4, mesh: Option<u64>, under: Vec<u64>, copies: u32 = 0, many: u32 = 0 }
+
+struct Model {
+    file: str
+    surfaces: Vec<Surface> = []
+    /// Each mesh's shapes, and which surface each has.
+    meshes: Vec<Vec<(Shape, Option<u64>)>> = []
+    nodes: Vec<Node> = []
+    roots: Vec<u64> = []
+}
+
+/// Where some of a model's numbers are.
+@derive(Copy)
+struct Run { view: Option<u64>, from: u64, kind: u32, count: u64, wide: u32, whole: bool, lo: Option<math.Vec3> = .None, hi: Option<math.Vec3> = .None }
+@derive(Copy)
+struct Stretch { from: u64, len: u64, step: u64 }
+
+fn size_of(kind: u32) -> u64 { match kind { 5120 | 5121 => 1, 5122 | 5123 => 2, _ => 4 } }
+
+fn Model.node_named(m: Model, name: str) -> Option<u64> { m.nodes.find_index(|n| n.name == name) }
+
+priv fn list_of(j: std.json.Value, key: str) -> u64 { if j.get_view(key) is .Some(x) { if x.is_array() { x.len() } else { 0 } } else { 0 } }
+priv fn one_of(j: std.json.Value, key: str, i: u64) -> std.json.Value { if j.get_view(key) is .Some(x) { if x.at_view(i) is .Some(y) { return y.to_owned() } }; .Null }
+priv fn index(j: std.json.Value, key: str) -> Option<u64> { if j.get_view(key) is .Some(x) { x.as_u64() } else { .None } }
+priv fn flag(j: std.json.Value, key: str, or: bool) -> bool {
+    let .Some(x) = j.get_view(key) else { return or }
+    match x { .Bool { value } => value, .Null => false, .Number { .. } => (x.as_f64() ?? 0.0) != 0.0, .Str { .. } => (x.as_str() ?? "") != "", _ => x.len() > 0 }
+}
+
+fn vec3s(b: [u8], at: u64) -> math.Vec3 { math.Vec3.new(real(b, at), real(b, at + 4), real(b, at + 8)) }
+fn real(b: [u8], at: u64) -> f32 { if at + 4 <= b.len() { std.f32.from_bits(std.bytes.load_u32_le(b, at)) } else { 0.0 } }
+
+/// One of a run's numbers.
+priv fn number_at(b: [u8], r: Run, v: Stretch, i: u64, k: u64) -> f32 {
+    let size = size_of(r.kind)
+    let step = if v.step > 0 { v.step } else { size * r.wide.to_u64() }
+    let at = v.from + r.from + i * step + k * size
+    if at + size > b.len() { return 0.0 }
+    match r.kind {
+        5126 => real(b, at)
+        5125 => std.bytes.load_u32_le(b, at).to_f32()
+        5123 => { let n = (b[at].to_u32() | (b[at + 1].to_u32() << 8)).to_f32(); if r.whole { n / 65535.0 } else { n } }
+        5121 => { let n = b[at].to_f32(); if r.whole { n / 255.0 } else { n } }
+        5122 => { let n = b[at].to_i32() | (b[at + 1].to_i32() << 8); let s = (if n >= 32768 { n - 65536 } else { n }).to_f32(); if r.whole { std.num.max<f32>(s / 32767.0, -1.0) } else { s } }
+        _ => { let n = b[at].to_i32(); let s = (if n >= 128 { n - 256 } else { n }).to_f32(); if r.whole { std.num.max<f32>(s / 127.0, -1.0) } else { s } }
+    }
+}
+
+/// `b`, the package's file `name`, read; what it's drawn from is told to the list, each with the next of `ids`. A picture of its own file
+/// beside it is named in `beside`, for the package to give.
+fn Model.read(name: str, b: [u8], mut l: List, mut ids: u32, mut beside: Vec<str>) -> Option<Model> {
+    if b.len() < 20 || std.bytes.load_u32_le(b, 0) != 0x46546c67 { return .None }
+    let long = std.bytes.load_u32_le(b, 12).to_u64()
+    if 20 + long > b.len() { return .None }
+    let j = try { std.json.Value.parse_bytes(b[20..20 + long])? } catch { _ => return .None }
+    // (its numbers are in the second part, after that part's own eight bytes)
+    let bin = 20 + long + 8
+    let views: Vec<Stretch> = []
+    for i in 0..list_of(j, "bufferViews") { let v = one_of(j, "bufferViews", i); views.push(Stretch { from: bin + count(v, "byteOffset", 0), len: count(v, "byteLength", 0), step: count(v, "byteStride", 0) }) }
+    for v in views { if v.from + v.len > b.len() { return .None } }
+    let runs: Vec<Run> = []
+    for i in 0..list_of(j, "accessors") {
+        let a = one_of(j, "accessors", i)
+        let wide: u32 = match text(a, "type") { "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, "MAT4" => 16, _ => 1 }
+        runs.push(Run { view: index(a, "bufferView"), from: count(a, "byteOffset", 0), kind: count(a, "componentType", 5126).to_u32(), count: count(a, "count", 0), wide, whole: flag(a, "normalized", false), lo: vec3(a, "min"), hi: vec3(a, "max") })
+    }
+    let m = Model { file: name.clone() }
+    let made: Vec<(u64, bool, bool, u32)> = []
+    for i in 0..list_of(j, "materials") { m.surfaces.push(surface(j, one_of(j, "materials", i), name, views, mut made, mut l, mut ids, mut beside)) }
+    // Each stretch is one buffer, however many shapes are in it (an order of single bytes is one of its own).
+    let buffers: Vec<(u64, u32, u32)> = []
+    for i in 0..list_of(j, "meshes") {
+        let mesh = one_of(j, "meshes", i)
+        let shapes: Vec<(Shape, Option<u64>)> = []
+        for k in 0..list_of(mesh, "primitives") {
+            let p = one_of(mesh, "primitives", k)
+            if count(p, "mode", 4) != 4 { continue }
+            if shape(b, name, p, views, runs, mut buffers, mut l, mut ids) is .Some(s) { shapes.push((s, index(p, "material"))) }
+        }
+        m.meshes.push(move shapes)
+    }
+    for i in 0..list_of(j, "nodes") {
+        let n = one_of(j, "nodes", i)
+        let called = text(n, "name")
+        let node = Node { name: if called == "" { "node${i}" } else { called }, at: placed(n), mesh: index(n, "mesh"), under: [] }
+        for c in numbers(n, "children") { node.under.push(c.to_u64()) }
+        let more = part(part(part(n, "extensions"), "EXT_mesh_gpu_instancing"), "attributes")
+        if !more.is_null() { let (id, many) = copies(b, more, views, runs, mut l, mut ids); node.copies = id; node.many = many }
+        m.nodes.push(move node)
+    }
+    let first = one_of(j, "scenes", count(j, "scene", 0))
+    for r in numbers(first, "nodes") { if r.to_u64() < m.nodes.len() { m.roots.push(r.to_u64()) } }
+    if first.is_null() { for i in 0..m.nodes.len() { if !m.nodes.any(|n| n.under.contains(i)) { m.roots.push(i) } } }
+    .Some(move m)
+}
+
+priv fn placed(n: std.json.Value) -> math.Mat4 {
+    let m = numbers(n, "matrix")
+    if m.len() >= 16 { return math.Mat4.from_cols(math.Vec4.new(m[0], m[1], m[2], m[3]), math.Vec4.new(m[4], m[5], m[6], m[7]), math.Vec4.new(m[8], m[9], m[10], m[11]), math.Vec4.new(m[12], m[13], m[14], m[15])) }
+    composed(vec3(n, "translation") ?? math.Vec3.ZERO, turn(numbers(n, "rotation")), vec3(n, "scale") ?? math.Vec3.ONE)
+}
+fn turn(q: Vec<f32>) -> math.Quat { if q.len() >= 4 { math.Quat.from_xyzw(q[0], q[1], q[2], q[3]) } else { math.Quat.IDENTITY } }
+fn composed(t: math.Vec3, q: math.Quat, s: math.Vec3) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(s, q, t) }
+
+priv fn buffer(name: str, view: u64, widen: bool, views: Vec<Stretch>, mut had: Vec<(u64, u32, u32)>, mut l: List, mut ids: u32) -> u32 {
+    let what: u32 = if widen { 1 } else { 0 }
+    for (v, o, id) in had { if v == view && o == what { return id } }
+    ids += 1
+    l.op(2); l.u(ids); l.u(what); l.words(name); l.u(views[view].from.to_u32()); l.u(views[view].len.to_u32())
+    had.push((view, what, ids))
+    ids
+}
+
+priv fn shape(b: [u8], name: str, p: std.json.Value, views: Vec<Stretch>, runs: Vec<Run>, mut had: Vec<(u64, u32, u32)>, mut l: List, mut ids: u32) -> Option<Shape> {
+    let at = part(p, "attributes")
+    let .Some(first) = index(at, "POSITION") else { return .None }
+    if first >= runs.len() { return .None }
+    let place = runs[first]
+    let .Some(view) = place.view else { return .None }
+    let lo = place.lo
+    let hi = place.hi
+    if lo is .None || hi is .None {
+        let (a, z) = (math.Vec3.splat(1000000000.0), math.Vec3.splat(-1000000000.0))
+        for i in 0..place.count { let q = math.Vec3.new(number_at(b, place, views[view], i, 0), number_at(b, place, views[view], i, 1), number_at(b, place, views[view], i, 2)); a = a.min(q); z = z.max(q) }
+        lo = .Some(a); hi = .Some(z)
+    }
+    // (what it hasn't is the same at every corner: a normal up, no uv, white, nothing)
+    let corners: [(u32, u32); 5] = [(PLAIN, 32), (PLAIN, 0), (PLAIN, 32), (PLAIN, 16), (PLAIN, 32)]
+    let kept: [[u32; 4]; 5] = [[3, 5126, 0, 0], [3, 5126, 0, 0], [2, 5126, 0, 0], [4, 5126, 0, 0], [4, 5126, 0, 0]]
+    let k: u64 = 0
+    for key in ["POSITION", "NORMAL", "TEXCOORD_0", "COLOR_0", "_CUSTOM"] {
+        let n = k
+        k += 1
+        let .Some(i) = index(at, key) else { continue }
+        if i >= runs.len() { continue }
+        let r = runs[i]
+        let .Some(v) = r.view else { continue }
+        if v >= views.len() { continue }
+        corners[n] = (buffer(name, v, false, views, mut had, mut l, mut ids), r.from.to_u32())
+        kept[n] = [r.wide, r.kind, if r.whole { 1 } else { 0 }, (if views[v].step > 0 { views[v].step } else { r.wide.to_u64() * size_of(r.kind) }).to_u32()]
+    }
+    let (order, count, wide, from): (u32, u64, u32, u64) = (0, place.count, 0, 0)
+    if index(p, "indices") is .Some(i) {
+        if i < runs.len() { if runs[i].view is .Some(v) { 
+            // (one byte each is two by the time it's drawn from: no graphics card takes one)
+            let small = runs[i].kind == 5121
+            order = buffer(name, v, small, views, mut had, mut l, mut ids)
+            count = runs[i].count; wide = if runs[i].kind == 5125 { 4 } else { 2 }; from = if small { runs[i].from * 2 } else { runs[i].from }
+        } }
+    }
+    .Some(Shape { count: count.to_u32(), order, wide, from: from.to_u32(), lo: lo ?? math.Vec3.ZERO, hi: hi ?? math.Vec3.ZERO, corners, kept })
+}
+
+/// The numbers of one of a node's copies' attributes, if it has them that wide.
+priv fn ran(at: std.json.Value, key: str, wide: u32, views: Vec<Stretch>, runs: Vec<Run>) -> Option<(Run, Stretch)> {
+    let .Some(i) = index(at, key) else { return .None }
+    if i >= runs.len() || runs[i].wide != wide { return .None }
+    let .Some(v) = runs[i].view else { return .None }
+    if v < views.len() { .Some((runs[i], views[v])) } else { .None }
+}
+priv fn one_at(b: [u8], i: u64, q: Option<(Run, Stretch)>, k: u64, or: f32) -> f32 { match q { .Some((a, v)) => number_at(b, a, v, i, k), .None => or } }
+
+/// Where each copy of a node's mesh stands: 16 numbers, then its own four.
+priv fn copies(b: [u8], at: std.json.Value, views: Vec<Stretch>, runs: Vec<Run>, mut l: List, mut ids: u32) -> (u32, u32) {
+    let (t, r, s, c) = (ran(at, "TRANSLATION", 3, views, runs), ran(at, "ROTATION", 4, views, runs), ran(at, "SCALE", 3, views, runs), ran(at, "_CUSTOM", 4, views, runs))
+    let many: u64 = 0
+    for one in [t, r, s, c] { if one is .Some((q, _)) { many = q.count; break } }
+    if many == 0 { return (0, 0) }
+    ids += 1
+    l.op(3); l.u(ids); l.u((many * 20).to_u32())
+    for i in 0..many {
+        let move_ = math.Vec3.new(one_at(b, i, t, 0, 0.0), one_at(b, i, t, 1, 0.0), one_at(b, i, t, 2, 0.0))
+        let q = math.Quat.from_xyzw(one_at(b, i, r, 0, 0.0), one_at(b, i, r, 1, 0.0), one_at(b, i, r, 2, 0.0), one_at(b, i, r, 3, 1.0))
+        l.mat(composed(move_, q, math.Vec3.new(one_at(b, i, s, 0, 1.0), one_at(b, i, s, 1, 1.0), one_at(b, i, s, 2, 1.0))))
+        for k in 0..4 { l.f(one_at(b, i, c, k, 0.0)) }
+    }
+    (ids, many.to_u32())
+}
+
+priv fn skin(j: std.json.Value, of: std.json.Value, key: str) -> Option<Skin> {
+    let t = part(of, key)
+    let .Some(i) = index(t, "index") else { return .None }
+    let tex = one_of(j, "textures", i)
+    let .Some(image) = index(tex, "source") else { return .None }
+    let repeats = if index(tex, "sampler") is .Some(k) { count(one_of(j, "samplers", k), "wrapS", 10497) == 10497 } else { true }
+    .Some(Skin { image, repeats, scale: num(t, "scale", 1.0) })
+}
+
+/// A picture's number, told once for each way it's drawn.
+priv fn picture(j: std.json.Value, s: Option<Skin>, colours: bool, name: str, views: Vec<Stretch>, mut made: Vec<(u64, bool, bool, u32)>, mut l: List, mut ids: u32, mut beside: Vec<str>) -> u32 {
+    let .Some(s) = s else { return 0 }
+    for (i, c, r, id) in made { if i == s.image && c == colours && r == s.repeats { return id } }
+    let im = one_of(j, "images", s.image)
+    let (file, from, long) = (name.clone(), 0u64, 0u64)
+    if index(im, "bufferView") is .Some(v) { if v >= views.len() { return 0 }; from = views[v].from; long = views[v].len }
+    else {
+        file = text(im, "uri")
+        if file == "" || file.starts_with("data:") { return 0 }
+        if !beside.contains(file) { beside.push(file.clone()); l.op(1); l.words(file); l.u(4294967295) }
+    }
+    ids += 1
+    l.op(4); l.u(ids); l.words(file); l.u(from.to_u32()); l.u(long.to_u32()); l.u((if s.repeats { 1 } else { 0 }) + (if colours { 2 } else { 0 }) + 4)
+    made.push((s.image, colours, s.repeats, ids))
+    ids
+}
+
+priv fn surface(j: std.json.Value, m: std.json.Value, name: str, views: Vec<Stretch>, mut made: Vec<(u64, bool, bool, u32)>, mut l: List, mut ids: u32, mut beside: Vec<str>) -> Surface {
+    let (pbr, extras, ext) = (part(m, "pbrMetallicRoughness"), part(m, "extras"), part(m, "extensions"))
+    let base = numbers(pbr, "baseColorFactor")
+    let params = numbers(extras, "params")
+    while params.len() < 4 { params.push(0.0) }
+    let mode = text(m, "alphaMode")
+    let blend = mode == "BLEND"
+    let added = text(extras, "blend") == "add"
+    let normal = skin(j, m, "normalTexture")
+    let glowing = skin(j, m, "emissiveTexture")
+    let glow = (vec3(m, "emissiveFactor") ?? math.Vec3.ZERO).scale(num(part(ext, "KHR_materials_emissive_strength"), "emissiveStrength", 1.0))
+    // (a picture of light with no strength said is as bright as it is)
+    if !(glowing is .None) && glow.length_sq() == 0.0 { glow = math.Vec3.ONE }
+    Surface {
+        base: if base.len() >= 4 { [base[0], base[1], base[2], base[3]] } else { [1.0, 1.0, 1.0, 1.0] }
+        metallic: num(pbr, "metallicFactor", 1.0), rough: num(pbr, "roughnessFactor", 1.0)
+        normal_scale: if normal is .Some(n) { n.scale } else { 1.0 }, bumpy: !(normal is .None), glow
+        blend, cutoff: if mode == "MASK" { num(m, "alphaCutoff", 0.5) } else { -1.0 }, both: flag(m, "doubleSided", false)
+        unlit: ext.get_view("KHR_materials_unlit") is .Some(_), hook: text(extras, "hook"), params: [params[0], params[1], params[2], params[3]]
+        shades: flag(extras, "shadow", !blend), added, deep: flag(extras, "depthWrite", !blend && !added), order: num(extras, "order", 0.0).to_i64(), fog: flag(extras, "fog", true)
+        colour_tex: picture(j, skin(j, pbr, "baseColorTexture"), true, name, views, mut made, mut l, mut ids, mut beside)
+        rough_tex: picture(j, skin(j, pbr, "metallicRoughnessTexture"), false, name, views, mut made, mut l, mut ids, mut beside)
+        normal_tex: picture(j, normal, false, name, views, mut made, mut l, mut ids, mut beside)
+        glow_tex: picture(j, glowing, true, name, views, mut made, mut l, mut ids, mut beside)
+    }
+}

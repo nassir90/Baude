@@ -1,0 +1,735 @@
+/// A chat's background work: the commands and subagents its agent runs, and the artifacts it made, read from its transcript's lines and
+/// what its agent says live. The side panel's Processes, Subagents and Artifacts list it, and the status bar counts it.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum TaskMark { Running, Done, Interrupted, Failed }
+
+@derive(Copy, Eq)
+pub struct TaskUsage { pub tool_uses: u64 = 0, pub tokens: u64 = 0, pub ms: u64 = 0 }
+
+/// A background command or a subagent, as far as it's been told of.
+pub struct Task {
+    pub id: str
+    /// local_agent for a subagent, local_bash and others for a process; "" till it's said.
+    pub sort: str = ""
+    /// The tool call that started it.
+    pub call: str = ""
+    /// A subagent's own id where it goes by its call, from its file or its host's listing.
+    agent: str = ""
+    pub about: str = ""
+    /// running, completed, interrupted, failed, killed…
+    pub status: str = "running"
+    /// What it's doing now.
+    pub activity: str = ""
+    pub agent_type: str = ""
+    pub usage: TaskUsage = TaskUsage {}
+    /// Its numbers were told, not worked out from its file.
+    pub told: bool = false
+    pub output_file: str = ""
+    pub summary: str = ""
+    /// Known only from the transcript: nothing live says when it ends.
+    from_file: bool = false
+}
+
+/// What's read of a call that may start one.
+struct WorkCall { name: str = "", about: str = "", command: str = "", agent_type: str = "", input: str = "" }
+
+/// A result whose call isn't in what's read yet: it's in the older part.
+struct WorkResult { call: str, text: str, from_file: bool }
+
+pub struct Work {
+    /// In the order they were first told of.
+    pub tasks: Vec<Task> = []
+    pub artifacts: Artifacts = Artifacts {}
+    /// Changes whenever anything above does.
+    pub rev: u64 = 0
+    at: Map<str, u64> = Map.new<str, u64>()
+    calls: Map<str, WorkCall> = Map.new<str, WorkCall>()
+    /// The call each subagent's call was made in.
+    parents: Map<str, str> = Map.new<str, str>()
+    early: Vec<WorkResult> = []
+}
+
+/// What a call's result says it left running: the task's id, and the file a command writes to ("" for a subagent).
+pub struct Left { pub id: str, pub file: str }
+
+pub fn left_running(result: str) -> Option<Left> {
+    let t = result.trim()
+    for open in ["Command running in background with ID: ", "Command was manually backgrounded by user with ID: "] {
+        if !t.starts_with(open) { continue }
+        let end = word_end(t, open.len)
+        let id = undotted(t[open.len..end])
+        let .Some(o) = std.text.find_sub_in(t, end, t.len, "Output is being written to: ") else { return .None }
+        let from = o + 28
+        return .Some(Left { id, file: undotted(t[from..word_end(t, from)]) })
+    }
+    if !t.starts_with("Async agent launched") { return .None }
+    let at = std.text.find_sub_in(t, 0, t.len, "agentId: ")? + 9
+    let end = at
+    while end < t.len && word_byte(t.byte(end)) && t.byte(end) != 45 { end += 1 }
+    if end == at { return .None }
+    .Some(Left { id: t[at..end].clone(), file: "" })
+}
+
+priv fn word_end(t: str, from: u64) -> u64 {
+    let to = from
+    while to < t.len && !std.text.is_ascii_space(t.byte(to)) { to += 1 }
+    to
+}
+
+priv fn undotted(t: str) -> str { let n = t.len; while n > 0 && t.byte(n - 1) == 46 { n -= 1 }; t[0..n].clone() }
+
+pub fn Task.is_agent(t: Task) -> bool { t.sort == "local_agent" }
+
+/// Its call's id, which a subagent goes by; its own where there's none.
+pub fn Task.key(t: Task) -> str { if t.is_agent() && t.call != "" { t.call.clone() } else { t.id.clone() } }
+
+pub fn Work.task(w: Work, id: str) -> Option<u64> { w.at.lookup_str(id) }
+
+/// The subagent whose call that is.
+pub fn Work.agent(w: Work, call: str) -> Option<u64> { w.tasks.find_index(|t| t.is_agent() && t.key() == call) }
+
+fn Work.ensure(mut w: Work, id: str) -> u64 {
+    if w.at.lookup_str(id) is .Some(i) { return i }
+    let i = w.tasks.len()
+    w.tasks.push(Task { id: id.clone() })
+    let _ = w.at.put(id.clone(), i)
+    i
+}
+
+priv fn keep_text(mut into: str, from: str) { if from != "" { into = from.clone() } }
+
+/// The fields an event says of it, those it leaves out staying.
+fn Task.take(mut t: Task, c: std.json.Cursor, status: bool, about: bool) {
+    keep_text(mut t.sort, text_at(c, "task_type"))
+    keep_text(mut t.call, text_at(c, "tool_use_id"))
+    if about { keep_text(mut t.about, text_at(c, "description")) }
+    keep_text(mut t.agent_type, text_at(c, "subagent_type"))
+    keep_text(mut t.output_file, text_at(c, "output_file"))
+    keep_text(mut t.summary, text_at(c, "summary"))
+    if status { keep_text(mut t.status, text_at(c, "status")) }
+    if node_at(c, "activity") is .Some(_) { t.activity = text_at(c, "activity") }
+    if node_at(c, "usage") is .Some(u) {
+        let got = TaskUsage { tool_uses: size_at(u, "tool_uses"), tokens: size_at(u, "total_tokens"), ms: size_at(u, "duration_ms") }
+        t.use_up(got)
+    }
+}
+
+fn Task.use_up(mut t: Task, u: TaskUsage) {
+    if u.tool_uses == 0 && u.tokens == 0 && u.ms == 0 { return }
+    t.told = true
+    if u.tool_uses > 0 { t.usage.tool_uses = u.tool_uses }
+    if u.tokens > 0 { t.usage.tokens = u.tokens }
+    if u.ms > 0 { t.usage.ms = u.ms }
+}
+
+/// One line of the chat's transcript, or a message of its agent's as it comes (`live`).
+pub fn Work.take(mut w: Work, line: str, live: bool) {
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return }
+    match text_at(c, "type") {
+        "assistant" => w.assistant(c)
+        "user" | "_said" => w.user(c, !live)
+        "system" => w.system(c)
+        "attachment" => {
+            // One that ended while its agent was at a turn is told to it among what was queued.
+            let .Some(a) = node_at(c, "attachment") else { return }
+            if text_at(a, "type") == "queued_command" { if node_at(a, "prompt") is .Some(p) { w.note(content_said(p)) } }
+        }
+        "frame-link" => {
+            let url = text_at(c, "frameUrl")
+            if url != "" { w.artifacts.add(Artifact { url, title: text_at(c, "title"), path: text_at(c, "path") }); w.rev += 1 }
+        }
+        _ => {}
+    }
+}
+
+fn Work.assistant(mut w: Work, c: std.json.Cursor) {
+    let .Some(m) = node_at(c, "message") else { return }
+    let .Some(content) = node_at(m, "content") else { return }
+    if kind_of(content) is .Str { w.linked(content_said(content)); return }
+    let within = text_at(c, "parent_tool_use_id")
+    let parts = content
+    while next_of(mut parts) is .Some(p) {
+        let kind = text_at(p, "type")
+        if kind == "text" { w.linked(text_at(p, "text")); continue }
+        if kind != "tool_use" { continue }
+        let id = text_at(p, "id")
+        let name = text_at(p, "name")
+        let base = base_tool(name)
+        let agent = is_agent(name)
+        if id == "" || !(agent || is_shell(name) || publishes(name) || base == "Monitor") { if node_at(p, "input") is .Some(input) { w.artifacts.made(name, raw_of(input)) }; continue }
+        let call = WorkCall { name: name.clone() }
+        if node_at(p, "input") is .Some(input) {
+            if publishes(name) { call.input = raw_of(input) } else {
+                call.about = text_at(input, "description")
+                call.command = text_at(input, "command")
+                call.agent_type = text_at(input, "subagent_type")
+            }
+        }
+        let _ = w.calls.put(id.clone(), move call)
+        if agent && within != "" { let _ = w.parents.put(id, within.clone()) }
+    }
+}
+
+fn Work.linked(mut w: Work, text: str) {
+    if !text.contains("https://claude.ai/") && !text.contains(".chatgpt") { return }
+    let before = w.artifacts.list.len()
+    w.artifacts.linked(text)
+    if w.artifacts.list.len() != before { w.rev += 1 }
+}
+
+fn Work.user(mut w: Work, c: std.json.Cursor, from_file: bool) {
+    let .Some(m) = node_at(c, "message") else { return }
+    let .Some(content) = node_at(m, "content") else { return }
+    if kind_of(content) is .Str { w.note(content_said(content)); return }
+    let parts = content
+    while next_of(mut parts) is .Some(p) {
+        let kind = text_at(p, "type")
+        if kind == "text" { w.note(text_at(p, "text")) }
+        else if kind == "tool_result" {
+            let text = if node_at(p, "content") is .Some(x) { content_said(x) } else { "" }
+            w.result(text_at(p, "tool_use_id"), text, flag_at(p, "is_error"), from_file)
+        }
+    }
+}
+
+/// What came back from a call: one it left running is a task of its own, and an artifact's is listed.
+fn Work.result(mut w: Work, id: str, text: str, failed: bool, from_file: bool) {
+    let left = left_running(text)
+    let known = w.calls.get_cloned_str(id)
+    let .Some(call) = known else {
+        if left is .Some(_) || text.contains("https://claude.ai/") && text.contains("Published ") || text.contains("Site URL: ") { w.early.push(WorkResult { call: id.clone(), text: text.clone(), from_file }) }
+        return
+    }
+    if publishes(call.name) {
+        if published(call.name, call.input, text, failed) is .Some(a) { if a.title == "" { a.title = w.artifacts.site_title(a.url) }; w.artifacts.add(a); w.rev += 1 }
+        let _ = w.calls.remove(id.clone())
+        return
+    }
+    let .Some(l) = left else {
+        // (one its host said was running, which this ends)
+        if w.agent(id) is .Some(i) { if w.tasks[i].from_file && w.tasks[i].status == "running" { w.tasks[i].status = if failed { "failed" } else { "completed" }; w.rev += 1 } }
+        // Done with, unless it's a task's: what it ran is its row's title.
+        if !w.tasks.any(|t| t.call == id) { let _ = w.calls.remove(id.clone()) }
+        return
+    }
+    if w.at.lookup_str(l.id) is .Some(i) {
+        // (told of as it started: where its output goes is only said here)
+        if l.file != "" && w.tasks[i].output_file == "" { w.tasks[i].output_file = l.file.clone(); w.rev += 1 }
+        if w.tasks[i].call == "" { w.tasks[i].call = id.clone() }
+        return
+    }
+    let i = w.ensure(l.id)
+    w.tasks[i].call = id.clone()
+    w.tasks[i].from_file = from_file
+    if l.file != "" {
+        w.tasks[i].sort = "local_bash"
+        w.tasks[i].output_file = l.file.clone()
+        w.tasks[i].about = if call.about != "" { call.about.clone() } else { call.command.clone() }
+    } else {
+        w.tasks[i].sort = "local_agent"
+        w.tasks[i].about = call.about.clone()
+        w.tasks[i].agent_type = call.agent_type.clone()
+    }
+    w.rev += 1
+}
+
+fn Work.system(mut w: Work, c: std.json.Cursor) {
+    let kind = text_at(c, "subtype")
+    if kind == "background_tasks_changed" {
+        let .Some(tasks) = node_at(c, "tasks") else { return }
+        let each = tasks
+        while next_of(mut each) is .Some(t) {
+            let id = text_at(t, "task_id")
+            if id == "" { continue }
+            let i = w.ensure(id)
+            w.tasks[i].take(t, true, true)
+            w.rev += 1
+        }
+        return
+    }
+    if !(kind is "task_started" | "task_progress" | "task_updated" | "task_notification") { return }
+    let id = text_at(c, "task_id")
+    if id == "" { return }
+    let call = text_at(c, "tool_use_id")
+    // One a subagent's file told of first goes by its call; from now on by its own id.
+    if !w.at.contains_str(id) && call != "" {
+        if w.at.lookup_str(call) is .Some(i) {
+            let _ = w.at.remove(call.clone())
+            w.tasks[i].id = id.clone()
+            let _ = w.at.put(id.clone(), i)
+        }
+    }
+    let i = w.ensure(id)
+    w.rev += 1
+    if kind == "task_updated" { if node_at(c, "patch") is .Some(p) { w.tasks[i].take(p, true, true) }; return }
+    // Its description there is what it's doing now, not its title.
+    w.tasks[i].take(c, false, kind != "task_progress")
+    if kind == "task_progress" { w.tasks[i].activity = text_at(c, "description") }
+    if kind == "task_started" { w.tasks[i].status = "running" }
+    if kind == "task_notification" {
+        let s = text_at(c, "status")
+        w.tasks[i].status = if s == "" { "completed" } else { move s }
+    }
+}
+
+priv fn note_tag(t: str, name: str) -> str { (between(t, "<${name}>", "</${name}>") ?? "").trim() }
+
+/// A `<task-notification>` in the chat: its task ended. One whose start isn't in what's read is made from it.
+fn Work.note(mut w: Work, text: str) {
+    let t = text.trim()
+    if !t.starts_with("<task-notification>") { return }
+    let id = note_tag(t, "task-id")
+    if id == "" { return }
+    let call = note_tag(t, "tool-use-id")
+    let summary = note_tag(t, "summary")
+    if !w.at.contains_str(id) {
+        let i = w.ensure(id)
+        let agent = if w.calls.get_cloned_str(call) is .Some(c) { is_agent(c.name) } else { summary.starts_with("Agent ") }
+        w.tasks[i].sort = if agent { "local_agent" } else { "local_bash" }
+        w.tasks[i].about = summary.clone()
+        w.tasks[i].from_file = true
+    }
+    let i = w.at.lookup_str(id) ?? 0
+    keep_text(mut w.tasks[i].call, call)
+    keep_text(mut w.tasks[i].output_file, note_tag(t, "output-file"))
+    let result = note_tag(t, "result")
+    keep_text(mut w.tasks[i].summary, if result != "" { result } else { summary })
+    let status = note_tag(t, "status")
+    w.tasks[i].status = if status == "" { "completed" } else { move status }
+    let used = TaskUsage {}
+    for line in std.text.split_views(note_tag(t, "usage"), "\n") {
+        let at = std.text.find_sub_in(line, 0, line.len, ":") ?? continue
+        let n = try { std.text.parse_u64(line[at + 1..line.len].trim())? } catch { _ => 0 }
+        match line[0..at].trim() { "tool_uses" => used.tool_uses = n, "total_tokens" => used.tokens = n, "duration_ms" => used.ms = n, _ => {} }
+    }
+    w.tasks[i].use_up(used)
+    w.rev += 1
+}
+
+/// The older part of the same transcript, read on its own, put before what's held: what's newer has the last word.
+pub fn Work.prepend(mut w: Work, move old: Work) {
+    let newer = std.mem.replace(mut w, move old)
+    let rev = w.rev + newer.rev + 1
+    newer.calls.for_each(|k, c| { let _ = w.calls.put(k.clone(), c.clone()) })
+    newer.parents.for_each(|k, p| { let _ = w.parents.put(k.clone(), p.clone()) })
+    let list = std.mem.take(mut newer.artifacts.list)
+    list.reverse()
+    for a in move list { w.artifacts.add(a) }
+    for r in newer.early { w.result(r.call, r.text, false, r.from_file) }
+    for t in move newer.tasks {
+        let .Some(i) = w.at.lookup_str(t.id) else {
+            let i = w.ensure(t.id)
+            w.tasks[i] = move t
+            continue
+        }
+        w.tasks[i].status = t.status.clone()
+        w.tasks[i].activity = t.activity.clone()
+        w.tasks[i].from_file = t.from_file && w.tasks[i].from_file
+        keep_text(mut w.tasks[i].output_file, t.output_file)
+        keep_text(mut w.tasks[i].summary, t.summary)
+        if t.told { w.tasks[i].use_up(t.usage) }
+        if w.tasks[i].sort == "" { w.tasks[i].sort = t.sort.clone() }
+        if w.tasks[i].call == "" { w.tasks[i].call = t.call.clone() }
+        if w.tasks[i].about == "" { w.tasks[i].about = t.about.clone() }
+    }
+    w.rev = rev
+}
+
+// ---- how they stand
+
+/// Whether a chat's host says its agent still runs it.
+priv fn runs(t: Task, s: wire.Session) -> bool {
+    // (one the turn waits for, or that another subagent started, is known here by its call: its own id is in its file)
+    !(s.state is .Stopped) && (s.running_tasks.contains(t.id) || t.agent != "" && s.running_tasks.contains(t.agent) || t.call != "" && s.running_subagents.any(|a| a.id == t.call))
+}
+
+/// Its status as the chat's listing settles it: one its agent no longer runs was interrupted, and isn't running for ever.
+pub fn Task.now(t: Task, listing: Option<wire.Session>) -> str {
+    if t.status != "running" { return t.status.clone() }
+    let alive = if listing is .Some(s) { runs(t, s) } else { !t.from_file }
+    if alive { "running" } else { "interrupted" }
+}
+
+pub fn mark_of(status: str) -> TaskMark { match status { "running" => .Running, "completed" => .Done, "interrupted" => .Interrupted, _ => .Failed } }
+
+/// A row's second line: what it's doing while it runs, and an ending its mark can't say.
+pub fn Task.line(t: Task, status: str) -> str { match status { "running" => t.activity.clone(), "completed" | "interrupted" => "", _ => status.clone() } }
+
+/// Under the title of its own page: its type, an ending its mark can't say, its numbers, and what it's doing.
+pub fn Task.describe(t: Task, status: str, u: TaskUsage) -> str {
+    let bits: Vec<str> = []
+    if t.agent_type != "" { bits.push(t.agent_type.clone()) }
+    if !(status is "running" | "completed" | "interrupted") { bits.push(status.clone()) }
+    if u.tool_uses > 0 { bits.push(words.side_panel.tool_uses(u.tool_uses)) }
+    if u.tokens > 0 { bits.push(words.side_panel.tokens(tokens_text(u.tokens))) }
+    if u.ms > 0 { bits.push(span(std.num.max<f64>(u.ms.to_f64() / 1000.0, 1.0))) }
+    if status == "running" && t.activity != "" { bits.push(t.activity.clone()) }
+    std.text.join(bits, " · ")
+}
+
+/// "900", "9.1k", "1.2M".
+pub fn tokens_text(n: u64) -> str {
+    if n < 1000 { return "${n}" }
+    let unit: u64 = if n >= 1000000 { 1000000 } else { 1000 }
+    let tenths = (n * 10 + unit / 2) / unit
+    let said = if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+    if unit == 1000 { words.tokens.thousands(said) } else { words.tokens.millions(said) }
+}
+
+/// One row of the Subagents or Processes page.
+pub struct TaskRow {
+    /// A subagent's call, a process's task.
+    pub key: str
+    pub title: str
+    /// The title is a command, drawn as code.
+    pub code: bool = false
+    pub line: str = ""
+    pub mark: TaskMark = .Running
+    /// How far under the subagent that started it.
+    pub depth: u64 = 0
+    /// For each depth of its own from 1: the line there goes on down past this row.
+    pub on: Vec<bool> = []
+    parent: str = ""
+}
+
+/// What ran is told of a process: its call's command.
+pub fn Work.command(w: Work, t: Task) -> str { if w.calls.get_cloned_str(t.call) is .Some(c) { c.command.clone() } else { "" } }
+
+/// Claude's words for it, or else the first line of its command, as code.
+pub fn Work.process_title(w: Work, t: Task) -> (str, bool) {
+    let command = w.command(t)
+    if w.calls.get_cloned_str(t.call) is .Some(c) { if c.about.trim() != "" { return (c.about.clone(), false) } }
+    if command.trim() == "" && t.about.trim() != "" { return (t.about.clone(), false) }
+    let whole = if command.trim() != "" { command.trim() } else { t.id.clone() }
+    let end = std.text.find_sub_in(whole, 0, whole.len, "\n") ?? whole.len
+    (whole[0..std.text.floor_char_boundary(whole, std.num.min<u64>(end, 300))].clone(), true)
+}
+
+/// Every background task but subagents, the newest first.
+pub fn Work.process_rows(w: Work, listing: Option<wire.Session>) -> Vec<TaskRow> {
+    let rows: Vec<TaskRow> = []
+    let i = w.tasks.len()
+    while i > 0 {
+        i -= 1
+        let t = w.tasks[i]
+        if t.is_agent() || t.sort == "" { continue }
+        let status = t.now(listing)
+        let (title, code) = w.process_title(t)
+        rows.push(TaskRow { key: t.id.clone(), title, code, line: t.line(status), mark: mark_of(status) })
+    }
+    rows
+}
+
+/// Every subagent, the newest first, each under the one that started it.
+pub fn Work.agent_rows(w: Work, listing: Option<wire.Session>) -> Vec<TaskRow> {
+    let all: Vec<TaskRow> = []
+    let i = w.tasks.len()
+    while i > 0 {
+        i -= 1
+        let t = w.tasks[i]
+        if !t.is_agent() { continue }
+        let status = t.now(listing)
+        let key = t.key()
+        let parent = w.parents.get_cloned_str(key) ?? ""
+        if parent == key || w.agent(parent) is .None { parent = "" }
+        all.push(TaskRow { key, title: if t.about != "" { t.about.clone() } else { words.side_panel.subagent() }, line: t.line(status), mark: mark_of(status), parent })
+    }
+    let out: Vec<TaskRow> = []
+    under(all, "", 0, mut out)
+    for i in 0..out.len() {
+        let depth = out[i].depth
+        for level in 1..depth + 1 {
+            let on = false
+            for j in i + 1..out.len() { if out[j].depth < level { break }; if out[j].depth == level { on = true; break } }
+            out[i].on.push(on)
+        }
+    }
+    out
+}
+
+priv fn under(all: Vec<TaskRow>, parent: str, depth: u64, mut out: Vec<TaskRow>) {
+    if depth > 32 { return }
+    for r in all {
+        if r.parent != parent { continue }
+        out.push(TaskRow { depth, ..r.clone() })
+        under(all, r.key, depth + 1, mut out)
+    }
+}
+
+/// How many subagents and processes run.
+pub fn Work.running(w: Work, listing: Option<wire.Session>) -> (u64, u64) {
+    let (agents, procs): (u64, u64) = (0, 0)
+    for t in w.tasks { if t.now(listing) == "running" { if t.is_agent() { agents += 1 } else { procs += 1 } } }
+    (agents, procs)
+}
+
+// ---- finished ones fold away
+
+/// How long a finished row stays in the list, greyed, before it's under Finished.
+pub const FINISHED_MS: u64 = 300000
+
+/// When each row was first seen finished. One that runs again is taken off.
+pub struct TaskClock { ended: Map<str, u64> = Map.new<str, u64>() }
+
+pub fn TaskClock.see(mut k: TaskClock, rows: Vec<TaskRow>, now: u64) {
+    for r in rows { if r.mark is .Running { let _ = k.ended.remove(r.key.clone()) } else if !k.ended.contains_str(r.key) { let _ = k.ended.put(r.key.clone(), now) } }
+}
+
+pub struct Folded {
+    pub live: Vec<TaskRow> = []
+    pub done: Vec<TaskRow> = []
+    /// When the next one moves; 0 for none.
+    pub due: u64 = 0
+}
+
+/// A row goes under Finished with those it started, five minutes after the last of them ended: the latest to go first.
+pub fn TaskClock.fold(k: TaskClock, move rows: Vec<TaskRow>, now: u64) -> Folded {
+    let out = Folded {}
+    let gone: Vec<(u64, Vec<TaskRow>)> = []
+    let trees: Vec<Vec<TaskRow>> = []
+    for r in move rows { if r.depth == 0 || trees.len() == 0 { trees.push([move r]) } else { let n = trees.len() - 1; trees[n].push(move r) } }
+    for tree in move trees {
+        let last: u64 = 0
+        let ended = true
+        for r in tree { if k.ended.lookup_str(r.key) is .Some(at) { last = std.num.max<u64>(last, at) } else { ended = false } }
+        if ended && now >= last + FINISHED_MS { gone.push((last, move tree)); continue }
+        if ended && (out.due == 0 || last + FINISHED_MS < out.due) { out.due = last + FINISHED_MS }
+        out.live.append_move(move tree)
+    }
+    gone.sort_by(|a, b| b.0.cmp(a.0))
+    for g in move gone { let (_, tree) = move g; out.done.append_move(move tree) }
+    out
+}
+
+// ---- asking for things of them
+
+/// Asks a chat's agent to stop one of its tasks.
+pub fn stop_task(chat: str, task: str, uuid: str) -> str {
+    let msg = "{\"type\":\"control_request\",\"request_id\":${quoted(uuid)},\"request\":{\"subtype\":\"stop_task\",\"task_id\":${quoted(task)}}}"
+    wire.Input { session: chat.clone(), msg: .Some(msg) }.write()
+}
+
+/// Asks for the end of a command's output, `known` bytes of it there when last looked at: most often one answer is enough.
+pub const TAIL: u64 = 6000
+pub fn tail_from(known: u64) -> u64 { if known > TAIL { known - TAIL } else { 0 } }
+pub fn read_tail(chat: str, path: str, from: u64) -> str {
+    wire.ReadFile { path: .Some(path.clone()), session: .Some(chat.clone()), offset: .Some(from.to_i64()), limit: .Some((TAIL * 2).to_i64()) }.write()
+}
+
+/// Its last bytes, from an answer to `read_tail`; `.None` when it's grown past what was asked for: asked again from `tail_from` its size.
+pub fn tail_of(f: wire.File) -> Option<str> {
+    let size = std.num.max<i64>(f.size, 0).to_u64()
+    let offset = std.num.max<i64>(f.offset, 0).to_u64()
+    let data = from_base64(f.data)
+    if offset + data.len() < size || offset > size { return .None }
+    let skip = if data.len() > TAIL { data.len() - TAIL } else { 0 }
+    // A line's start, or a letter's.
+    while skip > 0 && skip < data.len() && data[skip] >= 128 && data[skip] < 192 { skip += 1 }
+    let text = std.text.from_utf8_lossy(data.view_of()[skip..data.len()])
+    .Some(if offset + skip > 0 { "… ${text}" } else { move text })
+}
+
+fn from_base64(text: str) -> Vec<u8> { let raw = std.bytes.of_str(text); try { std.enc.base64_decode_vec(raw.view_of(), .Standard)? } catch { _ => [] } }
+
+// ---- subagents' files
+
+/// What a subagent's meta.json says of it.
+struct AgentMeta { call: str = "", parent: str = "", agent_type: str = "", about: str = "", finished: bool = false, mtime: i64 = 0 }
+
+/// The subagent whose page is open: its transcript, read as a chat's.
+pub struct AgentShown {
+    pub call: str = ""
+    pub talk: Talk = Talk { side: true }
+    pub usage: TaskUsage = TaskUsage {}
+    /// It's been read to its end once.
+    pub read: bool = false
+    file: str = ""
+    next: u64 = 0
+    stamp: f64 = 0.0
+    first: i64 = 0
+    last: i64 = 0
+}
+
+/// A chat's subagents' files, as its host has them: what each is, and the transcript of the one whose page is open. The others'
+/// aren't read: a chat's come to hundreds of MB.
+pub struct AgentFiles {
+    metas: Map<str, AgentMeta> = Map.new<str, AgentMeta>()
+    have: Map<str, (u64, i64)> = Map.new<str, (u64, i64)>()
+    stamp: f64 = 0.0
+    /// What's been asked and not answered: "metas", or a transcript's name.
+    asked: str = ""
+    /// Its `call` is "" while none is.
+    pub shown: AgentShown = AgentShown {}
+    pub rev: u64 = 0
+    /// Its `rev` and the work's as they were last put together.
+    taken: u64 = 0
+    taken_work: u64 = 0
+}
+
+/// The page of the subagent of that call is open ("" for none): what was held of the last one's is let go.
+pub fn AgentFiles.show(mut f: AgentFiles, call: str) {
+    if f.shown.call != call { f.shown = AgentShown { call: call.clone() } }
+}
+
+/// The transcript's file of a call's subagent: its meta.json names it, else its task's id does.
+fn AgentFiles.file_of(f: AgentFiles, call: str, task: str) -> str {
+    let found = ""
+    f.metas.for_each(|id, m| { if m.call == call { found = "agent-${id}.jsonl" } })
+    if found == "" && task != "" { "agent-${task}.jsonl" } else { move found }
+}
+
+/// What to ask the chat's host for now, its listing's `subagents` being `stamp`: what each one is as any changes, then what's new of
+/// the transcript shown. "" for nothing. One is asked at a time: ask again after `take`.
+pub fn AgentFiles.ask(mut f: AgentFiles, chat: str, task: str, stamp: f64) -> str {
+    if stamp == 0.0 || f.asked != "" { return "" }
+    if f.stamp != stamp {
+        f.stamp = stamp
+        f.asked = "metas"
+        return f.request(chat, "", 0)
+    }
+    if f.shown.call == "" || f.shown.stamp == stamp { return "" }
+    let call = f.shown.call.clone()
+    let file = f.file_of(call, task)
+    if file == "" { return "" }
+    if file != f.shown.file { f.shown = AgentShown { call, file: file.clone() } }
+    f.asked = file.clone()
+    f.request(chat, file, f.shown.next)
+}
+
+fn AgentFiles.request(f: AgentFiles, chat: str, file: str, next: u64) -> str {
+    let r = wire.Subagents { session: chat.clone() }
+    if file != "" {
+        r.name = .Some(file.clone())
+        r.have.push((file.clone(), ["${next}", "0"]))
+    } else {
+        r.metas = .Some(true)
+        r.limit = .Some(65536)
+        f.have.for_each(|name, at| { r.have.push((name.clone(), ["${at.0}", "${at.1}"])) })
+    }
+    r.write()
+}
+
+/// The host's answer to what was asked last, or that it didn't give one.
+pub fn AgentFiles.take(mut f: AgentFiles, body: Option<str>, stamp: f64) {
+    let asked = std.mem.replace(mut f.asked, "")
+    let .Some(body) = body else {
+        // Asked again as the files next change.
+        f.shown.stamp = stamp
+        f.shown.read = true
+        return
+    }
+    let r = wire.SubagentsReply.read(std.json.Cursor.new(body))
+    let fresh = false
+    for x in r.files {
+        let (size, next, offset) = (std.num.max<i64>(x.size, 0).to_u64(), std.num.max<i64>(x.next, 0).to_u64(), std.num.max<i64>(x.offset, 0).to_u64())
+        let mtime = x.mtime ?? 0
+        if x.name == asked {
+            if f.shown.file == asked && x.data != "" { fresh = f.shown.read_on(offset, next, from_base64(x.data).view_of()) || fresh }
+            continue
+        }
+        if asked != "metas" { continue }
+        let held = if x.name.ends_with(".meta.json") { (next, mtime) } else { (size, mtime) }
+        if x.name.ends_with(".meta.json") && x.data != "" {
+            let raw = std.text.from_utf8_lossy(from_base64(x.data).view_of())
+            let c = std.json.Cursor.new(raw)
+            let id = x.name[0..x.name.len - 10].clone()
+            if id.starts_with("agent-") { id = id[6..id.len].clone() }
+            let _ = f.metas.put(id, AgentMeta { call: text_at(c, "toolUseId"), parent: text_at(c, "parentAgentId"), agent_type: text_at(c, "agentType"), about: text_at(c, "description"), finished: flag_at(c, "finished"), mtime })
+            f.rev += 1
+        }
+        let same = if f.have.get_cloned_str(x.name) is .Some(h) { h.0 == held.0 && h.1 == held.1 } else { false }
+        if !same { fresh = true; let _ = f.have.put(x.name.clone(), held) }
+    }
+    // More of it: asked for at once, unless an answer brought nothing new.
+    let more = r.more && fresh
+    if asked == "metas" { if more { f.stamp = 0.0 }; return }
+    if f.shown.file == asked && !more { f.shown.stamp = stamp; f.shown.read = true }
+}
+
+/// More of its transcript, whole lines. True when it was read on.
+fn AgentShown.read_on(mut s: AgentShown, offset: u64, next: u64, data: [u8]) -> bool {
+    if offset == 0 && s.next > 0 {
+        // Its file was replaced, or cut short: read anew.
+        s.talk = Talk { side: true }
+        s.usage = TaskUsage {}
+        s.first = 0
+        s.last = 0
+    } else if offset != s.next { return false }
+    s.next = next
+    let at: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        let line = std.text.from_utf8_lossy(data[at..i])
+        at = i + 1
+        s.count(line)
+        s.talk.take(line, false)
+    }
+    s.talk.loaded = true
+    true
+}
+
+fn AgentShown.count(mut s: AgentShown, line: str) {
+    let c = std.json.Cursor.new(line)
+    let at = text_at(c, "timestamp")
+    if at != "" {
+        let ms = try { std.time.parse_rfc3339(at)?.ns / 1000000 } catch { _ => 0 }
+        if ms > 0 { if s.first == 0 || ms < s.first { s.first = ms }; s.last = std.num.max<i64>(s.last, ms) }
+        s.usage.ms = std.num.max<i64>(s.last - s.first, 0).to_u64()
+    }
+    if text_at(c, "type") != "assistant" { return }
+    let .Some(m) = node_at(c, "message") else { return }
+    if node_at(m, "content") is .Some(parts) {
+        let each = parts
+        while next_of(mut each) is .Some(p) { if text_at(p, "type") == "tool_use" { s.usage.tool_uses += 1 } }
+    }
+    let .Some(u) = node_at(m, "usage") else { return }
+    let all = size_at(u, "input_tokens") + size_at(u, "cache_creation_input_tokens") + size_at(u, "cache_read_input_tokens") + size_at(u, "output_tokens")
+    if all > 0 { s.usage.tokens = all }
+}
+
+struct Nested { id: str, call: str, parent: str, meta: AgentMeta }
+
+/// One a chat's messages haven't told of, by its call.
+fn Work.told_of(mut w: Work, call: str, agent: str, parent: str, about: str, agent_type: str) {
+    if parent != "" && !w.parents.contains_str(call) { let _ = w.parents.put(call.clone(), parent.clone()) }
+    if !w.calls.contains_str(call) { let _ = w.calls.put(call.clone(), WorkCall { name: "Agent" }) }
+    if w.agent(call) is .Some(i) { if w.tasks[i].agent == "" && agent != "" { w.tasks[i].agent = agent.clone(); w.rev += 1 }; return }
+    // (news of how it goes on may have come before what it is)
+    let known: Option<u64> = if agent != "" { w.at.lookup_str(agent) } else { .None }
+    let i = known ?? w.ensure(call)
+    w.tasks[i].sort = "local_agent"
+    w.tasks[i].call = call.clone()
+    w.tasks[i].agent = agent.clone()
+    w.tasks[i].about = about.clone()
+    if agent_type != "" { w.tasks[i].agent_type = agent_type.clone() }
+    if known is .None { w.tasks[i].from_file = true }
+    w.rev += 1
+}
+
+/// Those its host says are running: one the turn waits for says nothing of itself till it ends, and may have started before what's read of the chat.
+pub fn Work.take_running(mut w: Work, f: AgentFiles, s: wire.Session) {
+    if s.state is .Stopped { return }
+    for a in s.running_subagents { if a.id != "" { w.told_of(a.id, a.task, a.parent, a.what, a.kind) } }
+    // (a host that names them by their own ids only)
+    for id in s.running_tasks { if f.metas.get_cloned_str(id) is .Some(m) { if m.call != "" { w.told_of(m.call, id, "", m.about, m.agent_type) } } }
+}
+
+/// Who started whom, as the files say: a subagent's own are told of nowhere else once they've run.
+pub fn Work.take_files(mut w: Work, mut f: AgentFiles) {
+    if f.taken == f.rev && f.taken_work == w.rev { return }
+    let nested: Vec<Nested> = []
+    f.metas.for_each(|id, m| {
+        if m.parent == "" || m.call == "" { return }
+        if f.metas.get_cloned_str(m.parent) is .Some(p) { if p.call != "" { nested.push(Nested { id: id.clone(), call: m.call.clone(), parent: p.call.clone(), meta: m.clone() }) } }
+    })
+    nested.sort_by(|a, b| if a.meta.finished != b.meta.finished { if a.meta.finished { .Less } else { .Greater } } else { a.meta.mtime.cmp(b.meta.mtime) })
+    for n in nested {
+        w.told_of(n.call, n.id, n.parent, n.meta.about, n.meta.agent_type)
+        if n.meta.finished { if w.agent(n.call) is .Some(i) { if w.tasks[i].from_file && w.tasks[i].status == "running" { w.tasks[i].status = "completed"; w.rev += 1 } } }
+    }
+    f.taken = f.rev
+    f.taken_work = w.rev
+}

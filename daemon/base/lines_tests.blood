@@ -1,0 +1,26 @@
+namespace daemon_tests
+
+test "a file is read on from its last whole line" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/a.jsonl"
+        std.sys.Fs.write(path, b"one\n\ntwo\nthr")?
+        let lines = daemon.Lines.open(path, 0)?
+        defer lines.close()
+        let said: Vec<str> = []
+        while lines.next() is .Some(l) {
+            let text = std.text.from_utf8_lossy(l)
+            said.push(text.clone())
+            if text == "thr" { std.sys.Fs.write(path, b"one\n\ntwo\nthree\n")? }
+        }
+        assert said == ["one\n", "\n", "two\n", "thr"]
+        assert lines.done == 9
+        let from = lines.done
+        let again = daemon.Lines.open(path, from)?
+        defer again.close()
+        assert (again.next_text() ?? "") == "three\n"
+        assert again.next_text() is .None
+        assert again.done == 15
+    }
+}

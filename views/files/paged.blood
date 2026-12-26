@@ -1,0 +1,213 @@
+/// A PDF in the large view: its pages one under another, scrolled and zoomed, each drawn as it comes near what's in sight and as sharp as
+/// it's shown; those far from it are let go of.
+/// Untyped: the shell's own requests and answers.
+namespace views.files
+
+struct Paged {
+    /// Which of the view's it is.
+    item: u64
+    path: str
+    name: str
+    /// How large each page is, in the paper's own measure: none till it's read.
+    sizes: Vec<(f32, f32)> = []
+    failed: bool = false
+    zoom: f32 = 1.0
+    /// How far down it is, and where the pages' middle is from the view's.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The pages that are drawn or asked for, and how many pixels wide.
+    held: Map<u64, u64> = Map.new<u64, u64>()
+    /// How many of those asked for are still to come: no more are asked for till they have, however fast it's zoomed.
+    waits: u64 = 0
+}
+
+/// The numbers pages come under: from here, `A_WINDOW` for each window.
+const PAGES: u32 = 3000000
+const A_WINDOW: u32 = 10000
+/// A page's widest on the screen, fitted; the room round each; the most pixels one's drawn at.
+const FITTED: f32 = 920.0
+const AROUND: f32 = 12.0
+const WIDEST: f32 = 4096.0
+const NEAREST: f32 = 0.5
+const FARTHEST: f32 = 6.0
+
+fn page_slot(window: u32, n: u64) -> u32 { PAGES + window % 100 * A_WINDOW + n.to_u32() % A_WINDOW }
+
+/// Where its pages are: all under the bar, between the arrows.
+fn pages_box(room: ui.Size) -> ui.Rect {
+    // (a Mac's window has nothing of the screen's own at its edges)
+    let r = stage_of(room, ui.Insets.all(0.0))
+    ui.Rect { x: r.x, y: r.y, w: r.w, h: std.num.max<f32>(room.h - r.y, 40.0) }
+}
+
+fn page_wide(zoom: f32, place: ui.Rect) -> f32 { std.num.clamp<f32>(place.w - 2.0 * AROUND, 80.0, FITTED) * zoom }
+
+/// Each page's top and height at that width, and how tall they all are.
+fn pages_laid(sizes: Vec<(f32, f32)>, wide: f32) -> (Vec<(f32, f32)>, f32) {
+    let top = AROUND
+    let out: Vec<(f32, f32)> = []
+    for z in sizes { let h = wide * z.1 / std.num.max<f32>(z.0, 1.0); out.push((top, h)); top += h + AROUND }
+    (out, top)
+}
+
+/// Where the first page is as it opens: what the tile flies to.
+fn first_page(g: Large, own: ui.Size, room: ui.Size) -> ui.Rect {
+    let place = pages_box(room)
+    let wide = page_wide(1.0, place)
+    let (w, h) = if g.pdf is .Some(p) && p.item == g.at && p.sizes.len() > 0 { p.sizes[0] } else { (own.w, own.h) }
+    ui.Rect { x: place.x + (place.w - wide) / 2.0, y: place.y + AROUND, w: wide, h: wide * h / std.num.max<f32>(w, 1.0) }
+}
+
+/// Kept so there's no more round the pages than there is.
+fn Paged.keep_in(mut p: Paged, place: ui.Rect) {
+    let wide = page_wide(p.zoom, place)
+    let (_, all) = pages_laid(p.sizes, wide)
+    let side = std.num.max<f32>((wide + 2.0 * AROUND - place.w) / 2.0, 0.0)
+    p.x = std.num.clamp<f32>(p.x, 0.0 - side, side)
+    p.y = std.num.clamp<f32>(p.y, 0.0, std.num.max<f32>(all - place.h, 0.0))
+}
+
+fn pages_end(mut s: views.Model, i: u64) {
+    let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
+    let window = s.areas.files.large[i].window
+    s.areas.files.large[i].pdf = .None
+    for n in p.held.keys() { s.kit.pictures.still(page_slot(window, n)) }
+    s.touch(.Files)
+}
+
+/// After a frame: it's read once it's in its place, the pages near what's in sight are asked for, and the others let go of.
+fn pages_go(mut s: views.Model, i: u64, there: bool, scale: f32) -> bool {
+    let (window, at) = (s.areas.files.large[i].window, s.areas.files.large[i].at)
+    let item = s.areas.files.large[i].items[at].clone()
+    let .Some(p) = s.areas.files.large[i].pdf.clone() else {
+        if !item.pdf || !there { return false }
+        s.areas.files.large[i].pdf = .Some(Paged { item: at, path: item.path.clone(), name: item.name.clone() })
+        s.app.call(.Files, views.At { window }.tag("pages ${at}"), .Read, "{\"path\":${client.quoted(item.path)},\"pdf\":true}")  // (untyped: the shell's own request)
+        return true
+    }
+    if p.item != at { pages_end(mut s, i); return true }
+    if p.sizes.len() == 0 { return false }
+    let place = pages_box(s.windows[s.window(views.At { window })].room)
+    let wide = page_wide(p.zoom, place)
+    let (laid, _) = pages_laid(p.sizes, wide)
+    let px = std.num.min<f32>(std.f32.round(wide * scale), WIDEST).to_u64()
+    let changed = false
+    let idle = p.waits == 0
+    for n in 0..laid.len() {
+        let near = laid[n].0 + laid[n].1 > p.y - place.h / 2.0 && laid[n].0 < p.y + place.h * 1.5
+        let had = p.held.lookup(n)
+        if near && had != .Some(px) && idle {
+            p.waits += 1
+            if had is .None { s.kit.pictures.live(page_slot(window, n), window.to_u64()) }
+            p.held.insert(n, px)
+            // (untyped: the shell's own request)
+            s.app.call(.Files, views.At { window }.tag("page ${n}"), .Read, "{\"path\":${client.quoted(item.path)},\"pdf\":true,\"page\":${n + 1},\"wide\":${px},\"slot\":${page_slot(window, n)}}")
+            changed = true
+        } else if !near && had is .Some(_) { let _ = p.held.remove(n); s.kit.pictures.still(page_slot(window, n)); changed = true }
+    }
+    if changed { s.areas.files.large[i].pdf = .Some(p) }
+    changed
+}
+
+/// How large its pages are, or that it can't be read.
+fn pages_said(mut s: views.Model, window: u32, said: str, r: client.Reply) {
+    let .Some(i) = s.areas.files.of(window) else { return }
+    let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
+    if "${p.item}" != said { return }
+    for one in std.text.split(client.text_at(std.json.Cursor.new(r.body), "pages"), ",") {
+        let two = std.text.split(one, " ")
+        if two.len() == 2 { p.sizes.push((measure(two[0]), measure(two[1]))) }
+    }
+    p.failed = r.error != "" || p.sizes.len() == 0
+    s.areas.files.large[i].pdf = .Some(p)
+    s.touch(.Files)
+}
+
+/// A page has come, or can't be drawn: it stays white.
+fn page_came(mut s: views.Model, window: u32) {
+    let .Some(i) = s.areas.files.of(window) else { return }
+    let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
+    if p.waits > 0 { p.waits -= 1 }
+    s.areas.files.large[i].pdf = .Some(p)
+    s.touch(.Files)
+}
+
+fn measure(t: str) -> f32 { try { std.num.parse_f64(t)?.to_f32() } catch { _ => 1.0 } }
+
+/// Scrolled or zoomed.
+fn pages_did(mut s: views.Model, i: u64, room: ui.Size, move what: Do) {
+    let .Some(p) = s.areas.files.large[i].pdf.clone() else { return }
+    let place = pages_box(room)
+    let (z, x, y): (f32, f32, f32) = match what {
+        .Zoom(k, x, y) => (p.zoom * k, x, y)
+        .Times(k) => (p.zoom * k, place.x + place.w / 2.0, place.y + place.h / 2.0)
+        .Fit => (1.0, place.x + place.w / 2.0, place.y + place.h / 2.0)
+        .Pan(dx, dy) => { p.x += dx; p.y -= dy; (p.zoom, 0.0, 0.0) }
+        _ => return
+    }
+    z = std.num.clamp<f32>(z, NEAREST, FARTHEST)
+    if z != p.zoom {
+        // What's at the point stays there.
+        let k = z / p.zoom
+        let (dx, dy) = (x - place.x - place.w / 2.0, y - place.y)
+        p.x = dx + (p.x - dx) * k
+        p.y = (p.y + dy) * k - dy
+        p.zoom = z
+    }
+    p.keep_in(place)
+    s.areas.files.large[i].pdf = .Some(p)
+    s.touch(.Files)
+}
+
+/// Whether that point of the window is on one of its pages: a press beside them closes it.
+fn on_page(g: Large, x: f32, y: f32, room: ui.Size) -> bool {
+    let place = pages_box(room)
+    let .Some(p) = g.pdf else { return first_page(g, ui.Size { w: 612.0, h: 792.0 }, room).contains(x, y) }
+    let wide = page_wide(p.zoom, place)
+    let left = place.x + (place.w - wide) / 2.0 + p.x
+    if x < left || x > left + wide { return false }
+    pages_laid(p.sizes, wide).0.any(|r| y - place.y + p.y >= r.0 && y - place.y + p.y <= r.0 + r.1)
+}
+
+/// The page in the middle of what's in sight, and how many there are: "Page 2 of 5".
+fn page_now(g: Large, room: ui.Size) -> str {
+    let .Some(p) = g.pdf else { return "" }
+    if p.sizes.len() == 0 || p.item != g.at { return "" }
+    let place = pages_box(room)
+    let (laid, _) = pages_laid(p.sizes, page_wide(p.zoom, place))
+    let n: u64 = 0
+    while n + 1 < laid.len() && laid[n].0 + laid[n].1 + AROUND <= p.y + place.h / 2.0 { n += 1 }
+    words.linked_media.page_of("${n + 1}", "${laid.len()}")
+}
+
+/// Its pages, as far as they're drawn. `poster`: what stood for the first of them.
+fn pages(s: views.Model, g: Large, p: Paged, room: ui.Size, poster: str, mut v: ui.View<views.Msg>) {
+    let place = pages_box(room)
+    let wide = page_wide(p.zoom, place)
+    let (laid, _) = pages_laid(p.sizes, wide)
+    let clip = v.style(ui.Style { clip_children: true })
+    let cut = ui.Rect { x: 0.0, y: place.y, w: room.w, h: place.h }
+    views.part(mut v, "pages", cut) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(cut.w), h: .Fixed(cut.h), style: clip }) { mut v =>
+            for n in 0..laid.len() {
+                let (top, h) = laid[n]
+                if !p.held.contains(n) || top + h < p.y || top > p.y + place.h { continue }
+                let at = ui.Rect { x: place.x + (place.w - wide) / 2.0 + p.x, y: top - p.y, w: wide, h }
+                at_rect(mut v, "page ${n}", ui.Size { w: cut.w, h: cut.h }, at) { mut v =>
+                    one_page(s, g, n, wide, h, poster, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// One of them: white till it's drawn, the first as its tile had it.
+priv fn one_page(s: views.Model, g: Large, n: u64, wide: f32, h: f32, poster: str, mut v: ui.View<views.Msg>) {
+    let paper = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
+    let slot = page_slot(g.window, n)
+    let drawn = s.kit.pictures.going(slot, g.window.to_u64())
+    v.stack("paper", ui.Box { w: .Fixed(wide), h: .Fixed(h), style: paper }) { mut v =>
+        if drawn { kit.lively(s.kit.pictures, mut v, "drawn", slot, wide, h) }
+        if !drawn && n == 0 { kit.picture(s.kit.pictures, mut v, "drawn", poster, wide, h) }
+    }
+}

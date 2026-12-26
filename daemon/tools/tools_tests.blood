@@ -1,0 +1,174 @@
+namespace daemon.tools
+
+fn rec(line: str) -> Option<Rec> { rec_of(daemon.js.parse(line) ?? std.json.Value.Null) }
+
+fn rec_is(line: str, who: str, words: str, tool: bool) needs { std.test.Asserts } {
+    let .Some(r) = rec(line) else { assert false; return }
+    assert r.who == who
+    assert r.text == words
+    assert r.tool == tool
+}
+
+const NOTE: str = "[Image: original 1900x2269, displayed at 1758x2100. Multiply coordinates by 1.08 to map to original image.]"
+
+test "claude code's own rows and image notes are never read as said" {
+    assert rec("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"$NOTE\"}}").is_none()
+    assert rec("{\"type\":\"user\",\"turnCompanion\":true,\"message\":{\"content\":\"x\"}}").is_none()
+    rec_is("{\"type\":\"user\",\"message\":{\"content\":\"$NOTE\\n$NOTE\"}}", "user", "", false)
+    rec_is("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"},{\"type\":\"text\",\"text\":\"$NOTE\"}]}}", "user", "", true)
+    rec_is("{\"type\":\"user\",\"message\":{\"content\":\"Can I stop getting stuff like this: $NOTE\"}}", "user", "Can I stop getting stuff like this: $NOTE", false)
+}
+
+test "transcript records are read as said" {
+    rec_is("{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}", "user", "hello", false)
+    rec_is("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"a\"},7,{\"type\":\"tool_use\"},{\"type\":\"text\",\"text\":\"b\"}]}}", "assistant", "a\nb", true)
+    assert rec("{\"type\":\"system\",\"message\":{\"content\":\"x\"}}").is_none()
+    rec_is("{\"type\":\"user\",\"message\":\"odd\"}", "user", "", false)
+}
+
+test "a wait that ran out or heard nothing tells nothing" {
+    assert Answered { session: "s" }.quiet()
+    assert Answered { session: "s", still_working: true }.quiet()
+    assert Answered { session: "s", answer: .Some(.Some("  ")) }.quiet()
+    assert !Answered { session: "s", answer: .Some(.Some("Done.")) }.quiet()
+    assert !Answered { session: "s", asking: .Some("Bash") }.quiet()
+    assert !Answered { session: "s", exited: .Some(.Some(1)) }.quiet()
+    assert !Answered { session: "s", lost: true }.quiet()
+    assert !Answered { session: "s", interrupted: .Some("cut") }.quiet()
+    assert !Answered { session: "s", why: .Some("no such chat") }.quiet()
+    assert !Answered { session: "s", failed: .Some(true) }.quiet()
+}
+
+test "answers keep their shape" {
+    let a = on_host(answer_of("s", "ok", false), Named { host: .Some("h") })
+    assert a.json().encode() == r#"{"session":"s","host":"h","answer":"ok","error":false,"host_name":null}"#
+    let lost = so_far("s", "")
+    lost.lost = true
+    lost.why = .Some("gone")
+    assert lost.json().encode() == r#"{"session":"s","answer":null,"lost":true,"said_so_far":"","error":"gone"}"#
+    assert lost.over() == .Some("failed")
+    assert a.over() == .Some("finished")
+}
+
+test "a sender's tag is no part of what's said" {
+    assert unsaid("<baude-sender kind=\"chat\" name=\"A\">x</baude-sender>\n\nhi") == "hi"
+    assert unsaid("<baude-sender>x</baude-sender>\nhi\n") == "hi\n"
+    assert unsaid("<baude-sender kind=\"a\">x</baude-sender>") == ""
+    assert unsaid("<baude-sender kind=\"a\">x</baude-sender>hi") == "<baude-sender kind=\"a\">x</baude-sender>hi"
+    assert unsaid("<baude-sender kind=a>x</baude-sender>\nhi") == "<baude-sender kind=a>x</baude-sender>\nhi"
+    assert unsaid("hi") == "hi"
+}
+
+test "a turn is found in the transcript by what was asked" {
+    let recs: Vec<Rec> = [Rec { who: "user", text: "one", tool: false }, Rec { who: "assistant", text: "a", tool: true }, Rec { who: "user", text: "", tool: true }, Rec { who: "assistant", text: "b", tool: false },
+        Rec { who: "user", text: "two", tool: false }, Rec { who: "assistant", text: "c", tool: true }]
+    let first = since(recs, .Some(" one "))
+    assert first.asked && first.next
+    assert first.answer == "b"
+    assert first.said == "a\nb"
+    let last = since(recs, .None)
+    assert last.asked && !last.next
+    assert last.answer == ""
+    assert last.said == "c"
+    assert !since(recs, .Some("three")).asked
+}
+
+test "emission's host routes the call without reaching the page" {
+    let args = daemon.js.parse(r#"{"host":"test-host","tabId":"tab-2","url":"https://example.invalid/"}"#) ?? std.json.Value.Null
+    let call = emission_request("navigate", args)?
+    assert daemon.js.text_in(call, "op") == "navigate"
+    assert daemon.js.text_in(call, "tab") == "tab-2"
+    assert daemon.js.text_in(call, "url") == "https://example.invalid/"
+    assert daemon.js.at(call, "host").is_none() && daemon.js.at(call, "tabId").is_none()
+    assert emission_request("navigate", without(args, "host"))? == call
+}
+
+test "pages are found by any case or their own name" {
+    let pages: Vec<str> = ["Home", "Ideas", "Work:Plans"]
+    assert page_named(pages, "ideas") == .Some("Ideas")
+    assert page_named(pages, "plans") == .Some("Work:Plans")
+    assert page_named(pages, "nope").is_none()
+    assert sorted_pages(["Ideas", "Work:Plans", "Home"]) == ["Home", "Ideas", "Work:Plans"]
+}
+
+test "globs match as fnmatch does" {
+    assert matches_glob("src/main.rs", "**.rs")
+    assert matches_glob("a/x/b", "a**b")
+    assert matches_glob("src/lib.rs", "*.rs")
+    assert !matches_glob("src/lib.py", "*.rs")
+    assert matches_glob("[a", "[a") && !matches_glob("a", "[a")
+    assert matches_glob("b", "[a-c]") && !matches_glob("b", "[!a-c]") && matches_glob("]", "[]]")
+}
+
+test "a line in comes to its step" {
+    assert step("{\"method\":\"tools/call\",\"params\":{}}", "n", "N", "[]") is .Nothing
+    let .Reply { line } = step("{\"id\":\"a\",\"method\":\"zip\"}", "n", "N", "[]") else { assert false; return }
+    assert line == "{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"error\":{\"code\":-32601,\"message\":\"unknown method\"}}\n"
+    let .Cancel { id } = step("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":7}}", "n", "N", "[]") else { assert false; return }
+    assert id == "7"
+    assert result_line("1", Said { pieces: [.Text { text: "no" }], error: true }) == "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\"}],\"isError\":true}}\n"
+}
+
+test "the access tool only ever reads and tries" {
+    let list = daemon.js.parse(mesh_list()) ?? std.json.Value.Null
+    for k in ["host", "chat", "who", "level", "share", "only"] { assert takes(list, "access", k) }
+    assert !takes(list, "access", "set")
+}
+
+fn a_shell(allowed: Vec<str>) -> Shell {
+    Shell { chat: "c", dir: "/x", servers: [Server { name: "chat", args: [] }, Server { name: "mesh", args: [] }, Server { name: "my__app", args: [] }, Server { name: "my", args: [] }], allowed: allowed.clone() }
+}
+
+test "only tools run unasked run from the shell" {
+    let s = a_shell(["mcp__mesh__hosts", "mcp__chat", "mcp__my__app__*"])
+    assert s.lets("mcp__mesh__hosts")
+    assert !s.lets("mcp__mesh__run_task")
+    assert !s.lets("mcp__mesh__hosts_x")
+    assert s.lets("mcp__chat__ask_user")
+    assert !s.lets("mcp__chatter__x")
+    assert s.lets("mcp__my__app__frame")
+    let all = a_shell([])
+    all.all = true
+    assert all.lets("mcp__mesh__run_task")
+    all.denied = ["mcp__chat"]
+    assert !all.lets("mcp__chat__ask_user")
+    s.denied = ["mcp__mesh__hosts"]
+    assert !s.lets("mcp__mesh__hosts")
+    let plan = a_shell(["mcp__mesh__hosts"])
+    plan.plan = true
+    assert !plan.lets("mcp__mesh__hosts")
+    assert plain_name("hosts") && !plain_name("a/../b") && !plain_name("")
+}
+
+test "a tool is split by its longest server" {
+    let s = a_shell([])
+    assert s.split("mcp__my__app__frame") == .Some((2, "frame"))
+    assert s.split("mcp__mesh__hosts") == .Some((1, "hosts"))
+    assert s.split("mcp__mesh__").is_none()
+    assert s.split("mcp__nope__x").is_none()
+    assert s.split("hosts").is_none()
+}
+
+fn shell_args(args: Vec<str>) -> str { try { shell_arguments(args)? } catch { Fail { text } => "no: $text" } }
+
+test "a command's arguments are JSON or flags" {
+    assert shell_args([r#"{"id": "x", "n": 2}"#]) == r#"{"id": "x", "n": 2}"#
+    assert shell_args(["--id", "abc", "--max-chars=20", "--wait", "true", "--names", r#"["a"]"#]) == r#"{"id":"abc","max_chars":20,"wait":true,"names":["a"]}"#
+    assert shell_args([]) == "{}"
+    assert shell_args(["--id"]) == "no: --id has no value"
+    assert shell_args(["bare"]).starts_with("no: bare: give the arguments")
+    assert shell_args(["{no"]).starts_with("no: ")
+}
+
+test "an agent's servers as claude is given them" {
+    let t = AgentTools { servers: [Server { name: "chat", args: ["chat-tools", "--socket", "/s"], env: [("BAUDE_SESSION", "c")] }] }
+    assert t.config("/exe") == r#"{"mcpServers":{"chat":{"command":"/exe","args":["chat-tools","--socket","/s"],"env":{"BAUDE_SESSION":"c"}}}}"#
+    t.allow("mesh", mesh_list())
+    assert t.rules.contains("mcp__mesh__hosts") && t.rules.contains("mcp__mesh__start_session")
+    for asked in ASKED_ABOUT { assert !t.rules.contains("mcp__mesh__$asked") }
+}
+
+test "what came of a followed wait is one line" {
+    let ran_out = Followed { text: "x", quiet: true, on: Named { host: .Some("h") } }
+    assert ran_out.line() == r#"{"text":"x","over":null,"asking":false,"host":"h","host_name":null,"superseded":false,"quiet":true}"#
+}

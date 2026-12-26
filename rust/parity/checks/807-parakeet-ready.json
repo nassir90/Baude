@@ -1,7 +1,0 @@
-{
- "id": "807-parakeet-ready",
- "rows": [],
- "feature": "Parakeet installs, and shows words from the first ones said",
- "check": "Given none of Parakeet's files, when CPU / Parakeet TDT v3 or v2 is installed from Dependencies, then its files come from an address whose content can't change, each is checked, and its row says it's installed; run again, nothing's fetched; the archive an earlier version fetched it as is gone. Given it picked as the input model, when a dictation starts and the model is still loading, then the words are captioned as they're said, up to the first pause at least, and its own text replaces them once it's loaded. A message sent meanwhile waits for that text, and nothing says it timed out. Enter pressed as one speaks sends what's said so far and the microphone stays on; after the app restarts the microphone is on again with the same model. With an MLX model, given a dictation going, when Baude is quit (or crashes), then the speech server it started stops too; after a restart only the new one runs.",
- "gpui": "BAUDE_VOICE_DIR=EMPTY-FOLDER rust/voice/models.sh --parakeet-v3; INPUT=parakeet-v3 CASES=\"menu-on menu-sent quit-on\" BAUDE_VOICE_DIR=COPY SHOT=chat SCENE_SETUP=rust/scenes/dictation-restart.sh rust/scenes/scenes.sh OUT; baude_voice dictates_a_recording with BAUDE_VOICE_TEST_INPUT=parakeet-v3"
-}

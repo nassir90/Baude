@@ -1,0 +1,219 @@
+/// Open a folder on another host: its path typed, from the chat's folder there (else the host's home), that host's folders listed
+/// under it as it's typed. The keys are a file chooser's (BaudeInternal#295).
+namespace views.dialogs
+
+const FOLDERS_H: f32 = 240.0
+
+pub enum FolderDo { Into(str), Home, Hidden, Open }
+
+struct Folders {
+    /// What's listed: the folder, and what its folders' names begin with; the one lit; those with a dot too.
+    dir: str = ""
+    part: str = ""
+    rows: Vec<str> = []
+    lit: Option<u64> = .None
+    hidden: bool = false
+    /// The newest listing asked for: an older one's answer is dropped.
+    asked: u64 = 0
+    top: f32 = 0.0
+    reveal: bool = false
+}
+
+/// `chat`: the one that's moved there, "" for the new session that's open; ANEW: a new one's started there.
+pub const ANEW: str = "anew"
+pub fn ask_folder(mut s: views.Model, at: views.At, host: str, chat: str, from: str) {
+    if s.is_open(at, .Dialogs, "host_folder", "${host}\n${chat}") { return }
+    let i = s.seat(at)
+    s.seats[i].dialogs.folders = Folders { asked: s.seats[i].dialogs.folders.asked }
+    s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "host_folder", id: "${host}\n${chat}", w: 480.0 })
+    go_folder(mut s, at, if from.ends_with("/") { from.clone() } else { "${from}/" })
+}
+
+/// The host and the chat it's open for.
+fn folder_for(s: views.Model, at: views.At) -> Option<(str, str)> {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 || !(s.windows[w].over[n - 1].area is .Dialogs) || s.windows[w].over[n - 1].what != "host_folder" { return .None }
+    let id = s.windows[w].over[n - 1].id.clone()
+    let cut = std.text.find_byte_in(id, 0, id.len, 10)
+    .Some((id[0..cut].clone(), id[std.num.min<u64>(cut + 1, id.len)..id.len].clone()))
+}
+
+fn home_of(s: views.Model, host: str) -> str { if s.app.host_at(host) is .Some(h) { if s.app.hosts[h].home != "" { return s.app.hosts[h].home.clone() } }; "/" }
+
+/// The path is that now, its caret at the end, and it has the keys.
+fn go_folder(mut s: views.Model, at: views.At, path: str) {
+    let i = s.seat(at)
+    s.seats[i].dialogs.field = kit.Field.new(s.look, path, true)
+    s.seats[i].dialogs.field.edit.focused = true
+    let _ = s.seats[i].dialogs.field.edit.key(s.look, .Go { to: .End, extend: false }, false)
+    let w = s.window(at)
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"))
+    list_folders(mut s, at)
+}
+
+fn list_folders(mut s: views.Model, at: views.At) {
+    let .Some((host, _)) = folder_for(s, at) else { return }
+    let i = s.seat(at)
+    s.seats[i].dialogs.folders.asked += 1
+    let (dir, _) = client.folder_listing(s.seats[i].dialogs.field.text(), home_of(s, host))
+    let _ = s.app.ask(host, .Dialogs, at.tag("folders ${s.seats[i].dialogs.folders.asked}"), wire.ListDir { path: .Some(dir) }.write())
+}
+
+fn folders_came(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
+    if !s.seated(at) { return }
+    let i = s.seat(at)
+    if what != "folders ${s.seats[i].dialogs.folders.asked}" { return }
+    let .Some((host, _)) = folder_for(s, at) else { return }
+    let (dir, part) = client.folder_listing(s.seats[i].dialogs.field.text(), home_of(s, host))
+    let hidden = s.seats[i].dialogs.folders.hidden
+    let got = wire.Dir.read(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }))
+    let rows = if r.error != "" || got.error != "" { [] } else { client.folders_shown(dir, part, got.entries, hidden) }
+    s.seats[i].dialogs.folders = Folders { dir: move dir, part: move part, rows: move rows, hidden, asked: s.seats[i].dialogs.folders.asked, reveal: true }
+    s.touch(.Dialogs)
+}
+
+fn folder_does(mut s: views.Model, at: views.At, act: FolderDo) {
+    let .Some((host, chat)) = folder_for(s, at) else { return }
+    let i = s.seat(at)
+    match act {
+        .Into(name) => { let to = client.folder_into(s.seats[i].dialogs.folders.dir, name); go_folder(mut s, at, to) }
+        .Home => { let home = home_of(s, host); go_folder(mut s, at, if home.ends_with("/") { home } else { "${home}/" }) }
+        .Hidden => { s.seats[i].dialogs.folders.hidden = !s.seats[i].dialogs.folders.hidden; list_folders(mut s, at) }
+        .Open => {
+            let to = client.folder_opened(s.seats[i].dialogs.field.text(), home_of(s, host))
+            let _ = s.shut(at)
+            if chat == ANEW { views.sidebar.start_in(mut s, at, host, to) } else { views.composer.moved_to(mut s, at, host, chat, to) }
+        }
+    }
+}
+
+/// The one lit, else the only one there is.
+fn folder_meant(f: Folders) -> Option<str> {
+    if f.lit is .Some(k) { if k < f.rows.len() { return .Some(f.rows[k].clone()) } }
+    let real = f.rows.filter(|n| n != "..")
+    if real.len() == 1 { .Some(real[0].clone()) } else { .None }
+}
+
+/// A key that's the chooser's own. False: the path's.
+fn folder_key(mut s: views.Model, at: views.At, key: ui.KeyIn, m: ui.Mods) -> bool {
+    let i = s.seat(at)
+    let plain = !m.shift && !m.ctrl && !m.opt && !m.cmd
+    let over = !m.shift && !m.ctrl && m.opt != m.cmd
+    let n = s.seats[i].dialogs.folders.rows.len()
+    match key {
+        .Tab => {
+            if !plain { return false }
+            let typed = s.seats[i].dialogs.field.text()
+            let .Some((host, _)) = folder_for(s, at) else { return true }
+            // (only from what's listed for what's typed now)
+            let f = s.seats[i].dialogs.folders.clone()
+            if client.folder_listing(typed, home_of(s, host)) != (f.dir.clone(), f.part.clone()) { return true }
+            if client.folder_completed(typed, f.part, f.rows) is .Some(to) { go_folder(mut s, at, to) }
+            true
+        }
+        .Up | .Down => {
+            let down = key == .Down
+            if over {
+                if !down { folder_does(mut s, at, .Into("..")) } else if folder_meant(s.seats[i].dialogs.folders) is .Some(name) { folder_does(mut s, at, .Into(name)) }
+                return true
+            }
+            if !plain { return false }
+            if n == 0 { return true }
+            s.seats[i].dialogs.folders.lit = .Some(match s.seats[i].dialogs.folders.lit {
+                .Some(k) => if down { std.num.min<u64>(k + 1, n - 1) } else if k > 0 { k - 1 } else { 0 }
+                // (the first past "..", else the last)
+                .None => if !down { n - 1 } else if n > 1 && s.seats[i].dialogs.folders.rows[0] == ".." { 1 } else { 0 }
+            })
+            s.seats[i].dialogs.folders.reveal = true
+            true
+        }
+        .Enter => {
+            if m.shift { return false }
+            if plain && s.seats[i].dialogs.folders.lit is .Some(_) { if folder_meant(s.seats[i].dialogs.folders) is .Some(name) { folder_does(mut s, at, .Into(name)) } } else { folder_does(mut s, at, .Open) }
+            true
+        }
+        .Home => { if !m.opt { return false }; folder_does(mut s, at, .Home); true }
+        .Char { ch } => { if ch != 'h' || !m.ctrl || m.cmd || m.opt || m.shift { return false }; folder_does(mut s, at, .Hidden); true }
+        _ => false
+    }
+}
+
+fn folder_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if ev.kind is .Key { key, .. } { if folder_key(mut s, at, key, s.look.held(ev.mods)) { blink_name(mut s, at, mut cmds); return } }
+    let l = s.look.clone()
+    let was = s.seats[i].dialogs.field.text()
+    match s.seats[i].dialogs.field.hear(l, move ev) {
+        .Escape => { let _ = s.shut(at); return }
+        .Copy { text, cut } => { let _ = cut; s.app.call(.Dialogs, "copy", .Copy, text) }
+        .Paste => s.app.call(.Dialogs, at.tag("paste"), .Paste, "")
+        _ => {}
+    }
+    if s.seats[i].dialogs.field.text() != was { list_folders(mut s, at) }
+    blink_name(mut s, at, mut cmds)
+}
+
+fn folder_row_h(l: look.Look) -> f32 { l.line(kit.TEXT) + 12.0 }
+
+fn folder_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    let cut = std.text.find_byte_in(o.id, 0, o.id.len, 10)
+    let host = o.id[0..cut].clone()
+    let f = s.seats[s.seat(at)].dialogs.folders
+    let main = ui.Mods { shift: true, ..l.main() }
+    v.key(.Char { ch: 'h' }, main, to(at, .Folder(.Home)))
+    v.key(.Char { ch: '.' }, main, to(at, .Folder(.Hidden)))
+    v.key(.Char { ch: '>' }, main, to(at, .Folder(.Hidden)))
+    v.key(.Char { ch: '.' }, ui.Mods { opt: true }, to(at, .Folder(.Hidden)))
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.sidebar.open_folder_on(host_name(s, host)), w)
+        kit.field(l, mut v, "words", s.seats[s.seat(at)].dialogs.field, "", w, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Dialogs(.Typed(move ev))) })
+        let h = folder_row_h(l)
+        let tall = std.num.clamp<f32>(room.h - 180.0, h * 2.0, FOLDERS_H)
+        let card = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: l.card(8.0), border_w: 1.0, border: .Some(kit.solid(l, l.c.rule)), clip_children: true })
+        v.scroll("rows", ui.Box { w: .Fixed(w), h: .Fixed(tall), style: card, pad: ui.Insets.all(1.0) }) { mut v =>
+            let n = f.rows.len()
+            // (a folder may have thousands: only those near are drawn)
+            let from = std.num.min<u64>(std.num.max<f32>(f.top / h - 8.0, 0.0).to_u64(), n)
+            let end = std.num.min<u64>(from + (tall / h).to_u64() + 18, n)
+            if from > 0 { v.rect("over", ui.Box { h: .Fixed(from.to_f32() * h) }) }
+            for k in from..end {
+                let lit = f.lit == .Some(k)
+                let look = v.style(ui.Style { bg: if lit { .Some(kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.18)) } else { .None }, hover_bg: if lit { .None } else { .Some(kit.glaze_on(l, l.c.frame, l.c.window_fg_color, 0.06)) }, transition: .Snap })
+                v.row_ix(k, ui.Box { h: .Fixed(h), align: .Center, style: look, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.line(l, mut v, "name", f.rows[k], kit.TEXT, kit.ink(l), w - 22.0) }
+                v.on_click(to(at, .Folder(.Into(f.rows[k].clone()))))
+                v.describe(if lit { ui.SELECTED } else { 0u8 }, f.rows[k])
+                kit.no_stop(mut v)
+            }
+            if end < n { v.rect("under", ui.Box { h: .Fixed((n - end).to_f32() * h) }) }
+        }
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "open", words.common.open(), .Suggested, each, to(at, .Folder(.Open)))
+        }
+    }
+}
+
+/// The lit row's in sight, and those round it are drawn. True when it moved.
+fn folder_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if folder_for(s, at) is .None { return false }
+    let n = s.window(at)
+    let id = views.place_over(s.windows[n].over[s.windows[n].over.len() - 1]).child("ask").child("rows")
+    let .Some(r) = w.rect_of(id) else { return false }
+    let i = s.seat(at)
+    let h = folder_row_h(s.look)
+    let now = w.scroll_of(id)
+    let to = now
+    if s.seats[i].dialogs.folders.reveal {
+        s.seats[i].dialogs.folders.reveal = false
+        let y = h * (s.seats[i].dialogs.folders.lit ?? 0).to_f32()
+        if y < now { to = y } else if y + h > now + r.h - 2.0 { to = y + h - r.h + 2.0 }
+        if to != now { let _ = w.eph.scroll_by(id, to - now, std.num.max<f32>(h * s.seats[i].dialogs.folders.rows.len().to_f32(), to), t_ns); w.invalidate() }
+    }
+    let moved = to != now || (to - s.seats[i].dialogs.folders.top).abs() > h * 4.0
+    if moved { s.seats[i].dialogs.folders.top = to }
+    moved
+}

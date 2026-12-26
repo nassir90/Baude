@@ -1,0 +1,128 @@
+/// What a right press opens on a chat: on its words, on a link, on a picture.
+namespace views.chat
+
+/// What the open menu is of: a link's address, or a picture's key, with the row and node it's drawn in.
+struct About { url: str = "", picture: str = "", by: ui.Id = ui.NO_KEY, from: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+
+pub enum Pick { Copy, All, CopyLink, OpenLink, Folder, FolderOutside, View, CopyPicture, OpenPicture, PictureFolder, Browser, Internal, Bookmark, InFiles }
+
+/// The menu of a permission's Circumvent: the models it can be handed to.
+const HAND: str = "hand"
+
+fn menu_name(at: views.At) -> str { views.menu(at, .Chat, "page", "") }
+
+/// Opens it at a point of the window.
+fn hang(mut s: views.Model, at: views.At, move about: About, x: f32, y: f32, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    s.seats[i].chat.about = move about
+    cmds.send(.Kit(.MenuDown { what: menu_name(at), at: ui.Rect.new(x, y, 1.0, 1.0), x, y, ns, by: .Pointer, window: at.window.to_u64() }))
+}
+
+/// What's in a menu it named with `views.menu(at, .Chat, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == HAND { hands(s, at, id, mut m); return }
+    if what != "page" { return }
+    let _ = id.len
+    let c = s.seats[s.seat(at)].chat
+    let on = c.about
+    if on.picture != "" { picture_items(s, at, on, mut m); return }
+    let picked = c.page.selects()
+    let name = views.signal.linked(on.url)
+    if name != "" {
+        m.item(views.signal.copies(s, c.host, c.chat, name).0, .In(at, .Chat(.Picked(.CopyLink))))
+        if picked { m.line(); m.item(words.common.copy(), .In(at, .Chat(.Picked(.Copy)))) }
+        if picked && marks_of(s, c.host, c.chat) is .Some(_) { m.item(words.bookmarks.bookmark(), .In(at, .Chat(.Picked(.Bookmark)))) }
+        return
+    }
+    if on.url != "" {
+        if linked(s, c.host, c.chat, on.url) is .Some(f) { file_items(s, at, f, mut m) } else {
+            views.frame.link_items(at, on.url, mut m)
+        }
+        if picked { m.line() ; m.item(words.common.copy(), .In(at, .Chat(.Picked(.Copy)))) }
+        if picked && marks_of(s, c.host, c.chat) is .Some(_) { m.item(words.bookmarks.bookmark(), .In(at, .Chat(.Picked(.Bookmark)))) }
+        return
+    }
+    m.add(kit.Item<views.Msg> { label: words.common.copy(), disabled: !picked, msg: .Some(.In(at, .Chat(.Picked(.Copy)))) })
+    if picked && marks_of(s, c.host, c.chat) is .Some(_) { m.item(words.bookmarks.bookmark(), .In(at, .Chat(.Picked(.Bookmark)))) }
+    m.item(words.common.select_all(), .In(at, .Chat(.Picked(.All))))
+}
+
+/// Its host's models, the chat's own ticked.
+fn hands(s: views.Model, at: views.At, id: str, mut m: kit.Menu<views.Msg>) {
+    let c = s.seats[s.seat(at)].chat
+    let key = try { std.num.parse_u64(id)? } catch { _ => return }
+    let all = views.frame.models_of(s, c.host)
+    let own = if s.app.session(c.host, c.chat) is .Some(x) { x.model.clone() } else { "" }
+    let on = all.find(own)
+    m.pick = true
+    m.least = 290.0
+    m.most = 290.0
+    m.search = words.model_picker.search()
+    m.none = words.model_picker.none()
+    for g in all.menu("") {
+        m.head(g.heading)
+        for k in g.at {
+            let x = all.list[k]
+            m.add(kit.Item<views.Msg> { label: x.label.clone(), icon: look.Icon.named(x.icon()), words: "${x.label} ${x.r#value} ${g.heading}", checked: .Some(on is .Some(o) && o == k), msg: .Some(.In(at, .Chat(.Hand(key, x.r#value.clone())))) })
+        }
+    }
+}
+
+fn file_items(s: views.Model, at: views.At, f: Linked, mut m: kit.Menu<views.Msg>) {
+    let c = s.seats[s.seat(at)].chat
+    let here = f.host == client.HERE
+    let folder = known(s, f.host, f.path).1
+    if f.is_picture() { m.item(words.common.view(), .In(at, .Chat(.Picked(.View)))) }
+    m.item(words.linked_media.open_in_files(), .In(at, .Chat(.Picked(.InFiles))))
+    if here && !folder && !f.runs() { m.item(if f.is_html() { words.html_links.open_in_your_browser() } else { words.images.open_with_default_app() }, .In(at, .Chat(.Picked(.OpenLink)))) }
+    if here && !folder && f.is_html() && !f.runs() && c.chat != "" { m.item(words.html_links.open_in_internal_browser(), .In(at, .Chat(.Picked(.Internal)))) }
+    if here { m.item(if folder { words.linked_media.open_folder_outside() } else { words.images.show_in_folder() }, .In(at, .Chat(.Picked(if folder { .FolderOutside } else { .Folder })))) }
+    m.item(words.code_view.copy_path(), .In(at, .Chat(.Picked(.CopyLink))))
+}
+
+fn picture_items(s: views.Model, at: views.At, on: About, mut m: kit.Menu<views.Msg>) {
+    let web = on.url.starts_with("http")
+    let c = s.seats[s.seat(at)].chat
+    m.item(words.common.view(), .In(at, .Chat(.Picked(.View))))
+    if web {
+        m.item(words.html_links.open_in_your_browser(), .In(at, .Chat(.Picked(.Browser))))
+        m.item(words.html_links.open_in_internal_browser(), .In(at, .Chat(.Picked(.Internal))))
+    }
+    m.item(words.images.copy_image(), .In(at, .Chat(.Picked(.CopyPicture))))
+    if c.host == client.HERE && on.url != "" && !web {
+        m.item(words.images.open_with_default_app(), .In(at, .Chat(.Picked(.OpenLink))))
+        m.item(words.images.open_in_folder(), .In(at, .Chat(.Picked(.Folder))))
+    } else if s.look.mac && !(s.app.signed is .In) {
+        m.item(words.images.open_with_default_app(), .In(at, .Chat(.Picked(.OpenPicture))))
+        if web { m.item(words.images.open_in_folder(), .In(at, .Chat(.Picked(.PictureFolder)))) }
+    }
+}
+
+fn menu_did(mut s: views.Model, at: views.At, what: Pick) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let on = s.seats[i].chat.about.clone()
+    let file = linked(s, host, chat, on.url)
+    match what {
+        .Copy => { let _ = copied(mut s, at) }
+        .Bookmark => mark_asked(mut s, at)
+        .All => { s.seats[i].chat.page.select_all(); s.touch(.Chat) }
+        .CopyLink => {
+            let name = views.signal.linked(on.url)
+            let text = if name != "" { views.signal.copies(s, host, chat, name).1 } else if file is .Some(f) { if f.line == "" { f.path.clone() } else { "${f.path}:${f.line}" } } else { on.url.clone() }
+            s.app.call(.Chat, at.tag("copied"), .Copy, text)
+        }
+        .View => if on.picture != "" { open_picture(mut s, at, on.picture, on.by, on.from) } else if file is .Some(f) { open_file(mut s, at, f) }
+        .OpenLink | .FolderOutside => if file is .Some(f) { open_here(mut s, at, f) }
+        .Folder => if file is .Some(f) { s.app.call(.Chat, at.tag("url"), .Reveal, f.path) }
+        .Internal => views.browser.open(mut s, at, if file is .Some(f) { client.file_url(f.path) } else { on.url.clone() })
+        .InFiles => if file is .Some(f) { let folder = known(s, f.host, f.path).1; views.files.show_in_files(mut s, at, f.path, folder) }
+        .Browser => s.app.call(.Chat, at.tag("url"), .Url, on.url)
+        .OpenPicture => views.files.open_kept(mut s, at, on.picture, false)
+        .PictureFolder => views.files.open_kept(mut s, at, on.picture, true)
+        .CopyPicture => {
+            let data = if s.kit.pictures.bytes(on.picture) is .Some(b) { std.enc.base64_str(b.view_of(), .Standard) } else { "" }
+            if data == "" { s.toast(at, words.images.cannot_copy()) } else { s.app.call(.Chat, at.tag("copied picture"), .Clip, "{\"png\":${client.quoted(data)}}") }
+        }
+    }
+}

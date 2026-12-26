@@ -1,0 +1,209 @@
+/// This app's own updates as they're seen: Update at the foot of the left bar, Settings' two rows, and the question before it restarts.
+/// client/update.blood decides; what it asks of the shell goes out from here.
+namespace views.dialogs
+
+const UPDATE_W: f32 = 480.0
+const NAMES_W: f32 = 120.0
+const NOTES_H: f32 = 180.0
+
+/// As the app starts, by a shell that has updates (the Mac's): what build this is.
+pub fn updates_begin(mut s: views.Model) { s.app.updates.used = s.now(); s.app.call(.Dialogs, "update mine", .Update, "{\"do\":\"mine\"}") }
+
+/// When somebody last used a window, as the shell has it.
+pub fn updates_used(mut s: views.Model, at: u64) { if at > s.app.updates.used { s.app.updates.used = at } }
+
+/// Something came: the setting may have, or a host process that runs other code than this.
+pub fn updates_seen(mut s: views.Model) {
+    if !s.app.updates.here { return }
+    let ask = s.app.apart_look()
+    if ask != "" { s.app.call(.Dialogs, "apart", .Run, ask) } else if s.app.apart_due() > s.now() { apart_later(mut s) }
+    // (Restart on binary change with it: read after this build was known, nothing else would begin to follow)
+    let raw = "${follows(s)} ${s.app.prefs.raw("update_feed")}"
+    if raw != s.app.updates.raw { s.app.updates.raw = raw; updates_tick(mut s) }
+}
+
+fn follows(s: views.Model) -> bool { s.app.updates.here && !s.look.native && s.app.prefs.flag(.RestartOnRebuild) }
+
+/// Seen to every ten seconds while there's anything to look for, and as the settings change.
+pub fn updates_tick(mut s: views.Model) {
+    if !s.app.updates.here { return }
+    let raw = s.app.prefs.raw("update_feed")
+    let c = std.json.Cursor.new(raw)
+    s.app.updates.from(client.text_at(c, "url"), client.text_at(c, "key"))
+    let metered = s.app.prefs.flag(.MeteredUpdates)
+    // (turned on, a newer one is looked for at once; off, the phone's hourly look hears of it)
+    let turned = metered != s.app.updates.metered
+    s.app.updates.metered = metered
+    if turned { s.app.updates.now() }
+    if s.app.updates.installs && !s.app.updates.on() { s.app.call(.Dialogs, "update none", .Update, client.UpdateNone {}.text()) }
+    let free = s.kit.open_now() == "" && !s.windows.any(|w| w.over.len() > 0)
+    let follow = follows(s)
+    let next = s.app.updates.tick(s.app.now, free, s.app.prefs.flag(.AutoUpdate), follow)
+    updates_next(mut s, move next)
+    if s.app.updates.on() || follow { s.later(views.At {}, client.UPDATE_TICK_MS, .Dialogs(.UpdatesTick), "updates") } else { s.not_later("updates") }
+}
+
+/// Check for Updates, and Retry.
+fn updates_check(mut s: views.Model) {
+    let next = s.app.updates.check(s.app.now)
+    updates_next(mut s, move next)
+}
+
+fn updates_next(mut s: views.Model, move n: client.UpdateNext) {
+    for x in n.ask { s.app.call(.Dialogs, "update ${client.text_at(std.json.Cursor.new(x), "do")}", .Update, x) }
+    if n.error != "" { s.app.toasts.push(n.error.clone()) }
+    if n.open && s.app.updates.installs { let next = s.app.updates.go(); updates_next(mut s, move next) } else if n.open { update_ask(mut s, views.At { window: s.front_window() }) }
+    if n.restart { restart_app(mut s) }
+}
+
+/// Git said which is older: the line over the box comes once that's lasted.
+fn apart_told(mut s: views.Model, r: client.Reply) { s.app.apart_told(r.body); apart_later(mut s) }
+
+fn apart_later(mut s: views.Model) {
+    let due = s.app.apart_due()
+    if due > s.now() { if !s.is_later("apart") { s.later(views.At {}, due - s.now(), .Dialogs(.ApartDue), "apart") } } else if due != 0 { s.touch(.Composer); s.touch(.Chat) }
+}
+
+/// The line's button: the older one put on the newer code. A host that has no checkout is told to update; one that has starts again.
+pub fn apart_level(mut s: views.Model, at: views.At, older: client.Older) {
+    s.app.apart_done()
+    s.touch(.Composer)
+    s.touch(.Chat)
+    match older {
+        .App => restart_app(mut s)
+        .Daemon => {
+            let own = if s.app.host_at(client.HERE) is .Some(i) { s.app.hosts[i].info.checkout == "" } else { false }
+            if own { let did = s.areas.dialogs.restarts.update(client.HERE); carry(mut s, move did) } else { ask_first(mut s, at, "daemon", client.HERE) }
+        }
+        .Both => { restart_host(mut s, client.HERE, false); restart_app(mut s) }
+        .Elsewhere => {}
+    }
+}
+
+/// Whether they're in Applications: asked once, as an app starts.
+pub fn launcher_ask(mut s: views.Model) { s.app.call(.Dialogs, "update launcher", .Update, "{\"do\":\"launcher\"}") }
+
+/// Show in Applications.
+pub fn launcher_set(mut s: views.Model, on: bool) { s.app.call(.Dialogs, if on { "update launcher added" } else { "update launcher removed" }, .Update, "{\"do\":\"launcher\",\"on\":$on}") }
+
+fn updates_told(mut s: views.Model, r: client.Reply) {
+    let did = r.tag[7..r.tag.len].clone()
+    if did == "launcher added" || did == "launcher removed" {
+        let to = words.install.applications()
+        let at = client.text_at(std.json.Cursor.new(r.body), "path")  // (untyped: one field picked from the answer)
+        s.app.toasts.push(if r.error != "" { "launcher: ${r.error}" } else if did == "launcher added" { "added to ${to}: ${at}" } else { "removed from ${to}" })
+        did = "launcher"
+    }
+    let was = s.app.updates.said
+    let next = s.app.updates.told(did, r.body, r.error)
+    updates_next(mut s, move next)
+    if did == "mine" {
+        let went = s.app.updates.went(r.body)
+        if went != "" { s.app.toasts.push(went) }
+        launcher_ask(mut s)
+        updates_tick(mut s)
+    }
+    if did == "launcher" {
+        let c = std.json.Cursor.new(r.body)
+        if client.flag_at(c, "did") { s.app.toasts.push(if client.flag_at(c, "on") { words.install.installed(client.text_at(c, "path")) } else { words.install.removed(client.text_at(c, "path")) }) }
+        else if r.error != "" && s.app.updates.listed is .Some(_) { s.app.toasts.push(r.error.clone()) }
+    }
+    if s.app.updates.said != was { s.touch(.Dialogs); s.touch(.Sidebar); s.touch(.Settings) }
+}
+
+/// Update pressed: from what, to what, before anything's put in place.
+fn update_ask(mut s: views.Model, at: views.At) {
+    if s.app.updates.ready() is .None { return }
+    let there = views.At { window: at.window }
+    if !s.is_open(there, .Dialogs, "update app") { s.open(there, views.Over { area: .Dialogs, kind: .Dialog, what: "update app", w: UPDATE_W }) }
+}
+
+/// At the foot of the left bar: Update, as a chat's name there is written, and which version on its tip; or why one can't be had, and Retry.
+pub fn update_bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let u = s.app.updates
+    if u.found is .UpToDate { return }
+    let rule = v.style(ui.Style { bg: .Some(l.c.borders) })
+    v.rect("update rule", ui.Box { h: .Fixed(1.0), style: rule })
+    if u.fetching() { v.stack("update coming", ui.Box { w: .Fixed(w), h: .Fixed(4.0), style: rule }) { mut v => v.rect("part", ui.Box { w: .Fixed(w * u.part.to_f32()), h: .Fixed(4.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) }) } }
+    match u.found {
+        .Ready(r) | .Waiting(r) => {
+            let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+            v.col("update", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                let words = words.update_bar.update()
+                v.row("bar", ui.Box { w: .Fixed(w - 12.0), h: .Hug, pad: ui.Insets.xy(8.0, 4.0), style: ground }) { mut v =>
+                    let shown = kit.cut(l, mut v, words, kit.TEXT, w - 28.0)
+                    kit.text(l, mut v, "words", shown, kit.TEXT, kit.ink(l))
+                }
+                v.on_click(to(at, if u.found is .Waiting(_) { .UpdatesCheck } else if u.installs { .UpdateGo } else { .UpdateAsk }))
+                v.describe(0, words)
+            }
+            // (on the box round it: a tip on the row would be read out in its place)
+            kit.tip(l, s.kit, mut v, "${u.mine.label()} → ${r.label()}")
+        }
+        .Failed(why) => v.col("update", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v => {
+            kit.pickable(l, s.kit, mut v, "why", "update why", why, kit.SMALL, kit.dim(l), w - 24.0)
+            let again = if u.busy() { words.update_bar.checking() } else { words.update_bar.retry() }
+            v.row("retry", ui.Box { w: .Hug, h: .Hug }) { mut v => kit.text(l, mut v, "words", again, kit.SMALL, l.c.accent_bg_color) }
+            v.on_click(to(at, .UpdatesCheck))
+            v.describe(0, again)
+        } }
+        _ => {}
+    }
+}
+
+/// Update Baude: this build and the new one, what's new in it, Later and Restart & Update.
+fn update_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let u = s.app.updates
+    let .Some(r) = u.ready() else { return }
+    let (w, each) = across(room, 2.0)
+    let side = w - NAMES_W - 12.0
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.update_bar.dialog_title(), w)
+        update_row(l, mut v, "now", words.update_bar.current_build(), w) { mut v => kit.para(l, mut v, "value", u.mine.label(), kit.TEXT, kit.ink(l), side) }
+        update_row(l, mut v, "new", words.update_bar.new_version(), w) { mut v => update_made(l, r, side, mut v) }
+        if r.notes.trim() != "" || r.page != "" {
+            update_row(l, mut v, "news", words.update_bar.whats_new(), w) { mut v => update_news(s, l, at, r, side, mut v) }
+        }
+        if !u.mine.release && u.mine.folder != "" { kit.para(l, mut v, "moves", words.update_bar.switch_warning(u.mine.folder), kit.TEXT, l.c.warning_color, w) }
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.update_bar.later(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "go", words.update_bar.restart_update(), .Suggested, each, to(at, .UpdateGo))
+        }
+    }
+}
+
+fn update_row(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, w: f32, body: |mut ui.View<views.Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+        kit.para(l, mut v, "name", name, kit.TEXT, kit.dim(l), NAMES_W)
+        body(mut v)
+    }
+}
+
+/// What's new in it: the notes, as Markdown, and where there's more.
+fn update_news(s: views.Model, l: look.Look, at: views.At, r: client.Release, side: f32, mut v: ui.View<views.Msg>) {
+    let notes = r.notes.trim().clone()
+    let paper = kit.text.Paper { size: kit.TEXT, nameless: true }
+    let p = kit.text.Prose.new(notes.clone())
+    let _ = p.fit(side, l, paper, kit.text.Names {})
+    v.col("value", ui.Box { w: .Fixed(side), h: .Hug, gap: 6.0 }) { mut v =>
+        if notes != "" { v.scroll("notes", ui.Box { w: .Fixed(side), h: .Hug, max_h: NOTES_H }) { mut v => p.draw(mut v, "text", l, paper, [], 0.0, p.h) } }
+        if r.page.starts_with("https://") {
+            v.row("page", ui.Box { w: .Hug, h: .Hug }) { mut v => kit.text(l, mut v, "words", words.update_bar.release_notes(), kit.TEXT, l.c.accent_bg_color) }
+            v.on_click(to(at, .UpdateNotes))
+            kit.opens(s.kit, mut v, views.frame.link(at, r.page), .Pointer)
+        }
+    }
+}
+
+/// The new version: its name, when it was made and how large it is.
+fn update_made(l: look.Look, r: client.Release, side: f32, mut v: ui.View<views.Msg>) {
+    let more = client.megabytes(r.size)
+    if r.published.len >= 10 { more = "${r.published[0..10]} · $more" }
+    v.col("value", ui.Box { w: .Fixed(side), h: .Hug, gap: 2.0 }) { mut v =>
+        kit.para(l, mut v, "label", r.label(), kit.TEXT, kit.ink(l), side)
+        kit.para(l, mut v, "more", more, kit.SMALL, kit.dim(l), side)
+    }
+}

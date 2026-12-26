@@ -1,0 +1,154 @@
+namespace client_tests
+
+fn asking_host(more: str = "") -> Vec<client.Host> {
+    let hosts: Vec<client.Host> = [ask_host("[]", "[{\"id\":\"s1\",\"state\":\"waiting\",\"asks\":[{\"request_id\":\"r1\",\"tool\":\"Bash\",\"input\":{\"command\":\"make\",\"description\":\"Build it\"}}${more}]}]")]
+    hosts[0].listed = true
+    hosts
+}
+
+fn ask_now(hosts: Vec<client.Host>, i: u64 = 0) -> wire.Ask { hosts[0].sessions[0].asks[i].clone() }
+
+test "a permission says its tool, never its script, and what each press sends" {
+    let hosts = asking_host()
+    let s = client.AskState {}
+    let c = s.card(hosts, it("s1"), ask_now(hosts))
+    assert c.tool == "Bash" && c.about == "Build it" && c.always == words.asks.always_allow("Bash") && !c.question && c.circumvent == ""
+    let did = s.press(hosts, it("s1"), ask_now(hosts), .Always)
+    assert did.ask.len() == 2
+    assert did.ask[0].body == "{\"op\":\"always_allow\",\"session\":\"s1\",\"add\":[\"Bash\"]}"
+    assert did.ask[1].body.contains("\"msg\":{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r1\",\"response\":{\"behavior\":\"allow\"}}}")
+    assert client.permission_answer("r", .Deny).contains("\"behavior\":\"deny\",\"message\":\"The user denied this tool use.\"")
+    assert client.permission_answer("r", .Skip).contains("The user chose not to answer. Carry on without their answers, or ask in your reply.")
+    // A host that won't always allow it says why; the call's allowed all the same.
+    let r = answer("always:Bash", "error", "{\"error\":\"not here\"}")
+    assert s.replied(r).tell[0] == words.asks.not_always_allowed("Bash", "not here")
+}
+
+test "an answered ask is gone though an older list still has it, and an id asked again is live" {
+    let hosts = asking_host()
+    let s = client.AskState {}
+    let did = s.press(hosts, it("s1"), ask_now(hosts), .Allow)
+    assert s.look(it("s1"), "r1") is .Pressed
+    assert s.press(hosts, it("s1"), ask_now(hosts), .Allow).ask.len() == 0
+    let _ = s.replied(answer(did.ask[0].tag, "ok"))
+    let _ = s.listed(hosts, "h")
+    assert s.waiting(it("s1"), hosts[0].sessions[0].asks).len() == 0
+    let was = std.mem.take(mut hosts[0].sessions[0].asks)
+    let _ = s.listed(hosts, "h")
+    hosts[0].sessions[0].asks = move was
+    assert s.look(it("s1"), "r1") is .Live
+}
+
+test "an answer refused has its buttons back; one whose connection went is sent as the ask's listed again" {
+    let hosts = asking_host()
+    let s = client.AskState {}
+    let did = s.press(hosts, it("s1"), ask_now(hosts), .Allow)
+    assert s.replied(answer(did.ask[0].tag, "err", "{\"error\":\"no\"}")).tell[0] == "no"
+    assert s.look(it("s1"), "r1") is .Live
+    let did = s.press(hosts, it("s1"), ask_now(hosts), .Allow)
+    hosts[0].link = .Away
+    assert s.replied(answer(did.ask[0].tag, "lost", "")).tell.len() == 0
+    assert s.listed(hosts, "h").ask.len() == 0 && s.look(it("s1"), "r1") is .Pressed
+    hosts[0].link = .Joined
+    let again = s.listed(hosts, "h")
+    assert again.ask.len() == 1 && again.ask[0].body == did.ask[0].body
+    assert s.listed(hosts, "h").ask.len() == 0
+}
+
+test "an answer given with the host away waits for it, and is dropped if it was answered elsewhere" {
+    let hosts = asking_host()
+    hosts[0].link = .Away
+    let s = client.AskState {}
+    assert s.press(hosts, it("s1"), ask_now(hosts), .Deny).ask.len() == 0
+    let there = asking_host()
+    assert s.listed(there, "h").ask.len() == 1
+    let s = client.AskState {}
+    let _ = s.press(hosts, it("s1"), ask_now(hosts), .Deny)
+    there[0].sessions[0].asks.clear()
+    assert s.listed(there, "h").ask.len() == 0
+}
+
+test "Claude's questions: one pick, several, own words, and the call's whole input sent back with the answers" {
+    let input = "{\"questions\":[{\"question\":\"Which?\",\"header\":\"One\",\"options\":[{\"label\":\"Red\"},{\"label\":\"Blue\"}]},{\"question\":\"Where?\",\"header\":\"Many\",\"multiSelect\":true,\"options\":[{\"label\":\"macOS\"},{\"label\":\"Linux\"}]}]}"
+    let hosts = asking_host(",{\"request_id\":\"q\",\"tool\":\"AskUserQuestion\",\"input\":{\"questions\":\"cut…\"}}")
+    let s = client.AskState {}
+    let x = ask_now(hosts, 1)
+    let c = s.card(hosts, it("s1"), x)
+    assert c.question && c.allow == "" && c.answer == words.asks.answer() && c.skip == words.asks.skip()
+    let _ = s.make_form(it("s1"), "q", input)
+    s.pick(it("s1"), "q", 0, .Some(0))
+    s.pick(it("s1"), "q", 0, .Some(1))
+    s.pick(it("s1"), "q", 1, .Some(0))
+    assert s.press(hosts, it("s1"), x, .Answer, input).ask.len() == 1
+    let s = client.AskState {}
+    let _ = s.make_form(it("s1"), "q", input)
+    s.pick(it("s1"), "q", 0, .Some(1))
+    assert s.press(hosts, it("s1"), x, .Answer, input).ask.len() == 0
+    s.pick(it("s1"), "q", 1, .Some(1))
+    s.pick(it("s1"), "q", 1, .None)
+    s.own_words(it("s1"), "q", 1, " Plan 9 ")
+    let did = s.press(hosts, it("s1"), x, .Answer, input)
+    assert did.ask[0].body.contains("\"updatedInput\":{\"questions\":[{\"question\":\"Which?\"")
+    assert did.ask[0].body.contains("\"answers\":{\"Which?\":\"Blue\",\"Where?\":\"Linux, Plan 9\"}")
+}
+
+test "a permission is handed to a chat on another model where the host does that" {
+    let hosts = asking_host()
+    assert !client.hands_over(hosts, "h")
+    hosts[0].info.ops.push("circumvent")
+    hosts[0].info.models.push(wire.ListedModel {})
+    let s = client.AskState {}
+    assert s.card(hosts, it("s1"), ask_now(hosts)).circumvent == words.circumvent.button()
+    let did = s.hand_over(hosts, it("s1"), "r1", "gpt-9")
+    assert did.ask[0].body == "{\"op\":\"circumvent\",\"session\":\"s1\",\"request\":\"r1\",\"model\":\"gpt-9\"}"
+    assert s.replied(answer(did.ask[0].tag, "error", "{\"error\":\"full\"}")).tell[0] == words.circumvent.refused("full")
+    assert s.look(it("s1"), "r1") is .Live
+}
+
+test "Claude's line on a folder it doesn't trust is read, and the folder trusted by its host" {
+    let line = "Ignoring 3 permissions.allow entries from .claude/settings.json: this workspace has not been trusted. Run it once, or set projects[\"/p\"].hasTrustDialogAccepted: true in /Users/n/.claude.json."
+    let none = client.Untrusted { folder: "", config: "", rules: 0 }
+    let x = client.untrusted(line) ?? none
+    assert x.folder == "/p" && x.config == "/Users/n/.claude.json" && x.rules == 3
+    assert client.untrusted("Ignoring 3 files") is .None
+    let hosts = asking_host()
+    let s = client.AskState {}
+    let did = s.trust(hosts, it("s1"), x)
+    assert (s.trusts("h", "/p") ?? true) == false
+    let _ = s.replied(answer(did.ask[0].tag, "trusted"))
+    assert s.trusts("h", "/p") ?? false
+    assert s.trusts("other", "/p") is .None
+}
+
+test "a notification of a permission says what the call's for, else its tool" {
+    let ask = wire.Ask { tool: "Bash", input: "{\"command\":\"ls\",\"description\":\"List the `lamps`\"}" }
+    assert client.ask_notice(ask, "Claude") == words.asks.waiting_for_tool("List the lamps")
+    ask.input = "{\"command\":\"ls\"}"
+    assert client.ask_notice(ask, "Claude") == words.asks.waiting_for_tool("Bash")
+}
+
+test "questions half answered are so again after a restart, though the ask's own words are cut short, and one answered elsewhere isn't" {
+    let input = "{\"questions\":[{\"question\":\"Which?\",\"options\":[{\"label\":\"Red\"},{\"label\":\"Blue\"}]},{\"question\":\"Where?\",\"options\":[{\"label\":\"Here\"}]}]}"
+    let s = client.AskState {}
+    let _ = s.make_form(it("s1"), "q", input)
+    assert s.kept() == ""
+    s.pick(it("s1"), "q", 0, .Some(1))
+    s.pick(it("s1"), "q", 1, .None)
+    s.own_words(it("s1"), "q", 1, "by the \"gate\"")
+    let kept = s.kept()
+    let again = client.AskState {}
+    again.restore(std.json.Cursor.new(kept))
+    again.restore(std.json.Cursor.new(kept))
+    // (a second restart before its chat was opened keeps it too)
+    assert again.kept() == kept
+    let _ = again.make_form(it("s1"), "q", "{\"questions\":\"cut\"}")
+    let _ = again.make_form(it("s1"), "q", "{\"questions\":[{\"question\":\"Which?\"},{\"question\":\"Where?\"}]}")
+    let _ = again.make_form(it("s1"), "q", input)
+    let .Some(f) = again.form(it("s1"), "q") else { assert false; return }
+    assert f.questions[0].answer() == "Blue" && f.questions[1].answer() == "by the \"gate\"" && f.ready()
+    assert again.kept() == kept
+    let gone = client.AskState {}
+    gone.restore(std.json.Cursor.new(kept))
+    let _ = gone.listed(asking_host(), "h")
+    assert gone.kept() == ""
+}

@@ -1,0 +1,116 @@
+/// A theme's own pictures for things of any width, and for what turns: art in three pieces (its ends as they were made, its middle over and
+/// over) under an address bar or a tab, and the mark a chat at work turns.
+namespace kit
+
+/// How long a middle is made, in points: what's wider has it again.
+const RUN: f32 = 240.0
+/// How many places a mark is drawn at, once round; and how large it's made.
+const TURNS: u64 = 60
+const MARK_PX: u64 = 48
+
+/// Cuts a piece of art up: `name` with "|l", "|m" and "|r" after it are its pictures. `dense`: pixels a point.
+pub fn State.cut_art(mut k: State, name: str, png: [u8], a: look.Slices) {
+    let m = try { image.decode(png, image.Caps.default())? } catch { _ => return }
+    let (iw, ih) = (m.w.to_u64(), m.h.to_u64())
+    let (left, right) = ((a.left * a.dense).to_u64(), (a.right * a.dense).to_u64())
+    if ih == 0 || left + right >= iw { return }
+    let one = iw - left - right
+    let times = std.num.max<u64>((RUN * a.dense).to_u64() / one, 1)
+    k.pictures.put("${name}|l", piece(m, 0, left, 1))
+    k.pictures.put("${name}|m", piece(m, left, one, times))
+    k.pictures.put("${name}|r", piece(m, iw - right, right, 1))
+}
+
+/// Some columns of a picture, as many times beside each other, as a PNG.
+priv fn piece(m: image.Image, from: u64, wide: u64, times: u64) -> Vec<u8> {
+    let iw = m.w.to_u64()
+    let out = Vec.with_capacity<u8>(wide * times * m.h.to_u64() * 4)
+    for y in 0..m.h.to_u64() { for _ in 0..times { out.push_bytes(m.pixels.view_of()[(y * iw + from) * 4..(y * iw + from + wide) * 4]) } }
+    try { image.png_encode(image.Image { w: (wide * times).to_u32(), h: m.h, pixels: move out })? } catch { _ => [] }
+}
+
+/// The art `w` points wide, as high as it is.
+pub fn art<Msg>(k: State, mut v: ui.View<Msg>, key: str, a: look.Slices, w: f32) {
+    let between = std.num.max<f32>(w - a.left - a.right, 0.0)
+    let cut = v.style(ui.Style { clip_children: true })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(a.high) }) { mut v =>
+        if a.left > 0.0 { picture(k.pictures, mut v, "l", "${a.key}|l", a.left, a.high) }
+        if k.pictures.size("${a.key}|m") is .Some(px) {
+            let run = px.w * a.high / px.h
+            v.stack("middle", ui.Box { w: .Fixed(between), h: .Fixed(a.high), style: cut }) { mut v =>
+                let x: f32 = 0.0
+                while x < between && run > 0.0 { at_place(mut v, "at${x}", x, 0.0) { mut v => picture(k.pictures, mut v, "m", "${a.key}|m", run, a.high) }; x += run }
+            }
+        }
+        if a.right > 0.0 { picture(k.pictures, mut v, "r", "${a.key}|r", a.right, a.high) }
+    }
+}
+
+/// Makes a mark ready to turn: all its places beside each other in one picture, `name` with "|turns" after it.
+pub fn State.cut_mark(mut k: State, name: str, png: [u8], spins: bool, pulses: bool) {
+    let m = try { let read = image.decode(png, image.Caps.default())?; let n = std.num.max<u32>(read.w, read.h); image.resize(squared(read, n), MARK_PX.to_u32(), MARK_PX.to_u32())? } catch { _ => return }
+    let side = MARK_PX.to_f32()
+    let out = Vec.filled<u8>(MARK_PX * MARK_PX * TURNS * 4, 0)
+    for n in 0..TURNS {
+        let part = n.to_f32() / TURNS.to_f32()
+        let a = if spins { part * TAU } else { 0.0f32 }
+        // (from whole to 0.88 of it, and to 0.55 as strong, and back)
+        let ebb = if pulses { (1.0 - std.f32.cos(part * TAU)) / 2.0 } else { 0.0f32 }
+        let (grow, strong) = (1.0 / (1.0 - 0.12 * ebb), 1.0 - 0.45 * ebb)
+        let (sin, cos) = (std.f32.sin(a), std.f32.cos(a))
+        for y in 0..MARK_PX { for x in 0..MARK_PX {
+            let (dx, dy) = ((x.to_f32() + 0.5 - side / 2.0) * grow, (y.to_f32() + 0.5 - side / 2.0) * grow)
+            let c = sampled(m, dx * cos + dy * sin + side / 2.0 - 0.5, dy * cos - dx * sin + side / 2.0 - 0.5)
+            let to = (y * MARK_PX * TURNS + n * MARK_PX + x) * 4
+            for i in 0u64..3u64 { out[to + i] = rounded_byte(if c[3] > 0.0 { c[i] / c[3] } else { 0.0 }) }
+            out[to + 3] = rounded_byte(c[3] * 255.0 * strong)
+        } }
+    }
+    k.pictures.put("${name}|turns", try { image.png_encode(image.Image { w: (MARK_PX * TURNS).to_u32(), h: MARK_PX.to_u32(), pixels: move out })? } catch { _ => [] })
+}
+
+/// A picture in the middle of a square `n` by `n`.
+priv fn squared(m: image.Image, n: u32) -> image.Image {
+    let (side, w, h) = (n.to_u64(), m.w.to_u64(), m.h.to_u64())
+    let out = Vec.filled<u8>(side * side * 4, 0)
+    let (x0, y0) = ((side - w) / 2, (side - h) / 2)
+    for y in 0..h { for i in 0..w * 4 { out[((y + y0) * side + x0) * 4 + i] = m.pixels[y * w * 4 + i] } }
+    image.Image { w: n, h: n, pixels: move out }
+}
+
+/// What's at a place between pixels: red, green and blue, 0 to 255, each times how much of it there is, and that, 0 to 1.
+priv fn sampled(m: image.Image, x: f32, y: f32) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let (x0, y0) = (std.f32.floor(x), std.f32.floor(y))
+    for (dx, dy) in [(0.0f32, 0.0f32), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+        let (px, py) = (x0 + dx, y0 + dy)
+        if px < 0.0 || py < 0.0 || px >= m.w.to_f32() || py >= m.h.to_f32() { continue }
+        let much = (1.0 - std.f32.abs(x - px)) * (1.0 - std.f32.abs(y - py))
+        let at = (py.to_u64() * m.w.to_u64() + px.to_u64()) * 4
+        let a = m.pixels[at + 3].to_f32() / 255.0 * much
+        for i in 0u64..3u64 { out[i] += m.pixels[at + i].to_f32() * a }
+        out[3] += a
+    }
+    out
+}
+
+priv fn rounded_byte(x: f32) -> u8 { std.num.clamp<f32>(std.f32.floor(x + 0.5), 0.0, 255.0).to_u8() }
+
+/// The theme's mark, turning, `size` points; false where it has none. `t`: the time, for a shell that doesn't move it by itself.
+pub fn working_mark<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, size: f32, t: u64) -> bool {
+    let .Some(m) = l.skin.working else { return false }
+    let name = "${m.key}|turns"
+    if !k.pictures.has(name) { return false }
+    let s = icon_size(l, size)
+    let at = if l.still || l.beats { 0u64 } else { turn_of(t, l.skin.period) }
+    v.stack(key, ui.Box { w: .Fixed(s), h: .Fixed(s), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.stack("slid", ui.Box { w: .Fixed(s * TURNS.to_f32()), h: .Fixed(s), pad: pads(-(at.to_f32() * s), 0.0, 0.0, 0.0) }) { mut v => picture(k.pictures, mut v, "all", name, s * TURNS.to_f32(), s) }
+    }
+    if l.beats && !l.still { v.describe(0, "${NOTE}w${l.skin.period}") }
+    true
+}
+
+/// Which of its places a mark is at, `ms` by the clock, once round in `period` seconds; and how long it's there.
+pub fn turn_of(ms: u64, period: f32) -> u64 { ms % whole(period) * TURNS / whole(period) }
+pub fn mark_ms(period: f32) -> u64 { std.num.max<u64>(whole(period) / TURNS, 16) }
+priv fn whole(period: f32) -> u64 { std.num.clamp<f32>(period * 1000.0, 200.0, 60000.0).to_u64() }

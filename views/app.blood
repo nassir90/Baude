@@ -1,0 +1,285 @@
+/// The app's own state on screen, what can happen in it, and which page is drawn.
+namespace views
+
+pub enum Msg {
+    /// A connection has something to read, or time passed: the shell sees to it.
+    Wake
+    /// The window's own close button: the shell sees to it.
+    Closed
+    Open(str, str)
+    New
+    Back
+    Server(str)
+    Name(str)
+    Password(str)
+    SignIn
+    /// A phone used with no server, and the page that signs in to one again.
+    Apart, ToSignIn
+    SignOut
+    /// One area's own, in one of the places it's drawn in.
+    In(At, AreaMsg)
+    /// A kit widget's own: a menu opening, a row lit.
+    Kit(kit.Ev)
+}
+
+pub struct Model {
+    pub app: client.App
+    /// It's Record: notebooks at the left, their pages and the chats read beside them in tabs, Meta, Files and Git at the right.
+    pub record: bool = false
+    /// It's Multiplex: a window of terminals alone.
+    pub multiplex: bool = false
+    /// It's Emission: windows of a person's own browser, a profile each, and nothing of a host's.
+    pub emission: bool = false
+    pub areas: Areas = Areas {}
+    pub seats: Vec<Seat> = []
+    pub windows: Vec<views.frame.Window> = []
+    /// The window that was in front last.
+    last: u32 = FIRST
+    pub look: look.Look = look.Look.of(true)
+    /// The same for what's in the left bar and in the header, which a theme may give a ground and an ink of their own.
+    pub side: look.Look = look.Look.of(true)
+    pub head: look.Look = look.Look.of(true)
+    /// For what's straight over a theme's scene, as an empty chat's message box is.
+    pub bare: look.Look = look.Look.of(true)
+    /// `look` on each paper of the theme's, by `Card.nth`; none without.
+    papers: Vec<look.Look> = []
+    /// The theme's 3D scene behind the windows (scene.blood).
+    scenery: Scenery = Scenery {}
+    /// What kit's widgets keep: the open menu, pictures.
+    pub kit: kit.State = kit.State {}
+    /// What the left bar lists beyond what its hosts say, and what's known of hosts.
+    pub list: client.ListState = client.ListState {}
+    /// When what's done now began, by the shell's own clock: only how far two of them are apart says anything. `app.now` may be
+    /// half a second behind on the web and a phone.
+    pub step_ms: u64 = 0
+    /// When a button or a finger last went down, by the same clock and by the event's own time, however late it's handled; 0: not known.
+    pub pressed_ms: u64 = 0
+    /// The other operators' pictures (people.blood).
+    people: People = People {}
+    /// How often the look and each area changed: what's drawn again (`stamp`).
+    pub looks: u64 = 0
+    turns: Vec<u64> = []
+    /// When something in sight changes by itself next.
+    wake: u64 = 0
+    /// The window whose keys are kept for a box that isn't drawn yet (held.blood), since when (0: from the next step), and what's been typed.
+    holding: u32 = 0
+    held_since: u64 = 0
+    held: Vec<ui.InputEvent> = []
+    /// What areas asked to be told a little later.
+    laters: Vec<Later> = []
+    /// What the system's bars and keyboard cover.
+    pub edges: ui.Insets = ui.Insets.all(0.0)
+    /// A finger's stroke sideways takes a page along (swipe.blood).
+    pub stroke: bool = false
+    /// The platform draws and edits the focused field itself (Android).
+    pub native: bool = false
+    pub entry_height: f32 = 40.0
+    pub selection: ui.FieldSelection = ui.FieldSelection {}
+    pub revision: u64 = 0
+    /// The server to sign in to, where that's asked for (Android).
+    pub server: str = ""
+    pub name: str = ""
+    pub password: str = ""
+    /// The page signs in by itself (the web's own form, for its password managers).
+    pub own_sign_in: bool = false
+    /// Shared from another app, till a chat's opened for it (share.blood).
+    pub shared: Option<Shared> = .None
+}
+
+pub fn Model.new(seed: u64, server: bool) -> Model {
+    let s = Model { app: client.App.new(seed, server) }
+    s.windows.push(views.frame.Window.new(FIRST))
+    s.seats.push(Seat { at: At {} })
+    s.seats.push(Seat { at: At { pane: 1 } })
+    s.seen_after(0, [])
+    s
+}
+
+/// Makes it Record, before anything's shown.
+pub fn Model.as_record(mut s: Model) {
+    s.record = true
+    s.areas.inbox.i.no_limits = true
+    s.windows[0].as_record()
+    s.seen_after(0, [])
+    views.record.open(mut s)
+}
+
+/// Makes it Multiplex, before anything's shown. (Its first terminal is made once its window's there: what was open last may come back.)
+pub fn Model.as_multiplex(mut s: Model) {
+    s.multiplex = true
+    s.windows[0].as_alone(views.terminal.own_page())
+    s.seen_after(0, [])
+}
+
+/// Started with something of its own to run, or somewhere to: that has a tab in front, after those it had.
+pub fn Model.start_terminal(mut s: Model, cwd: str, title: str, move argv: Vec<str>) { views.terminal.started_with(mut s, At { window: s.windows[0].id, pane: s.windows[0].panes[0].n }, cwd, title, move argv) }
+
+/// Started to wait for its first, which somebody else opens.
+pub fn Model.no_terminal(mut s: Model) { views.terminal.none_yet(mut s, At { window: s.windows[0].id, pane: s.windows[0].panes[0].n }) }
+
+/// What this app of the suite is called.
+pub fn Model.called(s: Model) -> str { if s.record { "Record" } else if s.multiplex { "Multiplex" } else if s.emission { "Emission" } else { "Baude" } }
+
+/// Multiplex's window is closed: so is what runs in it, and with the last one the app.
+pub fn Model.end_terminals(mut s: Model, n: u32) { views.terminal.end_all(mut s, n) }
+
+/// Makes it Emission, a person's own browser, before anything's shown. `home` is the person's folder, for ~; `start` the page a new tab is on, if not
+/// the usual one.
+pub fn Model.as_emission(mut s: Model, home: str, start: str) {
+    s.emission = true
+    s.app.alone()
+    s.windows[0].only = true
+    s.windows[0].first = false
+    s.windows[0].at_home = false
+    s.windows[0].left.shown = false
+    s.windows[0].right.shown = false
+    s.windows[0].panes[0].page = views.browser.own_page(client.PROFILE_DEFAULT)
+    s.seen_after(0, [])
+    views.browser.begin(mut s, home, start)
+}
+
+/// What the left bar lists.
+fn Model.listed(s: Model) -> Page { if s.record { Page.of(.Record, "list") } else { Page.of(.Sidebar) } }
+
+/// What's still to be written down, as the app's about to end: carry out what it asks for once more.
+pub fn Model.ending(mut s: Model) {
+    views.record.save(mut s, true)
+    views.composer.ending(mut s)
+    views.inbox.ending(mut s)
+    views.memory.ending(mut s)
+    if s.emission { views.browser.ending(mut s) }
+}
+
+/// Milliseconds since 1970, as the shell last said.
+pub fn Model.now(s: Model) -> u64 { s.app.now }
+
+/// Something was opened that Back closes.
+/// Whether a phone's or a browser's Back has a use here; without one it leaves the app.
+pub fn Model.can_go_back(s: Model) -> bool { !(s.back_to() is .Leave) }
+
+/// What Back does. It only ever closes and leaves: a turn that runs is never stopped by it, as Escape in a chat would.
+@derive(Copy, Eq, Show)
+pub enum BackTo {
+    /// Something's open over the page, and Escape shuts it.
+    Shut
+    /// A terminal's over the page: Escape is its shell's.
+    Close
+    /// From the side panel to the chat, from the chat to the list.
+    Home
+    /// What a wide window showed before.
+    Before
+    /// What another app shared, waiting over the list for its chat, is let go of.
+    Unshare
+    Leave
+}
+
+pub fn Model.back_to(s: Model) -> BackTo {
+    let w = s.windows[0]
+    if w.over.len() > 0 && w.over[w.over.len() - 1].area is .Terminal && w.over[w.over.len() - 1].kind is .Full && s.kit.open_now() == "" { .Close } else if w.over.len() > 0 || s.kit.open_now() != "" { .Shut } else if w.narrow() { if w.at_home { if s.shared is .Some(_) { .Unshare } else { .Leave } } else { .Home } } else if w.step > 0 { .Before } else { .Leave }
+}
+
+/// Goes there, where it isn't Escape's to do.
+pub fn Model.go_back(s: Model, mut scene: ui.Scene<Msg>) {
+    let msg: AreaMsg = match s.back_to() { .Close => .Frame(.Key(.Shut)), .Home => .Frame(.Home), .Before => .Frame(.Key(.Back)), .Unshare => .Sidebar(.ShareOff), _ => return }
+    scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, move msg) })
+    scene.invalidate()
+}
+
+pub fn entry_id() -> ui.Id { views.composer.box_id(At { pane: 1 }) }
+pub fn search_id() -> ui.Id { views.sidebar.search_id() }
+
+impl ui.App<Msg> for Model {
+    fn draw(s: Model, mut v: ui.View<Msg>) { views.draw(s, mut v) }
+    fn on(mut s: Model, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let mine = std.mem.replace(mut cmds, ui.Cmds.new<Msg>())
+        cmds = views.on(mut s, msg.clone(), move mine)
+    }
+}
+
+/// Something in sight is to be drawn again by itself then (milliseconds since 1970).
+pub fn Model.wake_at(mut s: Model, ms: u64) { if s.wake == 0 || ms < s.wake { s.wake = ms } }
+
+/// When that is, for how long a shell may sleep; 0 for never.
+pub fn Model.next_wake(s: Model) -> u64 { s.wake }
+
+/// For the shell, once a loop after the clock's been set: true when that's now, and the windows are to be drawn again.
+pub fn Model.woken(mut s: Model) -> bool {
+    if s.wake == 0 || s.app.now < s.wake { return false }
+    s.wake = 0
+    s.touch(.Sidebar)
+    s.end_toasts()
+    s.run_laters()
+    views.feedback.passed(mut s)
+    views.telemetry.passed(mut s)
+    true
+}
+
+/// The first window, for the platforms that have one.
+pub fn draw(s: Model, mut v: ui.View<Msg>) { draw_window(s, FIRST, mut v) }
+
+/// Signed in where that's asked for, so there's something to show.
+fn Model.inside(s: Model) -> bool { !(s.app.signed is .Checking | .Out | .Busy) || s.app.goes_apart() }
+
+/// Whether the keys are a Mac's: boxes that are there already go by it too.
+pub fn Model.set_mac(mut s: Model, yes: bool) {
+    s.look.mac = yes
+    s.refit()
+    for i in 0..s.seats.len() { s.seats[i].composer.edit.rules.mac = yes }
+}
+
+/// The look changed: everything's drawn again.
+pub fn Model.repaint(mut s: Model, move l: look.Look) {
+    s.look = move l
+    s.refit()
+    s.looks += 1
+}
+/// After `look` itself was changed.
+pub fn Model.refit(mut s: Model) {
+    s.side = s.look.on(.Side, s.look.c.sidebar_bg_color)
+    s.head = s.look.on(.Header, s.look.c.frame)
+    s.bare = s.look.bare()
+    s.papers = []
+    if s.look.skin.papers.on { for c in look.PAPERS { s.papers.push(s.look.card_look(c)) } }
+}
+/// How what's on that card is drawn, or on none.
+pub fn Model.on_card(s: Model, c: Option<look.Card>) -> view look.Look {
+    if c is .Some(x) { if x.nth() < s.papers.len() { return s.papers[x.nth()] } }
+    s.look
+}
+/// The same by the ground of one of its boxes.
+pub fn Model.on_ground(s: Model, ground: ui.Color) -> view look.Look {
+    if s.look.skin.glass is .Some(_) && ground == s.bare.c.card_bg_color { return s.bare }
+    for i in 0..s.papers.len() { if s.papers[i].field == .Some(ground) { return s.papers[i] } }
+    s.look
+}
+pub fn Model.set_dark(mut s: Model, dark: bool) { if s.areas.settings.system != .Some(dark) { s.areas.settings.system = .Some(dark); views.settings.dress(mut s) } }
+
+pub fn on(mut s: Model, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let (window, was) = s.wanted_by(msg)
+    if !(msg is .Kit(_)) { s.kit.heard() }
+    match msg {
+        .Closed => {}
+        .Wake => {}
+        .Kit(e) => if !s.hold(e) { kit_on(mut s, move e, mut cmds) }
+        .Open(host, chat) => { s.revision += 1; s.show(At {}, Page.chat(host, chat)) }
+        .New => { s.revision += 1; s.show(At {}, Page.chat(s.app.new_host, "")) }
+        .Back => { views.frame.on(mut s, At {}, .Home, mut cmds); s.revision += 1 }
+        .Server(t) => s.server = t
+        .Name(t) => s.name = t
+        .Password(t) => s.password = t
+        .Apart => { s.app.go_apart(); views.dialogs.open_phone(mut s, views.At { window: FIRST }) }
+        .ToSignIn => s.app.serverless = false
+        .SignIn => { 
+            s.app.sign_in(s.name.trim(), s.password)
+            // Where to, for a platform that has to be told.
+            for i in 0..s.app.out.len() { if s.app.out[i].kind is .SignIn { s.app.out[i].host = s.server.trim() } }
+            s.password = ""
+            s.revision += 1
+        }
+        .SignOut => s.app.sign_out()
+        .In(at, m) => area_on(mut s, at, move m, mut cmds)
+    }
+    settle(mut s)
+    s.keep_for(window, was, mut cmds)
+    move cmds
+}

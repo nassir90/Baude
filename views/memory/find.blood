@@ -1,0 +1,132 @@
+/// ⌘F on a Bot's page: the bar over it, and what's looked for shaded in the text, the one it's at more. It looks in the page as it
+/// reads (`views.record.looked`), what's accepted of it.
+namespace views.memory
+
+pub struct Finds {
+    open: bool = false
+    field: kit.Edit = kit.Edit {}
+    spans: Vec<kit.Span> = []
+    /// The one it's at.
+    at: Option<u64> = .None
+    /// The words last looked for, and what they were looked for in: the page's name and its text's count.
+    query: str = ""
+    page: str = ""
+    rev: u64 = 0
+}
+
+fn main_id(at: views.At) -> ui.Id { views.place(at, .Memory).child("page").child("inside").child("main") }
+fn find_id(at: views.At) -> ui.Id { main_id(at).child("find").child("words").child("text") }
+
+/// Opened, or its words picked again where it's open. What's selected on the page is looked for.
+fn open_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let picked = s.seats[i].memory.sheet.e.selected()
+    picked = picked.split("\n")[0].trim().clone()
+    if !s.seats[i].memory.finds.open || picked != "" {
+        s.seats[i].memory.finds = Finds { open: true, field: views.parts.field(l, picked) }
+        look_again(mut s, i)
+    }
+    s.seats[i].memory.finds.field.select_all()
+    s.focus(at.window, find_id(at))
+}
+
+fn shut_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if !s.seats[i].memory.finds.open { return }
+    s.seats[i].memory.finds = Finds {}
+    s.seats[i].memory.sheet.find([], 0)
+    s.focus(at.window, box_id(at))
+}
+
+fn looks(mut s: views.Model, i: u64) {
+    let query = s.seats[i].memory.finds.field.value()
+    let m = s.seats[i].memory
+    let spans = views.record.looked(m.sheet.e.text, query)
+    let (page, rev) = (m.sheet.name.clone(), m.sheet.e.rev)
+    s.seats[i].memory.finds.spans = move spans
+    s.seats[i].memory.finds.query = move query
+    s.seats[i].memory.finds.page = move page
+    s.seats[i].memory.finds.rev = rev
+}
+
+/// What's typed is another: the first in sight is come to, and as its words go on being typed it's on from that one.
+fn look_again(mut s: views.Model, i: u64) {
+    let was = s.seats[i].memory.finds.at
+    let from: Option<u64> = .None
+    if was is .Some(n) { let f = s.seats[i].memory.finds; if f.query != "" && f.field.text.starts_with(f.query) { from = .Some(f.spans[n].from) } }
+    looks(mut s, i)
+    let first: Option<u64> = .None
+    let l = page_look(s)
+    let m = s.seats[i].memory
+    for n in 0..m.finds.spans.len() {
+        let on = if from is .Some(x) { m.finds.spans[n].from >= x } else { m.sheet.e.rect_of(l, m.finds.spans[n].from).y >= 0.0 }
+        if first is .None && on { first = .Some(n) }
+    }
+    if first is .None && m.finds.spans.len() > 0 { first = .Some(0) }
+    s.seats[i].memory.finds.at = first
+    come_to(mut s, i)
+}
+
+/// The page was written in, or another came in its place: looked in again, at the same one or the last there is.
+fn found_now(mut s: views.Model, i: u64) -> bool {
+    let m = s.seats[i].memory
+    if !m.finds.open || m.finds.page == m.sheet.name && m.finds.rev == m.sheet.e.rev { return false }
+    looks(mut s, i)
+    let n = s.seats[i].memory.finds.spans.len()
+    s.seats[i].memory.finds.at = if n == 0 { .None } else { .Some(std.num.min<u64>(s.seats[i].memory.finds.at ?? 0, n - 1)) }
+    shade(mut s, i)
+    true
+}
+
+fn shade(mut s: views.Model, i: u64) {
+    let spans = s.seats[i].memory.finds.spans.clone()
+    let to = s.seats[i].memory.finds.at ?? std.u64.MAX
+    s.seats[i].memory.sheet.find(spans, to)
+}
+
+/// The one it's at, shaded more and in sight.
+fn come_to(mut s: views.Model, i: u64) {
+    shade(mut s, i)
+    // (a table it's in is laid out as it's written)
+    if s.seats[i].memory.book.clone() is .Some(b) { let _ = sheet_now(mut s, i, b) }
+    let l = page_look(s)
+    if s.seats[i].memory.finds.at is .Some(n) { let to = s.seats[i].memory.finds.spans[n].from; s.seats[i].memory.sheet.reveal(l, to) }
+    s.touch(.Memory)
+}
+
+fn step_find(mut s: views.Model, i: u64, on: bool) {
+    let n = s.seats[i].memory.finds.spans.len()
+    s.seats[i].memory.finds.at = client.find_step(s.seats[i].memory.finds.at, n, on)
+    come_to(mut s, i)
+}
+
+fn find_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let back = ev.mods.shift
+    let did = s.seats[i].memory.finds.field.apply(l, move ev)
+    match move did {
+        .Changed => look_again(mut s, i)
+        .Send => step_find(mut s, i, !back)
+        .Escape => shut_find(mut s, at)
+        .Tab { .. } => s.focus(at.window, box_id(at))
+        .Copy { text, cut } => { s.app.call(.Memory, "copy", .Copy, text); if cut { look_again(mut s, i) } }
+        .Paste => s.app.call(.Memory, at.tag("paste-find"), .Paste, "")
+        _ => {}
+    }
+    s.touch(.Memory)
+}
+
+fn find_pasted(mut s: views.Model, i: u64, text: str) {
+    let l = s.look.clone()
+    let _ = s.seats[i].memory.finds.field.paste(text)
+    s.seats[i].memory.finds.field.fit(l)
+    look_again(mut s, i)
+}
+
+fn draw_find(s: views.Model, at: views.At, wide: f32, mut v: ui.View<views.Msg>) {
+    let f = s.seats[s.seat(at)].memory.finds
+    let count = client.find_count(f.at, f.spans.len(), f.field.text)
+    views.parts.find_bar(s.look, s.kit, mut v, "find", f.field, words.code_view.find(), count, wide, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Look(move ev)) }, msg(at, .FindStep(false)), msg(at, .FindStep(true)), msg(at, .Unlook))
+}

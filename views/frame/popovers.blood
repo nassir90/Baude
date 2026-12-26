@@ -1,0 +1,102 @@
+/// What hangs from the header's buttons and is more than a menu: the host's health with the notices shown lately.
+namespace views.frame
+
+/// The host's health as its light was pressed, how each host's link is, and the notices shown lately with their buttons.
+fn health(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let now = s.now().to_f64() / 1000.0
+    let z = s.app.zone
+    let w = s.windows[s.window(at)]
+    v.col("health", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        if s.areas.dialogs.paused.len() > 0 { kit.card(l, mut v, "paused", room.w - 28.0) { mut v => for n in 0..s.areas.dialogs.paused.len() { paused_row(s, at, mut v, n, room.w - 28.0, s.areas.dialogs.paused[n]) } } }
+        if s.app.host_at(client.HERE) is .Some(i) {
+            let rows = client.health_rows(s.areas.frame.health, now, z)
+            if rows.len() > 0 {
+                kit.led(l, mut v, "title", words.health.title(s.app.hosts[i].own_name()), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+                kit.card(l, mut v, "wrong", room.w - 28.0) { mut v => for n in 0..rows.len() { said(l, mut v, n, room.w - 28.0, if rows[n].disk { .DriveHarddisk } else { .DialogWarning }, rows[n].title, rows[n].about) } }
+            }
+        }
+        // (nothing wrong: how each host's link is)
+        let shown = s.app.troubles()
+        let wrong = shown.len() > 0
+        if !wrong {
+            for h in s.app.hosts {
+                let why = client.host_in_the_way(s.app.hosts, s.list, h.key, h.name)
+                shown.push(if why != "" { why } else { client.machine(h) })
+            }
+        }
+        if shown.len() > 0 { kit.card(l, mut v, "hosts", room.w - 28.0) { mut v => for n in 0..shown.len() { said(l, mut v, n, room.w - 28.0, if wrong { .DialogWarning } else { .NetworkServer }, shown[n], "") } } }
+        if s.app.host_at(client.HERE) is .Some(i) {
+            let line = client.health_memory(s.app.hosts[i].info.health)
+            if line != "" { kit.led(l, mut v, "memory", line, look.FONT_CAPTION * 0.75, kit.dim(l)) }
+        }
+        kit.led(l, mut v, "recent", words.health.recent(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        if w.recent.len() == 0 { kit.text(l, mut v, "nothing", words.health.nothing_yet(), kit.TEXT, kit.dim(l)); return }
+        let most = std.num.max<f32>(std.num.min<f32>(room.h, 420.0) - 160.0, 100.0)
+        let tall: f32 = 1.0
+        for t in w.recent { tall += notice_h(l, room, t) + 1.0 }
+        v.scroll("lately", ui.Box { h: .Fixed(std.num.min<f32>(tall, most)) }) { mut v =>
+            kit.card(l, mut v, "rows", room.w - 28.0) { mut v => lately(s, at, room, w, mut v) }
+        }
+    }
+}
+
+/// The notices shown lately, the newest first.
+priv fn lately(s: views.Model, at: views.At, room: ui.Size, w: Window, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let now = s.now().to_f64() / 1000.0
+    let z = s.app.zone
+    for n in 0..w.recent.len() {
+        let t = w.recent[n]
+        if n > 0 { rule(l, mut v, n) }
+        let wide = notice_w(room, t)
+        v.row_ix(n, ui.Box { h: .Fixed(notice_h(l, room, t)), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.col("said", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.5, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.5 } }) { mut v =>
+                kit.para(l, mut v, "text", t.text, kit.TEXT, kit.ink(l), wide)
+                kit.text(l, mut v, "when", client.clock_when(t.at.to_f64() / 1000.0, now, z), UNDER, kit.dim(l))
+            }
+            v.space()
+            if t.button != "" { kit.button(l, s.kit, mut v, "do", kit.Button { label: t.button.clone(), small: true }, msg(at, .Again(t.n))) }
+        }
+    }
+}
+
+/// The size of a row's second line.
+priv const UNDER: f32 = 13.0
+
+/// The room for a notice's words, and how high it comes out.
+priv fn notice_w(room: ui.Size, t: Toast) -> f32 { room.w - 28.0 - 26.0 - (if t.button != "" { 110.0 } else { 0.0 }) }
+priv fn notice_h(l: look.Look, room: ui.Size, t: Toast) -> f32 { std.num.max<f32>(kit.para_h(l, t.text, kit.TEXT, notice_w(room, t)) + 2.0 + l.line(UNDER) + 18.0, kit.ROW) }
+
+priv fn rule(l: look.Look, mut v: ui.View<views.Msg>, n: u64) {
+    let line = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.borders)) })
+    v.col_at("rule", n, ui.Box { h: .Fixed(1.0), style: line }) { mut v => }
+}
+
+/// A host's restart kept paused after See Thread.
+priv fn paused_row(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, n: u64, w: f32, host: str) {
+    let l = s.look
+    if n > 0 { rule(l, mut v, n) }
+    let said = if s.app.host_at(host) is .Some(i) && s.app.hosts.len() > 1 { words.hosts.restart_on(client.host_label(s.app.hosts[i]), words.hosts.restart_paused()) } else { words.hosts.restart_paused() }
+    let button = l.wide(words.hosts.restart_details(), kit.TEXT) + 40.0
+    v.row_ix(n, ui.Box { h: .Hug, min_h: kit.ROW, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", .MediaPlaybackPause, 16.0, kit.ink(l))
+        let wide = std.num.max<f32>(w - 26.0 - 24.0 - kit.icon_size(l, 16.0) - button, 40.0)
+        v.col("said", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v => kit.para(l, mut v, "title", said, kit.TEXT, kit.ink(l), wide) }
+        v.space()
+        kit.button(l, s.kit, mut v, "do", kit.Button { label: words.hosts.restart_details(), small: true }, msg(at, .Details(host.clone())))
+    }
+}
+
+priv fn said(l: look.Look, mut v: ui.View<views.Msg>, n: u64, w: f32, icon: look.Icon, title: str, about: str) {
+    if n > 0 { rule(l, mut v, n) }
+    v.row_ix(n, ui.Box { h: .Hug, min_h: kit.ROW, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", icon, 16.0, kit.ink(l))
+        // (a long one goes on to the next line, as the present app's do)
+        let wide = w - 26.0 - 12.0 - kit.icon_size(l, 16.0)
+        v.col("said", ui.Box { w: .Fixed(wide), h: .Hug, gap: 2.0 }) { mut v =>
+            kit.para(l, mut v, "title", title, kit.TEXT, kit.ink(l), wide)
+            if about != "" { kit.para(l, mut v, "about", about, UNDER, kit.dim(l), wide) }
+        }
+    }
+}

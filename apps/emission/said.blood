@@ -1,0 +1,42 @@
+/// What this says that's its own to define, a JSON object a line: to whoever asks at the profile's socket, to another browser there, and to the pages.
+namespace emission
+
+@derive(std.Json)
+struct Done { ok: bool = true }
+fn Done.text(a: Done) -> str { std.json.encode<Done>(a) }
+
+@derive(std.Json)
+struct Refused { error: str }
+fn Refused.text(a: Refused) -> str { std.json.encode<Refused>(a) }
+
+/// What `info` is answered. `idle_s`: since it was last used.
+@derive(std.Json)
+struct Running { agent: bool, hosted: bool, profile: str, pid: i64, tabs: u64, idle_s: f64, watchers: u64 }
+fn Running.text(a: Running) -> str { std.json.encode<Running>(a) }
+
+/// Asked of a browser that's running already.
+@derive(std.Json)
+struct ToBrowser { op: str, @std.Json(omit_empty: true) from_pane: Option<bool> = .None }
+fn ToBrowser.text(a: ToBrowser) -> str { std.json.encode<ToBrowser>(a) }
+
+/// Asked of the pages (desktop/native/driven.m).
+@derive(std.Json)
+struct ToPages { op: str, @std.Json(omit_empty: true) url: str = "" }
+fn ToPages.text(a: ToPages) -> str { std.json.encode<ToPages>(a) }
+
+/// Somebody has begun to look on, or nobody does any more.
+@derive(std.Json)
+struct Seen { op: str = "seen", on: bool }
+fn Seen.text(a: Seen) -> str { std.json.encode<Seen>(a) }
+
+/// How the pages begin. `failure`: what's shown for one that couldn't be opened; `scripts`: what's run in each.
+@derive(std.Json)
+struct Begin { profile: str, w: u64, h: u64, quiet: bool, far: bool, failure: str, scripts: Vec<PageScript> }
+@derive(std.Json)
+struct PageScript { code: str, world: str }
+fn Begin.text(a: Begin) -> str { std.json.encode<Begin>(a) }
+
+/// To the program that has the pages: why the profile isn't its to show.
+@derive(std.Json)
+struct NotOurs { no: str }
+fn NotOurs.text(a: NotOurs) -> str { std.json.encode<NotOurs>(a) }

@@ -1,0 +1,92 @@
+/// Works the window through its own events, from the script in TEXT_DRIVE, a line each:
+///   to X Y           the pointer goes there, straight; with a button held, in steps
+///   down, up, press, twice, thrice, right, shift    at where it is; `shift` is a press with it held
+///   on TEXT          the pointer goes to where that's drawn, and `off X Y` moves it from there
+///   wheel DOWN, across RIGHT, key NAME (all, copy, source, escape, end)
+///   find WORDS, next, back, stream PATH, wide POINTS, size SCALE
+///   wait MS, shot PATH, tell (where the page is), copied (what's selected)
+namespace prosewindow
+
+struct Drive { steps: Vec<str> = [], at: u64 = 0, ready: u64 = 0, x: f32 = 0.0, y: f32 = 0.0, held: bool = false, gx: f32 = 0.0, gy: f32 = 0.0, going: u8 = 0, since: u64 = 0 }
+
+priv fn driver() -> Drive needs { std.sys.Env } {
+    let d = Drive {}
+    for line in (std.sys.Env.var("TEXT_DRIVE") ?? "").split("\n") { if line.trim() != "" { d.steps.push(line.trim().clone()) } }
+    d
+}
+
+fn word(line: str, n: u64) -> str {
+    let i: u64 = 0
+    for w in line.split(" ") { if w == "" { continue }; if i == n { return w.clone() }; i += 1 }
+    ""
+}
+fn num(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { _ => 0.0 } }
+
+fn Drive.post(d: Drive, sh: ui.Window, kind: u32, mods: u32 = 0) needs { ui.WindowHost } { let _ = sh.post_event(kind, mods, (d.x * 16.0).to_i32(), (d.y * 16.0).to_i32()) }
+
+/// True when the page has to be drawn again.
+fn Drive.step(mut d: Drive, mut m: Model, sh: ui.Window, now: u64) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    if d.steps.len() == 0 || d.at > d.steps.len() { return false }
+    // (a window nobody draws stops when nothing comes)
+    let _ = sh.post_event(ui.engine.EV_TICK, 0, 0, 0)
+    if now < d.ready { return false }
+    if d.since == 0 { d.since = now }
+    if d.at == d.steps.len() { d.at += 1; let _ = sh.post_event(ui.engine.EV_QUIT, 0, 0, 0); return false }
+    let line = d.steps[d.at].clone()
+    let cut = std.text.find_sub_in(line, 0, line.len, " ") ?? line.len
+    let verb = line[0..cut].clone()
+    let what = line[cut..line.len].trim().clone()
+    let again = false
+    let rest: u64 = 30
+    if verb == "to" || verb == "off" || verb == "on" {
+        if d.going == 0 {
+            let (x, y): (f32, f32) = if verb == "to" { (num(word(what, 0)), num(word(what, 1))) } else if verb == "off" { (d.x + num(word(what, 0)), d.y + num(word(what, 1))) } else { m.whereis(what) }
+            if x < -9000.0 { std.sys.Stdio.eprintln("FAILED ${line}"); d.at = d.steps.len(); return false }
+            d.gx = x
+            d.gy = y
+            d.going = if d.held { 6 } else { 1 }
+        }
+        let n = d.going.to_f32()
+        d.x += (d.gx - d.x) / n
+        d.y += (d.gy - d.y) / n
+        d.going -= 1
+        d.post(sh, ui.engine.EV_MOVE)
+        if d.going > 0 { d.ready = now + 16000000; return false }
+    }
+    else if verb == "down" { d.held = true; d.post(sh, ui.engine.EV_DOWN) }
+    else if verb == "up" { d.held = false; d.post(sh, ui.engine.EV_UP) }
+    else if verb == "press" || verb == "twice" || verb == "thrice" || verb == "right" {
+        let times: u64 = if verb == "twice" { 2 } else if verb == "thrice" { 3 } else { 1 }
+        for _ in 0..times {
+            let side: u32 = if verb == "right" { 1u32 << 16 } else { 0 }
+            d.post(sh, ui.engine.EV_DOWN, side)
+            d.post(sh, ui.engine.EV_UP, side)
+        }
+    }
+    else if verb == "shift" { d.post(sh, ui.engine.EV_DOWN, 2); d.post(sh, ui.engine.EV_UP, 2) }
+    else if verb == "wheel" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, 0, (num(what) * -16.0).to_i32()) }
+    else if verb == "across" { let _ = sh.post_event(ui.engine.EV_SCROLL, 0, (num(what) * -16.0).to_i32(), 0) }
+    else if verb == "key" { m.key(what); again = true }
+    else if verb == "find" { m.page.find(what); again = true }
+    else if verb == "next" { m.page.step(false); again = true }
+    else if verb == "back" { m.page.step(true); again = true }
+    else if verb == "wide" { m.narrow = num(what); again = true }
+    else if verb == "size" { m.look.text = num(what); m.page.stale(); again = true }
+    else if verb == "stream" { m.stream(num(what).to_u64()); again = true }
+    else if verb == "wait" { rest = num(what).to_u64() }
+    else if verb == "shot" { if !sh.screenshot(what) { std.sys.Stdio.eprintln("FAILED ${line}") } }
+    else if verb == "copied" { std.sys.Stdio.eprintln("<<${m.taken(false)}>>") }
+    else if verb == "tell" {
+        let s = m.page.stand()
+        let (at, of, more) = m.page.found_at()
+        std.sys.Stdio.eprintln("  row ${s.key} ${s.down}; end ${s.end}; ${m.page.offset()} of ${m.page.tall()}; found ${at} of ${of}${if more { "+" } else { "" }}; did ${m.did}; pointer ${kit_shape(m.page.pointer())}; worst frame ${m.worst / 1000} us")
+        m.worst = 0
+    }
+    else { std.sys.Stdio.eprintln("FAILED no such step: ${line}"); d.at = d.steps.len(); return false }
+    d.at += 1
+    d.ready = now + rest * 1000000
+    std.sys.Stdio.eprintln("ok ${line}")
+    again
+}
+
+priv fn kit_shape(c: Option<ui.PointerCursor>) -> str { match c { .None => "none", .Some(.Text) => "text", .Some(.Pointer) => "hand", .Some(.Default) => "arrow", _ => "other" } }

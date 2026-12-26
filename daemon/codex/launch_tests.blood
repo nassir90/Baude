@@ -1,0 +1,101 @@
+namespace daemon.codex
+
+priv fn vars(of: Vec<(str, str)>) -> Map<str, str> { env_and(Map.new<str, str>(), of) }
+
+/// A program of a test's own to be found.
+priv fn program_at(path: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(daemon.parent(path))?
+    std.sys.write_text(path, "#!/bin/sh\n")?
+    daemon.set_mode(path, 0o755)?
+}
+
+test "codex and agy: the one that's named, else PATH's, else where agy's installers put it; none that are hidden" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = daemon.real(folder("found"))
+        program_at("$dir/bin/codex")?
+        program_at("$dir/own/codex")?
+        program_at("$dir/home/.antigravity/bin/agy")?
+        let path = ("PATH", "$dir/bin")
+        assert codex_exe(vars([path.clone()]), "$dir/home") == "$dir/bin/codex"
+        assert codex_exe(vars([path.clone(), ("BAUDE_CODEX", "$dir/own/codex")]), "$dir/home") == "$dir/own/codex"
+        assert codex_exe(vars([path.clone(), ("BAUDE_CODEX", "$dir/gone")]), "$dir/home") == "$dir/bin/codex"
+        assert codex_exe(vars([path.clone(), ("BAUDE_HIDE_DEPS", "gh, codex")]), "$dir/home") == ""
+        assert agy_exe(vars([path.clone()]), "$dir/home") == "$dir/home/.antigravity/bin/agy"
+        assert agy_exe(vars([path.clone(), ("BAUDE_ANTIGRAVITY", "~/.antigravity/bin/agy"), ("BAUDE_HIDE_DEPS", "antigravity")]), "$dir/home") == ""
+    }
+}
+
+test "agy on an account has its folder and its own sign-in's name, and nothing that would sign it in otherwise" {
+    let env = vars([("GEMINI_API_KEY", "k"), ("JETSKI_OAUTH_TOKEN", "t"), ("LANG", "C")])
+    let cli = agy_launch("/b/agy", "", env, false)
+    assert std.text.join(cli.argv, " ") == "/b/agy acp"
+    assert cli.env.len() == 1 && (cli.env.get("LANG") ?? "") == "C"
+    let own = agy_launch("/b/agy", "/a/one", env, true)
+    assert std.text.join(own.argv, " ") == "/b/agy acp --gemini-dir /a/one --app-data-dir antigravity-acp --login"
+    // (sha256 of "/a/one", its first 16 hex digits)
+    assert (own.env.get("ANTIGRAVITY_CREDENTIAL_SCOPE") ?? "") == "baude-5ad050fd26aa22a5"
+    assert (own.env.get("AGY_CLI_FORCE_FILE_TOKEN_STORAGE") ?? "") == "1"
+    assert agy_brain("/a/one", "/h") == "/a/one/antigravity-acp/brain" && agy_brain("", "/h") == "/h/.gemini/antigravity-cli/brain"
+}
+
+test "an account's models are looked at once at a time, again when it's due, and at once when they're asked for meanwhile" {
+    let c = Catalogs {}
+    assert c.begin("p", 10) && !c.begin("p", 11) && c.begin("", 11)
+    assert !c.done("p", 100, 50)
+    assert !c.begin("p", 149) && c.begin("p", 150)
+    c.hurry("p")
+    assert c.done("p", 200, 50) && c.begin("p", 200)
+    let models = daemon.js.parse("[{\"value\":\"a\"}]") ?? daemon.js.null()
+    assert c.of("p").is_none() && c.put("p", models) && !c.put("p", models)
+    c.forget("p")
+    assert c.of("p").is_none()
+}
+
+/// The host as it is with programs at `codex` and `agy`.
+priv fn host_with(codex: str, agy: str) -> daemon.Host {
+    let h = daemon.Host.blank()
+    h.codex.codex = codex.clone()
+    h.codex.agy = agy.clone()
+    h.vars.insert("LANG", "C")
+    h
+}
+
+test "a chat's Codex: its command, its account's models looked for, its effort one its model has" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = host_with("/b/codex", "/b/agy")
+        let got = try { codex_start(mut h, Start { cwd: "/w", model: "codex/default", mode: "plan" }, [("MESH", "1")])? } catch { e => { assert e.why == ""; return } }
+        assert std.text.join(got.command.argv, " ") == "/b/codex app-server --listen stdio://"
+        assert got.command.cwd == "/w" && got.command.clear && got.command.input
+        assert got.command.env.any(|e| e.0 == "MESH" && e.1 == "1") && got.command.env.any(|e| e.0 == "LANG")
+        assert got.wire is .Codex
+        assert h.todo.len() == 1 && h.todo[0] is .Job
+        // (asked again while it's being looked for, no second look)
+        assert codex_catalog(mut h, "").len() == 1 && h.todo.len() == 1
+        // (what the look came back with)
+        let models: Vec<std.json.Value> = [daemon.js.parse("{\"model\":\"o3\",\"displayName\":\"o3\",\"isDefault\":true}") ?? daemon.js.null()]
+        done(mut h, "codex-models", .Job { got: .CodexModels { profile: "", models, why: "" } })
+        assert h.info_dirty && codex_catalog(mut h, "").any(|c: Choice| -> bool { c.value == "codex/o3" })
+        assert h.todo.len() == 1
+    }
+}
+
+test "agy's refused where a sandbox is demanded, and nothing's started" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = host_with("/b/codex", "/b/agy")
+        let why = try { let _ = agy_start(mut h, AgyStart { cwd: "/w", model: "antigravity/default" }, .Workspace, [], "")?; "" } catch { e => e.why.clone() }
+        assert why.starts_with("Antigravity has no sandbox") && h.todo.len() == 0
+        let got = try { agy_start(mut h, AgyStart { cwd: "/w", model: "antigravity/default" }, .Free, [], "")? } catch { e => { assert e.why == ""; return } }
+        assert std.text.join(got.command.argv, " ") == "/b/agy acp"
+    }
+}
+
+test "agy signed out: its models are gone, and it's said to be; one that comes back is news" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = host_with("", "/b/agy")
+        agy_said(mut h, "", daemon.js.parse("[{\"value\":\"antigravity/g\"}]") ?? daemon.js.null())
+        assert h.codex.agy_signed_in && h.codex.agy_checked && h.info_dirty
+        assert daemon.js.line_of(daemon.js.list(listed(h))) == "[{\"value\":\"antigravity/g\"}]"
+        done(mut h, "agy-models", .Job { got: .AgyModels { profile: "", signed_in: false, models: [] } })
+        assert !h.codex.agy_signed_in && daemon.js.line_of(daemon.js.list(listed(h))).contains("antigravity/default")
+    }
+}

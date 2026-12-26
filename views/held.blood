@@ -1,0 +1,87 @@
+/// Keys pressed right after the one, or the press, that opens a tab, a find bar or a dialog: its box has them once it's drawn. Till then
+/// they'd be the old box's, or nobody's.
+namespace views
+
+/// Longer than this for a box to come, and the one before has the keys again.
+const HOLD_NS: u64 = 1500000000
+
+/// The window a message is for, and what was to have the keys there before it's heard.
+fn Model.wanted_by(s: Model, msg: Msg) -> (u32, Option<ui.Id>) {
+    let .In(at, _) = msg else { return (0, .None) }
+    let w = s.window(At { window: at.window })
+    if s.windows[w].id == at.window { (at.window, s.windows[w].wanted) } else { (0, .None) }
+}
+
+/// Something's to have the keys that hadn't: from this very event on they're kept for it. (Not on a phone: its keyboard would go and come.)
+fn Model.keep_for(mut s: Model, window: u32, was: Option<ui.Id>, mut cmds: ui.Cmds<Msg>) {
+    if window == 0 || s.look.touch || s.kit.open_now() != "" { return }
+    let w = s.window(At { window })
+    if s.windows[w].id != window { return }
+    let .Some(id) = s.windows[w].wanted else { return }
+    if was == .Some(id) || id == s.windows[w].focused { return }
+    let .Some(keeper) = s.kit.keeper() else { return }
+    if s.holding != window { s.held.clear() }
+    s.holding = window
+    s.held_since = 0
+    s.kit.lent = true
+    cmds.focus(keeper)
+}
+
+/// A key that came meanwhile. False if it's the menu's, or no text and none are being kept.
+fn Model.hold(mut s: Model, e: kit.Ev) -> bool {
+    if s.kit.open_now() != "" { return false }
+    let .MenuTyped { ev, .. } = e else { return false }
+    if s.holding == 0 {
+        // (typed at a menu that has closed since, or on its way there as the keys went on: it's for what has them now, or is about to)
+        if !(ev.kind is .Text { .. }) { return false }
+        s.held.clear()
+        s.holding = s.windows[s.window(At { window: s.last })].id
+        s.held_since = 0
+    }
+    s.held.push(ev.clone())
+    true
+}
+
+/// After a window's step. `there`: what was wanted has just been given the keys, so what was typed goes to it, in order, as if it came
+/// now. True when something changed.
+fn Model.give_held(mut s: Model, window: u32, there: bool, mut w: ui.Scene<Msg>, t_ns: u64) -> bool {
+    let i = s.window(At { window })
+    let kept = !w.focused().is_none() && s.kit.keeper() == .Some(w.focused())
+    if s.holding != window {
+        // (nothing's to come any more, and nothing had them before: the window's own keys work again)
+        if !kept || s.kit.open_now() != "" || s.kit.awaits() || s.windows[i].wanted.is_some() { return false }
+        keys_at(mut w, ui.Id.none(), .None)
+        return true
+    }
+    if there || (s.windows[i].wanted is .None && !w.focused().is_none() && !kept) { s.type_held(window, mut w); return true }
+    if s.held_since == 0 { s.held_since = t_ns }
+    let coming = s.windows[i].wanted.is_some() || s.kit.awaits()
+    if coming && s.windows[i].looked && t_ns < s.held_since + HOLD_NS { s.wake_at(s.now() + 100); return false }
+    // It isn't coming: the box before has the keys again, and if nothing was to come what was typed is its.
+    let box = s.windows[i].typed
+    if kept && !box.is_none() {
+        if w.control(box) is .Some(pick) {
+            keys_at(mut w, box, .Some(pick.target.owner))
+            if coming { s.held.clear() }
+            s.type_held(window, mut w)
+            return true
+        }
+    }
+    s.holding = 0
+    s.held.clear()
+    if kept { keys_at(mut w, ui.Id.none(), .None) }
+    kept
+}
+
+/// To what has the keys now.
+fn Model.type_held(mut s: Model, window: u32, mut w: ui.Scene<Msg>) {
+    s.holding = 0
+    for ev in std.mem.replace(mut s.held, []) {
+        let input: ui.Input = match ev.kind {
+            .Text { text } => .Commit { text: text.clone() }
+            .Key { key, .. } => .Key { key, mods: ev.mods }
+            _ => { continue }
+        }
+        w.input_with(mut s, input, |m, mut v| draw_window(m, window, mut v), on)
+    }
+}

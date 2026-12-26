@@ -1,0 +1,23 @@
+/// What the box asks of the chat.
+namespace views.composer
+
+/// What its turns have cost so far, where its agent says.
+fn spent(s: views.Model, host: str, chat: str) -> Option<f64> {
+    let i = s.app.talk_at(host, chat)?
+    if s.app.talks[i].talk.cost > 0.0 { .Some(s.app.talks[i].talk.cost) } else { .None }
+}
+
+/// Goes up with everything said in a chat.
+fn said_so_far(s: views.Model, host: str, chat: str) -> u64 { if s.app.talk_at(host, chat) is .Some(i) { s.app.talks[i].turn } else { 0 } }
+
+/// What the chat's host said to opening it, "" once it opened.
+fn refused_open(s: views.Model, host: str, chat: str) -> str { if s.app.talk_at(host, chat) is .Some(i) { s.app.talks[i].why.clone() } else { "" } }
+
+/// The model's API being tried again for this chat, in words.
+fn retrying(s: views.Model, host: str, chat: str) -> str { if s.app.busy(host, chat) && s.app.talk_at(host, chat) is .Some(i) { s.app.talks[i].talk.retrying.clone() } else { "" } }
+
+/// The chat's subscription is off or used up: what's sent to it is queued till that's back.
+pub fn asleep(s: views.Model, host: str, chat: str) -> bool {
+    let .Some(c) = s.app.session(host, chat) else { return false }
+    client.asleep(c, s.areas.frame.accounts.get_cloned_str(host))
+}

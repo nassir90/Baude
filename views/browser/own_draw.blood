@@ -1,0 +1,269 @@
+/// How Emission's windows are drawn: the bar in the window's header, the tabs, how far a page has come, the page's room, what the address offers,
+/// and its questions.
+namespace views.browser
+
+const OWN_BUTTON: f32 = 34.0
+const OWN_APART: f32 = 4.0
+const OWN_EDGE: f32 = 6.0
+const OWN_TABS: f32 = 34.0
+const OFFERS_W: f32 = 480.0
+const OFFERS_X: f32 = 120.0
+
+/// The profile's name on its button, no wider than a fifth of the bar.
+priv fn who_w(l: look.Look, name: str, w: f32) -> f32 { if slim(w) { return 40.0 }; std.num.min<f32>(std.f32.ceil(l.wide(name, kit.TEXT)) + 28.0 + kit.icon_size(l, 16.0), std.num.max<f32>(w / 5.0, 60.0)) }
+
+/// The bar's too short for all of it: the profile's button has only its arrow, and Forward is by its key.
+priv fn slim(w: f32) -> bool { w < 520.0 }
+
+/// The way out's there once there's more than this device to go by; its button is told as the profile's is.
+priv fn way_out(o: OwnSeat) -> bool { o.exits.len() > 1 || o.routing }
+priv fn exit_wide(l: look.Look, o: OwnSeat, w: f32) -> f32 { if slim(w) { return 40.0 }; std.num.min<f32>(std.f32.ceil(l.wide(own_exit_label(o), kit.TEXT)) + 28.0 + kit.icon_size(l, 16.0), std.num.max<f32>(w / 5.0, 60.0)) }
+
+/// Where the address begins and how wide it is: in the middle of the window, as far as the wider end leaves it.
+priv fn own_bar(s: views.Model, at: views.At, w: f32) -> (f32, f32) {
+    let start = s.windows[s.window(at)].inset + (OWN_BUTTON + OWN_APART) * if slim(w) { 2.0 } else { 3.0 }
+    let who = who_w(s.look, profile(s, s.here(views.At { window: at.window, pane: 1 }).id).name, w)
+    let o = s.seats[s.seat(views.At { window: at.window, pane: 1 })].browser.own
+    let end = (OWN_BUTTON + OWN_APART) * 2.0 + who + OWN_APART + if way_out(o) { exit_wide(s.look, o, w) + OWN_APART } else { 0.0 }
+    let wide = std.num.max<f32>(start, end)
+    if w - wide * 2.0 >= 180.0 { (wide + 4.0, w - wide * 2.0 - 8.0) } else { (start + 4.0, std.num.max<f32>(w - start - end - 8.0, 60.0)) }
+}
+fn own_address_w(s: views.Model, at: views.At, w: f32) -> f32 { own_bar(s, at, w).1 }
+
+fn own_address() -> ui.Id { ui.key("window").child("header").child("bar").child("middle").child("address").child("in").child("text") }
+
+fn own_top(at: views.At) -> ui.Id { views.place(at, .Browser).child("browser").child("in") }
+fn own_find(at: views.At) -> ui.Id { own_top(at).child("margin").child("frame").child("find").child("words").child("text") }
+
+/// The window's header: what the browser's driven with.
+pub fn own_header(s: views.Model, w: u32, r: ui.Rect, mut v: ui.View<views.Msg>) {
+    let at = views.At { window: w, pane: 1 }
+    let l = s.head
+    let k = s.seats[s.seat(at)].browser
+    let t = k.own.b.now() ?? client.WebTab { n: 0, url: "" }
+    let (x, wide) = own_bar(s, at, r.w)
+    let inset = s.windows[s.window(at)].inset
+    views.part(mut v, "header", r) { mut v =>
+        v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+            v.row("middle", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => draw_box(s, at, k, "address", "address", words.browser.address(), wide, false, mut v) }
+            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: OWN_APART, pad: ui.Insets { left: inset, top: 0.0, right: OWN_APART, bottom: 0.0 } }) { mut v =>
+                kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, disabled: !t.back, tip: words.browser.back() }, own(at, .Way("back")))
+                if !slim(r.w) { kit.button(l, s.kit, mut v, "forward", kit.Button { icon: .GoNext, kind: .Flat, disabled: !t.forward, tip: words.browser.forward() }, own(at, .Way("forward"))) }
+                kit.button(l, s.kit, mut v, "reload", kit.Button { icon: if t.loading { .ProcessStop } else { .ViewRefresh }, kind: .Flat, tip: if t.loading { words.common.stop() } else { words.browser.reload() } }, own(at, .Way(if t.loading { "stop" } else { "reload" })))
+                v.space()
+                kit.button(l, s.kit, mut v, "new", kit.Button { icon: .TabNew, kind: .Flat, tip: words.browser.new_tab_shortcut() }, own(at, .New))
+                if way_out(k.own) {
+                    let out = exit_wide(l, k.own, r.w)
+                    let way = if slim(r.w) { "" } else { kit.cut(l, mut v, own_exit_label(k.own), kit.TEXT, out - 28.0 - kit.icon_size(l, 16.0)) }
+                    kit.menu_button(l, s.kit, mut v, "exit", kit.Button { label: way, kind: .Flat, caret: true, w: out, pad: 10.0, gap: 6.0, disabled: k.own.routing, tip: "Exit Node" }, views.menu(at, .Browser, "own-exit"))
+                }
+                let name = profile(s, s.here(at).id).name
+                let who = who_w(l, name, r.w)
+                let said = if slim(r.w) { "" } else { kit.cut(l, mut v, name, kit.TEXT, who - 28.0 - kit.icon_size(l, 16.0)) }
+                kit.menu_button(l, s.kit, mut v, "who", kit.Button { label: said, kind: .Flat, caret: true, w: who, pad: 10.0, gap: 6.0, tip: if slim(r.w) { name } else { "" } }, views.menu(at, .Browser, "own-who"))
+                kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, tip: words.chat_header.menu() }, views.menu(at, .Browser, "own-main"))
+            }
+        }
+    }
+}
+
+fn draw_own(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].browser
+    let b = k.own.b
+    let now = b.now()
+    v.stack("browser", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        own_keys(l, at, mut v)
+        v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+            v.row("coming", ui.Box { w: .Fixed(room.w), h: .Fixed(2.0) }) { mut v =>
+                if now is .Some(t) { if t.loading { v.rect("part", ui.Box { w: .Fixed(room.w * std.num.clamp<f32>(t.part.to_f32(), 0.05, 1.0)), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(l.c.accent_bg_color) }) }) } }
+            }
+            let (w, h) = (room.w - OWN_EDGE * 2.0, room.h - 2.0 - OWN_EDGE * 2.0)
+            let inside = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border_w: 1.0, border: .Some(inside_line(l)), clip_children: true })
+            v.col("margin", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h - 2.0), pad: ui.Insets.all(OWN_EDGE) }) { mut v =>
+                v.col("frame", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inside, pad: ui.Insets.all(1.0) }) { mut v =>
+                    let tall = h - 2.0
+                    if b.tabs.len() > 1 { tall -= own_tabs_h(l); own_tabs(s, at, k, w - 2.0, mut v) }
+                    if b.said is .Some(x) {
+                        let line = l.line(kit.TEXT) + 12.0
+                        let high = std.num.max<f32>(line, kit.SHORT + 12.0)
+                        tall -= high
+                        let ground = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.view_bg_color, l.c.accent_bg_color, 0.15)) })
+                        v.row("said", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(high), gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0), style: ground }) { mut v =>
+                            kit.line(l, mut v, "text", x.text, kit.TEXT, kit.ink(l), w - 26.0 - if x.path != "" { 90.0 } else { 0.0 })
+                            v.space()
+                            if x.path != "" { kit.button(l, s.kit, mut v, "show", kit.Button { label: words.common.show(), small: true }, own(at, .Show)) }
+                        }
+                    }
+                    if k.own.finding {
+                        if field(k, "find") is .Some(i) {
+                            tall -= views.parts.FIND_H
+                            views.parts.find_bar(l, s.kit, mut v, "find", seen_box(k, i), "Find in page", if k.own.lost { words.find.no_matches() } else { "" }, w - 2.0, |move e: ui.InputEvent| -> views.Msg { msg(at, .Box("find", move e)) }, own(at, .Find(true)), own(at, .Find(false)), own(at, .Unfind))
+                        }
+                    }
+                    if now is .Some(t) {
+                        if client.list_in(t.url) != "" { draw_list(s, at, client.list_in(t.url), w - 2.0, tall, mut v) }
+                        else if t.trouble != "" { empty(l, s.kit, w - 2.0, tall, "", t.trouble, mut v) }
+                        else { v.surface("web", t.n, .Fixed(w - 2.0), .Fixed(tall)) }
+                    }
+                }
+            }
+        }
+        if k.own.offers.len() > 0 { own_offers(s, at, k, room.w, mut v) }
+    }
+}
+
+priv fn own_keys(l: look.Look, at: views.At, mut v: ui.View<views.Msg>) {
+    let main = l.main()
+    let ctrl = l.ctrl()
+    v.key(.Char { ch: 108 }, main, msg(at, .Address))
+    v.key(.Char { ch: 116 }, main, own(at, .New))
+    v.key(.Char { ch: 114 }, main, own(at, .Way("reload")))
+    v.key(.F { n: 5 }, ui.Mods {}, own(at, .Way("reload")))
+    v.key(.Tab, ctrl, own(at, .Step(1)))
+    v.key(.Tab, ui.Mods { shift: true, ..ctrl }, own(at, .Step(-1)))
+    v.key(.PageDown, ctrl, own(at, .Step(1)))
+    v.key(.PageUp, ctrl, own(at, .Step(-1)))
+    let more = ui.Mods { shift: true, ..main }
+    v.key(.Char { ch: 110 }, main, own(at, .Window))
+    v.key(.Char { ch: 110 }, more, own(at, .Private))
+    v.key(.Char { ch: 116 }, more, own(at, .Reopen))
+    v.key(.Char { ch: 100 }, main, own(at, .Mark))
+    v.key(.Char { ch: 112 }, main, own(at, .Print))
+    v.key(.Char { ch: if l.mac { 121u32 } else { 104u32 } }, main, own(at, .List("history")))
+    v.key(.Char { ch: 98 }, if l.mac { ui.Mods { cmd: true, opt: true } } else { more }, own(at, .List("bookmarks")))
+    v.key(.Char { ch: if l.mac { 108u32 } else { 106u32 } }, if l.mac { ui.Mods { cmd: true, opt: true } } else { main }, own(at, .List("downloads")))
+    for i in 1u32..10u32 { v.key(.Char { ch: 48 + i }, if l.mac { main } else { ui.Mods { opt: true } }, own(at, .Nth(i.to_u64()))) }
+}
+
+priv fn first_letter(name: str) -> str {
+    let n: u64 = 1
+    while n < name.len && name.floor_char_boundary(n) != n { n += 1 }
+    name[0..n].clone()
+}
+
+/// How high the row of tabs is: more, under a theme whose tabs are.
+priv fn own_tabs_h(l: look.Look) -> f32 { kit.strip_h(l, OWN_TABS - 6.0) + 6.0 }
+
+priv fn own_tabs(s: views.Model, at: views.At, k: Seat, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let tabs = k.own.b.tabs
+    let n = tabs.len().to_f32()
+    let each = (w - 6.0 - 2.0 * (n - 1.0)) / n
+    let high = own_tabs_h(l) - 6.0
+    v.row("tabs", ui.Box { w: .Fixed(w), h: .Fixed(high + 6.0), gap: 2.0, align: .Center, pad: ui.Insets.all(3.0) }) { mut v =>
+        for i in 0..tabs.len() {
+            let t = tabs[i]
+            let front = t.n == k.own.b.front
+            let held = k.own.held == t.n
+            let ink = l.c.window_fg_color
+            let worn = kit.tab_art(l, front)
+            let (own_ink, pad) = if worn is .Some(a) { (a.ink ?? kit.ink(l), a.pad) } else { (kit.ink(l), [0.0f32, 0.0, 0.0, 0.0]) }
+            let ground = v.style(if worn is .Some(_) { ui.Style { clip_children: true } } else { ui.Style {
+                radius: l.control(), bg: if held { .Some(kit.glaze(l, l.c.accent_bg_color, 0.15)) } else if front { .Some(kit.glaze(l, ink, 0.1)) } else { .None }
+                hover_bg: if front || held { .None } else { .Some(kit.glaze(l, ink, 0.07)) }
+            } })
+            let name = t.name()
+            // (many: a name has all the tab's room, and then its first letter)
+            let tight = each < 100.0
+            let shuts = front && each >= 48.0
+            v.stack_ix(t.n.to_u64(), ui.Box { w: .Fixed(each), h: .Fixed(high), style: ground }) { mut v =>
+              if worn is .Some(a) { v.col("art", ui.Box { w: .Fixed(each), h: .Fill, justify: .Center }) { mut v => kit.art(s.kit, mut v, "pieces", a, each) } }
+              v.row("on", ui.Box { w: .Fixed(each), h: .Fixed(high), align: .Center, pad: ui.Insets { left: if tight { 4.0 } else { 28.0 }, top: pad[0], right: if tight { 4.0 } else { std.num.max<f32>(pad[1] - 4.0, 4.0) }, bottom: pad[2] } }) { mut v =>
+                let room = std.num.max<f32>(if !tight { each - 32.0 - 24.0 } else if shuts { each - 30.0 } else { each - 8.0 }, 8.0)
+                v.row("in", ui.Box { w: .Fixed(room), h: .Fill, gap: 6.0, align: .Center, justify: .Center }) { mut v =>
+                    let turns = t.loading && room >= 14.0
+                    if turns { kit.spinner(l, s.kit, mut v, "busy", 14.0, own_ink) }
+                    let left = room - if turns { 20.0 } else { 0.0 }
+                    let short = if left >= 28.0 { kit.cut(l, mut v, name, kit.TEXT, left) } else if turns || name == "" { "" } else { first_letter(name) }
+                    if short != "" { kit.text(l, mut v, "name", short, kit.TEXT, own_ink) }
+                }
+                if shuts { v.space(); kit.cross(l, mut v, "close", 20.0, own(at, .Close(t.n)), if worn is .Some(_) { .Some(own_ink) } else { .None }) }
+              }
+            }
+            v.describe(if front { ui.SELECTED } else { 0u8 }, name)
+            let id = t.n
+            v.on_input { move e: ui.InputEvent => if e.kind is .Down { button, .. } { if button is .Middle { return .Send(own(at, .Close(id))) } }; .Pass }
+            v.on_drag { ev => .Some(own(at, .Drag(id, ev.dx, ev.kind))) }
+            kit.tip(l, s.kit, mut v, if t.title != "" && t.url != "" { "${t.title}\n${t.url}" } else { name })
+        }
+    }
+}
+
+/// What the address offers, under it, over the page.
+priv fn own_offers(s: views.Model, at: views.At, k: Seat, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let wide = std.num.min<f32>(OFFERS_W, w - OFFERS_X - 8.0)
+    let box = v.style(ui.Style { overlay: true, bg: .Some(l.c.dialog_bg_color), radius: l.card(8.0), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)) })
+    v.row("offers", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: OFFERS_X, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.col("list", ui.Box { w: .Fixed(wide), h: .Hug, style: box, pad: ui.Insets.all(5.0) }) { mut v =>
+            for i in 0..k.own.offers.len() {
+                let x = k.own.offers[i]
+                let ground = v.style(ui.Style { radius: l.control(), bg: if k.own.lit == .Some(i) { .Some(kit.glaze(l, l.c.window_fg_color, 0.12)) } else { .None }, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.07)) })
+                v.col_ix(i, ui.Box { w: .Fixed(wide - 10.0), h: .Hug, style: ground, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+                    kit.line(l, mut v, "name", if x.title == "" { x.url } else { x.title }, kit.TEXT, kit.ink(l), wide - 26.0, look.SANS_BOLD)
+                    if x.title != "" { kit.line(l, mut v, "site", client.site_of(x.url), 12.0, kit.dim(l), wide - 26.0) }
+                }
+                v.describe(0, if x.title == "" { x.url } else { x.title })
+                v.on_click(own(at, .Offer(i)))
+            }
+        }
+    }
+}
+
+// ---- its questions
+
+/// The site a page's from, as it's asked in its name.
+priv fn site_in(url: str) -> str {
+    let from = if std.text.find_sub_in(url, 0, url.len, "://") is .Some(i) { i + 3 } else { return "" }
+    let end = from
+    while end < url.len && url.byte(end) != 47 && url.byte(end) != 63 && url.byte(end) != 35 { if url.byte(end) == 64 { from = end + 1 }; end += 1 }
+    url[from..end].clone()
+}
+
+/// The inside of a question's window.
+fn own_over(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].browser
+    let b = k.own.b
+    let mine = profile(s, b.profile).name
+    let (heading, under, does, sure, no) = match k.own.asked {
+        "new" => ("New Profile", "A profile keeps its own cookies and logins: sign in once, and it stays signed in.", words.common.add(), false, true)
+        "rename" => ("Rename Profile", "Its cookies and logins stay with it.", words.common.rename(), false, true)
+        "remove" => ("Remove “${mine}”?", "Its cookies, logins and the sites' data it keeps are deleted. This can't be undone.", words.common.remove(), true, true)
+        "clear" => ("Clear history for ${mine}?", "Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain.", "Clear history", true, true)
+        "import" => ("Import Credentials", "", if k.own.bring.result != "" { "Done" } else if k.own.bring.busy { "Importing…" } else { "Import" }, false, k.own.bring.result == "")
+        "copy" => ("Copy Sign-ins to a Bot", "Copy your sign-ins for the chosen sites from “${mine}” to the Bot.", words.common.copy(), false, true)
+        "fill" => ("Fill on ${k.own.fill.site}?", "The page and any bot controlling it can read filled passwords. Only fill on a site you trust.", "", false, true)
+        "told" => (k.own.told.clone(), k.own.told_more.clone(), words.common.ok(), false, false)
+        _ => {
+            let a = b.asking() ?? client.WebAsk { ask: 0, tab: 0, kind: "" }
+            if a.kind == "sign_in" {
+                let body = if a.realm == "" { words.browser.sign_in(a.host) } else { words.browser.sign_in_realm(a.host, a.realm) }
+                ("Sign In", if a.again { "That didn't work. ${body}" } else { body }, "Sign In", false, true)
+            } else if a.kind == "capture" { ("Allow “${a.host}” to use your ${a.message}?", "", words.common.allow(), false, true) } else {
+                let site = if b.tabs.find_index(|t| t.n == a.tab) is .Some(i) { site_in(b.tabs[i].url) } else { "" }
+                ("${if site == "" { "This page" } else { site }} says", a.message, words.common.ok(), false, a.kind != "alert")
+            }
+        }
+    }
+    let inner = room.w - 48.0
+    let typing = k.fields.any(|f| f.key.starts_with("ask "))
+    let careful = own_careful(s, s.seat(at), k.own.asked)
+    // (nothing to import till a profile's picked)
+    let ready = k.own.asked != "fill" && (k.own.asked != "import" || k.own.bring.picked is .Some(_))
+    if !typing && !careful { v.key(.Enter, ui.Mods {}, own(at, .Answer(true))) }
+    v.col("ask", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        kit.para(l, mut v, "heading", heading, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
+        if under != "" { kit.para(l, mut v, "about", under, kit.TEXT, kit.ink(l), inner, look.SANS, true) }
+        for (key, hint) in [("ask text", ""), ("ask user", words.browser.user_name()), ("ask password", words.browser.password())] { if field(k, key) is .Some(_) { draw_box(s, at, k, key, key, hint, inner, false, mut v) } }
+        draw_signs(s, at, k, k.own.asked, inner, mut v)
+        v.row("answers", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let each = if no && ready { (inner - 12.0) / 2.0 } else { inner }
+            if no { kit.answer(l, s.kit, mut v, "no", if k.own.b.asking() is .Some(a) { if a.kind == "capture" && k.own.asked.starts_with("page ") { "Don't Allow" } else { words.common.cancel() } } else { words.common.cancel() }, .Plain, each, own(at, .Answer(false))) }
+            if ready { kit.answer(l, s.kit, mut v, "yes", does, if sure { .Destructive } else { .Suggested }, each, own(at, .Answer(true))) }
+        }
+    }
+    v.describe_dialog()
+    v.describe(0, heading)
+}

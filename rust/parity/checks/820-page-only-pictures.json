@@ -1,8 +1,0 @@
-{
- "id": "820-page-only-pictures",
- "rows": [],
- "feature": "A picture of a page holds the page only, never the glow drawn round it",
- "check": "Have a Bot's tools at a page (a click, then others) so the window has the blue glow round the page. While it's up: take a screenshot, zoom on a corner of it, and save the page as a PDF. None of the three has any blue along its edges: they're the page alone. Open a menu or a dialog over the page while it glows: the picture of the page behind it has none either, nor has what the phone or another machine watching the page is sent. The window itself still glows: it comes up as a tool starts, holds, and fades; a second tool carries it on from where it is; it keeps to the page's edges as the window is made larger or smaller.",
- "gpui": "emission-gpui with frontend-gpui/tests/emission-glow.py (a Mac): screenshot, zoom and PDF looked at along their edges",
- "tests": "frontend_gpui::emission::activity::tests"
-}

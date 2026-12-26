@@ -1,0 +1,6 @@
+namespace daemon
+
+test "text in quotes as Rust's debug writes it" {
+    assert debug("a \"b\" \\ \n\r\t") == "\"a \\\"b\\\" \\\\ \\n\\r\\t\""
+    assert debug("\u{1b}é\u{200b}") == "\"\\u{1b}é\\u{200b}\""
+}

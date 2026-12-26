@@ -1,0 +1,32 @@
+/// Meta's tools for the window's panes. What a window has is the views' to know, so a call waits in `panes` till they've done it.
+namespace client
+
+/// A call about the panes: read as they are, or laid out as `spec` says (JSON).
+pub struct LayAsk { by: Caller, key: str = "", pub read: bool = false, pub spec: str = "" }
+
+/// Panes laid out: before and now as they're kept, and now as it's said, with their titles.
+pub struct Laid { pub before: str, pub after: str, pub said: str, pub panes: u64 }
+
+fn App.meta_panes(mut a: App, by: Caller, key: str, tool: str, c: std.json.Cursor) {
+    if tool == "layout" { a.meta.panes.push(LayAsk { by: by.clone(), read: true }); return }
+    let .Some(x) = node_at(c, "layout") else { a.meta_said(by, "layout: a row, a column or a pane.", true); return }
+    a.meta.panes.push(LayAsk { by: by.clone(), key: key.clone(), spec: if kind_of(x) is .Str { wire.str_of(x) } else { raw_of(x) } })
+}
+
+/// Laid out again as it was before a change, or after it.
+fn App.meta_lay(mut a: App, spec: str) { a.meta.panes.push(LayAsk { by: Caller {}, spec: spec.clone() }) }
+
+pub fn App.meta_layout(mut a: App, x: LayAsk, now: str) { a.meta_said(x.by, now) }
+
+/// The panes are laid out, or why they aren't: all of it's done or none.
+pub fn App.meta_laid(mut a: App, x: LayAsk, got: Result<Laid, str>) {
+    match got {
+        .Err(e) => a.meta_said(x.by, e, true)
+        .Ok(d) => {
+            if x.key == "" { return }
+            if d.before == d.after { a.meta_said(x.by, "{\"layout\":${d.said}}"); return }
+            let id = a.meta.journal.record(x.key, words.meta_chats.laid_out("${d.panes}"), .Layout { before: d.before.clone(), after: d.after.clone() })
+            a.meta_said(x.by, "{\"layout\":${d.said},\"action\":${quoted(id)}}")
+        }
+    }
+}

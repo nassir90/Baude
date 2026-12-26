@@ -1,0 +1,57 @@
+namespace daemon.codex
+
+priv fn js(text: str) -> std.json.Value { daemon.js.parse(text) ?? daemon.js.null() }
+
+test "an error is one plain line" {
+    let long = "x".repeat(400)
+    assert plain("unexpected status 400: {\"error\": {\"message\": \"bad  model\"}}", 300) == "unexpected status 400: bad model"
+    assert plain("a\n b  c", 300) == "a b c"
+    assert plain(long, 300) == "${"x".repeat(299)}…"
+    assert plain("h: {\"error\": \"plain text\"}", 300) == "h: plain text"
+    assert plain("h: {not json", 300) == "h: {not json"
+}
+
+test "a command says what it does" {
+    assert command_summary(js("{\"reason\": \"why\\nmore\"}")) == "why"
+    assert command_summary(js("{\"command\": \"/bin/bash -lc 'echo hi\\n# c'\"}")) == "echo hi"
+    let actions = js("{\"commandActions\": [{\"type\":\"read\",\"name\":\"a.py\"},{\"type\":\"read\"},{\"type\":\"search\",\"path\":\"p\"},{\"type\":\"listFiles\"},{\"type\":\"x\",\"command\":\"zsh -c 'ls'\"}]}")
+    assert command_summary(actions) == "Read a.py; Read file; Search p; List files; ls"
+    assert command_summary(js("{\"command\": \"# only\\n\"}")) == "# only"
+    assert command_summary(js("{}")) == ""
+}
+
+test "Codex's directives are their titles, its citations their paths" {
+    assert directives("::git-stage{cwd=\"/x\"}\nok") == "ok"
+    assert directives("a\n  ::browser-complete{title=\"Done \\\"it\\\" *now*\"}  \nb") == "a\n*Done \"it\" \\*now\\**\nb"
+    assert directives("no :: here") == "no :: here"
+    assert directives("::x{title=\"\"}") == ""
+    let cited = "Wrote :codex-file-citation{path=\"/p/out/a.pdf\" purpose=\"output\"} and :codex-file-citation{purpose=\"x\"}."
+    assert directives(cited) == "Wrote `/p/out/a.pdf` and ."
+    assert citation_begun("see :codex-file-cit") == .Some(4)
+    assert citation_begun("see :codex-file-citation{path=\"/a") == .Some(4)
+    assert citation_begun("see :codex-file-citation{path=\"/a\"} ok").is_none()
+    assert citation_begun("a: b").is_none()
+}
+
+priv fn noticed(line: str, model: Option<(str, str)>) -> str {
+    if stderr_notice(line, model) is .Some(n) { "${n.0}|${n.1}" } else { "nothing" }
+}
+
+test "of Codex's log, only what the user can act on" {
+    assert noticed("2026-11-28T13:37:40Z ERROR codex_core::x: error=boom", .None) == "Notice.Error|Codex: boom"
+    assert noticed("{\"level\":\"error\",\"target\":\"t\",\"fields\":{\"a\":1,\"b\":\"x\"}}", .None) == "Notice.Error|Codex: a=1 b=x"
+    let unsupported = "{\"level\":\"warn\",\"fields\":{\"message\":\"The 'gpt-9' model is not supported when using Codex with a ChatGPT account\"}}"
+    assert noticed(unsupported, .Some(("gpt-9", "GPT 9"))).starts_with("Notice.Model|")
+    assert noticed(unsupported, .Some(("gpt-8", "GPT 8"))) == "nothing"
+    assert noticed("\x1b[31mpanic!\x1b[0m", .None) == "Notice.Raw|panic!"
+    assert noticed("INFO a: b", .None) == "nothing"
+    assert noticed("{\"level\":\"ERROR\",\"target\":\"codex_otel::y\"}", .None) == "nothing"
+    assert noticed("{\"level\":\"ERROR\",\"target\":\"\"}", .None) == "Notice.Error|Codex: an error in Codex"
+    assert continues("2026-11-28T13:37:40Z ERROR codex_core::x: error=no such lines:")
+    assert !continues("panic:")
+}
+
+test "a shell's words" {
+    assert std.text.join(shell_words("a 'b c' \"d \\\"e\\\"\" f\\ g") ?? [], "|") == "a|b c|d \"e\"|f g"
+    assert shell_words("a 'b").is_none()
+}

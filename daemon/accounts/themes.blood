@@ -1,0 +1,321 @@
+/// The themes this machine keeps: each a folder, $XDG_DATA_HOME/baude/themes/<name>/, with theme.css and tokens.json (a
+/// resolver document over schema/tokens' light and dark colours), and maybe a package (package.baudetheme, a zip). What each
+/// comes to is worked out here for every app alike: each colour that isn't Baude's own, light and dark. All of it's in jobs.
+namespace daemon.themes
+
+const SIZE_MAX: u64 = 262144
+const PACKAGE_MAX: u64 = 67108864
+const PART_MAX: i64 = 1048576
+const CSS_FILE: str = "theme.css"
+const TOKENS_FILE: str = "tokens.json"
+const PACKAGE_FILE: str = "package.baudetheme"
+
+pub struct Bad { pub why: str }
+
+/// Where a host's themes are: its own, and those that come with the program (`<Name>-<hash>.baudetheme` files).
+pub struct Shelf { pub dir: str, pub bundled: str }
+
+pub enum Want { All, Part { name: str, offset: i64, length: i64 }, Save { name: str, css: Option<str>, tokens: Option<str> }, Remove { name: str } }
+
+/// An op's answer, or why not.
+pub fn answer(s: Shelf, w: Want) -> Result<str, str> needs { daemon.Away } {
+    try {
+        .Ok(match w {
+            .All => "{\"op\":\"themes\",\"themes\":[${std.text.join([theme(s, n) for n in names(s)], ",")}]}"
+            .Part { name, offset, length } => part(s, name, offset, length)?
+            .Save { name, css, tokens } => {
+                let before = save(s, name, css, tokens)?
+                "{\"op\":\"theme_save\",\"theme\":${theme(s, name)},\"before\":${before}}"
+            }
+            .Remove { name } => "{\"op\":\"theme_remove\",\"before\":${remove(s, name)?}}"
+        })
+    } catch { Bad { why } => .Err(why) }
+}
+
+fn good_name(name: str) -> bool {
+    if name.len == 0 || name.len > 40 { return false }
+    for i in 0..name.len {
+        let c = name.byte(i)
+        if !std.text.is_ascii_alnum(c) && (i == 0 || c != ' ' && c != '_' && c != '-') { return false }
+    }
+    true
+}
+
+pub fn check_name(name: str) fails { Bad } {
+    if !good_name(name) { fail Bad { why: "A theme's name is 1 to 40 letters, digits, spaces, - or _, starting with a letter or digit." } }
+}
+
+/// The packages that come with the program, by name: those beside it, and those a host put in `.bundled` here.
+priv fn bundled(s: Shelf) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for dir in [s.bundled.clone(), daemon.join(s.dir, ".bundled")] {
+        if dir == "" { continue }
+        let there = try { std.sys.Fs.list(dir)? } catch { _ => continue }
+        for e in there {
+            let .Some(dash) = daemon.last_place_of(e.name, "-") else { continue }
+            let name = e.name[0..dash].clone()
+            if e.name.ends_with(".baudetheme") && good_name(name) && !out.any(|x: (str, str)| -> bool { x.0 == name }) { out.push((name, daemon.join(dir, e.name))) }
+        }
+    }
+    out
+}
+
+priv fn has_files(s: Shelf, name: str) -> bool needs { std.sys.Fs } {
+    for f in [CSS_FILE, TOKENS_FILE, PACKAGE_FILE] { if daemon.is_file("${s.dir}/${name}/${f}") { return true } }
+    false
+}
+
+/// The themes here, by name, whatever its case, in order.
+pub fn names(s: Shelf) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<str> = []
+    let there: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(s.dir)?] } catch { _ => [] }
+    for n in there { if good_name(n) && has_files(s, n) { all.push(n.clone()) } }
+    for b in bundled(s) { all.push(b.0.clone()) }
+    let keyed: Vec<(str, u64, str)> = []
+    for i in 0..all.len() { keyed.push((std.text.lower(all[i]), i, all[i].clone())) }
+    keyed.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    let out: Vec<str> = []
+    let last = ""
+    for k in keyed { if k.0 != last { last = k.0.clone(); out.push(k.2.clone()) } }
+    out
+}
+
+/// Where a theme's package is, "" for none: its own, else the one that came with the program unless it's been written over.
+fn package_path(s: Shelf, name: str) -> str needs { std.sys.Fs } {
+    let own = "${s.dir}/${name}/${PACKAGE_FILE}"
+    if daemon.is_file(own) { return own }
+    if daemon.is_file("${s.dir}/${name}/${CSS_FILE}") || daemon.is_file("${s.dir}/${name}/${TOKENS_FILE}") { return "" }
+    for b in bundled(s) { if b.0 == name { return b.1.clone() } }
+    ""
+}
+
+priv fn whole(path: str) -> Vec<u8> needs { daemon.Away } fails { Bad } { try { std.sys.Fs.read(path)? } catch { e => fail Bad { why: daemon.os_text(e, path) } } }
+
+priv fn opened(data: [u8]) -> Option<zip.Archive> { try { .Some(zip.Archive.from_bytes(data)?) } catch { _ => .None } }
+
+priv fn inside(a: zip.Archive, file: str, most: u64) -> Option<str> {
+    let bytes = try { a.bytes(file, zip.Options.default())? } catch { _ => return .None }
+    if bytes.len() > most { bytes.truncate(most) }
+    try { .Some(std.text.from_utf8(bytes)?.clone()) } catch { _ => .None }
+}
+
+/// A theme's CSS and tokens as they're written; `.None` where it has neither folder nor package.
+pub struct Files { pub css: Option<str> = .None, pub tokens: Option<str> = .None }
+
+priv fn files(s: Shelf, name: str) -> Option<Files> needs { daemon.Away } fails { Bad } {
+    let package = package_path(s, name)
+    if !daemon.is_dir("${s.dir}/${name}") && package == "" { return .None }
+    let out = Files {}
+    for file in [CSS_FILE, TOKENS_FILE] {
+        let path = "${s.dir}/${name}/${file}"
+        let text = ""
+        if daemon.is_file(path) { text = std.text.from_utf8_lossy(whole(path)?) }
+        else {
+            if package == "" { continue }
+            let data = try { std.sys.Fs.read(package)? } catch { _ => continue }
+            let .Some(a) = opened(data) else { continue }
+            let .Some(t) = inside(a, file, SIZE_MAX + 1) else { continue }
+            text = t
+        }
+        if std.text.char_count(text) > SIZE_MAX { fail Bad { why: "${name}'s ${file} is over ${SIZE_MAX / 1024} KB." } }
+        if file == CSS_FILE { out.css = .Some(text); continue }
+        if !daemon.is_json(text) { fail Bad { why: "${name}'s ${file} isn't JSON: Expecting value: line 1 column 1 (char 0)" } }
+        if !daemon.is_object(daemon.cursor(text)) { fail Bad { why: "${name}'s ${file} must be a JSON object." } }
+        out.tokens = .Some(text)
+    }
+    .Some(out)
+}
+
+priv fn files_said(f: Option<Files>) -> str {
+    let .Some(x) = f else { return "null" }
+    "{\"css\":${daemon.quoted_or_null(x.css)},\"tokens\":${if x.tokens is .Some(t) { daemon.raw_of(daemon.cursor(t)) } else { "null" }}}"
+}
+
+/// A theme as the wire has it: its name, CSS and colours, or an error in their place.
+pub fn theme(s: Shelf, name: str) -> str needs { daemon.Away } {
+    let o = daemon.Fields.new()
+    o.text("name", name)
+    try {
+        let .Some(f) = files(s, name)? else { fail Bad { why: "There's no theme ${name}." } }
+        let (light, dark) = colours(f.tokens)?
+        o.text("css", f.css ?? "")
+        o.raw("light", light)
+        o.raw("dark", dark)
+        if package(s, name) is .Some(p) { o.raw("package", p) }
+    } catch { Bad { why } => o.text("error", why) }
+    o.finish()
+}
+
+// Packages
+
+priv struct Pack { path: str, size: u64, sha: str, data: Vec<u8> }
+
+priv fn pack_of(s: Shelf, name: str) -> Option<Pack> needs { daemon.Away } {
+    let path = package_path(s, name)
+    if path == "" { return .None }
+    let data = try { std.sys.Fs.read(path)? } catch { _ => return .None }
+    .Some(Pack { path, size: data.len(), sha: daemon.hex(std.crypto.sha256(data)), data })
+}
+
+priv fn whole_at(c: std.json.Cursor, key: str) -> Option<i64> {
+    let n = daemon.opt_num(c, key)?
+    if n == n.trunc() { .Some(n.to_i64()) } else { .None }
+}
+
+/// A theme's package as the wire has it: its size, hash, and what its manifest says.
+priv fn package(s: Shelf, name: str) -> Option<str> needs { daemon.Away } {
+    let p = pack_of(s, name)?
+    let f = daemon.Fields.new()
+    f.int("size", p.size.to_i64())
+    f.text("sha256", p.sha)
+    let .Some(a) = opened(p.data) else { return .Some(f.finish()) }
+    let .Some(manifest) = inside(a, "manifest.json", SIZE_MAX * 4) else { return .Some(f.finish()) }
+    let m = daemon.cursor(manifest)
+    if !daemon.is_json(manifest) || !daemon.is_object(m) { return .Some(f.finish()) }
+    let version = daemon.text_at(m, "version")
+    if version != "" { f.text("version", version) }
+    if daemon.node_at(m, "baude") is .Some(b) {
+        let (least, most) = (whole_at(b, "wire_min"), whole_at(b, "wire_max"))
+        if least is .Some(_) || most is .Some(_) {
+            let w = daemon.Fields.new()
+            if least is .Some(n) { w.int("wire_min", n) }
+            if most is .Some(n) { w.int("wire_max", n) }
+            f.raw("baude", w.finish())
+        }
+    }
+    if whole_at(m, "format") is .Some(n) { f.int("format", n) }
+    let paths: Vec<str> = [e.path.clone() for e in a.entries()]
+    let all = options(m, paths)
+    if all != "[]" { f.raw("options", all) }
+    .Some(f.finish())
+}
+
+priv fn is_id(id: str) -> bool {
+    if id.len == 0 || id.len > 32 { return false }
+    for i in 0..id.len {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || std.text.is_ascii_digit(c) || i > 0 && (c == '_' || c == '-')) { return false }
+    }
+    true
+}
+
+/// A package's options, checked: at most 8, each with an id and 1 to 8 choices whose CSS the package has.
+fn options(manifest: std.json.Cursor, files: Vec<str>) -> str {
+    let out: Vec<str> = []
+    let .Some(l) = daemon.node_at(manifest, "options") else { return "[]" }
+    if !(daemon.kind_of(l) is .Array) { return "[]" }
+    let it = l
+    while daemon.next_of(mut it) is .Some(o) {
+        if out.len() == 8 { break }
+        let id = daemon.text_at(o, "id")
+        if !is_id(id) { continue }
+        let choices: Vec<str> = []
+        if daemon.node_at(o, "choices") is .Some(cs) {
+            let each = cs
+            while daemon.next_of(mut each) is .Some(c) {
+                let (cid, css) = (daemon.text_at(c, "id"), daemon.opt_text(c, "css"))
+                if choices.len() == 8 || !is_id(cid) { continue }
+                if css is .Some(path) { if !files.contains(path) { continue } }
+                let f = daemon.Fields.new()
+                f.text("id", cid)
+                if daemon.opt_text(c, "title") is .Some(t) { f.text("title", t) }
+                if css is .Some(path) { f.text("css", path) }
+                choices.push(f.finish())
+            }
+        }
+        if choices.len() == 0 { continue }
+        let f = daemon.Fields.new()
+        f.text("id", id)
+        if daemon.opt_text(o, "title") is .Some(t) { f.text("title", t) }
+        f.raw("choices", "[${std.text.join(choices, ",")}]")
+        if daemon.opt_text(o, "default") is .Some(t) { f.text("default", t) }
+        out.push(f.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A piece of a theme's package.
+priv fn part(s: Shelf, name: str, offset: i64, length: i64) -> str needs { daemon.Away } fails { Bad } {
+    check_name(name)?
+    let .Some(p) = pack_of(s, name) else { fail Bad { why: "${name} has no package." } }
+    let from = if offset < 0 { 0 } else { offset }
+    let most = if length == 0 || length > PART_MAX { PART_MAX } else if length < 1 { 1 } else { length }
+    let (start, end) = (if from.to_u64() > p.size { p.size } else { from.to_u64() }, if (from + most).to_u64() > p.size { p.size } else { (from + most).to_u64() })
+    let f = daemon.Fields.op("theme_file")
+    f.text("name", name)
+    f.int("offset", from)
+    f.int("size", p.size.to_i64())
+    f.text("sha256", p.sha)
+    f.text("data", std.enc.base64_str(p.data.view_of()[start..end], .Standard))
+    f.finish()
+}
+
+/// A .baudetheme put here, as the theme its manifest names: its name.
+pub fn install(s: Shelf, data: Vec<u8>) -> str needs { daemon.Away } fails { Bad } {
+    if data.len() > PACKAGE_MAX { fail Bad { why: "A theme package is at most ${PACKAGE_MAX / 1048576} MB." } }
+    let .Some(a) = opened(data) else { fail Bad { why: "A theme package is a zip file." } }
+    for e in a.entries() {
+        let parts = std.text.split(std.text.replace(e.path, "\\", "/"), "/")
+        if e.path.starts_with("/") || parts.contains("..") { fail Bad { why: "${e.path}: a package's files stay inside it." } }
+    }
+    let .Some(manifest) = inside(a, "manifest.json", SIZE_MAX * 4) else { fail Bad { why: "A theme package has a manifest.json at its top." } }
+    if !daemon.is_json(manifest) { fail Bad { why: "Expecting value: line 1 column 1 (char 0)" } }
+    if !daemon.is_object(daemon.cursor(manifest)) { fail Bad { why: "manifest.json is an object." } }
+    let name = daemon.text_at(daemon.cursor(manifest), "name")
+    check_name(name)?
+    if inside(a, TOKENS_FILE, SIZE_MAX * 4) is .Some(t) {
+        if !daemon.is_json(t) || !daemon.is_object(daemon.cursor(t)) { fail Bad { why: NOT_RESOLVER } }
+        let _ = colours(.Some(t))?
+    }
+    let path = "${s.dir}/${name}/${PACKAGE_FILE}"
+    try { let _ = daemon.write_whole(path, data, 0, true)? } catch { e => fail Bad { why: daemon.os_text(e, path) } }
+    name
+}
+
+const NOT_RESOLVER: str = "tokens.json is a resolver document: {\"sets\": ..., \"modifiers\": {\"theme\": {\"contexts\": {\"light\": [...], \"dark\": [...]}}}}."
+
+// Written, and taken away
+
+priv fn save(s: Shelf, name: str, css: Option<str>, tokens: Option<str>) -> str needs { daemon.Away } fails { Bad } {
+    check_name(name)?
+    if css is .Some(t) { if t.len > SIZE_MAX { fail Bad { why: "A theme's CSS is text, at most ${SIZE_MAX / 1024} KB." } } }
+    if css is .None && tokens is .None { fail Bad { why: "A theme has CSS, tokens or both." } }
+    if tokens is .Some(t) {
+        let _ = colours(tokens)?
+        if in_order(t).len > SIZE_MAX { fail Bad { why: "A theme's tokens are at most ${SIZE_MAX / 1024} KB." } }
+    }
+    let before = if has_files(s, name) { files_said(files(s, name)?) } else { "null" }
+    let dir = "${s.dir}/${name}"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for f in [(CSS_FILE, css.clone()), (TOKENS_FILE, if tokens is .Some(t) { .Some(daemon.pretty(in_order(t))) } else { .None })] {
+            let path = "${dir}/${f.0}"
+            if f.1 is .Some(text) { let _ = daemon.write_whole(path, text, 0, true)? }
+            else if daemon.is_file(path) { std.sys.Fs.remove(path)? }
+        }
+    } catch { e => fail Bad { why: daemon.os_text(e, dir) } }
+    before
+}
+
+/// A theme's tokens as they're kept: their outermost names in order, those within as they came.
+fn in_order(tokens: str) -> str {
+    let members: Vec<(str, str)> = []
+    let c = daemon.cursor(tokens)
+    while daemon.next_field(mut c) is .Some(f) {
+        let raw = daemon.raw_of(f.value)
+        members.push((daemon.key_of(f), if daemon.js.parse(raw) is .Some(v) { daemon.js.line_of(v) } else { raw }))
+    }
+    members.sort_by { a, b => a.0.cmp(b.0) }
+    let out = daemon.Fields.new()
+    for m in members { out.raw(m.0, m.1) }
+    out.finish()
+}
+
+priv fn remove(s: Shelf, name: str) -> str needs { daemon.Away } fails { Bad } {
+    check_name(name)?
+    if !has_files(s, name) { return "null" }
+    let before = files_said(files(s, name)?)
+    let dir = "${s.dir}/${name}"
+    try { std.sys.Fs.remove_tree(dir)? } catch { e => fail Bad { why: daemon.os_text(e, dir) } }
+    before
+}

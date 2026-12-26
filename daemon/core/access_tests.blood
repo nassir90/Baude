@@ -1,0 +1,358 @@
+/// access, access_set, access_explain, operator_set and presence as an app asks them, on a host with a folder of its own.
+namespace core_tests
+
+const SAMS_PC: str = "2b000000-0000-4000-8000-000000000002"
+const OLD_BOX: str = "3c000000-0000-4000-8000-000000000003"
+
+fn seeds(n: u8) -> daemon.mesh.MeshKey {
+    let k = daemon.mesh.MeshKey.of(Vec.filled<u8>(32, n))
+    assert k is .Some(_)
+    k ?? seeds(1u8)
+}
+
+/// A host in that folder that knows Sam, by the card of a machine of theirs, and a machine with no operator; a chat of its
+/// own is in it. Connection 1 is its own user's app, 2 one on Sam's machine. Sam's id is given with it.
+fn hosting(dir: str) -> (daemon.Host, str) needs { daemon.Away } {
+    let (sam, pc) = (seeds(7u8), seeds(8u8))
+    let id = daemon.mesh.operator_id(sam.public)
+    let profile = daemon.mesh.CardSaid { operator: id.clone(), key: sam.public.clone(), name: "Sam", color: "#3B82F6", at: 5.5 }
+    let card = daemon.mesh.card_taken(daemon.mesh.card_made(sam, profile, SAMS_PC, pc.public, 6.5), pc)
+    daemon.keep("$dir/mesh-pins.json", "{\"$SAMS_PC\":\"${pc.public}\",\"$OLD_BOX\":\"${seeds(9u8).public}\"}")
+    daemon.keep("$dir/operators.json", "{\"profiles\":{\"$id\":{\"text\":${wire.quoted(card.profile)},\"sig\":\"${card.profile_sig}\"}},\"certs\":{\"$SAMS_PC\":{\"cert\":{\"text\":${wire.quoted(card.cert)},\"sig\":\"${card.cert_sig}\"},\"taken\":\"${card.taken ?? ""}\"}}}")
+    daemon.keep("$dir/access.json", "{\"grants\":[{\"who\":\"machine:$OLD_BOX\",\"level\":\"baude_read\",\"by\":null,\"at\":1.0}]}")
+    daemon.keep("$dir/sessions/c1.json", "{\"id\":\"c1\",\"cwd\":\"/w\",\"created\":1.0,\"title\":\"Order bulbs\"}")
+    let h = daemon.Host.blank()
+    h.dir = dir.clone()
+    h.id = "1a000000-0000-4000-8000-000000000001"
+    h.name = "Workshop"
+    h.now = 1000.0
+    h.mono = 1000
+    daemon.start(mut h)
+    h.write_now()
+    h.conns.push(daemon.Conn { id: 1, subscribed: true })
+    h.conns.push(daemon.Conn { id: 2, subscribed: true, origin: .Some(daemon.Origin { member: SAMS_PC, verified: true, operator: id.clone() }) })
+    (h, id)
+}
+
+/// What connection `n` is told next, after asking `line` ("" for only listening).
+fn told(mut h: daemon.Host, n: u64, line: str) -> str needs { daemon.Away } {
+    h.disk.begin()
+    if line != "" { assert daemon.heard(mut h, n, line) }
+    for w in move h.written_now() { did(mut h, w.0, move w.1) }
+    // (its own jobs; the others stay asked for)
+    let others: Vec<daemon.Do> = []
+    for d in move std.mem.replace(mut h.todo, []) {
+        match move d {
+            .Job { tag: "picture", work, .. } => did(mut h, "picture", move work)
+            x => others.push(move x)
+        }
+    }
+    h.todo = move others
+    h.write_now()
+    daemon.next_line(mut h, n - 1) ?? ""
+}
+
+fn did(mut h: daemon.Host, tag: str, move w: daemon.Work) needs { daemon.Away } {
+    match move w {
+        .Core(work) => daemon.core.done(mut h, tag, .Job { got: daemon.core.work(move work) })
+        _ => {}
+    }
+}
+
+fn has(line: str, part: str) needs { std.sys.Stdio } { if !line.contains(part) { std.sys.Stdio.eprintln("no $part\nin $line"); assert false } }
+
+test "a level is tried, given, kept, logged and undone" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (h, sam) = hosting(at)
+        assert told(mut h, 2, "{\"op\":\"access\",\"req\":1}").contains("\"denied\":\"baude_read\"")
+        let tried = told(mut h, 1, "{\"op\":\"access_explain\",\"set\":{\"who\":\"operator:$sam\",\"level\":\"baude_write\"}}")
+        has(tried, "\"changes\":[{\"who\":\"operator:$sam\",\"name\":\"Sam\",\"session\":null,\"title\":null,\"was\":\"none\",\"now\":\"baude_write\",\"gains\":[\"read its chats and usage\"")
+        assert h.level(2) == .None
+        let made = told(mut h, 1, "{\"op\":\"access_set\",\"req\":2,\"who\":\"operator:$sam\",\"level\":\"baude_read\"}")
+        has(made, "\"change\":{\"id\":")
+        has(made, "\"was\":null,\"now\":\"baude_read\",\"undoes\":null,\"only\":false}")
+        assert h.level(2) == .BaudeRead
+        has(std.sys.Fs.read_text("$at/access.json")?, "operator:$sam")
+        // (who may read them may not change them)
+        assert told(mut h, 2, "{\"op\":\"access_set\",\"who\":\"operators\",\"level\":\"host_write\"}").contains("\"denied\":\"host_write\"")
+        let log = told(mut h, 1, "{\"op\":\"access\",\"log\":true}")
+        let v = daemon.js.parse(log) ?? .Null
+        assert daemon.js.text_in(v.get_view("state") ?? v, "level") == "host_write"
+        let id = if v.get_view("log") is .Some(all) { if all is .List { items } { daemon.js.text_in(items.get(0), "id") } else { "" } } else { "" }
+        assert id != ""
+        has(told(mut h, 1, "{\"op\":\"access_set\",\"undo\":\"$id\"}"), "\"undoes\":\"$id\"")
+        assert h.level(2) == .None
+        for bad in ["{\"op\":\"access_set\",\"who\":\"somebody\",\"level\":\"host_write\"}", "{\"op\":\"access_set\",\"who\":\"operator:${OLD_BOX}\",\"level\":\"host_write\"}", "{\"op\":\"access_set\",\"who\":\"operators\",\"share\":\"read\"}", "{\"op\":\"access_set\",\"undo\":\"none\"}"] {
+            assert told(mut h, 1, bad).contains("\"op\":\"error\"")
+        }
+    }
+}
+
+/// Nothing can be written there: a folder with something in it is in the way.
+fn barred(path: str) needs { daemon.Away } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path)?
+    std.sys.Fs.make_dir_all("$path/in the way")?
+}
+
+test "a level that can't be kept was never given, and isn't in the log" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (h, sam) = hosting(at)
+        barred("$at/access.json")?
+        has(told(mut h, 1, "{\"op\":\"access_set\",\"req\":4,\"who\":\"operator:$sam\",\"level\":\"host_write\"}"), "access.json couldn't be written")
+        assert h.level(2) == .None && h.core.access.grants.len() == 1
+        has(told(mut h, 1, "{\"op\":\"access\",\"log\":true}"), "\"log\":[]")
+        assert !daemon.is_file("$at/access-log.jsonl")
+        // (nor a share, and the chat's as it was)
+        barred("$at/sessions/c1.json")?
+        has(told(mut h, 1, "{\"op\":\"access_set\",\"session\":\"c1\",\"who\":\"operator:$sam\",\"share\":\"ask\"}"), "its file couldn't be written")
+        assert !h.reach(2, "c1").has(.Read)
+    }
+}
+
+test "of two changes to one level, the first failing leaves the second" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, sam) = hosting("${dir.path()}")
+        let who = "operator:$sam"
+        daemon.core.put_grant(mut h, who, .Some(.HostWrite), "", "no")
+        let one = h.disk.asked
+        daemon.core.put_grant(mut h, who, .Some(.BaudeRead), "", "no")
+        let two = h.disk.asked
+        daemon.core.unkept(mut h, one)
+        assert h.level(2) == .BaudeRead
+        // (and that failing too, it's what it was before either)
+        daemon.core.unkept(mut h, two)
+        assert h.level(2) == .None
+    }
+}
+
+test "a chat's shared by whoever's it is, for that chat alone, and kept with it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (h, sam) = hosting(at)
+        assert told(mut h, 2, "{\"op\":\"access\",\"session\":\"c1\"}").contains("no session c1") || !h.reach(2, "c1").has(.Read)
+        let made = told(mut h, 1, "{\"op\":\"access_set\",\"session\":\"c1\",\"who\":\"operator:$sam\",\"share\":\"ask\"}")
+        has(made, "\"chat\":{\"shares\":[{\"who\":\"operator:$sam\",\"level\":\"ask\"")
+        has(made, "\"title\":\"Order bulbs\"")
+        assert h.reach(2, "c1") == .Ask && h.level(2) == .None
+        has(std.sys.Fs.read_text("$at/sessions/c1.json")?, "\"shares\"")
+        // (they may ask it, not share it on)
+        assert told(mut h, 2, "{\"op\":\"access_set\",\"session\":\"c1\",\"who\":\"operators\",\"share\":\"write\"}").contains("\"denied\":\"host_write\"")
+        has(told(mut h, 1, "{\"op\":\"access_set\",\"session\":\"c1\",\"only\":true}"), "\"who\":\"\",\"was\":null,\"now\":\"only\",\"undoes\":null,\"only\":true}")
+        let why = told(mut h, 1, "{\"op\":\"access_explain\",\"session\":\"c1\"}")
+        has(why, "\"level\":\"ask\",\"why\":\"The chat is shared with them\",\"can\":[\"read the chat\",\"ask it questions\"],\"cannot\":[\"message it, answer it and stop it\"]")
+        has(why, "Order bulbs's agent has no sandbox")
+    }
+}
+
+test "refused a chat somebody else started, it's told that a share would do; one there isn't is said to be gone" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, sam) = hosting("${dir.path()}")
+        let _ = told(mut h, 1, "{\"op\":\"access_set\",\"who\":\"operator:$sam\",\"level\":\"baude_write\"}")
+        let no = told(mut h, 2, "{\"op\":\"rename\",\"session\":\"c1\",\"title\":\"x\"}")
+        has(no, "\"denied\":\"host_write\"")
+        has(no, "needs to be shared with you")
+        has(told(mut h, 2, "{\"op\":\"delete\",\"session\":\"c1\"}"), "\"denied\":\"host_write\"")
+        for op in ["delete", "rename", "transcript", "always_allow", "access"] {
+            has(told(mut h, 2, "{\"op\":\"$op\",\"session\":\"c9\"}"), "no session c9")
+        }
+    }
+}
+
+test "rules that can't be read let nobody in, and are left as they are" {
+    provide { std.sys.Host, daemon.Native } {
+        for broken in ["{\"grants\": [{\"who\"", "[]", "null"] {
+            let dir = std.r#test.TempDir.new()?
+            defer dir.close_quiet()
+            let at = "${dir.path()}"
+            std.sys.Fs.write("$at/access.json", std.bytes.of_str(broken))?
+            daemon.keep("$at/mesh-pins.json", "{\"$OLD_BOX\":\"${seeds(9u8).public}\"}")
+            let h = daemon.Host.blank()
+            h.dir = at.clone()
+            daemon.start(mut h)
+            assert h.core.access.grants.len() == 0
+            assert std.sys.Fs.read_text("$at/access.json")? == broken
+        }
+    }
+}
+
+test "an operator's made with a name, and changed where their key is" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (h, _) = hosting(at)
+        assert h.core.access.owner == ""
+        has(told(mut h, 1, "{\"op\":\"operator_set\",\"color\":\"#ff0000\"}"), "\"op\":\"error\"")
+        let made = told(mut h, 1, "{\"op\":\"operator_set\",\"name\":\" Ada\\u202e  L \",\"color\":\"#3b82f6\"}")
+        has(made, "\"name\":\"Ada L\",\"color\":\"#3B82F6\",\"picture\":null")
+        let ada = h.core.access.owner.clone()
+        assert daemon.is_id(ada) && h.operator(1) == ada && made.contains(ada)
+        let png = std.enc.base64_str([0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8, 1u8], .Standard)
+        let again = told(mut h, 1, "{\"op\":\"operator_set\",\"picture\":\"$png\"}")
+        has(again, "\"id\":\"$ada\",\"name\":\"Ada L\",\"color\":\"#3B82F6\",\"picture\":\"")
+        has(told(mut h, 1, "{\"op\":\"operator_picture\",\"operator\":\"$ada\"}"), "\"picture\":\"$png\"")
+        has(told(mut h, 1, "{\"op\":\"operator_set\",\"picture\":\"aGVsbG8=\"}"), "\"op\":\"error\"")
+        // (somebody else's to change only there)
+        assert told(mut h, 2, "{\"op\":\"operator_set\",\"name\":\"Eve\"}").contains("\"op\":\"error\"")
+        assert daemon.stat_of("$at/operator-key")?.len == 64
+    }
+}
+
+test "who's at a chat is told to those who may read it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, sam) = hosting("${dir.path()}")
+        let said = "{\"op\":\"presence_set\",\"session\":\"c1\",\"typing\":true}"
+        has(told(mut h, 1, said), "\"session\":\"c1\",\"typing\":true,\"since\":1000")
+        // (Sam has nothing here: not even who's about)
+        assert told(mut h, 2, said) == ""
+        let _ = told(mut h, 1, "{\"op\":\"access_set\",\"who\":\"operator:$sam\",\"level\":\"baude_read\"}")
+        assert daemon.heard(mut h, 2, "{\"op\":\"presence_set\",\"session\":\"c1\"}")
+        has(told(mut h, 2, ""), "\"operator\":\"$sam\",\"member\":\"$SAMS_PC\"")
+        has(told(mut h, 1, ""), "\"name\":\"Sam\"")
+        h.mono += 6000
+        daemon.look(mut h)
+        let left = ""
+        for _ in 0..4 { let l = told(mut h, 1, ""); if l.contains("\"op\":\"presence\"") { left = l } }
+        assert left != "" && !left.contains("\"typing\":true")
+    }
+}
+
+/// A chat with an agent running, started with nothing round it.
+fn running(mut h: daemon.Host, id: str) -> u64 {
+    let child = h.child(.Chats, id, daemon.command(["true"]))
+    let .Some(i) = h.chats.at(id) else { assert false; return 0 }
+    h.chats.all[i].agent = .Some(daemon.chats.Agent { child })
+    h.todo.clear()
+    child
+}
+
+test "an agent with less round it than it'd now get is stopped as its operator's level is lowered" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (first, sam) = hosting(at)
+        daemon.keep("$at/access.json", "{\"grants\":[{\"who\":\"operator:$sam\",\"level\":\"host_write\"}]}")
+        daemon.keep("$at/sessions/c2.json", "{\"id\":\"c2\",\"cwd\":\"/w\",\"operator\":\"$sam\",\"started_by\":{\"id\":\"$SAMS_PC\",\"verified\":true,\"operator\":\"$sam\"}}")
+        let h = daemon.Host.blank()
+        h.dir = at.clone()
+        h.id = first.id.clone()
+        daemon.start(mut h)
+        h.conns.push(daemon.Conn { id: 1 })
+        let theirs = running(mut h, "c2")
+        let _ = running(mut h, "c1")
+        assert !daemon.chats.contained(h, "c2")
+        let _ = told(mut h, 1, "{\"op\":\"access_set\",\"who\":\"operator:$sam\",\"level\":\"baude_write\"}")
+        assert daemon.chats.contained(h, "c2") && daemon.chats.forced(h, "c2") && !daemon.chats.contained(h, "c1")
+        let killed = [match d { .Signal { id, signal: 9 } => id, _ => 0 } for d in h.todo]
+        assert killed.any(|k| k == theirs) && [k for k in killed if k != 0].len() == 1
+    }
+}
+
+test "what's read is each reader's own, and the host's own user's till there's an operator is whoever may do it all's" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, sam) = hosting("${dir.path()}")
+        h.conns.push(daemon.Conn { id: 3, origin: .Some(daemon.Origin { member: OLD_BOX, verified: true }) })
+        assert h.reader(1) == "" && h.reader(2) == sam && h.reader(3) == OLD_BOX
+        let _ = told(mut h, 1, "{\"op\":\"access_set\",\"who\":\"machine:$OLD_BOX\",\"level\":\"host_write\"}")
+        assert h.reader(3) == ""
+        h.core.access.owner = "0a000000-0000-8000-8000-000000000001"
+        assert h.reader(3) == OLD_BOX && h.reader(1) == ""
+    }
+}
+
+test "an older host's rules are made grants, none where they left nothing, and a machine that's gone holds no chat" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let caps = ["shell", "access_read", "access_write", "spawn", "manage", "providers", "kube", "docker", "databases", "files", "browser", "subscriptions"]
+        daemon.keep("$at/access.json", "{\"rules\":{${std.text.join(["\"$c\":{\"who\":\"nobody\"}" for c in caps], ",")}}}")
+        daemon.keep("$at/mesh-pins.json", "{\"$OLD_BOX\":\"${seeds(9u8).public}\"}")
+        daemon.keep("$at/sessions/c1.json", "{\"id\":\"c1\",\"cwd\":\"/w\",\"started_by\":{\"id\":\"$SAMS_PC\",\"verified\":true},\"access\":{\"manage_read\":{\"who\":\"chosen\",\"members\":[\"$OLD_BOX\"]}}}")
+        let h = daemon.Host.blank()
+        h.dir = at.clone()
+        daemon.start(mut h)
+        assert h.core.access.grants.len() == 1 && h.core.access.grants[0].level == "none" && h.core.access.grants[0].who == "machine:$OLD_BOX"
+        h.write_now()
+        assert std.sys.Fs.read_text("$at/access-before-operators.json")?.contains("nobody")
+        // (a host from before operators that's put back has its rules still, also after a change here)
+        assert std.sys.Fs.read_text("$at/access.json")?.contains("\"shell\": {")
+        daemon.core.admit(mut h, "", .BaudeRead, OLD_BOX, "")
+        h.write_now()
+        let both = std.sys.Fs.read_text("$at/access.json")?
+        assert both.contains("\"shell\": {") && both.contains("\"grants\"") && both.contains("baude_read")
+        let its = daemon.chats.shared(h, "c1")
+        assert its.only && its.shares.len() == 1 && its.shares[0].who == "machine:$OLD_BOX" && its.shares[0].level == "read"
+        assert daemon.chats.started_by(h, "c1") is .None
+        // (and once unlinked, nothing's said of it)
+        daemon.core.unlinked(mut h, OLD_BOX, "")
+        assert h.core.access.grants.len() == 0
+    }
+}
+
+test "what a restart waits for, and what this host is, are told only as far as somebody may see" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, sam) = hosting("${dir.path()}")
+        let held: Vec<str> = ["{\"kind\":\"terminal\",\"terminal\":\"t1\",\"name\":\"zsh\",\"what\":\"zsh\"}", "{\"kind\":\"chat\",\"session\":\"c1\",\"name\":\"Order bulbs\",\"what\":\"make\"}", "{\"kind\":\"chat\",\"session\":\"gone\",\"name\":\"Left\",\"what\":\"make\"}"]
+        assert daemon.core.shown(h, .Some(1), held) == held
+        assert daemon.core.shown(h, .Some(2), held) == ["{\"kind\":\"terminal\",\"name\":\"\"}", "{\"kind\":\"chat\",\"name\":\"\"}", "{\"kind\":\"chat\",\"name\":\"\"}"]
+        // (with no level: which host it is, and nothing of what's on it)
+        let hello = "{\"op\":\"hello\",\"client\":\"baude\",\"version\":1}"
+        let little = told(mut h, 2, hello)
+        has(little, "\"name\":\"Workshop\"")
+        for part in ["home", "pid", "groups", "heads", "restart", "mesh", "checkout"] { assert !little.contains("\"$part\":") }
+        h.core.access.grants.push(daemon.core.Given { who: "operator:$sam", level: "baude_read" })
+        assert told(mut h, 2, hello).contains("\"home\":")
+        has(daemon.core.shown(h, .Some(2), held)[1], "Order bulbs")
+        has(daemon.core.shown(h, .Some(2), held)[2], "\"name\":\"\"")
+        // (and nobody but who may restart it is told they may)
+        has(told(mut h, 2, "{\"op\":\"restart_status\"}"), "\"may_restart\":false")
+        has(told(mut h, 1, "{\"op\":\"restart\",\"do\":\"free\"}"), "\"restart\":{\"by\":\"head\",\"paused\":false,\"blockers\":[]}")
+        has(told(mut h, 1, "{\"op\":\"restart\",\"do\":\"pause\"}"), "\"paused\":true")
+        daemon.core.look(mut h)
+        assert !h.stopped
+        daemon.core.gone(mut h, 1)
+        daemon.core.look(mut h)
+        assert h.stopped
+    }
+}
+
+test "a chat changed as another window comes is told to those there already" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let (h, _sam) = hosting("${dir.path()}")
+        let sub = "{\"op\":\"subscribe\"}"
+        let _ = told(mut h, 1, sub)
+        daemon.core.look(mut h)
+        daemon.core.look(mut h)
+        let was = h.conns[h.conn_at(1)].listing
+        let .Some(c) = h.chats.at("c1") else { assert false; return }
+        h.chats.all[c].meta.model = .Some("sonnet")
+        h.changed()
+        let _ = told(mut h, 2, sub)
+        daemon.core.look(mut h)
+        assert h.conns[h.conn_at(1)].listing == was + 1
+        daemon.core.look(mut h)
+        assert h.conns[h.conn_at(1)].listing == was + 1
+    }
+}

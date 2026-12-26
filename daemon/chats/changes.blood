@@ -1,0 +1,308 @@
+/// What's changed of a chat by those who have it: its name, its folder, whether it's kept in view and under what, its box's
+/// draft; and a chat deleted.
+namespace daemon.chats
+
+/// What a claude asked to rename its session is given to answer, in seconds: then it's done without it.
+const RENAME_S: f64 = 15.0
+/// How long a new chat that's never been written in is kept with nobody at it.
+const DRAFT_KEPT_S: f64 = 30.0
+
+/// What's changed kept, and answered.
+priv fn change(mut h: daemon.Host, who: daemon.Who, id: str, move f: daemon.Fields) needs { daemon.Here } {
+    must_save(mut h, id, not_on_disk(h), .None)
+    h.changed()
+    h.reply_line(who, f.finish())
+}
+
+priv fn answer(op: str, id: str) -> daemon.Fields { let f = daemon.Fields.op(op); f.text("session", id); f }
+
+/// A Bot's chat that's done, used again: not put away when its time's up.
+pub fn Meta.reuse(mut m: Meta) {
+    let clock = m.bot_child_archive_at is .Some(_)
+    m.bot_child_archive_at = .None
+    if m.bot_child_done || clock { m.bot_child_done = false; m.bot_child_reused = true }
+}
+
+priv fn archive(mut h: daemon.Host, who: daemon.Who, id: str, away: bool) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if away { end_agent(mut h, id, false, false) }
+    h.chats.all[i].meta.archived = away
+    h.chats.all[i].meta.bot_child_archive_at = .None
+    if away {
+        // (what was kept to tell it: never sent to a chat put away, and not kept for ever either)
+        h.chats.all[i].meta.waits_on.clear()
+        unfollow_all(mut h, id)
+        h.chats.all[i].meta.reports.clear()
+    } else if h.chats.all[i].meta.bot_child_done {
+        h.chats.all[i].meta.bot_child_done = false
+        h.chats.all[i].meta.bot_child_reused = true
+    }
+    change(mut h, who, id, answer(if away { "archived" } else { "unarchived" }, id))
+    if away { daemon.bots.chat_gone(mut h, id, false) }
+}
+
+// Deleted
+
+/// Its agent ended first, then all of it moved to the trash.
+priv fn delete(mut h: daemon.Host, who: daemon.Who, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    h.chats.all[i].deleting = .Some(daemon.Who { conn: who.conn, req: who.req.clone() })
+    unfollow_all(mut h, id)
+    if h.chats.all[i].agent is .Some(_) { end_agent(mut h, id, true, false) } else { throw_away(mut h, id) }
+}
+
+priv fn throw_away(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    let more: Vec<str> = [bot_dir(h.dir, c.meta), senders_path(h.dir, id)]
+    more.append_cloned(files_folders(h.dir, id))
+    // (its conversation's earlier copies too: left, they'd be listed as chats of their own)
+    for path in copies_of(h, c.meta) { more.push(path.clone()) }
+    let _ = h.job("trash", .Chats { work: .Trash { id: id.clone(), finder: c.finder(h.dir, claude_home(h)), more } })
+}
+
+/// Everything there is of a chat moved to the trash.
+fn trash_chat(finder: Finder, more: Vec<str>) -> (Vec<Trashed>, str) needs { daemon.Away } {
+    let paths: Vec<str> = []
+    if finder.find() is .Some(p) {
+        paths.push(p.clone())
+        if p.ends_with(".jsonl") { paths.push(p[0..p.len - 6].clone()) }
+    }
+    for m in more { paths.push(m.clone()) }
+    trash_all(paths)
+}
+
+priv fn thrown_away(mut h: daemon.Host, id: str, went: Vec<Trashed>, why: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let who = if h.chats.all[i].deleting is .Some(w) { daemon.Who { conn: w.conn, req: w.req.clone() } } else { return }
+    if why != "" { h.chats.all[i].deleting = .None; h.fail(who, why); return }
+    h.event_line(id, answer("deleted", id).finish(), false, 0)
+    forget(mut h, id)
+    daemon.bots.chat_gone(mut h, id, true)
+    let f = answer("deleted", id)
+    f.raw("trashed", daemon.quoted_all([t.to.clone() for t in went]))
+    if went.find_index(|t| t.kept_in != "") is .Some(at) { f.text("kept_in", daemon.tilde(went[at].kept_in)) }
+    h.reply_line(who, f.finish())
+}
+
+/// A chat let go of, with its files of the host's own; an agent it still has is ended.
+priv fn forget(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let child = if h.chats.all[i].agent is .Some(a) { a.child } else { 0 }
+    if child != 0 { end_child(mut h, child, false) }
+    h.put(.Gone { path: chat_path(h.dir, id), after: "" })
+    h.put(.Gone { path: given_path(h.dir, id), after: "" })
+    let _ = h.chats.take(id)
+    files_over(mut h, id)
+    let _ = h.viewers.remove(id)
+    daemon.mesh.apps_end(mut h, id)
+    daemon.tools.shell_gone(mut h, id)
+    h.changed()
+}
+
+/// Chats that aren't for good let go of: a throwaway once it's idle with nobody at it, a new one never written in.
+priv fn expire(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let c = h.chats.all[i]
+        if !(c.meta.draft && c.meta.bot is .None || c.meta.ephemeral) || h.watching(id).len() > 0 { continue }
+        let wait = if c.attached && c.meta.ephemeral { c.meta.grace ?? daemon.constants.EPHEMERAL_S.to_f64() } else { DRAFT_KEPT_S }
+        if (h.mono - c.touched).to_f64() / 1000.0 >= wait { forget(mut h, id) }
+    }
+}
+
+// Its name
+
+/// Claude Desktop's chats are written by it too: not while it writes one, and what it's written since is read by a new agent.
+pub fn desktop_ready(mut h: daemon.Host, id: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    if !c.meta.desktop || c.busy || c.asks.len() > 0 { return }
+    let s = sight_of(h, i)?
+    if s.why != "" { fail No { text: s.why } }
+    let .Some((len, at)) = s.desktop else { return }
+    let grew = if c.meta.written is .Some(own) { len > own } else { true }
+    if grew && h.now - seconds(at) < 60.0 { fail No { text: words.host_errors.active_elsewhere() } }
+    if grew && c.runs() && c.meta.written is .Some(_) { end_agent(mut h, id, false, true) }
+}
+
+priv fn rename(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } fails { No } {
+    let title = daemon.tidy(daemon.text_at(m.at(), "title"), 200)
+    if title == "" { fail No { text: "a title can't be empty" } }
+    desktop_ready(mut h, id)?
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].keeps_transcript() || !h.chats.all[i].runs() { write_title(mut h, id, who, title, false); return }
+    // (a claude that runs writes it in its transcript itself)
+    let key = "srv_${h.token()}"
+    h.chats.all[i].renames.push(Rename { route: key.clone(), who: daemon.Who { conn: who.conn, req: who.req.clone() }, title: title.clone(), by: h.now + RENAME_S })
+    to_agent(mut h, id, "{\"type\":\"control_request\",\"request_id\":\"$key\",\"request\":{\"subtype\":\"rename_session\",\"title\":${daemon.quoted(title)}}}")
+}
+
+/// A rename its claude was asked for: done by it, or here when it refused, went, or didn't answer in time. False for an
+/// answer that isn't to one.
+priv fn renamed(mut h: daemon.Host, id: str, key: str, by_claude: bool) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    let .Some(at) = h.chats.all[i].renames.find_index(|r| r.route == key) else { return false }
+    let who = daemon.Who { conn: h.chats.all[i].renames[at].who.conn, req: h.chats.all[i].renames[at].who.req.clone() }
+    let title = h.chats.all[i].renames[at].title.clone()
+    h.chats.all[i].renames.retain(|r| r.route != key)
+    write_title(mut h, id, who, title, by_claude)
+    true
+}
+
+priv fn renames_over(mut h: daemon.Host, id: str, all: bool) {
+    let .Some(i) = h.chats.at(id) else { return }
+    for key in [r.route.clone() for r in h.chats.all[i].renames if all || r.by <= h.now] { let _ = renamed(mut h, id, key, false) }
+}
+
+/// The record claude writes for a rename put in its transcript (`by_claude`: it's there), and what the transcript says read.
+priv fn write_title(mut h: daemon.Host, id: str, who: daemon.Who, title: str, by_claude: bool) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    let line = if by_claude || c.keeps_transcript() { "" } else { "{\"type\":\"custom-title\",\"customTitle\":${daemon.quoted(title)},\"sessionId\":${daemon.quoted(c.meta.agent_id())}}\n" }
+    let to = c.to_scan(h.dir, claude_home(h))
+    let _ = h.job("title", .Chats { work: .Title { conn: who.conn, req: who.req.clone(), id: id.clone(), title: title.clone(), line, to } })
+}
+
+/// Whether the title's in its transcript, its size then, and why it couldn't be put there.
+fn put_title(to: ToScan, line: str) -> (Option<u64>, str) needs { std.sys.Fs, daemon.Native } {
+    let .Some(path) = to.finder.find() else { return (.None, "") }
+    if line != "" {
+        try { daemon.add_text(path, line)? } catch { e => return (.None, daemon.os_text(e, path)) }
+    }
+    (try { .Some(daemon.stat_of(path)?.len) } catch { _ => .Some(0) }, "")
+}
+
+priv fn titled_now(mut h: daemon.Host, who: daemon.Who, id: str, title: str, put: bool, size: Option<u64>, why: str, move read: Transcript) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if why != "" { h.fail(who, why); return }
+    let there = size is .Some(_) && !h.chats.all[i].keeps_transcript()
+    h.chats.all[i].meta.title = if there { .None } else { .Some(title.clone()) }
+    if there && (put && h.chats.all[i].agent is .None || h.chats.all[i].meta.desktop && h.chats.all[i].agent is .Some(_)) { h.chats.all[i].meta.written = size }
+    let _ = scanned(mut h, id, move read)
+    // (Claude says it's done before it's written it: the transcript's older name is no answer)
+    if there { h.chats.all[i].scan.named = .Some(title.clone()) }
+    // (a look that began before this one ends with less)
+    if h.chats.all[i].scanning { h.chats.all[i].scan_again = true }
+    let f = daemon.Fields.op("renamed")
+    f.raw("session", daemon.core.listed_to(h, who.conn, one_listed(h, h.chats.all[i])))
+    change(mut h, who, id, move f)
+}
+
+// Where it is
+
+priv fn set_cwd(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let seen = ahead(h)?
+    let cwd = seen.folder()?
+    if h.chats.all[i].busy { fail No { text: "it's at a turn: stop it, or wait for its end, first" } }
+    let was = std.mem.replace(mut h.chats.all[i].meta.cwd, cwd.clone())
+    // (a contained one: not somewhere it can't be)
+    h.chats.all[i].holds = seen.sight.holds
+    try { let _ = launch(h, h.chats.all[i])? } catch { No { text, reply, level } => { h.chats.all[i].meta.cwd = was; fail No { text, reply, level } } }
+    end_agent(mut h, id, true, true)
+    let f = answer("cwd_set", id)
+    f.text("cwd", cwd)
+    change(mut h, who, id, move f)
+}
+
+/// Whether a chat may go under another: not under itself, by what started it or what it's a copy of.
+fn may_nest(h: daemon.Host, child: str, under: str) -> bool {
+    let above: Vec<str> = [under.clone()]
+    let at: u64 = 0
+    while at < above.len() {
+        let id = above[at].clone()
+        at += 1
+        if id == child { return false }
+        let .Some(i) = h.chats.at(id) else { continue }
+        let m = h.chats.all[i].meta
+        // (one moved to the top isn't under what it's a copy of)
+        if m.spawned_by is .Some(by) { if by == "" { continue }; if !above.any(|a| a == by) { above.push(by.clone()) } }
+        if m.fork_from is .Some(of) { if !above.any(|a| a == of) { above.push(of.clone()) } }
+    }
+    true
+}
+
+fn whose_bot(h: daemon.Host, id: str) -> Option<BotOf> {
+    if daemon.bots.bot_of(h, id) is .Some(b) { .Some(BotOf { id: b.id.clone(), raw: b.json() }) } else { .None }
+}
+
+priv fn nest(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let under = daemon.text_at(m.at(), "under")
+    let of: Option<BotOf> = .None
+    if under != "" {
+        let there = if h.chats.at(under) is .Some(p) { under != id && !h.chats.all[p].meta.ephemeral } else { false }
+        if !there { fail No { text: "The parent chat is unavailable" } }
+        if h.member(who.conn) && !h.allowed(who.conn, .BaudeWrite, under) { fail No { level: .BaudeWrite } }
+        if !may_nest(h, id, under) { fail No { text: "A chat cannot be moved under itself or its descendants" } }
+        of = whose_bot(h, under)
+    }
+    // (a copy put at the top says so, and still knows what it's a copy of)
+    h.chats.all[i].meta.spawned_by = if under != "" || h.chats.all[i].meta.fork_from is .Some(_) { .Some(under.clone()) } else { .None }
+    h.chats.all[i].meta.bot_of = move of
+    // (a Bot moved still has its own chats)
+    let owner = whose_bot(h, id)
+    let done: Vec<str> = [id.clone()]
+    let next: u64 = 0
+    while next < done.len() {
+        let parent = done[next].clone()
+        next += 1
+        for child in h.chats.ids() {
+            let .Some(at) = h.chats.at(child) else { continue }
+            if (h.chats.all[at].meta.spawned_by ?? "") != parent || h.chats.all[at].meta.bot is .Some(_) || done.any(|d| d == child) { continue }
+            done.push(child.clone())
+            h.chats.all[at].meta.bot_of = owner.clone()
+            save(mut h, child)
+        }
+    }
+    h.chats.all[i].meta.reuse()
+    h.chats.all[i].meta.bot_child_reused = true
+    let f = answer("nested", id)
+    f.text("under", under)
+    change(mut h, who, id, move f)
+}
+
+// Its box
+
+/// Its box's draft as one operator has it ("" for this machine's own), raw JSON, "" for none.
+pub fn Meta.draft_of(m: Meta, who: str) -> str {
+    if who == "" { return m.composer.clone() }
+    if m.drafts.find_index(|d| d.key == who) is .Some(at) { m.drafts[at].value.clone() } else { "" }
+}
+
+pub fn Meta.set_draft(mut m: Meta, who: str, draft: str) {
+    if who == "" { m.composer = draft.clone(); return }
+    if m.drafts.find_index(|d| d.key == who) is .Some(at) { m.drafts[at].value = draft.clone() } else {
+        m.drafts.push(Extra { key: who.clone(), value: draft.clone() })
+        m.drafts.sort_by(|a, b| a.key.cmp(b.key))
+    }
+}
+
+priv fn draft_save(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let mine = h.reader(who.conn)
+    match daemon.save_draft(h.chats.all[i].meta.draft_of(mine), m.at(), h.now) {
+        .TooLong => h.reply_line(who, "{\"op\":\"error\",\"error\":\"invalid data type\",\"code\":\"invalid_data_type\"}"),
+        .Stale { draft } => {
+            let f = daemon.Fields.op("error")
+            f.text("session", id); f.text("error", "written before the last send"); f.text("code", "stale_draft"); f.raw("draft", draft)
+            h.reply_line(who, f.finish())
+        }
+        .Saved { draft, new } => {
+            if new {
+                h.chats.all[i].meta.set_draft(mine, draft)
+                must_save(mut h, id, not_on_disk(h), .None)
+                let told = answer("draft_changed", id)
+                told.raw("draft", draft)
+                let line = told.finish()
+                // (each operator's draft is told their own apps alone)
+                let to = [v.0 for v in h.watching(id) if v.0 != who.conn]
+                for conn in to { if h.reader(conn) == mine && h.reach(conn, id).has(.Write) { h.send_line(conn, line.clone()) } }
+            }
+            let f = answer("draft_saved", id)
+            f.raw("draft", draft)
+            h.reply_line(who, f.finish())
+        }
+    }
+}

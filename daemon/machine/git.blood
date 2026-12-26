@@ -1,0 +1,509 @@
+/// What the Git page reads with git: the log, the branches to choose from and their order, a branch's parent, a commit's
+/// card. All of it is a job's. What was read is kept while the repository stands as it did (gitstamp).
+namespace daemon.machine
+
+/// What a job here may use.
+pub bundle Runs = { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process }
+
+const KEPT_MOST: u64 = 32
+const STATS_MOST: u64 = 50_000
+const FIND_MOST: u64 = 5000
+const BASES_READ: u64 = 3
+const LOG_STEP: u64 = 50
+
+/// What git's reads keep: a job is given it whole and gives it back.
+pub struct GitKept {
+    pub exe: str = ""
+    pub tops: Vec<KeptTop> = []
+    pub repos: Vec<KeptRepo> = []
+    pub pages: Vec<KeptPage> = []
+    /// What each commit changed, which is so for good.
+    pub stats: Map<str, (i64, i64, i64)> = Map.new<str, (i64, i64, i64)>()
+    /// Each branch's parent, by its checkout, its rev and its tip.
+    pub bases: Map<str, Option<str>> = Map.new<str, Option<str>>()
+}
+
+pub struct KeptTop { pub folder: str, pub place: GitPlace, pub top: str }
+pub struct KeptRepo { pub place: GitPlace, pub stamp: u64, pub repo: Option<str> }
+pub struct KeptPage { pub asked: str, pub place: GitPlace, pub stamp: u64, pub page: Gathered }
+
+/// What two jobs that ran at once kept, together.
+pub fn GitKept.merge(mut g: GitKept, move other: GitKept) {
+    if g.exe == "" { g.exe = other.exe.clone() }
+    for t in other.tops { g.tops.push(t.clone()) }
+    for r in other.repos { g.repos.push(r.clone()) }
+    for p in other.pages { g.pages.push(p.clone()) }
+    for e in other.stats.entries() { g.stats.insert(e.0.clone(), e.1) }
+    for e in other.bases.entries() { g.bases.insert(e.0.clone(), e.1.clone()) }
+    while g.tops.len() > KEPT_MOST { g.tops.drop_front(1) }
+    while g.repos.len() > KEPT_MOST { g.repos.drop_front(1) }
+    while g.pages.len() > KEPT_MOST { g.pages.drop_front(1) }
+}
+
+/// The git to run: on PATH, or macOS's developer tools' own rather than /usr/bin/git's stand-in.
+fn git_exe() -> str needs { Runs } {
+    let path = std.sys.which("git", .BinaryOnly) ?? "git"
+    if !std.os.macos() || path != "/usr/bin/git" { return path }
+    let found = try { tidied(daemon.run(daemon.Run { argv: ["xcrun", "--find", "git"], seconds: 10 })?.text()) } catch { _ => "" }
+    if found != "" && daemon.is_file(found) { found } else { path }
+}
+
+/// git's output; none if it failed, took too long or isn't there. `legacy` is an option an older git doesn't know: it's
+/// asked again without it.
+pub fn git(mut g: GitKept, cwd: str, args: Vec<str>, seconds: u64 = 20, legacy: str = "", input: Option<str> = .None) -> Option<str> needs { Runs } {
+    if !daemon.is_dir(cwd) { return .None }
+    if g.exe == "" { g.exe = git_exe() }
+    let ran = try { daemon.run_git(daemon.GitRun { exe: g.exe.clone(), cwd: cwd.clone(), args: args.clone(), seconds, input: input.clone() })? } catch { _ => return .None }
+    if ran.late { return .None }
+    if ran.code != 0 {
+        if legacy != "" && ran.code == 128 && ran.said().starts_with("fatal: unrecognized argument: ${legacy}\n") {
+            return git(mut g, cwd, [a.clone() for a in args if a != legacy], seconds, "", input)
+        }
+        return .None
+    }
+    .Some(ran.text())
+}
+
+fn git_line(mut g: GitKept, cwd: str, args: Vec<str>) -> str needs { Runs } { tidied(git(mut g, cwd, args) ?? "") }
+
+/// The repository's top folder that a folder is in.
+pub fn top_of(mut g: GitKept, folder: str) -> Option<str> needs { Runs } {
+    let place = git_place(folder)
+    if place is .Some(p) {
+        for t in g.tops { if t.folder == folder && t.place == p { return .Some(t.top.clone()) } }
+    }
+    let top = git_line(mut g, folder, ["rev-parse", "--show-toplevel"])
+    if top == "" { return .None }
+    if place is .Some(p) {
+        g.tops.retain(|t: KeptTop| -> bool { t.folder != folder })
+        if g.tops.len() >= KEPT_MOST { g.tops.drop_front(1) }
+        g.tops.push(KeptTop { folder: folder.clone(), place: p.clone(), top: top.clone() })
+    }
+    .Some(top)
+}
+
+/// owner/name of the GitHub repository `origin` points at, if it does.
+pub fn github_repo(mut g: GitKept, top: str) -> Option<str> needs { Runs } {
+    let place = git_place(top)
+    let stamp = if place is .Some(p) { git_config_stamp(p) } else { 0 }
+    if place is .Some(p) {
+        for r in g.repos { if r.stamp == stamp && r.place == p { return r.repo.clone() } }
+    }
+    let repo = github_of(git_line(mut g, top, ["remote", "get-url", "origin"]))
+    if place is .Some(p) {
+        g.repos.retain(|r: KeptRepo| -> bool { r.place != p })
+        if g.repos.len() >= KEPT_MOST { g.repos.drop_front(1) }
+        g.repos.push(KeptRepo { place: p.clone(), stamp, repo: repo.clone() })
+    }
+    repo
+}
+
+/// Every remote fetched, true if it went: never a password asked, given up on after a minute.
+pub fn git_fetch(mut g: GitKept, top: str) -> bool needs { Runs } {
+    if g.exe == "" { g.exe = git_exe() }
+    let ends = std.sys.Clock.now() + 60_000_000_000
+    let went = true
+    for name in daemon.git_remotes(g.exe, top) {
+        let now = std.sys.Clock.now()
+        if now >= ends { return false }
+        let asked = daemon.GitRun { exe: g.exe.clone(), cwd: top.clone(), args: ["fetch", "--quiet", "--", name.clone()], uses: .Fetches, seconds: (ends - now) / 1_000_000_000 + 1 }
+        went = try { daemon.run_git(asked)?.code == 0 } catch { _ => false } && went
+    }
+    went
+}
+
+/// Commits reachable from revs, newest first (date order), with what each changed against its first parent.
+pub fn git_log(mut g: GitKept, top: str, revs: Vec<str>, limit: u64, skip: u64, first_parent: bool) -> Vec<Commit> needs { Runs } {
+    let args: Vec<str> = ["log", "--date-order", "--max-count=${limit}", "--skip=${skip}", "--format=${LOG_FORMAT}"]
+    if first_parent { args.push("--first-parent") }
+    for r in revs { args.push(r.clone()) }
+    args.push("--")
+    let commits: Vec<Commit> = []
+    for rec in records(git(mut g, top, args, 60) ?? "") { if commit_of(rec) is .Some(c) { commits.push(c.clone()) } }
+    count_changes(mut g, top, mut commits)
+    commits
+}
+
+/// What each commit changed against its first parent: the costly part of a log (each commit's trees and files compared)
+/// and the same for good, so read once per commit.
+fn count_changes(mut g: GitKept, top: str, mut commits: Vec<Commit>) needs { Runs } {
+    let merges = "--diff-merges=first-parent"
+    let wanted: str = ""
+    for c in commits {
+        if g.stats.contains_str(c.sha) { continue }
+        if wanted != "" { wanted.push("\n") }
+        wanted.push(c.sha)
+    }
+    let fresh: Map<str, (i64, i64, i64)> = Map.new<str, (i64, i64, i64)>()
+    if wanted != "" {
+        let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x1f", "--shortstat", merges.clone()]
+        for rec in records(git(mut g, top, args, 60, merges, .Some(wanted)) ?? "") {
+            let at = byte_from(rec, 0, 31)
+            if at < rec.len { fresh.insert(rec[0..at].clone(), shortstat(rec[at + 1..rec.len])) }
+        }
+        if g.stats.len() > STATS_MOST { g.stats.clear() }
+    }
+    for i in 0..commits.len() {
+        let known = g.stats.lookup_str(commits[i].sha)
+        let n = if known is .Some(k) { k } else { fresh.lookup_str(commits[i].sha) ?? (0, 0, 0) }
+        commits[i].files = n.0
+        commits[i].added = n.1
+        commits[i].removed = n.2
+        // (one with no parent isn't kept: a shallow clone's last has one once more is fetched)
+        if known is .None && commits[i].parents.len() > 0 && fresh.contains_str(commits[i].sha) { g.stats.insert(commits[i].sha.clone(), n) }
+    }
+}
+
+/// Where a commit is in a branch's history as the page shows it.
+pub struct Found { pub sha: str, pub merge: Option<str> }
+
+fn has_commit(commits: Vec<Commit>, sha: str) -> bool { commits.any(|c: Commit| -> bool { c.sha == sha }) }
+
+/// Finds a commit, the log read on till it's in.
+fn git_find(mut g: GitKept, top: str, rev: str, sha: str, revs: Vec<str>, mut commits: Vec<Commit>, every: bool) -> Option<Found> needs { Runs } {
+    let full = git_line(mut g, top, ["rev-parse", "--verify", "--quiet", "${sha}^{commit}"])
+    if full == "" { return .None }
+    let wanted = full.clone()
+    let merge: Option<str> = .None
+    if !every && !has_commit(commits, full) {
+        let line = daemon.words_of(git(mut g, top, ["rev-list", "--first-parent", "--ancestry-path", "${full}..${rev}"]) ?? "")
+        if line.len() == 0 { return .None }
+        let oldest = line[line.len() - 1].clone()
+        if git_line(mut g, top, ["rev-parse", "${oldest}^1"]) != full {
+            wanted = oldest.clone()
+            merge = .Some(oldest)
+        }
+    }
+    while !has_commit(commits, wanted) && commits.len() < FIND_MOST {
+        let more = git_log(mut g, top, revs, std.num.max(LOG_STEP, commits.len()), commits.len(), !every)
+        if more.len() == 0 { return .None }
+        commits.append_move(move more)
+    }
+    if has_commit(commits, wanted) { .Some(Found { sha: full, merge }) } else { .None }
+}
+
+pub fn git_refs(mut g: GitKept, top: str) -> Refs needs { Runs } {
+    let refs = refs_listed(git(mut g, top, ["for-each-ref", "--sort=-committerdate", REFS_FORMAT, "refs/heads", "refs/remotes"]) ?? "")
+    for i in 0..refs.locals.len() {
+        if refs.locals[i].worktree is .Some(t) { let at = daemon.real(t); refs.locals[i].worktree = .Some(at) }
+    }
+    refs
+}
+
+pub fn git_checkouts(mut g: GitKept, top: str, branches: Vec<Branch>) -> Vec<Branch> needs { Runs } {
+    let trees = worktrees(git(mut g, top, ["worktree", "list", "--porcelain"]) ?? "")
+    for i in 0..trees.len() { let at = daemon.real(trees[i].path); trees[i].path = at }
+    checkouts(trees, branches)
+}
+
+/// How far a tip is ahead of and behind each of these refs (their full names), in one walk of the history.
+fn git_apart(mut g: GitKept, top: str, tip: str, refs: Vec<str>) -> Map<str, (i64, i64)> needs { Runs } {
+    let out: Map<str, (i64, i64)> = Map.new<str, (i64, i64)>()
+    let args: Vec<str> = ["for-each-ref", "--format=%(refname) %(ahead-behind:${tip})"]
+    for r in refs { args.push(r.clone()) }
+    if git(mut g, top, args) is .Some(said) {
+        // (git says how far the ref is ahead of the tip, then behind it)
+        for line in daemon.splitlines(said) {
+            let w = std.text.split(line, " ")
+            if w.len() >= 3 { out.insert(w[0].clone(), (int_of(w[2]), int_of(w[1]))) }
+        }
+        return out
+    }
+    // (a git before 2.41, which can't: a walk for each)
+    for r in refs {
+        let w = daemon.words_of(git(mut g, top, ["rev-list", "--left-right", "--count", "${tip}...${r}"]) ?? "")
+        if w.len() >= 2 { out.insert(r.clone(), (int_of(w[0]), int_of(w[1]))) }
+    }
+    out
+}
+
+/// The branch a branch most likely came from, and how far apart they are.
+pub struct Parent { pub name: str, pub base: str, pub ahead: i64, pub behind: i64 }
+
+struct Near { name: str, ahead: i64, behind: i64, rank: u64 }
+
+/// None for the default branch itself.
+pub fn git_parent_branch(mut g: GitKept, top: str, branch: str, upstream: str, refs: Refs) -> Option<Parent> needs { Runs } {
+    let short = if branch.starts_with("origin/") { branch[7..branch.len].clone() } else { branch.clone() }
+    if refs.main.ends_with("/${short}") || (refs.main == "" && (short == "main" || short == "master")) { return .None }
+    let tip = ""
+    for b in refs.locals { if b.rev == branch { tip = (b.sha ?? "").clone(); break } }
+    if tip == "" { for b in refs.remotes { if b.rev == branch { tip = (b.sha ?? "").clone(); break } } }
+    if tip == "" { tip = git_line(mut g, top, ["rev-parse", "--verify", "--quiet", "${branch}^{commit}"]) }
+    if tip == "" { return .None }
+    let cands: Vec<(str, str)> = []
+    let others: Vec<(str, str)> = []
+    for n in refs.names {
+        if n.0 == branch || (upstream != "" && n.0 == upstream) || n.0 == "origin/${short}" { continue }
+        if n.0 == refs.main { cands.push(n.clone()) } else if others.len() < 40 { others.push(n.clone()) }
+    }
+    cands.append_move(move others)
+    if cands.len() == 0 { return .None }
+    let apart = git_apart(mut g, top, tip, [c.1.clone() for c in cands])
+    // (the one it has the fewest commits of its own over; one that has the whole branch only if there's no other)
+    let near: Vec<Near> = []
+    for c in cands {
+        let .Some(n) = apart.lookup_str(c.1) else { continue }
+        let rank: u64 = n.0.to_u64() * 4
+        if n.0 == 0 { rank += 1_000_000_000_000 }
+        if c.0 != refs.main { rank += 2 }
+        if n.0 != 0 && c.0.contains("/") { rank += 1 }
+        near.push(Near { name: c.0.clone(), ahead: n.0, behind: n.1, rank })
+    }
+    near.sort_by_key(|n: Near| -> u64 { n.rank })
+    for n in near {
+        // (none in common: another history's)
+        let base = git_line(mut g, top, ["merge-base", tip.clone(), n.name.clone()])
+        if base != "" { return .Some(Parent { name: n.name.clone(), base, ahead: n.ahead, behind: n.behind }) }
+    }
+    .None
+}
+
+fn at_rev(entries: Vec<Branch>, rev: str) -> Option<u64> { entries.find_index(|e: Branch| -> bool { e.rev == rev }) }
+
+/// A branch a chat named, as the list has it: the local one, else origin's copy, else another remote's.
+fn listed_as(entries: Vec<Branch>, name: str) -> Option<str> {
+    if at_rev(entries, name) is .Some(i) { if !entries[i].remote { return .Some(name.clone()) } }
+    let first: Option<str> = .None
+    for e in entries {
+        let slash = byte_from(e.rev, 0, '/')
+        if !e.remote || slash >= e.rev.len || e.rev[slash + 1..e.rev.len] != name { continue }
+        if e.rev.starts_with("origin/") { return .Some(e.rev.clone()) }
+        if first is .None { first = .Some(e.rev.clone()) }
+    }
+    first
+}
+
+/// The order the branches go in, while it's made.
+struct Placing {
+    entries: Vec<Branch>
+    copies: Map<str, str>
+    kids: Map<str, Vec<str>>
+    seen: Set<str>
+    out: Vec<Branch>
+}
+
+fn Placing.add(mut p: Placing, rev: str, touched: bool) {
+    let .Some(i) = at_rev(p.entries, rev) else { return }
+    if !p.seen.insert(rev.clone()) { return }
+    let b = p.entries[i].clone()
+    b.touched = touched
+    p.out.push(move b)
+}
+
+/// A branch, its remote copy, and those that came from it.
+fn Placing.place(mut p: Placing, rev: str) {
+    if p.seen.contains_str(rev) { return }
+    p.add(rev, true)
+    if p.copies.lookup_str(rev) is .Some(copy) { p.add(copy, true) }
+    for kid in p.kids.lookup_str(rev) ?? [] { p.place(kid) }
+}
+
+/// The Git page's branch list, in order: the branches this chat touched (with the ones they came from), then the rest.
+/// `worked` are those the chat committed to and pushed, in order; `known` a branch's parent that's been read already.
+pub fn git_branch_list(mut g: GitKept, top: str, entries: Vec<Branch>, mine: str, worked: Vec<str>, known: Option<(str, str)>, refs: Refs) -> Vec<Branch> needs { Runs } {
+    let touched: Vec<str> = []
+    if mine != "" && at_rev(entries, mine) is .Some(_) { touched.push(mine.clone()) }
+    for k in 0..worked.len() {
+        if listed_as(entries, worked[worked.len() - 1 - k]) is .Some(rev) { if !touched.contains(rev) { touched.push(rev.clone()) } }
+    }
+    let base_of: Map<str, str> = Map.new<str, str>()
+    let p = Placing { entries: entries.clone(), copies: Map.new<str, str>(), kids: Map.new<str, Vec<str>>(), seen: Set.new<str>(), out: [] }
+    for i in 0..touched.len() {
+        let rev = touched[i].clone()
+        let .Some(at) = at_rev(entries, rev) else { continue }
+        let e = entries[at].clone()
+        let up = e.upstream ?? ""
+        let base = up.clone()
+        let slash = byte_from(up, 0, '/')
+        if up != "" && e.name == .Some(if slash < up.len { up[slash + 1..up.len].clone() } else { up.clone() }) {
+            p.copies.insert(rev.clone(), up.clone())
+            base = ""
+        }
+        if base == "" {
+            if known is .Some(k) { if k.0 == rev { base = k.1.clone() } }
+            if base == "" && i < BASES_READ {
+                let key = "${top}\x00${rev}\x00${e.sha ?? ""}"
+                if !g.bases.contains_str(key) {
+                    let found = git_parent_branch(mut g, top, rev, up, refs)
+                    let name: Option<str> = if found is .Some(f) { .Some(f.name.clone()) } else { .None }
+                    g.bases.insert(key.clone(), name)
+                }
+                base = (g.bases.lookup_str(key) ?? .None) ?? ""
+            }
+        }
+        if base == "" || base == rev || at_rev(entries, base) is .None { continue }
+        base_of.insert(rev.clone(), base.clone())
+        p.kids.push_entry(base, rev)
+    }
+    for t in touched {
+        // (from the one it came from, and the one that came from)
+        let rev = t.clone()
+        let below: Set<str> = Set.new<str>()
+        while base_of.lookup_str(rev) is .Some(base) {
+            if p.seen.contains_str(base) || !below.insert(rev.clone()) { break }
+            rev = base.clone()
+        }
+        p.place(rev)
+    }
+    for e in entries { p.add(e.rev, false) }
+    p.out.clone()
+}
+
+pub fn commit_card(mut g: GitKept, top: str, sha: str) -> Option<Card> needs { Runs } {
+    let merges = "--diff-merges=first-parent"
+    card_of(git(mut g, top, ["show", CARD_FORMAT, "--numstat", "-z", "-M", merges.clone(), sha.clone(), "--"], 20, merges) ?? "")
+}
+
+/// What a file was called before a commit, if the commit renamed it.
+pub fn renamed_from(mut g: GitKept, top: str, sha: str, path: str) -> Option<str> needs { Runs } {
+    renamed_in(git(mut g, top, ["show", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha.clone(), "--"])?, path)
+}
+
+/// The Git page's whole read of a folder in a repository.
+pub struct Gathered {
+    pub top: str = ""
+    pub branches: Vec<Branch> = []
+    pub rev: str = ""
+    pub picked: Vec<str> = []
+    /// The branch said where it stands: the one picked, or the chat's own among those it touched.
+    pub branch: Option<Branch> = .None
+    pub parent: Option<Parent> = .None
+    pub commits: Vec<Commit> = []
+    /// The commits only it has, and only its parent has.
+    pub own: Vec<str> = []
+    pub theirs: Vec<str> = []
+    pub repo: Option<str> = .None
+    /// Whether a fetch went; none: none was asked.
+    pub fetched: Option<bool> = .None
+    pub every: bool = false
+    pub found: Option<Found> = .None
+    pub revs: Vec<str> = []
+    pub mine: Option<str> = .None
+}
+
+pub struct PageAsked {
+    pub folder: str = ""
+    /// The branches the chat committed to and pushed, in order.
+    pub worked: Vec<str> = []
+    pub picked: Vec<str> = []
+    pub follow: bool = true
+    pub every: bool = false
+    /// A commit to find.
+    pub commit: str = ""
+    pub fetch: bool = false
+    pub limit: u64 = 50
+}
+
+fn asked_key(a: PageAsked) -> str {
+    let touched: Vec<str> = []
+    for k in 0..a.worked.len() { let b = a.worked[a.worked.len() - 1 - k].clone(); if !touched.contains(b) { touched.push(b) } }
+    let key = "${a.folder}\x00${a.follow}\x00${a.every}\x00${a.limit}"
+    for t in touched { key.push("\x01"); key.push(t) }
+    for r in a.picked { key.push("\x02"); key.push(r) }
+    key
+}
+
+/// The page, as it was read before if the repository stands where it did then: a chat at work has its page read again at
+/// every step, and few of them change anything in git.
+pub fn gather(mut g: GitKept, a: PageAsked) -> Option<Gathered> needs { Runs } {
+    let top = top_of(mut g, a.folder)?
+    let fetched: Option<bool> = if a.fetch { .Some(git_fetch(mut g, top)) } else { .None }
+    let key = asked_key(a)
+    let place: Option<GitPlace> = if a.commit == "" { git_place(a.folder) } else { .None }
+    let stamp = if place is .Some(p) { git_stamp(p) } else { 0 }
+    if place is .Some(p) {
+        for k in g.pages {
+            if k.stamp == stamp && k.asked == key && k.place == p { let page = k.page.clone(); page.fetched = fetched; return .Some(page) }
+        }
+    }
+    let page = gather_now(mut g, top, a)
+    if place is .Some(p) {
+        g.pages.retain(|k: KeptPage| -> bool { k.asked != key })
+        if g.pages.len() >= KEPT_MOST { g.pages.drop_front(1) }
+        g.pages.push(KeptPage { asked: key, place: p.clone(), stamp, page: page.clone() })
+    }
+    page.fetched = fetched
+    .Some(page)
+}
+
+fn touched_of(branches: Vec<Branch>) -> Vec<str> { [b.rev.clone() for b in branches if b.touched] }
+
+fn gather_now(mut g: GitKept, top: str, a: PageAsked) -> Gathered needs { Runs } {
+    let refs = git_refs(mut g, top)
+    let trees = git_checkouts(mut g, top, refs.locals)
+    let entries = trees.clone()
+    entries.append_cloned(refs.remotes)
+    let here = daemon.real(top)
+    let mine: Option<str> = .None
+    for c in trees { if c.worktree == .Some(here.clone()) { mine = .Some(c.rev.clone()); break } }
+    let own = mine ?? ""
+    let picked = [r.clone() for r in a.picked if r != ""]
+    let branches: Option<Vec<Branch>> = if a.follow || picked.len() == 0 { .Some(git_branch_list(mut g, top, entries, own, a.worked, .None, refs)) } else { .None }
+    let touched = if branches is .Some(b) { touched_of(b) } else { [] }
+    let along: Option<str> = .None
+    if a.commit != "" && picked.len() == 0 {
+        let has = daemon.words_of(git(mut g, top, ["for-each-ref", "--contains", a.commit.clone(), "--format=%(refname:short)", "refs/heads"]) ?? "")
+        if own != "" && has.contains(own) { along = .Some(own.clone()) }
+        if along is .None { for t in touched { if has.contains(t) { along = .Some(t.clone()); break } } }
+        if along is .Some(_) { picked = touched.clone() } else {
+            for c in trees { if c.name is .Some(n) { if has.contains(n) { picked = [c.rev.clone()]; break } } }
+        }
+    }
+    let known = Set.new<str>()
+    for e in entries { let _ = known.insert(e.rev.clone()) }
+    if a.follow { picked = [] } else {
+        let real: Vec<str> = []
+        for r in picked {
+            if known.contains_str(r) || (git(mut g, top, ["rev-parse", "--verify", "--quiet", r.clone()]) ?? "") != "" { real.push(r.clone()) }
+        }
+        picked = real
+    }
+    if picked.len() == 0 {
+        if branches is .None {
+            let listed = git_branch_list(mut g, top, entries, own, a.worked, .None, refs)
+            touched = touched_of(listed)
+            branches = .Some(listed)
+        }
+        picked = if touched.len() > 0 { touched.clone() } else if trees.len() > 0 { [trees[0].rev.clone()] } else { ["HEAD"] }
+    }
+    for r in picked { if !known.contains_str(r) && r != "HEAD" { entries.push(plain_branch(r)) } }
+    // (the branch said where it stands: the one picked, or the chat's own among those it touched)
+    let placed = if picked.len() == 1 { picked[0].clone() } else if a.follow && own != "" && picked.contains(own) { own.clone() } else { "" }
+    let rev = if placed != "" { placed.clone() } else { picked[0].clone() }
+    let branch: Option<Branch> = .None
+    if placed != "" { if at_rev(entries, placed) is .Some(i) { branch = .Some(entries[i].clone()) } }
+    let parent: Option<Parent> = .None
+    if branch is .Some(b) { if (b.name ?? "") != "" { parent = git_parent_branch(mut g, top, rev, b.upstream ?? "", refs) } }
+    let from = if parent is .Some(p) { p.name.clone() } else { "" }
+    let revs: Vec<str> = []
+    if a.every { revs = ["--branches", "--remotes", "--tags"] }
+    else if picked.len() > 1 { revs = picked.clone() }
+    else { revs.push(rev.clone()); if from != "" { revs.push(from.clone()) } }
+    let only: Vec<str> = []
+    let theirs: Vec<str> = []
+    if from != "" && !a.every {
+        only = only_in(mut g, top, "${from}..${rev}")
+        theirs = only_in(mut g, top, "${rev}..${from}")
+    }
+    let commits = git_log(mut g, top, revs, a.limit, 0, !a.every)
+    let found: Option<Found> = .None
+    if a.commit != "" {
+        let on = rev.clone()
+        if along is .Some(x) { if picked.contains(x) { on = x.clone() } }
+        found = git_find(mut g, top, on, a.commit, revs, mut commits, a.every)
+    }
+    let repo = github_repo(mut g, top)
+    let listed = if branches is .Some(b) { b.clone() } else {
+        let read: Option<(str, str)> = if from != "" { .Some((rev.clone(), from.clone())) } else { .None }
+        git_branch_list(mut g, top, entries, own, a.worked, read, refs)
+    }
+    Gathered { top: top.clone(), branches: listed, rev, picked, branch, parent, commits, own: only, theirs, repo, every: a.every, found, revs, mine }
+}
+
+/// The commits of a range, by name.
+fn only_in(mut g: GitKept, top: str, range: str) -> Vec<str> needs { Runs } {
+    let all = daemon.words_of(git(mut g, top, ["rev-list", "--max-count=5000", range.clone()]) ?? "")
+    all.sort()
+    all
+}

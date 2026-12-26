@@ -1,0 +1,32 @@
+namespace daemon.accounts
+
+test "Baude's folders are measured, a link in them not followed, and one cut short says so" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = ".tmp/disk-test-${daemon.hex(try { std.sys.Random.bytes(6)? } catch { _ => Vec.new<u8>() })}"
+        let data = "$home/data/baude"
+        let made: Result<(), std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all("$data/one/in")?
+            std.sys.Fs.make_dir_all("$home/away")?
+            let _ = daemon.write_whole("$data/one/a", std.text.repeat("x", 10000), 0, true)?
+            let _ = daemon.write_whole("$data/one/in/b", std.text.repeat("x", 20000), 0, true)?
+            let _ = daemon.write_whole("$home/away/big", std.text.repeat("x", 900000), 0, true)?
+            std.sys.Fs.symlink("../../../away", "$data/one/link")?
+            .Ok(())
+        } catch { e => .Err(e) }
+        assert made is .Ok(_)
+        let w = Weighing { host: "$home/none", home: home.clone(), data: data.clone(), others: [], transcripts: [] }
+        let it = daemon.list_at(daemon.cursor(disk_within(w, 1000, 30.0)), "parts")
+        let .Some(one) = daemon.next_of(mut it) else { assert false; return }
+        assert daemon.text_at(one, "path") == "~/data/baude/one"
+        assert daemon.int_at(one, "files") == 3
+        assert daemon.int_at(one, "bytes") >= 30000
+        assert daemon.int_at(one, "bytes") < 500000
+        assert daemon.next_of(mut it) is .None
+        let few = daemon.list_at(daemon.cursor(disk_within(w, 1, 30.0)), "parts")
+        let .Some(part) = daemon.next_of(mut few) else { assert false; return }
+        assert daemon.text_at(part, "path").contains("partly measured")
+        assert daemon.int_at(part, "files") == 1
+        let gone = try { std.sys.Fs.remove_tree(home)?; true } catch { _ => false }
+        assert gone
+    }
+}

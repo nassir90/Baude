@@ -1,0 +1,33 @@
+namespace daemon.accounts
+
+test "a rate limit event keeps its windows, and says when the subscription's used up" {
+    let s = said_limits(json(r#"{"rateLimitType":"five_hour","status":"allowed","utilization":0.25,"resetsAt":1800000000,"unifiedWindows":{"seven_day":{"utilization":0.5},"overage":{"utilization":1}}}"#))
+    assert !s.spent && s.found.len() == 2
+    assert s.found[0].key == "seven_day" && s.found[0].used == 50.0
+    assert s.found[1].key == "five_hour" && s.found[1].used == 25.0 && s.found[1].resets == .Some(1800000000.0)
+    assert said_limits(json(r#"{"rateLimitType":"five_hour","status":"rejected"}"#)).spent
+    // (one model's weekly limit isn't the subscription's)
+    assert !said_limits(json(r#"{"rateLimitType":"seven_day_opus","status":"rejected"}"#)).spent
+    assert said_limits(json(r#"{"isUsingOverage":true}"#)).spent
+}
+
+test "what's seen is read back as it was written, and a window that reset is empty" {
+    let f = SeenFile {}
+    f.note("a1", [limit("seven_day", 50.0, 300.0), limit("five_hour", 80.0, 100.0)], 90.0)
+    f.note("a1", [limit("five_hour", 90.0, 100.0)], 95.0)
+    let text = f.write()
+    assert text == r#"{"a1":{"five_hour":{"percent":90.0,"resets":100.0,"seen":95.0},"seven_day":{"percent":50.0,"resets":300.0,"seen":90.0}}}"#
+    let back = SeenFile.read(text)
+    let .Some(now) = back.limits("a1", 99.0) else { assert false; return }
+    assert now.0[0].key == "five_hour" && now.0[0].used == 90.0 && now.1 == 95.0
+    let .Some(later) = back.limits("a1", 100.0) else { assert false; return }
+    assert later.0[0].used == 0.0 && later.0[0].resets is .None && later.0[1].used == 50.0
+    assert back.limits("gone", 1.0) is .None
+    assert back.forget("a1") && !back.forget("a1")
+    assert back.write() == "{}"
+}
+
+test "a file that isn't one reads as empty" {
+    assert SeenFile.read("[1,").keys.len() == 0
+    assert SeenFile.read("{\"a\":3}").keys.len() == 0
+}

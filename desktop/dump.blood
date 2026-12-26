@@ -1,0 +1,133 @@
+/// For the tests: what each frame shows, as the app itself knows it, and verbs that come while it runs. `test/person.py` is the other end.
+///
+/// BAUDE_DUMP names a file to which every frame adds a line (views/dump.blood says what's in it).
+/// Frames come no faster than a display's. BAUDE_VERBS names a pipe, read as lines come: `post KIND MODS A B` is an event as the window would have
+/// it, `shot PATH` a picture of what's drawn, `clip` what's on the tests' clipboard, `window N` whose the next are, `mute MS` nothing of what's drawn for so
+/// long, only counted: what the app costs without its tests, `fit` what doesn't fit where it's said (views/fit.blood), `scene` how the theme's scene is, `quit`; anything else is a verb of drive.blood. Each post and shot adds
+/// {"did", "n", "ms"} to the file as it's done, n being the last frame before it. What moved by itself (views/beat.blood) adds {"did": "beat", "beats"}, how
+/// often it has, every tenth time.
+namespace desktop
+
+extern service Meter {
+    fn cpu(clock: i32) -> u64 = "native_clock";
+    fn usleep(us: u32) -> i32 = "usleep";
+}
+const PROCESS_CPU: i32 = 12
+const MONOTONIC: i32 = 6
+const FRAME_NS: u64 = 8333333
+
+struct Dump { fd: i32 = -1, verbs: i32 = -1, half: Vec<u8> = [], n: u64 = 0, spent: u64 = 0, last: u64 = 0, window: u64 = 0, later: Vec<str> = [], said: Vec<views.Said> = [], beats: u64 = 0, mute: u64 = 0, shape: ui.PointerCursor = .Default, page: str = "", scene: str = "" }
+
+priv fn open_as(path: str, flags: i32) -> i32 needs { std.os.Libc } {
+    if path == "" { return -1 }
+    try { std.os.Libc.open(path, flags, 0o600)? } catch { _ => -1 }
+}
+
+priv fn dumper() -> Dump needs { std.sys.Env, std.os.Libc, Native } {
+    // (each system has numbers of its own for them)
+    let linux = Native.is_linux() != 0
+    Dump {
+        fd: open_as(std.sys.Env.var("BAUDE_DUMP") ?? "", if linux { 0x441 } else { 0x209 })       // write, append, create
+        verbs: open_as(std.sys.Env.var("BAUDE_VERBS") ?? "", if linux { 0x802 } else { 0x6 })     // both ways, so it never ends; without waiting
+    }
+}
+
+/// The lines that came.
+priv fn Dump.lines(mut d: Dump) -> Vec<str> needs { std.os.Libc } {
+    let out: Vec<str> = []
+    if d.verbs < 0 { return out }
+    let buf: Vec<u8> = Vec.filled<u8>(4096, 0)
+    loop {
+        let n = try { std.os.Libc.read(d.verbs, mut buf.view_of_mut())? } catch { _ => 0 }
+        if n <= 0 { break }
+        for i in 0..n.to_u64() {
+            if buf[i] != 10 { d.half.push(buf[i]); continue }
+            let line = std.text.from_utf8_lossy(d.half.view_of())
+            d.half.clear()
+            if line.trim() != "" { out.push(line.trim().clone()) }
+        }
+    }
+    out
+}
+
+priv fn Dump.put(d: Dump, line: str) needs { std.os.Libc } {
+    let out = std.bytes.of_str(line)
+    let at: u64 = 0
+    while at < out.len() {
+        let wrote = try { std.os.Libc.write(d.fd, out.view_of()[at..out.len()])? } catch { _ => 0 }
+        if wrote <= 0 { break }
+        at += wrote.to_u64()
+    }
+}
+
+/// Call each turn, with each window. What's left for the drive to do comes back.
+fn Dump.turn<W>(mut d: Dump, mut slot: ui.app.WindowSlot<W, views.Msg>, window: u64, ms: u64, l: look.Look) -> Vec<str> needs { std.os.Libc, Meter, ui.WindowHost, Native } {
+    d.frame(mut slot, window, ms)
+    let out: Vec<str> = []
+    if window != d.window { return out }
+    let lines = std.mem.replace(mut d.later, [])
+    for line in d.lines() { lines.push(line.clone()) }
+    for line in lines {
+        // (what comes after `window` is that window's, in its own turn)
+        if window != d.window { d.later.push(line.clone()); continue }
+        let p = line.split(" ")
+        if p[0] == "post" && p.len() >= 5 {
+            if p.len() == 6 { let _ = Native.pressed(number(p[5]).to_u64()) }
+            if p[1] == "${ui.engine.EV_RESIZE}" { slot.sh.set_logical_size((number(p[3]) / 16).to_u32(), (number(p[4]) / 16).to_u32()) }
+            let _ = slot.sh.post_event(number(p[1]).to_u32(), number(p[2]).to_u32(), number(p[3]).to_i32(), number(p[4]).to_i32())
+        } else if p[0] == "shot" { let _ = slot.sh.screenshot(line[5..line.len]) }
+        else if p[0] == "mute" { d.mute = ms + number(p[1]).to_u64(); d.put("{\"did\":\"beat\",\"n\":${d.n},\"ms\":${ms},\"beats\":${d.beats}}\n"); continue }
+        else if p[0] == "window" { d.window = number(p[1]).to_u64(); out.push(line.clone()) }
+        else if p[0] == "clip" {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_str("did", "clip")
+            w.field_u64("n", d.n)
+            w.field_u64("ms", ms)
+            w.field_str("text", clip())
+            w.end_object()
+            d.put("${w.finish()}\n")
+            continue
+        }
+        else if p[0] == "fit" { d.put("{\"did\":\"fit\",\"n\":${d.n},\"ms\":${ms},\"wrong\":${views.misfits(l, slot.session.scene)}}\n"); continue }
+        else if p[0] == "scene" { let w = std.json.Writer.new(); w.str(d.scene); d.put("{\"did\":\"scene\",\"n\":${d.n},\"ms\":${ms},\"says\":${w.finish()}}\n"); continue }
+        else { out.push(line.clone()); continue }
+        d.put("{\"did\":\"${p[0]}${if p.len() > 1 { " ${p[1]}" } else { "" }}\",\"n\":${d.n},\"ms\":${ms}}\n")
+    }
+    out
+}
+
+/// What moves by itself went on: a line that says so, and nothing of what's drawn.
+fn Dump.beat(mut d: Dump, window: u64, ms: u64) needs { std.os.Libc } { if d.fd >= 0 && window == d.window { d.beats += 1; if d.beats % 10 == 1 && ms >= d.mute { d.put("{\"did\":\"beat\",\"n\":${d.n},\"ms\":${ms},\"beats\":${d.beats}}\n") } } }
+
+priv fn Dump.frame<W>(mut d: Dump, mut slot: ui.app.WindowSlot<W, views.Msg>, window: u64, ms: u64) needs { std.os.Libc, Meter } {
+    // (the pointer's shape can change with nothing drawn)
+    let turned = window == d.window && slot.sh.cursor != d.shape
+    if d.fd < 0 || slot.session.scene.slab.ran.len() == 0 && !turned { return }
+    if window == d.window { d.shape = slot.sh.cursor }
+    let laid = slot.session.scene.slab.ran.len()
+    slot.session.scene.slab.ran.clear()     // (filled again by the next frame drawn)
+    if ms < d.mute { d.n += 1; return }
+    let now = Meter.cpu(PROCESS_CPU)
+    let t = Meter.cpu(MONOTONIC)
+    if t < d.last + FRAME_NS { let _ = Meter.usleep(((d.last + FRAME_NS - t) / 1000).to_u32()) }
+    d.last = Meter.cpu(MONOTONIC)
+    d.n += 1
+    let c = kit.shape_name(slot.sh.cursor)
+    while d.said.len() <= window { d.said.push(views.Said {}) }
+    d.said[window].page = d.page.clone()
+    let line = views.dump(mut d.said[window], slot.session.scene, d.n, window, ms, (now - d.spent) / 1000, c)
+    d.put("${line[0..line.len - 1]},\"drew\":${drew(slot, laid)}}\n")
+    d.spent = Meter.cpu(PROCESS_CPU)
+}
+
+/// What the frame took: [how much of the view was made anew, boxes, texts, bytes of text, bytes for the graphics card].
+priv fn drew<W>(slot: ui.app.WindowSlot<W, views.Msg>, laid: u64) -> str {
+    let f = slot.sh.core.fb
+    let boxes = f.quads.len() * std.mem.size_of<ui.engine.QuadInst>() + f.tris.len() * std.mem.size_of<ui.engine.TriInst>() + f.strokes.len() * std.mem.size_of<ui.engine.StrokeInst>()
+    let texts = f.runs.len() * std.mem.size_of<ui.engine.TextRun>() + f.icons.len() * std.mem.size_of<ui.engine.IconRun>() + f.glyphs.len() * std.mem.size_of<ui.engine.GlyphInst>()
+    let rest = f.images.len() * std.mem.size_of<ui.engine.ImageInst>() + f.clips.len() * std.mem.size_of<ui.engine.ClipRect>() + f.text.len()
+    let said: u64 = 0
+    for r in f.runs { said += r.byte_len.to_u64() }
+    "[${laid},${f.quads.len() + f.tris.len() + f.strokes.len() + f.images.len()},${f.runs.len()},${said},${boxes + texts + rest + said}]"
+}

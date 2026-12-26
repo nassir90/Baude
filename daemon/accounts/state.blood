@@ -1,0 +1,199 @@
+/// What this part keeps, and how a change of the accounts is kept: at once here, then in the file by a job, one change
+/// after another, and whoever asked is answered once it's there.
+namespace daemon.accounts
+
+pub struct State {
+    pub places: Places = Places {}
+    pub store: Store = Store {}
+    /// When the file as read was last written.
+    pub stamp: i64 = 0
+    pub queue: Vec<Batch> = []
+    pub writing: bool = false
+    pub rereading: bool = false
+    /// Limits as last read, by usage key; when a read last gave none; the providers being read; and who waits.
+    pub usage: Map<str, Read> = Map.new()
+    pub missed: Map<str, u64> = Map.new()
+    pub reading: Vec<str> = []
+    pub wanted: Vec<Wanted> = []
+    pub claude_read: Option<(Wanted, str)> = .None
+    /// Limits as turns said them (usage_seen.json).
+    pub seen: SeenFile = SeenFile {}
+    pub signs: Vec<Sign> = []
+    pub callbacks: Vec<Callback> = []
+    pub logins: Map<str, ChatLogin> = Map.new()
+    /// What a chat's sign-in was on the accounts it isn't on now, by "chat account": back on one, it's as it was there.
+    pub logins_aside: Map<str, ChatLogin> = Map.new()
+    pub patterns: Option<Patterns> = .None
+    /// The account a chat goes on under once its turn's over, picked during it.
+    pub moving: Map<str, str> = Map.new()
+    pub moves: Vec<Move> = []
+    /// When the usage limit that last refused a chat's turn resets.
+    pub limit_resets: Map<str, f64> = Map.new()
+    /// Chats whose Claude session's been remembered on their account.
+    pub remembered: Map<str, bool> = Map.new()
+    /// By subscription and model family: when the limit a turn ended on resets, and when that was said.
+    pub limits_said: Map<str, (f64, f64)> = Map.new()
+    /// Folders being asked for an account to be added, by the number their job or program has.
+    pub adding: Vec<(u64, Ask, str)> = []
+    /// Usage alerts put away, and those there are now (JSON).
+    pub dismissed: Vec<Dismissed> = []
+    pub alerts: str = "[]"
+    pub tel: Tel = Tel {}
+    pub sampler: Sampler = Sampler {}
+    /// Errors answered since the last look: the op, its request's trace, the answer.
+    pub errored: Vec<(str, str, str)> = []
+    /// What Baude takes of the disk (JSON), when that was measured, and whether it's being again.
+    pub disk: str = ""
+    pub disk_at: u64 = 0
+    pub disk_now: bool = false
+    pub dec: Deciding = Deciding {}
+    pub providers: Providers = Providers {}
+    pub infers: Vec<Infer> = []
+    /// Runs of other hosts' models for chats here.
+    pub proxied: Vec<daemon.proxied.Run> = []
+    /// When the themes' site was last asked.
+    pub site_at: u64 = 0
+    pub deps: daemon.deps.Asked = daemon.deps.Asked {}
+    pub asked: Vec<(u64, daemon.Who)> = []
+    pub waiting: Vec<Waiting> = []
+    /// Connections whose sign-in's folder is being made.
+    pub making: Vec<u64> = []
+    pub sights: Sights = Sights {}
+}
+
+pub struct Batch { pub writes: Vec<Write>, pub then: Then }
+
+/// What's done once a change is in the file.
+pub enum Then {
+    Nothing,
+    Answer { a: Ask, said: Answered },
+    /// A subscription's been disabled by hand.
+    Disabled { a: Ask, key: str },
+    /// Its other switches: resumes no longer wanted let go of.
+    Switched { a: Ask },
+    /// A Claude token's been replaced: its chat's sign-in is over.
+    Token { a: Ask },
+    Removed { a: Ask, gone: Account },
+    /// An Antigravity account's added by a folder that's signed in.
+    AgyAdded { a: Ask, id: str },
+}
+
+pub fn change(mut h: daemon.Host, move writes: Vec<Write>, move then: Then) needs { daemon.Here } {
+    h.accounts.queue.push(Batch { writes: move writes, then: move then })
+    write_next(mut h)
+}
+
+priv fn write_next(mut h: daemon.Host) needs { daemon.Here } {
+    if h.accounts.writing || h.accounts.queue.len() == 0 { return }
+    h.accounts.writing = true
+    let work: Work = .Keep { root: h.accounts.places.root.clone(), writes: h.accounts.queue[0].writes.clone() }
+    let _ = h.job("kept", .Accounts { work: move work })
+}
+
+/// A change is in the file (with what it holds now), or couldn't be.
+pub fn written_down(mut h: daemon.Host, move got: Result<Kept, str>) needs { daemon.Here } {
+    h.accounts.writing = false
+    let .Some(b) = h.accounts.queue.try_remove(0) else { return }
+    match move got {
+        .Ok(kept) => {
+            // (changes still to be written are only here: the last one's file is taken)
+            if h.accounts.queue.len() == 0 { take(mut h, move kept) }
+            and_then(mut h, b.then.clone())
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("baude-server: the subscriptions' file: ${why}")
+            if h.accounts.queue.len() == 0 { h.accounts.stamp = 0; look_at_file(mut h) }
+            if asker(b.then) is .Some(a) { finish(mut h, a, failed(why)) }
+        }
+    }
+    write_next(mut h)
+}
+
+priv fn asker(t: Then) -> Option<Ask> {
+    match t {
+        .Nothing => .None,
+        .Answer { a, .. } => .Some(a.clone()),
+        .Disabled { a, .. } => .Some(a.clone()),
+        .Switched { a } => .Some(a.clone()),
+        .Token { a } => .Some(a.clone()),
+        .Removed { a, .. } => .Some(a.clone()),
+        .AgyAdded { a, .. } => .Some(a.clone()),
+    }
+}
+
+priv fn take(mut h: daemon.Host, move kept: Kept) {
+    let Kept { store, stamp } = move kept
+    h.accounts.store = move store
+    h.accounts.stamp = stamp
+}
+
+/// The file read at the start, before anything's served.
+pub fn read_here(mut h: daemon.Host) needs { daemon.Starting } {
+    let root = h.accounts.places.root.clone()
+    let got: Result<Kept, str> = try { .Ok(read(root)?) } catch { e => .Err("${e}") }
+    match move got {
+        .Ok(kept) => take(mut h, move kept),
+        .Err(why) => std.sys.Stdio.eprintln("baude-server: the subscriptions' file: ${why}"),
+    }
+}
+
+/// Another program's change of the file taken over: looked for twice a second.
+pub fn look_at_file(mut h: daemon.Host) {
+    if h.accounts.rereading || h.accounts.writing { return }
+    h.accounts.rereading = true
+    let _ = h.job("reread", .Accounts { work: .Reread { root: h.accounts.places.root.clone(), had: h.accounts.stamp } })
+}
+
+pub fn read_again(mut h: daemon.Host, move read: Option<Result<Kept, str>>) needs { daemon.Here } {
+    h.accounts.rereading = false
+    // (with a change of ours on its way: its own answer has all of it)
+    if h.accounts.writing { return }
+    let .Some(got) = move read else { return }
+    match move got {
+        .Ok(kept) => {
+            take(mut h, move kept)
+            h.changed()
+        }
+        .Err(_) => {}
+    }
+}
+
+priv fn and_then(mut h: daemon.Host, move t: Then) needs { daemon.Here } {
+    match move t {
+        .Nothing => {}
+        .Answer { a, said } => finish(mut h, a, said),
+        .Disabled { a, key } => { subscription_disabled(mut h, key); finish(mut h, a, Answered {}) }
+        .Switched { a } => { switched(mut h); finish(mut h, a, Answered {}) }
+        .Token { a } => {
+            login_well(mut h, a.id, chat_of(h, a.who.conn, a.session))
+            ended(mut h, chat_of(h, a.who.conn, a.session), Signing { kind: .Token, conn: a.who.conn }, .None, .None, true)
+            finish(mut h, a, Answered {})
+        }
+        .Removed { a, gone } => removed(mut h, a, gone),
+        .AgyAdded { a, id } => { agy_in(mut h, id); finish(mut h, a, Answered {}) }
+    }
+}
+
+/// An account's gone from the store: its usage, its folder if it was made here, and its place as the default.
+priv fn removed(mut h: daemon.Host, a: Ask, gone: Account) needs { daemon.Here } {
+    forget_usage(mut h, gone.id)
+    if h.accounts.seen.forget(gone.id) { keep_seen(mut h) }
+    if gone.kind != "token" { discard(mut h, gone.credential, gone.provider == "claude") }
+    if gone.provider == "antigravity" && h.accounts.store.selected("antigravity") == "" && !daemon.codex.agy_cli(h).0 {
+        for i in h.accounts.store.listing() {
+            let it = h.accounts.store.accounts[i].clone()
+            if it.provider == "antigravity" { return account_kept(mut h, "antigravity", it.id, .Answer { a: a.clone(), said: Answered {} }) }
+        }
+    }
+    h.changed()
+    finish(mut h, a, Answered {})
+}
+
+/// An Antigravity account's signed in: new chats' account if theirs is stuck, and its models looked for.
+pub fn agy_in(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let k = h.accounts.store
+    let chosen = k.selected("antigravity")
+    let stuck = chosen != id && (k.disabled(usage_key("antigravity", chosen)) || (if chosen == "" { !daemon.codex.agy_cli(h).0 } else { !k.has(chosen) }))
+    if stuck { account_kept(mut h, "antigravity", id, .Nothing) }
+    daemon.codex.agy_signed_in(mut h, id)
+}

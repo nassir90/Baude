@@ -1,0 +1,23 @@
+namespace daemon
+
+test "a path is folded without looking at the disk" {
+    assert normpath("/a/./b/../c/") == "/a/c"
+    assert normpath("/../..") == "/"
+    assert normpath("/a//b") == "/a/b"
+}
+
+test "a path's name and its folder" {
+    assert base_name("/a/b.txt") == "b.txt"
+    assert base_name("/a/b/") == "b"
+    assert parent("/a/b") == "/a"
+    assert parent("/a") == "/"
+    assert parent("a") == ""
+}
+
+test "under takes a folder and what's in it, not one whose name begins the same" {
+    assert under("/a/b", "/a")
+    assert under("/a", "/a")
+    assert !under("/ab", "/a")
+    assert under("/x", "/")
+    assert !under("/x", "")
+}

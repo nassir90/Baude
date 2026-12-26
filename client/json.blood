@@ -1,0 +1,66 @@
+/// Lenient reads over the wire's JSON: a missing or odd field reads as empty.
+namespace client
+
+pub fn text_at(c: std.json.Cursor, key: str) -> str {
+    try { c.str_or(key, "")? } catch { _ => "" }
+}
+
+pub fn num_at(c: std.json.Cursor, key: str) -> f64 {
+    try { c.f64_or(key, 0.0)? } catch { _ => 0.0 }
+}
+
+pub fn size_at(c: std.json.Cursor, key: str) -> u64 {
+    let n = num_at(c, key)
+    if n > 0.0 { n.to_u64() } else { 0 }
+}
+
+pub fn flag_at(c: std.json.Cursor, key: str) -> bool {
+    try { c.bool_or(key, false)? } catch { _ => false }
+}
+
+/// The field when it holds something: absent and null are both `.None`.
+pub fn node_at(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> from { c } {
+    let got: Option<std.json.Cursor> = try { c.opt_field(key)? } catch { _ => .None }
+    got
+}
+
+pub fn kind_of(c: std.json.Cursor) -> std.json.Kind {
+    try { c.kind()? } catch { _ => .Null }
+}
+
+pub fn next_of(mut c: std.json.Cursor) -> Option<std.json.Cursor> {
+    try { c.next_elem()? } catch { _ => .None }
+}
+
+/// `text` as a JSON string, quotes and all.
+pub fn quoted(text: str) -> str {
+    let out = "\""
+    let from: u64 = 0
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if b >= 32 && b != 34 && b != 92 { continue }
+        out.push(text[from..i])
+        from = i + 1
+        if b == 34 { out.push("\\\"") }
+        else if b == 92 { out.push("\\\\") }
+        else if b == 10 { out.push("\\n") }
+        else if b == 13 { out.push("\\r") }
+        else if b == 9 { out.push("\\t") }
+        else { out.push("\\u"); std.text.push_hex_u64(mut out, b.to_u64(), 4) }
+    }
+    out.push(text[from..text.len])
+    out.push("\"")
+    out
+}
+
+/// The value as it was written.
+pub fn raw_of(c: std.json.Cursor) -> str {
+    try { std.text.from_utf8_slice(c.raw()?)? } catch { _ => "" }
+}
+
+/// What's between the first `open` and the `close` after it.
+pub fn between(text: str, open: str, close: str) -> Option<str> {
+    let a = std.text.find_sub_in(text, 0, text.len, open)?
+    let b = std.text.find_sub_in(text, a + open.len, text.len, close)?
+    .Some(text[a + open.len..b].clone())
+}

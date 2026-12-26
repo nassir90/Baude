@@ -1,0 +1,70 @@
+/// What the chats ask of parts that haven't landed what's asked: each is the call it will be, saying nothing till then
+///.
+namespace daemon.chats
+
+/// What's added to its agent's instructions, and the Bot's docs folder it may edit: "" for none.
+priv fn told_to(mut h: daemon.Host, id: str) -> (str, str) needs { daemon.Here } { daemon.bots.told(mut h, id) }
+
+/// The host's tools for its agent: the rules that let them through, and their servers (--mcp-config), "" for none.
+priv fn tools_for(h: daemon.Host, id: str) -> (Vec<str>, str) {
+    let t = daemon.tools.agent_tools(h, id)
+    (t.rules.clone(), if t.servers.len() == 0 { "" } else { t.config(h.exe) })
+}
+
+/// What its agent's shell finds the host by: its tools as commands.
+priv fn shell_env(mut h: daemon.Host, id: str) -> Vec<(str, str)> needs { daemon.Here } {
+    let t = daemon.tools.agent_tools(h, id)
+    daemon.tools.shell_ready(mut h, id, t)
+}
+
+/// Its account's sign-in, put in what its agent's run with: a token goes on a descriptor, never in the environment.
+priv fn sign_in(mut h: daemon.Host, m: Meta, mut c: daemon.Command) needs { daemon.Here } fails { No } {
+    let profile = m.profile("claude")
+    if profile == "" { return }
+    let l = try { daemon.accounts.claude_launch(h.accounts, h.vars, profile)? } catch { daemon.accounts.Refused { why } => fail No { text: why } }
+    for k in h.vars.keys_view() { if !l.env.contains(k) { c.unset.push(k.clone()) } }
+    for k in l.env.keys_view() { let v = l.env.get_cloned_str(k) ?? ""; if !h.vars.contains(k) || h.env(k) != v { c.env.push((k.clone(), v)) } }
+    daemon.accounts.share_first(mut h, l, "")
+    if l.token is .Some(t) { c.secret = t.1.clone(); c.env.push((t.0.clone(), "{fd}")) }
+}
+
+/// A line of its agent's that's the host's own: watchers aren't told it.
+priv fn hosts_own(mut h: daemon.Host, id: str, line: str) -> bool needs { daemon.Here } { daemon.accounts.claude_message(mut h, id, daemon.cursor(line)) }
+
+/// A question of its agent's, for the Inbox; and one that's answered, or gone.
+priv fn question(mut h: daemon.Host, id: str, key: str, input: str) needs { daemon.Here } { daemon.bots.question(mut h, id, key, input) }
+priv fn question_closed(mut h: daemon.Host, id: str, key: str, answered: bool) needs { daemon.Here } { daemon.bots.question_closed(mut h, id, key, answered) }
+
+/// Its agent began to answer; its turn's over; it's gone.
+priv fn answering(mut h: daemon.Host, id: str) needs { daemon.Here } { daemon.bots.delivered(mut h, id, []) }
+priv fn over(mut h: daemon.Host, id: str, line: str) needs { daemon.Here } {
+    let c = daemon.cursor(line)
+    let _ = daemon.bots.turn_over(mut h, id, daemon.text_at(c, "result"), daemon.truthy_at(c, "is_error"))
+}
+priv fn after_turn(mut h: daemon.Host, id: str, result: str, failed: str, followed: bool) needs { daemon.Here } {
+    daemon.bots.chat_over(mut h, id, result, if failed == "" { "finished" } else { failed })
+    daemon.bots.child_finished(mut h, id, followed)
+}
+priv fn cut_short(mut h: daemon.Host, id: str, why: str, over: str) needs { daemon.Here } { daemon.bots.chat_over(mut h, id, why, over) }
+priv fn agent_over(mut h: daemon.Host, id: str) needs { daemon.Here } { daemon.bots.agent_gone(mut h, id); daemon.tools.shell_gone(mut h, id) }
+
+/// These of its queued messages have gone to its agent.
+priv fn unqueued(mut h: daemon.Host, id: str, turns: Vec<str>) { daemon.bots.unqueued(mut h, id, turns) }
+
+/// Whether its subscription's off here, and whether its messages wait for it to be back: off, or used up till it resets.
+priv fn subscription_off(h: daemon.Host, id: str) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    if daemon.accounts.subscription(h, i) is .Some(key) { h.accounts.store.disabled(key) } else { false }
+}
+priv fn subscription_out(h: daemon.Host, id: str) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    if subscription_off(h, id) { return true }
+    // (what a draft's listing doesn't say of its limits holds for it all the same: BaudeInternal#694)
+    if daemon.accounts.subscription(h, i) is .Some(key) { daemon.accounts.is_used_up(h, key, h.chats.all[i].meta.model ?? "") } else { false }
+}
+
+/// An operator's name.
+priv fn operator_name(h: daemon.Host, id: str) -> str { daemon.core.operator_name(h, id) }
+
+/// What a wire's slow thing came to.
+priv fn wire_answer(ask: daemon.codex.Ask) -> str needs { daemon.Away } { daemon.codex.answer(ask) }

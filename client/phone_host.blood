@@ -1,0 +1,107 @@
+/// The phone as a host of its own: Bots and chats that run in the app itself (Android's PhoneHost), beside those of the mesh. It's joined as any host is, by a way the
+/// shell keeps in the app; what its agents' models are is told to it from here: those the hosts that are there serve over an API.
+namespace client
+
+pub const PHONE: str = "phone"
+
+/// A chat in the phone's trash, by its Bot's name or its own.
+@derive(std.Json, Eq)
+pub struct Trashed { pub id: str = "", pub name: str = "" }
+
+/// In the list from when it's signed in: whoever signs out leaves it on the phone.
+fn App.phone_here(mut a: App) {
+    if !a.phone.runs { return }
+    if (a.signed is .In | .NotNeeded) || a.goes_apart() { if a.host_at(PHONE) is .None {
+        let h = Host.new(PHONE, .Own)
+        h.name = a.phone.name.clone()
+        a.hosts.push(move h)
+        a.listings += 1
+        a.join(a.hosts.len() - 1, 0)
+        a.phone.reached = 0
+    } }
+    if a.phone.reached == a.listings + 1 { return }
+    a.phone.reached = a.listings + 1
+    let now = a.phone_reaches()
+    if now == a.phone.reaches { return }
+    a.call(.Dialogs, "phone reach", .Phone, now)
+    a.phone.reaches = move now
+}
+
+/// The hosts there now, by the ways they're reached, and the models each serves that take tools.
+fn App.phone_reaches(a: App) -> str {
+    let all = PhoneReach {}
+    for h in a.hosts {
+        if h.key == PHONE || h.id == "" || h.phone { continue }
+        let .Some(w) = h.on else { continue }
+        let models: Vec<str> = []
+        for i in 0..std.num.min<u64>(h.info.models.len(), 40) { models.push(h.info.models[i].r#value.clone()) }
+        all.hosts.push(ReachedHost { key: h.ways[w].key.clone(), id: h.id.clone(), name: h.called(), models: move models, providers: phone_offers(h.offers) })
+    }
+    all.text()
+}
+
+/// A host's own providers that speak OpenAI's API, as it says them. A model that says nothing of tools takes them: that it said nothing is lost in
+/// `wire.ProviderModel`, so what the host said is read.
+priv fn phone_offers(said: str) -> Vec<ReachedProvider> {
+    let out: Vec<ReachedProvider> = []
+    let .Some(list) = node_at(std.json.Cursor.new(said), "providers") else { return move out }
+    let all = list
+    while next_of(mut all) is .Some(p) {
+        let is = wire.Provider.read(p)
+        if !is.http && is.base_url == "" { continue }
+        let one = ReachedProvider { id: is.id.clone(), name: is.name.clone() }
+        if node_at(p, "models") is .Some(them) {
+            let left = them
+            while next_of(mut left) is .Some(x) {
+                let m = wire.ProviderModel.read(x)
+                let id = if m.id == "" { m.r#value.clone() } else { m.id.clone() }
+                if id == "" || (node_at(x, "tools") is .Some(_) && !m.tools) { continue }
+                one.models.push(ReachedModel { id: move id, name: m.displayname.clone(), window: std.num.max<i64>(m.window, 0).to_u64() })
+            }
+        }
+        out.push(move one)
+    }
+    move out
+}
+
+/// On a phone, with nobody signed in to a server: what's there is reached without one.
+pub fn App.goes_apart(a: App) -> bool { a.phone.here && a.serverless && a.signed is .Out | .Busy }
+
+/// With no server from now on, till somebody signs in to one.
+pub fn App.go_apart(mut a: App) { a.serverless = true; a.sign_error = ""; a.listings += 1 }
+
+/// The hosts that are the phone's own, not the server's: given by hand and reached by ssh with its key. Joined anew, with nothing of the account's.
+fn App.phone_keeps(a: App) -> Vec<Host> {
+    let out: Vec<Host> = []
+    if !a.phone.here { return move out }
+    for h in a.hosts {
+        let (.Some(p), .Some(w)) = (h.place.clone(), h.way(.Own)) else { continue }
+        if !h.by_hand || h.key == PHONE { continue }
+        let n = Host.new(h.ways[w].key, .Own)
+        n.place = .Some(move p)
+        n.by_hand = true
+        n.alias = h.alias.clone()
+        n.off = h.off
+        n.names()
+        out.push(move n)
+    }
+    move out
+}
+
+/// A host's key was said yes to: it's tried again, once that's been put by.
+pub fn App.trusts(mut a: App, k: SeenKey) {
+    a.phone.seen.retain(|x| x != k)
+    a.call(.Dialogs, "phone", .Phone, PhoneAsk { does: "trust", key: k.key.clone(), kind: k.kind.clone(), fingerprint: k.fingerprint.clone() }.text())
+    let .Some(at) = a.way_at(k.key) else { return }
+    let (i, w) = at
+    a.hosts[i].ways[w].tries = 0
+    a.hosts[i].ways[w].retry = a.now + 300
+}
+
+/// Its key is asked about again if it's ever added again.
+fn App.phone_forgets(mut a: App, i: u64) {
+    if !a.phone.here { return }
+    let .Some(w) = a.hosts[i].way(.Own) else { return }
+    let key = a.hosts[i].ways[w].key.clone()
+    if key.starts_with("ssh:") { a.call(.Dialogs, "phone", .Phone, PhoneAsk { does: "forget", key: move key }.text()) }
+}

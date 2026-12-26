@@ -1,0 +1,332 @@
+/// Where each block of a prose stands, and how tall it is, for a width.
+namespace kit.text
+
+const CHAR: f32 = 7.2
+/// A picture in a table's cell is this at most on its longest side.
+const THUMB: f32 = 240.0
+const LEAST: u64 = 3
+const MOST: u64 = 40
+/// A table's column is squeezed to this many letters and no further: past that the table scrolls.
+const SQUEEZED: u64 = 20
+/// Room for a scrollbar under what scrolls sideways.
+pub const RAIL: f32 = 10.0
+
+fn place(mut p: Prose, from: u64, l: look.Look, paper: Paper) {
+    let em = paper.size * l.text / EM
+    for i in from..p.blocks.len() {
+        let y = if i == 0 { 0.0 } else { p.blocks[i - 1].y + p.blocks[i - 1].h + p.blocks[i - 1].room + p.blocks[i - 1].gap }
+        p.blocks[i].y = y
+        p.did.letters += block(mut p.blocks[i], p.w, em, l, paper, p.links, p.sizes, p.given)
+    }
+    // The widest: of the blocks that stay as they are, and of the others.
+    let stays = std.num.min<u64>(p.tail.block, p.blocks.len())
+    if from < p.wide_to || stays < p.wide_to { p.wide_to = 0; p.wide_most = 0.0 }
+    while p.wide_to < stays { p.wide_most = std.num.max<f32>(p.wide_most, p.breadth(p.wide_to)); p.wide_to += 1 }
+    p.wide = p.wide_most
+    for i in stays..p.blocks.len() { p.wide = std.num.max<f32>(p.wide, p.breadth(i)) }
+    let n = p.blocks.len()
+    p.h = if n == 0 { 0.0 } else { p.blocks[n - 1].y + p.blocks[n - 1].h + p.blocks[n - 1].room + (if p.blocks[n - 1].sort is .Table { p.blocks[n - 1].gap } else { 0.0 }) }
+}
+
+/// How wide what's behind it is, a bubble's: as wide as its words, or all the room there was once a line of them was wrapped.
+pub fn Prose.hugged(p: Prose) -> f32 {
+    for b in p.blocks { if !(b.sort is .Code | .Table) { for f in b.flows { for i in 1..f.laid.lines.len() { if f.laid.lines[i].from == f.laid.lines[i - 1].to { return p.w } } } } }
+    std.num.min<f32>(p.wide, p.w)
+}
+
+fn Prose.breadth(p: Prose, i: u64) -> f32 { let b = p.blocks[i]; b.x + (if b.sort is .Rule | .Table { p.w - b.x } else { b.inner_w }) }
+
+/// A flow laid, from the line on that has what's new, when that's only put on its end. Gives back the bytes it went over, as
+/// all of these do.
+fn flow(mut f: Flow, width: f32, l: look.Look, how: How, same: bool) -> u64 {
+    let k: u64 = 0
+    if same && f.laid.lines.len() > 0 {
+        k = f.laid.lines.len() - 1
+        if f.laid.of == f.rich.text.len && f.laid.lines[k].to.to_u64() == f.rich.text.len { return 0 }
+        while k > 0 && f.laid.lines[k].from.to_u64() > f.laid.of { k -= 1 }
+    }
+    f.laid.of = f.rich.text.len
+    relay(mut f.laid, f.rich, width, l, how, k)
+}
+
+fn block(mut b: Block, width: f32, em: f32, l: look.Look, paper: Paper, links: Vec<Link>, sizes: Map<str, ui.Size>, given: Option<How>) -> u64 {
+    let went: u64 = 0
+    let room = std.num.max<f32>(width - b.x, 24.0)
+    let same = b.w == room
+    b.w = room
+    let line = paper.size * LEAD
+    match b.sort {
+        .Words | .Head => {
+            if b.flows.len() == 0 { b.h = 0.0; return 0 }
+            if b.sort is .Head { line = b.flows[0].rich.style_size(paper.size) * LEAD }
+            went = flow(mut b.flows[0], room, l, given ?? How { line }, same)
+            b.h = b.flows[0].laid.h
+            b.inner_w = b.flows[0].laid.w
+        }
+        .Code => {
+            let pad = 9.0 * em
+            // (a finger's corner is always there: one line, and what's wrapped, stop short of it)
+            let clear = if l.touch { corner_w(b, em, l, paper) - 14.0 * em } else { 0.0 }
+            let had = b.clear
+            went = flow(mut b.flows[0], std.num.max<f32>(room - pad * 2.0 - (if paper.wrap { clear } else { 0.0 }), 24.0), l, How { line: line * CODE, whole: !paper.wrap }, same && b.whole == !paper.wrap && (!paper.wrap || had == clear))
+            b.clear = if paper.wrap || b.flows[0].laid.lines.len() == 1 { clear } else { 0.0 }
+            b.whole = !paper.wrap
+            b.flows[0].x = pad
+            b.flows[0].y = pad
+            b.inner_w = b.flows[0].laid.w + pad * 2.0 + b.clear
+            b.inner_h = b.flows[0].laid.h + pad * 2.0
+            b.h = b.inner_h + (if b.inner_w > room + 0.5 { RAIL - 4.0 } else { 0.0 })
+            if paper.most > 0.0 && b.h > paper.most { b.h = paper.most }
+            hold(mut b)
+        }
+        .Table => went = table(mut b, room, em, l, paper, links, sizes, same)
+        .Rule => { b.h = 2.0; b.inner_w = room }
+        .Picture => {
+            b.size = sizes.get(b.name) ?? ui.Size { w: 0.0, h: 0.0 }
+            over_picture(mut b, room, l, paper)
+            went = flow(mut b.flows[0], room, l, How { line }, false)
+            let lead = if b.flows[0].rich.text == "" { 0.0 } else { b.flows[0].laid.h }
+            b.inner_w = b.flows[0].laid.w
+            b.h = lead
+            if b.size.w > 0.0 {
+                let s = if paper.wide_pictures { let w = std.num.min<f32>(b.size.w, room); ui.Size { w, h: std.f32.round(w * b.size.h / b.size.w) } } else { picture_size(b.size, room, em) }
+                b.shown = s
+                b.h = lead + (if lead > 0.0 { 4.0 } else { 0.0 }) + s.h
+                b.inner_w = std.num.max<f32>(b.inner_w, s.w)
+            }
+        }
+    }
+    went
+}
+
+/// The words of a picture's block: where it's from, a link on one line over it; or, where it can't be shown, what it's of.
+/// An ask's has only the picture.
+fn over_picture(mut b: Block, room: f32, l: look.Look, paper: Paper) {
+    let plain = Style { size: paper.size, face: look.SANS_ITALIC, ..b.flows[0].rich.runs[0].style }
+    plain.under = false
+    plain.link = 0
+    if b.quiet == .None { b.quiet = .Some(plain.color) }
+    plain.color = b.quiet ?? plain.color
+    if b.size.w < 0.0 || paper.wide_pictures && b.size.w == 0.0 { b.flows[0].rich = Rich.plain(b.alt.clone(), plain); return }
+    if paper.wide_pictures { b.flows[0].rich = Rich.plain("", plain); return }
+    let said = cut_middle(b.name, room, l, paper.size)
+    b.flows[0].rich = Rich.plain(move said, Style { face: look.SANS, color: b.accent, under: true, link: b.link, ..plain })
+}
+
+/// `s` with its middle out where it's wider than `room`: its start and its end are what tell it.
+pub fn cut_middle(s: str, room: f32, l: look.Look, size: f32, face: u8 = look.SANS) -> str {
+    if l.wide(s, size, face) <= room { return s.clone() }
+    let (lo, hi): (u64, u64) = (0, s.len / 2)
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if l.wide(halves(s, mid), size, face) <= room { lo = mid } else { hi = mid - 1 }
+    }
+    halves(s, lo)
+}
+
+fn halves(s: str, n: u64) -> str {
+    let a = std.text.floor_char_boundary(s, n)
+    let b = s.len - n
+    while b < s.len && (s.byte(b) & 0xc0) == 0x80 { b += 1 }
+    "${s[0..a]}\u{2026}${s[b..s.len]}"
+}
+
+/// At most 480 on its longest side and never wider than there's room, at its own size when that's less.
+pub fn picture_size(own: ui.Size, room: f32, em: f32) -> ui.Size {
+    let most = 480.0 * em * EM / look.BODY
+    let by = std.num.min<f32>(std.num.min<f32>(most / std.num.max<f32>(own.w, own.h), room / own.w), 1.0)
+    ui.Size { w: std.f32.round(own.w * by), h: std.f32.round(own.h * by) }
+}
+
+/// What's scrolled in a block stays inside it.
+fn hold(mut b: Block) {
+    b.over_x = std.num.clamp<f32>(b.over_x, 0.0, std.num.max<f32>(b.inner_w - b.w, 0.0))
+    b.over_y = std.num.clamp<f32>(b.over_y, 0.0, std.num.max<f32>(b.inner_h - (b.h - (if b.inner_w > b.w + 0.5 { RAIL - 4.0 } else { 0.0 })), 0.0))
+}
+
+fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len { if (s.byte(i) & 192) != 128 { n += 1 } }
+    n
+}
+
+/// A table whose rows but the last are as they were has only those looked at that are new, or whose column has another width.
+fn table(mut b: Block, room: f32, em: f32, l: look.Look, paper: Paper, links: Vec<Link>, sizes: Map<str, ui.Size>, same: bool) -> u64 {
+    let went: u64 = 0
+    let cols = b.cols.len()
+    if cols == 0 || b.flows.len() < cols { b.h = 0.0; return 0 }
+    let whole = b.turned != paper.whole
+    let (pad_x, pad_y) = (6.0 * em, 3.0 * em)
+    let how = How { line: paper.size * LEAD }
+    let same = same && b.known.whole == whole && b.known.least.len() == cols
+    if !same { b.known = Known { whole, least: Vec.filled<f32>(cols, 0.0), want: Vec.filled<f32>(cols, 0.0), grow: Vec.filled<f32>(cols, LEAST.to_f32()) } }
+    let least = b.known.least.clone()
+    let want = b.known.want.clone()
+    let grow = b.known.grow.clone()
+    let new = b.known.cells
+    // (the last row may yet be another)
+    let settled = b.flows.len() - cols
+    for i in new..b.flows.len() {
+        if i == settled { b.known.cells = i; b.known.least = least.clone(); b.known.want = want.clone(); b.known.grow = grow.clone() }
+        let c = i % cols
+        for k in 0..b.flows[i].rich.runs.len() {
+            let st = b.flows[i].rich.runs[k].style
+            if st.atom == 0.0 || !links[st.link.to_u64() - 1].picture { continue }
+            let own = sizes.get(links[st.link.to_u64() - 1].url) ?? ui.Size { w: 0.0, h: 0.0 }
+            if own.w <= 0.0 { continue }
+            let by = std.num.min<f32>(if paper.wide_pictures { std.num.max<f32>(room / cols.to_f32() - pad_x * 2.0, 24.0) / own.w } else { THUMB / std.num.max<f32>(own.w, own.h) }, 1.0)
+            b.flows[i].rich.runs[k].style.atom = own.w * by
+            b.flows[i].rich.runs[k].style.tall = own.h * by
+        }
+        if whole {
+            went += flow(mut b.flows[i], 1000000.0, l, How { whole: true, ..how }, same)
+            want[c] = std.num.max<f32>(want[c], b.flows[i].laid.w + pad_x * 2.0 + 1.0)
+            least[c] = want[c]
+            continue
+        }
+        let (all, word) = spread(b.flows[i].rich, l)
+        went += b.flows[i].rich.text.len
+        let n = std.num.max<f32>(letters(b.flows[i].rich.text).to_f32(), all / (CHAR * em))
+        grow[c] = std.num.max<f32>(grow[c], std.num.min<f32>(n, (MOST * 3).to_f32()))
+        want[c] = std.num.max<f32>(want[c], std.num.min<f32>(n, MOST.to_f32()) * CHAR * em + pad_x * 2.0)
+        // Its longest word whole, when that isn't a path as long as a line.
+        let few = std.num.min<f32>(n, SQUEEZED.to_f32()) * CHAR * em
+        least[c] = std.num.max<f32>(least[c], std.num.max<f32>(few, std.num.min<f32>(word + 1.0, SQUEEZED.to_f32() * CHAR * em)) + pad_x * 2.0)
+    }
+    let (sum, low, weight): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for c in 0..cols {
+        least[c] = std.num.max<f32>(least[c], LEAST.to_f32() * CHAR * em + pad_x * 2.0)
+        want[c] = std.num.max<f32>(want[c], least[c])
+        sum += want[c]; low += least[c]; weight += grow[c]
+    }
+    let inside = room - 2.0
+    let turned: Vec<bool> = Vec.filled<bool>(cols, !same)
+    let moved = !same || b.rows.len() == 0
+    for c in 0..cols {
+        let w = if low >= inside { least[c] }
+            else if sum <= inside { want[c] + (inside - sum) * grow[c] / weight }
+            else { least[c] + (want[c] - least[c]) * (inside - low) / std.num.max<f32>(sum - low, 0.01) }
+        if w != b.cols[c] { turned[c] = true; moved = true }
+        b.cols[c] = w
+    }
+    let i = if moved { 0 } else { new }
+    let y: f32 = if i == 0 { 1.0 } else { b.rows[i / cols] }
+    b.rows.truncate(i / cols)
+    while i < b.flows.len() {
+        let tall: f32 = 0.0
+        let x: f32 = 1.0
+        for c in 0..cols {
+            if i + c >= b.flows.len() { break }
+            let align = b.flows[i + c].align
+            let within = b.cols[c] - pad_x * 2.0
+            if turned[c] || i >= new {
+                let by = How { align, whole, ..how }
+                // One line that has room stays as it is.
+                if same && b.flows[i + c].fits(within) { if align != .Left && b.flows[i + c].rich.text.len > 0 { aside(mut b.flows[i + c].laid, within, by) } }
+                else if !whole || align != .Left { went += flow(mut b.flows[i + c], within, l, by, same && !turned[c] && align == .Left) }
+            }
+            b.flows[i + c].x = x + pad_x
+            b.flows[i + c].y = y + pad_y
+            tall = std.num.max<f32>(tall, b.flows[i + c].laid.h)
+            x += b.cols[c]
+        }
+        b.rows.push(y)
+        y += tall + pad_y * 2.0 + 1.0
+        i += cols
+    }
+    b.rows.push(y)
+    b.inner_w = std.num.max<f32>(low, inside) + 2.0
+    b.inner_h = y
+    b.h = y + (if b.inner_w > room + 0.5 { RAIL } else { 0.0 })
+    b.over_x = std.num.clamp<f32>(b.over_x, 0.0, std.num.max<f32>(b.inner_w - room, 0.0))
+    went
+}
+
+/// Laid already, on one line no wider than this.
+fn Flow.fits(f: Flow, width: f32) -> bool { f.laid.lines.len() == 1 && f.laid.of == f.rich.text.len && f.laid.lines[0].to.to_u64() == f.rich.text.len && f.laid.w <= width }
+
+/// How wide a text is on one line, and its widest word.
+fn spread(r: Rich, l: look.Look) -> (f32, f32) {
+    let (all, word, most): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let text: [u8] = r.text
+    let from: u64 = 0
+    for u in r.runs {
+        if u.style.atom > 0.0 { all += u.style.atom * l.text; word += u.style.atom * l.text; from = u.to; continue }
+        let pen = l.ruler.pen(u.style.size * l.text, u.style.face)
+        let before: u32 = 0
+        while from < u.to {
+            let g = l.ruler.next(pen, text, from, before)
+            all += g.w
+            if g.cp == 32 || g.cp == 10 { most = std.num.max<f32>(most, word); word = 0.0 } else if look.wide(g.cp) { most = std.num.max<f32>(most, std.num.max<f32>(word, g.w)); word = 0.0 } else { word += g.w }
+            before = g.cp
+            from = g.to
+        }
+    }
+    (all, std.num.max<f32>(most, word))
+}
+
+fn Rich.style_size(r: Rich, other: f32) -> f32 { if r.runs.len() > 0 { let s: f32 = 0.0; for u in r.runs { s = std.num.max<f32>(s, u.style.size) }; s } else { other } }
+
+/// A picture's own size is known: its place takes the room.
+pub fn Prose.sized(mut p: Prose, url: str, size: ui.Size, l: look.Look, paper: Paper) {
+    if (p.sizes.get(url) ?? ui.Size { w: 0.0, h: 0.0 }) == size { return }
+    p.sizes.insert(url.clone(), size)
+    // (a table with it in a cell is laid from the start)
+    for b in mut p.blocks { if b.sort is .Table { b.w = -1.0 } }
+    if p.read_for.made { place(mut p, 0, l, paper) }
+}
+
+/// Keeps room free under some blocks, by their places, and under no others: there the caller draws what goes with them.
+pub fn Prose.rooms(mut p: Prose, rooms: Vec<(u64, f32)>, l: look.Look, paper: Paper) {
+    let first = p.blocks.len()
+    let k: u64 = 0
+    for i in 0..p.blocks.len() {
+        while k < rooms.len() && rooms[k].0 < i { k += 1 }
+        let want = if k < rooms.len() && rooms[k].0 == i { rooms[k].1 } else { 0.0 }
+        if p.blocks[i].room != want { p.blocks[i].room = want; first = std.num.min<u64>(first, i) }
+    }
+    if first < p.blocks.len() { place(mut p, first, l, paper) }
+}
+
+/// The last block of the list or the quote the `i`th starts; itself where it's in neither.
+pub fn Prose.whole_from(p: Prose, i: u64) -> u64 {
+    let k = i
+    while k + 1 < p.blocks.len() && (p.blocks[k].deep > 0 && p.blocks[k + 1].deep > 0 || p.blocks[k].bars.len() > 0 && p.blocks[k + 1].bars.len() > 0) { k += 1 }
+    k
+}
+
+/// Where a block's links go, in their order, a picture's own address not among them.
+pub fn Prose.links_in(p: Prose, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if i >= p.blocks.len() || p.blocks[i].sort is .Code | .Rule | .Picture { return out }
+    for f in p.blocks[i].flows {
+        let last: u64 = 0
+        for u in f.rich.runs {
+            let n = u.style.link.to_u64()
+            if n == 0 || n == last || n > p.links.len() { continue }
+            last = n
+            if !p.links[n - 1].picture { out.push(p.links[n - 1].url.clone()) }
+        }
+    }
+    out
+}
+
+/// It can't be shown: its words are, instead.
+pub fn Prose.broken(mut p: Prose, url: str, l: look.Look, paper: Paper) { p.sized(url, ui.Size { w: -1.0, h: -1.0 }, l, paper) }
+
+/// Turns one table's wrapping round.
+pub fn Prose.turn(mut p: Prose, block: u64, l: look.Look, paper: Paper) {
+    if block >= p.blocks.len() { return }
+    p.blocks[block].turned = !p.blocks[block].turned
+    place(mut p, block, l, paper)
+}
+
+/// Scrolls inside a block; what's left over isn't taken by anything. False when it has nowhere to go.
+pub fn Prose.slide(mut p: Prose, block: u64, dx: f32, dy: f32) -> bool {
+    if block >= p.blocks.len() { return false }
+    let (x, y) = (p.blocks[block].over_x, p.blocks[block].over_y)
+    p.blocks[block].over_x = x + dx
+    p.blocks[block].over_y = y + dy
+    if p.blocks[block].sort is .Table { p.blocks[block].over_y = 0.0; p.blocks[block].over_x = std.num.clamp<f32>(x + dx, 0.0, std.num.max<f32>(p.blocks[block].inner_w - p.blocks[block].w, 0.0)) } else { hold(mut p.blocks[block]) }
+    p.blocks[block].over_x != x || p.blocks[block].over_y != y
+}

@@ -1,0 +1,122 @@
+/// The host's item in the Mac's menu bar: a few words of what it's doing, its sessions at a turn, asking or between turns (one picked is
+/// opened in Baude), and Quit; while it's stopping, how many processes are left. The item is a program of its own (native/menubar.c),
+/// given a line each time that changes, and it answers `open ID` and `quit`.
+namespace daemon.core
+
+/// At most this many sessions, each name cut at this many characters.
+const LISTED: u64 = 12
+const NAME: u64 = 48
+
+@derive(Copy)
+pub enum Doing { Asking, Working, Between, Stopped }
+
+/// A chat as the item counts it.
+pub struct Glance { pub id: str = "", pub name: str = "", pub doing: Doing = .Stopped, pub said: f64 = 0.0 }
+
+pub struct Row { pub id: str, pub text: str }
+
+/// What the item says.
+pub struct Says {
+    pub title: str = ""
+    pub line: str = ""
+    pub rows: Vec<Row> = []
+    pub running: bool = false
+    pub stopping: bool = false
+}
+
+fn ranked(d: Doing) -> u64 { match d { .Asking => 0, .Working => 1, _ => 2 } }
+
+/// Asking first, then working, then the last spoken to.
+pub fn says(move all: Vec<Glance>) -> Says {
+    let count = all.len()
+    let up: Vec<Glance> = []
+    for g in move all { if !(g.doing is .Stopped) { up.push(move g) } }
+    let n = up.len()
+    let (asking, working): (u64, u64) = (0, 0)
+    for g in up { match g.doing { .Asking => { asking += 1 }, .Working => { working += 1 }, _ => {} } }
+    let title = if asking > 0 { words.host_menu.title_asking("$asking") } else if working > 0 { words.host_menu.title_working("$working") } else { "Baude" }
+    let line = if n == 0 { words.host_menu.sessions_none_running(count) } else { words.host_menu.sessions_running(count, "$n") }
+    up.sort_by(|a, b| if ranked(a.doing) != ranked(b.doing) { ranked(a.doing).cmp(ranked(b.doing)) } else if a.said > b.said { .Less } else if a.said < b.said { .Greater } else { a.id.cmp(b.id) })
+    let rows: Vec<Row> = []
+    for g in up {
+        if rows.len() == LISTED { break }
+        let doing = match g.doing { .Asking => words.host_menu.asking(), .Working => words.host_menu.working(), _ => words.host_menu.waiting_for_you() }
+        rows.push(Row { id: g.id.clone(), text: "${first(if g.name == "" { words.common.untitled() } else { g.name.clone() }, NAME)} — $doing" })
+    }
+    Says { title, line, rows, running: n > 0 }
+}
+
+/// While it stops: `left` of `total` processes. Of none at all, only that it's stopping.
+pub fn says_stopping(restart: bool, left: u64, total: u64) -> Says {
+    let host = words.host_menu.daemon()
+    let line = if left > 0 { if restart { words.host_status.restarting_left(total, host, "$left") } else { words.host_status.stopping_left(total, host, "$left") } }
+        else if total > 0 { if restart { words.host_status.restarting_all_stopped(host) } else { words.host_status.stopping_all_stopped(host) } }
+        else if restart { words.host_status.restarting(host) } else { words.host_status.stopping(host) }
+    Says { title: if restart { words.host_menu.title_restarting() } else { words.host_menu.title_stopping() }, line, running: true, stopping: true }
+}
+
+/// A text's first characters, with nothing in it that ends a line or a field.
+fn first(s: str, most: u64) -> str {
+    let o = ""
+    let n: u64 = 0
+    for c in s.chars() {
+        if n == most { break }
+        if c < ' ' { o.push(" ") } else { o.push_char(c) }
+        n += 1
+    }
+    o
+}
+
+/// As the item's program takes it.
+pub fn Says.line_of(s: Says) -> str {
+    let f: Vec<str> = [s.title.clone(), s.line.clone(), words.host_menu.quit(), if s.stopping { "1" } else { "0" }, if s.running { "1" } else { "0" }]
+    for r in s.rows { f.push(r.id.clone()); f.push(r.text.clone()) }
+    "${std.text.join(f, "\u{1f}")}\n"
+}
+
+/// Whether there's a menu bar for this host to be in: only this user's own host, never one on another folder (a test's, a trial's), at the
+/// machine's screen and not over ssh. BAUDE_MENU_BAR=0 keeps it out, and BAUDE_MENU_PICTURE has it drawn to a file instead, whatever else is so.
+fn menu_start(mut h: daemon.Host) needs { daemon.Starting } {
+    let to = h.env("BAUDE_MENU_PICTURE")
+    if to == "" && !menu_shows(h) { return }
+    let argv: Vec<str> = [h.exe.clone(), "menu-bar"]
+    if to != "" { argv.push(to) }
+    h.core.menu = h.child(.Core, "menu", daemon.Command { argv, input: true })
+    menu_look(mut h)
+}
+
+fn menu_shows(h: daemon.Host) -> bool needs { daemon.Starting } {
+    if !std.os.macos() || h.options.no_menu_bar || h.env("BAUDE_MENU_BAR") == "0" || h.env("SSH_CONNECTION") != "" { return false }
+    let own = daemon.own_home()
+    own != "" && h.dir == daemon.real(daemon.join(own, ".local/share/baude/server")) && daemon.at_screen()
+}
+
+/// What it says now, told if it isn't what it last was.
+pub fn menu_look(mut h: daemon.Host) {
+    if h.core.menu == 0 { return }
+    let line = (if h.stopped { says_stopping(h.restart, h.left, h.total) } else { says(daemon.chats.glances(h)) }).line_of()
+    if line == h.core.menu_said { return }
+    h.write(h.core.menu, std.bytes.of_str(line).view_of())
+    h.core.menu_said = move line
+}
+
+fn menu_told(mut h: daemon.Host, move ev: daemon.Ev) needs { daemon.Here } {
+    match move ev {
+        .Line(said) => {
+            if said == "quit" { h.halt(false) }
+            else if said.starts_with("open ") { show(mut h, said[5..said.len]) }
+        }
+        .Failed(why) => { h.core.menu = 0; std.sys.Stdio.eprintln("baude-headless: no menu bar item: $why") }
+        .Closed | .Exit { .. } => { h.core.menu = 0 }
+        _ => {}
+    }
+}
+
+/// A chat picked: Baude here brought to the front with it (the one connected last), else one started on it.
+fn show(mut h: daemon.Host, chat: str) {
+    if !daemon.is_id(chat) { return }
+    let to: u64 = 0
+    for c in h.conns { if c.shows_chats && c.origin is .None && (c.client == "baude-blood" || c.client == "baude") { to = c.id } }
+    if to != 0 { h.send_line(to, "{\"op\":\"show_chat\",\"session\":${wire.quoted(chat)}}"); return }
+    let _ = h.run(.Core, "app", daemon.command(["open", "-b", "dev.baude.Blood", "--args", "--session", chat.clone()]), 20_000, [])
+}

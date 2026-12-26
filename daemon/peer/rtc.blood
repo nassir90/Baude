@@ -1,0 +1,161 @@
+/// A call's WebRTC peer, a process of its own beside the host (`baude-daemon voice-peer`): ICE over this machine's own addresses, DTLS by
+/// the system's libssl, sound by libsrtp (packets of Opus as they are), one data channel. What its host and it say to each other are lines, a `Word` each.
+namespace daemon.peer
+
+/// native/peer.c.
+pub shareable extern service Rtc {
+    fn why(mut into: [u8]) -> i32 = "host_peer_why"
+    fn open(mut print: [u8]) -> i32 = "host_peer_open"
+    fn begin(first: u32, digest: [u8], proof: [u8]) -> i32 = "host_peer_begin"
+    /// The handshake: 0 on its way, 1 up, 2 over, below 0 failed.
+    fn state() -> i32 = "host_peer_state"
+    fn step(from: [u8]) -> i32 = "host_peer_step"
+    fn open_data(from: [u8], mut into: [u8]) -> i32 = "host_peer_open_data"
+    fn send_data(from: [u8]) -> i32 = "host_peer_send_data"
+    /// A packet of sound sealed or opened where it is: its length then, below 0 if it can't be.
+    fn seal(mut packet: [u8], len: u32) -> i32 = "host_peer_seal"
+    fn unseal(mut packet: [u8]) -> i32 = "host_peer_unseal"
+    fn shut() = "host_peer_shut"
+    fn next(mut into: [u8]) -> i32 = "host_peer_next"
+    fn hmac(key: [u8], of: [u8], mut into: [u8]) -> i32 = "host_peer_hmac"
+    fn bind(ip: [u8], mut port: u32) -> i32 = "host_peer_bind"
+    fn to(sock: u32, ip: [u8], port: u32, from: [u8]) -> i32 = "host_peer_to"
+    fn from(sock: u32, mut into: [u8], mut ip: [u8], mut port: u32) -> i32 = "host_peer_from"
+    fn wait(ms: i32) -> u32 = "host_peer_wait"
+}
+
+/// Where a byte first is.
+fn place(of: [u8], x: u8) -> Option<u64> { for i in 0..of.len { if of[i] == x { return .Some(i) } }; .None }
+fn bytes(text: str) -> Vec<u8> { std.bytes.of_str(text).view_of().to_vec() }
+
+/// What host and peer say to each other.
+@derive(Copy, Eq, Show)
+pub enum What {
+    /// An offer or an answer: the peer's own, and the other end's.
+    Sdp,
+    /// The peer's: how the way there is, an `At`'s name.
+    State,
+    /// A packet of sound, base64.
+    Opus,
+    /// A text on the data channel.
+    Event,
+    /// The peer's last: it's over, and why.
+    Failed,
+    Unknown,
+}
+pub struct Word { pub what: What = .Unknown, pub text: str = "" }
+
+fn What.name(w: What) -> str { match w { .Sdp => "sdp", .State => "state", .Opus => "opus", .Event => "event", .Failed => "failed", .Unknown => "" } }
+
+pub fn Word.write(w: Word) -> str { "{\"what\":\"${w.what.name()}\",\"text\":${daemon.quoted(w.text)}}\n" } // (untyped: Word's own writer and reader)
+pub fn Word.read(line: str) -> Word {
+    let c = daemon.cursor(line)
+    let name = daemon.text_at(c, "what") // (untyped: Word's own writer and reader)
+    let w = Word { text: daemon.text_at(c, "text") } // (untyped: Word's own writer and reader)
+    for x in [What.Sdp, .State, .Opus, .Event, .Failed] { if x.name() == name { w.what = x } }
+    w
+}
+
+/// How the way to the other end is; reached: there's one, and it isn't secure yet.
+@derive(Copy, Eq, Show)
+pub enum At { Connecting, Reached, Connected, Lost }
+pub fn At.name(a: At) -> str { match a { .Connecting => "connecting", .Reached => "reached", .Connected => "connected", .Lost => "lost" } }
+pub fn At.of(name: str) -> At { if name == "connected" { .Connected } else if name == "reached" { .Reached } else if name == "lost" { .Lost } else { .Connecting } }
+
+// ---- SDP
+
+/// An address one end can be reached at.
+pub struct Candidate { pub ip: str, pub port: u32, pub prio: u64 = 0 }
+
+/// One end of a call, as its offer or answer has it.
+pub struct End {
+    pub ufrag: str = ""
+    pub pwd: str = ""
+    /// Its certificate's fingerprint: what it's made with ("sha-256"), and it.
+    pub digest: str = ""
+    pub proof: str = ""
+    /// Its part in DTLS: "actpass", "active" (it begins) or "passive".
+    pub setup: str = ""
+    /// Opus's number in its packets.
+    pub opus: u32 = 111
+    pub ssrc: u32 = 0
+    pub sctp: u32 = 5000
+    /// What it's of, in order: "audio" or "application", its name, and whether it's taken.
+    pub media: Vec<Media> = []
+    pub at: Vec<Candidate> = []
+}
+pub struct Media { pub kind: str, pub mid: str, pub on: bool = true }
+
+pub fn End.write(e: End) -> str {
+    let o = "v=0\r\no=- ${e.ssrc} 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE"
+    for m in e.media { if m.on { o.push(" ${m.mid}") } }
+    o.push("\r\na=msid-semantic: WMS baude\r\n")
+    for m in e.media {
+        let audio = m.kind == "audio"
+        o.push(if audio { "m=audio ${if m.on { "9" } else { "0" }} UDP/TLS/RTP/SAVPF ${e.opus}\r\n" } else { "m=application ${if m.on { "9" } else { "0" }} UDP/DTLS/SCTP webrtc-datachannel\r\n" })
+        o.push("c=IN IP4 0.0.0.0\r\na=ice-ufrag:${e.ufrag}\r\na=ice-pwd:${e.pwd}\r\na=fingerprint:${e.digest} ${e.proof}\r\na=setup:${e.setup}\r\na=mid:${m.mid}\r\n")
+        if audio {
+            o.push("a=sendrecv\r\na=rtcp-mux\r\na=rtpmap:${e.opus} opus/48000/2\r\na=fmtp:${e.opus} minptime=10;useinbandfec=1\r\n")
+            o.push("a=msid:baude audio\r\na=ssrc:${e.ssrc} cname:baude\r\na=ssrc:${e.ssrc} msid:baude audio\r\n")
+        } else { o.push("a=sctp-port:${e.sctp}\r\na=max-message-size:262144\r\n") }
+        let n: u64 = 1
+        for c in e.at { o.push("a=candidate:$n 1 udp ${c.prio} ${c.ip} ${c.port} typ host\r\n"); n += 1 }
+        o.push("a=end-of-candidates\r\n")
+    }
+    o
+}
+
+fn number(text: str) -> u64 { try { std.text.parse_u64(text.trim())? } catch { _ => 0 } }
+
+/// Read leniently: what isn't known is passed over. Only addresses in numbers, over UDP, are any use.
+pub fn End.read(sdp: str) -> End {
+    let e = End {}
+    let maps: Vec<u32> = []
+    for raw in std.text.lines(sdp) {
+        let line = raw.trim()
+        if line.starts_with("m=") {
+            let w = std.text.split_whitespace(line[2..line.len])
+            e.media.push(Media { kind: if w.len() > 0 { w[0].clone() } else { "" }, mid: "", on: w.len() > 1 && w[1] != "0" })
+            continue
+        }
+        let colon = daemon.place_of(line, ":") ?? continue
+        if !line.starts_with("a=") { continue }
+        let key = line[2..colon].clone()
+        let value = line[colon + 1..line.len].trim()
+        let last = e.media.len()
+        match key {
+            "ice-ufrag" => if e.ufrag == "" { e.ufrag = value }
+            "ice-pwd" => if e.pwd == "" { e.pwd = value }
+            "setup" => if e.setup == "" { e.setup = value }
+            "mid" => if last > 0 { e.media[last - 1].mid = value }
+            "sctp-port" => { e.sctp = number(value).to_u32() }
+            "fingerprint" => if e.proof == "" {
+                let w = std.text.split_whitespace(value)
+                if w.len() == 2 { e.digest = w[0].lower(); e.proof = w[1].clone() }
+            }
+            "rtpmap" => {
+                let w = std.text.split_whitespace(value)
+                if w.len() == 2 && w[1].lower().starts_with("opus/48000") { maps.push(number(w[0]).to_u32()) }
+            }
+            "candidate" => {
+                let w = std.text.split_whitespace(value)
+                if w.len() >= 6 && w[1] == "1" && w[2].lower() == "udp" && is_ip(w[4]) {
+                    let c = Candidate { ip: w[4].clone(), port: number(w[5]).to_u32(), prio: number(w[3]) }
+                    // (each kind of thing has them all again)
+                    if !e.at.any(|x| x.ip == c.ip && x.port == c.port) { e.at.push(c) }
+                }
+            }
+            _ => {}
+        }
+    }
+    if maps.len() > 0 { e.opus = maps[0] }
+    e
+}
+
+/// An address in numbers (a name, as a browser's `.local`, is nobody's we can ask for).
+fn is_ip(text: str) -> bool {
+    if text.contains(":") { return true }
+    let dots: u64 = 0
+    for b in std.bytes.of_str(text).view_of() { if b == 46 { dots += 1 } else if b < 48 || b > 57 { return false } }
+    dots == 3
+}

@@ -1,0 +1,194 @@
+/// A box's text drawn: what's in sight of it, flat on one node that has the keys and the pointer.
+namespace kit.edit
+
+/// (a sign that isn't shown has no shade: what's after it starts its own)
+fn shaded(r: kit.text.Rich, p: kit.text.Piece, c: ui.Color) -> bool { let st = r.runs[p.run.to_u64()].style; st.bg == .Some(c) && (st.atom <= 0.0 || st.atom >= 0.1) }
+
+/// The rows of one laid text between 0 and `bottom`, its corner at `x`, `y`. `shades` says whether what's under the letters is
+/// drawn, or the letters.
+fn rows<Msg>(e: kit.Edit, mut v: ui.View<Msg>, l: look.Look, r: kit.text.Rich, d: kit.text.Laid, x: f32, y: f32, bottom: f32, shades: bool) {
+    let i = d.line_at(0.0 - y)
+    let code = shade_of(e.shape, l)
+    // (a page's shades are as tall as their row)
+    let rim: f32 = if e.shape.page { 0.0 } else { 1.0 }
+    while i < d.lines.len() && y + d.lines[i].y < bottom {
+        let n = d.lines[i]
+        let end = if i + 1 < d.lines.len() { d.lines[i + 1].first.to_u64() } else { d.pieces.len() }
+        for k in n.first.to_u64()..end {
+            let p = d.pieces[k]
+            let st = r.runs[p.run.to_u64()].style
+            let base = y + n.y + n.base
+            let size = st.size * l.text
+            if st.atom > 0.0 {
+                if st.atom < 0.1 { continue }
+                if e.shape.masked { if !shades { kit.text.letters_at(mut v, l, "•", x + p.x, base, p.w, st.size, e.shape.face, st.color, false) }; continue }
+                if e.atom_at_sign(r.text, p.from.to_u64()) is .Some(a) {
+                    let c = l.c.accent_color
+                    let h = std.num.min<f32>(std.f32.round(size * 1.4), n.h)
+                    if shades { kit.text.fill(mut v, x + p.x + 1.0, y + n.y + (n.h - h) / 2.0, p.w - 2.0, h, c.with_alpha(0.16), 5.0); continue }
+                    let at = x + p.x + 1.0 + 5.0 * l.text
+                    if e.atoms[a].icon.len > 0 { kit.text.letters_at(mut v, l, e.atoms[a].icon, at, y + n.y + n.h / 2.0 + l.ruler.drop(size, look.ICONS), size, st.size, look.ICONS, c, false); at += size + 3.0 * l.text }
+                    kit.text.letters_at(mut v, l, e.atoms[a].label, at, base, p.w, st.size, look.SANS_SEMIBOLD, c, false)
+                }
+                continue
+            }
+            if shades {
+                if st.bg is .Some(c) {
+                    // One shade for all that's side by side in it: code and its signs.
+                    let first = k == n.first.to_u64() || !shaded(r, d.pieces[k - 1], c)
+                    if first {
+                        let to = k
+                        while to + 1 < end && shaded(r, d.pieces[to + 1], c) { to += 1 }
+                        kit.text.fill(mut v, x + p.x, y + n.y + rim, d.pieces[to].x + d.pieces[to].w - p.x, n.h - rim * 2.0, c, if c == code && !e.shape.page { 3.0 } else { 0.0 })
+                    }
+                }
+                let w = std.num.min<f32>(p.x + p.w, n.x + n.w) - p.x
+                if st.under { kit.text.fill(mut v, x + p.x, std.f32.round((base + size * 0.17) * 2.0) / 2.0, w, 1.0, st.color) }
+                if st.strike { kit.text.fill(mut v, x + p.x, std.f32.round((base - size * 0.27) * 2.0) / 2.0, w, 1.0, st.color) }
+            } else { kit.text.letters_at(mut v, l, r.text[p.from.to_u64()..p.to.to_u64()], x + p.x, base, p.w, st.size, st.face, st.color, p.rough) }
+        }
+        i += 1
+    }
+}
+
+/// What's behind the letters of all in sight: code's shade, a quote's bar.
+fn grounds<Msg>(e: kit.Edit, mut v: ui.View<Msg>, l: look.Look, x: f32, y: f32, bottom: f32, right: f32, ground: ui.Color, ink: ui.Color) {
+    let d = e.laid
+    let i = d.para_at(0.0 - y)
+    while i < d.paras.len() && y + d.paras[i].y < bottom {
+        let kind = d.paras[i].look
+        if d.paras[i].hidden { i += 1; continue }
+        let top = y + d.paras[i].y
+        if d.paras[i].ruled { kit.text.fill(mut v, x, std.f32.round(top + d.paras[i].above + d.paras[i].laid.h / 2.0) - 1.0, right - x, 2.0, over(ground, l.c.borders)) }
+        if kind is .Quote {
+            // (one bar past the lines it goes on over)
+            let goes_on = i + 1 < d.paras.len() && d.paras[i + 1].look is .Quote && d.paras[i].gap == 0.0 && !d.paras[i + 1].hidden
+            kit.text.fill(mut v, x, top + d.paras[i].above, look.MARKDOWN_QUOTE_RULE, d.paras[i].laid.h + if goes_on { d.paras[i].below + d.paras[i + 1].above } else { 0.0 }, over(ground, ink, look.MARKDOWN_QUOTE_RULE_OPACITY))
+        }
+        if !(kind is .Code | .Fence) { i += 1; continue }
+        // One shade for the whole block, its corners round where it starts and ends.
+        let first = i == 0 || !(d.paras[i - 1].look is .Code | .Fence)
+        let to = i
+        while to + 1 < d.paras.len() && d.paras[to + 1].look is .Code | .Fence && y + d.paras[to + 1].y < bottom { to += 1 }
+        let last = to + 1 >= d.paras.len() || !(d.paras[to + 1].look is .Code | .Fence)
+        let round = if e.shape.page { 0.0 } else { look.RADIUS_CODE }
+        let a = if first { top } else { top - round }
+        let z = y + d.paras[to].y + d.paras[to].above + d.paras[to].laid.h + if last { 0.0 } else { round }
+        kit.text.fill(mut v, x, a, right - x, z - a, shade_of(e.shape, l), round)
+        i = to + 1
+    }
+}
+
+namespace kit
+
+/// The atom whose sign is at `at` of `text`, which is a part of the box's.
+fn Edit.atom_at_sign(e: Edit, text: str, at: u64) -> Option<u64> {
+    if at + 4 > text.len || text.byte(at) < 0xf3 { return .None }
+    let (c, _) = ui.utf8_scalar(text, at, text.len)
+    if c >= ATOM && (c - ATOM).to_u64() < e.atoms.len() { .Some((c - ATOM).to_u64()) } else { .None }
+}
+
+/// Draws the box's text, `hint` where there's none, and hands its events back as `send`'s message: give each to `Edit.apply`.
+/// `Edit.shape.width` wide and `Edit.height` tall; what's round it is the caller's, and so is calling `Edit.fit` after a change
+/// that wasn't `apply`'s. The node is `key` in the container that's open: `v.scope_id().child(key)` is what `cmds.focus` takes.
+pub fn Edit.draw<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, key: str, hint: str, send: |move ui.InputEvent| -> Msg) {
+    let sh = e.shape
+    let ground = sh.ground ?? l.c.view_bg_color
+    let ink = kit.edit.over(ground, sh.color ?? l.c.view_fg_color)
+    let foot = e.laid.height - e.laid.shown - sh.pad_y * 2.0
+    let tall = if foot > 0.5 { sh.pad_y + e.laid.shown } else { e.laid.height }
+    // (rows that go along sideways are cut at the text's edge, others only at the box's)
+    let cut = if e.laid.gutter > 0.0 || !e.rules.lines || sh.code { std.num.max<f32>(sh.pad_x + e.laid.gutter - 2.0, 0.0) } else { 0.0 }
+    let wide = sh.width - cut - if cut > 0.0 { sh.pad_x - 2.0 } else { 0.0 }
+    let whole = v.style(ui.Style { caret_ink: kit.shape(e.pointer) })
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { style: whole, w: .Fixed { pt: sh.width }, h: .Fixed { pt: e.laid.height } }) { mut v =>
+        if e.laid.gutter > 0.0 {
+            v.stack("numbers", ui.Box { style: clip, w: .Fixed { pt: cut }, h: .Fixed { pt: tall } }) { mut v => e.numbers(mut v, l, ground, ink, tall) }
+        }
+        v.stack("at", ui.Box { w: .Fixed { pt: cut + wide }, h: .Fixed { pt: tall }, pad: ui.Insets { left: cut, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.stack("text", ui.Box { style: clip, w: .Fixed { pt: wide }, h: .Fixed { pt: tall } }) { mut v => e.text_out(mut v, l, ground, ink, hint, cut, tall) }
+            // (the caret's the last thing painted in it)
+            if e.clock.beats && e.careted() && v.decl.paints.len() > 0 { v.describe(0, "${NOTE}c${v.decl.paints.len() - 1}|${e.clock.typed}") }
+        }
+        if e.focused && !e.rules.read_only {
+            v.stack("typing", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 } }) { mut v => }
+            v.describe(0, e.note(l))
+        }
+    }
+    // A text field to a screen reader: its name its own or the hint, its value the text and nothing else.
+    let at = v.decl.bytes.len().to_u32()
+    let dots = ""
+    if sh.masked { for _c in e.text.chars() { dots.push("\u{2022}") } }
+    if sh.masked { v.describe(0, dots) } else { v.describe(if e.rules.read_only { ui.READ_ONLY } else { 0u8 }, e.text) }
+    labelled(mut v, v.scope_id().child(key), at, if e.name != "" { e.name } else { hint })
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> { if e.wants(ev) || e.points(l, ev) is .Some(_) { .Send(send(move ev)) } else { .Pass } })
+}
+
+fn Edit.numbers<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, ground: ui.Color, ink: ui.Color, tall: f32) {
+    let y = e.corner().1
+    let size = e.shape.size * l.code
+    let i = e.laid.para_at(0.0 - y)
+    let here = e.laid.para_of(e.caret)
+    while i < e.laid.paras.len() && y + e.laid.paras[i].y < tall {
+        let said = "${i + 1}"
+        let w = l.wide(said, size, look.MONO)
+        let n = e.laid.paras[i].laid.lines[0]
+        kit.text.letters_at(mut v, l, said, e.shape.pad_x + e.laid.gutter - 14.0 - w, y + e.laid.paras[i].y + e.laid.paras[i].above + n.base, w, size, look.MONO, kit.edit.over(ground, ink, if i == here && e.focused { 0.8 } else { 0.4 }), false)
+        i += 1
+    }
+}
+
+fn Edit.text_out<Msg>(e: Edit, mut v: ui.View<Msg>, l: look.Look, ground: ui.Color, ink: ui.Color, hint: str, cut: f32, tall: f32) {
+    let (cx, y) = e.corner()
+    let x = cx - cut
+    let d = e.laid
+    let right = x + e.inner()
+    let top = 0.0 - y
+    kit.edit.grounds(e, mut v, l, x, y, tall, right, ground, ink)
+    let first = d.para_at(top)
+    let i = first
+    while i < d.paras.len() && y + d.paras[i].y < tall {
+        if d.paras[i].hidden { i += 1; continue }
+        if !(d.paras[i].look is .Quote) { kit.edit.rows(e, mut v, l, d.paras[i].mark, d.paras[i].marked, x + d.paras[i].mx, y + d.paras[i].y + d.paras[i].above, tall, true) }
+        kit.edit.rows(e, mut v, l, d.paras[i].rich, d.paras[i].laid, x + d.paras[i].dx, y + d.paras[i].y + d.paras[i].above, tall, true)
+        i += 1
+    }
+    for n in 0..e.found.len() {
+        let color = l.c.find_match.with_alpha(if n == e.found_at { 0.7 } else { 0.3 })
+        for r in d.boxes(l, e.found[n].from, e.found[n].to, top, top + tall) { kit.text.fill(mut v, x + r.x, y + r.y, r.w, r.h, color, 2.0) }
+    }
+    let s = e.selection()
+    if s.from != s.to && e.composing is .None {
+        let color = if e.focused { l.c.accent_bg_color.with_alpha(0.35) } else { ink.with_alpha(0.14) }
+        for r in d.boxes(l, s.from, s.to, top, top + tall) { kit.text.fill(mut v, x + r.x, y + r.y, r.w, r.h, color) }
+    }
+    i = first
+    while i < d.paras.len() && y + d.paras[i].y < tall {
+        let at = y + d.paras[i].y + d.paras[i].above
+        if d.paras[i].ruled || d.paras[i].hidden { i += 1; continue }
+        if !(d.paras[i].look is .Quote) { kit.edit.rows(e, mut v, l, d.paras[i].mark, d.paras[i].marked, x + d.paras[i].mx, at, tall, false) }
+        kit.edit.rows(e, mut v, l, d.paras[i].rich, d.paras[i].laid, x + d.paras[i].dx, at, tall, false)
+        i += 1
+    }
+    for m in e.slips {
+        for r in d.boxes(l, m.from, m.to, top, top + tall) {
+            // (dots, as a Mac's)
+            let k: f32 = 0.0
+            while k + 2.0 <= r.w { kit.text.fill(mut v, x + r.x + k, y + r.y + r.h - 3.5, 2.0, 2.0, if m.grammar { l.c.accent_blue } else { l.c.accent_red }, 1.0); k += 4.0 }
+        }
+    }
+    if e.underlined() is .Some(c) { for r in d.boxes(l, c.from, c.to, top, top + tall) { kit.text.fill(mut v, x + r.x, y + r.y + r.h - 3.0, r.w, 1.0, ink) } }
+    if e.text.len == 0 && d.paras.len() > 0 {
+        // (it ends where the corner's button begins, as words would)
+        let room = right - x - if tall <= e.shape.corner_h + e.shape.pad_y + 1.0 { e.shape.corner_w } else { 0.0 }
+        kit.text.letters_at(mut v, l, kit.cut(l, mut v, hint, e.shape.size, room, e.shape.face), x, y + d.paras[0].above + d.paras[0].laid.lines[0].base, room, e.shape.size, e.shape.face, kit.edit.over(ground, ink, if l.field is .Some(_) { 0.62 } else { l.quiet(0.5) }), false)
+    }
+    if e.careted() && e.lit() {
+        let r = d.rect(l, e.caret, e.before)
+        let h = std.num.min<f32>(std.f32.round(e.shape.size * l.text * 1.3), r.h)
+        // (as tall as its letters: a heading's is taller)
+        if r.h > d.line { h += r.h - d.line }
+        kit.text.fill(mut v, std.f32.round((x + r.x) * 2.0) / 2.0 - 0.5, y + r.y + (r.h - h) / 2.0, 1.5, h, ink, 0.75)
+    }
+}

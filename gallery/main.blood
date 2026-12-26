@@ -1,0 +1,268 @@
+/// Every widget in every state, in a window of its own: a page each, `GALLERY_PAGE` the one it opens on.
+namespace widgets
+
+pub enum Msg {
+    Kit(kit.Ev)
+    Did(str)
+    Pick(str)
+    Flip(str)
+    Page(str)
+    /// Done only once it's been agreed to.
+    Go
+    Level(f32)
+    Tabs(kit.TabEv)
+    Pull(f32, ui.DragKind)
+    Side(f32)
+    Wake
+}
+
+impl kit.Hears for Msg { fn hear(move e: kit.Ev) -> Msg { .Kit(move e) } }
+
+struct Model {
+    look: look.Look
+    kit: kit.State = kit.State {}
+    page: str = ""
+    /// What was last pressed, shown at the foot for the scripts.
+    did: str = "nothing"
+    picked: Vec<str> = []
+    ruled: bool = false
+    on: Vec<str> = []
+    tab: str = "Login"
+    level: f32 = 0.3
+    strip: kit.Strip = kit.Strip {}
+    tabs: Vec<u64> = [1, 2, 3, 4]
+    front: u64 = 1
+    side: f32 = 200.0
+    side_was: f32 = 200.0
+    side_open: bool = true
+    now: u64 = 0
+    clip: str = ""
+}
+
+priv fn menus(s: Model, what: str, mut m: kit.Menu<Msg>) {
+    if what == "main" {
+        m.main = true; m.least = 260.0
+        m.item("Open in Record", .Did("record"))
+        m.item("Copy Transcript for an Issue", .Did("copy"))
+        m.item("Read-only session", .Did("read-only"))
+        m.line()
+        m.item("Maximise", .Did("maximise"))
+        m.add(kit.Item<Msg> { label: "Full-width text", checked: .Some(true), msg: .Some(.Did("full")) })
+        m.add(kit.Item<Msg> { label: "Wrap long lines", checked: .Some(false), msg: .Some(.Did("wrap")) })
+        m.line()
+        m.add(kit.Item<Msg> { label: "Settings", keys: "<Primary>comma", msg: .Some(.Did("settings")) })
+        m.add(kit.Item<Msg> { label: "Send Feedback", keys: "<Primary>period", msg: .Some(.Did("feedback")) })
+        m.add(kit.Item<Msg> { label: "Restart Baude", disabled: true, msg: .Some(.Did("restart")) })
+        m.item("Quit Baude", .Did("quit"))
+        return
+    }
+    if what == "which" { m.off = !s.on.contains("agree"); m.item("The long way", .Did("long")); return }
+    if what == "app" {
+        m.main = true; m.least = 316.0; m.most = 316.0
+        m.item("Open in Record", .Did("record"))
+        m.item("Copy Transcript for an Issue", .Did("copy"))
+        m.item("Read-only session", .Did("read-only"))
+        m.line()
+        m.item("Maximise", .Did("maximise"))
+        m.add(kit.Item<Msg> { label: "Full-width text", checked: .Some(true), msg: .Some(.Did("full")) })
+        m.add(kit.Item<Msg> { label: "Wrap long lines", checked: .Some(false), msg: .Some(.Did("wrap")) })
+        m.line()
+        for name in ["Kubernetes", "Docker", "Databases", "Terminal", "Browser"] {
+            m.sub(kit.Item<Msg> { label: name.clone(), split: true, search: "Search hosts", msg: .Some(.Did(name.clone())) }) { mut m => hosts(s, mut m, "${name} on ") }
+        }
+        m.line()
+        m.head("CLI default")
+        m.own("usage", 18.0, .None)
+        m.line()
+        m.add(kit.Item<Msg> { label: "Settings", keys: "<Primary>comma", msg: .Some(.Did("settings")) })
+        for name in ["Changelog", "Mesh"] { m.item(name.clone(), .Did(name.clone())) }
+        m.add(kit.Item<Msg> { label: "Send Feedback", keys: "<Primary>period", msg: .Some(.Did("feedback")) })
+        for name in ["Ongoing Feedback", "Restart Baude", "Restart Daemon", "Quit Baude"] { m.item(name.clone(), .Did(name.clone())) }
+        return
+    }
+    if what == "models" {
+        m.pick = true; m.least = 290.0; m.most = 290.0; m.search = "Search models"; m.none = "No models found"
+        m.head("Claude")
+        for name in ["Opus 5.6", "Sonnet 5.5", "Haiku 4.5"] { m.add(kit.Item<Msg> { label: name.clone(), words: "Claude ${name}", icon: .Claude, checked: .Some(name == "Opus 5.6"), msg: .Some(.Did(name.clone())) }) }
+        m.head("GPT")
+        for name in ["Codex (default model)", "GPT 5.4", "GPT 5.4 Mini"] { m.add(kit.Item<Msg> { label: name.clone(), icon: .ModelsBaudeModelOpenai, disabled: true, msg: .Some(.Did(name.clone())) }) }
+        return
+    }
+    if what == "hosts" || what == "groups" {
+        m.least = 236.0; m.most = 236.0; m.roomy = true
+        m.search = "Search ${what}"
+        if what == "hosts" { hosts(s, mut m, ""); return }
+        for name in ["A group whose name is much too long to fit", "Attic", "Night shift", "Release 2.4", "Workshop", "No group"] { m.add(kit.Item<Msg> { label: name.clone(), icon: .Folder, msg: .Some(.Did(name.clone())) }) }
+        m.line()
+        m.head("Group by")
+        for name in ["Folder", "Created", "Updated", "New Group..."] { m.add(kit.Item<Msg> { label: name.clone(), plain: true, on: name == "Folder", msg: .Some(.Did(name.clone())) }) }
+        return
+    }
+    m.item("Rename", .Did("rename"))
+    m.sub(kit.Item<Msg> { label: "Move to" }) { mut m =>
+        m.item("Inbox", .Did("to inbox"))
+        m.item("Release", .Did("to release"))
+    }
+    m.item("Archive", .Did("archive"))
+    m.line()
+    m.add(kit.Item<Msg> { label: "Move to Trash", danger: true, msg: .Some(.Did("trash")) })
+}
+
+priv fn hosts(s: Model, mut m: kit.Menu<Msg>, on: str) {
+    for name in ["local", "garden", "attic", "shed", "cellar"] {
+        m.add(kit.Item<Msg> { label: name.clone(), icon: .Computer, on: s.picked.contains(name), faint: name == "shed", tip: if name == "shed" { "Out of reach" } else { "" }, right: "drop", msg: .Some(.Did("${on}${name}")), also: .Some(.Pick(name.clone())) })
+    }
+}
+
+priv fn draw(_id: ui.app.Main, s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let bg = v.style(ui.Style { bg: .Some(l.c.window_bg_color) })
+    v.stack("root", ui.Box { h: .Fill, style: bg }) { mut v => page(s, mut v); kit.tips(l, s.kit, mut v) }
+}
+
+priv fn page(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    v.col("page", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 16.0 }) { mut v =>
+        if s.page == "faces" { faces(s, mut v) } else if s.page == "parts" { parts(s, mut v) } else if s.page == "strips" { strips(s, mut v) } else if s.page == "over" { overs(s, mut v) } else { buttons(s, mut v) }
+        v.space()
+        kit.text(l, mut v, "did", "did ${s.did}", kit.TEXT, l.c.window_fg_color)
+    }
+    if s.page == "over" { over_page(s, mut v) }
+    kit.layer(l, s.kit, mut v, |what: str, mut m: kit.Menu<Msg>| menus(s, what, mut m), |move name: str, mut v: ui.View<Msg>| {
+        if name == "usage" { v.spacer("in", .Fixed(24.0), .Fixed(1.0)); kit.text(l, mut v, "usage", "Usage unavailable for this sign-in", kit.TEXT, kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.55)) }
+    })
+}
+
+priv fn faces(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    for size in [18.0f32, 20.0, 24.0, 32.0, 48.0] {
+        v.row_ix(size.to_u64(), ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+            for i in 0..18 {
+                let names = ["Juniper", "Ada Lovelace", "Bob", "Cy", "Dana Fox", "Eve", "Finn", "Gus Hale", "Hal", "Ivy", "Jo", "Kit", "Lou", "Max", "Willow", "Bracken", "Fern", "Moss"]
+                kit.face(l, s.kit, mut v, names[i], names[i], size)
+            }
+        }
+    }
+}
+
+priv fn buttons(s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    let k = s.kit
+    for small in [false, true] {
+        v.row(if small { "small" } else { "big" }, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            kit.button(l, k, mut v, "plain", kit.Button { label: "Cancel", small }, .Did("cancel"))
+            kit.button(l, k, mut v, "save", kit.Button { label: "Save", kind: .Suggested, small }, .Did("save"))
+            kit.button(l, k, mut v, "delete", kit.Button { label: "Delete", kind: .Destructive, small }, .Did("delete"))
+            kit.button(l, k, mut v, "flat", kit.Button { label: "Flat", kind: .Flat, small }, .Did("flat"))
+            kit.button(l, k, mut v, "pill", kit.Button { label: "Pill", pill: true, small }, .Did("pill"))
+            kit.button(l, k, mut v, "off", kit.Button { label: "Off", disabled: true, small }, .Wake)
+            kit.button(l, k, mut v, "off2", kit.Button { label: "Save", kind: .Suggested, disabled: true, small }, .Wake)
+            kit.button(l, k, mut v, "busy", kit.Button { label: "Saving", kind: .Suggested, busy: true, small }, .Wake)
+            kit.button(l, k, mut v, "both", kit.Button { label: "New session", icon: .DocumentNew, small }, .Did("both"))
+            kit.button(l, k, mut v, "icon", kit.Button { icon: .SidebarShow, kind: .Flat, small, tip: "Sidebar" }, .Did("icon"))
+            kit.button(l, k, mut v, "on", kit.Button { icon: .SidebarShow, kind: .Flat, on: true, small, tip: "Sidebar on" }, .Did("on"))
+            kit.menu_button(l, k, mut v, "drop", kit.Button { label: "Manual", kind: .Flat, caret: true, small }, "drop")
+            kit.split_button(l, k, mut v, "split", kit.Button { label: "Push", kind: .Suggested, small }, "drop2", .Did("push"))
+            kit.menu_button(l, k, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, small, tip: "Menu" }, "main")
+        }
+    }
+    v.row("lists", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+        v.space()
+        kit.menu_button(l, k, mut v, "models", kit.Button { label: "Opus", icon: .Claude, kind: .Flat, caret: true }, "models")
+        kit.menu_button(l, k, mut v, "hosts", kit.Button { label: "All hosts", kind: .Flat, caret: true }, "hosts")
+        kit.menu_button(l, k, mut v, "groups", kit.Button { label: "All groups", kind: .Flat, caret: true }, "groups")
+        kit.menu_button(l, k, mut v, "app", kit.Button { icon: .OpenMenu, kind: .Flat, tip: "Everything" }, "app")
+    }
+    v.row("turning", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        for size in [12.0f32, 16.0, 24.0, 48.0] { kit.spinner(l, k, mut v, "s${size}", size, l.c.window_fg_color) }
+    }
+    let row = v.style(ui.Style { bg: .Some(l.c.window_bg_color), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), radius: 6.0, pad: ui.Insets.xy(8.0, 8.0) })
+    v.text_box("row", "A row with a menu", .Fixed(240.0), .Fixed(32.0), row)
+    kit.opens(k, mut v, "row", .Pointer)
+    // Off till it's agreed to, in a row that does something itself.
+    let ready = s.on.contains("agree")
+    let behind = v.style(ui.Style { bg: .Some(l.c.card_bg_color), radius: 8.0 })
+    v.row("late", ui.Box { h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.all(8.0), style: behind }) { mut v =>
+        kit.check(l, mut v, "agree", "Agree", ready, .Flip("agree"))
+        kit.button(l, k, mut v, "go", kit.Button { label: "Go on", kind: .Suggested, disabled: !ready }, .Go)
+        kit.menu_button(l, k, mut v, "which", kit.Button { label: "Which way", kind: .Flat, caret: true, disabled: !ready }, "which")
+        kit.switch(l, mut v, "late-switch", "Quickly", s.on.contains("quickly"), .Flip("quickly"), !ready)
+    }
+    v.on_click(.Did("behind"))
+}
+
+priv fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Kit(e) => {
+            if e is .Wake { return }
+            let m = kit.Menu<Msg> {}
+            if s.kit.asks(e) is .Some(what) { menus(s, what, mut m) }
+            kit.on(mut s.kit, s.look, move e, move m, mut cmds)
+        }
+        .Did(what) => s.did = what
+        .Go => if s.on.contains("agree") { s.did = "went" }
+        .Pick(what) => { let had = s.picked.contains(what); if had { s.picked.retain(|p: str| p != what) } else { s.picked.push(what) } }
+        .Wake => {}
+        .Flip(what) => { if what == "quickly" && !s.on.contains("agree") { return }; let had = s.on.contains(what); s.did = "${what} ${if had { "off" } else { "on" }}"; if had { s.on.retain(|p: str| p != what) } else { s.on.push(what) } }
+        .Page(what) => s.tab = what
+        .Level(x) => { s.level = x; s.did = "level ${(x * 100.0).to_u64()}" }
+        .Side(w) => { s.side = w; s.side_open = true; s.did = "side reset" }
+        .Pull(by, how) => {
+            if how is .Start { s.side_was = if s.side_open { s.side } else { 0.0 } }
+            if how is .Move { let (w, open) = kit.pulled(s.side_was, by, 120.0, 500.0); if open { s.side = w }; s.side_open = open }
+        }
+        .Tabs(e) => {
+            let ids = s.tabs.clone()
+            match s.strip.on(e, ids.view_of(), STRIP, s.now, 1) {
+                .Pick(id) => { s.front = id; s.did = "tab ${id}" }
+                .Shut(id) => { s.tabs.retain(|x: u64| x != id); if s.front == id { s.front = s.tabs[s.tabs.len() - 1] }; s.did = "shut ${id}" }
+                .Move { id, to } => { s.tabs.retain(|x: u64| x != id); (try { s.tabs.insert(to, id)? } catch { _ => s.tabs.push(id) }); s.did = "moved ${id} to ${to}" }
+                .Nothing => {}
+            }
+        }
+    }
+}
+
+priv fn shell(s: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec.standard(1100.0, 900.0)
+    spec.theme = if s.look.dark { .Dark } else { .Light }
+    sh.window_with(ui.app.MAIN, "Gallery", spec)
+}
+
+priv fn env(name: str, other: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? other }
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let s = Model { look: look.Look.of(env("GALLERY_LOOK", "dark") != "light"), page: env("GALLERY_PAGE", "buttons") }
+        s.look.text = if env("GALLERY_TEXT", "1") == "1.3" { 1.3 } else { 1.0 }
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        r.font(look.ICONS, env("GALLERY_ICONS", "look/icons.ttf"))
+        let fonts = env("GALLERY_FONTS", "")
+        let drive = driver()
+        while r.next(mut s, shell, draw, on) {
+            let again = false
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(slot) {
+                    if !s.ruled {
+                        s.ruled = true
+                        look.mac_faces(mut slot.sh, fonts, "JetBrainsMono[wght].ttf", "JetBrainsMono[wght].ttf", "JetBrainsMono-Italic[wght].ttf")
+                        s.look.ruler.measure(slot.sh)
+                        again = true
+                    }
+                    let t = r.now_ns()
+                    s.now = t
+                    if s.kit.turn(slot.session.scene, s.look, 2.0, t) { again = true }
+                    if s.kit.pictures.upload(mut slot.sh, slot.session.scene, t) { again = true }
+                    if s.kit.hover(mut slot.session.scene, t) { again = true }
+                    let _ = slot.sh.set_cursor(s.kit.pointer(slot.session.scene))
+                    drive.step(mut slot, t)
+                    r.restore_slot(ix, move slot)
+                }
+            }
+            if again { r.invalidate(ui.app.MAIN) }
+        }
+        0
+    }
+}

@@ -1,0 +1,60 @@
+/// What's told outside the windows: a chat that's done or waits, while nobody's looking at it.
+namespace views
+
+/// What's on screen, by its name in schema/ui: what's open over the window in front, else its page, else the app's frame.
+pub fn Model.on_screen(s: Model) -> str {
+    for w in s.windows {
+        if w.id != s.last { continue }
+        for i in 0..w.over.len() {
+            let o = w.over[w.over.len() - 1 - i]
+            let of = screen_entity(o.area, o.what, if o.area is .Settings { s.areas.settings.page } else { "" })
+            if of != "" { return of }
+        }
+        let page = w.page_at(w.now())
+        let of = screen_entity(page.area, page.what, "")
+        if of != "" { return of }
+    }
+    ""
+}
+
+/// Once a loop, by a shell that notifies, after what came in is settled.
+pub fn Model.tell_outside(mut s: Model) {
+    s.app.reports.screen = s.on_screen()
+    let meta = client.Item.of(s.app.meta.host, s.app.meta.chat)
+    let open: Vec<client.Item> = if meta.id != "" { [meta.clone()] } else { [] }
+    let looking: Vec<client.Item> = []
+    for i in 0..s.windows.len() {
+        let seen: Vec<client.Item> = if s.windows[i].asking && meta.id != "" { [meta.clone()] } else { [] }
+        for x in s.sight(i) {
+            let read = if s.record && x.1.area is .Record && x.1.what == "chat" { views.record.chat_id(s, x.1.id) } else { "" }
+            if read != "" { seen.push(client.Item.of(client.HERE, read)); open.push(client.Item.of(client.HERE, read)) }
+            else if x.1.area is .Meta { seen.push(meta.clone()) } else if x.1.area is .Chat && x.1.id != "" { seen.push(client.Item.of(x.1.host, x.1.id)); open.push(client.Item.of(x.1.host, x.1.id)) }
+        }
+        if s.windows[i].looked { for x in seen { looking.push(x.clone()) } }
+    }
+    let n = s.app.out.len()
+    s.app.tell_notices(open, looking, meta.id)
+    for i in n..s.app.out.len() {
+        if !(s.app.out[i].kind is .Notify) { continue }
+        let c = std.json.Cursor.new(std.bytes.of_str(s.app.out[i].data).view_of())
+        let whose = client.node_at(c, "open")
+        if whose is .Some(o) {
+            let picture = s.picture_of(client.text_at(o, "host"), client.text_at(o, "id"))
+            if picture != "" { let was = s.app.out[i].data; s.app.out[i].data = "${was[0..was.len - 1]},\"picture\":\"${picture}\"}" }
+        }
+    }
+}
+
+/// The Bot's picture, base64; "" for a chat that's no Bot's, and one with none here.
+pub fn Model.picture_of(s: Model, host: str, chat: str) -> str {
+    for h in s.app.hosts {
+        if h.key != host { continue }
+        for x in h.sessions {
+            if x.id != chat { continue }
+            let .Some(b) = x.bot else { return "" }
+            let .Some(bytes) = s.kit.pictures.from.get_view_str(views.inbox.bot_picture(host, chat, b.picture)) else { return "" }
+            return std.enc.base64_str(bytes.view_of(), .Standard)
+        }
+    }
+    ""
+}

@@ -10,7 +10,9 @@
     "chat_turns",
     "held",
     "held_send",
-    "meta"
+    "meta",
+    "operators",
+    "access"
   ],
   "parts": [
     {
@@ -332,6 +334,15 @@
           "does": "Sends it to the chat (tooltip \"Send it to the chat: it was held, not sent, as this chat's host restarted while it waited for it\"). Toasts when it can't: \"It can be sent once this turn's over\", \"It can't be sent while this chat's context is exhausted: pick a model with a bigger window, or clear it\", \"It can't be sent while the connection to this chat's host is down\", \"It can't be sent while this chat's host isn't there\", or \"It can't be sent while nothing can be sent in this chat\"; \"Not sent: <why>\" if the host refuses"
         }
       ]
+    },
+    {
+      "name": "typing line",
+      "shows": "Over the box, while another operator's writing in this chat: their picture and \"<name> is typing\". Its room is kept while anyone else is here.",
+      "copy": [
+        "operators.typing",
+        "operators.typing_two",
+        "operators.typing_more"
+      ]
     }
   ],
   "states": [
@@ -393,6 +404,20 @@
     {
       "name": "revert pending",
       "shows": "After Revert on a sent message the text is in the box for editing; Enter-send commits the revert then sends; Esc cancels it"
+    },
+    {
+      "name": "shared with you to read",
+      "shows": "No box; a dim line in its place.",
+      "copy": [
+        "operators.read_only"
+      ]
+    },
+    {
+      "name": "shared with you to ask",
+      "shows": "A dim line over the box; what's sent is asked on the side (/btw), and never enters the chat.",
+      "copy": [
+        "operators.ask_instead"
+      ]
     }
   ],
   "decisions": [

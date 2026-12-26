@@ -1,0 +1,93 @@
+/// ☰ → Changelog: the commits the code of this computer's daemon (or the open host's) has, newest first; and those of a commit pressed in Mesh.
+namespace views.dialogs
+
+const FIRST: u64 = 50
+const READ_MOST: i64 = 2000
+
+struct Log { host: str = "", commit: str = "", rows: Vec<wire.Commit> = [], read: bool = false, all: bool = false }
+
+/// `commit`: "" for the one the host runs.
+pub fn open_changelog(mut s: views.Model, was: views.At, commit: str) {
+    let at = views.At { window: was.window }
+    let from = s.app.hosts.find_index(|h| h.key == client.HERE && h.link is .Joined) ?? s.app.host_at(s.app.new_host) ?? s.app.hosts.find_index(|h| h.link is .Joined) ?? s.app.hosts.len()
+    let log = Log { read: true }
+    if from < s.app.hosts.len() {
+        let of = if commit != "" { commit.clone() } else { s.app.hosts[from].info.commit.clone() }
+        let folder = s.app.hosts[from].info.checkout.clone()
+        log = Log { host: s.app.hosts[from].key.clone(), commit: of.clone(), read: of == "" || folder == "" }
+        if !log.read { let _ = s.app.ask(log.host, .Dialogs, "log ${of}", wire.Git { what: .Log, cwd: .Some(move folder), rev: .Some(move of), limit: .Some(READ_MOST) }.write()) }
+    }
+    s.areas.dialogs.log = move log
+    if !s.is_open(at, .Dialogs, "changelog") { s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "changelog", w: MESH_W, h: MESH_H }) }
+}
+
+fn log_read(mut s: views.Model, r: client.Reply) {
+    if r.tag != "log ${s.areas.dialogs.log.commit}" { return }
+    s.areas.dialogs.log.read = true
+    if r.op == "err" || r.op == "lost" { return }
+    s.areas.dialogs.log.rows = [c.clone() for c in wire.GitReply.read(std.json.Cursor.new(r.body)).commits if c.parents.len() < 2]
+}
+
+fn changelog_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let g = s.areas.dialogs.log
+    let zone = s.app.zone
+    let about = if g.rows.len() > 0 { words.changelog.version_made(g.commit[0..std.num.min<u64>(g.commit.len, 7)], made(g.rows[0].at.to_f64(), zone)) } else { "" }
+    v.row("top", ui.Box { h: .Fixed(47.0) }) { mut v => kit.dialog_top(l, mut v, room.w, 34.0, words.changelog.title(), about, |mut v| { v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }, |mut v| {
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.close() }, to(at, .Shut))
+    }) }
+    let tall = std.num.max<f32>(room.h - 47.0, 40.0)
+    let w = room.w - 64.0
+    let n = if g.all { g.rows.len() } else { std.num.min<u64>(g.rows.len(), FIRST) }
+    v.scroll("body", ui.Box { w: .Fixed(room.w), h: .Fixed(tall) }) { mut v => v.col("all", ui.Box { w: .Fixed(room.w), h: .Hug, pad: ui.Insets.xy(32.0, 24.0) }) { mut v => {
+        if !g.read { v.row("reading", ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "spin", 20.0, kit.dim(l)) }; return }
+        kit.card(l, mut v, "rows", w) { mut v => commits(s, at, mut v, g, n, w) }
+    } } }
+}
+
+fn commits(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, g: Log, n: u64, w: f32) {
+    let l = s.look
+    let zone = s.app.zone
+    if n == 0 { kit.row_of(l, mut v, "empty", w - 2.0, kit.Row { title: words.changelog.empty() }, |mut v| { v.spacer("a", .Fixed(1.0), .Fixed(1.0)) }, |mut v| { v.spacer("b", .Fixed(1.0), .Fixed(1.0)) }) }
+    for i in 0..n {
+        if i > 0 { kit.card_rule(l, mut v, "rule${i}") }
+        kit.row_of(l, mut v, "commit${i}", w - 2.0, kit.Row { title: g.rows[i].subject.clone(), about: made(g.rows[i].at.to_f64(), zone) }, |mut v| { v.spacer("a", .Fixed(1.0), .Fixed(1.0)) }, |mut v| { v.spacer("b", .Fixed(1.0), .Fixed(1.0)) })
+        kit.tip(l, s.kit, mut v, g.rows[i].sha[0..std.num.min<u64>(g.rows[i].sha.len, 7)])
+    }
+    if n < g.rows.len() {
+        kit.card_rule(l, mut v, "rule-more")
+        v.row("more", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(kit.ROW), align: .Center, justify: .Center }) { mut v => { v.on_click(to(at, .AllCommits)); kit.text(l, mut v, "words", words.meta.show_more("${g.rows.len() - n}"), kit.TEXT, kit.ink(l)) } }
+    }
+}
+
+/// "21 November 2026, 09:14": the time in full without its day's name, on a 24-hour clock wherever it's read.
+fn made(at: f64, z: client.Zone) -> str {
+    let full = client.in_full(at, client.Zone { h24: true, ..z.clone() })
+    let gap = std.text.find_sub_in(full, 0, full.len, " ") ?? 0
+    full[gap + 1..full.len].clone()
+}
+
+/// ☰ → Copy Transcript for an Issue: the chat in front as text, on the clipboard.
+pub fn copy_transcript(mut s: views.Model, at: views.At) {
+    let page = s.here(at)
+    let title = ""
+    if s.record {
+        let (chat, called) = views.record.chat_shown(s, at)
+        if chat == "" { s.toast(at, "No chat open", "", .None, 4000); return }
+        page = views.Page.chat(client.HERE, chat)
+        title = called.clone()
+    }
+    let text = "${words.report.nothing_said()}\n"
+    if page.area is .Chat && page.id != "" && s.app.host_at(page.host) is .Some(h) {
+        if s.app.talk_at(page.host, page.id) is .Some(t) {
+            for c in s.app.hosts[h].sessions {
+                if c.id != page.id { continue }
+                let used = if c.context is .Some(u) && (u.totaltokens ?? 0) > 0 && (u.maxtokens ?? 0) > 0 { words.context_usage.count(client.fmt_tokens((u.totaltokens ?? 0).to_u64()), client.fmt_tokens((u.maxtokens ?? 0).to_u64())) } else { "" }
+                text = client.chat_report(s.app.hosts[h], c, s.app.talks[t].talk, used, client.copied_at(s.now().to_f64() / 1000.0, s.app.zone), title)
+            }
+        }
+    }
+    s.app.call(.Dialogs, "copied", .Copy, text)
+    s.toast(at, words.window.transcript_copied(), "", .None, if s.record { 4000 } else { 2000 })
+}

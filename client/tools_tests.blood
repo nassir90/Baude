@@ -1,0 +1,485 @@
+namespace client_tests
+
+priv fn row_said(rows: Vec<client.ArgRow>, name: str) -> str {
+    if rows.find_index(|r| r.name == name) is .Some(i) { rows[i].said.clone() } else { "(none)" }
+}
+
+priv fn going() -> client.CallState { client.CallState {} }
+priv fn done() -> client.CallState { client.CallState { came: true, ended: true } }
+
+test "tools are named as people read them" {
+    assert client.tool_label("mcp__chat_tools__ask_user") == "Chat Tools / Ask user"
+    assert client.tool_label("mcp__chat__ask_user") == "Chat / Ask user"
+    assert client.tool_label("mcp__mesh__call_op") == "Mesh / Call operation"
+    assert client.tool_label("mcp__emission__tabs_context") == "Emission / Tabs"
+    assert client.tool_label("mcp__github__create_issue") == "GitHub / Create issue"
+    assert client.tool_label("mcp__claude_ai_Slack__slack_send_message") == "Slack / Send message"
+    assert client.tool_label("mcp__claude_ai_Google_Calendar__list_events") == "Google Calendar / List events"
+    assert client.tool_label("mcp__plugin_flows_gallery__takes") == "Gallery / Takes"
+    assert client.tool_label("mcp__cua_repl__js") == "Cua Repl / Js"
+    assert client.tool_label("mcp__claude_ai_PostHog__query") == "PostHog / Query"
+    assert client.tool_label("mcp__0a1b2c3d-0000-4000-8000-0123456789ab__find") == "MCP / Find"
+    assert client.tool_label("Bash") == "Bash"
+    assert client.tool_label("mcp__foo__") == "mcp__foo__"
+    assert client.tool_label("mcp__日本__日本_é") == "日本 / É"
+    assert client.tools_said(["Bash", "mcp__chat__ask_user", "mcp__mesh__start_session"]) == "Bash, Chat / Ask user, Mesh / Start session"
+}
+
+test "a call named by a whole script is cut to a line" {
+    assert client.tool_label("import os\nprint(1)") == "import os"
+    assert client.tool_label("0123456789012345678901234567890123456789é") == "0123456789012345678901234567890123456789…"
+}
+
+test "a server's own titles come first" {
+    let said = wire.ToolNames { servers: [("my__db", "Orders")], tools: [("mcp__my__db__run_q", "Run a query")] }
+    assert client.tool_label_among("mcp__my__db__run_q", said) == "Orders / Run a query"
+    assert client.tool_label_among("mcp__my__db__drop_all", said) == "Orders / Drop all"
+    assert client.tool_summary("ToolSearch", r#"{"query": "select:Read,mcp__my__db__run_q"}"#, said) == "Read, Orders / Run a query"
+    assert client.server_title("claude.ai Google Drive") == "Google Drive"
+    assert client.server_title("plugin:flows:gallery") == "Gallery"
+    assert client.server_title("PostHog") == "PostHog"
+    assert client.server_key("claude.ai Google Drive") == "claude_ai_Google_Drive"
+}
+
+test "an MCP call kept as a command is its tool" {
+    let kept = r#"{"Arguments": {"host": "Mac"}, "ServerName": "mesh", "ToolName": "chats", "description": "MCP Tool chats"}"#
+    let .Some(call) = client.call_renamed("Bash", kept) else { assert false; return }
+    assert call.name == "mcp__mesh__chats"
+    assert call.input == r#"{"host": "Mac"}"#
+    assert client.call_renamed("Bash", r#"{"command": "ls", "ServerName": "mesh", "ToolName": "chats"}"#).is_none()
+    let .Some(texted) = client.call_renamed("Bash", r#"{"Arguments": "{\"a\":1}", "ServerName": "x", "ToolName": "y"}"#) else { assert false; return }
+    assert texted.input == r#"{"a":1}"#
+}
+
+test "a card's line says what its call is for" {
+    assert client.tool_summary("Bash", r#"{"command":"ls"}"#) == ""
+    assert client.tool_summary("Bash", r#"{"command":"ls","description":"List"}"#) == "List"
+    assert client.tool_summary("Read", r#"{"file_path":"/a/b"}"#) == "/a/b"
+    assert client.tool_summary("Task", r#"{"prompt":"look\nthen say","description":"  "}"#) == "look"
+    assert client.tool_summary("Read", "") == ""
+}
+
+test "a tool search names the tools it asks for, and only those" {
+    let picks = r#"{"query":"select: mcp__mesh__call_op, ,Read, mcp__chat__ask_user,","max_results":3}"#
+    match client.input_view("ToolSearch", picks) {
+        .Selection { labels, rest } => {
+            assert std.text.join(labels, "|") == "Mesh / Call operation|Read|Chat / Ask user"
+            assert rest.len() == 1 && rest[0].name == "max results" && rest[0].said == "3"
+        }
+        _ => { assert false }
+    }
+    assert client.tool_summary("ToolSearch", picks) == "Mesh / Call operation, Read, Chat / Ask user"
+    assert client.tool_summary("WebSearch", picks) == "select: mcp__mesh__call_op, ,Read, mcp__chat__ask_user,"
+    assert client.tool_summary("mcp__mesh__call_op", r#"{"op":"archive_session","args":{"why":"done"}}"#) == "archive_session"
+    assert client.tool_summary("ToolSearch", r#"{"query":"select: ,"}"#) == "select: ,"
+    assert client.input_view("ToolSearch", r#"{"query":"select: ,"}"#) is .Table(_)
+    assert client.tool_summary("ToolSearch", r#"{"query":"find a file"}"#) == "find a file"
+    assert client.input_view("ToolSearch", r#"{"query":"find a file"}"#) is .Table(_)
+}
+
+test "questions say what was asked, then what was answered" {
+    let asked = r#"{"questions":[{"question":"Which colour?","header":"Colour"},{"question":"How many?","header":"Count"}]}"#
+    assert client.tool_summary("AskUserQuestion", asked) == "Which colour?"
+    let answered = r#"{"questions":[{"question":"Which colour?","header":"Colour"},{"question":"How many?","header":"Count"}],"answers":{"Which colour?":"Red","How many?":"2"}}"#
+    assert client.tool_summary("AskUserQuestion", answered) == "Colour: Red · Count: 2"
+}
+
+test "a Bot's answer to its task says the task and the fields" {
+    assert client.tool_summary("mcp__mesh__answer_task", r#"{"answer":{"ok":true,"why":"it's done\nall"}}"#) == "ok = true · why = it's done"
+    let taken = r#"{"task":"Morning brief","run":"r","values":{"size":"M"}}"#
+    let .Some(a) = client.task_answered("mcp__mesh__answer_task", taken, false) else { assert false; return }
+    assert a.label == "Answered Morning brief" && a.about == "size = M"
+    assert client.task_answered("mcp__mesh__answer_task", taken, true).is_none()
+    assert client.task_answered("Bash", taken, false).is_none()
+}
+
+test "plain acknowledgements are hidden, and errors kept" {
+    let cases = [
+        ("Edit", "The file was edited.", "Diff")
+        ("MultiEdit", "The file /x has been updated successfully.", "Diff")
+        ("Write", "File created successfully at: /x", "Input")
+        ("Skill", "Launching skill: review", "Input")
+        ("Codex file changes", "completed", "Input")
+    ]
+    for c in cases {
+        assert client.input_word(c.0) == c.2
+        assert client.said_nothing(c.0, c.1, false)
+        assert !client.said_nothing(c.0, c.1, true)
+        assert !client.said_nothing(c.0, "${c.1}\nWarning: follow up", false)
+    }
+    assert client.said_nothing("Write", "File created successfully at: /a/b.rs (file state is current in your context — no need to Read it back)", false)
+    assert !client.said_nothing("Write", "File created successfully at: /a/b.rs (warning: it was empty)", false)
+    assert !client.said_nothing("Bash", "The file was edited.", false)
+    assert !client.said_nothing("Edit", "", false)
+}
+
+test "a search shows its query once and keeps its other options" {
+    let plain = r#"{"query": "rust"}"#
+    assert client.tool_summary("WebSearch", plain) == "rust"
+    assert client.input_redundant("WebSearch", plain)
+    let more = r#"{"query": "rust", "allowed_domains": ["example.org", "example.com"]}"#
+    assert !client.input_redundant("WebSearch", more)
+    match client.input_view("WebSearch", more) {
+        .Table(rows) => { assert row_said(rows, "allowed domains") == "example.org, example.com" }
+        _ => { assert false }
+    }
+}
+
+test "a plain read has no input, and nor has a call whose input never came" {
+    assert client.input_redundant("Read", r#"{"file_path": "/a/x.py"}"#)
+    assert client.input_redundant("Read", r#"{"file_path": "/a/x.py", "offset": 0, "limit": null}"#)
+    assert !client.input_redundant("Read", r#"{"file_path": "/a/x.py", "offset": 10}"#)
+    assert client.input_redundant("Bash", "")
+    assert client.input_redundant("Bash", "{}")
+    assert !client.input_redundant("Bash", r#"{"command":"ls"}"#)
+    match client.output_view("Read", r#"{"file_path": "/a/x.py"}"#, false) { .Read { lang } => { assert lang == "py" }, _ => { assert false } }
+    assert client.output_view("Read", "{}", true) is .Plain
+    assert client.output_view("Agent", "{}", false) is .Markdown
+}
+
+test "a read's numbers are a gutter apart from its code" {
+    let r = client.ReadText.of("     1→def f():\nplain\n    12→  é = 1\n\n")
+    assert r.shown == "     1→def f():\nplain\n    12→  é = 1"
+    assert r.code == "def f():\nplain\n  é = 1"
+    assert r.gutters.len() == 2
+    assert r.shown[r.gutters[1].0..r.gutters[1].1] == "    12→"
+    // ("plain" and "é", by where they are in the code)
+    assert r.shown[r.at(9)..r.at(14)] == "plain"
+    assert r.shown[r.at(17)..r.at(19)] == "é"
+}
+
+test "each kind of input reads as its kind" {
+    match client.input_view("Edit", r#"{"file_path": "/x.rs", "old_string": "a\nb", "new_string": "c"}"#) {
+        .Diff { note, hunks, lang } => {
+            assert note == "" && lang == "rs" && hunks.len() == 1
+            assert std.text.join(hunks[0].old, "|") == "a|b" && std.text.join(hunks[0].new, "|") == "c"
+            assert hunks[0].put_in == "c" && hunks[0].more == 0 && hunks[0].more_line() == ""
+        }
+        _ => { assert false }
+    }
+    match client.input_view("TodoWrite", r#"{"todos": [{"content": "x", "status": "completed"}, {"activeForm": "y"}]}"#) {
+        .Todos(todos) => {
+            assert todos.len() == 2
+            assert todos[0].state == .Done && todos[0].text == "x"
+            assert todos[1].state == .ToDo && todos[1].text == "y"
+        }
+        _ => { assert false }
+    }
+    match client.input_view("mcp__mesh__start_session", r#"{"waitForReply": false, "cwd": "", "prompt": "a\nb"}"#) {
+        .Table(rows) => {
+            assert rows.len() == 2
+            assert rows[0].name == "wait for reply" && rows[0].mono && rows[0].said == "no"
+            assert rows[1].name == "prompt" && rows[1].block && !rows[1].mono
+        }
+        _ => { assert false }
+    }
+    match client.input_view("Bash", r#"{"command": "ls"}"#) {
+        .Shell { command, lang, tools, rest } => { assert command == "ls" && lang == "bash" && tools.len() == 0 && rest.len() == 0 }
+        _ => { assert false }
+    }
+    match client.input_view("Bash", r#"{"command": "ls", "timeout": 5, "description": "List"}"#) {
+        .Shell { command, lang, tools, rest } => { assert rest.len() == 1 && rest[0].name == "timeout" }
+        _ => { assert false }
+    }
+    match client.input_view("WebFetch", r#"{"url": "https://example.org", "prompt": "What?"}"#) {
+        .Fetch { url, web, prompt } => { assert web && url == "https://example.org" && prompt == "What?" }
+        _ => { assert false }
+    }
+    match client.input_view("Agent", r#"{"prompt": "Look", "description": "Find it", "model": "opus"}"#) {
+        .Prompt { prompt, rest } => { assert prompt == "Look" && rest.len() == 1 && rest[0].name == "model" }
+        _ => { assert false }
+    }
+    // (a server's own Task isn't Claude Code's)
+    assert client.input_view("mcp__x__Task", r#"{"prompt": "Look"}"#) is .Table(_)
+    match client.input_view("mcp__x__list", "{}") { .Json(text) => { assert text == "{}" }, _ => { assert false } }
+}
+
+test "an argument that's an object has its fields as rows under it" {
+    let input = r#"{"where":{"host":"laptop","at":{"line":3,"deep":{"a":[1,[2]]}}},"tags":[{"name":"x"},{"name":"y"}],"edits":[{"a":1,"b":"two"}],"none":[]}"#
+    match client.input_view("mcp__x__put", input) {
+        .Table(rows) => {
+            let told = ""
+            for r in rows { told.push("${r.level}${r.name}=${r.said};") }
+            assert told == "0where=;1host=laptop;1at=;2line=3;2deep={\"a\":[1,[2]]};0tags=x, y;0edits=;1a=1;1b=two;"
+        }
+        _ => { assert false }
+    }
+}
+
+test "a write names its file only in the header, and a long one is cut" {
+    match client.input_view("Write", r#"{"file_path":"/tmp/example.rs","content":"fn main() {}"}"#) {
+        .Write { note, text, lang } => { assert text == "fn main() {}" && lang == "rs" && note == "1 lines" }
+        _ => { assert false }
+    }
+    let long = ""
+    for _ in 0..2005u64 { long.push("x\\n") }
+    match client.input_view("Write", "{\"file_path\":\"/a\",\"content\":\"${long}\"}") {
+        .Write { note, text, lang } => { assert lang == "" && note == "2005 lines" && text.ends_with("x\n… 5 more lines") }
+        _ => { assert false }
+    }
+}
+
+test "several edits have one limit for their colours" {
+    let half = ""
+    for _ in 0..6000u64 { half.push("fn x() {} ") }
+    let one = "{\"old_string\":\"\",\"new_string\":\"${half}\"}"
+    match client.input_view("MultiEdit", "{\"file_path\":\"/t.rs\",\"edits\":[${one}]}") {
+        .Diff { note, hunks, lang } => { assert lang == "rs" && note == "1 edits" }
+        _ => { assert false }
+    }
+    match client.input_view("MultiEdit", "{\"file_path\":\"/t.rs\",\"edits\":[${one},${one}]}") {
+        .Diff { note, hunks, lang } => { assert lang == "" && hunks.len() == 2 }
+        _ => { assert false }
+    }
+}
+
+priv fn names(command: str) -> str {
+    let out = ""
+    for t in client.shell_tools(command) { out.push("${t.name};") }
+    out
+}
+
+test "a command names the MCP tools it runs once each" {
+    assert names("mcp__mesh__hosts | jq .; mcp__chat__ask_user --q 'x' && mcp__mesh__hosts") == "mcp__mesh__hosts;mcp__chat__ask_user;"
+    assert names("echo xmcp__mesh__hosts mcp__ mcp__mesh mcp__mesh__") == ""
+    assert names("$$(mcp__emission__tabs_context)") == "mcp__emission__tabs_context;"
+}
+
+test "an interrupted call has no spinner, and a late result clears the mark" {
+    let s = going()
+    assert s.running() && s.spins(.None) && !s.spins(.Permission(0))
+    s.ended = true
+    s.stopped = true
+    assert s.interrupted() && !s.running() && s.edge(.None) == .Interrupted
+    s.came = true
+    assert !s.interrupted() && s.edge(.None) == .Plain
+    assert client.card_buttons("Bash", "file", s, false).output
+    s.failed = true
+    assert s.edge(.Permission(0)) == .Failed
+    // (its result only said it goes on in the background)
+    assert client.CallState { came: true, ended: true, background: true }.running()
+}
+
+test "a subagent keeps View beside its error" {
+    for name in ["Agent", "Task", "mcp__tools__Agent"] {
+        assert client.card_buttons(name, "report", done(), true) == client.CardButtons { view: true, output: false }
+        assert client.card_buttons(name, "report", done(), false) == client.CardButtons { view: true, output: true }
+        let failed = done()
+        failed.failed = true
+        assert client.card_buttons(name, "exit status 1", failed, true) == client.CardButtons { view: true, output: true }
+        assert client.card_buttons(name, "exit status 1", failed, false) == client.CardButtons { view: false, output: true }
+    }
+    assert client.card_buttons("Bash", "out", done(), true) == client.CardButtons { view: false, output: true }
+    assert client.card_buttons("Bash", "", going(), true) == client.CardButtons { view: false, output: false }
+}
+
+test "only a command or a subagent in the foreground can be moved" {
+    for name in ["Bash", "PowerShell", "Task", "Agent"] {
+        assert client.movable(name, going())
+        assert !client.movable(name, client.CallState { stopped: true })
+        assert !client.movable(name, client.CallState { ended: true })
+        assert !client.movable(name, client.CallState { came: true, background: true })
+    }
+    assert !client.movable("BashOutput", going())
+    assert !client.movable("Read", going())
+}
+
+test "what a run says, and what never joins one" {
+    assert client.run_line(3, 1, 0) == "3 tool calls, 1 failed"
+    assert client.run_line(5, 1, 2) == "5 tool calls, 1 failed, 2 interrupted"
+    assert client.folds("Bash") && client.folds("mcp__mesh__call_op")
+    for name in ["mcp__chat__ask_user", "mcp__chat__revise_ask", "Artifact", "mcp__signal__open_form", "mcp__mesh__start_session", "mcp__mesh__message_chat"] {
+        assert !client.folds(name)
+    }
+}
+
+priv fn asking(tool: str, input: str) -> wire.Ask { wire.Ask { request_id: "r", tool: tool.clone(), input: input.clone() } }
+priv fn command(text: str) -> str { "{\"command\":${wire.quoted(text)}}" }
+priv fn fits(call: str, ask: str) -> bool { client.asked_of("Bash", command(call), going(), [asking("Bash", command(ask))]) == .Permission(0) }
+
+test "a permission is the call's whose whole command it says, unless its preview was cut" {
+    let asks: Vec<wire.Ask> = [asking("Bash", command("cargo test")), asking("Bash", command("cargo test --release"))]
+    assert client.asked_of("Bash", command("cargo test"), going(), asks) == .Permission(0)
+    assert client.asked_of("Bash", command("cargo test --release"), going(), asks) == .Permission(1)
+    assert !fits("cargo test --release", "cargo test")
+    assert !fits("cargo test", "cargo test --release")
+    assert !fits("cargo test --release", "cargo test --r…")
+    assert fits("echo …", "echo …")
+    assert !fits("echo hello", "echo …")
+    assert !fits("cargo test --release", "…")
+    let left = client.asks_unplaced(asks, [client.asked_of("Bash", command("cargo test"), going(), asks)])
+    assert left.len() == 1 && left[0] == 1
+    // (400 characters, then …)
+    let head = "echo "
+    for _ in 0..395u64 { head.push("é") }
+    assert fits("${head}tail", "${head}…")
+    assert !fits(head, "${head}…")
+    assert client.asked_of("Bash", command("${head}tail"), done(), [asking("Bash", command("${head}…"))]) == .None
+    assert client.asked_of("Bash", command("ls"), going(), [asking("Edit", "{}")]) == .None
+}
+
+test "an ask no running call fits has a card of its own" {
+    let asks: Vec<wire.Ask> = [asking("mcp__cua_repl__js", r#"{"app": "A browser"}"#), asking("Bash", command("ls"))]
+    let placed: Vec<client.WaitsFor> = [
+        client.asked_of("mcp__cua_repl__js", r#"{"code": "let ch=1", "title": "Locating the window"}"#, going(), asks)
+        client.asked_of("Bash", command("ls"), going(), asks)
+    ]
+    let left = client.asks_unplaced(asks, placed)
+    assert left.len() == 1 && left[0] == 0
+    assert client.ask_label("") == words.asks.a_tool()
+    assert client.ask_about(r#"{"app": "A browser"}"#) == r#"{"app":"A browser"}"#
+    assert client.ask_about(r#"{"app": "A browser", "title": "Open it"}"#) == "Open it"
+    assert client.ask_about("{}") == ""
+}
+
+test "an edit's permission, beside another's, is by its whole input in any order" {
+    let edit = r#"{"file_path":"x.rs", "old_string":"one", "new_string":"two"}"#
+    let asks: Vec<wire.Ask> = [asking("mcp__mesh__call_op", r#"{"op":"list","args":{"a":[1,"b"]}}"#), asking("Edit", r#"{"new_string":"two","file_path":"x.rs","old_string":"one"}"#)]
+    assert client.asked_of("Edit", edit, going(), asks) == .Permission(1)
+    assert client.asked_of("mcp__mesh__call_op", r#"{"args":{"a":[1,"b"]},"op":"list"}"#, going(), asks) == .Permission(0)
+    assert client.asked_of("mcp__mesh__call_op", r#"{"args":{"a":[1,"c"]},"op":"list"}"#, going(), asks) == .None
+    // (a question's comes cut short, options and all)
+    assert client.asked_of("AskUserQuestion", r#"{"questions":[]}"#, going(), [asking("AskUserQuestion", r#"{"questions":"cut"}"#)]) == .Question(0)
+}
+
+test "an ask opens what it would run, and folds it again once it's answered" {
+    let opener = client.AskOpener.new()
+    let open = Set.new<str>()
+    let waiting: Vec<client.ShownCall> = [client.ShownCall { id: "a", run: client.run_open_key("a"), asked: .Permission(0) }, client.ShownCall { id: "b" }]
+    let answered: Vec<client.ShownCall> = [client.ShownCall { id: "a", run: client.run_open_key("a") }, client.ShownCall { id: "b" }]
+    assert opener.idle(0) && !opener.idle(1)
+    assert opener.look(waiting, mut open).len() == 1
+    assert open.contains_str("a") && open.contains_str("run:a") && !open.contains_str("b")
+    // (closed by the person, it stays closed)
+    let _ = open.remove("a")
+    assert opener.look(waiting, mut open).len() == 0 && !open.contains_str("a")
+    let _ = open.insert("a")
+    assert opener.look(answered, mut open).len() == 1
+    assert !open.contains_str("a") && open.contains_str("run:a") && opener.idle(0)
+    // (theirs already: left as it is)
+    let _ = open.insert("a")
+    let _ = opener.look(waiting, mut open)
+    let _ = opener.look(answered, mut open)
+    assert open.contains_str("a")
+}
+
+test "a question's form gives its call's input back with the answers in it" {
+    let input = r#"{"questions":[{"question":"Which?","header":"Pick","options":[{"label":"A","description":"first"},{"label":"B"}]},{"question":"Any?","multiSelect":true,"options":["x","y"]},{"header":"empty"}],"answers":{"old":"1"}}"#
+    let f = client.QuestionForm.of(input)
+    assert f.questions.len() == 2 && f.questions[0].options[0].about == "first" && f.questions[1].many
+    f.pick(0, .Some(0))
+    f.pick(0, .Some(1))
+    assert f.questions[0].answer() == "B" && !f.ready()
+    f.pick(1, .Some(0))
+    f.pick(1, .Some(1))
+    f.pick(1, .None)
+    assert f.ready()
+    f.questions[1].own = " z \"q\" "
+    assert f.questions[1].answer() == "x, y, z \"q\""
+    f.pick(1, .Some(0))
+    let sent = f.filled(input)
+    let c = std.json.Cursor.new(sent)
+    let .Some(answers) = client.node_at(c, "answers") else { assert false; return }
+    assert client.text_at(answers, "Which?") == "B" && client.text_at(answers, "Any?") == "y, z \"q\"" && client.text_at(answers, "old") == ""
+    assert client.QuestionForm.of(sent).questions.len() == 2
+    // (Other in place of a single pick)
+    f.pick(0, .None)
+    assert f.questions[0].answer() == "" && !f.ready()
+}
+
+test "the ask a call made, however its result is wrapped" {
+    assert client.ask_made(r#"{"ask":"a"}"#) == "a"
+    assert client.ask_made(r#"{"content":[{"text":"{\"ask\":\"a\"}"}]}"#) == "a"
+    assert client.ask_made("refused") == ""
+}
+
+priv fn publish(mut list: client.Artifacts, input: str, output: str) {
+    if client.published("Artifact", input, output, false) is .Some(a) { list.add(a.clone()) }
+}
+
+test "artifacts: newest first, a new version in place" {
+    let l = client.Artifacts {}
+    publish(mut l, r#"{"title": "Ops", "icon": "chart"}"#, "Published /tmp/a.html at https://claude.ai/artifact/AAA (Version 1, version id x) Icon: \"chart\".")
+    l.linked("see https://claude.ai/artifact/BBB and https://claude.ai/artifact/AAA")
+    assert l.list.len() == 2 && l.list[0].url == "https://claude.ai/artifact/BBB"
+    publish(mut l, r#"{"title": "Ops"}"#, "Published /tmp/a.html at https://claude.ai/artifact/AAA (Version 2, version id y)")
+    assert l.list[1].version == 2 && l.list[1].path == "/tmp/a.html"
+    assert l.list[1].icon_name() == "x-office-spreadsheet-symbolic" && l.list[1].line() != ""
+    l.linked("again https://claude.ai/artifact/AAA")
+    assert l.list[1].called() == "Ops"
+    let .Some(plain) = client.published("Artifact", "{}", "Published /x/ops-dashboard.html at https://claude.ai/code/artifact/C_-1.", false) else { assert false; return }
+    assert plain.title == "Ops dashboard" && plain.url == "https://claude.ai/code/artifact/C_-1"
+    assert client.published("Artifact", "{}", "Couldn't publish", false).is_none()
+}
+
+test "a published page goes by its own title once it's read" {
+    assert client.page_title("<html><head>\n<TITLE lang=en>\n Ops &amp; more\n  board </TITLE>") == "Ops & more board"
+    assert client.page_title("intro\n# The plan \n# Next") == "The plan" && client.page_title("nothing") == ""
+    let given = "{\"file_path\":\"/x/ops-dashboard.html\"}"
+    let said = "Published /x/ops-dashboard.html at https://claude.ai/code/artifact/C_-1."
+    let .Some(before) = client.published("Artifact", given, said, false) else { assert false; return }
+    assert before.title == "Ops dashboard" && before.guessed
+    let .Some(then) = client.published("Artifact", client.with_page_title(given, "Ops \"live\""), said, false) else { assert false; return }
+    assert then.title == "Ops \"live\"" && !then.guessed
+    let .Some(bare) = client.published("Artifact", client.with_page_title("{}", "T"), said, false) else { assert false; return }
+    assert bare.title == "T"
+}
+
+const GARDEN: str = "https://garden-planner-12.example-0001.chatgpt.site"
+
+fn sites(mut l: client.Artifacts, action: str, output: str) {
+    if client.published("mcp__codex_apps__sites.${action}", "{}", output, false) is .Some(a) { l.add(a.clone()) }
+}
+
+test "a ChatGPT Site is listed as an artifact is" {
+    let l = client.Artifacts {}
+    l.made("mcp__codex_apps__sites.create_site", "{\"title\":\"Garden planner\",\"slug\":\"garden-planner-12\"}")
+    sites(mut l, "save_version_and_deploy_private", "Deployment pending.")
+    assert l.list.is_empty()
+    l.linked("[the beds](${GARDEN}/beds.html), or ${GARDEN}/.")
+    assert l.list.len() == 1 && l.list[0].url == GARDEN && l.list[0].called() == "Garden planner"
+    l.linked("https://claude.ai/artifact/AAA")
+    sites(mut l, "save_version_and_deploy_private", "Site URL: ${GARDEN}")
+    assert l.list.len() == 2 && l.list[1].called() == "Garden planner"
+    let later = client.Artifacts {}
+    later.linked("See ${GARDEN}.")
+    assert later.list[0].called() == "ChatGPT Site"
+    sites(mut later, "deploy_private_site", "Site URL: ${GARDEN}\nSite title: Garden planner")
+    sites(mut later, "get_deployment_status", "Site URL: ${GARDEN}")
+    assert later.list.len() == 1 && later.list[0].called() == "Garden planner"
+    for tool in ["Bash", "mcp__codex_apps__sites.get_site", "mcp__other__sites.deploy_site_version"] { assert client.published(tool, "{}", "Site URL: ${GARDEN}", false).is_none() }
+    assert client.call_folds("mcp__codex_apps__sites.get_deployment_status", "{}", "Deployment pending.", false)
+    assert !client.call_folds("mcp__codex_apps__sites.get_deployment_status", "{}", "Site URL: ${GARDEN}", false)
+}
+
+test "only a Site's own address is one" {
+    assert client.artifact_of("${GARDEN}/") is .Some(a) && a == GARDEN
+    for page in ["/beds.html", "/@ana", "/?week=2", "#beds"] { assert client.artifact_of("${GARDEN}${page}").is_none() && client.artifact_links("${GARDEN}${page}").len() == 1 }
+    for prose in ["**${GARDEN}/**", "(${GARDEN}).", "${GARDEN}で公開", "[${GARDEN}](x)"] { let all = client.artifact_links(prose); assert all.len() == 1 && all[0] == GARDEN }
+    for no in ["https://chatgpt.site", "http://a.chatgpt.site", "https://a.chatgpt.site.example.com", "https://a.chatgpt.site@example.com", "https://a.chatgpt.site:x@example.com", "https://a.chatgpt.site:@example.com", "https://a.chatgpt.site&x@example.com", "https://a.chatgpt.sites", "https://example.com/a.chatgpt.site"] { assert client.artifact_links(no).is_empty() }
+}
+
+test "a Site's links read as an artifact's do, a page's within it as they're written" {
+    let none = client.Artifacts {}
+    assert client.titled_links("Up at ${GARDEN}.", none) == "Up at [ChatGPT Site ↗](${GARDEN})."
+    let known = client.Artifacts {}
+    known.add(client.Artifact { url: GARDEN, title: "Garden planner" })
+    let label = "[Garden planner ↗](${GARDEN})"
+    assert client.titled_links("${GARDEN}/, <${GARDEN}/>", known) == "${label}, ${label}"
+    assert client.titled_links("[the garden](${GARDEN})", known) == "[the garden ↗](${GARDEN})"
+    for same in ["${GARDEN}/beds.html", "${GARDEN}/@ana", "[the beds](${GARDEN}/beds.html)", "`${GARDEN}`"] { assert client.titled_links(same, known) == same }
+}
+
+test "a reply's links to artifacts read as their titles; code, pictures and other addresses stay" {
+    let known = client.Artifacts {}
+    known.add(client.Artifact { url: "https://claude.ai/artifact/abc", title: "Week 1 [draft]" })
+    let url = "https://claude.ai/artifact/abc"
+    let label = "[Week 1 \\[draft\\] ↗](${url})"
+    assert client.titled_links("See ${url}. [${url}](${url}) <${url}> `${url}`", known) == "See ${label}. ${label} ${label} `${url}`"
+    // (a link with words of its own keeps them)
+    assert client.titled_links("It's [up here](${url}), not `${url}` in code.", known) == "It's [up here ↗](${url}), not `${url}` in code."
+    assert client.titled_links("**[See *the* week](${url})**.", known) == "**[See *the* week ↗](${url})**."
+    let other = "https://claude.ai/code/artifact/x-9"
+    assert client.titled_links("- ${other}\n", known) == "- [Claude artifact ↗](${other})\n"
+    for same in ["```\n${url}\n```", "![p](${url})", "${url}/edit", "[one](https://a.b/?u=${url})", "no links", "`a ${url}"] { assert client.titled_links(same, known) == same || same.starts_with("`a") }
+}

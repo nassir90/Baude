@@ -1,0 +1,52 @@
+namespace views.sidebar
+
+test "a row that slid under a resting hand isn't what it pressed, unless the hand went there" {
+    let h = Hand { slid: 1000, slid_y: 521.0, slid_from: "old", slid_to: "new" }
+    assert came_under(h, "new", 1100, .Some(521.0))
+    assert came_under(h, "new", 1100, .Some(523.0))
+    assert came_under(h, "new", 1100, .None)
+    // another place of the same row, in the same turn as the way there
+    assert !came_under(h, "new", 1100, .Some(547.0))
+    assert !came_under(h, "other", 1100, .Some(521.0))
+    assert !came_under(h, "new", 1300, .Some(521.0))
+    assert !came_under(h, "new", 900, .Some(521.0))
+}
+
+test "what moved counts from the frame that shows it, and what moved before stays as it was" {
+    let h = Hand { turned: 5000, slid: 1000, unseen: 5000 }
+    seen_at(mut h, 5300)
+    assert h.turned == 5300 && h.slid == 1000 && h.unseen == 0
+    seen_at(mut h, 9000)
+    assert h.turned == 5300
+}
+
+fn two(a: str, b: str) -> Vec<client.Row> { [client.Row { key: a.clone() }, client.Row { key: b.clone() }] }
+
+fn key_on(h: Hand, t: u64, y: f32) -> str { if on_screen(h, t, y) is .Some(r) { r.key } else { "" } }
+
+test "a press is on the frame that was on the screen when it was made, however late it's handled" {
+    let h = Hand {}
+    showed(mut h, 1000, 0.0, 100.0)
+    laid(mut h, two("a", "b"), [0.0, 50.0, 100.0])
+    // (made again, not shown yet)
+    assert key_on(h, 1500, 110.0) == "a"
+    showed(mut h, 2000, 0.0, 100.0)
+    laid(mut h, two("c", "a"), [0.0, 50.0, 100.0])
+    showed(mut h, 3000, 20.0, 100.0)
+    assert key_on(h, 1999, 110.0) == "a" && key_on(h, 1999, 160.0) == "b"
+    assert key_on(h, 2000, 110.0) == "c" && key_on(h, 2999, 160.0) == "a"
+    // what's there now says itself
+    assert key_on(h, 3000, 110.0) == ""
+}
+
+test "frames are let go of once no press can be on them" {
+    let h = Hand {}
+    showed(mut h, 1000, 0.0, 0.0)
+    laid(mut h, two("a", "b"), [0.0, 50.0, 100.0])
+    showed(mut h, 2000, 0.0, 0.0)
+    laid(mut h, two("b", "a"), [0.0, 50.0, 100.0])
+    showed(mut h, 60000, 0.0, 0.0)
+    assert h.shown.len() == 2 && h.lays.len() == 1 && h.lays[0].n == 1
+    for n in 0..200 { showed(mut h, 60001 + n, n.to_f32() + 1.0, 0.0) }
+    assert h.shown.len() == KEPT && h.lays.len() == 0
+}

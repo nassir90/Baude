@@ -1,0 +1,53 @@
+namespace client_tests
+
+const HARBOUR: str = "{\"op\":\"docker\",\"rows\":[{\"id\":\"a\",\"name\":\"web\",\"cells\":[\"web\",\"Running (healthy)\",\"3h\"],\"keys\":[\"web\",\"Running (healthy)\",11000.5],\"tones\":[\"\",\"ok\",\"\"],\"filters\":[\"\",\"Running\",\"\"]},{\"id\":\"b\",\"name\":\"api\",\"cells\":[\"api\",\"Running\",\"9d\"],\"keys\":[\"api\",\"Running\",800000],\"filters\":[\"\",\"Running\",\"\"]},{\"id\":\"c\",\"name\":\"old\",\"cells\":[\"old\",\"Exited (0)\",\"\"],\"keys\":[\"old\",\"Exited (0)\",null],\"filters\":[\"\",\"Exited\",\"\"]}]}"
+
+fn harbour() -> client.Table {
+    let t = client.Table { page: "containers", what: "containers", rows: client.read_rows(HARBOUR) }
+    t.columns = [client.TableColumn { title: "Name", kind: "name" }, client.TableColumn { title: "Status", kind: "status" }, client.TableColumn { title: "Age", kind: "age" }]
+    t.settle()
+    t
+}
+
+fn shown_names(t: client.Table) -> str { std.text.join([t.rows[i].name.clone() for i in t.shown], " ") }
+
+test "a table sorts by numbers and by words, with nothing last, and the other way when it's pressed again" {
+    let t = harbour()
+    assert shown_names(t) == "api old web"
+    t.sort(0)
+    assert shown_names(t) == "web old api"
+    t.sort(2)
+    assert shown_names(t) == "web api old"
+}
+
+test "a column of a few words offers them as a filter, with how many have each" {
+    let t = harbour()
+    assert t.offers == [false, true, false]
+    let v = t.values(1)
+    assert v.len() == 2 && client.value_label(v[0].0, v[0].1) == "Exited (1)" && client.value_label(v[1].0, v[1].1) == "Running (2)"
+    assert t.pick(1, "Running", false) is .Some(_)
+    assert shown_names(t) == "api web" && t.count() == "2 containers of 3"
+    // (pressed again, all of them)
+    assert t.pick(1, "Running", false) is .None
+    assert t.count() == "3 containers"
+}
+
+test "the box looks in every cell" {
+    let t = harbour()
+    t.query = "healthy"
+    t.settle()
+    assert shown_names(t) == "web"
+}
+
+test "a log joins what came in pieces, drops colours, keeps its newest, and finds round to the start" {
+    let g = client.Log {}
+    g.add("one\ntw")
+    assert g.lines.len() == 1
+    g.add("o\r\n\x1b[32mthree\x1b[0m\nrest")
+    assert g.lines == ["one", "two", "three"]
+    g.end()
+    assert g.lines.len() == 4 && g.lines[3] == "rest"
+    assert g.next("ONE") == .Some(0u64) && g.next("one") == .Some(0u64) && g.next("t") == .Some(1u64)
+    for i in 0..6000u64 { g.add("line ${i}\n") }
+    assert g.lines.len() <= 5500 && g.lines[g.lines.len() - 1] == "line 5999" && g.gone() > 0
+}

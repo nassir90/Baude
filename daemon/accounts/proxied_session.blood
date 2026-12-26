@@ -1,0 +1,146 @@
+/// pi's session of a chat whose model another host of the mesh runs: kept here, a copy of it carried there for pi to take up,
+/// what pi adds sent back and written.
+namespace daemon.proxied
+
+/// Bytes of pi's session carried with an agent, at most.
+const SESSIONS_MAX: u64 = 67_108_864
+const HOST_TOOL: str = "mcp__host__"
+
+/// What the program says, its tools on the chat's host named as they'd be if they ran here (mcp__host__Read: Read).
+pub fn bare(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Object { .. } => {
+            let out: Vec<(str, std.json.Value)> = []
+            for k in daemon.codex.keys_of(v) {
+                let .Some(x) = v.get_view(k) else { continue }
+                out.push((k.clone(), if k == "name" || k == "tool_name" { stripped(x) } else { bare(x) }))
+            }
+            daemon.js.obj(move out)
+        }
+        .List { .. } => {
+            let out: Vec<std.json.Value> = []
+            for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(stripped(x)) } }
+            daemon.js.list(move out)
+        }
+        _ => v.clone()
+    }
+}
+
+priv fn stripped(v: std.json.Value) -> std.json.Value {
+    if v.as_str() is .Some(t) { if t.starts_with(HOST_TOOL) { return daemon.js.s(t[HOST_TOOL.len..t.len].clone()) } }
+    bare(v)
+}
+
+/// A chat's pi session file, kept as pi run on another host adds to it.
+pub struct Session {
+    /// pi's sessions folder.
+    pub root: str
+    pub id: str
+    pub cwd: str
+    pub path: str = ""
+    lines: Vec<str> = []
+    /// Its file's header's timestamp, as pi wrote it: only compared, to see the file was begun again.
+    stamp: str = ""
+    /// Whether what's here has yet to be written whole.
+    whole: bool = false
+}
+
+/// A pi session file's first line, if it's a session's header.
+fn header_of(text: str) -> Option<str> {
+    let first = if daemon.place_of(text, "\n") is .Some(i) { text[0..i].clone() } else { text.clone() }
+    if !daemon.is_json(first) || daemon.text_at(daemon.cursor(first), "type") != "session" { return .None }
+    .Some(first)
+}
+
+/// Its file as it is now: the one pi here would take up (the first by name that's its id's and the chat's folder's), else
+/// the newest of its id's.
+pub fn Session.load(mut s: Session) needs { std.sys.Fs } {
+    s.path = ""
+    s.lines.clear()
+    s.stamp = ""
+    s.whole = false
+    let all: Vec<str> = try { [e.name.clone() for e in std.sys.Fs.list(s.root)? if e.name.contains(s.id) && e.name.ends_with(".jsonl")] } catch { _ => return }
+    all.sort()
+    let here = if daemon.is_dir(s.cwd) { daemon.real(s.cwd) } else { "" }
+    let found = ""
+    let newest: i64 = -1
+    for name in all {
+        let path = daemon.join(s.root, name)
+        let .Some(head) = head_at(path) else { continue }
+        let h = daemon.cursor(head)
+        if daemon.text_at(h, "id") != s.id { continue }
+        let cwd = daemon.text_at(h, "cwd")
+        if here != "" && cwd != "" && daemon.is_dir(cwd) && daemon.real(cwd) == here { found = path; break }
+        let at = try { daemon.stat_of(path)?.modified.ns } catch { _ => 0i64 }
+        if at >= newest { newest = at; found = path }
+    }
+    if found == "" { return }
+    let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(found)?) } catch { _ => return }
+    let first = true
+    for line in daemon.splitlines(text) {
+        if first { first = false; continue }
+        if line.trim() != "" { s.lines.push(line.clone()) }
+    }
+    if header_of(text) is .Some(h) { s.stamp = daemon.raw_at(daemon.cursor(h), "timestamp") }
+    s.path = found
+}
+
+priv fn head_at(path: str) -> Option<str> needs { std.sys.Fs } {
+    let l = try { daemon.Lines.open(path, 0)? } catch { _ => return .None }
+    let first = l.next()
+    l.close()
+    let .Some(line) = first else { return .None }
+    header_of(std.text.from_utf8_lossy(line))
+}
+
+/// What pi said of its session there (JSON: its header, the entries from a place on): false if it's of no use (another
+/// session's, entries missing before it, or not written). One that starts the session again is written beside it.
+pub fn Session.take(mut s: Session, said: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    let c = daemon.cursor(said)
+    let head = daemon.raw_at(c, "header")
+    if head == "" || !daemon.is_object(daemon.cursor(head)) { return false }
+    let h = daemon.cursor(head)
+    let .Some(from) = daemon.opt_int(c, "from") else { return false }
+    let .Some(entries) = daemon.node_at(c, "entries") else { return false }
+    if !(daemon.kind_of(entries) is .Array) || from < 0 || from.to_u64() > s.lines.len() || daemon.text_at(h, "id") != s.id { return false }
+    let start = from.to_u64()
+    let stamp = daemon.raw_at(h, "timestamp")
+    // (a session begun again there: the one here kept as it is)
+    if start == 0 && s.path != "" && stamp != s.stamp { s.path = ""; s.lines.clear() }
+    let new: Vec<str> = []
+    let it = entries
+    while daemon.next_of(mut it) is .Some(e) { if daemon.is_object(e) { new.push(daemon.raw_of(e)) } }
+    let appending = s.path != "" && start == s.lines.len() && !s.whole
+    s.lines.truncate(start)
+    for n in new { s.lines.push(n.clone()) }
+    if s.path == "" {
+        let when = std.text.replace(std.text.replace(daemon.text_at(h, "timestamp"), ":", "-"), ".", "-")
+        s.path = daemon.join(s.root, "${if when == "" { "session" } else { when }}_${s.id}.jsonl")
+        s.stamp = stamp
+    }
+    s.whole = !(try { s.write(head, new, appending)?; true } catch { _ => false })
+    !s.whole
+}
+
+priv fn Session.write(s: Session, head: str, new: Vec<str>, appending: bool) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(s.root)?
+    let text = ""
+    if appending {
+        for n in new { text.push("$n\n") }
+        daemon.add_text(s.path, text)?
+        return
+    }
+    text.push(daemon.set_field(head, "cwd", daemon.quoted(s.cwd)))
+    text.push("\n")
+    for l in s.lines { text.push("$l\n") }
+    let _ = daemon.write_whole(s.path, text, 0, true)?
+}
+
+/// Its file as it's carried there, `{name: base64}`: `{}` for none, `.None` for one too big or that can't be read.
+pub fn Session.packed(s: Session) -> Option<str> needs { std.sys.Fs } {
+    if s.path == "" { return .Some("{}") }
+    let size = try { daemon.stat_of(s.path)?.len } catch { _ => return .None }
+    if size > SESSIONS_MAX { return .None }
+    let data = try { std.sys.Fs.read(s.path)? } catch { _ => return .None }
+    .Some("{${daemon.quoted(daemon.base_name(s.path))}:${daemon.quoted(std.enc.base64_str(data, .Standard))}}")
+}

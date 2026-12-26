@@ -1,0 +1,210 @@
+/// A page changed from more than one place: put together from what both had.
+namespace client
+
+/// What one side made of the base's rows from `start` to `end`.
+struct Change3 { start: u64, end: u64, rows: Vec<str>, side: u8 }
+struct Changes3 { start: u64, end: u64, hunks: Vec<Change3> }
+
+/// Changes a page's worth of which is looked for before the rest is taken as replaced whole.
+const EDITS_MOST: u64 = 1000
+
+/// Its lines, each with what ended it.
+fn kept_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len {
+        let d = text.decode_char(at)
+        let c = d.c
+        at += d.len
+        if c == 13 && at < text.len && text.byte(at) == 10 { at += 1 }
+        let ends = (c >= 10 && c <= 13) || (c >= 0x1c && c <= 0x1e) || c == 0x85 || c == 0x2028 || c == 0x2029
+        if ends { out.push(text[from..at].clone()); from = at }
+    }
+    if from < text.len { out.push(text[from..text.len].clone()) }
+    out
+}
+
+priv fn chars_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len { let n = text.decode_char(at).len; out.push(text[at..at + n].clone()); at += n }
+    out
+}
+
+/// The rows both have, in order, as places in each: the shortest edit's (Myers).
+priv fn same_rows(a: Vec<str>, b: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < a.len() && from < b.len() && a[from] == b[from] { out.push((from, from)); from += 1 }
+    let tail: u64 = 0
+    while tail < a.len() - from && tail < b.len() - from && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let n = (a.len() - from - tail).to_i64()
+    let m = (b.len() - from - tail).to_i64()
+    let most = std.num.min(n + m, EDITS_MOST.to_i64())
+    let off = most + 1
+    let v = [0i64 for _ in 0..(2 * most + 3).to_u64()]
+    let trace: Vec<Vec<i64>> = []
+    let found = false
+    let e: i64 = 0
+    while n > 0 && m > 0 && e <= most && !found {
+        trace.push(v.clone())
+        let k = 0 - e
+        while k <= e {
+            let x = if stepped_down(v, off, k, e) { v[(off + k + 1).to_u64()] } else { v[(off + k - 1).to_u64()] + 1 }
+            let y = x - k
+            while x < n && y < m && a[from + x.to_u64()] == b[from + y.to_u64()] { x += 1; y += 1 }
+            v[(off + k).to_u64()] = x
+            if x >= n && y >= m { found = true; break }
+            k += 2
+        }
+        e += 1
+    }
+    if found {
+        let mid: Vec<(u64, u64)> = []
+        let x = n
+        let y = m
+        let d = trace.len()
+        while d > 0 {
+            d -= 1
+            let k = x - y
+            let was: i64 = 0
+            if d > 0 {
+                let at = if stepped_down(trace[d], off, k, d.to_i64()) { k + 1 } else { k - 1 }
+                was = trace[d][(off + at).to_u64()]
+                let was_y = was - at
+                while x > was && y > was_y { x -= 1; y -= 1; mid.push((from + x.to_u64(), from + y.to_u64())) }
+                y = was_y
+            } else { while x > 0 && y > 0 { x -= 1; y -= 1; mid.push((from + x.to_u64(), from + y.to_u64())) } }
+            x = was
+        }
+        for i in 0..mid.len() { out.push(mid[mid.len() - 1 - i]) }
+    }
+    for i in 0..tail { out.push((a.len() - tail + i, b.len() - tail + i)) }
+    out
+}
+
+priv fn stepped_down(v: Vec<i64>, off: i64, k: i64, e: i64) -> bool {
+    k == 0 - e || (k != e && v[(off + k - 1).to_u64()] < v[(off + k + 1).to_u64()])
+}
+
+priv fn hunks(a: Vec<str>, b: Vec<str>, side: u8) -> Vec<Change3> {
+    let out: Vec<Change3> = []
+    let at_a: u64 = 0
+    let at_b: u64 = 0
+    let same = same_rows(a, b)
+    same.push((a.len(), b.len()))
+    for (x, y) in same {
+        if x > at_a || y > at_b { out.push(Change3 { start: at_a, end: x, rows: [b[i].clone() for i in at_b..y], side }) }
+        at_a = x + 1
+        at_b = y + 1
+    }
+    out
+}
+
+/// `was` becoming `now` a change at a time, the lowest on the page first: what's between two of them is never touched. More than `STAGES_MOST`: all at once.
+pub fn stages(was: str, now: str) -> Vec<str> {
+    let (a, b) = (kept_lines(was), kept_lines(now))
+    let all = hunks(a, b, 0)
+    if all.len() < 2 || all.len() > STAGES_MOST { return [now.clone()] }
+    let out: Vec<str> = []
+    let (done, end) = ("", a.len())
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        done = "${std.text.join(all[i].rows, "")}${rows_of(a, all[i].end, end)}${done}"
+        end = all[i].start
+        out.push("${rows_of(a, 0, end)}${done}")
+    }
+    out
+}
+const STAGES_MOST: u64 = 60
+
+/// The page with both changes in it; where they're of the same words, both.
+pub fn merge3(base: str, mine: str, theirs: str) -> str {
+    if mine == theirs || theirs == base { return mine.clone() }
+    if mine == base { return theirs.clone() }
+    merge(base, mine, theirs, true, false) ?? ""
+}
+
+/// As merge3, but none where the two changed the same thing: competing words are never put together in a live page.
+pub fn clean_merge(base: str, mine: str, theirs: str) -> Option<str> {
+    if mine == theirs || theirs == base { return .Some(mine.clone()) }
+    if mine == base { return .Some(theirs.clone()) }
+    merge(base, mine, theirs, true, true)
+}
+
+priv fn both_of(mine: str, theirs: str, lines: bool) -> Option<str> {
+    if theirs.starts_with(mine) || theirs.ends_with(mine) { return .Some(theirs.clone()) }
+    if mine.starts_with(theirs) || mine.ends_with(theirs) { return .Some(mine.clone()) }
+    if !lines { return .None }
+    .Some(if mine == "" || mine.ends_with("\n") { "${mine}${theirs}" } else { "${mine}\n${theirs}" })
+}
+
+priv fn rows_of(b: Vec<str>, from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in std.num.min(from, to)..to { out.push(b[i]) }
+    out
+}
+
+/// What one side has where a cluster is.
+priv fn side_of(b: Vec<str>, c: Changes3, side: u8) -> str {
+    let out: str = ""
+    let at = c.start
+    for h in c.hunks {
+        if h.side != side { continue }
+        out.push(rows_of(b, at, h.start))
+        for r in h.rows { out.push(r) }
+        at = h.end
+    }
+    out.push(rows_of(b, at, c.end))
+    out
+}
+
+priv fn merge(base: str, mine: str, theirs: str, lines: bool, strict: bool) -> Option<str> {
+    let b = if lines { kept_lines(base) } else { chars_of(base) }
+    let all = hunks(b, if lines { kept_lines(mine) } else { chars_of(mine) }, 0)
+    for h in hunks(b, if lines { kept_lines(theirs) } else { chars_of(theirs) }, 1) { all.push(h.clone()) }
+    if strict {
+        // (one side may have two rows changed next to each other as one hunk where the other, sent again, has only the second)
+        let rows: Vec<Change3> = []
+        for h in all {
+            if h.rows.len() == h.end - h.start && h.rows.len() > 1 {
+                for i in 0..h.rows.len() { rows.push(Change3 { start: h.start + i, end: h.start + i + 1, rows: [h.rows[i].clone()], side: h.side }) }
+            } else { rows.push(h.clone()) }
+        }
+        all = rows
+    }
+    all.sort_by_key(|x| (x.start, x.end))
+    let clusters: Vec<Changes3> = []
+    for h in all {
+        let last = clusters.len()
+        if last > 0 {
+            let c = clusters[last - 1].clone()
+            if h.start < c.end || (h.start == c.end && (h.start == h.end || c.start == c.end)) {
+                clusters[last - 1].end = std.num.max(c.end, h.end)
+                clusters[last - 1].hunks.push(h.clone())
+                continue
+            }
+        }
+        clusters.push(Changes3 { start: h.start, end: h.end, hunks: [h.clone()] })
+    }
+    let out: str = ""
+    let at: u64 = 0
+    for c in clusters {
+        out.push(rows_of(b, at, c.start))
+        at = c.end
+        let ours = c.hunks.any(|h| h.side == 0)
+        let others = c.hunks.any(|h| h.side == 1)
+        if !ours || !others { out.push(side_of(b, c, if ours { 0 } else { 1 })); continue }
+        let x = side_of(b, c, 0)
+        let y = side_of(b, c, 1)
+        if x == y { out.push(x) }
+        else if strict { return .None }
+        else if !lines { out.push(both_of(x, y, false)?) }
+        else if c.start == c.end { out.push(both_of(x, y, true) ?? "") }
+        else { out.push(merge(rows_of(b, c.start, c.end), x, y, false, false) ?? both_of(x, y, true) ?? "") }
+    }
+    out.push(rows_of(b, at, b.len()))
+    .Some(out)
+}

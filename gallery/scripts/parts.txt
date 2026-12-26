@@ -1,0 +1,46 @@
+# page parts
+wait 200
+at Wrap long lines
+shape hand
+press Wrap long lines
+wait 50
+wait 400
+show did wrap on
+press Wrap long lines
+show did wrap off
+to 480 280
+press
+show did wrap off
+shape arrow
+press Juniper
+show did row
+press Include tools
+show did tools on
+wait 300
+press Include tools
+show did tools off
+press All chats
+show did all on
+press Token
+wait 100
+press Volume
+show did level 50
+to 60 406
+down
+by 100 0
+up
+wait 50
+press 3 more
+wait 80
+wait 400
+show Haiku 4.5
+press 3 more
+wait 80
+wait 400
+lack Haiku 4.5
+press Past 7 days
+show did week on
+press Retry
+show did retry
+key tab
+key space

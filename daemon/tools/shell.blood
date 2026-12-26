@@ -1,0 +1,361 @@
+/// A chat's MCP tools as commands in its agent's shell (BaudeInternal#688): `mcp__mesh__hosts | jq '.[].name'`.
+///
+/// Each running agent has a folder of its own in the run folder, `agents/<chat>/`: `bin/`, a link to this program for each
+/// tool the chat has (mcp__<server>__<tool>), first on the agent's PATH; and `tools.sock`, which this host answers for that
+/// chat only. A command (shim.blood) connects to it, says which tool and its arguments, and the host runs the call itself,
+/// outside any sandbox the agent's commands are in, as the chat's own server would: the same server, run for the one call.
+/// Only tools the chat runs without asking run this way; the rest are refused, to be called as the MCP tool, where they're
+/// asked about.
+namespace daemon.tools
+
+/// How long a call may take, its server's start included: a task's run or a wait for a reply can take minutes.
+const CALL_MS: u64 = 600_000
+/// How long a server's tools may take to be listed, for its commands' links.
+const LIST_MS: u64 = 15_000
+/// The commands' prefix: Claude Code's own name for an MCP server's tool.
+pub const PREFIX: str = "mcp__"
+
+/// What a chat's commands may run.
+pub struct Shell {
+    pub chat: str
+    pub dir: str
+    /// Its socket's listener, once its folder's made (`n`: that making of it).
+    pub on: u64 = 0
+    n: u64 = 0
+    pub servers: Vec<Server> = []
+    /// Claude Code's rules: a tool (mcp__s__t), a whole server's (mcp__s, mcp__s__*).
+    pub allowed: Vec<str> = []
+    /// The chat's own denied tools, refused whatever allows them.
+    pub denied: Vec<str> = []
+    /// Its agent runs every tool without asking (Bypass), or only plans, so nothing runs.
+    pub all: bool = false
+    pub plan: bool = false
+    pub cwd: str = ""
+}
+
+/// A server run for one call, or for its list of tools.
+struct Running {
+    /// The program, and the command's connection that waits: 0 for a list wanted for links.
+    child: u64
+    to: u64 = 0
+    chat: str
+    server: str
+    /// The tool's own name, and its arguments (JSON): a list if `help`, or for links.
+    tool: str = ""
+    args: str = "{}"
+    help: bool = false
+}
+
+/// Whether a rule names a tool.
+fn rule_names(rule: str, tool: str) -> bool {
+    let r = if rule.ends_with("__*") { rule[0..rule.len - 3].clone() } else { rule.clone() }
+    tool == r || tool.starts_with("${r}__")
+}
+
+/// Whether a tool's one its chat runs without asking: not denied, not planning, and a rule names it, or its whole server.
+fn Shell.lets(s: Shell, tool: str) -> bool {
+    if s.plan || s.denied.any(|r| rule_names(r, tool)) { return false }
+    s.all || s.allowed.any(|r| rule_names(r, tool))
+}
+
+/// A tool's server and its own name: the server named first after mcp__ (the longest, as a server's name may have __ in it).
+fn Shell.split(s: Shell, tool: str) -> Option<(u64, str)> {
+    if !tool.starts_with(PREFIX) { return .None }
+    let rest = tool[PREFIX.len..tool.len].clone()
+    let best: Option<(u64, str)> = .None
+    let long: u64 = 0
+    for i in 0..s.servers.len() {
+        let mark = "${s.servers[i].name}__"
+        if rest.starts_with(mark) && rest.len > mark.len && mark.len > long { long = mark.len; best = .Some((i, rest[mark.len..rest.len].clone())) }
+    }
+    best
+}
+
+/// A name fit to be a command's: letters, digits, _ and - only (a server's tool named a/../b isn't linked).
+fn plain_name(name: str) -> bool {
+    if name == "" { return false }
+    for i in 0..name.len { let b = name.byte(i); if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-') { return false } }
+    true
+}
+
+/// The tools of one of this program's own servers, none for another's.
+fn own_list(s: Server) -> Option<str> {
+    if s.args.len() == 0 { return .None }
+    match s.args[0] {
+        "chat-tools" => .Some(chat_list()),
+        "mesh-tools" => .Some(mesh_list()),
+        "emission-tools" => .Some(emission_list()),
+        "multiplex-tools" => .Some(multiplex_list()),
+        _ => .None,
+    }
+}
+
+/// Where chats' folders can be: the run folder's, and /tmp's for where that's too long a path for a socket; those that are this
+/// user's own. A job's.
+pub fn shell_runs() -> Vec<str> needs { daemon.Starting } {
+    let out: Vec<str> = []
+    for run in [daemon.runtime_dir(), "/tmp/baude-${daemon.Native.uid()}"] {
+        if "$run/agents/".len + 12 + 11 >= 100 { continue }
+        if try { daemon.own_dir("${run}/agents")?; true } catch { _ => false } { out.push("${run}/agents") }
+    }
+    out
+}
+
+/// A chat's folder: none if there's nowhere for it, or another chat's agent has it.
+fn shell_dir(h: daemon.Host, runs: Vec<str>, chat: str, chars: u64) -> Option<str> {
+    let short = ""
+    for i in 0..chat.len { if chat.byte(i) != '-' && short.len < chars { short.push(chat[i..i + 1]) } }
+    for run in runs {
+        let dir = "${run}/${short}"
+        if dir.len + 11 >= 100 { continue }
+        return if h.tools.shells.any(|s| s.dir == dir) { .None } else { .Some(dir) }
+    }
+    .None
+}
+
+/// A chat's folder made (or kept) for its agent starting now, its socket answered from here on with what it's started with.
+/// What the agent's environment has for it, none where there's none.
+pub fn shell_ready(mut h: daemon.Host, chat: str, t: AgentTools) -> Vec<(str, str)> needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { return [] }
+    let m = h.chats.all[i].meta.clone()
+    if t.servers.len() == 0 || local_meta(m) || (m.model ?? "").starts_with("agent/") { return [] }
+    let allowed = t.rules.clone()
+    for r in m.options.allowed_tools { allowed.push(r.clone()) }
+    let s = Shell {
+        chat: chat.clone(), dir: "", servers: t.servers.clone(), allowed, denied: m.options.disallowed_tools.clone(),
+        all: (m.mode ?? "") == "bypassPermissions", plan: (m.mode ?? "") == "plan", cwd: m.cwd.clone(),
+    }
+    if h.tools.shells.find_index(|x| x.chat == chat) is .Some(n) {
+        s.dir = h.tools.shells[n].dir.clone()
+        s.on = h.tools.shells[n].on
+        s.n = h.tools.shells[n].n
+        h.tools.shells[n] = s.clone()
+    } else {
+        let runs = daemon.chats.shell_runs(h, i)
+        let first = shell_dir(h, runs, chat, 12)
+        let .Some(dir) = if first is .Some(_) { first } else { shell_dir(h, runs, chat, 32) } else { return [] }
+        s.dir = dir
+        s.n = h.token()
+        h.tools.shells.push(s.clone())
+    }
+    link(mut h, s)
+    let path = h.env("PATH")
+    for e in h.chats.all[i].environment { if e.key == "PATH" { path = e.value.clone() } }
+    [("PATH", if path == "" { "${s.dir}/bin" } else { "${s.dir}/bin:${path}" }), ("BAUDE_AGENT_DIR", s.dir.clone())]
+}
+
+/// bin/ brought up to date: a link for each of its servers' tools, those it no longer has gone, the rest left as they are (a
+/// command being run isn't taken away). A server that isn't this program's own is started to list them.
+fn link(mut h: daemon.Host, s: Shell) needs { daemon.Here } {
+    let wanted: Vec<str> = []
+    let kept: Vec<str> = []
+    for x in s.servers {
+        if !plain_name(x.name) { continue }
+        if own_list(x) is .Some(list) { for t in names_in(list) { if plain_name(t) { wanted.push("${PREFIX}${x.name}__${t}") } } }
+        else {
+            kept.push("${PREFIX}${x.name}__")
+            run_server(mut h, Running { child: 0, chat: s.chat.clone(), server: x.name.clone() })
+        }
+    }
+    let _ = h.put_work("shell ${s.n}", .Tools { work: .Shell { dir: s.dir.clone(), fresh: s.on == 0, exe: h.exe.clone(), wanted, kept } })
+}
+
+/// A chat's folder made if it's new, with nothing of one before it, and its links: before its agent starts, as all that's
+/// asked to be written is. Why it couldn't be.
+fn shell_made(dir: str, fresh: bool, exe: str, wanted: Vec<str>, kept: Vec<str>) -> str needs { daemon.Away } {
+    if fresh {
+        try { daemon.own_dir(dir)? } catch { e => return daemon.os_text(e, dir) }
+        try { std.sys.Fs.remove("${dir}/tools.sock")? } catch { _ => {} }
+    }
+    put_links(dir, exe, wanted, kept)
+    ""
+}
+
+/// It's there: its socket's answered from here on.
+fn shell_there(mut h: daemon.Host, n: u64, why: str) needs { daemon.Here } {
+    let .Some(i) = h.tools.shells.find_index(|s| s.n == n && s.on == 0) else { return }
+    if why != "" { std.sys.Stdio.eprintln("baude-server: a chat's shell tools: $why"); return }
+    let (chat, dir) = (h.tools.shells[i].chat.clone(), h.tools.shells[i].dir.clone())
+    let on = h.listen(.Tools, "shell $chat", "${dir}/tools.sock", false)
+    h.tools.shells[i].on = on
+}
+
+/// The links wanted put there; those of `kept`'s beginnings are left as they are, every other goes.
+fn put_links(dir: str, exe: str, wanted: Vec<str>, kept: Vec<str>) needs { std.sys.Fs } {
+    let bin = "${dir}/bin"
+    if !daemon.is_dir(bin) { try { std.sys.Fs.create_dir_mode(bin, 0o700)? } catch { _ => return } }
+    let there: Vec<str> = []
+    for e in (try { std.sys.Fs.list(bin)? } catch { _ => [] }) {
+        if wanted.contains(e.name) && (try { std.sys.Fs.read_link("${bin}/${e.name}")? } catch { _ => "" }) == exe { there.push(e.name.clone()); continue }
+        if kept.any(|k| e.name.starts_with(k)) && !wanted.contains(e.name) { continue }
+        try { std.sys.Fs.remove("${bin}/${e.name}")? } catch { _ => {} }
+    }
+    for w in wanted { if !there.contains(w) { try { std.sys.Fs.symlink(exe, "${bin}/${w}")? } catch { _ => {} } } }
+}
+
+/// A chat's agent gone: its folder and socket with it. (Calls that are out go on to their end, as they would.)
+pub fn shell_gone(mut h: daemon.Host, chat: str) {
+    let .Some(i) = h.tools.shells.find_index(|s| s.chat == chat) else { return }
+    let .Some(s) = h.tools.shells.try_remove(i) else { return }
+    if s.on != 0 { h.end(s.on) }
+    h.put(.Tree { path: s.dir.clone() })
+}
+
+fn clear_shell(dir: str) needs { std.sys.Fs } { try { std.sys.Fs.remove_tree(dir)? } catch { _ => {} } }
+
+/// What a host before this one left (it stopped without letting them go), which nothing answers: in the run folder this one's
+/// would be in, not one another host of this user's may have.
+fn sweep_shells() needs { daemon.Starting } {
+    let agents = "${daemon.runtime_dir()}/agents"
+    if agents.len + 24 >= 100 { agents = "/tmp/baude-${daemon.Native.uid()}/agents" }
+    if daemon.Native.owner(daemon.c(agents).view_of()) != daemon.Native.uid().to_i64() { return }
+    for e in (try { std.sys.Fs.list(agents)? } catch { _ => [] }) {
+        // (one whose host still answers at its socket isn't left over)
+        let dir = "${agents}/${e.name}"
+        let fd = daemon.Native.dial(daemon.c("${dir}/tools.sock").view_of(), 0)
+        if fd >= 0 { daemon.Native.close(fd); continue }
+        clear_shell(dir)
+    }
+}
+
+// ---- a call
+
+fn shell_said(mut h: daemon.Host, to: u64, field: str, value: str) {
+    let f = daemon.Fields.new()
+    f.raw(field, value)
+    h.write(to, f.finish())
+    h.write(to, "\n")
+}
+fn shell_failed(mut h: daemon.Host, to: u64, why: str) { shell_said(mut h, to, "error", daemon.quoted(why)) }
+
+/// A command's request, one line: {tool, arguments} or {tool, help}.
+fn shell_asked(mut h: daemon.Host, chat: str, to: u64, line: str) needs { daemon.Here } {
+    let .Some(i) = h.tools.shells.find_index(|s| s.chat == chat) else { h.end(to); return }
+    if !daemon.is_json(line) { shell_failed(mut h, to, "not a request"); return }
+    let c = daemon.cursor(line)
+    let tool = daemon.text_at(c, "tool")
+    let help = daemon.flag_at(c, "help")
+    let .Some((n, own)) = h.tools.shells[i].split(tool) else { shell_failed(mut h, to, "$tool isn't one of this chat's tools"); return }
+    let server = h.tools.shells[i].servers[n].clone()
+    if help {
+        if own_list(server) is .Some(list) { shell_help(mut h, to, server.name, own, daemon.cursor(list)); return }
+    } else if !h.tools.shells[i].lets(tool) {
+        shell_failed(mut h, to, "$tool asks for your approval in this chat, so it can't run from the shell: call it as the MCP tool")
+        return
+    }
+    let args = daemon.raw_at(c, "arguments")
+    run_server(mut h, Running { child: 0, to, chat: chat.clone(), server: server.name.clone(), tool: own, help, args: if args == "" || args == "null" { "{}" } else { args } })
+}
+
+fn shell_help(mut h: daemon.Host, to: u64, server: str, tool: str, list: std.json.Cursor) {
+    let it = list
+    while daemon.next_of(mut it) is .Some(t) { if daemon.text_at(t, "name") == tool { shell_said(mut h, to, "tool", daemon.raw_of(t)); return } }
+    shell_failed(mut h, to, "$server doesn't list $tool")
+}
+
+/// What's said to an MCP server first, and once it's answered.
+const MCP_HELLO: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"baude-task\",\"version\":\"0.1.0\"}}}"
+const MCP_READY: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+
+/// Whether a server's line is a request or a notice of its own: ping answered, any other refused, so it never waits on us.
+fn own_request(mut h: daemon.Host, child: u64, c: std.json.Cursor) -> bool {
+    let .Some(method) = daemon.opt_text(c, "method") else { return false }
+    let id = daemon.raw_at(c, "id")
+    if id == "" || id == "null" { return true }
+    let said = if method == "ping" { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"not supported\"}" }
+    h.write(child, "{\"jsonrpc\":\"2.0\",\"id\":$id,$said}\n")
+    true
+}
+
+/// A server started for one thing asked of it: MCP's hello first, the rest as it answers (`server_says`).
+fn run_server(mut h: daemon.Host, move r: Running) needs { daemon.Here } {
+    let .Some(i) = h.tools.shells.find_index(|s| s.chat == r.chat) else { return }
+    let .Some(n) = h.tools.shells[i].servers.find_index(|s| s.name == r.server) else { return }
+    let s = h.tools.shells[i].servers[n].clone()
+    // (by a shell, in the chat's folder if it's there still)
+    let argv: Vec<str> = ["/bin/sh", "-c", "cd -- \"$$1\" 2>/dev/null; shift; exec \"$$@\"", "sh", h.tools.shells[i].cwd.clone(), h.exe.clone()]
+    for a in s.args { argv.push(a.clone()) }
+    let child = h.child(.Tools, "call", daemon.Command { argv, cwd: ".", env: s.env.clone(), input: true, err: .Drop })
+    r.child = child
+    h.after(.Tools, "late $child", if r.to == 0 || r.help { LIST_MS } else { CALL_MS })
+    h.write(child, "$MCP_HELLO\n")
+    h.tools.running.push(move r)
+}
+
+/// One that's done with: what it came to is said already.
+fn server_over(mut h: daemon.Host, child: u64) {
+    h.tools.running.retain(|r| r.child != child)
+    h.cancel(.Tools, "late $child")
+    h.end(child)
+}
+
+fn server_failed(mut h: daemon.Host, child: u64, why: str) {
+    let .Some(i) = h.tools.running.find_index(|r| r.child == child) else { return }
+    if h.tools.running[i].to != 0 { shell_failed(mut h, h.tools.running[i].to, why) }
+    server_over(mut h, child)
+}
+
+/// A line of such a server's: the answer to what it was asked.
+fn server_says(mut h: daemon.Host, child: u64, line: str) needs { daemon.Here } {
+    let .Some(i) = h.tools.running.find_index(|r| r.child == child) else { return }
+    if !daemon.is_json(line) { return }
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) { return }
+    if own_request(mut h, child, c) { return }
+    let id = daemon.raw_at(c, "id")
+    if id != "1" && id != "2" { return }
+    let r = h.tools.running[i].clone()
+    if daemon.node_at(c, "error") is .Some(e) { server_failed(mut h, child, "${r.server}: ${daemon.text_at(e, "message")}"); return }
+    let lists = r.to == 0 || r.help
+    if id == "1" {
+        h.write(child, "$MCP_READY\n")
+        h.write(child, if lists { "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n" }
+            else { "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":${daemon.quoted(r.tool)},\"arguments\":${r.args}}}\n" })
+        return
+    }
+    let result = daemon.node_at(c, "result") ?? c
+    if r.to == 0 { listed_links(mut h, r, daemon.list_at(result, "tools")) }
+    else if r.help { shell_help(mut h, r.to, r.server, r.tool, daemon.list_at(result, "tools")) }
+    else { shell_said(mut h, r.to, "result", daemon.raw_of(result)) }
+    server_over(mut h, child)
+}
+
+/// A server's tools listed: their links, beside the others'.
+fn listed_links(mut h: daemon.Host, r: Running, tools: std.json.Cursor) {
+    let .Some(i) = h.tools.shells.find_index(|s| s.chat == r.chat) else { return }
+    let mine = "${PREFIX}${r.server}__"
+    let wanted: Vec<str> = []
+    let it = tools
+    while daemon.next_of(mut it) is .Some(t) { let name = daemon.text_at(t, "name"); if plain_name(name) { wanted.push("${mine}${name}") } }
+    let others: Vec<str> = []
+    for s in h.tools.shells[i].servers { if s.name != r.server { others.push("${PREFIX}${s.name}__") } }
+    let _ = h.put_work("links", .Tools { work: .Shell { dir: h.tools.shells[i].dir.clone(), fresh: false, exe: h.exe.clone(), wanted, kept: others } })
+}
+
+/// What a chat's socket, a command's connection or a server run for one says.
+fn shell_ev(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if tag == "call" {
+        let name = if h.tools.running.find_index(|r| r.child == id) is .Some(i) { h.tools.running[i].server.clone() } else { return }
+        match move ev {
+            .Line { text } => server_says(mut h, id, text)
+            .Failed { why } => server_failed(mut h, id, "$name didn't start: $why")
+            .Closed | .Exit { .. } => server_failed(mut h, id, "$name stopped before it answered")
+            _ => {}
+        }
+        return
+    }
+    let chat = tag[6..tag.len].clone()
+    match move ev {
+        .Line { text } => shell_asked(mut h, chat, id, text)
+        .Failed { why } => if h.tools.shells.find_index(|s| s.on == id) is .Some(_) { std.sys.Stdio.eprintln("baude-server: a chat's shell tools: $why") }
+        .Closed => h.end(id)
+        _ => {}
+    }
+}
+
+fn shell_late(mut h: daemon.Host, child: u64) {
+    let .Some(i) = h.tools.running.find_index(|r| r.child == child) else { return }
+    let r = h.tools.running[i].clone()
+    let seconds = (if r.to == 0 || r.help { LIST_MS } else { CALL_MS }) / 1000
+    server_failed(mut h, child, "${r.server} didn't answer within ${seconds} s")
+}

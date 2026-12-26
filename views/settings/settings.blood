@@ -1,0 +1,352 @@
+/// Settings: a dialog over the window, its pages across its top. ☰, ⌘, and whoever wants one of its pages says
+/// `.In(at, .Settings(.Open("subscriptions")))`; "" is the page it was last on.
+namespace views.settings
+
+pub enum Msg {
+    Open(str)
+    Turn(str)
+    Close
+    None
+    Feedback
+    Ongoing
+    /// A menu's row picked: which, and what it's now.
+    Set(str, str)
+    /// A phone's app, for the code font just picked.
+    StartAgain
+    Flag(client.Flag, bool)
+    /// Show in Applications.
+    Listed(bool)
+    Step(client.Scale, bool)
+    /// The host Telemetry is about.
+    About(str)
+    /// Dependencies' Hosts filter: one picked, alone or with the others.
+    Pick(str, bool)
+    Decider(wire.DecidersWhat, str)
+    DeciderAdd
+    /// A new decider's lines: its name, its URL.
+    Line(u64, ui.InputEvent)
+    Blink(u64, u64)
+    /// The next step of an accent on its way to another.
+    Fade
+    /// The theme kept here is read again: Emission has no host to ask for it.
+    Worn
+    /// A finger sideways over a phone's page: how much further, whether it's gone, and when (milliseconds).
+    Slide(f32, bool, u64)
+    Settle
+    /// The bar of pages slid along by a finger: by how much, from where, and how far it goes.
+    Bar(f32, f32, f32)
+}
+
+/// An accent on its way: what it was and what it will be, each its ground and its ink, and since when.
+@derive(Copy)
+struct Fade { ground: ui.Color, ink: ui.Color, to_ground: ui.Color, to_ink: ui.Color, since: u64 }
+const FADE: u64 = 200
+
+/// What the app keeps once: the page it's on.
+pub struct State {
+    pub page: str = ""
+    /// The themes this computer has, once its host has said; why the one picked can't be used.
+    themes: Vec<wire.Theme> = []
+    /// `App.themes_changed` as they were last asked for.
+    changed: u64 = 0
+    asked: bool = false
+    /// How often Emission has looked for a theme that isn't kept here yet.
+    tries: u32 = 0
+    refused: str = ""
+    /// Telemetry's host.
+    about: str = ""
+    deps: Vec<HostDeps> = []
+    /// The speech models, which this computer's own app has or hasn't.
+    voice: Vec<wire.Dep> = []
+    deciders: Vec<wire.Decider> = []
+    deciders_error: str = ""
+    /// The lines typed for a new one.
+    lines: Vec<kit.Edit> = []
+    clock: u64 = 0
+    /// What the look was last made of.
+    listings: u64 = 0
+    news: u64 = 0
+    dark: bool = false
+    dressed: str = ""
+    /// And the accent apart from the rest of it.
+    accent: str = ""
+    fade: Option<Fade> = .None
+    slide: Slide = Slide {}
+    /// Whether the system's dark: a theme light in both is drawn light all the same.
+    pub system: Option<bool> = .None
+    font: str = ""
+    /// The theme's package.
+    pack: Pack = Pack {}
+    /// The theme that was on last, as this computer has it: worn from the first frame, whatever its host says after.
+    last: Last = .Unasked
+    /// What the host said its themes are, and the package that's kept here.
+    said: str = ""
+    kept: str = ""
+    sum: u32 = 0
+}
+
+pub struct Seat { pub none: bool = false }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Settings(move m)) }
+
+const PAGES: [str; 7] = ["general", "operator", "access", "usage", "subscriptions", "dependencies", "telemetry"]
+const WIDE: f32 = 820.0
+
+fn page_icon(page: str) -> look.Icon { match page { "subscriptions" => .SystemUsers, "dependencies" => .PackageXGeneric, "telemetry" => .DocumentOpenRecent, "access" => .DialogPassword, "operator" => .Operator, "usage" => .Usage, _ => .EmblemSystem } }
+fn page_title(page: str) -> str {
+    match page { "subscriptions" => words.subscriptions.title(), "dependencies" => words.deps.title(), "telemetry" => words.telemetry.title(), "access" => words.access.title(), "operator" => words.operators.title(), "usage" => words.subscriptions.sort_usage(), _ => words.subscriptions.general() }
+}
+
+fn now_on(s: views.Model) -> str { for p in PAGES { if p == s.areas.settings.page { return p.clone() } }; "subscriptions" }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match m {
+        .Open(page) => {
+            if page != "" { s.areas.settings.page = page }
+            if !s.is_open(at, .Settings, "settings") { s.open(at, views.Over { area: .Settings, kind: .Dialog, what: "settings", w: WIDE }) }
+            begin(mut s, at, mut cmds)
+        }
+        .Turn(page) => { if s.windows[s.window(at)].narrow() { slide_to(mut s, at, page) }; left(mut s); s.areas.settings.page = page; begin(mut s, at, mut cmds) }
+        .Close => { let _ = s.shut(at) }
+        .None => return
+        .Feedback => { let _ = s.shut(at); cmds.send(.In(at, .Feedback(.Show))) }
+        .Ongoing => { let _ = s.shut(at); cmds.send(.In(at, .Frame(.Do(.Ongoing)))) }
+        .Set(what, to) => set(mut s, what, to)
+        .StartAgain => s.app.call(.Settings, "again", .Phone, client.PhoneAsk { does: "restart" }.text())
+        .Flag(f, on) => { s.app.prefs.set_flag(f, on); s.app.keep_prefs(); s.looks += 1; views.dialogs.updates_tick(mut s) }
+        .Listed(on) => views.dialogs.launcher_set(mut s, on)
+        .Step(of, up) => { s.app.prefs.step_scale(of, up); s.app.keep_prefs(); s.looks += 1 }
+        .About(host) => { s.areas.settings.about = host; views.telemetry.watch(mut s, s.areas.settings.about.clone()) }
+        .Pick(key, add) => pick_hosts(mut s, key, add)
+        .Decider(what, id) => decider_does(mut s, what, id)
+        .DeciderAdd => decider_add(mut s)
+        .Line(i, ev) => line_typed(mut s, at, i, move ev, mut cmds)
+        .Blink(i, ns) => line_tick(mut s, at, i, ns, mut cmds)
+        .Fade => fade_on(mut s)
+        .Worn => { s.areas.settings.last = .Unasked; s.areas.settings.dressed = ""; dress(mut s) }
+        .Slide(by, over, ms) => slide(mut s, at, by, over, ms, mut cmds)
+        .Settle => settling(mut s, at)
+        .Bar(by, from, most) => {
+            // (several come between two frames: each goes on from the last, `from` being the bar as it was drawn)
+            let on = place_of(now_on(s)) + 1
+            let had = if s.areas.settings.slide.bar_on == on { s.areas.settings.slide.bar } else { from }
+            s.areas.settings.slide.bar = std.num.clamp<f32>(had + by, 0.0, most)
+            s.areas.settings.slide.bar_on = on
+            s.touch(.Settings)
+        }
+    }
+}
+
+fn begin(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let page = now_on(s)
+    if page == "general" { ask_themes(mut s); if s.record { views.record.weigh(mut s) } }
+    if page == "subscriptions" { views.accounts.begin(mut s, at, mut cmds) }
+    if page == "operator" || page == "access" || page == "usage" { views.access.begin(mut s, at, page) }
+    if page == "telemetry" && s.app.host_at(s.areas.settings.about) is .None { s.areas.settings.about = s.app.meta_host() }
+    if page == "dependencies" { empty_lines(mut s); ask_deps(mut s) }
+    if page == "telemetry" {
+        views.telemetry.watch(mut s, s.areas.settings.about.clone())
+    }
+}
+fn left(mut s: views.Model) { views.accounts.end(mut s); views.access.end(mut s); views.telemetry.watch(mut s, "") }
+
+fn ask_themes(mut s: views.Model) {
+    let host = s.app.meta_host()
+    if host == "" { return }
+    s.areas.settings.asked = true
+    let _ = s.app.ask(host, .Settings, "themes", "{\"op\":\"themes\"}")
+}
+
+/// Puts what's picked on the look, whenever that or light and dark has changed: the sizes, the accent, the theme, the fonts.
+pub fn dress(mut s: views.Model) {
+    if s.areas.settings.system is .None { s.areas.settings.system = .Some(s.look.dark) }
+    // (a phone may be told to be one or the other)
+    let (listings, dark) = (s.app.listings, match s.app.prefs.word(.Appearance) { "light" => false, "dark" => true, _ => s.areas.settings.system ?? s.look.dark })
+    if s.areas.settings.listings == listings && s.areas.settings.dark == dark && s.areas.settings.dressed != "" { return }
+    s.areas.settings.listings = listings
+    // (Dependencies, asked while a host was away: again as it's there)
+    if s.areas.settings.deps.any(|h| h.error == words.host_status.host_absent() && s.app.there(h.host)) { ask_deps(mut s) }
+    // (written by another app: what's drawn by them is drawn again)
+    if s.areas.settings.news != s.app.prefs_news {
+        s.areas.settings.news = s.app.prefs_news
+        s.looks += 1
+        if s.emission && s.areas.settings.last is .Answered { s.areas.settings.last = .Unasked; s.areas.settings.tries = 0 }
+    }
+    s.areas.settings.dark = dark
+    let theme = s.app.theme_shown()
+    if (theme != "" && !s.areas.settings.asked) || s.areas.settings.changed != s.app.themes_changed { s.areas.settings.changed = s.app.themes_changed; ask_themes(mut s) }
+    if theme != "" && s.app.settled() && s.areas.settings.last is .Unasked { s.areas.settings.last = .Asked; s.app.call(.Settings, "theme-kept", .Kept, "{\"name\":${client.quoted(LAST)}}") }  // (untyped: this app's own file, kept by the shell)
+    let accent = s.app.prefs.word(.Accent)
+    let text = s.app.prefs.scale(.Text).to_f32()
+    let icons = s.app.prefs.scale(.Icon).to_f32()
+    let on: Option<wire.Theme> = .None
+    let refused = ""
+    let (light, night) = (look.Colors.light(), look.Colors.dark())
+    for t in s.areas.settings.themes {
+        if t.name != theme || theme == "" { continue }
+        if t.error != "" { refused = words.shared_settings.theme_refused(t.name, t.error) } else { on = .Some(t.clone()) }
+    }
+    // (drawn once all of it's here, not colours first and the rest after)
+    if on is .Some(t) { if !packed(mut s, t) && s.areas.settings.dressed != "" { return } } else { s.areas.settings.pack = Pack { given: s.areas.settings.pack.given.clone() } }
+    if theme != s.app.prefs.word(.Theme) { } else if on is .Some(t) { keep_last(mut s, t.name) } else if theme == "" && s.areas.settings.kept != "" { s.areas.settings.kept = ""; s.app.call(.Settings, "theme-let-go", .Keep, "{\"name\":${client.quoted(LAST)},\"text\":\"\"}") }  // (untyped: this app's own file, kept by the shell)
+    let more = if on is .Some(t) { chosen(s, t) } else { "" }
+    let made = "${dark} ${text} ${icons} ${s.areas.settings.themes.len()} ${theme} ${s.areas.settings.pack.sha} ${s.areas.settings.pack.whole} ${std.hash.crc32(std.bytes.of_str(more).view_of())}"
+    let font = s.app.prefs.word(.CodeFont)
+    let worn = "${font} ${if s.areas.settings.pack.whole { s.areas.settings.pack.sha.clone() } else { "" }}"
+    if (has_fonts(s) || theme != "" || s.areas.settings.font != "") && worn != s.areas.settings.font && !(on is .Some(_) && !s.areas.settings.pack.whole && s.areas.settings.pack.sha != "") {
+        s.areas.settings.font = move worn
+        s.app.call(.Settings, "font", .Font, "{\"family\":${client.quoted(font)},\"theme\":[${faces_of(s)}],\"id\":${client.quoted(s.areas.settings.pack.sha)}}")
+    }
+    let same = made == s.areas.settings.dressed
+    if same && accent == s.areas.settings.accent { return }
+    s.areas.settings.accent = accent.clone()
+    s.areas.settings.dressed = move made
+    if on is .Some(t) { light.takes(t.light); night.takes(t.dark) }
+    let shown = look.shown_dark(light.frame, night.frame, dark)
+    let c = if shown { move night } else { move light }
+    c.accented(accent, shown)
+    let (skin, art) = look.Skin.of(c, if on is .Some(t) { "${t.css}${more}" } else { "" }, s.areas.settings.pack.skin)
+    // (what's lit and pressed is in the theme's own button colour, unless the person picked an accent)
+    if accent != "" { skin.primary = .None } else if skin.primary is .Some(p) { c.accent_bg_color = p.fill; c.accent_fg_color = p.ink }
+    if s.areas.settings.pack.scene { if views.scened(s) { skin.over_scene(s.areas.settings.pack.skin) } } else { views.set_scene(mut s, "", []) }
+    s.kit.paints(art)
+    s.kit.classic = skin.classic
+    s.kit.trims(skin.papers)
+    if !same { s.kit.undeal() }
+    if !same { cut_up(mut s, skin) }
+    s.areas.settings.fade = .None
+    // (only the accent is another: it goes there from what's in sight)
+    if same && !s.look.still {
+        let (ground, ink) = (s.look.c.accent_bg_color, s.look.c.accent_color)
+        s.areas.settings.fade = .Some(Fade { ground, ink, to_ground: c.accent_bg_color, to_ink: c.accent_color, since: s.app.now })
+        c.accent_bg_color = ground
+        c.accent_color = ink
+        s.later(views.At {}, 16, .Settings(.Fade), "accent")
+    }
+    s.areas.settings.refused = move refused
+    s.repaint(look.Look { c, text, icons, dark: shown, skin: move skin, ..s.look.clone() })
+    bars(mut s)
+}
+
+/// A phone's own bars are over the window: their signs are to be seen on it, and on the black of what's opened large.
+pub fn bars(mut s: views.Model) {
+    if s.look.native { s.app.call(.Settings, "bars", .Look, "{\"dark\":${s.look.dark || views.files.any_large(s)}}") }  // (untyped: one field, for our own shell)
+}
+
+fn fade_on(mut s: views.Model) {
+    let .Some(f) = s.areas.settings.fade else { return }
+    let gone = if s.app.now > f.since { s.app.now - f.since } else { 0 }
+    let part = std.num.min<f32>(gone.to_f32() / FADE.to_f32(), 1.0)
+    let c = s.look.c
+    c.accent_bg_color = if part < 1.0 { look.mix(f.ground, f.to_ground, part) } else { f.to_ground }
+    c.accent_color = if part < 1.0 { look.mix(f.ink, f.to_ink, part) } else { f.to_ink }
+    if part < 1.0 { s.later(views.At {}, 16, .Settings(.Fade), "accent") } else { s.areas.settings.fade = .None }
+    s.repaint(look.Look { c, ..s.look.clone() })
+}
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag.starts_with("paste ") { line_pasted(mut s, if r.tag == "paste 0" { 0 } else { 1 }, client.text_at(std.json.Cursor.new(r.body), "text")); return }
+    if r.tag == "deps" || r.tag == "voice" || r.tag.starts_with("decider") { deps_came(mut s, r); return }
+    if r.tag.starts_with("theme-file ") { piece_came(mut s, r); return }
+    if r.tag == "theme-kept" { last_came(mut s, r); return }
+    if r.tag != "themes" { return }
+    if r.error != "" { s.areas.settings.asked = false; return }
+    s.areas.settings.themes = wire.ThemesReply.read(std.json.Cursor.new(r.body)).themes
+    s.areas.settings.said = r.body.clone()
+    s.areas.settings.last = .Answered
+    s.areas.settings.dressed = ""
+    s.looks += 1
+}
+pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// The dialog, over the window.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.what != "settings" { return }
+    let l = s.look
+    let at = o.at
+    let w = room.w
+    let h = room.h
+    let page = now_on(s)
+    if s.windows[s.window(at)].narrow() { filled(s, at, room, page, mut v); return }
+    let side: f32 = if w < 560.0 { 14.0 } else { 31.0 }
+    views.parts.dialog(l, mut v, words.window.settings_title(), w, h) { mut v =>
+        head(s, at, mut v, w - 2.0, page)
+        body(s, at, mut v, page, w - 2.0, h - 49.0, side)
+    }
+}
+
+fn body(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w: f32, h: f32, side: f32) {
+    v.scroll("body ${page}", ui.Box { h: .Fixed(h) }) { mut v =>
+        v.col("page", ui.Box { gap: 24.0, pad: ui.Insets { left: side, top: 23.0, right: side, bottom: 24.0 } }) { mut v => inside(s, at, mut v, page, w - side * 2.0) }
+    }
+}
+
+fn inside(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, page: str, w: f32) {
+    if page == "general" { general(s, at, w, mut v) }
+    if page == "subscriptions" { views.accounts.page(s, at, w, mut v) }
+    if page == "dependencies" { dependencies(s, at, w, mut v) }
+    if page == "telemetry" { views.telemetry.groups(s, at, w, mut v) }
+    if page == "operator" || page == "access" || page == "usage" { views.access.page(s, at, page, w, mut v) }
+}
+
+/// The pages by name, or by icon alone where the window's too narrow for their names.
+fn head(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, page: str) {
+    let l = s.look
+    let icon = kit.icon_size(l, 16.0)
+    let all: f32 = 0.0
+    for p in PAGES { all += icon + 6.0 + std.f32.ceil(l.wide(page_title(p), kit.TEXT, look.SANS_BOLD)) + 2.0 }
+    // (12 beside each, as Rust's, and down to 7 where there are too many for that)
+    let beside = std.num.clamp<f32>(std.f32.floor((w - all - 2.0 * (kit.SHORT + 8.0)) / (2.0 * PAGES.len().to_f32())), 0.0, 12.0)
+    let named = beside >= 7.0
+    v.row("head", ui.Box { h: .Fixed(47.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.spacer("start", .Fixed(kit.SHORT), .Fixed(1.0))
+        v.space()
+        v.row("pages", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }) { mut v => for p in PAGES { tab(l, at, mut v, p, p == page, named, if named { beside } else { 12.0 }) } }
+        v.space()
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, msg(at, .Close))
+    }
+}
+
+fn tab(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, p: str, on: bool, named: bool, beside: f32) {
+    let ink = l.c.window_fg_color
+    let ground = v.style(ui.Style { bg: if on { .Some(kit.glaze(l, ink, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, ink, if on { 0.1 } else { 0.07 })), radius: l.control() })
+    v.row("page ${p}", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(beside, 6.0), style: ground }) { mut v =>
+        kit.icon(l, mut v, "icon", page_icon(p), 16.0, kit.ink(l))
+        if named { kit.text(l, mut v, "name", page_title(p), kit.TEXT, kit.ink(l), look.SANS_BOLD) }
+    }
+    v.on_click(msg(at, .Turn(p.clone())))
+    v.describe(if on { ui.SELECTED } else { 0u8 }, page_title(p))
+}
+
+/// What's in a menu it named with `views.menu(at, .Settings, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    // (a menu's name is cut at its spaces: an option's own comes as the id)
+    if what == "option" { general_menu(s, at, "option ${id.trim()}", mut m); return }
+    if what == "hosts" { views.parts.hosts_menu(picked(s), choices(s), mut m, |key: str, add: bool| -> views.Msg { msg(at, .Pick(key.clone(), add)) }); return }
+    if what != "telemetry" { general_menu(s, at, what, mut m); return }
+    for h in s.app.hosts { m.add(kit.Item<views.Msg> { label: h.called(), checked: .Some(h.key == s.areas.settings.about), msg: .Some(msg(at, .About(h.key.clone()))) }) }
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "settings" { left(mut s); s.areas.settings.slide = Slide {} } }
+
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

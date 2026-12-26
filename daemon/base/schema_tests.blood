@@ -1,0 +1,50 @@
+/// What baude-wire's unnull.rs and its types' own tests ask, and serde's words for what isn't a request.
+namespace daemon.schema
+
+fn kept(line: str, want: str) needs { std.test.Asserts } {
+    let got = unnulled(line) ?? line.clone()
+    assert got == want
+}
+
+test "nulls the schema doesn't let be are left out, with their commas" {
+    kept(r#"{"op":"ping"}"#, r#"{"op":"ping"}"#)
+    kept(r#"{"op":"ping","t":null}"#, r#"{"op":"ping"}"#)
+    kept(r#"{ "op" : "task", "script" : null , "session":"a","id" : null }"#, r#"{ "op" : "task" , "session":"a" }"#)
+    kept(r#"{"script":null,"op":"task","session":"a"}"#, r#"{"op":"task","session":"a"}"#)
+    kept(r#"{"op":"git","req":1,"what":"page","branch":null,"parent":null}"#, r#"{"op":"git","req":1,"what":"page","parent":null}"#)
+    // (an op that isn't the schema's is left as it is, as is what isn't an object)
+    kept(r#"{"op":"no_such_op","x":null}"#, r#"{"op":"no_such_op","x":null}"#)
+    kept("null", "null")
+}
+
+test "a null inside text is no null" {
+    kept(r#"{"op":"error","error":"null","detail":"a null b"}"#, r#"{"op":"error","error":"null","detail":"a null b"}"#)
+}
+
+test "what isn't the schema's is said" {
+    assert stranger(r#"{"op":"ping"}"#).is_none()
+    assert stranger(r#"{"op":"no_such_op"}"#) == .Some(r#"no op "no_such_op" in the schema"#)
+    assert stranger(r#"{}"#) == .Some("no op null in the schema")
+    assert stranger(r#"{"op":"ping","zeta":1,"alpha":2}"#) == .Some("ping.alpha: ping has no such field")
+}
+
+fn refused(line: str, want: str) needs { std.test.Asserts } {
+    let got = if not_a_request(line) is .Some(n) { match n { .UnknownOp { said } => said.clone(), .Invalid { said } => said.clone() } } else { "" }
+    assert got == want
+}
+
+test "a request is told from an op that's none, and from one whose fields are wrong" {
+    refused(r#"{"op":"ping"}"#, "")
+    refused(r#"{"op":"no_such"}"#, r#"no request "no_such""#)
+    refused(r#"{}"#, r#"no request """#)
+    refused(r#"{"op":"task","session":"a"}"#, "task: missing field `id`")
+    refused(r#"{"op":"task","session":5,"id":"b"}"#, "task: invalid type: number, expected a string")
+}
+
+test "types the tools read are there by name" {
+    for name in ["TaskReply", "TasksReply", "TaskRunReply", "TaskStarted", "TaskAnswered", "InboxRaised", "InboxDone", "InboxAnswered", "AutofixReply",
+        "BotDocsReply", "BotSetReply", "WaitsOnReply", "Attached", "Started", "Sessions", "TranscriptReply", "SearchChatsReply", "AccountsReply",
+        "MultiplexReply", "EmissionReply", "NotesReply", "EditsReply", "EditReply", "HelloReply", "InboxButton", "TaskField", "Info", "AccessReply"] {
+        assert named(name) != 0
+    }
+}

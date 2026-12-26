@@ -1,0 +1,1267 @@
+/// Notebooks of Markdown pages on a host: a Bot's memory (its Home and its other pages), and the Shared notebook. Each page
+/// is what's accepted of it with the changes an agent made since, waiting to be accepted or rejected. What's written or
+/// decided is saved a moment after, and put together with what the agent wrote meanwhile: nothing of either is dropped.
+namespace client
+
+pub const HOME_PAGE: str = "Home"
+/// The Shared notebook's session on its host.
+pub const SHARED_BOOK: str = "shared"
+/// What's typed is saved this long after the last key.
+const DOC_SAVE_S: f64 = 0.6
+/// How many times a save the agent's writing came before is made again at once.
+const DOC_TRIES: u64 = 3
+/// How long till a page's saved again, its last save not taken.
+const DOC_AGAIN_S: f64 = 20.0
+/// How long Accept or Reject is held to decide every change on the page.
+pub const HOLD_S: f64 = 0.9
+/// How long a host's waited for as the Shared notebook's looked for.
+const SHARED_S: f64 = 5.0
+
+// ---- what changed, by lines
+
+/// Lines a0..a1 made lines b0..b1.
+@derive(Copy, Eq) struct LineRun { a0: u64, a1: u64, b0: u64, b1: u64 }
+
+/// Its lines, each with its newline.
+priv fn lines_kept(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len { if text.byte(i) == 10 { out.push(text[from..i + 1].clone()); from = i + 1 } }
+    if from < text.len { out.push(text[from..text.len].clone()) }
+    out
+}
+
+priv fn put_together(xs: Vec<str>, from: u64, to: u64) -> str { let out = ""; for i in from..to { out.push(xs[i]) }; out }
+
+/// Past this many lines changed, two texts are matched by the lines each has once.
+const DIFF_MOST: i64 = 1000
+
+/// Where they differ, in order.
+fn line_runs(a: Vec<str>, b: Vec<str>) -> Vec<LineRun> {
+    // (each line as a number: they're compared many times)
+    let ids = Map.new<str, u64>()
+    let x: Vec<u64> = []
+    let y: Vec<u64> = []
+    for l in a { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; x.push(n) }
+    for l in b { let n = ids.lookup(l) ?? ids.len(); if n == ids.len() { ids.insert(l.clone(), n) }; y.push(n) }
+    let top: u64 = 0
+    while top < x.len() && top < y.len() && x[top] == y[top] { top += 1 }
+    let ex = x.len()
+    let ey = y.len()
+    while ex > top && ey > top && x[ex - 1] == y[ey - 1] { ex -= 1; ey -= 1 }
+    let pairs = if shortest_edit(x, y, top, ex, ey) is .Some(p) { p } else { once_each(x, y, top, ex, ey, ids.len()) }
+    pairs.push((ex, ey))
+    let out: Vec<LineRun> = []
+    let i = top
+    let j = top
+    for p in pairs {
+        if i < p.0 || j < p.1 { out.push(LineRun { a0: i, a1: p.0, b0: j, b1: p.1 }) }
+        i = p.0 + 1
+        j = p.1 + 1
+    }
+    out
+}
+
+/// The lines both keep, by the fewest changes (Myers); .None past DIFF_MOST of them.
+priv fn shortest_edit(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64) -> Option<Vec<(u64, u64)>> {
+    let n = (ex - top).to_i64()
+    let m = (ey - top).to_i64()
+    let most = std.num.min<i64>(n + m, DIFF_MOST)
+    let off = most + 1
+    let v: Vec<i64> = Vec.filled((2 * off + 1).to_u64(), 0)
+    // (of each round only what it could have reached: -d..d)
+    let rounds: Vec<Vec<i64>> = []
+    let end: i64 = -1
+    let d: i64 = 0
+    while d <= most && end < 0 {
+        rounds.push([v[(k + off).to_u64()] for k in (0 - d - 1)..(d + 2) if k + off >= 0 && k + off <= 2 * off])
+        let k = 0 - d
+        while k <= d {
+            let at = (k + off).to_u64()
+            let i = if k == 0 - d || k != d && v[at - 1] < v[at + 1] { v[at + 1] } else { v[at - 1] + 1 }
+            let j = i - k
+            while i < n && j < m && x[top + i.to_u64()] == y[top + j.to_u64()] { i += 1; j += 1 }
+            v[at] = i
+            if i >= n && j >= m { end = d; break }
+            k += 2
+        }
+        d += 1
+    }
+    if end < 0 { return .None }
+    let out: Vec<(u64, u64)> = []
+    let i = n
+    let j = m
+    let r = end
+    while r >= 0 {
+        let was = rounds[r.to_u64()].clone()
+        let k = i - j
+        let at = (k + r + 1).to_u64()
+        let back = if k == 0 - r || k != r && was[at - 1] < was[at + 1] { k + 1 } else { k - 1 }
+        let bi = was[(back + r + 1).to_u64()]
+        let bj = bi - back
+        while i > bi && j > bj && i > 0 && j > 0 { i -= 1; j -= 1; out.push((top + i.to_u64(), top + j.to_u64())) }
+        if r > 0 { i = bi; j = bj }
+        r -= 1
+    }
+    out.reverse()
+    .Some(out)
+}
+
+/// The lines each has once and the other too, the longest run of them that's in order in both.
+priv fn once_each(x: Vec<u64>, y: Vec<u64>, top: u64, ex: u64, ey: u64, ids: u64) -> Vec<(u64, u64)> {
+    let none: u64 = 18446744073709551615
+    let in_x: Vec<u64> = Vec.filled(ids, 0)
+    let in_y: Vec<u64> = Vec.filled(ids, 0)
+    let place: Vec<u64> = Vec.filled(ids, none)
+    for i in top..ex { in_x[x[i]] += 1 }
+    for j in top..ey { in_y[y[j]] += 1; place[y[j]] = j }
+    let all: Vec<(u64, u64)> = [(i, place[x[i]]) for i in top..ex if in_x[x[i]] == 1 && in_y[x[i]] == 1]
+    // (the longest rising run, by the smallest end of each length)
+    let ends: Vec<u64> = []
+    let before: Vec<u64> = Vec.filled(all.len(), none)
+    for i in 0..all.len() {
+        let lo: u64 = 0
+        let hi = ends.len()
+        while lo < hi { let mid = (lo + hi) / 2; if all[ends[mid]].1 < all[i].1 { lo = mid + 1 } else { hi = mid } }
+        if lo > 0 { before[i] = ends[lo - 1] }
+        if lo == ends.len() { ends.push(i) } else { ends[lo] = i }
+    }
+    let out: Vec<(u64, u64)> = []
+    if ends.len() == 0 { return out }
+    let at = ends[ends.len() - 1]
+    while at != none { out.push(all[at]); at = before[at] }
+    out.reverse()
+    out
+}
+
+/// A run of whole lines two texts share, or a change: old put out, new put in, either of them "".
+pub enum TextPiece { Same(str), Changed(str, str) }
+
+/// One text made another, in order: an Inbox ask's earlier version and the one after it.
+pub fn text_pieces(old: str, new: str) -> Vec<TextPiece> {
+    let a = lines_kept(old)
+    let b = lines_kept(new)
+    let out: Vec<TextPiece> = []
+    let at: u64 = 0
+    for r in line_runs(a, b) {
+        if r.a0 > at { out.push(.Same(put_together(a, at, r.a0))) }
+        out.push(.Changed(put_together(a, r.a0, r.a1), put_together(b, r.b0, r.b1)))
+        at = r.a1
+    }
+    if at < a.len() { out.push(.Same(put_together(a, at, a.len()))) }
+    out
+}
+
+/// Two texts each changed from one, in one: both's changes made, one both made made once. .None where they change the same
+/// lines, or put lines in at one place, differently.
+pub fn merge_texts(base: str, ours: str, theirs: str) -> Option<str> { both_made(base, ours, theirs, false) }
+
+/// The same, and where they're about the same lines the first's.
+pub fn merge_over(base: str, first: str, second: str) -> str { both_made(base, first, second, true) ?? first.clone() }
+
+priv fn both_made(base: str, first: str, second: str, over: bool) -> Option<str> {
+    if first == base || first == second { return .Some(second.clone()) }
+    if second == base { return .Some(first.clone()) }
+    if base != "" && !base.ends_with("\n") {
+        // (a last line with no newline is the same line with one, once there are others after it)
+        let out = both_made("${base}\n", line_ended(first), line_ended(second), over)?
+        if !first.ends_with("\n") && !second.ends_with("\n") && out.ends_with("\n") { out = out[0..out.len - 1].clone() }
+        return .Some(out)
+    }
+    let a = lines_kept(base)
+    let made: Vec<(u64, u64, str)> = []
+    let b = lines_kept(first)
+    for r in line_runs(a, b) { made.push((r.a0, r.a1, put_together(b, r.b0, r.b1))) }
+    let own = made.len()
+    let c = lines_kept(second)
+    for r in line_runs(a, c) {
+        let put = put_together(c, r.b0, r.b1)
+        let (same, clash) = (false, false)
+        for i in 0..own {
+            if made[i].0 == r.a0 && made[i].1 == r.a1 && made[i].2 == put { same = true }
+            // (the same lines, or lines put in at one place)
+            else if made[i].0 < r.a1 && r.a0 < made[i].1 || made[i].0 == made[i].1 && r.a0 == r.a1 && r.a0 == made[i].0 { clash = true }
+            else if made[i].0 == made[i].1 && r.a0 < made[i].0 && made[i].0 < r.a1 || r.a0 == r.a1 && made[i].0 < r.a0 && r.a0 < made[i].1 { clash = true }
+        }
+        if same { continue }
+        if clash { if over { continue }; return .None }
+        made.push((r.a0, r.a1, move put))
+    }
+    made.sort_by(|p, q| if p.0 != q.0 { p.0.cmp(q.0) } else { p.1.cmp(q.1) })
+    let out = ""
+    let at: u64 = 0
+    for m in made {
+        for i in at..m.0 { on_its_line(mut out); out.push(a[i]) }
+        if m.2 != "" { on_its_line(mut out); out.push(m.2) }
+        at = m.1
+    }
+    for i in at..a.len() { on_its_line(mut out); out.push(a[i]) }
+    .Some(out)
+}
+
+priv fn line_ended(text: str) -> str { if text == "" || text.ends_with("\n") { text.clone() } else { "${text}\n" } }
+
+// ---- a page and the changes waiting in it
+
+/// A change an agent made: `old`, whole lines of what's accepted starting at `start` (bytes), made `new`. An `old` that's
+/// "" is one whose lines are gone, or a page's with nothing in it: what it puts in goes there.
+pub struct Proposal { pub old: str, pub new: str, pub start: u64 }
+
+/// Lines put in after its passage, which stays: only what's put in is green, and nothing's struck through.
+pub fn Proposal.adds(p: Proposal) -> bool {
+    // (a page's last line has no newline of its own to put them after)
+    p.old != "" && p.new.len > p.old.len && p.new.starts_with(p.old) && (p.old.ends_with("\n") || p.new.byte(p.old.len) == 10)
+}
+
+/// What's drawn green.
+pub fn Proposal.green(p: Proposal) -> str {
+    if !p.adds() { return p.new.clone() }
+    p.new[p.old.len + if p.old.ends_with("\n") { 0 } else { 1 }..p.new.len].clone()
+}
+
+/// What it puts in before its passage and after it, where that stays; .None: it changes it.
+priv fn Proposal.around(p: Proposal) -> Option<(str, str)> {
+    // (its passage gone: all it is is put in there)
+    if p.old == "" || p.new == p.old || p.adds() { return .Some(("", p.new[p.old.len..p.new.len].clone())) }
+    if !p.new.ends_with(p.old) { return .None }
+    let before = p.new[0..p.new.len - p.old.len].clone()
+    if before.ends_with("\n") { .Some((move before, "")) } else { .None }
+}
+
+/// An agent's changes to a page. Lines put in go with the line before them, or the one after at the top, so that they show
+/// where they go; lines changed one for one are a change each.
+fn changes_in(seen: str, now: str) -> Vec<Proposal> {
+    let a = lines_kept(seen)
+    let b = lines_kept(now)
+    let starts: Vec<u64> = [0]
+    let sum: u64 = 0
+    for l in a { sum += l.len; starts.push(sum) }
+    let out: Vec<Proposal> = []
+    let runs = line_runs(a, b)
+    let lead = ""
+    for n in 0..runs.len() {
+        let r = runs[n]
+        let put = put_together(b, r.b0, r.b1)
+        if r.a0 == r.a1 {
+            if a.len() == 0 { out.push(Proposal { old: "", new: move put, start: 0 }) }
+            else if r.a0 > 0 {
+                out.push(Proposal { old: a[r.a0 - 1].clone(), new: "${if r.a0 == 1 { lead.clone() } else { "" }}${a[r.a0 - 1]}${if a[r.a0 - 1].ends_with("\n") { "" } else { "\n" }}${put}", start: starts[r.a0 - 1] })
+                lead = ""
+            }
+            else if n + 1 < runs.len() && runs[n + 1].a0 == 1 && runs[n + 1].a1 == 1 { lead = move put }
+            else { out.push(Proposal { old: a[0].clone(), new: "${put}${a[0]}", start: 0 }) }
+        } else if r.b1 - r.b0 == r.a1 - r.a0 {
+            for k in 0..r.a1 - r.a0 { if a[r.a0 + k] != b[r.b0 + k] { out.push(Proposal { old: a[r.a0 + k].clone(), new: b[r.b0 + k].clone(), start: starts[r.a0 + k] }) } }
+        } else { out.push(Proposal { old: put_together(a, r.a0, r.a1), new: move put, start: starts[r.a0] }) }
+    }
+    out
+}
+
+/// A page under review: what's accepted of it, and the changes to it still waiting, each kept in its place as the page is
+/// written in.
+pub struct Tracked { pub kept: str = "", pub proposals: Vec<Proposal> = [] }
+
+pub fn Tracked.of(seen: str, now: str) -> Tracked { Tracked { kept: seen.clone(), proposals: changes_in(seen, now) } }
+
+priv fn spliced(text: str, from: u64, to: u64, put: str) -> str {
+    let out = text[0..from].clone()
+    out.push(put)
+    out.push(text[to..text.len])
+    out
+}
+
+/// Where a change's passage is now; .None: gone, so what it says goes at the page's end.
+pub fn Tracked.placed(t: Tracked, i: u64) -> Option<u64> {
+    let old = t.proposals[i].old
+    let near = t.proposals[i].start
+    if old == "" { return if near >= t.kept.len { .Some(t.kept.len) } else if t.kept.byte(near) / 64 == 2 { .None } else { .Some(near) } }
+    if near + old.len <= t.kept.len && std.text.find_sub_in(t.kept, near, near + old.len, old) == .Some(near) { return .Some(near) }
+    let best: Option<u64> = .None
+    let from: u64 = 0
+    while std.text.find_sub_in(t.kept, from, t.kept.len, old) is .Some(at) {
+        if best is .Some(b) { if at > near && at - near >= near - std.num.min<u64>(b, near) { break } }
+        best = .Some(at)
+        from = at + 1
+    }
+    best
+}
+
+/// The page as it's to be on its host: what's accepted with what's waiting put in, so a change not decided yet isn't lost.
+pub fn Tracked.written(t: Tracked) -> str {
+    if t.proposals.len() == 0 { return t.kept.clone() }
+    let placed: Vec<(u64, u64)> = []
+    for i in 0..t.proposals.len() { if t.placed(i) is .Some(at) { placed.push((at, i)) } }
+    // (from the end; of two at one place the later first, so the earlier goes before it)
+    placed.sort_by(|a, b| if a.0 != b.0 { b.0.cmp(a.0) } else { b.1.cmp(a.1) })
+    let out = t.kept.clone()
+    for p in placed { out = put_in(out, p.0, t.proposals[p.1]) }
+    out
+}
+
+/// A change made there: whole lines apart from those either side.
+priv fn put_in(text: str, at: u64, p: Proposal) -> str {
+    let out = text[0..at].clone()
+    let end = at + p.old.len
+    // (after a last line with no newline of its own, what's put there before starts with one: it's that line's)
+    let open = p.old == "" && out != "" && !out.ends_with("\n") && end < text.len && text.byte(end) == 10
+    let new = if open && p.new.ends_with("\n") { p.new[0..p.new.len - 1].clone() } else { p.new.clone() }
+    if p.old == "" && out != "" && new != "" && !out.ends_with("\n") && !new.starts_with("\n") { out.push("\n") }
+    out.push(new)
+    // (a passage in a line, as Record's are, is written over where it is)
+    if (p.old == "" || p.old.ends_with("\n")) && new != "" && end < text.len && !new.ends_with("\n") && text.byte(end) != 10 { out.push("\n") }
+    out.push(text[end..text.len])
+    out
+}
+
+priv fn on_its_line(mut text: str) { if text != "" && !text.ends_with("\n") { text.push("\n") } }
+
+/// A change accepted, made part of the page, or rejected.
+fn Tracked.decide(mut t: Tracked, i: u64, accept: bool) {
+    if i >= t.proposals.len() { return }
+    let at = t.placed(i)
+    let .Some(p) = t.proposals.try_remove(i) else { return }
+    if !accept { return }
+    let .Some(from) = at else { return }
+    let was = t.kept.len
+    t.kept = put_in(t.kept, from, p)
+    // (those after it move with it; one before it at the same place doesn't)
+    for k in i..t.proposals.len() { if t.proposals[k].start >= from { t.proposals[k].start = t.proposals[k].start + t.kept.len - was } }
+}
+
+fn Tracked.decide_all(mut t: Tracked, accept: bool) { while t.proposals.len() > 0 { t.decide(t.proposals.len() - 1, accept) } }
+
+/// Part of what's accepted written over by hand.
+fn Tracked.replace(mut t: Tracked, from: u64, to: u64, put: str) { let now = spliced(t.kept, from, to, put); t.set_kept(now) }
+
+/// What's accepted as a person has made it, told by its lines: each stretch of them that differs is an edit of its own. No
+/// change that waits is lost to one, and no line of the person's to a change that wasn't about it.
+fn Tracked.set_kept(mut t: Tracked, new: str) {
+    if new == t.kept { return }
+    let a = lines_kept(t.kept)
+    let b = lines_kept(new)
+    let starts: Vec<u64> = [0]
+    let sum: u64 = 0
+    for l in a { sum += l.len; starts.push(sum) }
+    // (from the end, so each one's place is as it was found)
+    let runs = line_runs(a, b)
+    runs.reverse()
+    for r in runs {
+        if r.a1 - r.a0 == r.b1 - r.b0 {
+            let k = r.a1 - r.a0
+            while k > 0 { k -= 1; if a[r.a0 + k] != b[r.b0 + k] { t.rewrite(starts[r.a0 + k], starts[r.a0 + k + 1], b[r.b0 + k]) } }
+        } else { t.rewrite(starts[r.a0], starts[r.a1], put_together(b, r.b0, r.b1)) }
+    }
+}
+
+/// Whole lines of what's accepted made others. A change after them moves with them. One about a line in them is about what's
+/// left of its own: written in there, it waits on that line as it is now; its lines gone, what it puts in still is, there.
+priv fn Tracked.rewrite(mut t: Tracked, from: u64, to: u64, put: str) {
+    let after = from + put.len
+    for i in 0..t.proposals.len() {
+        let start = t.proposals[i].start
+        let old = t.proposals[i].old.clone()
+        let end = start + old.len
+        if to <= start { t.proposals[i].start = start - (to - from) + put.len; continue }
+        if from >= end { continue }
+        if old == "" || end > t.kept.len || std.text.find_sub_in(t.kept, start, end, old) != .Some(start) { t.proposals[i].start = after; continue }
+        let around = t.proposals[i].around()
+        let left = ""
+        if start <= from && to <= end { left = "${t.kept[start..from]}${put}${t.kept[to..end]}" }
+        else if from <= start { t.proposals[i].start = after; left = t.kept[std.num.min<u64>(to, end)..end].clone() }
+        else { left = t.kept[start..from].clone() }
+        if around is .Some(x) { t.proposals[i].new = lines_joined(x.0, left, x.1) }
+        t.proposals[i].old = move left
+    }
+    t.kept = spliced(t.kept, from, to, put)
+    // (one that's as it'd have it already: nothing to decide)
+    t.proposals.retain(|p| p.old != p.new)
+    t.proposals.sort_by_key(|p| p.start)
+}
+
+/// Lines put together, each part's on lines of its own.
+priv fn lines_joined(a: str, b: str, c: str) -> str {
+    let out = ""
+    for part in [a.clone(), b.clone(), c.clone()] {
+        let x = if (out == "" || out.ends_with("\n")) && part.starts_with("\n") { part[1..part.len].clone() } else { part.clone() }
+        if out != "" && !out.ends_with("\n") && x != "" && !x.starts_with("\n") { out.push("\n") }
+        out.push(x)
+    }
+    out
+}
+
+// ---- pages: names, files, links
+
+/// Work:Plans's file: Work/Plans.md.
+pub fn page_path(page: str) -> str { "${page.replace(":", "/")}.md" }
+
+/// The page over one, "" at the top.
+pub fn page_parent(page: str) -> str { page[0..last_colon(page)].clone() }
+/// Its own name, without those over it.
+pub fn page_short(page: str) -> str { let at = last_colon(page); if at == 0 { page.clone() } else { page[at + 1..page.len].clone() } }
+
+priv fn last_colon(page: str) -> u64 { let at = page.len; while at > 0 { at -= 1; if page.byte(at) == 58 { return at } }; 0 }
+
+/// (the pages a listing has, each under the one over it, and those with a file of their own: one without is a folder)
+priv fn doc_pages(entries: Vec<(str, bool)>) -> (Vec<str>, Set<str>) {
+    let files = Set.new<str>()
+    let names = Set.new<str>()
+    let order: Vec<(str, str)> = []
+    for e in entries {
+        if !e.1 && !e.0.ends_with(".md") { continue }
+        let name = (if e.1 { e.0.clone() } else { e.0[0..e.0.len - 3].clone() }).replace("/", ":")
+        if !e.1 { let _ = files.insert(name.clone()) }
+        while name != "" && names.insert(name.clone()) {
+            order.push((std.text.lower(name).replace(":", "\u{1}"), name.clone()))
+            name = page_parent(name)
+        }
+    }
+    order.sort_by(|a, b| a.0.cmp(b.0))
+    ([x.1.clone() for x in order], move files)
+}
+
+priv fn trim_colons(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len
+    while from < to && s.byte(from) == 58 { from += 1 }
+    while to > from && s.byte(to - 1) == 58 { to -= 1 }
+    s[from..to].clone()
+}
+
+/// A page by the name a link gives it: any case, / as :, Memory for Home; one that isn't there yet as it's given.
+fn resolve_page(name: str, pages: Vec<str>) -> str {
+    let raw = name.trim()
+    if raw != "" && pages.contains(raw) { return raw.clone() }
+    let norm = trim_colons(raw.replace("/", ":"))
+    let low = std.text.lower(norm)
+    if norm == "" || low == "home" || low == "memory" { return HOME_PAGE.clone() }
+    if pages.contains(norm) { return norm }
+    if pages.find_index(|p| std.text.lower(p) == low) is .Some(i) { pages[i].clone() } else { norm }
+}
+
+/// The page a [[link]] in `page` goes to: [[+Ideas]] is its own page under it.
+fn linked_page(page: str, target: str, pages: Vec<str>) -> str {
+    let t = target.trim()
+    if !t.starts_with("+") { return resolve_page(t, pages) }
+    let rest = trim_colons(t[1..t.len].trim().replace("/", ":"))
+    let base = resolve_page(page, pages)
+    resolve_page(if rest == "" { base } else { "${base}:${rest}" }, pages)
+}
+
+/// The page a [name](Other.md) in `here` goes to; "" for a web address, one outside the notebook, or not a page's.
+fn md_page(here: str, uri: str, pages: Vec<str>) -> str {
+    let path = uri.clone()
+    if std.text.lower(path).starts_with("file:") {
+        let from: u64 = if path[5..path.len].starts_with("//") { 7 } else { 5 }
+        path = path[from..path.len].clone()
+    }
+    else {
+        let scheme = std.text.skip_bytes(uri, 0, |b| std.text.is_ascii_alnum(b) || b == 43 || b == 45 || b == 46)
+        if scheme > 0 && scheme < uri.len && uri.byte(scheme) == 58 { return "" }
+    }
+    if std.text.find_sub_in(path, 0, path.len, "#") is .Some(at) { path = path[0..at].clone() }
+    if !std.text.lower(path).ends_with(".md") { return "" }
+    path = path[0..path.len - 3].clone().replace("%20", " ")
+    if path.starts_with("/") {
+        // (from its docs folder on)
+        let at: u64 = 0
+        while std.text.find_sub_in(path, at, path.len, "/docs/") is .Some(i) { at = i + 5 }
+        path = path[at..path.len].clone()
+    } else { path = "${page_parent(here).replace(":", "/")}/${path}" }
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part == "" || part == "." { continue }
+        if part == ".." { if parts.try_pop() is .None { return "" } } else { parts.push(part.clone()) }
+    }
+    if parts.len() == 0 { "" } else { resolve_page(std.text.join(parts, ":"), pages) }
+}
+
+/// The chat a bookmark's source names (…chat:<its id>), "" for another address.
+pub fn chat_named(uri: str) -> str { if uri.starts_with("chat:") { uri[5..uri.len].clone() } else { "" } }
+
+// ---- a page as it's held
+
+pub struct DocPage {
+    pub name: str
+    /// What's drawn and written in. `turn` goes up each time it changes other than by typing: its box is filled afresh.
+    pub tracked: Tracked = Tracked {}
+    pub turn: u64 = 0
+    /// The turn it last had by Accept or Reject here.
+    pub decided: u64 = 0
+    /// It has been read.
+    pub came: bool = false
+    /// A page added, taken out or moved is decided whole, and not written in; where it was moved from.
+    pub change: wire.BotDocsReplyChange = .Unknown
+    from: str = ""
+    /// The change highlighted.
+    index: u64 = 0
+    /// It couldn't be read last time: why, "" for its host out of reach.
+    failed: bool = false
+    why: str = ""
+    /// As its host last said it: what's been changed since is by these. `stamp`: its time as the host wrote it, letter for
+    /// letter, as a number would lose its end and no save would ever be taken.
+    text: str = ""
+    seen: str = ""
+    stamp: str = ""
+    revision: str = ""
+    /// Written or decided and not sent; when it's to be.
+    dirty: bool = false
+    due: Option<f64> = .None
+    /// The save going on, and what it says.
+    sending: u64 = 0
+    sent: str = ""
+    sent_seen: str = ""
+    deciding: bool = false
+    tries: u64 = 0
+    /// From before a restart: read before it's saved.
+    old: bool = false
+    /// What it said and what was accepted of it, each time it was sent since its host last said it had it: a host that has just
+    /// one of those has ours, whatever became of its answer.
+    sents: Vec<(str, str)> = []
+    /// What a person wrote in it (on what, and as it was) before the Bot put it in, took it away or moved it whole: kept till
+    /// that's decided, and put in then.
+    owed: Option<(str, str)> = .None
+    /// What was last said of it, till a save of it's taken.
+    said: str = ""
+}
+
+/// Whether its host has all that's written and decided in it.
+fn DocPage.settled(p: DocPage) -> bool { !p.dirty && p.sending == 0 && p.owed is .None }
+
+/// Said once, however often it's tried again.
+fn DocPage.says(mut p: DocPage, what: str, mut did: Did) { if p.said != what { p.said = what.clone(); did.tell.push(what.clone()) } }
+
+/// Its text shown another way than by typing.
+fn DocPage.shows(mut p: DocPage, move t: Tracked) { p.tracked = move t; p.turn += 1 }
+
+/// What's been typed: `given` is what its box last had, made `text`. If the page has been read again since, what was typed goes
+/// into that; a line both changed is as it's written here, with the other's shown as a change to it. Typed as the Bot puts it
+/// in, takes it away or moves it, it's held till that's decided; as its host goes, it's saved once that's back.
+fn DocPage.typed(mut p: DocPage, given: str, text: str, due: f64, mut did: Did) {
+    if given == text || !p.came { return }
+    if p.whole() {
+        let (on, wrote) = std.mem.take(mut p.owed) ?? ("\u{0}", "")
+        if on == "\u{0}" { on = given.clone(); wrote = given.clone(); did.tell.push(words.bot_memory.held()) }
+        p.owed = .Some((on, merge_over(given, text, wrote)))
+        return
+    }
+    let kept = p.tracked.kept.clone()
+    if given == kept { p.tracked.set_kept(text) }
+    else {
+        let seen = merge_over(given, text, kept)
+        let theirs = merge_over(given, kept, text)
+        if seen == kept && theirs == kept { return }
+        p.tracked.set_kept(seen)
+        // (a page whose changes aren't kept there can't have one shown in it)
+        if (p.name == HOME_PAGE || p.revision != "") && theirs != seen && kept != "" { p.tracked = Tracked.of(seen, merge_over(seen, p.tracked.written(), theirs)) }
+        p.turn += 1
+    }
+    p.dirty = true
+    p.due = .Some(due)
+}
+
+priv fn DocPage.whole(p: DocPage) -> bool { p.change is .Added || p.change is .Removed || p.change is .Moved }
+
+/// Whether it can be written in. It can while it's saved: what's written then is saved after.
+pub fn DocPage.can_write(p: DocPage) -> bool { p.came && !p.failed && !p.deciding && !p.whole() }
+
+/// What waits: "added", "edited" … as its row in the list is tinted by; .Unknown for nothing.
+fn DocPage.mark(p: DocPage) -> wire.BotDocsReplyChange { if p.whole() { p.change } else if p.tracked.proposals.len() > 0 { .Edited } else { .Unknown } }
+
+priv fn DocPage.couldnt(p: DocPage) -> str {
+    if p.why == "" { words.bot_memory.cant_connect() } else if p.name == HOME_PAGE { words.bot_memory.couldnt_load() } else { words.bot_memory.couldnt_load_doc(p.why) }
+}
+
+/// In the page's place while there's none to show: a title and what's under it, both "" while it's first read.
+pub fn DocPage.status(p: DocPage) -> (str, str) {
+    if p.came || !p.failed { return ("", "") }
+    let said = p.couldnt()
+    if said.ends_with(".") { said = said[0..said.len - 1].clone() }
+    (move said, if p.why == "" { words.bot_memory.shown_when_back() } else if p.name == HOME_PAGE { p.why.clone() } else { "" })
+}
+
+/// Over a page that couldn't be read again, greyed as it was: the line, and why (its tip). "" otherwise.
+pub fn DocPage.note(p: DocPage) -> (str, str) { if p.came && p.failed { (words.bot_memory.last_saved(p.couldnt()), p.why.clone()) } else { ("", "") } }
+
+/// The change highlighted: its place among `tracked.proposals`.
+pub fn DocPage.current(p: DocPage) -> Option<u64> {
+    let n = p.tracked.proposals.len()
+    if n == 0 || p.whole() { .None } else { .Some(std.num.min<u64>(p.index, n - 1)) }
+}
+
+/// The page as its host has it now, with what's written here and not saved put together with it.
+fn DocPage.arrived(mut p: DocPage, text: str, seen: str, mut did: Did) {
+    let was = p.text.clone()
+    let was_seen = p.seen.clone()
+    // (it has what was last sent: saved, though its answer never came)
+    if p.sents.any(|x| x.0 == text && x.1 == seen) { was = text.clone(); was_seen = seen.clone() }
+    let mine = p.came && (p.dirty || p.owed is .Some(_))
+    p.failed = false
+    p.why = ""
+    p.old = false
+    p.text = text.clone()
+    p.seen = seen.clone()
+    p.sents.clear()
+    p.dirty = false
+    p.due = .None
+    if !mine {
+        p.said = ""
+        if !p.came || p.tracked.kept != seen || p.tracked.written() != text { p.shows(Tracked.of(seen, text)) }
+        p.came = true
+        return
+    }
+    let written = p.tracked.written()
+    let kept = p.tracked.kept.clone()
+    let owed = std.mem.take(mut p.owed)
+    if owed is .Some(o) { was = o.0.clone(); was_seen = o.0.clone(); written = o.1.clone(); kept = o.1.clone() }
+    if p.whole() {
+        // (put in, taken away or moved whole: only that can be decided now, and what's written is held till it is)
+        if kept != was_seen {
+            if owed is .None { did.tell.push(words.bot_memory.held()) }
+            p.owed = .Some((was_seen, kept))
+        }
+        if p.tracked.kept != seen || p.tracked.written() != text { p.shows(Tracked.of(seen, text)) }
+        return
+    }
+    // The same lines written by both: what's written here stays, and theirs waits beside it to choose from.
+    let one = merge_texts(was, written, text)
+    let two = merge_texts(was_seen, kept, seen)
+    if (one is .None || two is .None) && owed is .None { did.tell.push(words.bot_memory.conflict()) }
+    let now_seen = two ?? merge_over(was_seen, kept, seen)
+    // (the page isn't there any more: what's written is all there is of it)
+    let now_text = one ?? if text == "" && seen == "" { now_seen.clone() } else { merge_over(was, text, written) }
+    if p.tracked.kept != now_seen || p.tracked.written() != now_text { p.shows(Tracked.of(now_seen, now_text)) }
+    p.dirty = now_text != text || now_seen != seen
+    if !p.dirty { p.said = "" }
+}
+
+// ---- a notebook
+
+pub struct Notebook {
+    /// Its host, and its session there: a Bot's, or SHARED_BOOK.
+    pub at: Item
+    pub shown: str = HOME_PAGE
+    /// Its pages are known: a breadcrumb and a list of them are shown.
+    pub listed: bool = false
+    pub pages: Vec<str> = []
+    files: Set<str> = Set.new<str>()
+    marks: Map<str, wire.BotDocsReplyChange> = Map.new<str, wire.BotDocsReplyChange>()
+    /// Its host says what changed in its pages.
+    reviews: bool = true
+    docs: Map<str, DocPage> = Map.new<str, DocPage>()
+    folded: Set<str> = Set.new<str>()
+}
+
+/// Whether there's anything on it: a link to one without is grey.
+pub fn Notebook.has_file(b: Notebook, page: str) -> bool { b.files.contains(page) || (if b.docs.get_view(page) is .Some(p) { p.tracked.kept != "" } else { false }) }
+
+pub fn Notebook.page(b: Notebook) -> Option<view DocPage> { b.docs.get_view(b.shown) }
+
+/// A page in the list. Without a file it's a folder with nothing written yet: grey and italic.
+pub struct DocRow { pub page: str, pub name: str, pub depth: u64, pub file: bool, pub mark: wire.BotDocsReplyChange, pub under: bool, pub folded: bool }
+
+pub fn Notebook.mark(b: Notebook, page: str) -> wire.BotDocsReplyChange {
+    if b.docs.get_view(page) is .Some(p) { if p.came { return p.mark() } }
+    b.marks.lookup(page) ?? .Unknown
+}
+
+pub fn Notebook.rows(b: Notebook) -> Vec<DocRow> {
+    let out: Vec<DocRow> = []
+    let shut = ""
+    for i in 0..b.pages.len() {
+        let page = b.pages[i].clone()
+        if shut != "" && page.starts_with(shut) { continue }
+        let under = i + 1 < b.pages.len() && b.pages[i + 1].starts_with("${page}:")
+        let folded = under && b.folded.contains(page)
+        shut = if folded { "${page}:" } else { "" }
+        out.push(DocRow { page: page.clone(), name: page_short(page), depth: page.split(":").len() - 1, file: b.files.contains(page), mark: b.mark(page), under, folded })
+    }
+    out
+}
+
+/// The pages right under one, "" for the top: a breadcrumb's menu.
+pub fn Notebook.under(b: Notebook, page: str) -> Vec<str> { [p.clone() for p in b.pages if page_parent(p) == page] }
+
+/// The breadcrumb's parts: docs, then each page down to the one shown; `menu`: there are pages under it.
+pub struct Crumb { pub page: str, pub label: str, pub menu: bool }
+
+pub fn Notebook.crumbs(b: Notebook) -> Vec<Crumb> {
+    let out: Vec<Crumb> = [Crumb { page: "", label: words.bot_memory.docs(), menu: true }]
+    let here = ""
+    for part in b.shown.split(":") {
+        if here != "" { here.push(":") }
+        here.push(part)
+        out.push(Crumb { page: here.clone(), label: part.clone(), menu: here != b.shown || b.pages.any(|p| p.starts_with("${b.shown}:")) })
+    }
+    out
+}
+
+/// The page a [[link]] in the one shown goes to, and a [name](Other.md)'s ("" where that isn't one of the pages).
+pub fn Notebook.page_named(b: Notebook, name: str) -> str { linked_page(b.shown, name, b.pages) }
+pub fn Notebook.page_linked(b: Notebook, uri: str) -> str { md_page(b.shown, uri, b.pages) }
+
+/// The review bar at the page's foot, there only while there's something to decide.
+/// `rest`: what it says while neither button is held, which is what its places go by.
+pub struct ReviewBar { pub text: str, pub rest: str, pub changes: u64, pub on: bool, pub can_step: bool, pub fill: f64 = 0.0, pub accept_held: bool = false }
+
+fn Notebook.bar(b: Notebook, held: Option<bool>, fill: f64) -> Option<ReviewBar> {
+    let .Some(p) = b.docs.get_view(b.shown) else { return .None }
+    let n = if p.whole() { 1 } else { p.tracked.proposals.len() }
+    if n == 0 || !p.came { return .None }
+    let text = match p.change {
+        .Added => words.bot_memory.doc_added(), .Removed => words.bot_memory.doc_removed()
+        .Moved => if p.from != "" { words.bot_memory.doc_moved_from(p.from) } else { words.bot_memory.doc_moved() }
+        _ => words.bot_memory.changes_position(n, "${std.num.min<u64>(p.index, n - 1) + 1}")
+    }
+    let rest = text.clone()
+    if held is .Some(yes) { if fill > 0.0 { text = if yes { words.bot_memory.accept_holding(n) } else { words.bot_memory.reject_holding(n) } } }
+    .Some(ReviewBar { text, rest, changes: n, on: !p.failed && (p.sending == 0 || !p.whole()), can_step: n > 1 || b.other_marked(1) != "", fill, accept_held: held ?? false })
+}
+
+/// The next page (-1: the one before) with changes waiting, round from the last to the first; "" for no other.
+fn Notebook.other_marked(b: Notebook, by: i64) -> str {
+    let n = b.pages.len()
+    let from = b.pages.find_index(|p| p == b.shown) ?? 0
+    for k in 1..n {
+        let i = if by > 0 { (from + k) % n } else { (from + n - k) % n }
+        if !(b.mark(b.pages[i]) is .Unknown) { return b.pages[i].clone() }
+    }
+    ""
+}
+
+/// Whose notebook an open chat has on its Memory page: a Bot's own; for a chat under a Bot, that Bot's, on the Bot's host.
+/// .None for another chat's, or where the Bot's host isn't here.
+pub fn memory_of(hosts: Vec<Host>, chat: Item, c: wire.Session) -> Option<Item> {
+    if c.bot is .Some(_) { return .Some(chat.clone()) }
+    let .Some(of) = c.bot_of else { return .None }
+    if of.id == "" { return .None }
+    if of.host == "" { return .Some(Item { host: chat.host.clone(), id: of.id.clone() }) }
+    for h in hosts { if h.key == chat.host && (h.key == of.host || h.id == of.host) { return .Some(Item { host: h.key.clone(), id: of.id.clone() }) } }
+    if hosts.find_index(|h| h.key == of.host || h.id == of.host) is .Some(i) { .Some(Item { host: hosts[i].key.clone(), id: of.id.clone() }) } else { .None }
+}
+
+// ---- what's done with them
+
+pub struct DocsState {
+    books: Map<Item, Notebook> = Map.new<Item, Notebook>()
+    /// Accept or Reject held down, and since when.
+    held: Option<(Item, bool, f64)> = .None
+    /// Which hosts' Shared notebooks have pages, as each was asked; when.
+    shared: Map<str, bool> = Map.new<str, bool>()
+    shared_at: f64 = 0.0
+    n: u64 = 0
+    /// The last time it was told of.
+    clock: f64 = 0.0
+}
+
+/// What's not saved, with no save of it going on and none due, is tried again in a while.
+fn DocsState.wait(mut s: DocsState) {
+    let late: Vec<(Item, str)> = []
+    s.books.for_each(|at, b| { b.docs.for_each(|name, p| { if !p.settled() && p.sending == 0 && p.due is .None { late.push((at.clone(), name.clone())) } }) })
+    for x in late {
+        let .Some(b) = s.books.remove(x.0) else { continue }
+        if b.docs.remove(x.1) is .Some(p) { p.due = .Some(s.clock + DOC_AGAIN_S); b.docs.insert(x.1.clone(), move p) }
+        s.books.insert(x.0.clone(), move b)
+    }
+}
+
+pub fn DocsState.book(s: DocsState, at: Item) -> Option<view Notebook> { s.books.get_view(at) }
+
+pub fn DocsState.bar(s: DocsState, at: Item, now: f64) -> Option<ReviewBar> {
+    let .Some(b) = s.books.get_view(at) else { return .None }
+    if s.held is .Some(h) { if h.0 == at { return b.bar(.Some(h.1), std.num.min<f64>((now - h.2) / HOLD_S, 1.0)) } }
+    b.bar(.None, 0.0)
+}
+
+fn doc_tag(what: str, at: Item, page: str, n: u64) -> str { "${what}\n${at.id}\n${page}\n${n}" }
+
+/// A page (`b.shown` or another) read from its host.
+fn Notebook.read(mut b: Notebook, hosts: Vec<Host>, name: str, plain: bool = false) -> Did {
+    let p = b.docs.remove(name) ?? DocPage { name: name.clone() }
+    let away = joined(hosts, b.at.host) is .None
+    if away { p.failed = true; p.why = "" }
+    b.docs.insert(name.clone(), move p)
+    if away { return Did.none() }
+    let body = if name == HOME_PAGE { wire.Memory { session: b.at.id.clone() }.write() }
+        else {
+            let r = wire.BotDocs { session: b.at.id.clone(), action: .Read, path: .Some(page_path(name)) }
+            if !plain && b.reviews { r.review = .Some(true) }
+            r.write()
+        }
+    Did.one(b.at.host, doc_tag(if plain { "plain" } else { "read" }, b.at, name, 0), move body)
+}
+
+fn Notebook.list(b: Notebook, hosts: Vec<Host>, plain: bool = false) -> Did {
+    if joined(hosts, b.at.host) is .None { return Did.none() }
+    let r = wire.BotDocs { session: b.at.id.clone(), action: .List }
+    if !plain { r.review = .Some(true) }
+    Did.one(b.at.host, doc_tag(if plain { "plainlist" } else { "list" }, b.at, "", 0), r.write())
+}
+
+/// What's written and decided on a page saved, one save of it at a time. `sure`: its host has said what's accepted of it.
+fn Notebook.save(mut b: Notebook, hosts: Vec<Host>, name: str, n: u64, decision: Option<bool> = .None, sure: bool = true) -> Did {
+    let .Some(p) = b.docs.remove(name) else { return Did.none() }
+    let did = Did.none()
+    let look = false
+    p.due = .None
+    if p.sending > 0 {}
+    // (read first: another run's, or one with something held till what the Bot did with the whole page is decided)
+    else if decision is .None && (p.old || p.owed is .Some(_)) { look = joined(hosts, b.at.host) is .Some(_) }
+    else if p.dirty && !p.whole() || decision is .Some(_) {
+        let text = p.tracked.written()
+        // (as it was; but its host may have what was sent since: then that's undone there)
+        if sure && decision is .None && p.sents.len() == 0 && text == p.text && p.tracked.kept == p.seen { p.dirty = false }
+        else if joined(hosts, b.at.host) is .None { p.says(words.bot_memory.not_saved(), mut did) }
+        else {
+            let body = ""
+            if name == HOME_PAGE {
+                let typed = wire.Memory { session: b.at.id.clone(), text: .Some(text.clone()), seen: .Some(p.tracked.kept.clone()) }.write()
+                body = typed[0..typed.len - 1].clone()
+                body.push(",\"base_mtime\":${if p.stamp == "" { "null" } else { p.stamp }}}")
+            } else {
+                let r = wire.BotDocs { session: b.at.id.clone(), action: .Write, path: .Some(page_path(name)), text: .Some(text.clone()) }
+                if p.revision != "" { r.action = .Review; r.seen = .Some(p.tracked.kept.clone()); r.revision = .Some(p.revision.clone()); r.decision = decision }
+                else { r.was = .Some(p.text.clone()) }
+                body = r.write()
+            }
+            p.dirty = false
+            p.sending = n
+            p.sent = move text
+            p.sent_seen = p.tracked.kept.clone()
+            p.deciding = decision is .Some(_)
+            if !p.deciding { p.sents.push((p.sent.clone(), p.sent_seen.clone())) }
+            did = Did.one(b.at.host, doc_tag("save", b.at, name, n), move body)
+        }
+    }
+    b.docs.insert(name.clone(), move p)
+    if look { b.read(hosts, name) } else { did }
+}
+
+/// A notebook shown: read, or read again; what's known of it is there at once.
+pub fn DocsState.show(mut s: DocsState, hosts: Vec<Host>, at: Item) -> Did {
+    if s.books.get_view(at) is .None { s.books.insert(at.clone(), Notebook { at: at.clone() }) }
+    s.refresh(hosts, at)
+}
+
+/// Read again: a turn of its agent's has ended, and it may have written in it.
+pub fn DocsState.refresh(mut s: DocsState, hosts: Vec<Host>, at: Item) -> Did {
+    let .Some(b) = s.books.remove(at) else { return Did.none() }
+    let did = b.list(hosts)
+    let shown = b.shown.clone()
+    did.add(b.read(hosts, HOME_PAGE))
+    if shown != HOME_PAGE { did.add(b.read(hosts, shown)) }
+    s.books.insert(at.clone(), move b)
+    did
+}
+
+/// A page opened, from the list, the breadcrumb or a link; one nothing's written in yet is empty, and made as it's written
+/// in. What's written in the one left is saved.
+pub fn DocsState.open(mut s: DocsState, hosts: Vec<Host>, at: Item, page: str) -> Did {
+    s.n += 1
+    let .Some(b) = s.books.remove(at) else { return Did.none() }
+    let did = Did.none()
+    if page != b.shown && page != "" {
+        let left = b.shown.clone()
+        did.add(b.save(hosts, left, s.n))
+        b.shown = page.clone()
+        did.add(b.read(hosts, page))
+        if b.docs.remove(page) is .Some(p) { p.index = 0; b.docs.insert(page.clone(), move p) }
+    }
+    s.books.insert(at.clone(), move b)
+    s.wait()
+    did
+}
+
+/// A page with others under it folded in the list, or not.
+pub fn DocsState.fold(mut s: DocsState, at: Item, page: str) {
+    let .Some(b) = s.books.remove(at) else { return }
+    if !b.folded.insert(page.clone()) { let _ = b.folded.remove(page) }
+    s.books.insert(at.clone(), move b)
+}
+
+/// What's in a page's box now, `text`: what's accepted of it, without the changes shown in it. `given`: what it had before.
+pub fn DocsState.typed(mut s: DocsState, at: Item, page: str, given: str, text: str, now: f64) -> Did {
+    let did = Did.none()
+    s.clock = std.num.max<f64>(s.clock, now)
+    let .Some(b) = s.books.remove(at) else { return did }
+    if b.docs.remove(page) is .Some(p) {
+        p.typed(given, text, now + DOC_SAVE_S, mut did)
+        b.docs.insert(page.clone(), move p)
+    }
+    s.books.insert(at.clone(), move b)
+    s.wait()
+    did
+}
+
+/// The change highlighted accepted or rejected (`all`: every one on the page), and the next one highlighted.
+pub fn DocsState.decide(mut s: DocsState, hosts: Vec<Host>, at: Item, accept: bool, all: bool, now: f64) -> Did {
+    let .Some(b) = s.books.remove(at) else { return Did.none() }
+    s.n += 1
+    let did = Did.none()
+    let name = b.shown.clone()
+    let whole = false
+    if b.docs.remove(name) is .Some(p) {
+        whole = p.whole() && p.sending == 0 && !p.failed
+        if !p.whole() && !p.failed && p.tracked.proposals.len() > 0 {
+            let i = std.num.min<u64>(p.index, p.tracked.proposals.len() - 1)
+            if all { p.tracked.decide_all(accept) } else { p.tracked.decide(i, accept) }
+            p.index = if i < p.tracked.proposals.len() { i } else { 0 }
+            p.turn += 1
+            p.decided = p.turn
+            p.dirty = true
+            p.due = .Some(now + DOC_SAVE_S)
+        }
+        b.docs.insert(name.clone(), move p)
+    }
+    if whole { did = b.save(hosts, name, s.n, .Some(accept)) }
+    s.books.insert(at.clone(), move b)
+    did
+}
+
+/// ↑ and ↓: the change before or after, and past the page's last the next page's that has any.
+pub fn DocsState.step(mut s: DocsState, hosts: Vec<Host>, at: Item, by: i64) -> Did {
+    let .Some(b) = s.books.remove(at) else { return Did.none() }
+    let other = b.other_marked(by)
+    let name = b.shown.clone()
+    let turn = false
+    if b.docs.remove(name) is .Some(p) {
+        let n = if p.whole() { 1 } else { p.tracked.proposals.len() }
+        let i = std.num.min<u64>(p.index, if n > 0 { n - 1 } else { 0 })
+        let past = if by > 0 { i + 1 >= n } else { i == 0 }
+        turn = past && other != ""
+        if !turn && n > 0 { p.index = if by > 0 { (i + 1) % n } else { (i + n - 1) % n } }
+        b.docs.insert(name, move p)
+    }
+    s.books.insert(at.clone(), move b)
+    if !turn { return Did.none() }
+    let did = s.open(hosts, at, other)
+    // (back into a page: at its last)
+    if by < 0 { if s.books.remove(at) is .Some(k) { if k.docs.remove(other) is .Some(p) { p.index = 1000000; k.docs.insert(other.clone(), move p) }; s.books.insert(at.clone(), move k) } }
+    did
+}
+
+/// A change on the page pressed: it's the one highlighted.
+pub fn DocsState.pick(mut s: DocsState, at: Item, i: u64) {
+    let .Some(b) = s.books.remove(at) else { return }
+    let name = b.shown.clone()
+    if b.docs.remove(name) is .Some(p) { p.index = i; b.docs.insert(name, move p) }
+    s.books.insert(at.clone(), move b)
+}
+
+pub fn DocsState.holding(s: DocsState) -> bool { s.held is .Some(_) }
+
+/// Accept or Reject pressed. Let go before HOLD_S it decides the change highlighted (`let_go`); held so long, `tick` decides
+/// every one on the page.
+pub fn DocsState.press(mut s: DocsState, at: Item, accept: bool, now: f64) { s.held = .Some((at.clone(), accept, now)) }
+
+/// `inside`: the pointer's still over it.
+pub fn DocsState.let_go(mut s: DocsState, hosts: Vec<Host>, inside: bool, now: f64) -> Did {
+    let .Some(h) = std.mem.take(mut s.held) else { return Did.none() }
+    if inside { s.decide(hosts, h.0, h.1, now - h.2 >= HOLD_S, now) } else { Did.none() }
+}
+
+/// When a save's due, or a button's been held long enough.
+pub fn DocsState.wake(s: DocsState) -> Option<f64> {
+    let at: Option<f64> = .None
+    if s.held is .Some(h) { at = .Some(h.2 + HOLD_S) }
+    s.books.for_each(|_k, b| { b.docs.for_each(|_n, p| { if p.sending == 0 { at = sooner(at, p.due) } }) })
+    at
+}
+
+pub fn DocsState.tick(mut s: DocsState, hosts: Vec<Host>, now: f64) -> Did {
+    let did = Did.none()
+    s.clock = std.num.max<f64>(s.clock, now)
+    let full = if s.held is .Some(h) { now - h.2 >= HOLD_S } else { false }
+    if full { if std.mem.take(mut s.held) is .Some(h) { did.add(s.decide(hosts, h.0, h.1, true, now)) } }
+    did.add(s.save_all(hosts, now))
+    did
+}
+
+/// Every page with something not saved, now: the window's closing.
+pub fn DocsState.flush(mut s: DocsState, hosts: Vec<Host>) -> Did { s.save_all(hosts, 1e18) }
+
+fn DocsState.save_all(mut s: DocsState, hosts: Vec<Host>, now: f64) -> Did {
+    let due: Vec<(Item, str)> = []
+    s.books.for_each(|at, b| { b.docs.for_each(|name, p| {
+        let is_due = if p.due is .Some(t) { t <= now } else { p.dirty && !p.old && p.owed is .None && now > 1e17 }
+        if is_due && p.sending == 0 { due.push((at.clone(), name.clone())) }
+    }) })
+    let did = Did.none()
+    for x in due {
+        let .Some(b) = s.books.remove(x.0) else { continue }
+        s.n += 1
+        did.add(b.save(hosts, x.1, s.n))
+        s.books.insert(x.0.clone(), move b)
+    }
+    // (said once, however many pages wait)
+    if did.tell.len() > 1 { did.tell.truncate(1) }
+    s.wait()
+    did
+}
+
+/// A host is out of reach: its pages that are there say so, and take no writing till they've been read again. Not one with something written
+/// and not saved: that's shown, written on in, and saved once the host is back.
+pub fn DocsState.away(mut s: DocsState, host: str) {
+    let at = [k.clone() for k in s.books.keys() if k.host == host]
+    for x in at {
+        let .Some(b) = s.books.remove(x) else { continue }
+        let names = [n.clone() for n in b.docs.keys()]
+        for n in names {
+            let .Some(p) = b.docs.remove(n) else { continue }
+            if p.came && !p.dirty && p.sending == 0 { p.failed = true; p.why = "" }
+            b.docs.insert(n.clone(), move p)
+        }
+        s.books.insert(x.clone(), move b)
+    }
+}
+
+/// A host has just listed its chats, as it does each time it's reached: what's written and not saved goes, and pages that
+/// couldn't be read are read.
+pub fn DocsState.listed(mut s: DocsState, hosts: Vec<Host>, host: str) -> Did {
+    let did = Did.none()
+    let again: Vec<(Item, str)> = []
+    s.books.for_each(|at, b| { if at.host == host { b.docs.for_each(|name, p| { if p.failed || !p.settled() && p.sending == 0 { again.push((at.clone(), name.clone())) } }) } })
+    for x in again {
+        let .Some(b) = s.books.remove(x.0) else { continue }
+        // (read first: what's there may have changed; what's written here is saved as that comes)
+        did.add(b.read(hosts, x.1))
+        if !b.listed { did.add(b.list(hosts)) }
+        s.books.insert(x.0.clone(), move b)
+    }
+    did
+}
+
+/// A host's answer to one of these.
+pub fn DocsState.replied(mut s: DocsState, hosts: Vec<Host>, r: Reply, now: f64) -> Did {
+    let parts = r.tag.split("\n")
+    if parts.len() != 4 { return Did.none() }
+    let what = parts[0].clone()
+    let name = parts[2].clone()
+    if what == "shared" || what == "sharedhome" { return s.shared_said(what, r) }
+    let at = Item { host: r.host.clone(), id: parts[1].clone() }
+    s.clock = std.num.max<f64>(s.clock, now)
+    let .Some(b) = s.books.remove(at) else { return Did.none() }
+    s.n += 1
+    let did = if what == "list" || what == "plainlist" { b.took_list(hosts, what == "plainlist", r) }
+        else if what == "save" { b.saved(hosts, name, parts[3], r, s.n, now) }
+        else { b.took_page(hosts, name, what == "plain", r, now) }
+    b.follow_move(name)
+    s.books.insert(at, move b)
+    s.wait()
+    did
+}
+
+fn Notebook.took_list(mut b: Notebook, hosts: Vec<Host>, plain: bool, r: Reply) -> Did {
+    if refusal(r) is .Some(_) {
+        // An older host lists its pages without what changed in them.
+        if plain || r.op == "lost" { return Did.none() }
+        b.reviews = false
+        return b.list(hosts, true)
+    }
+    let c = std.json.Cursor.new(r.body)
+    let a = wire.BotDocsReply.read(c)
+    b.listed = true
+    b.reviews = node_at(c, "changes") is .Some(_)
+    b.marks = Map.new<str, wire.BotDocsReplyChange>()
+    let entries: Vec<(str, bool)> = [(e.path.clone(), e.directory) for e in a.entries]
+    for x in a.changes {
+        if !x.0.ends_with(".md") { continue }
+        let kind = wire.BotDocsReplyChange.of(x.1)
+        // (one taken out is still listed, till that's decided)
+        if kind is .Removed { entries.push((x.0.clone(), false)) }
+        b.marks.insert(x.0[0..x.0.len - 3].clone().replace("/", ":"), kind)
+    }
+    let (pages, files) = doc_pages(entries)
+    b.pages = move pages
+    b.files = move files
+    Did.none()
+}
+
+fn Notebook.took_page(mut b: Notebook, hosts: Vec<Host>, name: str, plain: bool, r: Reply, now: f64) -> Did {
+    let .Some(p) = b.docs.remove(name) else { return Did.none() }
+    let did = Did.none()
+    if p.sending > 0 {}  // (the save's answer has it later than this)
+    else if refusal(r) is .Some(why) {
+        let low = std.text.lower(why)
+        if name != HOME_PAGE && r.op != "lost" && (low.contains("no such file") || low.contains("not found")) {
+            // Nothing written in it yet.
+            p.revision = ""
+            p.change = .Unknown
+            p.arrived("", "", mut did)
+            if p.dirty { p.due = .Some(now) }
+        } else if name != HOME_PAGE && r.op != "lost" && !plain && !b.reviews { b.docs.insert(name.clone(), move p); return b.read(hosts, name, true) }
+        else { p.failed = true; p.why = if r.op == "lost" { "" } else if why != "" { why.clone() } else { words.bot_memory.no_reason() } }
+    } else { p.take(r, mut did); if p.dirty { p.due = .Some(now) } }
+    b.docs.insert(name.clone(), move p)
+    did
+}
+
+/// The page the Bot moved to be this one, "" if it didn't.
+fn DocPage.moved_from(p: DocPage) -> str {
+    if !(p.change is .Moved) || p.from == "" { return "" }
+    (if p.from.ends_with(".md") { p.from[0..p.from.len - 3].clone() } else { p.from.clone() }).replace("/", ":")
+}
+
+/// What was written in a page before the Bot moved it to this one is this one's, and put in once the move's decided.
+fn Notebook.follow_move(mut b: Notebook, name: str) {
+    let .Some(p) = b.docs.remove(name) else { return }
+    let from = p.moved_from()
+    if from != "" && from != name && p.owed is .None {
+        if b.docs.remove(from) is .Some(q) { if q.owed is .Some(_) { p.owed = std.mem.take(mut q.owed); q.due = .None }; b.docs.insert(from.clone(), move q) }
+    }
+    b.docs.insert(name.clone(), move p)
+}
+
+/// What an answer says of the page: its text, what's accepted of it (`accepted` where it doesn't say), its version.
+fn DocPage.take_as(mut p: DocPage, r: Reply, accepted: str, mut did: Did) {
+    let c = std.json.Cursor.new(r.body)
+    let text = text_at(c, "text")
+    let seen = accepted.clone()
+    // (one that refused a save says no more than its text: if that's what was sent, it took what was accepted with it)
+    if p.name == HOME_PAGE && node_at(c, "seen") is .None { for x in p.sents { if x.0 == text { seen = x.1.clone() } } }
+    if node_at(c, "seen") is .Some(x) { if kind_of(x) is .Str { seen = wire.str_of(x) } }
+    if p.name == HOME_PAGE { p.stamp = if node_at(c, "mtime") is .Some(x) { raw_of(x) } else { "" } }
+    else {
+        p.revision = text_at(c, "revision")
+        p.change = wire.BotDocsReplyChange.of(text_at(c, "change"))
+        p.from = text_at(c, "from")
+    }
+    p.arrived(text, seen, mut did)
+}
+
+priv fn DocPage.take(mut p: DocPage, r: Reply, mut did: Did) { p.take_as(r, text_at(std.json.Cursor.new(r.body), "text"), mut did) }
+
+fn Notebook.saved(mut b: Notebook, hosts: Vec<Host>, name: str, n: str, r: Reply, next: u64, now: f64) -> Did {
+    let .Some(p) = b.docs.remove(name) else { return Did.none() }
+    if "${p.sending}" != n { b.docs.insert(name.clone(), move p); return Did.none() }
+    let did = Did.none()
+    let decided = p.deciding
+    p.sending = 0
+    p.deciding = false
+    if refusal(r) is .Some(why) {
+        if !decided { p.dirty = true }
+        let c = std.json.Cursor.new(if r.body == "" { "{}" } else { r.body })
+        let theirs = name == HOME_PAGE && node_at(c, "text") is .Some(_)
+        let said = if r.op == "lost" { words.bot_memory.not_saved() } else { words.bot_memory.couldnt_save(if why != "" { why } else { words.bot_memory.no_reason() }) }
+        if (theirs || why == words.host_errors.doc_changed()) && p.tries < DOC_TRIES {
+            // Its agent wrote in it first: put together with that, and saved again.
+            p.tries += 1
+            if decided { did.tell.push(move said) }
+            if theirs { let mine = p.seen.clone(); p.take_as(r, mine, mut did); p.dirty = true; b.docs.insert(name.clone(), move p); did.add(b.save(hosts, name, next, .None, false)) }
+            else { b.docs.insert(name.clone(), move p); did.add(b.read(hosts, name)) }
+            return did
+        }
+        p.tries = 0
+        p.due = .None
+        if decided { did.tell.push(move said) } else { p.says(said, mut did) }
+        b.docs.insert(name.clone(), move p)
+        return did
+    }
+    p.tries = 0
+    let moved = p.moved_from()
+    // What's been written meanwhile is by what was sent.
+    p.text = std.mem.take(mut p.sent)
+    p.seen = std.mem.take(mut p.sent_seen)
+    let wrote: Option<(str, str)> = .None
+    let c = std.json.Cursor.new(r.body)
+    // (the move rejected: what was written goes in the page as it was, where it was)
+    if moved != "" && text_at(c, "text") == "" && text_at(c, "change") == "" { wrote = std.mem.take(mut p.owed) }  // (untyped: this app's own file, kept by the shell)
+    p.take(r, mut did)
+    if p.dirty { p.due = .Some(now) }
+    b.docs.insert(name.clone(), move p)
+    if wrote is .Some(w) {
+        b.docs.insert(moved.clone(), DocPage { name: moved.clone(), tracked: Tracked { kept: w.1.clone() }, came: true, text: w.0.clone(), seen: w.0.clone(), dirty: true, old: true, due: .Some(now) })
+    }
+    if name != HOME_PAGE { did.add(b.list(hosts)) }
+    did
+}
+
+// The Shared notebook
+
+/// The Shared page opened: each host there asked whether its Shared notebook has pages, all at once.
+pub fn DocsState.find_shared(mut s: DocsState, hosts: Vec<Host>, now: f64) -> Did {
+    let did = Did.none()
+    s.shared = Map.new<str, bool>()
+    s.shared_at = now
+    for h in hosts {
+        if !(h.link is .Joined) { continue }
+        did.ask.push(Request { host: h.key.clone(), tag: "shared\n${SHARED_BOOK}\n\n0", body: wire.BotDocs { session: SHARED_BOOK, action: .List }.write() })
+    }
+    did
+}
+
+fn DocsState.shared_said(mut s: DocsState, what: str, r: Reply) -> Did {
+    let has = false
+    if refusal(r) is .None {
+        let a = wire.BotDocsReply.read(std.json.Cursor.new(r.body))
+        if what == "sharedhome" { has = a.text.trim() != "" }
+        else if a.entries.any(|e| !e.directory && e.path != "Home.md" && e.path.ends_with(".md")) { has = true }
+        else if a.entries.any(|e| e.path == "Home.md") {
+            return Did.one(r.host, "sharedhome\n${SHARED_BOOK}\n\n0", wire.BotDocs { session: SHARED_BOOK, action: .Read, path: .Some("Home.md") }.write())
+        }
+    }
+    s.shared.insert(r.host.clone(), has)
+    Did.none()
+}
+
+/// The Shared notebook to show: this machine's if it has pages, else the first host's that has, else this machine's, where
+/// what's written starts it. .None while a host still has to say, SHARED_S at most.
+pub fn DocsState.shared_book(s: DocsState, hosts: Vec<Host>, now: f64) -> Option<Item> {
+    let first = ""
+    let found = ""
+    for own in [true, false] {
+        for h in hosts {
+            if (h.key == HERE) != own || !(h.link is .Joined) { continue }
+            if first == "" { first = h.key.clone() }
+            let .Some(has) = s.shared.lookup(h.key) else { if now - s.shared_at < SHARED_S { return .None }; continue }
+            if has && found == "" { found = h.key.clone() }
+        }
+    }
+    if found == "" { found = move first }
+    if found == "" { .None } else { .Some(Item { host: found, id: SHARED_BOOK }) }
+}
+
+// Over a restart
+
+/// What's written and not on its host yet, to keep as the app goes; "" for none.
+pub fn DocsState.kept(s: DocsState) -> str {
+    let out = ""
+    s.books.for_each(|at, b| { b.docs.for_each(|name, p| {
+        if p.settled() || p.deciding && p.owed is .None { return }
+        let (kept, written, text, seen) = (p.tracked.kept.clone(), p.tracked.written(), p.text.clone(), p.seen.clone())
+        if p.owed is .Some(o) { kept = o.1.clone(); written = o.1.clone(); text = o.0.clone(); seen = o.0.clone() }
+        if p.sents.len() == 0 && kept == seen && written == text { return }
+        if out != "" { out.push(",") }
+        let sents = std.text.join(["[${quoted(x.0)},${quoted(x.1)}]" for x in p.sents], ",")
+        out.push("{\"host\":${quoted(at.host)},\"id\":${quoted(at.id)},\"page\":${quoted(name)},\"kept\":${quoted(kept)},\"written\":${quoted(written)},\"text\":${quoted(text)},\"seen\":${quoted(seen)},\"sent\":[${sents}]}")  // (untyped: this app's own file, kept by the shell)
+    }) })
+    if out == "" { "" } else { "[${out}]" }
+}
+
+/// The same back, as the app starts: put together with what's there by then, and saved, once its host's reached (`listed`).
+pub fn DocsState.restore(mut s: DocsState, text: str) {
+    if text == "" { return }
+    let said = Did.none()
+    let all = std.json.Cursor.new(text)
+    while next_of(mut all) is .Some(x) {
+        let at = Item { host: text_at(x, "host"), id: text_at(x, "id") }
+        let name = text_at(x, "page")
+        if at.host == "" || name == "" { continue }
+        let b = s.books.remove(at) ?? Notebook { at: at.clone() }
+        // (read already, or written in: what was written before goes into it)
+        if b.docs.remove(name) is .Some(p) {
+            if p.came { p.typed(text_at(x, "seen"), text_at(x, "kept"), s.clock, mut said); b.docs.insert(name.clone(), move p); s.books.insert(at.clone(), move b); continue }  // (untyped: this app's own file, kept by the shell)
+        }
+        let sents: Vec<(str, str)> = []
+        if node_at(x, "sent") is .Some(all_sent) {
+            let left = all_sent.clone()
+            while next_of(mut left) is .Some(two) {
+                let pair: Vec<str> = []
+                let both = two.clone()
+                while next_of(mut both) is .Some(x) { pair.push(wire.str_of(x)) }
+                if pair.len() == 2 { sents.push((pair[0].clone(), pair[1].clone())) }
+            }
+        }
+        b.docs.insert(name.clone(), DocPage { sents: move sents, name: name.clone(), tracked: Tracked.of(text_at(x, "kept"), text_at(x, "written")), came: true, text: text_at(x, "text"), seen: text_at(x, "seen"), dirty: true, old: true })  // (untyped: this app's own file, kept by the shell)
+        s.books.insert(at, move b)
+    }
+}

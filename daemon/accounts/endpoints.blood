@@ -1,0 +1,158 @@
+/// A host's OpenAI-compatible endpoints added and taken out: settings.json's `endpoints`, the one list the providers read.
+/// The rest of that file is the apps' and stays as it is.
+namespace daemon.accounts
+
+pub fn settings_path(h: daemon.Host) -> str {
+    let config = h.env("XDG_CONFIG_HOME")
+    "${if config == "" { "${h.home}/.config" } else { config }}/baude/settings.json"
+}
+
+fn good_id(id: str) -> bool {
+    if id.len == 0 || id.len > 31 { return false }
+    for i in 0..id.len {
+        let c = id.byte(i)
+        let plain = c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+        if !plain && (i == 0 || c != '-' && c != '_') { return false }
+    }
+    true
+}
+
+/// settings.json as it is; a file that isn't there, or is empty, has nothing in it.
+fn read_settings(path: str) -> std.json.Value needs { std.sys.Fs } fails { Refused } {
+    let there = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if !there { return daemon.js.obj([]) }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail Refused { why: "${path} isn't a settings file this host can change" } }
+    if text.trim() == "" { return daemon.js.obj([]) }
+    let v = daemon.js.parse(text) ?? daemon.js.null()
+    if !(v is .Object { .. }) { fail Refused { why: "${path} isn't a settings file this host can change" } }
+    v
+}
+
+/// One of its lists, empty where it hasn't it.
+fn list_of(settings: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if settings.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+/// The endpoints as they're answered, their keys left out: those with a good id and a URL.
+fn endpoints_said(settings: std.json.Value) -> str {
+    let out: Vec<str> = []
+    for e in list_of(settings, "endpoints") {
+        let (id, url, key) = (daemon.js.text_in(e, "id"), daemon.js.text_in(e, "url"), daemon.js.text_in(e, "key"))
+        if !good_id(id) || !(url.starts_with("http://") || url.starts_with("https://")) { continue }
+        let f = daemon.Fields.new()
+        f.text("id", id)
+        f.text("url", without_slashes(url))
+        f.text("name", if daemon.js.truthy_in(e, "name") { daemon.js.said_in(e, "name") } else { id })
+        f.text("key", if key == "" { "none" } else if key.starts_with("$$") { "environment" } else { "given" })
+        out.push(f.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn without_slashes(url: str) -> str {
+    let end = url.len
+    while end > 0 && url.byte(end - 1) == '/' { end -= 1 }
+    url[0..end].clone()
+}
+
+priv fn write_settings(path: str, settings: std.json.Value) needs { daemon.Away } fails { Refused } {
+    try {
+        std.sys.Fs.make_dir_all(daemon.parent(path))?
+        let _ = daemon.write_whole(path, daemon.pretty(daemon.js.line_of(settings)), 0o600, true)?
+    } catch { e => fail Refused { why: daemon.os_text(e, path) } }
+}
+
+/// One added, or the one of its id replaced: the endpoints there are now.
+pub fn endpoint_add(path: str, m: std.json.Cursor) -> str needs { daemon.Away } fails { Refused } {
+    let id = daemon.text_at(m, "id").trim()
+    if !good_id(id) { fail Refused { why: "an endpoint's id is lowercase letters, digits, - and _, starting with a letter or digit, at most 31" } }
+    let url = without_slashes(daemon.text_at(m, "url").trim())
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.len <= 8 { fail Refused { why: "an endpoint's URL starts with http:// or https://" } }
+    let entry: Vec<(str, std.json.Value)> = [("id", daemon.js.s(id)), ("url", daemon.js.s(url))]
+    for key in ["name", "key"] { let v = daemon.text_at(m, key).trim(); if v != "" { entry.push((key.clone(), daemon.js.s(v))) } }
+    if daemon.opt_int(m, "window") is .Some(w) { if w > 0 { entry.push(("window", daemon.js.i(w))) } }
+    let settings = read_settings(path)?
+    let list = list_of(settings, "endpoints")
+    let at = list.find_index({ e => daemon.js.text_in(e, "id") == id }) ?? list.len()
+    if at == list.len() { list.push(daemon.js.obj(move entry)) } else { list[at] = daemon.js.obj(move entry) }
+    daemon.js.put(mut settings, "endpoints", daemon.js.list(move list))
+    write_settings(path, settings)?
+    endpoints_said(settings)
+}
+
+pub fn endpoint_remove(path: str, m: std.json.Cursor) -> str needs { daemon.Away } fails { Refused } {
+    endpoints_said(taken_out(path, "openai/${daemon.text_at(m, "id").trim()}")?)
+}
+
+/// An entry taken out: an endpoint by openai/<its id>, an MLX model by its value. The settings there are then.
+pub fn taken_out(path: str, id: str) -> std.json.Value needs { daemon.Away } fails { Refused } {
+    let server = id.starts_with("openai/")
+    let of = if server { id[7..id.len].clone() } else { id.clone() }
+    let (key, by) = if server { ("endpoints", "id") } else { ("mlx_models", "value") }
+    let settings = read_settings(path)?
+    let list = list_of(settings, key)
+    let was = list.len()
+    list.retain { e => daemon.js.text_in(e, by) != of }
+    if list.len() == was { fail Refused { why: "no ${if server { "endpoint" } else { "MLX model" }} called ${of} here" } }
+    daemon.js.put(mut settings, key, daemon.js.list(move list))
+    write_settings(path, settings)?
+    settings
+}
+
+/// model_setup's: an entry added beside those there are. What it's in by.
+pub fn put_entry(path: str, put: daemon.codex.SetupPut) -> str needs { daemon.Away } fails { Refused } {
+    let settings = read_settings(path)?
+    let list = list_of(settings, put.key)
+    let id = put.base.clone()
+    let n: u64 = 1
+    while put.taken.contains(id) || list.any({ e => daemon.js.text_in(e, put.by) == id }) {
+        if put.as_it_was { fail Refused { why: "there's another ${put.base} here now" } }
+        n += 1
+        id = "${put.base}-${n}"
+    }
+    let entry = put.entry.clone()
+    daemon.js.put(mut entry, put.by, daemon.js.s(id))
+    list.push(entry)
+    daemon.js.put(mut settings, put.key, daemon.js.list(move list))
+    write_settings(path, settings)?
+    id
+}
+
+/// A change of settings.json, read and written by the writer in its turn: whose, and what's to be done with what comes of it.
+pub enum SettingsOf {
+    Add { who: daemon.Who, line: str }
+    Remove { who: daemon.Who, line: str }
+    TakeOut { who: daemon.Who, id: str }
+    Put { who: daemon.Who, put: daemon.codex.SetupPut }
+}
+
+fn change_settings(path: str, of: SettingsOf) -> Result<str, str> needs { daemon.Away } {
+    try {
+        .Ok(match of {
+            .Add { line, .. } => endpoint_add(path, daemon.cursor(line))?
+            .Remove { line, .. } => endpoint_remove(path, daemon.cursor(line))?
+            .TakeOut { id, .. } => { let _ = taken_out(path, id)?; "" }
+            .Put { put, .. } => put_entry(path, put)?
+        })
+    } catch { Refused { why } => .Err(why) }
+}
+
+pub fn settings_to_change(mut h: daemon.Host, move of: SettingsOf) { let _ = h.put_work("settings", .Accounts { work: .Settings { path: settings_path(h), of: move of } }) }
+
+pub fn settings_changed(mut h: daemon.Host, of: SettingsOf, got: Result<str, str>) needs { daemon.Here } {
+    let who = match of { .Add { who, .. } => who.clone(), .Remove { who, .. } => who.clone(), .TakeOut { who, .. } => who.clone(), .Put { who, .. } => who.clone() }
+    let said = match got { .Ok(t) => t.clone(), .Err(why) => return h.fail(who, why) }
+    look_for_providers(mut h, 0)
+    match of {
+        .TakeOut { .. } => daemon.codex.taken_out(mut h, who)
+        .Put { put, .. } => daemon.codex.entry_put(mut h, who, put, said)
+        _ => h.reply_line(who, "{\"op\":\"endpoints_reply\",\"endpoints\":${said}}")
+    }
+}
+
+pub fn endpoint_op(mut h: daemon.Host, who: daemon.Who, m: std.json.Cursor, add: bool) {
+    let line = daemon.raw_of(m)
+    settings_to_change(mut h, if add { .Add { who: who.clone(), line } } else { .Remove { who: who.clone(), line } })
+}

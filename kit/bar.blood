@@ -1,0 +1,209 @@
+/// Baude's scrollbar, on whatever scrolls: nobody asks for one. It's there while its area scrolls and two seconds after, then fades;
+/// it's wider and brighter under the pointer, and can be dragged.
+namespace kit
+
+const BAR_STAYS: u64 = 2000000000
+const BAR_FADES: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.0, bounce: 0.0 }, exit: ui.motion.Spring { duration: 1.0, bounce: 0.0 } }
+const BAR_LEAST: f32 = 48.0
+/// How wide an old bar is.
+const RAIL: f32 = 16.0
+
+struct Bar {
+    id: ui.Id = ui.NO_KEY
+    window: u64 = 0
+    /// The area, how far it's scrolled and can be.
+    view: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    at: f32 = 0.0
+    most: f32 = 0.0
+    /// When it goes, 0 once it's going; and when we've asked to be woken for that.
+    until: u64 = 0
+    waking: u64 = 0
+    near: bool = false
+    held: bool = false
+    /// It's in something that's open over the window, a dialog.
+    over: bool = false
+    was: f32 = 0.0
+    to: Option<f32> = .None
+    /// Where each thing that scrolls was last time the pointer was over it (0 before that): the one that has moved since has the bar.
+    seen: Map<u64, f32> = Map.new<u64, f32>()
+}
+
+/// The thumb: its top and its length.
+fn Bar.thumb(b: Bar) -> (f32, f32) {
+    let long = std.num.min<f32>(std.num.max<f32>(b.view.h * b.view.h / std.num.max<f32>(b.view.h + b.most, 1.0), BAR_LEAST), b.view.h)
+    let part = std.num.clamp<f32>(b.at / std.num.max<f32>(b.most, 0.01), 0.0, 1.0)
+    (b.view.y + part * (b.view.h - long), long)
+}
+
+/// True when it has to be drawn again.
+fn State.bar_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>, now: u64) -> bool {
+    let window = scene.slab.v.window
+    let rails = k.rails_turn(mut scene)
+    let b = k.bar.clone()
+    let was = k.bar.clone()
+    if b.held && b.window == window {
+        if b.to is .Some(to) {
+            b.to = .None
+            let by = to - scene.scroll_of(b.id)
+            if by != 0.0 && scene.eph.scroll_by(b.id, by, b.most, now) { scene.invalidate() }
+        }
+    } else if scene.eph.pointer is .Hovers && scene.scroll_range(scene.eph.pointer_x, scene.eph.pointer_y) is .Some(r) {
+        let id = ui.Id { bits: r.key }
+        let at = scene.scroll_of(id)
+        let moved = at != (b.seen.lookup(r.key) ?? 0.0)
+        if moved { if b.seen.len() > 200 { b.seen.clear() }; b.seen.insert(r.key, at) }
+        if moved && r.most > 0.5 {
+            b.id = id
+            b.window = window
+            b.until = now + BAR_STAYS
+        }
+        if b.id == id { b.most = r.most }
+    }
+    if b.window != window || b.id == ui.NO_KEY { k.bar = move b; return rails }
+    let there = scene.slab.v.decl.find(b.id)
+    if there is .None { k.bar = Bar { seen: move b.seen }; return was.until > 0 || rails }
+    if there is .Some(ix) {
+        let shown = scene.slab.shown
+        let r = shown.presented[ix.to_u64()]
+        let c = shown.clip[ix.to_u64()]
+        if c.w > 0.0 && c.h > 0.0 { let y = std.num.max<f32>(r.y, c.y); r = ui.Rect.new(r.x, y, std.num.min<f32>(r.x + r.w, c.x + c.w) - r.x, std.num.min<f32>(r.y + r.h, c.y + c.h) - y) }
+        b.view = r
+        b.over = in_overlay(scene, ix.to_u64())
+    }
+    b.at = scene.scroll_of(b.id)
+    let (top, long) = b.thumb()
+    let (x, y) = (scene.eph.pointer_x, scene.eph.pointer_y)
+    b.near = scene.eph.pointer is .Hovers && b.until > 0 && x >= b.view.x + b.view.w - 16.0 && x < b.view.x + b.view.w && y >= top && y < top + long
+    if b.until > 0 && (b.near || b.held) { b.until = now + BAR_STAYS } else if b.until > 0 && now >= b.until { b.until = 0 }
+    if b.until > 0 && b.waking <= now { b.waking = b.until; scene.later.push(ui.engine.Later<Msg> { due_ns: b.until, msg: Msg.hear(.Wake) }) }
+    let new = (b.until > 0) != (was.until > 0) || b.until > 0 && (b.id != was.id || b.at != was.at || b.most != was.most || b.near != was.near || b.held != was.held || b.over != was.over || b.view != was.view)
+    k.bar = move b
+    new || rails
+}
+
+/// Finds everything in that window that can scroll, for a theme with old bars. True when one has come, gone or moved.
+priv fn State.rails_turn<Msg: Hears>(mut k: State, mut scene: ui.Scene<Msg>) -> bool {
+    let window = scene.slab.v.window
+    if !k.classic {
+        if k.rails.len() == 0 { return false }
+        k.rails.clear()
+        return true
+    }
+    let now: Vec<Bar> = []
+    let shown = scene.slab.shown
+    for i in 0..shown.id.len() {
+        if !(shown.kind[i] is .Scroll) { continue }
+        let (r, c) = (shown.presented[i], shown.clip[i])
+        if c.w > 0.0 && c.h > 0.0 { let (x, y) = (std.num.max<f32>(r.x, c.x), std.num.max<f32>(r.y, c.y)); r = ui.Rect.new(x, y, std.num.min<f32>(r.right(), c.right()) - x, std.num.min<f32>(r.bottom(), c.bottom()) - y) }
+        if r.w < RAIL * 2.0 || r.h < BAR_LEAST { continue }
+        // (as the pointer would find it. What a menu or a dialog lies over isn't found, and keeps the bar it had, under that)
+        let most: f32 = 0.0
+        if scene.scroll_range(r.x + r.w - 1.0, r.y + r.h / 2.0) is .Some(range) { if range.key == shown.id[i].bits { most = range.most; if most < 0.5 { continue } } }
+        if most < 0.5 { if k.rails.find_index(|b| b.window == window && b.id == shown.id[i]) is .Some(was) { most = k.rails[was].most } }
+        if most < 0.5 { continue }
+        now.push(Bar { id: shown.id[i], window, view: r, at: scene.scroll_of(shown.id[i]), most, over: in_overlay(scene, i) })
+    }
+    let n: u64 = 0
+    let same = true
+    for old in k.rails {
+        if old.window != window { continue }
+        if n >= now.len() || now[n].id != old.id || now[n].view != old.view || now[n].at != old.at || now[n].most != old.most || now[n].over != old.over { same = false }
+        n += 1
+    }
+    if same && n == now.len() { return false }
+    k.rails.retain(|b| b.window != window)
+    for b in now { k.rails.push(b.clone()) }
+    true
+}
+
+/// Whether a node is in what's open over the window.
+priv fn in_overlay<Msg>(scene: ui.Scene<Msg>, ix: u64) -> bool {
+    for i in 0..ix { if scene.slab.shown.style[i].overlay && scene.slab.v.decl.end[i].to_u64() > ix { return true } }
+    false
+}
+
+/// Something has opened over what scrolled: its bar doesn't stand on that.
+pub fn State.bar_off(mut k: State) { k.bar = Bar { seen: std.mem.replace(mut k.bar.seen, Map.new<u64, f32>()) } }
+
+fn State.bar_drag(mut k: State, dy: f32, how: ui.DragKind, of: u64) {
+    match how {
+        .Start => {
+            for b in k.rails { if b.id.bits == of { k.bar = Bar { seen: std.mem.replace(mut k.bar.seen, Map.new<u64, f32>()), ..b.clone() } } }
+            k.bar.held = true; k.bar.was = k.bar.at }
+        .Move => {
+            let (_, long) = k.bar.thumb()
+            k.bar.to = .Some(std.num.clamp<f32>(k.bar.was + dy * k.bar.most / std.num.max<f32>(k.bar.view.h - long, 1.0), 0.0, k.bar.most))
+        }
+        .End | .Cancel => k.bar.held = false
+    }
+}
+
+/// The bar of what scrolls: `over` is for one in a dialog, drawn after it; the page's own is drawn before anything that opens over it.
+pub fn bar<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, over: bool) {
+    if k.classic { rails(l, k, mut v, over); return }
+    let b = k.bar
+    if b.over != over { return }
+    let mine = b.window == v.window && b.id != ui.NO_KEY
+    let to: f32 = if mine && b.until > 0 { 1.0 } else { 0.0 }
+    let a = if l.still { to } else { v.spring("kit-bar", to, BAR_FADES) }
+    if !mine || a < 0.01 || b.most < 0.5 { return }
+    let (top, long) = b.thumb()
+    let bold = b.near || b.held
+    let wide: f32 = if bold { 8.0 } else { 6.0 }
+    let grey = if l.dark { 0x525252 } else { 0xa3a3a3 }
+    let above = v.style(ui.Style { overlay: true, blocks_input: false })
+    let fill = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(grey, (if bold { 1.0 } else { 0.9 }) * a)), radius: wide / 2.0 })
+    let hold = v.style(ui.Style { caret_ink: shape(.Default) })
+    let x = b.view.x + b.view.w - 16.0
+    v.stack("kit-bar", ui.Box { w: .Fixed(x + 16.0), h: .Fixed(top + long), style: above, pad: pads(x, top, 0.0, 0.0) }) { mut v =>
+        v.stack("hold", ui.Box { w: .Fixed(16.0), h: .Fixed(long), style: hold, pad: pads(16.0 - 4.0 - wide, 4.0, 4.0, 4.0) }) { mut v => v.rect("thumb", ui.Box { w: .Fixed(wide), h: .Fixed(std.num.max<f32>(long - 8.0, 8.0)), style: fill }) }
+        if b.until > 0 { v.on_drag { ev => .Some(Msg.hear(.BarDrag { dy: ev.dy, how: ev.kind, of: 0 })) }; no_stop(mut v) }
+    }
+}
+
+/// Every old bar in the window.
+priv fn rails<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, over: bool) {
+    let above = v.style(ui.Style { overlay: true, blocks_input: false })
+    let hold = v.style(ui.Style { caret_ink: shape(.Default) })
+    for i in 0..k.rails.len() {
+        let b = k.rails[i]
+        if b.window != v.window || b.over != over { continue }
+        let (top, long) = b.thumb()
+        let x = b.view.right() - RAIL
+        v.stack_at("kit-rail", i, ui.Box { w: .Fixed(b.view.right()), h: .Fixed(b.view.bottom()), style: above }) { mut v =>
+            rail(l, mut v, x, b.view.y, b.view.h, top, long)
+            v.col("at", ui.Box { pad: pads(x, top, 0.0, 0.0) }) { mut v =>
+                v.stack("hold", ui.Box { w: .Fixed(RAIL), h: .Fixed(long), style: hold }) { mut v => v.on_drag { ev => .Some(Msg.hear(.BarDrag { dy: ev.dy, how: ev.kind, of: b.id.bits })) }; no_stop(mut v) }
+            }
+        }
+    }
+}
+
+/// An old bar: a trough half as light again as the window's own colour, and on it a square block raised out of that colour.
+pub fn rail<Msg>(l: look.Look, mut v: ui.View<Msg>, x: f32, y: f32, h: f32, top: f32, long: f32) {
+    let face = l.c.frame
+    let light = shaded_by(face, 1.5)
+    let shadow = shaded_by(face, 0.667)
+    let dark = ui.Color.from_rgb(0x000000, 1.0)
+    for (r, c) in [
+        (ui.Rect.new(x, y, RAIL, h), look.mix(face, light, 0.5)), (ui.Rect.new(x, top, RAIL, long), face)
+        (ui.Rect.new(x, top, RAIL, 1.0), light), (ui.Rect.new(x, top, 1.0, long), light)
+        (ui.Rect.new(x + RAIL - 2.0, top + 1.0, 1.0, long - 2.0), shadow), (ui.Rect.new(x + 1.0, top + long - 2.0, RAIL - 2.0, 1.0), shadow)
+        (ui.Rect.new(x + RAIL - 1.0, top, 1.0, long), dark), (ui.Rect.new(x, top + long - 1.0, RAIL, 1.0), dark)
+    ] { let _ = v.paint_rect(ui.PaintRect { at: r, fill: c }) }
+}
+
+priv fn byte_of(x: f32) -> f32 { ui.linear_to_srgb_u8(x).to_f32() / 255.0 }
+priv fn part_of(x: f32) -> u8 { (std.num.clamp<f32>(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// A colour with its lightness and its strength times that.
+priv fn shaded_by(c: ui.Color, k: f32) -> ui.Color {
+    let (r, g, b) = (byte_of(c.r), byte_of(c.g), byte_of(c.b))
+    let (most, least) = (std.num.max<f32>(r, std.num.max<f32>(g, b)), std.num.min<f32>(r, std.num.min<f32>(g, b)))
+    let was = (most + least) / 2.0
+    let full = 1.0 - std.f32.abs(2.0 * was - 1.0)
+    let strong = if full > 0.001 { (most - least) / full } else { 0.0 }
+    let to = std.num.min<f32>(was * k, 1.0)
+    let more = if most - least > 0.001 { std.num.min<f32>(strong * k, 1.0) * (1.0 - std.f32.abs(2.0 * to - 1.0)) / (most - least) } else { 0.0 }
+    ui.Color.srgb(part_of(to + (r - was) * more), part_of(to + (g - was) * more), part_of(to + (b - was) * more), 1.0)
+}

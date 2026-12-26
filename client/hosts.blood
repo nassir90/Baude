@@ -1,0 +1,931 @@
+/// The hosts the app knows and the ways it reaches them: this computer's, those of its mesh, those given by hand for ssh,
+/// those a Baude server lists. A host has one connection in use at a time and is lost only when no way to it is left; one
+/// host's trouble holds up no other. Kept in the app's own hosts.json, with what each last listed, so a host that's away
+/// still shows its chats.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum Via { Here, Own, Mesh, Server }
+
+/// A way to a host: a connection the shell makes, known by `key`.
+pub struct Way {
+    pub key: str
+    pub via: Via
+    /// Joined once its host has said who it is.
+    pub link: Link = .Away
+    /// The last try failed, and it hasn't been there since.
+    pub failed: bool = false
+    /// When it was asked for, and when its host answered.
+    asked: u64 = 0
+    began: u64 = 0
+    heard: u64 = 0
+    pinged: u64 = 0
+    retry: u64 = 0
+    tries: u64 = 0
+    /// Asked whether it's still there: gone if nothing's come by then.
+    doubt: u64 = 0
+    /// It was to be let go of, but the app looked too late to know: it has till then to be heard.
+    spared: u64 = 0
+}
+
+const PING_MS: u64 = 5000
+const SILENT_MS: u64 = 16000
+/// A host on this computer says hello at once. One elsewhere says all its models over whatever way there is.
+const NEAR_MS: u64 = 5000
+const FAR_MS: u64 = 30000
+/// How long a try may have heard nothing when the network changes or the computer wakes.
+const STUCK_MS: u64 = 2000
+/// How long a host's own way has before the mesh is tried too.
+const OWN_FIRST_MS: u64 = 3000
+/// A host pings every 5 s, a little late while it's busy.
+const DOUBTED_MS: u64 = 7000
+const ANSWERS_MS: u64 = 3000
+/// The most a move back to a host's own way waits for what's been asked by the mesh.
+const MOVE_MS: u64 = 30000
+/// What a host's daemon says of a host turned off isn't heeded for this long after it was changed here.
+const SETTLE_MS: u64 = 5000
+/// A host not heard from for a week, not given by hand nor turned off, is forgotten.
+const FORGET_S: f64 = 604800.0
+const STOPPING_SAID_MS: u64 = 60000
+const KEEP_MS: u64 = 30000
+const FIRST_KEEP_MS: u64 = 2000
+const HOSTS: str = "hosts.json"
+
+/// Whether ssh can be given this as where to go: a name, user@host or an address, never an option.
+pub fn is_ssh_dest(dest: str) -> bool {
+    if dest == "" || dest.starts_with("-") { return false }
+    for i in 0..dest.len {
+        let c = dest.byte(i)
+        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !letter && !"_.@%:[]+-".contains(dest[i..i + 1]) { return false }
+    }
+    true
+}
+
+/// What a host may be named by.
+fn is_host_id(s: str) -> bool {
+    if s == "" || s.len > 64 { return false }
+    for i in 0..s.len {
+        let c = s.byte(i)
+        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !letter && (i == 0 || (c != 95 && c != 45)) { return false }
+    }
+    true
+}
+
+fn same_place(a: wire.Where, b: wire.Where) -> bool { a.via == b.via && a.dest == b.dest && a.path == b.path && a.host == b.host && a.url == b.url }
+
+/// What the host reached by `conn` is called, "" for none.
+pub fn App.host_by_way(a: App, conn: str) -> str { if a.way_at(conn) is .Some((i, _)) { host_label(a.hosts[i]) } else { "" } }
+
+// ---- a host
+
+pub fn Host.new(key: str, via: Via) -> Host {
+    Host { key: key.clone(), link: .Joining, ways: [Way { key: key.clone(), via }] }
+}
+
+/// What it's called here: the name given it here, its own, or where it is.
+fn Host.names(mut h: Host) {
+    let name = if h.alias != "" { h.alias.clone() } else if h.info.name != "" { h.info.name.clone() } else { h.address() }
+    if name != "" { h.name = move name }
+}
+
+/// Restarting or stopping, how far along, as it said when it went; "" once it's back, or gone for so long it isn't coming back of itself.
+/// This computer's own is the daemon.
+pub fn Host.said_stopping(h: Host, now: u64) -> str {
+    let .Some(q) = h.stopped else { return "" }
+    if now > h.heard + STOPPING_SAID_MS { return "" }
+    let name = if h.key == HERE { words.host_menu.daemon() } else { host_label(h) }
+    let total = std.num.max<i64>(q.procs, 0).to_u64()
+    let left = q.left ?? -1
+    if left > 0 { return if q.restart { words.host_status.restarting_left(total, name, "${left}") } else { words.host_status.stopping_left(total, name, "${left}") } }
+    if left == 0 && total > 0 { return if q.restart { words.host_status.restarting_all_stopped(name) } else { words.host_status.stopping_all_stopped(name) } }
+    if q.restart { words.host_status.restarting(name) } else { words.host_status.stopping(name) }
+}
+
+/// Where it is, for one given by hand.
+pub fn Host.address(h: Host) -> str { if h.place is .Some(p) { goes_to(p) } else { "" } }
+
+fn goes_to(p: wire.Where) -> str { if p.dest is .Some(d) { d.clone() } else if p.path is .Some(d) { d.clone() } else { "" } }
+
+/// What the lists say of it beside its sessions (list.blood).
+pub fn Host.note(h: Host, now: u64) -> HostNote {
+    HostNote { off: h.off, phone: h.phone, seen: h.heard.to_f64() / 1000.0, address: h.address(), stopping: h.said_stopping(now) }
+}
+
+/// Reached now through the mesh's other members, by name; "" for one linked to this computer, or reached its own way.
+pub fn App.through(a: App, i: u64) -> str {
+    if a.hosts[i].on is .Some(w) { if !(a.hosts[i].ways[w].via is .Mesh) { return "" } }
+    let .Some(here) = a.host_at(HERE) else { return "" }
+    for m in a.hosts[here].info.mesh.members { if m.id == a.hosts[i].id { return m.through.clone() } }
+    ""
+}
+
+fn Host.way(h: Host, via: Via) -> Option<u64> { h.ways.find_index(|w| w.via == via) }
+
+fn App.way_at(a: App, conn: str) -> Option<(u64, u64)> {
+    for i in 0..a.hosts.len() { if a.hosts[i].ways.find_index(|w| w.key == conn) is .Some(w) { return .Some((i, w)) } }
+    .None
+}
+
+fn App.here_joined(a: App) -> bool { if a.host_at(HERE) is .Some(i) { a.hosts[i].link is .Joined } else { false } }
+
+/// What a way needs to be tried at all. The mesh is the way to a host with one of its own only while that's down.
+fn App.wants(a: App, i: u64, w: u64, now: u64) -> bool {
+    let h = a.hosts[i]
+    if h.off || h.phone { return false }
+    match h.ways[w].via {
+        .Here | .Own => true
+        .Server => h.online
+        .Mesh => {
+            if !h.online || !a.here_joined() { return false }
+            let .Some(own) = h.way(.Own) else { return true }
+            !(h.ways[own].link is .Joined) && now >= h.mesh_from
+        }
+    }
+}
+
+/// How it's said to be: not "connecting" each time one that's away is tried again.
+fn App.say_link(mut a: App, i: u64) {
+    let here = if a.host_at(HERE) is .Some(x) { a.hosts[x].link } else { Link.Away }
+    let h = a.hosts[i]
+    // (one kept from before, through a server that hasn't said yet which there are: nobody has tried it, so it isn't away)
+    let untried = a.lists_kept && h.way(.Server) is .Some(_) && !(a.listing is .Joined) && a.listing_tries == 0 && !(a.signed is .Out)
+    // (this computer's own, as the app's opened: its first tries are over at once, and it's looked for all along them)
+    let trying = untried || h.ways.any(|w| w.link is .Joining || h.key == HERE && !h.been && w.tries > 0) || (h.way(.Mesh) is .Some(_) && here is .Joining && h.online)
+    let now: Link = if h.on is .Some(_) { .Joined } else if !h.off && trying && !h.dropped && !h.ways.any(|w| w.failed) { .Joining } else { .Away }
+    if now != a.hosts[i].link { a.hosts[i].link = now; a.listings += 1 }
+}
+
+// ---- connections
+
+priv fn wait_ms(tries: u64, via: Via) -> u64 {
+    // (this computer's, and what's asked of it, cost nothing to try: they're there again within 2 s of being back)
+    if via is .Here { return 1000 }
+    if via is .Mesh { return if tries == 0 { 1000 } else { 1500 } }
+    longer(3000, tries)
+}
+
+/// This computer's host isn't there after as many tries, a second apart, as the app's opened.
+const LOOKS: u64 = 3
+
+/// Twice as long each time, half a minute at most.
+fn longer(first: u64, tries: u64) -> u64 {
+    let ms = first
+    for _ in 0..std.num.min<u64>(tries, 5) { ms *= 2 }
+    std.num.min<u64>(ms, 30000)
+}
+
+/// Somewhere in the later half of it: apps cut off together don't all come back at one moment.
+fn App.spread(mut a: App, ms: u64) -> u64 { ms - a.random() % (ms / 2 + 1) }
+
+/// Where the shell connects to: nothing for the one place it knows (this computer's host, or the server's way to it).
+fn App.place_data(a: App, i: u64, w: u64) -> str {
+    if a.hosts[i].ways[w].via is .Own { if a.hosts[i].place is .Some(p) { return p.write() } }
+    ""
+}
+
+fn App.join(mut a: App, i: u64, w: u64) {
+    a.hosts[i].ways[w].link = .Joining
+    a.hosts[i].ways[w].asked = a.now
+    a.hosts[i].ways[w].spared = 0
+    a.hosts[i].ways[w].heard = a.now
+    if a.hosts[i].ways[w].via is .Own && a.hosts[i].mesh_from == 0 { a.hosts[i].mesh_from = a.now + OWN_FIRST_MS }
+    let data = a.place_data(i, w)
+    a.out.push(Out { kind: .Open, host: a.hosts[i].ways[w].key.clone(), data: move data })
+    a.say_link(i)
+}
+
+/// On a connection, not to a host: what's said before it's the host's.
+fn App.say_on(mut a: App, conn: str, move data: str) { a.out.push(Out { kind: .Send, host: conn.clone(), data: move data }) }
+
+/// To a host, by the way it's reached now. Nothing's sent to one that isn't there.
+fn App.send(mut a: App, host: str, move data: str) {
+    let .Some(i) = a.host_at(host) else { return }
+    let .Some(w) = a.hosts[i].on else { return }
+    let line = a.traced(i, move data)
+    a.say_on(a.hosts[i].ways[w].key.clone(), move line)
+}
+
+pub fn App.opened(mut a: App, key: str) {
+    if key == LISTING {
+        a.listing_tries = 0
+        // (the server is back: those reached through it are tried as it says they're there, not when their wait is over)
+        for i in 0..a.hosts.len() { let x = a.hosts[i].ways[0]; if x.via is .Server && x.link is .Away { a.hosts[i].online = false } }
+        return
+    }
+    if a.lone_opened(key) { return }
+    let .Some(at) = a.way_at(key) else { return }
+    let (i, w) = at
+    a.hosts[i].ways[w].spoke(a.now)
+    if a.hosts[i].ways[w].via is .Mesh { a.say_on(key, relay_line(a.hosts[i].id)) } else { a.say_on(key, a.hello(a.hosts[i].ways[w].via is .Here)) }
+}
+
+fn relay_line(id: str) -> str { "{\"op\":\"relay\",\"req\":0,\"to\":${quoted(id)}}" }
+
+/// (a host lists the apps on its own machine by these names)
+fn App.hello(a: App, here: bool) -> str { let commit = a.updates.mine.commit; wire.Hello { client: .Some(a.reports.called()), version: .Some(1), commit: if commit == "" { .None } else { .Some(commit.clone()) }, here: if here { .Some(true) } else { .None } }.write() }
+
+/// A host has said who it is on a connection to it.
+fn App.met(mut a: App, conn: str, s: Option<std.json.Cursor>) {
+    let .Some(at) = a.way_at(conn) else { return }
+    let (i, w) = at
+    let id = if s is .Some(c) { text_at(c, "id") } else { "" }
+    if !is_host_id(id) { a.drop_way(i, w, words.host_status.no_id()); return }
+    // (this phone keeps its own name for itself: PHONE)
+    if a.hosts[i].ways[w].via is .Own && a.hosts[i].key != PHONE {
+        let .Some(there) = a.known_as(i, id) else { return }
+        i = there
+        w = a.hosts[i].way(.Own) ?? 0
+    }
+    a.hosts[i].ways[w].link = .Joined
+    a.hosts[i].ways[w].failed = false
+    a.hosts[i].ways[w].began = a.now
+    a.hosts[i].ways[w].pinged = a.now
+    if s is .Some(c) { a.info(i, c) }
+    if a.hosts[i].on is .Some(o) {
+        if o == w { return }
+        // (its own way is back, the mesh having it: moved to once nothing asked is unanswered)
+        if a.hosts[i].ways[w].via is .Own { a.hosts[i].move_by = a.now + MOVE_MS; a.move_over(i) } else { a.let_go(i, w) }
+        return
+    }
+    a.take_way(i, w)
+    if a.hosts[i].key == HERE { a.meshed(i) }
+}
+
+/// A host given by where it is, known by its id from now on. One already known by it has this way too. `.None` when it
+/// turned out to be this computer.
+fn App.known_as(mut a: App, i: u64, id: str) -> Option<u64> {
+    if a.hosts[i].key == id { return .Some(i) }
+    if a.host_at(HERE) is .Some(h) {
+        if a.hosts[h].id == id {
+            a.toasts.push(words.host_status.this_host())
+            a.forget_host(a.hosts[i].key.clone())
+            return .None
+        }
+    }
+    a.listings += 1
+    a.removed.retain(|x| x != id)
+    let .Some(j) = a.host_at(id) else {
+        a.hosts[i].key = id.clone()
+        a.hosts[i].id = id.clone()
+        return .Some(i)
+    }
+    let .Some(was) = a.hosts.try_remove(i) else { return .None }
+    let j = if j > i { j - 1 } else { j }
+    let Host { ways, place, alias, untold, .. } = move was
+    a.hosts[j].by_hand = true
+    a.hosts[j].place = move place
+    a.hosts[j].untold = a.hosts[j].untold || untold
+    if a.hosts[j].alias == "" { a.hosts[j].alias = move alias }
+    if a.hosts[j].way(.Own) is .Some(old) { a.let_go(j, old); let _ = a.hosts[j].ways.try_remove(old); if a.hosts[j].on is .Some(o) { if o > old { a.hosts[j].on = .Some(o - 1) } } }
+    for w in move ways { if w.via is .Own { a.hosts[j].ways.push(move w) } }
+    .Some(j)
+}
+
+fn App.take_way(mut a: App, i: u64, w: u64) {
+    a.hosts[i].on = .Some(w)
+    a.hosts[i].been = true
+    a.hosts[i].move_by = 0
+    a.hosts[i].dropped = false
+    a.hosts[i].stopped = .None
+    a.hosts[i].why = ""
+    a.say_link(i)
+    a.rejoined(i)
+    a.open_lone(a.hosts[i].key.clone())
+    a.heard.push(Heard { host: a.hosts[i].key.clone(), op: "joined", body: "" })
+    a.phone_link(a.hosts[i].key.clone(), true)
+    let key = a.hosts[i].key.clone()
+    // (this computer's host has a link to it that's down: it tries again now)
+    if a.hosts[i].ways[w].via is .Own && a.link_down(i) { a.link_to(key) }
+}
+
+/// Closed by us, with nothing said of it.
+fn App.let_go(mut a: App, i: u64, w: u64) {
+    if !(a.hosts[i].ways[w].link is .Away) { a.out.push(Out { kind: .Close, host: a.hosts[i].ways[w].key.clone() }) }
+    a.hosts[i].ways[w].link = .Away
+    a.hosts[i].ways[w].doubt = 0
+}
+
+fn App.drop_way(mut a: App, i: u64, w: u64, why: str) {
+    let key = a.hosts[i].ways[w].key.clone()
+    a.out.push(Out { kind: .Close, host: key.clone(), data: if why == words.host_status.no_answer() { "silent" } else { "" } })
+    a.closed(key, why)
+}
+
+fn App.move_over(mut a: App, i: u64) {
+    if a.hosts[i].move_by == 0 { return }
+    let key = a.hosts[i].key.clone()
+    if a.now < a.hosts[i].move_by && (a.asked.any(|x| x.host == key && !x.stays) || a.waits_on(key)) { return }
+    let .Some(own) = a.hosts[i].way(.Own) else { return }
+    if !(a.hosts[i].ways[own].link is .Joined) { a.hosts[i].move_by = 0; return }
+    if a.hosts[i].on is .Some(o) { a.let_go(i, o) }
+    a.hosts[i].on = .None
+    a.gone_from(i)
+    a.take_way(i, own)
+}
+
+pub fn App.closed(mut a: App, key: str, why: str) {
+    if key == LISTING {
+        if a.signed is .In {
+            a.listing = .Away
+            a.listing_retry = a.now + a.spread(longer(1000, a.listing_tries))
+            a.listing_tries += 1
+            for i in 0..a.hosts.len() { a.say_link(i) }
+        }
+        return
+    }
+    if a.lone_closed(key) { return }
+    let .Some(at) = a.way_at(key) else { return }
+    let (i, w) = at
+    if a.hosts[i].ways[w].link is .Away { return }
+    let held = a.hosts[i].ways[w].link is .Joined && a.now >= a.hosts[i].ways[w].began + SILENT_MS
+    if held { a.hosts[i].ways[w].tries = 0 }
+    let was = a.hosts[i].ways[w].link
+    a.hosts[i].ways[w].link = .Away
+    a.hosts[i].ways[w].doubt = 0
+    let wait = wait_ms(a.hosts[i].ways[w].tries, a.hosts[i].ways[w].via)
+    a.hosts[i].ways[w].retry = a.now + if a.hosts[i].ways[w].via is .Own { a.spread(wait) } else { wait }
+    a.hosts[i].ways[w].tries += 1
+    if was is .Joining { a.hosts[i].ways[w].failed = a.hosts[i].key != HERE || a.hosts[i].been || a.hosts[i].ways[w].tries >= LOOKS || why == words.hosts.not_a_host(); if a.hosts[i].on is .None { a.hosts[i].dropped = false } }
+    // Its own way failed: the mesh is tried at once. Lost after working, it has a moment to come back.
+    if a.hosts[i].ways[w].via is .Own { a.hosts[i].mesh_from = if was is .Joined { a.now + OWN_FIRST_MS } else { a.now } }
+    if a.hosts[i].on == .Some(w) {
+        a.hosts[i].on = .None
+        a.hosts[i].move_by = 0
+        a.hosts[i].why = why.clone()
+        a.hosts[i].dropped = true
+        a.gone_from(i)
+        a.heard.push(Heard { host: a.hosts[i].key.clone(), op: "lost", body: "" })
+        a.phone_link(a.hosts[i].key.clone(), false)
+        // (its own way was made ready meanwhile)
+        if a.hosts[i].way(.Own) is .Some(own) { if a.hosts[i].ways[own].link is .Joined { a.take_way(i, own) } }
+    } else if a.hosts[i].on is .None && a.hosts[i].why != why {
+        a.hosts[i].why = why.clone()
+        a.listings += 1
+    }
+    a.say_link(i)
+}
+
+/// Looks at every connection: those due are tried, those silent let go of. `next_tick` says when it's next needed.
+pub fn App.tick(mut a: App, now: u64) {
+    // Nobody ticked for so long that the computer was asleep: a silence that long says nothing of the hosts.
+    let slept = a.now != 0 && now > a.now + SLEPT_MS
+    let late = a.held_up(now)
+    // (asked for before the app knew the time)
+    if a.now == 0 { for i in 0..a.hosts.len() { for w in 0..a.hosts[i].ways.len() { a.hosts[i].ways[w].asked = now; a.hosts[i].ways[w].heard = now } } }
+    a.now = now
+    a.outbox_tick()
+    a.phone_tick()
+    a.phone_here()
+    a.report()
+    a.meta_unhold()
+    a.wedge_tick()
+    a.talks_tick()
+    if slept { a.look_again() }
+    a.lone_tick(late)
+    let i: u64 = 0
+    while i < a.hosts.len() {
+        for w in 0..a.hosts[i].ways.len() {
+            let x = a.hosts[i].ways[w].clone()
+            let wanted = a.wants(i, w, now)
+            match x.link {
+                .Away => if wanted && now >= x.retry { a.join(i, w) }
+                .Joining => if !wanted { a.let_go(i, w); a.say_link(i) } else if now > x.gives_up() { a.silent(i, w, late) }
+                .Joined => {
+                    if now > x.gives_up() { a.silent(i, w, late); continue }
+                    if now >= x.pinged + PING_MS { a.hosts[i].ways[w].pinged = now; a.say_on(x.key, "{\"op\":\"ping\"}") }
+                }
+            }
+        }
+        a.move_over(i)
+        i += 1
+    }
+    if a.signed is .In && a.listing is .Away && now >= a.listing_retry {
+        a.listing = .Joining
+        a.out.push(Out { kind: .Open, host: LISTING.clone() })
+    }
+    a.keep_hosts()
+}
+
+/// It's said nothing for too long, as far as this app has looked.
+fn App.silent(mut a: App, i: u64, w: u64, late: bool) {
+    if late && a.hosts[i].ways[w].spared == 0 { a.hosts[i].ways[w].spared = a.now + ANSWERS_MS } else { a.drop_way(i, w, words.host_status.no_answer()) }
+}
+
+/// When `tick` next has something to do, in the clock it's told; 0 when nothing waits.
+pub fn App.next_tick(a: App) -> u64 {
+    let due: u64 = first_of(a.outbox_due(), a.talks_due())
+    for i in 0..a.hosts.len() {
+        for w in 0..a.hosts[i].ways.len() {
+            let x = a.hosts[i].ways[w]
+            match x.link {
+                .Away => {
+                    // (one waiting on the mesh or a server is woken by news of it)
+                    if a.wants(i, w, a.now) { due = first_of(due, x.retry + 1) }
+                    else if x.via is .Mesh && a.hosts[i].mesh_from > a.now && a.wants(i, w, a.hosts[i].mesh_from) { due = first_of(due, std.num.max<u64>(x.retry, a.hosts[i].mesh_from) + 1) }
+                }
+                .Joining => due = first_of(due, x.gives_up() + 1)
+                .Joined => {
+                    due = first_of(due, x.gives_up() + 1)
+                    due = first_of(due, x.pinged + PING_MS)
+                }
+            }
+        }
+        if a.hosts[i].move_by != 0 { due = first_of(due, a.now + 250) }
+    }
+    for x in a.lone { due = first_of(due, first_of(std.num.max<u64>(x.heard + SILENT_MS, x.spared) + 1, x.pinged + PING_MS)) }
+    if a.signed is .In && a.listing is .Away { due = first_of(due, a.listing_retry + 1) }
+    if a.hosts_due != 0 { due = first_of(due, a.hosts_due) }
+    first_of(due, a.wedge_due())
+}
+
+fn first_of(a: u64, b: u64) -> u64 { if a == 0 || (b != 0 && b < a) { b } else { a } }
+
+const SLEPT_MS: u64 = 12000
+/// A tick this late says the app was held up, not only that a timer was a little slow.
+const LATE_MS: u64 = 1000
+
+/// This app was held up till now, or its whole computer: what its hosts said meanwhile may still wait to be read.
+fn App.held_up(a: App, now: u64) -> bool { a.now != 0 && now > std.num.max<u64>(a.next_tick(), a.now) + LATE_MS }
+
+/// When it's let go of, if nothing's heard from it till then.
+fn Way.gives_up(x: Way) -> u64 {
+    let at = if x.link is .Joining { x.asked + if x.via is .Here { NEAR_MS } else { FAR_MS } }
+        else if x.doubt != 0 { std.num.max<u64>(x.doubt + ANSWERS_MS, x.heard + DOUBTED_MS) }
+        else { x.heard + SILENT_MS }
+    std.num.max<u64>(at, x.spared)
+}
+
+/// Something came from it.
+fn Way.spoke(mut x: Way, now: u64) {
+    x.heard = now
+    x.doubt = 0
+    x.spared = 0
+}
+
+/// The network changed or the computer woke: every host away is tried at once, and one that seemed there is asked.
+fn App.look_again(mut a: App) {
+    for i in 0..a.hosts.len() {
+        for w in 0..a.hosts[i].ways.len() {
+            a.hosts[i].ways[w].tries = 0
+            match a.hosts[i].ways[w].link {
+                .Away => a.hosts[i].ways[w].retry = a.now
+                // (started before the change: it may be waiting on what's gone, so one that's heard nothing for a while is begun again)
+                .Joining => if a.now > std.num.max<u64>(a.hosts[i].ways[w].asked, a.hosts[i].ways[w].heard) + STUCK_MS { a.let_go(i, w); a.hosts[i].ways[w].retry = a.now } else { a.hosts[i].ways[w].asked = a.now }
+                .Joined => a.ask_after(i, w)
+            }
+        }
+    }
+    a.listing_tries = 0
+    if a.listing is .Away { a.listing_retry = a.now }
+}
+
+/// Asked something it answers at once: a connection that's gone is known in seconds.
+fn App.ask_after(mut a: App, i: u64, w: u64) {
+    if a.hosts[i].ways[w].doubt != 0 { return }
+    a.hosts[i].ways[w].doubt = std.num.max<u64>(a.now, 1)
+    if a.hosts[i].on == .Some(w) { a.ask_inbox(i) } else { a.say_on(a.hosts[i].ways[w].key.clone(), "{\"op\":\"ping\"}") }
+}
+
+/// Bytes of a long line are coming on this connection: it isn't silent.
+pub fn App.hearing(mut a: App, conn: str) {
+    if a.way_at(conn) is .Some(at) { a.hosts[at.0].ways[at.1].spoke(a.now); if !(a.hosts[at.0].ways[at.1].link is .Joined) { a.hosts[at.0].ways[at.1].asked = a.now } }
+}
+
+/// The composer hears "tick" at `ms`, or before it if it asked for sooner.
+pub fn App.wake_by(mut a: App, ms: u64) { a.outbox.wake = first_of(a.outbox.wake, std.num.max<u64>(ms, 1)) }
+
+/// When something sent is next to be sent again, 0 for never.
+fn App.outbox_due(a: App) -> u64 {
+    let due = first_of(a.outbox.wake, a.cuts_due())
+    for m in a.outbox.sends { if m.at is .Going && a.there(m.host) { due = first_of(due, m.due) } }
+    for m in a.outbox.starts { if m.req != 0 && a.there(m.host) { due = first_of(due, m.due) } }
+    for m in a.outbox.sends { if m.old && a.there(m.host) { due = first_of(due, m.due) } }
+    for x in a.outbox.leaving { due = first_of(due, x.due) }
+    due
+}
+
+// ---- its Inbox
+
+/// Numbers of our own, no area's.
+fn App.ask_inbox(mut a: App, i: u64) {
+    a.quiet += 1
+    a.hosts[i].inbox_req = QUIET + a.quiet
+    let line = "{\"op\":\"inbox\",\"req\":${QUIET + a.quiet}}"
+    a.send(a.hosts[i].key.clone(), move line)
+}
+
+const QUIET: u64 = 1099511627776
+
+/// What a host says of its Inbox, taken into `Host.inbox`. True for the answer to what's asked here.
+fn App.inbox_told(mut a: App, i: u64, op: str, req: u64, c: std.json.Cursor) -> bool {
+    if op == "inbox_changed" { a.hosts[i].inbox_changed(wire.InboxChanged.read(c)); return false }
+    if op == "draft_changed" { a.hosts[i].ask_drafted(wire.DraftChanged.read(c)); return false }
+    if req < QUIET || req != a.hosts[i].inbox_req { return req >= QUIET }
+    if op == "inbox_reply" {
+        a.hosts[i].inbox_read(wire.InboxReply.read(c))
+        a.heard.push(Heard { host: a.hosts[i].key.clone(), op: "inbox", body: "" })
+    }
+    true
+}
+
+// ---- what's done to them
+
+/// Another machine's host, by where ssh goes. Its key, or `.None` for what ssh can't be given.
+pub fn App.add_host(mut a: App, dest: str) -> Option<str> {
+    let to = dest.trim()
+    if !is_ssh_dest(to) { return .None }
+    let place = wire.Where { via: .Ssh, dest: .Some(to.clone()) }
+    a.phone.ask_again("ssh:${to}")
+    for i in 0..a.hosts.len() {
+        let same = if a.hosts[i].place is .Some(p) { same_place(p, place) } else { false }
+        if !same { continue }
+        a.hosts[i].by_hand = true
+        if a.hosts[i].off { a.activate_host(a.hosts[i].key.clone(), true) }
+        a.link_to(a.hosts[i].key.clone())
+        return .Some(a.hosts[i].key.clone())
+    }
+    let key = "ssh:${to}"
+    a.removed.retain(|x| x != key)
+    let h = Host.new(key, .Own)
+    h.place = .Some(move place)
+    h.by_hand = true
+    h.names()
+    a.hosts.push(move h)
+    a.listings += 1
+    a.join(a.hosts.len() - 1, 0)
+    a.link_to(key)
+    a.save_hosts()
+    .Some(key)
+}
+
+/// Its name here. The host keeps its own; "" is that again.
+pub fn App.rename_host(mut a: App, key: str, name: str) {
+    let .Some(i) = a.host_at(key) else { return }
+    let to = name.trim()
+    a.hosts[i].alias = to[0..std.text.floor_char_boundary(to, std.num.min<u64>(to.len, 120))].clone()
+    a.hosts[i].names()
+    a.listings += 1
+    a.save_hosts()
+}
+
+/// Not reached, listed or kept from now on, even while the mesh has it, until it's added again by hand. Nothing on it changes.
+pub fn App.remove_host(mut a: App, key: str) {
+    if key == HERE { return }
+    let .Some(i) = a.host_at(key) else { return }
+    a.phone_forgets(i)
+    let id = a.hosts[i].id.clone()
+    let place = a.hosts[i].place.clone()
+    if a.here_joined() && (is_host_id(id) || place is .Some(_)) {
+        a.send(HERE, wire.Unlink { r#where: move place, id: if is_host_id(id) { .Some(id.clone()) } else { .None } }.write())
+    }
+    for k in [key.clone(), move id] { if k != "" && !a.removed.contains(k) { a.removed.push(k.clone()) } }
+    a.forget_host(key)
+    a.save_hosts()
+}
+
+fn App.forget_host(mut a: App, key: str) {
+    let .Some(i) = a.host_at(key) else { return }
+    for w in 0..a.hosts[i].ways.len() { a.let_go(i, w) }
+    if a.hosts[i].on is .Some(_) { a.hosts[i].on = .None; a.gone_from(i) }
+    a.lost_asks(key)
+    a.outbox_forget(key)
+    let _ = a.hosts.try_remove(i)
+    a.listings += 1
+}
+
+/// Turned off, a host is reached by neither this app nor this computer's own, and its chats stay listed as they were.
+pub fn App.activate_host(mut a: App, key: str, on: bool) {
+    if key == HERE { return }
+    let .Some(i) = a.host_at(key) else { return }
+    if a.hosts[i].off != on { return }
+    a.phone.ask_again(key)
+    a.turn(i, !on)
+    a.hosts[i].untold = true
+    a.hosts[i].toggled = a.now
+    a.tell_off(i)
+    a.save_hosts()
+}
+
+fn App.turn(mut a: App, i: u64, off: bool) {
+    a.hosts[i].off = off
+    a.listings += 1
+    if off {
+        for w in 0..a.hosts[i].ways.len() { a.let_go(i, w) }
+        if a.hosts[i].on is .Some(_) { a.hosts[i].on = .None; a.gone_from(i) }
+        a.hosts[i].move_by = 0
+    } else {
+        a.hosts[i].dropped = false
+        a.hosts[i].why = ""
+        a.hosts[i].mesh_from = 0
+        for w in 0..a.hosts[i].ways.len() { a.hosts[i].ways[w].tries = 0; a.hosts[i].ways[w].retry = a.now; a.hosts[i].ways[w].failed = false }
+        for w in 0..a.hosts[i].ways.len() { if a.wants(i, w, a.now) { a.join(i, w) } }
+    }
+    a.say_link(i)
+}
+
+/// This computer's host told of it. Until it can be, it's `untold`, and told as it's back.
+fn App.tell_off(mut a: App, i: u64) {
+    if !a.here_joined() || !a.hosts[i].untold { return }
+    a.hosts[i].untold = false
+    a.hosts[i].toggled = a.now
+    let id: Option<str> = if is_host_id(a.hosts[i].id) { .Some(a.hosts[i].id.clone()) } else { .None }
+    let place = a.hosts[i].place.clone()
+    let line = if a.hosts[i].off { wire.Deactivate { id: move id, r#where: move place }.write() } else { wire.Activate { id: move id, r#where: move place }.write() }
+    a.send(HERE, move line)
+}
+
+/// One given by hand, linked to from this computer's host: it, and every member it reaches, can reach here too.
+fn App.link_to(mut a: App, key: str) {
+    let .Some(i) = a.host_at(key) else { return }
+    if !a.hosts[i].by_hand || !a.here_joined() { return }
+    let .Some(p) = a.hosts[i].place else { return }
+    let line = wire.Link { r#where: .Some(p.clone()) }.write()
+    a.send(HERE, move line)
+}
+
+/// This computer's host has a link to it, wanted and not made now. One unlinked there isn't linked again by this.
+fn App.link_down(a: App, i: u64) -> bool {
+    let .Some(h) = a.host_at(HERE) else { return false }
+    let .Some(p) = a.hosts[i].place else { return false }
+    a.hosts[h].link is .Joined && a.hosts[h].info.mesh.links.any(|l| same_place(l.r#where, p) && l.active != .Some(false) && !(l.state is .Linked))
+}
+
+// ---- the mesh
+
+/// What a host said of itself.
+fn App.info(mut a: App, i: u64, s: std.json.Cursor) {
+    a.hosts[i].info = wire.Info.read(s)
+    a.hosts[i].offers = offers_of(s)
+    if a.hosts[i].info.id != "" { a.hosts[i].id = a.hosts[i].info.id.clone() }
+    if a.hosts[i].info.home != "" { a.hosts[i].home = a.hosts[i].info.home.clone() }
+    a.hosts[i].names()
+}
+
+/// This computer's host says its mesh: each member is reached through it.
+fn App.meshed(mut a: App, here: u64) {
+    let pid = a.hosts[here].info.pid
+    let mesh = a.hosts[here].info.mesh.clone()
+    let me = a.hosts[here].id.clone()
+    if pid != a.linked_pid {
+        a.linked_pid = pid
+        for h in 0..a.hosts.len() { a.link_to(a.hosts[h].key.clone()) }
+    }
+    for h in 0..a.hosts.len() {
+        if h == here { continue }
+        a.tell_off(h)
+        let off = mesh.inactive.contains(a.hosts[h].id) || (if a.hosts[h].place is .Some(p) { mesh.links.any(|l| l.active == .Some(false) && same_place(l.r#where, p)) } else { false })
+        if off != a.hosts[h].off && (a.hosts[h].toggled == 0 || a.now > a.hosts[h].toggled + SETTLE_MS) { a.turn(h, off) }
+        let hops = 0i64
+        let listed = false
+        for m in mesh.members { if m.id == a.hosts[h].id { listed = true; hops = m.hops } }
+        // (its link from here is gone: this app's own went the same way, maybe)
+        if a.hosts[h].hops == 1 && hops != 1 { if a.hosts[h].on is .Some(w) { if a.hosts[h].ways[w].via is .Own { a.ask_after(h, w) } } }
+        // (linked to again: its own way from this app may be back too)
+        if a.hosts[h].hops != 1 && hops == 1 { if a.hosts[h].way(.Own) is .Some(w) { if a.hosts[h].ways[w].link is .Away { a.hosts[h].ways[w].retry = a.now } } }
+        a.hosts[h].hops = hops
+        if a.hosts[h].way(.Mesh) is .Some(_) { if a.hosts[h].online != listed { a.hosts[h].online = listed; a.listings += 1 } }
+    }
+    for m in mesh.members {
+        if !is_host_id(m.id) || m.id == me || a.removed.contains(m.id) { continue }
+        let phone = m.dial == .Some(false)
+        let at = a.host_at(m.id) ?? a.hosts.len()
+        if at == a.hosts.len() {
+            if phone { continue }
+            let h = Host.new(m.id, .Mesh)
+            h.id = m.id.clone()
+            h.hops = m.hops
+            h.info = wire.Info { id: m.id.clone(), name: m.name.clone(), group: m.group.clone(), host: m.host.clone() }
+            h.names()
+            a.hosts.push(move h)
+            a.listings += 1
+            if a.wants(at, 0, a.now) { a.join(at, 0) }
+            continue
+        }
+        a.hosts[at].phone = phone
+        let w = a.hosts[at].way(.Mesh) ?? a.hosts[at].ways.len()
+        if w == a.hosts[at].ways.len() { a.hosts[at].ways.push(Way { key: m.id.clone(), via: .Mesh }) }
+        let back = !a.hosts[at].online
+        a.hosts[at].online = true
+        // One back is tried at once.
+        let x = a.hosts[at].ways[w].clone()
+        if x.link is .Away && (back || a.now > x.asked + PING_MS) {
+            a.hosts[at].ways[w].retry = a.now
+            if a.wants(at, w, a.now) { a.join(at, w) }
+        }
+    }
+    for h in 0..a.hosts.len() { a.say_link(h) }
+}
+
+// ---- the server
+
+fn App.server_hosts(mut a: App, c: std.json.Cursor) {
+    a.listing = .Joined
+    a.listings += 1
+    let hosts = wire.ServerHosts.read(c).hosts
+    for x in hosts {
+        if !is_host_id(x.id) { continue }
+        let i = a.host_at(x.id) ?? a.hosts.len()
+        if i == a.hosts.len() {
+            let h = Host.new(x.id, .Server)
+            h.id = x.id.clone()
+            h.online = false
+            h.heard = (std.num.max<f64>(x.seen, 0.0) * 1000.0).to_u64()
+            a.hosts.push(move h)
+        }
+        a.hosts[i].alias = x.name.clone()
+        a.hosts[i].names()
+        let back = x.online && !a.hosts[i].online
+        a.hosts[i].online = x.online
+        if back && a.hosts[i].ways[0].link is .Away { a.hosts[i].ways[0].tries = 0; a.join(i, 0) }
+        a.say_link(i)
+    }
+    // (one with a way of the phone's own isn't the server's to drop)
+    for h in a.hosts.clone() { if !hosts.any(|x| x.id == h.key) && h.way(.Own) is .None { a.forget_host(h.key) } }
+}
+
+// ---- kept
+
+/// Asked for as the app starts, under a number no other call has.
+const HOSTS_REQ: u64 = 1099511627775
+
+/// On a phone, where Android ends the app when it likes: the list of chats is there when it's opened again with no network.
+/// (A page keeps it for its own tab alone, to be loaded again with: its browser may be anybody's.)
+pub fn App.keep_lists(mut a: App) {
+    a.lists_kept = true
+    a.read_hosts()
+}
+
+fn App.read_hosts(mut a: App) {
+    a.asked.push(Asked { req: HOSTS_REQ, host: "", area: .Settings, tag: HOSTS.clone(), stays: false })
+    a.out.push(Out { kind: .Kept, host: "${HOSTS_REQ}", data: "{\"name\":${quoted(HOSTS)}}" })
+}
+
+fn word_kept(mut o: str, key: str, text: str) { if text != "" { o.push(",\"${key}\":"); o.push(quoted(text)) } }
+
+/// What a session's row needs, and nothing it would be wrong to show later (what it was doing, what it asked).
+fn session_kept(mut o: str, s: wire.Session) {
+    o.push("{\"id\":"); o.push(quoted(s.id))
+    word_kept(mut o, "title", s.title)
+    word_kept(mut o, "cwd", s.cwd)
+    word_kept(mut o, "model", s.model)
+    word_kept(mut o, "effort", s.effort)
+    word_kept(mut o, "mode", s.mode)
+    if s.spawned_by is .Some(x) { word_kept(mut o, "spawned_by", x) }
+    if s.group is .Some(g) { o.push(",\"group\":"); o.push(quoted(g)) }
+    if s.created is .Some(at) { o.push(",\"created\":${at}") }
+    if s.said is .Some(at) { o.push(",\"said\":${at}") }
+    if s.updated is .Some(at) { o.push(",\"updated\":${at}") }
+    if s.size > 0 { o.push(",\"size\":${s.size}") }
+    if s.archived { o.push(",\"archived\":true") }
+    if s.draft { o.push(",\"draft\":true") }
+    if s.desktop { o.push(",\"desktop\":true") }
+    if s.taken_up is .Some(up) { o.push(",\"taken_up\":${up}") }
+    if s.bot is .Some(b) { o.push(",\"bot\":{\"name\":${quoted(b.name)}}") }
+    o.push("}")
+}
+
+pub fn App.hosts_kept(a: App) -> str {
+    let o = "{\"hosts\":["
+    let first = true
+    for h in a.hosts {
+        if (!a.lists_kept && h.ways.any(|w| w.via is .Server)) || (h.info.id == "" && !h.by_hand) || h.key == PHONE { continue }
+        if !first { o.push(",") }
+        first = false
+        o.push("{\"key\":${quoted(h.key)},\"id\":${quoted(h.id)},\"name\":${quoted(h.info.name)},\"alias\":${quoted(h.alias)},\"group\":${quoted(h.info.group)},\"home\":${quoted(h.home)},\"seen\":${h.heard}")
+        if h.by_hand { o.push(",\"by_hand\":true") }
+        if h.off { o.push(",\"off\":true") }
+        if h.untold { o.push(",\"untold\":true") }
+        if h.place is .Some(p) { o.push(",\"where\":"); o.push(p.write()) }
+        if h.offers != "" { o.push(",\"offers\":"); o.push(h.offers) }
+        o.push(",\"sessions\":[")
+        for i in 0..h.sessions.len() { if i > 0 { o.push(",") }; session_kept(mut o, h.sessions[i]) }
+        o.push("]}")
+    }
+    o.push("],\"removed\":[")
+    for i in 0..a.removed.len() { if i > 0 { o.push(",") }; o.push(quoted(a.removed[i])) }
+    o.push("]}")
+    o
+}
+
+/// Kept at once: the person changed it.
+fn App.save_hosts(mut a: App) { a.hosts_due = std.num.max<u64>(a.now, 1); a.keep_hosts() }
+
+/// Kept a while after something came: a busy host lists its chats many times a minute.
+fn App.keep_hosts(mut a: App) {
+    if !a.hosts_read { return }
+    if a.hosts_due == 0 { if a.hosts_listed != a.listings { a.hosts_due = a.now + if a.hosts_text == "" { FIRST_KEEP_MS } else { KEEP_MS } }; return }
+    if a.now < a.hosts_due { return }
+    a.hosts_due = 0
+    a.hosts_listed = a.listings
+    let text = a.hosts_kept()
+    if text == a.hosts_text { return }
+    a.out.push(Out { kind: .Keep, data: "{\"name\":${quoted(HOSTS)},\"text\":${quoted(text)}}" })
+    a.hosts_text = move text
+}
+
+priv fn next_host(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }
+
+/// The file of the Baude before this one (servers.json), as this one's own has it: hosts added by hand or turned off, their names here, and
+/// those removed. One by a socket or a server isn't kept here; this computer has only the name it was given.
+fn hosts_before(text: str) -> str {
+    let c = std.json.Cursor.new(text)
+    let all: Vec<str> = []
+    if node_at(c, "servers") is .Some(servers) {
+        let it = servers
+        while next_host(mut it) is .Some(x) {
+            let place = if node_at(x.value, "where") is .Some(w) { wire.Where.read(w) } else { continue }
+            if place.via is .Unix || place.via is .Server { continue }
+            let key = if place.via is .Local { HERE.clone() } else { try { x.key_str()? } catch { _ => "" } }
+            let info = node_at(x.value, "info") ?? std.json.Cursor.new("{}")
+            let its = wire.Info.read(info)
+            let o = "{\"key\":${quoted(key)},\"id\":${quoted(its.id)},\"name\":${quoted(its.name)},\"alias\":${quoted(text_at(x.value, "alias"))}" // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+            o.push(",\"group\":${quoted(its.group)},\"home\":${quoted(its.home)},\"seen\":${(num_at(x.value, "seen") * 1000.0).to_u64()}") // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+            if flag_at(x.value, "by_hand") { o.push(",\"by_hand\":true") } // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+            if flag_at(x.value, "deactivated") { o.push(",\"off\":true") } // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+            if flag_at(x.value, "untold") { o.push(",\"untold\":true") } // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+            if place.via is .Ssh { o.push(",\"where\":${place.write()}") }
+            let offers = offers_of(info)
+            if offers != "" { o.push(",\"offers\":${offers}") }
+            if node_at(x.value, "sessions") is .Some(list) { o.push(",\"sessions\":${raw_of(list)}") }
+            all.push("${o}}")
+        }
+    }
+    let removed = if node_at(c, "removed") is .Some(r) { raw_of(r) } else { "[]" }
+    "{\"hosts\":[${std.text.join(all, ",")}],\"removed\":${removed}}" // (untyped: the older Baude's file, field by field: one it can't read costs that field, not the host)
+}
+
+/// The file as the app left it: hosts it doesn't have yet, and what's known of those it does.
+fn App.hosts_came(mut a: App, body: str, error: str) {
+    let text = if error == "" { text_at(std.json.Cursor.new(body), "text") } else { "" }
+    a.hosts_read = true
+    if text == "" { return }
+    if node_at(std.json.Cursor.new(text), "servers") is .Some(_) { text = hosts_before(text) }
+    let c = std.json.Cursor.new(text)
+    if node_at(c, "removed") is .Some(list) { let e = list; while next_of(mut e) is .Some(x) { let id = wire.str_of(x); if !a.removed.contains(id) { a.removed.push(move id) } } }
+    for k in a.removed.clone() { a.forget_host(k) }
+    if node_at(c, "hosts") is .Some(list) {
+        let e = list
+        while next_of(mut e) is .Some(x) { a.host_came(x) }
+        a.heard.push(Heard { host: "", op: "recalled", body: "" })
+    }
+    a.recall_all()
+    a.listings += 1
+}
+
+/// The models a host said it has, as it said them: kept, to be picked from while it's away.
+fn offers_of(server: std.json.Cursor) -> str {
+    let o: Vec<str> = []
+    if node_at(server, "init") is .Some(c) { if node_at(c, "models") is .Some(m) { o.push("\"init\":{\"models\":${raw_of(m)}}") } }
+    for key in ["models", "providers"] { if node_at(server, key) is .Some(m) { o.push("\"${key}\":${raw_of(m)}") } }
+    if o.len() == 0 { "" } else { "{${std.text.join(o, ",")}}" }
+}
+
+fn App.host_came(mut a: App, x: std.json.Cursor) {
+    let key = text_at(x, "key")
+    let id = text_at(x, "id")
+    let seen = size_at(x, "seen")
+    let (by_hand, off) = (flag_at(x, "by_hand"), flag_at(x, "off"))
+    let place: Option<wire.Where> = if node_at(x, "where") is .Some(w) { .Some(wire.Where.read(w)) } else { .None }
+    if key == "" || a.removed.contains(key) || a.removed.contains(id) { return }
+    if !by_hand && !off && key != HERE && a.now.to_f64() / 1000.0 - seen.to_f64() / 1000.0 > FORGET_S { return }
+    if place is .Some(p) { if !(p.via is .Unix) && !is_ssh_dest(goes_to(p)) { return } }
+    let there = a.host_at(key) is .Some(_)
+    // (an app that reaches hosts through a server keeps none; one that has this computer's has it from the start)
+    if !there {
+        // (through a server: one it has already listed without is gone from it)
+        if key == HERE || key == PHONE || (a.lists_kept && (a.listing is .Joined || a.signed is .Out) && place is .None) { return }
+        let h = Host.new(key, if a.lists_kept { .Server } else { .Mesh })
+        h.online = false
+        if place is .Some(_) { h.ways = [Way { key: "ssh:${if place is .Some(p) { goes_to(p) } else { "" }}", via: .Own }] }
+        h.id = id.clone()
+        a.hosts.push(move h)
+        // (a phone with hosts of its own opens on them, signed in to a server or not)
+        if a.phone.here && a.signed is .Out && place is .Some(_) && a.sign_error == "" { a.serverless = true }
+    }
+    let .Some(i) = a.host_at(key) else { return }
+    if there && place is .Some(p) && a.hosts[i].way(.Own) is .None { a.hosts[i].ways.push(Way { key: "ssh:${goes_to(p)}", via: .Own }) }
+    a.hosts[i].place = move place
+    a.hosts[i].by_hand = by_hand
+    a.hosts[i].off = off
+    a.hosts[i].untold = flag_at(x, "untold")
+    a.hosts[i].alias = text_at(x, "alias")
+    a.hosts[i].heard = std.num.max<u64>(a.hosts[i].heard, seen)
+    if a.hosts[i].id == "" { a.hosts[i].id = id.clone() }
+    if a.hosts[i].info.id == "" {
+        a.hosts[i].info = wire.Info { id, name: text_at(x, "name"), group: text_at(x, "group"), home: text_at(x, "home") }
+        if node_at(x, "offers") is .Some(o) {
+            let had = wire.Info.read(o)
+            a.hosts[i].info.init = had.init.clone()
+            a.hosts[i].info.models = had.models.clone()
+            a.hosts[i].info.providers = had.providers.clone()
+            a.hosts[i].offers = raw_of(o)
+        }
+        a.hosts[i].home = text_at(x, "home")
+    }
+    a.hosts[i].names()
+    if !a.hosts[i].listed { if node_at(x, "sessions") is .Some(list) { let e = list; while next_of(mut e) is .Some(s) { a.hosts[i].sessions.push(wire.Session.read(s)) } }; a.hosts[i].listed = true; a.newest_folder(i) }
+    for w in 0..a.hosts[i].ways.len() { if a.hosts[i].ways[w].link is .Away && a.wants(i, w, a.now) { a.join(i, w) } }
+    a.say_link(i)
+}

@@ -1,0 +1,359 @@
+/// The app: its hosts, their chats, the open chat, and what's waiting to be sent.
+/// A shell calls `opened`, `closed`, `line` and `tick`, and carries out what's in `out`.
+namespace client
+
+/// The local host's connection, and the server's host list.
+pub const HERE: str = "here"
+pub const LISTING: str = "hosts"
+
+@derive(Copy, Eq, Show)
+pub enum Link { Away, Joining, Joined }
+
+pub struct Host {
+    /// What the shell knows its connection by.
+    pub key: str
+    pub id: str = ""
+    pub name: str = ""
+    pub home: str = ""
+    pub link: Link = .Away
+    pub why: str = ""
+    /// What it says of itself: its machine, models, mesh, health, updates.
+    pub info: wire.Info = wire.Info {}
+    /// The models it has, in its own words: "init", "models" and "providers" of what it says of itself.
+    offers: str = ""
+    /// Every session it lists, archived, drafts and all, in its order.
+    pub sessions: Vec<wire.Session> = []
+    /// Its Inbox, once `inbox_listed`.
+    pub inbox: Vec<wire.InboxAsk> = []
+    pub inbox_listed: bool = false
+    /// What you may do there (operators.blood), once it's said; who has its chats in front; the one it's been told you have.
+    level: Option<Level> = .None
+    people: Vec<wire.Presence> = []
+    fronted: str = ""
+    level_req: u64 = 0
+    pub listed: bool = false
+    /// Its ways, and the one it's reached by now (hosts.blood).
+    pub ways: Vec<Way> = []
+    pub on: Option<u64> = .None
+    /// Where ssh goes to it, for one given by hand.
+    pub place: Option<wire.Where> = .None
+    pub by_hand: bool = false
+    /// The name given it here; `name` is what it's called.
+    pub alias: str = ""
+    /// Turned off here: not reached, its chats as they were.
+    pub off: bool = false
+    /// Its app is its host: nothing runs on it.
+    pub phone: bool = false
+    /// It's been there since the app was started.
+    been: bool = false
+    /// Its connection was lost and hasn't been tried again to an end yet.
+    pub dropped: bool = false
+    /// What it said as it stopped.
+    pub stopped: Option<wire.Stopping> = .None
+    /// False while the server or the mesh says it isn't there.
+    pub online: bool = true
+    /// When it last said anything, in the clock `tick` is told.
+    pub heard: u64 = 0
+    untold: bool = false
+    toggled: u64 = 0
+    hops: i64 = 0
+    mesh_from: u64 = 0
+    move_by: u64 = 0
+    inbox_req: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Signed { NotNeeded, Checking, Out, Busy, In }
+
+pub struct App {
+    wedged: Wedged = Wedged {}
+    pub hosts: Vec<Host> = []
+    pub out: Vec<Out> = []
+    pub signed: Signed = .NotNeeded
+    pub account: str = ""
+    pub sign_error: str = ""
+    /// A phone used with no server: the hosts it reaches by ssh, and its own.
+    pub serverless: bool = false
+    /// The server's list of hosts hasn't come yet, or the connection it comes on is gone.
+    pub listing: Link = .Away
+    listing_retry: u64 = 0
+    listing_tries: u64 = 0
+    /// The chats open here: see chats.blood.
+    pub talks: Vec<Chatting> = []
+    wanted: Vec<Wanted> = []
+    pub meta: Meta = Meta {}
+    pub search: str = ""
+    /// Chats whose subchats are shown.
+    pub spread: Set<str> = Set.new<str>()
+    /// Where a new session starts.
+    pub new_host: str = ""
+    pub new_cwd: str = ""
+    /// The host that was only the first to answer, while the one new sessions start on isn't there yet.
+    pub first_there: str = ""
+    pub now: u64 = 0
+    asked: Vec<Asked> = []
+    wholes: Vec<Whole> = []
+    lone: Vec<Lone> = []
+    /// What's been sent, its hosts yet to say they have it, and their chats' queues.
+    pub outbox: Outbox = Outbox {}
+    /// Answers and news nobody has looked at yet: `views.settle` hands them on.
+    pub replies: Vec<Reply> = []
+    pub heard: Vec<Heard> = []
+    req: u64 = 0
+    seed: u64 = 0
+    /// What's set in Settings and picked in lists: change it, then `keep_prefs`.
+    pub prefs: Prefs = Prefs {}
+    /// This app's own updates.
+    pub updates: Updates = Updates {}
+    /// The phone it runs on, where it does.
+    pub phone: Phone = Phone {}
+    apart: Apart = Apart {}
+    prefs_were: Prefs = Prefs {}
+    /// The disk was full at the last write of what's kept here.
+    disk_full: bool = false
+    prefs_read: bool = false
+    /// How often they've come from the file, changed.
+    pub prefs_news: u64 = 0
+    /// Goes up with every change to what hosts list, to whether they're there and to `prefs`: what's made of those is made again.
+    pub listings: u64 = 0
+    /// Raised as Meta makes, replaces or takes back a theme: they're asked for again.
+    pub themes_changed: u64 = 0
+    /// Where the person is, as the shell says.
+    pub zone: Zone = Zone {}
+    facing: Facing = Facing {}
+    /// The chats opened here, for their notifications (notify.blood).
+    notices: Notices = Notices {}
+    /// The ends of the transcripts read here, to be kept (mirror.blood).
+    mirrors: Vec<Mirrored> = []
+    /// The shell keeps files of the app's: it gave the settings.
+    keeps: bool = false
+    /// Said once in passing, to be shown and taken out.
+    pub toasts: Vec<str> = []
+    /// Hosts removed here, by id or key: the mesh doesn't bring them back.
+    removed: Vec<str> = []
+    linked_pid: i64 = 0
+    quiet: u64 = 0
+    /// What's told of the app itself, for Telemetry (reports.blood). Its shell says which process it is.
+    pub reports: Reports = Reports {}
+    hosts_read: bool = false
+    /// Hosts reached through a server are kept too, with their chats (`keep_lists`).
+    lists_kept: bool = false
+    hosts_due: u64 = 0
+    hosts_listed: u64 = 0
+    hosts_text: str = ""
+}
+
+/// `seed` is any number the shell draws at random; `server` is true where hosts are reached
+/// through a Baude server someone signs in to.
+pub fn App.new(seed: u64, server: bool) -> App {
+    let a = App { seed }
+    if server {
+        a.signed = .Checking
+        a.out.push(Out { kind: .Me })
+    } else {
+        a.hosts.push(Host.new(HERE, .Here))
+        a.join(0, 0)
+        a.read_hosts()
+    }
+    a.read_prefs()
+    a
+}
+
+/// An app with no hosts: before anything's been sent.
+pub fn App.alone(mut a: App) { a.hosts.clear(); a.out.retain(|o| !(o.kind is .Open | .Me)) }
+
+fn App.random(mut a: App) -> u64 {
+    a.seed = std.u64.wrapping_add(a.seed, 0x9E3779B97F4A7C15)
+    let z = a.seed
+    z = std.u64.wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    z = std.u64.wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EB)
+    z ^ (z >> 31)
+}
+
+pub fn App.uuid(mut a: App) -> str {
+    let x = a.random()
+    let y = a.random()
+    std.Uuid.v7_from(a.now, x & 4095, y & 0x3FFFFFFFFFFFFFFF).text()
+}
+
+/// A host by the id it goes by among hosts: this computer's own key isn't it.
+pub fn App.host_named(a: App, id: str) -> Option<u64> { a.hosts.find_index(|h| h.key == id || h.id == id && id != "") }
+
+pub fn App.host_at(a: App, key: str) -> Option<u64> { a.hosts.find_index(|h| h.key == key) }
+
+/// What it's called wherever a host is named: this machine is "local", as `host_label` says.
+pub fn Host.called(h: Host) -> str { host_label(h) }
+
+/// The name the machine itself goes by, for where machines are told apart: a person's own, and a report.
+pub fn Host.own_name(h: Host) -> str { if h.name != "" { h.name.clone() } else { "this computer" } }
+
+/// "projects/app" for a folder: its last part, as the sidebar names it.
+pub fn folder(cwd: str) -> str {
+    let end = cwd.len
+    while end > 1 && cwd.byte(end - 1) == 47 { end -= 1 }
+    let at = end
+    while at > 0 && cwd.byte(at - 1) != 47 { at -= 1 }
+    cwd[at..end].clone()
+}
+
+// ---- hosts come and go (hosts.blood)
+
+/// Its connection's gone: what was asked on it has no answer coming.
+fn App.gone_from(mut a: App, i: u64) {
+    let key = a.hosts[i].key.clone()
+    a.listings += 1
+    a.lost_asks(key)
+    a.outbox_lost(key)
+    a.talks_lost(key)
+    a.people_lost(i)
+}
+
+/// Something asked of it by the app itself has no answer yet.
+fn App.waits_on(a: App, key: str) -> bool { a.wanted.any(|w| w.host == key) || a.outbox.sends.any(|m| m.host == key && m.at is .Going) }
+
+/// It's there. The transcript is read again from where it was left, so nothing said meanwhile is missed.
+fn App.rejoined(mut a: App, i: u64) {
+    let key = a.hosts[i].key.clone()
+    let changes = a.hosts[i].info.lists_changes
+    // (this computer's own host asks for a chat picked in its menu bar item)
+    let shows = if a.hosts[i].on is .Some(w) { a.hosts[i].ways[w].via is .Here } else { false }
+    a.send(key, "{\"op\":\"subscribe\",\"archived\":true${if changes { ",\"changes\":true" } else { "" }}${if shows { ",\"shows_chats\":true" } else { "" }}}")
+    a.ask_inbox(i)
+    a.ask_level(i)
+    if a.new_host == "" { a.first_there = key.clone(); a.new_host = key.clone(); a.new_cwd = a.hosts[i].home.clone() }
+    a.outbox_back(key)
+}
+
+// ---- the server
+
+pub fn App.sign_in(mut a: App, name: str, password: str) {
+    if a.signed is .Busy || name == "" || password == "" { return }
+    a.signed = .Busy
+    a.sign_error = ""
+    a.out.push(Out { kind: .SignIn, data: "{\"name\":${quoted(name)},\"password\":${quoted(password)}}" })
+}
+
+pub fn App.signed_in(mut a: App, name: str) {
+    a.signed = .In
+    a.serverless = false
+    a.account = name.clone()
+    a.sign_error = ""
+    a.listing = .Joining
+    a.out.push(Out { kind: .Open, host: LISTING.clone() })
+}
+
+pub fn App.signed_out(mut a: App, why: str) {
+    let own = a.phone_keeps()
+    for h in a.hosts { a.out.push(Out { kind: .Close, host: h.key.clone() }) }
+    for x in a.lone { a.out.push(Out { kind: .Close, host: x.key.clone() }) }
+    a.lone.clear()
+    a.out.push(Out { kind: .Close, host: LISTING.clone() })
+    a.hosts = move own
+    if why == "" && a.hosts.len() > 0 { a.serverless = true }
+    a.talks.clear()
+    a.mirrors.clear()
+    a.wanted.clear()
+    a.listing = .Away
+    a.signed = .Out
+    a.sign_error = why.clone()
+    // (whoever signs in next isn't shown the last one's chats)
+    if a.lists_kept { a.save_hosts() }
+}
+
+pub fn App.sign_out(mut a: App) {
+    a.out.push(Out { kind: .SignOut })
+    a.signed_out("")
+}
+
+// ---- what comes in
+
+pub fn App.line(mut a: App, key: str, line: str) {
+    if a.lone_line(key, line) { return }
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) {
+        // (something else listens there)
+        if a.way_at(key) is .Some(at) { if a.hosts[at.0].ways[at.1].link is .Joining { a.drop_way(at.0, at.1, words.hosts.not_a_host()) } }
+        return
+    }
+    let op = text_at(c, "op")
+    if key == LISTING {
+        if op == "server_hosts" { a.server_hosts(c) }
+        return
+    }
+    let .Some(at) = a.way_at(key) else { return }
+    let (i, w) = at
+    a.hosts[i].heard = a.now
+    a.hosts[i].ways[w].spoke(a.now)
+    if op == "ping" { return }
+    if a.hosts[i].ways[w].link is .Joining {
+        // (its way said first, then who it is; anything else is why it isn't to be)
+        if op == "relayed" { a.say_on(key, a.hello(false)) }
+        else if op == "hello" { a.met(key, node_at(c, "server")) }
+        else if op == "error" { a.drop_way(i, w, text_at(c, "error")) }
+        return
+    }
+    // (said on the way it isn't reached by now)
+    if a.hosts[i].on != .Some(w) { return }
+    let key = a.hosts[i].key.clone()
+    // (looked for once: where there's none, that's the whole line gone through, and a list of many chats is megabytes)
+    let req = size_at(c, "req")
+    if a.people_told(i, op, req, c) || a.inbox_told(i, op, req, c) { return }
+    if op == "sessions" {
+        if node_at(c, "server") is .Some(s) {
+            let whose = a.hosts[i].info.operator.clone()
+            a.info(i, s)
+            if a.hosts[i].info.operator != whose { a.ask_level(i) }
+            if key == HERE { a.meshed(i) }
+        }
+        a.hosts[i].list(wire.Sessions.read(c), node_at(c, "sessions") is .Some(_))
+        a.call_chats(key)
+        a.newest_folder(i)
+        a.chats_gone(key)
+        a.talks_listed(key)
+        a.meta_unhold()
+        a.listings += 1
+    } else if op == "stopping" {
+        a.hosts[i].stopped = .Some(wire.Stopping.read(c))
+        a.listings += 1
+    } else if op == "claude" {
+        if node_at(c, "msg") is .Some(m) {
+            let chat = text_at(c, "session")
+            a.cut_answered(key, chat, m)
+            if text_at(m, "type") == "_said" { a.queue_said(key, chat, m) }
+            a.talk_heard(key, chat, m)
+        }
+    } else if op == "exited" {
+        a.talk_exited(key, wire.Exited.read(c))
+    } else if a.answered_ask(key, op, req, c, line) || a.outbox_answered(key, op, req, c) || a.talk_answered(key, op, req, c, line) {
+        // (an attach's answer has the chat's queue and draft too)
+        if op == "attached" { a.queue_told(key, op, c) }
+        return
+    }
+    a.queue_told(key, op, c)
+    if op == "login_state" { a.login_told(key, c) }
+    if op == "turn_ended" { a.notice_end(key, c); a.login_after(key, c) }
+    a.move_over(i)
+    if op.starts_with("emission_") { a.phone_asked(key, op, c) }
+    if req == 0 { a.heard.push(Heard { host: key.clone(), op: move op, body: line.clone() }) }
+}
+
+/// What a `sessions` says taken in: the whole list, or (`!whole`) only what's changed and gone since the last.
+fn Host.list(mut h: Host, move f: wire.Sessions, whole: bool) {
+    h.listed = true
+    if whole { h.sessions = std.mem.take(mut f.sessions); h.sessions.retain(|x| is_host_id(x.id)); return }
+    if f.gone.len() > 0 { h.sessions.retain(|x| !f.gone.contains(x.id)) }
+    for x in move f.changed {
+        if h.sessions.find_index(|y| y.id == x.id) is .Some(i) { h.sessions[i] = move x } else if is_host_id(x.id) { h.sessions.push(move x) }
+    }
+}
+
+/// A new session starts where its host's newest chat is, till another folder's picked.
+fn App.newest_folder(mut a: App, i: u64) {
+    if a.new_host != a.hosts[i].key || a.new_cwd != "" && a.new_cwd != a.hosts[i].home { return }
+    let (last, cwd): (f64, str) = (0.0, "")
+    for s in a.hosts[i].sessions { if !s.archived && !s.draft && s.cwd != "" && (cwd == "" || (s.updated ?? 0.0) > last) { last = s.updated ?? 0.0; cwd = s.cwd.clone() } }
+    if cwd != "" { a.new_cwd = move cwd }
+}
+
+/// Mixes in a random number drawn after the app was made.
+pub fn App.stir(mut a: App, seed: u64) { a.seed = a.seed ^ seed }

@@ -1,0 +1,238 @@
+/// What's looked at on the disk before something's said to a chat: whether its folder's there, its transcript, what its agent
+/// is kept from, where Claude Code is. A job looks; what's asked of the chat meanwhile waits for it, in order, and is answered
+/// with what it saw. The loop itself never looks.
+namespace daemon.chats
+
+/// What to look at.
+pub struct ToSee {
+    dir: str = "", home: str = "", cwd: str = "", finder: Finder, own: str = ""
+    /// Its other folders.
+    folders: Vec<str> = []
+    /// Where Claude Desktop's own transcript of it is, for one that's written there too.
+    desktop: str = ""
+    /// Whether its agent has said anything matters (a Codex thread's id kept by an older Baude).
+    answers: bool = false
+    /// A message whose documents that program takes as files only, and where they go.
+    msg: str = "", root: str = "", host: str = "", chat: str = ""
+    /// Files its agent's told of: read whole; and those only asked whether they're there, and where they really are.
+    texts: Vec<str> = [], paths: Vec<str> = []
+    /// Where programs are looked for.
+    vars: Map<str, str> = Map.new()
+    was: Found = Found {}, named: str = "", path: str = "", pi: str = "", mac: bool = false
+}
+
+/// What was there.
+pub struct Sight {
+    /// Its folder is (one with none has the host's), or what to say of it.
+    pub there: bool = true
+    pub gone: Gone = Gone {}
+    /// A contained agent may work in its folders; and what it's kept from.
+    pub holds: bool = false
+    pub secrets: Vec<str> = []
+    /// Its transcript, and whether nothing in it is its agent's.
+    pub found: Option<str> = .None
+    pub silent: bool = false
+    /// Claude Desktop's: how long it is and when it was written (ns), or why that isn't known.
+    pub desktop: Option<(u64, i64)> = .None
+    pub why: str = ""
+    pub claude: Found = Found {}
+    /// What's said where there's none: how it's installed here.
+    pub no_claude: str = ""
+    /// pi's here, that runs other makers' models.
+    pub pi: bool = false
+    /// Those files, by their paths as asked.
+    pub files: Map<str, At> = Map.new()
+    /// The other makers' programs that are here, "" for none.
+    pub codex: str = ""
+    pub agy: str = ""
+    pub apple: str = ""
+    /// Where its shell's tools can be.
+    pub runs: Vec<str> = []
+    /// That message, its documents kept as files, or why they couldn't be.
+    pub msg: str = ""
+    pub unkept: str = ""
+    /// Its folder and its Bot's memory have been waited for already.
+    pub waited: bool = false
+}
+
+/// A file as it was seen: where it really is, whether it's there, and what's in it (`why`: it couldn't be read).
+pub struct At { pub real: str = "", pub file: bool = false, pub text: Option<str> = .None, pub why: str = "" }
+
+/// A chat that's being looked at: what's been asked of it since, and whether its queue's to go.
+pub struct Looking { chat: str, waited: bool = false, queue: bool = false, waiting: Vec<(daemon.Who, daemon.Message)> = [], then: Vec<Then> = [] }
+
+/// What another part does once a chat's been looked at: its `tick`, or what it was asked, again.
+pub enum Then { Tick { part: daemon.Part, tag: str }, Ask { who: daemon.Who, m: daemon.Message } }
+
+fn same_tick(a: Then, b: Then) -> bool {
+    match a { .Tick { tag, .. } => match b { .Tick { tag: other, .. } => tag == other, _ => false }, _ => false }
+}
+
+/// Asked of a chat, these don't wait for what was asked before them.
+const PASS: [str; 7] = ["attach", "chat_size", "detach", "peek", "seen", "subagents", "transcript"]
+
+/// Whether something a connection asked for waits for a look.
+pub fn waits_for(h: daemon.Host, conn: u64) -> bool {
+    h.chats.beginning.any(|b| b.who.conn == conn || b.behind.any(|w| w.0.conn == conn)) || h.chats.sighting.any(|l| l.waiting.any(|w| w.0.conn == conn) || l.then.any(|t| match t { .Ask { who, .. } => who.conn == conn, _ => false }))
+}
+
+fn to_see(h: daemon.Host, i: u64) -> ToSee {
+    let c = h.chats.all[i]
+    let m = c.meta
+    let desktop = if !m.desktop { "" } else if m.path is .Some(p) { p.clone() } else { c.scan.path.clone() ?? "" }
+    ToSee {
+        texts: daemon.bots.told_files(h, [m.id.clone()]), paths: daemon.codex.start_files(h), vars: h.vars.clone(),
+        dir: h.dir.clone(), home: h.home.clone(), cwd: m.cwd.clone(), finder: c.finder(h.dir, claude_home(h)), own: if m.is_bot() { "${bot_dir(h.dir, m)}/docs" } else { "" },
+        folders: [f.clone() for f in m.options.add_dirs], desktop, answers: program(m.model) == "codex" && !m.codex_started && m.context == "",
+        was: h.chats.claude.clone(), named: h.env("BAUDE_CLAUDE"), path: h.env("PATH"), pi: daemon.codex.pi_path(h.vars, h.home), mac: std.os.macos(),
+    }
+}
+
+/// The look: a job's.
+fn see(t: ToSee) -> Sight needs { daemon.Starting } {
+    let s = Sight { found: t.finder.find(), holds: holds_agent(t.dir, t.home, t.cwd) && t.folders.all(|f| holds_agent(t.dir, t.home, f)), secrets: kept_from(t.dir, t.home, t.own) }
+    if t.cwd != "" && !daemon.is_dir(t.cwd) { s.there = false; s.gone = gone_folder(t.cwd) }
+    if t.answers { s.silent = if s.found is .Some(p) { no_answer_in(p) } else { true } }
+    if t.desktop != "" { try { let st = daemon.stat_of(t.desktop)?; s.desktop = .Some((st.len, st.modified.ns)) } catch { e => { s.why = daemon.os_text(e, t.desktop) } } }
+    s.runs = daemon.tools.shell_runs()
+    for p in t.texts {
+        let at = At {}
+        try { at.text = daemon.bots.text_in(p)? } catch { daemon.Said { text } => at.why = text }
+        s.files.insert(p.clone(), at)
+    }
+    for p in t.paths { s.files.insert(p.clone(), At { real: daemon.real(p), file: daemon.is_file(p) }) }
+    s.codex = daemon.codex.codex_exe(t.vars, t.home)
+    s.agy = daemon.codex.agy_exe(t.vars, t.home)
+    s.apple = daemon.codex.apple_exe(t.vars, t.home)
+    s.pi = executable(t.pi, "") is .Some(_)
+    if t.msg != "" { try { s.msg = documents_as_files(t.root, t.host, t.chat, t.msg)? } catch { No { text, .. } => { s.unkept = text } } }
+    s.claude = find_claude(t.was, t.named, t.path, t.home, t.mac)
+    if s.claude.path == "" { s.no_claude = daemon.deps.absent("claude") }
+    s
+}
+
+/// The message in what's asked of a chat, if it has documents its program only takes as files: "" if not.
+fn with_documents(h: daemon.Host, i: u64, who: daemon.Who, m: daemon.Message) -> str {
+    if m.op != "input" || !m.line.contains("\"document\"") || program(h.chats.all[i].meta.model) == "claude" { return "" }
+    let msg = daemon.raw_at(m.at(), "msg") // (untyped: Claude's own)
+    if h.chats.all[i].meta.knows(daemon.text_at(daemon.cursor(msg), "uuid")) || writer_of(h, who.conn).lacks(h, h.chats.all[i].meta.id, false) != .None { return "" } // (untyped: Claude's own)
+    msg
+}
+
+/// Whether what's asked needs the look.
+fn needs_look(h: daemon.Host, i: u64, m: daemon.Message) -> bool {
+    let c = h.chats.all[i]
+    match m.op {
+        "agent_policy_set" | "rotate" | "rename" | "queue" | "held" => true
+        "input" => {
+            let msg = daemon.node_at(m.at(), "msg") ?? m.at()
+            if daemon.text_at(msg, "type") == "control_response" { return false } // (untyped: Claude's own)
+            let kind = if daemon.node_at(msg, "request") is .Some(r) { daemon.text_at(r, "subtype") } else { "" } // (untyped: Claude's own)
+            !["get_context_usage", "get_settings", "interrupt"].any(|k| k == kind)
+        }
+        _ => false
+    }
+}
+
+/// Whether something asked of a chat waits for a look at it (or for what waits already).
+priv fn looks_first(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    if h.chats.all[i].sight is .Some(_) || PASS.any(|op| op == m.op) { return false }
+    if h.chats.sighting.find_index(|l| l.chat == id) is .Some(at) { h.chats.sighting[at].waiting.push((who.clone(), m.clone())); return true }
+    if !needs_look(h, i, m) { return false }
+    look_at(mut h, Looking { chat: id.clone(), waiting: [(who.clone(), m.clone())] })
+    true
+}
+
+/// Its queue goes once it's been looked at. False: it has been.
+priv fn queue_looks_first(mut h: daemon.Host, id: str) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    if h.chats.all[i].sight is .Some(_) { return false }
+    if h.chats.sighting.find_index(|l| l.chat == id) is .Some(at) { h.chats.sighting[at].queue = true } else { look_at(mut h, Looking { chat: id.clone(), queue: true }) }
+    true
+}
+
+/// A look at a chat, and what's to be done after it.
+priv fn look_at(mut h: daemon.Host, move l: Looking) {
+    let .Some(i) = h.chats.at(l.chat) else { return }
+    let to = to_see(h, i)
+    if l.waiting.len() > 0 {
+        let msg = with_documents(h, i, l.waiting[0].0, l.waiting[0].1)
+        if msg != "" { to.msg = msg; to.root = files_root(h.dir, contained(h, l.chat)); to.host = h.name.clone(); to.chat = l.chat.clone() }
+    }
+    let _ = h.job("see", .Chats { work: .See { id: l.chat.clone(), to } })
+    h.chats.sighting.push(move l)
+}
+
+/// It's been looked at: what waited is done, with what was seen.
+fn seen(mut h: daemon.Host, id: str, move s: Sight) needs { daemon.Here } {
+    let .Some(at) = h.chats.sighting.find_index(|l| l.chat == id) else { return }
+    let .Some(l) = h.chats.sighting.try_remove(at) else { return }
+    let Looking { waited, queue, waiting, then, .. } = move l
+    let .Some(i) = h.chats.at(id) else {
+        for (who, _) in waiting { h.fail(who, "no session $id") }
+        for t in then { go_on(mut h, t) }
+        h.part()
+        return
+    }
+    if s.claude.path != "" { h.chats.claude = s.claude.clone() }
+    daemon.codex.programs_found(mut h, s.codex, s.agy, s.pi)
+    h.chats.all[i].holds = s.holds
+    s.waited = waited
+    h.chats.all[i].sight = .Some(move s)
+    let first = true
+    for k in 0..waiting.len() {
+        let (who, m) = waiting[k].clone()
+        if !first && h.chats.at(id) is .Some(n) {
+            // (its documents are to be kept first: the rest waits for that)
+            if with_documents(h, n, who, m) != "" {
+                h.chats.all[n].sight = .None
+                look_at(mut h, Looking { chat: id.clone(), waited, queue, waiting: [waiting[j].clone() for j in k..waiting.len()], then: move then })
+                h.part()
+                return
+            }
+        }
+        first = false
+        // (one that's hung up meanwhile too: what it asked for is done)
+        asked_for(mut h, who, m)
+        if h.chats.at(id) is .Some(n) { if h.chats.all[n].sight is .Some(s) { let its = s.clone(); its.msg = ""; its.unkept = ""; h.chats.all[n].sight = .Some(move its) } }
+    }
+    for t in then { go_on(mut h, t) }
+    h.part()
+    if h.chats.at(id) is .Some(n) {
+        if queue && !h.stopped && h.chats.all[n].deleting is .None { send_queue(mut h, id) }
+        if h.chats.at(id) is .Some(k) { h.chats.all[k].sight = .None }
+    }
+}
+
+/// What another part says to a chat waits for the look too: true, and `then` is done once it's been (its own `tick`, with the
+/// chat's sight there). False: it has been, so it's said now; or there's no such chat.
+pub fn look_first(mut h: daemon.Host, id: str, then: Then) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    if h.chats.all[i].sight is .Some(_) { return false }
+    if h.chats.sighting.find_index(|l| l.chat == id) is .Some(at) { if !h.chats.sighting[at].then.any(|t| same_tick(t, then)) { h.chats.sighting[at].then.push(then.clone()) } }
+    else { look_at(mut h, Looking { chat: id.clone(), then: [then.clone()] }) }
+    true
+}
+
+fn go_on(mut h: daemon.Host, then: Then) needs { daemon.Here } {
+    match then {
+        .Tick { part, tag } => if part == .Bots { daemon.bots.tick(mut h, tag) } else { tick(mut h, tag) }
+        .Ask { who, m } => daemon.bots.on(mut h, who, m)
+    }
+}
+
+/// Where a chat's shell's tools can be, as it was looked at.
+pub fn shell_runs(h: daemon.Host, i: u64) -> Vec<str> { if h.chats.all[i].sight is .Some(s) { s.runs.clone() } else { [] } }
+
+/// A file as it was seen when a chat was looked at.
+pub fn seen_at(h: daemon.Host, id: str, path: str) -> At {
+    if h.chats.at(id) is .Some(i) { if h.chats.all[i].sight is .Some(s) { return s.files.get_cloned_str(path) ?? At {} } }
+    At {}
+}
+
+/// What was seen of a chat; nothing asked of it needs that without `looks_first`.
+fn sight_of(h: daemon.Host, i: u64) -> Sight fails { No } {
+    if h.chats.all[i].sight is .Some(s) { return s.clone() }
+    fail No { text: "${h.chats.all[i].meta.id} wasn't looked at first" }
+}

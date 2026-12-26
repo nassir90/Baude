@@ -1,0 +1,112 @@
+/// The MCP servers a chat's agent has of this host, and the rules that let their tools run without asking: the chat's own
+/// tools and its browser, every chat's; the mesh's, a Bot's and its chats', and Meta's; a Bot's terminals. Each is this
+/// program, run as that server (main.blood), on this host's socket.
+namespace daemon.tools
+
+/// The mesh's tools that run code here, asked about rather than allowed. (start_session isn't: a new session is started
+/// without a card, as any regular call. BaudeInternal#622)
+pub const ASKED_ABOUT: Vec<str> = ["set_task", "run_task", "inline_task", "call_op"]
+
+/// One of them: how it's run. Its environment in order of name.
+pub struct Server { pub name: str, pub args: Vec<str>, pub env: Vec<(str, str)> = [] }
+
+pub struct AgentTools {
+    /// In order of name.
+    pub servers: Vec<Server> = []
+    /// claude's --allowedTools, put first among the chat's own.
+    pub rules: Vec<str> = []
+}
+
+/// claude's --mcp-config, as its argument.
+pub fn AgentTools.config(t: AgentTools, exe: str) -> str {
+    let all = daemon.Fields.new()
+    for s in t.servers {
+        let env = daemon.Fields.new()
+        for e in s.env { env.text(e.0, e.1) }
+        let one = daemon.Fields.new()
+        one.text("command", exe)
+        one.raw("args", daemon.quoted_all(s.args))
+        one.raw("env", env.finish())
+        all.raw(s.name, one.finish())
+    }
+    "{\"mcpServers\":${all.finish()}}"
+}
+
+/// Meta on a local model: its head's tools and the mesh's alone, for its small window.
+pub fn local_meta(m: daemon.chats.Meta) -> bool {
+    let program = daemon.chats.program(m.model)
+    m.app_tools.len() == 1 && m.app_tools[0] == "app" && (program == "apple" || program == "pi")
+}
+
+/// Whether a chat's agent is given any.
+pub fn supports_tools(m: daemon.chats.Meta) -> bool { !m.ephemeral && (daemon.chats.program(m.model) != "apple" || local_meta(m)) }
+
+fn named_as(id: str, name: str) -> str { "{\"id\":${daemon.quoted(id)},\"name\":${daemon.quoted(name)}}" }
+
+/// A server's tools let through, but those that are asked about.
+fn AgentTools.allow(mut t: AgentTools, server: str, list: str) {
+    for name in names_in(list) { if !ASKED_ABOUT.contains(name) { t.rules.push("mcp__${server}__${name}") } }
+}
+
+/// The browser profile its browser tools drive: one of its own, its Bot's, else the chats'. As JSON.
+pub fn profile_of(h: daemon.Host, id: str) -> str {
+    if h.chats.at(id) is .Some(i) { if h.chats.all[i].meta.profile_browser() is .Some(own) { return own } }
+    if daemon.bots.bot_of(h, id) is .Some(b) { return named_as(b.id, b.name) }
+    named_as("chats", "Chats")
+}
+
+/// What a chat's agent is started with for them, none for one that has none.
+pub fn agent_tools(h: daemon.Host, id: str) -> AgentTools {
+    let .Some(i) = h.chats.at(id) else { return AgentTools {} }
+    let m = h.chats.all[i].meta
+    // (a copy that answers a question on the side for somebody else has none at all: docs/operators-design.md)
+    if m.asks || !supports_tools(m) { return AgentTools {} }
+    let small = local_meta(m)
+    let socket = h.options.socket.clone()
+    let out = AgentTools {}
+    let bot = daemon.bots.bot_of(h, id)
+    let env: Vec<(str, str)> = []
+    if bot is .Some(b) { env.push(("BAUDE_BOT_OF", b.json())) }
+    env.push(("BAUDE_BROWSER_AS", profile_of(h, id)))
+    env.push(("BAUDE_SESSION", id.clone()))
+    if !small {
+        out.servers.push(Server { name: "chat", args: ["chat-tools", "--socket", socket.clone()], env: [("BAUDE_SESSION", id.clone())] })
+        out.allow("chat", chat_list())
+        out.servers.push(Server { name: "emission", args: ["emission-tools", "--socket", socket.clone()], env: env.clone() })
+    }
+    // (the tools its head runs itself, start's app_tools: a relay each, to this host; all of each server's allowed)
+    let heads = daemon.mesh.apps_servers(h, id)
+    for s in heads {
+        out.rules.push("mcp__${s.0}")
+        out.servers.push(Server { name: s.0.clone(), args: s.1.clone() })
+    }
+    // (the mesh's: a Bot's and its chats', and Meta's, which operates the app for its user and talks to their agents on any
+    // host, as a Bot does. Apple's model, the smallest, which they'd fill, has its head's alone)
+    if (m.is_bot() || bot is .Some(_) || heads.len() > 0) && !(small && daemon.chats.program(m.model) == "apple") {
+        out.servers.push(Server { name: "mesh", args: ["mesh-tools", "--socket", socket.clone()], env: env.clone() })
+        out.allow("mesh", mesh_list())
+        if m.is_bot() {
+            out.servers.push(Server { name: "multiplex", args: ["multiplex-tools", "--socket", socket.clone()], env: env.clone() })
+            out.allow("emission", emission_list())
+            out.allow("multiplex", multiplex_list())
+        }
+    }
+    out.servers.sort_by(|a, b| a.name.cmp(b.name))
+    out
+}
+
+/// attach with `app_tools`: a chat's head is back, and its app's tools are carried to it from now.
+pub fn apps_back(mut h: daemon.Host, conn: u64, id: str) needs { std.sys.Random } {
+    let .Some(i) = h.chats.at(id) else { return }
+    // (none here for it, the host having started again since it did: made again from what the chat keeps)
+    if !daemon.mesh.apps_has(h, id) {
+        let names = h.chats.all[i].meta.app_tools.clone()
+        // (a Bot's call has frames and voice, any other's voice alone: the call's, not kept with the chat's or Meta's own)
+        if names.len() == 0 && supports_tools(h.chats.all[i].meta) && h.level(conn).has(.HostWrite) {
+            names.push(if h.chats.all[i].meta.is_bot() { "frames" } else { "voice" })
+            h.chats.all[i].tools_changed = h.chats.all[i].agent is .Some(_)
+        }
+        daemon.mesh.apps_begin(mut h, conn, id, names)
+    }
+    daemon.mesh.apps_bind(mut h, conn, id)
+}

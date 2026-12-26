@@ -1,0 +1,107 @@
+/// What's typed as an address, as a page to open; a page's site; and its PDF's name.
+namespace client
+
+pub const WEB_HOME: str = "https://duckduckgo.com/"
+const SEARCH: str = "https://duckduckgo.com/?q="
+
+fn percent(text: str, plus: bool) -> str {
+    let out = ""
+    for i in 0..text.len {
+        let b = text.byte(i)
+        let plain = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' || b == '~' || (b == '/' && !plus)
+        if plain { out.push_byte(b) }
+        else if b == ' ' && plus { out.push("+") }
+        else { out.push_byte('%'); out.push_byte(std.enc.hex_digit_upper((b / 16).to_u64())); out.push_byte(std.enc.hex_digit_upper((b % 16).to_u64())) }
+    }
+    out
+}
+
+/// The path a file:// address names, its %20s read and what's after a # or ? left out; "" for any other address. The one reader of them.
+pub fn file_named(url: str) -> str {
+    let u = url.trim()
+    if !u.starts_with("file://") { return "" }
+    let rest = u[(if u.starts_with("file://localhost/") { 16 } else { 7 })..u.len].clone()
+    if rest.starts_with("/") { unpercented(upto(rest, "#?")) } else { "" }
+}
+
+/// The same with the line it names still after it (`#L12`, `#L12-L20`), for what opens a file at one.
+pub fn file_and_line(url: str) -> str {
+    let path = file_named(url)
+    let u = url.trim()
+    let at = std.text.find_sub_in(u, 0, u.len, "#L") ?? u.len
+    if path == "" || at + 2 >= u.len || u.byte(at + 2) < 48 || u.byte(at + 2) > 57 { path } else { "${path}${u[at..u.len]}" }
+}
+
+/// An address with its %20s as what they stand for.
+pub fn unpercented(u: str) -> str {
+    if !u.contains("%") { return u.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < u.len {
+        if u.byte(i) == 37 && i + 2 < u.len {
+            let (a, b) = (sixteenth(u.byte(i + 1)), sixteenth(u.byte(i + 2)))
+            if a < 16 && b < 16 { out.push(a * 16 + b); i += 3; continue }
+        }
+        out.push(u.byte(i))
+        i += 1
+    }
+    try { std.text.from_utf8(out)? } catch { _ => u.clone() }
+}
+
+fn sixteenth(b: u8) -> u8 { if b >= 48 && b <= 57 { b - 48 } else if b >= 65 && b <= 70 { b - 55 } else if b >= 97 && b <= 102 { b - 87 } else { 16 } }
+
+fn upto(text: str, stops: str) -> str {
+    for i in 0..text.len { for k in 0..stops.len { if text.byte(i) == stops.byte(k) { return text[0..i].clone() } } }
+    text.clone()
+}
+
+/// The host of `host:port/path`, without who it's for, its port or an IPv6 address's brackets.
+fn host_of(text: str) -> str {
+    let rest = upto(text, "/?#")
+    let at = try { std.text.rfind(rest, "@")? + 1 } catch { _ => 0 }
+    rest = rest[at..rest.len].clone()
+    let host = if rest.starts_with("[") { upto(rest[1..rest.len].clone(), "]") } else { upto(rest, ":") }
+    std.text.lower(host)
+}
+
+fn is_ip(host: str) -> bool {
+    if host.contains(":") { return true }
+    let parts = std.text.split(host, ".")
+    parts.len() == 4 && !parts.any(|p| p == "" || p.len > 3 || (std.text.parse_u64(p) ?? 999) > 255)
+}
+
+/// An address as it is; a path as a file; this network's hosts by http, others by https; anything else searched for.
+pub fn web_address(text: str, home: str) -> str {
+    let text = text.trim()
+    if text == "" { return WEB_HOME.clone() }
+    if text.starts_with("/") { return "file://${percent(text, false)}" }
+    if text.starts_with("~") { return "file://${percent("$home${text[1..text.len]}", false)}" }
+    if text.contains("://") || text.starts_with("about:") || text.starts_with("file:") || text.starts_with("data:") { return text }
+    if !text.contains(" ") {
+        let host = host_of(text)
+        if is_ip(host) || host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") { return "http://$text" }
+        if host.contains(".") { return "https://$text" }
+    }
+    "$SEARCH${percent(text, true)}"
+}
+
+/// The site of an address, `www.` aside.
+pub fn site_of(url: str) -> str {
+    let at = try { std.text.find(url, "://")? + 3 } catch { _ => 0 }
+    let host = host_of(url[at..url.len])
+    if host.starts_with("www.") { host[4..host.len].clone() } else { host }
+}
+
+/// A page's PDF's name: its title, else its site, without what a file's name can't have.
+pub fn pdf_name(title: str, url: str) -> str {
+    let clean = ""
+    for c in title.chars() { if c < 32 || c == 127 || "/\\:*?\"<>|".contains(std.text.from_scalar(c)) { clean.push(" ") } else { clean.push_char(c) } }
+    let name = std.text.join(clean.split_whitespace(), " ")
+    if name == "" { name = site_of(url) }
+    while name.starts_with(".") { name = name[1..name.len].clone() }
+    let short = ""
+    let n: u64 = 0
+    for c in name.chars() { if n < 120 { short.push_char(c) }; n += 1 }
+    let short = short.trim()
+    "${if short == "" { "page" } else { short }}.pdf"
+}

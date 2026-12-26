@@ -1,0 +1,131 @@
+/// What a host says of a folder's names: its catalogue (files, branches, Kubernetes objects, contexts, issues and pull requests) and
+/// the tables of the databases running there. Links from it need nothing looked up. Rust's `signal/live.rs`.
+namespace client.signal
+
+/// One of the catalogue's names: its kind, and each thing that says so with where.
+pub struct Entry { pub kind: str, pub hint: str = "", pub path: str = "", pub sources: Vec<(str, str)> = [], github: str = "" }
+
+/// A table or collection of a running database.
+pub struct Table { pub server: str, pub engine: str, pub database: str, pub schema: str, pub name: str, pub columns: Vec<str> = [] }
+
+pub fn engine_name(engine: str) -> str { if engine == "arango" { "ArangoDB" } else { "Postgres" } }
+
+/// Adds what a `catalogue` answer lists, by name.
+pub fn read_catalogue(body: str, mut into: Map<str, Entry>) {
+    let c = std.json.Cursor.new(body)
+    let .Some(list) = client.node_at(c, "items") else { return }
+    let each = list
+    while client.next_of(mut each) is .Some(x) {
+        let .Some(e) = client.node_at(x, "entry") else { continue }
+        let name = client.text_at(x, "surface")
+        let entry = Entry { kind: client.text_at(e, "kind"), hint: client.text_at(e, "hint"), path: client.text_at(x, "path") }
+        if name == "" || entry.kind == "" { continue }
+        if client.node_at(e, "sources") is .Some(sources) {
+            let s = sources
+            while client.next_of(mut s) is .Some(pair) {
+                let p = pair
+                let what = if client.next_of(mut p) is .Some(t) { wire.str_of(t) } else { "" }
+                let place = if client.next_of(mut p) is .Some(t) { wire.str_of(t) } else { "" }
+                entry.sources.push((what, place))
+            }
+        }
+        if client.node_at(e, "github") is .Some(g) { let raw = client.raw_of(g); if raw.starts_with("{") { entry.github = raw } }
+        into.insert(name, entry)
+    }
+}
+
+/// A database's tables, from a `databases` answer for its schema.
+pub fn read_tables(r: wire.DatabasesReply, server: str, engine: str, database: str, mut into: Vec<Table>) {
+    for t in r.tables { into.push(Table { server: server.clone(), engine: engine.clone(), database: database.clone(), schema: t.schema.clone(), name: t.name.clone(), columns: [c.name.clone() for c in t.columns] }) }
+}
+
+/// The kind a reply's name gets from the catalogue.
+pub fn Entry.sort(e: Entry) -> str { match e.kind { "file" | "branch" | "k8s" => e.kind.clone(), _ => "symbol" } }
+
+fn db_json(t: Table, table: bool) -> str {
+    "{${if table { "\"table\":${client.quoted(t.name)}," } else { "" }}\"database\":${client.quoted(t.database)},\"container\":${client.quoted(t.server)},\"schema\":${client.quoted(t.schema)},\"engine\":${client.quoted(engine_name(t.engine))}}"
+}
+
+/// A running database's table, as a name found.
+pub fn table_ref(surface: str, t: Table, more: u64) -> Ref {
+    let r = Ref.new(surface, "symbol", .Resolved)
+    r.canonical = t.name.clone()
+    r.put("db", db_json(t, true))
+    let said = if t.engine == "arango" { words.lookup.collection_in(t.name, t.database, engine_name(t.engine), t.server) } else { words.lookup.table_in(t.name, t.database, engine_name(t.engine), t.server) }
+    r.set("note", "${said}${if more > 0 { words.lookup.and_more("${more}") } else { "" }}")
+    r
+}
+
+/// A name no code defines that a running database has: its table, or itself.
+pub fn db_named(surface: str, tables: Vec<Table>) -> Option<Ref> {
+    let last = code_name(surface).1
+    if last == "" { return .None }
+    let hits: Vec<u64> = []
+    for i in 0..tables.len() { if tables[i].name == last || tables[i].name == "e_${last}" { hits.push(i) } }
+    if hits.len() > 0 { return .Some(table_ref(surface, tables[hits[0]], hits.len() - 1)) }
+    for t in tables {
+        if t.database != surface { continue }
+        let r = Ref.new(surface, "symbol", .Resolved)
+        r.put("db", db_json(t, false))
+        r.set("note", words.lookup.database_in(t.database, engine_name(t.engine), t.server))
+        return .Some(r)
+    }
+    .None
+}
+
+fn manifest(at: str) -> bool { at.ends_with(".yaml") || at.ends_with(".yml") || at.ends_with(".json") || at.ends_with(".tpl") }
+
+/// A link made from what the catalogue says, nothing looked up. Marked `catalogue`: once Signal runs it's looked up as any name.
+pub fn Entry.found(e: Entry, surface: str, tables: Vec<Table>) -> Ref {
+    if e.github != "" {
+        let g = std.json.Cursor.new(e.github)
+        let r = Ref.new(surface, "pr", .Resolved)
+        r.put("number", "${client.num_at(g, "number").to_i64()}")
+        for key in ["title", "state", "url", "repo"] { r.set(key, client.text_at(g, key)) }
+        if client.flag_at(g, "issue") { r.put("issue", "true") }
+        r.put("catalogue", "true")
+        return r
+    }
+    if e.sort() == "symbol" && tables.find_index(|t| t.name == surface) is .Some(i) { let r = table_ref(surface, tables[i], 0); r.put("catalogue", "true"); return r }
+    let kind = e.sort()
+    let r = Ref.new(surface, kind, .Resolved)
+    r.put("catalogue", "true")
+    for (what, at) in e.sources {
+        if kind == "file" && at != "" && !at.ends_with(" files") { r.locations.push(Loc { role: "file", path: at.clone() }) }
+        else if kind == "k8s" && manifest(at) { r.locations.push(Loc { role: "definition", path: at.clone(), note: what.clone() }) }
+    }
+    if kind == "k8s" {
+        for (what, at) in e.sources {
+            if !what.ends_with(" running") { continue }
+            r.set("kind", what[0..what.len - 8])
+            r.set("name", surface)
+            // (which cluster and namespace only when there's one)
+            if e.sources.count(|s| s.0.ends_with(" running") && s.1 != at) == 0 { let (cluster, space) = cut(at, " · "); r.set("cluster", cluster); r.set("namespace", space) }
+            break
+        }
+        if e.hint == "context" {
+            r.set("context", surface)
+            if e.sources.any(|s| s.0 == words.lookup.kubeconfig_cluster()) { r.put("cluster_only", "true") }
+        }
+    }
+    if kind == "file" && r.locations.len() == 0 && e.path != "" { r.locations.push(Loc { role: "file", path: e.path.clone() }) }
+    if kind == "branch" { r.set("ref", surface) }
+    let (what, at): (str, str) = if e.sources.len() > 0 { (e.sources[0].0.clone(), e.sources[0].1.clone()) } else { (words.common.name(), "") }
+    r.set("note", "${what}${if at != "" && r.locations.len() == 0 { " (${at})" } else { "" }}")
+    if r.locations.len() > 1 { r.status = .Ambiguous; r.reason = words.lookup.catalogue_places("${r.locations.len()}") }
+    if kind == "file" && r.locations.len() == 1 { r.canonical = r.locations[0].path.clone() }
+    r
+}
+
+/// Before and after the first `mark`: the whole and "" without one.
+fn cut(t: str, mark: str) -> (str, str) {
+    if std.text.find_sub_in(t, 0, t.len, mark) is .Some(i) { return (t[0..i].clone(), t[i + mark.len..t.len].clone()) }
+    (t.clone(), "")
+}
+
+/// "Known as: Branch · Database table (relay, postgres)": when that's more than one kind of thing. "" else.
+pub fn Entry.known_as(e: Entry) -> str {
+    if e.sources.all(|s| s.0 == e.sources[0].0) { return "" }
+    let all: Vec<str> = [if at == "" { what.clone() } else { "${what} (${at})" } for (what, at) in e.sources]
+    "Known as: ${std.text.join(all, " · ")}"
+}

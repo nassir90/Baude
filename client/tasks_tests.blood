@@ -1,0 +1,327 @@
+namespace client_tests
+
+fn wire_task(json: str) -> wire.Task { wire.Task.read(cursor(json)) }
+fn wire_run(json: str) -> wire.TaskRun { wire.TaskRun.read(cursor(json)) }
+fn trigger_in(json: str) -> wire.TaskTrigger { wire.TaskTrigger.read(cursor(json)) }
+
+const TASKS: str = r#"{"tasks":[{"id":"t1","name":"Nightly","runtime":"python","form":[{"name":"jobs","type":"number","label":"Jobs","default":2,"required":true}],"triggers":[{"id":"g1","kind":"schedule","every":120,"next":90000}],"variables":[{"name":"m","type":"model"}],"bindings":{"m":{"value":"sonnet","label":"Sonnet","effort":"low"}},"warnings":{"m":"Not served on this host"},"last":{"id":"r1","task":"t1","kind":"schedule","status":"done","started":100,"ended":200}},{"id":"t2","name":"Sweep","runtime":"shell"}],"inline":[{"id":"i1","task":"inline","description":"Counts the files","kind":"manual","status":"running","started":300,"from":"s9"},{"id":"i2","task":"inline","kind":"manual","status":"failed","started":250,"ended":260}],"clock":{"zone":"X","offset":3600}}"#
+
+fn tasks_page(body: str = TASKS) -> (client.TasksState, Vec<client.Host>) {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.TasksState {}
+    let did = s.show(hosts, .Some(it("b1")), "Juniper", 1000.0)
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "tasks", body), 1000.0)
+    (move s, move hosts)
+}
+
+fn page_now(s: client.TasksState) -> client.TasksPage { if s.page is .Some(p) { p.clone() } else { client.TasksPage { bot: it("none") } } }
+fn dialog_now(s: client.TasksState) -> client.TaskDialog { if s.dialog is .Some(d) { d.clone() } else { client.TaskDialog { kind: .Delete, task: wire.Task {}, busy: true } } }
+fn with_dialog(mut s: client.TasksState, fill: |mut client.TaskDialog| from { fill }) { if std.mem.take(mut s.dialog) is .Some(d) { fill(mut d); s.dialog = .Some(move d) } }
+
+test "what fires a trigger is said in words" {
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","every":120}"#), "") == words.tasks.every_hours("2")
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","every":60}"#), "") == words.tasks.every_hour()
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","every":90}"#), "") == words.tasks.every_minutes("90")
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","at":"09:00","days":[0,1,2,3,4]}"#), "") == words.tasks.days_at(words.tasks.weekdays(), "09:00")
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","at":"09:00","days":[5,6]}"#), "") == words.tasks.days_at(words.tasks.weekends(), "09:00")
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","at":"09:00","days":[0,1,2,3,4,5,6]}"#), "") == words.tasks.days_at(words.tasks.every_day(), "09:00")
+    assert client.trigger_said(trigger_in(r#"{"kind":"schedule","at":"09:00","days":[0,5]}"#), "") == words.tasks.days_at("${words.tasks.mon()}, ${words.tasks.sat()}", "09:00")
+    let push = trigger_in(r#"{"kind":"git_push","repo":"/home/a/site","branch":"main"}"#)
+    assert client.trigger_said(push, "/home/a") == words.tasks.push_to("main", "~/site")
+    assert client.trigger_said(push, "/home/a/si") == words.tasks.push_to("main", "/home/a/site")
+}
+
+test "a run's times are its host's clock's" {
+    let r = wire_run(r#"{"started":3600,"offset":7200}"#)
+    let clock = wire.Clock { offset: 0 }
+    assert client.ran_at(r, clock, 4000.0, client.Zone { h24: true }, true) == "03:00"
+    assert client.ran_at(r, clock, 4000.0 + 86400.0, client.Zone { h24: true }, true) == "1 Jan 03:00"
+    assert client.ran_at(r, clock, 4000.0 + 86400.0, client.Zone { h24: true }, false) == "Thu 1 Jan 03:00"
+    assert client.ran_at(wire_run("{}"), clock, 4000.0, client.Zone {}, true) == words.tasks.never()
+    assert client.run_facts(wire_run(r#"{"kind":"schedule","error":"exited with 1","ended":10,"seconds":65}"#)) == "exited with 1 · ${words.tasks.schedule()} · 1m 5s"
+}
+
+test "the list has its tasks, the scripts going, and what's over newest first" {
+    let (s, _) = tasks_page()
+    let p = page_now(s)
+    assert p.listed && p.tasks.len() == 2 && p.going.len() == 1 && client.run_title(p.going[0], "") == "Counts the files"
+    assert p.over.len() == 2 && p.over[0].run.id == "i2" && p.over[0].title == words.tasks.inline_name() && p.over[1].title == "Nightly"
+    assert client.task_warnings(p.tasks[0]) == words.tasks.variable_warning("m", "Not served on this host")
+    assert client.bound_text(p.tasks[0], "m") == "Sonnet · low" && client.bound_text(p.tasks[1], "m") == words.tasks.not_bound()
+    assert p.next_said(p.tasks[0], p.tasks[0].triggers[0], 80000.0, client.Zone { h24: true }) == words.tasks.next("2 Jan 02:00")
+}
+
+test "it's read again every second while something's going, else every 5; an open run every second" {
+    let (s, hosts) = tasks_page()
+    assert s.wake(1000.0) == .Some(1001.0) && s.tick(hosts, 1000.5).ask.len() == 0
+    let again = s.tick(hosts, 1005.0)
+    assert again.ask.len() == 1 && s.tick(hosts, 1010.0).ask.len() == 0  // the last still to come
+    let _ = s.replied(hosts, answer(again.ask[0].tag, "tasks", r#"{"tasks":[]}"#), 1006.0)
+    assert s.wake(1006.0) == .Some(1015.0)
+    let _ = s.tick(hosts, 1015.0)
+    let _ = s.replied(hosts, answer(again.ask[0].tag, "tasks", r#"{"tasks":[]}"#), 1015.0)
+    let _ = s.open_run(hosts, wire_run(r#"{"id":"i1","task":"inline","status":"running"}"#), 1015.0)
+    assert s.wake(1015.0) == .Some(1016.0)
+    let _ = s.replied(hosts, answer("log\nb1\ni1\n0", "task_run", r#"{"run":{"id":"i1","task":"inline","status":"done","ended":1015},"log":[{"kind":"out","text":"x"}]}"#), 1015.0)
+    assert s.wake(1015.0) == .Some(1020.0) && page_now(s).output_shown()  // it said nothing else
+    let _ = s.back(hosts, 1016.0)
+    assert page_now(s).at is .List
+}
+
+test "a run whose chats have more to say is looked at for an hour" {
+    let (s, hosts) = tasks_page()
+    let _ = s.open_run(hosts, wire_run(r#"{"id":"r1","task":"t1","status":"done","ended":1000,"chats":["c1"]}"#), 1000.0)
+    let tag = "log\nb1\nr1\n0"
+    let _ = s.replied(hosts, answer(tag, "task_run", r#"{"run":{"id":"r1","task":"t1","status":"done","ended":1000,"chats":["c1"]},"log":[]}"#), 1000.0)
+    assert s.wake(1000.0) == .Some(1001.0)
+    assert s.wake(1000.0 + 3601.0) == .Some(1001.0)  // (the list's)
+    let _ = s.tick(hosts, 1005.0)
+    let _ = s.replied(hosts, answer(tag, "task_run", r#"{"run":{"id":"r1","task":"t1","status":"done","ended":1000,"chats":["c1"]},"log":[{"kind":"agent","session":"c1","text":"ok","over":"finished"}]}"#), 1005.0)
+    if page_now(s).log.parts[0] is .Card(head, _) { assert head == words.tasks.agent_done(words.tasks.a_chat()) } else { assert false }
+    let _ = s.back(hosts, 1006.0)
+    assert page_now(s).at is .Task  // its own task, though it was opened from the list
+}
+
+test "output folds, and what a Bot was asked and answered is Markdown, a form's values code" {
+    let r = wire.TaskRunReply.read(cursor(r##"{"log":[{"kind":"out","text":"a"},{"kind":"out","text":"b"},{"kind":"err","text":"c"},{"kind":"say","text":"**hi**"},{"kind":"answer","text":"# Done\n- one"},{"kind":"answer","text":"","values":{"run_all_tests":"*"}},{"kind":"ask","text":"Which?"},{"kind":"ask","text":"It broke","error":true}]}"##))
+    let l = client.RunLog.of(r.log, "Juniper", [])
+    assert l.lines == 3 && l.output.len() == 2 && l.output[0].1 == "a\nb" && l.output[1].0
+    assert l.parts.len() == 5
+    if l.parts[0] is .Said(t) { assert t == "**hi**" } else { assert false }
+    if l.parts[1] is .Card(head, t) { assert head == words.tasks.bot_answered("Juniper") && t == "# Done\n- one" } else { assert false }
+    if l.parts[2] is .Card(_, t) { assert t == "```json\n{\n  \"run_all_tests\": \"*\"\n}\n```" } else { assert false }
+    if l.parts[3] is .Card(head, _) { assert head == words.tasks.asked_bot("Juniper") } else { assert false }
+    if l.parts[4] is .Card(head, _) { assert head == words.tasks.handed_bot("Juniper") } else { assert false }
+    let done = wire_run(r#"{"id":"r","status":"done"}"#)
+    let bad = wire_run(r#"{"id":"r","status":"failed"}"#)
+    assert !client.output_open(done, l, .None) && client.output_open(bad, l, .None) && !client.output_open(bad, l, .Some(false))
+}
+
+test "a switch shows at once, sends the task without its script, and goes back if it's refused" {
+    let (s, hosts) = tasks_page()
+    let t = page_now(s).tasks[0].clone()
+    let did = s.pause(hosts, t, true)
+    assert page_now(s).tasks[0].paused == .Some(true)
+    let body = did.ask[0].body.clone()
+    assert body.contains(r#""paused":true"#) && body.contains(r#""label":"Jobs","default":2,"required":true"#) && body.contains(r#""triggers":[{"kind":"schedule","id":"g1","every":120}]"#)
+    assert !body.contains("script") && !body.contains("variables") && !body.contains("bindings")
+    let back = s.replied(hosts, answer(did.ask[0].tag, "error", r#"{"error":"no"}"#), 1.0)
+    assert page_now(s).failed == words.tasks.couldnt("save") && page_now(s).why == "no" && back.ask[0].tag.starts_with("list")
+}
+
+test "a run started is there at once, its form filled first if it has one" {
+    let (s, hosts) = tasks_page()
+    let _ = s.open_task(hosts, "t2")
+    let t = page_now(s).tasks[1].clone()
+    let did = s.start(hosts, t)
+    assert did.ask[0].body.contains(r#""op":"run_task""#) && did.ask[0].body.contains(r#""id":"t2""#)
+    let after = s.replied(hosts, answer(did.ask[0].tag, "run_task", r#"{"run":{"id":"r9","task":"t2","status":"running","started":5}}"#), 1000.0)
+    assert page_now(s).runs[0].id == "r9" && after.ask.len() >= 1
+    let t = page_now(s).tasks[0].clone()
+    assert s.start(hosts, t).ask.len() == 0 && dialog_now(s).kind is .Run
+    with_dialog(mut s, |mut d| { d.values[0] = .Text("x") })
+    assert s.submit(hosts).ask.len() == 0  // not a number
+    with_dialog(mut s, |mut d| { d.values[0] = .Text("2.5") })
+    let run = s.submit(hosts)
+    assert run.ask[0].body.contains(r#""inputs":{"jobs":2.5}"#) && dialog_now(s).busy
+    let _ = s.replied(hosts, answer(run.ask[0].tag, "error", r#"{"error":"its last run is still going"}"#), 1000.0)
+    assert dialog_now(s).error == "its last run is still going" && !dialog_now(s).busy
+    if dialog_now(s).values[0] is .Text(v) { assert v == "2.5" } else { assert false }
+}
+
+test "Add Trigger and Change Inputs send the task with them, and keep what isn't edited there" {
+    let (s, hosts) = tasks_page()
+    let t = page_now(s).tasks[0].clone()
+    s.open_dialog(.Trigger, t)
+    with_dialog(mut s, |mut d| { d.step(1); d.fills[0] = "time" })
+    assert dialog_now(s).amount == "2"
+    assert s.submit(hosts).ask[0].body.contains(r#"{"kind":"schedule","every":120,"fills":{"jobs":"time"}}]"#)
+    s.open_dialog(.Trigger, t)
+    with_dialog(mut s, |mut d| { d.pick_push(true); d.repo = " ~/site "; d.branch = " " })
+    assert s.submit(hosts).ask[0].body.contains(r#"{"kind":"git_push","repo":"~/site","branch":"main"}]"#)
+    s.open_dialog(.Trigger, t)
+    with_dialog(mut s, |mut d| { d.at_time = true })
+    assert s.submit(hosts).ask[0].body.contains(r#""at":"09:00","days":[0,1,2,3,4]"#)
+    s.open_dialog(.Trigger, t)
+    with_dialog(mut s, |mut d| { d.hours = false; d.amount = "1" })
+    assert s.submit(hosts).ask[0].body.contains(r#""every":5}"#)  // no more often
+    s.open_dialog(.Inputs, t)
+    with_dialog(mut s, |mut d| { d.inputs.push(client.InputEdit { name: "where", kind: .Choice, choices: "a, b,, c", start: "b" }) })
+    let body = s.submit(hosts).ask[0].body.clone()
+    assert body.contains(r#""label":"Jobs","default":2,"required":true"#) && body.contains(r#"{"name":"where","type":"choice","choices":["a","b","c"],"default":"b"}"#)
+}
+
+test "a variable's bound to the row picked, the row whose name is typed, or just what's typed" {
+    let (s, hosts) = tasks_page()
+    let t = page_now(s).tasks[0].clone()
+    let did = s.open_bind(hosts, t, t.variables[0])
+    assert dialog_now(s).typed == "Sonnet" && did.ask[0].body.contains(r#""type":"model""#)
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "task_choices", r#"{"type":"model","choices":[{"binding":{"value":"sonnet","label":"Sonnet"},"efforts":["low","high"]},{"binding":{"value":"opus-5","label":"Opus 5"}}]}"#), 1.0)
+    assert dialog_now(s).offered().len() == 2 && dialog_now(s).efforts().len() == 2
+    with_dialog(mut s, |mut d| { d.type_binding("opus 5") })
+    assert dialog_now(s).offered().len() == 1
+    let bind = s.submit(hosts)
+    assert bind.ask[0].body.contains(r#""name":"m""#) && bind.ask[0].body.contains(r#""value":"opus-5""#) && bind.ask[0].body.contains(r#""effort":"low""#)
+    let _ = s.replied(hosts, answer(bind.ask[0].tag, "task", r#"{"task":{"id":"t1","name":"Nightly","bindings":{"m":{"value":"opus-5"}}}}"#), 1.0)
+    assert s.dialog is .None && client.bound_text(page_now(s).tasks[0], "m") == "opus-5"
+    let _ = s.open_bind(hosts, t, t.variables[0])
+    with_dialog(mut s, |mut d| { d.type_binding("") })
+    assert dialog_now(s).binding() is .None && !dialog_now(s).ready()
+    with_dialog(mut s, |mut d| { d.type_binding("mine") })
+    if dialog_now(s).binding() is .Some(b) { assert b.r#value == "mine" } else { assert false }
+    assert s.unbind(hosts).ask[0].body.contains(r#""op":"task_bind""#)
+}
+
+test "a Bot's page is where it was left, read again as it's shown and as its host's back" {
+    let (s, hosts) = tasks_page()
+    let _ = s.open_task(hosts, "t1")
+    let _ = s.show(hosts, .Some(it("b2")), "Other", 1001.0)
+    assert page_now(s).tasks.len() == 0 && !page_now(s).listed
+    // An answer for the one left finds it.
+    let _ = s.replied(hosts, answer("task\nb1\nt1\n0", "task", r#"{"task":{"id":"t1","name":"Renamed"},"runs":[{"id":"r1"}]}"#), 1001.0)
+    hosts[0].link = .Away
+    assert s.show(hosts, .Some(it("b1")), "Juniper", 1002.0).ask.len() == 0
+    assert page_now(s).at is .Task && page_now(s).tasks[0].name == "Renamed" && page_now(s).runs.len() == 1
+    hosts[0].link = .Joined
+    assert s.listed(hosts, "h", 1003.0).ask.len() == 2 && s.listed(hosts, "h", 1003.0).ask.len() == 0
+    let t = page_now(s).tasks[0].clone()
+    s.open_dialog(.Delete, t)
+    let did = s.submit(hosts)
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "tasks", r#"{"tasks":[]}"#), 1003.0)
+    assert page_now(s).at is .List && s.dialog is .None && page_now(s).tasks.len() == 0
+}
+
+// Side questions
+
+fn side_says(mut s: client.SideQuestions, msg: str) -> client.Did { s.heard(client.Heard { host: "h", op: "claude", body: "{\"session\":\"q1\",\"msg\":${msg}}" }) }
+fn side_first(s: client.SideQuestions) -> client.SideQuestion {
+    if s.of(it("s1")) is .Some(c) { if c.list.len() > 0 { return c.list[0].clone() } }
+    client.SideQuestion.of(0, "", "")
+}
+
+/// One asked, started, and answered.
+fn side_asked() -> (client.SideQuestions, Vec<client.Host>) {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.SideQuestions {}
+    s.typed(it("s1"), " why? ")
+    let did = s.ask_typed(hosts, it("s1"), wire.Session { id: "s1", model: "opus" }, "u1")
+    assert did.ask[0].body.contains(r#""fork_from":"s1""#) && did.ask[0].body.contains(r#""ephemeral":true"#) && did.ask[0].body.contains(r#""mode":"plan""#)
+    let sent = s.replied(answer(did.ask[0].tag, "started", r#"{"session":{"id":"q1"}}"#))
+    assert sent.ask[0].body.contains("This is a side question") && sent.ask[0].body.contains("why?") && sent.ask[0].body.contains(r#""session":"q1""#)
+    let _ = side_says(mut s, r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"(This is a side question…) why?"}}"#)
+    let q = side_first(s)
+    assert q.question == "why?" && q.expanded && q.thread.len() == 0 && q.mark() is .Some(.Running) && s.answering(it("s1")) == 1
+    let _ = side_says(mut s, r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"because"}]}}"#)
+    let end = side_says(mut s, r#"{"type":"result","is_error":false}"#)
+    assert end.ask[0].body.contains("get_context_usage")
+    (move s, move hosts)
+}
+
+test "a side question's going till its result, then marked by how it ended" {
+    let (s, hosts) = side_asked()
+    assert side_first(s).mark() is .None && side_first(s).thread.len() == 1
+    if s.of(it("s1")) is .Some(c) { assert c.draft == "" } else { assert false }
+    let _ = side_says(mut s, r#"{"type":"control_response","response":{"subtype":"success","request_id":"side-usage-1-1","response":{"totalTokens":5,"maxTokens":10}}}"#)
+    if side_first(s).usage is .Some(u) { assert u.totaltokens == .Some(5) } else { assert false }
+    let key = side_first(s).key
+    s.typed_in(it("s1"), key, "and?")
+    let more = s.follow_up(hosts, it("s1"), key, "u2")
+    assert more.ask[0].body.contains("and?") && !more.ask[0].body.contains("side question")
+    let _ = side_says(mut s, r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"and?"}}"#)
+    assert side_first(s).thread.len() == 2 && side_first(s).draft == ""
+    let _ = side_says(mut s, r#"{"type":"result","is_error":true,"result":"no"}"#)
+    assert side_first(s).mark() is .Some(.Failed) && side_first(s).thread.len() == 3
+    // Stopped by hand isn't failed.
+    s.typed_in(it("s1"), key, "go on")
+    let _ = s.follow_up(hosts, it("s1"), key, "u3")
+    assert s.stop(it("s1"), key).ask[0].body.contains(r#""subtype":"interrupt""#)
+    let _ = side_says(mut s, r#"{"type":"result","is_error":true}"#)
+    assert side_first(s).mark() is .Some(.Interrupted)
+}
+
+test "one that can't be asked leaves its words in the box" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.SideQuestions {}
+    let did = s.ask(hosts, it("s1"), wire.Session { id: "s1", model: "codex/gpt-6" }, "why?", "u1")
+    assert did.ask[0].body.contains(r#""mode":"default""#)
+    assert s.replied(answer(did.ask[0].tag, "error", r#"{"error":"busy"}"#)).tell[0] == words.side_questions.not_asked("busy")
+    if s.of(it("s1")) is .Some(c) { assert c.list.len() == 0 && c.draft == "why?" } else { assert false }
+    hosts[0].link = .Away
+    assert s.ask_typed(hosts, it("s1"), wire.Session { id: "s1" }, "u2").ask.len() == 0
+    if s.of(it("s1")) is .Some(c) { assert c.draft == "why?" } else { assert false }
+}
+
+test "a follow-up's taken back: hidden, its words in the box, and cut as what replaces it is sent" {
+    let (s, hosts) = side_asked()
+    let key = side_first(s).key
+    s.typed_in(it("s1"), key, "and?")
+    let _ = s.follow_up(hosts, it("s1"), key, "u2")
+    assert side_first(s).can_revert(1) is .None  // not while it answers
+    let _ = side_says(mut s, r#"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"text","text":"so"}]}}"#)
+    let _ = side_says(mut s, r#"{"type":"result","is_error":false}"#)
+    assert side_first(s).can_revert(0) is .None && side_first(s).can_revert(1) == .Some(1)
+    s.typed_in(it("s1"), key, "half")
+    s.revert(it("s1"), key, 1)
+    assert side_first(s).draft == "and?" && side_first(s).blocks_shown() == 1
+    assert s.revert_off(it("s1"), key) && side_first(s).draft == "half" && side_first(s).blocks_shown() == 3 && !s.revert_off(it("s1"), key)
+    s.revert(it("s1"), key, 1)
+    s.typed_in(it("s1"), key, "and then?")
+    let ask = s.follow_up(hosts, it("s1"), key, "u3")
+    assert ask.ask[0].body.contains(r#""target_message_uuid":"u2""#) && s.follow_up(hosts, it("s1"), key, "u4").ask.len() == 0
+    let no = side_says(mut s, r#"{"type":"control_response","response":{"subtype":"error","request_id":"side-revert-u3","error":"no"}}"#)
+    assert no.tell[0] == words.chat_turns.couldnt_revert("no") && side_first(s).draft == "and then?" && side_first(s).blocks_shown() == 1
+    let _ = s.follow_up(hosts, it("s1"), key, "u5")
+    let sent = side_says(mut s, r#"{"type":"control_response","response":{"subtype":"success","request_id":"side-revert-u5"}}"#)
+    assert sent.ask[0].body.contains("and then?") && side_first(s).draft == "" && side_first(s).thread.len() == 2 && side_first(s).busy
+}
+
+test "a side question's taken up again as its host's back, and starts again if that's let go of it" {
+    let (s, hosts) = side_asked()
+    let key = side_first(s).key
+    let back = s.reached("h")
+    assert back.ask[0].body.contains(r#""op":"attach""#)
+    let _ = s.replied(answer(back.ask[0].tag, "error", r#"{"error":"no such session"}"#))
+    s.typed_in(it("s1"), key, "and?")
+    let did = s.follow_up(hosts, it("s1"), key, "u2")
+    assert did.ask[0].body.contains(r#""op":"start""#)
+    let sent = s.replied(answer(did.ask[0].tag, "started", r#"{"session":{"id":"q2"}}"#))
+    assert sent.ask[0].body.contains("and?") && sent.ask[0].body.contains(r#""session":"q2""#)
+    assert s.close(it("s1"), key).ask[0].body.contains(r#""op":"detach""#)
+    if s.of(it("s1")) is .Some(c) { assert c.list.len() == 0 } else { assert false }
+}
+
+test "side questions are there after a restart: their answers, what's typed, and one unanswered to ask again" {
+    let (s, hosts) = side_asked()
+    let key = side_first(s).key
+    s.typed(it("s1"), "over the list")
+    s.typed_in(it("s1"), key, "and?")
+    let _ = s.follow_up(hosts, it("s1"), key, "u2")
+    s.typed_in(it("s1"), key, "half")
+    let text = s.kept()
+    let t = client.SideQuestions {}
+    assert t.restore(std.json.Cursor.new(std.bytes.of_str(text).view_of())).len() == 1
+    assert t.restore(std.json.Cursor.new(std.bytes.of_str(text).view_of())).len() == 0  // (a second window's)
+    let q = side_first(t)
+    assert q.question == "why?" && q.thread.len() == 1 && q.mark() is .None && q.expanded && q.draft == "and?\n\nhalf"
+    if t.of(it("s1")) is .Some(c) { assert c.draft == "over the list" } else { assert false }
+    // The next follow-up starts a chat of its own, told what was said.
+    let did = t.follow_up(hosts, it("s1"), q.key, "u3")
+    assert did.ask[0].body.contains(r#""op":"start""#) && did.ask[0].body.contains(r#""model":"opus""#)
+    let sent = t.replied(answer(did.ask[0].tag, "started", r#"{"session":{"id":"q2"}}"#))
+    assert sent.ask[0].body.contains("I asked: why?") && sent.ask[0].body.contains("You answered: because") && sent.ask[0].body.contains("Now: and?")
+    assert side_first(t).can_revert(1) is .None
+}
+
+test "tasks never read from a host that's away: it says so, and not while it's only being tried" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.TasksState {}
+    hosts[0].link = .Joining
+    let _ = s.show(hosts, .Some(it("b1")), "Juniper", 1000.0)
+    assert page_now(s).failed == ""
+    hosts[0].link = .Away
+    let _ = s.refresh(hosts, 1001.0)
+    assert page_now(s).failed == words.tasks.couldnt("load") && page_now(s).why != ""
+    hosts[0].link = .Joined
+    let did = s.listed(hosts, "h", 1002.0)
+    assert did.ask.len() == 1 && page_now(s).failed == ""
+}

@@ -1,0 +1,272 @@
+/// What Meta does to the notebooks: pages added, deleted, moved and edited at once, each saying what was there before, so that a
+/// turn's changes go back as one. client-core/src/record/meta.rs has the same rules and says the same.
+namespace record
+
+/// A page before a change; `text` .None: it wasn't there.
+@derive(Eq)
+pub struct Was { pub book: str, pub page: str, pub text: Option<str> }
+
+pub struct Change {
+    pub label: str
+    pub before: Vec<Was> = []
+    /// Its pages that moved (old, new).
+    pub moved: Vec<(str, str)> = []
+    /// The notebook it made, by id.
+    pub made: str = ""
+}
+
+/// What a call came to.
+pub enum Ran {
+    Changed(Change, str)
+    /// Pages to mark in the list.
+    Lit(Vec<str>, str)
+    Said(str)
+}
+
+/// A page's name as a tool gives it.
+pub fn page_name(raw: str) -> str { std.text.join([p.trim().clone() for p in raw.split(":") if p.trim() != ""], ":") }
+
+/// Home, then by name.
+pub fn ordered(pages: Vec<Page>) -> Vec<str> {
+    let out = [p.name.clone() for p in pages]
+    out.sort_by({ (a: str, b: str) -> Ordering => if (a == HOME) != (b == HOME) { if a == HOME { .Less } else { .Greater } } else { fold(a).cmp(fold(b)) } })
+    out
+}
+
+/// The page a name means: as it's written, any case, or its own name past those over it.
+fn Notebook.named(n: Notebook, raw: str) -> Result<str, str> {
+    let want = page_name(raw)
+    if n.has(raw.trim()) { return .Ok(raw.trim().clone()) }
+    if n.has(want) { return .Ok(want) }
+    let same = [p.name.clone() for p in n.pages if fold(p.name) == fold(want)]
+    if same.len() == 1 { return .Ok(same[0].clone()) }
+    let own = [p.name.clone() for p in n.pages if fold(short(p.name)) == fold(want)]
+    if own.len() == 1 { return .Ok(own[0].clone()) }
+    let all = ordered(n.pages)
+    all.truncate(40)
+    .Err("There's no page ${client.quoted(raw)} in this notebook. Its pages: ${std.text.join(all, ", ")}.")
+}
+
+fn Notebook.was(n: Notebook, page: str) -> Was { Was { book: n.id.clone(), page: page.clone(), text: if n.has(page) { .Some(n.text(page)) } else { .None } } }
+
+/// Where `old` is in a text: there once, as it's given or without the spaces at its ends; nothing: at the end.
+fn place(text: str, old: str) -> Result<(u64, str), str> {
+    if old == "" { return .Ok((text.len, "")) }
+    for want in [old.clone(), old.trim().clone()] {
+        if want == "" { continue }
+        let at = all_of(text, want)
+        if at.len() == 1 { return .Ok((at[0], want.clone())) }
+        if at.len() > 1 { return .Err("old_text is in the page ${at.len()} times: give more of what's around it, so it's there once.") }
+    }
+    .Err("old_text isn't in the page as it is now: copy it exactly from the page as it is now.")
+}
+
+fn all_of(text: str, want: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let from: u64 = 0
+    while want != "" && std.text.find_sub_in(text, from, text.len, want) is .Some(at) { out.push(at); from = at + want.len }
+    out
+}
+
+fn put_in(text: str, from: u64, to: u64, new: str) -> str {
+    let out = text[0..from].clone()
+    out.push(new)
+    out.push(text[to..text.len])
+    out
+}
+
+/// The notebook a call names, or the one it's told is open.
+fn Store.meta_book(s: Store, raw: str, open: str, which: str) -> Result<u64, str> {
+    let name = base_name(raw)
+    if name == "" {
+        let .Some(i) = s.book(open) else { return .Err("No notebook is open: say which (${which}).") }
+        return .Ok(i)
+    }
+    let .Some(i) = s.notebooks.find_index(|n| fold(n.full_name()) == fold(name)) else { return .Err("There's no notebook ${client.quoted(name)}: app_index notebooks lists them.") }
+    .Ok(i)
+}
+
+/// A call of Meta's. `open`: the notebook it was told is open, "" for none; `action`: what this change is called; `id`: a new
+/// notebook's; `now` in seconds. Nothing's changed when it's refused.
+pub fn Store.meta(mut s: Store, tool: str, args: str, open: str, action: str, id: str, now: f64) -> Result<Ran, str> {
+    let c = std.json.Cursor.new(args)
+    match tool {
+        "add_page" => {
+            let i = s.meta_book(client.text_at(c, "notebook"), open, "notebook")?
+            let name = page_name(client.text_at(c, "page"))
+            if name == "" { return .Err("A page's name is needed.") }
+            let called = s.notebooks[i].full_name()
+            if !blank(s.notebooks[i].text(name)) { return .Err("There's a page ${name} in ${called} already: propose_edit changes its text.") }
+            let was = s.notebooks[i].was(name)
+            s.notebooks[i].write(name, client.text_at(c, "text"))
+            s.notebooks[i].fresh = false
+            let label = "Added ${short(name)}${if s.notebooks[i].id == open { "" } else { " to ${called}" }}"
+            .Ok(.Changed(Change { label, before: [was] }, "Added ${name} to ${called} (action ${action})."))
+        }
+        "delete_page" => {
+            let i = s.meta_book(client.text_at(c, "notebook"), open, "notebook")?
+            let page = s.notebooks[i].named(client.text_at(c, "page"))?
+            if page == HOME { return .Err("Home can't be deleted.") }
+            let was = s.notebooks[i].was(page)
+            s.notebooks[i].remove(page)
+            .Ok(.Changed(Change { label: "Deleted ${short(page)}", before: [was] }, "Deleted ${page} (action ${action}); undo puts it back."))
+        }
+        "edit_page" => {
+            let i = s.meta_book(client.text_at(c, "notebook"), open, "notebook")?
+            let page = s.notebooks[i].named(client.text_at(c, "page"))?
+            let (old, new) = (client.text_at(c, "old_text"), client.text_at(c, "new_text"))
+            if old == new { return .Err("new_text is old_text: that changes nothing.") }
+            let was = s.notebooks[i].was(page)
+            let text = s.notebooks[i].text(page)
+            let (at, found) = place(text, old)?
+            let to = put_in(text, at, at + found.len, new)
+            s.notebooks[i].write(page, to)
+            s.follow(s.notebooks[i].id.clone(), page, text, to)
+            .Ok(.Changed(Change { label: "Edited ${short(page)}", before: [was] }, "Edited ${page} (change ${action}, undone as one with the rest of this turn's)."))
+        }
+        "move_pages" => s.meta_move(c, open, action)
+        "add_notebook" => {
+            let name = base_name(client.text_at(c, "name"))
+            if name == "" { return .Err(words.record_meta.notebook_needs_name()) }
+            if s.notebooks.any(|n| fold(n.full_name()) == fold(name)) { return .Err(words.record_meta.notebook_exists(name)) }
+            s.add(id, name, now)
+            s.notebooks[0].fresh = false
+            .Ok(.Changed(Change { label: "Made ${name}", made: id.clone() }, "Made the notebook ${name} (action ${action}); add_page notebook and move_pages to_notebook put pages in it."))
+        }
+        "highlight_pages" => {
+            let .Some(i) = s.book(open) else { return .Err("No notebook is open.") }
+            let pages: Vec<str> = []
+            for p in client.strings(c, "pages") { pages.push(s.notebooks[i].named(p)?) }
+            let n = pages.len()
+            .Ok(.Lit(move pages, "Highlighted ${n} page${if n == 1 { "" } else { "s" }} in the pages' list."))
+        }
+        "propose_edit" | "revise_edit" | "withdraw_edit" | "list_edits" => {
+            let .Some(i) = s.book(open) else { return .Err("No notebook is open.") }
+            let book = s.notebooks[i].id.clone()
+            match tool {
+                "propose_edit" => { let page = s.notebooks[i].named(client.text_at(c, "page"))?; .Ok(.Said(s.propose(book, page, client.text_at(c, "old_text"), client.text_at(c, "new_text"), id)?)) }
+                "revise_edit" => .Ok(.Said(s.revise(book, client.text_at(c, "id"), client.text_at(c, "new_text"), client.text_at(c, "old_text"))?))
+                "withdraw_edit" => .Ok(.Said(s.withdraw(book, client.text_at(c, "id"))?))
+                _ => { let page = if blank(client.text_at(c, "page")) { "" } else { s.notebooks[i].named(client.text_at(c, "page"))? }; .Ok(.Said(s.edits_said(book, page))) }
+            }
+        }
+        _ => .Err("There's no tool ${tool} in Record.")
+    }
+}
+
+/// Pages, each with those under it, under another or at the top, in the same notebook or another: their own names stay, and in one
+/// notebook the links to them follow.
+fn Store.meta_move(mut s: Store, c: std.json.Cursor, open: str, action: str) -> Result<Ran, str> {
+    let a = s.meta_book(client.text_at(c, "from_notebook"), open, "from_notebook, to_notebook")?
+    let b = s.meta_book(client.text_at(c, "to_notebook"), open, "from_notebook, to_notebook")?
+    let under = page_name(client.text_at(c, "under"))
+    let names: Vec<str> = []
+    for p in client.strings(c, "pages") { names.push(s.notebooks[a].named(p)?) }
+    if names.len() == 0 { return .Err("Which pages? pages is empty.") }
+    if names.contains(HOME) { return .Err("Home stays where it is.") }
+    let moved: Vec<(str, str)> = []
+    for old in names {
+        if a == b && (under == old || under.starts_with("${old}:")) { return .Err("${old} can't go under itself.") }
+        let new = if under == "" { short(old) } else { "${under}:${short(old)}" }
+        for p in s.notebooks[a].pages {
+            if p.name != old && !p.name.starts_with("${old}:") { continue }
+            let to = "${new}${p.name[old.len..p.name.len]}"
+            if (a != b || to != p.name) && !moved.any(|m| m.0 == p.name) { moved.push((p.name.clone(), to)) }
+        }
+    }
+    if moved.len() == 0 { return .Ok(.Said("They're there already.")) }
+    for m in moved { if s.notebooks[b].has(m.1) && !(a == b && moved.any(|x| x.0 == m.1)) { return .Err("There's a page ${m.1} in ${s.notebooks[b].full_name()} already.") } }
+    let before: Vec<Was> = []
+    if a == b {
+        let was = s.notebooks[a].pages.clone()
+        s.notebooks[a].pages = relinked(was, moved)
+        for p in was { if !s.notebooks[a].has(p.name) || s.notebooks[a].text(p.name) != p.text { before.push(Was { book: s.notebooks[a].id.clone(), page: p.name.clone(), text: .Some(p.text.clone()) }) } }
+        for p in s.notebooks[a].pages { if !was.any(|w| w.name == p.name) { before.push(Was { book: s.notebooks[a].id.clone(), page: p.name.clone(), text: .None }) } }
+        s.edits_moved(s.notebooks[a].id.clone(), moved)
+    } else {
+        for m in moved {
+            before.push(s.notebooks[a].was(m.0))
+            before.push(s.notebooks[b].was(m.1))
+            let text = s.notebooks[a].text(m.0)
+            s.notebooks[a].remove(m.0)
+            s.notebooks[b].write(m.1, text)
+        }
+        s.notebooks[b].fresh = false
+    }
+    let list = std.text.join([short(n) for n in names], ", ")
+    let label = if a == b { "Moved ${list} ${if under == "" { "to the top" } else { "under ${short(under)}" }}" } else { "Moved ${list} from ${s.notebooks[a].full_name()} into ${s.notebooks[b].full_name()}" }
+    let n = moved.len()
+    let said = "Moved ${n} page${if n == 1 { "" } else { "s" }} under ${if under == "" { "the top" } else { under }}${if s.notebooks[b].id == open { "" } else { " in ${s.notebooks[b].full_name()}" }} (action ${action})."
+    .Ok(.Changed(Change { label, before: move before, moved: move moved }, said))
+}
+
+/// A change taken back.
+pub fn Store.unchange(mut s: Store, x: Change) {
+    if x.made != "" { s.notebooks.retain(|n| n.id != x.made) }
+    for w in x.before {
+        let .Some(i) = s.book(w.book) else { continue }
+        if w.text is .Some(t) { s.notebooks[i].write(w.page, t) } else { s.notebooks[i].remove(w.page) }
+    }
+    if x.moved.len() > 0 && x.before.len() > 0 { s.edits_moved(x.before[0].book.clone(), [(m.1.clone(), m.0.clone()) for m in x.moved]) }
+}
+
+/// How a turn's changes left a notebook's pages, to mark them in the list.
+@derive(Copy, Eq, Show)
+pub enum Mark { Added, Edited, Moved, Gone }
+
+/// What a page the turn took away said, as the turn found it; .None: it's there, or was never written in.
+pub fn Notebook.took(n: Notebook, turn: Vec<Change>, page: str) -> Option<str> {
+    if !n.marks(turn).any(|m| m.0 == page && m.1 is .Gone) { return .None }
+    for x in turn { for w in x.before { if w.book == n.id && w.page == page { return w.text.clone() } } }
+    .None
+}
+
+pub fn Notebook.marks(n: Notebook, turn: Vec<Change>) -> Vec<(str, Mark)> {
+    let out: Vec<(str, Mark)> = []
+    let first: Vec<Was> = []
+    for x in turn { for w in x.before { if w.book == n.id && !first.any(|f| f.page == w.page) { first.push(w.clone()) } } }
+    for w in first {
+        let there = n.has(w.page)
+        let went = turn.any(|x| x.moved.any(|m| m.0 == w.page))
+        let came = turn.any(|x| x.moved.any(|m| m.1 == w.page))
+        if there {
+            if w.text is .Some(t) { if t != n.text(w.page) { out.push((w.page.clone(), .Edited)) } }
+            else { out.push((w.page.clone(), if came { .Moved } else { .Added })) }
+        } else if w.text is .Some(_) && !went { out.push((w.page.clone(), .Gone)) }
+    }
+    out
+}
+
+// ---- what it's told
+
+/// Of the notebook's pages, as much as a message carries; past it their files, to Read.
+const TOLD_MOST: u64 = 30000
+
+fn attr(text: str) -> str { text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;") }
+
+/// Where the person is: the notebook open with its pages, or the notebooks there are. `files`: where its pages are, by name.
+pub fn Store.told(s: Store, open: str, host: str, folder: str, files: Vec<(str, str)>) -> str {
+    let .Some(i) = s.book(open) else {
+        let out = "<no-notebook-open host=\"${attr(host)}\"/>"
+        if s.notebooks.len() == 0 { out.push(" (and there are no notebooks on it yet)") }
+        for k in 0..std.num.min<u64>(s.notebooks.len(), 30) {
+            let names = ordered(s.notebooks[k].pages)
+            names.truncate(40)
+            out.push("\n<notebook name=\"${attr(s.notebooks[k].full_name())}\">${std.text.join(names, ", ")}</notebook>")
+        }
+        return out
+    }
+    let n = s.notebooks[i]
+    let out = "<notebook host=\"${attr(host)}\" name=\"${attr(n.full_name())}\">"
+    let left = TOLD_MOST
+    for name in ordered(n.pages) {
+        let text = n.text(name).trim().clone()
+        let head = "\n<page name=\"${attr(name)}\" file=\"${attr(now_named(name, files))}\">"
+        out.push(head)
+        if text == "" { out.push("(empty)</page>") }
+        else if text.len <= left { left -= text.len; out.push("\n"); out.push(text); out.push("\n</page>") }
+        else { out.push("(not put here: Read its file)</page>") }
+    }
+    out.push("\nThe chat read's folder: ${if folder == "" { "none (no chat is read beside the notes)" } else { folder }}\n</notebook>")
+    out
+}

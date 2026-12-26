@@ -1,0 +1,61 @@
+namespace daemon.accounts
+
+/// What sqlite's own library does with a file, as the Rust host has it (Python's is the same library).
+fn sqlite(script: str, root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let r = daemon.run(daemon.Run { argv: ["/usr/bin/python3", "-I", "-c", "import sqlite3,sys\np=sys.argv[1]\n${script}", "${root}/profiles.sqlite"] })?
+    "${r.text()}${r.said()}"
+}
+
+const MAKE: str = "d=sqlite3.connect(p); d.execute('pragma journal_mode=wal')
+d.executescript('''CREATE TABLE profiles (id TEXT PRIMARY KEY, provider TEXT, name TEXT, credential TEXT, kind TEXT, UNIQUE(provider, name));
+CREATE TABLE defaults (provider TEXT PRIMARY KEY, profile TEXT);
+CREATE TABLE sessions (session TEXT PRIMARY KEY, profile TEXT);
+CREATE TABLE switches (key TEXT PRIMARY KEY, disabled INTEGER, auto INTEGER);
+CREATE TABLE resumes (key TEXT PRIMARY KEY);
+CREATE TABLE autooff (key TEXT PRIMARY KEY, until REAL);
+CREATE TABLE antigravity_usage (session TEXT, profile TEXT, used INTEGER, size INTEGER, cost REAL, currency TEXT, seen REAL, PRIMARY KEY (profile, session));''')
+d.execute(\"insert into profiles values ('a1','claude','Ada','sk-ant-oat01-made-up','token')\")
+d.execute(\"insert into switches values ('a1',1,1)\"); d.execute(\"insert into autooff values ('a1',1800000000.5)\"); d.commit()
+import os; os._exit(0)"
+
+test "accounts kept by the Rust host are read, its WAL included, and it reads what's written here" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.os.temp_dir("/tmp", "accounts")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        assert read(dir)?.stamp == 0 && !there(file_in(dir))
+        // (ended without closing: the rows are in the WAL alone)
+        assert sqlite(MAKE, dir)? == ""
+        assert there("${dir}/profiles.sqlite-wal")
+        let kept = read(dir)?
+        assert kept.store.accounts.len() == 1 && kept.store.credential("claude", "a1")? == "sk-ant-oat01-made-up"
+        assert kept.store.disabled("a1") && kept.store.auto_off()[0].1 == .Some(1800000000.5)
+        let k = kept.store
+        let writes = k.rename("a1", "Ada's")?
+        writes.append_move(k.add("b2", "codex", "Sam", "/made/up", "")?)
+        writes.append_move(k.select("codex", "b2")?)
+        writes.append_move(k.note_native(AgySession { profile: "", session: "s", used: .Some(5), cost: .Some(1.0), seen: 2.5 }))
+        let after = apply(dir, writes)?
+        assert after.store.accounts.len() == 2 && after.store.selected("codex") == "b2" && after.store.disabled("a1")
+        let said = sqlite("d=sqlite3.connect(p)
+print(d.execute('pragma integrity_check').fetchone()[0], d.execute('select id,provider,name,credential,kind from profiles order by id').fetchall(), d.execute('select * from antigravity_usage').fetchall())", dir)?
+        assert said == "ok [('a1', 'claude', \"Ada's\", 'sk-ant-oat01-made-up', 'token'), ('b2', 'codex', 'Sam', '/made/up', 'profile')] [('s', 'antigravity', 5, None, 1.0, None, 2.5)]\n"
+    }
+}
+
+test "a file made here is this user's alone, and sqlite opens it" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir = std.os.temp_dir("/tmp", "accounts")?
+        defer { let _ = (try std.os.remove_all(dir)).ok() }
+        let root = "${dir}/config/baude/accounts"
+        let k = Store {}
+        let _ = apply(root, k.add("a1", "claude", "Ada", "sk-ant-oat01-made-up", "")?)?
+        assert std.sys.Fs.stat(root)?.mode & 0o777 == 0o700 && std.sys.Fs.stat(file_in(root))?.mode & 0o777 == 0o600
+        assert sqlite("d=sqlite3.connect(p); d.execute(\"update profiles set name='Mina'\"); d.commit()", root)? == ""
+        assert read(root)?.store.accounts[0].name == "Mina"
+        // (all or none: the second of these has the first's id)
+        let two = k.add("c3", "codex", "Sam", "/x", "")?
+        two.push(Write { sql: "INSERT INTO profiles VALUES (?,?,?,?,?)", args: [text("a1"), text("codex"), text("Z"), text("/x"), text("profile")] })
+        let refused = try { let _ = apply(root, two)?; false } catch { _ => true }
+        assert refused && read(root)?.store.accounts.len() == 1
+    }
+}

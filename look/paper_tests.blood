@@ -1,0 +1,48 @@
+/// The cards a skin puts things on.
+namespace look
+
+test "papers: which card, by an id" {
+    let (s, _) = look.Skin.of(look.Colors.light(), "@define-color terminal_bg_color #203a4e;", "{\"cards\": {}, \"surfaces\": {\"inbox\": \"foil\"}}")
+    let p = s.papers
+    assert p.on && p.foiled && p.foil is .Some(_) && p.sheets.len() == 4
+    assert p.card("a", 3, false) == .Some(look.Card.Letter) && p.card("a", 1, false) == .Some(look.Card.Postcard)
+    let leaf = p.card("a chat", 0, false)
+    assert leaf is .Some(_) && leaf == p.card("a chat", 0, false) && p.own("a bot") == p.own("a bot") && p.own("a bot") is .Some(_)
+    assert p.asked("a bot") is .Some(_)
+    assert s.term is .Some(_)
+    assert p.sort() != 0 && p.sort() == p.sort()
+    let (none, _) = look.Skin.of(look.Colors.light(), "", "{\"scrollbars\": \"classic\"}")
+    assert !none.papers.on && none.papers.card("a", 0, false) is .None && none.papers.asked("a") is .None
+}
+
+test "a link's blue is the accent's, lighter: not another hue" {
+    let c = look.Colors.dark()
+    c.accent_bg_color = ui.Color.srgb(0x35, 0x84, 0xe4, 1.0)
+    c.view_bg_color = ui.Color.srgb(0x1d, 0x1d, 0x20, 1.0)
+    c.sidebar_bg_color = c.view_bg_color
+    let to = c.link(true)
+    assert [ui.linear_to_srgb_u8(to.r), ui.linear_to_srgb_u8(to.g), ui.linear_to_srgb_u8(to.b)] == [0x78, 0xad, 0xed]
+}
+
+test "papers: drops of glass" {
+    let (s, _) = look.Skin.of(look.Colors.light(), "", "{\"cards\": {\"bot\": \"blob\", \"group\": \"blob\", \"big\": \"blob\", \"leaf\": [\"blob\"]}, \"surfaces\": {\"inbox\": \"blob\"}, \"blob\": {\"tints\": [\"#3344aaff\"]}}")
+    let p = s.papers
+    assert p.blobbed
+    let (paper, _) = look.Skin.of(look.Colors.light(), "", "{\"cards\": {}}")
+    assert paper.papers.sort() != p.sort()
+    assert p.card("a", 0, true) == .Some(look.Card.Blob)
+    assert p.card("a", 0, false) == .Some(look.Card.Blob)
+    assert p.card("a", 5, false) == .Some(look.Card.Blob)
+    assert p.own("a") is .None && p.asked("a") == .Some(look.Card.Blob) && p.tint("a") is .Some(_)
+}
+
+test "papers: what's on a card is read there" {
+    let (s, _) = look.Skin.of(look.Colors.dark(), "", "{\"cards\": {}}")
+    let l = look.Look { skin: move s, ..look.Look.of(true) }
+    for c in look.PAPERS {
+        if c == .Blob { continue }
+        let on = l.card_look(c)
+        assert look.contrast(on.c.accent_color, on.c.frame) >= 4.5 && look.contrast(on.c.window_fg_color, on.c.frame) >= 4.5
+        assert on.field is .Some(_)
+    }
+}

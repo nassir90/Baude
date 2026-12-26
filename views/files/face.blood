@@ -1,0 +1,94 @@
+/// Another host's film, looked at for its first picture and its length before anybody plays it: of a large one only its start and its index are
+/// read, by the same pieces as it's played by. The shell keeps what it made on the disk, so it's read once (desktop/native/film.m, android's Films.java).
+/// Untyped: the shell's own requests and answers.
+namespace views.files
+
+/// One that's being looked at, or waits its turn.
+struct Face { id: str, host: str, path: str, chat: str, begun: bool = false, size: i64 = 0, lost: bool = false }
+
+/// What one looked at before is known by: how large it is, and how long.
+@derive(Copy)
+pub struct Seen { size: i64, pub length: f64 }
+
+/// So many at a time: a folder of films doesn't hold up what else is asked for.
+const FACES_AT_ONCE: u64 = 3
+/// The longer side of the picture, at most.
+const FACE_WIDE: u64 = 800
+
+fn film_name(host: str, path: str) -> str { "${host}:${path}" }
+
+/// Whether a film there is shown by its picture though it's another host's: where the app plays them (the Mac's and Android's: a page has neither).
+pub fn faced(s: views.Model, host: str) -> bool { views.chat.fetches(s) && s.kit.pictures.plays && host != "" && host != client.HERE }
+
+/// How long a film is, once it's been looked at; 0 till then.
+pub fn film_length(s: views.Model, host: str, path: str) -> f64 { if s.areas.files.lengths.get_view(film_name(host, path)) is .Some(x) { x.length } else { 0.0 } }
+
+/// Asks for its picture: it comes to the chat's cards and to Files both, whichever wanted it.
+pub fn look_at(mut s: views.Model, host: str, path: str, chat: str) {
+    if s.areas.files.faces.any(|f| f.host == host && f.path == path) { return }
+    s.areas.files.faces.push(Face { id: "face ${s.app.token()}", host: host.clone(), path: path.clone(), chat: chat.clone() })
+    faces_go(mut s)
+}
+
+/// The next ones are begun. How large it is comes first: the picture that's kept is of a film of that size.
+fn faces_go(mut s: views.Model) {
+    for n in 0..std.num.min<u64>(s.areas.files.faces.len(), FACES_AT_ONCE) {
+        if s.areas.files.faces[n].begun { continue }
+        s.areas.files.faces[n].begun = true
+        let f = s.areas.files.faces[n].clone()
+        face_piece(mut s, f, 0, 1)
+    }
+}
+
+priv fn face_piece(mut s: views.Model, f: Face, at: i64, most: i64) {
+    let ask = wire.ReadFile { path: .Some(f.path.clone()), limit: .Some(most), offset: .Some(at) }
+    if f.chat != "" { ask.session = .Some(f.chat.clone()) }
+    let _ = s.app.ask(f.host, .Files, views.At {}.tag("reel ${at} ${f.id}"), ask.write())
+}
+
+priv fn face_at(s: views.Model, id: str) -> Option<u64> { s.areas.files.faces.find_index(|f| f.id == id) }
+
+/// The shell wants more of it; false where it's none of these.
+fn face_wants(mut s: views.Model, id: str, at: i64, most: i64) -> bool {
+    let .Some(n) = face_at(s, id) else { return false }
+    let f = s.areas.files.faces[n].clone()
+    face_piece(mut s, f, at, most)
+    true
+}
+
+/// Some of it came, or didn't: the first says how large it is.
+fn face_piece_said(mut s: views.Model, id: str, at: i64, r: client.Reply) -> bool {
+    let .Some(n) = face_at(s, id) else { return false }
+    let got = wire.File.read(std.json.Cursor.new(r.body))
+    let bad = r.error != "" || got.error != "" || got.data == ""
+    if r.op == "lost" { s.areas.files.faces[n].lost = true }
+    let f = s.areas.files.faces[n].clone()
+    if f.size > 0 {
+        s.app.call(.Files, views.At {}.tag("fed ${id}"), .Play, "{\"id\":${client.quoted(id)},\"film\":0,\"piece\":${at},${if bad { "\"failed\":true" } else { "\"data\":\"${got.data}\"" }}}")
+        return true
+    }
+    if bad || got.size <= 0 { face_done(mut s, n, "", 0.0); return true }
+    s.areas.files.faces[n].size = got.size
+    let kept = "${film_name(f.host, f.path)} ${got.size}"
+    s.app.call(.Files, views.At {}.tag("face ${id}"), .Play, "{\"id\":${client.quoted(id)},\"film\":0,\"face\":${FACE_WIDE},\"far\":${client.quoted(name_of(f.path))},\"size\":${got.size},\"kept\":${client.quoted(kept)}}")
+    true
+}
+
+/// The shell made its picture, or can't.
+fn face_said(mut s: views.Model, id: str, r: client.Reply) {
+    let .Some(n) = face_at(s, id) else { return }
+    let c = std.json.Cursor.new(r.body)
+    let data = if r.error == "" { client.text_at(c, "data") } else { "" }
+    face_done(mut s, n, data, client.num_at(c, "length"))
+}
+
+priv fn face_done(mut s: views.Model, n: u64, data: str, length: f64) {
+    let .Some(f) = s.areas.files.faces.try_remove(n) else { return }
+    if data != "" { s.areas.files.lengths.insert(film_name(f.host, f.path), Seen { size: f.size, length }) }
+    // (its host went meanwhile: whoever wants it asks again once that's back)
+    let lost = data == "" && (f.lost || !s.app.there(f.host))
+    views.chat.face_came(mut s, f.host, f.path, data, lost)
+    faces_came(mut s, f.host, f.path, data, lost)
+    faces_go(mut s)
+    s.touch(.Files)
+}

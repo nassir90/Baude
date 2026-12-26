@@ -1,0 +1,186 @@
+/// Settings on a phone's width: it fills the window, one page at a time, its pages in a bar along the foot. A finger's stroke sideways takes
+/// the page along and on to the next, or back; a press in the bar slides there.
+namespace views.settings
+
+const FOOT: f32 = 52.0
+const HEAD: f32 = 46.0
+/// How wide a page's place in the bar is at least.
+const EACH: f32 = 72.0
+/// How long it takes to settle, in milliseconds, and how fast a stroke is a flick (points a millisecond).
+const SETTLES: u64 = 220
+const FLICKS: f32 = 0.3
+
+pub struct Slide {
+    /// How far the page has been moved, and the one that shows beside it for that.
+    off: f32 = 0.0
+    beside: str = ""
+    /// A finger has it: how far that's gone, how fast, and since when.
+    held: bool = false
+    gone: f32 = 0.0
+    speed: f32 = 0.0
+    at: u64 = 0
+    /// On its way to its place: from where, since when.
+    from: f32 = 0.0
+    since: u64 = 0
+    /// How far the bar's been slid along, and the page a finger did that on: one more than its place.
+    bar: f32 = 0.0
+    bar_on: u64 = 0
+}
+
+fn each_of(w: f32) -> f32 { std.num.max<f32>(w / PAGES.len().to_f32(), EACH) }
+fn place_of(page: str) -> u64 { PAGES.find_index(|p| p == page) ?? 0 }
+
+/// How far along the bar stands with the page at `on` (its place, and parts of one on its way): no further than it takes to show it.
+fn bar_at(g: Slide, w: f32, on: f32, shown: u64) -> f32 {
+    let each = each_of(w)
+    let most = std.num.max<f32>(each * PAGES.len().to_f32() - w, 0.0)
+    let slid = std.num.clamp<f32>(g.bar, 0.0, most)
+    if g.bar_on == shown + 1 { return slid }
+    if on * each < slid { slid = on * each }
+    if (on + 1.0) * each > slid + w { slid = (on + 1.0) * each - w }
+    std.num.clamp<f32>(slid, 0.0, most)
+}
+
+/// Where among the pages it is, on its way too.
+fn along(g: Slide, page: str, w: f32) -> f32 { std.num.clamp<f32>(place_of(page).to_f32() - (if g.beside == "" { 0.0 } else { g.off / std.num.max<f32>(w, 1.0) }), 0.0, (PAGES.len() - 1).to_f32()) }
+
+/// A finger sideways, `by` points more; or it has gone.
+fn slide(mut s: views.Model, at: views.At, by: f32, over: bool, ms: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let w = s.windows[s.window(at)].room.w
+    if w <= 0.0 { return }
+    let i = place_of(now_on(s))
+    let g = std.mem.replace(mut s.areas.settings.slide, Slide {})
+    if !g.held { if over { s.areas.settings.slide = move g; return }; g.held = true; g.gone = g.off; g.speed = 0.0; g.at = ms; g.since = 0 }
+    if !over {
+        let took = std.num.max<u64>(ms - std.num.min<u64>(g.at, ms), 1).to_f32()
+        g.speed = g.speed * 0.5 + by / took * 0.5
+        g.at = ms
+        g.gone += by
+        // (the first and the last stop it)
+        let last = if g.gone < 0.0 { i + 1 >= PAGES.len() } else { i == 0 }
+        g.beside = if last || g.gone == 0.0 { "" } else { PAGES[if g.gone < 0.0 { i + 1 } else { i - 1 }].clone() }
+        g.off = if last { g.gone / 4.0 } else { std.num.clamp<f32>(g.gone, 0.0 - w, w) }
+        s.areas.settings.slide = move g
+        s.touch(.Settings)
+        return
+    }
+    g.held = false
+    // (held still before it lifted: it was put down there)
+    let speed: f32 = if ms > g.at + 80 { 0.0 } else { g.speed }
+    let flicked = std.f32.abs(speed) > FLICKS
+    let on = g.beside != "" && (if flicked { speed * g.off > 0.0 } else { std.f32.abs(g.off) > w / 2.0 })
+    let to = g.beside.clone()
+    if on {
+        g.bar = bar_at(g, w, along(g, PAGES[i], w), i)
+        g.bar_on = 0
+        g.off = if g.off < 0.0 { g.off + w } else { g.off - w }
+        g.beside = PAGES[i].clone()
+    }
+    s.areas.settings.slide = move g
+    if on { left(mut s); s.areas.settings.page = to; begin(mut s, at, mut cmds) }
+    settle(mut s, at)
+}
+
+/// Pressed in the bar: that page comes in from its side.
+fn slide_to(mut s: views.Model, at: views.At, page: str) {
+    let w = s.windows[s.window(at)].room.w
+    let (was, now) = (now_on(s), place_of(page))
+    let i = place_of(was)
+    if i == now || w <= 0.0 { return }
+    let g = std.mem.replace(mut s.areas.settings.slide, Slide {})
+    let bar = bar_at(g, w, along(g, was, w), i)
+    s.areas.settings.slide = Slide { off: if now > i { w } else { 0.0 - w }, beside: was, bar }
+    settle(mut s, at)
+}
+
+fn settle(mut s: views.Model, at: views.At) {
+    if s.look.still { s.areas.settings.slide.off = 0.0 }
+    s.areas.settings.slide.from = s.areas.settings.slide.off
+    s.areas.settings.slide.since = std.num.max<u64>(s.app.now, 1)
+    settling(mut s, at)
+}
+
+fn settling(mut s: views.Model, at: views.At) {
+    let (from, since) = (s.areas.settings.slide.from, s.areas.settings.slide.since)
+    if since == 0 || s.areas.settings.slide.held { return }
+    let gone = if s.app.now > since { s.app.now - since } else { 0 }
+    let part = std.num.min<f32>(gone.to_f32() / SETTLES.to_f32(), 1.0)
+    s.touch(.Settings)
+    if part >= 1.0 || from == 0.0 {
+        let w = s.windows[s.window(at)].room.w
+        let i = place_of(now_on(s))
+        s.areas.settings.slide.off = 0.0
+        s.areas.settings.slide.beside = ""
+        s.areas.settings.slide.since = 0
+        s.areas.settings.slide.bar = bar_at(s.areas.settings.slide, w, i.to_f32(), i)
+        return
+    }
+    let left = 1.0 - part
+    s.areas.settings.slide.off = from * left * left * left
+    s.later(at, 16, .Settings(.Settle), "settings settle")
+}
+
+/// All of it, in a window `room` large.
+fn filled(s: views.Model, at: views.At, room: ui.Size, page: str, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let h = room.h - HEAD - FOOT
+    v.col("card", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        v.stack("top", ui.Box { w: .Fixed(room.w), h: .Fixed(HEAD) }) { mut v =>
+            v.row("title", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "name", words.window.settings_title(), look.BODY, kit.ink(l), look.SANS_SEMIBOLD) }
+            v.row("ends", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, tip: words.browser.back() }, msg(at, .Close))
+            }
+        }
+        pages(s, at, page, room.w, h, mut v)
+        foot(s, at, page, room.w, mut v)
+    }
+    v.describe(0, words.window.settings_title())
+}
+
+fn pages(s: views.Model, at: views.At, page: str, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let g = s.areas.settings.slide
+    let shown: Vec<str> = [page.clone()]
+    // (the one at the left first; how far their row is from the left edge)
+    let from = g.off
+    if g.beside != "" && g.off != 0.0 { if g.off > 0.0 { shown = [g.beside.clone(), page.clone()]; from = g.off - w } else { shown.push(g.beside.clone()) } }
+    let wide = w * shown.len().to_f32()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("pages", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+        v.row("strip", ui.Box { w: .Fixed(wide + from), h: .Fixed(h), justify: if from < 0.0 { .End } else { .Start }, pad: ui.Insets { left: std.num.max<f32>(from, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            for p in shown { v.col("one ${p}", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => body(s, at, mut v, p, w, h, 14.0) } }
+        }
+    }
+}
+
+fn foot(s: views.Model, at: views.At, page: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let g = s.areas.settings.slide
+    let each = each_of(w)
+    let i = place_of(page)
+    let on = along(g, page, w)
+    let slid = bar_at(g, w, on, i)
+    let most = std.num.max<f32>(each * PAGES.len().to_f32() - w, 0.0)
+    let ground = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color), clip_children: true })
+    v.stack("foot", ui.Box { w: .Fixed(w), h: .Fixed(FOOT), style: ground }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(on * each - slid + 2.0, 3.0, each - 4.0, FOOT - 6.0), fill: kit.solid(l, l.c.window_fg_color, 0.1), radius: l.control() })
+        // (one after another and not each over the last: what's laid over a place would take its press)
+        let first = std.num.min<u64>((slid / each).to_u64(), PAGES.len() - 1)
+        let cut = first.to_f32() * each - slid
+        v.row("places", ui.Box { w: .Fixed((PAGES.len() - first).to_f32() * each + cut), h: .Fixed(FOOT), justify: .End }) { mut v =>
+            for k in first..PAGES.len() {
+                let name = page_title(PAGES[k])
+                v.col_ix(k, ui.Box { w: .Fixed(each), h: .Fixed(FOOT), align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+                    kit.icon(l, mut v, "icon", page_icon(PAGES[k]), 16.0, kit.ink(l))
+                    let short = kit.cut(l, mut v, name, 10.0, each - 4.0)
+                    kit.text(l, mut v, "name", short, 10.0, kit.ink(l))
+                }
+                v.on_click(msg(at, .Turn(PAGES[k].clone())))
+                v.describe(if k == i { ui.SELECTED } else { 0u8 }, name)
+            }
+        }
+        if most > 0.0 { v.on_input { move e: ui.InputEvent => if e.kind is .Wheel { dx, dy, .. } { .Send(msg(at, .Bar(if std.f32.abs(dx) >= std.f32.abs(dy) { dx } else { dy }, slid, most))) } else { .Pass } } }
+    }
+}
+
+/// Whether a stroke that begins at that height of a window so tall is its pages', not the bar's.
+pub fn strokes(room: ui.Size, edges: ui.Insets, y: f32) -> bool { y < room.h - edges.bottom - FOOT }

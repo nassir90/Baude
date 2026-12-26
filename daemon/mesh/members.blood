@@ -1,0 +1,661 @@
+/// Who's in the mesh as this host knows it, and the way to each: members' records passed on from link to link, their pinned
+/// keys and operators, the links there are, and those remembered. A value that's told what happened (a line on a wire, a
+/// time gone by) and says what's to be done (`todo`), so a whole mesh can be tried in memory: mesh.blood does it on the
+/// host's streams.
+namespace daemon.mesh
+
+/// A member linked to straight before: remembered, and tried, till it's been out of reach this long (seconds).
+const KEEP_FOUND_S: f64 = 604800.0
+/// A member that's gone this lately is waited for: its link is most often made again in seconds.
+const JUST_LOST_S: f64 = 45.0
+/// A link heard from within this is one to go by, rather than one gone quiet (two pings missed).
+const LIVELY_S: f64 = 11.0
+const MESH_PING_S: f64 = 5.0
+/// A record of a member out of reach is kept this long.
+const LOST_S: f64 = 3600.0
+
+/// What's to be done outside, in order. `wire`: a connection by the mesh's own number for it.
+pub enum MeshDo {
+    Ssh { wire: u64, dest: str, strict: bool }
+    Socket { wire: u64, path: str }
+    Address { wire: u64, at: str }
+    /// A line, with its end.
+    Write { wire: u64, text: str }
+    /// It's done with: closed once what's written has gone, or at once.
+    Close { wire: u64 }
+    End { wire: u64 }
+    Pause { wire: u64 }
+    Resume { wire: u64 }
+    /// A connection served here for another member, its lines, its end.
+    Serve { here: u64, origin: MeshOrigin }
+    Given { here: u64, line: str }
+    HangUp { here: u64 }
+    /// What a part's own tunnel (`Mesh.reach` for one) says.
+    Opened { here: u64 }
+    Line { here: u64, line: str }
+    Closed { here: u64, why: str }
+    /// A file of the host's folder kept.
+    Keep { file: str, text: str }
+    /// One only its user may read.
+    KeepSecret { file: str, text: str }
+    /// Somebody's machine has come with an invitation, or by ssh (a shell here already): given the level, if they've none by name.
+    Admit { operator: str, level: str, member: str, by: str }
+    /// A machine's unlinked: what its id was given goes too, or whoever came by the id next would have it.
+    Unlinked { member: str, by: str }
+    /// An invitation this host was given has been used, or `why` it couldn't be.
+    Joined { token: u64, why: str }
+    Log { text: str }
+}
+
+/// A member's key as first seen, and when it was last reached.
+struct MeshPin { member: str, key: str, seen: f64 }
+
+/// A member linked to straight before: its names to dial it by, when it was last near.
+struct MeshFound { id: str, name: str = "", seen: f64 = 0.0, names: Vec<str> = [], addresses: Vec<str> = [] }
+
+struct MeshLost { member: str, at: f64 }
+struct MeshNonce { nonce: str, at: f64 }
+/// An operator's profile and a member's certificate, each the newest that's checked, as it was signed.
+struct MeshProfile { said: CardSaid, text: str, sig: str }
+struct MeshCert { member: str, key: str, operator: str, at: f64, text: str, sig: str, taken: str }
+struct MeshWaits { member: str, waits: Backoff }
+
+/// The way to a member: how many links, and the first of them.
+pub struct MeshRoute { pub member: str, pub hops: u64, pub link: u64 }
+
+/// What this host says of itself past its hello, each list's items as JSON.
+pub struct MeshOwn {
+    pub providers: Vec<str> = []
+    pub deciders: Vec<str> = []
+    pub heads: Vec<str> = []
+    pub commit: Option<str> = .None
+    pub made: Option<i64> = .None
+}
+
+pub struct Mesh {
+    pub id: str
+    pub name: str = ""
+    pub group: str = ""
+    pub host: str = ""
+    pub bonjour: Option<str> = .None
+    pub key: MeshKey
+    /// The host's folder, to say.
+    pub dir: str = ""
+    /// On a folder of its own (a sandbox's): in no mesh. Its saved links aren't dialed, it links to nothing and no member
+    /// joins it, so a test host never joins the real mesh.
+    pub isolated: bool = false
+    /// It says that it goes by who a tunnel's opened for (a test's may not, as a host of before operators doesn't).
+    pub acts: bool = true
+    /// Members a level's given to by their ids: kept however long they're gone.
+    pub ruled: Vec<str> = []
+    /// Whose doing what's asked of it now is, for the log.
+    pub by: str = ""
+    /// It was given an address to listen on (a test's), so a loopback one will do.
+    pub given: bool = false
+    pub stopped: bool = false
+    /// Where this host takes links straight from other members, as its record says.
+    pub addresses: Vec<str> = []
+    pub own: MeshOwn = MeshOwn {}
+
+    /// The wall clock and the monotonic one (seconds), as of what's being told.
+    pub wall: f64 = 0.0
+    pub now: f64 = 0.0
+    pub started: f64 = 0.0
+
+    /// By member.
+    pins: Vec<MeshPin> = []
+    profiles: Vec<MeshProfile> = []
+    certs: Vec<MeshCert> = []
+    /// Members deactivated and unlinked here, in order.
+    pub inactive: Vec<str> = []
+    pub unlinked: Vec<str> = []
+    /// Members that refused a link straight from here, this run: not tried again till they're activated here.
+    refused: Vec<str> = []
+    nonces: Vec<MeshNonce> = []
+    /// By member, this host's own with them.
+    records: Vec<MeshRecord> = []
+    lost: Vec<MeshLost> = []
+    seq: u64 = 0
+    pub links: Vec<MeshLink> = []
+    pub outs: Vec<MeshOut> = []
+    found: Vec<MeshFound> = []
+    /// Each member's waits for a link straight to it, kept from one try to the next.
+    waits: Vec<MeshWaits> = []
+    /// Tunnels' ends here, and those being opened.
+    pub heres: Vec<MeshHere> = []
+    reaches: Vec<MeshReach> = []
+    /// A member's card came, changed or went since it was last looked at.
+    pub cards_new: bool = false
+    /// Connections at this host's own address not yet known by their keys.
+    meetings: Vec<MeshMeeting> = []
+    pub invites: Vec<Invite> = []
+
+    pub todo: Vec<MeshDo> = []
+    /// What the apps are told of the mesh isn't what it was.
+    pub news: bool = false
+    /// Links or records changed: a way to a member may be there now.
+    moved: bool = false
+    /// When members to link to straight are looked for, and everything once a minute.
+    look: f64 = 0.0
+    minute: f64 = 0.0
+    /// The number last given.
+    count: u64 = 0
+}
+
+fn Mesh.token(mut m: Mesh) -> u64 { m.count += 1; m.count }
+
+fn Mesh.to_do(mut m: Mesh, move what: MeshDo) { m.todo.push(move what) }
+fn Mesh.log(mut m: Mesh, text: str) { m.todo.push(.Log { text: text.clone() }) }
+
+/// The mesh isn't as it was: apps are told, and what waits for a way to a member looks again.
+fn Mesh.changed(mut m: Mesh) {
+    m.news = true
+    m.moved = true
+    if m.look > m.now + LOOK_S { m.look = m.now + LOOK_S }
+}
+/// How soon after a change members to link to straight are looked for.
+const LOOK_S: f64 = 0.5
+
+fn put_in_order(mut all: Vec<str>, one: str) {
+    if all.contains(one) { return }
+    all.push(one.clone())
+    all.sort()
+}
+
+// ---- this host
+
+/// This host as it says itself to another.
+pub fn Mesh.hello(m: Mesh) -> wire.HostHello {
+    wire.HostHello {
+        id: m.id.clone(), name: .Some(m.name.clone()), group: .Some(m.group.clone()), host: .Some(m.host.clone())
+        version: .Some(MESH_VERSION), bonjour: m.bonjour.clone(), key: .Some(m.key.public.clone())
+        addresses: m.addresses.clone(), parts: .Some(true), acts: if m.acts { .Some(true) } else { .None }, operator: m.card_of(m.id)
+    }
+}
+
+/// This host's record made anew and passed on: what it says of itself, and whom it's linked to.
+pub fn Mesh.publish(mut m: Mesh) {
+    let at = (m.wall * 1000000000.0).to_u64()
+    m.seq = std.num.max(m.seq + 1, at)
+    let neighbours: Vec<str> = [p.member.clone() for p in m.peers_but([])]
+    neighbours.sort()
+    let hello = m.hello()
+    let record = MeshRecord {
+        id: m.id.clone(), seq: m.seq, links: move neighbours
+        info: MeshInfo { hello: move hello, providers: m.own.providers.clone(), deciders: m.own.deciders.clone(), heads: m.own.heads.clone(), commit: m.own.commit.clone(), made: m.own.made }
+    }
+    let line = frame_records([record.write()])
+    m.put_record(move record)
+    for i in 0..m.links.len() { m.links[i].out.push_first(line.clone()) }
+    m.expire()
+    m.news = true
+}
+
+/// It listens for links straight from other members here now: said to all of them.
+pub fn Mesh.listening(mut m: Mesh, addresses: Vec<str>) {
+    if m.addresses == addresses { return }
+    m.addresses = addresses.clone()
+    m.publish()
+}
+
+// ---- keys and operators
+
+/// The key a member's known by here, "" for none.
+pub fn Mesh.pinned(m: Mesh, member: str) -> str {
+    if m.pins.find_index({ p => p.member == member }) is .Some(i) { m.pins[i].key.clone() } else { "" }
+}
+
+/// The members there's a record of, reached or not.
+pub fn Mesh.recorded(m: Mesh) -> Vec<str> { [r.id.clone() for r in m.records] }
+
+/// The ids of the members this host knows.
+pub fn Mesh.known(m: Mesh) -> Vec<str> { [p.member.clone() for p in m.pins] }
+
+/// A peer's key kept, if it's new. False: it's another than the one kept.
+fn Mesh.pin(mut m: Mesh, peer: wire.HostHello) -> bool {
+    let key = (peer.key ?? "").clone()
+    if key == "" { return true }
+    let had = m.pinned(peer.id)
+    if had != "" { return had == key }
+    m.pins.push(MeshPin { member: peer.id.clone(), key: move key, seen: m.wall })
+    m.pins.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
+    m.keep_pins()
+    m.keep_seen()
+    true
+}
+
+fn Mesh.keep_pins(mut m: Mesh) {
+    let o = "{"
+    for i in 0..m.pins.len() { if i > 0 { o.push(",") }; o.push("${wire.quoted(m.pins[i].member)}:${wire.quoted(m.pins[i].key)}") }
+    o.push("}")
+    m.to_do(.Keep { file: "mesh-pins.json", text: move o })
+}
+
+fn Mesh.keep_seen(mut m: Mesh) {
+    let o = "{"
+    for i in 0..m.pins.len() { if i > 0 { o.push(",") }; o.push("${wire.quoted(m.pins[i].member)}:${daemon.num(m.pins[i].seen)}") }
+    o.push("}")
+    m.to_do(.Keep { file: "mesh-seen.json", text: move o })
+}
+
+/// The key a member's card must name: this host's own, or the one pinned.
+fn Mesh.member_key(m: Mesh, member: str) -> str { if member == m.id { m.key.public.clone() } else { m.pinned(member) } }
+
+/// A member's card as it was last taken, if its key's still the one it names.
+pub fn Mesh.card_of(m: Mesh, member: str) -> Option<wire.OperatorCard> {
+    let c = m.certs.find_index({ c => c.member == member })?
+    if m.certs[c].key != m.member_key(member) { return .None }
+    let p = m.profiles.find_index({ p => p.said.operator == m.certs[c].operator })?
+    .Some(wire.OperatorCard { profile: m.profiles[p].text.clone(), profile_sig: m.profiles[p].sig.clone(), cert: m.certs[c].text.clone(), cert_sig: m.certs[c].sig.clone(), taken: .Some(m.certs[c].taken.clone()) })
+}
+
+/// Who a member acts for, "" for nobody known.
+pub fn Mesh.operator_of(m: Mesh, member: str) -> str {
+    let .Some(c) = m.certs.find_index({ c => c.member == member }) else { return "" }
+    if m.certs[c].key != m.member_key(member) { return "" }
+    m.certs[c].operator.clone()
+}
+
+/// Whether a member's shown a card, with this key or one before it.
+pub fn Mesh.had_card(m: Mesh, member: str) -> bool { m.certs.any({ c => c.member == member }) }
+
+/// An operator as their newest profile has them.
+pub fn Mesh.profile_of(m: Mesh, operator: str) -> Option<CardSaid> {
+    if m.profiles.find_index({ p => p.said.operator == operator }) is .Some(i) { .Some(m.profiles[i].said.clone()) } else { .None }
+}
+
+/// Members let go of, with all that's known by their keys: their pins, and whom their machines are. Whoever comes by one of
+/// the ids next isn't who it was.
+fn Mesh.unpin(mut m: Mesh, members: Vec<str>) {
+    m.pins.retain({ p => !members.contains(p.member) })
+    m.keep_pins()
+    m.keep_seen()
+    m.keep_known()
+}
+
+/// The cards of members whose keys aren't known dropped.
+fn Mesh.keep_known(mut m: Mesh) {
+    let had = m.certs.len()
+    let known = m.known()
+    let me = m.id.clone()
+    m.certs.retain({ c => c.member == me || known.contains(c.member) })
+    if m.certs.len() != had { m.keep_operators(); m.news = true; m.cards_new = true }
+}
+
+/// The members that act for an operator, that this host knows of.
+pub fn Mesh.machines_of(m: Mesh, operator: str) -> Vec<str> { [c.member.clone() for c in m.certs if c.operator == operator && c.key == m.member_key(c.member)] }
+
+/// A member's card come with its hello, its record or a tunnel it opened (or this host's own, taken): kept if it checks, the
+/// newer of its profile and of its certificate each. One that comes without changes nothing. Was it news?
+pub fn Mesh.take_card(mut m: Mesh, member: str, card: Option<wire.OperatorCard>) -> bool {
+    let .Some(card) = card else { return false }
+    let key = m.member_key(member)
+    if m.card_of(member) is .Some(had) { if had.write() == card.write() { return false } }
+    let .Some(said) = card_checked(card, member, key) else { return false }
+    let news = false
+    let p = m.profiles.find_index({ p => p.said.operator == said.operator })
+    if p.is_none() || said.at > m.profiles[p ?? 0].said.at {
+        if p is .Some(i) { let _ = m.profiles.try_remove(i) }
+        m.profiles.push(MeshProfile { said: said.clone(), text: card.profile.clone(), sig: card.profile_sig.clone() })
+        m.profiles.sort_by({ a, b => std.Ord.cmp(a.said.operator, b.said.operator) })
+        news = true
+    }
+    let c = m.certs.find_index({ c => c.member == member })
+    // (one of a key it no longer has is replaced whatever its time)
+    if c.is_none() || said.since > m.certs[c ?? 0].at || m.certs[c ?? 0].key != key {
+        if c is .Some(i) { let _ = m.certs.try_remove(i) }
+        m.certs.push(MeshCert { member: member.clone(), key: move key, operator: said.operator.clone(), at: said.since, text: card.cert.clone(), sig: card.cert_sig.clone(), taken: (card.taken ?? "").clone() })
+        m.certs.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
+        news = true
+    }
+    if news { m.keep_operators(); m.news = true; m.cards_new = true }
+    news
+}
+
+/// operators.json: each profile and certificate as it was signed, byte for byte.
+fn Mesh.keep_operators(mut m: Mesh) {
+    let o = "{\"profiles\":{"
+    for i in 0..m.profiles.len() {
+        if i > 0 { o.push(",") }
+        o.push("${wire.quoted(m.profiles[i].said.operator)}:{\"text\":${wire.quoted(m.profiles[i].text)},\"sig\":${wire.quoted(m.profiles[i].sig)}}")
+    }
+    o.push("},\"certs\":{")
+    for i in 0..m.certs.len() {
+        if i > 0 { o.push(",") }
+        o.push("${wire.quoted(m.certs[i].member)}:{\"cert\":{\"text\":${wire.quoted(m.certs[i].text)},\"sig\":${wire.quoted(m.certs[i].sig)}},\"taken\":${wire.quoted(m.certs[i].taken)}}")
+    }
+    o.push("}}")
+    m.to_do(.Keep { file: "operators.json", text: move o })
+}
+
+/// operators.json read: what doesn't check is left out.
+fn Mesh.load_operators(mut m: Mesh, text: str) {
+    let .Some(c) = line_object(text) else { return }
+    if daemon.field(c, "profiles") is .Some(all) {
+        let it = all
+        while daemon.next_field(mut it) is .Some(f) {
+            let (text, sig) = (daemon.text_at(f.value, "text"), daemon.text_at(f.value, "sig"))
+            if profile_checked(text, sig) is .Some(said) { if said.operator == daemon.key_of(f) { m.profiles.push(MeshProfile { said, text: move text, sig: move sig }) } }
+        }
+    }
+    if daemon.field(c, "certs") is .Some(all) {
+        let it = all
+        while daemon.next_field(mut it) is .Some(f) {
+            let member = daemon.key_of(f)
+            let .Some(cert) = daemon.field(f.value, "cert") else { continue }
+            let (text, sig, taken) = (daemon.text_at(cert, "text"), daemon.text_at(cert, "sig"), daemon.text_at(f.value, "taken"))
+            let .Some(said) = line_object(text) else { continue }
+            let operator = daemon.text_at(said, "operator")
+            let .Some(p) = m.profiles.find_index({ p => p.said.operator == operator }) else { continue }
+            let card = wire.OperatorCard { profile: m.profiles[p].text.clone(), profile_sig: m.profiles[p].sig.clone(), cert: text.clone(), cert_sig: sig.clone(), taken: .Some(taken.clone()) }
+            // (by the key it names, which may be one the member's no longer pinned with)
+            let key = daemon.text_at(said, "key")
+            if card_checked(card, member, key) is .Some(s) { m.certs.push(MeshCert { member, key: move key, operator: move operator, at: s.since, text: move text, sig: move sig, taken: move taken }) }
+        }
+    }
+    m.profiles.sort_by({ a, b => std.Ord.cmp(a.said.operator, b.said.operator) })
+    m.certs.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
+}
+
+// ---- records and routes
+
+fn Mesh.record_at(m: Mesh, member: str) -> Option<u64> { m.records.find_index({ r => r.id == member }) }
+
+fn Mesh.put_record(mut m: Mesh, move r: MeshRecord) {
+    if m.record_at(r.id) is .Some(i) { m.records[i] = move r } else {
+        m.records.push(move r)
+        m.records.sort_by({ a, b => std.Ord.cmp(a.id, b.id) })
+    }
+}
+
+fn Mesh.link_at(m: Mesh, token: u64) -> Option<u64> { m.links.find_index({ l => l.token == token }) }
+
+/// Each member linked to, by the link to go by: of several, the last made of those that aren't quiet. (An end that's come
+/// back makes a new one while its old one, dead, is still waited on here.)
+fn Mesh.peers_but(m: Mesh, avoid: Vec<u64>) -> Vec<MeshRoute> {
+    let out: Vec<MeshRoute> = []
+    let lively: Vec<bool> = []
+    for l in m.links {
+        if avoid.contains(l.token) || m.inactive.contains(l.peer.id) { continue }
+        let live = l.life.quiet(m.now) < LIVELY_S
+        let i = out.find_index({ r => r.member == l.peer.id }) ?? out.len()
+        if i == out.len() {
+            out.push(MeshRoute { member: l.peer.id.clone(), hops: 1, link: l.token })
+            lively.push(live)
+        } else if live && !lively[i] || live == lively[i] && l.token > out[i].link {
+            out[i].link = l.token
+            lively[i] = live
+        }
+    }
+    out.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
+    out
+}
+
+/// The way to each member reached, by none of the links to avoid, nearest first. (A link counts as both its ends say it.)
+pub fn Mesh.routes_but(m: Mesh, avoid: Vec<u64>) -> Vec<MeshRoute> {
+    let out = m.peers_but(avoid)
+    let at: u64 = 0
+    while at < out.len() {
+        let (hops, link) = (out[at].hops, out[at].link)
+        let here = out[at].member.clone()
+        at += 1
+        let .Some(i) = m.record_at(here) else { continue }
+        for next in m.records[i].links {
+            if next == m.id || m.inactive.contains(next) || out.any({ r => r.member == next }) { continue }
+            let .Some(n) = m.record_at(next) else { continue }
+            if m.records[n].links.contains(here) { out.push(MeshRoute { member: next.clone(), hops: hops + 1, link }) }
+        }
+    }
+    out
+}
+
+pub fn Mesh.routes(m: Mesh) -> Vec<MeshRoute> { m.routes_but([]) }
+
+fn route_to(routes: Vec<MeshRoute>, member: str) -> Option<MeshRoute> {
+    if routes.find_index({ r => r.member == member }) is .Some(i) { .Some(routes[i].clone()) } else { .None }
+}
+
+/// Records of members out of reach for an hour let go of.
+fn Mesh.expire(mut m: Mesh) {
+    let routes = m.routes()
+    let now = m.now
+    let kept: Vec<MeshRecord> = []
+    let lost: Vec<MeshLost> = []
+    for r in move std.mem.take(mut m.records) {
+        if r.id == m.id || m.inactive.contains(r.id) || routes.any({ w => w.member == r.id }) { kept.push(move r); continue }
+        let since = if m.lost.find_index({ l => l.member == r.id }) is .Some(i) { m.lost[i].at } else { now }
+        if now - since >= LOST_S { continue }
+        lost.push(MeshLost { member: r.id.clone(), at: since })
+        kept.push(move r)
+    }
+    m.records = move kept
+    m.lost = move lost
+}
+
+/// Records come over a link: each newer than the one there was kept, and passed on to the other links.
+fn Mesh.learn(mut m: Mesh, link: u64, move records: Vec<MeshRecordGiven>) {
+    let fresh: Vec<str> = []
+    let republish = false
+    for given in move records {
+        let MeshRecordGiven { record } = move given
+        if record.id == m.id {
+            // (this host's own, from before it was last started: its next must be newer)
+            if record.seq > m.seq { m.seq = record.seq; republish = true }
+            continue
+        }
+        let had = m.record_at(record.id)
+        if had is .Some(i) { if m.records[i].seq >= record.seq { continue } }
+        let says = record.info.hello.addresses.len() > 0
+        let moved_to = says && (if had is .Some(i) { m.records[i].info.hello.addresses != record.info.hello.addresses } else { true })
+        let _ = m.pin(record.info.hello)
+        let member = record.id.clone()
+        let _ = m.take_card(member, record.info.hello.operator)
+        fresh.push(record.write())
+        m.put_record(move record)
+        // (it says where it can be linked to, or that's changed: a link to it that's down tried now)
+        if moved_to { m.hurry(member) }
+    }
+    if republish { m.publish() }
+    if fresh.len() == 0 { return }
+    let line = frame_records(fresh)
+    let from = if m.link_at(link) is .Some(i) { m.links[i].peer.id.clone() } else { "" }
+    for i in 0..m.links.len() {
+        if m.links[i].token != link && m.links[i].peer.id != from { m.links[i].out.push_first(line.clone()) }
+    }
+    m.expire()
+    m.changed()
+}
+
+// ---- names and places
+
+/// A member as it's said.
+pub fn Mesh.name_of(m: Mesh, member: str) -> str {
+    if member == m.id { return m.name.clone() }
+    if m.record_at(member) is .Some(i) { let n = (m.records[i].info.hello.name ?? "").clone(); if n != "" { return n } }
+    if m.found.find_index({ f => f.id == member }) is .Some(i) { if m.found[i].name != "" { return m.found[i].name.clone() } }
+    if m.links.find_index({ l => l.peer.id == member }) is .Some(i) { let n = (m.links[i].peer.name ?? "").clone(); if n != "" { return n } }
+    daemon.shorten(member, 8)
+}
+
+/// The members reached now, nearest first.
+pub fn Mesh.nearest(m: Mesh) -> Vec<str> { [r.member.clone() for r in m.routes()] }
+
+pub fn Mesh.member_deciders(m: Mesh) -> Vec<(str, str, str)> {
+    let members = m.nearest()
+    members.sort_by({ a, b => std.Ord.cmp(std.text.lower(m.name_of(a)), std.text.lower(m.name_of(b))) })
+    let out: Vec<(str, str, str)> = []
+    for x in members {
+        let .Some(i) = m.record_at(x) else { continue }
+        for d in m.records[i].info.deciders { out.push((x.clone(), (m.records[i].info.hello.name ?? "").clone(), d.clone())) }
+    }
+    out
+}
+
+/// A member reached, by its id or its name (any case): its id, "" for none.
+pub fn Mesh.member_named(m: Mesh, name: str) -> str {
+    let routes = m.routes()
+    if routes.any({ r => r.member == name }) { return name.clone() }
+    let low = std.text.lower(name)
+    for r in routes { if std.text.lower(m.name_of(r.member)) == low { return r.member.clone() } }
+    ""
+}
+
+/// Where a link's tried: a place the wire names (ssh's, a socket), or a member's own address.
+pub enum MeshPlace { At { place: wire.Where }, Direct { at: str } }
+
+/// What its failures are kept by: ssh's destination, or the address.
+fn MeshPlace.key(p: MeshPlace) -> str { match p { .At(place) => (place.dest ?? "").clone(), .Direct(at) => at.clone() } }
+
+/// The addresses a member says it takes links at, if its key's known here to tell it by.
+fn Mesh.straight_to(m: Mesh, member: str) -> Vec<str> {
+    if m.pinned(member) == "" { return [] }
+    let said: Vec<str> = if m.record_at(member) is .Some(i) { m.records[i].info.hello.addresses.clone() } else { [] }
+    if said.len() == 0 { if m.found.find_index({ f => f.id == member }) is .Some(i) { said = m.found[i].addresses.clone() } }
+    [a.clone() for a in said if mesh_address(a, m.given).is_some()]
+}
+
+/// Where a member can be linked to straight: its own addresses, then ssh by the names it's known by.
+fn Mesh.places(m: Mesh, member: str) -> Vec<MeshPlace> {
+    let names: Vec<str> = []
+    if m.found.find_index({ f => f.id == member }) is .Some(i) { names = m.found[i].names.clone() }
+    if m.record_at(member) is .Some(i) {
+        let h = m.records[i].info.hello.clone()
+        if h.dial == .Some(false) { return [] }
+        let name = h.name ?? ""
+        names.push(h.bonjour ?? "")
+        names.push(h.host ?? "")
+        names.push(name.clone())
+        if name != "" && !name.contains(".") { names.push("$name.local") }
+    }
+    let out: Vec<MeshPlace> = [MeshPlace.Direct { at: a.clone() } for a in m.straight_to(member)]
+    let seen: Vec<str> = []
+    for n in names {
+        if n == "" || n.contains("@") || !is_ssh_dest(n) || seen.contains(n) { continue }
+        seen.push(n.clone())
+        out.push(.At { place: wire.Where { via: .Ssh, dest: .Some(n.clone()), strict: .Some(true) } })
+    }
+    out
+}
+
+// ---- files
+
+/// links.json: the links made from here, the members switched off or unlinked here, and those found.
+fn Mesh.save(mut m: Mesh) {
+    let o = "{\"links\":["
+    let first = true
+    for out in m.outs {
+        if out.direct { continue }
+        if !first { o.push(",") }
+        first = false
+        o.push("{\"where\":${out.place.write()},\"id\":${or_null(out.id)},\"name\":${or_null(out.name)}")
+        if !out.active { o.push(",\"active\":false") }
+        o.push("}")
+    }
+    o.push("],\"inactive\":${daemon.quoted_all(m.inactive)},\"found\":[")
+    for i in 0..m.found.len() {
+        if i > 0 { o.push(",") }
+        let f = m.found[i].clone()
+        o.push("{\"id\":${wire.quoted(f.id)},\"name\":${or_null(f.name)},\"seen\":${daemon.num(f.seen)},\"names\":${daemon.quoted_all(f.names)}")
+        if f.addresses.len() > 0 { o.push(",\"addresses\":${daemon.quoted_all(f.addresses)}") }
+        o.push("}")
+    }
+    o.push("],\"unlinked\":${daemon.quoted_all(m.unlinked)}}")
+    m.to_do(.Keep { file: "links.json", text: move o })
+}
+
+fn or_null(s: str) -> str { if s == "" { "null" } else { wire.quoted(s) } }
+
+/// Whether where is a place a link can be made to from here: a socket's path, or an ssh destination.
+pub fn dialable(place: wire.Where) -> bool {
+    match place.via {
+        .Unix => place.path is .Some(_)
+        .Ssh => is_ssh_dest(place.dest ?? "")
+        _ => false
+    }
+}
+
+/// What the files of the host's folder say, "" for one that isn't there.
+pub struct MeshFiles { pub pins: str = "", pub seen: str = "", pub operators: str = "", pub links: str = "", pub invites: str = "" }
+
+/// The sockets that links.json has links to.
+pub fn socket_paths(links: str) -> Vec<str> {
+    let .Some(c) = line_object(links) else { return [] }
+    let out: Vec<str> = []
+    for text in given_objects(c, "links", 100000) {
+        let .Some(w) = daemon.field(std.json.Cursor.new(text), "where") else { continue }
+        let place = wire.Where.read(w)
+        if place.via is .Unix { out.push((place.path ?? "").clone()) }
+    }
+    out
+}
+
+/// What was kept read. `gone`: the sockets whose folder isn't there.
+/// A link to a socket in a folder that's gone, never once made, is a test host's, left behind: let go of as it's read. (300
+/// of them, from a test that found the real host, were each tried for ever, and every try told to every app.)
+pub fn Mesh.load(mut m: Mesh, files: MeshFiles, gone: Vec<str>) {
+    if line_object(files.pins) is .Some(c) {
+        let it = c
+        while daemon.next_field(mut it) is .Some(f) {
+            let member = daemon.key_of(f)
+            let key = valid_key(daemon.as_text(f.value) ?? "") ?? ""
+            // (a pin with no time yet counts as seen now)
+            if daemon.is_id(member) && key != "" { m.pins.push(MeshPin { member, key: move key, seen: m.wall }) }
+        }
+    }
+    m.pins.sort_by({ a, b => std.Ord.cmp(a.member, b.member) })
+    if line_object(files.seen) is .Some(c) {
+        for i in 0..m.pins.len() { if daemon.opt_num(c, m.pins[i].member) is .Some(at) { m.pins[i].seen = at } }
+    }
+    m.load_operators(files.operators)
+    // (one a host from before kept, for a member it had forgotten: with no key it's anybody's who comes by the id)
+    m.keep_known()
+    m.load_invites(files.invites)
+    let .Some(c) = line_object(files.links) else { return }
+    for id in daemon.texts_at(c, "inactive") { if daemon.is_id(id) { put_in_order(mut m.inactive, id) } }
+    for id in daemon.texts_at(c, "unlinked") { if daemon.is_id(id) { put_in_order(mut m.unlinked, id) } }
+    if m.isolated { return }
+    for text in given_objects(c, "links", 100000) {
+        let l = std.json.Cursor.new(text)
+        let .Some(w) = daemon.field(l, "where") else { continue }
+        let place = wire.Where.read(w)
+        if !dialable(place) { continue }
+        let id = daemon.opt_text(l, "id") ?? ""
+        if (place.via is .Unix) && id == "" && gone.contains(place.path ?? "") { continue }
+        let token = m.token()
+        let out = MeshOut.new(token, move place, daemon.opt_flag(l, "active") ?? true)
+        out.id = move id
+        out.name = daemon.opt_text(l, "name") ?? ""
+        m.outs.push(move out)
+    }
+    for text in given_objects(c, "found", 100000) {
+        let f = std.json.Cursor.new(text)
+        let id = daemon.opt_text(f, "id") ?? ""
+        if !daemon.is_id(id) { continue }
+        m.found.push(MeshFound { id: move id, name: daemon.opt_text(f, "name") ?? "", seen: daemon.num_at(f, "seen"), names: daemon.texts_at(f, "names"), addresses: daemon.texts_at(f, "addresses") })
+    }
+}
+
+/// Pinned members reached now marked seen (kept to the hour), and those not reached for a week forgotten, pin and all: a
+/// member that's gone (a test host, a machine wiped) isn't kept, and tried, for ever. A member a link from here names is
+/// kept. Did it forget any?
+fn Mesh.forget_gone(mut m: Mesh, routes: Vec<MeshRoute>) -> bool {
+    let at = m.wall
+    let marked = false
+    let gone: Vec<str> = []
+    for i in 0..m.pins.len() {
+        let member = m.pins[i].member.clone()
+        if routes.any({ r => r.member == member }) {
+            if at - m.pins[i].seen > 3600.0 { m.pins[i].seen = at; marked = true }
+        }
+        // (nor one a level names: whoever came by its id next would have it)
+        else if at - m.pins[i].seen > KEEP_FOUND_S && !m.ruled.contains(member) && !m.outs.any({ o => o.id == member }) { gone.push(member) }
+    }
+    if gone.len() > 0 {
+        m.records.retain({ r => !gone.contains(r.id) })
+        m.lost.retain({ l => !gone.contains(l.member) })
+        m.waits.retain({ w => !gone.contains(w.member) })
+        m.unpin(gone)
+    }
+    else if marked { m.keep_seen() }
+    gone.len() > 0
+}

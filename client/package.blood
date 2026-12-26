@@ -1,0 +1,12 @@
+/// Baude's wire, hosts, chats and transcripts. No UI and no I/O: a shell feeds lines in and
+/// carries lines out, so every platform runs the same code and tests need no host.
+Package {
+    name: "client"
+    caps: []
+    test_caps: [.Clock, .Stdio]
+    deps: [
+        Dep { name: "wire", source: .Path { path: "../wire" } },
+        Dep { name: "words", source: .Path { path: "../words" } },
+        Dep { name: "md", source: .Blood },
+    ]
+}

@@ -1,0 +1,93 @@
+/// Usage alerts: each subscription in use here at 95% or more of one of its whole windows, while that window's reset is
+/// ahead, with how many of its chats are working. Every app lists them in its Inbox's Warnings; one dismissed is for
+/// everyone, till that window resets.
+namespace daemon.accounts
+
+const ALERT_AT: f64 = 95.0
+
+/// A dismissed alert: its subscription's usage key, its window, and when that resets.
+@derive(Eq)
+pub struct Dismissed { pub key: str, pub window: str, pub resets: Option<i64> }
+
+pub fn dismissed_file(h: daemon.Host) -> str { daemon.join(h.dir, "usage_alerts_dismissed.json") }
+
+pub fn read_dismissed(text: str) -> Vec<Dismissed> {
+    let out: Vec<Dismissed> = []
+    let all = daemon.cursor(text)
+    if !(daemon.kind_of(all) is .Array) { return out }
+    while daemon.next_of(mut all) is .Some(one) {
+        let (it, d): (std.json.Cursor, Dismissed) = (one, Dismissed { key: "", window: "", resets: .None })
+        if daemon.next_of(mut it) is .Some(x) { d.key = daemon.as_text(x) ?? "" } else { continue }
+        if daemon.next_of(mut it) is .Some(x) { d.window = daemon.as_text(x) ?? "" } else { continue }
+        if daemon.next_of(mut it) is .Some(x) { if daemon.as_num(x) is .Some(n) { d.resets = .Some(n.round_ties_even().to_i64()) } }
+        if !out.contains(d) { out.push(d) }
+    }
+    out
+}
+
+pub fn write_dismissed(all: Vec<Dismissed>) -> str {
+    let sorted = all.clone()
+    sorted.sort_by { a, b => if a.key != b.key { a.key.cmp(b.key) } else if a.window != b.window { a.window.cmp(b.window) } else { (a.resets ?? 0).cmp(b.resets ?? 0) } }
+    let out: Vec<str> = []
+    for d in sorted { out.push("[${daemon.quoted(d.key)},${daemon.quoted(d.window)},${if d.resets is .Some(n) { "${n}" } else { "null" }}]") }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A subscription's limits: the latest of those read and those its chats' turns said.
+priv fn latest_limits(h: daemon.Host, key: str) -> Vec<Limit> {
+    let read = h.accounts.usage.get_view_str(key)
+    let seen = h.accounts.seen.limits(key, h.now)
+    if read is .Some(r) {
+        if r.limits.len() > 0 {
+            if seen is .Some(s) { if s.0.len() > 0 && s.1 > r.read { return s.0.clone() } }
+            return r.limits.clone()
+        }
+    }
+    if seen is .Some(s) { s.0.clone() } else { [] }
+}
+
+/// Worked out again: Info's said anew if they've changed.
+pub fn look_at_alerts(mut h: daemon.Host) {
+    // (each subscription its chats are on, but archived ones', and how many are working)
+    let on: Map<str, i64> = Map.new()
+    for i in h.chats.each() {
+        let c = h.chats.all[i]
+        if c.meta.archived { continue }
+        let .Some(key) = subscription(h, i) else { continue }
+        let n = (on.get_cloned_str(key) ?? 0) + (if c.agent is .Some(_) && c.asks.len() == 0 && c.busy { 1 } else { 0 })
+        on.insert(key, n)
+    }
+    let keys = on.keys()
+    keys.sort()
+    let out: Vec<str> = []
+    for key in keys {
+        let provider = h.accounts.store.key_provider(key)
+        for l in latest_limits(h, key) {
+            let resets: Option<i64> = if l.resets is .Some(r) { .Some(r.round_ties_even().to_i64()) } else { .None }
+            if !whole_window(l.key) || l.used < ALERT_AT { continue }
+            if resets is .Some(r) { if r.to_f64() <= h.now { continue } }
+            if h.accounts.dismissed.contains(Dismissed { key: key.clone(), window: l.key.clone(), resets }) { continue }
+            let f = daemon.Fields.new()
+            f.text("key", key)
+            f.text("provider", provider)
+            f.text("name", if h.accounts.store.find(key) is .Some(at) { h.accounts.store.accounts[at].name.clone() } else { daemon.capitalize(provider) })
+            f.text("window", l.key)
+            f.int("percent", l.used.round_ties_even().to_i64())
+            if resets is .Some(r) { f.int("resets", r) }
+            f.int("chats", on.get_cloned_str(key) ?? 0)
+            out.push(f.finish())
+        }
+    }
+    let now = h.now
+    h.accounts.dismissed.retain { d => if d.resets is .Some(r) { r.to_f64() > now } else { true } }
+    let said = "[${std.text.join(out, ",")}]"
+    if said != h.accounts.alerts { h.accounts.alerts = said; h.info_changed() }
+}
+
+pub fn dismiss_op(mut h: daemon.Host, who: daemon.Who, m: std.json.Cursor) needs { daemon.Here } {
+    let d = Dismissed { key: daemon.text_at(m, "key"), window: daemon.text_at(m, "window"), resets: if daemon.opt_num(m, "resets") is .Some(r) { .Some(r.round_ties_even().to_i64()) } else { .None } }
+    if !h.accounts.dismissed.contains(d) { h.accounts.dismissed.push(d) }
+    h.keep(dismissed_file(h), write_dismissed(h.accounts.dismissed))
+    look_at_alerts(mut h)
+    h.reply_line(who, "{\"op\":\"accepted\",\"session\":\"\"}")
+}

@@ -1,0 +1,45 @@
+namespace client.signal
+
+fn kinds(of: Vec<str>) -> str { std.text.join([kind_of(t) for t in of], " ") }
+
+test "a name's kind goes by its shape" {
+    assert kinds(["GET /api/apps", "…/apps/{id}", "/v2/runs", "a1b2c3d", "a1b2c3d..e4f5a6b", "MAX_SIZE", "PR #12", "acme/notes#4", "--json"]) == "route route route commit commit env pr pr cli"
+    assert kinds(["deploy/web", "notes-web", ".Values.image.tag", "spec.replicas", "src/lib", "src/lib.rs", "src/lib.rs:12", "lib.rs", "Cargo.lock"]) == "k8s k8s config config branch file file file file"
+    assert kinds(["run()", "app.Seat", "read_file", "readFile", "ReadFile", "python -m pytest", "npm run build", "kubectl get pods"]) == "symbol symbol symbol symbol symbol cli cli "
+    assert kinds(["hello", "Hello", "true", "in here", "12345", "deadbeef", "@acme/kit", "v1.2.3"]) == "       "
+}
+
+test "code between backticks is more than one name" {
+    assert span_of("{id, name}") == .Shape && span_of("data: [{id, name?}]") == .Shape
+    assert span_of("status: ready") == .Pair && span_of("status: true") == .One
+    assert span_of("?a=1&b=2") == .Query
+    assert span_of("x = load(path)") == .Excerpt && span_of("load(path)") == .One && span_of("two words") == .One
+}
+
+test "a cloud provider's name is never a link" {
+    assert cloud_provider("AWS") && cloud_provider("AWS Lambda") && cloud_provider("Google Cloud Run") && cloud_provider("Vercel")
+    assert !cloud_provider("aws") && !cloud_provider("Baude") && !cloud_provider("Lambda")
+}
+
+fn said(text: str) -> str {
+    std.text.join(["${c.surface}/${c.kind}${if c.strong { "!" } else { "" }}" for c in candidates(text, ["reviewer-bot"], [], |n| if n == "feat/lists" { "branch" } else if n == "main" { "branch" } else { "" })], " ")
+}
+
+test "a reply's names are found in the order it says them" {
+    assert said("Changed `src/app.rs` in a1b2c3d, on feat/lists.") == "src/app.rs/file! a1b2c3d/commit feat/lists/branch!"
+    assert said("Set MAX_SIZE and call run_all() from tools/run.py:12.") == "MAX_SIZE/env run_all()/symbol tools/run.py:12/file"
+    assert said("The `web` Deployment and the `notes-api` service") == "web/k8s! notes-api/k8s!"
+    assert said("We are on main; `main` is behind. Use `AWS Lambda` or AWS.") == "main/branch!"
+    assert said("The Bash tool ran; `reviewer-bot` read it. I will Read it.") == "Bash tool/tool! reviewer-bot/subagent!"
+}
+
+test "links, addresses and code blocks are left alone, but for the routes in them" {
+    assert said("See [src/app.rs](https://x.test/src/app.rs) and https://x.test/a/b.py") == ""
+    assert said("```\nGET /api/runs\nsrc/other.rs\n```\nthen `lib.rs`") == "lib.rs/file! GET /api/runs/route"
+}
+
+test "what's distinctive is linked in prose, what's ordinary isn't" {
+    assert distinctive("feat/lists") && distinctive("notes-api") && distinctive("web2.blood")
+    assert !distinctive("main") && !distinctive("read-only") && !distinctive("v1.2.3") && !distinctive("10:30") && !distinctive("web")
+    assert in_prose("GET /api/x") && in_prose("MAX_SIZE") && in_prose("a1b2c3d") && !in_prose("main")
+}

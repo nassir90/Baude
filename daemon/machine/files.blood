@@ -1,0 +1,152 @@
+/// A folder's entries, and a file's pieces.
+namespace daemon.machine
+
+const DIR_MOST: u64 = 2000
+const PIECE_MOST: i64 = 4_194_304
+
+/// A failure in the system's words, without its number.
+fn said_why(e: std.sys.IoError) -> str needs { daemon.Native } {
+    let t = daemon.os_text(e, "")
+    if daemon.place_of(t, " (os error ") is .Some(i) { t[0..i].clone() } else { t }
+}
+
+struct Entry { name: str, dir: bool, sort: str }
+
+/// Any folder's entries, folders first, then by name (.git left out).
+pub fn list_dir(asked: str) -> str needs { Runs, daemon.Native } {
+    let c = daemon.cursor(asked)
+    let given = daemon.opt_text(c, "path")
+    let f = daemon.Fields.op("dir")
+    if given is .Some(p) { f.text("path", p) }
+    let at = daemon.expand(given ?? "")
+    if !at.starts_with("/") { return "" }
+    let real = daemon.real(at)
+    let entries: Vec<Entry> = []
+    let read: std.Result<(), std.sys.IoError> = try {
+        for e in std.sys.Fs.list(real)? {
+            if e.name == ".git" { continue }
+            entries.push(Entry { name: e.name.clone(), dir: daemon.is_dir(daemon.join(real, e.name)), sort: std.text.lower(e.name) })
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    if read is .Err(e) {
+        f.raw("entries", "[]")
+        f.text("error", said_why(e))
+        return f.finish()
+    }
+    entries.sort_by_key(|e: Entry| -> str { "${if e.dir { "0" } else { "1" }}${e.sort}" })
+    let more = entries.len() >= DIR_MOST
+    if more { entries.truncate(DIR_MOST) }
+    let ignored = ignored_in(real, [e.name.clone() for e in entries])
+    let out: str = "["
+    for e in entries {
+        let one = daemon.Fields.new()
+        one.text("name", e.name)
+        one.flag("dir", e.dir)
+        if e.dir { one.raw("size", "null"); one.raw("modified", "null") } else {
+            let s = try { daemon.stat_of(daemon.join(real, e.name))? } catch { _ => continue }
+            one.int("size", s.len.to_i64())
+            one.num("modified", s.modified.ns.to_f64() / 1.0e9)
+        }
+        one.flag("ignored", ignored.contains_str(e.name))
+        if out.len > 1 { out.push(",") }
+        out.push(one.finish())
+    }
+    out.push("]")
+    f.raw("entries", out)
+    f.flag("more", more)
+    f.finish()
+}
+
+/// Those git ignores there.
+fn ignored_in(folder: str, names: Vec<str>) -> Set<str> needs { Runs } {
+    let out = Set.new<str>()
+    let run = daemon.GitRun { cwd: folder.clone(), args: ["check-ignore", "--stdin", "-z"], input: .Some(std.text.join(names, "\x00")), seconds: 10 }
+    let said = try { daemon.run_git(run)?.text() } catch { _ => return out }
+    for n in std.text.split(said, "\x00") { if n != "" { let _ = out.insert(n.clone()) } }
+    out
+}
+
+/// What's to be read of a file, and where that's allowed.
+pub struct FileAsk {
+    pub path: str
+    pub offset: u64 = 0
+    pub limit: u64 = 4_194_304
+    pub places: Places
+    /// Asked from elsewhere, by somebody who reads this host: any file is theirs to read (but those the route keeps back).
+    pub any: bool = false
+    /// The chat whose transcript may link it, "" for none, with its transcript and its folder.
+    pub chat: str = ""
+    pub transcript: str = ""
+    pub finder: Option<daemon.chats.Finder> = .None
+    pub cwd: str = ""
+}
+
+pub fn file_ask(h: daemon.Host, who: daemon.Who, m: daemon.Message) -> FileAsk needs { std.sys.Env } {
+    let c = m.at()
+    let asked = daemon.opt_int(c, "limit") ?? 0
+    let limit = if asked == 0 || asked > PIECE_MOST { PIECE_MOST } else if asked < 1 { 1 } else { asked }
+    let from = daemon.opt_int(c, "offset") ?? 0
+    let a = FileAsk { path: daemon.expand(daemon.text_at(c, "path")), offset: if from < 0 { 0 } else { from.to_u64() }, limit: limit.to_u64(), places: chats_places(h), any: h.member(who.conn) && h.allowed(who.conn, .HostRead, "") }
+    let chat = daemon.text_at(c, "session")
+    if chat == "" || !h.allowed(who.conn, .BaudeRead, chat) { return a }
+    for f in daemon.chats.folders(h) { if f.0 == chat { a.chat = chat.clone(); a.cwd = f.1.clone(); a.transcript = daemon.chats.transcript_of(h, chat); a.finder = daemon.chats.looked_for(h, chat) } }
+    a
+}
+
+fn file_error(path: str, why: str) -> str {
+    let f = daemon.Fields.op("file")
+    f.text("path", path)
+    f.text("error", why)
+    f.finish()
+}
+
+/// A chat's transcript: where the host knows it is, or where it's found.
+fn transcript_at(known: str, finder: Option<daemon.chats.Finder>) -> str needs { std.sys.Fs } {
+    if known != "" { return known.clone() }
+    if finder is .Some(f) { f.find() ?? "" } else { "" }
+}
+
+/// A piece of a file, or why not.
+pub fn read_piece(a: FileAsk, mut linked: Linked) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    if !a.path.starts_with("/") { return file_error(a.path, words.host_errors.not_absolute()) }
+    let real = daemon.real(a.path)
+    if !a.any && !a.places.has(real) {
+        let transcript = if a.chat != "" { transcript_at(a.transcript, a.finder) } else { "" }
+        if transcript != "" { linked.read(transcript, a.cwd) }
+        if a.chat == "" || !linked.has(a.path) {
+            return file_error(a.path, words.host_errors.not_in_session_folder())
+        }
+    }
+    if daemon.is_dir(real) { return file_error(a.path, "Is a directory") }
+    // (a pipe's reader would wait for ever for somebody to write)
+    let odd = try { !(daemon.stat_of(real)?.kind is .File) } catch { _ => false }
+    if odd { return file_error(a.path, "Not a regular file") }
+    let got: std.Result<str, std.sys.IoError> = try { .Ok(piece_of(real, a)?) } catch { e => .Err(e) }
+    match got {
+        .Ok(line) => line.clone()
+        .Err(e) => file_error(a.path, said_why(e))
+    }
+}
+
+fn piece_of(real: str, a: FileAsk) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = daemon.stat_of(real)?.len
+    let bytes = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(real, .Read)?
+    let read: std.Result<(), std.sys.IoError> = try {
+        while bytes.len() < a.limit {
+            let n = std.sys.Fs.read_at(fd, a.offset + bytes.len(), std.num.min<u64>(a.limit - bytes.len(), 262144), mut bytes)?
+            if n == 0 { break }
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    if read is .Err(e) { fail e }
+    let f = daemon.Fields.op("file")
+    f.text("path", a.path)
+    f.int("size", size.to_i64())
+    f.int("offset", a.offset.to_i64())
+    f.flag("truncated", a.offset + bytes.len() < size)
+    f.text("data", std.enc.base64_str(bytes.view_of(), .Standard))
+    f.finish()
+}

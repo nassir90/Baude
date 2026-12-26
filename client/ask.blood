@@ -1,0 +1,126 @@
+/// Asking a host, or the shell round the app, for something, and the answers finding their way back to who asked.
+namespace client
+
+/// Who asked. An answer goes to that area's `replied`.
+@derive(Copy, Eq, Show)
+pub enum Area { Frame, Sidebar, Chat, Composer, Inbox, Git, Files, Work, Memory, Browser, Signal, Tasks, Meta, Resources, Terminal, Settings, Accounts, Access, Palette, Feedback, Telemetry, Voice, Dialogs, Record }
+
+/// An answer. `op` is the host's (wire/OPS.md says what `body` reads as), "err" with `error` when it refused, "lost" when the
+/// connection went first, or "native" for the shell's.
+pub struct Reply { pub area: Area, pub tag: str, pub host: str, pub op: str, pub body: str, pub error: str = "" }
+
+/// Something a host said unasked: an event of wire/OPS.md.
+pub struct Heard { pub host: str, pub op: str, pub body: str }
+
+/// `op` and `at`: what was asked, and when, till its first answer.
+struct Asked { req: u64, host: str, area: Area, tag: str, stays: bool, op: str = "", at: u64 = 0 }
+
+/// Sends `body` (a request written by `wire`, its `req` left unset) to a host. The answer comes to the area with `tag`.
+/// `stays`: more than one answer comes to it (a watch, a log followed) until `forget`.
+pub fn App.ask(mut a: App, host: str, area: Area, tag: str, body: str, stays: bool = false) -> u64 {
+    a.req += 1
+    let req = a.req
+    // (nobody to answer: said at once, as it would be had the connection gone meanwhile)
+    if !a.there(host) { a.replies.push(Reply { area, tag: tag.clone(), host: host.clone(), op: "lost", body: "", error: words.host_status.host_absent() }); return req }
+    a.asked.push(Asked { req, host: host.clone(), area, tag: tag.clone(), stays, op: if tag == REPORT || tag.starts_with(FILE_SENT) { "" } else { op_of(body) }, at: a.now })
+    a.tell(host, "{\"req\":${req}${if body.len > 2 { "," } else { "" }}${body[1..body.len]}")
+    req
+}
+
+/// A file that's coming a piece at a time: what's come of it, in base64, and how many bytes that is.
+struct Whole { req: u64, path: str, session: str, most: i64, data: str = "", bytes: i64 = 0 }
+
+/// What's asked for at once: a third of it to a letter of base64 more, so that the pieces' letters stand one after another as the
+/// file's would, and under what a host gives.
+const PIECE: i64 = 3145728
+
+/// A file of a host's, whole, however many pieces it takes: one answer, a `wire.File`. One larger than `most` is cut short, and says so.
+/// `session`: the chat that names it, which is what lets one outside the chats' folders be read.
+pub fn App.ask_file(mut a: App, host: str, area: Area, tag: str, path: str, session: str, most: i64) { a.ask_piece(host, area, tag, Whole { req: 0, path: path.clone(), session: session.clone(), most }) }
+
+priv fn App.ask_piece(mut a: App, host: str, area: Area, tag: str, move w: Whole) {
+    let ask = wire.ReadFile { path: .Some(w.path.clone()), limit: .Some(std.num.min<i64>(PIECE, w.most)) }
+    if w.session != "" { ask.session = .Some(w.session.clone()) }
+    if w.bytes > 0 { ask.offset = .Some(w.bytes) }
+    let there = a.there(host)
+    w.req = a.ask(host, area, tag, ask.write())
+    if there { a.wholes.push(move w) }
+}
+
+/// A piece came: the next is asked for (.None), or it was the last, and this is what's said of the file.
+priv fn App.piece_came(mut a: App, host: str, x: Asked, move w: Whole, line: str) -> Option<str> {
+    let f = wire.File.read(std.json.Cursor.new(line))
+    if f.error != "" || w.bytes == 0 && !f.truncated { return .Some(line.clone()) }
+    let whole = w.data.len == 0
+    // (it changed as it was read, or is larger than was asked for)
+    if f.size > w.most || f.truncated && (f.data == "" || f.data.ends_with("=")) { return .Some(if whole { line.clone() } else { file_line(w.path, f.size, "", true) }) }
+    w.data.push(f.data)
+    w.bytes += (f.data.len / 4 * 3).to_i64()
+    if !f.truncated { return .Some(file_line(w.path, f.size, w.data, false)) }
+    a.ask_piece(host, x.area, x.tag, move w)
+    .None
+}
+
+priv fn file_line(path: str, size: i64, data: str, cut: bool) -> str { "{\"op\":\"file\",\"path\":${quoted(path)},\"size\":${size},\"truncated\":${cut},\"data\":\"${data}\"}" }  // (untyped: a host's own answer, put together)
+
+/// Sends `body` as it is, with no answer looked for.
+pub fn App.tell(mut a: App, host: str, body: str) { a.send(host, body.clone()) }
+
+/// Whether that was asked of a host and hasn't been answered.
+pub fn App.awaits(a: App, host: str, tag: str) -> bool { a.asked.any(|x| x.host == host && x.tag == tag) }
+
+/// No more answers to this one.
+pub fn App.forget(mut a: App, req: u64) { a.asked.retain(|x| x.req != req) }
+
+/// Asks the shell for something only it can do (shell.blood says what each takes and gives).
+pub fn App.call(mut a: App, area: Area, tag: str, what: Do, data: str) {
+    a.req += 1
+    a.asked.push(Asked { req: a.req, host: "", area, tag: tag.clone(), stays: false })
+    a.out.push(Out { kind: what, host: "${a.req}", data: data.clone() })
+}
+
+/// The shell's answer to a `call`: `id` is what came as the call's host.
+pub fn App.called_back(mut a: App, id: str, body: str, error: str = "") {
+    let req = try { std.num.parse_i64(id)?.to_u64() } catch { _ => 0 }
+    if a.asked.find_index(|x| x.req == req) is .Some(i) {
+        let w = a.asked[i].clone()
+        let _ = a.asked.try_remove(i)
+        if w.tag == SETTINGS { a.prefs_came(body, error); return }
+        if w.tag == WRITTEN { a.was_written(error); return }
+        if req == HOSTS_REQ { a.hosts_came(body, error); return }
+        if w.tag.starts_with(FILE_READ) { a.file_read_came(w.tag, body, error); return }
+        if w.tag.starts_with("${MIRROR} ") { if mirror_came(w.tag, body, error) is .Some(m) { a.recalled(m.0, m.1, m.2.clone()) }; return }
+        a.replies.push(Reply { area: w.area, tag: w.tag.clone(), host: "", op: "native", body: body.clone(), error: error.clone() })
+    }
+}
+
+/// True when the line answered something asked with `ask`.
+fn App.answered_ask(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str) -> bool {
+    if req == 0 { return false }
+    let .Some(i) = a.asked.find_index(|x| x.req == req) else { return false }
+    let w = a.asked[i].clone()
+    // (a host's refusal is an "error"; "err" is what whoever asked is told)
+    let wrong = op == "error"
+    if w.op != "" { a.asked[i].op = ""; a.reports.count(.Op, w.op, a.now, seconds(a.now - std.num.min<u64>(w.at, a.now))) }
+    if !w.stays || wrong { let _ = a.asked.try_remove(i) }
+    if w.tag == REPORT { a.reports.answered(!wrong); return true }
+    if wrong { a.reports.refused(w.op, text_at(c, "code"), refused_by(c), a.now) }
+    if w.tag.starts_with(FILE_SENT) { a.file_answered(w.tag, c, if wrong { .Some(refused_by(c)) } else { .None }); return true }
+    let body = line.clone()
+    if a.wholes.find_index(|x| x.req == req) is .Some(k) {
+        if a.wholes.try_remove(k) is .Some(p) { if !wrong { let .Some(all) = a.piece_came(w.host, w, move p, line) else { return true }; body = move all } }
+    }
+    a.replies.push(Reply { area: w.area, tag: w.tag.clone(), host: a.host_of(host), op: if wrong { "err" } else { op.clone() }, body: move body, error: if wrong { refused_by(c) } else { "" } })
+    true
+}
+
+fn App.lost_asks(mut a: App, host: str) {
+    for w in move std.mem.replace(mut a.asked, []) {
+        if w.host != host { a.asked.push(w.clone()); continue }
+        if w.tag == REPORT { a.reports.answered(false); continue }
+        // (gone on with once its host is back: `outbox_lost`)
+        if w.tag.starts_with(FILE_SENT) { continue }
+        a.wholes.retain(|x| x.req != w.req)
+        a.replies.push(Reply { area: w.area, tag: w.tag.clone(), host: a.host_of(host), op: "lost", body: "", error: words.host_status.connection_dropped() })
+    }
+}

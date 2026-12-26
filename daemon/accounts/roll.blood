@@ -1,0 +1,433 @@
+/// Telemetry's rows added up: a day's samples, counts and memory snapshots rolled up as they get old, counts added up over
+/// any time, and what each app profiles picked from them.
+namespace daemon.accounts
+
+/// How many rows are rolled up at a time: a day's file is never held whole. (A span's rows cut by a chunk's end come out as
+/// two rows of it, which every reader adds up.)
+const ROLL_ROWS: u64 = 256
+const CANDIDATES: u64 = 8
+
+// Samples and snapshots
+
+priv struct Heap { key: str, bucket: i64, rows: Vec<str> }
+
+/// Rows together by their span and what `key` says of them, in time's order; those of one span as each was first seen.
+priv fn heaped(rows: Vec<str>, span: i64, key: std.json.Cursor -> str) -> Vec<Heap> {
+    let out: Vec<Heap> = []
+    let where: Map<str, u64> = Map.new()
+    for r in rows {
+        let c = daemon.cursor(r)
+        let bucket = (daemon.num_at(c, "at") / span.to_f64()).floor().to_i64()
+        let k = "$bucket\n${key(c)}\n${daemon.text_at(c, "commit")}\n${daemon.opt_int(c, "wire") ?? -1}"
+        match where.get_cloned_str(k) {
+            .Some(i) => out[i].rows.push(r.clone())
+            .None => { where.insert(k.clone(), out.len()); out.push(Heap { key: k, bucket, rows: [r.clone()] }) }
+        }
+    }
+    out.sort_by { a, b => if a.bucket < b.bucket { .Less } else if a.bucket > b.bucket { .Greater } else { .Equal } }
+    out
+}
+
+/// The mean of the rows' numbers under a key, of those that have one.
+priv fn mean_of(rows: Vec<str>, key: str) -> Option<f64> {
+    let (sum, n): (f64, i64) = (0.0, 0)
+    for r in rows { if daemon.opt_num(daemon.cursor(r), key) is .Some(x) { sum += x; n += 1 } }
+    if n == 0 { .None } else { .Some(sum / n.to_f64()) }
+}
+
+priv fn put_mean(mut f: daemon.Fields, rows: Vec<str>, key: str) { f.raw(key, if mean_of(rows, key) is .Some(m) { "${m.trunc().to_i64()}" } else { "null" }) }
+
+priv fn rolled_head(mut f: daemon.Fields, first: str, at: i64, span: i64) {
+    let c = daemon.cursor(first)
+    f.int("at", at)
+    f.int("span", span)
+    f.raw("commit", if daemon.opt_text(c, "commit") is .Some(t) { daemon.quoted(t) } else { "null" })
+    f.raw("wire", if daemon.opt_int(c, "wire") is .Some(n) { "$n" } else { "null" })
+}
+
+priv fn level_of(p: str) -> i64 { if p == "normal" { 0 } else if p == "warning" { 1 } else if p == "critical" { 2 } else { -1 } }
+
+/// Samples, a row each span (and each version of the code in it).
+fn roll_samples(rows: Vec<str>, span: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in heaped(rows, span, { _ => "" }) {
+        let f = daemon.Fields.new()
+        rolled_head(mut f, g.rows[0], g.bucket * span, span)
+        let (load, loads): (Vec<f64>, i64) = ([0.0, 0.0, 0.0], 0)
+        let worst = ""
+        let procs: Vec<(str, i64, f64, i64, f64, i64)> = []
+        for r in g.rows {
+            let c = daemon.cursor(r)
+            if daemon.node_at(c, "load") is .Some(l) {
+                let three: Vec<f64> = []
+                if daemon.kind_of(l) is .Array { let it = l; while daemon.next_of(mut it) is .Some(x) { three.push(daemon.as_num(x) ?? 0.0) } }
+                if three.len() == 3 { loads += 1; for i in 0..3 { load[i] += three[i] } }
+            }
+            let p = daemon.text_at(c, "memory_pressure")
+            if level_of(p) > level_of(worst) { worst = p }
+            let it = daemon.list_at(c, "procs")
+            while daemon.next_of(mut it) is .Some(x) {
+                let (app, pid) = (daemon.text_at(x, "app"), daemon.int_at(x, "pid"))
+                let i = procs.find_index({ q => q.0 == app && q.1 == pid }) ?? procs.len()
+                if i == procs.len() { procs.push((app, pid, 0.0, 0, 0.0, 0)) }
+                let q = procs[i].clone()
+                if daemon.opt_num(x, "cpu") is .Some(n) { q = (q.0.clone(), q.1, q.2 + n, q.3 + 1, q.4, q.5) }
+                if daemon.opt_num(x, "rss") is .Some(n) { q = (q.0.clone(), q.1, q.2, q.3, q.4 + n, q.5 + 1) }
+                procs[i] = q
+            }
+        }
+        let n = loads.to_f64()
+        f.raw("load", if loads == 0 { "null" } else { "[${places(load[0] / n, 100.0)},${places(load[1] / n, 100.0)},${places(load[2] / n, 100.0)}]" })
+        for key in ["memory_total", "memory_used", "swap_total", "swap_used"] { put_mean(mut f, g.rows, key) }
+        f.raw("memory_stall", if mean_of(g.rows, "memory_stall") is .Some(m) { "${places(m, 100.0)}" } else { "null" })
+        f.opt_text("memory_pressure", if worst == "" { .None } else { .Some(worst) })
+        if procs.len() > 0 {
+            let all: Vec<str> = []
+            for q in procs {
+                let cpu = if q.3 == 0 { "null" } else { "${places(q.2 / q.3.to_f64(), 10.0)}" }
+                let rss = if q.5 == 0 { "null" } else { "${(q.4 / q.5.to_f64()).trunc().to_i64()}" }
+                all.push("{\"app\":${daemon.quoted(q.0)},\"pid\":${q.1},\"cpu\":$cpu,\"rss\":$rss}")
+            }
+            f.raw("procs", "[${std.text.join(all, ",")}]")
+        }
+        out.push(f.finish())
+    }
+    out
+}
+
+/// A list's items over rows in time's order, each as the last row it's in had it, its changes added up.
+priv struct Item { name: str, raw: str, changes: Vec<Option<i64>> }
+
+priv fn items_of(rows: Vec<str>, list: str, by: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for r in rows {
+        let it = daemon.list_at(daemon.cursor(r), list)
+        while daemon.next_of(mut it) is .Some(x) {
+            let one = Item { name: daemon.text_at(x, by), raw: daemon.raw_of(x), changes: [daemon.opt_int(x, "count_change"), daemon.opt_int(x, "bytes_change")] }
+            let i = out.find_index({ o => o.name == one.name }) ?? out.len()
+            if i == out.len() { out.push(one); continue }
+            for k in 0..2 { if out[i].changes[k] is .Some(was) { one.changes[k] = .Some(was + (one.changes[k] ?? 0)) } }
+            out[i] = one
+        }
+    }
+    out
+}
+
+priv fn Item.write(i: Item) -> str {
+    let raw = i.raw.clone()
+    if i.changes[0] is .Some(n) { raw = daemon.set_field(raw, "count_change", "$n") }
+    if i.changes[1] is .Some(n) { raw = daemon.set_field(raw, "bytes_change", "$n") }
+    raw
+}
+
+/// Memory snapshots, a row each span a process (and each version of its code).
+fn roll_memory(rows: Vec<str>, span: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in heaped(rows, span, { c => "${daemon.text_at(c, "app")}\n${daemon.opt_int(c, "pid") ?? -1}" }) {
+        let these = g.rows.clone()
+        these.sort_by { a, b => { let (x, y) = (daemon.num_at(daemon.cursor(a), "at"), daemon.num_at(daemon.cursor(b), "at")); if x < y { .Less } else if x > y { .Greater } else { .Equal } } }
+        let first = daemon.cursor(these[0])
+        let f = daemon.Fields.new()
+        rolled_head(mut f, these[0], g.bucket * span, span)
+        f.text("app", daemon.text_at(first, "app"))
+        if daemon.opt_int(first, "pid") is .Some(p) { f.int("pid", p) }
+        if mean_of(these, "objects") is .Some(m) { f.int("objects", m.trunc().to_i64()) }
+        if mean_of(these, "took") is .Some(m) { f.num("took", places(m, 10000.0)) }
+        let trim: Option<i64> = .None
+        let totals: Vec<(str, f64, i64)> = []
+        let sites = false
+        for r in these {
+            let c = daemon.cursor(r)
+            if daemon.opt_int(c, "trim") is .Some(n) { if n >= (trim ?? n) { trim = .Some(n) } }
+            if daemon.node_at(c, "sites") is .Some(_) { sites = true }
+            let it = daemon.list_at(c, "totals")
+            while daemon.next_of(mut it) is .Some(t) {
+                let name = daemon.text_at(t, "name")
+                let i = totals.find_index({ x => x.0 == name }) ?? totals.len()
+                if i == totals.len() { totals.push((name, 0.0, 0)) }
+                totals[i] = (totals[i].0.clone(), totals[i].1 + daemon.num_at(t, "bytes"), totals[i].2 + 1)
+            }
+        }
+        if trim is .Some(n) { f.int("trim", n) }
+        let sums: Vec<str> = ["{\"name\":${daemon.quoted(t.0)},\"bytes\":${(t.1 / t.2.to_f64()).trunc().to_i64()}}" for t in totals]
+        f.raw("totals", "[${std.text.join(sums, ",")}]")
+        // (what the last snapshot has, and what came and went by more or less than nothing)
+        for (list, by) in [("held", "name"), ("sites", "where")] {
+            if list == "sites" && !sites { continue }
+            let last = daemon.cursor(these[these.len() - 1])
+            let names: Vec<str> = []
+            let it = daemon.list_at(last, list)
+            while daemon.next_of(mut it) is .Some(x) { names.push(daemon.text_at(x, by)) }
+            let all: Vec<str> = []
+            for i in items_of(these, list, by) { if names.contains(i.name) || list == "held" && (i.changes[0] ?? 0) != 0 { all.push(i.write()) } }
+            f.raw(list, "[${std.text.join(all, ",")}]")
+        }
+        out.push(f.finish())
+    }
+    out
+}
+
+// Counts
+
+pub struct Within { pub kind: str, pub name: str, pub seconds: f64 }
+
+/// What's counted of one thing in one app.
+pub struct Tally {
+    pub app: str, pub kind: str, pub name: str
+    pub count: i64 = 0, pub seconds: f64 = 0.0, pub most: f64 = 0.0
+    /// A function's own seconds, and what they were within.
+    pub own: Option<f64> = .None
+    pub within: Vec<Within> = []
+    /// How its programs failed: nonzero, signal, timeout, unstarted.
+    pub failures: Vec<Option<i64>> = []
+}
+
+const FAILURES: [str; 4] = ["nonzero", "signal", "timeout", "unstarted"]
+
+pub struct Tallies { pub all: Vec<Tally> = [], pub where: Map<str, u64> = Map.new() }
+
+fn Tallies.at(mut t: Tallies, app: str, kind: str, name: str) -> u64 {
+    let key = "$app\n$kind\n$name"
+    if t.where.get_cloned_str(key) is .Some(i) { return i }
+    let i = t.all.len()
+    t.where.insert(key, i)
+    t.all.push(Tally { app: app.clone(), kind: kind.clone(), name: name.clone() })
+    i
+}
+
+/// A row's counts added in.
+fn Tallies.add(mut t: Tallies, row: std.json.Cursor) {
+    let app = daemon.text_at(row, "app")
+    let it = daemon.list_at(row, "counts")
+    while daemon.next_of(mut it) is .Some(c) {
+        let i = t.at(app, daemon.text_at(c, "kind"), daemon.text_at(c, "name"))
+        t.all[i].count += daemon.int_at(c, "count")
+        t.all[i].seconds += daemon.num_at(c, "seconds")
+        let most = daemon.num_at(c, "max")
+        if most > t.all[i].most { t.all[i].most = most }
+        if daemon.node_at(c, "failures") is .Some(f) {
+            if daemon.is_object(f) {
+                if t.all[i].failures.len() == 0 { t.all[i].failures = [.None, .None, .None, .None] }
+                for k in 0..4 { if daemon.opt_int(f, FAILURES[k]) is .Some(n) { t.all[i].failures[k] = .Some((t.all[i].failures[k] ?? 0) + n) } }
+            }
+        }
+        if daemon.opt_num(c, "own") is .Some(own) {
+            t.all[i].own = .Some((t.all[i].own ?? 0.0) + own)
+            let w = daemon.list_at(c, "within")
+            while daemon.next_of(mut w) is .Some(x) {
+                let (kind, name, s) = (daemon.text_at(x, "kind"), daemon.text_at(x, "name"), daemon.num_at(x, "seconds"))
+                let at = t.all[i].within.find_index({ o => o.kind == kind && o.name == name }) ?? t.all[i].within.len()
+                if at == t.all[i].within.len() { t.all[i].within.push(Within { kind, name, seconds: 0.0 }) }
+                t.all[i].within[at].seconds += s
+            }
+        }
+    }
+}
+
+/// The most times first, functions after everything else.
+fn Tallies.sorted(move t: Tallies) -> Vec<Tally> {
+    let all = t.all.clone()
+    for i in 0..all.len() {
+        all[i].within.sort_by { a, b => if a.seconds > b.seconds { .Less } else if a.seconds < b.seconds { .Greater } else { .Equal } }
+        all[i].within.truncate(3)
+        all[i].within.retain { w => w.seconds > 0.0 }
+    }
+    all.sort_by { a, b =>
+        let (x, y) = (a.kind == "function", b.kind == "function")
+        if x != y { if y { .Less } else { .Greater } }
+        else if a.count != b.count { if a.count > b.count { .Less } else { .Greater } }
+        else if a.seconds != b.seconds { if a.seconds > b.seconds { .Less } else { .Greater } }
+        else if a.name < b.name { .Less } else if b.name < a.name { .Greater } else { .Equal }
+    }
+    all
+}
+
+fn Tally.write(t: Tally, with_app: bool) -> str {
+    let f = daemon.Fields.new()
+    if with_app { f.text("app", t.app) }
+    f.text("kind", t.kind)
+    f.text("name", t.name)
+    f.int("count", t.count)
+    f.num("seconds", places(t.seconds, 1000000.0))
+    f.raw("max", if t.most == 0.0 { "null" } else { "${places(t.most, 1000000.0)}" })
+    if t.own is .Some(own) {
+        f.num("own", places(own, 1000000.0))
+        let all: Vec<str> = ["{\"kind\":${daemon.quoted(w.kind)},\"name\":${daemon.quoted(w.name)},\"seconds\":${places(w.seconds, 1000000.0)}}" for w in t.within]
+        f.raw("within", "[${std.text.join(all, ",")}]")
+    }
+    if t.failures.len() == 4 {
+        let o = daemon.Fields.new()
+        for k in 0..4 { if t.failures[k] is .Some(n) { o.int(FAILURES[k], n) } }
+        f.raw("failures", o.finish())
+    }
+    f.finish()
+}
+
+/// Rows of counts, a row each span a process (and each version of its code).
+fn roll_counts(rows: Vec<str>, span: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for g in heaped(rows, span, { c => daemon.text_at(c, "app") }) {
+        let t = Tallies {}
+        let (at, from): (f64, Option<f64>) = (0.0, .None)
+        for r in g.rows {
+            let c = daemon.cursor(r)
+            let (a, b) = (daemon.num_at(c, "at"), daemon.num_at(c, "from"))
+            if a > at { at = a }
+            if b < (from ?? b + 1.0) { from = .Some(b) }
+            t.add(c)
+        }
+        let first = daemon.cursor(g.rows[0])
+        let counts: Vec<str> = [x.write(false) for x in t.sorted()]
+        let f = daemon.Fields.new()
+        f.num("at", at)
+        f.num("from", from ?? at)
+        f.int("span", span)
+        f.text("app", daemon.text_at(first, "app"))
+        f.raw("commit", if daemon.opt_text(first, "commit") is .Some(x) { daemon.quoted(x) } else { "null" })
+        f.raw("wire", if daemon.opt_int(first, "wire") is .Some(n) { "$n" } else { "null" })
+        f.raw("counts", "[${std.text.join(counts, ",")}]")
+        out.push(f.finish())
+    }
+    out
+}
+
+fn rolled(kind: str, rows: Vec<str>, span: i64) -> Vec<str> {
+    if kind == "metrics" { roll_samples(rows, span) } else if kind == "memory" { roll_memory(rows, span) } else { roll_counts(rows, span) }
+}
+
+/// The seconds a row of a kind is of once it's so many days old; 0: one moment's still.
+fn span_of(kind: str, age: i64) -> i64 {
+    if kind == "metrics" { return if age > 7 { 3600 } else if age > 1 { 60 } else { 0 } }
+    if kind == "memory" { return if age > 7 { 3600 } else if age > 1 { 600 } else { 0 } }
+    // (a day's counts, a row a minute of every function counted, are an hour a row once it's past)
+    if kind == "counters" && age > 1 { 3600 } else { 0 }
+}
+
+/// A day's file rolled up to a row each span seconds, unless it is already: into a file beside it, put in its place whole.
+fn roll_file(path: str, kind: str, span: i64) needs { daemon.Away } fails { std.sys.IoError } {
+    let needed = false
+    let look = daemon.Lines.open(path, 0)?
+    while look.next_text() is .Some(line) { if !needed && daemon.is_json(line) && daemon.num_at(daemon.cursor(line), "span") < span.to_f64() { needed = true } }
+    look.close()
+    if !needed { return }
+    let beside = "$path.rolling"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(beside), .Truncate, 0o666)?
+    let lines = try { daemon.Lines.open(path, 0)? } catch { e => { std.sys.Fs.close(move fd)?; fail e } }
+    let wrote: Result<(), std.sys.IoError> = .Ok(())
+    let chunk: Vec<str> = []
+    loop {
+        let line = lines.next_text()
+        let over = line is .None
+        if line is .Some(l) { if daemon.is_json(l) { chunk.push(l.clone()) } }
+        if chunk.len() >= ROLL_ROWS || over && chunk.len() > 0 {
+            let text = "${std.text.join(rolled(kind, chunk, span), "\n")}\n"
+            chunk.clear()
+            if wrote is .Ok(_) { wrote = try { std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?; .Ok(()) } catch { e => .Err(e) } }
+        }
+        if over { break }
+    }
+    lines.close()
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e.clone() }
+    std.sys.Fs.rename(beside, path)?
+}
+
+/// Old days rolled up; `today` in days since 1970.
+pub fn roll_days(dir: str, today: i64) needs { daemon.Away } {
+    for kind in ["metrics", "counters", "memory"] {
+        let names = try { std.sys.Fs.list("$dir/$kind")? } catch { _ => continue }
+        for e in names {
+            if !e.name.ends_with(".jsonl") { continue }
+            let .Some(day) = day_number(e.name[0..e.name.len - 6]) else { continue }
+            let span = span_of(kind, today - day)
+            if span > 0 { try { roll_file("$dir/$kind/${e.name}", kind, span)? } catch { why => std.sys.Stdio.eprintln("baude-server: telemetry: ${e.name} not rolled up: ${daemon.os_text(why, "")}") } }
+        }
+    }
+}
+
+// What each app profiles
+
+/// Every count of a time added up, what Baude kept before there were counts too (telemetry/YYYY-MM-DD.jsonl: seconds on
+/// each page, uses of each menu item).
+pub fn counted_in(r: Reading, legacy: bool) -> Vec<Tally> needs { daemon.Away } {
+    let t = Tallies {}
+    each_row(r, "counters") { (line: [u8], _: f64) -> () => t.add(std.json.Cursor.new(line)) }
+    if !legacy { return t.sorted() }
+    let names = try { std.sys.Fs.list(r.dir)? } catch { _ => return t.sorted() }
+    for e in names {
+        if !e.name.ends_with(".jsonl") { continue }
+        for line in daemon.splitlines(text_of("${r.dir}/${e.name}")) {
+            if !daemon.is_json(line) { continue }
+            let c = daemon.cursor(line)
+            let (at, app) = (daemon.num_at(c, "at"), daemon.text_at(c, "app"))
+            if at < r.from || at > r.to || !(profiled(app) && app != "host" || app == "phone" || app == "emission") { continue }
+            for (key, kind) in [("seconds", "screen"), ("uses", "menu")] {
+                let .Some(all) = daemon.node_at(c, key) else { continue }
+                if !daemon.is_object(all) { continue }
+                let it = all
+                while daemon.next_field(mut it) is .Some(f) {
+                    let (i, n) = (t.at(app, kind, cut(daemon.key_of(f), TEXT_MAX)), daemon.as_num(f.value) ?? 0.0)
+                    if kind == "screen" { t.all[i].seconds += n } else { t.all[i].count += n.to_i64() }
+                }
+            }
+        }
+    }
+    t.sorted()
+}
+
+/// What `app` profiles now: two of its eight most worth it, each pair for ten minutes in turn. A function's worth its own
+/// seconds, and more for those within something slow.
+fn picks_of(app: str, all: Vec<Tally>, now: f64) -> Vec<(str, Tally, str)> {
+    let each: Map<str, f64> = Map.new()
+    for t in all { if t.app == app && t.count != 0 && (t.kind == "part" || t.kind == "menu" || t.kind == "op") { each.insert("${t.kind}\n${t.name}", t.seconds / t.count.to_f64()) } }
+    let scored: Vec<(f64, str, Tally, str)> = []
+    for t in all {
+        let own = t.own ?? 0.0
+        if t.app != app || t.kind != "function" || own <= 0.0 || !t.name.contains(":") || t.name.contains("<") { continue }
+        let called = t.name[(daemon.place_of(t.name, ":") ?? 0) + 1..t.name.len].clone()
+        if daemon.last_place_of(called, ".") is .Some(i) { called = called[i + 1..called.len].clone() }
+        if called.starts_with("telemetry") { continue }
+        let (score, most, within): (f64, f64, str) = (own, 0.0, "null")
+        for w in t.within {
+            let mean = each.get_cloned_str("${w.kind}\n${w.name}") ?? 0.0
+            let by = if mean / 0.1 < 10.0 { mean / 0.1 } else { 10.0 }
+            score += w.seconds * by
+            if within == "null" || w.seconds * by > most {
+                most = w.seconds * by
+                within = "{\"kind\":${daemon.quoted(w.kind)},\"name\":${daemon.quoted(w.name)},\"seconds\":${w.seconds},\"each\":${places(mean, 1000000.0)}}"
+            }
+        }
+        scored.push((score, t.name.clone(), t.clone(), within))
+    }
+    scored.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else if b.1 < a.1 { .Greater } else { .Equal } }
+    scored.truncate(CANDIDATES)
+    scored.sort_by { a, b => if a.1 < b.1 { .Less } else if b.1 < a.1 { .Greater } else { .Equal } }
+    if scored.len() == 0 { return [] }
+    let turns = (scored.len() + 1) / 2
+    let turn = (now / 600.0).floor().to_i64().to_u64() % turns
+    let out: Vec<(str, Tally, str)> = []
+    for i in turn * 2..scored.len() { if out.len() < 2 { out.push((scored[i].1.clone(), scored[i].2.clone(), scored[i].3.clone())) } }
+    out
+}
+
+/// The job: every app's picks, from the last day's counts.
+pub fn aim(dir: str, now: f64) -> Vec<(str, str)> needs { daemon.Away } {
+    let (from, to) = (places(now - 86400.0, 1000.0), places(now, 1000.0))
+    let all = counted_in(Reading { dir: dir.clone(), what: [], from, to, limit: 1, now, head: "", errors: [] }, false)
+    let out: Vec<(str, str)> = []
+    for app in PROFILED {
+        let picks: Vec<str> = []
+        for p in picks_of(app, all, now) {
+            let f = daemon.Fields.new()
+            f.text("function", p.0)
+            f.int("count", p.1.count)
+            f.num("seconds", places(p.1.own ?? 0.0, 1000000.0))
+            f.num("from", from)
+            f.num("to", to)
+            f.raw("within", p.2)
+            picks.push(f.finish())
+        }
+        out.push((app.clone(), "[${std.text.join(picks, ",")}]"))
+    }
+    out
+}

@@ -1,0 +1,98 @@
+/// Untyped: Codex's App Server's own lines for its voice, read into `VoiceLine`, and what it's told.
+namespace daemon.tools
+
+/// How Codex is told, as the desktop's voice tells it (it answers every request it's sent).
+const VOICE_INSTRUCTIONS: str = "You are the voice interface for Baude. Never run tools or start tasks. Baude handles the chat and all actions."
+const VOICE_PROMPT: str = "You are Baude's voice interface. The active chat receives the user's speech automatically and supplies answers. Listen silently until Baude supplies the reply. Never acknowledge or answer transcript fragments. Never execute tasks, never claim approval and never delegate. Speak the provided chat replies naturally."
+const CALL_INSTRUCTIONS: str = "You are speaking in Baude. You must use your native delegation to Codex for every request to switch, transfer, connect or hand over to Meta Shell, a bot or a chat. These are software operations, never a request to disconnect this audio transport. Send the original request to Codex as a task immediately. Never answer a transfer request yourself. Never say you are switching, never end the session to perform a transfer. For example, when asked to hand over to Meta Shell, delegate a task to Codex to invoke the Baude voice tool with action meta. The active chat or Meta has a voice tool to hand the call to any chat or bot by its name or title in one step (switch), back to whoever handed it over (back), to the Meta shell (meta), or end the call. Bots and Meta can also control Baude windows and panes with the frame tool. Delegate requests for these actions to the active agent immediately, even when phrased indirectly. Do not claim an action happened before its result. Answer ordinary conversation directly. Prior messages are chat history for context. Do not speak or act on them until the user speaks. "
+const CODEX_READY: str = "{\"method\":\"initialized\"}\n"
+const CODEX_ACCOUNT: str = "{\"id\":2,\"method\":\"account/read\",\"params\":{}}\n"
+
+/// A line of Codex's App Server, what of it is used: an answer (its number, `result` or `error`), or a request or notice of its own.
+struct VoiceLine {
+    /// Its number as it was written, "" for none; and as one, if it's whole.
+    id: str = ""
+    number: Option<i64> = .None
+    /// Whether it has a method at all, text or not: then it's no answer.
+    asks: bool = false
+    method: str = ""
+    error: Option<str> = .None
+    sdp: Option<str> = .None
+    message: Option<str> = .None
+    reason: Option<str> = .None
+    role: str = ""
+    delta: Option<str> = .None
+    text: Option<str> = .None
+    /// The thread and turn it's of, and a request it hands over: its id and words.
+    on: str = ""
+    turn: str = ""
+    handoff: str = ""
+    asked: str = ""
+    account: str = ""
+    thread: Option<str> = .None
+    selected: Option<str> = .None
+    /// Each one's id and name; none when it gave no list.
+    voices: Option<Vec<(str, str)>> = .None
+}
+
+/// None if it isn't JSON; what isn't an object says nothing.
+fn voice_line(line: str) -> Option<VoiceLine> {
+    if !daemon.is_json(line) { return .None }
+    let c = daemon.cursor(line)
+    let r = VoiceLine {}
+    if !daemon.is_object(c) { return .Some(r) }
+    if daemon.field(c, "id") is .Some(id) { r.id = daemon.raw_of(id) }
+    r.number = daemon.opt_int(c, "id")
+    r.asks = daemon.field(c, "method") is .Some(_)
+    r.method = daemon.text_at(c, "method")
+    if daemon.node_at(c, "error") is .Some(e) { r.error = daemon.opt_text(e, "message") }
+    if daemon.node_at(c, "params") is .Some(p) {
+        r.sdp = daemon.opt_text(p, "sdp"); r.message = daemon.opt_text(p, "message"); r.reason = daemon.opt_text(p, "reason")
+        r.role = daemon.text_at(p, "role"); r.delta = daemon.opt_text(p, "delta"); r.text = daemon.opt_text(p, "text")
+        r.on = daemon.text_at(p, "threadId")
+        if daemon.node_at(p, "turn") is .Some(t) { r.turn = daemon.text_at(t, "id") }
+        if daemon.node_at(p, "item") is .Some(x) { if daemon.text_at(x, "type") == "handoff_request" { r.handoff = daemon.text_at(x, "handoff_id"); r.asked = daemon.text_at(x, "input_transcript") } }
+    }
+    if daemon.node_at(c, "result") is .Some(a) {
+        if daemon.node_at(a, "account") is .Some(x) { r.account = daemon.text_at(x, "type") }
+        if daemon.node_at(a, "thread") is .Some(x) { r.thread = daemon.opt_text(x, "id") }
+        r.selected = daemon.opt_text(a, "selected")
+        if daemon.node_at(a, "voices") is .Some(all) { if daemon.kind_of(all) is .Array {
+            let out: Vec<(str, str)> = []
+            let it = all
+            while daemon.next_of(mut it) is .Some(v) {
+                if daemon.opt_text(v, "voice") is .Some(id) { if daemon.opt_text(v, "name") is .Some(name) { out.push((id, name)) } }
+            }
+            r.voices = .Some(move out)
+        } }
+    }
+    .Some(r)
+}
+
+fn codex_hello() -> str { "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"baude_voice\",\"version\":\"0.1.0\"},\"capabilities\":{\"experimentalApi\":true}}}\n" }
+
+/// A thread that's kept nowhere and may do nothing.
+fn codex_thread() -> str { "{\"id\":3,\"method\":\"thread/start\",\"params\":{\"ephemeral\":true,\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\",\"developerInstructions\":${daemon.quoted(VOICE_INSTRUCTIONS)}}}\n" }
+
+/// Its call begun, with the WebRTC offer of whoever's on it.
+fn codex_call(thread: str, sdp: str) -> str {
+    "{\"id\":4,\"method\":\"thread/realtime/start\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"version\":\"v3\",\"outputModality\":\"audio\",\"includeStartupContext\":false,\"clientManagedHandoffs\":true,\"prompt\":${daemon.quoted(VOICE_PROMPT)},\"transport\":{\"type\":\"webrtc\",\"sdp\":${daemon.quoted(sdp)}}}}\n"
+}
+
+fn codex_speech(id: i64, thread: str, text: str) -> str { "{\"id\":$id,\"method\":\"thread/realtime/appendSpeech\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"text\":${daemon.quoted(text)}}}\n" }
+fn codex_stop(id: i64, thread: str) -> str { "{\"id\":$id,\"method\":\"thread/realtime/stop\",\"params\":{\"threadId\":${daemon.quoted(thread)}}}\n" }
+/// `id`: its request's number, as it was written.
+fn codex_refusal(id: str) -> str { "{\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Use the Baude chat for actions\"}}\n" }
+fn codex_voices(id: i64) -> str { "{\"id\":$id,\"method\":\"account/voiceSettings/read\",\"params\":{}}\n" }
+fn codex_picks(voice: str) -> str { "{\"id\":3,\"method\":\"account/voiceSettings/write\",\"params\":{\"voice\":${daemon.quoted(voice)}}}\n" }
+
+/// The same for a call whose peer is here: it's told how calls go, and what the chat's said so far.
+fn codex_forwarded(thread: str, sdp: str, history: Vec<(str, str)>) -> str {
+    let items = "{\"role\":\"developer\",\"text\":${daemon.quoted(CALL_INSTRUCTIONS)}}"
+    for x in history { items.push(",{\"role\":${daemon.quoted(x.0)},\"text\":${daemon.quoted(x.1)}}") }
+    "{\"id\":4,\"method\":\"thread/realtime/start\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"version\":\"v3\",\"outputModality\":\"audio\",\"includeStartupContext\":false,\"clientManagedHandoffs\":true,\"initialItems\":[$items],\"transport\":{\"type\":\"webrtc\",\"sdp\":${daemon.quoted(sdp)}}}}\n"
+}
+fn codex_hush(id: i64, thread: str, turn: str) -> str { "{\"id\":$id,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":${daemon.quoted(thread)},\"turnId\":${daemon.quoted(turn)}}}\n" }
+
+/// Whether the service says the person's begun to speak, on the data channel.
+fn begins_to_speak(text: str) -> bool { daemon.is_json(text) && daemon.text_at(daemon.cursor(text), "type") == "input_audio_buffer.speech_started" }

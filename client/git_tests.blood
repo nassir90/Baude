@@ -1,0 +1,285 @@
+namespace git_tests
+
+test "a diff's files, hunks and lines, numbered on both sides" {
+    let d = client.Patch.of("diff --git a/src/a b.rs b/src/a b.rs\nindex 1..2 100644\n--- a/src/a b.rs\t\n+++ b/src/a b.rs\t\n@@ -11,3 +11,4 @@ fn lamp()\n same\n-old\n+--- new\n+\tmore\n end\n\\ No newline at end of file\ndiff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n", false)
+    assert d.files.len() == 2
+    assert d.files[0].path == "src/a b.rs"
+    assert d.files[0].added == 2 && d.files[0].removed == 1
+    assert d.files[1].binary && d.files[1].path == "x.png" && d.files[1].from == d.files[1].to
+    assert d.rows.len() == 6
+    assert d.words(d.rows[0]) == "fn lamp()" && d.rows[0].kind is .Hunk && d.rows[0].news == 4
+    assert d.rows[2].old == 12 && d.rows[2].new == 0
+    assert d.words(d.rows[3]) == "--- new" && d.rows[3].new == 12
+    assert d.words(d.rows[4]) == "    more"
+    assert d.rows[5].old == 13 && d.rows[5].new == 14
+}
+
+test "renamed, new and oddly named files" {
+    let d = client.Patch.of("diff --git a/old.txt b/dir/new.txt\nsimilarity index 100%\nrename from old.txt\nrename to dir/new.txt\ndiff --git \"a/na\\303\\257ve.txt\" \"b/na\\303\\257ve.txt\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/na\\303\\257ve.txt\"\n@@ -0,0 +1 @@\n+hi\n", true)
+    assert d.cut
+    assert d.files[0].was == "old.txt" && d.files[0].path == "dir/new.txt" && d.files[0].change is .Renamed
+    assert d.files[1].path == "naïve.txt" && d.files[1].change is .Added && d.files[1].added == 1
+}
+
+test "a line too long is cut between letters" {
+    let long = ""
+    for _ in 0..1500 { long.push("é") }
+    let d = client.Patch.of("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1 @@\n+${long}\n", false)
+    assert d.goes_on(d.rows[1])
+    assert d.files[0].widest == 999
+}
+
+test "lanes: straight, and a merge that comes back" {
+    let l = client.Lanes {}
+    let m = l.row("m", ["a", "b"])
+    let b = l.row("b", ["c"])
+    let a = l.row("a", ["c"])
+    let c = l.row("c", [])
+    assert m.col == 0 && m.out.len() == 2 && m.out[1].0 == 1 && m.cols() == 2
+    assert b.col == 1 && b.through.len() == 1 && b.into.len() == 1
+    assert a.col == 0 && a.id == m.id
+    assert c.col == 0 && c.into.len() == 2 && c.out.len() == 0 && c.cols() == 1
+}
+
+fn target(session: str = "s1", folder: str = "/r") -> client.GitTarget { client.GitTarget { host: "h", session: session.clone(), folder: folder.clone() } }
+
+/// A page of a chat, its first read not asked yet.
+fn view() -> client.GitView {
+    let v = client.GitView { now: 1000.0 }
+    v.show(.Some(target()), false)
+    v
+}
+
+/// Answers all that's been asked, one after the other. What that asks for in turn is left in `asks`.
+fn answer(mut v: client.GitView, replies: Vec<str>) {
+    let asks = move std.mem.replace(mut v.asks, [])
+    assert asks.len() == replies.len()
+    for i in 0..asks.len() { v.took(asks[i].n, replies[i]) }
+}
+
+fn quiet(v: client.GitView) -> bool { v.asks.len() == 0 }
+
+fn patch(name: str) -> str { "diff --git a/${name} b/${name}\\n--- a/${name}\\n+++ b/${name}\\n@@ -0,0 +1 @@\\n+${name}\\n" }
+
+const TWO: str = "{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"branch\":{\"rev\":\"main\",\"sha\":\"b2\"},\"commits\":[{\"sha\":\"a1\"},{\"sha\":\"b2\"}]}"
+const CARD: str = "{\"op\":\"git\",\"sha\":\"b2\",\"message\":\"Two\",\"files\":[[\"x.rs\",1,0],[\"y.rs\",1,0],[\"p.png\",null,null,\"q.png\"]]}"
+
+fn shown_file(v: client.GitView) -> str {
+    let .Some(c) = v.card else { return "" }
+    match c.pane() { .File(alone, at) => c.shown_patch(alone).files[at].path.clone(), _ => "" }
+}
+
+fn reading(v: client.GitView) -> bool { let .Some(c) = v.card else { return false }; c.pane() is .Reading }
+fn docked(v: client.GitView) -> str { match v.card { .Some(c) => c.sha.clone(), .None => "" } }
+
+test "a page read, a merge opened, branches picked" {
+    let v = view()
+    v.load()
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"picked\":[\"main\"],\"commits\":[{\"sha\":\"m\",\"parents\":[\"b\",\"s\"]},{\"sha\":\"b\",\"parents\":[\"a\"]},{\"sha\":\"a\",\"parents\":[]}],\"branches\":[{\"rev\":\"main\",\"name\":\"main\",\"label\":\"main\",\"touched\":true},{\"rev\":\"x\",\"name\":\"x\",\"label\":\"x\"}]}"])
+    assert v.rows.len() == 3 && v.rows[0].merge && !v.rows[0].opened
+    // (an unopened merge draws as if it had only its first parent)
+    assert v.cols == 1
+    v.asks = []
+    v.toggle_merge("m")
+    answer(mut v, ["{\"op\":\"git\",\"commits\":[{\"sha\":\"s\",\"parents\":[\"a\"]}]}"])
+    assert v.rows.len() == 4 && v.rows[0].opened && v.cols == 2
+    let b = v.branches()
+    assert b[0].picked && !b[1].picked
+    // (one added before the first's been read, then both but it)
+    v.pick_branch("x", true)
+    assert v.asks.len() == 1 && v.revs == ["main", "x"]
+    v.pick_branch("main", true)
+    assert v.revs == ["x"]
+    v.asks = []
+    v.pick_branch("x", true)
+    assert quiet(v)
+    // (every branch shown: none's picked, till one is)
+    v.set_every(true)
+    assert !v.branches().any({ r => r.picked })
+    v.pick_branch("x", false)
+    assert !v.every && v.branches()[1].picked
+}
+
+test "each chat's page is as it was left" {
+    let v = view()
+    v.every = true
+    v.revs = ["dev"]
+    v.follow = false
+    v.show(.Some(target("s2", "/q")))
+    assert v.follow && !v.every
+    v.show(.Some(target()))
+    assert v.every && !v.follow && v.revs == ["dev"]
+}
+
+test "the dock follows the branch till a commit's picked" {
+    let v = view()
+    v.load()
+    // (the branch's own tip, not the newest commit)
+    answer(mut v, [TWO])
+    assert docked(v) == "b2"
+    answer(mut v, [CARD, "{\"op\":\"git\",\"text\":\"${patch("x.rs")}${patch("y.rs")}\"}"])
+    match v.card { .Some(c) => { assert c.pane() is .Commit }, .None => { assert false } }
+    v.open_tab(.File("y.rs"))
+    assert quiet(v) && shown_file(v) == "y.rs"
+    // (read again as the chat goes on: the tab stays)
+    v.load()
+    answer(mut v, [TWO])
+    assert quiet(v) && shown_file(v) == "y.rs"
+    v.open_card("a1")
+    let reading = move std.mem.replace(mut v.asks, [])
+    v.load()
+    answer(mut v, [TWO])
+    assert docked(v) == "a1"
+    // (what was being read of it comes in, though the page was read again meanwhile)
+    v.took(reading[0].n, "{\"op\":\"git\",\"sha\":\"a1\",\"files\":[[\"a.rs\",1,0]]}")
+    v.took(reading[1].n, "{\"op\":\"git\",\"text\":\"${patch("a.rs")}\"}")
+    v.open_tab(.File("a.rs"))
+    assert shown_file(v) == "a.rs"
+    v.open_card("b2")
+    assert quiet(v)
+    v.close_dock()
+    v.load()
+    answer(mut v, [TWO])
+    assert quiet(v) && docked(v) == ""
+}
+
+test "a file past the diff's end is read alone" {
+    let v = view()
+    v.open_card("b2")
+    answer(mut v, [CARD, "{\"op\":\"git\",\"truncated\":true,\"text\":\"${patch("x.rs")}${patch("y.rs")}\"}"])
+    v.open_tab(.File("x.rs"))
+    assert quiet(v) && shown_file(v) == "x.rs"
+    v.open_tab(.File("y.rs"))
+    assert reading(v)
+    answer(mut v, ["{\"op\":\"git\",\"text\":\"${patch("y.rs")}\"}"])
+    assert shown_file(v) == "y.rs"
+    v.open_tab(.File("y.rs"))
+    assert quiet(v)
+    match v.card { .Some(c) => match c.card { .Some(k) => { assert k.files[2].binary && k.files[2].named() == "q.png → p.png" }, .None => { assert false } }, .None => { assert false } }
+}
+
+test "a pull request in the dock" {
+    let v = view()
+    v.load()
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"repo\":\"example/shop\"}"])
+    v.asks = []
+    let pull = wire.PullInfo { number: 12, title: "Totals", state: "open", head: "totals" }
+    v.open_pull(pull)
+    assert v.asks.len() == 1 && v.asks[0].body.contains("\"example/shop\"")
+    answer(mut v, ["{\"op\":\"git\",\"author\":\"ada\",\"at\":1,\"base\":\"main\",\"body\":\"**Why**\",\"pr\":{\"number\":12,\"title\":\"Totals\",\"state\":\"merged\",\"head\":\"totals\"}}"])
+    match v.pull { .Some(p) => { let about = p.about(1000.0); assert about.starts_with("Merged · ") && about.ends_with(" · totals into main") }, .None => { assert false } }
+    // (kept for a while: opened again, nothing's asked)
+    v.open_card("m")
+    v.asks = []
+    assert v.pull is .None
+    v.open_pull(pull)
+    assert quiet(v)
+    v.now += 121.0
+    // (a read that fails leaves what was read)
+    v.open_pull(pull)
+    let n = v.asks[0].n
+    v.took(n, "", "offline")
+    match v.pull { .Some(p) => { assert p.page is .Some(_) && p.why == "" }, .None => { assert false } }
+    v.asks = []
+    v.open_pull(wire.PullInfo { number: 13 })
+    let m = v.asks[0].n
+    v.took(m, "", "offline")
+    match v.pull { .Some(p) => { assert p.why.contains("offline") }, .None => { assert false } }
+    // (each chat's own)
+    v.show(.Some(target("s2")))
+    assert v.pull is .None
+    v.show(.Some(target()))
+    match v.pull { .Some(p) => { assert p.pull.number == 13 }, .None => { assert false } }
+    v.close_dock()
+    assert v.pull is .None
+}
+
+test "a file being read stays when the chat commits" {
+    let v = view()
+    v.load()
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"commits\":[{\"sha\":\"b2\"},{\"sha\":\"a1\"}]}"])
+    v.open_tab(.File("x.rs"))
+    v.asks = []
+    v.load()
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"commits\":[{\"sha\":\"c3\"},{\"sha\":\"a1\"}]}"])
+    assert docked(v) == "b2"
+}
+
+test "read again as far as it was read, a late answer dropped" {
+    let v = view()
+    v.load()
+    let old = v.asks[0].n
+    v.asks = []
+    v.load()
+    v.took(old, TWO)
+    assert v.commits.len() == 0
+    let all = ""
+    for n in 0..120 { if n > 0 { all.push(",") }; all.push("{\"sha\":\"${n}\"}") }
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"commits\":[${all}]}"])
+    v.asks = []
+    v.load()
+    assert v.asks[0].body.contains("\"limit\":150")
+    v.asks = []
+    // (another branch's from its top)
+    v.pick(["x"])
+    assert v.asks[0].body.contains("\"limit\":50")
+}
+
+test "a link in the chat lights a row; one followed opens the merge it came in by" {
+    let v = view()
+    v.load()
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"commits\":[{\"sha\":\"abcdef\",\"refs\":[\"HEAD -> main\",\"origin/main\"]}]}"])
+    assert v.point_at("", "refs/heads/main", "") && v.lit == "abcdef"
+    assert !v.point_at("abc", "", "/r/")
+    assert v.point_at("abc", "", "/elsewhere") && v.lit == ""
+    v.asks = []
+    v.focus("", "s1", "")
+    answer(mut v, ["{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"found\":{\"sha\":\"s1\",\"merge\":\"m\"},\"commits\":[{\"sha\":\"m\",\"parents\":[\"b\",\"s1\"]},{\"sha\":\"b\"}]}"])
+    answer(mut v, ["{\"op\":\"git\",\"commits\":[{\"sha\":\"s1\",\"parents\":[\"b\"]}]}"])
+    assert docked(v) == "s1" && v.scroll_found && v.rows.len() == 3
+}
+
+test "titles, marks and people" {
+    assert client.commit_title("Merge pull request #7 from o/feat", "The feature\n") == "#7 The feature"
+    assert client.commit_title("Merge pull request #7 from o/feat", "Co-authored-by: x") == "#7 feat"
+    assert client.commit_title("Plain", "") == "Plain"
+    assert client.title_number("#12 A feature").0 == "#12" && client.title_number("#12 A feature").1 == "A feature"
+    assert client.title_number("#nothing to it").0 == "" && client.title_number("Fix #12").0 == ""
+    let said = ""
+    for m in client.git_marks(["tag: v1", "origin/HEAD", "origin/feat", "HEAD -> feat", "me/x"], [wire.PullInfo { number: 5, head: "feat" }, wire.PullInfo { number: 3, head: "feat" }]) {
+        match m { .Pull(p) => said.push("${p.number} "), .Ref(t, k) => said.push("${t}:${k} ") }
+    }
+    assert said == "5 feat:GitRefKind.Head me/x:GitRefKind.Local origin:GitRefKind.Remote v1:GitRefKind.Tag "
+    let cut = client.middle_cut("a-very-long-branch-name-that-goes-on", 24)
+    assert cut.starts_with("a-very-long…") && cut.ends_with("that-goes-on")
+    assert client.grouped(12400) == "12,400" && client.grouped(-999) == "-999"
+    assert client.face_url("12345+ada@users.noreply.github.com") == "https://avatars.githubusercontent.com/u/12345?s=40"
+    assert client.face_url("ada@users.noreply.github.com") == "https://github.com/ada.png?size=40" && client.face_url("ada@example.com") == ""
+    assert client.github_login("12345+ada@users.noreply.github.com") == "ada" && client.github_login("ada@example.com") == ""
+    let c = client.GitCard.of(wire.GitReply { author: "Ada", message: "Round it\n\nEach line.\n\n---------\n\nCo-Authored-By: Claude <c@example.com>", co: [wire.GitWho { name: "Claude", email: "c@example.com" }, wire.GitWho { name: "Bo", email: "b@example.com" }] })
+    assert c.title().0 == "Round it" && c.title().1 == "Each line."
+    assert client.together("Ada", c.said.co) == "Ada with Claude and Bo"
+}
+
+test "a commit's angle brackets are its own, its links and code stay" {
+    assert client.message_markdown("Takes a Vec<str> now") == "Takes a Vec\\<str> now"
+    assert client.message_markdown("See <https://example.org/a> or <ada@example.org>") == "See <https://example.org/a> or <ada@example.org>"
+    assert client.message_markdown("`Vec<str>`\n```\na<b>\n```\n<b>") == "`Vec<str>`\n```\na<b>\n```\n\\<b>"
+}
+
+fn page_of(from: i64, n: i64) -> str {
+    let rows = std.text.join(["{\"sha\":\"c${from - i}\",\"parents\":[\"c${from - i - 1}\"]}" for i in 0..n], ",")
+    "{\"op\":\"git\",\"top\":\"/r\",\"folder\":\"/r\",\"picked\":[\"main\"],\"more\":true,\"commits\":[${rows}]}"
+}
+
+test "read again while it's scrolled down, a log keeps the last commit it had, and grows by what's new alone" {
+    let v = view()
+    v.load()
+    answer(mut v, [page_of(1000, 50)])
+    v.scroll = client.GitScroll { row: 40 }
+    v.asks = []
+    v.load(true)
+    assert v.asks[0].body.contains("\"limit\":100")
+    answer(mut v, [page_of(1001, 100)])
+    assert v.commits.len() == 51 && v.commits[50].sha == "c951" && v.more
+}

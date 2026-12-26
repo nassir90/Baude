@@ -1,0 +1,362 @@
+/// What the `git` op answers: a folder's history, a commit and its diff, the Git page's whole read, GitHub's pull
+/// requests. Only in the folders of the chats here (the log also of this host's own code). Nothing's written; the page
+/// and the pull requests fetch when they're asked to.
+namespace daemon.machine
+
+const LOG_MOST: i64 = 200
+const DIFF_MOST: u64 = 400_000
+const FILES_MOST: u64 = 500
+const PAGE_MOST: i64 = 1000
+const CARD_PULLS: u64 = 10
+const PLAIN_FORMAT: str = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s"
+
+/// A git request, with what the loop knew.
+pub struct GitAsk {
+    pub line: str
+    pub places: Places
+    pub transcript: str = ""
+    pub finder: Option<daemon.chats.Finder> = .None
+}
+
+/// What its reads keep, given to a job and taken back.
+pub struct GitCaches {
+    pub git: GitKept = GitKept {}
+    pub gh: GhKept = GhKept {}
+    pub chat: ChatRead = ChatRead {}
+}
+
+/// An answer's line, or a failure's words.
+pub enum Answered { Line { json: str }, Failed { why: str } }
+
+fn reply(what: str) -> daemon.Fields { let f = daemon.Fields.op("git"); f.text("what", what); f }
+
+fn refused_with(what: str, why: str) -> Answered { let f = reply(what); f.text("error", why); .Line { json: f.finish() } }
+
+fn who_json(who: Vec<GitWho>) -> str { listed_json([w.json() for w in who]) }
+
+pub fn GitWho.json(w: GitWho) -> str { "{\"name\":${daemon.quoted(w.name)},\"email\":${daemon.quoted(w.email)}}" }
+
+pub fn listed_json(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+/// `whole`: with what it changed and who made it too.
+pub fn Commit.json(c: Commit, whole: bool) -> str {
+    let f = daemon.Fields.new()
+    f.text("sha", c.sha)
+    f.raw("parents", daemon.quoted_all(c.parents))
+    f.text("author", c.author)
+    f.text("email", c.email)
+    f.int("at", c.at)
+    f.raw("refs", daemon.quoted_all(c.refs))
+    f.text("subject", c.subject)
+    if whole {
+        f.int("ct", c.ct)
+        f.text("title", c.title)
+        f.int("files", c.files)
+        f.int("added", c.added)
+        f.int("removed", c.removed)
+        if c.co.len() > 0 { f.raw("co", who_json(c.co)) }
+    }
+    f.finish()
+}
+
+/// `listed`: as the page's list has it, which says of each whether it's a remote's and whether the chat touched it.
+pub fn Branch.json(b: Branch, listed: bool) -> str {
+    let f = daemon.Fields.new()
+    f.text("rev", b.rev)
+    f.opt_text("name", b.name)
+    f.opt_text("sha", b.sha)
+    f.opt_text("upstream", b.upstream)
+    f.int("ahead", b.ahead)
+    f.int("behind", b.behind)
+    f.flag("gone", b.gone)
+    f.opt_text("worktree", b.worktree)
+    if b.label is .Some(l) { f.text("label", l) }
+    if listed || b.remote { f.flag("remote", b.remote) }
+    if listed { f.flag("touched", b.touched) }
+    f.finish()
+}
+
+fn pulls_json(prs: Option<Vec<Pull>>) -> str { match prs { .Some(list) => listed_json([p.json() for p in list]), .None => "null" } }
+
+/// git's output as the host asks it, or what it said was wrong.
+fn asked_git(cwd: str, args: Vec<str>, limit: u64) -> std.Result<str, str> needs { Runs, daemon.Native } {
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: cwd.clone(), args: args.clone(), limit })? } catch { e => return .Err(daemon.os_text(e, "git")) }
+    if ran.code == 0 || ran.cut { return .Ok(ran.text()) }
+    let said = tidied(ran.said())
+    if said == "" { said = tidied(ran.text()) }
+    .Err(if said == "" { words.host_errors.git_failed() } else { said })
+}
+
+fn git_said(cwd: str, args: Vec<str>) -> str needs { Runs, daemon.Native } { if asked_git(cwd, args, 4_000_000) is .Ok(t) { t } else { "" } }
+
+fn hexy(t: str) -> bool {
+    if t.len < 4 || t.len > 64 { return false }
+    for i in 0..t.len { if !std.text.is_ascii_hexdigit(t.byte(i)) { return false } }
+    true
+}
+
+/// The repository named, if it's one's name.
+fn repo_named(c: std.json.Cursor) -> str { let r = daemon.text_at(c, "repo"); if repo_like(r) { r } else { "" } }
+
+fn repo_in(mut k: GitCaches, folder: str) -> str needs { Runs } {
+    let .Some(top) = top_of(mut k.git, folder) else { return "" }
+    github_repo(mut k.git, top) ?? ""
+}
+
+/// A git request's answer.
+pub fn git_answer(a: GitAsk, mut k: GitCaches) -> Answered needs { daemon.Away } {
+    let c = daemon.cursor(a.line)
+    let what = daemon.text_at(c, "what")
+    let repo = repo_named(c)
+    if what == "pull" && repo != "" { return pull_answer(c, repo) }
+    let known: Vec<str> = ["log", "card", "diff", "page", "pulls", "pull"]
+    if !known.contains(what) { return .Line { json: "{\"op\":\"git\",\"error\":\"git takes log, card, diff, page, pulls or pull\"}" } }
+    let (cwd, barred) = a.places.inside(daemon.text_at(c, "cwd"), what == "log")
+    match barred { .Says { text } => return .Failed { why: text.clone() }, .No => {} }
+    if what == "pulls" { return pulls_answer(c, if repo != "" { repo } else { repo_in(mut k, cwd) }, mut k) }
+    if what == "pull" { return pull_answer(c, repo_in(mut k, cwd)) }
+    let missing = missing_dep("git")
+    if missing != "" {
+        let f = reply(what)
+        if what == "page" { f.text("folder", cwd) }
+        f.raw("missing", missing)
+        return .Line { json: f.finish() }
+    }
+    if what == "page" { return page_answer(c, cwd, transcript_at(a.transcript, a.finder), mut k) }
+    let .Some(top) = top_of(mut k.git, cwd) else { return refused_with(what, words.host_errors.not_a_repo()) }
+    if what == "log" { return log_answer(c, cwd, top, mut k) }
+    let sha = daemon.text_at(c, "sha")
+    if sha == "" || sha.starts_with("-") { return refused_with(what, "a commit's sha, please") }
+    if what == "diff" { return diff_answer(c, top, sha, mut k) }
+    if daemon.flag_at(c, "github") { github_card(top, sha, mut k) } else { card_answer(top, sha, mut k) }
+}
+
+fn pull_answer(c: std.json.Cursor, repo: str) -> Answered needs { Runs } {
+    let number = daemon.opt_int(c, "number") ?? 0
+    if repo == "" || number <= 0 { return refused_with("pull", "a GitHub repository's pull request, please") }
+    let p = pull_page(repo, number)
+    if p.error != "" || p.pull.number == 0 { return refused_with("pull", p.error) }
+    let f = reply("pull")
+    f.raw("pr", p.pull.json())
+    f.text("author", p.author)
+    f.int("at", p.at)
+    f.text("base", p.base)
+    f.text("body", p.body)
+    f.raw("co", who_json(p.co))
+    f.text("repo", repo)
+    .Line { json: f.finish() }
+}
+
+fn pulls_answer(c: std.json.Cursor, repo: str, mut k: GitCaches) -> Answered needs { Runs } {
+    let f = reply("pulls")
+    if repo == "" {
+        f.raw("repo", "null")
+        f.raw("prs", "null")
+        f.flag("gh", false)
+        return .Line { json: f.finish() }
+    }
+    let fresh = daemon.flag_at(c, "fresh")
+    let prs = k.gh.pulls_read(repo, fresh)
+    f.text("repo", repo)
+    f.raw("prs", pulls_json(prs))
+    f.flag("gh", gh_path() is .Some(_) && !k.gh.signed_out())
+    let head = daemon.text_at(c, "head")
+    if head.starts_with("-") { head = "" }
+    let people = daemon.flag_at(c, "people")
+    if head != "" || people {
+        let signed = k.gh.look(fresh) == "signed_in"
+        f.flag("signed_in", signed)
+        if signed && head != "" { if k.gh.pull_from(repo, head, prs ?? [], fresh) is .Some(p) { f.raw("pr", p.json()) } }
+        if signed && people {
+            let faces = daemon.Fields.new()
+            for e in k.gh.faces_of(repo).entries() { faces.text(e.0, e.1) }
+            f.raw("avatars", faces.finish())
+        }
+    }
+    .Line { json: f.finish() }
+}
+
+fn log_answer(c: std.json.Cursor, cwd: str, top: str, mut k: GitCaches) -> Answered needs { Runs, daemon.Native } {
+    let asked = daemon.opt_int(c, "limit") ?? 0
+    let limit = if asked == 0 { 50 } else if asked < 1 { 1 } else if asked > LOG_MOST { LOG_MOST } else { asked }
+    let skip = std.num.max<i64>(daemon.opt_int(c, "skip") ?? 0, 0)
+    let every = daemon.flag_at(c, "every")
+    let revs = valid_revs(daemon.texts_at(c, "revs"))
+    let f = reply("log")
+    f.text("top", top)
+    let commits: Vec<Commit> = []
+    let more = false
+    if every || daemon.node_at(c, "revs") is .Some(_) {
+        if every { revs = ["--branches", "--remotes", "--tags"] }
+        commits = git_log(mut k.git, top, revs, limit.to_u64(), skip.to_u64(), daemon.flag_at(c, "first_parent"))
+        more = commits.len().to_i64() >= limit
+        f.raw("commits", listed_json([x.json(true) for x in commits]))
+    } else {
+        let rev = daemon.text_at(c, "rev")
+        if rev == "" || rev.starts_with("-") { rev = "HEAD" }
+        let log: str = match asked_git(cwd, ["log", PLAIN_FORMAT, "-n", "$limit", "--skip", "$skip", rev, "--"], 4_000_000) {
+            .Ok(t) => t.clone()
+            .Err(why) => return refused_with("log", why)
+        }
+        let name = tidied(git_said(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]))
+        let upstream = tidied(git_said(cwd, ["rev-parse", "--abbrev-ref", "@{upstream}"]))
+        let b = daemon.Fields.new()
+        b.opt_text("name", some_or_none(name))
+        b.opt_text("upstream", some_or_none(upstream))
+        let apart = if upstream == "" { [] } else { daemon.words_of(git_said(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"])) }
+        if apart.len() == 2 { b.int("ahead", int_of(apart[0])); b.int("behind", int_of(apart[1])) }
+        f.raw("branch", b.finish())
+        commits = log_lines(log)
+        let lines: i64 = 0
+        for i in 0..log.len { if log.byte(i) == '\n' { lines += 1 } }
+        more = lines >= limit
+        f.raw("commits", listed_json([x.json(false) for x in commits]))
+    }
+    f.int("skip", skip)
+    f.flag("more", more)
+    .Line { json: f.finish() }
+}
+
+fn diff_answer(c: std.json.Cursor, top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs, daemon.Native } {
+    let path = daemon.opt_text(c, "path")
+    // (a merge's against its first parent, as its card counts it; names as they are, never patterns or in escapes; one
+    // renamed by its old name too, else it's all new)
+    let args: Vec<str> = ["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=", "-M", "-m", "--first-parent", sha.clone(), "--"]
+    if path is .Some(p) {
+        if p != "" {
+            if renamed_from(mut k.git, top, sha, p) is .Some(was) { args.push(was) }
+            args.push(p.clone())
+        }
+    }
+    let diff: str = match asked_git(top, args, DIFF_MOST + 1) { .Ok(t) => t.clone(), .Err(why) => return refused_with("diff", why) }
+    let shown = first_chars(diff, DIFF_MOST)
+    let f = reply("diff")
+    f.text("sha", sha)
+    f.opt_text("path", path)
+    f.text("text", shown)
+    f.flag("truncated", shown.len < diff.len)
+    .Line { json: f.finish() }
+}
+
+/// A text's first so many characters.
+fn first_chars(t: str, most: u64) -> str {
+    if t.len <= most { return t.clone() }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < t.len && n < most { at += t.decode_char(at).len; n += 1 }
+    t[0..at].clone()
+}
+
+fn card_answer(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs, daemon.Native } {
+    let .Some(d) = commit_card(mut k.git, top, sha) else { return refused_with("card", daemon.copy.say_with("git.no_commit", [("sha", daemon.copy.text(sha))])) }
+    let holding = asked_git(top, ["for-each-ref", "--contains", d.sha.clone(), "--format=%(refname)", "refs/heads", "refs/remotes"], 20_000)
+    let on: Vec<str> = []
+    let remotes: Vec<str> = []
+    for r in daemon.words_of(if holding is .Ok(t) { t.clone() } else { "" }) {
+        if r.starts_with("refs/heads/") { on.push(r[11..r.len].clone()) }
+        if r.starts_with("refs/remotes/") && !r.ends_with("/HEAD") { remotes.push(r[13..r.len].clone()) }
+    }
+    let f = reply("card")
+    f.raw("on", daemon.quoted_all(on))
+    f.raw("remotes", daemon.quoted_all(remotes))
+    if remotes.len() > 0 { if github_repo(mut k.git, top) is .Some(repo) { f.text("url", "https://github.com/$repo/commit/${d.sha}") } }
+    f.raw("parents", daemon.quoted_all(d.parents))
+    f.text("author", d.author)
+    f.text("email", d.email)
+    f.int("at", d.at)
+    f.int("ct", d.ct)
+    f.text("committer", d.committer)
+    f.text("message", d.message)
+    f.raw("co", who_json(d.co))
+    let files: Vec<str> = []
+    for x in d.files { if files.len() < FILES_MOST { files.push("[${daemon.quoted(x.path)},${int_or_null(x.added)},${int_or_null(x.removed)},${daemon.quoted_or_null(x.was)}]") } }
+    f.raw("files", listed_json(files))
+    f.flag("more_files", d.files.len() > FILES_MOST)
+    f.opt_text("login", d.login)
+    f.text("sha", d.sha)
+    .Line { json: f.finish() }
+}
+
+fn int_or_null(n: Option<i64>) -> str { match n { .Some(x) => "$x", .None => "null" } }
+
+/// What GitHub knows of a commit: who made it, and the pull requests it's in.
+fn github_card(top: str, sha: str, mut k: GitCaches) -> Answered needs { Runs } {
+    let f = reply("card")
+    f.text("sha", sha)
+    let repo = github_repo(mut k.git, top) ?? ""
+    if repo == "" || !hexy(sha) || k.gh.look(false) != "signed_in" { return .Line { json: f.finish() } }
+    if gh_json(["api", "repos/$repo/commits/$sha"]) is .Some(said) {
+        if daemon.node_at(daemon.cursor(said), "author") is .Some(by) {
+            let login = daemon.text_at(by, "login")
+            if login != "" { f.text("login", login) }
+        }
+    }
+    let prs: Vec<str> = []
+    let list = daemon.cursor(gh_json(["api", "repos/$repo/commits/$sha/pulls"]) ?? "[]")
+    if daemon.kind_of(list) is .Array {
+        for _ in 0..CARD_PULLS {
+            let .Some(p) = daemon.next_of(mut list) else { break }
+            let .Some(number) = daemon.opt_int(p, "number") else { continue }
+            let state = if daemon.text_at(p, "merged_at") != "" { "merged" } else { daemon.text_at(p, "state") }
+            prs.push(Pull { number, title: daemon.text_at(p, "title"), state, url: daemon.text_at(p, "html_url") }.json())
+        }
+    }
+    f.raw("prs", listed_json(prs))
+    .Line { json: f.finish() }
+}
+
+fn page_answer(c: std.json.Cursor, cwd: str, transcript: str, mut k: GitCaches) -> Answered needs { Runs } {
+    let then = daemon.text_at(c, "then")
+    let asked = daemon.opt_int(c, "limit") ?? 50
+    let limit = if asked < 1 { 1 } else if asked > PAGE_MOST { PAGE_MOST } else { asked }
+    limit = (limit + 49) / 50 * 50
+    if transcript != "" { k.chat.read(transcript) }
+    let worked = k.chat.worked()
+    let page = gather(mut k.git, PageAsked {
+        folder: cwd.clone(), worked: worked.clone(), picked: valid_revs(daemon.texts_at(c, "revs")), follow: daemon.opt_flag(c, "follow") ?? true,
+        every: daemon.flag_at(c, "every"), commit: if hexy(then) { then } else { "" }, fetch: daemon.flag_at(c, "fetch"), limit: limit.to_u64()
+    })
+    let f = reply("page")
+    let .Some(p) = page else {
+        f.text("folder", cwd)
+        f.text("error", words.host_errors.not_a_repo())
+        return .Line { json: f.finish() }
+    }
+    f.text("top", p.top)
+    f.text("folder", cwd)
+    f.raw("branches", listed_json([b.json(true) for b in p.branches]))
+    f.raw("picked", daemon.quoted_all(p.picked))
+    f.text("rev", p.rev)
+    f.opt_text("mine", p.mine)
+    if p.branch is .Some(b) { f.raw("branch", b.json(false)) }
+    f.raw("parent", if p.parent is .Some(x) { "{\"name\":${daemon.quoted(x.name)},\"base\":${daemon.quoted(x.base)},\"ahead\":${x.ahead},\"behind\":${x.behind}}" } else { "null" })
+    f.raw("commits", listed_json([x.json(true) for x in p.commits]))
+    f.raw("own", daemon.quoted_all(p.own))
+    f.raw("theirs", daemon.quoted_all(p.theirs))
+    f.raw("revs", daemon.quoted_all([r.clone() for r in p.revs if !r.starts_with("--")]))
+    f.opt_text("repo", p.repo)
+    f.flag("every", p.every)
+    f.raw("fetched", if p.fetched is .Some(b) { if b { "true" } else { "false" } } else { "null" })
+    f.raw("found", if p.found is .Some(x) { "{\"sha\":${daemon.quoted(x.sha)},\"merge\":${daemon.quoted_or_null(x.merge)}}" } else { "null" })
+    f.flag("more", p.commits.len() >= limit.to_u64())
+    let made: Vec<str> = []
+    for e in k.chat.events {
+        if e.kind == "commit" { made.push("{\"sha\":${daemon.quoted(e.sha)},\"subject\":${daemon.quoted(e.subject)},\"tool_use_id\":${daemon.quoted(e.call)},\"branch\":${daemon.quoted_or_null(some_or_none(e.branch))}}") }
+    }
+    f.raw("made", listed_json(made))
+    let heads: Vec<str> = []
+    if p.mine is .Some(m) { heads.push(m.clone()) }
+    for b in worked { if !heads.contains(b) { heads.push(b.clone()) } }
+    f.raw("heads", daemon.quoted_all(heads))
+    let repo = p.repo ?? ""
+    let opened: Vec<str> = []
+    for e in k.chat.events {
+        if e.kind != "pr" || repo == "" { continue }
+        let .Some(x) = pull_of(e.url) else { continue }
+        if std.text.lower(x.repo) == std.text.lower(repo) && !opened.contains("${x.number}") { opened.push("${x.number}") }
+    }
+    f.raw("opened", listed_json(opened))
+    f.raw("links", listed_json(["{\"repo\":${daemon.quoted_or_null(some_or_none(l.repo))},\"number\":${l.number}}" for l in k.chat.links]))
+    f.raw("prs", if repo == "" { "null" } else { pulls_json(k.gh.pulls_states(repo)) })
+    .Line { json: f.finish() }
+}

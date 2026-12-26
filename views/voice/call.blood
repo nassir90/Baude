@@ -1,0 +1,392 @@
+/// Talking with a chat, by the models on this computer: the microphone's press, what's said sent to the chat the call began in wherever
+/// the person has gone since, and its replies read aloud. What it all means is client/call.blood's.
+namespace views.voice
+
+/// The button held this long opens the picker.
+const MIC_HOLD: i64 = 440
+const TALK: str = "talk"
+/// How often a chat that's talked with is looked at.
+const LISTENS: u64 = 60
+/// A dictation's number is never a call's.
+const CALLS: u64 = 1000000000
+const GONE: str = "Voice disconnected. Restart voice to reconnect."
+
+/// The call is with the chat of that place's box.
+pub fn calls(s: views.Model, at: views.At, to: Into = .Chat) -> bool {
+    let v = s.areas.voice
+    if v.call.len() == 0 || v.call_to != to { return false }
+    if to is .Meta { return true }
+    let (host, chat) = views.composer.whose(s, at)
+    if v.call_chat == "" { chat == "" && at == v.call_at } else { host == v.call_host && chat == v.call_chat }
+}
+
+/// The call's with that chat, wherever the person's looking.
+pub fn with(s: views.Model, host: str, chat: str) -> bool { let v = s.areas.voice; v.call.len() > 0 && chat != "" && v.call_chat == chat && v.call_host == host }
+
+/// The microphone's strength there: it breathes while somebody's speaking into it.
+pub fn pulse(s: views.Model, at: views.At, to: Into = .Chat) -> f32 { if calls(s, at, to) { s.areas.voice.call[0].pulse(s.now()) } else { 1.0 } }
+
+/// A reply's coming, or being read: Stop is for it.
+pub fn stops(s: views.Model, at: views.At, to: Into = .Chat) -> bool { calls(s, at, to) && s.areas.voice.call[0].stopping }
+
+/// What's being said there, shown where nothing's typed.
+pub fn caption(s: views.Model, at: views.At, to: Into = .Chat) -> str {
+    if !calls(s, at, to) { "" } else if s.look.touch && to is .Chat { s.areas.voice.call[0].caption.shown.clone() } else { s.areas.voice.call[0].caption() }
+}
+
+/// On a phone, what a call's doing while it can't hear: said in the line under the box, where nothing moves for it.
+pub fn doing(s: views.Model, at: views.At) -> str { if s.look.touch && calls(s, at) && s.areas.voice.call[0].output is .Codex { s.areas.voice.call[0].codex.says() } else { "" } }
+
+/// Stop, in that box: what's being read isn't heard any further.
+pub fn stopped(mut s: views.Model, at: views.At, to: Into = .Chat) {
+    if !calls(s, at, to) { return }
+    let now = s.now()
+    s.areas.voice.call[0].cancel(now)
+    talk(mut s)
+}
+
+/// Whose choice of models it is there: a Bot has its own, and Meta.
+fn chooser(s: views.Model, at: views.At, to: Into) -> str {
+    if to is .Meta { return "meta" }
+    let (host, chat) = views.composer.whose(s, at)
+    if s.app.session(host, chat) is .Some(c) { if c.bot is .Some(_) { return "${host}/${chat}" } }
+    ""
+}
+
+fn chosen(s: views.Model, at: views.At, to: Into) -> client.VoiceChoice { s.areas.voice.choices.of(chooser(s, at, to)).effective(on_codex(s, at, to)) }
+
+/// Asked for as the first box is shown.
+pub fn ask_kept(mut s: views.Model) {
+    if s.areas.voice.asked_kept || !s.areas.voice.here { return }
+    s.areas.voice.asked_kept = true
+    s.app.call(.Voice, "kept", .Kept, "{\"name\":\"voice.json\"}")
+}
+
+fn call(mut s: views.Model, at: views.At, to: Into, manual: bool) {
+    let (host, chat) = if to is .Meta { (s.app.meta.host.clone(), s.app.meta.chat.clone()) } else { views.composer.whose(s, at) }
+    if s.areas.voice.ears.on.len() > 0 || to is .Chat && views.composer.read_only(s, host, chat) { return }
+    hang_up(mut s)
+    let choice = chosen(s, at, to)
+    let now = s.now()
+    s.areas.voice.calls += 1
+    s.areas.voice.call = [client.spoken_call(CALLS + s.areas.voice.calls, choice, manual, now)]
+    s.areas.voice.call_at = at
+    s.areas.voice.call_to = to.clone()
+    s.areas.voice.call_host = ""
+    s.areas.voice.call_chat = ""
+    s.areas.voice.asked = ""
+    s.areas.voice.starting = ""
+    if chat != "" { owns(mut s, host, chat, true) }
+    talk(mut s)
+}
+
+/// The call's chat is that one. `joins`: it was there before, and only what comes from here on is read aloud.
+fn owns(mut s: views.Model, host: str, chat: str, joins: bool) {
+    s.areas.voice.call_host = host.clone()
+    s.areas.voice.call_chat = chat.clone()
+    s.areas.voice.starting = ""
+    s.areas.voice.read = 0
+    s.areas.voice.cuts = 0
+    s.app.keep_talk(host, chat, true)
+    s.touch(.Sidebar)
+    let .Some(t) = s.app.talk_at(host, chat) else { return }
+    s.areas.voice.cuts = s.app.talks[t].talk.cuts
+    s.areas.voice.read = if joins { s.app.talks[t].talk.next_key() } else { s.app.talks[t].talk.first }
+    if !joins { return }
+    let .Some(i) = s.app.talks[t].talk.stream.find_index(|p| p.sort is .Reply) else { return }
+    let begun = s.app.talks[t].talk.stream[i].text.clone()
+    s.areas.voice.call[0].join_reply(begun)
+}
+
+/// Meta's chat may be another than it was: begun with the call's first words, or Rotated.
+fn as_meta(mut s: views.Model) {
+    let (host, chat) = (s.app.meta.host.clone(), s.app.meta.chat.clone())
+    s.areas.voice.starting = s.app.meta.from.clone()
+    if chat == s.areas.voice.call_chat { return }
+    if s.areas.voice.call_chat != "" { let (h, c) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone()); s.app.keep_talk(h, c, false) }
+    if chat != "" { owns(mut s, host, chat, false) } else { s.areas.voice.call_host = ""; s.areas.voice.call_chat = "" }
+}
+
+/// The chat that a call's first words began is there.
+pub fn begun(mut s: views.Model, from: str, host: str, chat: str) {
+    if s.areas.voice.call.len() == 0 || s.areas.voice.starting == "" || s.areas.voice.starting != from { return }
+    owns(mut s, host, chat, false)
+    talk(mut s)
+}
+
+/// It couldn't be: what was said is back in the box.
+pub fn unbegun(mut s: views.Model) { s.areas.voice.starting = "" }
+
+/// It's over. What was heard and hasn't gone stays in its chat's box.
+fn hang_up(mut s: views.Model) {
+    if s.areas.voice.call.len() == 0 { return }
+    let heard = s.areas.voice.call[0].unsent()
+    let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+    if heard != "" && s.areas.voice.call_to is .Chat { views.composer.keep_said(mut s, host, chat, heard) }
+    if is_codex(s) { s.areas.voice.call[0].codex.flush(); recorded(mut s); hang_up_there(mut s) }
+    s.areas.voice.call.clear()
+    s.areas.voice.starting = ""
+    if chat != "" { s.app.keep_talk(host, chat, false) }
+    s.app.call(.Voice, "call", .Speech, "{\"do\":\"stop\"}")
+    s.not_later(TALK)
+    float(mut s)
+    s.touch(.Sidebar)
+    call_seen(mut s)
+}
+
+/// What's drawn of it may be another.
+fn call_seen(mut s: views.Model) { if s.areas.voice.call_to is .Meta { views.meta.looks_other(mut s) } else { s.touch(.Composer) } }
+
+fn call_heard(mut s: views.Model, to: u64, move w: client.HeardWord) {
+    if s.areas.voice.call.len() == 0 { return }
+    s.areas.voice.call[0].heard(to, move w)
+    talk(mut s)
+}
+
+/// Space, in the call's empty box: held it sends the turn of a Call; pressed it ends a Call →.
+fn call_space(mut s: views.Model, at_once: bool, repeat: bool, now: u64) -> bool {
+    if repeat { return true }
+    if s.areas.voice.call[0].by_hand() { s.areas.voice.call[0].press_send(at_once, now); talk(mut s) } else { hang_up(mut s); s.areas.voice.space = true }
+    true
+}
+
+// ---- what's heard, and what's answered
+
+fn talk(mut s: views.Model) {
+    if s.areas.voice.call.len() == 0 { return }
+    let now = s.now()
+    let meta = s.areas.voice.call_to is .Meta
+    if meta { as_meta(mut s) }
+    let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+    // (its chat's been put away, or the new session it was for has been left with nothing said)
+    let over = if meta { false } else if chat != "" { views.composer.read_only(s, host, chat) } else { s.areas.voice.starting == "" && !calls(s, s.areas.voice.call_at) }
+    if over { hang_up(mut s); return }
+    if is_codex(s) {
+        let why = codex_goes_on(mut s, now)
+        if why != "" { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
+    }
+    let request = asks(mut s, host, chat)
+    for x in s.areas.voice.call[0].look(now, s.areas.voice.starting != "", request) {
+        match x {
+            .Failed(why) => { let at = in_sight(s, host, chat) ?? resting(s); hang_up(mut s); s.toast(at, why); return }
+            .Said(text, at_once) => said(mut s, host, chat, text, at_once)
+        }
+    }
+    let working = chat != "" && s.app.busy(host, chat)
+    s.areas.voice.call[0].update(working)
+    read_on(mut s, host, chat)
+    tell_call(mut s)
+    let drawn = "${s.areas.voice.call[0].caption()} ${s.areas.voice.call[0].stopping} ${s.areas.voice.call[0].receiving} ${s.areas.voice.call[0].hearing}"
+    let moves = s.areas.voice.call[0].chip(now) is .Some(_) || s.areas.voice.call[0].hearing
+    if moves || drawn != s.areas.voice.drawn { call_seen(mut s) }
+    s.areas.voice.drawn = drawn
+    float(mut s)
+    let next = s.areas.voice.call[0].wake(now)
+    let at = resting(s)
+    s.later(at, if next == 0 { LISTENS } else { std.num.min<u64>(LISTENS, next - std.num.min<u64>(now, next)) }, .Voice(.Talk), TALK)
+}
+
+/// The one thing that chat's agent asks leave for, said aloud once as it comes.
+fn asks(mut s: views.Model, host: str, chat: str) -> str {
+    let request = ""
+    let tool = ""
+    if s.app.session(host, chat) is .Some(c) {
+        let open = s.areas.chat.asks.waiting(client.Item.of(host, chat), c.asks)
+        if open.len() == 1 { if open[0].tool != "AskUserQuestion" { request = open[0].request_id.clone(); tool = open[0].tool.clone() } }
+    }
+    if request != s.areas.voice.asked {
+        s.areas.voice.asked = request.clone()
+        if request != "" { s.areas.voice.call[0].say("${if tool == "" { "A tool" } else { tool }} needs permission. Review the request on screen.") }
+    }
+    request
+}
+
+fn in_sight(s: views.Model, host: str, chat: str) -> Option<views.At> {
+    if s.areas.voice.call_to is .Meta {
+        for i in 0..s.windows.len() { for x in s.sight(i) { if x.1.area is .Meta { return .Some(views.At { window: s.windows[i].id, pane: x.0 }) } } }
+        return .None
+    }
+    for x in s.seats { if x.composer.open && x.composer.host == host && x.composer.chat == chat { return .Some(x.at) } }
+    .None
+}
+
+fn said(mut s: views.Model, host: str, chat: str, text: str, at_once: bool) {
+    if text.trim() == "" { return }
+    let seen = in_sight(s, host, chat)
+    let busy = chat != "" && s.app.busy(host, chat)
+    let waits = if s.app.session(host, chat) is .Some(c) { s.areas.chat.asks.waiting(client.Item.of(host, chat), c.asks).len() > 0 } else { false }
+    let at = seen ?? resting(s)
+    if client.spoken_decision(text) is .Some(allow) {
+        if seen is .None { s.toast(at, "Review the request in the voice chat"); return }
+        let request = s.areas.voice.asked.clone()
+        if request == "" { s.toast(at, "No single pending request to answer"); return }
+        s.areas.voice.call[0].resume()
+        views.chat.answer_asked(mut s, at, host, chat, request, allow)
+        return
+    }
+    if waits && seen is .None { s.toast(at, "Review the request in the voice chat"); return }
+    if waits && !busy { s.toast(at, "Review the pending request first"); return }
+    if !busy { s.areas.voice.call[0].resume() }
+    if s.areas.voice.call_to is .Meta { let at = s.areas.voice.call_at; views.meta.say_heard(mut s, at, text) }
+    else if chat == "" { s.areas.voice.starting = views.composer.start_said(mut s, s.areas.voice.call_at, text) } else { let _ = s.app.send_to(host, chat, text, [], busy && at_once) }
+}
+
+/// What the chat's agent has said since it was last looked at, given to be read aloud.
+fn read_on(mut s: views.Model, host: str, chat: str) {
+    if chat == "" { return }
+    let .Some(t) = s.app.talk_at(host, chat) else { return }
+    if !s.app.talks[t].talk.loaded { return }
+    let end = s.app.talks[t].talk.next_key()
+    // (its transcript's been read afresh, or cut back: nothing of it is new)
+    if s.areas.voice.cuts != s.app.talks[t].talk.cuts || s.areas.voice.read > end || s.areas.voice.read < s.app.talks[t].talk.first {
+        s.areas.voice.read = end
+        s.areas.voice.cuts = s.app.talks[t].talk.cuts
+    }
+    while s.areas.voice.read < end {
+        let i = s.areas.voice.read - s.app.talks[t].talk.first
+        let text = s.app.talks[t].talk.pieces[i].text.clone()
+        match s.app.talks[t].talk.pieces[i].sort {
+            .User => s.areas.voice.call[0].user_turn()
+            .Reply => s.areas.voice.call[0].reply(text, true)
+            _ => {}
+        }
+        s.areas.voice.read += 1
+    }
+    let .Some(i) = s.app.talks[t].talk.stream.find_index(|p| p.sort is .Reply) else { return }
+    let text = s.app.talks[t].talk.stream[i].text.clone()
+    s.areas.voice.call[0].reply(text, false)
+}
+
+/// What the call wants of the shell.
+fn tell_call(mut s: views.Model) {
+    let choice = chosen(s, s.areas.voice.call_at, s.areas.voice.call_to)
+    let codex = is_codex(s)
+    for x in move std.mem.replace(mut s.areas.voice.call[0].out, []) {
+        if codex {
+            if x is .Begin(to) { dial(mut s, to); continue }
+            if x is .Say(turn, text) { s.areas.voice.through.says.push((turn, text.clone())); continue }
+        }
+        let data = match x {
+            .Begin(to) => "{\"do\":\"call\",\"to\":${to},\"input\":\"${choice.input.key()}\",\"voice\":\"${choice.voice}\"}"
+            .Say(turn, text) => "{\"do\":\"say\",\"turn\":${turn},\"text\":${client.quoted(text)}}"
+            .Hush => "{\"do\":\"hush\"}"
+            .Mute(on) => "{\"do\":\"mute\",\"on\":${on}}"
+            .Stop => "{\"do\":\"stop\"}"
+        }
+        s.app.call(.Voice, "call", .Speech, data)
+    }
+}
+
+// ---- over another chat's box
+
+const AWAY: f32 = 30.0
+
+/// How tall what's said over that box is, where the call's another chat's.
+pub fn away_h(s: views.Model, at: views.At) -> f32 { if s.areas.voice.call.len() == 0 || s.areas.voice.call_to is .Meta || s.areas.voice.call_chat == "" || calls(s, at) { 0.0 } else { AWAY + 6.0 } }
+
+pub fn away(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    if away_h(s, at) == 0.0 { return }
+    let l = s.look
+    let name = if s.app.session(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(c) { client.chat_name(c) } else { words.sidebar.new_session() }
+    let accent = l.c.accent_bg_color
+    let pill = v.style(ui.Style { bg: .Some(kit.solid(l, accent, 0.12)), radius: AWAY / 2.0 })
+    v.row("voice_away", ui.Box { h: .Fixed(AWAY + 6.0), justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        v.row("pill", ui.Box { w: .Hug, h: .Fixed(AWAY), gap: 8.0, align: .Center, style: pill, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            kit.icon(l, mut v, "icon", .AudioVolumeHigh, 16.0, accent)
+            let shown = kit.cut(l, mut v, words.voice.on_title(name), kit.TEXT, std.num.min<f32>(320.0, std.num.max<f32>(w - 180.0, 60.0)))
+            kit.text(l, mut v, "on", shown, kit.TEXT, kit.ink(l))
+            v.row("go", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: v.style(ui.Style { hover_bg: .Some(kit.solid(l, accent, 0.2256)), radius: 11.0 }), pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.In(at, .Voice(.Go)))
+                kit.text(l, mut v, "name", words.voice.go_to_call(), kit.TEXT, accent, look.SANS_SEMIBOLD)
+            }
+            let red = l.c.destructive_color
+            v.row("end", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(kit.solid(l, red, 0.15)), radius: 11.0 }) }) { mut v =>
+                v.on_click(.In(at, .Voice(.End)))
+                kit.icon(l, mut v, "icon", .WindowClose, 16.0, red)
+            }
+            v.describe(0u8, words.voice.stop_tip())
+            kit.tip(l, s.kit, mut v, words.voice.stop_tip())
+        }
+    }
+}
+
+// ---- which models
+
+/// Whether the hold just let go of was "Configure": the box opens the picker once its chip has gone.
+pub fn configures(mut s: views.Model) -> bool { std.mem.replace(mut s.areas.voice.opens, false) }
+
+fn open_picker(mut s: views.Model, at: views.At, m: Mic, by: kit.By, mut cmds: ui.Cmds<views.Msg>) {
+    if !only_heard(m.to) { look_up(mut s, at, m.to) }
+    cmds.send(.Kit(.MenuDown { what: views.menu(at, .Voice, menu_of(m.to), menu_id(m.to)), at: m.at, x: m.x, y: m.y, ns: 0, by, window: m.window }))
+}
+
+/// What the picker says of what's chosen: whether it's on this computer, or which voices that Codex has.
+fn look_up(mut s: views.Model, at: views.At, to: Into) {
+    if chosen(s, at, to).output is .Codex { s.areas.voice.missing = ""; ask_voices(mut s, at, to, "") } else { check(mut s, at, to) }
+}
+
+/// Asks whether what's chosen is on this computer.
+fn check(mut s: views.Model, at: views.At, to: Into) {
+    let c = chosen(s, at, to)
+    s.app.call(.Voice, "check", .Speech, "{\"do\":\"check\",\"input\":\"${c.input.key()}\",\"voice\":\"${c.voice}\"}")
+}
+
+fn picker(s: views.Model, at: views.At, to: Into, mut m: kit.Menu<views.Msg>) {
+    m.pick = true
+    m.least = 290.0
+    m.most = 290.0
+    m.search = words.model_picker.search()
+    m.none = words.model_picker.none()
+    let c = chosen(s, at, to)
+    if s.areas.voice.missing != "" {
+        m.own("missing", 40.0, .None)
+        m.item(words.deps.title(), .In(at, .Voice(.Pick(to.clone(), .Dependencies))))
+        m.line()
+    }
+    if c.output is .Codex {
+        m.head("Provider")
+        for (name, key) in providers(s, at, to, c.provider) {
+            m.add(kit.Item<views.Msg> { label: name.clone(), icon: .ModelsBaudeModelOpenai, words: "Provider ${name}", checked: .Some(key == c.provider), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Provider(key.clone()))))) })
+        }
+    }
+    m.head("Output Model")
+    if on_codex(s, at, to) { m.add(kit.Item<views.Msg> { label: "Codex Realtime", icon: .ModelsBaudeModelOpenai, words: "Output Model Codex Realtime", checked: .Some(c.output is .Codex), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Output(.Codex))))) }) }
+    m.add(kit.Item<views.Msg> { label: "CPU / Pocket TTS", icon: .AudioXGeneric, words: "Output Model CPU / Pocket TTS", checked: .Some(c.output is .Pocket), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Output(.Pocket))))) })
+    if c.output is .Codex { codex_rows(s, at, to, mut m); return }
+    m.head("Input Model")
+    for i in client.voice_inputs() {
+        let also = match i { .ParakeetV2 => " nvidia english", .ParakeetV3 => " nvidia multilingual english", _ => "" }
+        m.add(kit.Item<views.Msg> { label: i.label(), icon: icon_of(i), words: "Input Model ${i.label()}${also}", checked: .Some(c.input == i), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Input(i))))) })
+    }
+    m.head("Voice")
+    for name in client.voice_names() {
+        let shown = "${std.text.upper(name[0..1])}${name[1..name.len]}"
+        m.add(kit.Item<views.Msg> { label: shown.clone(), icon: .AudioInputMicrophone, words: "Voice ${shown}", checked: .Some(c.voice == name), msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Voice(name.clone()))))) })
+    }
+}
+
+fn pick(mut s: views.Model, at: views.At, to: Into, move p: Picked, mut cmds: ui.Cmds<views.Msg>) {
+    let whose = if p is .Hears(_) { "" } else { chooser(s, at, to) }
+    let c = s.areas.voice.choices.of(whose)
+    match move p {
+        .Hears(i) => {
+            c.input = i
+            s.areas.voice.choices.put(whose, move c)
+            keep_choices(mut s)
+            return
+        }
+        .Dependencies => { cmds.send(.In(at, .Settings(.Open("dependencies")))); return }
+        .Account(id) => { ask_voices(mut s, at, to, id); s.touch(.Frame); return }
+        .Provider(key) => c.provider = key
+        .Output(o) => c.output = o
+        // (a model here hears for a voice here)
+        .Input(i) => { c.input = i; c.output = .Pocket }
+        .Voice(v) => { c.voice = v; c.output = .Pocket }
+    }
+    s.areas.voice.choices.put(whose, move c)
+    keep_choices(mut s)
+    look_up(mut s, at, to)
+    s.touch(.Frame)
+}
+
+fn keep_choices(mut s: views.Model) { s.app.call(.Voice, "keep", .Keep, "{\"name\":\"voice.json\",\"text\":${client.quoted(s.areas.voice.choices.text())}}") }

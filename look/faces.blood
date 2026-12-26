@@ -1,0 +1,24 @@
+/// For the shells: the faces put in their slots, and the ruler filled from them.
+namespace look
+
+/// A Mac's faces: the system's own for words, which only it may give, and the code font from `code`, the folder its files are in.
+/// `bold` and `italic` are its files' names there. Of a file with many weights in it only the first is used, often the thinnest.
+pub fn mac_faces(mut sh: ui.Window, code: str, upright: str, bold: str, italic: str) needs { ui.WindowHost } {
+    for w in 0u8..4u8 { let _ = sh.font(SANS + w, ".AppleSystemUIFont", w) }
+    let _ = sh.font(SANS_ITALIC, ".AppleSystemUIFontItalic", 0)
+    let _ = sh.font(SANS_BOLD_ITALIC, ".AppleSystemUIFontEmphasizedItalic", 0)
+    let _ = sh.font(MONO, "${code}/${upright}", 0)
+    let _ = sh.font(MONO_BOLD, "${code}/${bold}", 0)
+    let _ = sh.font(MONO_ITALIC, "${code}/${italic}", 0)
+}
+
+/// Fills the ruler from an open window's faces: half a second, so a shell keeps `Ruler.n` in a file and only does this when
+/// `fits` says no.
+pub fn Ruler.measure(mut r: Ruler, sh: ui.Window, replies: bool = false) needs { ui.WindowHost } {
+    r.learn(|b: [u8], s: f32, f: u8| sh.measure_bytes(b, s, f, b[0..0]), |f: u8| match sh.font_metrics(RULED_AT, f) {
+        .Some(m) => (m.ascent - m.descent) / 2.0 / RULED_AT
+        .None => 0.36
+    }, replies)
+}
+
+pub fn Ruler.still(r: Ruler, sh: ui.Window) -> bool needs { ui.WindowHost } { r.fits(|b: [u8], s: f32, f: u8| sh.measure_bytes(b, s, f, b[0..0])) }

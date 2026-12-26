@@ -1,0 +1,109 @@
+/// What a chat goes back to when a write that mattered couldn't be made. The loop doesn't wait for the disk: what a write
+/// promises is done in memory at once, and put back here if it comes to nothing (its reply says so: daemon/disk.blood).
+namespace daemon.chats
+
+pub enum Undo {
+    /// Its queue, and who wrote what's in it.
+    Queued { id: str, queue: Option<Queue>, authors: Vec<QueueWriter> },
+    /// What was taken from its queue to be sent.
+    Taken { id: str, taken: Vec<str>, sent: Vec<str> },
+    /// A message its agent never had, under this id. Whoever sent it is told so and has it still, so it's nowhere here; one that
+    /// came from no connection (`waits`) has nobody else: it's back in the queue.
+    Sent { id: str, sent: str, waits: bool },
+    /// The turn it was to begin.
+    Turn { id: str, turning: Option<f64>, busy: bool },
+    Held { id: str, profile: Option<str>, policy: str },
+    Profiles { had: Vec<(str, Policy)> },
+    /// Who it's shared with.
+    Shares { id: str, shares: str, only: bool },
+    /// One that was never kept isn't one.
+    New { id: str },
+    /// A Bot's conversation that was to be a thread of its own.
+    Rotated { id: str, thread: str, was: Meta },
+    NextMode { id: str },
+    /// Its given/<id>.json isn't as it was last asked to be.
+    Given { id: str },
+}
+
+priv struct Undoing { from: u64, upto: u64, undo: Undo }
+
+/// If any write asked for after `from` and up to now fails, this is done.
+priv fn else_undo(mut h: daemon.Host, from: u64, move undo: Undo) {
+    let done = h.disk.done()
+    h.chats.undoing.retain(|u| u.upto > done)
+    if h.disk.asked > from { h.chats.undoing.push(Undoing { from, upto: h.disk.asked, undo: move undo }) }
+}
+
+/// A write failed, by its number: what hangs on it put back, the last first.
+pub fn unkept(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    let i = h.chats.undoing.len()
+    while i > 0 {
+        i -= 1
+        if i >= h.chats.undoing.len() || h.chats.undoing[i].from >= n || h.chats.undoing[i].upto < n { continue }
+        let .Some(u) = h.chats.undoing.try_remove(i) else { return }
+        let Undoing { undo, .. } = move u
+        put_as_it_was(mut h, move undo)
+    }
+}
+
+fn put_as_it_was(mut h: daemon.Host, move undo: Undo) needs { daemon.Here } {
+    match move undo {
+        .Queued { id, queue, authors } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            h.chats.all[i].meta.queue = move queue
+            h.chats.all[i].meta.queue_writers = move authors
+            tell_queue(mut h, id, 0)
+            h.changed()
+        }
+        .Taken { id, taken, sent } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            h.chats.all[i].meta.taken = move taken
+            h.chats.all[i].meta.given.retain(|g| !sent.any(|s| s == g.sent))
+            note(mut h, id, "", "What's queued couldn't be kept on ${h.name}'s disk, so it wasn't sent")
+        }
+        .Sent { id, sent, waits } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            if waits { put_back(mut h, id, [sent]); return }
+            h.chats.all[i].meta.taken.retain(|t| t != sent)
+            h.chats.all[i].meta.given.retain(|g| g.sent != sent)
+            // (its agent couldn't be started either, and that put it there)
+            if h.chats.all[i].meta.has_queued(sent) {
+                let q = h.chats.all[i].meta.queued()
+                h.chats.all[i].meta.put_queue([t.clone() for t in q.turns if t.id != sent], q.upto, .Host)
+                tell_queue(mut h, id, 0)
+            }
+            save(mut h, id)
+            h.changed()
+        }
+        .Turn { id, turning, busy } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            h.chats.all[i].meta.turning = turning
+            h.chats.all[i].busy = busy
+            if !busy { h.chats.all[i].turn_began = .None }
+            h.changed()
+        }
+        .Held { id, profile, policy } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            h.chats.all[i].meta.agent_profile = profile
+            h.chats.all[i].meta.policy = policy
+            h.changed()
+        }
+        .Profiles { had } => { h.chats.profiles = move had; h.changed() }
+        .Shares { id, shares, only } => {
+            let .Some(i) = h.chats.at(id) else { return }
+            h.chats.all[i].meta.shares = shares
+            h.chats.all[i].meta.only = only
+            daemon.core.rules_changed(mut h)
+        }
+        .New { id } => forget(mut h, id)
+        .Rotated { id, thread, was } => {
+            let _ = h.chats.take(thread)
+            if h.chats.at(id) is .Some(i) { h.chats.all[i].meta = move was }
+            let _ = h.put_work("undo", .Chats { work: .Unrotate { dir: h.dir.clone(), bot: id.clone(), thread } })
+            scan_soon(mut h, id)
+            h.changed()
+        }
+        .NextMode { id } => if h.chats.at(id) is .Some(i) { h.chats.all[i].meta.next_mode = .None }
+        .Given { id } => if h.chats.at(id) is .Some(i) { h.chats.all[i].given_kept = "" }
+    }
+}

@@ -1,0 +1,425 @@
+/// What pages and dialogs are made of. Sizes are points; text goes by Settings' Text size.
+namespace kit
+
+pub const CARD: f32 = 12.0
+pub const ROW: f32 = 50.0
+
+// Words.
+
+/// `words` as lines `w` wide at most, broken at spaces, and inside a word that's longer than a line.
+pub fn wrap(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in words.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            let longer = if line == "" { word.clone() } else { "${line} ${word}" }
+            if l.wide(longer, size, face) <= w + 0.01 { line = move longer; continue }
+            if line != "" { out.push(move line) }
+            line = ""
+            // One too long by itself (a path, an address) goes on where it stops fitting.
+            let from: u64 = 0
+            let at: u64 = 0
+            while at < word.len {
+                let next = at + 1
+                while next < word.len && (word.byte(next) & 0xc0) == 0x80 { next += 1 }
+                if at > from && l.wide(word[from..next], size, face) > w { out.push(word[from..at].clone()); from = at }
+                at = next
+            }
+            line = word[from..word.len].clone()
+        }
+        out.push(move line)
+    }
+    out
+}
+
+/// How high `para` comes out.
+pub fn para_h(l: look.Look, words: str, size: f32, w: f32, face: u8 = look.SANS) -> f32 { wrap(l, words, size, w, face).len().to_f32() * lead(l, size) }
+
+/// Words over as many lines as they need, `w` wide.
+pub fn para<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS, center: bool = false) {
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_align: if center { .Some(.Center) } else { .None } })
+    let lines = wrap(l, words, size, w, face)
+    let h = lead(l, size)
+    if lines.len() == 1 { v.text_box(key, lines[0], .Fixed(w), .Fixed(h), ink); return }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v => for i in 0..lines.len() { v.text_box("${i}", lines[i], .Fixed(w), .Fixed(h), ink) } }
+}
+
+// Cards and rows.
+
+/// A line from side to side.
+pub fn hairline<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, a: f32 = 1.0) { v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(glaze(l, l.c.borders, a)) }) }) }
+
+/// A boxed list's look under a finger, whatever page it's on: a shadow and no ring, as a phone's lists always had.
+pub fn boxed_list<Msg>(l: look.Look, mut v: ui.View<Msg>, ground: ui.Color, radius: f32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ground), radius, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: if l.dark { 0.24 } else { 0.12 }, clip_children: true })
+}
+
+/// Rows in a rounded card, `card_rule` between two.
+pub fn card<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, w: f32, fill: |mut ui.View<Msg>| -> ()) {
+    let box = if l.touch { boxed_list(l, mut v, l.c.dialog_bg_color, l.card(CARD)) } else { v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: l.card(CARD), border_w: 1.0, border: .Some(glaze(l, l.c.borders, if l.dark { 0.5 } else { 0.7 })), clip_children: true }) }
+    if grounded(l, .List) { if l.worn(.List) is .Some(d) { box = v.style(plainly(l, d.rest, l.c.dialog_bg_color, l.card(CARD))) } }
+    v.col(key, ui.Box { w: .Fixed(w), style: box, pad: ui.Insets.all(1.0) }) { mut v => fill(mut v) }
+}
+pub fn card_rule<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str) { hairline(l, mut v, key, 0.6) }
+
+pub struct Row {
+    pub title: str = ""
+    pub about: str = ""
+    /// How wide what's before the words and what's at the row's end are, 0 for nothing there.
+    pub start: f32 = 0.0
+    pub end: f32 = 0.0
+    pub off: bool = false
+    /// The whole of it can be pressed (`on_click` after it), so it's lit where the pointer is.
+    pub live: bool = false
+    pub on: bool = false
+    pub least: f32 = ROW
+}
+
+/// A row in a card `w` wide: what's before it, its title with what it's about under it, and what's at its end.
+pub fn row_of<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, w: f32, r: Row, before: |mut ui.View<Msg>| -> (), after: |mut ui.View<Msg>| -> ()) {
+    let room = std.num.max<f32>(w - 26.0 - (if r.start > 0.0 { r.start + 12.0 } else { 0.0 }) - (if r.end > 0.0 { r.end + 12.0 } else { 0.0 }), 40.0)
+    let box = v.style(ui.Style {
+        opacity: if r.off { kit.faded(l, 0.5) } else { 1.0 }, bg: if r.on { .Some(glaze(l, l.c.window_fg_color, 0.1)) } else { .None }
+        hover_bg: if r.live && !r.off { .Some(glaze(l, l.c.window_fg_color, if r.on { 0.12 } else { 0.05 })) } else { .None }
+    })
+    // (a row half a point high has what's in its middle between two pixels: that much under it puts it back on one)
+    let tall = std.num.max<f32>((if r.title != "" { para_h(l, r.title, TEXT, room) } else { 0.0 }) + (if r.about != "" { para_h(l, r.about, 13.0, room) + 2.0 } else { 0.0 }) + 16.0, r.least)
+    let odd = pads(0.0, 0.0, 0.0, tall - std.f32.floor(tall))
+    v.row(key, ui.Box { h: .Hug, min_h: r.least, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 8.0), style: box }) { mut v =>
+        if r.start > 0.0 { v.row("start", ui.Box { w: .Fixed(r.start), h: .Hug, pad: odd, align: .Center }) { mut v => before(mut v) } }
+        v.col("said", ui.Box { w: .Fixed(room), h: .Hug, gap: 2.0 }) { mut v =>
+            if r.title != "" { para(l, mut v, "title", r.title, TEXT, ink(l), room) }
+            if r.about != "" { para(l, mut v, "about", r.about, 13.0, dim(l), room) }
+        }
+        if r.end > 0.0 { v.row("end", ui.Box { w: .Fixed(r.end), h: .Hug, pad: odd, align: .Center, justify: .End, gap: 6.0 }) { mut v => after(mut v) } }
+    }
+}
+
+/// A group's name over its card, and what's at the end of that line.
+pub fn heading<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, w: f32, end: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Hug, min_h: lead(l, TEXT), align: .Center, gap: 8.0 }) { mut v =>
+        // (its buttons keep their room: a long name gives way)
+        let said = cut(l, mut v, name, TEXT, std.num.max<f32>(w - 200.0, 90.0), look.SANS_BOLD)
+        text(l, mut v, "name", said, TEXT, ink(l), look.SANS_BOLD)
+        v.space()
+        end(mut v)
+    }
+}
+
+/// A heading that folds what's under it, its caret turning as that opens: `t` is `kit.moving`'s. Say what a press does with `on_click` after it.
+pub fn folding<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, open: bool, t: f32, w: f32 = 0.0, size: f32 = TEXT) {
+    let box = v.style(ui.Style { hover_bg: .Some(glaze(l, l.c.window_fg_color, 0.06)), radius: l.control() })
+    v.row(key, ui.Box { w: if w > 0.0 { .Fixed(w) } else { .Hug }, h: .Fixed(std.num.max<f32>(24.0, lead(l, size) + 4.0)), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: box }) { mut v =>
+        caret(l, mut v, "caret", t, dim(l))
+        text(l, mut v, "name", name, size, dim(l))
+    }
+    v.describe(if open { ui.EXPANDED } else { 0u8 }, name)
+}
+
+/// A small caret: across at 0, down at 1, and turned between.
+pub fn caret<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, color: ui.Color, size: f32 = 12.0) {
+    let s = icon_size(l, size)
+    v.canvas(key, ui.Size { w: s, h: s }) { mut c, _t =>
+        let a = t * TAU / 4.0
+        let (sin, cos) = (std.f32.sin(a), std.f32.cos(a))
+        let st = ui.canvas.StrokeStyle { width: 2.0 * s / 16.0, ink: color }
+        let tip = turned(s, 2.0, 0.0, sin, cos)
+        c.line(turned(s, -2.0, -4.0, sin, cos), tip, st)
+        c.line(tip, turned(s, -2.0, 4.0, sin, cos), st)
+    }
+}
+priv fn turned(s: f32, x: f32, y: f32, sin: f32, cos: f32) -> ui.canvas.Pt { ui.canvas.Pt { x: s / 2.0 + (x * cos - y * sin) * s / 16.0, y: s / 2.0 + (x * sin + y * cos) * s / 16.0 } }
+
+/// Nothing here yet: a picture, what's so, and what can be done about it.
+pub fn empty<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, which: look.Icon, name: str, about: str, w: f32, h: f32, under: |mut ui.View<Msg>| -> ()) {
+    let room = std.num.min<f32>(w - 48.0, 420.0)
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        if !(which is .None) { icon(l, mut v, "icon", which, 48.0, dim(l)) }
+        if name != "" { pickable(l, k, mut v, "name", "empty ${key} name", name, 15.0, ink(l), room, look.SANS_BOLD, true) }
+        if about != "" { pickable(l, k, mut v, "about", "empty ${key}", about, TEXT, dim(l), room, look.SANS, true) }
+        under(mut v)
+    }
+}
+
+/// A quiet line that says what's in the way, with what can be done about it.
+pub fn banner<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, w: f32, end_w: f32, end: |mut ui.View<Msg>| -> (), which: look.Icon = .None) {
+    let box = v.style(ui.Style { radius: l.card(8.0), border_w: 1.0, border: .Some(glaze(l, l.c.borders, 1.0)) })
+    let lead_w = if which is .None { 0.0 } else { icon_size(l, 16.0) + 8.0 }
+    let room = std.num.max<f32>(w - 20.0 - lead_w - (if end_w > 0.0 { end_w + 8.0 } else { 0.0 }), 40.0)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 6.0), style: box }) { mut v =>
+        if !(which is .None) { icon(l, mut v, "icon", which, 16.0, dim(l)) }
+        para(l, mut v, "words", words, TEXT, dim(l), room)
+        if end_w > 0.0 { v.row("end", ui.Box { w: .Fixed(end_w), h: .Hug, align: .Center, justify: .End, gap: 6.0 }) { mut v => end(mut v) } }
+    }
+}
+
+// Things that are on or off, or one of several.
+
+/// A switch, called `name`. `small`: as tall as a list's icons, its knob the page's own ground.
+pub fn switch<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, on: bool, move msg: Msg, disabled: bool = false, small: bool = false) {
+    let t = moving(l, mut v, "${key}-switch", on, .Quick)
+    let off = glaze(l, l.c.window_fg_color, 0.15)
+    let (w, h, gap): (f32, f32, f32) = if small { (36.0, 20.0, 2.0) } else { (48.0, 26.0, 3.0) }
+    let d = h - gap * 2.0
+    let box = v.style(ui.Style { bg: .Some(between(l, off, l.c.accent_bg_color, t)), radius: h / 2.0, opacity: if disabled { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if disabled { shape(.Default) } else { .None } })
+    let knob = v.style(ui.Style { bg: .Some(if small { l.c.frame } else { ui.Color.from_rgb(0xffffff, 1.0) }), radius: d / 2.0, shadow_blur: if small { 2.0 } else { 6.0 }, shadow_dy: if small { 1.0 } else { 3.0 }, shadow_alpha: 0.2 })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: pads(gap + (w - h) * t, gap, 0.0, 0.0) }) { mut v => v.rect("knob", ui.Box { w: .Fixed(d), h: .Fixed(d), style: knob }) }
+    v.on_click(move msg)
+    // (`describe_switch` is for the toolkit's own buttons)
+    if disabled { unlit(mut v, name) } else if name != "" || on { v.describe(if on { ui.CHECKED } else { 0u8 }, name) }
+}
+
+/// One colour on its way to another.
+fn between(l: look.Look, a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    ui.Color { r: a.r + (b.r - a.r) * t, g: a.g + (b.g - a.g) * t, b: a.b + (b.b - a.b) * t, a: a.a + (b.a - a.a) * t }
+}
+
+/// A box that's ticked or not, with its words beside it.
+pub fn check<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, move msg: Msg, disabled: bool = false) {
+    choice(l, mut v, key, words, on, false, disabled)
+    v.on_click(move msg)
+    v.describe(if on { ui.CHECKED } else { 0u8 }, "")
+    if disabled { unlit(mut v, words) }
+}
+
+/// One of several, with its words beside it.
+pub fn radio<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, move msg: Msg, disabled: bool = false) {
+    choice(l, mut v, key, words, on, true, disabled)
+    v.on_click(move msg)
+    v.describe(if on { ui.SELECTED } else { 0u8 }, "")
+    if disabled { unlit(mut v, words) }
+}
+
+priv fn choice<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, round: bool, disabled: bool) {
+    let s = icon_size(l, 16.0)
+    let t = moving(l, mut v, "${key}-on", on, .Quick)
+    let accent = l.c.accent_bg_color
+    let edge = solid(l, l.c.window_fg_color, 0.3)
+    let box = v.style(ui.Style { bg: .Some(between(l, accent.with_alpha(0.0), accent, t)), border_w: 1.0, border: .Some(between(l, edge, accent, t)), radius: if round { s / 2.0 } else { 4.0 } })
+    let whole = v.style(ui.Style { opacity: if disabled { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if disabled { shape(.Default) } else { .None } })
+    let mark = v.style(ui.Style { bg: .Some(l.c.accent_fg_color), radius: s, opacity: t })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(lead(l, TEXT), s)), align: .Center, gap: 8.0, style: whole }) { mut v =>
+        v.row("box", ui.Box { w: .Fixed(s), h: .Fixed(s), align: .Center, justify: .Center, style: box }) { mut v =>
+            if t > 0.0 { if round { v.rect("dot", ui.Box { w: .Fixed(s - 10.0), h: .Fixed(s - 10.0), style: mark }) } else { icon(l, mut v, "tick", .ObjectSelect, 12.0, l.c.accent_fg_color.scale_alpha(t)) } }
+        }
+        if words != "" { text(l, mut v, "words", words, TEXT, ink(l)) }
+    }
+}
+
+/// How far along `value` (0 to 1) is, set by pressing or dragging anywhere on it, and by ← →. `send` gets each new value.
+pub fn slider<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, value: f32, w: f32, step: f32, send: |f32| -> Msg) {
+    let x = std.num.clamp<f32>(value, 0.0, 1.0)
+    let track = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.15)), radius: 2.0 })
+    let full = v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: 2.0 })
+    let knob = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 8.0, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.3 })
+    let along = w - 16.0
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(24.0) }) { mut v =>
+        v.stack("t", ui.Box { w: .Fixed(w), h: .Fixed(24.0), pad: pads(8.0, 10.0, 0.0, 0.0) }) { mut v => v.rect("track", ui.Box { w: .Fixed(along), h: .Fixed(4.0), style: track }) }
+        v.stack("f", ui.Box { w: .Fixed(w), h: .Fixed(24.0), pad: pads(8.0, 10.0, 0.0, 0.0) }) { mut v => v.rect("full", ui.Box { w: .Fixed(along * x), h: .Fixed(4.0), style: full }) }
+        v.stack("k", ui.Box { w: .Fixed(w), h: .Fixed(24.0), pad: pads(along * x, 4.0, 0.0, 0.0) }) { mut v => v.rect("knob", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: knob }) }
+    }
+    v.on_drag { ev =>
+        let to = std.num.clamp<f32>((ev.x - ev.rect.x - 8.0) / along, 0.0, 1.0)
+        // To a whole step.
+        if ev.kind is .Cancel { .None } else { .Some(send(if step > 0.0 { std.num.min<f32>(std.f32.round(to / step) * step, 1.0) } else { to })) }
+    }
+    v.on_input { move e: ui.InputEvent =>
+        let by = if step > 0.0 { step } else { 0.05f32 }
+        match e.kind {
+            .Key { key, .. } => if key == .Left || key == .Down { .Send(send(std.num.max<f32>(x - by, 0.0))) } else if key == .Right || key == .Up { .Send(send(std.num.min<f32>(x + by, 1.0))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    v.describe(0, "${name} ${(x * 100.0 + 0.5).to_u64()} %")
+}
+
+/// One of a few side by side, the one shown shaded: a page of a dialog, a kind of thing. `on_click` after it.
+pub fn segment<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, which: look.Icon = .None, w: f32 = 0.0) {
+    let fg = l.c.window_fg_color
+    let box = v.style(ui.Style { bg: if on { .Some(glaze(l, fg, 0.1)) } else { .None }, hover_bg: .Some(glaze(l, fg, if on { 0.13 } else { 0.07 })), radius: l.control() })
+    v.row(key, ui.Box { w: if w > 0.0 { .Fixed(w) } else { .Hug }, h: .Fixed(12.0 + lead(l, TEXT)), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 0.0), style: box }) { mut v =>
+        if !(which is .None) { icon(l, mut v, "icon", which, 16.0, ink(l)) }
+        if words != "" { text(l, mut v, "words", words, TEXT, ink(l), look.SANS_BOLD) }
+    }
+    v.describe(if on { ui.SELECTED } else { 0u8 }, words)
+}
+
+/// What's picked, opening the menu `what`; with one thing to pick, only said.
+pub fn drop<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, name: str, value: str, what: str, only: bool = false, most: f32 = 260.0, which: look.Icon = .None) {
+    let over = glaze(l, l.c.window_fg_color, 0.06)
+    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, value, TEXT)), most)
+    let face = v.style(ui.Style { bg: if k.shows(what) { .Some(over) } else { .None }, hover_bg: if only { .None } else { .Some(over) }, radius: l.control() })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(lead(l, TEXT) + 8.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: face }) { mut v =>
+        if !(which is .None) { icon(l, mut v, "icon", which, 16.0, ink(l)) }
+        line(l, mut v, "value", value, TEXT, ink(l), w)
+        if !only { icon(l, mut v, "arrow", .PanDown, 14.0, ink(l)) }
+    }
+    if !only { v.on_click(Msg.hear(.Wake)); opens(k, mut v, what, .Button) }
+    v.describe(0, "${name}: ${value}")
+}
+
+// Small marks.
+
+/// A few words in a round-ended box of their colour: a pull request's state, a kind.
+pub fn badge<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, color: ui.Color, which: look.Icon = .None) {
+    let box = v.style(ui.Style { bg: .Some(glaze(l, color, 0.16)), radius: 100.0 })
+    let h = lead(l, SMALL) + 3.0
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), align: .Center, gap: 4.0, pad: ui.Insets.xy(8.0, 0.0), style: box }) { mut v =>
+        if !(which is .None) { icon(l, mut v, "icon", which, 12.0, solid(l, color)) }
+        text(l, mut v, "words", words, SMALL, solid(l, color))
+    }
+}
+
+/// How many: 1 or 12 in a filled disc or its longer kin.
+pub fn count<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, n: u64, color: ui.Color, fg: ui.Color) {
+    let words = if n > 99 { "99+" } else { "${n}" }
+    let h = lead(l, 9.0) + 2.0
+    let w = std.num.max<f32>(std.f32.ceil(l.width(mut v, words, 9.0, look.SANS_BOLD)) + 8.0, h)
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(color), radius: 100.0 }) }) { mut v => text(l, mut v, "n", words, 9.0, fg, look.SANS_BOLD) }
+}
+
+/// A choice in a row of them, or something picked that can be taken out again: `close` says so with a × at its end.
+pub fn chip<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, on: bool, move msg: Msg, move close: Option<Msg> = .None, most: f32 = 220.0) {
+    let fg = l.c.window_fg_color
+    let box = v.style(ui.Style { bg: .Some(glaze(l, fg, if on { 0.15 } else { 0.07 })), hover_bg: .Some(glaze(l, fg, if on { 0.18 } else { 0.11 })), radius: l.control() })
+    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, words, TEXT)), most)
+    let shut = close is .Some(_)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(lead(l, TEXT) + 8.0), align: .Center, gap: 4.0, pad: pads(10.0, 0.0, if shut { 4.0 } else { 10.0 }, 0.0), style: box }) { mut v =>
+        line(l, mut v, "words", words, TEXT, ink(l), w)
+        match move close { .Some(m) => cross(l, mut v, "close", 18.0, move m), .None => {} }
+    }
+    v.on_click(move msg)
+    v.describe(if on { ui.SELECTED } else { 0u8 }, words)
+}
+
+/// A × in a disc that shows where the pointer is.
+pub fn cross<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, size: f32, move msg: Msg, on: Option<ui.Color> = .None) {
+    let own = on ?? ink(l)
+    let box = v.style(ui.Style { hover_bg: .Some(if on is .Some(_) { own.scale_alpha(0.12) } else { glaze(l, l.c.window_fg_color, 0.1) }), radius: size / 2.0 })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: box }) { mut v => icon(l, mut v, "x", .WindowClose, if size < 20.0 { 12.0 } else { 14.0 }, own) }
+    v.on_click(move msg)
+}
+
+/// A host's name, a command's, in a faint box.
+pub fn tag<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, name: str, most: f32 = 160.0) {
+    let box = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.08)), radius: l.control(), pad: ui.Insets.xy(6.0, 1.0) })
+    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, TEXT, look.MONO)), most)
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: box }) { mut v => line(l, mut v, "name", name, TEXT, ink(l), w, look.MONO) }
+}
+
+/// Keys, as they're written on this system: `keys` as `accel` takes them.
+pub fn key_cap<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, keys: str) {
+    let box = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.08)), radius: 4.0, pad: ui.Insets.xy(5.0, 1.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: box }) { mut v => text(l, mut v, "keys", accel(l, keys), SMALL, dim(l)) }
+}
+
+@derive(Copy, Eq)
+pub enum Doing { Quiet, Working, Waiting, New, Failed }
+
+/// How a chat stands, as a dot: `Working` breathes, all of them in step.
+pub fn dot<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, color: ui.Color, beats: bool = false, size: f32 = 16.0) {
+    let s = icon_size(l, size)
+    let still = l.still || !beats
+    v.canvas(key, ui.Size { w: s, h: s }) { mut c, _t =>
+        // (a line no longer than nothing with a disc for its ink: an arc all round, as wide as its radius)
+        let r = s * 0.25
+        c.arc(ui.canvas.Pt { x: s / 2.0, y: s / 2.0 }, r / 2.0, 0.0, TAU, ui.canvas.StrokeStyle { width: r, ink: color, drift: if still { .Still } else { .Breathe { period_ns: 1800000000, low: 0.25 } } })
+    }
+}
+
+/// How a row's work came out, in its 16-point slot.
+@derive(Copy, Eq)
+pub enum Outcome { Running, Done, Stopped, Failed }
+pub fn outcome<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, how: Outcome) {
+    match how {
+        .Running => spinner(l, k, mut v, key, 16.0, dim(l))
+        .Done => icon(l, mut v, key, .ObjectSelect, 16.0, l.c.success_color)
+        .Stopped => icon(l, mut v, key, .ProcessStop, 16.0, dim(l))
+        .Failed => icon(l, mut v, key, .WindowClose, 16.0, l.c.destructive_color)
+    }
+}
+
+/// How much of a limit is used, its percentage in it.
+pub fn meter<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, part: f32, said: str, w: f32) {
+    let f = std.num.clamp<f32>(part, 0.0, 1.0)
+    let box = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.1)), radius: 5.0, clip_children: true })
+    let full = v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: 5.0 })
+    let h = std.num.max<f32>(16.0, lead(l, SMALL) - 1.0)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
+        if f > 0.0 { v.rect("full", ui.Box { w: .Fixed(w * f), h: .Fixed(h), style: full }) }
+        v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v => text(l, mut v, "percent", said, SMALL, if f > 0.12 { l.c.accent_fg_color } else { ink(l) }) }
+    }
+    v.describe(0, said)
+}
+
+/// A plain bar of how far something has come; under 0, that it's going on.
+pub fn progress<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, part: f32, w: f32, h: f32 = 4.0) {
+    let track = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.15)), radius: h / 2.0, clip_children: true })
+    let full = v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: h / 2.0 })
+    let still = l.still
+    let accent = l.c.accent_bg_color
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: track }) { mut v =>
+        if part >= 0.0 { v.rect("full", ui.Box { w: .Fixed(w * std.num.min<f32>(part, 1.0)), h: .Fixed(h), style: full }) }
+        else { v.canvas("run", ui.Size { w, h }) { mut c, _t =>
+            c.line(ui.canvas.Pt { x: 0.0, y: h / 2.0 }, ui.canvas.Pt { x: w, y: h / 2.0 }, ui.canvas.StrokeStyle { width: h, ink: accent, s0: 0.0, s1: 0.3, drift: if still { .Still } else { .Slide { period_ns: 1400000000 } } })
+        } }
+    }
+}
+
+/// One limit of a subscription: what it's called, how much is used, and when it starts again.
+pub struct Limit { pub name: str, pub part: f32, pub said: str, pub resets: str = "" }
+
+/// Limits two to a line, each its name over its bar with when it starts again at its end. How high: `usage_h`.
+pub fn usage<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, limits: [Limit], w: f32, close: bool = false) {
+    let gap: f32 = if close { 12.0 } else { 20.0 }
+    let each = if limits.len() > 1 { std.f32.floor((w - gap) / 2.0) } else { w }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+        let i: u64 = 0
+        while i < limits.len() {
+            v.row_ix(i, ui.Box { h: .Hug, gap }) { mut v =>
+                for n in i..std.num.min<u64>(i + 2, limits.len()) {
+                    let x = limits[n]
+                    v.col_ix(n, ui.Box { w: .Fixed(each), h: .Hug, gap: 4.0 }) { mut v =>
+                        v.row("top", ui.Box { w: .Fixed(each), h: .Hug, align: .Center }) { mut v =>
+                            let resets = std.f32.ceil(l.width(mut v, x.resets, SMALL))
+                            line(l, mut v, "name", x.name, TEXT, ink(l), std.num.max<f32>(each - resets - 6.0, 20.0))
+                            v.space()
+                            if x.resets != "" { text(l, mut v, "resets", x.resets, SMALL, dim(l)) }
+                        }
+                        meter(l, mut v, "bar", x.part, x.said, each)
+                    }
+                }
+            }
+            i += 2
+        }
+    }
+}
+pub fn usage_h(l: look.Look, n: u64) -> f32 { let rows = ((n + 1) / 2).to_f32(); if n == 0 { 0.0 } else { rows * (std.num.max<f32>(l.line(TEXT), l.line(SMALL)) + 4.0 + std.num.max<f32>(16.0, lead(l, SMALL) - 1.0)) + (rows - 1.0) * 8.0 } }
+
+// Boxes to type in.
+
+/// What a box to type in stands in, `h` high: lit at its edge while it's typed into, the light all round and whole at its corners.
+pub fn framed<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, w: f32, h: f32, focused: bool, fill: |mut ui.View<Msg>| -> (), wrong: bool = false) {
+    let lit = if wrong { l.c.destructive_color } else { l.c.accent_color }
+    let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: l.control(), border_w: 1.0, border: .Some(if focused || wrong { lit } else { solid(l, l.c.borders) }), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if focused { ring(mut v, "ring", w, h, 6.0, lit.scale_alpha(0.3)) }
+        v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box, pad: ui.Insets.all(1.0) }) { mut v => fill(mut v) }
+    }
+}
+
+/// A light 2 points wide round the outside of a box, its corners round about the box's own.
+pub fn ring<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, r: f32, color: ui.Color) {
+    v.canvas(key, ui.Size { w, h }) { mut c, _t =>
+        let st = ui.canvas.StrokeStyle { width: 2.0, ink: color }
+        c.line(ui.canvas.Pt { x: r, y: -1.0 }, ui.canvas.Pt { x: w - r, y: -1.0 }, st)
+        c.line(ui.canvas.Pt { x: r, y: h + 1.0 }, ui.canvas.Pt { x: w - r, y: h + 1.0 }, st)
+        c.line(ui.canvas.Pt { x: -1.0, y: r }, ui.canvas.Pt { x: -1.0, y: h - r }, st)
+        c.line(ui.canvas.Pt { x: w + 1.0, y: r }, ui.canvas.Pt { x: w + 1.0, y: h - r }, st)
+        let q = TAU / 4.0
+        c.arc(ui.canvas.Pt { x: r, y: r }, r + 1.0, q * 2.0, q * 3.0, st)
+        c.arc(ui.canvas.Pt { x: w - r, y: r }, r + 1.0, q * 3.0, q * 4.0, st)
+        c.arc(ui.canvas.Pt { x: w - r, y: h - r }, r + 1.0, 0.0, q, st)
+        c.arc(ui.canvas.Pt { x: r, y: h - r }, r + 1.0, q, q * 2.0, st)
+    }
+}

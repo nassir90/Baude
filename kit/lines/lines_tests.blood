@@ -1,0 +1,36 @@
+namespace kit.lines
+
+fn three() -> Lines {
+    let l = Lines.of("fn a() {\n  let é = 1\n}", [Line { new: 1, from: 0, to: 8 }, Line { kind: .Hunk, said: "x" }, Line { kind: .Added, new: 2, from: 9, to: 21 }, Line { new: 3, from: 22, to: 23 }], ["rs"], false, 10.0)
+    let k = look.Look.of(true)
+    let n: u64 = 0
+    while l.fit(300.0, 200.0, k) && n < 9 { n += 1 }
+    assert n < 9
+    l
+}
+
+test "lines are selected across, and copied without what's between them" {
+    let l = three()
+    let k = look.Look.of(true)
+    let x = l.before()
+    l.on(.Down { x: x + 1.0, y: 2.0, clicks: 1, shift: false }, k)
+    assert l.selection() is .None
+    l.on(.Move { x: x + 280.0, y: l.tall * 3.5 }, k)
+    l.on(.Up, k)
+    assert l.copied() == "fn a() {\n  let é = 1\n}"
+    // (a word, by two presses)
+    l.on(.Down { x: x + l.cell * 3.0, y: l.tall * 2.5, clicks: 2, shift: false }, k)
+    assert l.copied() == "let"
+    assert l.let_go() && l.copied() == ""
+}
+
+test "scrolled no further than its ends, and coloured" {
+    let l = three()
+    let k = look.Look.of(true)
+    l.on(.Wheel { dx: 0.0, dy: 900.0 }, k)
+    assert l.y == 0.0
+    let _ = l.fit(300.0, 20.0, k)
+    l.on(.Wheel { dx: 0.0, dy: 900.0 }, k)
+    assert (l.y + 20.0 - l.all()).abs() < 0.01
+    assert l.hues[1].made && l.hues[1].runs.len() > 1 && !l.hues[0].made
+}

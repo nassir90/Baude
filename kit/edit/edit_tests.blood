@@ -1,0 +1,841 @@
+/// Every key and press on a box, with no window. With nothing measured a letter is 7 points wide and a row 21 tall.
+/// "|" is the caret and "^" the selection's other end, where there's one.
+namespace kit.edit.tests
+
+fn l() -> look.Look { look.Look.of(true) }
+const CHAT: kit.Rules = kit.Rules { markdown: true, tab: .Lists }
+const PLAIN: kit.Rules = kit.Rules {}
+const FIELD: kit.Rules = kit.Rules { lines: false }
+
+/// A box `letters` wide.
+fn box(at: str, r: kit.Rules, letters: u64 = 100) -> kit.Edit {
+    let e = kit.Edit.new("", r)
+    e.shape = kit.edit.Shape { width: letters.to_f32() * 7.0 + 20.0, size: 14.0 }
+    set(mut e, at)
+    e.focused = true
+    e.fit(l())
+    e
+}
+
+fn set(mut e: kit.Edit, at: str) {
+    let text = ""
+    let caret: u64 = 0
+    let anchor: Option<u64> = .None
+    for i in 0..at.len {
+        if at.byte(i) == 124 { caret = text.len } else if at.byte(i) == 94 { anchor = .Some(text.len) } else if at.is_char_boundary(i) { let to = i + 1; while !at.is_char_boundary(to) { to += 1 }; text.push(at[i..to]) }
+    }
+    e.set(text)
+    e.select(anchor ?? caret, caret)
+}
+
+fn show(e: kit.Edit) -> str {
+    let out = ""
+    for i in 0..e.text.len + 1 {
+        if i == e.anchor && e.anchor != e.caret { out.push("^") }
+        if i == e.caret { out.push("|") }
+        if i < e.text.len && e.text.is_char_boundary(i) { let to = i + 1; while !e.text.is_char_boundary(to) { to += 1 }; out.push(e.text[i..to]) }
+    }
+    out
+}
+
+fn event(move kind: ui.InputKind, mods: ui.Mods = ui.Mods {}, x: f32 = 0.0, y: f32 = 0.0) -> ui.InputEvent {
+    ui.InputEvent { kind: move kind, x, y, rect: ui.Rect.new(0.0, 0.0, 300.0, 100.0), mods, time_ns: 0 }
+}
+
+/// Presses what `keys` says, a space between each: "a", "left", "cmd+shift+left"; "'hello there'" is typed letter by letter.
+fn press(mut e: kit.Edit, keys: str) -> kit.Did {
+    let did: kit.Did = .Pass
+    let at: u64 = 0
+    while at < keys.len {
+        if keys.byte(at) == 32 { at += 1; continue }
+        if keys.byte(at) == 39 {
+            let end = std.text.find_byte_in(keys, at + 1, keys.len, 39)
+            let i = at + 1
+            while i < end { let to = kit.text.after(keys, i); did = e.apply(l(), event(if keys.byte(i) == 32 { ui.InputKind.Key { key: .Space, repeat: false } } else { ui.InputKind.Text { text: keys[i..to].clone() } })); i = to }
+            at = end + 1
+            continue
+        }
+        let end = std.text.find_byte_in(keys, at, keys.len, 32)
+        let mods = ui.Mods {}
+        let name = keys[at..end].clone()
+        loop {
+            if name.starts_with("cmd+") { mods.cmd = true; name = name[4..name.len].clone() }
+            else if name.starts_with("shift+") { mods.shift = true; name = name[6..name.len].clone() }
+            else if name.starts_with("opt+") { mods.opt = true; name = name[4..name.len].clone() }
+            else if name.starts_with("ctrl+") { mods.ctrl = true; name = name[5..name.len].clone() }
+            else { break }
+        }
+        did = e.apply(l(), event(ui.InputKind.Key { key: key(name), repeat: false }, mods))
+        at = end + 1
+    }
+    did
+}
+
+fn key(name: str) -> ui.KeyIn {
+    match name {
+        "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, "home" => .Home, "end" => .End, "pgup" => .PageUp, "pgdn" => .PageDown
+        "enter" => .Enter, "tab" => .Tab, "esc" => .Escape, "back" => .Backspace, "del" => .Delete, "space" => .Space
+        _ => .Char { ch: name.byte(0).to_u32() }
+    }
+}
+
+fn after(at: str, keys: str, r: kit.Rules = PLAIN, letters: u64 = 100) -> str {
+    let e = box(at, r, letters)
+    let _ = press(mut e, keys)
+    show(e)
+}
+
+test "left and right" {
+    assert after("ab|c", "left") == "a|bc" && after("ab|c", "right right right") == "abc|" && after("|a", "left") == "|a"
+    assert after("a👩‍👩‍👧|b", "left") == "a|👩‍👩‍👧b" && after("a|é", "right") == "aé|"
+    assert after("one two| three", "opt+left") == "one |two three" && after("one |two three", "opt+left") == "|one two three"
+    assert after("one| two, three", "opt+right") == "one two|, three" && after("a|\nb", "right") == "a\n|b"
+    assert after("ab^cd|e", "left") == "ab|cde" && after("ab|cd^e", "right") == "abcd|e"
+    assert after("ab|cd", "shift+right shift+right") == "ab^cd|" && after("ab^cd|", "shift+left shift+left shift+left") == "a|b^cd"
+    assert after("one two|", "opt+shift+left") == "one |two^"
+}
+
+test "the ends of rows, lines and the text" {
+    assert after("one two th|ree", "cmd+left", PLAIN, 8) == "one two |three" && after("one t|wo three", "cmd+right", PLAIN, 8) == "one two| three"
+    assert after("one\ntw|o\nthree", "cmd+left") == "one\n|two\nthree" && after("one\ntw|o\nthree", "cmd+right") == "one\ntwo|\nthree"
+    assert after("one\ntw|o", "cmd+up") == "|one\ntwo" && after("o|ne\ntwo", "cmd+down") == "one\ntwo|"
+    assert after("one two th|ree", "ctrl+a", PLAIN, 8) == "|one two three" && after("o|ne two three", "ctrl+e", PLAIN, 8) == "one two three|"
+    assert after("a b|c", "home") == "|a bc" && after("a |bc", "end") == "a bc|" && after("ab|c", "shift+home") == "|ab^c"
+    assert after("one\ntw|o", "cmd+shift+up") == "|one\ntw^o" && after("on|e", "cmd+a") == "^one|"
+    // (a word longer than the box is broken: the row's end is drawn on that row)
+    let e = box("|abcdefgh", PLAIN, 4)
+    let _ = press(mut e, "cmd+right")
+    assert e.caret == 4 && e.before && e.caret_rect(l()).y < 10.0
+    let _ = press(mut e, "right")
+    assert e.caret == 5 && !e.before && e.caret_rect(l()).y > 20.0
+}
+
+test "up and down keep the column" {
+    assert after("abcdef\nab\nabcd|ef", "up") == "abcdef\nab|\nabcdef" && after("abcdef\nab\nabcd|ef", "up up") == "abcd|ef\nab\nabcdef"
+    assert after("abcdef\nab\nabcd|ef", "up up down down") == "abcdef\nab\nabcd|ef"
+    assert after("ab|c", "up") == "|abc" && after("ab|c", "down") == "abc|"
+    assert after("one two th|ree", "up", PLAIN, 8) == "on|e two three" && after("o|ne two three", "down", PLAIN, 8) == "one two t|hree"
+    assert after("ab\nc|d", "shift+up") == "a|b\nc^d" && after("ab\ncd|", "ctrl+p") == "ab|\ncd"
+    assert after("ab\nc^d\ne|", "up") == "a|b\ncd\ne" && after("ab^c\nd|", "up") == "|abc\nd" && after("a^b|\ncd", "down") == "ab\ncd|"
+    let e = box("a|b\ncd", kit.Rules { leaves: true })
+    let out = press(mut e, "up")
+    assert out is .Out { down, x } && !down && x == 7.0
+    let _ = press(mut e, "down")
+    assert press(mut e, "down") is .Out { down, .. } && down
+    assert show(e) == "ab\nc|d"
+}
+
+test "typing and deleting" {
+    assert after("|", "'hello there'") == "hello there|" && after("a^b|c", "'x'") == "ax|c"
+    assert after("ab|", "back") == "a|" && after("a|b", "del") == "a|" && after("a^bc|d", "back") == "a|d" && after("|a", "back") == "|a"
+    assert after("a👩‍👩‍👧|", "back") == "a|" && after("one two|", "opt+back") == "one |" && after("|one two", "opt+del") == "| two"
+    assert after("one\ntwo t|o", "cmd+back") == "one\n|o" && after("one\nt|wo", "cmd+del") == "one\nt|" && after("a\n|b", "back") == "a|b"
+    assert after("ab|", "ctrl+h") == "a|" && after("|ab", "ctrl+d") == "|b" && after("ab|c", "ctrl+t") == "acb|" && after("abc|", "ctrl+t") == "acb|"
+    assert after("a|bc\nd", "ctrl+k") == "a|\nd" && after("a|\nd", "ctrl+k") == "a|d" && after("a|bc", "ctrl+k ctrl+y ctrl+y") == "abcbc|"
+    assert after("a|b", "enter") == "a\n|b" && after("a|b", "shift+enter") == "a\n|b"
+}
+
+test "undo takes back what was typed in one go, and each other thing alone" {
+    assert after("|", "'one two' cmd+z") == "|" && after("|", "'one two' cmd+z cmd+shift+z") == "one two|"
+    assert after("|", "'one' left 'x' cmd+z") == "on|e" && after("|", "'one' left 'x' cmd+z cmd+z") == "|"
+    assert after("|", "'one' back back cmd+z") == "one|" && after("|", "'one' back back cmd+z cmd+z") == "|"
+    assert after("a^bc|d", "'x' cmd+z") == "a^bc|d" && after("a^bc|d", "back cmd+z") == "a^bc|d"
+    assert after("|", "'one two' cmd+z", kit.Rules { undo_words: true }) == "one |"
+    assert after("|", "'a' cmd+z 'b' cmd+shift+z") == "b|"
+    let e = box("x|", PLAIN)
+    assert e.paste("one\r\ntwo") is .Changed
+    let _ = press(mut e, "'a'")
+    assert show(e) == "xone\ntwoa|"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "xone\ntwo|"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "x|" && !e.can_undo()
+    let _ = press(mut e, "cmd+shift+z")
+    assert show(e) == "xone\ntwo|" && e.can_redo()
+}
+
+test "a dictation is one thing to undo, with the space that began it" {
+    let e = box("Hello|", PLAIN)
+    let _ = press(mut e, "' '")
+    for said in ["Hello", "Hello th", "Hello their", "Hello there, you", "Hello there, you."] { assert e.say(l(), said, 7) == said }
+    assert show(e) == "Hello there, you.|"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "Hello|" && !e.can_undo()
+    let _ = press(mut e, "cmd+shift+z")
+    assert show(e) == "Hello there, you.|"
+    // (the next one is another)
+    let _ = press(mut e, "' '")
+    for said in ["Hello there, you.", "Hello there, you. And"] { let _ = e.say(l(), said, 8) }
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "Hello there, you.|"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "Hello|"
+}
+
+test "what's typed into a dictation is undone by itself" {
+    let e = box("|", PLAIN)
+    let _ = press(mut e, "'a '")
+    for said in ["a", "a one", "a one two"] { let _ = e.say(l(), said, 1) }
+    e.select(2, 2)
+    let _ = press(mut e, "'x'")
+    assert e.say(l(), "a xone two six", 1) == "a xone two six" && show(e) == "a x|one two six"
+    let _ = e.say(l(), "a xone two sixteen", 1)
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a x|one two"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a |one two"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a|"
+}
+
+test "what's the caller's" {
+    let e = box("a|", CHAT)
+    assert press(mut e, "cmd+enter") is .Send && press(mut e, "esc") is .Escape && press(mut e, "enter") is .Changed
+    e.rules = kit.Rules { enter: .Sends, markdown: true }
+    assert press(mut e, "enter") is .Send && press(mut e, "shift+enter") is .Changed && press(mut e, "cmd+enter") is .Send
+    // (but on a list item ↩ goes on with the list, and ⌘↩ sends)
+    set(mut e, "• one|")
+    assert press(mut e, "enter") is .Changed && show(e) == "• one\n• |" && press(mut e, "cmd+enter") is .Send
+    assert press(mut e, "enter") is .Changed && show(e) == "• one\n|" && press(mut e, "enter") is .Send
+    e.rules = FIELD
+    assert press(mut e, "enter") is .Send && press(mut e, "tab") is .Tab { back } && !back && press(mut e, "shift+tab") is .Tab { back } && back
+    assert press(mut e, "cmd+k") is .Pass && press(mut e, "cmd+b") is .Pass && press(mut e, "cmd+w") is .Pass && press(mut e, "ctrl+b") is .Pass && press(mut e, "ctrl+n") is .Pass && press(mut e, "ctrl+tab") is .Pass
+    assert press(mut e, "cmd+v") is .Paste
+    e.rules = kit.Rules { list: true }
+    assert press(mut e, "down") is .List { key } && key is .Down && press(mut e, "enter") is .List { .. } && press(mut e, "tab") is .List { .. }
+    e.rules = kit.Rules { mac: false }
+    set(mut e, "one two|")
+    let _ = press(mut e, "cmd+left")
+    assert show(e) == "one |two"
+}
+
+test "copy and cut" {
+    let e = box("a^bc|d", PLAIN)
+    assert press(mut e, "cmd+c") is .Copy { text, cut } && text == "bc" && !cut
+    assert press(mut e, "cmd+x") is .Copy { text, cut } && text == "bc" && cut
+    assert show(e) == "a|d"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a^bc|d" && press(mut e, "right cmd+c") is .Took
+    let c = box("^• one\n  ◦ two|", CHAT)
+    assert press(mut c, "cmd+c") is .Copy { text, .. } && text == "- one\n  - two"
+    assert c.value() == "- one\n  - two"
+}
+
+test "read only" {
+    let e = box("ab|c", kit.Rules { read_only: true })
+    assert press(mut e, "'x'") is .Pass && press(mut e, "back") is .Pass && press(mut e, "cmd+a") is .Took && press(mut e, "cmd+c") is .Copy { text, .. } && text == "abc"
+    assert e.paste("x") is .Took && e.text == "abc"
+}
+
+test "one line" {
+    let e = box("a|", FIELD)
+    let _ = e.paste("b\nc\td")
+    assert show(e) == "ab c d|"
+    // (longer than the box, it goes along with the caret)
+    set(mut e, "|")
+    e.shape.width = 90.0
+    let _ = press(mut e, "'abcdefghijklmnopqrstuvwxyz'")
+    let r = e.caret_rect(l())
+    assert e.across > 0.0 && r.x > 60.0 && r.x < 90.0 && e.laid.count() == 1
+    let _ = press(mut e, "home")
+    assert e.across == 0.0 && e.caret_rect(l()).x == 10.0
+    // (left, it's read from its start; given the keys again without a press, its caret comes in sight)
+    let _ = press(mut e, "end")
+    assert e.across > 0.0
+    let _ = e.apply(l(), event(.Blur))
+    assert e.across == 0.0 && e.caret == 26
+    let _ = e.apply(l(), event(.Focus))
+    assert e.across == 0.0
+    e.tick(l(), 0)
+    assert e.across > 0.0
+}
+
+test "a code block's last line typed is the one there" {
+    let page = kit.Rules { markdown: true }
+    assert after("```py|", "enter 'x'", page) == "```py\nx|\n```"
+    assert after("```py|", "enter 'x' enter '```'", page) == "```py\nx\n```|"
+    assert after("```py|", "enter 'x' enter '```' enter 'on'", page) == "```py\nx\n```\non|"
+    // (a line on in the block, or one with more on it, isn't that)
+    assert after("```\n|\nx\n```", "'```'", page) == "```\n```|\nx\n```" && after("```\na |\n```", "'```'", page) == "```\na ```|\n```"
+}
+
+test "bullets" {
+    assert after("|", "'- one'", CHAT) == "• one|" && after("|", "'- ' cmd+z", CHAT) == "|" && after("|", "'- ' cmd+z cmd+shift+z", CHAT) == "• |" && after("|", "'a - b'", CHAT) == "a - b|"
+    assert after("• one|", "enter 'two'", CHAT) == "• one\n• two|" && after("• one\n• |", "enter", CHAT) == "• one\n|"
+    assert after("1. one|", "enter", CHAT) == "1. one\n2. |" && after("• [x] a|", "enter", CHAT) == "• [x] a\n• [ ] |"
+    assert after("• on|e", "shift+enter", CHAT) == "• on\n|e"
+    assert after("• one\n• |two", "tab", CHAT) == "• one\n  ◦ |two" && after("• one\n  ◦ |two", "shift+tab", CHAT) == "• one\n• |two"
+    assert after("• |two", "shift+tab", CHAT) == "• |two" && after("• |two", "back", CHAT) == "|two" && after("  ◦ |two", "back", CHAT) == "• |two"
+    assert after("• one\n• tw|o", "opt+up", CHAT) == "• tw|o\n• one" && after("1. a|\n2. b", "opt+down", CHAT) == "1. b\n2. a|"
+    let e = box("a|", CHAT)
+    assert press(mut e, "tab") is .Tab { .. }
+    assert after("^• one\n• two|", "tab", CHAT) == "^  ◦ one\n  ◦ two|"
+    let p = box("|", CHAT)
+    let _ = p.paste("- one\n- two\n```\n- code\n```")
+    assert p.text == "• one\n• two\n```\n- code\n```" && p.value() == "- one\n- two\n```\n- code\n```"
+    let _ = press(mut p, "cmd+z")
+    assert show(p) == "|"
+}
+
+test "a quote is a bar: its sign is never stood in" {
+    let e = box("a\n> |b", CHAT)
+    let _ = press(mut e, "left")
+    assert show(e) == "a|\n> b"
+    let _ = press(mut e, "right")
+    assert show(e) == "a\n> |b"
+    let _ = press(mut e, "cmd+left")
+    assert show(e) == "a\n> |b"
+    let _ = press(mut e, "back")
+    assert show(e) == "a\n|b"
+}
+
+test "signs round a selection" {
+    assert after("a ^bold| b", "'*'", CHAT) == "a ^**bold**| b" && after("a ^**bold**| b", "'*'", CHAT) == "a ^bold| b"
+    assert after("^code|", "'`'", CHAT) == "^`code`|" && after("^code|", "'*'") == "*|"
+    let e = box("see ^this| one", CHAT)
+    let _ = e.paste("https://example.com/a")
+    assert e.text == "see [this](https://example.com/a) one"
+}
+
+test "signs that aren't seen are stepped over, and go with their letters" {
+    let e = box("a **|bold** b", CHAT)
+    e.shape.signs = .Unseen
+    e.fit(l())
+    let _ = press(mut e, "left")
+    assert e.caret == 1
+    let _ = press(mut e, "right right right right right")
+    assert show(e) == "a **bold|** b"
+    let _ = press(mut e, "right")
+    assert show(e) == "a **bold** |b"
+    set(mut e, "**a|**")
+    let _ = press(mut e, "back")
+    assert show(e) == "|"
+    set(mut e, "x **a**| y")
+    let _ = press(mut e, "back")
+    assert show(e) == "x | y"
+    set(mut e, "x\n# |Title")
+    let _ = press(mut e, "back")
+    assert show(e) == "x\n|Title"
+}
+
+test "composed text is shown in its place and is one thing to undo" {
+    let e = box("a|b", PLAIN)
+    let _ = e.apply(l(), event(ui.InputKind.Composing { text: "n", caret: 1 }))
+    let _ = e.apply(l(), event(ui.InputKind.Composing { text: "ni", caret: 2 }))
+    assert show(e) == "ani|b" && e.composing is .Some(c) && c.from == 1 && c.to == 3
+    let _ = e.apply(l(), event(ui.InputKind.Composing { text: "", caret: 0 }))
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "你" }))
+    assert show(e) == "a你|b" && e.composing is .None
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a|b"
+    // (let go of while composing: what's there stays)
+    let _ = e.apply(l(), event(ui.InputKind.Composing { text: "ni", caret: 2 }))
+    let _ = e.apply(l(), event(ui.InputKind.Blur))
+    assert e.text == "anib" && !e.focused && e.can_undo()
+}
+
+test "text put in another's place, as the accent popup and corrections do" {
+    let e = box("one e| two", PLAIN)
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}4,5\u{10FFFD}é" }))
+    assert show(e) == "one é| two"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "one e| two"
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}40,50\u{10FFFD}é" }))
+    assert e.text == "one e two"
+}
+
+test "a word a phone's keyboard composes is underlined, and is one thing to undo" {
+    let e = box("a |b", PLAIN)
+    let say = ["n", "\u{10FFFD}_2,3\u{10FFFD}", "i", "\u{10FFFD}_2,4\u{10FFFD}", "\u{10FFFD}2,4\u{10FFFD}你"]
+    for i in 0..4 { let _ = e.apply(l(), event(ui.InputKind.Text { text: say[i].clone() })) }
+    assert show(e) == "a ni|b" && e.underlined() is .Some(c) && c.from == 2 && c.to == 4
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: say[4].clone() }))
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}_0,0\u{10FFFD}" }))
+    assert show(e) == "a 你|b" && e.underlined() is .None
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "x" }))
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a |b"
+    let _ = press(mut e, "cmd+shift+z")
+    assert show(e) == "a 你x|b"
+    // (another word for one that isn't being composed is alone)
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}2,6\u{10FFFD}we" }))
+    assert show(e) == "a we|b"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a 你x|b"
+    // (and what's rubbed out, letter by letter, goes together)
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}5,6\u{10FFFD}" }))
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}2,5\u{10FFFD}" }))
+    assert show(e) == "a |b"
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "a 你x|b"
+}
+
+test "what a phone's keyboard made of the text it holds" {
+    let r = ui.Rect.new(0.0, 0.0, 1.0, 20.0)
+    let t = kit.Typing { id: ui.Id.root(), at: r, other: r, rev: 1, size: 20, base: 10, text: "teh aa", from: 6, to: 6, mark_from: 0, mark_to: 0, spell: false, masked: false, lines: true }
+    let was = t.held()
+    assert was == "\nteh aa" && t.pick() == (7, 7)
+    // (the third a is after the caret's, though it could be any)
+    assert t.typed(was, 7, 7, "\nteh aaa", 8, 8) == .Text { text: "a" }
+    assert t.typed(was, 7, 7, "\nthe aa", 4, 4) == .Text { text: kit.instead(11, 13, "he") }
+    assert t.typed(was, 7, 7, "\nteh a", 6, 6) == .Text { text: kit.instead(15, 16, "") }
+    assert t.typed(was, 7, 7, "teh aa", 0, 0) == .Text { text: kit.instead(9, 10, "") }
+    assert t.typed(was, 7, 7, "\nteh aa\n", 8, 8) == .Enter
+    assert t.typed(was, 7, 7, was, 7, 7) is .Nothing
+    assert t.typed("\né", 3, 3, "\nè", 3, 3) == .Text { text: kit.instead(10, 12, "è") }
+    let e = box("one\ntwo thre|", kit.Rules {})
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "\u{10FFFD}=4,7\u{10FFFD}" }))
+    assert e.selected() == "two"
+}
+
+test "where a link goes" {
+    let e = box("see [the notes](https://example.com/a) or https://example.com/b, not this|", kit.Rules { markdown: true })
+    assert e.link_at(7) == .Some("https://example.com/a") && e.link_at(50) == .Some("https://example.com/b") && e.link_at(1) is .None
+}
+
+test "what the spelling checker says" {
+    let e = box("teh end\n# teh head\n`teh` wrod|", kit.Rules { markdown: true, spell: true })
+    let say = "\u{10FFFD}~${e.rev},${e.text.len},0,${e.text.len};0,3,0,the|ten;10,13,0,;20,23,0,;25,29,0,word\u{10FFFD}"
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: say.clone() }))
+    // (not the heading's, not code, not the word that's being written)
+    assert e.slips.len() == 1 && e.slips[0].from == 0 && e.slips[0].to == 3 && !e.can_undo()
+    let _ = press(mut e, "space")
+    assert e.slips.len() == 1
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: say }))
+    assert e.slips.len() == 1
+    let slip = e.slip_at(3) ?? kit.Slip { from: 0, to: 0 }
+    assert slip.fixes.len() == 2
+    e.fix(slip, slip.fixes[0].clone())
+    assert e.text.starts_with("the end") && e.slips.len() == 0
+    e.undo()
+    assert e.text.starts_with("teh end")
+    e.slips = [kit.Slip { from: 0, to: 3 }]
+    let _ = press(mut e, "cmd+up right 'x'")
+    assert e.slips.len() == 0 && e.text.starts_with("txeh")
+}
+
+test "an atom is one character, and is sent as its text" {
+    let e = box("hi | there", CHAT)
+    let _ = press(mut e, "'@ju'")
+    let .Some(t) = e.trigger("/@") else { assert false; return }
+    assert t.from == 3 && t.to == 6 && t.sign == 64 && t.query == "ju"
+    e.put_atom(t.from, t.to, kit.Atom { text: "@juniper", label: "Juniper" })
+    assert e.value() == "hi @juniper there" && e.caret == 8
+    let _ = press(mut e, "left left")
+    assert e.caret == 3
+    let _ = press(mut e, "right")
+    assert e.caret == 7
+    let _ = press(mut e, "opt+left")
+    assert e.caret == 3
+    let _ = press(mut e, "opt+right back")
+    assert e.value() == "hi  there"
+    let _ = press(mut e, "cmd+z")
+    assert e.value() == "hi @juniper there"
+    assert press(mut e, "cmd+a cmd+c") is .Copy { text, .. } && text == "hi @juniper there"
+}
+
+fn sees(at: str, keys: str) -> bool { let e = box(at, CHAT); let _ = press(mut e, keys); e.trigger("/@") is .Some(_) }
+
+test "what starts a list" {
+    assert sees("|", "'/'") && sees("a |", "'/mo'") && sees("(|)", "'@'") && !sees("a|", "'/'") && !sees("|", "'/a b'")
+    assert !sees("```\n|\n```", "'/'") && !sees("`a |", "'/'")
+    // (never for text that's pasted, put back or gone to)
+    let e = box("|", CHAT)
+    let _ = e.paste("/model")
+    assert e.trigger("/") is .None
+    let _ = press(mut e, "'x'")
+    assert e.trigger("/") is .Some(_)
+    let _ = press(mut e, "left right")
+    assert e.trigger("/") is .None
+}
+
+fn at(mut e: kit.Edit, x: f32, y: f32, clicks: u32 = 1, shift: bool = false) -> kit.Did {
+    e.apply(l(), event(ui.InputKind.Down { button: .Left, clicks }, ui.Mods { shift }, x, y))
+}
+fn drag(mut e: kit.Edit, x: f32, y: f32) { let _ = e.apply(l(), event(ui.InputKind.Move, ui.Mods {}, x, y)) }
+fn up(mut e: kit.Edit) { let _ = e.apply(l(), event(ui.InputKind.Up { button: .Left })) }
+
+test "the pointer" {
+    // (the text starts 10 in and 8 down)
+    let e = box("|one two\nthree four", PLAIN)
+    let _ = at(mut e, 10.0 + 15.0, 12.0); up(mut e)
+    assert show(e) == "on|e two\nthree four"
+    let _ = at(mut e, 200.0, 34.0); up(mut e)
+    assert show(e) == "one two\nthree four|"
+    let _ = at(mut e, 10.0 + 30.0, 12.0, 2)
+    assert show(e) == "one ^two|\nthree four"
+    drag(mut e, 10.0 + 10.0, 34.0)
+    assert show(e) == "one ^two\nthree| four"
+    drag(mut e, 10.0 + 1.0, 12.0)
+    assert show(e) == "|one two^\nthree four"
+    up(mut e)
+    let _ = at(mut e, 20.0, 34.0, 3); up(mut e)
+    assert show(e) == "one two\n^three four|"
+    let _ = at(mut e, 10.0 + 7.0, 12.0); drag(mut e, 10.0 + 21.0, 12.0); up(mut e); drag(mut e, 10.0, 12.0)
+    assert show(e) == "o^ne| two\nthree four"
+    let _ = at(mut e, 10.0 + 14.0, 34.0, 1, true); up(mut e)
+    assert show(e) == "o^ne two\nth|ree four"
+    // (above the box's top is its first row, below its last)
+    let _ = at(mut e, 10.0 + 14.0, -40.0); up(mut e)
+    assert e.caret == 2
+}
+
+test "the right button" {
+    let e = box("one t|wo", PLAIN)
+    assert e.apply(l(), event(ui.InputKind.Down { button: .Right, clicks: 1 }, ui.Mods {}, 14.0, 12.0)) is .Menu { .. }
+    assert show(e) == "^one| two"
+}
+
+test "a drag past the edge scrolls" {
+    let text = ""
+    for i in 0..40 { text.push("line ${i}\n") }
+    let e = box("|", PLAIN)
+    e.shape.most = 100.0
+    e.set(text)
+    e.select(0, 0)
+    e.fit(l())
+    assert e.height() == 100.0 && e.scroll == 0.0 && e.next() is .Some(_) && e.next() is .None
+    let _ = at(mut e, 20.0, 20.0)
+    drag(mut e, 20.0, 160.0)
+    for i in 1..20u64 { e.tick(l(), i * 16000000) }
+    assert e.scroll > 100.0 && e.caret > 60 && e.anchor < 7
+    let was = e.scroll
+    up(mut e)
+    e.tick(l(), 21 * 16000000)
+    assert e.scroll == was
+}
+
+test "a box grows by a row at a time, then scrolls with the caret in sight" {
+    let e = box("|", PLAIN)
+    e.shape.most = 100.0
+    e.fit(l())
+    let was = e.height()
+    assert was == 37.0
+    for i in 0..3 {
+        let _ = press(mut e, "enter")
+        assert e.height() == was + 21.0 && e.scroll == 0.0
+        was = e.height()
+    }
+    let _ = press(mut e, "enter enter")
+    assert e.height() == 100.0
+    let r = e.caret_rect(l())
+    assert r.y >= 8.0 && r.y + r.h <= 92.01
+    let _ = press(mut e, "cmd+up")
+    assert e.scroll == 0.0
+}
+
+test "the last row keeps off the buttons" {
+    let e = box("|", PLAIN, 20)
+    e.shape.corner_w = 42.0
+    e.shape.corner_h = 28.0
+    e.shape.most = 120.0
+    let _ = press(mut e, "'aaa bbb ccc dd'")
+    assert e.laid.count() == 1
+    let _ = press(mut e, "'d'")
+    assert e.laid.count() == 2 && show(e) == "aaa bbb ccc ddd|" && e.caret_rect(l()).x == 31.0
+    let _ = press(mut e, "back")
+    assert e.laid.count() == 1
+    // (one word that fills the row has the strip under it instead)
+    set(mut e, "aaaaaaaaaaaaaaaaaa|")
+    e.fit(l())
+    assert e.laid.count() == 1 && e.height() == 37.0 + 28.0
+}
+
+test "from two rows up all but the last end over the buttons" {
+    let e = box("|", PLAIN, 20)
+    e.fit(l())
+    let (line, pad) = (e.laid.line, e.shape.pad_y)
+    e.shape.corner_w = 42.0
+    e.shape.corner_h = line + pad + 9.0
+    let _ = press(mut e, "'aaa'")
+    e.fit(l())
+    assert e.laid.count() == 1 && e.height() == line + pad * 2.0
+    let _ = press(mut e, "enter 'bbb'")
+    e.fit(l())
+    // (the first row's foot is the corner's head)
+    assert e.laid.count() == 2 && e.height() == line * 2.0 + pad * 2.0 + 9.0
+    assert pad + line <= e.height() - e.shape.corner_h
+}
+
+test "another head's text goes in under the caret" {
+    let e = box("one two| three", CHAT)
+    e.follow("zero one two three")
+    assert show(e) == "zero one two| three"
+    e.follow("zero one two four")
+    assert show(e) == "zero one two| four"
+    e.follow("- a\n- b")
+    assert e.text == "• a\n• b"
+}
+
+test "only what changed is laid again, and it comes to the same" {
+    let words = ["alpha ", "be ", "**gam", "ma** ", "\n", "- ", "> ", "`de", "lta` ", "# ", "\n", "```\n", "epsilonepsilon ", "日本語 "]
+    let e = box("|", CHAT, 24)
+    let seed: u64 = 7
+    for i in 0..400 {
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let to = seed / 7 % (e.text.len + 1)
+        while !e.text.is_char_boundary(to) { to -= 1 }
+        match seed / 64 % 5 {
+            0 => { e.select(to, to) }
+            1 => { e.select(std.num.min(e.caret, to), std.num.min(std.num.max(e.caret, to), std.num.min(e.caret, to) + 1)); if e.text.len > 200 { let _ = press(mut e, "opt+back opt+back") } }
+            2 => { let _ = press(mut e, "back") }
+            _ => { let _ = e.paste(words[seed / 1024 % 14]) }
+        }
+        if i % 17 == 0 { let _ = press(mut e, "cmd+z") }
+        e.fit(l())
+        let f = box("", CHAT, 24)
+        f.text = e.text.clone(); f.anchor = e.anchor; f.caret = e.caret; f.before = e.before
+        f.laid.stale = true
+        f.fit(l())
+        assert e.laid.count() == f.laid.count() && e.laid.tall == f.laid.tall
+        let k: u64 = 0
+        while k <= e.text.len {
+            let a = e.laid.rect(l(), k, false)
+            let b = f.laid.rect(l(), k, false)
+            assert std.f32.abs(a.x - b.x) < 0.01 && a.y == b.y && a.h == b.h
+            k = if k == e.text.len { k + 1 } else { kit.text.after(e.text, k) }
+        }
+    }
+}
+
+test "a line of 40 KB is laid again round what changed, and it comes to the same" {
+    let e = box("|", CHAT, 40)
+    let words = ""
+    for i in 0..6000 { words.push("w${i * 7919 % 1000} ") }
+    e.set(words)
+    e.fit(l())
+    for place in [0u64, 9, 777, 20000, 20001, e.text.len - 5, e.text.len] {
+        for keys in ["'abc'", "space", "back back", "opt+back", "enter", "back", "cmd+z"] {
+            if keys == "'abc'" { e.select(place, place) }
+            let _ = press(mut e, keys)
+            let f = box("", CHAT, 40)
+            f.text = e.text.clone(); f.anchor = e.anchor; f.caret = e.caret; f.laid.stale = true
+            f.fit(l())
+            assert e.laid.count() == f.laid.count() && e.laid.tall == f.laid.tall
+            for row in 0..e.laid.count() {
+                assert e.laid.row_from(row) == f.laid.row_from(row)
+                if row % 50 == 0 { let (a, b) = (e.laid.at_x(l(), row, 90.0), f.laid.at_x(l(), row, 90.0)); assert a.0 == b.0 }
+            }
+        }
+    }
+}
+
+test "every point comes back to the place it's of" {
+    let e = box("Some **bold** words that wrap round the box\n- an item that also wraps round it\n> and a quote\n\n```\ncode\n```|", CHAT, 16)
+    for row in 0..e.laid.count() {
+        for k in 0..18 {
+            let (at, before) = e.laid.at_x(l(), row, k.to_f32() * 7.0)
+            assert e.laid.row_of(at, before) == row
+            let r = e.laid.rect(l(), at, before)
+            let (a2, b2) = e.laid.at_point(l(), r.x, r.y + 2.0)
+            assert a2 == at && b2 == before
+        }
+    }
+}
+
+test "a password is dots, and isn't copied" {
+    let e = box("^secret|", FIELD)
+    e.shape.masked = true
+    e.fit(l())
+    assert press(mut e, "cmd+c") is .Took && press(mut e, "cmd+x") is .Took && e.value() == "secret"
+    let _ = press(mut e, "right opt+left")
+    assert e.caret == 0
+}
+
+test "dictation goes on where it was" {
+    let e = box("a|", PLAIN)
+    let _ = e.apply(l(), event(ui.InputKind.Text { text: "b\u{0007}c\r\nd" }))
+    assert show(e) == "abc\nd|"
+}
+
+/// 200 KB in lines as they're written, in one line, and in a pasted log.
+fn long(kind: u64) -> str {
+    let out = std.text.with_capacity(210000)
+    let i: u64 = 0
+    while out.len < 200000 {
+        i += 1
+        if kind == 0 {
+            if i % 9 == 0 { out.push("## Heading ${i}\n") } else if i % 5 == 0 { out.push("- item ${i} with some `code` in it and a [link](https://example.com/${i})\n") }
+            else { out.push("Words of line ${i} that go on for a while, with **bold** ones, *slanted* ones and @names, and then some more of them so it wraps.\n") }
+        } else if kind == 1 { out.push("Words of one line ${i} that never ends, with **bold** ones and `code`. ") }
+        else { out.push("12:00:${i % 60} worker-${i} did a thing in ${i} ms\n") }
+    }
+    out
+}
+
+/// What a key costs is its quickest of five goes: another program at work on the same machine isn't the box's doing.
+test "a key in 200 KB of text is done with in a few milliseconds" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let pressed = ["'a'", "'b'", "enter", "up", "down", "back", "back", "cmd+left", "opt+right", "'*'", "cmd+z", "'@'"]
+        for kind in 0..3u64 {
+            let text = long(kind)
+            let best: Vec<u64> = []
+            for go in 0..5 {
+                let e = box("|", CHAT, 80)
+                e.shape.most = 240.0
+                e.set(text)
+                e.fit(l())
+                let n: u64 = 0
+                for place in [0u64, text.len / 2, text.len] {
+                    e.select(place, place)
+                    e.fit(l())
+                    for keys in pressed {
+                        let s = std.sys.Clock.now()
+                        let _ = press(mut e, keys)
+                        let _ = e.caret_rect(l())
+                        let _ = e.trigger("/@")
+                        let took = std.sys.Clock.now() - s
+                        if go == 0 { best.push(took) } else if took < best[n] { best[n] = took }
+                        n += 1
+                    }
+                }
+            }
+            let worst: u64 = 0
+            for b in best { if b > worst { worst = b } }
+            std.sys.Stdio.eprintln("200 KB ${kind}: the slowest key ${worst / 1000} us")
+            // (unoptimised, as tests are built, ↩ in the middle of one 200 KB line takes 10 ms; built with --release, 2.5)
+            assert worst < (if kind == 1 { 20000000 } else { 4000000 })
+        }
+    }
+}
+
+test "room under lines moves what's below, and comes to the same as laid afresh" {
+    let page = kit.Rules { markdown: true, tab: .Lists, pages: true }
+    let e = box("# one\n- two\nthree\nfour|", page, 24)
+    e.shape.page = true
+    e.fit(l())
+    let was = e.line_spot(2)
+    let last = e.line_spot(3)
+    e.leave([kit.edit.Gap { line: 1, h: 30.0 }, kit.edit.Gap { line: 1, h: 10.0 }, kit.edit.Gap { line: 3, h: 7.0 }])
+    e.fit(l())
+    assert e.line_spot(2).0 == was.0 + 40.0 && e.line_spot(1).1 + 40.0 <= e.line_spot(2).0
+    assert e.laid.tall == last.1 - e.shape.pad_y + 47.0
+    // A press in the room goes to the line over it.
+    let hit = e.laid.at_point(l(), 500.0, e.line_spot(1).1 + 20.0 - e.shape.pad_y)
+    assert hit.0 == e.text.len - 11
+    for keys in ["enter", "'- a'", "back back", "up up", "'x'", "cmd+z"] {
+        let _ = press(mut e, keys)
+        let f = box("", page, 24)
+        f.shape.page = true
+        f.text = e.text.clone(); f.anchor = e.anchor; f.caret = e.caret; f.before = e.before
+        f.leave([kit.edit.Gap { line: 1, h: 40.0 }, kit.edit.Gap { line: 3, h: 7.0 }])
+        f.laid.stale = true
+        f.fit(l())
+        assert e.laid.tall == f.laid.tall
+        for n in 0..5 { assert e.line_spot(n) == f.line_spot(n) }
+    }
+}
+
+test "links between pages, on pages only" {
+    let page = kit.Rules { markdown: true, pages: true }
+    let e = box("", page)
+    e.set("see [[Work:Plans|the plan]] and [[Checkout]], `[[no]]` [[ ]]")
+    e.shape.signs = .OnLine
+    e.fit(l())
+    assert e.link_at(20) == .Some("[[Work:Plans]]") && e.link_at(36) == .Some("[[Checkout]]")
+    assert e.link_at(2) is .None && e.link_at(50) is .None
+    let c = box("see [[Checkout]]|", CHAT)
+    assert c.link_at(8) is .None
+}
+
+test "one undo takes a pasted list back whole, and redo puts it back with its bullets" {
+    let e = box("abc |", CHAT)
+    let _ = e.paste("- one\n- two\n- three")
+    let pasted = show(e)
+    assert pasted.contains("• two") && pasted.ends_with("|")
+    let _ = press(mut e, "cmd+z")
+    assert show(e) == "abc |"
+    let _ = press(mut e, "cmd+shift+z")
+    assert show(e) == pasted
+}
+
+test "a name's letters go on over a slash, and stop before a sentence's signs" {
+    let t = "so @Garden/Home. and @a/"
+    let lines = kit.edit.read(t, .None)
+    let out = ""
+    for m in kit.edit.marks(t, lines[0], true) { if m.kind is .Mention { out.push(t[m.from..m.to]); out.push(" ") } }
+    assert out == "@Garden/Home @a "
+}
+
+test "words put in that aren't the text's are drawn and never counted" {
+    let page = kit.Rules { markdown: true, pages: true }
+    let e = box("one two three|\nnext", page, 24)
+    e.set("one two three\nnext")
+    let green = ui.Color.srgb(0u8, 200u8, 0u8, 1.0)
+    let plain = e.laid.rect(l(), 8, false)
+    e.fit(l())
+    e.insert([kit.edit.Put { at: 7, words: "2", bg: green, room: 14.0 }])
+    e.fit(l())
+    // The caret at the phrase's end stands before them, one letter on past them.
+    let (a, b) = (e.rect_of(l(), 7), e.rect_of(l(), 8))
+    let end = e.put_end(l(), 0)
+    assert end.x == a.x + 7.0 && b.x > end.x + 14.0 && plain.w == 0.0
+    // Pressed on, they're where they stand; past them the letters are the text's own.
+    assert e.laid.at_point(l(), a.x + 5.0 - 10.0, 5.0).0 == 7
+    assert e.laid.at_point(l(), b.x - 10.0, 5.0).0 == 8
+    // A selection over them is all of it, one up to them isn't.
+    let all = e.laid.boxes(l(), 0, 13, 0.0, 100.0)
+    let some = e.laid.boxes(l(), 0, 7, 0.0, 100.0)
+    assert all.len() == 1 && some.len() == 1 && some[0].w == 49.0 && all[0].w > some[0].w + 21.0
+    // Typing before them moves them along, and none of them is in what's written.
+    e.select(0, 0)
+    let _ = e.paste("an ")
+    e.fit(l())
+    assert e.value() == "an one two three\nnext" && e.put_end(l(), 0).x == end.x + 21.0
+    // Rows that are only theirs are passed by with the arrows.
+    e.insert([kit.edit.Put { at: 10, words: "a b c d e f g h i j k l m n o p q r s t u v w x y z a b c d e f g h i j k l", bg: green }])
+    e.fit(l())
+    e.select(3, 3)
+    let _ = press(mut e, "down")
+    assert e.caret > 10
+}
+
+test "somebody else's change leaves the caret and what can be undone" {
+    let e = kit.Edit.new("one\ntwo\nthree", kit.Rules {})
+    e.select(7, 7)
+    let _ = e.paste("!")
+    e.select(13, 13)
+    let _ = e.paste("?")
+    assert e.text == "one\ntwo!\nthre?e"
+    e.take_in("ONE more\ntwo!\nthre?e")
+    assert e.text[e.caret..e.text.len] == "e" && e.can_undo()
+    let _ = e.undo()
+    assert e.text == "ONE more\ntwo!\nthree"
+    e.take_in("ONE more\ntwo!\nthree\nfour")
+    let _ = e.redo()
+    assert e.text == "ONE more\ntwo!\nthre?e\nfour"
+    // (what it went over can't be undone, nor what was done before that)
+    e.take_in("ONE more\n2\nthre?e\nfour")
+    let _ = e.undo()
+    assert e.text == "ONE more\n2\nthree\nfour" && !e.can_undo()
+}
+
+test "a line's end is before what ends it, the last line's too" {
+    assert after("a|bc\n", "cmd+right 'x'") == "abcx|\n"
+    assert after("a|bc\nd", "cmd+right 'x'") == "abcx|\nd"
+    let page = kit.Rules { markdown: true, tab: .Lists, undo_words: true, pages: true }
+    assert after("Hi|gh at 10:00\n", "cmd+right 'x'", page) == "High at 10:00x|\n"
+}
+
+test "a message's heading is as large as the chat will show it, and its marks are there only on the line that's typed on" {
+    let e = box("", CHAT)
+    e.shape.chat = true
+    e.shape.signs = .OnLine
+    e.focused = true
+    e.set("# One\nplain\n```\nx\n```\nlast")
+    e.fit(l())
+    let (head, plain) = (e.line_spot(0), e.line_spot(1))
+    assert head.0 == e.shape.pad_y && head.1 - head.0 > (plain.1 - plain.0) * 1.4
+    assert e.laid.paras[0].unseen.len() == 1 && e.laid.paras[2].rich.runs[0].style.atom == 0.01
+    let _ = press(mut e, "cmd+up")
+    e.fit(l())
+    assert e.laid.paras[0].rich.runs.all(|r| r.style.atom == 0.0)
+}
+
+test "three stars are bold and slanted, and none of them is left to be seen" {
+    let t = "so ***both of it*** and **one** and *two*"
+    let lines = kit.edit.read(t, .None)
+    let out = ""
+    for m in kit.edit.marks(t, lines[0]) { match m.kind { .Bold => out.push("b:${t[m.from..m.to]} "), .Italic => out.push("i:${t[m.from..m.to]} "), _ => {} } }
+    assert out == "b:***both of it*** i:***both of it*** b:**one** i:*two* "
+}

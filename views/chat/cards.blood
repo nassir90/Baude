@@ -1,0 +1,377 @@
+/// A tool call's card: what its line says, and what its buttons open.
+namespace views.chat
+
+const CARD_H: f32 = 10.0
+const CARD_V: f32 = 6.0
+/// What's opened stands this far under the line.
+const UNDER: f32 = 10.0
+
+/// How it stands: a task that went with its agent isn't left running.
+fn state_of(t: client.Call, x: Around) -> client.CallState { let s = t.state; if x.cut.contains(t.id.clone()) { s.cut = true }; s }
+
+fn card(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
+    let s = state_of(t, x)
+    let asked: client.WaitsFor = if c.ask == 0 { .None } else if t.name == "AskUserQuestion" { .Question(c.ask - 1) } else { .Permission(c.ask - 1) }
+    let red = l.c.error_color
+    c.two = x.phone
+    c.title = client.tool_label_among(t.name, x.names)
+    // (a question's form says it all)
+    c.about = if asked is .Question(_) { "" } else { client.tool_summary(t.name, t.input, x.names) }
+    if x.meta { if client.meta_tool(t.name) is .Some(n) { c.title = n; c.about = client.meta_summary(t.name, t.input) }; if client.form_of(x.brought, t.name, t.output) is .Some(f) { c.about = f.became() } }
+    c.tail = if s.interrupted() { "· ${words.meta.interrupted()}" } else if client.refused(s, t.output) { "· ${words.tool_calls.denied()}" } else { "" }
+    c.spins = s.spins(asked)
+    c.color = if s.failed { red } else { ink(l) }
+    c.edge = match s.edge(asked) { .Failed => red, .Interrupted => red.scale_alpha(0.7), .Asking => l.c.warning_color, .Plain => l.c.borders }
+    if client.task_answered(t.name, t.output, s.failed) is .Some(a) { c.title = a.label.clone(); c.about = a.about.clone() }
+    if client.published(t.name, t.input, t.output, s.failed) is .Some(a) {
+        // A page it published: a quiet line that opens it, no card.
+        c.title = words.artifacts.published(a.called())
+        c.about = a.url.clone()
+        c.many = 1
+        return
+    }
+    c.many = 0
+    let note = x.notes.find_index(|e| e.call == t.id)
+    if note is .Some(k) {
+        // A change to a page of notes: what it takes out and puts in, under the page's name.
+        c.about = x.notes[k].page.clone()
+        if x.notes[k].said != "" { c.tail = x.notes[k].said.clone() }
+        if x.notes[k].live != "" {
+            let (yes, no) = (pill(l, look.Icon.ObjectSelect.glyph(), .Take, false, l.c.success_color), pill(l, look.Icon.WindowClose.glyph(), .Refuse, false, l.c.error_color))
+            yes.face = look.ICONS
+            no.face = look.ICONS
+            yes.tip = words.edit_review.accept_tip()
+            no.tip = words.edit_review.reject_tip()
+            c.buttons.push(move yes)
+            c.buttons.push(move no)
+        }
+        diff(mut c, mut r, client.Hunk.of(x.notes[k].old, client.text_at(std.json.Cursor.new(t.input), "new_text")), "", l, x, UNDER)
+        return
+    }
+    let has_input = !client.input_redundant(t.name, t.input)
+    let gives = client.card_buttons(t.name, t.output, s, x.agents.contains(t.id.clone()))
+    if t.name == "Read" && t.pictures.len() > 0 && !s.failed { gives.output = false }
+    if has_input { c.buttons.push(pill(l, client.input_word(t.name), .Input, c.open, c.color)) }
+    if x.claude && asked is .None && client.movable(t.name, s) {
+        let b = pill(l, words.tool_calls.to_background(), .Background, false, c.color)
+        b.tip = words.tool_calls.to_background_tip()
+        b.off = x.moving.contains(t.id.clone())
+        c.buttons.push(move b)
+    }
+    if gives.view && x.agents.contains(t.id.clone()) { let b = pill(l, words.common.view(), .View, false, c.color); b.tip = words.tool_calls.view_tip(); c.buttons.push(move b) }
+    if gives.output { c.buttons.push(pill(l, client.output_word(s.failed), .Output, c.open_out, c.color)) }
+    if x.changes.len() > 0 { kept_or_not(mut c, client.call_key(t.name, t.input), x.changes, l) }
+    if c.post != "" { add(mut c, mut r, words_of(words.inbox.answered_in_chat(), l, ink(l, 0.55)), x.paper(), UNDER) }
+    if c.open && has_input { given(mut c, mut r, t, x, l) }
+    if c.open_out && gives.output { gave(mut c, mut r, t, x, l) }
+    if c.ask > 0 && c.ask <= x.cards.len() { asks_for(mut c, mut r, x.cards[c.ask - 1], x, l, 8.0) }
+    if t.pictures.len() > 0 {
+        let file = views.files.name_of(t.file_read())
+        for p in t.pictures { shot(mut c, p); let n = c.shows.len(); c.shows[n - 1].name = file.clone() }
+        c.items.push(Item { put: .Pictures, gap: UNDER, count: c.shows.len() })
+    }
+}
+
+/// What Meta's call changed: Keep till it's kept, and Undo, or Redo once undone.
+fn kept_or_not(mut c: Cell, call: str, all: Vec<client.Action>, l: look.Look) {
+    let mine = [a.clone() for a in all if a.call == call]
+    if mine.len() == 0 { return }
+    let labels = std.text.join([a.label.clone() for a in mine], "\n")
+    let done = mine.any(|a| !a.undone)
+    let picks: Vec<(look.Icon, Act, str)> = []
+    if mine.any(|a| !a.undone && !a.kept) { picks.push((.ObjectSelect, .Keep, words.meta.keep())) }
+    picks.push(if done { (.EditUndo, .Undo, words.common.undo()) } else { (.EditRedo, .Redo, words.common.redo()) })
+    for k in picks {
+        c.buttons.push(Bit { fill: ui.Color.clear(), hover: ink(l).with_alpha(0.08), radius: l.control(), face: look.ICONS, tip: "${k.2}\n${labels}", ..pill(l, k.0.glyph(), k.1, false, ink(l)) })
+    }
+}
+
+fn pill(l: look.Look, said: str, act: Act, open: bool, color: ui.Color) -> Bit {
+    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), size: NOTE, face: look.SANS_BOLD, color, fill: tint(l, if open { 0.18 } else { 0.1 }), hover: tint(l, if open { 0.23 } else { 0.15 }), radius: 4.0, act }
+}
+
+fn words_of(text: str, l: look.Look, color: ui.Color, face: u8 = look.SANS) -> kit.text.Prose { let _ = l.text; kit.text.Prose.made(plain(text, BODY, color, face), body_line()) }
+
+fn add_code(mut c: Cell, mut r: kit.page.Row, text: str, lang: str, l: look.Look, x: Around, gap: f32) {
+    let (p, paper) = boxed(text, lang, l, x)
+    add(mut c, mut r, move p, paper, gap)
+}
+
+fn add_note(mut c: Cell, mut r: kit.page.Row, text: str, l: look.Look, x: Around, gap: f32) {
+    add(mut c, mut r, kit.text.Prose.made(plain(text, NOTE, ink(l, 0.55)), note_line()), x.paper(), gap)
+}
+
+/// A call that starts a chat, or writes to one: how that chat's doing now, and what it said back.
+fn meshed(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
+    let .Some(m) = client.mesh_card(t.name, t.input, t.output, t.state, chat, s.app.hosts, views.frame.models_of(s, host)) else { return }
+    c.goes = client.Item.of(m.host, m.chat)
+    c.tip = m.tip.clone()
+    c.title = m.title.clone()
+    c.spins = m.mark is .Running
+    c.many = 1
+    c.tail = ""
+    let (mark, color): (look.Icon, ui.Color) = match m.mark {
+        .Done => (.ObjectSelect, l.c.success_color), .Failed => (.WindowClose, l.c.error_color), .Interrupted => (.ProcessStop, ink(l, 0.55)), .Running => (.None, ink(l))
+    }
+    c.mark = mark
+    c.color = color
+    c.edge = if m.mark is .Failed { l.c.error_color } else { l.c.borders }
+    if m.message {
+        // (its host's named here already: what's after it in its line is how it went)
+        let to = words.senders.to_who(m.title)
+        c.about = if m.place != "" { words.senders.on(to, m.place) } else { to }
+        let rest = if m.place != "" { m.sub[m.place.len..m.sub.len].clone() } else if m.sub != "" { " · ${m.sub}" } else { "" }
+        c.about.push(rest)
+        if m.failure != "" { c.about.push(" · ${words.senders.not_sent()}"); c.tail = m.failure.clone() }
+        else if t.state.running() && !t.state.interrupted() {
+            c.about.push(" · ${if m.waits { words.senders.waiting_answer() } else { words.senders.sending() }}")
+        }
+        faced(mut c, s, m.host, m.chat, m.title, false)
+        say(mut r, 0, m.said, false, kit.text.Paper { over: .Some(solid(l, tint(l, 0.08))), ..x.paper() })
+    } else {
+        c.about = m.sub.clone()
+        c.buttons.push(pill(l, words.common.prompt(), .Input, c.open, ink(l)))
+        // (an answer that isn't the mesh's own is there to read as it came)
+        let odd = t.output != "" && (t.state.failed || !m.read)
+        if odd { c.buttons.push(pill(l, client.output_word(t.state.failed), .Output, c.open_out, ink(l))) }
+        if c.open { given(mut c, mut r, t, x, l) }
+        if c.open_out && odd { gave(mut c, mut r, t, x, l) }
+    }
+    c.half = !m.whole
+    if m.answer != "" {
+        r.parts.push(kit.page.Part { prose: kit.text.Prose.new(m.answer.clone()), paper: kit.text.Paper { over: .Some(solid(l, tint(l, 0.06))), ..x.paper() } })
+        c.back = r.parts.len()
+    }
+}
+
+/// What a call was given, as its kind reads best.
+fn given(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
+    let paper = x.paper()
+    let gap = UNDER
+    let color = c.color
+    match client.input_view(t.name, t.input, x.names) {
+        .Diff { note, hunks, lang } => {
+            if note != "" { add_note(mut c, mut r, note, l, x, gap); gap = 6.0 }
+            for h in hunks { diff(mut c, mut r, h, lang, l, x, gap); gap = 6.0 }
+        }
+        .Write { note, text, lang } => { add_note(mut c, mut r, note, l, x, gap); add_code(mut c, mut r, text, lang, l, x, 6.0) }
+        .Todos(list) => {
+            for todo in list {
+                let st = kit.text.Style { color, strike: todo.state is .Done }
+                add(mut c, mut r, kit.text.Prose.made(kit.text.Rich.plain(todo.text.clone(), kit.text.Style { size: BODY, ..st }), body_line()), paper, gap, 0.0, .Marked, todo.state.mark(), color)
+                gap = 2.0
+            }
+        }
+        .Pattern { pattern, lang, rest } => { add_code(mut c, mut r, pattern, lang, l, x, gap); table(mut c, mut r, rest, l, x, 6.0) }
+        .Fetch { url, web, prompt } => {
+            let p = if web { kit.text.Prose.new("<${url}>") } else { words_of(url, l, color) }
+            add(mut c, mut r, move p, paper, gap)
+            if prompt != "" { add(mut c, mut r, kit.text.Prose.new(prompt.clone()), paper, 6.0) }
+        }
+        .Prompt { prompt, rest } => { add(mut c, mut r, kit.text.Prose.new(prompt.clone()), paper, gap); table(mut c, mut r, rest, l, x, 6.0) }
+        .Selection { labels, rest } => { for s in labels { add(mut c, mut r, words_of(s, l, color), paper, gap); gap = 4.0 }; table(mut c, mut r, rest, l, x, 4.0) }
+        .Questions(list) => {
+            for q in list {
+                add(mut c, mut r, words_of(q.question, l, color, look.SANS_BOLD), paper, gap)
+                gap = 2.0
+                for o in q.options {
+                    let rich = plain(o.label, BODY, color)
+                    if o.about != "" { rich.push("  ${o.about}", kit.text.Style { size: BODY, color: color.scale_alpha(0.6) }) }
+                    add(mut c, mut r, kit.text.Prose.made(move rich, body_line()), paper, gap, 8.0, .Marked, "•", color)
+                }
+                if q.answer is .Some(a) { add(mut c, mut r, words_of(a, l, color), paper, gap, 8.0, .Marked, "→", color) }
+            }
+        }
+        .Shell { command, lang, tools, rest } => {
+            add_code(mut c, mut r, command, lang, l, x, gap)
+            if tools.len() > 0 {
+                let b: Vec<Bit> = [Bit { what: .Words, at: ui.Rect.zero(), text: words.tool_calls.shell_calls(), color: ink(l, 0.55) }]
+                for k in tools { b.push(Bit { what: .Box, at: ui.Rect.zero(), text: k.label.clone(), size: BODY * 0.9, color, fill: tint(l, 0.08), radius: l.control() }) }
+                c.items.push(Item { put: .Buttons, gap: 6.0, buttons: move b })
+            }
+            table(mut c, mut r, rest, l, x, 6.0)
+        }
+        .Table(rows) => table(mut c, mut r, rows, l, x, gap)
+        .Json(json) => add_code(mut c, mut r, json, "json", l, x, gap)
+    }
+}
+
+fn letters(s: str) -> u64 { let n: u64 = 0; for i in 0..s.len { if (s.byte(i) & 192) != 128 { n += 1 } }; n }
+
+/// Arguments by name, each at the right of a column as wide as the longest.
+fn table(mut c: Cell, mut r: kit.page.Row, rows: Vec<client.ArgRow>, l: look.Look, x: Around, first: f32) {
+    if rows.len() == 0 { return }
+    let paper = x.paper()
+    let widest: u64 = 0
+    for a in rows { widest = std.num.max<u64>(widest, letters(a.name)) }
+    let key = std.num.clamp<f32>(widest.to_f32() * BODY * 0.62, 40.0, 200.0)
+    let gap = first
+    for a in rows {
+        let put: Put = .Named { key }
+        let left = a.level.to_f32() * 14.0
+        if a.block {
+            let (p, own) = boxed(a.said, "", l, x)
+            add(mut c, mut r, move p, own, gap, left, put, a.name, ink(l, 0.55))
+        } else {
+            let st = if a.mono { kit.text.Style { size: CODE, face: look.MONO, color: c.color } } else { kit.text.Style { size: BODY, color: c.color } }
+            add(mut c, mut r, kit.text.Prose.made(kit.text.Rich.plain(a.said.clone(), st), body_line()), paper, gap, left, put, a.name, ink(l, 0.55))
+        }
+        gap = 4.0
+    }
+}
+
+/// An edit's change: what it took out on red, then what it put in on green, each side in its file's colours.
+fn diff(mut c: Cell, mut r: kit.page.Row, h: client.Hunk, lang: str, l: look.Look, x: Around, gap: f32) {
+    let st = kit.text.Style { size: CODE, face: look.MONO, color: ink(l) }
+    let rich = kit.text.Rich {}
+    let bands: Vec<(u64, ui.Color)> = []
+    for (lines, mark, color) in [(h.old.clone(), "− ", l.c.diff_removed_line), (h.new.clone(), "+ ", l.c.diff_added_line)] {
+        if lines.len() == 0 { continue }
+        let side = std.text.join(lines, "\n")
+        let runs = if lang == "" || side.len > 100000 { kit.text.Rich.plain(side.clone(), st) } else { kit.text.coloured(side, lang, st, l) }
+        // The mark before each line, and the line's own runs after it.
+        let (at, k): (u64, u64) = (0, 0)
+        for line in lines {
+            if rich.text.len > 0 { rich.push("\n", st) }
+            rich.push(mark, st)
+            let end = at + line.len
+            while at < end {
+                while runs.runs[k].to <= at { k += 1 }
+                let to = std.num.min<u64>(runs.runs[k].to, end)
+                rich.push(side[at..to], runs.runs[k].style)
+                at = to
+            }
+            at = end + 1
+        }
+        bands.push((rich.text.len + 1, color))
+    }
+    if h.more > 0 { rich.push("\n${h.more_line()}", kit.text.Style { color: ink(l, 0.55), ..st }) }
+    let paper = kit.text.Paper { nameless: true, ..x.paper() }
+    add(mut c, mut r, kit.text.Prose.boxed(move rich, move bands, h.put_in.clone()), paper, gap)
+}
+
+/// What a call gave back, as its kind reads best.
+fn gave(mut c: Cell, mut r: kit.page.Row, t: client.Call, x: Around, l: look.Look) {
+    let text = client.output_shown(t.output.trim_end())
+    match client.output_view(t.name, t.input, t.state.failed) {
+        .Markdown => add(mut c, mut r, kit.text.Prose.new(move text), x.paper(), UNDER)
+        .Plain => {
+            let st = kit.text.Style { size: CODE, face: look.MONO, color: c.color }
+            add(mut c, mut r, kit.text.Prose.boxed(kit.text.Rich.plain(move text, st), [], t.output.trim_end()), kit.text.Paper { nameless: true, ..x.paper() }, UNDER)
+        }
+        .Read { lang } => {
+            let f = client.ReadText.of(text)
+            let st = kit.text.Style { size: CODE, face: look.MONO, color: ink(l) }
+            let dim = kit.text.Style { color: solid(l, tint(l, 0.45)), ..st }
+            let code = if lang == "" || f.code.len > 100000 { kit.text.Rich.plain(f.code.clone(), st) } else { kit.text.coloured(f.code, lang, st, l) }
+            // The numbers dim, the file's lines in its colours after them.
+            let rich = kit.text.Rich {}
+            let k: u64 = 0
+            for n in 0..f.starts.len() {
+                let (from, shown) = f.starts[n]
+                if n > 0 { rich.push("\n", st) }
+                if shown > rich.text.len { rich.push(f.shown[rich.text.len..shown], dim) }
+                let end = if n + 1 < f.starts.len() { f.starts[n + 1].0 - 1 } else { f.code.len }
+                let at = from
+                while at < end {
+                    while code.runs[k].to <= at { k += 1 }
+                    let to = std.num.min<u64>(code.runs[k].to, end)
+                    rich.push(f.code[at..to], code.runs[k].style)
+                    at = to
+                }
+            }
+            add(mut c, mut r, kit.text.Prose.boxed(move rich, [], f.code.clone()), kit.text.Paper { nameless: true, ..x.paper() }, UNDER)
+        }
+    }
+}
+
+// ---- what it waits on
+
+fn choice(l: look.Look, said: str, act: Act, tone: Option<bool>, off: bool) -> Bit {
+    let (fill, hover, color) = match tone {
+        .Some(true) => { let p = l.primary(); (p.0, on_top(p.0, l), p.1) }
+        .Some(false) => (l.c.destructive_color.with_alpha(0.2), l.c.destructive_color.with_alpha(0.3), if l.dressed() { look.readable(l.c.error_color, look.mix(l.c.dialog_bg_color, l.c.destructive_color, 0.2), l.c.view_fg_color) } else { l.c.error_color })
+        .None => (tint(l, 0.1), tint(l, 0.15), ink(l))
+    }
+    Bit { what: .Button, at: ui.Rect.zero(), text: said.clone(), face: look.SANS_BOLD, color, fill, hover, radius: l.control(), act, off, size: BODY }
+}
+fn on_top(c: ui.Color, l: look.Look) -> ui.Color { look.mix(c, l.c.view_fg_color, 0.1) }
+
+fn asks_for(mut c: Cell, mut r: kit.page.Row, a: client.AskCard, x: Around, l: look.Look, gap: f32) {
+    let off = !(a.look is .Live)
+    let b: Vec<Bit> = []
+    if a.question {
+        let paper = x.paper()
+        let ready = false
+        if x.forms.find_index(|f| f.request == a.request) is .Some(n) {
+            let f = x.forms[n].form
+            ready = f.ready()
+            let above = gap
+            for q in 0..f.questions.len() {
+                let one = f.questions[q]
+                let rich = kit.text.Rich {}
+                if one.header != "" { rich.push("${one.header}  ", kit.text.Style { size: BODY, color: ink(l, 0.55) }) }
+                rich.push(one.question, kit.text.Style { size: BODY, face: look.SANS_BOLD, color: ink(l) })
+                add(mut c, mut r, kit.text.Prose.made(move rich, body_line()), paper, above)
+                above = 10.0
+                for o in 0..one.options.len() {
+                    let said = plain(one.options[o].label, BODY, ink(l))
+                    if one.options[o].about != "" { said.push("\n${one.options[o].about}", kit.text.Style { size: BODY, color: ink(l, 0.55) }) }
+                    add(mut c, mut r, kit.text.Prose.made(move said, body_line()), paper, 4.0, 0.0, .Option { question: q, option: o, many: one.many, on: one.picked[o] }, one.options[o].label)
+                }
+                add(mut c, mut r, words_of(words.common.other(), l, ink(l)), paper, 4.0, 0.0, .Option { question: q, option: OTHER, many: one.many, on: one.other }, words.common.other())
+                if one.other { c.items.push(Item { put: .Field { question: q }, gap: 4.0, x: 30.0, text: one.own.clone() }) }
+            }
+        }
+        b.push(choice(l, a.answer, .Answer, .Some(true), off || !ready))
+        b.push(Bit { fill: ui.Color.clear(), hover: tint(l, 0.08), face: look.SANS, ..choice(l, a.skip, .Skip, .None, off) })
+        c.items.push(Item { put: .Buttons, gap: 10.0, buttons: move b })
+        return
+    }
+    b.push(choice(l, a.allow, .Allow, .Some(true), off))
+    if a.always != "" { b.push(choice(l, a.always, .Always, .None, off)) }
+    b.push(choice(l, a.deny, .Deny, .Some(false), off))
+    if a.circumvent != "" { let k = choice(l, a.circumvent, .Circumvent, .None, off); k.tip = words.circumvent.pick(); b.push(move k) }
+    c.items.push(Item { put: .Buttons, gap, buttons: move b })
+}
+
+const OTHER: u64 = 0xffffffff
+
+/// An ask no call shown waits on: a card of its own at the chat's end.
+fn lone_ask(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
+    c.edge = l.c.warning_color
+    c.color = ink(l)
+    c.title = ""
+    c.about = ""
+    c.tail = ""
+    c.spins = false
+    if c.ask == 0 || c.ask > x.cards.len() { return }
+    let a = x.cards[c.ask - 1]
+    c.title = if a.question { a.tool.clone() } else { words.asks.allow_tool(a.tool) }
+    if !a.question {
+        let of = x.asks[c.ask - 1]
+        let t = client.Call { id: "", name: of.tool.clone(), input: of.input.clone() }
+        c.about = client.tool_summary(t.name, t.input, x.names)
+        if !client.input_redundant(t.name, t.input) { given(mut c, mut r, t, x, l) }
+    }
+    asks_for(mut c, mut r, a, x, l, 6.0)
+}
+
+/// Of commands that ended in the background, those whose Output is open and near what's in sight have the end of what they wrote read.
+fn printed_near(mut s: views.Model, at: views.At, i: u64) {
+    if s.seats[i].chat.chat == "" { return }
+    let .Some(t) = s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat) else { return }
+    let open: Vec<u64> = []
+    {
+        let c = s.seats[i].chat
+        let n = c.page.row_at(1.0) ?? 0
+        while n < c.page.rows.len() && c.page.top_of(n) < c.page.h * 1.5 {
+            let k = c.page.rows[n].sort.to_u64()
+            if k < c.cells.len() && c.cells[k].open_out && c.cells[k].piece >= s.app.talks[t].talk.first {
+                if s.app.talks[t].talk.call_at(c.cells[k].piece - s.app.talks[t].talk.first) is .Some(m) { if !s.app.talks[t].talk.calls[m].asked && s.app.talks[t].talk.calls[m].unread() != "" { open.push(m) } }
+            }
+            n += 1
+        }
+    }
+    for m in open { s.app.read_printed(t, m, .Chat, at.tag("printed ")) }
+}

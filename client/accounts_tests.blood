@@ -1,0 +1,375 @@
+namespace client_tests
+
+fn acct_z() -> client.Zone { client.Zone {} }
+
+/// A host's accounts as this answer lists them.
+fn host_subs(body: str, key: str = "h") -> client.HostAccounts {
+    let h = client.HostAccounts { key: key.clone(), name: key.clone() }
+    h.took(answer("list", "accounts", body))
+    h
+}
+
+const LISTED: str = "{\"what\":\"list\",\"accounts\":[{\"id\":\"w\",\"provider\":\"claude\",\"name\":\"Work\",\"kind\":\"folder\"},{\"id\":\"t\",\"provider\":\"claude\",\"name\":\"Token\",\"kind\":\"token\"}],\"claude_cli\":true,\"codex_usage\":true,\"missing\":{\"codex\":{\"dep\":\"codex\",\"name\":\"Codex\",\"present\":false,\"fix\":\"install sample\"}},\"disabled\":[\"t\"],\"auto_disable\":[],\"auto_resume\":[\"w\"],\"last_usage\":{\"w\":{\"read\":1,\"usage\":[{\"key\":\"five_hour\",\"name\":\"5h\",\"percent\":40}]}}}"
+
+fn limits(xs: str) -> client.UsageRead { client.usage_in(answer("usage:", "accounts", "{\"what\":\"usage\",\"usage\":[${xs}]}")) }
+
+fn limit(key: str, percent: u64, resets: u64 = 0) -> str {
+    let at = if resets > 0 { ",\"resets\":${resets}" } else { "" }
+    "{\"key\":\"${key}\",\"name\":\"${key}\",\"percent\":${percent}${at}}"
+}
+
+fn subs_page(body: str = LISTED) -> (client.AccountsState, Vec<client.Host>) {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.AccountsState {}
+    let _ = s.show(hosts, ["h"], 100.0)
+    let _ = s.replied(hosts, answer("list", "accounts", body), 100.0)
+    (move s, move hosts)
+}
+
+fn card_now(s: client.AccountsState) -> client.SignInCard {
+    if s.form is .Some(f) { if f.card is .Some(c) { return c.clone() } }
+    assert false  // no card
+    client.SignInCard { provider: "" }
+}
+
+fn with_form(mut s: client.AccountsState, fill: fn(mut client.AccountForm)) {
+    if std.mem.take(mut s.form) is .Some(f) { fill(mut f); s.form = .Some(move f) }
+}
+
+test "each way to add a subscription sends only its own fields" {
+    for provider in ["claude", "codex"] {
+        let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[]}")
+        let _ = s.open_form(hosts, "h", .Add, provider, .None)
+        with_form(mut s, |f| {
+            assert f.sources.len() == 3 && f.token_hint() != f.folder_hint()
+            assert !f.ready()
+            f.name = " Test "
+            f.token = "sample"
+            f.folder = "/sample"
+            f.source = .Token
+        })
+        let token = s.submit(hosts)
+        assert token.ask[0].body.contains("\"what\":\"add\"") && token.ask[0].body.contains("\"token\":\"sample\"") && token.ask[0].body.contains("\"name\":\"Test\"")
+        assert !token.ask[0].body.contains("/sample")
+        assert s.submit(hosts).ask.len() == 0  // busy
+        with_form(mut s, |f| { f.busy = false; f.pick_source(.Folder) })
+        let folder = s.submit(hosts)
+        assert folder.ask[0].body.contains(if provider == "claude" { "\"folder\":\"/sample\"" } else { "\"home\":\"/sample\"" })
+        assert !folder.ask[0].body.contains("\"token\"") && folder.ask[0].body.contains(if provider == "claude" { "\"home\"" } else { "\"folder\"" }) == false
+        with_form(mut s, |f| { f.busy = false; f.pick_source(.Login) })
+        let login = s.submit(hosts)
+        assert login.ask[0].alone && login.ask[0].stays && login.ask[0].body.contains("\"what\":\"sign_in\"")
+        assert !login.ask[0].body.contains("sample")
+    }
+}
+
+test "a subscription's rows follow its host" {
+    let h = host_subs(LISTED)
+    let cards = h.cards(100.0, acct_z())
+    assert cards.len() == 3
+    assert cards[0].key == "" && cards[0].name == words.subscriptions.cli_default()
+    assert cards[1].stale && cards[1].auto_resume
+    assert cards[2].disabled
+    assert cards[2].menu()[0][1].label == "${words.subscriptions.replace_token()}…"
+    assert cards[0].menu().len() == 1  // the CLI's own can't be renamed or removed
+    assert std.text.join(h.usage_keys(), ",") == ",w,t"
+}
+
+test "a page opened again draws the last limits, greyed until they're read, and a failed read leaves them" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[],\"claude_cli\":true}")
+    let _ = s.replied(hosts, answer("usage:", "accounts", "{\"what\":\"usage\",\"usage\":[${limit("five_hour", 37)}]}"), 101.0)
+    s.hide()
+    assert s.wake() is .None
+    let did = s.show(hosts, ["h"], 200.0)
+    assert did.ask.len() == 2  // listed, and its usage read
+    assert s.show(hosts, ["h"], 200.5).ask.len() == 0  // neither twice at once
+    let c = s.shown()[0].cards(200.0, acct_z())
+    assert c[0].stale && lines_of(c[0]).groups[0].cells[0].percent == words.subscriptions.usage_percent("37")
+    let _ = s.replied(hosts, answer("usage:", "err", "{\"error\":\"timed out\"}"), 201.0)
+    let c = s.shown()[0].cards(200.0, acct_z())
+    assert !c[0].stale && lines_of(c[0]).groups[0].cells[0].percent == words.subscriptions.usage_percent("37")
+    let _ = s.replied(hosts, answer("usage:", "accounts", "{\"what\":\"usage\",\"usage\":[${limit("five_hour", 54)}]}"), 202.0)
+    let c = s.shown()[0].cards(202.0, acct_z())
+    assert lines_of(c[0]).groups[0].cells[0].percent == words.subscriptions.usage_percent("54")
+}
+
+test "one its host turned off as its usage was read says so at once" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[],\"claude_cli\":true}")
+    assert !s.shown()[0].cards(100.0, acct_z())[0].disabled
+    let _ = s.replied(hosts, answer("usage:", "accounts", "{\"what\":\"usage\",\"usage\":[${limit("five_hour", 100)}],\"accounts\":[],\"claude_cli\":true,\"disabled\":[\"\"]}"), 101.0)
+    let c = s.shown()[0].cards(101.0, acct_z())
+    assert c[0].disabled && lines_of(c[0]).groups[0].cells[0].percent == words.subscriptions.usage_percent("100")
+}
+
+fn lines_of(c: client.AccountCard) -> client.LimitLines { if c.lines is .Some(l) { l.clone() } else { client.LimitLines {} } }
+
+test "a host that comes back while the page is shown is listed again" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    hosts[0].link = .Away
+    let s = client.AccountsState {}
+    assert s.show(hosts, ["h"], 1.0).ask.len() == 0 && s.shown()[0].error == words.sidebar.no_connection()
+    hosts[0].link = .Joined
+    assert s.listed(hosts, "h", 2.0).ask[0].tag == "list" && s.listed(hosts, "h", 2.5).ask.len() == 0
+}
+
+test "providers that aren't there have no rows, and a read that has none says why" {
+    let h = host_subs("{\"what\":\"list\",\"accounts\":[],\"claude_cli\":false}")
+    assert h.cards(1.0, acct_z()).len() == 0
+    let h = host_subs("{\"what\":\"list\",\"claude_cli\":false,\"accounts\":[{\"id\":\"token\",\"name\":\"Sample\",\"kind\":\"token\",\"provider\":\"claude\"}]}")
+    assert lines_of(h.cards(1.0, acct_z())[0]).said == words.subscriptions.checking()
+    h.read("token", client.usage_in(answer("usage:token", "accounts", "{\"what\":\"usage\",\"usage\":null,\"after_turn\":true}")))
+    let cards = h.cards(1.0, acct_z())
+    assert cards.len() == 1 && lines_of(cards[0]).said == words.subscriptions.after_turn()
+    assert client.usage_in(answer("usage:", "accounts", "{\"api_key\":true}")).said == words.subscriptions.no_limits()
+    assert client.usage_in(answer("usage:", "accounts", "{}")).said == words.subscriptions.usage_unavailable()
+    assert client.usage_in(answer("usage:", "error", "{\"error\":\"old host\"}")).said == "old host"
+}
+
+test "the week comes before the five hours, then the rest, in the menu and on the page" {
+    let u = limits("${limit("other", 40)},${limit("five_hour", 40)},${limit("seven_day", 12)}")
+    let menu = client.menu_lines(.Some(u.clone()), 1.0, acct_z())
+    let page = client.limit_lines(.Some(move u), 2, 1.0, acct_z())
+    assert menu.columns == 1 && page.columns == 2
+    for l in [menu, page.clone()] {
+        let names = [c.name.clone() for c in l.groups[0].cells]
+        assert std.text.join(names, ",") == "${words.subscriptions.week()},${words.subscriptions.five_hour()},other"
+    }
+    assert page.groups[0].cells[2].lone && !page.groups[0].cells[1].lone
+    // A model's own and extra usage are under headings of their own; what isn't whole keeps its fraction.
+    let l = client.limit_lines(.Some(client.usage_in(answer("usage:", "accounts", "{\"usage\":[{\"key\":\"overage\",\"name\":\"Extra\",\"percent\":12.5},{\"key\":\"seven_day_opus\",\"name\":\"Opus\",\"percent\":140}],\"as_of\":1}"))), 2, 7201.0, acct_z())
+    assert l.groups[0].heading == "Opus" && l.groups[0].cells[0].fraction == 1.0
+    assert l.groups[1].heading == words.subscriptions.extra_usage() && l.groups[1].cells[0].percent == words.subscriptions.usage_percent("12.5")
+    assert l.notes[0] == words.subscriptions.last_update("2h ago")
+}
+
+test "pooled subscriptions keep their host, sorted by the week or the next reset" {
+    let hosts: Vec<client.HostAccounts> = []
+    for (name, week, short, seconds) in [("alpha", 20u64, 90u64, 3600u64), ("beta", 60, 5, 600)] {
+        let h = host_subs(LISTED, name)
+        h.read("w", limits("${limit("five_hour", short, 1000 + seconds)},${limit("seven_day", week, 1000 + seconds)}"))
+        hosts.push(move h)
+    }
+    let by_host = client.arrange(hosts, "host", "", 1000.0, acct_z())
+    assert by_host.len() == 2 && by_host[1].heading == "beta"
+    assert by_host.all(|g| g.cards.all(|c| !c.tagged))
+    for (key, first) in [("usage", "alpha"), ("-usage", "beta"), ("reset", "beta"), ("-reset", "alpha")] {
+        let groups = client.arrange(hosts, "provider", key, 1000.0, acct_z())
+        assert groups.len() == 1 && groups[0].cards.len() == 6
+        assert groups[0].cards[0].host == first && groups[0].cards[0].key == "w"  // those with no reading are last either way
+        assert groups[0].cards.all(|c| c.tagged)
+    }
+    assert client.next_view("provider", "provider") == "none" && client.next_view("host", "provider") == "provider"
+    assert client.next_sort("", "usage") == "usage" && client.next_sort("usage", "usage") == "-usage" && client.next_sort("-usage", "usage") == "" && client.next_sort("-usage", "reset") == "reset"
+}
+
+test "used up subscriptions go last, under their own heading" {
+    let h = host_subs(LISTED)
+    h.read("w", limits(limit("seven_day", 100)))
+    let groups = client.arrange([h], "host", "", 1.0, acct_z())
+    assert groups[groups.len() - 1].heading == words.subscriptions.exhausted() && groups[groups.len() - 1].cards[0].key == "w"
+    assert client.limits_used_up(limits(limit("seven_day_opus", 100)).limits, "claude") == false  // a model's own doesn't stop the rest
+    assert client.limits_used_up(limits("${limit("gemini_week", 100)},${limit("claude_gpt_week", 10)}").limits, "antigravity") == false
+    assert client.limits_used_up(limits("${limit("gemini_week", 100)},${limit("claude_gpt_week", 100)}").limits, "antigravity")
+}
+
+test "a host that couldn't be asked says so in its place, and what it had is kept" {
+    let h = host_subs(LISTED)
+    h.took(answer("list", "err", "{\"error\":\"offline\"}"))
+    let groups = client.arrange([h], "host", "", 1.0, acct_z())
+    assert groups.len() == 1 && groups[0].error == "offline" && groups[0].cards.len() == 0
+}
+
+test "a program that's missing has its host's way to install it until it's there" {
+    let h = host_subs(LISTED)
+    let deps = h.missing_programs()
+    assert deps.len() == 1 && deps[0].dep == "codex" && deps[0].fix == "install sample"
+    assert !h.has_cli("codex")
+    let kinds = h.kinds()
+    assert kinds[1].why == words.subscriptions.not_installed("h") && kinds[0].why == ""
+    h.took(answer("list", "err", "{\"error\":\"offline\"}"))
+    assert h.missing_programs().len() == 0
+    h.took(answer("list", "accounts", "{\"what\":\"list\",\"accounts\":[]}"))
+    assert h.missing_programs().len() == 0
+}
+
+test "a sign-in started over hears nothing of the last one" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[]}")
+    let _ = s.open_form(hosts, "h", .Add, "codex", .None)
+    with_form(mut s, |f| { f.name = "Test" })
+    let first = s.submit(hosts).ask[0].tag.clone()
+    let _ = s.replied(hosts, answer(first, "accounts", "{\"what\":\"sign_in\",\"login\":{\"state\":\"signing_in\",\"method\":\"browser\",\"url\":\"https://example.invalid/login\",\"port\":1455}}"), 1.0)
+    let c = card_now(s)
+    assert c.port == 1455 && c.address_box && c.cancel && !c.again && c.url == "https://example.invalid/login" && c.link != ""
+    // The address the browser ended on goes under the sign-in's own request, on its connection.
+    with_form(mut s, |f| { f.code = " http://localhost:1455/cb " })
+    let on = s.go_on()
+    assert on.ask[0].more_of == first && on.ask[0].body.contains("\"what\":\"callback\"") && on.ask[0].body.contains("\"url\":\"http://localhost:1455/cb\"")
+    assert card_now(s).checking && s.go_on().ask.len() == 0
+    let _ = s.replied(hosts, answer(first, "accounts", "{\"what\":\"callback\",\"cb\":1,\"error\":\"not that\"}"), 1.0)
+    assert card_now(s).note == "not that" && !card_now(s).checking
+    let instead = s.device_instead(hosts)
+    assert instead.close[0] == first && instead.ask[0].body.contains("\"method\":\"device\"")
+    let _ = s.replied(hosts, answer(first, "accounts", "{\"what\":\"sign_in\",\"accounts\":[],\"error\":\"cancelled\"}"), 1.0)
+    assert card_now(s).going
+    let second = instead.ask[0].tag.clone()
+    let _ = s.replied(hosts, answer(second, "accounts", "{\"login\":{\"state\":\"signing_in\",\"method\":\"device\",\"url\":\"https://example.invalid/device\",\"code\":\"SAMPLE\"}}"), 1.0)
+    assert card_now(s).device_code == "SAMPLE" && !card_now(s).address_box
+    let end = s.replied(hosts, answer(second, "accounts", "{\"login\":{\"state\":\"signed_in\",\"method\":\"device\"},\"accounts\":[]}"), 1.0)
+    assert card_now(s).done && card_now(s).device_code == "" && end.close[0] == second
+}
+
+test "Claude's sign-in: its page, the code pasted, what it says of it, and its end" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[]}")
+    let _ = s.open_form(hosts, "h", .Add, "claude", .None)
+    with_form(mut s, |f| { f.name = "Test" })
+    let tag = s.submit(hosts).ask[0].tag.clone()
+    let page = s.replied(hosts, answer(tag, "accounts", "{\"line\":\"Open https://example.invalid/login.\"}"), 1.0)
+    assert page.open.len() == 1 && page.open[0] == "https://example.invalid/login"
+    assert s.replied(hosts, answer(tag, "accounts", "{\"line\":\"Open https://example.invalid/login\"}"), 1.0).open.len() == 0  // once
+    assert card_now(s).code_box && card_now(s).cancel && s.form_button() == ""
+    with_form(mut s, |f| { f.code = "abc" })
+    assert s.go_on().ask[0].body.contains("\"code\":\"abc\"")
+    let _ = s.replied(hosts, answer(tag, "accounts", "{\"line\":\"Invalid code\"}"), 1.0)
+    assert card_now(s).note == "Invalid code" && !card_now(s).checking
+    let _ = s.replied(hosts, answer(tag, "lost", ""), 1.0)
+    let c = card_now(s)
+    assert c.again && !c.code_box && !c.cancel && c.before == words.host_status.connection_dropped()
+    let again = s.submit(hosts).ask[0].tag.clone()
+    let _ = s.replied(hosts, answer(again, "accounts", "{\"accounts\":[{\"id\":\"n\",\"provider\":\"claude\",\"name\":\"Test\",\"kind\":\"folder\"}]}"), 1.0)
+    assert s.form is .None && s.shown()[0].said.accounts.len() == 1
+    // Shut half way: stopped there.
+    let _ = s.open_form(hosts, "h", .SignInAgain, "claude", .Some(s.shown()[0].said.accounts[0].clone()))
+    assert s.close_form().close.len() == 1
+}
+
+test "a switch says which way, and one refused says why" {
+    let (s, hosts) = subs_page()
+    let cards = s.shown()[0].cards(1.0, acct_z())
+    assert s.does(hosts, cards[0], .Disable).ask[0].body.contains("\"on\":true") && s.does(hosts, cards[2], .Disable).ask[0].body.contains("\"on\":false")
+    assert s.does(hosts, cards[1], .AutoResume).ask[0].body.contains("\"what\":\"auto_resume\"")
+    assert s.does(hosts, cards[1], .Remove).ask.len() == 0 && s.remove(hosts, cards[1]).ask[0].body.contains("\"what\":\"remove\"")
+    assert s.replied(hosts, answer("switch", "error", "{\"error\":\"no\"}"), 1.0).tell[0] == "no"
+    assert s.shown()[0].error == ""  // the page isn't taken away for it
+    let _ = s.does(hosts, cards[2], .SignInAgain)
+    if s.form is .Some(f) { assert f.kind is .Token && f.button() == words.common.save() } else { assert false }
+    hosts[0].link = .Away
+    assert s.does(hosts, cards[0], .Disable).tell[0] == words.sidebar.no_connection()
+}
+
+test "usage is read again every half minute while it's shown, and the list while Antigravity's looked for" {
+    let (s, hosts) = subs_page("{\"what\":\"list\",\"accounts\":[],\"antigravity_cli_pending\":true}")
+    assert s.wake() == .Some(101.0)
+    assert s.tick(hosts, 101.0).ask[0].tag == "list"
+    let _ = s.replied(hosts, answer("list", "accounts", "{\"what\":\"list\",\"accounts\":[],\"antigravity_cli\":true}"), 101.5)
+    let _ = s.replied(hosts, answer("usage:", "accounts", "{}"), 102.0)
+    let did = s.tick(hosts, 131.0)
+    assert did.ask.len() == 1 && did.ask[0].tag == "usage:"  // Antigravity's is still being read
+    s.hide()
+    assert s.tick(hosts, 200.0).ask.len() == 0
+}
+
+test "a chat moved to a subscription shows it at once, and until its host lists it so" {
+    let (s, hosts) = subs_page()
+    hosts[0].sessions = [wire.Session { id: "s1", model: "opus" }]
+    let c = hosts[0].sessions[0].clone()
+    let .Some(p) = s.picker(it("s1"), c) else { assert false; return }
+    assert p.picked == 0
+    let did = s.move_chat(hosts, it("s1"), p.choices[1])
+    assert did.ask[0].body.contains("\"what\":\"use\"") && did.ask[0].body.contains("\"session\":\"s1\"") && did.ask[0].body.contains("\"id\":\"w\"")
+    assert s.move_chat(hosts, it("s1"), p.choices[0]).ask[0].body.contains("\"id\":\"\"")
+    assert s.replied(hosts, answer(did.ask[0].tag, "accounts", "{\"what\":\"use\"}"), 1.0).tell[0] == words.subscriptions.account_note("Work")
+    let .Some(p) = s.picker(it("s1"), c) else { assert false; return }
+    assert p.picked == 1
+    let _ = s.listed(hosts, "h", 1.0)
+    let .Some(p) = s.picker(it("s1"), c) else { assert false; return }
+    assert p.picked == 1  // listed before the move
+    hosts[0].sessions[0].account = .Some(wire.Account { id: "w", name: "Work" })
+    let _ = s.listed(hosts, "h", 1.0)
+    let .Some(p) = s.picker(it("s1"), c) else { assert false; return }
+    assert p.picked == 0  // its host's word again
+}
+
+test "a chat on a used up subscription waits, and says so till it's back" {
+    let (s, _) = subs_page("{\"what\":\"list\",\"accounts\":[{\"id\":\"a1\",\"provider\":\"claude\",\"name\":\"Fun Account\",\"kind\":\"token\"}],\"last_usage\":{\"a1\":{\"read\":1,\"usage\":[{\"key\":\"seven_day\",\"name\":\"7 days\",\"percent\":100}]}}}")
+    let c = wire.Session { id: "s1", model: "opus", account: .Some(wire.Account { id: "a1", name: "Fun Account" }) }
+    assert s.waits("h", c) && !s.waits("other", c)
+    let .Some(p) = s.new_picker("h", "opus", "") else { assert false; return }
+    assert !p.choices[0].dimmed && p.choices[1].dimmed && s.new_picker("other", "opus", "") is .None
+    c.account_exhausted = true
+    c.account_resets = .Some(3700.0)
+    assert client.subscription_out(c, 100.0) == words.subscriptions.exhausted_chat("Fun Account", client.resets_in(.Some(3700.0), 100.0))
+    assert client.subscription_out(c, 3700.0) == ""  // it has come back
+}
+
+test "only the error a sign-in card gives as its reason is left out of the chat" {
+    let said = "OAuth token has expired. Please sign in again."
+    assert client.login_says(said, "OAuth token has expired.")
+    assert !client.login_says(said, "OAuth token has expire") && !client.login_says(said, "") && !client.login_says("API Error: 529", "OAuth token has expired.")
+}
+
+fn login_card(state: str, session: wire.Session, more: str = "") -> client.ChatLoginCard {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let l = wire.ChatLogin.read(cursor("{\"state\":\"${state}\",\"reason\":\"OAuth token has expired\",\"who\":\"sam@example.invalid\"${more}}"))
+    let s = client.AccountsState {}
+    if s.login_card(hosts, it("s1"), session, .Some(move l)) is .Some(c) { return c }
+    assert false
+    client.ChatLoginCard { card: client.SignInCard { provider: "" } }
+}
+
+test "what a chat's sign-in card says for each state" {
+    let c = wire.Session { id: "s1" }
+    let needed = login_card("needed", c)
+    assert needed.card.title == words.sign_in.not_signed_in_on("desk") && needed.card.again && needed.reason != ""
+    let expired = login_card("needed", c, ",\"expired\":true")
+    assert expired.card.title == words.sign_in.expired_on("desk") && !expired.card.done
+    let going = login_card("signing_in", c)
+    assert !going.card.again && !going.card.done
+    let failed = login_card("failed", c)
+    assert failed.card.again && !failed.card.done
+    let done = login_card("signed_in", c)
+    assert done.card.done && done.send_again && done.card.before == words.sign_in.as_who("sam@example.invalid")
+    // On a subscription of its own, it's that one's.
+    let token = login_card("needed", wire.Session { id: "s1", account: .Some(wire.Account { id: "t", name: "Token", kind: .Token }) })
+    assert token.token && !token.card.again && token.card.title == words.subscriptions.replace_heading("Token")
+    let folder = login_card("needed", wire.Session { id: "s1", account: .Some(wire.Account { id: "w", name: "Work", kind: .Folder }) })
+    assert folder.card.again && folder.card.title == words.subscriptions.sign_in_heading("Work")
+}
+
+test "a chat signs in on its host: the page, the code, and Send again only after a turn that failed" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.AccountsState {}
+    let c = wire.Session { id: "s1" }
+    let did = s.login_start(hosts, it("s1"), c, true)
+    let tag = did.ask[0].tag.clone()
+    assert did.ask[0].alone && did.ask[0].body.contains("\"op\":\"login\"") && did.ask[0].body.contains("\"session\":\"s1\"")
+    assert s.replied(hosts, answer(tag, "login_said", "{\"line\":\"visit: https://example.invalid/a\"}"), 1.0).open.len() == 1
+    let code = s.login_code(it("s1"), " xyz ")
+    assert code.ask[0].more_of == tag && code.ask[0].body.contains("\"code\":\"xyz\"") && code.ask[0].body.contains("\"op\":\"login_code\"")
+    let _ = s.replied(hosts, answer(tag, "login_end", "{\"code\":0,\"who\":\"sam\"}"), 1.0)
+    let .Some(card) = s.login_card(hosts, it("s1"), c, .None) else { assert false; return }
+    assert card.card.done && card.send_again && card.card.before == words.sign_in.as_who("sam")
+    s.login_left(it("s2"))
+    assert s.login_card(hosts, it("s1"), c, .None) is .None
+    let tag = s.login_start(hosts, it("s1"), c, false).ask[0].tag.clone()
+    let _ = s.replied(hosts, answer(tag, "login_said", "{\"line\":\"Login refused\"}"), 1.0)
+    let _ = s.replied(hosts, answer(tag, "login_end", "{\"code\":1}"), 1.0)
+    let .Some(card) = s.login_card(hosts, it("s1"), c, .None) else { assert false; return }
+    assert card.card.again && !card.send_again && card.card.before == "Login refused"
+    let tag = s.login_start(hosts, it("s1"), c, true).ask[0].tag.clone()
+    assert s.login_cancel(it("s1")).close[0] == tag
+}
+
+test "OpenRouter is added with its key" {
+    let did = client.openrouter_add("h", " sk ")
+    assert did.ask[0].body.contains("\"op\":\"endpoint_add\"") && did.ask[0].body.contains("\"key\":\"sk\"") && did.ask[0].body.contains("https://openrouter.ai/api/v1")
+    assert client.openrouter_add("h", " ").ask.len() == 0
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.AccountsState {}
+    assert s.replied(hosts, answer("openrouter:add", "ok"), 1.0).tell[0] == words.subscriptions.openrouter_added("desk")
+    assert client.takes_openrouter(wire.Info {}) && !client.openrouter_on(wire.Info {})
+}
+
+test "a subscription's limits are the week, the five hours, then the rest" {
+    let got = client.week_first([wire.UsageLimit { key: "five_hour" }, wire.UsageLimit { key: "overage" }, wire.UsageLimit { key: "seven_day" }])
+    assert got[0].key == "seven_day" && got[1].key == "five_hour" && got[2].key == "overage"
+}

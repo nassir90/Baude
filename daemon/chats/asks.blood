@@ -1,0 +1,128 @@
+/// What an agent asks and waits on: a tool's permission, a question.
+namespace daemon.chats
+
+/// The tool that puts questions to the person.
+pub const QUESTION: str = "AskUserQuestion"
+/// How long one who answers a chat's asks is waited for once their connection dropped (an app reconnecting as its host
+/// restarts): none of its asks is answered for them meanwhile.
+const BACK_S: f64 = 120.0
+
+/// The key an ask is held by: its request id, a text as it is, a number (Codex's) as its digits.
+pub fn ask_key(id: std.json.Cursor) -> Option<str> {
+    match daemon.kind_of(id) { .Str => daemon.as_text(id), .Number => .Some(daemon.raw_of(id)), _ => .None }
+}
+
+/// An ask as an agent's control_request said it; `.None` for one without an id.
+pub fn Ask.of(line: str) -> Option<Ask> {
+    let .Some(id) = daemon.field(daemon.cursor(line), "request_id") else { return .None }
+    let .Some(key) = ask_key(id) else { return .None }
+    .Some(Ask { key, raw: line.clone() })
+}
+
+pub fn Ask.tool(a: Ask) -> str {
+    let .Some(r) = daemon.field(daemon.cursor(a.raw), "request") else { return "" }
+    daemon.text_at(r, "tool_name")
+}
+
+/// The tool's input as it was asked, {} for none.
+pub fn Ask.input(a: Ask) -> str {
+    let .Some(r) = daemon.field(daemon.cursor(a.raw), "request") else { return "{}" }
+    let .Some(i) = daemon.field(r, "input") else { return "{}" }
+    daemon.raw_of(i)
+}
+
+/// The line that answers it, its id said back as it came.
+pub fn Ask.answer(a: Ask, response: str) -> str {
+    let id = match daemon.field(daemon.cursor(a.raw), "request_id") { .Some(i) => daemon.raw_of(i), .None => "null" }
+    control(id, response)
+}
+
+/// A successful answer to a control request: its id as raw JSON, and what's answered.
+pub fn control(id: str, response: str) -> str {
+    "{\"type\":\"control_response\",\"response\":{\"request_id\":${id},\"subtype\":\"success\",\"response\":${response}}}"
+}
+
+/// Puts an ask with a chat's others, in their keys' order; one of its key gives way.
+pub fn Chat.put_ask(mut c: Chat, move a: Ask) {
+    c.asks.retain(|x| x.key != a.key)
+    c.asks.push(move a)
+    c.asks.sort_by(|x, y| x.key.cmp(y.key))
+}
+
+pub fn Chat.take_ask(mut c: Chat, key: str) -> Option<Ask> {
+    let .Some(i) = c.asked(key) else { return .None }
+    let a = c.asks[i].clone()
+    c.asks.retain(|x| x.key != key)
+    .Some(move a)
+}
+
+/// How long its asks wait for an answer, `.None` for as long as it takes.
+pub fn Chat.ask_wait(c: Chat) -> Option<f64> {
+    let .Some(s) = c.meta.ask_timeout else { return .None }
+    if s > 0.0 && s < 31_536_000.0 { .Some(s) } else { .None }
+}
+
+/// Whether someone's there to answer: attached to, or gone less than two minutes.
+pub fn someone_answers(attached: bool, left: Option<f64>, now: f64) -> bool {
+    if attached { return true }
+    let .Some(at) = left else { return false }
+    now - at < BACK_S
+}
+
+/// Seconds as they're said: 90, 0.5.
+priv fn said_s(s: f64) -> str { if s.trunc() == s && s < 1.0e15 { "${s.to_i64()}" } else { daemon.num(s) } }
+
+/// What's answered to an ask nobody answered in time: allowed as it was asked, or refused saying why.
+pub fn Ask.unanswered(a: Ask, allow: bool, wait: f64) -> str {
+    if allow { return "{\"behavior\":\"allow\",\"updatedInput\":${a.input()}}" }
+    "{\"behavior\":\"deny\",\"message\":${daemon.quoted("Nobody answered within ${said_s(wait)} s.")}}"
+}
+
+/// A chat's asks nobody answered in time answered as its default says: what to say to its agent is put in `say`, the keys of
+/// its questions so closed in `closed`. Whether any was.
+pub fn Chat.answer_overdue(mut c: Chat, now: f64, mut say: Vec<str>, mut closed: Vec<str>) -> bool {
+    let .Some(wait) = c.ask_wait() else { return false }
+    if !c.runs() { return false }
+    let answered = someone_answers(c.answerers.len() > 0, c.answerer_left, now)
+    let allow = (c.meta.ask_default ?? "") == "allow"
+    let over: Vec<str> = []
+    for a in mut c.asks {
+        let .Some(due) = a.due else { continue }
+        if now < due { continue }
+        if answered { a.due = .Some(now + wait); continue }
+        over.push(a.key.clone())
+    }
+    for key in over {
+        let .Some(a) = c.take_ask(key) else { continue }
+        if a.tool() == QUESTION { closed.push(key.clone()) }
+        say.push(a.answer(a.unanswered(allow, wait)))
+    }
+    over.len() > 0
+}
+
+/// Bash and PowerShell, and rules for them: "Bash(ls:*)".
+pub fn shell_tool(tool: str) -> bool {
+    let end: u64 = 0
+    while end < tool.len && tool.byte(end) != 40 { end += 1 }
+    let name = tool[0..end].clone()
+    name == "Bash" || name == "PowerShell"
+}
+
+/// Whether its agent may do more than edit without asking, or keeps a memory others read: what takes more than a write.
+pub fn Chat.is_unsafe(c: Chat) -> bool {
+    !safe_mode(c.meta.mode) || !safe_mode(c.meta.next_mode) || c.pending_modes.any(|p| !safe_mode(.Some(p.mode.clone())))
+        || c.meta.bot is .Some(_) || c.allowed.any(|t| t == "Bash" || t == "PowerShell") || c.meta.options.allowed_tools.any(|t| shell_tool(t))
+}
+
+/// Keeps a message's id as taken, the last 64: one sent again is answered and not passed on.
+pub fn Meta.took(mut m: Meta, id: str) {
+    m.taken.push(id.clone())
+    if m.taken.len() > 64 { m.taken = m.taken.view_of()[m.taken.len() - 64..m.taken.len()].to_vec() }
+}
+
+/// Whether a chat has a message: taken already, or waiting in its queue.
+pub fn Meta.knows(m: Meta, id: str) -> bool {
+    if m.taken.any(|t| t == id) { return true }
+    if m.queue is .Some(q) { return q.turns.any(|t| t.id == id) }
+    false
+}

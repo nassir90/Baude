@@ -1,0 +1,207 @@
+// Getting the speech models: what rust/voice/models.sh fetches, to the same folder, and only when the person asks, as with the Rust app, in
+// a terminal: `"Baude Blood" --install-voice-models cpu` (or parakeet-v2, parakeet-v3), which Settings → Dependencies gives to copy. Each file's
+// checksum is known before it's asked for; one that isn't what it should be is thrown away.
+#import "native.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static NSString *const RELEASE = @"https://github.com/k2-fsa/sherpa-onnx/releases/download/";
+static NSString *const VOICES = @"https://huggingface.co/kyutai/tts-voices/resolve/main/";
+static NSString *const STREAMING = @"sherpa-onnx-nemo-streaming-fast-conformer-transducer-en-480ms-int8";
+static NSString *const PARAKEET2 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
+static NSString *const PARAKEET3 = @"sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+static NSString *const WHISPER = @"sherpa-onnx-whisper-base.en";
+static NSString *const POCKET = @"sherpa-onnx-pocket-tts-int8-2026-01-26";
+
+static NSString *const INSTALL = @"--install-voice-models";
+
+static NSString *folder(void) {
+    const char *own = getenv("BAUDE_VOICE_DIR");
+    if (own && *own) return @(own);
+    const char *home = getenv("HOME");
+    return [home && *home ? @(home) : NSHomeDirectory() stringByAppendingPathComponent:@".cache/baude-voice"];
+}
+
+// ---- what's here
+
+static bool has(NSString *under, NSArray<NSString *> *names) {
+    for (NSString *n in names) {
+        struct stat st;
+        if (stat([[folder() stringByAppendingPathComponent:under] stringByAppendingPathComponent:n].fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0) return false;
+    }
+    return true;
+}
+
+NSArray *models_here(void) {
+    NSArray *transducer = @[ @"encoder.int8.onnx", @"decoder.int8.onnx", @"joiner.int8.onnx", @"tokens.txt" ];
+    NSArray *voices = @[ @"alba.wav", @"marius.wav", @"anna.wav", @"fantine.wav", @"javert.wav", @"cosette.wav", @"jean.wav", @"eponine.wav", @"azelma.wav" ];
+    NSString *exe = [NSProcessInfo.processInfo.arguments[0].stringByResolvingSymlinksInPath stringByReplacingOccurrencesOfString:@"'" withString:@"'\"'\"'"];
+    NSMutableArray *out = [NSMutableArray array];
+    void (^row)(NSString *, NSString *, NSString *, NSString *, bool) = ^(NSString *dep, NSString *name, NSString *kind, NSString *at, bool here) {
+        [out addObject:@{ @"dep": dep, @"name": name, @"fix": [NSString stringWithFormat:@"'%@' %@ %@", exe, INSTALL, kind], @"present": @(here), @"path": here ? [folder() stringByAppendingPathComponent:at] : @"" }];
+    };
+    row(@"silero-vad", @"Silero VAD", @"cpu", @"silero_vad.onnx", has(@"", @[ @"silero_vad.onnx" ]));
+    row(@"nemo-streaming", @"CPU / NeMo Streaming", @"cpu", STREAMING, has(STREAMING, transducer));
+    row(@"parakeet-v3", @"CPU / Parakeet TDT v3", @"parakeet-v3", PARAKEET3, has(PARAKEET3, transducer));
+    row(@"parakeet-v2", @"CPU / Parakeet TDT v2", @"parakeet-v2", PARAKEET2, has(PARAKEET2, transducer));
+    row(@"whisper-base", @"CPU / Whisper Base", @"cpu", WHISPER, has(WHISPER, @[ @"base.en-encoder.int8.onnx", @"base.en-decoder.int8.onnx", @"base.en-tokens.txt" ]));
+    row(@"pocket-tts", @"CPU / Pocket TTS", @"cpu", POCKET, has(@"", voices) && has(POCKET, @[ @"lm_flow.int8.onnx", @"lm_main.int8.onnx", @"encoder.onnx", @"decoder.int8.onnx", @"text_conditioner.onnx", @"vocab.json", @"token_scores.json" ]));
+    return out;
+}
+
+// ---- what there is to get: {name, hash, url}, an archive unpacked where it lands
+
+static NSArray<NSDictionary *> *wanted(NSString *kind) {
+    // (a test's own list, of files of its own)
+    const char *own = getenv("BAUDE_VOICE_LIST");
+    if (own && *own) {
+        NSDictionary *all = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:@(own)] ?: NSData.data options:0 error:nil];
+        return [all isKindOfClass:NSDictionary.class] ? all[kind] : nil;
+    }
+    NSDictionary *(^one)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *hash, NSString *url) { return @{ @"name": name, @"hash": hash, @"url": url }; };
+    NSDictionary *(^archive)(NSString *, NSString *, NSString *) = ^(NSString *model, NSString *hash, NSString *of) {
+        NSString *file = [model stringByAppendingString:@".tar.bz2"];
+        return one(file, hash, [NSString stringWithFormat:@"%@%@/%@", RELEASE, of, file]);
+    };
+    NSDictionary *vad = one(@"silero_vad.onnx", @"9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6", [RELEASE stringByAppendingString:@"asr-models/silero_vad.onnx"]);
+    if ([kind isEqual:@"parakeet-v2"]) return @[ vad, archive(PARAKEET2, @"6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714", @"asr-models") ];
+    if ([kind isEqual:@"parakeet-v3"]) return @[ vad, archive(PARAKEET3, @"a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1", @"asr-models") ];
+    if (![kind isEqual:@"cpu"]) return nil;
+    NSDictionary *(^voice)(NSString *, NSString *, NSString *) = ^(NSString *name, NSString *hash, NSString *at) { return one([name stringByAppendingString:@".wav"], hash, [VOICES stringByAppendingString:at]); };
+    return @[
+        vad,
+        archive(STREAMING, @"da93061cbf7b708b6b65976f70b29f519be29df750d8cdcabf98c65645930f13", @"asr-models"),
+        archive(POCKET, @"f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293", @"tts-models"),
+        archive(WHISPER, @"475bc7052ce299c007f6d5d5407ba8601f819a2867f6eecee510ed17df581542", @"asr-models"),
+        voice(@"alba", @"46264e83cb99115c3d210260e029117566d9c64f20266d10daa78107759ede3e", @"alba-mackenna/casual.wav"),
+        voice(@"marius", @"076968c3122520f3412eb7090e8c1c3f75fe57be1e24a2f96465583d84c71e16", @"voice-donations/Selfie.wav"),
+        voice(@"anna", @"0a6de25cf12bf1540beb85979f306a92be81fecc051c547c5395e7e5237a3856", @"vctk/p228_023_enhanced.wav"),
+        voice(@"fantine", @"5f07d4e2a3f20a15572aae885156b43ef3fc12ef3812996fd135680d9956448b", @"vctk/p244_023_enhanced.wav"),
+        voice(@"javert", @"b889e080eec3efa824bddaf875b4f531d75464f88128d08941ae648d9d3ade70", @"voice-donations/Butter.wav"),
+        voice(@"cosette", @"7f8a92c1b60040f93d82093099a456f0fa997c715065078800a8e95db60bea77", @"expresso/ex04-ex02_confused_001_channel1_499s.wav"),
+        voice(@"jean", @"a5a00cb7dd838006bb43f6a9d0c505e79be7ddca9ef1e472d80191d22cb8a784", @"ears/p010/freeform_speech_01_enhanced.wav"),
+        voice(@"eponine", @"a13c27fb47627b05223691a0ef2974358a18c886e6c2f9d2762ff1d02c20926b", @"vctk/p262_023_enhanced.wav"),
+        voice(@"azelma", @"60e3d26cdf2efdec5df712152c839928f4d5522821e6554ae11fd96c57ab1026", @"vctk/p303_023_enhanced.wav"),
+    ];
+}
+
+static NSString *hash_of(NSString *path) {
+    NSInputStream *in = [NSInputStream inputStreamWithFileAtPath:path];
+    [in open];
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    NSMutableData *part = [NSMutableData dataWithLength:1 << 20];
+    NSInteger n;
+    while ((n = [in read:part.mutableBytes maxLength:part.length]) > 0) CC_SHA256_Update(&c, part.bytes, (CC_LONG)n);
+    [in close];
+    uint8_t sum[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(sum, &c);
+    NSMutableString *out = [NSMutableString string];
+    for (size_t i = 0; i < sizeof sum; i++) [out appendFormat:@"%02x", sum[i]];
+    return out;
+}
+
+// ---- getting it
+
+@interface Getting : NSObject <NSURLSessionDownloadDelegate>
+@property(strong) NSString *name, *why;
+@property(strong) NSString *nth;
+@property(strong) dispatch_semaphore_t came;
+@property double told;
+@end
+
+@implementation Getting
+// On a terminal the line's written over; elsewhere there's a line a file.
+- (void)say:(int64_t)done of:(int64_t)of {
+    if (!isatty(1)) return;
+    if (of > 0) printf("\r\033[K%s %s  %lld%% of %.1f MB", self.nth.UTF8String, self.name.UTF8String, done * 100 / of, of / 1e6);
+    else printf("\r\033[K%s %s  %.1f MB", self.nth.UTF8String, self.name.UTF8String, done / 1e6);
+    fflush(stdout);
+}
+- (NSString *)to { return [folder() stringByAppendingPathComponent:self.name]; }
+- (NSString *)part { return [self.to stringByAppendingString:@".part"]; }
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didWriteData:(int64_t)part totalBytesWritten:(int64_t)done totalBytesExpectedToWrite:(int64_t)of {
+    (void)s; (void)t; (void)part;
+    double now = (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC;
+    if (now - self.told < 0.2 && done != of) return;
+    self.told = now;
+    [self say:done of:of];
+}
+- (void)URLSession:(NSURLSession *)s downloadTask:(NSURLSessionDownloadTask *)t didFinishDownloadingToURL:(NSURL *)at {
+    (void)s;
+    NSInteger code = [t.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)t.response).statusCode : 200;
+    if (code >= 400) { self.why = [NSString stringWithFormat:@"the server said %ld", (long)code]; return; }
+    NSError *e = nil;
+    [NSFileManager.defaultManager removeItemAtPath:self.part error:nil];
+    if (![NSFileManager.defaultManager moveItemAtURL:at toURL:[NSURL fileURLWithPath:self.part] error:&e]) self.why = e.localizedDescription;
+}
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t didCompleteWithError:(NSError *)e {
+    (void)s; (void)t;
+    if (e) self.why = e.localizedDescription;
+    dispatch_semaphore_signal(self.came);
+}
+
+// One file, whole and as it should be. Why it isn't, or nil.
+- (NSString *)get:(NSDictionary *)f with:(NSURLSession *)session {
+    NSString *hash = f[@"hash"];
+    bool came = false;
+    if (![hash_of(self.to) isEqual:hash]) {
+        NSURL *from = [NSURL URLWithString:f[@"url"]];
+        if (![from.scheme isEqual:@"https"] && !getenv("BAUDE_VOICE_LIST")) return @"its address isn't a secure one";
+        for (int turn = 0; turn < 3; turn++) {
+            self.why = nil;
+            [[session downloadTaskWithURL:from] resume];
+            dispatch_semaphore_wait(self.came, DISPATCH_TIME_FOREVER);
+            if (!self.why) break;
+        }
+        if (self.why) return self.why;
+        if (![hash_of(self.part) isEqual:hash]) {
+            [NSFileManager.defaultManager removeItemAtPath:self.part error:nil];
+            return @"it isn't what it should be: its checksum is another's. It's been thrown away";
+        }
+        if (rename(self.part.fileSystemRepresentation, self.to.fileSystemRepresentation) != 0) return @(strerror(errno));
+        came = true;
+    }
+    if (![self.name hasSuffix:@".tar.bz2"]) return nil;
+    // (as models.sh marks what's unpacked: neither does it over)
+    NSString *ready = [[self.to substringToIndex:self.to.length - 8] stringByAppendingPathComponent:@".ready"];
+    if (!came && access(ready.fileSystemRepresentation, F_OK) == 0) return nil;
+    if (isatty(1)) { printf("\r\033[K%s %s  unpacking", self.nth.UTF8String, self.name.UTF8String); fflush(stdout); }
+    NSTask *t = [NSTask new];
+    t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/tar"];
+    t.arguments = @[ @"-xjf", self.name ];
+    t.currentDirectoryURL = [NSURL fileURLWithPath:folder()];
+    t.standardInput = NSFileHandle.fileHandleWithNullDevice;
+    NSError *e = nil;
+    if (![t launchAndReturnError:&e]) return e.localizedDescription;
+    [t waitUntilExit];
+    if (t.terminationStatus != 0) return @"it couldn't be unpacked";
+    [NSData.data writeToFile:ready atomically:NO];
+    return nil;
+}
+@end
+
+// This start is only to install them: the program's exit code. -1: it isn't.
+int models_install(void) {
+    NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+    if (args.count < 2 || ![args[1] isEqual:INSTALL]) return -1;
+    NSArray<NSDictionary *> *files = args.count == 3 ? wanted(args[2]) : nil;
+    if (!files.count) { fprintf(stderr, "Expected %s cpu, parakeet-v2 or parakeet-v3\n", INSTALL.UTF8String); return 2; }
+    NSError *e = nil;
+    if (![NSFileManager.defaultManager createDirectoryAtPath:folder() withIntermediateDirectories:YES attributes:nil error:&e]) { fprintf(stderr, "%s\n", e.localizedDescription.UTF8String); return 1; }
+    NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    c.timeoutIntervalForRequest = 60;
+    Getting *g = [Getting new];
+    g.came = dispatch_semaphore_create(0);
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:c delegate:g delegateQueue:nil];
+    for (NSUInteger i = 0; i < files.count; i++) @autoreleasepool {
+        g.name = files[i][@"name"];
+        g.nth = [NSString stringWithFormat:@"%lu/%lu", (unsigned long)i + 1, (unsigned long)files.count];
+        NSString *why = [g get:files[i] with:session];
+        printf("%s%s %s  %s\n", isatty(1) ? "\r\033[K" : "", g.nth.UTF8String, g.name.UTF8String, why ? "failed" : "installed");
+        fflush(stdout);
+        if (why) { fprintf(stderr, "%s: %s\n", g.name.UTF8String, why.UTF8String); return 1; }
+    }
+    return 0;
+}

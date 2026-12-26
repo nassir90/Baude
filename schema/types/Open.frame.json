@@ -29,13 +29,15 @@
     },
     "signed": {
       "type": "string",
-      "description": "JSON of {to, from, time (in seconds), nonce, sender}, as the member that opened it signed it: what's taken of who it's from where it's opened to."
+      "description": "JSON of {to, from, time (in seconds), nonce, sender, card, acting, most}, as the member that opened it signed it: what's taken of who it's from where it's opened to. card: its OperatorCard. acting: the id of the operator it's opened for, where a chat there acts for another than its machine's own; most: the most that chat's tools may do (Grant's level). What's allowed is the least of the three."
     },
     "sig": {
       "type": "string",
       "description": "signed's Ed25519 signature, by from's key, in base64."
     }
   },
-  "required": ["op"],
+  "required": [
+    "op"
+  ],
   "additionalProperties": false
 }

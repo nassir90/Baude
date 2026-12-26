@@ -1,0 +1,132 @@
+/// An ask's pictures and what's attached to a reply: read out of a request, kept by their hash and read back, all in jobs.
+namespace daemon.bots
+
+const ASK_PICTURES_MOST: u64 = 24
+const ASK_FILES_MOST: u64 = 10
+const ASK_FILE_MOST: u64 = 10000000
+const ASK_VIDEO_MOST: u64 = 20000000
+
+/// What a request gives that's kept as files, once it is. `wrong`: why it can't be, "" when it is.
+pub struct AskFiles { pub pictures: Vec<KeptPicture> = [], pub attached: Vec<str> = [], pub wrong: str = "" }
+
+fn picture_name(name: str) -> bool {
+    if name == "" || name.len > 100 { return false }
+    for i in 0..name.len {
+        let b = name.byte(i)
+        let plain = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+        if !plain && (i == 0 || (b != '.' && b != '-')) { return false }
+    }
+    true
+}
+
+/// Kept by its hash. (written again when it's there: as new, it isn't swept before its ask has it)
+fn keep_file(folder: str, bytes: [u8]) -> str needs { Files } fails { daemon.Said } {
+    let sha = daemon.hex(std.crypto.sha256(bytes))[0..16].clone()
+    try {
+        daemon.make_private_dir(folder)?
+        let _ = daemon.write_whole("${folder}/${sha}", bytes, 0, true)?
+    } catch { e => fail wrong(daemon.os_text(e, "")) }
+    sha
+}
+
+fn keep_picture(folder: str, p: std.json.Cursor) -> KeptPicture needs { Files } fails { daemon.Said } {
+    let (k, data) = picture_in(p)?
+    let out = k
+    out.sha = keep_file(folder, data)?
+    out
+}
+
+/// A picture as it's given, checked: what's listed of it, and its bytes.
+fn picture_in(p: std.json.Cursor) -> (KeptPicture, Vec<u8>) fails { daemon.Said } {
+    let name = daemon.text_at(p, "name")
+    if !picture_name(name) { fail wrong(words.inbox.bad_name(name)) }
+    let data = try { std.enc.base64_decode_vec(daemon.text_at(p, "data"), .Standard)? } catch { _ => fail wrong(words.inbox.bad_picture(name)) }
+    let mime = daemon.machine.picture_mime(data)
+    if mime == "" { fail wrong(words.inbox.bad_picture(name)) }
+    let most = if mime == "video/mp4" { ASK_VIDEO_MOST } else { daemon.constants.IMAGE_BYTES_MAX.to_u64() }
+    if data.len() > most { fail wrong(words.inbox.too_big(name, "${most}")) }
+    let k = KeptPicture { name, mime: mime.clone(), size: data.len() }
+    if daemon.machine.picture_size(data, mime) is .Some(s) { k.width = .Some(s.width); k.height = .Some(s.height) }
+    (k, data)
+}
+
+/// A file with a reply: a content block of an image or a PDF, its bytes in it as base64.
+fn keep_attached(folder: str, b: std.json.Cursor) -> str needs { Files } fails { daemon.Said } {
+    let kind = daemon.text_at(b, "type")
+    let only = "only images and PDFs can be attached here"
+    let .Some(src) = daemon.node_at(b, "source") else { fail wrong(only) }
+    let mime = daemon.text_at(src, "media_type")
+    if daemon.text_at(src, "type") != "base64" || !(kind == "image" && mime.starts_with("image/") || kind == "document" && mime == "application/pdf") { fail wrong(only) }
+    let title = daemon.text_at(b, "title")
+    let big = words.inbox.too_big(if title == "" { kind } else { title }, "${ASK_FILE_MOST}")
+    let .Some(data) = daemon.opt_text(src, "data") else { fail wrong(big) }
+    if data.len > ASK_FILE_MOST * 4 / 3 + 4 { fail wrong(big) }
+    let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { _ => fail wrong("an attachment that isn't base64") }
+    if bytes.len() > ASK_FILE_MOST { fail wrong(big) }
+    let f = daemon.Fields.new()
+    f.text("kind", kind)
+    f.text("media_type", mime)
+    f.text("name", title)
+    f.text("sha", keep_file(folder, bytes)?)
+    f.raw("size", "${bytes.len()}")
+    f.finish()
+}
+
+/// Whether a request has any to keep.
+fn has_files(m: daemon.Message) -> bool {
+    for key in ["pictures", "attachments"] { let it = daemon.list_at(m.at(), key); if daemon.next_of(mut it) is .Some(_) { return true } }
+    false
+}
+
+fn keep_files(folder: str, m: daemon.Message) -> AskFiles needs { Files } {
+    let out = AskFiles {}
+    let c = m.at()
+    try {
+        let n: u64 = 0
+        let count = daemon.list_at(c, "pictures")
+        while daemon.next_of(mut count) is .Some(_) { n += 1 }
+        if n > ASK_PICTURES_MOST { fail wrong("an ask has ${ASK_PICTURES_MOST} pictures at most") }
+        let it = daemon.list_at(c, "pictures")
+        while daemon.next_of(mut it) is .Some(p) {
+            let k = keep_picture(folder, p)?
+            // (one name given twice: the last one; in their names' order)
+            out.pictures.retain(|x| x.name != k.name)
+            out.pictures.push(k)
+        }
+        out.pictures.sort_by(|a, b| a.name.cmp(b.name))
+        let files = daemon.list_at(c, "attachments")
+        while daemon.next_of(mut files) is .Some(b) { if out.attached.len() < ASK_FILES_MOST { out.attached.push(keep_attached(folder, b)?) } }
+    } catch { e => out.wrong = e.text.clone() }
+    out
+}
+
+/// One of an ask's pictures as an app's sent it.
+fn ask_picture_line(path: str, mime: str) -> std.Result<str, str> needs { std.sys.Fs, daemon.Native } {
+    let data = try { std.sys.Fs.read(path)? } catch { e => return .Err(daemon.os_text(e, "")) }
+    let f = daemon.Fields.op("inbox_picture_data")
+    f.text("mime", mime)
+    f.text("data", std.enc.base64_str(data, .Standard))
+    .Ok(f.finish())
+}
+
+/// An answer's words with the files that came with it, as its chat's agent's sent them: content blocks. One whose bytes are
+/// gone is left out.
+fn answer_blocks(folder: str, said: str, files: Vec<str>) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = ["{\"type\":\"text\",\"text\":${daemon.quoted(said)}}"]
+    for x in files {
+        let c = daemon.cursor(x)
+        let data = try { std.sys.Fs.read("${folder}/${daemon.text_at(c, "sha")}")? } catch { _ => continue }
+        let kind = daemon.text_at(c, "kind")
+        let s = daemon.Fields.new()
+        s.text("type", "base64")
+        s.text("media_type", daemon.text_at(c, "media_type"))
+        s.text("data", std.enc.base64_str(data, .Standard))
+        let f = daemon.Fields.new()
+        f.text("type", kind)
+        f.raw("source", s.finish())
+        let name = daemon.text_at(c, "name")
+        if kind == "document" && name != "" { f.text("title", name) }
+        out.push(f.finish())
+    }
+    listed(out)
+}

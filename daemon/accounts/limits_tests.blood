@@ -1,0 +1,78 @@
+namespace daemon.accounts
+
+fn json(text: str) -> std.json.Cursor from { text } { std.json.Cursor.new(text) }
+
+fn limit(key: str, used: f64, resets: f64) -> Limit { Limit { key: key.clone(), used, resets: if resets > 0.0 { .Some(resets) } else { .None } } }
+
+test "a model's quota family is told from its name" {
+    assert model_family("antigravity", "Gemini 3 Pro") == .Some("gemini")
+    assert model_family("antigravity", "openai/o3") == .Some("claude_gpt")
+    assert model_family("antigravity", "o4-mini") == .Some("claude_gpt")
+    assert model_family("antigravity", "foo") == .None
+    assert model_family("antigravity", "polo1") == .None
+    assert model_family("antigravity", "o1x") == .None
+    assert model_family("claude", "gemini") == .None
+}
+
+test "a Codex window is named by its length" {
+    assert codex_window_key(300, "primary") == "five_hour"
+    assert codex_window_key(10080, "primary") == "seven_day"
+    assert codex_window_key(120, "primary") == "2_hour"
+    assert codex_window_key(4320, "primary") == "3_day"
+    assert codex_window_key(45, "primary") == "45_minute"
+    assert codex_window_key(0, "secondary") == "secondary"
+}
+
+test "a reset is read as seconds, milliseconds or an ISO time" {
+    assert reset_time(json("1700000000000")) == .Some(1700000000.0)
+    assert reset_time(json("1700000000")) == .Some(1700000000.0)
+    assert reset_time(json("\"2023-11-14T22:13:20Z\"")) == .Some(1700000000.0)
+    assert reset_time(json("\"2023-11-14T22:13:20\"")) == .Some(1700000000.0)
+    assert reset_time(json("\"2023-11-14T23:13:20.5+01:00\"")) == .Some(1700000000.5)
+    assert reset_time(json("\"soon\"")) == .None
+    assert reset_time(json("null")) == .None
+}
+
+test "Claude is used up by its whole windows only" {
+    let ls: Vec<Limit> = [limit("five_hour", 40.0, 10.0), limit("seven_day_opus", 100.0, 99.0)]
+    assert !limits_exhausted(ls, "claude", "")
+    ls.push(limit("seven_day", 100.0, 50.0))
+    assert limits_exhausted(ls, "claude", "")
+    assert limits_reset(ls, "claude", "") == .Some(50.0)
+}
+
+test "Antigravity is used up where every family is, or the model's own" {
+    let ls: Vec<Limit> = [limit("gemini_5_hour", 100.0, 5.0), limit("claude_gpt_5_hour", 20.0, 6.0)]
+    assert !limits_exhausted(ls, "antigravity", "")
+    assert limits_exhausted(ls, "antigravity", "gemini-3")
+    assert !limits_exhausted(ls, "antigravity", "claude-opus")
+    assert all_families_exhausted(ls, "claude-opus")
+    assert !all_families_exhausted(ls, "gemini-3")
+    ls.push(limit("claude_gpt_7_day", 100.0, 9.0))
+    assert limits_reset(ls, "antigravity", "") == .Some(9.0)
+}
+
+test "a Codex snapshot gives its windows, and says when it's used up" {
+    let text = r#"{"limitId":"codex","primary":{"usedPercent":12.5,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":100,"windowDurationMins":10080}}"#
+    let got = codex_limits(json(text))
+    assert got.len() == 2
+    assert got[0].key == "five_hour" && got[0].used == 12.5 && got[0].resets == .Some(1800000000.0)
+    assert got[1].key == "seven_day" && got[1].resets == .None
+    assert codex_exhausted(json(text))
+    assert !codex_exhausted(json(r#"{"limitId":"other","rateLimitReachedType":"primary"}"#))
+    assert codex_exhausted(json(r#"{"rateLimitReachedType":"primary"}"#))
+    assert codex_exhausted(json(r#"{"credits":{"spendControlReached":true}}"#))
+    assert !codex_exhausted(json(r#"{"primary":{"usedPercent":3}}"#))
+}
+
+test "Claude's windows read under either spelling, an odd one left out" {
+    let got = windows(json(r#"{"seven_day":{"utilization":0.5,"resets_at":"2027-01-15T10:00:00Z"},"odd":{"utilization":"x"},"opus":{"utilization":1,"resetsAt":1800000000000}}"#))
+    assert got.len() == 2
+    assert got[0].key == "seven_day" && got[0].resets is .Some(_)
+    assert got[1].key == "opus" && got[1].used == 1.0 && got[1].resets == .Some(1800000000.0)
+}
+
+test "a percent is said to one decimal, halves to the even one" {
+    assert tenth(33.333) == 33.3
+    assert tenth(0.25) == 0.2 && tenth(0.75) == 0.8
+}

@@ -1,0 +1,148 @@
+/// A row of tabs: as wide as there's room for down to a width a name can be read in, then slid sideways. One can be dragged to another
+/// place, the others making room. And the edge between two parts that's dragged.
+namespace kit
+
+const TAB_GAP: f32 = 2.0
+const TAB_LEAST: f32 = 116.0
+const TAB_LANDS: u64 = 400000000
+
+/// A tab as it's drawn. One that can't be shut is first, and stays there.
+pub struct TabLook { pub id: u64, pub name: str, pub icon: look.Icon = .None, pub tip: str = "", pub shuts: bool = true, pub color: Option<ui.Color> = .None, pub glows: bool = false }
+
+/// How a row of tabs stands: the app keeps one for each row.
+pub struct Strip { along: f32 = 0.0, held: u64 = 0, x: f32 = 0.0, was: f32 = 0.0, landed: u64 = 0 }
+
+pub enum TabEv { Pick(u64), Shut(u64), Drag { id: u64, dx: f32, how: ui.DragKind }, Along(f32) }
+
+/// What the app is to do about it: show one, shut one, or put one at a place in the row.
+pub enum TabDid { Nothing, Pick(u64), Shut(u64), Move { id: u64, to: u64 } }
+
+priv fn across(n: u64, room: f32) -> (f32, f32) {
+    let k = std.num.max<u64>(n, 1).to_f32()
+    let each = std.num.max<f32>((room - TAB_GAP * (k - 1.0)) / k, TAB_LEAST)
+    (each, std.num.max<f32>(each * k + TAB_GAP * (k - 1.0) - room, 0.0))
+}
+
+/// `room` is how wide the row's drawn, `ids` the tabs in it in order, `fixed` how many first ones stay put.
+pub fn Strip.on(mut s: Strip, ev: TabEv, ids: [u64], room: f32, now: u64, fixed: u64 = 0) -> TabDid {
+    let (each, most) = across(ids.len(), room)
+    let step = each + TAB_GAP
+    match ev {
+        .Pick(id) => .Pick(id)
+        .Shut(id) => .Shut(id)
+        .Along(by) => { s.along = std.num.clamp<f32>(std.num.min<f32>(s.along, most) + by, 0.0, most); .Nothing }
+        .Drag { id, dx, how } => {
+            let at: Option<u64> = .None
+            for i in 0..ids.len() { if ids[i] == id { at = .Some(i) } }
+            let .Some(k) = at else { s.held = 0; return .Nothing }
+            let slid = std.num.clamp<f32>(s.along, 0.0, most)
+            match how {
+                .Start => { s.was = k.to_f32() * step - slid; .Nothing }
+                // (one let go where it was pressed is a click, which a thing that drags isn't given)
+                .End => { if s.held == 0 { return .Pick(id) }; s.held = 0; s.landed = now; .Nothing }
+                .Cancel => { if s.held != 0 { s.held = 0; s.landed = now }; .Nothing }
+                .Move => {
+                    // A press that only trembles isn't a drag.
+                    let first = s.held == 0
+                    if first && std.f32.abs(dx) < 4.0 { return .Nothing }
+                    s.held = id
+                    s.x = dx
+                    let to = std.num.clamp<f32>(std.f32.round((s.was + dx + slid) / step), fixed.to_f32(), (ids.len() - 1).to_f32()).to_u64()
+                    if to != k { .Move { id, to } } else if first { .Pick(id) } else { .Nothing }
+                }
+            }
+        }
+    }
+}
+
+/// Slid just far enough that the tab in front is all in sight: call it when that changes.
+pub fn Strip.show(mut s: Strip, at: u64, n: u64, room: f32) {
+    let (each, most) = across(n, room)
+    let left = at.to_f32() * (each + TAB_GAP)
+    let slid = std.num.min<f32>(s.along, most)
+    if left < slid { slid = left }
+    if left + each > slid + room { slid = left + each - room }
+    s.along = slid
+}
+
+/// The row, `w` by `h`. `now` as `on` had it. The one in front has `page`'s colour where that's said, else it's a shade
+/// darker. `dressed`: on the theme's own art, where it has some (a row `strip_h` high).
+pub fn tabs<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, s: Strip, all: [TabLook], front: u64, w: f32, h: f32, now: u64, send: |TabEv| -> Msg, shut_tip: str = "", page: Option<ui.Color> = .None, dressed: bool = false) {
+    let (each, most) = across(all.len(), w)
+    let slid = std.num.clamp<f32>(s.along, 0.0, most)
+    let moving = s.held != 0 || now < s.landed + TAB_LANDS
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip }) { mut v =>
+        // The one held is drawn last, over the others.
+        for pass in 0u64..2u64 {
+            for i in 0..all.len() {
+                let t = all[i]
+                if (t.id == s.held && s.held != 0) != (pass == 1) { continue }
+                let x = i.to_f32() * (each + TAB_GAP) - slid
+                if moving && t.id != s.held { x = moved(l, mut v, "tab${t.id}", x, .Quick) }
+                if t.id == s.held && s.held != 0 { x = std.num.clamp<f32>(s.was + s.x, 0.0, std.num.max<f32>(w - each, 0.0)) }
+                if x + each <= 0.0 || x >= w { continue }
+                tab(l, k, mut v, t, x, each, front == t.id, s.held == t.id && s.held != 0, send, shut_tip, page, dressed)
+            }
+        }
+    }
+    v.on_input { move e: ui.InputEvent => if e.kind is .Wheel { dx, dy, .. } { .Send(send(.Along(if std.f32.abs(dx) >= std.f32.abs(dy) { dx } else { dy }))) } else { .Pass } }
+}
+
+/// The theme's art for a tab, and how high a row of them is that's `h` without it.
+pub fn tab_art(l: look.Look, on: bool) -> Option<look.Slices> { if on && l.skin.tab_on is .Some(_) { l.skin.tab_on.clone() } else { l.skin.tab.clone() } }
+pub fn strip_h(l: look.Look, h: f32) -> f32 {
+    let high: f32 = if tab_art(l, false) is .Some(a) { a.high } else { 0.0 }
+    std.num.max<f32>(h, if tab_art(l, true) is .Some(a) { std.num.max<f32>(a.high, high) } else { high })
+}
+
+priv fn tab<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, t: TabLook, x: f32, w: f32, on: bool, held: bool, send: |TabEv| -> Msg, shut_tip: str, page: Option<ui.Color>, dressed: bool) {
+    let own: Option<look.Slices> = if dressed { tab_art(l, on) } else { .None }
+    let fg = l.c.window_fg_color
+    let front = match page { .Some(c) => c, .None => glaze(l, fg, 0.1) }
+    let bg = if held { Option.Some(match page { .Some(c) => c, .None => solid(l, fg, 0.12) }) } else if on { Option.Some(front) } else { Option<ui.Color>.None }
+    let ground = v.style(if own is .Some(_) { ui.Style { clip_children: true } } else { ui.Style { radius: l.control(), bg, hover_bg: if held || on { bg } else { .Some(glaze(l, fg, 0.07)) }, clip_children: true } })
+    let said = if own is .Some(a) { a.ink ?? ink(l) } else { ink(l) }
+    let sides = if own is .Some(a) { a.pad } else { [0.0f32, 0.0, 0.0, 0.0] }
+    let icon_w = if t.icon is .None { 0.0 } else { icon_size(l, 14.0) + 8.0 }
+    let short = cut(l, mut v, t.name, TEXT, w - 56.0 - icon_w)
+    v.stack_ix(t.id, ui.Box { w: .Fixed(x + w), h: .Fill, pad: pads(x, 0.0, 0.0, 0.0) }) { mut v =>
+        v.stack("whole", ui.Box { w: .Fixed(w), h: .Fill, style: ground }) { mut v =>
+            if t.glows { v.rect("glow", ui.Box { w: .Fixed(w), h: .Fill, style: v.style(ui.Style { radius: l.control(), border_w: 1.5, border: .Some(l.c.accent_color) }) }) }
+            if own is .Some(a) { v.col("art", ui.Box { w: .Fixed(w), h: .Fill, justify: .Center }) { mut v => art(k, mut v, "pieces", a, w) } }
+            v.row("said", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: pads(0.0, sides[0], 0.0, sides[2]) }) { mut v =>
+                if icon_w > 0.0 { icon(l, mut v, "icon", t.icon, 14.0, t.color ?? said) }
+                text(l, mut v, "name", short, TEXT, said)
+            }
+            if on && t.shuts {
+                v.row("end", ui.Box { w: .Fixed(w), h: .Fill, align: .Center, justify: .End, pad: pads(0.0, sides[0], std.num.max<f32>(sides[1] - 4.0, 6.0), sides[2]) }) { mut v => cross(l, mut v, "shut", 20.0, send(.Shut(t.id)), if own is .Some(_) { .Some(said) } else { .None }); if shut_tip != "" { tip(l, k, mut v, shut_tip) } }
+            }
+        }
+        let (id, shuts) = (t.id, t.shuts)
+        v.describe(if on { ui.SELECTED } else { 0u8 }, t.name)
+        v.on_click(send(.Pick(id)))
+        if shuts { v.on_drag { ev => .Some(send(.Drag { id, dx: ev.dx, how: ev.kind })) } }
+        v.on_input { move e: ui.InputEvent => if shuts && e.kind is .Down { button: .Middle, .. } { .Send(send(.Shut(id))) } else { .Pass } }
+        if t.tip != "" { tip(l, k, mut v, t.tip) }
+    }
+}
+
+/// The edge between two parts, 9 points to take hold of round a line of 1: `tall` between two side by side, else one over the other. Each
+/// drag comes as how far it's gone since it began; twice pressed says `reset`.
+pub fn splitter<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, upright: bool, long: f32, line: bool, send: |f32, ui.DragKind| -> Msg, move reset: Msg) {
+    let grab = v.style(ui.Style { caret_ink: shape(if upright { .ResizeEW } else { .ResizeNS }) })
+    let ink = v.style(ui.Style { bg: .Some(solid(l, l.c.borders)) })
+    v.stack(key, ui.Box { w: .Fixed(if upright { 9.0 } else { long }), h: .Fixed(if upright { long } else { 9.0 }), style: grab, pad: if upright { pads(4.0, 0.0, 4.0, 0.0) } else { pads(0.0, 4.0, 0.0, 4.0) } }) { mut v =>
+        if line { v.rect("line", ui.Box { w: .Fill, h: .Fill, style: ink }) }
+    }
+    v.on_drag { ev => .Some(send(if upright { ev.dx } else { ev.dy }, ev.kind)) }
+    no_stop(mut v)
+    v.on_input { move e: ui.InputEvent => if e.kind is .Down { button: .Left, clicks } && clicks == 2 { .Send(move reset) } else { .Pass } }
+}
+
+/// How wide a part is that was `was` when a drag of `by` points began, and whether it's open: under `least` it stays at that till it's
+/// within 24 points of nothing, then it's shut, and back out it's open again, all in one drag.
+pub fn pulled(was: f32, by: f32, least: f32, most: f32) -> (f32, bool) {
+    let to = was + by
+    if to < 24.0 { (was, false) } else { (std.num.clamp<f32>(to, least, std.num.max<f32>(most, least)), true) }
+}

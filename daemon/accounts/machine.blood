@@ -1,0 +1,143 @@
+/// This machine as telemetry samples it: load, memory, disks, battery, and its processes' CPU and memory. Linux's comes
+/// from /proc and /sys, a Mac's from native/machine.c; no program's started for it. A job's.
+namespace daemon.accounts
+
+/// A process's CPU seconds so far and its bytes in memory.
+pub struct Running { pub pid: i64, pub cpu: f64, pub rss: i64 }
+
+/// What was read, each `.None` where it can't be told.
+pub struct Looked {
+    pub load: Vec<f64> = []
+    pub memory: Option<(i64, i64)> = .None
+    pub swap: Option<(i64, i64)> = .None
+    pub pressure: str = ""
+    pub stall: Option<f64> = .None
+    pub disk: Option<(i64, i64)> = .None
+    /// What's free on it to this user.
+    pub free: Option<i64> = .None
+    /// Bytes read and written by its disks since it started.
+    pub io: Option<(i64, i64)> = .None
+    pub battery: Option<i64> = .None
+    pub charging: Option<bool> = .None
+    /// Seconds since somebody last touched it.
+    pub idle: Option<f64> = .None
+    pub running: Vec<Running> = []
+    /// This process's own memory, by what's counted.
+    pub own: Vec<(str, i64)> = []
+}
+
+pub fn look_at_machine(home: str, pids: Vec<i64>, own: bool) -> Looked needs { daemon.Away } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let list: str = ""
+    for p in pids { list.push("$p ") }
+    let n = daemon.Native.machine(daemon.c(home).view_of(), daemon.c(list).view_of(), mut buf.view_of_mut())
+    let out = Looked {}
+    let (tick, page) = said_by_native(mut out, if n > 0 { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) } else { "" })
+    if std.os.linux() { look_at_proc(mut out, "", pids, tick, page, own) }
+    out
+}
+
+fn float_of(text: str) -> Option<f64> { try { .Some(std.num.parse_f64(text)?) } catch { _ => .None } }
+
+/// machine.c's lines; the clock's ticks a second and a page's bytes.
+fn said_by_native(mut out: Looked, text: str) -> (f64, i64) {
+    let tick: f64 = 100.0
+    let page: i64 = 4096
+    for line in daemon.splitlines(text) {
+        let w = daemon.words_of(line)
+        if w.len() < 2 { continue }
+        let (a, b) = (daemon.parse_int(w[1]) ?? 0, if w.len() > 2 { daemon.parse_int(w[2]) ?? 0 } else { 0 })
+        if w[0] == "load" { for i in 1..w.len() { out.load.push(float_of(w[i]) ?? 0.0) } }
+        else if w[0] == "disk" { out.disk = .Some((a, b)) }
+        else if w[0] == "free" { out.free = .Some(a) }
+        else if w[0] == "memory" { out.memory = .Some((a, b)) }
+        else if w[0] == "swap" { out.swap = .Some((a, b)) }
+        else if w[0] == "pressure" { out.pressure = w[1].clone() }
+        else if w[0] == "io" { out.io = .Some((a, b)) }
+        else if w[0] == "battery" { out.battery = .Some(a); out.charging = .Some(b == 1) }
+        else if w[0] == "idle" { out.idle = float_of(w[1]) }
+        else if w[0] == "own" { out.own.push((w[1].clone(), b)) }
+        else if w[0] == "proc" && w.len() > 3 { out.running.push(Running { pid: a, cpu: float_of(w[2]) ?? 0.0, rss: daemon.parse_int(w[3]) ?? 0 }) }
+        else if w[0] == "tick" { if a > 0 { tick = a.to_f64() }; if b > 0 { page = b } }
+    }
+    (tick, page)
+}
+
+/// "VmRSS:   1234 kB" of a /proc file, in bytes.
+fn kb_of(text: str, key: str) -> Option<i64> {
+    for line in daemon.splitlines(text) {
+        if !line.starts_with(key) { continue }
+        let w = daemon.words_of(line[key.len..line.len])
+        if w.len() == 0 { return .None }
+        return .Some(daemon.parse_int(w[0])? * 1024)
+    }
+    .None
+}
+
+/// /proc and /sys, under `root` ("" for the real ones).
+fn look_at_proc(mut out: Looked, root: str, pids: Vec<i64>, tick: f64, page: i64, own: bool) needs { daemon.Away } {
+    let info = text_of("$root/proc/meminfo")
+    if kb_of(info, "MemTotal:") is .Some(total) {
+        if kb_of(info, "MemAvailable:") is .Some(free) {
+            out.memory = .Some((total, if total > free { total - free } else { 0 }))
+            if kb_of(info, "SwapTotal:") is .Some(swap) {
+                let left = kb_of(info, "SwapFree:") ?? 0
+                out.swap = .Some((swap, if swap > left { swap - left } else { 0 }))
+            }
+        }
+    }
+    let first = daemon.splitlines(text_of("$root/proc/pressure/memory"))
+    if first.len() > 0 { for kv in daemon.words_of(first[0]) { if kv.starts_with("avg10=") { out.stall = float_of(kv[6..kv.len]) } } }
+    for pid in pids {
+        let stat = text_of("$root/proc/$pid/stat")
+        let .Some(close) = daemon.last_place_of(stat, ")") else { continue }
+        let (all, held) = (daemon.words_of(stat[close + 1..stat.len]), daemon.words_of(text_of("$root/proc/$pid/statm")))
+        if all.len() < 13 || held.len() < 2 { continue }
+        let (user, system, pages) = (daemon.parse_int(all[11]) ?? 0, daemon.parse_int(all[12]) ?? 0, daemon.parse_int(held[1]) ?? 0)
+        out.running.push(Running { pid, cpu: (user + system).to_f64() / tick, rss: pages * page })
+    }
+    look_at_disks(mut out, root)
+    look_at_battery(mut out, root)
+    if !own { return }
+    let status = text_of("$root/proc/self/status")
+    if kb_of(status, "VmRSS:") is .Some(rss) { out.own.push(("rss", rss)); out.own.push(("footprint", rss + (kb_of(status, "VmSwap:") ?? 0))) }
+    let rollup = text_of("$root/proc/self/smaps_rollup")
+    if kb_of(rollup, "Private_Clean:") is .Some(clean) { if kb_of(rollup, "Private_Dirty:") is .Some(dirty) { out.own.push(("uss", clean + dirty)) } }
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = try { std.sys.Fs.list(dir)? } catch { _ => return [] }
+    let out: Vec<str> = [e.name.clone() for e in names]
+    out.sort()
+    out
+}
+
+/// The disks themselves: not what's laid over them (a mapped or joined one counts its own disks' bytes again).
+priv fn look_at_disks(mut out: Looked, root: str) needs { daemon.Away } {
+    let disks: Vec<str> = []
+    for d in names_in("$root/sys/block") {
+        let over = false
+        for p in ["loop", "ram", "zram", "dm-", "md", "nbd", "sr"] { if d.starts_with(p) { over = true } }
+        if !over && names_in("$root/sys/block/$d/slaves").len() == 0 { disks.push(d.clone()) }
+    }
+    if disks.len() == 0 && !daemon.is_dir("$root/sys/block") { return }
+    let (read, wrote): (i64, i64) = (0, 0)
+    for line in daemon.splitlines(text_of("$root/proc/diskstats")) {
+        let w = daemon.words_of(line)
+        if w.len() > 9 && disks.contains(w[2]) { read += (daemon.parse_int(w[5]) ?? 0) * 512; wrote += (daemon.parse_int(w[9]) ?? 0) * 512 }
+    }
+    out.io = .Some((read, wrote))
+}
+
+priv fn look_at_battery(mut out: Looked, root: str) needs { daemon.Away } {
+    for name in names_in("$root/sys/class/power_supply") {
+        let dir = "$root/sys/class/power_supply/$name"
+        if text_of("$dir/type").trim() != "Battery" { continue }
+        let .Some(level) = daemon.parse_int(text_of("$dir/capacity").trim()) else { continue }
+        out.battery = .Some(level)
+        let status = text_of("$dir/status").trim().clone()
+        if status == "" { continue }
+        out.charging = .Some(status == "Charging" || status == "Full")
+        return
+    }
+}

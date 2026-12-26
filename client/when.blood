@@ -1,0 +1,244 @@
+/// Times as the apps say them: how long ago, how long till, a time of day on the viewer's clock, a day's name.
+/// Nothing here knows the time or where the viewer is: `now` (seconds since 1970) and the `Zone` come from the shell.
+namespace client
+
+/// From `since` (seconds since 1970) on, the viewer's clock is `offset` seconds east of UTC.
+@derive(Copy, Eq) pub struct Shift { pub since: i64, pub offset: i64 }
+
+/// The viewer's clock. A time is said with the offset that held at that time, not today's: a message from July read in
+/// December is an hour off otherwise. So the shell gives every change of offset, oldest first, and one place looks it up.
+pub struct Zone {
+    /// Before the first, the first's offset; none at all is UTC.
+    pub shifts: Vec<Shift> = []
+    /// The time of day on a 24-hour clock.
+    pub h24: bool = false
+}
+
+/// Closer than any two changes of a clock that come and go (Ramadan's in Morocco are five weeks apart).
+priv const STRIDE: i64 = 1209600
+
+/// The zone of a shell that can say its offset at any one time: asked every two weeks from `first` to `last`, and more
+/// closely where it changed. Ten years take about 600 questions, once at the start.
+pub fn Zone.found(first: i64, last: i64, h24: bool, offset_at: |i64| -> i64 from { offset_at }) -> Zone {
+    let z = Zone { shifts: [Shift { since: first, offset: offset_at(first) }], h24 }
+    let at = first
+    let held = z.shifts[0].offset
+    while at < last {
+        let next = std.num.min<i64>(at + STRIDE, last)
+        let there = offset_at(next)
+        if there != held {
+            let before = at
+            let after = next
+            while after - before > 1 {
+                let mid = before + (after - before) / 2
+                if offset_at(mid) == held { before = mid } else { after = mid }
+            }
+            held = offset_at(after)
+            z.shifts.push(Shift { since: after, offset: held })
+            // (a second change within the stride is found from here)
+            at = after
+        } else { at = next }
+    }
+    z
+}
+
+/// The zone as a shell in another language says it: {"shifts": [[since, offset], …], "h24": true}.
+pub fn Zone.read(text: str) -> Zone {
+    let c = std.json.Cursor.new(text)
+    let z = Zone { h24: flag_at(c, "h24") }
+    let .Some(all) = node_at(c, "shifts") else { return z }
+    let rows = all
+    while next_of(mut rows) is .Some(row) {
+        let pair = row
+        let since = if next_of(mut pair) is .Some(n) { wire.int_of(n) } else { continue }
+        let offset = if next_of(mut pair) is .Some(n) { wire.int_of(n) } else { continue }
+        z.shifts.push(Shift { since, offset })
+    }
+    z
+}
+
+/// Whether people of a locale (LC_TIME's, a browser's language) read a 24-hour clock, where nothing says it outright.
+pub fn locale_h24(locale: str) -> bool {
+    !(locale == "" || locale == "C" || locale.starts_with("C.") || locale.starts_with("en_US") || locale.starts_with("en-US"))
+}
+
+fn Zone.offset(z: Zone, at: i64) -> i64 {
+    let i = z.shifts.len()
+    if i == 0 { return 0 }
+    while i > 1 {
+        i -= 1
+        if z.shifts[i].since <= at { return z.shifts[i].offset }
+    }
+    z.shifts[0].offset
+}
+
+/// A time on the viewer's clock; `day` counts days since 1970 there.
+@derive(Copy) struct Moment { day: i64, date: std.time.Date, hour: i64, minute: i64 }
+
+/// The hour of the day there, 0 to 23.
+pub fn Zone.hour(z: Zone, at: f64) -> i64 { z.moment(at).hour }
+
+fn Zone.moment(z: Zone, at: f64) -> Moment {
+    // (what isn't a time, a count of milliseconds say, is the end of the calendar and not a trap)
+    let secs = std.num.clamp<f64>(at, -60000000000.0, 60000000000.0).to_i64()
+    let here = secs + z.offset(secs)
+    let day = std.i64.div_floor(here, 86400)
+    let rest = std.i64.rem_floor(here, 86400)
+    Moment { day, date: std.time.civil_from_days(day), hour: rest / 3600, minute: rest % 3600 / 60 }
+}
+
+fn two(n: i64) -> str { if n < 10 { "0${n}" } else { "${n}" } }
+
+/// YYYY-MM-DD HH:MM on the viewer's clock.
+pub fn Zone.stamp(z: Zone, at: f64) -> str { let m = z.moment(at); "${m.date} ${two(m.hour)}:${two(m.minute)}" }
+
+/// "21 November 2026, 14:03" on the viewer's clock.
+pub fn Zone.long_stamp(z: Zone, at: f64) -> str { let m = z.moment(at); "${m.date.day.to_u64()} ${std.time.month_long(m.date.month)} ${m.date.year}, ${two(m.hour)}:${two(m.minute)}" }
+
+fn Moment.clock(m: Moment, h24: bool) -> str {
+    if h24 { return "${two(m.hour)}:${two(m.minute)}" }
+    let hour = if m.hour % 12 == 0 { 12 } else { m.hour % 12 }
+    "${hour}:${two(m.minute)} ${if m.hour < 12 { "AM" } else { "PM" }}"
+}
+
+fn Moment.weekday(m: Moment) -> str { std.time.weekday_long(std.time.weekday(m.date)) }
+
+/// How long ago: just now, 5m ago, 3h ago, 2d ago, 3w ago, 5mo ago, 2y ago.
+pub fn time_ago(at: f64, now: f64) -> str {
+    let s = std.num.max<f64>(now - at, 0.0).to_i64()
+    if s >= 31536000 { words.time.years_ago("${s / 31536000}") }
+    else if s >= 2592000 { words.time.months_ago("${s / 2592000}") }
+    else if s >= 604800 { words.time.weeks_ago("${s / 604800}") }
+    else if s >= 86400 { words.time.days_ago("${s / 86400}") }
+    else if s >= 3600 { words.time.hours_ago("${s / 3600}") }
+    else if s >= 60 { words.time.minutes_ago("${s / 60}") }
+    else { words.time.just_now() }
+}
+
+/// How long ago, shorter still, for a column of them: now, 5m, … 2y.
+pub fn time_short(at: f64, now: f64) -> str {
+    let s = std.num.max<f64>(now - at, 0.0).to_i64()
+    if s >= 31536000 { words.time.years("${s / 31536000}") }
+    else if s >= 2592000 { words.time.months("${s / 2592000}") }
+    else if s >= 604800 { words.time.weeks("${s / 604800}") }
+    else if s >= 86400 { words.time.days("${s / 86400}") }
+    else if s >= 3600 { words.time.hours("${s / 3600}") }
+    else if s >= 60 { words.time.minutes("${s / 60}") }
+    else { words.time.now() }
+}
+
+/// A length of time, to the nearest second: 45s, 2m 5s, 1h 12m.
+pub fn span(seconds: f64) -> str {
+    let s = std.num.max<f64>(seconds + 0.5, 0.0).to_i64()
+    if s >= 3600 { words.time.hours_minutes("${s / 3600}", "${s % 3600 / 60}") }
+    else if s >= 60 { words.time.minutes_seconds("${s / 60}", "${s % 60}") }
+    else { words.time.seconds("${s}") }
+}
+
+/// How long till a time ("resets in 40m", "1h 12m", "4h", "3d"); "" where it's past or not known.
+pub fn resets_in(resets: Option<f64>, now: f64) -> str {
+    let .Some(at) = resets else { return "" }
+    let s = (at - now).to_i64()
+    if s <= 0 { return "" }
+    words.subscriptions.resets_in(
+        if s >= 86400 { words.time.days("${s / 86400}") }
+        else if s >= 10800 { words.time.hours("${s / 3600}") }
+        else if s >= 3600 { span(s.to_f64()) }
+        else { words.time.minutes("${std.num.max<i64>(s / 60, 1)}") })
+}
+
+/// A time of day on the viewer's clock: "15:16" or "3:16 PM".
+pub fn clock_time(at: f64, z: Zone) -> str { z.moment(at).clock(z.h24) }
+
+/// 14:02:31, for a moment pointed at in a chart.
+pub fn clock_second(at: f64, z: Zone) -> str { let m = z.moment(at); let s = at.to_i64() % 60; "${two(m.hour)}:${two(m.minute)}:${two(s)}" }
+
+pub fn is_today(at: f64, now: f64, z: Zone) -> bool { z.moment(at).day == z.moment(now).day }
+
+/// A time's day by name ("Friday").
+pub fn day_name(at: f64, z: Zone) -> str { z.moment(at).weekday() }
+
+/// A time in full, for a tooltip: "Friday 5 December 2026, 15:16".
+pub fn in_full(at: f64, z: Zone) -> str {
+    let m = z.moment(at)
+    "${m.weekday()} ${m.date.day.to_u64()} ${std.time.month_long(m.date.month)} ${m.date.year}, ${m.clock(z.h24)}"
+}
+
+/// When something was: 09:12 (9:12 AM) today, Mon 09:12 in the week before, else 3 Nov.
+pub fn clock_when(at: f64, now: f64, z: Zone) -> str {
+    let m = z.moment(at)
+    let ago = z.moment(now).day - m.day
+    if ago <= 0 { m.clock(z.h24) }
+    else if ago <= 6 { "${std.time.weekday_short(std.time.weekday(m.date))} ${m.clock(z.h24)}" }
+    else { "${m.date.day.to_u64()} ${std.time.month_short(m.date.month)}" }
+}
+
+/// When something will be: 15:16 (3:16 PM) today, else Fri 15:16.
+pub fn clock_ahead(at: f64, now: f64, z: Zone) -> str {
+    let m = z.moment(at)
+    if m.day == z.moment(now).day { return m.clock(z.h24) }
+    "${std.time.weekday_short(std.time.weekday(m.date))} ${m.clock(z.h24)}"
+}
+
+/// The day something came, as the left bar's headings are: Today, Yesterday, each of the five days before ("Oct 20"),
+/// else Older. `key` says how many days ago, so a heading keeps its fold as its words change.
+pub struct DateGroup { pub key: str, pub title: str }
+
+/// Which of the headings by date it's under: how many days ago, 7 for all that's older than a week.
+fn days_back(at: f64, now: f64, z: Zone) -> u64 { std.num.clamp<i64>(z.moment(now).day - z.moment(at).day, 0, 7).to_u64() }
+
+pub fn date_group(at: f64, now: f64, z: Zone) -> DateGroup {
+    let m = z.moment(at)
+    let ago = days_back(at, now, z)
+    if ago > 6 { return DateGroup { key: "date:older", title: words.sidebar.older() } }
+    DateGroup {
+        key: "date:${ago}"
+        title: if ago == 0 { words.sidebar.today() } else if ago == 1 { words.sidebar.yesterday() }
+            else { "${std.time.month_short(m.date.month)} ${m.date.day.to_u64()}" }
+    }
+}
+
+/// Names in the order people read them: whatever their capitals, and a number in one by how much it is.
+pub fn by_name(move names: Vec<str>) -> Vec<str> {
+    names.sort_by_key(|n: str| -> str { read_as(n) })
+    names
+}
+
+/// Contexts as a list of them has them: by name, each with the start of its name where there are many and others share it ("" else).
+pub fn contexts_grouped(names: Vec<str>) -> Vec<(str, str)> {
+    let all = by_name(names.clone())
+    let starts: Vec<str> = [start_of(n) for n in all]
+    let few = all.len() <= SEARCHED
+    let out: Vec<(str, str)> = []
+    for i in 0..all.len() {
+        let first = i
+        let shared = false
+        if !few && starts[i] != "" { for k in 0..all.len() { if k != i && std.text.eq_ignore_ascii_case(starts[k], starts[i]) { shared = true; if k < first { first = k } } } }
+        out.push((all[i].clone(), if shared { starts[first].clone() } else { "" }))
+    }
+    out
+}
+
+/// More of them than this are searched, and grouped.
+pub const SEARCHED: u64 = 15
+
+/// "slice" of "slice-10"; "" where nothing cuts it.
+priv fn start_of(name: str) -> str {
+    for i in 0..name.len { if name.byte(i) is 45 | 95 | 46 | 58 | 47 | 64 { return name[0..i].clone() } }
+    ""
+}
+
+priv fn read_as(name: str) -> str {
+    let low = name.lower()
+    let out = ""
+    let i: u64 = 0
+    while i < low.len {
+        let from = i
+        let number = low.byte(i) >= 48 && low.byte(i) <= 57
+        while i < low.len && (low.byte(i) >= 48 && low.byte(i) <= 57) == number { i += 1 }
+        out = if number { "${out}${long(low[from..i])}" } else { "${out}${low[from..i]}" }
+    }
+    out
+}
+
+priv fn long(digits: str) -> str { "${"0".repeat(20 - std.num.min<u64>(digits.len, 20))}${digits}" }

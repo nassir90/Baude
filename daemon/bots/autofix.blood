@@ -1,0 +1,634 @@
+/// Auto-fix: a chat's host following the pull request of the chat's branch for it. Turned on, the host finds the open pull
+/// request of the branch checked out in the chat's folder and reads every five minutes where it stands. A check newly
+/// failing, a merge conflict, or a comment made since (not one this host's gh login made during a turn of the chat's) is
+/// sent the chat from Auto-fix, between its turns. It goes off by itself once the pull request is merged or closed.
+namespace daemon.bots
+
+bundle Asks = { std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs }
+
+/// How long after one that failed it's read again: twice as long each time, an hour at most.
+const FIX_AGAIN: f64 = 60.0
+const FIX_AGAIN_MOST: f64 = 3600.0
+/// gh signed out this many times in a row: it's stopped.
+const FIX_STOP_AFTER: i64 = 3
+/// Seconds either side of a turn a comment made in it may say it was made.
+const FIX_PAD: f64 = 2.0
+const FIX_TURNS: u64 = 50
+const FIX_SEEN: u64 = 500
+const FIX_BODY: u64 = 4000
+/// The most of a failed job's log the chat's sent: its last lines, so many characters at most.
+const LOG_LINES: u64 = 60
+const JOB_LOG_MOST: u64 = 4000
+/// How many failed jobs' logs are read at a time.
+const LOGS_READ: u64 = 3
+const PULL_VIEW: str = "number,title,url,state,mergeable,baseRefName,headRefOid,statusCheckRollup,comments,reviews"
+
+/// Something new on a pull request for its chat: a check, a conflict or a comment, by its `kind`.
+pub struct FixFound {
+    pub kind: str = ""
+    /// A check's name; a conflict's base; who a comment's by.
+    pub name: str = ""
+    pub url: str = ""
+    /// How its failed job's log ends, so the chat sees why at once.
+    pub log: Option<str> = .None
+    /// A comment's: which, and (by one who may write there only) what it says, on which file, a review's state.
+    pub id: str = ""
+    pub body: Option<str> = .None
+    pub path: Option<str> = .None
+    pub state: Option<str> = .None
+    /// By somebody else: said, not asked about.
+    pub outside: bool = false
+}
+
+/// What's kept in a chat's file: the pull request it follows, and what it's seen and is to send of it.
+pub struct Followed {
+    pub writer: Option<daemon.chats.Writer> = .None
+    pub repo: str = ""
+    pub number: i64 = 0
+    pub url: str = ""
+    pub title: str = ""
+    pub branch: str = ""
+    pub error: Option<str> = .None
+    /// Its checks failing now, each "name head".
+    pub failing: Vec<str> = []
+    pub conflict: bool = false
+    /// Comments told or its chat's own: "kind:id".
+    pub seen: Vec<str> = []
+    pub waiting: Vec<FixFound> = []
+    /// The chat's turns (began, ended): its own comments are those made in one.
+    pub turns: Vec<(f64, f64)> = []
+    /// When it was turned on: what's older isn't news.
+    pub since: f64 = 0.0
+    pub fails: i64 = 0
+    pub signed_out: i64 = 0
+    /// When its pull request's read next, and when what's waiting is tried again after it couldn't be sent.
+    pub next: f64 = 0.0
+    pub retry: f64 = 0.0
+}
+
+/// Why gh couldn't say. `missing`: its Dep (JSON) if it isn't here.
+pub struct GhNo { pub text: str = "", pub missing: str = "", pub signed_out: bool = false }
+
+/// A pull request as it was just read.
+pub struct PullRead { pub me: str = "", pub view: str = "{}", pub lines: str = "[]", pub logs: Vec<(str, str)> = [] }
+
+pub struct FixJob { pub chat: str, pub cwd: str, pub on: daemon.deps.Where, pub me: str, pub was: Option<Followed>, pub who: Option<daemon.Who> = .None, pub writer: daemon.chats.Writer = .Host }
+/// `pull`: the one found (it was turned on); `read`: the one followed read.
+pub struct FixGot { pub job: FixJob, pub no: Option<GhNo> = .None, pub pull: Option<Followed> = .None, pub read: Option<PullRead> = .None }
+
+pub struct Autofix {
+    /// The chats whose pull request's being read now.
+    reading: Vec<str> = []
+    /// Who gh's signed in as.
+    me: str = ""
+    /// Notes for a head that's just come to a chat: (when, connection, chat, text).
+    held: Vec<(u64, u64, str, str)> = []
+}
+
+pub fn Followed.read(raw: str) -> Followed {
+    let c = daemon.cursor(raw)
+    let f = Followed {
+        repo: daemon.text_at(c, "repo"), number: daemon.int_at(c, "number"), url: daemon.text_at(c, "url"), title: daemon.text_at(c, "title"), branch: daemon.text_at(c, "branch"),
+        error: daemon.opt_text(c, "error"), failing: daemon.texts_at(c, "failing"), conflict: daemon.flag_at(c, "conflict"), seen: daemon.texts_at(c, "seen"),
+        since: daemon.num_at(c, "since"), fails: daemon.int_at(c, "fails"), signed_out: daemon.int_at(c, "signed_out"), next: daemon.num_at(c, "next"), retry: daemon.num_at(c, "retry"),
+    }
+    if daemon.node_at(c, "writer") is .Some(w) { f.writer = .Some(daemon.chats.Writer.read(w)) }
+    let w = daemon.list_at(c, "waiting")
+    while daemon.next_of(mut w) is .Some(x) {
+        let kind = daemon.text_at(x, "kind")
+        f.waiting.push(FixFound {
+            name: daemon.text_at(x, if kind == "comment" { "who" } else if kind == "conflict" { "base" } else { "name" }), kind, url: daemon.text_at(x, "url"), log: daemon.opt_text(x, "log"), id: daemon.text_at(x, "id"),
+            body: daemon.opt_text(x, "body"), path: daemon.opt_text(x, "path"), state: daemon.opt_text(x, "state"), outside: daemon.flag_at(x, "outside"),
+        })
+    }
+    let t = daemon.list_at(c, "turns")
+    while daemon.next_of(mut t) is .Some(x) {
+        let ends: Vec<f64> = []
+        let it = x
+        while daemon.next_of(mut it) is .Some(n) { ends.push(daemon.as_num(n) ?? 0.0) }
+        if ends.len() == 2 { f.turns.push((ends[0], ends[1])) }
+    }
+    f
+}
+
+pub fn FixFound.write(x: FixFound) -> str {
+    let f = daemon.Fields.new()
+    f.text("kind", x.kind)
+    if x.kind == "conflict" { f.text("base", x.name); return f.finish() }
+    if x.kind == "comment" { f.text("id", x.id); f.text("who", x.name) } else { f.text("name", x.name) }
+    f.text("url", x.url)
+    if x.log is .Some(t) { f.text("log", t) }
+    if x.body is .Some(t) { f.text("body", t) }
+    if x.path is .Some(t) { f.text("path", t) }
+    if x.state is .Some(t) { f.text("state", t) }
+    if x.outside { f.flag("outside", true) }
+    f.finish()
+}
+
+pub fn Followed.write(a: Followed) -> str {
+    let f = daemon.Fields.new()
+    if a.writer is .Some(w) { f.raw("writer", w.write()) }
+    f.text("repo", a.repo)
+    f.int("number", a.number)
+    f.text("url", a.url)
+    f.text("title", a.title)
+    f.text("branch", a.branch)
+    f.opt_text("error", a.error)
+    f.raw("failing", daemon.quoted_all(a.failing))
+    f.flag("conflict", a.conflict)
+    f.raw("seen", daemon.quoted_all(a.seen))
+    f.raw("waiting", "[${std.text.join([x.write() for x in a.waiting], ",")}]")
+    f.raw("turns", "[${std.text.join(["[${daemon.num(t.0)},${daemon.num(t.1)}]" for t in a.turns], ",")}]")
+    f.num("since", a.since)
+    f.int("fails", a.fails)
+    f.int("signed_out", a.signed_out)
+    f.num("next", a.next)
+    f.num("retry", a.retry)
+    f.finish()
+}
+
+/// What heads are told of a chat's Auto-fix as it's kept (the wire's AutofixPull), "null" for none.
+pub fn autofix_said(kept: str) -> str {
+    if kept == "" || kept == "null" { return "null" }
+    let c = daemon.cursor(kept)
+    let f = daemon.Fields.new()
+    f.text("repo", daemon.text_at(c, "repo"))
+    f.int("number", daemon.int_at(c, "number"))
+    f.text("url", daemon.text_at(c, "url"))
+    f.text("title", daemon.text_at(c, "title"))
+    f.opt_text("error", daemon.opt_text(c, "error"))
+    f.finish()
+}
+
+/// Why a chat's Auto-fix can't be sent it now: the level its writer lacks, `.None` when they may.
+pub fn autofix_lacks(h: daemon.Host, chat: str) -> daemon.core.Level {
+    let .Some(i) = h.chats.at(chat) else { return .None }
+    let kept = h.chats.all[i].meta.autofix.clone()
+    if kept == "" { return .None }
+    (Followed.read(kept).writer ?? daemon.chats.Writer.Nobody).lacks(h, chat, true)
+}
+
+// ---- gh and git (jobs)
+
+/// gh's JSON answer.
+fn gh_says(on: daemon.deps.Where, args: Vec<str>, seconds: u64) -> str needs { daemon.Away } fails { GhNo } {
+    let .Some(gh) = daemon.machine.gh_path() else { fail no_gh(on, words.autofix.title()) }
+    let argv: Vec<str> = [gh]
+    for a in args { argv.push(a.clone()) }
+    let ran = try { daemon.run(daemon.Run { argv, seconds, env: ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"] })? } catch { e => fail GhNo { text: daemon.os_text(e, "") } }
+    if ran.late { fail GhNo { text: "gh ${args[0]} ${if args.len() > 1 { args[1].clone() } else { "" }} took over ${seconds} s" } }
+    if ran.code != 0 {
+        let lines: Vec<str> = []
+        for l in daemon.splitlines(if ran.err.len() == 0 { ran.text() } else { ran.said() }) { let t = daemon.trimmed(l).to_owned(); if t != "" { lines.push(t) } }
+        if ran.code == 4 || lines.any(|l| l.contains("gh auth login")) { fail GhNo { text: words.autofix.signed_out(), signed_out: true } }
+        fail GhNo { text: if lines.len() > 0 { lines[lines.len() - 1].clone() } else if ran.code < 0 { "gh exited with None" } else { "gh exited with ${ran.code}" } }
+    }
+    let out = ran.text()
+    if !daemon.is_json(out) { fail GhNo { text: "gh's answer isn't JSON" } }
+    out
+}
+
+/// What's said with no gh for a feature, and its Dep.
+fn no_gh(on: daemon.deps.Where, feature: str) -> GhNo needs { daemon.Away } {
+    let d = daemon.deps.program_info(on, "gh")
+    d.present = false
+    d.path = ""
+    let name = "GitHub CLI"
+    let what = if feature.ends_with("…") { feature[0..feature.len - 3].clone() } else { feature.clone() }
+    GhNo { text: if d.fix == "" { words.deps.needs_link(what, name, "https://cli.github.com") } else { words.deps.needs_fix(what, name, d.fix) }, missing: d.write() }
+}
+
+fn git_word(cwd: str, args: Vec<str>) -> str needs { Asks } {
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: cwd.clone(), args: args.clone() })? } catch { _ => return "" }
+    if ran.code == 0 { daemon.trimmed(ran.text()).to_owned() } else { "" }
+}
+
+/// The open pull request of the branch checked out in a folder.
+fn find_pull(on: daemon.deps.Where, cwd: str) -> Followed needs { daemon.Away } fails { GhNo } {
+    let top = git_word(cwd, ["rev-parse", "--show-toplevel"])
+    if top == "" { fail GhNo { text: words.host_errors.not_a_repo() } }
+    let .Some(repo) = daemon.machine.github_of(git_word(top, ["remote", "get-url", "origin"])) else { fail GhNo { text: words.autofix.not_github() } }
+    let branch = git_word(top, ["symbolic-ref", "--short", "-q", "HEAD"])
+    if branch == "" { fail GhNo { text: words.autofix.no_branch() } }
+    let all = gh_says(on, ["pr", "list", "--repo", repo.clone(), "--head", branch.clone(), "--state", "open", "--limit", "30", "--json", "number,title,url,headRepositoryOwner"], 30)?
+    let owner = std.text.lower(repo[0..daemon.place_of(repo, "/") ?? 0])
+    let it = daemon.cursor(all)
+    while daemon.next_of(mut it) is .Some(p) {
+        let .Some(o) = daemon.node_at(p, "headRepositoryOwner") else { continue }
+        if std.text.lower(daemon.text_at(o, "login")) != owner { continue }
+        return Followed { repo, number: daemon.int_at(p, "number"), url: daemon.text_at(p, "url"), title: first_chars(daemon.text_at(p, "title"), 300), branch }
+    }
+    fail GhNo { text: words.autofix.no_pr(branch) }
+}
+
+/// A pull request read: how it stands, its lines' comments, how its newly failed jobs' logs end.
+fn read_pull(on: daemon.deps.Where, af: Followed, me: str) -> PullRead needs { daemon.Away } fails { GhNo } {
+    let r = PullRead { me: me.clone() }
+    if me == "" {
+        let user = gh_says(on, ["api", "user"], 30)?
+        r.me = daemon.text_at(daemon.cursor(user), "login")
+        if r.me == "" { fail GhNo { text: "gh didn't say who it's signed in as" } }
+    }
+    r.view = gh_says(on, ["pr", "view", "${af.number}", "--repo", af.repo.clone(), "--json", PULL_VIEW.clone()], 30)?
+    r.lines = gh_says(on, ["api", "repos/${af.repo}/pulls/${af.number}/comments?per_page=100&sort=created&direction=desc"], 30)?
+    let read: u64 = 0
+    for f in failing_now(r.view) {
+        if f.url == "" || af.failing.contains(f.id) { continue }
+        read += 1
+        if read > LOGS_READ { break }
+        if failed_log(af.repo, f.url) is .Some(log) { r.logs.push((f.name.clone(), log)) }
+    }
+    r
+}
+
+/// A view's checks that failed, each once: `id` its name and the commit it's of.
+fn failing_now(view: str) -> Vec<FixFound> {
+    let c = daemon.cursor(view)
+    let head = daemon.text_at(c, "headRefOid")
+    let out: Vec<FixFound> = []
+    let it = daemon.list_at(c, "statusCheckRollup")
+    while daemon.next_of(mut it) is .Some(x) {
+        let how = std.text.upper(first_of(x, "conclusion", "state"))
+        if !["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"].any(|s| s == how) { continue }
+        let name = first_of(x, "name", "context")
+        if name == "" { name = "?" }
+        let url = first_of(x, "detailsUrl", "targetUrl")
+        let id = "$name ${if head == "" { url.clone() } else { head.clone() }}"
+        if !out.any(|f| f.id == id) { out.push(FixFound { kind: "check", name, url, id }) }
+    }
+    out
+}
+
+fn first_of(c: std.json.Cursor, a: str, b: str) -> str { let x = daemon.text_at(c, a); if x != "" { x } else { daemon.text_at(c, b) } }
+
+/// (run, job) of a GitHub Actions job's page (…/actions/runs/RUN/job/JOB), as a check's address gives it.
+pub fn actions_job(url: str) -> Option<(str, str)> {
+    let mark = "/actions/runs/"
+    let at = daemon.place_of(url, mark)?
+    let rest = std.text.replace(std.text.replace(url[at + mark.len..url.len].clone(), "?", "/"), "#", "/")
+    let parts = std.text.split(rest, "/")
+    if parts.len() < 3 || parts[1] != "job" || !all_digits(parts[0]) || !all_digits(parts[2]) { return .None }
+    .Some((parts[0].clone(), parts[2].clone()))
+}
+
+fn all_digits(t: str) -> bool { for i in 0..t.len { if t.byte(i) < '0' || t.byte(i) > '9' { return false } }; t != "" }
+
+/// How a failed GitHub Actions job's log ends; none if it isn't one, or gh couldn't.
+fn failed_log(repo: str, url: str) -> Option<str> needs { daemon.Away } {
+    let (run, job) = actions_job(url)?
+    let gh = daemon.machine.gh_path()?
+    let ran = try { daemon.run(daemon.Run { argv: [gh.clone(), "run", "view", run.clone(), "--repo", repo.clone(), "--job", job.clone(), "--log-failed"], seconds: 60 })? } catch { _ => return .None }
+    if ran.code == 0 && !ran.late { job_log_end(ran.text()) } else { .None }
+}
+
+/// gh's lines of a failed job's log (job, step, time and text) as the text they say: the last of them.
+pub fn job_log_end(raw: str) -> Option<str> {
+    let lines = daemon.splitlines(raw)
+    // (what comes after the job's last error is the runner tidying up)
+    let end = lines.len()
+    for i in 0..lines.len() { if lines[i].contains("##[error]") { end = i + 1 } }
+    let said: Vec<str> = []
+    for i in 0..end {
+        let line = lines[i].clone()
+        let parts = std.text.split(line, "\t")
+        let text = if parts.len() > 2 { line[parts[0].len + parts[1].len + 2..line.len].clone() } else { line.clone() }
+        if daemon.place_of(text, " ") is .Some(at) { if at >= 20 && text.byte(at - 1) == 'Z' && text.byte(4) == '-' { text = text[at + 1..text.len].clone() } }
+        text = uncoloured(text)
+        while text.starts_with("##[group]") { text = text[9..text.len].clone() }
+        while text.starts_with("##[error]") { text = text[9..text.len].clone() }
+        let t = daemon.trimmed(text).to_owned()
+        if t != "" && t != "##[endgroup]" { said.push(std.text.trim_end(text)) }
+    }
+    let from = if said.len() > LOG_LINES { said.len() - LOG_LINES } else { 0 }
+    let tail = std.text.join([said[i].clone() for i in from..said.len()], "\n")
+    let n = std.text.char_count(tail)
+    if n > JOB_LOG_MOST { tail = "…${cut(tail, offset_of(tail, (n - JOB_LOG_MOST).to_i64()), tail.len)}" }
+    if daemon.trimmed(tail).len == 0 { .None } else { .Some(tail) }
+}
+
+/// Without a terminal's colour and cursor codes: their escape itself, or written out as ^[, as GitHub's logs give them.
+fn uncoloured(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < text.len {
+        let mark: u64 = if text.byte(i) == 27 { 1 } else if at_place(text, i, "^[") { 2 } else { 0 }
+        if mark == 0 || i + mark >= text.len || text.byte(i + mark) != '[' { i += 1; continue }
+        let end = i + mark + 1
+        while end < text.len && ((text.byte(end) >= '0' && text.byte(end) <= '9') || text.byte(end) == ';' || text.byte(end) == '?') { end += 1 }
+        if end >= text.len || !std.text.is_ascii_alpha(text.byte(end)) { i += 1; continue }
+        out.push(text[from..i])
+        i = end + 1
+        from = i
+    }
+    out.push(text[from..text.len])
+    out
+}
+
+pub fn fix_work(move job: FixJob) -> FixGot needs { daemon.Away } {
+    let got = FixGot { job: job.clone() }
+    try {
+        if job.was is .Some(af) { got.read = .Some(read_pull(job.on, af, job.me)?) } else { got.pull = .Some(find_pull(job.on, job.cwd)?) }
+    } catch { e => got.no = .Some(e) }
+    got
+}
+
+// ---- what's new on it
+
+/// When GitHub says something was, as seconds since the epoch.
+fn github_time(at: str) -> Option<f64> {
+    if at.len != 20 || !at.ends_with("Z") { return .None }
+    try { .Some(std.time.parse_rfc3339(at)?.ns.to_f64() / 1000000000.0) } catch { _ => .None }
+}
+
+/// What a read found that's new, and what's kept after it; none once it's merged or closed. `began`: when the turn the
+/// chat's at did.
+pub fn Followed.looked(af: Followed, r: PullRead, now: f64, every: f64, began: Option<f64>) -> Option<(Followed, Vec<FixFound>)> {
+    let view = daemon.cursor(r.view)
+    let state = std.text.upper(daemon.text_at(view, "state"))
+    if state == "MERGED" || state == "CLOSED" { return .None }
+    let kept = af.clone()
+    let found: Vec<FixFound> = []
+    kept.failing = []
+    for f in failing_now(r.view) {
+        kept.failing.push(f.id.clone())
+        if af.failing.contains(f.id) { continue }
+        let log: Option<str> = .None
+        for l in r.logs { if l.0 == f.name { log = .Some(l.1.clone()) } }
+        found.push(FixFound { kind: "check", name: f.name.clone(), url: f.url.clone(), log })
+    }
+    kept.conflict = std.text.upper(daemon.text_at(view, "mergeable")) == "CONFLICTING"
+    if kept.conflict && !af.conflict { found.push(FixFound { kind: "conflict", name: daemon.text_at(view, "baseRefName") }) }
+    let turns = af.turns.clone()
+    if began is .Some(b) { turns.push((b, now + 60.0)) }
+    news_of("comment", daemon.list_at(view, "comments"), r.me, turns, mut kept, mut found)
+    news_of("review", daemon.list_at(view, "reviews"), r.me, turns, mut kept, mut found)
+    news_of("line", daemon.cursor(r.lines), r.me, turns, mut kept, mut found)
+    if kept.seen.len() > FIX_SEEN { kept.seen.drop_front(kept.seen.len() - FIX_SEEN) }
+    if daemon.text_at(view, "title") != "" { kept.title = first_chars(daemon.text_at(view, "title"), 300) }
+    if daemon.text_at(view, "url") != "" { kept.url = daemon.text_at(view, "url") }
+    kept.error = .None
+    kept.fails = 0
+    kept.signed_out = 0
+    kept.next = now + every
+    for w in 0..kept.waiting.len() { if kept.waiting[w].kind == "check" && kept.waiting[w].log is .None { for l in r.logs { if l.0 == kept.waiting[w].name { kept.waiting[w].log = .Some(l.1.clone()) } } } }
+    for f in found { kept.waiting.push(f.clone()) }
+    .Some((kept, found))
+}
+
+/// Whether GitHub says one who wrote may write in the repository too.
+fn may_write_there(as_what: str) -> bool { ["OWNER", "MEMBER", "COLLABORATOR"].any(|a| a == as_what) }
+
+fn news_of(kind: str, all: std.json.Cursor, me: str, turns: Vec<(f64, f64)>, mut kept: Followed, mut found: Vec<FixFound>) {
+    let it = all
+    while daemon.next_of(mut it) is .Some(c) {
+        let .Some(raw) = daemon.node_at(c, "id") else { continue }
+        let id = "$kind:${daemon.as_text(raw) ?? daemon.raw_of(raw)}"
+        let when = first_of(c, "createdAt", "submittedAt")
+        let .Some(at) = github_time(if when == "" { daemon.text_at(c, "created_at") } else { when }) else { continue }
+        if at < kept.since - FIX_PAD || kept.seen.contains(id) || kept.waiting.any(|w| w.kind == "comment" && w.id == id) { continue }
+        let body = daemon.trimmed(daemon.text_at(c, "body")).to_owned()
+        let state = std.text.upper(daemon.text_at(c, "state"))
+        if kind == "review" && body == "" && state != "CHANGES_REQUESTED" { continue }
+        let who = ""
+        for k in ["author", "user"] { if who == "" { if daemon.node_at(c, k) is .Some(a) { who = daemon.text_at(a, "login") } } }
+        if who == "" { who = "?" }
+        if me != "" && who == me && turns.any(|t| t.0 - FIX_PAD <= at && at <= t.1 + FIX_PAD) { kept.seen.push(id); continue }
+        let trusted = may_write_there(std.text.upper(first_of(c, "authorAssociation", "author_association")))
+        let path = daemon.text_at(c, "path")
+        found.push(FixFound {
+            kind: "comment", id, name: who, url: first_of(c, "url", "html_url"), body: if trusted { .Some(first_chars(body, FIX_BODY)) } else { .None },
+            path: if trusted && kind == "line" && path != "" { .Some(path) } else { .None },
+            state: if trusted && kind == "review" { .Some(std.text.replace(std.text.lower(state), "_", " ")) } else { .None }, outside: !trusted,
+        })
+    }
+}
+
+/// The message the chat's sent: what needs fixing on its pull request.
+pub fn Followed.told(af: Followed) -> str {
+    let asks = af.waiting.any(|f| !f.outside)
+    let lines: Vec<str> = [if asks { words.autofix.intro("${af.number}", af.repo) } else { words.autofix.about("${af.number}", af.repo) }, ""]
+    for f in af.waiting {
+        if f.kind == "check" {
+            lines.push("- ${if f.url == "" { words.autofix.failing(f.name) } else { words.autofix.failing_at(f.name, f.url) }}")
+            let log = (f.log ?? "").clone()
+            if daemon.trimmed(log).len == 0 { continue }
+            lines.push("  ${words.autofix.failing_log()}")
+            lines.push("  ```")
+            for l in daemon.splitlines(log) { lines.push("  $l") }
+            lines.push("  ```")
+        } else if f.kind == "conflict" { lines.push("- ${words.autofix.conflict(if f.name == "" { "main" } else { f.name })}") }
+    }
+    for f in af.waiting {
+        if f.kind != "comment" || f.outside { continue }
+        let head = if (f.state ?? "") != "" { words.autofix.review(f.name, f.state ?? "") } else if (f.path ?? "") != "" { words.autofix.comment_on(f.name, f.path ?? "") } else { words.autofix.comment(f.name) }
+        lines.push("")
+        lines.push(if f.url == "" { head } else { "$head ${f.url}" })
+        for l in daemon.splitlines(f.body ?? "") { lines.push("> $l") }
+    }
+    if af.waiting.any(|f| f.outside) {
+        if lines[lines.len() - 1] != "" { lines.push("") }
+        for f in af.waiting { if f.outside { lines.push("- ${words.autofix.outside(f.name)}") } }
+    }
+    if asks { lines.push(""); lines.push(words.autofix.ask()) }
+    std.text.join(lines, "\n")
+}
+
+// ---- on the loop
+
+fn followed(h: daemon.Host, chat: str) -> Option<Followed> {
+    let .Some(i) = h.chats.at(chat) else { return .None }
+    if h.chats.all[i].meta.autofix == "" { .None } else { .Some(Followed.read(h.chats.all[i].meta.autofix)) }
+}
+
+fn follow(mut h: daemon.Host, chat: str, af: Option<Followed>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { return }
+    h.chats.all[i].meta.autofix = if af is .Some(f) { f.write() } else { "" }
+    daemon.chats.save(mut h, chat)
+}
+
+fn fix_job(h: daemon.Host, chat: str, was: Option<Followed>) -> FixJob {
+    let cwd = if h.chats.at(chat) is .Some(i) { h.chats.all[i].meta.cwd.clone() } else { "" }
+    FixJob { chat: chat.clone(), cwd, on: daemon.deps.Where { vars: h.vars.clone(), home: h.env("HOME") }, me: h.bots.autofix.me.clone(), was: was.clone() }
+}
+
+/// One kept from before its writer was is this host's own user's, stamped once.
+fn start_fixes(mut h: daemon.Host) needs { daemon.Here } {
+    for chat in h.chats.ids() {
+        let .Some(af) = followed(h, chat) else { continue }
+        if af.writer is .None { af.writer = .Some(.Host); follow(mut h, chat, .Some(af)) }
+    }
+}
+
+/// autofix: a chat's turned on or off, or as it is.
+fn autofix_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let chat = daemon.text_at(c, "session")
+    let .Some(i) = h.chats.at(chat) else { return no_fix(mut h, who, "no session $chat", "") }
+    let on = daemon.opt_flag(c, "on")
+    if on != .Some(false) && h.chats.all[i].meta.desktop { return no_fix(mut h, who, words.autofix.not_desktop(), "") }
+    if on == .Some(true) {
+        let writer = daemon.chats.writer_of(h, who.conn)
+        let lacks = writer.lacks(h, chat, true)
+        if lacks != .None { return lacking(mut h, who, lacks) }
+        let job = fix_job(h, chat, .None)
+        job.who = .Some(who.clone())
+        job.writer = writer
+        let _ = h.job("autofix", .Bots { work: .Fix { job } })
+        return
+    }
+    if on == .Some(false) { follow(mut h, chat, .None); h.changed() }
+    fix_said(mut h, who, chat)
+}
+
+fn no_fix(mut h: daemon.Host, who: daemon.Who, text: str, missing: str) {
+    let f = daemon.Fields.op("error")
+    f.text("error", text)
+    f.flag("plain", true)
+    if missing != "" { f.raw("missing", missing) }
+    h.reply_line(who, f.finish())
+}
+
+fn fix_said(mut h: daemon.Host, who: daemon.Who, chat: str) {
+    let f = daemon.Fields.op("autofix")
+    f.text("session", chat)
+    f.raw("autofix", if h.chats.at(chat) is .Some(i) { autofix_said(h.chats.all[i].meta.autofix) } else { "null" })
+    h.reply_line(who, f.finish())
+}
+
+fn fix_done(mut h: daemon.Host, move got: FixGot) needs { daemon.Here } {
+    let chat = got.job.chat.clone()
+    let there = if h.chats.at(chat) is .Some(i) { h.chats.all[i].deleting is .None } else { false }
+    if got.job.who is .Some(who) {
+        if got.no is .Some(no) { return no_fix(mut h, who, no.text, no.missing) }
+        if !there { return no_fix(mut h, who, "no session $chat", "") }
+        let .Some(pull) = got.pull else { return }
+        let af = pull.clone()
+        af.since = h.now
+        af.next = h.now
+        if followed(h, chat) is .Some(have) { if have.repo == pull.repo && have.number == pull.number { af = have } }
+        af.writer = .Some(got.job.writer.clone())
+        follow(mut h, chat, .Some(af))
+        h.changed()
+        return fix_said(mut h, who, chat)
+    }
+    h.bots.autofix.reading.retain(|c| c != chat)
+    let .Some(was) = got.job.was else { return }
+    let .Some(have) = followed(h, chat) else { return }
+    if !there || have.repo != was.repo || have.number != was.number { return }
+    let sends = false
+    let after: Option<Followed> = .None
+    if got.no is .Some(no) {
+        std.sys.Stdio.eprintln("baude-server: auto-fix of $chat: ${no.text}")
+        let out = if no.signed_out { have.signed_out + 1 } else { 0 }
+        if out >= FIX_STOP_AFTER { fix_note(mut h, chat, words.autofix.stopped(no.text)) }
+        else {
+            let wait = FIX_AGAIN
+            for _ in 0..std.num.min(have.fails, 6) { wait = wait * 2.0 }
+            let next = h.now + if wait > FIX_AGAIN_MOST { FIX_AGAIN_MOST } else { wait }
+            let af = have.clone()
+            af.error = .Some(no.text.clone())
+            af.fails = have.fails + 1
+            af.signed_out = out
+            af.next = next
+            after = .Some(af)
+        }
+    } else if got.read is .Some(r) {
+        h.bots.autofix.me = r.me.clone()
+        let i = h.chats.at(chat) ?? 0
+        let busy = h.chats.all[i].busy
+        if have.looked(r, h.now, fix_every(h), if busy { h.chats.all[i].turn_began } else { .None }) is .Some(l) {
+            after = .Some(l.0.clone())
+            if l.1.len() > 0 {
+                std.sys.Stdio.eprintln("baude-server: auto-fix of $chat: new on #${have.number}: ${std.text.join([f.kind.clone() for f in l.1], ", ")}")
+                sends = !busy
+            }
+        } else { std.sys.Stdio.eprintln("baude-server: auto-fix of $chat: #${have.number} is ${std.text.lower(daemon.text_at(daemon.cursor(r.view), "state"))}, off") }
+    }
+    let said = if after is .Some(a) { autofix_said(a.write()) } else { "null" }
+    follow(mut h, chat, after)
+    if said != autofix_said(have.write()) { h.changed() }
+    if sends { send_fix(mut h, chat) }
+}
+
+fn fix_every(h: daemon.Host) -> f64 {
+    let n = daemon.parse_int(h.env("BAUDE_AUTOFIX_EVERY")) ?? 0
+    if n == 0 { 300.0 } else { n.to_f64() }
+}
+
+/// What's waiting for a chat sent it, as a message from Auto-fix: while whoever turned it on still may.
+fn send_fix(mut h: daemon.Host, chat: str) needs { daemon.Here } {
+    let .Some(af) = followed(h, chat) else { return }
+    if af.waiting.len() == 0 { return }
+    if daemon.chats.look_first(mut h, chat, .Tick { part: .Bots, tag: "looked fix $chat" }) { return }
+    let lacks = autofix_lacks(h, chat)
+    let why = if lacks != .None { words.agent_access.required(lacks.title()) }
+        else { daemon.chats.take(mut h, chat, daemon.new_id(), daemon.quoted(af.told()), own_sender(h, "host", words.autofix.title(), [])) }
+    // (kept again as it is now: taking it may have begun its turn)
+    let .Some(now) = followed(h, chat) else { return }
+    if why != "" {
+        if now.error != .Some(why.clone()) { std.sys.Stdio.eprintln("baude-server: auto-fix of $chat couldn't be sent: $why") }
+        now.error = .Some(why)
+        now.retry = h.now + FIX_AGAIN
+        let .Some(i) = h.chats.at(chat) else { return }
+        h.chats.all[i].meta.autofix = now.write()
+        return
+    }
+    for f in now.waiting { if f.kind == "comment" { now.seen.push(f.id.clone()) } }
+    now.waiting = []
+    if now.seen.len() > FIX_SEEN { now.seen.drop_front(now.seen.len() - FIX_SEEN) }
+    now.retry = 0.0
+    follow(mut h, chat, .Some(now))
+}
+
+/// Twice a second: each chat's pull request that's due read, what's waiting sent to each that's between turns.
+fn look_at_fixes(mut h: daemon.Host) needs { daemon.Here } {
+    let ready: Vec<(u64, u64, str, str)> = []
+    for x in h.bots.autofix.held { if x.0 <= h.mono { ready.push(x.clone()) } }
+    if ready.len() > 0 {
+        let now = h.mono
+        h.bots.autofix.held.retain(|x| x.0 > now)
+        for x in ready { h.send_line(x.1, daemon.chats.claude_line(x.2, fix_words(x.3))) }
+    }
+    for chat in h.chats.ids() {
+        let .Some(i) = h.chats.at(chat) else { continue }
+        let c = h.chats.all[i]
+        if c.meta.autofix == "" || c.deleting is .Some(_) || c.meta.archived || c.meta.desktop { continue }
+        let busy = c.busy
+        let .Some(af) = followed(h, chat) else { continue }
+        if af.waiting.len() > 0 && !busy && !daemon.still_ahead(af.retry, h.now, FIX_AGAIN) { send_fix(mut h, chat) }
+        if h.bots.autofix.reading.contains(chat) || daemon.still_ahead(af.next, h.now, std.num.max<f64>(FIX_AGAIN_MOST, fix_every(h))) { continue }
+        h.bots.autofix.reading.push(chat.clone())
+        let job = fix_job(h, chat, .Some(af))
+        let _ = h.job("autofix", .Bots { work: .Fix { job } })
+    }
+}
+
+/// A turn of a chat's is over: kept, to tell its own comments by.
+fn fix_turn(mut h: daemon.Host, chat: str) {
+    let .Some(i) = h.chats.at(chat) else { return }
+    let .Some(began) = h.chats.all[i].turn_began else { return }
+    let .Some(af) = followed(h, chat) else { return }
+    if af.turns.len() >= FIX_TURNS { af.turns.drop_front(af.turns.len() + 1 - FIX_TURNS) }
+    af.turns.push((began, h.now))
+    h.chats.all[i].meta.autofix = af.write()
+}
+
+fn fix_words(said: str) -> str { "{\"type\":\"system\",\"subtype\":\"informational\",\"content\":${daemon.quoted(said)}}" }
+
+/// A note in the chat: to those viewing it now, else held for the next.
+fn fix_note(mut h: daemon.Host, chat: str, said: str) {
+    let .Some(i) = h.chats.at(chat) else { return }
+    if h.watching(chat).len() == 0 { h.chats.all[i].meta.autofix_note = .Some(said.clone()); return }
+    h.event_line(chat, daemon.chats.claude_line(chat, fix_words(said)), false, 0)
+}
+
+/// Somebody's come to a chat: a note held for it is theirs, once they've been told of the chat.
+pub fn attached(mut h: daemon.Host, conn: u64, chat: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { return }
+    let said = (h.chats.all[i].meta.autofix_note ?? "").clone()
+    if said == "" { return }
+    h.chats.all[i].meta.autofix_note = .None
+    daemon.chats.save(mut h, chat)
+    h.bots.autofix.held.push((h.mono + 500, conn, chat.clone(), said))
+}

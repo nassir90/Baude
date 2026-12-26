@@ -1,0 +1,892 @@
+/// The sidebar: which chats it lists, under which headings, nested under whom, and what each row says.
+/// `list_rows` makes the whole list, flat and in order, and a shell draws the part that's in sight.
+namespace client
+
+/// A chat's dot. Pulsing grey at work, amber waiting on the person, blue for an end nobody has seen.
+@derive(Copy, Eq)
+pub enum Dot { None, Working, Waiting, Done }
+
+/// What a row's nesting line does at one level, left to right: nothing, straight down past it, or down to its
+/// middle and across to it (the last one under its parent).
+@derive(Copy, Eq)
+pub enum Line { Gap, Through, Corner }
+
+/// The open chat's row is lit; one open in another pane has a fainter shade.
+@derive(Copy, Eq)
+pub enum Lit { No, Faint, Full }
+
+@derive(Copy, Eq)
+pub enum RowKind { Group, Chat, Bot, More }
+
+/// Bytes of a title that the search found.
+@derive(Copy, Eq)
+pub struct Found { pub from: u64, pub to: u64 }
+
+pub struct Row {
+    pub kind: RowKind = .Chat
+    /// Its own in the whole list, and the same from one list to the next.
+    pub key: str = ""
+    /// The heading it's under: "bots", "desktop", "archived", "date:N", a folder.
+    pub group: str = ""
+    pub title: str = ""
+    /// A heading's or "Show more"'s: how many chats are under it, or left out.
+    pub count: u64 = 0
+
+    // ---- a heading's
+    pub folded: bool = false
+    /// The window's own folder: in the accent.
+    pub current: bool = false
+    pub tip: str = ""
+    /// Where its + starts a chat, and what the + says; no + while `start_tip` is empty.
+    pub start_host: str = ""
+    pub start_in: str = ""
+    pub start_tip: str = ""
+
+    // ---- a chat's
+    pub host: str = ""
+    pub chat: str = ""
+    pub depth: u64 = 0
+    /// One for each level it's nested, the outermost first.
+    pub lines: Vec<Line> = []
+    /// Chats follow under it: its line starts below its text (a Bot's: below its picture).
+    pub stem: bool = false
+    pub dot: Dot = .None
+    pub lit: Lit = .No
+    /// A Bot's, at any depth: whose picture to show (`title` is its name, for the initials), and when it was made
+    /// (`.None`: it has none).
+    pub bot: bool = false
+    pub picture: Option<f64> = .None
+    /// Greyed as a whole: out of reach, on its archive clock, asleep, or archived and open.
+    pub dim: bool = false
+    /// The crossed-out cloud: its host can't be reached.
+    pub cloud: bool = false
+    /// The zzz: its subscription is disabled.
+    pub asleep: bool = false
+    pub held: bool = false
+    /// Not begun yet: no menu. With no `chat` it's one still being written, half as strong, that doesn't open.
+    pub unsaved: bool = false
+    /// Named "<its parent> (…)": only the … is in `title`.
+    pub fork: bool = false
+    pub archived: bool = false
+    pub picked: bool = false
+    pub cut: bool = false
+    pub found: Vec<Found> = []
+    pub at: f64 = 0.0
+}
+
+/// What the shell knows of a host that the host doesn't say itself.
+pub struct HostNote {
+    /// Turned off here (Deactivate).
+    pub off: bool = false
+    /// It has no host process: its app is its host.
+    pub phone: bool = false
+    /// When it was last heard, 0 for never.
+    pub seen: f64 = 0.0
+    pub address: str = ""
+    /// What it said as it went down ("desk restarting…"), for as long as it may come back.
+    pub stopping: str = ""
+}
+
+/// A chat begun from another's right-click → New session and not sent yet.
+pub struct Writing { pub host: str, pub parent: str, pub chat: str = "", pub typed: str = "" }
+
+pub struct ListState {
+    pub search: str = ""
+    /// The open chat and what's typed in its box.
+    pub host: str = ""
+    pub chat: str = ""
+    pub typed: str = ""
+    /// The Inbox, Meta or another page is shown over it: no row is lit.
+    pub aside: bool = false
+    /// The chats open in the other panes, by `chat_key`.
+    pub panes: Set<str> = Set.new<str>()
+    /// The folder the window is in, used while no chat's open.
+    pub cwd: str = ""
+    /// Headings whose "Show more" was clicked. Drop the "date:" ones as the day changes.
+    pub spread: Set<str> = Set.new<str>()
+    pub picks: Picks = Picks {}
+    pub pending: Option<Writing> = .None
+    /// The conversation Meta's page is on: it's that page's.
+    pub meta: str = ""
+    pub notes: Map<str, HostNote> = Map.new<str, HostNote>()
+    /// Long groups are cut short under a "Show more" (never on a phone).
+    pub limits: bool = true
+}
+
+pub fn chat_key(host: str, chat: str) -> str { "${host}/${chat}" }
+
+// ------------------------------------------------------------------------------- one chat --
+
+pub fn Dot.of(c: wire.Session, away: bool) -> Dot {
+    // (at work only while a turn's going: a command left running in the background doesn't count)
+    if away { .None }
+    else if c.state is .Working { .Working }
+    else if c.state is .Waiting || c.cut is .Some(_) { .Waiting }
+    else if unseen(c) { .Done }
+    else { .None }
+}
+
+/// Its last turn ended and no app anywhere has shown it.
+pub fn unseen(c: wire.Session) -> bool {
+    let .Some(end) = c.ended else { return false }
+    let .Some(seen) = c.seen else { return true }
+    end.uuid != seen.uuid || end.size != seen.size
+}
+
+pub fn Dot.tip(d: Dot) -> str {
+    match d {
+        .None => ""
+        .Working => words.common.working()
+        .Waiting => words.asks.waiting()
+        .Done => words.sidebar.finished()
+    }
+}
+
+/// How strong a working dot is `secs` into its pulse; still while its window isn't looked at. An opacity looks
+/// smooth at ten frames a second.
+pub fn pulse(secs: f64, looked_at: bool) -> f64 {
+    if !looked_at { return 0.6 }
+    let turns = secs / 0.9
+    let phase = turns - 2.0 * std.f64.floor(turns / 2.0)
+    let way = if phase < 1.0 { phase } else { 2.0 - phase }
+    1.0 - 0.75 * (1.0 - std.f64.cos(3.141592653589793 * way)) / 2.0
+}
+
+/// When something was last said in it, or the nearest that's known.
+pub fn last_used(c: wire.Session) -> f64 { c.said ?? c.updated ?? c.created ?? 0.0 }
+pub fn made_at(c: wire.Session) -> f64 { c.created ?? last_used(c) }
+
+/// A Bot is known by its name alone, never by its chat's title.
+pub fn chat_title(c: wire.Session) -> str {
+    let name = if c.bot is .Some(b) { b.name } else { c.title }
+    if name.trim().is_empty() { words.sidebar.new_session() } else { name.clone() }
+}
+
+// -------------------------------------------------------------------- pictures' colours --
+
+/// Which of the 14 avatar colours (1 to 14) a name has: GLib's string hash, as every Baude has picked it.
+@overflow(wrap)
+pub fn avatar_colour(name: str) -> u64 {
+    let h: u32 = 5381
+    for i in 0..name.len {
+        let b = name.byte(i).to_u32()
+        // (each byte a signed char)
+        h = h * 33 + if b < 128 { b } else { b + 4294967040 }
+    }
+    (h % 14).to_u64() + 1
+}
+
+/// The first letters of a name's first and last words.
+pub fn initials(name: str) -> str {
+    let all = name.split_whitespace()
+    let out = ""
+    for i in 0..all.len() {
+        if i != 0 && i + 1 != all.len() { continue }
+        for c in all[i].chars() { out.push_char(std.text.upper_char(c)); break }
+    }
+    out
+}
+
+// --------------------------------------------------------------------------------- folders --
+
+const WORKTREES: str = "/.claude/worktrees/"
+
+/// The folder's path with home as ~.
+pub fn pretty_path(path: str, home: str) -> str {
+    if home.is_empty() || !path.starts_with(home) { return path.clone() }
+    let rest = path[home.len..path.len]
+    if rest.is_empty() || rest.starts_with("/") { "~${rest}" } else { path.clone() }
+}
+
+/// A chat's worktree and the repository it's of.
+fn worktree(cwd: str) -> Option<(str, str)> {
+    let at = try { cwd.find(WORKTREES)? } catch { _ => return .None }
+    let rest = cwd[at + WORKTREES.len..cwd.len]
+    let end = try { rest.find("/")? } catch { _ => rest.len }
+    .Some((rest[0..end].clone(), cwd[0..at].clone()))
+}
+
+/// The key, name and whole path of the folder heading a chat goes under. Claude Desktop's folders made for one chat
+/// each are together, and a worktree's chats are with its repository's.
+pub fn folder_group(cwd: str, home: str) -> (str, str, str) {
+    if cwd.is_empty() {
+        let name = words.sidebar.unknown_folder()
+        return ("?", name.clone(), name)
+    }
+    if cwd.contains("/.config/Claude/scratch-workspaces/") || cwd.contains("/Library/Application Support/Claude/scratch-workspaces/") {
+        let name = words.chats.no_folder_desktop()
+        return ("scratch", name.clone(), name)
+    }
+    let at = if worktree(cwd) is .Some(w) { w.1 } else { cwd.clone() }
+    let pretty = pretty_path(at, home)
+    let name = pretty.clone()
+    while name.len > 1 && name.ends_with("/") { name = name[0..name.len - 1].clone() }
+    let at_slash = try { name.rfind("/")? + 1 } catch { _ => 0 }
+    if at_slash < name.len { name = name[at_slash..name.len].clone() }
+    (at, name, pretty)
+}
+
+// ----------------------------------------------------------------------------------- hosts --
+
+/// What a host is called wherever it's named: this machine is "local".
+pub fn host_label(h: Host) -> str {
+    if h.key == HERE { words.senders.local() } else if h.name != "" { h.name.clone() } else { h.key.clone() }
+}
+
+/// A machine in a list of machines: this one by its own name too.
+pub fn machine(h: Host) -> str { if h.key == HERE && h.name != "" { h.name.clone() } else { host_label(h) } }
+
+/// The host answers: its chats can be opened, and started on.
+pub fn Host.there(h: Host) -> bool { h.link is .Joined }
+
+fn ListState.off(s: ListState, host: str) -> bool { if s.notes.get_view_str(host) is .Some(n) { n.off } else { false } }
+
+/// What the island over the list and a New session say while the host picked isn't there; "" while it is.
+/// `name` is what it was picked as, for one that isn't known now.
+pub fn host_in_the_way(hosts: Vec<Host>, s: ListState, key: str, name: str) -> str {
+    for h in hosts {
+        if h.key != key { continue }
+        let called = host_label(h)
+        if s.off(key) { return words.hosts.deactivated(called) }
+        if s.notes.get_view_str(key) is .Some(n) { if n.stopping != "" { return n.stopping.clone() } }
+        return match h.link {
+            .Joined => ""
+            .Joining => words.hosts.looking(called)
+            .Away => if h.why.trim().is_empty() { words.hosts.down(called) } else { words.hosts.down_because(called, h.why.trim()) }
+        }
+    }
+    words.hosts.looking(name)
+}
+
+/// What becomes of a New session that's open when another host is picked beside it.
+@derive(Copy, Eq)
+pub enum DraftMove { Stay, Wait, Move }
+
+pub fn draft_move(hosts: Vec<Host>, s: ListState, to: str) -> DraftMove {
+    if s.host == to { return .Stay }
+    let listed = false
+    let there = false
+    for h in hosts {
+        if h.key == to { there = h.there() }
+        if h.key != s.host { continue }
+        for c in h.sessions { if c.id == s.chat { if !c.draft { return .Stay }; listed = true } }
+    }
+    if listed && there { .Move } else { .Wait }
+}
+
+/// A host to pick, as every list of them shows it. `key` is what settings.json keeps ("local" for this machine),
+/// `host` the connection's.
+pub struct HostChoice { pub key: str, pub host: str, pub name: str, pub there: bool }
+
+/// This machine first, then the others by name; no phones. `with_chats` lists one out of reach too while it has chats
+/// in the list (the sidebar's filter), else only those to do something on.
+pub fn host_list(hosts: Vec<Host>, s: ListState, with_chats: bool) -> Vec<HostChoice> {
+    let out: Vec<HostChoice> = []
+    let rest: Vec<HostChoice> = []
+    for h in hosts {
+        let one = HostChoice { key: if h.key == HERE { "local" } else { h.key.clone() }, host: h.key.clone(), name: host_label(h), there: h.there() }
+        if h.key == HERE { out.push(one); continue }
+        let phone = if s.notes.get_view_str(h.key) is .Some(n) { n.phone } else { false }
+        if !phone && (h.there() || with_chats && !h.sessions.is_empty()) { rest.push(one) }
+    }
+    rest.sort_by { a, b => a.name.lower().cmp(b.name.lower()).then(a.key.cmp(b.key)) }
+    out.append_move(move rest)
+    out
+}
+
+/// A chat may be started there: you have Baude Write or more on it.
+fn may_start(hosts: Vec<Host>, host: str) -> bool { if hosts.find_index(|h| h.key == host) is .Some(k) { (hosts[k].level ?? .HostWrite).has(.BaudeWrite) } else { true } }
+
+/// Those New session may start on: where you have Baude Write or more.
+pub fn hosts_to_start(hosts: Vec<Host>, s: ListState) -> Vec<HostChoice> {
+    let out = host_list(hosts, s, false)
+    out.retain(|c| may_start(hosts, c.host))
+    out
+}
+
+/// The host New session starts on: the one picked, else this machine, else the first there is.
+pub fn chosen_host(choices: Vec<HostChoice>, p: Prefs) -> Option<HostChoice> {
+    let key = if p.new_host() is .Some(k) { k.0 } else { "local" }
+    for c in choices { if c.key == key { return .Some(c.clone()) } }
+    if choices.is_empty() { .None } else { .Some(choices[0].clone()) }
+}
+
+/// A page's hosts filter. Never picked, it's the host picked beside New session, or every one with `every`.
+pub fn Prefs.picked(p: Prefs, page: HostsPage, every: bool) -> Picked {
+    match p.hosts_for(page) {
+        .Some(.Keys(keys)) => if keys.is_empty() { .All } else { .Keys(keys.clone()) }
+        .Some(.All) => .All
+        .None => if every { .All } else { .Keys([if p.new_host() is .Some(k) { k.0 } else { "local" }]) }
+    }
+}
+
+pub fn Picked.has(p: Picked, key: str) -> bool { match p { .All => true, .Keys(keys) => keys.contains(key) } }
+
+/// A click picks one host alone; with Shift or ⌘ it adds or takes out. Every one, or none, is all.
+pub fn Picked.click(p: Picked, choices: Vec<HostChoice>, key: str, add: bool) -> Picked {
+    if !add { return .Keys([key.clone()]) }
+    let now: Vec<str> = match p { .All => [], .Keys(keys) => keys.clone() }
+    if now.contains(key) { now.retain { k => k != key } } else { now.push(key.clone()) }
+    let kept = [c.key.clone() for c in choices if now.contains(c.key)]
+    if kept.is_empty() || kept.len() == choices.len() { .All } else { .Keys(kept) }
+}
+
+/// The filter's button: "All hosts", or the names picked.
+pub fn Picked.label(p: Picked, choices: Vec<HostChoice>) -> str {
+    let .Keys(keys) = p else { return words.subscriptions.all_hosts() }
+    if keys.is_empty() { return words.subscriptions.all_hosts() }
+    let names: Vec<str> = []
+    for k in keys {
+        let name = k.clone()
+        for c in choices { if c.key == k { name = c.name.clone() } }
+        names.push(name)
+    }
+    std.text.join(names, ", ")
+}
+
+// --------------------------------------------------------------- the filters under the search --
+
+/// A click on a filter's row: it alone, or none when it was alone already; with Shift or ⌘ it's put in or taken out.
+/// None picked is all.
+pub fn pick_filter(picks: Vec<str>, key: str, add: bool) -> Vec<str> {
+    if !add { return if picks.len() == 1 && picks[0] == key { [] } else { [key.clone()] } }
+    let out = [k.clone() for k in picks if k != key]
+    if out.len() == picks.len() { out.push(key.clone()) }
+    out
+}
+
+/// The groups filter's rows: Desktop while there are chats for it, the others by name, and "" (No group) last.
+pub fn filter_groups(hosts: Vec<Host>, p: Prefs) -> Vec<str> {
+    let all = Set.new<str>()
+    let desktop = false
+    for h in hosts {
+        if h.there() { all.insert(h.info.group.clone()); for g in h.info.groups { all.insert(g.clone()) } }
+        for c in h.sessions {
+            if c.group is .Some(g) { all.insert_str_view(g) }
+            if c.desktop || c.taken_up == .Some(false) { desktop = true }
+        }
+    }
+    for g in p.names(.GroupsMade) { all.insert(g.clone()) }
+    for g in p.chat_groups().values_view() { all.insert(g.clone()) }
+    let first = words.sidebar.desktop_group()
+    if all.remove(first) { desktop = true }
+    all.remove("")
+    let rest = all.items()
+    rest.sort_by { a, b => a.lower().cmp(b.lower()).then(a.cmp(b)) }
+    let out: Vec<str> = if desktop { [first] } else { [] }
+    out.append_move(move rest)
+    out.push("")
+    out
+}
+
+pub fn group_label(group: str) -> str { if group.is_empty() { words.sidebar.no_group() } else { group.clone() } }
+
+/// The group a chat's in: the one it was put in here, else the one it was started in, else its host's own.
+fn group_of(groups: Map<str, str>, h: Host, c: wire.Session) -> str {
+    if groups.get_view_str(c.id) is .Some(g) { return g.to_owned() }
+    if c.group is .Some(g) { g.clone() } else { h.info.group.clone() }
+}
+
+/// The group a new chat goes in, so that it's listed: the one picked in the filter, else the one every chat listed is
+/// in, else the open chat's if it's among several picked, else none.
+pub fn new_chat_group(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> str {
+    let picked = p.names(.GroupsShown)
+    if picked.len() == 1 { return picked[0].clone() }
+    let groups = p.chat_groups()
+    let all = Set.new<str>()
+    let open = ""
+    for g in sections(hosts, p, s, now, z) {
+        if g.key == "archived" { continue }
+        for t in g.trees {
+            for n in t.nodes {
+                let .Some(e) = n.entry else { continue }
+                let c = hosts[e.host].sessions[e.at]
+                if c.draft { continue }
+                if c.spawned_by is .Some(id) { if id != "" { continue } }
+                all.insert(group_of(groups, hosts[e.host], c))
+            }
+        }
+    }
+    if all.len() == 1 { return all.items()[0].clone() }
+    if picked.is_empty() { return "" }
+    for h in hosts { if h.key == s.host { for c in h.sessions { if c.id == s.chat { open = group_of(groups, h, c) } } } }
+    if picked.contains(open) { open } else { "" }
+}
+
+/// The new chat's group picked in the filter too, so the chat's listed.
+pub fn Prefs.list_group(mut p: Prefs, group: str) {
+    if !p.names(.GroupsShown).is_empty() && !p.has_name(.GroupsShown, group) { p.set_name(.GroupsShown, group, true) }
+}
+
+/// Folds a heading or opens it, kept through restarts. Only Archived starts folded.
+pub fn Prefs.fold(mut p: Prefs, group: str) { p.set_name(.Folded, group, !p.has_name(.Folded, group)) }
+
+/// The chats deleted while their host was away that are back in the list, as it's there again: to `unhide`.
+pub fn found_again(hosts: Vec<Host>, p: Prefs) -> Vec<str> {
+    let hidden = p.hidden()
+    let out: Vec<str> = []
+    if hidden.is_empty() { return out }
+    for h in hosts { if h.there() { for c in h.sessions { if hidden.contains_str(c.id) { out.push(c.id.clone()) } } } }
+    out
+}
+
+// -------------------------------------------------------------------------------- the list --
+
+/// A chat that may be listed: `hosts[host].sessions[at]`.
+@derive(Copy)
+struct Entry {
+    host: u64
+    at: u64
+    away: bool
+    /// Its host isn't among those picked: it's listed only under an agent that is.
+    out: bool
+    archived: bool
+    time: f64
+}
+
+/// A row to be, in its tree; no `entry` for the chat still being written.
+@derive(Copy)
+struct Node { entry: Option<Entry>, depth: u64 }
+struct Tree { nodes: Vec<Node>, rank: f64 }
+
+struct Section {
+    key: str
+    title: str
+    tip: str = ""
+    current: bool = false
+    start: Option<(str, str)> = .None
+    trees: Vec<Tree> = []
+    latest: f64 = 0.0
+    /// How many trees are shown before "Show more", 0 for all.
+    most: u64 = 0
+}
+
+const FAR: f64 = 100000000000000.0
+
+fn first_if(a: bool, b: bool) -> std.Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
+fn newest(a: f64, b: f64) -> std.Ordering { if a > b { .Less } else if a < b { .Greater } else { .Equal } }
+
+/// Every heading's chats, in the list's order, whether or not it's folded.
+fn sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<Section> {
+    let by = p.grouping()
+    let shown = p.names(.HostsShown)
+    let picked = p.names(.GroupsShown)
+    let groups = p.chat_groups()
+    let hidden = p.hidden()
+    let metas = p.names(.MetaChats)
+    if s.meta != "" { metas.push(s.meta.clone()) }
+    let find = s.search.lower().split_whitespace()
+
+    // the chats there are, newest first
+    let all: Vec<Entry> = []
+    for n in 0..hosts.len() {
+        let h = hosts[n]
+        let away = !h.there()
+        let out = !shown.is_empty() && !shown.contains(if h.key == HERE { "local" } else { h.key })
+        for k in 0..h.sessions.len() {
+            let c = h.sessions[k]
+            // (Meta's conversations are its page's)
+            if !metas.is_empty() && metas.contains(c.id) { continue }
+            // (deleted while its host was away: gone from the list, wherever it was in it, till the host's back or it's been
+            // used since; those under it stay)
+            if away { if hidden.get_view_str(c.id) is .Some(was) { if (c.updated ?? 0.0) <= (was.updated ?? 0.0) { continue } } }
+            // (a new chat is listed once something's typed in it, and only while it's open)
+            if c.draft {
+                let begun = !s.typed.trim().is_empty() || !c.title.trim().is_empty() || c.state is .Working || c.state is .Waiting
+                if !(s.host == h.key && s.chat == c.id && begun) { continue }
+            }
+            all.push(Entry { host: n, at: k, away, out, archived: c.archived, time: if by is .Created { made_at(c) } else { last_used(c) } })
+        }
+    }
+    all.sort_by { a, b => newest(a.time, b.time) }
+
+    let places = Places.of(hosts, all, s)
+    let open = places.on(hosts, all, s.host, s.chat)
+    // (the chat being written under another shows once, as that row and not as its own)
+    let writing: Option<(u64, str)> = .None
+    let own_draft: Option<u64> = .None
+    if s.pending is .Some(w) {
+        let mine = places.on(hosts, all, w.host, w.chat)
+        let begun = if mine is .Some(i) { !hosts[all[i].host].sessions[all[i].at].draft } else { false }
+        if places.on(hosts, all, w.host, w.parent) is .Some(i) {
+            if !begun { writing = .Some((i, w.typed.clone())); own_draft = mine }
+        }
+    }
+
+    // who each is under
+    let parent: Vec<Option<u64>> = []
+    for i in 0..all.len() {
+        let e = all[i]
+        let c = hosts[e.host].sessions[e.at]
+        let up = if c.spawned_by is .Some(id) { places.where_is(hosts, all, e.host, c.id, id) } else { Option.None<u64> }
+        // ("" as its agent is a chat put at the top by hand: not even the one it was forked from has it. A fork
+        // whose original isn't listed stands on its own; an agent's chat is with its agent or nowhere)
+        if up is .None && c.spawned_by != .Some("") {
+            up = places.where_is(hosts, all, e.host, c.id, c.fork_from)
+            if up is .Some(u) { if all[u].out && !e.out { up = .None } }
+        }
+        parent.push(up)
+    }
+    unloop(mut parent)
+
+    // the open chat, archived, stays where it was with the archived ones over it
+    let at = open
+    while at is .Some(i) {
+        if !hosts[all[open ?? i].host].sessions[all[open ?? i].at].archived { break }
+        all[i].archived = false
+        at = parent[i]
+    }
+    let under: Vec<Vec<u64>> = std.Vec.from_fn<Vec<u64>>(all.len(), { _i => [] })
+    let tops: Vec<u64> = []
+    for i in 0..all.len() {
+        // (an archived chat of a live one's is under Archived, by itself)
+        let u = parent[i]
+        if u is .Some(j) { if all[i].archived && !all[j].archived { u = .None } }
+        if u is .Some(j) { under[j].push(i) } else { tops.push(i) }
+    }
+
+    let out: Vec<Section> = []
+    let index = Map.new<str, u64>()
+    let headings: Vec<Heading> = []
+    let days: Vec<Option<u64>> = std.Vec.filled<Option<u64>>(8, Option.None<u64>)
+    let heading_at: Vec<Map<str, u64>> = std.Vec.from_fn<Map<str, u64>>(hosts.len(), { _i => Map.new<str, u64>() })
+    let bots = Section { key: "bots", title: words.common.bots() }
+    let archive = Section { key: "archived", title: words.sidebar.archived() }
+    let home_folder = ""
+    let home_host = s.host.clone()
+    // (a new one's too while nothing's written in it yet: the first letter moves nothing)
+    let opened: Option<str> = .None
+    if s.chat != "" { for h in hosts { if h.key == s.host { for c in h.sessions { if c.id == s.chat { opened = .Some(c.cwd.clone()); break } }; break } } }
+    if opened is .Some(cwd) { home_folder = folder_group(cwd, "").0 }
+    else { home_folder = folder_group(s.cwd, "").0; if home_host == "" { home_host = HERE.clone() } }
+    for i in tops {
+        let e = all[i]
+        let h = hosts[e.host]
+        let c = h.sessions[e.at]
+        if e.out || own_draft == .Some(i) { continue }
+        let is_open = open == .Some(i)
+        // (made in a terminal or Claude Desktop, and only listed: hidden till their group's picked)
+        let foreign = c.taken_up == .Some(false)
+        if picked.is_empty() { if foreign && !is_open && find.is_empty() { continue } }
+        else if !picked.contains(group_of(groups, h, c)) { continue }
+
+        let nodes: Vec<Node> = []
+        let time = if c.draft { 0.0 } else { e.time }
+        let stack: Vec<(Option<u64>, u64)> = []
+        // (most have nothing under them)
+        if under[i].is_empty() && writing is .None { nodes.push(Node { entry: .Some(e), depth: 0 }) } else { stack.push((.Some(i), 0)) }
+        while stack.try_pop() is .Some(next) {
+            let depth = next.1
+            let .Some(j) = next.0 else { nodes.push(Node { entry: .None, depth }); continue }
+            if own_draft == .Some(j) { continue }
+            nodes.push(Node { entry: .Some(all[j]), depth })
+            // (typing in one not sent moves nothing)
+            if !hosts[all[j].host].sessions[all[j].at].draft && !(by is .Created) { time = std.f64.max(time, all[j].time) }
+            // (what's pushed last is next: the newest first, the one being written after them all)
+            if writing is .Some(w) { if w.0 == j { stack.push((.None, depth + 1)) } }
+            for k in 0..under[j].len() { stack.push((.Some(under[j][under[j].len() - 1 - k]), depth + 1)) }
+        }
+
+        let is_bot = c.bot is .Some(_)
+        let at = heading_at[e.host].get_cloned_str(c.cwd) ?? headings.len()
+        if at == headings.len() { headings.push(Heading.of(h, c.cwd)); heading_at[e.host].insert(c.cwd.clone(), at) }
+        if !find.is_empty() && !nodes.any({ n => found_in(hosts, n, find, if is_bot { headings[at].name } else { headings[at].there }, host_label(h)) }) { continue }
+        let tree = Tree { nodes, rank: if c.draft { FAR } else { time } }
+        if e.archived { archive.trees.push(tree); continue }
+        if is_bot && by is .Folder { bots.trees.push(tree); continue }
+
+        // (a heading's made for its first chat and found again for the others)
+        let back: u64 = if by is .Folder || c.desktop || foreign { 0 } else { days_back(if c.draft { now } else { time }, now, z) }
+        let known: Option<u64> = if c.desktop || foreign { index.get_cloned_str("desktop") } else if by is .Folder { index.get_cloned_str(headings[at].key) } else { days[back] }
+        let n = known ?? out.len()
+        if known is .None {
+            let g = if c.desktop || foreign {
+                Section { key: "desktop", title: words.sidebar.desktop_group(), most: 8 }
+            } else if by is .Folder {
+                let f = headings[at]
+                let current = f.folder == home_folder && h.key == home_host
+                let start: Option<(str, str)> = if f.folder != "?" && f.folder != "scratch" && !e.away { .Some((h.key.clone(), f.folder.clone())) } else { .None }
+                Section { key: f.key.clone(), title: f.there.clone(), tip: f.path.clone(), current, start, most: if current { 0 } else { 8 } }
+            } else {
+                let d = date_group(if c.draft { now } else { time }, now, z)
+                let most: u64 = if d.key == "date:0" { 0 } else if d.key == "date:1" { 10 } else { 5 }
+                Section { key: d.key, title: d.title, most }
+            }
+            n = index.get_cloned_str(g.key) ?? out.len()
+            if n == out.len() { index.insert(g.key.clone(), n); out.push(g) }
+            if !(by is .Folder) && !c.desktop && !foreign { days[back] = .Some(n) }
+        }
+        out[n].latest = std.f64.max(out[n].latest, if c.draft { made_at(c) } else { time })
+        out[n].trees.push(tree)
+    }
+    out.sort_by { a, b =>
+        first_if(a.key == "desktop", b.key == "desktop")
+            .then(first_if(a.current, b.current))
+            .then(if by is .Folder { newest(a.latest, b.latest) } else { a.key.cmp(b.key) })
+    }
+    if !bots.trees.is_empty() { try { out.insert(0, bots)? } catch { _ => () } }
+    if !archive.trees.is_empty() { out.push(archive) }
+    for i in 0..out.len() { out[i].trees.sort_by { a, b => newest(a.rank, b.rank) } }
+    out
+}
+
+/// Where the chats that others came from are among those listed, and the ones the list is told of: the newest by each id, and the others
+/// where more than one host lists it. Nothing's kept of the rest, which are most.
+struct Places { first: Map<str, u64>, more: Vec<u64> }
+
+fn Places.of(hosts: Vec<Host>, all: Vec<Entry>, s: ListState) -> Places {
+    let asked = Set.new<str>()
+    if s.chat != "" { let _ = asked.insert(s.chat.clone()) }
+    if s.pending is .Some(w) { let _ = asked.insert(w.chat.clone()); let _ = asked.insert(w.parent.clone()) }
+    for e in all {
+        let c = hosts[e.host].sessions[e.at]
+        if c.spawned_by is .Some(id) { if id != "" && !asked.contains(id) { let _ = asked.insert(id.clone()) } }
+        if c.fork_from != "" && !asked.contains(c.fork_from) { let _ = asked.insert(c.fork_from.clone()) }
+    }
+    let p = Places { first: Map.with_capacity<str, u64>(asked.len()), more: [] }
+    for i in 0..all.len() {
+        let id = hosts[all[i].host].sessions[all[i].at].id
+        if !asked.contains(id) { continue }
+        if p.first.contains_str(id) { p.more.push(i) } else { p.first.insert(id.clone(), i) }
+    }
+    p
+}
+
+fn Places.on(p: Places, hosts: Vec<Host>, all: Vec<Entry>, host: str, id: str) -> Option<u64> {
+    let i = p.first.get_cloned_str(id)?
+    if hosts[all[i].host].key == host { return .Some(i) }
+    for j in p.more { if hosts[all[j].host].key == host && hosts[all[j].host].sessions[all[j].at].id == id { return .Some(j) } }
+    .None
+}
+
+/// Where the chat that `chat` came from is, on its own host before another's.
+fn Places.where_is(p: Places, hosts: Vec<Host>, all: Vec<Entry>, host: u64, chat: str, id: str) -> Option<u64> {
+    if id == "" || id == chat { return .None }
+    let own = p.on(hosts, all, hosts[host].key, id)
+    if own is .Some(_) { own } else { p.first.get_cloned_str(id) }
+}
+
+/// A folder's heading, worked out once for all the chats in it: `folder_group`'s three, its name for a chat of another host, and its key.
+struct Heading { folder: str, name: str, path: str, there: str, key: str }
+
+fn Heading.of(h: Host, cwd: str) -> Heading {
+    let (folder, name, path) = folder_group(cwd, h.info.home)
+    let mine = h.key == HERE
+    let there = if !mine && folder != "scratch" { words.sidebar.folder_on_host(name, host_label(h)) } else { name.clone() }
+    let key = if mine { folder.clone() } else { "remote:${h.key}:${folder}" }
+    Heading { folder, name, path, there, key }
+}
+
+/// A chat said to be under itself, however many others between, would be under nothing and never listed.
+fn unloop(mut parent: Vec<Option<u64>>) {
+    // (which walk saw it first: seen again in the same walk, it's a loop)
+    let seen: Vec<u64> = std.Vec.filled<u64>(parent.len(), 0)
+    for i in 0..parent.len() {
+        let at = i
+        while seen[at] == 0 {
+            seen[at] = i + 1
+            let .Some(up) = parent[at] else { break }
+            if seen[up] == i + 1 { parent[at] = .None; break }
+            at = up
+        }
+    }
+}
+
+fn found_in(hosts: Vec<Host>, n: Node, find: Vec<str>, folder: str, host: str) -> bool {
+    let .Some(e) = n.entry else { return false }
+    let c = hosts[e.host].sessions[e.at]
+    let hay = "${chat_title(c)} ${c.cwd} ${folder} ${host}".lower()
+    find.all { w => hay.contains(w) }
+}
+
+/// Where each word searched for is in a title, to shade it.
+fn found_at(title: str, find: Vec<str>) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for w in find {
+        let from: u64 = 0
+        loop {
+            let at = try { title.find_fold_from(w, from)? } catch { _ => break }
+            let to = std.num.min<u64>(at + w.len, title.len)
+            if to == at || !title.is_char_boundary(to) { break }
+            out.push(Found { from: at, to })
+            from = to
+        }
+    }
+    out.sort_by { a, b => a.from.cmp(b.from) }
+    out
+}
+
+/// The whole list. Make it again when a host lists its chats, a setting or `s` changes, and at midnight; what it
+/// says only changes with those. `now` in seconds.
+pub fn list_rows(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<Row> {
+    let find = s.search.lower().split_whitespace()
+    let flipped = p.names(.Folded)
+    let open = chat_key(s.host, s.chat)
+    let out: Vec<Row> = []
+    for g in sections(hosts, p, s, now, z) {
+        // (searching opens every group and lists all that's found)
+        let folded = find.is_empty() && g.key != "bots" && flipped.contains(g.key) != (g.key == "archived")
+        if g.key != "bots" {
+            let head = Row { kind: .Group, key: "group:${g.key}", group: g.key.clone(), title: g.title.clone(), tip: g.tip.clone(), count: g.trees.len(), folded, current: g.current }
+            if g.start is .Some(at) && may_start(hosts, at.0) {
+                head.start_host = at.0.clone()
+                head.start_in = at.1.clone()
+                let name = folder_group(at.1, "").1
+                head.start_tip = if at.0 == HERE { words.sidebar.new_session_in(name) } else { words.sidebar.new_session_in_on(name, host_name(hosts, at.0)) }
+            }
+            out.push(head)
+        }
+        if folded { continue }
+        let most = if g.most == 0 || !s.limits || !find.is_empty() || s.spread.contains(g.key) { g.trees.len() } else { std.num.min<u64>(g.most, g.trees.len()) }
+        // (the open chat is always in sight)
+        if most < g.trees.len() && s.chat != "" {
+            for t in most..g.trees.len() { if g.trees[t].nodes.any({ n => is_at(hosts, n, s) }) { most = t + 1 } }
+        }
+        for t in 0..most { tree_rows(mut out, hosts, g.trees[t], g.key, s, open, find) }
+        if most < g.trees.len() {
+            let left = g.trees.len() - most
+            out.push(Row { kind: .More, key: "more:${g.key}", group: g.key.clone(), title: words.meta.show_more("${left}"), count: left })
+        }
+    }
+    out
+}
+
+fn is_at(hosts: Vec<Host>, n: Node, s: ListState) -> bool {
+    let .Some(e) = n.entry else { return false }
+    hosts[e.host].key == s.host && hosts[e.host].sessions[e.at].id == s.chat
+}
+
+fn host_name(hosts: Vec<Host>, key: str) -> str {
+    for h in hosts { if h.key == key { return host_label(h) } }
+    key.clone()
+}
+
+fn tree_rows(mut out: Vec<Row>, hosts: Vec<Host>, t: Tree, group: str, s: ListState, open: str, find: Vec<str>) {
+    let from = out.len()
+    // (each level's nearest title: a fork says only what's its own)
+    let above: Vec<str> = []
+    for n in t.nodes {
+        above.truncate(n.depth)
+        let r = Row { depth: n.depth, group: group.clone() }
+        if n.entry is .Some(e) {
+            let c = hosts[e.host].sessions[e.at]
+            r.host = hosts[e.host].key.clone()
+            r.chat = c.id.clone()
+            r.key = chat_key(r.host, r.chat)
+            let title = chat_title(c)
+            r.title = title.clone()
+            if n.depth > 0 {
+                let over = "${above[n.depth - 1]} ("
+                if c.bot is .None && title.len > over.len + 1 && title.starts_with(over) && title.ends_with(")") {
+                    r.title = title[over.len..title.len - 1].clone()
+                    r.fork = true
+                }
+            }
+            above.push(title)
+            r.dot = Dot.of(c, e.away)
+            if r.key == open { r.lit = if s.aside { .No } else { .Full } } else if s.panes.contains(r.key) { r.lit = .Faint }
+            if c.bot is .Some(b) {
+                r.bot = true
+                r.picture = b.picture
+                if n.depth == 0 { r.kind = .Bot }
+            }
+            r.archived = c.archived
+            r.unsaved = c.draft
+            r.asleep = c.account_disabled && !e.away
+            r.cloud = e.away && !s.off(r.host)
+            r.dim = e.away || r.asleep || c.bot_child_archive_at is .Some(_) || c.archived && group != "archived"
+            r.held = !c.held.is_empty()
+            r.picked = s.picks.picked.contains(r.key)
+            r.cut = s.picks.cut.contains(r.key)
+            r.at = last_used(c)
+            if !find.is_empty() { r.found = found_at(r.title, find) }
+        } else {
+            let typed = if s.pending is .Some(w) { pending_title(w.typed) } else { "" }
+            r.key = "writing"
+            r.title = if typed.is_empty() { words.sidebar.new_session() } else { typed }
+            r.unsaved = true
+            above.push(r.title.clone())
+        }
+        out.push(r)
+    }
+    // the lines, from the last row up: a level goes on past a row while another at that level is still to come
+    let more: Vec<bool> = []
+    let below: u64 = 0
+    for k in 0..out.len() - from {
+        let i = out.len() - 1 - k
+        let depth = out[i].depth
+        out[i].stem = below > depth
+        below = depth
+        while more.len() < depth { more.push(false) }
+        more.truncate(depth)
+        if depth == 0 { continue }
+        let lines: Vec<Line> = []
+        for l in 0..depth { lines.push(if more[l] { .Through } else if l + 1 == depth { .Corner } else { .Gap }) }
+        out[i].lines = lines
+        more[depth - 1] = true
+    }
+}
+
+/// The tooltip of a chat's row, asked for as it's shown: its name, folder, host, what's held for it, group, worktree.
+pub fn row_tip(hosts: Vec<Host>, p: Prefs, s: ListState, host: str, chat: str, now: f64) -> str {
+    let out: Vec<str> = []
+    for h in hosts {
+        if h.key != host { continue }
+        for c in h.sessions {
+            if c.id != chat { continue }
+            out.push(chat_title(c))
+            if c.cwd != "" { out.push(c.cwd.clone()) }
+            if host != HERE {
+                let name = host_label(h)
+                let seen = 0.0
+                if s.notes.get_view_str(host) is .Some(n) {
+                    if n.address != "" && n.address != name { name = "${name} (${n.address})" }
+                    seen = n.seen
+                }
+                out.push(if s.off(host) { words.sidebar.tip_on_deactivated(name) }
+                    else if !h.there() && seen > 0.0 { words.sidebar.tip_on_unreachable(name, time_ago(seen, now)) }
+                    else { words.sidebar.tip_on(name) })
+            }
+            if !c.held.is_empty() { out.push(words.sidebar.tip_held(c.held.len())) }
+            let group = group_of(p.chat_groups(), h, c)
+            if group != "" { out.push(words.sidebar.tip_group(group)) }
+            if worktree(c.cwd) is .Some(w) { out.push(words.sidebar.tip_worktree(w.0, pretty_path(w.1, h.info.home))) }
+            return std.text.join(out, "\n")
+        }
+    }
+    ""
+}
+
+// ---------------------------------------------------------------------------- a host's health --
+
+/// `disk`: the disk's icon, else a warning's.
+pub struct HealthRow { pub disk: bool, pub title: str, pub about: str }
+
+pub fn health_rows(h: wire.Health, now: f64, z: Zone) -> Vec<HealthRow> {
+    let out: Vec<HealthRow> = []
+    for x in h.items {
+        match x.kind {
+            .Disk => out.push(HealthRow { disk: true, title: words.health.disk_pressure(), about: words.health.disk_free(memory_said(x.free)) })
+            .Oom => out.push(HealthRow { disk: false, title: words.health.oom(if x.at is .Some(at) { clock_when(at, now, z) } else { "" }), about: "" })
+            .Memory => out.push(HealthRow { disk: false, title: words.health.memory_pressure(), about: "" })
+            _ => {}
+        }
+    }
+    out
+}
+
+/// What the host and its agents take of the machine's memory; "" till it's told.
+pub fn health_memory(h: wire.Health) -> str {
+    if h.memory.total is .None { return "" }
+    words.health.memory_line(memory_said(h.memory.host), memory_said(h.memory.agents), memory_said(h.memory.total))
+}
+
+/// Memory or disk, by 1024: 340 MB, 1.2 GB; – where it isn't known.
+pub fn memory_said(bytes: Option<i64>) -> str {
+    let .Some(n) = bytes else { return "–" }
+    let mb = std.num.max<i64>(n, 0).to_f64() / 1048576.0
+    let out = ""
+    if mb < 1023.5 { out.push_f64(mb, 0); return words.images.size_mb(out) }
+    out.push_f64(mb / 1024.0, 1)
+    words.telemetry.size_gb(out)
+}

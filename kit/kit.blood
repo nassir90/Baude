@@ -1,0 +1,337 @@
+/// Widgets that know nothing of Baude. An app keeps one `State`, gives its message a way to carry an `Ev` (`Hears`), hands those to
+/// `on`, draws `layer` over everything else, and has its shell call `turn` once a loop.
+namespace kit
+
+/// What a person did to a widget that keeps something itself.
+pub enum Ev {
+    /// A button (or a row, with the right button) that has a menu went down.
+    MenuDown { what: str, at: ui.Rect, x: f32, y: f32, ns: u64, by: By, window: u64 }
+    /// The pointer's over an open menu, or held since it opened it.
+    MenuAt { x: f32, y: f32 }
+    MenuPress { x: f32, y: f32, right: bool, window: u64 }
+    MenuUp { x: f32, y: f32, ns: u64, held: bool, also: bool }
+    MenuWheel { x: f32, y: f32, dy: f32 }
+    /// A key or a letter for the menu `what`, from whatever had the keys: its search has what's typed before it's given them itself.
+    MenuTyped { what: str, ev: ui.InputEvent }
+    /// Escape: out of the menu a row opened, else out of them all.
+    MenuBack
+    /// Something for the search over a list, and its caret's blink.
+    MenuSearch { ev: ui.InputEvent }
+    MenuBlink
+    MenuShut
+    /// What was done to the menu `what`, with where its panels are and the row under the pointer as things are. A press lands on the row that
+    /// was seen (`State.row_seen`), wherever that is by now, and does what it does by now.
+    MenuSeen { what: str, boxes: Vec<ui.Rect>, row: str, does: Vec<Ev> }
+    KeysTo { id: ui.Id, window: u64 }
+    /// `of`: which bar, where all are there at once.
+    BarDrag { dy: f32, how: ui.DragKind, of: u64 }
+    /// A wheel over something that has no use of it, in a page that scrolls itself: `State.rolled` hands it on.
+    Roll { x: f32, y: f32, dx: f32, dy: f32, window: u64 }
+    /// The pointer on words that can be picked, at that place in them.
+    Said { id: str, text: str, whole: str, at: u64, by: PickBy, window: u64 }
+    /// Copy what's picked.
+    SaidCopy
+    /// Time to look again.
+    Wake
+}
+
+/// An app's message that can carry a kit's.
+pub trait Hears { fn hear(move e: Ev) -> Self }
+
+/// What opened a menu.
+@derive(Copy, Eq, Show)
+pub enum By { Button, Pointer, Key }
+
+pub struct State {
+    pub pictures: Pictures = Pictures {}
+    /// The windows nobody can see, covered or minimised: no tip comes up in one, and no scroll bar (`seen`).
+    covered: Vec<u64> = []
+    /// The open menu, or none.
+    open: Vec<Open> = []
+    /// What had the keys before a menu or dialog took them.
+    back: ui.Id = ui.NO_KEY
+    /// Where `layer` was last drawn in each window, the search over its list, and what has the keys.
+    layers: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    box: ui.Id = ui.NO_KEY
+    focused: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// What has them where the keyboard brought them there: the button that has a ring.
+    ringed: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// What the keys are on their way back to, by window, since a menu closed.
+    going: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// Where each open menu was last drawn.
+    panels: Vec<ui.Rect> = []
+    /// The open menu's rows as they were last shown: where, and what they're called.
+    rows: Vec<(ui.Rect, str)> = []
+    /// The row a press that's being heard is on, by name.
+    row: Option<str> = .None
+    now: u64 = 0
+    /// What the pointer rests on, and when a tip last went.
+    tip: Tip = Tip {}
+    tipped: u64 = 0
+    /// What was pressed and the pointer hasn't left since: its tip stays away, also once its menu has closed.
+    quiet: ui.Id = ui.NO_KEY
+    /// When a button last went down, as the shell says it before `hover`; and the last of those that was looked at.
+    pub down: u64 = 0
+    looked: u64 = 0
+    /// Where the pointer was when tips were last looked at, and in which window.
+    rested: u64 = 0
+    rest_x: f32 = 0.0
+    rest_y: f32 = 0.0
+    /// What had the keys last, by window.
+    stops: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// What the keys are still to be given, by window: `NO_KEY` for the open menu. Kept till they're there, however long that takes to draw.
+    owes: Map<u64, ui.Id> = Map.new<u64, ui.Id>()
+    /// The app gave what menus are drawn in the keys itself, till something else has them: what's typed is held for a box on its way.
+    pub lent: bool = false
+    /// The node of the menu that closed last.
+    left: ui.Id = ui.NO_KEY
+    /// An item was picked by the last event, and since when what it does is waited for: 0 once that's heard.
+    chose: bool = false
+    said: u64 = 0
+    bar: Bar = Bar {}
+    /// Every area's that can scroll, under a theme with old bars: always there.
+    rails: Vec<Bar> = []
+    classic: bool = false
+    /// A wheel no one's had yet, and whether every page has been asked.
+    roll: Option<Rolled> = .None
+    /// What a box of the kit's own wants of the clipboard: the app sees to it and empties this.
+    pub wants: Vec<Ask> = []
+    /// The label of the menu's item just picked: the app counts it and empties this.
+    pub picked: str = ""
+    /// What's picked of the words that can be (`pickable`).
+    pick: Pick = Pick {}
+}
+
+pub enum Ask { Copy(str), Paste }
+
+struct Rolled { x: f32, y: f32, dx: f32, dy: f32, window: u64, old: bool = false }
+
+/// What `on_input` answers a wheel with where the node isn't what it's for but the page under it is. (A wheel is offered to one node only.)
+pub fn rolls<Msg: Hears>(e: ui.InputEvent, window: u64) -> ui.Reply<Msg> {
+    if e.kind is .Wheel { dx, dy, .. } { .Send(Msg.hear(.Roll { x: e.rect.x + e.x, y: e.rect.y + e.y, dx, dy, window })) } else { .Pass }
+}
+
+/// The wheel turned over the page at `r`, from that page's corner: (x, y, dx, dy). Asked for once a frame, after `turn`.
+pub fn State.rolled(mut k: State, window: u64, r: ui.Rect) -> Option<(f32, f32, f32, f32)> {
+    let .Some(a) = k.roll else { return .None }
+    if a.window != window || !r.contains(a.x, a.y) { return .None }
+    k.roll = .None
+    .Some((a.x - r.x, a.y - r.y, a.dx, a.dy))
+}
+
+/// The menu that's open, "" for none.
+pub fn State.open_now(k: State) -> str { if k.open.len() == 0 { "" } else { k.open[0].what.clone() } }
+
+/// The app gives something the keys itself: what a menu took them from isn't given them back.
+pub fn State.keep_keys(mut k: State) { k.going.clear(); k.owes.clear() }
+
+/// Which menu `on` needs the items of to do what `e` says: the app fills a `Menu` for it with what it draws there.
+pub fn State.asks(k: State, e: Ev) -> Option<str> {
+    if e is .MenuDown { what, .. } { return .Some(what.clone()) }
+    if k.open.len() == 0 { return .None }
+    match e {
+        .MenuSearch { .. } | .MenuAt { .. } | .MenuPress { .. } | .MenuUp { .. } | .MenuWheel { .. } | .MenuTyped { .. } | .MenuBack | .MenuSeen { .. } => .Some(k.open[0].what.clone())
+        _ => .None
+    }
+}
+
+pub fn on<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move m: Menu<Msg>, mut cmds: ui.Cmds<Msg>) {
+    let had = if k.open.len() > 0 { k.open[0].search.len() } else { 0 }
+    k.menu_does(l, move e, move m, mut cmds)
+    if k.open.len() > 0 && k.open[0].search.len() != had { k.box = ui.NO_KEY; k.owes.insert(k.open[0].window, ui.NO_KEY); cmds.focus(k.menu_id(k.open[0].window)) }
+}
+
+priv fn State.menu_does<Msg: Hears>(mut k: State, l: look.Look, move e: Ev, move m: Menu<Msg>, mut cmds: ui.Cmds<Msg>) {
+    match move e {
+        .MenuDown { what, at, x, y, ns, by, window } => { if k.tip.id != ui.NO_KEY { k.quiet = k.tip.id }; k.menu_down(l, m, what, at, x, y, ns, by, window, mut cmds) }
+        .MenuAt { x, y } => { let levels = k.levels(l, m); k.menu_at(levels.view_of(), x, y) }
+        .MenuPress { x, y, right, window } => { let levels = k.levels(l, m); k.menu_press(l, m, levels.view_of(), x, y, right, window, mut cmds) }
+        .MenuWheel { x, y, dy } => { let levels = k.levels(l, m); k.menu_wheel(levels.view_of(), x, y, dy) }
+        .MenuUp { x, y, ns, held, also } => { let (levels, q) = (k.levels(l, m), k.typed()); let p = k.menu_up(levels.view_of(), x, y, ns, held, also, mut cmds); k.picked = m.named(p.view_of(), q); say(move m, move p, q, also, mut cmds) }
+        .MenuTyped { what, ev } => {
+            if k.open.len() == 0 || what != "" && !k.shows(what) { return }
+            let (levels, q) = (k.levels(l, m), k.typed())
+            let p = if k.open[0].search.len() > 0 { k.menu_search(l, m, levels.view_of(), move ev, mut cmds) } else {
+                match move ev.kind {
+                    .Key { key, .. } => k.menu_key(l, m, levels.view_of(), key, mut cmds)
+                    .Text { text } => k.menu_letter(levels.view_of(), text, mut cmds)
+                    _ => []
+                }
+            }
+            k.picked = m.named(p.view_of(), q)
+            say(move m, move p, q, false, mut cmds)
+        }
+        .MenuBack => { let levels = k.levels(l, m); let _ = k.menu_key(l, m, levels.view_of(), .Escape, mut cmds) }
+        .MenuSearch { ev } => { let (levels, q) = (k.levels(l, m), k.typed()); let p = k.menu_search(l, m, levels.view_of(), move ev, mut cmds); k.picked = m.named(p.view_of(), q); say(move m, move p, q, false, mut cmds) }
+        .MenuBlink => if k.open.len() > 0 && k.open[0].search.len() > 0 {
+            k.open[0].search[0].tick(l, k.now)
+            if k.open[0].search[0].next() is .Some(t) { cmds.after(t, Msg.hear(.MenuBlink)) }
+        }
+        .MenuShut => k.shut(mut cmds)
+        .MenuSeen { what, boxes, row, does } => {
+            // (one that's been closed or changed for another since)
+            if !k.shows(what) { return }
+            let e = does.try_remove(0)
+            if move e is .Some(x) {
+                k.row = if x is .MenuUp { x: a, y: b, .. } { k.row_seen(a, b, row) } else if x is .MenuPress { x: a, y: b, .. } { k.row_seen(a, b, row) } else { .None }
+                k.panels = move boxes
+                k.menu_does(l, move x, move m, mut cmds)
+                k.row = .None
+            }
+        }
+        .BarDrag { dy, how, of } => k.bar_drag(dy, how, of)
+        .Said { id, text, whole, at, by, .. } => k.pick_on(id, text, whole, at, by)
+        .SaidCopy => { let text = k.picked(); if text != "" { k.wants.push(.Copy(move text)) } }
+        .Roll { x, y, dx, dy, window } => {
+            // (several in one frame add up)
+            let (sx, sy): (f32, f32) = if k.roll is .Some(a) { if a.window == window { (a.dx, a.dy) } else { (0.0, 0.0) } } else { (0.0, 0.0) }
+            k.roll = .Some(Rolled { x, y, dx: dx + sx, dy: dy + sy, window })
+        }
+        .KeysTo { id, window } => {
+            let to = if id != ui.NO_KEY { id } else if k.open.len() > 0 && k.open[0].search.len() > 0 { k.box } else { k.menu_id(window) }
+            // Not a menu's that has closed since, nor back from under one that has opened since.
+            if (id == ui.NO_KEY) == (k.open.len() == 0) { return }
+            if id != ui.NO_KEY && (k.going.lookup(window) ?? ui.NO_KEY) != id { return }
+            if to != ui.NO_KEY { cmds.focus(to) }
+        }
+        _ => {}
+    }
+}
+
+/// What's typed over the open list.
+priv fn State.typed(k: State) -> str { if k.open.len() > 0 { k.open[0].query() } else { "" } }
+
+priv fn say<Msg>(move m: Menu<Msg>, move path: Vec<u64>, typed: str, also: bool, mut cmds: ui.Cmds<Msg>) {
+    if path.len() == 0 { return }
+    match (move m).take(path.view_of(), typed, also) { .Some(x) => cmds.send(move x), .None => {} }
+}
+
+/// A colour let through at `a` as a browser mixes it: right over the page's ground and near it, whichever way the platform blends.
+pub fn glaze(l: look.Look, over: ui.Color, a: f32) -> ui.Color { glaze_on(l, l.c.frame, over, a) }
+
+/// What that comes to over the frame, opaque: ink, edges.
+pub fn solid(l: look.Look, over: ui.Color, a: f32 = 1.0) -> ui.Color { look.mix(l.c.frame, over, over.a * a) }
+/// The page's ink, and its quiet one.
+pub fn ink(l: look.Look) -> ui.Color { solid(l, l.c.window_fg_color) }
+/// (On a theme's paper there's less between ink and ground to dim: more of it, to be read.)
+pub fn dim(l: look.Look, a: f32 = 0.55) -> ui.Color { solid(l, l.c.window_fg_color, if a == 0.55 && l.field is .Some(_) { 0.74 } else { l.quiet(a) }) }
+
+/// How much of what's faded shows, `a` of it as a browser mixes it: where the platform blends in linear light, what's light on dark
+/// came out brighter than it's meant to, and what's dark on light darker.
+pub fn faded(l: look.Look, a: f32) -> f32 {
+    if !l.linear { return a }
+    let (ground, lit) = (l.c.frame, kit.ink(l))
+    let all = lit.g - ground.g
+    if std.num.max<f32>(all, -all) < 0.02 { return a }
+    std.num.clamp<f32>((look.mix(ground, lit, a).g - ground.g) / all, 0.0, 1.0)
+}
+
+/// The same over a ground that's known.
+pub fn glaze_on(l: look.Look, ground: ui.Color, over: ui.Color, a: f32) -> ui.Color {
+    if !l.linear { return over.with_alpha(over.a * a) }
+    let to = look.mix(ground, over, over.a * a)
+    // The least that lets each channel get there.
+    let need = std.num.max<f32>(reach(ground.r, to.r), std.num.max<f32>(reach(ground.g, to.g), reach(ground.b, to.b)))
+    let k = std.num.clamp<f32>(std.num.max<f32>(need, over.a * a), 0.004, 1.0)
+    ui.Color { r: back(ground.r, to.r, k), g: back(ground.g, to.g, k), b: back(ground.b, to.b, k), a: k }
+}
+
+priv fn reach(from: f32, to: f32) -> f32 {
+    if to > from { (to - from) / std.num.max<f32>(1.0 - from, 0.0001) } else { (from - to) / std.num.max<f32>(from, 0.0001) }
+}
+
+priv fn back(from: f32, to: f32, k: f32) -> f32 { std.num.clamp<f32>((to - from * (1.0 - k)) / k, 0.0, 1.0) }
+
+/// Text at Baude's own size on a Mac, Global Scale 1.
+pub const TEXT: f32 = 12.0
+pub const SMALL: f32 = 10.5
+/// A button's height, and a small one's.
+pub const TALL: f32 = 34.0
+pub const SHORT: f32 = 28.0
+
+
+/// Once a loop, from the shell, with each window's scene: what has the keys, where its menus are, and the pictures its last frame
+/// asked for. True: there's something for `Pictures.upload`.
+pub fn State.turn<Msg>(mut k: State, scene: ui.Scene<Msg>, l: look.Look, scale: f32, now_ns: u64) -> bool {
+    k.now = now_ns
+    let decl = scene.slab.v.decl
+    let window = scene.slab.v.window
+    let mine = k.open.len() > 0 && k.open[0].window == window
+    if k.roll is .Some(a) { if a.window == window { k.roll = if a.old { .None } else { .Some(Rolled { old: true, ..a }) } } }
+    k.focused.insert(window, scene.focused())
+    let ring = if scene.focus_visible() { scene.focused() } else { ui.NO_KEY }
+    let moved = (k.ringed.lookup(window) ?? ui.NO_KEY) != ring
+    if moved { k.ringed.insert(window, ring) }
+    k.pictures.start(l, scale, window)
+    for m in decl.marks {
+        if m.value_len < 4 { continue }
+        let from = m.value_at.to_u64()
+        let said = decl.bytes.view_of()[from..from + m.value_len.to_u64()]
+        if said[0] == 0xe2 && said[1] == 0x81 && said[2] == 0xa3 && said[3] == 109 { k.layers.insert(window, decl.id[m.node.to_u64()]) }
+        if said[0] == 0xe2 && said[1] == 0x81 && said[2] == 0xa3 && said[3] == 105 { k.pictures.want(std.text.from_utf8_lossy(said[4..said.len()]), window) }
+        if said[0] == 0xe2 && said[1] == 0x81 && said[2] == 0xa3 && said[3] == 118 { k.pictures.sought(std.text.from_utf8_lossy(said[4..said.len()]), window) }
+    }
+    if mine {
+        let d: u64 = 0
+        while scene.rect_of(k.menu_id(window).child("menu${d}").child("panel")) is .Some(r) {
+            if k.panels.len() > d { k.panels[d] = r } else { k.panels.push(r) }
+            d += 1
+        }
+        k.panels.truncate(d)
+        k.rows.clear()
+        for m in decl.marks {
+            if m.value_len < 4 { continue }
+            let from = m.value_at.to_u64()
+            let said = decl.bytes.view_of()[from..from + m.value_len.to_u64()]
+            if !(said[0] == 0xe2 && said[1] == 0x81 && said[2] == 0xa3 && said[3] == 114) { continue }
+            let .Some(r) = scene.rect_of(decl.id[m.node.to_u64()].child("place")) else { continue }
+            for i in 0..d {
+                let .Some(cut) = scene.rect_of(k.menu_id(window).child("menu${i}").child("panel").child("under").child("rows")) else { continue }
+                if cut.x != r.x || cut.w != r.w { continue }
+                let (top, end) = (std.num.max<f32>(r.y, cut.y), std.num.min<f32>(r.y + r.h, cut.y + cut.h))
+                if end > top { k.rows.push((ui.Rect.new(r.x, top, r.w, end - top), std.text.from_utf8_lossy(said[4..said.len()]))) }
+                break
+            }
+        }
+        k.box = ui.NO_KEY
+        for i in 0..d {
+            let id = k.menu_id(window).child("menu${i}").child("panel").child("over").child("search").child("box")
+            if scene.rect_of(id) is .Some(_) { k.box = id }
+        }
+    }
+    k.pictures.make() || moved
+}
+
+/// What a node says to `turn` through the frame itself, in the value a screen reader would get: a mark, then what it is.
+pub const NOTE: str = "\u{2063}"
+
+/// What the pointer should look like where it is: `Window.set_cursor`'s. Asked on every turn, drawn or not: going from a row onto
+/// words may draw nothing.
+pub fn State.pointer<Msg>(k: State, scene: ui.Scene<Msg>) -> ui.PointerCursor {
+    let e = scene.eph
+    if !(e.pointer is .Hovers) { return .Default }
+    // What's held keeps its shape wherever the hand takes it.
+    let held = scene.drag_id()
+    let at: u64 = if !held.is_none() { held.bits } else if e.input_grip is .Some(g) { g.owner.key } else if scene.pick(.Control, e.pointer_x, e.pointer_y) is .Some(p) { p.target.owner.key } else { 0 }
+    if at == 0 { return .Default }
+    let decl = scene.slab.v.decl
+    if k.open.len() > 0 && at == k.menu_id(scene.slab.v.window).bits { return if k.open[0].hand { .Pointer } else { .Default } }
+    let .Some(found) = decl.find(ui.Id { bits: at }) else { return .Default }
+    let ix = found.to_u64()
+    let style = decl.styles[decl.style[ix].to_u64()]
+    // A shape of its own, said by a colour nothing draws.
+    if style.caret_ink is .Some(c) && c.a < 0.0 { return if c.r == 1.0 { .Text } else if c.r == 2.0 { .ResizeEW } else if c.r == 3.0 { .ResizeNS } else if c.r == 4.0 { .Default } else { .Pointer } }
+    // A press on it does something. What only listens (a pane, a card, the shade behind a dialog) keeps the arrow.
+    if decl.msg[ix] is .Some(_) && !style.overlay { .Pointer } else { .Default }
+}
+
+/// The same in a word, for a test's frame.
+pub fn shape_name(s: ui.PointerCursor) -> str { match s { .Pointer => "hand", .Text => "text", .ResizeEW => "sideways", .ResizeNS => "upways", .Default => "arrow" } }
+
+/// Put in a node's `Style.caret_ink`: the pointer's shape over it, where it isn't the hand everything that's pressed has.
+pub fn shape(s: ui.PointerCursor) -> Option<ui.Color> {
+    let n: f32 = match s { .Text => 1.0, .ResizeEW => 2.0, .ResizeNS => 3.0, .Default => 4.0, .Pointer => 5.0 }
+    .Some(ui.Color { r: n, g: 0.0, b: 0.0, a: -1.0 })
+}
+
+fn pads(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets { ui.Insets { left, top, right, bottom } }

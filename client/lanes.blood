@@ -1,0 +1,60 @@
+/// The commit graph's lanes: where each row of a log (newest first) draws its dot and lines.
+namespace client
+
+/// One row's slice of the graph. Lines are (column, lane), the lane staying the same from its first commit to its last (its colour).
+pub struct LaneRow {
+    /// The dot's column, and its lane.
+    pub col: u64 = 0
+    pub id: u64 = 0
+    /// The lanes that end at the dot (its children's).
+    pub into: Vec<(u64, u64)> = []
+    /// The lanes that pass it.
+    pub through: Vec<(u64, u64)> = []
+    /// The lanes its parents go on in, its first parent's in its own column.
+    pub out: Vec<(u64, u64)> = []
+}
+
+/// What each column is waiting for: a sha ("" where it's free), and its lane.
+priv struct Lane { sha: str, id: u64 }
+
+pub struct Lanes { lanes: Vec<Lane> = [], next: u64 = 0 }
+
+priv fn Lanes.free(mut l: Lanes) -> u64 {
+    if l.lanes.find_index(|x| x.sha == "") is .Some(i) { return i }
+    l.lanes.push(Lane { sha: "", id: 0 })
+    l.lanes.len() - 1
+}
+
+/// The next commit down.
+pub fn Lanes.row(mut l: Lanes, sha: str, parents: [str]) -> LaneRow {
+    let r = LaneRow {}
+    let found = false
+    for i in 0..l.lanes.len() { if l.lanes[i].sha == sha { if !found { r.col = i; found = true }; r.into.push((i, l.lanes[i].id)) } }
+    if !found { r.col = l.free(); l.lanes[r.col].id = l.next; l.next += 1 }
+    r.id = l.lanes[r.col].id
+    for i in 0..l.lanes.len() { if l.lanes[i].sha != "" && l.lanes[i].sha != sha { r.through.push((i, l.lanes[i].id)) } }
+    for k in r.into { l.lanes[k.0].sha = "" }
+    if parents.len() > 0 {
+        l.lanes[r.col].sha = parents[0].clone()
+        r.out.push((r.col, r.id))
+        for n in 1..parents.len() {
+            let at = l.lanes.find_index(|x| x.sha == parents[n])
+            let j: u64 = 0
+            match at {
+                .Some(k) => j = k
+                .None => { j = l.free(); l.lanes[j].sha = parents[n].clone(); l.lanes[j].id = l.next; l.next += 1 }
+            }
+            r.out.push((j, l.lanes[j].id))
+        }
+    }
+    while l.lanes.len() > 0 && l.lanes[l.lanes.len() - 1].sha == "" { let _ = l.lanes.try_remove(l.lanes.len() - 1) }
+    r
+}
+
+/// How many columns a row takes.
+pub fn LaneRow.cols(r: LaneRow) -> u64 {
+    let most = r.col
+    for x in r.through { most = std.num.max<u64>(most, x.0) }
+    for x in r.out { most = std.num.max<u64>(most, x.0) }
+    most + 1
+}

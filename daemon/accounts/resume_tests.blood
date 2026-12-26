@@ -1,0 +1,111 @@
+/// Chats a usage limit stopped, on a host of the test's own: nothing's started, no job is run but the one that says when a limit's words mean.
+namespace daemon.accounts
+
+/// Chat s1 on the made-up account a1, whose chats are resumed when its limit resets; s2 started by s1, on the program's own sign-in.
+fn resuming(dir: str) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    let h = daemon.Host.blank()
+    h.dir = dir.clone()
+    h.home = dir.clone()
+    h.now = 1_765_000_000.0
+    daemon.keep("$dir/sessions/s1.json", r#"{"id":"s1","cwd":"/w","created":1.0,"title":"Site","model":"opus","profiles":{"claude":"a1"}}"#)
+    daemon.keep("$dir/sessions/s2.json", r#"{"id":"s2","cwd":"/w","created":1.0,"title":"Child","model":"opus","spawned_by":"s1"}"#)
+    daemon.chats.start(mut h)
+    h.accounts.places = Places.of(h.home, h.vars)
+    let _ = h.accounts.store.add("a1", "claude", "Work", "sk-ant-oat01-made-up", "") catch { Refused { .. } => [] }
+    h.accounts.store.resumes.push("a1")
+    h
+}
+
+fn result(error: bool, text: str) -> str { "{\"type\":\"result\",\"is_error\":$error,\"result\":${daemon.quoted(text)}}" }
+fn turned(mut h: daemon.Host, error: bool, text: str) needs { daemon.Here, daemon.Away } {
+    h.todo.clear()
+    turn_over(mut h, "s1", daemon.cursor(result(error, text)))
+    // (when its words say when: a job's to work out)
+    for d in move std.mem.take(mut h.todo) { if d is .Job { tag, work: w, .. } { if w is .Accounts(its) { if its is .Reset { .. } { done(mut h, tag, .Job { got: work(its.clone()) }) } } } }
+}
+fn resumed_at(h: daemon.Host, id: str) -> Option<f64> { if h.chats.at(id) is .Some(i) { h.chats.all[i].meta.resume_at } else { .None } }
+
+test "a turn a limit stopped is carried on a minute after it resets, later each time that fails, not after three; one that gets through starts afresh" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = resuming("${dir.path()}")
+        let .Some(i) = h.chats.at("s1") else { assert false; return }
+        // (the reset its agent said, this turn's only)
+        h.accounts.limit_resets.insert("s1", h.now + 3600.0)
+        turned(mut h, true, "limit")
+        assert resumed_at(h, "s1") == .Some(h.now + 3660.0) && !h.accounts.limit_resets.contains_str("s1")
+        assert resume_listed(h, i) == (true, .Some(h.now + 3600.0))
+        // (and by its words alone)
+        h.chats.all[i].meta.resume_at = .None
+        turned(mut h, true, "You've hit your limit · resets 5am (UTC)")
+        assert resumed_at(h, "s1") == .Some(1_765_083_660.0)
+        h.chats.all[i].meta.resume_at = .None
+        turned(mut h, true, "something else")
+        assert resumed_at(h, "s1") is .None
+        // (twice already: ten minutes after the last at the soonest)
+        h.chats.all[i].meta.resumed = .Some(daemon.chats.Resumed { n: 2, at: h.now })
+        h.accounts.limit_resets.insert("s1", h.now)
+        turned(mut h, true, "limit")
+        assert resumed_at(h, "s1") == .Some(h.now + 600.0)
+        h.chats.all[i].meta.resume_at = .None
+        h.chats.all[i].meta.resumed = .Some(daemon.chats.Resumed { n: 3, at: h.now })
+        h.accounts.limit_resets.insert("s1", h.now)
+        turned(mut h, true, "limit")
+        assert resumed_at(h, "s1") is .None
+        turned(mut h, false, "done")
+        assert h.chats.all[i].meta.resumed is .None && resume_listed(h, i) == (false, .None)
+        // (kept: it's there after a restart)
+        h.accounts.limit_resets.insert("s1", h.now + 5.0)
+        turned(mut h, true, "limit")
+        h.write_now()
+        assert text_of(daemon.join(h.dir, "sessions/s1.json")).contains("\"resume_at\"")
+    }
+}
+
+test "a resume is let go of when its subscription no longer has one, and none's kept for a chat on another" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = resuming("${dir.path()}")
+        for id in ["s1", "s2"] {
+            h.accounts.limit_resets.insert(id.clone(), h.now + 60.0)
+            turn_over(mut h, id, daemon.cursor(result(true, "limit")))
+        }
+        assert resumed_at(h, "s1") is .Some(_) && resumed_at(h, "s2") is .None
+        h.accounts.store.resumes = []
+        switched(mut h)
+        assert resumed_at(h, "s1") is .None
+    }
+}
+
+test "Codex's own notes keep a chat's thread, and drop one Codex has no record of" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = resuming("${dir.path()}")
+        let .Some(i) = h.chats.at("s1") else { assert false; return }
+        assert !claude_message(mut h, "s1", daemon.cursor(r#"{"type":"system","subtype":"codex_turn_started","session_id":"thread-1"}"#))
+        assert h.chats.all[i].meta.cli_id == .Some("thread-1") && h.chats.all[i].meta.codex_started
+        assert claude_message(mut h, "s1", daemon.cursor(r#"{"type":"system","subtype":"codex_discard_empty_thread"}"#))
+        assert h.chats.all[i].meta.cli_id is .None
+    }
+}
+
+test "an account picked for a chat that's busy is taken up when its turn's over" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = resuming("${dir.path()}")
+        let .Some(i) = h.chats.at("s1") else { assert false; return }
+        h.chats.all[i].busy = true
+        use_account(mut h, .None, "s1", "")?
+        assert profile_of(h, i) == "" && h.chats.all[i].meta.profile("claude") == "a1" && h.accounts.moves.len() == 0
+        h.chats.all[i].busy = false
+        turn_over(mut h, "s1", daemon.cursor(result(false, "done")))
+        assert h.accounts.moves.len() == 1
+        moved(mut h, h.accounts.moves[0].id, .Ok(""))
+        assert h.chats.all[i].meta.profile("claude") == "" && h.chats.all[i].meta.account_picked && !h.accounts.moving.contains_str("s1")
+        assert (try use_account(mut h, .None, "s1", "nobody")) is .Err(_)
+    }
+}

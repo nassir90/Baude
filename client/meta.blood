@@ -1,0 +1,401 @@
+/// Meta's chat, with no window to it: an ordinary chat of this app's host, started with the app's own tools (its host
+/// relays them here: `meta_heard`), taken up again by the next run, and let go of by Rotate. What its tools do is in
+/// meta_tools.blood.
+namespace client
+
+/// Its tool server's name, as its chat's agent knows it (mcp__app__*).
+const META_SERVER: str = "app"
+
+/// Claude Code's own tools it acts with (Run commands), and those it never has: it asks in its reply, its plan is its
+/// answer, and it starts agents with the app's own tools, where the person sees them.
+const COMMAND_TOOLS: [str; 6] = ["Bash", "PowerShell", "Edit", "Write", "WebFetch", "WebSearch"]
+const NOT_METAS: [str; 16] = [
+    "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "NotebookEdit", "Agent", "Task", "Skill", "EnterWorktree", "ExitWorktree"
+    "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "SendMessage", "Workflow", "Monitor"
+]
+
+struct Relay { host: str, conn: i64, chat: str, name: str }
+struct Early { host: str, conn: i64, line: str }
+
+/// Another app's Meta: the same chat, box and page with that app's own words and tools. Its calls come to `area`, tagged "tool …" with
+/// the tool as `op` and its arguments as `body`; that answers with `meta_answered`.
+pub struct Role {
+    pub area: Area = .Meta
+    pub app: str = ""
+    pub system: str = ""
+    /// As tools/list has them: JSON.
+    pub tools: str = ""
+    /// The folder it runs in.
+    pub cwd: str = ""
+}
+
+pub struct Meta {
+    /// .None: Baude's own.
+    pub role: Option<Role> = .None
+    /// Its chat, "" while it has none.
+    pub host: str = ""
+    pub chat: str = ""
+    /// The start on its way: what `App.outgoing` has what's said meanwhile by.
+    pub from: str = ""
+    /// What went wrong last, said under its conversation.
+    pub note: str = ""
+    /// What couldn't be said, for its box.
+    pub back: str = ""
+    /// Rotated: the next message starts a new one, the last isn't taken up again.
+    fresh: bool = false
+    commands: bool = false
+    /// Said while its host was still being reached: the messages' ids in the outbox, their words, and when it's given up.
+    held: Vec<(str, str)> = []
+    held_till: u64 = 0
+    /// When the app first knew the time.
+    since: u64 = 0
+    relays: Vec<Relay> = []
+    /// Lines of a relay whose chat isn't known yet: its start isn't answered.
+    early: Vec<Early> = []
+    pub journal: Journal = Journal {}
+    /// What a tool showed under its reply, till the next message.
+    pub shown: Shown = .Nothing
+    /// The chats it pointed out in the left bar, `chat_key`s, till the next.
+    pub marked: Vec<str> = []
+    /// The app's forms it brought up, the newest last.
+    pub forms: Vec<MetaForm> = []
+    calls: Vec<Calling> = []
+    setups: Vec<SetupCall> = []
+    themes: Vec<ThemeCall> = []
+    /// A theme drawn for a look, whatever Settings says.
+    preview: Option<ThemeLook> = .None
+    /// What it asked of the window's panes, till the views have done it.
+    pub panes: Vec<LayAsk> = []
+    /// Its tools for the Inbox's asks are there (a phone's), and what was asked with them, till the views have done it.
+    pub reads_asks: bool = false
+    pub asks: Vec<AskCall> = []
+    count: u64 = 0
+    /// How many tokens its model's known to hold; 0 for not known.
+    pub window: u64 = 0
+}
+
+pub fn Prefs.meta_model(p: Prefs) -> str { p.word(.MetaModel) }
+
+/// Whether it's to run commands: a model of this computer's own only reads.
+pub fn Prefs.meta_runs_commands(p: Prefs) -> bool { p.flag(.MetaCommands) && !(runs_on(p.meta_model()) is "pi" | "apple") }
+
+fn withheld(model: str, commands: bool) -> Vec<str> {
+    if runs_on(model) != "claude" { return [] }
+    let out = [t.clone() for t in NOT_METAS]
+    if !commands { for t in COMMAND_TOOLS { out.push(t.clone()) } }
+    out
+}
+
+fn meta_system(commands: bool, asks: bool = false) -> str {
+    let out = words.meta_prompt.system(words.meta_settings.title(), "Baude", words.meta_prompt.what_baude())
+    if commands { out.push("\n\n"); out.push(words.meta_prompt.commands()) }
+    if asks { out.push("\n\n"); out.push(words.inbox.meta_prompt()) }
+    out
+}
+
+/// The host it runs on: this computer's; reached through a server, where a new session would start.
+pub fn App.meta_host(a: App) -> str {
+    if a.host_at(HERE).is_some() { return HERE.clone() }
+    if a.there(a.new_host) { return a.new_host.clone() }
+    for h in a.hosts { if h.link is .Joined { return h.key.clone() } }
+    ""
+}
+
+/// Whether its next chat runs commands: another app's changes only what its tools do.
+fn App.meta_commands(a: App) -> bool { a.meta.role is .None && a.prefs.meta_runs_commands() }
+
+fn App.meta_start(a: App, host: str, commands: bool) -> wire.Start {
+    let model = a.prefs.meta_model()
+    let effort = a.prefs.word(.MetaEffort)
+    let home = if a.host_at(host) is .Some(i) { a.hosts[i].home.clone() } else { "" }
+    let system = meta_system(commands, a.meta.reads_asks)
+    if a.meta.role is .Some(r) { system = r.system.clone(); if r.cwd != "" && host == HERE { home = r.cwd.clone() } }
+    wire.Start {
+        cwd: if home == "" { .None } else { .Some(move home) }
+        disallowed_tools: withheld(model, commands), model: .Some(model.clone())
+        effort: if effort == "" || effort == "default" { .None } else { .Some(move effort) }
+        app_tools: [META_SERVER.clone()], system: .Some(move system), mode: .Some(if commands { "auto" } else { "default" })
+        title: .Some(words.meta_settings.title()), attach: .Some(true)
+    }
+}
+
+/// Its host's session for it, while it's listed.
+pub fn App.meta_session(a: App) -> Option<wire.Session> { a.session_of(a.meta.host, a.meta.chat) }
+
+pub fn App.session_of(a: App, host: str, chat: str) -> Option<wire.Session> {
+    if chat == "" { return .None }
+    let i = a.host_at(host)?
+    let k = a.hosts[i].sessions.find_index(|x| x.id == chat)?
+    .Some(a.hosts[i].sessions[k].clone())
+}
+
+/// A chat keeps its model's program and whether it runs commands: either changed since, or not known, and the next message
+/// starts a new one.
+pub fn App.meta_goes_on(a: App) -> bool {
+    if a.meta.chat == "" || a.prefs.meta_commands_of(a.meta.chat) != .Some(a.meta_commands()) { return false }
+    let .Some(x) = a.meta_session() else { return !a.there(a.meta.host) || a.meta.count > 0 }
+    let picked = a.prefs.meta_model()
+    x.model == "" || x.model == picked || (runs_on(x.model) == runs_on(picked) && !(runs_on(picked) is "pi" | "apple"))
+}
+
+/// Whether its model has left: another provider's, that no host here has now. Claude's are asked for by name, so they're always
+/// there, and nothing's said of it while its host is away or hasn't said what it has.
+pub fn App.meta_gone(a: App) -> bool { a.model_left(a.meta_host(), a.prefs.meta_model()) }
+
+/// No host there has this model any more, one of a provider's ("ollama/llama4"): nothing's said of one of Claude's own names, nor till
+/// some host has said what it has.
+fn App.model_left(a: App, host: str, model: str) -> bool {
+    if !model.contains("/") || !a.there(host) { return false }
+    let known = false
+    for h in a.hosts {
+        if !(h.link is .Joined) { continue }
+        for r in host_rows(h.info) { known = true; if std.text.eq_ignore_ascii_case(r.value, model) { return false } }
+        for r in reached_rows(h.info) { if std.text.eq_ignore_ascii_case(r.value, model) { return false } }
+    }
+    known
+}
+
+/// A chat's model isn't offered any more. One a program picks for itself ("codex/default") always is, and so is one whose provider has
+/// said nothing of its models (Codex's come once it's been asked).
+pub fn App.chat_model_gone(a: App, host: str, model: str) -> bool {
+    let .Some(at) = std.text.find_sub_in(model, 0, model.len, "/") else { return false }
+    if model[at + 1..model.len] == "default" || !a.model_left(host, model) { return false }
+    if runs_free(model) { return true }
+    let own = model[0..at + 1].clone()
+    a.hosts.any(|h| h.link is .Joined && host_rows(h.info).any(|r| r.value.starts_with(own) && r.value != "${own}default"))
+}
+
+/// What's said over its box, and whether it's something that went wrong.
+pub fn App.meta_over_box(a: App) -> (str, bool) {
+    if a.meta.note != "" { (a.meta.note.clone(), true) } else if a.meta_gone() { (words.meta.unavailable(), false) } else { ("", false) }
+}
+
+/// What's said to it, its chat started with it the first time. False when it can't be now: `meta.note` says why.
+pub fn App.meta_say(mut a: App, text: str) -> bool {
+    let said = text.trim()
+    if said == "" || a.meta_gone() { return false }
+    let going = a.meta.from == "" && a.meta_goes_on()
+    let host = if going || a.meta.from != "" { a.meta.host.clone() } else { a.meta_host() }
+    if a.meta.held.len() > 0 || (!a.there(host) && a.meta_near(host)) { a.meta_hold(host, said); return true }
+    if !a.there(host) {
+        a.meta.note = words.meta_prompt.host_away(if a.host_at(host) is .Some(i) { host_label(a.hosts[i]) } else { words.senders.local() })
+        return false
+    }
+    if runs_on(a.prefs.meta_model()) == "antigravity" { a.meta.note = words.meta_prompt.not_antigravity(unlisted_name(a.prefs.meta_model())); return false }
+    a.meta.note = ""
+    a.meta.shown = .Nothing
+    a.meta.marked.clear()
+    a.meta.count += 1
+    if a.meta.from != "" {
+        let _ = a.start_chat(host, a.meta.from.clone(), wire.Start {}, said, [])
+        return true
+    }
+    if going {
+        a.meta.journal.turn += 1
+        let told = std.mem.replace(mut a.meta.journal.told, [])
+        let _ = a.send_to(host, a.meta.chat.clone(), with_told(said, told), [])
+        return true
+    }
+    let told = std.mem.replace(mut a.meta.journal.told, [])
+    a.meta_drop()
+    a.meta.host = host.clone()
+    a.meta.from = "meta ${a.token()}"
+    a.meta.commands = a.meta_commands()
+    a.meta.journal.turn += 1
+    let start = a.meta_start(host, a.meta.commands)
+    let first = if a.meta.role is .Some(_) { with_told(said, told) } else { with_told(said, if fits(said, a.meta_index(), a.meta.window) { [a.meta_index()] } else { [] }) }
+    let _ = a.start_chat(host, a.meta.from.clone(), move start, first, [])
+    true
+}
+
+/// How long what's said waits for its host, and for the one a new session would start on before any other will do.
+const HELD_MS: u64 = 10000
+const OWN_MS: u64 = 3000
+
+/// Whether a host that isn't there may be in a moment: the app's just started, or it's being joined.
+fn App.meta_near(a: App, host: str) -> bool {
+    a.now < a.meta.since + HELD_MS || a.hosts.any(|h| h.link is .Joining && (host == "" || h.key == host))
+}
+
+/// Said at once, sent once its host's there.
+fn App.meta_hold(mut a: App, host: str, said: str) {
+    a.meta.note = ""
+    if a.meta.held.len() == 0 { a.meta.held_till = a.now + HELD_MS }
+    let id = if a.meta.chat != "" { a.send_to(a.meta.host.clone(), a.meta.chat.clone(), said, [], false, true) } else {
+        if a.meta.from == "" { a.meta.host = host.clone(); a.meta.from = "meta ${a.token()}" }
+        a.start_chat(a.meta.host.clone(), a.meta.from.clone(), wire.Start {}, said, [], true)
+    }
+    a.meta.held.push((id, said.clone()))
+    a.wake_by(a.now + 500)
+}
+
+/// With each tick, and as a host lists its chats: what's held goes, or is given back.
+fn App.meta_unhold(mut a: App) {
+    if a.meta.since == 0 { a.meta.since = a.now }
+    if a.meta.held.len() == 0 { return }
+    let over = a.now >= a.meta.held_till
+    let own = if a.meta.chat != "" { a.meta.host.clone() } else if a.host_at(HERE).is_some() { HERE.clone() } else { a.new_host.clone() }
+    let ready = a.there(own) || (a.meta.chat == "" && a.now + HELD_MS >= a.meta.held_till + OWN_MS && a.there(a.meta_host()))
+    if !ready && !over { a.wake_by(a.now + 500); return }
+    let held = std.mem.replace(mut a.meta.held, [])
+    let from = a.meta.from.clone()
+    a.outbox.sends.retain(|m| !held.any(|h| h.0 == m.id))
+    if from != "" { a.outbox.starts.retain(|s| s.from != from) }
+    a.outbox.kept += 1
+    a.meta.from = ""
+    if ready {
+        let _ = a.meta_resume()
+        for h in held { if !a.meta_say(h.1) { a.meta_back(h.1, "") } }
+    } else {
+        let host = if a.host_at(own) is .Some(i) { host_label(a.hosts[i]) } else { words.senders.local() }
+        for h in held { a.meta_back(h.1, "") }
+        a.meta.note = words.meta_prompt.host_away(host)
+    }
+}
+
+/// What's said to it, with what the person did since that it's to know of: in a block that isn't shown as said.
+fn with_told(said: str, told: Vec<str>) -> str {
+    if told.len() == 0 { said.clone() } else { "${said}\n\n<app_index>\n${std.text.join(told, "\n")}\n</app_index>" }
+}
+
+fn letters_of(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len { let b = text.byte(i); if b < 128 { n += 1 } else if b >= 192 { n += 3 } }
+    n
+}
+
+/// Whether the index can go with a first message: on a model that holds little, what's said comes before it. A token is
+/// three letters, or one that isn't plain.
+fn fits(said: str, index: str, window: u64) -> bool {
+    if window == 0 { return true }
+    (letters_of(said) + letters_of(index) + 4) / 3 <= window
+}
+
+/// Its chat's no longer this app's: its transcript and its changes go from sight.
+fn App.meta_drop(mut a: App) {
+    if a.meta.chat != "" { let _ = a.revert_off(a.meta.host.clone(), a.meta.chat.clone()); a.unfollow(a.meta.host.clone(), a.meta.chat.clone()) }
+    a.meta.chat = ""
+    a.meta.journal = Journal {}
+    a.meta.shown = .Nothing
+    a.meta.marked.clear()
+    a.meta.calls.clear()
+    a.meta.setups.clear()
+    a.meta.themes.clear()
+    if a.meta.preview is .Some(_) { a.preview_put("") }
+    a.meta.forms.clear()
+}
+
+/// Rotate: a new conversation begins with the next message; this one's kept.
+pub fn App.meta_rotate(mut a: App) {
+    if a.meta.from != "" { return }
+    a.meta_drop()
+    a.meta.note = ""
+    a.meta.fresh = true
+}
+
+/// The last conversation taken up again, once its host lists it. True when it was.
+pub fn App.meta_resume(mut a: App) -> bool {
+    if a.meta.fresh || a.meta.chat != "" || a.meta.from != "" { return false }
+    let all = a.prefs.names(.MetaChats)
+    if all.len() == 0 { return false }
+    let last = all[all.len() - 1].clone()
+    for i in 0..a.hosts.len() {
+        if !(a.hosts[i].link is .Joined) || !a.hosts[i].sessions.any(|x| x.id == last) { continue }
+        a.meta.host = a.hosts[i].key.clone()
+        a.meta.chat = last.clone()
+        a.follow(a.meta.host.clone(), last, false)
+        return true
+    }
+    false
+}
+
+/// Its start was answered: from here on it's followed as the open chat is.
+fn App.meta_begun(mut a: App, host: str, chat: str) {
+    a.meta.from = ""
+    a.meta.host = host.clone()
+    a.meta.chat = chat.clone()
+    a.meta.fresh = false
+    a.prefs.meta_began(chat, a.meta.commands)
+    a.keep_prefs()
+    a.follow(host, chat, true)
+    for x in move std.mem.replace(mut a.meta.early, []) { a.meta_line(x.host, x.conn, x.line) }
+}
+
+/// What it was told couldn't be: back to its box, with why.
+fn App.meta_back(mut a: App, text: str, why: str) {
+    if a.meta.chat == "" { a.meta.from = ""; a.meta.early.clear() }
+    let words_of = unindexed(text).trim()
+    a.meta.back = if a.meta.back == "" { move words_of } else { "${a.meta.back}\n\n${words_of}" }
+    if why != "" { a.meta.note = meta_start_error(why) }
+    a.replies.push(Reply { area: .Meta, tag: "back", host: "", op: "native", body: "" })
+}
+
+/// Older hosts refuse the app's tools before the agent sees the message.
+fn meta_start_error(why: str) -> str {
+    for old in ["app_tools require a provider adapter", "app_tools are a head's, for a claude here", "app_tools require Claude or the Codex Meta relay"] {
+        if why.contains(old) { return "Update and restart the Baude daemon on this host to use Meta with this model." }
+    }
+    why.clone()
+}
+
+// ---- the relay
+
+/// An event of its tool server's, relayed by its host. True if it was one.
+pub fn App.meta_heard(mut a: App, h: Heard) -> bool {
+    let c = std.json.Cursor.new(h.body)
+    match h.op {
+        "mcp_open" => {
+            let o = wire.McpOpen.read(c)
+            a.meta.relays.retain(|r| r.host != h.host || r.conn != o.conn)
+            a.meta.relays.push(Relay { host: h.host.clone(), conn: o.conn, chat: o.session.clone(), name: o.name.clone() })
+        }
+        "mcp_close" => { let conn = num_at(c, "conn").to_i64(); a.meta.relays.retain(|r| r.host != h.host || r.conn != conn) }
+        "mcp" => a.meta_line(h.host, num_at(c, "conn").to_i64(), text_at(c, "line"))
+        _ => return false
+    }
+    true
+}
+
+fn App.meta_line(mut a: App, host: str, conn: i64, line: str) {
+    let .Some(i) = a.meta.relays.find_index(|r| r.host == host && r.conn == conn) else { return }
+    if a.meta.relays[i].name != META_SERVER { return }
+    if a.meta.chat == "" && a.meta.from != "" { a.meta.early.push(Early { host: host.clone(), conn, line: line.clone() }); return }
+    if a.meta.host != host || a.meta.chat != a.meta.relays[i].chat { return }
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return }
+    let .Some(id) = node_at(c, "id") else { return }
+    let id = raw_of(id)
+    let method = text_at(c, "method")
+    let params = node_at(c, "params")
+    match method {
+        "initialize" => {
+            let asked = if params is .Some(p) { text_at(p, "protocolVersion") } else { "" }
+            let version = if asked == "" { "2025-06-18" } else { asked }
+            a.meta_answer(host, conn, id, "\"result\":{\"protocolVersion\":${quoted(version)},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"app\",\"title\":${quoted(if a.meta.role is .Some(r) { r.app.clone() } else { "Baude" })},\"version\":\"1\"}}")
+        }
+        "tools/list" => a.meta_answer(host, conn, id, "\"result\":{\"tools\":${with_setup_tools(if a.meta.role is .Some(r) { r.tools.clone() } else { a.meta_tools() })}}")
+        "tools/call" => {
+            let name = if params is .Some(p) { text_at(p, "name") } else { "" }
+            let args = if params is .Some(p) { if node_at(p, "arguments") is .Some(x) { raw_of(x) } else { "{}" } } else { "{}" }
+            let by = Caller { host: host.clone(), conn, id: id.clone() }
+            if a.setup_call(by, name, args) || a.theme_call(by, name, args) { return }
+            if a.meta.role is .Some(r) { a.replies.push(Reply { area: r.area, tag: "tool ${conn} ${id}", host: host.clone(), op: name, body: args }) }
+            else { a.meta_call(Caller { host: host.clone(), conn, id }, name, args) }
+        }
+        // (a request it left the method out of is a reply to one never made)
+        "" => {}
+        _ => a.meta_answer(host, conn, id, "\"error\":{\"code\":-32601,\"message\":\"unknown method\"}")
+    }
+}
+
+/// Another app's tool has done what `r` asked, or says why not.
+pub fn App.meta_answered(mut a: App, r: Reply, text: str, wrong: bool) {
+    let rest = if r.tag.len > 5 { r.tag[5..r.tag.len].clone() } else { "" }
+    let .Some(at) = std.text.find_sub_in(rest, 0, rest.len, " ") else { return }
+    let conn = try { std.num.parse_i64(rest[0..at])? } catch { _ => return }
+    a.meta_said(Caller { host: r.host.clone(), conn, id: rest[at + 1..rest.len].clone() }, text, wrong)
+}
+
+fn App.meta_answer(mut a: App, host: str, conn: i64, id: str, body: str) {
+    a.tell(host, wire.Mcp { conn: .Some(conn), line: .Some("{\"jsonrpc\":\"2.0\",\"id\":${id},${body}}") }.write())
+}

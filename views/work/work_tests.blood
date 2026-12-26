@@ -1,0 +1,13 @@
+namespace views.work
+
+test "a scrolled output keeps its top as its end grows" {
+    let long = "0123456789".repeat(30)
+    let old = "first\n${long}"
+    assert joined(old, "${long}\nnew") == "first\n${long}\nnew"
+    assert joined(old, old) == old
+    assert joined(old, "nothing like it") == "nothing like it"
+}
+
+test "a fence is longer than any inside it" {
+    assert fenced("a ``` b", "") == "````\na ``` b\n````"
+}

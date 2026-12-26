@@ -1,0 +1,206 @@
+/// What's true of an ask, how it changes, and how it's said to whoever asked it.
+namespace daemon.bots
+
+pub fn KeptAsk.last(a: KeptAsk) -> Option<view KeptVersion> { if a.versions.len() == 0 { .None } else { a.versions.get_view(a.versions.len() - 1) } }
+
+/// The number of its latest version.
+pub fn KeptAsk.version_n(a: KeptAsk) -> i64 { if a.last() is .Some(v) { v.n } else { 0 } }
+
+/// Raised by a chat itself, not by a task's run.
+pub fn KeptAsk.is_chats(a: KeptAsk) -> bool { a.run == "" }
+
+pub fn KeptAsk.over(a: KeptAsk) -> bool { a.status is .Answered || a.status is .Withdrawn }
+
+/// Answered or withdrawn in the last two days: listed, under Dismissed.
+pub fn KeptAsk.dismissed(a: KeptAsk, now: f64) -> bool {
+    if !a.over() { return false }
+    let done = a.done ?? 0.0
+    let at = if done != 0.0 { done } else if a.answer is .Some(x) { x.at } else { 0.0 }
+    now - at < DISMISSED_S
+}
+
+pub fn KeptAsk.quiet(a: KeptAsk) -> bool { if a.answer is .Some(x) { x.quiet } else { false } }
+
+/// Still waiting, to its asker: a quiet dismissal isn't told.
+pub fn KeptAsk.waits(a: KeptAsk) -> bool { a.quiet() || a.status is .Waiting }
+
+pub fn KeptAsk.has_pending(a: KeptAsk) -> bool { a.comments.any(|c| c.pending) }
+
+pub fn KeptAsk.writer(a: KeptAsk, key: str) -> daemon.chats.Writer {
+    if a.writers.find_index(|w| w.key == key) is .Some(i) { a.writers[i].writer.clone() } else { .Nobody }
+}
+
+pub fn KeptAsk.has_writer(a: KeptAsk, key: str) -> bool { a.writers.any(|w| w.key == key) }
+
+pub fn KeptAsk.set_writer(mut a: KeptAsk, key: str, writer: daemon.chats.Writer) {
+    a.drop_writer(key)
+    a.writers.push(AskWriter { key: key.clone(), writer: writer.clone() })
+    a.writers.sort_by(|x, y| x.key.cmp(y.key))
+}
+
+pub fn KeptAsk.drop_writer(mut a: KeptAsk, key: str) { a.writers.retain(|w| w.key != key) }
+
+/// What was written to it by this id is taken.
+pub fn KeptAsk.took(mut a: KeptAsk, id: str) {
+    if id == "" { return }
+    a.taken.push(id.clone())
+    if a.taken.len() > ASK_TAKEN_MOST { let over = a.taken.len() - ASK_TAKEN_MOST; a.taken.drop_front(over) }
+}
+
+/// Closed, its answer said if there's one: its proposal, and where it was sent, let go of.
+pub fn KeptAsk.close(mut a: KeptAsk, status: wire.InboxAskStatus, move answer: Option<AskAnswer>, at: f64) {
+    if answer is .Some(_) { a.answer = move answer }
+    a.status = status
+    a.unroute()
+    a.done = .Some(at)
+}
+
+pub fn KeptAsk.unroute(mut a: KeptAsk) { a.proposal = .None; a.sent_to = ""; a.sent_to_name = "" }
+
+/// Waiting again: put anew, or replied to in its thread.
+pub fn KeptAsk.reopen(mut a: KeptAsk) {
+    a.status = .Waiting
+    a.answer = .None
+    a.proposal = .None
+    a.tell = false
+    a.drop_writer("")
+    if !a.has_pending() { a.writers.clear() }
+}
+
+/// An answer in words is all that's written and not taken yet, one after another.
+pub fn KeptAsk.join_comments(mut a: KeptAsk) {
+    let said = daemon.shorten(std.text.join([c.text.clone() for c in a.comments if c.pending && c.text != ""], "\n\n"), ASK_TEXT_MOST)
+    if std.mem.take(mut a.answer) is .Some(was) {
+        let x = was.clone()
+        if x.button == -1 { x.text = .Some(said) }
+        a.answer = .Some(move x)
+    }
+}
+
+/// A version more: its first and its latest are kept.
+pub fn KeptAsk.put(mut a: KeptAsk, move v: KeptVersion) {
+    a.versions.push(move v)
+    while a.versions.len() > ASK_VERSIONS_MOST { let _ = a.versions.try_remove(1) }
+}
+
+/// What it's called in the list: its title, else its body's first line that says something.
+pub fn title_of(v: KeptVersion) -> str {
+    if v.title != "" { return v.title.clone() }
+    for line in daemon.splitlines(v.body) {
+        let said = daemon.trimmed(line).to_owned()
+        let from: u64 = 0
+        while from < said.len && said.byte(from) == 35 { from += 1 }
+        let rest = daemon.trimmed(said[from..said.len]).to_owned()
+        if rest != "" && !rest.starts_with("![") && !rest.starts_with("|") { return daemon.shorten(rest, ASK_TITLE_MOST) }
+    }
+    ""
+}
+
+pub fn KeptAsk.title(a: KeptAsk) -> str { if a.last() is .Some(v) { title_of(v) } else { "" } }
+
+fn xml(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#x27;") }
+
+/// An ask's answer as its asker's told it: one <baude-inbox> block, the ask itself in it if `whole`.
+pub fn answer_said(a: KeptAsk, whole: bool) -> str {
+    let x = if a.answer is .Some(given) { given.clone() } else { AskAnswer {} }
+    let attrs = "ask=\"${xml(a.id)}\" title=\"${xml(a.title())}\" version=\"${a.version_n()}\""
+    if !a.is_chats() { attrs.push(" task=\"${xml(a.task_name)}\"") }
+    if x.by != "" { attrs.push(" by=\"${xml(x.by)}\"") }
+    let lines: Vec<str> = ["<baude-inbox ${attrs}>"]
+    if x.button >= 0 && x.label != "" { lines.push("<pressed index=\"${x.button}\">${xml(x.label)}</pressed>") }
+    for v in x.values.all {
+        let label = ""
+        if a.last() is .Some(at) { if at.form.find_index(|f| f.name == v.0) is .Some(i) { label = (at.form[i].label ?? "").clone() } }
+        let named = if label == "" { "" } else { " label=\"${xml(label)}\"" }
+        lines.push("<field name=\"${xml(v.0)}\"${named}>${xml(said_value(v.1))}</field>")
+    }
+    let text = x.text ?? ""
+    if text != "" { lines.push("<wrote>${xml(text)}</wrote>") }
+    if x.dismissed { lines.push("<dismissed>${xml(words.inbox.dismissed_said())}</dismissed>") }
+    if whole { lines.push("<ask>\n${xml(a.said())}\n</ask>") }
+    lines.push("</baude-inbox>")
+    std.text.join(lines, "\n")
+}
+
+/// An ask as a model or a Bot is told it.
+pub fn KeptAsk.said(a: KeptAsk) -> str {
+    let v = KeptVersion {}
+    if a.last() is .Some(at) { v = at.to_owned() }
+    let lines: Vec<str> = ["## ${title_of(v)}", "", daemon.trimmed(v.body).to_owned(), "", words.inbox.buttons_said()]
+    for i in 0..v.buttons.len() { lines.push("- ${i}: ${v.buttons[i].label}") }
+    if v.form.len() > 0 {
+        lines.push("")
+        lines.push(words.inbox.form_said())
+        for f in v.form { lines.push(field_said(f)) }
+    }
+    std.text.join(lines, "\n")
+}
+
+// ---- a model's own questions, as an ask
+
+/// What a request gives of a version; each left out is the one before's.
+pub struct Given {
+    pub title: Option<str> = .None
+    pub body: Option<str> = .None
+    pub pictures: Option<Vec<KeptPicture>> = .None
+    pub buttons: Option<Vec<wire.InboxButton>> = .None
+    pub form: Option<Vec<wire.TaskField>> = .None
+}
+
+priv fn option_line(o: QuestionOption) -> str { if o.description == "" { "- **${o.label}**" } else { "- **${o.label}**: ${o.description}" } }
+priv fn labelled(o: QuestionOption) -> str { if o.label == "" { "?" } else { o.label.clone() } }
+
+/// An AskUserQuestion's questions as an ask; none if it has none that can be one.
+pub fn question_given(qs: Vec<Question>) -> Option<Given> {
+    if qs.len() == 0 { return .None }
+    if qs.len() == 1 && !qs[0].multi {
+        let options = [o.clone() for o in qs[0].options if daemon.trimmed(o.label) != ""]
+        if options.len() == 0 || options.len() > 30 { return .None }
+        return .Some(Given {
+            title: .Some(qs[0].question.clone()),
+            body: .Some(std.text.join([option_line(o) for o in options], "\n")),
+            buttons: .Some([wire.InboxButton { label: o.label.clone() } for o in options]),
+            form: .Some([]),
+        })
+    }
+    let form: Vec<wire.TaskField> = []
+    let parts: Vec<str> = []
+    for i in 0..qs.len() {
+        let q = qs[i].clone()
+        parts.push("**${q.question}**\n\n${std.text.join([option_line(o) for o in q.options], "\n")}")
+        let label = if q.header == "" { q.question.clone() } else { q.header.clone() }
+        if q.multi {
+            for j in 0..q.options.len() { form.push(wire.TaskField { name: "q${i}_${j}", r#type: .Bool, label: .Some("${label}: ${q.options[j].label}") }) }
+        } else if q.options.len() > 0 {
+            form.push(wire.TaskField { name: "q${i}", r#type: .Choice, label: .Some(label.clone()), choices: [labelled(o) for o in q.options] })
+        }
+        form.push(wire.TaskField { name: "q${i}_other", r#type: .Text, label: .Some("${label}: ${words.common.other()}") })
+    }
+    .Some(Given {
+        title: .Some(if qs.len() > 1 { words.asks.has_question("Claude") } else { qs[0].question.clone() }),
+        body: .Some(std.text.join(parts, "\n\n")),
+        form: .Some(move form),
+        buttons: .Some([wire.InboxButton { label: words.asks.answer(), style: .Primary }, wire.InboxButton { label: words.asks.skip() }]),
+    })
+}
+
+/// What the call is given for a press of its ask, {question: answer} as JSON; none for Skip.
+pub fn question_answers(qs: Vec<Question>, form: Vec<wire.TaskField>, button: u64, values: Values) -> Option<str> {
+    let out = Values {}
+    if form.len() == 0 {
+        if qs.len() > 0 && button < qs[0].options.len() { out.set(qs[0].question, daemon.quoted(qs[0].options[button].label)) }
+        return .Some(out.json())
+    }
+    if button == 1 { return .None }
+    for i in 0..qs.len() {
+        let other = daemon.trimmed(said_value(values.get("q${i}_other") ?? "\"\"")).to_owned()
+        let said = other.clone()
+        if qs[i].multi {
+            let picked = [qs[i].options[j].label.clone() for j in 0..qs[i].options.len() if values.get("q${i}_${j}") == .Some("true")]
+            if other != "" { picked.push(other) }
+            said = std.text.join(picked, ", ")
+        } else if other == "" { said = said_value(values.get("q${i}") ?? "\"\"") }
+        if said != "" { out.set(qs[i].question, daemon.quoted(said)) }
+    }
+    .Some(out.json())
+}

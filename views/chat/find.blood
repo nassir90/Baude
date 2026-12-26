@@ -1,0 +1,157 @@
+/// Find in a transcript, for the bar over it (views/palette/find.blood): kit's page finds and marks what's open; what's folded
+/// with the words in it is opened for as long as they're looked for.
+namespace views.chat
+
+/// Looks for `words` in what a place shows; "" lets go, leaving open only what the match it was at is in.
+pub fn find(mut s: views.Model, at: views.At, words: str) {
+    let i = s.seat(at)
+    let low = kit.text.small(words)
+    let keep: Set<u64> = Set.new<u64>()
+    if low == "" {
+        if s.seats[i].chat.page.found_row() is .Some(r) {
+            if r < s.seats[i].chat.cells.len() {
+                let c = s.seats[i].chat.cells[r]
+                if c.in_run { if run_with(s, i, c.piece) is .Some(k) { let _ = keep.insert(k | RUN) } }
+                let _ = keep.insert(c.key)
+                let _ = keep.insert(c.key | OUT)
+            }
+        }
+        let was = std.mem.replace(mut s.seats[i].chat.unfolded, Set.new<u64>())
+        was.for_each(|k| { if keep.contains(k) { let _ = s.seats[i].chat.open.insert(k) } })
+    } else { s.seats[i].chat.unfolded = folds_with(s, i, low) }
+    s.seats[i].chat.turn += 1
+    s.seats[i].chat.page.find(words)
+    s.touch(.Chat)
+}
+
+/// What's come since is unfolded too, with the words in it.
+pub fn find_more(mut s: views.Model, at: views.At, words: str) {
+    let i = s.seat(at)
+    let now = folds_with(s, i, kit.text.small(words))
+    let n = s.seats[i].chat.unfolded.len()
+    now.for_each(|k| { let _ = s.seats[i].chat.unfolded.insert(k) })
+    if s.seats[i].chat.unfolded.len() != n { s.seats[i].chat.turn += 1; s.touch(.Chat) }
+}
+
+/// To the next, or the one before.
+pub fn find_step(mut s: views.Model, at: views.At, back: bool) { let i = s.seat(at); s.seats[i].chat.page.step(back); s.touch(.Chat) }
+
+/// Which match it's at, from 1; how many; and whether there's more on the page still to look in.
+pub fn found(s: views.Model, at: views.At) -> (u64, u64, bool) { s.seats[s.seat(at)].chat.page.found_at() }
+
+/// Its end has been read.
+pub fn loaded(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].chat
+    if s.app.talk_at(c.host, c.chat) is .Some(t) { s.app.talks[t].talk.loaded } else { false }
+}
+
+/// To the match in the message that says `about`: the first such, else it stays where it is.
+pub fn find_near(mut s: views.Model, at: views.At, about: str) {
+    let i = s.seat(at)
+    let c = s.seats[i].chat
+    let want = squeezed(about)
+    let .Some(n) = s.app.talk_at(c.host, c.chat) else { return }
+    let to: Option<u64> = .None
+    for j in 0..c.page.found_at().1 {
+        let r = c.page.row_found(j)
+        if r >= c.cells.len() || c.cells[r].piece < s.app.talks[n].talk.first { continue }
+        let k = c.cells[r].piece - s.app.talks[n].talk.first
+        if k < s.app.talks[n].talk.len() && squeezed(s.app.talks[n].talk.piece(k).text).contains(want) { to = .Some(j); break }
+    }
+    if to is .Some(j) { s.seats[i].chat.page.go_found(j); s.touch(.Chat) }
+}
+
+/// Only its letters: however its lines broke.
+fn squeezed(t: str) -> str {
+    let out = ""
+    for w in t.split_whitespace() { out.push(w) }
+    out
+}
+
+/// Older messages than those held, to look in.
+pub fn more_before(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].chat
+    if s.app.talk_at(c.host, c.chat) is .Some(t) { s.app.talks[t].talk.loaded && s.app.talks[t].talk.start > 0 } else { false }
+}
+
+pub fn read_before(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    s.app.read_older(host, chat)
+}
+
+/// Where its oldest line held starts, and how often it changed: to look again as more comes.
+pub fn sign(s: views.Model, at: views.At) -> (u64, u64) {
+    let c = s.seats[s.seat(at)].chat
+    if s.app.talk_at(c.host, c.chat) is .Some(t) { (s.app.talks[t].talk.start, s.app.talks[t].turn) } else { (0, 0) }
+}
+
+/// The one line selected on it, to be looked for as find opens; "" for more or none.
+pub fn picked_line(mut s: views.Model, at: views.At) -> str {
+    let t = picked(mut s, at).trim().clone()
+    if t.len > 200 || t.contains("\n") { "" } else { move t }
+}
+
+fn run_with(s: views.Model, i: u64, piece: u64) -> Option<u64> {
+    let c = s.seats[i].chat
+    let t = s.app.talk_at(c.host, c.chat)?
+    let talk = s.app.talks[t].talk
+    if piece < talk.first || piece >= talk.first + talk.len() { return .None }
+    let k = piece - talk.first
+    while k > 0 && folded_call(talk, k - 1) { k -= 1 }
+    .Some(talk.first + k)
+}
+
+fn folded_call(t: client.Talk, k: u64) -> bool { let p = t.piece(k); p.sort is .Call && t.call_folds(p.n) }
+
+/// The keys (as in `Seat.open`) of every fold with these words in it.
+fn folds_with(s: views.Model, i: u64, low: str) -> Set<u64> {
+    let out: Set<u64> = Set.new<u64>()
+    let c = s.seats[i].chat
+    let .Some(n) = s.app.talk_at(c.host, c.chat) else { return out }
+    let t = s.app.talks[n].talk
+    // The run the calls are in, while they are.
+    let (run, many): (u64, u64) = (0, 0)
+    for k in 0..t.len() {
+        let p = t.piece(k)
+        let key = t.first + k
+        if !(p.sort is .Call) {
+            many = 0
+            let there = match p.sort {
+                .From | .Fold => kit.text.has_words(p.text, low)
+                .Compaction => kit.text.has_words(t.marks[p.n].summary, low)
+                .Answer => kit.text.has_words(t.answers[p.n].ask, low)
+                _ => false
+            }
+            if there { let _ = out.insert(key) }
+            continue
+        }
+        let x = t.calls[p.n]
+        if folded_call(t, k) { if many == 0 { run = key }; many += 1 } else { many = 0 }
+        let hit = false
+        // (its input is JSON: only what's shown of it counts, and that's made only where the words may be)
+        if (low.contains("\"") || low.contains("\\") || kit.text.has_words(x.input, low)) && !client.input_redundant(x.name, x.input) && in_input(x, low) { let _ = out.insert(key); hit = true }
+        if kit.text.has_words(x.output, low) && client.card_buttons(x.name, x.output, x.state, false).output { let _ = out.insert(key | OUT); hit = true }
+        if hit && many > 0 { let _ = out.insert(run | RUN) }
+    }
+    out
+}
+
+/// They're in what a call's card shows of its input.
+fn in_input(x: client.Call, low: str) -> bool {
+    match client.input_view(x.name, x.input) {
+        .Diff { note, hunks, .. } => kit.text.has_words(note, low) || hunks.any(|h| h.old.any(|o| kit.text.has_words(o, low)) || h.new.any(|o| kit.text.has_words(o, low)))
+        .Write { note, text, .. } => kit.text.has_words(note, low) || kit.text.has_words(text, low)
+        .Todos(list) => list.any(|d| kit.text.has_words(d.text, low))
+        .Pattern { pattern, rest, .. } => kit.text.has_words(pattern, low) || in_rows(rest, low)
+        .Fetch { url, prompt, .. } => kit.text.has_words(url, low) || kit.text.has_words(prompt, low)
+        .Prompt { prompt, rest } => kit.text.has_words(prompt, low) || in_rows(rest, low)
+        .Selection { labels, rest } => labels.any(|o| kit.text.has_words(o, low)) || in_rows(rest, low)
+        .Questions(list) => list.any(|q| kit.text.has_words(q.question, low) || kit.text.has_words(q.answer ?? "", low) || q.options.any(|o| kit.text.has_words(o.label, low) || kit.text.has_words(o.about, low)))
+        .Shell { command, rest, .. } => kit.text.has_words(command, low) || in_rows(rest, low)
+        .Table(rows) => in_rows(rows, low)
+        .Json(json) => kit.text.has_words(json, low)
+    }
+}
+
+fn in_rows(rows: Vec<client.ArgRow>, low: str) -> bool { rows.any(|r| kit.text.has_words(r.said, low)) }

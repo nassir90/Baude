@@ -1,0 +1,289 @@
+/// Home of the Kubernetes view: what the whole cluster's pods ask of it and use, by namespace and by node.
+namespace daemon.machine
+
+pub const KUBE_REFRESH_S: i64 = 10
+const HISTORY_S: f64 = 1800.0
+
+/// CPU (cores) and memory (bytes): requested, limits; none where nothing says one.
+struct KubeAsks { cpu: Option<f64> = .None, cpu_most: Option<f64> = .None, memory: Option<f64> = .None, memory_most: Option<f64> = .None }
+
+struct KubePodAsks { space: str, name: str, node: str, asks: KubeAsks }
+
+/// What Home is made of: the pods that hold on to their node's CPU and memory, the nodes with what they can give, and the
+/// pods' use by "namespace/name" (none without a metrics API).
+pub struct KubeTotals {
+    pods: Vec<KubePodAsks> = []
+    nodes: Vec<(str, Option<f64>, Option<f64>)> = []
+    used: Option<Map<str, (f64, f64)>> = .None
+}
+
+const SUMMARY_PODS: str = r#"jsonpath={range .items[*]}{"pod\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.spec.overhead}{"\n"}{range .spec.initContainers[*]}{"init\t"}{.restartPolicy}{"\t"}{.resources}{"\n"}{end}{range .spec.containers[*]}{"container\t\t"}{.resources}{"\n"}{end}{end}"#
+
+fn asks_in(resources: str) -> KubeAsks {
+    if !daemon.is_json(resources) { return KubeAsks {} }
+    KubeAsks { cpu: quantity_in(within(resources, "requests.cpu")), cpu_most: quantity_in(within(resources, "limits.cpu")), memory: quantity_in(within(resources, "requests.memory")), memory_most: quantity_in(within(resources, "limits.memory")) }
+}
+
+/// What a pod asks for of one thing, as the scheduler reckons it: all its containers together, or what its start needs if
+/// that's more. An init container that stays (a sidecar) counts with both.
+fn pod_total(running: Vec<Option<f64>>, init: Vec<(bool, Option<f64>)>, extra: Option<f64>, asked: bool) -> Option<f64> {
+    if running.all(|x: Option<f64>| -> bool { x is .None }) && init.all(|x: (bool, Option<f64>)| -> bool { x.1 is .None }) { return if asked { extra } else { .None } }
+    let total = 0.0
+    for x in running { total += x ?? 0.0 }
+    let sidecars = 0.0
+    let peak = 0.0
+    for x in init {
+        let v = x.1 ?? 0.0
+        if x.0 { total += v; sidecars += v; peak = std.num.max<f64>(peak, sidecars) } else { peak = std.num.max<f64>(peak, v + sidecars) }
+    }
+    .Some(std.num.max<f64>(total, peak) + (extra ?? 0.0))
+}
+
+/// The pods in SUMMARY_PODS' lines.
+fn summary_pods(text: str) -> Vec<KubePodAsks> {
+    let out: Vec<KubePodAsks> = []
+    let running: Vec<KubeAsks> = []
+    let init: Vec<(bool, KubeAsks)> = []
+    let over = KubeAsks {}
+    let lines = daemon.splitlines(text)
+    for i in 0..=lines.len() {
+        let line = if i < lines.len() { lines[i].clone() } else { "pod\t" }
+        let p = std.text.splitn(line, "\t", 5)
+        if p[0] == "pod" {
+            if out.len() > 0 {
+                out[out.len() - 1].asks = KubeAsks {
+                    cpu: pod_total([r.cpu for r in running], [(x.0, x.1.cpu) for x in init], over.cpu, true),
+                    cpu_most: pod_total([r.cpu_most for r in running], [(x.0, x.1.cpu_most) for x in init], over.cpu, false),
+                    memory: pod_total([r.memory for r in running], [(x.0, x.1.memory) for x in init], over.memory, true),
+                    memory_most: pod_total([r.memory_most for r in running], [(x.0, x.1.memory_most) for x in init], over.memory, false),
+                }
+            }
+            if i == lines.len() { break }
+            running = []
+            init = []
+            let more = if p.len() > 4 && daemon.is_json(p[4]) { p[4].clone() } else { "{}" }
+            over = KubeAsks { cpu: quantity_in(within(more, "cpu")), memory: quantity_in(within(more, "memory")) }
+            out.push(KubePodAsks { space: if p.len() > 1 { p[1].clone() } else { "" }, name: if p.len() > 2 { p[2].clone() } else { "" }, node: if p.len() > 3 { p[3].clone() } else { "" }, asks: KubeAsks {} })
+            continue
+        }
+        if out.len() == 0 || (p[0] != "init" && p[0] != "container") { continue }
+        let q = std.text.splitn(line, "\t", 3)
+        let r = asks_in(if q.len() > 2 { q[2] } else { "" })
+        if p[0] == "init" { init.push((q[1] == "Always", r)) } else { running.push(r) }
+    }
+    out
+}
+
+fn kube_raw_metrics(mut k: KubeKept, context: str, what: str) -> Option<Vec<str>> needs { Runs, daemon.Native } {
+    let said = try { kube_get(mut k, context, ["--raw", "/apis/metrics.k8s.io/v1beta1/$what"])? } catch { _ => return .None }
+    if said == "" { return .Some([]) }
+    if daemon.is_json(said) { .Some(items_of(within(said, "items"))) } else { .None }
+}
+
+fn usage_of(item: str) -> (f64, f64) { (quantity_in(within(item, "usage.cpu")) ?? 0.0, quantity_in(within(item, "usage.memory")) ?? 0.0) }
+
+/// What each pod uses, its containers together.
+fn kube_pods_use(mut k: KubeKept, context: str) -> Option<Map<str, (f64, f64)>> needs { Runs, daemon.Native } {
+    let out = Map.new<str, (f64, f64)>()
+    for p in kube_raw_metrics(mut k, context, "pods")? {
+        let cpu = 0.0
+        let memory = 0.0
+        for c in items_of(within(p, "containers")) { let u = usage_of(c); cpu += u.0; memory += u.1 }
+        out.insert("${said_raw(within(p, "metadata.namespace"))}/${said_raw(within(p, "metadata.name"))}", (cpu, memory))
+    }
+    .Some(out)
+}
+
+fn kube_nodes_use(mut k: KubeKept, context: str) -> Option<Map<str, (f64, f64)>> needs { Runs, daemon.Native } {
+    let out = Map.new<str, (f64, f64)>()
+    for n in kube_raw_metrics(mut k, context, "nodes")? { out.insert(said_raw(within(n, "metadata.name")), usage_of(n)) }
+    .Some(out)
+}
+
+/// What a page's rows are made with besides its objects.
+pub fn kube_meters(mut k: KubeKept, context: str, resource: str) -> KubeMeters needs { Runs, daemon.Native } {
+    let m = KubeMeters {}
+    if resource == "pods" { m.pods = kube_pods_use(mut k, context) }
+    if resource == "nodes" { m.nodes = kube_nodes_use(mut k, context) }
+    m.now = daemon.now()
+    m
+}
+
+pub fn kube_totals(mut k: KubeKept, context: str) -> KubeTotals needs { Runs, daemon.Native } fails { KubeError } {
+    let out = KubeTotals { pods: summary_pods(kube_get(mut k, context, ["pods", "--all-namespaces", "--field-selector=status.phase!=Succeeded,status.phase!=Failed", "-o", SUMMARY_PODS])?) }
+    let nodes = try { kube_get(mut k, context, ["nodes", "-o", "custom-columns=NAME:.metadata.name,CPU:.status.allocatable.cpu,MEMORY:.status.allocatable.memory", "--no-headers"])? } catch { _ => "" }
+    for line in daemon.splitlines(nodes) { let w = daemon.words_of(line); if w.len() == 3 { out.nodes.push((w[0].clone(), quantity(w[1]), quantity(w[2]))) } }
+    out.used = kube_pods_use(mut k, context)
+    out
+}
+
+/// What some pods add up to.
+pub struct KubeTally { cpu: f64 = 0.0, cpu_used: Option<f64> = .None, cpu_most: Option<f64> = .None, memory: f64 = 0.0, memory_used: Option<f64> = .None, memory_most: Option<f64> = .None, pods: i64 = 0 }
+
+fn KubeTally.blank(metrics: bool) -> KubeTally { let u: Option<f64> = if metrics { .Some(0.0) } else { .None }; KubeTally { cpu_used: u, memory_used: u } }
+
+fn plus(a: Option<f64>, b: Option<f64>) -> Option<f64> { if b is .Some(y) { .Some((a ?? 0.0) + y) } else { a } }
+
+fn KubeTally.add(mut t: KubeTally, p: KubePodAsks, used: Option<(f64, f64)>) {
+    t.cpu += p.asks.cpu ?? 0.0
+    t.cpu_most = plus(t.cpu_most, p.asks.cpu_most)
+    t.memory += p.asks.memory ?? 0.0
+    t.memory_most = plus(t.memory_most, p.asks.memory_most)
+    if used is .Some(u) { t.cpu_used = plus(t.cpu_used, .Some(u.0)); t.memory_used = plus(t.memory_used, .Some(u.1)) }
+    t.pods += 1
+}
+
+/// The pods of some namespaces (none given: all), added up by what `of` says of each.
+fn tallied(r: KubeTotals, spaces: Option<Vec<str>>, by_node: bool) -> Vec<(str, KubeTally)> {
+    let out: Vec<(str, KubeTally)> = []
+    for p in r.pods {
+        if spaces is .Some(all) && !all.contains(p.space) { continue }
+        let key = if by_node { p.node.clone() } else { p.space.clone() }
+        let i = out.find_index(|x: (str, KubeTally)| -> bool { x.0 == key }) ?? out.len()
+        if i == out.len() { out.push((key, KubeTally.blank(r.used is .Some(_)))) }
+        let used: Option<(f64, f64)> = if r.used is .Some(m) { m.lookup("${p.space}/${p.name}") } else { .None }
+        out[i].1.add(p, used)
+    }
+    out
+}
+
+/// A sample kept for the lines Home draws: each namespace's CPU requested and used, memory requested and used.
+pub struct KubeSample { pub at: f64, pub spaces: Vec<(str, f64, Option<f64>, f64, Option<f64>)> }
+
+pub fn kube_sample(r: KubeTotals, at: f64) -> KubeSample {
+    KubeSample { at, spaces: [(x.0.clone(), x.1.cpu, x.1.cpu_used, x.1.memory, x.1.memory_used) for x in tallied(r, .None, false)] }
+}
+
+fn KubeSample.json(s: KubeSample, spaces: Option<Vec<str>>) -> str {
+    let cpu = 0.0
+    let memory = 0.0
+    let cpu_used: Option<f64> = .None
+    let memory_used: Option<f64> = .None
+    for x in s.spaces {
+        if spaces is .Some(all) && !all.contains(x.0) { continue }
+        cpu += x.1
+        cpu_used = plus(cpu_used, x.2)
+        memory += x.3
+        memory_used = plus(memory_used, x.4)
+    }
+    "{\"at\":${daemon.num(s.at)},\"cpu_requests\":${daemon.num(cpu)},\"cpu_used\":${num_or_null(cpu_used)},\"memory_requests\":${daemon.num(memory)},\"memory_used\":${num_or_null(memory_used)}}"
+}
+
+fn num_or_null(x: Option<f64>) -> str { if x is .Some(n) { daemon.num(n) } else { "null" } }
+fn cores_said(x: Option<f64>) -> str { if x is .Some(n) { std.text.fmt_f64_fixed_ties_even(n, 2) } else { "N/A" } }
+fn percent_said(x: f64) -> str { "${std.text.fmt_f64_fixed_ties_even(x, 0)}%" }
+/// How many hundredths of `of` a number is.
+fn percent(n: Option<f64>, of: Option<f64>) -> Option<f64> {
+    let whole = of?
+    if whole == 0.0 { .None } else { .Some(100.0 * n? / whole) }
+}
+
+fn amount_said(v: Option<f64>, memory: bool) -> str { if memory { daemon.iec(v) } else { cores_said(v) } }
+/// How much of what there is, "" where that isn't known.
+fn share_said(n: Option<f64>, can: Option<f64>) -> str { if percent(n, can) is .Some(p) { percent_said(p) } else { "" } }
+
+fn use_json(title: str, asked: f64, used: Option<f64>, most: Option<f64>, can: Option<f64>, memory: bool) -> str {
+    let all: str = ""
+    if can is .Some(a) {
+        if memory { all = daemon.iec(.Some(a)) } else {
+            let short = std.text.fmt_f64_fixed_ties_even(a, 2)
+            let n = try { std.num.parse_f64(short)? } catch { _ => a }
+            all = daemon.copy.say_with("kube.cores", [("n", if a == a.to_i64().to_f64() { daemon.copy.num(a.to_i64()) } else { daemon.copy.Arg.Float { value: n } })])
+        }
+    }
+    let f = daemon.Fields.new()
+    f.text("title", title)
+    f.raw("requests", daemon.num(asked))
+    f.raw("used", num_or_null(used))
+    f.raw("limits", num_or_null(most))
+    f.raw("allocatable", num_or_null(can))
+    f.raw("cells", daemon.quoted_all([amount_said(.Some(asked), memory), amount_said(used, memory), if most is .None { "–" } else { amount_said(most, memory) }, all]))
+    f.raw("shares", daemon.quoted_all([share_said(.Some(asked), can), share_said(used, can), share_said(most, can)]))
+    f.finish()
+}
+
+/// A table of shares' columns: a title, a kind, and for a share the two columns it's of.
+const SPACE_COLUMNS: [(str, str, str); 12] = [
+    ("Namespace", "name", ""), ("Pods", "count", ""), ("CPU requested", "cores", ""), ("CPU used", "cores", ""), ("CPU limits", "cores", ""), ("CPU % of requests", "share", "[3,2]"), ("CPU % of limits", "share", "[3,4]"),
+    ("Memory requested", "bytes", ""), ("Memory used", "bytes", ""), ("Memory limits", "bytes", ""), ("Memory % of requests", "share", "[8,7]"), ("Memory % of limits", "share", "[8,9]"),
+]
+const NODE_COLUMNS: [(str, str, str); 10] = [
+    ("Node", "name", ""), ("Pods", "count", ""), ("CPU requested", "cores", ""), ("CPU used", "cores", ""), ("CPU limits", "cores", ""), ("CPU allocatable", "cores", ""),
+    ("Memory requested", "bytes", ""), ("Memory used", "bytes", ""), ("Memory limits", "bytes", ""), ("Memory allocatable", "bytes", ""),
+]
+
+fn share_columns_json(columns: [(str, str, str)]) -> str {
+    listed_json(["{\"title\":${daemon.quoted(c.0)},\"kind\":\"${c.1}\"${if c.2 == "" { "" } else { ",\"of\":${c.2}" }}}" for c in columns])
+}
+
+fn share_row(name: str, title: str, numbers: Vec<Option<f64>>, columns: [(str, str, str)], metrics: bool) -> str {
+    let keys: Vec<str> = [daemon.quoted(std.text.lower(title))]
+    let cells: Vec<str> = [title.clone()]
+    for i in 0..numbers.len() {
+        let n = numbers[i]
+        let (called, kind, _) = columns[i + 1].clone()
+        keys.push(num_or_null(n))
+        cells.push(match kind {
+            "share" => if n is .Some(x) { percent_said(x) } else { "–" }
+            "count" => "${(n ?? 0.0).to_i64()}"
+            _ => if n is .None { if !metrics && called.ends_with(" used") { "N/A" } else { "–" } } else if kind == "bytes" { daemon.iec(n) } else { cores_said(n) }
+        })
+    }
+    "{\"name\":${daemon.quoted(name)},\"cells\":${daemon.quoted_all(cells)},\"keys\":${listed_json(keys)}}"
+}
+
+/// A namespace that takes a number that's 0 for none.
+fn some_number(x: f64) -> Option<f64> { if x == 0.0 { .None } else { .Some(x) } }
+
+/// Rows (their CPU used, their CPU asked for, their name, themselves) in their order: the most used first, then the most
+/// asked for, then by name.
+fn busiest(rows: Vec<(f64, f64, str, str)>) -> str {
+    let all = rows.clone()
+    all.sort_unstable_by { a, b => if a.0 != b.0 { if a.0 > b.0 { .Less } else { .Greater } } else if a.1 != b.1 { if a.1 > b.1 { .Less } else { .Greater } } else { a.2.cmp(b.2) } }
+    listed_json([x.3.clone() for x in all])
+}
+
+/// Home's numbers; `history` the samples since what the view has, `began` when the first was taken.
+pub fn kube_summary(r: KubeTotals, spaces: Option<Vec<str>>, history: Vec<KubeSample>, began: f64) -> str {
+    let metrics = r.used is .Some(_)
+    let total = KubeTally.blank(metrics)
+    for p in r.pods {
+        if spaces is .Some(all) && !all.contains(p.space) { continue }
+        let used: Option<(f64, f64)> = if r.used is .Some(m) { m.lookup("${p.space}/${p.name}") } else { .None }
+        total.add(p, used)
+    }
+    let can_cpu: Option<f64> = .None
+    let can_memory: Option<f64> = .None
+    for n in r.nodes { can_cpu = plus(can_cpu, .Some(n.1 ?? 0.0)); can_memory = plus(can_memory, .Some(n.2 ?? 0.0)) }
+    let space_rows: Vec<(f64, f64, str, str)> = []
+    for (name, t) in tallied(r, spaces, false) {
+        let row = share_row(name, name, [.Some(t.pods.to_f64()), .Some(t.cpu), t.cpu_used, t.cpu_most, percent(t.cpu_used, some_number(t.cpu)), percent(t.cpu_used, t.cpu_most), .Some(t.memory), t.memory_used, t.memory_most, percent(t.memory_used, some_number(t.memory)), percent(t.memory_used, t.memory_most)], SPACE_COLUMNS, metrics)
+        space_rows.push((t.cpu_used ?? -1.0, t.cpu, std.text.lower(name), row))
+    }
+    let by_node = tallied(r, spaces, true)
+    let nodes: Vec<(str, str, Option<f64>, Option<f64>)> = [(n.0.clone(), n.0.clone(), n.1, n.2) for n in r.nodes]
+    if by_node.any(|x: (str, KubeTally)| -> bool { x.0 == "" }) { nodes.push(("", words.kube.unscheduled(), .None, .None)) }
+    let node_rows: Vec<(f64, f64, str, str)> = []
+    for n in nodes {
+        let t = KubeTally.blank(metrics)
+        for x in by_node { if x.0 == n.0 { t = x.1.clone() } }
+        let row = share_row(n.0, n.1, [.Some(t.pods.to_f64()), .Some(t.cpu), t.cpu_used, t.cpu_most, n.2, .Some(t.memory), t.memory_used, t.memory_most, n.3], NODE_COLUMNS, metrics)
+        node_rows.push((t.cpu_used ?? -1.0, t.cpu, std.text.lower(n.1), row))
+    }
+    let f = daemon.Fields.new()
+    f.raw("cpu", use_json("CPU", total.cpu, total.cpu_used, total.cpu_most, can_cpu, false))
+    f.raw("memory", use_json("Memory", total.memory, total.memory_used, total.memory_most, can_memory, true))
+    f.flag("metrics", metrics)
+    f.int("pods", total.pods)
+    f.raw("namespace_columns", share_columns_json(SPACE_COLUMNS))
+    f.raw("namespaces", busiest(space_rows))
+    f.raw("node_columns", share_columns_json(NODE_COLUMNS))
+    f.raw("nodes", busiest(node_rows))
+    f.int("sorted_by", 3)
+    f.int("shown", 10)
+    f.raw("history", listed_json([s.json(spaces) for s in history]))
+    f.int("every", KUBE_REFRESH_S)
+    f.int("minutes", (HISTORY_S / 60.0).to_i64())
+    f.raw("began", daemon.num(began))
+    f.finish()
+}

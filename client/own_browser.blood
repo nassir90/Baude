@@ -1,0 +1,474 @@
+/// A person's own browser (Emission): its tabs, where they've been, and what their pages ask. The pages are the shell's (`Do.Web`); this says
+/// what's to be done with them, and hears how they are.
+namespace client
+
+/// The profile that's always there. The others have an id of their own, which a new name leaves as it is.
+pub const PROFILE_DEFAULT: str = "d2fc1f17-830c-5be0-87f4-f503058a443b"
+const BEEN_MOST: u64 = 5000
+const OFFERS: u64 = 8
+const DAY: u64 = 86400
+const SHUT_MOST: u64 = 25
+/// Pages of the browser's own, drawn by the app: `emission:history`, `emission:bookmarks`, `emission:downloads`.
+const LISTS: str = "emission:"
+/// What a private window's profile is called: its number after it. The shell keeps nothing of one.
+const PRIVATE: str = "private-"
+
+pub fn is_private(profile: str) -> bool { profile.starts_with(PRIVATE) }
+pub fn private_profile(n: u32) -> str { "${PRIVATE}${n}" }
+pub fn list_page(what: str) -> str { "${LISTS}${what}" }
+/// Which of those lists an address is, "" for a page.
+pub fn list_in(url: str) -> str { if url.starts_with(LISTS) { url[LISTS.len..url.len].clone() } else { "" } }
+
+pub struct WebTab {
+    /// The shell's number for its page.
+    pub n: u32
+    pub url: str
+    pub title: str = ""
+    pub loading: bool = false
+    pub part: f64 = 0.0
+    pub back: bool = false
+    pub forward: bool = false
+    /// Why its page didn't come.
+    pub trouble: str = ""
+    /// The shell has its page: one from before a restart is made once it's looked at.
+    made: bool = false
+    noted: str = ""
+    fell: u64 = 0
+}
+
+/// A page it's been to: `last` in seconds since 1970.
+@derive(Eq, Show)
+pub struct Been { pub url: str, pub title: str = "", pub times: u64 = 0, pub last: u64 = 0 }
+
+/// A page kept to be come back to, by the profile it's kept in.
+@derive(std.Json, Eq, Show)
+pub struct Bookmarked { pub profile: str = "", pub url: str = "", pub title: str = "" }
+
+/// A file that's come, or is coming: `n` is the shell's number while it is, 0 after.
+@derive(std.Json, Eq, Show)
+pub struct Loaded { pub n: u64 = 0, pub name: str = "", pub path: str = "", pub part: f64 = 0.0, pub error: str = "", pub at: u64 = 0, pub passing: bool = false }
+
+pub struct WebAsk {
+    pub ask: u64, pub tab: u32, pub kind: str, pub message: str = "", pub default: str = "", pub host: str = "", pub realm: str = ""
+    pub again: bool = false, pub many: bool = false, pub folders: bool = false
+}
+
+/// A line over the page, and the file it's about.
+@derive(Eq, Show)
+pub struct WebSaid { pub text: str, pub path: str = "" }
+
+pub struct OwnBrowser {
+    pub profile: str = ""
+    pub tabs: Vec<WebTab> = []
+    /// The tab in front, by its number. 0: none.
+    pub front: u32 = 0
+    pub been: Vec<Been> = []
+    /// What pages wait on, the oldest first.
+    pub asks: Vec<WebAsk> = []
+    pub said: Option<WebSaid> = .None
+    /// Trackers are kept from following the person from site to site.
+    pub blocks: bool = false
+    pub zoom: f64 = 1.0
+    /// What its pages want opened in tabs of their own, and whether in front.
+    pub wants: Vec<(str, bool)> = []
+    /// Its files' news, for the list of them.
+    pub loads: Vec<Loaded> = []
+    /// The tabs closed, the last one last: their address and place.
+    shut: Vec<(str, u64)> = []
+    /// For the shell, each a `Do.Web`'s data.
+    pub out: Vec<str> = []
+    /// Its tabs, or where it's been, are to be written down.
+    pub moved: bool = false
+    pub went: bool = false
+}
+
+fn OwnBrowser.at(b: OwnBrowser, n: u32) -> Option<u64> { b.tabs.find_index(|t| t.n == n) }
+pub fn OwnBrowser.now(b: OwnBrowser) -> Option<WebTab> { let i = b.at(b.front)?; .Some(b.tabs[i].clone()) }
+pub fn WebTab.name(t: WebTab) -> str { if list_in(t.url) == "history" { "History" } else if list_in(t.url) == "bookmarks" { words.bookmarks.list() } else if list_in(t.url) == "downloads" { "Downloads" } else if t.title != "" { t.title.clone() } else if t.url != "" { t.url.clone() } else { words.browser.untitled_tab() } }
+
+fn OwnBrowser.tell(mut b: OwnBrowser, n: u32, what: str, more: str = "") { b.out.push("{\"do\":\"${what}\",\"id\":${n}${more}}") }
+
+/// A tab on `url`, with the shell's next free number; in front, or behind.
+pub fn OwnBrowser.open(mut b: OwnBrowser, n: u32, url: str, front: bool) {
+    let i = if b.at(b.front) is .Some(k) { k + 1 } else { b.tabs.len() }
+    if front || b.front == 0 { i = b.tabs.len() }
+    try { b.tabs.insert(i, WebTab { n, url: url.clone() })? } catch { _ => return }
+    b.moved = true
+    if front || b.front == 0 { b.pick(n) } else { b.make(i) }
+}
+
+fn OwnBrowser.make(mut b: OwnBrowser, i: u64) {
+    if b.tabs[i].made || list_in(b.tabs[i].url) != "" { return }
+    b.tabs[i].made = true
+    b.tabs[i].loading = b.tabs[i].url != "about:blank"
+    let (n, url) = (b.tabs[i].n, b.tabs[i].url.clone())
+    let more = ",\"url\":${quoted(url)},\"block\":${b.blocks}"
+    if b.profile != "" { more.push(",\"profile\":${quoted(b.profile)}") }
+    b.tell(n, "open", more)
+    if b.zoom != 1.0 { b.tell(n, "zoom", ",\"level\":${b.zoom}") }
+}
+
+/// The shell had no page for it: looked at again, it's asked for again.
+pub fn OwnBrowser.unmade(mut b: OwnBrowser, n: u32, why: str) {
+    let .Some(i) = b.at(n) else { return }
+    b.tabs[i].made = false
+    b.tabs[i].loading = false
+    b.tabs[i].trouble = why.clone()
+}
+
+pub fn OwnBrowser.pick(mut b: OwnBrowser, n: u32) {
+    let .Some(i) = b.at(n) else { return }
+    if b.front != n { b.front = n; b.moved = true }
+    b.make(i)
+}
+
+/// The one `by` further on, round the ends.
+pub fn OwnBrowser.step(mut b: OwnBrowser, by: i64) {
+    let many = b.tabs.len().to_i64()
+    let .Some(i) = b.at(b.front) else { return }
+    if many > 1 { let to = (i.to_i64() + by + many) % many; b.pick(b.tabs[to.to_u64()].n) }
+}
+
+/// The k-th, from 1; 9 is the last.
+pub fn OwnBrowser.nth(mut b: OwnBrowser, k: u64) {
+    let many = b.tabs.len()
+    let i = if k == 9 { many } else { k }
+    if i > 0 && i <= many { b.pick(b.tabs[i - 1].n) }
+}
+
+/// Closed: the one that takes its place is in front, or the one before. False: it was the last.
+pub fn OwnBrowser.close(mut b: OwnBrowser, n: u32) -> bool {
+    let .Some(i) = b.at(n) else { return b.tabs.len() > 0 }
+    b.let_go(n)
+    if b.tabs[i].made { b.tell(n, "close") }
+    let url = b.tabs[i].url.clone()
+    if url != "" && url != "about:blank" { b.shut.push((move url, i)); if b.shut.len() > SHUT_MOST { let _ = b.shut.try_remove(0) } }
+    try { let _ = b.tabs.remove(i)? } catch { _ => return b.tabs.len() > 0 }
+    b.moved = true
+    if b.front == n {
+        b.front = 0
+        if b.tabs.len() > 0 { b.pick(b.tabs[std.num.min(i, b.tabs.len() - 1)].n) }
+    }
+    b.tabs.len() > 0
+}
+
+/// The tab closed last there again, in its place, with the shell's next free number. False: none's been closed.
+pub fn OwnBrowser.reopen(mut b: OwnBrowser, n: u32) -> bool {
+    let x = try { b.shut.pop()? } catch { _ => return false }
+    b.open(n, x.0, true)
+    b.carry(n, std.num.min(x.1, b.tabs.len() - 1))
+    true
+}
+
+pub fn OwnBrowser.can_reopen(b: OwnBrowser) -> bool { b.shut.len() > 0 }
+
+/// One of the browser's own lists: in the tab that has it, or in one of its own.
+pub fn OwnBrowser.list(mut b: OwnBrowser, n: u32, what: str) {
+    let url = list_page(what)
+    if b.tabs.find_index(|t| t.url == url) is .Some(i) { let had = b.tabs[i].n; b.pick(had) } else { b.open(n, url, true) }
+}
+
+/// A tab carried to another's place.
+pub fn OwnBrowser.carry(mut b: OwnBrowser, n: u32, to: u64) {
+    let .Some(i) = b.at(n) else { return }
+    if i == to || to >= b.tabs.len() { return }
+    let t = try { b.tabs.remove(i)? } catch { _ => return }
+    try { b.tabs.insert(to, move t)? } catch { _ => return }
+    b.moved = true
+}
+
+/// An address typed, or picked from what's offered.
+pub fn OwnBrowser.go(mut b: OwnBrowser, url: str) {
+    let .Some(i) = b.at(b.front) else { return }
+    b.tabs[i].trouble = ""
+    b.tabs[i].url = url.clone()
+    b.tabs[i].title = if b.tabs[i].made { b.tabs[i].title.clone() } else { "" }
+    if list_in(url) != "" { if b.tabs[i].made { let n = b.front; b.tell(n, "close"); b.tabs[i].made = false; b.tabs[i].loading = false; b.tabs[i].title = "" }; b.moved = true; return }
+    // (one of its own lists has no page yet)
+    if !b.tabs[i].made { b.make(i); return }
+    b.tell(b.front, "load", ",\"url\":${quoted(url)}")
+}
+
+/// back, forward, reload or stop.
+pub fn OwnBrowser.way(mut b: OwnBrowser, way: str) {
+    let .Some(i) = b.at(b.front) else { return }
+    // (a page that didn't come has nothing to load again but its address)
+    if !b.tabs[i].made { b.tabs[i].trouble = ""; b.make(i); return }
+    if way == "reload" && b.tabs[i].trouble != "" { let url = b.tabs[i].url.clone(); b.go(url); return }
+    b.tabs[i].trouble = ""
+    b.tell(b.front, way)
+}
+
+/// Larger (1), smaller (-1) or as it was (0), every tab.
+pub fn OwnBrowser.size(mut b: OwnBrowser, by: i64) {
+    b.zoom = if by == 0 { 1.0 } else { std.num.clamp<f64>(std.f64.round((b.zoom + by.to_f64() * 0.1) * 10.0) / 10.0, 0.5, 3.0) }
+    for i in 0..b.tabs.len() { if b.tabs[i].made { let n = b.tabs[i].n; b.tell(n, "zoom", ",\"level\":${b.zoom}") } }
+}
+
+pub fn OwnBrowser.block(mut b: OwnBrowser, on: bool) {
+    b.blocks = on
+    for i in 0..b.tabs.len() { if b.tabs[i].made { let n = b.tabs[i].n; b.tell(n, "tracking", ",\"block\":${on}") } }
+}
+
+// ---- what its pages ask
+
+/// The oldest question, which a person's asked; files are the system's to pick.
+pub fn OwnBrowser.asking(b: OwnBrowser) -> Option<WebAsk> { if b.asks.len() > 0 { .Some(b.asks[0].clone()) } else { .None } }
+
+/// `more`: the answer's other members, as JSON with a comma first.
+pub fn OwnBrowser.answer(mut b: OwnBrowser, ask: u64, ok: bool, more: str = "") {
+    if !b.asks.any(|a| a.ask == ask) { return }
+    b.asks.retain(|a| a.ask != ask)
+    b.out.push("{\"do\":\"reply\",\"ask\":${ask},\"ok\":${ok}${more}}")
+}
+
+/// Its page went on, or is gone: what it waited for is answered no.
+fn OwnBrowser.let_go(mut b: OwnBrowser, n: u32) {
+    for a in b.asks.clone() { if a.tab == n { b.answer(a.ask, false) } }
+}
+
+// ---- what the shell says of its pages
+
+/// One of its pages has something to say, at `now` seconds. True if a tab of its is closed by it, and it was the last.
+pub fn OwnBrowser.heard(mut b: OwnBrowser, n: u32, c: std.json.Cursor, now: u64) -> bool {
+    let .Some(i) = b.at(n) else { return false }
+    match text_at(c, "what") {
+        "title" => { b.tabs[i].title = text_at(c, "title"); b.moved = true; b.titled(i) }
+        "address" => {
+            let url = text_at(c, "url")
+            // (a page that didn't come leaves the one before it there: the address stays the one that was asked for)
+            if url != "" && url != b.tabs[i].url && b.tabs[i].trouble == "" { b.tabs[i].url = move url; b.moved = true }
+            b.tabs[i].back = flag_at(c, "back")
+            b.tabs[i].forward = flag_at(c, "forward")
+            b.arrived(i, now)
+        }
+        "loading" => {
+            let on = flag_at(c, "on")
+            if on && !b.tabs[i].loading { b.tabs[i].trouble = ""; b.let_go(n) }
+            b.tabs[i].loading = on
+            b.tabs[i].part = num_at(c, "part")
+            b.arrived(i, now)
+        }
+        "failed" => { b.tabs[i].trouble = text_at(c, "error"); b.tabs[i].loading = false; let url = text_at(c, "url"); if url != "" { b.tabs[i].url = move url } }
+        "crashed" => {
+            // (loaded again by itself, but not over and over)
+            let soon = now < b.tabs[i].fell + 10
+            b.tabs[i].fell = now
+            b.tabs[i].loading = false
+            if soon { b.tabs[i].trouble = words.bot_browser.stopped() } else { b.tell(n, "reload") }
+        }
+        "open" => b.wants.push((text_at(c, "url"), flag_at(c, "front")))
+        "closed" => return !b.close(n)
+        // (from a panel on another computer, which shows this window)
+        "pick" => b.pick(n)
+        "go" => { b.pick(n); b.go(text_at(c, "url")) }
+        "unasked" => { let ask = size_at(c, "ask"); b.asks.retain(|a| a.ask != ask) }
+        "ask" => b.asks.push(WebAsk {
+            ask: size_at(c, "ask"), tab: n, kind: text_at(c, "kind"), message: text_at(c, "message"), default: text_at(c, "default"), host: text_at(c, "host"), realm: text_at(c, "realm")
+            again: flag_at(c, "again"), many: flag_at(c, "many"), folders: flag_at(c, "folders")
+        })
+        "download" => {
+            // (a tab that was only for the file has no page: it isn't fetched again after a restart)
+            if b.tabs[i].noted == "" && b.tabs[i].title == "" { b.tabs[i].url = "about:blank"; b.tabs[i].loading = false; b.moved = true }
+            b.loading(c, now)
+        }
+        _ => {}
+    }
+    false
+}
+
+/// News of a file, from one of its tabs or from one closed since, whose file goes on coming.
+pub fn OwnBrowser.loading(mut b: OwnBrowser, c: std.json.Cursor, now: u64) {
+    let d = ShellDownload.read(raw_of(c))
+    b.loads.push(Loaded { n: d.n, name: d.name.clone(), path: d.path.clone(), part: if d.done { 1.0 } else { d.part }, error: d.error.clone(), at: now, passing: is_private(b.profile) })
+    if d.error != "" { b.said = .Some(WebSaid { text: "Couldn't download ${if d.name == "" { "download" } else { d.name }}: ${d.error}" }) }
+    else if d.done { b.said = .Some(WebSaid { text: "Saved ${d.name} to Downloads", path: d.path.clone() }) }
+}
+
+// ---- where it's been
+
+/// Once a page has come, it's been to; again only when it's gone elsewhere.
+fn OwnBrowser.arrived(mut b: OwnBrowser, i: u64, now: u64) {
+    if b.tabs[i].loading || b.tabs[i].trouble != "" || b.tabs[i].noted == b.tabs[i].url { return }
+    let url = b.tabs[i].url.clone()
+    b.tabs[i].noted = url.clone()
+    if is_private(b.profile) || (!url.starts_with("http://") && !url.starts_with("https://")) { return }
+    b.went = true
+    if b.been.find_index(|x| x.url == url) is .Some(k) { b.been[k].times += 1; b.been[k].last = now }
+    else { b.been.push(Been { url: move url, times: 1, last: now }) }
+    b.titled(i)
+    if b.been.len() <= BEEN_MOST { return }
+    let least: u64 = 0
+    for k in 1..b.been.len() { if b.been[k].worth(now) < b.been[least].worth(now) { least = k } }
+    let _ = b.been.try_remove(least)
+}
+
+fn OwnBrowser.titled(mut b: OwnBrowser, i: u64) {
+    if b.tabs[i].title == "" || b.tabs[i].noted != b.tabs[i].url { return }
+    let (url, title) = (b.tabs[i].url.clone(), b.tabs[i].title.clone())
+    if b.been.find_index(|x| x.url == url) is .Some(k) { if b.been[k].title != title { b.been[k].title = move title; b.went = true } }
+}
+
+/// How often, and how lately: Firefox's.
+fn Been.worth(x: Been, now: u64) -> u64 {
+    let days = if now > x.last { (now - x.last) / DAY } else { 0 }
+    x.times * if days < 5 { 100 } else if days <= 14 { 70 } else if days <= 31 { 50 } else if days <= 90 { 30 } else { 10 }
+}
+
+/// Its site, or its address after the scheme, `www.` aside, begins with what's typed.
+fn begins(url: str, typed: str) -> bool {
+    let from = if std.text.find_sub_in(url, 0, url.len, "://") is .Some(i) { i + 3 } else { 0 }
+    let bare = std.text.lower(url[from..url.len])
+    bare.starts_with(typed) || bare.starts_with("www.${typed}")
+}
+
+/// What the address offers for what's typed, the best first.
+pub fn OwnBrowser.offers(b: OwnBrowser, typed: str, now: u64) -> Vec<Been> {
+    let low = std.text.lower(typed.trim())
+    let out: Vec<Been> = []
+    if low == "" { return out }
+    let ranked: Vec<(u64, u64)> = []
+    for i in 0..b.been.len() {
+        let x = b.been[i]
+        if !std.text.lower(x.url).contains(low) && !std.text.lower(x.title).contains(low) { continue }
+        let worth = x.worth(now) + if begins(x.url, low) { 1000000000 } else { 0 }
+        let at = ranked.find_index(|r| r.0 < worth) ?? ranked.len()
+        if at < OFFERS { try { ranked.insert(at, (worth, i))? } catch { _ => {} }; if ranked.len() > OFFERS { let _ = ranked.try_remove(OFFERS) } }
+    }
+    for r in ranked { out.push(b.been[r.1].clone()) }
+    out
+}
+
+/// What's typed, made whole by the best of what's offered whose address begins so: its site while that isn't all there, else the whole of
+/// it. "" for none.
+pub fn whole_of(typed: str, offers: Vec<Been>) -> str {
+    if typed == "" || typed.contains(" ") || offers.len() == 0 { return "" }
+    let url = offers[0].url
+    let from = if std.text.find_sub_in(url, 0, url.len, "://") is .Some(i) { i + 3 } else { 0 }
+    let bare = url[from..url.len].clone()
+    let low = std.text.lower(typed)
+    if !std.text.lower(bare).starts_with(low) { if bare.starts_with("www.") && std.text.lower(bare[4..bare.len]).starts_with(low) { bare = bare[4..bare.len].clone() } else { return "" } }
+    let site = bare.find("/") ?? bare.len
+    // (its site first; what's typed past that asks for the page)
+    let end = if typed.len < site { site } else { bare.len }
+    if end <= typed.len { "" } else { "${typed}${bare[typed.len..end]}" }
+}
+
+/// Where what's in the box goes when it's the address of something offered, or its site: there, by the way it was opened. "" for elsewhere.
+pub fn offered_at(text: str, offers: Vec<Been>) -> str {
+    for x in offers {
+        let from = if std.text.find_sub_in(x.url, 0, x.url.len, "://") is .Some(i) { i + 3 } else { 0 }
+        let bare = x.url[from..x.url.len].clone()
+        for t in [text.clone(), "www.${text}"] { if bare == t || bare == "$t/" || (!t.contains("/") && bare.starts_with("$t/")) { return "${x.url[0..from]}${t}${if t.contains("/") { "" } else { "/" }}" } }
+    }
+    ""
+}
+
+/// One page out of where it's been.
+pub fn OwnBrowser.unbeen(mut b: OwnBrowser, url: str) { b.been.retain(|x| x.url != url); b.went = true }
+
+pub fn OwnBrowser.forget(mut b: OwnBrowser) { b.been = []; b.went = true; b.said = .Some(WebSaid { text: "Browsing history cleared" }) }
+
+// ---- kept
+
+pub fn OwnBrowser.kept_been(b: OwnBrowser) -> str {
+    let out = "{\"pages\":["
+    for i in 0..b.been.len() { let x = b.been[i]; out.push("${if i > 0 { "," } else { "" }}[${quoted(x.url)},${quoted(x.title)},${x.times},${x.last}]") }
+    out.push("]}")
+    out
+}
+
+pub fn OwnBrowser.been_back(mut b: OwnBrowser, text: str) {
+    let .Some(all) = node_at(std.json.Cursor.new(text), "pages") else { return }
+    while next_of(mut all) is .Some(one) {
+        let q = one
+        let x = Been { url: "" }
+        if next_of(mut q) is .Some(v) { x.url = wire.str_of(v) }
+        if next_of(mut q) is .Some(v) { x.title = wire.str_of(v) }
+        if next_of(mut q) is .Some(v) { x.times = std.text.parse_u64(raw_of(v)) ?? 1 }
+        if next_of(mut q) is .Some(v) { x.last = std.text.parse_u64(raw_of(v)) ?? 0 }
+        if x.url != "" && !b.been.any(|y| y.url == x.url) { b.been.push(move x) }
+    }
+}
+
+/// Its tabs as the shell's told of them, for whoever watches this window from elsewhere (desktop/native/lent.m).
+@derive(std.Json)
+pub struct WebRow { @std.Json(rename: "do") pub does: str = "row", pub profile: str = "", pub front: u32 = 0, pub tabs: Vec<RowTab> = [] }
+@derive(std.Json)
+pub struct RowTab { pub id: u32 = 0, pub url: str = "", pub title: str = "" }
+pub fn OwnBrowser.row(b: OwnBrowser) -> str {
+    std.json.encode<WebRow>(WebRow { profile: b.profile.clone(), front: b.front, tabs: [RowTab { id: t.n, url: t.url.clone(), title: t.title.clone() } for t in b.tabs] })
+}
+
+/// Its tabs, and which is in front.
+pub fn OwnBrowser.kept_tabs(b: OwnBrowser) -> str {
+    let (all, n, front): (str, u64, u64) = ("", 0, 0)
+    for t in b.tabs {
+        if t.n == b.front { front = n }
+        if t.url == "" || t.url == "about:blank" { continue }
+        all.push("${if n == 0 { "" } else { "," }}[${quoted(t.url)},${quoted(t.title)}]")
+        n += 1
+    }
+    "{\"zoom\":${b.zoom},\"front\":${front},\"tabs\":[${all}]}"
+}
+
+/// The same back, numbered from `n` up. Returns the next free number.
+pub fn OwnBrowser.tabs_back(mut b: OwnBrowser, text: str, n: u32) -> u32 {
+    let c = std.json.Cursor.new(text)
+    let next = n
+    let zoom = num_at(c, "zoom")
+    if zoom >= 0.5 && zoom <= 3.0 { b.zoom = zoom }
+    let .Some(all) = node_at(c, "tabs") else { return next }
+    while next_of(mut all) is .Some(one) {
+        let q = one
+        let (url, title) = ("", "")
+        if next_of(mut q) is .Some(v) { url = wire.str_of(v) }
+        if next_of(mut q) is .Some(v) { title = wire.str_of(v) }
+        if url == "" { continue }
+        b.tabs.push(WebTab { n: next, url: url.clone(), title, noted: move url })
+        next += 1
+    }
+    let front = size_at(c, "front")
+    if b.tabs.len() > 0 { b.pick(b.tabs[if front < b.tabs.len() { front } else { 0 }].n) }
+    b.moved = false
+    next
+}
+
+// ---- the lists' own files
+
+/// What's kept that has all of what's typed in its name or address, the newest first.
+pub fn OwnBrowser.been_like(b: OwnBrowser, typed: str, most: u64) -> Vec<Been> {
+    let low = std.text.lower(typed.trim())
+    let out: Vec<Been> = []
+    for x in b.been { if low == "" || std.text.lower(x.url).contains(low) || std.text.lower(x.title).contains(low) { out.push(x.clone()) } }
+    out.sort_by(|p, q| q.last.cmp(p.last))
+    out.truncate(most)
+    out
+}
+
+/// The bookmarks of a profile that have what's typed, the newest first.
+pub fn marks_like(all: Vec<Bookmarked>, profile: str, typed: str, most: u64) -> Vec<Bookmarked> {
+    let low = std.text.lower(typed.trim())
+    let out: Vec<Bookmarked> = []
+    let i = all.len()
+    while i > 0 && out.len() < most { i -= 1; let x = all[i]; if x.profile == profile && (low == "" || std.text.lower(x.url).contains(low) || std.text.lower(x.title).contains(low)) { out.push(x.clone()) } }
+    out
+}
+
+/// The sites that have cookies, each once and in order.
+pub fn sites_of(domains: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in domains { if d != "" && !out.any(|x| x == d) { out.push(d.clone()) } }
+    out.sort_by(|p, q| p.cmp(q))
+    out
+}
+
+/// What's come, in what's listed: the newest first; one still on its way when the app ended never came.
+pub fn loads_news(mut all: Vec<Loaded>, x: Loaded, most: u64) {
+    // (a number stands for one file while it's coming; what failed before it had one is a row of its own)
+    let done = x.part >= 1.0 || x.error != ""
+    let now = Loaded { n: if done { 0 } else { x.n }, ..x.clone() }
+    if x.n != 0 { if all.find_index(|y| y.n == x.n) is .Some(i) { now.at = all[i].at; now.passing = all[i].passing; all[i] = move now; return } }
+    try { all.insert(0, move now)? } catch { _ => return }
+    all.truncate(most)
+}

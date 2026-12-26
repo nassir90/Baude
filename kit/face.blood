@@ -1,0 +1,148 @@
+/// The round picture, everywhere one is drawn: a colour by name and initials, or a picture, and over either the shade that sets it
+/// into the page.
+namespace kit
+
+/// The sizes pictures are drawn at. Others are made when first asked for.
+const SIZES: [f32; 7] = [16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 48.0]
+/// How many steps a gradient's image has.
+const STEPS: u64 = 64
+
+/// Which of the 14 colours is a name's: a hash of its bytes, unsigned, as the Rust desktop app has it.
+@overflow(wrap)
+pub fn colour(name: str) -> u64 {
+    let h: u32 = 5381
+    for i in 0..name.len { h = h * 33 + name.byte(i).to_u32() }
+    (h % 14).to_u64()
+}
+
+/// The first letter of the first and of the last word.
+pub fn initials(name: str) -> str {
+    let words: Vec<str> = []
+    for w in name.trim().split(" ") { if w.trim() != "" { words.push(w.trim().clone()) } }
+    if words.len() == 0 { return "" }
+    let out = first(words[0])
+    if words.len() > 1 { out.push(first(words[words.len() - 1])) }
+    out
+}
+
+priv fn first(word: str) -> str {
+    if word.len == 0 { "" } else { std.text.upper(char_at(word, 0)) }
+}
+
+/// Someone's picture `size` points across: `photo`'s, a key of `k.pictures`, else their initials on their colour.
+pub fn face<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, name: str, size: f32, photo: str = "") {
+    let n = colour(name)
+    let own = l.skin.faces.len()
+    // (a theme's own colours, one after another)
+    if own > 0 { let c = l.skin.faces[n % own]; round(l, k, mut v, key, name, size, photo, (c, c, l.skin.face_ink), ui.ImageId.none()); return }
+    round(l, k, mut v, key, name, size, photo, shades(l.c, n), k.pictures.gradient(v.window, n))
+}
+
+/// The same in the colours given (top, bottom, ink), and `under`, an image of them, if there's one.
+fn round<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, name: str, size: f32, photo: str, colours: (ui.Color, ui.Color, ui.Color), under: ui.ImageId) {
+    let mine = photo != "" && k.pictures.has(photo)
+    let (top, bottom, ink) = colours
+    let round = v.style(ui.Style {
+        corners: .Circle, clip_children: true
+        // Till its images are up, and where a platform has none.
+        gradient: if !mine && under.is_none() { .Some(ui.Gradient { from: top, to: bottom, vertical: true }) } else { .None }
+    })
+    let letters = v.style(ui.Style { color: .Some(ink), font: ui.Font.aligned(size * 0.42, look.SANS_BOLD, .Center) })
+    let side: ui.Sizing = .Fixed(size)
+    v.stack(key, ui.Box { w: side, h: side, align: .Center, justify: .Center, style: round }) { mut v =>
+        if mine { picture(k.pictures, mut v, "picture", photo, size, size, false) }
+        else {
+            if !under.is_none() { v.image("colour", ui.Size { w: size, h: size }, under) }
+            let (said, px) = (initials(name), size * 0.42)
+            // (as wide as it's measured: left to itself a web page guesses, and presses the letter into its guess)
+            let wide = std.num.min<f32>(std.f32.ceil(l.width(mut v, said, px / l.text, look.SANS_BOLD)), size)
+            // A line's middle isn't a capital's: how far under it the letters stand is each font's own, half a capital is 0.364 of its size.
+            let down = px * 0.364 - l.ruler.drop(px, look.SANS_BOLD)
+            v.row("middle", ui.Box { w: side, h: side, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: std.num.max<f32>(down * 2.0, 0.0), right: 0.0, bottom: std.num.max<f32>(-down * 2.0, 0.0) } }) { mut v => v.text_box("initials", said, .Fixed(wide), .Fixed(px * LINE), letters) }
+        }
+        let shade = k.pictures.shade(v.window, size)
+        v.image("shade", ui.Size { w: size, h: size }, shade)
+        if shade.is_none() { v.describe(0, "${NOTE}i${size}|${size}|true|shade") }
+    }
+    v.decorative()
+}
+
+/// A name's colour, top, bottom and ink.
+pub fn shades(c: look.Colors, n: u64) -> (ui.Color, ui.Color, ui.Color) {
+    match n {
+        0 => (c.avatar_1_top, c.avatar_1_bottom, c.avatar_1_initials)
+        1 => (c.avatar_2_top, c.avatar_2_bottom, c.avatar_2_initials)
+        2 => (c.avatar_3_top, c.avatar_3_bottom, c.avatar_3_initials)
+        3 => (c.avatar_4_top, c.avatar_4_bottom, c.avatar_4_initials)
+        4 => (c.avatar_5_top, c.avatar_5_bottom, c.avatar_5_initials)
+        5 => (c.avatar_6_top, c.avatar_6_bottom, c.avatar_6_initials)
+        6 => (c.avatar_7_top, c.avatar_7_bottom, c.avatar_7_initials)
+        7 => (c.avatar_8_top, c.avatar_8_bottom, c.avatar_8_initials)
+        8 => (c.avatar_9_top, c.avatar_9_bottom, c.avatar_9_initials)
+        9 => (c.avatar_10_top, c.avatar_10_bottom, c.avatar_10_initials)
+        10 => (c.avatar_11_top, c.avatar_11_bottom, c.avatar_11_initials)
+        11 => (c.avatar_12_top, c.avatar_12_bottom, c.avatar_12_initials)
+        12 => (c.avatar_13_top, c.avatar_13_bottom, c.avatar_13_initials)
+        _ => (c.avatar_14_top, c.avatar_14_bottom, c.avatar_14_initials)
+    }
+}
+
+/// Black over a round picture `px` device pixels across, `scale` of them a point: three inner shadows as the Mac app's shader
+/// draws them, each over the last. `linear`: the platform mixes in linear light, so the same darkness needs more.
+pub fn shade_pixels(px: u64, scale: f32, linear: bool) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(px * px * 4)
+    let size = px.to_f32()
+    for y in 0..px {
+        for x in 0..px {
+            let at = (x.to_f32() + 0.5, y.to_f32() + 0.5)
+            let rest = 1.0f32
+            for (dy, blur, spread, a) in [(0.0f32, 4.0f32, 0.0f32, 0.2f32), (1.0, 2.0, 0.0, 0.28), (0.0, 0.0, 1.0, 0.11)] {
+                rest *= 1.0 - a * inner(at.0, at.1, size, dy * scale, blur * scale, spread * scale)
+            }
+            if linear { rest = light(0.75 * rest) / light(0.75) }
+            for i in 0..3 { out.push(0) }
+            out.push((std.num.clamp<f32>(1.0 - rest, 0.0, 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    out
+}
+
+priv fn light(s: f32) -> f32 { if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) } }
+
+/// How much of an inner shadow falls on a pixel of a circle `size` across.
+priv fn inner(x: f32, y: f32, size: f32, dy: f32, blur: f32, spread: f32) -> f32 {
+    let c = size / 2.0
+    let hole = size - 2.0 * spread
+    let r = c - spread
+    let inside = std.num.clamp<f32>(0.5 - (std.f32.sqrt((x - c) * (x - c) + (y - c) * (y - c)) - c), 0.0, 1.0)
+    let px = x - c
+    let py = y - c - dy
+    let through = if blur <= 0.0 { std.num.clamp<f32>(0.5 - (std.f32.sqrt(px * px + py * py) - r), 0.0, 1.0) } else { blurred(px, py, hole, r, blur) }
+    (1.0 - through) * inside
+}
+
+/// A blurred round box, by the closed form gpui's shader has.
+priv fn blurred(px: f32, py: f32, size: f32, r: f32, sigma: f32) -> f32 {
+    let s = std.num.max<f32>(sigma * 1.41421356, 0.000001)
+    let inv = 1.0 / s
+    let most = 0.5 * size
+    let r0 = std.num.min<f32>(std.f32.sqrt(r * r + 1.15 * 1.15 * s * s), most)
+    let r1 = std.num.min<f32>(std.f32.sqrt(r * r + 4.0 * s * s), most)
+    let exponent = 2.0 * r1 / r0
+    let scale = 0.5 * erf7(inv * 0.5 * (size - 0.5 * r))
+    let half = 0.5 * size
+    let ax = std.f32.abs(px) - (half - r1)
+    let ay = std.f32.abs(py) - (half - r1)
+    let bx = std.num.max<f32>(ax, 0.0)
+    let by = std.num.max<f32>(ay, 0.0)
+    let out = if bx > 0.0 && by > 0.0 { std.f32.pow(std.f32.pow(bx, exponent) + std.f32.pow(by, exponent), 1.0 / exponent) } else { bx + by }
+    let d = out + std.num.min<f32>(std.num.max<f32>(ax, ay), 0.0) - r1
+    scale * (erf7(inv * (size + d)) - erf7(inv * d))
+}
+
+priv fn erf7(at: f32) -> f32 {
+    let x = std.num.clamp<f32>(at, -10.0, 10.0) * 1.1283791671
+    let xx = x * x
+    let y = x + (0.24295 + (0.03395 + 0.0104 * xx) * xx) * (x * xx)
+    y / std.f32.sqrt(1.0 + y * y)
+}

@@ -1,0 +1,54 @@
+/// Settings, kept in the settings.json the apps of a computer share: read as it starts and as another of them writes it, written as they change.
+namespace client
+
+const SETTINGS: str = "settings.json"
+const WRITTEN: str = "\u{1}written"
+
+/// Asked for under 0, a number no other call has.
+fn App.read_prefs(mut a: App) {
+    a.asked.push(Asked { req: 0, host: "", area: .Settings, tag: SETTINGS.clone(), stays: false })
+    a.out.push(Out { kind: .Kept, host: "0", data: "{\"name\":${quoted(SETTINGS)}}" })
+}
+
+/// Whether what was picked is known: nothing is drawn in another look first.
+pub fn App.settled(a: App) -> bool { a.prefs_read }
+
+/// The file as it was read. What was changed while it wasn't there yet stays changed.
+fn App.prefs_came(mut a: App, body: str, error: str) {
+    let theirs = Prefs.read(if error == "" { text_at(std.json.Cursor.new(body), "text") } else { "" })
+    let waited = !Prefs.same(a.prefs_were, a.prefs)
+    if a.prefs_read && !waited && (theirs.broken || Prefs.same(a.prefs, theirs)) { return }
+    a.prefs_news += 1
+    a.prefs = Prefs.merge(a.prefs_were, a.prefs, theirs)
+    a.prefs_were = theirs.clone()
+    a.prefs_read = true
+    // (chats opened before it was known)
+    if error == "" && !a.keeps { a.keeps = true; a.recall_all() }
+    a.listings += 1
+    if waited { a.keep_prefs() }
+}
+
+/// Another app or window has written the file: `text` is what's in it now.
+fn App.prefs_again(mut a: App, text: str) {
+    if a.prefs_read { a.prefs_came("{\"text\":${quoted(text)}}", "") }
+}
+
+/// Call it after changing `prefs`: what's made of them is made again, and they're saved.
+pub fn App.keep_prefs(mut a: App) {
+    a.listings += 1
+    // (never over a file that isn't settings, or one not read yet)
+    if !a.prefs_read || a.prefs_were.broken { return }
+    a.prefs_were = a.prefs.clone()
+    a.call(.Settings, WRITTEN, .Keep, "{\"name\":${quoted(SETTINGS)},\"text\":${quoted(a.prefs.write())}}")  // (untyped: the shell's own)
+}
+
+/// What's kept on this computer was written, or `error` says why it wasn't. A full disk is said once, till there's room again: then the settings go down as they are by now.
+pub fn App.was_written(mut a: App, error: str) {
+    if error == DISK_FULL {
+        if !a.disk_full { a.toasts.push(words.ours.disk_full()) }
+        a.disk_full = true
+    } else if error == "" && a.disk_full {
+        a.disk_full = false
+        a.keep_prefs()
+    }
+}

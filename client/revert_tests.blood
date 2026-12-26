@@ -1,0 +1,105 @@
+namespace client_tests
+
+fn answer_to(line: str, how: str) -> str {
+    let id = client.text_at(client.node_at(std.json.Cursor.new(line), "msg") ?? std.json.Cursor.new("{}"), "request_id")
+    "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":{\"type\":\"control_response\",\"response\":{${how},\"request_id\":\"${id}\"}}}"
+}
+
+test "taken back: only hidden till something's sent, then the agent rewinds and the message follows" {
+    let a = joined()
+    assert a.revert("here", "s1", "u7", "half a thought")
+    assert a.hidden_from("here", "s1") == "u7" && !a.cutting("here", "s1")
+    let id = a.send_to("here", "s1", "Another way", [])
+    let asked = last(a)
+    assert asked.contains("rewind_conversation") && asked.contains("u7") && !asked.contains(id)
+    assert a.outgoing("here", "s1").len() == 1 && a.queue_of("here", "s1").len() == 0
+    assert !a.revert("here", "s1", "u8", "")
+    a.line("here", answer_to(asked, "\"subtype\":\"success\""))
+    assert last(a).contains(id) && last(a).contains("\"op\":\"input\"")
+    assert a.hidden_from("here", "s1") == ""
+}
+
+test "Escape shows it again and gives back what was in the box" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "half a thought")
+    let _ = a.revert("here", "s1", "u5", "take this back")
+    assert a.revert_off("here", "s1") == .Some("half a thought")
+    assert a.hidden_from("here", "s1") == "" && a.revert_off("here", "s1") == .None
+}
+
+test "a message taken back has its pictures again, and Escape gives back what was attached before" {
+    let t = client.Talk { loaded: true }
+    t.live("{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}},{\"type\":\"text\",\"text\":\"Look\"}]}}")
+    let files = t.sent_with("u1")
+    assert files.len() == 1 && files[0].media_type == "image/png" && files[0].data == "QUJD" && t.sent_with("u2").len() == 0
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "half a thought", files)
+    let _ = a.revert("here", "s1", "u5", "Look", [])
+    assert a.revert_had("here", "s1").len() == 1
+}
+
+test "refused, or never answered: the words are back in the box, and it's still hidden" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "")
+    let _ = a.send_to("here", "s1", "Another way", [])
+    a.line("here", answer_to(last(a), "\"subtype\":\"error\",\"error\":\"no such message\""))
+    assert a.outbox.returned.len() == 1 && a.outbox.returned[0].text == "Another way" && a.outbox.returned[0].why.contains("no such message")
+    assert a.hidden_from("here", "s1") == "u7" && a.outbox.sends.len() == 0
+    let _ = a.send_to("here", "s1", "Again", [])
+    a.tick(60000)
+    assert a.outbox.returned.len() == 2 && a.outbox.returned[1].text == "Again"
+}
+
+test "one just sent, that its agent hasn't written down yet, is asked for again till it has" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "")
+    let id = a.send_to("here", "s1", "Another way", [])
+    let first = last(a)
+    a.line("here", answer_to(first, "\"subtype\":\"error\",\"error\":\"No message found with that id\""))
+    assert a.outbox.returned.len() == 0 && a.outgoing("here", "s1").len() == 1 && a.cutting("here", "s1")
+    a.tick(a.now + 500)
+    assert last(a) != first && last(a).contains("rewind_conversation")
+    a.line("here", answer_to(last(a), "\"subtype\":\"success\""))
+    assert last(a).contains(id) && a.hidden_from("here", "s1") == ""
+}
+
+test "the connection lost on the way: asked again once it's back, and nothing's sent before" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "")
+    let id = a.send_to("here", "s1", "Another way", [])
+    a.closed("here", "gone")
+    a.tick(9000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\"}}")
+    let (asks, sent) = (0u64, 0u64)
+    for o in a.out { if o.data.contains("rewind_conversation") { asks += 1 }; if o.data.contains(id) { sent += 1 } }
+    assert asks == 2 && sent == 0
+}
+
+test "quit before it's answered: it's asked again the next time, still hidden, and what was sent goes after it" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "")
+    let _ = a.send_to("here", "s1", "Another way", [])
+    let b = joined()
+    b.resend(a.unsent())
+    assert b.hidden_from("here", "s1") == "u7" && b.cutting("here", "s1")
+    let asked = last(b)
+    assert asked.contains("rewind_conversation") && asked.contains("u7")
+    assert !b.out.any(|o| o.data.contains("Another way"))
+    b.line("here", answer_to(asked, "\"subtype\":\"success\""))
+    assert last(b).contains("Another way") && b.hidden_from("here", "s1") == ""
+}
+
+test "an agent that answers it took nothing back: the words are in the box again, and nothing's sent on" {
+    let a = joined()
+    let _ = a.revert("here", "s1", "u7", "")
+    let id = a.send_to("here", "s1", "Another way", [])
+    a.line("here", answer_to(last(a), "\"subtype\":\"success\",\"response\":{\"rewound\":false,\"reason\":\"open_elsewhere\"}"))
+    assert a.outbox.returned.len() == 1 && a.outbox.returned[0].why.contains("open elsewhere")
+    assert a.hidden_from("here", "s1") == "u7" && !a.out.any(|o| o.data.contains(id))
+    let b = joined()
+    let _ = b.revert("here", "s1", "u7", "")
+    let _ = b.send_to("here", "s1", "Another way", [])
+    b.line("here", answer_to(last(b), "\"subtype\":\"success\",\"response\":{\"rewound\":true}"))
+    assert last(b).contains("Another way") && b.hidden_from("here", "s1") == ""
+}

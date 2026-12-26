@@ -1,0 +1,79 @@
+/// What Baude takes of this machine's disk: its own folders, and its chats' transcripts where their agents keep them.
+/// Measured when it's asked for, at most once an hour: later the last is given at once, and measured again behind it.
+namespace daemon.accounts
+
+const DISK_FRESH_MS: u64 = 3_600_000
+/// A measuring stops at so many files, and after so long, all its folders together: what it has by then is told as partial.
+const WEIGH_FILES: i64 = 2_000_000
+const WEIGH_S: i64 = 60
+
+/// What's left of a measuring's files and time (its end, by the clock).
+pub struct Allowed { pub files: i64, pub ends: f64 }
+
+pub struct Weighing {
+    pub host: str, pub home: str
+    pub data: str, pub others: Vec<str>
+    /// Each chat's transcript, as last found.
+    pub transcripts: Vec<str>
+}
+
+priv fn of_baude(h: daemon.Host, key: str, fallback: str) -> str { let v = h.env(key); "${if v == "" { "${h.home}/$fallback" } else { v }}/baude" }
+
+pub fn weighing(h: daemon.Host) -> Weighing {
+    let transcripts: Vec<str> = []
+    for c in h.chats.all { if !c.keeps_transcript() { let p = daemon.chats.transcript_of(h, c.meta.id); if p != "" { transcripts.push(p) } } }
+    Weighing { host: h.dir.clone(), home: h.home.clone(), data: of_baude(h, "XDG_DATA_HOME", ".local/share"), others: [of_baude(h, "XDG_CACHE_HOME", ".cache"), of_baude(h, "XDG_STATE_HOME", ".local/state"), of_baude(h, "XDG_CONFIG_HOME", ".config")], transcripts }
+}
+
+priv fn inside(path: str, dir: str) -> bool { path == dir || path.starts_with("$dir/") }
+
+/// A path's bytes and files, and whether that's only part of it.
+priv fn weigh(path: str, mut left: Allowed) -> (i64, i64, bool) needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+    let (bytes, files): (i64, i64) = (0, 0)
+    let stopped = daemon.Native.weigh(daemon.c(path).view_of(), left.files, (left.ends - daemon.now()).ceil().to_i64(), mut bytes, mut files)
+    left.files -= files
+    (bytes, files, stopped != 0)
+}
+
+/// (The wire has no word for it: it's said where the part's named.)
+priv fn partly(name: str, part: bool) -> str { if part { "$name (partly measured: at least this much)" } else { name.clone() } }
+
+/// The job: the wire's TelemetryDisk.
+pub fn disk_used(w: Weighing) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native } { disk_within(w, WEIGH_FILES, WEIGH_S.to_f64()) }
+
+fn disk_within(w: Weighing, files_most: i64, seconds: f64) -> str needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+    let left = Allowed { files: files_most, ends: daemon.now() + seconds }
+    let host = daemon.real(w.host)
+    let folders: Vec<str> = []
+    for name in names_in(w.data) { let p = "${w.data}/$name"; if !inside(host, daemon.real(p)) { folders.push(p) } }
+    for name in names_in(w.host) { folders.push("${w.host}/$name") }
+    for p in w.others { folders.push(p.clone()) }
+    let parts: Vec<(i64, str)> = []
+    let seen: Vec<str> = []
+    let total: i64 = 0
+    for f in folders {
+        let r = daemon.real(f)
+        // (one in another, or the same by a link, is counted once)
+        if seen.any({ s => inside(r, s) || inside(s, r) }) { continue }
+        seen.push(r)
+        let (bytes, files, part) = weigh(f, mut left)
+        if bytes == 0 && files == 0 && !part && !daemon.is_dir(f) { continue }
+        total += bytes
+        let shown = if w.home != "" && f.starts_with("${w.home}/") { "~${f[w.home.len..f.len]}" } else { f.clone() }
+        parts.push((bytes, "{\"what\":\"folder\",\"path\":${daemon.quoted(partly(shown, part))},\"bytes\":$bytes,\"files\":$files}"))
+    }
+    let (bytes, files, part): (i64, i64, bool) = (0, 0, false)
+    let met: Map<str, bool> = Map.new()
+    for t in w.transcripts {
+        let r = daemon.real(t)
+        if met.get_cloned_str(r) is .Some(_) { continue }
+        met.insert(r.clone(), true)
+        if !daemon.is_file(t) || seen.any({ s => inside(r, s) }) { continue }
+        // (and what its subagents said, in the folder of its name)
+        for p in [t.clone(), if t.ends_with(".jsonl") { t[0..t.len - 6].clone() } else { "" }] { if p != "" && (p == t || daemon.is_dir(p)) { let (b, n, cut_short) = weigh(p, mut left); bytes += b; files += n; part = part || cut_short } }
+    }
+    if files > 0 || part { total += bytes; parts.push((bytes, "{\"what\":\"transcripts\",\"path\":${if part { daemon.quoted(partly("transcripts", true)) } else { "null" }},\"bytes\":$bytes,\"files\":$files}")) }
+    parts.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    let all: Vec<str> = [p.1.clone() for p in parts]
+    "{\"at\":${daemon.now()},\"total\":$total,\"parts\":[${std.text.join(all, ",")}]}"
+}

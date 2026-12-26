@@ -1,0 +1,47 @@
+namespace client_tests
+
+fn entries_of(names: Vec<str>) -> Vec<wire.DirEntry> {
+    let out: Vec<wire.DirEntry> = []
+    for n in names { out.push(wire.DirEntry { name: n.clone(), dir: !n.contains("txt") }) }
+    out
+}
+
+test "folders: what's listed for what's typed" {
+    assert client.folder_listing("~/pro", "/home/n") == ("/home/n", "pro")
+    assert client.folder_listing("~/projects/", "/home/n") == ("/home/n/projects", "")
+    assert client.folder_listing("", "/home/n") == ("/home/n", "")
+    assert client.folder_listing("/us", "/home/n") == ("/", "us")
+    assert client.folder_listing("/", "/home/n") == ("/", "")
+    assert client.folder_listing("pro", "/home/n") == ("/home/n", "pro")
+    assert client.folder_opened("projects/x/", "/home/n") == "/home/n/projects/x"
+    assert client.folder_opened("/", "/home/n") == "/"
+}
+
+test "folders: shown by name, the one above first, hidden ones when asked for, and gone into" {
+    let e = entries_of(["b", ".git", "a", "f.txt"])
+    assert client.folders_shown("/x", "", e, false) == ["..", "a", "b"]
+    assert client.folders_shown("/x", ".", e, false) == [".git"]
+    assert client.folders_shown("/x", "", e, true) == ["..", ".git", "a", "b"]
+    assert client.folders_shown("/x", "A", e, false) == ["a"]
+    assert client.folder_into("/x/y", "..") == "/x/"
+    assert client.folder_into("/x", "..") == "/"
+    assert client.folder_into("/x", "a") == "/x/a/"
+    assert client.folder_into("/", "a") == "/a/"
+}
+
+test "folders: Tab completes as a shell does" {
+    assert client.folder_completed("~", "", ["a"]) == .Some("~/")
+    assert client.folder_completed("~/pro", "pro", ["projects"]) == .Some("~/projects/")
+    assert client.folder_completed("~/p", "p", ["photos", "photo-book"]) == .Some("~/photo")
+    assert client.folder_completed("~/photo", "photo", ["photos", "photo-book"]) is .None
+    assert client.folder_completed("~/x/", "", ["..", "only"]) == .Some("~/x/only/")
+    assert client.folder_completed("~/x/", "", [".."]) is .None
+}
+
+test "folders: another system's paths" {
+    assert client.folder_listing("C:\\Users\\", "C:\\Users\\n") == ("C:/Users", "")
+    assert client.folder_listing("C:/", "C:/Users/n") == ("C:/", "")
+    assert client.folder_listing("C:/Us", "C:/Users/n") == ("C:/", "Us")
+    assert client.folder_into("C:/Users", "..") == "C:/"
+    assert client.folder_into("C:/", "Users") == "C:/Users/"
+}

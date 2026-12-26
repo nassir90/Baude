@@ -1,0 +1,340 @@
+/// Emission from the host: a Bot's browser tools' requests carried to the Emission that has its profile (started for it, if
+/// none has), the browser window (browser_open), and a Browser pane elsewhere watching one (emission_watch). Emission's a
+/// program of its own (apps/emission): this only talks to its sockets and starts it.
+namespace daemon.tools
+
+const BROWSER_START_MS: u64 = 30_000
+const WINDOW_START_MS: u64 = 20_000
+/// How long its answer's waited for: a page's load is 30 s of it at most.
+const BROWSER_WAIT_MS: u64 = 85_000
+const TOOLS_OPS: [str; 28] = ["tabs", "new_tab", "navigate", "close_tab", "screenshot", "zoom", "read_page", "find", "get_text", "click", "hover", "drag", "type",
+    "key", "scroll", "form_input", "javascript", "console", "network", "resize", "save_pdf", "prompts", "answer_prompt", "wait", "sites", "select_tab", "copy", "paste"]
+const PANE_OPS: [str; 17] = ["exit_nodes", "exit_node", "tabs", "navigate", "new_tab", "close_tab", "select_tab", "click", "hover", "drag", "type", "key", "scroll",
+    "answer_prompt", "copy", "paste", "save_pdf"]
+
+enum Wanted {
+    /// A tool's call, or a pane's: its answer's the reply.
+    Answer,
+    /// Emission's own window opened, or brought to the front.
+    Window,
+    /// Watched, no bigger than so (JSON, "" for none). `lazy`: not if it'd only be a blank page.
+    Watch { lazy: bool, max_w: str, max_h: str },
+    /// Told of its phone: nobody waits.
+    Note { note: str },
+}
+
+enum BrowserStep {
+    /// Its profile's looked up (a job).
+    Finding,
+    Calling,
+    /// The Baude running here asked to make it, then called.
+    Asking, AskedFor,
+    /// Started, and called till it answers.
+    Starting,
+    /// Emission's own window: what it is, and shown.
+    Knowing, Showing,
+}
+
+/// A request on its way to an Emission. No Bot: Emission's own window.
+struct Browse {
+    n: u64
+    who: daemon.Who
+    want: Wanted
+    bot: str = ""
+    name: str = ""
+    says: str = ""
+    step: BrowserStep = .Finding
+    at: BrowserAt = BrowserAt {}
+    /// When it's given up, in `h.mono`.
+    end: u64 = 0
+    child: u64 = 0
+    code: Option<i64> = .None
+    again: bool = false
+    begun: bool = false
+}
+
+/// Where a profile's browser is, and what it'd be started with (a job's answer).
+pub struct BrowserAt { pub path: str = "", pub home: str = "", pub exe: str = "", pub log: str = "", pub blank: bool = false, pub why: str = "" }
+
+/// A pane watching one: its connection, its request, and the line to Emission.
+struct Watching { who: daemon.Who, stream: u64 }
+
+/// (a job) A Bot's profile found, or made, and its socket.
+fn browser_at(bot: str, name: str, lazy: bool) -> BrowserAt needs { daemon.Away } {
+    let home = browsers.data_home()
+    let run = daemon.runtime_dir()
+    let id = if bot == "" { browsers.named_id(browsers.DEFAULT) } else { browsers.bot_id(bot) }
+    let a = BrowserAt { log: if bot == "" { "${home}/window.log" } else { "${home}/agent-${id[0..8]}.log" } }
+    let real = daemon.real(run)
+    a.path = browsers.socket_of(home, real, daemon.Native.uid(), id)
+    a.home = browsers.socket_of(home, real, daemon.Native.uid(), "home")
+    try {
+        std.sys.Fs.make_dir_all(home)?
+        if a.path.starts_with(real) { daemon.own_dir(run)? }
+        daemon.own_dir(daemon.parent(a.path))?
+    } catch { e => a.why = daemon.os_text(e, "") }
+    if lazy && !(try { std.sys.Net.close_quiet(std.sys.Unix.connect(a.path)?); true } catch { _ => false }) {
+        a.blank = browsers.read_opened(browsers.read_file("${home}/profiles/${id}.open")).urls.len() == 0
+        if a.blank { return a }
+    }
+    if bot != "" { let _ = browsers.bot_profile(bot, name) }
+    // (ours, by names of their own: never the Rust app's `emission`. The one out of sight isn't the person's, whose command is `emission-blood`)
+    a.exe = companion(if bot == "" { "emission-blood" } else { "emission-blood-agent" })
+    a
+}
+
+/// emission, browser_open, emission_watch, emission_watch_say.
+fn on_emission(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    if m.op == "browser_open" { to_browser(mut h, Browse { n: 0, who: who.clone(), want: .Window }); return }
+    if m.op == "emission_watch_say" { watch_said(mut h, who.conn, c); return }
+    let own = daemon.flag_at(c, "default")
+    let bot = daemon.field(c, "bot") ?? daemon.cursor("{}")
+    let b = Browse { n: 0, who: who.clone(), want: .Answer, bot: daemon.text_at(bot, "id"), name: daemon.text_at(bot, "name") }
+    // (a task's: its Bot's own browser, never another's)
+    if h.conn(who.conn) is .Some(x) { if x.task is .Some(t) {
+        if own { h.refuse(who, "access_denied", "access denied", words.host_errors.task_default_browser()); return }
+        b.bot = t.bot.clone()
+        b.name = t.bot_name.clone()
+    } }
+    if m.op == "emission_watch" {
+        if !own && b.bot == "" || h.tools.watching.any(|w| w.who.conn == who.conn) { h.fail(who, "emission_watch needs a Bot (its id), one on a connection"); return }
+        if own { b.bot = "" }
+        if b.bot != "" && on_phone(h, b.bot) is .Some(_) { h.fail(who, words.host_errors.browser_on_phone()); return }
+        b.want = .Watch { lazy: !own && daemon.flag_at(c, "lazy"), max_w: daemon.raw_at(c, "max_w"), max_h: daemon.raw_at(c, "max_h") }
+        b.says = "{\"op\":\"info\"}"
+        to_browser(mut h, b)
+        return
+    }
+    let .Some(call) = daemon.node_at(c, "call") else { h.fail(who, "emission needs a Bot (its id) and a call"); return }
+    if !own && b.bot == "" { h.fail(who, "emission needs a Bot (its id) and a call"); return }
+    let op = daemon.text_at(call, "op")
+    // (a profile's ways out are its owner's machines: from its own window's pane alone)
+    if (op == "exit_node" || op == "exit_nodes") && !own { h.fail(who, "Exit Node requires shell and browser write access"); return }
+    if !(if own { PANE_OPS.any(|o| o == op) } else { TOOLS_OPS.any(|o| o == op) }) {
+        let said = daemon.raw_at(call, "op")
+        h.fail(who, "emission takes the tools' requests, not ${if said == "" { "null" } else { said }}")
+        return
+    }
+    b.says = daemon.raw_of(call)
+    if own { b.bot = ""; b.says = daemon.set_field(b.says, "from_pane", "true") }
+    else if on_phone(h, b.bot) is .Some(_) { to_phone(mut h, who, b.bot, b.name, b.says); return }
+    to_browser(mut h, b)
+}
+
+fn to_browser(mut h: daemon.Host, move b: Browse) {
+    b.n = h.token()
+    let lazy = if b.want is .Watch { lazy, .. } { lazy } else { false }
+    let _ = h.job("browser ${b.n}", .Tools { work: .Browser { bot: b.bot.clone(), name: b.name.clone(), lazy } })
+    h.tools.browses.push(move b)
+}
+
+fn browsing(h: daemon.Host, n: u64) -> Option<u64> { h.tools.browses.find_index(|b| b.n == n) }
+
+fn call_browser(mut h: daemon.Host, n: u64, path: str, line: str, ms: u64, move step: BrowserStep) {
+    if browsing(h, n) is .Some(i) { h.tools.browses[i].step = step }
+    let _ = tell(mut h, n, path, line, ms, "lost the connection to the browser before it answered", "Emission's answer wasn't one")
+}
+
+/// Its profile's found.
+fn browser_found(mut h: daemon.Host, n: u64, at: BrowserAt) needs { daemon.Here } {
+    let .Some(i) = browsing(h, n) else { return }
+    h.tools.browses[i].at = at.clone()
+    h.tools.browses[i].end = h.mono + BROWSER_WAIT_MS
+    let b = h.tools.browses[i].clone()
+    if at.why != "" { browse_over(mut h, n, .Failed { why: at.why.clone() }); return }
+    match b.want {
+        .Note { note } => call_browser(mut h, n, at.path, "{\"op\":\"phone_note\",\"note\":${daemon.quoted(note)}}", 5_000, .Calling)
+        .Answer => call_browser(mut h, n, at.path, b.says, BROWSER_WAIT_MS, .Calling)
+        .Watch { .. } => {
+            if at.blank {
+                let _ = h.tools.browses.try_remove(i)
+                h.reply_line(b.who, "{\"op\":\"emission_watch_end\",\"idle\":true}")
+            }
+            else if b.bot == "" { call_browser(mut h, n, at.path, b.says, 5_000, .Knowing) }
+            else { call_browser(mut h, n, at.path, b.says, BROWSER_WAIT_MS, .Calling) }
+        }
+        .Window => call_browser(mut h, n, at.path, "{\"op\":\"info\"}", 5_000, .Knowing)
+    }
+}
+
+/// What an Emission says to a request of ours.
+fn browser_heard(mut h: daemon.Host, n: u64, got: Heard) needs { daemon.Here } {
+    let .Some(i) = browsing(h, n) else { return }
+    let b = h.tools.browses[i].clone()
+    match b.step {
+        .Finding => {}
+        .Calling => {
+            // (only one that nobody took is said again: once it's reached the browser it's never said twice)
+            if got is .Gone(_) && b.bot != "" && !(b.want is .Note(_)) {
+                let f = daemon.Fields.op("host")
+                f.text("bot", b.bot)
+                f.opt_text("name", if b.name == "" { .None } else { .Some(b.name.clone()) })
+                call_browser(mut h, n, b.at.home, f.finish(), BROWSER_START_MS, .Asking)
+            } else { browse_over(mut h, n, got) }
+        }
+        .Asking => if got is .Said(_) { call_browser(mut h, n, b.at.path, b.says, BROWSER_WAIT_MS, .AskedFor) } else { start_browser(mut h, n) }
+        .AskedFor => browse_over(mut h, n, got)
+        .Starting => {
+            if !(got is .Gone(_)) { browse_over(mut h, n, got); return }
+            if h.mono >= b.end { browse_over(mut h, n, .Failed { why: "Emission didn't start for this Bot (its log: ${b.at.log})" }); return }
+            if b.again { start_browser(mut h, n); return }
+            match b.code {
+                // (another was started first, and has the profile: looked for once more, else started again)
+                .Some(0) => { h.tools.browses[i].again = true; h.after(.Tools, "browser $n", 500) }
+                .Some(_) => { let _ = h.job("browser-log $n", .Tools { work: .Log { path: b.at.log.clone() } }) }
+                .None => h.after(.Tools, "browser $n", 300)
+            }
+        }
+        .Knowing => {
+            if got is .Said(line) {
+                let c = daemon.cursor(line)
+                if daemon.truthy_at(c, "hosted") || daemon.truthy_at(c, "agent") { browse_over(mut h, n, .Failed { why: words.host_errors.browser_default_bots() }) }
+                else if b.want is .Window { call_browser(mut h, n, b.at.path, "{\"op\":\"show\"}", 5_000, .Showing) }
+                else { browse_over(mut h, n, got) }
+                return
+            }
+            if b.begun {
+                if h.mono >= b.end { browse_over(mut h, n, .Failed { why: if got.why() == "" { "Emission didn't open" } else { got.why() } }) }
+                else { h.after(.Tools, "browser $n", 500) }
+                return
+            }
+            let why = open_window(mut h, b.at)
+            if why != "" { browse_over(mut h, n, .Failed { why }); return }
+            if b.want is .Window {
+                let _ = h.tools.browses.try_remove(i)
+                h.reply_line(b.who, "{\"op\":\"browser_opened\",\"started\":true}")
+                return
+            }
+            h.tools.browses[i].begun = true
+            h.after(.Tools, "browser $n", 500)
+        }
+        .Showing => {
+            if !(got is .Said(_)) { browse_over(mut h, n, got); return }
+            let _ = h.tools.browses.try_remove(i)
+            h.reply_line(b.who, "{\"op\":\"browser_opened\",\"started\":false}")
+        }
+    }
+}
+
+/// Looked for again.
+fn browser_again(mut h: daemon.Host, n: u64) {
+    let .Some(i) = browsing(h, n) else { return }
+    let b = h.tools.browses[i].clone()
+    if b.step is .Knowing { call_browser(mut h, n, b.at.path, "{\"op\":\"info\"}", 5_000, .Knowing) }
+    else { call_browser(mut h, n, b.at.path, b.says, BROWSER_WAIT_MS, .Starting) }
+}
+
+fn start_browser(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    let .Some(i) = browsing(h, n) else { return }
+    let b = h.tools.browses[i].clone()
+    if b.at.exe == "" { browse_over(mut h, n, .Failed { why: NOT_INSTALLED }); return }
+    let args: Vec<str> = ["--agent", "--bot", b.bot.clone()]
+    if b.name != "" { args.push("--name"); args.push(b.name.clone()) }
+    let child = launch(mut h, "browser-run $n", b.at.exe, args, b.at.log, true)
+    h.tools.browses[i].child = child
+    h.tools.browses[i].code = .None
+    h.tools.browses[i].again = false
+    if !(b.step is .Starting) { h.tools.browses[i].end = h.mono + BROWSER_START_MS }
+    call_browser(mut h, n, b.at.path, b.says, BROWSER_WAIT_MS, .Starting)
+}
+
+const NOT_INSTALLED: str = "Emission isn't installed here (it comes with Baude's desktop: README.md)"
+
+/// Emission's own window started, unless one was just now: why it can't be.
+fn open_window(mut h: daemon.Host, at: BrowserAt) -> str needs { daemon.Here } {
+    if !has_screen(h) { return words.host_errors.browser_no_display() }
+    if h.tools.window_at != 0 && h.mono - h.tools.window_at < WINDOW_START_MS { return "" }
+    if at.exe == "" { return NOT_INSTALLED }
+    h.tools.window_at = h.mono
+    let _ = launch(mut h, "window", at.exe, [], at.log, true)
+    ""
+}
+
+fn has_screen(h: daemon.Host) -> bool needs { daemon.Native } {
+    if h.env("EMISSION_VIRTUAL_DISPLAY") != "" { return false }
+    if std.os.macos() { daemon.at_screen() } else { h.env("DISPLAY") != "" || h.env("WAYLAND_DISPLAY") != "" }
+}
+
+/// Its program's ended.
+fn browser_ended(mut h: daemon.Host, n: u64, child: u64, code: i64) {
+    if browsing(h, n) is .Some(i) { if h.tools.browses[i].child == child { h.tools.browses[i].code = .Some(code) } }
+}
+
+/// It's done, or can't be.
+fn browse_over(mut h: daemon.Host, n: u64, got: Heard) needs { daemon.Here } {
+    let .Some(i) = browsing(h, n) else { return }
+    let b = h.tools.browses[i].clone()
+    let _ = h.tools.browses.try_remove(i)
+    if b.want is .Note { note } {
+        // (none's running: kept for the next one)
+        if !(got is .Said(_)) { let _ = h.job("note", .Tools { work: .PhoneNote { bot: b.bot.clone(), note: note.clone() } }) }
+        return
+    }
+    let .Said { line } = got else { h.fail(b.who, got.why()); return }
+    match b.want {
+        .Watch { max_w, max_h, .. } => {
+            if h.conn(b.who.conn) is .None { return }
+            let f = daemon.Fields.op("watch")
+            f.flag("from_pane", b.bot == "")
+            if max_w != "" { f.raw("max_w", max_w) }
+            if max_h != "" { f.raw("max_h", max_h) }
+            let stream = h.dial(.Tools, "watch", b.at.path, false)
+            h.write(stream, "${f.finish()}\n")
+            h.tools.watching.push(Watching { who: b.who, stream })
+        }
+        _ => h.reply_line(b.who, "{\"op\":\"emission\",\"result\":${line}}")
+    }
+}
+
+/// (a job) What a Bot's to be told of its browser, kept till its next one starts: in place of what was last said of a phone.
+fn keep_note(bot: str, note: str) needs { std.sys.Fs, std.sys.Env } {
+    let folder = "${browsers.data_home()}/profiles"
+    let at = "${folder}/${browsers.bot_id(bot)}"
+    let last = browsers.read_file("${at}.phone")
+    let before = daemon.trimmed(browsers.read_file("${at}.note")).to_owned()
+    let now = if last != "" && before.contains(last) { before.replace(last, note) } else if before == "" || note == "" { "${before}${note}" } else { "${before} ${note}" }
+    now = std.text.join(std.text.split_whitespace(now), " ")
+    browsers.folder(folder)
+    if now == "" { browsers.remove_file("${at}.note") } else { browsers.write_file("${at}.note", now) }
+    if note == "" { browsers.remove_file("${at}.phone") } else { browsers.write_file("${at}.phone", note) }
+}
+
+// Watched
+
+/// What an Emission watched says: a frame of its page, or its state as it changes, passed on as it is.
+fn watch_ev(mut h: daemon.Host, id: u64, move ev: daemon.Ev) {
+    let .Some(i) = h.tools.watching.find_index(|w| w.stream == id) else { return }
+    let who = h.tools.watching[i].who.clone()
+    match move ev {
+        .Opened => h.reply_line(who, "{\"op\":\"emission_watching\"}")
+        .Line(text) => {
+            if !daemon.is_object(daemon.cursor(text)) { return }
+            let f = daemon.Fields.op("emission_frame")
+            let it = daemon.cursor(text)
+            while daemon.next_field(mut it) is .Some(x) {
+                let key = daemon.key_of(x)
+                if FRAME.any(|k| k == key) { f.raw(key, daemon.raw_of(x.value)) }
+            }
+            h.reply_line(who, f.finish())
+        }
+        .Failed(why) => { let _ = h.tools.watching.try_remove(i); h.fail(who, why) }
+        .Closed => { let _ = h.tools.watching.try_remove(i); h.end(id); h.reply_line(who, "{\"op\":\"emission_watch_end\"}") }
+        _ => {}
+    }
+}
+
+const FRAME: [str; 9] = ["frame", "w", "h", "jpeg", "stride", "shm", "view", "error", "state"]
+
+/// What the pane says back (a frame taken, its new size), carried to Emission.
+fn watch_said(mut h: daemon.Host, conn: u64, c: std.json.Cursor) {
+    let .Some(line) = daemon.node_at(c, "line") else { return }
+    if daemon.node_at(line, "ack") is .None && daemon.node_at(line, "max_w") is .None && daemon.node_at(line, "max_h") is .None { return }
+    if h.tools.watching.find_index(|w| w.who.conn == conn) is .Some(i) { h.write(h.tools.watching[i].stream, "${daemon.raw_of(line)}\n") }
+}
+
+/// A connection's gone: its pane's watch let go of.
+fn watch_gone(mut h: daemon.Host, conn: u64) {
+    for s in [w.stream for w in h.tools.watching if w.who.conn == conn] { h.end(s) }
+    h.tools.watching.retain(|w| w.who.conn != conn)
+}

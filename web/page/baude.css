@@ -1,0 +1,42 @@
+@font-face { font-family: 'Baude Mono'; src: url(fonts/mono.ttf); font-weight: 100 800 }
+@font-face { font-family: 'Baude Mono'; src: url(fonts/mono-italic.ttf); font-weight: 100 800; font-style: italic }
+/* As wide as Menlo and DejaVu Sans Mono, for a computer with neither; and the signs programs draw, fetched when one is. */
+@font-face { font-family: 'Baude Term'; src: url(fonts/mono.ttf); font-weight: 100 800; size-adjust: 100.342% }
+@font-face { font-family: 'Baude Term'; src: url(fonts/mono-italic.ttf); font-weight: 100 800; font-style: italic; size-adjust: 100.342% }
+@font-face { font-family: 'Baude Signs'; src: url(fonts/signs.ttf); unicode-range: U+23FB-23FE, U+2665, U+26A1, U+2B58, U+E000-F8FF, U+F0000-FFFFD }
+@font-face { font-family: 'Baude Icons'; src: url(fonts/icons.ttf); font-display: block }
+* { box-sizing: border-box }
+:root { color-scheme: dark light; --view: #1d1d20; --fg: #fff; --raised: #ffffff0f; --rule: #ffffff22; --error: #ff938c; font: 15px/1.4 system-ui, sans-serif }
+@media (prefers-color-scheme: light) { :root { --view: #fff; --fg: #000006cc; --raised: #0000060a; --rule: #0000061c; --error: #c30000 } }
+html, body { height: 100%; margin: 0; background: var(--view); color: var(--fg); overscroll-behavior: none }
+#surface { position: fixed; inset: 0; height: 100dvh; overflow: hidden; user-select: none; touch-action: none; outline: none }
+:is(#access, #access-overlay) input::placeholder { color: var(--fg); opacity: .5 }
+#said p { position: absolute; margin: 0; overflow: hidden; color: transparent; pointer-events: none; user-select: none; font-size: 12px }
+canvas, #said, #access, #access-overlay, :is(#access, #access-overlay) button { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+:is(#access, #access-overlay) input { position: absolute; top: 0; left: 0; pointer-events: auto; user-select: text; touch-action: auto; background: transparent;
+  border: 0; padding: 0; font: 15px system-ui, sans-serif; color: var(--fg); caret-color: #3584e4; min-width: 0; outline: none }
+:is(#access, #access-overlay) button { background: none; padding: 0; border: none; border-radius: 7px; color: transparent }
+:is(#access, #access-overlay):not(.blood-focus) button:focus-visible { outline: 2px solid #3584e4 }
+:is(#access, #access-overlay).pointer-focus button:focus { outline: none }
+#surface button.whole:focus { outline: none !important }
+/* (what has no name is a page with the keys, a diff or a file: no ring round all of it) */
+:is(#access, #access-overlay) button[aria-label=""]:focus-visible { outline: none }
+#sign-in { position: fixed; inset: 0; display: grid; align-content: center; justify-content: center; gap: 12px; background: var(--view); grid-template-columns: min(320px, 90vw) }
+#sign-in[hidden] { display: none }
+#sign-in h1 { font-size: 22px; font-weight: 600; margin: 0 0 6px; text-align: center }
+#sign-in label { display: grid; gap: 4px; font-size: 13px }
+#sign-in input { font: 16px system-ui, sans-serif; color: inherit; background: var(--raised); border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px }
+#sign-in button { font: 500 14px system-ui, sans-serif; color: #fff; background: #3584e4; border: 0; border-radius: 8px; padding: 10px; cursor: pointer }
+#wrong, #error { color: var(--error); font-size: 13px; margin: 0; min-height: 1.4em }
+#error { position: fixed; inset: auto 16px 16px }
+/* The keyboard of the drawn text boxes (ime.js): there for the browser, never seen. */
+.typing, .door { position: absolute; border: 0; margin: 0; padding: 0; outline: none; resize: none; overflow: hidden; opacity: 0; pointer-events: none }
+.typing { width: 1px; min-width: 0; font: 16px system-ui, sans-serif; white-space: pre; user-select: text; -webkit-user-select: text; color: transparent; caret-color: transparent; background: none }
+.door { top: 0; left: 0 }
+.typing[hidden], .grip[hidden] { display: none }
+/* The two ends of what's taken, for a finger: 44 across to take hold of, 14 to see. */
+.grip { position: absolute; width: 44px; height: 44px; margin: -8px 0 0 -22px; touch-action: none }
+.grip::after { content: ''; position: absolute; top: 8px; width: 14px; height: 14px; background: #3584e4 }
+.grip.from::after { right: 22px; border-radius: 50% 0 50% 50% }
+.grip.to::after { left: 22px; border-radius: 0 50% 50% 50% }
+

@@ -1,0 +1,288 @@
+/// ⇧⌘F: every chat's words on every host, searched as they're typed (client/search.blood); one picked opens its chat there, with
+/// find on what it matched.
+namespace views.palette
+
+@derive(std.Default)
+pub struct All {
+    field: kit.Field = kit.Field {}
+    search: client.AllSearch = client.AllSearch {}
+    /// The picked row is to be brought into sight.
+    reveal: bool = false
+}
+
+pub const ALL_WIDE: f32 = 820.0
+pub const ALL_HIGH: f32 = 560.0
+/// A hit's words are cut after so many lines.
+const HIT_LINES: u64 = 3
+
+fn all_up(s: views.Model, at: views.At) -> bool { s.is_open(at, .Palette, "transcripts") }
+
+/// ⇧⌘F. In it again it stays as it is. `typed`: searched at once.
+pub fn open_all(mut s: views.Model, was: views.At, typed: str = "") {
+    let at = views.At { window: was.window }
+    if all_up(s, at) { return }
+    s.shut_menus(at)
+    let i = s.seat(at)
+    s.seats[i].palette.all = All { field: kit.Field.new(s.look, typed, true) }
+    s.open(at, views.Over { area: .Palette, kind: .Dialog, what: "transcripts", w: ALL_WIDE, h: ALL_HIGH })
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[n - 1]).child("top"), "search"))
+    if typed != "" { all_typed(mut s, at) }
+}
+
+fn all_typed(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let t = s.seats[i].palette.all.field.text()
+    let now = s.app.now
+    s.seats[i].palette.all.search.write(t, now)
+    all_tick(mut s, at)
+}
+
+/// Asks what's due, sees to being called again, and opens what was chosen.
+fn all_tick(mut s: views.Model, at: views.At) {
+    if !all_up(s, at) { return }
+    let i = s.seat(at)
+    let now = s.app.now
+    let did = s.seats[i].palette.all.search.tick(s.app.hosts, now)
+    for r in move did.ask { let _ = s.app.ask(r.host, .Palette, at.tag(r.tag), r.body) }
+    let next = s.seats[i].palette.all.search.next()
+    if next > 0 { s.later(at, if next > now { next - now } else { 1 }, .Palette(.AllTick), "search all") } else { s.not_later("search all") }
+    all_chosen(mut s, at)
+    s.touch(.Palette)
+}
+
+fn all_chosen(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let .Some(f) = std.mem.take(mut s.seats[i].palette.all.search.chosen) else { return }
+    let typed = s.seats[i].palette.all.search.words.clone()
+    let _ = s.shut(at)
+    s.show(at, views.Page.chat(f.host, f.chat))
+    let w = s.window(at)
+    open_find(mut s, views.At { window: at.window, pane: s.windows[w].chat }, typed, .Chat, .Some(Hunt { from: f.offset, about: near(f) }))
+}
+
+/// The words round a hit's first match, to know its message by.
+fn near(f: client.FoundLine) -> str {
+    let at = if f.marks.len() > 0 { f.marks[0].0 } else { 0 }
+    let from = f.text.floor_char_boundary(if at > 30 { at - 30 } else { 0 })
+    let to = f.text.floor_char_boundary(std.num.min<u64>(at + 50, f.text.len))
+    f.text[from..to].clone()
+}
+
+fn all_replied(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
+    if !all_up(s, at) { return }
+    let i = s.seat(at)
+    s.seats[i].palette.all.search.replied(s.app.hosts, client.Reply { tag: what.clone(), host: r.host.clone(), op: r.op.clone(), body: r.body.clone(), error: r.error.clone(), area: r.area })
+    s.seats[i].palette.all.reveal = true
+    all_tick(mut s, at)
+}
+
+fn all_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let did = s.seats[i].palette.all.field.hear(l, move ev)
+    match move did {
+        .Changed => all_typed(mut s, at)
+        .List { key } => match key {
+            .Up | .Down => { s.seats[i].palette.all.search.step(key is .Down); s.seats[i].palette.all.reveal = true }
+            .PageUp | .PageDown => { for _ in 0..5u64 { s.seats[i].palette.all.search.step(key is .PageDown) }; s.seats[i].palette.all.reveal = true }
+            .Enter => { let now = s.app.now; s.seats[i].palette.all.search.enter(now); all_tick(mut s, at); if !all_up(s, at) { return } }
+            _ => {}
+        }
+        .Escape => { let _ = s.shut(at); return }
+        .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { all_typed(mut s, at) } }
+        .Paste => s.app.call(.Palette, at.tag("all paste"), .Paste, "")
+        _ => {}
+    }
+    blink_all(mut s, at, mut cmds)
+}
+
+fn blink_all(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].palette.all.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.AllBlink(b.1)))) }
+}
+
+/// A pill was pressed: searched again at once.
+fn narrowed(mut s: views.Model, at: views.At, how: Narrow) {
+    let i = s.seat(at)
+    let now = s.app.now
+    let (within, bots) = (s.seats[i].palette.all.search.within, s.seats[i].palette.all.search.bots)
+    match how {
+        .Host { key, more } => s.seats[i].palette.all.search.pick_host(key, more, now)
+        .Within(w) => s.seats[i].palette.all.search.narrow(w, bots, now)
+        .Bots => s.seats[i].palette.all.search.narrow(within, !bots, now)
+    }
+    all_tick(mut s, at)
+    // The keys stay in the box.
+    let w = s.window(at)
+    let .Some(k) = s.windows[w].over.find_index(|o| o.area is .Palette && o.what == "transcripts") else { return }
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[k]).child("top"), "search"))
+}
+
+/// The picked row brought into sight.
+fn all_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    if !s.seats[i].palette.all.reveal { return false }
+    let win = s.window(at)
+    let .Some(k) = s.windows[win].over.find_index(|o| o.area is .Palette && o.what == "transcripts") else { return false }
+    let list = views.place_over(s.windows[win].over[k]).child("body").child("list")
+    let .Some(box) = w.rect_of(list) else { return false }
+    s.seats[i].palette.all.reveal = false
+    let .Some(r) = w.rect_of(list.child("hit").index(s.seats[i].palette.all.search.pick)) else { return false }
+    let .Some(end) = w.rect_of(list.child("end")) else { return false }
+    let by = if r.y < box.y { r.y - box.y } else if r.y + r.h > box.y + box.h { r.y + r.h - box.y - box.h } else { 0.0 }
+    if by == 0.0 { return false }
+    let top = w.scroll_of(list)
+    let moved = w.eph.scroll_by(list, by, std.num.max<f32>(end.y + top - box.y - box.h, 0.0), t_ns)
+    if moved { w.invalidate() }
+    moved
+}
+
+fn all_said(a: client.AllSearch) -> str {
+    if a.typed.trim() == "" { "" } else if a.busy() || a.shown.len() == 0 && !a.nothing() { words.transcript_search.searching() } else if a.shown.len() == 0 { words.meta.nothing_found() } else { words.meta.found("${a.shown.len()}") }
+}
+
+fn chats(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let a = s.seats[s.seat(at)].palette.all
+    let foot = l.line(kit.TEXT)
+    let wide = room.w - 12.0
+    let pills = pills_of(s, a.search, at)
+    let rows = pill_rows(l, pills, wide)
+    let high = rows.len().to_f32() * (PILL + 6.0)
+    let tall = std.num.max<f32>(room.h - 14.0 - kit.TALL - 4.0 - high - foot - 4.0, 0.0)
+    v.spacer("over", .Fill, .Fixed(8.0))
+    v.row("top", ui.Box { h: .Fixed(kit.TALL + 4.0), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        kit.field(l, mut v, "search", a.field, words.transcript_search.placeholder(), wide, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Palette(.AllTyped(move ev))) })
+    }
+    for n in 0..rows.len() {
+        v.row_at("pills", n, ui.Box { h: .Fixed(PILL + 6.0), gap: 6.0, pad: ui.Insets.xy(6.0, 2.0) }) { mut v => for k in rows[n].0..rows[n].1 { pill(l, mut v, k, pills[k], at) } }
+    }
+    v.col("body", ui.Box { h: .Fixed(tall), pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.scroll("list", ui.Box { w: .Fixed(wide), h: .Fixed(tall) }) { mut v => {
+            for i in 0..a.search.shown.len() { hit_row(s, mut v, i, a.search.shown[i], i == a.search.pick, wide, .In(at, .Palette(.AllPick(i)))) }
+            v.spacer("end", .Fill, .Fixed(1.0))
+        } }
+    }
+    v.row("foot", ui.Box { h: .Fixed(foot + 4.0), align: .End, pad: ui.Insets.xy(6.0, 0.0), justify: .End }) { mut v =>
+        let said = all_said(a.search)
+        if said != "" { kit.text(l, mut v, "count", said, kit.TEXT, kit.dim(l)) }
+    }
+}
+
+const PILL: f32 = 24.0
+
+pub enum Narrow { Host { key: str, more: bool }, Within(client.Within), Bots }
+
+struct Pill { label: str, on: bool, how: Narrow, w: f32, apart: bool = false }
+
+fn pills_of(s: views.Model, a: client.AllSearch, at: views.At) -> Vec<Pill> {
+    let _ = at.pane
+    let l = s.look
+    let out: Vec<Pill> = []
+    let hosts: Vec<(str, str)> = []
+    for h in s.app.hosts { if h.link is .Joined { hosts.push((h.key.clone(), client.host_label(h))) } }
+    hosts.sort_by(|x, y| if (x.0 == client.HERE) != (y.0 == client.HERE) { if x.0 == client.HERE { .Less } else { .Greater } } else { x.1.lower().cmp(y.1.lower()) })
+    if hosts.len() > 1 { for (key, name) in hosts { out.push(Pill { label: name.clone(), on: a.hosts.contains(key), how: .Host { key: key.clone(), more: false }, w: 0.0 }) } }
+    let first = out.len() > 0
+    for w in [client.Within.Any, client.Within.Week, client.Within.Month] { out.push(Pill { label: w.label(), on: a.within == w, how: .Within(w), w: 0.0, apart: first && w is .Any }) }
+    out.push(Pill { label: words.transcript_search.bots(), on: a.bots, how: .Bots, w: 0.0, apart: true })
+    for i in 0..out.len() { out[i].w = std.f32.ceil(l.wide(out[i].label, 12.0)) + 20.0 }
+    out
+}
+
+/// Which pills are on each line, from and to.
+fn pill_rows(l: look.Look, all: Vec<Pill>, wide: f32) -> Vec<(u64, u64)> {
+    let _ = l.dark
+    let out: Vec<(u64, u64)> = []
+    let (from, x): (u64, f32) = (0, 0.0)
+    for i in 0..all.len() {
+        let w = all[i].w + 6.0 + if all[i].apart && i > from { 14.0 } else { 0.0 }
+        if i > from && x + w > wide + 6.0 { out.push((from, i)); from = i; x = 0.0 }
+        x += w
+    }
+    if from < all.len() { out.push((from, all.len())) }
+    out
+}
+
+fn pill(l: look.Look, mut v: ui.View<views.Msg>, i: u64, p: Pill, at: views.At) {
+    if p.apart { v.spacer("gap${i}", .Fixed(8.0), .Fixed(1.0)) }
+    let c = l.c
+    let ground = v.style(if p.on { ui.Style { bg: .Some(c.accent_bg_color), radius: PILL / 2.0, border_w: 1.0, border: .Some(c.accent_bg_color) } }
+        else { ui.Style { radius: PILL / 2.0, border_w: 1.0, border: .Some(kit.solid(l, c.borders)), hover_bg: .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, 0.06)) } })
+    v.row_at("pill", i, ui.Box { w: .Fixed(p.w), h: .Fixed(PILL), align: .Center, justify: .Center, style: ground }) { mut v =>
+        kit.text(l, mut v, "label", p.label, 12.0, if p.on { c.accent_fg_color } else { kit.dim(l) })
+    }
+    v.on_click(.In(at, .Palette(.AllNarrow(p.how.clone()))))
+    v.describe(if p.on { ui.SELECTED } else { 0u8 }, p.label)
+    // With ⌘ or ⇧ a host is added to those picked, or taken away.
+    if p.how is .Host { key, .. } {
+        let more: Narrow = .Host { key: key.clone(), more: true }
+        v.on_input(|move e: ui.InputEvent| if e.kind is .Down { .. } && (e.mods.cmd || e.mods.shift || e.mods.ctrl) { .Send(.In(at, .Palette(.AllNarrow(more.clone())))) } else { .Pass })
+    }
+}
+
+/// One found: its host, chat, who said it and when; under that its words, what matched shaded.
+fn hit_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, f: client.FoundLine, picked: bool, wide: f32, move msg: views.Msg) {
+    let l = s.look
+    let c = l.c
+    let inner = wide - 16.0
+    let head = f.title.clone()
+    if f.mine { head.push(" · ${words.transcript_search.you()}") }
+    if f.at > 0.0 { head.push(" · ${client.time_ago(f.at, s.now().to_f64() / 1000.0)}") }
+    let ground = v.style(ui.Style { bg: if picked { .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, if picked { 0.1 } else { 0.06 })), radius: l.control(), transition: .Snap })
+    let text = one_line(f.text)
+    let lines = lines_of(l, text, inner)
+    let shade = look.mix(c.dialog_bg_color, c.found_match, c.found_match.a)
+    let ink = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT) })
+    v.col_at("hit", i, ui.Box { w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(8.0, 6.0), style: ground }) { mut v => {
+        v.on_click(move msg)
+        v.row("head", ui.Box { w: .Fixed(inner), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let host = std.num.min<f32>(std.f32.ceil(l.wide(f.host_name, kit.TEXT, look.MONO)), 188.0)
+            kit.tag(l, mut v, "host", f.host_name, 188.0)
+            kit.line(l, mut v, "name", head, kit.TEXT, kit.dim(l), std.num.max<f32>(inner - host - 18.0, 20.0))
+        }
+        for n in 0..lines.len() {
+            let (from, to) = lines[n]
+            let last = n + 1 == lines.len() && to < text.len
+            v.stack_at("line", n, ui.Box { w: .Fixed(inner), h: .Fixed(l.line(kit.TEXT)) }) { mut v =>
+                for k in 0..f.marks.len() {
+                    let (a, b) = (std.num.max<u64>(f.marks[k].0, from), std.num.min<u64>(f.marks[k].1, to))
+                    if a >= b { continue }
+                    let x = l.wide(text[from..a], kit.TEXT)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, l.wide(text[from..b], kit.TEXT) - x, l.line(kit.TEXT)), fill: shade, radius: 2.0 })
+                }
+                v.text_box("words", if last { "${text[from..to]}…" } else { text[from..to].clone() }, .Fixed(inner), .Fixed(l.line(kit.TEXT)), ink)
+            }
+        }
+    } }
+    v.describe(if picked { ui.SELECTED } else { 0u8 }, "${f.title}: ${text}")
+}
+
+/// Line ends as spaces: as long as it was, so its marks stay right.
+fn one_line(t: str) -> str { t.replace("\n", " ").replace("\r", " ") }
+
+/// Where its first lines start and end. The last leaves room for its ….
+fn lines_of(l: look.Look, t: str, w: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < t.len && out.len() < HIT_LINES {
+        let room = if out.len() + 1 == HIT_LINES { w - 12.0 } else { w }
+        // As many letters as fit, then back to the last space.
+        let (lo, hi): (u64, u64) = (from, std.num.min<u64>(from + 600, t.len))
+        while lo < hi {
+            let mid = t.floor_char_boundary((lo + hi + 1) / 2)
+            if mid <= lo { mid = lo + std.text.scalar_len(t.byte(lo)) }
+            if mid > hi { break }
+            if l.wide(t[from..mid], kit.TEXT) <= room { lo = mid } else { if hi == mid { break }; hi = t.floor_char_boundary(mid - 1) }
+        }
+        let to = std.num.max<u64>(lo, from + std.text.scalar_len(t.byte(from)))
+        if to < t.len { let k = to; while k > from && t.byte(k) != 32 { k -= 1 }; if k > from { to = k } }
+        out.push((from, to))
+        from = to
+        while from < t.len && t.byte(from) == 32 { from += 1 }
+    }
+    out
+}

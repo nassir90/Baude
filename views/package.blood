@@ -1,0 +1,20 @@
+/// What the app looks like, on every platform.
+Package {
+    name: "views"
+    caps: []
+    deps: [
+        Dep { name: "client", source: .Path { path: "../client" } },
+        Dep { name: "record", source: .Path { path: "../apps/record" } },
+        Dep { name: "wire", source: .Path { path: "../wire" } },
+        Dep { name: "words", source: .Path { path: "../words" } },
+        Dep { name: "look", source: .Path { path: "../look" } },
+        Dep { name: "scene", source: .Path { path: "../scene" } },
+        Dep { name: "term", source: .Path { path: "../term" } },
+        Dep { name: "termview", source: .Path { path: "../termview" } },
+        Dep { name: "vt", source: .Blood },
+        Dep { name: "regex", source: .Blood },
+        Dep { name: "zip", source: .Blood },
+        Dep { name: "kit", source: .Path { path: "../kit" } },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    ]
+}

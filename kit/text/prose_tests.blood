@@ -1,0 +1,205 @@
+namespace kit.text.tests
+
+fn page() -> look.Look { look.Look.of(true) }
+
+fn prose(src: str, width: f32 = 400.0) -> kit.text.Prose {
+    let p = kit.text.Prose.new(src.clone())
+    let _ = p.fit(width, page(), kit.text.Paper {}, kit.text.Names {})
+    p
+}
+
+fn words(p: kit.text.Prose, i: u64) -> str { if p.blocks[i].flows.len() > 0 { p.blocks[i].flows[0].rich.text.clone() } else { "" } }
+
+test "markdown becomes blocks in order" {
+    let p = prose("# Head\n\nOne *two*\nthree\n\n- a\n  - b\n- [x] c\n\n4. d\n\n> q\n\n---\n\n```py\nx = 1\n```\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n")
+    let sorts: Vec<kit.text.Sort> = [b.sort for b in p.blocks]
+    assert sorts == [.Head, .Words, .Words, .Words, .Words, .Words, .Words, .Rule, .Code, .Table]
+    assert words(p, 1) == "One two\nthree"
+    assert p.blocks[2].mark == "• " && p.blocks[3].mark == "◦ " && p.blocks[4].task == 2 && p.blocks[5].mark == "4. "
+    assert p.blocks[3].x > p.blocks[2].x && p.blocks[6].bars.len() == 1 && p.blocks[7].bars.len() == 0
+    assert p.blocks[8].name == "py" && words(p, 8) == "x = 1"
+    assert p.blocks[9].flows.len() == 4 && p.blocks[9].flows[3].align == .Right
+    // Each stands under the one before.
+    for i in 1..p.blocks.len() { assert p.blocks[i].y >= p.blocks[i - 1].y + p.blocks[i - 1].h }
+}
+
+test "links, bare addresses, code, struck words, written tags" {
+    let p = prose("[a](https://example.org) https://example.org/b, `c` ~~d~~ Vec<String> H<sub>2</sub>O<br>next")
+    assert words(p, 0) == "a https://example.org/b, c d Vec<String> H2O\nnext"
+    assert p.links.len() == 2 && p.links[1].url == "https://example.org/b"
+    let f = p.blocks[0].flows[0].rich
+    assert (f.style_at(0) ?? kit.text.Style { color: ui.Color.clear() }).link == 1
+}
+
+test "paths that exist and citations are links, and a pull request is a tag" {
+    let names = kit.text.Names {}
+    names.links.insert("src/app.rs:42", "file:///w/src/app.rs:42")
+    names.links.insert("#12", "https://github.com/acme/notes/pull/12")
+    let p = kit.text.Prose.new("See src/app.rs:42. and src/no.rs, [#7](https://github.com/acme/notes/pull/7) :codex-file-citation{path=\"a/b.rs\" line_range_start=\"3\"}")
+    let _ = p.fit(600.0, page(), kit.text.Paper {}, names)
+    assert words(p, 0) == "See src/app.rs:42. and src/no.rs, 7 b.rs:3"
+    assert p.links.len() == 3
+    // Copied, the tag is its address.
+    assert p.text(kit.text.Place {}, p.last()) == "See src/app.rs:42. and src/no.rs, https://github.com/acme/notes/pull/7 b.rs:3"
+    assert p.paths().contains("src/no.rs")
+    let q = kit.text.Prose.new("In PR #12, `#12`, #13 and https://github.com/acme/notes/pull/12/files, [the fix (PR #12)](https://github.com/acme/notes/pull/12), [ada/x#12](https://github.com/ada/x/pull/12)")
+    let _ = q.fit(900.0, page(), kit.text.Paper {}, names)
+    assert words(q, 0) == "In 12, #12, #13 and 12, the fix (12), 12"
+    assert q.text(kit.text.Place {}, q.last()).starts_with("In #12, #12, #13 and https://github.com/acme/notes/pull/12/files, ")
+}
+
+test "only a pull request's own pages are one" {
+    assert kit.text.pull_of("https://github.com/acme/notes/pull/12#r1") == .Some(("acme/notes", "12"))
+    for u in ["https://github.com/acme/notes/pull/", "https://github.com/acme/notes/pull/12a", "https://github.com/acme/notes/issues/12", "https://github.com//notes/pull/1", "http://example.org/acme/notes/pull/12"] { assert kit.text.pull_of(u) is .None }
+}
+
+test "a reply coming in ends up as the same reply read whole" {
+    let whole = "Intro **bold** text\n\n- one\n- two\n\n```rust\nfn main() {\n    let x = \"a\"; // y\n}\n```\n\n| a | b |\n|---|---|\n| 1 | long words in here |\n\nThe end `code`.\n\n1. x\n\n   y\n"
+    let l = page()
+    let live = kit.text.Prose.new("", true)
+    let at: u64 = 0
+    while at < whole.len {
+        at = kit.text.after(whole, at)
+        live.say(whole[0..at].clone())
+        let _ = live.fit(300.0, l, kit.text.Paper {}, kit.text.Names {})
+    }
+    let once = prose(whole, 300.0)
+    assert live.blocks.len() == once.blocks.len()
+    assert (live.h - once.h).abs() < 0.01
+    for i in 0..once.blocks.len() {
+        assert live.blocks[i].sort == once.blocks[i].sort && (live.blocks[i].y - once.blocks[i].y).abs() < 0.01
+        for k in 0..once.blocks[i].flows.len() {
+            let a = live.blocks[i].flows[k]
+            let b = once.blocks[i].flows[k]
+            assert a.rich.text == b.rich.text && a.rich.runs.len() == b.rich.runs.len() && a.laid.lines.len() == b.laid.lines.len() && a.laid.pieces.len() == b.laid.pieces.len()
+        }
+    }
+}
+
+test "what's copied reads as it was written" {
+    let src = "One\n\n- a\n- b\n\nTwo **x**"
+    let p = prose(src)
+    assert p.text(kit.text.Place {}, p.last()) == "One\n\n- a\n- b\n\nTwo x"
+    assert p.source(kit.text.Place {}, p.last()) == src
+    assert p.source(kit.text.Place { block: 1 }, p.last()) == "- a\n- b\n\nTwo **x**"
+    assert p.text(kit.text.Place { block: 0, at: 1 }, kit.text.Place { block: 1, at: 1 }) == "ne\n\n- a"
+}
+
+test "a table fills its room, and scrolls when its columns can't" {
+    let p = prose("| a | b | c |\n|---|---|---|\n| 1 | some words that go on for quite a while in this column, longer than the rest of them by far | 3 |\n")
+    let t = p.blocks[0]
+    assert (t.cols[0] + t.cols[1] + t.cols[2] - 398.0).abs() < 0.1 && t.inner_w <= t.w + 0.1 && t.cols[1] > t.cols[0]
+    let wide = prose("|a long heading for it|a long heading for it|a long heading for it|a long heading for it|\n|---|---|---|---|\n|1|2|3|4|\n")
+    assert wide.blocks[0].inner_w > wide.blocks[0].w && kit.text.scrolls(wide.blocks[0])
+    assert wide.slide(0, 50.0, 0.0) && wide.blocks[0].over_x == 50.0
+}
+
+test "a table keeps its room under it at the end too, as words don't" {
+    let p = prose("| a |\n|---|\n| 1 |\n")
+    assert p.h == p.blocks[0].h + p.blocks[0].gap && p.blocks[0].gap > 0.0
+    let words = prose("one\n")
+    assert words.h == words.blocks[0].h
+}
+
+test "a bubble's as wide as its words, and takes all its room once they wrap" {
+    let short = prose("a few words\n\nand two more")
+    assert short.hugged() == short.wide && short.wide < short.w
+    let long = prose("words that go on and on and on, well past the end of the one line there is for them in here")
+    assert long.wide < long.w && long.hugged() == long.w
+}
+
+test "find has every match whatever its case" {
+    let p = prose("Cat and cat\n\n| CAT | x |\n|---|---|\n| y | a cat |\n")
+    let out: Vec<(kit.text.Place, kit.text.Place)> = []
+    p.find("cat", mut out, 100)
+    assert out.len() == 4
+}
+
+test "a picture has where it's from over it, or its words when it can't be shown" {
+    let l = look.Look.of(true)
+    let paper = kit.text.Paper {}
+    let names = kit.text.Names {}
+    let p = kit.text.Prose.new("Before ![a chart](https://example.com/a.png) after\n\n![gone](/work/b.png)")
+    let _ = p.fit(400.0, l, paper, names)
+    assert p.blocks.len() == 3 && p.blocks[0].flows[0].rich.text == "Before after"
+    assert p.blocks[1].flows[0].rich.text == "https://example.com/a.png"
+    let was = p.h
+    p.sized("https://example.com/a.png", ui.Size { w: 200.0, h: 100.0 }, l, paper)
+    assert p.h - was == 104.0
+    p.broken("/work/b.png", l, paper)
+    assert p.blocks[2].flows[0].rich.text == "gone"
+    // On one line however long the address, its ends kept; copied whole.
+    let q = kit.text.Prose.new("![x](/work/a/very/long/way/down/to/where/the/picture/is/kept/lamp.png)")
+    let _ = q.fit(160.0, l, paper, names)
+    assert q.blocks[0].flows[0].laid.lines.len() == 1 && q.blocks[0].flows[0].rich.text.ends_with("lamp.png")
+    assert q.text(kit.text.Place {}, q.last()) == "/work/a/very/long/way/down/to/where/the/picture/is/kept/lamp.png"
+}
+
+test "nothing isn't drawn: an empty heading, item or link" {
+    let l = look.Look.of(true)
+    let p = kit.text.Prose.new("# \n\n- \n- one\n\n[]()\n\nend[^1]")
+    let _ = p.fit(400.0, l, kit.text.Paper {}, kit.text.Names {})
+    assert p.blocks.len() == 2 && p.blocks[1].flows[0].rich.text == "end[1]"
+}
+
+test "code already laid is wrapped, and unwrapped, as the setting's turned" {
+    let l = page()
+    let p = prose("```\n${"wick ".repeat(60)}\n```", 300.0)
+    let wrapped = p.h
+    assert p.blocks[0].flows[0].laid.lines.len() > 5
+    let _ = p.fit(300.0, l, kit.text.Paper { wrap: false }, kit.text.Names {})
+    assert p.blocks[0].flows[0].laid.lines.len() == 1 && p.blocks[0].inner_w > 300.0
+    let _ = p.fit(300.0, l, kit.text.Paper {}, kit.text.Names {})
+    assert p.h == wrapped && p.blocks[0].inner_w <= 300.0
+}
+
+test "larger letters in the same room are laid as if they'd always been that large" {
+    let src = "# Head\n\nSome words that go on past the end of a line of this page, whatever their size is.\n\n```py\nimport hashlib\n```\n\n| a | b |\n|---|---|\n| 1 | long words in here |\n"
+    let big = look.Look { text: 1.3, ..page() }
+    let p = prose(src)
+    let _ = p.fit(400.0, big, kit.text.Paper {}, kit.text.Names {})
+    let q = kit.text.Prose.new(src.clone())
+    let _ = q.fit(400.0, big, kit.text.Paper {}, kit.text.Names {})
+    assert p.h == q.h && p.wide == q.wide
+    for i in 0..p.blocks.len() { assert p.blocks[i].inner_w == q.blocks[i].inner_w && p.blocks[i].h == q.blocks[i].h }
+}
+
+test "a name's logo and count are drawn, and neither copied nor found nor part of a word" {
+    let names = kit.text.Names {}
+    names.links.insert("PORT", "baude-ref:PORT")
+    names.spans.insert("api / web", "baude-ref:api / web")
+    names.phrases.push(("next build", "baude-ref:next build"))
+    names.tags.insert("baude-ref:PORT", kit.text.Tag { color: ui.Color.clear(), icon: .SystemSearch, count: 3, tip: "a setting" })
+    let p = kit.text.Prose.new("Set PORT, `api / web`, then next build.")
+    let _ = p.fit(600.0, page(), kit.text.Paper {}, names)
+    assert p.links.len() == 3 && p.links[0].tip == "a setting"
+    assert p.links[1].url == "baude-ref:api / web" && p.links[2].url == "baude-ref:next build"
+    assert words(p, 0).contains("PORT3,")
+    assert p.text(kit.text.Place {}, p.last()) == "Set PORT, api / web, then next build."
+}
+
+/// The colour of what's at a byte.
+fn colored(runs: Vec<kit.text.Run>, at: u64) -> ui.Color { for r in runs { if at < r.to { return r.style.color } }; ui.Color.clear() }
+
+test "Python's names in capitals and its words for operators have colours of their own" {
+    let l = page()
+    let code = "if not f.read(CHUNK):"
+    let p = prose("```python\n${code}\nfor a in b:\n```")
+    let runs = p.blocks[0].flows[0].rich.runs
+    let caps = std.text.find_sub_in(code, 0, code.len, "CHUNK") ?? 0
+    assert colored(runs, caps) == l.c.syntax_constant && colored(runs, 3) == l.c.syntax_operator_word
+    assert colored(runs, 0) == l.c.syntax_keyword && colored(runs, code.len + 1 + 6) == l.c.syntax_keyword
+}
+
+test "code that has its colours takes another look's" {
+    let (light, night) = (look.Look.of(false), look.Look.of(true))
+    let src = "```python\ndef lamp():\n    return \"lit\"\n```\n"
+    let p = kit.text.Prose.new(src.clone())
+    let _ = p.fit(300.0, night, kit.text.Paper {}, kit.text.Names {})
+    let _ = p.fit(300.0, light, kit.text.Paper {}, kit.text.Names {})
+    let once = kit.text.Prose.new(src)
+    let _ = once.fit(300.0, light, kit.text.Paper {}, kit.text.Names {})
+    let n = once.blocks[0].flows[0].rich.runs.len()
+    assert n > 2 && p.blocks[0].flows[0].rich.runs.len() == n
+    for i in 0..n { assert p.blocks[0].flows[0].rich.runs[i].style.color == once.blocks[0].flows[0].rich.runs[i].style.color }
+}

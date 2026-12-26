@@ -1,0 +1,20 @@
+/// What a Bot's task's script imports, `baudetask`: the checkout's sdk/python, or, on a host installed without one, the same
+/// files out of this program (sdk_files.blood).
+namespace daemon.tools
+
+/// Where a script finds it, as PYTHONPATH says it. (Written once, in a folder named by what's in it: another version has its
+/// own. Looked at as the host starts; a checkout that has it only later is still looked in first, by Python itself.)
+pub fn sdk_folder(checkout: str, dir: str) -> str needs { daemon.Starting } {
+    let own = "${checkout}/sdk/python"
+    if checkout != "" && daemon.is_file("${own}/baudetask.py") { return own }
+    let folder = "${dir}/sdk-${SDK_HASH}"
+    let both = if checkout == "" { folder.clone() } else { "${own}:${folder}" }
+    if daemon.is_file("${folder}/.whole") { return both }
+    try {
+        std.sys.Fs.make_dir_all("${folder}/baudetask_sdk")?
+        for (name, text) in sdk_files() { let _ = daemon.write_whole("${folder}/${name}", text, 0, false)? }
+        // (last: one half written is written again)
+        let _ = daemon.write_whole("${folder}/.whole", "", 0, false)?
+    } catch { e => std.sys.Stdio.eprintln("baude-server: the task SDK couldn't be written: $e") }
+    both
+}

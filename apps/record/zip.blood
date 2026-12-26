@@ -1,0 +1,105 @@
+/// Notebooks as a zip of Markdown, for Export: every page with something on it as notes/<notebook>/<page>.md, and an old conversation as
+/// conversations/<notebook>.md (client-core/src/record/export.rs makes the same).
+namespace record
+
+/// Something beside a notebook's notes in the zip: a chat they name, or what was looked up in those chats' folders.
+pub struct Extra { pub book: str, pub glossary: bool, pub name: str, pub text: str }
+
+/// What goes in, in order: its name and its text. `extras`: with the glossary and the chats.
+pub fn zip_entries(books: Vec<Notebook>, extras: Vec<Extra> = []) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at = places(books)
+    let folders = conversation_names(books)
+    for i in 0..books.len() {
+        for p in at { if p.book == books[i].id { let t = books[i].text(p.page); if !blank(t) { out.push(("notes/${p.path}", move t)) } } }
+        let said = books[i].conversation()
+        if !blank(said) { out.push(("conversations/${folders[i]}.md", move said)) }
+        for x in extras { if x.book == books[i].id && !blank(x.text) { out.push((if x.glossary { "glossary/${folders[i]}.md" } else { "chats/${folders[i]}/${x.name}.md" }, x.text.clone())) } }
+    }
+    out
+}
+
+/// Each notebook's own name in a path, as its pages' folder has it.
+fn conversation_names(books: Vec<Notebook>) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = places(books)
+    for n in books {
+        let name = file_part(n.full_name())
+        for p in at { if p.book == n.id && p.page == HOME { let end = std.num.max<u64>(p.path.len, 1) - 1; while end > 0 && p.path.byte(end) != 47 { end -= 1 }; if end > 0 { name = p.path[0..end].clone() }; break } }
+        out.push(move name)
+    }
+    out
+}
+
+/// The chats a notebook's notes cite, by their session's id, and what they name with an @.
+pub fn Notebook.chats_named(n: Notebook) -> (Set<str>, Set<str>) {
+    let (cited, named) = (Set.new<str>(), Set.new<str>())
+    for p in n.pages {
+        let t = p.text
+        for mark in [CITE, "](chat:"] {
+            let from: u64 = 0
+            while std.text.find_sub_in(t, from, t.len, mark) is .Some(i) {
+                let (a, z) = (i + mark.len, i + mark.len)
+                while z < t.len && (in_name(t.byte(z)) || t.byte(z) == 45 || t.byte(z) == 37) { z += 1 }
+                if z > a { let _ = cited.insert(decoded(t[a..z])) }
+                from = z
+            }
+        }
+        for i in 0..t.len {
+            if t.byte(i) != 64 || i + 1 >= t.len || (i > 0 && (in_name(t.byte(i - 1)) || t.byte(i - 1) == 64)) { continue }
+            if i >= 2 && t.byte(i - 1) == 91 && t.byte(i - 2) == 91 { if std.text.find_sub_in(t, i, t.len, "]]") is .Some(z) { let _ = named.insert(t[i + 1..z].trim().clone()) } }
+            if t.byte(i + 1) == 123 { if std.text.find_sub_in(t, i, t.len, "}") is .Some(z) { let _ = named.insert(t[i + 2..z].clone()) }; continue }
+            let z = i + 1
+            while z < t.len && (in_name(t.byte(z)) || (z > i + 1 && (t.byte(z) == 46 || t.byte(z) == 45 || t.byte(z) == 47))) { z += 1 }
+            if z > i + 1 { let _ = named.insert(t[i + 1..z].clone()) }
+        }
+    }
+    (cited, named)
+}
+
+fn in_name(b: u8) -> bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128 }
+
+/// Its conversation from before Record had Meta, as Markdown; "" for none.
+fn Notebook.conversation(n: Notebook) -> str {
+    let out: Vec<str> = []
+    let c = std.json.Cursor.new(n.messages)
+    while client.next_of(mut c) is .Some(m) {
+        let quote = client.text_at(m, "quote")
+        let quoted = ""
+        if quote != "" { for line in quote.split("\n") { quoted.push("> ${line}\n") }; quoted.push("\n") }
+        out.push("**${if client.text_at(m, "role") == "user" { "You" } else { "Record" }}:**\n\n${quoted}${client.text_at(m, "text")}")
+    }
+    std.text.join(out, "\n\n")
+}
+
+priv fn put(mut o: Vec<u8>, n: u64, bytes: u64) { let x = n; for _ in 0..bytes { o.push((x & 255).to_u8()); x = x >> 8 } }
+priv fn put_text(mut o: Vec<u8>, t: str) { for i in 0..t.len { o.push(t.byte(i)) } }
+
+/// A file's header, in front of it (`far` none) or in the list at the end, which says where it is.
+priv fn head(mut o: Vec<u8>, name: str, crc: u64, size: u64, far: Option<u64>) {
+    put(mut o, if far is .Some(_) { 0x02014b50 } else { 0x04034b50 }, 4)
+    if far is .Some(_) { put(mut o, 20, 2) }
+    // Kept as it is, its name in UTF-8, dated as early as a zip can say.
+    put(mut o, 20, 2); put(mut o, 0x0800, 2); put(mut o, 0, 2); put(mut o, 0, 2); put(mut o, 33, 2)
+    put(mut o, crc, 4); put(mut o, size, 4); put(mut o, size, 4)
+    put(mut o, name.len, 2); put(mut o, 0, 2)
+    if far is .Some(at) { put(mut o, 0, 2); put(mut o, 0, 2); put(mut o, 0, 2); put(mut o, 0, 4); put(mut o, at, 4) }
+    put_text(mut o, name)
+}
+
+pub fn zipped(files: Vec<(str, str)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let list: Vec<u8> = []
+    for f in files {
+        let crc = std.hash.crc32(f.1).to_u64()
+        let at = out.len()
+        head(mut out, f.0, crc, f.1.len, .None)
+        put_text(mut out, f.1)
+        head(mut list, f.0, crc, f.1.len, .Some(at))
+    }
+    let (at, size) = (out.len(), list.len())
+    for b in list { out.push(b) }
+    put(mut out, 0x06054b50, 4); put(mut out, 0, 4); put(mut out, files.len(), 2); put(mut out, files.len(), 2)
+    put(mut out, size, 4); put(mut out, at, 4); put(mut out, 0, 2)
+    out
+}

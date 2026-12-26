@@ -1,0 +1,188 @@
+/// A passage picked on a page or in a chat beside it, quoted in Meta's box, over what's typed: it goes with what's asked next.
+namespace views.record
+
+pub struct Quote {
+    /// One of a page, or as many of a chat's as were picked with ⌘ held.
+    picks: Vec<str>
+    /// The page it's on and its notebook, "" for a chat's.
+    page: str = ""
+    book: str = ""
+    /// More was picked than is sent: of which.
+    cut: Option<u64> = .None
+    chat: str = ""
+}
+
+const QUOTE_MOST: u64 = 6000
+const QUOTE_LINES: u64 = 3
+const QUOTE_LINE: f32 = 20.0
+/// A selection's quoted once it's rested this long.
+const QUOTE_REST: u64 = 250
+
+fn quoted(text: str, page: str, book: str) -> Option<Quote> {
+    let n: u64 = 0
+    for c in text.trim().chars() { let _ = c; n += 1; if n > 2 { break } }
+    if n <= 2 { return .None }
+    n = 0
+    let kept = ""
+    for c in text.chars() { if n == QUOTE_MOST { break }; n += 1; kept.push_char(c) }
+    let cut: Option<u64> = if kept.len < text.len { .Some(0) } else { .None }
+    .Some(Quote { picks: [move kept], page: page.clone(), book: book.clone(), cut })
+}
+
+/// Meta's page is in sight in the right column.
+fn beside(s: views.Model, at: views.At) -> bool { let w = s.windows[s.window(at)]; w.right.shown && w.side.area is .Meta }
+
+/// Something may have been picked on the page there.
+fn page_picked(mut s: views.Model, at: views.At) {
+    let on = s.seats[s.seat(at)].record.sheet.e.selection()
+    if on.from < on.to && beside(s, at) { s.later(at, QUOTE_REST, .Record(.Quote), "record.quote${at.pane}") }
+}
+
+/// It's rested: what's picked there is quoted. In the page's own Markdown, whose signs are as many letters as what's drawn for them.
+fn quote_page(mut s: views.Model, at: views.At) {
+    let .Some((i, page)) = page_at(s, at) else { return }
+    let e = s.seats[s.seat(at)].record.sheet.e
+    let on = e.selection()
+    if on.from >= on.to || !beside(s, at) { return }
+    let text = e.text[on.from..on.to].clone()
+    if text.contains("•") || text.contains("◦") {
+        let skip: u64 = 0
+        for c in e.text[0..on.from].chars() { let _ = c; skip += 1 }
+        let many: u64 = 0
+        for c in text.chars() { let _ = c; many += 1 }
+        let out = ""
+        let n: u64 = 0
+        for c in e.value().chars() { if n >= skip && n < skip + many { out.push_char(c) }; n += 1 }
+        text = move out
+    }
+    if quoted(text, page, s.areas.record.store.notebooks[i].id) is .Some(q) { s.areas.record.meta.quote = .Some(move q); s.touch(.Meta) }
+}
+
+/// One more of the chat's passages, as many letters of it as there's still room for.
+fn Quote.add(mut q: Quote, text: str) {
+    let left = QUOTE_MOST
+    for x in q.picks { for c in x.chars() { let _ = c; if left > 0 { left -= 1 } } }
+    let kept = ""
+    for c in text.chars() { if left == 0 { break }; left -= 1; kept.push_char(c) }
+    if kept == "" { q.cut = .Some(q.cut ?? q.picks.len()); return }
+    if kept.len < text.len { q.cut = .Some(q.picks.len()) }
+    q.picks.push(move kept)
+}
+
+fn Quote.drop(mut q: Quote, k: u64) {
+    if k >= q.picks.len() { return }
+    let _ = q.picks.try_remove(k)
+    if q.cut is .Some(c) { q.cut = if c == k { .None } else if c > k { .Some(c - 1) } else { .Some(c) } }
+}
+
+/// What's picked in a chat read here, whenever it's another: alone, or with ⌘ held after those picked before. They stay shaded.
+fn quote_chat(mut s: views.Model, at: views.At) {
+    if !beside(s, at) { return }
+    let i = s.seat(at)
+    if s.seats[i].chat.page.selecting() { s.later(at, QUOTE_REST, .Record(.Quote), "record.quote${at.pane}"); return }
+    let t = views.chat.picked(mut s, at)
+    if t == "" { return }
+    let chat = s.here(at).id.clone()
+    let adds = s.seats[i].chat.page.adds() && s.areas.record.meta.quote is .Some(q) && q.chat == chat && q.page == "" && q.picks.len() == s.seats[i].chat.page.kept_many()
+    if !adds {
+        if t == s.areas.record.meta.picked { return }
+        s.areas.record.meta.picked = t.clone()
+        if quoted(t, "", "") is .Some(q) { q.chat = move chat; s.seats[i].chat.page.keep_none(); let _ = s.seats[i].chat.page.keep(); s.areas.record.meta.quote = .Some(move q); s.touch(.Meta); s.touch(.Chat) }
+        return
+    }
+    let n: u64 = 0
+    for c in t.trim().chars() { let _ = c; n += 1; if n > 2 { break } }
+    if n <= 2 { return }
+    let gone = s.seats[i].chat.page.keep()
+    s.areas.record.meta.picked = t.clone()
+    if s.areas.record.meta.quote.clone() is .Some(q) { for k in gone { q.drop(k) }; q.add(t); while s.seats[i].chat.page.kept_many() > q.picks.len() { s.seats[i].chat.page.unkeep_last() }; s.areas.record.meta.quote = .Some(move q) }
+    s.touch(.Meta)
+    s.touch(.Chat)
+}
+
+/// A press with ⌘ held on one of them lets go of that one.
+fn unquote_chat(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let .Some(q) = s.areas.record.meta.quote.clone() else { return }
+    if q.page != "" || q.picks.len() != s.seats[i].chat.page.kept_many() { return }
+    let .Some(k) = s.seats[i].chat.page.unkeep() else { return }
+    q.drop(k)
+    s.areas.record.meta.quote = if q.picks.len() == 0 { .None } else { .Some(move q) }
+    s.areas.record.meta.picked = ""
+    s.touch(.Meta)
+    s.touch(.Chat)
+}
+
+/// None is shaded any more: what they were for was sent, or let go of.
+fn unshade(mut s: views.Model) { for i in 0..s.seats.len() { s.seats[i].chat.page.keep_none() }; s.touch(.Chat) }
+
+/// All of it, each with its number where there are several.
+fn Quote.words(q: Quote) -> str {
+    if q.picks.len() == 1 { return q.picks[0].clone() }
+    let out: Vec<str> = []
+    for k in 0..q.picks.len() { out.push("[${k + 1}] ${q.picks[k]}") }
+    std.text.join(out, "\n\n")
+}
+
+fn one_line(text: str) -> str { let out: Vec<str> = []; for w in text.split_whitespace() { out.push(w.clone()) }; std.text.join(out, " ") }
+
+/// As it's shown: its page's own name before a page's.
+fn Quote.label(q: Quote) -> str { if q.page == "" { one_line(q.words()) } else { "${record.short(q.page)} · ${one_line(q.words())}" } }
+
+/// What's said with a passage quoted: the passage as a quote over the question. What Meta has to know of it goes with it, unseen.
+pub fn asked_with(mut s: views.Model, question: str) -> str {
+    let .Some(q) = s.areas.record.meta.quote else { return question.clone() }
+    let label = q.label()
+    let end = label.floor_char_boundary(std.num.min<u64>(label.len, 400))
+    let shown = if end < label.len { "${label[0..end]}…" } else { label.clone() }
+    let hidden = if q.page == "" && q.picks.len() > 1 { "[passages, numbered as the user sees them]\n${q.words()}\n[/passages]\n(picked in the chat read beside the notes)" } else if q.page == "" { "[passage]\n${q.words()}\n[/passage]\n(picked in the chat read beside the notes)" } else {
+        let now = if s.areas.record.store.book(q.book) is .Some(i) { s.areas.record.store.notebooks[i].text(q.page) } else { "" }
+        let why = if q.cut is .Some(_) { "Only the beginning of the selection is here. Read the page before proposing an edit." }
+            else if now.contains(q.picks[0]) { "A change to this selection is a propose_edit with this exact Markdown as old_text." }
+            else { "The page changed after this passage was selected. Check the current page before proposing an edit." }
+        "<selection page=\"${q.page.replace("\"", "'")}\">\n${q.picks[0]}\n</selection>\n${why}"
+    }
+    s.app.meta.journal.told.push(hidden)
+    "> ${shown}\n\n${if question.trim() == "" { words.record_meta.explain() } else { question.clone() }}"
+}
+
+pub fn has_quote(s: views.Model) -> bool { s.areas.record.meta.quote is .Some(_) }
+
+fn drop_quote(mut s: views.Model) { s.areas.record.meta.quote = .None; s.areas.record.meta.picked = ""; unshade(mut s); s.touch(.Meta) }
+
+/// It in lines, as many as are shown.
+fn quote_lines(s: views.Model, w: f32) -> Vec<str> {
+    let .Some(q) = s.areas.record.meta.quote else { return [] }
+    let label = q.label()
+    let some = label[0..label.floor_char_boundary(std.num.min<u64>(label.len, 1200))].clone()
+    let all = kit.wrap(s.look, some, kit.TEXT, std.num.max<f32>(w - 72.0, 40.0))
+    if all.len() > QUOTE_LINES { all.truncate(QUOTE_LINES); all[QUOTE_LINES - 1] = "${all[QUOTE_LINES - 1].trim_end()}…" }
+    all
+}
+
+/// That only its beginning is sent, as wide as the box has room for.
+fn limit_lines(s: views.Model, w: f32) -> Vec<str> { kit.wrap(s.look, words.record_meta.quote_limit(), kit.TEXT, std.num.max<f32>(w - 24.0, 40.0)) }
+
+/// How tall it is in the box, which is `w` wide.
+pub fn quote_tall(s: views.Model, w: f32) -> f32 {
+    let .Some(q) = s.areas.record.meta.quote else { return 0.0 }
+    (quote_lines(s, w).len() + if q.cut is .Some(_) { limit_lines(s, w).len() } else { 0 }).to_f32() * QUOTE_LINE + 12.0
+}
+
+pub fn draw_quote(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let .Some(q) = s.areas.record.meta.quote else { return }
+    let l = s.look
+    let lines = quote_lines(s, w)
+    v.col("quote", ui.Box { h: .Fixed(quote_tall(s, w)), pad: ui.Insets { left: 12.0, top: 8.0, right: 6.0, bottom: 4.0 } }) { mut v =>
+        v.row("passage", ui.Box { h: .Fixed(lines.len().to_f32() * QUOTE_LINE), gap: look.MARKDOWN_QUOTE_PAD }) { mut v =>
+            v.rect("bar", ui.Box { w: .Fixed(look.MARKDOWN_QUOTE_RULE), h: .Fill, style: v.style(ui.Style { bg: .Some(kit.solid(l, l.c.window_fg_color, look.MARKDOWN_QUOTE_RULE_OPACITY)) }) })
+            v.col("words", ui.Box { w: .Fixed(std.num.max<f32>(w - 72.0, 40.0)), h: .Fill }) { mut v => for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(QUOTE_LINE), align: .Center }) { mut v => kit.text(l, mut v, "words", lines[i], kit.TEXT, kit.dim(l)) } } }
+            v.space()
+            kit.button(l, s.kit, mut v, "drop", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.record_meta.drop_quote() }, msg(at, .DropQuote))
+        }
+        if q.cut is .Some(_) {
+            let said = limit_lines(s, w)
+            for i in 0..said.len() { v.row("cut${i}", ui.Box { h: .Fixed(QUOTE_LINE), align: .Center }) { mut v => kit.text(l, mut v, "words", said[i], kit.TEXT, kit.dim(l)) } }
+        }
+    }
+}

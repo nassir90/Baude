@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "How an agent's commands are really contained now: what its program does, not what was asked.",
+  "properties": {
+    "on": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Contained; null: its program doesn't say, or its agent's not running."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What contains them (Claude Code, Codex)."
+    },
+    "why": {
+      "type": "string",
+      "description": "What it means, in words: what it may write, or why there's none."
+    }
+  },
+  "required": [
+    "why"
+  ],
+  "additionalProperties": false
+}

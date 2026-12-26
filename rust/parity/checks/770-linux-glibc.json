@@ -1,7 +1,0 @@
-{
- "id": "770-linux-glibc",
- "rows": [],
- "feature": "The Linux packages start on every system the README says they do",
- "check": "Given a release's Linux packages (the desktop's and the daemon's), when each program in them is started on Ubuntu 22.04 and on Debian 12, then it starts: no \"version `GLIBC_…' not found\", no library missing beyond the README's; the desktop's windows are drawn (with a graphics card's Vulkan driver) and the daemon serves. A package with a program that needs a newer glibc than the README's minimum fails to build. Each program knows its commit's date, as those built elsewhere do.",
- "gpui": "rust/packaging/package.sh's own check; started in ubuntu:22.04 and debian:12 containers. Rendered: fix-shots linux-glibc/"
-}

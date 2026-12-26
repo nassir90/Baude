@@ -1,0 +1,76 @@
+/// A tile taken by its bar and put elsewhere: on another's middle they change places, near one of its sides it goes beside it there.
+namespace views.frame
+
+@derive(Copy, Eq)
+pub enum Side { Middle, Left, Right, Above, Below }
+
+/// The tile being carried, and where it would go; `to` is 0 over nothing.
+@derive(Copy, Eq)
+pub struct Carried { pub pane: u32, pub to: u32 = 0, pub side: Side = .Middle }
+
+/// Where on a tile a point is: its middle half, or the side it's nearest.
+fn side_of(r: ui.Rect, x: f32, y: f32) -> Side {
+    let fx = (x - r.x) / std.num.max<f32>(r.w, 1.0)
+    let fy = (y - r.y) / std.num.max<f32>(r.h, 1.0)
+    if fx >= 0.25 && fx < 0.75 && fy >= 0.25 && fy < 0.75 { return .Middle }
+    let side: Side = .Left
+    let near = fx
+    if 1.0 - fx < near { near = 1.0 - fx; side = .Right }
+    if fy < near { near = fy; side = .Above }
+    if 1.0 - fy < near { side = .Below }
+    side
+}
+
+fn carry(mut s: views.Model, at: views.At, n: u32, x: f32, y: f32, how: ui.DragKind) {
+    let w = s.window(at)
+    match how {
+        // A press on it gives it the keys.
+        .Start => if s.windows[w].active != n || s.windows[w].side_keys { s.activate(at, n) }
+        .Move => {
+            let to = Carried { pane: n }
+            let p = s.windows[w].places(s.look, s.windows[w].room, s.edges, if s.windows[w].left.shown { 1.0 } else { 0.0 }, if s.windows[w].right.shown { 1.0 } else { 0.0 })
+            let (tiles, _) = s.windows[w].tile(tiles_room(s, at, p))
+            for t in tiles { if t.pane != n && x >= t.at.x && y >= t.at.y && x < t.at.x + t.at.w && y < t.at.y + t.at.h { to.to = t.pane; to.side = side_of(t.at, x, y) } }
+            s.windows[w].carried = .Some(to)
+        }
+        .Cancel => s.windows[w].carried = .None
+        .End => {
+            let held = s.windows[w].carried
+            s.windows[w].carried = .None
+            if held is .Some(c) { if c.to != 0 { put(mut s, w, c) } }
+        }
+    }
+}
+
+priv fn put(mut s: views.Model, w: u64, c: Carried) {
+    let t = std.mem.replace(mut s.windows[w].tiles, Split {})
+    s.windows[w].tiles = if c.side is .Middle { exchanged(move t, c.pane, c.to) } else { beside(without(move t, c.pane), c.to, c.pane, c.side is .Above | .Below, c.side is .Left | .Above) }
+    s.windows[w].active = c.pane
+    s.windows[w].typed = ui.Id.none()
+    s.keys_to_page(s.windows[w].id)
+}
+
+fn exchanged(move t: Split, a: u32, b: u32) -> Split {
+    if t.pane == a { t.pane = b } else if t.pane == b { t.pane = a }
+    let parts: Vec<Split> = []
+    for p in move std.mem.replace(mut t.parts, []) { parts.push(exchanged(move p, a, b)) }
+    t.parts = move parts
+    move t
+}
+
+/// Where the carried tile would go, shaded.
+fn landing(s: views.Model, w: Window, tiles: Vec<Tile>, mut v: ui.View<views.Msg>) {
+    let .Some(c) = w.carried else { return }
+    for t in tiles {
+        if t.pane != c.to { continue }
+        let r = match c.side {
+            .Middle => t.at
+            .Left => rect(t.at.x, t.at.y, t.at.w / 2.0, t.at.h)
+            .Right => rect(t.at.x + t.at.w / 2.0, t.at.y, t.at.w / 2.0, t.at.h)
+            .Above => rect(t.at.x, t.at.y, t.at.w, t.at.h / 2.0)
+            .Below => rect(t.at.x, t.at.y + t.at.h / 2.0, t.at.w, t.at.h / 2.0)
+        }
+        let shade = v.style(ui.Style { bg: .Some(kit.glaze(s.look, s.look.c.accent_bg_color, 0.25)), radius: 4.0 })
+        views.part(mut v, "landing", r) { mut v => v.rect("shade", ui.Box { h: .Fill, style: shade }) }
+    }
+}

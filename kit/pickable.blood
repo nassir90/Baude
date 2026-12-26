@@ -1,0 +1,106 @@
+/// Words that can be picked with the pointer and copied where there's no page to do it: an error over the message box, what a dialog says.
+namespace kit
+
+/// What's picked: in which words, from where to where in them (in their bytes), and whether the button's still down.
+/// `whole`: what they're the beginning of, where they're cut short: picked to their end, that's copied.
+pub struct Pick { id: str = "", text: str = "", whole: str = "", from: u64 = 0, to: u64 = 0, held: bool = false }
+
+pub enum PickBy { Down { clicks: u32 }, Move, Up }
+
+/// What's picked, "" for nothing.
+pub fn State.picked(k: State) -> str {
+    let (a, b) = (std.num.min<u64>(k.pick.from, k.pick.to), std.num.max<u64>(k.pick.from, k.pick.to))
+    if b > k.pick.text.len || a == b { "" } else if a == 0 && b == k.pick.text.len && k.pick.whole != "" { k.pick.whole.clone() } else { k.pick.text[a..b].clone() }
+}
+
+/// Nothing's picked any more. True when something was.
+pub fn State.unpick(mut k: State) -> bool { let had = k.picked() != ""; k.pick = Pick {}; had }
+
+fn State.pick_on(mut k: State, id: str, text: str, whole: str, at: u64, by: PickBy) {
+    match by {
+        .Down { clicks } => {
+            let (from, to) = if clicks == 1 { (at, at) } else if clicks == 2 { word_at(text, at) } else { (0u64, text.len) }
+            k.pick = Pick { id: id.clone(), text: text.clone(), whole: whole.clone(), from, to, held: clicks == 1 }
+        }
+        .Move => if k.pick.held && k.pick.id == id && k.pick.text == text { k.pick.to = at }
+        .Up => k.pick.held = false
+    }
+}
+
+/// From the blank before a place to the one after it.
+fn word_at(text: str, at: u64) -> (u64, u64) {
+    let (a, b) = (at, at)
+    while a > 0 && text.byte(a - 1) > 32 { a -= 1 }
+    while b < text.len && text.byte(b) > 32 { b += 1 }
+    (a, b)
+}
+
+/// Where each of its lines begins in the words.
+fn starts_of(words: str, lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for x in lines {
+        let n = std.text.find_sub_in(words, at, words.len, x) ?? at
+        out.push(n)
+        at = std.num.min<u64>(n + x.len, words.len)
+    }
+    out
+}
+
+/// The place in a line nearest to `x` from its left.
+fn place_in(l: look.Look, line: str, x: f32, size: f32, face: u8) -> u64 {
+    let (at, was): (u64, f32) = (0, 0.0)
+    while at < line.len {
+        let next = at + 1
+        while next < line.len && (line.byte(next) & 0xc0) == 0x80 { next += 1 }
+        let now = l.wide(line[0..next], size, face)
+        if x < (was + now) / 2.0 { return at }
+        at = next
+        was = now
+    }
+    at
+}
+
+/// `para`, whose words can be picked and copied. `id`: which words they are, among all that are on the screen.
+pub fn pickable<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, id: str, words: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS, center: bool = false, whole: str = "") {
+    let lines = wrap(l, words, size, w, face)
+    let starts = starts_of(words, lines)
+    let h = lead(l, size)
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_align: if center { .Some(.Center) } else { .None } })
+    let lit = v.style(ui.Style { bg: .Some(l.c.accent_bg_color.with_alpha(0.35)) })
+    let mine = k.pick.id == id && k.pick.text == words
+    let (a, b) = if mine { (std.num.min<u64>(k.pick.from, k.pick.to), std.num.max<u64>(k.pick.from, k.pick.to)) } else { (0u64, 0u64) }
+    if a < b { v.key(.Char { ch: 'c' }, l.main(), Msg.hear(.SaidCopy)) }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, style: v.style(ui.Style { caret_ink: shape(.Text) }) }) { mut v =>
+        for i in 0..lines.len() {
+            let (from, to) = (std.num.max<u64>(a, starts[i]), std.num.min<u64>(b, starts[i] + lines[i].len))
+            v.stack("${i}", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+                if from < to {
+                    let left = if center { (w - l.wide(lines[i], size, face)) / 2.0 } else { 0.0 }
+                    let x = left + l.wide(lines[i][0..from - starts[i]], size, face)
+                    let end = left + l.wide(lines[i][0..to - starts[i]], size, face)
+                    v.row("lit", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("ground", ui.Box { w: .Fixed(end - x), h: .Fill, style: lit }) }
+                }
+                v.text_box("words", lines[i], .Fixed(w), .Fixed(h), ink)
+            }
+        }
+    }
+    let (name, all, look_, rest) = (id.clone(), words.clone(), l.clone(), whole.clone())
+    let window = v.window
+    v.on_input { move e: ui.InputEvent =>
+        let by: Option<PickBy> = match e.kind {
+            .Down { button, clicks } => if button is .Left { .Some(.Down { clicks }) } else { .None }
+            .Move => .Some(.Move)
+            .Up { .. } => .Some(.Up)
+            _ => .None
+        }
+        let .Some(how) = by else { return .Pass }
+        let at_lines = wrap(look_, all, size, w, face)
+        let n = std.num.min<u64>(std.num.max<f32>(e.y / h, 0.0).to_u64(), at_lines.len() - 1)
+        let left = if center { (w - look_.wide(at_lines[n], size, face)) / 2.0 } else { 0.0 }
+        let at = starts_of(all, at_lines)[n] + place_in(look_, at_lines[n], e.x - left, size, face)
+        .Send(Msg.hear(.Said { id: name.clone(), text: all.clone(), whole: rest.clone(), at, by: how, window }))
+    }
+    // (no stop for Tab, and a reader is told its words: the last that's described is all it has)
+    v.describe(0, "${NOTE}x   ${words}")
+}

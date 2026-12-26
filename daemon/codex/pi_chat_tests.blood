@@ -1,0 +1,106 @@
+namespace daemon.codex
+
+priv fn chat_on(kind: PiKind) -> PiChat {
+    PiChat { model: PiModel { value: "ollama/q", repo: "q", name: "Q", input: ["text"], kind }, window: 8192, session: "s1", cwd: "/work", seed: "t" }
+}
+
+/// One that has started, with nothing left to say.
+priv fn started() -> PiChat {
+    let c = chat_on(.Ollama)
+    let io = Pio {}
+    c.heard("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}", mut io)
+    assert io.boot && io.pi.len() == 0
+    let m = c.model.clone()
+    c.booted(m, 8192, false, mut io)
+    assert io.pi == ["{\"type\":\"prompt\",\"message\":\"hello\",\"id\":\"b1\"}"]
+    c
+}
+
+priv fn field(line: str, path: str) -> str { if daemon.js.deep(daemon.js.parse(line) ?? .Null, path) is .Some(x) { daemon.js.said(x) } else { "" } }
+
+test "a turn: the message, what's said as it comes, a tool, and its end" {
+    let c = started()
+    let io = Pio {}
+    c.now = 100
+    c.record("{\"type\":\"response\",\"id\":\"b1\",\"success\":true}", mut io)
+    c.record("{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}", mut io)
+    c.record("{\"type\":\"message_update\",\"assistantMessageEvent\":{\"type\":\"text_delta\",\"contentIndex\":2,\"delta\":\"hi\"}}", mut io)
+    c.record("{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"toolCall\",\"id\":\"c\",\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}],\"usage\":{\"input\":5,\"output\":2,\"totalTokens\":7},\"stopReason\":\"toolUse\"}}", mut io)
+    c.record("{\"type\":\"tool_execution_end\",\"toolCallId\":\"c\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image\"}]}}", mut io)
+    c.record("{\"type\":\"turn_start\",\"whatever\":1}", mut io)
+    c.record("{\"type\":\"agent_settled\"}", mut io)
+    assert io.out.len() == 5
+    assert field(io.out[0], "event.type") == "message_start" && field(io.out[1], "event.index") == "2" && field(io.out[1], "event.delta.text") == "hi"
+    assert field(io.out[2], "message.stop_reason") == "tool_use" && field(io.out[2], "message.id") == field(io.out[0], "event.message.id") && field(io.out[2], "session_id") == "s1"
+    assert io.out[2].contains("{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"Bash\",\"input\":{\"command\":\"ls\"}}")
+    assert io.out[3].contains("\"content\":\"a\\n[image]\"")
+    assert field(io.out[4], "result") == "hi" && field(io.out[4], "is_error") == "false" && field(io.out[4], "duration_ms") == "100" && field(io.out[4], "usage.input_tokens") == "5"
+    assert !c.in_turn()
+}
+
+test "a tool asked for is put to Baude, and its answer goes back as pi's" {
+    let c = started()
+    let io = Pio {}
+    let ask = "{\"type\":\"extension_ui_request\",\"id\":\"d1\",\"method\":\"input\",\"title\":\"{\\\"baude\\\":\\\"can_use_tool\\\",\\\"id\\\":\\\"c\\\",\\\"tool\\\":\\\"bash\\\",\\\"input\\\":{\\\"command\\\":\\\"ls\\\",\\\"timeout\\\":5}}\"}"
+    c.record(ask, mut io)
+    let rid = field(io.out[0], "request_id")
+    assert field(io.out[0], "request.tool_name") == "Bash" && rid.starts_with("req_")
+    c.heard("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"$rid\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"pwd\"}}}}", mut io)
+    assert field(io.pi[0], "id") == "d1" && field(io.pi[0], "value") == "{\"behavior\":\"allow\",\"input\":{\"command\":\"pwd\",\"timeout\":5}}"
+    // (stopped while it's asked: denied, and pi told to stop)
+    c.record(ask, mut io)
+    c.heard("{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"interrupt\"}}", mut io)
+    assert field(io.pi[1], "value") == "{\"behavior\":\"deny\",\"message\":\"Interrupted by the user\"}" && field(io.pi[2], "type") == "abort"
+    // (another extension's dialog isn't Baude's)
+    c.record("{\"type\":\"extension_ui_request\",\"id\":\"d2\",\"method\":\"confirm\"}", mut io)
+    assert io.pi[3] == "{\"type\":\"extension_ui_response\",\"id\":\"d2\",\"cancelled\":true}"
+    // (with nothing to ask, it's allowed as it was)
+    c.mode = "bypassPermissions"
+    c.record(ask, mut io)
+    assert field(io.pi[4], "value") == "{\"behavior\":\"allow\"}" && io.out.len() == 3
+}
+
+test "a message with an id is marked first; one sent mid-turn steers" {
+    let c = started()
+    let io = Pio {}
+    c.heard("{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"more\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AA\"}}]}}", mut io)
+    assert io.pi.len() == 1 && field(io.pi[0], "message") == "/baude-uuid {\"uuid\":\"u1\",\"text\":\"more\\n[1 image(s) Q can't see]\"}"
+    c.record("{\"type\":\"response\",\"id\":\"${field(io.pi[0], "id")}\",\"success\":true}", mut io)
+    assert field(io.pi[1], "message") == "more\n[1 image(s) Q can't see]" && field(io.pi[1], "streamingBehavior") == "steer"
+}
+
+test "a revert is answered once it's done" {
+    let c = started()
+    let io = Pio {}
+    c.heard("{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"rewind_conversation\",\"target_message_uuid\":\"u1\",\"baude_prompt_index\":0,\"baude_prompt_count\":2}}", mut io)
+    assert field(io.pi[0], "type") == "clear_queue" && field(io.pi[1], "message") == "/baude-rewind {\"uuid\":\"u1\",\"index\":0,\"count\":2}" && io.out.len() == 0
+    c.record("{\"type\":\"extension_ui_request\",\"id\":\"n\",\"method\":\"notify\",\"message\":\"{\\\"baude\\\":\\\"rewound\\\",\\\"uuid\\\":\\\"u1\\\",\\\"ok\\\":true}\"}", mut io)
+    assert field(io.pi[2], "type") == "get_messages" && io.out == ["{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"r1\",\"response\":{\"rewound\":true}}}"]
+}
+
+test "a server that isn't there is the turn's error, and tried again with the next message" {
+    let c = chat_on(.Ollama)
+    let io = Pio {}
+    c.heard("{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}", mut io)
+    c.not_booted("isn't running", mut io)
+    assert io.out.len() == 2 && field(io.out[1], "result") == "isn't running" && field(io.out[1], "is_error") == "true"
+    let again = Pio {}
+    c.heard("{\"type\":\"user\",\"message\":{\"content\":\"hello\"}}", mut again)
+    assert again.boot && again.out.len() == 0
+    // (pi itself ended: that's said, and not tried again)
+    let d = started()
+    let end = Pio {}
+    d.pi_ended("~/log", mut end)
+    assert field(end.out[1], "result") == "pi stopped (see ~/log)" && d.failed == "pi stopped"
+}
+
+test "the context's use, before pi's there and after" {
+    let c = chat_on(.Ollama)
+    let io = Pio {}
+    c.heard("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"get_context_usage\"}}", mut io)
+    assert field(io.out[0], "response.response.totalTokens") == "0" && field(io.out[0], "response.response.maxTokens") == "8192" && !io.boot
+    let d = started()
+    d.heard("{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"get_context_usage\"}}", mut io)
+    d.record("{\"type\":\"response\",\"id\":\"${field(io.pi[0], "id")}\",\"success\":true,\"data\":{\"contextUsage\":{\"tokens\":2048,\"contextWindow\":4096}}}", mut io)
+    assert field(io.out[1], "response.response.percentage") == "50.0"
+}

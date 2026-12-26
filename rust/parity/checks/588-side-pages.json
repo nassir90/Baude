@@ -1,7 +1,0 @@
-{
- "id": "588-side-pages",
- "rows": ["P368-1", "P370-1"],
- "feature": "The phone's Git page names the branches it shows on its header's line, and a swipe along the chat's buttons stays there",
- "check": "Given a chat whose folder's Git page shows its own branch and others, when the page is opened, then the header's line names the chat's own branch first, how many more are shown beside it, then the two buttons. When every branch is shown, then the line says so, and none is ticked in its list. When the list is opened, then the chat's own branch has the violet mark commits of the chat have; a press picks a branch alone, a press held adds it or takes it out, and picking any ends showing every one. The folder is named under the line only when it isn't the chat's. Given a chat whose buttons (subscription, model, effort…) are wider than the screen, when they're swiped to their end and past it, then the page stays; a swipe on the page itself turns it. Given a cluster serving every kind, when the Kubernetes page's categories are opened, then each category has its own icon, the desktop's.",
- "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*SidePagesTest'"
-}

@@ -1,0 +1,93 @@
+namespace daemon.accounts
+
+fn two() -> Store fails { Refused } {
+    let k = Store {}
+    let _ = k.add("c1", "codex", "Work", "/made/up/codex-1", "")?
+    let _ = k.add("a1", "claude", "beta", "sk-ant-oat01-made-up", "")?
+    let _ = k.add("a2", "claude", "Alpha", "/made/up/claude-2", "folder")?
+    k
+}
+
+test "accounts are listed by provider, then name whatever its case" {
+    let k = two()?
+    assert [k.accounts[i].id.clone() for i in k.listing()] == ["a2", "a1", "c1"]
+    assert k.kind_of("a1") == "token" && k.kind_of("c1") == "profile" && k.kind_of("a2") == "folder"
+    assert k.provider_of("nobody") == ""
+}
+
+test "a name is taken once a provider, and never empty" {
+    let k = two()?
+    assert (try k.add("x", "claude", " beta ", "t", "")) is .Err(_)
+    assert (try k.add("x", "claude", "  ", "t", "")) is .Err(_)
+    assert (try k.add("x", "nobody", "n", "t", "")) is .Err(_)
+    let _ = k.add("x", "codex", "beta", "/made/up", "")?
+    assert (try k.rename("a2", "beta")) is .Err(_)
+    assert (try k.rename("gone", "new")) is .Err(_)
+    let w = k.rename("a2", " Gamma ")?
+    assert w.len() == 1 && k.accounts[k.find("a2") ?? 0].name == "Gamma"
+}
+
+test "a token is one word, and only a setup token isn't an API key" {
+    assert check_token("  sk-ant-oat01-x \n")? == "sk-ant-oat01-x"
+    assert (try check_token("two words")) is .Err(_)
+    assert (try check_token(" ")) is .Err(_)
+    assert is_api_key("sk-ant-api03-x") && !is_api_key("sk-ant-oat01-x")
+    let k = two()?
+    assert (try k.replace_token("a2", "sk-ant-oat01-y")) is .Err(_)
+    let _ = k.replace_token("a1", "sk-ant-oat01-y")?
+    assert k.credential("claude", "a1")? == "sk-ant-oat01-y"
+}
+
+test "a usage key names a provider's own sign-in or an account" {
+    let k = two()?
+    assert usage_key("claude", "") == "" && usage_key("codex", "") == "codex" && usage_key("antigravity", "") == "antigravity"
+    assert usage_key("claude", "a1") == "a1"
+    assert k.key_provider("") == "claude" && k.key_provider("codex") == "codex" && k.key_provider("c1") == "codex"
+    k.check_key("")?
+    assert (try k.check_key("gone")) is .Err(_)
+}
+
+test "a subscription used up is disabled only where its auto-disable is on, once" {
+    let k = two()?
+    assert k.exhausted("a1", .Some(9.0)).len() == 0
+    let _ = k.set_switch("a1", .None, .Some(true))?
+    assert !k.disabled("a1")
+    assert k.exhausted("a1", .Some(9.0)).len() == 3
+    assert k.disabled("a1") && k.auto_off().len() == 1
+    assert k.exhausted("a1", .Some(9.0)).len() == 0
+    // (turned on by hand: no longer off by itself, its auto-disable kept)
+    let _ = k.set_switch("a1", .Some(false), .None)?
+    assert !k.disabled("a1") && k.auto_off().len() == 0
+    assert k.switched { s => s.auto_disable } == ["a1"]
+}
+
+test "an account that goes takes all that was kept of it" {
+    let k = two()?
+    let _ = k.select("claude", "a1")?
+    let _ = k.set_switch("a1", .Some(true), .None)?
+    let _ = k.set_auto_resume("a1", true)?
+    let (gone, w) = k.remove("a1")?
+    assert gone.kind == "token" && w.len() == 6
+    assert k.selected("claude") == "" && !k.disabled("a1") && k.resumes.len() == 0
+    assert (try k.remove("a1")) is .Err(_)
+    assert (try k.select("claude", "c1")) is .Err(_)
+}
+
+test "a chat stays on the account it was put on" {
+    let k = two()?
+    assert k.remember_session("s", "a1").len() == 1
+    assert k.remember_session("s", "a2").len() == 0
+    assert k.remember_session("t", "").len() == 0
+    let _ = k.use_session("s", "a2")
+    assert k.sessions.get_cloned_str("s") == .Some("a2")
+}
+
+test "Antigravity's sessions add up their dollars, and the latest says the context" {
+    let k = Store {}
+    assert k.tracked("") is .None
+    let _ = k.note_native(AgySession { profile: "", session: "one", used: .Some(5), size: .Some(100), cost: .Some(0.5), currency: "USD", seen: 10.0 })
+    let _ = k.note_native(AgySession { profile: "", session: "two", used: .Some(7), size: .Some(200), cost: .Some(9.0), currency: "EUR", seen: 20.0 })
+    let _ = k.note_native(AgySession { profile: "", session: "one", used: .Some(6), size: .Some(100), cost: .Some(0.75), currency: "USD", seen: 15.0 })
+    let .Some(t) = k.tracked("") else { assert false; return }
+    assert t.sessions == 2 && t.context_used == .Some(7) && t.cost_usd == .Some(0.75) && t.seen == 20.0
+}

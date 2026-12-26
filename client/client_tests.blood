@@ -1,0 +1,262 @@
+namespace client_tests
+
+fn b64(text: str) -> str {
+    let raw = std.bytes.of_str(text)
+    std.enc.base64_str(raw.view_of(), .Standard)
+}
+
+fn sent(mut a: client.App, needle: str) -> str {
+    for o in a.out { if o.data.contains(needle) { return o.data.clone() } }
+    ""
+}
+
+/// A host here with two chats in one folder, one of them the other's.
+fn joined() -> client.App {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\",\"mesh\":{\"members\":[{\"id\":\"h2\",\"name\":\"laptop\",\"dial\":true},{\"id\":\"p1\",\"name\":\"phone\",\"dial\":false}]}}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Fix the clock\",\"cwd\":\"/home/sam/clock\",\"state\":\"idle\",\"updated\":5,\"size\":400000,\"ended\":{\"uuid\":\"e\"}},{\"id\":\"s2\",\"title\":\"Hands\",\"cwd\":\"/home/sam/clock\",\"state\":\"working\",\"updated\":9,\"size\":10,\"spawned_by\":\"s1\"},{\"id\":\"s3\",\"archived\":true}]}")
+    a
+}
+
+fn piece(req: u64, size: i64, cut: bool, data: str) -> str { "{\"op\":\"file\",\"req\":${req},\"path\":\"/a.pdf\",\"size\":${size},\"truncated\":${cut},\"data\":\"${data}\"}" }
+
+test "a file larger than a piece is asked for a piece at a time, and answered once, whole" {
+    let a = joined()
+    a.replies.clear()
+    a.ask_file("here", .Chat, "it", "/a.pdf", "s1", 100)
+    let first = last(a)
+    assert first.contains("\"session\":\"s1\"") && first.contains("\"limit\":100") && !first.contains("offset")
+    a.line("here", piece(req_of(first), 8, true, "AAAA"))
+    assert a.replies.len() == 0
+    let second = last(a)
+    assert second.contains("\"offset\":3") && req_of(second) != req_of(first)
+    a.line("here", piece(req_of(second), 8, true, "BBBB"))
+    a.line("here", piece(req_of(last(a)), 8, false, "CCM="))
+    assert a.replies.len() == 1 && a.replies[0].tag == "it" && a.wholes.len() == 0
+    let f = wire.File.read(std.json.Cursor.new(a.replies[0].body))
+    assert f.data == "AAAABBBBCCM=" && !f.truncated && f.size == 8
+    // (one larger than was asked for isn't fetched on)
+    a.ask_file("here", .Chat, "big", "/a.pdf", "", 100)
+    a.line("here", piece(req_of(last(a)), 101, true, "AAAA"))
+    assert a.replies.len() == 2 && wire.File.read(std.json.Cursor.new(a.replies[1].body)).truncated
+    // (its host goes while it's coming: said once)
+    a.ask_file("here", .Chat, "lost", "/a.pdf", "", 100)
+    a.line("here", piece(req_of(last(a)), 8, true, "AAAA"))
+    a.closed("here", "")
+    assert a.replies.len() == 3 && a.replies[2].op == "lost" && a.wholes.len() == 0
+}
+
+test "a host joins, lists its chats newest first, and its mesh is reached through it" {
+    let a = joined()
+    assert a.hosts.len() == 2
+    assert a.hosts[0].link is .Joined
+    assert a.hosts[0].sessions.len() == 3
+    assert a.new_cwd == "/home/sam/clock"
+    a.opened("h2")
+    assert sent(mut a, "relay") == "{\"op\":\"relay\",\"req\":0,\"to\":\"h2\"}"
+}
+
+test "a chat its host hasn't measured yet opens on its last page too" {
+    let a = joined()
+    a.see("here", "s2")
+    // (how long it is, is what's asked: no more of its start than would do if that were all of it)
+    let first = sent(mut a, "transcript")
+    assert first.contains("\"offset\":0") && first.contains("\"limit\":49152")
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s2\",\"msg\":{\"type\":\"assistant\",\"uuid\":\"u9\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"It ticks\"}]}}}")
+    a.out.clear()
+    let old = "{\"type\":\"user\",\"uuid\":\"u0\",\"message\":{\"content\":\"Long ago\"}}\n"
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"offset\":0,\"next\":49152,\"size\":9000000,\"data\":\"${b64(old)}\"}")
+    let read = sent(mut a, "\"transcript\"")
+    assert read.contains("\"offset\":${9000000u64 - 49152}")
+    a.out.clear()
+    a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(read), "req")},\"next\":9000000,\"size\":9000000,\"data\":\"${b64("half a line\n{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":\"Just now\"}}\n")}\"}")
+    let t = a.talks[0].talk.pieces.clone()
+    assert t.any(|x| x.text == "Just now") && t.any(|x| x.text == "It ticks") && !t.any(|x| x.text == "Long ago")
+    // The rest of its last page comes behind that.
+    let rest = sent(mut a, "\"transcript\"")
+    assert rest.contains("\"offset\":${9000000u64 - 262144}") && rest.contains("\"limit\":${262144u64 - 49152 + 12}")
+    a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(rest), "req")},\"next\":${9000000u64 - 49152 + 12},\"size\":9000000,\"data\":\"${b64("half\n{\"type\":\"user\",\"uuid\":\"u2\",\"message\":{\"content\":\"Before\"}}\n")}\"}")
+    // Further up, a step as long as that page first, then longer ones: a megabyte at once is seconds of a slow line.
+    a.out.clear()
+    a.read_older("here", "s2")
+    assert sent(mut a, "\"transcript\"").contains("\"limit\":262144")
+}
+
+test "a chat opens on its last page, takes live messages, and drops a second copy of one" {
+    let a = joined()
+    a.see("here", "s1")
+    assert sent(mut a, "transcript").contains("\"offset\":350848")
+    let live = "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":{\"type\":\"assistant\",\"uuid\":\"u3\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"It ticks\"}]}}}"
+    a.line("here", live)
+    let page = "half a line\n{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":\"Why is it slow?\"}}\n{\"type\":\"assistant\",\"uuid\":\"u2\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"date\",\"description\":\"Read the time\"}}]}}\n{\"type\":\"user\",\"uuid\":\"r1\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"noon\"}]}}\n"
+    a.out.clear()
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"offset\":350848,\"next\":400000,\"size\":400000,\"data\":\"${b64(page)}\"}")
+    let rest = sent(mut a, "\"transcript\"")
+    a.line("here", live)
+    let t = a.talks[0].talk.pieces.clone()
+    assert t.len() == 3
+    assert t[0].text == "Why is it slow?"
+    assert a.talks[0].talk.calls[0].output == "noon"
+    assert t[2].text == "It ticks"
+    // The rest of its last page, behind it, then what's before that, from where its first whole line starts.
+    assert rest.contains("\"offset\":137856") && rest.contains("\"limit\":213004")
+    a.line("here", "{\"op\":\"transcript\",\"req\":3,\"next\":350860,\"size\":400000,\"data\":\"${b64("half a line\n{\"type\":\"user\",\"uuid\":\"u5\",\"message\":{\"content\":\"Between\"}}\n")}\"}")
+    assert a.talks[0].talk.pieces[0].text == "Between"
+    a.out.clear()
+    a.read_older("here", "s1")
+    assert sent(mut a, "transcript").contains("\"limit\":137868")
+    a.line("here", "{\"op\":\"transcript\",\"req\":4,\"next\":137868,\"size\":400000,\"data\":\"${b64("{\"type\":\"user\",\"uuid\":\"u0\",\"message\":{\"content\":\"First\"}}\n")}\"}")
+    assert a.talks[0].talk.pieces[0].text == "First"
+    assert a.talks[0].talk.start == 0
+    // Left, it's kept, and come back to it's read on.
+    a.unsee("here", "s1")
+    assert sent(mut a, "detach") != ""
+    a.out.clear()
+    a.see("here", "s1")
+    assert a.talks[0].talk.pieces.len() == 5
+    assert sent(mut a, "transcript").contains("\"offset\":400000")
+}
+
+/// A few more words of a reply, as the host sends them.
+fn heard_words(t: str) -> str { "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"text\":\"$t\"}}}}" }
+fn at_a_turn(on: bool) -> str { "{\"op\":\"sessions\",\"changed\":[{\"id\":\"s1\",\"title\":\"Clock\",\"cwd\":\"/c\",\"size\":400000,\"state\":\"${if on { "working" } else { "idle" }}\"}]}" }
+
+test "left while it answers, a chat is followed to the turn's end: come back to, its answer has its beginning" {
+    let a = joined()
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    a.line("here", at_a_turn(true))
+    a.line("here", heard_words("The clock "))
+    a.out.clear()
+    a.unsee("here", "s1")
+    assert sent(mut a, "detach") == ""
+    a.line("here", heard_words("keeps "))
+    a.see("here", "s1")
+    assert sent(mut a, "attach") == ""
+    a.line("here", heard_words("time"))
+    assert a.talks[0].talk.stream[0].text == "The clock keeps time"
+    a.unsee("here", "s1")
+    a.line("here", at_a_turn(false))
+    assert sent(mut a, "detach") != ""
+    assert !a.talks[0].attached
+}
+
+test "a message shows as it's sent, and its echo isn't shown twice" {
+    let a = joined()
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    let id = a.send_to("here", "s1", "Say \"hi\"\n", [])
+    assert a.outgoing("here", "s1").len() == 1
+    let line = sent(mut a, "\"input\"")
+    assert line.contains("\"content\":\"Say \\\"hi\\\"\"")
+    a.line("here", "{\"op\":\"ok\",\"req\":${client.size_at(std.json.Cursor.new(line), "req")}}")
+    assert a.outgoing("here", "s1").len() == 0 && a.talks[0].talk.pieces.len() == 1 && a.shows_message("here", "s1", id)
+    let echo = client.raw_of(client.node_at(std.json.Cursor.new(line), "msg").get()?)
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":${echo}}")
+    assert a.talks[0].talk.pieces.len() == 1
+}
+
+test "a silent host is dropped, tried again, and the transcript read on from where it was" {
+    let a = joined()
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    a.tick(5000)
+    a.tick(10000)
+    let t: u64 = 15000
+    while t < 18000 && a.hosts[0].link is .Joined { t += 500; a.tick(t) }
+    assert a.hosts[0].link is .Away
+    assert a.hosts[0].why == words.host_status.no_answer()
+    a.out.clear()
+    a.tick(19000)
+    // (its process is looked for as well)
+    let tries: u64 = 0
+    for o in a.out { if o.kind is .Open { tries += 1 } }
+    assert tries == 1
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\"}}")
+    assert sent(mut a, "transcript") == ""
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"state\":\"idle\",\"size\":400000}]}")
+    assert sent(mut a, "transcript").contains("\"offset\":400000")
+}
+
+test "a chat opened before its host's list comes is read from its end, its call still waiting" {
+    let a = client.App.new(7, false)
+    a.tick(1000)
+    a.see("here", "s2")
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\"}}")
+    assert sent(mut a, "transcript") == ""
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s2\",\"state\":\"waiting\",\"size\":900}]}")
+    let read = sent(mut a, "\"transcript\"")
+    let line = "{\"type\":\"assistant\",\"uuid\":\"r1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{}}]}}\n"
+    a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(read), "req")},\"next\":900,\"size\":900,\"data\":\"${b64(line)}\"}")
+    assert a.talks[0].talk.has_open()
+}
+
+test "a list that comes before a turn's start doesn't end what's streaming" {
+    let a = joined()
+    a.see("here", "s1")
+    a.line("here", "{\"op\":\"transcript\",\"req\":2,\"next\":400000,\"size\":400000,\"data\":\"\"}")
+    a.line("here", "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"I'll\"}}}}")
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"s1\",\"state\":\"idle\",\"size\":400000}]}")
+    assert a.talks[0].talk.stream.len() == 1 && a.talks[0].talk.pieces.len() == 0
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"s1\",\"state\":\"working\",\"size\":400000}]}")
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"s1\",\"state\":\"idle\",\"size\":400000}]}")
+    assert a.talks[0].talk.stream.len() == 0
+}
+
+test "through a server: sign in, its hosts joined as they come online, and signed out again" {
+    let a = client.App.new(7, true)
+    assert a.signed is .Checking
+    a.signed_out("")
+    a.sign_in("sam", "secret")
+    assert a.signed is .Busy
+    a.signed_in("sam")
+    a.line("hosts", "{\"op\":\"server_hosts\",\"hosts\":[{\"id\":\"x\",\"name\":\"desk\",\"online\":true},{\"id\":\"y\",\"name\":\"attic\",\"online\":false}]}")
+    assert a.hosts[0].link is .Joining
+    assert a.hosts[1].link is .Away
+    a.tick(60000)
+    assert a.hosts[1].link is .Away
+    a.sign_out()
+    assert a.hosts.len() == 0
+    assert a.signed is .Out
+}
+
+test "a reply's markdown: headings, lists, code, tables and what's bold inside a line" {
+    let p = client.parts("## Plan\nTwo steps:\n1. Wind it\n   - gently\n\n```sh\ndate\n\nls\n```\n| a | b |\n|---|---|\n| 1 | 2 |\n---\nDone")
+    assert p.len() == 9
+    assert p[0].kind is .Head
+    assert p[1].text == "Two steps:"
+    assert p[2].mark == "1."
+    assert p[3].level == 1
+    assert p[4].text == "date\n \nls"
+    assert p[5].head
+    assert p[6].cells[1] == "2"
+    assert p[7].kind is .Rule
+    let s = client.spans("Run **this now** with `a*b` or [docs](https://x.y), 2 ** 3")
+    assert s.len() == 7
+    assert s[1].bold
+    assert s[1].text == "this now"
+    assert s[3].code
+    assert s[5].link
+    assert s[6].text == ", 2 ** 3"
+}
+
+
+test "an older page sent on past where what's held begins brings none of that again" {
+    let a = joined()
+    a.see("here", "s1")
+    let asked = sent(mut a, "transcript")
+    let held = "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"content\":\"Why is it slow?\"}}\n"
+    a.out.clear()
+    a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(asked), "req")},\"offset\":350848,\"next\":400000,\"size\":400000,\"data\":\"${b64("half a line\n$held")}\"}")
+    // (what's before it is asked for at once)
+    let more = sent(mut a, "\"transcript\"")
+    let start = a.talks[0].talk.start
+    let older = "half a line\n{\"type\":\"user\",\"uuid\":\"u0\",\"message\":{\"content\":\"First\"}}\n$held"
+    a.line("here", "{\"op\":\"transcript\",\"req\":${client.size_at(std.json.Cursor.new(more), "req")},\"offset\":137856,\"next\":${start + held.len},\"size\":400000,\"data\":\"${b64(older)}\"}")
+    let said = [x.text.clone() for x in a.talks[0].talk.pieces]
+    assert said == ["First", "Why is it slow?"]
+}

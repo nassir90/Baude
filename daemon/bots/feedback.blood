@@ -1,0 +1,263 @@
+/// Feedback: an app's note filed by this host's gh as an issue, with its captures, each note once however often it's sent.
+namespace daemon.bots
+
+/// How long another for a note that's being filed waits for it, in seconds.
+const FILING_WAITS: f64 = 120.0
+const NOTE_PICTURES: str = "feedback-shots"
+
+pub struct Capture { pub png: Vec<u8>, pub width: i64, pub height: i64, pub regions: Vec<(i64, i64, i64, i64)> = [] }
+
+pub struct FeedJob {
+    pub who: daemon.Who
+    pub m: daemon.Message
+    pub on: daemon.deps.Where
+    pub root: str
+    /// The state folder, whose feedback-filed.json has each note's issue, and this host's name.
+    pub dir: str
+    pub name: str
+    pub seen: GhSeen
+}
+pub struct FeedGot { pub who: daemon.Who, pub note: str, pub line: std.Result<str, str>, pub seen: GhSeen }
+
+/// One that waits for its note to be filed: until when.
+pub struct FeedWait { pub who: daemon.Who, pub m: daemon.Message, pub until: f64 }
+
+/// A note's captures, or what's wrong with them.
+pub fn captures_of(m: std.json.Cursor) -> Vec<Capture> fails { daemon.Said } {
+    let out: Vec<Capture> = []
+    let most = daemon.constants.IMAGE_BYTES_MAX.to_u64()
+    let it = daemon.list_at(m, "captures")
+    while daemon.next_of(mut it) is .Some(c) {
+        if out.len() == 4 { fail wrong("feedback has too many captures") }
+        let given = daemon.text_at(c, "png")
+        if given.len > (most + 2) / 3 * 4 { fail wrong("feedback capture exceeds the image limit") }
+        let png = try { std.enc.base64_decode_vec(given, .Standard)? } catch { _ => fail wrong("feedback capture isn't base64") }
+        if png.len() > most || daemon.machine.picture_mime(png) != "image/png" { fail wrong("feedback capture isn't a PNG within the image limit") }
+        let (width, height) = (daemon.int_at(c, "width"), daemon.int_at(c, "height"))
+        if width < 1 || width > 10000 || height < 1 || height > 10000 { fail wrong("feedback capture has no size") }
+        let regions: Vec<(i64, i64, i64, i64)> = []
+        let bad = false
+        let rs = daemon.list_at(c, "regions")
+        while daemon.next_of(mut rs) is .Some(r) {
+            let n: Vec<i64> = []
+            let e = r
+            while daemon.next_of(mut e) is .Some(v) { n.push(daemon.as_int(v) ?? -1) }
+            // (each number bounded first, so their sums can't overflow)
+            if n.len() != 4 || n[0] < 0 || n[1] < 0 || n[2] <= 0 || n[3] <= 0 || n[0] > width || n[1] > height || n[2] > width || n[3] > height || n[0] + n[2] > width || n[1] + n[3] > height { bad = true; break }
+            regions.push((n[0], n[1], n[2], n[3]))
+        }
+        if bad || regions.len() > 20 { fail wrong("feedback capture has invalid regions") }
+        out.push(Capture { png, width, height, regions })
+    }
+    out
+}
+
+/// A note's issue's title: its first line that says anything, at most 90 characters of it.
+pub fn note_title(said: str) -> str {
+    for l in daemon.splitlines(said) {
+        let t = daemon.trimmed(l).to_owned()
+        while t.starts_with("#") { t = t[1..t.len].clone() }
+        t = daemon.trimmed(t).to_owned()
+        if t == "" { continue }
+        return if std.text.char_count(t) <= 90 { t } else { "${std.text.trim_end(first_chars(t, 89))}…" }
+    }
+    "Feedback"
+}
+
+fn filed_line(entry: str, repo: str) -> str {
+    let c = daemon.cursor(entry)
+    let f = daemon.Fields.op("feedback_filed")
+    if daemon.opt_text(c, "url") is .Some(url) { f.text("url", url) }
+    f.raw("number", if daemon.opt_int(c, "number") is .Some(n) { "${n}" } else { "null" })
+    f.text("repo", repo)
+    f.finish()
+}
+
+fn filed_before(dir: str) -> str needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${dir}/feedback-filed.json")? } catch { _ => return "{}" }
+    if daemon.is_json(raw) && daemon.is_object(daemon.cursor(raw)) { raw } else { "{}" }
+}
+
+pub fn feed_work(move job: FeedJob) -> FeedGot needs { daemon.Away } {
+    let note = if daemon.flag_at(job.m.at(), "check") { "" } else { daemon.text_at(job.m.at(), "note") }
+    let got = FeedGot { who: job.who.clone(), note, line: .Err(""), seen: job.seen.clone() }
+    got.line = try { .Ok(feed(job, mut got.seen)?) } catch { e => .Err(e.text.clone()) }
+    got
+}
+
+fn feed(job: FeedJob, mut seen: GhSeen) -> str needs { daemon.Away } fails { daemon.Said } {
+    let c = job.m.at()
+    let .Some(repo) = filing_repo(job.on, job.root, mut seen) else { fail wrong(words.host_errors.feedback_no_target()) }
+    if daemon.flag_at(c, "check") {
+        let f = daemon.Fields.op("feedback_target")
+        f.text("repo", repo)
+        return f.finish()
+    }
+    let caps = captures_of(c)?
+    let said = daemon.text_at(c, "text")
+    let note = daemon.text_at(c, "note")
+    if !daemon.is_id(note) || daemon.opt_text(c, "text") is .None || (daemon.trimmed(said).len == 0 && caps.len() == 0) { fail wrong("feedback needs its text and its note's id") }
+    if daemon.node_at(daemon.cursor(filed_before(job.dir)), note) is .Some(made) { return filed_line(daemon.raw_of(made), repo) }
+    let folder = daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/feedback/android-${note}")
+    let context: Vec<str> = []
+    for x in daemon.texts_at(c, "context") { if context.len() < 20 { context.push("- ${first_chars(x, 300)}") } }
+    keep_note(folder, said, context, caps)?
+    let shown = if caps.len() == 0 { Map.new<str, str>() } else { put_pictures(job.on, job.root, folder, repo, "baude-note-${note}", caps.len()) }
+    let body = daemon.trimmed(said).to_owned()
+    body = if body == "" { "(no text)" } else { first_chars(body, 60000) }
+    if context.len() > 0 { body.push("\n\n## Context\n${std.text.join(context, "\n")}") }
+    for n in 1..caps.len() + 1 {
+        body.push("\n\n## Capture ${n}\n\n${if shown.get_cloned("${n}") is .Some(at) { "![capture ${n}](${at})" } else { "_(Capture ${n}: kept with the note in Baude, not uploaded.)_" }}")
+    }
+    let token = "`baude-note-${note}`"
+    body.push("\n\n_Sent from Baude for Android's Send Feedback, through ${job.name}_ ${token}\n")
+    let feature = words.fixes.send_feedback()
+    // (filed already by a host that ended before it was kept, or by another: its token's at an issue's end)
+    let (ok, out) = gh_does(job.on, ["issue", "list", "--repo", repo.clone(), "--state", "all", "--limit", "5", "--search", "\"baude-note-${note}\" in:body", "--json", "number,url,body"], "", 60, feature)
+    if !ok { fail wrong(if out == "" { words.host_errors.gh_list_failed() } else { out }) }
+    let entry = ""
+    if daemon.is_json(out) {
+        let it = daemon.cursor(out)
+        while daemon.next_of(mut it) is .Some(i) {
+            if entry != "" || !std.text.trim_end(daemon.text_at(i, "body")).ends_with(token) { continue }
+            entry = filed_entry(daemon.opt_text(i, "url"), daemon.opt_int(i, "number"), "")
+        }
+    }
+    if entry == "" {
+        let (ok, out) = gh_does(job.on, ["issue", "create", "--repo", repo.clone(), "--title", note_title(said), "--body-file", "-"], body, 60, feature)
+        let url = ""
+        if ok { for l in daemon.splitlines(out) { if url == "" && l.starts_with("https://") { url = l.clone() } } }
+        if url == "" { fail wrong(if out == "" { words.host_errors.gh_create_failed() } else { out }) }
+        entry = filed_entry(.Some(url.clone()), issue_number(url), "")
+    }
+    try { let _ = daemon.write_whole("${job.dir}/feedback-filed.json", daemon.pretty(daemon.set_field(filed_before(job.dir), note, entry)), 0, false)? } catch { _ => {} }
+    let e = daemon.cursor(entry)
+    try { let _ = daemon.write_whole("${folder}/issue.json", daemon.pretty(filed_entry(daemon.opt_text(e, "url"), daemon.opt_int(e, "number"), repo)), 0, false)? } catch { _ => {} }
+    std.sys.Stdio.eprintln("baude-server: feedback ${note} filed on ${repo}: ${daemon.text_at(e, "url")}")
+    filed_line(entry, repo)
+}
+
+fn filed_entry(url: Option<str>, number: Option<i64>, repo: str) -> str {
+    let f = daemon.Fields.new()
+    f.opt_text("url", url)
+    f.raw("number", if number is .Some(n) { "${n}" } else { "null" })
+    if repo != "" { f.text("repo", repo) }
+    f.finish()
+}
+
+fn issue_number(url: str) -> Option<i64> {
+    let at = daemon.place_of(url, "/issues/")? + 8
+    let end = at
+    while end < url.len && url.byte(end) >= '0' && url.byte(end) <= '9' { end += 1 }
+    daemon.parse_int(url[at..end].clone())
+}
+
+/// A note kept on this machine: what it says (feedback.md), its captures, and what's marked on them.
+fn keep_note(folder: str, said: str, context: Vec<str>, caps: Vec<Capture>) needs { daemon.Away } fails { daemon.Said } {
+    try { std.sys.Fs.make_dir_all(folder)? } catch { e => fail wrong(daemon.os_text(e, "")) }
+    let now = daemon.now()
+    let lines: Vec<str> = ["# Feedback ${std.text.replace(iso_minutes(now), "T", " ")}", "", daemon.trimmed(said).to_owned(), ""]
+    if context.len() > 0 {
+        lines.push("## Context")
+        lines.push("")
+        for x in context { lines.push(x.clone()) }
+        lines.push("")
+    }
+    let kept: Vec<str> = []
+    for i in 0..caps.len() {
+        let n = i + 1
+        try { let _ = daemon.write_whole("${folder}/capture-${n}.png", caps[i].png, 0, false)? } catch { _ => {} }
+        lines.push("## Capture ${n}")
+        lines.push("")
+        lines.push("![capture ${n}](capture-${n}.png)")
+        lines.push("")
+        let f = daemon.Fields.new()
+        f.text("image", "capture-${n}.png")
+        f.raw("size", "[${caps[i].width},${caps[i].height}]")
+        f.raw("regions", "[${std.text.join(["[${r.0},${r.1},${r.2},${r.3}]" for r in caps[i].regions], ",")}]")
+        f.raw("text", "[]")
+        kept.push(f.finish())
+    }
+    try {
+        let _ = daemon.write_whole("${folder}/feedback.md", std.text.join(lines, "\n"), 0, true)?
+        let _ = daemon.write_whole("${folder}/captures.json", daemon.pretty("[${std.text.join(kept, ",")}]"), 0, true)?
+    } catch { _ => {} }
+}
+
+/// A note's captures (the marked picture of each that has one) put on the branch `feedback-shots` of the repository it's
+/// filed in, never on the code's own, which is public: each one's address, by its number.
+fn put_pictures(on: daemon.deps.Where, root: str, folder: str, repo: str, mark: str, many: u64) -> Map<str, str> needs { daemon.Away } {
+    let made = Map.new<str, str>()
+    if (code_repo(root) ?? "") == repo || !pictures_branch(on, repo) { return made }
+    for n in 1..many + 1 {
+        let name = if daemon.is_file("${folder}/capture-${n}-marked.png") { "capture-${n}-marked.png" } else { "capture-${n}.png" }
+        let data = try { std.sys.Fs.read("${folder}/${name}")? } catch { _ => continue }
+        let (ok, out) = gh_does(on, ["api", "-X", "PUT", "repos/${repo}/contents/${mark}/${name}", "--input", "-"], put_file("${mark}: ${name}", data, NOTE_PICTURES), 60, words.fixes.send_feedback())
+        // (GitHub asks for the sha of one that's there: it was put there before)
+        if ok || out.contains("wasn't supplied") { made.insert("${n}", "https://github.com/${repo}/blob/${NOTE_PICTURES}/${mark}/${name}?raw=true") }
+    }
+    made
+}
+
+fn put_file(message: str, data: [u8], branch: str) -> str {
+    let f = daemon.Fields.new()
+    f.text("message", message)
+    f.text("content", std.enc.base64_str(data, .Standard))
+    if branch != "" { f.text("branch", branch) }
+    f.finish()
+}
+
+/// Whether the pictures' branch is there, made if it wasn't (and the repository given its first file, if it has none).
+fn pictures_branch(on: daemon.deps.Where, repo: str) -> bool needs { daemon.Away } {
+    let feature = words.fixes.send_feedback()
+    let there: Vec<str> = ["api", "repos/${repo}/git/ref/heads/${NOTE_PICTURES}"]
+    if gh_does(on, there, "", 60, feature).0 { return true }
+    let (ok, main) = gh_does(on, ["api", "repos/${repo}", "--jq", ".default_branch"], "", 60, feature)
+    if !ok || main == "" { return false }
+    let head: Vec<str> = ["api", "repos/${repo}/git/ref/heads/${main}", "--jq", ".object.sha"]
+    let (found, sha) = gh_does(on, head, "", 60, feature)
+    if !found && std.text.lower(sha).contains("empty") {
+        let said = "Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n"
+        let _ = gh_does(on, ["api", "-X", "PUT", "repos/${repo}/contents/README.md", "--input", "-"], put_file("Pictures of Send Feedback's notes", said, ""), 60, feature)
+        let again = gh_does(on, head, "", 60, feature)
+        found = again.0
+        sha = again.1.clone()
+    }
+    if !found || sha == "" { return false }
+    gh_does(on, ["api", "-X", "POST", "repos/${repo}/git/refs", "-f", "ref=refs/heads/${NOTE_PICTURES}", "-f", "sha=${sha}"], "", 60, feature).0 || gh_does(on, there, "", 60, feature).0
+}
+
+// ---- on the loop
+
+fn feed_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let note = daemon.text_at(c, "note")
+    let check = daemon.flag_at(c, "check")
+    // (one filing of a note at a time: another for it waits, and has what it made)
+    if !check && h.bots.filing.contains(note) { h.bots.feed_waits.push(FeedWait { who: who.clone(), m: m.clone(), until: h.now + FILING_WAITS }); return }
+    if !check && note != "" { h.bots.filing.push(note.clone()) }
+    let _ = h.job("feedback", .Bots { work: .Feed { job: FeedJob { who: who.clone(), m: m.clone(), on: gh_where(h), root: feedback_root(h), dir: h.dir.clone(), name: h.name.clone(), seen: h.bots.seen.clone() } } })
+}
+
+fn feed_done(mut h: daemon.Host, move got: FeedGot) needs { daemon.Here } {
+    h.bots.seen = got.seen.clone()
+    match got.line { .Ok(line) => h.reply_line(got.who, line), .Err(e) => h.fail(got.who, e) }
+    if got.note == "" || !h.bots.filing.contains(got.note) { return }
+    h.bots.filing.retain(|n| n != got.note)
+    let waits: Vec<FeedWait> = []
+    let next: Option<FeedWait> = .None
+    for w in h.bots.feed_waits {
+        if next is .None && daemon.text_at(w.m.at(), "note") == got.note { next = .Some(w.clone()) } else { waits.push(w.clone()) }
+    }
+    h.bots.feed_waits = waits
+    if next is .Some(w) { feed_op(mut h, w.who, w.m) }
+}
+
+/// Those that waited long enough for one that's still being filed.
+fn feed_late(mut h: daemon.Host) {
+    if h.bots.feed_waits.len() == 0 { return }
+    let now = h.now
+    let late = [w.who.clone() for w in h.bots.feed_waits if w.until <= now]
+    h.bots.feed_waits.retain(|w| w.until > now)
+    for who in late { h.fail(who, words.host_errors.feedback_filing()) }
+}

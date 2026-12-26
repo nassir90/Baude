@@ -1,0 +1,383 @@
+/// Accounts, providers, deciders, themes, telemetry and what this machine has.
+namespace daemon.accounts
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    /// Changes written to the subscriptions' file.
+    Keep { root: str, writes: Vec<Write> },
+    /// The file as it is now, if that's another than was `had`.
+    Reread { root: str, had: i64 },
+    Look { l: ToLook },
+    Deciders { path: str, text: str, a: DecidersAsk },
+    /// A folder made for an account to sign in to, or to keep a key in.
+    Make { places: Places, a: Ask, of: Making },
+    /// What codex's sign-in left; when a limit's words say it resets.
+    CodexIn { id: u64, folder: str },
+    Reset { id: str, text: str, now: f64, turn: Turned },
+    /// A change of settings.json; the settings as they are.
+    Settings { path: str, of: SettingsOf },
+    Endpoints { path: str, turn: u64 },
+    /// An account's folder given its links again, and a folder made for a run.
+    Share { places: Places, folder: str, made: str },
+    Usage { want: Wanted, vars: Map<str, str>, home: str, folder: str },
+    Agy { launch: daemon.codex.AgyLaunch, cwd: str },
+    Carry { carry: Carry },
+    Drop { places: Places, folder: str },
+    /// Telemetry's: rows for its day files, errors.json whole, and a reading of them.
+    Rows { dir: str, files: Vec<(str, str)>, today: str },
+    Errors { dir: str, text: str },
+    /// `disk`: measured too, before the answer (`wait`) or after it.
+    Read { read: Reading, disk: Option<Weighing>, wait: bool },
+    Weigh { of: Weighing },
+    Sample { home: str, pids: Vec<i64>, procs: bool, first: bool },
+    Aim { dir: str, now: f64 },
+    /// Dependencies, themes, and the providers here.
+    Deps { asked: daemon.deps.Asked, where: daemon.deps.Where },
+    Theme { shelf: daemon.themes.Shelf, want: daemon.themes.Want },
+    ThemeSite { shelf: daemon.themes.Shelf, index: str },
+    /// A run of another host's model: pi's session of its chat read, and written.
+    Proxied { work: daemon.proxied.Work },
+    /// MLX's server started for a request to it, and that request's done with it.
+    MlxJoin { where: daemon.codex.Where, user: str, exe: str },
+    MlxLeave { where: daemon.codex.Where, user: str },
+    Here { vars: Map<str, str>, home: str },
+    Ollama { url: str, env: str, shown: Map<str, str> },
+    Endpoint { of: Endpoint },
+}
+pub enum Got {
+    Kept { got: Result<Kept, str> },
+    Reread { got: Option<Result<Kept, str>> },
+    Looked { s: Sights },
+    Deciders { a: DecidersAsk, why: str },
+    Made { a: Ask, of: Making, folder: Result<str, str> },
+    CodexIn { id: u64, auth: Option<str> },
+    Reset { id: str, at: Option<f64>, turn: Turned },
+    Settings { of: SettingsOf, got: Result<str, str> },
+    Endpoints { turn: u64, text: str },
+    Used { want: Wanted, used: Used },
+    Agy { there: bool },
+    Carried { got: Result<str, str> },
+    Dropped,
+    Wrote,
+    RowsPut,
+    Told { text: str },
+    Weighed { disk: str, text: str },
+    Sampled { procs: bool, first: bool, seen: Looked },
+    Aimed { picks: Vec<(str, str)> },
+    Depped { asked: daemon.deps.Asked, all: str },
+    Themed { got: Result<str, str> },
+    /// Whether the site had anything to be asked for.
+    ThemesLooked { asked: bool },
+    Proxied { got: daemon.proxied.Got },
+    Joined { why: str },
+    Found { here: bool, pi: bool, some: Vec<Found>, shown: Vec<(str, str)> },
+}
+
+/// Reads its files, sets its timers. The accounts are read before anything's served: a chat that starts has them.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    h.accounts.places = Places.of(h.home, h.vars)
+    read_here(mut h)
+    h.accounts.sights = look_at(ToLook { on: places_of(h) })
+    h.accounts.seen = SeenFile.read(text_of(daemon.join(h.dir, "usage_seen.json")))
+    h.accounts.patterns = try { .Some(Patterns.new()?) } catch { _ => .None }
+    h.accounts.dismissed = read_dismissed(text_of(dismissed_file(h)))
+    telemetry_start(mut h)
+    marked_running(mut h)
+    sample_again(mut h)
+    deciders_start(mut h)
+    look_for_providers(mut h, 0)
+    resume_look(mut h)
+    h.after(.Accounts, "health", 1000)
+}
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    if m.op == "accounts" {
+        let a = Ask.read(who, c)
+        return if a.what == "code" || a.what == "callback" { asked(mut h, a) } else { look_into(mut h, who, m.line, false) }
+    }
+    if m.op == "login" { return look_into(mut h, who, m.line, true) }
+    if m.op == "login_code" { return code_op(mut h, who.conn, daemon.text_at(c, "code"), true) }
+    if m.op == "usage_alert_dismiss" { return dismiss_op(mut h, who, c) }
+    if m.op == "endpoint_add" || m.op == "endpoint_remove" { return endpoint_op(mut h, who, c, m.op == "endpoint_add") }
+    if m.op == "telemetry" { return telemetry_op(mut h, who, c) }
+    if m.op == "telemetry_set" { return telemetry_set(mut h, who, c) }
+    if m.op == "telemetry_read" { return telemetry_read(mut h, who, c) }
+    if m.op == "deciders" { return deciders_op(mut h, who, c) }
+    if m.op == "decide" { return decide_op(mut h, who, c) }
+    if m.op == "infer" { return infer_op(mut h, who, c) }
+    if m.op == "deps" { return later(mut h, who, "deps", .Deps { asked: h.accounts.deps.clone(), where: places_of(h) }) }
+    if m.op == "themes" { return themed(mut h, who, .All) }
+    if m.op == "theme_file" { return themed(mut h, who, .Part { name: daemon.text_at(c, "name"), offset: daemon.int_at(c, "offset"), length: daemon.int_at(c, "length") }) }
+    if m.op == "theme_remove" { return themed(mut h, who, .Remove { name: daemon.text_at(c, "name") }) }
+    if m.op == "theme_save" {
+        let tokens: Option<str> = if daemon.node_at(c, "tokens") is .Some(t) { if daemon.is_object(t) { .Some(daemon.raw_of(t)) } else { .None } } else { .None }
+        return themed(mut h, who, .Save { name: daemon.text_at(c, "name"), css: daemon.opt_text(c, "css"), tokens })
+    }
+    h.no_op(who, m.op)
+}
+
+/// A job that ends with an answer: who waits on it's kept by its number.
+priv fn later(mut h: daemon.Host, who: daemon.Who, tag: str, move work: Work) needs { daemon.Here } {
+    let n = h.token()
+    h.accounts.asked.push((n, who.clone()))
+    let _ = h.job("${tag}:${n}", .Accounts { work: move work })
+}
+
+priv fn themed(mut h: daemon.Host, who: daemon.Who, want: daemon.themes.Want) needs { daemon.Here } {
+    let data = h.env("XDG_DATA_HOME")
+    let dir = "${if data == "" { "${h.home}/.local/share" } else { data }}/baude/themes"
+    let beside = daemon.join(daemon.parent(h.exe), "themes")
+    let shelf = daemon.themes.Shelf { dir, bundled: beside }
+    later(mut h, who, "themes", .Theme { shelf: shelf.clone(), want: want.clone() })
+    // (newer packages are looked for behind it, at most hourly)
+    if !(want is .All) || h.env("BAUDE_THEME_SITE") == "0" || h.accounts.site_at > 0 && h.mono - h.accounts.site_at < daemon.themes.SITE_EVERY_MS { return }
+    h.accounts.site_at = std.num.max<u64>(h.mono, 1)
+    let _ = h.job("theme-site", .Accounts { work: .ThemeSite { shelf, index: if h.env("BAUDE_THEME_SITE").contains("://") { h.env("BAUDE_THEME_SITE") } else { daemon.themes.SITE_INDEX } } })
+}
+
+/// The accounts op.
+fn asked(mut h: daemon.Host, a: Ask) needs { daemon.Here } {
+    if a.what == "code" { return code_op(mut h, a.who.conn, a.code, false) }
+    if a.what == "callback" { return callback_op(mut h, a) }
+    try { answer(mut h, a)? } catch { Refused { why } => finish(mut h, a, failed(why)) }
+}
+
+priv fn answer(mut h: daemon.Host, a: Ask) needs { daemon.Here } fails { Refused } {
+    let own = h.accounts.store.provider_of(a.id)
+    let key = usage_key(if own != "" { own } else if a.provider != "" { a.provider.clone() } else { "claude" }, a.id)
+    let plain: Then = .Answer { a: a.clone(), said: Answered {} }
+    if a.what == "add" { return add(mut h, a)? }
+    if a.what == "rename" { return change(mut h, h.accounts.store.rename(a.id, a.name)?, move plain) }
+    if a.what == "token" { return change(mut h, h.accounts.store.replace_token(a.id, a.token ?? "")?, .Token { a: a.clone() }) }
+    if a.what == "remove" {
+        let (gone, writes) = h.accounts.store.remove(a.id)?
+        return change(mut h, move writes, .Removed { a: a.clone(), gone })
+    }
+    if a.what == "disable" {
+        let writes = h.accounts.store.set_switch(key, .Some(a.on), .None)?
+        return change(mut h, move writes, if a.on { .Disabled { a: a.clone(), key } } else { .Switched { a: a.clone() } })
+    }
+    if a.what == "auto_disable" { return change(mut h, h.accounts.store.set_switch(key, .None, .Some(a.on))?, .Switched { a: a.clone() }) }
+    if a.what == "auto_resume" { return change(mut h, h.accounts.store.set_auto_resume(key, a.on)?, .Switched { a: a.clone() }) }
+    if a.what == "use" { return use_account(mut h, .Some(a.clone()), a.session, a.id)? }
+    if a.what == "usage" { return usage_op(mut h, a) }
+    if a.what == "sign_in" { return sign_in(mut h, a)? }
+    finish(mut h, a, Answered {})
+}
+
+priv fn add(mut h: daemon.Host, a: Ask) needs { daemon.Here } fails { Refused } {
+    let plain: Then = .Answer { a: a.clone(), said: Answered {} }
+    if a.provider == "claude" && a.folder != "" {
+        // (a folder claude says it's signed in in)
+        let folder = h.accounts.sights.folder.clone()
+        let exe = claude_exe(h)
+        if exe == "" { fail Refused { why: words.subscriptions.no_claude() } }
+        if !h.accounts.sights.there { fail Refused { why: words.subscriptions.not_signed_in_folder() } }
+        let c = daemon.command([exe, "auth", "status", "--json"])
+        c.env = pairs(folder_env(claude_env(h.vars), folder))
+        c.clear = true
+        c.err = .Drop
+        let n = h.token()
+        h.accounts.adding.push((n, a.clone(), folder))
+        let _ = h.run(.Accounts, "add:${n}", move c, SAYS_MS, "")
+        return
+    }
+    if a.provider == "claude" {
+        let token = check_token(a.token ?? "")?
+        return change(mut h, h.accounts.store.add(new_account_id(), "claude", a.name, token, "")?, move plain)
+    }
+    if a.provider == "antigravity" && a.home != "" {
+        let home = h.accounts.sights.folder.clone()
+        if !h.accounts.sights.there || h.accounts.sights.own { fail Refused { why: words.subscriptions.not_antigravity_home() } }
+        check_program(h, "antigravity", "programs.antigravity")?
+        let work: Work = .Agy { launch: agy_launch(h, home, false)?, cwd: agy_cwd(h) }
+        let n = h.token()
+        h.accounts.adding.push((n, a.clone(), home))
+        let _ = h.job("add:${n}", .Accounts { work: move work })
+        return
+    }
+    if a.home != "" {
+        let home = h.accounts.sights.folder.clone()
+        if !is_chatgpt(h.accounts.sights.auth) { fail Refused { why: words.subscriptions.not_chatgpt() } }
+        return change(mut h, h.accounts.store.add(new_account_id(), "codex", a.name, home, "")?, move plain)
+    }
+    let .Some(given) = a.token else { fail Refused { why: words.subscriptions.not_chatgpt() } }
+    // (its name first: no folder's made for one that can't be kept)
+    let name = h.accounts.store.check_name("codex", a.name)?
+    let api_key = check_openai_key(given)?
+    make(mut h, a, .Key { name, key: api_key })
+}
+
+/// Whether the folder of an account to be added is signed in is known: it's kept, or refused.
+priv fn add_answered(mut h: daemon.Host, n: u64, there: bool) needs { daemon.Here } {
+    let .Some(at) = h.accounts.adding.find_index({ x => x.0 == n }) else { return }
+    let .Some(one) = h.accounts.adding.try_remove(at) else { return }
+    let (_, a, folder) = move one
+    let claude = a.provider == "claude"
+    if !there { return finish(mut h, a, failed(if claude { words.subscriptions.not_signed_in_folder() } else { words.subscriptions.antigravity_failed() })) }
+    if claude { let _ = h.job("share", .Accounts { work: .Share { places: h.accounts.places.clone(), folder: folder.clone(), made: "" } }) }
+    let id = new_account_id()
+    let added: Result<Vec<Write>, str> = try { .Ok(h.accounts.store.add(id, a.provider, a.name, folder, if claude { "folder" } else { "" })?) } catch { Refused { why } => .Err(why) }
+    match move added {
+        .Ok(writes) => change(mut h, move writes, if claude { .Answer { a: a.clone(), said: Answered {} } } else { .AgyAdded { a: a.clone(), id } }),
+        .Err(why) => finish(mut h, a, failed(why)),
+    }
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if tag.starts_with("decide:") { return decide_told(mut h, number_of(tag), move ev) }
+    if tag.starts_with("run:") || tag.starts_with("run-tool:") { return daemon.proxied.child(mut h, id, tag, move ev) }
+    if tag != "sign" { return }
+    match move ev {
+        .Line { text } => sign_line(mut h, id, text),
+        .Exit { code, .. } => sign_exit(mut h, id, code, ""),
+        .Failed { why } => sign_exit(mut h, id, -1, if why == "" { "it didn't start" } else { why }),
+        _ => {}
+    }
+}
+
+/// The number after a tag's colon.
+priv fn number_of(tag: str) -> u64 {
+    let parts = std.text.splitn(tag, ":", 2)
+    if parts.len() == 2 { (daemon.parse_int(parts[1]) ?? 0).to_u64() } else { 0 }
+}
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    match move got {
+        .Job { got: g } => match move g {
+            .Kept { got: k } => written_down(mut h, move k),
+            .Reread { got: k } => read_again(mut h, move k),
+            .Deciders { a, why } => deciders_kept(mut h, a, why),
+            .Looked { s } => looked(mut h, move s),
+            .Made { a, of, folder } => made(mut h, a, of, folder),
+            .CodexIn { id, auth } => codex_in(mut h, id, auth),
+            .Reset { id, at, turn } => turn_rest(mut h, id, turn, at),
+            .Settings { of, got: k } => settings_changed(mut h, of, k),
+            .Endpoints { turn, text } => look_for_those(mut h, turn, text),
+            .Used { want: w, used: u } => usage_got(mut h, move w, move u),
+            .Agy { there } => if tag.starts_with("add:") { add_answered(mut h, number_of(tag), there) } else { agy_end(mut h, number_of(tag), there) },
+            .Carried { got: c } => moved(mut h, number_of(tag), c),
+            .Dropped => {}
+            .Wrote => {}
+            .RowsPut => rows_put(mut h)
+            .Told { text } => told_all(mut h, number_of(tag), text),
+            .Weighed { disk, text } => { h.accounts.disk = disk; h.accounts.disk_at = h.mono; h.accounts.disk_now = false; if text != "" { told_all(mut h, number_of(tag), text) } }
+            .Sampled { procs, first, seen } => sampled(mut h, number_of(tag), procs, first, seen),
+            .Aimed { picks } => aimed(mut h, picks),
+            .Depped { asked: a, all } => { h.accounts.deps = move a; told_all(mut h, number_of(tag), all) }
+            .ThemesLooked { asked } => { if !asked { h.accounts.site_at = 0 } }
+            .Proxied { got: g } => daemon.proxied.worked(mut h, number_of(tag), move g),
+            .Joined { why } => infer_joined(mut h, number_of(tag), why),
+            .Themed { got: t } => match t { .Ok(text) => told_all(mut h, number_of(tag), text), .Err(why) => told_all(mut h, number_of(tag), "{\"op\":\"error\",\"error\":${daemon.quoted(why)}}") },
+            .Found { here, pi, some, shown } => found_some(mut h, number_of(tag), here, pi, some, shown),
+        },
+        .Ran { ran } => {
+            if tag == "usage" { claude_said(mut h, ran) }
+            else if tag.starts_with("who:") { claude_end(mut h, number_of(tag), ran.text()) }
+            else if tag.starts_with("add:") { add_answered(mut h, number_of(tag), signed_in_as(ran.text()) is .Some(_)) }
+            else if tag.starts_with("out:") { let _ = h.job("drop", .Accounts { work: .Drop { places: h.accounts.places.clone(), folder: tag[4..tag.len].clone() } }) }
+        }
+        .Http { answer: r } => {
+            if tag.starts_with("callback:") { called(mut h, number_of(tag), r) }
+            else if tag.starts_with("health:") { decider_looked(mut h, tag[7..tag.len].clone(), r) }
+            else if tag.starts_with("sees:") { decider_seen(mut h, number_of(tag), r) }
+            else if tag.starts_with("decided:") { decider_answered(mut h, number_of(tag), r) }
+            else if tag.starts_with("infer:") { infer_end(mut h, number_of(tag), r) }
+        }
+        .HttpHead { answer: r } => infer_head(mut h, number_of(tag), r),
+        .HttpPart { bytes } => infer_part(mut h, number_of(tag), bytes),
+    }
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    if tag == "resume" { resume_look(mut h) }
+    if tag == "errors" { flush_errors(mut h) }
+    if tag == "found" { found_all(mut h) }
+    if tag == "sample" { return sample_now(mut h) }
+    if tag == "health" { look_at_alerts(mut h); mesh_publish(mut h); h.after(.Accounts, "health", 60000) }
+    if tag.starts_with("run-") { daemon.proxied.tick(mut h, std.text.splitn(tag, ":", 2)[0].clone(), number_of(tag)) }
+}
+
+/// Who waits on a job's text is answered with it.
+priv fn told_all(mut h: daemon.Host, n: u64, text: str) needs { daemon.Here } {
+    let .Some(at) = h.accounts.asked.find_index({ x => x.0 == n }) else { return }
+    if h.accounts.asked.try_remove(at) is .Some(x) { h.reply_line(x.1, text) }
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .Keep { root, writes } => .Kept { got: applied(root, writes) },
+        .Reread { root, had } => .Reread { got: if stamp_of(root) == had { .None } else { .Some(try { .Ok(read(root)?) } catch { e => .Err("${e}") }) } },
+        .Deciders { path, text, a } => { let why = put_deciders(path, text); .Deciders { a, why } }
+        .Look { l } => .Looked { s: look_at(l) }
+        .Make { places, a, of } => { let folder = make_it(places, of); .Made { a, of, folder } }
+        .CodexIn { id, folder } => .CodexIn { id, auth: if daemon.is_file("${folder}/auth.json") { .Some(text_of("${folder}/auth.json")) } else { .None } }
+        .Reset { id, text, now, turn } => .Reset { id, at: said_reset(text, now), turn }
+        .Settings { path, of } => { let got = change_settings(path, of); .Settings { of, got } }
+        .Endpoints { path, turn } => .Endpoints { turn, text: text_of(path) }
+        .Usage { want: w, vars, home, folder } => {
+            let used: Used = if w.provider == "codex" && !codex_signed_in(vars, w.profile) { .Failed } else { read_usage(w.provider, vars, home, folder) }
+            .Used { want: move w, used: move used }
+        }
+        .Agy { launch, cwd } => .Agy { there: agy_there(launch, cwd) },
+        .Carry { carry } => .Carried { got: carried(carry) },
+        .Share { places, folder, made } => {
+            if folder != "" { share(places, folder) }
+            if made != "" { try { std.sys.Fs.create_dir_mode(made, 0o777)? } catch { e => std.sys.Stdio.eprintln("baude-server: ${daemon.os_text(e, made)}") } }
+            .Wrote
+        }
+        .Drop { places, folder } => { drop_folder(places, folder); .Dropped }
+        .Rows { dir, files, today } => { write_rows(dir, files, today); .RowsPut }
+        .Errors { dir, text } => { write_errors(dir, text); .Wrote }
+        .Read { read: r, disk, wait } => {
+            let text = read_back(r)
+            if disk is .Some(w) { if wait { let now = disk_used(w); return .Weighed { disk: now, text: daemon.set_field(text, "disk", now) } } }
+            .Told { text }
+        }
+        .Weigh { of } => .Weighed { disk: disk_used(of), text: "" }
+        .Sample { home, pids, procs, first } => .Sampled { procs, first, seen: look_at_machine(home, pids, procs) }
+        .Aim { dir, now } => .Aimed { picks: aim(dir, now) }
+        .Deps { asked: a, where } => {
+            let all: Vec<str> = [d.write() for d in daemon.deps.report(mut a, where)]
+            .Depped { asked: move a, all: "{\"op\":\"deps\",\"deps\":[${std.text.join(all, ",")}]}" }
+        }
+        .Theme { shelf, want: t } => .Themed { got: daemon.themes.answer(shelf, t) }
+        .ThemeSite { shelf, index } => {
+            if !daemon.themes.any_packages(shelf) { return .ThemesLooked { asked: false } }
+            try { let _ = daemon.themes.site_update(shelf, index)? } catch { daemon.themes.Bad { why } => std.sys.Stdio.eprintln("themes: the site: ${why}") }
+            .ThemesLooked { asked: true }
+        }
+        .Proxied { work: w } => .Proxied { got: daemon.proxied.work(move w) }
+        .MlxJoin { where, user, exe } => .Joined { why: where.mlx_join(user, exe, false) }
+        .MlxLeave { where, user } => { where.mlx_leave(user); .Dropped }
+        .Here { vars, home } => { let (some, pi) = look_here(vars, home); .Found { here: true, pi, some, shown: [] } }
+        .Ollama { url, env, shown } => { let (one, news) = look_at_ollama(url, env, shown); .Found { here: false, pi: false, some: [one], shown: news } }
+        .Endpoint { of } => .Found { here: false, pi: false, some: [look_at_endpoint(of)], shown: [] }
+    }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) { sign_ins_gone(mut h, conn); infers_gone(mut h, conn) }
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } { look_at_file(mut h); errored_kept(mut h) }
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> {
+    [("telemetry", telemetry_state(h)), ("front", telemetry_front(h)), ("usage_alerts", h.accounts.alerts.clone()), ("providers", "[${std.text.join(local_providers(h), ",")}]")]
+}
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { [] }
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { false }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } { sampling_over(mut h); rows_put(mut h); for s in [s.id for s in h.accounts.signs if s.live] { h.term(s) } }

@@ -1,0 +1,115 @@
+/// When a limit resets, as Claude Code's message words it: "… resets 3:20pm (Europe/Dublin)", "… resets Dec 1, 9am (Europe/Dublin)".
+namespace daemon.accounts
+
+const MONTHS: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+const DAY_S: i64 = 86_400
+
+/// What such a message says: a month and day where it names them (0: none), and a time of day in a zone.
+@derive(Eq)
+struct Reset { month: u64 = 0, day: i64 = 0, hour: i64 = 0, minute: i64 = 0, zone: str = "" }
+
+struct Words { text: str, at: u64 = 0 }
+
+fn Words.byte(r: Words) -> u8 { if r.at < r.text.len { r.text.byte(r.at) } else { 0 } }
+/// White space passed over: whether there was any.
+fn Words.space(mut r: Words) -> bool {
+    let from = r.at
+    while r.byte() == ' ' || (r.byte() >= 9 && r.byte() <= 13) { r.at += 1 }
+    r.at > from
+}
+/// A number of one or two digits.
+fn Words.number(mut r: Words) -> Option<i64> {
+    let n: i64 = 0
+    let from = r.at
+    while r.at < from + 2 && r.byte() >= '0' && r.byte() <= '9' { n = n * 10 + (r.byte() - '0').to_i64(); r.at += 1 }
+    if r.at == from { .None } else { .Some(n) }
+}
+fn Words.word(mut r: Words, w: str) -> bool {
+    if r.at + w.len > r.text.len || std.text.lower(r.text[r.at..r.at + w.len]) != w { return false }
+    r.at += w.len
+    true
+}
+
+/// A zone's name (Europe/Dublin), from a letter or `_`.
+fn Words.zone(mut r: Words) -> str {
+    let from = r.at
+    let within = false
+    loop {
+        let c = r.byte()
+        if std.text.is_ascii_alpha(c) || c == '_' || (within && (c == '+' || c == '-' || (c >= '0' && c <= '9'))) { r.at += 1; continue }
+        if c != '/' || r.at == from || r.text.byte(r.at - 1) == '/' { break }
+        within = true
+        r.at += 1
+    }
+    r.text[from..r.at].clone()
+}
+
+fn reset_worded(text: str) -> Option<Reset> {
+    let low = std.text.lower(text)
+    let from: u64 = 0
+    while daemon.place_of(low[from..low.len], "resets") is .Some(i) {
+        from += i + 6
+        if reset_from(Words { text: text.clone(), at: from }) is .Some(got) { return .Some(got) }
+    }
+    .None
+}
+
+/// What follows "resets".
+fn reset_from(move given: Words) -> Option<Reset> {
+    let r = move given
+    if !r.space() { return .None }
+    let got = Reset {}
+    for i in 0..MONTHS.len() {
+        if !r.word(MONTHS[i]) { continue }
+        if !r.space() { return .None }
+        got.month = i + 1
+        got.day = r.number()?
+        if r.byte() == ',' { r.at += 1 }
+        if !r.space() { return .None }
+        break
+    }
+    got.hour = r.number()?
+    if r.byte() == ':' {
+        r.at += 1
+        let from = r.at
+        got.minute = r.number()?
+        if r.at != from + 2 { return .None }
+    }
+    let _ = r.space()
+    if r.word("am") { got.hour = got.hour % 12 } else if r.word("pm") { got.hour = got.hour % 12 + 12 }
+    let _ = r.space()
+    if !r.word("(") { return .None }
+    got.zone = r.zone()
+    if got.zone == "" || !r.word(")") || got.hour > 23 || got.minute > 59 { return .None }
+    .Some(got)
+}
+
+/// When a clock in a zone shows this (seconds since 1970 as if it were UTC): the first time of two, and past the gap for one
+/// that's skipped.
+fn clock_time(zone: time.TimeZone, shown: i64) -> i64 {
+    shown - (match zone.resolve_local(shown) { .Unique(z) => z.offset_secs, .Ambiguous { earlier, .. } => earlier.offset_secs, .Gap { before, .. } => before.offset_secs }).to_i64()
+}
+
+/// The next time a message's words name, in seconds since 1970.
+pub fn said_reset(text: str, now: f64) -> Option<f64> needs { std.sys.Fs } {
+    let got = reset_worded(text)?
+    if !time.is_valid_zone_name(got.zone) { return .None }
+    // (some zones are links to others, which time.load_system doesn't follow)
+    let zone = try { time.TimeZone.parse(std.sys.Fs.read("${time.DEFAULT_ZONEINFO_DIR}/${got.zone}")?)? } catch { _ => return .None }
+    let sec = now.floor().to_i64()
+    let shown = sec + zone.offset_at(sec).offset_secs.to_i64()
+    let today = if shown >= 0 { shown / DAY_S } else { (shown - DAY_S + 1) / DAY_S }
+    let at_day = got.hour * 3600 + got.minute * 60
+    if got.month == 0 {
+        let at = clock_time(zone, today * DAY_S + at_day)
+        return .Some((if at < sec - 300 { clock_time(zone, (today + 1) * DAY_S + at_day) } else { at }).to_f64())
+    }
+    let year = std.time.civil_from_days(today).year.to_i64()
+    let at = clock_time(zone, date_day(year, got)? * DAY_S + at_day)
+    if at >= clock_time(zone, shown - DAY_S) { return .Some(at.to_f64()) }
+    .Some(clock_time(zone, date_day(year + 1, got)? * DAY_S + at_day).to_f64())
+}
+
+fn date_day(year: i64, r: Reset) -> Option<i64> {
+    try { .Some(std.time.days_from_civil(std.time.parse_date("$year-${daemon.two(r.month.to_i64())}-${daemon.two(r.day)}")?)) } catch { _ => .None }
+}

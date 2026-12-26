@@ -1,0 +1,207 @@
+/// The tools a chat's agent has of its host (BaudeInternal#604), each an MCP server on stdin and stdout that the agent's
+/// program starts: a JSON-RPC message a line in, its answers a line out, till stdin ends. initialize, tools/list and
+/// tools/call are answered, each call in a task of its own; notifications/cancelled cancels a call, which then isn't
+/// answered; any other request is -32601.
+namespace daemon.tools
+
+/// What a tool's call may use: nothing of the host's own.
+pub bundle Hands = { daemon.Native, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Poll, std.tasks.Tasks, std.os.Libc }
+
+/// Why a call failed, as its agent reads it.
+@derive(Show) pub struct Fail { pub text: str }
+
+/// A piece of a tool's result: text, or a picture (its base64).
+pub enum Piece { Text { text: str }, Image { data: str, mime: str } }
+
+/// What a call came to.
+pub struct Said { pub pieces: Vec<Piece>, pub error: bool = false }
+
+pub fn told(text: str) -> Said { Said { pieces: [.Text { text: text.clone() }] } }
+
+/// JSON as an agent reads it, two spaces an indent.
+pub fn told_json(v: std.json.Value) -> Said { told(pretty(v)) }
+
+pub fn pretty(v: std.json.Value) -> str {
+    let line = v.encode()
+    try { std.json.format_pretty(line)? } catch { _ => line.clone() }
+}
+
+pub enum Kind { Chat, Mesh, Emission, Multiplex, Outside, Here }
+
+/// How a server was started: the chat whose tools these are, the host's socket, the folder they work in.
+pub struct Setup {
+    pub kind: Kind
+    pub me: Option<str> = .None
+    pub meta: bool = false
+    pub agent: Option<str> = .None
+    pub socket: str = ""
+    pub cwd: str = ""
+    /// The home folder and what else a call reads of the environment, which tasks can't.
+    pub env: Vec<(str, str)> = []
+}
+
+pub fn Setup.var(s: Setup, name: str) -> Option<str> {
+    for e in s.env { if e.0 == name && e.1 != "" { return .Some(e.1.clone()) } }
+    .None
+}
+
+/// What a server keeps between calls: the ones running and cancelled; a browser's tabs and what was last said of one.
+struct Kept {
+    /// Calls asked for whose task hasn't taken them up yet: id, tool, input.
+    asked: Vec<(str, str, std.json.Value)> = []
+    running: Vec<str> = []
+    stopped: Vec<str> = []
+    pub name: Option<str> = .None
+    pub said: std.json.Value = .Null
+    pub tabs: Vec<(str, str)> = []
+}
+
+/// A call being answered.
+pub linear struct Call {
+    pub setup: Setup
+    pub tool: str
+    pub input: std.json.Value
+    id: str
+    pub kept: std.sync.Shared<std.sync.Mutex<Kept>>
+}
+
+/// Whether its agent has taken it back.
+pub fn Call.stopped(c: Call) -> bool { c.kept.with_mutex { mut k => k.stopped.contains(c.id) } }
+
+/// Whether that's the chat these tools are of.
+pub fn Call.is_me(c: Call, id: str) -> bool { if c.setup.me is .Some(me) { me == id } else { false } }
+
+fn Call.close(move c: Call) {
+    let Call { kept, .. } = move c
+    std.sync.Shared.release_mutex(move kept)
+}
+
+/// What a line in comes to.
+enum Step { Reply { line: str }, Call { id: str, tool: str, input: std.json.Value }, Cancel { id: str }, Nothing }
+
+/// A JSON-RPC id, given back as it came: a number or a text.
+fn id_of(m: std.json.Value, key: str) -> Option<str> {
+    let v = daemon.js.some(m, key)?
+    match v { .Number { .. } | .Str { .. } => .Some(v.encode()), .Null | .Bool { .. } | .List { .. } | .Object { .. } => .None }
+}
+
+fn answer(id: str, field: str, body: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"$field\":$body}\n" }
+
+/// One line in, to a server of that name and title whose tools' list is `list` (compact JSON).
+fn step(line: str, name: str, title: str, list: str) -> Step {
+    let .Some(m) = daemon.js.message(line) else { return .Nothing }
+    let method = daemon.js.text_in(m, "method")
+    let empty = daemon.js.obj([])
+    let params: view std.json.Value = if daemon.js.some(m, "params") is .Some(p) { p } else { empty }
+    if method == "notifications/cancelled" {
+        return if id_of(params, "requestId") is .Some(id) { .Cancel { id } } else { .Nothing }
+    }
+    let .Some(id) = id_of(m, "id") else { return .Nothing }
+    if method == "initialize" {
+        let asked = daemon.js.text_in(params, "protocolVersion")
+        let v = daemon.js.s(if asked == "" { "2025-06-18" } else { asked }).encode()
+        return .Reply { line: answer(id, "result", "{\"protocolVersion\":$v,\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"$name\",\"title\":\"$title\",\"version\":\"1\"}}") }
+    }
+    if method == "tools/list" { return .Reply { line: answer(id, "result", "{\"tools\":$list}") } }
+    if method == "tools/call" {
+        let input = if daemon.js.some(params, "arguments") is .Some(a) { if a.is_object() { a.to_owned() } else { empty.clone() } } else { empty.clone() }
+        return .Call { id, tool: daemon.js.text_in(params, "name"), input }
+    }
+    .Reply { line: answer(id, "error", "{\"code\":-32601,\"message\":\"unknown method\"}") }
+}
+
+/// A call's answer as the line to send.
+fn result_line(id: str, said: Said) -> str {
+    let content: Vec<std.json.Value> = []
+    for p in said.pieces {
+        content.push(match p {
+            .Text { text } => daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text))]),
+            .Image { data, mime } => daemon.js.obj([("type", daemon.js.s("image")), ("data", daemon.js.s(data)), ("mimeType", daemon.js.s(mime))]),
+        })
+    }
+    let out: Vec<(str, std.json.Value)> = [("content", daemon.js.list(move content))]
+    if said.error { out.push(("isError", daemon.js.b(true))) }
+    answer(id, "result", daemon.js.obj(move out).encode())
+}
+
+/// The tools of a list (one of lists.blood's), those of `only` if it names some.
+pub fn listed(list: str, only: Option<Vec<str>>) -> str {
+    let .Some(names) = only else { return list.clone() }
+    let out: Vec<std.json.Value> = []
+    if daemon.js.parse(list) is .Some(.List { items }) {
+        for i in 0..items.len() { if names.contains(daemon.js.text_in(items.get(i), "name")) { out.push(items.get(i).clone()) } }
+    }
+    daemon.js.list(move out).encode()
+}
+
+/// The names a list's tools have.
+pub fn names_in(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if daemon.js.parse(list) is .Some(.List { items }) { for i in 0..items.len() { out.push(daemon.js.text_in(items.get(i), "name")) } }
+    out
+}
+
+/// The answer to a call the server's tools give, `.None` when there's nothing to say.
+fn answered(c: Call, names: Vec<str>) -> Option<Said> needs { Hands } fails { Fail } {
+    if !names.contains(c.tool) { fail Fail { text: "no tool ${c.tool}" } }
+    match c.setup.kind {
+        .Chat => .Some(chat_call(c)?),
+        .Mesh => .Some(mesh_call(c)?),
+        .Outside => .Some(if names_in(notebooks_list()).contains(c.tool) { notebook_call(c)? } else { mesh_call(c)? }),
+        .Emission => browser_call(c)?,
+        .Multiplex => .Some(terminal_call(c)?),
+        .Here => here_call(c)?,
+    }
+}
+
+fn run_call(setup: Setup, move kept: std.sync.Shared<std.sync.Mutex<Kept>>, names: Vec<str>) needs { Hands } {
+    let taken: Option<(str, str, std.json.Value)> = kept.with_mutex { mut k => try { .Some(k.asked.remove(0)?) } catch { _ => .None } }
+    let .Some((id, tool, input)) = move taken else { std.sync.Shared.release_mutex(move kept); return }
+    let c = Call { setup: setup.clone(), tool, input, id, kept }
+    let said: Option<Said> = try { answered(c, names)? } catch { Fail { text } => .Some(Said { pieces: [.Text { text }], error: true }) }
+    let line = if said is .Some(s) { result_line(c.id, s) } else { "" }
+    c.kept.with_mutex { mut k =>
+        let stopped = k.stopped.contains(c.id)
+        k.running.retain { id => id != c.id }
+        k.stopped.retain { id => id != c.id }
+        if !stopped && line != "" { say(line) }
+    }
+    c.close()
+}
+
+fn say(line: str) needs { std.sys.Stdio } { try { std.sys.Stdio.write_out(line)? } catch { _ => () } }
+
+/// Serves tools till stdin ends; the calls still running then aren't waited for.
+pub fn serve(setup: Setup, name: str, title: str, list: str) needs { Hands } {
+    let names = names_in(list)
+    let kept = std.sync.Shared.new_mutex<Kept>(Kept {})
+    scope {
+        let calls = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let took = std.bytes.Bytes.new()
+        let seen: u64 = 0
+        loop {
+            let end = std.bytes.find(took.view_of(), seen, took.len(), b"\n")
+            if end >= took.len() {
+                seen = took.len()
+                let n = try { std.sys.Stdio.read_in(mut took)? } catch { _ => 0u64 }
+                if n == 0 { break }
+                continue
+            }
+            let line = std.text.from_utf8_lossy(took.view_range(0, end))
+            took.consume(end + 1)
+            seen = 0
+            match step(line, name, title, list) {
+                .Nothing => (),
+                .Reply { line: said } => kept.with_mutex { mut _k => say(said) },
+                .Cancel { id } => kept.with_mutex { mut k => if k.running.contains(id) { k.stopped.push(id.clone()) } },
+                .Call { id, tool, input } => {
+                    kept.with_mutex { mut k => { k.running.push(id.clone()); k.asked.push((id, tool, input)) } }
+                    calls.push_linear(fork { run_call(setup, kept.share(), names) })
+                }
+            }
+        }
+        std.sys.Process.exit(0)
+        calls.drain_with { move t => let _ = std.tasks.Task.join(move t) }
+    }
+    std.sync.Shared.release_mutex(move kept)
+}

@@ -1,0 +1,88 @@
+/// Bookmark…: a passage picked out of a Bot's chat, or a chat's under a Bot, kept with a note on the Bot's Bookmarks page.
+namespace views.chat
+
+/// The note's box, among the page's own.
+const NOTED: u64 = 0xffff_ffff_ffff_fff0
+/// How tall the passage is at most.
+const QUOTED: f32 = 160.0
+
+/// What the open dialog keeps: the passage, and whose page it goes on.
+struct Marking { quote: str = "", bot: client.Item = client.Item { host: "", id: "" }, name: str = "" }
+
+/// Whose Bookmarks page a passage of this chat goes on, and that Bot's name; .None for a chat no Bot has to do with.
+fn marks_of(s: views.Model, host: str, chat: str) -> Option<(client.Item, str)> {
+    let c = s.app.session(host, chat)?
+    let of = client.memory_of(s.app.hosts, client.Item.of(host, chat), c)?
+    let name = if c.bot is .Some(b) { b.name.clone() } else if c.bot_of is .Some(b) { b.name.clone() } else { "" }
+    if name == "" { name = of.id[0..std.num.min<u64>(of.id.len, 8)].clone() }
+    .Some((move of, move name))
+}
+
+fn mark_asked(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let quote = picked(mut s, at)
+    let .Some((bot, name)) = marks_of(s, s.seats[i].chat.host, s.seats[i].chat.chat) else { return }
+    if quote == "" { return }
+    s.seats[i].chat.marking = Marking { quote: move quote, bot: move bot, name: move name }
+    let l = s.look.clone()
+    s.seats[i].chat.owns.retain(|o| o.key != NOTED)
+    let e = kit.Edit.new("", kit.Rules { lines: false, enter: .Sends, mac: l.mac })
+    e.shape = kit.edit.Shape { width: 460.0 - 40.0 - 2.0, size: BODY, pad_x: 8.0, pad_y: std.num.max<f32>((32.0 - l.line(BODY)) / 2.0, 0.0), least: 32.0, most: 32.0, ground: .Some(kit.solid(l, l.c.window_fg_color, 0.06)) }
+    e.fit(l)
+    s.seats[i].chat.owns.push(Own { key: NOTED, question: 0, e: move e })
+    s.shut_menus(at)
+    s.open(at, views.Over { area: .Chat, kind: .Dialog, what: "bookmark", w: 460.0 })
+    let w = s.window(at)
+    let o = s.windows[w].over[s.windows[w].over.len() - 1].clone()
+    s.focus(at.window, views.place_over(o).child("bookmark").child("around").child("own"))
+}
+
+/// Saved: the Bot's host puts it on the page, with this chat as where it's from.
+fn mark_saved(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let m = s.seats[i].chat.marking.clone()
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let note = if own_at(s.seats[i].chat, NOTED, 0) is .Some(n) { s.seats[i].chat.owns[n].e.value().trim().clone() } else { "" }
+    let _ = s.shut(at)
+    if m.quote == "" { return }
+    let title = if s.app.session(host, chat) is .Some(c) { client.chat_title(c) } else { "" }
+    let _ = s.app.ask(m.bot.host, .Chat, at.tag("bookmark ${m.name}"), wire.BookmarkAdd {
+        session: m.bot.id.clone(), quote: .Some(m.quote.clone()), note: if note == "" { .None } else { .Some(move note) }, source_label: if title == "" { .None } else { .Some(move title) }, source_link: .Some("chat:${chat}")
+    }.write())
+}
+
+/// The dialog: the passage, cut short, the note, Cancel and Save.
+fn mark_box(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = s.seats[s.seat(at)].chat
+    let m = c.marking
+    let w = room.w - 40.0
+    v.col("bookmark", ui.Box { gap: 12.0, pad: ui.Insets.all(20.0) }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(l.line(14.0)), justify: .Center }) { mut v => kit.text(l, mut v, "said", words.bookmarks.heading(), 14.0, kit.ink(l), look.SANS_BOLD) }
+        v.col("body", ui.Box { align: .Center }) { mut v =>
+            let lines = views.sidebar.wrapped(l, mut v, words.bookmarks.body(m.name), kit.TEXT, w)
+            for i in 0..lines.len() { v.row_ix(i, ui.Box { h: .Fixed(l.line(kit.TEXT)), justify: .Center }) { mut v => kit.text(l, mut v, "line", lines[i], kit.TEXT, kit.ink(l)) } }
+        }
+        // (no more of it than is shown is laid out)
+        let few = m.quote[0..std.text.floor_char_boundary(m.quote, std.num.min<u64>(m.quote.len, 3000))]
+        let lines = views.sidebar.wrapped(l, mut v, few, kit.TEXT, w - 12.0)
+        let tall = l.line(kit.TEXT)
+        let n = std.num.min<u64>(lines.len(), std.num.max<u64>((QUOTED / tall).to_u64(), 1))
+        let bar = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.window_fg_color, 0.3)) })
+        v.row("quote", ui.Box { h: .Fixed(tall * n.to_f32()), gap: 10.0 }) { mut v =>
+            v.rect("bar", ui.Box { w: .Fixed(2.0), h: .Fixed(tall * n.to_f32()), style: bar })
+            v.col("lines", ui.Box {}) { mut v =>
+                for i in 0..n { v.row_ix(i, ui.Box { h: .Fixed(tall) }) { mut v => kit.text(l, mut v, "line", if i + 1 == n && n < lines.len() { "${lines[i]}…" } else { lines[i].clone() }, kit.TEXT, kit.dim(l)) } }
+            }
+        }
+        let edge = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(l.c.accent_bg_color), bg: .Some(kit.solid(l, l.c.window_fg_color, 0.06)) })
+        v.row("around", ui.Box { h: .Fixed(34.0), align: .Center, style: edge, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+            if own_at(c, NOTED, 0) is .Some(n) { c.owns[n].e.draw(mut v, l, "own", words.bookmarks.note_hint(), { move e => .In(at, .Chat(.Own(NOTED, 0, move e))) }) }
+        }
+        v.row("answers", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            v.space()
+            kit.button(l, s.kit, mut v, "no", kit.Button { label: words.common.cancel() }, .In(at, .Chat(.Mark(false))))
+            kit.button(l, s.kit, mut v, "yes", kit.Button { label: words.common.save(), kind: .Suggested }, .In(at, .Chat(.Mark(true))))
+        }
+    }
+}

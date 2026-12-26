@@ -1,0 +1,796 @@
+/// A browser on a host, watched and driven from here: a Bot's own, or the one the chats share. Its pages are drawn there; frames of them come
+/// (`emission_watch`), and what's done on one goes back (`emission`). Nothing here draws or sends: `out` says what's to be sent, `take` what came.
+namespace client
+
+/// Whose browser: a Bot's by its chat, the chats' shared one, or the host's own window (`own`).
+@derive(Eq, Show)
+pub struct Whose { pub id: str, pub name: str, pub own: bool = false }
+
+pub fn whose_for(x: wire.Session) -> Whose {
+    if x.bot is .Some(b) { return Whose { id: x.id.clone(), name: if b.name == "" { "Bot" } else { b.name.clone() } } }
+    if x.browser is .Some(b) {
+        if b.id != "" { let name = b.name ?? ""; return Whose { id: b.id.clone(), name: if name == "" { b.id.clone() } else { name.clone() } } }
+    }
+    Whose { id: "chats", name: "Chats" }
+}
+
+/// What the page's room shows. `Blank`: a browser that isn't running and has nothing to open; its address starts it.
+@derive(Eq, Show)
+pub enum PaneBody { Blank, Says { title: str, text: str }, Page, Out }
+
+/// The line under the page, and why, for its tip.
+@derive(Eq, Show)
+pub struct PaneSaid { pub text: str, pub tip: str = "", pub stopped: bool = false }
+
+@derive(Copy, Eq, Show)
+pub struct PanePt { pub x: f64, pub y: f64 }
+
+/// The frame shown: its number there, and its pixels.
+@derive(Copy, Eq, Show)
+/// `view`: the page's own size when it was taken; the page's may have changed since.
+pub struct PaneFrame { pub n: i64, pub w: f64, pub h: f64, pub view: Option<PanePt> = .None }
+
+pub enum PaneOut {
+    /// On a connection of its own: `App.ask_alone`, `more_alone`, `end_alone`.
+    Watch(str)
+    Say(str)
+    Unwatch
+    /// Asked of the host; its answer goes to `answered` with this number.
+    Ask { n: u64, body: str }
+    /// A frame to put in sight; then `shown`.
+    Show { n: i64, jpeg: str }
+    /// The page in sight goes.
+    Hide
+    Copy(str)
+    /// The page as a PDF, base64, to be saved.
+    Pdf(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum PaneTimer { Hover, Typing, Scroll, Size, Idle, Woken, Retry, Said, Exits }
+
+/// What a page waits on an answer to.
+pub struct PaneCard {
+    pub id: str
+    pub text: str
+    /// A line to type in, with this in it.
+    pub field: Option<str> = .None
+    pub sign_in: bool = false
+    pub cancel: bool = true
+    pub ok: bool = true
+}
+
+pub struct PaneTab { pub id: str, pub title: str, pub url: str, pub loading: bool = false, pub front: bool = false, pub acting: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum PaneButton { Left, Middle, Right }
+
+struct PanePress { path: Vec<PanePt>, button: PaneButton, mods: ui.Mods }
+struct PaneAsk { n: u64, op: str, body: str, key: str }
+
+const PANE_IDLE: u64 = 5000
+const PANE_SOON: u64 = 700
+const EXITS_MS: u64 = 2000
+const PANE_RETRY: u64 = 3
+const PANE_HOVER: u64 = 300
+const PANE_TYPE: u64 = 60
+const PANE_SCROLL: u64 = 50
+const PANE_SIZE: u64 = 250
+const PANE_DRAG: f64 = 5.0
+const PANE_AGAIN_MS: u64 = 450
+const SAID_MS: u64 = 4000
+const PANE_AGAIN: f64 = 6.0
+
+pub struct Pane {
+    pub whose: Option<Whose> = .None
+    /// The chat's host, and the host whose browser it is.
+    pub home: str = ""
+    pub host: str = ""
+    pub chat: str = ""
+    /// It fills a window or a tile of its own.
+    pub window: bool = false
+    pub shown: bool = false
+    pub watching: bool = false
+    pub state: wire.WatchState = wire.WatchState {}
+    pub body: PaneBody = .Blank
+    pub said: Option<PaneSaid> = .None
+    pub address: str = ""
+    pub frame: Option<PaneFrame> = .None
+    /// The page's own size, in its pixels.
+    pub view: Option<PanePt> = .None
+    pub picture: PanePt = PanePt { x: 0.0, y: 0.0 }
+    pub scale: f64 = 1.0
+    pub read_only: bool = false
+    pub acting: bool = false
+    pub phoned: bool = false
+    /// The page is in this app itself, and drawn by the Mac where the pictures of it would be: none are sent for.
+    pub native: bool = false
+    /// Why it's only watched from here: it's another person's machine, whose own files its pages reach. "" where it can be used.
+    pub barred: str = ""
+    /// It's started even if it'd be a blank page.
+    pub woken: bool = false
+    pub pointer: PanePointer = PanePointer {}
+    /// Where this one's pages can go out by (an id and its name), and the one they do.
+    pub exits: Vec<(str, str)> = []
+    pub exit: str = ""
+    queried: bool = false
+    untold: u32 = 0
+    pub out: Vec<PaneOut> = []
+    pub now: u64 = 0
+    due: Vec<(PaneTimer, u64)> = []
+    /// Something was done in the browser while its page was being looked at again: looked at once more, as soon as that fails.
+    look_again: bool = false
+    size: PanePt = PanePt { x: 0.0, y: 0.0 }
+    fitted: Option<PanePt> = .None
+    delay: u64 = 0
+    quiet: u64 = 0
+    idle: bool = false
+    asks: Vec<PaneAsk> = []
+    asking: Option<PaneAsk> = .None
+    count: u64 = 0
+    /// The tab it's asked to have another in front of, till one is.
+    leaving: str = ""
+    /// A new one was asked for and never came (the way there was cut): the next address has one of its own.
+    owed: bool = false
+    press: Option<PanePress> = .None
+    at: Option<PanePt> = .None
+    last: Option<(u64, PanePt, u64)> = .None
+    typed: str = ""
+    turn: PanePt = PanePt { x: 0.0, y: 0.0 }
+    seen: Option<i64> = .None
+}
+
+// ---- which one
+
+/// The chat it's beside, on its host: the same browser goes on as it was.
+pub fn Pane.show_chat(mut p: Pane, host: str, chat: str, move whose: Whose, read_only: bool) {
+    let same = if p.whose is .Some(w) { w == whose && p.home == host } else { false }
+    p.chat = chat.clone()
+    if same { return }
+    p.let_go(false)
+    p.home = host.clone()
+    p.fresh(host)
+    p.whose = .Some(move whose)
+    p.read_only = read_only
+    p.watch()
+}
+
+/// Its browser on another host.
+pub fn Pane.pick_host(mut p: Pane, host: str) {
+    if p.whose is .None || p.host == host { return }
+    p.let_go(false)
+    p.fresh(host)
+    p.watch()
+}
+
+fn Pane.fresh(mut p: Pane, host: str) {
+    p.host = host.clone()
+    p.address = ""
+    p.view = .None
+    p.phoned = false
+    p.said = .None
+    p.woken = if p.whose is .Some(w) { w.own } else { false }
+    p.pointer = PanePointer {}
+    p.seen = .None
+    p.state = wire.WatchState {}
+    p.leaving = ""
+    p.owed = false
+    p.body = .Blank
+    p.asks = []
+    p.asking = .None
+    p.exits = []
+    p.exit = ""
+    p.queried = false
+    p.untold = 0
+}
+
+/// In sight or not: it's watched only while it is.
+pub fn Pane.show(mut p: Pane, on: bool) {
+    if p.shown == on { return }
+    p.shown = on
+    if on { p.quiet = 0; p.watch() } else { p.let_go(true) }
+}
+
+/// Its browser is in a window of its own (`on`), so the panel only says so.
+pub fn Pane.set_out(mut p: Pane, on: bool) {
+    if on == (p.body is .Out) { return }
+    if on { p.let_go(false); p.body = .Out } else { p.body = .Blank; p.watch() }
+}
+
+/// What its host lists of the chat: the Bot's at its tools, the browser's on a phone.
+pub fn Pane.presence(mut p: Pane, acting: bool, on_phone: bool) {
+    if p.whose is .None || !p.shown || p.body is .Out { return }
+    let phoned = on_phone && p.host == p.home
+    if phoned != p.phoned {
+        if phoned { p.show_phone() } else { p.phoned = false; p.watch() }
+    }
+    // (a browser that's being used now has something to show: it isn't waited for)
+    if acting && !p.acting && p.idle && !p.watching { p.later(.Idle, PANE_SOON) }
+    p.acting = acting
+    p.pointer.acting = acting && p.watching
+}
+
+fn Pane.show_phone(mut p: Pane) {
+    p.let_go(true)
+    p.phoned = true
+    p.hide()
+    p.body = .Says { title: words.bot_browser.on_phone(), text: "" }
+}
+
+/// Whether its bar, tabs and page can be used.
+pub fn Pane.drives(p: Pane) -> bool { !p.read_only && !p.phoned && p.barred == "" && !(p.whose is .None) }
+
+// ---- watching
+
+fn Pane.watch(mut p: Pane) {
+    if !p.shown { p.let_go(true); return }
+    if p.watching || p.body is .Out { return }
+    let .Some(whose) = p.whose else { return }
+    if p.phoned { p.show_phone(); return }
+    if p.delay == 0 && p.frame is .None { p.body = .Says { title: words.bot_browser.connecting(), text: "" } }
+    p.seen = .None
+    p.watching = true
+    p.size = p.wanted()
+    let (max_w, max_h) = p.most()
+    let body = wire.EmissionWatch {
+        max_w: .Some(max_w), max_h: .Some(max_h), lazy: if p.woken { .None } else { .Some(true) }
+        bot: if whose.own { .None } else { .Some(wire.BotRef { id: whose.id.clone(), name: .Some(whose.name.clone()) }) }, r#default: if whose.own { .Some(true) } else { .None }
+    }.write()
+    p.out.push(.Watch(move body))
+}
+
+/// No more watching. `keep`: the last page stays, to be gone on from when it's shown again.
+fn Pane.let_go(mut p: Pane, keep: bool) {
+    p.delay = 0
+    p.idle = false
+    p.fitted = .None
+    p.press = .None
+    p.due = []
+    p.look_again = false
+    if p.watching { p.watching = false; p.out.push(.Unwatch) }
+    p.pointer.acting = false
+    if keep { return }
+    p.said = .None
+    p.hide()
+    p.native = false
+    if p.body is .Page { p.body = .Says { title: words.bot_browser.no_pages(), text: "" } }
+}
+
+fn Pane.hide(mut p: Pane) { if !(p.frame is .None) { p.frame = .None; p.out.push(.Hide) } }
+
+/// Something came by the watch: `op` "lost" with why it couldn't be had, "err" with what the host said.
+pub fn Pane.heard(mut p: Pane, op: str, body: str, error: str) {
+    if !p.watching { return }
+    let c = std.json.Cursor.new(body)
+    if op == "emission_frame" {
+        let f = wire.EmissionFrame.read(c)
+        if f.error != "" { p.ended(f.error, true) }
+        else if f.jpeg != "" { p.took_frame(f) }
+        else if node_at(c, "state") is .Some(_) { p.took_state(f.state.clone()) }
+    } else if op == "emission_watch_end" { if wire.EmissionWatchEnd.read(c).idle { p.blank() } else { p.ended("", false) } }
+    else if op == "err" || op == "lost" { p.ended(if error == "" { words.bot_browser.host_said_no() } else { error.clone() }, false) }
+}
+
+fn Pane.took_frame(mut p: Pane, f: wire.EmissionFrame) {
+    // (one that was on its way: seen, as far as who sent it goes)
+    if p.native { p.frame_shown(f.frame); return }
+    let blind = p.delay != 0
+    p.delay = 0
+    p.quiet = 0
+    p.look_again = false
+    p.idle = false
+    if f.view.len() == 2 { p.viewed(f.view) }
+    let first = p.frame is .None
+    p.frame = .Some(PaneFrame { n: f.frame, w: f.w.to_f64(), h: f.h.to_f64(), view: p.view })
+    p.out.push(.Show { n: f.frame, jpeg: f.jpeg.clone() })
+    p.body = .Page
+    if first { p.pointer.acting = p.acting }
+    if p.said is .Some(x) { if x.stopped { p.said = .None } }
+    if blind && p.state.agent { p.fit_page() }
+}
+
+fn Pane.viewed(mut p: Pane, view: Vec<i64>) -> bool {
+    if view.len() < 2 || view[0] <= 0 || view[1] <= 0 { return false }
+    p.view = .Some(PanePt { x: view[0].to_f64(), y: view[1].to_f64() })
+    true
+}
+
+fn Pane.took_state(mut p: Pane, move state: wire.WatchState) {
+    p.state = move state
+    if p.state.selected != p.leaving && !p.turns() { p.leaving = "" }
+    let view = p.state.view.clone()
+    if p.viewed(view) && p.state.agent { p.fit_page() }
+    let top: i64 = 0
+    for e in p.state.pointer { if e.seq > top { top = e.seq } }
+    // (what was done before it was looked at isn't played again)
+    if p.seen is .Some(seen) {
+        let n = seen
+        while n < top {
+            n += 1
+            for i in 0..p.state.pointer.len() { if p.state.pointer[i].seq == n { let e = p.state.pointer[i].clone(); p.pointer.play(e, p.now) } }
+        }
+    }
+    p.seen = .Some(top)
+    if p.front() is .Some(t) { p.address = t.url.clone() }
+    p.ask_exits()
+}
+/// Why it's only watched from here, "" where it's used.
+pub fn Pane.bar(mut p: Pane, why: str) { p.barred = why.clone(); p.ask_exits() }
+/// (Once it may be asked: a host that's only just joining isn't known to be the person's yet.)
+fn Pane.ask_exits(mut p: Pane) {
+    if !p.window || !p.watching || p.queried || p.read_only || p.barred != "" || p.state.selected == "" { return }
+    if p.whose is .Some(w) { if w.own { p.queried = true; p.ask("exit_nodes", "", false) } }
+}
+
+pub fn Pane.pick_exit(mut p: Pane, id: str) { if p.exits.any(|x| x.0 == id) { p.ask("exit_node", ",\"node\":${wire.quoted(id)}", false) } }
+
+pub fn Pane.exit_label(p: Pane) -> str {
+    for x in p.exits { if x.0 == p.exit { return "Exit Node · ${x.1}" } }
+    "Exit Node"
+}
+
+/// The profile it shows, and the machine it's on.
+pub fn Pane.owned(p: Pane, host: str) -> str {
+    let name = p.state.profile.clone()
+    if name == "" { if p.whose is .Some(w) { name = w.name.clone() } }
+    "${name} · ${host}"
+}
+
+/// The frame's in sight: the next may come.
+pub fn Pane.frame_shown(mut p: Pane, n: i64) { if p.watching { p.say(wire.WatchSay { ack: .Some(n) }) } }
+
+fn Pane.say(mut p: Pane, line: wire.WatchSay) { p.out.push(.Say(wire.EmissionWatchSay { line: .Some(line.clone()) }.write())) }
+
+/// It would only be a blank page: nothing said, its address there to type in; asked again a little later.
+fn Pane.blank(mut p: Pane) {
+    p.watching = false
+    p.delay = 0
+    p.out.push(.Unwatch)
+    p.hide()
+    p.said = .None
+    p.body = .Blank
+    p.idle = true
+    p.later(.Idle, if p.acting { PANE_SOON } else { PANE_IDLE })
+}
+
+fn Pane.ended(mut p: Pane, why: str, capture: bool) {
+    p.watching = false
+    p.pointer.acting = false
+    p.out.push(.Unwatch)
+    // Till a picture comes the first reason stands.
+    if p.delay != 0 {
+        p.delay = std.num.min<u64>(p.delay * 2, 60)
+        p.later(.Retry, if p.look_again { 0 } else { p.delay * 1000 })
+        p.look_again = false
+        return
+    }
+    if capture { p.delay = PANE_RETRY }
+    if why == "" { p.quiet += 1 }
+    let soon = capture || p.window || why == "" && p.quiet <= 1
+    let again = if soon { words.bot_browser.restarts_soon() } else { words.bot_browser.restarts_on_open() }
+    if soon { p.later(.Retry, PANE_RETRY * 1000) }
+    if p.frame is .None {
+        p.body = if why != "" { .Says { title: words.bot_browser.couldnt_open(), text: why.clone() } } else { .Says { title: words.bot_browser.stopped(), text: move again } }
+        p.said = .None
+    } else { p.said = .Some(PaneSaid { text: words.bot_browser.stopped_again(again), tip: why.clone(), stopped: true }) }
+}
+
+// ---- timers
+
+fn Pane.later(mut p: Pane, t: PaneTimer, ms: u64) { p.stop(t); p.due.push((t, p.now + ms)) }
+fn Pane.stop(mut p: Pane, t: PaneTimer) { p.due.retain(|x| x.0 != t) }
+fn Pane.waits(p: Pane, t: PaneTimer) -> bool { p.due.any(|x| x.0 == t) }
+
+/// When it next has something to do by itself; 0 for never.
+pub fn Pane.next(p: Pane) -> u64 { let at: u64 = 0; for x in p.due { if at == 0 || x.1 < at { at = x.1 } }; at }
+
+pub fn Pane.tick(mut p: Pane, now: u64) {
+    p.now = now
+    loop {
+        let .Some(i) = p.due.find_index(|x| x.1 <= now) else { return }
+        let .Some(x) = p.due.try_remove(i) else { return }
+        match x.0 {
+            .Hover => if p.watching && p.press is .None && p.asks.len() == 0 && p.asking is .None {
+                if p.spot() is .Some(at) { p.ask("hover", ",\"x\":${at.x},\"y\":${at.y},\"css\":true", true) }
+            }
+            .Typing => p.type_out()
+            .Scroll => {
+                let (dx, dy) = (std.f64.round(p.turn.x).to_i64(), std.f64.round(p.turn.y).to_i64())
+                p.turn = PanePt { x: 0.0, y: 0.0 }
+                if p.spot() is .Some(at) { if dx != 0 || dy != 0 { p.ask("scroll", ",\"x\":${at.x},\"y\":${at.y},\"css\":true,\"dx\":${dx},\"dy\":${dy}", true) } }
+            }
+            .Size => {
+                let want = p.wanted()
+                if p.watching && want != p.size { p.size = want; p.say_size() }
+                if p.watching && p.state.agent { p.fit_page() }
+            }
+            .Exits => { p.queried = false; p.ask_exits() }
+            .Idle => if p.shown && p.idle && !p.watching && !p.woken { p.idle = false; p.quietly() }
+            .Woken | .Retry => if p.shown && !p.watching { p.watch() }
+            .Said => if p.said is .Some(x) { if !x.stopped { p.said = .None } }
+        }
+    }
+}
+
+/// Looked at again: nothing's said while it is.
+fn Pane.quietly(mut p: Pane) { p.watch(); if p.watching { p.body = .Blank } }
+
+// ---- what's done
+
+fn Pane.ask(mut p: Pane, op: str, rest: str, tab: bool, key: str = "") {
+    if p.read_only || p.phoned || p.barred != "" { return }
+    let .Some(whose) = p.whose else { return }
+    let call = "{\"op\":\"${op}\"${rest}"
+    if tab { let t = p.tab(); if t != "" { call.push(",\"tab\":"); call.push(wire.quoted(t)) } }
+    call.push(",\"from_pane\":true}")
+    let body = wire.Emission {
+        bot: if whose.own { .None } else { .Some(wire.BotRef { id: whose.id.clone(), name: .Some(whose.name.clone()) }) }, r#default: if whose.own { .Some(true) } else { .None }, call: .Some(move call)
+    }.write()
+    p.count += 1
+    p.asks.push(PaneAsk { n: p.count, op: op.clone(), body: move body, key: key.clone() })
+    p.go_on()
+}
+
+/// Each is answered before the next goes: they're a person's doings, in turn.
+fn Pane.go_on(mut p: Pane) {
+    if !(p.asking is .None) { return }
+    let .Some(x) = p.asks.try_remove(0) else { return }
+    p.out.push(.Ask { n: x.n, body: x.body.clone() })
+    p.asking = .Some(move x)
+}
+
+/// The answer to `Ask`: `error` where there was none.
+pub fn Pane.answered(mut p: Pane, n: u64, body: str, error: str) {
+    let was = std.mem.replace(mut p.asking, .None)
+    let .Some(x) = move was else { return }
+    if x.n != n { p.asking = .Some(move x); return }
+    if x.op == "new_tab" { p.came(error == "") }
+    p.go_on()
+    let result = wire.EmissionReply.read(std.json.Cursor.new(body)).result
+    let c = std.json.Cursor.new(result)
+    let why = if error != "" { error.clone() } else { text_at(c, "error") }
+    if x.op == "exit_nodes" || x.op == "exit_node" {
+        // (a host that can't say has none to pick)
+        if why == "" { p.took_exits(result) } else if x.op == "exit_nodes" {
+            p.exits = []
+            // (it may only have been the way there that went: a little later, a few times)
+            if p.untold < 3 { p.untold += 1; p.later(.Exits, EXITS_MS) }
+            return
+        }
+    }
+    if why != "" {
+        if x.op != "resize" && p.delay == 0 { p.said = .Some(PaneSaid { text: words.bot_browser.couldnt_do(x.op), tip: why }) }
+        return
+    }
+    if p.delay == 0 { if p.said is .Some(old) { if !old.stopped { p.said = .None } } }
+    // (no picture of the page before: looked at again now, not once the wait since is over)
+    else if x.op is "navigate" | "select_tab" | "close_tab" | "new_tab" { if p.watching { p.look_again = true } else { p.later(.Retry, 0) } }
+    if x.op == "save_pdf" { p.out.push(.Pdf(text_at(c, "data"))) }
+    if x.op == "copy" {
+        let text = text_at(c, "text")
+        if text != "" { p.out.push(.Copy(move text)) } else if x.key != "" && !flag_at(c, "handled") { p.ask("key", ",\"keys\":${wire.quoted(x.key)}", true) }
+    }
+}
+
+fn Pane.took_exits(mut p: Pane, said: str) {
+    p.exits = []
+    let c = std.json.Cursor.new(said)
+    p.exit = text_at(c, "exit_node")
+    let .Some(all) = node_at(c, "exit_nodes") else { return }
+    while next_of(mut all) is .Some(one) {
+        let pair = one
+        let id = if next_of(mut pair) is .Some(x) { wire.str_of(x) } else { "" }
+        let name = if next_of(mut pair) is .Some(x) { wire.str_of(x) } else { "" }
+        p.exits.push((move id, if p.exits.len() == 0 { "Profile host" } else { move name }))
+    }
+}
+
+fn Pane.tab(p: Pane) -> str { if p.state.selected != "" { return p.state.selected.clone() }; if p.front() is .Some(t) { t.id.clone() } else { "" } }
+
+pub fn Pane.tabs(p: Pane) -> Vec<PaneTab> {
+    let out: Vec<PaneTab> = []
+    for t in p.state.tabs {
+        let title = if t.title != "" { t.title.clone() } else if t.url != "" { t.url.clone() } else { words.browser.untitled_tab() }
+        out.push(PaneTab { id: t.tab.clone(), title: move title, url: t.url.clone(), loading: t.loading, front: t.selected, acting: t.acted && p.acting })
+    }
+    out
+}
+pub fn Pane.front(p: Pane) -> Option<PaneTab> { let all = p.tabs(); let i = all.find_index(|t| t.front)?; .Some(all[i].clone()) }
+
+pub fn Pane.cards(p: Pane) -> Vec<PaneCard> {
+    let out: Vec<PaneCard> = []
+    for raw in p.state.prompts {
+        let c = std.json.Cursor.new(raw)
+        let (kind, realm) = (text_at(c, "kind"), text_at(c, "realm"))
+        let host = text_at(c, "host")
+        if host == "" { host = words.browser.a_site() }
+        let id = text_at(c, "id")
+        if id == "" { id = "${size_at(c, "id")}" }
+        let text = if kind == "sign_in" { if realm == "" { words.browser.sign_in(host) } else { words.browser.sign_in_realm(host, realm) } }
+            else if kind == "files" { words.bot_browser.asks_for_files() } else { text_at(c, "message") }
+        out.push(PaneCard { id: move id, text: move text, field: if kind == "prompt" { .Some(text_at(c, "default")) } else { .None }, sign_in: kind == "sign_in", cancel: kind != "alert", ok: kind != "files" })
+    }
+    out
+}
+
+/// The page or its address, and whose browser it is: a window's title.
+pub fn Pane.title(p: Pane) -> str {
+    let page = if p.front() is .Some(t) { if t.title == "" { "Emission" } else { t.title.clone() } } else { "Emission" }
+    "${page} — ${if p.whose is .Some(w) { w.name.clone() } else { "Bot" }}"
+}
+
+/// (Another tab that was asked for may not be known of yet, on a host that's far: it's in front there by the time this comes, and without a tab's name the one in front is meant.)
+pub fn Pane.go(mut p: Pane, way: str) {
+    if p.owed { p.owed = false; p.turn_to("new_tab", ",\"url\":${wire.quoted(way)}"); return }
+    p.ask("navigate", ",\"url\":${wire.quoted(way)}", p.leaving == "", way)
+}
+
+/// What came of a new tab. Where there's none, an address that waited for it isn't gone to in place of the page that was there.
+fn Pane.came(mut p: Pane, there: bool) {
+    p.owed = !there
+    if there { return }
+    p.leaving = ""
+    let .Some(i) = p.asks.find_index(|x| x.op == "navigate" || x.op == "close_tab" && x.key == IN_FRONT) else { return }
+    let .Some(x) = p.asks.try_remove(i) else { return }
+    // (nor is that page closed for it)
+    if x.op == "close_tab" { p.owed = false } else { p.go(x.key) }
+}
+
+/// Another tab's to be in front.
+fn Pane.turn_to(mut p: Pane, op: str, rest: str) {
+    if p.leaving == "" { p.leaving = p.tab() }
+    p.ask(op, rest, false)
+}
+/// One of those is still to be done there.
+fn Pane.turns(p: Pane) -> bool {
+    for x in p.asks { if x.turns() { return true } }
+    if p.asking is .Some(x) { x.turns() } else { false }
+}
+fn PaneAsk.turns(x: PaneAsk) -> bool { x.op == "new_tab" || x.op == "select_tab" || x.op == "close_tab" }
+
+/// An address typed: it starts a browser that isn't running.
+pub fn Pane.open(mut p: Pane, text: str) {
+    let url = text.trim()
+    if url == "" || !p.drives() { return }
+    if !p.woken {
+        p.woken = true
+        p.idle = false
+        p.stop(.Idle)
+        if !p.watching { p.later(.Woken, 500) }
+    }
+    p.go(url)
+}
+
+/// An address opened from elsewhere, in a tab of its own: it starts a browser that isn't running.
+pub fn Pane.open_tab(mut p: Pane, url: str) {
+    if url == "" || !p.drives() { return }
+    p.woken = true
+    p.idle = false
+    p.stop(.Idle)
+    p.turn_to("new_tab", ",\"url\":${wire.quoted(url)}")
+    if !p.watching { p.later(.Woken, 500) }
+}
+pub fn Pane.new_tab(mut p: Pane) { p.woken = true; if p.barred != "" { p.owed = true; return }; p.turn_to("new_tab", ",\"url\":\"about:blank\""); if !p.watching { p.later(.Woken, 500) } }
+pub fn Pane.pick_tab(mut p: Pane, id: str) { p.owed = false; if p.tab() != id { p.turn_to("select_tab", ",\"tab\":${wire.quoted(id)}") } }
+pub fn Pane.close_tab(mut p: Pane, id: str) { p.ask("close_tab", ",\"tab\":${wire.quoted(id)}", false) }
+/// The one in front there by the time it's done (⌘W): as `go`, what's in front here may be the one before a tab that's only just asked for, or one that's closing.
+pub fn Pane.close_front(mut p: Pane) {
+    if p.owed { p.owed = false; return }
+    if p.leaving == "" { p.leaving = p.tab(); p.ask("close_tab", "", true) } else { p.ask("close_tab", "", false, IN_FRONT) }
+}
+const IN_FRONT: str = "in front"
+pub fn Pane.pdf(mut p: Pane) { p.ask("save_pdf", ",\"data\":true", true) }
+
+/// The PDF was written there, or `why` it wasn't: said under the page for a while.
+pub fn Pane.saved(mut p: Pane, name: str, why: str) {
+    p.said = .Some(PaneSaid { text: if why == "" { words.file_view.saved(name) } else { words.browser.couldnt_save_pdf(name, why) } })
+    p.later(.Said, SAID_MS)
+}
+
+/// OK or Cancel, with what was typed: a line's `text`, or a sign-in's `user` and `password`.
+pub fn Pane.answer(mut p: Pane, id: str, accept: bool, fields: [(str, str)]) {
+    let rest = ",\"id\":${wire.quoted(id)},\"accept\":${if accept { "true" } else { "false" }}"
+    for f in fields { rest.push(",${wire.quoted(f.0)}:${wire.quoted(f.1)}") }
+    p.ask("answer_prompt", rest, false)
+}
+
+/// Looked at only: a Bot's page goes back to its own size, and to the panel's when it's let go.
+pub fn Pane.set_read_only(mut p: Pane, on: bool) {
+    if on == p.read_only { return }
+    let live = p.watching && p.state.agent
+    if live { p.fitted = .None }
+    if live && on { p.view = .None; p.ask("resize", ",\"restore\":true", false) }
+    p.read_only = on
+    if on { p.press = .None; p.typed = "" }
+    if live && !on { p.fit_page() }
+}
+
+// ---- the page
+
+/// The room it's drawn in, and the screen's pixels to a point.
+pub fn Pane.set_picture(mut p: Pane, w: f64, h: f64, scale: f64) {
+    let to = PanePt { x: w, y: h }
+    let k = if scale > 0.0 { scale } else { 1.0 }
+    if to == p.picture && k == p.scale { return }
+    p.picture = to
+    p.scale = k
+    if p.native { p.whole() }
+    if p.watching && !p.waits(.Size) { p.later(.Size, PANE_SIZE) }
+}
+
+/// The largest picture that's any use: none of a page that's here itself.
+fn Pane.most(p: Pane) -> (i64, i64) { if p.native { (0, 0) } else { (p.size.x.to_i64(), p.size.y.to_i64()) } }
+fn Pane.say_size(mut p: Pane) { let (w, h) = p.most(); p.say(wire.WatchSay { max_w: .Some(w), max_h: .Some(h) }) }
+fn Pane.whole(mut p: Pane) { p.frame = .Some(PaneFrame { n: 0, w: std.f64.max(p.picture.x, 1.0), h: std.f64.max(p.picture.y, 1.0) }) }
+
+/// Its page came into this app, or went from it again to a program of its own.
+pub fn Pane.set_native(mut p: Pane, on: bool) {
+    if on == p.native { return }
+    p.hide()
+    p.native = on
+    p.fitted = .None
+    if p.watching { p.say_size() }
+    if on {
+        p.whole()
+        p.body = .Page
+        p.pointer.acting = p.acting
+        if p.said is .Some(x) { if x.stopped { p.said = .None } }
+    } else if p.body is .Page { p.body = .Says { title: words.bot_browser.connecting(), text: "" } }
+}
+
+/// It couldn't be had here, though it was asked for.
+pub fn Pane.not_native(mut p: Pane, why: str) { p.said = .Some(PaneSaid { text: words.bot_browser.not_native(why) }); p.later(.Said, SAID_MS) }
+
+fn Pane.wanted(p: Pane) -> PanePt {
+    let w = if p.picture.x > 0.0 { p.picture.x } else { 800.0 }
+    let h = if p.picture.y > 0.0 { p.picture.y } else { 600.0 }
+    PanePt { x: std.f64.max(std.f64.floor(w * p.scale), 200.0), y: std.f64.max(std.f64.floor(h * p.scale), 200.0) }
+}
+
+fn Pane.fit_page(mut p: Pane) {
+    // (a page that gives no picture may not answer that for a minute, and what's done meanwhile would wait behind it)
+    if p.read_only || p.native || p.delay != 0 { return }
+    let to = PanePt { x: std.f64.max(std.f64.floor(p.picture.x), 200.0), y: std.f64.max(std.f64.floor(p.picture.y), 200.0) }
+    if p.fitted is .Some(x) { if x == to { return } }
+    p.fitted = .Some(to)
+    if p.view is .Some(x) { if x == to { return } }
+    p.ask("resize", ",\"width\":${to.x.to_i64()},\"height\":${to.y.to_i64()},\"fit\":true", false)
+}
+
+/// Where the frame is in a room of that size: whole, in the middle, in proportion.
+pub fn Pane.place(p: Pane, w: f64, h: f64) -> Option<(f64, f64, f64, f64)> {
+    let f = p.frame?
+    if f.w <= 0.0 || f.h <= 0.0 || w <= 0.0 || h <= 0.0 { return .None }
+    let s = std.f64.min(w / f.w, h / f.h)
+    .Some(((w - f.w * s) / 2.0, (h - f.h * s) / 2.0, f.w * s, f.h * s))
+}
+
+/// The page's own pixels to a point of the room, across and down.
+pub fn Pane.zoom(p: Pane, w: f64, h: f64) -> (f64, f64) {
+    let .Some(r) = p.place(w, h) else { return (1.0, 1.0) }
+    let v = (p.frame ?? PaneFrame { n: 0, w: 0.0, h: 0.0 }).view ?? PanePt { x: r.2, y: r.3 }
+    (r.2 / v.x, r.3 / v.y)
+}
+
+/// A point of the room as the page's.
+pub fn Pane.to_page(p: Pane, at: PanePt) -> Option<PanePt> {
+    let r = p.place(p.picture.x, p.picture.y)?
+    let (x, y) = (at.x - r.0, at.y - r.1)
+    if x < 0.0 || y < 0.0 || x > r.2 || y > r.3 { return .None }
+    let z = p.zoom(p.picture.x, p.picture.y)
+    .Some(PanePt { x: std.f64.round(x / z.0 * 10.0) / 10.0, y: std.f64.round(y / z.1 * 10.0) / 10.0 })
+}
+fn Pane.spot(p: Pane) -> Option<PanePt> { p.to_page(p.at?) }
+
+pub fn Pane.pressed(mut p: Pane, at: PanePt, button: PaneButton, mods: ui.Mods) { p.owed = false; if p.drives() { p.press = .Some(PanePress { path: [at], button, mods }) } }
+
+pub fn Pane.moved(mut p: Pane, at: PanePt) {
+    p.at = .Some(at)
+    let pressed = std.mem.replace(mut p.press, .None)
+    if move pressed is .Some(x) {
+        let from = x.path[0]
+        let path = x.path.clone()
+        if path.len() > 1 || std.f64.abs(at.x - from.x) > PANE_DRAG || std.f64.abs(at.y - from.y) > PANE_DRAG { path.push(at) }
+        p.press = .Some(PanePress { path: move path, button: x.button, mods: x.mods })
+    }
+    if p.drives() && p.watching { p.later(.Hover, PANE_HOVER) }
+}
+
+pub fn Pane.left(mut p: Pane) { p.stop(.Hover) }
+/// The press came to nothing: something else took it.
+pub fn Pane.dropped(mut p: Pane) { p.press = .None }
+
+pub fn Pane.released(mut p: Pane, how_many: u64 = 0) {
+    let was = std.mem.replace(mut p.press, .None)
+    let .Some(x) = move was else { return }
+    p.type_out()
+    if x.path.len() > 1 && x.button is .Left {
+        let step = std.num.max<u64>(x.path.len() / 20, 1)
+        let points: Vec<PanePt> = []
+        let i: u64 = 0
+        while i < x.path.len() { if p.to_page(x.path[i]) is .Some(q) { points.push(q) }; i += step }
+        if p.to_page(x.path[x.path.len() - 1]) is .Some(q) { points.push(q) }
+        if points.len() < 2 { return }
+        let said = ""
+        for q in points { if said != "" { said.push(",") }; said.push("[${q.x},${q.y}]") }
+        p.ask("drag", ",\"path\":[${said}],\"css\":true", true)
+        return
+    }
+    let at = x.path[0]
+    let .Some(to) = p.to_page(at) else { return }
+    let n: u64 = 1
+    if p.last is .Some(l) { if p.now < l.0 + PANE_AGAIN_MS && std.f64.abs(l.1.x - at.x) < PANE_AGAIN && std.f64.abs(l.1.y - at.y) < PANE_AGAIN { n = l.2 + 1 } }
+    if how_many > n { n = how_many }
+    p.last = .Some((p.now, at, n))
+    let held = ""
+    for m in pane_mods(x.mods) { if held != "" { held.push(",") }; held.push("\"${m}\"") }
+    p.ask("click", ",\"x\":${to.x},\"y\":${to.y},\"css\":true,\"press\":${n},\"button\":\"${match x.button { .Left => "left", .Middle => "middle", .Right => "right" }}\",\"modifiers\":[${held}]", true)
+}
+
+/// A wheel's or two fingers' turn at the pointer, in points.
+pub fn Pane.scrolled(mut p: Pane, dx: f64, dy: f64) {
+    if !p.drives() { return }
+    p.turn = PanePt { x: p.turn.x + dx, y: p.turn.y + dy }
+    if !p.waits(.Scroll) { p.later(.Scroll, PANE_SCROLL) }
+}
+
+fn pane_mods(m: ui.Mods) -> Vec<str> {
+    let out: Vec<str> = []
+    if m.shift { out.push("shift") }
+    if m.ctrl { out.push("ctrl") }
+    if m.opt { out.push("alt") }
+    if m.cmd { out.push("cmd") }
+    out
+}
+
+/// Characters typed on the page. A space by itself is its key: it scrolls.
+pub fn Pane.wrote(mut p: Pane, text: str) {
+    if !p.drives() || text == "" { return }
+    if text == " " && p.typed == "" { p.ask("key", ",\"keys\":\"Space\"", true); return }
+    p.typed.push(text)
+    p.later(.Typing, PANE_TYPE)
+}
+
+fn Pane.type_out(mut p: Pane) {
+    p.stop(.Typing)
+    if p.typed == "" { return }
+    let text = std.mem.replace(mut p.typed, "")
+    p.ask("type", ",\"text\":${wire.quoted(text)},\"anywhere\":true", true)
+}
+
+/// What a key pressed on the page is.
+@derive(Copy, Eq, Show)
+pub enum PaneKey { Pass, Took, Paste }
+
+/// A key, not the characters it types: those come by `wrote`.
+pub fn Pane.key(mut p: Pane, key: ui.KeyIn, mods: ui.Mods, mac: bool) -> PaneKey {
+    if !p.drives() || !p.watching { return .Pass }
+    let named = match key {
+        .Tab => "Tab", .Enter => "Enter", .Escape => "Escape", .Backspace => "Backspace", .Delete => "Delete", .Home => "Home", .End => "End", .PageUp => "PageUp", .PageDown => "PageDown"
+        .Left => "Left", .Right => "Right", .Up => "Up", .Down => "Down", .Space => "Space", _ => ""
+    }
+    let held = ui.Mods { shift: false, ..mods }
+    let any = held.cmd || held.ctrl || held.opt
+    if key is .Space && !any { return .Pass }
+    let combo = pane_mods(if named == "" { held } else { mods })
+    if named == "" {
+        let .Char { ch } = key else { return .Pass }
+        if !any || ch < 33 || ch == 127 || ch >= 0xd800 { return .Pass }
+        let c = ""
+        c.push_char(std.text.Char(if ch >= 65 && ch <= 90 { ch + 32 } else { ch }))
+        named = move c
+        let first = if mac { held.cmd && !held.ctrl && !held.opt } else { held.ctrl && !held.cmd && !held.opt }
+        if first && !mods.shift && (named == "c" || named == "x" || named == "v") {
+            p.type_out()
+            if named == "v" { return .Paste }
+            p.ask("copy", ",\"cut\":${if named == "x" { "true" } else { "false" }}", true, if named == "c" && !mac { "ctrl+c" } else { "" })
+            return .Took
+        }
+    }
+    p.type_out()
+    combo.push(named)
+    p.ask("key", ",\"keys\":${wire.quoted(std.text.join(combo, "+"))}", true)
+    .Took
+}
+
+pub fn Pane.paste(mut p: Pane, text: str) { if text != "" { p.ask("paste", ",\"text\":${wire.quoted(text)}", true) } }

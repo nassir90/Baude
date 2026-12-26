@@ -1,0 +1,1357 @@
+/// A chat as it's read: what each line of its transcript, and what its host says as it happens, is shown as.
+/// The rules are Rust's `history.rs`: what isn't the person's own words is never one of theirs.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    /// The person's own message; another's (a Bot's, a chat's, a subagent's), whose sender is `senders[n]`; and what a chat started
+    /// from outside was first asked.
+    User, From, Start
+    Reply, Thinking
+    /// `calls[n]`
+    Call
+    /// Where the conversation was compacted: `marks[n]`.
+    Compaction
+    /// A background task's end, whose call isn't in the chat: `ends[n]`.
+    TaskNote
+    /// Something said to the chat that nobody typed, folded under its `title`.
+    Fold
+    /// What was answered in the Inbox: `answers[n]`.
+    Answer
+    ApiError
+    /// Where a turn was stopped, when no call it stopped says so.
+    Stopped
+    /// A quiet line, and what's beside it: `notes[n]`.
+    Note
+    /// `count` pictures sent with a message, from `pictures[n]` on.
+    Pictures
+}
+
+pub struct Piece {
+    pub sort: Sort
+    pub text: str = ""
+    pub title: str = ""
+    /// The record a message of the person's is, once its transcript has it: what a revert names.
+    pub uuid: str = ""
+    pub n: u64 = 0
+    pub count: u64 = 0
+    /// The operator whose message it is, by the line over it (`title`: their name); "" where there's none: see `Talk.whose`.
+    pub by: str = ""
+    /// When its record was written (seconds since 1970; 0 unsaid), and which of `Talk.models` said it, from 1.
+    pub at: i64 = 0
+    pub model: u64 = 0
+    /// Another number each time anything in it changes: no two pieces of a chat ever have the same.
+    pub rev: u64 = 0
+}
+
+/// Bytes as they were sent, in base64.
+pub struct Picture { pub media: str, pub data: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub key: str = "" }
+
+pub struct Call {
+    pub id: str
+    pub name: str
+    /// What it was called with: JSON, as sent.
+    pub input: str
+    pub output: str = ""
+    pub pictures: Vec<Picture> = []
+    pub state: CallState = CallState {}
+    /// The task it goes on as in the background, and the file a command writes to.
+    pub task: str = ""
+    pub file: str = ""
+    /// That task has ended, and `output` is what it came to.
+    pub over: bool = false
+    /// Its end as a line of its own, where the call isn't shown.
+    pub end: Option<TaskEnd> = .None
+    /// Whether the end of what that command wrote was asked for, and is `output` now.
+    pub asked: bool = false
+    pub printed: bool = false
+}
+
+/// The file whose end is still to be read into `output`, "" for none: that of a command that ended in the background.
+pub fn Call.unread(c: Call) -> str { if c.over && !c.printed && is_shell(c.name) { c.file.clone() } else { "" } }
+
+/// The file a call names, "" for none.
+pub fn Call.file_read(c: Call) -> str { text_at(std.json.Cursor.new(c.input), "file_path") }
+
+@derive(Copy, Eq, Show)
+pub enum Compacting { Running, Done, Failed, Unfinished }
+
+pub struct Compaction {
+    pub state: Compacting = .Done
+    /// Characters of its summary written so far.
+    pub written: u64 = 0
+    pub error: str = ""
+    pub trigger: str = ""
+    pub before: u64 = 0
+    pub after: u64 = 0
+    pub ms: f64 = 0.0
+    pub summary: str = ""
+    /// The tools used before it.
+    pub tools: Vec<str> = []
+}
+
+pub struct TaskEnd { pub what: str, pub about: str, pub ending: str, pub failed: bool }
+
+pub struct AnswerField { pub label: str, pub value: str }
+pub struct Answer {
+    pub title: str = ""
+    pub task: str = ""
+    /// The Bot that pressed for the person.
+    pub by: str = ""
+    pub pressed: Option<str> = .None
+    pub fields: Vec<AnswerField> = []
+    pub wrote: str = ""
+    pub dismissed: bool = false
+    pub ask: str = ""
+}
+
+pub struct Beside {
+    /// The repository changed: its branch, and its folder when that isn't the chat's.
+    pub git: bool = false
+    pub branch: str = ""
+    pub folder: str = ""
+    /// Claude doesn't trust this folder, and the file that says so.
+    pub trust: str = ""
+    pub config: str = ""
+    pub rules: u64 = 0
+    pub url: str = ""
+}
+
+struct Told { status: str = "", summary: str = "", task: str = "", call: str = "", file: str = "", result: str = "" }
+
+pub struct Talk {
+    pub pieces: Vec<Piece> = []
+    /// The message streaming in, one piece a block; they follow `pieces`, and keep their places as they come whole.
+    pub stream: Vec<Piece> = []
+    pub senders: Vec<Sender> = []
+    /// The operators whose messages are whose, by the messages' ids, as its host wrote them down.
+    whose: Map<str, str> = Map.new<str, str>()
+    pub calls: Vec<Call> = []
+    pub marks: Vec<Compaction> = []
+    pub ends: Vec<TaskEnd> = []
+    pub answers: Vec<Answer> = []
+    pub notes: Vec<Beside> = []
+    pub pictures: Vec<Picture> = []
+    pub artifacts: Artifacts = Artifacts {}
+    /// Calls that published a page nobody named, and its file: it's read for its title.
+    untitled: Vec<(str, str)> = []
+    /// What the same lines say of its background commands, subagents and artifacts.
+    pub work: Work = Work {}
+    /// The key of the first piece: a piece keeps its key as older ones come before it.
+    pub first: u64 = 4294967296
+    /// Where in the transcript the oldest line held starts.
+    pub start: u64 = 0
+    /// Its end has been read.
+    pub loaded: bool = false
+    /// Goes up each time some of it was taken back (a revert), or it was read again.
+    pub cuts: u64 = 0
+    /// What the line over the box says while the model's API is tried again.
+    pub retrying: str = ""
+    /// Its last turn ended with its agent saying the prompt is too long: the context meter's full till one ends otherwise, or it's compacted.
+    pub overfull: bool = false
+    pub cost: f64 = 0.0
+    /// The last turn that ended here, in the foot's words: its turns, seconds, and tokens read and written. "" while none has.
+    pub last_turn: str = ""
+    /// The models its messages say they're from, and those of the record being read: when, and which.
+    pub models: Vec<str> = []
+    now_at: i64 = 0
+    now_model: u64 = 0
+    /// What its agent said as it last started: its model, Claude Code's version, its tools.
+    pub init_model: str = ""
+    pub version: str = ""
+    pub tools: Vec<str> = []
+    /// The transcript's first line may be cut, as this doesn't start at its start.
+    pub cut: bool = false
+    /// A subagent's own transcript, whose every line is of a side chain.
+    pub side: bool = false
+    rev: u64 = 0
+    /// How many blocks of the message streaming in came whole already.
+    whole: u64 = 0
+    seen: Set<str> = Set.new<str>()
+    /// Each call's piece, and where each record's pieces end, by key.
+    called: Map<str, u64> = Map.new<str, u64>()
+    until: Map<str, u64> = Map.new<str, u64>()
+    /// The calls of the turn going on, by key.
+    open: Vec<u64> = []
+    /// Messages shown as they were sent, by uuid, and where: the transcript's copy is left out.
+    echoes: Map<str, u64> = Map.new<str, u64>()
+    /// Held answers its host was told to give its agent, as they were given: their records have ids nobody here is told.
+    given: Vec<Given> = []
+    /// A call's ends whose start is further up than has been read.
+    orphans: Vec<str> = []
+    waiting: Vec<str> = []
+    /// Words that stayed though no message had them: left out if one comes after all.
+    stayed: Vec<str> = []
+    partial: Vec<u8> = []
+    /// How much of a cut first line has been passed over.
+    skipped: u64 = 0
+    cwd: str = ""
+    stopped: bool = false
+    prompted: bool = false
+    pictures_open: bool = false
+    /// Quiet lines that a host says again to a client that comes back.
+    errs: Vec<str> = []
+    old_errs: Vec<str> = []
+    /// Said while words were being written, and whether by Claude Code: under them once they have their place.
+    unsaid: Vec<(str, bool)> = []
+}
+
+// ---- what a message is
+
+const STOP: str = "[Request interrupted by user"
+
+priv fn stops(text: str) -> bool { text.trim_start_view().starts_with(STOP) }
+
+priv fn find(text: str, what: str, from: u64 = 0) -> Option<u64> { std.text.find_sub_in(text, from, text.len, what) }
+
+/// The inside of a tag, trimmed; to the end when it isn't closed.
+priv fn in_tag(text: str, name: str) -> Option<str> {
+    let open = "<${name}>"
+    let at = find(text, open)? + open.len
+    let end = find(text, "</${name}>", at) ?? text.len
+    .Some(text[at..end].trim())
+}
+
+priv fn closed_up(move text: str) -> str {
+    while text.contains("\n\n\n") { text = text.replace("\n\n\n", "\n\n") }
+    text.trim()
+}
+
+/// Without the reminders Claude Code puts before it.
+priv fn unreminded(text: str) -> str {
+    let rest = text.clone()
+    let any = false
+    loop {
+        let t = rest.trim_start()
+        if !t.starts_with("<system-reminder>") { break }
+        let .Some(end) = find(t, "</system-reminder>") else { break }
+        rest = t[end + 18..t.len].clone()
+        any = true
+    }
+    if any { rest.trim_start() } else { move rest }
+}
+
+/// Without the index the app sends with Meta's first message.
+pub fn unindexed(text: str) -> str {
+    if !text.contains("<app_index>\n") { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    let any = false
+    loop {
+        let .Some(at) = find(text, "<app_index>\n", from) else { break }
+        let end = if at == 0 || text.byte(at - 1) == 10 { find(text, "\n</app_index>", at) } else { Option.None<u64> }
+        if end is .Some(e) { out.push(text[from..at]); from = e + 13; any = true }
+        else { out.push(text[from..at + 12]); from = at + 12 }
+    }
+    if !any { return text.clone() }
+    out.push(text[from..text.len])
+    closed_up(move out)
+}
+
+priv fn scale_notes(text: str) -> bool {
+    let any = false
+    for l in std.text.split(text, "\n") {
+        let t = l.trim()
+        if t == "" { continue }
+        if !t.starts_with("[Image: original ") || !t.ends_with("to map to original image.]") { return false }
+        any = true
+    }
+    any
+}
+
+priv fn told_tag(text: str, name: str) -> str { (between(text, "<${name}>", "</${name}>") ?? "").trim() }
+
+priv fn told_of(text: str) -> Option<Told> {
+    if !text.trim_start_view().starts_with("<task-notification>") { return .None }
+    .Some(Told { status: told_tag(text, "status"), summary: told_tag(text, "summary"), task: told_tag(text, "task-id"), call: told_tag(text, "tool-use-id"), file: told_tag(text, "output-file"), result: told_tag(text, "result") })
+}
+
+/// At most `most` letters, with "…" for the rest.
+priv fn shorter(t: str, most: u64) -> str {
+    let n: u64 = 0
+    let keep: u64 = t.len
+    for i in 0..t.len {
+        if (t.byte(i) & 192) == 128 { continue }
+        if n == most - 1 { keep = i }
+        n += 1
+    }
+    if n <= most { t.clone() } else { "${t[0..keep]}…" }
+}
+
+priv fn task_end(t: Told) -> TaskEnd {
+    let status = if t.status == "" { "completed" } else { t.status.clone() }
+    let summary = unescape(t.summary)
+    let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") { words.common.agent() } else { words.task_notes.background_command() }
+    let about = summary.clone()
+    if find(summary, "\"") is .Some(a) {
+        let b = a
+        for i in a..summary.len { if summary.byte(i) == 34 { b = i } }
+        if b > a { about = summary[a + 1..b].clone() }
+    }
+    about = first_line(about.trim()).to_owned()
+    if about == "" { about = words.task_notes.unnamed() }
+    let ending = match status {
+        "completed" => words.task_notes.finished(), "failed" => words.task_notes.failed(), "killed" | "stopped" => words.task_notes.stopped(), _ => status.clone()
+    }
+    if find(summary, "exit code ") is .Some(at) {
+        let end = at + 10
+        while end < summary.len && std.text.is_ascii_digit(summary.byte(end)) { end += 1 }
+        if end > at + 10 { ending = words.task_notes.ending_exit(ending, summary[at + 10..end]) }
+    }
+    TaskEnd { what, about: shorter(about, 80), ending, failed: status == "failed" || status == "killed" || status == "error" }
+}
+
+/// What was answered in the Inbox, when that's the whole of it.
+priv fn answer_of(text: str) -> Option<Answer> {
+    let t = text.trim()
+    if !t.starts_with("<baude-inbox") || !t.ends_with("</baude-inbox>") { return .None }
+    let head = find(t, ">")?
+    let tag = t[12..head].clone()
+    let a = Answer { title: attr_of(tag, "title") ?? "", task: attr_of(tag, "task") ?? "", by: attr_of(tag, "by") ?? "" }
+    let end = t.len - 14
+    let at = head + 1
+    loop {
+        let .Some(open) = std.text.find_sub_in(t, at, end, "<") else { break }
+        let .Some(shut) = std.text.find_sub_in(t, open, end, ">") else { break }
+        let part = t[open + 1..shut].clone()
+        let name = part[0..std.text.find_sub_in(part, 0, part.len, " ") ?? part.len].clone()
+        let close = "</${name}>"
+        let .Some(done) = std.text.find_sub_in(t, shut + 1, end, close) else { break }
+        let body = unescape(t[shut + 1..done].trim())
+        match name {
+            "pressed" => a.pressed = .Some(move body)
+            "field" => a.fields.push(AnswerField { label: attr_of(part, "label") ?? (attr_of(part, "name") ?? ""), value: move body })
+            "wrote" => a.wrote = move body
+            "dismissed" => a.dismissed = true
+            "ask" => a.ask = move body
+            _ => {}
+        }
+        at = done + close.len
+    }
+    .Some(move a)
+}
+
+priv fn ci_event(text: str) -> Option<(str, str)> {
+    let t = text.trim_start()
+    if !t.starts_with("<ci-monitor-event>") { return .None }
+    let body = t[18..find(t, "</ci-monitor-event>") ?? t.len].trim()
+    let paras = std.text.split(body, "\n\n")
+    let title = if paras.len() > 1 { paras[1].clone() } else { "" }
+    let cut = title.len
+    for sep in [" at head commit ", ". ", "\n"] { cut = std.num.min<u64>(cut, find(title, sep) ?? cut) }
+    let title = shorter(title[0..cut].trim(), 120)
+    .Some((if title == "" { words.transcript_notes.ci_event() } else { move title }, move body))
+}
+
+priv fn busy(text: str) -> bool { text.contains("already has an active writer") }
+
+/// A compaction's summary without the list of tools in it, and those tools.
+pub fn summary_tools(text: str) -> (str, Vec<str>) {
+    let rest = text.clone()
+    let names: Vec<str> = []
+    loop {
+        let .Some(a) = find(rest, "<tools-used-before-summary>") else { break }
+        let .Some(b) = find(rest, "</tools-used-before-summary>", a) else { break }
+        let list = rest[a + 27..b].clone()
+        for n in std.text.split(list, ",") { if n.trim() != "" { names.push(n.trim().clone()) } }
+        rest = "${rest[0..a]}${rest[b + 28..rest.len]}"
+    }
+    loop {
+        let .Some(a) = find(rest, "<system-reminder>") else { break }
+        let .Some(b) = find(rest, "</system-reminder>", a) else { break }
+        if rest[a + 17..b].trim() != "" { break }
+        rest = "${rest[0..a]}${rest[b + 18..rest.len]}"
+    }
+    // What else a reminder says stays, without its tags: Markdown would take them, and all up to the next empty line, for HTML.
+    for tag in ["<system-reminder>", "</system-reminder>"] { while find(rest, tag) is .Some(a) { rest = "${rest[0..a]}\n\n${rest[a + tag.len..rest.len]}" } }
+    (closed_up(move rest), move names)
+}
+
+/// "1.5k", as counts of tokens are said.
+priv fn tokens(n: u64) -> str {
+    if n >= 1000000 { words.tokens.millions(of_unit(n, 1000000)) } else if n >= 1000 { words.tokens.thousands(of_unit(n, 1000)) } else { "${n}" }
+}
+priv fn of_unit(n: u64, unit: u64) -> str { let t = (n * 10 + unit / 2) / unit; if t % 10 == 0 { "${t / 10}" } else { "${t / 10}.${t % 10}" } }
+
+pub fn Compaction.line(c: Compaction) -> str {
+    match c.state {
+        .Running => if c.written > 0 { words.compaction.running_written("${c.written}") } else { words.compaction.running() }
+        .Failed => if c.error != "" { words.compaction.failed_because(c.error) } else { words.compaction.failed() }
+        .Unfinished => words.compaction.unfinished()
+        .Done => {
+            let out = match c.trigger { "auto" => words.compaction.compacted_auto(), "manual" => words.compaction.compacted_manual(), _ => words.compaction.compacted() }
+            if c.before > 0 { out.push(" · "); out.push(if c.after > 0 { words.compaction.tokens_before_after(tokens(c.before), tokens(c.after)) } else { words.compaction.tokens_before(tokens(c.before)) }) }
+            if c.ms >= 1000.0 { out.push(" · "); out.push(span(c.ms / 1000.0)) }
+            move out
+        }
+    }
+}
+
+priv fn short_at(b: [u8], i: u64, little: bool) -> u64 {
+    if i + 1 >= b.len() { return 0 }
+    if little { b[i + 1].to_u64() * 256 + b[i].to_u64() } else { b[i].to_u64() * 256 + b[i + 1].to_u64() }
+}
+priv fn two_at(b: [u8], i: u64) -> f32 { short_at(b, i, false).to_f32() }
+
+/// How large a picture is as it's seen, a photo that lies on its side set upright, from the first of its bytes.
+priv fn seen_size(b: [u8]) -> Option<(f32, f32)> {
+    if b.len() < 30 { return .None }
+    if b[0] == 137 && b[1] == 80 { return .Some((two_at(b, 16) * 65536.0 + two_at(b, 18), two_at(b, 20) * 65536.0 + two_at(b, 22))) }
+    if b[0] == 71 && b[1] == 73 { return .Some((short_at(b, 6, true).to_f32(), short_at(b, 8, true).to_f32())) }
+    if b[0] == 82 && b[1] == 73 && b[8] == 87 {
+        if b[15] == 88 { return .Some(((b[24].to_u64() + b[25].to_u64() * 256 + b[26].to_u64() * 65536 + 1).to_f32(), (b[27].to_u64() + b[28].to_u64() * 256 + b[29].to_u64() * 65536 + 1).to_f32())) }
+        if b[15] == 76 {
+            let bits = b[21].to_u64() + b[22].to_u64() * 256 + b[23].to_u64() * 65536 + b[24].to_u64() * 16777216
+            return .Some((((bits & 16383) + 1).to_f32(), (((bits >> 14) & 16383) + 1).to_f32()))
+        }
+        return .Some(((short_at(b, 26, true) & 16383).to_f32(), (short_at(b, 28, true) & 16383).to_f32()))
+    }
+    if b[0] != 255 || b[1] != 216 { return .None }
+    let i: u64 = 2
+    let turned = false
+    while i + 9 < b.len() {
+        if b[i] != 255 { i += 1; continue }
+        let m = b[i + 1]
+        if m == 255 || m == 1 || m >= 208 && m <= 215 { i += if m == 255 { 1 } else { 2 }; continue }
+        if m >= 192 && m <= 207 && m != 196 && m != 200 && m != 204 {
+            let (h, w) = (two_at(b, i + 5), two_at(b, i + 7))
+            return .Some(if turned { (h, w) } else { (w, h) })
+        }
+        if m == 225 && i + 40 < b.len() && b[i + 4] == 69 { turned = sideways(b, i + 10) }
+        i += 2 + two_at(b, i + 2).to_u64()
+    }
+    .None
+}
+
+/// Whether a photo's Exif, whose TIFF starts at `at`, says it lies on its side.
+priv fn sideways(b: [u8], at: u64) -> bool {
+    let little = b[at] == 73
+    let ifd = at + if little { short_at(b, at + 4, little) } else { short_at(b, at + 6, little) }
+    for n in 0..short_at(b, ifd, little) {
+        let e = ifd + 2 + n * 12
+        if short_at(b, e, little) == 274 { let o = short_at(b, e + 8, little); return o >= 5 && o <= 8 }
+    }
+    false
+}
+
+priv fn sized(data: str, most: u64) -> Option<(f32, f32)> {
+    let n = std.num.min<u64>(data.len, most) / 4 * 4
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(data[0..n]).view_of(), .Standard)? } catch { _ => [] }
+    seen_size(bytes.view_of())
+}
+
+priv fn sent_picture(source: std.json.Cursor) -> Option<Picture> {
+    let media = text_at(source, "media_type")
+    if text_at(source, "type") != "base64" || !media.starts_with("image/") { return .None }
+    let data = text_at(source, "data")
+    // The size is in the first bytes, but for a photo with a long Exif.
+    let (w, h) = sized(data, 4096) ?? (sized(data, data.len) ?? (0.0, 0.0))
+    .Some(Picture { media, data, w, h })
+}
+
+// ---- taking it in
+
+pub fn Talk.next_key(t: Talk) -> u64 { t.first + t.pieces.len() }
+priv fn Talk.at(t: Talk, key: u64) -> Option<u64> { if key >= t.first && key < t.next_key() { .Some(key - t.first) } else { .None } }
+
+fn Talk.stamp(mut t: Talk) -> u64 { t.rev += 1; t.rev }
+fn Talk.touch(mut t: Talk, i: u64) { let r = t.stamp(); t.pieces[i].rev = r }
+
+/// An artifact has another name: the replies that link to it are drawn again.
+fn Talk.renamed(mut t: Talk, url: str) {
+    for i in 0..t.pieces.len() { if t.pieces[i].sort is .Reply && t.pieces[i].text.contains(url) { t.touch(i) } }
+}
+
+fn Talk.add(mut t: Talk, move p: Piece) {
+    if t.stayed.len() > 0 && p.sort is .Reply | .Thinking {
+        if t.stayed.find_index(|x| x == p.text) is .Some(i) { let _ = t.stayed.try_remove(i); return }
+        // (heard from its middle on: they're the end of this, which takes their place)
+        if t.stayed.find_index(|x| p.text.trim().ends_with(x.trim())) is .Some(i) {
+            if t.stayed.try_remove(i) is .Some(part) {
+                let k = t.pieces.len()
+                while k > 0 {
+                    k -= 1
+                    if t.pieces[k].text == part && t.pieces[k].sort is .Reply | .Thinking { t.pieces[k].text = p.text.clone(); t.touch(k); return }
+                }
+            }
+        }
+    }
+    p.rev = t.stamp()
+    p.at = t.now_at
+    p.model = t.now_model
+    t.pieces.push(move p)
+}
+
+fn Talk.note(mut t: Talk, text: str, move beside: Beside) {
+    let last = t.pieces.len()
+    if last > 0 && t.pieces[last - 1].sort is .Note && t.pieces[last - 1].text == text { return }
+    t.notes.push(move beside)
+    t.add(Piece { sort: .Note, text: text.clone(), n: t.notes.len() - 1 })
+}
+
+/// A message to the chat, as what it is. True when it's one somebody wrote.
+fn Talk.message(mut t: Talk, raw: str) -> bool {
+    let text = unindexed(unreminded(raw))
+    let by = said_by(text)
+    let unsent = if by is .Some(x) { x.1.clone() } else { text.clone() }
+    if answer_of(unsent) is .Some(a) {
+        t.answers.push(a.clone())
+        t.add(Piece { sort: .Answer, n: t.answers.len() - 1 })
+        return false
+    }
+    if told_of(text) is .Some(told) {
+        if t.task_ended(told) { return false }
+        t.ends.push(task_end(told))
+        t.add(Piece { sort: .TaskNote, n: t.ends.len() - 1 })
+        return false
+    }
+    if ci_event(text) is .Some(e) { t.add(Piece { sort: .Fold, title: e.0.clone(), text: e.1.clone() }); return false }
+    let clean = typed(unsent)
+    if clean == "" { return false }
+    if by is .Some(x) && x.0.kind == "operator" && x.0.operator != "" { t.add(Piece { sort: .User, text: clean, by: x.0.operator.clone(), title: x.0.name.clone() }) }
+    else if by is .Some(x) {
+        t.senders.push(x.0.clone())
+        t.add(Piece { sort: .From, text: clean, n: t.senders.len() - 1 })
+    } else { t.add(Piece { sort: .User, text: clean }) }
+    true
+}
+
+/// The operator whose message this is: "" when neither its host nor the message says.
+pub fn Talk.whose(t: Talk, p: Piece) -> str {
+    if p.uuid != "" { if t.whose.get_cloned_str(p.uuid) is .Some(id) { return move id } }
+    p.by.clone()
+}
+
+/// What was typed, without what a client or Claude Code put round it. Empty when nobody typed it.
+priv fn typed(text: str) -> str {
+    let start = text.trim_start()
+    if start == "" || stops(start) || scale_notes(start) { return "" }
+    for p in ["<system-reminder", "<local-command", "Caveat:"] { if start.starts_with(p) { return "" } }
+    let body = text.clone()
+    if start.starts_with("<command-name>") && start.contains("</command-name>") {
+        body = "${in_tag(start, "command-name") ?? ""} ${in_tag(start, "command-args") ?? ""}".trim()
+    }
+    if !body.contains("pasted_content") { return body.trim() }
+    let out = ""
+    let from: u64 = 0
+    loop {
+        let a = find(body, "<pasted_content", from) ?? body.len
+        let b = find(body, "</pasted_content", from) ?? body.len
+        let at = std.num.min<u64>(a, b)
+        if at >= body.len { break }
+        let .Some(end) = find(body, ">", at) else { break }
+        out.push(body[from..at])
+        from = end + 1
+    }
+    out.push(body[from..body.len])
+    out.trim()
+}
+
+/// Whether a message is one somebody wrote, or the mark of a stop: either ends the turn before it.
+priv fn ends_turn(text: str) -> bool {
+    if stops(text) { return true }
+    let t = unindexed(unreminded(text))
+    let t = if said_by(t) is .Some(x) { x.1.clone() } else { move t }
+    if answer_of(t) is .Some(_) || told_of(t) is .Some(_) || ci_event(t) is .Some(_) { return false }
+    typed(t) != ""
+}
+
+priv fn content_said(c: std.json.Cursor) -> str {
+    if kind_of(c) is .Str { return try { c.as_str()? } catch { _ => "" } }
+    let out = ""
+    let any = false
+    let items = c
+    while next_of(mut items) is .Some(part) {
+        if !(node_at(part, "text") is .Some(_)) { continue }
+        if any { out.push("\n") }
+        out.push(text_at(part, "text"))
+        any = true
+    }
+    out
+}
+
+fn Talk.start_call(mut t: Talk, part: std.json.Cursor) {
+    let name = text_at(part, "name")
+    if name == "" { name = "Tool" }
+    let input = if node_at(part, "input") is .Some(i) { raw_of(i) } else { "{}" }
+    if call_renamed(name, input) is .Some(as) { name = as.name.clone(); input = as.input.clone() }
+    let id = text_at(part, "id")
+    let key = t.next_key()
+    t.calls.push(Call { id: id.clone(), name, input })
+    t.add(Piece { sort: .Call, n: t.calls.len() - 1 })
+    let _ = t.called.put(move id, key)
+    t.open.push(key)
+}
+
+/// A question's call with what the person answered in it, as Claude's result says it: "the question"="the answer", each after the other.
+priv fn with_answers(input: str, output: str) -> str {
+    let c = std.json.Cursor.new(input)
+    let end = input.trim_end().len
+    if !(kind_of(c) is .Object) || node_at(c, "answers") is .Some(_) || end == 0 { return input.clone() }
+    let .Some(all) = node_at(c, "questions") else { return input.clone() }
+    let said = ""
+    let items = all
+    while next_of(mut items) is .Some(q) {
+        let question = text_at(q, "question")
+        let mark = "\"${question}\"=\""
+        let .Some(a) = find(output, mark) else { continue }
+        let from = a + mark.len
+        // (to the quote that ends it: one of its own is followed by more of it)
+        let to = output.len
+        for k in from..output.len {
+            if output.byte(k) == 34 && (k + 1 == output.len || output.byte(k + 1) == 44 || output.byte(k + 1) == 46 || output.byte(k + 1) == 10) { to = k; break }
+        }
+        if said != "" { said.push(",") }
+        said.push("${quoted(question)}:${quoted(output[from..to])}")
+    }
+    if said == "" { input.clone() } else { "${input[0..end - 1]},\"answers\":{${said}}}" }
+}
+
+fn Talk.finish_call(mut t: Talk, part: std.json.Cursor) {
+    let id = text_at(part, "tool_use_id")
+    let i = t.at(t.called.get_cloned_str(id) ?? 0) ?? t.pieces.len()
+    if i == t.pieces.len() { if id != "" { t.orphans.push(raw_of(part)) }; return }
+    let n = t.pieces[i].n
+    if t.calls[n].over { return }
+    let output = ""
+    let shots: Vec<Picture> = []
+    if node_at(part, "content") is .Some(c) {
+        output = content_said(c)
+        if !(kind_of(c) is .Str) {
+            let items = c
+            while next_of(mut items) is .Some(p) {
+                if node_at(p, "source") is .Some(s) { if sent_picture(s) is .Some(got) { shots.push(Picture { key: "${id}/${shots.len()}", ..got.clone() }) } }
+            }
+        }
+    }
+    let failed = flag_at(part, "is_error")
+    t.calls[n].state.came = true
+    t.calls[n].state.failed = failed
+    t.calls[n].state.background = false
+    if !failed {
+        if started(output) is .Some(s) { t.calls[n].task = s.0.clone(); t.calls[n].file = s.1.clone(); t.calls[n].state.background = true }
+        if t.calls[n].name == "AskUserQuestion" { t.calls[n].input = with_answers(t.calls[n].input, output) }
+        t.artifacts.made(t.calls[n].name, t.calls[n].input)
+        if publishes(t.calls[n].name) { if published(t.calls[n].name, t.calls[n].input, output, false) is .Some(a) {
+            // (a Site made here has the title it was made with, where its host didn't pass one on)
+            if a.title == "" { a.title = t.artifacts.site_title(a.url); if a.title != "" { t.calls[n].input = with_page_title(t.calls[n].input, a.title) } }
+            if a.guessed && is_page(a.path) { t.untitled.push((id.clone(), a.path.clone())) }
+            t.artifacts.add(a.clone())
+            t.renamed(a.url)
+        } }
+    }
+    t.calls[n].output = move output
+    t.calls[n].pictures = move shots
+    t.touch(i)
+}
+
+/// Whether its `n`th call joins those beside it in a folded run.
+pub fn Talk.call_folds(t: Talk, n: u64) -> bool { call_folds(t.calls[n].name, t.calls[n].input, t.calls[n].output, t.calls[n].state.failed) }
+
+/// A file with a title of its own in it.
+priv fn is_page(path: str) -> bool { let low = std.text.ascii_lower_str(path); low.ends_with(".html") || low.ends_with(".htm") || low.ends_with(".md") }
+
+/// The page a call published says its own title.
+fn Talk.page_titled(mut t: Talk, call: str, title: str) {
+    let .Some(i) = t.at(t.called.get_cloned_str(call) ?? 0) else { return }
+    let n = t.pieces[i].n
+    let .Some(a) = published(t.calls[n].name, t.calls[n].input, t.calls[n].output, false) else { return }
+    if !a.guessed || title == "" { return }
+    t.calls[n].input = with_page_title(t.calls[n].input, title)
+    let _ = t.artifacts.titled(a.url, title)
+    t.renamed(a.url)
+    if t.work.artifacts.titled(a.url, title) { t.work.rev += 1 }
+    t.touch(i)
+}
+
+priv fn word(t: str, from: u64) -> str {
+    let end = from
+    while end < t.len && !std.text.is_ascii_space(t.byte(end)) { end += 1 }
+    while end > from && t.byte(end - 1) == 46 { end -= 1 }
+    t[from..end].clone()
+}
+
+/// What a call's result says it started in the background: its id, and the file a command writes to.
+pub fn started(result: str) -> Option<(str, str)> {
+    let t = result.trim_start()
+    if t.starts_with("Command running in background with ID: ") || t.starts_with("Command was manually backgrounded by user with ID: ") {
+        let at = find(t, "with ID: ")? + 9
+        let file = find(t, "Output is being written to: ", at)? + 28
+        return .Some((word(t, at), word(t, file)))
+    }
+    if !t.starts_with("Async agent launched") { return .None }
+    let at = find(t, "agentId: ")? + 9
+    let end = at
+    while end < t.len && (std.text.is_ascii_alnum(t.byte(end)) || t.byte(end) == 95) { end += 1 }
+    if end == at { .None } else { .Some((t[at..end].clone(), "")) }
+}
+
+/// A background task's end, put on its call. False when its call isn't here.
+fn Talk.task_ended(mut t: Talk, told: Told) -> bool {
+    if told.call == "" { return false }
+    let .Some(i) = t.at(t.called.get_cloned_str(told.call) ?? 0) else { return false }
+    let n = t.pieces[i].n
+    let came = if told.result != "" { told.result.clone() } else { told.summary.clone() }
+    if came != "" && (!t.calls[n].over || told.result != "") { t.calls[n].output = unescape(came) }
+    t.calls[n].over = true
+    t.calls[n].end = .Some(task_end(told))
+    t.calls[n].task = told.task.clone()
+    if told.file != "" && is_shell(t.calls[n].name) { t.calls[n].file = told.file.clone() }
+    t.calls[n].state = CallState { came: true, failed: told.status != "" && told.status != "completed", ended: true }
+    t.touch(i)
+    true
+}
+
+/// What a command that ended in the background wrote last. Nothing, and its summary stays.
+fn Talk.printed(mut t: Talk, id: str, text: str) {
+    let .Some(i) = t.at(t.called.get_cloned_str(id) ?? 0) else { return }
+    let n = t.pieces[i].n
+    if t.calls[n].unread() == "" || text.trim() == "" { return }
+    t.calls[n].output = text.clone()
+    t.calls[n].printed = true
+    t.touch(i)
+}
+
+fn Talk.end_open(mut t: Talk, stopped: bool) {
+    for key in move std.mem.replace(mut t.open, []) {
+        let .Some(i) = t.at(key) else { continue }
+        let n = t.pieces[i].n
+        if t.calls[n].state.came { continue }
+        t.calls[n].state.ended = true
+        if stopped { t.calls[n].state.stopped = true }
+        t.touch(i)
+    }
+}
+
+fn Talk.unanswered(t: Talk) -> bool {
+    t.open.any(|key| { let i = t.at(key); i is .Some(x) && !t.calls[t.pieces[x].n].state.came })
+}
+
+fn Talk.picture(mut t: Talk, source: std.json.Cursor, uuid: str) {
+    let .Some(p) = sent_picture(source) else { return }
+    let last = t.pieces.len()
+    let got = p.clone()
+    // (its message's own, so it's the same one sent from here and once it's read back)
+    let nth: u64 = 0
+    for x in t.pictures { if uuid != "" && x.key.starts_with(uuid) { nth += 1 } }
+    got.key = if uuid == "" { "/${t.rev}/${t.pictures.len()}" } else { "${uuid}/${nth}" }
+    t.pictures.push(move got)
+    if t.pictures_open && last > 0 && t.pieces[last - 1].sort is .Pictures { t.pieces[last - 1].count += 1; t.touch(last - 1) }
+    else { t.add(Piece { sort: .Pictures, n: t.pictures.len() - 1, count: 1 }) }
+    t.pictures_open = true
+}
+
+fn Talk.part(mut t: Talk, part: std.json.Cursor, user: bool, uuid: str) {
+    let kind = text_at(part, "type")
+    if kind == "text" {
+        let text = text_at(part, "text")
+        if text == "" { return }
+        if user { let _ = t.message(text) } else { t.linked(text); t.add(Piece { sort: .Reply, text }) }
+    } else if kind == "thinking" && !user {
+        let text = text_at(part, "thinking")
+        if text != "" { t.add(Piece { sort: .Thinking, text }) }
+    } else if kind == "tool_use" && !user { t.start_call(part) }
+    else if kind == "tool_result" && user { t.finish_call(part) }
+    else if kind == "image" && user { if node_at(part, "source") is .Some(s) { t.picture(s, uuid) } }
+}
+
+fn Talk.linked(mut t: Talk, text: str) { if text.contains("claude.ai/") { t.artifacts.linked(text) } }
+
+/// The person's messages among the pieces from `from` on are this record.
+fn Talk.mark(mut t: Talk, from: u64, uuid: str) {
+    if uuid == "" { return }
+    for i in from..t.pieces.len() {
+        if t.pieces[i].sort is .User && t.pieces[i].uuid == "" { t.pieces[i].uuid = uuid.clone(); t.touch(i) }
+    }
+}
+
+/// A message shown as it was sent has come into the transcript: true when this is that one.
+fn Talk.committed(mut t: Talk, uuid: str) -> bool {
+    if uuid == "" { return false }
+    let .Some(key) = t.echoes.remove(uuid.clone()) else { return false }
+    if t.at(key) is .Some(i) {
+        if t.pieces[i].sort is .User { t.pieces[i].uuid = uuid.clone(); t.touch(i) }
+        // A revert to it keeps it, and none of what came after it.
+        if t.until.get_cloned_str(uuid) is .None { let _ = t.until.put(uuid.clone(), key + 1) }
+    }
+    true
+}
+
+/// A held answer given to its agent: its own id as it was held, what its agent's sent, and the place it's shown at.
+struct Given { id: str, text: str, key: u64 }
+
+/// A held answer given to its agent, shown as said from here on: `id` its own as it was held, `text` what its agent's sent.
+pub fn Talk.give(mut t: Talk, id: str, text: str) {
+    t.echo(std.json.Cursor.new("{\"uuid\":${wire.quoted(id)},\"message\":{\"content\":${wire.quoted(text)}}}")) // (untyped: a row as Claude's own transcript has it)
+    if t.echoes.get_cloned_str(id) is .Some(key) { t.given.push(Given { id: id.clone(), text: text.clone(), key }) }
+}
+
+/// Its host wouldn't: out of the chat again.
+pub fn Talk.ungive(mut t: Talk, id: str) {
+    let _ = t.seen.remove(id.clone())
+    let _ = t.echoes.remove(id.clone())
+    let .Some(at) = t.given.find_index(|g| g.id == id) else { return }
+    let .Some(g) = t.given.try_remove(at) else { return }
+    let key = g.key
+    let .Some(i) = t.at(key) else { return }
+    // (what's come since stays, each piece a place earlier)
+    let _ = t.pieces.try_remove(i)
+    t.called = earlier(t.called, key)
+    t.until = earlier(t.until, key)
+    t.echoes = earlier(t.echoes, key)
+    t.open = [if k > key { k - 1 } else { k } for k in t.open]
+    for k in 0..t.given.len() { if t.given[k].key > key { t.given[k].key -= 1 } }
+    t.cuts += 1
+}
+
+/// Where records are, once the piece at `key` is gone.
+fn earlier(m: Map<str, u64>, key: u64) -> Map<str, u64> {
+    let out = Map.new<str, u64>()
+    m.for_each(|id, k| { let _ = out.put(id.clone(), if k > key { k - 1 } else { k }) })
+    out
+}
+
+/// Whether a person's record is one of those, which is then known by its own id.
+fn Talk.was_given(mut t: Talk, uuid: str, m: Option<std.json.Cursor>) -> bool {
+    if t.given.is_empty() || uuid == "" || t.seen.contains(uuid.clone()) { return false }
+    let .Some(m) = m else { return false }
+    let .Some(content) = node_at(m, "content") else { return false }
+    let text = content_said(content)
+    let .Some(k) = t.given.find_index(|g| g.text == text) else { return false }
+    let .Some(g) = t.given.try_remove(k) else { return false }
+    let _ = t.seen.insert(uuid.clone())
+    let _ = t.echoes.remove(g.id.clone())
+    if t.at(g.key) is .Some(i) { t.pieces[i].uuid = uuid.clone(); t.touch(i) }
+    if t.until.get_cloned_str(uuid) is .None { let _ = t.until.put(uuid.clone(), g.key + 1) }
+    true
+}
+
+/// Every message shown as sent is its agent's by now.
+fn Talk.taken(mut t: Talk) {
+    let ids: Vec<str> = []
+    t.echoes.for_each(|id, _k| { ids.push(id.clone()) })
+    for id in ids { let _ = t.committed(id) }
+}
+
+/// Shown the moment it's sent, in the place it keeps.
+fn Talk.echo(mut t: Talk, c: std.json.Cursor) {
+    let uuid = text_at(c, "uuid")
+    let .Some(m) = node_at(c, "message") else { return }
+    let .Some(content) = node_at(m, "content") else { return }
+    if uuid != "" && !t.seen.insert(uuid.clone()) { return }
+    let before = t.pieces.len()
+    if !(kind_of(content) is .Str) {
+        let items = content
+        while next_of(mut items) is .Some(p) { if text_at(p, "type") == "image" { t.part(p, true, uuid) } }
+    }
+    let text = content_said(content)
+    if text.trim() != "" { let _ = t.message(text) }
+    if t.pieces.len() == before { return }
+    t.prompted = true
+    t.stopped = false
+    // (it has no id till its transcript's read, and whose it is mustn't wait for that)
+    if t.whose.get_cloned_str(uuid) is .Some(id) { for k in before..t.pieces.len() { t.pieces[k].by = id.clone() } }
+    if uuid != "" { let _ = t.echoes.put(move uuid, t.next_key() - 1) }
+}
+
+/// A message sent while a turn ran, as Claude Code keeps it.
+fn Talk.queued(mut t: Talk, c: std.json.Cursor) {
+    let .Some(a) = node_at(c, "attachment") else { return }
+    if text_at(a, "type") != "queued_command" { return }
+    let origin = if node_at(a, "origin") is .Some(o) { text_at(o, "kind") } else { "" }
+    let mode = text_at(a, "commandMode")
+    let .Some(prompt) = node_at(a, "prompt") else { return }
+    let text = content_said(prompt)
+    if flag_at(a, "isMeta") || mode != "" && mode != "prompt" || origin == "task-notification" {
+        if told_of(text) is .Some(told) { let _ = t.task_ended(told) }
+        return
+    }
+    let uuid = text_at(a, "source_uuid")
+    if uuid == "" { uuid = text_at(c, "uuid") }
+    if t.committed(uuid) || uuid != "" && !t.seen.insert(uuid.clone()) { return }
+    let trimmed = text.trim()
+    if origin == "peer" && trimmed.starts_with("<agent-message") {
+        let head = find(trimmed, ">") ?? trimmed.len - 1
+        let from = attr_of(trimmed[0..head], "from") ?? ""
+        let end = find(trimmed, "</agent-message>") ?? trimmed.len
+        t.add(Piece { sort: .Fold, title: words.chat_notes.agent_message(from), text: unescape(trimmed[head + 1..end].trim()) })
+        return
+    }
+    let before = t.pieces.len()
+    t.pictures_open = false
+    if kind_of(prompt) is .Str { let _ = t.message(text) }
+    else { let items = prompt; while next_of(mut items) is .Some(p) { t.part(p, true, uuid) } }
+    if t.pieces.len() > before { t.stopped = false }
+    t.mark(before, uuid)
+    if uuid != "" { let _ = t.until.put(uuid, t.next_key()) }
+}
+
+/// A revert: what came after the last record it keeps is gone.
+fn Talk.rewind(mut t: Talk, kept: str) {
+    let to = t.first
+    if kept != "" { if t.until.get_cloned_str(kept) is .Some(k) { to = k } else { return } }
+    if to >= t.next_key() { return }
+    let n = if to > t.first { to - t.first } else { 0 }
+    t.pieces.truncate(n)
+    t.stream.clear()
+    t.prompted = t.pieces.any(|p| p.sort is .User | .From | .Start)
+    t.open.retain(|k| k < to)
+    let calls: Vec<str> = []
+    t.called.for_each(|id, k| { if k >= to { calls.push(id.clone()) } })
+    for id in calls { let _ = t.called.remove(id) }
+    let gone: Vec<str> = []
+    t.until.for_each(|id, k| { if k > to { gone.push(id.clone()) } })
+    // (their own records may still come: read on from before the revert, what was shown since as it happened)
+    for id in gone { let _ = t.seen.remove(id.clone()); let _ = t.until.remove(id) }
+    let sent: Vec<str> = []
+    t.echoes.for_each(|id, k| { if k >= to { sent.push(id.clone()) } })
+    for id in sent { let _ = t.seen.remove(id.clone()); let _ = t.echoes.remove(id) }
+    t.stopped = false
+    t.cuts += 1
+}
+
+/// Where the message `uuid` begins, its pictures with it.
+pub fn Talk.back_to(t: Talk, uuid: str) -> Option<u64> {
+    let from = t.pieces.find_index(|p| p.uuid == uuid && uuid != "")?
+    while from > 0 && t.pieces[from - 1].sort is .Pictures { from -= 1 }
+    .Some(from)
+}
+
+/// The pictures sent with the message `uuid`, to go with it again.
+pub fn Talk.sent_with(t: Talk, uuid: str) -> Vec<Attachment> {
+    let out: Vec<Attachment> = []
+    let .Some(from) = t.back_to(uuid) else { return out }
+    for i in from..t.pieces.len() {
+        let p = t.pieces[i]
+        if !(p.sort is .Pictures) { break }
+        for n in p.n..p.n + p.count { if n < t.pictures.len() { out.push(Attachment { name: words.attachments.pasted(), media_type: t.pictures[n].media.clone(), data: t.pictures[n].data.clone() }) } }
+    }
+    out
+}
+
+/// Taken back from the message `uuid` on, before its host has said so: what `rewind_conversation` is about to do.
+pub fn Talk.take_back(mut t: Talk, uuid: str) {
+    if t.back_to(uuid) is .Some(from) {
+        let _ = t.until.put("-", t.first + from)
+        t.rewind("-")
+    }
+}
+
+fn Talk.running_mark(t: Talk) -> Option<u64> {
+    let last = t.pieces.len()
+    if last == 0 || !(t.pieces[last - 1].sort is .Compaction) { return .None }
+    let n = t.pieces[last - 1].n
+    if t.marks[n].state is .Running { .Some(n) } else { .None }
+}
+
+fn Talk.push_mark(mut t: Talk, move c: Compaction) {
+    t.marks.push(move c)
+    t.add(Piece { sort: .Compaction, n: t.marks.len() - 1 })
+}
+
+/// A compaction's own rows. True when this was one.
+fn Talk.compaction(mut t: Talk, c: std.json.Cursor, kind: str, uuid: str) -> bool {
+    let sub = text_at(c, "subtype")
+    let last = t.pieces.len()
+    if kind == "system" && sub == "compact_boundary" {
+        t.overfull = false
+        if uuid != "" && !t.seen.insert(uuid.clone()) { return true }
+        let mark = Compaction {}
+        // The transcript's names, and those of the same as it's streamed.
+        let m = node_at(c, "compactMetadata") ?? (node_at(c, "compact_metadata") ?? c)
+        mark.trigger = text_at(m, "trigger")
+        mark.before = std.num.max<u64>(size_at(m, "preTokens"), size_at(m, "pre_tokens"))
+        mark.after = std.num.max<u64>(size_at(m, "postTokens"), size_at(m, "post_tokens"))
+        mark.ms = std.num.max<f64>(num_at(m, "durationMs"), num_at(m, "duration_ms"))
+        if t.running_mark() is .Some(n) { t.marks[n] = move mark; t.touch(last - 1) } else { t.push_mark(move mark) }
+        return true
+    }
+    if kind == "system" && sub == "status" {
+        if uuid != "" && !t.seen.insert(uuid.clone()) { return true }
+        let status = text_at(c, "status")
+        let at = t.running_mark()
+        if status == "compacting" {
+            if at is .Some(n) { t.marks[n].written = size_at(c, "compact_output_chars"); t.touch(last - 1) }
+            else { t.push_mark(Compaction { state: .Running, written: size_at(c, "compact_output_chars") }) }
+        } else if status == "" && text_at(c, "permissionMode") == "" && at is .Some(n) {
+            let how = text_at(c, "compact_result")
+            if how == "success" { return true }
+            t.marks[n].state = if how == "failed" { .Failed } else { .Unfinished }
+            t.marks[n].error = text_at(c, "compact_error")
+            t.touch(last - 1)
+        }
+        return true
+    }
+    let kept = flag_at(c, "isCompactSummary")
+    if kind != "user" || !kept && (!flag_at(c, "isSynthetic") || flag_at(c, "isReplay")) { return false }
+    let .Some(m) = node_at(c, "message") else { return false }
+    let .Some(content) = node_at(m, "content") else { return false }
+    // (made of blocks, as one that comes mid-turn is: a skill's text comes so too, so it's by its words, or its place right after a mark that has none)
+    if !(kind_of(content) is .Str) && !kept {
+        let awaited = last > 0 && t.pieces[last - 1].sort is .Compaction && t.marks[t.pieces[last - 1].n].state is .Done && t.marks[t.pieces[last - 1].n].summary == ""
+        if !awaited && !content_said(content).trim().starts_with("This session is being continued from a previous conversation") { return false }
+    }
+    if uuid != "" && !t.seen.insert(uuid.clone()) { return true }
+    let (summary, tools) = summary_tools(content_said(content))
+    if last > 0 && t.pieces[last - 1].sort is .Compaction && t.marks[t.pieces[last - 1].n].summary == "" {
+        let n = t.pieces[last - 1].n
+        t.marks[n].summary = move summary
+        t.marks[n].tools = move tools
+        t.touch(last - 1)
+    } else { t.push_mark(Compaction { summary, tools }) }
+    true
+}
+
+/// Claude Code's own events. True when this was one.
+fn Talk.event(mut t: Talk, c: std.json.Cursor, uuid: str, live: bool) {
+    let event = text_at(c, "subtype")
+    if uuid != "" && !t.seen.insert(uuid.clone()) { return }
+    if event == "api_retry" {
+        if !live { return }
+        let status = size_at(c, "error_status")
+        let what = if status > 0 { words.chat_banner.api_status("${status}") } else { words.chat_banner.api_silent() }
+        let (at, most) = (size_at(c, "attempt"), size_at(c, "max_retries"))
+        t.retrying = if at > 0 && most > 0 { words.chat_banner.retrying_attempt(what, "${at}", "${most}") } else { words.chat_banner.retrying(what) }
+    } else if event == "task_notification" {
+        let _ = t.task_ended(Told { status: text_at(c, "status"), summary: text_at(c, "summary"), task: text_at(c, "task_id"), call: text_at(c, "tool_use_id"), file: text_at(c, "output_file") })
+    } else if event == "vcs_state_changed" {
+        let kind = text_at(c, "kind")
+        if kind == "" { kind = text_at(c, "vcs_kind") }
+        let branch = text_at(c, "branch")
+        let folder = trim_slash(text_at(c, "cwd"))
+        if folder == t.cwd { folder = "" }
+        // The words tell "no branch" by the mark their source has for it.
+        t.note(words.claude_events.repository(kind, if branch == "" { "||" } else { branch.clone() }), Beside { git: true, branch, folder })
+    } else {
+        let said = text_at(c, "content")
+        if said.trim() == "" { said = text_at(c, "text") }
+        let text = words.claude_events.said(event, text_at(c, "level"), said)
+        if text.trim() != "" { t.note(text, Beside {}) }
+    }
+}
+
+priv fn trim_slash(p: str) -> str { let n = p.len; while n > 1 && p.byte(n - 1) == 47 { n -= 1 }; p[0..n].clone() }
+
+fn Talk.stderr(mut t: Talk, c: std.json.Cursor) {
+    let text = text_at(c, "text").trim()
+    if text == "" { return }
+    if t.old_errs.find_index(|e| e == text) is .Some(i) { let _ = t.old_errs.try_remove(i); return }
+    t.errs.push(text.clone())
+    // (under what's being written, which has its place only once it's whole or broken off)
+    if t.stream.any(|b| b.text.trim() != "") { t.unsaid.push((move text, flag_at(c, "claude"))) } else { t.erred(text, flag_at(c, "claude")) }  // (untyped: as each host says it)
+}
+
+fn Talk.erred(mut t: Talk, text: str, claude: bool) {
+    if claude { if untrusted(text) is .Some(u) { t.note(words.chat_notes.untrusted(u.rules, u.folder), Beside { trust: u.folder.clone(), config: u.config.clone(), rules: u.rules }); return } }
+    t.note(if claude { words.chat_notes.stderr(text) } else if busy(text) { words.chat_notes.codex_thread_busy() } else { text.clone() }, Beside {})
+}
+
+/// What streamed in stands down for the message that has it whole; words no message has stay.
+fn Talk.settle(mut t: Talk, has_text: bool, has_thinking: bool) {
+    let came = std.mem.replace(mut t.stream, [])
+    t.whole += came.len()
+    for b in came {
+        if b.text.trim() == "" { continue }
+        if b.sort is .Reply && has_text || b.sort is .Thinking && has_thinking || b.sort is .Call { continue }
+        t.add(Piece { sort: b.sort, text: b.text.clone() })
+        t.stayed.push(b.text.clone())
+    }
+}
+
+/// What went wrong while words were being written, once they have their place.
+fn Talk.say_errors(mut t: Talk) {
+    if t.unsaid.is_empty() || !t.stream.is_empty() { return }
+    let late = std.mem.replace(mut t.unsaid, [])
+    for x in late { t.erred(x.0, x.1) }
+}
+
+fn Talk.streamed(mut t: Talk, ev: std.json.Cursor) {
+    let kind = text_at(ev, "type")
+    if kind == "message_start" { t.stream.clear(); t.whole = 0; return }
+    if kind == "content_block_start" {
+        let .Some(b) = node_at(ev, "content_block") else { return }
+        let what = text_at(b, "type")
+        let rev = t.stamp()
+        // A call is shown once it's whole: till then its place is kept by nothing.
+        t.stream.push(Piece { sort: if what == "thinking" { .Thinking } else if what == "text" { .Reply } else { .Call }, text: "${text_at(b, "text")}${text_at(b, "thinking")}", title: text_at(b, "name"), rev })
+        return
+    }
+    if kind != "content_block_delta" { return }
+    let .Some(d) = node_at(ev, "delta") else { return }
+    let index = size_at(ev, "index")
+    if t.stream.is_empty() && t.whole == 0 && index == 0 && node_at(d, "text") is .Some(_) { t.stream.push(Piece { sort: .Reply }) }
+    if index < t.whole || index - t.whole >= t.stream.len() { return }
+    let at = index - t.whole
+    let rev = t.stamp()
+    t.stream[at].text.push(text_at(d, "text"))
+    t.stream[at].text.push(text_at(d, "thinking"))
+    t.stream[at].rev = rev
+}
+
+priv fn holds(content: std.json.Cursor, what: str) -> bool {
+    if kind_of(content) is .Str { return what == "text" }
+    let parts = content
+    while next_of(mut parts) is .Some(part) { if text_at(part, "type") == what { return true } }
+    false
+}
+
+/// One record: a line of the transcript, or one of the same shape as it happened.
+pub fn Talk.take(mut t: Talk, line: str, live: bool) {
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return }
+    let kind = text_at(c, "type")
+    let inner = text_at(c, "parent_tool_use_id") != "" && !t.side
+    if live && !inner && t.retrying != "" && (kind is "stream_event" | "assistant" | "user" | "result" | "_said") { t.retrying = "" }
+    if kind == "stream_event" { if !inner { if node_at(c, "event") is .Some(ev) { t.streamed(ev) } }; return }
+    if !t.side { t.work.take(line, live) }
+    if kind == "last-prompt" { if flag_at(c, "rewound") { t.rewind(text_at(c, "leafUuid")) }; return }
+    t.pictures_open = false
+    if kind == "_note" { let text = text_at(c, "text").trim(); if text != "" { t.note(text, Beside {}) }; return }
+    if kind == "_stderr" { t.stderr(c); return }
+    let uuid = text_at(c, "uuid")
+    let before = t.pieces.len()
+    if kind == "_said" { t.echo(c); return }
+    if inner || flag_at(c, "isSidechain") && !t.side || flag_at(c, "isMeta") || flag_at(c, "turnCompanion") { return }
+    if kind is "user" | "assistant" { let cwd = text_at(c, "cwd"); if cwd != "" { t.cwd = trim_slash(cwd) } }
+    t.dated(c, kind)
+    if t.compaction(c, kind, uuid) { t.kept(uuid); return }
+    if kind == "system" { t.event(c, uuid, live); t.kept(uuid); return }
+    if kind == "attachment" { t.queued(c); t.kept(uuid); return }
+    let msg = node_at(c, "message")
+    let user = kind == "user"
+    // Its agent answers, so what was sent is in its transcript, by the id it was sent with.
+    if live && !user && t.echoes.len() > 0 { t.taken() }
+    if user && (t.committed(uuid) || t.was_given(uuid, msg)) { return }
+    let id = if uuid != "" { uuid.clone() } else if msg is .Some(m) { text_at(m, "id") } else { "" }
+    if id != "" && !t.seen.insert(move id) {
+        // (read already, whole: what streamed in of it stands down all the same)
+        if live && uuid != "" && kind == "assistant" { if msg is .Some(m) { if node_at(m, "content") is .Some(content) { t.settle(holds(content, "text"), holds(content, "thinking")) } } }
+        return
+    }
+    if node_at(c, "total_cost_usd") is .Some(_) { t.cost = num_at(c, "total_cost_usd") }
+    if kind == "frame-link" {
+        if artifact_of(text_at(c, "frameUrl")) is .Some(url) {      // (untyped: Claude Code's own record)
+            let a = Artifact { url: url.clone(), title: text_at(c, "title") }
+            let said = words.artifacts.published(a.called())
+            t.artifacts.add(move a)
+            t.renamed(url)
+            t.note(said, Beside { url })
+        }
+    } else if kind == "result" { t.ended(c) }
+    else if user || kind == "assistant" { if msg is .Some(m) { if node_at(m, "content") is .Some(content) { t.turn(c, content, user, live, uuid) } } }
+    if user { t.mark(before, uuid) }
+    t.say_errors()
+    t.kept(uuid)
+}
+
+/// When the record was written and by which model, and what an agent says of itself as it starts.
+fn Talk.dated(mut t: Talk, c: std.json.Cursor, kind: str) {
+    let at = text_at(c, "timestamp")
+    t.now_at = if at == "" { 0 } else { try { std.time.parse_rfc3339(at)?.ns / 1000000000 } catch { _ => 0 } }
+    t.now_model = 0
+    if kind == "assistant" {
+        let model = if node_at(c, "message") is .Some(m) { text_at(m, "model") } else { "" }
+        if model == "" || model == "<synthetic>" { return }
+        let had = t.models.find_index(|x| x == model)
+        if had is .Some(i) { t.now_model = i + 1 } else { t.models.push(move model); t.now_model = t.models.len() }
+    } else if kind == "system" && text_at(c, "subtype") == "init" {
+        t.init_model = text_at(c, "model")
+        t.version = text_at(c, "claude_code_version")
+        t.tools = []
+        if node_at(c, "tools") is .Some(all) { let each = all; while next_of(mut each) is .Some(x) { let name = try { x.as_str()?.clone() } catch { _ => "" }; if name != "" { t.tools.push(move name) } } }
+    }
+}
+
+/// Where a record's pieces end: what a revert that keeps it cuts back to.
+fn Talk.kept(mut t: Talk, uuid: str) { if uuid != "" && t.until.get_cloned_str(uuid) is .None { let _ = t.until.put(uuid.clone(), t.next_key()) } }
+
+/// "2 turns · 1.5s · ↓ 21k / ↑ 50 tok": what a turn's result says of it. What was read again from its cache was read too.
+fn turn_said(c: std.json.Cursor) -> Option<str> {
+    let u = node_at(c, "usage")?
+    let read = size_at(u, "input_tokens") + size_at(u, "cache_read_input_tokens") + size_at(u, "cache_creation_input_tokens")
+    let written = size_at(u, "output_tokens")
+    if read + written == 0 { return .None }
+    let s = ""
+    std.text.push_f64_ties_even(mut s, num_at(c, "duration_ms") / 1000.0, 1) // (untyped: Claude's own result line)
+    if s.ends_with(".0") { s = s[0..s.len - 2].clone() }
+    .Some(words.status_bar.last_turn("${std.num.max<u64>(size_at(c, "num_turns"), 1)}", s, fmt_tokens(read), fmt_tokens(written)))
+}
+
+fn Talk.ended(mut t: Talk, c: std.json.Cursor) {
+    let stopped = t.stopped
+    if turn_said(c) is .Some(said) { t.last_turn = said.clone() }
+    t.settle(false, false)
+    t.end_open(stopped)
+    t.stopped = false
+    t.overfull = flag_at(c, "is_error") && text_at(c, "result").lower().contains("prompt is too long")  // (untyped: Claude's own)
+    if !flag_at(c, "is_error") || stopped || text_at(c, "subtype") == "error_during_execution" { return }
+    let why = text_at(c, "result")
+    if why.trim() == "" { why = text_at(c, "subtype") }
+    let last = t.pieces.len()
+    let said = why.trim().replace("⚠", "").trim()
+    let repeats = last > 0 && (t.pieces[last - 1].sort is .ApiError | .Stopped || t.pieces[last - 1].sort is .Reply && t.pieces[last - 1].text.trim() == said)
+    if why != "" && !repeats { t.note(if busy(why) { words.chat_notes.codex_thread_busy() } else { words.chat_notes.turn_error(why) }, Beside {}) }
+}
+
+fn Talk.turn(mut t: Talk, c: std.json.Cursor, content: std.json.Cursor, user: bool, live: bool, uuid: str) {
+    let whole = kind_of(content) is .Str
+    if !user {
+        if live || t.loaded { t.settle(holds(content, "text"), holds(content, "thinking")) }
+        if flag_at(c, "isApiErrorMessage") {
+            let text = content_said(content)
+            if text.contains("Request was aborted") {
+                if !t.stopped && !t.unanswered() { t.add(Piece { sort: .Stopped }) }
+                t.stopped = true
+                t.end_open(true)
+            } else if text.trim() != "" { t.add(Piece { sort: .ApiError, text }) }
+        } else if whole { let text = content_said(content); if text != "" { t.linked(text); t.add(Piece { sort: .Reply, text }) } }
+        else { let parts = content; while next_of(mut parts) is .Some(p) { t.part(p, false, uuid) } }
+        return
+    }
+    let stop = false
+    let prompt = false
+    if whole { let text = content_said(content); stop = stops(text); prompt = ends_turn(text) }
+    else {
+        let parts = content
+        while next_of(mut parts) is .Some(p) {
+            if text_at(p, "type") != "text" { continue }
+            let text = text_at(p, "text")
+            if stops(text) { stop = true }
+            if ends_turn(text) { prompt = true }
+        }
+    }
+    let show = stop && !t.stopped && !t.unanswered()
+    if stop { t.stopped = true } else if prompt { t.stopped = false }
+    // (read as its answer already streams in, a message stands above that)
+    if prompt { if live || !t.loaded || stop { t.settle(false, false) }; t.end_open(stop) }
+    // Started from outside: by another session, a schedule, or its host.
+    let outside = !t.prompted && (text_at(c, "turnOrigin") is "peer" | "scheduled" | "host_synthetic" | "system")
+    let before = t.pieces.len()
+    if whole {
+        let text = content_said(content)
+        if stops(text) { if show { t.add(Piece { sort: .Stopped }) } } else { let _ = t.message(text) }
+    } else {
+        let parts = content
+        while next_of(mut parts) is .Some(p) {
+            if text_at(p, "type") == "text" && stops(text_at(p, "text")) { if show { t.add(Piece { sort: .Stopped }); show = false }; continue }
+            t.part(p, true, uuid)
+        }
+    }
+    for i in before..t.pieces.len() {
+        if !(t.pieces[i].sort is .User | .From) { continue }
+        if outside && t.pieces[i].sort is .User { t.pieces[i].sort = .Start }
+        t.prompted = true
+    }
+}
+
+// ---- its pages
+
+/// A page of the transcript, in order: whole lines, but for the first of one that starts midway, and one longer than the page.
+pub fn Talk.page(mut t: Talk, data: [u8]) {
+    if t.start > 0 { t.prompted = true }
+    let at: u64 = 0
+    for i in 0..data.len() {
+        if data[i] != 10 { continue }
+        if !t.cut { t.partial.push_bytes(data[at..i]) }
+        at = i + 1
+        let line = std.text.from_utf8_lossy(t.partial.view_of())
+        t.partial.clear()
+        // Its head is further up: it's read again whole with what's before it.
+        if t.cut { t.cut = false; t.start += t.skipped + at; continue }
+        t.take(line, false)
+    }
+    if t.cut { t.skipped += data.len(); return }
+    t.partial.push_bytes(data[at..data.len()])
+}
+
+/// The transcript is read to its end: what came meanwhile follows it.
+pub fn Talk.ready(mut t: Talk, working: bool) {
+    if t.partial.len() > 0 && !t.cut {
+        // Its last line, when that's whole but for the end of it.
+        let line = std.text.from_utf8_lossy(t.partial.view_of())
+        if line.trim().ends_with("}") && whole_json(line) { t.partial.clear(); t.take(line, false) }
+    }
+    if !working { t.end_open(false) }
+    t.loaded = true
+    for line in move std.mem.replace(mut t.waiting, []) { t.take(line, true) }
+}
+
+priv fn whole_json(line: str) -> bool { try { let c = std.json.Cursor.new(line); let _ = c.skip_value()?; true } catch { _ => false } }
+
+/// Something its host said as it happened.
+pub fn Talk.live(mut t: Talk, line: str) { if t.loaded { t.take(line, true) } else { t.waiting.push(line.clone()) } }
+
+/// Its turn is over, by its host's word.
+pub fn Talk.idle(mut t: Talk) { t.settle(false, false); t.say_errors(); t.end_open(t.stopped); t.retrying = "" }
+
+/// Its host is about to say again what it said since the transcript's end.
+pub fn Talk.again(mut t: Talk) { t.old_errs = std.mem.replace(mut t.errs, []); t.stream.clear(); t.say_errors(); t.whole = 0 }
+
+/// Older records, read by themselves, put before what's here.
+pub fn Talk.prepend(mut t: Talk, move old: Talk) {
+    old.end_open(false)
+    old.loaded = true
+    for part in t.orphans { old.finish_call(std.json.Cursor.new(part)) }
+    let by = old.pieces.len()
+    let first = t.first - by
+    // The old ones' own numbers go after what's here, so nothing here moves.
+    let (s, k, m, e, a, n, p) = (t.senders.len(), t.calls.len(), t.marks.len(), t.ends.len(), t.answers.len(), t.notes.len(), t.pictures.len())
+    for x in mut old.pieces {
+        t.rev += 1
+        x.rev = t.rev
+        if x.model > 0 {
+            let named = old.models[x.model - 1].clone()
+            x.model = if t.models.find_index(|y| y == named) is .Some(i) { i + 1 } else { t.models.push(named); t.models.len() }
+        }
+        x.n += match x.sort { .From => s, .Call => k, .Compaction => m, .TaskNote => e, .Answer => a, .Note => n, .Pictures => p, _ => 0 }
+    }
+    t.senders.append_move(move std.mem.replace(mut old.senders, []))
+    t.calls.append_move(move std.mem.replace(mut old.calls, []))
+    t.marks.append_move(move std.mem.replace(mut old.marks, []))
+    t.ends.append_move(move std.mem.replace(mut old.ends, []))
+    t.answers.append_move(move std.mem.replace(mut old.answers, []))
+    t.notes.append_move(move std.mem.replace(mut old.notes, []))
+    t.pictures.append_move(move std.mem.replace(mut old.pictures, []))
+    if t.version == "" { t.init_model = old.init_model.clone(); t.version = old.version.clone(); t.tools = std.mem.replace(mut old.tools, []) }
+    let was = old.first
+    old.called.for_each(|id, key| { let _ = t.called.put(id.clone(), key - was + first) })
+    old.until.for_each(|id, key| { if t.until.get_cloned_str(id) is .None { let _ = t.until.put(id.clone(), key - was + first) } })
+    old.seen.for_each(|id| { let _ = t.seen.insert(id.clone()) })
+    for x in old.artifacts.list { t.artifacts.add(x.clone()); t.renamed(x.url) }
+    t.work.prepend(std.mem.replace(mut old.work, Work {}))
+    t.orphans = std.mem.replace(mut old.orphans, [])
+    t.untitled.append_move(move std.mem.replace(mut old.untitled, []))
+    let newer = std.mem.replace(mut t.pieces, std.mem.replace(mut old.pieces, []))
+    t.pieces.append_move(move newer)
+    t.first = first
+    t.start = old.start
+}
+
+/// A piece by its place among all of them, those streaming in last.
+pub fn Talk.len(t: Talk) -> u64 { t.pieces.len() + t.stream.len() }
+pub fn Talk.piece(t: Talk, i: u64) -> view Piece from { t } { if i < t.pieces.len() { t.pieces[i] } else { t.stream[i - t.pieces.len()] } }
+
+/// The calls Claude Code could move to the background now, but for those waiting for an answer.
+pub fn Talk.movable(t: Talk, asks: Vec<wire.Ask>) -> Vec<str> {
+    let out: Vec<str> = []
+    for key in t.open {
+        let .Some(i) = t.at(key) else { continue }
+        let n = t.pieces[i].n
+        if movable(t.calls[n].name, t.calls[n].state) && asked_of(t.calls[n].name, t.calls[n].input, t.calls[n].state, asks) is .None { out.push(t.calls[n].id.clone()) }
+    }
+    out
+}
+
+/// Which of `calls` piece `i` is. None for any other piece, and for a call that's only streaming in: it's shown once it's whole.
+pub fn Talk.call_at(t: Talk, i: u64) -> Option<u64> { if i < t.pieces.len() && t.pieces[i].sort is .Call { .Some(t.pieces[i].n) } else { .None } }
+
+pub fn Talk.has_open(t: Talk) -> bool { t.unanswered() }
+
+/// Whether a message is shown already, by its uuid.
+pub fn Talk.has(t: Talk, uuid: str) -> bool { t.seen.contains(uuid.clone()) }
+/// Whether a message with these words was said since `key`: several joined are one, under an id of its own.
+pub fn Talk.said_since(t: Talk, key: u64, text: str) -> bool {
+    let from = if key >= t.first && key <= t.next_key() { key - t.first } else { 0 }
+    for i in from..t.pieces.len() { if t.pieces[i].sort is .User && t.pieces[i].text.contains(text.trim()) { return true } }
+    false
+}

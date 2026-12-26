@@ -1,0 +1,179 @@
+namespace chats_tests
+
+fn chat() -> daemon.chats.Chat { daemon.chats.Chat { agent: .Some(daemon.chats.Agent { child: 1 }) } }
+fn waiting(mut c: daemon.chats.Chat, key: str, tool: str) {
+    let .Some(a) = daemon.chats.Ask.of("{\"request_id\":\"${key}\",\"request\":{\"tool_name\":\"${tool}\"}}") else { return }
+    c.put_ask(move a)
+}
+const WHY: str = "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"
+const BYPASS: str = "bypassPermissions"
+fn mode(c: daemon.chats.Chat) -> str { c.meta.mode.clone() ?? "" }
+fn next(c: daemon.chats.Chat) -> str { c.meta.next_mode.clone() ?? "" }
+
+test "idle, stopping and waiting for an answer" {
+    let say: Vec<str> = []
+    let c = daemon.chats.Chat {}
+    c.prepare_mode("default")
+    assert mode(c) == "default"
+    c.agent = .Some(daemon.chats.Agent { child: 1 })
+    c.prepare_mode("auto")
+    c.request_mode("one", "auto", true)
+    assert c.is_unsafe()
+    assert mode(c) == "default"
+    assert !c.finish_mode("one", false, "denied", mut say)
+    assert !c.is_unsafe()
+    c.agent = .Some(daemon.chats.Agent { child: 1, stopping: true })
+    c.prepare_mode("plan")
+    assert mode(c) == "plan"
+}
+
+test "only Claude's launch refusal of Bypass is kept for its next start" {
+    assert !daemon.chats.local_claude(.Some("agent/remote/sonnet"))
+    let say: Vec<str> = []
+    let c = chat()
+    c.meta.mode = .Some("default")
+    waiting(mut c, "waiting", "Read")
+    c.request_mode("one", BYPASS, true)
+    assert !c.finish_mode("one", false, "denied by policy", mut say)
+    assert next(c) == ""
+    c.request_mode("two", BYPASS, true)
+    assert c.finish_mode("two", false, WHY, mut say)
+    assert mode(c) == "default"
+    assert next(c) == BYPASS
+    assert c.is_unsafe()
+    assert say.len() == 0
+    assert c.asked("waiting") is .Some(_)
+    c.prepare_mode("plan")
+    assert next(c) == "plan"
+    c.apply_safer_mode()
+    assert mode(c) == "plan"
+    c.request_mode("old", BYPASS, true)
+    c.request_mode("new", "plan", true)
+    assert !c.finish_mode("old", false, WHY, mut say)
+    assert next(c) == ""
+}
+
+test "whoever waited on an agent that's replaced is told" {
+    let c = daemon.chats.Chat {}
+    c.routes.push(daemon.chats.Route { id: "route", who: daemon.Who { conn: 22, req: "\"mode-request\"" } })
+    c.request_mode("route", BYPASS, true)
+    let told = c.cancel_routes()
+    assert told.len() == 1
+    assert told[0].0 == 22
+    assert told[0].1 == "{\"type\":\"control_response\",\"response\":{\"request_id\":\"mode-request\",\"subtype\":\"error\",\"error\":\"The agent stopped before answering\"}}"
+    assert c.routes.len() + c.pending_modes.len() == 0
+}
+
+test "a mode counts once its agent took it, and Bypass lets waiting tools through but no question" {
+    let say: Vec<str> = []
+    let c = chat()
+    c.meta.mode = .Some("default")
+    waiting(mut c, "waiting", "Read")
+    waiting(mut c, "question", "AskUserQuestion")
+    c.request_mode("one", BYPASS, true)
+    assert !c.finish_mode("other", true, "", mut say)
+    assert !c.finish_mode("one", false, "", mut say)
+    assert mode(c) == "default"
+    c.request_mode("two", "plan", true)
+    assert c.finish_mode("two", true, "", mut say)
+    assert mode(c) == "plan"
+    c.request_mode("three", BYPASS, true)
+    assert say.len() == 0
+    assert c.finish_mode("three", true, "", mut say)
+    assert say == ["{\"type\":\"control_response\",\"response\":{\"request_id\":\"waiting\",\"subtype\":\"success\",\"response\":{\"behavior\":\"allow\",\"updatedInput\":{}}}}"]
+    assert c.asked("question") is .Some(_)
+    assert c.asked("waiting") is .None
+}
+
+test "a refused step down never lets waiting tools through" {
+    for saved in [true, false] {
+        let say: Vec<str> = []
+        let c = chat()
+        c.meta.mode = .Some(if saved { "default" } else { BYPASS })
+        if saved { c.meta.next_mode = .Some(BYPASS) }
+        waiting(mut c, "waiting", "Read")
+        c.prepare_mode("plan")
+        c.request_mode("plan", "plan", false)
+        assert next(c) == "plan"
+        assert !c.finish_mode("plan", false, "denied", mut say)
+        assert c.asked("waiting") is .Some(_)
+        c.prepare_mode("default")
+        c.request_mode("manual", "default", false)
+        assert c.cancel_routes().len() == 0
+        assert mode(c) == "default"
+        assert next(c) == ""
+        assert say.len() == 0
+    }
+}
+
+test "a Bypass since replaced waits for the newer choices to fail" {
+    for newer_first in [true, false] {
+        let say: Vec<str> = []
+        let c = chat()
+        waiting(mut c, "waiting", "Read")
+        c.request_mode("old", BYPASS, true)
+        c.request_mode("new", "plan", true)
+        let order = if newer_first { ["new", "old"] } else { ["old", "new"] }
+        let _ = c.finish_mode(order[0], order[0] == "old", "", mut say)
+        assert say.len() == 0
+        let _ = c.finish_mode(order[1], order[1] == "old", "", mut say)
+        assert mode(c) == BYPASS
+        assert say.len() == 1
+        assert c.asks.len() == 0
+    }
+}
+
+test "answers out of order leave the last choice taken" {
+    let say: Vec<str> = []
+    let c = daemon.chats.Chat {}
+    c.request_mode("old", BYPASS, true)
+    c.request_mode("new", "default", true)
+    assert c.finish_mode("new", true, "", mut say)
+    assert !c.finish_mode("old", true, "", mut say)
+    assert mode(c) == "default"
+    c.request_mode("first", "plan", true)
+    c.request_mode("second", "auto", true)
+    assert !c.finish_mode("second", false, "", mut say)
+    assert c.finish_mode("first", true, "", mut say)
+    assert mode(c) == "plan"
+    assert c.pending_modes.len() == 0
+}
+
+test "an ask nobody answers in time is answered as its default says" {
+    let say: Vec<str> = []
+    let closed: Vec<str> = []
+    let c = chat()
+    let .Some(a) = daemon.chats.Ask.of("{\"request_id\":7,\"request\":{\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"}}}") else { assert false; return }
+    assert a.unanswered(true, 90.0) == "{\"behavior\":\"allow\",\"updatedInput\":{\"command\":\"ls\"}}"
+    assert a.unanswered(false, 90.0) == "{\"behavior\":\"deny\",\"message\":\"Nobody answered within 90 s.\"}"
+    a.due = .Some(100.0)
+    c.put_ask(move a)
+    assert !c.answer_overdue(200.0, mut say, mut closed)
+    c.meta.ask_timeout = .Some(0.0)
+    assert c.ask_wait() is .None
+    c.meta.ask_timeout = .Some(90.0)
+    assert !c.answer_overdue(99.0, mut say, mut closed)
+    c.answerer_left = .Some(150.0)
+    assert !c.answer_overdue(200.0, mut say, mut closed)
+    assert !c.answer_overdue(280.0, mut say, mut closed)
+    assert c.answer_overdue(291.0, mut say, mut closed)
+    assert say[0].starts_with("{\"type\":\"control_response\",\"response\":{\"request_id\":7,")
+    assert c.asks.len() + closed.len() == 0
+}
+
+test "one whose connection just dropped is waited for" {
+    assert daemon.chats.someone_answers(true, .None, 500.0)
+    assert daemon.chats.someone_answers(false, .Some(410.0), 500.0)
+    assert !daemon.chats.someone_answers(false, .Some(379.0), 500.0)
+    assert !daemon.chats.someone_answers(false, .None, 500.0)
+}
+
+test "the last 64 messages taken are known" {
+    let m = daemon.chats.Meta { id: "c" }
+    for i in 0..70 { m.took("u${i}") }
+    assert m.taken.len() == 64
+    assert !m.knows("u5")
+    assert m.knows("u6")
+    m.queue = .Some(daemon.chats.Queue { turns: [daemon.chats.Turn { id: "q1" }] })
+    assert m.knows("q1")
+}

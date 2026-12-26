@@ -1,0 +1,128 @@
+/// With nothing measured every letter is half its size wide, and every Han one its size: 7 and 14 points at BODY.
+namespace kit.text.tests
+
+priv fn l() -> look.Look { look.Look.of(true) }
+priv fn plain(s: str) -> kit.text.Rich { kit.text.Rich.plain(s.clone(), kit.text.Style { color: l().c.view_fg_color }) }
+
+/// The lines as they read, with / between them.
+priv fn read(r: kit.text.Rich, d: kit.text.Laid) -> str {
+    let out = ""
+    for i in 0..d.lines.len() {
+        if i > 0 { out.push("/") }
+        out.push(r.text[d.lines[i].from.to_u64()..d.lines[i].to.to_u64()])
+    }
+    out
+}
+priv fn wrap(s: str, letters: u64) -> str { let r = plain(s); read(r, kit.text.lay(r, letters.to_f32() * 7.0, l())) }
+
+test "words wrap, long ones are broken, line breaks are kept" {
+    assert wrap("one two three", 8) == "one two /three"
+    assert wrap("one two three", 7) == "one two /three"
+    assert wrap("one two three", 6) == "one /two /three"
+    assert wrap("abcdefghij", 4) == "abcd/efgh/ij"
+    assert wrap("a abcdefghij", 4) == "a /abcd/efgh/ij"
+    assert wrap("a\nb\n\nc", 9) == "a/b//c"
+    assert wrap("a\n", 9) == "a/"
+    assert wrap("\n", 9) == "/"
+    assert wrap("", 9) == ""
+    assert wrap("one  two", 4) == "one  /two"
+    assert wrap("well-known (a, b)", 7) == "well-/known /(a, b)"
+    assert wrap("日本語テキスト", 6) == "日本語/テキス/ト"
+    assert wrap("日本。本", 4) == "日/本。/本"
+}
+
+test "a tab stands at the next fourth place, whatever's before it, and what's after it follows" {
+    for words in ["Name\tWind", "a\tb", "\tin"] {
+        let r = plain(words)
+        let d = kit.text.lay(r, 700.0, l())
+        let at = (words.find("\t") ?? 0).to_f32() * 7.0
+        assert d.lines[0].w == (std.f32.floor(at / 28.0) + 1.0) * 28.0 + (words.len - (words.find("\t") ?? 0) - 1).to_f32() * 7.0
+    }
+}
+
+test "clusters are never split" {
+    let family = "👩‍👩‍👧"
+    let s = "${family}${family}${family}"
+    let r = plain(s)
+    let d = kit.text.lay(r, 40.0, l())
+    assert d.lines.len() == 2 && d.lines[0].to.to_u64() == 2 * family.len
+    assert kit.text.after(s, 0) == family.len && kit.text.before(s, s.len) == 2 * family.len
+}
+
+test "a place goes there and back" {
+    let r = plain("one two three\nfour 日本 five")
+    let d = kit.text.lay(r, 56.0, l())
+    assert read(r, d) == "one two /three/four 日/本 five"
+    let at: u64 = 0
+    while at <= r.text.len {
+        let c = d.caret(r, l(), kit.text.Spot { at })
+        let back = d.spot(r, l(), c.x + 0.1, c.y + 2.0)
+        assert back.at == at
+        if at == r.text.len { break }
+        at = kit.text.after(r.text, at)
+    }
+    // The end of a wrapped line and the start of the next are one byte at two places.
+    let end = d.spot(r, l(), 500.0, 2.0)
+    assert end.at == 8 && end.end && d.caret(r, l(), end).y == 0.0
+    assert d.caret(r, l(), kit.text.Spot { at: 8 }).y > 0.0
+    assert d.home(kit.text.Spot { at: 6 }).at == 0 && d.end(r, kit.text.Spot { at: 6 }).at == 7
+    assert d.beside(r, l(), kit.text.Spot { at: 2 }, true, 14.0) == .Some(kit.text.Spot { at: 10 })
+    assert d.beside(r, l(), kit.text.Spot { at: 2 }, false, 14.0) is .None
+}
+
+test "looks share a line's foot, and things stand whole" {
+    let c = l().c.view_fg_color
+    let r = kit.text.Rich {}
+    r.push("See ", kit.text.Style { color: c })
+    r.push("code", kit.text.Style { size: 10.0, face: look.MONO, color: c, link: 3 })
+    r.push(" and ", kit.text.Style { color: c })
+    r.push("@file", kit.text.Style { color: c, atom: 60.0, tall: 40.0 })
+    let d = kit.text.lay(r, 90.0, l())
+    assert read(r, d) == "See code /and @file" || read(r, d) == "See code and /@file"
+    assert d.lines[d.lines.len() - 1].h == 40.0
+    assert d.link_at(r, 30.0, 4.0) == 3 && d.link_at(r, 2.0, 4.0) == 0
+    assert d.under(r, l(), 1.0, 4.0) == .Some(0) && d.under(r, l(), 300.0, 4.0) is .None
+}
+
+test "what's marked is boxed line by line" {
+    let r = plain("one two three\n\nfour")
+    let d = kit.text.lay(r, 56.0, l())
+    let b = d.boxes(r, l(), 4, 17)
+    assert b.len() == 4
+    assert b[0].x == 28.0 && b[0].w == 21.0 && b[1].x == 0.0 && b[2].w == 4.0 && b[3].w == 14.0
+    assert d.boxes(r, l(), 3, 3).len() == 0
+}
+
+test "code keeps its tabs and spaces, and sideways lines are whole" {
+    let r = kit.text.Rich.plain("\tif x {\n  a\tb", kit.text.Style { size: 10.0, face: look.MONO, color: l().c.view_fg_color })
+    let d = kit.text.lay(r, 10.0, l(), kit.text.How { whole: true })
+    assert d.lines.len() == 2
+    assert d.x_of(r, l(), 0, 1) == 24.0 && d.x_of(r, l(), 1, r.text.len - 1) == 24.0
+}
+
+test "text that grows is laid from where it changed" {
+    let whole = "one two three four five six seven eight nine ten"
+    let r = plain("")
+    let d = kit.text.lay(r, 60.0, l())
+    let at: u64 = 0
+    while at < whole.len {
+        r.push(whole[at..at + 1], kit.text.Style { color: l().c.view_fg_color })
+        at += 1
+        kit.text.relay(mut d, r, 60.0, l(), kit.text.How {}, d.lines.len() - 1)
+        let fresh = kit.text.lay(r, 60.0, l())
+        assert read(r, d) == read(r, fresh) && d.h == fresh.h && d.w == fresh.w && d.pieces.len() == fresh.pieces.len()
+    }
+}
+
+test "words and lines" {
+    let s = "let it's = foo_bar(2);\nnext"
+    let word = kit.text.word_at(s, 5)
+    assert s[word.0..word.1] == "it's"
+    let sign = kit.text.word_at(s, 18)
+    assert s[sign.0..sign.1] == "("
+    let end = kit.text.word_at(s, s.len)
+    assert s[end.0..end.1] == "next"
+    let line = kit.text.line_at(s, 3)
+    assert s[line.0..line.1] == "let it's = foo_bar(2);"
+    assert kit.text.word_before(s, 11) == 4 && kit.text.word_after(s, 9) == 18
+}

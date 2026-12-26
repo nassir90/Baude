@@ -1,0 +1,33 @@
+/// A finger's stroke sideways, where it takes a page along. Every shell with fingers gives its scrolls here before the page has them.
+namespace views
+
+/// True where the scroll is such a stroke's: nothing else is to have it, nor the glide after it.
+pub fn Model.strokes(mut s: Model, ev: ui.engine.HostEvent, mut scene: ui.Scene<Msg>) -> bool {
+    if ev.kind != ui.engine.EV_SCROLL || !s.inside() { return false }
+    let (phase, glide) = (ui.engine.wheel_phase(ev.mods), ui.engine.wheel_momentum_phase(ev.mods))
+    if phase is .Began {
+        let w = s.windows[0]
+        let n = w.over.len()
+        s.stroke = s.look.touch && w.narrow() && s.kit.open_now() == "" && ev.a.abs() > ev.b.abs() && n > 0 && !w.over[n - 1].going && w.over[n - 1].area is .Settings && w.over[n - 1].what == "settings" && views.settings.strokes(w.room, s.edges, scene.eph.pointer_y)
+    }
+    if !s.stroke { return false }
+    if glide is .None {
+        let over = phase is .Ended | .Cancelled
+        scene.later.push(ui.engine.Later<Msg> { due_ns: scene.now_ns, msg: .In(At {}, .Settings(.Slide(if over { 0.0 } else { ev.a.to_f32() / 16.0 }, over, ev.t_ns / 1000000))) })
+        scene.invalidate()
+    }
+    true
+}
+
+/// What's opened over all of it is moved by hand, whichever way a finger goes: a picture, pulled to the next one.
+pub fn by_hand(m: Model) -> bool {
+    let n = m.windows[0].over.len()
+    n > 0 && m.windows[0].over[n - 1].area is .Files && m.windows[0].over[n - 1].what == "large"
+}
+
+/// A watched browser is under the finger: its page stops as the finger lifts, for it's scrolled where it runs.
+pub fn no_glide(m: Model) -> bool {
+    let w = m.windows[0]
+    if w.over.len() > 0 || w.at_home && w.narrow() { return false }
+    if w.at_side() && w.narrow() { m.side_page(At {}).area is .Browser } else { m.here(At { pane: w.now() }).area is .Browser }
+}

@@ -1,0 +1,54 @@
+/// What a player is told to draw, in bytes: a command's number, then what it takes. Numbers are 32 bits, the lowest first; words are how
+/// many bytes, then those. A frame is passes, each into its pictures with its own numbers (the blocks below), as Metal and WebGPU have them;
+/// a player knows nothing of scenes. Buffers, pictures, shaders and pipelines have numbers of ours, all from one row, 0 for none.
+///
+///  1 file       name, bytes                    one of the package's, for the commands under it (4294967295 long: it comes from elsewhere)
+///  2 buffer     id, 1 each byte made two, file, from, how many bytes
+///  3 floats     id, how many, those            a buffer of these
+///  4 picture    id, file, from, how many bytes (0: all), 1 repeats | 2 colours | 4 smaller copies of itself
+///  5 dot        id, r, g, b, a                 a picture of one colour
+///  6 tag        id, words, how it looks (JSON), its font's file
+///  7 target     id, w, h, samples, 1 brighter than white | 2 depth
+///  8 shader     id, 1 for the shadows, the package's hook   a surface's, with that in it
+///  9 pipeline   id, shader (0: a pass over all, `name`), name, into what (0 nothing, 1 brighter than white, 3 what's shown), samples,
+///               1 depth tested | 2 depth written | 4 backs left out | 8 added | 16 laid over | 32 pushed back, how many, each: place, size, kind, 1 as 0 to 1, step
+/// 10 forget     id
+/// 20 size       w, h                           a frame starts, that large
+/// 21 pass       into (4294967295: what's shown), smoothed into, depth, 1 clear | 2 clear depth | 4 more's to come on it | 8 there's some on it, r, g, b
+/// 22 block      how many, those                this pass's numbers: `Block` in blocks.blood
+/// 23 draw       pipeline, how many, its own numbers, how many, pictures, six buffers with where from (places 0 to 4, the copies), order (0: none), its
+///               width, from, how many, copies
+/// 24 over       pipeline, how many, its numbers, how many, pictures   a triangle over all of it
+/// 25 done       the pass is whole
+/// 26 shown      the frame is
+namespace scene
+
+pub struct List { pub b: Vec<u8> = [] }
+
+/// What a frame's shown in.
+const SHOWN: u32 = 4294967295
+
+fn List.op(mut l: List, n: u8) { l.b.push(n) }
+fn List.u(mut l: List, n: u32) { l.b.push_u32_le(n) }
+fn List.f(mut l: List, x: f32) { l.b.push_u32_le(std.f32.to_bits(x)) }
+fn List.words(mut l: List, s: str) { l.u(s.len.to_u32()); l.b.push_bytes(std.bytes.of_str(s)) }
+fn List.mat(mut l: List, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] { l.f(c.x); l.f(c.y); l.f(c.z); l.f(c.w) } }
+fn List.some(mut l: List, all: [f32]) { l.u(all.len().to_u32()); for x in all { l.f(x) } }
+
+fn List.file(mut l: List, name: str, b: [u8]) { l.op(1); l.words(name); l.u(b.len().to_u32()); l.b.push_bytes(b) }
+fn List.floats(mut l: List, id: u32, all: [f32]) { l.op(3); l.u(id); l.some(all) }
+fn List.dot(mut l: List, id: u32, r: u32, g: u32, b: u32) { l.op(5); l.u(id); l.u(r); l.u(g); l.u(b); l.u(255) }
+fn List.target(mut l: List, id: u32, w: u32, h: u32, samples: u32, kind: u32) { l.op(7); l.u(id); l.u(w); l.u(h); l.u(samples); l.u(kind) }
+fn List.forget(mut l: List, id: u32) { if id != 0 { l.op(10); l.u(id) } }
+/// A pipeline over the whole of a picture.
+fn List.wide(mut l: List, id: u32, name: str, into: u32, how: u32) { l.op(9); l.u(id); l.u(0); l.words(name); l.u(into); l.u(1); l.u(how); l.u(0) }
+fn List.pass(mut l: List, into: u32, smoothed: u32, depth: u32, how: u32, back: math.Vec3) { l.op(21); l.u(into); l.u(smoothed); l.u(depth); l.u(how); l.f(back.x); l.f(back.y); l.f(back.z) }
+fn List.block(mut l: List, all: [f32]) { l.op(22); l.some(all) }
+fn List.done(mut l: List) { l.op(25) }
+/// A pass over the whole of a picture, drawn from others; `more`: added to what's there.
+fn List.over(mut l: List, into: u32, by: u32, numbers: [f32], from: [u32], more: bool) {
+    l.pass(into, 0, 0, if more { 8 } else { 0 }, math.Vec3.ZERO)
+    l.op(24); l.u(by); l.some(numbers); l.u(from.len().to_u32())
+    for id in from { l.u(id) }
+    l.done()
+}

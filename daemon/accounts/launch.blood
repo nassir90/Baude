@@ -1,0 +1,78 @@
+/// What a program is run with to be on an account: the host's environment without what would sign it in otherwise.
+namespace daemon.accounts
+
+const CLAUDE_KEYS: [str; 9] = [
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+]
+const FOLDER_KEYS: [str; 2] = ["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
+const CODEX_KEYS: [str; 4] = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL"]
+
+/// What a Claude Code that runs this host gives its own children. (CLAUDE_CODE_SSE_PORT is passed on, as it is today.)
+const SESSION_KEYS: [str; 21] = [
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_PID", "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH", "CLAUDE_CODE_HOST_AUTH_REFRESH_TIMEOUT_MS",
+    "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH", "CLAUDE_CODE_SDK_HAS_SESSIONS_OAUTH_REFRESH", "CLAUDE_CODE_OAUTH_SCOPES",
+    "CLAUDE_CODE_ACCOUNT_UUID", "CLAUDE_CODE_ORGANIZATION_UUID", "CLAUDE_CODE_USER_EMAIL", "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_EFFORT", "CLAUDE_CODE_SIMPLE",
+]
+
+/// How to run a program on an account. A token goes on a pipe, never in `env`: the core's `Command.secret` is the token,
+/// and `Command.env` has `variable` as "{fd}".
+pub struct Launch {
+    pub env: Map<str, str>
+    /// (the variable that names the pipe's descriptor, the token)
+    pub token: Option<(str, str)> = .None
+    /// Its account's folder, to be given its links again (`share`) before it's run: something shared may have come since.
+    pub folder: str = ""
+}
+
+priv fn without(env: Map<str, str>, keys: [str]) -> Map<str, str> {
+    let out = env.clone()
+    for k in keys { let _ = out.remove(k) }
+    out
+}
+
+/// The environment any claude is run with, from the host's.
+pub fn claude_env(vars: Map<str, str>) -> Map<str, str> { without(vars, SESSION_KEYS) }
+
+/// `env` for a claude signed in in `folder`.
+pub fn folder_env(env: Map<str, str>, folder: str) -> Map<str, str> {
+    let out = without(without(env, CLAUDE_KEYS), FOLDER_KEYS)
+    out.insert("CLAUDE_CONFIG_DIR", folder.clone())
+    out
+}
+
+/// How claude is run under an account of `s.store` ("": its own sign-in). `env` is what it'd be run with otherwise.
+pub fn claude_launch(s: State, env: Map<str, str>, profile: str) -> Launch fails { Refused } {
+    if profile == "" { return Launch { env: env.clone() } }
+    let credential = s.store.credential("claude", profile)?
+    if s.store.kind_of(profile) == "folder" {
+        return Launch { env: folder_env(env, credential), folder: credential }
+    }
+    let variable = if is_api_key(credential) { "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" } else { "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" }
+    Launch { env: without(env, CLAUDE_KEYS), token: .Some((variable, credential)) }
+}
+
+/// Links made again in an account's folder before what's run next is.
+pub fn share_first(mut h: daemon.Host, l: Launch, made: str) {
+    if l.folder != "" || made != "" { let _ = h.put_work("share", .Accounts { work: .Share { places: h.accounts.places.clone(), folder: l.folder.clone(), made: made.clone() } }) }
+}
+
+/// `env` for a codex or agy under an account (`.None`: the default one; "": its own sign-in): its CODEX_HOME. (Whether it's
+/// signed in there is for whoever runs it to have looked: `codex_signed_in`.)
+pub fn codex_environment(k: Store, env: Map<str, str>, profile: Option<str>) -> Map<str, str> fails { Refused } {
+    let on = profile ?? k.selected("codex")
+    if on == "" { return env.clone() }
+    let home = k.credential("codex", on)?
+    let out = without(env, CODEX_KEYS)
+    out.insert("CODEX_HOME", home)
+    out
+}
+
+/// A job's: a codex isn't run on an account that isn't signed in.
+pub fn codex_signed_in(env: Map<str, str>, profile: str) -> bool needs { std.sys.Fs } {
+    profile == "" || daemon.is_file("${env.get_cloned_str("CODEX_HOME") ?? ""}/auth.json")
+}

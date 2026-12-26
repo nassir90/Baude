@@ -1,0 +1,61 @@
+/// What agents said of themselves as they started (claude's answer to initialize: its commands, agents and models), kept for an
+/// app that opens a chat while no agent runs. Every chat there ever was has one and they hardly differ, so each part's held once
+/// however many chats have it.
+namespace daemon.chats
+
+priv struct InitPart { text: str = "", chats: u64 = 0 }
+
+pub struct Inits {
+    parts: Vec<InitPart> = []
+    /// Where a text is, by its hash.
+    at: std.BTreeMap<u64, u64> = std.BTreeMap.new<u64, u64>()
+    free: Vec<u64> = []
+}
+
+/// One held: the places of its names and their values, one after the other.
+pub fn Inits.hold(mut p: Inits, init: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let it = daemon.cursor(init)
+    if !daemon.is_object(it) { return out }
+    while daemon.next_field(mut it) is .Some(x) {
+        out.push(p.part(daemon.key_of(x)))
+        out.push(p.part(daemon.raw_of(x.value)))
+    }
+    // (one that said nothing of itself isn't none: a part alone stands for it)
+    if out.len() == 0 { out.push(p.part("{}")) }
+    out
+}
+
+priv fn Inits.part(mut p: Inits, text: str) -> u64 {
+    let hash = std.hash.wyhash(text, 1)
+    if p.at.get_cloned(hash) is .Some(i) {
+        if p.parts[i].text == text { p.parts[i].chats += 1; return i }
+    }
+    let new = InitPart { text: text.clone(), chats: 1 }
+    let i = try { p.free.pop()? } catch { _ => p.parts.len() }
+    if i < p.parts.len() { p.parts[i] = move new } else { p.parts.push(move new) }
+    p.at.insert(hash, i)
+    i
+}
+
+/// It's another now, or its chat's gone.
+pub fn Inits.drop(mut p: Inits, was: Vec<u64>) {
+    for i in was {
+        p.parts[i].chats -= 1
+        if p.parts[i].chats > 0 { continue }
+        let hash = std.hash.wyhash(p.parts[i].text, 1)
+        // (another text of the same hash may have its place)
+        if p.at.get_cloned(hash) == .Some(i) { let _ = p.at.remove(hash) }
+        p.parts[i] = InitPart {}
+        p.free.push(i)
+    }
+}
+
+/// One as its agent said it, "" for none.
+pub fn Inits.text(p: Inits, parts: Vec<u64>) -> str {
+    if parts.len() == 0 { return "" }
+    let f = daemon.Fields.new()
+    let i: u64 = 0
+    while i + 1 < parts.len() { f.raw(p.parts[parts[i]].text, p.parts[parts[i + 1]].text); i += 2 }
+    f.finish()
+}

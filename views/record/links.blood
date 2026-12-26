@@ -1,0 +1,77 @@
+/// A tab's link, for pasting to an agent: the file its page or its chat is in. And notebooks put in a zip.
+namespace views.record
+
+/// Its keys, wherever the focus is.
+pub fn keys(at: views.At, shift: ui.Mods, mut v: ui.View<views.Msg>) {
+    v.key(.Char { ch: 108 }, shift, msg(at, .Link(0)))
+    v.key(.Char { ch: 99 }, shift, msg(at, .Cite))
+    v.key(.Char { ch: 100 }, ui.Mods { shift: false, ..shift }, msg(at, .Bookmark))
+    v.key(.F { n: 2 }, ui.Mods {}, msg(at, .Ask("rename_open", "")))
+}
+
+/// The page tab `n` has, or with 0 the one shown.
+fn tab_of(s: views.Model, at: views.At, n: u32) -> Option<views.Page> {
+    let w = s.windows[s.window(at)]
+    let which = if n == 0 { w.front } else { n }
+    if which == 0 || w.pane(which) is .None { return .None }
+    .Some(w.page_at(which).clone())
+}
+
+fn page_of_tab(s: views.Model, at: views.At, id: str) -> Option<views.Page> { tab_of(s, at, tab_n(id)) }
+fn tab_n(id: str) -> u32 { std.num.parse_u32(id) ?? 0u32 }
+
+fn copy_link(mut s: views.Model, at: views.At, n: u32) {
+    let link = ""
+    if tab_of(s, at, n) is .Some(p) {
+        if p.area is .Files && p.what == "code" { link = p.id.clone() }
+        else if p.area is .Record && p.what == "chat" { link = chat_kept(s, p.id).path; if !link.starts_with("/") { link = "" } }
+        else if p.area is .Record && s.areas.record.folder != "" && !away(s) {
+            for x in record.places(s.areas.record.store.notebooks) { if x.book == p.host && x.page == p.id { link = "${s.areas.record.folder}/pages/${x.path}" } }
+        }
+    }
+    if link == "" { s.toast(at, words.tabs.no_link(), "", .None, 4000); return }
+    s.app.call(.Record, "copy", .Copy, link)
+    s.toast(at, words.tabs.link_copied(), "", .None, 4000)
+}
+
+/// The chat read there, and what's picked in it; "" for nothing.
+fn passage(mut s: views.Model, at: views.At) -> (record.OpenChat, str) {
+    let front = views.At { window: at.window, pane: s.windows[s.window(at)].front }
+    let page = s.here(front)
+    if !(page.area is .Record) || page.what != "chat" { return (record.OpenChat {}, "") }
+    (chat_kept(s, page.id), views.chat.picked(mut s, front).trim().clone())
+}
+
+/// What's picked in the chat, kept on the open notebook's Bookmarks page.
+fn bookmark(mut s: views.Model, at: views.At) {
+    let (chat, text) = passage(mut s, at)
+    if chat.path == "" { return }
+    if text == "" { s.toast(at, "Select a passage to bookmark first", "", .None, 4000); return }
+    let .Some(i) = here(s) else { s.toast(at, "Pick a notebook to keep the bookmark in first", "", .None, 4000); return }
+    let was = s.areas.record.store.notebooks[i].text(record.BOOKMARKS)
+    let now = record.bookmarked(was, text, chat.title, stem(chat.path), s.app.zone.stamp(s.now().to_f64() / 1000.0))
+    s.areas.record.store.notebooks[i].write(record.BOOKMARKS, now)
+    s.areas.record.turn += 1
+    changed(mut s)
+    s.toast(at, words.bookmarks.added(s.areas.record.store.notebooks[i].full_name()), "", .None, 4000)
+}
+
+/// A link to what's picked in the chat, for the notes.
+fn cite(mut s: views.Model, at: views.At) {
+    let (chat, text) = passage(mut s, at)
+    if chat.path == "" { return }
+    if text == "" { s.toast(at, "Select a passage to cite first", "", .None, 4000); return }
+    s.app.call(.Record, "copy", .Copy, record.citation(stem(chat.path), "", text))
+    s.toast(at, "Citation link copied", "", .None, 4000)
+}
+
+const PASSAGE_GONE: str = "That passage isn't in the chat any more"
+
+/// A link of the notes' own to a chat: read beside them, at its words. False: it's none.
+fn go_to_chat(mut s: views.Model, at: views.At, uri: str) -> bool {
+    let .Some((session, about)) = record.chat_link(uri) else { return false }
+    read_chat(mut s, at, "", session)
+    let front = views.At { window: at.window, pane: s.windows[s.window(at)].front }
+    if about != "" && s.here(front).what == "chat" { views.palette.find_back(mut s, front, about, PASSAGE_GONE) }
+    true
+}

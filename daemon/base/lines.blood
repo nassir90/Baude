@@ -1,0 +1,79 @@
+/// A file of lines (a transcript, a day's telemetry) read through a line at a time: never held whole, as a chat's can be
+/// hundreds of MB. For jobs, not the loop.
+namespace daemon
+
+const READ: u64 = 262_144
+
+pub struct Lines {
+    priv fd: Option<std.os.Fd> = .None
+    /// Read and not given yet: from `from` on.
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv from: u64 = 0
+    /// Where in the file the next bytes are read.
+    priv at: u64 = 0
+    priv over: bool = false
+    /// Where the whole lines given end: what to read on from the next time.
+    pub done: u64 = 0
+}
+
+/// A file's lines from an offset on (one a line starts at).
+pub fn Lines.open(path: str, from: u64) -> Lines needs { std.sys.Fs } fails { std.sys.IoError } {
+    Lines { fd: .Some(std.sys.Fs.open(path, .Read)?), at: from, done: from }
+}
+
+/// The next line, with its line break: none at the end, or where it can't be read on. The last can be one still being
+/// written, with no line break; after it there's none, whatever's come since.
+pub fn Lines.next(mut l: Lines) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if l.over { return .None }
+    let seen = l.from
+    while true {
+        let end = l.got.len()
+        if seen < end {
+            let at = std.bytes.find_byte(l.got.view_of(), seen, end, 10)
+            if at < end {
+                let line = l.got.view_of()[l.from..at + 1].to_vec()
+                l.from = at + 1
+                l.done += line.len()
+                return .Some(line)
+            }
+            seen = end
+        }
+        // (what's been given is let go of before more's read)
+        if l.from > 0 {
+            let rest = l.got.view_of()[l.from..end].to_vec()
+            l.got.clear()
+            l.got.push_bytes(rest)
+            seen -= l.from
+            l.from = 0
+        }
+        if l.more() == 0 { break }
+    }
+    l.over = true
+    if l.got.len() == l.from { return .None }
+    .Some(l.got.view_of()[l.from..l.got.len()].to_vec())
+}
+
+/// The next line that's whole, with its line break.
+pub fn Lines.next_whole(mut l: Lines) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Some(line) = l.next() else { return .None }
+    if line[line.len() - 1] == 10 { .Some(line) } else { .None }
+}
+
+/// The next whole line as text, what isn't UTF-8 in it replaced.
+pub fn Lines.next_text(mut l: Lines) -> Option<str> needs { std.sys.Fs } {
+    let .Some(line) = l.next_whole() else { return .None }
+    .Some(std.text.from_utf8_lossy(line))
+}
+
+priv fn Lines.more(mut l: Lines) -> u64 needs { std.sys.Fs } {
+    let part = std.bytes.Bytes.with_capacity(READ)
+    let n: u64 = 0
+    if l.fd is .Some(fd) { n = try { std.sys.Fs.read_at(fd, l.at, READ, mut part)? } catch { _ => 0 } }
+    if n > 0 { l.got.push_bytes(part.view_of()); l.at += n }
+    n
+}
+
+pub fn Lines.close(move l: Lines) needs { std.sys.Fs } {
+    let .Some(fd) = move l.fd else { return }
+    try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+}

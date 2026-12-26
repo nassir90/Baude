@@ -1,0 +1,32 @@
+# page strips
+wait 200
+press page 3
+show did tab 3
+at page 2
+wait 300
+press page 2
+to 330 40
+down
+by 60 0
+by 150 0
+wait 60
+up
+wait 60
+wait 400
+show moved 2
+middle page 4
+show did shut 4
+to 228 200
+shape sideways
+down
+by 80 0
+wait 40
+show side 280
+by -260 0
+wait 40
+show side shut
+shape sideways
+by 200 0
+wait 40
+show side 2
+up

@@ -1,0 +1,213 @@
+/// Send Feedback drawn: the note's dialog, the regions marked on a capture, and the bar while one's pending.
+namespace views.feedback
+
+const SEND_W: f32 = 560.0
+const MARK_W: f32 = 1100.0
+const MARK_H: f32 = 760.0
+const ROUND: f32 = 24.0
+const HEAD: f32 = 47.0
+const SIDE: f32 = 18.0
+const GAP: f32 = 10.0
+const BAR: f32 = 51.0
+/// Under the note's words, for what's in the card's corner.
+const FOOT: f32 = 38.0
+const CORNER: f32 = 6.0
+const THUMB: f32 = 160.0
+
+fn said(at: views.At, move m: Msg) -> views.Msg { .In(at, .Feedback(move m)) }
+fn dialog_w(room: ui.Size) -> f32 { std.num.min<f32>(SEND_W, room.w - 32.0) }
+
+/// The note: five lines at least, eighteen before it scrolls, fewer where the window has no room for them.
+fn note_shape(s: views.Model, w: f32, room: ui.Size) -> kit.edit.Shape {
+    let l = s.look
+    let line = l.line(kit.TEXT)
+    let strip = if s.areas.feedback.note.shots.len() > 0 { THUMB + GAP } else { 0.0 }
+    let free = room.h - s.edges.top - s.edges.bottom - ROUND * 2.0 - HEAD - 12.0 - SIDE - GAP - line - FOOT - strip
+    kit.edit.Shape {
+        width: w - SIDE * 2.0 - 2.0, size: kit.TEXT, signs: .OnLine, chat: true, ground: .Some(ground(l)), pad_x: 16.0, pad_y: 12.0
+        least: std.num.max<f32>(line * 5.0 + 16.0, 140.0 - FOOT), most: std.num.max<f32>(std.num.min<f32>(line * 18.0 + 24.0, free), line * 2.0 + 24.0)
+    }
+}
+
+/// The card's colour as it lies on the dialog.
+fn ground(l: look.Look) -> ui.Color { look.mix(l.c.dialog_bg_color, l.c.card_bg_color.with_alpha(1.0), l.c.card_bg_color.a) }
+
+fn text_id(o: views.Over) -> ui.Id { views.place_over(o).child("body").child("card").child("words").child("text") }
+
+/// A dialog's head: a button at each end, and its name between.
+fn head(s: views.Model, w: f32, title: str, mut v: ui.View<views.Msg>, left: (str, views.Msg), right: (str, bool, views.Msg)) {
+    let l = s.look
+    let name = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD), text_align: .Some(.Center) })
+    v.stack("head", ui.Box { w: .Fixed(w), h: .Fixed(HEAD) }) { mut v =>
+        v.row("named", ui.Box { w: .Fixed(w), h: .Fixed(HEAD), align: .Center }) { mut v => v.text_box("title", title, .Fixed(w), .Fixed(l.line(kit.TEXT)), name) }
+        v.row("buttons", ui.Box { w: .Fixed(w), h: .Fixed(HEAD), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            kit.button(l, s.kit, mut v, "left", kit.Button { label: left.0.clone() }, left.1.clone())
+            v.spacer("between", .Fill, .Fixed(1.0))
+            kit.button(l, s.kit, mut v, "right", kit.Button { label: right.0.clone(), kind: .Suggested, disabled: right.1 }, right.2.clone())
+        }
+    }
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.what == SEND { send(s, o.at, text_id(o), room, mut v) } else if o.what == MARK { regions(s, o.at, room, mut v) } else if o.what == MERGE || o.what == DISCARD { sure(s, o, room, mut v) }
+}
+
+/// `text` is the note's box, once it's drawn.
+fn send(s: views.Model, at: views.At, text: ui.Id, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let f = s.areas.feedback
+    let w = room.w
+    let inner = w - SIDE * 2.0
+    let empty = !f.note.can_save()
+    head(s, w, words.feedback.title(), mut v, (words.common.cancel(), said(at, .Cancel)), (words.common.save(), empty, said(at, .Save)))
+    v.col("body", ui.Box { w: .Fixed(w), gap: GAP, pad: ui.Insets { left: SIDE, top: 12.0, right: SIDE, bottom: SIDE } }) { mut v =>
+        if f.note.shots.len() > 0 { strip(s, at, inner, mut v) }
+        let tall = f.edit.height()
+        let card = v.style(ui.Style { bg: .Some(ground(l)), radius: l.card(12.0), border_w: 1.0, border: .Some(look.mix(l.c.dialog_bg_color, l.c.rule.with_alpha(1.0), l.c.rule.a)) })
+        v.stack("card", ui.Box { w: .Fixed(inner), h: .Fixed(tall + FOOT + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
+            v.col("under", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT) }) { mut v =>
+                let i_beam = v.style(ui.Style { caret_ink: kit.shape(.Text) })
+                v.spacer("text", .Fill, .Fixed(tall))
+                v.row("rest", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(FOOT), style: i_beam }) { mut v => v.on_click(said(at, .Focus)) }
+            }
+            v.col("words", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall) }) { mut v =>
+                f.edit.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Feedback(.Edit(move ev))) })
+            }
+            v.row("corner", ui.Box { w: .Fixed(inner - 2.0), h: .Fixed(tall + FOOT), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: CORNER, bottom: CORNER } }) { mut v =>
+                let tip = if under(s, at) { words.feedback.capture_open() } else { words.feedback.add_capture() }
+                kit.button(l, s.kit, mut v, "add", kit.Button { icon: .ListAdd, kind: .Flat, small: true, pill: true, tip, disabled: f.note.shots.len() >= client.SHOTS_MOST }, said(at, .Add))
+                views.voice.corner(s, at, .Note, text, ground(l), f.edit.text.trim() != "", said(at, .Save), words.common.save(), mut v)
+            }
+        }
+        if s.app.has_open_chat() { attach(s, at, f.note.transcripts, mut v) }
+    }
+}
+
+fn attach(s: views.Model, at: views.At, on: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let box = v.style(ui.Style { radius: 4.0, border_w: 1.0, border: .Some(kit.dim(l, 0.4)), bg: if on { .Some(l.c.accent_bg_color) } else { .None } })
+    v.row("attach", ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(l.line(kit.TEXT), 16.0)), gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(said(at, .Attach))
+        v.row("box", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: box }) { mut v => }
+        kit.text(l, mut v, "label", words.feedback.attach_transcripts(), kit.TEXT, kit.ink(l))
+    }
+    v.describe(if on { ui.CHECKED } else { 0u8 }, words.feedback.attach_transcripts())
+}
+
+/// The captures, side by side, smaller where they'd not all fit.
+fn strip(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let shots = s.areas.feedback.note.shots
+    let n = shots.len().to_f32()
+    let most = std.num.min<f32>(THUMB, (w - 8.0 * (n - 1.0)) / n)
+    let shade = ui.Color.from_rgb(0x000000, 0.6)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    v.row("strip", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+        for x in shots {
+            let k = most / std.num.max<i64>(x.w, x.h).to_f32()
+            let (pw, ph) = (std.f32.round(x.w.to_f32() * k), std.f32.round(x.h.to_f32() * k))
+            v.stack_at("capture", x.n, ui.Box { w: .Fixed(pw), h: .Fixed(ph) }) { mut v =>
+                v.stack("whole", ui.Box { w: .Fixed(pw), h: .Fixed(ph) }) { mut v =>
+                    v.on_click(said(at, .Mark(x.n)))
+                    kit.picture(s.kit.pictures, mut v, "picture", picture_of(x.n), pw, ph)
+                    let line = v.style(ui.Style { border_w: 1.0, border: .Some(l.c.accent_bg_color), radius: 1.0 })
+                    for i in 0..x.marks.len() {
+                        let m = x.marks[i]
+                        piece(mut v, "region", i, m.x.to_f32() * k, m.y.to_f32() * k, std.num.max<f32>(m.w.to_f32() * k, 2.0), std.num.max<f32>(m.h.to_f32() * k, 2.0), line)
+                    }
+                    let tag = if x.marks.len() == 0 { if l.width(mut v, words.feedback.click_to_mark(), 11.0) > pw - 16.0 { words.ours.mark() } else { words.feedback.click_to_mark() } } else { words.feedback.regions(x.marks.len()) }
+                    let tw = std.num.min<f32>(std.f32.ceil(l.width(mut v, tag, 11.0)) + 1.0, pw - 16.0)
+                    let th = l.line(11.0)
+                    let pill = v.style(ui.Style { bg: .Some(shade), radius: 4.0 })
+                    v.stack("tag", ui.Box { w: .Fixed(tw + 12.0), h: .Fixed(ph - 4.0), pad: ui.Insets { left: 4.0, top: ph - 4.0 - th, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        v.row("pill", ui.Box { w: .Fixed(tw + 8.0), h: .Fixed(th), style: pill, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => kit.line(l, mut v, "said", tag, 11.0, white, tw) }
+                    }
+                }
+                v.describe(0, words.feedback.mark_capture())
+                let dot = v.style(ui.Style { bg: .Some(shade), radius: 10.0 })
+                v.stack("corner", ui.Box { w: .Fixed(pw - 2.0), h: .Fixed(22.0), pad: ui.Insets { left: pw - 22.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.row("drop", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: dot }) { mut v =>
+                        v.on_click(said(at, .Drop(x.n)))
+                        kit.icon(l, mut v, "x", .WindowClose, 12.0, white)
+                    }
+                    v.describe(0, words.feedback.remove_capture())
+                }
+            }
+        }
+    }
+}
+
+/// A box at its place on a picture.
+priv fn piece(mut v: ui.View<views.Msg>, key: str, n: u64, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId) {
+    v.stack_at(key, n, ui.Box { w: .Fixed(x + w), h: .Fixed(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("at", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) }
+}
+
+fn regions(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (w, h) = (room.w, room.h)
+    head(s, w, words.feedback_regions.title(), mut v, (words.common.clear(), said(at, .Clear)), (words.common.done(), false, said(at, .Done)))
+    let .Some(i) = marked(s) else { return }
+    let x = s.areas.feedback.note.shots[i]
+    let hint = l.line(kit.TEXT)
+    let k = std.num.min<f32>((w - 40.0) / x.w.to_f32(), (h - HEAD - hint - 6.0 - 20.0) / x.h.to_f32())
+    let (pw, ph) = (std.f32.round(x.w.to_f32() * k), std.f32.round(x.h.to_f32() * k))
+    let accent = l.c.accent_bg_color
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    v.col("body", ui.Box { w: .Fixed(w), h: .Fixed(h - HEAD), gap: 6.0, align: .Center }) { mut v =>
+        kit.text(l, mut v, "hint", words.feedback_regions.hint(), kit.TEXT, kit.dim(l))
+        let arrow = v.style(ui.Style { caret_ink: kit.shape(.Default), clip_children: true })
+        v.stack("picture", ui.Box { w: .Fixed(pw), h: .Fixed(ph), style: arrow }) { mut v =>
+            kit.picture(s.kit.pictures, mut v, "whole", picture_of(x.n), pw, ph)
+            let line = v.style(ui.Style { border_w: 2.0, border: .Some(accent), radius: 3.0 })
+            let tab = v.style(ui.Style { bg: .Some(accent) })
+            for i in 0..x.marks.len() {
+                let m = x.marks[i]
+                let (mx, my, mw, mh) = (m.x.to_f32() * k, m.y.to_f32() * k, m.w.to_f32() * k, m.h.to_f32() * k)
+                piece(mut v, "region", i, mx, my, mw, mh, line)
+                let n = "${i + 1}"
+                let tw = std.f32.ceil(l.width(mut v, n, 12.0)) + 10.0
+                let top = if my >= 22.0 { my - 20.0 } else { my }
+                let left = std.num.max<f32>(mx + mw - tw, 0.0)
+                v.stack_at("number", i, ui.Box { w: .Fixed(left + tw), h: .Fixed(top + 20.0), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.row("tab", ui.Box { w: .Fixed(tw), h: .Fixed(20.0), align: .Center, justify: .Center, style: tab }) { mut v => kit.text(l, mut v, "n", n, 12.0, white) }
+                }
+            }
+            if s.areas.feedback.drag is .Some(d) {
+                let bare = v.style(ui.Style { border_w: 2.0, border: .Some(accent) })
+                let x0 = std.num.clamp<f32>(std.num.min<f32>(d.0, d.2), 0.0, pw)
+                let y0 = std.num.clamp<f32>(std.num.min<f32>(d.1, d.3), 0.0, ph)
+                let x1 = std.num.clamp<f32>(std.num.max<f32>(d.0, d.2), 0.0, pw)
+                let y1 = std.num.clamp<f32>(std.num.max<f32>(d.1, d.3), 0.0, ph)
+                piece(mut v, "drag", 0, x0, y0, x1 - x0, y1 - y0, bare)
+            }
+        }
+        v.on_input(|move ev: ui.InputEvent| -> ui.Reply<views.Msg> {
+            match ev.kind { .Down { .. } | .Move | .Up { .. } | .Cancel => .Send(said(at, .Pen(move ev))), _ => .Pass }
+        })
+    }
+}
+
+/// How much of that window's foot the Capture bar takes.
+pub fn bar_height(s: views.Model, window: u32) -> f32 { if s.areas.feedback.bar == window && window != 0 { BAR + s.edges.bottom } else { 0.0 } }
+
+/// The Capture bar, under all of the window's own.
+pub fn bar(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let tall = bar_height(s, at.window)
+    if tall == 0.0 { return }
+    let l = s.look
+    let bg = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color) })
+    let edge = v.style(ui.Style { bg: .Some(look.mix(l.c.dialog_bg_color, l.c.rule.with_alpha(1.0), l.c.rule.a)) })
+    views.part(mut v, "capture", ui.Rect { x: 0.0, y: room.h - tall, w: room.w, h: tall }) { mut v =>
+        v.col("bar", ui.Box { w: .Fixed(room.w), h: .Fixed(tall), style: bg }) { mut v =>
+            v.rect("edge", ui.Box { w: .Fixed(room.w), h: .Fixed(1.0), style: edge })
+            v.row("row", ui.Box { w: .Fixed(room.w), h: .Fixed(BAR - 1.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                let ends = std.f32.ceil(l.width(mut v, words.common.cancel(), kit.TEXT)) + std.f32.ceil(l.width(mut v, words.feedback.capture(), kit.TEXT)) + 52.0
+                kit.icon(l, mut v, "icon", .CameraPhoto, 16.0, kit.ink(l))
+                kit.line(l, mut v, "said", words.feedback.capture_bar(), kit.TEXT, kit.ink(l), std.num.max<f32>(room.w - 24.0 - 30.0 - kit.icon_size(l, 16.0) - ends, 0.0))
+                kit.button(l, s.kit, mut v, "cancel", kit.Button { label: words.common.cancel() }, said(at, .Back))
+                kit.button(l, s.kit, mut v, "capture", kit.Button { label: words.feedback.capture(), kind: .Suggested }, said(at, .Capture))
+            }
+        }
+    }
+}

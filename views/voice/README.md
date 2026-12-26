@@ -1,0 +1,63 @@
+# Voice
+
+What `rust/voice` and the Rust app's use of it do, in the order the owner meets it. Each part lands as it works.
+
+## Who does what
+
+| | |
+|---|---|
+| `client/dictation.blood` | What a held Space means, how heard words go into a box, when they're sent, the last words following a message out. No clock, sound or window of its own: told the time and what was heard, so its tests need neither. |
+| `client/call.blood` | Talking with a chat: when a turn's sent, what of a reply is read aloud, being spoken over, which models were chosen. |
+| `views/voice/` | The keys, the microphone button, the card, the picker; which box is dictated into. |
+| `views/voice/boxes.blood` | Which boxes can be spoken into, and what each says of itself: a box is an `Into`, and offers its events to `typed`; the microphone, the held key's chip and the corner they're in. |
+| `views/voice/over_picture.blood` | The microphone over an open picture, the card it opens, and the chats under its name. |
+| `desktop/native/speech.m` | The microphone, the sound that's played, and the helper's process. |
+| `desktop/native/card.m` | The card over other apps: shows what `views/voice/card.blood` says and tells what's pressed on it. |
+| `desktop/native/models.m` | Which models are here, and getting them: `--install-voice-models cpu`, `parakeet-v2` or `parakeet-v3`, in a terminal, as `rust/voice/models.sh`. `BAUDE_VOICE_LIST` names a test's own files. |
+| `desktop/speech/` | The helper, `baude-speech`: finds speech (Silero), hears words (NeMo streaming, Parakeet, Whisper), reads aloud (Pocket). A program of its own, so a model of 600 MB, or a crash in one, isn't in the app. Links sherpa-onnx 2.0.4, as the Rust app does. |
+| `client/codex_call.blood`, `views/voice/codex.blood` | A Codex call: what the host says of it, and what's sent there. `desktop/native/opus.m` packs and opens its sound with the Mac's own Opus. |
+| The host | A Codex call: `voice_call`, `voice_speak`, `voice_event`. The app only sends and plays its sound. |
+
+`BAUDE_VOICE_DIR` is where the models are (`~/.cache/baude-voice` without it), the same folder and names as the Rust app's: whoever has them there has them here. `BAUDE_SPEECH` names another helper; the tests' (`test/speech.py`) hears what a test writes down for it, and no test opens a microphone or makes a sound.
+
+## Order
+
+1. **Dictating into the message box.** Space held in it (190 ms Dictate), its chip, words as they're said, Enter or Space held sends and it goes on, Shift+Space sends by itself after a pause, Esc and the button stop it with the words kept. Following the chat in front. What's said when the models aren't there.
+2. **The button and the picker.** The microphone where Send is while there's nothing to send; held, which models hear and speak, for this chat.
+3. **Talking with an agent on this computer.** Call and Call →, replies read aloud, speaking over them, permissions asked aloud.
+4. **Codex calls**, through the chat's host.
+5. **Away from the box.** The floating card, the pill over another chat's box, the waves in the list, the microphone over a picture.
+6. **Other boxes.** Inbox replies, Feedback, Meta.
+7. **Getting the models.** The rows in Settings → Dependencies, and the download with its progress, only when asked for.
+8. **Web and Android.** Rust's web app has no voice. Android's goes through a host's Codex.
+
+
+
+## The helper's lines
+
+In: one byte, `J` or `A`, four of length (little end first), then JSON or 16-bit 16 kHz mono sound. Out: a line of JSON each.
+
+| in | |
+|---|---|
+| `{do: "dictate", to, input}` | Hear for `to`, a number, with `input` (`streaming`, `parakeet-v3`, `parakeet-v2`, `whisper`, `parakeet-mlx`, `whisper-mlx`). |
+| `{do: "route", to}` | What's said from here on is another's. The phrase being said ends here. |
+| `{do: "stop"}` | No more sound: finish what was said. |
+| `{do: "call", to, input, voice}` | As `dictate`, and read aloud in `voice` what `say` gives. |
+| `{do: "say", turn, text}` | Read this aloud, unless `turn` is past: one more each time the person speaks, or stops it. |
+| `{do: "hush", turn}` | Quiet; it's this turn now. |
+| `{do: "check", input, voice}` | Whether these models are on this computer. |
+
+| out | |
+|---|---|
+| `{to, what: "open"}` | Its models are there: the microphone is opened now, not before. |
+| `{to, what: "onset"}` | Somebody's speaking. |
+| `{to, what: "partial" \| "said", text}` | The phrase so far; the whole of it. |
+| `{to, what: "cut"}` | No phrase begins for `to` any more. |
+| `{to, what: "done"}` | All of `to`'s words are given. |
+| `{what: "sound", turn, rate, pcm}` | A piece of what's read aloud. `{what: "spoke", turn}`: all of it's made. Neither reaches the app. |
+| `{what: "checked", text}` | Why the chosen models can't be used, "" when they can. |
+| `{to, what: "failed", text}` | Why it stopped, or why it can't begin: no `open` came, and the microphone was never on. |
+
+The app gets the same lines as `speech` news, and three of the shell's own: `{what: "receiving", on}`, the microphone gives sound; `{what: "speaking", on}`, a reply's being heard; `{what: "gone", text}`, the helper ended.
+
+`desktop/speech/build.sh` links the library the Rust app's build left on this computer and fetches nothing. `library.sha256` is the one looked through: its archives name no function that opens a connection or starts a program but `popen`, in Kaldi's file reader, for paths ending in `|`; ours never do.

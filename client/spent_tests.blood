@@ -1,0 +1,22 @@
+namespace client_tests
+
+/// What a host answers of what was used: one day of one person's, or nothing.
+fn spent_reply(host: str, some: bool) -> client.Reply {
+    let day = "{\"day\":\"2023-11-14\",\"input\":10,\"output\":5,\"cache_read\":0,\"cache_write\":0,\"tokens\":15}"
+    let by = if some { "{\"operator\":\"o1\",\"days\":[${day}]}" } else { "" }
+    client.Reply { area: .Access, op: "", host: host.clone(), tag: "all", body: "{\"usage\":{\"days\":[],\"rate\":[],\"operators\":[${by}]}}" }
+}
+
+test "that nothing was used isn't one host's to say while another hasn't answered" {
+    let p = client.Spent {}
+    let _ = p.show(["a", "b"], NOON)
+    assert !p.known()
+    p.took(spent_reply("a", false))
+    assert !p.known()
+    p.took(spent_reply("b", false))
+    assert p.known()
+    let q = client.Spent {}
+    let _ = q.show(["a", "b"], NOON)
+    q.took(spent_reply("b", true))
+    assert q.known()
+}

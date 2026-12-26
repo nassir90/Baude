@@ -1,0 +1,54 @@
+namespace record_tests
+
+fn told(said: Vec<(str, bool)>, known: Vec<str>) -> Vec<str> {
+    let t = record.Tagger.new()
+    record.unexplained([(t.read([m.0.clone()]), m.1) for m in said], [t.read([k.clone()]) for k in known])
+}
+fn one(text: str) -> Vec<str> { told([(text.clone(), true)], []) }
+
+const SAYS: str = "Then the platform restarts the current job."
+
+test "the platform is unexplained till it's introduced" {
+    assert one(SAYS) == ["the platform", "the current job"]
+    // (introduced anywhere in the chat: later, or by the person)
+    assert told([(SAYS, true), ("I set up a new platform.", true)], []) == ["the current job"]
+    assert told([("I have a job on an old platform", false), (SAYS, true)], []).len() == 0
+    // (the notes know it, however they say it; a "the" of the chat's own doesn't introduce)
+    assert told([(SAYS, true)], ["platforms: where apps run"]) == ["the current job"]
+    assert told([("restart the platform", false), (SAYS, true)], []) == ["the platform", "the current job"]
+}
+
+test "what names itself or every chat has is left" {
+    assert one("Click the Save button in the build_app step. The user started the conversation, the chat.").len() == 0
+}
+
+test "words that are mostly verbs are nouns after the" {
+    assert one("The build failed because the staging database was down.") == ["The build", "the staging database"]
+    assert one("The platform's backend restarts the workers.") == ["The platform's backend", "the workers"]
+    assert one("The clients reconnect once the scheduler picks up the batches.") == ["The clients", "the scheduler", "the batches"]
+}
+
+test "a verb after a known noun isn't part of it" {
+    for says in [
+        "There is a script. The script doesn't run, the script’ll stop."
+        "The user can't click it. The conversation doesn't end."
+        "I set up a job. The job's done. The 'job' starts now."
+        "I wrote a daemon, a parser and a server. The daemon spawns workers. The parser skips blank lines. The server logs errors. The server listens."
+        "The first runs hourly. The same goes for tests. The latter means more work. The new one works."
+        "The 404 is expected. The 3 are fine and the 12 were lost."
+    ] { assert one(says) == Vec.new<str>() }
+    assert one("The script doesn't run.") == ["The script"]
+    assert one("The old build failed, and the server logs grew.") == ["The old build", "the server logs"]
+}
+
+test "one and many are the same noun" {
+    for (many, single) in [
+        ("platforms", "platform"), ("caches", "cache"), ("branches", "branch"), ("queries", "query"), ("databases", "database"), ("processes", "process"), ("status", "status"),
+        ("analyses", "analysis"), ("aliases", "alias"), ("boxes", "box"), ("menus", "menu"), ("apis", "api"), ("gpus", "gpu"), ("cookies", "cookie"), ("lens", "lens"), ("shelves", "shelf"), ("releases", "release")
+    ] { assert told([("I added a ${single}. Then the ${many} are cleared.", true)], []) == Vec.new<str>() }
+}
+
+test "what's to be learned isn't known" {
+    assert record.without_to_learn("# A\nx\n## To learn\n- the platform\n## B\ny\n") == "# A\nx\n## B\ny\n"
+    assert record.without_to_learn("x\n## To Learn\n- the platform\n") == "x\n" && record.without_to_learn("x") == "x"
+}

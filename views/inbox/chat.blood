@@ -1,0 +1,43 @@
+/// An ask where it was raised: its card in the chat, and the line over the chat's box while what's typed there answers it.
+namespace views.inbox
+
+/// Before its row is laid: its boxes made, `w` wide. True when there's such an ask.
+pub fn ask_ready(mut s: views.Model, at: views.At, item: client.Item, w: f32) -> bool {
+    let .Some(a) = s.areas.inbox.i.ask(s.app.hosts, item) else { return false }
+    let k = s.seat(at)
+    if a.writes_to() && a.waiting() { reply_ready(mut s, k, a, w - sides(.Chat, paper_of(s, a, .Chat)).0 - sides(.Chat, paper_of(s, a, .Chat)).1) }
+    fields_ready(mut s, k, a)
+    true
+}
+
+/// Lays an ask's card in a row of the chat's page, `x` in and `w` wide: its words, and `h`. `ask_ready` first.
+pub fn ask_lay(s: views.Model, at: views.At, item: client.Item, mut r: kit.page.Row, x: f32, w: f32) {
+    if card_of(s, item, .Chat, w) is .Some(c) { lay_card(s, at, c, mut r, x, w) } else { r.parts.clear(); r.h = 0.0 }
+}
+
+/// Draws row `i` of the chat's page as that card, its words with it.
+pub fn ask_draw(s: views.Model, at: views.At, item: client.Item, p: kit.page.Page, i: u64, x: f32, w: f32, mut v: ui.View<views.Msg>) {
+    if card_of(s, item, .Chat, w) is .Some(c) { card(s, at, c, p, i, x, w, mut v) }
+}
+
+/// Goes up as any ask changes: rows with one are laid again then.
+pub fn turn(s: views.Model) -> u64 { s.areas.inbox.turn }
+
+/// Whether an ask of this id is known here.
+pub fn has_ask(s: views.Model, item: client.Item) -> bool { s.areas.inbox.i.ask(s.app.hosts, item) is .Some(_) }
+
+const BAR: f32 = 28.0
+
+/// How tall the line over that chat's box is: 0 while it writes to the chat.
+pub fn reply_bar_h(s: views.Model, chat: client.Item, files: bool) -> f32 { if s.areas.inbox.i.replying_in(chat, files) is .Some(_) { BAR } else { 0.0 } }
+
+/// Which ask what's typed in a chat's box answers, and × to write to the chat again.
+pub fn reply_bar(s: views.Model, at: views.At, chat: client.Item, files: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let .Some(r) = s.areas.inbox.i.replying_in(chat, files) else { return }
+    let l = s.look
+    v.row("reply-bar", ui.Box { w: .Fixed(w), h: .Fixed(BAR), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+        kit.icon(l, mut v, "icon", .MailReplySender, 14.0, kit.dim(l))
+        kit.line(l, mut v, "title", r.title, kit.TEXT, kit.dim(l), std.num.max<f32>(w - 20.0 - 14.0 - 12.0 - 26.0, 40.0))
+        kit.button(l, s.kit, mut v, "off", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tight: true, pill: true, glyph: 12.0, tip: words.inbox.reply_off() }, msg(at, .ReplyOff))
+    }
+}

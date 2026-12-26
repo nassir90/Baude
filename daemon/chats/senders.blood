@@ -1,0 +1,167 @@
+/// Who a message is from: what its connection is, never what it says of itself. Kept beside the chat by the message's uuid,
+/// and said to the agent when it isn't the chat's own operator who wrote.
+namespace daemon.chats
+
+/// The fields a sender has, in the order they're written.
+const SENDER_FIELDS: Vec<str> = ["name", "host", "host_name", "session", "bot", "task", "task_name", "run"]
+const KINDS: Vec<str> = ["bot", "chat", "subagent", "host", "operator"]
+
+/// A sender as given (another member's, a part's), cleaned: its words on one line and cut short, anything else left out.
+pub fn clean_sender(given: str) -> str {
+    let c = daemon.cursor(given)
+    let f = daemon.Fields.new()
+    let kind = daemon.text_at(c, "kind")
+    f.text("kind", if KINDS.any(|k| k == kind) { kind } else { "host" })
+    for key in SENDER_FIELDS { word(mut f, key, daemon.tidy(daemon.text_at(c, key), 120)) }
+    let over = daemon.text_at(c, "over")
+    if over == "finished" || over == "stopped" || over == "failed" { f.text("over", over) }
+    word(mut f, "operator", daemon.tidy(daemon.text_at(c, "operator"), 120))
+    f.finish()
+}
+
+/// Who a message on a connection is from, as JSON; "" for the chat's own user on a host with no operators. `m` is the
+/// request: on this machine, it names which chat's tools or which agent sends it (nothing's allowed by that).
+pub fn sent_by(h: daemon.Host, conn: u64, m: std.json.Cursor) -> str {
+    let .Some(c) = h.conn(conn) else { return "" }
+    let named = daemon.text_at(m, "as")
+    if c.origin is .Some(o) {
+        let f = daemon.Fields.new()
+        if o.sender != "" {
+            let s = daemon.cursor(o.sender)
+            f.text("kind", daemon.text_at(s, "kind"))
+            for key in SENDER_FIELDS { if key != "host" && key != "host_name" { word(mut f, key, daemon.text_at(s, key)) } }
+            word(mut f, "over", daemon.text_at(s, "over"))
+        }
+        else if daemon.is_id(named) { f.text("kind", "chat"); f.text("session", named) }
+        else if h.operator(conn) != "" { f.text("kind", "operator"); f.text("name", operator_name(h, h.operator(conn))) }
+        else { return "" }
+        f.text("host", o.member)
+        let name = daemon.mesh.name_of(h, o.member)
+        if name != "" && name != daemon.shorten(o.member, 8) { f.text("host_name", name) }
+        word(mut f, "operator", h.operator(conn))
+        return clean_sender(f.finish())
+    }
+    let f = daemon.Fields.new()
+    let as_meta = daemon.flag_at(m, "as_meta")
+    let agent = daemon.text_at(m, "as_agent")
+    let chat = if c.acting != "" { c.acting.clone() } else { named.clone() }
+    if as_meta || chat == "" && agent != "" {
+        f.text("kind", "chat"); f.text("name", if as_meta { "Meta" } else { agent })
+    }
+    else if h.chats.at(chat) is .Some(i) {
+        let from = h.chats.all[i]
+        let bot = from.meta.bot_name() ?? ""
+        f.text("kind", if bot != "" { "bot" } else { "chat" })
+        word(mut f, "name", if bot != "" { bot } else { from.title() ?? "" })
+        f.text("session", chat)
+    }
+    else if chat == "" && h.core.access.owner != "" { f.text("kind", "operator"); f.text("name", operator_name(h, h.core.access.owner)) }
+    else { return "" }
+    f.text("host", h.id); f.text("host_name", h.name)
+    word(mut f, "operator", h.core.access.owner)
+    clean_sender(f.finish())
+}
+
+/// Whether a sender's a person's own words, by this operator's ("" for a chat with none: nobody's but its own user's).
+pub fn is_own(sender: str, operator: str) -> bool {
+    if sender == "" || sender == "null" { return true }
+    let c = daemon.cursor(sender)
+    daemon.text_at(c, "kind") == "operator" && daemon.text_at(c, "operator") == operator
+}
+
+priv fn escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// A message's content (raw JSON) as its agent's given it: said first whom it's from.
+pub fn said_by(sender: str, content: str) -> str { said_to_agent(sender, "", content) }
+
+/// The same; `owner`: it's a person's, but not this one's, whose chat it is.
+fn said_to_agent(sender: str, owner: str, content: str) -> str {
+    let c = daemon.cursor(sender)
+    let kind = daemon.text_at(c, "kind")
+    let name = daemon.some_text(c, "name")
+    let who = match kind {
+        "bot" => if name is .Some(n) { "${n}, a Bot" } else { "a Bot" },
+        "subagent" => if name is .Some(n) { "subagent “${n}”" } else { "a subagent" },
+        "chat" => if name is .Some(n) { "chat “${n}”" } else { "a chat" },
+        _ => name.clone() ?? "the host",
+    }
+    if kind != "host" { if daemon.some_text(c, "host_name") is .Some(on) { who.push(" on ${on}") } }
+    let head = "<baude-sender"
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) {
+        let .Some(v) = daemon.as_text(x.value) else { continue }
+        head.push(" ${daemon.key_of(x)}=\"${escaped(v).replace("\"", "&quot;").replace("'", "&#x27;")}\"")
+    }
+    let line = if owner != "" { words.operators.speaks(who, owner) } else { "A message from $who, not from your user" }
+    head.push(">${escaped(line)}</baude-sender>\n\n")
+    let given = daemon.cursor(content)
+    if daemon.as_text(given) is .Some(text) { return daemon.quoted("${head}${text}") }
+    let blocks: Vec<str> = []
+    let put = false
+    if daemon.kind_of(given) is .Array {
+        let each = given
+        while daemon.next_of(mut each) is .Some(b) {
+            if !put && is_block(b, "text") {
+                put = true
+                blocks.push(daemon.set_field(daemon.raw_of(b), "text", daemon.quoted("${head}${daemon.text_at(b, "text")}")))
+            } else { blocks.push(daemon.raw_of(b)) }
+        }
+    }
+    let first = "{\"type\":\"text\",\"text\":${daemon.quoted(head.trim_end())}}"
+    let all = if put || blocks.len() == 0 { std.text.join(blocks, ",") } else { "${first},${std.text.join(blocks, ",")}" }
+    "[${if all == "" { first } else { all }}]"
+}
+
+pub fn senders_path(dir: str, id: str) -> str { "${dir}/senders/${id}.json" }
+
+/// Everyone kept who wrote to a chat, by their messages' uuids; what isn't a sender left out. `.None`: it can't be read.
+pub fn kept_senders(dir: str, id: str) -> Option<str> needs { std.sys.Fs } {
+    let path = senders_path(dir, id)
+    if !daemon.is_file(path) { return .Some("{}") }
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return .None }
+    if !daemon.is_json(text) || !daemon.is_object(daemon.cursor(text)) { return .None }
+    let f = daemon.Fields.new()
+    let it = daemon.cursor(text)
+    while daemon.next_field(mut it) is .Some(x) {
+        let uuid = daemon.key_of(x)
+        if daemon.is_id(uuid) && KINDS.any(|k| k == daemon.text_at(x.value, "kind")) { f.raw(uuid, daemon.raw_of(x.value)) }
+    }
+    .Some(f.finish())
+}
+
+// Who may have it delivered
+
+/// Whoever's at a connection, as what they send is judged by, now and each time it's delivered.
+pub fn writer_of(h: daemon.Host, conn: u64) -> Writer {
+    if conn == 0 { return .Host }
+    let .Some(c) = h.conn(conn) else { return .Nobody }
+    let .Some(o) = c.origin else { return .Host }
+    .Member { by: started_of(h, o) }
+}
+
+pub fn started_of(h: daemon.Host, o: daemon.Origin) -> StartedBy {
+    StartedBy {
+        id: o.member.clone(), verified: o.verified, operator: o.operator.clone(), acting: o.acting.clone(),
+        most: if o.most == .HostWrite { "" } else { o.most.name() },
+        chat: o.chat != "", session: if o.chat == "?" { "" } else { o.chat.clone() },
+        // (its own user's, through a chat of theirs here: from another machine it's what that machine says, and judged)
+        ours: o.chat != "" && o.verified && o.member == h.id,
+    }
+}
+
+pub fn StartedBy.origin(s: StartedBy) -> daemon.Origin {
+    daemon.Origin {
+        member: s.id.clone(), verified: s.verified, operator: s.operator.clone(), acting: s.acting.clone(),
+        chat: if !s.chat { "" } else if s.session == "" { "?" } else { s.session.clone() },
+        most: if s.most == "" { .HostWrite } else { daemon.core.Level.of(s.most) },
+    }
+}
+
+/// The level a writer lacks to have something delivered to a chat, `.None` when it may be: to write to it, and Host Write
+/// too for what's more than a message (`more`).
+pub fn Writer.lacks(w: Writer, h: daemon.Host, chat: str, more: bool) -> daemon.core.Level {
+    let o = match w { .Host => return .None, .Nobody => return .BaudeWrite, .Member { by } => by.origin() }
+    if !h.core.access.reach(o, shared(h, chat)).has(.Write) { return .BaudeWrite }
+    if more && !h.core.access.level(o).has(.HostWrite) { return .HostWrite }
+    .None
+}

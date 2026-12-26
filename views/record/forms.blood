@@ -1,0 +1,116 @@
+/// The forms Meta brings up in Record for the person to finish and submit: a page, in the notebook Meta knows is open, or a notebook.
+namespace views.record
+
+/// Their values that aren't fields: whose notebooks were picked as it came up, and the notebook a page goes in.
+const ON: str = "on"
+const IN: str = "notebook"
+
+fn name_field(what: str) -> client.FormField { client.FormField { name: "name", label: words.meta_app.its_name(), what: what.clone(), hint: words.meta_app.its_name() } }
+
+fn form_shape(s: views.Model, name: str, book: str) -> Option<client.FormShape> {
+    match name {
+        "new_page" => {
+            let under: Vec<(str, str)> = [("", words.record_meta.top())]
+            let body = ""
+            if s.areas.record.store.book(book) is .Some(i) {
+                body = s.areas.record.store.notebooks[i].full_name()
+                for p in record.ordered(s.areas.record.store.notebooks[i].pages) { under.push((p.clone(), p.clone())) }
+            }
+            .Some(client.FormShape { heading: words.record_meta.new_page(), body, verb: words.common.add(), fields: [
+                name_field("the page's own name")
+                client.FormField { name: "under", label: words.record_meta.under(), what: "the page it goes under, or (the top)", choice: true, options: move under }
+                client.FormField { name: "text", label: words.tasks.text(), what: "what it says, in Markdown (or empty)", long: true }
+            ] })
+        }
+        "new_notebook" => .Some(client.FormShape { heading: words.record_meta.new_notebook(), verb: words.common.create(), fields: [name_field("the notebook's name")] })
+        _ => .None
+    }
+}
+
+/// What it would make, a page's whole name or a notebook's; or what's still wrong with it.
+fn form_makes(s: views.Model, f: client.MetaForm) -> Result<str, str> {
+    if f.get(ON) != whose(s) { return .Err(words.record_meta.other_host()) }
+    if f.name == "new_page" {
+        let .Some(i) = s.areas.record.store.book(f.get(IN)) else { return .Err(words.record_meta.book_gone()) }
+        let own = record.page_name(f.get("name"))
+        if own == "" { return .Err(words.record_meta.page_needs_name()) }
+        let page = record.page_name("${f.get("under")}:${own}")
+        for p in s.areas.record.store.notebooks[i].pages { if p.name.lower() == page.lower() && !record.blank(p.text) { return .Err(words.record_meta.page_exists(page)) } }
+        return .Ok(page)
+    }
+    let name = record.base_name(f.get("name"))
+    if name == "" { return .Err(words.record_meta.notebook_needs_name()) }
+    for n in s.areas.record.store.notebooks { if n.full_name().lower() == name.lower() { return .Err(words.record_meta.notebook_exists(name)) } }
+    .Ok(name)
+}
+
+/// Those up as they are now: the pages there are to go under, and what's wrong with each.
+pub fn forms_level(mut s: views.Model) {
+    for i in 0..s.app.meta.forms.len() {
+        if !(s.app.meta.forms[i].state is .Open) || s.app.meta.forms[i].name == "model_setup" { continue }
+        let f = s.app.meta.forms[i].clone()
+        s.app.meta.forms[i].own = form_shape(s, f.name, f.get(IN))
+        s.app.meta.forms[i].wrong = match form_makes(s, f) { .Ok(_) => "", .Err(why) => why }
+    }
+}
+
+/// Its call of open_form or fill_form.
+fn form_call(mut s: views.Model, r: client.Reply) {
+    let c = std.json.Cursor.new(r.body)
+    let given = client.form_given(c)
+    if r.op == "fill_form" {
+        let id = client.text_at(c, "id").trim().clone()
+        let .Some(i) = s.app.form_given_to(id, given) else { s.app.meta_answered(r, "No form ${client.quoted(id)} is open.", true); return }
+        views.meta.forms_now(mut s)
+        let f = s.app.meta.forms[i].clone()
+        let said = s.app.form_filled(f)
+        s.app.meta_answered(r, said, false)
+        return
+    }
+    let name = client.text_at(c, "form").trim().clone()
+    // (what works on the notebook open works on the one it was told is)
+    let open = s.areas.record.store.open.clone()
+    if name == "new_page" && (open == "" || s.areas.record.meta.told != .Some(open.clone())) {
+        s.app.meta_answered(r, "No notebook is open, or not the one you were told of: the user's next message says which is.", true)
+        return
+    }
+    let f = client.MetaForm { id: "", name: name.clone(), values: Map.new<str, str>() }
+    let _ = f.values.insert(ON.clone(), whose(s))
+    if name == "new_page" { let _ = f.values.insert(IN.clone(), open.clone()) }
+    let .Some(shape) = form_shape(s, name, open) else {
+        s.app.meta_answered(r, "No form ${client.quoted(name)}: they're new_page (make a page in the notebook open (its name, the page it goes under, its text)), new_notebook (make a notebook).", true)
+        return
+    }
+    for x in shape.fields { for g in given { if x.name == g.0 {
+        let now = if !x.choice { g.1.clone() } else if x.options.find_index(|o| o.0 == g.1 || o.1.lower() == g.1.lower()) is .Some(n) { x.options[n].0.clone() } else { "" }
+        let _ = f.values.insert(x.name.clone(), now)
+    } } }
+    f.own = .Some(move shape)
+    f.wrong = match form_makes(s, f) { .Ok(_) => "", .Err(why) => why }
+    let said = s.app.form_up(move f)
+    s.app.meta_answered(r, said, false)
+    views.meta.forms_now(mut s)
+}
+
+/// The person's press of its button. False while something's wrong with it.
+pub fn form_submit(mut s: views.Model, at: views.At, id: str) -> bool {
+    let .Some(k) = s.app.meta.forms.find_index(|f| f.id == id && f.state is .Open) else { return false }
+    let f = s.app.meta.forms[k].clone()
+    let made = match form_makes(s, f) { .Ok(x) => x, .Err(why) => { s.app.meta.forms[k].wrong = why; return false } }
+    if f.name == "new_page" {
+        let .Some(i) = s.areas.record.store.book(f.get(IN)) else { return false }
+        s.areas.record.store.notebooks[i].write(made, f.get("text"))
+        s.areas.record.store.notebooks[i].fresh = false
+        s.areas.record.turn += 1
+        if s.areas.record.store.open == f.get(IN) { open_page(mut s, at, made) }
+    } else {
+        let new = s.app.uuid().replace("-", "")[0..12].clone()
+        s.areas.record.store.add(new, made, s.now().to_f64() / 1000.0)
+        s.areas.record.store.notebooks[0].fresh = false
+        show_book(mut s, at, new)
+    }
+    s.app.form_over(k, words.record_meta.made(made))
+    changed(mut s)
+    s.touch(.Frame)
+    true
+}

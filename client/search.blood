@@ -1,0 +1,261 @@
+/// Finding: every chat's words on every host at once, and the words looked for in one chat. Each host searches its own
+/// chats; their hits are put in one order, the best first and then the newest. What's been written lately is asked for
+/// beside the whole, and shown while that runs.
+namespace client
+
+/// The most hits shown.
+const FOUND_MOST: u64 = 60
+/// How long typing pauses before what's typed is searched.
+const FOUND_PAUSE_MS: u64 = 90
+/// A host that hasn't answered by then is left out.
+const FOUND_WAIT_MS: u64 = 4000
+const FOUND_AGAIN_MS: u64 = 2000
+const FOUND_AGAIN_MOST: u64 = 15
+const FOUND_RECENT_S: f64 = 172800.0
+
+@derive(Copy, Eq, Show)
+pub enum Within { Any, Week, Month }
+
+pub fn Within.label(w: Within) -> str { match w { .Any => words.transcript_search.any_time(), .Week => words.transcript_search.week(), .Month => words.transcript_search.month() } }
+
+fn Within.seconds(w: Within) -> f64 { match w { .Any => 0.0, .Week => 604800.0, .Month => 2592000.0 } }
+
+pub struct FoundLine {
+    pub host: str
+    pub chat: str
+    /// Its Bot's name, or its title.
+    pub title: str
+    pub host_name: str
+    /// Where its line starts in its transcript.
+    pub offset: u64
+    /// When it was said, in seconds; 0 where that isn't known.
+    pub at: f64
+    /// The person said it.
+    pub mine: bool
+    pub text: str
+    /// What matched, as bytes of `text`.
+    pub marks: Vec<(u64, u64)>
+    score: i64
+}
+
+/// The search over every chat: call `tick` with every tick while it's open, and hand `replied` its answers.
+pub struct AllSearch {
+    pub typed: str = ""
+    /// None picked: every host.
+    pub hosts: Vec<str> = []
+    pub within: Within = .Any
+    pub bots: bool = false
+    pub shown: Vec<FoundLine> = []
+    pub pick: u64 = 0
+    /// The one opened, and the words to look for in its chat: the chat's to show, the search's over.
+    pub chosen: Option<FoundLine> = .None
+    pub words: str = ""
+    due: u64 = 0
+    /// The search going on, what it's for, when it's over whoever hasn't answered, and whether `shown` is its.
+    n: u64 = 0
+    asked: str = ""
+    until: u64 = 0
+    ours: bool = false
+    waits: u64 = 0
+    /// Hosts it went on without, that may answer yet; and how many did in time.
+    late: u64 = 0
+    came: u64 = 0
+    whole: Vec<FoundLine> = []
+    first: bool = false
+    /// Nobody answered, for the one asked was lost on the way (a host making its index answers nothing for half a minute, and is taken for
+    /// gone): asked again a little later, so many times.
+    lost: bool = false
+    again: u64 = 0
+}
+
+/// Still searching what's typed.
+pub fn AllSearch.busy(s: AllSearch) -> bool { s.due > 0 || s.waits > 0 || s.lost }
+
+pub fn AllSearch.write(mut s: AllSearch, text: str, now: u64) { s.typed = text.clone(); s.first = false; s.again = 0; s.due = now + FOUND_PAUSE_MS }
+
+/// A host's pill pressed: only it, or every host again; `add`: beside the others, or no longer.
+pub fn AllSearch.pick_host(mut s: AllSearch, host: str, add: bool, now: u64) {
+    let had = s.hosts.contains(host)
+    if add { if had { s.hosts.retain(|h| h != host) } else { s.hosts.push(host.clone()) } }
+    else { let only = had && s.hosts.len() == 1; s.hosts = if only { [] } else { [host.clone()] } }
+    s.again = 0
+    s.due = std.num.max<u64>(now, 1)
+}
+
+pub fn AllSearch.narrow(mut s: AllSearch, within: Within, bots: bool, now: u64) { s.within = within; s.bots = bots; s.again = 0; s.due = std.num.max<u64>(now, 1) }
+
+pub fn AllSearch.next(s: AllSearch) -> u64 { if s.lost { 1 } else if s.due > 0 { s.due } else if s.waits > 0 { s.until } else { 0 } }
+
+pub fn AllSearch.tick(mut s: AllSearch, hosts: Vec<Host>, now: u64) -> Did {
+    if s.waits > 0 && now >= s.until {
+        s.late = s.waits
+        s.waits = 0
+        // What was lately written is all there is of a host that hasn't answered.
+        if s.ours { for f in s.shown.clone() { if !s.whole.any(|x| x.same(f)) { s.whole.push(f.clone()) } } }
+        s.settle()
+    }
+    if s.lost { s.lost = false; s.again += 1; if s.due == 0 { s.due = now + FOUND_AGAIN_MS } }
+    if s.due == 0 || now < s.due { return Did.none() }
+    s.run(hosts, now)
+}
+
+fn AllSearch.run(mut s: AllSearch, hosts: Vec<Host>, now: u64) -> Did {
+    s.due = 0
+    s.n += 1
+    s.asked = s.typed.clone()
+    s.whole = []
+    s.waits = 0
+    s.late = 0
+    s.came = 0
+    s.ours = false
+    let query = s.typed.trim()
+    if query == "" { s.shown = []; s.pick = 0; s.first = false; return Did.none() }
+    let secs = now.to_f64() / 1000.0
+    let since = if s.within is .Any { 0.0 } else { secs - s.within.seconds() }
+    // (one picked that's no longer listed doesn't leave the others out; one that's only away for now isn't stood in for by them)
+    let picked: Vec<str> = [h.key.clone() for h in hosts if s.hosts.contains(h.key)]
+    let d = Did.none()
+    for h in hosts {
+        if !(h.link is .Joined) || picked.len() > 0 && !picked.contains(h.key) { continue }
+        for recent in [true, false] {
+            let from = if recent { std.num.max<f64>(since, secs - FOUND_RECENT_S) } else { since }
+            d.add(Did.one(h.key, "search ${s.n} ${if recent { "recent" } else { "whole" }}", wire.SearchChats { query: query.clone(), bots: if s.bots { .Some(true) } else { .None }, since: if from > 0.0 { .Some(from) } else { .None }, limit: .Some(FOUND_MOST.to_i64()), fuzzy: .Some(true) }.write()))
+        }
+        s.waits += 1
+    }
+    s.until = now + FOUND_WAIT_MS
+    // (its host isn't back yet)
+    if s.waits == 0 && (s.again > 0 || picked.len() > 0) && s.again < FOUND_AGAIN_MOST { s.lost = true; s.shown = []; s.pick = 0 } else if s.waits == 0 { s.settle() }
+    d
+}
+
+pub fn AllSearch.replied(mut s: AllSearch, hosts: Vec<Host>, r: Reply) {
+    if !r.tag.starts_with("search ${s.n} ") { return }
+    defer { if r.op == "lost" && !r.tag.ends_with(" recent") && s.waits + s.late + s.came == 0 && s.shown.is_empty() && s.again < FOUND_AGAIN_MOST { s.lost = true } }
+    let recent = r.tag.ends_with(" recent")
+    let hits: Vec<FoundLine> = []
+    if r.op != "err" && r.op != "lost" {
+        let name = host_label(find_host(hosts, r.host))
+        // (a hit says that a person wrote it, not who: in another operator's chat it isn't taken for yours)
+        let you = you_of(hosts)
+        for x in wire.SearchChatsReply.read(std.json.Cursor.new(r.body)).hits {
+            let at = try { std.time.parse_rfc3339(x.at)?.ns.to_f64() / 1000000000.0 } catch { _ => 0.0 }
+            hits.push(FoundLine { host: r.host.clone(), chat: x.session.clone(), title: if x.bot != "" { x.bot.clone() } else { x.title.clone() }, host_name: name.clone(), offset: std.num.max<i64>(x.offset, 0).to_u64(), at, mine: x.who is .User && !hosts.any(|h| h.key == r.host && h.sessions.any(|c| c.id == x.session && c.operator != "" && c.operator != you)), marks: byte_marks(x.text, x.marks), text: x.text.clone(), score: x.score ?? 0 })
+        }
+    }
+    if recent {
+        if s.waits == 0 || hits.is_empty() { return }
+        if !s.ours { s.shown = []; s.pick = 0; s.ours = true }
+        s.shown.append_move(move hits)
+        s.shown = best_first(std.mem.replace(mut s.shown, []))
+        return
+    }
+    if s.waits == 0 {
+        // Too late to be waited for, but found all the same.
+        if s.late == 0 { return }
+        s.late -= 1
+        if r.op != "err" && r.op != "lost" { s.came += 1 }
+        s.whole = s.shown.clone()
+        for f in hits { if !s.whole.any(|x| x.same(f)) { s.whole.push(f.clone()) } }
+        s.settle()
+        return
+    }
+    if r.op != "err" && r.op != "lost" { s.came += 1 }
+    s.whole.append_move(move hits)
+    s.waits -= 1
+    if s.waits == 0 { s.settle() }
+}
+
+fn FoundLine.same(a: FoundLine, b: FoundLine) -> bool { a.offset == b.offset && a.chat == b.chat && a.host == b.host }
+
+/// Nothing anywhere has it, as far as anyone's said: not when nobody has answered.
+pub fn AllSearch.nothing(s: AllSearch) -> bool { !s.busy() && s.shown.is_empty() && (s.came > 0 || s.late == 0) }
+
+/// The whole search is in: the one picked among the lately written stays picked if it's there too.
+fn AllSearch.settle(mut s: AllSearch) {
+    let found = best_first(std.mem.replace(mut s.whole, []))
+    let pick: u64 = 0
+    if s.ours && s.pick < s.shown.len() {
+        let was = s.shown[s.pick].clone()
+        pick = found.find_index(|f| f.same(was)) ?? 0
+    }
+    s.shown = move found
+    s.pick = pick
+    s.ours = true
+    if s.first { s.first = false; s.choose(pick) }
+}
+
+fn best_first(move all: Vec<FoundLine>) -> Vec<FoundLine> {
+    let out = move all
+    out.sort_by(|a, b| if a.score != b.score { b.score.cmp(a.score) } else if a.at > b.at { .Less } else if a.at < b.at { .Greater } else { .Equal })
+    out.truncate(FOUND_MOST)
+    out
+}
+
+pub fn AllSearch.step(mut s: AllSearch, down: bool) {
+    if down { if s.pick + 1 < s.shown.len() { s.pick += 1 } } else if s.pick > 0 { s.pick -= 1 }
+}
+
+/// Enter: the one picked is `chosen`, or the first of what's typed once that's been searched.
+pub fn AllSearch.enter(mut s: AllSearch, now: u64) {
+    if s.asked == s.typed && s.due == 0 && s.ours && (s.shown.len() > 0 || s.waits == 0) { let at = s.pick; s.choose(at); return }
+    s.first = true
+    if s.asked != s.typed { s.due = std.num.max<u64>(now, 1) }
+}
+
+pub fn AllSearch.choose(mut s: AllSearch, at: u64) {
+    if at >= s.shown.len() { return }
+    s.words = find_words(s.shown[at], s.asked)
+    s.chosen = .Some(s.shown[at].clone())
+}
+
+/// What's looked for in a found message's chat: what was typed, if the text has it so, else the longest run of it that matched.
+pub fn find_words(f: FoundLine, typed: str) -> str {
+    let query = typed.trim()
+    if find_in(f.text, query).len() > 0 { return query }
+    let best = ""
+    for m in f.marks { if m.1 - m.0 > best.len { best = f.text[m.0..m.1].clone() } }
+    if best.trim() == "" { query } else { best }
+}
+
+/// Marks in characters, "[2,6]" each, as bytes of the text.
+fn byte_marks(text: str, marks: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for m in marks {
+        let c = std.json.Cursor.new(m)
+        let n: Vec<u64> = []
+        while next_of(mut c) is .Some(x) { n.push(std.num.max<i64>(wire.int_of(x), 0).to_u64()) }
+        if n.len() == 2 && n[0] < n[1] { let (from, to) = (chars_end(text, n[0]), chars_end(text, n[1])); if from < to { out.push((from, to)) } }
+    }
+    out
+}
+
+// ---- in one chat
+
+/// Where a text has what's looked for, any case: the bytes of each.
+pub fn find_in(text: str, query: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let needle = query.trim()
+    if needle == "" { return out }
+    // (lower case can be longer or shorter: only looked in where it isn't, else the text as it is)
+    let hay = std.text.lower(text)
+    if hay.len == text.len { needle = std.text.lower(needle) } else { hay = text.clone() }
+    let from: u64 = 0
+    while std.text.find_sub_in(hay, from, hay.len, needle) is .Some(at) { out.push((at, at + needle.len)); from = at + needle.len }
+    out
+}
+
+/// The bar's count: "3 of 12", "No matches", "" with nothing looked for. `more`: there's more of the chat than was looked in.
+pub fn find_count(at: Option<u64>, total: u64, query: str, more: bool = false) -> str {
+    if query.trim() == "" { return "" }
+    if total == 0 { return if more { words.find.searching() } else { words.find.no_matches() } }
+    let n = if at is .Some(i) { "${i + 1}" } else { "0" }
+    if more { words.find.match_of_more(n, "${total}") } else { words.find.match_of(n, "${total}") }
+}
+
+/// The match after `at`, or before it, going round.
+pub fn find_step(at: Option<u64>, total: u64, forward: bool) -> Option<u64> {
+    if total == 0 { return .None }
+    let .Some(i) = at else { return .Some(if forward { 0 } else { total - 1 }) }
+    .Some(if forward { (i + 1) % total } else { (i + total - 1) % total })
+}

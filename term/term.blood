@@ -1,0 +1,597 @@
+/// A terminal's screen, with no program and no window of its own: give it what the program writes (`feed`) and what the person does
+/// (`apply`), take what's for the program (`take_out`), and draw it (`paint`). Whoever owns it carries the bytes.
+namespace term
+
+/// How many lines that went off the top are kept.
+pub const HISTORY: u64 = 10000
+/// Round the cells.
+pub const PAD_X: f32 = 10.0
+pub const PAD_Y: f32 = 6.0
+/// A program that says its picture isn't whole yet is believed this long.
+pub const HELD_NS: u64 = 150000000
+/// What one program may put on the clipboard at once, as it's written.
+const MOST_COPIED: u64 = 4000000
+
+/// The size of a cell, in points.
+@derive(Copy, Eq, Show)
+pub struct Cells { pub w: f32, pub h: f32 }
+
+/// The 16 colours a program names by number, and what's drawn where it names none.
+@derive(Copy)
+pub struct Theme {
+    pub fg: vt.Rgb
+    pub bg: vt.Rgb
+    pub dark: bool
+    pub ansi: [vt.Rgb; 16] = ANSI
+}
+
+/// GNOME's.
+pub const ANSI: [vt.Rgb; 16] = [
+    vt.Rgb { r: 0x17u8, g: 0x14u8, b: 0x21u8 }, vt.Rgb { r: 0xc0u8, g: 0x1cu8, b: 0x28u8 }, vt.Rgb { r: 0x26u8, g: 0xa2u8, b: 0x69u8 }, vt.Rgb { r: 0xa2u8, g: 0x73u8, b: 0x4cu8 }
+    vt.Rgb { r: 0x12u8, g: 0x48u8, b: 0x8bu8 }, vt.Rgb { r: 0xa3u8, g: 0x47u8, b: 0xbau8 }, vt.Rgb { r: 0x2au8, g: 0xa1u8, b: 0xb3u8 }, vt.Rgb { r: 0xd0u8, g: 0xcfu8, b: 0xccu8 }
+    vt.Rgb { r: 0x5eu8, g: 0x5cu8, b: 0x64u8 }, vt.Rgb { r: 0xf6u8, g: 0x61u8, b: 0x51u8 }, vt.Rgb { r: 0x33u8, g: 0xd1u8, b: 0x7au8 }, vt.Rgb { r: 0xe9u8, g: 0xadu8, b: 0x0cu8 }
+    vt.Rgb { r: 0x2au8, g: 0x7bu8, b: 0xdeu8 }, vt.Rgb { r: 0xc0u8, g: 0x61u8, b: 0xcbu8 }, vt.Rgb { r: 0x33u8, g: 0xc7u8, b: 0xdeu8 }, vt.Rgb { r: 0xffu8, g: 0xffu8, b: 0xffu8 }
+]
+
+/// With a ground and an ink of a theme's own.
+pub fn Theme.on(t: Theme, bg: Option<vt.Rgb>, fg: Option<vt.Rgb>) -> Theme { Theme { bg: bg ?? t.bg, fg: fg ?? t.fg, ..t } }
+pub fn Theme.of(dark: bool) -> Theme {
+    if dark { Theme { fg: vt.Rgb { r: 0xe8u8, g: 0xe6u8, b: 0xe3u8 }, bg: vt.Rgb { r: 0x1eu8, g: 0x1eu8, b: 0x1eu8 }, dark } }
+    else { Theme { fg: vt.Rgb { r: 0x1fu8, g: 0x1fu8, b: 0x1fu8 }, bg: vt.Rgb { r: 0xffu8, g: 0xffu8, b: 0xffu8 }, dark } }
+}
+
+/// A place between two cells: before column `col` of row `row`, counted from the oldest row kept.
+@derive(Copy, Eq, Show)
+struct Spot { row: u64, col: u64 }
+
+fn Spot.before(a: Spot, b: Spot) -> bool { a.row < b.row || (a.row == b.row && a.col < b.col) }
+
+fn Spot.up(s: Spot, n: u64) -> Spot { if s.row < n { Spot { row: 0, col: 0 } } else { Spot { row: s.row - n, col: s.col } } }
+
+@derive(Copy, Eq, Show)
+enum Pick { Cells, Words, Lines }
+
+/// The pointer is down: picking text, or the program's.
+@derive(Copy, Show)
+enum Grab {
+    None
+    /// What was taken where it went down, and how many rows had been thrown away by then.
+    Picking { by: Pick, from: Spot, to: Spot, gone: u64 }
+    Program { button: vt.MouseButton }
+}
+
+/// How far a click takes it, how far of that it's been, and when it began.
+struct Glide { all: f32, went: f32 = 0.0, began: u64 }
+
+/// How long a click takes to scroll what it does.
+pub const GLIDE_NS: u64 = 150000000
+
+pub struct Term {
+    pub t: vt.Terminal
+    pub snap: vt.Snapshot
+    /// What's drawn isn't what's there.
+    pub stale: bool = true
+    out: Vec<u8> = []
+    copied: Option<str> = .None
+    /// An unfinished "put this on the clipboard".
+    osc: Vec<u8> = []
+    pub title: str = ""
+    pub ended: bool = false
+    pub focused: bool = false
+    /// The person has typed or pasted since `untouched` was called.
+    pub touched: bool = false
+    pub composing: str = ""
+    grab: Grab = .None
+    /// Where the pointer is while it picks, for `pull`.
+    at_x: f32 = 0.0
+    at_y: f32 = 0.0
+    /// The cell the program was last told of.
+    told: Spot = Spot { row: 0, col: 0 }
+    wheel: f32 = 0.0
+    /// How far what's shown stands above its rows' own places, in points: under a row's height, and none at the end.
+    pub part: f32 = 0.0
+    /// The row under the last, which shows as far as that; and the cursor, where it's in sight then.
+    pub under: Option<vt.RowSnapshot> = .None
+    low: vt.CursorSnapshot = .Hidden
+    /// A click of a mouse's wheel, on its way.
+    glide: Option<Glide> = .None
+    /// When the program began a picture it hasn't finished.
+    held: u64 = 0
+    theme: Theme
+    pub cells: Cells
+}
+
+pub fn Term.new(cols: u64, rows: u64, cells: Cells, theme: Theme) -> Term {
+    let t = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(rows, cols), scrollback: .Lines(HISTORY), color_scheme: if theme.dark { .Dark } else { .Light } })
+    t.set_palette(palette(theme))
+    Term { t: move t, snap: vt.Snapshot.empty(), theme, cells }
+}
+
+fn palette(theme: Theme) -> vt.Palette { vt.Palette { base_ansi: theme.ansi, base_fg: theme.fg, base_bg: theme.bg, base_cursor: theme.fg, ..vt.Palette.default_dark() } }
+
+/// How many columns and rows fit in that room.
+pub fn Cells.fit(c: Cells, w: f32, h: f32) -> (u64, u64) {
+    (whole(w - PAD_X * 2.0, c.w, 2.0), whole(h - PAD_Y * 2.0, c.h, 1.0))
+}
+
+fn whole(room: f32, one: f32, least: f32) -> u64 { std.num.clamp<f32>(std.f32.floor(room / one + 0.001), least, 1000.0).to_u64() }
+
+pub fn Term.cols(t: Term) -> u64 { t.t.cols() }
+pub fn Term.rows(t: Term) -> u64 { t.t.rows() }
+
+/// True when it wasn't that size: its program is to be told.
+pub fn Term.resize(mut t: Term, cols: u64, rows: u64) -> bool {
+    if t.t.cols() == cols && t.t.rows() == rows { return false }
+    t.grab = .None
+    t.part = 0.0
+    t.glide = .None
+    t.t.resize_with_pixels(vt.GridSize.new(rows, cols), .Some(vt.PixelSize.new((t.cells.w * cols.to_f32()).to_u32(), (t.cells.h * rows.to_f32()).to_u32())))
+    t.events()
+    t.stale = true
+    true
+}
+
+pub fn Term.recolor(mut t: Term, theme: Theme) {
+    if theme.fg == t.theme.fg && theme.bg == t.theme.bg && theme.dark == t.theme.dark { return }
+    t.theme = theme
+    t.t.set_palette(palette(theme))
+    t.t.set_color_scheme(if theme.dark { .Dark } else { .Light })
+    t.events()
+    t.stale = true
+}
+
+/// What the program wrote, however it was cut up. Call `look` before it's drawn next.
+pub fn Term.feed(mut t: Term, data: [u8]) {
+    t.clipboard(data)
+    t.t.feed(data)
+    t.events()
+    t.stale = true
+}
+
+pub fn Term.events(mut t: Term) {
+    let evs: Vec<vt.Event> = []
+    t.t.drain_events(mut evs)
+    for e in evs {
+        match e {
+            .Title(s) => { t.title = s.clone() }
+            .Reply(b) => { if !t.ended { for x in b.view_of() { t.out.push(x) } } }
+            _ => {}
+        }
+    }
+}
+
+/// Takes up what there is to draw. False while the program has said there's more to come: ask again after `HELD_NS`.
+pub fn Term.look(mut t: Term, now_ns: u64) -> bool {
+    if !t.stale { return true }
+    if t.t.modes().sync_output && !t.ended {
+        if t.held == 0 { t.held = std.num.max<u64>(now_ns, 1) }
+        if now_ns < t.held + HELD_NS && t.snap.rows.len() == t.t.rows() { return false }
+    } else { t.held = 0 }
+    if t.t.viewport_offset() == 0 { t.part = 0.0 }
+    t.under = .None
+    if t.part > 0.0 {
+        t.t.scroll(.Delta(-1))
+        t.t.snapshot_into(mut t.snap)
+        t.under = .Some(t.snap.rows[t.snap.rows.len() - 1].clone())
+        t.low = t.snap.cursor
+        t.t.scroll(.Delta(1))
+    }
+    t.t.snapshot_into(mut t.snap)
+    t.t.clear_dirty()
+    t.stale = false
+    true
+}
+
+/// The program is gone: nothing more is sent, and there's no cursor. What's there can still be read and copied.
+pub fn Term.end(mut t: Term) { t.ended = true; t.out.clear(); t.composing = ""; t.stale = true }
+
+/// What's for the program, once.
+pub fn Term.take_out(mut t: Term) -> Vec<u8> { std.mem.replace(mut t.out, []) }
+
+/// What the program put on the clipboard, once.
+pub fn Term.take_copied(mut t: Term) -> Option<str> { std.mem.replace(mut t.copied, .None) }
+
+pub fn Term.send(mut t: Term, b: [u8]) { if !t.ended { for x in b { t.out.push(x) } } }
+
+/// `ESC ] 52 ; c ; <base64> BEL`, or `ESC \` at its end: vt passes over it.
+pub fn Term.clipboard(mut t: Term, data: [u8]) {
+    let i: u64 = 0
+    let n = data.len()
+    while i < n {
+        if t.osc.len() == 0 {
+            while i < n && data[i] != 0x1b { i += 1 }
+            if i == n { return }
+            t.osc.push(0x1b)
+            i += 1
+            continue
+        }
+        let b = data[i]
+        let have = t.osc.len()
+        if have < 5 {
+            if b == HEAD[have] { t.osc.push(b); i += 1 } else { t.osc.clear(); if b != 0x1b { i += 1 } }
+            continue
+        }
+        i += 1
+        if b == 0x07 || (b == 0x5c && t.osc[have - 1] == 0x1b) {
+            let from: u64 = 5
+            while from < have && t.osc[from] != 0x3b { from += 1 }
+            let to = if b == 0x5c { have - 1 } else { have }
+            if from + 1 < to {
+                let got: Option<Vec<u8>> = try { .Some(std.enc.base64_decode_vec(t.osc[from + 1..to], .Standard)?) } catch { _ => .None }
+                if move got is .Some(v) { t.copied = .Some(std.text.from_utf8_lossy(v.view_of())) }
+            }
+            t.osc.clear()
+        } else if have > MOST_COPIED || (t.osc[have - 1] == 0x1b) { t.osc.clear() } else { t.osc.push(b) }
+    }
+}
+const HEAD: [u8; 5] = [0x1b, 0x5d, 0x35, 0x32, 0x3b]
+
+// ---- What the person does
+
+/// Something done to it: `x` and `y` are from its corner, the pad in them.
+@derive(Eq, Show)
+pub struct Event { pub kind: Kind, pub x: f32 = 0.0, pub y: f32 = 0.0, pub mods: vt.KeyMods = vt.KeyMods {} }
+
+@derive(Eq, Show)
+pub enum Kind {
+    Key { key: vt.Key, repeat: bool }
+    /// Text typed, and text an input method is still making.
+    Text { text: str }
+    Composing { text: str }
+    Down { button: vt.MouseButton, clicks: u32 }
+    Move, Up, Cancel
+    /// How far, in points: down is more than 0.
+    /// Fingers', by the point.
+    Wheel { dy: f32 }
+    /// A mouse's, by the click: it's eased (`gliding`).
+    Click { dy: f32, now: u64 }
+    Focus, Blur
+}
+
+/// What's left for the owner to do about it.
+@derive(Eq, Show)
+pub enum Did {
+    /// It's not the terminal's: whoever is round it may have it.
+    Pass
+    Took
+    /// `take_out` may have something as well as with any of these.
+    Copy { text: str }
+    /// Read the clipboard and call `paste`.
+    Paste
+    New, Close
+    /// The tab beside it.
+    Step { back: bool }
+    /// The nth tab, from 0.
+    Nth { n: u64 }
+}
+
+/// What a key is for, before it's the program's.
+pub fn Term.own(t: Term, key: vt.Key, m: vt.KeyMods, mac: bool) -> Did {
+    let ch: u32 = match key { .Char(ch) => if ch >= 65 && ch <= 90 { ch + 32 } else { ch }, _ => 0 }
+    let app = if mac { m.super_key && !m.ctrl && !m.alt } else { m.ctrl && m.shift && !m.alt }
+    if ch != 0 && (app || (m.super_key && !m.ctrl && !m.alt)) {
+        if ch == 'c' { return if t.t.selection() is .Some(_) { .Copy { text: t.t.selected_text() } } else { .Took } }
+        if ch == 'v' { return .Paste }
+    }
+    if ch != 0 && app {
+        if ch == 't' { return .New }
+        if ch == 'w' { return .Close }
+    }
+    if m.ctrl && !m.super_key && !m.alt {
+        match key {
+            .PageUp => return .Step { back: true }
+            .PageDown => return .Step { back: false }
+            .Tab => return .Step { back: m.shift }
+            _ => {}
+        }
+    }
+    if m.alt && !m.super_key && !m.ctrl && !m.shift && ch >= 49 && ch <= 57 { return .Nth { n: (ch - 49).to_u64() } }
+    .Pass
+}
+
+/// Whether it has a use for that. Ask first, and leave what it hasn't to the window.
+pub fn Term.wants(t: Term, ev: Event, mac: bool) -> bool {
+    match ev.kind {
+        .Key { key, .. } => !(t.own(key, ev.mods, mac) is .Pass) || (!ev.mods.super_key && !t.ended)
+        .Text { .. } | .Composing { .. } => !t.ended
+        .Down { button, .. } => button is .Left || t.mouse(ev.mods)
+        .Up | .Cancel => !(t.grab is .None)
+        .Move => !(t.grab is .None) || (t.mouse(ev.mods) && t.t.modes().mouse_tracking is .Any)
+        .Wheel { .. } | .Click { .. } | .Focus | .Blur => true
+    }
+}
+
+/// Whether the pointer is the program's: Shift takes it back.
+pub fn Term.mouse(t: Term, m: vt.KeyMods) -> bool { !t.ended && !m.shift && !(t.t.modes().mouse_tracking is .None) }
+
+/// One event of the node it was painted on. Then `take_out` is for the program.
+pub fn Term.apply(mut t: Term, move ev: Event, mac: bool) -> Did {
+    if !t.wants(ev, mac) { return .Pass }
+    let mods = ev.mods
+    let Event { kind, x, y, .. } = move ev
+    match move kind {
+        .Key { key, repeat } => {
+            let own = t.own(key, mods, mac)
+            if !(own is .Pass) { return own }
+            t.press(key, mods, repeat)
+        }
+        .Text { text } => { t.composing = ""; t.type_text(text) }
+        .Composing { text } => { t.composing = move text; if t.composing != "" { t.bottom() } }
+        .Down { button, clicks } => t.down(button, clicks, x, y, mods)
+        .Move => t.moved(x, y, mods)
+        .Up => t.up(x, y, mods)
+        .Cancel => { t.grab = .None }
+        .Wheel { dy } => { t.glide = .None; t.wheeled(dy, x, y, mods) }
+        .Click { dy, now } => {
+            if t.t.is_alt_screen() || t.mouse(mods) { t.wheeled(dy, x, y, mods) }
+            else { t.glide = .Some(Glide { all: dy + if t.glide is .Some(g) { g.all - g.went } else { 0.0 }, began: now }) }
+        }
+        .Focus => t.focus(true)
+        .Blur => t.focus(false)
+    }
+    .Took
+}
+
+pub fn Term.focus(mut t: Term, on: bool) {
+    if t.focused == on { return }
+    t.focused = on
+    if !on { t.composing = ""; t.grab = .None }
+    let said = t.t.encode_focus(on)
+    if t.t.modes().focus_events { t.send(said.view_of()) }
+}
+
+/// A key as if it were pressed: what a phone's row of keys gives, too.
+pub fn Term.press(mut t: Term, k: vt.Key, m: vt.KeyMods, repeat: bool = false) {
+    if k is .Backspace && m.ctrl && !m.alt && t.t.kitty_flags().is_empty() { t.typed(); t.send([8u8]); return }
+    let said = t.t.encode_key(vt.KeyEvent { key: k, mods: m, action: if repeat { .Repeat } else { .Press } }, .Both)
+    if said.len() == 0 { return }
+    t.typed()
+    t.send(said.view_of())
+}
+
+/// Text as it's typed.
+pub fn Term.type_text(mut t: Term, text: str) {
+    if text.len == 0 { return }
+    t.typed()
+    t.send(std.bytes.of_str(text))
+}
+
+pub fn Term.paste(mut t: Term, text: str) {
+    if text.len == 0 || t.ended { return }
+    t.typed()
+    // (what a person pressed Enter for: a program that takes a paste whole gets its lines as they'd be typed)
+    let said: Vec<u8> = []
+    let last: u8 = 0
+    for b in std.bytes.of_str(text) {
+        if b == 10 { if last != 13 { said.push(13) } } else if b != 0x1b { said.push(b) }
+        last = b
+    }
+    let whole = t.t.modes().bracketed_paste
+    if whole { t.send(std.bytes.of_str("\x1b[200~")) }
+    t.send(said.view_of())
+    if whole { t.send(std.bytes.of_str("\x1b[201~")) }
+}
+
+pub fn Term.typed(mut t: Term) {
+    t.touched = true
+    if t.t.selection() is .Some(_) { t.t.clear_selection(); t.stale = true }
+    t.bottom()
+}
+
+/// The cursor among the rows that are shown, the one under the last too.
+pub fn Term.cursor(t: Term) -> Option<(u64, u64)> {
+    if t.under is .Some(_) { return match t.low { .Visible { row, col, .. } => .Some((row + 1, col)), _ => .None } }
+    match t.snap.cursor { .Visible { row, col, .. } => .Some((row, col)), _ => .None }
+}
+
+pub fn Term.bottom(mut t: Term) { t.glide = .None; if t.t.viewport_offset() > 0 { t.t.scroll(.Bottom); t.stale = true } }
+
+// ---- The pointer
+
+/// The cell under a point, the nearest one's when it's outside.
+pub fn Term.cell_at(t: Term, x: f32, y: f32) -> (u64, u64) {
+    (nth_of(x - PAD_X, t.cells.w, t.t.cols()), nth_of(y - PAD_Y + t.part, t.cells.h, t.t.rows() + if t.part > 0.0 { 1 } else { 0 }))
+}
+
+fn nth_of(at: f32, one: f32, most: u64) -> u64 { std.num.clamp<f32>(std.f32.floor(at / one), 0.0, (most - 1).to_f32()).to_u64() }
+
+/// The place between cells nearest a point.
+pub fn Term.spot_at(t: Term, x: f32, y: f32) -> Spot {
+    let (_, row) = t.cell_at(x, y)
+    let col = std.num.clamp<f32>(std.f32.floor((x - PAD_X) / t.cells.w + 0.5), 0.0, t.t.cols().to_f32()).to_u64()
+    Spot { row: t.top() + row, col }
+}
+
+/// The row at the top of what's shown, counted from the oldest kept.
+pub fn Term.top(t: Term) -> u64 { let (back, up) = (t.t.scrollback_len(), t.t.viewport_offset()); if up > back { 0 } else { back - up } }
+pub fn Term.gone(t: Term) -> u64 { if t.t.is_alt_screen() { 0 } else { t.t.primary.evicted_rows } }
+
+pub fn Term.report(mut t: Term, button: vt.MouseButton, action: vt.MouseAction, x: f32, y: f32, m: vt.KeyMods) {
+    let (col, at) = t.cell_at(x, y)
+    let row = std.num.min<u64>(at, t.t.rows() - 1)
+    let said = t.t.encode_mouse(vt.MouseEvent { button, action, mods: m, col, row, px_x: std.num.max<f32>(x - PAD_X, 0.0).to_u32(), px_y: std.num.max<f32>(y - PAD_Y, 0.0).to_u32() })
+    t.told = Spot { row, col }
+    t.send(said.view_of())
+}
+
+pub fn Term.down(mut t: Term, button: vt.MouseButton, clicks: u32, x: f32, y: f32, m: vt.KeyMods) {
+    if t.mouse(m) {
+        t.grab = .Program { button }
+        t.report(button, .Press, x, y, m)
+        return
+    }
+    if !(button is .Left) { return }
+    let by: Pick = match (clicks.to_u64() + 2) % 3 { 0 => .Cells, 1 => .Words, _ => .Lines }
+    t.at_x = x; t.at_y = y
+    // (Shift adds to what's picked)
+    if m.shift && clicks == 1 && t.t.selection() is .Some(s) {
+        let (a, b) = s.ordered()
+        let (from, to) = (Spot { row: a.abs_row, col: a.col }, Spot { row: b.abs_row, col: b.col + 1 })
+        let here = t.spot_at(x, y)
+        let end = if here.before(from) { to } else { from }
+        t.grab = .Picking { by: .Cells, from: end, to: end, gone: t.gone() }
+        t.pick()
+        return
+    }
+    let (from, to) = t.round(by, x, y)
+    t.grab = .Picking { by, from, to, gone: t.gone() }
+    t.t.clear_selection()
+    t.stale = true
+    if !(by is .Cells) { t.pick() }
+}
+
+pub fn Term.moved(mut t: Term, x: f32, y: f32, m: vt.KeyMods) {
+    match t.grab {
+        .Picking { .. } => { t.at_x = x; t.at_y = y; t.pick() }
+        .Program { button } => {
+            if t.t.modes().mouse_tracking is .Button | .Any && t.moved_on(x, y) { t.report(button, .Move, x, y, m) }
+        }
+        .None => { if t.moved_on(x, y) { t.report(.None, .Move, x, y, m) } }
+    }
+}
+
+pub fn Term.moved_on(t: Term, x: f32, y: f32) -> bool { let (col, at) = t.cell_at(x, y); let row = std.num.min<u64>(at, t.t.rows() - 1); t.told != Spot { row, col } }
+
+pub fn Term.up(mut t: Term, x: f32, y: f32, m: vt.KeyMods) {
+    if t.grab is .Program { button } { t.report(button, .Release, x, y, m) }
+    t.grab = .None
+}
+
+/// Text is being picked and the pointer is over or under the screen: it goes on that way a row each time this is called, which is
+/// every 50 ms while it says true.
+pub fn Term.pull(mut t: Term) -> bool {
+    if !t.pulls() { return false }
+    t.part = 0.0
+    t.glide = .None
+    let was = t.t.viewport_offset()
+    let over = 0.0 - t.at_y
+    let under = t.at_y - t.cells.h * t.t.rows().to_f32() - PAD_Y * 2.0
+    let n = 1 + (std.num.max<f32>(over, under) / t.cells.h).to_i64()
+    t.t.scroll(.Delta(if over > 0.0 { n } else { 0 - n }))
+    if t.t.viewport_offset() == was { return true }
+    t.pick()
+    t.stale = true
+    true
+}
+pub fn Term.pulls(t: Term) -> bool { t.grab is .Picking { .. } && !t.t.is_alt_screen() && (t.at_y < 0.0 || t.at_y > t.cells.h * t.t.rows().to_f32() + PAD_Y * 2.0) }
+
+pub fn Term.pick(mut t: Term) {
+    let .Picking { by, from, to, gone } = t.grab else { return }
+    // (rows thrown away since moved every other up)
+    let off = t.gone() - gone
+    let (a, b) = (from.up(off), to.up(off))
+    let (c, d) = t.round(by, t.at_x, t.at_y)
+    let first = if c.before(a) { c } else { a }
+    let last = if b.before(d) { d } else { b }
+    // (its ends are cells, both in it)
+    if last.col == 0 && last.row > first.row { last = Spot { row: last.row - 1, col: t.t.cols() } }
+    if first.col >= t.t.cols() && first.row < last.row { first = Spot { row: first.row + 1, col: 0 } }
+    if !first.before(last) { t.t.clear_selection() }
+    else { t.t.set_selection(vt.Selection { anchor: vt.AbsPoint.new(first.row, first.col), focus: vt.AbsPoint.new(last.row, last.col - 1), kind: .Char }) }
+    t.stale = true
+}
+
+/// The nothing, the word or the line under a point.
+pub fn Term.round(t: Term, by: Pick, x: f32, y: f32) -> (Spot, Spot) {
+    if by is .Cells { let s = t.spot_at(x, y); return (s, s) }
+    let (col, r) = t.cell_at(x, y)
+    let row = t.top() + r
+    let cols = t.t.cols()
+    if by is .Lines {
+        let (a, b) = (row, row)
+        while a > 0 && t.goes_on(a - 1) { a -= 1 }
+        while t.goes_on(b) { b += 1 }
+        return (Spot { row: a, col: 0 }, Spot { row: b, col: cols })
+    }
+    let kind = splits(t.letter(row, col))
+    let (a, b) = (Spot { row, col }, Spot { row, col })
+    loop {
+        let n = if a.col > 0 { Spot { row: a.row, col: a.col - 1 } } else if a.row > 0 && t.goes_on(a.row - 1) { Spot { row: a.row - 1, col: cols - 1 } } else { break }
+        if kind || splits(t.letter(n.row, n.col)) { break }
+        a = n
+    }
+    loop {
+        let n = if b.col + 1 < cols { Spot { row: b.row, col: b.col + 1 } } else if t.goes_on(b.row) { Spot { row: b.row + 1, col: 0 } } else { break }
+        if kind || splits(t.letter(n.row, n.col)) { break }
+        b = n
+    }
+    (a, Spot { row: b.row, col: b.col + 1 })
+}
+
+/// Whether the row's text goes on in the one under it.
+pub fn Term.goes_on(t: Term, row: u64) -> bool {
+    if row + 1 >= t.t.total_rows() { return false }
+    if t.t.is_alt_screen() { t.t.alt.row_meta(row).is_wrapped() } else { t.t.primary.row_meta(row).is_wrapped() }
+}
+
+pub fn Term.cell(t: Term, row: u64, col: u64) -> vt.Cell { let back = t.t.scrollback_len(); if row < back { t.t.scrollback_cell(row, col) } else { t.t.cell(row - back, col) } }
+
+/// The character in a cell: the right half of a wide one has the left's.
+pub fn Term.letter(t: Term, row: u64, col: u64) -> u32 {
+    let c = t.cell(row, col)
+    if c.width() is .WideTail && col > 0 { c = t.cell(row, col - 1) }
+    if c.tag_bits() == 1 { return 0xfffd }
+    if c.is_empty() { 0 } else { c.codepoint() }
+}
+
+fn splits(c: u32) -> bool { c <= 32 || c == ',' || c == 0x2502 || c == '`' || c == '|' || c == ':' || c == '"' || c == 39 || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '<' || c == '>' }
+
+/// What's shown goes that far down, to the point.
+fn Term.slide(mut t: Term, dy: f32) {
+    let h = t.cells.h
+    let (was, part) = (t.t.viewport_offset(), t.part)
+    let up = std.num.clamp<f32>(was.to_f32() * h - part - dy, 0.0, t.t.scrollback_len().to_f32() * h)
+    let to = std.f32.ceil(up / h - 0.001).to_u64()
+    t.part = std.num.max<f32>(to.to_f32() * h - up, 0.0)
+    if t.part < 0.05 { t.part = 0.0 }
+    if to == was && t.part == part { return }
+    t.t.scroll(.Delta(to.to_i64() - was.to_i64()))
+    if t.grab is .Picking { .. } { t.pick() }
+    t.stale = true
+}
+
+/// A click of the wheel goes on, as far as it has come by now. True while there's more of it.
+pub fn Term.gliding(mut t: Term, now: u64) -> bool {
+    let .Some(g) = t.glide else { return false }
+    let done = std.num.min<f32>((if now > g.began { now - g.began } else { 0 }).to_f32() / GLIDE_NS.to_f32(), 1.0)
+    let rest = 1.0 - done
+    let went = if done >= 1.0 { g.all } else { g.all * (1.0 - rest * rest * rest) }
+    t.slide(went - g.went)
+    t.glide = if done >= 1.0 { .None } else { .Some(Glide { all: g.all, went, began: g.began }) }
+    done < 1.0
+}
+pub fn Term.glides(t: Term) -> bool { t.glide is .Some(_) }
+
+pub fn Term.wheeled(mut t: Term, dy: f32, x: f32, y: f32, m: vt.KeyMods) {
+    // (a program that scrolls itself is told of whole rows, what's left over kept for the next)
+    if !t.mouse(m) && !t.t.is_alt_screen() { t.wheel = 0.0; t.slide(dy); return }
+    t.wheel += dy
+    let n = (t.wheel / t.cells.h).to_i64()
+    if n == 0 { return }
+    t.wheel -= n.to_f32() * t.cells.h
+    let times = std.num.min<u64>(if n < 0 { (0 - n).to_u64() } else { n.to_u64() }, 100)
+    if t.mouse(m) {
+        for _ in 0..times { t.report(if n < 0 { .WheelUp } else { .WheelDown }, .Press, x, y, m) }
+    } else {
+        if t.t.modes().alt_scroll && !t.ended && !m.shift { for _ in 0..times { let b = t.t.encode_key(vt.KeyEvent { key: if n < 0 { .Up } else { .Down } }, .Both); t.send(b.view_of()) } }
+    }
+}
+
+/// The text that's picked.
+pub fn Term.picked(t: Term) -> str { t.t.selected_text() }
+
+/// The whole screen as text, for tests and screen readers.
+pub fn Term.text(t: Term) -> str {
+    let out = ""
+    let blank: u64 = 0
+    for r in t.snap.rows {
+        let line = ""
+        for run in r.runs { while line_cols(line) < run.start_col { line.push(" ") }; line.push(run.text) }
+        if line == "" { blank += 1; continue }
+        for _ in 0..blank { out.push("\n") }
+        blank = 0
+        out.push(line); out.push("\n")
+    }
+    out
+}
+pub fn line_cols(s: str) -> u64 { let (w, i) = (0u64, 0u64); while i < s.len { let n = std.text.next_grapheme_bytes(std.bytes.of_str(s), i); w += ui.tokens.cluster_width_with(s, i, n, .Unicode); i = n }; w }

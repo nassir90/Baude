@@ -1,0 +1,1062 @@
+/// Menus. An app says what's in each by name, in one place (`layer`'s `menus`), and what opens one says only the name.
+/// It opens as its button goes down; let go over an item in the same press and that's picked; pressed again, its button closes it.
+namespace kit
+
+/// One line of a menu, or what's between.
+pub struct Item<Msg> {
+    pub label: str = ""
+    pub icon: look.Icon = .None
+    /// A colour, where its picture would be.
+    pub dot: Option<ui.Color> = .None
+    /// Its shortcut, as `accel` names it.
+    pub keys: str = ""
+    /// Said quietly after its name.
+    pub note: str = ""
+    /// Ticked or not, for one that turns something on, or is the one of its list.
+    pub checked: Option<bool> = .None
+    /// One of several picked in a filter: its row tinted, no tick.
+    pub on: bool = false
+    /// Something to do or set, under a list's things to pick: the text's own size, at the edge whatever has pictures.
+    pub plain: bool = false
+    pub danger: bool = false
+    pub disabled: bool = false
+    /// Greyed, and picked as any: `tip` says why.
+    pub faint: bool = false
+    pub tip: str = ""
+    /// The menu stays open after it.
+    pub stays: bool = false
+    pub msg: Option<Msg> = .None
+    /// What ⇧ or ⌘ with the press says instead, the menu left open: one more of several.
+    pub also: Option<Msg> = .None
+    /// The menu its right press opens.
+    pub right: str = ""
+    /// What a search finds it by, where that's more than its name.
+    pub words: str = ""
+    /// Drawn by the app: a row that's more than a name. `h` is its height, and any other row's that isn't its menu's own.
+    pub own: str = ""
+    pub h: f32 = 0.0
+    /// With a menu of its own (`Menu.sub`): its name still says `msg`, and only the caret at its end opens that, under it.
+    pub split: bool = false
+    /// And that menu is a list with a search over it: what the search says when it's empty.
+    pub search: str = ""
+    line: bool = false
+    /// How many menus in, and whether it opens the ones after it that are deeper.
+    deep: u64 = 0
+    more: bool = false
+    head: bool = false
+}
+
+pub struct Menu<Msg> {
+    pub items: Vec<Item<Msg>> = []
+    /// Points wide at least, and at most.
+    pub least: f32 = 96.0
+    pub most: f32 = 500.0
+    /// The app's own menu: a place for ticks before every row, as tall as the window.
+    pub main: bool = false
+    /// The model picker's kind: closer to its edges.
+    pub pick: bool = false
+    /// The header's drop-downs: small names close together, the one picked lit, its tick right after its name.
+    pub tight: bool = false
+    /// A search over it, typed into at once: what it says when it's empty. The first row that's found is lit, and ↩ picks it.
+    pub search: str = ""
+    /// What it says when nothing's found.
+    pub none: str = ""
+    /// A list of hosts, groups and the like: more room to a row. What a split row opens always has it.
+    pub roomy: bool = false
+    pub hang: Hang = .Middle
+    /// Its button is unlit: a press on that opens nothing.
+    pub off: bool = false
+    /// Other buttons that open a menu, and where they are: a press on one closes this and opens that.
+    pub beside: Vec<(str, ui.Rect)> = []
+    deep: u64 = 0
+}
+
+pub fn Menu.item<Msg>(mut m: Menu<Msg>, label: str, move msg: Msg) { m.add(Item<Msg> { label: label.clone(), msg: .Some(move msg) }) }
+pub fn Menu.add<Msg>(mut m: Menu<Msg>, move i: Item<Msg>) { i.deep = m.deep; m.items.push(move i) }
+/// An item with a menu of its own, which `fill` puts together as this one was.
+pub fn Menu.sub<Msg>(mut m: Menu<Msg>, move i: Item<Msg>, fill: |mut Menu<Msg>| -> ()) {
+    i.more = true
+    m.add(move i)
+    m.deep += 1
+    fill(mut m)
+    m.deep -= 1
+}
+/// A rule between sections: none at a menu's start or end, never two.
+pub fn Menu.line<Msg>(mut m: Menu<Msg>) {
+    let n = m.items.len()
+    if n > 0 && !m.items[n - 1].line && m.items[n - 1].deep >= m.deep { m.add(Item<Msg> { line: true }) }
+}
+/// A section's name.
+pub fn Menu.head<Msg>(mut m: Menu<Msg>, label: str) { m.add(Item<Msg> { label: label.clone(), head: true }) }
+/// A row the app draws itself, `h` points tall.
+pub fn Menu.own<Msg>(mut m: Menu<Msg>, name: str, h: f32, move msg: Option<Msg>) { m.add(Item<Msg> { own: name.clone(), h, msg: move msg }) }
+
+/// The label of the menu's own row that `path` goes by, "" for none: a row of a menu it opened can be the person's own words.
+fn Menu.named<Msg>(m: Menu<Msg>, path: [u64], query: str) -> str {
+    if path.len == 0 { return "" }
+    if m.at(path[0..1], query) is .Some(at) { m.items[at].label.clone() } else { "" }
+}
+
+/// What's said by the item at `path`, with `query` in the search; `also`, what it says to one more of several.
+pub fn Menu.take<Msg>(move m: Menu<Msg>, path: [u64], query: str, also: bool) -> Option<Msg> {
+    let .Some(at) = m.at(path, query) else { return .None }
+    let it = m.items.try_remove(at)
+    match move it { .Some(i) => if also && i.also is .Some(_) { move i.also } else { move i.msg }, .None => .None }
+}
+
+/// Which item is at a path.
+fn Menu.at<Msg>(m: Menu<Msg>, path: [u64], query: str) -> Option<u64> {
+    if path.len() == 0 { return .None }
+    let ids = m.rows(path[0..path.len() - 1], query)
+    let i = path[path.len() - 1]
+    if i < ids.len() { .Some(ids[i]) } else { .None }
+}
+
+/// Which of its items a search over it finds, by their places in it, with the names over them.
+pub fn Menu.finds<Msg>(m: Menu<Msg>, query: str) -> Vec<u64> { m.rows([], query) }
+
+/// What the search over the menu at `path` says when it's empty, "" where there's none.
+fn Menu.searched<Msg>(m: Menu<Msg>, path: [u64], query: str) -> str {
+    if path.len() == 0 { return m.search.clone() }
+    if m.at(path, "") is .Some(i) { m.items[i].search.clone() } else { "" }
+}
+
+/// Which items are in the menu that's open at `path` with `query` typed over it, but for rules and names with nothing to them.
+fn Menu.rows<Msg>(m: Menu<Msg>, path: [u64], query: str) -> Vec<u64> {
+    let from: u64 = 0
+    let d: u64 = 0
+    let search = m.search != ""
+    loop {
+        let ids: Vec<u64> = []
+        let typed = if search { std.text.lower(query) } else { "" }
+        let i = from
+        while i < m.items.len() && m.items[i].deep >= d {
+            if m.items[i].deep == d && found(m.items[i], typed) { ids.push(i) }
+            i += 1
+        }
+        if d == path.len() || path[d] >= ids.len() { return tidy(m, ids.view_of(), typed != "") }
+        search = m.items[ids[path[d]]].search != ""
+        from = ids[path[d]] + 1
+        d += 1
+    }
+}
+
+/// Every word typed is in it, in any case.
+priv fn found<Msg>(it: Item<Msg>, typed: str) -> bool {
+    if typed == "" || it.line || it.head || (it.own != "" && it.words == "") { return true }
+    let said = std.text.lower(if it.words == "" { it.label } else { it.words })
+    for w in typed.split(" ") { if w != "" && !said.contains(w) { return false } }
+    true
+}
+
+priv fn tidy<Msg>(m: Menu<Msg>, ids: [u64], typed: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for n in 0..ids.len() {
+        let it = m.items[ids[n]]
+        if typed && it.head && (n + 1 == ids.len() || m.items[ids[n + 1]].head || m.items[ids[n + 1]].line) { continue }
+        if it.line && (out.len() == 0 || m.items[out[out.len() - 1]].line) { continue }
+        out.push(ids[n])
+    }
+    while out.len() > 0 && m.items[out[out.len() - 1]].line { out.truncate(out.len() - 1) }
+    out
+}
+
+/// Where a menu is under its button.
+@derive(Copy, Eq, Show)
+pub enum Hang {
+    /// Centred, its tail at the button.
+    Middle
+    /// Their left edges level, 4 points under.
+    Left
+    Right
+}
+
+/// The ways a menu looks.
+@derive(Copy, Eq)
+enum Sort {
+    /// The app's own: ticks before every row.
+    Main
+    /// A drop-down of things to pick: a tick after the one picked.
+    List
+    /// The same, closer: the model picker's.
+    Pick
+    /// The header's: small, the picked one lit.
+    Tight
+    /// The same with more room: hosts, groups.
+    Roomy
+    /// What can be done with something: ticks where icons are.
+    Doing
+}
+
+fn Menu.sort<Msg>(m: Menu<Msg>, open: Open, d: u64) -> Sort {
+    if d > 0 { return if open.dropped { .Roomy } else { .Doing } }
+    if m.main { .Main } else if m.pick { .Pick } else if m.tight { .Tight } else if m.roomy { .Roomy } else if open.by is .Pointer { .Doing } else { .List }
+}
+fn Sort.lists(s: Sort) -> bool { s is .List | .Pick | .Tight | .Roomy }
+fn Sort.size(s: Sort) -> f32 { if s is .Roomy { 13.0 } else if s is .Tight { SMALL } else { TEXT } }
+/// Points from its edge to its rows: rem in the Rust app, but for a list.
+/// A row of any menu on a phone, for a finger (tokens' popup.row).
+pub const FINGER_ROW: f32 = 34.0
+fn Sort.pad(s: Sort, l: look.Look) -> f32 { if l.touch || s is .List | .Roomy { 6.0 } else { 3.0 * l.text } }
+fn Sort.radius(s: Sort, l: look.Look) -> f32 { l.control(match s { .List => 10.0, .Main | .Pick | .Tight | .Roomy => 6.0 * l.text, .Doing => 6.0 }) }
+fn Sort.row(s: Sort, l: look.Look) -> f32 { let h = 12.0 + lead(l, TEXT); if l.touch { std.num.max<f32>(FINGER_ROW, h) } else if s is .Roomy { std.num.max<f32>(34.0, 12.0 + lead(l, 13.0)) } else if s is .Doing | .Pick | .Tight { std.num.max<f32>(32.0, h) } else { h } }
+fn Sort.gap(s: Sort, l: look.Look) -> f32 { if l.touch { 0.0 } else if s is .Main | .Tight { 1.0 } else { 2.0 } }
+/// A search's height over it, with what's between that and the rows.
+fn Sort.search(s: Sort, l: look.Look) -> (f32, f32) { let h = if s is .Pick { 32.0 } else { 34.0 }; (std.num.max<f32>(h, 12.0 + lead(l, TEXT)), if s is .Pick { 4.0 } else { 6.0 }) }
+
+/// A line's height as the Rust app has it, for text at `size`.
+pub fn lead(l: look.Look, size: f32) -> f32 { std.f32.round(size * l.text * 1.618034 * 2.0) / 2.0 }
+
+/// Words on a line that tall: a heading among rows, a note under them.
+pub fn led<M>(l: look.Look, mut v: ui.View<M>, key: str, said: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
+    v.row(key, ui.Box { h: .Hug, min_h: lead(l, size), align: .Center }) { mut v => text(l, mut v, "words", said, size, color, face) }
+}
+
+/// An open menu.
+pub struct Open {
+    pub what: str
+    window: u64
+    at: ui.Rect
+    by: By
+    /// The item lit in each menu that's open, from the first: the last may have none.
+    path: Vec<u64> = []
+    /// Where its press went down and when, while that's still held.
+    held: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ns: u64 = 0
+    /// How far each has been scrolled.
+    slid: Vec<f32> = []
+    /// Where the pointer was last.
+    px: f32 = -1.0
+    py: f32 = -1.0
+    /// The menu open past the last lit is a split row's list, opened by its caret.
+    dropped: bool = false
+    /// The caret went down in this press: letting go of it is no pick.
+    toggled: bool = false
+    /// The pointer's on one that can be pressed.
+    hand: bool = false
+    /// What's typed over a list, where it has a search.
+    search: Vec<Edit> = []
+    /// Under a finger an item's own menu comes in the place of the one it's in, with a row back over it.
+    placed: bool = false
+}
+
+fn Open.query(o: Open) -> str { if o.search.len() > 0 { o.search[0].text.clone() } else { "" } }
+
+/// A menu as it was last drawn.
+struct Level {
+    x: f32, y: f32, w: f32, h: f32
+    /// Its rows and its edges, all of them, whatever's in sight; and what's over them that stays.
+    tall: f32
+    top: f32 = 0.0
+    search: str = ""
+    /// Whether the row back is over them, and how tall it is.
+    back: f32 = 0.0
+    rows: Vec<Spot> = []
+}
+struct Spot { y: f32, h: f32, live: bool, sub: bool, split: bool, on: bool, stays: bool, also: bool, right: str, letter: str, name: str }
+
+/// How wide a split row's caret is, where its highlight goes.
+const CARET_W: f32 = 30.0
+
+/// Held this long, and moved this far, a press is more than a click.
+const HOLD: u64 = 250000000
+const STILL: f32 = 4.0
+const NEAR: f32 = 12.0
+const ROW_MOST: f32 = 96.0
+const EDGE: f32 = 8.0
+
+/// Whether the menu `what` is open.
+pub fn State.shows(k: State, what: str) -> bool { k.open.len() > 0 && k.open[0].what == what }
+/// Whether what opened a menu is still held down.
+fn State.holding(k: State) -> bool { k.open.len() > 0 && k.open[0].held }
+
+/// The node `layer` draws, for keys that are to be kept: what's typed there with no menu open is `MenuTyped`.
+pub fn State.keeper(k: State) -> Option<ui.Id> { for x in k.layers.values() { return .Some(x) }; .None }
+
+/// The open menu's own node, wherever the app draws `layer`.
+/// Whether the last event picked an item and closed its menu: what it does is still to be heard.
+pub fn State.just_chose(mut k: State) -> bool { std.mem.replace(mut k.chose, false) }
+/// What was picked is on its way: till it's `heard`, or for a second and a half, nobody has the keys back.
+pub fn State.await_pick(mut k: State) { k.said = std.num.max<u64>(k.now, 1) }
+pub fn State.heard(mut k: State) { k.said = 0 }
+pub fn State.awaits(k: State) -> bool { k.said != 0 && k.now < k.said + 1500000000 }
+
+fn State.menu_id(k: State, window: u64) -> ui.Id { k.layers.lookup(window) ?? ui.NO_KEY }
+
+fn State.menu_down<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, move what: str, at: ui.Rect, x: f32, y: f32, ns: u64, by: By, window: u64, mut cmds: ui.Cmds<Msg>) {
+    if k.shows(what) { k.shut(mut cmds); return }
+    if m.off { return }
+    // (opened again before they were back: whose they were)
+    if k.open.len() == 0 { k.back = if k.owes.lookup(window) is .Some(id) && id != ui.NO_KEY { id } else { k.focused.lookup(window) ?? ui.NO_KEY } }
+    let by_key = by is .Key
+    // A row's place matters only for where its press is let go of.
+    let on = if by is .Pointer && at.h > ROW_MOST { ui.Rect.new(x - NEAR, y - NEAR, NEAR * 2.0, NEAR * 2.0) } else { at }
+    let open = Open { what, window, at: on, by, held: !by_key, x, y, ns, placed: l.touch }
+    k.open = []
+    k.panels = []
+    k.open.push(move open)
+    k.light(l, m, by_key)
+    k.rows = []
+    k.owes.insert(window, ui.NO_KEY)
+    cmds.focus(k.menu_id(window))
+}
+
+/// Closed, and the keys back where they were.
+pub fn State.shut<Msg: Hears>(mut k: State, mut cmds: ui.Cmds<Msg>) {
+    if k.open.len() == 0 { return }
+    let window = k.open[0].window
+    k.open.clear()
+    k.left = k.menu_id(window)
+    if k.back != ui.NO_KEY && k.back != k.menu_id(window) && k.back != k.box { k.going.insert(window, k.back); k.owes.insert(window, k.back); cmds.focus(k.back) } else { cmds.focus(ui.NO_KEY) }
+    k.focused.insert(window, ui.NO_KEY)
+}
+
+/// Lights what a menu that has just opened starts at: the one picked in a list that's searched, or by keys the first.
+fn State.light<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, by_key: bool) {
+    if k.open.len() == 0 { return }
+    let d = k.open[0].path.len()
+    let hint = m.searched(k.open[0].path.view_of(), "")
+    k.open[0].search = []
+    if hint != "" {
+        let sort = m.sort(k.open[0], d)
+        let (h, _) = sort.search(l)
+        let e = Edit.new("", Rules { lines: false, list: true, mac: l.mac })
+        let least = if d == 0 { m.least } else { DROP_W }
+        e.shape = kit.edit.Shape { width: least - sort.pad(l) * 2.0, size: TEXT, color: .Some(look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a)), ground: .Some(field_ground(l)), line: lead(l, TEXT) / l.text, pad_x: 12.0, pad_y: (h - std.f32.ceil(lead(l, TEXT))) / 2.0, least: h }
+        e.focused = true
+        e.fit(l)
+        k.open[0].search.push(move e)
+    } else if !by_key { return }
+    k.relight(l, m, d, by_key)
+}
+
+/// The light on the one picked, if nothing's typed, else on the first that can be, in the menu `d` deep.
+fn State.relight<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, d: u64, by_key: bool = false) {
+    if k.open.len() == 0 { return }
+    let q = k.open[0].query()
+    let path = k.open[0].path.view_of()[0..std.num.min<u64>(d, k.open[0].path.len())].to_vec()
+    let ids = m.rows(path.view_of(), q)
+    let to: Option<u64> = .None
+    let ticked = false
+    for i in 0..ids.len() {
+        let it = m.items[ids[i]]
+        if it.line || it.head || it.disabled || (it.own != "" && it.msg is .None) { continue }
+        if to is .None { to = .Some(i) }
+        if q == "" && it.checked == .Some(true) { to = .Some(i); ticked = true; break }
+    }
+    // Hosts and groups: nothing's lit till something's typed or a key moves it.
+    if q == "" && !ticked && !by_key && m.sort(k.open[0], d) is .Roomy { to = .None }
+    if to is .Some(i) { path.push(i) }
+    k.open[0].path = move path
+    k.open[0].slid.truncate(d)
+    if to is .Some(i) {
+        let (rows, tall) = spots(l, m, ids.view_of(), m.sort(k.open[0], d))
+        let _ = tall
+        // (its height isn't known till it's drawn: as tall as a list gets)
+        if rows[i].y + rows[i].h > LIST_MOST { while k.open[0].slid.len() <= d { k.open[0].slid.push(0.0) }; k.open[0].slid[d] = rows[i].y - LIST_MOST / 2.0 }
+    }
+    k.open[0].px = -1.0
+}
+
+/// As tall as a list's rows get before they scroll, and as wide as one under a split row is.
+const LIST_MOST: f32 = 420.0
+const DROP_W: f32 = 236.0
+
+fn field_ground(l: look.Look) -> ui.Color { look.mix(l.c.dialog_bg_color, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) }
+
+/// Whether the item at the end of `path` has its menu open.
+priv fn opens_more<Msg>(m: Menu<Msg>, o: Open, d: u64, ids: [u64]) -> bool {
+    if d >= o.path.len() || o.path[d] >= ids.len() { return false }
+    let it = m.items[ids[o.path[d]]]
+    it.more && !it.disabled && (!it.split || o.dropped)
+}
+
+/// The menus that are open, as they were last drawn.
+fn State.levels<Msg>(k: State, l: look.Look, m: Menu<Msg>) -> Vec<Level> {
+    let out: Vec<Level> = []
+    if k.open.len() == 0 { return out }
+    let path = k.open[0].path.clone()
+    let q = k.open[0].query()
+    for d in 0..k.panels.len() {
+        if d > path.len() { break }
+        let r = k.panels[d]
+        let ids = m.rows(path[0..d], q)
+        let sort = m.sort(k.open[0], d)
+        let search = m.searched(path[0..d], q)
+        let (rows, tall) = spots(l, m, ids.view_of(), sort)
+        let back = back_of(l, k.open[0], d, sort)
+        out.push(Level { x: r.x, y: r.y, w: r.w, h: r.h, tall, top: top_of(l, sort, search) + back, search, back, rows })
+        if !opens_more(m, k.open[0], d, ids.view_of()) { break }
+    }
+    out
+}
+
+priv fn top_of(l: look.Look, sort: Sort, search: str) -> f32 { if search == "" { 0.0 } else { let (h, gap) = sort.search(l); h + gap } }
+
+/// How tall the row back is over a menu `d` in, 0 for none.
+priv fn back_of(l: look.Look, o: Open, d: u64, sort: Sort) -> f32 { if d > 0 && o.placed && !o.dropped { sort.pad(l) + sort.row(l) } else { 0.0 } }
+
+/// The menu and the row under a point.
+priv fn State.under(k: State, levels: [Level], x: f32, y: f32) -> Option<(u64, Option<u64>)> {
+    if k.open.len() == 0 { return .None }
+    let hit = row_under(levels, k.open[0].slid.view_of(), x, y)
+    let .Some(name) = k.row.clone() else { return hit }
+    if name == BESIDE { return .None }
+    // (rows that came or went since it was drawn: the one that was seen there, wherever it is now, or none if it's gone)
+    if hit is .Some((d, .Some(i))) && levels[d].rows[i].name == name { return hit }
+    let d = levels.len()
+    while d > 0 {
+        d -= 1
+        if levels[d].rows.find_index(|r| r.name == name) is .Some(i) { return .Some((d, .Some(i))) }
+    }
+    if levels.len() == 0 { return .None }
+    .Some((if hit is .Some((on, _)) { on } else { levels.len() - 1 }, .None))
+}
+
+priv fn row_under(levels: [Level], slid_by: [f32], x: f32, y: f32) -> Option<(u64, Option<u64>)> {
+    let d = levels.len()
+    while d > 0 {
+        d -= 1
+        let l = levels[d]
+        if x < l.x || x >= l.x + l.w || y < l.y || y >= l.y + l.h { continue }
+        let slid = if d < slid_by.len() { slid_by[d] } else { 0.0 }
+        if l.top > 0.0 && y < l.y + l.top { return .Some((d, .None)) }
+        for i in 0..l.rows.len() {
+            let top = l.y + l.top + l.rows[i].y - slid
+            if y >= top && y < top + l.rows[i].h { return .Some((d, .Some(i))) }
+        }
+        return .Some((d, .None))
+    }
+    .None
+}
+
+/// Whether a point's on a split row's caret.
+priv fn on_caret(l: Level, i: u64, x: f32) -> bool { i < l.rows.len() && l.rows[i].split && x >= l.x + l.w - 6.0 - CARET_W }
+
+fn State.menu_at(mut k: State, levels: [Level], x: f32, y: f32) {
+    let hit = k.under(levels, x, y)
+    if k.open.len() == 0 { return }
+    if k.open[0].px == x && k.open[0].py == y { return }
+    k.open[0].px = x
+    k.open[0].py = y
+    k.open[0].hand = if hit is .Some((d, .Some(i))) { levels[d].rows[i].live } else { false }
+    // A list that was opened by its caret stays till it's pressed out of.
+    if k.open[0].dropped { match hit { .Some((d, _)) => if d + 1 < levels.len() { return }, .None => return } }
+    match hit {
+        .Some((d, .Some(i))) => {
+            if k.open[0].path.len() == d + 1 && k.open[0].path[d] == i { return }
+            // Over the item a submenu hangs from: that stays.
+            if k.open[0].path.len() > d && k.open[0].path[d] == i { k.open[0].path.truncate(d + 1); return }
+            k.open[0].path.truncate(d)
+            // (a finger's only over it while it's pressed: its menu would be there before it's let go of, and one of that picked)
+            if levels[d].rows[i].live && !(k.open[0].placed && levels[d].rows[i].sub && !levels[d].rows[i].split) { k.open[0].path.push(i) }
+        }
+        // A list that's searched always has one lit.
+        .Some((d, .None)) => if levels[d].search == "" && k.open[0].path.len() > d && !lit_sub(levels, k.open[0].path.view_of(), d) { k.open[0].path.truncate(d) }
+        // Off it altogether nothing's lit but what a submenu hangs from.
+        .None => if levels.len() > 0 && levels[levels.len() - 1].search == "" && k.open[0].path.len() > 0 && !lit_sub(levels, k.open[0].path.view_of(), k.open[0].path.len() - 1) { k.open[0].path.truncate(k.open[0].path.len() - 1) }
+    }
+}
+
+priv fn lit_sub(levels: [Level], path: [u64], d: u64) -> bool { d < path.len() && d < levels.len() && path[d] < levels[d].rows.len() && levels[d].rows[path[d]].sub && !levels[d].rows[path[d]].split }
+
+fn State.menu_press<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], x: f32, y: f32, right: bool, window: u64, mut cmds: ui.Cmds<Msg>) {
+    if k.open.len() == 0 { return }
+    k.open[0].toggled = false
+    let .Some((d, row)) = k.under(levels, x, y) else {
+        let next = m.beside.find_index(|b| !k.shows(b.0) && inside(b.1, x, y))
+        k.shut(mut cmds)
+        if !right && next is .Some(i) { cmds.send(Msg.hear(.MenuDown { what: m.beside[i].0.clone(), at: m.beside[i].1, x, y, ns: k.now, by: .Button, window })) }
+        return
+    }
+    if right {
+        if row is .Some(i) && levels[d].rows[i].right != "" {
+            let to = levels[d].rows[i].right.clone()
+            k.shut(mut cmds)
+            cmds.send(Msg.hear(.MenuDown { what: to, at: ui.Rect.new(x, y, 1.0, 1.0), x, y, ns: k.now, by: .Pointer, window }))
+        }
+        return
+    }
+    if row is .Some(i) && levels[d].rows[i].live && on_caret(levels[d], i, x) {
+        let was = k.open[0].dropped && k.open[0].path.len() > d && k.open[0].path[d] == i
+        k.open[0].path.truncate(d)
+        k.open[0].path.push(i)
+        k.open[0].dropped = !was
+        k.open[0].toggled = true
+        k.open[0].search = []
+        if !was { k.light(l, m, false) }
+        return
+    }
+    if k.open[0].dropped && d + 1 < levels.len() { k.open[0].dropped = false; k.open[0].search = []; k.open[0].path.truncate(d); k.open[0].px = -1.0 }
+    k.menu_at(levels, x, y)
+}
+
+fn State.menu_up<Msg: Hears>(mut k: State, levels: [Level], x: f32, y: f32, ns: u64, held: bool, also: bool, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
+    if k.open.len() == 0 { return [] }
+    if held {
+        k.open[0].held = false
+        let far = std.f32.sqrt((x - k.open[0].x) * (x - k.open[0].x) + (y - k.open[0].y) * (y - k.open[0].y)) >= STILL
+        if ns < k.open[0].ns + HOLD || !far { return [] }
+        if k.open[0].by is .Button && inside(k.open[0].at, x, y) { return [] }
+        if k.under(levels, x, y) is .None {
+            if !inside(k.open[0].at, x, y) { k.shut(mut cmds) }
+            return []
+        }
+    } else if k.open[0].toggled { k.open[0].toggled = false; return [] }
+    if k.under(levels, x, y) is .Some((d, .None)) && levels[d].back > 0.0 && y < levels[d].y + levels[d].back { k.go_out(d - 1, true); return [] }
+    if k.under(levels, x, y) is .Some((d, .Some(i))) {
+        let spot = levels[d].rows[i].clone()
+        if !spot.live || on_caret(levels[d], i, x) { return [] }
+        let path = k.open[0].path.view_of()[0..std.num.min<u64>(d, k.open[0].path.len())].to_vec()
+        path.push(i)
+        return k.choose(move path, spot, also, mut cmds)
+    }
+    []
+}
+
+priv fn inside(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// An item that opens another menu opens it; another is picked.
+priv fn State.choose<Msg: Hears>(mut k: State, move path: Vec<u64>, spot: Spot, also: bool, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
+    if k.open.len() == 0 { return [] }
+    k.open[0].path = path.clone()
+    if spot.sub && !spot.split { return [] }
+    if !(spot.stays || also && spot.also) { k.shut(mut cmds); k.chose = true }
+    else if k.open[0].search.len() > 0 { k.owes.insert(k.open[0].window, ui.NO_KEY) }
+    path
+}
+
+fn State.menu_wheel(mut k: State, levels: [Level], x: f32, y: f32, dy: f32) {
+    let at = k.under(levels, x, y)
+    if k.open.len() == 0 { return }
+    let .Some((d, _)) = at else { return }
+    while k.open[0].slid.len() <= d { k.open[0].slid.push(0.0) }
+    k.open[0].slid[d] = std.num.clamp<f32>(k.open[0].slid[d] + dy, 0.0, std.num.max<f32>(levels[d].tall + levels[d].top - levels[d].h, 0.0))
+}
+
+/// The next row that can be lit, from `at` by `by`, round the end.
+priv fn next_live(l: Level, at: Option<u64>, by: i64, ends: bool) -> Option<u64> {
+    let n = l.rows.len().to_i64()
+    if n == 0 { return .None }
+    let i = match at { .Some(a) => a.to_i64(), .None => if by > 0 { -1 } else { n } }
+    for step in 0..n {
+        i += by
+        if i < 0 || i >= n { if ends && at is .Some(_) { return at }; i = (i % n + n) % n }
+        if l.rows[i.to_u64()].live { return .Some(i.to_u64()) }
+    }
+    .None
+}
+
+fn State.menu_key<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], key: ui.KeyIn, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
+    if k.open.len() == 0 { return [] }
+    if levels.len() == 0 { if key == .Escape { k.shut(mut cmds) }; return [] }
+    // The menu the keys are in: the last with an item lit, else the first.
+    let d = if k.open[0].dropped { levels.len() - 1 } else if k.open[0].path.len() == 0 { 0 } else { std.num.min<u64>(k.open[0].path.len(), levels.len()) - 1 }
+    let at = if k.open[0].path.len() > d { Option.Some(k.open[0].path[d]) } else { Option<u64>.None }
+    let lit = if at is .Some(i) && i < levels[d].rows.len() { Option.Some(levels[d].rows[i].clone()) } else { Option<Spot>.None }
+    let deeper = lit is .Some(s) && s.live && s.sub
+    match key {
+        .Down | .Up | .Home | .End | .Tab | .PageDown | .PageUp => {
+            // A list that's searched stops at its ends, a menu goes round.
+            let ends = levels[d].search != ""
+            let to = match key {
+                .Up => next_live(levels[d], at, -1, ends)
+                .Home => next_live(levels[d], .None, 1, ends)
+                .End => next_live(levels[d], .None, -1, ends)
+                .PageDown | .PageUp => {
+                    let by: i64 = if key == .PageDown { 1 } else { -1 }
+                    let to = at
+                    for n in 0..10 { if next_live(levels[d], to, by, true) is .Some(i) { to = .Some(i) } }
+                    to
+                }
+                _ => next_live(levels[d], at, 1, ends)
+            }
+            if to is .Some(i) {
+                k.open[0].path.truncate(d)
+                k.open[0].path.push(i)
+                k.open[0].px = -1.0
+                bring(mut k.open[0], levels[d], d, i)
+            }
+        }
+        .Right => if deeper { k.go_in(l, m, levels, d) }
+        .Left => if k.open[0].path.len() > 1 || k.open[0].dropped { k.go_out(d) }
+        .Escape => if levels[levels.len() - 1].back > 0.0 { k.go_out(levels.len() - 2, true) } else if d > 0 { k.go_out(d) } else { k.shut(mut cmds) }
+        .Enter | .Space => if lit is .Some(s) && s.live {
+            if s.sub && !s.split { k.go_in(l, m, levels, d) } else {
+                let path = k.open[0].path.view_of()[0..d + 1].to_vec()
+                return k.choose(move path, s, false, mut cmds)
+            }
+        }
+        _ => {}
+    }
+    []
+}
+
+/// Into the menu the item lit has, `d` menus in.
+priv fn State.go_in<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], d: u64) {
+    let i = k.open[0].path[d]
+    k.open[0].path.truncate(d + 1)
+    if levels[d].rows[i].split { k.open[0].dropped = true }
+    k.light(l, m, true)
+}
+
+/// Out of the menu `d` in, to the one it's from.
+priv fn State.go_out(mut k: State, d: u64, to_first: bool = false) {
+    if d == 0 && !to_first { return }
+    k.open[0].path.truncate(d)
+    k.open[0].dropped = false
+    k.open[0].search = []
+    k.open[0].px = -1.0
+}
+
+/// Something was done in the search over a list.
+fn State.menu_search<Msg: Hears>(mut k: State, l: look.Look, m: Menu<Msg>, levels: [Level], move ev: ui.InputEvent, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
+    if k.open.len() == 0 || k.open[0].search.len() == 0 { return [] }
+    if k.open[0].dropped && k.open[0].search[0].text == "" && ev.kind is .Key { key: .Left, .. } { return k.menu_key(l, m, levels, .Left, mut cmds) }
+    let did = k.open[0].search[0].apply(l, move ev)
+    match move did {
+        .Changed => k.relight(l, m, if levels.len() > 0 { levels.len() - 1 } else { 0 })
+        .Copy { text, cut } => { k.wants.push(.Copy(text)); if cut { k.relight(l, m, if levels.len() > 0 { levels.len() - 1 } else { 0 }) } }
+        .Paste => k.wants.push(.Paste)
+        .Escape => return k.menu_key(l, m, levels, .Escape, mut cmds)
+        .Send => return k.menu_key(l, m, levels, .Enter, mut cmds)
+        .List { key } => return k.menu_key(l, m, levels, key, mut cmds)
+        .Out { down, .. } => return k.menu_key(l, m, levels, if down { .Down } else { .Up }, mut cmds)
+        _ => {}
+    }
+    if k.open.len() > 0 && k.open[0].search.len() > 0 && k.open[0].search[0].next() is .Some(t) { cmds.after(t, Msg.hear(.MenuBlink)) }
+    []
+}
+
+/// The clipboard's text, for a search that asked for it (`State.wants`).
+pub fn State.pasted<Msg>(mut k: State, l: look.Look, m: Menu<Msg>, text: str) {
+    if k.open.len() == 0 || k.open[0].search.len() == 0 { return }
+    let _ = k.open[0].search[0].paste(text)
+    k.open[0].search[0].fit(l)
+    k.relight(l, m, if k.open[0].dropped { 1 } else { 0 })
+}
+
+priv fn bring(mut m: Open, l: Level, d: u64, i: u64) {
+    while m.slid.len() <= d { m.slid.push(0.0) }
+    let r = l.rows[i]
+    if r.y - 6.0 < m.slid[d] { m.slid[d] = std.num.max<f32>(r.y - 6.0, 0.0) }
+    if r.y + r.h + 6.0 > m.slid[d] + l.h - l.top { m.slid[d] = r.y + r.h + 6.0 - l.h + l.top }
+}
+
+fn State.menu_letter<Msg: Hears>(mut k: State, levels: [Level], c: str, mut cmds: ui.Cmds<Msg>) -> Vec<u64> {
+    if k.open.len() == 0 { return [] }
+    let d = levels.len()
+    if d == 0 || levels[d - 1].search != "" { return [] }
+    let low = std.text.lower(c)
+    let l = levels[d - 1]
+    for i in 0..l.rows.len() {
+        if !l.rows[i].live || l.rows[i].letter == "" || l.rows[i].letter != low { continue }
+        let path = k.open[0].path.view_of()[0..std.num.min<u64>(d - 1, k.open[0].path.len())].to_vec()
+        path.push(i)
+        let spot = l.rows[i].clone()
+        return k.choose(move path, spot, false, mut cmds)
+    }
+    []
+}
+
+/// Each item's letter: the first of its first word that none before it has, else of a later word, else any letter of its that's free.
+pub fn letters<Msg>(m: Menu<Msg>, ids: [u64]) -> Vec<str> {
+    let had: Vec<str> = []
+    let out: Vec<str> = []
+    for n in ids {
+        let it = m.items[n]
+        let mine = ""
+        if !it.line && !it.head && it.own == "" {
+            let low = std.text.lower(it.label)
+            for w in low.split(" ") { if mine == "" { let c = head_of(w); if c != "" && !had.contains(c) { mine = c } } }
+            if mine == "" { for at in 0..low.len { if mine == "" && (low.byte(at) & 0xc0) != 0x80 { let c = head_of(char_at(low, at)); if c != "" && !had.contains(c) { mine = c } } } }
+        }
+        if mine != "" { had.push(mine.clone()) }
+        out.push(mine)
+    }
+    out
+}
+
+/// A word's first letter or digit.
+priv fn head_of(w: str) -> str {
+    for i in 0..w.len {
+        let b = w.byte(i)
+        if (b >= 97 && b <= 122) || (b >= 48 && b <= 57) { return w[i..i + 1].clone() }
+        if b >= 128 { return char_at(w, i) }
+    }
+    ""
+}
+
+/// The whole character at `i`.
+fn char_at(w: str, i: u64) -> str {
+    let end = i + 1
+    while end < w.len && (w.byte(end) & 0xc0) == 0x80 { end += 1 }
+    w[i..end].clone()
+}
+
+/// A shortcut as it's shown: "<Primary><Shift>f" is ⇧⌘F here, Ctrl+Shift+F off a Mac.
+pub fn accel(l: look.Look, keys: str) -> str {
+    let m = l.mac
+    keys.replace("<Primary>", if m { "⌘" } else { "Ctrl+" }).replace("<Control>", if m { "⌃" } else { "Ctrl+" })
+        .replace("<Shift>", if m { "⇧" } else { "Shift+" }).replace("<Alt>", if m { "⌥" } else { "Alt+" })
+        .replace("comma", ",").replace("period", ".").replace("Return", if m { "↩" } else { "Enter" })
+}
+
+/// Everything that's over the page: the open menu. Drawn last, at the root, once a window, also with none open: a menu that opens is given
+/// the keys there and then, and what's typed before it's drawn is kept for it.
+/// `menus` puts in what's in the menu it's given the name of; `own` draws a row the app draws itself.
+pub fn layer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, menus: |str, mut Menu<Msg>| -> (), own: |move str, mut ui.View<Msg>| -> ()) {
+    bar(l, k, mut v, true)
+    if k.open.len() == 0 || k.open[0].window != v.window {
+        let none = v.style(ui.Style { overlay: true, blocks_input: false })
+        // (a point across, and pressed as the open one is: what has no size, or was another kind of thing before, can't keep the keys)
+        v.stack("kit-menu", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0), style: none }) { _ => }
+        v.on_click(Msg.hear(.KeysTo { id: ui.NO_KEY, window: v.window }))
+        v.describe(0, "${NOTE}m")
+        no_stop(mut v)
+        // (Escape shuts what's there, or is about to be: it isn't kept for a box)
+        let shut = k.open.len() == 0
+        v.on_input { move e: ui.InputEvent => if shut && e.kind is .Key { key: .Escape, .. } { .Pass } else { typed_at("", false, e) } }
+        return
+    }
+    let open = k.open[0].clone()
+    let menu = Menu<Msg> {}
+    menus(open.what, mut menu)
+    let room = v.vp()
+    let placed: Vec<Level> = []
+    let q = open.query()
+    // The first, and one for each item lit that has its own.
+    loop {
+        let d = placed.len()
+        let from = if d == 0 { Option<Level>.None } else { Option.Some(placed[d - 1].clone()) }
+        let ids = menu.rows(open.path[0..d], q)
+        placed.push(place(l, mut v, menu, ids.view_of(), open, d, from, if d == 0 { 0.0 } else { placed[d - 1].w }, room, k.classic))
+        // (one that another's in the place of isn't there to be pressed)
+        if placed[d].back > 0.0 { placed[d - 1].w = 0.0; placed[d - 1].h = 0.0 }
+        if !opens_more(menu, open, d, ids.view_of()) { break }
+    }
+    let over = v.style(ui.Style { overlay: true })
+    v.stack("kit-menu", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over }) { mut v =>
+        for i in 0..placed.len() { if placed[i].w > 0.0 { panel(l, k, mut v, i, placed[i], open, menu, own) } }
+        // (over everything, the window's own Escape is asleep: this one's for when the menu hasn't got the keys)
+        v.key(.Escape, ui.Mods {}, Msg.hear(.MenuBack))
+    }
+    // Only what can be pressed can be given the keys.
+    v.on_click(Msg.hear(.KeysTo { id: ui.NO_KEY, window: v.window }))
+    v.describe(0, "${NOTE}m")
+    let window = v.window
+    let what = open.what.clone()
+    let slid = open.slid.clone()
+    v.on_input { move e: ui.InputEvent =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        match e.kind {
+            .Down { button, .. } => .Send(seen(what, placed.view_of(), slid.view_of(), x, y, .MenuPress { x, y, right: button is .Right, window }))
+            .Move => .Send(seen(what, placed.view_of(), slid.view_of(), x, y, .MenuAt { x, y }))
+            .Up { button } => if button is .Left { .Send(seen(what, placed.view_of(), slid.view_of(), x, y, .MenuUp { x, y, ns: e.time_ns, held: false, also: e.mods.cmd || e.mods.shift || e.mods.ctrl })) } else { .Take }
+            .Wheel { dy, .. } => .Send(seen(what, placed.view_of(), slid.view_of(), x, y, .MenuWheel { x, y, dy }))
+            // (the search's own chords too, before it has the keys)
+            _ => typed_at(what, open.search.len() > 0, e)
+        }
+    }
+}
+
+/// A key or a letter for the menu `what`, "" for the one that's open by the time it's heard.
+fn typed_at<Msg: Hears>(what: str, chords: bool, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { .. } => if (e.mods.cmd || e.mods.ctrl || e.mods.opt) && !chords { .Pass } else { .Send(Msg.hear(.MenuTyped { what: what.clone(), ev: e.clone() })) }
+        .Text { .. } => .Send(Msg.hear(.MenuTyped { what: what.clone(), ev: e.clone() }))
+        _ => .Pass
+    }
+}
+
+/// A press beside the menu's panels as they were seen.
+const BESIDE: str = "\u{2063}\u{2063}"
+
+/// The row a press at a point is on, by its name, as the last frame a person can have seen had it: `NOTE` for none of the panel's, `BESIDE`
+/// off them all, and what `now` says where nothing's been shown yet or it has no name.
+fn State.row_seen(k: State, x: f32, y: f32, now: str) -> Option<str> {
+    let row = now.clone()
+    if k.panels.len() > 0 && k.rows.len() > 0 {
+        row = if k.panels.any(|p| inside(p, x, y)) { NOTE.clone() } else { BESIDE.clone() }
+        for r in k.rows { if inside(r.0, x, y) { row = r.1.clone() } }
+    }
+    if row == "" { .None } else { .Some(move row) }
+}
+
+/// What was done to the menu, with the row that's there as things are.
+priv fn seen<Msg: Hears>(what: str, drawn: [Level], slid: [f32], x: f32, y: f32, move does: Ev) -> Msg {
+    let row = match row_under(drawn, slid, x, y) { .Some((d, .Some(i))) => drawn[d].rows[i].name.clone(), .Some(_) => NOTE.clone(), .None => "" }
+    Msg.hear(.MenuSeen { what: what.clone(), boxes: [ui.Rect.new(p.x, p.y, p.w, p.h) for p in drawn], row, does: [move does] })
+}
+
+fn row_h<Msg>(l: look.Look, m: Menu<Msg>, it: Item<Msg>, sort: Sort) -> f32 {
+    if it.line { 1.0 } else if small_head(it, sort) { 10.0 + lead(l, 9.0) } else if it.h > 0.0 { if l.touch { std.num.max<f32>(it.h, FINGER_ROW) } else { it.h } } else if it.plain && !l.touch { std.num.max<f32>(32.0, 12.0 + lead(l, TEXT)) } else { sort.row(l) }
+}
+
+/// Whether any row has something before its words.
+priv fn gutter<Msg>(m: Menu<Msg>, ids: [u64]) -> bool {
+    for n in ids { let i = m.items[n]; if !(i.icon is .None) || i.dot is .Some(_) || i.checked is .Some(_) { return true } }
+    false
+}
+
+/// Where each row is down its menu, and how tall that makes it.
+priv fn spots<Msg>(l: look.Look, m: Menu<Msg>, ids: [u64], sort: Sort) -> (Vec<Spot>, f32) {
+    let pad = sort.pad(l)
+    let keys = letters(m, ids)
+    let rows: Vec<Spot> = []
+    let y = pad
+    for i in 0..ids.len() {
+        let it = m.items[ids[i]]
+        let h = row_h(l, m, it, sort)
+        // (between the things to pick and what's under them, closer)
+        let close = sort is .Roomy
+        if it.line { y += if close { 3.0 } else { 4.0 } }
+        rows.push(Spot {
+            y, h, live: !it.line && !it.head && !it.disabled && (it.msg is .Some(_) || it.more), sub: it.more, split: it.more && it.split, on: it.on || it.checked == .Some(true)
+            stays: it.stays, also: it.also is .Some(_), right: it.right.clone(), letter: keys[i].clone(), name: if it.label != "" { it.label.clone() } else { it.own.clone() }
+        })
+        y += h
+        let next = i + 1
+        if next < ids.len() {
+            let to = m.items[ids[next]]
+            if it.line { y += if close && to.head { 0.0 } else { 4.0 + sort.gap(l) } }
+            else if close && it.head { }
+            else { y += if it.plain && to.plain && !l.touch { 1.0 } else { sort.gap(l) } }
+        }
+    }
+    (rows, y + pad)
+}
+
+priv fn lead_of<Msg>(l: look.Look, m: Menu<Msg>, ids: [u64], sort: Sort) -> f32 { if sort is .Main { 24.0 } else if sort.lists() { for n in ids { let i = m.items[n]; if !(i.icon is .None) || i.dot is .Some(_) { return icon_size(l, 16.0) + 8.0 } }; 0.0 } else if gutter(m, ids) { icon_size(l, 16.0) + 8.0 } else { 0.0 } }
+
+/// A list's heading is small over its rows; one with a picture is a row like them.
+priv fn small_head<Msg>(it: Item<Msg>, sort: Sort) -> bool { it.head && sort.lists() && it.icon is .None }
+
+/// How wide a menu has to be for its rows.
+priv fn wide_of<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], rows: [Spot], sort: Sort, least: f32) -> f32 {
+    let lead = lead_of(l, m, ids, sort)
+    let wide = least
+    for i in 0..ids.len() {
+        let it = m.items[ids[i]]
+        if it.own != "" || it.line { continue }
+        let after = if it.more { icon_size(l, 16.0) + 16.0 } else if it.keys != "" && !l.touch { l.width(mut v, accel(l, it.keys), TEXT) + 24.0 } else if rows[i].letter != "" && sort is .Doing && !l.touch { 28.0 } else if sort.lists() && it.checked is .Some(_) { icon_size(l, 16.0) + 8.0 } else { 0.0 }
+        if it.note != "" { after += l.width(mut v, it.note, TEXT) + 12.0 }
+        wide = std.num.max<f32>(wide, lead + l.width(mut v, it.label, if small_head(it, sort) { 9.0 } else if it.plain { SMALL } else { sort.size() }, if it.head { look.SANS_BOLD } else { look.SANS }) + after + 16.0 + sort.pad(l) * 2.0)
+    }
+    std.f32.ceil(wide)
+}
+
+priv fn place<Msg>(l: look.Look, mut v: ui.View<Msg>, m: Menu<Msg>, ids: [u64], open: Open, d: u64, from: Option<Level>, was_w: f32, room: ui.Size, classic: bool) -> Level {
+    let sort = m.sort(open, d)
+    let (rows, tall) = spots(l, m, ids, sort)
+    let back = back_of(l, open, d, sort)
+    let least: f32 = if d == 0 { m.least } else if open.dropped { DROP_W } else { 96.0 }
+    // (in another's place it's as wide as that)
+    if back > 0.0 { least = was_w }
+    let w = std.num.min<f32>(wide_of(l, mut v, m, ids, rows.view_of(), sort, least), std.num.min<f32>(if d > 0 && open.dropped { DROP_W } else { m.most }, room.w - EDGE * 2.0))
+    let search = m.searched(open.path[0..d], open.query())
+    let top = top_of(l, sort, search) + back
+    let none = search != "" && m.none != "" && rows.len() == 0
+    if none { tall += 16.0 + lead(l, TEXT) }
+    // (a list with a search: its rows get that tall, and the search is over them)
+    let most: f32 = match sort { .Main => room.h, .List | .Pick | .Tight | .Roomy => LIST_MOST + top, .Doing => 450.0 }
+    let h = std.num.min<f32>(tall + top, std.num.min<f32>(room.h - EDGE * 2.0, most))
+    if classic && back <= 0.0 && tall + top > h + 0.5 { w = std.num.min<f32>(w + RAIL + edge_w(l), room.w - EDGE * 2.0) }
+    let under = open.at.y + open.at.h
+    // Never over its own button, whose next press would pick what's there: under it, or over it where there's more room, and scrolled.
+    let gap: f32 = if m.hang is .Middle { TAIL_GAP + TAIL_H - 1.0 } else { 4.0 }
+    let (below, above) = (room.h - EDGE - under - gap, open.at.y - gap - EDGE)
+    let up = below < h && above > below
+    if from is .None && !(open.by is .Pointer) { h = std.num.max<f32>(std.num.min<f32>(h, if up { above } else { below }), std.num.min<f32>(h, 48.0)) }
+    let hung = if up { open.at.y - gap - h } else { under + gap }
+    let (x, y): (f32, f32) = match from {
+        .None => if open.by is .Pointer { (open.x, open.y) } else {
+            match m.hang {
+                .Middle => (open.at.x + (open.at.w - w) / 2.0, hung)
+                .Left => (open.at.x, hung)
+                .Right => (open.at.x + open.at.w - w, hung)
+            }
+        }
+        .Some(p) => {
+            let row = p.rows[open.path[d - 1]].clone()
+            let slid = open.slid.get(d - 1) ?? 0.0
+            if open.dropped {
+                let (dx, dy) = keep(p.x + p.w - 3.0 * l.text - CARET_W, p.y + p.top + row.y + row.h - 4.0 - slid, w, h, room)
+                return Level { x: dx, y: dy, w, h, tall, top, search, back, rows }
+            }
+            if back > 0.0 { let (hx, hy) = keep(p.x, p.y, w, h, room); return Level { x: hx, y: hy, w, h, tall, top, search, back, rows } }
+            let right = p.x + p.w - 8.0
+            (if right + w > room.w - EDGE { p.x - w + 8.0 } else { right }, p.y + p.top + row.y - slid - sort.pad(l))
+        }
+    }
+    let (px, py) = keep(x, y, w, h, room)
+    Level { x: px, y: py, w, h, tall, top, search, back, rows }
+}
+
+/// Wholly in the window: moved up or left as far as it takes.
+pub fn keep(x: f32, y: f32, w: f32, h: f32, room: ui.Size) -> (f32, f32) {
+    (std.f32.round(std.num.max<f32>(std.num.min<f32>(x, room.w - EDGE - w), EDGE)), std.f32.round(std.num.max<f32>(std.num.min<f32>(y, room.h - EDGE - h), EDGE)))
+}
+
+/// A popover's tail, and how far under its button it starts.
+pub const TAIL_W: f32 = 16.0
+pub const TAIL_H: f32 = 8.0
+pub const TAIL_GAP: f32 = 2.0
+
+priv fn panel<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, d: u64, at: Level, open: Open, menu: Menu<Msg>, own: |move str, mut ui.View<Msg>| -> ()) {
+    let c = l.c
+    let sort = menu.sort(open, d)
+    let r = sort.radius(l)
+    let box = v.style(ui.Style { bg: .Some(c.dialog_bg_color), radius: r, border_w: edge_w(l), border: .Some(l.seam(c.dialog_bg_color)), clip_children: true })
+    let slid = open.slid.get(d) ?? 0.0
+    // One shape with its menu, and at its button wherever that had to go.
+    if d == 0 && menu.hang is .Middle && !(open.by is .Pointer) {
+        let mid = open.at.x + open.at.w / 2.0
+        let top = open.at.y + open.at.h + TAIL_GAP
+        if at.y >= top + TAIL_H - 1.5 { v.stack("tail", ui.Box { h: .Fill, pad: pads(std.f32.round(mid - TAIL_W / 2.0), top, 0.0, 0.0) }) { mut v => tail(l, mut v) } }
+    }
+    v.stack("menu${d}", ui.Box { h: .Fill, pad: pads(at.x, at.y, 0.0, 0.0) }) { mut v =>
+        shadow(l, mut v, at.w, at.h, r, !(sort is .Main))
+        v.stack("panel", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: box }) { mut v =>
+            let ids = menu.rows(open.path[0..d], open.query())
+            let lead = lead_of(l, menu, ids.view_of(), sort)
+            if at.top > 0.0 && open.search.len() > 0 && (d > 0) == open.dropped {
+                let field = v.style(ui.Style { bg: .Some(field_ground(l)), radius: l.control(), clip_children: true })
+                v.stack("over", ui.Box { w: .Fixed(at.w), h: .Fill, pad: pads(sort.pad(l), sort.pad(l) + at.back, 0.0, 0.0) }) { mut v =>
+                    v.stack("search", ui.Box { w: .Fixed(at.w - sort.pad(l) * 2.0), h: .Fixed(sort.search(l).0), style: field }) { mut v =>
+                        open.search[0].draw(mut v, l, "box", at.search, |move ev: ui.InputEvent| -> Msg { Msg.hear(.MenuSearch { ev: move ev }) })
+                    }
+                }
+            }
+            if at.back > 0.0 {
+                let up = menu.rows(open.path[0..d - 1], open.query())
+                let ink = look.mix(c.dialog_bg_color, c.window_fg_color, c.window_fg_color.a)
+                v.row("back", ui.Box { w: .Fixed(at.w), h: .Fixed(at.back), align: .Center, pad: pads(sort.pad(l) + 8.0, sort.pad(l), sort.pad(l) + 8.0, 0.0) }) { mut v =>
+                    icon(l, mut v, "icon", .GoPrevious, 16.0, ink)
+                    v.spacer("gap", .Fixed(8.0), .Fixed(1.0))
+                    line(l, mut v, "label", menu.items[up[open.path[d - 1]]].label, sort.size(), ink, std.num.max<f32>(at.w - sort.pad(l) * 2.0 - 24.0 - icon_size(l, 16.0), 0.0), look.SANS)
+                }
+            }
+            let cut = v.style(ui.Style { clip_children: true })
+            // (an old bar takes its room from the rows, a modern one lies over them)
+            let long = at.tall > at.h - at.top + 0.5
+            let wide = if long && k.classic { at.w - RAIL - edge_w(l) } else { at.w }
+            v.stack("under", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), pad: pads(0.0, at.top, 0.0, 0.0) }) { mut v =>
+                v.stack("rows", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h - at.top), style: cut }) { mut v =>
+                    if rows_none(menu, at) { kit.text_mid(l, mut v, "none", menu.none, TEXT, look.mix(c.dialog_bg_color, c.window_fg_color, c.window_fg_color.a * 0.55), at.w, at.h - at.top) }
+                    for i in 0..ids.len() {
+                        let s = at.rows[i]
+                        let y = s.y - slid
+                        if y + s.h < 0.0 || y > at.h { continue }
+                        let lit = open.path.len() > d && open.path[d] == i
+                        // (in a menu a rule goes from side to side)
+                        let side = if sort is .Doing { 0.0 } else { sort.pad(l) }
+                        // (nothing can be put higher than its place: one that's over the edge has what's left of it, hung by its foot)
+                        let cut = y < 0.0
+                        v.col_ix(i, ui.Box { w: .Fixed(at.w), h: if cut { .Fixed(y + s.h) } else { .Fill }, justify: if cut { .End } else { .Start }, pad: pads(0.0, std.num.max<f32>(y, 0.0), 0.0, 0.0) }) { mut v =>
+                            if menu.items[ids[i]].line {
+                                v.stack("line", ui.Box { w: .Fixed(at.w), h: .Fixed(1.0), pad: pads(side, 0.0, side, 0.0) }) { mut v => v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(look.mix(c.dialog_bg_color, c.borders, c.borders.a)) }) }) }
+                                return
+                            }
+                            row(l, k, mut v, menu, menu.items[ids[i]], s, wide, lead, lit, sort, lit && (on_caret(at, i, open.px) || open.dropped && d == 0), own)
+                        }
+                        v.describe((if menu.items[ids[i]].checked == .Some(true) { ui.CHECKED } else { 0u8 }) | (if menu.items[ids[i]].disabled { ui.DISABLED } else { 0u8 }), "${NOTE}r${s.name}")
+                    }
+                    if long { thumb(l, mut v, at.w, at.h - at.top, at.tall, slid, k.classic) }
+                }
+            }
+        }
+    }
+}
+
+priv fn rows_none<Msg>(m: Menu<Msg>, at: Level) -> bool { at.search != "" && m.none != "" && at.rows.len() == 0 }
+
+priv fn row<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, m: Menu<Msg>, it: Item<Msg>, s: Spot, w: f32, lead: f32, lit: bool, sort: Sort, caret: bool, own: |move str, mut ui.View<Msg>| -> ()) {
+    let c = l.c
+    let on = c.dialog_bg_color
+    let shade: f32 = if sort is .Pick { 0.1 } else { 0.08 }
+    let lit_bg = if !(sort is .Doing) { look.mix(on, c.window_fg_color, c.window_fg_color.a * shade) } else { look.mix(on, c.raised, c.raised.a) }
+    let ground = if it.on && it.plain { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * (if lit { 0.1 } else { 0.06 }))) } else if it.on { Option.Some(look.mix(on, c.accent_bg_color, 0.18)) } else if sort is .Tight && it.checked == .Some(true) && !lit { Option.Some(look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.06)) } else if lit && !(it.split && caret) { Option.Some(lit_bg) } else { Option<ui.Color>.None }
+    let grey = it.faint || it.disabled && !(sort is .Pick && it.checked == .Some(true))
+    let box = v.style(ui.Style { bg: ground, radius: l.control(), opacity: if grey && it.own != "" { kit.faded(l, 0.5) } else { 1.0 } })
+    let ink = if it.danger { c.destructive_color } else { look.mix(on, c.window_fg_color, c.window_fg_color.a) }
+    if grey { ink = look.mix(on, ink, 0.5) }
+    let dim = look.mix(on, c.window_fg_color, c.window_fg_color.a * 0.55)
+    let size = if it.plain { SMALL } else { sort.size() }
+    let inner = w - sort.pad(l) * 2.0
+    if small_head(it, sort) {
+        v.stack("name", ui.Box { w: .Fixed(w), h: .Fixed(s.h), pad: pads(sort.pad(l) + 8.0, 8.0, 0.0, 2.0) }) { mut v => one(l, mut v, "label", it.label, 9.0, dim, kit.lead(l, 9.0), look.SANS_BOLD) }
+        return
+    }
+    v.row("place", ui.Box { w: .Fixed(w), h: .Fixed(s.h), align: .Center, pad: ui.Insets.xy(sort.pad(l), 0.0) }) { mut v =>
+        v.row("row", ui.Box { w: .Fixed(if it.split { inner - CARET_W } else { inner }), h: .Fill, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            if it.own != "" { own(it.own.clone(), mut v); return }
+            if it.plain { v.spacer("edge", .Fixed(3.0), .Fixed(1.0)) }
+            let lead = if it.plain { 3.0 } else { lead }
+            if lead > 3.0 {
+                v.row("lead", ui.Box { w: .Fixed(lead), h: .Hug, align: .Center }) { mut v =>
+                    if it.checked == .Some(true) && !sort.lists() { icon(l, mut v, "tick", .ObjectSelect, 16.0, ink) }
+                    else if !(it.icon is .None) { icon(l, mut v, "icon", it.icon, 16.0, if it.head { dim } else { ink }) }
+                    else if it.dot is .Some(c) { let round = v.style(ui.Style { bg: .Some(c), radius: 6.0 }); v.rect("dot", ui.Box { w: .Fixed(12.0), h: .Fixed(12.0), style: round }) }
+                }
+            }
+            // What's after its name, whole; the name has the rest.
+            let keys = if it.keys != "" && !l.touch { accel(l, it.keys) } else if s.letter != "" && s.live && sort is .Doing && !it.more && !l.touch { std.text.upper(s.letter) } else { "" }
+            let tick = sort.lists() && it.checked is .Some(_)
+            let after = (if it.note != "" { l.width(mut v, it.note, TEXT) + 12.0 } else { 0.0 }) + (if keys != "" { l.width(mut v, keys, TEXT) + 12.0 } else { 0.0 }) + (if tick || it.more && !it.split { icon_size(l, 16.0) + 8.0 } else { 0.0 })
+            let face = if it.head { look.SANS_BOLD } else { look.SANS }
+            let room = inner - (if it.split { CARET_W } else { 0.0 }) - 16.0 - lead - after
+            let named = std.num.max<f32>(std.num.min<f32>(std.f32.ceil(l.width(mut v, it.label, size, face)), room), 0.0)
+            line(l, mut v, "label", it.label, size, if it.head && !(sort is .Main) { dim } else { ink }, named, face)
+            if it.note != "" { if sort.lists() { v.space() } else { v.spacer("gap", .Fixed(12.0), .Fixed(1.0)) }; text(l, mut v, "note", it.note, TEXT, dim) }
+            // (in a list the note's at the row's end: with room to stretch on both sides of it, it floated between)
+            if sort is .Tight {
+                if it.checked == .Some(true) { v.spacer("near", .Fixed(4.0), .Fixed(1.0)); icon(l, mut v, "tick", .ObjectSelect, 16.0, ink) }
+                v.space()
+                return
+            }
+            if it.note == "" || !sort.lists() { v.space() } else if tick || it.more { v.spacer("last", .Fixed(8.0), .Fixed(1.0)) }
+            if tick { if it.checked == .Some(true) { icon(l, mut v, "tick", .ObjectSelect, 16.0, ink) } }
+            else if it.more && !it.split { icon(l, mut v, "more", .PanEnd, 16.0, ink) }
+            else if keys != "" { text(l, mut v, "keys", keys, TEXT, dim) }
+        }
+        if it.split {
+            let hot = v.style(ui.Style { bg: if caret { .Some(lit_bg) } else { .None }, radius: l.control() })
+            v.row("caret", ui.Box { w: .Fixed(CARET_W), h: .Fixed(12.0 + icon_size(l, 14.0)), align: .Center, justify: .Center, style: hot }) { mut v => icon(l, mut v, "down", .PanDown, 14.0, if it.more { ink } else { look.mix(on, ink, 0.5) }) }
+        }
+    }
+    if it.tip != "" { tip(l, k, mut v, it.tip) }
+}
+
+/// A popover's tail, pointing up.
+pub fn tail<Msg>(l: look.Look, mut v: ui.View<Msg>) {
+    let ink = l.c.dialog_bg_color
+    v.canvas_static("tail", ui.Size { w: TAIL_W, h: TAIL_H }) { mut c =>
+        c.tri_solid(ui.canvas.Pt { x: 0.0, y: TAIL_H }, ui.canvas.Pt { x: TAIL_W / 2.0, y: 0.0 }, ui.canvas.Pt { x: TAIL_W, y: TAIL_H }, ink, 0)
+    }
+}
+
+/// What's over the page has a line round it in a theme, whose menus may be the colour of what's behind them.
+fn edge_w(l: look.Look) -> f32 { if l.dressed() { 1.0 } else { 0.0 } }
+
+/// The shade under what's over the page; `big` for the larger of the two.
+pub fn shadow<Msg>(l: look.Look, mut v: ui.View<Msg>, w: f32, h: f32, r: f32, big: bool) {
+    let a = if l.linear { 0.17 } else { 0.1 }
+    let far = v.style(ui.Style { radius: r, bg: .Some(l.c.dialog_bg_color), shadow_blur: if big { 7.5 } else { 3.0 }, shadow_dy: if big { 10.0 } else { 4.0 }, shadow_alpha: a })
+    let near = v.style(ui.Style { radius: r, bg: .Some(l.c.dialog_bg_color), shadow_blur: if big { 3.0 } else { 2.0 }, shadow_dy: if big { 4.0 } else { 2.0 }, shadow_alpha: a })
+    let (in1, in2): (f32, f32) = if big { (3.0, 4.0) } else { (1.0, 2.0) }
+    v.stack("far", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(in1) }) { mut v => v.rect("s", ui.Box { h: .Fill, style: far }) }
+    v.stack("near", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(in2) }) { mut v => v.rect("s", ui.Box { h: .Fill, style: near }) }
+}
+
+/// A scroll bar's thumb over something `tall` in a box `h` high, `slid` down.
+fn thumb<Msg>(l: look.Look, mut v: ui.View<Msg>, w: f32, h: f32, tall: f32, slid: f32, classic: bool) {
+    let size = std.num.max<f32>(h * h / tall, 48.0)
+    let y = (h - size) * std.num.clamp<f32>(slid / std.num.max<f32>(tall - h, 1.0), 0.0, 1.0)
+    // (a theme with old bars has them in its menus too)
+    if classic { v.stack("thumb", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => rail(l, mut v, w - RAIL - edge_w(l), 0.0, h, y, size) }; return }
+    let bar = v.style(ui.Style { bg: .Some(glaze(l, l.c.window_fg_color, 0.3)), radius: 3.0 })
+    v.stack("thumb", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: pads(w - 10.0, y + 2.0, 0.0, 0.0) }) { mut v => v.rect("bar", ui.Box { w: .Fixed(6.0), h: .Fixed(size - 4.0), style: bar }) }
+}

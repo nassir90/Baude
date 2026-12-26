@@ -1,0 +1,72 @@
+namespace daemon_tests
+
+test "two changes to a page are put together, competing ones aren't guessed" {
+    let base = "L1\nL2"
+    assert client.clean_merge(base, "A", "A") == .Some("A")
+    assert client.clean_merge(base, "H1\nL2", "L1\nE2") == .Some("H1\nE2")
+    assert client.clean_merge(base, "H1\nE2", "L1\nE2") == .Some("H1\nE2")
+    assert client.clean_merge(base, "L1\n", "L1\nE2") is .None
+    assert client.clean_merge(base, "X\nL1\nL2", "Y\nL1\nL2") is .None
+    assert client.clean_merge("10", "20", "11") is .None
+    assert client.clean_merge("meet at 10:00", "meet at 11:00", "meet at 10:30") is .None
+}
+
+test "a page changed in two places keeps both changes" {
+    let base = "one\ntwo\nthree\n"
+    assert client.merge3(base, "ONE\ntwo\nthree\n", "one\ntwo\nTHREE\n") == "ONE\ntwo\nTHREE\n"
+    assert client.merge3(base, base, "one\n2\nthree\n") == "one\n2\nthree\n"
+    assert client.merge3("a b c\n", "A b c\n", "a b C\n") == "A b C\n"
+}
+
+const MARKED: str = "2026-12-16 10:17"
+fn marked(quote: str, note: str, source: Option<daemon.bots.Source> = .None) -> daemon.bots.Bookmark { daemon.bots.Bookmark.new(quote, note, source.clone(), MARKED) }
+fn marked_from(label: str, link: str) -> Option<daemon.bots.Source> { .Some(daemon.bots.Source { label: label.clone(), link: .Some(link.clone()) }) }
+
+test "a bookmark on a blank page makes the page" {
+    let b = marked("Reviews take half the time\nonce the cards are spaced again.", "Check this.", marked_from("A chat", "chat:3bd7"))
+    let page = daemon.bots.with_bookmark("", b)
+    assert page == "# Bookmarks\n\n## Reviews take half the time once the cards…\n\n> Reviews take half the time\n> once the cards are spaced again.\n\nCheck this.\n\n*From [A chat](chat:3bd7), 2026-12-16 10:17*\n"
+    assert daemon.bots.bookmarks_of(page) == [b.clone()]
+    assert (if b.source is .Some(s) { s.session() ?? "" } else { "" }) == "3bd7"
+}
+
+test "the newest goes first and the rest is kept" {
+    let page = daemon.bots.with_bookmark("# Bookmarks\n\nWhat I keep.\n\n## Old one\n\n> old\n\n*2026-12-01 09:00*\n", marked("new passage", ""))
+    let read = daemon.bots.bookmarks_of(page)
+    assert read.len() == 2 && read[0].quote == "new passage"
+    assert read[1].title == "Old one" && read[1].quote == "old" && read[1].at == "2026-12-01 09:00"
+    assert page.starts_with("# Bookmarks\n\nWhat I keep.\n\n## new passage\n")
+}
+
+test "a page edited by hand reads back what it says" {
+    let read = daemon.bots.bookmarks_of("# Bookmarks\n\n## A link\n\nJust a note, no quote.\nSecond line.\n\n*From [Rust book](https://example.com/book/)*\n\n## Fenced\n\n```\n## not a heading\n```\n")
+    assert read.len() == 2 && read[0].note == "Just a note, no quote.\nSecond line." && read[0].at == ""
+    assert read[0].source == marked_from("Rust book", "https://example.com/book/")
+    assert read[1].note == "```\n## not a heading\n```"
+}
+
+test "a Record page or plain words as where it's from" {
+    let b = marked("x", "", marked_from("Ideas", "[[Home:Ideas]]"))
+    assert b.markdown().contains("*From [[Home:Ideas]], 2026-12-16 10:17*")
+    assert (if daemon.bots.bookmarks_of(daemon.bots.with_bookmark("", b))[0].source is .Some(s) { s.label.clone() } else { "" }) == "Home:Ideas"
+    let talk: Option<daemon.bots.Source> = .Some(daemon.bots.Source { label: "A talk" })
+    assert daemon.bots.bookmarks_of(daemon.bots.with_bookmark("", marked("x", "", talk)))[0].source == talk
+    assert marked("", "Read this later, please.").title == "Read this later, please" && marked("", "").is_empty()
+}
+
+test "a note that looks like the page reads back as it was" {
+    for note in ["A\n## Part 2\nB", "> not a quote", "ends like a source\n*From x*", "*2026-12-16 10:17*", "an open fence\n```\ncode", "\\# already escaped", "fenced\n```\n## inside\n```\nafter"] {
+        let page = daemon.bots.with_bookmark(daemon.bots.with_bookmark("", marked("older", "")), marked("", note, marked_from("S", "u\nv")))
+        let read = daemon.bots.bookmarks_of(page)
+        assert read.len() == 2 && read[1].quote == "older" && read[0].quote == ""
+        assert read[0].note == if note.ends_with("code") { "${note}\n```" } else { note.clone() }
+        assert read[0].source == marked_from("S", "u v")
+    }
+}
+
+test "one's taken off the page by its place" {
+    let page = daemon.bots.with_bookmark(daemon.bots.with_bookmark("", marked("first", "")), marked("second", ""))
+    let left = daemon.bots.without_bookmark(page, 0) ?? ""
+    assert daemon.bots.bookmarks_of(left).len() == 1 && left.starts_with("# Bookmarks\n\n## first\n")
+    assert daemon.bots.without_bookmark(page, 5) is .None
+}

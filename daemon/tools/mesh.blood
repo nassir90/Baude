@@ -1,0 +1,627 @@
+/// The mesh's tools, for a Bot's agent and Meta's: through the chat's own host they reach every member of the mesh, as an app
+/// does, so an agent can see the hosts and their models, start a session on any of them, read and write to other chats, run
+/// tasks and call a host's requests. Each is called as mcp__mesh__<tool>.
+namespace daemon.tools
+
+const WAIT_S: f64 = 600.0
+pub const WAIT_MAX_S: f64 = 3600.0
+const NOTIFY_S: f64 = 86400.0
+/// How long a host that's gone is waited for, and how long after one try the next is made.
+const BACK_S: f64 = 120.0
+const AGAIN_S: f64 = 2.0
+/// The request numbers a tool's own requests carry: what it asks, and what it says to a chat.
+const ASKED: i64 = 1
+const SAID: i64 = 2
+
+pub fn op(name: str, move more: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("op", daemon.js.s(name))]
+    for x in move more { m.push(move x) }
+    daemon.js.obj(move m)
+}
+
+/// A field, when there's something to say in it.
+pub fn maybe(mut m: Vec<(str, std.json.Value)>, key: str, v: Option<std.json.Value>) { if v is .Some(x) { m.push((key.clone(), x.clone())) } }
+pub fn maybe_text(mut m: Vec<(str, std.json.Value)>, key: str, v: Option<str>) { if v is .Some(x) { m.push((key.clone(), daemon.js.s(x))) } }
+
+pub fn one_of(x: str, of: [str]) -> bool { for y in of { if x == y { return true } }; false }
+
+/// A list's items, none for anything else.
+pub fn items_of(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if daemon.js.at(v, key) is .Some(.List { items }) { return [items.get(i).clone() for i in 0..items.len()] }
+    []
+}
+
+fn or_null(v: Option<std.json.Value>) -> std.json.Value { if v is .Some(x) { x.clone() } else { .Null } }
+
+/// A member as it's given, null when it isn't there.
+pub fn member(v: std.json.Value, key: str) -> std.json.Value { if daemon.js.at(v, key) is .Some(m) { m.to_owned() } else { .Null } }
+
+/// What a request comes to: the line that answers it, an error refused.
+pub fn exchange(c: Call, place: Where, msg: std.json.Value, timeout_s: f64) -> std.json.Value needs { Hands } fails { Fail } {
+    let (ch, _info) = reach(c, place)?
+    ch.heeds = true
+    let m = msg.clone()
+    daemon.js.put(mut m, "req", daemon.js.i(ASKED))
+    let _ = ch.send(m)
+    let got: Option<std.json.Value> = .None
+    while ch.reply(c, secs(timeout_s)) is .Some(r) { if req_of(r) == ASKED { got = .Some(r); break } }
+    ch.close()
+    let .Some(r) = move got else { fail Fail { text: "lost the connection to the host before it answered" } }
+    if is_op(r, "error") { fail Fail { text: refusal(r) } }
+    r
+}
+
+/// A request answered as one of the wire's types, without what that type doesn't have.
+pub fn ask_for(c: Call, place: Where, msg: std.json.Value, reply: str, timeout_s: f64) -> std.json.Value needs { Hands } fails { Fail } {
+    let got = exchange(c, place, msg, timeout_s)?
+    let node = daemon.schema.named(reply)
+    if daemon.schema.misfit(got, node) is .Some(why) { fail Fail { text: "the host's answer wasn't as expected: $why" } }
+    daemon.schema.fitted(got, node)
+}
+
+/// This host, as it says itself.
+pub fn here(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let (ch, info) = reach(c, Where {})?
+    ch.close()
+    info
+}
+
+fn models_of(info: std.json.Value) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for m in items_of(info, "models") { if text(m, "value") is .Some(v) { out.push(daemon.js.s(v)) } }
+    daemon.js.list(move out)
+}
+
+/// A host as `hosts` lists it.
+pub struct Host { id: Option<str>, name: Option<str>, here: bool, reachable: bool, models: std.json.Value, error: Option<str> }
+
+fn Host.json(h: Host) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s_or_null(h.id)), ("name", daemon.js.s_or_null(h.name)), ("here", daemon.js.b(h.here)),
+        ("reachable", daemon.js.b(h.reachable)), ("models", h.models.clone())]
+    maybe_text(mut m, "error", h.error)
+    daemon.js.obj(move m)
+}
+
+fn mesh_of(info: std.json.Value) -> std.json.Value { if daemon.js.some(info, "mesh") is .Some(m) { m.to_owned() } else { daemon.js.obj([]) } }
+
+/// Whether a member was reached and what it runs, asked by itself; past `end` it's left as it was, nothing said.
+fn looked_at(c: Call, move h: Host, end: u64) -> Host needs { Hands } {
+    let id = (h.id ?? "").clone()
+    if id == "" { return h }
+    let got: Result<std.json.Value, str> = try { let (ch, info) = reach(c, Where { host: .Some(id) })?; ch.close(); .Ok(info) } catch { Fail { text } => .Err(text) }
+    if std.sys.Clock.now() > end { return h }
+    match got {
+        .Ok(info) => { h.reachable = true; h.models = models_of(info) }
+        .Err(why) => h.error = .Some(why)
+    }
+    h
+}
+
+pub fn hosts(c: Call) -> Vec<Host> needs { Hands } fails { Fail } {
+    let me = here(c)?
+    let view = mesh_of(me)
+    let out: Vec<Host> = [Host { id: daemon.js.opt_text(me, "id"), name: daemon.js.opt_text(me, "name"), here: true, reachable: true, models: models_of(me), error: .None }]
+    let members: Vec<Host> = [Host { id: daemon.js.opt_text(m, "id"), name: daemon.js.opt_text(m, "name"), here: false, reachable: false, models: daemon.js.list([]), error: .None } for m in items_of(view, "members")]
+    let end = std.sys.Clock.now() + secs(30.0)
+    let looked = std.tasks.par_map(members) { h => looked_at(c, h.clone(), end) }
+    for h in move looked { out.push(move h) }
+    for g in items_of(view, "gone") {
+        out.push(Host { id: daemon.js.opt_text(g, "id"), name: daemon.js.opt_text(g, "name"), here: false, reachable: false, models: daemon.js.list([]), error: .Some("out of reach now (restarting, say)") })
+    }
+    out
+}
+
+/// A host by its id and name, and where it is.
+pub struct Place { pub id: Option<str>, pub name: Option<str>, pub at: Where }
+
+/// The host named, or every one that's reachable, this one first.
+pub fn places(c: Call, host: Option<str>) -> Vec<Place> needs { Hands } fails { Fail } {
+    if host is .Some(h) {
+        let at = where_is(c, host)?
+        return [Place { id: at.host.clone(), name: host.clone(), at }]
+    }
+    let out: Vec<Place> = []
+    for h in hosts(c)? {
+        if h.here { out.push(Place { id: h.id.clone(), name: h.name.clone(), at: Where {} }) }
+        else if h.reachable { out.push(Place { id: h.id.clone(), name: h.name.clone(), at: Where { host: h.id.clone() } }) }
+    }
+    out
+}
+
+/// Where a host is, by its id or name; this one for none.
+pub fn where_is(c: Call, host: Option<str>) -> Where needs { Hands } fails { Fail } {
+    let h = (host ?? "").clone()
+    if h == "" { return Where {} }
+    let me = here(c)?
+    if daemon.js.text_in(me, "id") == h || (daemon.js.opt_text(me, "name") ?? "") == h { return Where {} }
+    let view = mesh_of(me)
+    let off = [daemon.js.said(x) for x in items_of(view, "inactive")]
+    for key in ["members", "gone", "links"] {
+        for m in items_of(view, key) {
+            let .Some(id) = text(m, "id") else { continue }
+            if (id == h || (daemon.js.opt_text(m, "name") ?? "") == h) && !off.contains(id) { return Where { host: .Some(id) } }
+        }
+    }
+    fail Fail { text: "no host ${daemon.debug(h)} in the mesh: hosts lists them" }
+}
+
+/// The host a reply's from, as it's named: its id and its name.
+struct Named { host: Option<str> = .None, name: Option<str> = .None }
+
+pub fn named(c: Call, at: Where) -> Named needs { Hands } {
+    let me = try { here(c)? } catch { _ => return Named { host: at.host.clone() } }
+    let host = (at.host ?? "").clone()
+    if host == "" { return Named { host: daemon.js.opt_text(me, "id"), name: daemon.js.opt_text(me, "name") } }
+    let view = mesh_of(me)
+    for key in ["members", "gone"] {
+        for m in items_of(view, key) { if daemon.js.text_in(m, "id") == host { return Named { host: .Some(host), name: daemon.js.opt_text(m, "name") } } }
+    }
+    Named { host: .Some(host) }
+}
+
+/// A host's chats, archived ones too.
+pub fn sessions(c: Call, at: Where) -> Vec<std.json.Value> needs { Hands } fails { Fail } {
+    items_of(ask_for(c, at, op("subscribe", [("archived", daemon.js.b(true))]), "Sessions", 30.0)?, "sessions")
+}
+
+fn bot_name(s: std.json.Value) -> Option<str> { if daemon.js.some(s, "bot") is .Some(b) { daemon.js.opt_text(b, "name") } else { .None } }
+
+/// What a listed chat's called: its Bot's name, else its title.
+pub fn chat_name(s: std.json.Value) -> Option<str> {
+    if bot_name(s) is .Some(n) { if n != "" { return .Some(n) } }
+    text(s, "title")
+}
+
+/// Where a session is and its listing, on a host or wherever it is (with `bots`, a Bot's name will do).
+fn find(c: Call, session: str, host: Option<str>, bots: bool) -> (Where, std.json.Value) needs { Hands } fails { Fail } {
+    let key = std.text.lower(daemon.trimmed(session))
+    let called: Vec<(Where, std.json.Value)> = []
+    for p in places(c, host)? {
+        let listed = try { sessions(c, p.at)? } catch { Fail { text } => { if host.is_some() { fail Fail { text } }; continue } }
+        for s in listed {
+            if daemon.js.text_in(s, "id") == session { return (p.at.clone(), s.clone()) }
+            if bots { if bot_name(s) is .Some(n) { if std.text.lower(daemon.trimmed(n)) == key { called.push((p.at.clone(), s.clone())) } } }
+        }
+    }
+    if called.len() == 1 { return (called[0].0.clone(), called[0].1.clone()) }
+    if called.len() > 1 { fail Fail { text: "${called.len()} Bots are called $session: give its session id, or its host (chats lists them, bots: true)" } }
+    let what = if bots { "Bot" } else { "chat" }
+    let place = if host is .Some(h) { "on $h" } else { "in the mesh" }
+    fail Fail { text: "no $what $session $place: chats lists them${if bots { " (bots: true)" } else { "" }}" }
+}
+
+// ---- its Bot
+
+/// The Bot this agent's chat is of, as its host said as it started it (BAUDE_BOT_OF).
+fn lineage(c: Call) -> Option<std.json.Value> {
+    let v = daemon.js.message(c.setup.var("BAUDE_BOT_OF")?)?
+    let node = daemon.schema.named("StartBotOf")
+    if daemon.schema.misfit(v, node).is_some() { return .None }
+    .Some(daemon.schema.fitted(v, node))
+}
+
+/// Where the Bot a tool's for is, and its session.
+fn bot_at(c: Call) -> (Where, str) needs { Hands } fails { Fail } {
+    let sid = text(c.input, "session")
+    if lineage(c) is .Some(l) {
+        let id = daemon.js.text_in(l, "id")
+        if sid.is_none() || sid == .Some(id.clone()) { return (where_is(c, daemon.js.opt_text(l, "host"))?, id) }
+    }
+    if sid.is_none() || sid == c.setup.me {
+        let .Some(me) = c.setup.me else { fail Fail { text: "which Bot's? (session)" } }
+        return (Where {}, me.clone())
+    }
+    let (at, s) = find(c, sid ?? "", text(c.input, "host"), true)?
+    (at, daemon.js.text_in(s, "id"))
+}
+
+fn bot_docs(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let action = given_as(a, "action", "BotDocsAction")?
+    if daemon.js.at(a, "action").is_none() { fail Fail { text: "missing field `action`" } }
+    let path = given_text(a, "path")?
+    let words = given_text(a, "text")?
+    let (at, sid) = bot_at(c)?
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(sid)), ("action", or_null(action))]
+    maybe_text(mut m, "path", path)
+    maybe_text(mut m, "text", words)
+    let got = ask_for(c, at, op("bot_docs", move m), "BotDocsReply", 30.0)?
+    picked(got, ["entries", "path", "text"])
+}
+
+/// Those of an object's members, where they're there and aren't null.
+fn picked(v: std.json.Value, keys: Vec<str>) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    for k in keys { if daemon.js.some(v, k) is .Some(m) { out.push((k.clone(), m.to_owned())) } }
+    daemon.js.obj(move out)
+}
+
+/// A chat made a Bot, or a Bot renamed, as Promote… does: this one if no session's given.
+fn promote(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let name = daemon.trimmed(needed(text(c.input, "name"), "name")?).to_owned()
+    if name == "" { let _ = needed(.None, "name")? }
+    let sid = text(c.input, "session")
+    let at = Where {}
+    let session = (c.setup.me ?? "").clone()
+    if sid.is_some() && sid != c.setup.me {
+        let (found_at, s) = find(c, sid ?? "", text(c.input, "host"), true)?
+        at = found_at
+        session = daemon.js.text_in(s, "id")
+    } else if session == "" { fail Fail { text: "which chat's? (session)" } }
+    let bot = daemon.js.obj([("name", daemon.js.s(name))])
+    let _ = ask_for(c, at, op("bot", [("session", daemon.js.s(session)), ("bot", bot)]), "BotSetReply", 30.0)?
+    daemon.js.obj([("session", daemon.js.s(session)), ("name", daemon.js.s(name))])
+}
+
+// ---- tasks
+
+fn tasks_in(got: std.json.Value) -> std.json.Value fails { Fail } {
+    let .Some(t) = daemon.js.some(got, "tasks") else { fail Fail { text: "missing field \"tasks\"" } }
+    t.to_owned()
+}
+
+fn tasks(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let (at, sid) = bot_at(c)?
+    tasks_in(ask_for(c, at, op("tasks", [("session", daemon.js.s(sid))]), "TasksReply", 30.0)?)?
+}
+
+/// A Bot's task as the host has it (its script too, if `script`).
+fn task_of(c: Call, at: Where, sid: str, id: str, script: bool) -> std.json.Value needs { Hands } fails { Fail } {
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(sid)), ("id", daemon.js.s(id))]
+    if script { m.push(("script", daemon.js.b(true))) }
+    let got = ask_for(c, at, op("task", move m), "TaskReply", 30.0)?
+    if daemon.js.some(got, "task").is_none() { fail Fail { text: "missing field \"task\"" } }
+    got
+}
+
+fn task(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let given = said_opt(c.input, "id")
+    let (at, sid) = bot_at(c)?
+    let got = task_of(c, at, sid, needed(given, "id")?, true)?
+    daemon.js.obj([("task", member(got, "task")), ("runs", daemon.js.list(items_of(got, "runs")))])
+}
+
+fn set_task(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let id = text(a, "id")
+    let (at, sid) = bot_at(c)?
+    if truthy(a, "delete", false) {
+        let _ = ask_for(c, at, op("tasks", [("session", daemon.js.s(sid)), ("delete", daemon.js.s(id ?? ""))]), "TasksReply", 30.0)?
+        return daemon.js.obj([("deleted", daemon.js.s_or_null(id))])
+    }
+    let fields = ["bindings", "form", "name", "notify_exit", "notify_failure", "paused", "runtime", "script", "stop_on", "timeout_s", "triggers", "variables"]
+    let set = daemon.js.obj([])
+    if id is .Some(i) {
+        let old = member(task_of(c, at, sid, i, false)?, "task")
+        for k in fields { if k != "script" { daemon.js.put(mut set, k, member(old, k)) } }
+        daemon.js.put(mut set, "id", daemon.js.s(i))
+    }
+    for k in fields { if daemon.js.at(a, k) is .Some(v) { daemon.js.put(mut set, k, v.to_owned()) } }
+    let got = ask_for(c, at, op("tasks", [("session", daemon.js.s(sid)), ("set", daemon.schema.fitted(set, daemon.schema.any_map()))]), "TasksReply", 30.0)?
+    let saved = daemon.js.opt_text(got, "saved")
+    let _ = tasks_in(got)?
+    for t in items_of(got, "tasks") { if daemon.js.opt_text(t, "id") == saved { return t.clone() } }
+    fail Fail { text: "saved task not found in reply" }
+}
+
+/// A task's run: what's told of it, with the pictures it shows after its JSON.
+fn task_run_of(c: Call, at: Where, sid: str, run: str, pictures: bool) -> std.json.Value needs { Hands } fails { Fail } {
+    ask_for(c, at, op("task_run", [("session", daemon.js.s(sid)), ("run", daemon.js.s(run)), ("pictures", daemon.js.b(pictures))]), "TaskRunReply", 30.0)?
+}
+
+fn run_told(got: std.json.Value) -> Said {
+    let said = told_json(daemon.js.obj([("run", member(got, "run")), ("log", daemon.js.list(items_of(got, "log")))]))
+    for p in items_of(got, "pictures") { said.pieces.push(.Image { data: daemon.js.text_in(p, "data"), mime: text(p, "mime") ?? "image/png" }) }
+    said
+}
+
+fn run_task(c: Call, once: bool) -> Said needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let inputs = truthy_map(a, "inputs")?
+    let stop_on = given_as(a, "stop_on", "RunTaskStopOn")?
+    let script = given_text(a, "script")?
+    let runtime = given_as(a, "runtime", "RunTaskRuntime")?
+    let name = given_text(a, "name")?
+    let timeout = given_whole(a, "timeout_s")?
+    let (at, sid) = bot_at(c)?
+    let own = c.is_me(sid) || (if lineage(c) is .Some(l) { daemon.js.text_in(l, "id") == sid } else { false })
+    let wait = if daemon.js.at(a, "wait").is_some() { only_true(a, "wait") } else { !own || once }
+    // (`from`: the chat that asked for it, for an app to go back to: BaudeInternal#654)
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(sid)), ("inputs", if inputs is .Some(i) { i.clone() } else { daemon.js.obj([]) }),
+        ("waited", daemon.js.b(own && wait)), ("from", daemon.js.s_or_null(c.setup.me))]
+    if once {
+        maybe_text(mut m, "script", script)
+        maybe(mut m, "runtime", runtime)
+        maybe_text(mut m, "name", name)
+        maybe(mut m, "timeout_s", timeout)
+        maybe(mut m, "stop_on", stop_on)
+        m.push(("description", daemon.js.s_or_null(text(a, "description"))))
+    } else {
+        m.push(("id", daemon.js.s(needed(text(a, "id"), "id")?)))
+        if stop_on is .Some(s) { if daemon.js.truthy(s) { m.push(("stop_on", s.clone())) } }
+    }
+    let started = ask_for(c, at, op("run_task", move m), "TaskStarted", 30.0)?
+    let id = daemon.js.text_in(member(started, "run"), "id")
+    let end = std.sys.Clock.now() + secs(WAIT_MAX_S)
+    while wait && std.sys.Clock.now() < end {
+        let status = daemon.js.text_in(member(task_run_of(c, at, sid, id, false)?, "run"), "status")
+        if !(status == "running" || status == "asking") || (own && status == "asking") { break }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    run_told(task_run_of(c, at, sid, id, true)?)
+}
+
+fn answer_task(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let filled = given_map(a, "answer")?
+    let words = given_text(a, "text")?
+    let (at, sid) = bot_at(c)?
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(sid)), ("run", daemon.js.s(needed(said_opt(a, "run"), "run")?))]
+    maybe(mut m, "answer", filled)
+    maybe_text(mut m, "text", words)
+    let got = ask_for(c, at, op("answer_task", move m), "TaskAnswered", 30.0)?
+    picked(got, ["task", "run", "values", "text"])
+}
+
+/// The task SDK's reference: the run and its headings, or the sections about what's asked.
+fn task_sdk(topic: str) -> str {
+    let all = task_docs()
+    let sections: Vec<str> = []
+    let intro = ""
+    let at: u64 = 0
+    while at < all.len {
+        let end = section_end(all, at)
+        if all[at..end].starts_with("## ") { sections.push(all[at..end].clone()) } else { intro = all[at..end].clone() }
+        at = end
+    }
+    let heads = std.text.join(["- ${line_one(s)[3..line_one(s).len]}" for s in sections], "\n")
+    let asked = std.text.lower(daemon.trimmed(topic))
+    if asked == "" {
+        let run = ""
+        for s in sections { if s.starts_with("## The run: `baudetask`") { run.push(s) } }
+        return "$intro$run## Sections\n\nAsk for one by a word of its heading, or a call's name:\n\n$heads\n"
+    }
+    let found = ""
+    for s in sections {
+        let about = std.text.lower(line_one(s)).contains(asked)
+        for l in std.text.split(s, "\n") { if l.starts_with("### ") && std.text.lower(l).contains(asked) { about = true } }
+        if about { found.push(s) }
+    }
+    if found == "" { "No section of the SDK's reference is about ${daemon.debug(asked)}. Its sections:\n\n$heads\n" } else { found }
+}
+
+/// Where the section that starts at `at` ends: at the next line that starts one.
+fn section_end(all: str, at: u64) -> u64 {
+    let i = at
+    while i < all.len {
+        while i < all.len && all.byte(i) != '\n' { i += 1 }
+        if i < all.len { i += 1 }
+        if i + 3 <= all.len && all.byte(i) == '#' && all.byte(i + 1) == '#' && all.byte(i + 2) == ' ' { return i }
+    }
+    all.len
+}
+
+fn line_one(s: str) -> str { s[0..s.find("\n") ?? s.len].clone() }
+
+// ---- the Inbox
+
+fn answer_ask(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let given = given_text(a, "ask")?
+    let button = given_whole(a, "button")?
+    let values = truthy_map(a, "values")?
+    let at = where_is(c, text(a, "host"))?
+    let ask = needed(given, "ask")?
+    let .Some(pressed) = button else { fail Fail { text: "missing field \"button\"" } }
+    let m: Vec<(str, std.json.Value)> = [("ask", daemon.js.s(ask)), ("button", pressed.clone()),
+        ("values", if values is .Some(v) { v.clone() } else { daemon.js.obj([]) }), ("as", daemon.js.s_or_null(c.setup.me))]
+    let _ = ask_for(c, at, op("inbox_press", move m), "InboxDone", 30.0)?
+    daemon.js.obj([("ask", daemon.js.s(ask))])
+}
+
+fn revise_other(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let m: Vec<(str, std.json.Value)> = [("ask", daemon.js.s(needed(given_text(a, "ask")?, "ask")?))]
+    // (one given as null is taken away: said as null)
+    for k in ["title", "body"] { if daemon.js.at(a, k).is_some() { m.push((k.clone(), daemon.js.s_or_null(given_text(a, k)?))) } }
+    if daemon.js.at(a, "buttons").is_some() { m.push(("buttons", or_null(given_all(a, "buttons", "InboxButton")?))) }
+    if daemon.js.at(a, "form").is_some() { m.push(("form", or_null(given_all(a, "form", "TaskField")?))) }
+    let got = ask_for(c, Where {}, op("inbox_revise", move m), "InboxRaised", 30.0)?
+    daemon.js.obj([("ask", member(got, "ask")), ("version", member(got, "version"))])
+}
+
+// ---- chats read
+
+fn chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let bots = truthy(c.input, "bots", false)
+    let mine: Vec<std.json.Value> = []
+    let rest: Vec<std.json.Value> = []
+    for s in sessions(c, where_is(c, text(c.input, "host"))?)? {
+        let bot = bot_name(s)
+        if bot.is_none() && (bots || daemon.js.flag_in(s, "draft")) { continue }
+        let id = daemon.js.text_in(s, "id")
+        let m: Vec<(str, std.json.Value)> = [("id", daemon.js.s(id)), ("title", member(s, "title")), ("state", member(s, "state")), ("bot", daemon.js.s_or_null(bot)),
+            ("cwd", member(s, "cwd")), ("model", member(s, "model"))]
+        // (listed so it can be found, said so it isn't taken for a live chat: BaudeInternal#627)
+        if daemon.js.flag_in(s, "archived") { m.push(("archived", daemon.js.b(true))) }
+        if c.is_me(id) { mine.push(daemon.js.obj(move m)) } else { rest.push(daemon.js.obj(move m)) }
+    }
+    for r in move rest { mine.push(move r) }
+    if mine.len() > 200 { mine.truncate(200) }
+    daemon.js.list(move mine)
+}
+
+/// A chat's transcript's size now.
+fn transcript_size(c: Call, at: Where, session: str) -> i64 needs { Hands } fails { Fail } {
+    let got = ask_for(c, at, op("transcript", [("session", daemon.js.s(session)), ("offset", daemon.js.i(0)), ("limit", daemon.js.i(1))]), "TranscriptReply", 30.0)?
+    if daemon.js.some(got, "size").is_none() { fail Fail { text: "missing field \"size\"" } }
+    daemon.js.int_in(got, "size")
+}
+
+/// A record of a chat as its reader takes it: who said it, its text, whether a tool's call or result is in it.
+struct Rec { who: str, text: str, tool: bool }
+
+/// Claude Code's own note beside a picture, which nobody said.
+fn is_image_note(s: str) -> bool {
+    let any = false
+    for l in std.text.split(s, "\n") {
+        let line = daemon.trimmed(l)
+        if line == "" { continue }
+        any = true
+        if !(line.starts_with("[Image: original ") && line.ends_with("to map to original image.]")) { return false }
+    }
+    any
+}
+
+/// A message's text blocks' text, in order.
+fn texts_of(m: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in items_of(member(m, "message"), "content") {
+        if daemon.js.text_in(b, "type") != "text" { continue }
+        if text(b, "text") is .Some(t) { if !is_image_note(t) { out.push(t) } }
+    }
+    out
+}
+
+fn rec_of(m: std.json.Value) -> Option<Rec> {
+    let who = daemon.js.text_in(m, "type")
+    if !(who == "user" || who == "assistant") || daemon.js.truthy_in(m, "isMeta") || daemon.js.truthy_in(m, "turnCompanion") { return .None }
+    if daemon.js.opt_text(member(m, "message"), "content") is .Some(s) { return .Some(Rec { who, text: if is_image_note(s) { "" } else { s }, tool: false }) }
+    let tool = false
+    for b in items_of(member(m, "message"), "content") {
+        let kind = daemon.js.text_in(b, "type")
+        if kind == "tool_use" || kind == "tool_result" { tool = true }
+    }
+    .Some(Rec { who, text: std.text.join(texts_of(m), "\n"), tool })
+}
+
+/// A chat's messages in order, from `offset` to its end, else from its last 2 MiB.
+fn records(c: Call, at: Where, session: str, offset: Option<i64>) -> Vec<Rec> needs { Hands } fails { Fail } {
+    let size = transcript_size(c, at, session)?
+    let from: i64 = if offset is .Some(o) { std.num.min(o, size) } else { std.num.max(size - 2097152, 0) }
+    let data: Vec<u8> = []
+    loop {
+        let got = ask_for(c, at, op("transcript", [("session", daemon.js.s(session)), ("offset", daemon.js.i(from)), ("limit", daemon.js.i(4194304))]), "TranscriptReply", 30.0)?
+        let piece: Vec<u8> = try { std.enc.base64_decode_vec(daemon.js.text_in(got, "data"), .Standard)? } catch { _ => [] }
+        data.append_move(move piece)
+        let next = daemon.js.opt_int(got, "next") ?? from
+        if next <= from || next >= daemon.js.int_in(got, "size") || data.len() > 67108864 { break }
+        from = next
+    }
+    let out: Vec<Rec> = []
+    for line in std.text.split(std.text.from_utf8_lossy(data.view_of()), "\n") {
+        if daemon.trimmed(line) == "" { continue }
+        if daemon.js.message(line) is .Some(m) { if rec_of(m) is .Some(r) { out.push(r) } }
+    }
+    out
+}
+
+fn read_chat(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let last = int(a, "last")?
+    let session = needed(said_opt(a, "session"), "session")?
+    let (at, _s) = find(c, session, text(a, "host"), false)?
+    let offset = daemon.js.opt_int(a, "offset")
+    if offset is .Some(o) { if o < 0 { offset = .None } }
+    let said: Vec<Rec> = []
+    for r in records(c, at, session, offset)? {
+        if daemon.trimmed(r.text) == "" { continue }
+        let n = said.len()
+        if n > 0 { if said[n - 1].who == r.who { said[n - 1].text = "${said[n - 1].text}\n${r.text}"; continue } }
+        said.push(r.clone())
+    }
+    let n = std.num.max<i64>(last ?? 6, 1).to_u64()
+    let from: u64 = if offset.is_some() || said.len() <= n { 0 } else { said.len() - n }
+    let to = std.num.min<u64>(said.len(), from + n)
+    let shown = daemon.js.list([daemon.js.obj([("who", daemon.js.s(said[i].who)), ("text", daemon.js.s(cut(said[i].text)))]) for i in from..to])
+    daemon.js.obj([("session", daemon.js.s(session)), ("messages", shown)])
+}
+
+fn epoch(hit: std.json.Value) -> i64 { try { std.time.parse_rfc3339(daemon.js.text_in(hit, "at"))?.ns / 1000 } catch { _ => 0 } }
+
+fn tried(c: Call, at: Where, msg: std.json.Value) -> Result<std.json.Value, str> needs { Hands } {
+    try { .Ok(ask_for(c, at, msg, "SearchChatsReply", 120.0)?) } catch { Fail { text } => .Err(text) }
+}
+
+fn search_chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let limit = int(a, "limit")?
+    let query = text(a, "query") ?? ""
+    if daemon.trimmed(query) == "" { fail Fail { text: "query: the text to look for" } }
+    let most = std.num.clamp(limit ?? 20, 1, 200)
+    let m: Vec<(str, std.json.Value)> = [("query", daemon.js.s(query)), ("regex", daemon.js.b(only_true(a, "regex"))), ("bots", daemon.js.b(only_true(a, "bots"))), ("limit", daemon.js.i(most))]
+    if daemon.js.opt_num(a, "days") is .Some(d) { if d > 0.0 { m.push(("since", daemon.js.f(daemon.now() - d * 86400.0))) } }
+    let msg = op("search_chats", move m)
+    let asked = places(c, text(a, "host"))?
+    let got = std.tasks.par_map(asked) { p => tried(c, p.at, msg) }
+    let hits: Vec<std.json.Value> = []
+    let missed: Vec<std.json.Value> = []
+    for i in 0..asked.len() {
+        let host = daemon.js.s_or_null(asked[i].name)
+        match got[i] {
+            .Ok(r) => for h in items_of(r, "hits") {
+                let one: Vec<(str, std.json.Value)> = [("host", host.clone())]
+                if h is .Object { keys, values } { for k in 0..keys.len() { one.push((keys.get(k).clone(), values.get(k).clone())) } }
+                hits.push(daemon.js.obj(move one))
+            },
+            .Err(why) => missed.push(daemon.js.obj([("host", host), ("error", daemon.js.s(why))])),
+        }
+    }
+    hits.sort_by { (x: std.json.Value, y: std.json.Value) -> Ordering => epoch(y).cmp(epoch(x)) }
+    if hits.len() > most.to_u64() { hits.truncate(most.to_u64()) }
+    let out: Vec<(str, std.json.Value)> = [("hits", daemon.js.list(move hits))]
+    if missed.len() > 0 { out.push(("missed", daemon.js.list(move missed))) }
+    daemon.js.obj(move out)
+}
+
+// ---- any request
+
+fn call_op(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let args = daemon.js.some(a, "args")
+    if args is .Some(g) { if !g.is_object() { let _ = given_map(a, "args")? } }
+    let name = daemon.trimmed(text(a, "op") ?? "").to_owned()
+    if name == "" { fail Fail { text: "call_op needs an op" } }
+    // (any op, so its fields are whatever the agent gave, but those that say who it's from)
+    let msg = op(name, [])
+    if args is .Some(.Object { keys, values }) {
+        for i in 0..keys.len() { if !one_of(keys.get(i), ["op", "req", "as", "as_meta", "as_agent"]) { daemon.js.put(mut msg, keys.get(i), values.get(i).clone()) } }
+    }
+    let t = daemon.js.opt_int(a, "timeout_s") ?? 0
+    let got = exchange(c, where_is(c, text(a, "host"))?, msg, if t > 0 && t <= 600 { t.to_f64() } else { 30.0 })?
+    let out: Vec<(str, std.json.Value)> = []
+    if got is .Object { keys, values } { for i in 0..keys.len() { if keys.get(i) != "req" { out.push((keys.get(i).clone(), values.get(i).clone())) } } }
+    daemon.js.obj(move out)
+}
+
+/// A mesh tool's call.
+fn mesh_call(c: Call) -> Said needs { Hands } fails { Fail } {
+    let name: view str = c.tool
+    if name == "run_task" { return run_task(c, false)? }
+    if name == "inline_task" { return run_task(c, true)? }
+    if name == "task_sdk" { return told(task_sdk(text(c.input, "topic") ?? "")) }
+    if name == "task_run" {
+        let run = said_opt(c.input, "run")
+        let (at, sid) = bot_at(c)?
+        return run_told(task_run_of(c, at, sid, needed(run, "run")?, true)?)
+    }
+    told_json(
+        if name == "hosts" { daemon.js.list([h.json() for h in hosts(c)?]) }
+        else if name == "subscriptions" { subscriptions(c)? }
+        else if name == "start_session" { start_session(c)? }
+        else if name == "chats" { chats(c)? }
+        else if name == "bot_docs" { bot_docs(c)? }
+        else if name == "promote" { promote(c)? }
+        else if name == "read_chat" { read_chat(c)? }
+        else if name == "search_chats" { search_chats(c)? }
+        else if name == "message_chat" { message_chats(c)? }
+        else if name == "tasks" { tasks(c)? }
+        else if name == "task" { task(c)? }
+        else if name == "set_task" { set_task(c)? }
+        else if name == "answer_task" { answer_task(c)? }
+        else if name == "answer_ask" { answer_ask(c)? }
+        else if name == "revise_ask" { revise_other(c)? }
+        else if name == "call_op" { call_op(c)? }
+        else if name == "access" { access(c)? }
+        else { fail Fail { text: "unknown mesh tool ${daemon.debug(name)}" } })
+}

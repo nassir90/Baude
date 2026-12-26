@@ -1,0 +1,85 @@
+/// A restart kept till nothing holds it: a head's, or an updater's onto a newer version. What it waits for is said to each
+/// as far as they may see it.
+namespace daemon.core
+
+pub struct Restart {
+    /// Who wants it: neither, for one freed by a head that didn't ask, is a head's.
+    pub head: bool = false
+    pub update: bool = false
+    /// The version it's onto, "" for the one there is.
+    pub to: str = ""
+    /// Since when an updater's has waited (ms on the host's clock).
+    pub since: Option<u64> = .None
+}
+
+/// Whether an updater's has waited as long as it may (BAUDE_UPDATE_WAIT_S, seconds: a test's; otherwise there's no limit).
+fn Restart.late(r: Restart, h: daemon.Host) -> bool {
+    let .Some(since) = r.since else { return false }
+    let .Some(most) = daemon.parse_int(h.env("BAUDE_UPDATE_WAIT_S")) else { return false }
+    h.mono >= since + (if most > 0 { most.to_u64() } else { 0 }) * 1000
+}
+
+/// A restart kept till nothing runs and no head holds it.
+pub fn restart_when_free(mut h: daemon.Host, update: bool, to: str) {
+    let r = std.mem.take(mut h.core.restart) ?? Restart {}
+    if update {
+        r.update = true
+        // (since the first: a newer version in its place doesn't start the wait again)
+        if r.since is .None { r.since = .Some(h.mono) }
+    } else { r.head = true }
+    if to != "" { r.to = to.clone() }
+    h.core.restart = .Some(move r)
+    h.info_changed()
+}
+
+/// An updater's let go of: one a head asked for stays.
+pub fn drop_update(mut h: daemon.Host) {
+    let .Some(r) = std.mem.take(mut h.core.restart) else { return }
+    if !r.update { h.core.restart = .Some(move r); return }
+    r.update = false; r.since = .None; r.to = ""
+    if r.head { h.core.restart = .Some(move r) } else { h.core.holds = [] }
+    h.info_changed()
+}
+
+/// A head's hold let go of, and a restart wanted from then on.
+fn restart_freed(mut h: daemon.Host, conn: u64) {
+    h.core.holds.retain(|c| c != conn)
+    if h.core.restart is .None { h.core.restart = .Some(Restart {}) }
+}
+
+/// What holds a restart, or one ends, as a connection may see it: that there's one is said to anybody, its name and command
+/// to who may read them. (No connection: all of it.)
+pub fn shown(h: daemon.Host, conn: Option<u64>, all: Vec<str>) -> Vec<str> {
+    let .Some(id) = conn else { return all.clone() }
+    let here = if h.conn(id) is .Some(c) { c.origin is .None } else { false }
+    if here { return all.clone() }
+    let out: Vec<str> = []
+    for line in all {
+        let v = daemon.js.parse(line) ?? .Null
+        let kind = daemon.js.text_in(v, "kind")
+        let chat = daemon.js.text_in(v, "session")
+        let sees = if kind == "terminal" { h.level(id) == .HostWrite }
+            // (a chat that's gone: how far it was shared went with it)
+            else if kind != "agent" && chat != "" { h.chats.has(chat) && h.allowed(id, .BaudeRead, chat) }
+            else { h.level(id).has(.BaudeRead) }
+        out.push(if sees { line.clone() } else { "{\"kind\":${daemon.quoted(kind)},\"name\":\"\"}" })
+    }
+    out
+}
+
+/// Info's `restart`: "null" for none.
+fn restart_state(h: daemon.Host, conn: Option<u64>) -> str {
+    let .Some(r) = h.core.restart else { return "null" }
+    let by = if r.update && !r.head { "update" } else { "head" }
+    "{\"by\":\"$by\",\"to\":${or_null(r.to)},\"paused\":${h.core.holds.len() > 0},\"blockers\":[${std.text.join(shown(h, conn, daemon.blockers(h)), ",")}]}"
+}
+
+/// Where it stands, and what one forced would stop.
+fn restart_status(mut h: daemon.Host, who: daemon.Who) {
+    let to = if h.core.restart is .Some(r) { r.to.clone() } else { "" }
+    let cuts: u64 = 0
+    for c in h.chats.all { if c.agent is .Some(_) && (c.busy || c.asks.len() > 0) { cuts += 1 } }
+    let held = std.text.join(shown(h, .Some(who.conn), daemon.blockers(h)), ",")
+    let left = std.text.join(shown(h, .Some(who.conn), daemon.machine.terminals_running(h, false)), ",")
+    h.reply_line(who, "{\"op\":\"restart_status\",\"commit\":${or_null(h.commit)},\"to\":${or_null(to)},\"pending\":${h.core.restart is .Some(_)},\"paused\":${h.core.holds.len() > 0},\"blockers\":[$held],\"left\":[$left],\"cuts\":$cuts,\"may_restart\":${h.level(who.conn) == .HostWrite}}")
+}

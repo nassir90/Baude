@@ -1,0 +1,649 @@
+/// The part of a theme.css that draws: GTK's CSS as the Rust apps read it (rust/theme/src/stylesheet.rs). A sheet is read once, when a
+/// theme is put on, and asked for each part of the app then (look/skin.blood): nothing here runs as things are drawn.
+/// A declaration that isn't understood is passed over alone, a selector too. What a sheet names is data: nothing's fetched or run.
+namespace look
+
+/// A colour as a sheet counts it: red, green, blue, and how much shows, 0 to 255.
+@derive(Copy, Eq, Show)
+pub struct Tint { pub r: u8 = 0, pub g: u8 = 0, pub b: u8 = 0, pub a: u8 = 255 }
+
+pub fn Tint.color(t: Tint) -> ui.Color { ui.Color.srgb(t.r, t.g, t.b, t.a.to_f32() / 255.0) }
+
+/// How long a picture is along one side: its own, points, or a part of the box less some.
+@derive(Copy, Eq, Show)
+pub enum Span { Auto, Pt(f32), Part { of: f32, less: f32 } }
+
+/// Where it is along that side: points from an end, the middle, or at a part of the room left.
+@derive(Copy, Eq, Show)
+pub enum Place { Start(f32), End(f32), Middle, Part(f32) }
+
+@derive(Copy, Eq, Show)
+pub struct Stop { pub at: f32, pub c: Tint }
+
+@derive(Copy, Eq, Show)
+pub enum Reach { NearSide, NearCorner, FarSide, FarCorner, Pt(f32) }
+
+/// One layer of a ground.
+@derive(Eq)
+pub enum Paint {
+    /// CSS's angle: 180 is from the top down, 90 from the left.
+    Linear { angle: f32, stops: Vec<Stop> }
+    Radial { x: f32, y: f32, reach: Reach, stops: Vec<Stop> }
+    /// A picture by its key in `Css.pictures`, as large as its 1x one.
+    Picture { key: str, w: f32, h: f32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Shadow {
+    pub inset: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub blur: f32 = 0.0
+    pub spread: f32 = 0.0
+    /// None: the words' colour.
+    pub c: Option<Tint> = .None
+}
+
+/// What a sheet says of one part. None: nothing, and the part stays as it is without a theme.
+@derive(Eq)
+pub struct Dress {
+    pub ground: Option<Tint> = .None
+    /// The top one first; empty for `none`.
+    pub layers: Option<Vec<Paint>> = .None
+    pub sizes: Vec<(Span, Span)> = []
+    pub places: Vec<(Place, Place)> = []
+    pub edge: Option<f32> = .None
+    /// Top, right, bottom, left.
+    pub sides: Option<[Tint; 4]> = .None
+    /// Top left, top right, bottom right, bottom left.
+    pub corners: Option<[f32; 4]> = .None
+    pub ink: Option<Tint> = .None
+    pub shadows: Option<Vec<Shadow>> = .None
+    pub opacity: Option<f32> = .None
+}
+
+/// Whether it says anything of the ground: a colour, a picture, or that there's none.
+pub fn Dress.grounded(d: Dress) -> bool { d.ground is .Some(_) || d.layers is .Some(_) }
+pub fn Dress.any(d: Dress) -> bool { d.grounded() || d.edge is .Some(_) || d.sides is .Some(_) || d.corners is .Some(_) || d.ink is .Some(_) || d.shadows is .Some(_) || d.opacity is .Some(_) }
+
+enum Said {
+    Ground(Tint), Layers(Vec<Paint>), Sizes(Vec<(Span, Span)>), Places(Vec<(Place, Place)>), Edge(f32), Sides([Tint; 4]), Corners([Option<f32>; 4]), Ink(Tint)
+    Shadows(Vec<Shadow>), Opacity(f32)
+}
+
+/// One node of a selector, or of the path to a part: a name, classes, and states (`:hover`, and `:first-child` as "first-child").
+@derive(Eq)
+struct Node { name: str = "", classes: Vec<str> = [], states: Vec<str> = [], nots: Vec<Node> = [], under: bool = false }
+
+struct Rule { nodes: Vec<Node>, weight: u64, said: u64 }
+
+pub struct Css {
+    names: Map<str, Tint> = Map.new<str, Tint>()
+    rules: Vec<Rule> = []
+    blocks: Vec<Vec<Said>> = []
+    /// Each picture there is, as base64, by its key.
+    pub pictures: Map<str, str> = Map.new<str, str>()
+}
+
+pub fn Css.empty(c: Css) -> bool { c.rules.len() == 0 }
+
+pub fn Css.name(mut c: Css, name: str, to: Tint) { c.names.insert(name.clone(), to) }
+pub fn Css.named(c: Css, name: str) -> Option<Tint> { match c.names.get_view_str(name) { .Some(t) => .Some(t.to_owned()), .None => .None } }
+
+/// Adds a sheet's rules after those there are.
+pub fn Css.read(mut c: Css, text: str) {
+    let src = bare(text)
+    let at: u64 = 0
+    while at < src.len {
+        at = std.text.skip_bytes(src, at, blank)
+        if at >= src.len { return }
+        let open = until(src, at, src.len, |b| b == '{' || b == ';')
+        if src.byte(at) == '@' {
+            if src[at..src.len].starts_with("@define-color") {
+                let rest = src[at + 13..open].trim()
+                let cut = until(rest, 0, rest.len, blank)
+                if c.tint(rest[cut..rest.len].trim()) is .Some(t) { c.names.insert(rest[0..cut].clone(), t) }
+                at = open + 1
+                continue
+            }
+            // (another of its kind, with its block if it has one)
+            at = if open < src.len && src.byte(open) == '{' { shut(src, open) + 1 } else { open + 1 }
+            continue
+        }
+        if open >= src.len { return }
+        let end = shut(src, open)
+        let said: Vec<Said> = []
+        for d in split(src[open + 1..end], ';') { c.declared(d, mut said) }
+        c.blocks.push(move said)
+        for one in split(src[at..open], ',') {
+            let .Some(nodes) = selector(one) else { continue }
+            let weight = weighs(nodes)
+            c.rules.push(Rule { nodes: move nodes, weight, said: c.blocks.len() - 1 })
+        }
+        at = end + 1
+    }
+}
+
+/// What the last node of `path` ("window box.baude-frame headerbar button:checked") is drawn with.
+pub fn Css.dress(c: Css, path: str) -> Dress {
+    let out = Dress {}
+    let .Some(nodes) = selector(path) else { return out }
+    let found: Vec<(u64, u64)> = []
+    for i in 0..c.rules.len() { if meets(c.rules[i].nodes, c.rules[i].nodes.len(), nodes, nodes.len()) { found.push((c.rules[i].weight, i)) } }
+    // (stable: of two that weigh the same, the later one's over the earlier)
+    let weights: Vec<u64> = []
+    for f in found { if !weights.contains(f.0) { weights.push(f.0) } }
+    weights.sort()
+    for w in weights { for f in found { if f.0 == w { for s in c.blocks[c.rules[f.1].said] { out.takes(s) } } } }
+    out
+}
+
+priv fn Dress.takes(mut d: Dress, s: Said) {
+    match s {
+        .Ground(t) => d.ground = .Some(t)
+        .Layers(l) => d.layers = .Some(l.clone())
+        .Sizes(l) => d.sizes = l.clone()
+        .Places(l) => d.places = l.clone()
+        .Edge(w) => d.edge = .Some(w)
+        .Sides(t) => d.sides = .Some(t)
+        .Corners(some) => {
+            let r: [f32; 4] = d.corners ?? [0.0, 0.0, 0.0, 0.0]
+            for i in 0..4 { if some[i] is .Some(x) { r[i] = x } }
+            d.corners = .Some(r)
+        }
+        .Ink(t) => d.ink = .Some(t)
+        .Shadows(l) => d.shadows = .Some(l.clone())
+        .Opacity(o) => d.opacity = .Some(o)
+    }
+}
+
+// ---- Cutting a sheet up
+
+fn blank(b: u8) -> bool { b == 32 || b == 10 || b == 9 || b == 13 }
+
+/// The sheet with its comments out.
+priv fn bare(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    let at: u64 = 0
+    loop {
+        let from = std.text.find_sub_in(text, at, text.len, "/*") ?? text.len
+        out.push(text[at..from])
+        if from >= text.len { return out }
+        at = (std.text.find_sub_in(text, from + 2, text.len, "*/") ?? text.len) + 2
+        if at >= text.len { return out }
+    }
+}
+
+/// The first place from `at` that `is` holds, outside quotes and brackets.
+priv fn until(s: str, at: u64, end: u64, is: |u8| -> bool) -> u64 {
+    let deep: u64 = 0
+    let quote: u8 = 0
+    let i = at
+    while i < end {
+        let b = s.byte(i)
+        if quote != 0 { if b == quote { quote = 0 } }
+        else if b == '"' || b == 39 { quote = b }
+        else if deep == 0 && is(b) { return i }
+        else if b == '(' { deep += 1 }
+        else if b == ')' && deep > 0 { deep -= 1 }
+        i += 1
+    }
+    end
+}
+
+/// The bracket that closes the one at `open`.
+priv fn shut(s: str, open: u64) -> u64 {
+    let deep: u64 = 0
+    let i = open
+    while i < s.len {
+        i = until(s, i, s.len, |b| b == '{' || b == '}')
+        if i >= s.len { return s.len }
+        if s.byte(i) == '{' { deep += 1 } else { deep -= 1; if deep == 0 { return i } }
+        i += 1
+    }
+    s.len
+}
+
+/// The parts between `by`s, trimmed, without the empty ones.
+fn split(s: str, by: u8) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at <= s.len {
+        let to = until(s, at, s.len, |b| b == by)
+        let one = s[at..to].trim()
+        if one != "" { out.push(one) }
+        at = to + 1
+    }
+    out
+}
+
+fn pieces(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at = std.text.skip_bytes(s, 0, blank)
+    while at < s.len {
+        let to = until(s, at, s.len, blank)
+        out.push(s[at..to].clone())
+        at = std.text.skip_bytes(s, to, blank)
+    }
+    out
+}
+
+/// "name(what's in it)"
+priv fn call(s: str) -> Option<(str, str)> {
+    if !s.ends_with(")") { return .None }
+    let open = std.text.find_sub_in(s, 0, s.len, "(")?
+    .Some((s[0..open].lower(), s[open + 1..s.len - 1].trim()))
+}
+
+// ---- Selectors
+
+fn word_at(s: str, at: u64) -> u64 { std.text.skip_bytes(s, at, |b| std.text.is_ascii_alnum(b) || b == '-' || b == '_') }
+
+fn selector(text: str) -> Option<Vec<Node>> {
+    let out: Vec<Node> = []
+    let under = false
+    for p in pieces(std.text.replace(text, ">", " > ")) {
+        if p == ">" { under = true; continue }
+        let n = node(p)?
+        n.under = under
+        under = false
+        out.push(move n)
+    }
+    if out.len() == 0 { .None } else { .Some(move out) }
+}
+
+priv fn node(p: str) -> Option<Node> {
+    let n = Node {}
+    let at: u64 = 0
+    if p.byte(0) == '*' { at = 1 } else { at = word_at(p, 0); n.name = p[0..at].clone() }
+    while at < p.len {
+        let to = word_at(p, at + 1)
+        if to == at + 1 { return .None }
+        let word = p[at + 1..to].clone()
+        if p.byte(at) == '.' { n.classes.push(move word) }
+        else if p.byte(at) == ':' {
+            if to < p.len && p.byte(to) == '(' {
+                let end = until(p, to + 1, p.len, |b| b == ')')
+                if word != "not" || end >= p.len { return .None }
+                for x in split(p[to + 1..end], ',') { n.nots.push(node(x)?) }
+                to = end + 1
+            } else { n.states.push(move word) }
+        } else { return .None }
+        at = to
+    }
+    .Some(move n)
+}
+
+priv fn weighs(nodes: Vec<Node>) -> u64 {
+    let sum: u64 = 0
+    for n in nodes { sum += (if n.name == "" { 0 } else { 1 }) + (n.classes.len() + n.states.len()) * 1000 + weighs(n.nots) }
+    sum
+}
+
+priv fn Node.fits(want: Node, n: Node) -> bool {
+    if want.name != "" && want.name != n.name { return false }
+    for c in want.classes { if !n.classes.contains(c) { return false } }
+    for c in want.states {
+        if c == "only-child" { if !n.states.contains("first-child") || !n.states.contains("last-child") { return false } }
+        else if !n.states.contains(c) { return false }
+    }
+    for x in want.nots { if x.fits(n) { return false } }
+    true
+}
+
+/// Whether the first `k` of `want` lead to the first `m` of `path`.
+priv fn meets(want: Vec<Node>, k: u64, path: Vec<Node>, m: u64) -> bool {
+    if k == 0 { return true }
+    if m == 0 || !want[k - 1].fits(path[m - 1]) { return false }
+    if k == 1 { return true }
+    if want[k - 1].under { return meets(want, k - 1, path, m - 1) }
+    let up = m - 1
+    while up > 0 { if meets(want, k - 1, path, up) { return true }; up -= 1 }
+    false
+}
+
+// ---- Declarations
+
+const CORNERS: [str; 4] = ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"]
+
+priv fn Css.declared(mut c: Css, d: str, mut out: Vec<Said>) {
+    let cut = until(d, 0, d.len, |b| b == ':')
+    if cut >= d.len { return }
+    let name = d[0..cut].trim().lower()
+    let v = d[cut + 1..d.len].trim()
+    if v.ends_with("!important") { v = v[0..v.len - 10].trim() }
+    match name {
+        "background" => c.background(v, mut out)
+        "background-color" => if c.tint(v) is .Some(t) { out.push(.Ground(t)) }
+        "background-image" => if c.layers(v) is .Some(l) { out.push(.Layers(move l)) }
+        "background-size" => {
+            let l: Vec<(Span, Span)> = []
+            for one in split(v, ',') { let .Some(x) = size(one) else { return }; l.push(x) }
+            out.push(.Sizes(move l))
+        }
+        "background-position" => {
+            let l: Vec<(Place, Place)> = []
+            for one in split(v, ',') { let .Some(x) = place(one) else { return }; l.push(x) }
+            out.push(.Places(move l))
+        }
+        "border" => c.border(v, mut out)
+        "border-width" => if length(first(pieces(v))) is .Some(w) { out.push(.Edge(w)) }
+        "border-style" => { let s = first(pieces(v)); if s == "none" || s == "hidden" { out.push(.Edge(0.0)) } }
+        "border-color" => {
+            let l: Vec<Tint> = []
+            for one in pieces(v) { let .Some(t) = c.tint(one) else { return }; l.push(t) }
+            if l.len() == 0 || l.len() > 4 { return }
+            let (b, e, f) = four(l.len())
+            out.push(.Sides([l[0], l[b], l[e], l[f]]))
+        }
+        "border-radius" => {
+            let l: Vec<f32> = []
+            for one in pieces(v[0..until(v, 0, v.len, |b| b == '/')]) { let .Some(x) = corner(one) else { return }; l.push(x) }
+            if l.len() == 0 || l.len() > 4 { return }
+            let (b, e, f) = four(l.len())
+            out.push(.Corners([.Some(l[0]), .Some(l[b]), .Some(l[e]), .Some(l[f])]))
+        }
+        "color" => if c.tint(v) is .Some(t) { out.push(.Ink(t)) }
+        "opacity" => if number(v) is .Some(x) { out.push(.Opacity(std.num.clamp<f32>(x, 0.0, 1.0))) }
+        "box-shadow" => if c.shadows(v) is .Some(l) { out.push(.Shadows(move l)) }
+        _ => for i in 0..4 { if name == CORNERS[i] && corner(first(pieces(v))) is .Some(x) { let r: [Option<f32>; 4] = [.None, .None, .None, .None]; r[i] = .Some(x); out.push(.Corners(r)) } }
+    }
+}
+
+/// Which of `n` values are the second, third and fourth side's, as CSS repeats them.
+priv fn four(n: u64) -> (u64, u64, u64) { match n { 1 => (0, 0, 0), 2 => (1, 0, 1), 3 => (1, 2, 1), _ => (1, 2, 3) } }
+
+priv fn first(l: Vec<str>) -> str { if l.len() > 0 { l[0].clone() } else { "" } }
+
+/// `background`: what it doesn't say, it takes away.
+priv fn Css.background(mut c: Css, v: str, mut out: Vec<Said>) {
+    let ground = Tint { a: 0 }
+    let layers: Vec<Paint> = []
+    for layer in split(v, ',') {
+        for one in pieces(layer) {
+            if c.paint(one) is .Some(p) { layers.push(move p) } else if c.tint(one) is .Some(t) { ground = t }
+        }
+    }
+    out.push(.Ground(ground))
+    out.push(.Layers(move layers))
+    out.push(.Sizes([]))
+    out.push(.Places([]))
+}
+
+priv fn Css.layers(mut c: Css, v: str) -> Option<Vec<Paint>> {
+    let out: Vec<Paint> = []
+    for one in split(v, ',') {
+        if c.paint(one) is .Some(p) { out.push(move p); continue }
+        // (a file or an icon, which isn't fetched)
+        if one != "none" && call(one) is .None { return .None }
+    }
+    .Some(move out)
+}
+
+priv fn Css.border(mut c: Css, v: str, mut out: Vec<Said>) {
+    let w: f32 = 3.0
+    for one in pieces(v) {
+        if one == "none" || one == "hidden" { out.push(.Edge(0.0)); return }
+        if length(one) is .Some(x) { w = x } else if c.tint(one) is .Some(t) { out.push(.Sides([t, t, t, t])) }
+    }
+    out.push(.Edge(w))
+}
+
+priv fn Css.shadows(c: Css, v: str) -> Option<Vec<Shadow>> {
+    if v == "none" { return .Some([]) }
+    let out: Vec<Shadow> = []
+    for one in split(v, ',') {
+        let s = Shadow {}
+        let n: Vec<f32> = []
+        for p in pieces(one) {
+            if p == "inset" { s.inset = true } else if length(p) is .Some(x) { n.push(x) } else if p.lower() != "currentcolor" { s.c = .Some(c.tint(p)?) }
+        }
+        if n.len() < 2 || n.len() > 4 { return .None }
+        s.x = n[0]
+        s.y = n[1]
+        if n.len() > 2 { s.blur = n[2] }
+        if n.len() > 3 { s.spread = n[3] }
+        out.push(s)
+    }
+    .Some(move out)
+}
+
+// ---- Values
+
+fn number(s: str) -> Option<f32> {
+    if s.ends_with("%") { return .Some(number(s[0..s.len - 1])? / 100.0) }
+    try { .Some(std.num.parse_f32(s)?) } catch { _ => .None }
+}
+
+/// Points: px as they are.
+fn length(s: str) -> Option<f32> {
+    if s == "0" { return .Some(0.0) }
+    match s { "thin" => return .Some(1.0), "medium" => return .Some(3.0), "thick" => return .Some(5.0), _ => {} }
+    if s.ends_with("px") { return number(s[0..s.len - 2]) }
+    if s.ends_with("pt") { return .Some(number(s[0..s.len - 2])? * 4.0 / 3.0) }
+    .None
+}
+
+/// Half a box and over is as round as it goes.
+priv fn corner(s: str) -> Option<f32> { if s.ends_with("%") { let x = number(s)?; .Some(if x >= 0.5 { 9999.0 } else { x * 64.0 }) } else { length(s) } }
+
+priv fn span(s: str) -> Option<Span> {
+    if s == "auto" { return .Some(.Auto) }
+    if length(s) is .Some(x) { return .Some(.Pt(x)) }
+    if s.ends_with("%") { return .Some(.Part { of: number(s)?, less: 0.0 }) }
+    let (name, args) = call(s)?
+    if name != "calc" { return .None }
+    let p = pieces(args)
+    if p.len() == 0 || !p[0].ends_with("%") { return .None }
+    let less = if p.len() == 3 { length(p[2])? * (if p[1] == "-" { 1.0 } else { -1.0 }) } else if p.len() == 2 { -(length(p[1])?) } else { return .None }
+    .Some(.Part { of: number(p[0])?, less })
+}
+
+priv fn size(s: str) -> Option<(Span, Span)> {
+    if s == "cover" || s == "contain" { return .Some((.Part { of: 1.0, less: 0.0 }, .Part { of: 1.0, less: 0.0 })) }
+    let p = pieces(s)
+    if p.len() == 0 { return .None }
+    .Some((span(p[0])?, if p.len() > 1 { span(p[1])? } else { .Auto }))
+}
+
+priv fn place(s: str) -> Option<(Place, Place)> {
+    let x: Option<Place> = .None
+    let y: Option<Place> = .None
+    let loose: Vec<Place> = []
+    for p in pieces(s) {
+        match p {
+            "left" => x = .Some(.Start(0.0))
+            "right" => x = .Some(.End(0.0))
+            "top" => y = .Some(.Start(0.0))
+            "bottom" => y = .Some(.End(0.0))
+            "center" => loose.push(.Middle)
+            _ => loose.push(if p.ends_with("%") { .Part(number(p)?) } else { .Start(length(p)?) })
+        }
+    }
+    let k: u64 = 0
+    let ax = x ?? (if loose.len() > k { k += 1; loose[k - 1] } else { .Middle })
+    let ay = y ?? (if loose.len() > k { loose[k] } else { .Middle })
+    .Some((ax, ay))
+}
+
+priv fn Css.paint(mut c: Css, s: str) -> Option<Paint> {
+    let (name, args) = call(s)?
+    match name {
+        "url" | "-gtk-scaled" => c.picture(name, args)
+        "linear-gradient" => {
+            let l = split(args, ',')
+            if l.len() < 2 { return .None }
+            let angle: f32 = 180.0
+            let from: u64 = 1
+            if l[0].starts_with("to ") {
+                let (x, y): (f32, f32) = (0.0, 0.0)
+                for w in pieces(l[0]) { match w { "left" => x = -1.0, "right" => x = 1.0, "top" => y = -1.0, "bottom" => y = 1.0, _ => {} } }
+                angle = if x == 0.0 { if y < 0.0 { 0.0 } else { 180.0 } } else if y == 0.0 { if x > 0.0 { 90.0 } else { 270.0 } } else if y < 0.0 { if x > 0.0 { 45.0 } else { 315.0 } } else { if x > 0.0 { 135.0 } else { 225.0 } }
+            } else if turned(l[0]) is .Some(a) { angle = a } else { from = 0 }
+            .Some(.Linear { angle, stops: c.stops(l, from)? })
+        }
+        "radial-gradient" => {
+            let l = split(args, ',')
+            if l.len() < 2 { return .None }
+            let (x, y): (f32, f32) = (0.5, 0.5)
+            let reach = Reach.FarCorner
+            let from: u64 = 1
+            if c.tint(first(pieces(l[0]))) is .Some(_) { from = 0 } else {
+                let p = pieces(l[0])
+                for i in 0..p.len() {
+                    match p[i] {
+                        "closest-side" => reach = .NearSide
+                        "closest-corner" => reach = .NearCorner
+                        "farthest-side" => reach = .FarSide
+                        "farthest-corner" => reach = .FarCorner
+                        "at" => { let to = spot(p.view_of()[i + 1..p.len()].to_vec()); x = to.0; y = to.1; break }
+                        _ => if length(p[i]) is .Some(r) { reach = .Pt(r) }
+                    }
+                }
+            }
+            .Some(.Radial { x, y, reach, stops: c.stops(l, from)? })
+        }
+        _ => .None
+    }
+}
+
+priv fn spot(p: Vec<str>) -> (f32, f32) {
+    let (x, y): (f32, f32) = (0.5, 0.5)
+    for i in 0..p.len() {
+        match p[i] {
+            "left" => x = 0.0
+            "right" => x = 1.0
+            "top" => y = 0.0
+            "bottom" => y = 1.0
+            _ => if p[i].ends_with("%") && number(p[i]) is .Some(n) { if i == 0 { x = n } else { y = n } }
+        }
+    }
+    (x, y)
+}
+
+priv fn turned(s: str) -> Option<f32> {
+    if s.ends_with("deg") { return number(s[0..s.len - 3]) }
+    if s.ends_with("turn") { return .Some(number(s[0..s.len - 4])? * 360.0) }
+    if s.ends_with("grad") { return .Some(number(s[0..s.len - 4])? * 0.9) }
+    if s.ends_with("rad") { return .Some(number(s[0..s.len - 3])? * 57.29578) }
+    .None
+}
+
+/// Those without a place are spread evenly between those with one, and none is before the one before it.
+priv fn Css.stops(c: Css, l: Vec<str>, from: u64) -> Option<Vec<Stop>> {
+    let out: Vec<Stop> = []
+    let set: Vec<bool> = []
+    for i in from..l.len() {
+        let p = pieces(l[i])
+        let t = c.tint(first(p.clone()))?
+        if p.len() == 1 { out.push(Stop { at: 0.0, c: t }); set.push(false) }
+        for k in 1..std.num.min<u64>(p.len(), 3) {
+            let at = if p[k].ends_with("%") { number(p[k]) } else { Option<f32>.None }
+            out.push(Stop { at: at ?? 0.0, c: t })
+            set.push(at is .Some(_))
+        }
+    }
+    let n = out.len()
+    if n < 2 { return .None }
+    set[0] = true
+    if !set[n - 1] { set[n - 1] = true; out[n - 1].at = 1.0 }
+    let floor: f32 = 0.0
+    for i in 0..n { if set[i] { floor = std.num.max<f32>(floor, out[i].at); out[i].at = floor } }
+    let last: u64 = 0
+    for i in 1..n {
+        if !set[i] { continue }
+        for k in last + 1..i { out[k].at = out[last].at + (out[i].at - out[last].at) * (k - last).to_f32() / (i - last).to_f32() }
+        last = i
+    }
+    .Some(move out)
+}
+
+/// `url("data:…")`, or GTK's `-gtk-scaled(url(1x), url(2x))`: as large as its first, drawn from its last, the sharpest.
+priv fn Css.picture(mut c: Css, name: str, args: str) -> Option<Paint> {
+    let all: Vec<str> = []
+    if name == "url" { all.push(args.clone()) } else { for x in split(args, ',') { let one = call(x)?; all.push(one.1.clone()) } }
+    if all.len() == 0 { return .None }
+    let small = data(all[0])?
+    let sharp = data(all[all.len() - 1])?
+    let head = try { std.enc.base64_decode_vec(std.bytes.of_str(small[0..std.num.min<u64>(32, small.len / 4 * 4)]).view_of(), .Standard)? } catch { _ => return .None }
+    if head.len() < 24 || head[1] != 'P' || head[2] != 'N' || head[3] != 'G' { return .None }
+    let key = "css ${std.hash.fnv1a(std.bytes.of_str(sharp).view_of())} ${sharp.len}"
+    if !c.pictures.contains_str(key) { c.pictures.insert(key.clone(), sharp) }
+    .Some(.Picture { key, w: (head[18].to_u32() * 256 + head[19].to_u32()).to_f32(), h: (head[22].to_u32() * 256 + head[23].to_u32()).to_f32() })
+}
+
+priv fn data(s: str) -> Option<str> {
+    let t = if s.len > 1 && (s.byte(0) == '"' || s.byte(0) == 39) { s[1..s.len - 1].clone() } else { s.clone() }
+    if !t.starts_with("data:") { return .None }
+    let at = std.text.find_sub_in(t, 0, t.len, ";base64,")?
+    .Some(t[at + 8..t.len].clone())
+}
+
+// ---- Colours
+
+pub fn Css.tint(c: Css, s: str) -> Option<Tint> {
+    if s == "" { return .None }
+    if s.byte(0) == '@' { return c.named(s[1..s.len]) }
+    if s.byte(0) == '#' { return hexed(s[1..s.len]) }
+    let .Some((name, args)) = call(s) else { return plain(s.lower()) }
+    let l = split(args, ',')
+    match name {
+        "lighter" => .Some(shade(c.tint(args)?, 1.3))
+        "darker" => .Some(shade(c.tint(args)?, 0.7))
+        "shade" => if l.len() == 2 { .Some(shade(c.tint(l[0])?, number(l[1])?)) } else { .None }
+        "alpha" => if l.len() == 2 { let t = c.tint(l[0])?; .Some(Tint { a: rounded(t.a.to_f32() * number(l[1])?), ..t }) } else { .None }
+        "mix" => {
+            if l.len() != 3 { return .None }
+            let (a, b, k) = (c.tint(l[0])?, c.tint(l[1])?, std.num.clamp<f32>(number(l[2])?, 0.0, 1.0))
+            .Some(a.toward(b, k))
+        }
+        "rgb" | "rgba" => {
+            let p = if l.len() > 1 { l.clone() } else { pieces(std.text.replace(args, "/", " ")) }
+            if p.len() < 3 { return .None }
+            .Some(Tint { r: level(p[0])?, g: level(p[1])?, b: level(p[2])?, a: if p.len() > 3 { rounded(number(p[3])? * 255.0) } else { 255 } })
+        }
+        _ => .None
+    }
+}
+
+/// This far of the way to another.
+pub fn Tint.toward(a: Tint, b: Tint, k: f32) -> Tint { Tint { r: between(a.r, b.r, k), g: between(a.g, b.g, k), b: between(a.b, b.b, k), a: between(a.a, b.a, k) } }
+priv fn between(a: u8, b: u8, k: f32) -> u8 { rounded(a.to_f32() * (1.0 - k) + b.to_f32() * k) }
+priv fn level(s: str) -> Option<u8> { .Some(rounded(number(s)? * (if s.ends_with("%") { 255.0 } else { 1.0 }))) }
+
+fn rounded(x: f32) -> u8 { (std.num.clamp<f32>(x, 0.0, 255.0) + 0.5).to_u8() }
+
+priv fn hexed(s: str) -> Option<Tint> {
+    let n: Vec<u8> = []
+    for b in std.bytes.of_str(s) { n.push(if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }) }
+    match n.len() {
+        3 | 4 => .Some(Tint { r: n[0] * 17, g: n[1] * 17, b: n[2] * 17, a: if n.len() == 4 { n[3] * 17 } else { 255 } })
+        6 | 8 => .Some(Tint { r: n[0] * 16 + n[1], g: n[2] * 16 + n[3], b: n[4] * 16 + n[5], a: if n.len() == 8 { n[6] * 16 + n[7] } else { 255 } })
+        _ => .None
+    }
+}
+
+/// The names there's use for.
+priv fn plain(s: str) -> Option<Tint> {
+    let hex: str = match s {
+        "transparent" => "0000", "black" => "000", "white" => "fff", "red" => "f00", "lime" => "0f0", "blue" => "00f", "yellow" => "ff0", "cyan" | "aqua" => "0ff", "magenta" | "fuchsia" => "f0f"
+        "gray" | "grey" => "808080", "silver" => "c0c0c0", "maroon" => "800000", "green" => "008000", "navy" => "000080", "olive" => "808000", "purple" => "800080", "teal" => "008080"
+        "orange" => "ffa500", "gold" => "ffd700", "pink" => "ffc0cb", "brown" => "a52a2a", "beige" => "f5f5dc", "ivory" => "fffff0", "tan" => "d2b48c", "crimson" => "dc143c"
+        "darkgray" | "darkgrey" => "a9a9a9", "lightgray" | "lightgrey" => "d3d3d3", "whitesmoke" => "f5f5f5", "dimgray" | "dimgrey" => "696969"
+        _ => return .None
+    }
+    hexed(hex)
+}
+
+/// GTK's shade(): how light and how strong, each times `by`.
+fn shade(t: Tint, by: f32) -> Tint {
+    let (r, g, b) = (t.r.to_f32() / 255.0, t.g.to_f32() / 255.0, t.b.to_f32() / 255.0)
+    let (max, min) = (std.num.max<f32>(r, std.num.max<f32>(g, b)), std.num.min<f32>(r, std.num.min<f32>(g, b)))
+    let was = (max + min) / 2.0
+    let had = if max == min { 0.0 } else if was <= 0.5 { (max - min) / (max + min) } else { (max - min) / (2.0 - max - min) }
+    let (l, s) = (std.num.clamp<f32>(was * by, 0.0, 1.0), std.num.clamp<f32>(had * by, 0.0, 1.0))
+    let wide = (1.0 - std.f32.abs(2.0 * l - 1.0)) * s
+    // (each channel keeps its place between the least and the most)
+    let (low, k) = (l - wide / 2.0, if max == min { 0.0 } else { wide / (max - min) })
+    Tint { r: rounded((low + (r - min) * k) * 255.0), g: rounded((low + (g - min) * k) * 255.0), b: rounded((low + (b - min) * k) * 255.0), a: t.a }
+}

@@ -1,0 +1,103 @@
+/// How pi runs a model of Ollama's (ollama/<name>) or an endpoint's (openai/<endpoint>/<id>): its server asked now.
+namespace daemon.accounts
+
+/// The model and where it's served; `error`: why it can't be run ("" for nothing wrong).
+pub struct Resolved {
+    pub value: str, pub repo: str, pub name: str, pub provider: str
+    pub input: Vec<str> = ["text"]
+    pub thinking: bool = false
+    pub tools: bool = true
+    pub window: i64 = DEFAULT_WINDOW
+    pub ollama: bool = false
+    /// Its server, the address its API is at, and the key it's asked with.
+    pub url: str = "", pub base_url: str = "", pub key: str = "none"
+    pub error: str = ""
+}
+
+/// Another member's provider, as an endpoint here (mesh-endpoints.json): its models as that file has them.
+struct MeshEndpoint { id: str, url: str, key: str, models: str }
+
+/// The mesh's endpoints here, while the host that wrote them is alive.
+fn mesh_endpoints(vars: Map<str, str>) -> Vec<MeshEndpoint> needs { daemon.Away } {
+    let own = vars.get_cloned_str("BAUDE_SOCKET") ?? ""
+    let dir = if own == "" { daemon.runtime_dir() } else { daemon.parent(own) }
+    let text = text_of("$dir/mesh-endpoints.json")
+    let c = daemon.cursor(text)
+    if daemon.Native.alive(daemon.int_at(c, "pid")) == 0 { return [] }
+    let out: Vec<MeshEndpoint> = []
+    let it = daemon.list_at(c, "endpoints")
+    while daemon.next_of(mut it) is .Some(e) {
+        let (id, url) = (daemon.text_at(e, "id"), daemon.text_at(e, "url"))
+        if !good_id(id) || !(url.starts_with("http://") || url.starts_with("https://")) { continue }
+        out.push(MeshEndpoint { id, url: without_slashes(url), key: daemon.text_at(e, "key"), models: daemon.raw_at(e, "models") })
+    }
+    out
+}
+
+/// `.None` for a model that's neither's.
+pub fn resolve(vars: Map<str, str>, home: str, value: str, ms: u64) -> Option<Resolved> needs { daemon.Away } {
+    let config = vars.get_cloned_str("XDG_CONFIG_HOME") ?? ""
+    let settings = text_of("${if config == "" { "$home/.config" } else { config }}/baude/settings.json")
+    if value.starts_with("ollama/") { return .Some(of_ollama(ollama_url(settings, vars), value, vars.get_cloned_str("OLLAMA_CONTEXT_LENGTH") ?? "", ms)) }
+    if !value.starts_with("openai/") { return .None }
+    let rest = value[7..value.len].clone()
+    let slash = daemon.place_of(rest, "/")?
+    let (eid, mid) = (rest[0..slash].clone(), rest[slash + 1..rest.len].clone())
+    let out = Resolved { value: value.clone(), repo: mid.clone(), name: mid.clone(), provider: "openai/$eid" }
+    for e in endpoints(settings, vars) {
+        if e.id != eid { continue }
+        let there = look_at_endpoint(e)
+        if e.window > 0 { out.window = e.window }
+        for m in there.models {
+            if m.id != mid { continue }
+            if m.input.len() > 0 { out.input = m.input.clone() }
+            out.thinking = m.thinking
+            out.tools = m.tools ?? true
+            if m.window > 0 { out.window = m.window }
+        }
+        out.url = e.url.clone()
+        out.base_url = e.url.clone()
+        if e.key != "" { out.key = e.key.clone() }
+        if there.error != "" { out.error = "${e.name} ${there.error}" }
+        return .Some(out)
+    }
+    for e in mesh_endpoints(vars) {
+        if e.id != eid { continue }
+        // (another host's, in the mesh: what it said of the model, its server asked there)
+        let it = daemon.cursor(if e.models == "" { "[]" } else { e.models })
+        while daemon.next_of(mut it) is .Some(m) {
+            if daemon.text_at(m, "id") != mid { continue }
+            let input = daemon.texts_at(m, "input")
+            if input.len() > 0 { out.input = input }
+            out.thinking = daemon.flag_at(m, "thinking")
+            out.tools = daemon.opt_flag(m, "tools") ?? true
+            let window = daemon.int_at(m, "window")
+            if window > 0 { out.window = window }
+            break
+        }
+        out.url = e.url.clone()
+        out.base_url = e.url.clone()
+        if e.key != "" { out.key = e.key.clone() }
+        return .Some(out)
+    }
+    out.error = words.model_providers.no_endpoint(eid)
+    .Some(out)
+}
+
+priv fn of_ollama(url: str, value: str, env: str, ms: u64) -> Resolved needs { daemon.Away } {
+    let name = value[7..value.len].clone()
+    let out = Resolved { value: value.clone(), repo: name.clone(), name: name.clone(), provider: "ollama", window: OLLAMA_WINDOW, ollama: true, url: url.clone(), base_url: "$url/v1", key: "ollama" }
+    let shown = match ask_json("$url/api/show", "{\"model\":${daemon.quoted(name)}}", "", ms) {
+        .Ok(t) => t.clone(),
+        .Err(why) => {
+            out.error = if why.contains("not found") { words.model_providers.ollama_lacks(name) } else { words.model_providers.ollama_unreachable(unreachable(url, why)) }
+            return out
+        }
+    }
+    let .Some(m) = ollama_model(name, shown, ollama_loaded(url, ms).get_cloned_str(name) ?? 0, 0, env) else { out.error = words.model_providers.only_embeds(name); return out }
+    if m.input.len() > 0 { out.input = m.input.clone() }
+    out.tools = m.tools ?? true
+    if m.window > 0 { out.window = m.window }
+    out.thinking = m.thinking || m.effort
+    out
+}

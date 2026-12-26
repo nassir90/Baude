@@ -1,0 +1,172 @@
+/// peek: what a chat's turn's tools look at now, small, for the Inbox's Running: its browser's page (a frame of its Emission's,
+/// if that runs: never started for this) and the last lines of the terminal it's at. Fetched once for every head that asks
+/// within a moment, and one at a time.
+namespace daemon.chats
+
+const PEEK_W: u64 = 240
+const PEEK_H: u64 = 150
+const PEEK_LINES: u64 = 5
+const PEEK_COLS: u64 = 60
+/// How long the page's frame is waited for, and the terminal, in nanoseconds.
+const FRAME_NS: u64 = 3_000_000_000
+const SCREEN_NS: u64 = 15_000_000_000
+/// What's read for one at most.
+const PEEK_MOST: u64 = 8 << 20
+/// How long what was fetched is given to who asks, and how long it's kept, in milliseconds.
+const PEEK_FRESH_MS: u64 = 2500
+const PEEK_KEPT_MS: u64 = 60_000
+/// The ids of Emission's profiles are made in this space.
+const PROFILES: [u8; 16] = [0x6b, 0x1f, 0x0d, 0x3e, 0x3c, 0x4e, 0x4f, 0x51, 0x9b, 0x0e, 0x7a, 0x1e, 0x5e, 0x6d, 0x2c, 0x11]
+
+/// A chat's last peek: being fetched, when, of what, and what there was, as JSON ("" for nothing).
+pub struct Peeped { chat: str, busy: bool, at: u64, kinds: Vec<str>, page: str = "", lines: str = "" }
+
+/// What's to be fetched: the browser whose page it is, the terminal ("" for none).
+pub struct ToPeek { chat: str, browser: str, terminal: str }
+
+/// Whether one may be given again to who asks for these: it's being fetched, or was a moment ago with all of them in it.
+pub fn Peeped.serves(p: Peeped, kinds: Vec<str>, now: u64) -> bool {
+    p.busy || now - p.at < PEEK_FRESH_MS && !kinds.any(|k| !p.kinds.any(|x| x == k))
+}
+
+/// The answer: of what was fetched, what this one's shown.
+pub fn Peeped.said(p: Peeped, kinds: Vec<str>) -> str {
+    let f = daemon.Fields.op("peek")
+    f.text("session", p.chat)
+    f.raw_or_null("browser", if kinds.any(|k| k == "browser") { p.page.clone() } else { "" })
+    f.raw_or_null("terminal", if kinds.any(|k| k == "terminal") { p.lines.clone() } else { "" })
+    f.finish()
+}
+
+priv fn on_peek(mut h: daemon.Host, who: daemon.Who, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    let level = h.level(who.conn)
+    let kinds: Vec<str> = []
+    // (as a page is watched, and a terminal read, when they're asked for by themselves)
+    if c.busy && c.asks.len() == 0 {
+        if c.peeked("browser") is .Some(_) && level.has(.BaudeRead) { kinds.push("browser") }
+        if c.peeked("terminal") is .Some(_) && level.has(.HostWrite) { kinds.push("terminal") }
+    }
+    if kinds.len() == 0 { h.reply_line(who, Peeped { chat: id.clone(), busy: false, at: 0, kinds: [] }.said(kinds)); return }
+    let had = Peeped { chat: id.clone(), busy: false, at: 0, kinds: [] }
+    if h.chats.peeps.find_index(|p| p.chat == id) is .Some(at) {
+        if h.chats.peeps[at].serves(kinds, h.mono) { h.reply_line(who, h.chats.peeps[at].said(kinds)); return }
+        had = h.chats.peeps[at].clone()
+    }
+    let its = beside(h, c).browser
+    let to = ToPeek {
+        chat: id.clone(), browser: if kinds.any(|k| k == "browser") { daemon.text_at(daemon.cursor(its), "id") } else { "" },
+        terminal: if !kinds.any(|k| k == "terminal") { "" } else if c.peeked("terminal") is .Some(p) { p.id.clone() ?? "" } else { "" },
+    }
+    had.busy = true
+    h.chats.peeps.retain(|p| p.chat != id && (p.busy || h.mono - p.at <= PEEK_KEPT_MS))
+    h.chats.peeps.push(move had)
+    let _ = h.job("peek", .Chats { work: .Peek { conn: who.conn, req: who.req.clone(), kinds, to } })
+}
+
+/// It's fetched: told who asked for it, and kept for the next.
+priv fn peeped(mut h: daemon.Host, who: daemon.Who, kinds: Vec<str>, move got: Peeped) {
+    got.at = h.mono
+    got.kinds = kinds.clone()
+    h.reply_line(who, got.said(kinds))
+    h.chats.peeps.retain(|p| p.chat != got.chat)
+    h.chats.peeps.push(move got)
+}
+
+fn ToPeek.look(t: ToPeek) -> Peeped needs { daemon.Away } {
+    let out = Peeped { chat: t.chat.clone(), busy: false, at: 0, kinds: [] }
+    if t.browser != "" {
+        let ask = "{\"op\":\"watch\",\"from_pane\":false,\"max_w\":${PEEK_W},\"max_h\":${PEEK_H}}"
+        out.page = first_said(profile_socket(t.browser), ask, FRAME_NS, page_of)
+    }
+    if t.terminal != "" {
+        let pid = t.terminal[0..daemon.place_of(t.terminal, ".") ?? t.terminal.len].clone()
+        if digits_only(pid) {
+            let name = "${pid}.sock"
+            out.lines = first_said("${sockets("multiplex-blood", "4194304.sock")}/${name}", "{\"op\":\"read\",\"terminal\":${daemon.quoted(t.terminal)}}", SCREEN_NS, lines_of)
+        }
+    }
+    out
+}
+
+fn digits_only(t: str) -> bool { for i in 0..t.len { if t.byte(i) < '0' || t.byte(i) > '9' { return false } }; t != "" }
+
+/// Where the sockets of one of Baude's programs are: a path too long for a socket has them in /tmp.
+fn sockets(program: str, longest: str) -> str needs { daemon.Away } {
+    let own = daemon.real("${daemon.runtime_dir()}/${program}")
+    if "${own}/${longest}".len > 100 { "/tmp/${program}-${daemon.Native.uid()}" } else { own }
+}
+
+/// The socket of the Emission that has a browser's profile, whether it runs or not.
+fn profile_socket(browser: str) -> str needs { daemon.Away } {
+    let home = daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/emission-blood")
+    let name = "${std.enc.hex_str(std.crypto.sha1("${home}\0${daemon.uuid_in(PROFILES, "bot:${browser}")}"))[0..20]}.sock"
+    "${sockets("emission-blood", name)}/${name}"
+}
+
+/// A frame, if a line of an Emission's is one.
+pub fn page_of(line: str) -> Option<str> {
+    let c = daemon.cursor(line)
+    let .Some(jpeg) = daemon.opt_text(c, "jpeg") else { return .None }
+    let f = daemon.Fields.new()
+    f.text("jpeg", jpeg)
+    for side in ["w", "h"] { f.raw(side, if daemon.opt_int(c, side) is .Some(n) { "${n}" } else { "null" }) }
+    .Some(f.finish())
+}
+
+/// A terminal's last lines with something in them, as its Multiplex said its screen; "" if it says there's none.
+pub fn lines_of(line: str) -> Option<str> {
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) || daemon.truthy_at(c, "error") { return .Some("") }
+    let all: Vec<str> = []
+    for l in daemon.splitlines(daemon.text_at(c, "screen")) {
+        if daemon.trimmed(l) != "" { all.push(daemon.shorten(l.trim_end().clone(), PEEK_COLS)) }
+    }
+    if all.len() > PEEK_LINES { all.drop_front(all.len() - PEEK_LINES) }
+    .Some(daemon.quoted_all(all))
+}
+
+/// A program of this person's asked in one line at its socket, and what `take` makes of the first line it says that's any use:
+/// "" if it isn't there, or said none in that long.
+fn first_said(socket: str, ask: str, wait: u64, take: |str| -> Option<str>) -> str needs { daemon.Away } {
+    if !daemon.is_dir(daemon.parent(socket)) || daemon.Native.owner(daemon.c(daemon.parent(socket)).view_of()) != daemon.Native.uid().to_i64() { return "" }
+    let end = std.sys.Clock.now() + wait
+    let fd = try { std.sys.Unix.connect(socket)? } catch { _ => return "" }
+    let said = try { listen_to(fd, ask, end, take)? } catch { _ => "" }
+    std.sys.Net.close_quiet(move fd)
+    said
+}
+
+fn listen_to(fd: std.os.Fd, ask: str, end: u64, take: |str| -> Option<str>) -> str needs { daemon.Away } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let out: Result<str, std.sys.IoError> = try { .Ok(heard_from(mut poll, fd, ask, end, take)?) } catch { e => .Err(e) }
+    std.sys.Poll.close(mut poll)?
+    match out { .Ok(said) => said, .Err(e) => fail e }
+}
+
+fn heard_from(mut poll: std.sys.Poller, fd: std.os.Fd, ask: str, end: u64, take: |str| -> Option<str>) -> str needs { daemon.Away } fails { std.sys.IoError } {
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Net.send(fd, "$ask\n")?
+    let got = std.bytes.Bytes.new()
+    let (seen, read) = (0u64, 0u64)
+    let ready: Vec<std.sys.PollEvent> = []
+    while read < PEEK_MOST {
+        let now = std.sys.Clock.now()
+        if now >= end { return "" }
+        ready.clear()
+        if std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))? == 0 { continue }
+        let n = std.sys.Net.recv_upto(fd, mut got, 262144)?
+        if n == 0 { return "" }
+        read += n
+        loop {
+            let at = std.bytes.find(got.view_of(), seen, got.len(), b"\n")
+            if at >= got.len() { seen = got.len(); break }
+            let line = std.text.from_utf8_lossy(got.view_range(0, at))
+            got.consume(at + 1)
+            seen = 0
+            if take(line) is .Some(said) { return said }
+        }
+    }
+    ""
+}

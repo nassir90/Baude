@@ -1,0 +1,94 @@
+package baude.blood;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.provider.Settings;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** The phone itself: its name in the mesh and its key, as the app's This phone page has them (client/phone.blood). */
+final class Phone {
+    private final Context in;
+    private final Wire wire;
+    private final SharedPreferences kept, trusted;
+    private String unread = "", unmade = "", line = "";
+
+    private final PhoneHost host;
+
+    Phone(Context in, Wire wire) {
+        this.in = in;
+        this.wire = wire;
+        kept = in.getSharedPreferences("phone", Context.MODE_PRIVATE);
+        String id = kept.getString("id", "");
+        if (id.isEmpty()) { id = java.util.UUID.randomUUID().toString(); kept.edit().putString("id", id).apply(); }
+        SharedPreferences server = in.getApplicationContext().getSharedPreferences("server", Context.MODE_PRIVATE);
+        java.io.File own = new java.io.File(in.getFilesDir(), "phone");
+        trusted = in.getApplicationContext().getSharedPreferences("trusted", Context.MODE_PRIVATE);
+        SharedPreferences known = trusted;
+        host = PhoneHost.of(own, id, name(), (key, heard) -> Wire.channel(server, known, key, heard), Telemetry.of(in, own, id));
+        host.telemetry.onSnapshot = () -> wire.says("holds", new JSONObject());
+        host.onTrash = this::say;
+        wire.phone(host);
+    }
+
+    private String name() { String n = kept.getString("name", ""); return n.isEmpty() ? device() : n; }
+
+    /** The app's in front, or was put away. */
+    void front(boolean on) { host.telemetry.front(on); }
+
+    JSONObject take(JSONObject asked) throws JSONException, java.io.IOException {
+        switch (asked.getString("do")) {
+            case "read": read(); break;
+            case "make":
+                unread = unmade = "";
+                try { line = PhoneKey.make().line(); } catch (Exception e) { unmade = why(e); }
+                say();
+                break;
+            case "rename": {
+                String name = asked.getString("name").trim();
+                SharedPreferences.Editor e = kept.edit();
+                if (name.isEmpty()) e.remove("name"); else e.putString("name", name);
+                e.apply();
+                host.rename(name());
+                say();
+                break;
+            }
+            // (the hosts the app has joined, and what they serve: its agents' models)
+            case "reach": host.reach.told(asked.getJSONArray("hosts")); host.changed(); break;
+            // (what was shown is kept, never what's said here: Ssh)
+            case "trust": if (!Ssh.trust(trusted, asked.getString("key").replaceFirst("^ssh:", ""), asked.getString("fingerprint"))) throw new java.io.IOException("the host's key isn't trusted yet"); break;
+            case "forget": Ssh.forget(trusted, asked.getString("key").replaceFirst("^ssh:", "")); break;
+            case "holds": host.telemetry.holds(asked.getJSONArray("held")); break;
+            case "restore": host.putBack(asked.getString("session")); break;
+            case "restart":
+                in.startActivity(android.content.Intent.makeRestartActivityTask(new android.content.ComponentName(in, MainActivity.class)));
+                Runtime.getRuntime().exit(0);
+                break;
+            default: throw new JSONException("Baude can't do this on a phone yet");
+        }
+        return new JSONObject();
+    }
+
+    /** Its key looked at, and all of it said. One that can't be read isn't none: it's never made anew for that. */
+    void read() {
+        unread = unmade = "";
+        try { PhoneKey k = PhoneKey.load(); line = k == null ? "" : k.line(); } catch (Exception e) { line = ""; unread = why(e); }
+        say();
+    }
+
+    private void say() {
+        try {
+            wire.says("phone", new JSONObject().put("name", kept.getString("name", "")).put("device", device()).put("key", line).put("unread", unread).put("unmade", unmade).put("runs", true).put("trash", host.trashed()).put("pid", android.os.Process.myPid()));
+        } catch (JSONException never) { }
+    }
+
+    private static String why(Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
+
+    /** What Android calls it: its name in the settings, else its model's. */
+    private String device() {
+        String set = Settings.Global.getString(in.getContentResolver(), "device_name");
+        if (set == null || set.trim().isEmpty()) set = Build.MODEL;
+        return set == null || set.trim().isEmpty() ? "Phone" : set.trim();
+    }
+}

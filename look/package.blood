@@ -1,0 +1,6 @@
+/// Baude's colours, measures, icons and type: generated from its schema, and what's drawn from them.
+Package {
+    name: "look"
+    caps: []
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+}

@@ -1,0 +1,116 @@
+/// A Bot's browser on this phone, while it's open: its Bot's host is told (emission_serve), and from then on what the Bot's tools ask comes here (emission_call) and is answered from
+/// the phone's own browser, which Android's shell has (`Do.Browser`, `phone_browser`). Once it's closed the host's own browser is the Bot's again.
+namespace client
+
+/// The one that's open: whose, on which host, and whether that host sends its requests here.
+pub struct PhoneShows { pub host: str, pub bot: str, pub up: bool = false, pub why: str = "", acting: bool = false, note: str = "", urls: Vec<str> = [] }
+
+/// The host can carry a Bot's requests to a phone, and this is one.
+pub fn App.phone_browses(a: App, host: str) -> bool {
+    if !a.phone.here { return false }
+    if a.host_at(host) is .Some(i) { a.hosts[i].info.ops.len() == 0 || a.hosts[i].info.ops.contains("emission_serve") } else { false }
+}
+
+/// Opened, or in front again, drawn with `look`.
+pub fn App.phone_browse(mut a: App, host: str, bot: str, name: str, look: BrowserLook) {
+    a.call(.Browser, "phone open", .Browser, BrowserOpen { host: host.clone(), bot: bot.clone(), name: name.clone(), look: look.clone(), words: BrowserWords.of(name) }.text())
+}
+
+fn App.to_phone(mut a: App, data: str) { a.call(.Browser, "phone said", .Browser, data) }
+
+/// What the shell says of it: `phone_browser` in shell.blood.
+fn App.phone_browser_says(mut a: App, body: str) {
+    let said = BrowserSaid.read(body)
+    let is = said.what.clone()
+    if is == "hello" {
+        a.phone.shows = .Some(PhoneShows { host: said.host.clone(), bot: said.bot.clone() })
+        a.serve_phone()
+        return
+    }
+    let .Some(p) = a.phone.shows.clone() else { return }
+    if is == "again" { if !p.up { a.serve_phone() } }
+    else if is == "bye" {
+        let bye = p.clone()
+        bye.note = said.note.clone()
+        for u in said.urls { bye.urls.push(u.clone()) }
+        a.phone.shows = .Some(move bye)
+    } else if is == "gone" {
+        a.phone.shows = .None
+        let say = wire.EmissionServe { bot: .Some(p.bot.clone()), on: .Some(false), urls: p.urls.clone() }
+        if p.note != "" { say.note = .Some(p.note.clone()) }
+        if a.there(p.host) { a.tell(p.host, say.write()) }
+    } else if is == "answer" {
+        let say = wire.EmissionAnswer { id: .Some(said.id.clone()) }
+        // (passed on as it came)
+        if node_at(std.json.Cursor.new(body), "result") is .Some(r) { say.result = .Some(raw_of(r)) } else { say.error = .Some(said.error.clone()) }
+        // (a host that went has answered it itself)
+        if a.there(p.host) { a.tell(p.host, say.write()) }
+    }
+}
+
+/// Its host is told: again each time it's joined, since it forgets as the connection drops.
+fn App.serve_phone(mut a: App) {
+    let .Some(p) = a.phone.shows.clone() else { return }
+    if !a.there(p.host) { a.unserved(words.hosts.down(a.host_called(p.host))); return }
+    let _ = a.ask(p.host, .Browser, "phone serve ${p.bot}", wire.EmissionServe { bot: .Some(p.bot.clone()), on: .Some(true) }.write())
+}
+
+/// The host's answer.
+pub fn App.phone_served(mut a: App, r: Reply) {
+    let .Some(p) = a.phone.shows.clone() else { return }
+    if p.host != r.host || !r.tag.ends_with(" ${p.bot}") { return }
+    if r.op != "emission_serving" { a.unserved(if r.error == "" { words.bot_browser.host_said_no() } else { r.error.clone() }); return }
+    let on = p.clone()
+    on.up = true
+    on.why = ""
+    on.acting = false
+    a.phone.shows = .Some(move on)
+    a.to_phone(BrowserAsk { does: "serving", on: .Some(true) }.text())
+}
+
+/// What the Bot asks goes to its host's own browser for now: why, on the phone's.
+fn App.unserved(mut a: App, why: str) {
+    let .Some(p) = a.phone.shows.clone() else { return }
+    let off = p.clone()
+    off.up = false
+    off.why = why.clone()
+    a.phone.shows = .Some(move off)
+    a.to_phone(BrowserAsk { does: "serving", on: .Some(false), said: why.clone() }.text())
+}
+
+fn App.host_called(a: App, host: str) -> str { if a.host_at(host) is .Some(i) { a.hosts[i].called() } else { host.clone() } }
+
+/// A host was joined, or lost.
+fn App.phone_link(mut a: App, host: str, up: bool) {
+    let .Some(p) = a.phone.shows.clone() else { return }
+    if p.host != host { return }
+    if up { a.serve_phone(); return }
+    let why = if a.host_at(host) is .Some(i) { a.hosts[i].why.clone() } else { "" }
+    let name = a.host_called(host)
+    a.unserved(if why == "" { words.hosts.down(name) } else { words.hosts.down_because(name, why) })
+}
+
+/// A host's line about it, unasked.
+fn App.phone_asked(mut a: App, host: str, op: str, c: std.json.Cursor) {
+    if op == "emission_call" {
+        let m = wire.EmissionCall.read(c)
+        let here = if a.phone.shows is .Some(p) { p.host == host && p.bot == m.bot.id && p.up } else { false }
+        if here { a.to_phone("{\"do\":\"call\",\"id\":${quoted(m.id)},\"call\":${if m.call == "" { "{}" } else { m.call }}}") }   // (untyped: the Bot's request, passed on as it came)
+        else { a.tell(host, wire.EmissionAnswer { id: .Some(m.id.clone()), error: .Some("the phone's browser is closed") }.write()) }
+    } else if op == "emission_unserved" {
+        let m = wire.EmissionUnserved.read(c)
+        let ours = if a.phone.shows is .Some(p) { p.host == host && p.bot == m.bot } else { false }
+        if ours { a.unserved(if m.why == "" { words.host_errors.another_phone() } else { m.why }) }
+    }
+}
+
+/// The Bot's at its tools, or not: the glow round its page.
+fn App.phone_tick(mut a: App) {
+    let .Some(p) = a.phone.shows.clone() else { return }
+    let acting = if a.session(p.host, p.bot) is .Some(s) { s.acting && s.state is .Working } else { false }
+    if acting == p.acting || !p.up { return }
+    let now = p.clone()
+    now.acting = acting
+    a.phone.shows = .Some(move now)
+    a.to_phone(BrowserAsk { does: "acting", on: .Some(acting) }.text())
+}

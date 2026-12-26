@@ -1,0 +1,29 @@
+/// Whether the folders the list's headings start chats in are still on this computer: one that's gone has no +.
+namespace views.sidebar
+
+/// How old an answer may get before it's asked again, as something happens in a window. (Nothing wakes for it.)
+const LOOKED_MS: u64 = 30000
+
+/// After each step of a window.
+pub fn dirs(mut s: views.Model) {
+    let now = s.app.now
+    let st = s.areas.sidebar
+    if st.dirs_asked > 0 || st.dirs_at == s.app.listings && now < st.dirs_due { return }
+    let want: Vec<str> = []
+    for seat in s.seats { for r in seat.sidebar.rows { if r.start_tip != "" && r.start_host == client.HERE && !want.contains(r.start_in) { want.push(r.start_in.clone()) } } }
+    if now < st.dirs_due { want.retain({ p => !s.areas.sidebar.dirs.contains(p) }) }
+    s.areas.sidebar.dirs_at = s.app.listings
+    if now >= s.areas.sidebar.dirs_due { s.areas.sidebar.dirs_due = now + LOOKED_MS }
+    s.areas.sidebar.dirs_asked = want.len()
+    for p in want { s.app.call(.Sidebar, views.At {}.tag("dir ${p}"), .Read, "{\"path\":${client.quoted(p)},\"look\":true}") }
+}
+
+/// (Where nothing can be looked at, on a web page or a phone, it counts as there.)
+fn dir_said(mut s: views.Model, path: str, r: client.Reply) {
+    if s.areas.sidebar.dirs_asked > 0 { s.areas.sidebar.dirs_asked -= 1 }
+    let there = r.error != "" || !(client.node_at(std.json.Cursor.new(r.body), "folder") is .Some(_)) || client.flag_at(std.json.Cursor.new(r.body), "folder")
+    s.areas.sidebar.dirs.insert(path.clone(), there)
+}
+
+/// Whether a heading has its +.
+fn starts(s: views.Model, r: client.Row) -> bool { r.start_tip != "" && (r.start_host != client.HERE || (s.areas.sidebar.dirs.get_cloned_str(r.start_in) ?? true)) }

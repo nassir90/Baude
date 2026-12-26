@@ -1,0 +1,438 @@
+/// This host's own updates. Off unless its install.json says where from and whose signature to take:
+/// `"feed": {"url": "https://…/baude-daemon.json", "key": "Ed25519's public half, base64"}`; and only for the program `install` put in
+/// place: any other build is left alone. The feed is Baude's own, a list `daemons` of {target, versionCode, versionName, file, size,
+/// sha256}, and here `sig` over all of them (`Package.signed_text`).
+///
+/// A newer one that's signed is fetched, compared with the size and SHA-256 that were signed, unpacked and tried (it says its version, then
+/// serves in a folder of its own) before it's put in place; the one it replaces is kept beside it, as `baude-daemon.previous`, and its themes as `themes.previous`. It starts once
+/// nothing runs here. Started again before it has served a minute, it's taken for one that doesn't stay up: the one before is put back.
+///
+/// With no feed, one run from a checkout of this code is kept up to date from git: fetched and fast-forwarded if it's behind its upstream
+/// with nothing of its own, built, tried, and started. A version that won't build is never started, nor tried again: the next commit is.
+namespace daemon.core
+
+const LOOK_EVERY_MS: u64 = 300_000
+const CHECKOUT_EVERY_MS: u64 = 30_000
+/// How long a new one serves before it's kept.
+const CONFIRM_MS: u64 = 60_000
+/// A download that wasn't what was signed is fetched again this often at most.
+const MISMATCHES: u64 = 3
+
+/// What this program is and may become, as install.json has it. What else is in the file stays in it.
+pub struct Installed { pub code: u64 = 0, pub name: str = "", pub rolled_back: u64 = 0, pub pending: bool = false, pub started: bool = false, pub url: str = "", pub key: str = "", pub raw: std.json.Value = .Null }
+
+/// What the host keeps of it.
+pub struct Updates {
+    /// Where the installed program and its install.json are; "" for a build that isn't that one.
+    pub dir: str = ""
+    /// It's from a checkout it can build itself from.
+    builds: bool = false
+    looking: bool = false
+    /// When the look that goes on began.
+    began: u64 = 0
+    /// Who asked for the look that goes on.
+    asked: Vec<daemon.Who> = []
+    next: u64 = 0
+    /// The version put in place, waiting for its restart.
+    pub ready: str = ""
+    /// Those that won't do, and how often the newest wasn't what was signed.
+    broken: Vec<u64> = []
+    /// A checkout's commits that won't build or start.
+    wont: Vec<str> = []
+    bad: u64 = 0
+    bad_times: u64 = 0
+    /// Since when this one, just put in place, has served.
+    since: u64 = 0
+    /// What was last said of it.
+    said: str = ""
+}
+
+pub fn installed_folder(data: str) -> str { daemon.join(data, "baude/daemon/blood") }
+
+pub fn read_installed(dir: str) -> Installed needs { std.sys.Fs } {
+    let v = daemon.js.parse(try { std.sys.Fs.read_text(daemon.join(dir, "install.json"))? } catch { _ => "" }) ?? .Null
+    if !v.is_object() { v = daemon.js.obj([]) }
+    let out = Installed { code: number_in(v, "version_code"), name: daemon.js.text_in(v, "version_name"), rolled_back: number_in(v, "rolled_back") }
+    if v.get_view("pending") is .Some(p) { if p.is_object() { out.pending = true; out.started = daemon.js.flag_in(p, "started") } }
+    if v.get_view("feed") is .Some(f) { out.url = daemon.js.text_in(f, "url"); out.key = daemon.js.text_in(f, "key") }
+    out.raw = move v
+    out
+}
+
+fn number_in(v: std.json.Value, key: str) -> u64 { let n = daemon.js.opt_int(v, key) ?? 0; if n > 0 { n.to_u64() } else { 0 } }
+
+/// Written back whole: a reader never sees half of it.
+pub fn write_installed(dir: str, i: Installed) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+    let _ = daemon.write_whole(daemon.join(dir, "install.json"), i.raw.encode(), 0o600, true)?
+}
+
+/// `install`'s: the program it put there. Where it updates from stays as it was, "feed" said by hand; what went before is over.
+pub fn set_installed(dir: str, exe: str, code: u64, name: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+    let i = read_installed(dir)
+    daemon.js.put(mut i.raw, "exe", daemon.js.s(exe))
+    daemon.js.put(mut i.raw, "version_code", daemon.js.n(code))
+    daemon.js.put(mut i.raw, "version_name", daemon.js.s(name))
+    for k in ["pending", "previous", "rolled_back"] { daemon.js.put(mut i.raw, k, .Null) }
+    write_installed(dir, i)?
+}
+
+// ---- as the host starts, and while it runs
+
+fn off(h: daemon.Host) -> bool { let v = std.text.lower(h.env("BAUDE_UPDATE")); v == "0" || v == "off" || v == "no" || v == "false" }
+
+/// A test's own seconds in place of `ms`.
+fn every(h: daemon.Host, name: str, ms: u64) -> u64 { if daemon.parse_int(h.env(name)) is .Some(s) { if s > 0 { s.to_u64() * 1000 } else { ms } } else { ms } }
+
+/// Whether this program is the installed one, and how the update that put it there goes. True when the one before was put back: it's to
+/// be started instead.
+fn updates_start(mut h: daemon.Host) -> bool needs { daemon.Starting } {
+    let data = h.env("XDG_DATA_HOME")
+    let dir = installed_folder(if data == "" { daemon.join(h.home, ".local/share") } else { data })
+    let to = daemon.join(dir, "baude-daemon")
+    if h.exe == "" || daemon.real(to) != daemon.real(h.exe) { return false }
+    h.core.updates.dir = dir.clone()
+    let i = read_installed(dir)
+    // (one that's given out has no checkout to be told its commit by)
+    if h.commit == "" && is_commit(i.name) { h.commit = i.name.clone() }
+    if !i.pending { return false }
+    if !i.started {
+        daemon.js.put(mut i.raw, "pending", daemon.js.obj([("version_code", daemon.js.n(i.code)), ("started", daemon.js.b(true))]))
+        try { write_installed(dir, i)? } catch { e => std.sys.Stdio.eprintln("baude-headless: ${daemon.os_text(e, dir)}") }
+        h.core.updates.since = std.num.max<u64>(h.mono, 1)
+        return false
+    }
+    // (it was started before, and wasn't kept)
+    let back = put_back(dir, to)
+    daemon.js.put(mut i.raw, "pending", .Null)
+    if back {
+        daemon.js.put(mut i.raw, "rolled_back", daemon.js.n(i.code))
+        if i.raw.get_view("previous") is .Some(was) {
+            let (code, name) = (number_in(was, "version_code"), daemon.js.text_in(was, "version_name"))
+            daemon.js.put(mut i.raw, "version_code", daemon.js.n(code))
+            daemon.js.put(mut i.raw, "version_name", daemon.js.s(name))
+        }
+        daemon.js.put(mut i.raw, "previous", .Null)
+    }
+    try { write_installed(dir, i)? } catch { e => std.sys.Stdio.eprintln("baude-headless: ${daemon.os_text(e, dir)}") }
+    std.sys.Stdio.eprintln("baude-headless: ${i.name} didn't stay up: ${if back { "the one before it is put back" } else { "there's none before it to put back" }}")
+    back
+}
+
+fn put_back(dir: str, to: str) -> bool needs { daemon.Starting } {
+    let back = try { copied(daemon.join(dir, "baude-daemon.previous"), to)?; true } catch { _ => false }
+    let (themes, before) = (daemon.join(dir, "themes"), daemon.join(dir, "themes.previous"))
+    if back && daemon.is_dir(before) { try { std.sys.Fs.remove_tree(themes)?; std.sys.Fs.rename(before, themes)? } catch { e => std.sys.Stdio.eprintln("baude-headless: ${daemon.os_text(e, themes)}") } }
+    back
+}
+
+/// A program copied to its place whole.
+fn copied(from: str, to: str) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(from)?
+    let _ = daemon.write_whole(to, bytes.view_of(), 0o755, true)?
+    daemon.set_mode(to, 0o755)?
+}
+
+/// Twice a second: this one kept once it has served long enough, and the feed looked at when that's due.
+fn updates_look(mut h: daemon.Host) needs { daemon.Here } {
+    if h.core.updates.dir == "" && !h.core.updates.builds { return }
+    let u = h.core.updates.since
+    if u > 0 {
+        if h.mono < u + every(h, "BAUDE_DAEMON_CONFIRM_S", CONFIRM_MS) { return }
+        h.core.updates.since = 0
+        let _ = h.put_work("stayed", .Core { work: .Stayed { dir: h.core.updates.dir.clone() } })
+    }
+    if !h.options.auto_update || off(h) || h.core.updates.looking || h.mono < h.core.updates.next { return }
+    let _ = begin_look(mut h)
+}
+
+/// Where it updates from looked at, away from the loop. False when there's nowhere to look.
+fn begin_look(mut h: daemon.Host) -> bool needs { daemon.Here } {
+    let u = h.core.updates.dir.clone()
+    let builds = h.core.updates.builds
+    if u == "" && !builds { return false }
+    h.core.updates.began = h.mono
+    h.core.updates.next = h.mono + every(h, "BAUDE_DAEMON_LOOK_S", if builds { CHECKOUT_EVERY_MS } else { LOOK_EVERY_MS })
+    h.core.updates.looking = true
+    // (the address, the key and the version are install.json's: the job's to read)
+    let look = FeedLook { dir: u, url: "", key: "", code: 0, skip: h.core.updates.broken.clone(), root: if builds { h.checkout.clone() } else { "" }, started: h.commit.clone(), ready: h.core.updates.ready.clone(), exe: h.exe.clone(), build: h.env("BAUDE_BUILD"), wont: h.core.updates.wont.clone() }
+    let _ = h.job("update", .Core { work: .Update { ask: look } })
+    true
+}
+
+/// Whether it's from a checkout it can build itself from: one of this code, or with a command that's said.
+fn from_checkout(h: daemon.Host) -> bool needs { std.sys.Fs } {
+    h.checkout != "" && h.commit != "" && (h.env("BAUDE_BUILD") != "" || (daemon.is_file(daemon.join(h.checkout, "sandboxed-blood")) && daemon.is_file(daemon.join(h.checkout, "daemon/main.blood"))))
+}
+
+/// `update`, ☰ → Mesh's Update: answered once it's known what there is.
+fn update_asked(mut h: daemon.Host, who: daemon.Who) needs { daemon.Here } {
+    // (one that only just began to serve is seen to stay up first)
+    if h.core.updates.since > 0 { return no_update(mut h, who, daemon.copy.say("mesh_versions.update_none")) }
+    if !h.core.updates.looking && !begin_look(mut h) { return no_update(mut h, who, daemon.copy.say("updates.no_upstream")) }
+    h.core.updates.asked.push(who.clone())
+}
+
+fn no_update(mut h: daemon.Host, who: daemon.Who, why: str) { h.reply_line(who, "{\"op\":\"error\",\"error\":${wire.quoted(why)},\"plain\":true}") }
+
+/// A look's over.
+fn update_done(mut h: daemon.Host, f: FeedLooked) needs { daemon.Here } {
+    h.core.updates.looking = false
+    if f.log != "" && f.log != h.core.updates.said { std.sys.Stdio.eprintln("baude-headless: update: ${f.log}"); h.core.updates.said = f.log.clone() }
+    let why = daemon.copy.say("mesh_versions.update_none")
+    if f.fed { h.core.updates.next = h.core.updates.began + every(h, "BAUDE_DAEMON_LOOK_S", LOOK_EVERY_MS) }
+    match f.what {
+        .Nowhere => { why = daemon.copy.say("updates.no_upstream") }
+        .Ready => { h.core.updates.ready = f.name.clone() }
+        .Broken => { if !h.core.updates.broken.contains(f.code) { h.core.updates.broken.push(f.code) }; why = daemon.copy.say("mesh_versions.update_broken") }
+        // (the number isn't held against one that's signed, later)
+        .Unsigned => { why = daemon.copy.say("updates.other_key") }
+        .Mismatched => {
+            h.core.updates.bad_times = if h.core.updates.bad == f.code { h.core.updates.bad_times + 1 } else { 1 }
+            h.core.updates.bad = f.code
+            if h.core.updates.bad_times >= MISMATCHES { h.core.updates.broken.push(f.code) }
+            why = daemon.copy.say_with("update_bar.why_mismatched", [("version", daemon.copy.text(f.name))])
+        }
+        .Wont => { if !h.core.updates.wont.contains(f.name) { h.core.updates.wont.push(f.name.clone()) }; why = daemon.copy.say("mesh_versions.update_broken") }
+        .Dirty => { why = daemon.copy.say("mesh_versions.update_dirty") }
+        .Diverged => { why = daemon.copy.say("mesh_versions.update_diverged") }
+        .Nothing | .NotNow => {}
+    }
+    let asked = std.mem.replace(mut h.core.updates.asked, [])
+    let to = h.core.updates.ready.clone()
+    if to == "" { for who in asked { no_update(mut h, who, why) }; return }
+    if asked.len() > 0 { restart_when_free(mut h, false, to); tell_apps(mut h, "{\"op\":\"apps_update\",\"to\":${wire.quoted(to)}}") } else if f.what is .Ready { restart_when_free(mut h, true, to) }
+    for who in asked { h.reply_line(who, "{\"op\":\"updating\",\"to\":${wire.quoted(to)},\"restart\":${restart_state(h, .Some(who.conn))}}") }
+}
+
+/// The apps on this machine, which look after themselves.
+fn tell_apps(mut h: daemon.Host, line: str) { for i in 0..h.conns.len() { if h.conns[i].subscribed && h.conns[i].origin is .None { h.conns[i].queue.push_back(.Text { line: line.clone() }) } } }
+
+/// Info's `update`: a newer version its own updater has ready, and the commands it waits for.
+fn update_state(h: daemon.Host, conn: Option<u64>) -> str {
+    let .Some(r) = h.core.restart else { return "null" }
+    if !r.update || h.core.updates.ready == "" { return "null" }
+    let waits: Vec<str> = []
+    for b in shown(h, conn, daemon.blockers(h)) {
+        let v = daemon.js.parse(b) ?? .Null
+        let chat = daemon.js.text_in(v, "session")
+        if chat != "" { waits.push("{\"session\":${wire.quoted(chat)},\"what\":${wire.quoted(daemon.js.text_in(v, "what"))}}") }
+    }
+    "{\"to\":${wire.quoted(h.core.updates.ready)},\"waiting\":[${std.text.join(waits, ",")}]}"
+}
+
+// ---- the look itself, on a thread of its own
+
+pub struct FeedLook { dir: str, url: str, key: str, code: u64, skip: Vec<u64>, root: str = "", started: str = "", ready: str = "", exe: str = "", build: str = "", wont: Vec<str> = [] }
+@derive(Copy, Eq)
+pub enum Became { Nothing, Ready, Broken, Unsigned, Mismatched, NotNow, Wont, Dirty, Diverged, Nowhere }
+pub struct FeedLooked { pub what: Became = .Nothing, pub code: u64 = 0, pub name: str = "", pub log: str = "", pub fed: bool = false }
+
+pub struct Package { pub code: u64 = 0, pub name: str = "", pub file: str = "", pub size: u64 = 0, pub sha256: str = "", pub sig: str = "" }
+
+/// What this program is a build for.
+pub fn target() -> str needs { daemon.Native } { "${if daemon.Native.arm() == 1 { "aarch64" } else { "x86_64" }}-${if std.os.linux() { "unknown-linux-musl" } else { "apple-darwin" }}" }
+
+/// What's signed: every field on a line of its own.
+pub fn Package.signed_text(p: Package, target: str) -> str { "baude daemon 1\n$target\n${p.code}\n${p.name}\n${p.file}\n${p.size}\n${p.sha256}" }
+
+fn Package.signed_by(p: Package, target: str, key: str) -> bool {
+    if p.name.contains("\n") || p.file.contains("\n") { return false }
+    let public = try { std.enc.base64_decode_vec(key, .Standard)? } catch { _ => return false }
+    let sig = try { std.enc.base64_decode_vec(p.sig, .Standard)? } catch { _ => return false }
+    if public.len() != 32 { return false }
+    let k: [u8; 32] = [0u8; 32]
+    for i in 0..32 { k[i] = public[i] }
+    std.crypto.ed25519_verify_bytes(k, p.signed_text(target), sig) == .Valid
+}
+
+/// The newest for a target that a feed lists, whoever signed it.
+pub fn newest_package(feed: str, target: str) -> Option<Package> {
+    let v = daemon.js.parse(feed)?
+    let best: Option<Package> = .None
+    let .List { items } = v.get_view("daemons")? else { return .None }
+    for i in 0..items.len() {
+        let x = items.get(i)
+        if daemon.js.text_in(x, "target") != target { continue }
+        let p = Package { code: number_in(x, "versionCode"), name: daemon.js.text_in(x, "versionName"), file: daemon.js.text_in(x, "file"), size: number_in(x, "size"), sha256: std.text.lower(daemon.js.text_in(x, "sha256")), sig: daemon.js.text_in(x, "sig") }
+        if p.code == 0 || p.name == "" || p.file == "" || p.size == 0 || p.sha256.len != 64 || !std.enc.is_lower_hex(p.sha256) { continue }
+        if if best is .Some(b) { p.code > b.code } else { true } { best = .Some(p) }
+    }
+    best
+}
+
+/// https, or this computer itself.
+pub fn may_fetch(url: str) -> bool { url.starts_with("https://") || url.starts_with("http://127.0.0.1:") }
+
+/// Its own address, or beside the feed's; "" for one that isn't to be fetched.
+pub fn beside(feed: str, file: str) -> str {
+    if file.contains("://") { return if may_fetch(file) { file.clone() } else { "" } }
+    if file.starts_with("/") || file.contains("..") { return "" }
+    let end = feed.find("?") ?? feed.len
+    while end > 0 && feed.byte(end - 1) != '/' { end -= 1 }
+    "${feed[0..end]}$file"
+}
+
+/// What git says in the checkout, .None if it failed.
+fn git_in(root: str, args: Vec<str>, uses: daemon.GitUse = .Reads, seconds: u64 = 30) -> Option<str> needs { daemon.Away } {
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: root.clone(), args: args.clone(), uses: uses.clone(), seconds })? } catch { _ => return .None }
+    if ran.code == 0 && !ran.late { .Some(ran.text().trim().clone()) } else { .None }
+}
+
+fn unchanged(root: str) -> bool needs { daemon.Away } { git_in(root, ["status", "--porcelain", "--untracked-files=no"], .Compares) == .Some("") }
+
+/// How long a build may take before it's given up on.
+const BUILD_S: u64 = 1800
+const BUILT: str = ".tmp/baude-daemon.update"
+
+fn look_in(a: FeedLook) -> FeedLooked needs { daemon.Away } {
+    let root = a.root.clone()
+    let up = git_in(root, ["rev-parse", "--abbrev-ref", "@{upstream}"]) ?? ""
+    // (failing, offline or no credentials: what's here still counts)
+    if std.text.find_sub_in(up, 0, up.len, "/") is .Some(n) { let _ = git_in(root, ["fetch", "--quiet", up[0..n].clone()], .Fetches, 60) }
+    let clean = unchanged(root)
+    let .Some(head) = git_in(root, ["rev-parse", "HEAD"]) else { return FeedLooked {} }
+    let newest = if up == "" { "" } else { git_in(root, ["rev-parse", "@{upstream}"]) ?? "" }
+    let ahead = newest != "" && newest != head && git_in(root, ["merge-base", "--is-ancestor", "HEAD", newest.clone()]) is .Some(_)
+    if !clean { return FeedLooked { what: if ahead || head != a.started { .Dirty } else { .Nothing } } }
+    if ahead {
+        if git_in(root, ["merge", "--ff-only", "--quiet", newest.clone()], .Compares, 60) is .None { return FeedLooked { what: .Diverged } }
+        head = git_in(root, ["rev-parse", "HEAD"]) ?? ""
+        if !unchanged(root) { return FeedLooked { what: .Dirty } }
+    }
+    if head == "" || head == a.started { return FeedLooked {} }
+    if head == a.ready { return FeedLooked { what: .Ready, name: head } }
+    if a.wont.contains(head) { return FeedLooked { what: .Wont, name: head } }
+    let why = try { built(a)? } catch { e => daemon.os_text(e, root) }
+    if why != "" { return FeedLooked { what: .Wont, log: "${head[0..12]}: $why", name: head } }
+    FeedLooked { what: .Ready, log: "${head[0..12]} is built", name: head }
+}
+
+/// Built from the checkout, tried, and put where this program is. Why not, or "". (A command that was said may put nothing there: then the
+/// same program starts again.)
+fn built(a: FeedLook) -> str needs { daemon.Away } fails { std.sys.IoError } {
+    let new = daemon.join(a.root, BUILT)
+    try { std.sys.Fs.remove(new)? } catch { _ => () }
+    let argv: Vec<str> = if a.build != "" { ["/bin/sh", "-c", a.build.clone()] } else { [daemon.join(a.root, "sandboxed-blood"), "build", "daemon", "-o", BUILT.clone()] }
+    let ran = daemon.run(daemon.Run { argv, cwd: a.root.clone(), seconds: BUILD_S })?
+    if ran.late { return "its build took too long, stopped" }
+    if ran.code != 0 { return "not restarting onto a version that won't build" }
+    if !daemon.is_file(new) { return if a.build != "" { "" } else { "its build made no program" } }
+    let at = daemon.join(a.root, ".tmp/baude-daemon.try")
+    let starts = serves(new, at)
+    try { std.sys.Fs.remove_tree(at)? } catch { _ => () }
+    if !starts { return "it doesn't start" }
+    // (the one before stays beside it)
+    copied(a.exe, "${a.exe}.previous")?
+    copied(new, a.exe)?
+    try { std.sys.Fs.remove(new)? } catch { _ => () }
+    ""
+}
+
+/// What's installed says where to look: a feed, or else the checkout it's from.
+fn look_there(asked: FeedLook) -> FeedLooked needs { daemon.Away } {
+    let a = asked.clone()
+    let i = if a.dir == "" { Installed {} } else { read_installed(a.dir) }
+    a.code = i.code
+    if i.url == "" && a.root != "" { return look_for(a) }
+    if !may_fetch(i.url) || i.key == "" { return FeedLooked { what: .Nowhere, fed: true } }
+    a.root = ""
+    a.url = i.url.clone()
+    a.key = i.key.clone()
+    if i.rolled_back > 0 { a.skip.push(i.rolled_back) }
+    let found = look_for(a)
+    found.fed = true
+    found
+}
+
+/// It has served long enough: it's kept.
+fn stayed_up(dir: str) needs { daemon.Away } {
+    let i = read_installed(dir)
+    daemon.js.put(mut i.raw, "pending", .Null)
+    try { write_installed(dir, i)? } catch { e => std.sys.Stdio.eprintln("baude-headless: ${daemon.os_text(e, dir)}") }
+}
+
+fn look_for(a: FeedLook) -> FeedLooked needs { daemon.Away } {
+    if a.root != "" { return look_in(a) }
+    let feed = daemon.fetch(daemon.Request { url: a.url.clone(), most: 4_194_304 })
+    if !feed.ok() { return FeedLooked { what: .NotNow } }
+    let .Some(p) = newest_package(feed.text(), target()) else { return FeedLooked {} }
+    if p.code <= a.code { return FeedLooked {} }
+    if !p.signed_by(target(), a.key) { return FeedLooked { what: .Unsigned, code: p.code, log: "${p.name} isn't signed with the key that was given" } }
+    if a.skip.contains(p.code) { return FeedLooked { what: .Broken, code: p.code } }
+    let from = beside(a.url, p.file)
+    if from == "" { return FeedLooked { what: .Broken, code: p.code, log: "${p.name} has no address to fetch it from" } }
+    let got = daemon.fetch(daemon.Request { url: from, timeout_ms: 1_800_000, most: p.size + 1 })
+    if !got.ok() { return FeedLooked { what: .NotNow } }
+    if got.body.len() != p.size || daemon.hex(std.crypto.sha256(got.body.view_of())) != p.sha256 { return FeedLooked { what: .Mismatched, code: p.code, name: p.name.clone(), log: "${p.name} didn't come whole" } }
+    let at = daemon.join(a.dir, "new-${p.code}")
+    try { std.sys.Fs.remove_tree(at)? } catch { _ => () }
+    let why = try { put_in_place(a.dir, at, p, got.body.view_of())? } catch { e => "${daemon.os_text(e, a.dir)}" }
+    try { std.sys.Fs.remove_tree(at)? } catch { _ => () }
+    if why != "" { return FeedLooked { what: .Broken, code: p.code, log: "${p.name}: $why" } }
+    FeedLooked { what: .Ready, code: p.code, name: p.name.clone(), log: "${p.name} is in place" }
+}
+
+/// Unpacked, tried, and put where the installed program is. Why not, or "".
+fn put_in_place(dir: str, at: str, p: Package, bytes: [u8]) -> str needs { daemon.Away } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(at)?
+    let pack = daemon.join(at, "daemon.tar.gz")
+    let _ = daemon.write_whole(pack, bytes, 0o600, true)?
+    let out = daemon.run(daemon.Run { argv: ["/usr/bin/tar", "-xzf", pack, "-C", at.clone()], seconds: 120 })?
+    if out.code != 0 { return "it couldn't be unpacked" }
+    let exe = ""
+    for x in std.sys.Fs.list(at)? { let f = daemon.join(daemon.join(at, x.name), "baude-daemon"); if daemon.is_file(f) { exe = f } }
+    if exe == "" { return "there's no program in it" }
+    daemon.set_mode(exe, 0o755)?
+    let said = daemon.run(daemon.Run { argv: [exe.clone(), "--version"], seconds: 10 })?
+    if said.code != 0 || !serves(exe, daemon.join(at, "try")) { return "it doesn't start" }
+    let to = daemon.join(dir, "baude-daemon")
+    let i = read_installed(dir)
+    // (one that's still waiting for its restart was never seen to stay up: the one kept before it stays)
+    if !i.pending {
+        copied(to, daemon.join(dir, "baude-daemon.previous"))?
+        daemon.js.put(mut i.raw, "previous", daemon.js.obj([("version_code", daemon.js.n(i.code)), ("version_name", daemon.js.s(i.name))]))
+    }
+    daemon.js.put(mut i.raw, "version_code", daemon.js.n(p.code))
+    daemon.js.put(mut i.raw, "version_name", daemon.js.s(p.name))
+    daemon.js.put(mut i.raw, "pending", daemon.js.obj([("version_code", daemon.js.n(p.code)), ("started", daemon.js.b(false))]))
+    // (said before it's there: a start between the two finds one that's to be watched)
+    write_installed(dir, i)?
+    // (what comes with it: its themes. A package without them leaves those there are)
+    let (come, themes, before) = (daemon.join(daemon.parent(exe), "themes"), daemon.join(dir, "themes"), daemon.join(dir, "themes.previous"))
+    if daemon.is_dir(come) {
+        if !i.pending {
+            try { std.sys.Fs.remove_tree(before)? } catch { _ => () }
+            if daemon.is_dir(themes) { std.sys.Fs.rename(themes, before)? }
+        } else { try { std.sys.Fs.remove_tree(themes)? } catch { _ => () } }
+        std.sys.Fs.rename(come, themes)?
+    } else { std.sys.Stdio.eprintln("baude-headless: update: ${p.name} has no themes: those there are stay") }
+    std.sys.Fs.rename(exe, to)?
+    ""
+}
+
+/// Whether it serves, in a folder of its own and with nothing of the person's: it says where it listens within 20 s.
+fn serves(exe: str, at: str) -> bool needs { daemon.Away } {
+    try { std.sys.Fs.make_dir_all(daemon.join(at, "run"))? } catch { _ => return false }
+    // (a socket's path has to be short: the folder it's run in is said, and the path from there)
+    let env: Vec<str> = ["HOME=$at", "XDG_DATA_HOME=$at/data", "XDG_CONFIG_HOME=$at/config", "XDG_CACHE_HOME=$at/cache", "XDG_STATE_HOME=$at/state", "BAUDE_RUNTIME_DIR=$at/run", "PATH=/usr/bin:/bin",
+               "BAUDE_MENU_BAR=0", "BAUDE_UPDATE=0", "BAUDE_MESH_ADDRESS=off", "BAUDE_SSH=false"]
+    let cmd = std.sys.command(exe)
+    for a in ["serve", "--state", daemon.join(at, "state"), "--socket", "run/host.sock", "--no-menu-bar"] { cmd.args.push(a.clone()) }
+    cmd.cwd = at.clone()
+    cmd.env = .Some(env)
+    let how = std.sys.SpawnOptions.piped()
+    how.stdin = .Null
+    let child = try { std.sys.spawn_io(cmd, how)? } catch { _ => return false }
+    let out = std.bytes.Bytes.new()
+    let ends = std.sys.Clock.now() + 20_000_000_000
+    let up = false
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= ends { break }
+        let n = try { child.read_stdout_within(mut out, ends - now)? } catch { _ => 0 }
+        if n == 0 { break }
+        if std.text.from_utf8_lossy(out.view_of()).contains("\"socket\":") { up = true; break }
+    }
+    child.abort()
+    up
+}

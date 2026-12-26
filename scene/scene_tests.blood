@@ -1,0 +1,104 @@
+namespace scene.tests
+
+priv fn near(a: f32, b: f32, by: f32 = 0.0001) -> bool { std.f32.abs(a - b) < by }
+priv fn json(s: str) -> std.json.Value { try { std.json.Value.parse(s)? } catch { _ => .Null } }
+
+/// A model of one box's side: three corners and their order, and a node named "box" under one that's moved.
+priv fn small() -> Vec<u8> {
+    let bin: Vec<u8> = []
+    for x in [-1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0] { bin.push_u32_le(std.f32.to_bits(x)) }
+    for n in [0u8, 0, 1, 0, 2, 0, 0, 0] { bin.push(n) }
+    let j = "{\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"name\":\"root\",\"translation\":[5,0,0],\"children\":[1]},{\"name\":\"box\",\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1,\"material\":0}]}],\"materials\":[{\"name\":\"m\",\"extras\":{\"hook\":\"shine\",\"order\":2}}],\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}],\"buffers\":[{\"byteLength\":44}]}"
+    while j.len % 4 != 0 { j.push(" ") }
+    let out: Vec<u8> = []
+    out.push_u32_le(0x46546c67); out.push_u32_le(2); out.push_u32_le((12 + 8 + j.len + 8 + bin.len()).to_u32())
+    out.push_u32_le(j.len.to_u32()); out.push_u32_le(0x4e4f534a); out.push_bytes(std.bytes.of_str(j))
+    out.push_u32_le(bin.len().to_u32()); out.push_u32_le(0x004e4942); out.push_bytes(bin.view_of())
+    out
+}
+
+const WORLD: str = "{\"models\":{\"w\":\"w.glb\"},\"shaders\":{\"shine\":\"shine.glsl\"},\"place\":[{\"model\":\"w\"}],\"camera\":{\"fov\":40,\"shots\":{\"home\":{\"position\":[0,2,8],\"target\":[0,2,0]},\"chat\":{\"position\":[0,4,20],\"target\":[0,2,0]}}},\"physics\":{\"ground\":0},\"slots\":[{\"model\":\"w\",\"variants\":[\"box\"],\"max\":3,\"tag\":{\"node\":\"box\"},\"layout\":{\"type\":\"arcs\",\"r0\":3,\"spacing\":3}}]}"
+
+priv fn item(k: str) -> scene.Item { scene.Item { key: k.clone(), label: k.clone(), kind: "chat" } }
+priv fn opened() -> Result<scene.Scene, str> {
+    scene.Scene.open(std.bytes.of_str(WORLD).view_of(), |name: str| -> Option<Vec<u8>> { match name { "w.glb" => .Some(small()), "shine.glsl" => { let b: Vec<u8> = []; b.push_bytes(std.bytes.of_str("// nothing")); .Some(b) }, _ => .None } }, "")
+}
+
+test "arcs ring the middle from the front" {
+    let layout = json("{\"r0\":2.75,\"dr\":0.95,\"spacing\":1.0}")
+    let (x, z, _) = scene.ringed(5, layout)
+    assert near(x, 0.0, 0.001) && near(z, 2.75)
+    let (a, b, _) = scene.ringed(11, layout)
+    assert near(std.f32.sqrt(a * a + b * b), 3.7)
+}
+
+test "a key's number is always the same" { assert scene.key_number("123456789") == 0xcbf43926 }
+
+test "a model is read: its corners, order, hook and nodes" {
+    let (l, ids, beside): (scene.List, u32, Vec<str>) = (scene.List {}, 8, [])
+    let b = small()
+    let .Some(m) = scene.Model.read("w.glb", b.view_of(), mut l, mut ids, mut beside) else { assert false; return }
+    assert m.meshes.len() == 1 && m.nodes.len() == 2 && m.roots == [0u64]
+    let s = m.meshes[0][0].0
+    assert s.count == 3 && s.wide == 2 && s.kept[0][3] == 12
+    assert near(s.lo.x, -1.0) && near(s.hi.y, 2.0)
+    assert m.surfaces[0].hook == "shine" && m.surfaces[0].order == 2
+}
+
+test "something dropped comes to rest on the ground" {
+    // (on the ground, barely moving: it creeps, never quite asleep, in Baude's own too)
+    let ph = scene.Physics {}
+    let b = scene.Body.new(math.Vec3.new(0.3, 0.2, 0.3), 1.0)
+    b.p = math.Vec3.new(0.0, 1.0, 0.0)
+    ph.bodies.push(move b)
+    for _ in 0..600 { ph.step(1.0 / 60.0) }
+    assert near(ph.bodies[0].p.y, 0.2, 0.02)
+    assert ph.bodies[0].v.length() < 0.05
+}
+
+test "a scene's presents keep their places, are under the pointer and give their keys" {
+    match opened() {
+        .Err(why) => { assert why == "" }
+        .Ok(s) => {
+            s.set_items([item("a"), item("b"), item("c"), item("d")])
+            let first = s.frame(900.0, 600.0, 1.0, 1.0, .Home)
+            assert first.b.len() > 1000 && first.b[first.b.len() - 1] == 26
+            let .Some((x, y)) = s.where_is("b") else { assert false; return }
+            assert s.where_is("d") is .None
+            assert s.present_at(x, y) == "b"
+            assert s.press(x, y) && s.release(false) == "b"
+            // (one goes: the others stay where they are)
+            s.set_items([item("b"), item("c")])
+            s.settle = 0
+            s.still = true
+            s.drawn = 3
+            let _ = s.frame(900.0, 600.0, 1.0, 1.0, .Home)
+            let .Some((x2, _)) = s.where_is("b") else { assert false; return }
+            assert near(x, x2, 30.0)
+            // (its commands once told aren't told again)
+            assert s.frame(900.0, 600.0, 1.0, 1.1, .Home).b.len() < first.b.len()
+        }
+    }
+}
+
+test "one come to by the pointer hops, and comes down again" {
+    match opened() {
+        .Err(why) => { assert why == "" }
+        .Ok(s) => {
+            s.set_items([item("a"), item("b"), item("c")])
+            let now = 1.0
+            for _ in 0..30 { let _ = s.frame(900.0, 600.0, 1.0, now, .Home); now += 1.0 / 60.0 }
+            let .Some((x, y)) = s.where_is("b") else { assert false; return }
+            assert s.hover(.Some((x, y))) == "b"
+            let top = y
+            for _ in 0..90 {
+                let _ = s.frame(900.0, 600.0, 1.0, now, .Home)
+                now += 1.0 / 60.0
+                if s.where_is("b") is .Some((_, up)) { top = std.num.min<f32>(top, up) }
+            }
+            assert y - top > 8.0
+            let .Some((_, end)) = s.where_is("b") else { assert false; return }
+            assert near(end, y, 4.0)
+        }
+    }
+}

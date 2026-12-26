@@ -1,0 +1,264 @@
+/// Settings → Usage: what everyone's turns take, now and by the day. Each person is a row of a chart in their own colour with their name
+/// beside it, all on one scale, so there's nothing to look up. Pointed at, a chart's numbers become that minute's or that day's.
+namespace views.access
+
+/// The least a chart's names get beside its columns.
+const WHO: f32 = 140.0
+const NUMBER: f32 = 92.0
+const GAP: f32 = 12.0
+const ROW_H: f32 = 34.0
+
+/// Somebody's colour as a mark on a card: made darker or lighter till it stands out from it.
+fn mark(l: look.Look, id: str, color: str) -> ui.Color {
+    let ground = l.c.dialog_bg_color
+    let from = if id == "" { kit.dim(l, 0.6) } else { kit.person_colour(id, color) }
+    let to = if l.dark { ui.Color.from_rgb(0xffffff, 1.0) } else { ui.Color.from_rgb(0x000000, 1.0) }
+    let c = from
+    for i in 1..42u64 {
+        if kit.contrast(ground, c) >= 3.0 { return c }
+        c = look.mix(from, to, i.to_f32() * 0.02)
+    }
+    c
+}
+
+/// A row of a chart: whose, their columns, and the number after it.
+struct Line { id: str, name: str, color: str, columns: Vec<i64>, all: i64, whole: bool = false }
+
+fn usage_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.areas.access.spent
+    if !p.known() { views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "waits", w, "", true, s.kit) }; return }
+    let now = secs(s)
+    figures(s, p, now, w, mut v)
+    hour(s, at, p, now, w, mut v)
+    days(s, at, p, now, w, mut v)
+    for x in p.failed { kit.pickable(l, s.kit, mut v, "failed ${x.host}", "usage ${x.host}", "${host_name(s, x.host)}: ${x.said}", views.parts.ABOUT, kit.dim(l), w) }
+}
+
+/// The last hour, a column a minute.
+fn hour(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let burns = p.burns(now)
+    let sum: Vec<i64> = [0 for _i in 0..client.MINUTES]
+    let all: i64 = 0
+    for b in burns { all += b.total; for i in 0..client.MINUTES { sum[i] += b.minutes[i] } }
+    let rows: Vec<Line> = [Line { id: "", name: words.telemetry.total(), color: "", columns: move sum, all, whole: true }]
+    for b in burns { rows.push(Line { id: b.id.clone(), name: b.name.clone(), color: b.color.clone(), columns: b.minutes.clone(), all: b.total }) }
+    let over = if s.areas.access.chart == 1 { Option.Some(std.num.min<u64>(s.areas.access.column, client.MINUTES - 1)) } else { Option<u64>.None }
+    let said = if over is .Some(i) { client.clock_time(client.minute_at(now, i), s.app.zone) } else { words.operators.last_hour() }
+    v.col("hour", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        two_ends(l, mut v, "head", words.operators.burn_rate(), said, w)
+        views.parts.boxed(l, mut v, "card", w) { mut v =>
+            let marks: Vec<str> = [client.clock_time(client.minute_at(now, 0), s.app.zone), client.clock_time(client.minute_at(now, 30), s.app.zone), words.time.now()]
+            // (by the minute: the hour's mean till one's pointed at)
+            chart(s, at, 1, rows, over, client.MINUTES.to_i64(), marks, w - 2.0, mut v)
+        }
+    }
+}
+
+/// The page's figures in short: a minute's tokens now, by the last hour, and the week's, the month's and the year's. In full when pointed at.
+fn figures(s: views.Model, p: client.Spent, now: f64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let hour: i64 = 0
+    for b in p.burns(now) { hour += b.total }
+    let all: Vec<(str, i64)> = [(words.operators.burn_rate(), hour / client.MINUTES.to_i64())]
+    for x in client.STRETCHES { all.push((x.name(), p.total(x, now, s.app.zone))) }
+    // (two by two on a phone)
+    let across: u64 = if w < 480.0 { 2 } else { 4 }
+    let each = std.f32.floor((w - GAP * (across.to_f32() - 1.0)) / across.to_f32())
+    // (what's over is the last one's, so its end is the cards' below)
+    let last = w - (each + GAP) * (across.to_f32() - 1.0)
+    v.col("figures", ui.Box { w: .Fixed(w), h: .Hug, gap: GAP }) { mut v =>
+        for n in 0..all.len() / across { v.row_ix(n, ui.Box { w: .Fixed(w), h: .Hug, gap: GAP }) { mut v => for i in 0..across { figure(s, mut v, i, all[n * across + i], if i + 1 == across { last } else { each }) } } }
+    }
+}
+
+fn figure(s: views.Model, mut v: ui.View<views.Msg>, i: u64, x: (str, i64), w: f32) {
+    let l = s.look
+    let tile = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: views.parts.CARD, border_w: 1.0, border: .Some(kit.glaze(l, l.c.borders, if l.dark { 0.5 } else { 0.7 })) })
+    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets.xy(14.0, 16.0), style: tile }) { mut v =>
+        kit.line(l, mut v, "name", x.0, views.parts.ABOUT, kit.dim(l), w - 28.0)
+        kit.line(l, mut v, "tokens", client.short_tokens(x.1), 24.0, kit.ink(l), w - 28.0, look.SANS_BOLD)
+    }
+    kit.tip(l, s.kit, mut v, client.in_threes(x.1))
+    v.describe(0, "${x.0}: ${client.in_threes(x.1)}")
+}
+
+/// The stretches to pick from, at the leaderboard's head.
+fn stretches(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32) {
+    let l = s.look
+    v.row("head", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 } }) { mut v =>
+        kit.text(l, mut v, "name", words.operators.leaderboard(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        v.space()
+        for x in client.STRETCHES {
+            let on = x == s.areas.access.spent.stretch
+            let ground = v.style(ui.Style { bg: if on { .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, if on { 0.1 } else { 0.07 })), radius: l.control() })
+            v.row(x.name(), ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: ground }) { mut v => kit.text(l, mut v, "label", x.name(), kit.TEXT, kit.ink(l)) }
+            v.on_click(msg(at, .Stretch(x)))
+            v.describe(if on { ui.SELECTED } else { 0u8 }, x.name())
+        }
+    }
+}
+
+/// Who took how much in the week, the month or the year, and when.
+fn days(s: views.Model, at: views.At, p: client.Spent, now: f64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let board = p.board(now, s.app.zone)
+    if board.is_empty() { views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "none", w, words.health.nothing_yet(), false, s.kit) }; return }
+    let most: i64 = 1
+    for r in board { most = std.num.max<i64>(most, r.tokens) }
+    v.col("board", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        stretches(s, at, mut v, w)
+        views.parts.boxed(l, mut v, "card", w) { mut v =>
+            for i in 0..board.len() {
+                place_row(s, mut v, i, board[i], most, w - 2.0)
+            }
+        }
+    }
+    let n = board[0].bars.len()
+    let over = if s.areas.access.chart == 2 { Option.Some(std.num.min<u64>(s.areas.access.column, n - 1)) } else { Option<u64>.None }
+    let rows: Vec<Line> = []
+    for r in board { let columns: Vec<i64> = [b.tokens for b in r.bars]; rows.push(Line { id: r.id.clone(), name: r.name.clone(), color: r.color.clone(), columns, all: r.tokens, whole: true }) }
+    let ends: Vec<str> = if n <= 7 { [b.name.clone() for b in board[0].bars] } else { [board[0].bars[0].name.clone(), "", board[0].bars[n - 1].name.clone()] }
+    v.col("days", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        two_ends(l, mut v, "head", words.operators.by_operator(), if over is .Some(i) { board[0].bars[i].name } else { p.stretch.name() }, w)
+        views.parts.boxed(l, mut v, "card", w) { mut v => chart(s, at, 2, rows, over, 0, ends, w - 2.0, mut v) }
+    }
+}
+
+/// A card's name, and at its other end what it's of.
+fn two_ends(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, said: str, w: f32) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Hug, align: .Center, pad: ui.Insets { left: 0.0, top: 3.0, right: 0.0, bottom: 14.0 } }) { mut v =>
+        kit.text(l, mut v, "name", name, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        v.space()
+        kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l))
+    }
+}
+
+/// Where somebody comes in the stretch: their place, their share of the most as a bar, and all of it as a number.
+fn place_row(s: views.Model, mut v: ui.View<views.Msg>, i: u64, r: client.Rank, most: i64, w: f32) {
+    let l = s.look
+    let inner = w - 24.0
+    let said = client.short_tokens(r.tokens)
+    let place = std.f32.ceil(l.wide("00", kit.TEXT))
+    let narrow = inner < 480.0
+    let number = if narrow { 64.0 } else { NUMBER }
+    // (the bars begin and end where the columns do)
+    let bar = if narrow { inner - place - GAP } else { plot(inner, WHO) }
+    let name = if narrow { inner - place - 28.0 - number - GAP * 3.0 } else { inner - place - 28.0 - bar - number - GAP * 4.0 }
+    let full = std.num.max<f32>(std.f32.round(bar * (r.tokens.to_f64() / most.to_f64()).to_f32()), 3.0)
+    v.col_ix(i, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets.xy(12.0, 11.0) }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed(inner), h: .Hug, gap: GAP, align: .Center }) { mut v =>
+            v.text_box("place", if r.id == "" { "" } else { "${i + 1}" }, .Fixed(place), .Fixed(l.line(kit.TEXT)), v.style(ui.Style { color: .Some(kit.dim(l)), font: l.font(kit.TEXT, look.SANS), text_align: .Some(.Right) }))
+            face(s, mut v, r.id, r.name, .SystemUsers, 28.0)
+            kit.line(l, mut v, "name", r.name, kit.TEXT, kit.ink(l), name)
+            if !narrow { rail(l, mut v, r, bar, full) }
+            v.text_box("tokens", said, .Fixed(number), .Fixed(l.line(kit.TEXT)), v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS), text_align: .Some(.Right) }))
+        }
+        if narrow { v.row("under", ui.Box { w: .Fixed(inner), h: .Hug, pad: ui.Insets { left: place + GAP, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => rail(l, mut v, r, bar, full) } }
+    }
+    kit.tip(l, s.kit, mut v, "${client.in_threes(r.tokens)}\n${r.said}")
+    v.describe(0, "${i + 1} ${r.name}: ${client.in_threes(r.tokens)}")
+}
+
+fn rail(l: look.Look, mut v: ui.View<views.Msg>, r: client.Rank, w: f32, full: f32) {
+    let ink = mark(l, r.id, r.color)
+    v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(12.0) }) { mut v => v.rect("full", ui.Box { w: .Fixed(full), h: .Fixed(12.0), style: v.style(ui.Style { bg: .Some(ink), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 4.0, br: 4.0, bl: 0.0 }) }) }) }
+}
+
+/// People one under another, each with their columns on one scale and the number for what's pointed at, or for all of it (over `mean`,
+/// where that isn't 0). `marks`: what the axis says at its start, its middle and its end.
+fn chart(s: views.Model, at: views.At, which: u64, rows: Vec<Line>, over: Option<u64>, mean: i64, marks: Vec<str>, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if rows.is_empty() { return }
+    let inner = w - 24.0
+    // (whole points a minute, and the same ends for every chart: the names have what's over)
+    let least = if inner < 480.0 { 86.0 } else { WHO }
+    let across = plot(inner, least)
+    let who = inner - across - NUMBER - GAP * 2.0
+    let n = rows[0].columns.len()
+    let (step, thick) = pitch(across, n)
+    let most: i64 = 1
+    for r in rows { for x in r.columns { most = std.num.max<i64>(most, x) } }
+    v.col("chart", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        for i in 0..rows.len() {
+            let r = rows[i]
+            // (in short, as over them; in full where one's pointed at)
+            let number = if over is .Some(c) { client.in_threes(r.columns[c]) } else { client.short_tokens(if mean > 0 { r.all / mean } else { r.all }) }
+            v.row_ix(i, ui.Box { w: .Fixed(inner), h: .Fixed(ROW_H + 10.0), gap: GAP, align: .Center }) { mut v =>
+                v.row("who", ui.Box { w: .Fixed(who), h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    let bold = r.whole && which == 1
+                    if !bold { face(s, mut v, r.id, r.name, .SystemUsers, 20.0) }
+                    kit.line(l, mut v, "name", r.name, kit.TEXT, kit.ink(l), if bold { who } else { who - 28.0 }, if bold { look.SANS_BOLD } else { look.SANS })
+                }
+                columns(l, at, which, r, most, over, step, thick, across, mut v)
+                v.text_box("number", number, .Fixed(NUMBER), .Fixed(l.line(kit.TEXT)), v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(kit.TEXT, if r.whole && which == 1 { look.SANS_BOLD } else { look.SANS }), text_align: .Some(.Right) }))
+            }
+            v.describe(0, "${r.name}: ${number}")
+        }
+        axis(l, marks, who + GAP, across, n, mut v)
+    }
+}
+
+/// How wide a chart's columns are in all.
+fn plot(inner: f32, least: f32) -> f32 { std.num.max<f32>(std.f32.floor((inner - least - NUMBER - GAP * 2.0) / 60.0) * 60.0, 60.0) }
+
+/// How far from one column to the next, and how wide each is: whole points, so all are alike, and a week's few no wider than they need be.
+fn pitch(room: f32, n: u64) -> (f32, f32) {
+    let step = room / n.to_f32()
+    // (too many for whole points: they touch, and share what there is)
+    if step < 2.0 { return (step, step) }
+    (step, std.num.min<f32>(std.f32.floor(step) - (if step >= 6.0 { 2.0 } else { 1.0 }), 28.0))
+}
+/// The middle of a column whose edges are on whole points.
+fn middle(i: u64, step: f32, wide: f32) -> f32 { if step < 2.0 { step * (i.to_f32() + 0.5) } else { std.f32.round(step * i.to_f32() + (step - wide) / 2.0) + wide / 2.0 } }
+
+fn columns(l: look.Look, at: views.At, which: u64, r: Line, most: i64, over: Option<u64>, step: f32, wide: f32, across: f32, mut v: ui.View<views.Msg>) {
+    let ink = if r.whole && which == 1 { kit.dim(l, 0.7) } else { mark(l, r.id, r.color) }
+    let base = kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.14)
+    let lit = kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.08)
+    let n = r.columns.len()
+    let heights: Vec<f32> = []
+    for x in r.columns { heights.push(if x <= 0 { 0.0 } else { std.num.max<f32>(std.f32.round((ROW_H - 2.0) * (x.to_f64() / most.to_f64()).to_f32()), 1.0) }) }
+    v.row("columns", ui.Box { w: .Fixed(across), h: .Fixed(ROW_H + 10.0), align: .Center }) { mut v =>
+        v.canvas("marks", ui.Size { w: across, h: ROW_H + 10.0 }) { mut c, _t =>
+            let foot = ROW_H + 4.0
+            if over is .Some(i) { let x = middle(i, step, wide); c.line(ui.canvas.Pt { x, y: 0.0 }, ui.canvas.Pt { x, y: ROW_H + 10.0 }, ui.canvas.StrokeStyle { width: wide + 2.0, ink: lit }) }
+            for i in 0..n {
+                if heights[i] <= 0.0 { continue }
+                let x = middle(i, step, wide)
+                c.line(ui.canvas.Pt { x, y: foot }, ui.canvas.Pt { x, y: foot - heights[i] }, ui.canvas.StrokeStyle { width: wide, ink })
+            }
+            c.line(ui.canvas.Pt { x: 0.0, y: foot + 0.5 }, ui.canvas.Pt { x: across, y: foot + 0.5 }, ui.canvas.StrokeStyle { width: 1.0, ink: base })
+        }
+    }
+    v.on_input { move ev: ui.InputEvent =>
+        match ev.kind {
+            .Move | .Down { .. } => {
+                if ev.x < 0.0 || ev.x >= across { return if over is .Some(_) { .Send(msg(at, .Point(0, 0))) } else { .Pass } }
+                let i = std.num.min<u64>((ev.x / step).to_u64(), n - 1)
+                if over == .Some(i) { .Pass } else { .Send(msg(at, .Point(which, i))) }
+            }
+            .Leave => .Send(msg(at, .Point(0, 0)))
+            _ => .Pass
+        }
+    }
+}
+
+/// The axis: each column's name where there's room for them all, else the first one's, the middle one's and the last one's.
+fn axis(l: look.Look, all: Vec<str>, left: f32, across: f32, n: u64, mut v: ui.View<views.Msg>) {
+    let each = across / all.len().to_f32()
+    let every = all.len() == n && all.fold(0.0f32, |most, x| std.num.max<f32>(most, l.wide(x, kit.SMALL))) + 4.0 <= each
+    let marks: Vec<str> = if all.len() == n { [all[0].clone(), "", all[n - 1].clone()] } else { all.clone() }
+    let ink = kit.dim(l, 0.6)
+    let ends = v.style(ui.Style { color: .Some(ink), font: l.font(kit.SMALL, look.SANS), text_align: .Some(.Right) })
+    let mid = v.style(ui.Style { color: .Some(ink), font: l.font(kit.SMALL, look.SANS), text_align: .Some(.Center) })
+    let start = v.style(ui.Style { color: .Some(ink), font: l.font(kit.SMALL, look.SANS) })
+    let third = across / 3.0
+    v.row("axis", ui.Box { h: .Hug, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if every { for i in 0..n { v.text_box("mark ${i}", all[i], .Fixed(each), .Fixed(l.line(kit.SMALL)), mid) }; return }
+        v.text_box("start", marks[0], .Fixed(third), .Fixed(l.line(kit.SMALL)), start)
+        v.text_box("middle", marks[1], .Fixed(third), .Fixed(l.line(kit.SMALL)), mid)
+        v.text_box("end", marks[2], .Fixed(third), .Fixed(l.line(kit.SMALL)), ends)
+    }
+}

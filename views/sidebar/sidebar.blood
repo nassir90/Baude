@@ -1,0 +1,758 @@
+/// The left bar: hosts, groups, Bots and chats, their menus, archive and Trash. rows.blood draws the list, top.blood what's over
+/// it, menus.blood what opens from it, act.blood does what's picked there.
+namespace views.sidebar
+
+pub enum Msg {
+    /// A row let go of where it was pressed.
+    /// A row pressed, and how far down the window; -1 where it isn't known.
+    Press(str, f32)
+    /// A row pressed with ⌘ (or Ctrl) or Shift: picked with others.
+    Pick(str, bool, bool)
+    New
+    NewIn(str, str)
+    Go(client.Area, str)
+    Search(str)
+    Step(Way)
+    Fold(str)
+    More(str)
+    Drag(str, f32, f32)
+    Drop(f32, f32)
+    DragOff
+    /// The right button went down on a row: its rect, the pointer, when, and in which of the platform's windows.
+    RowMenu(str, ui.Rect, f32, f32, u64, u64)
+    /// A menu's item.
+    Do(client.RowDo)
+    /// F2: the row the arrows are on renamed, else the open chat's.
+    RenameIt
+    OpenFolder
+    /// One of the lists under a button: which, and where the button is.
+    Pop(str, ui.Rect)
+    /// The pointer held down since the button that opened that list: where it is, and let go there.
+    Dragged(str, f32, f32, bool)
+    /// A menu on the host's button or on a group in its filter: as `RowMenu`.
+    Hang(str, str, ui.Rect, f32, f32, u64, u64)
+    /// The host's button went down: held half a second its menu takes its list's place.
+    Hold(ui.Rect, f32, f32, u64)
+    HoldOff
+    Held(u64)
+    /// In a box: what came to it, and its caret's blink. In a list or a dialog: what's pressed.
+    Box(Field, ui.InputEvent)
+    Blink(Field, u64)
+    PickHost(str, bool)
+    PickGroup(str, bool)
+    StartOn(str, str)
+    GroupBy(client.Grouping)
+    Yes
+    No
+    /// A Bot's picture chosen, or taken away.
+    Photo(bool)
+    Undo
+    /// What another app shared isn't wanted after all.
+    ShareOff
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Up, Down, Enter, Out }
+
+/// What the app keeps once.
+pub struct State {
+    /// The folder last used on each host, where its next new session starts.
+    folders: Map<str, str> = Map.new<str, str>()
+    /// The session being written under each chat, by both their keys: asked for again, the same one opens.
+    kids: Map<str, str> = Map.new<str, str>()
+    /// Bots' pictures by `photo_of`, the `App.listings` they were last looked for in, and when they're looked for again.
+    photos: Map<str, Photo> = Map.new<str, Photo>()
+    photos_at: u64 = 0
+    photos_due: u64 = 1
+    /// Which folders of headings are there, how many are being looked for, the `App.listings` they were last looked for in, and
+    /// when they're all looked for again.
+    dirs: Map<str, bool> = Map.new<str, bool>()
+    dirs_asked: u64 = 0
+    dirs_at: u64 = 0
+    dirs_due: u64 = 1
+    /// What a deleted group was, while it can be brought back.
+    gone: Option<client.GroupBefore> = .None
+    /// Chats to put in a group once their host has taken them out from under another: chat and group.
+    waits: Vec<(str, str)> = []
+    /// Chats on their way to the trash, and the folder each was in.
+    trashed: Vec<(str, str)> = []
+}
+
+/// A row held and moved: what it carries, and what it's over.
+struct Drag { key: str = "", moving: bool = false, x: f32 = 0.0, y: f32 = 0.0, over: str = "", group: Option<str> = .None, what: Vec<str> = [] }
+
+/// What the rows were made from: while it's the same, so are they.
+@derive(Eq)
+struct Made { cwd: str = "", listings: u64 = 0, rev: u64 = 0, host: str = "", chat: str = "", aside: bool = false, typed: str = "", sent: str = "", panes: str = "", hour: u64 = 0, text: f32 = 0.0, touch: bool = false, papers: u64 = 0 }
+
+/// What one window's bar keeps.
+pub struct Seat {
+    rows: Vec<client.Row> = []
+    tops: Vec<f32> = []
+    /// The cards they're on, under a theme that has some, and the one each chat had before a search.
+    slips: Vec<Option<Slip>> = []
+    kept: Map<str, look.Card> = Map.new<str, look.Card>()
+    made: Made = Made {}
+    /// Goes up with every change here that the rows show.
+    rev: u64 = 1
+    set: client.ListState = client.ListState {}
+    picks: client.Picks = client.Picks {}
+    /// How far the list's scrolled, how far it was as it was last drawn, and that it has to be put back there.
+    top: f32 = 0.0
+    drawn: f32 = 0.0
+    back: bool = false
+    /// Where it was in the page before this one, till there are rows enough to be there again.
+    was: f32 = 0.0
+    /// The row that place is told by, and how far past its top: others may have spoken meanwhile, and their groups moved.
+    was_row: str = ""
+    was_off: f32 = 0.0
+    /// How far what's in sight has moved since it was last scrolled along with it.
+    by: f32 = 0.0
+    /// The list's place in the window.
+    at: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The row the arrow keys are at, and that it's to be brought into sight.
+    cursor: str = ""
+    reveal: bool = false
+    drag: Drag = Drag {}
+    /// The row whose menu is open, as it was when that opened; none of it where the menu's for all that's picked.
+    menu: client.RowFacts = client.RowFacts {}
+    /// The host's button is held: a number for this time, where, and in which window.
+    held: u64 = 0
+    hold: Option<(ui.Rect, f32, f32, u64)> = .None
+    /// The search's box, and that of the open list or dialog; what's typed in that, and what the dialog is about.
+    find: kit.Edit = kit.Edit {}
+    /// A theme with a Search row in the box's place: the box is asked for, and once it's been typed in it goes when it's left empty.
+    seeks: bool = false
+    sought: bool = false
+    hand: Hand = Hand {}
+    fitted: f32 = 0.0
+    said: kit.Edit = kit.Edit {}
+    clock: u64 = 0
+    typed: str = ""
+    /// The open list's lit row: the keys', or the one under the pointer held since the list's button was pressed.
+    under: Option<u64> = .None
+    /// A key moved it: to be brought into sight.
+    lit_moved: bool = false
+    ask: Asking = Asking {}
+}
+
+/// An open dialog's question and what its answer does: `sends`, or a name for a chat or a group.
+struct Asking { head: str = "", body: str = "", yes: str = "", danger: bool = false, name: Naming = .None, group: str = "", sends: Vec<client.Send> = [], bot: BotAsk = BotAsk {} }
+
+@derive(Copy, Eq)
+enum Naming { None, Chat, NewGroup, Group, Host, Bot }
+
+/// Promote or Bot Settings: whose, the picture it has (a key of `s.kit.pictures`), and what was done to that: a PNG in base64, or "" where
+/// it was taken away.
+struct BotAsk { host: str = "", chat: str = "", photo: str = "", had: bool = false, picked: Option<str> = .None }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Sidebar(move m)) }
+
+// ---- the rows, kept while nothing they're made of has changed
+
+fn made_now(s: views.Model, at: views.At) -> Made {
+    let w = s.windows[s.window(at)]
+    let seat = s.seats[s.seat(at)].sidebar
+    let here = s.here(at)
+    let front = w.page_at(w.now())
+    let panes = ""
+    for n in w.tiled() { if n != w.chat { let p = w.page_at(n); if p.area is .Chat { panes.push("${client.chat_key(p.host, p.id)}\n") } } }
+    // (one that's still being written under another is as in that one's place)
+    let over = ""
+    if seat.set.pending is .Some(w) {
+        let sent = if s.app.host_at(here.host) is .Some(h) { s.app.hosts[h].sessions.any(|c| c.id == here.id && !c.draft) } else { false }
+        if w.host == here.host && (here.id.starts_with("~") || (w.chat == here.id && !sent)) { over = w.parent.clone() }
+    }
+    let unmade = over != ""
+    // (what's typed shows only in a chat not begun yet, by its first line)
+    let typed = if unmade { client.pending_title(written(s, at)) } else { "" }
+    if s.app.host_at(here.host) is .Some(h) { for c in s.app.hosts[h].sessions { if c.id == here.id && c.draft { typed = client.pending_title(written(s, at)) } } }
+    // (sent, the box is empty and it goes on by its name, also before its host has listed it)
+    if typed == "" { typed = s.app.called(here.host, here.id) }
+    // (a new chat its host knows nothing of yet: listed in its folder once there's something in its box, and by its name from when it's sent)
+    let sent = if unmade { "" } else { sent_new(s, at) }
+    if sent != "" || (!unmade && here.id == "" && here.area is .Chat && !s.app.new_host.is_empty() && (!written(s, at).trim().is_empty() || views.composer.has_files(s, views.At { window: at.window, pane: w.chat }))) { typed = folder_of_new(s) }
+    // (its folder leads the list from when it's opened: the first letter in it moves nothing)
+    let cwd = if !unmade && here.id == "" && here.area is .Chat && !s.app.new_host.is_empty() { folder_of_new(s) } else { "" }
+    Made {
+        cwd, papers: s.look.skin.papers.sort()
+        listings: s.app.listings, rev: seat.rev, host: here.host.clone(), chat: if unmade { over } else { here.id.clone() }, aside: unmade || w.narrow() || (front.area is .Inbox | .Meta) || front.what == "shared"
+        typed, sent, panes, hour: if s.app.prefs.grouping() is .Folder { 0 } else { s.app.now / 3600000 }, text: s.look.text, touch: s.look.touch
+    }
+}
+
+/// What's in the box of the chat this window's about.
+fn written(s: views.Model, at: views.At) -> str {
+    let pane = views.At { window: at.window, pane: s.windows[s.window(at)].chat }
+    if s.seated(pane) { s.seats[s.seat(pane)].composer.edit.value() } else { "" }
+}
+
+/// What the list's made from, beside the hosts and the settings.
+fn set_now(s: views.Model, at: views.At, m: Made) -> client.ListState {
+    let seat = s.seats[s.seat(at)].sidebar
+    let panes = Set.new<str>()
+    for k in m.panes.split("\n") { if k != "" { let _ = panes.insert(k.clone()) } }
+    let set = client.ListState { notes: notes(s), host: m.host.clone(), chat: m.chat.clone(), typed: m.typed.clone(), cwd: m.cwd.clone(), aside: m.aside, panes, picks: seat.picks.clone(), limits: !s.look.touch, ..seat.set.clone() }
+    if set.pending is .Some(w) { set.pending = .Some(client.Writing { typed: m.typed.clone(), ..w.clone() }) }
+    set
+}
+
+/// What's known of each host: turned off, when it was last heard, why it's stopping.
+fn notes(s: views.Model) -> Map<str, client.HostNote> {
+    let out = Map.new<str, client.HostNote>()
+    for h in s.app.hosts { out.insert(h.key.clone(), h.note(s.app.now)) }
+    out
+}
+
+/// Why nothing can be done on that host now, "" when it can.
+pub fn in_the_way(s: views.Model, at: views.At, host: str) -> str {
+    let name = if s.app.host_at(host) is .Some(h) { client.host_label(s.app.hosts[h]) } else { host.clone() }
+    client.host_in_the_way(s.app.hosts, set_of(s, at), host, name)
+}
+
+pub fn set_of(s: views.Model, at: views.At) -> client.ListState { client.ListState { notes: notes(s), ..s.seats[s.seat(at)].sidebar.set.clone() } }
+
+/// What a new chat is called whose first message is sent and that its host hasn't listed yet; "" for any other.
+fn sent_new(s: views.Model, at: views.At) -> str {
+    let here = s.here(at)
+    if !(here.area is .Chat) { return "" }
+    if here.id != "" { return if s.app.session(here.host, here.id) is .None { s.app.called(here.host, here.id) } else { "" } }
+    let pane = views.At { window: at.window, pane: s.windows[s.window(at)].chat }
+    if !s.seated(pane) { return "" }
+    let from = s.seats[s.seat(pane)].composer.opening
+    if from == "" { return "" }
+    for i in s.app.outgoing(here.host, "", from) { return client.pending_title(s.app.outbox.sends[i].text) }
+    ""
+}
+
+/// The folder a new chat not listed yet starts in.
+fn folder_of_new(s: views.Model) -> str {
+    if s.app.new_cwd != "" { return s.app.new_cwd.clone() }
+    if s.app.host_at(s.app.new_host) is .Some(h) { s.app.hosts[h].home.clone() } else { "" }
+}
+
+fn rows_now(s: views.Model, at: views.At, m: Made) -> Vec<client.Row> {
+    if (m.chat == "" || m.sent != "") && m.typed != "" { if s.app.host_at(m.host) is .Some(h) {
+        // (it's begun as it's sent, so till it's listed its host has no row for it: one's put in, first in its folder, as "New session" till it's sent)
+        let now = s.app.now.to_f64() / 1000.0
+        let set = set_now(s, at, m)
+        let hosts = s.app.hosts.clone()
+        let group = client.new_chat_group(hosts, s.app.prefs, set, now, s.app.zone)
+        hosts[h].sessions.push(wire.Session { id: m.chat.clone(), title: m.sent.clone(), draft: true, cwd: m.typed.clone(), created: .Some(now), group: if group == "" { .None } else { .Some(group) } })
+        return client.list_rows(hosts, s.app.prefs, set, now, s.app.zone)
+    } }
+    client.list_rows(s.app.hosts, s.app.prefs, set_now(s, at, m), s.app.now.to_f64() / 1000.0, s.app.zone)
+}
+
+/// The group a new session goes in, so that it's among those listed; and it's listed from now on.
+pub fn new_group(mut s: views.Model, from: views.At) -> str {
+    let at = views.At { window: from.window }
+    let group = client.new_chat_group(s.app.hosts, s.app.prefs, set_now(s, at, made_now(s, at)), s.app.now.to_f64() / 1000.0, s.app.zone)
+    s.app.prefs.list_group(group)
+    s.app.keep_prefs()
+    group
+}
+
+/// The rows as they are now, made again if they have to be. What's in sight is kept where it is: `by` is how far to scroll.
+fn fresh(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let m = made_now(s, at)
+    if m == s.seats[i].sidebar.made && !(s.seats[i].sidebar.hand.waits && !holds(s, at)) { return }
+    starts_where_said(mut s)
+    let own = s.app.now <= s.seats[i].sidebar.hand.loose
+    let (rows, waits) = rows_for(s, at, m)
+    let seeking = s.seats[i].sidebar.set.search != ""
+    let slips = slips_of(s.look, rows, s.seats[i].sidebar.kept, seeking)
+    if !seeking { s.seats[i].sidebar.kept.clear(); for n in 0..slips.len() { if slips[n] is .Some(q) { s.seats[i].sidebar.kept.insert(rows[n].chat.clone(), q.card) } } }
+    let tops = tops_of(s.look, rows, slips)
+    s.seats[i].sidebar.slips = move slips
+    let by: f32 = 0.0
+    let resting = if s.seats[i].sidebar.hand.over { row_under(s.seats[i].sidebar, s.seats[i].sidebar.hand.y) } else { "" }
+    if s.seats[i].sidebar.set.search == "" && s.seats[i].sidebar.top > ABOVE {
+        // (the open chat stays where it is, its group gone first or not; one just made has the place of the one it's under. In an
+        // order the person asked for, what the pointer's on.)
+        let was = s.seats[i].sidebar.made.clone()
+        let still: Vec<str> = []
+        if own && resting != "" { still.push(resting.clone()) }
+        if m.chat != "" { still.push(client.chat_key(m.host, m.chat)) }
+        if was.chat != "" { still.push(client.chat_key(was.host, was.chat)) }
+        if !own && resting != "" { still.push(resting.clone()) }
+        by = moved(s.seats[i].sidebar, rows, tops, still, if still.any(|k| k == resting && (k == client.chat_key(m.host, m.chat) || k == client.chat_key(was.host, was.chat))) { "" } else { resting.clone() })
+    }
+    let old = std.mem.replace(mut s.seats[i].sidebar.rows, move rows)
+    let old_tops = std.mem.replace(mut s.seats[i].sidebar.tops, move tops)
+    if !same_places(old, s.seats[i].sidebar.rows) || old_tops != s.seats[i].sidebar.tops { laid(mut s.seats[i].sidebar.hand, move old, move old_tops) }
+    s.seats[i].sidebar.made = move m
+    s.seats[i].sidebar.by += by
+    s.seats[i].sidebar.hand.waits = waits
+    if !own && resting != "" {
+        let y = s.seats[i].sidebar.hand.y + std.num.max<f32>(s.seats[i].sidebar.by, -s.seats[i].sidebar.top)
+        let there = row_under(s.seats[i].sidebar, y)
+        if there != resting { s.seats[i].sidebar.hand.slid = clock(s); s.seats[i].sidebar.hand.unseen = clock(s); s.seats[i].sidebar.hand.slid_y = s.seats[i].sidebar.hand.y; s.seats[i].sidebar.hand.slid_from = resting.clone(); s.seats[i].sidebar.hand.slid_to = move there }
+    }
+    // What Enter opens: news that makes it another counts only once it's been seen.
+    let first = if first_found(s.seats[i].sidebar.set.search, s.seats[i].sidebar.rows) is .Some(n) { s.seats[i].sidebar.rows[n].key.clone() } else { "" }
+    if first != s.seats[i].sidebar.hand.first {
+        s.seats[i].sidebar.hand.before = if own { "" } else { s.seats[i].sidebar.hand.first.clone() }
+        s.seats[i].sidebar.hand.turned = clock(s)
+        s.seats[i].sidebar.hand.unseen = clock(s)
+        s.seats[i].sidebar.hand.first = move first
+    }
+}
+
+fn same_places(a: Vec<client.Row>, b: Vec<client.Row>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].key != b[i].key { return false } }
+    true
+}
+
+/// How far the first of the `open` in sight has moved, or, where none is, most of those that are: one that went to the top says
+/// nothing of the rest.
+fn moved(seat: Seat, rows: Vec<client.Row>, tops: Vec<f32>, open: Vec<str>, under: str) -> f32 {
+    let now = Map.with_capacity<str, f32>(rows.len())
+    for i in 0..rows.len() { let _ = now.insert(rows[i].key.clone(), tops[i]) }
+    let by: Vec<f32> = []
+    let from = row_at(seat.tops, seat.top)
+    let to = std.num.min<u64>(seat.rows.len(), row_at(seat.tops, seat.top + std.num.max<f32>(seat.at.h, 1.0)) + 1)
+    for i in from..to { if now.get_cloned_str(seat.rows[i].key) is .Some(y) { by.push(y - seat.tops[i]) } }
+    // (what came or went is further down: the rows over it stay, as many as there are under it and whichever the pointer's on)
+    // (one alone over it too, where the next has gone: it's the second in sight that was archived)
+    let next_gone = from + 1 < to && now.get_cloned_str(seat.rows[from + 1].key) is .None
+    let stay = by.len() > 1 && by[0] == 0.0 && (by[1] == 0.0 || next_gone && now.get_cloned_str(seat.rows[from].key) is .Some(_))
+    for k in open {
+        if stay && k == under { continue }
+        for i in from..to {
+            if seat.rows[i].key != k { continue }
+            let .Some(y) = now.get_cloned_str(k) else { continue }
+            // (chats at work go past each other every second: the list doesn't slide for one that's still in sight)
+            if stay && y >= seat.top && y + ROW <= seat.top + seat.at.h { return 0.0 }
+            return y - seat.tops[i]
+        }
+    }
+    if by.len() == 0 || stay { return 0.0 }
+    by.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    by[by.len() / 2]
+}
+
+fn looked_at(s: views.Model, at: views.At) -> bool { s.windows[s.window(at)].looked }
+
+/// Whether a working dot's among the rows in sight.
+fn at_work(seat: Seat) -> bool {
+    if seat.rows.len() == 0 { return false }
+    let to = std.num.min<u64>(seat.rows.len(), row_at(seat.tops, seat.top + seat.at.h) + 1)
+    for i in row_at(seat.tops, seat.top)..to { if seat.rows[i].dot is .Working { return true } }
+    false
+}
+
+/// How strong a working dot is now, all of them in step.
+fn pulse(s: views.Model, at: views.At) -> f32 { if s.look.still { 1.0 } else { client.pulse((s.app.now % 1800).to_f64() / 1000.0, looked_at(s, at)).to_f32() } }
+
+/// What's pressed here takes the keys from the message box only as long as it's pressed.
+fn keys_back(mut s: views.Model, at: views.At) { if !s.look.touch && s.windows[s.window(at)].over.is_empty() { s.keys_to_page(at.window) } }
+
+fn changed(mut s: views.Model, i: u64) { s.seats[i].sidebar.rev += 1 }
+
+/// The row with this key.
+fn row_of(s: views.Model, i: u64, key: str) -> Option<client.Row> {
+    for r in s.seats[i].sidebar.rows { if r.key == key { return .Some(r.clone()) } }
+    .None
+}
+
+// ---- what the person does
+
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    // (a press was on the rows as they were drawn: which it was on is settled before they're made again)
+    let aim = match m { .Press(key, y) => meant(s, i, key, if y < 0.0 { .None } else { .Some(y) }), .RowMenu(key, _, _, y, _, _) => meant(s, i, key, .Some(y)), _ => Option<client.Row>.None }
+    fresh(mut s, at)
+    match move m {
+        .Press(_, y) => {
+            if y >= 0.0 { s.seats[i].sidebar.hand.taken = clock(s) }
+            else if s.seats[i].sidebar.hand.taken != 0 && clock(s) < s.seats[i].sidebar.hand.taken + BLINK_MS { return }
+            s.seats[i].sidebar.drag = Drag {}
+            if aim is .Some(r) { if r.kind is .Chat | .Bot { open(mut s, at, r.host, r.chat) } }
+        }
+        .Pick(key, add, run) => {
+            let rows = s.seats[i].sidebar.rows.clone()
+            let _ = s.seats[i].sidebar.picks.click(rows, key, add, run)
+            changed(mut s, i)
+            keys_back(mut s, at)
+        }
+        .New => new_session(mut s, at, "", "")
+        .NewIn(host, folder) => new_session(mut s, at, host, folder)
+        .Go(area, what) => s.show(at, views.Page.of(area, what))
+        .Search(t) => { s.seats[i].sidebar.seeks = true; find_set(mut s, at, t); s.focus(at.window, search_id()) }
+        .Step(w) => step(mut s, at, w)
+        .Fold(group) => { loosen(mut s, i); s.app.prefs.fold(group); s.app.keep_prefs(); keys_back(mut s, at) }
+        .More(group) => { loosen(mut s, i); let _ = s.seats[i].sidebar.set.spread.insert(group.clone()); changed(mut s, i); keys_back(mut s, at) }
+        .Drag(key, x, y) => drag(mut s, at, key, x, y)
+        .Drop(x, y) => { loosen(mut s, i, 1500); drag(mut s, at, "", x, y); drop_there(mut s, at); keys_back(mut s, at) }
+        .DragOff => { s.seats[i].sidebar.drag = Drag {} }
+        .RowMenu(_, r, x, y, ns, window) => if aim is .Some(a) { row_menu(mut s, at, a.key, r, x, y, ns, window, mut cmds) }
+        .Do(d) => { do_it(mut s, at, d); keys_back(mut s, at) }
+        .RenameIt => rename_it(mut s, at)
+        .OpenFolder => open_folder(mut s, at)
+        .Pop(what, r) => pop(mut s, at, what, r)
+        .Dragged(what, x, y, up) => dragged(mut s, at, what, x, y, up, mut cmds)
+        .Hang(what, id, r, x, y, ns, window) => { cmds.send(.Kit(.MenuDown { what: views.menu(at, .Sidebar, what, id), at: r, x, y, ns, by: .Pointer, window })) }
+        .Hold(r, x, y, window) => {
+            s.seats[i].sidebar.held += 1
+            s.seats[i].sidebar.hold = .Some((r, x, y, window))
+            cmds.after(std.time.millis(500), msg(at, .Held(s.seats[i].sidebar.held)))
+            s.app.ask_levels()
+            pop(mut s, at, "host", r)
+        }
+        .HoldOff => { s.seats[i].sidebar.hold = .None }
+        .Held(n) => {
+            if n == s.seats[i].sidebar.held {
+                if s.seats[i].sidebar.hold is .Some(h) {
+                    s.shut_menus(at)
+                    cmds.send(.Kit(.MenuDown { what: views.menu(at, .Sidebar, "host", ""), at: h.0, x: h.1, y: h.2, ns: 0, by: .Pointer, window: h.3 }))
+                }
+                s.seats[i].sidebar.hold = .None
+            }
+        }
+        .Box(f, e) => box_on(mut s, at, f, move e, mut cmds)
+        .Blink(f, ns) => box_tick(mut s, at, f, ns, mut cmds)
+        .PickHost(key, add) => {
+            loosen(mut s, i)
+            let to = client.pick_filter(s.app.prefs.names(.HostsShown), key, add)
+            s.app.prefs.set_names(.HostsShown, to)
+            s.app.keep_prefs()
+            if !add { s.shut_menus(at) }
+        }
+        .PickGroup(group, add) => {
+            loosen(mut s, i)
+            let to = client.pick_filter(s.app.prefs.names(.GroupsShown), group, add)
+            s.app.prefs.set_names(.GroupsShown, to)
+            s.app.keep_prefs()
+            if !add { s.shut_menus(at) }
+        }
+        .StartOn(key, name) => {
+            s.app.prefs.set_new_host(key, name)
+            s.app.keep_prefs()
+            s.shut_menus(at)
+            // A blank chat that's open goes with it, one begun under a Bot too.
+            if child_to(mut s, at, key) { return }
+            if s.here(at).id == "" && !s.windows[s.window(at)].narrow() { new_session(mut s, at, "", "") }
+        }
+        .GroupBy(g) => { loosen(mut s, i); s.app.prefs.set_grouping(g); s.app.keep_prefs(); s.shut_menus(at) }
+        .Yes => yes(mut s, at)
+        .No => { let _ = s.shut(at) }
+        .Photo(on) => photo_asked(mut s, at, on)
+        .Undo => {
+            loosen(mut s, i)
+            if s.areas.sidebar.gone.clone() is .Some(g) { s.app.prefs.undelete_group(g); s.app.keep_prefs() }
+            s.areas.sidebar.gone = .None
+        }
+        .ShareOff => s.shared = .None
+    }
+    fresh(mut s, at)
+}
+
+/// A chat to the front, and what was picked let go of.
+fn open(mut s: views.Model, at: views.At, host: str, chat: str) {
+    let i = s.seat(at)
+    if !s.seats[i].sidebar.picks.picked.is_empty() { s.seats[i].sidebar.picks.clear(); changed(mut s, i) }
+    if s.app.host_at(host) is .Some(h) { for c in s.app.hosts[h].sessions { if c.id == chat && c.cwd != "" { s.areas.sidebar.folders.insert(host.clone(), c.cwd.clone()) } } }
+    s.seats[i].sidebar.set.pending = .None
+    s.revision += 1
+    s.show(at, views.Page.chat(host, chat))
+}
+
+/// A blank chat at once: on the host picked beside the button, or in a heading's folder.
+fn new_session(mut s: views.Model, at: views.At, host: str, folder: str) {
+    let to = host.clone()
+    if to == "" { if client.chosen_host(hosts_to_start(s, at), s.app.prefs) is .Some(c) { to = c.host.clone() } }
+    // (one picked that isn't there says so over the list: nothing's started somewhere else)
+    if host == "" { if s.app.prefs.new_host() is .Some(k) {
+        let said = client.host_in_the_way(s.app.hosts, set_of(s, at), k.0, k.1)
+        if k.0 != "local" && said != "" { s.toast(at, said); return }
+    } }
+    if to != "" {
+        s.app.new_cwd = if folder != "" { folder.clone() } else { folder_on(s, at, to) }
+        s.areas.sidebar.folders.insert(to.clone(), s.app.new_cwd.clone())
+        views.frame.draft_there(mut s, at, to)
+        s.app.new_host = move to
+    }
+    let i = s.seat(at)
+    s.seats[i].sidebar.set.pending = .None
+    s.revision += 1
+    s.show(at, views.Page.chat(s.app.new_host, ""))
+}
+
+/// Open folder: this computer's chooser, or, another host picked beside New session, that host's folders.
+fn open_folder(mut s: views.Model, at: views.At) {
+    if s.app.prefs.new_host() is .Some(k) {
+        let said = client.host_in_the_way(s.app.hosts, set_of(s, at), k.0, k.1)
+        if k.0 != "local" && said != "" { s.toast(at, said); return }
+    }
+    let .Some(c) = client.chosen_host(hosts_to_start(s, at), s.app.prefs) else { return }
+    let host = c.host.clone()
+    let .Some(h) = s.app.host_at(host) else { return }
+    if host != client.HERE {
+        let from = s.areas.sidebar.folders.get_cloned_str(host) ?? ""
+        views.dialogs.ask_folder(mut s, at, host, views.dialogs.ANEW, if from == "" { s.app.hosts[h].home.clone() } else { from })
+        return
+    }
+    s.app.call(.Sidebar, at.tag("folder"), .Pick, "{\"title\":${client.quoted(words.sidebar.open_folder_tip())},\"folders\":true,\"at\":${client.quoted(folder_on(s, at, host))}}")
+}
+
+/// The folder picked on this computer: the open chat goes on in it, if it's this computer's, has had a message and may be
+/// written in; else a new session starts there.
+fn folder_came(mut s: views.Model, at: views.At, r: client.Reply) {
+    let .Some(list) = client.node_at(std.json.Cursor.new(r.body), "files") else { return }
+    let files = list
+    let .Some(f) = client.next_of(mut files) else { return }
+    let path = client.text_at(f, "path")
+    if path == "" { return }
+    let open = s.here(at)
+    if open.area is .Chat && open.id != "" && open.host == client.HERE && !views.composer.read_only(s, open.host, open.id) {
+        if s.app.host_at(open.host) is .Some(h) {
+            if s.app.hosts[h].sessions.any(|c| c.id == open.id && !c.draft) { views.composer.carry_to(mut s, open.host, open.id, path); return }
+        }
+    }
+    new_session(mut s, at, client.HERE, path)
+}
+
+/// A new session on that host, in that folder.
+pub fn start_in(mut s: views.Model, at: views.At, host: str, folder: str) { new_session(mut s, at, host, folder) }
+
+/// Where a new session on that host starts: the open chat's folder if it's there, else the one last used there, else its home.
+fn folder_on(s: views.Model, at: views.At, host: str) -> str {
+    let here = s.here(at)
+    let .Some(h) = s.app.host_at(host) else { return "" }
+    if here.host == host { for c in s.app.hosts[h].sessions { if c.id == here.id && c.cwd != "" { return c.cwd.clone() } } }
+    if s.areas.sidebar.folders.get_cloned_str(host) is .Some(f) { if f != "" { return f } }
+    if host == s.app.new_host && s.app.new_cwd != "" { s.app.new_cwd.clone() } else { s.app.first_folder(host) }
+}
+
+fn hosts_to_start(s: views.Model, at: views.At) -> Vec<client.HostChoice> { client.hosts_to_start(s.app.hosts, set_of(s, at)) }
+
+/// The host the button beside New session names, and its name: the one picked, also while it's deactivated or gone (its menu
+/// is that host's, and never another's), else the one New session starts on.
+fn host_named(s: views.Model, at: views.At) -> Option<(str, str)> {
+    if s.app.prefs.new_host() is .Some(k) { if k.0 != "local" { return .Some((k.0.clone(), k.1.clone())) } }
+    if client.chosen_host(hosts_to_start(s, at), s.app.prefs) is .Some(c) { .Some((c.host.clone(), c.name.clone())) } else { .None }
+}
+
+/// The first row that has what's searched for in it, not only one under it that has.
+fn first_found(search: str, rows: Vec<client.Row>) -> Option<u64> {
+    if search.trim() == "" { return .None }
+    let hit = rows.find_index(|r| r.chat != "" && r.found.len() > 0)
+    if hit is .Some(_) { return hit }
+    rows.find_index(|r| r.chat != "")
+}
+
+/// The arrow keys in the search box go through the rows, and Enter opens one: the first found where none's picked.
+fn step(mut s: views.Model, at: views.At, w: Way) {
+    let i = s.seat(at)
+    let rows = s.seats[i].sidebar.rows.clone()
+    let was = s.seats[i].sidebar.cursor.clone()
+    let now = rows.find_index(|r| r.key == was)
+    match w {
+        .Down => {
+            let from = if now is .Some(n) { n + 1 } else { first_found(s.seats[i].sidebar.set.search, rows) ?? 0 }
+            for n in from..rows.len() { if rows[n].chat != "" { s.seats[i].sidebar.cursor = rows[n].key.clone(); break } }
+            s.seats[i].sidebar.reveal = true
+        }
+        .Up => {
+            let end = now ?? 0
+            for k in 0..end { if rows[end - 1 - k].chat != "" { s.seats[i].sidebar.cursor = rows[end - 1 - k].key.clone(); break } }
+            s.seats[i].sidebar.reveal = true
+        }
+        .Enter => {
+            let first = if now is .None { first_found(s.seats[i].sidebar.set.search, rows) } else { now }
+            let h = s.seats[i].sidebar.hand
+            if now is .None && h.before != "" && clock(s) - h.turned < BLINK_MS { let was = h.before.clone(); if rows.find_index(|r| r.key == was && r.chat != "") is .Some(n) { first = .Some(n) } }
+            if first is .Some(n) { s.seats[i].sidebar.cursor = ""; open(mut s, at, rows[n].host, rows[n].chat) }
+        }
+        .Out => {
+            s.seats[i].sidebar.cursor = ""
+            if s.seats[i].sidebar.set.search != "" { find_set(mut s, at, "") } else { s.keys_to_page(at.window) }
+        }
+    }
+}
+
+/// (nothing for a chat that's still being written, or one whose host is gone)
+fn rename_it(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if s.windows[s.window(at)].over.len() > 0 { return }
+    let on = s.seats[i].sidebar.cursor.clone()
+    let (host, chat) = if s.seats[i].sidebar.rows.find_index(|r| r.key == on && r.chat != "") is .Some(n) { (s.seats[i].sidebar.rows[n].host.clone(), s.seats[i].sidebar.rows[n].chat.clone()) }
+        else { let p = s.here(views.At { window: at.window, pane: s.windows[s.window(at)].now() }); if p.area is .Chat { (p.host.clone(), p.id.clone()) } else { ("", "") } }
+    if chat == "" || s.app.session(host, chat) is .Some(c) && c.draft { return }
+    if client.RowFacts.of(s.app.hosts, host, chat, 0) is .Some(f) { rename(mut s, at, f) }
+}
+
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.op == "draft_lost" { draft_lost(mut s, h.host, h.body); return }
+    if h.op != "sessions" && h.op != "joined" { return }
+    let back = client.found_again(s.app.hosts, s.app.prefs)
+    if back.len() > 0 { for c in back { s.app.prefs.unhide(c) }; s.app.keep_prefs() }
+    starts_where_said(mut s)
+    s.touch(.Sidebar)
+}
+
+/// The blank chat a window opens with starts on the host New session's button names, not on whichever answered first: it goes on
+/// following that as hosts come and say what you may do there, till one's picked or something's written.
+fn starts_where_said(mut s: views.Model) {
+    if s.app.first_there == "" { return }
+    let at = views.At {}
+    if s.app.new_host != s.app.first_there || s.here(at).id == "" && !written(s, at).is_empty() { s.app.first_there = ""; return }
+    let .Some(c) = client.chosen_host(hosts_to_start(s, at), s.app.prefs) else { return }
+    // (the one picked may come later than others)
+    if s.app.prefs.new_host() is .Some(k) { if c.key != k.0 { return } }
+    if !s.app.there(c.host) || c.host == s.app.new_host { return }
+    s.app.new_cwd = folder_on(s, at, c.host)
+    s.app.new_host = c.host.clone()
+    s.app.first_there = c.host.clone()
+}
+
+// ---- drawn
+
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = page.what.len
+    let i = s.seat(at)
+    // (a theme's own ground is the window's to draw, with what's over the bar: views/draw.blood)
+    let bar = v.style(ui.Style { bg: if kit.grounded(s.look, .Side) || s.look.skin.glass is .Some(_) { .None } else { .Some(s.look.c.sidebar_bg_color) } })
+    v.col("side", ui.Box { w: .Fixed(room.w), h: .Fill, style: bar }) { mut v =>
+        if s.open_chat(at.window) != "" || s.seats[i].sidebar.cursor != "" { v.key(.F { n: 2 }, ui.Mods {}, msg(at, .RenameIt)) }
+        if s.shared is .Some(_) { share(s, at, mut v) }
+        top(s, at, room.w, mut v)
+        let m = made_now(s, at)
+        if m == s.seats[i].sidebar.made { list(s, at, s.seats[i].sidebar.rows, s.seats[i].sidebar.tops, s.seats[i].sidebar.slips, room, mut v) }
+        else {
+            let (rows, _) = rows_for(s, at, m)
+            let slips = slips_of(s.look, rows, s.seats[i].sidebar.kept, s.seats[i].sidebar.set.search != "")
+            let tops = tops_of(s.look, rows, slips)
+            list(s, at, rows, tops, slips, room, mut v)
+        }
+        foot(s, at, room.w, mut v)
+        views.dialogs.update_bar(s, at, room.w, mut v)
+    }
+}
+
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.kind is .Dialog { question(s, o.at, room, mut v) } else { picker(s, o.at, o.what, room, mut v) }
+}
+
+pub fn closed(mut s: views.Model, o: views.Over) {
+    let i = s.seat(o.at)
+    s.seats[i].sidebar.typed = ""
+    if o.kind is .Dialog { s.seats[i].sidebar.ask = Asking {} }
+}
+
+/// Back in sight, on a phone or as the bar's shown again: where it was left.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = page.id.len
+    let i = s.seat(at)
+    s.seats[i].sidebar.drag = Drag {}
+    if here { s.seats[i].sidebar.back = true }
+}
+
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = page.id.len; s.focus(at.window, search_id()) }
+
+/// Escape lets go of what's picked, and of what's cut.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    if !(p is .Escape) || (s.seats[i].sidebar.picks.picked.is_empty() && s.seats[i].sidebar.picks.cut.is_empty()) { return false }
+    s.seats[i].sidebar.picks.clear()
+    s.seats[i].sidebar.picks.cut = Set.new<str>()
+    changed(mut s, i)
+    true
+}
+
+fn list_id() -> ui.Id { views.place(views.At {}, .Sidebar).child("side").child("list") }
+
+/// Keeps what's in sight where it is as the list changes round it, and draws on as it's scrolled.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    // (where the hand is now, before news moves anything: it may have come and pressed since the last look)
+    if w.rect_of(list_id()) is .Some(r) { s.seats[i].sidebar.at = r; watch(mut s, at, w) }
+    fresh(mut s, at)
+    let by = std.mem.replace(mut s.seats[i].sidebar.by, 0.0)
+    let again = lit_seen(mut s, at, mut w, t_ns)
+    // The working dots pulse, ten times a second, while there's one in sight and somebody's looking.
+    if !s.look.beats && s.seats[i].sidebar.at.w > 0.0 && !s.look.still && looked_at(s, at) && at_work(s.seats[i].sidebar) { s.wake_at(s.app.now + views.BEAT) }
+    // (a chat's over it, on a phone: where it'll be again moves with its rows)
+    let .Some(r) = w.rect_of(list_id()) else { s.seats[i].sidebar.top = std.num.max<f32>(s.seats[i].sidebar.top + by, 0.0); return again }
+    if find_fits(mut s, i, r.w) { again = true }
+    let n = s.seats[i].sidebar.tops.len()
+    let all = if n == 0 { 0.0 } else { s.seats[i].sidebar.tops[n - 1] + BELOW }
+    let most = std.num.max<f32>(all - r.h, 0.0)
+    let was = w.scroll_of(list_id())
+    let to = was + by
+    if s.seats[i].sidebar.back { to = s.seats[i].sidebar.top + by; s.seats[i].sidebar.back = false }
+    let before = s.seats[i].sidebar.was
+    if before > 0.0 {
+        // (scrolled by hand meanwhile: that's where it's wanted)
+        if std.f32.abs(was - s.seats[i].sidebar.top) > 1.0 { s.seats[i].sidebar.was = 0.0 } else {
+            to = before
+            let row = s.seats[i].sidebar.was_row.clone()
+            if row != "" { if s.seats[i].sidebar.rows.find_index(|x| x.key == row) is .Some(k) { to = std.num.max<f32>(s.seats[i].sidebar.tops[k] + s.seats[i].sidebar.was_off, 0.0) } }
+            if most >= to { s.seats[i].sidebar.was = 0.0 }
+        }
+    }
+    if s.seats[i].sidebar.reveal {
+        s.seats[i].sidebar.reveal = false
+        let key = if s.seats[i].sidebar.cursor == "" { "writing" } else { s.seats[i].sidebar.cursor.clone() }
+        if s.seats[i].sidebar.rows.find_index(|x| x.key == key) is .Some(k) {
+            let (a, b) = (s.seats[i].sidebar.tops[k], s.seats[i].sidebar.tops[k + 1])
+            if a - ABOVE < to { to = a - ABOVE } else if b + ABOVE > to + r.h { to = b + ABOVE - r.h }
+        }
+    }
+    if s.seats[i].sidebar.drag.moving {
+        // Held near an edge, the list goes on past it.
+        let y = s.seats[i].sidebar.drag.y
+        if std.f32.abs(y - r.y) < 24.0 { to -= 6.0 } else if std.f32.abs(y - r.y - r.h) < 24.0 { to += 6.0 }
+    }
+    to = std.num.clamp<f32>(to, 0.0, most)
+    let turn = std.f32.abs(to - was) > 0.25
+    if turn { let _ = w.eph.scroll_by(list_id(), to - was, std.num.max<f32>(most, to), t_ns); w.invalidate() }
+    s.seats[i].sidebar.top = to
+    // What's drawn goes some way past what's in sight: only a scroll nearly out of it draws again.
+    if !turn && std.f32.abs(to - s.seats[i].sidebar.drawn) < OVER / 2.0 { return again }
+    s.seats[i].sidebar.drawn = to
+    true
+}
+
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title { text: words.sidebar.sessions() } }
+
+/// Nothing's kept over a restart but what's in the settings; where the list is, for a page that's loaded again and an app a phone ended.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    if at.pane != 0 || s.app.signed is .NotNeeded { return "" }
+    let top = std.num.max<f32>(s.seats[s.seat(at)].sidebar.top, s.seats[s.seat(at)].sidebar.was)
+    // (with the groups shown whole: other rows would be there without)
+    let whole: Vec<str> = [client.quoted(g) for g in s.seats[s.seat(at)].sidebar.set.spread.items()]
+    if top <= 0.5 && whole.len() == 0 { return "" }
+    let o = "{\"top\":${top},\"whole\":[${std.text.join(whole, ",")}]"
+    if s.seats[s.seat(at)].sidebar.was > 0.0 { o.push(",\"row\":${client.quoted(s.seats[s.seat(at)].sidebar.was_row)},\"off\":${s.seats[s.seat(at)].sidebar.was_off}") }
+    else if held_by(s, at) is .Some(k) { o.push(",\"row\":${client.quoted(s.seats[s.seat(at)].sidebar.rows[k].key)},\"off\":${top - s.seats[s.seat(at)].sidebar.tops[k]}") }
+    o.push("}")
+    o
+}
+/// The row the list's place is told by: the open chat's when it's in sight, else the first that is.
+fn held_by(s: views.Model, at: views.At) -> Option<u64> {
+    let (top, foot) = (s.seats[s.seat(at)].sidebar.top, s.seats[s.seat(at)].sidebar.top + s.seats[s.seat(at)].sidebar.at.h)
+    let open = client.chat_key(s.seats[s.seat(at)].sidebar.made.host, s.seats[s.seat(at)].sidebar.made.chat)
+    let first: Option<u64> = .None
+    for k in 0..s.seats[s.seat(at)].sidebar.rows.len() {
+        let y = s.seats[s.seat(at)].sidebar.tops[k]
+        if y < top || y >= foot { continue }
+        if s.seats[s.seat(at)].sidebar.rows[k].key == open { return .Some(k) }
+        if first is .None { first = .Some(k) }
+    }
+    first
+}
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    let i = s.seat(at)
+    let c = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    s.seats[i].sidebar.was = std.num.max<f32>(client.num_at(c, "top").to_f32(), 0.0)
+    s.seats[i].sidebar.was_row = client.text_at(c, "row")
+    s.seats[i].sidebar.was_off = client.num_at(c, "off").to_f32()
+    if client.node_at(c, "whole") is .Some(list) { let e = list; while client.next_of(mut e) is .Some(x) { let _ = s.seats[i].sidebar.set.spread.insert(wire.str_of(x)) } }
+    changed(mut s, i)
+}

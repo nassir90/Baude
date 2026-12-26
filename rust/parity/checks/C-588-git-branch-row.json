@@ -1,7 +1,0 @@
-{
- "id": "C-588-git-branch-row",
- "rows": ["P410-1"],
- "feature": "The Git page's rows line up with their dots",
- "check": "Given a Git log where some commits have a branch or a tag, when it's drawn, then each commit's author picture and time are level with its dot, on the line of the branch or tag where it has one, and the title under that has the row's whole width.",
- "gpui": "frontend-gpui --page git, on a repository with two branches and a tag"
-}

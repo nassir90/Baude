@@ -1,0 +1,189 @@
+/// What the app and Android's shell say to each other of the phone itself (`Do.Phone`, `phone`) and of a Bot's browser on it (`Do.Browser`, `phone_browser`), each a struct.
+namespace client
+
+/// Asked of the phone: `does` is what, the rest what it needs.
+@derive(std.Json)
+pub struct PhoneAsk {
+    @std.Json(rename: "do") pub does: str
+    /// The name it's to have, "" for Android's own.
+    @std.Json(omit_empty: true) pub name: Option<str> = .None
+    /// The chat that's to come back from its trash.
+    @std.Json(omit_empty: true) pub session: str = ""
+    /// The host's key that's trusted from now on.
+    @std.Json(omit_empty: true) pub key: str = ""
+    @std.Json(omit_empty: true) pub kind: str = ""
+    @std.Json(omit_empty: true) pub fingerprint: str = ""
+}
+pub fn PhoneAsk.text(a: PhoneAsk) -> str { std.json.encode<PhoneAsk>(a) }
+
+/// The phone as it is.
+@derive(std.Json)
+struct PhoneSaid { pub name: str = "", pub device: str = "", pub key: str = "", pub unread: str = "", pub unmade: str = "", pub runs: bool = false, pub pid: i64 = 0, pub trash: Vec<Trashed> = [] }
+fn PhoneSaid.read(text: str) -> PhoneSaid { try { std.json.decode<PhoneSaid>(text)? } catch { _ => PhoneSaid {} } }
+
+/// The hosts that are there, for the one on the phone: the ways they're reached, and the models each serves.
+@derive(std.Json)
+struct PhoneReach { @std.Json(rename: "do") pub does: str = "reach", pub hosts: Vec<ReachedHost> = [] }
+@derive(std.Json)
+struct ReachedHost { pub key: str, pub id: str, pub name: str, pub models: Vec<str>, pub providers: Vec<ReachedProvider> }
+@derive(std.Json)
+struct ReachedProvider { pub id: str, pub name: str, pub models: Vec<ReachedModel> = [] }
+@derive(std.Json)
+struct ReachedModel { pub id: str, pub name: str, pub window: u64 }
+fn PhoneReach.text(a: PhoneReach) -> str { std.json.encode<PhoneReach>(a) }
+
+/// A new version to be fetched: `metered`, on a network that's paid for by what's sent too (a phone's only).
+@derive(std.Json)
+struct UpdateGet { @std.Json(rename: "do") pub does: str = "get", pub url: str, pub code: u64, pub size: u64, @std.Json(omit_empty: true) pub metered: Option<bool> = .None }
+fn UpdateGet.text(a: UpdateGet) -> str { std.json.encode<UpdateGet>(a) }
+
+/// Where newer versions are listed, whose signature they're to have, and whether one's fetched on a network that's paid for by what's sent.
+@derive(std.Json)
+struct UpdateFeed { @std.Json(rename: "do") pub does: str = "feed", pub url: str, pub key: str, pub metered: bool }
+fn UpdateFeed.text(a: UpdateFeed) -> str { std.json.encode<UpdateFeed>(a) }
+
+/// There's nowhere to look for one.
+@derive(std.Json)
+pub struct UpdateNone { @std.Json(rename: "do") pub does: str = "none" }
+pub fn UpdateNone.text(a: UpdateNone) -> str { std.json.encode<UpdateNone>(a) }
+
+/// A notification: what its button says, which chat it opens, and by which way that chat's host is reached.
+@derive(std.Json)
+struct Notice { pub id: str, pub title: str, pub body: str, pub way: str, pub open: UpOne, pub button: str }
+fn Notice.text(n: Notice) -> str { std.json.encode<Notice>(n) }
+
+/// One taken back.
+@derive(std.Json)
+struct NoticeGone { pub id: str }
+fn NoticeGone.text(n: NoticeGone) -> str { std.json.encode<NoticeGone>(n) }
+
+/// How much of a new version has come.
+@derive(std.Json)
+struct UpdatePart { pub part: f64 = 0.0, pub go: bool = false }
+fn UpdatePart.read(text: str) -> UpdatePart { try { std.json.decode<UpdatePart>(text)? } catch { _ => UpdatePart {} } }
+
+/// Asked of the browser.
+@derive(std.Json)
+struct BrowserAsk {
+    @std.Json(rename: "do") pub does: str
+    @std.Json(omit_empty: true) pub on: Option<bool> = .None
+    @std.Json(omit_empty: true) pub said: str = ""
+}
+fn BrowserAsk.text(a: BrowserAsk) -> str { std.json.encode<BrowserAsk>(a) }
+
+/// One opened: whose it is, and the look and words its bars have.
+@derive(std.Json)
+struct BrowserOpen { @std.Json(rename: "do") pub does: str = "open", pub host: str, pub bot: str, pub name: str, pub look: BrowserLook, pub words: BrowserWords }
+fn BrowserOpen.text(a: BrowserOpen) -> str { std.json.encode<BrowserOpen>(a) }
+
+/// Colours as Android has them (0xAARRGGBB), and signs as the letters of the icon font.
+@derive(std.Json)
+pub struct BrowserLook {
+    pub dark: bool, pub frame: u32, pub inside: u32, pub card: u32, pub fg: u32, pub dim: u32, pub rule: u32, pub accent: u32, pub on_accent: u32,
+    pub go_back: str, pub go_forward: str, pub reload: str, pub stop: str, pub add: str, pub down: str,
+}
+
+@derive(std.Json)
+struct BrowserWords {
+    pub back: str,
+    pub forward: str,
+    pub reload: str,
+    pub stop: str,
+    pub address: str,
+    pub new_tab: str,
+    pub close_tab: str,
+    pub untitled: str,
+    pub files: str,
+    pub sign_in: str,
+    pub sign_in_realm: str,
+    pub user: str,
+    pub password: str,
+    pub cancel: str,
+    pub ok: str,
+    pub close: str,
+    pub connecting: str,
+    pub title: str,
+    pub open: str,
+    pub open_body: str,
+    @std.Json(rename: "import") pub take_in: str,
+    pub import_none: str,
+    pub import_failed: str,
+    pub imported: str,
+    pub fill: str,
+    pub fill_https: str,
+    pub fill_locked: str,
+    pub fill_none: str,
+    pub fill_only: str,
+    pub fill_no_form: str,
+    pub fill_on: str,
+}
+fn BrowserWords.of(name: str) -> BrowserWords {
+    BrowserWords {
+        back: words.browser.back(),
+        forward: words.browser.forward(),
+        reload: words.browser.reload(),
+        stop: words.common.stop(),
+        address: words.browser.address(),
+        new_tab: words.browser.new_tab(),
+        close_tab: words.bot_browser.close_tab(),
+        untitled: words.browser.untitled_tab(),
+        files: words.bot_browser.asks_for_files(),
+        sign_in: words.browser.sign_in("{host}"),
+        sign_in_realm: words.browser.sign_in_realm("{host}", "{realm}"),
+        user: words.browser.user_name(),
+        password: words.browser.password(),
+        cancel: words.common.cancel(),
+        ok: words.common.ok(),
+        close: words.common.close(),
+        connecting: words.bot_browser.connecting(),
+        title: words.bot_browser.title(),
+        open: words.bot_browser.open_on_phone(name),
+        open_body: words.bot_browser.open_on_phone_body(),
+        // (Baude's Android app has these in its code, not in the schema's words)
+        take_in: "Import Chrome or Firefox passwords…",
+        import_none: "No HTTPS passwords found",
+        import_failed: "Could not import. Choose a Chrome or Firefox CSV under 16 MiB.",
+        imported: "Imported {n} passwords · {left} skipped. Delete the plaintext CSV when done.",
+        fill: "Fill saved password…",
+        fill_https: "Open an HTTPS login page first",
+        fill_locked: "Cannot unlock this profile’s passwords",
+        fill_none: "No password saved for this site",
+        fill_only: "Password only",
+        fill_no_form: "No matching login form",
+        fill_on: "Fill on {site}? The page and its bot can read filled passwords.",
+    }
+}
+
+/// What the browser says: `what` is hello, again, bye, gone or answer.
+@derive(std.Json)
+struct BrowserSaid {
+    @std.Json(rename: "is") pub what: str = ""
+    pub host: str = ""
+    pub bot: str = ""
+    /// What its person did, for the Bot to be told; the pages it had.
+    pub note: str = ""
+    pub urls: Vec<str> = []
+    /// The request that's answered, and why it couldn't be.
+    pub id: str = ""
+    pub error: str = ""
+}
+fn BrowserSaid.read(text: str) -> BrowserSaid { try { std.json.decode<BrowserSaid>(text)? } catch { _ => BrowserSaid {} } }
+
+/// How the app's last run ended (`fell`).
+@derive(std.Json)
+struct HowEnded { pub said: str = "", pub fault: str = "" }
+fn HowEnded.read(text: str) -> HowEnded { try { std.json.decode<HowEnded>(text)? } catch { _ => HowEnded {} } }
+
+/// Notifications an earlier run left up (`told`): each by its host and chat.
+@derive(std.Json)
+struct StillUp { pub all: Vec<UpOne> = [] }
+@derive(std.Json)
+struct UpOne { pub host: str = "", pub id: str = "" }
+fn StillUp.read(text: str) -> StillUp { try { std.json.decode<StillUp>(text)? } catch { _ => StillUp {} } }
+
+/// What the app's caches and lists hold, for the phone's own telemetry: `bytes` where that's known.
+@derive(std.Json)
+pub struct HeldNow { @std.Json(rename: "do") pub does: str = "holds", pub held: Vec<HeldCache> = [] }
+@derive(std.Json)
+pub struct HeldCache { pub name: str, pub count: u64, pub bytes: Option<u64> = .None }
+pub fn HeldNow.text(h: HeldNow) -> str { std.json.encode<HeldNow>(h) }

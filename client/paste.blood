@@ -1,0 +1,284 @@
+/// A copy that has HTML (a web page's, a chat app's, a document's) as the message box's Markdown: its lists, headings, bold,
+/// italic, code, quotes and links, which its plain text drops.
+namespace client
+
+struct Listed { ordered: bool, n: u64 }
+
+struct Writer {
+    out: str = ""
+    /// Line breaks before the next words.
+    breaks: u64 = 0
+    /// A space is due before the next word.
+    space: bool = false
+    /// Marks opened and not written yet: they go right before the next word.
+    due: Vec<str> = []
+    /// What each open tag closes with; "" for nothing.
+    open: Vec<(str, str)> = []
+    lists: Vec<Listed> = []
+    /// What each line of the item, quote or list it's in starts with.
+    lead: str = ""
+    /// What an empty line before the next words starts with.
+    empty: str = ""
+    /// The item's own mark, for its first line.
+    item: str = ""
+    code: bool = false
+    cells: u64 = 0
+    row: u64 = 0
+    /// Something its plain text would lose.
+    kept: bool = false
+}
+
+fn Writer.gap(mut w: Writer, n: u64) { w.space = false; if w.breaks == 0 { w.empty = w.lead.trim_end() }; if w.breaks < n { w.breaks = n } }
+
+/// The line breaks, the item's mark and what's opened, right before words.
+fn Writer.ready(mut w: Writer) {
+    if w.breaks > 0 {
+        if w.out != "" { for i in 0..std.num.min<u64>(w.breaks, 2) { w.out.push("\n"); if i == 0 && w.breaks > 1 { w.out.push(w.empty) } } }
+        w.breaks = 0
+        w.space = false
+        if w.item != "" { w.out.push(w.item) } else { w.out.push(w.lead) }
+        w.item = ""
+    } else if w.out == "" && w.item != "" { w.out.push(w.item); w.item = "" }
+    if w.space { if w.out != "" && !w.out.ends_with(" ") && !w.out.ends_with("\n") { w.out.push(" ") }; w.space = false }
+    for d in w.due { w.out.push(d) }
+    w.due = []
+}
+
+fn Writer.words(mut w: Writer, t: str) {
+    if w.code {
+        let lines = t.split("\n")
+        for i in 0..lines.len() {
+            if i > 0 { w.out.push("\n"); w.out.push(w.lead) }
+            w.out.push(lines[i])
+        }
+        return
+    }
+    let word = ""
+    for c in t.chars() {
+        let n = c.to_i32()
+        if n == 32 || n == 10 || n == 9 || n == 13 || n == 160 {
+            if word != "" { w.ready(); w.out.push(word); word = "" }
+            w.space = true
+        } else { word.push_char(c) }
+    }
+    if word != "" { w.ready(); w.out.push(word) }
+}
+
+/// Opens a mark: "" does nothing at its end.
+fn Writer.mark(mut w: Writer, tag: str, sign: str, close: str) { if sign != "" { w.due.push(sign.clone()); w.kept = true }; w.open.push((tag.clone(), close.clone())) }
+
+/// Closes the latest one of that tag: before a space that's due, or not at all if nothing was written in it.
+fn Writer.close(mut w: Writer, tag: str) {
+    let at: Option<u64> = .None
+    for i in 0..w.open.len() { if w.open[i].0 == tag { at = .Some(i) } }
+    let .Some(i) = at else { return }
+    let sign = w.open[i].1.clone()
+    let _ = w.open.try_remove(i)
+    if sign == "" { return }
+    if w.due.len() > 0 { w.due.truncate(w.due.len() - 1); return }
+    w.out.push(sign)
+}
+
+fn Writer.leads(mut w: Writer) {
+    let out = ""
+    for x in w.lists { out.push(if x.ordered { "   " } else { "  " }) }
+    w.lead = move out
+}
+
+/// Markdown for the copy's HTML, or `.None` to paste its plain text: an editor's or a terminal's, or one with nothing to lose.
+pub fn html_to_markdown(html: str) -> Option<str> {
+    let low = html.lower()
+    if low.replace(" ", "").contains("white-space:pre") { return .None }
+    let cocoa = html.contains("CocoaVersion") || html.contains("class=\"p1\"")
+    let w = Writer {}
+    let i: u64 = if low.trim_start().starts_with("version:") { std.bytes.find_byte(html, 0, html.len, 60) } else { 0 }
+    while i < html.len {
+        if html.byte(i) != 60 {
+            let to = std.bytes.find_byte(html, i, html.len, 60)
+            w.words(plain_of(html[i..to].clone()))
+            i = to
+            continue
+        }
+        if html[i..html.len].starts_with("<!--") { i = if std.text.find_sub_in(html, i, html.len, "-->") is .Some(e) { e + 3 } else { html.len }; continue }
+        let end = tag_end(html, i)
+        let closing = i + 1 < html.len && html.byte(i + 1) == 47
+        let from = if closing { i + 2 } else { i + 1 }
+        let to = from
+        while to < end && is_name(html.byte(to)) { to += 1 }
+        let name = low[from..to].clone()
+        let inside = html[to..std.num.max<u64>(to, end)].clone()
+        i = std.num.min<u64>(end + 1, html.len)
+        if name is "head" | "script" | "style" | "title" {
+            if !closing { i = (std.text.find_sub_in(low, i, low.len, "</${name}") ?? low.len) }
+            continue
+        }
+        w.tag(name, closing, inside, cocoa)
+    }
+    if !w.kept { return .None }
+    let out = tidy(w.out)
+    if out.trim() == "" { .None } else { .Some(move out) }
+}
+
+priv fn is_name(b: u8) -> bool { b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 }
+
+/// Where the tag at `i` ends: a > in quotes isn't its end.
+priv fn tag_end(html: str, i: u64) -> u64 {
+    let quote: u8 = 0
+    let at = i + 1
+    while at < html.len {
+        let b = html.byte(at)
+        if quote != 0 { if b == quote { quote = 0 } } else if b == 34 || b == 39 { quote = b } else if b == 62 { return at }
+        at += 1
+    }
+    html.len
+}
+
+fn Writer.tag(mut w: Writer, name: str, closing: bool, inside: str, cocoa: bool) {
+    match name {
+        "br" => if w.code { w.out.push("\n"); w.out.push(w.lead) } else { w.space = false; w.breaks += 1 }
+        "hr" => if !closing { w.gap(2); w.ready(); w.out.push("---"); w.gap(2) }
+        "p" => if cocoa { if closing { w.breaks += 1; w.space = false } } else { w.gap(if w.lists.len() > 0 { 1 } else { 2 }) }
+        "div" | "section" | "article" | "header" | "footer" | "main" | "figure" | "dt" | "dd" => w.gap(1)
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            w.gap(2)
+            if !closing { w.kept = true; w.due.push("${"######"[0..(name.byte(1) - 48).to_u64()]} ") } else { w.due = [] }
+        }
+        "ul" | "ol" => {
+            w.gap(if w.lists.len() > 0 { 1 } else { 2 })
+            if closing { w.lists.truncate(std.num.max<u64>(w.lists.len(), 1) - 1) } else { w.kept = true; w.lists.push(Listed { ordered: name == "ol", n: 0 }) }
+            w.leads()
+        }
+        "li" => {
+            w.gap(1)
+            if closing { return }
+            w.kept = true
+            if w.lists.len() == 0 { w.lists.push(Listed { ordered: false, n: 0 }); w.leads() }
+            let k = w.lists.len() - 1
+            w.lists[k].n += 1
+            let own: u64 = if w.lists[k].ordered { 3 } else { 2 }
+            w.item = "${w.lead[0..w.lead.len - own]}${if w.lists[k].ordered { "${w.lists[k].n}." } else { "-" }} "
+        }
+        "blockquote" => {
+            w.gap(2)
+            if closing { if w.lead.ends_with("> ") { w.lead = w.lead[0..w.lead.len - 2].clone() }; w.empty = w.lead.trim_end() } else { w.kept = true; w.lead.push("> "); w.item = w.lead.clone() }
+        }
+        "pre" => {
+            if closing {
+                w.code = false
+                if !w.out.ends_with("\n") { w.out.push("\n${w.lead}") }
+                w.out.push("```")
+                w.gap(2)
+            } else { w.kept = true; w.gap(2); w.ready(); w.out.push("```\n${w.lead}"); w.code = true }
+        }
+        "code" => if !w.code { w.kept = true; if closing { w.close(name) } else { w.mark(name, "`", "`") } }
+        "strong" | "b" | "em" | "i" | "span" => {
+            if closing { w.close(name); return }
+            let style = attr(inside, "style").lower().replace(" ", "")
+            let plain = style.contains("font-weight:normal") || style.contains("font-weight:400")
+            let bold = if name is "strong" | "b" { !plain } else { name == "span" && (style.contains("font-weight:700") || style.contains("font-weight:bold")) }
+            let italic = if name is "em" | "i" { true } else { name == "span" && style.contains("font-style:italic") }
+            let sign = "${if bold { "**" } else { "" }}${if italic { "*" } else { "" }}"
+            let had = w.kept
+            // (nothing's marked twice, and a line of code or a heading has marks of its own)
+            if sign != "" && w.open.any(|o| o.1 == sign) || w.code { sign = "" }
+            w.mark(name, sign, sign)
+            // (a styled span alone is an editor's)
+            if name == "span" { w.kept = had }
+        }
+        "a" => {
+            if closing { w.close(name); return }
+            w.kept = true
+            let to = attr(inside, "href")
+            if !w.code && (to.starts_with("http") || to.starts_with("mailto:")) { w.mark(name, "[", "](${to})") } else { w.mark(name, "", "") }
+        }
+        "table" => { w.gap(2); w.row = 0 }
+        "tr" => {
+            if closing {
+                if w.row == 0 && w.cells > 0 { w.gap(1); w.ready(); for _ in 0..w.cells { w.out.push("| --- ") }; w.out.push("|") }
+                w.row += 1
+            } else { w.cells = 0 }
+            w.gap(1)
+        }
+        "td" | "th" => {
+            if closing { w.space = false; w.breaks = 0; w.out.push(" |") }
+            else { if w.cells == 0 { w.ready(); w.out.push("|") }; w.space = true; w.cells += 1 }
+        }
+        _ => {}
+    }
+}
+
+/// An attribute of a tag, its entities read; "" for none.
+priv fn attr(inside: str, key: str) -> str {
+    let low = inside.lower()
+    let from: u64 = 0
+    while std.text.find_sub_in(low, from, low.len, key) is .Some(i) {
+        from = i + key.len
+        if i > 0 && low.byte(i - 1) > 32 { continue }
+        let at = i + key.len
+        while at < low.len && low.byte(at) <= 32 { at += 1 }
+        if at >= low.len || low.byte(at) != 61 { continue }
+        at += 1
+        while at < low.len && low.byte(at) <= 32 { at += 1 }
+        if at >= low.len { return "" }
+        let q = low.byte(at)
+        if q == 34 || q == 39 { return plain_of(inside[at + 1..std.bytes.find_byte(inside, at + 1, inside.len, q)].clone()) }
+        let to = at
+        while to < low.len && low.byte(to) > 32 { to += 1 }
+        return plain_of(inside[at..to].clone())
+    }
+    ""
+}
+
+/// Text with its entities read.
+priv fn plain_of(t: str) -> str {
+    if std.bytes.find_byte(t, 0, t.len, 38) >= t.len { return t.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < t.len {
+        let at = std.bytes.find_byte(t, i, t.len, 38)
+        out.push(t[i..at])
+        if at >= t.len { break }
+        let most = std.num.min<u64>(t.len, at + 12)
+        let end = std.bytes.find_byte(t, at, most, 59)
+        if end >= most { out.push("&"); i = at + 1; continue }
+        let name = t[at + 1..end]
+        i = end + 1
+        match name {
+            "amp" => out.push("&"), "lt" => out.push("<"), "gt" => out.push(">"), "quot" => out.push("\""), "apos" => out.push("'"), "nbsp" => out.push(" ")
+            "ndash" => out.push("–"), "mdash" => out.push("—"), "hellip" => out.push("…"), "rsquo" => out.push("’"), "lsquo" => out.push("‘"), "ldquo" => out.push("“"), "rdquo" => out.push("”"), "bull" => out.push("•")
+            _ => {
+                let n = entity_code(name)
+                if n > 0 && n < 0x110000 && !(n >= 0xd800 && n < 0xe000) { std.text.push_scalar(mut out, n) } else { out.push(t[at..end + 1]) }
+            }
+        }
+    }
+    out
+}
+
+/// "#39" and "#x27"; 0 for neither.
+priv fn entity_code(name: str) -> u32 {
+    if name.len < 2 || name.byte(0) != 35 { return 0 }
+    let hex = name.byte(1) == 120 || name.byte(1) == 88
+    let n: u32 = 0
+    for i in if hex { 2u64 } else { 1u64 }..name.len {
+        let b = name.byte(i)
+        let d: u32 = if b >= 48 && b <= 57 { (b - 48).to_u32() } else if hex && b >= 97 && b <= 102 { (b - 87).to_u32() } else if hex && b >= 65 && b <= 70 { (b - 55).to_u32() } else { return 0 }
+        if n > 0x110000 { return 0 }
+        n = n * (if hex { 16u32 } else { 10u32 }) + d
+    }
+    n
+}
+
+/// Spaces at lines' ends gone, three or more line breaks two, none at the start or end.
+priv fn tidy(text: str) -> str {
+    let out = ""
+    let blank = false
+    for line in text.split("\n") {
+        let t = line.trim_end()
+        if t == "" { blank = true; continue }
+        if out != "" { out.push(if blank { "\n\n" } else { "\n" }) }
+        blank = false
+        out.push(t)
+    }
+    out
+}

@@ -1,0 +1,82 @@
+/// Pictures that move by themselves: a GIF, a film in an ask. Where the shell can play them (`Pictures.plays`), one that's drawn is asked for
+/// as it moves, its frames are drawn in its place as they come (`Pictures.live`'s way), and it's stopped once it's out of sight.
+namespace kit
+
+/// The numbers their frames come under: from here, past pages' and films' own.
+const MOVERS: u32 = 2000000
+/// How many go at once; the rest stand still till one of those is out of sight.
+const AT_ONCE: u64 = 8
+/// How long one's out of sight before it's stopped, in the windows' time.
+const UNSEEN: u64 = 1500000000
+
+/// One that moves in a window, at a size.
+struct Moving { window: u64, name: str, slot: u32, key: str, stuck: bool = false }
+
+/// One for the shell to begin: how large it's drawn, in device pixels; `cut`: its middle fills that.
+pub struct Begun { pub slot: u32, pub window: u64, pub key: str, pub w: u64, pub h: u64, pub cut: bool }
+
+/// By its first bytes.
+pub fn is_film(b: [u8]) -> bool { b.len() >= 12 && b[4] == 102 && b[5] == 116 && b[6] == 121 && b[7] == 112 }
+priv fn is_gif(b: [u8]) -> bool { b.len() >= 6 && b[0] == 71 && b[1] == 73 && b[2] == 70 && b[3] == 56 }
+
+/// Whether a key's picture is a film.
+pub fn Pictures.is_film(p: Pictures, key: str) -> bool { if p.from.get_view_str(key) is .Some(b) { is_film(b.view_of()) } else { false } }
+
+fn Pictures.moves(p: Pictures, key: str) -> bool {
+    if !p.plays { return false }
+    if p.from.get_view_str(key) is .Some(b) { is_gif(b.view_of()) || is_film(b.view_of()) } else { false }
+}
+
+fn Pictures.mover(p: Pictures, window: u64, name: str) -> Option<u64> { p.moving.find_index(|m| m.window == window && m.name == name) }
+
+/// What the last frame drew that moves and isn't moving yet: "W|H|whole|key".
+fn Pictures.sought(mut p: Pictures, said: str, window: u64) {
+    let parts = std.text.splitn(said, "|", 4)
+    if parts.len() < 4 { return }
+    let (w, h, whole, key) = (number(parts[0]), number(parts[1]), parts[2] == "true", parts[3].clone())
+    let name = p.called(key, if whole { 0.0 } else { w }, if whole { 0.0 } else { h }, whole)
+    if w <= 0.0 || h <= 0.0 || p.mover(window, name) is .Some(_) { return }
+    let going: u64 = 0
+    for m in p.moving { if !m.stuck { going += 1 } }
+    if going >= AT_ONCE { return }
+    p.movers += 1
+    let slot = MOVERS + p.movers
+    p.live(slot, window)
+    p.moving.push(Moving { window, name: move name, slot, key: key.clone() })
+    p.begin.push(Begun { slot, window, key: move key, w: std.num.max<f32>(std.f32.round(w * p.scale), 2.0).to_u64(), h: std.num.max<f32>(std.f32.round(h * p.scale), 2.0).to_u64(), cut: !whole })
+}
+
+/// The number a key's picture moves under in a window, if it does.
+pub fn Pictures.going_as(p: Pictures, window: u64, key: str) -> Option<u32> {
+    for m in p.moving { if m.window == window && m.key == key && p.going(m.slot, window) { return .Some(m.slot) } }
+    .None
+}
+
+/// Those to begin, once each.
+pub fn Pictures.to_begin(mut p: Pictures) -> Vec<Begun> { std.mem.replace(mut p.begin, []) }
+
+/// Those out of sight, or whose picture has gone or changed, to be stopped: their numbers, once each.
+pub fn Pictures.to_stop(mut p: Pictures) -> Vec<u32> {
+    let over: Vec<u32> = []
+    for m in p.moving {
+        let seen = if p.held.get_view_str("${m.window}:frame ${m.slot}") is .Some(h) { h.seen } else { 0 }
+        let drawn = p.drew.lookup(m.window) ?? 0
+        if !p.from.contains_str(m.key) || seen > 0 && drawn > seen + UNSEEN { over.push(m.slot) }
+    }
+    for n in over { p.moving.retain(|m| m.slot != n); p.still(n) }
+    over
+}
+
+/// It can't be played, or has but one picture: it's drawn as it was, and isn't asked for again.
+pub fn Pictures.stuck(mut p: Pictures, slot: u32) {
+    let .Some(i) = p.moving.find_index(|m| m.slot == slot) else { return }
+    p.moving[i].stuck = true
+    if p.is_film(p.moving[i].key) { let _ = p.bad.insert(p.moving[i].key.clone()) }
+    p.still(slot)
+}
+
+/// How large a film turned out to be.
+pub fn Pictures.sized(mut p: Pictures, slot: u32, w: f32, h: f32) {
+    let .Some(i) = p.moving.find_index(|m| m.slot == slot) else { return }
+    if w > 0.0 && h > 0.0 { p.sizes.insert(p.moving[i].key.clone(), ui.Size { w, h }) }
+}

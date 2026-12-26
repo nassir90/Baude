@@ -1,7 +1,0 @@
-{
-  "id": "618-tasks-read-without-the-lock",
-  "rows": [],
-  "feature": "A Bot's tasks and their logs open without waiting for the chats",
-  "check": "Given a host with many chats and agents at work, and a Bot with tasks that have run and given pictures, when an app on the same machine opens the Bot's tasks, one of them with its script, or a run with its log and pictures, then each comes at once and holds up no other app. And given a task run, stopped or changed, when the page is opened after, then it shows the task and the run as they are now, with anything secret still masked.",
-  "gpui": ""
-}

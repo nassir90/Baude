@@ -1,0 +1,477 @@
+/// Another machine's notebooks: each page as its host had it last, and what's changed of it here till the host has that too. What's
+/// changed there meanwhile is put in beside it; where both changed the same words ours stay, and theirs wait on the page to be accepted
+/// or rejected, and till they are it isn't sent.
+namespace record
+
+/// A notebook as its host had it.
+pub struct Held { pub id: str = "", pub name: str = "", pub pages: Vec<(str, str)> = [] }
+
+/// A page that isn't sent as it is (or, with no page, the notebook's name): what it was then, why, and what the host has.
+struct Refusal { book: str, page: str, text: Option<str>, why: str, seen: bool = false, there: Option<str> = .None
+    /// The page with the host's lines where both changed the same: what differs from the page here is still to be decided.
+    theirs: Option<str> = .None
+}
+
+/// What was sent of a page and never answered: the host may have it.
+struct Tried { book: str, page: str, text: str }
+
+pub struct Hosted {
+    pub host: str = ""
+    /// The notebooks as they are here, while others are shown.
+    pub books: Vec<Notebook> = []
+    pub edits: Vec<Edit> = []
+    /// The one that was open.
+    pub open: str = ""
+    /// It has to be listed before anything's sent: it never was, or an answer was lost.
+    pub blind: bool = true
+    /// Pages moved here, for the changes that wait on them there: the notebook, the old name, the new one.
+    pub moved: Vec<(str, str, str)> = []
+    base: Vec<Held> = []
+    dropped: Vec<str> = []
+    /// Deleted here, and the host kept them: said on their rows till they're opened. The notebook, and its name.
+    undeleted: Vec<(str, str)> = []
+    /// Those of them it's still to be said of, once the host's list has them.
+    untold: Vec<str> = []
+    refused: Vec<Refusal> = []
+    tried: Vec<Tried> = []
+    /// On its way: the notebooks whole, and those deleted.
+    sent: Vec<Held> = []
+    sent_drops: Vec<str> = []
+    sent_moves: u64 = 0
+    /// Those a refusal was said of, till one of that notebook's goes through.
+    told: Vec<str> = []
+    /// Goes up with every answer to something sent: a list asked for before it is out of date.
+    pub turn: u64 = 0
+}
+
+const TRIED_MOST: u64 = 3
+
+/// What the id of a change of the host's begins with that waits on a page changed here too: no host has it.
+const CLASH: str = "clash:"
+pub fn Edit.clash(e: Edit) -> bool { e.id.starts_with(CLASH) }
+
+pub fn Held.at(h: Held, page: str) -> Option<str> { for p in h.pages { if p.0 == page { return .Some(p.1.clone()) } }; .None }
+fn Held.put(mut h: Held, page: str, text: Option<str>) {
+    h.pages.retain(|p| p.0 != page)
+    if text is .Some(t) { h.pages.push((page.clone(), t.clone())) }
+}
+fn Notebook.at(n: Notebook, page: str) -> Option<str> { if n.has(page) { .Some(n.text(page)) } else { .None } }
+fn Notebook.put(mut n: Notebook, page: str, text: Option<str>) { if text is .Some(t) { n.write(page, t) } else { n.pages.retain(|p| p.name != page) } }
+
+fn Hosted.held(h: Hosted, id: str) -> Option<u64> { h.base.find_index(|b| b.id == id) }
+
+/// Whether a page is another here than there. (An empty one made here isn't anything to send.)
+fn differs(there: Option<str>, here: Option<str>) -> bool {
+    match there { .Some(a) => match here { .Some(b) => a != b, .None => true }, .None => match here { .Some(b) => b != "", .None => false } }
+}
+
+/// The pages of it the host hasn't as they are here, "" for its name.
+pub fn Hosted.waiting(h: Hosted, n: Notebook) -> Vec<str> {
+    let out: Vec<str> = []
+    let was = if h.held(n.id) is .Some(i) { h.base[i].clone() } else { Held {} }
+    if was.id == "" && n.is_blank() { return out }
+    if was.name != n.name { out.push("") }
+    for p in n.pages { if differs(was.at(p.name), .Some(p.text.clone())) { out.push(p.name.clone()) } }
+    for p in was.pages { if !n.has(p.0) { out.push(p.0.clone()) } }
+    out
+}
+
+/// Something of it isn't on the host yet.
+pub fn Hosted.unsent(h: Hosted) -> bool { h.dropped.len() > 0 || h.sent.len() > 0 || h.books.any(|n| h.waiting(n).len() > 0) }
+
+fn now_of(n: Notebook, page: str) -> Option<str> { if page == "" { .Some(n.name.clone()) } else { n.at(page) } }
+
+/// Why a page isn't sent, "" when it is; of no page, the first there is in the notebook that isn't in `seen`.
+pub fn Hosted.why(h: Hosted, n: Notebook, page: str) -> str {
+    for r in h.refused { if r.book == n.id && r.page == page && (r.theirs is .Some(_) || r.text == now_of(n, page)) { return r.why.clone() } }
+    ""
+}
+pub fn Hosted.why_any(h: Hosted, n: Notebook, seen: Vec<str>) -> str {
+    for r in h.refused { if r.book == n.id && !(r.page != "" && n.has(r.page) && seen.contains(r.page)) { let w = h.why(n, r.page); if w != "" { return w } } }
+    ""
+}
+
+/// A page typed in: `text`, made from `given`, which the page isn't any more: what's typed goes into what it is, and where both are
+/// about the same lines, those are to be decided.
+pub fn Hosted.typed(mut h: Hosted, mut n: Notebook, page: str, given: str, text: str) {
+    h.follow(n)
+    let here = n.text(page)
+    let k = h.refused.find_index(|r| r.book == n.id && r.page == page)
+    let theirs = client.merge_over(given, if k is .Some(i) { h.refused[i].theirs ?? here } else { here }, text)
+    let why = if k is .Some(i) { h.refused[i].why.clone() } else { words.hosts.page_conflict(page) }
+    n.write(page, client.merge_over(given, text, here))
+    h.refuse(n.id, page, n.at(page), why)
+    let last = h.refused.len() - 1
+    h.refused[last].seen = true
+    h.refused[last].there = if h.held(n.id) is .Some(i) { h.base[i].at(page) } else { .None }
+    h.refused[last].theirs = .Some(theirs)
+    h.follow(n)
+}
+
+/// What's written in a page with changes to decide is in the host's side of it too, so that only those are left; once none is, the
+/// page is sent.
+pub fn Hosted.follow(mut h: Hosted, n: Notebook) {
+    let left: Vec<Refusal> = []
+    for r in std.mem.take(mut h.refused) {
+        let waits: Option<str> = if r.book == n.id { r.theirs.clone() } else { .None }
+        let .Some(theirs) = waits else { left.push(r.clone()); continue }
+        let at = h.held(n.id)
+        let .Some(here) = n.at(r.page) else {
+            // (deleted here, or named another: from the page as it was here, which its host never had, so it doesn't delete its own)
+            if at is .Some(i) { if r.text is .Some(_) { h.base[i].put(r.page, r.text) } }
+            continue
+        }
+        let before = r.text ?? here
+        let now = if before == here { theirs } else { client.merge_over(before, theirs, here) }
+        if now == here { continue }
+        if at is .Some(i) { if h.base[i].at(r.page) == .Some(here.clone()) { continue } }
+        left.push(Refusal { text: .Some(here), theirs: .Some(now), ..r.clone() })
+    }
+    h.refused = move left
+}
+
+/// The host's changes that wait on the notebook's pages, as edits proposed to them are.
+pub fn Hosted.clashes(h: Hosted, n: Notebook, by: str) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for r in h.refused {
+        if r.book != n.id { continue }
+        let .Some(theirs) = r.theirs else { continue }
+        let .Some(here) = n.at(r.page) else { continue }
+        let k: u64 = 0
+        for p in client.Tracked.of(here, theirs).proposals { out.push(Edit { id: "${CLASH}${r.page}:${k}", book: n.id.clone(), page: r.page.clone(), old: p.old.clone(), new: p.new.clone(), start: p.start, by: by.clone() }); k += 1 }
+    }
+    out
+}
+
+/// One of them rejected: what's written here stays. (One accepted is written in the page.)
+pub fn Hosted.keep_ours(mut h: Hosted, n: Notebook, e: Edit) {
+    h.follow(n)
+    let here = n.text(e.page)
+    for k in 0..h.refused.len() {
+        if h.refused[k].book != n.id || h.refused[k].page != e.page { continue }
+        let .Some(theirs) = h.refused[k].theirs else { continue }
+        let t = client.Tracked.of(here, theirs)
+        t.proposals.retain(|p| p.start != e.start || p.old != e.old || p.new != e.new)
+        h.refused[k].theirs = .Some(t.written())
+    }
+    h.follow(n)
+}
+
+/// What there is to send, as `changes` and `moved` of the notes op; "" for nothing. It's on its way till `answered`.
+pub fn Hosted.outgoing(mut h: Hosted) -> str {
+    if h.blind || h.sent.len() > 0 || h.sent_drops.len() > 0 { return "" }
+    let all: Vec<str> = []
+    for id in h.dropped { all.push("{\"id\":${client.quoted(id)},\"drop\":true}"); h.sent_drops.push(id.clone()) }
+    for n in h.books.clone() {
+        h.follow(n)
+        h.refused.retain(|r| r.book != n.id || r.theirs is .Some(_) || r.text == now_of(n, r.page))
+        let wait = [p.clone() for p in h.waiting(n) if !h.refused.any(|r| r.book == n.id && r.page == p)]
+        if wait.len() == 0 { continue }
+        let fresh = h.held(n.id) is .None
+        let was = if h.held(n.id) is .Some(i) { h.base[i].clone() } else { Held {} }
+        if fresh && h.refused.any(|r| r.book == n.id) { continue }
+        let o = "{\"id\":${client.quoted(n.id)}"
+        if fresh || wait.contains("") { o.push(",\"name\":${client.quoted(n.name)}") }
+        if fresh { o.push(",\"new\":true") }
+        let pages: Vec<str> = []
+        let before: Vec<str> = []
+        for p in wait {
+            if p == "" { continue }
+            if n.at(p) is .Some(t) { pages.push("${client.quoted(p)}:${client.quoted(t)}"); h.try_page(n.id, p, t) } else { pages.push("${client.quoted(p)}:null") }
+            if was.at(p) is .Some(t) { before.push("${client.quoted(p)}:${client.quoted(t)}") }
+        }
+        if pages.len() > 0 { o.push(",\"pages\":{${std.text.join(pages, ",")}},\"was\":{${std.text.join(before, ",")}}") }
+        o.push("}")
+        all.push(move o)
+        // (those held back are still as the host has them)
+        let now = Held { id: n.id.clone(), name: n.name.clone(), pages: [(p.name.clone(), p.text.clone()) for p in n.pages] }
+        for r in h.refused { if r.book != n.id { continue }; if r.page == "" { now.name = was.name.clone() } else { now.put(r.page, was.at(r.page)) } }
+        h.sent.push(move now)
+    }
+    if all.len() == 0 { return "" }
+    let out = "{\"op\":\"notes\",\"action\":\"write\",\"changes\":[${std.text.join(all, ",")}]"
+    h.sent_moves = h.moved.len()
+    if h.moved.len() > 0 {
+        let by: Vec<str> = []
+        let done: Vec<str> = []
+        for m in h.moved {
+            if done.contains(m.0) { continue }
+            done.push(m.0.clone())
+            by.push("${client.quoted(m.0)}:{${std.text.join(["${client.quoted(x.1)}:${client.quoted(x.2)}" for x in h.moved if x.0 == m.0], ",")}}")
+        }
+        out.push(",\"moved\":{${std.text.join(by, ",")}}")
+    }
+    out.push("}")
+    out
+}
+
+fn Hosted.try_page(mut h: Hosted, book: str, page: str, text: str) {
+    h.tried.retain(|t| t.book != book || t.page != page || t.text != text)
+    h.tried.push(Tried { book: book.clone(), page: page.clone(), text: text.clone() })
+    let many: u64 = 0
+    for t in h.tried { if t.book == book && t.page == page { many += 1 } }
+    if many > TRIED_MOST { if h.tried.find_index(|t| t.book == book && t.page == page) is .Some(i) { let _ = h.tried.try_remove(i) } }
+}
+
+/// What the host said to what was sent, or why nothing came back. What it didn't take, to be said: why.
+pub fn Hosted.answered(mut h: Hosted, r: wire.NotesReply, error: str) -> Vec<str> {
+    let said: Vec<str> = []
+    h.turn += 1
+    let drops = std.mem.take(mut h.sent_drops)
+    let sent = std.mem.take(mut h.sent)
+    if error != "" { h.blind = true; return said }
+    for i in 0..std.num.min<u64>(h.sent_moves, h.moved.len()) { let _ = (i, h.moved.try_remove(0)) }
+    for id in drops {
+        h.dropped.retain(|d| d != id)
+        if r.done.contains(id) { h.base.retain(|b| b.id != id); continue }
+        // (it's back with the next list, as its host has it: nothing sent of it before is still to be)
+        let name = if h.held(id) is .Some(i) { h.base[i].name.clone() } else { "" }
+        h.forget(id)
+        h.undeleted.retain(|u| u.0 != id)
+        h.undeleted.push((id.clone(), move name))
+        h.untold.push(id.clone())
+        h.blind = true
+    }
+    for now in sent {
+        let at = h.held(now.id)
+        let part: Vec<str> = []
+        let page = ""
+        let missing = false
+        if !r.done.contains(now.id) {
+            if r.conflicts.find_index(|c| c.0 == now.id) is .Some(i) { page = r.conflicts[i].1.clone() } else { missing = true }
+            if r.written_pages.find_index(|w| w.0 == now.id) is .Some(i) { part = r.written_pages[i].1.clone() }
+        }
+        if page == "" && !missing {
+            if at is .Some(i) { h.base[i] = now.clone() } else { h.base.push(now.clone()) }
+            h.tried.retain(|t| t.book != now.id)
+            h.told.retain(|t| t != now.id)
+            continue
+        }
+        if at is .Some(i) { for p in part { h.base[i].put(p, now.at(p)) }; h.tried.retain(|t| t.book != now.id || !part.contains(t.page)) }
+        let why = if missing { words.hosts.notebook_missing() } else { words.hosts.page_conflict(page) }
+        let lost: Vec<str> = if missing { [p.0.clone() for p in now.pages] } else { [page.clone()] }
+        for p in lost { if !h.refused.any(|r| r.book == now.id && r.page == p && r.theirs is .Some(_)) { h.refuse(now.id, p, now.at(p), why) } }
+        // (what the host has instead comes with the next list)
+        h.blind = true
+        if !h.told.contains(now.id) { h.told.push(now.id.clone()); said.push(why) }
+    }
+    said
+}
+
+/// The names of the notebooks it turned out not to have deleted, once each.
+pub fn Hosted.told_kept(mut h: Hosted) -> Vec<str> { let ids = std.mem.take(mut h.untold); [u.1.clone() for u in h.undeleted if ids.contains(u.0)] }
+
+/// The name of a notebook deleted here that its host kept, "" for none.
+pub fn Hosted.kept(h: Hosted, id: str) -> str { for u in h.undeleted { if u.0 == id { return u.1.clone() } }; "" }
+/// It's opened: that it's still there is known.
+pub fn Hosted.looked_at(mut h: Hosted, id: str) { h.undeleted.retain(|u| u.0 != id) }
+
+/// What's said of it as the app starts, before any of its rows is shown: a notebook it kept, else why it refused something, else
+/// whether something's still to be sent.
+pub fn Hosted.left_over(h: Hosted) -> (str, str, bool) {
+    if h.undeleted.len() > 0 { return (h.undeleted[0].1.clone(), "", true) }
+    for n in h.books { let why = h.why_any(n, []); if why != "" { return ("", why, true) } }
+    ("", "", h.unsent())
+}
+
+fn Hosted.refuse(mut h: Hosted, book: str, page: str, text: Option<str>, why: str) {
+    h.refused.retain(|r| r.book != book || r.page != page)
+    h.refused.push(Refusal { book: book.clone(), page: page.clone(), text: text.clone(), why: why.clone() })
+}
+
+/// The host's notebooks as they are there now: what changed there is taken in, beside what changed here. The pages that are now other
+/// texts than they were, and what's to be said: why a page of theirs couldn't be.
+pub fn Hosted.listed(mut h: Hosted, theirs: Vec<Held>, keep: str) -> (Vec<(str, str)>, Vec<str>) {
+    let new: Vec<(str, str)> = []
+    let said: Vec<str> = []
+    if h.sent.len() > 0 || h.sent_drops.len() > 0 { return (new, said) }
+    h.blind = false
+    let all: Vec<Notebook> = []
+    for t in theirs {
+        if h.dropped.contains(t.id) { continue }
+        let i = h.held(t.id) ?? h.base.len()
+        if i == h.base.len() { h.base.push(Held { id: t.id.clone() }) }
+        let n = Notebook { id: t.id.clone(), name: "" }
+        if h.books.find_index(|b| b.id == t.id) is .Some(k) { n = h.books[k].clone() } else { h.base[i] = Held { id: t.id.clone() } }
+        n.fresh = false
+        h.follow(n)
+        // (what was sent and got there, though nobody said so)
+        for x in h.tried { if x.book == t.id && t.at(x.page) == .Some(x.text.clone()) { h.base[i].put(x.page, .Some(x.text.clone())) } }
+        if n.name == h.base[i].name { n.name = t.name.clone(); h.base[i].name = t.name.clone() }
+        else if n.name == t.name || h.why(n, "") == "" { h.base[i].name = t.name.clone() }
+        let names: Vec<str> = [p.0.clone() for p in t.pages]
+        for p in h.base[i].pages { if !names.contains(p.0) { names.push(p.0.clone()) } }
+        for p in names {
+            let (was, there, here) = (h.base[i].at(p), t.at(p), n.at(p))
+            if there == was { continue }
+            if here == there || here == was || (here is .None && was is .None) {
+                h.base[i].put(p, there)
+                h.refused.retain(|r| r.book != t.id || r.page != p)
+                if here != there { n.put(p, there); new.push((t.id.clone(), p.clone())) }
+                continue
+            }
+            // (taken away there and written in here: it's put there again)
+            if there is .None { h.base[i].put(p, .None); h.refused.retain(|r| r.book != t.id || r.page != p || r.theirs is .None); continue }
+            let k = h.refused.find_index(|r| r.book == t.id && r.page == p)
+            let waits: Option<str> = if k is .Some(x) { h.refused[x].theirs.clone() } else { .None }
+            let both: Option<str> = if waits is .Some(_) { .None } else if here is .Some(mine) { client.clean_merge(was ?? "", mine, there ?? "") } else { .None }
+            if both is .Some(text) {
+                h.base[i].put(p, there)
+                h.refused.retain(|r| r.book != t.id || r.page != p)
+                if here != both { n.write(p, text); new.push((t.id.clone(), p.clone())) }
+                continue
+            }
+            if here is .Some(mine) {
+                // (what it has there now is what ours is made from from here on)
+                let why = if k is .Some(x) { h.refused[x].why.clone() } else { words.hosts.page_conflict(p) }
+                let base = was ?? ""
+                let text = client.merge_over(base, mine, there ?? "")
+                let theirs = client.merge_over(base, there ?? "", waits ?? mine)
+                h.base[i].put(p, there)
+                h.tried.retain(|x| x.book != t.id || x.page != p)
+                if text != mine { n.write(p, text); }
+                new.push((t.id.clone(), p.clone()))
+                h.refuse(t.id, p, .Some(text), why)
+                let last = h.refused.len() - 1
+                h.refused[last].seen = true
+                h.refused[last].there = there
+                h.refused[last].theirs = .Some(theirs)
+                if !h.told.contains(t.id) { h.told.push(t.id.clone()); said.push(why) }
+                continue
+            }
+            let known = h.refused.find_index(|r| r.book == t.id && r.page == p && r.text == here && r.seen && r.there == there) is .Some(_)
+            if !known {
+                let why = words.hosts.page_conflict(p)
+                h.refuse(t.id, p, here, why)
+                let last = h.refused.len() - 1
+                h.refused[last].seen = true
+                h.refused[last].there = there
+                if !h.told.contains(t.id) { h.told.push(t.id.clone()); said.push(why) }
+            }
+        }
+        // (what the host has now is what a refused page was refused for)
+        for r in 0..h.refused.len() { if h.refused[r].book == t.id && !h.refused[r].seen { h.refused[r].seen = true; h.refused[r].there = if h.refused[r].page == "" { .Some(t.name.clone()) } else { t.at(h.refused[r].page) } } }
+        h.follow(n)
+        all.push(move n)
+    }
+    h.undeleted.retain(|u| theirs.any(|t| t.id == u.0))
+    // (one that's gone there stays while something of it was never there, or it's being read)
+    for n in h.books {
+        if all.any(|x| x.id == n.id) { continue }
+        if h.held(n.id) is .None || n.id == keep || h.waiting(n).len() > 0 { all.push(n.clone()) } else { h.forget(n.id) }
+    }
+    h.books = move all
+    (new, said)
+}
+
+fn Hosted.forget(mut h: Hosted, id: str) {
+    h.base.retain(|b| b.id != id)
+    h.refused.retain(|r| r.book != id)
+    h.tried.retain(|t| t.book != id)
+}
+
+/// A notebook deleted here: there too, if it was ever there.
+pub fn Hosted.drop_book(mut h: Hosted, id: str) {
+    h.looked_at(id)
+    if h.held(id) is .Some(_) || h.sent.any(|x| x.id == id) { h.dropped.push(id.clone()) }
+    h.refused.retain(|r| r.book != id)
+    h.tried.retain(|t| t.book != id)
+}
+
+/// A refused page goes back to what the host has; false when it isn't refused as it is, or it's on its way.
+pub fn Hosted.discard(mut h: Hosted, mut n: Notebook, page: str) -> bool {
+    if h.sent.any(|x| x.id == n.id) || h.why(n, page) == "" { return false }
+    let .Some(k) = h.refused.find_index(|r| r.book == n.id && r.page == page) else { return false }
+    let .Some(i) = h.held(n.id) else { return false }
+    let to: Option<str> = if h.refused[k].seen { h.refused[k].there.clone() } else if page == "" { .Some(h.base[i].name.clone()) } else { h.base[i].at(page) }
+    if page == "" { n.name = to ?? n.name.clone(); h.base[i].name = n.name.clone() } else { n.put(page, to); h.base[i].put(page, to) }
+    let _ = h.refused.try_remove(k)
+    h.tried.retain(|t| t.book != n.id || t.page != page)
+    h.told.retain(|t| t != n.id)
+    true
+}
+
+// ---- kept with the notebooks till it's sent
+
+priv fn held_written(h: Held) -> str { "{\"id\":${client.quoted(h.id)},\"name\":${client.quoted(h.name)},\"pages\":{${std.text.join(["${client.quoted(p.0)}:${client.quoted(p.1)}" for p in h.pages], ",")}}}" }
+priv fn or_null(t: Option<str>) -> str { if t is .Some(x) { client.quoted(x) } else { "null" } }
+
+/// All of it that isn't on its host yet, "" for nothing.
+pub fn hosted_written(all: Vec<Hosted>) -> str {
+    let out: Vec<str> = []
+    for h in all {
+        if !h.unsent() && h.undeleted.len() == 0 && !h.edits.any(|e| !e.clash()) { continue }
+        let books = [n.clone() for n in h.books if h.waiting(n).len() > 0 || h.sent.any(|x| x.id == n.id) || h.edits.any(|e| e.book == n.id)]
+        let kept: Vec<str> = [n.id.clone() for n in books]
+        for d in h.dropped { kept.push(d.clone()) }
+        let o = "{\"host\":${client.quoted(h.host)},\"books\":[${std.text.join([n.written() for n in books], ",")}],\"base\":[${std.text.join([held_written(b) for b in h.base if kept.contains(b.id)], ",")}]"
+        o.push(",\"dropped\":[${std.text.join([client.quoted(d) for d in h.dropped], ",")}]")
+        o.push(",\"undeleted\":[${std.text.join(["[${client.quoted(u.0)},${client.quoted(u.1)}]" for u in h.undeleted], ",")}]")
+        o.push(",\"tried\":[${std.text.join(["[${client.quoted(t.book)},${client.quoted(t.page)},${client.quoted(t.text)}]" for t in h.tried if kept.contains(t.book)], ",")}]")
+        o.push(",\"refused\":[${std.text.join(["{\"book\":${client.quoted(r.book)},\"page\":${client.quoted(r.page)},\"text\":${or_null(r.text)},\"why\":${client.quoted(r.why)},\"seen\":${r.seen},\"there\":${or_null(r.there)},\"theirs\":${or_null(r.theirs)}}" for r in h.refused if kept.contains(r.book)], ",")}]")  // (untyped: this app's own file, kept by the shell)
+        o.push(",\"edits\":${edits_written(h.edits)}}")
+        out.push(move o)
+    }
+    if out.len() == 0 { "" } else { "[${std.text.join(out, ",")}]" }
+}
+
+priv fn each(raw: str) -> Vec<str> { let out: Vec<str> = []; if raw != "" { let c = std.json.Cursor.new(raw); while client.next_of(mut c) is .Some(x) { out.push(client.raw_of(x)) } }; out }
+priv fn part(raw: str, key: str) -> str { if client.node_at(std.json.Cursor.new(raw), key) is .Some(x) { let r = client.raw_of(x); if r == "null" { "" } else { r } } else { "" } }
+priv fn said(raw: str) -> str { try { std.json.Cursor.new(raw).as_str()? } catch { _ => "" } }
+priv fn maybe(raw: str) -> Option<str> { if raw == "" { .None } else { .Some(said(raw)) } }
+
+pub fn hosted_read(raw: str) -> Vec<Hosted> {
+    let out: Vec<Hosted> = []
+    for one in each(raw) {
+        let h = Hosted { host: said(part(one, "host")) }
+        if h.host == "" { continue }
+        for b in each(part(one, "books")) { let (n, _) = Notebook.read(b); h.books.push(move n) }
+        for b in each(part(one, "base")) { let (n, _) = Notebook.read(b); h.base.push(Held { id: n.id.clone(), name: n.name.clone(), pages: [(p.name.clone(), p.text.clone()) for p in n.pages] }) }
+        for d in each(part(one, "dropped")) { h.dropped.push(said(d)) }
+        for u in each(part(one, "undeleted")) { let x = each(u); if x.len() == 2 { h.undeleted.push((said(x[0]), said(x[1]))) } }
+        for t in each(part(one, "tried")) { let x = each(t); if x.len() == 3 { h.tried.push(Tried { book: said(x[0]), page: said(x[1]), text: said(x[2]) }) } }
+        for r in each(part(one, "refused")) { h.refused.push(Refusal { book: said(part(r, "book")), page: said(part(r, "page")), text: maybe(part(r, "text")), why: said(part(r, "why")), seen: part(r, "seen") == "true", there: maybe(part(r, "there")), theirs: maybe(part(r, "theirs")) }) }
+        let edits = part(one, "edits")
+        if edits != "" { h.edits = edits_read(edits) }
+        out.push(move h)
+    }
+    out
+}
+
+// ---- ours, changed from another machine
+
+/// Another host's Record changed these: taken in beside what's written here. The notebooks and pages that are other texts now.
+pub fn Store.take_changes(mut s: Store, raw: str, now: f64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in each(raw) {
+        let id = said(part(c, "id"))
+        if id == "" { continue }
+        if part(c, "drop") == "true" { if s.book(id) is .Some(i) { let _ = s.notebooks.try_remove(i); out.push((id, "")) }; continue }
+        if s.book(id) is .None {
+            if part(c, "new") != "true" { continue }
+            s.add(id, "", now)
+            s.notebooks[0].fresh = false
+            out.push((id.clone(), ""))
+        }
+        let .Some(i) = s.book(id) else { continue }
+        let name = said(part(c, "name"))
+        if name != "" && name != s.notebooks[i].name { s.notebooks[i].name = name; out.push((id.clone(), "")) }
+        let was = part(c, "was")
+        let pages = part(c, "pages")
+        if pages == "" { continue }
+        let it = std.json.Cursor.new(pages)
+        while true {
+            let f = try { it.next_field()? } catch { _ => .None }
+            let .Some(x) = f else { break }
+            let page = try { x.key_str()? } catch { _ => "" }
+            if page == "" { continue }
+            let text = client.raw_of(x.value)
+            let here = s.notebooks[i].at(page)
+            let base = maybe(part(if was == "" { "{}" } else { was }, page))
+            if text == "null" { if page != HOME && here is .Some(_) && (base is .None || here == base) { s.notebooks[i].remove(page); out.push((id.clone(), page)) }; continue }
+            let to = if here is .Some(mine) { client.merge3(base ?? "", mine, said(text)) } else { said(text) }
+            if here != .Some(to.clone()) { let was_text = here ?? ""; s.notebooks[i].write(page, to); s.follow(id, page, was_text, to); out.push((id.clone(), page)) }
+        }
+    }
+    out
+}

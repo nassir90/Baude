@@ -1,0 +1,623 @@
+/// What's said to other chats: a message and its answer waited for, a session started, and the wait told to this chat's own
+/// host so it outlives this program. A host that goes meanwhile is come back to.
+namespace daemon.tools
+
+/// What a chat said when it was asked or started: its answer, or how far it got and what stopped it.
+pub struct Answered {
+    pub session: str
+    /// A wait taken up again as the host started whose chat has had a later turn since: its answer's long been there.
+    pub superseded: bool = false
+    pub host: Option<Option<str>> = .None
+    pub sent: bool = false
+    pub answer: Option<Option<str>> = .None
+    pub lost: bool = false
+    pub asking: Option<str> = .None
+    pub still_working: bool = false
+    pub exited: Option<Option<i64>> = .None
+    pub said_so_far: Option<str> = .None
+    pub interrupted: Option<str> = .None
+    /// Whether the turn ended in an error, or what kept its answer from being read.
+    pub failed: Option<bool> = .None
+    pub why: Option<str> = .None
+    pub notify: bool = false
+    pub host_name: Option<Option<str>> = .None
+}
+
+pub fn Answered.json(a: Answered) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(a.session))]
+    if a.host is .Some(h) { m.push(("host", daemon.js.s_or_null(h))) }
+    if a.sent { m.push(("sent", daemon.js.b(true))) }
+    if a.answer is .Some(t) { m.push(("answer", daemon.js.s_or_null(t))) }
+    if a.lost { m.push(("lost", daemon.js.b(true))) }
+    maybe_text(mut m, "asking", a.asking)
+    if a.still_working { m.push(("still_working", daemon.js.b(true))) }
+    if a.exited is .Some(code) { m.push(("exited", if code is .Some(n) { daemon.js.i(n) } else { .Null })) }
+    maybe_text(mut m, "said_so_far", a.said_so_far)
+    maybe_text(mut m, "interrupted", a.interrupted)
+    if a.why is .Some(w) { m.push(("error", daemon.js.s(w))) } else if a.failed is .Some(f) { m.push(("error", daemon.js.b(f))) }
+    if a.notify { m.push(("notify", daemon.js.b(true))) }
+    if a.host_name is .Some(h) { m.push(("host_name", daemon.js.s_or_null(h))) }
+    daemon.js.obj(move m)
+}
+
+/// The answer it came to, if it's one with anything in it.
+fn Answered.words(a: Answered) -> Option<str> {
+    if a.answer is .Some(.Some(t)) { if daemon.trimmed(t) != "" { return .Some(t.clone()) } }
+    .None
+}
+
+/// Why it couldn't be read, if that's said.
+fn Answered.reason(a: Answered) -> Option<str> {
+    if a.why is .Some(w) { if daemon.trimmed(w) != "" { return .Some(w.clone()) } }
+    .None
+}
+
+/// What a chat's told of it: the answer (an error's said so), the permission or question it waits on, or what became of it.
+pub fn Answered.shown(a: Answered) -> str {
+    if a.asking is .Some(tool) {
+        return if tool == "AskUserQuestion" { daemon.copy.say("held_answer.question") } else { daemon.copy.say_with("held_answer.permission", [("tool", daemon.copy.text(tool))]) }
+    }
+    if a.words() is .Some(t) { return if a.failed == .Some(true) { daemon.copy.say_with("held_answer.error", [("answer", daemon.copy.text(t))]) } else { t } }
+    if a.interrupted.is_some() { return daemon.copy.say("held_answer.interrupted") }
+    if a.still_working { return daemon.copy.say("held_answer.still_working") }
+    if a.exited is .Some(code) { return if code is .Some(n) { daemon.copy.say_with("held_answer.exited", [("code", daemon.copy.num(n))]) } else { daemon.copy.say("held_answer.exited_plain") } }
+    if a.reason() is .Some(w) { return w }
+    if a.lost { return daemon.copy.say("held_answer.lost") }
+    daemon.copy.say("held_answer.nothing")
+}
+
+/// Whether it says nothing a waiter needs told: it ran out still working, or the turn ended saying nothing.
+pub fn Answered.quiet(a: Answered) -> bool {
+    a.asking.is_none() && a.words().is_none() && a.interrupted.is_none() && a.exited.is_none() && !a.lost && a.reason().is_none() && a.failed != .Some(true)
+}
+
+/// How the turn it says ended (finished, failed, stopped), or none if it hasn't.
+pub fn Answered.over(a: Answered) -> Option<str> {
+    if a.answer is .Some(.Some(_)) { return .Some(if a.why.is_none() && a.failed == .Some(true) { "failed" } else { "finished" }) }
+    if a.interrupted.is_some() { return .Some("stopped") }
+    if a.exited.is_some() || a.lost || a.why.is_some() { return .Some("failed") }
+    .None
+}
+
+fn answer_of(session: str, text: str, failed: bool) -> Answered { Answered { session: session.clone(), answer: .Some(.Some(cut(text))), failed: .Some(failed) } }
+
+/// No answer yet: what was said so far.
+fn so_far(session: str, said: str) -> Answered { Answered { session: session.clone(), answer: .Some(.None), said_so_far: .Some(cut(said)) } }
+
+/// A turn waited on: what's asked, and how.
+pub struct Turn {
+    pub place: Where = Where {}
+    pub session: str
+    /// Turns that end before the one asked for does.
+    pub skip: i64 = 0
+    /// What was sent and hasn't been taken yet.
+    pub req: Option<std.json.Value> = .None
+    pub text: Option<str> = .None
+    pub kind: str = "subagent"
+    /// Where the chat's transcript was as it was asked.
+    pub offset: i64 = 0
+    pub wait: bool = true
+    pub timeout_s: f64 = 600.0
+    pub end: u64 = 0
+    pub title: Option<str> = .None
+    pub notify: bool = false
+    /// The host's own followers' (waits): whether a permission or question ends it, turns to skip after the first look, whether
+    /// one already over is looked for, whether it's taken up again as the host started.
+    pub asks: bool = false
+    pub skip_first: Option<i64> = .None
+    pub recover: bool = false
+    pub resumed: bool = false
+    pub followed: bool = false
+    said: Vec<str> = []
+}
+
+fn Turn.told(t: Turn) -> str { std.text.join(t.said, "\n") }
+
+/// The input that says text to a session, from this chat, Meta or an agent outside the apps.
+fn said_to(c: Call, session: str, text: str) -> std.json.Value {
+    let block = daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text))])
+    let said = daemon.js.obj([("type", daemon.js.s("user")), ("message", daemon.js.obj([("role", daemon.js.s("user")), ("content", daemon.js.list([block]))]))])
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(session)), ("msg", said), ("req", daemon.js.i(SAID))]
+    from_fields(c, mut m)
+    op("input", move m)
+}
+
+/// The attach that follows a chat's turn as it goes.
+fn attach(session: str) -> std.json.Value {
+    op("attach", [("session", daemon.js.s(session)), ("live", daemon.js.b(true)), ("answers", daemon.js.b(false)), ("req", daemon.js.i(ASKED))])
+}
+
+/// How long until a moment, as seconds.
+fn left(end: u64) -> f64 needs { std.sys.Clock } { let n = std.sys.Clock.now(); if n >= end { 0.0 } else { (end - n).to_f64() / 1000000000.0 } }
+
+/// This chat's host told what its agent waits on, or that it's done. Told: true.
+fn waiting(c: Call, t: Turn, until: f64, done: bool, notify: bool, key: Option<str>, skip: Option<i64>) -> bool needs { Hands } {
+    let .Some(me) = c.setup.me else { return false }
+    let on: Vec<(str, std.json.Value)> = [("session", daemon.js.s(t.session)), ("host", daemon.js.s_or_null(t.place.host)), ("kind", daemon.js.s(t.kind)),
+        ("text", daemon.js.s_or_null(t.text)), ("offset", daemon.js.i(t.offset)), ("until", daemon.js.f(until))]
+    maybe_text(mut on, "title", t.title)
+    maybe_text(mut on, "key", key)
+    if skip is .Some(n) { on.push(("skip", daemon.js.i(n))) }
+    if notify { on.push(("notify", daemon.js.b(true))) }
+    try { let _ = ask_for(c, Where {}, op("waits_on", [("session", daemon.js.s(me)), ("done", daemon.js.b(done)), ("on", daemon.js.obj(move on))]), "WaitsOnReply", 10.0)?; true } catch { _ => false }
+}
+
+/// It's been sent, and isn't waited on: with notify, its answer comes later as a message.
+fn sent(c: Call, t: Turn, lost: bool) -> Answered needs { Hands } {
+    let notified = t.notify && waiting(c, t, daemon.now() + NOTIFY_S, false, true, .Some(daemon.new_id()), .Some(t.skip))
+    Answered { session: t.session.clone(), sent: true, lost, notify: notified }
+}
+
+/// The turn's answer, read off a channel attached to it, live.
+fn answer_on(c: Call, move ch: Channel, mut t: Turn) -> Answered needs { Hands } fails { Fail } {
+    ready(mut t)
+    if !t.wait && t.req.is_none() { ch.close(); return sent(c, t, false) }
+    let told = t.wait && !t.followed && waiting(c, t, daemon.now() + left(t.end), false, false, .None, .None)
+    let again = t.req.clone()
+    let first: Result<Option<Answered>, str> = try { .Ok(read_turn(c, mut ch, mut t)?) } catch { Fail { text } => .Err(text) }
+    ch.close()
+    let got: Result<Answered, str> = match move first {
+        .Ok(.Some(a)) => .Ok(a),
+        .Ok(.None) => came_back(c, mut t, again),
+        .Err(why) => .Err(why),
+    }
+    if told { let _ = waiting(c, t, daemon.now() + left(t.end), true, false, .None, .None) }
+    match move got { .Ok(a) => a, .Err(text) => fail Fail { text } }
+}
+
+/// The turn's answer, its host reached first.
+pub fn answer_from(c: Call, mut t: Turn) -> Answered needs { Hands } fails { Fail } {
+    ready(mut t)
+    if !t.wait && t.req.is_none() { return sent(c, t, false) }
+    let told = t.wait && !t.followed && waiting(c, t, daemon.now() + left(t.end), false, false, .None, .None)
+    let again = t.req.clone()
+    let got = came_back(c, mut t, again)
+    if told { let _ = waiting(c, t, daemon.now() + left(t.end), true, false, .None, .None) }
+    match move got { .Ok(a) => a, .Err(text) => fail Fail { text } }
+}
+
+fn came_back(c: Call, mut t: Turn, again: Option<std.json.Value>) -> Result<Answered, str> needs { Hands } {
+    try { .Ok(come_back(c, mut t, again)?) } catch { Fail { text } => .Err(text) }
+}
+
+fn ready(mut t: Turn) needs { std.sys.Clock } {
+    if t.end > 0 { return }
+    let s = if t.timeout_s > 0.0 { t.timeout_s } else { WAIT_S }
+    t.end = std.sys.Clock.now() + secs(std.num.max(5.0, std.num.min(s, WAIT_MAX_S)))
+}
+
+/// What comes of the turn while its channel's there: none once that's gone.
+fn read_turn(c: Call, mut ch: Channel, mut t: Turn) -> Option<Answered> needs { Hands } fails { Fail } {
+    let quiet = secs(daemon.constants.SILENT_S.to_f64())
+    loop {
+        let .Some(m) = ch.read(c, quiet) else { return .None }
+        if std.sys.Clock.now() > t.end { let a = so_far(t.session, t.told()); a.still_working = true; return .Some(a) }
+        let of_this = daemon.js.text_in(m, "session") == t.session
+        if is_op(m, "exited") && of_this {
+            let a = so_far(t.session, t.told())
+            a.exited = .Some(daemon.js.opt_int(m, "code"))
+            return .Some(a)
+        }
+        if t.req.is_some() && req_of(m) == SAID {
+            if is_op(m, "error") { let s = refusal(m); fail Fail { text: if s == "" { "the host didn't take it" } else { s } } }
+            t.req = .None
+            if !t.wait { return .Some(sent(c, t, false)) }
+            continue
+        }
+        if !is_op(m, "claude") || !of_this { continue }
+        let said = member(m, "msg")
+        if t.asks && t.skip == 0 {
+            if asked_tool(said) is .Some(tool) { let a = so_far(t.session, t.told()); a.asking = .Some(tool); return .Some(a) }
+        }
+        let kind = daemon.js.text_in(said, "type")
+        if kind == "assistant" { for x in texts_of(said) { t.said.push(x.clone()) } }
+        else if kind == "result" {
+            if t.skip > 0 { t.skip -= 1; t.said = []; continue }
+            let answer = daemon.js.opt_text(said, "result") ?? t.told()
+            return .Some(answer_of(t.session, answer, daemon.js.truthy_in(said, "is_error")))
+        }
+    }
+}
+
+/// The turn followed on once its host's back, however often it goes.
+fn come_back(c: Call, mut t: Turn, again: Option<std.json.Value>) -> Answered needs { Hands } fails { Fail } {
+    loop {
+        if !t.wait { return sent(c, t, true) }
+        let back = std.num.min<u64>(t.end, std.sys.Clock.now() + secs(BACK_S))
+        let gone_why = ""
+        let reached: Option<(Channel, std.json.Value)> = try { .Some(reattach(c, t, back)?) } catch { Fail { text } => { gone_why = text; .None } }
+        let .Some((ch, got)) = move reached else { let a = so_far(t.session, t.told()); a.lost = true; a.why = .Some(gone_why); return a }
+        if looked(c, mut ch, got, mut t, again) is .Some(a) { ch.close(); return a }
+        t.skip_first = .None
+        let read: Result<Option<Answered>, str> = try { .Ok(read_turn(c, mut ch, mut t)?) } catch { Fail { text } => .Err(text) }
+        ch.close()
+        match move read { .Ok(.Some(a)) => return a, .Ok(.None) => (), .Err(text) => fail Fail { text } }
+    }
+}
+
+/// Where the turn is now that its host's back: over (its answer), or to be read on.
+fn looked(c: Call, mut ch: Channel, got: std.json.Value, mut t: Turn, again: Option<std.json.Value>) -> Option<Answered> needs { Hands } {
+    let s = member(got, "session")
+    let stopped = if daemon.js.some(s, "cut") is .Some(n) { n.as_f64() != .Some(0.0) } else { false }
+    let state = daemon.js.text_in(s, "state")
+    let working = (state == "working" || state == "waiting") && !stopped
+    let chat = chat_since(c, t)
+    if t.recover && !working && !stopped {
+        // (a result may still be reaching the transcript; one that isn't there may be held or queued, so the channel's kept)
+        for ms in [50u64, 100, 200, 400, 800] {
+            if chat.asked || std.sys.Clock.now() + ms * 1000000 >= t.end || c.stopped() { break }
+            std.sys.Clock.sleep(std.time.millis(ms.to_i64()))
+            chat = chat_since(c, t)
+        }
+    }
+    if chat.asked {
+        t.req = .None
+        if stopped && !chat.next {
+            let a = so_far(t.session, chat.said)
+            a.host = .Some(t.place.host.clone())
+            a.interrupted = .Some("Its host process restarted as it worked, which stopped it at this turn. To carry it on, message_chat it (this session); read_chat shows how far it got.")
+            return .Some(a)
+        }
+        // (the chat's had a later turn since: what was waited on was answered long ago, and the waiter's moved on)
+        if t.resumed && chat.next { return .Some(Answered { session: t.session.clone(), superseded: true }) }
+        // (an idle turn can end with a tool's call and no closing text)
+        if chat.next || !working { return .Some(answer_of(t.session, chat.answer, false)) }
+        if t.asks {
+            for ask in items_of(got, "asks") {
+                if asked_tool(ask) is .Some(tool) { let a = so_far(t.session, chat.said); a.asking = .Some(tool); return .Some(a) }
+            }
+        }
+        t.skip = 0
+    } else if stopped && t.text.is_some() {
+        let r = if again is .Some(x) { x.clone() } else { said_to(c, t.session, t.text ?? "") }
+        let _ = ch.send(r)
+        t.req = .Some(r)
+        t.skip = 0
+    } else { t.skip = t.skip_first ?? (if working { 1 } else { 0 }) }
+    t.said = []
+    .None
+}
+
+/// The tool a permission (or question) asks its user for, if the message is one.
+fn asked_tool(m: std.json.Value) -> Option<str> {
+    let request = member(m, "request")
+    if daemon.js.text_in(m, "type") != "control_request" || daemon.js.text_in(request, "subtype") != "can_use_tool" { return .None }
+    .Some(if daemon.js.at(request, "tool_name") is .Some(n) { if n is .Null { "" } else { daemon.js.said(n) } } else { "" })
+}
+
+/// A channel to a host, tried every AGAIN_S till `end`: one restarting is back in a while.
+fn reach_again(c: Call, place: Where, end: u64) -> (Channel, std.json.Value) needs { Hands } fails { Fail } {
+    loop {
+        let why = ""
+        let got: Option<(Channel, std.json.Value)> = try { .Some(reach(c, place)?) } catch { Fail { text } => { why = text; .None } }
+        match move got {
+            .Some(r) => return r,
+            .None => if std.sys.Clock.now() + secs(AGAIN_S) > end { fail Fail { text: why } }
+        }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+/// A channel attached to a session whose host went, once it's back, and what it says of it.
+fn reattach(c: Call, t: Turn, end: u64) -> (Channel, std.json.Value) needs { Hands } fails { Fail } {
+    loop {
+        let (ch, _info) = try { reach_again(c, t.place, end)? } catch { Fail { text } => fail Fail { text: "lost the connection to its host, and it didn't come back in time: $text" } }
+        let _ = ch.send(attach(t.session))
+        let got = ch.reply(c, secs(30.0))
+        if got is .Some(m) { if is_op(m, "attached") { ch.keep(); return (ch, m.clone()) } }
+        ch.close()
+        let error = if got is .Some(m) { refusal(m) } else { "" }
+        if error != "" && !error.contains("host process is stopping") { fail Fail { text: error } }
+        if std.sys.Clock.now() + secs(AGAIN_S) > end { fail Fail { text: "lost the connection to its host, and it didn't come back in time" } }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+/// What a chat's transcript has of a message and its answer.
+struct Since { asked: bool = false, answer: str = "", said: str = "", next: bool = false }
+
+/// Past the sender's tag a host puts at the head of a message from another chat.
+fn unsaid(text: str) -> str {
+    let open = "<baude-sender"
+    if !text.starts_with(open) { return text.clone() }
+    let i = open.len
+    let b: [u8] = text
+    while i < b.len && b[i] == ' ' {
+        let j = i + 1
+        while j < b.len && ((b[j] >= 'a' && b[j] <= 'z') || b[j] == '_') { j += 1 }
+        if j == i + 1 || j + 1 >= b.len || b[j] != '=' || b[j + 1] != '"' { return text.clone() }
+        j += 2
+        while j < b.len && b[j] != '"' && b[j] != '<' && b[j] != '>' { j += 1 }
+        if j >= b.len || b[j] != '"' { return text.clone() }
+        i = j + 1
+    }
+    if i >= b.len || b[i] != '>' { return text.clone() }
+    i += 1
+    while i < b.len && b[i] != '<' { i += 1 }
+    let shut = "</baude-sender>"
+    if i + shut.len > b.len { return text.clone() }
+    if !text[i..text.len].starts_with(shut) { return text.clone() }
+    i += shut.len
+    if i == b.len { return "" }
+    if b[i] != '\n' { return text.clone() }
+    i += 1
+    if i < b.len && b[i] == '\n' { i += 1 }
+    text[i..text.len].clone()
+}
+
+/// The turn a message began, as the chat's transcript has it from where it was then.
+fn chat_since(c: Call, t: Turn) -> Since needs { Hands } {
+    let recs = try { records(c, t.place, t.session, .Some(t.offset))? } catch { _ => return Since {} }
+    since(recs, t.text)
+}
+
+fn since(recs: Vec<Rec>, text: Option<str>) -> Since {
+    let at: Option<u64> = .None
+    for i in 0..recs.len() {
+        let r: view Rec = recs[i]
+        if r.who != "user" || r.tool || daemon.trimmed(r.text) == "" { continue }
+        if text is .Some(t) { if daemon.trimmed(unsaid(r.text)) == daemon.trimmed(t) { at = .Some(i); break } } else { at = .Some(i) }
+    }
+    let .Some(from) = at else { return Since {} }
+    let said: Vec<str> = []
+    let last: Vec<str> = []
+    let next = false
+    for i in from + 1..recs.len() {
+        let r: view Rec = recs[i]
+        let empty = daemon.trimmed(r.text) == ""
+        if r.who == "user" { if !r.tool && !empty { next = true; break }; continue }
+        if !empty { said.push(r.text.clone()) }
+        if r.tool { last = [] } else if !empty { last.push(r.text.clone()) }
+    }
+    Since { asked: true, answer: std.text.join(last, "\n"), said: std.text.join(said, "\n"), next }
+}
+
+// ---- messages
+
+/// Text sent to a session, from this chat; its answer waited for, unless not `wait`.
+fn ask(c: Call, move t: Turn) -> Answered needs { Hands } fails { Fail } {
+    let words = t.text ?? ""
+    let (ch, _info) = reach(c, t.place)?
+    let ready: Result<(), str> = try { .Ok(ask_ready(c, mut ch, mut t, words)?) } catch { Fail { text } => .Err(text) }
+    if move ready is .Err(text) { ch.close(); fail Fail { text } }
+    answer_on(c, move ch, mut t)?
+}
+
+fn ask_ready(c: Call, mut ch: Channel, mut t: Turn, words: str) needs { Hands } fails { Fail } {
+    let _ = ch.send(attach(t.session))
+    let got = ch.reply(c, if t.place.host.is_some() { secs(30.0) } else { secs(10.0) })
+    let attached = if got is .Some(m) { is_op(m, "attached") } else { false }
+    if !attached { fail Fail { text: "the host didn't answer" } }
+    ch.keep()
+    if got is .Some(m) { if daemon.js.text_in(member(m, "session"), "state") == "working" { t.skip = 1 } }
+    if t.wait || t.notify { t.offset = std.num.max(transcript_size(c, t.place, t.session)?, 0) }
+    let sent = said_to(c, t.session, words)
+    let _ = ch.send(sent)
+    t.req = .Some(sent)
+}
+
+fn time_given(n: Option<i64>) -> f64 { if n is .Some(t) { t.to_f64() } else { WAIT_S } }
+
+fn on_host(move a: Answered, n: Named) -> Answered { a.host = .Some(n.host.clone()); a.host_name = .Some(n.name.clone()); a }
+
+fn message_one(c: Call, session: Option<str>, words: Option<str>, wait: bool, timeout: Option<i64>) -> Answered needs { Hands } fails { Fail } {
+    let sid = needed(session, "session")?
+    if c.is_me(sid) { fail Fail { text: "that's this chat" } }
+    let (place, s) = find(c, sid, text(c.input, "host"), true)?
+    let id = daemon.js.text_in(s, "id")
+    if c.is_me(id) { fail Fail { text: "that's this chat" } }
+    let on = named(c, place)
+    let said = needed(words, "text")?
+    let got = ask(c, Turn { place, session: id, text: .Some(said), kind: "chat", wait, timeout_s: time_given(timeout), title: chat_name(s), notify: unless_false(c.input, "notify") })?
+    on_host(move got, on)
+}
+
+/// A message to a chat, or the same one to each of several, none of those waited on: what each was told, or why not.
+fn message_chats(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let timeout = int(a, "timeout_s")?
+    let session = said_opt(a, "session")
+    let words = said_opt(a, "text")
+    let all: Vec<str> = []
+    for v in items_of(a, "sessions") { if v.as_str() is .Some(s) { if !all.contains(s) { all.push(s) } } }
+    if all.len() == 0 { return message_one(c, session, words, truthy(a, "wait", true), timeout)?.json() }
+    let _ = needed(words, "text")?
+    if session is .Some(s) {
+        let rest: Vec<str> = [s.clone()]
+        for x in all { if x != s { rest.push(x.clone()) } }
+        all = rest
+    }
+    let out: Vec<std.json.Value> = []
+    for s in all {
+        let one: Result<Answered, str> = try { .Ok(message_one(c, .Some(s.clone()), words, false, .None)?) } catch { Fail { text } => .Err(text) }
+        out.push(match one {
+            .Ok(t) => daemon.js.obj([("session", daemon.js.s(s)), ("told", t.json())]),
+            .Err(why) => daemon.js.obj([("session", daemon.js.s(s)), ("error", daemon.js.s(why))]),
+        })
+    }
+    daemon.js.list(move out)
+}
+
+// ---- a session started
+
+fn start_session(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let account = given_text(a, "account")?
+    let timeout = int(a, "timeout_s")?
+    let prompt = if daemon.js.at(a, "prompt") is .Some(p) { if p is .Null { "" } else { daemon.js.said(p) } } else { fail Fail { text: "missing field `prompt`" } }
+    let title = text(a, "title") ?? daemon.shorten(std.text.join(daemon.words_of(prompt), " "), 60)
+    let host = text(a, "host")
+    let place = where_is(c, host)?
+    let m: Vec<(str, std.json.Value)> = [("prompt", daemon.js.s(prompt)), ("title", daemon.js.s(title)), ("attach", daemon.js.b(true)), ("answers", daemon.js.b(false)), ("req", daemon.js.i(ASKED))]
+    // (no mode asked: the host gives it its parent's, else auto: BaudeInternal#636)
+    for k in ["mode", "model", "cwd", "browser_profile"] { maybe_text(mut m, k, text(a, k)) }
+    maybe_text(mut m, "account", account)
+    maybe(mut m, "bot_of", lineage(c))
+    if c.setup.me is .Some(me) {
+        m.push(("spawned_by", daemon.js.s(me)))
+        m.push(("as", daemon.js.s(me)))
+    } else if c.setup.meta { m.push(("as_meta", daemon.js.b(true))) }
+    else if c.setup.var("BAUDE_SPAWNED_BY") is .Some(bot) {
+        if daemon.is_id(bot) {
+            m.push(("spawned_by", daemon.js.s(bot)))
+            if place.host.is_none() {
+                if c.setup.var("BAUDE_TASK_RUN") is .Some(run) {
+                    if c.setup.var("BAUDE_TASK_TOKEN") is .Some(token) { m.push(("task_run", daemon.js.obj([("run", daemon.js.s(run)), ("token", daemon.js.s(token))]))) }
+                }
+            }
+        }
+    }
+    // (asked under a key of its own, so one whose answer was lost is found, not made twice)
+    let key = daemon.new_id()
+    m.push(("start_key", daemon.js.s(key)))
+    let request = op("start", move m)
+    let on = named(c, place)
+    let turn = Turn { place: place.clone(), session: "", text: .Some(prompt), title: .Some(title), wait: truthy(a, "wait", true), notify: unless_false(a, "notify"), timeout_s: time_given(timeout) }
+    let end = std.sys.Clock.now() + secs(BACK_S)
+    let lost = false
+    loop {
+        let (ch, _info) = try { reach_again(c, place, end)? } catch { Fail { text } => fail Fail { text: "${host ?? "this host"} wasn't reached within 120 s: $text" } }
+        if lost {
+            let listed = try { sessions(c, place)? } catch { _ => [] }
+            for s in listed {
+                if daemon.js.text_in(s, "start_key") == key {
+                    ch.close()
+                    turn.session = daemon.js.text_in(s, "id")
+                    return on_host(answer_from(c, mut turn)?, on).json()
+                }
+            }
+        }
+        let _ = ch.send(request)
+        let r: Option<std.json.Value> = .None
+        while ch.reply(c, secs(60.0)) is .Some(got) { if req_of(got) == ASKED { r = .Some(got); break } }
+        if r is .Some(got) {
+            if !is_op(got, "error") {
+                if daemon.schema.misfit(got, daemon.schema.named("Started")) is .Some(why) { ch.close(); fail Fail { text: "the host's answer wasn't as expected: $why" } }
+                ch.keep()
+                turn.session = daemon.js.text_in(member(got, "session"), "id")
+                return on_host(answer_on(c, move ch, mut turn)?, on).json()
+            }
+        }
+        ch.close()
+        if r is .Some(got) {
+            if !daemon.js.text_in(got, "error").contains("host process is stopping") {
+                let s = refusal(got)
+                fail Fail { text: if s == "" { "the host didn't take it" } else { s } }
+            }
+        } else { lost = true }
+        if std.sys.Clock.now() + secs(AGAIN_S) > end { fail Fail { text: "lost the connection to its host while the subagent was starting, and it didn't come back within 120 s" } }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+}
+
+// ---- subscriptions
+
+fn subscriptions(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let at = places(c, text(c.input, "host"))?
+    let end = std.sys.Clock.now() + secs(30.0)
+    let got = std.tasks.par_map(at) { p => subscriptions_at(c, p, end) }
+    daemon.js.list(move got)
+}
+
+fn subscriptions_at(c: Call, p: Place, end: u64) -> std.json.Value needs { Hands } {
+    let unread = daemon.js.obj([("host", daemon.js.s_or_null(p.id)), ("host_name", daemon.js.s_or_null(p.name))])
+    try {
+        let (ch, info) = reach(c, p.at)?
+        ch.close()
+        let listed = subscriptions_of(info, ask_for(c, p.at, op("accounts", [("what", daemon.js.s("list"))]), "AccountsReply", 30.0)?)?
+        if std.sys.Clock.now() > end { return unread }
+        daemon.js.obj([("host", member(info, "id")), ("host_name", member(info, "name")), ("subscriptions", listed)])
+    } catch { Fail { text } => {
+        if std.sys.Clock.now() <= end { daemon.js.put(mut unread, "error", daemon.js.s(text)) }
+        unread
+    } }
+}
+
+/// A host's subscriptions (its hello's info, its accounts' list), each with the models it runs.
+fn subscriptions_of(info: std.json.Value, got: std.json.Value) -> std.json.Value fails { Fail } {
+    if text(got, "error") is .Some(e) { fail Fail { text: e } }
+    let other: Vec<str> = []
+    for p in items_of(info, "providers") { for m in items_of(p, "models") { other.push(daemon.js.text_in(m, "value")) } }
+    let runs: Vec<Vec<std.json.Value>> = [[], [], []]
+    for m in items_of(info, "models") {
+        let v = daemon.js.text_in(m, "value")
+        if v == "" || other.contains(v) || v.starts_with("agent/") { continue }
+        let which: u64 = if v.starts_with("codex/") { 1 } else if v.starts_with("antigravity/") { 2 } else { 0 }
+        runs[which].push(daemon.js.s(v))
+    }
+    let missing = member(got, "missing")
+    let all: Vec<(str, str, str, str)> = []
+    let cli = daemon.copy.say("subscriptions.cli_default")
+    if daemon.js.flag_in(got, "claude_cli") || runs[0].len() > 0 { all.push(("", "claude", cli.clone(), "cli")) }
+    if daemon.js.at(missing, "codex").is_none() { all.push(("", "codex", cli.clone(), "cli")) }
+    if daemon.js.at(missing, "antigravity").is_none() && daemon.js.flag_in(got, "antigravity_cli") { all.push(("", "antigravity", cli, "cli")) }
+    for x in items_of(got, "accounts") { all.push((daemon.js.text_in(x, "id"), daemon.js.text_in(x, "provider"), daemon.js.text_in(x, "name"), daemon.js.text_in(x, "kind"))) }
+    let off = [daemon.js.said(x) for x in items_of(got, "disabled")]
+    let out: Vec<std.json.Value> = []
+    for (id, provider, name, kind) in all {
+        let key = if id != "" { id } else if provider == "claude" { "" } else { provider }
+        let usage: Vec<std.json.Value> = []
+        let reading = member(member(got, "last_usage"), key)
+        for u in items_of(reading, "usage") {
+            let one: Vec<(str, std.json.Value)> = [("window", daemon.js.s(text(u, "key") ?? daemon.js.text_in(u, "name"))), ("percent", member(u, "percent"))]
+            if daemon.js.some(u, "resets") is .Some(r) { one.push(("resets", r.to_owned())) }
+            one.push(("read", member(reading, "read")))
+            usage.push(daemon.js.obj(move one))
+        }
+        let which: u64 = if provider == "claude" { 0 } else if provider == "codex" { 1 } else if provider == "antigravity" { 2 } else { 3 }
+        let off_key = if id != "" { id } else if which == 1 || which == 2 { provider } else { "" }
+        let by = if which < 2 { provider } else { "antigravity" }
+        out.push(daemon.js.obj([("id", daemon.js.s(id)), ("provider", daemon.js.s(provider)), ("name", daemon.js.s(name)), ("kind", daemon.js.s(kind)),
+            ("default", daemon.js.b(daemon.js.text_in(member(got, "defaults"), by) == id)), ("disabled", daemon.js.b(off.contains(off_key))),
+            ("models", if which < 3 { daemon.js.list([m.clone() for m in runs[which]]) } else { daemon.js.list([]) }), ("usage", daemon.js.list(move usage))]))
+    }
+    daemon.js.list(move out)
+}
+
+// ---- who may do what
+
+/// Who may do what on a host or with a chat, and why; with a level, a share or `only`, what that change would do. It's only
+/// tried: nothing here sets anything.
+fn access(c: Call) -> std.json.Value needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let at = where_is(c, text(a, "host"))?
+    let base: Vec<(str, std.json.Value)> = []
+    if text(a, "chat") is .Some(s) {
+        let (found_at, chat) = find(c, s, text(a, "host"), true)?
+        at = found_at
+        base.push(("session", member(chat, "id")))
+    }
+    let who = text(a, "who")
+    let set = daemon.js.obj([])
+    let tried = false
+    for key in ["level", "share", "only"] {
+        if daemon.js.at(a, key) is .Some(v) {
+            // (as it's said in words: Baude Write is baude_write)
+            let word = std.text.replace(std.text.lower(daemon.trimmed(v.as_str() ?? "")), " ", "_")
+            // (no share is said as null, where no level is a level of its own)
+            daemon.js.put(mut set, key, if key == "share" && word == "none" { std.json.Value.Null } else if word != "" { daemon.js.s(word) } else { v.to_owned() })
+            tried = true
+        }
+    }
+    if who is .Some(w) {
+        let id = if w == "operators" || w.starts_with("operator:") || w.starts_with("machine:") { w } else { person(c, at, base, w)? }
+        if tried { daemon.js.put(mut set, "who", daemon.js.s(id)) } else { base.push(("who", daemon.js.s(id))) }
+    }
+    if tried {
+        if base.len() > 0 { daemon.js.put(mut set, "session", base[0].1.clone()) }
+        let _ = given_as(daemon.js.obj([("set", set.clone())]), "set", "AccessTry")?
+        base.push(("set", set))
+    }
+    picked(ask_for(c, at, op("access_explain", move base), "AccessExplained", 30.0)?, ["host", "people", "changes", "warnings"])
+}
+
+/// Who somebody named is, among the people a host knows.
+fn person(c: Call, at: Where, base: Vec<(str, std.json.Value)>, name: str) -> str needs { Hands } fails { Fail } {
+    let people = items_of(ask_for(c, at, op("access_explain", [(m.0.clone(), m.1.clone()) for m in base]), "AccessExplained", 30.0)?, "people")
+    let found: Vec<str> = []
+    for p in people { if std.text.lower(daemon.trimmed(daemon.js.text_in(p, "name"))) == std.text.lower(daemon.trimmed(name)) { found.push(daemon.js.text_in(p, "who")) } }
+    if found.len() == 1 { return found[0].clone() }
+    let names = std.text.join([daemon.js.text_in(p, "name") for p in people], ", ")
+    if found.len() > 1 { fail Fail { text: "${found.len()} people are called $name: give their who (access without who lists them)" } }
+    fail Fail { text: "nobody ${daemon.debug(name)} here: ${if names == "" { "it knows of nobody" } else { names }}" }
+}

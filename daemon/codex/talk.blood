@@ -1,0 +1,74 @@
+/// A program talked with a line at a time from a job: asked something once, then ended.
+namespace daemon.codex
+
+pub struct Talk { child: std.sys.IoChild, got: std.bytes.Bytes, seen: u64 = 0, ends: u64 }
+
+/// What was heard of it.
+pub enum Heard { Line { text: str }, Gone { code: i64 }, Late }
+
+/// Starts it, `env` all of its environment; it's given `seconds` in all.
+pub fn talk(argv: Vec<str>, cwd: str, env: Map<str, str>, seconds: u64) -> Talk needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.cwd = cwd.clone()
+    let vars: Vec<str> = []
+    env.for_each { k, v => vars.push("$k=$v") }
+    cmd.env = .Some(vars)
+    let how = std.sys.SpawnOptions.piped()
+    how.stderr = .Null
+    let ends = std.sys.Clock.now() + seconds * 1_000_000_000
+    Talk { child: std.sys.spawn_io(cmd, how)?, got: std.bytes.Bytes.new(), ends }
+}
+
+pub fn Talk.pid(t: Talk) -> u32 { t.child.pid() }
+
+pub fn Talk.over(t: Talk) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= t.ends }
+
+/// So many ms gone by, what it says meanwhile read (so it never waits to say it) and left; false once it's ended.
+pub fn Talk.pass(mut t: Talk, ms: u64) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { return true }
+        let n: Option<u64> = try { .Some(t.child.read_stdout_within(mut t.got, until - now)?) } catch { _ => .None }
+        t.seen = t.got.len()
+        if n == .Some(0) { return false }
+    }
+}
+
+/// A line to it: one that no longer reads is found out as it's listened to.
+pub fn Talk.say(mut t: Talk, line: str) { try { t.child.write_all("$line\n")? } catch { _ => {} } }
+
+/// The next line it says, waited for till its time's over.
+pub fn Talk.hear(mut t: Talk) -> Heard needs { std.sys.Clock } {
+    loop {
+        let all = t.got.view_of()
+        let at = t.seen
+        while at < all.len && all[at] != '\n' { at += 1 }
+        if at < all.len {
+            let text = std.text.from_utf8_lossy(all[t.seen..at])
+            t.seen = at + 1
+            return .Line { text }
+        }
+        let now = std.sys.Clock.now()
+        if now >= t.ends { return .Late }
+        let left = t.ends - now
+        let n: Option<u64> = try { .Some(t.child.read_stdout_within(mut t.got, left)?) } catch { _ => .None }
+        if n is .None {
+            if std.sys.Clock.now() >= t.ends { return .Late }
+            return .Gone { code: -1 }
+        }
+        if n == .Some(0) {
+            let end = try { t.child.wait_within(2_000_000_000)? } catch { _ => .None }
+            return .Gone { code: if end is .Some(e) { daemon.code_of(e) } else { -1 } }
+        }
+    }
+}
+
+/// Its input closed, and killed with all it started if it hasn't ended in 2 s.
+pub fn Talk.end(move t: Talk) needs { std.sys.Process } {
+    let Talk { child, got: _, seen: _, ends: _ } = move t
+    child.close_stdin()
+    let _ = try { child.wait_within(2_000_000_000)? } catch { _ => .None }
+    child.abort()
+}

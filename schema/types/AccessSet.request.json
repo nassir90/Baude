@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "One of a host's access rules set (capability: the rule's name), or a chat's own rule for managing it (session; capability manage_read or manage_write; rule null: the host's again). Refused (access_denied) from a member the access_write rule doesn't allow.",
+  "description": "A host's access changed: an operator's level (who, level), who a chat's shared with (session, who, share, or only), or a change undone. Refused (access_denied) below host_write, but for a chat's own shares, which whoever started it may set.",
   "properties": {
     "op": {
       "const": "access_set",
@@ -18,62 +18,58 @@
       "$ref": "Trace.json",
       "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
     },
-    "capability": {
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A chat of the host's: its shares, not the host's levels."
+    },
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
+    },
+    "level": {
       "anyOf": [
         {
+          "type": "string",
           "enum": [
-            "shell",
-            "browser_read",
-            "browser_write",
-            "providers",
-            "model_files",
-            "spawn",
-            "manage_read",
-            "manage_write",
-            "kube_read",
-            "kube_write",
-            "docker_read",
-            "docker_write",
-            "databases",
-            "subscriptions_read",
-            "subscriptions_write",
-            "access_read",
-            "access_write"
+            "none",
+            "baude_read",
+            "host_read",
+            "baude_write",
+            "host_write"
           ]
         },
         {
           "type": "null"
         }
       ],
-      "description": "The rule's name (AccessRules'): a chat's, manage_read or manage_write."
+      "description": "Their level on the host (null: none set)."
     },
-    "session": {
-      "type": [
-        "string",
-        "null"
-      ],
-      "description": "A chat of the host's: its own rule."
-    },
-    "rule": {
+    "share": {
       "anyOf": [
         {
-          "$ref": "AccessRule.json"
+          "type": "string",
+          "enum": [
+            "read",
+            "ask",
+            "write"
+          ]
         },
         {
           "type": "null"
         }
       ],
-      "description": "The rule (null, for a chat: the host's)."
+      "description": "A chat's: their level on it (null: not shared with them)."
     },
-    "groups": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        }
-      },
-      "description": "The host's groups of hosts, set as a whole (in place of capability and rule)."
+    "only": {
+      "type": "boolean",
+      "description": "A chat's: only those it's shared with."
+    },
+    "undo": {
+      "type": "string",
+      "description": "A change's id: what it changed put back as it was."
     }
   },
   "required": [

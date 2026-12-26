@@ -1,0 +1,169 @@
+/// Where everything in a window goes. Worked out from the window's size and its bars, never from what's drawn.
+namespace views.frame
+
+pub const HEADER: f32 = 46.0
+/// Under this width a window shows one page at a time, with back.
+pub const NARROW: f32 = 700.0
+/// A phone's shorter side is under this, whichever way it's held.
+pub const PHONE: f32 = 600.0
+/// On a phone's side: the least a chat's other pages take beside it, and the least it keeps.
+const BESIDE_LEAST: f32 = 200.0
+const BESIDE_CHAT: f32 = 160.0
+pub const LEFT_LEAST: f32 = 180.0
+pub const RIGHT_LEAST: f32 = 260.0
+pub const RIGHT_OPENS: f32 = 320.0
+pub const RIGHT_OPENS_MOST: f32 = 460.0
+pub const CHAT_LEAST: f32 = 116.0
+/// A bar pulled narrower than this shuts.
+pub const SHUTS: f32 = 24.0
+/// Between the content and the window's edge, and between tiles.
+pub const GUTTER: f32 = 8.0
+/// The tabs' bar, and the one over a tile.
+pub const TABS: f32 = 34.0
+pub const BAR: f32 = 28.0
+/// On a phone's width: the row of what the chat runs on, under the header.
+pub const RUNS: f32 = 34.0
+/// What covers more of the foot than any bar of the system's is its keyboard.
+const KEYBOARD: f32 = 100.0
+/// How far either side of a bar's edge it can be taken hold of.
+pub const GRIP: f32 = 6.0
+const TILE_LEAST: ui.Size = ui.Size { w: 240.0, h: 135.0 }
+
+/// Each part's place in the window, in points from its top left. A part that isn't there has no width.
+@derive(Copy)
+pub struct Places {
+    pub narrow: bool
+    pub header: ui.Rect
+    /// Where the header's own ground starts: at the window's edge, or past a left bar that goes up to the window's top.
+    pub bar_x: f32 = 0.0
+    pub left: ui.Rect
+    pub main: ui.Rect
+    pub right: ui.Rect
+    /// On a phone's width, with a chat or Meta open: what it runs on, and at the foot its pages. No height where they aren't there.
+    pub runs: ui.Rect
+    pub foot: ui.Rect
+    /// The side bars' own widths, which they're drawn at while they slide.
+    pub left_w: f32
+    pub right_w: f32
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect { x, y, w: std.num.max<f32>(w, 0.0), h: std.num.max<f32>(h, 0.0) } }
+
+/// How wide the side panel is in `room`: as it was left, or a little over a third; never so wide the chat has too little.
+fn right_width(w: Window, room: f32, left: f32) -> f32 {
+    let split = room - left
+    let want = w.right.pulled ?? (if w.right.w > 0.0 { w.right.w } else { std.num.clamp<f32>(split * 0.36, RIGHT_OPENS, RIGHT_OPENS_MOST) })
+    std.num.max<f32>(std.num.min<f32>(want, split - CHAT_LEAST), RIGHT_LEAST)
+}
+
+/// The header's height: a theme may have its own.
+pub fn header_h(l: look.Look) -> f32 { if l.skin.header > 0.0 { l.skin.header } else { HEADER } }
+
+/// `left` and `right`: how far each bar is out, 0 to 1, as it slides. `l`: a theme may have no gutters, or a header the page keeps clear of.
+/// `pages`: how tall the row of a chat's pages is at the foot, on a phone's width.
+pub fn Window.places(w: Window, l: look.Look, room: ui.Size, edges: ui.Insets, left: f32, right: f32, pages: f32 = 0.0) -> Places {
+    let bar = header_h(l)
+    let gutter = if l.skin.flush { 0.0 } else { GUTTER }
+    let x = edges.left
+    let y = edges.top
+    let width = room.w - edges.left - edges.right
+    let foot = room.h - edges.bottom
+    if w.only {
+        let none = rect(x, y, 0.0, 0.0)
+        // (its own bar is the window's)
+        if w.page_at(1).area is .Resources { return Places { narrow: false, header: none, left: none, main: rect(x, y, width, foot - y), right: none, runs: none, foot: none, left_w: 0.0, right_w: 0.0 } }
+        return Places { narrow: false, header: rect(x, y, width, bar), left: none, main: rect(x, y + bar, width, foot - y - bar), right: none, runs: none, foot: none, left_w: 0.0, right_w: 0.0 }
+    }
+    let narrow = w.narrow() || room.w < NARROW
+    if narrow {
+        let front = w.page_at(w.now())
+        let chat = !w.at_home && front.area is .Chat && front.what == ""
+        let head = y + w.head
+        // (Meta's has its own settings there)
+        let meta = !w.at_home && (if w.at_side() { w.side.area is .Meta } else { front.area is .Meta })
+        // (on its side they're in the bar)
+        let runs = if (chat && !w.at_side() || meta) && pages > 0.0 && !w.turned() { RUNS } else { 0.0 }
+        // (the keyboard comes over the pages' row, not under it)
+        let row = if (chat || (w.in_side && !w.at_home)) && edges.bottom < KEYBOARD { pages } else { 0.0 }
+        if w.split() {
+            let most = std.num.max<f32>(width - BESIDE_CHAT - 1.0, BESIDE_LEAST)
+            let its = std.f32.round(std.num.clamp<f32>(w.beside.pulled ?? (if w.beside.w > 0.0 { w.beside.w } else { width * 0.36 }), BESIDE_LEAST, most))
+            // (Meta's own settings stay over it, for the bar has the chat's)
+            let over = if w.side.area is .Meta && pages > 0.0 { RUNS } else { 0.0 }
+            let from = x + width - its
+            return Places {
+                narrow, header: rect(x, y, width, w.head), left: rect(x, y, 0.0, foot - y), main: rect(x, head, width - its - 1.0, foot - head), right: rect(from, head + over, its, foot - head - over - row)
+                runs: rect(from, head, its, over), foot: rect(from, foot - row, its, row), left_w: width, right_w: its
+            }
+        }
+        let page = rect(x, head + runs, width, foot - head - runs - row)
+        let none = rect(x, y, 0.0, foot - y)
+        return Places {
+            narrow, header: rect(x, y, width, w.head), left: if w.at_home { page } else { none }
+            main: if w.at_home || w.at_side() { none } else { page }, right: if !w.at_home && w.at_side() { page } else { none }
+            runs: rect(x, head, width, runs), foot: rect(x, foot - row, width, row), left_w: width, right_w: width
+        }
+    }
+    // (with no gutters the page is the window's own, and keeps clear of its right and its foot)
+    let clear_of = if l.skin.flush { GUTTER * 2.0 } else { GUTTER }
+    // Neither bar takes the chat's least room. The side panel, pulled, has what the left bar leaves; the left bar, pulled, what the panel leaves.
+    let beside = if w.right.shown { if w.right.w > 0.0 { std.num.max<f32>(w.right.w, RIGHT_LEAST) } else { RIGHT_OPENS } } else { clear_of }
+    let lw = std.num.clamp<f32>(w.left.pulled ?? w.left.w, LEFT_LEAST, std.num.max<f32>(width - beside - CHAT_LEAST, LEFT_LEAST))
+    let out = lw * left
+    let rw = right_width(w, width, lw * left)
+    let r = rw * right
+    let top = y + bar
+    let clear = if l.skin.apart { GUTTER } else { 0.0 }
+    // The gutter where a bar is shut, going as the bar comes.
+    let lg = gutter * (1.0 - left)
+    let rg = clear_of * (1.0 - right)
+    let none = rect(x, y, 0.0, 0.0)
+    Places {
+        narrow, runs: none, foot: none, header: rect(x, y, width, bar), bar_x: if l.skin.tall { x + out } else { x }, left: rect(x, top, out, foot - top)
+        main: rect(x + out + lg, top + clear, width - out - r - lg - rg, foot - top - clear - clear_of), right: rect(x + width - r, top, r, foot - top), left_w: lw, right_w: rw
+    }
+}
+
+/// Each tile's place, and each gap between two that can be pulled.
+pub struct Tile { pub pane: u32, pub at: ui.Rect }
+pub struct Gap { pub path: Vec<u64>, pub at: ui.Rect, pub down: bool, pub room: f32 }
+
+fn Split.lay(t: Split, at: ui.Rect, path: Vec<u64>, mut tiles: Vec<Tile>, mut gaps: Vec<Gap>) {
+    if t.pane != 0 { tiles.push(Tile { pane: t.pane, at }); return }
+    let n = t.parts.len()
+    if n == 0 { return }
+    let room = (if t.down { at.h } else { at.w }) - GUTTER * (n - 1).to_f32()
+    let from = if t.down { at.y } else { at.x }
+    for i in 0..n {
+        let size = std.f32.round(room * t.parts[i].share)
+        let one = if t.down { rect(at.x, from, at.w, size) } else { rect(from, at.y, size, at.h) }
+        let under = path.clone()
+        under.push(i)
+        t.parts[i].lay(one, under, mut tiles, mut gaps)
+        from += size
+        if i + 1 < n { gaps.push(Gap { path: move under, at: if t.down { rect(at.x, from, at.w, GUTTER) } else { rect(from, at.y, GUTTER, at.h) }, down: t.down, room }) }
+        from += GUTTER
+    }
+}
+
+/// The tiles and gaps of a window's main area.
+pub fn Window.tile(w: Window, main: ui.Rect) -> (Vec<Tile>, Vec<Gap>) {
+    let tiles: Vec<Tile> = []
+    let gaps: Vec<Gap> = []
+    w.tiles.lay(main, [], mut tiles, mut gaps)
+    (move tiles, move gaps)
+}
+
+/// The gap after the part at `path` moved by `by` points: only the two beside it change.
+pub fn Split.pull(mut t: Split, path: [u64], by: f32, room: f32) {
+    if path.len() == 0 || room <= 0.0 { return }
+    let i = path[0]
+    if i >= t.parts.len() { return }
+    if path.len() > 1 { t.parts[i].pull(path[1..path.len()], by, room); return }
+    if i + 1 >= t.parts.len() { return }
+    let both = t.parts[i].share + t.parts[i + 1].share
+    let least = std.num.min<f32>((if t.down { TILE_LEAST.h } else { TILE_LEAST.w }) / room, both / 2.0)
+    let to = std.num.clamp<f32>(t.parts[i].share + by / room, least, both - least)
+    t.parts[i].share = to
+    t.parts[i + 1].share = both - to
+}

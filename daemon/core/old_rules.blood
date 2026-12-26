@@ -1,0 +1,93 @@
+/// The rules of a host from before operators (access.json's `rules` and `groups`): 17 capabilities, each everybody's,
+/// nobody's, or some members' (an id, or `group:<name>`). Only read now, for the grants they become (grants.blood).
+namespace daemon.core
+
+@derive(Eq, Show)
+enum Rule { Everybody, Nobody, Chosen { members: Vec<str> } }
+
+/// What a file or a request says a rule is; None if it isn't one.
+fn Rule.read(v: std.json.Value) -> Option<Rule> {
+    match daemon.js.text_in(v, "who") {
+        "everybody" => .Some(.Everybody)
+        "nobody" => .Some(.Nobody)
+        "chosen" => {
+            let .Some(ms) = v.get_view("members") else { return .Some(.Chosen { members: [] }) }
+            .Some(.Chosen { members: texts(ms)? })
+        }
+        _ => .None
+    }
+}
+
+struct Old { rules: Vec<(str, Rule)> = [], groups: Vec<(str, Vec<str>)> = [] }
+
+/// The rules as access.json has them: one that can't be read is nobody's.
+pub fn Old.read(kept: str) -> Old {
+    let v = try { std.json.decode<std.json.Value>(kept)? } catch { _ => .Null }
+    let a = Old {}
+    if v.get_view("rules") is .Some(rs) { if rs is .Object { keys, values } {
+        for i in 0..keys.len() { a.rules.push((keys.get(i).clone(), Rule.read(values.get(i)) ?? .Nobody)) }
+    } }
+    if v.get_view("groups") is .Some(gs) { if gs is .Object { keys, values } {
+        for i in 0..keys.len() { if texts(values.get(i)) is .Some(ids) { a.groups.push((keys.get(i).clone(), move ids)) } }
+    } }
+    a
+}
+
+/// Did a rule let a member? One not set, nor an older one for both its sides under the name before `_read` or `_write`, was
+/// everybody's, but for changing the rules.
+fn Old.lets(a: Old, name: str, member: str) -> bool {
+    let cap = if name.ends_with("_read") { name[0..name.len - 5].clone() } else if name.ends_with("_write") { name[0..name.len - 6].clone() } else { "" }
+    let names: Vec<str> = if cap == "" || cap == "access" { [name.clone()] } else { [name.clone(), cap] }
+    for n in names { for r in a.rules { if r.0 == n { return a.rule_lets(r.1, member) } } }
+    name != "access_write"
+}
+
+fn Old.rule_lets(a: Old, r: Rule, member: str) -> bool {
+    match r {
+        .Everybody => true
+        .Nobody => false
+        .Chosen(ms) => ms.any(|m: str| -> bool { m == member || (m.starts_with("group:") && a.in_group(m[6..m.len], member)) })
+    }
+}
+
+fn Old.in_group(a: Old, group: str, member: str) -> bool {
+    a.groups.any(|g: (str, Vec<str>)| -> bool { g.0 == group && g.1.any(|m: str| -> bool { m == member }) })
+}
+
+fn Old.any_of(a: Old, member: str, names: Vec<str>) -> bool { names.any(|n: str| -> bool { a.lets(n, member) }) }
+
+/// The level a member's old rules really reached.
+fn Old.level(a: Old, member: str) -> Level {
+    if a.any_of(member, ["shell", "access_write"]) { .HostWrite }
+    else if a.any_of(member, ["spawn", "manage_write", "providers"]) { .BaudeWrite }
+    else if a.any_of(member, ["kube_read", "docker_read", "databases"]) { .HostRead }
+    else if a.any_of(member, ["manage_read", "browser_read", "subscriptions_read", "access_read"]) { .BaudeRead }
+    else { .None }
+}
+
+fn texts(v: std.json.Value) -> Option<Vec<str>> {
+    let .List { items } = v else { return .None }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let .Some(t) = items.get(i).as_str() else { return .None }
+        out.push(t.clone())
+    }
+    .Some(out)
+}
+
+/// A chat's own rules (its file's `access`: one for both sides, or `manage_read` and `manage_write`) as shares: those they
+/// chose may still use it, and nobody else by their level alone.
+pub fn Old.shares(a: Old, rules: std.json.Value, known: Vec<str>, now: f64) -> Shared {
+    let (read, write): (Option<Rule>, Option<Rule>) = if rules.get_view("who") is .Some(_) { (Rule.read(rules), Rule.read(rules)) }
+        else { (side_of(rules, "manage_read"), side_of(rules, "manage_write")) }
+    let out = Shared { only: if read is .Some(r) { !(r is .Everybody) } else { false } }
+    for m in known {
+        let reads = if read is .Some(r) { !(r is .Everybody) && a.rule_lets(r, m) } else { false }
+        let may = if read is .Some(r) { a.rule_lets(r, m) } else { true }
+        let writes = may && (if write is .Some(w) { !(w is .Everybody) && a.rule_lets(w, m) } else { false })
+        if reads || writes { out.shares.push(Given { who: "machine:$m", level: if writes { "write" } else { "read" }, at: now }) }
+    }
+    out
+}
+
+fn side_of(rules: std.json.Value, name: str) -> Option<Rule> { if rules.get_view(name) is .Some(r) { Rule.read(r) } else { .None } }

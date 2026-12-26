@@ -1,0 +1,149 @@
+/// JSON of any shape, made and read: `std.json.Value`, which keeps its members' order and its numbers as they were
+/// written. What has a type of its own in `wire` is read with that; this is for other programs' messages.
+namespace daemon.js
+
+pub fn obj(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys: buf<str> = std.buf.new<str>()
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for m in move members {
+        let (k, v) = move m
+        keys.push(move k)
+        values.push(move v)
+    }
+    .Object { keys, values }
+}
+
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: move items.items } }
+
+pub fn s(text: str) -> std.json.Value { .Str { value: text.clone() } }
+
+pub fn b(on: bool) -> std.json.Value { .Bool { value: on } }
+
+pub fn i(n: i64) -> std.json.Value { std.json.Value.from_i64(n) }
+
+pub fn n(n: u64) -> std.json.Value { std.json.Value.from_u64(n) }
+
+/// A number with a fraction, as serde_json writes a float: 25 is `25.0`.
+pub fn f(n: f64) -> std.json.Value {
+    let v = std.json.Value.from_f64(n)
+    if v is .Number { value } {
+        let whole = !(value.text.contains(".") || value.text.contains("e") || value.text.contains("E"))
+        if whole { return .Number { value: std.json.Number { text: "${value.text}.0" } } }
+    }
+    v
+}
+
+pub fn null() -> std.json.Value { .Null }
+
+pub fn texts(of: Vec<str>) -> std.json.Value { list([s(x) for x in of]) }
+
+/// The text, or null for none.
+pub fn s_or_null(text: Option<str>) -> std.json.Value { if text is .Some(t) { s(t) } else { .Null } }
+
+/// `v`'s member set, in its place if it has it, else last.
+pub fn put(mut v: std.json.Value, key: str, move to: std.json.Value) {
+    let out: Vec<(str, std.json.Value)> = []
+    let given: Option<std.json.Value> = .Some(move to)
+    if v is .Object { keys, values } {
+        for at in 0..std.num.min<u64>(keys.len(), values.len()) {
+            if keys.get(at) == key {
+                if given.is_some() { out.push((key.clone(), std.mem.take(mut given) ?? std.json.Value.Null)) }
+            } else { out.push((keys.get(at).clone(), values.get(at).clone())) }
+        }
+    }
+    if given.is_some() { out.push((key.clone(), std.mem.take(mut given) ?? std.json.Value.Null)) }
+    v = obj(move out)
+}
+
+/// Any JSON text, `.None` if it isn't JSON.
+pub fn parse(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(text)?) } catch { _ => .None }
+}
+
+/// A program's line when it's a message (an object), else `.None`.
+pub fn message(line: str) -> Option<std.json.Value> {
+    let v = parse(line)?
+    if v.is_object() { .Some(move v) } else { .None }
+}
+
+/// Compact JSON, nulls and all.
+pub fn line_of(v: std.json.Value) -> str { v.encode() }
+
+/// The member, `.None` if it isn't there (null is there: `some`).
+pub fn at(v: std.json.Value, key: str) -> Option<view std.json.Value> { v.get_view(key) }
+
+/// The member when it holds something: absent and null are both `.None`.
+pub fn some(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if v.get_view(key) is .Some(m) { if !m.is_null() { return .Some(m) } }
+    .None
+}
+
+/// The member of a member, `path` with dots: `"message.content"`.
+pub fn deep(v: std.json.Value, path: str) -> Option<view std.json.Value> {
+    let dot: u64 = path.find(".") ?? path.len
+    let m = v.get_view(path[0..dot])?
+    if dot == path.len { .Some(m) } else { deep(m, path[dot + 1..path.len]) }
+}
+
+/// The member's text, "" when it's missing or something else.
+pub fn text_in(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(m) { m.as_str() ?? "" } else { "" }
+}
+
+/// The member's text when it is one (even "").
+pub fn opt_text(v: std.json.Value, key: str) -> Option<str> { v.get_view(key)?.as_str() }
+
+pub fn int_in(v: std.json.Value, key: str) -> i64 { opt_int(v, key) ?? 0 }
+
+/// A whole number; one with a fraction isn't one.
+pub fn opt_int(v: std.json.Value, key: str) -> Option<i64> { v.get_view(key)?.as_i64() }
+
+pub fn opt_num(v: std.json.Value, key: str) -> Option<f64> { v.get_view(key)?.as_f64() }
+
+pub fn num_in(v: std.json.Value, key: str) -> f64 { opt_num(v, key) ?? 0.0 }
+
+pub fn flag_in(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(m) { m.as_bool() ?? false } else { false }
+}
+
+/// Whether there's something in it: not null, false, 0 or empty.
+pub fn truthy(v: std.json.Value) -> bool {
+    match v {
+        .Null => false,
+        .Bool { value } => value,
+        .Number { .. } => (v.as_f64() ?? 1.0) != 0.0,
+        .Str { .. } | .List { .. } | .Object { .. } => v.len() > 0,
+    }
+}
+
+pub fn truthy_in(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(m) { truthy(m) } else { false } }
+
+/// Said as text: a text itself, anything else its JSON.
+pub fn said(v: std.json.Value) -> str { v.as_str() ?? line_of(v) }
+
+/// The member said as text, "" when it's missing or null.
+pub fn said_in(v: std.json.Value, key: str) -> str { if some(v, key) is .Some(m) { said(m) } else { "" } }
+
+/// The same JSON, whatever order its members come in, and however its numbers are written.
+pub fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Object { keys, values } => {
+            if !b.is_object() || a.len() != b.len() { return false }
+            for at in 0..a.len() {
+                let has = if b.get_view(keys.get(at)) is .Some(m) { same(values.get(at), m) } else { false }
+                if !has { return false }
+            }
+            true
+        }
+        .List { items } => {
+            if !b.is_array() || a.len() != b.len() { return false }
+            for at in 0..a.len() {
+                let has = if b.at_view(at) is .Some(m) { same(items.get(at), m) } else { false }
+                if !has { return false }
+            }
+            true
+        }
+        .Number { value } => if b is .Number { value: other } { value.text == other.text || a.as_f64() == b.as_f64() } else { false },
+        .Null | .Bool { .. } | .Str { .. } => a == b,
+    }
+}

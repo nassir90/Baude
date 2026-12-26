@@ -1,0 +1,133 @@
+/// A reply that comes a piece at a time: it's the reply read whole at every step, and a piece costs what it says, however much
+/// came before it.
+namespace kit.text.tests
+
+/// What differs between two readings of the same words, "" for nothing.
+fn unlike(a: kit.text.Prose, b: kit.text.Prose) -> str {
+    if a.blocks.len() != b.blocks.len() { return "${a.blocks.len()} blocks, not ${b.blocks.len()}" }
+    if (a.h - b.h).abs() > 0.01 || (a.wide - b.wide).abs() > 0.01 { return "${a.wide} by ${a.h}, not ${b.wide} by ${b.h}" }
+    for i in 0..a.blocks.len() {
+        let p = a.blocks[i]
+        let q = b.blocks[i]
+        if p.sort != q.sort || p.mark != q.mark || p.name != q.name || p.level != q.level || p.task != q.task || p.deep != q.deep || p.flows.len() != q.flows.len() { return "block ${i}, '${p.mark}' and not '${q.mark}', ${p.flows.len()} flows and not ${q.flows.len()}" }
+        if p.from != q.from || p.to != q.to { return "block ${i} from ${p.from} to ${p.to}, not ${q.from} to ${q.to}" }
+        if (p.x - q.x).abs() > 0.01 || (p.y - q.y).abs() > 0.01 || (p.h - q.h).abs() > 0.01 || (p.inner_w - q.inner_w).abs() > 0.01 || p.gap != q.gap { return "block ${i} at ${p.x},${p.y} ${p.inner_w} by ${p.h}, not ${q.x},${q.y} ${q.inner_w} by ${q.h}; under it ${p.gap}, ${q.gap}" }
+        for k in 0..p.flows.len() {
+            let f = p.flows[k]
+            let g = q.flows[k]
+            if f.rich.text != g.rich.text { return "block ${i}, words ${k}: '${f.rich.text}' and not '${g.rich.text}'" }
+            if f.start != g.start || (f.x - g.x).abs() > 0.01 || (f.y - g.y).abs() > 0.01 { return "block ${i}, words ${k} at ${f.x},${f.y}, not ${g.x},${g.y}, from ${f.start}, not ${g.start}" }
+            if f.laid.lines.len() != g.laid.lines.len() || (f.laid.w - g.laid.w).abs() > 0.01 { return "block ${i}, words ${k}: ${f.laid.lines.len()} lines ${f.laid.w} wide, not ${g.laid.lines.len()}, ${g.laid.w}" }
+            for n in 0..f.laid.lines.len() {
+                let (s, t) = (f.laid.lines[n], g.laid.lines[n])
+                if s.from != t.from || s.to != t.to || (s.y - t.y).abs() > 0.01 || (s.x - t.x).abs() > 0.01 || (s.w - t.w).abs() > 0.01 { return "block ${i}, words ${k}, line ${n}: ${s.from} to ${s.to} at ${s.x}, not ${t.from} to ${t.to} at ${t.x}" }
+                let ((c, d), (u, w)) = (f.laid.pieces_of(n), g.laid.pieces_of(n))
+                if d - c != w - u { return "block ${i}, words ${k}, line ${n}: ${d - c} pieces, not ${w - u}" }
+                for m in 0..d - c {
+                    let (x, z) = (f.laid.pieces[c + m], g.laid.pieces[u + m])
+                    let (y, o) = (f.rich.runs[x.run.to_u64()].style, g.rich.runs[z.run.to_u64()].style)
+                    if x.from != z.from || (x.x - z.x).abs() > 0.01 || y.color != o.color || y.face != o.face || y.size != o.size { return "block ${i}, words ${k}, line ${n}, piece ${m}: from ${x.from}, not ${z.from}, or in another look" }
+                    if y.link != 0 && a.links[y.link.to_u64() - 1].url != b.links[o.link.to_u64() - 1].url { return "block ${i}: a link to ${a.links[y.link.to_u64() - 1].url}" }
+                }
+            }
+        }
+    }
+    ""
+}
+
+fn comes(src: str, by: u64, width: f32, turned: bool) -> str {
+    let l = page()
+    let paper = kit.text.Paper { whole: turned }
+    let names = kit.text.Names {}
+    let live = kit.text.Prose.new("", true)
+    let at: u64 = 0
+    while at < src.len {
+        for _ in 0..by { if at < src.len { at = kit.text.after(src, at) } }
+        live.say(src[0..at].clone())
+        let _ = live.fit(width, l, paper, names)
+        let once = kit.text.Prose.new(src[0..at].clone())
+        let _ = once.fit(width, l, paper, names)
+        let d = unlike(live, once)
+        if d != "" { return "by ${by}, after '${src[0..at]}': ${d}" }
+    }
+    ""
+}
+
+fn shapes() -> Vec<str> { [
+    "Intro **bold** text\n\n- one\n- two\n\n```rust\nfn main() {\n    let x = \"a\"; // y\n}\n```\n\n| a | b |\n|---|---|\n| 1 | long words in here |\n\nThe end `code`.\n\n1. x\n\n   y\n",
+    "3. three\n3. four\n   and more of it, long enough to go on to a line below the first\n3. five\n   - in it\n   - and in it\n     1. deep\n     1. deeper\n\n   after\n4. six\n\n   ```py\n   x = 1\n\n   y = 2\n   ```\n5. seven\n\nout\n\n1. new\n2) other\n",
+    "- a\n- b\n---\n- c\n-- d\n-\n- e\n* f\n\n  g\n* h\n\n\n* [ ] to do\n* [x] done\n-x\n",
+    "words\n#tag and more\n# Head\n#\n## Two\nnext\n===\nlast\n- item\nlazy\n> quoted\nlazily\n> - in\n> - it\n\n> other\n",
+    "```\na\n``\n```x\n\n\n  b\n```\n\n\nafter\n~~~md\n# x\n```\n~~~~ \n```\nopen `\n",
+    "``` sh\nls -la \"$$HOME\n  then\" # so\n\n```\n```go\nfunc main() { /* a\n b */ fmt.Println(\"a line that goes on past the end of its box, and on\") }\n   ```\nx\n",
+    "before\n| a | [b](https://example.org/b) | c |\n|:-:|---|--:|\n| 1 | [x](https://example.org/x) | 3 |\n| some words that go on for a while | **b** and `c` | 12 |\n|||\n| only one\n| 1 | 2 | 3 | 4 |\n| \\| | a longer cell than any of the others so far has been | 100000 |\n# Over\n\n| x |\n|---|\n| y |\n\nafter\n\n| not | one\n",
+    "| a | b |\n|---|---|\n| 1 | 2 |\n  \n| 3 | 4 |\n> q\n\n| a | b |\n|---|---|\n- item\n",
+    "<div>\nraw <b>b</b>\n\n</div>\n\ntext\n    not code\n\n    code\n\n    more\nend\n",
+    "| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n| 3 | 4 |\r\n\r\n```\r\na\r\nb\r\n```\r\nend\r\n",
+] }
+
+test "a reply coming in is at every step what it is read whole" {
+    provide { std.sys.SystemStdio } {
+    let bad = ""
+    for s in shapes() { for by in [1u64, 3, 7, 40] { let d = comes(s, by, 300.0, false); if d != "" { bad.push("${d}\n\n"); break } } }
+    if bad != "" { std.sys.Stdio.eprintln(bad) }
+    assert bad == ""
+    }
+}
+
+test "so it is with its tables' cells whole, and in a narrow page" {
+    provide { std.sys.SystemStdio } {
+    let bad = ""
+    for s in shapes() { let d = "${comes(s, 2, 500.0, true)}${comes(s, 5, 120.0, false)}"; if d != "" { bad.push("${d}\n\n") } }
+    if bad != "" { std.sys.Stdio.eprintln(bad) }
+    assert bad == ""
+    }
+}
+
+const PIECE: u64 = 5
+
+/// What the dearest of 60 pieces of `more` costs on the end of `src`, and one in the middle.
+fn costs(src: str, more: str) -> (kit.text.Did, kit.text.Did) {
+    let l = page()
+    let (paper, names) = (kit.text.Paper {}, kit.text.Names {})
+    let p = kit.text.Prose.new(src.clone(), true)
+    let _ = p.fit(700.0, l, paper, names)
+    let read: Vec<u64> = []
+    let letters: Vec<u64> = []
+    for k in 0..60 {
+        let was = p.did
+        p.add(more[(k * PIECE) % more.len..std.num.min<u64>((k * PIECE) % more.len + PIECE, more.len)])
+        let _ = p.fit(700.0, l, paper, names)
+        read.push(p.did.read - was.read)
+        letters.push(p.did.letters - was.letters)
+    }
+    read.sort()
+    letters.sort()
+    (kit.text.Did { read: read[59], letters: letters[59] }, kit.text.Did { read: read[30], letters: letters[30] })
+}
+
+fn many(n: u64, row: |u64| -> str) -> str { let out = ""; let i: u64 = 0; while i < n { out.push(row(i)); i += 1 }; out }
+
+const FIVE: str = "the clock keeps time here"
+
+test "a piece costs as much on 1,000 words as on 5,000 and 20,000" {
+    provide { std.sys.SystemStdio } {
+        for what in ["paragraphs", "one list", "one block of code", "one table"] {
+            let one: Vec<(kit.text.Did, kit.text.Did)> = []
+            for words in [1000u64, 5000, 20000] {
+                let n = words / 25
+                let src = match what {
+                    "paragraphs" => many(n, |i| "${"${FIVE} ".repeat(5)}\n\n")
+                    "one list" => many(n, |i| "${i + 1}. ${"${FIVE} ".repeat(5)}\n")
+                    "one block of code" => "```rust\n${many(n * 5, |i| "let ${FIVE};\n")}"
+                    _ => "| a | b | c | d | e |\n|---|---|---|---|---|\n${many(n, |i| "|${" the clock keeps time here |".repeat(5)}\n")}"
+                }
+                let more = match what { "one table" => "| the clock | keeps | time | here | now |\n", "one list" => "7. the clock keeps time here and there\n", _ => "the clock keeps time here and there\n" }
+                let c = costs(src, more)
+                std.sys.Stdio.eprintln("${what}, ${words} words: a piece reads ${c.1.read} bytes and measures ${c.1.letters}, at most ${c.0.read} and ${c.0.letters}")
+                one.push(c)
+            }
+            assert one[2].0.read <= one[0].0.read + 8 && one[2].0.letters <= one[0].0.letters + 8
+        }
+    }
+}

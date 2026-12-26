@@ -1,0 +1,51 @@
+namespace daemon.machine
+
+test "what's said of a name the glossary has" {
+    provide { std.sys.Host } {
+        let r = SignalRef { surface: "MAX_ITEMS", canonical: "MAX_ITEMS", kind: "constant", status: "resolved", data: "{\"db\": {\"engine\": \"ArangoDB\"}, \"input\": [1, \"x\", null]}", locations: ["{\"role\": \"defined\", \"path\": \"src/main.rs\", \"line\": 2, \"note\": null, \"rev\": \"abc\"}"] }
+        assert r.icon() == .Some("arango")
+        assert r.summary() == "Defined in src/main.rs:2, on abc"
+        r.kind = "tool"
+        assert r.summary() == "Tool MAX_ITEMS: 3 inputs"
+        r.status = "pending"
+        assert r.summary() == words.lookup.looking_it_up()
+        let pr = SignalRef { kind: "pr", status: "resolved", data: "{\"number\": 7, \"title\": \"\", \"state\": \"MERGED\"}" }
+        assert pr.summary() == "#7 (MERGED)" && pr.icon() == .Some("pr_merged")
+        let env = SignalRef { kind: "env", status: "resolved", locations: ["{\"role\": \"read\"}", "{\"role\": \"set\"}", "{\"role\": \"read\"}"] }
+        assert env.row() == "1 set, 2 read" && env.summary() == "Env var: 1 set, 2 read"
+        assert SignalRef { kind: "file", status: "resolved", canonical: "a/b/c.txt" }.row() == "a/b"
+        assert SignalRef { kind: "service", status: "resolved", locations: ["{\"path\": \"/x/compose.yaml\", \"line\": 4}"] }.summary() == "Service (compose.yaml:4)"
+        assert ref_date("2026-10-17T14:03:00") == "17 Oct 2026, 14:03" && ref_date("soon") == "soon"
+    }
+}
+
+test "a glossary's names for a folder: its scope's before the repository's, and those a chat mentioned" {
+    provide { std.sys.Host, daemon.Native } {
+        let at = daemon.real(folder("glossary"))
+        std.sys.Fs.make_dir_all("$at/.baude")?
+        let db = bsqlite.Database.open_rw("$at/.baude/signal.db")?
+        defer bsqlite.Database.close(move db)
+        for sql in [
+            "CREATE TABLE entity (id INTEGER PRIMARY KEY, kind TEXT, canonical TEXT, status TEXT, reason TEXT, data TEXT)",
+            "CREATE TABLE alias (surface TEXT, checkout TEXT, scope TEXT, entity_id INTEGER)",
+            "CREATE TABLE location (id INTEGER PRIMARY KEY, entity_id INTEGER, role TEXT, path TEXT, line INTEGER, snippet TEXT, snippet_start INTEGER, blob TEXT, state TEXT, commit_sha TEXT, branch TEXT, resolver TEXT, note TEXT, resolved_at TEXT, rev TEXT)",
+            "CREATE TABLE mention (entity_id INTEGER, session TEXT)",
+            "INSERT INTO entity VALUES (1, 'symbol', 'start', 'resolved', NULL, '{\"plain\": false}'), (2, 'file', '', NULL, '', NULL), (3, 'symbol', 'other', 'resolved', '', '')",
+            "INSERT INTO alias VALUES ('start', '', 'web', 3), ('start', '', '', 1), ('a.txt', '', '', 2), ('elsewhere', '/other', '', 3)",
+            "INSERT INTO location (entity_id, role, path, line) VALUES (1, 'defined', 'src/a.py', 12)",
+            "INSERT INTO mention VALUES (1, 'chat-1')",
+        ] { let _ = db.exec_params(sql, [])? }
+        let mine = glossary(SignalPlace { store: "$at/.baude" }, at)
+        assert mine.len() == 2 && mine[0].surface == "start" && mine[0].canonical == "start" && mine[0].locations.len() == 1
+        assert mine[1].status == "pending" && mine[1].canonical == "a.txt" && mine[1].data == "{}"
+        assert glossary(SignalPlace { store: "$at/.baude", scope: "web" }, at)[0].canonical == "other"
+        let g = GitKept {}
+        let .Line { json } = signal_names("{\"cwd\": \"$at\", \"session\": \"chat-1\"}", Places { chats: [at.clone()], home: "/home/me" }, mut g) else { assert false; return }
+        let c = daemon.cursor(json)
+        assert daemon.text_at(c, "glossary") == "$at/.baude/signal.db" && daemon.text_at(c, "root") == at
+        let refs = daemon.list_at(c, "refs")
+        let .Some(only) = daemon.next_of(mut refs) else { assert false; return }
+        assert daemon.text_at(only, "summary") == "Defined in src/a.py:12" && daemon.next_of(mut refs) is .None
+        assert signal_names("{\"cwd\": \"/etc\"}", Places { chats: [at.clone()], home: "/home/me" }, mut g) is .Failed { .. }
+    }
+}

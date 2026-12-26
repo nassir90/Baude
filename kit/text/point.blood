@@ -1,0 +1,252 @@
+/// Where a pointer is in a prose, and what's between two places in it.
+namespace kit.text
+
+/// Before byte `at` of a block's text. A table's cells follow one another, a byte apart.
+@derive(Copy, Eq)
+pub struct Place { pub block: u32 = 0, pub at: u32 = 0 }
+
+pub fn Place.before(a: Place, b: Place) -> bool { a.block < b.block || a.block == b.block && a.at < b.at }
+
+/// What a pointer is on.
+@derive(Copy, Eq)
+pub enum Hit {
+    Nothing
+    Words { block: u64 }
+    /// One of `Prose.links`, from 1.
+    Link { block: u64, link: u32 }
+    Picture { block: u64 }
+    /// Code's Copy button, a table's wrap button.
+    Copy { block: u64 }
+    Turn { block: u64 }
+    /// A block's own scrollbar.
+    Slide { block: u64, across: bool }
+}
+
+pub fn Prose.hit(p: Prose, l: look.Look, paper: Paper, x: f32, y: f32) -> Hit {
+    if p.blocks.len() == 0 || y < 0.0 || y >= p.h || x < 0.0 || x >= p.w { return .Nothing }
+    let em = paper.size * l.text / EM
+    let i = p.block_at(y)
+    let b = p.blocks[i]
+    if y >= b.y + b.h { return .Nothing }
+    let (bx, by) = (x - b.x, y - b.y)
+    match b.sort {
+        .Code => {
+            if by < 27.0 * em && bx >= b.w - 26.0 * em { return .Copy { block: i } }
+            if b.inner_w > b.w + 0.5 && by >= b.h - RAIL { return .Slide { block: i, across: true } }
+            if b.inner_h > b.h + 0.5 && bx >= b.w - RAIL { return .Slide { block: i, across: false } }
+        }
+        .Table => {
+            let right = std.num.min<f32>(b.w, b.inner_w)
+            if by >= 5.0 * em && by < 29.0 * em && bx >= right - 29.0 * em && bx < right - 5.0 * em { return .Turn { block: i } }
+            if b.inner_w > b.w + 0.5 && by >= b.inner_h { return .Slide { block: i, across: true } }
+        }
+        .Picture => { if b.size.w > 0.0 && by > b.h - b.shown.h && bx >= 0.0 && bx < b.shown.w { return .Picture { block: i } } }
+        .Rule => { return .Nothing }
+        _ => {}
+    }
+    for f in b.flows {
+        let (fx, fy) = (bx + b.over_x - f.x, by + b.over_y - f.y)
+        if fy < 0.0 || fy >= f.laid.h { continue }
+        let link = f.laid.link_at(f.rich, fx, fy)
+        if link > 0 { return .Link { block: i, link } }
+    }
+    .Words { block: i }
+}
+
+/// The pointer's shape over it.
+pub fn Hit.shape(h: Hit) -> ui.PointerCursor { match h { .Nothing => .Default, .Words { .. } => .Text, .Slide { .. } => .Default, _ => .Pointer } }
+
+/// The gap between letters nearest to a point, wherever the point is.
+pub fn Prose.place_at(p: Prose, l: look.Look, x: f32, y: f32) -> Place {
+    if p.blocks.len() == 0 { return Place {} }
+    if y < 0.0 { return Place {} }
+    if y >= p.h { return p.last() }
+    let i = p.block_at(y)
+    let b = p.blocks[i]
+    if b.flows.len() == 0 { return Place { block: i.to_u32() } }
+    let (bx, by) = (x - b.x + b.over_x, y - b.y + b.over_y)
+    let k: u64 = 0
+    if b.sort is .Table && b.cols.len() > 0 {
+        let row: u64 = 0
+        while row + 2 < b.rows.len() && b.rows[row + 1] <= by { row += 1 }
+        let c: u64 = 0
+        let right = b.cols[0]
+        while c + 1 < b.cols.len() && bx >= right { c += 1; right += b.cols[c] }
+        k = std.num.min<u64>(row * b.cols.len() + c, b.flows.len() - 1)
+    }
+    let f = b.flows[k]
+    let at = f.laid.spot(f.rich, l, bx - f.x, by - f.y).at
+    Place { block: i.to_u32(), at: (f.start + at).to_u32() }
+}
+
+/// What a code box's Copy gives.
+pub fn Prose.copied(p: Prose, block: u64) -> str {
+    let b = p.blocks[block]
+    if b.copy != "" { b.copy.clone() } else { b.flows[0].rich.text.clone() }
+}
+
+/// Past the last letter.
+pub fn Prose.last(p: Prose) -> Place { if p.blocks.len() == 0 { Place {} } else { let i = p.blocks.len() - 1; Place { block: i.to_u32(), at: p.blocks[i].size_of().to_u32() } } }
+
+/// How many bytes a block's text is.
+pub fn Block.size_of(b: Block) -> u64 { let n = b.flows.len(); if n == 0 { 0 } else { b.flows[n - 1].start + b.flows[n - 1].rich.text.len } }
+
+/// The text of a block a byte is in, and where in it.
+pub fn Block.flow_at(b: Block, at: u64) -> (u64, u64) {
+    let k: u64 = 0
+    while k + 1 < b.flows.len() && b.flows[k + 1].start <= at { k += 1 }
+    if b.flows.len() == 0 { return (0, 0) }
+    (k, std.num.min<u64>(at - std.num.min<u64>(at, b.flows[k].start), b.flows[k].rich.text.len))
+}
+
+/// The word at a place, as a double press takes it, and the whole text it's in, as a triple.
+pub fn Prose.word(p: Prose, at: Place) -> (Place, Place) { p.stretch(at, false) }
+
+pub fn Prose.passage(p: Prose, at: Place) -> (Place, Place) { p.stretch(at, true) }
+
+fn Prose.stretch(p: Prose, at: Place, all: bool) -> (Place, Place) {
+    let i = at.block.to_u64()
+    if i >= p.blocks.len() || p.blocks[i].flows.len() == 0 { return (at, at) }
+    let (k, off) = p.blocks[i].flow_at(at.at.to_u64())
+    let f = p.blocks[i].flows[k]
+    let (from, to): (u64, u64) = if !all { f.rich.own(word_at(f.rich.text, off)) } else if p.blocks[i].sort is .Code { line_at(f.rich.text, off) } else { (0, f.rich.text.len) }
+    (Place { block: at.block, at: (f.start + from).to_u32() }, Place { block: at.block, at: (f.start + to).to_u32() })
+}
+
+/// Where a place is drawn, as tall as its line.
+pub fn Prose.rect_of(p: Prose, l: look.Look, at: Place) -> ui.Rect {
+    let i = at.block.to_u64()
+    if i >= p.blocks.len() { return ui.Rect.new(0.0, p.h, 0.0, 0.0) }
+    let b = p.blocks[i]
+    if b.flows.len() == 0 { return ui.Rect.new(b.x, b.y, 0.0, b.h) }
+    let (k, off) = b.flow_at(at.at.to_u64())
+    let r = b.flows[k].laid.caret(b.flows[k].rich, l, Spot { at: off })
+    ui.Rect.new(b.x + b.flows[k].x + r.x - b.over_x, b.y + b.flows[k].y + r.y - b.over_y, 0.0, r.h)
+}
+
+/// What's between two places, as it reads: paragraphs a line apart, lists with their marks, a tag's address in full.
+pub fn Prose.text(p: Prose, from: Place, to: Place) -> str {
+    let out = ""
+    let i = from.block.to_u64()
+    let any = false
+    while i < p.blocks.len() && i <= to.block.to_u64() {
+        let b = p.blocks[i]
+        let a: u64 = if i == from.block.to_u64() { from.at.to_u64() } else { 0 }
+        let z: u64 = if i == to.block.to_u64() { to.at.to_u64() } else { b.size_of() }
+        if any { out.push(if b.deep > 0 && p.blocks[i - 1].deep > 0 { "\n" } else { "\n\n" }) }
+        any = true
+        // Its mark, when it's taken from its start.
+        if a == 0 && (b.mark != "" || b.task > 0) {
+            for _ in 1..std.num.max<u64>(b.deep.to_u64(), 1) { out.push("  ") }
+            out.push(if b.task == 1 { "- [ ] " } else if b.task == 2 { "- [x] " } else if b.mark.byte(0) >= 48 && b.mark.byte(0) <= 57 { b.mark } else { "- " })
+        }
+        if b.sort is .Rule { out.push("---") }
+        for k in 0..b.flows.len() {
+            let f = b.flows[k]
+            let end = f.start + f.rich.text.len
+            if end < a || f.start > z || f.start == z && z > a && k > 0 { continue }
+            if k > 0 && f.start > a { out.push(if b.cols.len() > 0 && k % b.cols.len() == 0 { "\n" } else { "\t" }) }
+            let lo = if a > f.start { a - f.start } else { 0 }
+            let hi = std.num.min<u64>(z - std.num.min<u64>(z, f.start), f.rich.text.len)
+            // Tags stand for their address.
+            let at = lo
+            for n in 0..f.rich.runs.len() {
+                let st = f.rich.runs[n].style
+                let start = if n == 0 { 0 } else { f.rich.runs[n - 1].to }
+                if st.extra {
+                    // (never copied, nor part of it)
+                    let end = f.rich.runs[n].to
+                    if end <= at || start >= hi { continue }
+                    if start > at { out.push(f.rich.text[at..start]) }
+                    at = std.num.min<u64>(end, hi)
+                    continue
+                }
+                if st.atom == 0.0 || st.link == 0 || start < lo || f.rich.runs[n].to > hi { continue }
+                out.push(f.rich.text[at..start])
+                // (a bare #12 found to be one is what was written)
+                let link = p.links[st.link.to_u64() - 1]
+                if link.made { out.push("#"); out.push(f.rich.text[start..f.rich.runs[n].to]) } else { out.push(link.url) }
+                at = f.rich.runs[n].to
+            }
+            // (a picture is where it's from, however much of that there was room for)
+            if b.sort is .Picture && f.rich.runs[0].style.link > 0 { if hi > lo { out.push(b.name) }; continue }
+            if at < hi { out.push(f.rich.text[at..hi]) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// The same as it was written, for blocks taken whole; where only part of one is, that part as it reads.
+pub fn Prose.source(p: Prose, from: Place, to: Place) -> str {
+    let (i, j) = (from.block.to_u64(), to.block.to_u64())
+    if p.blocks.len() == 0 || i >= p.blocks.len() { return "" }
+    if i == 0 && from.at == 0 && j + 1 == p.blocks.len() && to == p.last() { return p.src.trim() }
+    let ended = j < p.blocks.len() && to.at.to_u64() >= p.blocks[j].size_of()
+    let first = if from.at == 0 { i } else { i + 1 }
+    let last = if ended { j + 1 } else { j }
+    if last <= first { return p.text(from, to) }
+    let out = ""
+    if first > i { out.push(p.text(from, Place { block: from.block, at: p.blocks[i].size_of().to_u32() })); out.push("\n\n") }
+    let a = p.blocks[first].from
+    // From its line's start: a list's marks and a quote's stand there.
+    while a > 0 && p.src.byte(a - 1) != 10 { a -= 1 }
+    out.push(p.src[a..std.num.max<u64>(p.blocks[last - 1].to, a)].trim())
+    if !ended { out.push("\n\n"); out.push(p.text(Place { block: to.block }, to)) }
+    out
+}
+
+/// Whether a byte of it is only seen (`Style.extra`).
+fn Rich.is_extra(r: Rich, from: u64, to: u64) -> bool {
+    let start: u64 = 0
+    for u in r.runs { if u.style.extra && start < to && u.to > from { return true }; start = u.to }
+    false
+}
+
+/// A stretch without what's only seen at its ends.
+fn Rich.own(r: Rich, at: (u64, u64)) -> (u64, u64) {
+    let (from, to) = at
+    let start: u64 = 0
+    for u in r.runs { if u.style.extra && start < to && u.to > from { if start <= from { from = std.num.min<u64>(u.to, to) } else { to = start } }; start = u.to }
+    (from, to)
+}
+
+/// Every place `words` (in small letters) are, whatever their case, added to `out`; at most `most` of them in all.
+pub fn Prose.find(p: Prose, words: str, mut out: Vec<(Place, Place)>, most: u64) {
+    if words == "" { return }
+    let w: [u8] = words
+    let ascii = plain(words)
+    for i in 0..p.blocks.len() {
+        for f in p.blocks[i].flows {
+            let low = if ascii { "" } else { small(f.rich.text) }
+            let t: [u8] = if ascii { f.rich.text } else { low }
+            let at: u64 = 0
+            while at + w.len() <= t.len() {
+                let k: u64 = 0
+                while k < w.len() && std.text.ascii_lower(t[at + k]) == w[k] { k += 1 }
+                if k < w.len() || f.rich.is_extra(at, at + w.len()) { at += 1; continue }
+                if out.len() >= most { return }
+                out.push((Place { block: i.to_u32(), at: (f.start + at).to_u32() }, Place { block: i.to_u32(), at: (f.start + at + w.len()).to_u32() }))
+                at += w.len()
+            }
+        }
+    }
+}
+
+/// The first letter of the line at `y` that block `i` has there, and how far down the prose the line is.
+pub fn Prose.line_near(p: Prose, i: u64, y: f32) -> (Place, f32) {
+    let b = p.blocks[i]
+    if b.flows.len() == 0 || b.flows[0].laid.lines.len() == 0 { return (Place { block: i.to_u32() }, b.y) }
+    if b.sort is .Table || b.over_y > 0.0 {
+        // A table's: the first cell of the row there. (as `rect_of` has it, or the page creeps with every width)
+        let k: u64 = 0
+        let wide = std.num.max<u64>(b.cols.len(), 1)
+        while b.sort is .Table && k + wide < b.flows.len() && b.flows[k + wide].y - b.over_y <= y - b.y { k += wide }
+        let f = b.flows[k]
+        let down = if f.laid.lines.len() > 0 { f.laid.lines[0].y } else { 0.0 }
+        return (Place { block: i.to_u32(), at: f.start.to_u32() }, b.y + f.y + down - b.over_y)
+    }
+    let f = b.flows[0]
+    let n = f.laid.lines[f.laid.line_at(y - b.y - f.y)]
+    (Place { block: i.to_u32(), at: (f.start + n.from.to_u64()).to_u32() }, b.y + f.y + n.y)
+}

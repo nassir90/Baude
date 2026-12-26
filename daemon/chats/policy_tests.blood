@@ -1,0 +1,60 @@
+namespace chats_tests
+
+test "a contained Claude can't run a command outside or read the keys" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let state = daemon.real(dir.path())
+        let said = daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), "/home/ada", ""), .Workspace, "/work/app")
+        for part in ["\"enabled\":true", "\"failIfUnavailable\":true", "\"allowUnsandboxedCommands\":false", "\"Read(/${state}/**)\"", "\"/work/app/.git/hooks\"",
+            "\"Edit(//work/app/.git/config.worktree)\"", "\"/home/ada/Library/Keychains\""] { assert said.contains(part) }
+        assert !said.contains("\"Write\"")
+        assert daemon.chats.claude_settings(daemon.chats.kept_from(dir.path(), "/home/ada", ""), .ReadOnly, "/work/app").contains("\"Write\"")
+    }
+}
+
+test "a Bot's own folder is left to it, and all beside it on the way kept from it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let state = daemon.real(dir.path())
+        std.sys.Fs.make_dir_all("$state/bots/ada/docs")?
+        std.sys.Fs.make_dir_all("$state/bots/other")?
+        let said = daemon.chats.claude_settings(daemon.chats.kept_from(state, "/home/ada", "$state/bots/ada/docs"), .Workspace, "/work/app")
+        assert said.contains("\"Read(/$state/bots/other)\"")
+        assert said.contains("\"Read(/$state/access.json)\"")
+        assert !said.contains("\"Read(/$state)\"")
+        assert !said.contains("\"Read(/$state/bots/ada/docs)\"")
+    }
+}
+
+test "a contained agent works in a folder of its own, not in the home folder, one above it or one of settings" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let home = daemon.real(dir.path())
+        for at in ["$home/work/app", "$home/state-files/c1"] { assert daemon.chats.holds_agent("$home/state", home, at) }
+        for at in [home.clone(), "/", "$home/.claude/skills", "$home/.ssh", "$home/state/sessions", "work"] { assert !daemon.chats.holds_agent("$home/state", home, at) }
+    }
+}
+
+fn from_another(owner: str, acting: str) -> str { "{\"id\":\"c1\",\"cwd\":\"/w\",\"created\":1.0,\"started_by\":{\"id\":\"0c0c0c0c-0000-4000-8000-000000000003\",\"verified\":true,\"operator\":\"$owner\",\"acting\":\"$acting\",\"chat\":true,\"session\":\"x\",\"ours\":false}}" }
+
+test "a chat started from this machine's own user's other machine for somebody else is held to what they may do" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let (ada, sam) = ("0a0a0a0a-0000-4000-8000-000000000001", "0b0b0b0b-0000-4000-8000-000000000002")
+        for (acting, held) in [(sam.clone(), true), (ada.clone(), false)] {
+            daemon.keep("$at/access.json", "{\"grants\":[{\"who\":\"operator:$sam\",\"level\":\"baude_write\"}]}")
+            daemon.keep("$at/sessions/c1.json", from_another(ada, acting))
+            let h = daemon.Host.blank()
+            h.dir = at.clone()
+            daemon.start(mut h)
+            h.core.access.owner = ada.clone()
+            assert daemon.chats.forced(h, "c1") == held && daemon.chats.contained(h, "c1") == held
+            assert (daemon.chats.policy(h, "c1").level == .BaudeWrite) == held
+        }
+    }
+}

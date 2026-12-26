@@ -1,0 +1,790 @@
+/// A chat's `agy acp` session (Google's Antigravity): its Agent Client Protocol, said as Claude Code's stream-json. Its
+/// subagents are followed in its own records (agy_records.blood).
+namespace daemon.codex
+
+/// How long nothing's said before a turn agy began by itself is over.
+const OWN_TURN_QUIET: f64 = 3.0
+/// How often its subagents' records are looked at.
+const POLL: f64 = 1.0
+/// A tool's output, at most this many characters of its end.
+pub const MOST_OUTPUT: u64 = 32000
+
+/// What a chat's session starts with.
+pub struct AgyStart {
+    pub cwd: str
+    pub model: str
+    pub resume: Option<str> = .None
+    pub mode: str = "default"
+    pub instructions: str = ""
+    pub profile: str = ""
+    /// Where it keeps its conversations (`agy_brain`).
+    pub brain: str = ""
+    /// Its MCP servers, as `agy_servers` has them.
+    pub servers: std.json.Value = daemon.js.list([])
+    /// Tools run without asking, by their names or titles.
+    pub allowed_tools: Vec<str> = []
+}
+
+/// Whose request it was: agy's own opening, or a head's by its id.
+pub enum For { Opening, Head { id: std.json.Value } }
+
+/// What a request of ours was for.
+pub enum Then {
+    Initialized
+    Opened
+    /// A resume, which agy may not know: a new session then, with these params.
+    Unknown { fresh: std.json.Value }
+    SetMode { asked: For, mode: str }
+    /// A model picked, by its config option or not.
+    Model { asked: For, by_config: bool }
+    /// A turn's prompt; `steer`: one sent into a turn, kept for a turn of its own if it's refused.
+    Prompt { steer: Option<std.json.Value> }
+}
+
+/// A permission asked for: agy's id for it, and the options it gave.
+pub struct AgyAsk { id: std.json.Value, options: std.json.Value }
+
+pub struct Session {
+    pub now: f64 = 0.0
+    cwd: str
+    model: str
+    mode: str
+    profile: str
+    servers: std.json.Value
+    allowed_tools: Vec<str>
+    /// Told with its first prompt when its session can't be told them.
+    instructions: str
+    resume: Option<str>
+    ids: u64 = 0
+    pending: Map<u64, Then> = Map.new<u64, Then>()
+    thread: Option<str> = .None
+    turn: bool = false
+    /// When a turn agy began by itself is taken as over: nothing said till then.
+    own_turn: Option<f64> = .None
+    /// The prompts of the turn not over yet: its own, and those steered into it.
+    prompts: Set<u64> = Set.new<u64>()
+    turn_error: Option<str> = .None
+    turn_cancelled: bool = false
+    /// A message was steered in: what's said next is another reply.
+    split: bool = false
+    text: str = ""
+    text_id: str = ""
+    thought: str = ""
+    /// The calls going on, by their id: the name each was told as.
+    tools: Map<str, str> = Map.new<str, str>()
+    started_at: f64 = 0.0
+    config: std.json.Value = daemon.js.list([])
+    modes: Vec<str> = []
+    inputs: Vec<std.json.Value> = []
+    asks: Vec<AgyAsk> = []
+    context_usage: Option<std.json.Value> = .None
+    last_text: str = ""
+    helpers: Helpers
+    poll_at: Option<f64> = .None
+    stopped: bool = false
+    /// Whether its session opened; `.None`, not known yet.
+    pub opened: Option<bool> = .None
+    said: u64 = 0
+}
+
+pub fn Session.of(start: AgyStart) -> Session {
+    Session {
+        cwd: start.cwd.clone()
+        model: start.model.clone()
+        mode: start.mode.clone()
+        profile: start.profile.clone()
+        servers: start.servers.clone()
+        allowed_tools: start.allowed_tools.clone()
+        instructions: start.instructions.clone()
+        resume: start.resume.clone()
+        helpers: Helpers { brain: start.brain.clone() }
+    }
+}
+
+// ---- its modes, models and words
+
+/// agy's name for one of Baude's permission modes, "" for one it doesn't have.
+pub fn agy_native(mode: str) -> str {
+    for (ours, its) in [("default", "default"), ("acceptEdits", "accept-edits"), ("plan", "plan"), ("auto", "auto"), ("bypassPermissions", "default")] {
+        if ours == mode { return its.clone() }
+    }
+    ""
+}
+
+/// A mode an Antigravity chat can be in, else Manual.
+pub fn agy_mode(mode: str) -> str { if agy_native(mode).len > 0 { mode.clone() } else { "default" } }
+
+/// One of the models an account's agy offers, as an Info lists it.
+priv fn agy_choice(value: str, name: str, description: str) -> std.json.Value {
+    daemon.js.obj([("value", daemon.js.s("antigravity/$value")), ("resolvedModel", daemon.js.s(value)), ("displayName", daemon.js.s(name)), ("description", daemon.js.s(description))])
+}
+
+pub fn agy_default() -> std.json.Value { daemon.js.obj([("value", daemon.js.s("antigravity/default")), ("displayName", daemon.js.s("Antigravity (default model)"))]) }
+
+priv fn agy_add(mut out: Vec<std.json.Value>, mut seen: Set<str>, entry: std.json.Value) {
+    let value = daemon.js.text_in(entry, "value")
+    if value.len == 0 || !seen.insert(value.clone()) { return }
+    let name = daemon.js.text_in(entry, "name")
+    out.push(agy_choice(value, if name.len > 0 { name } else { value.clone() }, daemon.js.text_in(entry, "description")))
+}
+
+/// The models in a session's config options, those in groups too; empty when it has none to choose.
+pub fn agy_models(config: std.json.Value) -> Vec<std.json.Value> {
+    for at in 0..config.len() {
+        let .Some(option) = config.at_view(at) else { break }
+        if daemon.js.text_in(option, "id") != "model" || daemon.js.text_in(option, "type") != "select" { continue }
+        let out: Vec<std.json.Value> = [agy_default()]
+        let seen = Set.new<str>()
+        let .Some(entries) = option.get_view("options") else { return out }
+        for i in 0..entries.len() {
+            let .Some(entry) = entries.at_view(i) else { break }
+            let group = daemon.js.some(entry, "options")
+            if group is .Some(g) { for k in 0..g.len() { if g.at_view(k) is .Some(e) { agy_add(mut out, mut seen, e) } } }
+            else { agy_add(mut out, mut seen, entry) }
+        }
+        return out
+    }
+    []
+}
+
+priv fn number_at(text: str, from: u64) -> (u64, u64) {
+    let end = text.skip_bytes(from) { c => c >= '0' && c <= '9' }
+    let n: u64 = 0
+    for at in from..std.num.min<u64>(end, from + 9) { n = n * 10 + (text.byte(at) - '0').to_u64() }
+    (n, end)
+}
+
+/// Whether this agy serves clients it doesn't know: 1.5.1 is the first that does. One that doesn't say is let be.
+pub fn agy_supported(version: str) -> bool {
+    let at: u64 = if version.starts_with("agy_acp_server_") { 15 } else if version.starts_with("v") { 1 } else { 0 }
+    let parts: Vec<u64> = []
+    for i in 0..3 {
+        let (n, end) = number_at(version, at)
+        if end == at { return true }
+        parts.push(n)
+        if i < 2 { if end >= version.len || version.byte(end) != '.' { return true } }
+        at = end + 1
+    }
+    if parts[0] != 1 { return parts[0] > 1 }
+    if parts[1] != 5 { return parts[1] > 5 }
+    parts[2] >= 1
+}
+
+/// When the quota a reply of agy's says is used up resets ("⚠ Individual quota reached. … Resets in 3h50m55s."),
+/// `.None` if it doesn't say one is.
+pub fn quota_reset(reply: str, now: f64) -> Option<f64> {
+    for line in split_lines(reply.lower()) {
+        let .Some(said) = std.text.find_sub_in(line, 0, line.len, "quota reached") else { continue }
+        let .Some(at) = std.text.find_sub_in(line, said, line.len, "resets in") else { continue }
+        let i = line.skip_bytes(at + 9) { c => c == ' ' || c == '\t' }
+        if i == at + 9 { continue }
+        let left: f64 = 0.0
+        let any = false
+        for at_unit in 0..3 {
+            let unit: u8 = if at_unit == 0 { 'h' } else if at_unit == 1 { 'm' } else { 's' }
+            let seconds: f64 = if at_unit == 0 { 3600.0 } else if at_unit == 1 { 60.0 } else { 1.0 }
+            let from = line.skip_bytes(i) { c => c == ' ' }
+            let (n, end) = number_at(line, from)
+            if end == from || end >= line.len || line.byte(end) != unit { continue }
+            left += n.to_f64() * seconds
+            any = true
+            i = end + 1
+        }
+        if any { return .Some(now + left) }
+    }
+    .None
+}
+
+/// A user message's content as a prompt's blocks, or why it can't be one.
+pub fn agy_prompt(message: std.json.Value) -> Vec<std.json.Value> fails { Unsendable } {
+    let .Some(content) = daemon.js.some(part(message, "message"), "content") else { return [result_text("")] }
+    if content.as_str() is .Some(t) { return [result_text(t)] }
+    let out: Vec<std.json.Value> = []
+    if !content.is_array() { return out }
+    for at in 0..content.len() {
+        let .Some(block) = content.at_view(at) else { break }
+        let kind = daemon.js.said_in(block, "type")
+        if kind == "text" { out.push(result_text(daemon.js.said_in(block, "text"))); continue }
+        if kind != "image" { fail Unsendable { why: "Antigravity cannot send a ${if kind.len > 0 { kind } else { "None" }} attachment" } }
+        let source = part(block, "source")
+        if daemon.js.text_in(source, "type") != "base64" { fail Unsendable { why: "Antigravity images must contain base64 data" } }
+        let type_of = daemon.js.text_in(source, "media_type")
+        out.push(daemon.js.obj([("type", daemon.js.s("image")), ("data", daemon.js.s_or_null(daemon.js.opt_text(source, "data"))), ("mimeType", daemon.js.s(if type_of.len > 0 { type_of } else { "image/png" }))]))
+    }
+    out
+}
+
+/// The host's tool servers ({name: {command, args, env}}) as ACP's list of them: those run by a command.
+pub fn agy_servers(servers: std.json.Value) -> std.json.Value {
+    let names = keys_of(servers)
+    names.sort()
+    let out: Vec<std.json.Value> = []
+    for name in names {
+        let entry = part(servers, name)
+        let command = daemon.js.text_in(entry, "command")
+        if command.len == 0 { continue }
+        let env: Vec<std.json.Value> = []
+        let vars = part(entry, "env")
+        for key in keys_of(vars) { env.push(daemon.js.obj([("name", daemon.js.s(key)), ("value", daemon.js.s(daemon.js.text_in(vars, key)))])) }
+        let args: Vec<str> = []
+        if entry.get_view("args") is .Some(a) { args = texts_of(a) }
+        out.push(daemon.js.obj([("name", daemon.js.s(name)), ("command", daemon.js.s(command)), ("args", daemon.js.texts(args)), ("env", daemon.js.list(env))]))
+    }
+    daemon.js.list(out)
+}
+
+/// A call of agy's (a tool_call, or what a permission's asked for) as Claude Code's.
+priv fn agy_call(update: std.json.Value) -> Call {
+    let title = daemon.js.said_in(update, "title")
+    if title.len == 0 { title = "Antigravity tool" }
+    let input = nothing()
+    if update.get_view("rawInput") is .Some(raw) {
+        if daemon.js.truthy(raw) { input = if raw.is_object() { raw.to_owned() } else { daemon.js.obj([("input", raw.to_owned())]) } }
+    }
+    if one_of(title.trim().lower(), ["search_web", "web_search", "websearch", "search web", "search the web", "web search", "google_web_search"]) {
+        return Call { name: "WebSearch", input }
+    }
+    named_call(title, input, daemon.js.text_in(update, "kind"))
+}
+
+/// What a call of agy's came to: its content's texts, else its raw output.
+priv fn agy_output(update: std.json.Value) -> str {
+    let parts: Vec<str> = []
+    if update.get_view("content") is .Some(content) {
+        if content.is_array() {
+            for at in 0..content.len() {
+                let .Some(c) = content.at_view(at) else { break }
+                let text = daemon.js.said_in(part(c, "content"), "text")
+                if text.len == 0 { text = daemon.js.text_in(c, "text") }
+                if text.len > 0 { parts.push(text) }
+            }
+        }
+    }
+    let output = std.text.join(parts, "\n")
+    if output.len > 0 { return output }
+    let .Some(raw) = daemon.js.some(update, "rawOutput") else { return "" }
+    if raw.as_str() is .Some(text) { return text.clone() }
+    let line = daemon.js.line_of(raw)
+    try { std.json.format_pretty(line)? } catch { _ => line }
+}
+
+/// The last `most` characters of a text, and whether any were cut.
+pub fn tail_of(text: str, most: u64) -> (str, bool) {
+    let n = text.char_count()
+    if n <= most { return (text.clone(), false) }
+    let skip = n - most
+    let at: u64 = 0
+    while skip > 0 && at < text.len {
+        at += 1
+        while at < text.len && text.byte(at) >= 128 && text.byte(at) < 192 { at += 1 }
+        skip -= 1
+    }
+    (text[at..text.len].clone(), true)
+}
+
+// ---- what it's sent
+
+priv fn Session.rpc(mut w: Session, mut io: Io, method: str, move params: std.json.Value, move then: Then) -> u64 {
+    w.ids += 1
+    w.pending.insert(w.ids, move then)
+    write(mut io, daemon.js.obj([("jsonrpc", daemon.js.s("2.0")), ("id", daemon.js.n(w.ids)), ("method", daemon.js.s(method)), ("params", move params)]))
+    w.ids
+}
+
+priv fn Session.permit(w: Session, mut io: Io, id: std.json.Value, option: str) {
+    let outcome = if option.len > 0 { daemon.js.obj([("outcome", daemon.js.s("selected")), ("optionId", daemon.js.s(option))]) } else { daemon.js.obj([("outcome", daemon.js.s("cancelled"))]) }
+    write(mut io, daemon.js.obj([("jsonrpc", daemon.js.s("2.0")), ("id", id.clone()), ("result", daemon.js.obj([("outcome", move outcome)]))]))
+}
+
+priv fn Session.cancel(w: Session, mut io: Io) {
+    write(mut io, daemon.js.obj([("jsonrpc", daemon.js.s("2.0")), ("method", daemon.js.s("session/cancel")), ("params", daemon.js.obj([("sessionId", daemon.js.s_or_null(w.thread))]))]))
+}
+
+pub fn Session.start(mut w: Session, mut io: Io) {
+    let files = daemon.js.obj([("readTextFile", daemon.js.b(false)), ("writeTextFile", daemon.js.b(false))])
+    let can = daemon.js.obj([("fs", move files), ("terminal", daemon.js.b(false))])
+    let client = daemon.js.obj([("name", daemon.js.s("baude")), ("title", daemon.js.s("Baude")), ("version", daemon.js.s("1"))])
+    let _ = w.rpc(mut io, "initialize", daemon.js.obj([("protocolVersion", daemon.js.i(1)), ("clientCapabilities", move can), ("clientInfo", move client)]), .Initialized)
+}
+
+priv fn Session.initialized(mut w: Session, mut io: Io, result: std.json.Value) {
+    if daemon.js.opt_int(result, "protocolVersion") != .Some(1) { w.fail(mut io, "Antigravity does not support ACP v1"); return }
+    let version = daemon.js.said_in(part(result, "agentInfo"), "version")
+    if !agy_supported(version) { w.fail(mut io, "Antigravity $version cannot serve Baude; update agy to 1.5.1 or later"); return }
+    let caps = part(result, "agentCapabilities")
+    let can = part(caps, "sessionCapabilities")
+    let p: Vec<(str, std.json.Value)> = [("cwd", daemon.js.s(w.cwd)), ("mcpServers", w.servers.clone())]
+    if w.instructions.len > 0 {
+        if daemon.js.some(can, "systemPrompt").is_some() {
+            p.push(("systemPrompt", daemon.js.obj([("mode", daemon.js.s("append")), ("content", daemon.js.list([result_text(w.instructions)]))])))
+            w.instructions = ""
+        } else if daemon.js.flag_in(part(part(part(caps, "_meta"), "antigravity"), "systemPrompt"), "append") {
+            p.push(("_meta", daemon.js.obj([("antigravity", daemon.js.obj([("systemPrompt", daemon.js.obj([("append", daemon.js.s(w.instructions))]))]))])))
+            w.instructions = ""
+        }
+    }
+    let params = daemon.js.obj(move p)
+    let .Some(resume) = w.resume.clone() else { let _ = w.rpc(mut io, "session/new", move params, .Opened); return }
+    let method = if daemon.js.some(can, "resume").is_some() { "session/resume" } else if daemon.js.flag_in(caps, "loadSession") { "session/load" } else { "" }
+    if method.len == 0 { w.fail(mut io, "Antigravity cannot resume this session"); return }
+    let fresh = params.clone()
+    daemon.js.put(mut params, "sessionId", daemon.js.s(resume))
+    let _ = w.rpc(mut io, method, move params, .Unknown { fresh })
+}
+
+priv fn Session.is_open(mut w: Session, mut io: Io, result: std.json.Value) {
+    let id = daemon.js.text_in(result, "sessionId")
+    w.thread = if id.len > 0 { .Some(id) } else { w.resume.clone() }
+    if w.thread.is_none() { w.fail(mut io, "Antigravity did not return a session ID"); return }
+    w.set_config(mut io, result)
+    let modes = part(result, "modes")
+    w.modes.clear()
+    if modes.get_view("availableModes") is .Some(all) { for at in 0..all.len() { if all.at_view(at) is .Some(m) { w.modes.push(daemon.js.text_in(m, "id")) } } }
+    let why = w.unoffered(w.mode)
+    if why.len > 0 { w.fail(mut io, why); return }
+    let native = agy_native(w.mode)
+    let current = daemon.js.text_in(modes, "currentModeId")
+    // (agy opens and resumes each session in Default)
+    if native != (if current.len > 0 { current } else { "default" }) { w.change_mode(mut io, native, .Opening, w.mode.clone()) }
+    else { w.select_model(mut io, .Opening) }
+}
+
+priv fn Session.change_mode(mut w: Session, mut io: Io, native: str, move asked: For, mode: str) {
+    let params = daemon.js.obj([("sessionId", daemon.js.s_or_null(w.thread)), ("modeId", daemon.js.s(native))])
+    let _ = w.rpc(mut io, "session/set_mode", move params, .SetMode { asked: move asked, mode: mode.clone() })
+}
+
+/// Why this agy can't run in one of Baude's permission modes, "" when it can.
+priv fn Session.unoffered(w: Session, mode: str) -> str {
+    let native = agy_native(mode)
+    if native.len == 0 { return "Unsupported Antigravity permission mode: $mode" }
+    if native != "default" && !w.modes.contains(native) { return "This Antigravity runtime does not offer $native mode" }
+    ""
+}
+
+/// `from`'s config options kept; the models among them said, for the account's catalog.
+priv fn Session.set_config(mut w: Session, mut io: Io, from: std.json.Value) {
+    w.config = if from.get_view("configOptions") is .Some(c) { if c.is_array() { c.to_owned() } else { daemon.js.list([]) } } else { daemon.js.list([]) }
+    let choices = agy_models(w.config)
+    if choices.len() == 0 { return }
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("_agy_models")), ("choices", daemon.js.list(move choices)), ("profile", daemon.js.s(w.profile))]))
+}
+
+priv fn Session.select_model(mut w: Session, mut io: Io, move asked: For) {
+    let wanted = w.model.clone()
+    while wanted.starts_with("antigravity/") { wanted = wanted[12..wanted.len].clone() }
+    if wanted == "default" { w.model_done(mut io, asked, ""); return }
+    let choices = agy_models(w.config)
+    let known = choices.len() == 0
+    for c in choices { if daemon.js.text_in(c, "resolvedModel") == wanted { known = true } }
+    if !known { w.model_done(mut io, asked, "Antigravity model $wanted is unavailable for this account"); return }
+    if w.config.len() > 0 {
+        let params = daemon.js.obj([("sessionId", daemon.js.s_or_null(w.thread)), ("configId", daemon.js.s("model")), ("value", daemon.js.s(wanted))])
+        let _ = w.rpc(mut io, "session/set_config_option", move params, .Model { asked: move asked, by_config: true })
+        return
+    }
+    let params = daemon.js.obj([("sessionId", daemon.js.s_or_null(w.thread)), ("modelId", daemon.js.s(wanted))])
+    let _ = w.rpc(mut io, "session/set_model", move params, .Model { asked: move asked, by_config: false })
+}
+
+priv fn Session.model_done(mut w: Session, mut io: Io, asked: For, error: str) {
+    match asked {
+        .Opening => if error.len > 0 { w.fail(mut io, error) } else { w.ready(mut io) },
+        .Head { id } => if error.len > 0 { reply_error(mut io, id, error) } else { reply(mut io, id, nothing()) },
+    }
+}
+
+priv fn Session.applied(w: Session) -> std.json.Value { daemon.js.obj([("model", daemon.js.s(w.model)), ("effort", daemon.js.null())]) }
+
+priv fn Session.ready(mut w: Session, mut io: Io) {
+    w.opened = .Some(true)
+    system(mut io, "init", [("session_id", daemon.js.s_or_null(w.thread)), ("model", daemon.js.s(w.model))])
+    reply(mut io, daemon.js.s(INIT_RID), daemon.js.obj([("current_permission_mode", daemon.js.s(w.mode)), ("commands", daemon.js.list([])), ("applied", w.applied())]))
+    w.advance(mut io)
+}
+
+/// It can't go on: its start refused, the turn ended with why, and it's stopped.
+priv fn Session.fail(mut w: Session, mut io: Io, error: str) {
+    w.flush_thought(mut io)
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("_stopping"))]))
+    if w.opened.is_none() { w.opened = .Some(false) }
+    reply_error(mut io, daemon.js.s(INIT_RID), error)
+    w.result(mut io, .Some(error.clone()), false)
+    w.stopped = true
+    w.own_turn = .None
+    w.poll_at = .None
+    io.kill = true
+}
+
+// ---- its turns
+
+priv fn Session.begin(mut w: Session) {
+    w.turn = true
+    w.last_text = ""
+    w.text = ""
+    w.text_id = ""
+    w.thought = ""
+    w.started_at = w.now
+    w.turn_error = .None
+    w.turn_cancelled = false
+}
+
+priv fn Session.prompt(mut w: Session, mut io: Io, move prompt: Vec<std.json.Value>, move steer: Option<std.json.Value>) {
+    let params = daemon.js.obj([("sessionId", daemon.js.s_or_null(w.thread)), ("prompt", daemon.js.list(move prompt))])
+    let id = w.rpc(mut io, "session/prompt", move params, .Prompt { steer: move steer })
+    let _ = w.prompts.insert(id)
+}
+
+/// Its next message run as a turn, if none's going.
+priv fn Session.advance(mut w: Session, mut io: Io) {
+    while w.thread.is_some() && !w.turn && w.inputs.len() > 0 {
+        let message = w.inputs.remove(0) ?? daemon.js.null()
+        w.begin()
+        w.tools.clear()
+        match (try agy_prompt(message)) {
+            .Err(e) => w.over(mut io, .Some(e.why.clone()), false),
+            .Ok(blocks) => {
+                let prompt: Vec<std.json.Value> = []
+                if w.instructions.len > 0 { prompt.push(result_text(w.instructions)); w.instructions = "" }
+                for b in blocks { prompt.push(b.clone()) }
+                w.prompt(mut io, move prompt, .None)
+            }
+        }
+    }
+}
+
+/// A message sent while a turn goes on given to it at once; one that can't be sent waits for its own turn, to say why.
+priv fn Session.steer(mut w: Session, mut io: Io, message: std.json.Value) {
+    match (try agy_prompt(message)) {
+        .Err(_) => w.inputs.push(message.clone()),
+        .Ok(prompt) => { w.split = true; w.prompt(mut io, prompt.clone(), .Some(message.clone())) }
+    }
+}
+
+priv fn Session.prompt_over(mut w: Session, mut io: Io, id: u64, error: Option<str>, cancelled: bool) {
+    let _ = w.prompts.remove(id)
+    if w.turn_error.is_none() { w.turn_error = error.clone() }
+    w.turn_cancelled = w.turn_cancelled || cancelled
+    if w.prompts.len() > 0 || !w.turn { return }
+    let why = w.turn_error.clone()
+    let interrupted = w.turn_cancelled && why.is_none()
+    w.finish(mut io, why, interrupted)
+}
+
+/// agy said something: with no turn going, one of its own begins (a call's end alone isn't one); with one of its own
+/// going, that goes on.
+priv fn Session.unprompted(mut w: Session, update: std.json.Value) {
+    if w.turn && w.own_turn.is_none() { return }
+    if !w.turn {
+        let kind = daemon.js.text_in(update, "sessionUpdate")
+        if (kind == "tool_call" || kind == "tool_call_update") && w.tools.contains(daemon.js.text_in(update, "toolCallId")) { return }
+        w.begin()
+    }
+    w.own_turn = .Some(w.now + OWN_TURN_QUIET)
+}
+
+priv fn Session.own_turn_over(mut w: Session, mut io: Io, interrupted: bool) {
+    if w.own_turn.is_none() { return }
+    w.own_turn = .None
+    w.finish(mut io, .None, interrupted)
+}
+
+priv fn Session.finish(mut w: Session, mut io: Io, error: Option<str>, interrupted: bool) {
+    w.over(mut io, error, interrupted)
+    w.advance(mut io)
+}
+
+/// A turn's end said.
+priv fn Session.over(mut w: Session, mut io: Io, error: Option<str>, interrupted: bool) {
+    w.flush_thought(mut io)
+    w.flush_text(mut io)
+    let why = error.clone()
+    if why.is_none() && !interrupted {
+        // (its quota notice is a reply like any other: the turn a usage limit stopped, as Claude's and Codex's are, BaudeInternal#346)
+        if quota_reset(w.last_text, w.now) is .Some(reset) {
+            emit(mut io, daemon.js.obj([("type", daemon.js.s("_limit_reset")), ("reset", daemon.js.f(reset))]))
+            emit(mut io, daemon.js.obj([("type", daemon.js.s("_agy_exhausted")), ("reset", daemon.js.f(reset)), ("profile", daemon.js.s(w.profile)), ("model", daemon.js.s(w.model))]))
+            why = .Some(w.last_text.trim())
+        }
+    }
+    w.turn = false
+    w.asks.clear()
+    w.result(mut io, why, interrupted)
+}
+
+priv fn Session.result(w: Session, mut io: Io, error: Option<str>, interrupted: bool) {
+    let took = if w.started_at > 0.0 { ((w.now - w.started_at) * 1000.0).to_i64() } else { 0 }
+    turn_result(mut io, w.last_text, error, interrupted, daemon.js.i(positive(took)), nothing())
+}
+
+// ---- what it says
+
+/// An id for a message agy gives none.
+priv fn Session.new_id(mut w: Session) -> str {
+    w.said += 1
+    "agy-${w.thread.clone() ?? ""}-${(w.now * 1000.0).to_i64()}-${w.said}"
+}
+
+priv fn Session.assistant(w: Session, mut io: Io, id: str, move block: std.json.Value) {
+    let message = daemon.js.obj([("id", daemon.js.s(id)), ("role", daemon.js.s("assistant")), ("model", daemon.js.s(w.model)), ("content", daemon.js.list([move block]))])
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("assistant")), ("message", move message)]))
+}
+
+priv fn Session.words(mut w: Session, mut io: Io, update: std.json.Value, thinking: bool) {
+    let block = part(update, "content")
+    if daemon.js.text_in(block, "type") != "text" { return }
+    let text = daemon.js.said_in(block, "text")
+    if text.len == 0 { return }
+    if w.split { w.split = false; w.flush_thought(mut io); w.flush_text(mut io) }
+    if thinking { w.flush_text(mut io); w.thought.push(text); return }
+    w.flush_thought(mut io)
+    if w.text.len == 0 {
+        w.text_id = w.new_id()
+        message_start(mut io, w.text_id)
+        block_start(mut io, 0, "text")
+    }
+    w.text.push(text)
+    w.last_text.push(text)
+    block_delta(mut io, 0, "text", text)
+}
+
+priv fn Session.flush_thought(mut w: Session, mut io: Io) {
+    if w.thought.len == 0 { return }
+    let id = w.new_id()
+    w.assistant(mut io, id, thinking_block(w.thought))
+    w.thought = ""
+}
+
+priv fn Session.flush_text(mut w: Session, mut io: Io) {
+    if w.text.len == 0 { return }
+    w.assistant(mut io, w.text_id, text_block(w.text))
+    w.text = ""
+    w.text_id = ""
+}
+
+priv fn Session.tool(mut w: Session, mut io: Io, update: std.json.Value) {
+    let id = daemon.js.text_in(update, "toolCallId")
+    if id.len == 0 { return }
+    if !w.tools.contains(id) {
+        w.flush_thought(mut io)
+        w.flush_text(mut io)
+        let call = agy_call(update)
+        w.tools.insert(id.clone(), call.name.clone())
+        assistant(mut io, "", id, [tool_block(id, call.name, call.input.clone())])
+        if call.name == "Agent" { w.helpers.started(mut io, id, call.input, w.now) }
+    }
+    let status = daemon.js.text_in(update, "status")
+    if status != "completed" && status != "failed" { return }
+    let (output, cut) = tail_of(agy_output(update), MOST_OUTPUT)
+    tool_result(mut io, "", id, daemon.js.s(if cut { "[Earlier output truncated]\n$output" } else { output }), status == "failed")
+    let _ = w.tools.remove(id)
+}
+
+priv fn Session.updated(mut w: Session, mut io: Io, params: std.json.Value) {
+    if w.thread.is_none() || daemon.js.opt_text(params, "sessionId") != w.thread { return }
+    let update = part(params, "update")
+    let kind = daemon.js.text_in(update, "sessionUpdate")
+    let tool = kind == "tool_call" || kind == "tool_call_update"
+    if tool || kind == "agent_message_chunk" || kind == "agent_thought_chunk" { w.unprompted(update) }
+    if tool { w.tool(mut io, update) }
+    else if kind == "agent_message_chunk" { w.words(mut io, update, false) }
+    else if kind == "agent_thought_chunk" { w.words(mut io, update, true) }
+    else if kind == "config_option_update" { w.set_config(mut io, update) }
+    else if kind == "usage_update" { w.used(mut io, update) }
+}
+
+priv fn Session.used(mut w: Session, mut io: Io, update: std.json.Value) {
+    let used = number(update, "used")
+    let size = number(update, "size")
+    let usage = daemon.js.obj([("totalTokens", used.clone()), ("maxTokens", size.clone()), ("showWithoutLimit", daemon.js.b(true))])
+    w.context_usage = .Some(usage.clone())
+    system(mut io, "codex_context", [("usage", move usage)])
+    if used.is_null() || size.is_null() { return }
+    // (kept for its account's usage by the host)
+    let cost = part(update, "cost")
+    emit(mut io, daemon.js.obj([
+        ("type", daemon.js.s("_agy_usage")), ("profile", daemon.js.s(w.profile)), ("conversation", daemon.js.s_or_null(w.thread)), ("used", move used), ("size", move size),
+        ("cost", number(cost, "amount")), ("currency", daemon.js.s_or_null(daemon.js.opt_text(cost, "currency"))),
+    ]))
+}
+
+// ---- what it asks
+
+/// An option of those kinds, "" for none.
+priv fn option_of(options: std.json.Value, kinds: [str]) -> str {
+    for at in 0..options.len() {
+        let .Some(o) = options.at_view(at) else { break }
+        if one_of(daemon.js.text_in(o, "kind"), kinds) { return daemon.js.text_in(o, "optionId") }
+    }
+    ""
+}
+
+priv fn Session.asked(mut w: Session, mut io: Io, id: std.json.Value, params: std.json.Value) {
+    let tool = part(params, "toolCall")
+    let options = if params.get_view("options") is .Some(o) { o.to_owned() } else { daemon.js.list([]) }
+    let call = agy_call(tool)
+    // (run without asking: everything, or a tool the chat's own allowed tools name, by its title or its name)
+    if w.mode == "bypassPermissions" || w.allowed_tools.contains(daemon.js.said_in(tool, "title").trim()) || w.allowed_tools.contains(call.name) {
+        let once = option_of(options, ["allow_once"])
+        let option = if once.len > 0 { once } else { option_of(options, ["allow_always"]) }
+        if option.len > 0 { w.permit(mut io, id, option); return }
+    }
+    let _ = w.ask_taken(id)
+    w.asks.push(AgyAsk { id: id.clone(), options })
+    ask_permission(mut io, id, call.name, call.input.clone(), daemon.js.opt_text(tool, "toolCallId"))
+}
+
+priv fn Session.ask_taken(mut w: Session, id: std.json.Value) -> std.json.Value {
+    let key = daemon.js.line_of(id)
+    for at in 0..w.asks.len() {
+        if daemon.js.line_of(w.asks[at].id) != key { continue }
+        let options = w.asks[at].options.clone()
+        w.asks.remove(at) ?? AgyAsk { id: daemon.js.null(), options: daemon.js.null() }
+        return options
+    }
+    daemon.js.list([])
+}
+
+priv fn Session.decide(mut w: Session, mut io: Io, id: std.json.Value, allow: bool) {
+    let options = w.ask_taken(id)
+    w.permit(mut io, id, if allow { option_of(options, ["allow_once", "allow_always"]) } else { option_of(options, ["reject_once", "reject_always"]) })
+}
+
+// ---- its lines, and a head's
+
+/// The answer to a request of ours.
+priv fn Session.answered(mut w: Session, mut io: Io, id: u64, msg: std.json.Value) {
+    let .Some(then) = w.pending.remove(id) else { return }
+    let error = ""
+    if daemon.js.some(msg, "error") is .Some(e) {
+        error = daemon.js.said_in(e, "message")
+        if error.len == 0 { error = "Antigravity request failed" }
+    }
+    let result = part(msg, "result")
+    match move then {
+        .Initialized => if error.len > 0 { w.fail(mut io, error) } else { w.initialized(mut io, result) },
+        .Opened => if error.len > 0 { w.fail(mut io, error) } else { w.is_open(mut io, result) },
+        .Unknown { fresh } => {
+            if error.len == 0 { w.is_open(mut io, result); return }
+            // (a session this agy has never seen or has dropped: a new one, the message still sent)
+            w.resume = .None
+            let _ = w.rpc(mut io, "session/new", fresh.clone(), .Opened)
+        }
+        .SetMode { asked, mode } => match asked {
+            .Opening => if error.len > 0 { w.fail(mut io, error) } else { w.select_model(mut io, .Opening) },
+            .Head { id: rid } => if error.len > 0 { reply_error(mut io, rid, error) } else { w.mode = mode.clone(); reply(mut io, rid, nothing()) },
+        },
+        .Model { asked, by_config } => {
+            if error.len == 0 && by_config {
+                let said = result.clone()
+                if (if result.get_view("configOptions") is .Some(c) { c.len() == 0 } else { true }) { daemon.js.put(mut said, "configOptions", w.config.clone()) }
+                w.set_config(mut io, said)
+            }
+            w.model_done(mut io, asked, error)
+        }
+        .Prompt { steer } => {
+            if error.len == 0 {
+                let reason = daemon.js.text_in(result, "stopReason")
+                let why: Option<str> = if one_of(reason, ["", "end_turn", "cancelled"]) { .None } else { .Some(reason.clone()) }
+                w.prompt_over(mut io, id, why, reason == "cancelled")
+            } else if steer is .Some(message) { w.inputs.push(message.clone()); w.prompt_over(mut io, id, .None, false) }
+            else { w.prompt_over(mut io, id, .Some(error.clone()), false) }
+        }
+    }
+}
+
+/// A line of its stdout.
+pub fn Session.out(mut w: Session, line: str, mut io: Io) {
+    let .Some(msg) = daemon.js.message(line) else {
+        if line.trim().len > 0 { stderr(mut io, line.trim()) }
+        return
+    }
+    let id: std.json.Value = if msg.get_view("id") is .Some(i) { if is_id(i) { i.to_owned() } else { .Null } } else { .Null }
+    let method = daemon.js.text_in(msg, "method")
+    if method == "session/update" { w.updated(mut io, part(msg, "params")) }
+    else if method == "session/request_permission" && !id.is_null() { w.asked(mut io, id, part(msg, "params")) }
+    else if method.len > 0 {
+        if !id.is_null() {
+            let error = daemon.js.obj([("code", daemon.js.i(-32601)), ("message", daemon.js.s("Unsupported Antigravity request: $method"))])
+            write(mut io, daemon.js.obj([("jsonrpc", daemon.js.s("2.0")), ("id", move id), ("error", move error)]))
+        }
+    } else if id.as_i64() is .Some(n) { if n >= 0 { w.answered(mut io, n.to_u64(), msg) } }
+    w.rewake(mut io)
+}
+
+/// A line of its stderr.
+pub fn Session.err(w: Session, line: str, mut io: Io) { if line.trim().len > 0 { stderr(mut io, line.trim()) } }
+
+/// A message for it, in Claude Code's terms: what's not one of these is passed over.
+pub fn Session.input(mut w: Session, msg: std.json.Value, mut io: Io) {
+    let type_of = daemon.js.text_in(msg, "type")
+    if type_of == "user" {
+        if w.turn && w.prompts.len() > 0 { w.steer(mut io, msg) } else { w.inputs.push(msg.clone()); w.advance(mut io) }
+    } else if type_of == "control_response" {
+        let response = part(msg, "response")
+        let allow = daemon.js.text_in(part(response, "response"), "behavior") == "allow"
+        if response.get_view("request_id") is .Some(id) { if is_id(id) { w.decide(mut io, id, allow) } }
+    } else if type_of == "control_request" {
+        let id: std.json.Value = if msg.get_view("request_id") is .Some(i) { if is_id(i) { i.to_owned() } else { .Null } } else { .Null }
+        w.request(mut io, id, part(msg, "request"))
+    }
+    w.rewake(mut io)
+}
+
+priv fn Session.request(mut w: Session, mut io: Io, id: std.json.Value, request: std.json.Value) {
+    let subtype = daemon.js.said_in(request, "subtype")
+    let model = daemon.js.said_in(request, "model")
+    if subtype == "get_context_usage" { reply(mut io, id, w.context_usage.clone() ?? nothing()) }
+    else if subtype == "get_settings" { reply(mut io, id, daemon.js.obj([("applied", w.applied())])) }
+    else if subtype == "interrupt" {
+        if w.own_turn.is_some() {
+            // (agy's own: no prompt to cancel, so over now)
+            w.cancel(mut io)
+            reply(mut io, id, daemon.js.obj([("running", daemon.js.b(true))]))
+            w.own_turn_over(mut io, true)
+            return
+        }
+        if w.turn {
+            for ask in std.mem.take(mut w.asks) { w.permit(mut io, ask.id, "") }
+            w.cancel(mut io)
+        }
+        reply(mut io, id, daemon.js.obj([("running", daemon.js.b(w.turn))]))
+    } else if subtype == "set_model" && model.starts_with("antigravity/") {
+        w.model = model
+        w.select_model(mut io, .Head { id: id.clone() })
+    } else if subtype == "set_permission_mode" {
+        let mode = daemon.js.said_in(request, "mode")
+        if mode.len == 0 { mode = "default" }
+        if w.unoffered(mode).len > 0 { reply_error(mut io, id, "Antigravity does not support that permission mode"); return }
+        w.change_mode(mut io, agy_native(mode), .Head { id: id.clone() }, mode)
+    } else if subtype == "apply_flag_settings" { reply(mut io, id, nothing()) }
+    else { reply_error(mut io, id, "Antigravity backend does not support ${if subtype.len > 0 { subtype } else { "None" }}") }
+}
+
+/// The time it asked to be woken at come: its own turn quiet long enough, its subagents' records to look at.
+pub fn Session.tick(mut w: Session, mut io: Io) {
+    if w.own_turn is .Some(at) { if at <= w.now { w.own_turn_over(mut io, false) } }
+    if w.poll_at is .Some(at) {
+        if at <= w.now {
+            w.poll_at = .None
+            if w.helpers.look(w.thread.clone() ?? "") is .Some(ask) { io.jobs.push(ask.clone()) }
+        }
+    }
+    w.rewake(mut io)
+}
+
+/// Its subagents' records looked at (`Ask.Records`).
+pub fn Session.back(mut w: Session, answer: std.json.Value, mut io: Io) {
+    w.helpers.read(mut io, answer)
+    w.rewake(mut io)
+}
+
+/// When it's to be woken: its own turn's quiet, its subagents' records looked at again.
+priv fn Session.rewake(mut w: Session, mut io: Io) {
+    if w.stopped { io.wake = .Some(.None); return }
+    if !w.helpers.open() { w.poll_at = .None } else if w.poll_at.is_none() { w.poll_at = .Some(w.now + POLL) }
+    let at = w.own_turn
+    if w.poll_at is .Some(p) { if p < (at ?? p + 1.0) { at = .Some(p) } }
+    let ms: Option<u64> = if at is .Some(t) { .Some(positive(((t - w.now) * 1000.0).to_i64()).to_u64()) } else { .None }
+    io.wake = .Some(ms)
+}

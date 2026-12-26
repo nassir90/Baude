@@ -1,0 +1,229 @@
+/// An agent as a chat has it: its program speaks its own protocol, a `Wire` turns that into Claude Code's stream-json
+/// and back. Claude's own lines pass as they are; Codex's App Server's and agy's are translated. Every message is a line
+/// of compact JSON.
+namespace daemon.codex
+
+/// What a call on a wire did. Whoever runs the program takes it after each call: `wake`, `jobs`, `write`, `emit` (after
+/// 5 ms if `settle`), `kill`, `close`, in that order.
+pub struct Io {
+    /// Lines for the chat.
+    pub emit: Vec<str> = []
+    /// Lines for the program's stdin, without their line's end.
+    pub write: Vec<str> = []
+    /// Slow things it waits on, each run off the loop (`Ask.answer`), its answer given to `back`; the program's stdout
+    /// isn't read till every one's back.
+    pub jobs: Vec<Ask> = []
+    /// A turn's end is read from its transcript's size: what claude writes in it as it says it's done, written first.
+    pub settle: bool = false
+    /// It can't go on: its stdin closed, told to end, killed if it hasn't 3 s on.
+    pub kill: bool = false
+    /// Its stdin closed.
+    pub close: bool = false
+    /// Woken (`tick`) in this many ms, or not (`.Some(.None)`); `.None`: as it was.
+    pub wake: Option<Option<u64>> = .None
+    /// How its commands are really contained, when it has said.
+    pub sandbox: Option<wire.SandboxState> = .None
+}
+
+pub fn Io.new() -> Io { Io {} }
+
+/// Codex's App Server for an account: made on the loop, where its folder and environment are known.
+pub struct AppServer {
+    pub exe: str
+    pub profile: str = ""
+    /// Its CODEX_HOME: where its sign-in is.
+    pub home: str = ""
+    /// All of its environment.
+    pub env: Map<str, str> = Map.new<str, str>()
+    /// Where its plan's limits are read.
+    pub usage: str = USAGE_URL
+}
+
+/// Something slow a wire asks for.
+pub enum Ask {
+    /// A plan's limits: `{"fresh": limits}`, null when they can't be read.
+    CodexLimits { server: AppServer },
+    /// A picture Codex looked at: `{"media_type", "data"}`, or `{"error"}`.
+    Picture { path: str },
+    /// agy's records of its subagents: `{"found": [{"tool", "conversation", "offset", "lines"}]}`.
+    Records { brain: str, thread: str, wanted: Vec<Wanted>, taken: Vec<str> },
+}
+
+pub enum Wire { Claude, Codex { thread: Thread }, Agy { session: Session } }
+
+/// What's behind it, taken out to be worked with: put back after.
+priv fn Wire.take(mut w: Wire) -> Wire { std.mem.replace(mut w, .Claude) }
+
+/// As it's started: what it's sent first. `now`, here and below: seconds since 1970.
+pub fn Wire.start(mut w: Wire, mut io: Io, now: f64) {
+    match move w.take() {
+        .Claude => (),
+        .Codex { thread } => { let t = thread; t.now = now; t.start(mut io); w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; s.start(mut io); w = .Agy { session: move s } }
+    }
+}
+
+/// A line of its stdout.
+pub fn Wire.out(mut w: Wire, line: str, mut io: Io, now: f64) {
+    match move w.take() {
+        .Claude => claude_out(line, mut io),
+        .Codex { thread } => { let t = thread; t.now = now; t.out(line, mut io); w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; s.out(line, mut io); w = .Agy { session: move s } }
+    }
+}
+
+/// A line of its stderr.
+pub fn Wire.err(mut w: Wire, line: str, mut io: Io, now: f64) {
+    match move w.take() {
+        // (marked as Claude's, which heads say as its stderr; another program's lines are said as they are)
+        .Claude => claude_noise(line, mut io),
+        .Codex { thread } => { let t = thread; t.now = now; t.notice(line, mut io); w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; s.err(line, mut io); w = .Agy { session: move s } }
+    }
+}
+
+/// A message for it, in Claude Code's terms.
+pub fn Wire.input(mut w: Wire, line: str, mut io: Io, now: f64) {
+    match move w.take() {
+        .Claude => io.write.push(line.clone()),
+        .Codex { thread } => { let t = thread; t.now = now; if daemon.js.message(line) is .Some(m) { t.input(m, mut io) }; w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; if daemon.js.message(line) is .Some(m) { s.input(m, mut io) }; w = .Agy { session: move s } }
+    }
+}
+
+/// What one of its jobs came back with.
+pub fn Wire.back(mut w: Wire, answer: str, mut io: Io, now: f64) {
+    match move w.take() {
+        .Claude => (),
+        .Codex { thread } => { let t = thread; t.now = now; t.back(daemon.js.parse(answer) ?? daemon.js.null(), mut io); w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; s.back(daemon.js.parse(answer) ?? daemon.js.null(), mut io); w = .Agy { session: move s } }
+    }
+}
+
+/// The time it asked to be woken at come.
+pub fn Wire.tick(mut w: Wire, mut io: Io, now: f64) {
+    match move w.take() {
+        .Claude => (),
+        .Codex { thread } => { let t = thread; t.now = now; w = .Codex { thread: move t } }
+        .Agy { session } => { let s = session; s.now = now; s.tick(mut io); w = .Agy { session: move s } }
+    }
+}
+
+priv fn claude_out(line: str, mut io: Io) {
+    let c = std.json.Cursor.new(line)
+    let whole = try { let end = c; end.skip_value()?; end.at_end() } catch { _ => false }
+    if !whole { claude_noise(line, mut io); return }
+    if !((try { c.kind()? } catch { _ => .Null }) is .Object) { return }
+    if (try { c.str_or("type", "")? } catch { _ => "" }) == "result" { io.settle = true }
+    io.emit.push(line.trim())
+}
+
+priv fn claude_noise(line: str, mut io: Io) {
+    let text = line.trim()
+    if text.len == 0 { return }
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("_stderr")), ("text", daemon.js.s(text)), ("claude", daemon.js.b(true))]))
+}
+
+// ---- what an agent that isn't claude tells the chat, as claude would
+
+pub fn emit(mut io: Io, v: std.json.Value) { io.emit.push(daemon.js.line_of(v)) }
+
+pub fn write(mut io: Io, v: std.json.Value) { io.write.push(daemon.js.line_of(v)) }
+
+pub fn stderr(mut io: Io, text: str) { emit(mut io, daemon.js.obj([("type", daemon.js.s("_stderr")), ("text", daemon.js.s(text))])) }
+
+/// A `system` message: its subtype, then what it says.
+pub fn system(mut io: Io, subtype: str, move says: Vec<(str, std.json.Value)>) {
+    let m: Vec<(str, std.json.Value)> = [("type", daemon.js.s("system")), ("subtype", daemon.js.s(subtype))]
+    for x in move says { m.push(move x) }
+    emit(mut io, daemon.js.obj(move m))
+}
+
+/// A head's request answered. `rid`: its id as it sent it, null if it didn't.
+pub fn reply(mut io: Io, rid: std.json.Value, move answer: std.json.Value) {
+    let r = daemon.js.obj([("subtype", daemon.js.s("success")), ("request_id", rid.clone()), ("response", move answer)])
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("control_response")), ("response", move r)]))
+}
+
+pub fn reply_error(mut io: Io, rid: std.json.Value, error: str) {
+    let r = daemon.js.obj([("subtype", daemon.js.s("error")), ("request_id", rid.clone()), ("error", daemon.js.s(error))])
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("control_response")), ("response", move r)]))
+}
+
+pub fn nothing() -> std.json.Value { daemon.js.obj([]) }
+
+/// A block of text; a stream's start of one, or an empty one, says none.
+pub fn text_block(text: str) -> std.json.Value {
+    if text.len == 0 { daemon.js.obj([("type", daemon.js.s("text"))]) } else { daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text))]) }
+}
+
+pub fn thinking_block(text: str) -> std.json.Value { daemon.js.obj([("type", daemon.js.s("thinking")), ("thinking", daemon.js.s(text))]) }
+
+pub fn tool_block(id: str, name: str, move input: std.json.Value) -> std.json.Value {
+    daemon.js.obj([("type", daemon.js.s("tool_use")), ("id", daemon.js.s(id)), ("name", daemon.js.s(name)), ("input", move input)])
+}
+
+/// A tool result's text: said even when it's empty.
+pub fn result_text(text: str) -> std.json.Value { daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text))]) }
+
+pub fn image_block(kind: str, base64: str) -> std.json.Value {
+    let source = daemon.js.obj([("type", daemon.js.s("base64")), ("media_type", daemon.js.s(kind)), ("data", daemon.js.s(base64))])
+    daemon.js.obj([("type", daemon.js.s("image")), ("source", move source)])
+}
+
+/// A whole message of the agent's. `parent`: the call of the subagent that says it, "" for the chat's own.
+pub fn assistant(mut io: Io, parent: str, id: str, move blocks: Vec<std.json.Value>) {
+    said_by(mut io, "assistant", parent, daemon.js.obj([("id", daemon.js.s(id)), ("role", daemon.js.s("assistant")), ("content", daemon.js.list(move blocks))]))
+}
+
+pub fn tool_result(mut io: Io, parent: str, id: str, move content: std.json.Value, is_error: bool) {
+    let block = daemon.js.obj([("type", daemon.js.s("tool_result")), ("tool_use_id", daemon.js.s(id)), ("content", move content), ("is_error", daemon.js.b(is_error))])
+    said_by(mut io, "user", parent, daemon.js.obj([("role", daemon.js.s("user")), ("content", daemon.js.list([move block]))]))
+}
+
+priv fn said_by(mut io: Io, kind: str, parent: str, move message: std.json.Value) {
+    let m: Vec<(str, std.json.Value)> = [("type", daemon.js.s(kind))]
+    if parent.len > 0 { m.push(("parent_tool_use_id", daemon.js.s(parent))) }
+    m.push(("message", move message))
+    emit(mut io, daemon.js.obj(move m))
+}
+
+priv fn stream(mut io: Io, move event: std.json.Value) {
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("stream_event")), ("event", move event)]))
+}
+
+pub fn message_start(mut io: Io, id: str) {
+    stream(mut io, daemon.js.obj([("type", daemon.js.s("message_start")), ("message", daemon.js.obj([("id", daemon.js.s(id))]))]))
+}
+
+/// A block begun: `kind` "text" or "thinking".
+pub fn block_start(mut io: Io, index: u64, kind: str) {
+    let block = if kind == "thinking" { thinking_block("") } else { text_block("") }
+    stream(mut io, daemon.js.obj([("type", daemon.js.s("content_block_start")), ("index", daemon.js.n(index)), ("content_block", move block)]))
+}
+
+pub fn block_delta(mut io: Io, index: u64, kind: str, text: str) {
+    let delta = daemon.js.obj([("type", daemon.js.s("${kind}_delta")), (kind.clone(), daemon.js.s(text))])
+    stream(mut io, daemon.js.obj([("type", daemon.js.s("content_block_delta")), ("index", daemon.js.n(index)), ("delta", move delta)]))
+}
+
+/// Asked whether a tool may run.
+pub fn ask_permission(mut io: Io, rid: std.json.Value, name: str, move input: std.json.Value, tool_use_id: Option<str>) {
+    let request = daemon.js.obj([
+        ("subtype", daemon.js.s("can_use_tool")), ("tool_name", daemon.js.s(name)), ("input", move input), ("tool_use_id", daemon.js.s_or_null(tool_use_id)),
+    ])
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("control_request")), ("request_id", rid.clone()), ("request", move request)]))
+}
+
+/// A turn's end: its reply, or why it failed.
+pub fn turn_result(mut io: Io, result: str, error: Option<str>, interrupted: bool, move duration_ms: std.json.Value, move usage: std.json.Value) {
+    let subtype = if interrupted { "error_during_execution" } else if error.is_some() { "error" } else { "success" }
+    let says = if error is .Some(e) { e.clone() } else { result.clone() }
+    emit(mut io, daemon.js.obj([
+        ("type", daemon.js.s("result")), ("subtype", daemon.js.s(subtype)), ("result", daemon.js.s(says)), ("is_error", daemon.js.b(error.is_some())),
+        ("duration_ms", move duration_ms), ("num_turns", daemon.js.i(1)), ("usage", move usage),
+    ]))
+}
+
+/// The id of the core's initialize: what its answer's for.
+pub const INIT_RID: str = "baude_1"

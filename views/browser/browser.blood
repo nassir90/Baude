@@ -1,0 +1,586 @@
+/// The side panel's Browser page: a chat's browser, watched and driven. What it does is `client.Pane`'s; here it's given its host, its timers, its
+/// room and the keys. The page itself is shown by the shell (`Do.Web`'s `frame`) where `draw` leaves room for it.
+namespace views.browser
+
+pub enum Msg {
+    /// back, forward or reload, as `client.Pane.go` takes them.
+    Go(str)
+    NewTab
+    Tab(str)
+    CloseTab(str)
+    ReadOnly
+    Host(str)
+    /// The network its pages go out by.
+    Exit(str)
+    /// Out in a window of its own, or back.
+    Out
+    /// On the phone this is.
+    OnPhone
+    Pdf
+    /// ⌘L, and a window's own ⌘T and ⌘R.
+    Address
+    /// A prompt answered: its id, and OK or Cancel.
+    Answer(str, bool)
+    /// Something done on the page.
+    Page(ui.InputEvent)
+    /// Something done in a box: the address, or a prompt's (`<id> text`, `<id> user`, `<id> password`).
+    Box(str, ui.InputEvent)
+    /// The Bot's browser taken into this app, though it's in use.
+    Native
+    /// Time for what's waiting, and for what moves.
+    Tick
+    Blink(str, u64)
+    /// A person's own browser, Emission.
+    Own(OwnMsg)
+}
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State { slots: u32 = 100, own: Own = Own {}, hosted: Vec<Hosted> = [] }
+
+/// A Bot whose browser is in this app, and its page in front, by the shell's number.
+struct Hosted { bot: str, slot: u32 }
+
+struct Field { key: str, e: kit.Edit }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat {
+    p: client.Pane = client.Pane {}
+    /// Where the shell puts its page, and which of its watches this is: an answer to one before is let go.
+    slot: u32 = 0
+    watch: u64 = 0
+    fields: Vec<Field> = []
+    clock: u64 = 0
+    /// What a paste asked for goes into: a box's key, or "" for the page.
+    pasting: str = ""
+    w: f32 = 0.0
+    /// The page has the keys; where it was pressed last.
+    typing: bool = false
+    pressed: ui.canvas.Pt = ui.canvas.Pt { x: 0.0, y: 0.0 }
+    /// The drawing's number for its window.
+    win: u64 = 0
+    /// The address has just been given the keys.
+    came: bool = false
+    /// There's more than one host to have it on, and it can have a window of its own.
+    picks: bool = false
+    parts: bool = false
+    /// Its browser's a program of its own that could be in this app.
+    streams: bool = false
+    /// The host it's on, by name.
+    on: str = ""
+    /// Addresses to open once it's known whose browser it is.
+    links: Vec<str> = []
+    own: OwnSeat = OwnSeat {}
+}
+
+/// The screen's pixels to a point, till an area is told.
+const SHARP: f64 = 2.0
+const FRAME_MS: u64 = 16
+/// A Bot's browser that's a program of its own is asked for again this often while it's looked at.
+const WANT_MS: u64 = 10000
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Browser(move m)) }
+
+// ---- whose it is
+
+/// The chat it's beside, or whose window it is: its host's place in the list, and its own there.
+fn chat_of(s: views.Model, at: views.At, page: views.Page) -> Option<(u64, u64)> {
+    let q = if page.what == "out" { views.Page.chat(page.host, page.id) } else { s.here(at) }
+    if !(q.area is .Chat) || q.id == "" { return .None }
+    let h = s.app.host_at(q.host)?
+    let i = s.app.hosts[h].sessions.find_index(|x| x.id == q.id)?
+    .Some((h, i))
+}
+
+/// The window that browser has of its own.
+fn out_in(s: views.Model, id: str) -> Option<u32> {
+    for w in s.windows {
+        if !w.only { continue }
+        let at = views.At { window: w.id, pane: 1 }
+        let page = s.here(at)
+        if !(page.area is .Browser) || page.what != "out" { continue }
+        if chat_of(s, at, page) is .Some(c) { if client.whose_for(s.app.hosts[c.0].sessions[c.1]).id == id { return .Some(w.id) } }
+    }
+    .None
+}
+
+/// The pane given what it's about, and what's listed of it now.
+fn follow(mut s: views.Model, at: views.At, page: views.Page) {
+    let k = s.seat(at)
+    s.seats[k].browser.p.now = s.now()
+    let many = hosts(s, s.seats[k].browser.p).len() > 1
+    s.seats[k].browser.picks = many
+    let on = if s.app.host_at(s.seats[k].browser.p.host) is .Some(h) { s.app.hosts[h].called() } else { s.seats[k].browser.p.host.clone() }
+    s.seats[k].browser.on = move on
+    if page.what == "default" {
+        s.seats[k].browser.p.window = true
+        let name = if s.app.host_at(page.host) is .Some(h) { s.app.hosts[h].called() } else { page.host.clone() }
+        s.seats[k].browser.p.show_chat(page.host, "", client.Whose { id: "default", name: move name, own: true }, s.app.prefs.browser_read_only("default") ?? false)
+        s.seats[k].browser.p.bar(s.app.refused(page.host, .HostWrite) ?? "")
+        return
+    }
+    let .Some(c) = chat_of(s, at, page) else { return }
+    let host = s.app.hosts[c.0].key.clone()
+    let x = s.app.hosts[c.0].sessions[c.1].clone()
+    let whose = client.whose_for(x)
+    let held = s.app.prefs.browser_read_only(whose.id) ?? false
+    let acting = x.acting && x.state is .Working && s.app.hosts[c.0].link is .Joined
+    let own = page.what == "out"
+    let out = !own && out_in(s, whose.id) is .Some(_)
+    s.seats[k].browser.p.window = own
+    s.seats[k].browser.parts = !own && !s.own_sign_in && !s.look.touch
+    s.seats[k].browser.p.show_chat(host, x.id, move whose, held)
+    s.seats[k].browser.p.bar(s.app.refused(host, .HostWrite) ?? "")
+    s.seats[k].browser.p.set_out(out)
+    s.seats[k].browser.p.presence(acting, x.on_phone)
+    let here = native_at(s, k) != 0
+    s.seats[k].browser.p.set_native(here)
+    s.seats[k].browser.streams = !here && s.seats[k].browser.p.watching && s.seats[k].browser.p.state.agent && homely(s, s.seats[k].browser.p)
+    if homely(s, s.seats[k].browser.p) && !here && !s.is_later(at.tag("native")) { s.later(at, WANT_MS, .Browser(.Tick), at.tag("native")); want_here(mut s, at, false) }
+    for url in move std.mem.replace(mut s.seats[k].browser.links, []) { s.seats[k].browser.p.open_tab(url) }
+}
+
+/// Its page can be in this app: a Bot's of this Mac's own host, in the app and not a web page of it.
+fn homely(s: views.Model, p: client.Pane) -> bool {
+    if !s.look.mac || s.own_sign_in || s.look.touch || p.host != client.HERE || p.phoned || p.body is .Out { return false }
+    if p.whose is .Some(w) { !w.own } else { false }
+}
+
+/// The number of its page where that's in this app and drawn at this seat: a page is in one place, so the first that shows it has it, and the others its pictures.
+fn native_at(s: views.Model, k: u64) -> u32 {
+    if s.areas.browser.hosted.len() == 0 || !homely(s, s.seats[k].browser.p) { return 0 }
+    let id = (s.seats[k].browser.p.whose ?? client.Whose { id: "", name: "" }).id
+    let .Some(i) = s.areas.browser.hosted.find_index(|x| x.bot == id) else { return 0 }
+    for j in 0..k {
+        let q = s.seats[j].browser.p
+        if q.shown && homely(s, q) { if q.whose is .Some(w) { if w.id == id { return 0 } } }
+    }
+    s.areas.browser.hosted[i].slot
+}
+
+/// Asked of the shell: that Bot's browser, here. `force`: though it's in use.
+fn want_here(mut s: views.Model, at: views.At, force: bool) {
+    let k = s.seat(at)
+    let p = s.seats[k].browser.p
+    let .Some(w) = p.whose else { return }
+    if !homely(s, p) || p.native || s.areas.browser.hosted.any(|x| x.bot == w.id) { return }
+    // (only one that's running: with no pages open it'd be a blank one)
+    if !force && (!p.shown || !p.watching || !p.state.agent) { return }
+    let looking: u64 = 0
+    for x in s.seats { if x.browser.p.watching && x.browser.p.host == client.HERE { if x.browser.p.whose is .Some(q) { if q.id == w.id { looking += 1 } } } }
+    let ask = client.ShellAsk { does: "host", bot: w.id.clone(), name: w.name.clone(), force: .Some(force), watched: .Some(looking) }.text()
+    s.app.call(.Browser, at.tag(if force { "native now" } else { "native" }), .Web, ask)
+}
+
+/// What the pane wants sent, and when it's to be asked again.
+fn send(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    if s.seats[k].browser.slot == 0 { s.areas.browser.slots += 1; s.seats[k].browser.slot = s.areas.browser.slots }
+    let slot = s.seats[k].browser.slot
+    let host = s.seats[k].browser.p.host.clone()
+    for o in move std.mem.replace(mut s.seats[k].browser.p.out, []) {
+        let n = s.seats[k].browser.watch
+        match o {
+            .Watch(body) => { s.seats[k].browser.watch = n + 1; s.app.ask_alone(host, .Browser, at.tag("watch ${n + 1}"), body) }
+            .Say(body) => s.app.more_alone(at.tag("watch ${n}"), body)
+            .Unwatch => s.app.end_alone(at.tag("watch ${n}"))
+            .Ask { n: q, body } => { let _ = s.app.ask(host, .Browser, at.tag("do ${q}"), body) }
+            .Show { n: f, jpeg } => { s.kit.pictures.live(slot, s.seats[k].browser.win); s.app.call(.Browser, at.tag("frame ${n} ${f}"), .Web, "{\"do\":\"frame\",\"id\":${slot},\"data\":\"${jpeg}\"}") }
+            .Hide => { s.kit.pictures.still(slot); s.app.call(.Browser, at.tag("hid"), .Web, "{\"do\":\"close\",\"id\":${slot}}") }
+            .Copy(text) => s.app.call(.Browser, at.tag("copied"), .Copy, text)
+            .Pdf(data) => s.app.call(.Browser, at.tag("saved"), .Save, "{\"name\":${client.quoted(saved_as(s.seats[k].browser.p))},\"data\":\"${data}\"}")
+        }
+    }
+    let now = s.now()
+    s.seats[k].browser.p.pointer.tick(now, s.look.still)
+    let due = s.seats[k].browser.p.next()
+    let rest = s.seats[k].browser.p.pointer.rest(now)
+    if rest != 0 && (due == 0 || now + rest < due) { due = now + rest }
+    if s.seats[k].browser.p.shown && s.seats[k].browser.p.pointer.busy(now) { due = now + FRAME_MS }
+    if due != 0 { s.later(at, if due > now { due - now } else { 1 }, .Browser(.Tick), at.tag("browser")) }
+    s.touch(.Browser)
+}
+
+priv fn saved_as(p: client.Pane) -> str { if p.front() is .Some(x) { client.pdf_name(x.title, x.url) } else { "page.pdf" } }
+
+// ---- boxes
+
+fn field(k: Seat, key: str) -> Option<u64> { k.fields.find_index(|f| f.key == key) }
+
+/// The box `key`, made with `text` in it if it isn't there, and as wide as it's drawn.
+fn ready(mut s: views.Model, k: u64, key: str, text: str, w: f32) {
+    let l = if key == "address" && s.emission { s.head.clone() } else { s.look.clone() }
+    let i = if field(s.seats[k].browser, key) is .Some(i) { i } else {
+        s.seats[k].browser.fields.push(Field { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves, mac: l.mac }) })
+        s.seats[k].browser.fields.len() - 1
+    }
+    let line = l.line(kit.TEXT)
+    // (on a theme's picture, it's as wide as the picture's middle)
+    let art = address_art(l, s.seats[k].browser, key)
+    let ink: Option<ui.Color> = match art { .Some(a) => a.ink, .None => .None }
+    let want = kit.edit.Shape {
+        width: w - art_sides(l, s.seats[k].browser, key), color: ink, size: kit.TEXT, pad_x: 10.0, pad_y: std.num.max<f32>(std.f32.round((kit.TALL - 2.0 - line) / 2.0), 2.0), least: kit.TALL - 2.0, most: kit.TALL - 2.0
+        ground: .Some(if key == "address" && l.skin.glass is .Some(_) { l.c.frame } else { l.c.view_bg_color }), masked: key.ends_with(" password")
+    }
+    if s.seats[k].browser.fields[i].e.shape == want { return }
+    s.seats[k].browser.fields[i].e.shape = want
+    s.seats[k].browser.fields[i].e.fit(l)
+}
+
+fn asks_for(cards: Vec<client.PaneCard>, key: str) -> bool {
+    for c in cards { if key.starts_with("${c.id} ") { return true } }
+    false
+}
+
+/// The address and the prompts' boxes as they're to be drawn: what's typed stays, an address nobody's typing in follows the page.
+fn boxes(mut s: views.Model, k: u64) {
+    let w = s.seats[k].browser.w
+    if w <= 0.0 { return }
+    let l = s.look.clone()
+    let address = s.seats[k].browser.p.address.clone()
+    ready(mut s, k, "address", address, address_w(l, s.seats[k].browser, w) - 2.0)
+    if field(s.seats[k].browser, "address") is .Some(i) {
+        if !s.seats[k].browser.fields[i].e.focused && s.seats[k].browser.fields[i].e.text != address {
+            s.seats[k].browser.fields[i].e.set(address)
+            // (the start of it in sight, not its end)
+            s.seats[k].browser.fields[i].e.select(0, 0)
+            s.seats[k].browser.fields[i].e.fit(l)
+        }
+    }
+    let cards = s.seats[k].browser.p.cards()
+    let i: u64 = 0
+    while i < s.seats[k].browser.fields.len() {
+        let key = s.seats[k].browser.fields[i].key.clone()
+        if key == "address" || asks_for(cards, key) { i += 1; continue }
+        try { let _ = s.seats[k].browser.fields.remove(i)? } catch { _ => break }
+    }
+    for c in cards {
+        if c.field is .Some(t) { ready(mut s, k, "${c.id} text", t, w - 32.0) }
+        if c.sign_in { ready(mut s, k, "${c.id} user", "", w - 32.0); ready(mut s, k, "${c.id} password", "", w - 32.0) }
+    }
+}
+
+/// Something done in a box, and what's left to do about it: copying and pasting are done here.
+fn put_in(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent) -> Option<kit.Did> {
+    let k = s.seat(at)
+    let l = s.look.clone()
+    let i = field(s.seats[k].browser, key)?
+    s.seats[k].browser.clock = std.num.max<u64>(s.seats[k].browser.clock, e.time_ns)
+    let (came, up) = (e.kind is .Focus, e.kind is .Up { .. })
+    if key == "address" && (e.kind is .Key { .. } || e.kind is .Text { .. } || e.kind is .Blur) { s.seats[k].browser.came = false }
+    let did = s.seats[k].browser.fields[i].e.apply(l, move e)
+    // (an address is there to be typed over: come to, it's all picked, but for a press that picks a part)
+    if came && key == "address" { s.seats[k].browser.came = true; s.seats[k].browser.fields[i].e.select_all() }
+    if up && key == "address" && s.seats[k].browser.came {
+        s.seats[k].browser.came = false
+        if s.seats[k].browser.fields[i].e.anchor == s.seats[k].browser.fields[i].e.caret { s.seats[k].browser.fields[i].e.select_all() }
+    }
+    if did is .Copy { text, .. } { s.app.call(.Browser, at.tag("copied"), .Copy, text) }
+    if did is .Paste { s.seats[k].browser.pasting = key.clone(); s.app.call(.Browser, at.tag("paste"), .Paste, "") }
+    .Some(did)
+}
+
+fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let l = s.look.clone()
+    let .Some(did) = put_in(mut s, at, key, move e) else { return }
+    let .Some(i) = field(s.seats[k].browser, key) else { return }
+    match did {
+        .Send => if key == "address" {
+            let text = s.seats[k].browser.fields[i].e.text.clone()
+            s.seats[k].browser.p.open(text)
+            s.focus(at.window, page_id(at))
+        } else { let end = key.len; let from = std.text.find_sub_in(key, 0, end, " ") ?? end; answer(mut s, k, key[0..from], true) }
+        .Escape => if key == "address" {
+            let was = s.seats[k].browser.p.address.clone()
+            s.seats[k].browser.fields[i].e.set(was)
+            s.seats[k].browser.fields[i].e.fit(l)
+            s.focus(at.window, page_id(at))
+        }
+        _ => {}
+    }
+    blink(mut s, at, key, mut cmds)
+}
+
+fn blink(mut s: views.Model, at: views.At, key: str, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let .Some(i) = field(s.seats[k].browser, key) else { return }
+    let clock = s.seats[k].browser.clock
+    if s.seats[k].browser.fields[i].e.next() is .Some(d) { cmds.after(d, msg(at, .Blink(key.clone(), clock + d.ns.to_u64()))) }
+}
+
+fn blinked(mut s: views.Model, at: views.At, key: str, t: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let l = s.look.clone()
+    s.seats[k].browser.clock = std.num.max<u64>(s.seats[k].browser.clock, t)
+    if field(s.seats[k].browser, key) is .Some(i) { s.seats[k].browser.fields[i].e.tick(l, t) }
+    blink(mut s, at, key, mut cmds)
+}
+
+fn answer(mut s: views.Model, k: u64, id: str, accept: bool) {
+    // (looked at only, or with nothing typed where something's wanted: OK is unlit)
+    if !s.seats[k].browser.p.drives() || (accept && s.seats[k].browser.p.cards().any(|c| c.id == id && !c.ok)) { return }
+    let said: Vec<(str, str)> = []
+    for f in s.seats[k].browser.fields { if f.key.starts_with("${id} ") { said.push((f.key[id.len + 1..f.key.len].clone(), f.e.text.clone())) } }
+    s.seats[k].browser.p.answer(id, accept, said.view_of())
+}
+
+// ---- the page
+
+fn page_id(at: views.At) -> ui.Id { views.place(at, .Browser).child("browser").child("body").child("page") }
+
+fn address_id(at: views.At) -> ui.Id { views.place(at, .Browser).child("browser").child("bar").child("line").child("address").child("in").child("text") }
+
+/// Which of the app's keys a page has: what's typed with, moves in it and edits it. The rest, ⌘K or ⌘W, stay the app's.
+fn pages_key(l: look.Look, key: ui.KeyIn, m: ui.Mods) -> bool {
+    match key {
+        .Char { ch } => {
+            if !m.cmd && !m.ctrl && !m.opt { return false }
+            let c = if ch >= 65 && ch <= 90 { ch + 32 } else { ch }
+            let edits = c == 97 || c == 99 || c == 118 || c == 120 || c == 122
+            if l.mac && m.ctrl && !m.cmd { return c == 97 || c == 101 || c == 100 || c == 104 }
+            edits || (m.opt && !m.cmd && !m.ctrl)
+        }
+        .F { .. } | .Hotkey { .. } => false
+        .Left | .Right | .Up | .Down => !(if l.mac { m.cmd && m.opt } else { m.opt })
+        .Enter => !(m.shift && (m.cmd || m.ctrl))
+        _ => true
+    }
+}
+
+fn paged(mut s: views.Model, at: views.At, move e: ui.InputEvent) {
+    let k = s.seat(at)
+    let spot = client.PanePt { x: e.x.to_f64(), y: e.y.to_f64() }
+    let (l, mods) = (s.look.clone(), e.mods)
+    match e.kind {
+        .Down { button, clicks } => {
+            s.seats[k].browser.pressed = ui.canvas.Pt { x: e.x, y: e.y }
+            s.seats[k].browser.p.moved(spot)
+            s.seats[k].browser.p.pressed(spot, match button { .Left => .Left, .Right => .Right, _ => .Middle }, mods)
+            let _ = clicks
+        }
+        .Move => s.seats[k].browser.p.moved(spot)
+        .Up { .. } => s.seats[k].browser.p.released()
+        .Focus => s.seats[k].browser.typing = true
+        .Blur => s.seats[k].browser.typing = false
+        .Cancel => s.seats[k].browser.p.dropped()
+        .Leave => s.seats[k].browser.p.left()
+        .Wheel { dx, dy, .. } => { s.seats[k].browser.p.moved(spot); s.seats[k].browser.p.scrolled(dx.to_f64(), dy.to_f64()) }
+        .Text { text } => s.seats[k].browser.p.wrote(text)
+        .Key { key, .. } => if s.seats[k].browser.p.key(key, mods, l.mac) is .Paste { s.seats[k].browser.pasting = ""; s.app.call(.Browser, at.tag("paste"), .Paste, "") }
+        _ => {}
+    }
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let now = s.now()
+    if s.here(at).what == "own" { own_on(mut s, at, move m, mut cmds); return }
+    s.seats[k].browser.p.tick(now)
+    match m {
+        .Go(way) => if s.seats[k].browser.p.drives() { s.seats[k].browser.p.go(way) }
+        .NewTab => if s.seats[k].browser.p.drives() { s.seats[k].browser.p.new_tab(); s.focus(at.window, address_id(at)) }
+        .Tab(id) => s.seats[k].browser.p.pick_tab(id)
+        .CloseTab(id) => s.seats[k].browser.p.close_tab(id)
+        .ReadOnly => {
+            if s.seats[k].browser.p.phoned || s.seats[k].browser.p.barred != "" { return }
+            let on = !s.seats[k].browser.p.read_only
+            s.seats[k].browser.p.set_read_only(on)
+            if s.seats[k].browser.p.whose is .Some(w) { let id = w.id.clone(); s.app.prefs.set_browser_read_only(id, on); s.app.keep_prefs() }
+        }
+        .Host(key) => s.seats[k].browser.p.pick_host(key)
+        .Exit(id) => s.seats[k].browser.p.pick_exit(id)
+        .Pdf => s.seats[k].browser.p.pdf()
+        .OnPhone => on_phone(mut s, at)
+        .Address => s.focus(at.window, address_id(at))
+        .Out => part(mut s, k)
+        .Native => want_here(mut s, at, true)
+        .Answer(id, yes) => answer(mut s, k, id, yes)
+        .Page(e) => paged(mut s, at, move e)
+        .Box(key, e) => typed(mut s, at, key, move e, mut cmds)
+        .Tick | .Own(_) => {}
+        .Blink(key, t) => blinked(mut s, at, key, t, mut cmds)
+    }
+    boxes(mut s, k)
+    send(mut s, at)
+}
+
+/// Its browser out in a window of its own, or that window closed: the panel follows it again.
+fn part(mut s: views.Model, k: u64) {
+    let .Some(w) = s.seats[k].browser.p.whose else { return }
+    if out_in(s, w.id) is .Some(n) { let _ = s.close_window(n); return }
+    let page = views.Page { area: .Browser, what: "out", host: s.seats[k].browser.p.home.clone(), id: s.seats[k].browser.p.chat.clone() }
+    let _ = s.open_alone(page)
+}
+
+/// What this area asked for with `s.app.ask(…, .Browser, tag, …)` or `s.app.call(.Browser, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if own_replied(mut s, r) { return }
+    if r.tag.starts_with("phone ") { if r.tag.starts_with("phone serve ") { s.app.phone_served(r) }; return }
+    let (at, what) = views.asked(r.tag)
+    if !s.seated(at) { return }
+    // (it didn't come with this app)
+    if what.starts_with("app ") { if r.error != "" { beside(mut s, at, what[4..what.len].clone()) }; return }
+    let k = s.seat(at)
+    s.seats[k].browser.p.now = s.now()
+    if what == "native now" { if r.error != "" { s.seats[k].browser.p.not_native(r.error) } }
+    else if what == "watch ${s.seats[k].browser.watch}" { s.seats[k].browser.p.heard(r.op, r.body, r.error) }
+    else if what.starts_with("do ") {
+        let n = try { std.num.parse_i64(what[3..what.len])?.to_u64() } catch { _ => 0 }
+        s.seats[k].browser.p.answered(n, r.body, r.error)
+    } else if what.starts_with("frame ${s.seats[k].browser.watch} ") {
+        let from = "frame ${s.seats[k].browser.watch} ".len
+        s.seats[k].browser.p.frame_shown(try { std.num.parse_i64(what[from..what.len])? } catch { _ => 0 })
+    } else if what == "paste" {
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let key = std.mem.replace(mut s.seats[k].browser.pasting, "")
+        if key == "" { s.seats[k].browser.p.paste(text) }
+        else if field(s.seats[k].browser, key) is .Some(i) { let l = s.look.clone(); let _ = s.seats[k].browser.fields[i].e.paste(text); s.seats[k].browser.fields[i].e.fit(l) }
+    } else if what == "saved" {
+        // (no path: they thought better of it)
+        let path = client.text_at(std.json.Cursor.new(r.body), "path")
+        if r.error != "" || path != "" { let name = if path == "" { saved_as(s.seats[k].browser.p) } else { client.last_part(path) }; s.seats[k].browser.p.saved(name, r.error) }
+    }
+    boxes(mut s, k)
+    send(mut s, at)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Browser)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if s.emission { own_heard(mut s, h); return }
+    if h.host != client.SHELL || h.op != "hosted" { return }
+    let x = client.ShellSaid.read(h.body)
+    s.areas.browser.hosted.retain(|y| y.bot != x.bot)
+    if x.slot != 0 { s.areas.browser.hosted.push(Hosted { bot: x.bot.clone(), slot: x.slot }) }
+    s.touch(.Browser)
+    s.touch(.Frame)
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if o.what == "question" { own_over(s, o.at, room, mut v) }
+}
+
+/// What's in a menu it named with `views.menu(at, .Browser, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let _ = id.len
+    if what.starts_with("own-") { own_menu(s, at, what, mut m); return }
+    let p = s.seats[s.seat(at)].browser.p
+    if what == "main" { m.add(kit.Item<views.Msg> { label: words.browser.save_pdf(), disabled: p.read_only || p.phoned || p.barred != "", msg: .Some(msg(at, .Pdf)) }) }
+    if what == "exit" { for x in p.exits { m.add(kit.Item<views.Msg> { label: x.1.clone(), icon: .NetworkServer, checked: .Some(x.0 == p.exit), msg: .Some(msg(at, .Exit(x.0.clone()))) }) } }
+    if what != "host" { return }
+    for h in hosts(s, p) { m.add(kit.Item<views.Msg> { label: h.1.clone(), icon: .NetworkServer, checked: .Some(h.0 == p.host), msg: .Some(msg(at, .Host(h.0.clone()))) }) }
+}
+
+/// The hosts that may have this browser too: the chat's first.
+fn hosts(s: views.Model, p: client.Pane) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for h in s.app.hosts { if h.key == p.home { out.push((h.key.clone(), h.called())) } }
+    for h in s.app.hosts { if h.key != p.home && h.link is .Joined && !h.phone { out.push((h.key.clone(), h.called())) } }
+    out
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { if o.what == "question" && s.seated(o.at) { own_answered(mut s, o.at, false) } }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    if page.what == "own" { if here { own_begin(mut s, at) } else { own_away(mut s, at) }; return }
+    let k = s.seat(at)
+    let now = s.now()
+    s.seats[k].browser.p.tick(now)
+    if here { follow(mut s, at, page) }
+    s.seats[k].browser.p.show(here)
+    send(mut s, at)
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { if page.what == "own" { return }; if s.seats[s.seat(at)].browser.p.body is .Page { s.focus(at.window, page_id(at)) } }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if page.what == "own" { return own_pressed(mut s, at, p) }
+    let k = s.seat(at)
+    if !(p is .Shut) || !s.windows[s.window(at)].only { return false }
+    // (⌘W closes a tab; with none left, the window)
+    if s.seats[k].browser.p.front() is .None { return false }
+    if !s.seats[k].browser.p.drives() { return false }
+    s.seats[k].browser.p.close_front()
+    send(mut s, at)
+    true
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = t_ns
+    if page.what == "own" { return own_after(mut s, at, w) }
+    let k = s.seat(at)
+    let (was, whose, body) = (s.seats[k].browser.w, s.seats[k].browser.p.whose.clone(), s.seats[k].browser.p.body.clone())
+    let acting = s.seats[k].browser.p.acting
+    let wide = address_w(s.look, s.seats[k].browser, was)
+    s.seats[k].browser.win = w.slab.v.window
+    follow(mut s, at, page)
+    let top = views.place(at, .Browser).child("browser")
+    if w.rect_of(top) is .Some(r) { s.seats[k].browser.w = r.w }
+    if w.rect_of(top.child("body").child("page")) is .Some(r) { s.seats[k].browser.p.set_picture(r.w.to_f64(), r.h.to_f64(), SHARP) }
+    let new = s.seats[k].browser.w != was || s.seats[k].browser.p.whose != whose || s.seats[k].browser.p.body != body || s.seats[k].browser.p.acting != acting
+        || address_w(s.look, s.seats[k].browser, was) != wide
+    if new { boxes(mut s, k) }
+    if new || s.seats[k].browser.p.out.len() > 0 || (s.seats[k].browser.p.next() != 0 && !s.is_later(at.tag("browser"))) { send(mut s, at) }
+    new
+}
+
+/// A link opened in the person's own browser, on the Mac; else beside the chat at `at`.
+pub fn open(mut s: views.Model, at: views.At, url: str) {
+    if s.own_sign_in || s.look.touch { beside(mut s, at, url) } else { s.app.call(.Browser, at.tag("app $url"), .Web, "{\"do\":\"app\",\"url\":${client.quoted(url)}}") }
+}
+
+/// In a tab of the browser beside the chat at `at`: the panel's opened if it's shut, the browser started if it isn't running.
+fn beside(mut s: views.Model, at: views.At, url: str) {
+    let side = views.At { window: at.window }
+    let k = s.seat(side)
+    s.seats[k].browser.links.push(url.clone())
+    s.show_side(side, views.Page.of(.Browser))
+    s.touch(.Browser)
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    // (in a window of its own it's called by its page)
+    if page.what == "own" {
+        for w in s.windows { let at = views.At { window: w.id, pane: 1 }; if s.here(at).same(page) { if s.seats[s.seat(at)].browser.own.b.now() is .Some(t) { if t.title != "" { return views.Title { text: "${t.title} — ${profile(s, page.id).name}", icon: .WebBrowser } } } } }
+        return views.Title { text: "Emission — ${profile(s, page.id).name}", icon: .WebBrowser }
+    }
+    if page.what != "" { for w in s.windows { if w.only { let at = views.At { window: w.id, pane: 1 }; if s.here(at).same(page) {
+        let p = s.seats[s.seat(at)].browser.p
+        if p.whose is .Some(_) { return views.Title { text: p.title(), tip: p.title(), icon: .WebBrowser } }
+    } } } }
+    let on = if s.app.host_at(page.host) is .Some(h) { if page.host == client.HERE { "" } else { s.app.hosts[h].called() } } else { "" }
+    views.Title { text: words.bot_browser.title(), tip: words.bot_browser.title(), icon: .WebBrowser, host: move on }
+}
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let b = s.seats[s.seat(at)].browser.own; if !b.begun { return b.was.clone() }; b.b.kept_tabs() }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let k = s.seat(at); s.seats[k].browser.own.was = text.clone() }
+
+/// A colour as Android has it.
+fn android(c: ui.Color) -> u32 { 0xff00_0000u32 | views.channel(c.r) << 16 | views.channel(c.g) << 8 | views.channel(c.b) }
+
+/// The Bot's browser on this phone, over the app: Android's shell draws it, with Baude's colours and signs.
+fn on_phone(mut s: views.Model, at: views.At) {
+    let q = s.here(at)
+    let .Some(x) = s.app.session(q.host, q.id) else { return }
+    let whose = client.whose_for(x)
+    let l = s.look
+    let how = client.BrowserLook {
+        dark: l.dark, frame: android(l.c.frame), inside: android(l.c.view_bg_color), card: android(l.c.dialog_bg_color), fg: android(kit.ink(l)), dim: android(kit.dim(l)), rule: android(kit.solid(l, l.c.rule)),
+        accent: android(l.c.accent_bg_color), on_accent: android(l.c.accent_fg_color),
+        go_back: look.Icon.GoPrevious.glyph(), go_forward: look.Icon.GoNext.glyph(), reload: look.Icon.ViewRefresh.glyph(), stop: look.Icon.WindowClose.glyph(),
+        add: look.Icon.TabNew.glyph(), down: look.Icon.PanDown.glyph(),
+    }
+    s.app.phone_browse(q.host, q.id, whose.name, how)
+}

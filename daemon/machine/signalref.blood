@@ -1,0 +1,341 @@
+/// Signal's glossary (a repository's .baude/signal.db): the names it looked up, read as they are and never written, and
+/// what's said of one.
+namespace daemon.machine
+
+const SCOPE_MARKERS: [str; 5] = ["pyproject.toml", "setup.py", "setup.cfg", "package.json", "tsconfig.json"]
+
+/// Where a folder's names are kept, and which of them are its own: its checkout's ("" for the main one's) and its scope's
+/// (the nearest folder above it with a project of its own).
+pub struct SignalPlace {
+    pub store: str
+    pub checkout: str = ""
+    pub scope: str = ""
+    pub top: str = ""
+}
+
+pub fn signal_place(mut g: GitKept, folder: str) -> SignalPlace needs { Runs } {
+    let told = tidied(git(mut g, folder, ["rev-parse", "--show-toplevel"]) ?? "")
+    if told == "" { return SignalPlace { store: daemon.join(folder, ".baude") } }
+    let top = daemon.real(told)
+    let shared = tidied(git(mut g, folder, ["rev-parse", "--git-common-dir"]) ?? "")
+    let common = daemon.real(daemon.join(folder, if shared == "" { ".git" } else { shared }))
+    let main = if daemon.base_name(common) == ".git" { daemon.parent(common) } else { top.clone() }
+    let scope: str = ""
+    let at = folder.clone()
+    while at.starts_with("${top}/") {
+        if SCOPE_MARKERS.any(|m: str| -> bool { exists(daemon.join(at, m)) }) { scope = at[top.len + 1..at.len].clone(); break }
+        at = daemon.parent(at)
+    }
+    SignalPlace { store: daemon.join(main, ".baude"), checkout: if main == top { "" } else { top.clone() }, scope, top }
+}
+
+/// A name the glossary has. `data` and each location are JSON objects, as they're kept.
+pub struct SignalRef {
+    pub surface: str = ""
+    pub kind: str = ""
+    pub status: str = "pending"
+    pub canonical: str = ""
+    pub reason: str = ""
+    pub data: str = "{}"
+    pub locations: Vec<str> = []
+}
+
+/// A field of one of those objects as text: a text as it is, anything else its JSON; "null" for none.
+fn field_said(object: str, key: str) -> str {
+    let c = daemon.cursor(object)
+    if daemon.opt_text(c, key) is .Some(t) { return t }
+    let raw = daemon.raw_at(c, key)
+    if raw == "" { "null" } else { raw }
+}
+fn field_text(object: str, key: str) -> str { daemon.text_at(daemon.cursor(object), key) }
+fn field_true(object: str, key: str) -> bool { daemon.truthy_at(daemon.cursor(object), key) }
+
+fn kind_words(kind: str) -> str {
+    match kind {
+        "file" => words.lookup.file()
+        "commit" => words.lookup.commit()
+        "branch" => words.lookup.branch()
+        "pr" => words.lookup.pull_request()
+        "env" => words.lookup.env_var()
+        "constant" => words.lookup.constant()
+        "symbol" => words.lookup.code_symbol()
+        "config" => words.lookup.config_key()
+        "service" => words.lookup.r#service()
+        "k8s" => words.lookup.kubernetes_object()
+        "package" => words.lookup.package()
+        "cli" => words.common.command()
+        "external" => words.lookup.external_tool()
+        "tool" => words.lookup.tool()
+        "subagent" => words.lookup.subagent_type()
+        "skill" => words.lookup.skill()
+        "route" => words.lookup.http_route()
+        _ => ""
+    }
+}
+
+fn time_of(t: str) -> Option<std.time.Timestamp> { try { .Some(std.time.parse_rfc3339(t)?) } catch { _ => .None } }
+
+/// An ISO time as local "17 Oct 2026, 14:03"; as it's written if it isn't one.
+fn ref_date(iso: str) -> str needs { std.sys.Clock } {
+    if iso == "" { return "" }
+    if time_of(iso) is .Some(t) {
+        let z = try { std.time.local(t)? } catch { _ => std.time.utc(t) }
+        return "${z.date.day.to_u64()} ${std.time.format_civil(z, "%b %Y, %H:%M")}"
+    }
+    // (one that names no zone is this host's own)
+    if time_of("${iso}Z") is .Some(t) { let z = std.time.utc(t); return "${z.date.day.to_u64()} ${std.time.format_civil(z, "%b %Y, %H:%M")}" }
+    iso.clone()
+}
+
+fn first_upper(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${std.text.upper(t[0..n])}${t[n..t.len]}" }
+fn first_lower(t: str) -> str { if t == "" { return "" }; let n = t.decode_char(0).len; "${std.text.lower(t[0..n])}${t[n..t.len]}" }
+
+/// Where an environment variable is set, read and kept secret, counted.
+fn env_counts(locations: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for role in ["secret source", "set", "read"] {
+        let n = locations.count(|l: str| -> bool { field_text(l, "role") == role })
+        if n > 0 { out.push("$n $role") }
+    }
+    if out.len() == 0 { words.lookup.env_var_mentioned() } else { std.text.join(out, ", ") }
+}
+
+fn described(r: SignalRef, head: str) -> str {
+    let about = field_text(r.data, "description")
+    if about == "" { head.clone() } else { "$head · ${first_chars(about, 90)}" }
+}
+
+fn number_said(data: str, key: str) -> str { let t = field_said(data, key); if t == "null" { "0" } else { t } }
+
+/// One line on what a name is: its kind, how its lookup went, what that found and where.
+pub fn SignalRef.summary(r: SignalRef) -> str needs { std.sys.Clock } {
+    match r.status {
+        "pending" => return words.lookup.looking_it_up()
+        "not_found" => return "Not found: ${r.reason}"
+        "stale" => return "Stale: ${first_lower(words.lookup.stale())}"
+        _ => {}
+    }
+    if field_true(r.data, "plain") { return words.lookup.plain() }
+    if r.status == "ambiguous" {
+        let n = "${r.locations.len()}"
+        return if field_true(r.data, "pick") { words.lookup.matches_pick(n, field_said(r.data, "pick"), r.reason) } else { words.lookup.matches(n, r.reason) }
+    }
+    match r.kind {
+        "commit" => return "${field_text(r.data, "subject")} (${ref_date(field_text(r.data, "date"))}, +${number_said(r.data, "added")} −${number_said(r.data, "removed")})"
+        "branch" => return "${field_text(r.data, "subject")} (${ref_date(field_text(r.data, "date"))})"
+        "pr" => {
+            let state = if field_true(r.data, "state") { field_said(r.data, "state") } else { words.lookup.on_github() }
+            let title = if field_true(r.data, "title") { field_said(r.data, "title") } else { "" }
+            return std.text.replace("#${field_said(r.data, "number")} $title ($state)", "  ", " ")
+        }
+        "env" => return words.lookup.env_var_counts(env_counts(r.locations))
+        "tool" => {
+            let name = if field_true(r.data, "tool") { field_said(r.data, "tool") } else { r.canonical.clone() }
+            let n: u64 = 0
+            let inputs = daemon.list_at(daemon.cursor(r.data), "input")
+            while daemon.next_of(mut inputs) is .Some(_) { n += 1 }
+            return described(r, if n > 0 { words.lookup.tool_inputs(n, name) } else { words.lookup.tool_named(name) })
+        }
+        "subagent" | "skill" => return described(r, "${kind_words(r.kind)} ${r.canonical}")
+        _ => {}
+    }
+    let noted = field_true(r.data, "note")
+    if one_of(r.kind, ["service", "k8s", "package", "cli", "external"]) || (noted && r.locations.len() == 0) {
+        let head = if noted { field_text(r.data, "note") } else if kind_words(r.kind) != "" { kind_words(r.kind) } else { words.common.name() }
+        if r.locations.len() == 0 { return head }
+        let path = field_text(r.locations[0], "path")
+        let line = if field_true(r.locations[0], "line") { ":${field_said(r.locations[0], "line")}" } else { "" }
+        return "$head (${if path.starts_with("/") { daemon.base_name(path) } else { path }}$line)"
+    }
+    if !one_of(r.kind, ["constant", "route", "symbol", "config"]) || r.locations.len() == 0 { return r.canonical.clone() }
+    let l = r.locations[0].clone()
+    let at = field_text(l, "path")
+    if field_true(l, "line") { at.push(":${field_said(l, "line")}") }
+    if field_true(l, "note") { at.push(" (${field_said(l, "note")})") }
+    let role = daemon.capitalize(field_text(l, "role"))
+    if field_true(l, "rev") { words.lookup.located_on(role, at, field_said(l, "rev")) } else { words.lookup.located(role, at) }
+}
+
+/// The summary, but what the catalogue's row says better on its own.
+fn SignalRef.row(r: SignalRef) -> str needs { std.sys.Clock } {
+    if r.status == "not_found" { return first_upper(r.reason) }
+    if r.status == "stale" { return words.lookup.stale() }
+    if r.status == "resolved" && !field_true(r.data, "plain") {
+        if r.kind == "file" { return folder_of(without_end(r.canonical, "/")) }
+        if r.kind == "env" { return first_upper(env_counts(r.locations)) }
+    }
+    r.summary()
+}
+
+/// A path's part before its last slash, "" without one.
+fn folder_of(path: str) -> str { if daemon.last_place_of(path, "/") is .Some(i) { path[0..i].clone() } else { "" } }
+
+fn SignalRef.icon(r: SignalRef) -> Option<str> {
+    let roles: Vec<str> = [field_text(l, "role") for l in r.locations]
+    if r.kind == "pr" && field_true(r.data, "state") { return .Some(github_icon(field_true(r.data, "issue"), std.text.lower(field_text(r.data, "state")))) }
+    if field_true(r.data, "db") || roles.contains("table") || roles.contains("column") {
+        let arango = if daemon.field(daemon.cursor(r.data), "db") is .Some(db) { daemon.text_at(db, "engine") == "ArangoDB" } else { false }
+        return .Some(if arango { "arango" } else { "db" })
+    }
+    match r.kind {
+        "file" => .Some(if roles.contains("folder") { "folder" } else { "file" })
+        "commit" | "branch" | "pr" => .Some("git")
+        "symbol" | "constant" => .Some("code")
+        "tool" | "subagent" | "skill" => .Some("claude")
+        "k8s" | "env" | "route" | "config" | "cli" | "package" | "service" | "external" => .Some(r.kind.clone())
+        _ => .None
+    }
+}
+
+/// A pull request's logo, or an issue's.
+pub fn github_icon(issue: bool, state: str) -> str {
+    if issue { return if state == "closed" { "issue_closed" } else { "issue" } }
+    match state { "merged" => "pr_merged", "closed" => "pr_closed", _ => "pr_open" }
+}
+
+/// A value SQLite keeps, as JSON.
+fn cell_json(rows: bsqlite.RowSet, row: u64, column: u64) -> str {
+    let .Some(v) = rows.cell(row, column) else { return "null" }
+    if v.as_i64() is .Some(n) { return "$n" }
+    if v.as_f64() is .Some(x) { return daemon.num(x) }
+    if v.as_blob() is .Some(b) { return daemon.quoted(std.text.from_utf8_lossy(b)) }
+    if v.as_str() is .Some(t) { return daemon.quoted(t) }
+    "null"
+}
+
+/// The same as text; none for null.
+fn cell_text(rows: bsqlite.RowSet, row: u64, column: u64) -> Option<str> {
+    let said = cell_json(rows, row, column)
+    if said == "null" { return .None }
+    .Some(if said.starts_with("\"") { daemon.as_text(daemon.cursor(said)) ?? "" } else { said })
+}
+
+const LOCATION_FIELDS: [str; 14] = ["id", "role", "path", "line", "snippet", "snippet_start", "blob", "state", "commit_sha", "branch", "resolver", "note", "resolved_at", "rev"]
+
+fn some_words(t: Option<str>, or: str) -> str { if t is .Some(s) && s != "" { s.clone() } else { or.clone() } }
+
+/// The names at `where` in an open glossary, with at most `each` locations of each. Its rows: id, surface, kind, canonical,
+/// status, reason, data.
+fn refs_read(mut db: bsqlite.Database, sql: str, args: Vec<bsqlite.OwnedVal>, fields: Vec<str>, most: str) -> Vec<SignalRef> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(sql, args)?
+    let out: Vec<SignalRef> = []
+    for i in 0..rows.len() {
+        let surface = cell_text(rows, i, 1) ?? ""
+        let data = cell_text(rows, i, 6) ?? ""
+        let r = SignalRef { surface: surface.clone(), kind: cell_text(rows, i, 2) ?? "", canonical: some_words(cell_text(rows, i, 3), surface), status: some_words(cell_text(rows, i, 4), "pending"), reason: cell_text(rows, i, 5) ?? "", data }
+        let places = db.query_params("SELECT ${std.text.join(fields, ", ")} FROM location WHERE entity_id = ? $most", [bsqlite.OwnedVal.Int(int_of(cell_json(rows, i, 0)))])?
+        for l in 0..places.len() {
+            let f = daemon.Fields.new()
+            for c in 0..fields.len() { f.raw(fields[c], cell_json(places, l, c)) }
+            r.locations.push(f.finish())
+        }
+        out.push(r)
+    }
+    out
+}
+
+/// Data that isn't a JSON object is as if there were none.
+fn object_or_none(raw: str) -> str { if daemon.is_json(raw) && daemon.is_object(daemon.cursor(raw)) { raw.clone() } else { "{}" } }
+
+/// One glossary's names for a checkout and a scope: this scope's first, then the repository's own; a spelling once.
+fn glossary_at(path: str, p: SignalPlace, mut out: Vec<SignalRef>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let columns = db.query("PRAGMA table_info(alias)")?
+    let scoped = false
+    for i in 0..columns.len() { if cell_text(columns, i, 1) == .Some("scope") { scoped = true } }
+    let from = "SELECT e.id, a.surface, e.kind, e.canonical, e.status, e.reason, e.data FROM alias a JOIN entity e ON e.id = a.entity_id"
+    let fields: Vec<str> = [f.clone() for f in LOCATION_FIELDS if scoped || f != "rev"]
+    let args: Vec<bsqlite.OwnedVal> = []
+    let sql = from.clone()
+    if scoped {
+        sql = "$from WHERE a.checkout = ? ORDER BY a.scope != ?, a.scope != ''"
+        args = [bsqlite.OwnedVal.text(p.checkout), bsqlite.OwnedVal.text(p.scope)]
+    }
+    let seen = Set.new<str>()
+    for r in out { let _ = seen.insert(r.surface.clone()) }
+    for r in refs_read(mut db, sql, args, fields, "ORDER BY id")? {
+        if !seen.insert(r.surface.clone()) { continue }
+        let kept = r.clone()
+        kept.data = object_or_none(r.data)
+        out.push(kept)
+    }
+}
+
+/// The names of a folder's glossary, then those of one kept in the folder itself, from before. One that can't be read is
+/// passed over.
+pub fn glossary(p: SignalPlace, folder: str) -> Vec<SignalRef> needs { std.sys.Fs } {
+    let out: Vec<SignalRef> = []
+    let path = daemon.join(p.store, "signal.db")
+    let old = daemon.join(folder, ".baude/signal.db")
+    if daemon.is_file(path) { try { glossary_at(path, p, mut out)? } catch { _ => {} } }
+    if old != path && daemon.is_file(old) { try { glossary_at(old, p, mut out)? } catch { _ => {} } }
+    out
+}
+
+/// Why a database can't be read, as SQLite says it.
+fn db_error_said(e: bsqlite.Error) -> str {
+    match e {
+        .Truncated | .InvalidHeader => "file is not a database"
+        .Corrupt => "database disk image is malformed"
+        .Io => "unable to open database file"
+        .Busy => "database is locked"
+        .NotFound => "no such table or column"
+        _ => "$e"
+    }
+}
+
+/// `signal_names` answered: the names the glossary has for the folder, those a chat mentioned if one's given.
+fn signal_names(line: str, places: Places, mut g: GitKept) -> Answered needs { Runs } {
+    let m = daemon.cursor(line)
+    let (cwd, barred) = places.inside(daemon.text_at(m, "cwd"), false)
+    if barred is .Says { text } { return .Failed { why: text } }
+    let p = signal_place(mut g, cwd)
+    let path = daemon.join(p.store, "signal.db")
+    let there = daemon.is_file(path)
+    let f = daemon.Fields.op("signal_names")
+    f.opt_text("glossary", if there { .Some(path.clone()) } else { .None })
+    f.text("root", if p.top == "" { cwd } else { p.top.clone() })
+    if !there { f.raw("refs", "[]"); return .Line { json: f.finish() } }
+    let why: str = ""
+    let refs = try { names_at(path, p, [daemon.text_at(m, "session"), daemon.text_at(m, "cli_id")])? } catch { e => { why = db_error_said(e); [] } }
+    let out: str = "["
+    for r in refs {
+        // (one whose data can't be read: the glossary's no good to show)
+        if r.data != "" && !daemon.is_json(r.data) { why = "the glossary's data for ${r.surface} isn't JSON"; out = "["; break }
+        let n = r.clone()
+        n.data = object_or_none(r.data)
+        if out.len > 1 { out.push(",") }
+        out.push(n.json())
+    }
+    out.push("]")
+    f.raw("refs", out)
+    if why != "" { f.text("error", why) }
+    .Line { json: f.finish() }
+}
+
+fn SignalRef.json(r: SignalRef) -> str needs { std.sys.Clock } {
+    let f = daemon.Fields.new()
+    f.text("surface", r.surface)
+    f.text("kind", r.kind)
+    f.text("canonical", r.canonical)
+    f.text("status", r.status)
+    f.text("summary", r.summary())
+    f.text("reason", r.reason)
+    f.raw("data", r.data)
+    f.raw("locations", "[${std.text.join(r.locations, ",")}]")
+    f.finish()
+}
+
+fn names_at(path: str, p: SignalPlace, chats: Vec<str>) -> Vec<SignalRef> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    db.set_busy_timeout(std.time.millis(5000))
+    let sql = "SELECT e.id, a.surface, e.kind, e.canonical, e.status, e.reason, e.data FROM alias a JOIN entity e ON e.id = a.entity_id WHERE a.checkout = ? AND a.scope = ?"
+    let args: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(p.checkout), bsqlite.OwnedVal.text(p.scope)]
+    let marks: Vec<str> = []
+    for c in chats { if c != "" { marks.push("?"); args.push(bsqlite.OwnedVal.text(c)) } }
+    if marks.len() > 0 { sql.push(" AND e.id IN (SELECT entity_id FROM mention WHERE session IN (${std.text.join(marks, ",")}))") }
+    sql.push(" ORDER BY e.kind, a.surface LIMIT 2000")
+    refs_read(mut db, sql, args, ["role", "path", "line", "note", "rev", "state", "commit_sha", "branch"], "LIMIT 20")?
+}

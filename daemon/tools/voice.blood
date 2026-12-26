@@ -1,0 +1,231 @@
+/// Codex's voice: the voices an account has, and calls, a phone's and a desktop's. Codex's App Server is spoken to over its stdio; it
+/// has the sign-in and the line to OpenAI. A phone brings its own WebRTC offer, and its sound never comes by here.
+namespace daemon.tools
+
+const VOICE_CONNECTS_MS: u64 = 30_000
+const VOICE_SETTINGS_MS: u64 = 12_000
+/// How long Codex has to hear that a call's over before it's ended.
+const VOICE_LEAVES_MS: u64 = 500
+const VOICE_ENDED: str = "That voice call has ended"
+
+/// A call: what the app calls it, whose it is, and how far it is with Codex.
+struct VoiceTalk {
+    call: str
+    who: daemon.Who
+    child: u64
+    sdp: str
+    thread: str = ""
+    /// The number of the last thing asked of Codex.
+    id: i64 = 4
+    ready: bool = false
+    partial: str = ""
+    /// Replies given it before it was up.
+    pending: Vec<str> = []
+}
+
+/// The account's voices being asked for, and one picked.
+struct VoicePick { child: u64, who: daemon.Who, pick: Option<str>, step: i64 = 1 }
+
+fn say_voice(mut h: daemon.Host, who: daemon.Who, kind: wire.VoiceEventKind, call: Option<str>, text: Option<str>) {
+    // (not a promise of anything on the disk: it waits for none)
+    h.send_line(who.conn, daemon.with_req(wire.VoiceEvent { kind, call: call.clone(), text: text.clone() }.write(), who.req))
+}
+
+fn voice_child(mut h: daemon.Host, tag: str) -> u64 {
+    let c = daemon.Command { argv: [h.codex.codex.clone(), "app-server"], unset: ["OPENAI_API_KEY", "CODEX_API_KEY"], input: true, err: .Drop }
+    let id = h.child(.Tools, tag, move c)
+    h.write(id, codex_hello())
+    id
+}
+
+/// voice_call: run till it closes, the app stops it or its connection goes.
+fn on_voice_call(mut h: daemon.Host, who: daemon.Who, x: wire.VoiceCall) needs { std.sys.Random } {
+    let call = daemon.new_id()
+    say_voice(mut h, who, .Call, .Some(call.clone()), .None)
+    let why = ""
+    if x.forward == .Some(true) { why = begin_forward(mut h, who, call, x); if why == "" { return } }
+    else {
+        say_voice(mut h, who, .Status, .None, .Some("Connecting Codex…"))
+        if h.codex.codex == "" { why = "Codex isn't installed on this host" }
+    }
+    if why != "" { say_voice(mut h, who, .Closed, .Some(call), .Some(why)); return }
+    let child = voice_child(mut h, "voice")
+    h.tools.voices.push(VoiceTalk { call, who: who.clone(), child, sdp: x.sdp.clone() })
+    h.after(.Tools, "voice-late $child", VOICE_CONNECTS_MS)
+}
+
+/// A call's over: `why` it ended, "" when it was stopped.
+fn voice_over(mut h: daemon.Host, child: u64, why: str) {
+    let .Some(i) = h.tools.voices.find_index(|v| v.child == child) else { return }
+    let .Some(v) = h.tools.voices.try_remove(i) else { return }
+    h.cancel(.Tools, "voice-late $child")
+    if v.thread != "" && why == "" { h.write(child, codex_stop(v.id + 1, v.thread)) }
+    h.close_input(child)
+    h.after(.Tools, "voice-end $child", VOICE_LEAVES_MS)
+    say_voice(mut h, v.who, .Closed, .Some(v.call), .Some(why.clone()))
+}
+
+/// voice_speak: a chat's reply for the call to say, or it stopped. Another connection's call is as none.
+fn on_voice_speak(mut h: daemon.Host, who: daemon.Who, x: wire.VoiceSpeak) {
+    let call = x.call.clone()
+    if h.tools.forwards.find_index(|f| f.call == call && f.who.conn == who.conn) is .Some(i) { speak_forward(mut h, who, i, x); return }
+    let .Some(i) = h.tools.voices.find_index(|v| v.call == call && v.who.conn == who.conn) else { h.fail(who, VOICE_ENDED); return }
+    if x.opus is .Some(_) { h.fail(who, "Not a forwarded call"); return }
+    let child = h.tools.voices[i].child
+    h.reply_line(who, wire.VoiceSpoken {}.write())
+    if x.stop == .Some(true) { voice_over(mut h, child, ""); return }
+    let text = x.text.clone() ?? ""
+    if text.trim() == "" { return }
+    h.tools.voices[i].pending.push(text)
+    voice_says(mut h, i)
+}
+
+/// What waits to be said, once it's up.
+fn voice_says(mut h: daemon.Host, i: u64) {
+    if !h.tools.voices[i].ready { return }
+    let child = h.tools.voices[i].child
+    let thread = h.tools.voices[i].thread.clone()
+    for text in move std.mem.take(mut h.tools.voices[i].pending) {
+        h.tools.voices[i].id += 1
+        h.write(child, codex_speech(h.tools.voices[i].id, thread, text))
+    }
+}
+
+fn voice_ev(mut h: daemon.Host, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    match move ev {
+        .Line(text) => voice_heard(mut h, child, text)
+        .Failed(why) => voice_over(mut h, child, "Couldn't start Codex: ${coded(why)}")
+        .Closed | .Exit { .. } => voice_over(mut h, child, "Codex voice disconnected")
+        _ => {}
+    }
+}
+
+/// What Codex says of a call.
+fn voice_heard(mut h: daemon.Host, child: u64, line: str) {
+    let .Some(i) = h.tools.voices.find_index(|v| v.child == child) else { return }
+    let .Some(m) = voice_line(line) else { voice_over(mut h, child, "Codex: expected value at line 1 column 1"); return }
+    if m.error is .Some(why) { voice_over(mut h, child, why); return }
+    let who = h.tools.voices[i].who.clone()
+    let user = m.role == "user"
+    match m.method {
+        "thread/realtime/sdp" => {
+            let .Some(sdp) = m.sdp else { voice_over(mut h, child, "Codex sent no SDP answer"); return }
+            say_voice(mut h, who, .Sdp, .None, .Some(sdp))
+            h.tools.voices[i].ready = true
+            h.cancel(.Tools, "voice-late $child")
+            say_voice(mut h, who, .Status, .None, .Some("Listening"))
+            voice_says(mut h, i)
+            return
+        }
+        "thread/realtime/error" => { voice_over(mut h, child, m.message ?? "Codex voice failed"); return }
+        "thread/realtime/closed" => { voice_over(mut h, child, "Codex ended the call: ${m.reason ?? ""}"); return }
+        "thread/realtime/transcript/delta" => if user {
+            let .Some(delta) = m.delta else { return }
+            if h.tools.voices[i].partial == "" { say_voice(mut h, who, .SpeechStarted, .None, .Some("")) }
+            h.tools.voices[i].partial.push(delta)
+            let all = h.tools.voices[i].partial.clone()
+            say_voice(mut h, who, .Partial, .None, .Some(all))
+            return
+        }
+        "thread/realtime/transcript/done" => {
+            let .Some(text) = m.text else { return }
+            if user { h.tools.voices[i].partial = ""; say_voice(mut h, who, .Said, .None, .Some(text.trim())) }
+            else { say_voice(mut h, who, .Caption, .None, .Some(text)) }
+            return
+        }
+        _ => {}
+    }
+    if m.asks {
+        // (Codex asking for something it may not do here: refused, as the desktop's voice refuses it)
+        if m.method != "" && m.id != "" { h.write(child, codex_refusal(m.id)) }
+        if m.method != "" { return }
+    }
+    match m.number ?? 0 {
+        1 => { h.write(child, CODEX_READY); h.write(child, CODEX_ACCOUNT) }
+        2 => {
+            if m.account != "chatgpt" { voice_over(mut h, child, "Sign into Codex using ChatGPT on this host first"); return }
+            h.write(child, codex_thread())
+        }
+        3 => {
+            let .Some(thread) = m.thread else { voice_over(mut h, child, "Codex started no thread"); return }
+            h.tools.voices[i].thread = thread.clone()
+            let sdp = h.tools.voices[i].sdp.clone()
+            h.write(child, codex_call(thread, sdp))
+        }
+        _ => {}
+    }
+}
+
+/// voice_settings: an App Server of its own, whatever calls there are.
+fn on_voice_settings(mut h: daemon.Host, who: daemon.Who, x: wire.VoiceSettings) {
+    if h.codex.codex == "" { h.fail(who, "Codex isn't installed on this host"); return }
+    let child = voice_child(mut h, "voice-set")
+    h.tools.picks.push(VoicePick { child, who: who.clone(), pick: x.voice.clone() })
+    h.after(.Tools, "voice-set $child", VOICE_SETTINGS_MS)
+}
+
+/// Its asker told: the voices, or why not.
+fn voices_told(mut h: daemon.Host, child: u64, all: wire.VoiceChoices, why: str) {
+    let .Some(i) = h.tools.picks.find_index(|p| p.child == child) else { return }
+    let who = h.tools.picks[i].who.clone()
+    let _ = h.tools.picks.try_remove(i)
+    h.cancel(.Tools, "voice-set $child")
+    h.kill(child)
+    h.end(child)
+    if why != "" { h.fail(who, why) } else { h.reply_line(who, all.write()) }
+}
+
+fn voices_ev(mut h: daemon.Host, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    match move ev {
+        .Line(text) => voices_heard(mut h, child, text)
+        .Failed(why) => voices_told(mut h, child, wire.VoiceChoices {}, "Couldn't start Codex: ${coded(why)}")
+        .Closed | .Exit { .. } => voices_told(mut h, child, wire.VoiceChoices {}, "Codex disconnected")
+        _ => {}
+    }
+}
+
+fn voices_heard(mut h: daemon.Host, child: u64, line: str) {
+    let .Some(i) = h.tools.picks.find_index(|p| p.child == child) else { return }
+    let none = wire.VoiceChoices {}
+    let .Some(m) = voice_line(line) else { voices_told(mut h, child, none, "expected value at line 1 column 1"); return }
+    let step = h.tools.picks[i].step
+    if m.asks || m.number != .Some(step) { return }
+    if m.error is .Some(why) { voices_told(mut h, child, none, why); return }
+    if step == 1 { h.write(child, CODEX_READY) }
+    if step == 2 || step == 4 {
+        let .Some(selected) = m.selected else { voices_told(mut h, child, none, "No selected Codex voice"); return }
+        let .Some(voices) = m.voices else { voices_told(mut h, child, none, "No Codex voices"); return }
+        let pick = h.tools.picks[i].pick.clone() ?? selected.clone()
+        if step == 2 && pick != selected {
+            if !voices.any(|v| v.0 == pick) { voices_told(mut h, child, none, "Unknown Codex voice"); return }
+            h.tools.picks[i].step = 3
+            h.write(child, codex_picks(pick))
+            return
+        }
+        voices_told(mut h, child, wire.VoiceChoices { selected, voices: [v.0.clone() for v in voices], names: [v.1.clone() for v in voices] }, "")
+        return
+    }
+    h.tools.picks[i].step = step + 1
+    h.write(child, codex_voices(step + 1))
+}
+
+/// A timer of theirs.
+fn voice_tick(mut h: daemon.Host, tag: str, child: u64) {
+    if tag.starts_with("voice-late ") { voice_over(mut h, child, "Codex voice connection timed out") }
+    else if tag.starts_with("voice-set ") { voices_told(mut h, child, wire.VoiceChoices {}, "Codex voice settings timed out") }
+    else { h.kill(child); h.end(child) }
+}
+
+/// Its connection's gone, and its calls with it.
+fn voice_gone(mut h: daemon.Host, conn: u64) {
+    let calls = [v.child for v in h.tools.voices if v.who.conn == conn]
+    for child in calls { voice_over(mut h, child, "") }
+    let through = [f.n for f in h.tools.forwards if f.who.conn == conn]
+    for n in through { forward_over(mut h, n, "") }
+}
+
+fn voice_stopping(mut h: daemon.Host) {
+    for f in std.mem.take(mut h.tools.forwards) { for child in [f.peer, f.codex] { if child != 0 { h.kill(child); h.end(child) } } }
+    for v in std.mem.take(mut h.tools.voices) { h.kill(v.child); h.end(v.child) }
+    for p in std.mem.take(mut h.tools.picks) { h.kill(p.child); h.end(p.child) }
+}

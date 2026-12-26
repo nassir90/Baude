@@ -1,0 +1,134 @@
+/// A connection of its own to a host, for the one thing asked on it: a sign-in runs on its host for as long as that's open, and
+/// closing it is what stops it there. The shell knows it by its host's key, a space and a number: it goes where the host's own does.
+namespace client
+
+struct Lone {
+    key: str
+    host: str
+    tag: str
+    req: u64
+    /// It's opened once the way to its host is known: without one it would be whatever's nearest that answered in its host's place.
+    open: bool = false
+    /// Whom the host it's opened to is to pass it on to, by id: "" where that's the host itself.
+    relay: str = ""
+    joined: bool = false
+    /// What's to be sent once it's there.
+    waiting: Vec<str> = []
+    heard: u64 = 0
+    /// As a host's `Way.spared`.
+    spared: u64 = 0
+    pinged: u64 = 0
+    /// Told its last: it's closed when it would be pinged next. (Closed at once, the host may never hear it.)
+    last: bool = false
+}
+
+/// Asks a host on a connection opened for it. Answers come to the area with `tag`, as many as there are, until `end_alone`.
+pub fn App.ask_alone(mut a: App, host: str, area: Area, tag: str, body: str) {
+    a.end_alone(tag)
+    a.req += 1
+    let key = "${host} ${a.req}"
+    a.asked.push(Asked { req: a.req, host: key.clone(), area, tag: tag.clone(), stays: true })
+    a.lone.push(Lone { key: move key, host: host.clone(), tag: tag.clone(), req: a.req, waiting: [numbered(a.req, body)], heard: a.now, pinged: a.now })
+    a.open_lone(host)
+}
+
+/// Those that wait for this host's way are opened by it.
+fn App.open_lone(mut a: App, host: str) {
+    let .Some(h) = a.host_at(host) else { return }
+    let .Some(w) = a.hosts[h].on else { return }
+    for i in 0..a.lone.len() {
+        if a.lone[i].open || a.lone[i].host != host { continue }
+        a.lone[i].open = true
+        a.lone[i].relay = if a.hosts[h].ways[w].via is .Mesh { a.hosts[h].id.clone() } else { "" }
+        a.lone[i].heard = a.now
+        a.out.push(Out { kind: .Open, host: a.lone[i].key.clone(), data: a.place_data(h, w) })
+    }
+}
+
+/// More of what was asked with that tag, on its connection and with its number.
+pub fn App.more_alone(mut a: App, tag: str, body: str) {
+    let .Some(i) = a.lone.find_index(|x| x.tag == tag) else { return }
+    let line = numbered(a.lone[i].req, body)
+    if a.lone[i].joined { a.say_on(a.lone[i].key.clone(), move line) } else { a.lone[i].waiting.push(move line) }
+}
+
+/// Its connection is closed, and what ran on it there stops. Nothing more is heard of it.
+pub fn App.end_alone(mut a: App, tag: str) {
+    let .Some(i) = a.lone.find_index(|x| x.tag == tag) else { return }
+    let key = a.lone[i].key.clone()
+    let _ = a.lone.try_remove(i)
+    a.asked.retain(|x| x.host != key)
+    a.out.push(Out { kind: .Close, host: move key })
+}
+
+/// The same, having told it `body` first: for what goes on there when a connection only closes.
+pub fn App.leave_alone(mut a: App, tag: str, body: str) {
+    let .Some(i) = a.lone.find_index(|x| x.tag == tag) else { return }
+    if !a.lone[i].joined { a.end_alone(tag); return }
+    a.more_alone(tag, body)
+    let key = a.lone[i].key.clone()
+    a.asked.retain(|x| x.host != key)
+    a.lone[i].tag = ""
+    a.lone[i].last = true
+    a.lone[i].pinged = a.now
+}
+
+fn numbered(req: u64, body: str) -> str { "{\"req\":${req}${if body.len > 2 { "," } else { "" }}${body[1..body.len]}" }
+
+/// The host a connection goes to, by its key.
+fn App.host_of(a: App, key: str) -> str { if a.lone.find_index(|x| x.key == key) is .Some(i) { a.lone[i].host.clone() } else { key.clone() } }
+
+/// These are true when the connection was one of these.
+fn App.lone_opened(mut a: App, key: str) -> bool {
+    let .Some(i) = a.lone.find_index(|x| x.key == key) else { return false }
+    a.lone[i].heard = a.now
+    a.lone[i].spared = 0
+    if a.lone[i].relay != "" { a.say_on(key, relay_line(a.lone[i].relay)); return true }
+    a.lone_hello(i)
+    true
+}
+
+fn App.lone_hello(mut a: App, i: u64) {
+    a.say_on(a.lone[i].key.clone(), a.hello(a.lone[i].host == HERE))
+}
+
+fn App.lone_closed(mut a: App, key: str) -> bool {
+    let .Some(i) = a.lone.find_index(|x| x.key == key) else { return false }
+    a.lost_asks(key)
+    let _ = a.lone.try_remove(i)
+    true
+}
+
+fn App.lone_line(mut a: App, key: str, line: str) -> bool {
+    let .Some(i) = a.lone.find_index(|x| x.key == key) else { return false }
+    a.lone[i].heard = a.now
+    a.lone[i].spared = 0
+    let c = std.json.Cursor.new(line)
+    if !(kind_of(c) is .Object) { return true }
+    let op = text_at(c, "op")
+    if op == "relayed" { a.lone_hello(i) }
+    else if op == "hello" {
+        a.lone[i].joined = true
+        for x in move std.mem.replace(mut a.lone[i].waiting, []) { a.say_on(key, x.clone()) }
+    } else if op == "error" && !a.lone[i].joined {
+        // (it isn't passed on)
+        a.out.push(Out { kind: .Close, host: key.clone() })
+        let _ = a.lone_closed(key)
+    } else { let _ = a.answered_ask(key, op, size_at(c, "req"), c, line) }
+    true
+}
+
+fn App.lone_tick(mut a: App, late: bool) {
+    let gone: Vec<str> = []
+    for i in 0..a.lone.len() {
+        let key = a.lone[i].key.clone()
+        // (its host isn't there, nor being joined)
+        if !a.lone[i].open && !(if a.host_at(a.lone[i].host) is .Some(h) { a.hosts[h].link is .Joining } else { false }) { gone.push(move key) }
+        else if a.now > std.num.max<u64>(a.lone[i].heard + SILENT_MS, a.lone[i].spared) {
+            if late && a.lone[i].spared == 0 { a.lone[i].spared = a.now + ANSWERS_MS } else { gone.push(move key) }
+        }
+        else if a.lone[i].last { if a.now >= a.lone[i].pinged + PING_MS { gone.push(move key) } }
+        else if a.lone[i].joined && a.now >= a.lone[i].pinged + PING_MS { a.lone[i].pinged = a.now; a.say_on(key, "{\"op\":\"ping\"}") }
+    }
+    for key in gone { a.out.push(Out { kind: .Close, host: key.clone() }); let _ = a.lone_closed(key) }
+}

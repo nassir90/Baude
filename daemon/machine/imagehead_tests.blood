@@ -1,0 +1,46 @@
+namespace daemon.machine
+
+fn be(mut out: Vec<u8>, n: u64) { for shift in [24u64, 16, 8, 0] { out.push(((n >> shift) & 255).to_u8()) } }
+
+fn boxed(kind: str, inside: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    be(mut out, inside.len() + 8)
+    out.push_bytes(kind)
+    out.push_bytes(inside)
+    out
+}
+
+test "a PNG's kind and size" {
+    let d: Vec<u8> = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+    be(mut d, 640)
+    be(mut d, 480)
+    assert picture_mime(d) == "image/png"
+    assert picture_size(d, "image/png") == .Some(PictureSize { width: 640, height: 480 })
+    assert picture_size(d[0..18], "image/png") == .None
+}
+
+test "a GIF's, a JPEG's and a WebP's" {
+    assert picture_size(b"GIF89a\x02\x01\x03\x00", "image/gif") == .Some(PictureSize { width: 258, height: 3 })
+    let jpeg: Vec<u8> = b"\xff\xd8\xff\xe0\x00\x04ab\xff\xc0\x00\x11\x08\x00\x20\x00\x40\x03\x01"
+    assert picture_mime(jpeg) == "image/jpeg"
+    assert picture_size(jpeg, "image/jpeg") == .Some(PictureSize { width: 64, height: 32 })
+    let webp: Vec<u8> = b"RIFF\x00\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x63\x00\x00\x31\x00\x00"
+    assert picture_mime(webp) == "image/webp"
+    assert picture_size(webp, "image/webp") == .Some(PictureSize { width: 100, height: 50 })
+}
+
+test "an MP4's video, turned as its matrix says" {
+    for turned in [false, true] {
+        let head: Vec<u8> = Vec.filled<u8>(40, 0)
+        be(mut head, if turned { 0 } else { 65536 })
+        be(mut head, if turned { 65536 } else { 0 })
+        for _ in 0..7 { be(mut head, 0) }
+        be(mut head, 1920 << 16)
+        be(mut head, 1080 << 16)
+        let d = boxed("ftyp", b"isomisom")
+        d.push_bytes(boxed("moov", boxed("trak", boxed("tkhd", head))))
+        assert picture_mime(d) == "video/mp4"
+        let want = if turned { PictureSize { width: 1080, height: 1920 } } else { PictureSize { width: 1920, height: 1080 } }
+        assert picture_size(d, "video/mp4") == .Some(want)
+    }
+}

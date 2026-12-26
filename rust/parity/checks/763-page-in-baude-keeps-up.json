@@ -1,7 +1,0 @@
-{
- "id": "763-page-in-baude-keeps-up",
- "rows": [],
- "feature": "A page in Baude's browser pane hears keys as they're pressed (BaudeInternal#763)",
- "check": "Given a page with a box to type in, in a browser pane of Baude's, when 30 letters are typed at about six a second, then the page hears each in under a tenth of a second.",
- "gpui": "frontend-gpui on Linux, a page noting when it hears each key"
-}

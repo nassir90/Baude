@@ -1,0 +1,33 @@
+namespace daemon.codex
+
+pub fn entries_of(text: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let v = daemon.js.parse(text) ?? daemon.js.null()
+    for at in 0..v.len() { if v.at_view(at) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+test "model/list as the picker has it" {
+    let got = catalog_listed(choices(entries_of("[{\"id\":\"gpt-5.5\",\"displayName\":\"GPT-5.5-terra\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"}],\"isDefault\":false},{\"model\":\"o3\",\"displayName\":\"o3\"}]")))
+    let want = daemon.js.parse("[{\"value\": \"codex/default\", \"displayName\": \"Codex (default model)\"}, {\"value\": \"codex/gpt-5.5\", \"resolvedModel\": \"gpt-5.5\", \"displayName\": \"GPT 5.5 Terra\", \"description\": \"\", \"supportsEffort\": true, \"supportedEffortLevels\": [\"low\"], \"defaultEffort\": null, \"isDefault\": false}, {\"value\": \"codex/o3\", \"resolvedModel\": \"o3\", \"displayName\": \"o3\", \"description\": \"\", \"supportsEffort\": false, \"supportedEffortLevels\": [], \"defaultEffort\": null, \"isDefault\": false}]") ?? daemon.js.null()
+    assert daemon.js.line_of(got) == daemon.js.line_of(want)
+    assert daemon.js.line_of(catalog_listed(catalog_of(got))) == daemon.js.line_of(want)
+}
+
+test "fast is the priority tier, else what an older server says; the default's alias has it too" {
+    let c = choices(entries_of("[{\"model\":\"one\",\"isDefault\":true,\"serviceTiers\":[{\"id\":\"priority\",\"name\":\"Fast\"}]},{\"model\":\"two\",\"serviceTiers\":[],\"additionalSpeedTiers\":[\"fast\"]},{\"model\":\"three\",\"additionalSpeedTiers\":[\"fast\"]},{\"model\":\"four\",\"serviceTiers\":[{\"id\":\"flex\"}]},{\"model\":\"five\"}]"))
+    let flags = [if x.fast is .Some(on) { "$on" } else { "none" } for x in c]
+    assert std.text.join(flags, " ") == "true true false true false none"
+    assert fast_support(c, "codex/default") == .Some(true)
+    assert fast_support(c, "codex/unknown") == .Some(false)
+    assert fast_support([default_choice()], "codex/one").is_none()
+}
+
+test "an effort the model doesn't have is its own default" {
+    let c = choices(entries_of("[{\"model\":\"one\",\"defaultReasoningEffort\":\"medium\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"medium\"}]},{\"model\":\"two\"}]"))
+    assert effort_of(c, "codex/one", .Some("low")) == .Some("low")
+    assert effort_of(c, "codex/one", .Some("max")) == .Some("medium")
+    assert effort_of(c, "codex/one", .None) == .Some("medium")
+    assert effort_of(c, "codex/two", .Some("low")).is_none()
+    assert effort_of(c, "codex/unknown", .Some("low")) == .Some("low")
+}

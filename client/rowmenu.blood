@@ -1,0 +1,637 @@
+/// What the right-click menus and ☰ hold, what each item asks of a chat's host, and the chats picked in the list.
+/// A menu is made once as it opens: the list may change under it, and it stays as it was.
+namespace client
+
+/// What an item does. Those with something to ask of the host say it in `RowFacts.request`; the rest open something
+/// or change a setting, each said beside it.
+@derive(Eq)
+pub enum RowDo {
+    /// A New session under this chat: `ListState.pending` till it's sent.
+    NewSession
+    /// `rename_words`, then `RowFacts.renamed`.
+    Rename
+    /// Its Bot settings opened: Promote, Bot Settings and Change Photo.
+    BotSettings
+    Unbot, Demote, Rotate
+    /// `Prefs.put_in_group`; "" is none.
+    MoveTo(str)
+    /// A name asked for, then `Prefs.make_group` with this chat.
+    NewGroup
+    Access, Stop, Persist, Archive, Unarchive
+    /// Asked first with `trash_words`.
+    Trash
+    /// `Prefs.hide_chat`: its host isn't there to delete it.
+    Hide
+    /// `Picks.paste`.
+    Paste
+    /// `Picks.archive`, `Picks.to_trash`, `Picks.cut_them`.
+    ArchivePicked, TrashPicked, Cut
+    /// A group's, in the filter: `Prefs.rename_group`, `Prefs.delete_group`.
+    RenameGroup(str), DeleteGroup(str)
+    /// The host picker's.
+    Activate, Deactivate, AddHost
+}
+
+pub struct MenuItem {
+    pub label: str
+    /// `.None` for a submenu's own row.
+    pub does: Option<RowDo> = .None
+    /// Greyed where false: its chat is at a turn, or `why`.
+    pub on: bool = true
+    /// Why it's greyed, for its tip.
+    pub why: str = ""
+    pub ticked: bool = false
+    /// The letter that picks it while the menu's open, "" if there's none left.
+    pub letter: str = ""
+    /// A submenu's sections.
+    pub under: Vec<Vec<MenuItem>> = []
+}
+
+/// A chat as its menu needs it, read as the menu opens.
+pub struct RowFacts {
+    pub host: str = ""
+    pub chat: str = ""
+    /// Its name as it's listed, and as a Bot ("" when it isn't one).
+    pub title: str = ""
+    pub bot: str = ""
+    pub cwd: str = ""
+    pub archived: bool = false
+    /// Working, or waiting on the person.
+    pub busy: bool = false
+    pub there: bool = true
+    pub of_bot: bool = false
+    /// Finished, and on the clock that archives it.
+    pub clock: bool = false
+    /// False for a Claude Desktop chat its host only lists.
+    pub taken_up: bool = true
+    /// Its host knows who its people are: a host of before has nobody to share it with.
+    pub shares: bool = true
+    /// What you may do with it; whether it's yours to share, archive and trash; whether you may start chats on its host.
+    pub can: Lent = .Write
+    pub keeps: bool = true
+    pub starts: bool = true
+    pub top: bool = true
+    /// Its model's program can be told who it is and take a Bot's tools.
+    pub can_bot: bool = true
+    /// What its host takes; none said is everything.
+    pub ops: Vec<str> = []
+    /// What you'd need there to change what a Bot is, "" when you may: another person's host.
+    pub needs: str = ""
+}
+
+/// `.None` once its host no longer lists it: no menu then. `depth` is its row's.
+pub fn RowFacts.of(hosts: Vec<Host>, host: str, chat: str, depth: u64) -> Option<RowFacts> {
+    for h in hosts {
+        if h.key != host { continue }
+        for c in h.sessions {
+            if c.id != chat { continue }
+            return .Some(RowFacts {
+                host: host.clone(), chat: chat.clone(), title: chat_title(c), bot: if c.bot is .Some(b) { b.name.clone() } else { "" }, cwd: c.cwd.clone()
+                archived: c.archived, busy: c.state is .Working || c.state is .Waiting, there: h.there()
+                of_bot: c.bot_of is .Some(_), clock: c.bot_child_archive_at is .Some(_), taken_up: c.taken_up != .Some(false), shares: h.info.operator != "", top: depth == 0
+                can: lent_of(c), keeps: owns(hosts, h, c), starts: (h.level ?? .HostWrite).has(.BaudeWrite)
+                can_bot: c.model != "apple" && !c.model.starts_with("mlx") && !c.model.starts_with("antigravity/"), ops: h.info.ops.clone()
+                needs: h.refused(.HostWrite) ?? ""
+            })
+        }
+    }
+    .None
+}
+
+fn RowFacts.takes(f: RowFacts, op: str) -> bool { f.ops.is_empty() || f.ops.contains(op) }
+
+fn item(label: str, does: RowDo) -> MenuItem { MenuItem { label: label.clone(), does: .Some(does.clone()) } }
+fn item_if(label: str, does: RowDo, on: bool) -> MenuItem { MenuItem { on, ..item(label, does) } }
+/// Greyed with why, for one you may not.
+fn item_unless(label: str, does: RowDo, why: str) -> MenuItem { MenuItem { on: why == "", why: why.clone(), ..item(label, does) } }
+
+// ------------------------------------------------------------------------------- the menus --
+
+/// A chat's menu, in sections with a rule between them. `groups` is `groups_menu`'s, `cut` how many chats are cut.
+pub fn row_menu(f: RowFacts, groups: Vec<Vec<MenuItem>>, cut: u64) -> Vec<Vec<MenuItem>> {
+    let move_to = MenuItem { label: words.sidebar.move_to_group(), under: groups.clone() }
+    if !f.there { return lettered([[move_to, item(words.common.delete(), .Hide)]]) }
+    let shares = f.taken_up && f.shares && f.keeps
+    if !(f.can is .Write) {
+        // (another's, shared to read or to ask: nothing of it is yours to change)
+        let out: Vec<Vec<MenuItem>> = []
+        if f.starts { out.push([item(words.sidebar.new_session(), .NewSession)]) }
+        if shares { out.push([item(words.file_view.share(), .Access)]) }
+        return lettered(out)
+    }
+    let places: Vec<MenuItem> = [move_to]
+    if shares { places.push(item(words.file_view.share(), .Access)) }
+    if f.busy { places.push(item(words.common.stop(), .Stop)) }
+    let keep: Vec<MenuItem> = []
+    let out: Vec<Vec<MenuItem>> = []
+    let bots = f.takes("bot") && (f.bot != "" || f.can_bot)
+    if f.bot != "" && bots {
+        if cut > 0 && f.takes("nest") { out.push([item(words.sidebar.paste_n("${cut}"), .Paste)]) }
+        out.push([
+            item(words.sidebar.new_session(), .NewSession)
+            item_unless(words.bot_settings.settings(), .BotSettings, f.needs)
+            MenuItem { label: words.bot_memory.edit(), under: [[item_unless(words.common.rename(), .Rename, f.needs), item_unless(words.sidebar.change_photo(), .BotSettings, f.needs)]] }
+            item(words.sidebar.unbot(), .Unbot)
+        ])
+        if f.takes("rotate") { out.push([item_if(words.sidebar.demote(), .Demote, !f.busy), item_if(words.sidebar.rotate(), .Rotate, !f.busy)]) }
+    } else {
+        let first: Vec<MenuItem> = if f.starts { [item(words.sidebar.new_session(), .NewSession)] } else { [] }
+        first.push(item(words.common.rename(), .Rename))
+        // (one under another chat isn't made a Bot, unless it's a Bot's: then it's a sub-Bot)
+        if bots && (f.top || f.of_bot && !f.archived) { first.push(item_unless(words.bot_settings.promote(), .BotSettings, f.needs)) }
+        out.push(first)
+        if f.clock { keep.push(item(words.sidebar.persist(), .Persist)) }
+    }
+    out.push(places)
+    if f.keeps {
+        keep.push(if f.archived { item_if(words.sidebar.unarchive(), .Unarchive, !f.busy) } else { item_if(words.sidebar.archive(), .Archive, !f.busy) })
+        keep.push(item(words.trash.r#move(), .Trash))
+    }
+    if !keep.is_empty() { out.push(keep) }
+    lettered(out)
+}
+
+/// The menu on one of several chats picked.
+pub fn picked_menu(n: u64) -> Vec<Vec<MenuItem>> {
+    lettered([[item(words.sidebar.archive_n("${n}"), .ArchivePicked), item(words.sidebar.trash_n("${n}"), .TrashPicked), item(words.sidebar.cut(), .Cut)]])
+}
+
+/// Move to Group ▸: every group, the chat's own ticked, No Group, and New Group.
+pub fn groups_menu(hosts: Vec<Host>, p: Prefs, host: str, chat: str) -> Vec<Vec<MenuItem>> {
+    let now = ""
+    for h in hosts {
+        if h.key == host { for c in h.sessions { if c.id == chat { if c.group is .Some(g) { if g != h.info.group { now = g.clone() } } } } }
+    }
+    if p.chat_groups().get_cloned_str(chat) is .Some(g) { now = g }
+    let known: Vec<MenuItem> = []
+    for g in move_groups(hosts, p) { known.push(MenuItem { ticked: g == now, ..item(g, .MoveTo(g.clone())) }) }
+    known.push(MenuItem { ticked: now == "", ..item(words.sidebar.no_group_item(), .MoveTo("")) })
+    lettered([known, [item(words.sidebar.new_group_ellipsis(), .NewGroup)]])
+}
+
+/// The groups a chat can be put in: the ones made, those chats are in or were started in; not a host's own.
+pub fn move_groups(hosts: Vec<Host>, p: Prefs) -> Vec<str> {
+    let own = Set.new<str>()
+    let all = Set.new<str>()
+    for h in hosts { own.insert(h.info.group.clone()) }
+    for h in hosts { for c in h.sessions { if c.group is .Some(g) { if !own.contains(g) { all.insert_str_view(g) } } } }
+    for g in p.names(.GroupsMade) { all.insert(g.clone()) }
+    for g in p.chat_groups().values_view() { all.insert(g.clone()) }
+    all.remove("")
+    let out = all.items()
+    out.sort_by { a, b => a.lower().cmp(b.lower()).then(a.cmp(b)) }
+    out
+}
+
+/// A group right-clicked in the filter. None for No group, a host's own, or Desktop, whose chats are in it for what
+/// they are.
+pub fn group_menu(p: Prefs, group: str) -> Vec<Vec<MenuItem>> {
+    let ours = p.has_name(.GroupsMade, group) || p.chat_groups().values_view().any({ g => g == group })
+    if !ours || group == "" || group == words.sidebar.desktop_group() { return [] }
+    lettered([[item(words.sidebar.rename_group_ellipsis(), .RenameGroup(group.clone())), item(words.sidebar.delete_group(), .DeleteGroup(group.clone()))]])
+}
+
+/// The host picker's, right-clicked or held; `off` where it's deactivated.
+pub fn host_menu(host: str, off: bool) -> Vec<Vec<MenuItem>> {
+    if host == HERE || host == PHONE || host == "" { return lettered([[item(words.sidebar.add_host(), .AddHost)]]) }
+    lettered([[if off { item(words.hosts.activate(), .Activate) } else { item(words.hosts.deactivate(), .Deactivate) }], [item(words.sidebar.add_host(), .AddHost)]])
+}
+
+/// Each item's letter: the first of its first word that none above it has, else of a later word, else any in it.
+/// A submenu has its own.
+fn lettered(move menu: Vec<Vec<MenuItem>>) -> Vec<Vec<MenuItem>> {
+    let labels: Vec<str> = []
+    for s in menu { for x in s { labels.push(x.label.clone()) } }
+    let letters = menu_letters(labels)
+    let n: u64 = 0
+    let out: Vec<Vec<MenuItem>> = []
+    for s in menu {
+        let row: Vec<MenuItem> = []
+        for x in s {
+            row.push(MenuItem { letter: letters[n].clone(), ..x.clone() })
+            n += 1
+        }
+        out.push(row)
+    }
+    // (a submenu's items got theirs as it was made; Edit's here)
+    for s in 0..out.len() { for i in 0..out[s].len() { if needs_letters(out[s][i]) { out[s][i].under = lettered(out[s][i].under.clone()) } } }
+    out
+}
+
+fn needs_letters(x: MenuItem) -> bool { !x.under.is_empty() && x.under[0].any({ y => y.letter == "" }) }
+
+/// The letters of a menu's labels, top to bottom, for any menu: pressed alone while it's open, one picks its item.
+pub fn menu_letters(labels: Vec<str>) -> Vec<str> {
+    let taken = Set.new<str>()
+    let out: Vec<str> = []
+    for label in labels {
+        let firsts: Vec<str> = []
+        let rest: Vec<str> = []
+        let start = true
+        for c in label.chars() {
+            if !std.text.is_alphanumeric(c) { start = true; continue }
+            let one = ""
+            one.push_char(std.text.lower_char(c))
+            if start { firsts.push(one) } else { rest.push(one) }
+            start = false
+        }
+        firsts.append_move(move rest)
+        let mine = ""
+        for l in firsts { if !taken.contains(l) { mine = l.clone(); break } }
+        if mine != "" { taken.insert(mine.clone()) }
+        out.push(mine)
+    }
+    out
+}
+
+// ------------------------------------------------------------------- what's asked of the host --
+
+/// A request to a chat's host, and the word its refusal is said with.
+pub struct Send { pub host: str, pub chat: str, pub op: str, pub body: str }
+
+/// What an item asks of the host; `.None` where it asks nothing, or something first.
+pub fn RowFacts.request(f: RowFacts, does: RowDo) -> Option<Send> {
+    let session = f.chat.clone()
+    let (op, body) = match does {
+        .Unbot => ("bot", wire.Bot { session, bot: .None }.write())
+        .Demote => ("rotate", wire.Rotate { session, demote: .Some(true) }.write())
+        .Rotate => ("rotate", wire.Rotate { session }.write())
+        .Stop => ("stop", wire.Stop { session }.write())
+        .Persist => ("persist", wire.Persist { session }.write())
+        .Archive => ("archive", wire.Archive { session }.write())
+        .Unarchive => ("unarchive", wire.Unarchive { session }.write())
+        .Trash => ("delete", wire.Delete { session }.write())
+        _ => return .None
+    }
+    .Some(Send { host: f.host.clone(), chat: f.chat.clone(), op, body })
+}
+
+/// Rotate or Demote refused with the code `background_running`: asked again, with what's still running. The words
+/// are the alert's heading, body and red button; `again` is what that sends.
+pub fn RowFacts.anyway(f: RowFacts, does: RowDo, running: str) -> (str, str, str, Send) {
+    let again = Send { host: f.host.clone(), chat: f.chat.clone(), op: "rotate", body: wire.Rotate { session: f.chat.clone(), demote: if does == .Demote { .Some(true) } else { .None }, anyway: .Some(true) }.write() }
+    (words.sidebar.rotate_anyway_heading(), words.sidebar.rotate_anyway_body(running), words.sidebar.rotate_anyway(), again)
+}
+
+/// "<host> didn't <op> it: <why>", for a toast.
+pub fn Send.refused(s: Send, hosts: Vec<Host>, why: str) -> str { words.trash.host_refused(s.op, host_name(hosts, s.host), why) }
+
+/// The dialog's heading, and the name in its box, selected.
+pub fn RowFacts.rename_words(f: RowFacts) -> (str, str) {
+    if f.bot != "" { (words.sidebar.rename_bot(), f.bot.clone()) } else { (words.sidebar.rename_session(), f.title.clone()) }
+}
+
+/// What's typed there, as it's kept; `.None` where it's blank or the same. Compared before it's cut to 80
+/// characters: a longer title taken as it is isn't a change.
+pub fn new_name(now: str, typed: str) -> Option<str> {
+    let was = std.text.join(now.split_whitespace(), " ")
+    let line = std.text.join(typed.split_whitespace(), " ")
+    if line == "" || line == was { return .None }
+    let out = ""
+    let n: u64 = 0
+    for c in line.chars() { if n == 80 { break }; out.push_char(c); n += 1 }
+    if out == now { .None } else { .Some(out) }
+}
+
+pub fn RowFacts.renamed(f: RowFacts, typed: str) -> Option<Send> {
+    let .Some(name) = new_name(f.rename_words().1, typed) else { return .None }
+    let session = f.chat.clone()
+    let host = f.host.clone()
+    let chat = f.chat.clone()
+    // (a Bot's picture, left out, is kept)
+    if f.bot != "" { return .Some(Send { host, chat, op: "bot", body: wire.Bot { session, bot: .Some(wire.BotFields { name }) }.write() }) }
+    .Some(Send { host, chat, op: "rename", body: wire.Rename { session, title: .Some(name) }.write() })
+}
+
+/// Move to Trash's question for one chat: its heading and body. Cancel is Enter's answer.
+pub fn trash_words(hosts: Vec<Host>, host: str, chat: str) -> (str, str) {
+    let title = ""
+    let copies: i64 = 0
+    let codex = false
+    for h in hosts {
+        if h.key != host { continue }
+        for c in h.sessions {
+            if c.id != chat { continue }
+            title = if c.bot is .Some(b) { b.name.clone() } else { c.title.clone() }
+            copies = c.copies
+            codex = c.model.starts_with("codex/")
+        }
+    }
+    if title.trim() == "" { title = words.trash.this_session() }
+    let place = if host == HERE { words.trash.yours() } else { words.trash.on_host(host_name(hosts, host)) }
+    let body = if host == PHONE { words.this_phone.trash_body() } else if copies > 0 { words.trash.body_copies(copies.to_u64(), place) } else { words.trash.body(place) }
+    if codex { body = "${body} ${words.trash.codex_copy()}" }
+    (words.trash.heading(title), body)
+}
+
+/// Said once a chat's trashed where its host had no trash and kept it in a folder (`Deleted.kept_in`).
+pub fn kept_words(title: str, folder: str) -> str { words.chat_notes.no_trash(title, folder) }
+
+// ----------------------------------------------------------------------------- several chats --
+
+/// The chats picked with Shift or ⌘, and cut, by `chat_key`; `anchor` is where a Shift-click's run starts.
+pub struct Picks {
+    pub picked: Set<str> = Set.new<str>()
+    pub cut: Set<str> = Set.new<str>()
+    anchor: str = ""
+}
+
+/// `key` as its host and chat.
+fn unkey(key: str) -> (str, str) {
+    let at = try { key.rfind("/")? } catch { _ => return ("", key.clone()) }
+    (key[0..at].clone(), key[at + 1..key.len].clone())
+}
+
+/// A click on a row: true where it only picked, and the chat isn't opened. A plain one lets go of what was picked,
+/// and `add` (⌘) or `run` (Shift) picks; `rows` is the list as it's drawn, so a run takes only what's in sight.
+pub fn Picks.click(mut p: Picks, rows: Vec<Row>, key: str, add: bool, run: bool) -> bool {
+    if !add && !run { p.clear(); return false }
+    let to: Option<u64> = rows.find_index(|r| r.key == key && r.chat != "")
+    let .Some(b) = to else { return true }
+    let from: Option<u64> = if p.picked.is_empty() { .None } else { rows.find_index(|r| r.key == p.anchor) }
+    if !run { if !p.picked.shift_remove(key) { p.picked.insert(key.clone()) } }
+    else if from is .Some(a) {
+        for i in std.num.min<u64>(a, b)..std.num.max<u64>(a, b) + 1 {
+            let r = rows[i]
+            if r.chat != "" && !r.unsaved { p.picked.insert(r.key.clone()) }
+        }
+    } else {
+        p.picked.clear()
+        p.picked.insert(key.clone())
+    }
+    p.anchor = key.clone()
+    true
+}
+
+pub fn Picks.clear(mut p: Picks) { p.picked.clear(); p.anchor = "" }
+
+/// Whether a right-click on this row is on all that's picked: `picked_menu` then, else the row's own.
+pub fn Picks.several(p: Picks, key: str) -> bool { p.picked.len() > 1 && p.picked.contains(key) }
+
+/// What's picked waits to be pasted under a Bot.
+pub fn Picks.cut_them(mut p: Picks) {
+    p.cut = p.picked.clone()
+    p.clear()
+}
+
+/// Archive N Chats. Those at a turn, or whose host isn't there, stay picked and are said ("" when there are none).
+pub fn Picks.archive(mut p: Picks, hosts: Vec<Host>) -> (Vec<Send>, str) {
+    let out: Vec<Send> = []
+    let left = Set.new<str>()
+    for key in p.picked.items() {
+        let (host, chat) = unkey(key)
+        // (gone from its host's list since: let go of)
+        let .Some(f) = RowFacts.of(hosts, host, chat, 0) else { continue }
+        if !f.there || f.busy { left.insert(key.clone()); continue }
+        if f.request(.Archive) is .Some(s) { out.push(s.clone()) }
+    }
+    let n = left.len()
+    p.clear()
+    p.picked = left
+    (out, if n == 0 { "" } else { words.sidebar.bulk_left("${n}") })
+}
+
+/// Move N Chats to Trash, asked once: the question's heading and body, and what to send for each if the answer's yes
+/// (then `clear`). None of them there: nothing to ask.
+pub fn Picks.to_trash(p: Picks, hosts: Vec<Host>) -> Option<(str, str, Vec<Send>)> {
+    let out: Vec<Send> = []
+    for key in p.picked.items() {
+        let (host, chat) = unkey(key)
+        let .Some(f) = RowFacts.of(hosts, host, chat, 0) else { continue }
+        if !f.there { continue }
+        if f.request(.Trash) is .Some(s) { out.push(s.clone()) }
+    }
+    if out.is_empty() { return .None }
+    .Some((words.sidebar.trash_n_heading("${out.len()}"), words.sidebar.trash_n_body(), out))
+}
+
+/// The chats cut put under this Bot. Another host's can't be: they stay cut, and are said.
+pub fn Picks.paste(mut p: Picks, onto: RowFacts) -> (Vec<Send>, str) {
+    let out: Vec<Send> = []
+    let left = Set.new<str>()
+    for key in p.cut.items() {
+        let (host, chat) = unkey(key)
+        if host == onto.host { out.push(nest(host, chat, onto.chat)) } else { left.insert(key.clone()) }
+    }
+    let n = left.len()
+    p.cut = left
+    (out, if n == 0 { "" } else { words.sidebar.paste_other_host("${n}", if onto.bot == "" { words.sidebar.bot() } else { onto.bot }) })
+}
+
+fn nest(host: str, chat: str, under: str) -> Send {
+    Send { host: host.clone(), chat: chat.clone(), op: "nest", body: wire.Nest { session: chat.clone(), under: under.clone() }.write() }
+}
+
+/// What a drag from this row carries: all that's picked where it's one of them, else itself.
+pub fn Picks.dragged(p: Picks, key: str) -> Vec<str> { if p.picked.contains(key) { p.picked.items() } else { [key.clone()] } }
+
+pub fn drag_label(dragged: Vec<str>, title: str) -> str { if dragged.len() == 1 { title.clone() } else { words.meta_chats.chats("${dragged.len()}") } }
+
+/// Whether they can be let go on the row at `onto`: a chat of the same host, none of them itself or over it.
+pub fn can_drop(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> bool {
+    let to = rows[onto]
+    if to.chat == "" || to.unsaved { return false }
+    let depth = to.depth
+    let above: Vec<str> = [to.key.clone()]
+    let i = onto
+    while depth > 0 && i > 0 {
+        i -= 1
+        if rows[i].depth < depth { depth = rows[i].depth; above.push(rows[i].key.clone()) }
+    }
+    dragged.all { k => unkey(k).0 == to.host && unkey(k).1 != "" && !above.contains(k) }
+}
+
+/// Let go on a chat: each put under it, or why not.
+pub fn drop_on(rows: Vec<Row>, dragged: Vec<str>, onto: u64) -> (Vec<Send>, str) {
+    let to = rows[onto]
+    let away = [k.clone() for k in dragged if unkey(k).0 != to.host]
+    if !away.is_empty() { return ([], words.sidebar.paste_other_host("${away.len()}", to.title)) }
+    if !can_drop(rows, dragged, onto) { return ([], "") }
+    ([nest(to.host, unkey(k).1, to.chat) for k in dragged], "")
+}
+
+/// Let go on a group: the ids to `put_in_group` now, and what takes the nested ones out from under their parent first
+/// (each is put in the group as its host answers). With a host that isn't there nothing's done, and that's said.
+pub fn drop_in_group(hosts: Vec<Host>, dragged: Vec<str>) -> (Vec<str>, Vec<Send>, str) {
+    let now: Vec<str> = []
+    let first: Vec<Send> = []
+    for k in dragged {
+        let (host, chat) = unkey(k)
+        for h in hosts {
+            if h.key != host { continue }
+            for c in h.sessions {
+                if c.id != chat { continue }
+                let nested = if c.spawned_by is .Some(up) { up != "" } else { c.fork_from != "" }
+                if !nested { now.push(chat.clone()); continue }
+                if !h.there() { return ([], [], words.meta_prompt.host_away(host_label(h))) }
+                first.push(nest(host, chat, ""))
+            }
+        }
+    }
+    (now, first, "")
+}
+
+// --------------------------------------------------------------------------- groups, as settings --
+
+/// A group's name as it's kept; "" for a blank one, which does nothing.
+pub fn group_name(typed: str) -> str { std.text.join(typed.split_whitespace(), " ") }
+
+/// New Group, and the chat it was asked for on in it ("" for none).
+pub fn Prefs.make_group(mut p: Prefs, typed: str, chat: str) {
+    let name = group_name(typed)
+    if name == "" { return }
+    if !p.has_name(.GroupsMade, name) { p.set_name(.GroupsMade, name, true) }
+    if chat != "" { p.put_in_group(chat, name) }
+}
+
+/// Its chats go to the new name (one already there: they join it), and it's listed if it was.
+pub fn Prefs.rename_group(mut p: Prefs, old: str, typed: str) {
+    let new = group_name(typed)
+    if new == "" || new == old { return }
+    if p.has_name(.GroupsShown, old) { p.set_name(.GroupsShown, old, false); p.set_name(.GroupsShown, new, true) }
+    for x in p.chat_groups().into_entries() { if x.1 == old { p.put_in_group(x.0, new) } }
+    p.set_name(.GroupsMade, old, false)
+    if !p.has_name(.GroupsMade, new) { p.set_name(.GroupsMade, new, true) }
+}
+
+/// A group as it was before it was deleted, for the toast's Undo.
+pub struct GroupBefore { pub name: str, chats: Vec<str>, made: bool, shown: bool }
+
+/// Its chats are in no group then. Say `words.sidebar.group_deleted(name)` with Undo.
+pub fn Prefs.delete_group(mut p: Prefs, name: str) -> GroupBefore {
+    let was = GroupBefore { name: name.clone(), chats: [], made: p.has_name(.GroupsMade, name), shown: p.has_name(.GroupsShown, name) }
+    for x in p.chat_groups().into_entries() { if x.1 == name { p.put_in_group(x.0, ""); was.chats.push(x.0.clone()) } }
+    p.set_name(.GroupsMade, name, false)
+    p.set_name(.GroupsShown, name, false)
+    was
+}
+
+/// Undo: it and its chats back, but one moved meanwhile stays where it went.
+pub fn Prefs.undelete_group(mut p: Prefs, was: GroupBefore) {
+    let now = p.chat_groups()
+    for c in was.chats { if (now.get_cloned_str(c) ?? "") == "" { p.put_in_group(c, was.name) } }
+    if was.shown { p.set_name(.GroupsShown, was.name, true) }
+    if was.made { p.set_name(.GroupsMade, was.name, true) }
+}
+
+/// Delete on a chat whose host isn't there. The open one leaves a New session in its place.
+pub fn Prefs.hide_chat(mut p: Prefs, hosts: Vec<Host>, host: str, chat: str, now: f64) {
+    for h in hosts { if h.key == host { for c in h.sessions { if c.id == chat { p.hide(chat, c.updated, now) } } } }
+}
+
+// ------------------------------------------------------------------------------------------ ☰ --
+
+@derive(Copy, Eq)
+pub enum MainDo {
+    Record, CopyTranscript, ReadOnly
+    Maximise, FullWidth, CodeWrap
+    Kubernetes, Docker, Databases, Terminal, Browser
+    Usage
+    Settings, Changelog, Mesh, Feedback, OngoingFeedback, Restart, RestartDaemon, Quit
+}
+
+pub struct MainItem {
+    pub does: MainDo
+    /// "" for the usage row, which draws itself.
+    pub label: str
+    /// The keys shown at its right, "" for none.
+    pub keys: str = ""
+    /// A check, on or off; `.None` for an item that isn't one.
+    pub ticked: Option<bool> = .None
+    pub on: bool = true
+    /// A split: its name opens it on the host picked beside New session, a caret on another (`host_list`; dimmed with
+    /// one host only).
+    pub split: bool = false
+}
+
+/// An item's name in a script, as every Baude has them.
+pub fn MainDo.name(d: MainDo) -> str {
+    match d {
+        .Record => "record", .CopyTranscript => "copyreport", .ReadOnly => "readonly", .Maximise => "maximise", .FullWidth => "fullwidth"
+        .CodeWrap => "codewrap", .Kubernetes => "kube", .Docker => "docker", .Databases => "dbschema", .Terminal => "terminal", .Browser => "browser"
+        .Usage => "usage", .Settings => "settings", .Changelog => "changelog", .Mesh => "mesh", .Feedback => "feedback", .OngoingFeedback => "fixes"
+        .Restart => "restart", .RestartDaemon => "restartdaemon", .Quit => "quitall"
+    }
+}
+
+pub fn MainDo.label(d: MainDo) -> str {
+    match d {
+        .Record => words.bot_memory.open_in_record()
+        .CopyTranscript => words.window.copy_transcript()
+        .ReadOnly => words.window.read_only()
+        .Maximise => words.window.maximise()
+        .FullWidth => words.meta_settings.full_width()
+        .CodeWrap => words.code_view.wrap()
+        .Kubernetes => words.window.kubernetes()
+        .Docker => words.window.docker()
+        .Databases => words.window.database_schemas()
+        .Terminal => words.multiplex.terminal_menu()
+        .Browser => words.bot_browser.title()
+        .Usage => ""
+        .Settings => words.window.settings_title()
+        .Changelog => words.changelog.title()
+        .Mesh => words.mesh_versions.title()
+        .Feedback => words.fixes.send_feedback()
+        .OngoingFeedback => words.window.ongoing_feedback()
+        .Restart => words.code_apart.restart_app("Baude")
+        .RestartDaemon => words.code_apart.restart_daemon()
+        .Quit => words.code_apart.quit_app("Baude")
+    }
+}
+
+/// ☰, in sections. `chat` is the open chat's id, `usage` whether there's a subscription to show: its section goes with
+/// it, decided before the menu shows.
+pub fn main_menu(p: Prefs, chat: str, archived: bool, usage: bool, mac: bool) -> Vec<Vec<MainItem>> {
+    let sections: Vec<Vec<MainDo>> = [
+        [.Record, .CopyTranscript, .ReadOnly]
+        [.Maximise, .FullWidth, .CodeWrap]
+        [.Kubernetes, .Docker, .Databases, .Terminal, .Browser]
+        [.Usage]
+        [.Settings, .Changelog, .Mesh, .Feedback, .OngoingFeedback, .Restart, .RestartDaemon, .Quit]
+    ]
+    let out: Vec<Vec<MainItem>> = []
+    for s in sections {
+        if s[0] is .Usage && !usage { continue }
+        let row: Vec<MainItem> = []
+        for d in s {
+            let x = MainItem { does: d, label: d.label() }
+            match d {
+                // (an archived chat is read-only whatever was picked for it, which stays as it was)
+                .ReadOnly => { x.ticked = .Some(archived || p.has_name(.ReadOnlyChats, chat)); x.on = !archived }
+                .FullWidth => { x.ticked = .Some(p.flag(.FullWidth)) }
+                .CodeWrap => { x.ticked = .Some(p.flag(.CodeWrap)) }
+                .Settings => { x.keys = if mac { "⌘," } else { "Ctrl+," } }
+                .Feedback => { x.keys = if mac { "⌘." } else { "Ctrl+." } }
+                .Kubernetes | .Docker | .Databases | .Terminal | .Browser => { x.split = true }
+                _ => {}
+            }
+            row.push(x)
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// ☰'s usage row, from the host's list of accounts: the subscription's name, the reading it had last (greyed till
+/// the new one's here), and what to ask for that. `.None` where the host has no such subscription.
+pub struct Usage { pub name: str, pub account: str, pub last: Option<wire.UsageReading> = .None, pub ask: str }
+
+/// `account` is the chat's, "" for the one a new chat takes.
+pub fn usage_of(r: wire.AccountsReply, provider: wire.AccountsProvider, account: str) -> Option<Usage> {
+    let id = if account != "" { account.clone() } else {
+        match provider { .Codex => r.defaults.codex.clone(), .Antigravity => r.defaults.antigravity.clone(), _ => r.defaults.claude.clone() }
+    }
+    let name = ""
+    for a in r.accounts { if a.id == id && a.provider.text() == provider.text() { name = a.name.clone() } }
+    if name == "" {
+        id = ""
+        let missing = r.missing.any({ m => m.0 == provider.text() })
+        let cli = match provider { .Codex => !missing && r.codex_usage, .Antigravity => !missing && r.antigravity_cli, _ => r.claude_cli ?? true }
+        if !cli { return .None }
+        name = words.subscriptions.cli_default()
+    }
+    let key = if id != "" { id } else { match provider { .Codex => "codex", .Antigravity => "antigravity", _ => "" } }
+    let last: Option<wire.UsageReading> = .None
+    for u in r.last_usage { if u.0 == key { last = .Some(u.1.clone()) } }
+    .Some(Usage { name, account: id.clone(), last, ask: wire.Accounts { what: .Usage, provider, id: .Some(id) }.write() })
+}

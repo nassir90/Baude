@@ -1,0 +1,424 @@
+/// What runs models on this host, looked at and set up (model_setup, Meta's tools for it): what's there in words, Ollama's
+/// models checked and removed, an MLX model or an OpenAI-compatible server added to settings.json, Apple's adapter built, a
+/// model copied from another host (setup_copy.blood). What can't be undone, takes a while or sends a key is answered with a
+/// question first; the app puts it to its user and sends the request again with the question's token.
+namespace daemon.codex
+
+const SETUP_ASK_MS: u64 = 2_000
+/// The most a model has to load and answer, checked.
+const CHECK_MS: u64 = 300_000
+const REMOVE_MS: u64 = 60_000
+
+/// Another host in the mesh that has models.
+pub struct Elsewhere { pub id: str, pub name: str }
+
+/// All that a request is answered with, on another thread.
+pub struct SetupPlace {
+    pub here: Where
+    /// This host's name and id in the mesh, the others with models, and the way to them: the mesh proxy's address (up to
+    /// /mesh) and key.
+    pub me: Vec<str> = []
+    pub hosts: Vec<Elsewhere> = []
+    pub url: str = "", pub key: str = ""
+    pub jobs: Vec<SetupJob> = []
+    /// Baude's checkout, where apple-claude's source is; "" for none.
+    pub checkout: str = ""
+}
+
+/// What the host has yet to do once a request's been looked into.
+pub enum SetupThen {
+    Nothing
+    /// The providers looked for again: something of theirs has changed.
+    Look
+    Put { put: SetupPut }
+    Copy { of: ModelFiles, from: Elsewhere }
+    Build { swift: str, folder: str }
+}
+
+/// An entry for one of settings.json's lists: by `base`, or the first of base-2, base-3… that's free (nor one of `taken`);
+/// `as_it_was`: by that one or not at all.
+pub struct SetupPut { pub key: str, pub by: str, pub base: str, pub entry: std.json.Value, pub taken: Vec<str> = [], pub as_it_was: bool, pub name: str, pub said: str = "" }
+
+/// A request, answered at once where it's only of what's going on, else in a job.
+pub fn set_up(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let asked = m.value()
+    let id = asked_text(asked, "id")
+    match daemon.js.text_in(asked, "what") {
+        "job" => {
+            let at = h.codex.jobs.find_index({ j => j.id == id }) ?? return h.fail(who, "there's no such copy or build here")
+            let j = h.codex.jobs[at].clone()
+            h.reply_line(who, SetupReply { said: if j.going() { j.line() } else { j.told() }, running: .Some(j.going()) }.line())
+        }
+        "take_out" => {
+            daemon.accounts.settings_to_change(mut h, .TakeOut { who: who.clone(), id })
+        }
+        _ => {
+            let tag = "setup ${h.token()}"
+            h.codex.setting.push((tag.clone(), who.clone()))
+            let _ = h.job(tag, .Codex { work: .SetUp { asked, place: setup_place(h) } })
+        }
+    }
+}
+
+priv fn setup_place(h: daemon.Host) -> SetupPlace {
+    let way = h.mesh.proxy.url
+    SetupPlace {
+        here: Where { vars: h.vars.clone(), home: h.home.clone() }, me: [h.name.clone(), h.mesh.m.name.clone(), h.mesh.m.id.clone()], hosts: daemon.mesh.with_models(h.mesh.m),
+        url: if way.ends_with("/mesh") { way[0..way.len - 5].clone() } else { "" }, key: h.mesh.proxy.key.clone(), jobs: h.codex.jobs.clone(), checkout: h.checkout.clone(),
+    }
+}
+
+/// It's been looked into: what's left done, and whoever asked told.
+pub fn set_up_done(mut h: daemon.Host, tag: str, move reply: SetupReply, move then: SetupThen, why: str) needs { daemon.Here } {
+    let at = h.codex.setting.find_index({ s => s.0 == tag }) ?? return
+    let who = h.codex.setting[at].1.clone()
+    h.codex.setting.retain { s => s.0 != tag }
+    if why != "" { return h.fail(who, why) }
+    match move then {
+        .Nothing => {}
+        .Look => daemon.accounts.look_for_providers(mut h, 0)
+        .Put { put } => {
+            return daemon.accounts.settings_to_change(mut h, .Put { who, put })
+        }
+        .Copy { of, from } => { reply = copy_begun(mut h, move of, from) }
+        .Build { swift, folder } => {
+            let id = begin_setup(mut h.codex.jobs, daemon.new_id(), .BuildApple, 0)
+            if id == "" { reply = said_only("It's building already: local_models says how it's going.") }
+            else {
+                let _ = h.child(.Codex, "setup $id", daemon.Command { argv: [swift, "build", "-c", "release"], cwd: folder })
+                reply = SetupReply { id, said: "Building apple-claude in the background; you're told when it's done." }
+            }
+        }
+    }
+    h.reply_line(who, reply.line())
+}
+
+/// An entry of settings.json taken out, or put in as `id`.
+pub fn taken_out(mut h: daemon.Host, who: daemon.Who) { h.reply_line(who, said_only("Taken out.").line()) }
+pub fn entry_put(mut h: daemon.Host, who: daemon.Who, put: SetupPut, id: str) { h.reply_line(who, put_said(put, id).line()) }
+
+priv fn put_said(put: SetupPut, id: str) -> SetupReply {
+    if put.by == "id" { return SetupReply { id: "openai/$id", added: put.name.clone(), said: put.said.clone() } }
+    SetupReply { id: id.clone(), added: put.name.clone(), said: "Added ${put.name} ($id) to MLX's models: it's in the model pickers now. MLX's server loads it when it's first asked." }
+}
+
+/// A copy or a build is over.
+pub fn setup_over(mut h: daemon.Host, id: str, move end: SetupEnd) needs { daemon.Here } {
+    let at = h.codex.jobs.find_index({ j => j.id == id }) ?? return
+    if !h.codex.jobs[at].going() { return }
+    h.codex.jobs[at].end = move end
+    daemon.accounts.look_for_providers(mut h, 0)
+}
+
+/// What apple-claude's build says, and its end.
+pub fn build_said(mut h: daemon.Host, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    let id = tag[6..tag.len].clone()
+    match move ev {
+        .Line { text } | .ErrLine { text } => {
+            let at = h.codex.jobs.find_index({ j => j.id == id }) ?? return
+            h.codex.jobs[at].log.push(text)
+            if h.codex.jobs[at].log.len() > LOG_LINES { let _ = h.codex.jobs[at].log.try_remove(0) }
+        }
+        .Failed { why } => setup_over(mut h, id, .Failed { why })
+        .Exit { code, .. } => {
+            if code != 0 { return built(mut h, id, false) }
+            let _ = h.job("built", .Codex { work: .Built { on: Where { vars: h.vars.clone(), home: h.home.clone() }, id } })
+        }
+        _ => {}
+    }
+}
+
+/// Whether there's an apple-claude now.
+pub fn built(mut h: daemon.Host, id: str, there: bool) needs { daemon.Here } {
+    setup_over(mut h, id, if there { .Done { said: "apple-claude is built: Apple's model is in the pickers." } } else { .Failed { why: "local_models has its last lines" } })
+}
+
+// ---- in a job
+
+/// A request looked into, and what's asked of a server done.
+pub fn looked_into(asked: std.json.Value, p: SetupPlace) -> Got needs { daemon.Away } {
+    let then: SetupThen = .Nothing
+    let reply = try {
+        match daemon.js.text_in(asked, "what") {
+            "report" => said_only(p.report())
+            "list" => {
+                let have = p.ollama_models()?
+                let named = asked_models(asked)
+                let some = if named.len() == 0 { have } else { as_ollama_names(named, have)? }
+                SetupReply { names: .Some([m.0.clone() for m in some]) }
+            }
+            "check" => p.check(one_model(asked)?)
+            "remove" => p.remove(asked, mut then)?
+            "add_mlx" => p.add_mlx(asked, mut then)?
+            "add_server" => p.add_server(asked, mut then)?
+            "where" => p.where_is(asked)?
+            "copy" => p.copy_asked(asked, mut then)?
+            "build_apple" => p.build_apple(asked, mut then)?
+            _ => fail Refused { why: "not something that's set up" }
+        }
+    } catch { Refused { why } => return .SetUp { reply: SetupReply {}, then: .Nothing, why } }
+    .SetUp { reply, then: move then, why: "" }
+}
+
+pub fn asked_text(asked: std.json.Value, key: str) -> str { daemon.trimmed(daemon.js.text_in(asked, key)).to_owned() }
+
+priv fn asked_models(asked: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let all = member(asked, "models")
+    for i in 0..(if all.is_array() { all.len() } else { 0 }) {
+        let m = daemon.trimmed(if all.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" }).to_owned()
+        if m != "" && !one_of(m, out) { out.push(m) }
+    }
+    out
+}
+
+pub fn one_model(asked: std.json.Value) -> str fails { Refused } { asked_models(asked).get_cloned(0) ?? fail Refused { why: "Name the model." } }
+
+priv fn SetupPlace.ollama_url(p: SetupPlace) -> str needs { std.sys.Fs } { daemon.accounts.ollama_url(daemon.js.line_of(p.here.settings()), p.here.vars) }
+
+/// Ollama's models here, by the names it has them by, each with its size.
+pub fn SetupPlace.ollama_models(p: SetupPlace) -> Vec<(str, u64)> needs { daemon.Away } fails { Refused } {
+    let url = p.ollama_url()
+    let text = match daemon.accounts.ask_json("$url/api/tags", "", "", SETUP_ASK_MS) { .Ok(t) => t.clone(), .Err(why) => fail Refused { why: "Ollama ${daemon.accounts.unreachable(url, why)}." } }
+    let out: Vec<(str, u64)> = []
+    for m in each_in(daemon.js.message(text) ?? nothing(), "models") {
+        let name = daemon.js.text_in(m, "name")
+        if name == "" { name = daemon.js.text_in(m, "model") }
+        if name != "" { out.push((name, size_in(m))) }
+    }
+    out
+}
+
+/// One of Ollama's models loaded for a one-token reply (or an embedding, where that's all it gives), and let go of again if
+/// it wasn't loaded.
+fn SetupPlace.check(p: SetupPlace, name: str) -> SetupReply needs { daemon.Away } {
+    let url = p.ollama_url()
+    let loaded = daemon.accounts.ollama_loaded(url, SETUP_ASK_MS).contains(name)
+    let caps = daemon.texts_at(daemon.cursor(daemon.accounts.ollama_show(url, name, SETUP_ASK_MS)), "capabilities")
+    let why = if caps.len() == 0 || caps.contains("completion") { why_refused(daemon.accounts.ask_json("$url/api/generate", check_body(name, true, loaded), "", CHECK_MS)) } else { NO_TALK }
+    if why.contains(NO_TALK) { why = why_refused(daemon.accounts.ask_json("$url/api/embed", check_body(name, false, loaded), "", CHECK_MS)) }
+    if why == "" { return SetupReply { verdict: "works" } }
+    SetupReply { verdict: if models_fault(why) { "unhealthy" } else { "unsure" }, said: why }
+}
+
+priv fn why_refused(r: Result<str, str>) -> str { match r { .Ok(_) => "", .Err(why) => why.clone() } }
+
+/// What a model's asked to be checked: a word (`talk`) or an embedding, let go of after unless it was `loaded`.
+fn check_body(name: str, talk: bool, loaded: bool) -> str {
+    let v = if talk {
+        daemon.js.obj([("model", daemon.js.s(name)), ("prompt", daemon.js.s("Say OK.")), ("stream", daemon.js.b(false)), ("options", daemon.js.obj([("num_predict", daemon.js.i(1))]))])
+    } else { daemon.js.obj([("model", daemon.js.s(name)), ("input", daemon.js.s("OK"))]) }
+    if !loaded { daemon.js.put(mut v, "keep_alive", daemon.js.i(0)) }
+    daemon.js.line_of(v)
+}
+
+/// One of Ollama's models removed; why not, "" when it was.
+pub fn ollama_removed(url: str, name: str) -> str needs { daemon.Away } {
+    why_refused(daemon.accounts.ask_as("DELETE", "$url/api/delete", daemon.js.line_of(daemon.js.obj([("model", daemon.js.s(name))])), "", REMOVE_MS))
+}
+
+priv fn SetupPlace.remove(p: SetupPlace, asked: std.json.Value, mut then: SetupThen) -> SetupReply needs { daemon.Away } fails { Refused } {
+    let names = asked_models(asked)
+    if names.len() == 0 { fail Refused { why: "Name the models to remove." } }
+    let picked = as_ollama_names(names, p.ollama_models()?)?
+    let listed: Vec<str> = [if m.1 == 0 { m.0.clone() } else { "${m.0} (${size_said(m.1)})" } for m in picked]
+    let question = daemon.copy.say_with("meta_asks.remove_models", [("n", daemon.copy.count(picked.len())), ("models", daemon.copy.text(std.text.join(listed, ", ")))])
+    let all: Vec<str> = ["${m.1} ${m.0}" for m in picked]
+    if unagreed(asked_text(asked, "agreed"), question, "common.remove", std.text.join(all, "\n")) is .Some(ask) { return ask }
+    let url = p.ollama_url()
+    let done: Vec<str> = []
+    let failed: Vec<str> = []
+    for m in picked { let why = ollama_removed(url, m.0); if why == "" { done.push(m.0.clone()) } else { failed.push("${m.0} ($why)") } }
+    then = .Look
+    let out = if done.len() == 0 { "Nothing was removed." } else { "Removed ${std.text.join(done, ", ")}." }
+    if failed.len() > 0 { out.push(" Not removed: ${std.text.join(failed, "; ")}.") }
+    said_only(out)
+}
+
+priv fn SetupPlace.add_mlx(p: SetupPlace, asked: std.json.Value, mut then: SetupThen) -> SetupReply needs { daemon.Away } fails { Refused } {
+    let repo = asked_text(asked, "repo")
+    let all = p.here.downloaded()
+    let at = all.find_index({ m => m.repo == repo }) ?? fail Refused { why: "No MLX model \"$repo\" is downloaded: local_models lists those that are." }
+    let found = all[at].clone()
+    let listed = p.here.mlx()
+    let was = listed.find_index({ m => m.repo == repo })
+    if was is .Some(i) { if listed[i].found == "" { fail Refused { why: "$repo is one of MLX's models already." } } }
+    // (listed as found already: its value kept, for the chats on it)
+    let again = asked_text(asked, "id")
+    let base = if again != "" { again.clone() } else if was is .Some(i) { listed[i].value.clone() } else { slug(found.name) }
+    let name = asked_text(asked, "name")
+    if name == "" { name = found.name.clone() }
+    let entry = daemon.js.obj([("value", daemon.js.s(base)), ("repo", daemon.js.s(repo)), ("displayName", daemon.js.s(name)), ("input", daemon.js.texts(if found.vision { ["text", "image"] } else { ["text"] }))])
+    if daemon.js.flag_in(asked, "thinking") { daemon.js.put(mut entry, "thinking", daemon.js.b(true)) }
+    let taken: Vec<str> = [m.value.clone() for m in listed if m.repo != repo]
+    then = .Put { put: SetupPut { key: "mlx_models", by: "value", base, entry, taken, as_it_was: again != "", name } }
+    SetupReply {}
+}
+
+/// Whether it's a name an environment variable has.
+priv fn is_variable(name: str) -> bool {
+    for i in 0..name.len { let c = name.byte(i); if !std.text.is_ascii_alnum(c) && c != '_' || i == 0 && std.text.is_ascii_digit(c) { return false } }
+    name.len > 0
+}
+
+/// The id a server's added by, from its name.
+pub fn server_id(name: str) -> str {
+    let out = ""
+    let gap = false
+    let low = std.text.lower(name)
+    for i in 0..low.len {
+        let c = low.byte(i)
+        if !std.text.is_ascii_alnum(c) { gap = true; continue }
+        if gap && out.len > 0 { out.push("-") }
+        gap = false
+        out.push_byte(c)
+    }
+    if out.len > 24 { out = out[0..24].clone(); while out.ends_with("-") { out = out[0..out.len - 1].clone() } }
+    if out == "" { "server" } else { out }
+}
+
+priv fn SetupPlace.add_server(p: SetupPlace, asked: std.json.Value, mut then: SetupThen) -> SetupReply needs { daemon.Away } fails { Refused } {
+    let (name, given, key_env) = (asked_text(asked, "name"), asked_text(asked, "url"), asked_text(asked, "key_env"))
+    while given.ends_with("/") { given = given[0..given.len - 1].clone() }
+    while key_env.starts_with("$$") { key_env = key_env[1..key_env.len].clone() }
+    let whole = Refused { why: "An endpoint needs a name, and its URL (http:// or https://, to its /v1)." }
+    let u = daemon.accounts.url_parts(given) ?? fail whole
+    if name == "" || u.host == "" || u.scheme != "http" && u.scheme != "https" { fail whole }
+    let place = given[u.scheme.len + 3..given.len].clone()
+    if daemon.place_of(place, "/") is .Some(i) { place = place[0..i].clone() }
+    if place.contains("@") || given.contains("?") || given.contains("#") { fail Refused { why: "Give the URL with no name, password or query in it: a key goes in key_env." } }
+    if key_env != "" && (!is_variable(key_env) || !p.here.vars.contains(key_env)) {
+        fail Refused { why: "key_env is the name of an environment variable here that holds the key (not the key): there's no \"$key_env\"." }
+    }
+    let near = u.host == "127.0.0.1" || u.host == "localhost" || u.host == "::1" || u.host.ends_with(".localhost")
+    // (a server elsewhere, or a key sent: the user's to say)
+    if key_env != "" || !near {
+        let own: u64 = if u.scheme == "https" { 443 } else { 80 }
+        let host = if u.host.contains(":") { "[${u.host}]" } else { u.host.clone() }
+        let at = if u.port == 0 || u.port == own { host } else { "$host:${u.port}" }
+        let with: Vec<(str, daemon.copy.Arg)> = [("name", daemon.copy.text(name)), ("where", daemon.copy.text(at))]
+        if key_env != "" { with.push(("variable", daemon.copy.text(key_env))) }
+        let question = daemon.copy.say_with(if key_env == "" { "meta_asks.add_server" } else { "meta_asks.add_server_key" }, with)
+        if unagreed(asked_text(asked, "agreed"), question, "common.add", given) is .Some(ask) { return ask }
+    }
+    let id = asked_text(asked, "id")
+    let again = id.starts_with("openai/")
+    let base = if again { id[7..id.len].clone() } else { server_id(name) }
+    let window = daemon.js.int_in(asked, "window")
+    let of = daemon.accounts.Endpoint { id: base.clone(), name: name.clone(), url: given.clone(), key: if key_env == "" { "" } else { p.here.env(key_env) }, window: if window > 0 { window } else { 0 } }
+    let found = daemon.accounts.look_at_endpoint(of)
+    if found.error != "" && !given.ends_with("/v1") { of.url = "$given/v1"; found = daemon.accounts.look_at_endpoint(of) }
+    if found.error != "" { fail Refused { why: "$name ${found.error}: not added." } }
+    let entry = daemon.js.obj([("id", daemon.js.s(base)), ("url", daemon.js.s(of.url)), ("name", daemon.js.s(name))])
+    if key_env != "" { daemon.js.put(mut entry, "key", daemon.js.s("$$$key_env")) }
+    if window > 0 { daemon.js.put(mut entry, "window", daemon.js.i(window)) }
+    let said = "Added $name at ${of.url}; its models: ${models_said(found.models, 12)}. It's a provider in the pickers now."
+    then = .Put { put: SetupPut { key: "endpoints", by: "id", base, entry, as_it_was: again, name, said } }
+    SetupReply {}
+}
+
+// ---- Apple's adapter
+
+/// This macOS's version; "" on anything else.
+priv fn macos_version() -> str needs { daemon.Away } {
+    if !std.os.macos() { return "" }
+    let ran = try { daemon.run(daemon.Run { argv: ["/usr/bin/sw_vers", "-productVersion"], seconds: 5 })? } catch { _ => return "" }
+    daemon.trimmed(ran.text()).to_owned()
+}
+
+priv fn SetupPlace.apple_source(p: SetupPlace) -> str needs { std.sys.Fs } {
+    let dir = daemon.join(p.checkout, "apple-claude")
+    if p.checkout != "" && daemon.is_file(daemon.join(dir, "Package.swift")) { dir } else { "" }
+}
+
+priv fn SetupPlace.build_apple(p: SetupPlace, asked: std.json.Value, mut then: SetupThen) -> SetupReply needs { daemon.Away } fails { Refused } {
+    if !std.os.macos() { fail Refused { why: "apple-claude runs on macOS only." } }
+    let exe = p.here.apple()
+    if exe != "" { return said_only("apple-claude is built already ($exe).") }
+    let version = macos_version()
+    if !runs_apples(version) { fail Refused { why: "Apple's on-device model needs ${apple_needs()}; this is $version." } }
+    let folder = p.apple_source()
+    if folder == "" { fail Refused { why: "apple-claude's source isn't on this machine, so it can't be built here." } }
+    let swift = daemon.chats.executable("swift", p.here.env("PATH")) ?? fail Refused { why: "There's no swift here: the user installs Xcode, or its command line tools (xcode-select --install), first." }
+    if unagreed(asked_text(asked, "agreed"), daemon.copy.say("meta_asks.build_apple"), "meta_asks.build", "") is .Some(ask) { return ask }
+    then = .Build { swift, folder }
+    SetupReply {}
+}
+
+priv fn SetupPlace.apple_lines(p: SetupPlace) -> Vec<str> needs { daemon.Away } {
+    let at = p.jobs.find_index({ j => j.doing is .BuildApple }) ?? p.jobs.len()
+    let build: Option<SetupJob> = p.jobs.get_cloned(at)
+    let built = p.here.apple() != ""
+    let failed = if build is .Some(j) { j.end is .Failed { .. } } else { false }
+    let going = if build is .Some(j) { j.going() } else { false }
+    let version = macos_version()
+    let line = "Apple's on-device model (apple-claude): ${if built { "built" } else if going { "building now" } else if failed { "its build failed" } else { "not built" }}; macOS $version"
+    if !runs_apples(version) { line.push(", it needs ${apple_needs()}") }
+    if !built {
+        if daemon.chats.executable("swift", p.here.env("PATH")) is .None { line.push("; no swift (Xcode's command line tools)") }
+        if p.apple_source() == "" { line.push("; its source isn't on this machine, so it can't be built here") } else if build is .None { line.push(" (build_apple_adapter)") }
+    }
+    let out: Vec<str> = [line]
+    if build is .Some(j) {
+        if !built && failed && j.log.len() > 0 {
+            let last: Vec<str> = []
+            for i in (if j.log.len() > 6 { j.log.len() - 6 } else { 0 })..j.log.len() { last.push(j.log[i].clone()) }
+            out.push("  its build's last lines: ${std.text.join(last, " | ")}")
+        }
+    }
+    out
+}
+
+// ---- the report
+
+/// Where Ollama's installed here: its command, its app.
+priv fn SetupPlace.ollama_installed(p: SetupPlace) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if daemon.chats.executable("ollama", "${p.here.env("PATH")}:/usr/local/bin:/opt/homebrew/bin") is .Some(exe) { out.push(exe) }
+    if std.os.macos() { for app in ["/Applications/Ollama.app", daemon.join(p.here.home, "Applications/Ollama.app")] { if daemon.is_dir(app) { out.push(app.clone()); break } } }
+    out
+}
+
+/// What runs models here, a line or a few for each.
+fn SetupPlace.report(p: SetupPlace) -> str needs { daemon.Away } {
+    let lines: Vec<str> = []
+    let settings = p.here.settings()
+    let text = daemon.js.line_of(settings)
+    let pi = pi_installed(p.here.vars, p.here.home)
+    let url = p.ollama_url()
+    let (o, _) = daemon.accounts.look_at_ollama(url, p.here.env("OLLAMA_CONTEXT_LENGTH"), Map.new())
+    let at = std.text.join(p.ollama_installed(), ", ")
+    if o.version != "" {
+        let trouble = if o.error != "" { o.error.clone() } else if !pi && o.models.len() > 0 { daemon.accounts.NO_PI } else { "" }
+        lines.push("Ollama ${o.version}: running at ${o.url}${if at == "" { "" } else { " (installed: $at)" }}; ${models_counted(o.models.len())}${if trouble == "" { "" } else { "; can't run chats yet: $trouble" }}")
+        for m in o.models { lines.push(ollama_line(m)) }
+    } else if at != "" { lines.push("Ollama: installed ($at) but ${if o.error == "" { "isn't running" } else { o.error.clone() }}: the user opens it (or runs ollama serve)") }
+    else { lines.push("Ollama: not installed (ollama.com/download: the user installs it)") }
+
+    let listed = p.here.mlx()
+    let trouble = std.text.join(p.here.mlx_missing(), "; ")
+    let own: Vec<str> = ["${if m.name == "" { m.value.clone() } else { m.name.clone() }} (${if p.here.has(m.repo) { "downloaded" } else { "not downloaded" }})" for m in listed if m.found == ""]
+    lines.push("MLX: ${if trouble == "" { "" } else { "can't run yet: $trouble; " }}${if own.len() == 0 { "no models named" } else { std.text.join(own, ", ") }}")
+    let extra: Vec<str> = []
+    for d in p.here.downloaded() { if !listed.any({ m => m.found == "" && m.repo == d.repo }) { extra.push("${d.repo} (${d.place}, ${size_said(d.size)}${if d.vision { ", sees images" } else { "" }})") } }
+    if extra.len() > 0 { lines.push("  also downloaded, listed as found (add_mlx_model names one, or says it thinks): ${std.text.join(extra, ", ")}") }
+    let dirs = ""
+    for d in p.here.mlx_dirs(settings) { dirs.push(", $d") }
+    lines.push("  looked for in: the Hugging Face cache (${p.here.hub()})$dirs")
+
+    if std.os.macos() { for l in p.apple_lines() { lines.push(l.clone()) } }
+    for j in p.jobs { if j.doing is .Copy { .. } { lines.push(j.line()) } }
+    if p.hosts.len() > 0 {
+        let names: Vec<str> = [m.name.clone() for m in p.hosts]
+        names.sort()
+        lines.push("Other hosts with models (fetch_model copies one here; model_files says where its files are): ${std.text.join(names, ", ")}")
+    }
+    let servers = daemon.accounts.endpoints(text, p.here.vars)
+    if servers.len() == 0 { lines.push("OpenAI-compatible servers: none added (add_endpoint)") }
+    for e in servers {
+        let s = daemon.accounts.look_at_endpoint(e)
+        let state = if s.error != "" { s.error.clone() } else if !pi && s.models.len() > 0 { daemon.accounts.NO_PI } else { "${models_counted(s.models.len())}: ${models_said(s.models, 10)}" }
+        lines.push("${s.name} (${s.url}): $state")
+    }
+    std.text.join(lines, "\n")
+}

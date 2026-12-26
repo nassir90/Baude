@@ -1,0 +1,31 @@
+namespace daemon.themes
+
+test "a theme's options are its own, those of files it lacks left out" {
+    let manifest = daemon.cursor(r#"{"options":[{"id":"sidebar","title":"Sidebar","default":"pane","choices":[{"id":"pane","title":"Task pane","css":"options/sidebar-pane.css"},{"id":"tree","title":"Folder list","css":"options/missing.css"},{"id":"Bad Id","css":"options/sidebar-pane.css"},{"id":"plain"}]},{"id":"BAD","choices":[{"id":"a"}]},{"id":"empty","choices":[{"id":"x","css":"nowhere.css"}]},"not an option"]}"#)
+    let all = options(manifest, ["options/sidebar-pane.css"])
+    let it = daemon.cursor(all)
+    let .Some(one) = daemon.next_of(mut it) else { assert false; return }
+    assert daemon.text_at(one, "id") == "sidebar"
+    let ids: Vec<str> = []
+    let each = daemon.list_at(one, "choices")
+    while daemon.next_of(mut each) is .Some(c) { ids.push(daemon.text_at(c, "id")) }
+    assert std.text.join(ids, ",") == "pane,plain"
+}
+
+test "names are checked" {
+    assert good_name("ok name")
+    assert !good_name(" bad")
+    assert !good_name("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+}
+
+test "a colour's halves round to even" {
+    assert hex_of((0.5, 0.0, 1.0, 1.0)) == "#8000ff"
+    assert hex_of((0.0, 0.0, 0.0, 0.5)) == "#00000080"
+}
+
+test "Baude's own colours come to nothing" {
+    let got = try { Option<(str, str)>.Some(colours(.None)?) } catch { _ => .None }
+    let .Some(c) = got else { assert false; return }
+    assert c.0 == "{}"
+    assert c.1 == "{}"
+}

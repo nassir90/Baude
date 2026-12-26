@@ -1,0 +1,159 @@
+namespace daemon.machine
+
+/// Repositories of these tests' own, in a folder made for each.
+struct Shop { dir: str }
+
+fn Shop.git(s: Shop, args: Vec<str>) -> str needs { Runs } {
+    let argv: Vec<str> = ["git", "-C", s.dir.clone(), "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false"]
+    for a in args { argv.push(a.clone()) }
+    let ran = try { daemon.run(daemon.Run { argv })? } catch { _ => { assert false; return "" } }
+    assert ran.code == 0
+    tidied(ran.text())
+}
+
+fn Shop.write(s: Shop, name: str, text: str) needs { Runs } {
+    let ok = try { std.sys.Fs.write_atomic("${s.dir}/${name}", text)?; true } catch { _ => false }
+    assert ok
+}
+
+fn Shop.commit(s: Shop, name: str) needs { Runs } {
+    s.write(name, "${name}\n")
+    let _ = s.git(["add", "."])
+    let _ = s.git(["commit", "-q", "-m", name.clone()])
+}
+
+fn folder(name: str) -> str needs { Runs } {
+    let at = "/tmp/machine-tests/${name}-${std.sys.Clock.now()}"
+    let ok = try { std.sys.Fs.make_dir_all(at)?; true } catch { _ => false }
+    assert ok
+    at
+}
+
+/// main (a, b, c), and topic from b with two commits of its own.
+fn shop(name: str) -> Shop needs { Runs } {
+    let s = Shop { dir: folder(name) }
+    let _ = s.git(["init", "-q", "-b", "main"])
+    s.commit("a")
+    s.commit("b")
+    let _ = s.git(["checkout", "-q", "-b", "topic"])
+    s.commit("t1")
+    s.commit("t2")
+    let _ = s.git(["checkout", "-q", "main"])
+    s.commit("c")
+    let _ = s.git(["checkout", "-q", "topic"])
+    s
+}
+
+fn page(mut g: GitKept, folder: str) -> Gathered needs { Runs } {
+    gather(mut g, PageAsked { folder: folder.clone() }) ?? Gathered {}
+}
+
+fn has_branch(p: Gathered, rev: str) -> bool { p.branches.any(|b: Branch| -> bool { b.rev == rev }) }
+
+/// Its own commits' titles: main's last was made in the same second, so may come first.
+fn own_first(p: Gathered) -> str {
+    for c in p.commits { if c.title.starts_with("t") { return c.title.clone() } }
+    ""
+}
+
+test "a branch is placed by the one it came from" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let s = shop("placed")
+        let g = GitKept {}
+        let read = page(mut g, s.dir)
+        assert read.mine == .Some("topic")
+        let refs = git_refs(mut g, read.top)
+        let .Some(parent) = git_parent_branch(mut g, read.top, "topic", "", refs) else { assert false; return }
+        assert parent.name == "main" && parent.base == s.git(["merge-base", "main", "topic"])
+        assert parent.ahead == 2 && parent.behind == 1
+        // (another history's isn't one it came from; main's is none at all)
+        let _ = s.git(["checkout", "-q", "--orphan", "alone"])
+        s.commit("z")
+        let refs = git_refs(mut g, read.top)
+        assert git_parent_branch(mut g, read.top, "alone", "", refs) is .None
+        assert git_parent_branch(mut g, read.top, "main", "", refs) is .None
+    }
+}
+
+test "the chat's own branch is placed among those it touched" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let s = shop("own")
+        let g = GitKept {}
+        let read = page(mut g, s.dir)
+        assert read.picked.len() > 1
+        let .Some(b) = read.branch else { assert false; return }
+        assert b.rev == "topic"
+        let .Some(parent) = read.parent else { assert false; return }
+        assert parent.name == "main" && parent.ahead == 2 && parent.behind == 1
+        assert read.own.len() == 2 && read.theirs.len() == 1
+        // (several picked by hand: none's the one to place)
+        let .Some(both) = gather(mut g, PageAsked { folder: s.dir.clone(), picked: ["main", "topic"], follow: false }) else { assert false; return }
+        assert both.branch is .None && both.parent is .None
+    }
+}
+
+test "a page kept is read again once anything moves" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let s = shop("moves")
+        let g = GitKept {}
+        assert own_first(page(mut g, s.dir)) == "t2"
+        assert g.pages.len() == 1
+        s.commit("t3")
+        assert own_first(page(mut g, s.dir)) == "t3"
+        let _ = s.git(["branch", "later"])
+        assert has_branch(page(mut g, s.dir), "later")
+        let _ = s.git(["branch", "-D", "later"])
+        let _ = s.git(["pack-refs", "--all"])
+        assert !has_branch(page(mut g, s.dir), "later")
+        let _ = s.git(["reset", "-q", "--hard", "HEAD~1"])
+        assert own_first(page(mut g, s.dir)) == "t2"
+        // (another checkout's branch, and a remote given)
+        let beside = "${folder("beside")}/w"
+        let _ = s.git(["worktree", "add", "-q", "-b", "beside", beside.clone()])
+        assert has_branch(page(mut g, s.dir), "beside")
+        assert page(mut g, beside).mine == .Some("beside")
+        Shop { dir: beside.clone() }.commit("w1")
+        assert page(mut g, beside).commits.any(|c: Commit| -> bool { c.title == "w1" })
+        assert page(mut g, s.dir).repo is .None
+        let _ = s.git(["remote", "add", "origin", "https://github.com/example/shop.git"])
+        assert page(mut g, s.dir).repo == .Some("example/shop")
+    }
+}
+
+test "a merge counts what it brought" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let s = shop("merge")
+        let _ = s.git(["checkout", "-q", "main"])
+        let _ = s.git(["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"])
+        let g = GitKept {}
+        for _ in 0..2 {
+            let log = git_log(mut g, s.dir, ["main"], 10, 0, true)
+            assert log[0].title == "Merge topic" && log[0].files == 2 && log[0].added == 2
+            assert log[3].title == "a" && log[3].files == 1 && log[3].added == 1
+        }
+        let .Some(card) = commit_card(mut g, s.dir, "main") else { assert false; return }
+        assert card.message == "Merge topic"
+        assert card.files == [FileChange { path: "t1", added: .Some(1), removed: .Some(0) }, FileChange { path: "t2", added: .Some(1), removed: .Some(0) }]
+    }
+}
+
+test "a renamed file has both its names" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let s = Shop { dir: folder("renamed") }
+        let _ = s.git(["init", "-q", "-b", "main"])
+        s.write("old.txt", "a\nb\nc\nd\n")
+        let _ = s.git(["add", "."])
+        let _ = s.git(["commit", "-q", "-m", "one"])
+        let _ = s.git(["mv", "old.txt", "né w.txt"])
+        s.write("né w.txt", "a\nb\nc\nd\ne\n")
+        s.write("other", "x\n")
+        let _ = s.git(["add", "."])
+        let _ = s.git(["commit", "-q", "-m", "two\n\nWhy"])
+        let g = GitKept {}
+        let .Some(card) = commit_card(mut g, s.dir, "HEAD") else { assert false; return }
+        assert card.message == "two\n\nWhy"
+        assert card.files.len() == 2 && card.files[0].path == "né w.txt" && card.files[0].was == .Some("old.txt") && card.files[1].was is .None
+        assert renamed_from(mut g, s.dir, "HEAD", "né w.txt") == .Some("old.txt")
+        assert renamed_from(mut g, s.dir, "HEAD", "other") is .None
+    }
+}

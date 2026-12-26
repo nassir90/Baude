@@ -1,7 +1,0 @@
-{
- "id": "830-tab-in-settings",
- "rows": [],
- "feature": "Settings can be walked and changed by keyboard (BaudeInternal#830)",
- "check": "Given Settings open (in Baude, or in Record), when Tab is pressed again and again, then each page's name, the close button, and every switch, drop-down, box, button and row that's pressed takes the keys in turn, a ring round the one that has them, and the page scrolls so that one's in sight; what's greyed is passed over, and what's behind Settings is never reached; Shift+Tab goes back the same way. When Space or Enter is pressed on a switch, then it's turned; on a page's name, then that page opens, from its top. When Up or Down is pressed on a drop-down of values (Model, Accent Colour, Theme), then the value before or after is picked. When a list is open in Settings, by keyboard or by a click, and Escape is pressed, then only the list closes, and the drop-down it was opened from by keyboard has the keys again; pressed again, Settings closes. When a dialog opens over Settings (Add Subscription), then Tab and Enter are that dialog's, and as it closes what opened it has the keys again. Given the page scrolled away with the wheel, when nothing else is reached, then it stays where it was put. A click draws no ring.",
- "gpui": "cargo test -p gpui-kit --lib -- in_sight::"
-}

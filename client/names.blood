@@ -1,0 +1,442 @@
+/// The names an @ and ⌘K find: every host's chats and Bots, then what the open chat's folder has (files, branches, pull requests,
+/// issues, cluster objects: its host's `catalogue` and `signal_names`). Which match what's typed, best first, and where to light it.
+namespace client
+
+pub struct Name {
+    pub surface: str
+    pub canonical: str = ""
+    /// `look.Icon.named` knows it.
+    pub icon: str = "file"
+    /// "file", "pr", "chat"…
+    pub kind: str = ""
+    /// Its kind in words: searched, never shown (the icon says it).
+    pub what: str = ""
+    /// The dim line: where it is, and when.
+    pub line: str = ""
+    pub tip: str = ""
+    /// When it was last touched, 0 for not known.
+    pub at: f64 = 0.0
+    pub faint: bool = false
+    pub host: str = ""
+    /// The chat it is, "" for another thing.
+    pub chat: str = ""
+    pub bot: bool = false
+    /// When a Bot's own picture was set; none, its letter.
+    pub photo: Option<f64> = .None
+    /// The whole path of a file.
+    pub path: str = ""
+    pub leads: Leads = Leads {}
+    /// A GitHub issue's or pull request's number, title and state, 0 for another name.
+    pub number: u64 = 0
+    pub title: str = ""
+    pub state: str = ""
+    /// In small letters: its name, what it stands for, and where and what it is.
+    low: str = ""
+    low_canon: str = ""
+    low_more: str = ""
+}
+
+fn Name.ready(move n: Name, place: str) -> Name {
+    n.low = n.surface.lower()
+    n.low_canon = n.canonical.lower()
+    n.low_more = "${place} ${n.what}".lower()
+    n
+}
+
+/// Something to pick that's no file, chat or symbol, by its name: a command, say.
+pub fn Name.plain(surface: str, icon: str, kind: str, host: str, line: str = "", path: str = "") -> Name {
+    let n = Name { surface: surface.clone(), icon: icon.clone(), kind: kind.clone(), host: host.clone(), line: line.clone(), path: path.clone() }
+    n.ready(line)
+}
+
+/// Where a pull request or an issue named owner/repo#12 is, "" for another name (GitHub goes on from an issue's page to the
+/// pull request of that number).
+pub fn hub_page(name: str) -> str {
+    let .Some(at) = std.text.find_sub_in(name, 0, name.len, "#") else { return "" }
+    let (slashes, n): (u64, u64) = (0, name.len)
+    if at + 1 >= n { return "" }
+    for i in at + 1..n { if name.byte(i) < 48 || name.byte(i) > 57 { return "" } }
+    for i in 0..at {
+        let b = name.byte(i)
+        if b == 47 { if i == 0 || i + 1 == at { return "" }; slashes += 1; continue }
+        if !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 46 || b == 95) { return "" }
+    }
+    if slashes != 1 { return "" }
+    "https://github.com/${name[0..at]}/issues/${name[at + 1..n]}"
+}
+
+/// Every host's chats, newest first.
+pub fn chat_names(hosts: Vec<Host>, now: f64) -> Vec<Name> {
+    let out: Vec<Name> = []
+    for h in hosts {
+        let label = host_label(h)
+        for c in h.sessions {
+            if c.draft || c.archived { continue }
+            let folder = c.cwd.clone()
+            let place = if folder == "" { words.chats.no_folder() } else { folder.clone() }
+            let leaf = last_part(place)
+            if h.key != HERE { place = "${label} · ${place}"; leaf = "${label} · ${leaf}" }
+            let at = c.updated ?? 0.0
+            let n = Name { surface: chat_title(c), icon: "claude", kind: "chat", at, host: h.key.clone(), chat: c.id.clone(), bot: c.bot is .Some(_) }
+            if c.bot is .Some(b) { n.photo = b.picture }
+            n.what = if n.bot { words.sidebar.bot() } else { words.chats.chat() }
+            n.line = if at > 0.0 { "${leaf} · ${time_ago(at, now)}" } else { move leaf }
+            n.tip = place.clone()
+            out.push(n.ready(place))
+        }
+    }
+    out.sort_by(|a, b| b.at.to_i64().cmp(a.at.to_i64()))
+    out
+}
+
+pub fn last_part(path: str) -> str {
+    let to = path.len
+    while to > 0 && path.byte(to - 1) == 47 { to -= 1 }
+    let from = to
+    while from > 0 && path.byte(from - 1) != 47 { from -= 1 }
+    if to == from { path.clone() } else { path[from..to].clone() }
+}
+
+/// What a host knows of one folder.
+pub struct Book {
+    pub host: str
+    pub cwd: str
+    pub names: Vec<Name> = []
+    /// More is coming.
+    pub busy: bool = false
+    /// Its glossary's, before what's found on the disk.
+    looked_up: Vec<Name> = []
+    found: Vec<Name> = []
+    asked: f64 = 0.0
+}
+
+/// How long what a folder has is taken as it is, before it's asked again as a list opens.
+const FRESH_S: f64 = 20.0
+
+/// What to ask of its host as a list opens over it: nothing while an answer's on its way or fresh.
+pub fn Book.ask(mut b: Book, now: f64) -> Vec<str> {
+    if b.busy || (b.asked > 0.0 && now < b.asked + FRESH_S) { return [] }
+    b.asked = now
+    b.busy = true
+    [wire.Catalogue { cwd: .Some(b.cwd.clone()) }.write(), wire.SignalNames { cwd: .Some(b.cwd.clone()) }.write()]
+}
+
+/// An answer to either. What to ask next: the rest, where the host's still at it.
+pub fn Book.told(mut b: Book, r: Reply) -> Option<str> {
+    if refusal(r) is .Some(_) || r.op == "lost" { b.busy = false; b.asked = 0.0; return .None }
+    let c = std.json.Cursor.new(r.body)
+    if r.op == "signal_names" {
+        b.looked_up = refs_of(c, b.host)
+        b.settle()
+        return .None
+    }
+    let now = listed_names(c, b.host, b.cwd)
+    b.busy = flag_at(c, "busy")
+    // (looked for again, those there were stay till all are in: a row isn't to go from under a press)
+    if !b.busy || now.len() >= b.found.len() { b.found = move now }
+    b.settle()
+    if b.busy { .Some(wire.Catalogue { cwd: .Some(b.cwd.clone()), wait: .Some(true) }.write()) } else { .None }
+}
+
+fn Book.settle(mut b: Book) {
+    let seen = Set.new<str>()
+    let all: Vec<Name> = []
+    for n in b.looked_up { if seen.insert(n.surface.clone()) { all.push(n.clone()) } }
+    for n in b.found { if seen.insert(n.surface.clone()) { all.push(n.clone()) } }
+    b.names = move all
+}
+
+/// Where a name is that isn't a file: a cluster's object, a cluster (no `kind`), a running database's table or a database (no `table`).
+pub struct Leads {
+    pub context: str = ""
+    pub kind: str = ""
+    pub space: str = ""
+    pub server: str = ""
+    pub database: str = ""
+    pub table: bool = false
+}
+
+/// From a catalogue's entry: what's running in one place is there, in several it isn't said which (a name is never taken to one of them by guess).
+fn leads_of(entry: std.json.Cursor, surface: str) -> Leads {
+    let to = Leads {}
+    let context = text_at(entry, "hint") == "context"   // (untyped: from before the rule)
+    let several = false
+    let .Some(list) = node_at(entry, "sources") else { return to }   // (untyped: from before the rule)
+    let each = list
+    while next_of(mut each) is .Some(pair) {
+        let two = strings_of(pair)
+        if two.len() < 2 { continue }
+        let (what, place) = (two[0].clone(), two[1].clone())
+        if what.ends_with(" running") {
+            let part = place.splitn(" · ", 2)
+            let (context, space) = (part[0].clone(), if part.len() == 2 { part[1].clone() } else { "" })
+            if to.kind != "" && (to.context != context || to.space != space) { several = true }
+            to.kind = what[0..what.len - " running".len].clone()
+            to.context = move context
+            to.space = move space
+        } else if what == "Database" { to.server = place.clone(); to.database = surface.clone() }
+        else if what == "Database table" && place.ends_with(")") {
+            if std.text.find_sub_in(place, 0, place.len, " (") is .Some(at) {
+                to.table = true
+                to.database = place[0..at].clone()
+                to.server = place[at + 2..place.len - 1].clone()
+            }
+        }
+    }
+    if context && to.kind == "" { to.context = surface.clone() }
+    if several { to.context = ""; to.space = "" }
+    to
+}
+
+priv fn strings_of(list: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let each = list
+    while next_of(mut each) is .Some(x) { out.push(wire.str_of(x)) }
+    out
+}
+
+priv fn listed_names(c: std.json.Cursor, host: str, cwd: str) -> Vec<Name> {
+    let out: Vec<Name> = []
+    let .Some(list) = node_at(c, "items") else { return out }
+    let each = list
+    while next_of(mut each) is .Some(x) {
+        let surface = text_at(x, "surface")
+        if surface == "" { continue }
+        let n = Name {
+            surface: move surface, canonical: text_at(x, "canonical"), icon: text_at(x, "icon"), kind: text_at(x, "kind"), what: text_at(x, "what")
+            line: text_at(x, "summary"), faint: flag_at(x, "faint"), host: host.clone(), path: text_at(x, "path")
+        }
+        // (its state is the logo's colour where one's drawn)
+        if n.icon.starts_with("pr_") { n.icon = "merge" } else if n.icon == "issue_closed" { n.icon = "issue" }
+        if node_at(x, "entry") is .Some(e) {
+            n.at = num_at(e, "at")
+            n.leads = leads_of(e, n.surface)
+            if node_at(e, "github") is .Some(g) { n.number = num_at(g, "number").to_u64(); n.title = text_at(g, "title"); n.state = text_at(g, "state").lower(); if n.tip == "" { n.tip = text_at(g, "url") } }
+        }
+        n.finish_line(cwd)
+        let place = n.line.clone()
+        out.push(n.ready(place))
+    }
+    out
+}
+
+/// What # lists of a folder's names for what's typed after it: its issues and pull requests, the newest first; a number, those it
+/// starts; words, those whose title has each.
+pub fn issues_of(names: Vec<Name>, typed: str) -> Vec<Name> {
+    let q = typed.trim().lower()
+    let digits = true
+    for i in 0..q.len { if q.byte(i) < 48 || q.byte(i) > 57 { digits = false } }
+    let out: Vec<Name> = []
+    for n in names {
+        if n.number == 0 || (n.kind != "issue" && n.kind != "pr") { continue }
+        let title = n.title.lower()
+        if digits { if !"${n.number}".starts_with(q) { continue } } else if q.split_whitespace().any(|w| !title.contains(w)) { continue }
+        let shut = n.state == "closed" || n.state == "merged"
+        let one = Name { surface: "#${n.number}", canonical: "#${n.number}", icon: n.icon.clone(), kind: n.kind.clone(), what: if n.kind == "pr" { words.lookup.pull_request() } else { words.lookup.issue() }, line: n.title.clone(), tip: n.tip.clone(), faint: shut, host: n.host.clone(), number: n.number, title: n.title.clone(), state: n.state.clone() }
+        out.push(one.ready(n.title))
+    }
+    out.sort_by(|a, b| b.number.cmp(a.number))
+    out
+}
+
+/// What's typed after the # at `at` of a line up to the caret, while it asks for one: none in a heading, after another #, or once
+/// a number has a space after it.
+pub fn issue_query(line: str, at: u64) -> Option<str> {
+    let b: [u8] = line
+    if at + 1 > line.len || b[at] != 35 { return .None }
+    if at > 0 && b[at - 1] > 32 && b[at - 1] != 40 && b[at - 1] != 91 && b[at - 1] != 123 && b[at - 1] != 60 { return .None }
+    let rest = line[at + 1..line.len].clone()
+    if rest != "" && (rest.byte(0) <= 32 || rest.byte(0) == 35) { return .None }
+    let lead = issue_lead(line)
+    let hashes: u64 = 0
+    while lead + hashes < line.len && b[lead + hashes] == 35 { hashes += 1 }
+    let heading = hashes >= 1 && hashes <= 6 && lead + hashes < line.len && b[lead + hashes] <= 32
+    let digits: u64 = 0
+    while digits < rest.len && rest.byte(digits) >= 48 && rest.byte(digits) <= 57 { digits += 1 }
+    if (at > lead && heading) || (digits > 0 && digits < rest.len && rest.byte(digits) <= 32) { return .None }
+    .Some(rest)
+}
+
+/// Where a line's text starts past its quote marks, its list's mark and a task's box.
+fn issue_lead(line: str) -> u64 {
+    let b: [u8] = line
+    let at = past_gap(line, 0)
+    while at < b.len && b[at] == 62 { at = past_gap(line, at + 1) }
+    let mark: u64 = 0
+    if at < b.len && (b[at] == 45 || b[at] == 42 || b[at] == 43) { mark = 1 } else {
+        while at + mark < b.len && b[at + mark] >= 48 && b[at + mark] <= 57 { mark += 1 }
+        mark = if mark > 0 && at + mark < b.len && (b[at + mark] == 46 || b[at + mark] == 41) { mark + 1 } else { 0 }
+    }
+    if mark == 0 || at + mark >= b.len || b[at + mark] > 32 { return at }
+    at = past_gap(line, at + mark)
+    if at + 3 < b.len && b[at] == 91 && b[at + 2] == 93 && (b[at + 1] == 32 || b[at + 1] == 120 || b[at + 1] == 88) && b[at + 3] <= 32 { at = past_gap(line, at + 3) }
+    at
+}
+
+fn past_gap(line: str, from: u64) -> u64 { let i = from; while i < line.len && line.byte(i) <= 32 { i += 1 }; i }
+
+/// A file's line is its folder; another's that says only what it is says nothing.
+fn Name.finish_line(mut n: Name, cwd: str) {
+    if n.line == n.what { n.line = "" }
+    if n.icon == "" { n.icon = "file" }
+    if n.path == "" { return }
+    n.tip = n.path.clone()
+    if n.line != "" || !n.path.starts_with("${cwd}/") { return }
+    let rest = n.path[cwd.len + 1..n.path.len].clone()
+    let at = rest.len
+    while at > 0 && rest.byte(at - 1) != 47 { at -= 1 }
+    if at > 1 { n.line = rest[0..at - 1].clone() }
+}
+
+priv fn refs_of(c: std.json.Cursor, host: str) -> Vec<Name> {
+    let out: Vec<Name> = []
+    let .Some(list) = node_at(c, "refs") else { return out }
+    let each = list
+    while next_of(mut each) is .Some(x) {
+        let status = text_at(x, "status")
+        if status != "resolved" && status != "ambiguous" && status != "stale" { continue }
+        let kind = text_at(x, "kind")
+        let n = Name { surface: text_at(x, "surface"), canonical: text_at(x, "canonical"), icon: icon_of(kind), kind: kind.clone(), what: kind.clone(), line: text_at(x, "summary"), faint: status == "stale", host: host.clone() }
+        if n.surface == "" { continue }
+        let place = n.line.clone()
+        out.push(n.ready(place))
+    }
+    out
+}
+
+/// The picture for each kind of name.
+pub fn icon_of(kind: str) -> str {
+    match kind {
+        "commit" | "branch" | "pr" => "git"
+        "symbol" | "constant" => "code"
+        "tool" | "subagent" | "skill" => "claude"
+        "db" => "db"
+        "k8s" | "env" | "route" | "config" | "cli" | "package" | "service" | "external" => kind.clone()
+        _ => "file"
+    }
+}
+
+// ---- which match
+
+/// One found: which list it's of and where in it.
+@derive(Copy) pub struct Hit { pub list: u64, pub at: u64, a: u64, b: u64 }
+
+/// What's typed, ready to look for.
+pub struct Query { pub words: Vec<str>, joined: str, host: str, now: f64 }
+
+pub fn Query.of(typed: str, host: str, now: f64) -> Query {
+    let list: Vec<str> = []
+    for w in typed.lower().split_whitespace() { list.push(w.clone()) }
+    let joined = std.text.join(list, " ")
+    Query { words: move list, joined: move joined, host: host.clone(), now }
+}
+
+const STEPS: [f64; 4] = [3600.0, 86400.0, 604800.0, 2592000.0]
+
+priv fn recency(at: f64, now: f64) -> u64 {
+    if at <= 0.0 { return 4 }
+    for i in 0..4 { if now - at < STEPS[i] { return i } }
+    4
+}
+
+priv fn parts_words(b: u8) -> bool { b <= 32 || b == 46 || b == 47 || b == 95 || b == 45 || b == 58 }
+
+/// How well one word fits a name, 0 the best; 9 for not at all.
+priv fn word_rank(n: Name, w: str) -> u64 {
+    if std.text.find_sub_in(n.low, 0, n.low.len, w) is .Some(first) {
+        if first == 0 { return 0 }
+        let i = first
+        loop {
+            if parts_words(n.low.byte(i - 1)) { return 1 }
+            i = std.text.find_sub_in(n.low, i + 1, n.low.len, w) ?? 0
+            if i == 0 { return 2 }
+        }
+    }
+    if n.low_canon != "" && n.low_canon.contains(w) { return 3 }
+    let k: u64 = 0
+    for i in 0..n.low.len { if k < w.len && n.low.byte(i) == w.byte(k) { k += 1 } }
+    if k == w.len { return 4 }
+    if n.low_more.contains(w) { 5 } else { 9 }
+}
+
+/// Every one of `names` that fits goes in `out`, `list` saying which list it's of.
+pub fn Query.look(q: Query, names: Vec<Name>, list: u64, mut out: Vec<Hit>) {
+    for at in 0..names.len() {
+        let n = names[at]
+        let far: u64 = if n.faint { 2 } else { 0 }
+        if n.host != q.host { far += 1 }
+        let len = std.num.min<u64>(n.surface.len, 65535)
+        let when = recency(n.at, q.now)
+        if q.words.len() == 0 {
+            let old: u64 = if when < 4 { 4294967295 - std.num.min<u64>(n.at.to_u64(), 4294967295) } else { 4294967295 }
+            // (chats before other names)
+            out.push(Hit { list, at, a: far << 60 | (if n.chat == "" { 1u64 } else { 0u64 }) << 59 | when, b: old << 16 | len })
+            continue
+        }
+        let (worst, sum): (u64, u64) = (0, 0)
+        for w in q.words { let r = word_rank(n, w); worst = std.num.max<u64>(worst, r); sum += r; if r == 9 { break } }
+        if worst == 9 { continue }
+        let (ordered, last): (bool, u64) = (true, 0)
+        for w in q.words {
+            match std.text.find_sub_in(n.low, 0, n.low.len, w) { .Some(i) => { if i < last { ordered = false }; last = i }, .None => ordered = false }
+        }
+        out.push(Hit { list, at, a: far << 60 | worst << 52 | std.num.min<u64>(sum, 255) << 40 | (if n.low == q.joined { 0u64 } else { 1u64 }) << 39 | (if ordered { 0u64 } else { 1u64 }) << 38 | when, b: len })
+    }
+}
+
+priv fn less(x: Hit, y: Hit) -> bool { x.a < y.a || (x.a == y.a && (x.b < y.b || (x.b == y.b && (x.list < y.list || (x.list == y.list && x.at < y.at))))) }
+
+/// The best `most` of them in order.
+pub fn best(move hits: Vec<Hit>, most: u64) -> Vec<Hit> {
+    if hits.len() > most * 4 {
+        // (only so many are shown: the rest needn't be in order)
+        let top: Vec<Hit> = []
+        for h in hits {
+            if top.len() == most && !less(h, top[most - 1]) { continue }
+            let (lo, hi): (u64, u64) = (0, top.len())
+            while lo < hi { let mid = (lo + hi) / 2; if less(top[mid], h) { lo = mid + 1 } else { hi = mid } }
+            try { top.insert(lo, h)? } catch { _ => {} }
+            if top.len() > most { top.truncate(most) }
+        }
+        return top
+    }
+    hits.sort_by(|x, y| if x.a != y.a { x.a.cmp(y.a) } else if x.b != y.b { x.b.cmp(y.b) } else if x.list != y.list { x.list.cmp(y.list) } else { x.at.cmp(y.at) })
+    hits.truncate(std.num.min<u64>(most, hits.len()))
+    hits
+}
+
+// ---- how it's written and drawn
+
+/// @name, or @{a name} with spaces.
+pub fn mention_text(surface: str) -> str {
+    for i in 0..surface.len { if surface.byte(i) <= 32 { return "@{${surface}}" } }
+    "@${surface}"
+}
+
+/// Where what was typed is in `text`, bytes from and to, merged. `letters`: a word that's nowhere whole is found letter by letter.
+pub fn lit_spans(text: str, typed: Vec<str>, letters: bool) -> Vec<(u64, u64)> {
+    let low = text.lower()
+    let on = Vec.filled<bool>(text.len, false)
+    // (small letters of another length: nothing's lit rather than the wrong ones)
+    if low.len != text.len { return [] }
+    for w in typed {
+        if w == "" { continue }
+        let from: u64 = 0
+        let found = false
+        while std.text.find_sub_in(low, from, low.len, w) is .Some(i) { found = true; for k in i..i + w.len { on[k] = true }; from = i + w.len }
+        if found || !letters { continue }
+        let k: u64 = 0
+        let at: Vec<u64> = []
+        for i in 0..low.len { if k < w.len && low.byte(i) == w.byte(k) { at.push(i); k += 1 } }
+        if k == w.len { for i in at { on[i] = true } }
+    }
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < on.len() {
+        if !on[i] { i += 1; continue }
+        let from = i
+        while i < on.len() && on[i] { i += 1 }
+        out.push((text.floor_char_boundary(from), i))
+    }
+    out
+}

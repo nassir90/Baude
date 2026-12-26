@@ -1,0 +1,131 @@
+[
+  {
+    "name": "Read",
+    "description": "Read a text file: its lines, numbered (from offset, limit of them; 2000 at most).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string",
+          "description": "The file: absolute, or from the working folder"
+        },
+        "offset": {
+          "type": "integer",
+          "description": "The line to start at (1 is the first)"
+        },
+        "limit": {
+          "type": "integer",
+          "description": "How many lines"
+        }
+      },
+      "required": [
+        "file_path"
+      ]
+    }
+  },
+  {
+    "name": "Write",
+    "description": "Write a file, all of it (made, or replaced).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file_path",
+        "content"
+      ]
+    }
+  },
+  {
+    "name": "Edit",
+    "description": "Replace text in a file: old_string, which must be there once (or every time, with replace_all), by new_string.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "file_path": {
+          "type": "string"
+        },
+        "old_string": {
+          "type": "string"
+        },
+        "new_string": {
+          "type": "string"
+        },
+        "replace_all": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "file_path",
+        "old_string",
+        "new_string"
+      ]
+    }
+  },
+  {
+    "name": "Bash",
+    "description": "Run a shell command in the working folder: its output and exit status.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Seconds (default 120, 600 at most)"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    }
+  },
+  {
+    "name": "Grep",
+    "description": "Search files for a regular expression: the matching lines, as path:line:text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "description": "A folder or file (default: the working folder)"
+        },
+        "glob": {
+          "type": "string",
+          "description": "Only files whose names match, as *.py"
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  },
+  {
+    "name": "Glob",
+    "description": "Files whose paths match a pattern (**/*.py, say), newest first.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  }
+]

@@ -1,0 +1,147 @@
+/// What an agent's been given and isn't known to have taken in yet, kept in given/<id>.json while there's any: an agent that
+/// couldn't start, or a host that died, loses no message. What the transcript hasn't got goes back in the chat's queue, for
+/// its writer to send again: nothing's sent twice by itself.
+namespace daemon.chats
+
+const LEFT_MS: u64 = 3_000
+
+/// A message on its way: written to its agent, whose next words show it was taken in. `later`: it was sent at a turn, and
+/// may be taken in at that one or begin the next. `gone`: the agent it was written to has ended (as every one has when the
+/// host starts), so it's looked for in the transcript. `sent`: the id it went under, its own or that of the ones it was joined with.
+pub struct Given { pub turn: Turn, pub writer: Writer, pub sent: str, pub later: bool = false, pub gone: bool = false }
+
+pub fn Given.read(c: std.json.Cursor) -> Given {
+    Given { turn: Turn.read(c), writer: if daemon.node_at(c, "writer") is .Some(w) { Writer.read(w) } else { .Nobody }, sent: daemon.text_at(c, "sent"), later: daemon.flag_at(c, "later"), gone: true }
+}
+
+pub fn Given.write(g: Given) -> str {
+    let o = daemon.set_field(daemon.set_field(g.turn.write(), "writer", g.writer.write()), "sent", daemon.quoted(g.sent))
+    if g.later { daemon.set_field(o, "later", "true") } else { o }
+}
+
+pub fn given_path(dir: str, id: str) -> str { "${dir}/given/${id}.json" }
+
+pub fn Meta.given_text(m: Meta) -> str {
+    if m.given.len() == 0 && m.turning is .None && m.waiting.len() == 0 { return "" }
+    let f = daemon.Fields.new()
+    if m.turning is .Some(at) { f.num("turning", at) }
+    if m.waiting.len() > 0 { f.raw("waiting", daemon.quoted_all(m.waiting)) }
+    f.raw("given", "[${std.text.join([g.write() for g in m.given], ",")}]")
+    f.finish()
+}
+
+/// As the host starts: what was given an agent of before.
+pub fn Chat.read_given(mut c: Chat, dir: str) needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(given_path(dir, c.meta.id))? } catch { _ => return }
+    c.given_kept = text.clone()
+    let o = daemon.cursor(text)
+    c.meta.turning = daemon.opt_num(o, "turning")
+    // (one the Rust host has sent since, or let go of, waits for nobody)
+    let q = c.meta.queued()
+    c.meta.waiting = [w.clone() for w in daemon.texts_at(o, "waiting") if q.turns.any(|t| t.id == w)]
+    let it = daemon.list_at(o, "given")
+    while daemon.next_of(mut it) is .Some(x) { c.meta.given.push(Given.read(x)) }
+}
+
+/// Its file as it's to be, "" when it's as it is there or there's nothing to keep.
+pub fn Chat.given_to_keep(c: Chat) -> str {
+    let text = if c.kept() { c.meta.given_text() } else { "" }
+    if text == c.given_kept { "" } else { text }
+}
+
+/// Its agent speaks: what began this turn has been taken in.
+pub fn Meta.heard_back(mut m: Meta) { if m.given.len() > 0 { m.given.retain(|g| g.later || g.gone) } }
+
+/// Its turn's over: what's left was sent at it, and begins the next if it wasn't taken in there.
+pub fn Meta.turn_done(mut m: Meta) {
+    m.turning = .None
+    m.heard_back()
+    for g in mut m.given { g.later = false }
+}
+
+/// Its agent has ended: what it was given is looked for.
+pub fn Meta.agent_ended(mut m: Meta) {
+    m.turning = .None
+    for g in mut m.given { g.gone = true }
+}
+
+/// Looked for in the transcript, off the loop: what's there isn't lost.
+priv fn look_for_given(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let ids = [g.sent.clone() for g in h.chats.all[i].meta.given if g.gone]
+    if ids.len() == 0 { return }
+    let finder = h.chats.all[i].finder(h.dir, claude_home(h))
+    let _ = h.job("given", .Chats { work: .Given { id: id.clone(), finder, ids } })
+}
+
+/// Those of them its transcript hasn't got.
+priv fn missing(f: Finder, ids: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let .Some(path) = f.find() else { return ids.clone() }
+    let has = has_each(path, ids)
+    let out: Vec<str> = []
+    for i in 0..ids.len() { if !has[i] { out.push(ids[i].clone()) } }
+    out
+}
+
+/// Which of these messages a transcript has: each named in a line of it, its own or its queue's.
+priv fn has_each(path: str, ids: Vec<str>) -> Vec<bool> needs { std.sys.Fs } {
+    let has = [false for _ in ids]
+    let lines = try { daemon.Lines.open(path, 0)? } catch { _ => return has }
+    while lines.next_text() is .Some(line) {
+        for i in 0..ids.len() { if !has[i] && line.contains(ids[i]) { has[i] = true } }
+    }
+    lines.close()
+    has
+}
+
+/// What was looked for: the ones that are there let go of, the others back in the queue.
+priv fn given_found(mut h: daemon.Host, id: str, looked: Vec<str>, gone: Vec<str>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    h.chats.all[i].meta.given.retain(|g| !looked.any(|x| x == g.sent) || gone.any(|x| x == g.sent))
+    if gone.len() > 0 { put_back(mut h, id, gone); return }
+    save(mut h, id)
+    // (it had it all: what's queued waited to know)
+    if !h.chats.all[i].busy && h.chats.all[i].meta.has_queue() { h.chats.all[i].queue_left = false; queue_next(mut h, id, false) }
+}
+
+/// What it was given under these ids back at the front of its queue, in their order, and not taken any more.
+priv fn put_back(mut h: daemon.Host, id: str, ids: Vec<str>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let q = std.mem.take(mut h.chats.all[i].meta.queue) ?? Queue {}
+    let turns: Vec<Turn> = []
+    let back = ids.clone()
+    for g in h.chats.all[i].meta.given {
+        if !ids.any(|x| x == g.sent) { continue }
+        back.push(g.turn.id.clone())
+        if q.turns.any(|t| t.id == g.turn.id) { continue }
+        turns.push(g.turn.clone())
+        h.chats.all[i].meta.queue_writers.push(QueueWriter { turn: g.turn.id.clone(), writer: g.writer.clone() })
+    }
+    let any = turns.len() > 0
+    for t in q.turns { turns.push(t.clone()) }
+    h.chats.all[i].meta.queue = .Some(Queue { turns, upto: .None, rev: q.rev + 1 })
+    for b in back { if h.chats.all[i].meta.has_queued(b) && !h.chats.all[i].meta.waiting.any(|w| w == b) { h.chats.all[i].meta.waiting.push(b.clone()) } }
+    h.chats.all[i].meta.taken.retain(|t| !back.any(|x| x == t))
+    h.chats.all[i].meta.given.retain(|g| !ids.any(|x| x == g.sent))
+    // (a person's to send, whatever else goes: an agent that can't start would only fail again, and one that did read it
+    // would do it twice)
+    if any { h.chats.all[i].queue_left = true }
+    save(mut h, id)
+    tell_queue(mut h, id, 0)
+    h.changed()
+}
+
+/// As the host starts: a turn that was going on when it died was cut short, as a restart cuts one.
+priv fn take_up(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        if h.chats.all[i].meta.turning is .Some(began) {
+            h.chats.all[i].meta.turning = .None
+            // (one that said something since was at another turn, on a host that doesn't keep this)
+            if (h.chats.all[i].meta.said ?? 0.0) <= began && h.chats.all[i].meta.cut is .None { h.chats.all[i].meta.cut = .Some(daemon.now()) }
+            save(mut h, id)
+        }
+        // (an agent the host left behind may be writing it down still)
+        if h.chats.all[i].meta.given.len() > 0 { h.after(.Chats, "given 0 $id", LEFT_MS) }
+    }
+}

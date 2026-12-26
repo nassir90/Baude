@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A change made to a host's access, as its log keeps it.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Its id: what access_set's undo names."
+    },
+    "at": {
+      "type": "number",
+      "description": "When, in seconds since the epoch."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator who made it (null: a machine with none)."
+    },
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The chat it was to (null: the host's own)."
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "That chat's title then."
+    },
+    "who": {
+      "type": "string",
+      "description": "Whose level changed (as Grant's who)."
+    },
+    "was": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Their level before (null: none set)."
+    },
+    "now": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Their level after (null: none set)."
+    },
+    "undoes": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The change it undid."
+    },
+    "only": {
+      "type": "boolean",
+      "description": "It was to whether only those a chat's shared with may use it: was and now are \"only\", or null for not, and who is empty."
+    }
+  },
+  "required": [
+    "id",
+    "at",
+    "who"
+  ],
+  "additionalProperties": false
+}

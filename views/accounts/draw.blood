@@ -1,0 +1,390 @@
+/// The Subscriptions page and the dialogs over it, drawn.
+namespace views.accounts
+
+/// The bars' own width, where there's room for it beside the name.
+const BARS: f32 = 460.0
+
+fn logo_of(name: str) -> look.Icon { match name { "openai" => .ModelsBaudeModelOpenai, "gemini" => .ModelsBaudeModelGemini, _ => .ModelsBaudeModelClaude } }
+
+/// The page, `w` wide, its parts in the container that's open (24 apart).
+pub fn page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    bar(s, at, w, mut v)
+    let view = s.app.prefs.word(.SubscriptionView)
+    let sections = s.areas.accounts.known.shown()
+    let many = sections.len() > 1
+    let groups = client.arrange(sections, view, s.app.prefs.word(.SubscriptionSort), secs(s), s.app.zone)
+    for g in 0..groups.len() {
+        v.col_at("group", g, ui.Box { gap: 8.0 }) { mut v =>
+            let head = groups[g].heading.clone()
+            if head != "" {
+                if groups[g].logo != "" {
+                    v.row("head", ui.Box { h: .Hug, min_h: kit.lead(l, kit.TEXT), gap: 8.0, align: .Center }) { mut v =>
+                        kit.icon(l, mut v, "logo", logo_of(groups[g].logo), 16.0, kit.ink(l))
+                        kit.text(l, mut v, "name", head, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+                    }
+                } else {
+                    kit.led(l, mut v, "head", head, if head == words.subscriptions.exhausted() { kit.TEXT } else { 18.0 }, kit.ink(l), look.SANS_BOLD)
+                }
+            }
+            views.parts.boxed(l, mut v, "rows", w) { mut v =>
+                if groups[g].error != "" { views.parts.row(l, mut v, "error", w, groups[g].error, "", 0.0, |mut v| {}, 0.0, |mut v| {}, true) }
+                for i in 0..groups[g].cards.len() {
+                    if i > 0 || groups[g].error != "" { views.parts.rule(l, mut v, "rule${i}") }
+                    card(s, at, mut v, w, groups[g].cards[i])
+                }
+            }
+        }
+    }
+    for i in 0..sections.len() {
+        let missing = sections[i].missing_programs()
+        if missing.len() == 0 { continue }
+        v.col_at("missing", i, ui.Box { gap: 12.0 }) { mut v =>
+            kit.led(l, mut v, "head", if many { sections[i].name } else { words.deps.title() }, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+            views.parts.boxed(l, mut v, "rows", w) { mut v =>
+                for k in 0..missing.len() {
+                    if k > 0 { views.parts.rule(l, mut v, "rule${k}") }
+                    dep(s, at, mut v, "dep${k}", w, missing[k])
+                }
+            }
+        }
+    }
+}
+
+/// Group By, Sort By, Add Subscription and the hosts shown: over as many lines as they need.
+fn bar(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let view = s.app.prefs.word(.SubscriptionView)
+    let sort = s.app.prefs.word(.SubscriptionSort)
+    let by = words.subscriptions.group_by()
+    let sorted = words.subscriptions.sort_by()
+    let labels = [words.new_session.host(), words.meta_settings.provider(), client.sort_label(sort, "usage"), client.sort_label(sort, "reset")]
+    let add = words.subscriptions.add_subscription()
+    let hosts = picked(s).label(choices(s))
+    let one = std.f32.ceil(l.wide(by, kit.TEXT)) + 9.0 + views.parts.pill_w(l, labels[0]) + views.parts.pill_w(l, labels[1])
+    let two = std.f32.ceil(l.wide(sorted, kit.TEXT)) + 9.0 + views.parts.pill_w(l, labels[2]) + views.parts.pill_w(l, labels[3])
+    let three = std.f32.ceil(l.wide(add, kit.TEXT)) + 20.0 + 8.0 + views.parts.drop_w(l, hosts, 160.0)
+    // Which line each of the three is on.
+    let second: u64 = if one + 18.0 + two <= w { 0 } else { 1 }
+    let used = if second == 0 { one + 18.0 + two } else { two }
+    let third = if used + 18.0 + three <= w { second } else { second + 1 }
+    v.col("bar", ui.Box { gap: 18.0 }) { mut v =>
+        for n in 0..third + 1 {
+            v.row_ix(n, ui.Box { h: .Hug, min_h: if n == third { 34.0 } else { 0.0 }, gap: 18.0, align: .Center }) { mut v =>
+                if n == 0 {
+                    v.row("group", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        kit.text(l, mut v, "by", by, kit.TEXT, kit.dim(l))
+                        v.row("pills", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                            views.parts.pill(l, mut v, "host", labels[0], view == "host", msg(at, .View("host")))
+                            views.parts.pill(l, mut v, "provider", labels[1], view == "provider", msg(at, .View("provider")))
+                        }
+                    }
+                }
+                if n == second {
+                    v.row("sort", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        kit.text(l, mut v, "by", sorted, kit.TEXT, kit.dim(l))
+                        v.row("pills", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }) { mut v =>
+                            views.parts.pill(l, mut v, "usage", labels[2], sort == "usage" || sort == "-usage", msg(at, .Sort("usage")))
+                            views.parts.pill(l, mut v, "reset", labels[3], sort == "reset" || sort == "-reset", msg(at, .Sort("reset")))
+                        }
+                    }
+                }
+                if n == third {
+                    v.row("add", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        kit.button(l, s.kit, mut v, "add", kit.Button { label: add.clone(), kind: .Suggested, small: true }, msg(at, .Add))
+                        views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Accounts, "hosts"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A subscription: its name, its limits, its ⋮.
+fn card(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, c: client.AccountCard) {
+    let l = s.look
+    let more = kit.icon_size(l, 16.0) + 12.0
+    let inner = w - 26.0
+    // Beside the name, but on a phone under it.
+    let under = inner - more - 24.0 < 420.0
+    let bars = if under { inner } else { std.num.min<f32>(BARS, inner - more - 24.0 - 60.0) }
+    let who = if under { inner - more - 12.0 } else { inner - more - 24.0 - bars }
+    let what = views.menu(at, .Accounts, "card", "${c.host}\n${c.key}")
+    v.col("card ${c.host} ${c.key}", ui.Box { gap: 8.0, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        v.row("line", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            named(l, mut v, c, if c.lines is .None && !under { who + bars + 12.0 } else { who })
+            if !under && c.lines is .Some(x) { limits(l, mut v, "bars", x, bars, c.stale) }
+            let open = s.kit.shows(what)
+            let lit = kit.glaze(l, l.c.window_fg_color, 0.08)
+            let face = v.style(ui.Style { bg: if open { .Some(lit) } else { .None }, hover_bg: .Some(lit), radius: l.control() })
+            v.row("more", ui.Box { w: .Fixed(more), h: .Fixed(more), align: .Center, justify: .Center, style: face }) { mut v => kit.icon(l, mut v, "icon", .ViewMore, 16.0, kit.ink(l)) }
+            v.on_click(.Kit(.Wake))
+            kit.opens(s.kit, mut v, what, .Button)
+            v.describe(0, "${words.subscriptions.more_tip()}: ${c.name}")
+        }
+        if under { if c.lines is .Some(x) { limits(l, mut v, "bars", x, bars, c.stale) } }
+    }
+}
+
+/// Its logo and name, with its host and "Disabled" where they're said: under the name where there's no room beside it.
+fn named(l: look.Look, mut v: ui.View<views.Msg>, c: client.AccountCard, w: f32) {
+    let icon = kit.icon_size(l, 16.0)
+    let off = words.subscriptions.disabled()
+    let room = w - icon - 8.0
+    let extra = (if c.tagged { views.parts.tag_w(l, c.host_name, room) + 8.0 } else { 0.0 }) + (if c.disabled { std.f32.ceil(l.wide(off, kit.TEXT)) + 8.0 } else { 0.0 })
+    let name = std.f32.ceil(l.wide(c.name, kit.TEXT))
+    let beside = extra == 0.0 || std.num.min<f32>(name, 60.0) + extra <= room
+    v.row("who", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        kit.icon(l, mut v, "logo", logo_of(client.provider_logo(c.provider)), 16.0, kit.ink(l))
+        v.col("words", ui.Box { w: .Fixed(room), gap: 4.0 }) { mut v =>
+            v.row("first", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                kit.line(l, mut v, "name", c.name, kit.TEXT, kit.ink(l), std.num.min<f32>(name, if beside { room - extra } else { room }))
+                if beside { said(l, mut v, c, room) }
+            }
+            if !beside { v.row("second", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v => said(l, mut v, c, room) } }
+        }
+    }
+}
+
+fn said(l: look.Look, mut v: ui.View<views.Msg>, c: client.AccountCard, room: f32) {
+    if c.tagged { views.parts.tag(l, mut v, "host", c.host_name, room - 12.0) }
+    if c.disabled { kit.text(l, mut v, "off", words.subscriptions.disabled(), kit.TEXT, kit.dim(l)) }
+}
+
+/// A subscription's usage: its bars two to a line, or what's said instead. A menu's are drawn by this too.
+pub fn limits(l: look.Look, mut v: ui.View<views.Msg>, key: str, x: client.LimitLines, w: f32, stale: bool) {
+    let grey = v.style(ui.Style { opacity: if stale { kit.faded(l, 0.5) } else { 1.0 } })
+    v.col(key, ui.Box { w: .Fixed(w), gap: 8.0, style: grey }) { mut v =>
+        if x.said != "" { kit.line(l, mut v, "said", x.said, kit.TEXT, kit.dim(l), w) }
+        for g in 0..x.groups.len() {
+            let cells = x.groups[g].cells
+            if x.groups[g].heading != "" { v.col_at("head", g, ui.Box {}) { mut v => kit.text(l, mut v, "name", x.groups[g].heading, 12.0, kit.ink(l), look.SANS_BOLD) } }
+            let i: u64 = 0
+            while i < cells.len() {
+                let n = std.num.min<u64>(x.columns, cells.len() - i)
+                let each = if cells[i].lone || x.columns == 1 { w } else { (w - 20.0) / 2.0 }
+                let from = i
+                v.row_at("line${g}", i, ui.Box { h: .Hug, gap: 20.0 }) { mut v => for k in 0..n { cell(l, mut v, k, cells[from + k], each) } }
+                i += n
+            }
+        }
+        for n in 0..x.notes.len() { v.col_at("note", n, ui.Box { h: .Hug, min_h: kit.lead(l, 12.0) }) { mut v => views.parts.para(l, mut v, "said", x.notes[n], 12.0, kit.dim(l), w) } }
+    }
+}
+
+fn cell(l: look.Look, mut v: ui.View<views.Msg>, n: u64, c: client.LimitCell, w: f32) {
+    let resets = std.f32.ceil(l.wide(c.resets, 12.0))
+    v.col_at("limit", n, ui.Box { w: .Fixed(w), gap: 4.0 }) { mut v =>
+        v.row("top", ui.Box { h: .Hug, min_h: kit.lead(l, 12.0), gap: 6.0, align: .Center }) { mut v =>
+            kit.line(l, mut v, "name", c.name, 12.0, kit.ink(l), w - if resets > 0.0 { resets + 6.0 } else { 0.0 })
+            if resets > 0.0 { kit.line(l, mut v, "resets", c.resets, 12.0, kit.dim(l), resets) }
+        }
+        views.parts.meter(l, mut v, "bar", c.fraction, c.percent, w)
+    }
+    v.describe(0, "${c.tip} ${c.percent}")
+}
+
+/// A program and whether it's there: what installs it with Copy, or its page. The Dependencies page's rows too.
+pub fn dep(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, d: wire.Dep, title: str = "", place: str = "") {
+    let l = s.look
+    let name = if title != "" { title.clone() } else { d.name.clone() }
+    let path = if d.present { d.path.clone() } else { "" }
+    let fix = if d.present { "" } else { d.fix.clone() }
+    let text = if d.present { if d.ready != "" { d.ready.clone() } else { words.deps.installed() } } else if fix != "" { "" } else { d.ready.clone() }
+    let link = if !d.present && fix == "" && text == "" && !d.check { d.link.clone() } else { "" }
+    if fix != "" {
+        let most = std.num.min<f32>(320.0, w * 0.55)
+        let wide = std.num.min<f32>(std.f32.ceil(l.wide(fix, kit.TEXT, look.MONO)), most)
+        let copied = if d.r#where is .Host { words.deps.copied() } else { words.deps.copied_restart() }
+        views.parts.row(l, mut v, key, w, name, path, 0.0, |mut v| {}, wide + 6.0 + kit.SHORT, |mut v| {
+            kit.line(l, mut v, "fix", fix, kit.TEXT, kit.ink(l), wide, look.MONO)
+            if l.wide(fix, kit.TEXT, look.MONO) > most { kit.tip(l, s.kit, mut v, fix) }
+            kit.button(l, s.kit, mut v, "copy", kit.Button { icon: .EditCopy, kind: .Flat, small: true, tip: words.common.copy() }, msg(at, .Copy(fix.clone(), copied.clone())))
+        })
+        return
+    }
+    let shown = if link != "" { words.deps.install_page() } else { move text }
+    let wide = std.num.min<f32>(std.f32.ceil(l.wide(shown, kit.TEXT)), w * 0.5)
+    if path != "" {
+        views.parts.pathed(l, s.kit, mut v, key, "dep path $place $path", w, name, path, wide, |mut v| { kit.line(l, mut v, "said", shown, kit.TEXT, kit.dim(l), wide) })
+        return
+    }
+    views.parts.row(l, mut v, key, w, name, path, 0.0, |mut v| {}, wide, |mut v| {
+        kit.line(l, mut v, "said", shown, kit.TEXT, if link != "" { l.c.accent_bg_color } else { kit.dim(l) }, wide)
+        if link != "" { v.on_click(msg(at, .Page(link.clone()))) }
+    })
+}
+
+// ---- over the page
+
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match o.what {
+        "kind" => kind(s, o.at, room, mut v)
+        "form" => form(s, o.at, room, mut v)
+        "router" => router_form(s, o.at, room, mut v)
+        "remove" => leaving(s, o.at, room, mut v)
+        _ => {}
+    }
+}
+
+/// Add a Subscription: on which host, and of what.
+fn kind(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = choices(s)
+    let on = s.areas.accounts.add_on.clone()
+    let name = if all.find_index(|c| c.host == on) is .Some(i) { all[i].name.clone() } else { on.clone() }
+    let kinds: Vec<client.AccountKind> = if s.areas.accounts.known.of(on) is .Some(h) { h.kinds() } else { client.HostAccounts { key: on.clone(), name: name.clone() }.kinds() }
+    let (takes, has) = if s.app.host_at(on) is .Some(i) { (client.takes_openrouter(s.app.hosts[i].info), client.openrouter_on(s.app.hosts[i].info)) } else { (false, false) }
+    views.parts.alert(l, s.kit, mut v, room, words.subscriptions.add_heading(), |mut v, w: f32| {
+        views.parts.boxed(l, mut v, "form", w) { mut v =>
+            views.parts.row(l, mut v, "on", w, words.new_session.host(), "", 0.0, |mut v| {}, views.parts.drop_w(l, name, 160.0), |mut v| {
+                views.parts.drop(s, mut v, "host", words.new_session.host(), name, views.menu(at, .Accounts, "add"), all.len() < 2, 0.0, 160.0)
+            })
+            for k in kinds {
+                views.parts.rule(l, mut v, "rule ${k.provider}")
+                kind_row(l, mut v, "kind ${k.provider}", w, k.title, k.why, logo_of(k.logo), k.why != "", msg(at, .Kind(k.provider.clone())))
+            }
+            if takes {
+                views.parts.rule(l, mut v, "rule router")
+                kind_row(l, mut v, "router", w, words.subscriptions.openrouter(), if has { words.subscriptions.openrouter_added(name) } else { words.subscriptions.openrouter_tip() }, .WebBrowser, false, msg(at, .Router(has)))
+            }
+        }
+    }, |mut v, each: f32| { views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close)) }, 1)
+}
+
+fn kind_row(l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, title: str, about: str, icon: look.Icon, off: bool, move msg: views.Msg) {
+    let size = kit.icon_size(l, 16.0)
+    views.parts.row(l, mut v, key, w, title, about, size, |mut v| { kit.icon(l, mut v, "logo", icon, 16.0, kit.ink(l)) }, if off { 0.0 } else { size }, |mut v| { kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l)) }, off, !off)
+    v.on_click(move msg)
+    if off { kit.unlit(mut v, title) }
+}
+
+/// One box of a dialog's.
+fn typing(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, b: Box, hint: str, w: f32) {
+    if s.areas.accounts.boxes.len() != BOXES { return }
+    views.parts.draw_field(s.look, mut v, key, s.areas.accounts.boxes[b.at()], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Edit(b, move ev)) })
+}
+
+/// Adding one, renaming it, a token replaced, signing in again.
+fn form(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(f) = s.areas.accounts.known.form else { return }
+    views.parts.alert(l, s.kit, mut v, room, f.heading(), |mut v, w: f32| {
+        form_in(s, at, mut v, f, w)
+    }, |mut v, each: f32| { views.parts.answer(s, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close)); stop(mut v, at, "close") }, 1)
+}
+
+/// A sign-in as it goes.
+fn sign_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, c: client.SignInCard, w: f32) {
+    let l = s.look
+    let inner = w - 26.0
+    let edge = v.style(ui.Style { radius: l.card(10.0), border_w: 1.0, border: .Some(l.c.warning_color) })
+    v.col("sign-in", ui.Box { w: .Fixed(w), gap: 6.0, pad: ui.Insets.all(13.0), style: edge }) { mut v =>
+        views.parts.para(l, mut v, "title", c.title, kit.TEXT, kit.ink(l), inner, look.SANS_BOLD)
+        if c.before != "" || c.link != "" { linked(s, l, at, mut v, c, inner) }
+        if c.code_box || c.address_box {
+            let go = std.f32.ceil(l.wide(words.common.r#continue(), kit.TEXT)) + 26.0
+            let not = if beside(s, at, c) { std.f32.ceil(l.wide(words.common.cancel(), kit.TEXT)) + 26.0 } else { 0.0 }
+            v.row("code", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                typing(s, at, mut v, "box", .Code, if c.address_box { words.subscriptions.address_hint() } else { words.sign_in.code_hint() }, inner - go - 6.0 - if not > 0.0 { not + 6.0 } else { 0.0 })
+                kit.button(l, s.kit, mut v, "go", kit.Button { label: words.common.r#continue(), kind: .Suggested, w: go, disabled: c.checking || typed(s, .Code).trim() == "" }, msg(at, .Continue))
+                stop(mut v, at, "continue")
+                if not > 0.0 { kit.button(l, s.kit, mut v, "cancel", kit.Button { label: words.common.cancel(), w: not }, msg(at, .CancelSignIn)); stop(mut v, at, "cancel") }
+            }
+        }
+        if c.device_code != "" {
+            v.row("device", ui.Box { h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                kit.text(l, mut v, "code", c.device_code, 22.0, kit.ink(l), look.MONO)
+                v.space()
+                kit.button(l, s.kit, mut v, "copy", kit.Button { label: words.common.copy(), kind: .Suggested }, msg(at, .Copy(c.device_code.clone(), words.subscriptions.code_copied())))
+                stop(mut v, at, "copy")
+            }
+        }
+        if c.note != "" { views.parts.para(l, mut v, "note", c.note, kit.TEXT, kit.dim(l, 0.6), inner) }
+        if c.again || c.device || c.cancel && !beside(s, at, c) {
+            v.row("buttons", ui.Box { h: .Hug, gap: 6.0 }) { mut v =>
+                if c.again { kit.button(l, s.kit, mut v, "again", kit.Button { label: words.common.try_again(), kind: .Suggested }, msg(at, .Submit)); stop(mut v, at, "again") }
+                if c.device { kit.button(l, s.kit, mut v, "device", kit.Button { label: words.subscriptions.device_instead() }, msg(at, .Device)); stop(mut v, at, "device") }
+                if c.cancel && !beside(s, at, c) { kit.button(l, s.kit, mut v, "cancel", kit.Button { label: words.common.cancel() }, msg(at, .CancelSignIn)); stop(mut v, at, "cancel") }
+            }
+        }
+    }
+}
+
+/// The card's line, its link pressed as one.
+fn linked(s: views.Model, l: look.Look, at: views.At, mut v: ui.View<views.Msg>, c: client.SignInCard, w: f32) {
+    let ink = if c.dim { kit.dim(l, 0.6) } else { kit.ink(l) }
+    if c.link == "" { views.parts.para(l, mut v, "line", c.before, kit.TEXT, ink, w); return }
+    // On one line where it fits; else the link has a line to itself.
+    let whole = l.wide(c.before, kit.TEXT) + l.wide(c.link, kit.TEXT) + l.wide(c.after, kit.TEXT) <= w - 3.0
+    if whole {
+        v.row("line", ui.Box { h: .Hug }) { mut v =>
+            if c.before != "" { kit.line(l, mut v, "before", c.before, kit.TEXT, ink, l.wide(c.before, kit.TEXT)) }
+            link(s, l, at, mut v, c)
+            if c.after != "" { kit.line(l, mut v, "after", c.after, kit.TEXT, ink, l.wide(c.after, kit.TEXT) + 1.0) }
+        }
+        return
+    }
+    v.col("line", ui.Box { h: .Hug }) { mut v =>
+        if c.before.trim() != "" { views.parts.para(l, mut v, "before", c.before.trim(), kit.TEXT, ink, w) }
+        link(s, l, at, mut v, c)
+        if c.after.trim().len > 1 { views.parts.para(l, mut v, "after", c.after.trim(), kit.TEXT, ink, w) }
+    }
+}
+
+fn link(s: views.Model, l: look.Look, at: views.At, mut v: ui.View<views.Msg>, c: client.SignInCard) {
+    kit.line(l, mut v, "link", c.link, kit.TEXT, l.c.accent_bg_color, l.wide(c.link, kit.TEXT) + 1.0)
+    v.on_click(msg(at, .Page(c.url.clone())))
+    kit.opens(s.kit, mut v, views.frame.link(at, c.url), .Pointer)
+    stop(mut v, at, "link")
+}
+
+/// OpenRouter's key.
+fn router_form(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let on = s.areas.accounts.add_on.clone()
+    let name = if s.app.host_at(on) is .Some(i) { client.host_label(s.app.hosts[i]) } else { on.clone() }
+    let busy = s.areas.accounts.router_busy
+    views.parts.alert(l, s.kit, mut v, room, words.subscriptions.openrouter_heading(name), |mut v, w: f32| {
+        router_in(s, at, mut v, busy, w)
+    }, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close))
+        views.parts.answer(s, mut v, "go", if s.areas.accounts.router_on { words.subscriptions.openrouter_replace() } else { words.subscriptions.openrouter_add() }, .Suggested, each, msg(at, .RouterSave), busy || typed(s, .Key).trim() == "")
+    }, 2)
+}
+
+/// Remove asks first.
+fn leaving(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(c) = s.areas.accounts.leaving else { return }
+    views.parts.alert(s.look, s.kit, mut v, room, words.subscriptions.remove_heading(c.name), |mut v, w: f32| {}, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
+        views.parts.answer(s, mut v, "go", words.common.remove(), .Destructive, each, msg(at, .Remove))
+    }, 2)
+}
+
+fn form_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, f: client.AccountForm, w: f32) {
+    let l = s.look
+    v.col("form", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+        if f.kind is .Add | .Rename { typing(s, at, mut v, "name", .Name, words.subscriptions.name_hint(), w) }
+        if f.kind is .Add && f.sources.len() > 1 {
+            let each = (w - (f.sources.len().to_f32() - 1.0)) / f.sources.len().to_f32()
+            let grey = v.style(ui.Style { opacity: if f.switches() { 1.0 } else { kit.faded(l, 0.5) } })
+            v.row("tabs", ui.Box { h: .Hug, gap: 1.0, style: grey }) { mut v => for x in f.sources { views.parts.pill(l, mut v, x.tab(), x.tab(), x == f.source, msg(at, .Tab(x)), each, l.line(kit.TEXT) + 12.0); stop(mut v, at, x.tab()) } }
+        }
+        if f.kind is .Token || f.kind is .Add && f.source is .Token { typing(s, at, mut v, "source", .Token, f.token_hint(), w) }
+        if f.kind is .Add && f.source is .Folder { typing(s, at, mut v, "source", .Folder, f.folder_hint(), w) }
+        if f.card is .Some(c) { sign_in(s, at, mut v, c, w) }
+        if f.error != "" { kit.pickable(l, s.kit, mut v, "error", "account error", f.error, kit.TEXT, kit.ink(l), w) }
+        let go = f.button()
+        if go != "" { kit.button(l, s.kit, mut v, "go", kit.Button { label: move go, kind: .Suggested, w: -1.0, disabled: !f.ready() }, msg(at, .Submit)); stop(mut v, at, "go") }
+    }
+}
+
+fn router_in(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, busy: bool, w: f32) {
+    let l = s.look
+    v.col("form", ui.Box { w: .Fixed(w), gap: 8.0 }) { mut v =>
+        typing(s, at, mut v, "key", .Key, words.subscriptions.openrouter_key_hint(), w)
+        if s.areas.accounts.router_said != "" { views.parts.para(l, mut v, "said", s.areas.accounts.router_said, kit.TEXT, kit.solid(l, l.c.warning_color), w) }
+        if s.areas.accounts.router_on { kit.button(l, s.kit, mut v, "remove", kit.Button { label: words.subscriptions.openrouter_remove(), kind: .Destructive, w: -1.0, disabled: busy }, msg(at, .RouterRemove)) }
+    }
+}

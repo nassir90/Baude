@@ -1,0 +1,80 @@
+/// pi's tools as Claude's, and back: a tool call shown to Baude as Claude's tool of that kind, and the input its answer
+/// has (Claude's shape) put back as pi's. A tool's input is any JSON, each tool's own shape.
+namespace daemon.codex
+
+/// Claude's name of a tool, and pi's.
+const PI_TOOLS: [(str, str); 8] = [
+    ("Read", "read"), ("Bash", "bash"), ("Edit", "edit"), ("MultiEdit", "edit"), ("Write", "write"), ("Grep", "grep"), ("Glob", "find"), ("LS", "ls"),
+]
+
+/// pi's name of one of Claude's tools, "" for one it hasn't.
+pub fn pi_tool(claude: str) -> str {
+    for (c, p) in PI_TOOLS { if c == claude { return p.clone() } }
+    ""
+}
+
+/// An object of the fields given, those that are there and aren't null.
+priv fn some_of(from: std.json.Value, fields: Vec<(str, str)>) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    for (name, key) in fields { if daemon.js.some(from, key) is .Some(v) { out.push((name.clone(), v.to_owned())) } }
+    out
+}
+
+priv fn without_nulls(v: std.json.Value) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    if v is .Object { keys, values } { for at in 0..v.len() { if !values.get(at).is_null() { out.push((keys.get(at).clone(), values.get(at).clone())) } } }
+    daemon.js.obj(move out)
+}
+
+priv fn or_null(v: std.json.Value, key: str) -> std.json.Value { if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null } }
+
+priv fn edits_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view("edits") is .Some(all) { if all.is_array() { for i in 0..all.len() { if all.at_view(i) is .Some(e) { out.push(e.to_owned()) } } } }
+    out
+}
+
+/// A call of pi's, as Claude's tool and its input.
+pub fn to_claude(name: str, args: std.json.Value) -> (str, std.json.Value) {
+    match name {
+        "bash" => ("Bash", daemon.js.obj(some_of(args, [("command", "command")])))
+        "grep" => ("Grep", without_nulls(args))
+        "find" => ("Glob", without_nulls(args))
+        "ls" => ("LS", without_nulls(args))
+        "read" => ("Read", daemon.js.obj(some_of(args, [("file_path", "path"), ("offset", "offset"), ("limit", "limit")])))
+        "write" => ("Write", daemon.js.obj(some_of(args, [("file_path", "path"), ("content", "content")])))
+        "edit" => {
+            let edits = edits_of(args)
+            if edits.len() == 1 {
+                let out = some_of(args, [("file_path", "path")])
+                for x in move some_of(edits[0], [("old_string", "oldText"), ("new_string", "newText")]) { out.push(move x) }
+                return ("Edit", daemon.js.obj(move out))
+            }
+            let all = [daemon.js.obj([("old_string", or_null(e, "oldText")), ("new_string", or_null(e, "newText"))]) for e in edits]
+            ("MultiEdit", daemon.js.obj([("file_path", or_null(args, "path")), ("edits", daemon.js.list(move all))]))
+        }
+        _ => (name.clone(), if args.is_null() { nothing() } else { args.clone() })
+    }
+}
+
+/// `was` with each of `over`'s fields in place of its own.
+priv fn merged(was: std.json.Value, over: std.json.Value) -> std.json.Value {
+    let out = if was.is_object() { was.clone() } else { nothing() }
+    if over is .Object { keys, values } { for at in 0..over.len() { daemon.js.put(mut out, keys.get(at), values.get(at).clone()) } }
+    out
+}
+
+priv fn pair(e: std.json.Value) -> std.json.Value { daemon.js.obj([("oldText", or_null(e, "old_string")), ("newText", or_null(e, "new_string"))]) }
+
+/// The input an answer has (Claude's shape, for Claude's tool `name`; null for none) as pi's, over what pi asked with.
+pub fn from_claude(name: str, input: std.json.Value, was: std.json.Value) -> std.json.Value {
+    let i = if input.is_object() { input.clone() } else { nothing() }
+    let path = if i.get_view("file_path") is .Some(p) { p.to_owned() } else { or_null(was, "path") }
+    match name {
+        "Bash" => merged(was, daemon.js.obj(some_of(i, [("command", "command")])))
+        "Read" | "Write" => merged(was, daemon.js.obj(some_of(i, [("path", "file_path"), ("offset", "offset"), ("limit", "limit"), ("content", "content")])))
+        "Edit" => merged(was, daemon.js.obj([("path", path), ("edits", daemon.js.list([pair(i)]))]))
+        "MultiEdit" => merged(was, daemon.js.obj([("path", path), ("edits", daemon.js.list([pair(e) for e in edits_of(i)]))]))
+        _ => merged(was, i)
+    }
+}

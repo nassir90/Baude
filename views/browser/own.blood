@@ -1,0 +1,832 @@
+/// Emission: a person's own browser. A window of it is a profile's: what it does is `client.OwnBrowser`'s; here are its boxes, menus, questions
+/// and files. Its pages are this computer's own, laid by the shell where `own_draw.blood` leaves room (`Do.Web`).
+namespace views.browser
+
+pub enum OwnMsg {
+    Tab(u32)
+    Close(u32)
+    New
+    Drag(u32, f32, ui.DragKind)
+    /// back, forward, reload or stop.
+    Way(str)
+    /// One of what the address offers.
+    Offer(u64)
+    /// The tab so many on, and the k-th.
+    Step(i64)
+    Nth(u64)
+    /// Another profile's window.
+    Profile(str)
+    /// A question of its own: "new", "rename", "remove" or "clear".
+    Ask(str)
+    /// The question open is answered: a page's, or one of those.
+    Answer(bool)
+    Tracking
+    Pdf
+    /// The file said over the page, in its folder; and that line gone.
+    Show
+    Unsaid
+    /// Find on the page, to the next or the one before, and away with it.
+    Find(bool)
+    Unfind
+    Save
+    /// Another window of this profile, or one that keeps nothing.
+    Window
+    Private
+    Reopen
+    /// One of its lists; an address in it opened, a row of it gone, a file still coming stopped, and one shown in its folder.
+    List(str)
+    Visit(str)
+    Unlist(str)
+    Undownload(u64)
+    Reveal(str)
+    Mark
+    Print
+    /// The network its pages go by.
+    Exit(str)
+    Fill
+    FillAs(u64)
+    Csv
+    /// In its dialogs: a browser's profile picked, or none; whether its passwords come too; once more after it failed.
+    From(Option<u64>)
+    Passwords(bool)
+    Again
+    /// The Bot sign-ins are copied to, and a site ticked or not.
+    Bot(u64)
+    Site(str)
+}
+
+/// `was`: the tabs it had in the Emission before this one, till its first window has them.
+@derive(std.Json, Eq, Show)
+pub struct Profile { pub id: str = "", pub name: str = "", pub blocks: bool = false, pub exit: str = "", pub was: str = "" }
+
+/// Their file; `before`: made of that Emission's, and not this one's yet.
+@derive(std.Json)
+struct Profiles { pub profiles: Vec<Profile> = [], pub before: bool = false }
+
+/// What Emission keeps once: its profiles, and pages asked for before they were read.
+pub struct Own { profiles: Vec<Profile> = [], ready: bool = false, urls: Vec<str> = [], home: str = "", start: str = client.WEB_HOME, last: u32 = 0, marks: Vec<client.Bookmarked> = [], loads: Vec<client.Loaded> = [], row: str = "", privates: u32 = 0 }
+
+/// What one of its windows keeps.
+pub struct OwnSeat {
+    b: client.OwnBrowser = client.OwnBrowser {}
+    /// The tabs it had, till its profile's read; and whether it's begun.
+    was: str = ""
+    begun: bool = false
+    offers: Vec<client.Been> = []
+    lit: Option<u64> = .None
+    /// A tab on its way: which, where it was taken hold of, and how far it's gone.
+    held: u32 = 0
+    from: u64 = 0
+    x: f32 = 0.0
+    finding: bool = false
+    lost: bool = false
+    /// What a dialog is about: a page's question by its number, or one of its own by name.
+    asked: str = ""
+    /// The page has the keys; an address is being typed, which the page's own doesn't take the place of.
+    inside: bool = false
+    typing: bool = false
+    /// The tab the address is of.
+    boxed: u32 = 0
+    /// The profile a private window was opened from: whose bookmarks it has.
+    of: str = ""
+    exits: Vec<(str, str)> = []
+    exit: str = ""
+    offline: bool = false
+    /// The network's being changed; and it's been asked which it is.
+    routing: bool = false
+    routed: bool = false
+    bring: Bring = Bring {}
+    copy: Copying = Copying {}
+    fill: Filling = Filling {}
+    told: str = ""
+    told_more: str = ""
+}
+
+const MARKS: str = "emission-bookmarks.json"
+const LOADS: str = "emission-downloads.json"
+const PROFILES: str = "emission-profiles.json"
+const SAID_MS: u64 = 8000
+const SAVE_MS: u64 = 2000
+const QUESTION: f32 = 420.0
+
+fn own(at: views.At, move m: OwnMsg) -> views.Msg { msg(at, .Own(move m)) }
+pub fn own_page(id: str) -> views.Page { views.Page { area: .Browser, what: "own", id: id.clone() } }
+
+/// Before anything's shown: its one window, and what it's kept.
+pub fn begin(mut s: views.Model, home: str, start: str) {
+    s.areas.browser.own.home = home.clone()
+    if start != "" { s.areas.browser.own.start = start.clone() }
+    s.app.call(.Browser, "own marks", .Kept, client.ShellFile { name: MARKS }.text())
+    s.app.call(.Browser, "own loads", .Kept, client.ShellFile { name: LOADS }.text())
+    s.app.call(.Browser, "own profiles", .Kept, "{\"name\":${client.quoted(PROFILES)}}")
+}
+
+fn profile(s: views.Model, id: str) -> Profile {
+    if s.areas.browser.own.profiles.find_index(|p| p.id == id) is .Some(i) { return s.areas.browser.own.profiles[i].clone() }
+    Profile { id: id.clone(), name: if client.is_private(id) { "Private" } else { "Default" } }
+}
+
+/// The windows there are of it.
+priv fn windows(s: views.Model) -> Vec<views.At> {
+    let out: Vec<views.At> = []
+    for w in s.windows { let at = views.At { window: w.id, pane: 1 }; if s.here(at).what == "own" { out.push(at) } }
+    out
+}
+
+/// What it kept is read: its windows begin.
+fn profiles_came(mut s: views.Model, body: str) {
+    let all: Vec<Profile> = [Profile { id: client.PROFILE_DEFAULT.clone(), name: "Default" }]
+    let kept = try { std.json.decode<Profiles>(client.ShellFile.read(body))? } catch { _ => Profiles {} }
+    for p in kept.profiles {
+        if p.id == client.PROFILE_DEFAULT { all[0] = p.clone(); all[0].name = "Default" } else if p.id != "" && p.name != "" { all.push(p.clone()) }
+    }
+    s.areas.browser.own.profiles = move all
+    s.areas.browser.own.ready = true
+    if kept.before { keep_profiles(mut s) }
+    for at in windows(s) { own_begin(mut s, at) }
+}
+
+priv fn keep_profiles(mut s: views.Model) {
+    let text = std.json.encode<Profiles>(Profiles { profiles: s.areas.browser.own.profiles.clone() })
+    s.app.call(.Browser, "own kept", .Keep, client.ShellFile { name: PROFILES, text: .Some(text) }.text())
+}
+
+priv fn been_file(id: str) -> str { "emission-been-${id}.json" }
+
+/// A window's browser as it was left, with what was asked for meanwhile; or on its home page.
+fn own_begin(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    // (a page needs its window there)
+    if !s.areas.browser.own.ready || s.seats[k].browser.w == 0.0 { return }
+    if s.seats[k].browser.own.begun { return }
+    let id = s.here(at).id
+    // (its network first: a page that was to go by another never goes by this one)
+    if !s.seats[k].browser.own.routed {
+        s.seats[k].browser.own.routed = true
+        let to = if client.is_private(id) { s.seats[k].browser.own.exit.clone() } else { profile(s, id).exit }
+        s.seats[k].browser.own.routing = to != ""
+        s.app.call(.Browser, at.tag("own exit"), .Web, client.ShellAsk { does: "exit", profile: id.clone(), node: to.clone(), hold: .Some(true) }.text())
+    }
+    if s.seats[k].browser.own.routing { return }
+    s.seats[k].browser.own.begun = true
+    if !client.is_private(id) {
+        let there = windows(s).find_index(|x| x.window != at.window && s.here(x).id == id && s.seats[s.seat(x)].browser.own.begun)
+        if there is .Some(i) { let from = s.seat(windows(s)[i]); let been = s.seats[from].browser.own.b.been.clone(); s.seats[k].browser.own.b.been = move been }
+        else { s.app.call(.Browser, at.tag("own been"), .Kept, client.ShellFile { name: been_file(id) }.text()) }
+    }
+    s.seats[k].browser.own.b.profile = id.clone()
+    s.seats[k].browser.own.b.blocks = profile(s, id).blocks
+    let was = std.mem.replace(mut s.seats[k].browser.own.was, "")
+    if s.areas.browser.own.profiles.find_index(|p| p.id == id && p.was != "") is .Some(i) {
+        let before = std.mem.replace(mut s.areas.browser.own.profiles[i].was, "")
+        if was == "" { was = move before }
+        keep_profiles(mut s)
+    }
+    let next = s.areas.browser.slots + 1
+    let to = if was == "" { next } else { s.seats[k].browser.own.b.tabs_back(was, next) }
+    s.areas.browser.slots = to - 1
+    let urls = std.mem.replace(mut s.areas.browser.own.urls, [])
+    for url in urls { let n = new_slot(mut s); s.seats[k].browser.own.b.open(n, url, true) }
+    if s.seats[k].browser.own.b.tabs.len() == 0 { let n = new_slot(mut s); let start = s.areas.browser.own.start.clone(); s.seats[k].browser.own.b.open(n, start, true) }
+    after_own(mut s, at)
+}
+
+priv fn new_slot(mut s: views.Model) -> u32 { s.areas.browser.slots += 1; s.areas.browser.slots }
+
+/// An address asked for from outside: a tab in the window in front, or the first there'll be.
+pub fn asked_for(mut s: views.Model, url: str) {
+    if url == "" { return }
+    let last = s.areas.browser.own.last
+    let at = views.At { window: if s.windows.any(|w| w.id == last) { last } else { s.windows[0].id }, pane: 1 }
+    let k = s.seat(at)
+    if !s.seats[k].browser.own.begun { s.areas.browser.own.urls.push(url.clone()); return }
+    let n = new_slot(mut s)
+    s.seats[k].browser.own.b.open(n, url, true)
+    after_own(mut s, at)
+}
+
+/// What the browser wants of the app and the shell, after anything's happened to it.
+fn after_own(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    ask_next(mut s, at)
+    for w in move std.mem.replace(mut s.seats[k].browser.own.b.wants, []) { let n = new_slot(mut s); s.seats[k].browser.own.b.open(n, w.0, w.1) }
+    for x in move std.mem.replace(mut s.seats[k].browser.own.b.out, []) {
+        let c = std.json.Cursor.new(x)
+        s.app.call(.Browser, at.tag(if client.text_at(c, "do") == "open" { "own open ${client.size_at(c, "id")}" } else { "own did" }), .Web, x)
+    }
+    if s.seats[k].browser.own.b.went {
+        s.seats[k].browser.own.b.went = false
+        same_been(mut s, at)
+        s.later(at, SAVE_MS, .Browser(.Own(.Save)), at.tag("own been"))
+    }
+    if s.seats[k].browser.own.b.said is .Some(_) { if !s.is_later(at.tag("own said")) { s.later(at, SAID_MS, .Browser(.Own(.Unsaid)), at.tag("own said")) } }
+    let news = std.mem.replace(mut s.seats[k].browser.own.b.loads, [])
+    if news.len() > 0 { for x in news { client.loads_news(mut s.areas.browser.own.loads, x, LISTED) }; if news.any(|x| x.part >= 1.0 || x.error != "") { keep_loads(mut s) } }
+    own_boxes(mut s, at)
+    own_row(mut s, 0)
+    s.touch(.Browser)
+    s.touch(.Frame)
+}
+
+/// The Default profile's window, the one used last if there are more, is what this computer's browser is to another's panel: the shell's told its tabs as they
+/// change. `gone`: one that's closing.
+priv fn own_row(mut s: views.Model, gone: u32) {
+    if !s.look.mac { return }
+    let row = client.OwnBrowser { profile: client.PROFILE_DEFAULT.clone() }.row()
+    let from: u32 = 0
+    for x in windows(s) {
+        let o = s.seats[s.seat(x)].browser.own
+        if x.window == gone || !o.begun || o.b.profile != client.PROFILE_DEFAULT || (from != 0 && x.window != s.areas.browser.own.last) { continue }
+        from = x.window
+        row = o.b.row()
+    }
+    if row == s.areas.browser.own.row || (from == 0 && s.areas.browser.own.row == "") { return }
+    s.areas.browser.own.row = row.clone()
+    s.app.call(.Browser, if from == 0 { "own did" } else { views.At { window: from, pane: 1 }.tag("own did") }, .Web, row)
+}
+
+/// Every window of a profile has been where one of them has.
+priv fn same_been(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    let id = s.seats[k].browser.own.b.profile.clone()
+    if client.is_private(id) { return }
+    for x in windows(s) {
+        let i = s.seat(x)
+        if i == k || !s.seats[i].browser.own.begun || s.seats[i].browser.own.b.profile != id { continue }
+        let been = s.seats[k].browser.own.b.been.clone()
+        s.seats[i].browser.own.b.been = move been
+    }
+}
+
+/// Its window goes with its last tab, and the app with its last window.
+priv fn own_shut(mut s: views.Model, at: views.At) {
+    save_been(mut s, at)
+    after_own(mut s, at)
+    if !s.close_window(at.window) { s.app.call(.Browser, "own quit", .Quit, "") }
+}
+
+priv fn save_been(mut s: views.Model, at: views.At) {
+    let b = s.seats[s.seat(at)].browser.own.b
+    if b.profile == "" || client.is_private(b.profile) { return }
+    let data = "{\"name\":${client.quoted(been_file(b.profile))},\"text\":${client.quoted(b.kept_been())}}"
+    s.app.call(.Browser, "own kept", .Keep, data)
+}
+
+/// A window that keeps nothing.
+pub fn passing(s: views.Model, window: u32) -> bool { client.is_private(s.here(views.At { window, pane: 1 }).id) }
+/// The app's about to end.
+pub fn ending(mut s: views.Model) { for at in windows(s) { if s.is_later(at.tag("own been")) { save_been(mut s, at) } } }
+
+// ---- what's done
+
+fn on_own(mut s: views.Model, at: views.At, m: OwnMsg) {
+    let k = s.seat(at)
+    match m {
+        .Tab(n) => { s.seats[k].browser.own.typing = false; s.seats[k].browser.own.b.pick(n); page_keys(mut s, k) }
+        .Close(n) => {
+            let was = s.seats[k].browser.own.b.front
+            if !s.seats[k].browser.own.b.close(n) { own_shut(mut s, at); return }
+            if was == n { page_keys(mut s, k) }
+        }
+        .New => {
+            let n = new_slot(mut s)
+            let start = s.areas.browser.own.start.clone()
+            s.seats[k].browser.own.b.open(n, start, true)
+            to_address(mut s, at)
+        }
+        .Drag(n, dx, how) => drag_own(mut s, k, n, dx, how)
+        .Way(way) => s.seats[k].browser.own.b.way(way)
+        .Offer(i) => if i < s.seats[k].browser.own.offers.len() { let url = s.seats[k].browser.own.offers[i].url.clone(); go_to(mut s, k, url) }
+        .Step(by) => { s.seats[k].browser.own.b.step(by); page_keys(mut s, k) }
+        .Nth(n) => { s.seats[k].browser.own.b.nth(n); page_keys(mut s, k) }
+        .Profile(id) => profile_window(mut s, id)
+        .Ask(what) => own_ask(mut s, at, what)
+        .Answer(yes) => own_answer(mut s, at, yes)
+        .Tracking => {
+            let on = !s.seats[k].browser.own.b.blocks
+            s.seats[k].browser.own.b.block(on)
+            let id = s.seats[k].browser.own.b.profile.clone()
+            if s.areas.browser.own.profiles.find_index(|p| p.id == id) is .Some(i) { s.areas.browser.own.profiles[i].blocks = on }
+            for x in windows(s) { let i = s.seat(x); if i != k && s.seats[i].browser.own.b.profile == id { s.seats[i].browser.own.b.block(on); after_own(mut s, x) } }
+            keep_profiles(mut s)
+        }
+        .Pdf => if s.seats[k].browser.own.b.now() is .Some(t) { let n = t.n; s.app.call(.Browser, at.tag("own pdf"), .Web, "{\"do\":\"pdf\",\"id\":${n}}") }
+        .Show => if s.seats[k].browser.own.b.said is .Some(x) { let path = x.path.clone(); s.app.call(.Browser, "own shown", .Reveal, path) }
+        .Unsaid => s.seats[k].browser.own.b.said = .None
+        .Find(back) => find_on(mut s, at, back)
+        .Unfind => { s.seats[k].browser.own.finding = false; page_keys(mut s, k) }
+        .Save => save_been(mut s, at)
+        .Window => if client.is_private(s.seats[k].browser.own.b.profile) { private_window(mut s, at) } else { same_window(mut s, at) }
+        .Private => private_window(mut s, at)
+        .Reopen => { let n = new_slot(mut s); let _ = s.seats[k].browser.own.b.reopen(n); page_keys(mut s, k) }
+        .Exit(to) => {
+            let id = s.seats[k].browser.own.b.profile.clone()
+            s.seats[k].browser.own.routing = true
+            s.app.call(.Browser, at.tag("own exit"), .Web, client.ShellAsk { does: "exit", profile: id.clone(), node: to.clone() }.text())
+        }
+        .Print => if s.seats[k].browser.own.b.now() is .Some(t) { if client.list_in(t.url) == "" { s.app.call(.Browser, at.tag("own printed"), .Web, client.ShellAsk { does: "print", id: .Some(t.n), name: if t.title == "" { t.url.clone() } else { t.title.clone() } }.text()) } }
+        .List(what) => own_list(mut s, at, what)
+        .Visit(url) => { let n = new_slot(mut s); s.seats[k].browser.own.b.open(n, url, true); page_keys(mut s, k) }
+        .Unlist(what) => unlist(mut s, at, what)
+        .Undownload(n) => s.app.call(.Browser, "own did", .Web, client.ShellAsk { does: "undownload", n: .Some(n) }.text())
+        .Reveal(path) => s.app.call(.Browser, "own shown", .Reveal, path)
+        .Mark => own_mark(mut s, at)
+        .From(_) | .Passwords(_) | .Again | .Bot(_) | .Site(_) | .Csv | .Fill | .FillAs(_) => own_signs(mut s, at, m)
+    }
+    after_own(mut s, at)
+}
+
+/// The window a profile has, or one for it.
+priv fn profile_window(mut s: views.Model, id: str) {
+    let there = window_of(s, id)
+    let page = own_page(id)
+    let to = if there != 0 { there } else { s.open_alone(page) }
+    to_window(mut s, to)
+}
+
+/// Another window of the same profile.
+priv fn same_window(mut s: views.Model, at: views.At) {
+    let id = s.here(at).id.clone()
+    // (the first of its windows has no mark; each other has the least that's free)
+    let taken: Vec<str> = []
+    for x in windows(s) { if s.here(x).id == id { taken.push(s.here(x).note.clone()) } }
+    let n = 2u32
+    while taken.any(|x| x == "$n") { n += 1 }
+    let to = s.open_alone(views.Page { note: "$n", ..own_page(id) })
+    to_window(mut s, to)
+}
+
+/// A window that keeps nothing, by the same network and with the same bookmarks as the one it's from.
+priv fn private_window(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    s.areas.browser.own.privates += 1
+    let n = s.areas.browser.own.privates
+    let (of, exit) = (marks_of(s, k), s.seats[k].browser.own.exit.clone())
+    let to = s.open_alone(own_page(client.private_profile(n)))
+    let i = s.seat(views.At { window: to, pane: 1 })
+    s.seats[i].browser.own.of = of
+    s.seats[i].browser.own.exit = if exit == THIS { "" } else { exit }
+    to_window(mut s, to)
+}
+
+/// A window a profile has, 0 for none.
+priv fn window_of(s: views.Model, id: str) -> u32 {
+    for w in s.windows { let p = s.here(views.At { window: w.id, pane: 1 }); if p.what == "own" && p.id == id { return w.id } }
+    0
+}
+
+/// That window in front, and begun.
+priv fn to_window(mut s: views.Model, to: u32) {
+    s.app.call(.Browser, "own front", .Window, client.ShellWindow { window: to }.text())
+    own_begin(mut s, views.At { window: to, pane: 1 })
+}
+
+/// The page has the keys, or the app's boxes have them back from it.
+fn page_keys(mut s: views.Model, k: u64) {
+    let at = s.seats[k].at
+    if s.seats[k].browser.own.b.now() is .Some(t) { if client.list_in(t.url) != "" { own_boxes(mut s, at); s.focus(at.window, own_list_box(at)); return } }
+    let n = s.seats[k].browser.own.b.front
+    if n != 0 { s.seats[k].browser.own.b.out.push(client.ShellAsk { does: "focus", id: .Some(n) }.text()) }
+}
+fn keys_back(mut s: views.Model, k: u64) { let n = s.seats[k].browser.own.b.front; if n != 0 { s.seats[k].browser.own.b.out.push(client.ShellAsk { does: "blur", id: .Some(n) }.text()) } }
+
+fn to_address(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    keys_back(mut s, k)
+    s.focus(at.window, own_address())
+    if field(s.seats[k].browser, "address") is .Some(i) { s.seats[k].browser.fields[i].e.select_all() }
+}
+
+priv fn go_to(mut s: views.Model, k: u64, url: str) {
+    s.seats[k].browser.own.offers = []
+    s.seats[k].browser.own.lit = .None
+    s.seats[k].browser.own.typing = false
+    s.seats[k].browser.own.b.go(url)
+    page_keys(mut s, k)
+}
+
+/// What a box of its did. The address offers where it's been as it's typed.
+fn own_did(mut s: views.Model, at: views.At, key: str, did: kit.Did, typed: bool) {
+    let k = s.seat(at)
+    let .Some(i) = field(s.seats[k].browser, key) else { return }
+    let text = s.seats[k].browser.fields[i].e.text.clone()
+    if key == "address" && typed {
+        s.seats[k].browser.own.typing = true
+        s.seats[k].browser.own.offers = s.seats[k].browser.own.b.offers(text, s.now() / 1000)
+        // (then its bookmarks that aren't among those)
+        for x in client.marks_like(s.areas.browser.own.marks, marks_of(s, k), text, 4) { if text.trim() != "" && !s.seats[k].browser.own.offers.any(|y| y.url == x.url) { s.seats[k].browser.own.offers.push(client.Been { url: x.url.clone(), title: x.title.clone() }) } }
+        s.seats[k].browser.own.lit = .None
+    }
+    match did {
+        .Send => if key == "address" {
+            let picked = s.seats[k].browser.own.lit
+            let url = if picked is .Some(n) { s.seats[k].browser.own.offers[n].url.clone() } else { let known = client.offered_at(text, s.seats[k].browser.own.offers); if known != "" { known } else if LISTS.any(|x| text == client.list_page(x)) { text } else { client.web_address(text, s.areas.browser.own.home) } }
+            go_to(mut s, k, url)
+        } else if key == "find" { find_on(mut s, at, false) } else if key != "list" { own_answer(mut s, at, true) }
+        .Escape => if key == "address" && s.seats[k].browser.own.offers.len() > 0 { s.seats[k].browser.own.offers = [] }
+            else if key == "address" { s.seats[k].browser.own.typing = false; if s.seats[k].browser.own.b.now() is .Some(t) { set_box(mut s, k, "address", t.url) }; page_keys(mut s, k) }
+            else if key == "find" { s.seats[k].browser.own.finding = false; page_keys(mut s, k) }
+            else if key == "list" { set_box(mut s, k, "list", "") }
+            else { own_answer(mut s, at, false) }
+        _ => {}
+    }
+    after_own(mut s, at)
+}
+
+/// Up and Down over what the address offers. True if they were.
+fn own_lit(mut s: views.Model, k: u64, down: bool) -> bool {
+    let n = s.seats[k].browser.own.offers.len()
+    if n == 0 { return false }
+    s.seats[k].browser.own.lit = match s.seats[k].browser.own.lit {
+        .None => if down { .Some(0) } else { .None }
+        .Some(i) => if down { .Some(std.num.min(i + 1, n - 1)) } else if i > 0 { .Some(i - 1) } else { .None }
+    }
+    true
+}
+
+fn set_box(mut s: views.Model, k: u64, key: str, text: str) {
+    let l = s.look.clone()
+    if field(s.seats[k].browser, key) is .Some(i) {
+        // (all of it picked, for what's typed next to go over it, it stays so: a new tab's address comes once its page does)
+        let e = s.seats[k].browser.fields[i].e
+        let all = key == "address" && (e.text != "" || e.focused) && e.selection() == (kit.Span { from: 0, to: e.text.len })
+        s.seats[k].browser.fields[i].e.set(text)
+        if all { s.seats[k].browser.fields[i].e.select_all() } else { s.seats[k].browser.fields[i].e.select(0, 0) }
+        s.seats[k].browser.fields[i].e.fit(l)
+    }
+}
+
+/// The address follows the page while nobody's typing in it; the other boxes are there while they're drawn.
+fn own_boxes(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    let w = s.seats[k].browser.w
+    if w <= 0.0 { return }
+    let url = if s.seats[k].browser.own.b.now() is .Some(t) { t.url } else { "" }
+    // (what was being typed was for the tab that was in front)
+    let front = s.seats[k].browser.own.b.front
+    if front != s.seats[k].browser.own.boxed { s.seats[k].browser.own.boxed = front; s.seats[k].browser.own.typing = false; s.seats[k].browser.own.offers = [] }
+    ready(mut s, k, "address", url, own_address_w(s, at, w) - 2.0)
+    if field(s.seats[k].browser, "address") is .Some(i) { if !s.seats[k].browser.own.typing && s.seats[k].browser.fields[i].e.text != url { set_box(mut s, k, "address", url) } }
+    if s.seats[k].browser.own.finding { ready(mut s, k, "find", "", 240.0) }
+    if client.list_in(url) != "" { ready(mut s, k, "list", "", own_list_w(w) - 2.0) }
+}
+
+fn find_on(mut s: views.Model, at: views.At, back: bool) {
+    let k = s.seat(at)
+    let .Some(i) = field(s.seats[k].browser, "find") else { return }
+    let text = s.seats[k].browser.fields[i].e.text.clone()
+    let n = s.seats[k].browser.own.b.front
+    if text != "" && n != 0 { s.app.call(.Browser, at.tag("own found"), .Web, "{\"do\":\"find\",\"id\":${n},\"text\":${client.quoted(text)},\"back\":${back}}") }
+}
+
+/// A tab dragged `dx` from where it was taken hold of; let go where it was, it's a press.
+fn drag_own(mut s: views.Model, k: u64, n: u32, dx: f32, how: ui.DragKind) {
+    let many = s.seats[k].browser.own.b.tabs.len()
+    let .Some(i) = s.seats[k].browser.own.b.tabs.find_index(|t| t.n == n) else { return }
+    match how {
+        .Start => { s.seats[k].browser.own.from = i; s.seats[k].browser.own.held = 0; s.seats[k].browser.own.x = 0.0 }
+        .Move => {
+            if s.seats[k].browser.own.held == 0 && std.f32.abs(dx) < 4.0 { return }
+            s.seats[k].browser.own.held = n
+            s.seats[k].browser.own.x = dx
+            let each = s.seats[k].browser.w / many.to_f32()
+            let to = std.num.clamp<f32>(std.f32.round(s.seats[k].browser.own.from.to_f32() + dx / each), 0.0, (many - 1).to_f32()).to_u64()
+            if to != i { s.seats[k].browser.own.b.carry(n, to) }
+        }
+        .End if s.seats[k].browser.own.held == 0 => { s.seats[k].browser.own.b.pick(n); page_keys(mut s, k) }
+        .End | .Cancel => s.seats[k].browser.own.held = 0
+    }
+}
+
+// ---- its questions
+
+/// The oldest of what its pages ask, over the window; files are picked in the system's own window.
+fn ask_next(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    let .Some(a) = s.seats[k].browser.own.b.asking() else {
+        // (the page went on: its question goes with it)
+        if s.seats[k].browser.own.asked.starts_with("page ") { s.seats[k].browser.own.asked = ""; let _ = s.shut(at) }
+        return
+    }
+    let name = "page ${a.ask}"
+    if s.seats[k].browser.own.asked == name { return }
+    if s.seats[k].browser.own.asked.starts_with("page ") { let _ = s.shut(at) } else if s.seats[k].browser.own.asked != "" { return }
+    s.seats[k].browser.own.asked = name
+    if a.kind == "files" { s.app.call(.Browser, at.tag("own files ${a.ask}"), .Pick, "{\"title\":\"\",\"many\":${a.many},\"folders\":${a.folders}}"); return }
+    let first = if a.kind == "prompt" { "ask text" } else if a.kind == "sign_in" { "ask user" } else { "" }
+    open_question(mut s, at, first, a.default)
+}
+
+fn own_ask(mut s: views.Model, at: views.At, what: str) {
+    let k = s.seat(at)
+    if s.seats[k].browser.own.asked != "" { return }
+    if what == "import" { s.seats[k].browser.own.bring = Bring {}; s.app.call(.Browser, at.tag("own browsers"), .Web, client.ShellAsk { does: "browsers" }.text()) }
+    if what == "copying" { copy_begins(mut s, at); return }
+    s.seats[k].browser.own.asked = what.clone()
+    let named = if what == "new" || what == "rename" { "ask text" } else { "" }
+    let was = if what == "rename" { profile(s, s.seats[k].browser.own.b.profile).name } else { "" }
+    open_question(mut s, at, named, was)
+}
+
+fn open_question(mut s: views.Model, at: views.At, first: str, text: str) {
+    let k = s.seat(at)
+    s.seats[k].browser.fields.retain(|f| !f.key.starts_with("ask "))
+    keys_back(mut s, k)
+    let wide = QUESTION - 48.0
+    if first != "" { ready(mut s, k, first, text, wide - 2.0) }
+    if first == "ask user" { ready(mut s, k, "ask password", "", wide - 2.0) }
+    if field(s.seats[k].browser, first) is .Some(i) { s.seats[k].browser.fields[i].e.select_all() }
+    s.open(at, views.Over { area: .Browser, kind: .Dialog, what: "question", w: QUESTION })
+    let o = s.windows[s.window(at)].over
+    let inside = views.place_over(o[o.len() - 1]).child("ask")
+    let what = s.seats[k].browser.own.asked.clone()
+    s.focus(at.window, if first != "" { inside.child(first).child("in").child("text") } else { inside.child("answers").child(if own_careful(s, k, what) { "no" } else { "yes" }) })
+}
+
+fn said_in(k: Seat, key: str) -> str { if field(k, key) is .Some(i) { k.fields[i].e.text.clone() } else { "" } }
+
+/// What isn't agreed to by a Return pressed without reading.
+fn own_careful(s: views.Model, k: u64, what: str) -> bool {
+    if what.starts_with("page ") { return if s.seats[k].browser.own.b.asking() is .Some(a) { a.kind == "capture" } else { false } }
+    what == "remove" || what == "clear" || what == "import" || what == "copy" || what == "fill"
+}
+
+/// Answered: its window goes, and what was asked is done.
+fn own_answer(mut s: views.Model, at: views.At, yes: bool) { own_answered(mut s, at, yes, true) }
+fn own_answered(mut s: views.Model, at: views.At, yes: bool, shut: bool = false) {
+    let k = s.seat(at)
+    let what = s.seats[k].browser.own.asked.clone()
+    if what == "" { return }
+    let typed = said_in(s.seats[k].browser, "ask text").trim()
+    let id = s.seats[k].browser.own.b.profile.clone()
+    if yes && (what == "new" || what == "rename") {
+        // (a name nobody else has, or it's asked still)
+        if typed == "" { return }
+        if s.areas.browser.own.profiles.any(|p| p.name == typed && (what == "new" || p.id != id)) { s.toast(at, "Name already in use"); return }
+    }
+    if yes && what == "import" { bring_in(mut s, at); return }
+    if yes && what == "copy" { if s.seats[k].browser.own.copy.sites.len() == 0 { return }; copy_out(mut s, at) }
+    s.seats[k].browser.own.asked = ""
+    if shut { let _ = s.shut(at) }
+    if what.starts_with("page ") {
+        let ask = std.text.parse_u64(what[5..what.len]) ?? 0
+        let more = ""
+        if yes && field(s.seats[k].browser, "ask text") is .Some(_) { more = ",\"text\":${client.quoted(said_in(s.seats[k].browser, "ask text"))}" }
+        if yes && field(s.seats[k].browser, "ask user") is .Some(_) { more = ",\"user\":${client.quoted(said_in(s.seats[k].browser, "ask user"))},\"password\":${client.quoted(said_in(s.seats[k].browser, "ask password"))}" }
+        s.seats[k].browser.own.b.answer(ask, yes, more)
+    } else if yes {
+        match what {
+            "new" => {
+                let made = s.app.uuid()
+                s.areas.browser.own.profiles.push(Profile { id: made.clone(), name: typed })
+                keep_profiles(mut s)
+                profile_window(mut s, made)
+            }
+            "rename" => { if s.areas.browser.own.profiles.find_index(|p| p.id == id) is .Some(i) { s.areas.browser.own.profiles[i].name = typed; keep_profiles(mut s) } }
+            "remove" => { remove_profile(mut s, at, id); return }
+            "clear" => s.seats[k].browser.own.b.forget()
+            _ => {}
+        }
+    }
+    s.seats[k].browser.fields.retain(|f| !f.key.starts_with("ask "))
+    page_keys(mut s, k)
+    after_own(mut s, at)
+}
+
+/// Its window closes, and its cookies, sign-ins and history go; the first profile's window is there in its place.
+priv fn remove_profile(mut s: views.Model, at: views.At, id: str) {
+    if id == client.PROFILE_DEFAULT { return }
+    profile_window(mut s, client.PROFILE_DEFAULT)
+    for x in windows(s) {
+        if s.here(x).id != id { continue }
+        let k = s.seat(x)
+        for t in s.seats[k].browser.own.b.tabs.clone() { let _ = s.seats[k].browser.own.b.close(t.n) }
+        after_own(mut s, x)
+        s.not_later(x.tag("own been"))
+        // (nothing of it's written down as its window goes)
+        s.seats[k].browser.own.b.profile = ""
+        let _ = s.close_window(x.window)
+    }
+    s.app.call(.Browser, "own kept", .Keep, "{\"name\":${client.quoted(been_file(id))},\"text\":\"\"}")
+    s.app.call(.Browser, "own gone", .Web, client.ShellAsk { does: "forget", profile: id.clone() }.text())
+    s.areas.browser.own.profiles.retain(|p| p.id != id)
+    s.areas.browser.own.marks.retain(|x| x.profile != id)
+    keep_marks(mut s)
+    keep_profiles(mut s)
+}
+
+// ---- what comes back
+
+/// An answer to one of its calls. False: it isn't one of its.
+fn own_replied(mut s: views.Model, r: client.Reply) -> bool {
+    if r.tag == "own profiles" { profiles_came(mut s, r.body); return true }
+    if r.tag == "own marks" { s.areas.browser.own.marks = client.marks_back(client.ShellFile.read(r.body)); return true }
+    if r.tag == "own loads" { s.areas.browser.own.loads = client.loads_back(client.ShellFile.read(r.body)); return true }
+    if r.tag.starts_with("own ") { if r.error != "" && r.tag == "own gone" { s.toast(views.At { window: s.windows[0].id }, r.error) }; return true }
+    let (at, what) = views.asked(r.tag)
+    if !s.emission || !s.seated(at) { return s.emission }
+    let k = s.seat(at)
+    let c = std.json.Cursor.new(r.body)
+    if what == "paste" {
+        let l = s.look.clone()
+        let key = std.mem.replace(mut s.seats[k].browser.pasting, "")
+        if field(s.seats[k].browser, key) is .Some(i) { let _ = s.seats[k].browser.fields[i].e.paste(client.text_at(c, "text")); s.seats[k].browser.fields[i].e.fit(l) }
+        own_did(mut s, at, key, .Changed, true)
+        return true
+    }
+    if what.starts_with("own open ") {
+        if r.error != "" { s.seats[k].browser.own.b.unmade((std.text.parse_u64(what[9..what.len]) ?? 0).to_u32(), r.error); after_own(mut s, at) }
+    } else if what == "own been" { s.seats[k].browser.own.b.been_back(client.text_at(c, "text")) }
+    else if what == "own found" { s.seats[k].browser.own.lost = !client.flag_at(c, "found") }
+    else if what.starts_with("own files ") {
+        let ask = std.text.parse_u64(what[10..what.len]) ?? 0
+        let paths: Vec<str> = []
+        if client.node_at(c, "files") is .Some(list) { let all = list; while client.next_of(mut all) is .Some(f) { paths.push(client.quoted(client.text_at(f, "path"))) } }
+        s.seats[k].browser.own.asked = ""
+        s.seats[k].browser.own.b.answer(ask, paths.len() > 0, ",\"files\":[${std.text.join(paths, ",")}]")
+        after_own(mut s, at)
+    } else if what == "own pdf" {
+        let .Some(t) = s.seats[k].browser.own.b.now() else { return true }
+        let name = client.pdf_name(t.title, t.url)
+        if r.error != "" { s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: words.browser.couldnt_save_pdf(name, r.error) }); after_own(mut s, at) }
+        else { s.app.call(.Browser, at.tag("own saved"), .Save, "{\"name\":${client.quoted(name)},\"path\":${client.quoted(client.text_at(c, "path"))}}") }
+    } else if what == "own saved" {
+        let path = client.text_at(c, "path")
+        let name = client.last_part(path)
+        if r.error != "" { s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: words.browser.couldnt_save_pdf(name, r.error) }) }
+        else if path != "" { s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: words.file_view.saved(name), path }) }
+        after_own(mut s, at)
+    } else if what == "own printed" {
+        if r.error != "" { s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: r.error.clone() }); after_own(mut s, at) }
+    } else if what == "own exit" { own_routed(mut s, at, r) } else { signs_replied(mut s, at, what, r) }
+    true
+}
+
+/// The shell's news of its pages, and addresses opened from outside.
+fn own_heard(mut s: views.Model, h: client.Heard) {
+    if h.host != client.SHELL { return }
+    let c = std.json.Cursor.new(h.body)
+    if h.op == "exit" {
+        let x = client.ShellSaid.read(h.body)
+        for at in windows(s) { let k = s.seat(at); if s.here(at).id == x.profile { s.seats[k].browser.own.offline = x.offline; s.touch(.Browser); s.touch(.Frame) } }
+        if x.exit_node != "" { own_exits(mut s, x.profile, x.exit_node) }
+        return
+    }
+    if h.op == "opened" { asked_for(mut s, client.text_at(c, "url")); return }
+    if h.op != "web" { return }
+    let n = client.size_at(c, "id").to_u32()
+    let (what, on, window) = (client.text_at(c, "what"), client.flag_at(c, "on"), client.size_at(c, "window").to_u32())
+    for at in windows(s) {
+        let k = s.seat(at)
+        if !s.seats[k].browser.own.b.tabs.any(|t| t.n == n) { continue }
+        if what == "focus" {
+            s.seats[k].browser.own.inside = on
+            // (come back to by a press, the address is all picked, as when it's come to from another box)
+            if !s.seats[k].browser.own.inside && !s.seats[k].browser.own.typing { if field(s.seats[k].browser, "address") is .Some(i) { if s.seats[k].browser.fields[i].e.focused { s.seats[k].browser.came = true } } }
+            if s.seats[k].browser.own.inside { s.seats[k].browser.own.typing = false; s.areas.browser.own.last = at.window; s.seats[k].browser.own.offers = [] }
+            s.touch(.Browser)
+            return
+        }
+        if s.seats[k].browser.own.b.heard(n, c, s.now() / 1000) { own_shut(mut s, at) } else { after_own(mut s, at) }
+        return
+    }
+    // (the keys come back from a page whose tab was closed)
+    if what == "focus" && !on {
+        for at in windows(s) { if at.window == window { let k = s.seat(at); s.seats[k].browser.own.inside = false; s.touch(.Browser) } }
+        return
+    }
+    // (a file whose tab was closed while it came)
+    if what != "download" { return }
+    let last = s.areas.browser.own.last
+    let all = windows(s)
+    if all.len() == 0 { return }
+    let at = all[all.find_index(|x| x.window == last) ?? 0]
+    s.seats[s.seat(at)].browser.own.b.loading(c, s.now() / 1000)
+    after_own(mut s, at)
+}
+
+/// The menus of its bar.
+fn own_menu(s: views.Model, at: views.At, what: str, mut m: kit.Menu<views.Msg>) {
+    let b = s.seats[s.seat(at)].browser.own.b
+    let first = b.profile == client.PROFILE_DEFAULT || client.is_private(b.profile)
+    if what == "own-exit" { for x in s.seats[s.seat(at)].browser.own.exits { m.add(kit.Item<views.Msg> { label: x.1.clone(), icon: if x.0 == THIS { .Computer } else { .NetworkServer }, checked: .Some(x.0 == s.seats[s.seat(at)].browser.own.exit), msg: .Some(own(at, .Exit(x.0.clone()))) }) }; return }
+    if what == "own-main" {
+        let page = if b.now() is .Some(t) { client.list_in(t.url) == "" } else { false }
+        m.add(kit.Item<views.Msg> { label: "New Window", msg: .Some(own(at, .Window)) })
+        m.add(kit.Item<views.Msg> { label: "New Private Window", msg: .Some(own(at, .Private)) })
+        m.add(kit.Item<views.Msg> { label: "Reopen Closed Tab", disabled: !b.can_reopen(), msg: .Some(own(at, .Reopen)) })
+        m.line()
+        m.add(kit.Item<views.Msg> { label: "Bookmark This Page", checked: .Some(marked(s, s.seat(at))), disabled: !page, msg: .Some(own(at, .Mark)) })
+        m.add(kit.Item<views.Msg> { label: words.bookmarks.list(), msg: .Some(own(at, .List("bookmarks"))) })
+        m.add(kit.Item<views.Msg> { label: words.inbox.history(), msg: .Some(own(at, .List("history"))) })
+        m.add(kit.Item<views.Msg> { label: "Downloads", msg: .Some(own(at, .List("downloads"))) })
+        m.line()
+        m.add(kit.Item<views.Msg> { label: "Import Credentials", msg: .Some(own(at, .Ask("import"))) })
+        m.add(kit.Item<views.Msg> { label: "Fill saved password…", disabled: !page, msg: .Some(own(at, .Fill)) })
+        m.add(kit.Item<views.Msg> { label: "Import password CSV…", msg: .Some(own(at, .Csv)) })
+        m.line()
+        m.add(kit.Item<views.Msg> { label: "Clear history…", msg: .Some(own(at, .Ask("clear"))) })
+        m.add(kit.Item<views.Msg> { label: "Print…", disabled: !page, msg: .Some(own(at, .Print)) })
+        m.add(kit.Item<views.Msg> { label: words.browser.save_pdf(), disabled: !page, msg: .Some(own(at, .Pdf)) })
+        return
+    }
+    for p in s.areas.browser.own.profiles { m.add(kit.Item<views.Msg> { label: p.name.clone(), checked: .Some(p.id == b.profile), msg: .Some(own(at, .Profile(p.id.clone()))) }) }
+    m.line()
+    m.add(kit.Item<views.Msg> { label: "New Profile…", msg: .Some(own(at, .Ask("new"))) })
+    m.add(kit.Item<views.Msg> { label: "Copy Sign-ins to a Bot…", msg: .Some(own(at, .Ask("copying"))) })
+    m.add(kit.Item<views.Msg> { label: "Rename Profile…", disabled: first, msg: .Some(own(at, .Ask("rename"))) })
+    m.add(kit.Item<views.Msg> { label: "Remove Profile…", disabled: first, msg: .Some(own(at, .Ask("remove"))) })
+    m.line()
+    m.add(kit.Item<views.Msg> { label: "Prevent Cross-Site Tracking", checked: .Some(b.blocks), msg: .Some(own(at, .Tracking)) })
+}
+
+// ---- the window's
+
+/// The person did something in one of its windows.
+fn own_on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    s.areas.browser.own.last = at.window
+    match m {
+        .Own(o) => {
+            if !(o is .Offer(_) | .Save | .Unsaid) { s.seats[k].browser.own.offers = []; s.seats[k].browser.own.lit = .None }
+            on_own(mut s, at, o)
+        }
+        .Address => { to_address(mut s, at); after_own(mut s, at) }
+        .Box(key, e) => own_typed(mut s, at, key, move e, mut cmds)
+        .Blink(key, t) => blinked(mut s, at, key, t, mut cmds)
+        _ => {}
+    }
+}
+
+priv fn own_typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    if e.kind is .Key { key: pressed, .. } { if key == "address" && (pressed is .Down | .Up) && e.mods == (ui.Mods {}) && own_lit(mut s, k, pressed is .Down) { s.touch(.Browser); return } }
+    let was = said_in(s.seats[k].browser, key)
+    let letter = e.kind is .Text { .. }
+    let .Some(did) = put_in(mut s, at, key, move e) else { return }
+    let typed = said_in(s.seats[k].browser, key) != was
+    own_did(mut s, at, key, did, typed)
+    if key == "address" && letter && typed { whole(mut s, k) }
+    blink(mut s, at, key, mut cmds)
+}
+
+/// The best match put in after the caret, picked, so the next letter goes over it.
+priv fn whole(mut s: views.Model, k: u64) {
+    let .Some(i) = field(s.seats[k].browser, "address") else { return }
+    let typed = s.seats[k].browser.fields[i].e.text.clone()
+    if s.seats[k].browser.fields[i].e.caret != typed.len { return }
+    let full = client.whole_of(typed, s.seats[k].browser.own.offers)
+    if full == "" { return }
+    let l = s.look.clone()
+    s.seats[k].browser.fields[i].e.set(full)
+    s.seats[k].browser.fields[i].e.select(full.len, typed.len)
+    s.seats[k].browser.fields[i].e.fit(l)
+}
+
+/// ⌘W, ⌘F, ⌘ and + − 0, ⌘[ and ⌘].
+fn own_pressed(mut s: views.Model, at: views.At, p: views.Press) -> bool {
+    let k = s.seat(at)
+    match p {
+        .Shut => { let n = s.seats[k].browser.own.b.front; if n == 0 { return false }; on_own(mut s, at, .Close(n)); return true }
+        .Find => {
+            s.seats[k].browser.own.finding = true
+            s.seats[k].browser.own.lost = false
+            keys_back(mut s, k)
+            own_boxes(mut s, at)
+            if field(s.seats[k].browser, "find") is .Some(i) { s.seats[k].browser.fields[i].e.select_all() }
+            s.focus(at.window, own_find(at))
+        }
+        .Bigger => s.seats[k].browser.own.b.size(1)
+        .Smaller => s.seats[k].browser.own.b.size(-1)
+        .Normal => s.seats[k].browser.own.b.size(0)
+        .Back => s.seats[k].browser.own.b.way("back")
+        .Forward => s.seats[k].browser.own.b.way("forward")
+        .Escape => if s.seats[k].browser.own.finding { s.seats[k].browser.own.finding = false; page_keys(mut s, k) } else { return false }
+        _ => return false
+    }
+    after_own(mut s, at)
+    true
+}
+
+/// It's been laid out: the boxes are as wide as their places.
+fn own_after(mut s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> bool {
+    let k = s.seat(at)
+    let wide = w.vp().w
+    let want = own_address_w(s, at, wide) - 2.0 - art_sides(s.look, s.seats[k].browser, "address")
+    let fits = if field(s.seats[k].browser, "address") is .Some(i) { s.seats[k].browser.fields[i].e.shape.width == want } else { false }
+    if fits && s.seats[k].browser.w == wide { return false }
+    s.seats[k].browser.w = wide
+    own_begin(mut s, at)
+    own_boxes(mut s, at)
+    true
+}
+
+/// Its window's gone, and its pages with it.
+fn own_away(mut s: views.Model, at: views.At) {
+    save_been(mut s, at)
+    own_row(mut s, at.window)
+    let k = s.seat(at)
+    for t in s.seats[k].browser.own.b.tabs { s.app.call(.Browser, "own did", .Web, "{\"do\":\"close\",\"id\":${t.n}}") }
+    let id = s.seats[k].browser.own.b.profile.clone()
+    if client.is_private(id) { s.areas.browser.own.loads.retain(|x| !x.passing || x.n != 0); s.app.call(.Browser, "own did", .Web, client.ShellAsk { does: "forget", profile: id.clone() }.text()) }
+}

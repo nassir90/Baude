@@ -1,0 +1,34 @@
+namespace daemon.js
+
+test "JSON is made, read and written with its order, its nulls and its numbers as they were" {
+    let v = obj([("type", s("x")), ("n", i(-3)), ("none", null()), ("list", list([b(true), f(25.0), n(7)]))])
+    assert line_of(v) == "{\"type\":\"x\",\"n\":-3,\"none\":null,\"list\":[true,25.0,7]}"
+    let back = parse("{\"b\":1.50,\"a\":{\"c\":\"d\\n\"},\"big\":123456789012345678901234567890}")
+    let .Some(w) = back else { assert false; return }
+    assert line_of(w) == "{\"b\":1.50,\"a\":{\"c\":\"d\\n\"},\"big\":123456789012345678901234567890}"
+    let deeper = if deep(w, "a.c") is .Some(m) { said(m) } else { "?" }
+    assert deeper == "d\n"
+    assert parse("{oops").is_none()
+    assert message("[1]").is_none()
+}
+
+test "a member that's missing, null or odd reads as empty" {
+    let v = parse("{\"t\":5,\"z\":null,\"e\":\"\",\"f\":0.0,\"o\":{}}") ?? null()
+    assert text_in(v, "t") == "" && said_in(v, "t") == "5" && said_in(v, "z") == "" && text_in(v, "gone") == ""
+    assert at(v, "z").is_some() && some(v, "z").is_none()
+    assert !truthy_in(v, "z") && !truthy_in(v, "e") && !truthy_in(v, "f") && !truthy_in(v, "o") && truthy_in(v, "t")
+}
+
+test "the same whatever the order" {
+    let a = parse("{\"a\":1,\"b\":[1,2.0]}") ?? null()
+    let c = parse("{\"b\":[1.0,2],\"a\":1}") ?? null()
+    let d = parse("{\"b\":[2,1],\"a\":1}") ?? null()
+    assert same(a, c) && !same(a, d) && !same(a, null())
+}
+
+test "a member is set in its place" {
+    let v = parse("{\"a\":1,\"b\":2}") ?? null()
+    put(mut v, "a", s("x"))
+    put(mut v, "c", null())
+    assert line_of(v) == "{\"a\":\"x\",\"b\":2,\"c\":null}"
+}

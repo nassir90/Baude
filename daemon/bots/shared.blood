@@ -1,0 +1,358 @@
+/// Shared (BaudeInternal#448): the docs and skills every agent on every host is told of. A notebook of its own, no chat's or
+/// Bot's: a folder on the host that keeps it (shared/, laid out as a Bot's docs are, answered by bot_docs and memory with the
+/// session `shared`), edited by the person, an agent's writes being changes for them to accept. The host that keeps it is the
+/// one whose notebook has pages: this one if its own has, else the nearest that has; with none anywhere, the first written
+/// to. Each host keeps a copy of its pages (read again every five minutes, and as they're written here), tells every chat it
+/// starts what pages there are, and writes each skill page out for Claude and Codex.
+///
+/// Only of hosts of somebody who may do anything here: what's in it steers every agent, so another operator's pages are
+/// never told to agents by themselves.
+namespace daemon.bots
+
+const SHARED_NAME: str = "Shared"
+const SHARED_EVERY_MS: u64 = 300_000
+const SHARED_AGAIN_MS: u64 = 20_000
+/// Every so many reads the host that keeps it's looked for again.
+const SHARED_LOOK: u64 = 6
+const SHARED_MARK: str = ".baude-shared"
+const SHARED_PAGES_MOST: u64 = 400
+const SHARED_TOLD_MOST: u64 = 60
+
+/// What a read of it is waiting on.
+@derive(Copy, Eq)
+pub enum SharedStep {
+    None
+    /// This host's own pages: first of all, or as it's the one that keeps it.
+    Own
+    /// The pages of the one that kept it; whether another has any; its pages' texts.
+    List
+    Look
+    Texts
+    /// Its skills written out.
+    Write
+}
+
+/// The Shared notebook as every agent's told of it.
+pub struct Notebook {
+    pub told: str = ""
+    /// Its pages' texts, as last read.
+    pub pages: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    /// The host that keeps it, "" if none's known.
+    pub keeper: str = ""
+    reads: u64 = 0
+    misses: u64 = 0
+    /// Every member answered and none has pages: this host's may start it.
+    pub none_anywhere: bool = false
+    step: SharedStep = .None
+    /// Asked for again while it was being read.
+    again: bool = false
+    /// Which host is asked, and by which of the mesh's asks; those to ask next; whether none of them having any is sure.
+    at: str = ""
+    asking: u64 = 0
+    next: Vec<str> = []
+    sure: bool = false
+    /// The pages it's being asked for, and what it's said so far.
+    paths: Vec<str> = []
+    said: Vec<str> = []
+}
+
+fn has_pages(paths: Vec<str>, home: str) -> bool { paths.any(|p| p != HOME_PAGE && p.ends_with(".md")) || daemon.trimmed(home).len > 0 }
+
+/// The fields of the `---` header of "key: value" lines a page opens with, and the rest of it.
+pub fn page_header(text: str) -> (std.BTreeMap<str, str>, str) {
+    let fields = std.BTreeMap.new<str, str>()
+    if !text.starts_with("---\n") { return (fields, text.clone()) }
+    let inner = text[4..].clone()
+    let Some(end) = daemon.place_of(inner, "\n---") else { return (fields, text.clone()) }
+    for line in daemon.splitlines(inner[0..end]) {
+        if daemon.place_of(line, ":") is .Some(i) {
+            let key = daemon.trimmed(line[0..i]).to_owned()
+            if key != "" { fields.insert(std.text.lower(key), unquoted(daemon.trimmed(line[i + 1..]).to_owned())) }
+        }
+    }
+    let at = end + 4
+    while at < inner.len && inner.byte(at) == 10 { at += 1 }
+    (fields, inner[at..].clone())
+}
+
+fn unquoted(text: str) -> str {
+    let a: u64 = 0
+    let b = text.len
+    while a < b && text.byte(a) == 34 { a += 1 }
+    while b > a && text.byte(b - 1) == 34 { b -= 1 }
+    while a < b && text.byte(a) == 39 { a += 1 }
+    while b > a && text.byte(b - 1) == 39 { b -= 1 }
+    text[a..b].clone()
+}
+
+/// A page's name as a skill's: its last part in lower case, anything but letters and digits a dash.
+pub fn skill_name(path: str) -> str {
+    let base = daemon.base_name(path)
+    let stem = std.text.lower(if base.ends_with(".md") { base[0..base.len - 3].clone() } else { base.clone() })
+    let out = ""
+    let gap = false
+    for i in 0..stem.len {
+        let c = stem.byte(i)
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) {
+            if gap && out.len > 0 { out.push("-") }
+            gap = false
+            out.push(stem[i..i + 1])
+        } else { gap = true }
+    }
+    if out.len > 64 { out[0..64].clone() } else { out }
+}
+
+pub struct Skill { pub name: str, pub files: std.BTreeMap<str, str> }
+
+/// The pages that are skills: those with a description in their header, each with the pages under it as its files.
+pub fn skills_of(pages: std.BTreeMap<str, str>) -> Vec<Skill> {
+    let out: Vec<Skill> = []
+    let all = pages.entries_cloned()
+    for (path, text) in all {
+        let (fields, body) = page_header(text)
+        let what = fields.get_cloned("description") ?? ""
+        let name = skill_name(path)
+        if what == "" || name == "" || out.any(|s| s.name == name) { continue }
+        let files = std.BTreeMap.new<str, str>()
+        files.insert("SKILL.md", "---\nname: ${name}\ndescription: ${what}\n---\n\n${body}")
+        let under = "${path[0..path.len - 3]}/"
+        for (sub, t) in all { if sub.starts_with(under) && sub != "${under}SKILL.md" { files.insert(sub[under.len..].clone(), t.clone()) } }
+        out.push(Skill { name, files })
+    }
+    out.sort_by(|a, b| a.name.cmp(b.name))
+    out
+}
+
+// ---- its skills, written out (jobs)
+
+fn files_in(root: str, base: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(root)? {
+        let path = "${root}/${e.name}"
+        if e.kind is .Dir { files_in(path, base, mut out)? } else { out.push(path[base.len + 1..].clone()) }
+    }
+}
+
+fn unchanged(at: str, files: std.BTreeMap<str, str>) -> bool needs { std.sys.Fs, daemon.Native } {
+    let there: Vec<str> = []
+    try { files_in(at, at, mut there)? } catch { _ => return false }
+    there.retain(|p| p != SHARED_MARK)
+    there.sort()
+    let all = files.entries_cloned()
+    if there != [f.0.clone() for f in all] { return false }
+    !all.any(|f| { let now = try { text_in("${at}/${f.0}")? } catch { _ => .None }; now != .Some(f.1.clone()) })
+}
+
+fn write_skill(at: str, files: std.BTreeMap<str, str>) needs { Files } fails { std.sys.IoError } {
+    if daemon.is_dir(at) { std.sys.Fs.remove_tree(at)? }
+    std.sys.Fs.make_dir_all(at)?
+    let _ = daemon.write_whole("${at}/${SHARED_MARK}", "Written by Baude from the Shared notebook: edit the page there, not this.\n", 0, true)?
+    for (rel, text) in files.entries_cloned() {
+        if std.text.split(rel, "/").any(|p| p == ".." || p == "") { continue }
+        let _ = daemon.write_whole("${at}/${rel}", text, 0, true)?
+    }
+}
+
+/// The skills written into each folder; those written before (the manifest's) that aren't any more are taken away. One
+/// that's there and isn't Shared's is left as it is.
+pub fn write_skills(skills: Vec<Skill>, folders: Vec<str>, manifest: str) needs { Files } {
+    let was = (try { text_in(manifest)? } catch { _ => .None }) ?? ""
+    let after = daemon.Fields.new()
+    for folder in folders {
+        let had = if daemon.is_json(was) { daemon.texts_at(daemon.cursor(was), folder) } else { Vec.new<str>() }
+        for name in had {
+            let at = "${folder}/${name}"
+            if !skills.any(|s| s.name == name) && is_leaf(name) && daemon.is_file("${at}/${SHARED_MARK}") { try { std.sys.Fs.remove_tree(at)? } catch { _ => {} } }
+        }
+        let written: Vec<str> = []
+        for s in skills {
+            let at = "${folder}/${s.name}"
+            let ours = had.any(|n| n == s.name) || daemon.is_file("${at}/${SHARED_MARK}")
+            if there(at) && !ours { std.sys.Stdio.eprintln("shared: ${at} is there already and isn't Shared's: left as it is"); continue }
+            if unchanged(at, s.files) { written.push(s.name.clone()); continue }
+            try { write_skill(at, s.files)?; written.push(s.name.clone()) } catch { e => {
+                std.sys.Stdio.eprintln("shared: couldn't write ${at}: ${daemon.os_text(e, "")}")
+                if daemon.is_file("${at}/${SHARED_MARK}") { written.push(s.name.clone()) }
+            } }
+        }
+        after.raw(folder, daemon.quoted_all(written))
+    }
+    daemon.keep(manifest, daemon.pretty(after.finish()))
+}
+
+/// This host's own pages read (a job): their paths and texts, Home's among them. `docs`: its docs folder.
+pub fn own_pages(docs: str) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native } { page_texts(docs, SHARED_PAGES_MOST, true) }
+
+/// The pages under docs, hidden ones left out, with their texts; `odd`: one that can't be read is there, empty.
+fn page_texts(docs: str, most: u64, odd: bool) -> std.BTreeMap<str, str> needs { std.sys.Fs, daemon.Native } {
+    let out = std.BTreeMap.new<str, str>()
+    for p in pages_in(docs) {
+        if p.folder || !p.path.ends_with(".md") || daemon.base_name(p.path).starts_with(".") || out.len() >= most { continue }
+        let text: Option<str> = try { text_in("${docs}/${p.path}")? } catch { _ => .None }
+        if text is .Some(t) { out.insert(p.path.clone(), t) } else if odd { out.insert(p.path.clone(), "") }
+    }
+    out
+}
+
+// ---- where it's kept, and its pages, read in turn
+
+/// Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
+pub fn shared_here(h: daemon.Host) -> bool { h.bots.shared.keeper == h.id || (h.bots.shared.keeper == "" && h.bots.shared.none_anywhere) }
+
+/// Read again soon (the notebook here was written).
+fn poke_shared(mut h: daemon.Host) { h.bots.shared.misses = 0; h.after(.Bots, "shared", 0) }
+
+/// Whether a member's operator may do anything here, which its pages would.
+fn trusted(h: daemon.Host, member: str) -> bool {
+    if member == h.id { return true }
+    let o = daemon.Origin { member: member.clone(), verified: h.mesh.m.pinned(member) != "", operator: h.mesh.m.operator_of(member) }
+    h.core.access.level(o) is .HostWrite
+}
+
+/// One read of it: the host that keeps it found, its pages read, its skills written out.
+fn read_shared(mut h: daemon.Host) needs { daemon.Here } {
+    if !(h.bots.shared.step is .None) { h.bots.shared.again = true; return }
+    h.bots.shared.again = false
+    h.bots.shared.reads += 1
+    let keeper = h.bots.shared.keeper.clone()
+    if keeper != "" && keeper != h.id && h.bots.shared.reads % SHARED_LOOK != 0 && trusted(h, keeper) {
+        return ask_shared(mut h, .List, keeper, ["{\"op\":\"bot_docs\",\"session\":\"shared\",\"action\":\"list\"}"])
+    }
+    find_shared(mut h)
+}
+
+fn find_shared(mut h: daemon.Host) {
+    h.bots.shared.step = .Own
+    let _ = h.job("shared", .Bots { work: .SharedOwn { docs: "${folder_of(h, SHARED)}/docs" } })
+}
+
+/// This host's own pages: the notebook, if there are any; else those of the others, nearest first.
+fn shared_own(mut h: daemon.Host, move pages: std.BTreeMap<str, str>) needs { daemon.Here } {
+    let mine = has_pages([e.0.clone() for e in pages.entries_cloned()], pages.get_cloned(HOME_PAGE) ?? "")
+    // (kept here till the others are looked at again, though it's empty now)
+    if mine || (h.bots.shared.keeper == h.id && h.bots.shared.reads % SHARED_LOOK != 0) { let me = h.id.clone(); return keep_shared(mut h, move pages, me) }
+    let near: Vec<str> = []
+    for m in h.mesh.m.nearest() { if m != h.id && trusted(h, m) { near.push(m.clone()) } }
+    h.bots.shared.sure = near.len() > 0 || h.mesh.m.outs.len() == 0
+    h.bots.shared.next = move near
+    look_shared(mut h)
+}
+
+fn look_shared(mut h: daemon.Host) needs { daemon.Here } {
+    if h.bots.shared.next.try_remove(0) is .Some(member) {
+        return ask_shared(mut h, .Look, member, ["{\"op\":\"bot_docs\",\"session\":\"shared\",\"action\":\"list\"}", "{\"op\":\"bot_docs\",\"session\":\"shared\",\"action\":\"read\",\"path\":\"Home.md\"}"])
+    }
+    if !h.bots.shared.sure { return shared_soon(mut h) }
+    h.bots.shared.none_anywhere = true
+    keep_shared(mut h, std.BTreeMap.new<str, str>(), "")
+}
+
+fn ask_shared(mut h: daemon.Host, step: SharedStep, at: str, move lines: Vec<str>) needs { daemon.Here } {
+    h.bots.shared.step = step
+    h.bots.shared.at = at.clone()
+    h.bots.shared.said = []
+    h.bots.shared.asking = daemon.mesh.ask(mut h, .Bots, "shared", at, move lines, 10_000)
+}
+
+/// What the host asked says.
+fn shared_told(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    if id != h.bots.shared.asking || h.bots.shared.step is .None { return }
+    let step = h.bots.shared.step
+    match move ev {
+        .Line(text) => h.bots.shared.said.push(text.clone()),
+        .Failed(_) => match step {
+            .List => { h.bots.shared.keeper = ""; find_shared(mut h) }
+            .Look => { h.bots.shared.sure = false; look_shared(mut h) }
+            _ => shared_soon(mut h)
+        }
+        .Closed => match step {
+            .List => {
+                let c = daemon.cursor(h.bots.shared.said[0])
+                if daemon.text_at(c, "op") == "error" { h.bots.shared.keeper = ""; return find_shared(mut h) }
+                texts_of_shared(mut h, listed_pages(c))
+            }
+            .Look => {
+                let c = daemon.cursor(h.bots.shared.said[0])
+                if daemon.text_at(c, "op") == "error" {
+                    // (a host with no Shared notebook at all has said so)
+                    if !daemon.text_at(c, "error").starts_with("no session") { h.bots.shared.sure = false }
+                    return look_shared(mut h)
+                }
+                let paths = listed_pages(c)
+                if !has_pages(paths, daemon.text_at(daemon.cursor(h.bots.shared.said[1]), "text")) { return look_shared(mut h) }
+                texts_of_shared(mut h, paths)
+            }
+            _ => shared_read(mut h)
+        }
+        _ => {}
+    }
+}
+
+/// The pages (not folders) a bot_docs list answer lists.
+fn listed_pages(c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = daemon.list_at(c, "entries")
+    while daemon.next_of(mut it) is .Some(e) { if !daemon.flag_at(e, "directory") { out.push(daemon.text_at(e, "path")) } }
+    out
+}
+
+fn texts_of_shared(mut h: daemon.Host, listed: Vec<str>) needs { daemon.Here } {
+    let paths: Vec<str> = []
+    for p in listed { if p.ends_with(".md") && paths.len() < SHARED_PAGES_MOST { paths.push(p.clone()) } }
+    h.bots.shared.paths = paths.clone()
+    let at = h.bots.shared.at.clone()
+    if paths.len() == 0 { return keep_shared(mut h, std.BTreeMap.new<str, str>(), at) }
+    ask_shared(mut h, .Texts, at, ["{\"op\":\"bot_docs\",\"session\":\"shared\",\"action\":\"read\",\"path\":${daemon.quoted(p)}}" for p in paths])
+}
+
+/// Every page's answered: kept, one that couldn't be read as it was before.
+fn shared_read(mut h: daemon.Host) needs { daemon.Here } {
+    let pages = std.BTreeMap.new<str, str>()
+    let same = h.bots.shared.keeper == h.bots.shared.at
+    for i in 0..h.bots.shared.paths.len() {
+        let path = h.bots.shared.paths[i].clone()
+        let c = daemon.cursor(h.bots.shared.said[i])
+        if daemon.text_at(c, "op") != "error" { pages.insert(path, daemon.text_at(c, "text")); continue }
+        let .Some(kept) = h.bots.shared.pages.get_cloned(path) else { return shared_soon(mut h) }
+        if !same { return shared_soon(mut h) }
+        pages.insert(path, kept)
+    }
+    let at = h.bots.shared.at.clone()
+    keep_shared(mut h, move pages, at)
+}
+
+/// The pages as they are now, and where; their skills written out.
+fn keep_shared(mut h: daemon.Host, move pages: std.BTreeMap<str, str>, at: str) {
+    h.bots.shared.misses = 0
+    if at != "" { h.bots.shared.none_anywhere = false }
+    h.bots.shared.told = shared_said([e.0.clone() for e in pages.entries_cloned()])
+    h.bots.shared.keeper = at.clone()
+    h.bots.shared.step = .Write
+    let home = h.env("HOME")
+    let codex = h.env("CODEX_HOME")
+    let folders: Vec<str> = ["${home}/.claude/skills", if codex == "" { "${home}/.codex/skills" } else { "${codex}/skills" }]
+    let _ = h.job("shared", .Bots { work: .Skills { skills: skills_of(pages), folders, manifest: "${h.dir}/shared-skills.json" } })
+    h.bots.shared.pages = move pages
+}
+
+/// It reached too little: read again sooner than its five minutes, twice as long each time in a row.
+fn shared_soon(mut h: daemon.Host) {
+    let n = std.num.min(h.bots.shared.misses, 8)
+    h.bots.shared.misses += 1
+    let wait = SHARED_AGAIN_MS
+    for _ in 0..n { wait *= 2 }
+    shared_over(mut h, std.num.min(wait, SHARED_EVERY_MS))
+}
+
+fn shared_over(mut h: daemon.Host, wait: u64) {
+    h.bots.shared.step = .None
+    h.after(.Bots, "shared", if h.bots.shared.again { 0 } else { wait })
+}
+
+/// What every chat's told as it starts: that there are Shared docs, their pages, how to read them; "" while there are none.
+pub fn shared_said(paths: Vec<str>) -> str {
+    if paths.len() == 0 { return "" }
+    let named: Vec<str> = []
+    for p in paths { if named.len() < SHARED_TOLD_MOST { named.push(p[0..p.len - 3].clone()) } }
+    let more = if paths.len() > SHARED_TOLD_MOST { " (and ${paths.len() - SHARED_TOLD_MOST} more)" } else { "" }
+    "There are Shared docs, for every agent on every host. Their pages: ${std.text.join(named, ", ")}${more}. Read the ones your work touches with mcp__chat__shared_docs (action read, path e.g. \"${paths[0]}\"); list them with action list. Pages with a description in their header are also your skills. To change one, write it with action write: it's proposed to the person, who accepts or rejects it."
+}

@@ -1,0 +1,577 @@
+/// What each key is, and what each does.
+namespace kit.edit
+
+@derive(Copy, Eq, Show)
+pub enum Go { Left, Right, WordLeft, WordRight, RowStart, RowEnd, LineStart, LineEnd, Start, End, Up, Down, PageUp, PageDown }
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Pass
+    Go { to: Go, extend: bool }
+    Rub { to: Go }
+    /// ⌃K and ⌃Y, ⌃T, ⌃O.
+    Kill, Yank, Turn
+    All, Copy, Cut, Paste, Undo, Redo
+    Enter, Break, Send, SendOrGoOn, Escape, Space, Symbols
+    Tab { back: bool }
+    /// ⌥↑ and ⌥↓.
+    Item { down: bool }
+}
+
+/// The one table of keys. `mods.cmd` is ⌘ on a Mac and Ctrl elsewhere.
+pub fn act(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> Act {
+    let extend = mods.shift
+    let ch: u32 = match key { .Char { ch } => if ch >= 65 && ch <= 90 { ch + 32 } else { ch }, _ => 0 }
+    if ch != 0 && mods.cmd && !mods.opt && !mods.ctrl {
+        if ch == 'z' { return if mods.shift { .Redo } else { .Undo } }
+        if ch == 'v' { return .Paste }
+        if mods.shift { return .Pass }
+        if ch == 'a' { return .All }
+        if ch == 'c' { return .Copy }
+        if ch == 'x' { return .Cut }
+        if ch == 'y' && !r.mac { return .Redo }
+        return .Pass
+    }
+    if ch != 0 && mods.ctrl && !mods.cmd && !mods.opt && r.mac {
+        // The window's own come before a box's caret keys: the left bar, find, a new session, the bar's search.
+        if ch == 'b' || ch == 'f' || ch == 'n' || ch == 'o' { return .Pass }
+        if ch == 'a' { return .Go { to: .LineStart, extend } }
+        if ch == 'e' { return .Go { to: .LineEnd, extend } }
+        if ch == 'p' { return .Go { to: .Up, extend } }
+        if ch == 'd' { return .Rub { to: .Right } }
+        if ch == 'h' { return .Rub { to: .Left } }
+        if ch == 'k' { return .Kill }
+        if ch == 'y' { return .Yank }
+        if ch == 't' { return .Turn }
+        if ch == 'v' { return .Paste }
+        return .Pass
+    }
+    if ch != 0 { return .Pass }
+    // ⌥⌘ and an arrow go back, forward and up in the window.
+    if r.mac && mods.cmd && mods.opt && (key is .Left | .Right | .Up | .Down) { return .Pass }
+    let word = mods.opt || (mods.cmd && !r.mac)
+    let edge = mods.cmd && r.mac
+    match key {
+        .Left => if mods.ctrl { .Pass } else { .Go { to: if edge { .RowStart } else if word { .WordLeft } else { .Left }, extend } }
+        .Right => if mods.ctrl { .Pass } else { .Go { to: if edge { .RowEnd } else if word { .WordRight } else { .Right }, extend } }
+        .Up => if mods.ctrl { .Pass } else if edge { .Go { to: .Start, extend } } else if mods.opt { if r.markdown && !extend { .Item { down: false } } else { .Go { to: .LineStart, extend } } } else if mods.cmd { .Pass } else { .Go { to: .Up, extend } }
+        .Down => if mods.ctrl { .Pass } else if edge { .Go { to: .End, extend } } else if mods.opt { if r.markdown && !extend { .Item { down: true } } else { .Go { to: .LineEnd, extend } } } else if mods.cmd { .Pass } else { .Go { to: .Down, extend } }
+        .Home => .Go { to: if mods.cmd { .Start } else { .RowStart }, extend }
+        .End => .Go { to: if mods.cmd { .End } else { .RowEnd }, extend }
+        .PageUp => if mods.cmd || mods.ctrl { .Pass } else { .Go { to: .PageUp, extend } }
+        .PageDown => if mods.cmd || mods.ctrl { .Pass } else { .Go { to: .PageDown, extend } }
+        .Backspace => .Rub { to: if edge { .RowStart } else if word { .WordLeft } else { .Left } }
+        .Delete => .Rub { to: if edge { .RowEnd } else if word { .WordRight } else { .Right } }
+        .Enter => if mods.cmd { if mods.shift || mods.opt { .Pass } else { .Send } } else if mods.ctrl { if mods.shift || mods.opt { .Pass } else { .Send } } else if !r.lines { .Send } else if mods.shift || mods.opt { .Break } else if r.enter is .Sends { .SendOrGoOn } else { .Enter }
+        .Tab => if mods.cmd || mods.ctrl || mods.opt { .Pass } else { .Tab { back: mods.shift } }
+        .Escape => if mods.cmd || mods.ctrl || mods.opt { .Pass } else { .Escape }
+        .Space => if mods.cmd && mods.ctrl { .Symbols } else if mods.cmd || mods.ctrl { .Pass } else { .Space }
+        _ => .Pass
+    }
+}
+
+/// Whether an open list takes this key before the box does.
+fn lists(r: kit.Rules, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    if !r.list || mods.cmd || mods.ctrl || mods.opt || mods.shift { return false }
+    match key { .Up | .Down | .PageUp | .PageDown | .Enter | .Tab => true, _ => false }
+}
+
+namespace kit
+
+/// Whether the box has a use for this, so what it hasn't is left to the window's own keys and scrolling.
+pub fn Edit.wants(e: Edit, ev: ui.InputEvent) -> bool {
+    match ev.kind {
+        .Key { key, .. } => {
+            let a = kit.edit.act(e.rules, key, ev.mods)
+            if e.rules.read_only { return match a { .Go { .. } | .All | .Copy | .Escape => true, _ => false } }
+            !(a is .Pass)
+        }
+        .Text { .. } | .Composing { .. } => !e.rules.read_only
+        .Down { button, .. } => !(button is .Middle)
+        .Up { .. } | .Cancel => e.grab is .Some(_)
+        .Move => e.grab is .Some(_)
+        .Wheel { dy, .. } => e.rules.rolls || if dy < 0.0 { e.scroll > 0.0 } else { dy > 0.0 && e.scroll < e.laid.over() }
+        .Focus | .Blur => true
+        .KeyUp { .. } | .Mods => e.rules.ups
+        _ => false
+    }
+}
+
+/// One event. `l` says how wide letters are, for the rows ↑ ↓ and the pointer go by.
+pub fn Edit.apply(mut e: Edit, l: look.Look, move ev: ui.InputEvent) -> Did {
+    let r = e.rules
+    e.clock.now = std.num.max(e.clock.now, ev.time_ns)
+    e.clock.beats = l.beats
+    if !e.wants(ev) { return .Pass }
+    if ev.rect.w > 0.0 { e.laid.placed = ev.rect }
+    if ev.kind is .Down { e.unseen = false }
+    let mods = ev.mods
+    let ui.InputEvent { kind, x, y, .. } = move ev
+    let did = match move kind {
+        .Text { text } => e.type_text(move text)
+        .Composing { text, caret } => e.compose(move text, caret)
+        .Key { key, repeat } => if kit.edit.lists(r, key, mods) && e.composing is .None { .List { key } } else { e.key(l, kit.edit.act(r, key, mods), repeat) }
+        .Down { button, clicks } => if button is .Right { e.menu(l, x, y) } else { e.press(l, x, y, clicks, mods) }
+        .Move => e.drag(l, x, y)
+        .Up { .. } | .Cancel => { e.grab = .None; .Took }
+        .Wheel { dy, .. } => { let was = e.scroll; e.scroll = std.num.clamp<f32>(e.scroll + dy, 0.0, e.laid.over()); if r.rolls && e.scroll == was { .Pass } else { .Took } }
+        .Focus => { e.focused = true; e.unseen = !e.rules.lines && e.anchor == e.caret; e.clock.typed = e.clock.now; .Took }
+        .Blur => { e.settle(); e.focused = false; e.grab = .None; e.joined = false; .Took }
+        _ => .Pass
+    }
+    e.fit(l)
+    did
+}
+
+/// The box's own keys: names for what `Did` hands back, for a menu's items.
+pub fn Edit.key(mut e: Edit, l: look.Look, a: kit.edit.Act, repeat: bool = false) -> Did {
+    e.settle()
+    let s = e.selection()
+    match a {
+        .Pass => .Pass
+        .Go { to, extend } => e.go(l, to, extend)
+        .Rub { to } => {
+            if s.from != s.to { e.rub(s.from, s.to); return .Changed }
+            if to is .Left && e.rules.markdown {
+                if kit.edit.rub_start(e.text, kit.edit.read(e.text, .Some(e.caret)), e.caret) is .Some(c) { return e.make(move c, .Other) }
+            }
+            if (to is .Left || to is .Right) && !(e.shape.signs is .Faint) { if e.rub_seen(l, to is .Right) { return .Changed } }
+            let at = e.reach(l, to)
+            if at == e.caret { return .Took }
+            e.rub(std.num.min(at, e.caret), std.num.max(at, e.caret))
+            .Changed
+        }
+        .Kill => {
+            let to = if s.from != s.to { s.to } else { kit.edit.line_to(e.text, e.caret) }
+            if s.from == to { to = std.num.min(to + 1, e.text.len) }
+            if s.from == to { return .Took }
+            e.killed = e.text[s.from..to].clone()
+            e.make(kit.edit.Change { from: s.from, to, put: "", anchor: s.from, caret: s.from }, .Cut)
+        }
+        .Yank => { if e.killed.len == 0 { return .Took }; let t = e.killed.clone(); e.joined = false; e.put(move t, .Other); .Changed }
+        .Turn => {
+            if s.from != s.to || e.text.len < 2 || e.caret == 0 { return .Took }
+            let mid = if e.caret == kit.edit.line_to(e.text, e.caret) { kit.text.before(e.text, e.caret) } else { e.caret }
+            if mid == 0 || e.text.byte(mid - 1) == 10 || mid == e.text.len { return .Took }
+            let from = kit.text.before(e.text, mid)
+            let to = kit.text.after(e.text, mid)
+            let put = "${e.text[mid..to]}${e.text[from..mid]}"
+            e.make(kit.edit.Change { from, to, put: move put, anchor: to, caret: to }, .Other)
+        }
+        .All => { e.select_all(); e.laid.follow = false; .Took }
+        .Copy => if s.from == s.to || e.shape.masked { .Took } else { .Copy { text: e.selected(), cut: false } }
+        .Cut => {
+            if s.from == s.to || e.shape.masked { return .Took }
+            let text = e.selected()
+            let _ = e.make(kit.edit.Change { from: s.from, to: s.to, put: "", anchor: s.from, caret: s.from }, .Cut)
+            .Copy { text: move text, cut: true }
+        }
+        .Paste => .Paste
+        .Undo => e.undo()
+        .Redo => e.redo()
+        .Enter => {
+            if e.rules.markdown && s.from == s.to {
+                if kit.edit.enter(e.text, kit.edit.read(e.text, .Some(e.caret)), e.caret) is .Some(c) { return e.make(move c, .Other) }
+            }
+            e.put("\n", .Type)
+            .Changed
+        }
+        .Break => { e.put("\n", .Type); .Changed }
+        .Send => if repeat { .Took } else { .Send }
+        // (on a list item the list goes on, and an empty one ends it)
+        .SendOrGoOn => {
+            if e.rules.markdown && s.from == s.to {
+                let lines = kit.edit.read(e.text, .Some(e.caret))
+                if lines[kit.edit.line_at(lines, e.caret)].look is .Item { .. } { if kit.edit.enter(e.text, lines, e.caret) is .Some(c) { return e.make(move c, .Other) } }
+            }
+            if repeat { .Took } else { .Send }
+        }
+        .Escape => if repeat { .Took } else { .Escape }
+        .Space => e.type_text(" ")
+        .Symbols => .Symbols
+        .Tab { back } => match e.rules.tab {
+            .Leaves => .Tab { back }
+            .Types => { if back { .Tab { back } } else { e.put("\t", .Type); .Changed } }
+            .Lists => {
+                let lines = kit.edit.read(e.text, .Some(e.caret))
+                if kit.edit.indent(e.text, lines, e.anchor, e.caret, back) is .Some(c) { return e.make(move c, .Other) }
+                // An item that can't go further out keeps the key all the same.
+                let look = lines[kit.edit.line_at(lines, s.from)].look
+                if look is .Item { .. } || look is .Code { .Took } else { .Tab { back } }
+            }
+        }
+        .Item { down } => {
+            let lines = kit.edit.read(e.text, .Some(e.caret))
+            if s.from == s.to && lines[kit.edit.line_at(lines, e.caret)].look is .Item { .. } {
+                if kit.edit.move_item(e.text, lines, e.caret, down) is .Some(c) { return e.make(move c, .Other) }
+                return .Took
+            }
+            e.go(l, if down { .LineEnd } else { .LineStart }, false)
+        }
+    }
+}
+
+fn Edit.rub(mut e: Edit, from: u64, to: u64) {
+    if e.anchor != e.caret { e.joined = false }
+    if !(e.joined && e.done.len() > 0 && e.done[e.done.len() - 1].kind is .Rub) { e.group += 1; e.joined = false }
+    e.replace(from, to, "", from, from, .Rub)
+}
+
+/// ⌫ and ⌦ beside signs that aren't seen take the letter past them, and the signs with it when that was all they had.
+fn Edit.rub_seen(mut e: Edit, l: look.Look, right: bool) -> bool {
+    e.fit(l)
+    let .Some(s) = e.laid.unseen_at(e.caret) else { return false }
+    let line = kit.edit.line_from(e.text, e.caret)
+    if !right && s.from == line { e.rub(s.from, s.to); return true }
+    let from = if right { s.to } else { kit.text.before(e.text, s.from) }
+    let to = if right { kit.text.after(e.text, s.to) } else { s.from }
+    if from == to { return false }
+    if e.text.byte(from) != 10 {
+        if e.laid.unseen_at(from) is .Some(a) { if e.laid.unseen_at(to) is .Some(z) { if a.to == from && z.from == to { from = a.from; to = z.to } } }
+    }
+    e.rub(from, to)
+    true
+}
+
+/// The shell's mark that what follows takes the place of other text: `\u{10FFFD}from,to\u{10FFFD}text`, in bytes. `=from,to` only selects. With a ~ it's about
+/// spelling: `\u{10FFFD}~rev,size,from,to;from,to,grammar,fix|fix;…\u{10FFFD}`.
+const INSTEAD: str = "\u{10FFFD}"
+
+fn Edit.type_text(mut e: Edit, move text: str) -> Did {
+    if text.starts_with(INSTEAD) {
+        let end = std.text.find_sub_in(text, 4, text.len, INSTEAD) ?? text.len
+        if text.byte(4) == 126 { let said = text[5..end].clone(); let _ = e.spelt(said); return .Took }
+        let picks = text.byte(4) == 61
+        let marks = text.byte(4) == 95
+        let first: u64 = if picks || marks { 5 } else { 4 }
+        let comma = std.text.find_byte_in(text, first, end, 44)
+        if comma >= end { return .Took }
+        let from = try { std.num.parse_u64(text[first..comma])? } catch { _ => return .Took }
+        let to = try { std.num.parse_u64(text[comma + 1..end])? } catch { _ => return .Took }
+        if from > to || to > e.text.len || !e.text.is_char_boundary(from) || !e.text.is_char_boundary(to) { return .Took }
+        if marks { e.marked = if from < to { .Some((Span { from, to }, e.rev)) } else { .None }; return .Took }
+        e.settle()
+        if picks { e.select(from, to); return .Took }
+        let words = text[end + 4..text.len].clone()
+        let t = clean(words, e.rules.lines)
+        return e.amend(from, to, move t)
+    }
+    if e.composing is .Some(_) { e.unmark() }
+    let t = clean(text, e.rules.lines)
+    if t.len == 0 { return .Took }
+    if e.rules.markdown && t.len == 1 && e.anchor != e.caret {
+        if kit.edit.wrap(e.text, kit.edit.read(e.text, .Some(e.caret)), e.anchor, e.caret, t.byte(0)) is .Some(c) { return e.make(move c, .Other) }
+    }
+    if e.rules.markdown && t.byte(t.len - 1) == 96 && e.anchor == e.caret {
+        if kit.edit.close(e.text, kit.edit.read(e.text, .Some(e.caret)), e.caret, t) is .Some(c) { return e.make(move c, .Other) }
+    }
+    e.put(move t, .Type)
+    .Changed
+}
+
+/// Takes what's being composed out again.
+fn Edit.unmark(mut e: Edit) {
+    let .Some(c) = e.composing else { return }
+    e.composing = .None
+    e.splice(c.from, c.to, "")
+    e.anchor = c.from
+    e.caret = c.from
+    let joined = e.joined
+    e.changed()
+    e.joined = joined
+}
+
+fn Edit.compose(mut e: Edit, move text: str, caret: u64) -> Did {
+    if e.composing is .None {
+        if text.len == 0 { return .Took }
+        let s = e.selection()
+        if s.from != s.to { e.rub(s.from, s.to); e.joined = false }
+    } else { e.unmark() }
+    let t = clean(text, e.rules.lines)
+    if t.len == 0 { return .Changed }
+    let from = e.caret
+    let joined = e.joined
+    e.splice(from, from, t)
+    e.composing = .Some(Span { from, to: from + t.len })
+    e.caret = from + t.floor_char_boundary(std.num.min(caret, t.len))
+    e.anchor = e.caret
+    e.changed()
+    e.joined = joined
+    .Changed
+}
+
+/// Where the caret goes for `to`, without going there.
+fn Edit.reach(mut e: Edit, l: look.Look, to: kit.edit.Go) -> u64 {
+    let b: [u8] = e.text
+    let at = e.caret
+    match to {
+        .Left | .Right => {
+            let right = to is .Right
+            // (signs that aren't seen are stepped over: every step is one that's seen)
+            if e.laid.unseen_at(at) is .Some(s) { at = if right { s.to } else { s.from } }
+            at = if right { kit.text.after(e.text, at) } else { kit.text.before(e.text, at) }
+            e.off(at, right)
+        }
+        .WordLeft => if e.shape.masked { 0 } else {
+            let to = kit.text.word_before(e.text, at)
+            // (an atom is a word)
+            let i = at
+            while e.atoms.len() > 0 && i > to { i = kit.text.before(e.text, i); if e.atom_at(i) is .Some(_) { return i } }
+            e.off(to, false)
+        }
+        .WordRight => if e.shape.masked { b.len } else {
+            let to = kit.text.word_after(e.text, at)
+            let i = at
+            while e.atoms.len() > 0 && i < to { if e.atom_at(i) is .Some(_) { return i + 4 }; i = kit.text.after(e.text, i) }
+            e.off(to, true)
+        }
+        .LineStart => e.off(kit.edit.line_from(b, at), true)
+        .LineEnd => kit.edit.line_to(b, at)
+        .Start => 0
+        .End => b.len
+        .RowStart => { e.fit(l); let row = e.laid.row_of(at, e.before); let from = e.laid.row_from(row); if from == at && at > 0 { at } else { from } }
+        .RowEnd => { e.fit(l); e.laid.row_to(e.laid.row_of(at, e.before)).0 }
+        _ => at
+    }
+}
+
+/// `at`, or the end that way of the unseen signs it's in.
+fn Edit.off(e: Edit, at: u64, right: bool) -> u64 {
+    let .Some(s) = e.laid.unseen_at(at) else { return at }
+    // (a quote's sign has no place before it: from there it's on to the line above)
+    if s.from == kit.edit.line_from(e.text, s.from) && s.from < s.to && at < s.to { return if right || s.from == 0 { s.to } else { s.from - 1 } }
+    if at > s.from && at < s.to { if right { s.to } else { s.from } } else { at }
+}
+
+fn Edit.go(mut e: Edit, l: look.Look, to: kit.edit.Go, extend: bool) -> Did {
+    let s = e.selection()
+    let at = e.caret
+    let before = false
+    let column: Option<f32> = .None
+    match to {
+        .Left | .Right => { if s.from != s.to && !extend { at = if to is .Left { s.from } else { s.to } } else { at = e.reach(l, to) } }
+        .RowEnd => { e.fit(l); let (o, b) = e.laid.row_to(e.laid.row_of(at, e.before)); at = o; before = b }
+        .Up | .Down | .PageUp | .PageDown => {
+            e.fit(l)
+            let down = to is .Down || to is .PageDown
+            // (a selection is left from the end it's left by)
+            let from = if s.from != s.to && !extend { if down { s.to } else { s.from } } else { at }
+            let row = e.laid.row_of(from, e.before && from == at)
+            let x = e.column ?? e.laid.rect(l, from, e.before && from == at).x
+            let rows = e.laid.count()
+            let by: u64 = if to is .Up || to is .Down { 1 } else { std.num.max<u64>((e.laid.shown / std.num.max<f32>(e.laid.line, 1.0)).to_u64(), 2) - 1 }
+            if if down { row + 1 >= rows } else { row == 0 } {
+                if e.rules.leaves && !extend { return .Out { down, x } }
+                at = if down { e.text.len } else { 0 }
+                column = .Some(x)
+            } else {
+                let next = if down { std.num.min(row + by, rows - 1) } else { row - std.num.min(row, by) }
+                let (o, b) = e.laid.at_x(l, next, x)
+                // (a row that's all of what's put in has no place of its own: the one after it)
+                while down && e.puts.len() > 0 && e.laid.row_of(o, b) <= row {
+                    if next + 1 >= rows { o = e.text.len; b = false; break }
+                    next += 1
+                    let (o2, b2) = e.laid.at_x(l, next, x)
+                    o = o2; b = b2
+                }
+                at = o; before = b
+                column = .Some(x)
+            }
+        }
+        _ => at = e.reach(l, to)
+    }
+    e.caret = at
+    if !extend { e.anchor = at }
+    e.before = before
+    e.column = column
+    e.joined = false
+    e.clock.typed = e.clock.now
+    e.laid.follow = true
+    .Took
+}
+
+// The pointer. `x` and `y` are from the box's corner.
+
+fn Edit.hit(mut e: Edit, l: look.Look, x: f32, y: f32) -> (u64, bool) {
+    e.fit(l)
+    let (dx, dy) = e.corner()
+    e.laid.at_point(l, x - dx, y - dy)
+}
+
+/// What `clicks` presses at `at` select.
+fn Edit.unit(e: Edit, at: u64, clicks: u32) -> Span {
+    if clicks <= 1 { return Span { from: at, to: at } }
+    if clicks == 2 {
+        if e.shape.masked { return Span { from: 0, to: e.text.len } }
+        let (a, z) = kit.text.word_at(e.text, at)
+        return Span { from: a, to: z }
+    }
+    Span { from: kit.edit.line_from(e.text, at), to: std.num.min(kit.edit.line_to(e.text, at) + 1, e.text.len) }
+}
+
+fn Edit.press(mut e: Edit, l: look.Look, x: f32, y: f32, clicks: u32, mods: ui.Mods) -> Did {
+    e.settle()
+    let shift = mods.shift
+    let (at, before) = e.hit(l, x, y)
+    if (mods.cmd || !e.rules.mac && mods.ctrl) && !shift && e.rules.markdown { if e.link_at(at) is .Some(to) { return .Link { at, to: move to } } }
+    let u = e.unit(at, clicks)
+    if shift && clicks == 1 {
+        // (a press past one end of a selection keeps the other)
+        let s = e.selection()
+        if s.from != s.to { e.anchor = if at < s.from { s.to } else if at > s.to { s.from } else { e.anchor } }
+        e.caret = at
+        u = Span { from: e.anchor, to: e.anchor }
+    } else {
+        e.anchor = u.from
+        e.caret = u.to
+    }
+    e.before = before && u.from == u.to
+    e.grab = .Some(Grab { from: u.from, to: u.to, clicks: if shift { 1 } else { clicks }, x, y })
+    e.joined = false
+    e.column = .None
+    e.clock.typed = e.clock.now
+    e.laid.follow = false
+    if clicks == 1 && !shift { if e.atom_under(l, x, y) is .Some(n) { return .Atom { n } } }
+    .Took
+}
+
+/// What's under a point of the box: its line, its byte, and whether it's on the letters there and not beside them.
+pub fn Edit.under(e: Edit, l: look.Look, x: f32, y: f32) -> (u64, u64, bool) {
+    let (cx, cy) = e.corner()
+    let (at, before) = e.laid.at_point(l, x - cx, y - cy)
+    let r = e.rect_of(l, at, before)
+    let on = std.f32.abs(x - r.x) < e.shape.size * l.text && y >= r.y - 2.0 && y <= r.y + r.h + 2.0
+    (e.laid.line_of(at), at, on)
+}
+
+/// On a page, the shape the pointer's to have where it's moved to, when it hasn't: a hand on a link or a name, but for on the line that's
+/// being written, where a press puts the caret (with ⌘ it's a link there too).
+pub fn Edit.points(e: Edit, l: look.Look, ev: ui.InputEvent) -> Option<ui.PointerCursor> {
+    if e.rules.pages && ev.kind is .Leave { return if e.pointer is .Pointer { .Some(.Text) } else { .None } }
+    if !e.rules.pages || !(ev.kind is .Move) || e.grab is .Some(_) { return .None }
+    let (line, at, on) = e.under(l, ev.x, ev.y)
+    let link = false
+    if on && (line != e.laid.line_of(e.caret) || !e.focused || e.rules.read_only || ev.mods.cmd || ev.mods.ctrl) && line < e.laid.paras.len() && at >= e.laid.paras[line].body {
+        let i = kit.edit.drawn(e.laid.paras[line], at - e.laid.paras[line].body, false)
+        // (at a link's end the letter before is the one that's under)
+        if e.laid.paras[line].rich.style_at(i) is .Some(s) { link = s.under || s.link > 0 }
+        if !link && i > 0 { if e.laid.paras[line].rich.style_at(i - 1) is .Some(s) { link = s.under || s.link > 0 } }
+    }
+    let shape: ui.PointerCursor = if link { .Pointer } else { .Text }
+    if shape == e.pointer { .None } else { .Some(shape) }
+}
+
+/// Where the link at `at` goes, written out or as `[words](address)`.
+pub fn Edit.link_at(e: Edit, at: u64) -> Option<str> {
+    let line = Span { from: kit.edit.line_from(e.text, at), to: kit.edit.line_to(e.text, at) }
+    if line.to - line.from > 16384 { return .None }
+    let lines = kit.edit.read(e.text, .None)
+    for m in kit.edit.marks(e.text, lines[kit.edit.line_at(lines, at)], e.rules.pages) {
+        if !(m.kind is .Link) || at < m.from || at > m.to { continue }
+        if e.rules.pages && m.from >= line.from + 2 && (e.text[m.to..line.to].starts_with("]]") || e.text[m.to..line.to].starts_with("|")) {
+            // ("[[Page|words]]" goes by its page)
+            let from = m.from
+            while from > line.from && !(e.text.byte(from - 1) == 91 && from >= line.from + 2 && e.text.byte(from - 2) == 91) { from -= 1 }
+            let to = from
+            while to < line.to && e.text.byte(to) != 124 && e.text.byte(to) != 93 { to += 1 }
+            return .Some("[[${e.text[from..to].trim()}]]")
+        }
+        if e.text[m.to..line.to].starts_with("](") { return .Some(e.text[m.to + 2..std.text.find_byte_in(e.text, m.to, line.to, 41)].clone()) }
+        return .Some(e.text[m.from..m.to].clone())
+    }
+    .None
+}
+
+fn Edit.atom_under(e: Edit, l: look.Look, x: f32, y: f32) -> Option<u64> {
+    for step in [false, true] {
+        let at = if step { kit.text.before(e.text, e.caret) } else { e.caret }
+        if e.atom_at(at) is .Some(n) {
+            let r = e.rect_of(l, at)
+            let end = e.rect_of(l, at + 4, true)
+            let (px, py) = (x, y)
+            if py >= r.y && py < r.y + r.h && px >= r.x && (px < end.x || end.y > r.y) { return .Some(n) }
+        }
+    }
+    .None
+}
+
+fn Edit.drag(mut e: Edit, l: look.Look, x: f32, y: f32) -> Did {
+    let .Some(g) = e.grab else { return .Took }
+    g.x = x
+    g.y = y
+    e.grab = .Some(g)
+    let (at, before) = e.hit(l, x, std.num.clamp<f32>(y, e.shape.pad_y, e.shape.pad_y + std.num.max<f32>(e.laid.shown - 1.0, 0.0)))
+    let u = e.unit(at, g.clicks)
+    if g.clicks > 1 {
+        if u.from < g.from { e.anchor = g.to; e.caret = u.from } else { e.anchor = g.from; e.caret = std.num.max(u.to, g.to) }
+    } else { e.anchor = g.from; e.caret = at }
+    e.before = before && g.clicks == 1
+    e.clock.typed = e.clock.now
+    .Took
+}
+
+fn Edit.menu(mut e: Edit, l: look.Look, x: f32, y: f32) -> Did {
+    e.settle()
+    let (at, _) = e.hit(l, x, y)
+    let s = e.selection()
+    if at < s.from || at > s.to || s.from == s.to {
+        let u = e.unit(at, 2)
+        let word = u.to > u.from && !(e.text[u.from..u.to].trim_view().len == 0)
+        e.anchor = if word { u.from } else { at }
+        e.caret = if word { u.to } else { at }
+        e.joined = false
+        e.column = .None
+    }
+    .Menu { x, y }
+}
+
+// Time: the caret's blink, and a drag held past the box's edge.
+
+priv const BLINK: u64 = 500000000
+/// The most of a box's padding that's its edge: what's scrolled through the rest is in sight.
+const RIM: f32 = 10.0
+
+/// Whether the caret is drawn at this moment.
+pub fn Edit.lit(e: Edit) -> bool { e.clock.beats || kit.caret_lit(e.clock.typed, e.clock.now).0 }
+
+/// The same of one last moved at `typed`, and how long till that changes: nanoseconds.
+pub fn caret_lit(typed: u64, now: u64) -> (bool, u64) {
+    let past = if now > typed { now - typed } else { 0 }
+    (past / BLINK % 2 == 0, BLINK - past % BLINK)
+}
+
+/// There's a caret in it.
+fn Edit.careted(e: Edit) -> bool { e.focused && e.anchor == e.caret && !e.rules.read_only && !(e.laid.paras.len() > 0 && e.laid.paras[e.laid.para_of(e.caret)].hidden) }
+
+/// When the box wants `Edit.tick`, if it does and hasn't said so yet: ask for it with `Cmds.after` after each `apply`.
+pub fn Edit.next(mut e: Edit) -> Option<std.time.Duration> {
+    if e.clock.asked { return .None }
+    let pulled = e.unseen || e.pull() != 0.0
+    if !pulled && (!e.focused || e.anchor != e.caret || e.clock.beats) { return .None }
+    e.clock.asked = true
+    .Some(if pulled { std.time.millis(16) } else { std.time.millis(500 - (((e.clock.now - std.num.min(e.clock.now, e.clock.typed)) % BLINK) / 1000000).to_i64()) })
+}
+
+pub fn Edit.tick(mut e: Edit, l: look.Look, now_ns: u64) {
+    let was = e.clock.now
+    e.clock.asked = false
+    e.clock.beats = l.beats
+    e.clock.now = std.num.max(now_ns, was)
+    if e.unseen { e.unseen = false; e.laid.follow = true; e.fit(l) }
+    let by = e.pull()
+    if by != 0.0 && e.grab is .Some(g) {
+        let ms = std.num.min<u64>((e.clock.now - was) / 1000000, 50).to_f32()
+        e.scroll = std.num.clamp<f32>(e.scroll + by * ms, 0.0, e.laid.over())
+        let _ = e.drag(l, g.x, g.y)
+    }
+}
+
+/// How fast a drag past the edge scrolls, in points a millisecond.
+fn Edit.pull(e: Edit) -> f32 {
+    let .Some(g) = e.grab else { return 0.0 }
+    let top = std.num.min<f32>(e.shape.pad_y, RIM)
+    let foot = e.shape.pad_y * 2.0 + e.laid.shown - top
+    let past = if g.y < top { g.y - top } else if g.y > foot { g.y - foot } else { return 0.0 }
+    if (past < 0.0 && e.scroll <= 0.0) || (past > 0.0 && e.scroll >= e.laid.over()) { return 0.0 }
+    std.num.clamp<f32>(past * 0.02, -2.0, 2.0)
+}

@@ -1,0 +1,25 @@
+namespace chats_tests
+
+fn handed(input: str) -> str { (daemon.chats.Ask.of("{\"request_id\":\"r\",\"request\":{\"tool_name\":\"Bash\",\"input\":$input}}") ?? daemon.chats.Ask { key: "", raw: "" }).handed() }
+
+test "a permission handed to another chat is said in the chat's own words, a long one cut" {
+    let long = ""
+    for _ in 0..4000u64 { long.push("é") }
+    assert handed("{\"command\":\"make\"}") == words.circumvent.permission("Bash", "{\n  \"command\": \"make\"\n}")
+    let cut = handed("{\"command\":\"$long\"}")
+    assert cut.ends_with("é\n…") && cut.len < 6100 && cut.len > 5990
+}
+
+test "a chat's task handed over: refused without one, or without a model to hand it to" {
+    provide { std.sys.Host, daemon.Native } {
+        let tmp = std.r#test.TempDir.new()?
+        defer tmp.close_quiet()
+        let h = hosting([("a.json", "{\"id\":\"a\",\"cwd\":\"/\",\"title\":\"Clock\"}")], "${tmp.path()}")
+        for more in ["", ",\"model\":\"codex/default\",\"task\":\"x\"", ",\"model\":\"opus\"", ",\"model\":\"opus\",\"request\":\"gone\"", ",\"model\":\"ollama/tiny\",\"task\":\"x\""] {
+            ask(mut h, "{\"op\":\"circumvent\",\"session\":\"a\"$more}")
+            assert h.chats.len() == 1
+        }
+        let .Some(i) = h.chats.at("a") else { assert false; return }
+        assert h.chats.all[i].meta.waits_on.len() == 0
+    }
+}

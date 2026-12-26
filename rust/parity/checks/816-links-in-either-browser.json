@@ -1,8 +1,0 @@
-{
- "id": "816-links-in-either-browser",
- "rows": [],
- "feature": "A link's right-click menu opens it in your browser or in Baude's own (Emission)",
- "check": "Given a web address drawn anywhere in Baude or Record (a reply, a chat read in Record, a note, a Memory or Shared page, also one that's only read, a pull request's pill, a picture that's a link, a web picture, the address over it and its large view, the Git panel's links, a tool card's, an artifact, a sign-in page, an install page, release notes, Ongoing Feedback, a looked-up pull request's button), when it's right-clicked, then the menu has Open in Your Browser, Open in Internal Browser and Copy Link, above whatever else is there. Open in Internal Browser shows the page in Emission, in the window it has open or a new one, and the app goes on meanwhile; if it can't, the app says which address and why. A mail address has only Copy Link; a link to a page of the notes, in its text, has none of the three; a file's menu is as it was.",
- "gpui": "rust/frontend-gpui/tests/pull-links.sh, cases link*, record-link*, note-link*",
- "tests": "link_menu::tests; page_editor::tests::a_page_offers_a_browser_only_for_a_web_address; input::page_tests::a_right_click_asks_for_what_the_link_under_it_has; text::node::tests::a_picture_on_its_own_says_where_its_from_and_has_the_apps_menu"
-}

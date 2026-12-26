@@ -1,0 +1,145 @@
+/// A call through a host's Codex: OpenAI's voice hears and speaks there by itself, and the host sends what comes of it. What it hands on is a
+/// turn of the chat's, as anything said in a call; what it answers without the chat is kept in the chat too, once.
+namespace client
+
+@derive(Eq, Show)
+pub enum CodexNews {
+    Onset
+    Partial(str)
+    /// The person's words, already answered or handed on; what's handed on to the chat; and the voice's own.
+    Transcript(str)
+    Said(str)
+    Caption(str)
+    /// How far the connection is, by the host's name for it.
+    State(str)
+}
+
+/// A transcript waits so long for the same words to come as a turn.
+const TWICE: u64 = 400
+
+pub struct CodexTalk {
+    pub state: str = "microphone"
+    /// Who said what, "user" or "assistant", for the chat's transcript.
+    pub record: Vec<(str, str)> = []
+    news: Vec<CodexNews> = []
+    /// Turns that wait for the last to have gone.
+    handed: Vec<str> = []
+    pending: Option<(u64, str)> = .None
+    delegated: str = ""
+    /// What the voice has said by itself: not read aloud again as the chat's.
+    spoke: Vec<str> = []
+}
+
+/// What a state's called, "" for one there's no name for here.
+fn codex_label(state: str) -> str {
+    match state {
+        "microphone" => "Opening microphone…"
+        "signing_in" => "Checking Codex auth…"
+        "starting" => "Starting WebRTC…"
+        "connecting" => "Connecting audio…"
+        "connected" => "WebRTC connected"
+        "reconnecting" => "Reconnecting WebRTC…"
+        "waiting_for_audio" => "Waiting for reply audio…"
+        "retrying_audio" => "Retrying reply audio…"
+        "no_audio" => "No reply audio"
+        _ => ""
+    }
+}
+pub fn CodexTalk.online(x: CodexTalk) -> bool { x.state == "connected" || x.state == "waiting_for_audio" || x.state == "retrying_audio" || x.state == "no_audio" }
+
+/// Instead of the words, while there's something to say of the connection.
+fn CodexTalk.says(x: CodexTalk) -> str { if x.online() && x.state != "no_audio" { "" } else { codex_label(x.state) } }
+
+fn sounds_of(s: str) -> str { let o = ""; for c in std.text.lower(s).chars() { if std.text.is_alphanumeric(c) { o.push_char(c) } }; o }
+
+/// The words waiting are nobody's turn: they're the chat's now.
+pub fn CodexTalk.flush(mut x: CodexTalk) { if std.mem.take(mut x.pending) is .Some((_, text)) { x.record.push(("user", text)) } }
+
+/// A turn and its transcript are one thing said, whichever comes first.
+fn CodexTalk.noted(mut x: CodexTalk, n: CodexNews, now: u64) {
+    match n {
+        .Said(t) => {
+            let same = if x.pending is .Some((_, p)) { sounds_of(p) == sounds_of(t) } else { false }
+            if same { x.pending = .None } else { x.delegated = sounds_of(t) }
+        }
+        .Transcript(t) => {
+            if t.trim() == "" { return }
+            x.flush()
+            let was = std.mem.replace(mut x.delegated, "")
+            if was != sounds_of(t) { x.pending = .Some((now, t.clone())) }
+        }
+        .Caption(t) => {
+            let words = t.trim()
+            if words == "" { return }
+            x.flush()
+            x.delegated = ""
+            x.spoke.push(words.clone())
+            if x.spoke.len() > 32 { let _ = x.spoke.try_remove(0) }
+            x.record.push(("assistant", words))
+        }
+        _ => {}
+    }
+}
+
+/// The host's said something of the call.
+pub fn Spoken.codex_heard(mut c: Spoken, move n: CodexNews) { c.codex.news.push(move n) }
+
+/// `Spoken.look`, for a call that takes its own turns.
+fn Spoken.look_codex(mut c: Spoken, now: u64, busy: bool, request: str) -> Vec<CallSays> {
+    let out: Vec<CallSays> = []
+    for w in move std.mem.replace(mut c.words, []) { if w is .Failed(why) { out.push(.Failed(why.clone())); return out } }
+    for n in move std.mem.replace(mut c.codex.news, []) {
+        c.codex.noted(n, now)
+        if n is .Onset || n is .Partial(_) { if c.asked is .None { c.asked = .Some(request.clone()) } }
+        match move n {
+            // (Stop is for the answer that was being read, never for the next)
+            .Onset => { c.turn += 1; c.silent = false; c.speaking = false; c.hearing = true; c.steady = now; c.out.push(.Hush) }
+            .Partial(t) => c.captioned(t)
+            .Transcript(t) => {
+                c.hearing = false
+                let asked = std.mem.take(mut c.asked)
+                if spoken_decision(t) is .Some(_) && request != "" && asked == .Some(request.clone()) && !busy { out.push(.Said(t, false)) }
+                else { c.captioned(t); c.gone = .Some(now) }
+            }
+            .Said(t) => { c.hearing = false; c.codex.handed.push(t) }
+            .Caption(_) => c.hearing = false
+            .State(t) => c.codex.state = t
+        }
+    }
+    if c.codex.pending is .Some((at, _)) { if since(now, at) >= TWICE { c.codex.flush() } }
+    c.caption.tick()
+    if c.gone is .Some(at) { if since(now, at) > 3000 { c.caption = Caption {}; c.gone = .None } }
+    if !busy && c.codex.handed.len() > 0 {
+        if c.codex.handed.try_remove(0) is .Some(t) { c.cancelled = false; c.caption = Caption {}; c.gone = .None; out.push(.Said(t, false)) }
+    }
+    out
+}
+
+/// It said this of the chat's by itself already.
+fn Spoken.already(mut c: Spoken, text: str) -> bool {
+    let t = text.trim()
+    let .Some(i) = c.codex.spoke.find_index(|x| x == t) else { return false }
+    let _ = c.codex.spoke.try_remove(i)
+    true
+}
+
+/// What a voice on another computer is told of the chat as it begins: its last messages, role and words in turn.
+pub fn codex_history(t: Talk) -> Vec<str> {
+    let room: u64 = 7000
+    let back: Vec<(str, str)> = []
+    let i = t.pieces.len()
+    while i > 0 && back.len() < 32 && room >= 4 {
+        i -= 1
+        let role = match t.pieces[i].sort { .User | .Start => "user", .Reply => "assistant", _ => "" }
+        let text = t.pieces[i].text.trim()
+        if role == "" || text == "" { continue }
+        let most = std.num.min<u64>(room, 3500)
+        let from = if text.len > most { text.len - most } else { 0 }
+        while from < text.len && !std.text.is_char_boundary(text, from) { from += 1 }
+        room -= text.len - from
+        back.push((role.clone(), text[from..].clone()))
+    }
+    let out: Vec<str> = []
+    for k in 0..back.len() { let j = back.len() - 1 - k; out.push(back[j].0.clone()); out.push(back[j].1.clone()) }
+    out
+}

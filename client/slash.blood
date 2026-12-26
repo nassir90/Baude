@@ -1,0 +1,123 @@
+/// The / list over the box: Baude's own commands, which the app does and never sends (/new, /cd, /btw, /login, /logout), then the
+/// agent's as its host lists them; which fit what's typed; and what a message that's one of Baude's own asks for.
+namespace client
+
+pub struct SlashCommand {
+    pub name: str
+    pub about: str = ""
+    /// Its arguments, as its owner writes them: "<path>".
+    pub hint: str = ""
+    pub aliases: Vec<str> = []
+    /// The agent's own (its logo is beside it), not Baude's.
+    pub agents: bool = false
+}
+
+priv fn own(name: str, about: str, hint: str, move aliases: Vec<str>) -> SlashCommand {
+    SlashCommand { name: name.clone(), about: about.clone(), hint: hint.clone(), aliases: move aliases }
+}
+
+pub fn own_commands() -> Vec<SlashCommand> {
+    [
+        own("new", words.slash_commands.r#new(), "", ["clear"])
+        own("cd", words.slash_commands.cd(), "<path>", [])
+        own("btw", words.slash_commands.btw(), "<question>", [])
+        own("login", words.slash_commands.login(), "[--console | --sso | --email <address>]", [])
+        own("logout", words.slash_commands.logout(), "", [])
+    ]
+}
+
+/// The agent's commands from its host's `Info.init`: {commands: [{name, description, argumentHint, aliases}]}.
+pub fn commands_said(init: str) -> Vec<SlashCommand> {
+    let out: Vec<SlashCommand> = []
+    let c = std.json.Cursor.new(init)
+    if !(kind_of(c) is .Object) { return move out }
+    let .Some(list) = node_at(c, "commands") else { return move out }
+    let each = list
+    while next_of(mut each) is .Some(x) {
+        let one = SlashCommand { name: text_at(x, "name"), about: text_at(x, "description"), hint: text_at(x, "argumentHint"), agents: true }
+        if node_at(x, "aliases") is .Some(names) {
+            let n = names
+            while next_of(mut n) is .Some(a) { let t = try { a.as_str()? } catch { _ => "" }; if t != "" { one.aliases.push(move t) } }
+        }
+        if one.name != "" { out.push(move one) }
+    }
+    out
+}
+
+/// Baude's own, then the agent's by name, none that has a name of Baude's.
+pub fn all_commands(init: str) -> Vec<SlashCommand> {
+    let out = own_commands()
+    let taken: Vec<str> = []
+    for c in out { taken.push(c.name.clone()); for a in c.aliases { taken.push(a.clone()) } }
+    let theirs = commands_said(init)
+    theirs.retain(|c| !taken.contains(c.name))
+    theirs.sort_by(|a, b| a.name.cmp(b.name))
+    for c in move theirs { out.push(move c) }
+    out
+}
+
+/// Which of `all` fit `typed`, best first: names it starts, other names it starts, names it's in, then what they do.
+pub fn matching_commands(all: Vec<SlashCommand>, typed: str) -> Vec<u64> {
+    let q = typed.lower()
+    let found: [Vec<u64>; 4] = [[], [], [], []]
+    for i in 0..all.len() {
+        let name = all[i].name.lower()
+        let rank: u64 = if name.starts_with(q) { 0 }
+            else if all[i].aliases.any(|a| a.lower().starts_with(q)) { 1 }
+            else if name.contains(q) || all[i].aliases.any(|a| a.lower().contains(q)) { 2 }
+            else if q != "" && all[i].about.lower().contains(q) { 3 }
+            else { 4 }
+        if rank < 4 { found[rank].push(i) }
+    }
+    let out: Vec<u64> = []
+    for f in found { for i in f { out.push(i) } }
+    out
+}
+
+/// The dim line beside a command: its other names, its arguments, the first line of what it does.
+pub fn SlashCommand.line(c: SlashCommand) -> str {
+    let out = ""
+    if c.aliases.len() > 0 {
+        let names = ""
+        for a in c.aliases { if names != "" { names.push(", ") }; names.push("/${a}") }
+        out.push(words.slash_commands.also(names))
+    }
+    for t in [c.hint.clone(), c.about[0..std.bytes.find_byte(c.about, 0, c.about.len, 10)].clone()] {
+        if t == "" { continue }
+        if out != "" { out.push(" · ") }
+        out.push(t)
+    }
+    out
+}
+
+/// What a message that's one of Baude's own commands asks for.
+@derive(Eq, Show)
+pub enum Own {
+    New
+    /// The folder, "~" for /cd alone.
+    Cd(str)
+    /// The question, "" when there was none.
+    Btw(str)
+    /// What follows /login, for `claude auth login`.
+    Login(Vec<str>)
+    Logout
+}
+
+pub fn own_command(text: str) -> Option<Own> {
+    let t = text.trim()
+    if !t.starts_with("/") { return .None }
+    let end: u64 = 1
+    while end < t.len && t.byte(end) > 32 { end += 1 }
+    let name = t[1..end].clone()
+    let rest = t[end..t.len].trim().clone()
+    if (name == "new" || name == "clear") && rest == "" { return .Some(.New) }
+    if name == "cd" { return .Some(.Cd(if rest == "" { "~" } else { move rest })) }
+    if name == "btw" { return .Some(.Btw(move rest)) }
+    if name == "logout" && rest == "" { return .Some(.Logout) }
+    if name == "login" {
+        let args: Vec<str> = []
+        for a in rest.split_whitespace() { args.push(a.clone()) }
+        return .Some(.Login(move args))
+    }
+    .None
+}

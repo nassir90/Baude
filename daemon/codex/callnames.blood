@@ -1,0 +1,195 @@
+/// A tool call an ACP agent names by a title, given the name and input Claude Code's tool for the same thing has.
+namespace daemon.codex
+
+pub struct Call { name: str, input: std.json.Value }
+
+/// Whether a server's or tool's name can be one: letters, digits, _ and -.
+priv fn name_byte(c: u8) -> bool { word_byte(c) || c == '-' }
+
+/// An MCP server's name as it's in its tools' (mcp__<server>__<tool>): a letter that can't be in one is a _.
+pub fn server_key(server: str) -> str {
+    let out = ""
+    for at in 0..server.len {
+        let c = server.byte(at)
+        if name_byte(c) { out.push(server[at..at + 1]) } else if c < 128 || c >= 192 { out.push("_") } // (once for a letter of several bytes)
+    }
+    out
+}
+
+priv fn told_in(v: std.json.Value, key: str) -> bool { daemon.js.text_in(v, key).trim().len > 0 }
+
+/// A quoted text without its quotes, as JSON or Go's %q has it.
+priv fn unquoted(quoted: str) -> str {
+    if daemon.js.parse(quoted) is .Some(v) { if v.as_str() is .Some(s) { return s.clone() } }
+    let out = ""
+    let escaped = false
+    for c in quoted[1..quoted.len - 1].chars() {
+        if escaped {
+            escaped = false
+            if c == 'n' { out.push("\n") } else if c == 'r' { out.push("\r") } else if c == 't' { out.push("\t") } else { out.push_char(c) }
+        } else if c == '\\' { escaped = true } else { out.push_char(c) }
+    }
+    out
+}
+
+/// "example.com", with or without its scheme.
+priv fn is_domain(text: str) -> bool {
+    let host = if text.starts_with("https://") { text[8..text.len].clone() } else if text.starts_with("http://") { text[7..text.len].clone() } else { text.clone() }
+    let parts = host.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts {
+        if p.len == 0 { return false }
+        for i in 0..p.len { let c = p.byte(i); if !name_byte(c) || c == '_' { return false } }
+    }
+    true
+}
+
+/// A web search's title (`"<query>" on Web`, or `on <domain>`): its query and its domain, "" for the whole web.
+pub fn web_search(title: str) -> Option<(str, str)> {
+    let t = title.trim()
+    if !t.starts_with("\"") { return .None }
+    let end: u64 = 1
+    while end < t.len && t.byte(end) != '"' { end += if t.byte(end) == '\\' { 2 } else { 1 } }
+    if end >= t.len { return .None }
+    let rest = t[end + 1..t.len].clone()
+    let said = rest.trim_start()
+    if said.len == rest.len || !said.starts_with("on") { return .None }
+    let after = said[2..said.len].clone()
+    let target = after.trim_start()
+    if target.len == after.len || target.len == 0 || target.contains(" ") || target.contains("\t") || target.contains("\n") { return .None }
+    let query = unquoted(t[0..end + 1])
+    if target.lower() == "web" { return .Some((query, "")) }
+    if is_domain(target) { .Some((query, target)) } else { .None }
+}
+
+/// An MCP tool agy called ({ServerName, ToolName, Arguments}, titled "MCP Tool <name>") as Claude Code names one, with
+/// its own arguments (BaudeInternal#699).
+priv fn mcp_call(input: std.json.Value) -> Option<Call> {
+    let server = daemon.js.text_in(input, "ServerName").trim()
+    let tool = daemon.js.text_in(input, "ToolName").trim()
+    if server.len == 0 || tool.len == 0 || input.get_view("CommandLine").is_some() || input.get_view("command").is_some() { return .None }
+    let args = part(input, "Arguments")
+    // (as JSON text, as some of its calls give them)
+    if daemon.js.opt_text(input, "Arguments") is .Some(text) { args = daemon.js.message(text) ?? nothing() }
+    .Some(Call { name: "mcp__${server_key(server)}__$tool", input: args })
+}
+
+priv fn step_status(said: str) -> str {
+    let s = said.trim().lower()
+    if one_of(s, ["completed", "complete", "done", "finished"]) { return "completed" }
+    if one_of(s, ["in_progress", "in-progress", "running", "active", "current"]) { return "in_progress" }
+    "pending"
+}
+
+/// agy's update_steps list ([{status, title}]) as TodoWrite's todos.
+priv fn todos_of(input: std.json.Value) -> Option<std.json.Value> {
+    if input.len() != 1 { return .None }
+    let steps = input.get_view("steps")?
+    if !steps.is_array() || steps.len() == 0 { return .None }
+    let out: Vec<std.json.Value> = []
+    for at in 0..steps.len() {
+        let step = steps.at_view(at)?
+        let title = daemon.js.opt_text(step, "title")?
+        out.push(daemon.js.obj([("content", daemon.js.s(title)), ("status", daemon.js.s(step_status(daemon.js.said_in(step, "status"))))]))
+    }
+    .Some(daemon.js.list(out))
+}
+
+/// A member as another tool names it: agy's name, the other's.
+struct Named { from: str, to: str }
+
+/// agy's own tool by the arguments that say which it is: Claude Code's name for it, and each argument as that has it.
+/// An argument not named here is kept as it came.
+priv fn own_tool(input: std.json.Value, kind: str) -> Option<(str, Vec<Named>)> {
+    if input.get_view("CommandLine").is_some() {
+        return .Some(("Bash", [Named { from: "CommandLine", to: "command" }, Named { from: "toolSummary", to: "description" }, Named { from: "Cwd", to: "cwd" }]))
+    }
+    let path = input.get_view("Path").is_some()
+    if path && input.get_view("Target").is_some() && input.get_view("Replacement").is_some() {
+        return .Some(("Edit", [Named { from: "Path", to: "file_path" }, Named { from: "Target", to: "old_string" }, Named { from: "Replacement", to: "new_string" }]))
+    }
+    if path && input.get_view("Content").is_some() { return .Some(("Write", [Named { from: "Path", to: "file_path" }, Named { from: "Content", to: "content" }])) }
+    if input.get_view("Prompt").is_some() && input.get_view("TypeName").is_some() {
+        return .Some(("Agent", [Named { from: "Prompt", to: "prompt" }, Named { from: "Role", to: "description" }, Named { from: "TypeName", to: "subagent_type" }]))
+    }
+    if path && (kind.len == 0 || kind == "read") { return .Some(("Read", [Named { from: "Path", to: "file_path" }])) }
+    .None
+}
+
+priv fn own_call(input: std.json.Value, kind: str) -> Option<Call> {
+    if mcp_call(input) is .Some(c) { return .Some(c.clone()) }
+    if todos_of(input) is .Some(todos) { return .Some(Call { name: "TodoWrite", input: daemon.js.obj([("todos", todos.clone())]) }) }
+    let (name, names) = own_tool(input, kind)?
+    let start: Option<i64> = if name == "Read" { daemon.js.opt_int(input, "StartLine") } else { .None }
+    let end = daemon.js.opt_int(input, "EndLine") ?? -1
+    let out: Vec<(str, std.json.Value)> = []
+    if input is .Object { keys, values } {
+        for at in 0..input.len() {
+            let key = keys.get(at).clone()
+            if start.is_some() && (key == "StartLine" || (key == "EndLine" && end >= (start ?? 0))) { continue }
+            for n in names { if n.from == key { key = n.to.clone(); break } }
+            out.push((move key, values.get(at).clone()))
+        }
+    }
+    if start is .Some(from) {
+        out.push(("offset", daemon.js.i(from)))
+        if end >= from { out.push(("limit", daemon.js.i(end - from + 1))) }
+    }
+    .Some(Call { name, input: daemon.js.obj(move out) })
+}
+
+/// The name an ACP call's card goes by when its arguments don't say which tool it is, "" for a kind without one.
+priv fn kind_name(kind: str) -> str {
+    for (from, to) in [("read", "Read"), ("edit", "Edit"), ("delete", "Delete"), ("move", "Move"), ("search", "Search"), ("execute", "Bash"), ("think", "Think"), ("fetch", "WebFetch"), ("switch_mode", "Mode")] {
+        if from == kind { return to.clone() }
+    }
+    ""
+}
+
+/// A title's first line, at most 40 characters.
+priv fn cut_title(title: str) -> str {
+    let first = title.trim()
+    let lines = split_lines(first)
+    if lines.len() > 0 { first = lines[0].trim() }
+    if first.char_count() <= 40 { return first }
+    let out = ""
+    let n: u64 = 0
+    for c in first.chars() { if n == 39 { break }; out.push_char(c); n += 1 }
+    "${out.trim_end()}…"
+}
+
+/// A name a tool can have: 1 to 64 letters, digits, _ and -.
+priv fn is_name(text: str) -> bool {
+    if text.len == 0 || text.len > 64 { return false }
+    for at in 0..text.len { if !name_byte(text.byte(at)) { return false } }
+    true
+}
+
+/// A titled call named: by its arguments, else by its ACP kind ("" when it doesn't say), its title then kept as its
+/// description; a search of the web by its title. Any other is as it came.
+pub fn named_call(title: str, input: std.json.Value, kind: str) -> Call {
+    if web_search(title) is .Some(found) {
+        let out = if input.is_object() { input.clone() } else { nothing() }
+        if !told_in(out, "query") && found.0.len > 0 { daemon.js.put(mut out, "query", daemon.js.s(found.0)) }
+        if !told_in(out, "domain") && found.1.len > 0 { daemon.js.put(mut out, "domain", daemon.js.s(found.1)) }
+        return Call { name: "WebSearch", input: out }
+    }
+    if !input.is_object() { return Call { name: title.clone(), input: if input.is_null() { nothing() } else { input.clone() } } }
+    if own_call(input, kind) is .Some(c) { return c.clone() }
+    if told_in(input, "query") && one_of(kind, ["", "search", "fetch"]) {
+        let elsewhere = false
+        let only = true
+        for key in keys_of(input) {
+            if one_of(key, ["path", "file_path", "pattern", "directory", "dir", "url", "SearchPath", "Directory", "TargetFile", "AbsolutePath"]) { elsewhere = true }
+            if key != "query" && key != "domain" { only = false }
+        }
+        if !elsewhere && (kind.len > 0 || only) { return Call { name: "WebSearch", input: input.clone() } }
+    }
+    let by_kind = kind_name(kind)
+    if by_kind.len == 0 && is_name(title) { return Call { name: title.clone(), input: input.clone() } }
+    let out = input.clone()
+    let said = title.trim()
+    let name = if by_kind.len > 0 { by_kind } else { cut_title(said) }
+    if said.len > 0 && said != name && !told_in(out, "description") { daemon.js.put(mut out, "description", daemon.js.s(said)) }
+    Call { name, input: out }
+}

@@ -1,0 +1,158 @@
+/// The usage row of ☰: the subscription the chat runs under, and its limits.
+namespace views.frame
+
+/// Whose usage: a host's, a program's, one of its accounts ("" for the CLI's own).
+@derive(Eq)
+struct Whose { host: str, program: str, id: str }
+
+/// What a host said of a subscription's limits.
+struct Spent { whose: Whose, read: Option<client.UsageRead> = .None, stale: bool = true, asked: u64 = 0 }
+
+/// Read again once it's this old.
+const USAGE_MS: u64 = 30000
+
+/// What the row shows: `lines` `.None` till its limits are known.
+struct Usage { name: str, lines: Option<client.LimitLines> = .None, stale: bool = false }
+
+/// The subscription the chat there runs under: Claude's for a model that's on none.
+fn whose(s: views.Model, at: views.At) -> Option<Whose> {
+    let i = host_of(s, at)?
+    let program = client.program_of(runs(s, at).model)
+    if program == "" { program = "claude" }
+    let id = if s.areas.frame.accounts.get_view_str(s.app.hosts[i].key) is .Some(all) { client.new_account(program, s.seats[draft_seat(s, at)].frame.draft.account, all) } else { "" }
+    if chat_of(s, at) is .Some((h, j)) { id = if s.app.hosts[h].sessions[j].account is .Some(a) { a.id.clone() } else { "" } }
+    .Some(Whose { host: s.app.hosts[i].key.clone(), program, id })
+}
+
+fn usage(s: views.Model, at: views.At) -> Option<Usage> {
+    let w = whose(s, at)?
+    let u = Usage { name: words.subscriptions.checking(), stale: true }
+    let .Some(all) = s.areas.frame.accounts.get_view_str(w.host) else { return .Some(u) }
+    u.name = words.subscriptions.cli_default()
+    let found = false
+    for a in all.accounts { if a.id == w.id { u.name = a.name.clone(); found = true } }
+    // A host with no such subscription has no such row.
+    let cli = match w.program { "claude" => all.claude_cli ?? true, "antigravity" => all.antigravity_cli, _ => all.codex_usage }
+    if !found && !cli { return .None }
+    let spent = s.areas.frame.spent
+    if !(spent is .Some(x) && x.whose == w) { return .Some(u) }
+    if spent is .Some(x) { let of = lines_of(s, x); u.stale = of.stale; u.lines = move of.lines }
+    .Some(u)
+}
+
+priv fn lines_of(s: views.Model, x: Spent) -> Usage {
+    let u = Usage { name: "", stale: x.stale }
+    if x.read is .Some(_) { u.lines = .Some(client.menu_lines(x.read, s.now().to_f64() / 1000.0, s.app.zone)) }
+    u
+}
+
+const LIMIT_GAP: f32 = 8.0
+/// Between two beside each other.
+const LIMIT_APART: f32 = 14.0
+const METER: f32 = 16.0
+
+fn Usage.tall(u: Usage, l: look.Look) -> f32 {
+    let line = l.line(kit.TEXT)
+    let one = line + 4.0 + METER
+    // (two till they're known)
+    let inside = 2.0 * one + LIMIT_GAP
+    if u.lines is .Some(x) {
+        inside = 0.0
+        if x.said != "" { inside = line }
+        else {
+            for g in x.groups {
+                if g.heading != "" { inside += line + LIMIT_GAP }
+                inside += ((g.cells.len() + x.columns - 1) / x.columns).to_f32() * (one + LIMIT_GAP)
+            }
+            inside += x.notes.len().to_f32() * (line + LIMIT_GAP) - LIMIT_GAP
+        }
+    }
+    12.0 + line + 6.0 + inside
+}
+
+/// ☰ opened: its subscription's limits, asked of its host unless they were just now.
+fn ask_usage(mut s: views.Model, at: views.At) {
+    let .Some(w) = whose(s, at) else { return }
+    if s.areas.frame.accounts.get_view_str(w.host) is .None { ask_accounts(mut s, w.host) }
+    let now = s.now()
+    // (another's: as tall as the last was, the likeliest till it's told)
+    let last = if s.areas.frame.spent is .Some(x) && x.whose != w && x.read is .Some(_) { lines_of(s, x).tall(s.look) } else { 0.0 }
+    s.areas.frame.held = last
+    if s.areas.frame.spent is .Some(x) { if x.whose == w && now < x.asked + USAGE_MS { return } }
+    let same = if s.areas.frame.spent is .Some(x) { x.whose == w } else { false }
+    if same { if let_spent(mut s) is .Some(x) { s.areas.frame.spent = .Some(Spent { asked: now, stale: true, ..x }) } }
+    else { s.areas.frame.spent = .Some(Spent { whose: w.clone(), asked: now }) }
+    let provider: wire.AccountsProvider = match w.program { "codex" => .Codex, "antigravity" => .Antigravity, _ => .Claude }
+    let _ = s.app.ask(w.host, .Frame, "usage ${w.program} ${w.id}", wire.Accounts { what: .Usage, provider, id: .Some(w.id.clone()) }.write())
+}
+
+priv fn let_spent(mut s: views.Model) -> Option<Spent> { std.mem.replace(mut s.areas.frame.spent, .None) }
+
+fn usage_answered(mut s: views.Model, r: client.Reply) {
+    let parts = r.tag.splitn(" ", 3)
+    if parts.len() < 3 { return }
+    let mine = if s.areas.frame.spent is .Some(x) { x.whose.host == r.host && x.whose.program == parts[1] && x.whose.id == parts[2] } else { false }
+    // Another chat's by now: dropped.
+    if !mine { return }
+    let .Some(x) = let_spent(mut s) else { return }
+    s.areas.frame.held = std.num.max<f32>(s.areas.frame.held, lines_of(s, x).tall(s.look))
+    s.areas.frame.spent = .Some(Spent { read: .Some(client.usage_in(r)), stale: false, ..x })
+}
+
+/// `wide`: its limits' lines.
+fn usage_row(l: look.Look, u: Usage, wide: f32, mut v: ui.View<views.Msg>) {
+    let c = l.c
+    let faint = v.style(ui.Style { opacity: if u.stale { kit.faded(l, 0.5) } else { 1.0 } })
+    v.col("usage", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets { left: 24.0, top: 6.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+        kit.text(l, mut v, "name", first(u.name, 34), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        let .Some(x) = u.lines else {
+            v.col("limits", ui.Box { gap: LIMIT_GAP, style: faint }) { mut v => for i in 0u64..2u64 { limit(l, i, if i == 0 { words.subscriptions.week() } else { words.subscriptions.five_hour() }, "", .None, wide, false, mut v) } }
+            return
+        }
+        if x.said != "" { kit.text(l, mut v, "said", x.said, kit.TEXT, kit.dim(l)); return }
+        v.col("limits", ui.Box { gap: LIMIT_GAP, style: faint }) { mut v =>
+            let each = std.f32.floor((wide - LIMIT_APART * (x.columns - 1).to_f32()) / x.columns.to_f32())
+            for g in 0..x.groups.len() {
+                let cells = x.groups[g].cells
+                if x.groups[g].heading != "" { v.col_at("head", g, ui.Box { h: .Fixed(l.line(kit.TEXT)) }) { mut v => kit.text(l, mut v, "name", x.groups[g].heading, kit.TEXT, kit.ink(l), look.SANS_BOLD) } }
+                for i in 0..(cells.len() + x.columns - 1) / x.columns {
+                    v.row_at("line", g * 100 + i, ui.Box { h: .Hug, gap: LIMIT_APART }) { mut v =>
+                        for j in i * x.columns..std.num.min<u64>((i + 1) * x.columns, cells.len()) { limit(l, j, cells[j].name, cells[j].resets, .Some((cells[j].fraction, cells[j].percent.clone())), if cells[j].lone { wide } else { each }, x.columns > 1, mut v) }
+                    }
+                }
+            }
+            for i in 0..x.notes.len() { v.col_at("note", i, ui.Box { h: .Fixed(l.line(kit.TEXT)) }) { mut v => kit.text(l, mut v, "said", x.notes[i], kit.TEXT, kit.dim(l)) } }
+        }
+    }
+}
+
+priv fn limit(l: look.Look, i: u64, called: str, resets: str, full: Option<(f64, str)>, wide: f32, half: bool, mut v: ui.View<views.Msg>) {
+    // (in half the room its time's smaller, for the name's sake)
+    let small = if half { kit.SMALL } else { kit.TEXT }
+    let gap: f32 = if half { 4.0 } else { 6.0 }
+    v.col_ix(i, ui.Box { w: .Fixed(wide), gap: 4.0 }) { mut v =>
+        v.row("top", ui.Box { h: .Fixed(l.line(kit.TEXT)), gap, align: .Center }) { mut v =>
+            let name = kit.cut(l, mut v, called, kit.TEXT, wide - (if resets != "" { l.wide(resets, small) + gap } else { 0.0 }))
+            kit.text(l, mut v, "limit", name, kit.TEXT, kit.ink(l))
+            v.space()
+            if resets != "" { kit.text(l, mut v, "resets", resets, small, kit.dim(l)) }
+        }
+        meter(l, full, wide, mut v)
+    }
+}
+
+/// How full a limit is: a bar with its percentage in it.
+priv fn meter(l: look.Look, full: Option<(f64, str)>, w: f32, mut v: ui.View<views.Msg>) {
+    let c = l.c
+    let part = if full is .Some(x) { x.0.to_f32() } else { 0.0 }
+    let trough = v.style(ui.Style { bg: .Some(kit.glaze_on(l, c.dialog_bg_color, c.window_fg_color, 0.1)), radius: 5.0, clip_children: true })
+    let filled = v.style(ui.Style { bg: .Some(c.accent_bg_color), radius: 5.0 })
+    v.stack("meter", ui.Box { w: .Fixed(w), h: .Fixed(METER), style: trough }) { mut v =>
+        if part > 0.0 { v.rect("full", ui.Box { w: .Fixed(w * part), h: .Fill, style: filled }) }
+        if full is .Some(x) {
+            v.row("said", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                kit.text(l, mut v, "percent", x.1, kit.SMALL, if part > 0.12 { c.accent_fg_color } else { kit.ink(l) })
+            }
+        }
+    }
+}

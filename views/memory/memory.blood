@@ -1,0 +1,489 @@
+/// A Bot's memory: its Home and its other pages, read and written in one page (`Sheet`), with what its agent changed waiting in
+/// it to be accepted or rejected. `State.docs` holds every notebook's pages, the Shared one's and Record's too.
+namespace views.memory
+
+pub enum Msg {
+    On(SheetEv)
+    /// A page picked, from the list, the breadcrumb or a link.
+    Open(str)
+    Fold(str)
+    /// The list of pages shown or not; its edge dragged.
+    List
+    Edge(f32, ui.DragKind)
+    /// A row of the page's own menu.
+    Text(TextDo)
+    /// ↑ and ↓ in the bar.
+    Step(i64)
+    /// Accept or Reject down; let go, over it or elsewhere.
+    Hold(bool)
+    LetGo(bool)
+    /// Find's box, its arrows (on?), and away with it.
+    Look(ui.InputEvent)
+    FindStep(bool)
+    Unlook
+    /// The caret's next blink, at that time.
+    Blink(u64)
+    /// A row of @'s list put in; a press beside them.
+    Take(u64)
+    None
+    /// This Bot's docs shown in Record.
+    Record
+    /// Time to look: something's to be saved, a button's held.
+    Tick
+}
+
+/// What the app keeps once.
+pub struct State {
+    pub docs: client.DocsState = client.DocsState {}
+    /// Words that are right after all, in every page and Record's.
+    fine: Vec<str> = []
+    /// Where a notebook was last shown: what's said of it is said there.
+    seen: Vec<(client.Item, views.At)> = []
+    /// What's written and not on its host yet is in a file here: whether that's been asked for, and read; as it was last written.
+    asked_pages: bool = false
+    knows_pages: bool = false
+    pages: str = ""
+}
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    pub sheet: Sheet = Sheet {}
+    book: Option<client.Item> = .None
+    list: bool = false
+    list_w: f32 = LIST
+    list_pull: Option<f32> = .None
+    /// Pages left by a link or the list, for Back.
+    back: Vec<str> = []
+    /// Its chat's agent is at work: when it's done the pages are read again.
+    works: bool = false
+    w: f32 = 0.0
+    h: f32 = 0.0
+    current: u64 = NONE
+    names: Option<Names> = .None
+    /// The button that's down.
+    held: Option<bool> = .None
+    finds: Finds = Finds {}
+    /// The time by the last event, ns.
+    clock: u64 = 0
+}
+
+const NONE: u64 = 999999999
+const LIST: f32 = 200.0
+const LIST_LEAST: f32 = 150.0
+const LIST_SHUT: f32 = 24.0
+
+// ---- whose, and which page
+
+/// The notebook its page shows there: the open chat's Bot's.
+fn book_of(s: views.Model, at: views.At) -> Option<client.Item> {
+    if is_shared(s, at) { return s.areas.memory.docs.shared_book(s.app.hosts, seconds(s)) }
+    let p = s.here(at)
+    if p.id == "" { return .None }
+    let h = s.app.host_at(p.host)?
+    let i = s.app.hosts[h].sessions.find_index(|x| x.id == p.id)?
+    client.memory_of(s.app.hosts, client.Item { host: p.host.clone(), id: p.id.clone() }, s.app.hosts[h].sessions[i])
+}
+
+/// Whether the open chat has a Memory page: it's a Bot's, or under one.
+pub fn has(s: views.Model, at: views.At) -> bool { book_of(s, at) is .Some(_) }
+
+fn is_shared(s: views.Model, at: views.At) -> bool { at.pane != 0 && views.shared_book(s.windows[s.window(at)].page_at(at.pane)) }
+
+/// Which hosts have a Shared notebook is asked as it's opened, and as one that's come back while none is found.
+fn look_for_shared(mut s: views.Model, at: views.At) {
+    let did = s.areas.memory.docs.find_shared(s.app.hosts, seconds(s))
+    go(mut s, at, move did)
+    // (those that don't say are waited for no longer than this)
+    s.later(at, 5100, .Memory(.Tick), "memory.shared")
+}
+
+fn seconds(s: views.Model) -> f64 { s.app.now.to_f64() / 1000.0 }
+
+/// Sends what the pages want sent and says what they want said, and wakes when they're next due.
+fn go(mut s: views.Model, at: views.At, move did: client.Did) {
+    for r in did.ask { let _ = s.app.ask(r.host, .Memory, r.tag, r.body.clone()) }
+    for t in did.tell { s.toast(at, t, "", .None, 4000, "memory") }
+    if s.seats[s.seat(at)].memory.held is .Some(_) { s.later(at, 16, .Memory(.Tick), "memory.hold") }
+    // (whatever ends the app, no more than this of what's written is gone)
+    if s.areas.memory.docs.wake() is .Some(_) { if !s.is_later("memory.keep") { s.later(at, 1000, .Memory(.Tick), "memory.keep") } }
+    if s.areas.memory.docs.wake() is .Some(t) { s.later(at, (std.num.max<f64>(t - seconds(s), 0.0) * 1000.0).to_u64() + 1, .Memory(.Tick), "memory.tick") }
+    s.touch(.Memory)
+}
+
+const PAGES: str = "pages.json"
+
+fn keep_pages(mut s: views.Model) {
+    // (what an earlier run left isn't known yet: writing now would lose it)
+    if !s.areas.memory.knows_pages { return }
+    let text = s.areas.memory.docs.kept()
+    if text == s.areas.memory.pages { return }
+    s.areas.memory.pages = text.clone()
+    s.app.call(.Memory, "keep pages", .Keep, "{\"name\":\"${PAGES}\",\"text\":${client.quoted(text)}}")  // (untyped: this app's own file, kept by the shell)
+}
+
+/// What an earlier run had unsaved, saved now whichever page is shown.
+fn pages_came(mut s: views.Model, text: str) {
+    s.areas.memory.knows_pages = true
+    s.areas.memory.pages = text.clone()
+    s.areas.memory.docs.restore(text)
+    if text == "" { return }
+    let hosts = [h.key.clone() for h in s.app.hosts]
+    for h in hosts { let did = s.areas.memory.docs.listed(s.app.hosts, h); go(mut s, views.At {}, move did) }
+}
+
+/// The page's notebook taken up as the chat changes, and its page and room given to the sheet. True: something's another.
+fn now(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    let book = book_of(s, at)
+    let changed = false
+    if book != s.seats[i].memory.book {
+        s.seats[i].memory.book = book.clone()
+        s.seats[i].memory.back.clear()
+        changed = true
+        if s.seats[i].memory.finds.open { s.seats[i].memory.finds = Finds {}; s.seats[i].memory.sheet.find([], 0) }
+        if book is .Some(b) {
+            take_up(mut s, at, b)
+            // (opened while its host's away it's the copy, and says so; one that's open as its host goes is written in all the same, and saved
+            // once it's back, and on a phone each is)
+            let there = if s.app.host_at(b.host) is .Some(h) { !(s.app.hosts[h].link is .Away) } else { false }
+            if !there && !s.look.touch { s.areas.memory.docs.away(b.host) }
+        }
+    }
+    let .Some(b) = book else { return changed }
+    // A turn's over: its agent may have written in them.
+    let p = s.here(at)
+    let works = false
+    if s.app.host_at(p.host) is .Some(h) { if s.app.hosts[h].sessions.find_index(|x| x.id == p.id) is .Some(k) { works = s.app.hosts[h].sessions[k].state is .Working } }
+    if s.seats[i].memory.works && !works { let did = s.areas.memory.docs.refresh(s.app.hosts, b); go(mut s, at, move did) }
+    s.seats[i].memory.works = works
+    let moved = sheet_now(mut s, i, b)
+    look_at_spelling(mut s, at, .Memory)
+    found_now(mut s, i) || moved || changed
+}
+
+fn take_up(mut s: views.Model, at: views.At, b: client.Item) {
+    s.areas.memory.seen.retain(|x| x.0 != b)
+    s.areas.memory.seen.push((b.clone(), at))
+    let did = s.areas.memory.docs.show(s.app.hosts, b)
+    go(mut s, at, move did)
+}
+
+/// The look its text is drawn in: the chat's, as large as ⌘+ made that.
+pub fn page_look(s: views.Model) -> look.Look { look.Look { text: s.look.text * s.app.prefs.zoom().to_f32(), ..s.look.clone() } }
+
+fn page_name(b: client.Item, page: str) -> str { "${b.host}\n${b.id}\n${page}" }
+
+fn sheet_now(mut s: views.Model, i: u64, b: client.Item) -> bool {
+    let l = page_look(s)
+    let full = s.app.prefs.flag(.FullWidth)
+    let (w, h) = (s.seats[i].memory.w, s.seats[i].memory.h)
+    let .Some(k) = s.areas.memory.docs.book(b) else { return false }
+    let .Some(p) = k.page() else { return false }
+    if !p.came { return false }
+    let current = p.current()
+    s.seats[i].memory.sheet.decided = p.decided == p.turn
+    let changed = s.seats[i].memory.sheet.put(l, page_name(b, k.shown), p.tracked, p.turn, current, p.can_write() && s.app.docs_refused(b.host, b.id) is .None, full, ground(l), k.pages.len(), |name| k.has_file(k.page_named(name)), w, h)
+    let c = current ?? NONE
+    if c != s.seats[i].memory.current && w > 0.0 {
+        let first = s.seats[i].memory.current == NONE
+        s.seats[i].memory.current = c
+        if !first { if current is .Some(n) { s.seats[i].memory.sheet.show_change(l, n); return true } }
+    }
+    changed
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let t = seconds(s)
+    if m is .Tick {
+        let did = s.areas.memory.docs.tick(s.app.hosts, t)
+        keep_pages(mut s)
+        if !s.areas.memory.docs.holding() { s.seats[i].memory.held = .None }
+        s.seats[i].memory.sheet.at(s.app.now * 1000000)
+        go(mut s, at, move did)
+        let _ = now(mut s, at)
+        return
+    }
+    let .Some(b) = s.seats[i].memory.book.clone() else { return }
+    match move m {
+        .On(ev) => {
+            let l = page_look(s)
+            if ev is .In(e) { s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, e.time_ns) }
+            let spot = menu_spot(ev)
+            if ev is .In(e) { if s.seats[i].memory.names is .Some(n) { if n.leaves_enter(e) { s.seats[i].memory.sheet.e.rules.list = false } } }
+            let was = s.seats[i].memory.sheet.e.text.len
+            let typed = if ev is .In(e) { !(e.kind is .Blur | .Move) } else { false }
+            let did = s.seats[i].memory.sheet.hear(l, move ev)
+            let fine = s.areas.memory.fine.clone()
+            s.seats[i].memory.sheet.let_be(fine)
+            if did is .Menu { .. } { if spot is .Some(p) { hang(at, views.menu(at, .Memory, "text"), p, mut cmds) } }
+            let follows = typed && !(did is .List(_) | .Escape | .Follow(_))
+            sheet_did(mut s, at, b, move did)
+            if follows && s.seated(at) && s.seats[s.seat(at)].memory.book == .Some(b) { follow_names(mut s, at, was) }
+        }
+        .Open(page) => open(mut s, at, b, page, true)
+        .Text(what) => { let l = page_look(s); let did = s.seats[i].memory.sheet.does(l, what); sheet_did(mut s, at, b, move did) }
+        .Fold(page) => s.areas.memory.docs.fold(b, page)
+        .List => { s.seats[i].memory.list = !s.seats[i].memory.list; s.seats[i].memory.list_pull = .None }
+        .Edge(dx, kind) => edge(mut s, i, dx, kind)
+        .Step(by) => { let did = s.areas.memory.docs.step(s.app.hosts, b, by); go(mut s, at, move did) }
+        .Hold(accept) => { if s.app.docs_refused(b.host, b.id) is .Some(_) { return }; s.seats[i].memory.held = .Some(accept); s.areas.memory.docs.press(b, accept, t); go(mut s, at, client.Did.none()) }
+        .LetGo(inside) => { s.seats[i].memory.held = .None; let did = s.areas.memory.docs.let_go(s.app.hosts, inside, t); go(mut s, at, move did) }
+        .Look(ev) => { s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, ev.time_ns); find_typed(mut s, at, move ev) }
+        .FindStep(next) => step_find(mut s, i, next)
+        .Unlook => shut_find(mut s, at)
+        .Blink(ns) => {
+            let (l, small) = (page_look(s), s.look.clone())
+            s.seats[i].memory.clock = std.num.max<u64>(s.seats[i].memory.clock, ns)
+            s.seats[i].memory.sheet.e.tick(l, ns)
+            s.seats[i].memory.finds.field.tick(small, ns)
+        }
+        .Take(n) => take_name(mut s, at, n)
+        .Record => s.app.call(.Memory, "record", .Notes, "{\"do\":\"show\",\"host\":${client.quoted(b.host)},\"notebook\":${client.quoted("bot:${b.id}")}}")
+        .Tick | .None => {}
+    }
+    let _ = now(mut s, at)
+    let next = s.seats[i].memory.sheet.e.next()
+    if next is .None { next = s.seats[i].memory.finds.field.next() }
+    if next is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].memory.clock + d.ns.to_u64()))) }
+}
+
+fn sheet_did(mut s: views.Model, at: views.At, b: client.Item, move did: SheetDid) {
+    let i = s.seat(at)
+    match move did {
+        .Wrote(kept) => wrote(mut s, at, b, kept)
+        .Follow(to) => follow(mut s, at, b, to)
+        .Copy { text, cut } => {
+            s.app.call(.Memory, "copy", .Copy, text)
+            if cut { if s.seats[i].memory.sheet.written() is .Wrote(kept) { wrote(mut s, at, b, kept) } }
+        }
+        .Paste => s.app.call(.Memory, at.tag("paste"), .Paste, "")
+        .Fine { word, learn } => word_fine(mut s, word, learn)
+        .Pick(n) => s.areas.memory.docs.pick(b, n)
+        .Escape => shut_names(mut s, i)
+        .List(key) => {
+            let .Some(n) = s.seats[i].memory.names.clone() else { return }
+            if !n.key(key) { take_name(mut s, at, n.lit); return }
+            s.seats[i].memory.names = .Some(move n)
+            s.touch(.Memory)
+        }
+        .Decide(yes) => { let d = s.areas.memory.docs.decide(s.app.hosts, b, yes, false, seconds(s)); go(mut s, at, move d) }
+        _ => {}
+    }
+    if !s.seated(at) { return }
+    let ms = s.seats[s.seat(at)].memory.sheet.wakes(s.app.now * 1000000)
+    if ms > 0 { s.later(at, ms, .Memory(.Tick), "memory.bar") }
+}
+
+fn wrote(mut s: views.Model, at: views.At, b: client.Item, kept: str) {
+    // (the page its box has, as it was given it: that may have been read again since, and not drawn yet)
+    let i = s.seat(at)
+    let name = page_name(b, "")
+    let page = s.seats[i].memory.sheet.name.clone()
+    if !page.starts_with(name) { return }
+    let given = s.seats[i].memory.sheet.given.clone()
+    let did = s.areas.memory.docs.typed(b, page[name.len..page.len].clone(), given, kept, seconds(s))
+    go(mut s, at, move did)
+}
+
+fn open(mut s: views.Model, at: views.At, b: client.Item, page: str, remember: bool) {
+    let i = s.seat(at)
+    let was = if s.areas.memory.docs.book(b) is .Some(k) { k.shown.clone() } else { "" }
+    if page == was || page == "" || was == "" { return }
+    if remember { s.seats[i].memory.back.push(was); if s.seats[i].memory.back.len() > 50 { let _ = s.seats[i].memory.back.try_remove(0) } }
+    let did = s.areas.memory.docs.open(s.app.hosts, b, page)
+    s.seats[i].memory.current = NONE
+    go(mut s, at, move did)
+}
+
+/// A link on the page: to another of its pages, a chat, or the web.
+fn follow(mut s: views.Model, at: views.At, b: client.Item, to: LinkTo) {
+    match to {
+        .Page(name) => {
+            let page = if s.areas.memory.docs.book(b) is .Some(k) { k.page_named(name) } else { "" }
+            open(mut s, at, b, page, true)
+        }
+        .Uri(uri) => {
+            let page = if s.areas.memory.docs.book(b) is .Some(k) { k.page_linked(uri) } else { "" }
+            let chat = client.chat_named(uri)
+            if page != "" { open(mut s, at, b, page, true) }
+            else if chat != "" { to_chat(mut s, at, b.host, chat, chat) }
+            else if !views.chat.open_linked(mut s, at, b.host, s.here(at).id, uri) { s.app.call(.Memory, "open", .Url, uri) }
+        }
+        .Name(name) => {
+            let low = std.text.lower(name)
+            let found: Option<(str, str)> = .None
+            for h in s.app.hosts { for x in h.sessions { if found is .None && (x.id == name || std.text.lower(client.chat_title(x)) == low) { found = .Some((h.key.clone(), x.id.clone())) } } }
+            if found is .Some(f) { to_chat(mut s, at, f.0, f.1, name) } else { not_found(mut s, at, name) }
+        }
+    }
+}
+
+fn not_found(mut s: views.Model, at: views.At, name: str) { s.toast(at, words.chat_tile.not_found(name), "", .None, 4000, "memory") }
+
+/// A chat on that host, or whichever host has it.
+fn to_chat(mut s: views.Model, at: views.At, host: str, id: str, name: str) {
+    let on = ""
+    for h in s.app.hosts { if h.sessions.any(|x| x.id == id) && (on == "" || h.key == host) { on = h.key.clone() } }
+    if on == "" { not_found(mut s, at, name) } else { s.show(at, views.Page.chat(on, id)) }
+}
+
+fn edge(mut s: views.Model, i: u64, dx: f32, kind: ui.DragKind) {
+    let to = s.seats[i].memory.list_w + dx
+    // (past its least it's held there, then shut; the page keeps a third of the room there is for both)
+    let both = s.seats[i].memory.w + (s.seats[i].memory.list_pull ?? s.seats[i].memory.list_w)
+    let now = if to < LIST_SHUT { 0.0 } else { std.num.clamp<f32>(to, LIST_LEAST, std.num.max<f32>(both * 0.65, LIST_LEAST)) }
+    match kind {
+        .End => {
+            if now == 0.0 { s.seats[i].memory.list = false } else { s.seats[i].memory.list_w = now }
+            s.seats[i].memory.list_pull = .None
+        }
+        .Cancel => s.seats[i].memory.list_pull = .None
+        _ => s.seats[i].memory.list_pull = .Some(now)
+    }
+}
+
+/// What this area asked for with `s.app.ask(…, .Memory, tag, …)` or `s.app.call(.Memory, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag == "copy" || r.tag == "open" || r.tag == "keep pages" { return }
+    if r.tag == "kept pages" { pages_came(mut s, if r.error != "" || r.body == "" { "" } else { client.text_at(std.json.Cursor.new(r.body), "text") }); return }  // (untyped: this app's own file, kept by the shell)
+    let (at, what) = views.asked(r.tag)
+    if what == "paste-find" { if s.seated(at) { let k = s.seat(at); find_pasted(mut s, k, client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text")) }; return }
+    if what == "paste" {
+        if !s.seated(at) { return }
+        let i = s.seat(at)
+        let .Some(b) = s.seats[i].memory.book.clone() else { return }
+        let l = page_look(s)
+        let did = s.seats[i].memory.sheet.paste(l, client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text"))
+        sheet_did(mut s, at, b, move did)
+        return
+    }
+    if what.starts_with("spelt ") {
+        if r.error != "" || !s.seated(at) { return }
+        let (i, l, fine) = (s.seat(at), page_look(s), fine_words(s))
+        s.seats[i].memory.sheet.spelt(l, what, client.text_at(std.json.Cursor.new(r.body), "text"), fine)
+        s.touch(.Memory)
+        let _ = now(mut s, at)
+        return
+    }
+    let where = shown_at(s, r)
+    let did = s.areas.memory.docs.replied(s.app.hosts, r, seconds(s))
+    keep_pages(mut s)
+    go(mut s, where, move did)
+}
+
+/// The place that notebook was last shown in.
+fn shown_at(s: views.Model, r: client.Reply) -> views.At {
+    let parts = r.tag.split("\n")
+    if parts.len() > 1 { for x in s.areas.memory.seen { if x.0.host == r.host && x.0.id == parts[1] && s.seated(x.1) { return x.1 } } }
+    views.At {}
+}
+
+/// Something a host said that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if !s.areas.memory.asked_pages { s.areas.memory.asked_pages = true; s.app.call(.Memory, "kept pages", .Kept, "{\"name\":\"${PAGES}\"}") }  // (untyped: this app's own file, kept by the shell)
+    if h.op != "sessions" { return }
+    // (a host lists its chats each time it's reached: what's waited for it goes)
+    let did = s.areas.memory.docs.listed(s.app.hosts, h.host)
+    if did.ask.len() > 0 || did.tell.len() > 0 { go(mut s, views.At {}, move did) }
+    for w in 0..s.windows.len() {
+        let at = views.At { window: s.windows[w].id, pane: s.windows[w].now() }
+        if is_shared(s, at) && s.seated(at) && s.seats[s.seat(at)].memory.book is .None { look_for_shared(mut s, at) }
+    }
+}
+
+/// What's in a menu it named: the pages under a part of the breadcrumb.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let i = s.seat(at)
+    if what == "text" { text_menu(s.seats[i].memory.sheet, at, mut m, |d: TextDo| -> views.Msg { msg(at, .Text(d)) }); return }
+    if what != "under" { return }
+    let .Some(b) = s.seats[i].memory.book.clone() else { return }
+    let .Some(k) = s.areas.memory.docs.book(b) else { return }
+    m.least = 140.0
+    for p in k.under(id) { m.add(kit.Item<views.Msg> { label: client.page_short(p), msg: .Some(msg(at, .Open(p.clone()))) }) }
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) { let _ = (s.now(), o.what.len, room.w, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The app's ending: what's written goes now.
+pub fn ending(mut s: views.Model) { let did = s.areas.memory.docs.flush(s.app.hosts); keep_pages(mut s); go(mut s, views.At {}, move did) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = page.id.len
+    if !here { let did = s.areas.memory.docs.flush(s.app.hosts); go(mut s, at, move did); return }
+    let i = s.seat(at)
+    if views.shared_book(page) && s.seats[i].memory.book is .None { look_for_shared(mut s, at) }
+    let book = s.seats[i].memory.book.clone()
+    if book_of(s, at) == book { if book is .Some(b) { take_up(mut s, at, b) } }
+    let _ = now(mut s, at)
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
+    let _ = page.id.len
+    s.focus(at.window, box_id(at))
+}
+
+fn box_id(at: views.At) -> ui.Id { main_id(at).child("room").child("sheet").child("text") }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    if p is .Find && s.seats[i].memory.book is .Some(_) { open_find(mut s, at); return true }
+    if p is .Back {
+        let .Some(b) = s.seats[i].memory.book.clone() else { return false }
+        let .Some(to) = s.seats[i].memory.back.try_pop() else { return false }
+        open(mut s, at, b, to, false)
+        let _ = now(mut s, at)
+        return true
+    }
+    false
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    let place = views.place(at, .Memory)
+    if w.rect_of(place.child("page").child("inside").child("main").child("room")) is .Some(r) { s.seats[i].memory.w = r.w; s.seats[i].memory.h = r.h }
+    let changed = names_after(mut s, at, mut w, t_ns)
+    if now(mut s, at) { changed = true }
+    if changed { s.touch(.Memory) }
+    changed
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    if views.shared_book(page) { return views.Title { text: words.shared_docs.title(), icon: .TextXGeneric } }
+    // (in Record it's one of many tabs: by whose it is)
+    if s.record { if s.app.host_at(page.host) is .Some(h) { for c in s.app.hosts[h].sessions { if c.id == page.id && page.id != "" { return views.Title { text: client.chat_title(c), icon: .DocumentEdit } } } } }
+    views.Title { text: words.bot_memory.title(), icon: .DocumentEdit }
+}
+
+/// What this place keeps over a restart, as JSON, and what it was given back: the list, and from a version before what was written
+/// and not on its host yet.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    if at.pane != 0 { return "" }
+    let i = s.seat(at)
+    "{\"list\":${s.seats[i].memory.list},\"list_w\":${s.seats[i].memory.list_w}}"  // (untyped: this app's own file, kept by the shell)
+}
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    if text == "" { return }
+    let c = std.json.Cursor.new(text)
+    let i = s.seat(at)
+    s.seats[i].memory.list = client.flag_at(c, "list")
+    let w = client.num_at(c, "list_w").to_f32()
+    if w >= LIST_LEAST { s.seats[i].memory.list_w = w }
+    s.areas.memory.docs.restore(client.text_at(c, "unsaved"))
+}

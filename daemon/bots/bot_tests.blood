@@ -1,0 +1,49 @@
+namespace daemon_tests
+
+test "a memory's cut at a line's end within the limit" {
+    assert daemon.bots.memory_cut("  short  ", 100) == ("short", false)
+    assert daemon.bots.memory_cut("one\ntwo\nthree", 9) == ("one\ntwo", true)
+    // (no line's end within it: cut at a character's edge, never inside one)
+    assert daemon.bots.memory_cut("ééé", 3) == ("é", true)
+}
+
+test "a Bot's folder is named after it" {
+    assert daemon.bots.folder_base("Baude") == "Baude"
+    assert daemon.bots.folder_base("Call / Bot: v2?") == "Call - Bot- v2-"
+    assert daemon.bots.folder_base("  ..  ") == "Bot"
+    assert daemon.bots.folder_base(std.text.repeat("x", 100)).len == 64
+    let names = daemon.bots.folder_names("Ada")
+    assert names.len() == 99 && names[0] == "Ada" && names[1] == "Ada 2" && names[98] == "Ada 99"
+}
+
+fn a_bot(id: str, folder: str) -> daemon.chats.Meta { daemon.chats.Meta { id: id.clone(), bot: .Some(daemon.chats.Bot { name: "Ada" }), bot_folder: .Some(folder.clone()) } }
+
+fn ref_read(json: str) -> Option<daemon.bots.BotRef> { daemon.bots.ref_at(daemon.cursor(json), "here") }
+
+test "a Bot as its chats name it" {
+    assert ref_read(r#"{"id":"b1","name":" A\n b ","host":null}"#) == .Some(daemon.bots.BotRef { id: "b1", name: "A b", host: "here" })
+    assert ref_read(r#"{"id":"b1","host":"there"}"#) == .Some(daemon.bots.BotRef { id: "b1", name: "Bot", host: "there" })
+    assert ref_read(r#"{"id":"../x"}"#) is .None
+}
+
+test "a child's clock" {
+    let m = daemon.chats.Meta { bot_child_done: true }
+    assert daemon.bots.child_clock(daemon.chats.Meta {}, false, 5.0) == .Keep
+    assert daemon.bots.child_clock(m, true, 5.0) == .Keep && daemon.bots.child_clock(m, false, 5.0) == .Start
+    m.bot_child_archive_at = .Some(9.0)
+    assert daemon.bots.child_clock(m, true, 5.0) == .Stop && daemon.bots.child_clock(m, false, 5.0) == .Keep
+    assert daemon.bots.child_clock(m, false, 9.0) == .Archive
+    m.bot_child_reused = true
+    assert daemon.bots.child_clock(m, false, 9.0) == .Keep
+}
+
+fn above(memory: str, why: str) -> daemon.bots.Forebear { daemon.bots.Forebear { bot: daemon.bots.BotRef { id: "p", name: "Pa" }, memory: memory.clone(), why: why.clone() } }
+
+test "what a Bot and its children are told" {
+    assert daemon.bots.bot_system("Ada", "/d/Home.md", " ").ends_with("\n\nYour memory is empty so far.")
+    let long = std.text.repeat("0123456789abcde\n", 2100)
+    assert daemon.bots.bot_system("Ada", "/d/Home.md", long).ends_with("That's the first 31 KB of your memory: the rest is in the file. Read it before you rely on what's there, and make the memory shorter.")
+    assert daemon.bots.child_said("Ada", " likes tea ").ends_with("<memory>\nlikes tea\n</memory>")
+    assert daemon.bots.forebears_said([]) == ""
+    assert daemon.bots.forebears_said([above("", ""), above("", "no longer a Bot on this host")]).ends_with("\n\nPa (p): its memory is empty.\n\nPa (p): no longer a Bot on this host.")
+}

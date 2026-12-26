@@ -1,7 +1,0 @@
-{
- "id": "759-shots-stay-in",
- "rows": [],
- "feature": "A picture run (--snapshot) opens nothing in other programs",
- "check": "Given an app run for a picture (--snapshot), when something in it clicks a web address, or asks for a file in the person's editor, in Emission or in Record, then nothing opens anywhere else on the machine and no window comes forward, and the run goes on. Where the system can't be made to refuse that, the run doesn't start and says so. Files still shows its pictures', videos' and documents' thumbnails in such a run.",
- "gpui": "SHOT=chat SCENE_SETUP=rust/scenes/media.sh SIZE=1250x1500 EXTRA=\"--scene linked-web --scene voice:frame-links --scene wait:45000\" rust/scenes/scenes.sh OUT, and the same with --scene voice:files-picture; cargo test -p frontend-gpui --features frontend-gpui/runtime-shaders a_shots_run_opens_nothing_outside"
-}

@@ -1,0 +1,36 @@
+namespace emission_tests
+
+test "what's typed is an address, a file or something to look for" {
+    for (typed, url) in [
+        ("example.com", "https://example.com"), ("127.0.0.1:8080/a b", "https://duckduckgo.com/?q=127.0.0.1%3A8080%2Fa+b"), ("127.0.0.1:8080/lamps", "http://127.0.0.1:8080/lamps")
+        ("localhost:3000", "http://localhost:3000"), ("printer.local", "http://printer.local"), ("[::1]:80/x", "http://[::1]:80/x"), ("tide tables", "https://duckduckgo.com/?q=tide+tables")
+        ("lamps", "https://duckduckgo.com/?q=lamps"), ("about:blank", "about:blank"), ("/tmp/a b.html", "file:///tmp/a%20b.html"), ("~/x.html", "file:///home/otter/x.html"), ("", client.WEB_HOME)
+    ] { assert client.web_address(typed, "/home/otter") == url }
+}
+
+test "a PDF is named after its page, or its site" {
+    assert client.pdf_name("Lamps: a/b", "https://x.test/") == "Lamps a b.pdf"
+    assert client.pdf_name(" ", "https://www.harbour.test/x") == "harbour.test.pdf"
+    assert client.pdf_name("...", "") == "page.pdf"
+}
+
+test "a ref says which frame it's in" {
+    assert (try { emission.frame_parts("ref_5.3", "")? } catch { _ => [] }) == ["ref_5"]
+    assert (try { emission.frame_parts("", "a >> b")? } catch { _ => [] }) == ["a", "b"]
+    assert (try emission.frame_parts("ref_5", "a")) is .Err(_)
+}
+
+test "a REPL's text is tried whole, then by its last value, then as it is" {
+    let one = emission.repl_bodies("1 + 1;")
+    assert one[0] == "return (1 + 1\n);" && one[one.len() - 1] == "1 + 1"
+    let two = emission.repl_bodies("const a = 'x;y'\na.length")
+    assert two.len() == 3 && two[1] == "const a = 'x;y'\n\nreturn (a.length\n);" || two[1].ends_with("return (a.length\n);")
+}
+
+test "keys are named as the page's own, held ones aside" {
+    assert emission.combo("return") == ",\"name\":\"Enter\",\"mods\":[]"
+    assert emission.combo("cmd+shift+a") == ",\"name\":\"a\",\"mods\":[\"cmd\",\"shift\"]"
+    assert emission.combo("A") == ",\"name\":\"a\",\"mods\":[\"shift\"]"
+}
+
+test "cookies' domains are said as sites" { assert emission.sites_of([".www.harbour.test", "harbour.test", "a.shop.co.uk"]) == ["harbour.test", "shop.co.uk"] }

@@ -1,0 +1,30 @@
+/// Something an area wants to do a little later: read a running command's output again, save a page once the typing stops. `on`
+/// of an area has `cmds.after`; what's told by a host, or comes into sight, hasn't.
+namespace views
+
+struct Later { at: At, due: u64, msg: AreaMsg, same: str }
+
+/// Sends `m` to that place `ms` from now. One waiting under the same name is put off till then instead.
+pub fn Model.later(mut s: Model, at: At, ms: u64, move m: AreaMsg, same: str) {
+    s.not_later(same)
+    let due = s.app.now + std.num.max<u64>(ms, 1)
+    s.laters.push(Later { at, due, msg: move m, same: same.clone() })
+    s.wake_at(due)
+}
+
+pub fn Model.not_later(mut s: Model, same: str) { s.laters.retain(|x| x.same != same) }
+
+pub fn Model.is_later(s: Model, same: str) -> bool { s.laters.any(|x| x.same == same) }
+
+/// What's due, from `woken`. Each may ask for more; what one asks of `cmds` goes nowhere, so it's not for moving the keys.
+fn Model.run_laters(mut s: Model) {
+    let cmds = ui.Cmds.new<Msg>()
+    loop {
+        let .Some(i) = s.laters.find_index(|x| x.due <= s.app.now) else { break }
+        let .Some(x) = s.laters.try_remove(i) else { break }
+        area_on(mut s, x.at, x.msg.clone(), mut cmds)
+    }
+    settle(mut s)
+    let next: Vec<u64> = s.laters.map(|x| x.due)
+    for t in next { s.wake_at(t) }
+}

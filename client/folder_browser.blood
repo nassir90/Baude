@@ -1,0 +1,86 @@
+/// Open a folder on another host: a path typed, and the host's folders for it: those in the folder typed (it ends in /), else
+/// those its last part begins. As the Rust app's `client_core::folder_browser`.
+namespace client
+
+fn is_root(p: str) -> bool { p == "/" || (p.len == 3 && p.ends_with(":/")) }
+
+/// Where its last / is, its length if it has none.
+fn last_slash(p: str) -> u64 { let at = p.len; for i in 0..p.len { if p.byte(i) == 47 { at = i } }; at }
+
+/// No / at its end, but a root's; a bare drive is its root.
+fn bare_folder(p: str) -> str {
+    let n = p.len
+    while n > 0 && p.byte(n - 1) == 47 { n -= 1 }
+    if n == 0 { return "/" }
+    if n == 2 && p.byte(1) == 58 { return "${p[0..2]}/" }
+    p[0..n].clone()
+}
+
+/// The path typed, whole: ~ and one with no root are from the host's home, nothing typed is the home.
+pub fn folder_from(typed: str, home: str) -> str {
+    let t = typed.trim().replace("\\", "/")
+    let h = home.replace("\\", "/")
+    if t == "" || t == "~" { return h }
+    if t.starts_with("/") || (t.len >= 2 && t.byte(1) == 58) { return t }
+    let base = bare_folder(h)
+    "${if base == "/" { "" } else { base }}/${if t.starts_with("~/") { t[2..t.len].clone() } else { t }}"
+}
+
+/// The folder Open opens.
+pub fn folder_opened(typed: str, home: str) -> str { bare_folder(folder_from(typed, home)) }
+
+/// What to ask the host for, and what its folders' names must begin with.
+pub fn folder_listing(typed: str, home: str) -> (str, str) {
+    let full = folder_from(typed, home)
+    let t = typed.trim()
+    if full.ends_with("/") || t == "" || t == "~" { return (bare_folder(full), "") }
+    let i = last_slash(full)
+    if i == full.len { return (bare_folder(full), "") }
+    (bare_folder(full[0..i + 1]), full[i + 1..full.len].clone())
+}
+
+/// The folders shown: the one above first, by name, hidden ones once a dot's typed or `hidden`.
+pub fn folders_shown(dir: str, part: str, entries: Vec<wire.DirEntry>, hidden: bool) -> Vec<str> {
+    let low = std.text.lower(part)
+    let out: Vec<str> = []
+    for e in entries { if e.dir && std.text.lower(e.name).starts_with(low) && (hidden || !e.name.starts_with(".") || part.starts_with(".")) { out.push(e.name.clone()) } }
+    out.sort_by_key(|n: str| -> str { std.text.lower(n) })
+    if is_root(dir) || part != "" { return out }
+    let all = [".."]
+    all.append_move(move out)
+    all
+}
+
+/// Tab: the one folder the last part begins, else as much as all of them share; nothing more to put is None.
+pub fn folder_completed(typed: str, part: str, names: Vec<str>) -> Option<str> {
+    if typed.trim() == "" { return .None }
+    if part == "" && !typed.ends_with("/") && !typed.ends_with("\\") { return .Some("${typed}/") }
+    if !std.text.lower(typed).ends_with(std.text.lower(part)) || typed.len < part.len { return .None }
+    let stem = typed[0..typed.len - part.len].clone()
+    let first = ""
+    let (count, shared): (u64, u64) = (0, 0)
+    for n in names {
+        if n == ".." { continue }
+        count += 1
+        if count == 1 { first = n.clone(); shared = n.len; continue }
+        let (a, b) = (std.text.lower(first), std.text.lower(n))
+        let i: u64 = 0
+        while i < shared && i < b.len && i < a.len && a.byte(i) == b.byte(i) { i += 1 }
+        shared = i
+    }
+    if count == 0 { return .None }
+    if count == 1 { return .Some("${stem}${first}/") }
+    // (never half a letter)
+    while shared > 0 && shared < first.len && first.byte(shared) >= 128 && first.byte(shared) < 192 { shared -= 1 }
+    if shared > part.len { .Some("${stem}${first[0..shared]}") } else { .None }
+}
+
+/// The path once a listed folder's gone into.
+pub fn folder_into(dir: str, name: str) -> str {
+    let from = bare_folder(dir)
+    if name != ".." { return "${if from == "/" { "" } else if from.ends_with("/") { from[0..from.len - 1].clone() } else { from }}/${name}/" }
+    let i = last_slash(from)
+    if i == from.len { return from }
+    let up = bare_folder(from[0..i + 1])
+    if is_root(up) { up } else { "${up}/" }
+}

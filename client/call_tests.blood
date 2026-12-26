@@ -1,0 +1,129 @@
+namespace client_tests
+
+fn called(manual: bool = false, input: client.VoiceIn = .Streaming) -> client.Spoken {
+    let c = client.spoken_call(1, client.VoiceChoice { output: .Pocket, input }, manual, 0)
+    assert c.out == [client.CallDo.Begin(1)]
+    c.out.clear()
+    c
+}
+
+const SAYS_FIRST: str = "I found the slow part of the speech recognition pipeline."
+
+test "a reply is read a sentence at a time, without its code, and never twice" {
+    let n = client.Narration {}
+    assert n.next("I found", false, 0) == .None
+    let text = "${SAYS_FIRST} Now we can test it.\n```sh\nsecret\n```"
+    assert n.next(text, false, 0) == .Some(SAYS_FIRST)
+    assert n.next(text, false, 0) == .None
+    assert n.next(text, true, 0) == .Some("Now we can test it.")
+}
+
+test "a call begun in the middle of a reply reads only what comes after" {
+    let n = client.Narration {}
+    n.join(SAYS_FIRST)
+    assert n.next(SAYS_FIRST, false, 0) == .None
+    assert n.next("${SAYS_FIRST} Next.", true, 0) == .Some("Next.")
+    n.join("partial")
+    assert n.next("rewritten", true, 0) == .None
+    assert n.next("New.", true, 0) == .Some("New.")
+}
+
+test "a reply spoken over isn't taken up again, the next one is" {
+    let n = client.Narration {}
+    assert n.next("${SAYS_FIRST} More words.", false, 1) is .Some(_)
+    assert n.next("${SAYS_FIRST} More words.", true, 2) == .None
+    assert n.next("Next turn.", true, 2) == .Some("Next turn.")
+}
+
+test "a turn is all that's said till a pause, then goes once" {
+    let c = called()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("Open the terminal."))
+    assert c.look(100, false, "").len() == 0
+    c.heard(1, .Onset)
+    c.heard(1, .Partial("and list"))
+    assert c.look(3000, false, "").len() == 0
+    c.heard(1, .Said("and list the files."))
+    assert c.look(4000, false, "").len() == 0
+    assert c.look(8000, false, "").len() == 0
+    assert c.look(8580, true, "").len() == 0
+    assert c.look(8600, false, "") == [client.CallSays.Said("Open the terminal. and list the files.", false)]
+    assert c.look(20000, false, "").len() == 0
+}
+
+test "in a Call only Space or Enter sends, with the words still coming" {
+    let c = called(true)
+    c.heard(1, .Onset)
+    c.heard(1, .Said("One."))
+    assert c.look(100, false, "").len() == 0 && c.look(60000, false, "").len() == 0
+    c.heard(1, .Onset)
+    assert c.look(60010, false, "").len() == 0
+    c.press_send(true, 60020)
+    assert c.chip(60300) is .Some(("Send now", _, _))
+    assert c.key_up(60600) && !c.key_up(60700)
+    assert c.look(60700, false, "").len() == 0
+    c.heard(1, .Said("Two."))
+    assert c.look(60800, false, "") == [client.CallSays.Said("One. Two.", true)]
+    // (a noise leaves no send waiting for the next words)
+    c.heard(1, .Onset)
+    let _ = c.look(61000, false, "")
+    c.send(false, 61000)
+    c.heard(1, .Said(""))
+    c.heard(1, .Onset)
+    c.heard(1, .Said("Three."))
+    assert c.look(62000, false, "").len() == 0
+}
+
+test "speaking over a reply stops it, and nothing's read till the next turn" {
+    let c = called()
+    c.say("Hello.")
+    assert c.out == [client.CallDo.Say(0, "Hello.")]
+    c.out.clear()
+    c.heard(1, .Onset)
+    let _ = c.look(10, false, "")
+    c.say("More.")
+    c.reply("${SAYS_FIRST} And more.", true)
+    assert c.out.len() == 0 && c.turn == 1
+    c.heard(1, .Said("Wait."))
+    let _ = c.look(20, false, "")
+    let _ = c.look(9000, false, "")
+    c.user_turn()
+    c.reply("Yes.", true)
+    assert c.out == [client.CallDo.Say(1, "Yes.")]
+}
+
+test "approving aloud is for what was asked as it was said" {
+    assert client.spoken_decision("Approve request.") == .Some(true) && client.spoken_decision("deny this request") == .Some(false)
+    for s in ["yes", "don't approve request", "approve request and delete"] { assert client.spoken_decision(s) == .None }
+    let c = called()
+    c.heard(1, .Onset)
+    c.heard(1, .Said("Approve request."))
+    let _ = c.look(0, false, "one")
+    assert c.look(9000, false, "two").len() == 0
+    c.heard(1, .Onset)
+    c.heard(1, .Said("Approve request."))
+    let _ = c.look(10000, false, "two")
+    assert c.look(19000, false, "two") == [client.CallSays.Said("Approve request.", false)]
+}
+
+test "Stop shows while there's a reply to stop, and goes at once" {
+    let c = called()
+    c.update(true)
+    assert c.stopping
+    c.cancel(5)
+    c.update(true)
+    assert !c.stopping && c.out == [client.CallDo.Hush]
+    c.update(false)
+    c.update(true)
+    assert c.stopping
+}
+
+test "what's chosen is kept for each, and falls back to every chat's" {
+    let c = client.voice_choices("")
+    assert c.of("") == client.VoiceChoice {} && c.of("").effective(false).output == .Pocket && c.of("").effective(true).output == .Codex
+    c.put("", client.VoiceChoice { output: .Pocket, input: .Whisper, voice: "marius" })
+    c.put("here/b1", client.VoiceChoice { voice: "jean", provider: "." })
+    let d = client.voice_choices(c.text())
+    assert d.of("here/s1").voice == "marius" && d.of("here/s1").input == .Whisper && d.of("here/b1").voice == "jean" && d.of("here/b1").provider == "."
+    assert client.voice_choices("[{\"whose\":\"\",\"voice\":\"nobody\",\"input\":\"x\"}]").of("") == client.VoiceChoice {}
+}

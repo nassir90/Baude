@@ -1,0 +1,143 @@
+/// A paper skin's cards, drawn: the paper and what's repeated over it, what's printed on it, and what hangs on a Bot's.
+namespace kit
+
+const BLUE: ui.Color = ui.Color { r: 0.0242, g: 0.0723, b: 0.3231, a: 1.0 }
+
+/// Clear of a card's edges, left and right: what's printed there has that room.
+pub fn card_room(c: look.Card, own: bool) -> (f32, f32) {
+    if own { return (14.0, 66.0) }
+    match c { .Note => (16.0, 14.0), .Tag => (30.0, 14.0), .Ticket => (14.0, 40.0), .Postcard => (14.0, 44.0), .Letter => (26.0, 14.0), .Blob => (16.0, 16.0), _ => (14.0, 14.0) }
+}
+/// And over and under it.
+pub const CARD_PAD: f32 = 9.0
+
+/// A card `w` by `h`: the first thing in a stack its size. `own`: a Bot's, trimmed its own way. `lit`: framed in gold.
+pub fn paper_card<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, c: look.Card, own: Option<look.Own>, tint: Option<ui.Color>, w: f32, h: f32, lit: bool = false) {
+    let p = l.skin.papers
+    if c == .Blob { drop_of(l, mut v, tint, w, h, false); return }
+    let s = p.sheets[c.stock().nth()]
+    let round = std.num.min<f32>(s.radius, h / 2.0)
+    let paper = v.style(ui.Style { bg: .Some(s.paper), radius: round, clip_children: true, shadow_blur: 5.0, shadow_dy: 3.0, shadow_alpha: 0.4 })
+    v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(h), style: paper }) { mut v =>
+        if s.texture != "" { tiles(k, mut v, s.texture, w, h) }
+        if own is .Some(o) { trimmed(p, k, mut v, o, w, h) }
+        else { match c {
+            .Note => block(mut v, 0.0, 0.0, 4.0, h, p.gold)
+            .Tag => at_place(mut v, "hole", 0.0, h / 2.0 - 12.0) { mut v => stretched(k.pictures, mut v, "picture", "trim hole", ui.Size { w: 20.0, h: 24.0 }, 20.0, 24.0) }
+            .Ticket => { holes(mut v, w - 34.0, h, p.divider); dot_at(mut v, w - 17.0, h / 2.0, 3.5, p.stamp) }
+            .Postcard => {
+                holes(mut v, w - 40.0, h, p.divider)
+                at_place(mut v, "stamp", w - 38.0, 2.0) { mut v => stretched(k.pictures, mut v, "picture", "trim postmarked", ui.Size { w: 34.0, h: 34.0 }, 34.0, 34.0) }
+            }
+            .Airmail => striped(mut v, w, h, s.paper, p.stamp)
+            .Letter => {
+                let y: f32 = 22.0
+                while y < h { block(mut v, 0.0, y, w, 1.0, look.mix(s.paper, BLUE, 0.2)); y += 19.0 }
+                block(mut v, 16.0, 0.0, 1.0, h, look.mix(s.paper, p.stamp, 0.47))
+            }
+            .Evergreen | .Greeting => ruled(mut v, w, h, p.gold)
+            _ => {}
+        } }
+        if lit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: ui.Color.clear(), radius: round, border_w: 2.0, border_color: p.gold }) }
+    }
+}
+
+priv fn block<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c }) }
+priv fn dot_at<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, r: f32, c: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - r, y - r, r * 2.0, r * 2.0), fill: c, radius: r }) }
+/// A gold line all round, a little in.
+priv fn ruled<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, gold: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.0, 4.0, w - 8.0, h - 8.0), fill: ui.Color.clear(), border_w: 1.0, border_color: gold }) }
+
+/// Something at a place in the card.
+@inline
+fn at_place<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: std.num.max<f32>(y, 0.0), right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// Down the card, a hole every six points.
+priv fn holes<Msg>(mut v: ui.View<Msg>, x: f32, h: f32, c: ui.Color) {
+    let y: f32 = 0.0
+    while y < h { block(mut v, x, y, 1.0, std.num.min<f32>(3.0, h - y), c); y += 6.0 }
+}
+
+/// A picture over and over, from the top left.
+fn tiles<Msg>(k: State, mut v: ui.View<Msg>, key: str, w: f32, h: f32) {
+    let .Some(one) = k.pictures.size(key) else { return }
+    let (tw, th) = (one.w, one.h)
+    if tw < 8.0 || th < 8.0 { return }
+    let n: u64 = 0
+    let y: f32 = 0.0
+    while y < h && n < 400 {
+        let x: f32 = 0.0
+        while x < w && n < 400 { at_place(mut v, "tile${n}", x, y) { mut v => stretched(k.pictures, mut v, "picture", key, ui.Size { w: tw, h: th }, tw, th) }; x += tw; n += 1 }
+        y += th
+    }
+}
+
+/// An airmail envelope's edge: red and blue in turn, with paper between.
+priv fn striped<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, paper: ui.Color, red: ui.Color) {
+    let n: u64 = 0
+    let x: f32 = 0.0
+    while x < w {
+        let c = if n % 4 == 0 { red } else if n % 4 == 2 { BLUE } else { paper }
+        if n % 2 == 0 { block(mut v, x, 0.0, std.num.min<f32>(8.0, w - x), 4.0, c); block(mut v, x, h - 4.0, std.num.min<f32>(8.0, w - x), 4.0, c) }
+        x += 8.0
+        n += 1
+    }
+    n = 0
+    let y: f32 = 0.0
+    while y < h {
+        if n % 2 == 0 { let c = if n % 4 == 0 { red } else { BLUE }; block(mut v, 0.0, y, 4.0, std.num.min<f32>(8.0, h - y), c); block(mut v, w - 4.0, y, 4.0, std.num.min<f32>(8.0, h - y), c) }
+        y += 8.0
+        n += 1
+    }
+}
+
+/// A Bot's trim, and its ornament at the top right: gold on the dark papers, the stamp's red on the light.
+priv fn trimmed<Msg>(p: look.Papers, k: State, mut v: ui.View<Msg>, o: look.Own, w: f32, h: f32) {
+    let golden = o.paper == .Greeting || o.paper == .Evergreen
+    let tone = if golden { "gold" } else { "red" }
+    match o.trim {
+        .Rule => ruled(mut v, w, h, p.gold)
+        .Ribbon => {
+            let edge = ui.Color.srgb(0u8, 0u8, 0u8, 0.25)
+            block(mut v, w - 28.0, 0.0, 10.0, h, if golden { p.gold } else { p.stamp })
+            block(mut v, w - 28.0, 0.0, 1.0, h, edge)
+            block(mut v, w - 19.0, 0.0, 1.0, h, edge)
+            at_place(mut v, "bow", w - 42.0, 0.0) { mut v => stretched(k.pictures, mut v, "picture", "trim bow ${tone}", ui.Size { w: 38.0, h: 26.0 }, 38.0, 26.0) }
+        }
+        .Stamp => {
+            holes(mut v, w - 41.0, h, p.divider)
+            at_place(mut v, "stamp", w - 38.0, 2.0) { mut v => stretched(k.pictures, mut v, "picture", "trim postmarked", ui.Size { w: 34.0, h: 34.0 }, 34.0, 34.0) }
+        }
+    }
+    let (name, right, top, ow, oh): (str, f32, f32, f32, f32) = match o.hangs { .Bauble => ("bauble", 46.0, 0.0, 18.0, 32.0), .Holly => ("holly", 44.0, 4.0, 24.0, 20.0), .Star => ("star", 46.0, 6.0, 20.0, 20.0), .None => ("", 0.0, 0.0, 0.0, 0.0) }
+    if name != "" { at_place(mut v, "hangs", w - right - ow, top) { mut v => stretched(k.pictures, mut v, "picture", "trim ${name} ${tone}", ui.Size { w: ow, h: oh }, ow, oh) } }
+}
+
+/// A half-clear colour as it's to look on this ground.
+priv fn through(l: look.Look, c: ui.Color) -> ui.Color { if c.a >= 1.0 || c.a <= 0.0 { c } else { glaze_on(l, l.c.frame, c.with_alpha(1.0), c.a) } }
+
+/// A drop of liquid glass, a gloss over its top half and a rim. `inbox`: in the Inbox's own colours.
+pub fn drop_of<Msg>(l: look.Look, mut v: ui.View<Msg>, tint: Option<ui.Color>, w: f32, h: f32, inbox: bool) {
+    let .Some(b) = l.skin.papers.blob else { return }
+    let round = std.num.min<f32>(if h < 60.0 { std.num.min<f32>(b.radius, 20.0) } else { b.radius }, h / 2.0)
+    let (top, foot) = if inbox { (b.inbox_top, b.inbox_foot) } else { (b.top, b.foot) }
+    let body = v.style(ui.Style { gradient: .Some(ui.Gradient { from: through(l, top), to: through(l, foot), vertical: true }), radius: round, clip_children: true, border_w: 1.0, border: .Some(through(l, b.rim.with_alpha(b.rim.a * 0.55))), shadow_blur: 14.0, shadow_dy: 6.0, shadow_alpha: b.shadow.a })
+    let shine = v.style(ui.Style { gradient: .Some(ui.Gradient { from: through(l, b.gloss), to: through(l, b.gloss).with_alpha(0.0), vertical: true }), radius: round })
+    v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(h), style: body }) { mut v =>
+        if tint is .Some(c) { if c.a > 0.0 { let wash = v.style(ui.Style { bg: .Some(through(l, c)) }); v.rect("tint", ui.Box { w: .Fixed(w), h: .Fixed(h), style: wash }) } }
+        v.rect("gloss", ui.Box { w: .Fixed(w), h: .Fixed(std.f32.round(h * 0.45)), style: shine })
+    }
+}
+
+/// A row in red foil, a gold rule a little in from its edge.
+pub fn foil<Msg>(l: look.Look, mut v: ui.View<Msg>, f: look.Foil, w: f32, h: f32, lit: bool) {
+    let (from, to) = (look.mix(f.from, f.to, 0.21), look.mix(f.from, f.to, 0.83))
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    let sheet = v.style(ui.Style { gradient: .Some(ui.Gradient { from, to, vertical: false }), radius: f.radius, clip_children: true, shadow_blur: 6.0, shadow_dy: 3.0, shadow_alpha: 0.4 })
+    let wash = v.style(ui.Style { bg: .Some(glaze_on(l, from, white, if lit { 0.1 } else { 0.07 })), opacity: if lit { 1.0 } else { 0.0 }, hover_opacity: .Some(1.0), inherit_hover: true, transition: .Snap })
+    v.stack("foil", ui.Box { w: .Fixed(w), h: .Fixed(h), style: sheet }) { mut v =>
+        v.rect("wash", ui.Box { w: .Fixed(w), h: .Fixed(h), style: wash })
+        v.stack("rule", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(4.25, 4.25, w - 8.5, h - 8.5), fill: ui.Color.clear(), radius: std.num.max<f32>(f.radius - 4.0, 1.0), border_w: 1.5, border_color: f.rule }) }
+    }
+}

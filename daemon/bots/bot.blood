@@ -1,0 +1,134 @@
+/// Bots: a chat with a name, a picture and a memory that last. Its folder, whose each chat is, and what a chat's agent is
+/// told of them as it starts.
+namespace daemon.bots
+
+const BOT_NAME_MOST: u64 = 80
+/// Bytes of a Bot's memory put in what its agent's told (an argument, 128 KiB at most on Linux; the rest it reads in the file).
+const MEMORY_TOLD: u64 = 32768
+/// How many Bots up a line are told of, and how much of each one's memory (the rest: bot_docs reads it).
+const FOREBEARS_MOST: u64 = 4
+const FOREBEAR_TOLD: u64 = 8192
+/// A finished Bot child's time to be talked to again before it's archived.
+const CHILD_ARCHIVE_S: f64 = 600.0
+
+// ---- its folder
+
+/// The name a Bot's folder's given after it: what a file's name can't have made '-', 64 characters at most, "Bot" if nothing's left.
+pub fn folder_base(name: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < name.len {
+        let d = name.decode_char(at)
+        let c = d.c
+        if c < 32 || (c >= 127 && c < 160) || "/\\:*?\"<>|()[]{}".contains(name[at..at + d.len]) { out.push("-") } else { out.push(name[at..at + d.len]) }
+        at += d.len
+    }
+    let base = bare(daemon.shorten(bare(out), 64))
+    if base == "" { "Bot" } else { base }
+}
+
+/// Without spaces and dots round it.
+priv fn bare(text: str) -> str { std.text.trim_bytes(text, |b| b == ' ' || b == '.') }
+
+/// One folder's name, not a path.
+fn is_leaf(name: str) -> bool { name != "" && name != "." && name != ".." && !name.contains("/") }
+
+/// The names a Bot's folder may have, in the order they're tried: its base, then with a number after it, up to 99.
+pub fn folder_names(base: str) -> Vec<str> { [if i == 1 { base.clone() } else { "${base} ${i}" } for i in 1..100u64] }
+
+// ---- whose a chat is
+
+/// A Bot as a chat of it names it: its id, its name, and its host ("" for none).
+@derive(Eq, Show) pub struct BotRef { pub id: str, pub name: str = "Bot", pub host: str = "" }
+
+/// As the wire has it.
+pub fn BotRef.json(b: BotRef) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", b.id)
+    f.text("name", b.name)
+    f.raw("host", null_or(b.host))
+    f.finish()
+}
+
+/// Its name in single spaces, 60 characters at most and "Bot" if it has none; its host `host` where it says none. None if its id isn't one.
+pub fn clean_ref(id: str, name: str, its_host: str, host: str) -> Option<BotRef> {
+    if !daemon.is_id(id) { return .None }
+    let said = daemon.shorten(std.text.join(daemon.words_of(name), " "), 60)
+    .Some(BotRef { id: id.clone(), name: if said == "" { "Bot" } else { said }, host: if its_host == "" { host.clone() } else { its_host.clone() } })
+}
+
+/// The one a request or a chat's file names, cleaned.
+pub fn ref_at(c: std.json.Cursor, host: str) -> Option<BotRef> {
+    clean_ref(daemon.text_at(c, "id"), daemon.text_at(c, "name"), daemon.text_at(c, "host"), host)
+}
+
+fn kept_ref(m: daemon.chats.Meta, host: str) -> Option<BotRef> {
+    if m.bot_of is .Some(b) { ref_at(daemon.cursor(b.raw), host) } else { .None }
+}
+
+/// A Bot itself, as a chat of it names it.
+pub fn itself(m: daemon.chats.Meta, host: str) -> Option<BotRef> { clean_ref(m.id, m.bot_name() ?? "", "", host) }
+
+// ---- what its agent's told
+
+/// A memory's first bytes, cut at a line's end, and whether it was cut.
+pub fn memory_cut(memory: str, most: u64) -> (str, bool) {
+    let told = daemon.trimmed(memory).to_owned()
+    if told.len <= most { return (told, false) }
+    let end = most
+    let b: [u8] = told
+    while end > 0 && b[end] >= 128 && b[end] < 192 { end -= 1 }
+    if daemon.last_place_of(told[0..end], "\n") is .Some(at) { end = at }
+    (told[0..end].clone(), true)
+}
+
+/// What a Bot's agent is told at each start, after its harness's own instructions: who it is, and its memory.
+pub fn bot_system(name: str, path: str, memory: str) -> str {
+    let (told, cut) = memory_cut(memory, MEMORY_TOLD)
+    let rest = if cut { "\n\nThat's the first ${told.len >> 10} KB of your memory: the rest is in the file. Read it before you rely on what's there, and make the memory shorter." } else { "" }
+    let kept = if told == "" { "Your memory is empty so far." } else { "Your memory as this run starts:\n<memory>\n${told}\n</memory>${rest}" }
+    let lines: Vec<str> = [
+        "You are ${name}, a Bot: a chat the user keeps coming back to, with a name and a memory that last.",
+        "Your memory is the Markdown file ${path}. It is yours to keep: read it, and edit it with your file tools when you learn something worth keeping (who the user is, what they want, how they like to work, what's in progress), and take out what's no longer true. Keep it short and current; the user can read and edit it too.",
+        "What the user picked out to keep (passages they bookmarked, each with their note and where it came from) is your docs' Bookmarks.md, newest first: look there when they mention something they saved.",
+        "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to (memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).",
+        "When the person answers an ask in their Inbox, it comes to you as a <baude-inbox ask=… title=… task=…> block: <pressed> (a button) with its <field>s, or <wrote> (their own words, which answer it as a button would); <ask> holds the ask itself the first time. Act on it, and don't raise again what they've answered. Asks you raised with ask_user are revised with mcp__chat__revise_ask; asks your tasks raised, with mcp__mesh__revise_ask.",
+    ]
+    "${std.text.join(lines, "\n")}\n\n${kept}"
+}
+
+/// What a chat a Bot started is told: that it's the Bot's, with its docs, its tasks and the Inbox, and its memory where that's known.
+pub fn child_said(name: str, memory: str) -> str {
+    let told = "You are working as a child of the Bot ${name}. Its memory is its docs' Home.md (below, if it's given you here). Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read Home.md if it isn't below, and the ones relevant to your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, run_task), and a script runs once with inline_task (task_sdk: what a script can call). If the owner must decide something, raise it with mcp__chat__ask_user. What the owner picked out to keep (passages they bookmarked, with their notes) is its docs' Bookmarks.md."
+    let kept = daemon.trimmed(memory).to_owned()
+    if kept != "" { told.push("\n\nThe Bot's memory as this run starts:\n<memory>\n${kept}\n</memory>") }
+    told
+}
+
+/// A Bot above another, and its memory, or why that isn't told.
+pub struct Forebear { pub bot: BotRef, pub memory: str = "", pub why: str = "" }
+
+/// What a Bot's child (or a sub-Bot) is told of the Bots its own Bot came from, nearest first: what they learned reaches it. "" for none.
+pub fn forebears_said(line: Vec<Forebear>) -> str {
+    if line.len() == 0 { return "" }
+    let told = "\n\nThat Bot came from other Bots, nearest first. What they learned holds for you too unless the Bot's own memory says otherwise; mcp__mesh__bot_docs with a Bot's session reads its docs."
+    for up in line {
+        let who = "${up.bot.name} (${up.bot.id})"
+        if up.why != "" { told.push("\n\n${who}: ${up.why}."); continue }
+        let (kept, cut) = memory_cut(up.memory, FOREBEAR_TOLD)
+        if kept == "" { told.push("\n\n${who}: its memory is empty."); continue }
+        told.push("\n\n${who}'s memory:\n<memory>\n${kept}\n</memory>${if cut { "\n(its memory goes on: bot_docs reads the rest)" } else { "" }}")
+    }
+    told
+}
+
+// ---- its children
+
+/// What becomes of a finished child's clock: it's off while it's at work, so it isn't shown fading meanwhile.
+@derive(Copy, Eq, Show) pub enum Clock { Keep, Stop, Start, Archive }
+
+pub fn child_clock(m: daemon.chats.Meta, working: bool, now: f64) -> Clock {
+    if m.archived || m.bot_child_reused || m.is_bot() || (m.bot_child_archive_at is .None && !m.bot_child_done) { return .Keep }
+    let .Some(due) = m.bot_child_archive_at else { return if working { .Keep } else { .Start } }
+    if working { .Stop } else if due <= now { .Archive } else { .Keep }
+}

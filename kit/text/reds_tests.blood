@@ -1,0 +1,25 @@
+namespace kit.text
+
+test "phrases are found as whole words, the longest at each place, over a line's break" {
+    let of: Vec<str> = ["the platform", "the platform team"]
+    assert found(of, "Ask the platform team, or the\nplatform.") == [(4, 21), (26, 38)]
+    assert found(of, "bathe platform, the platforms, the platform-wide").len() == 0
+}
+
+test "red words keep their look, and code and links aren't red" {
+    let l = look.Look.of(true)
+    let p = Prose.new("So **the platform** is up. See `the platform` and [the platform](https://example.com).")
+    read(mut p, l, Paper {}, l.c.window_fg_color, Names { reds: ["the platform"] })
+    let r = p.blocks[0].flows[0].rich
+    let red: Vec<str> = []
+    let from: u64 = 0
+    for u in r.runs { if u.style.color == l.c.error_color { red.push(r.text[from..u.to].clone()) }; from = u.to }
+    assert red == ["the platform"]
+    let first = r.runs[1]
+    assert first.style.face == look.SANS_BOLD && first.to == 15
+}
+
+test "what a text says, without its code and addresses" {
+    let said = said_blocks("# The plan\n\nThe job is `done` at https://example.com/x now.\n\n- one\n- two\n\n```\nthe code\n```\n", look.Look.of(true))
+    assert said == ["The plan", "The job is done at now.", "one", "two"]
+}

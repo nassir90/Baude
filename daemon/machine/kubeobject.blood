@@ -1,0 +1,280 @@
+/// An object of Kubernetes' as kubectl gives it: any kind's, so its JSON is kept as it is and read by paths. What's missing
+/// or null is "". And its quantities, a JSONPath into it (as a definition's printer columns have them), and what owns it.
+namespace daemon.machine
+
+/// Its first fields taken apart once: a page asks many things of each.
+pub struct KubeObject { pub raw: str, fields: Vec<(str, str)> = [] }
+
+pub fn kube_object(raw: str) -> KubeObject {
+    let o = KubeObject { raw: raw.clone() }
+    let c = daemon.cursor(raw)
+    if !daemon.is_object(c) { return o }
+    while daemon.next_field(mut c) is .Some(f) { o.fields.push((daemon.key_of(f), daemon.raw_of(f.value))) }
+    o
+}
+
+/// The JSON at a path of names (a.b.c).
+pub fn KubeObject.at(o: KubeObject, path: str) -> str {
+    let dot = byte_from(path, 0, '.')
+    for f in o.fields {
+        if f.0 != path[0..dot] { continue }
+        return if dot < path.len { within(f.1, path[dot + 1..path.len]) } else if f.1 == "null" { "" } else { f.1.clone() }
+    }
+    ""
+}
+
+pub fn within(json: str, path: str) -> str {
+    let at = json.clone()
+    for key in std.text.split(path, ".") {
+        at = member(at, key)
+        if at == "" { return "" }
+    }
+    at
+}
+
+/// One field's JSON, whatever its name.
+fn member(json: str, key: str) -> str {
+    let c = daemon.cursor(json)
+    if json == "" || !daemon.is_object(c) { return "" }
+    if daemon.node_at(c, key) is .Some(v) { daemon.raw_of(v) } else { "" }
+}
+
+/// JSON as text: a text its own, anything else as it's written.
+pub fn said_raw(json: str) -> str { if json.starts_with("\"") { daemon.as_text(daemon.cursor(json)) ?? "" } else { json.clone() } }
+
+fn is_said(json: str) -> bool { json != "" && daemon.truthy(daemon.cursor(json)) }
+
+/// Its text where it says something, else "".
+fn said_true(json: str) -> str { if is_said(json) { said_raw(json) } else { "" } }
+
+fn said_or(json: str, or: str) -> str { if json == "" { or.clone() } else { said_raw(json) } }
+
+pub fn items_of(json: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = daemon.cursor(json)
+    if json == "" || !(daemon.kind_of(c) is .Array) { return out }
+    while daemon.next_of(mut c) is .Some(x) { out.push(daemon.raw_of(x)) }
+    out
+}
+
+fn fields_of(json: str) -> Vec<(str, str)> { kube_object(if json == "" { "{}" } else { json }).fields }
+
+fn is_number(json: str) -> bool { json != "" && (json.byte(0) == '-' || std.text.is_ascii_digit(json.byte(0))) }
+fn is_whole_number(json: str) -> bool { is_number(json) && !json.contains(".") && !json.contains("e") && !json.contains("E") }
+fn number_in(json: str) -> f64 { if json == "true" { 1.0 } else if is_number(json) { try { std.num.parse_f64(json)? } catch { _ => 0.0 } } else { 0.0 } }
+
+/// Its metadata's name, or its own (a Helm release's); so too its namespace.
+pub fn KubeObject.name(o: KubeObject) -> str { let n = said_true(o.at("metadata.name")); if n == "" { said_raw(o.at("name")) } else { n } }
+pub fn KubeObject.space(o: KubeObject) -> str { let n = said_true(o.at("metadata.namespace")); if n == "" { said_true(o.at("namespace")) } else { n } }
+
+/// What it's known by across a watch's events: its uid, or its namespace and name.
+pub fn KubeObject.uid(o: KubeObject) -> str {
+    let u = said_true(o.at("metadata.uid"))
+    if u == "" { "${said_true(o.at("metadata.namespace"))}/${said_true(o.at("metadata.name"))}" } else { u }
+}
+
+/// The reference to what controls it (the first, if none says it does), as JSON.
+pub fn kube_controller(o: KubeObject) -> str {
+    let refs = items_of(o.at("metadata.ownerReferences"))
+    for r in refs { if is_said(member(r, "controller")) { return r.clone() } }
+    if refs.len() > 0 { refs[0].clone() } else { "" }
+}
+
+const QUANTITY_SCALES: [(str, f64); 16] = [
+    ("Ki", 1024.0), ("Mi", 1048576.0), ("Gi", 1073741824.0), ("Ti", 1099511627776.0), ("Pi", 1125899906842624.0), ("Ei", 1152921504606846976.0),
+    ("n", 1.0e-9), ("u", 1.0e-6), ("m", 1.0e-3), ("k", 1.0e3), ("M", 1.0e6), ("G", 1.0e9), ("T", 1.0e12), ("P", 1.0e15), ("E", 1.0e18), ("", 1.0),
+]
+
+/// A quantity ("250m", "64Mi", "2") as a number.
+pub fn quantity(text: str) -> Option<f64> {
+    let t = tidied(text)
+    let i: u64 = if t.starts_with("+") || t.starts_with("-") { 1 } else { 0 }
+    let from = i
+    let digit = false
+    let dot = false
+    while i < t.len && (std.text.is_ascii_digit(t.byte(i)) || (t.byte(i) == '.' && !dot)) { if t.byte(i) == '.' { dot = true } else { digit = true }; i += 1 }
+    if !digit { return .None }
+    let digits_said = "0${if t.byte(i - 1) == '.' { t[from..i - 1] } else { t[from..i] }}"
+    let n = try { std.num.parse_f64(digits_said)? } catch { _ => return .None }
+    if t.starts_with("-") { n = 0.0 - n }
+    let rest = t[i..t.len].clone()
+    if rest.len > 1 && (rest.starts_with("e") || rest.starts_with("E")) {
+        let .Some(by) = daemon.parse_int(if rest.starts_with("e+") || rest.starts_with("E+") { rest[2..rest.len] } else { rest[1..rest.len] }) else { return .None }
+        if by > 400 || by < -400 { return .None }
+        let k = by
+        while k > 0 { n = n * 10.0; k -= 1 }
+        while k < 0 { n = n / 10.0; k += 1 }
+        return .Some(n)
+    }
+    for s in QUANTITY_SCALES { if s.0 == rest { return .Some(n * s.1) } }
+    .None
+}
+
+/// A quantity as JSON has it: a text, or a number that isn't 0.
+pub fn quantity_in(json: str) -> Option<f64> { if is_said(json) { quantity(said_raw(json)) } else { .None } }
+
+/// One step of a JSONPath.
+pub enum JsonStep {
+    Key { name: str },
+    All,
+    Index { at: i64 },
+    Slice { from: Option<i64>, to: Option<i64>, by: i64 },
+    /// The items whose own path has a value, or one that compares so with `with` (JSON).
+    Filter { path: Vec<JsonStep>, op: str, with: str },
+    Descend { name: str },
+}
+
+/// A printer column's JSONPath; none if it isn't of the part read here.
+pub fn jsonpath(path: str) -> Option<Vec<JsonStep>> {
+    let s = tidied(path)
+    if s.len >= 2 && s.starts_with("{") && s.ends_with("}") { s = tidied(s[1..s.len - 1]) }
+    if s.starts_with("$$") { s = s[1..s.len].clone() }
+    if s != "" && !s.starts_with(".") && !s.starts_with("[") { s = ".$s" }
+    let steps: Vec<JsonStep> = []
+    let i: u64 = 0
+    while i < s.len {
+        if s.byte(i) == '.' {
+            let deep = i + 1 < s.len && s.byte(i + 1) == '.'
+            let (name, end) = step_name(s, if deep { i + 2 } else { i + 1 })
+            if name == "" { return .None }
+            steps.push(if deep { .Descend { name } } else if name == "*" { .All } else { .Key { name } })
+            i = end
+        } else if s.byte(i) == '[' {
+            let end = bracket_end(s, i)
+            if end == 0 { return .None }
+            steps.push(bracket_step(tidied(s[i + 1..end]))?)
+            i = end + 1
+        } else { return .None }
+    }
+    .Some(steps)
+}
+
+fn step_name(s: str, from: u64) -> (str, u64) {
+    let out: str = ""
+    let i = from
+    while i < s.len && s.byte(i) != '.' && s.byte(i) != '[' {
+        if s.byte(i) == '\\' && i + 1 < s.len { i += 1 }
+        let n = s.decode_char(i).len
+        out.push(s[i..i + n])
+        i += n
+    }
+    (out, i)
+}
+
+/// Where the bracket opened at `at` closes, 0 if it doesn't.
+fn bracket_end(s: str, at: u64) -> u64 {
+    let depth: u64 = 0
+    let quote: u8 = 0
+    for i in at..s.len {
+        let b = s.byte(i)
+        if quote != 0 { if b == quote { quote = 0 }; continue }
+        if b == '\'' || b == '"' { quote = b }
+        if b == '[' { depth += 1 }
+        if b == ']' { depth -= 1; if depth == 0 { return i } }
+    }
+    0
+}
+
+fn unquoted_text(t: str) -> Option<str> {
+    if t.len > 1 && (t.starts_with("'") || t.starts_with("\"")) && t.byte(t.len - 1) == t.byte(0) { .Some(t[1..t.len - 1].clone()) } else { .None }
+}
+
+fn bracket_step(inner: str) -> Option<JsonStep> {
+    if inner == "*" { return .Some(.All) }
+    if inner.starts_with("?(") && inner.ends_with(")") {
+        let t = tidied(inner[2..inner.len - 1])
+        if !t.starts_with("@") { return .None }
+        let i: u64 = 1
+        while i < t.len && t.byte(i) != '=' && t.byte(i) != '!' && t.byte(i) != '<' && t.byte(i) != '>' { i += 1 }
+        let sub = tidied(t[1..i])
+        let path: Vec<JsonStep> = if sub == "" { [] } else { jsonpath(sub)? }
+        if i == t.len { return .Some(.Filter { path, op: "", with: "" }) }
+        for op in ["==", "!=", "<=", ">=", "<", ">"] {
+            if t[i..t.len].starts_with(op) { return .Some(.Filter { path: path.clone(), op: op.clone(), with: json_literal(t[i + op.len..t.len])? }) }
+        }
+        return .None
+    }
+    if unquoted_text(inner) is .Some(name) { return .Some(.Key { name }) }
+    let parts = std.text.split(inner, ":")
+    if parts.len() == 1 { return if daemon.parse_int(inner) is .Some(at) { .Some(.Index { at }) } else { .None } }
+    if parts.len() > 3 || parts.any(|p: str| -> bool { p != "" && daemon.parse_int(p) is .None }) || (parts.len() == 3 && parts[2] == "") { return .None }
+    .Some(.Slice { from: daemon.parse_int(parts[0]), to: daemon.parse_int(parts[1]), by: if parts.len() == 3 { daemon.parse_int(parts[2]) ?? 1 } else { 1 } })
+}
+
+/// What a filter compares with, as JSON.
+fn json_literal(text: str) -> Option<str> {
+    let t = tidied(text)
+    if unquoted_text(t) is .Some(s) { return .Some(daemon.quoted(s)) }
+    if t == "true" || t == "false" { return .Some(t) }
+    if t.contains(".") { return try { .Some(daemon.num(std.num.parse_f64(t)?)) } catch { _ => .None } }
+    if daemon.parse_int(std.text.replace(t, "_", "")) is .Some(n) { .Some("$n") } else { .None }
+}
+
+fn same_json(a: str, b: str) -> bool {
+    if (is_number(a) || a == "true" || a == "false") && (is_number(b) || b == "true" || b == "false") { return number_in(a) == number_in(b) }
+    if a.starts_with("\"") && b.starts_with("\"") { return said_raw(a) == said_raw(b) }
+    a == b
+}
+
+/// Whether `a op b`, of two numbers or two texts.
+fn compares(a: str, op: str, b: str) -> bool {
+    if op == "==" { return same_json(a, b) }
+    if op == "!=" { return !same_json(a, b) }
+    let numbers = (is_number(a) || a == "true" || a == "false") && (is_number(b) || b == "true" || b == "false")
+    if !numbers && !(a.starts_with("\"") && b.starts_with("\"")) { return false }
+    let less = if numbers { number_in(a) < number_in(b) } else { said_raw(a) < said_raw(b) }
+    if same_json(a, b) { return op.len == 2 }
+    if op.starts_with("<") { less } else { !less }
+}
+
+fn descended(json: str, name: str, mut out: Vec<str>) {
+    let c = daemon.cursor(json)
+    if daemon.is_object(c) {
+        let all = fields_of(json)
+        for f in all { if f.0 == name { out.push(f.1.clone()) } }
+        for f in all { descended(f.1, name, mut out) }
+    } else { for x in items_of(json) { descended(x, name, mut out) } }
+}
+
+/// The items of a list a slice takes, places below 0 counted from its end.
+fn sliced(all: Vec<str>, from: Option<i64>, to: Option<i64>, by: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = all.len().to_i64()
+    if by == 0 { return out }
+    let low: i64 = if by > 0 { 0 } else { -1 }
+    let high: i64 = if by > 0 { n } else { n - 1 }
+    let i = placed(from, if by > 0 { 0 } else { n - 1 }, n, low, high)
+    let end = placed(to, if by > 0 { n } else { -1 }, n, low, high)
+    while if by > 0 { i < end } else { i > end } { out.push(all[i.to_u64()].clone()); i += by }
+    out
+}
+
+fn placed(at: Option<i64>, or: i64, n: i64, low: i64, high: i64) -> i64 {
+    let .Some(x) = at else { return or }
+    let y = if x < 0 { x + n } else { x }
+    if y < low { low } else if y > high { high } else { y }
+}
+
+/// The values (JSON) at a path, none of them null.
+pub fn jsonpath_values(json: str, steps: Vec<JsonStep>) -> Vec<str> {
+    if steps.len() == 0 { return [] }
+    let nodes: Vec<str> = [json.clone()]
+    for step in steps {
+        let next: Vec<str> = []
+        for n in nodes {
+            match step {
+                .Key { name } => { let v = member(n, name); if v != "" { next.push(v) } }
+                .All => if n.starts_with("{") { for f in fields_of(n) { next.push(f.1.clone()) } } else { for x in items_of(n) { next.push(x.clone()) } }
+                .Index { at } => { let all = items_of(n); let len = all.len().to_i64(); let i = if at < 0 { at + len } else { at }; if i >= 0 && i < len { next.push(all[i.to_u64()].clone()) } }
+                .Slice { from, to, by } => for x in sliced(items_of(n), from, to, by) { next.push(x.clone()) }
+                .Filter { path, op, with } => for x in items_of(n) {
+                    let got: Vec<str> = if path.len() == 0 { [x.clone()] } else { jsonpath_values(x, path) }
+                    if got.len() > 0 && (op == "" || compares(got[0], op, with)) { next.push(x.clone()) }
+                }
+                .Descend { name } => descended(n, name, mut next)
+            }
+        }
+        nodes = next
+    }
+    [n.clone() for n in nodes if n != "null"]
+}

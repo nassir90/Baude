@@ -1,0 +1,55 @@
+/// A host's restart that waits for what runs there, said once by every window's app: what it waits for, kept up as that changes, with
+/// Details; and that it's restarted, once it has. The host keeps the restart (its info's `restart`), whoever asked for it.
+namespace views.frame
+
+const WAITS_MS: u64 = 10000
+
+/// A host said to be waiting: the process it was then, the words last said, and whether it has been out of reach since (one that starts
+/// again in its own place is the same process).
+struct Wait { host: str, pid: i64, said: str, gone: bool = false }
+
+/// Called with whatever comes from the hosts.
+pub fn restarts(mut s: views.Model) {
+    views.dialogs.paused_still(mut s)
+    let front = s.windows.find_index(|w| w.looked)
+    let i = front ?? 0
+    let at = views.At { window: s.windows[i].id }
+    for h in 0..s.app.hosts.len() {
+        if !(s.app.hosts[h].link is .Joined) {
+            for k in 0..s.areas.frame.waits.len() { if s.areas.frame.waits[k].host == s.app.hosts[h].key { s.areas.frame.waits[k].gone = true } }
+            continue
+        }
+        if s.app.hosts[h].info.restart is .None && s.areas.frame.waits.len() == 0 { continue }
+        let key = s.app.hosts[h].key.clone()
+        let pid = s.app.hosts[h].info.pid
+        let label = client.host_label(s.app.hosts[h])
+        let mine = key == client.HERE
+        let known = s.areas.frame.waits.find_index(|x| x.host == key)
+        if s.app.hosts[h].info.restart is .Some(r) {
+            let n = r.blockers.len()
+            let said = if r.paused { words.hosts.restart_paused() } else if n == 0 { words.host_status.restarting(if mine { words.host_menu.daemon() } else { label.clone() }) } else { words.hosts.restart_waiting(n) }
+            if !mine && (r.paused || n > 0) { said = words.hosts.restart_on(label, said) }
+            // (kept paused after See Thread: the health light says it, nothing over the window)
+            if s.areas.dialogs.paused.contains(key) {
+                for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${key}") }
+                if known is .None { s.areas.frame.waits.push(Wait { host: move key, pid, said: move said }) }
+                continue
+            }
+            if known is .Some(k) {
+                if s.areas.frame.waits[k].said == said { continue }
+                // (gone by itself or put away, it isn't said again: it goes on as it was)
+                for w in 0..s.windows.len() { for t in 0..s.windows[w].toasts.len() { if s.windows[w].toasts[t].same == "restart ${key}" { s.windows[w].toasts[t].text = said.clone(); s.touch(.Frame) } } }
+                s.areas.frame.waits[k].said = move said
+                continue
+            }
+            s.toast(at, said, words.hosts.restart_details(), .Some(msg(at, .Details(key.clone()))), WAITS_MS, "restart ${key}")
+            s.areas.frame.waits.push(Wait { host: move key, pid, said: move said })
+        } else if known is .Some(k) {
+            let again = s.areas.frame.waits[k].gone || s.areas.frame.waits[k].pid != pid
+            s.areas.frame.waits.retain(|x| x.host != key)
+            for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${key}") }
+            s.touch(.Frame)
+            if again { s.toast(at, if mine { words.hosts.daemon_restarted() } else { words.hosts.restart_on(label, words.hosts.daemon_restarted()) }, "", .None, WAITS_MS) }
+        }
+    }
+}

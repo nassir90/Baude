@@ -1,0 +1,200 @@
+/// The list under the caret while a name is typed after its sign on a page, for a Bot's docs and for Record's (which has +'s too).
+/// It narrows with what's typed; the arrows light a row; Enter, Tab or a press puts it in.
+namespace views.memory
+
+pub const PLUS: u8 = 43
+pub const HASH: u8 = 35
+const NAMES_W: f32 = 460.0
+const NAMES_H: f32 = 300.0
+const NAMES_MOST: u64 = 100
+
+pub struct Names {
+    pub sign: u8
+    /// Where the sign is in the page.
+    pub from: u64
+    pub query: str
+    pub rows: Vec<client.Name> = []
+    /// What each puts in.
+    pub puts: Vec<str> = []
+    pub found: u64 = 0
+    pub lit: u64 = 0
+    /// An arrow's been used. Enter with none is a new line in +'s list.
+    pub moved: bool = false
+    /// The lit row is to be brought in sight.
+    pub reveal: bool = true
+}
+
+/// Where the name being typed ends.
+pub fn Names.to(n: Names) -> u64 { n.from + 1 + n.query.len }
+
+/// What's being named after what was typed: the sign, where it is and what's after it. A list opens with one of `signs`, and goes
+/// with it. `was`: how long the page was before.
+pub fn naming(e: kit.Edit, up: Option<Names>, signs: str, was: u64) -> Option<(u8, u64, str)> {
+    if up is .Some(n) {
+        let now = if n.sign == PLUS { e.trigger("+") } else if n.sign == HASH { asks_issue(e, n.from) } else { e.trigger("@", true) }
+        if now is .Some(x) && x.from == n.from { return .Some((x.sign, x.from, x.query.clone())) }
+    }
+    if e.text.len == was + 1 {
+        let now = e.trigger(signs)
+        if now is .Some(x) && x.query == "" { return .Some((x.sign, x.from, "")) }
+        if signs.contains("#") && e.caret > 0 && e.text.byte(e.caret - 1) == HASH { if asks_issue(e, e.caret - 1) is .Some(x) { return .Some((x.sign, x.from, x.query.clone())) } }
+    }
+    .None
+}
+
+/// What's typed after the # there, while its line asks for an issue and it isn't in code.
+fn asks_issue(e: kit.Edit, from: u64) -> Option<kit.Trigger> {
+    if e.caret <= from || e.caret != e.anchor || e.text.byte(from) != HASH { return .None }
+    let b: [u8] = e.text
+    let start = from
+    while start > 0 && b[start - 1] != 10 { start -= 1 }
+    for i in from..e.caret { if b[i] == 10 { return .None } }
+    let .Some(q) = client.issue_query(e.text[start..e.caret], from - start) else { return .None }
+    let lines = kit.edit.read(b, .Some(e.caret))
+    let l = lines[kit.edit.line_at(lines, from)]
+    if l.look is .Code || l.look is .Fence { return .None }
+    let ticks: u64 = 0
+    for i in start..from { if b[i] == 96 { ticks += 1 } }
+    if ticks % 2 == 1 { return .None }
+    .Some(kit.Trigger { from, to: e.caret, sign: HASH, query: q.clone() })
+}
+
+/// @'s list: the best of these for what's typed. .None: words that name nothing are only words.
+pub fn named(all: Vec<client.Name>, from: u64, query: str, now: f64) -> Option<Names> {
+    let n = Names { sign: 64, from, query: query.clone() }
+    let typed = if query.starts_with("{") { query[1..query.len].clone() } else { query.clone() }
+    let hits: Vec<client.Hit> = []
+    client.Query.of(typed, "", now).look(all, 0, mut hits)
+    n.found = hits.len()
+    for h in client.best(move hits, NAMES_MOST) { n.puts.push(client.mention_text(all[h.at].surface)); n.rows.push(all[h.at].clone()) }
+    if n.rows.len() == 0 && typed.trim().contains(" ") { return .None }
+    .Some(move n)
+}
+
+/// Whether Enter is the page's own: in +'s and #'s lists and after more than one word, with no arrow used.
+pub fn Names.leaves_enter(n: Names, ev: ui.InputEvent) -> bool {
+    if ev.kind is .Key { key, .. } { key is .Enter && !n.moved && (n.sign != 64 || n.query.trim().contains(" ")) } else { false }
+}
+
+/// A key while the list is up. False: the lit row's to be put in.
+pub fn Names.key(mut n: Names, key: ui.KeyIn) -> bool {
+    if n.rows.len() == 0 { return true }
+    let last = n.rows.len() - 1
+    match key {
+        .Down => n.lit = if n.sign != 64 && !n.moved { 0 } else { std.num.min<u64>(n.lit + 1, last) }
+        .Up => n.lit = if n.lit > 0 { n.lit - 1 } else { 0 }
+        .PageDown => n.lit = std.num.min<u64>(n.lit + 10, last)
+        .PageUp => n.lit = if n.lit > 10 { n.lit - 10 } else { 0 }
+        _ => return false
+    }
+    n.moved = true
+    n.reveal = true
+    true
+}
+
+/// In a page this large, under the sign's line, or over it where there's more room.
+pub fn Names.draw(n: Names, l: look.Look, k: kit.State, mark: ui.Rect, page: ui.Size, foot_said: str, mut v: ui.View<views.Msg>, move none: views.Msg, take: |u64| -> views.Msg) {
+    let foot = l.line(kit.TEXT)
+    let w = std.num.min<f32>(NAMES_W, page.w - 16.0)
+    let row_h = views.palette.ROW
+    let below = page.h - (mark.y + mark.h) - 12.0
+    let above = mark.y - 12.0
+    let under = below >= 160.0 || below >= above
+    let most = std.num.max<f32>(std.num.min<f32>(NAMES_H, if under { below } else { above }) - foot - 12.0, row_h)
+    let tall = std.num.min<f32>(row_h * n.rows.len().to_f32(), most)
+    let h = tall + foot + 12.0
+    let left = std.num.max<f32>(std.num.min<f32>(mark.x - 10.0, page.w - w - 8.0), 8.0)
+    let top = std.num.max<f32>(if under { mark.y + mark.h + 4.0 } else { mark.y - 4.0 - h }, 0.0)
+    let plate = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: look.RADIUS_POPOVER, clip_children: true })
+    let typed: Vec<str> = []
+    for x in n.query.lower().replace("{", " ").replace(":", " ").split_whitespace() { typed.push(x.clone()) }
+    v.stack("names", ui.Box { w: .Fixed(left + w), h: .Fixed(top + h), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+        kit.shadow(l, mut v, w, h, look.RADIUS_POPOVER, false)
+        v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 4.0, pad: ui.Insets.all(4.0), style: plate }) { mut v =>
+            v.scroll("rows", ui.Box { w: .Fixed(w - 8.0), h: .Fixed(tall) }) { mut v =>
+                for i in 0..n.rows.len() { views.palette.name_row(l, k, mut v, i, n.rows[i], typed, i == n.lit && (n.sign == 64 || n.moved), w - 8.0, take(i)) }
+            }
+            v.row("foot", ui.Box { h: .Fixed(foot), align: .Center, justify: .End, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                kit.text(l, mut v, "count", foot_said, kit.TEXT, kit.dim(l))
+            }
+        }
+        // (a press beside its rows isn't one on the page under it)
+        v.on_click(move none)
+    }
+}
+
+/// What's said under @'s list.
+pub fn found_said(n: u64) -> str { if n == 0 { words.meta.nothing_found() } else { words.meta.found("${n}") } }
+
+/// Whether the keys are still with the page or a row being pressed: `text`, the page's box; `list`, the list's rows.
+pub fn Names.stays(n: Names, f: ui.Id, text: ui.Id, list: ui.Id) -> bool {
+    if f == text || f == list { return true }
+    for i in 0..n.rows.len() { if f == list.child("row").index(i) { return true } }
+    false
+}
+
+/// Brings the lit row in sight. True: something moved.
+pub fn Names.show_lit(mut n: Names, mut w: ui.Scene<views.Msg>, id: ui.Id, t_ns: u64) -> bool {
+    if !n.reveal || n.rows.len() == 0 { return false }
+    let .Some(r) = w.rect_of(id) else { return false }
+    n.reveal = false
+    let y = views.palette.ROW * n.lit.to_f32()
+    let now = w.scroll_of(id)
+    let all = views.palette.ROW * n.rows.len().to_f32()
+    let to = if y < now { y } else if y + views.palette.ROW > now + r.h { y + views.palette.ROW - r.h } else { now }
+    if to == now { return false }
+    let _ = w.eph.scroll_by(id, to - now, std.num.max<f32>(all - r.h, 0.0), t_ns)
+    w.invalidate()
+    true
+}
+
+// ---- a Bot's docs: every chat, after @
+
+fn names_id(at: views.At) -> ui.Id { main_id(at).child("room").child("names").child("list").child("rows") }
+
+fn shut_names(mut s: views.Model, k: u64) { s.seats[k].memory.names = .None; s.seats[k].memory.sheet.e.rules.list = false }
+
+/// After what was typed: the list opens with an @, follows what's after it, and goes with it.
+fn follow_names(mut s: views.Model, at: views.At, was: u64) {
+    let k = s.seat(at)
+    let t = naming(s.seats[k].memory.sheet.e, s.seats[k].memory.names, "@", was)
+    let .Some((_, from, query)) = t else { if s.seats[k].memory.names is .Some(_) { shut_names(mut s, k) }; return }
+    if s.seats[k].memory.names is .Some(n) { if n.query == query && n.from == from { return } }
+    let now = s.now().to_f64() / 1000.0
+    let n = named(client.chat_names(s.app.hosts, now), from, query, now)
+    s.seats[k].memory.sheet.e.rules.list = if n is .Some(x) { x.rows.len() > 0 } else { false }
+    s.seats[k].memory.names = move n
+    s.touch(.Memory)
+}
+
+/// Puts that row in.
+fn take_name(mut s: views.Model, at: views.At, row: u64) {
+    let k = s.seat(at)
+    let .Some(n) = s.seats[k].memory.names.clone() else { return }
+    let .Some(b) = s.seats[k].memory.book.clone() else { return }
+    if row >= n.rows.len() { return }
+    shut_names(mut s, k)
+    if n.to() > s.seats[k].memory.sheet.e.text.len { return }
+    let l = page_look(s)
+    s.seats[k].memory.sheet.e.replace_with(n.from, n.to(), n.puts[row])
+    s.seats[k].memory.sheet.e.fit(l)
+    let did = s.seats[k].memory.sheet.written()
+    sheet_did(mut s, at, b, move did)
+    s.focus(at.window, box_id(at))
+}
+
+fn draw_names(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let k = s.seats[s.seat(at)].memory
+    let .Some(n) = k.names else { return }
+    n.draw(s.look, s.kit, k.sheet.e.rect_of(page_look(s), n.from), ui.Size { w: k.w, h: k.h }, found_said(n.found), mut v, msg(at, .None), |i| msg(at, .Take(i)))
+}
+
+/// The lit row's brought in sight; the list goes as the page loses the keys. True: something moved.
+fn names_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let k = s.seat(at)
+    let .Some(n) = s.seats[k].memory.names.clone() else { return false }
+    if !n.stays(w.focused(), box_id(at), names_id(at)) && s.windows[s.window(at)].wanted is .None { shut_names(mut s, k); return true }
+    let moved = n.show_lit(mut w, names_id(at), t_ns)
+    s.seats[k].memory.names = .Some(move n)
+    moved
+}

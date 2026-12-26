@@ -1,0 +1,47 @@
+namespace daemon.mesh
+
+test "only a Tailscale address is one to link to" {
+    assert mesh_address("100.101.102.103:47001", false) == .Some(("100.101.102.103", 47001))
+    for no in ["100.101.102.103", "100.101.102.103:0", "100.128.0.1:47001", "192.168.1.4:22", "8.8.8.8:47001", "[::1]:4", "x:1", "127.0.0.1:5", "100.101.102.103:65536", "100.101.102:1"] {
+        assert mesh_address(no, false).is_none()
+    }
+    assert mesh_address("127.0.0.1:5", true).is_some() && mesh_address("192.168.1.4:22", true).is_none()
+}
+
+test "only addresses that lead out count" {
+    let out = leading_out(["127.0.0.1", "::1", "fe80::1", "169.254.3.4", "192.168.1.4", "100.101.102.103", "2001:db8::1", "192.168.1.4"])
+    assert out == ["100.101.102.103", "192.168.1.4", "2001:db8::1"]
+}
+
+test "a sleep is told from a slow moment" {
+    assert !slept(0.2, NETWORK_TICK_S + 2.0)
+    assert slept(600.0, NETWORK_TICK_S)
+    assert slept(0.0, NETWORK_TICK_S + 600.0)
+    let n = NetworkSeen {}
+    assert n.clocks(1000.0, 5.0).is_none()
+    assert n.clocks(1005.0, 10.0).is_none()
+    assert n.clocks(1610.0, 15.0) == .Some(.Woke)
+    assert n.clocks(1615.0, 20.0).is_none()
+}
+
+test "a change of addresses is told, not the first ones nor none at all" {
+    let n = NetworkSeen {}
+    assert n.addresses(["192.0.2.1"]).is_none()
+    assert n.addresses(["127.0.0.1", "192.0.2.1"]).is_none()
+    assert n.addresses(["192.0.2.77"]) == .Some(.Network)
+    assert n.addresses([]).is_none()
+    assert n.addresses(["192.0.2.77"]) == .Some(.Network)
+    let (all, slept) = network_file("192.0.2.1\nslept 600\n")
+    assert all == ["192.0.2.1"] && slept == 600.0
+}
+
+test "a member listens on the Rust host's port for it" {
+    assert mesh_port("11111111-1111-4111-8111-111111111111") == 47967
+}
+
+test "Tailscale's address is a tunnel's own" {
+    let all = "lo0 1 0 127.0.0.1\nen0 1 0 192.0.2.4\npdp0 1 1 100.70.1.2\nutun3 0 1 100.71.1.2\nutun4 1 0 100.72.1.2\nutun5 1 1 100.101.102.103\nutun6 1 0 fe80::1\n"
+    assert tailscale_of(all) == "100.101.102.103"
+    assert tailscale_of("tailscale0 1 1 100.64.0.9\n") == "100.64.0.9" && tailscale_of("utun1 1 1 10.0.0.1\n") == ""
+    assert addresses_of(all).len() == 6
+}

@@ -1,0 +1,262 @@
+/// What a theme's tokens.json comes to: schema/tokens' resolver (DTCG), its sets and its modifier's light and dark merged over
+/// Baude's own trees, and each colour that's then another than Baude's.
+namespace daemon.themes
+
+/// A tree of tokens, its nodes in one list, the root first. A token has a value; anything else is a group.
+struct Node { token: bool = false, value: str = "", kind: Option<str> = .None, gtk: Option<str> = .None, kids: Vec<(str, u64)> = [] }
+struct Tree { nodes: Vec<Node> = [Node {}] }
+
+/// A token on its own: its dotted path, and the type and extension it takes from its groups.
+struct Flat { path: str, value: str, kind: str, gtk: str }
+
+fn tree_of(text: str) -> Tree {
+    let t = Tree { nodes: [] }
+    let _ = grow(mut t, daemon.cursor(text))
+    t
+}
+
+priv fn grow(mut t: Tree, c: std.json.Cursor) -> u64 {
+    let at = t.nodes.len()
+    t.nodes.push(Node {})
+    let n = Node {}
+    let it = c
+    while daemon.next_field(mut it) is .Some(f) {
+        let key = daemon.key_of(f)
+        if key == "$$value" { n.token = true; n.value = daemon.raw_of(f.value) }
+        else if key == "$$type" { n.kind = daemon.as_text(f.value) }
+        else if key == "$$extensions" { n.gtk = daemon.opt_text(f.value, "dev.baude.gtk") }
+        else if key.starts_with("$$") || !daemon.is_object(f.value) { continue }
+        else {
+            let kid = grow(mut t, f.value)
+            n.kids.retain { k => k.0 != key }
+            n.kids.push((key, kid))
+        }
+    }
+    if n.token { n.kids = [] }
+    t.nodes[at] = n
+    at
+}
+
+/// One tree's group merged into another's: a group into a group, anything else in place of what was there.
+priv fn merge(mut into: Tree, at: u64, from: Tree, of: u64) {
+    let f = from.nodes[of].clone()
+    if f.token { return }
+    if f.kind is .Some(_) { into.nodes[at].kind = f.kind.clone() }
+    if f.gtk is .Some(_) { into.nodes[at].gtk = f.gtk.clone() }
+    for k in f.kids {
+        let had: Option<u64> = .None
+        for x in into.nodes[at].kids { if x.0 == k.0 { had = .Some(x.1) } }
+        if had is .Some(i) { if !into.nodes[i].token && !from.nodes[k.1].token { merge(mut into, i, from, k.1); continue } }
+        let put = graft(mut into, from, k.1)
+        into.nodes[at].kids.retain { x => x.0 != k.0 }
+        into.nodes[at].kids.push((k.0.clone(), put))
+    }
+}
+
+priv fn graft(mut into: Tree, from: Tree, of: u64) -> u64 {
+    let n = from.nodes[of].clone()
+    let at = into.nodes.len()
+    into.nodes.push(Node {})
+    let kids: Vec<(str, u64)> = []
+    for k in n.kids { kids.push((k.0.clone(), graft(mut into, from, k.1))) }
+    n.kids = kids
+    into.nodes[at] = n
+    at
+}
+
+/// Its tokens, by path, in order.
+priv fn flat(t: Tree) -> Vec<Flat> {
+    let out: Vec<Flat> = []
+    if t.nodes.len() > 0 && !t.nodes[0].token { flatten(t, 0, "", "", "", mut out) }
+    out.sort_by { a, b => a.path.cmp(b.path) }
+    out
+}
+
+priv fn flatten(t: Tree, at: u64, path: str, kind: str, gtk: str, mut out: Vec<Flat>) {
+    let n = t.nodes[at]
+    let k: str = n.kind.clone() ?? kind.clone()
+    let g: str = n.gtk.clone() ?? gtk.clone()
+    if n.token { out.push(Flat { path: path.clone(), value: n.value.clone(), kind: k.clone(), gtk: g.clone() }); return }
+    for x in n.kids { flatten(t, x.1, if path == "" { x.0.clone() } else { "${path}.${x.0}" }, k, g, mut out) }
+}
+
+priv fn find(all: Vec<Flat>, path: str) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, all.len())
+    while low < high {
+        let mid = (low + high) / 2
+        let c = all[mid].path.cmp(path)
+        if c is .Less { low = mid + 1 } else if c is .Greater { high = mid } else { return .Some(mid) }
+    }
+    .None
+}
+
+/// A theme's sources for a context in the order they're merged, each a tree's JSON.
+priv fn sources(doc: str, context: str) -> Vec<str> fails { Bad } {
+    let c = daemon.cursor(doc)
+    let steps: Vec<str> = []
+    let named = false
+    if daemon.node_at(c, "resolutionOrder") is .Some(o) {
+        let kind = daemon.kind_of(o)
+        if kind is .Array {
+            let it = o
+            while daemon.next_of(mut it) is .Some(s) { named = true; steps.push(daemon.text_at(s, "$$ref")) }
+        } else if daemon.is_object(o) { named = true; steps.push(daemon.text_at(o, "$$ref")) }
+        else if daemon.truthy_at(c, "resolutionOrder") { named = true; steps.push("") }
+    }
+    if !named {
+        for group in ["sets", "modifiers"] {
+            if daemon.node_at(c, group) is .Some(g) {
+                let it = g
+                if daemon.is_object(g) { while daemon.next_field(mut it) is .Some(f) { steps.push("#/${group}/${daemon.key_of(f)}") } }
+            }
+        }
+    }
+    let out: Vec<str> = []
+    for r in steps {
+        let parts = std.text.split(r, "/")
+        if parts.len() != 3 || parts[0] != "#" || parts[1] != "sets" && parts[1] != "modifiers" { fail Bad { why: "tokens.json: ${daemon.quoted(r)} isn't a set or a modifier of its own (#/sets/<name>)." } }
+        let text = ""
+        if daemon.node_at(c, parts[1]) is .Some(g) { if daemon.node_at(g, parts[2]) is .Some(p) { if daemon.is_object(p) { text = daemon.raw_of(p) } } }
+        if text == "" { fail Bad { why: "tokens.json: there's no ${r}." } }
+        let list = ""
+        let p = daemon.cursor(text)
+        if parts[1] == "modifiers" {
+            if daemon.node_at(p, "contexts") is .Some(cs) {
+                let it = cs
+                if daemon.is_object(cs) { while daemon.next_field(mut it) is .Some(f) {
+                    if daemon.key_of(f) != "light" && daemon.key_of(f) != "dark" { fail Bad { why: "tokens.json: a modifier's contexts are light and dark." } }
+                    if daemon.key_of(f) == context { list = daemon.raw_of(f.value) }
+                } }
+            }
+        } else if daemon.node_at(p, "sources") is .Some(l) { list = daemon.raw_of(l) }
+        if list == "" { continue }
+        let it = daemon.cursor(list)
+        if !(daemon.kind_of(it) is .Array) { continue }
+        while daemon.next_of(mut it) is .Some(s) {
+            if !daemon.is_object(s) || daemon.field(s, "$$ref") is .Some(_) { fail Bad { why: "tokens.json: its sources are written in it (no $$ref to other files)." } }
+            out.push(daemon.raw_of(s))
+        }
+    }
+    out
+}
+
+priv fn rgba(value: str, where: str) -> (f64, f64, f64, f64) fails { Bad } {
+    let c = daemon.cursor(value)
+    if !daemon.is_object(c) {
+        fail Bad { why: "${where}: a colour is {\"colorSpace\": \"srgb\", \"components\": [r, g, b], \"alpha\"?: a} or {\"hex\": \"#rrggbb\"}, or an alias ({libadwaita.view_bg_color})." }
+    }
+    let rgb: Vec<f64> = []
+    let hex = daemon.text_at(c, "hex")
+    if daemon.node_at(c, "components") is .Some(l) {
+        if daemon.node_at(c, "colorSpace") is .Some(s) { if daemon.as_text(s) != .Some("srgb") { fail Bad { why: "${where}: a theme's colours are sRGB." } } }
+        let (it, n): (std.json.Cursor, u64) = (l, 0)
+        if daemon.kind_of(l) is .Array { while daemon.next_of(mut it) is .Some(x) { n += 1; if daemon.as_num(x) is .Some(v) { if v >= 0.0 && v <= 1.0 { rgb.push(v) } } } }
+        if n != 3 || rgb.len() != 3 { fail Bad { why: "${where}: components are three numbers from 0 to 1." } }
+    } else if is_hex(hex) {
+        for i in [1u64, 3u64, 5u64] { rgb.push((digit(hex.byte(i)) * 16 + digit(hex.byte(i + 1))).to_f64() / 255.0) }
+    } else { fail Bad { why: "${where}: a colour needs its components or its hex." } }
+    let a = 1.0
+    if daemon.node_at(c, "alpha") is .Some(x) {
+        a = daemon.as_num(x) ?? -1.0
+        if !(a >= 0.0 && a <= 1.0) { fail Bad { why: "${where}: alpha is from 0 to 1." } }
+    }
+    (rgb[0], rgb[1], rgb[2], a)
+}
+
+priv fn digit(b: u8) -> i64 { if b >= '0' && b <= '9' { b.to_i64() - 48 } else if b >= 'a' && b <= 'f' { b.to_i64() - 87 } else if b >= 'A' && b <= 'F' { b.to_i64() - 55 } else { -1 } }
+
+priv fn is_hex(t: str) -> bool {
+    if t.len != 7 || t.byte(0) != '#' { return false }
+    for i in 1..7 { if digit(t.byte(i)) < 0 { return false } }
+    true
+}
+
+priv fn resolve(all: Vec<Flat>, path: str, seen: Vec<str>) -> (f64, f64, f64, f64) fails { Bad } {
+    if seen.contains(path) { fail Bad { why: "tokens.json: an alias's loop, ${std.text.join(seen, " -> ")} -> ${path}" } }
+    let .Some(i) = find(all, path) else { fail Bad { why: "tokens.json: there's no token ${path}." } }
+    let e = all[i]
+    if e.kind != "color" { fail Bad { why: "${path} is a ${if e.kind == "" { "None" } else { e.kind }}: a theme sets colours." } }
+    if daemon.as_text(daemon.cursor(e.value)) is .Some(t) {
+        if t.len >= 2 && t.starts_with("{") && t.ends_with("}") {
+            let on = seen.clone()
+            on.push(path.clone())
+            return resolve(all, t[1..t.len - 1].clone(), on)?
+        }
+    }
+    rgba(e.value, path)?
+}
+
+/// GTK's `alpha({path}, 0.5)`: the path and the number as written.
+priv fn alpha_of(gtk: str) -> Option<(str, str)> {
+    if !gtk.starts_with("alpha({") || !gtk.ends_with(")") { return .None }
+    let inside = gtk[7..gtk.len - 1].clone()
+    let end = daemon.place_of(inside, "}, ")?
+    let (path, by) = (inside[0..end].clone(), inside[end + 3..inside.len].clone())
+    if path == "" || by == "" { return .None }
+    for i in 0..path.len { let b = path.byte(i); if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { return .None } }
+    for i in 0..by.len { let b = by.byte(i); if !std.text.is_ascii_digit(b) && b != '.' { return .None } }
+    .Some((path, by))
+}
+
+priv fn colour(all: Vec<Flat>, at: u64, set: Vec<str>) -> str fails { Bad } {
+    let e = all[at]
+    if e.gtk != "" && !set.contains(e.path) {
+        if alpha_of(e.gtk) is .Some(a) {
+            if find(all, a.0) is .Some(_) {
+                let c = resolve(all, a.0, [])?
+                let by = try { std.num.parse_f64(a.1)? } catch { _ => fail Bad { why: "invalid float: ${daemon.quoted(a.1)}" } }
+                return hex_of((c.0, c.1, c.2, c.3 * by))
+            }
+        }
+    }
+    hex_of(resolve(all, e.path, [])?)
+}
+
+fn hex_of(c: (f64, f64, f64, f64)) -> str {
+    let out = "#${pair(c.0)}${pair(c.1)}${pair(c.2)}"
+    let a = pair(c.3)
+    if a == "ff" { out } else { "${out}${a}" }
+}
+
+priv fn pair(x: f64) -> str {
+    let n = (x * 255.0).round_ties_even()
+    let b: u8 = if n >= 255.0 { 255 } else if n > 0.0 { n.to_i64().to_u8() } else { 0 }
+    daemon.hex([b])
+}
+
+priv fn group_of(path: str) -> str { if daemon.place_of(path, ".") is .Some(i) { path[0..i].clone() } else { path.clone() } }
+
+/// The colours of a tokens.json that aren't Baude's own, light and dark: JSON objects of path to hex, in order.
+pub fn colours(doc: Option<str>) -> (str, str) fails { Bad } {
+    if doc is .None { return ("{}", "{}") }
+    (in_mode(doc, "light", LIGHT)?, in_mode(doc, "dark", DARK)?)
+}
+
+priv fn in_mode(doc: Option<str>, context: str, base: str) -> str fails { Bad } {
+    let merged = tree_of(base)
+    let own = flat(merged)
+    let set: Vec<str> = []
+    if doc is .Some(d) {
+        for source in sources(d, context)? {
+            let t = tree_of(source)
+            for f in flat(t) {
+                let group = group_of(f.path)
+                if group != "libadwaita" && group != "baude" { fail Bad { why: "${f.path}: a theme sets libadwaita's and baude's colours only." } }
+                if find(own, f.path) is .None { fail Bad { why: "tokens.json: there's no token ${f.path} (schema/tokens has those it can set)." } }
+                if !set.contains(f.path) { set.push(f.path.clone()) }
+            }
+            merge(mut merged, 0, t, 0)
+        }
+    }
+    let all = flat(merged)
+    let o = daemon.Fields.new()
+    for i in 0..all.len() {
+        let e = all[i]
+        let group = group_of(e.path)
+        if e.kind != "color" || group != "libadwaita" && group != "baude" { continue }
+        let now = colour(all, i, set)?
+        let was = if find(own, e.path) is .Some(j) { colour(own, j, [])? } else { "" }
+        if now != was { o.text(e.path, now) }
+    }
+    o.finish()
+}

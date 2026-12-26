@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What's in front in the app that sends it: sent as it changes, and as typing starts and every 3 seconds while it goes on (it's over 6 seconds after the last). Kept with the connection only: never written down. No reply.",
+  "properties": {
+    "op": {
+      "const": "presence_set",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The chat in front (null: none, or the window's not in front)."
+    },
+    "typing": {
+      "type": "boolean",
+      "description": "Its box is being written in."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

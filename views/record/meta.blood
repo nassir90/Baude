@@ -1,0 +1,344 @@
+/// Meta in Record. The chat, its box and its page are Meta's own (client/meta.blood, views/meta); here is what it's told of the
+/// notebooks, what its tools do to them (apps/record/meta.blood), a turn's changes kept or taken back, and the changes it proposes to
+/// a page (apps/record/edits.blood), accepted or rejected on it.
+namespace views.record
+
+/// What the window keeps of it.
+pub struct Helper {
+    /// This turn's changes, waiting to be kept or undone.
+    turn: Vec<record.Change> = []
+    undone: bool = false
+    /// Changes made in this conversation: each is called a1, a2…
+    count: u64 = 0
+    /// Pages it marked in the list.
+    lit: Vec<str> = []
+    /// The notebook it was last told is open; .None: nothing yet.
+    told: Option<str> = .None
+    /// The proposed change last gone to, and what became of those decided here.
+    review: str = ""
+    decided: Vec<(str, bool)> = []
+    /// The passage that goes with what's asked next, and what was last picked in a chat.
+    quote: Option<Quote> = .None
+    picked: str = ""
+    /// Changes with the proposals.
+    pub rev: u64 = 0
+}
+
+/// Meta's Record's, from the start.
+fn meddle(mut s: views.Model) {
+    let folder = s.areas.record.folder.clone()
+    s.app.meta.role = .Some(client.Role {
+        area: .Record, app: "Record", tools: record.META_TOOLS.clone()
+        system: words.record_meta.system(words.meta_settings.title(), record.TO_LEARN)
+        cwd: if folder == "" { "" } else { "${folder}/pages" }
+    })
+}
+
+/// It's about to be told something: with it goes where the person is, if that isn't where they were. Before `s.app.meta_say`.
+pub fn telling(mut s: views.Model) {
+    let open = s.areas.record.store.open.clone()
+    if s.app.meta.from == "" && !s.app.meta_goes_on() { s.areas.record.meta.told = .None }
+    if s.areas.record.meta.told != .Some(open.clone()) {
+        let root = "${s.areas.record.folder}/pages/"
+        let at = record.places(s.areas.record.store.notebooks)
+        let folder = ""
+        let w = s.windows[0]
+        let page = w.page_at(w.front)
+        if page.area is .Record && page.what == "chat" { folder = chat_kept(s, page.id).cwd }
+        let said = s.areas.record.store.told(open, host_name(s), folder, [(x.page.clone(), if away(s) { "none here: it's on ${host_name(s)}" } else { "${root}${x.path}" }) for x in at if x.book == open])
+        s.app.meta.journal.told.push(said)
+    }
+}
+
+/// Whether it went.
+pub fn told(mut s: views.Model, went: bool) {
+    if !went { s.app.meta.journal.told.clear(); s.areas.record.meta.told = .None; return }
+    s.areas.record.meta.told = .Some(s.areas.record.store.open.clone())
+    s.areas.record.meta.turn.clear()
+    s.areas.record.meta.undone = false
+    s.areas.record.meta.lit.clear()
+    drop_quote(mut s)
+    shut_gone(mut s)
+    s.touch(.Record)
+}
+
+/// The pages it took away, open as they were: there again they're pages, kept away their tabs go.
+fn shut_gone(mut s: views.Model) {
+    let shut: Vec<views.At> = []
+    for w in 0..s.windows.len() { for p in 0..s.windows[w].panes.len() {
+        let page = s.windows[w].panes[p].page.clone()
+        if !(page.area is .Record) || page.what != "gone" { continue }
+        if s.areas.record.store.book(page.host) is .Some(n) {
+            if s.areas.record.store.notebooks[n].has(page.id) { s.windows[w].panes[p].page.what = "page"; continue }
+            if s.areas.record.store.notebooks[n].took(s.areas.record.meta.turn, page.id) is .Some(_) { continue }
+        }
+        shut.push(views.At { window: s.windows[w].id, pane: s.windows[w].panes[p].n })
+    } }
+    for at in shut { let _ = s.close(at) }
+    s.touch(.Frame)
+}
+
+/// A new conversation knows nothing yet, nor one whose message came back.
+pub fn untold(mut s: views.Model) { s.areas.record.meta.told = .None; s.areas.record.meta.turn.clear(); s.areas.record.meta.undone = false; s.areas.record.meta.lit.clear(); shut_gone(mut s); s.touch(.Record) }
+
+/// A call of its tools.
+fn tool(mut s: views.Model, r: client.Reply) {
+    let c = std.json.Cursor.new(r.body)
+    for k in ["host", "from_host", "to_host"] {
+        let named = client.text_at(c, k).trim().clone()
+        if named != "" && named.lower() != host_name(s).lower() {
+            s.app.meta_answered(r, "${named}'s notebooks aren't listed here: pick it in Record's host list first (it's ${host_name(s)} now).", true)
+            return
+        }
+    }
+    if !s.areas.record.ready { s.app.meta_answered(r, "The notebooks aren't open yet.", true); return }
+    if r.op is "open_form" | "fill_form" { form_call(mut s, r); s.touch(.Meta); s.touch(.Frame); return }
+    // (what works on the notebook open works on the one it was told is)
+    let open = s.areas.record.store.open.clone()
+    if s.areas.record.meta.told != .Some(open.clone()) { open = "" }
+    let id = s.app.uuid().replace("-", "")[0..12].clone()
+    let now = s.now().to_f64() / 1000.0
+    match s.areas.record.store.meta(r.op, r.body, open, "a${s.areas.record.meta.count + 1}", id, now) {
+        .Err(why) => s.app.meta_answered(r, why, true)
+        .Ok(ran) => match ran {
+            .Said(said) => { s.areas.record.meta.rev += 1; changed(mut s); s.app.meta_answered(r, said, false) }
+            .Lit(pages, said) => { s.areas.record.meta.lit = pages.clone(); s.app.meta_answered(r, said, false) }
+            .Changed(x, said) => {
+                s.areas.record.meta.count += 1
+                s.areas.record.meta.undone = false
+                moved_there(mut s, open, x.moved)
+                come_along(mut s, x.moved)
+                s.areas.record.meta.turn.push(x.clone())
+                s.app.meta_answered(r, said, false)
+            }
+        }
+    }
+    s.touch(.Record)
+    s.touch(.Meta)
+}
+
+/// Pages were moved, changed or taken away by something else than their own boxes: the tabs go with them.
+fn come_along(mut s: views.Model, moved: Vec<(str, str)>) {
+    let gone: Vec<views.At> = []
+    for w in 0..s.windows.len() { for p in 0..s.windows[w].panes.len() {
+        let page = s.windows[w].panes[p].page.clone()
+        if !(page.area is .Record) || page.what != "page" { continue }
+        let i = s.areas.record.store.book(page.host)
+        let to = record.now_named(page.id, moved)
+        if i is .Some(n) { if s.areas.record.store.notebooks[n].has(to) { s.windows[w].panes[p].page.id = to; continue } }
+        gone.push(views.At { window: s.windows[w].id, pane: s.windows[w].panes[p].n })
+    } }
+    for at in gone { let _ = s.close(at) }
+    for w in 0..s.windows.len() { tabs_are(mut s, w) }
+    s.areas.record.turn += 1
+    s.areas.record.meta.rev += 1
+    s.touch(.Frame)
+    changed(mut s)
+}
+
+/// The turn's changes taken back, the last first; it's told with the next message.
+fn undo_turn(mut s: views.Model) {
+    let all = std.mem.replace(mut s.areas.record.meta.turn, [])
+    if all.len() == 0 { return }
+    s.app.meta.journal.told.push("(The user undid your changes: ${std.text.join([x.label.clone() for x in all], "; ")}.)")
+    let n = all.len()
+    for k in 0..n {
+        let x = all[n - 1 - k].clone()
+        s.areas.record.store.unchange(x)
+        come_along(mut s, [(m.1.clone(), m.0.clone()) for m in x.moved])
+        if x.made != "" && s.areas.record.store.open == x.made { show_book(mut s, views.At {}, if s.areas.record.store.notebooks.len() > 0 { s.areas.record.store.notebooks[0].id.clone() } else { "" }) }
+    }
+    s.areas.record.meta.undone = true
+    shut_gone(mut s)
+}
+
+// ---- the changes it proposes
+
+/// One accepted, put in the page where its passage is, or rejected.
+fn decide(mut s: views.Model, at: views.At, id: str, accept: bool) {
+    let .Some(k) = s.areas.record.store.edits.find_index(|e| e.id == id) else { return }
+    let e = s.areas.record.store.edits[k].clone()
+    let .Some(i) = s.areas.record.store.book(e.book) else { return }
+    if accept {
+        let was = s.areas.record.store.notebooks[i].text(e.page)
+        let .Some(to) = e.accepted(was) else { s.toast(at, "What it changes isn't on the page as it was: nothing's changed", "", .None, 4000); return }
+        let _ = s.areas.record.store.edits.try_remove(k)
+        s.areas.record.store.notebooks[i].write(e.page, to)
+        s.areas.record.store.follow(e.book, e.page, was, to)
+        // (written in its box where it's open, so that ⌘Z takes it back)
+        let l = views.memory.page_look(s)
+        let page = page_of(e.book, e.page)
+        for n in 0..s.seats.len() { let o = s.seats[n].at; if o.pane != 0 && s.here(o) == page && s.seats[n].record.of == e.page { s.seats[n].record.sheet.take(l, to) } }
+    } else { let _ = s.areas.record.store.edits.try_remove(k) }
+    s.areas.record.meta.rev += 1
+    if e.clash() {
+        if !accept { if shown_host(s) is .Some(h) { let n = s.areas.record.store.notebooks[i].clone(); s.areas.record.hosted[h].keep_ours(n, e) } }
+        changed(mut s)
+        return
+    }
+    s.areas.record.meta.decided.push((id.clone(), accept))
+    s.app.meta.journal.told.push("(The user ${if accept { "accepted" } else { "rejected" }} your edit ${id} to ${e.page}.)")
+    s.touch(.Meta)
+    changed(mut s)
+}
+
+/// On to the next that waits, or back to the one before, round.
+fn step_edit(mut s: views.Model, at: views.At, next: bool) {
+    let all = s.areas.record.store.in_order(s.areas.record.store.open)
+    let n = all.len()
+    if n == 0 { return }
+    let now = all.find_index(|e| e.id == s.areas.record.meta.review)
+    let i = if now is .Some(k) { if next { (k + 1) % n } else { (k + n - 1) % n } } else if next { 0 } else { n - 1 }
+    visit(mut s, at, all[i].id)
+}
+
+/// Its page shown, the change in sight and the caret in it.
+fn visit(mut s: views.Model, at: views.At, id: str) {
+    let .Some(k) = s.areas.record.store.edits.find_index(|e| e.id == id) else { return }
+    let e = s.areas.record.store.edits[k].clone()
+    if e.book != s.areas.record.store.open { show_book(mut s, at, e.book) }
+    open_page(mut s, at, e.page)
+    let p = views.At { window: at.window, pane: s.windows[s.window(at)].front }
+    s.areas.record.meta.review = id.clone()
+    s.areas.record.meta.rev += 1
+    let _ = now(mut s, p)
+    let l = views.memory.page_look(s)
+    let n = s.seat(p)
+    if s.seats[n].record.edits.find_index(|x| x == id) is .Some(i) { s.seats[n].record.sheet.go_to_change(l, i) }
+    s.focus(p.window, text_id(p))
+}
+
+/// Tab and Escape with the caret in a change, before the page has them. True: it was one.
+fn answered(mut s: views.Model, at: views.At, ev: ui.InputEvent) -> bool {
+    let .Key { key, .. } = ev.kind else { return false }
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.opt || ev.mods.shift || !(key is .Tab | .Escape) { return false }
+    let r = s.seats[s.seat(at)].record
+    let .Some(i) = r.sheet.change_here() else { return false }
+    if i >= r.edits.len() { return false }
+    let id = r.edits[i].clone()
+    decide(mut s, at, id, key is .Tab)
+    true
+}
+
+/// How a call of its tools that proposes or changes text stands, for its card.
+pub struct NoteEdit { pub call: str, pub page: str, pub old: str, pub live: str = "", pub said: str = "" }
+
+/// By its transcript's calls: the last call that made or changed a proposal has its buttons.
+pub fn note_edits(s: views.Model, calls: Vec<client.Call>) -> Vec<NoteEdit> {
+    let out: Vec<NoteEdit> = []
+    let ids: Vec<str> = []
+    for c in calls {
+        let tool = client.notes_tool(c.name) ?? ""
+        if tool == "withdraw_edit" { let id = client.text_at(std.json.Cursor.new(c.input), "id").trim().clone(); if !c.state.failed && c.output != "" { for i in 0..out.len() { if ids[i] == id { out[i].live = ""; out[i].said = "taken back" } } }; continue }
+        if !(tool is "propose_edit" | "revise_edit" | "edit_page") || c.state.failed { continue }
+        let x = std.json.Cursor.new(c.input)
+        let page = client.text_at(x, "page")
+        let old = client.text_at(x, "old_text")
+        let id = if tool == "revise_edit" { client.text_at(x, "id").trim().clone() } else { "" }
+        if tool == "propose_edit" && c.output.starts_with("Edit ") { if std.text.find_sub_in(c.output, 5, c.output.len, " to ") is .Some(z) { id = c.output[5..z].clone() } }
+        if id != "" {
+            for i in 0..out.len() { if ids[i] == id { if page == "" { page = out[i].page.clone() }; if old == "" { old = out[i].old.clone() }; out[i].live = ""; out[i].said = "revised" } }
+        }
+        let e = NoteEdit { call: c.id.clone(), page: record.short(page), old: move old }
+        if id != "" && c.output != "" {
+            if s.areas.record.store.edits.find_index(|q| q.id == id) is .Some(k) { e.live = id.clone(); e.page = record.short(s.areas.record.store.edits[k].page); e.old = s.areas.record.store.edits[k].old.clone() }
+            else if s.areas.record.meta.decided.find_index(|q| q.0 == id) is .Some(k) { e.said = if s.areas.record.meta.decided[k].1 { "accepted" } else { "rejected" } }
+        }
+        out.push(move e)
+        ids.push(id)
+    }
+    out
+}
+
+/// A card's tick or cross: its page is shown, and it's decided there.
+pub fn decide_from_card(mut s: views.Model, at: views.At, call: str, calls: Vec<client.Call>, accept: bool) {
+    let id = ""
+    for e in note_edits(s, calls) { if e.call == call { id = e.live.clone() } }
+    if id == "" { return }
+    if accept { visit(mut s, views.At { window: at.window }, id) }
+    decide(mut s, views.At { window: at.window }, id, accept)
+}
+
+/// A change's tick and cross, as tall as its line.
+fn answers(s: views.Model, at: views.At, e: record.Edit, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let white = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    for yes in [true, false] {
+        if yes && e.gone { continue }
+        let base = if yes { l.c.success_color } else { l.c.error_color }
+        let st = v.style(ui.Style { bg: .Some(ui.Color { a: 1.0, ..base }), hover_bg: .Some(look.mix(ui.Color { a: 1.0, ..base }, white, 0.18)) })
+        let tip = if e.by == "Meta" || e.by == "" { if yes { words.edit_review.accept_tip() } else { words.edit_review.reject_tip() } } else if yes { words.edit_review.accept_tip_by(e.by) } else { words.edit_review.reject_tip_by(e.by) }
+        v.row(if yes { "accept" } else { "reject" }, ui.Box { w: .Fixed(h), h: .Fixed(h), align: .Center, justify: .Center, style: st }) { mut v => kit.icon(l, mut v, "icon", if yes { .ObjectSelect } else { .WindowClose }, std.f32.round(h * 0.72), white) }
+        v.describe(0, tip)
+        v.on_click(msg(at, .Decide(e.id.clone(), yes)))
+        kit.tip(l, s.kit, mut v, tip)
+    }
+}
+
+/// Over a page: each change's answers where it ends.
+fn draw_answers(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let r = s.seats[s.seat(at)].record
+    if r.edits.len() == 0 { return }
+    let ends = r.sheet.ends(views.memory.page_look(s))
+    for i in 0..ends.len() {
+        let x = ends[i]
+        if x.of >= r.edits.len() || x.at.y + x.at.h <= 0.0 || x.at.y >= r.h { continue }
+        let .Some(k) = s.areas.record.store.edits.find_index(|e| e.id == r.edits[x.of]) else { continue }
+        let left = std.num.max<f32>(std.num.min<f32>(x.at.x + 4.0, r.w - x.at.h * 2.0 - 14.0), 0.0)
+        // (part of it over the top: it's drawn from there, for a box can't begin above its page)
+        let top = std.num.max<f32>(x.at.y, 0.0)
+        v.stack_at("answers", i, ui.Box { w: .Fixed(left + x.at.h * 2.0), h: .Fixed(top + x.at.h), pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("both", ui.Box { h: .Fixed(x.at.h) }) { mut v => answers(s, at, s.areas.record.store.edits[k], x.at.h, mut v) }
+        }
+    }
+}
+
+// ---- over its box
+
+const LINE: f32 = 32.0
+
+/// How tall what's over its box is.
+pub fn over_box_tall(s: views.Model) -> f32 {
+    let h: f32 = 0.0
+    if s.areas.record.meta.turn.len() > 0 || s.areas.record.meta.undone { h += LINE + 4.0 }
+    if s.areas.record.store.waiting(s.areas.record.store.open).len() > 0 { h += LINE }
+    h
+}
+
+/// The turn's changes with Keep and Undo, and how many proposed ones wait.
+pub fn over_box(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let m = s.areas.record.meta
+    if m.turn.len() > 0 || m.undone {
+        let said = if m.undone { "Undone." } else { std.text.join([x.label.clone() for x in m.turn], " · ") }
+        let (keep, undo) = (words.meta.keep(), words.common.undo())
+        let st = v.style(ui.Style { bg: .Some(ink(l, 0.05)), radius: 8.0 })
+        v.row("changes-room", ui.Box { h: .Fixed(LINE + 4.0), pad: ui.Insets { left: 10.0, top: 0.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+            v.row("changes", ui.Box { h: .Fixed(LINE), align: .Center, gap: 4.0, style: st, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+                let room = w - 34.0 - if m.undone { 0.0 } else { l.wide(keep, kit.TEXT) + l.wide(undo, kit.TEXT) + 48.0 }
+                v.row("said", ui.Box { w: .Fixed(std.num.max<f32>(room, 20.0)), h: .Fixed(LINE), align: .Center }) { mut v => kit.line(l, mut v, "words", said, 12.5, kit.ink(l), std.num.max<f32>(room, 20.0)); v.describe(0, said) }
+                if !m.undone {
+                    v.space()
+                    kit.button(l, s.kit, mut v, "keep", kit.Button { label: keep, kind: .Flat, small: true, tight: true }, msg(at, .KeepTurn))
+                    kit.button(l, s.kit, mut v, "undo", kit.Button { label: undo, kind: .Flat, small: true, tight: true }, msg(at, .UndoTurn))
+                }
+            }
+        }
+    }
+    let n = s.areas.record.store.waiting(s.areas.record.store.open).len()
+    if n > 0 {
+        v.row("pending", ui.Box { h: .Fixed(LINE), align: .Center, gap: 2.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            kit.text(l, mut v, "count", if n == 1 { words.edit_review.one_pending() } else { words.edit_review.many_pending("${n}") }, 12.5, kit.dim(l))
+            v.space()
+            kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, small: true, pill: true, tip: words.edit_review.previous() }, msg(at, .StepEdit(false)))
+            kit.button(l, s.kit, mut v, "down", kit.Button { icon: .GoDown, kind: .Flat, small: true, pill: true, tip: words.edit_review.next() }, msg(at, .StepEdit(true)))
+        }
+    }
+}
+
+/// How this turn's changes left the open notebook's pages.
+fn marks(s: views.Model) -> Vec<(str, record.Mark)> {
+    let .Some(i) = here(s) else { return [] }
+    if s.areas.record.meta.turn.len() == 0 { return [] }
+    s.areas.record.store.notebooks[i].marks(s.areas.record.meta.turn)
+}

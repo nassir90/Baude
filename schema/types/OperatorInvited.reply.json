@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An invitation made.",
+  "properties": {
+    "op": {
+      "const": "operator_invite",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "code": {
+      "type": "string",
+      "description": "What to give them."
+    },
+    "until": {
+      "type": "number",
+      "description": "When it runs out, in seconds since the epoch."
+    }
+  },
+  "required": [
+    "op",
+    "code"
+  ],
+  "additionalProperties": false
+}

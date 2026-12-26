@@ -1,0 +1,390 @@
+/// A database's tables and what links them, a table's first rows and a query's: read-only, with the values of columns that
+/// look like secrets hidden.
+namespace daemon.machine
+
+const PG_SCHEMA_SQL: str = r#"select json_build_object(
+ 'columns', (select coalesce(json_agg(json_build_object('s', c.table_schema, 't', c.table_name, 'c', c.column_name,
+     'type', case when c.data_type in ('USER-DEFINED', 'ARRAY') then c.udt_name else c.data_type end,
+     'null', c.is_nullable = 'YES', 'def', c.column_default) order by c.table_schema, c.table_name,
+     c.ordinal_position), '[]') from information_schema.columns c
+   where c.table_schema not in ('pg_catalog', 'information_schema') and c.table_schema not like 'pg_toast%'),
+ 'pks', (select coalesce(json_agg(json_build_object('s', n.nspname, 't', r.relname, 'c', a.attname)), '[]')
+   from pg_constraint k join pg_class r on r.oid = k.conrelid join pg_namespace n on n.oid = r.relnamespace
+   join pg_attribute a on a.attrelid = k.conrelid and a.attnum = any(k.conkey)
+   where k.contype = 'p' and n.nspname not in ('pg_catalog', 'information_schema')),
+ 'fks', (select coalesce(json_agg(json_build_object('s', n1.nspname, 't', c1.relname, 'c', a1.attname,
+     'rs', n2.nspname, 'rt', c2.relname, 'rc', a2.attname)), '[]')
+   from pg_constraint k join pg_class c1 on c1.oid = k.conrelid join pg_namespace n1 on n1.oid = c1.relnamespace
+   join pg_class c2 on c2.oid = k.confrelid join pg_namespace n2 on n2.oid = c2.relnamespace
+   cross join lateral unnest(k.conkey, k.confkey) as u(a, b)
+   join pg_attribute a1 on a1.attrelid = k.conrelid and a1.attnum = u.a
+   join pg_attribute a2 on a2.attrelid = k.confrelid and a2.attnum = u.b where k.contype = 'f'),
+ 'tables', (select coalesce(json_agg(json_build_object('s', n.nspname, 't', c.relname,
+     'rows', greatest(c.reltuples, 0)::bigint, 'kind', c.relkind)), '[]')
+   from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relkind in ('r', 'p', 'v', 'm', 'f')
+   and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%'))"#
+
+/// The program that reads a database's collections, and guesses what each relation joins.
+const ARANGO_SCHEMA_JS: str = r#"
+db._useDatabase(DATABASE);
+var cols = db._collections().filter(c => !c.name().startsWith("_"));
+var out = {tables: [], links: [], graphs: []}, rels = [];
+var PAIRS = [["from_id", "to_id"], ["from", "to"], ["source", "target"], ["source_id", "target_id"], ["src", "dst"]];
+cols.forEach(c => {
+  var n = c.name(), edge = c.type() === 3, count = c.count();
+  var attrs = count ? db._query("FOR d IN @@c LIMIT 50 FOR a IN ATTRIBUTES(d, true) COLLECT name = a, " +
+                                "type = TYPENAME(d[a]) WITH COUNT INTO k RETURN {name, type, k}", {"@c": n}).toArray() : [];
+  out.tables.push({name: n, edge: edge, count: count, sampled: Math.min(count, 50), attrs: attrs});
+  var names = attrs.map(a => a.name);
+  var pair = edge ? ["_from", "_to"] : PAIRS.find(p => names.indexOf(p[0]) >= 0 && names.indexOf(p[1]) >= 0);
+  if (pair || /^r_/.test(n)) rels.push({name: n, edge: edge, pair: pair || ["from_id", "to_id"], count: count});
+});
+rels.forEach(r => {
+  if (r.edge && r.count) {
+    r.ends = db._query("FOR e IN @@c LIMIT 200 COLLECT f = PARSE_IDENTIFIER(e._from).collection, " +
+                       "t = PARSE_IDENTIFIER(e._to).collection RETURN [f, t]", {"@c": r.name}).toArray();
+  } else if (r.count) {
+    r.ids = db._query("FOR d IN @@c LIMIT 5 RETURN [d[@a], d[@b]]", {"@c": r.name, a: r.pair[0], b: r.pair[1]}).toArray();
+  }
+});
+var wanted = [];
+rels.forEach(r => (r.ids || []).forEach(p => p.forEach(v => { if (typeof v === "string" && wanted.indexOf(v) < 0) wanted.push(v); })));
+var where = {};
+if (wanted.length) cols.filter(c => c.type() !== 3 && !/^r_/.test(c.name()) && c.count()).forEach(c => {
+  db._query("FOR d IN @@c FILTER d.id IN @ids OR d._key IN @ids RETURN d.id IN @ids ? d.id : d._key",
+            {"@c": c.name(), ids: wanted}).toArray().forEach(v => { where[v] = c.name(); });
+});
+rels.forEach(r => {
+  var pairs = r.ends || (r.ids || []).map(p => [where[p[0]], where[p[1]]]), seen = {};
+  pairs.forEach(p => { if (p[0] && p[1] && !seen[p]) { seen[p] = 1;
+    out.links.push({rel: r.name, from_attr: r.pair[0], to_attr: r.pair[1], from: p[0], to: p[1]}); } });
+  if (!Object.keys(seen).length) out.links.push({rel: r.name, from_attr: r.pair[0], to_attr: r.pair[1], from: null, to: null});
+});
+try { out.graphs = require("@arangodb/general-graph")._listObjects().map(g => ({name: g._key, edges: g.edgeDefinitions})); } catch (e) {}
+print(JSON.stringify(out));"#
+
+/// What reaches outside the database, or changes the server.
+const QUERY_REFUSED: str = r#"(?i)\b(pg_read_\w*file|pg_ls_\w+|pg_stat_file|pg_file_\w+|pg_logdir_ls|lo_import|lo_export|pg_terminate_backend|pg_cancel_backend|pg_signal_backend|pg_log_backend_memory_contexts|pg_reload_conf|pg_rotate_logfile|pg_promote|pg_switch_wal|pg_wal_replay_\w+|pg_create_\w+|pg_drop_\w+|pg_copy_\w+|pg_replication_\w+|pg_logical_\w+|pg_backup_\w+|pg_start_backup|pg_stop_backup|pg_stat_reset\w*|pg_import_system_collations|binary_upgrade_\w+|set_config|dblink(?:_\w+)?|query_to_xml\w*|cursor_to_xml\w*|ts_stat|ts_rewrite)\b|\bu&""#
+const SECRET_COLUMN: str = r#"(?i)pass|secret|token|api_?key|private|hash|salt|otp|credential|session_key"#
+
+
+struct DbColumn {
+    name: str
+    kind: str
+    /// Whether it may be null; none if it isn't said.
+    empty: Option<bool> = .None
+    pk: bool = false
+    fk: Option<str> = .None
+}
+struct DbTable { schema: str, name: str, kind: str, rows: i64 = 0, columns: Vec<DbColumn> = [] }
+struct DbLink { from_schema: str, from_table: str, from_column: str, to_schema: str, to_table: str, to_column: str }
+
+pub struct DbSchema { tables: Vec<DbTable> = [], links: Vec<DbLink> = [] }
+
+fn DbSchema.at(d: DbSchema, schema: str, name: str) -> Option<u64> { d.tables.find_index(|t: DbTable| -> bool { t.schema == schema && t.name == name }) }
+
+fn DbSchema.put(mut d: DbSchema, move t: DbTable) {
+    if d.at(t.schema, t.name) is .Some(i) { d.tables[i] = t } else { d.tables.push(t) }
+}
+
+/// The last column of a name in a table.
+fn column_of(t: DbTable, name: str) -> Option<u64> {
+    let at = t.columns.len()
+    while at > 0 { at -= 1; if t.columns[at].name == name { return .Some(at) } }
+    .None
+}
+
+fn DbSchema.json(d: DbSchema) -> (str, str) {
+    let tables = d.tables.clone()
+    tables.sort_by({ a, b => if a.schema == b.schema { std.Ord.cmp(a.name, b.name) } else { std.Ord.cmp(a.schema, b.schema) } })
+    let out: Vec<str> = []
+    for t in tables {
+        let f = daemon.Fields.new()
+        f.text("schema", t.schema)
+        f.text("name", t.name)
+        f.text("kind", t.kind)
+        f.int("rows", t.rows)
+        f.raw("columns", "[${std.text.join([column_json(c) for c in t.columns], ",")}]")
+        out.push(f.finish())
+    }
+    let links: Vec<str> = []
+    for l in d.links {
+        let f = daemon.Fields.new()
+        f.text("from_schema", l.from_schema)
+        f.text("from_table", l.from_table)
+        f.text("from_column", l.from_column)
+        f.text("to_schema", l.to_schema)
+        f.text("to_table", l.to_table)
+        f.text("to_column", l.to_column)
+        links.push(f.finish())
+    }
+    ("[${std.text.join(out, ",")}]", "[${std.text.join(links, ",")}]")
+}
+
+fn column_json(c: DbColumn) -> str {
+    let f = daemon.Fields.new()
+    f.text("name", c.name)
+    f.text("type", c.kind)
+    if c.empty is .Some(may) { f.flag("null", may) }
+    f.flag("pk", c.pk)
+    f.opt_text("fk", c.fk)
+    f.finish()
+}
+
+/// PG_SCHEMA_SQL's answer.
+fn pg_schema(said: str) -> DbSchema {
+    let d = DbSchema {}
+    let c = daemon.cursor(said)
+    let tables = daemon.list_at(c, "tables")
+    while daemon.next_of(mut tables) is .Some(t) {
+        d.put(DbTable { schema: daemon.text_at(t, "s"), name: daemon.text_at(t, "t"), kind: daemon.opt_text(t, "kind") ?? "r", rows: daemon.num_at(t, "rows").to_i64() })
+    }
+    let columns = daemon.list_at(c, "columns")
+    while daemon.next_of(mut columns) is .Some(x) {
+        if d.at(daemon.text_at(x, "s"), daemon.text_at(x, "t")) is .Some(i) {
+            d.tables[i].columns.push(DbColumn { name: daemon.text_at(x, "c"), kind: daemon.text_at(x, "type"), empty: daemon.opt_flag(x, "null") })
+        }
+    }
+    let pks = daemon.list_at(c, "pks")
+    while daemon.next_of(mut pks) is .Some(k) {
+        let .Some(i) = d.at(daemon.text_at(k, "s"), daemon.text_at(k, "t")) else { continue }
+        if column_of(d.tables[i], daemon.text_at(k, "c")) is .Some(j) { d.tables[i].columns[j].pk = true }
+    }
+    let fks = daemon.list_at(c, "fks")
+    while daemon.next_of(mut fks) is .Some(k) {
+        let l = DbLink { from_schema: daemon.text_at(k, "s"), from_table: daemon.text_at(k, "t"), from_column: daemon.text_at(k, "c"), to_schema: daemon.text_at(k, "rs"), to_table: daemon.text_at(k, "rt"), to_column: daemon.text_at(k, "rc") }
+        if d.at(l.to_schema, l.to_table) is .None { continue }
+        let .Some(i) = d.at(l.from_schema, l.from_table) else { continue }
+        let .Some(j) = column_of(d.tables[i], l.from_column) else { continue }
+        let to = "${l.to_table}.${l.to_column}"
+        d.tables[i].columns[j].fk = .Some(if l.to_schema == l.from_schema { to } else { "${l.to_schema}.$to" })
+        d.links.push(l)
+    }
+    d
+}
+
+/// CalendarEvent → CALENDAR_EVENT.
+fn snake(name: str) -> str {
+    let out: str = ""
+    let low = false
+    let i: u64 = 0
+    while i < name.len {
+        let d = name.decode_char(i)
+        let here = name[i..i + d.len].clone()
+        i += d.len
+        if low && std.text.upper(here) == here && std.text.lower(here) != here { out.push("_") }
+        out.push(here)
+        low = (std.text.lower(here) == here && std.text.upper(here) != here) || (here.len == 1 && std.text.is_ascii_digit(here.byte(0)))
+    }
+    std.text.upper(out)
+}
+
+/// What a relation joins, told from its name (r_JOB_FOR_CUSTOMER): it has no documents to tell by.
+fn guessed_ends(rel: str, names: Vec<str>) -> (str, str) {
+    let words = std.text.upper(if rel.starts_with("r_") { rel[2..rel.len] } else { rel })
+    let from: (str, str) = ("", "")
+    let to: (str, str) = ("", "")
+    for n in names {
+        if n.starts_with("r_") { continue }
+        let s = snake(if n.starts_with("e_") { n[2..n.len] } else { n })
+        // (the longest name that fits, the last of two spelt the same)
+        if words.starts_with("${s}_") && s.len >= from.0.len && (s.len > from.0.len || s == from.0) { from = (s.clone(), n.clone()) }
+        if words.ends_with("_$s") && s.len >= to.0.len && (s.len > to.0.len || s == to.0) { to = (s.clone(), n.clone()) }
+    }
+    (from.1, to.1)
+}
+
+/// A collection's columns: its key, then each attribute its first documents have, with every type it has there.
+fn attributes(t: std.json.Cursor) -> Vec<DbColumn> {
+    let out: Vec<DbColumn> = [DbColumn { name: "_key", kind: "key", empty: .Some(false), pk: true }]
+    let seen: Vec<(str, Vec<str>, i64)> = []
+    let attrs = daemon.list_at(t, "attrs")
+    while daemon.next_of(mut attrs) is .Some(a) {
+        let name = daemon.text_at(a, "name")
+        let kind = daemon.opt_text(a, "type") ?? "null"
+        let at = seen.find_index(|s: (str, Vec<str>, i64)| -> bool { s.0 == name }) ?? seen.len()
+        if at == seen.len() { seen.push((name.clone(), [], 0)) }
+        if kind == "null" { continue }
+        if !seen[at].1.contains(kind) { seen[at].1.push(kind) }
+        seen[at].2 += daemon.int_at(a, "k")
+    }
+    seen.sort_by_key(|s: (str, Vec<str>, i64)| -> str { "${if s.0.starts_with("_") { "1" } else { "0" }}${std.text.lower(s.0)}" })
+    for s in seen {
+        if s.0 == "_key" || s.0 == "_id" || s.0 == "_rev" { continue }
+        let kinds = s.1.clone()
+        kinds.sort()
+        out.push(DbColumn { name: s.0.clone(), kind: if kinds.len() == 0 { "null" } else { std.text.join(kinds, "|") }, empty: .Some(s.2 < daemon.int_at(t, "sampled")) })
+    }
+    out
+}
+
+const COLLECTIONS: str = "collections"
+
+/// ARANGO_SCHEMA_JS's answer.
+fn arango_schema(said: str) -> DbSchema {
+    let d = DbSchema {}
+    let c = daemon.cursor(said)
+    let tables = daemon.list_at(c, "tables")
+    while daemon.next_of(mut tables) is .Some(t) {
+        d.put(DbTable { schema: COLLECTIONS, name: daemon.text_at(t, "name"), kind: if daemon.truthy_at(t, "edge") { "e" } else { "r" }, rows: daemon.num_at(t, "count").to_i64(), columns: attributes(t) })
+    }
+    let names: Vec<str> = [t.name.clone() for t in d.tables]
+    let links = daemon.list_at(c, "links")
+    while daemon.next_of(mut links) is .Some(l) {
+        let rel = daemon.text_at(l, "rel")
+        let .Some(r) = d.at(COLLECTIONS, rel) else { continue }
+        let ends = (daemon.text_at(l, "from"), daemon.text_at(l, "to"))
+        if ends.0 == "" || ends.1 == "" { ends = guessed_ends(rel, names) }
+        for e in [(daemon.opt_text(l, "from_attr") ?? "null", ends.0.clone()), (daemon.opt_text(l, "to_attr") ?? "null", ends.1.clone())] {
+            let .Some(to) = d.at(COLLECTIONS, e.1) else { continue }
+            let key = if column_of(d.tables[to], "id") is .Some(_) && !e.0.starts_with("_") { "id" } else { "_key" }
+            let j = d.tables[r].columns.find_index(|x: DbColumn| -> bool { x.name == e.0 }) ?? d.tables[r].columns.len()
+            if j == d.tables[r].columns.len() { d.tables[r].columns.push(DbColumn { name: e.0.clone(), kind: "id", empty: .Some(false) }) }
+            d.tables[r].columns[j].fk = .Some("${e.1}.$key")
+            d.links.push(DbLink { from_schema: COLLECTIONS, from_table: rel.clone(), from_column: e.0.clone(), to_schema: COLLECTIONS, to_table: e.1.clone(), to_column: key })
+        }
+    }
+    d
+}
+
+/// Its white space left out, but in texts.
+fn compacted(json: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < json.len {
+        let b = json.byte(i)
+        if b == '"' { let end = quote_end(json, i); if end == 0 { end = json.len }; out.push(json[i..end]); i = end; continue }
+        if b != ' ' && b != '\n' && b != '\t' && b != '\r' { out.push(json[i..i + 1]) }
+        i += 1
+    }
+    out
+}
+
+/// Rows (a JSON list of objects) as a table shows them: null, or each value's text; a secret's hidden.
+fn rows_shown(list: str) -> str fails { Unread } {
+    if !daemon.is_json(list) { fail Unread { why: "the rows aren't JSON" } }
+    let secret = try { regex.Matcher.compile(SECRET_COLUMN, budget: .Runtime)? } catch { _ => { fail Unread { why: "the secret columns' pattern isn't one" } } }
+    let out: Vec<str> = []
+    let rows = daemon.cursor(list)
+    while daemon.next_of(mut rows) is .Some(found) {
+        let row = found
+        let cells: Vec<(str, str)> = []
+        if daemon.is_object(row) {
+            while daemon.next_field(mut row) is .Some(f) {
+                let name = daemon.key_of(f)
+                let raw = daemon.raw_of(f.value)
+                let shown = if raw == "null" { raw } else if regex.is_match(secret, name) { daemon.quoted("•••") } else if raw.starts_with("\"") { raw } else { daemon.quoted(compacted(raw)) }
+                cells.push((name, shown))
+            }
+        }
+        cells.sort_by_key(|c: (str, str)| -> str { c.0.clone() })
+        let f = daemon.Fields.new()
+        for c in cells { f.raw(c.0, c.1) }
+        out.push(f.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn quoted_ident(t: str) -> str { "\"${std.text.replace(t, "\"", "\"\"")}\"" }
+
+fn first_rows(s: DbServer, database: str, schema: Option<str>, table: Option<str>) -> str needs { Runs, daemon.Native } fails { Unread } {
+    if s.arango {
+        let js = "db._useDatabase(${daemon.quoted(database)}); print(JSON.stringify(db._query(\"FOR d IN @@c LIMIT 50 RETURN UNSET(d, '_id', '_rev')\", {\"@c\": ${daemon.quoted_or_null(table)}}).toArray()));"
+        return rows_shown(arango_said(s, js)?)?
+    }
+    let (Some(of), Some(name)) = (schema.clone(), table.clone()) else { fail Unread { why: "missing schema or table name" } }
+    let said = pg_query(s, database, "select coalesce(json_agg(r), '[]') from (select * from ${quoted_ident(of)}.${quoted_ident(name)} limit 50) r")?
+    rows_shown(if said == "" { "[]" } else { said })?
+}
+
+/// Why a query can't be run, "" if it can: Postgres's only, one statement, calling nothing that reaches outside the
+/// database (the transaction it's in only reads).
+fn query_refused(s: DbServer, sql: str) -> str {
+    if s.arango { return words.databases.query_postgres() }
+    if sql == "" { return words.databases.query_empty() }
+    if sql.contains(";") { return words.databases.query_one() }
+    let refused = try { regex.Matcher.compile(QUERY_REFUSED, budget: .Runtime)? } catch { _ => return "the refused functions' pattern isn't one" }
+    if regex.find(refused, sql) is .Some(at) { words.databases.query_refused(sql[at.lo..at.hi]) } else { "" }
+}
+
+fn query_rows(s: DbServer, database: str, asked: str) -> str needs { Runs, daemon.Native } fails { Unread } {
+    let sql = tidied(without_end(tidied(asked), ";"))
+    let why = query_refused(s, sql)
+    if why != "" { fail Unread { why } }
+    let said = pg_query(s, database, "select coalesce(json_agg(r), '[]') from (select * from (\n${sql}\n) q limit ${daemon.constants.QUERY_ROWS_MAX}) r")?
+    rows_shown(if said == "" { "[]" } else { said })?
+}
+
+/// A database's schema (its tables and links, JSON), kept a minute.
+fn schema_fields(mut d: DbKept, s: DbServer, database: str) -> str needs { Runs, daemon.Native } fails { Unread } {
+    let key = "${s.container}\n$database"
+    if d.schemas.lookup(key) is .Some(kept) && daemon.now() - kept.0 < 60.0 { return kept.1.clone() }
+    let read = if s.arango { arango_schema(arango_said(s, "var DATABASE = ${daemon.quoted(database)};$ARANGO_SCHEMA_JS")?) } else {
+        let said = pg_query(s, database, PG_SCHEMA_SQL)?
+        if said != "" && !daemon.is_json(said) { fail Unread { why: "the schema isn't JSON" } }
+        pg_schema(if said == "" { "{}" } else { said })
+    }
+    let (tables, links) = read.json()
+    let fields = "\"tables\":$tables,\"links\":$links"
+    d.schemas.insert(key, (daemon.now(), fields.clone()))
+    fields
+}
+
+fn server_called(mut d: DbKept, mut k: KubeKept, container: str) -> DbServer needs { Runs, daemon.Native } fails { Unread } {
+    for s in db_servers(mut d, mut k)? { if s.container == container { return s.clone() } }
+    fail Unread { why: words.databases.no_postgres() }
+}
+
+/// `databases` answered.
+pub fn databases_answer(line: str, mut d: DbKept, mut k: KubeKept) -> str needs { daemon.Away } {
+    let m = daemon.cursor(line)
+    let what = daemon.text_at(m, "what")
+    let f = daemon.Fields.op("databases")
+    if one_of(what, ["servers", "schema", "rows", "query"]) { f.text("what", what) }
+    let began = std.sys.Clock.now()
+    let why = try {
+        match what {
+            "servers" => return servers_answer(move f, mut d, mut k)
+            "schema" => {
+                let fields = schema_fields(mut d, server_called(mut d, mut k, daemon.text_at(m, "container"))?, daemon.text_at(m, "database"))?
+                f.num("took", (std.sys.Clock.now() - began).to_f64() / 1000000000.0)
+                let out = f.finish()
+                return "${out[0..out.len - 1]},$fields}"
+            }
+            "rows" => f.raw("rows", first_rows(server_called(mut d, mut k, daemon.text_at(m, "container"))?, daemon.text_at(m, "database"), daemon.opt_text(m, "schema"), daemon.opt_text(m, "table"))?)
+            "query" => f.raw("rows", query_rows(server_called(mut d, mut k, daemon.text_at(m, "container"))?, daemon.text_at(m, "database"), daemon.text_at(m, "sql"))?)
+            _ => { fail Unread { why: "databases takes servers, schema, rows or query" } }
+        }
+        ""
+    } catch { e => e.why.clone() }
+    if why != "" { f.text("error", why) }
+    f.finish()
+}
+
+fn servers_answer(move reply: daemon.Fields, mut d: DbKept, mut k: KubeKept) -> str needs { daemon.Away } {
+    let f = reply
+    let wrong = ""
+    let read: std.Result<(), Unread> = try {
+        let servers = db_servers(mut d, mut k)?
+        if servers.len() == 0 { fail Unread { why: "" } }
+        let said: Vec<str> = []
+        let (lists, why) = db_lists(mut d, servers)
+        let all = daemon.Fields.new()
+        for s in servers {
+            said.push("{\"container\":${daemon.quoted(s.container)},\"engine\":\"${if s.arango { "arango" } else { "postgres" }}\",\"version\":${daemon.quoted(s.version)}}")
+            if lists.lookup(s.container) is .Some(names) { all.raw(s.container, daemon.quoted_all(names)) }
+        }
+        f.raw("servers", "[${std.text.join(said, ",")}]")
+        f.raw("databases", all.finish())
+        // (none could say: why, with the servers there are)
+        if lists.len() == 0 { wrong = why }
+        .Ok(())
+    } catch { e => .Err(e) }
+    let dep = ""
+    if read is .Err(e) {
+        dep = missing_dep("docker")
+        wrong = if e.why == "" { words.databases.no_postgres() } else { words.databases.docker_unreachable(e.why) }
+    }
+    if dep != "" { f.raw("missing", dep) } else if wrong != "" { f.text("error", wrong) }
+    f.finish()
+}

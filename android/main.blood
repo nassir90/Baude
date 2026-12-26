@@ -1,0 +1,546 @@
+/// The functions Android's BloodView calls. One handle owns one app.
+namespace android
+
+struct App {
+    model: views.Model
+    surface: ui.android.Surface<views.Msg>
+    /// The text Android's own editor shows over the focused field.
+    editor: ui.android.Editor = ui.android.Editor {}
+    field: ui.Id = ui.Id.none()
+    editing: bool = false
+    /// Letters that came with no box to have them, and when: the box's that takes the keys next.
+    early: str = ""
+    early_at: u64 = 0
+    /// A finger or a button is down: the keyboard waits till it's lifted, or the page moves under it.
+    down: bool = false
+    /// Back is down, and has gone somewhere: its lifting is nobody's.
+    went: bool = false
+    /// One of our own boxes (kit/edit) has the keys: Android's editor is unseen, for its keyboard, and holds the text round the caret.
+    typing: Option<kit.Typing> = .None
+    around: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    reader: bool = false
+    /// The box Android's editor was in before this one: which, as of when, and its text.
+    left: Option<(u64, u64, str)> = .None
+    faced: bool = false
+    /// The ruler as an earlier run's file had it, then as it's to be kept, until Java takes it.
+    ruled: Vec<u8> = []
+    /// What `WAKE` last said.
+    wakes: u64 = 0
+    /// A notification pressed: the area, host and chat it opens, till it's signed in.
+    pressed: Option<(str, str, str)> = .None
+    /// Something's been shared and hasn't gone to a chat: Java's to be told how that ends.
+    sharing: bool = false
+    given: Option<str> = .None
+    shared: Option<u8> = .None
+    /// The Bots as Java was last told of them, and the `App.listings` they were looked at in.
+    bots: str = ""
+    bots_at: u64 = 0
+    bots_new: bool = false
+    /// What's to be done later (`act`): when, on `Model.step_ms`'s clock.
+    later: Vec<(u64, views.Msg)> = []
+}
+
+/// The ruler's file, to and from Java: measuring everything takes a while, so it's done once.
+const RULER: i32 = 101
+/// The code font its person picked, from Java before the window's there: another picked later is the next start's, since faces are bound once.
+const CODE: i32 = 107
+/// What of the text it holds the keyboard is composing: two offsets.
+const COMPOSES: i32 = 102
+/// When it's to be told the time next, for Java: milliseconds since 1970, 8 bytes.
+const WAKE: u8 = 103
+/// A finger has been held still where it came down: a and b of it, 4 bytes each.
+const HELD: i32 = 104
+/// A quick stroke sideways: from where, and in `b` whether it's to what's next.
+const FLICK: i32 = 103
+/// To Java: what was shared is in a chat (one byte, 0) or was let go of (1). And the Bots, for the share sheet.
+const SHARED: u8 = 105
+const BOTS: u8 = 106
+/// To Java, of that: what's under the finger took it, and hears where it goes till it's lifted, as the right button.
+const REQ_HELD: u32 = 128
+const RIGHT: u32 = 1u32 << 16
+/// A scroll of a finger's own, with ⌘: what zooms a picture.
+const PINCHED: u32 = (1u32 << 22) | 1u32
+/// Android's own number for the Back key, sent as an Escape with it.
+const KEY_BACK: i32 = 4
+
+extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let model = views.Model.new(1, true)
+    model.app.keep_lists()
+    model.native = true
+    model.app.meta.reads_asks = true
+    model.look.touch = true
+    model.look.native = true
+    // (its shell plays films and GIFs: Films.java)
+    model.kit.pictures.plays = true
+    model.windows[0].head = views.frame.HEADER
+    model.areas.voice.here = true
+    views.dialogs.updates_begin(mut model)
+    // (Android ended it to have its room, and it's opened again: where it was)
+    if snapshot.len() > 0 { model.kept_window(views.FIRST, std.json.Cursor.new(snapshot)) }
+    std.hot.box_new<App>(App { model: move model, surface: ui.android.Surface.new<views.Msg>(1024, .Dark) })
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool { std.hot.try_box_drop<App>(handle) }
+
+priv fn text_of(m: views.Model, id: ui.Id) -> Option<str> {
+    if id == views.search_id() { .Some(m.app.search.clone()) }
+    else if id == views.server_id() { .Some(m.server.clone()) }
+    else if id == views.name_id() { .Some(m.name.clone()) }
+    else if id == views.password_id() { .Some(m.password.clone()) }
+    else { .None }
+}
+
+priv fn write_text(mut m: views.Model, id: ui.Id, text: str) {
+    if id == views.search_id() { m.app.search = text.clone() }
+    else if id == views.server_id() { m.server = text.clone() }
+    else if id == views.name_id() { m.name = text.clone() }
+    else if id == views.password_id() { m.password = text.clone() }
+}
+
+/// Android gives a text's width in whole points, rounded up: it's measured large, where that's nothing.
+priv fn wide(host: u64, b: [u8], size: f32, face: u8) -> f32 needs { ui.WindowHost } {
+    let by = std.f32.floor(4000.0 / size)
+    ui.WindowHost.measure_text(host, b, size * by, face.to_u64(), b[0..0]) / by
+}
+
+/// Device pixels a point: what pictures are made for.
+priv fn density(host: u64) -> f32 needs { ui.WindowHost } {
+    let at: [ui.DisplayMetrics; 1] = [ui.DisplayMetrics.zero()]
+    if ui.WindowHost.window_display(host, mut at) == 1 && at[0u64].scale > 0.0 { at[0u64].scale } else { 2.0 }
+}
+
+/// A code font's files in the APK (build.sh puts them there), whether it has slanted ones, and one of its own for bold.
+priv fn code_files(family: str) -> (str, bool, bool) {
+    match family {
+        "IBM Plex Mono" => ("plex", true, true), "Fira Code" => ("fira", false, false), "Source Code Pro" => ("source", true, false), "Geist Mono" => ("geist", true, false)
+        "Cascadia Code" => ("cascadia", true, false), "Inconsolata" => ("inconsolata", false, false), "CommitMono" => ("commit", true, true), _ => ("mono", true, false)
+    }
+}
+
+/// The faces look/look.blood names, from the APK's assets, and how wide everything in them is.
+priv fn faces(mut s: App, host: u64) needs { ui.WindowHost } {
+    if s.faced || host == 0 { return }
+    s.faced = true
+    let (code, slanted, bold) = code_files(s.model.app.phone.font)
+    let mono = "fonts/$code.ttf"
+    for (face, file, weight) in [
+        (look.SANS, "inter", 400u16), (look.SANS_MEDIUM, "inter", 500), (look.SANS_SEMIBOLD, "inter", 600), (look.SANS_BOLD, "inter", 700)
+        (look.SANS_ITALIC, "inter-italic", 400), (look.SANS_BOLD_ITALIC, "inter-italic", 700), (look.ICONS, "icons", 0)
+        (look.TERM, "mono", 400), (look.TERM_BOLD, "mono", 700), (look.TERM_ITALIC, "mono-italic", 400), (look.TERM_BOLD_ITALIC, "mono-italic", 700), (look.SIGNS_FACE, "signs", 0)
+    ] { let _ = ui.android.font(host, face, "fonts/${file}.ttf", weight, false) }
+    // (a face with a file for each weight has 0: its own)
+    let _ = ui.android.font(host, look.MONO, mono, if bold { 0 } else { 400 }, false)
+    let _ = ui.android.font(host, look.MONO_BOLD, if bold { "fonts/$code-bold.ttf" } else { mono.clone() }, if bold { 0 } else { 700 }, false)
+    let _ = ui.android.font(host, look.MONO_ITALIC, if slanted { "fonts/$code-italic.ttf" } else { mono.clone() }, if bold { 0 } else { 400 }, !slanted)
+    if s.ruled.len() == look.RULER * 4 {
+        let n: Vec<f32> = Vec.with_capacity<f32>(look.RULER)
+        for i in 0..look.RULER { n.push(std.f32.from_bits(std.bytes.load_u32_le(s.ruled.view_of(), i * 4))) }
+        s.ruled.clear()
+        if s.model.look.ruler.take(n.view_of()) && s.model.look.ruler.fits(|b: [u8], size: f32, f: u8| wide(host, b, size, f)) { s.model.refit(); return }
+    }
+    s.model.look.ruler.learn(|b: [u8], size: f32, f: u8| wide(host, b, size, f), |f: u8| {
+        let m: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        if ui.WindowHost.font_metrics(host, look.RULED_AT, f.to_u64(), mut m) > 0 { (m[0] - m[1]) / 2.0 / look.RULED_AT } else { 0.36 }
+    })
+    s.model.refit()
+    s.ruled = Vec.with_capacity<u8>(look.RULER * 4)
+    for x in s.model.look.ruler.n { let b = std.f32.to_bits(x); for k in 0u32..4u32 { s.ruled.push(((b >> (k * 8)) & 255).to_u8()) } }
+}
+
+/// After a frame: what Android's editor holds is the box's again, if it isn't.
+priv fn follow_box(mut s: App) {
+    if s.down { return }
+    let .Some(t) = kit.typing(s.surface.inner.window) else {
+        if s.typing is .Some(_) { leave_box(mut s); s.typing = .None; s.field = ui.Id.none() }
+        return
+    }
+    let held = t.held()
+    let (from, to) = t.pick()
+    let same = s.field == t.id && s.typing is .Some(_)
+    if !same {
+        leave_box(mut s)
+        s.editor = ui.android.Editor { revision: s.editor.revision + 1, keyboard: if t.masked { .Password } else if t.lines { .Message } else { .Text }, action: if t.lines { .Newline } else { .Done } }
+        s.field = t.id
+    }
+    let (a, b) = (std.num.min(s.editor.selection.anchor, s.editor.selection.caret), std.num.max(s.editor.selection.anchor, s.editor.selection.caret))
+    if !same || (!t.masked && (s.editor.value != held || a != from || b != to)) { s.editor.set(held, from, to) }
+    s.around = s.surface.inner.window.rect_of(t.id) ?? t.at
+    s.typing = .Some(t)
+}
+
+/// Android's editor has the old box's text till it's told of the next: what's typed meanwhile comes for that one.
+priv fn leave_box(mut s: App) {
+    s.left = .None
+    if s.typing is .Some(t) { if !t.masked { s.left = .Some((s.field.bits, s.editor.revision, s.editor.value.clone())) } }
+}
+
+/// How long letters wait for the list they may be for.
+const EARLY: u64 = 2000000000
+
+priv fn keep_early(mut s: App, letters: str) {
+    let now = std.perf.now_ns()
+    if now - s.early_at > EARLY { s.early = "" }
+    s.early.push(letters)
+    s.early_at = now
+    s.surface.inner.window.invalidate()
+}
+
+/// Letters that came for the box that was left as a list opened are the list's.
+priv fn type_late(mut s: App, data: [u8]) -> bool {
+    if s.left is .None || s.model.kit.open_now() == "" || data.len() < 16 { return false }
+    let (id, rev, was) = s.left.clone() ?? (0u64, 0u64, "")
+    if std.bytes.load_u64_le(data, 0) != id || std.bytes.load_u64_le(data, 8) != rev || id == s.field.bits { return false }
+    let now = std.text.from_utf8_lossy(data[16..data.len()])
+    let (a, b) = (std.bytes.of_str(was).view_of(), std.bytes.of_str(now).view_of())
+    let from: u64 = 0
+    while from < a.len() && from < b.len() && a[from] == b[from] { from += 1 }
+    let end: u64 = 0
+    while end < a.len() - from && end < b.len() - from && a[a.len() - 1 - end] == b[b.len() - 1 - end] { end += 1 }
+    let more = std.text.from_utf8_lossy(b[from..b.len() - end])
+    s.left = .Some((id, rev, now.clone()))
+    if more != "" { keep_early(mut s, more) }
+    true
+}
+
+/// What the keyboard did to the text it holds, done to the box.
+priv fn type_in(mut s: App, ev: ui.engine.HostEvent, data: [u8]) {
+    let .Some(t) = s.typing.clone() else { return }
+    let was = s.editor.value.clone()
+    let pick = s.editor.selection
+    if !s.editor.receive(s.field, ev, data) || ev.kind != ui.android.EV_EDIT { return }
+    let typed = t.typed(was, std.num.min(pick.anchor, pick.caret), std.num.max(pick.anchor, pick.caret), s.editor.value, s.editor.selection.anchor, s.editor.selection.caret)
+    if t.masked { t.base = t.base + s.editor.value.len - was.len; s.typing = .Some(t) }
+    match move typed {
+        .Nothing => {}
+        .Enter => s.surface.inner.window.input_with(mut s.model, ui.Input.Key { key: .Enter }, views.draw, views.on)
+        .Text { text } => s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move text }, views.draw, views.on)
+    }
+    s.surface.inner.window.invalidate()
+}
+
+/// Where the caret, the selection's other end and the box are, for the unseen editor and the two handles: its header is BloodEditor.sync's, with 16 in the keyboard.
+priv fn write_box(s: App, t: kit.Typing, mut out: [u8]) -> u64 {
+    let e = s.editor
+    let size = 80 + e.value.len
+    if out.len() < size { return size }
+    std.bytes.store_u64_le_slice(mut out, 0, t.id.bits)
+    std.bytes.store_u64_le_slice(mut out, 8, e.revision)
+    std.bytes.store_u32_le_slice(mut out, 16, e.selection.anchor.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 20, e.selection.caret.to_u32())
+    let r = s.around
+    let at = [t.at.x, t.at.y, 1.0, t.at.h, r.x, r.y, r.w, r.h, t.other.x, t.other.y]
+    for i in 0..10 { std.bytes.store_u32_le_slice(mut out, 24 + 4 * i, std.f32.to_bits(at[i])) }
+    std.bytes.store_u32_le_slice(mut out, 64, 0xffffff)
+    std.bytes.store_u32_le_slice(mut out, 68, 0)
+    std.bytes.store_u32_le_slice(mut out, 72, 16 + match e.keyboard { .Text => 0u32, .Message => 1, .Password => 2, .Link => 3, .Number => 4 })
+    std.bytes.store_u32_le_slice(mut out, 76, match e.action { .Done => 0u32, .Next => 1, .Send => 2, .Newline => 3 })
+    for i in 0..e.value.len { out[80 + i] = e.value.byte(i) }
+    size
+}
+
+/// The editor follows the focus, and what the app itself writes into the field it's in.
+priv fn follow_focus(mut s: App) {
+    let id = s.surface.inner.window.focused()
+    let text = text_of(s.model, id)
+    if text is .Some(value) {
+        if id != s.field {
+            let next = s.editor.revision + 1
+            s.editor = ui.android.Editor { revision: next, height: 40.0 }
+            s.field = id
+            if id == views.entry_id() { s.editor.keyboard = .Message; s.editor.action = .Newline; s.editor.height = std.num.max<f32>(s.model.entry_height, 44.0) }
+            else if id == views.server_id() { s.editor.keyboard = .Link; s.editor.action = .Next }
+            else if id == views.name_id() { s.editor.action = .Next }
+            else if id == views.password_id() { s.editor.keyboard = .Password }
+            s.editor.set(value.clone(), value.len, value.len)
+        } else if s.editor.value != value { s.editor.set(value.clone(), value.len, value.len) }
+        s.editor.rgb = if s.model.look.dark { 0xFFFFFFu32 } else { 0x333338u32 }
+    } else { s.field = ui.Id.none() }
+    s.model.selection = s.editor.selection
+    s.model.revision = s.editor.revision
+}
+
+/// One event of our own making, given to the app as if a hand had done it.
+priv fn put(mut s: App, ns: u64, kind: u32, mods: u32, a: i32, b: i32) {
+    ui.android.route(mut s.surface.inner.window, mut s.model, ui.engine.HostEvent { kind, mods, a, b, t_ns: ns })
+}
+
+/// A finger held still is a right press: a row's, a link's or a picture's menu opens, and words are taken. True where something was there for it;
+/// where nothing was, the press goes on as it began, and is a press like any other once it's let go of.
+priv fn hold(mut s: App, ev: ui.engine.HostEvent, at: [u8]) -> bool {
+    if at.len() < 8 || s.model.kit.open_now() != "" || views.by_hand(s.model) { return false }
+    let (a, b) = (std.bytes.load_u32_le(at, 0).to_i32(), std.bytes.load_u32_le(at, 4).to_i32())
+    put(mut s, ev.t_ns, ui.engine.EV_BLUR, 0, a, b)
+    put(mut s, ev.t_ns, ui.engine.EV_MOVE, 0, a, b)
+    put(mut s, ev.t_ns, ui.engine.EV_DOWN, RIGHT, a, b)
+    if s.surface.inner.window.eph.input_grip is .Some(_) || s.model.kit.open_now() != "" { return true }
+    put(mut s, ev.t_ns, ui.engine.EV_UP, RIGHT, a, b)
+    put(mut s, ev.t_ns, ui.engine.EV_DOWN, 0, a, b)
+    false
+}
+
+/// Two fingers on a picture: larger or smaller about their middle, and along with them.
+priv fn pinch(mut s: App, ev: ui.engine.HostEvent, by: [u8]) {
+    if !views.by_hand(s.model) { return }
+    let k = std.f32.from_bits(ev.mods)
+    put(mut s, ev.t_ns, ui.engine.EV_MOVE, 0, ev.a, ev.b)
+    // (a picture is zoomed by a two-hundredth for each point: views/files/large.blood)
+    if k > 0.0 && k != 1.0 { put(mut s, ev.t_ns, ui.engine.EV_SCROLL, PINCHED, 0, ((k - 1.0) * 3200.0).to_i32()) }
+    if by.len() == 8 { put(mut s, ev.t_ns, ui.engine.EV_SCROLL, PINCHED - 1u32, std.bytes.load_u32_le(by, 0).to_i32(), std.bytes.load_u32_le(by, 4).to_i32()) }
+}
+
+/// Something done with no press of the window's behind it. What it does a while later waits in `later`: only the window's own presses have its clock.
+priv fn act(mut s: App, move m: views.Msg) {
+    let out = views.on(mut s.model, move m, ui.Cmds.new<views.Msg>())
+    while out.pop() is .Some(e) {
+        match e {
+            .After { delay_ns, msg } => s.later.push((s.model.step_ms + delay_ns / 1000000, msg.clone()))
+            .Send { msg } => s.later.push((0, msg.clone()))
+            _ => {}
+        }
+    }
+}
+
+/// What Android says unasked, before the app's areas hear it.
+priv fn said(mut s: App, data: [u8], split: u64) {
+    if split > data.len() { return }
+    let op = std.text.from_utf8_lossy(data[0..split])
+    let c = std.json.Cursor.new(data[split..data.len()])
+    // (it may be ended from here on without a word)
+    if op == "leaving" { s.model.app.leaving(); s.model.ending() }
+    if op == "shared" { s.given = .Some(std.text.from_utf8_lossy(data[split..data.len()])) }
+    if op == "opened" { s.pressed = .Some((client.text_at(c, "area"), client.text_at(c, "host"), client.text_at(c, "id"))) } // (untyped: from before the rule)
+    // (put away it draws nothing, so nothing else tells its hosts that this chat is in front no more, and they'd keep it quiet)
+    if op == "front" { s.model.looked_at(views.FIRST, client.flag_at(c, "on")); s.model.tell_front() } // (untyped: from before the rule)
+}
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
+) -> u32 needs { ui.WindowHost } {
+    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move s) }
+    let _ = reduce_motion
+    let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+    s.model.step_ms = now_ns / 1000000
+    let held = false
+    while s.later.find_index(|x| x.0 <= s.model.step_ms) is .Some(i) { let (_, m) = s.later[i].clone(); let _ = s.later.try_remove(i); act(mut s, m); s.surface.inner.window.invalidate() }
+    if kind == ui.engine.EV_DOWN { s.model.pressed_ms = s.model.step_ms; s.down = true }
+    else if s.down && (kind == ui.engine.EV_UP || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_SCROLL) { s.down = false; s.surface.inner.window.invalidate() }
+    if kind == ui.android.EV_EXTERNAL {
+        if a == 100 && text.len() == 16 {
+            s.model.app.stir(std.bytes.load_u64_le(text, 8))
+            s.model.app.tick(std.bytes.load_u64_le(text, 0))
+            let _ = s.model.woken()
+        } else if a == RULER {
+            if !s.faced { s.ruled = text[4..text.len()].to_vec() }
+        } else if a == CODE {
+            if !s.faced { s.model.app.phone.font = std.text.from_utf8_lossy(text[4..text.len()]) }
+        } else if a == COMPOSES {
+            if s.typing.clone() is .Some(t) && text.len() == 8 {
+                let said = t.composes(std.bytes.load_u32_le(text, 0).to_u64(), std.bytes.load_u32_le(text, 4).to_u64())
+                s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move said }, views.draw, views.on)
+            }
+        } else if a == HELD { held = hold(mut s, ev, text) }
+        else if a == FLICK {
+            // (sixteenths of a point, as every press is said in)
+            if text.len() >= 8 { 
+                let to = s.model.flicked(views.At { window: views.FIRST }, b == 1, std.bytes.load_u32_le(text, 0).to_i32().to_f32() / 16.0, std.bytes.load_u32_le(text, 4).to_i32().to_f32() / 16.0)
+                if to is .Some(m) { act(mut s, m); s.surface.inner.window.invalidate() }
+            }
+        }
+        else if a == 12 { if text.len() > 4 { s.model.kit.pictures.frame(text[4..text.len()]) } }
+        else if a >= 0 && text.len() >= 4 {
+            if a == 10 { said(mut s, text[4..text.len()], std.bytes.load_u32_le(text, 0).to_u64()) }
+            let _ = views.told(mut s.model, a.to_u32(), std.bytes.load_u32_le(text, 0), text[4..text.len()])
+        }
+        if s.model.app.signed is .In { if s.pressed.clone() is .Some((area, host, id)) { s.pressed = .None; if id != "" { s.model.open_from(views.FIRST, area, host, id) } } }
+        if s.model.app.signed is .In {
+            if s.given.clone() is .Some(g) { s.given = .None; s.sharing = true; s.model.share_in(std.json.Cursor.new(std.bytes.of_str(g).view_of())) }
+            if s.bots_at != s.model.app.listings {
+                s.bots_at = s.model.app.listings
+                let now = s.model.bots_out()
+                if now != s.bots && now.len > 12 { s.bots = move now; s.bots_new = true }
+            }
+        }
+        s.model.tell_outside()
+        // (the settings come after the build's said, and say where a newer one is looked for)
+        views.dialogs.updates_seen(mut s.model)
+        s.surface.inner.window.invalidate()
+    } else if kind == ui.android.EV_EDGES {
+        if ui.android.Edges.decode(text) is .Some(edges) {
+            let e = edges.combined()
+            s.model.edges = ui.Insets { left: e.left, top: e.top, right: e.right, bottom: e.bottom }
+            s.surface.inner.window.invalidate()
+        }
+    } else if kind == ui.android.EV_EDIT || kind == ui.android.EV_EDITOR_HEIGHT {
+        if kind == ui.android.EV_EDIT && type_late(mut s, text) {}
+        else if s.typing is .Some(_) { type_in(mut s, ev, text) }
+        else if s.editor.receive(s.field, ev, text) {
+            write_text(mut s.model, s.field, s.editor.value)
+            if s.field == views.entry_id() { s.model.entry_height = s.editor.height }
+            s.surface.inner.window.invalidate()
+        }
+    } else if kind == ui.android.EV_SUBMIT {
+        // (Done on a box of ours is its Enter)
+        if s.typing is .Some(_) {
+            s.surface.inner.window.input_with(mut s.model, ui.Input.Key { key: .Enter }, views.draw, views.on)
+            s.surface.inner.window.invalidate()
+        } else if s.field == views.password_id() && text.len() >= 8 && std.bytes.load_u64_le(text, 0) == s.field.bits {
+            let _ = views.on(mut s.model, .SignIn, ui.Cmds.new<views.Msg>())
+            s.surface.inner.window.invalidate()
+        }
+    } else if kind == ui.android.EV_ACCESS { s.reader = s.surface.reader_enabled(ev) }
+    else if kind == ui.android.EV_ACCESS_ACTION { let _ = s.surface.scroll_page(ev) }
+    else if kind == ui.android.EV_PINCH { pinch(mut s, ev, text) }
+    else if a == 27 && b == KEY_BACK && kind == ui.engine.EV_KEY && !(s.model.back_to() is .Shut) { s.went = true; s.model.go_back(mut s.surface.inner.window) }
+    else if a == 27 && b == KEY_BACK && kind == ui.engine.EV_KEY_UP && s.went { s.went = false }
+    // (a letter that came before Android's editor had the keys: a list's that has just opened with a search, and nobody else's, or a box has it twice)
+    else if kind == ui.engine.EV_TEXT { keep_early(mut s, std.text.from_scalar(b.to_u32())) }
+    // (a stroke of a finger's that takes a page along is that page's alone)
+    else if s.model.strokes(ev, mut s.surface.inner.window) {}
+    else if kind < 256 { ui.android.route(mut s.surface.inner.window, mut s.model, ev) }
+    if s.sharing {
+        if s.model.share_out() { s.sharing = false; s.shared = .Some(0); s.surface.inner.window.invalidate() }
+        else if s.model.shared is .None { s.sharing = false; s.shared = .Some(1) }
+    }
+    if s.typing is .None { follow_focus(mut s) }
+    if kind == ui.engine.EV_TICK {
+        faces(mut s, handle)
+        s.surface.step(s.model, handle)
+        let scale = density(handle)
+        // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
+        for _ in 0..3 {
+            let moved = views.after(mut s.model, views.FIRST, mut s.surface.inner.window, now_ns, scale)
+            if !s.model.kit.pictures.upload_to(handle, s.surface.inner.window, now_ns) && !moved { break }
+            s.surface.inner.window.invalidate()
+            s.surface.step(s.model, handle)
+        }
+        if s.early != "" {
+            // (a press opens its list a moment after it, and quick typing is there first)
+            if std.perf.now_ns() - s.early_at > EARLY { s.early = "" }
+            else if kit.typing(s.surface.inner.window) is .Some(t) {
+                if !(s.left is .Some((id, _, _)) && id == t.id.bits) {
+                    let early = std.mem.take(mut s.early)
+                    s.surface.inner.window.input_with(mut s.model, ui.Input.Commit { text: move early }, views.draw, views.on)
+                }
+            }
+            s.surface.inner.window.invalidate()
+        }
+        follow_box(mut s)
+        s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
+        s.surface.show(handle)
+        views.sidebar.drawn(mut s.model, views.FIRST)
+    }
+    let flags = s.surface.requests(if s.editing { 65536 } else { 0 }, false)
+    if held { flags = flags | REQ_HELD }
+    if kind == ui.engine.EV_DOWN && views.by_hand(s.model) { flags = flags | ui.android.REQ_CAPTURE }
+    if s.model.can_go_back() { flags | ui.android.REQ_BACK } else { flags }
+}
+
+@export("blood_android_editor")
+pub fn editor(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move s) }
+    let n = out.len()
+    if s.typing is .Some(t) { return write_box(s, t, mut out[0..n]) }
+    s.editor.write(s.surface, s.field, mut out[0..n])
+}
+
+/// The window for a screen reader, as BloodAccessibility.java reads it (`Surface.project_reader`'s form), with the words Blood doesn't know of.
+priv fn read_out(s: App) -> Vec<u8> {
+    let w = s.surface.inner.window
+    let reading = views.spoken(w)
+    let out: Vec<u8> = []
+    put_id(mut out, w.focused().bits)
+    put_u32(mut out, reading.depth)
+    for x in reading.all {
+        put_id(mut out, x.id)
+        put_u32(mut out, x.role)
+        put_u32(mut out, x.flags)
+        for f in [x.at.x, x.at.y, x.at.w, x.at.h] { put_u32(mut out, std.f32.to_bits(f)) }
+        for t in [x.name.clone(), x.value.clone()] { put_u32(mut out, t.len.to_u32()); for i in 0..t.len { out.push(t.byte(i)) } }
+        // (no actions of its own)
+        put_u32(mut out, 0)
+    }
+    out
+}
+
+priv fn put_u32(mut out: Vec<u8>, x: u32) { for i in 0u32..4u32 { out.push(((x >> (i * 8u32)) & 255u32).to_u8()) } }
+
+priv fn put_id(mut out: Vec<u8>, id: u64) { put_u32(mut out, (id & 0xffffffffu64).to_u32()); put_u32(mut out, (id >> 32).to_u32()) }
+
+@export("blood_android_reader")
+pub fn reader(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move s) }
+    if !s.reader { return 0 }
+    let bytes = read_out(s)
+    if out.len() >= bytes.len() { for i in 0..bytes.len() { out[i] = bytes[i] } }
+    bytes.len()
+}
+
+/// The oldest thing the app asks of Java, as views.next_out has it.
+@export("blood_app_out")
+pub fn app_out(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move s) }
+    let n = out.len()
+    if s.faced && s.ruled.len() > 0 {
+        let size = 5 + s.ruled.len()
+        if n < size { return size }
+        out[0] = RULER.to_u8()
+        std.bytes.store_u32_le_slice(mut out, 1, 0)
+        for i in 0..s.ruled.len() { out[5 + i] = s.ruled[i] }
+        s.ruled = []
+        return size
+    }
+    if s.shared is .Some(how) {
+        if n < 6 { return 6 }
+        s.shared = .None
+        out[0] = SHARED
+        std.bytes.store_u32_le_slice(mut out, 1, 0)
+        out[5] = how
+        return 6
+    }
+    if s.bots_new {
+        let size = 5 + s.bots.len
+        if n < size { return size }
+        s.bots_new = false
+        out[0] = BOTS
+        std.bytes.store_u32_le_slice(mut out, 1, 0)
+        for i in 0..s.bots.len { out[5 + i] = s.bots.byte(i) }
+        return size
+    }
+    let size = views.next_out(mut s.model, mut out[0..n])
+    if size > 0 { return size }
+    // Nothing more; but it may want the time sooner than the next half second.
+    let at = s.model.next_wake()
+    if at == 0 || at >= s.model.now() + 500 || at == s.wakes { return 0 }
+    if n < 13 { return 13 }
+    s.wakes = at
+    out[0] = WAKE
+    std.bytes.store_u32_le_slice(mut out, 1, 0)
+    std.bytes.store_u64_le_slice(mut out, 5, at)
+    13
+}
+
+/// Where the app is, for when Android ends it and brings it back. The rest is in files of its own, as on every other machine.
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<App>(handle) else { return 0 }
+    defer { std.hot.box_put<App>(handle, move s) }
+    if !(s.model.app.signed is .In) { return 0 }
+    let t = s.model.keep_window(views.FIRST)
+    if out.len() >= t.len { for i in 0..t.len { out[i] = t.byte(i) } }
+    t.len
+}

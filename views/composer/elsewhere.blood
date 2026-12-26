@@ -1,0 +1,139 @@
+/// The @ list over a box that's no chat's own: Meta's, an ask's reply, a side question's. One is open at a time, and it's the
+/// chat's own list (list.blood) in all it finds, does and looks.
+namespace views.composer
+
+/// Whose box: a reply's by its name in the Inbox, a side question's by its chat and which it is (0: the box over their list).
+@derive(Eq)
+pub enum Box { Meta, Reply(str), Side { host: str, id: str, key: u64 } }
+
+/// `id`: the box's text; `spot`: where that is; `host`, `cwd`: the folder whose names it has.
+struct Other { at: views.At, to: Box, id: ui.Id, spot: ui.Rect, list: List, host: str, cwd: str }
+
+/// Its number among the lists, past every seat's.
+const OTHER: u64 = 1000000
+
+fn edit_in(s: views.Model, at: views.At, to: Box) -> Option<kit.Edit> {
+    match to {
+        .Meta => .Some(s.areas.meta.edit.clone())
+        .Reply(key) => views.inbox.box_edit(s, at, key)
+        .Side { host, id, key } => views.work.side_edit(s, host, id, key)
+    }
+}
+
+/// Back in its place; `wrote`: with other words in it.
+fn edit_back(mut s: views.Model, at: views.At, to: Box, move e: kit.Edit, wrote: bool) {
+    match to {
+        .Meta => { s.areas.meta.edit = move e; s.touch(.Meta) }
+        .Reply(key) => views.inbox.box_back(mut s, at, key, move e, wrote)
+        .Side { host, id, key } => views.work.side_back(mut s, host, id, key, move e, wrote)
+    }
+}
+
+/// What that box's names are of: the folder of the chat that asks or is asked beside; Meta's, of where a new chat would be.
+fn folder_for(s: views.Model, at: views.At, to: Box) -> (str, str) {
+    let (host, chat) = match to { .Meta => { let c = s.seats[s.seat(views.At { window: at.window, pane: s.windows[s.window(at)].chat })].composer; (c.host.clone(), c.chat.clone()) }, .Reply(key) => views.inbox.asker_of(s, key), .Side { host, id, .. } => (host.clone(), id.clone()) }
+    whose_folder(s, Seat { host, chat })
+}
+
+fn is_up(s: views.Model, at: views.At, to: Box) -> bool { if s.areas.composer.other is .Some(o) { o.at == at && o.to == to } else { false } }
+
+fn other_shut(mut s: views.Model) {
+    let .Some(o) = std.mem.take(mut s.areas.composer.other) else { return }
+    if edit_in(s, o.at, o.to) is .Some(was) { let e = was.clone(); e.rules.list = false; edit_back(mut s, o.at, o.to, move e, false) }
+}
+
+fn other_search(mut s: views.Model) {
+    let .Some(was) = s.areas.composer.other else { return }
+    let o = was.clone()
+    o.list = found(s, o.list, o.host, book_of(s, o.host, o.cwd))
+    if only_words(o.list) { other_shut(mut s); return }
+    if edit_in(s, o.at, o.to) is .Some(had) { let e = had.clone(); e.rules.list = o.list.rows.len() > 0; edit_back(mut s, o.at, o.to, move e, false) }
+    s.areas.composer.other = .Some(move o)
+}
+
+/// Before a key goes to such a box: Enter after more than one word, with no arrow used, is the text's own. How long its text is, for `names_after`.
+pub fn names_before(mut s: views.Model, at: views.At, to: Box, ev: ui.InputEvent) -> u64 {
+    if is_up(s, at, to) {
+        if s.areas.composer.other is .Some(o) { if ev.kind is .Key { key, .. } { if key is .Enter && !o.list.moved && o.list.query.trim().contains(" ") { other_shut(mut s) } } }
+    }
+    if edit_in(s, at, to) is .Some(e) { e.text.len } else { 0 }
+}
+
+/// After it: the list opens at an @, follows what's typed, and goes.
+pub fn names_after(mut s: views.Model, at: views.At, to: Box, was: u64, spot: ui.Rect) {
+    let .Some(e) = edit_in(s, at, to) else { return }
+    let up: Option<List> = if s.areas.composer.other is .Some(o) && o.at == at && o.to == to { .Some(o.list.clone()) } else { .None }
+    match followed(e, up, was, "@") {
+        .Nothing => { if up is .Some(_) { if s.areas.composer.other is .Some(o) { let n = o.clone(); n.spot = spot; s.areas.composer.other = .Some(move n) } }; return }
+        .Shut => { other_shut(mut s); return }
+        .Open(l) => {
+            other_shut(mut s)
+            let (host, cwd) = folder_for(s, at, to)
+            s.areas.composer.chats = client.chat_names(s.app.hosts, s.now().to_f64() / 1000.0)
+            ask_folder(mut s, host, cwd)
+            s.areas.composer.other = .Some(Other { at, to: to.clone(), id: s.windows[s.window(at)].focused, spot, list: l.clone(), host, cwd })
+        }
+        .Look(l) => { if s.areas.composer.other is .Some(o) { let n = o.clone(); n.list = l.clone(); n.spot = spot; s.areas.composer.other = .Some(move n) } }
+    }
+    other_search(mut s)
+}
+
+/// An arrow, Enter or Tab while it's open.
+pub fn names_key(mut s: views.Model, key: ui.KeyIn) {
+    let .Some(o) = s.areas.composer.other else { return }
+    if o.list.rows.len() == 0 { return }
+    if stepped(o.list, key) is .Some(l) { let n = o.clone(); n.list = move l; s.areas.composer.other = .Some(move n) }
+    else { other_pick(mut s, o.list.lit) }
+}
+
+/// Escape: true if it put the list away.
+pub fn names_away(mut s: views.Model, at: views.At, to: Box) -> bool { if !is_up(s, at, to) { return false }; other_shut(mut s); true }
+
+fn other_pick(mut s: views.Model, n: u64) {
+    let .Some(was) = s.areas.composer.other else { return }
+    let o = was.clone()
+    if n >= o.list.rows.len() { return }
+    other_shut(mut s)
+    let .Some(had) = edit_in(s, o.at, o.to) else { return }
+    let e = had.clone()
+    take_row(mut e, o.list, n)
+    e.fit(s.look)
+    edit_back(mut s, o.at, o.to, move e, true)
+}
+
+fn other_take(mut s: views.Model, key: str) {
+    let .Some(o) = s.areas.composer.other else { return }
+    let (window, id) = (o.at.window, o.id)
+    if o.list.rows.find_index(|r| r.key() == key) is .Some(n) { other_pick(mut s, n) }
+    s.focus(window, id)
+}
+
+fn other_over(mut s: views.Model, x: f32, y: f32) {
+    let .Some(o) = s.areas.composer.other else { return }
+    if o.list.live { return }
+    let n = o.clone()
+    n.list = under(o.list, x, y)
+    s.areas.composer.other = .Some(move n)
+}
+
+fn other_list(s: views.Model, window: u32, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(o) = s.areas.composer.other else { return }
+    if o.at.window != window { return }
+    let .Some(e) = edit_in(s, o.at, o.to) else { return }
+    list(s, OTHER, o.list, Hung { at: o.at, spot: o.spot, mark: e.rect_of(s.look, o.list.from), book: book_of(s, o.host, o.cwd), other: true }, room, mut v)
+}
+
+/// After a frame: it's over its box wherever that is now, and goes when that's gone or the keys went elsewhere.
+pub fn other_after(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let .Some(was) = s.areas.composer.other else { return false }
+    if was.at.window != window { return false }
+    let o = was.clone()
+    let f = w.focused()
+    let .Some(r) = w.rect_of(o.id) else { other_shut(mut s); return true }
+    if f != o.id && s.windows[s.window(o.at)].wanted is .None && !among(o.list, OTHER, f) { other_shut(mut s); return true }
+    let moved = r != o.spot
+    o.spot = r
+    moved = in_sight(mut s, mut o.list, OTHER, book_of(s, o.host, o.cwd), mut w, t_ns) || moved
+    s.areas.composer.other = .Some(move o)
+    moved
+}

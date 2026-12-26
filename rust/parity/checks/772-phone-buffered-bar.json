@@ -1,7 +1,0 @@
-{
- "id": "772-phone-buffered-bar",
- "rows": [],
- "feature": "A video that's still coming shows how much of it is here",
- "check": "Given a video on another host opened on the phone, when only part of it has come, then its bar shows what's played, then in grey each part that's here, then the rest. When it's moved past what's here, then what's fetched there is grey too, and what's between isn't. When it has all come, then the bar is plain.",
- "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*BufferedBarTest'"
-}

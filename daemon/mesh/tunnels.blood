@@ -1,0 +1,369 @@
+/// Links as they're up, and the tunnels in them: a frame read off a link learned from, passed on to the next link on its
+/// way, or given to a tunnel's end here; tunnels opened from other members, by whoever signed them.
+namespace daemon.mesh
+
+/// A link asked (`Mesh.ask_link`) as this machine's network changes is given this long to be heard from: one that's there
+/// answers at once, and has a ping of its own due within it.
+const ANSWERS_S: f64 = 6.0
+/// A link that's held this long says the network's back, for the others.
+const HOLDS_S: f64 = 3.0
+
+pub struct MeshLink {
+    /// Its number: a later one's higher.
+    pub token: u64
+    pub wire: u64
+    /// The member at its other end, as its hello said itself.
+    pub peer: wire.HostHello
+    pub out: LinkOut
+    parts: LinkParts = LinkParts {}
+    pub life: LinkLife
+    serial: i64 = 0
+    tunnels: Vec<MeshHeld> = []
+    /// One straight to a member learned of through others.
+    straight: bool = false
+    /// The link made from here that it's of (MeshOut's token), 0 for one made to here.
+    made: u64 = 0
+    since: f64
+    pinged: f64
+    /// The others told it holds.
+    held: bool = false
+    /// When it's let go of if it hasn't been heard from since this machine's network changed: 0 for not asked.
+    judged: f64 = 0.0
+}
+
+struct MeshHeld { tunnel: MeshTunnel, end: MeshEnd }
+
+/// A tunnel's end: here, or passed on to another link.
+@derive(Copy)
+enum MeshEnd { Here { here: u64 }, Passed { link: u64, tunnel: MeshTunnel } }
+
+/// What a tunnel's end here is: a connection served for another member, a relayed connection of an app's, a part's own.
+@derive(Copy, Eq, Show)
+pub enum HereKind { Served, Relayed, Part }
+
+pub struct MeshHere {
+    pub token: u64
+    pub kind: HereKind
+    link: u64
+    tunnel: MeshTunnel
+    /// The member at its other end.
+    pub member: str
+    /// A relayed one's connection.
+    pub wire: u64 = 0
+    heard: f64 = 0.0
+    pinged: f64 = 0.0
+    /// Since when its connection isn't read, 0 when it is.
+    paused: f64 = 0.0
+}
+
+// ---- links made and gone
+
+/// A link's made over a wire, its hellos said: `made` the link from here it's of, if it is one.
+fn Mesh.start_link(mut m: Mesh, wired: u64, peer: wire.HostHello, made: u64, straight: bool) -> bool {
+    if m.stopped || m.inactive.contains(peer.id) { return false }
+    let token = m.token()
+    let dest: str = ""
+    if made != 0 {
+        let .Some(i) = m.outs.find_index({ o => o.token == made }) else { return false }
+        if !m.outs[i].active { return false }
+        m.outs[i].link = token
+        dest = (m.outs[i].place.dest ?? "").clone()
+    }
+    let link = MeshLink { token, wire: wired, peer: peer.clone(), out: LinkOut.new(peer.parts == .Some(true)), life: LinkLife.new(m.now), straight, made, since: m.now, pinged: m.now }
+    link.out.push_first("{\"op\":\"ping\"}")
+    link.out.push_first(frame_records([r.write() for r in m.records if r.id != m.id]))
+    m.links.push(move link)
+    let _ = m.take_card(peer.id, peer.operator)
+    if straight {
+        let names: Vec<str> = []
+        for n in [dest.clone(), (peer.bonjour ?? "").clone(), (peer.host ?? "").clone()] {
+            if names.len() < 4 && n != "" && !n.contains("@") && is_ssh_dest(n) { names.push(n.clone()) }
+        }
+        m.found.retain({ f => f.id != peer.id })
+        m.found.push(MeshFound { id: peer.id.clone(), name: (peer.name ?? "").clone(), seen: m.wall, names: move names, addresses: peer.addresses.clone() })
+        m.save()
+    }
+    m.publish()
+    m.changed()
+    true
+}
+
+/// A link's gone: its tunnels ended at their other ends, and the way looked for again.
+fn Mesh.drop_link(mut m: Mesh, token: u64) needs { std.sys.Random } {
+    let .Some(i) = m.link_at(token) else { return }
+    let .Some(link) = m.links.try_remove(i) else { return }
+    let MeshLink { wire: wired, peer, tunnels, made, .. } = move link
+    m.to_do(.End { wire: wired })
+    let why = "the link to ${peer.name ?? ""} dropped"
+    for t in tunnels { m.end_told(t.end, why) }
+    if made != 0 {
+        if m.outs.find_index({ o => o.token == made }) is .Some(o) { m.outs[o].link = 0; m.out_dropped(o, why) }
+    }
+    m.publish()
+    m.hurry("")
+    m.changed()
+}
+
+fn Mesh.link_of_wire(m: Mesh, wired: u64) -> Option<u64> { m.links.find_index({ l => l.wire == wired }) }
+
+/// Has a link's other end say something now, if it's there: a tunnel opened to nowhere, which a host of any version closes
+/// at once.
+fn Mesh.ask_link(mut m: Mesh, i: u64) { m.links[i].out.push_first(frame_open(MESH_NOWHERE, MeshOpen {})) }
+
+/// A line off a link.
+fn Mesh.link_line(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
+    let token = m.links[i].token
+    // (a data frame's found without reading it through; a part's read whole)
+    if !line.starts_with("{\"op\":\"data\"") {
+        let .Some(c) = line_object(line) else { return }
+        if (daemon.opt_text(c, "op") ?? "") == "part" {
+            match m.links[i].parts.take(c) {
+                .Line(text) => m.frame(token, MeshFrame.read(text, m.given))
+                .Nothing => {}
+                .TooMuch => m.drop_link(token)
+            }
+            return
+        }
+    }
+    m.frame(token, MeshFrame.read(line, m.given))
+}
+
+/// A frame come over a link.
+fn Mesh.frame(mut m: Mesh, link: u64, move frame: MeshFrame) needs { std.sys.Random } {
+    match move frame {
+        .Nothing => {}
+        .Records(list) => m.learn(link, move list)
+        .Open { tunnel, open } => m.opened_there(link, tunnel, move open)
+        .Close { tunnel, why } => m.close_tunnel(link, tunnel, why)
+        .Opened(tunnel) => match m.end_of(link, tunnel) {
+            .Some(.Here(here)) => m.here_opened(here)
+            .Some(.Passed { link: other, tunnel: id }) => m.first_to(other, frame_opened(id))
+            .None => m.no_tunnel(link, tunnel)
+        }
+        .Data { tunnel, msg } => match m.end_of(link, tunnel) {
+            .Some(.Here(here)) => m.here_told(here, move msg)
+            .Some(.Passed { link: other, tunnel: id }) => {
+                let .Some(o) = m.link_at(other) else { return }
+                if m.links[o].out.push(id.queue(), frame_data(id, msg), is_listing(msg)) > LINK_PASSED_MAX {
+                    let why = "its connection couldn't keep up"
+                    m.links[o].out.forget(id.queue())
+                    m.tunnel_says(link, tunnel, frame_close(tunnel, why))
+                    m.close_tunnel(link, tunnel, why)
+                }
+            }
+            .None => m.no_tunnel(link, tunnel)
+        }
+    }
+}
+
+/// (one there's nothing of here any more: its other end told, not left waiting on it)
+fn Mesh.no_tunnel(mut m: Mesh, link: u64, tunnel: MeshTunnel) { m.tunnel_says(link, tunnel, frame_close(tunnel, "the tunnel was closed")) }
+
+fn Mesh.end_of(m: Mesh, link: u64, tunnel: MeshTunnel) -> Option<MeshEnd> {
+    let i = m.link_at(link)?
+    let t = m.links[i].tunnels.find_index({ t => t.tunnel == tunnel })?
+    .Some(m.links[i].tunnels[t].end)
+}
+
+fn Mesh.first_to(mut m: Mesh, link: u64, line: str) { if m.link_at(link) is .Some(i) { m.links[i].out.push_first(line.clone()) } }
+
+/// After what the tunnel has waiting: its data, or its last words.
+fn Mesh.tunnel_says(mut m: Mesh, link: u64, tunnel: MeshTunnel, line: str) {
+    if m.link_at(link) is .Some(i) { let _ = m.links[i].out.push(tunnel.queue(), line.clone(), false) }
+}
+
+/// A new tunnel on a link, to this end.
+fn Mesh.new_tunnel(mut m: Mesh, link: u64, end: MeshEnd) -> Option<MeshTunnel> {
+    let i = m.link_at(link)?
+    m.links[i].serial += 1
+    let tunnel = MeshTunnel { ours: true, serial: m.links[i].serial }
+    m.links[i].tunnels.push(MeshHeld { tunnel, end })
+    .Some(tunnel)
+}
+
+/// Taken off its link: its end, if it was there.
+fn Mesh.forget_tunnel(mut m: Mesh, link: u64, tunnel: MeshTunnel) -> Option<MeshEnd> {
+    let i = m.link_at(link)?
+    let t = m.links[i].tunnels.find_index({ t => t.tunnel == tunnel })?
+    let end = m.links[i].tunnels[t].end
+    m.links[i].tunnels.retain({ t => t.tunnel != tunnel })
+    .Some(end)
+}
+
+/// Its other end closed it: this end told why, and what it had waiting isn't sent.
+fn Mesh.close_tunnel(mut m: Mesh, link: u64, tunnel: MeshTunnel, why: str) {
+    let .Some(end) = m.forget_tunnel(link, tunnel) else { return }
+    if m.link_at(link) is .Some(i) { m.links[i].out.forget(tunnel.queue()) }
+    m.end_told(end, why)
+}
+
+fn Mesh.end_told(mut m: Mesh, end: MeshEnd, why: str) {
+    match end {
+        .Here(here) => m.here_closed(here, why)
+        .Passed { link, tunnel } => {
+            m.tunnel_says(link, tunnel, frame_close(tunnel, why))
+            let _ = m.forget_tunnel(link, tunnel)
+        }
+    }
+}
+
+/// This end's done with it: the other told.
+fn Mesh.leave_tunnel(mut m: Mesh, link: u64, tunnel: MeshTunnel) {
+    if m.forget_tunnel(link, tunnel).is_some() { m.tunnel_says(link, tunnel, frame_close(tunnel, "")) }
+}
+
+// ---- opened from another member
+
+fn Mesh.opened_there(mut m: Mesh, link: u64, tunnel: MeshTunnel, move open: MeshOpen) {
+    let to = open.to ?? ""
+    if !daemon.is_id(to) { return m.tunnel_says(link, tunnel, frame_close(tunnel, "${m.name} has no way to None")) }
+    if to == m.id {
+        if m.inactive.contains(open.r#from ?? "") { return m.tunnel_says(link, tunnel, frame_close(tunnel, "deactivated on ${m.name}")) }
+        let .Some(origin) = m.opener(open) else { return m.tunnel_says(link, tunnel, frame_close(tunnel, "not signed by the member it says it's from")) }
+        // (a number used again: what it was is over)
+        m.close_tunnel(link, tunnel, "")
+        let here = m.token()
+        let .Some(i) = m.link_at(link) else { return }
+        m.links[i].tunnels.push(MeshHeld { tunnel, end: .Here { here } })
+        m.heres.push(MeshHere { token: here, kind: .Served, link, tunnel, member: origin.member.clone() })
+        m.first_to(link, frame_opened(tunnel))
+        m.to_do(.Serve { here, origin: move origin })
+        return
+    }
+    let ttl = open.ttl ?? 0
+    let way = route_to(m.routes(), to)
+    let next = if way is .Some(w) { w.link } else { 0 }
+    if next == 0 || next == link || ttl <= 1 { return m.tunnel_says(link, tunnel, frame_close(tunnel, "${m.name} has no way to ${m.name_of(to)}")) }
+    let .Some(on) = m.new_tunnel(next, .Passed { link, tunnel }) else { return }
+    m.close_tunnel(link, tunnel, "")
+    let .Some(i) = m.link_at(link) else { return }
+    m.links[i].tunnels.push(MeshHeld { tunnel, end: .Passed { link: next, tunnel: on } })
+    open.ttl = .Some(ttl - 1)
+    m.first_to(next, frame_open(on, open))
+}
+
+/// Who opened a tunnel to here, if it's the member it says it is: signed as that one's key, now and once. One not signed is
+/// nobody's; one whose key isn't known here is said to be unverified, and gets nothing.
+fn Mesh.opener(mut m: Mesh, open: MeshOpen) -> Option<MeshOrigin> {
+    let member = open.r#from ?? ""
+    if !daemon.is_id(member) { return .None }
+    let signed = open.signed ?? ""
+    let body = SignedGiven.read(signed)?
+    if body.r#from != member || body.to != m.id { return .None }
+    let key = m.pinned(member)
+    if key == "" { return .Some(MeshOrigin { member: member.clone() }) }
+    let at = body.time?
+    if body.nonce.len < 16 || body.nonce.len > 64 { return .None }
+    let away = m.wall - at.to_f64()
+    if away > MESH_SIGNED_S || away < 0.0 - MESH_SIGNED_S { return .None }
+    if m.nonces.any({ n => n.nonce == body.nonce }) || !signed_by(key, signed, open.sig ?? "") { return .None }
+    let now = m.wall
+    m.nonces.retain({ n => now - n.at <= MESH_SIGNED_S * 2.0 })
+    m.nonces.push(MeshNonce { nonce: body.nonce.clone(), at: now })
+    let _ = m.take_card(member, body.card)
+    let operator = m.operator_of(member)
+    .Some(MeshOrigin { member: member.clone(), verified: true, operator: move operator, acting: body.acting.clone(), most: body.most.clone(), sender: body.sender.clone() })
+}
+
+// ---- ends here
+
+fn Mesh.here_at(m: Mesh, here: u64) -> Option<u64> { m.heres.find_index({ h => h.token == here }) }
+
+/// Something came for an end here.
+fn Mesh.here_told(mut m: Mesh, here: u64, move msg: str) {
+    // (one still being opened has nothing said to it before it's opened)
+    let .Some(i) = m.here_at(here) else { return }
+    match m.heres[i].kind {
+        .Served => m.to_do(.Given { here, line: move msg })
+        .Relayed => { let wired = m.heres[i].wire; m.to_do(.Write { wire: wired, text: "$msg\n" }) }
+        .Part => m.to_do(.Line { here, line: move msg })
+    }
+}
+
+/// Its other end's gone.
+fn Mesh.here_closed(mut m: Mesh, here: u64, why: str) {
+    let .Some(i) = m.here_at(here) else { m.reach_closed(here, why); return }
+    let .Some(gone) = m.heres.try_remove(i) else { return }
+    match gone.kind {
+        .Served => m.to_do(.HangUp { here })
+        .Relayed => m.to_do(.Close { wire: gone.wire })
+        .Part => m.to_do(.Closed { here, why: why.clone() })
+    }
+}
+
+/// A line from an end here: a served connection's, a relayed app's, a part's. It's one of the wire's, passed on unread.
+pub fn Mesh.says(mut m: Mesh, here: u64, line: str) {
+    let .Some(i) = m.here_at(here) else { return }
+    if line_object(line).is_none() { return }
+    let (link, tunnel) = (m.heres[i].link, m.heres[i].tunnel)
+    let .Some(l) = m.link_at(link) else { return }
+    let _ = m.links[l].out.push(tunnel.queue(), frame_data(tunnel, line), is_listing(line))
+}
+
+/// Whether there's room for more from an end here (what fills it waits, till there is).
+pub fn Mesh.room(m: Mesh, here: u64) -> bool {
+    let .Some(i) = m.here_at(here) else { return false }
+    let .Some(l) = m.link_at(m.heres[i].link) else { return false }
+    m.links[l].out.room(m.heres[i].tunnel.queue())
+}
+
+/// An end here's done.
+pub fn Mesh.leave(mut m: Mesh, here: u64) {
+    if m.here_at(here) is .Some(i) {
+        let .Some(gone) = m.heres.try_remove(i) else { return }
+        m.leave_tunnel(gone.link, gone.tunnel)
+        if gone.kind == .Relayed { m.to_do(.End { wire: gone.wire }) }
+        return
+    }
+    m.reach_left(here)
+}
+
+// ---- as time goes by
+
+/// What's written to each link next, up to `most` bytes: the wires and their bytes. `pending`: what a wire was given that
+/// isn't taken yet.
+pub fn Mesh.fill(mut m: Mesh, wired: u64, pending: u64, mut out: std.bytes.Bytes) {
+    let .Some(i) = m.link_of_wire(wired) else { return }
+    m.links[i].life.taken(m.now, pending)
+    while pending + out.len() < LINK_PIECE * 2 && m.links[i].out.waiting() { let _ = m.links[i].out.piece(mut out) }
+    m.links[i].life.pending = pending + out.len()
+}
+
+/// What a wire was last heard from (seconds on the monotonic clock), and what it was given that isn't taken yet.
+pub fn Mesh.heard(mut m: Mesh, wired: u64, at: f64, pending: u64) needs { std.sys.Random } {
+    if m.link_of_wire(wired) is .Some(i) {
+        if !m.links[i].life.look(m.now, at, pending, false) { let token = m.links[i].token; m.drop_link(token) }
+        return
+    }
+    if m.heres.find_index({ h => h.kind == .Relayed && h.wire == wired }) is .Some(i) { m.heres[i].heard = std.num.max(m.heres[i].heard, at) }
+}
+
+fn Mesh.links_tick(mut m: Mesh) needs { std.sys.Random } {
+    let gone: Vec<u64> = []
+    let holds = false
+    for i in 0..m.links.len() {
+        if m.now - m.links[i].pinged >= MESH_PING_S { m.links[i].pinged = m.now; m.links[i].out.push_first("{\"op\":\"ping\"}") }
+        if !m.links[i].held && m.now - m.links[i].since >= HOLDS_S { m.links[i].held = true; holds = true }
+        if m.links[i].judged > 0.0 && m.now >= m.links[i].judged {
+            m.links[i].judged = 0.0
+            if m.links[i].life.quiet(m.now) >= ANSWERS_S { gone.push(m.links[i].token) }
+        }
+    }
+    for t in gone { m.drop_link(t) }
+    // (one's made, and holds: what kept the others down may be over too)
+    if holds { m.hasten("", false) }
+    let silent: Vec<u64> = []
+    for i in 0..m.heres.len() {
+        if m.heres[i].kind != .Relayed { continue }
+        let wired = m.heres[i].wire
+        if m.now - m.heres[i].pinged >= MESH_PING_S { m.heres[i].pinged = m.now; m.to_do(.Write { wire: wired, text: "{\"op\":\"ping\"}\n" }) }
+        // (what the tunnel has waiting goes first: the program's held up, not this host's memory filled; never so long that
+        // it takes this end for gone)
+        let full = !m.room(m.heres[i].token)
+        if m.heres[i].paused > 0.0 {
+            if !full || m.now - m.heres[i].paused >= MESH_SILENT_S / 2.0 { m.heres[i].paused = 0.0; m.heres[i].heard = m.now; m.to_do(.Resume { wire: wired }) }
+        } else if full { m.heres[i].paused = m.now; m.to_do(.Pause { wire: wired }) }
+        else if m.now - m.heres[i].heard > MESH_SILENT_S { silent.push(m.heres[i].token) }
+    }
+    for h in silent { m.leave(h) }
+}

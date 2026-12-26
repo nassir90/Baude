@@ -1,0 +1,79 @@
+/// A pod's state as Freelens says it, and each of its containers': how its square looks, and that in words.
+namespace daemon.machine
+
+const RESTARTED_LATELY_S: f64 = 3600.0
+
+/// How a status reads: "ok", "warn", "bad", or "" for none of them.
+pub fn status_tone(text: str) -> str {
+    let t = std.text.lower(text)
+    if one_of(t, ["running", "succeeded", "active", "bound", "available", "complete", "ready", "deployed", "true", "normal", "superseded"]) { return "ok" }
+    if t.starts_with("pending") || one_of(t, ["terminating", "finalizing", "waiting", "containercreating", "released", "suspended", "uninstalling"]) { return "warn" }
+    if one_of(t, ["failed", "evicted", "notready", "lost", "warning", "unknown"]) || t.contains("backoff") || t.contains("err") || t.contains("oom") { return "bad" }
+    ""
+}
+
+/// A text there is, "" for what isn't one.
+fn text_in(json: str, path: str) -> str { let v = within(json, path); if v.starts_with("\"") { said_raw(v) } else { "" } }
+
+/// Whether an object has a field, even null.
+fn has_field(json: str, key: str) -> bool { json != "" && daemon.is_object(daemon.cursor(json)) && daemon.field(daemon.cursor(json), key) is .Some(_) }
+
+pub fn pod_status(o: KubeObject) -> str {
+    let status = o.at("status")
+    if text_in(status, "reason") == "Evicted" { return "Evicted" }
+    let running = items_of(within(status, "containerStatuses"))
+    if said_true(o.at("metadata.deletionTimestamp")) != "" {
+        if running.any(|c: str| -> bool { has_field(member(c, "state"), "running") || has_field(member(c, "state"), "waiting") }) { return "Terminating" }
+        if items_of(o.at("metadata.finalizers")).len() > 0 { return "Finalizing" }
+    }
+    let phase = text_in(status, "phase")
+    if phase == "" || phase == "Pending" || phase == "Running" {
+        for list in [items_of(within(status, "initContainerStatuses")), running] {
+            for c in list { let why = text_in(c, "state.waiting.reason"); if why != "" && why != "PodInitializing" { return why } }
+        }
+    }
+    if phase == "" { "Waiting" } else { phase }
+}
+
+/// A pod's containers as the wire has them (JSON), its init containers first.
+pub fn pod_containers(o: KubeObject, now: f64) -> str needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for (init, of, states) in [(true, "spec.initContainers", "status.initContainerStatuses"), (false, "spec.containers", "status.containerStatuses")] {
+        let statuses = items_of(o.at(states))
+        let names = [text_in(c, "name") for c in items_of(o.at(of))]
+        if names.len() == 0 { for c in statuses { let n = text_in(c, "name"); if !names.contains(n) { names.push(n) } } }
+        for name in names {
+            let state: str = ""
+            for c in statuses { if text_in(c, "name") == name { state = c.clone() } }
+            let (look, said) = container_look(state, now)
+            out.push("{\"name\":${daemon.quoted(name)},\"look\":\"$look\",\"words\":${daemon.quoted(said)},\"init\":$init}")
+        }
+    }
+    listed_json(out)
+}
+
+/// "" for one that has no status yet.
+fn container_look(c: str, now: f64) -> (str, str) needs { std.sys.Clock } {
+    if c == "" { return ("starting", words.kube.not_started()) }
+    let n = number_in(within(c, "restartCount")).to_i64()
+    let state = member(c, "state")
+    if has_field(state, "running") {
+        if !is_said(member(c, "ready")) { return ("starting", with_times(words.kube.running_not_ready(), n)) }
+        if kube_seconds(text_in(c, "lastState.terminated.finishedAt"), now) is .Some(ended) && ended < RESTARTED_LATELY_S {
+            return ("restarted", with_times(words.kube.running_restarted(daemon.age(ended), daemon.full_time(now - ended)), n))
+        }
+        return ("ok", with_times(words.kube.running_ready(), n))
+    }
+    if has_field(state, "terminated") {
+        let code = number_in(within(state, "terminated.exitCode")).to_i64()
+        let why = text_in(state, "terminated.reason")
+        if code == 0 && (why == "" || why == "Completed") { return ("done", words.kube.completed()) }
+        if why == "" { why = "Error" }
+        return ("bad", with_times(if code == 0 { words.kube.terminated(why) } else { words.kube.terminated_code(why, "$code") }, n))
+    }
+    let why = text_in(state, "waiting.reason")
+    let bad = status_tone(why) == "bad" || why.starts_with("Invalid")
+    (if bad { "bad" } else { "starting" }, with_times(if why == "" { words.kube.waiting() } else { words.kube.waiting_for(why) }, n))
+}
+
+fn with_times(look: str, n: i64) -> str { if n > 0 { words.kube.with_restarts(n.to_u64(), look) } else { look.clone() } }

@@ -1,0 +1,45 @@
+/// `connect`: this machine's host reached from another over ssh, its socket passed to ssh's own input and output. Started
+/// if it isn't up.
+namespace daemon
+
+const START_MS: u64 = 20_000
+
+/// Passes this process's input and output to the host at `socket`, starting one if there's none, till it's done. Why it
+/// couldn't, "" if it could.
+fn connected(socket: str, exe: str, auto_update: bool) -> str needs { std.sys.Host, Native } {
+    let fd = dialled(socket)
+    if fd < 0 {
+        let dir = state_home()
+        try { std.sys.Fs.make_dir_all(dir)? } catch { e => return os_text(e, dir) }
+        let args: Vec<u8> = []
+        put(mut args, exe)
+        put(mut args, "serve")
+        if auto_update { put(mut args, "--auto-update") }
+        let env: Vec<u8> = []
+        for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+        let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
+        // (a session of its own, so it outlives this one; what it has to say goes on its log)
+        let pid = Native.spawn(args.view_of(), env.view_of(), c("").view_of(), c(join(dir, "host.log")).view_of(), Vec.new<u8>().view_of(), 1 | 16, 0, 0, mut to, mut from, mut errs)
+        if pid < 0 { return why(pid) }
+        let waited: u64 = 0
+        while fd < 0 {
+            if waited >= START_MS { return "deadline has elapsed" }
+            std.sys.Clock.sleep(std.time.millis(100))
+            waited += 100
+            fd = dialled(socket)
+        }
+    }
+    let not = daemon.mesh.not_own_socket(socket)
+    if not != "" { return not }
+    let e = Native.carry(fd)
+    if e < 0 { why(e) } else { "" }
+}
+
+/// A connection to a socket's path, below 0 if there's nobody.
+pub fn dialled(socket: str) -> i32 needs { Native } {
+    let fd = Native.dial(c(socket).view_of(), 0)
+    if fd < 0 { return fd }
+    let e = Native.there(fd)
+    if e != 0 { Native.close(fd); return if e < 0 { e } else { 0 - e } }
+    fd
+}

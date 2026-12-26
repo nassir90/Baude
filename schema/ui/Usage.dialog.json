@@ -1,0 +1,67 @@
+{
+  "description": "Settings → Usage: the tokens every operator's agents spend, added up over the hosts whose usage you may read. Cache reads aren't counted, on any figure.",
+  "apps": [
+    "baude",
+    "record",
+    "phone"
+  ],
+  "opens": [
+    "Settings… → Usage"
+  ],
+  "code": [
+    "operators_ui.rs:OperatorsOps",
+    "usage.rs"
+  ],
+  "copy": [
+    "operators",
+    "subscriptions"
+  ],
+  "parts": [
+    {
+      "name": "Figures",
+      "shows": "Four tiles: Tokens a minute now, This week, This month, This year.",
+      "copy": [
+        "operators.burn_rate",
+        "operators.this_week",
+        "operators.this_month",
+        "operators.this_year"
+      ]
+    },
+    {
+      "name": "Last hour",
+      "shows": "Tokens a minute over the last hour: a bar a minute, each operator's part in their colour, stacked; a legend with more than one; a minute's figures by operator on hover.",
+      "copy": [
+        "operators.last_hour"
+      ]
+    },
+    {
+      "name": "Leaderboard",
+      "shows": "This week, This month or This year picked at its head: a row for each operator, the most first, with their place, picture, name, a bar in their colour against the first's, and the figure. Turns from before operators were known come last, as Not recorded, in grey.",
+      "copy": [
+        "operators.leaderboard",
+        "operators.unknown_operator"
+      ],
+      "decisions": [
+        {
+          "said": "dashboards … token burn rate across all agents … per week, month, year … user leaderboards (paraphrased)",
+          "rule": "Every app has a Usage page: tokens a minute now and over the last hour, this week's, month's and year's, and who spent the most",
+          "decided": "2026-12-25",
+          "source": [
+            {
+              "doc": "docs/operators-design.md"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "name": "a host didn't answer",
+      "shows": "Its name and error in a dim line at the foot; the figures are the others'."
+    }
+  ],
+  "scenes": [
+    "settings-usage"
+  ]
+}

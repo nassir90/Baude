@@ -1,0 +1,222 @@
+/// The list holds still while a hand's at work in it: a row can't slip away from under a press, nor another come there just before it.
+/// News that would move rows (a chat that worked and goes first, one that came, an open one's folder) waits till the pointer has left
+/// or rested; what a row shows is always as it is now.
+namespace views.sidebar
+
+/// How long the pointer rests on the list before that waits no longer.
+const REST_MS: u64 = 5000
+/// A press this soon after rows moved under a pointer at rest was meant for what was there before.
+const BLINK_MS: u64 = 250
+/// Where a press doesn't say when it was made, it was this long before it's handled.
+const LATE_MS: u64 = 80
+/// How long the frames that were on the screen are kept, and how many at most: a press may be handled that much later.
+const KEPT_MS: u64 = 10000
+const KEPT: u64 = 64
+/// How long what the person did to a row may take to come back from its host.
+const MINE_MS: u64 = 10000
+/// A hand at rest trembles this far.
+const STILL: f32 = 3.0
+
+/// Rows as they lay.
+struct Lay { n: u64, rows: Vec<client.Row>, tops: Vec<f32> }
+
+/// A frame: since when it was on the screen, which rows it had, how far they were scrolled, and how high the list began.
+@derive(Copy)
+struct Shown { at: u64, lay: u64, top: f32, y: f32 }
+
+struct Hand {
+    /// The order's held till then; 0 where nothing's at work here.
+    till: u64 = 0
+    /// Where the pointer was, and whether it's over the list.
+    x: f32 = -1.0
+    y: f32 = -1.0
+    over: bool = false
+    /// When a button went down here, 0 while none is.
+    down: u64 = 0
+    /// Something waits.
+    waits: bool = false
+    /// The person asked for another order (a fold, a filter, a move): what comes till then is taken as it is.
+    loose: u64 = 0
+    /// Rows archived or thrown away here go at once: till when, by their keys.
+    going: Map<str, u64> = Map.new<str, u64>()
+    /// When the row under a pointer at rest became another, how high the pointer was; which it was, and which it is.
+    slid: u64 = 0
+    /// When rows moved whose frame isn't out yet, else 0.
+    unseen: u64 = 0
+    slid_y: f32 = 0.0
+    slid_from: str = ""
+    slid_to: str = ""
+    /// The frames that were on the screen, the last one last; and the rows that lay in them, where they've been made again since.
+    shown: Vec<Shown> = []
+    lays: Vec<Lay> = []
+    /// Which the rows of now are.
+    lay: u64 = 0
+    /// When a press was last taken with its place: the click that comes with it says nothing more.
+    taken: u64 = 0
+    /// The first that's found, what it was before news made it another, and when that was.
+    first: str = ""
+    before: str = ""
+    turned: u64 = 0
+}
+
+/// The person changed the order themself; `ms`: their host has to say it first.
+fn loosen(mut s: views.Model, i: u64, ms: u64 = 0) { s.seats[i].sidebar.hand.loose = std.num.max<u64>(s.seats[i].sidebar.hand.loose, s.app.now + ms) }
+
+fn goes(mut s: views.Model, i: u64, host: str, chat: str) { let _ = s.seats[i].sidebar.hand.going.insert(client.chat_key(host, chat), s.app.now + MINE_MS) }
+
+/// The time a press and what moves rows are measured by.
+fn clock(s: views.Model) -> u64 { std.num.max<u64>(if s.step_ms != 0 { s.step_ms } else { s.app.now }, 1) }
+
+/// A window's frame is out, at `step_ms`: rows that moved in it did so now, for whoever looks.
+pub fn drawn(mut s: views.Model, window: u32) {
+    let now = clock(s)
+    for i in 0..s.seats.len() {
+        if s.seats[i].at.window != window || s.seats[i].sidebar.tops.len() == 0 { continue }
+        let (top, y) = (s.seats[i].sidebar.top, s.seats[i].sidebar.at.y)
+        seen_at(mut s.seats[i].sidebar.hand, now)
+        showed(mut s.seats[i].sidebar.hand, now, top, y)
+    }
+}
+
+fn showed(mut h: Hand, now: u64, top: f32, y: f32) {
+    let n = h.shown.len()
+    if n > 0 && h.shown[n - 1].lay == h.lay && h.shown[n - 1].top == top && h.shown[n - 1].y == y { return }
+    h.shown.push(Shown { at: now, lay: h.lay, top, y })
+    let all = h.shown.len()
+    let old: u64 = 0
+    while all - old > KEPT || (old + 1 < all && h.shown[old + 1].at + KEPT_MS < now) { old += 1 }
+    if old > 0 { h.shown = h.shown[old..all].to_vec() }
+    let first = h.shown[0].lay
+    h.lays.retain(|x| x.n >= first)
+}
+
+/// The rows are made again: how they lay is kept while a frame that shows them may still be pressed.
+fn laid(mut h: Hand, move rows: Vec<client.Row>, move tops: Vec<f32>) {
+    h.lays.push(Lay { n: h.lay, rows: move rows, tops: move tops })
+    h.lay += 1
+}
+
+/// The row at `y` in the frame that was on the screen at `t`. None where that frame has the rows as they are now: what's pressed says itself.
+fn on_screen(h: Hand, t: u64, y: f32) -> Option<client.Row> {
+    let k: u64 = 0
+    while k + 1 < h.shown.len() && h.shown[k + 1].at <= t { k += 1 }
+    if h.shown.len() == 0 { return .None }
+    let f = h.shown[k]
+    for l in h.lays {
+        if l.n != f.lay { continue }
+        let n = row_at(l.tops, f.top + y - f.y)
+        return if n < l.rows.len() { .Some(l.rows[n].clone()) } else { .None }
+    }
+    .None
+}
+
+fn seen_at(mut h: Hand, now: u64) {
+    if h.unseen == 0 { return }
+    if h.slid == h.unseen { h.slid = now }
+    if h.turned == h.unseen { h.turned = now }
+    h.unseen = 0
+}
+
+fn holds(s: views.Model, at: views.At) -> bool {
+    let q = s.seats[s.seat(at)].sidebar
+    if q.rows.len() == 0 || s.app.now <= q.hand.loose { return false }
+    q.hand.down != 0 || s.app.now < q.hand.till || q.drag.moving || s.kit.shows(views.menu(at, .Sidebar, "row", client.chat_key(q.menu.host, q.menu.chat)))
+}
+
+/// `now`'s rows in the order they had in `was`. `open` came by the person's own doing: it's there at once.
+fn in_place(was: Vec<client.Row>, now: Vec<client.Row>, going: Map<str, u64>, open: str, t: u64) -> (Vec<client.Row>, bool) {
+    let at = Map.with_capacity<str, u64>(now.len())
+    for i in 0..now.len() { let _ = at.insert(now[i].key.clone(), i) }
+    let there = Set.new<str>()
+    let out = Vec.with_capacity<client.Row>(now.len())
+    let went: Option<u64> = .None
+    let same = true
+    for r in was {
+        let new = at.get_cloned_str(r.key)
+        if went is .Some(d) { if r.depth > d && r.kind is .Chat && new is .None { same = false; continue } else { went = .None } }
+        match new {
+            // (another height would move all under it)
+            .Some(n) => if !(now[n].kind == r.kind) { same = false; out.push(r.clone()) } else { let row = now[n].clone(); row.depth = r.depth; row.lines = r.lines.clone(); row.stem = r.stem; out.push(move row) }
+            .None => {
+                same = false
+                if going.get_cloned_str(r.key) is .Some(till) { if t < till { went = .Some(r.depth); continue } }
+                // (one written in place becomes a chat of its own)
+                if r.chat == "" && r.kind is .Chat { continue }
+                out.push(r.clone())
+            }
+        }
+        let _ = there.insert(r.key.clone())
+    }
+    // The open one, and what's still being written, after what they follow.
+    for i in 0..now.len() {
+        if there.contains(now[i].key) { continue }
+        same = false
+        if now[i].key != open && !(now[i].kind is .Chat && now[i].unsaved) { continue }
+        let after: u64 = 0
+        for k in 0..i { if out.find_index(|r| r.key == now[i - 1 - k].key) is .Some(j) { after = j + 1; break } }
+        try { out.insert(after, now[i].clone())? } catch { _ => out.push(now[i].clone()) }
+        let _ = there.insert(now[i].key.clone())
+    }
+    let waits = !same || out.len() != now.len()
+    if !waits { for i in 0..out.len() { if out[i].key != now[i].key { waits = true; break } } }
+    // (nothing's out of its place: each as it is now, its lines too)
+    if waits { (move out, true) } else { (now.clone(), false) }
+}
+
+/// The rows to draw: as the hosts have them, in the order they're held in.
+fn rows_for(s: views.Model, at: views.At, m: Made) -> (Vec<client.Row>, bool) {
+    let now = rows_now(s, at, m)
+    if !holds(s, at) { return (move now, false) }
+    let q = s.seats[s.seat(at)].sidebar
+    in_place(q.rows, now, q.hand.going, if m.chat == "" { "" } else { client.chat_key(m.host, m.chat) }, s.app.now)
+}
+
+/// The row at a height of the window.
+fn row_under(seat: Seat, y: f32) -> str {
+    let n = row_at(seat.tops, seat.top + y - seat.at.y)
+    if n < seat.rows.len() { seat.rows[n].key.clone() } else { "" }
+}
+
+/// After each step: where the pointer is, and whether it's at work.
+fn watch(mut s: views.Model, at: views.At, w: ui.Scene<views.Msg>) {
+    let i = s.seat(at)
+    let now = s.app.now
+    let step = clock(s)
+    let r = s.seats[i].sidebar.at
+    let e = w.eph
+    let (x, y) = (e.pointer_x, e.pointer_y)
+    let hovers = e.pointer is .Hovers
+    let over = !(e.pointer is .Away) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+    let pressed = over && !w.pressed().is_none()
+    let h = std.mem.replace(mut s.seats[i].sidebar.hand, Hand {})
+    let moved = x != h.x || y != h.y
+    if (y - h.slid_y).abs() > STILL { h.slid = 0 }
+    if pressed { if h.down == 0 { h.down = step } } else { h.down = 0 }
+    if !over { h.till = 0 } else if pressed || (hovers && (moved || !h.over)) { h.till = now + if hovers { REST_MS } else { 1000 } }
+    h.over = over
+    h.x = x
+    h.y = y
+    h.going.retain(|_, till| now < till)
+    if h.waits && h.till > now { s.wake_at(h.till) }
+    s.seats[i].sidebar.hand = move h
+}
+
+/// The row a press on `key` was meant for: what lay there in the frame that was on the screen when the button went down, however late
+/// that's handled; and where rows moved by themselves under a hand at rest just before, what was there till then.
+/// A hand that has gone elsewhere since saw where it went, also when the way there and the press come at once.
+fn meant(s: views.Model, i: u64, key: str, y: Option<f32> = .None) -> Option<client.Row> {
+    let h = s.seats[i].sidebar.hand
+    let now = clock(s)
+    let down = if y is .None { now } else if s.pressed_ms != 0 { s.pressed_ms } else { now - std.num.min<u64>(now, LATE_MS) }
+    let on = if y is .Some(y) { on_screen(h, down, y) } else { Option<client.Row>.None }
+    let hit = if on is .Some(r) { r.key } else { key }
+    let aim = if came_under(h, hit, down, y) { h.slid_from } else { hit }
+    if row_of(s, i, aim) is .Some(r) { return .Some(r) }
+    on
+}
+
+/// Whether `key` came under the resting hand by itself just before a button went `down`, at height `y` when that's known.
+fn came_under(h: Hand, key: str, down: u64, y: Option<f32>) -> bool {
+    let still = if y is .Some(y) { (y - h.slid_y).abs() <= STILL } else { true }
+    still && h.slid != 0 && key == h.slid_to && down >= h.slid && down - h.slid < BLINK_MS
+}

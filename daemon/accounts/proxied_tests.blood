@@ -1,0 +1,40 @@
+namespace daemon.proxied
+
+fn folder() -> str needs { std.sys.Fs, std.sys.Random } {
+    let at = "/tmp/bb-proxied-${daemon.new_id()}"
+    let _ = try { std.sys.Fs.make_dir_all("$at/sessions")?; true } catch { _ => false }
+    at
+}
+
+test "a host's tools are named as if they ran here" {
+    let .Some(v) = daemon.js.parse(r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__host__Read","input":{"text":"mcp__host__Read"}}]},"tool_name":"mcp__chat__ask","names":["mcp__host__Write","x"]}"#) else { assert false; return }
+    assert daemon.js.line_of(bare(v)) == r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"text":"mcp__host__Read"}}]},"tool_name":"mcp__chat__ask","names":["Write","x"]}"#
+}
+
+test "pi's session is written as it's added to elsewhere, and read again" {
+    provide { std.sys.Host, daemon.Native } {
+        let at = folder()
+        defer { std.sys.Fs.remove_tree(at) ?? () }
+        let s = Session { root: "$at/sessions", id: "s1", cwd: at.clone() }
+        s.load()
+        assert s.packed() == .Some("{}")
+        let head = r#"{"type":"session","id":"s1","timestamp":"2030-01-02T03:04:05.678Z","cwd":"/far"}"#
+        assert s.take("{\"header\":$head,\"from\":0,\"entries\":[{\"a\":1},{\"a\":2}]}")
+        assert s.path == "$at/sessions/2030-01-02T03-04-05-678Z_s1.jsonl"
+        assert s.take("{\"header\":$head,\"from\":2,\"entries\":[{\"a\":3}]}")
+        // (an entry's missing before it, or it's another's)
+        assert !s.take("{\"header\":$head,\"from\":5,\"entries\":[]}")
+        assert !s.take("{\"header\":{\"type\":\"session\",\"id\":\"s2\"},\"from\":0,\"entries\":[]}")
+        let text = std.sys.Fs.read_text(s.path)?
+        assert text == "{\"type\":\"session\",\"id\":\"s1\",\"timestamp\":\"2030-01-02T03:04:05.678Z\",\"cwd\":\"$at\"}\n{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n"
+        let again = Session { root: "$at/sessions", id: "s1", cwd: at.clone() }
+        again.load()
+        assert again.path == s.path
+        // (taken back to its second entry, then gone on from there)
+        assert again.take("{\"header\":$head,\"from\":1,\"entries\":[{\"b\":2}]}")
+        assert std.sys.Fs.read_text(again.path)?.ends_with("{\"a\":1}\n{\"b\":2}\n")
+        // (begun again there: beside it)
+        assert again.take("{\"header\":{\"type\":\"session\",\"id\":\"s1\",\"timestamp\":\"2031-01-01T00:00:00.000Z\"},\"from\":0,\"entries\":[]}")
+        assert again.path != s.path && daemon.is_file(s.path)
+    }
+}

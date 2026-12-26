@@ -1,0 +1,115 @@
+/// The model a chat of pi's is on, and what pi's told of it: one of MLX's, served by the one server here, or one Ollama
+/// or an OpenAI-compatible server serves.
+namespace daemon.codex
+
+/// The tokens a reply may have; of one that thinks, thinking and answer together.
+pub const MAX_OUT: i64 = 4096
+pub const MAX_OUT_THINKING: i64 = 16384
+/// A window with less has no room for pi's instructions and tools.
+pub const SMALL_WINDOW: i64 = 8192
+
+@derive(Copy, Eq, Show)
+pub enum PiKind { Mlx, Ollama, Endpoint }
+
+pub struct PiModel {
+    pub value: str
+    pub repo: str
+    pub name: str
+    pub input: Vec<str> = []
+    pub thinking: bool = false
+    pub tools: bool = true
+    pub kind: PiKind = .Mlx
+    /// An MLX model found once, not here now.
+    pub gone: bool = false
+    pub window: i64 = 32768
+    /// Where a served one's server is and its API, its key ("" for none), and why it can't be used ("" when it can).
+    pub url: str = ""
+    pub base_url: str = ""
+    pub key: str = ""
+    pub error: str = ""
+}
+
+pub fn Mlx.for_pi(m: Mlx) -> PiModel {
+    PiModel {
+        value: m.value.clone(), repo: m.repo.clone(), name: if m.name.len > 0 { m.name.clone() } else { m.value.clone() },
+        input: if m.input.len() > 0 { m.input.clone() } else { ["text"] }, thinking: m.thinking, window: MLX_WINDOW,
+    }
+}
+
+/// One another server serves, as its server says of it.
+pub fn pi_served(r: daemon.accounts.Resolved) -> PiModel {
+    PiModel {
+        value: r.value.clone(), repo: r.repo.clone(), name: r.name.clone(), input: r.input.clone(), thinking: r.thinking, tools: r.tools,
+        kind: if r.ollama { .Ollama } else { .Endpoint }, window: r.window, url: r.url.clone(), base_url: r.base_url.clone(), key: r.key.clone(), error: r.error.clone(),
+    }
+}
+
+/// A served one as it's told from the pi-claude that asked its server to the one whose chat it is, and read there.
+pub fn PiModel.said(m: PiModel) -> std.json.Value {
+    daemon.js.obj([
+        ("value", daemon.js.s(m.value)), ("repo", daemon.js.s(m.repo)), ("name", daemon.js.s(m.name)), ("input", daemon.js.texts(m.input)), ("thinking", daemon.js.b(m.thinking)),
+        ("tools", daemon.js.b(m.tools)), ("ollama", daemon.js.b(m.kind == .Ollama)), ("window", daemon.js.i(m.window)), ("base_url", daemon.js.s(m.base_url)), ("key", daemon.js.s(m.key)),
+    ])
+}
+
+pub fn pi_model_said(v: std.json.Value) -> PiModel {
+    PiModel {
+        value: daemon.js.text_in(v, "value"), repo: daemon.js.text_in(v, "repo"), name: daemon.js.text_in(v, "name"), input: texts_of(member(v, "input")),
+        thinking: daemon.js.flag_in(v, "thinking"), tools: daemon.js.flag_in(v, "tools"), kind: if daemon.js.flag_in(v, "ollama") { .Ollama } else { .Endpoint },
+        window: daemon.js.int_in(v, "window"), base_url: daemon.js.text_in(v, "base_url"), key: daemon.js.text_in(v, "key"),
+    }
+}
+
+/// Of the MLX models here, the one asked for, else (an mlx-… not here now) one that's gone, else the first.
+pub fn mlx_asked(all: Vec<Mlx>, asked: str) -> PiModel {
+    for m in all { if m.value == asked { return m.for_pi() } }
+    if asked.starts_with("mlx-") || all.len() == 0 { return PiModel { value: asked.clone(), repo: asked.clone(), name: asked.clone(), input: ["text"], gone: true } }
+    all[0].for_pi()
+}
+
+pub fn PiModel.sees(m: PiModel) -> bool { m.input.any(|i: str| -> bool { i == "image" }) }
+
+/// The tokens a served model's reply may have: no more than a quarter of a small window, half where it thinks.
+pub fn out_room(thinking: bool, window: i64) -> i64 {
+    let (most, part) = if thinking { (MAX_OUT_THINKING, window / 2) } else { (MAX_OUT, window / 4) }
+    if most < part { most } else { part }
+}
+
+/// Baude's effort as pi's thinking level; off for a model that doesn't think.
+pub fn pi_level(m: PiModel, effort: str) -> str {
+    if !m.thinking { return "off" }
+    match effort { "xhigh" | "max" | "high" => "high", "minimal" | "low" | "medium" => effort.clone(), _ => "off" }
+}
+
+/// pi's provider for the model, and its entry in pi's models.json. `route`: what MLX's gate counts this chat's requests by.
+pub fn pi_provider(m: PiModel, window: i64, port: u64, route: str) -> (str, std.json.Value) {
+    let served = m.kind != .Mlx
+    let compat: Vec<(str, std.json.Value)> = [
+        ("supportsDeveloperRole", daemon.js.b(false)), ("supportsReasoningEffort", daemon.js.b(served && m.thinking)), ("supportsStore", daemon.js.b(false)),
+        ("maxTokensField", daemon.js.s("max_tokens")),
+    ]
+    if served && m.thinking { compat.push(("thinkingFormat", daemon.js.s("openai"))) }
+    let model: Vec<(str, std.json.Value)> = [
+        ("id", daemon.js.s(m.repo)), ("name", daemon.js.s(m.name)), ("input", daemon.js.texts(m.input)), ("contextWindow", daemon.js.i(if served { window } else { MLX_WINDOW })),
+        ("maxTokens", daemon.js.i(if served { out_room(m.thinking, window) } else if m.thinking { MAX_OUT_THINKING } else { MAX_OUT })),
+        ("cost", daemon.js.obj([("input", daemon.js.i(0)), ("output", daemon.js.i(0)), ("cacheRead", daemon.js.i(0)), ("cacheWrite", daemon.js.i(0))])),
+    ]
+    if m.thinking {
+        model.push(("reasoning", daemon.js.b(true)))
+        if served { model.push(("thinkingLevelMap", daemon.js.obj([("off", daemon.js.s("none"))]))) }
+        else { model.push(("compat", daemon.js.obj([("thinkingFormat", daemon.js.s("qwen")), ("thinkingTokenBudgetField", daemon.js.s("thinking_budget"))]))) }
+    }
+    let url = if served { m.base_url.clone() } else { "http://127.0.0.1:$port$route/v1" }
+    let entry = daemon.js.obj([
+        ("baseUrl", daemon.js.s(url)), ("api", daemon.js.s("openai-completions")), ("apiKey", daemon.js.s(if served { pi_key(m.key) } else { "local" })),
+        ("compat", daemon.js.obj(move compat)), ("models", daemon.js.list([daemon.js.obj(move model)])),
+    ])
+    (match m.kind { .Mlx => "mlx", .Ollama => "ollama", .Endpoint => "openai" }, entry)
+}
+
+/// A key as pi's file has it: pi reads $NAME and a leading ! itself, so those are written as themselves.
+priv fn pi_key(key: str) -> str {
+    if key.len == 0 { return "none" }
+    let k = std.text.replace(key, "$$", "$$$$")
+    if k.starts_with("!") { "$$$k" } else { k }
+}

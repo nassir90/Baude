@@ -1,0 +1,323 @@
+namespace client_tests
+
+/// A host with a Bot writing in its memory and a page, as the daemon keeps them, and everything anyone wrote.
+struct Desk {
+    seed: u64
+    /// Its memory, its page: what's in the file, what's accepted (.None: not there), and how often it's changed.
+    text: Vec<Option<str>> = [.Some("a\nb\nc\n"), .Some("d\ne\nf\n")]
+    seen: Vec<Option<str>> = [.Some("a\nb\nc\n"), .Some("d\ne\nf\n")]
+    changes: Vec<u64> = [1, 1]
+    words: Vec<str> = []
+    written: u64 = 0
+}
+
+@overflow(wrap) fn next_seed(x: u64) -> u64 { x * 6364136223846793005 + 1442695040888963407 }
+@overflow(wrap) fn first_seed(x: u64) -> u64 { (x * 11400714819323198485) ^ 77 }
+
+fn Desk.roll(mut d: Desk, n: u64) -> u64 { d.seed = next_seed(d.seed); (d.seed >> 33) % n }
+
+/// `text` with a new word: at a line's end, or on a line of its own.
+fn Desk.write(mut d: Desk, text: str, who: str) -> str {
+    d.written += 1
+    let word = "${who}${d.written}."
+    d.words.push(word.clone())
+    let lines = text.split("\n")
+    if lines[lines.len() - 1] == "" { let _ = lines.try_pop() }
+    let at = d.roll(lines.len() + 1)
+    if at < lines.len() && d.roll(2) == 0 { lines[at].push(word) } else { lines.push(word); let k = lines.len() - 1; while k > at { lines.swap(k, k - 1); k -= 1 } }
+    "${std.text.join(lines, "\n")}${if d.roll(4) == 0 { "" } else { "\n" }}"
+}
+
+fn Desk.of(d: Desk, all: Vec<Option<str>>, n: u64) -> str { let _ = d.seed; if all[n] is .Some(t) { t.clone() } else { "" } }
+
+fn Desk.page(d: Desk) -> str {
+    let change = ""
+    if d.text[1] is .None { if d.seen[1] is .Some(_) { change = "removed" } }
+    else if d.seen[1] is .None { change = "added" }
+    else if d.text[1] != d.seen[1] { change = "edited" }
+    doc_said(d.of(d.text, 1), "${d.changes[1]}", d.of(d.seen, 1), if change == "" { "" } else { ",\"change\":\"${change}\"" })
+}
+
+/// What it answers a request, having done it: what kind of answer, and the answer.
+fn Desk.answers(mut d: Desk, body: str) -> (str, str) {
+    let c = cursor(body)
+    let text = client.node_at(c, "text") is .Some(_)
+    if client.text_at(c, "op") == "memory" {
+        if text {
+            if client.size_at(c, "base_mtime") != d.changes[0] { return ("error", "{\"error\":\"changed\",\"text\":${client.quoted(d.of(d.text, 0))},\"mtime\":${d.changes[0]}}") }
+            d.text[0] = .Some(client.text_at(c, "text"))
+            d.seen[0] = .Some(client.text_at(c, "seen"))
+            d.changes[0] += 1
+        }
+        return ("memory", "{\"text\":${client.quoted(d.of(d.text, 0))},\"seen\":${client.quoted(d.of(d.seen, 0))},\"mtime\":${d.changes[0]}}")
+    }
+    let action = client.text_at(c, "action")
+    if action == "list" { return ("bot_docs", r#"{"entries":[],"changes":{}}"#) }
+    if action == "review" {
+        let whole = d.text[1] is .None || d.seen[1] is .None
+        let decides = client.node_at(c, "decision") is .Some(_)
+        if client.text_at(c, "revision") != "${d.changes[1]}" || whole != decides { return ("error", "{\"error\":${client.quoted(words.host_errors.doc_changed())}}") }
+        if !decides { d.text[1] = .Some(client.text_at(c, "text")); d.seen[1] = .Some(client.text_at(c, "seen")) }
+        else if client.flag_at(c, "decision") { d.seen[1] = d.text[1].clone() }
+        else { d.text[1] = d.seen[1].clone() }
+        d.changes[1] += 1
+    }
+    ("bot_docs", d.page())
+}
+
+/// (a person's own: accepted)
+fn Desk.has(d: Desk, word: str) -> bool {
+    for n in 0..2 {
+        if d.seen[n] is .Some(t) { if t.contains(word) { return true } }
+        if d.text[n] is .Some(t) { if !word.starts_with("p") && t.contains(word) { return true } }
+    }
+    false
+}
+
+/// One order of things: written, the Bot writing, adding or taking the page away, answers late or lost, typed before what's
+/// read is drawn, another machine writing, pages left and come back to, changes decided, the app ended. What was lost by it.
+fn lost_in(seed: u64) -> str {
+    let d = Desk { seed: first_seed(seed) }
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.DocsState {}
+    let asks: Vec<client.Request> = []
+    let first = s.show(hosts, doc_at())
+    for a in first.ask { asks.push(a.clone()) }
+    let now: f64 = 0.0
+    // (what its box was last given, of which page, and whether it could be written in then)
+    let (of, given, open) = ("", "", false)
+    for step in 0..60 {
+        let ending = step >= 40
+        now += if ending { 21.0 } else { 0.4 }
+        let due = s.tick(hosts, now)
+        for a in due.ask { asks.push(a.clone()) }
+        let what: u64 = if ending { 0 } else { d.roll(18) }
+        if what <= 5 {
+            // (answered, or the answer lost, or never there)
+            while asks.try_remove(0) is .Some(a) {
+                let fate: u64 = if ending { 0 } else { d.roll(6) }
+                let said = if fate == 1 { ("lost", "") } else { d.answers(a.body) }
+                let did = s.replied(hosts, if fate == 2 { answer(a.tag, "lost") } else { answer(a.tag, said.0, said.1) }, now)
+                for x in did.ask { asks.push(x.clone()) }
+                if !ending { break }
+            }
+        } else if what <= 9 {
+            // (drawn since the page was last read, or not yet)
+            let p = doc_now(s)
+            if of != shown_doc(s) || d.roll(3) > 0 { of = shown_doc(s); given = p.tracked.kept.clone(); open = p.can_write() }
+            if !open { continue }
+            let text = d.write(given, "p")
+            let _ = s.typed(doc_at(), of, given, text, now)
+            given = move text
+        } else if what <= 11 {
+            let n = d.roll(2)
+            if n == 1 && d.text[1] is .Some(_) && d.text[1] == d.seen[1] && d.roll(5) == 0 {
+                // (another machine's in it are the Bot's to take away)
+                let t = d.of(d.text, 1)
+                d.words.retain(|w| !w.starts_with("d") || !t.contains(w))
+                d.text[1] = .None
+            } else { let t = d.of(d.text, n); d.text[n] = .Some(d.write(t, "b")) }
+            d.changes[n] += 1
+        } else if what == 12 {
+            let did = s.open(hosts, doc_at(), if shown_doc(s) == "Home" { "Notes" } else { "Home" })
+            for a in did.ask { asks.push(a.clone()) }
+        } else if what == 13 {
+            let did = s.refresh(hosts, doc_at())
+            for a in did.ask { asks.push(a.clone()) }
+        } else if what == 14 {
+            let p = doc_now(s)
+            let before = "${p.tracked.kept}${p.tracked.written()}${d.of(d.text, 1)}"
+            let accept = d.roll(2) == 0
+            let all = d.roll(2) == 0
+            let did = s.decide(hosts, doc_at(), accept, all, now)
+            let q = doc_now(s)
+            let (kept, written, whole) = (q.tracked.kept.clone(), q.tracked.written(), did.ask.len() > 0)
+            d.words.retain(|w| !before.contains(w) || !whole && (kept.contains(w) || !w.starts_with("p") && written.contains(w)))
+            for a in did.ask { asks.push(a.clone()) }
+        } else if what >= 16 {
+            // (another machine, in a page with nothing waiting)
+            let n = d.roll(2)
+            if d.text[n] is .Some(_) && d.text[n] == d.seen[n] {
+                let t = d.of(d.text, n)
+                let text = d.write(t, "d")
+                d.text[n] = .Some(text.clone())
+                d.seen[n] = .Some(move text)
+                d.changes[n] += 1
+            }
+        } else if d.roll(3) == 0 {
+            let last = s.flush(hosts)
+            for a in last.ask { asks.push(a.clone()) }
+            let kept = s.kept()
+            for a in asks { if d.roll(2) == 0 { let _ = d.answers(a.body) } }
+            asks.clear()
+            s = client.DocsState {}
+            s.restore(kept)
+            of = ""
+            let did = s.show(hosts, doc_at())
+            for a in did.ask { asks.push(a.clone()) }
+        }
+    }
+    let held = s.kept()
+    let out = ""
+    for w in d.words { if !d.has(w) && !held.contains(w) { out.push(w); out.push(" ") } }
+    if out == "" { "" } else { "seed ${seed} lost ${out}: ${d.of(d.text, 0)} | ${d.of(d.text, 1)}" }
+}
+
+/// (several tests of it: they run beside each other)
+fn first_lost(from: u64) -> str { for seed in from..from + 1000 { let x = lost_in(seed); if x != "" { return x } }; "" }
+
+test "nothing written in a page is lost, whatever the order things happen in" { assert first_lost(0) == "" }
+test "nothing written in a page is lost, whatever the order things happen in, played on" { assert first_lost(1000) == "" }
+test "nothing written in a page is lost, whatever the order things happen in, and on" { assert first_lost(2000) == "" }
+test "nothing written in a page is lost, whatever the order things happen in, and once more" { assert first_lost(3000) == "" }
+
+test "whatever a person writes where a change waits, the change goes on waiting and what they wrote is kept" {
+    let cases: Vec<(str, str, u64, u64, str, str, str)> = [
+        ("a\nplain\nb\n", "a\nplain two\nb\n", 7, 7, " typed", "a\nplain typed\nb\n", "a\nplain two\nb\n")
+        ("one", "one\ntwo", 3, 3, " more", "one more", "one more\ntwo")
+        ("one", "one\ntwo", 1, 1, "X", "oXne", "oXne\ntwo")
+        ("one\n", "top\none\n", 3, 3, " more", "one more\n", "top\none more\n")
+        ("one\n", "top\none\n", 0, 0, "# ", "# one\n", "top\n# one\n")
+        ("a\nb\nc\n", "a\nb\nnew\nc\n", 2, 4, "", "a\nc\n", "a\nnew\nc\n")
+        ("a\nb\nc\n", "a\nb\nnew\nc\n", 3, 4, "", "a\nbc\n", "a\nbc\nnew\n")
+        ("a\nb\nc\n", "a\nB\nc\n", 3, 4, "", "a\nbc\n", "a\nbc\nB\n")
+        ("a\nb\nc\n", "a\nB\nc\nd\n", 0, 6, "new\n", "new\n", "new\nB\nd\n")
+        ("a\nb\nc\n", "a\nc\n", 3, 3, "!", "a\nb!\nc\n", "a\nc\n")
+        ("a\nb\nc\n", "a\nc\n", 2, 2, "Hello ", "a\nHello b\nc\n", "a\nc\n")
+    ]
+    for c in cases {
+        let t = client.Tracked.of(c.0, c.1)
+        t.replace(c.2, c.3, c.4)
+        assert t.kept == c.5 && t.written() == c.6
+        let again = client.Tracked.of(t.kept, t.written())
+        assert again.written() == t.written()
+        let yes = t.clone()
+        yes.decide_all(true)
+        assert yes.kept == c.6
+    }
+    let same = client.Tracked.of("a\nb\nc\n", "a\nc\n")
+    same.replace(2, 4, "")
+    assert same.proposals.len() == 0 && same.written() == "a\nc\n"
+}
+
+test "a line both wrote is the one that's asked for; the rest of both is there" {
+    let base = "a\nb\nc\n"
+    assert client.merge_texts(base, "a\nb\nc more", "a\nb\nc\nd\n") == .Some("a\nb\nc more\nd\n")
+    assert client.merge_over(base, "A\nb\nc\n", "X\nb\nC\n") == "A\nb\nC\n"
+    assert client.merge_over("a\n\nb\n\nc", "A\n\nB\n\nc", "a\n\nX\n\nc\n\nd") == "A\n\nB\n\nc\n\nd"
+    assert client.merge_texts("a\nb", "a\nb\n", "a\nb") == .Some("a\nb\n")
+    assert client.merge_texts("a\nb", "a\nB", "a\nb") == .Some("a\nB")
+}
+
+/// Notes written in, a save of it under way, and written in again.
+fn written_while_saved() -> (client.DocsState, Vec<client.Host>, client.Did) {
+    let (s, hosts) = book_shown("x\n", "x\n")
+    notes_open(mut s, hosts, doc_said("a\n", "1"))
+    typed_in(mut s, "a first\n", 1.0)
+    let save = s.tick(hosts, 2.0)
+    typed_in(mut s, "a first second\n", 2.1)
+    (move s, move hosts, move save)
+}
+fn doc_refused() -> str { "{\"error\":${client.quoted(words.host_errors.doc_changed())}}" }
+
+test "a save that isn't taken is tried again by itself, and said once" {
+    let (s, hosts, save) = written_while_saved()
+    let _ = s.open(hosts, doc_at(), "Home")
+    assert s.replied(hosts, answer(save.ask[0].tag, "lost"), 3.0).tell.len() == 1
+    let at = s.wake() ?? 0.0
+    assert at > 20.0
+    let again = s.tick(hosts, at)
+    assert body_text(again, "text") == "a first second\n" && body_text(again, "path") == "Notes.md"
+    assert s.replied(hosts, answer(again.ask[0].tag, "lost"), at + 1.0).tell.len() == 0 && s.wake() is .Some(_)
+}
+
+test "a save whose answer was lost is one's own: written on from it is no conflict" {
+    let (s, hosts, save) = written_while_saved()
+    let _ = s.replied(hosts, answer(save.ask[0].tag, "lost"), 3.0)
+    typed_in(mut s, "a first second third\n", 3.1)
+    let again = s.tick(hosts, 4.0)
+    let read = s.replied(hosts, answer(again.ask[0].tag, "error", doc_refused()), 4.1)
+    let did = s.replied(hosts, answer(read.ask[0].tag, "bot_docs", doc_said("a first\n", "2")), 4.2)
+    assert did.tell.len() == 0 && doc_now(s).tracked.proposals.len() == 0
+    assert body_text(s.tick(hosts, 5.0), "text") == "a first second third\n"
+}
+
+test "what's written in a page the Bot takes away is held, and goes in once that's decided" {
+    for accept in [true, false] {
+        let (s, hosts, save) = written_while_saved()
+        let read = s.replied(hosts, answer(save.ask[0].tag, "error", doc_refused()), 3.0)
+        let did = s.replied(hosts, answer(read.ask[0].tag, "bot_docs", doc_said("", "7", "a\n", ",\"change\":\"removed\"")), 3.1)
+        assert did.tell.len() == 1 && did.tell[0] == words.bot_memory.held() && !doc_now(s).can_write()
+        assert body_text(s.tick(hosts, 60.0), "action") == "read"
+        let kept = s.kept()
+        assert kept.contains("a first second")
+        let yes = s.decide(hosts, doc_at(), accept, true, 61.0)
+        let _ = s.replied(hosts, answer(yes.ask[0].tag, "bot_docs", doc_said(if accept { "" } else { "a\n" }, "8")), 62.0)
+        assert doc_now(s).tracked.kept == "a first second\n" && doc_now(s).tracked.proposals.len() == 0
+        assert body_text(s.tick(hosts, 63.0), "text") == "a first second\n"
+    }
+}
+
+test "what's written in a page the Bot moves goes with it, or stays where it was" {
+    for accept in [true, false] {
+        let (s, hosts, save) = written_while_saved()
+        let read = s.replied(hosts, answer(save.ask[0].tag, "error", doc_refused()), 3.0)
+        let _ = s.replied(hosts, answer(read.ask[0].tag, "bot_docs", doc_said("", "7", "a\n", ",\"change\":\"removed\"")), 3.1)
+        let to = s.open(hosts, doc_at(), "Folder:New")
+        let _ = s.replied(hosts, answer(to.ask[to.ask.len() - 1].tag, "bot_docs", doc_said("a\n", "1", "a\n", ",\"change\":\"moved\",\"from\":\"Notes.md\"")), 4.0)
+        let yes = s.decide(hosts, doc_at(), accept, true, 5.0)
+        let _ = s.replied(hosts, answer(yes.ask[0].tag, "bot_docs", doc_said(if accept { "a\n" } else { "" }, "8")), 6.0)
+        let next = s.tick(hosts, 7.0)
+        if accept { assert body_text(next, "text") == "a first second\n" && body_text(next, "path") == "Folder/New.md"; continue }
+        assert body_text(next, "action") == "read" && body_text(next, "path") == "Notes.md"
+        let _ = s.replied(hosts, answer(next.ask[0].tag, "bot_docs", doc_said("a\n", "9")), 8.0)
+        let last = s.tick(hosts, 9.0)
+        assert body_text(last, "text") == "a first second\n" && body_text(last, "path") == "Notes.md"
+    }
+}
+
+test "a key typed before the page just read is drawn goes into that, and loses nothing of it" {
+    let given = "a\nb\n\nc\n"
+    let cases: Vec<(str, str, str, str, str)> = [
+        ("a\nb\n\nC\n", "a\nb\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\n")
+        ("a\nB\n\nC\n", "a\nB\n\nC\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nB\n\nC\n")
+        ("a\nb\n\nC\n", "a\nb\n\nC\nd\n", "a\nb!\n\nc\n", "a\nb!\n\nC\n", "a\nb!\n\nC\nd\n")
+        ("a\nb\n\nC\n", "a\nb\nX\n\nC\n", "a\nb\nb!\n\nc\n", "a\nb\nb!\n\nC\n", "a\nb\nX\nb!\n\nC\n")
+        ("A\nb\n\nc\n", "A\nb\nX\n\nc\n", "z\nb\nb!\n\nc\n", "z\nb\nb!\n\nc\n", "A\nb\nX\nb!\n\nc\n")
+    ]
+    for c in cases {
+        let (s, hosts) = book_shown(given, given)
+        let read = s.refresh(hosts, doc_at())
+        let _ = s.replied(hosts, answer(read.ask[1].tag, "memory", "{\"text\":${client.quoted(c.1)},\"seen\":${client.quoted(c.0)},\"mtime\":2}"), 1.0)
+        let turn = doc_now(s).turn
+        let _ = s.typed(doc_at(), "Home", given, c.2, 1.1)
+        let _ = s.typed(doc_at(), "Home", c.2, c.2.replace("b!", "b!!"), 1.2)
+        let p = doc_now(s)
+        assert p.tracked.kept == c.3.replace("b!", "b!!") && p.tracked.written() == c.4.replace("b!", "b!!") && p.turn > turn
+    }
+}
+
+test "a key typed as its host goes is saved once that's back" {
+    let (s, hosts) = book_shown("a\n", "a\n")
+    hosts[0].link = .Away
+    s.away("h")
+    let _ = s.typed(doc_at(), "Home", "a\n", "a!\n", 1.0)
+    assert s.tick(hosts, 2.0).ask.len() == 0 && s.kept() != ""
+    hosts[0].link = .Joined
+    let read = s.listed(hosts, "h")
+    let _ = s.replied(hosts, answer(read.ask[0].tag, "memory", r#"{"text":"a\n","seen":"a\n","mtime":1}"#), 3.0)
+    assert body_text(s.tick(hosts, 3.0), "text") == "a!\n"
+}
+
+test "something written, saved with no word back, then undone, is undone on the host too" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("a\n", "1"))
+    typed_in(mut s, "a first\n", 1.0)
+    let save = s.tick(hosts, 2.0)
+    let _ = s.replied(hosts, answer(save.ask[0].tag, "lost"), 2.1)
+    typed_in(mut s, "a\n", 3.0)
+    let again = s.tick(hosts, 4.0)
+    let read = s.replied(hosts, answer(again.ask[0].tag, "error", doc_refused()), 4.1)
+    let _ = s.replied(hosts, answer(read.ask[0].tag, "bot_docs", doc_said("a first\n", "2")), 4.2)
+    assert body_text(s.tick(hosts, 5.0), "text") == "a\n"
+}

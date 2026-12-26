@@ -47,15 +47,24 @@
       "description": "Links away."
     },
     "through": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The member it's reached through, by name; null for one linked to here."
     },
     "commit": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The commit its code is (null: not a checkout, or it didn't say)."
     },
     "made": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "When that commit was made, in seconds (null: not known)."
     },
     "heads": {
@@ -66,7 +75,10 @@
       "description": "The apps on its machine connected to it, by the code they run."
     },
     "behind": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "How many commits it lacks of the mesh's newest code (MeshView's newest), as this host's git counts them (null: it can't)."
     },
     "deciders": {
@@ -75,8 +87,17 @@
         "$ref": "Decider.json"
       },
       "description": "Its deciders, and whether each answered when it last looked."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The id of the operator it acts for (MeshView's operators); null for none, or a card that doesn't check."
     }
   },
-  "required": ["id"],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false
 }

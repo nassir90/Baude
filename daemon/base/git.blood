@@ -1,0 +1,148 @@
+/// git, started with nothing the repository names: whoever may write in a chat's folder may write its .git/config, and a
+/// program named there would be run as the host. No hooks, no file monitor, no command to show a difference or check a
+/// signature; filters, remotes' programs and the keys' helpers are this machine's own or none. Every git the host starts
+/// is started here.
+namespace daemon
+
+pub enum GitUse {
+    /// Reads what's kept: history, refs, the list of files.
+    Reads
+    /// Reads the files of the checkout too (status, a diff with them), which git does through its filters.
+    Compares
+    /// From one remote, by its name (git_remotes): never --all, which hands a remote's fetch to another git.
+    Fetches
+}
+
+pub struct GitRun {
+    pub cwd: str
+    pub args: Vec<str>
+    pub uses: GitUse = .Reads
+    pub exe: str = "git"
+    pub input: Option<str> = .None
+    pub seconds: u64 = 20
+    pub limit: u64 = 67_108_864
+}
+
+/// Set over whatever the repository says. (Tidying up after a fetch runs a command of the repository's too.)
+const GIT_SET: [str; 8] = [
+    "core.fsmonitor=false", "core.hooksPath=/dev/null", "protocol.ext.allow=never", "log.showSignature=false",
+    "diff.submodule=short", "gc.auto=0", "maintenance.auto=false", "submodule.recurse=false",
+]
+
+/// A listing of git's settings (--show-scope -z: each its scope, then its key and value) as what undoes the repository's
+/// own that name a program: each as this machine has it, or as it is where nobody set it.
+pub fn git_undone(listed: str) -> Vec<(str, str)> {
+    let machines = Map.new<str, str>()
+    let helpers: Vec<(str, str)> = []
+    let theirs: Vec<str> = []
+    let parts = std.text.split(listed, "\0")
+    for i in 0..parts.len() / 2 {
+        let scope = parts[2 * i].clone()
+        let pair = parts[2 * i + 1].clone()
+        let line = place_of(pair, "\n")
+        // (a key with no value: true)
+        let key = if line is .Some(n) { pair[0..n].clone() } else { pair.clone() }
+        let value = if line is .Some(n) { pair[n + 1..pair.len].clone() } else { "true".clone() }
+        if scope == "system" || scope == "global" {
+            if key.starts_with("credential.") && key.ends_with(".helper") { helpers.push((key.clone(), value.clone())) }
+            machines.insert(key, value)
+        } else if scope != "command" && !theirs.contains(key) { theirs.push(key) }
+    }
+    let out: Vec<(str, str)> = []
+    let keys_named = false
+    for key in theirs {
+        let own = if key.starts_with("filter.") { if key.ends_with(".required") { "false" } else { "" } }
+            else if key.starts_with("remote.") && key.ends_with(".vcs") { "" }
+            else if key == "core.sshcommand" { "ssh" }
+            else if key == "core.askpass" { "" }
+            else if key == "core.alternaterefscommand" { "true" }
+            else if key.starts_with("hook.") {
+                let off = "${key[0..last_place_of(key, ".") ?? key.len]}.enabled"
+                if !out.any(|o: (str, str)| -> bool { o.0 == off }) { out.push((off, "false")) }
+                continue
+            } else {
+                if key.starts_with("credential.") && key.ends_with(".helper") { keys_named = true }
+                continue
+            }
+        out.push((key.clone(), if machines.lookup(key) is .Some(v) { v.clone() } else { own.clone() }))
+    }
+    // (every helper named is asked in turn: an empty one forgets those before it)
+    if keys_named {
+        out.push(("credential.helper", ""))
+        for h in helpers { out.push(h.clone()) }
+    }
+    out
+}
+
+/// The arguments, with no program of the repository's to show a difference.
+fn git_plainly(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let named = false
+    let skip = false
+    for a in args {
+        out.push(a.clone())
+        if named { continue }
+        if skip { skip = false; continue }
+        if a == "-c" || a == "-C" { skip = true; continue }
+        if a.starts_with("-") { continue }
+        named = true
+        if a == "log" || a == "show" || a == "diff" { out.push("--no-ext-diff"); out.push("--no-textconv") }
+        if a == "status" { out.push("--ignore-submodules=dirty") }
+        // (of the programs a remote's config names, git takes the first: only an argument is put before it)
+        if a == "fetch" { out.push("--no-recurse-submodules"); out.push("--upload-pack=git-upload-pack") }
+    }
+    out
+}
+
+pub fn run_git(g: GitRun) -> RanHere needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    let more: Vec<(str, str)> = []
+    let fetches = g.uses is .Fetches
+    if !(g.uses is .Reads) {
+        let list: Vec<str> = ["config", "--show-scope", "--includes", "-z", "--get-regexp", "^(filter|remote|credential|hook|core)\\."]
+        let said = run(git_command(g, list, more, false))?
+        // (1: there are none)
+        if said.late || said.cut || (said.code != 0 && said.code != 1) { return said }
+        more = git_undone(said.text())
+    }
+    run(git_command(g, git_plainly(g.args), more, fetches))?
+}
+
+/// The remotes that are fetched when all are. (One with a group's name isn't: git would fetch the group, by programs the
+/// repository names.)
+pub fn git_remotes(exe: str, cwd: str) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let names = lines_of_git(exe, cwd, ["remote"])
+    let groups = lines_of_git(exe, cwd, ["config", "--includes", "--name-only", "--get-regexp", "^remotes\\."])
+    let on = lines_of_git(exe, cwd, ["config", "--includes", "--type=bool", "--get-regexp", "^remote\\..*\\.(skipfetchall|skipdefaultupdate)$$"])
+    [n.clone() for n in names if n != "" && !n.starts_with("-") && !groups.contains("remotes.$n") && !on.contains("remote.$n.skipfetchall true") && !on.contains("remote.$n.skipdefaultupdate true")]
+}
+
+fn lines_of_git(exe: str, cwd: str, args: Vec<str>) -> Vec<str> needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let ran = try { run_git(GitRun { exe: exe.clone(), cwd: cwd.clone(), args: args.clone() })? } catch { _ => return [] }
+    if ran.code == 0 { splitlines(ran.text()) } else { [] }
+}
+
+fn git_command(g: GitRun, args: Vec<str>, more: Vec<(str, str)>, fetches: bool) -> Run needs { std.sys.Env } {
+    let argv: Vec<str> = [g.exe.clone(), "-C", g.cwd.clone()]
+    for a in args { argv.push(a.clone()) }
+    let env: Vec<str> = ["GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_COUNT=${GIT_SET.len() + more.len()}"]
+    let i: u64 = 0
+    for s in GIT_SET {
+        let at = place_of(s, "=") ?? s.len
+        env.push("GIT_CONFIG_KEY_$i=${s[0..at]}")
+        env.push("GIT_CONFIG_VALUE_$i=${s[at + 1..s.len]}")
+        i += 1
+    }
+    for m in more {
+        env.push("GIT_CONFIG_KEY_$i=${m.0}")
+        env.push("GIT_CONFIG_VALUE_$i=${m.1}")
+        i += 1
+    }
+    // (a repository that leaves things out has them fetched as they're looked at, by a program it names)
+    env.push("GIT_NO_LAZY_FETCH=1")
+    if fetches {
+        for e in ["GIT_TERMINAL_PROMPT=0", "SSH_ASKPASS_REQUIRE=never", "GCM_INTERACTIVE=never"] { env.push(e.clone()) }
+        // (what's in its config is read only where this isn't set)
+        if std.sys.Env.var("GIT_PROXY_COMMAND") is .None { env.push("GIT_PROXY_COMMAND=") }
+    }
+    Run { argv, env, input: g.input.clone(), seconds: g.seconds, limit: g.limit }
+}

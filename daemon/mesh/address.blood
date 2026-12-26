@@ -1,0 +1,171 @@
+/// Links straight between members on one Tailscale network, with no ssh: two Macs with Remote Login off can't be linked by
+/// ssh from either end, and were only ever as well linked as the host between them.
+///
+/// A host in a mesh listens on its Tailscale address (that alone: never the LAN's, or every address), and says so in its
+/// record (addresses). Tailscale carries it encrypted, between machines of its own; on top, each end signs the other's
+/// nonce with the key the mesh has pinned for it, so what's there is the member it says it is. All a connection here can
+/// become is a link between members (`Mesh.joins`), as the one through others already gives them: it's never a head's
+/// connection, and a member unlinked, deactivated or not yet known by its key is turned away.
+///
+/// Also what this machine says of its own network: which of its addresses lead out, and whether it slept.
+namespace daemon.mesh
+
+/// Each step of a meeting has this long (seconds).
+const MEET_STEP_S: f64 = 10.0
+/// The longest line before both ends are known.
+const MEET_LINE_MAX: u64 = 16384
+/// Connections not yet known, at most.
+const MEETINGS_MAX: u64 = 32
+
+/// The four numbers of an IPv4 address, written as it's written (no leading zeros).
+fn ipv4(s: str) -> Option<[u8; 4]> {
+    let out: [u8; 4] = [0u8; 4]
+    let parts = s.split(".")
+    if parts.len() != 4 { return .None }
+    for i in 0..4 {
+        let p = parts[i].clone()
+        if p.len == 0 || p.len > 3 || p.len > 1 && p.byte(0) == '0' { return .None }
+        let n: u64 = 0
+        for j in 0..p.len {
+            if !std.text.is_ascii_digit(p.byte(j)) { return .None }
+            n = n * 10 + (p.byte(j) - '0').to_u64()
+        }
+        if n > 255 { return .None }
+        out[i] = n.to_u8()
+    }
+    .Some(out)
+}
+
+/// Tailscale's addresses are out of 100.64.0.0/10.
+pub fn is_tailscale(ip: [u8; 4]) -> bool { ip[0] == 100 && ip[1] & 0xc0u8 == 64 }
+
+/// An address a member can be linked to at, as its record gives it: its IPv4 address and port. `given`: this host was
+/// given one to listen on (a test's 127.0.0.1), so a loopback one will do.
+pub fn mesh_address(text: str, given: bool) -> Option<(str, u64)> {
+    let colon = text.rfind(":") ?? text.len
+    if colon == text.len { return .None }
+    let ip = ipv4(text[0..colon])?
+    if !is_tailscale(ip) && !(given && ip[0] == 127) { return .None }
+    let digits = text[colon + 1..text.len].clone()
+    if digits.len == 0 || digits.len > 5 { return .None }
+    let port: u64 = 0
+    for i in 0..digits.len {
+        if !std.text.is_ascii_digit(digits.byte(i)) { return .None }
+        port = port * 10 + (digits.byte(i) - '0').to_u64()
+    }
+    if port == 0 || port > 65535 { return .None }
+    .Some((text[0..colon].clone(), port))
+}
+
+/// The port a member listens on, the same each time it starts: one that remembers it finds it again.
+pub fn mesh_port(member: str) -> u64 {
+    let hash = std.crypto.sha1(member)
+    47000 + (hash[0].to_u64() * 256 + hash[1].to_u64()) % 1000
+}
+
+/// What an end signs: which end it is, both members, both nonces (so it's good for this meeting, this way round, only).
+fn meeting_text(end: str, listener: str, dialer: str, dialers: str, listeners: str) -> str {
+    "baude mesh meeting 1\n${end}\n${listener}\n${dialer}\n${dialers}\n${listeners}"
+}
+
+/// The dialer's first line: who it is, and what the other end's to sign.
+fn meet_line(me: str, nonce: str) -> str { "{\"meet\":${wire.quoted(me)},\"nonce\":${wire.quoted(nonce)}}\n" }
+
+/// The listener's answer: who it is, what the dialer's to sign, and its proof.
+fn meeting_line(hello: wire.HostHello, nonce: str, sig: str) -> str { "{\"host\":${hello.write()},\"nonce\":${wire.quoted(nonce)},\"sig\":${wire.quoted(sig)}}\n" }
+
+/// Why it's turned away instead.
+fn meeting_refused(why: str) -> str { "{\"nonce\":\"\",\"sig\":\"\",\"error\":${wire.quoted(why)}}\n" }
+
+/// The dialer's proof.
+fn met_line(sig: str) -> str { "{\"sig\":${wire.quoted(sig)}}\n" }
+
+// ---- this machine's network
+
+/// Of this machine's addresses, those that lead to other machines, in order: not the loopback's, nor the ones each interface
+/// gives itself (which come and go with every container).
+pub fn leading_out(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for given in all {
+        let a = std.text.lower(given.trim())
+        if a == "" || out.contains(a) { continue }
+        if ipv4(a) is .Some(ip) {
+            if ip[0] == 127 || ip[0] == 169 && ip[1] == 254 || a == "0.0.0.0" { continue }
+        } else {
+            if !a.contains(":") || a == "::" || a == "::1" { continue }
+            // (fe80::/10)
+            if a.starts_with("fe8") || a.starts_with("fe9") || a.starts_with("fea") || a.starts_with("feb") { continue }
+        }
+        out.push(move a)
+    }
+    out.sort()
+    out
+}
+
+/// The clocks this far apart, or a wait this much over (seconds): it slept.
+const SLEPT_S: f64 = 10.0
+/// How often the clocks are looked at.
+pub const NETWORK_TICK_S: f64 = 5.0
+
+/// Did it sleep between two looks a tick apart, by how far the wall clock went on past the monotonic one, and how long that
+/// one says it was?
+pub fn slept(wall_past_monotonic: f64, between: f64) -> bool {
+    wall_past_monotonic > SLEPT_S || wall_past_monotonic < 0.0 - SLEPT_S || between > NETWORK_TICK_S + SLEPT_S
+}
+
+@derive(Copy, Eq, Show)
+pub enum NetworkChange {
+    /// It has other addresses than it had, and at least one.
+    Network
+    Woke
+}
+
+/// This machine's network as last seen.
+pub struct NetworkSeen { had: Option<Vec<str>> = .None, looked: f64 = 0.0, gap: f64 = 0.0, begun: bool = false }
+
+/// Its addresses now: a change, if they're news.
+pub fn NetworkSeen.addresses(mut n: NetworkSeen, all: Vec<str>) -> Option<NetworkChange> {
+    let now = leading_out(all)
+    let changed = if n.had is .Some(had) { had != now && now.len() > 0 } else { false }
+    n.had = .Some(move now)
+    if changed { .Some(.Network) } else { .None }
+}
+
+/// The clocks, looked at every tick: whether it woke since.
+pub fn NetworkSeen.clocks(mut n: NetworkSeen, wall: f64, now: f64) -> Option<NetworkChange> {
+    let gap = wall - now
+    let woke = n.begun && slept(gap - n.gap, now - n.looked)
+    n.gap = gap
+    n.looked = now
+    n.begun = true
+    if woke { .Some(.Woke) } else { .None }
+}
+
+/// A test's network, in place of this machine's: a file of addresses, a line each, and "slept N", the seconds the wall
+/// clock's gone on by while it was asleep.
+pub fn network_file(text: str) -> (Vec<str>, f64) {
+    let all: Vec<str> = []
+    let slept: f64 = 0.0
+    for line in std.text.lines(text) {
+        if line.starts_with("slept ") { slept = (std.text.parse_u64(line[6..line.len].trim()) ?? 0).to_f64() } else { all.push(line.trim().clone()) }
+    }
+    (move all, slept)
+}
+
+/// This machine's own address on a Tailscale network, of what `Native.addresses` says, "" for none. (A carrier's own
+/// network hands out the same range: only a tunnel's interface, an address of its own.)
+pub fn tailscale_of(all: str) -> str {
+    for line in std.text.lines(all) {
+        let w = line.split(" ")
+        if w.len() != 4 || w[1] != "1" || w[2] != "1" || !(w[0].starts_with("tailscale") || w[0].starts_with("utun")) { continue }
+        if ipv4(w[3]) is .Some(ip) { if is_tailscale(ip) { return w[3].clone() } }
+    }
+    ""
+}
+
+/// Every address of what `Native.addresses` says.
+pub fn addresses_of(all: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(all) { let w = line.split(" "); if w.len() == 4 && w[1] == "1" { out.push(w[3].clone()) } }
+    out
+}

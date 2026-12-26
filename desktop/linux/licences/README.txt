@@ -1,0 +1,1 @@
+wgpu-native (github.com/gfx-rs/wgpu-native, v29.0.1.1), which this program draws with and has inside it, is given under the MIT licence or the Apache licence 2.0, as wgpu is, which it's made of: wgpu-MIT.txt, wgpu-Apache-2.0.txt.

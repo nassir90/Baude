@@ -1,0 +1,63 @@
+namespace daemon
+
+test "a program's run to its end, with what it was given" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let a = run(Run { argv: ["/bin/sh", "-c", "cat; echo no >&2; exit 3"], input: .Some("hello") })?
+        assert a.code == 3 && a.text() == "hello" && a.said() == "no\n" && !a.late && !a.cut
+        let b = run(Run { argv: ["/bin/sh", "-c", "printf %s \"$$MADE_UP$$HOME\""], env: ["MADE_UP=one", "HOME=/two"] })?
+        assert b.text() == "one/two"
+        let c = run(Run { argv: ["/bin/pwd"], cwd: "/usr" })?
+        assert c.text() == "/usr\n"
+        let d = run(Run { argv: ["/bin/sh", "-c", "kill -TERM $$$$"] })?
+        assert d.code == -15
+    }
+}
+
+test "one that says too much or takes too long is ended" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let a = run(Run { argv: ["/bin/sh", "-c", "while :; do echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; done"], limit: 1000 })?
+        assert a.cut && a.out.len() == 1000 && !a.late
+        let from = std.sys.Clock.now()
+        let b = run(Run { argv: ["/bin/sh", "-c", "echo first; sleep 20"], seconds: 1 })?
+        assert b.late && b.text() == "first\n"
+        assert std.sys.Clock.now() - from < 5_000_000_000
+    }
+}
+
+test "much in and much out at once, and one that reads none of it" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let much = std.text.repeat("0123456789", 100000)
+        let a = run(Run { argv: ["/bin/cat"], input: .Some(much.clone()) })?
+        assert a.code == 0 && a.out.len() == much.len
+        let b = run(Run { argv: ["/bin/true"], input: .Some(much) })?
+        assert b.code == 0
+    }
+}
+
+test "a program that isn't there" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let why = try { let _ = run(Run { argv: ["/nowhere/at-all"] })?; "" } catch { std.sys.IoError { kind, .. } => kind.message() }
+        assert why == "No such file or directory"
+    }
+}
+
+test "its errors with its output, and the end of much" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let a = run(Run { argv: ["/bin/sh", "-c", "echo one; echo two >&2; echo three"], merged: true })?
+        assert a.text() == "one\ntwo\nthree\n" && a.said() == ""
+        let b = run(Run { argv: ["/bin/sh", "-c", "yes line | head -n 9000; echo end"], limit: 1000, last: true })?
+        assert b.out.len() == 1000 && b.text().ends_with("line\nend\n") && b.code == 0
+    }
+}
+
+test "several at once: one that hangs holds up no other, and one that isn't there is none" {
+    provide { std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let from = std.sys.Clock.now()
+        let all = run_all([Run { argv: ["/bin/sh", "-c", "echo a; sleep 20"] }, Run { argv: ["/nowhere/at-all"] }, Run { argv: ["/bin/sh", "-c", "sleep 0.5; echo c; exit 3"] }, Run { argv: ["/bin/sh", "-c", "sleep 0.5; echo d"] }], 2)
+        assert std.sys.Clock.now() - from < 4_000_000_000
+        assert all.len() == 4 && all[1] is .None
+        assert all[0] is .Some(a) && a.late
+        assert all[2] is .Some(c) && c.code == 3 && c.text() == "c\n" && !c.late
+        assert all[3] is .Some(d) && d.code == 0 && d.text() == "d\n"
+    }
+}

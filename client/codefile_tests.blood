@@ -1,0 +1,43 @@
+namespace codefile_tests
+
+const PY: str = "import os\n\n\n@dataclass\nclass Point(Base, Mixin, metaclass=M):\n    \"\"\"A point on\n    the plane.\n\n    More about it.\"\"\"\n\n    x: int = 0\n    LIMIT = OTHER = 5\n    big = [\n1, 2]\n\n    def norm(self) -> float:\n        return 0.0\n\n    class Inner:\n        pass\n\n\n# apart\ndef move(p: mod.Thing, *rest: Other, by: Point = None) -> None:\n    pass\n"
+
+test "a file's lines, however they end" {
+    let t = client.code_text("def f():\r\n    return 1\rx")
+    assert t.lines.len() == 3 && t.text == "def f():\n    return 1\nx"
+    assert t.lines[1].0 == 9 && t.lines[2].1 == t.text.len
+    assert client.code_text("").lines.len() == 1 && client.code_text("a\n").lines.len() == 2
+}
+
+test "finding is one for big and small letters, counts, and goes round" {
+    let t = client.code_text("Foo bar\nbar FOO foo\nnone\nÉfoo")
+    let f = client.CodeFind.search(t, "foo", 1)
+    assert f.hits.len() == 4 && f.label() == "2 of 4"
+    assert f.hits[1].0 == 1 && f.hits[1].1 == 4 && f.hits[3].1 == 2
+    f.step(true); f.step(true); f.step(true)
+    assert f.hit == .Some(0)
+    f.step(false)
+    assert f.hit == .Some(3)
+    assert client.CodeFind.search(t, "é", 0).hits.len() == 1
+    assert client.CodeFind.search(t, "zzz", 0).label() == "No matches" && client.CodeFind.search(t, "", 0).label() == ""
+}
+
+test "a method's line has its class around it, with its members" {
+    let p = client.Python.read(client.code_text(PY))
+    let (crumbs, class) = p.context(17)
+    assert crumbs.len() == 2 && crumbs[0].name == "Point" && crumbs[1].kind == "def" && crumbs[1].line == 16
+    let .Some(c) = class else { assert false; return }
+    assert !c.related && c.start == 4 && c.end == 20 && c.doc == "A point on the plane."
+    assert c.bases.len() == 2 && c.bases[1] == "Mixin" && c.decorators[0] == "dataclass"
+    let said = ""
+    for m in c.members { said.push("${m.kind} ${m.name} ${m.line}, ") }
+    assert said == "field x 11, attr LIMIT 12, attr OTHER 12, attr big 13, def norm() 16, class Inner 19, "
+}
+
+test "a plain function is told with the class its signature names" {
+    let p = client.Python.read(client.code_text(PY))
+    let (crumbs, class) = p.context(24)
+    assert crumbs.len() == 1 && crumbs[0].name == "move"
+    assert class is .Some(c) && c.related && c.name == "Point"
+    assert p.context(2).0.len() == 0
+}

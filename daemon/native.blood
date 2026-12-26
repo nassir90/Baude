@@ -1,0 +1,101 @@
+/// native/host.c: what the host needs of the system that std hasn't. Below 0 is an errno.
+namespace daemon
+
+pub shareable extern service Native {
+    fn uid() -> u32 = "host_uid";
+    fn chmod(path: [u8], mode: u32) -> i32 = "host_chmod";
+    /// Whose a path is (not what a link leads to), -1 if it isn't there.
+    fn owner(path: [u8]) -> i64 = "host_owner";
+    /// Remembers a path a full disk refused (`refused` 1; answers 1 the first time), or forgets it (0).
+    fn refused(path: [u8], refused: i32) -> i32 = "host_refused";
+    fn inode(path: [u8]) -> u64 = "host_inode";
+    fn spawn(args: [u8], envs: [u8], cwd: [u8], file: [u8], secret: [u8], flags: i32, rows: u32, cols: u32, mut to: i32, mut from: i32, mut errs: i32) -> i32 = "host_spawn";
+    fn ended(pid: i32, mut code: i32) -> i32 = "host_ended";
+    fn signal(pid: i32, sig: i32) -> i32 = "host_signal";
+    /// The program alone, not its group.
+    fn signal_one(pid: i32, sig: i32) -> i32 = "host_signal_one";
+    fn resize(fd: i32, rows: u32, cols: u32) -> i32 = "host_resize";
+    fn signals() -> i32 = "host_signals";
+    fn read(fd: i32, mut into: [u8]) -> i64 = "host_read";
+    fn write(fd: i32, from: [u8]) -> i64 = "host_write";
+    fn again() -> i32 = "host_again";
+    /// Writing to what nobody reads any more is an error from here on, not this program's end.
+    fn no_pipe_signal() = "host_no_pipe_signal";
+    /// Waits till it can be read, or written: 0 when `ms` went by first (below 0: however long). Never on the loop.
+    fn wait(fd: i32, write: i32, ms: i32) -> i32 = "host_wait";
+    /// Which of two can be read: 1, 2, 3 for both, 0 when `ms` went by first (`b` below 0: only `a`).
+    fn either(a: i32, b: i32, ms: i32) -> i32 = "host_either";
+    fn close(fd: i32) = "host_close";
+    fn dial(to: [u8], port: u32) -> i32 = "host_dial";
+    fn there(fd: i32) -> i32 = "host_there";
+    fn listen(on: [u8], port: u32, mut bound: u32) -> i32 = "host_listen";
+    fn accept(from: i32, local: u32) -> i32 = "host_accept";
+    fn lock(path: [u8], pid: [u8]) -> i32 = "host_lock";
+    fn why(code: i32, mut into: [u8]) -> i32 = "host_why";
+    fn host_name(mut into: [u8]) -> i32 = "host_name";
+    fn exe(mut into: [u8]) -> i32 = "host_exe";
+    /// The name it was run by (a link's).
+    fn called(mut into: [u8]) -> i32 = "host_called";
+    fn own_home(mut into: [u8]) -> i32 = "host_own_home";
+    fn set_env(entry: [u8]) -> i32 = "host_set_env";
+    fn pid() -> i32 = "host_pid";
+    fn become(args: [u8], envs: [u8]) -> i32 = "host_become";
+    /// This machine's addresses, a line each: interface, up, alone in its network (/32), address.
+    fn addresses(mut into: [u8]) -> i32 = "host_addresses";
+    /// This process's input and output passed to and from a socket, till its other end closes.
+    fn carry(fd: i32) -> i32 = "host_carry";
+    /// native/machine.c: this machine, a line of "what value…" each. The home folder and the processes ("1 2 "), a 0 after each.
+    fn machine(home: [u8], pids: [u8], mut into: [u8]) -> i32 = "host_machine";
+    /// What a path takes on its disk, and its files: links not followed, no other file system entered, nothing opened but
+    /// folders. 1: it stopped at so many files or seconds, and this is the part it got to.
+    fn weigh(path: [u8], files_most: i64, seconds: i64, mut bytes: i64, mut files: i64) -> i32 = "host_weigh";
+    /// Bytes this user may still fill of a path's disk, -1 if it can't be told.
+    fn free(path: [u8]) -> i64 = "host_free";
+    /// Whether a process is there, whoever's it is.
+    fn alive(pid: i64) -> i32 = "host_alive";
+    /// native/menubar.c: the item in the Mac's menu bar, till its input ends; drawn to a file and never shown if `picture` says one.
+    fn menu_bar(picture: [u8]) -> i32 = "host_menu_bar";
+    fn arm() -> i32 = "host_arm";
+    fn at_screen() -> i32 = "host_at_screen";
+}
+
+/// A text as C has it: its bytes and a 0.
+fn c(text: str) -> Vec<u8> { let o = std.bytes.of_str(text).view_of().to_vec(); o.push(0); o }
+
+/// The words of an errno.
+pub fn why(code: i32) -> str needs { Native } {
+    let buf = Vec.filled<u8>(256, 0)
+    let n = Native.why(code, mut buf.view_of_mut())
+    std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])
+}
+
+/// Whether this runs in a session at the machine's own screen.
+pub fn at_screen() -> bool needs { Native } { Native.at_screen() != 0 }
+
+/// This machine's own name.
+pub fn hostname() -> str needs { Native } {
+    let buf = Vec.filled<u8>(256, 0)
+    let n = Native.host_name(mut buf.view_of_mut())
+    if n <= 0 { "localhost" } else { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) }
+}
+
+/// This user's home folder as the system has it, whatever HOME says; "" if it can't be told.
+pub fn own_home() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.own_home(mut buf.view_of_mut())
+    if n <= 0 { "" } else { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) }
+}
+
+/// The name this program was run by, a link's if that's how: "" if it can't be told.
+pub fn called() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.called(mut buf.view_of_mut())
+    if n <= 0 { "" } else { base_name(std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()])) }
+}
+
+/// This program's own file, "" if it can't be told.
+pub fn own_exe() -> str needs { Native } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = Native.exe(mut buf.view_of_mut())
+    if n <= 0 { "" } else { std.text.from_utf8_lossy(buf.view_of()[0..n.to_u64()]) }
+}

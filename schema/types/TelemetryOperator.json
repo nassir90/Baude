@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An operator's turns in a stretch.",
+  "properties": {
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Who; null: turns whose operator wasn't known."
+    },
+    "days": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryDay.json"
+      },
+      "description": "Each day with a turn of theirs, the earliest first."
+    }
+  },
+  "required": [
+    "days"
+  ],
+  "additionalProperties": false
+}

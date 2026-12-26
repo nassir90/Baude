@@ -1,0 +1,126 @@
+/// Terminals through a host whose programs are the test's: what's asked of the loop, and what's told to who's attached.
+namespace daemon.machine
+
+fn term(mut h: daemon.Host, conn: u64, op: str, line: str) needs { daemon.Here, daemon.Away } {
+    on(mut h, daemon.Who { conn, req: "$conn" }, daemon.Message { op: op.clone(), line: line.clone() })
+    if h.todo.len() == 0 || !(h.todo[h.todo.len() - 1] is .Job { .. }) { return }
+    let .Some(d) = h.todo.try_remove(h.todo.len() - 1) else { return }
+    if d is .Job { tag, work: w, .. } { if w is .Machine(its) { done(mut h, tag, .Job { got: work(its.clone()) }) } }
+}
+
+fn bytes_in(t: str) -> Vec<u8> { let b = std.bytes.Bytes.new(); b.push_bytes(t); b.view_of()[0..b.len()].to_vec() }
+
+fn told(mut h: daemon.Host, i: u64) -> str { daemon.next_line(mut h, i) ?? "" }
+
+fn out_of(req: u64, text: str) -> str { "{\"req\":$req,${out_line(text)[1..out_line(text).len]}" }
+
+test "a terminal: opened, written to both ways, left and come back to, ended" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.home = "/tmp"
+        for id in [5u64, 6] { h.conns.push(daemon.Conn { id }) }
+        term(mut h, 5, "terminal_in", "{\"data\":\"aGk=\"}")
+        assert told(mut h, 0) == "{\"req\":5,\"op\":\"error\",\"error\":\"terminal_in: this connection has no terminal\"}"
+        term(mut h, 5, "terminal", "{\"argv\":[]}")
+        assert told(mut h, 0).contains("argv is a list of strings")
+        term(mut h, 5, "terminal", "{\"argv\":[\"/bin/cat\",\"-u\"],\"cwd\":\"/no/such\",\"columns\":100,\"rows\":0}")
+        let id = h.machine.terminals[0].id.clone()
+        assert id.len == 12
+        assert told(mut h, 0) == "{\"req\":5,\"op\":\"terminal_opened\",\"id\":\"$id\",\"title\":\"cat\",\"argv\":[\"/bin/cat\",\"-u\"],\"cwd\":\"/tmp\"}"
+        assert terminals_running(h, true) == ["{\"kind\":\"terminal\",\"terminal\":\"$id\",\"name\":\"cat\",\"what\":\"/bin/cat -u\"}"]
+        term(mut h, 5, "terminal", "{}")
+        assert told(mut h, 0).contains("one at a time")
+        let tag = "terminal $id"
+        let stream = h.machine.terminals[0].stream
+        child(mut h, stream, tag, .Bytes { bytes: bytes_in("one\x1b[6n\r\n") })
+        assert told(mut h, 0) == out_of(5, "one\x1b[6n\r\n")
+        term(mut h, 5, "terminal_in", "{\"data\":\"aGk=\"}")
+        assert h.pending(stream) == 2 && told(mut h, 0) == ""
+        term(mut h, 5, "terminal_in", "{\"data\":\"*\"}")
+        assert told(mut h, 0).contains("base64")
+        // the start of a sequence is held for its rest, a moment
+        child(mut h, stream, tag, .Bytes { bytes: bytes_in("a\x1b[3") })
+        assert told(mut h, 0) == out_of(5, "a")
+        tick(mut h, "clears $id")
+        assert told(mut h, 0) == out_of(5, "\x1b[3")
+        child(mut h, stream, tag, .Bytes { bytes: bytes_in("1m") })
+        let _ = told(mut h, 0)
+        // left: it runs on, and one who attaches sees what it wrote but not what it asked
+        gone(mut h, 5)
+        assert terminals_running(h, true) == [] && terminals_running(h, false).len() == 1 && keeps(h)
+        term(mut h, 6, "terminal", "{\"attach\":\"nothing\"}")
+        assert told(mut h, 1).contains("no terminal nothing here")
+        term(mut h, 6, "terminal", "{\"attach\":\"$id\",\"columns\":80,\"rows\":25}")
+        assert told(mut h, 1).contains("\"op\":\"terminal_opened\"")
+        assert told(mut h, 1) == out_of(6, "one\r\na\x1b[31m")
+        term(mut h, 6, "terminals", "{}")
+        assert told(mut h, 1) == "{\"req\":6,\"op\":\"terminals\",\"terminals\":[{\"id\":\"$id\",\"title\":\"cat\",\"argv\":[\"/bin/cat\",\"-u\"],\"cwd\":\"/tmp\",\"columns\":80,\"rows\":25,\"viewers\":1,\"running\":true}]}"
+        // both see its end, and it's gone once both have left
+        term(mut h, 5, "terminal", "{\"attach\":\"$id\"}")
+        let _ = told(mut h, 0)
+        let _ = told(mut h, 0)
+        child(mut h, stream, tag, .Exit { code: -1, signal: 1 })
+        assert told(mut h, 0) == "{\"req\":5,\"op\":\"terminal_end\",\"status\":-1}" && told(mut h, 1) == "{\"req\":6,\"op\":\"terminal_end\",\"status\":-1}"
+        assert !keeps(h)
+        term(mut h, 5, "terminal_close", "{}")
+        assert h.machine.terminals.len() == 1
+        gone(mut h, 6)
+        assert h.machine.terminals.len() == 0
+    }
+}
+
+test "a terminal nobody comes back to is told to end; one that can't run says why" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.conns.push(daemon.Conn { id: 5 })
+        term(mut h, 5, "terminal", "{\"argv\":[\"/bin/cat\"]}")
+        let id = h.machine.terminals[0].id.clone()
+        gone(mut h, 5)
+        assert h.timers.any(|t: daemon.Timer| -> bool { t.tag == "left $id" })
+        h.todo.clear()
+        tick(mut h, "left $id")
+        assert h.todo.len() == 1 && h.todo[0] is .Signal { id: _, signal: 1 }
+        child(mut h, h.machine.terminals[0].stream, "terminal $id", .Exit { code: 0, signal: 0 })
+        assert h.machine.terminals.len() == 0 && !h.timers.any(|t: daemon.Timer| -> bool { t.tag == "left $id" })
+        h.todo.clear()
+        term(mut h, 5, "terminal", "{\"argv\":[\"/no/such/thing\"]}")
+        match h.todo[0] {
+            .Start { id: _, command } => { assert command.argv[0] == "/bin/sh" && command.argv[3] == "/no/such/thing: No such file or directory" }
+            _ => { assert false }
+        }
+        assert unrunnable("/etc/passwd") == "Permission denied" && unrunnable("/bin/sh") == "" && unrunnable("no-such-program") != "" && unrunnable("sh") == ""
+        term(mut h, 5, "terminal_close", "{}")
+    }
+}
+
+test "a closed terminal's program is told again, it alone, till it's gone" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.conns.push(daemon.Conn { id: 5 })
+        term(mut h, 5, "terminal", "{\"argv\":[\"/bin/cat\"]}")
+        let id = h.machine.terminals[0].id.clone()
+        let stream = h.machine.terminals[0].stream
+        h.todo.clear()
+        term(mut h, 5, "terminal_close", "{}")
+        assert h.todo.len() == 1 && h.todo[0] is .Signal { id: _, signal: 1 }
+        assert h.timers.filter(|t: daemon.Timer| -> bool { t.tag.starts_with("hup") && t.tag.ends_with(id) }).len() == 2
+        h.todo.clear()
+        tick(mut h, "hup1000 $id")
+        assert h.todo.len() == 1 && h.todo[0] is .SignalOne { id: _, signal: 1 }
+        child(mut h, stream, "terminal $id", .Exit { code: 0, signal: 1 })
+        h.todo.clear()
+        tick(mut h, "hup4000 $id")
+        assert h.todo.len() == 0 && h.machine.terminals.len() == 0
+    }
+}
+
+test "what's kept of a terminal is the last of it" {
+    let h = daemon.Host.blank()
+    h.machine.terminals.push(Terminal { id: "t", argv: ["x"], cwd: "/", title: "x", columns: 80, rows: 24, clears: Clears.new(24, 80) })
+    let piece = Vec.filled<u8>(100_000, 'a')
+    for _ in 0..7 { shown_to(mut h, 0, piece.view_of()) }
+    shown_to(mut h, 0, "end")
+    let n = h.machine.terminals[0].kept.len()
+    assert n >= TERMINAL_KEPT && n <= 2 * TERMINAL_KEPT
+    assert h.machine.terminals[0].kept.view_of()[n - 3..n].to_vec() == bytes_in("end")
+}

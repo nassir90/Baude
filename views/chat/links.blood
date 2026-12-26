@@ -1,0 +1,320 @@
+/// File names written in a chat: links, once the chat's host says they're there; and what a press on one opens.
+namespace views.chat
+
+/// How a link to a file is written here; anything else is an address.
+const FILE: str = "baude-file:"
+/// How long what a host said of a folder is gone by.
+const LISTED: u64 = 10000000000
+const FOLDERS: u64 = 200
+
+/// What a folder of a host's holds. `asked`: when, on the app's clock.
+struct Folder { host: str, path: str, asked: u64, come: bool = false, files: Set<str> = Set.new<str>(), folders: Set<str> = Set.new<str>(), sizes: Map<str, u64> = Map.new<str, u64>() }
+
+/// A word in a chat that may be a file's name: `path` whole, `line` where it names one.
+struct Named { written: str, path: str, line: str }
+
+/// A file on a host, at a line of it ("" for none).
+struct Linked { host: str, path: str, line: str = "" }
+
+fn Linked.is_picture(f: Linked) -> bool { ends_in(f.path, [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]) }
+fn Linked.is_html(f: Linked) -> bool { ends_in(f.path, [".html", ".htm", ".xhtml"]) }
+fn Linked.is_media(f: Linked) -> bool { ends_in(f.path, [".mp4", ".mov", ".webm", ".m4v", ".mkv", ".mp3", ".m4a", ".wav", ".ogg", ".flac", ".pdf"]) }
+/// What the system would run, not show, or may.
+fn Linked.runs(f: Linked) -> bool { !views.files.name_of(f.path).contains(".") || ends_in(f.path, [".app", ".command", ".tool", ".terminal", ".sh", ".bash", ".zsh", ".fish", ".workflow", ".action", ".scpt", ".scptd", ".applescript", ".pkg", ".mpkg", ".dmg", ".jar", ".exe", ".bat", ".cmd", ".msi", ".ps1", ".vbs", ".desktop", ".appimage", ".run", ".webloc", ".url", ".inetloc", ".fileloc", ".prefpane", ".mobileconfig", ".shortcut", ".plugin", ".bundle", ".kext", ".osax", ".saver", ".service"]) }
+
+fn ends_in(path: str, ends: Vec<str>) -> bool { let low = std.text.lower(path); ends.any(|e| low.ends_with(e)) }
+
+/// A path as it's written with the line after it (`a.rs:42`, `a.rs:42:7`, `a.rs#L42`; of `a.rs:42-50` and `a.rs#L42-L50` the first): the two apart.
+fn path_and_line(said: str) -> (str, str) {
+    let (path, line) = (said.clone(), "")
+    let end = path.len
+    while end > 0 && path.byte(end - 1) >= 48 && path.byte(end - 1) <= 57 { end -= 1 }
+    if end < path.len && end > 0 && path.byte(end - 1) == 76 { end -= 1 }
+    if end < path.len && end > 1 && path.byte(end - 1) == 45 && path.byte(end - 2) >= 48 && path.byte(end - 2) <= 57 {
+        let from = end - 1
+        while from > 0 && path.byte(from - 1) >= 48 && path.byte(from - 1) <= 57 { from -= 1 }
+        // (a range only after a line's own mark: "notes-2026-12" is a name)
+        if from > 1 && (path.byte(from - 1) == 58 || path.byte(from - 1) == 76 && path.byte(from - 2) == 35) { path = path[0..end - 1].clone() }
+    }
+    for _ in 0..2 {
+        let cut = path.len
+        while cut > 0 && path.byte(cut - 1) >= 48 && path.byte(cut - 1) <= 57 { cut -= 1 }
+        if cut == path.len || cut == 0 { break }
+        if path.byte(cut - 1) == 58 { line = path[cut..path.len].clone(); path = path[0..cut - 1].clone(); continue }
+        if cut >= 2 && path.byte(cut - 1) == 76 && path.byte(cut - 2) == 35 { line = path[cut..path.len].clone(); path = path[0..cut - 2].clone() }
+        break
+    }
+    (move path, move line)
+}
+
+/// A path from the chat's folder or its host's home, whole, its `.` and `..` taken out; "" where it needs one that isn't known.
+fn whole_path(said: str, folder: str, home: str) -> str {
+    let from = if said.starts_with("/") { said.clone() }
+        else if said == "~" || said.starts_with("~/") { if home == "" { return "" }; "${home}${said[1..said.len]}" }
+        else { if folder == "" { return "" }; "${folder}/${said}" }
+    let parts: Vec<str> = []
+    let at: u64 = 0
+    while at <= from.len {
+        let end = at
+        while end < from.len && from.byte(end) != 47 { end += 1 }
+        let p = from[at..end]
+        if p == ".." { let _ = parts.try_pop() } else if p != "" && p != "." { parts.push(p.clone()) }
+        at = end + 1
+    }
+    if parts.len() == 0 { return "/" }
+    let out = ""
+    for p in parts { out.push("/"); out.push(p) }
+    out
+}
+
+/// Its folder, and its name there.
+fn parted(path: str) -> (str, str) {
+    let name = views.files.name_of(path)
+    let cut = path.len - name.len
+    (if cut <= 1 { "/" } else { path[0..cut - 1].clone() }, move name)
+}
+
+/// The file a link's address means, if it's one: a name linked here, or `[words](src/a.rs:12)`.
+fn linked(s: views.Model, host: str, chat: str, url: str) -> Option<Linked> {
+    if url.starts_with(FILE) { let (path, line) = path_and_line(url[FILE.len..url.len]); return .Some(Linked { host: host.clone(), path: move path, line: move line }) }
+    let u = url.trim()
+    let filed = client.file_and_line(u)
+    let said = if filed != "" { filed.clone() } else { u.clone() }
+    if said == "" || said == "." || said.starts_with("#") || said.contains("://") || said.starts_with("mailto:") || said.starts_with("data:") { return .None }
+    let (written, line) = path_and_line(said)
+    if filed == "" {
+        let end = std.text.find_sub_in(written, 0, written.len, "#") ?? written.len
+        written = client.unpercented(written[0..end].clone())
+    }
+    let (folder, home) = folder_of(s, host, chat)
+    let path = whole_path(written, folder, home)
+    if path == "" { .None } else { .Some(Linked { host: host.clone(), path: move path, line: move line }) }
+}
+
+fn listing(s: views.Model, host: str, path: str) -> Option<u64> { s.areas.chat.folders.find_index(|f| f.path == path && f.host == host) }
+
+/// What its host last said of it: whether it's there, and a folder.
+fn known(s: views.Model, host: str, path: str) -> (bool, bool) {
+    if path == "/" { return (true, true) }
+    let (folder, name) = parted(path)
+    let .Some(k) = listing(s, host, folder) else { return (false, false) }
+    let f = s.areas.chat.folders[k]
+    if f.folders.contains_str(name) { (true, true) } else { (f.files.contains_str(name), false) }
+}
+
+/// Looks at the words of what's in sight for names of files, a row once, and asks their host which are there.
+fn files_near(mut s: views.Model, at: views.At, i: u64, t_ns: u64) {
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    if chat == "" || !s.app.there(host) { return }
+    let said: Vec<str> = []
+    let replies: Vec<(u64, str)> = []
+    {
+        let c = s.seats[i].chat
+        let n = c.page.row_at(1.0) ?? 0
+        let read: Vec<u64> = []
+        while n < c.page.rows.len() && c.page.top_of(n) < c.page.h * 1.5 {
+            let r = c.page.rows[n]
+            if r.parts.len() > 0 && !c.read.contains(r.key) && !r.parts.any(|p| p.prose.live) {
+                read.push(r.key)
+                if n < c.cells.len() && c.cells[n].kind is .Reply { for p in r.parts { replies.push((r.key, p.prose.src.clone())) } }
+                for p in r.parts {
+                    for w in p.prose.paths() { said.push(w.clone()) }
+                    // (a file linked by other words: is it there to be shown?)
+                    for u in p.prose.links { if !u.picture && !u.url.contains("://") && media_of(u.url) is .Some(_) { said.push(u.url.clone()) } }
+                }
+            }
+            n += 1
+        }
+        if read.len() == 0 { return }
+        for key in read { let _ = s.seats[i].chat.read.insert(key) }
+    }
+    for (key, text) in replies { views.signal.said(mut s, host, chat, key, text) }
+    if said.len() == 0 { return }
+    let (folder, home) = folder_of(s, host, chat)
+    for w in said {
+        if s.seats[i].chat.names.links.contains_str(w) || s.seats[i].chat.named.any(|n| n.written == w) { continue }
+        let filed = client.file_and_line(w)
+        let (written, line) = path_and_line(if filed != "" { filed } else { w })
+        let path = whole_path(if filed != "" { written.clone() } else { client.unpercented(written) }, folder, home)
+        if path == "" || path == "/" { continue }
+        let (into, _) = parted(path)
+        ask_folder(mut s, at, host, into, t_ns)
+        s.seats[i].chat.named.push(Named { written: w.clone(), path: move path, line: move line })
+    }
+    link_named(mut s, i)
+}
+
+fn ask_folder(mut s: views.Model, at: views.At, host: str, path: str, t_ns: u64) {
+    if listing(s, host, path) is .Some(k) {
+        if t_ns < s.areas.chat.folders[k].asked + LISTED { return }
+        s.areas.chat.folders[k].asked = t_ns
+    } else {
+        if s.areas.chat.folders.len() >= FOLDERS { let _ = s.areas.chat.folders.try_remove(0) }
+        s.areas.chat.folders.push(Folder { host: host.clone(), path: path.clone(), asked: t_ns })
+    }
+    let _ = s.app.ask(host, .Chat, at.tag("folder ${path}"), wire.ListDir { path: .Some(path.clone()) }.write())
+}
+
+/// A host said what's in a folder of its.
+fn folder_came(mut s: views.Model, path: str, r: client.Reply) {
+    let .Some(k) = listing(s, r.host, path) else { return }
+    s.areas.chat.folders[k].come = true
+    if r.error == "" {
+        let d = wire.Dir.read(std.json.Cursor.new(r.body))
+        let (files, folders) = (Set.new<str>(), Set.new<str>())
+        let sizes = Map.new<str, u64>()
+        for e in d.entries { if !e.dir && e.size > 0 && media_of(e.name) is .Some(_) { sizes.insert(e.name.clone(), e.size.to_u64()) } }
+        for e in d.entries { if e.dir { let _ = folders.insert(e.name.clone()) } else { let _ = files.insert(e.name.clone()) } }
+        s.areas.chat.folders[k].files = move files
+        s.areas.chat.folders[k].folders = move folders
+        s.areas.chat.folders[k].sizes = move sizes
+    }
+    for i in 0..s.seats.len() { if s.seats[i].chat.on && s.seats[i].chat.host == r.host { link_named(mut s, i) } }
+}
+
+/// The names whose folders have been heard of become links, or are let go; the rows that say them are read again.
+fn link_named(mut s: views.Model, i: u64) {
+    let host = s.seats[i].chat.host.clone()
+    let waiting = std.mem.replace(mut s.seats[i].chat.named, [])
+    let left: Vec<Named> = []
+    let made: Vec<str> = []
+    for n in move waiting {
+        let (folder, _) = parted(n.path)
+        let heard = if listing(s, host, folder) is .Some(k) { s.areas.chat.folders[k].come } else { true }
+        if !heard { left.push(move n); continue }
+        if !known(s, host, n.path).0 { continue }
+        s.seats[i].chat.names.links.insert(n.written.clone(), if n.line == "" { "${FILE}${n.path}" } else { "${FILE}${n.path}:${n.line}" })
+        made.push(n.written.clone())
+    }
+    s.seats[i].chat.named = move left
+    if made.len() == 0 { return }
+    s.seats[i].chat.names.rev += 1
+    for n in 0..s.seats[i].chat.page.rows.len() {
+        if !s.seats[i].chat.read.contains(s.seats[i].chat.page.rows[n].key) { continue }
+        if s.seats[i].chat.page.rows[n].parts.any(|p| made.any(|w| p.prose.src.contains(w))) { s.seats[i].chat.page.changed(n) }
+    }
+    s.touch(.Chat)
+}
+
+/// What a link says when the pointer rests on it: a file's whole path, an artifact's address, a pull request's title and how it stands
+/// (as Signal says it, where the link isn't one of Signal's own).
+fn tip_for(s: views.Model, i: u64, host: str, chat: str, url: str) -> str {
+    if url == "" || views.signal.linked(url) != "" || s.seats[i].chat.more.tags.contains_str(url) { return "" }
+    if kit.text.pull_of(url) is .Some((repo, number)) {
+        for p in s.areas.chat.pulls {
+            if p.repo.lower() != repo.lower() { continue }
+            for x in p.all { if "${x.number}" == number { return "#${number} ${x.title} (${x.state})" } }
+        }
+        return ""
+    }
+    if client.artifact_of(url) is .Some(_) { return url.clone() }
+    if linked(s, host, chat, url) is .Some(f) { f.path } else { "" }
+}
+
+/// What `names_near` made anew has how pull requests stand.
+fn pills_after(mut s: views.Model, i: u64) {
+    if s.seats[i].chat.more.pills.len() != s.seats[i].chat.names.pills.len() { s.seats[i].chat.more.pills = s.seats[i].chat.names.pills.clone() }
+}
+
+/// What's a link in its replies made level: its file names, and over them the names Signal knows. (None with the chat's Show links off.)
+fn names_near(mut s: views.Model, i: u64) {
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    views.signal.reading(mut s, host, chat)
+    let (at, on) = (s.seats[i].at, s.seats[i].chat.page.on_link())
+    views.signal.pointed(mut s, at, on)
+    let tip = tip_for(s, i, host, chat, on)
+    if s.seats[i].chat.page.tip != tip { s.seats[i].chat.page.tip = move tip; s.touch(.Chat) }
+    let signals = views.signal.links_of(s, host, chat).rev
+    let shown = s.app.prefs.signal(chat).links
+    let (reds, looked): (Vec<str>, u64) = if s.record { views.record.reds_of(mut s, host, chat) } else { ([], 0) }
+    let rev = mixed(mixed(mixed(s.seats[i].chat.names.rev, signals), if shown { 1 } else { 0 }), looked)
+    if s.seats[i].chat.more.rev == rev { return }
+    let more: kit.text.Names = views.signal.links_of(s, host, chat).to_owned()
+    more.rev = rev
+    more.reds = move reds
+    if shown { s.seats[i].chat.names.links.for_each(|name, url| { if !more.links.contains_str(name) || !views.signal.placed(s, host, chat, name) { more.links.insert(name.clone(), url.clone()) } }) }
+    s.seats[i].chat.names.pills.for_each(|key, pill| { more.pills.insert(key.clone(), pill.clone()) })
+    s.seats[i].chat.more = move more
+    if s.seats[i].chat.shown != shown { s.seats[i].chat.shown = shown; s.seats[i].chat.page.stale() }
+    if s.seats[i].chat.signals != mixed(signals, looked) { s.seats[i].chat.signals = mixed(signals, looked); s.seats[i].chat.page.stale() }
+}
+
+/// A link pressed, there in the window: a file's opens the file, a name Signal knows what it is, any other's its address, in the browser.
+fn follow_link(mut s: views.Model, at: views.At, url: str, from: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) {
+    let name = views.signal.linked(url)
+    if name != "" && s.record { views.record.press_name(mut s, at, name); return }
+    if name != "" { views.signal.press(mut s, at, name, from); return }
+    if !s.record && views.feedback.open_issue(mut s, at, url) { return }
+    let i = s.seat(at)
+    let .Some(f) = linked(s, s.seats[i].chat.host, s.seats[i].chat.chat, url) else { s.app.call(.Chat, at.tag("url"), .Url, url); return }
+    open_file(mut s, at, f)
+}
+
+/// A link of a page of that chat's Bot's, the same way. False: it's no file's.
+pub fn open_linked(mut s: views.Model, at: views.At, host: str, chat: str, url: str) -> bool {
+    let .Some(f) = linked(s, host, chat, url) else { return false }
+    // (its host reads out only what's in its chats' folders, or named in the chat: text elsewhere on this computer goes to its own app)
+    let folder = folder_of(s, host, chat).0
+    if f.host == client.HERE && client.file_kind(f.path) is .Text && !f.is_picture() && !known(s, f.host, f.path).1 && !(folder != "" && f.path.starts_with("${folder}/")) { open_here(mut s, at, f); return true }
+    open_file(mut s, at, f)
+    true
+}
+
+/// Pictures large, folders in Files, Markdown as it's read, text in a tab at its line. A page, a film: on this computer in its own app;
+/// another host's, fetched and opened the same way (a browser saves it where the person says).
+/// A film of another host's fetched whole, and opened in its own app.
+pub fn open_away(mut s: views.Model, at: views.At, host: str, path: str) { s.app.ask_file(host, .Chat, at.tag("file ${path}"), path, s.seats[s.seat(at)].chat.chat.clone(), LARGEST) }
+
+fn open_file(mut s: views.Model, at: views.At, f: Linked) {
+    // (another host's film plays at once: it isn't fetched whole first)
+    if media_of(f.path) is .Some(m) && f.host != client.HERE && opens_large(s, f.host, m) {
+        let chat = s.seats[s.seat(at)].chat.chat.clone()
+        views.files.view_large(mut s, at, [file_shown(s, f.host, chat, file_key(f.host, f.path), f.path, m)], 0, ui.NO_KEY, ui.Rect.zero())
+        return
+    }
+    if f.is_picture() {
+        let key = file_key(f.host, f.path)
+        want_file(mut s, at, f.host, f.path)
+        let from = ui.Rect.zero()
+        open_picture(mut s, at, key, ui.NO_KEY, from)
+        return
+    }
+    if known(s, f.host, f.path).1 && !ends_in(f.path, [".app"]) { views.files.show_in_files(mut s, at, f.path, true); return }
+    if !f.is_html() && !f.is_media() && client.file_kind(f.path) is .Text && !ends_in(f.path, [".app"]) {
+        // (settings.json's "code_viewer": false: this computer's in the person's editor; a Markdown file is still rendered)
+        let own = f.host == client.HERE && s.look.mac && !(s.app.signed is .In) && !s.app.prefs.flag(.CodeViewer)
+        if !own || (f.line == "" && client.is_markdown_file(f.path)) { views.files.open_text(mut s, at, f.host, f.path, f.line); return }
+        views.files.edit_file(mut s, at, f.path, try { std.num.parse_i64(f.line)?.to_u64() } catch { _ => 0 })
+        return
+    }
+    if f.host == client.HERE { open_here(mut s, at, f); return }
+    s.app.ask_file(f.host, .Chat, at.tag("file ${f.path}"), f.path, s.seats[s.seat(at)].chat.chat.clone(), LARGEST)
+}
+
+/// A picture by the line over it, its address or its path: in its own app, or the browser. Another host's, by what's been read of it (`key`: where that's kept).
+fn open_outside(mut s: views.Model, at: views.At, url: str, key: str = "") {
+    let i = s.seat(at)
+    let .Some(f) = linked(s, s.seats[i].chat.host, s.seats[i].chat.chat, url) else { s.app.call(.Chat, at.tag("url"), .Url, url); return }
+    if f.host == client.HERE { open_here(mut s, at, f); return }
+    let kept = if key == "" { file_key(f.host, f.path) } else { key.clone() }
+    if s.look.mac && !(s.app.signed is .In) && s.kit.pictures.bytes(kept) is .Some(_) { views.files.open_kept(mut s, at, kept, false) } else { open_file(mut s, at, f) }
+}
+
+/// In its own app; what that would run is shown in its folder instead.
+fn open_here(mut s: views.Model, at: views.At, f: Linked) {
+    if f.runs() && !known(s, f.host, f.path).1 || ends_in(f.path, [".app"]) { s.app.call(.Chat, at.tag("url"), .Reveal, f.path) } else { s.app.call(.Chat, at.tag("url"), .Url, client.file_url(f.path)) }
+}
+
+/// A file of another host's has come, to be kept here.
+fn file_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
+    let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File {} }
+    let why = if r.error != "" { r.error.clone() } else if f.error != "" { f.error.clone() } else if f.truncated { words.images.too_large() } else { "" }
+    let name = views.files.name_of(path)
+    if why != "" { s.toast(at, words.linked_media.not_fetched(name, why)); return }
+    let shown = Linked { host: r.host.clone(), path: path.clone(), line: "" }
+    if s.look.mac && !(s.app.signed is .In) && (shown.is_html() || shown.is_media()) {
+        s.app.call(.Chat, at.tag("url"), .Url, "{\"name\":${client.quoted(name)},\"data\":${client.quoted(f.data)}}")     // (untyped: said to the shell, no host)
+        return
+    }
+    s.app.call(.Chat, at.tag("url"), .Save, "{\"name\":${client.quoted(name)},\"data\":${client.quoted(f.data)}}")
+}

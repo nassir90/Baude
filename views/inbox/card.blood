@@ -1,0 +1,765 @@
+/// An ask as a card: in the list, on its own page, in its chat. `plan` says where everything of it stands, from how tall its
+/// words came out; `card` draws that.
+namespace views.inbox
+
+@derive(Copy, Eq)
+pub enum Mode { List, Page, Chat }
+
+const FACE: f32 = 20.0
+/// The picture of who answered, as over a message of theirs in a chat.
+const BY: f32 = 18.0
+/// A body longer than this in the list is cut there, fading over its last lines.
+const CUT: f32 = 160.0
+const FADE: f32 = 48.0
+/// A head's row, as the left bar's.
+const ROW: f32 = 28.0
+const GAP: f32 = 8.0
+/// A picture button at its least, how many to a row, what's between, and how tall against its width.
+const UNIT: f32 = 240.0
+const UNITS: u64 = 3
+const UNIT_GAP: f32 = 12.0
+const UNIT_TALL: f32 = 1.25
+/// A cut ask's pictures in a row.
+const TASTE: f32 = 88.0
+
+/// What a card is made from.
+struct Card {
+    a: client.AskRef
+    mode: Mode
+    /// Which version's shown, 1 the first.
+    n: u64
+    v: wire.InboxVersion
+    /// What its Show more is kept by.
+    key: str
+    cutting: bool
+    whole: bool
+    previews: Vec<client.Preview>
+    tasting: bool
+    wants: Vec<Want>
+    /// The card it's on, under a theme that has some, and that drop's own tint.
+    paper: Option<look.Card> = .None
+    tint: Option<ui.Color> = .None
+}
+
+/// The card an ask's on in the list and in its chat: by its Bot, whose asks look alike, or by itself where no Bot asks it.
+fn paper_of(s: views.Model, a: client.AskRef, mode: Mode) -> Option<look.Card> { if mode is .Page { .None } else { s.look.skin.papers.asked(raised_by(a)) } }
+priv fn raised_by(a: client.AskRef) -> str { if a.ask.bot != "" && a.ask.session != "" { a.ask.session.clone() } else { a.ask.id.clone() } }
+/// Whether it has one there.
+pub fn on_paper(s: views.Model, item: client.Item) -> bool { s.look.skin.papers.on && s.areas.inbox.i.ask(s.app.hosts, item) is .Some(_) }
+
+@derive(Copy, Eq)
+enum Role { Body, Comment(u64), Said(u64), Answer, Why }
+
+/// A text of it to be laid: `w` wide.
+struct Want { role: Role, src: str, w: f32 }
+
+@derive(Copy, Eq)
+enum Bit {
+    Head, From, Body, More, Tastes, Note, Proposal, Units, Dismiss, Quietly, Forward, Remove, Reply, By
+    Mine(u64), Queued(u64), Name(u64), Unsaid(u64), Field(u64), Unit(u64), Button(u64)
+}
+
+@derive(Copy)
+struct Piece { bit: Bit, at: ui.Rect }
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect { x, y, w, h } }
+
+/// One line of the page's text, and of a button's words with the room round them.
+fn line_h(l: look.Look, size: f32 = kit.TEXT) -> f32 { std.f32.round(size * l.text * 1.618) }
+fn press_h(l: look.Look) -> f32 { std.num.max<f32>(line_h(l) + 12.0, kit.TALL) }
+
+fn card_of(s: views.Model, item: client.Item, mode: Mode, w: f32) -> Option<Card> {
+    let i = s.areas.inbox.i
+    let a = if mode is .Page {
+        if i.page() is .Some(p) { p.ask.clone() } else { return .None }
+    } else if i.ask(s.app.hosts, item) is .Some(x) { move x } else { return .None }
+    let total = a.ask.versions.len()
+    let n = if mode is .Chat { total } else { i.version(a) }
+    if n == 0 || n > total { return .None }
+    let v = a.ask.versions[n - 1].clone()
+    let key = "${if mode is .Chat { "chat " } else { "" }}${item.host}\n${item.id}\n${n}"
+    let cutting = mode is .List || (mode is .Chat && (a.ask.question == "" || s.look.touch))
+    let whole = s.areas.inbox.whole.contains(key)
+    let previews: Vec<client.Preview> = if cutting { client.previews(v) } else { [] }
+    let tasting = previews.len() > 0 && !whole
+    let paper = paper_of(s, a, mode)
+    let tint: Option<ui.Color> = if paper == .Some(look.Card.Blob) { s.look.skin.papers.tint(raised_by(a)) } else { .None }
+    let (pl, pr) = sides(mode, paper)
+    let inner = w - pl - pr
+    let body = a.body(v, cutting)
+    if tasting { body = client.without_pictures(body, v) }
+    let wants: Vec<Want> = []
+    let host = item.host.clone()
+    let id = item.id.clone()
+    let shown = client.with_pictures(body, v, |name| .Some(client.file_url(client.kept_picture(host, id, n, name))))
+    wants.push(Want { role: .Body, src: move shown.text, w: inner })
+    if n == total {
+        for k in a.comments_now() {
+            let c = a.ask.comments[k]
+            wants.push(Want { role: .Comment(k), src: c.text.clone(), w: if c.by == "" { bubble_w(inner) } else { inner } })
+        }
+        for k in 0..i.said.len() { if i.said[k].ask == item { wants.push(Want { role: .Said(k), src: i.said[k].text.clone(), w: bubble_w(inner) }) } }
+        let end = a.ended()
+        if end.said != "" { wants.push(Want { role: .Answer, src: move end.said, w: bubble_w(inner) }) }
+        if a.waiting() { if a.proposed() is .Some(p) { if p.why != "" { wants.push(Want { role: .Why, src: p.why.clone(), w: inner - 24.0 - 90.0 }) } } }
+    }
+    .Some(Card { a: move a, mode, n, v: move v, key: move key, cutting, whole, previews: move previews, tasting, wants: move wants, paper, tint })
+}
+
+/// What a card keeps clear round it. In a chat that's its own 10 at the sides, and over and under it 6 and the 4 between two messages.
+fn pad_in(mode: Mode) -> f32 { match mode { .List => 14.0, .Chat => 10.0, .Page => 0.0 } }
+
+/// The same at its left and its right: clear of what's printed on its card.
+fn sides(mode: Mode, paper: Option<look.Card>) -> (f32, f32) { if paper is .Some(c) { kit.card_room(c, false) } else { (pad_in(mode), pad_in(mode)) } }
+
+/// What's left of a bubble for its words, at most.
+fn bubble_w(w: f32) -> f32 { std.f32.floor(w * 0.86) - 24.0 }
+
+fn body_paper(l: look.Look, mode: Mode = .Page) -> kit.text.Paper { kit.text.Paper { size: kit.TEXT, wide_pictures: true, over: .Some(if mode is .Page { l.c.frame } else { ground(l, mode) }) } }
+
+/// Lays a card's words in a row, says where they stand and how tall it all is. `x`: where the card starts in the row.
+fn lay_card(s: views.Model, at: views.At, c: Card, mut r: kit.page.Row, x: f32, w: f32) {
+    let l = s.on_card(c.paper)
+    for k in 0..c.wants.len() {
+        if k >= r.parts.len() { r.parts.push(kit.page.Part { prose: kit.text.Prose.new(""), paper: body_paper(l, c.mode) }) }
+        r.parts[k].paper = body_paper(l, c.mode)
+        if c.a.stopped() { r.parts[k].paper.fade = 0.55 }
+        r.parts[k].prose.say(c.wants[k].src)
+        let _ = r.parts[k].fit(c.wants[k].w, l, kit.text.Names {})
+    }
+    r.parts.truncate(c.wants.len())
+    if r.parts.len() > 0 {
+        let paper = r.parts[0].paper
+        for p in c.v.pictures {
+            if p.width is .Some(pw) && p.height is .Some(ph) {
+                r.parts[0].prose.sized(client.file_url(client.kept_picture(c.a.host, c.a.ask.id, c.n, p.name)), ui.Size { w: pw.to_f32(), h: ph.to_f32() }, l, paper)
+            }
+        }
+    }
+    let (pieces, h, spots) = plan(s, at, c, r.parts, x, w)
+    for k in 0..spots.len() { r.parts[k].x = spots[k].0; r.parts[k].y = spots[k].1 }
+    if r.parts.len() > 0 { r.parts[0].most = if c.cutting && !c.whole && r.parts[0].prose.h > CUT + 1.0 { CUT } else { 0.0 } }
+    r.h = if pinned(s, at, c) { std.num.max<f32>(acts(pieces).0 - GAP, 0.0) } else { h }
+}
+
+/// What's done about an ask: its form and its buttons.
+fn is_act(b: Bit) -> bool { b is .Field(_) | .Unit(_) | .Button(_) | .Dismiss | .Quietly | .Forward | .Remove }
+
+/// From where to where those are.
+fn acts(pieces: Vec<Piece>) -> (f32, f32) {
+    let (top, end): (f32, f32) = (0.0, 0.0)
+    for p in pieces { if is_act(p.bit) { if end == 0.0 { top = p.at.y }; end = std.num.max<f32>(end, p.at.y + p.at.h) } }
+    (top, end)
+}
+
+/// Whether they're at the page's foot, out of the scroll.
+fn pinned(s: views.Model, at: views.At, c: Card) -> bool { c.mode is .Page && s.seats[s.seat(at)].inbox.pin > 0.0 }
+
+/// How tall they are there. An ask that's all in sight keeps them under its words, and so does one whose form would take half the page.
+fn pin_of(s: views.Model, k: u64) -> f32 {
+    let q = s.seats[k].inbox
+    if q.room.h <= 0.0 || q.page.rows.len() == 0 { return 0.0 }
+    let .Some(item) = s.areas.inbox.i.open.clone() else { return 0.0 }
+    let (_, w) = column(s, q.page.w, 28.0)
+    let .Some(c) = card_of(s, item, .Page, w) else { return 0.0 }
+    if c.a.proposed() is .Some(_) || q.page.rows[0].parts.len() != c.wants.len() { return 0.0 }
+    let (pieces, h, _) = plan(s, s.seats[k].at, c, q.page.rows[0].parts, 0.0, w)
+    let (top, end) = acts(pieces)
+    let tall = end - top
+    let l = s.look
+    let writes = if s.areas.inbox.i.page() is .Some(p) { p.writes } else { false }
+    let room = q.room.h - (if s.windows[s.window(s.seats[k].at)].narrow() { 0.0 } else { TABS + 6.0 + 12.0 + l.line(kit.TEXT) }) - (if writes { 25.0 + reply_h(s, s.seats[k].at, item, w) } else { 0.0 })
+    if tall <= 0.0 || h + 36.0 <= room || tall > room * 0.5 { 0.0 } else { tall }
+}
+
+/// Them drawn at the foot, `w` wide.
+fn foot_acts(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let q = s.seats[s.seat(at)].inbox
+    if q.pin <= 0.0 || q.page.rows.len() == 0 { return }
+    let .Some(item) = s.areas.inbox.i.open.clone() else { return }
+    let .Some(c) = card_of(s, item, .Page, w) else { return }
+    let (pieces, _, _) = plan(s, at, c, q.page.rows[0].parts, 0.0, w)
+    let (top, _) = acts(pieces)
+    v.stack("acts", ui.Box { w: .Fixed(w), h: .Fixed(q.pin) }) { mut v =>
+        for n in 0..pieces.len() { if is_act(pieces[n].bit) { let p = pieces[n]; p.at.y -= top; piece(s, at, c, p, n, mut v) } }
+    }
+}
+
+/// Where a card's pieces and words stand in its row, and its height.
+fn plan(s: views.Model, at: views.At, c: Card, parts: Vec<kit.page.Part>, x0: f32, w: f32) -> (Vec<Piece>, f32, Vec<(f32, f32)>) {
+    let l = s.on_card(c.paper)
+    let pieces: Vec<Piece> = []
+    let spots: Vec<(f32, f32)> = []
+    let pad = pad_in(c.mode)
+    let (pl, pr) = sides(c.mode, c.paper)
+    let x = x0 + pl
+    let inner = w - pl - pr
+    let y = pad
+    let line = line_h(l)
+    let small = line_h(l, kit.TEXT)
+    let total = c.a.ask.versions.len()
+    let open = c.n == total && (c.a.waiting() || c.a.stopped()) && !(c.a.ask.status is .Answered | .Withdrawn)
+    let gone = c.mode is .Page && (if s.areas.inbox.i.page() is .Some(p) { p.gone } else { false })
+
+    let head: f32 = if c.mode is .List { ROW } else { std.num.max<f32>(line, 22.0) }
+    pieces.push(Piece { bit: .Head, at: rect(x, y, inner, head) })
+    y += head + GAP
+    if !(c.mode is .Chat) {
+        pieces.push(Piece { bit: .From, at: rect(x, y, inner, kit.TALL) })
+        y += kit.TALL + GAP
+    }
+    // Its body.
+    let tall = if parts.len() > 0 { parts[0].prose.h } else { 0.0 }
+    let long = c.cutting && tall > CUT + 1.0
+    let shows = if long && !c.whole { CUT } else { tall }
+    spots.push((x, y))
+    if shows > 0.0 { pieces.push(Piece { bit: .Body, at: rect(x, y, inner, shows) }); y += shows + GAP }
+    if c.tasting { pieces.push(Piece { bit: .Tastes, at: rect(x, y, inner, TASTE) }); y += TASTE + GAP }
+    else if long || c.previews.len() > 0 { pieces.push(Piece { bit: .More, at: rect(x, y, inner, small) }); y += small + GAP }
+
+    let end = c.a.ended()
+    let by = c.n == total && s.app.is_other(end.by)
+    let k: u64 = 1
+    let why: Option<u64> = .None
+    while k < c.wants.len() && k < parts.len() {
+        let p = parts[k].prose
+        match c.wants[k].role {
+            .Comment(n) => {
+                let m = c.a.ask.comments[n]
+                if m.by == "" {
+                    if by && end.comment == .Some(n) { pieces.push(Piece { bit: .By, at: rect(x, y, inner, std.num.max<f32>(line, BY)) }); y += std.num.max<f32>(line, BY) + 4.0 }
+                    y = mine(mut pieces, mut spots, k, p, x, y, inner)
+                    if m.pending { y += 4.0; pieces.push(Piece { bit: .Queued(n), at: rect(x, y, inner, kit.SHORT) }); y += kit.SHORT }
+                } else {
+                    pieces.push(Piece { bit: .Name(n), at: rect(x, y, inner, line) })
+                    y += line + 2.0
+                    spots.push((x, y))
+                    y += p.h
+                }
+            }
+            .Said(n) => {
+                y = mine(mut pieces, mut spots, k, p, x, y, inner)
+                if unsaid(s, s.areas.inbox.i.said[n]) != "" { y += 4.0; pieces.push(Piece { bit: .Unsaid(n), at: rect(x, y, inner, small) }); y += small }
+            }
+            .Answer => {
+                if by { pieces.push(Piece { bit: .By, at: rect(x, y, inner, std.num.max<f32>(line, BY)) }); y += std.num.max<f32>(line, BY) + 4.0 }
+                y = mine(mut pieces, mut spots, k, p, x, y, inner)
+            }
+            .Why => { why = .Some(k); spots.push((0.0, 0.0)); k += 1; continue }
+            .Body => {}
+        }
+        y += GAP
+        k += 1
+    }
+    if c.n < total { return (pieces, y - GAP + pad, spots) }
+    if !open || gone {
+        if end.note != "" && !gone && by { pieces.push(Piece { bit: .By, at: rect(x, y, inner, std.num.max<f32>(line, BY)) }); y += std.num.max<f32>(line, BY) + 4.0 }
+        if end.note != "" && !gone { pieces.push(Piece { bit: .Note, at: rect(x, y, inner, small) }); y += small + GAP }
+        return (pieces, y - GAP + pad, spots)
+    }
+    // (its asker gone, what was written in it is still there to read and copy)
+    for i in 0..c.v.form.len() {
+        let tall = views.form_row_h(l, client.field_title(c.v.form[i]), inner, field_side(l, c.v.form[i]))
+        pieces.push(Piece { bit: .Field(i), at: rect(x, y, inner, tall) })
+        y += tall + GAP
+    }
+    if !c.a.stopped() {
+        if c.a.proposed() is .Some(_) {
+            let h = 16.0 + std.num.max<f32>(line, kit.SHORT)
+            if why is .Some(q) { h = 16.0 + std.num.max<f32>(line + 2.0 + parts[q].prose.h, kit.SHORT); spots[q] = (x + 12.0, y + 8.0 + line + 2.0) }
+            pieces.push(Piece { bit: .Proposal, at: rect(x, y, inner, h) })
+            y += h + GAP
+        }
+        // Picture buttons, large, a few to a row, over the rest.
+        let per = std.num.clamp<u64>(((inner + UNIT_GAP) / (UNIT + UNIT_GAP)).to_u64(), 1, UNITS)
+        let uw = std.num.max<f32>((inner - UNIT_GAP * (per - 1).to_f32()) / per.to_f32(), 120.0)
+        let (col, deep): (u64, f32) = (0, 0.0)
+        for i in 0..c.v.buttons.len() {
+            if c.tasting || c.v.buttons[i].picture is .None { continue }
+            if col == per { y += deep + UNIT_GAP; col = 0; deep = 0.0 }
+            let h = unit_pic(c.v, c.v.buttons[i].picture ?? "", uw) + 6.0 + press_h(l)
+            pieces.push(Piece { bit: .Unit(i), at: rect(x + col.to_f32() * (uw + UNIT_GAP), y, uw, h) })
+            deep = std.num.max<f32>(deep, h)
+            col += 1
+        }
+        if col > 0 { y += deep + GAP }
+    }
+    // The rest wrap.
+    let ph = press_h(l)
+    let row = Wrap { x0: x, w: inner, h: ph, x, y }
+    if c.a.stopped() { row.put(mut pieces, .Remove, l.wide(words.common.remove(), kit.TEXT, look.SANS_BOLD) + 28.0) }
+    else {
+        for i in 0..c.v.buttons.len() {
+            let b = c.v.buttons[i]
+            if b.picture is .Some(_) && !c.tasting { continue }
+            row.put(mut pieces, .Button(i), l.wide(b.label, kit.TEXT, look.SANS_BOLD) + 28.0 + (if b.picture is .Some(_) { 28.0 } else { 0.0 }))
+        }
+        let dismiss = l.wide(words.code_apart.dismiss(), kit.TEXT, look.SANS_BOLD) + 28.0
+        // (its other way, beside it, goes on to the next line with it)
+        row.put(mut pieces, .Dismiss, dismiss, dismiss + 6.0 + 36.0)
+        row.put(mut pieces, .Quietly, 36.0)
+        row.put(mut pieces, .Forward, l.wide(words.inbox.forward_menu(), kit.TEXT, look.SANS_BOLD) + 28.0 + 4.0 + kit.icon_size(l, 14.0))
+    }
+    y = row.y + ph + GAP
+    if !(c.mode is .Page) && c.a.writes_to() {
+        let h = reply_h(s, at, c.a.item(), inner)
+        pieces.push(Piece { bit: .Reply, at: rect(x, y, inner, h) })
+        y += h + GAP
+    }
+    (pieces, y - GAP + pad, spots)
+}
+
+/// Buttons one after another, going on under each other.
+struct Wrap { x0: f32, w: f32, h: f32, x: f32, y: f32 }
+fn Wrap.put(mut r: Wrap, mut pieces: Vec<Piece>, bit: Bit, w: f32, whole: f32 = 0.0) {
+    if r.x > r.x0 && r.x + std.num.max<f32>(w, whole) > r.x0 + r.w + 0.5 { r.x = r.x0; r.y += r.h + 6.0 }
+    pieces.push(Piece { bit, at: rect(r.x, r.y, std.num.min<f32>(w, r.w), r.h) })
+    r.x += w + 6.0
+}
+
+/// A bubble on the person's side: its words' place, and the height under it.
+fn mine(mut pieces: Vec<Piece>, mut spots: Vec<(f32, f32)>, k: u64, p: kit.text.Prose, x: f32, y: f32, w: f32) -> f32 {
+    let bw = std.f32.ceil(p.hugged()) + 24.0
+    pieces.push(Piece { bit: .Mine(k), at: rect(x + w - bw, y, bw, p.h + 16.0) })
+    spots.push((x + w - bw + 12.0, y + 8.0))
+    y + p.h + 16.0
+}
+
+/// How tall a picture button's picture is.
+fn unit_pic(v: wire.InboxVersion, name: str, w: f32) -> f32 {
+    let (pw, ph): (f32, f32) = (4.0, 3.0)
+    if client.picture_of(v, name) is .Some(p) { pw = (p.width ?? 4).to_f32(); ph = (p.height ?? 3).to_f32() }
+    std.num.min<f32>(w * std.num.max<f32>(ph, 1.0) / std.num.max<f32>(pw, 1.0), w * UNIT_TALL)
+}
+
+/// The colour a card's on: opaque, for what fades into it.
+fn ground(l: look.Look, mode: Mode) -> ui.Color {
+    if l.field is .Some(_) { return l.c.frame }
+    let under = if mode is .Chat { l.c.view_bg_color } else { l.c.frame }
+    if !(mode is .Page) && kit.grounded(l, .Ask) { if l.worn(.Ask) is .Some(d) { return d.rest.on(under) } }
+    match mode {
+        .List => look.mix(under, l.c.window_fg_color, l.c.window_fg_color.a * 0.05)
+        .Chat => look.mix(under, l.c.window_fg_color, l.c.window_fg_color.a * 0.08)
+        .Page => under
+    }
+}
+
+fn ink(l: look.Look, a: f32) -> ui.Color { kit.glaze_on(l, l.c.frame, l.c.window_fg_color, a) }
+
+/// Something at its place in a row.
+@inline
+fn put_at(mut v: ui.View<views.Msg>, name: str, i: u64, at: ui.Rect, body: |mut ui.View<views.Msg>| -> ()) {
+    v.stack_at(name, i, ui.Box { w: .Fixed(at.x + at.w), h: .Fixed(at.y + at.h), pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// Draws a card laid in row `i` of `p`, `x` in and `w` wide.
+fn card(s: views.Model, at: views.At, c: Card, p: kit.page.Page, i: u64, x: f32, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let (pieces, h, _) = plan(s, at, c, p.rows[i].parts, x, w)
+    let item = c.a.item()
+    if c.paper is .Some(q) { put_at(mut v, "ground", 0, rect(x, 0.0, w, h)) { mut v => kit.paper_card(s.look, s.kit, mut v, q, .None, c.tint, w, h, c.mode is .List && s.areas.inbox.i.picked.contains(item)) } }
+    else if c.mode is .List {
+        let on = s.areas.inbox.i.picked.contains(item)
+        let worn = kit.grounded(l, .Ask) && !on
+        let box = v.style(ui.Style {
+            bg: .Some(if on { kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.14) } else { ink(l, 0.05) }), radius: l.card()
+            border_w: if on { 1.0 } else { 0.0 }, border: .Some(kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.6))
+        })
+        put_at(mut v, "ground", 0, rect(x, 0.0, w, h)) { mut v => if worn { kit.coats(l, s.kit, mut v, .Ask, w, h, l.card()) } else { v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) } }
+    }
+    for k in 0..pieces.len() { if pieces[k].bit is .Mine(_) { bubble(l, pieces[k].at, k, mut v) } }
+    if c.a.proposed() is .Some(_) { for q in pieces { if q.bit is .Proposal { proposal_ground(l, q.at, mut v) } } }
+    for k in 0..p.rows[i].parts.len() {
+        if k == 0 && p.rows[i].parts[0].most > 0.0 {
+            // Cut a few lines down, fading into the card.
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("cut", ui.Box { w: .Fixed(x + w), h: .Fixed(p.rows[i].parts[0].y + CUT), style: clip }) { mut v => p.part(mut v, l, i, 0); shown_in(s, at, p, i, 0, mut v) }
+            let to = ground(l, c.mode)
+            let fade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: to.with_alpha(0.0), to, vertical: true }) })
+            let q = p.rows[i].parts[0]
+            put_at(mut v, "fade", 0, rect(q.x, q.y + CUT - FADE, q.prose.w, FADE)) { mut v => v.rect("it", ui.Box { w: .Fixed(q.prose.w), h: .Fixed(FADE), style: fade }) }
+        } else { p.part(mut v, l, i, k); shown_in(s, at, p, i, k, mut v) }
+    }
+    let apart = pinned(s, at, c)
+    for k in 0..pieces.len() { if !(apart && is_act(pieces[k].bit)) { piece(s, at, c, pieces[k], k, mut v) } }
+}
+
+/// The pictures of a part, where its words have them.
+fn shown_in(s: views.Model, at: views.At, p: kit.page.Page, i: u64, k: u64, mut v: ui.View<views.Msg>) {
+    let q = p.rows[i].parts[k]
+    for shown in q.prose.pictures(0.0, q.prose.h) {
+        put_at(mut v, "picture", k * 1000 + shown.block * 40 + shown.at.x.to_u64() % 40, rect(q.x + shown.at.x, q.y + shown.at.y, shown.at.w, shown.at.h)) { mut v =>
+            picture(s, at, mut v, "it", shown.url, shown.at.w, shown.at.h, 8.0, true, shown.alt)
+        }
+    }
+}
+
+/// A picture by its address, `w` by `h`: a quiet ground till it's here, `instead` on it where it can't be had.
+fn picture(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, url: str, w: f32, h: f32, radius: f32, whole: bool, instead: str) {
+    let l = s.look
+    let here = s.kit.pictures.has(url)
+    let box = v.style(ui.Style { radius, clip_children: true, bg: if here { .None } else { .Some(ink(l, 0.06)) } })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, style: box }) { mut v =>
+        if here { kit.picture(s.kit.pictures, mut v, "picture", url, w, h, whole) }
+        else if s.areas.inbox.i.picture_failed(path_of(url)) { kit.line(l, mut v, "said", if instead != "" { instead } else { words.inbox.no_picture() }, kit.TEXT, kit.dim(l), std.num.max<f32>(w - 16.0, 0.0)) }
+    }
+    // (a phone's: tapped, it's asked for again)
+    if l.touch && !here && s.areas.inbox.i.picture_failed(path_of(url)) { v.on_click(msg(at, .PictureAgain(path_of(url)))) }
+}
+
+/// The place in the app's cache a picture's address has.
+fn path_of(url: str) -> str { client.kept_at(url) ?? url.clone() }
+
+/// The person's own words' ground.
+fn bubble(l: look.Look, at: ui.Rect, k: u64, mut v: ui.View<views.Msg>) {
+    let box = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.15)), radius: l.card(12.0) })
+    put_at(mut v, "bubble", k, at) { mut v => v.rect("it", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: box }) }
+}
+
+fn proposal_ground(l: look.Look, at: ui.Rect, mut v: ui.View<views.Msg>) {
+    let box = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.1)), radius: l.card(10.0) })
+    put_at(mut v, "proposal", 0, at) { mut v => v.rect("it", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h), style: box }) }
+}
+
+/// Bold words that are pressed, a shade under the pointer.
+fn quiet(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, words: str, w: f32, h: f32, radius: f32, tip: str, move does: views.Msg) {
+    let box = v.style(ui.Style { radius, hover_bg: .Some(ink(l, 0.08)), transition: .Snap })
+    v.row(key, ui.Box { w: if w > 0.0 { .Fixed(w) } else { .Hug }, h: .Fixed(h), align: .Center, justify: .Center, style: box, pad: ui.Insets.xy(if w > 0.0 { 0.0 } else { 10.0 }, 0.0) }) { mut v => kit.text(l, mut v, "said", words, kit.TEXT, kit.ink(l), look.SANS_BOLD) }
+    v.on_click(move does)
+    if tip != "" { kit.tip(l, k, mut v, tip) }
+}
+
+fn piece(s: views.Model, at: views.At, c: Card, p: Piece, k: u64, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let r = p.at
+    let item = c.a.item()
+    match p.bit {
+        .Body | .Mine(_) => {}
+        .Head => put_at(mut v, "head", 0, r) { mut v => head(s, at, c, r.w, r.h, mut v) }
+        .From => put_at(mut v, "from", 0, r) { mut v => from(s, at, c, r.w, r.h, mut v) }
+        .More => put_at(mut v, "more", 0, r) { mut v => more(s, at, c, mut v) }
+        .Tastes => put_at(mut v, "tastes", 0, r) { mut v => tastes(s, at, c, r.w, mut v) }
+        .Note => put_at(mut v, "note", 0, r) { mut v => kit.line(l, mut v, "it", c.a.ended().note, kit.TEXT, kit.dim(l), r.w) }
+        .By => put_at(mut v, "by", 0, r) { mut v => answered_by(s, c.a.ended(), r.w, r.h, mut v) }
+        .Name(n) => put_at(mut v, "name", n, r) { mut v => kit.line(l, mut v, "it", c.a.ask.comments[n].by, kit.TEXT, kit.ink(l), r.w, look.SANS_BOLD) }
+        .Queued(n) => put_at(mut v, "queued", n, r) { mut v =>
+            v.row("it", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                kit.text(l, mut v, "said", words.inbox.comment_pending(), kit.TEXT, kit.dim(l))
+                let id = c.a.ask.comments[n].id.clone()
+                if s.areas.inbox.i.is_sending_now(id) { let off = v.style(ui.Style { opacity: kit.faded(l, 0.5) }); v.row("now", ui.Box { w: .Hug, h: .Fixed(r.h), align: .Center, style: off, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.text(l, mut v, "said", words.inbox.send_comment_now(), kit.TEXT, kit.ink(l), look.SANS_BOLD) } }
+                else { quiet(l, s.kit, mut v, "now", words.inbox.send_comment_now(), 0.0, r.h, 6.0, "", msg(at, .SendNow(item.clone(), id))) }
+            }
+        }
+        .Unsaid(n) => put_at(mut v, "unsaid", n, r) { mut v =>
+            if n < s.areas.inbox.i.said.len() {
+                let m = s.areas.inbox.i.said[n]
+                let why = unsaid(s, m)
+                if why != "" {
+                    v.row("it", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), gap: 8.0, align: .Center, justify: .End }) { mut v =>
+                        let stop = l.wide(words.common.cancel(), kit.TEXT)
+                        let short = kit.cut(l, mut v, why, kit.TEXT, r.w - stop - 8.0)
+                        kit.text(l, mut v, "why", short, kit.TEXT, kit.dim(l))
+                        let under = v.style(ui.Style { color: .Some(kit.dim(l)), hover_color: .Some(kit.ink(l)), font: l.font(kit.TEXT) })
+                        v.stack("cancel", ui.Box { w: .Fixed(stop), h: .Fixed(r.h) }) { mut v =>
+                            kit.styled(l, mut v, "said", words.common.cancel(), kit.TEXT, look.SANS, under)
+                            stroke(l, mut v, std.f32.round(kit.TEXT * l.text * 1.25), stop)
+                        }
+                        v.on_click(msg(at, .Cancel(m.id.clone())))
+                        kit.tip(l, s.kit, mut v, words.unanswered.cancel_tip())
+                    }
+                }
+            }
+        }
+        .Field(n) => put_at(mut v, "field", n, r) { mut v => field(s, at, c, n, r.w, mut v) }
+        .Proposal => put_at(mut v, "proposed", 0, r) { mut v => proposal(s, at, c, r.w, r.h, mut v) }
+        .Unit(n) => put_at(mut v, "unit", n, r) { mut v => unit(s, at, c, n, r.w, r.h, mut v) }
+        .Units => {}
+        .Button(n) => put_at(mut v, "button", n, r) { mut v => press(s, at, c, n, r.w, r.h, mut v) }
+        .Dismiss => put_at(mut v, "dismiss", 0, r) { mut v => quiet(l, s.kit, mut v, "it", words.code_apart.dismiss(), r.w, r.h, 8.0, words.inbox.dismiss_tip(), msg(at, .Dismiss(item.clone(), false))) }
+        .Quietly => put_at(mut v, "quietly", 0, r) { mut v => kit.menu_button(l, s.kit, mut v, "it", kit.Button { icon: .PanDown, kind: .Flat, w: 36.0, rolls: true }, views.menu(at, .Inbox, "ask-quietly", name_of(item))) }
+        .Forward => put_at(mut v, "forward", 0, r) { mut v => forward_button(s, at, c.paper, item, r.w, r.h, mut v) }
+        .Remove => put_at(mut v, "remove", 0, r) { mut v => quiet(l, s.kit, mut v, "it", words.common.remove(), r.w, r.h, 8.0, "", msg(at, .Remove(item.clone()))) }
+        .Reply => put_at(mut v, "reply", 0, r) { mut v => reply(s, at, c.a, r.w, mut v) }
+    }
+    let _ = k
+}
+
+/// What's said under words sent and not there yet: how far a file of theirs is, or that their host hasn't said it has them.
+fn unsaid(s: views.Model, m: client.Said) -> str {
+    let going = s.app.sending_said(m.id)
+    if going != "" { return going }
+    if s.areas.inbox.i.unconfirmed(s.app.hosts, m, now(s)) is .Some((why, _)) { why } else { "" }
+}
+
+/// Somebody else who answered it: over their answer at its right, over a line of its own at the left.
+fn answered_by(s: views.Model, end: client.Ended, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let x = s.someone(end.by)
+    v.row("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0, align: .Center, justify: if end.note != "" { .Start } else { .End } }) { mut v =>
+        kit.person(l, s.kit, mut v, "face", x.name, x.colour, BY, x.photo)
+        let said = if end.note != "" { x.name.clone() } else { words.operators.answered_by(x.name) }
+        let short = kit.cut(l, mut v, said, kit.TEXT, w - BY - 6.0)
+        kit.text(l, mut v, "said", short, kit.TEXT, kit.dim(l))
+    }
+}
+
+/// An ask in one word, for a menu's name, and back.
+fn name_of(x: client.Item) -> str { "${x.host}\n${x.id}" }
+fn named(t: str) -> client.Item {
+    let cut = std.text.find_sub_in(t, 0, t.len, "\n") ?? t.len
+    client.Item.of(t[0..cut].clone(), t[std.num.min<u64>(cut + 1, t.len)..t.len].clone())
+}
+
+/// Its title and when it came; in its chat, Reply.
+fn head(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let item = c.a.item()
+    let title = client.title_of(c.v)
+    let when = c.a.when(now(s), zone(s))
+    let ww = l.wide(when, kit.TEXT) + 1.0
+    let replies = c.mode is .Chat && c.a.waiting()
+    let rw = if replies { kit.icon_size(l, 14.0) + 5.0 + l.wide(words.inbox.reply(), kit.TEXT) + 16.0 } else { 0.0 }
+    let room = w - ww - GAP - (if replies { rw + GAP } else { 0.0 })
+    v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: GAP, align: .Center }) { mut v =>
+        if c.mode is .Page { v.spacer("title", .Fixed(room), .Fixed(1.0)) }
+        else if c.a.stopped() { crossed(l, mut v, "title", title, room); kit.tip(l, s.kit, mut v, title) }
+        else { found_line(s, mut v, "title", title, kit.TEXT, kit.ink(l), room, look.SANS_BOLD); kit.tip(l, s.kit, mut v, title) }
+        kit.text(l, mut v, "when", when, kit.TEXT, kit.dim(l))
+        if replies {
+            let box = v.style(ui.Style { radius: l.control(), hover_bg: .Some(ink(l, 0.08)), transition: .Snap })
+            v.row("reply", ui.Box { w: .Fixed(rw), h: .Fixed(h), gap: 5.0, align: .Center, justify: .Center, style: box }) { mut v =>
+                kit.icon(l, mut v, "icon", .MailReplySender, 14.0, kit.ink(l))
+                kit.text(l, mut v, "said", words.inbox.reply(), kit.TEXT, kit.ink(l))
+            }
+            v.on_click(msg(at, .Reply(item.clone())))
+            kit.tip(l, s.kit, mut v, words.inbox.reply_tip())
+        }
+    }
+    if c.mode is .Page { return }
+    let picks = c.mode is .List && c.n == c.a.ask.versions.len() && c.a.waiting()
+    let one = item.clone()
+    v.on_click(msg(at, .Ask(item.clone())))
+    let window = v.window
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { .. } => if picks && (e.mods.shift || e.mods.cmd || e.mods.ctrl) { .Send(msg(at, .Pick(one.clone()))) } else { .Pass }
+        _ => kit.rolls(e, window)
+    } }
+}
+
+/// A thin line over words, `y` down.
+fn stroke(l: look.Look, mut v: ui.View<views.Msg>, y: f32, w: f32) {
+    let box = v.style(ui.Style { bg: .Some(kit.dim(l)) })
+    put_at(mut v, "stroke", 0, rect(0.0, y, w, 1.0)) { mut v => v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: box }) }
+}
+
+/// The title of an ask whose asker went away.
+fn crossed(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, w: f32) {
+    let said = kit.cut(l, mut v, words, kit.TEXT, w, look.SANS_BOLD)
+    let h = l.line(kit.TEXT)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        kit.line(l, mut v, "said", words, kit.TEXT, kit.dim(l), w, look.SANS_BOLD)
+        stroke(l, mut v, std.f32.round(h * 0.54), l.wide(said, kit.TEXT, look.SANS_BOLD))
+    }
+}
+
+/// Text on one line with what's searched for shaded in it.
+fn found_line(s: views.Model, mut v: ui.View<views.Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, face: u8) {
+    let l = s.look
+    let query = std.text.ascii_lower_str(s.areas.inbox.i.filters.query.trim())
+    let said = kit.cut(l, mut v, words, size, w, face)
+    if query == "" { kit.line(l, mut v, key, words, size, color, w, face); return }
+    let low = std.text.ascii_lower_str(said)
+    let h = l.line(size)
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let from: u64 = 0
+        while std.text.find_sub_in(low, from, low.len, query) is .Some(i) {
+            let x = l.wide(said[0..i], size, face)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, l.wide(said[i..i + query.len], size, face), h), fill: l.c.found_match, radius: 2.0 })
+            from = i + query.len
+        }
+        kit.line(l, mut v, "said", words, size, color, w, face)
+    }
+}
+
+/// Who asked and where, and ⋯.
+fn from(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let a = c.a
+    let older = c.n < a.ask.versions.len()
+    let side = if older { client_version(s, c) } else { "" }
+    let room = w - kit.TALL - 6.0 - (if side != "" { l.wide(side, kit.TEXT) + 6.0 } else { 0.0 })
+    v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
+        let left = room - (if a.bot != "" { FACE + 6.0 } else { 0.0 }) - (if a.alive { 0.0 } else { 22.0 })
+        v.row("from", ui.Box { w: .Hug, h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
+            if a.bot != "" { kit.face(l, s.kit, mut v, "face", a.bot, FACE, bot_picture(a.host, a.ask.session, a.picture)) }
+            let said = kit.cut(l, mut v, a.from_line(), kit.TEXT, left)
+            kit.text(l, mut v, "said", said, kit.TEXT, kit.dim(l))
+            if !a.alive { kit.icon(l, mut v, "away", .NoConnection, 16.0, kit.dim(l)); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
+        }
+        if a.ask.session != "" { v.on_click(msg(at, .Chat(a.chat()))) }
+        v.space()
+        if side != "" { kit.text(l, mut v, "version", side, kit.TEXT, kit.dim(l)) }
+        kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .ViewMore, kind: .Flat, tip: words.inbox.more(), rolls: true }, views.menu(at, .Inbox, "ask-more", name_of(a.item())))
+    }
+}
+
+fn client_version(s: views.Model, c: Card) -> str { words.inbox.version_at("${c.n}", client.clock_when(c.v.at, now(s), zone(s))) }
+
+/// What a Bot's picture is kept by, as the left bar fetches them.
+pub fn bot_picture(host: str, chat: str, stamp: Option<f64>) -> str { views.sidebar.photo_of(host, chat, stamp) }
+
+fn more(s: views.Model, at: views.At, c: Card, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let box = v.style(ui.Style { color: .Some(kit.dim(l)), hover_color: .Some(kit.ink(l)), font: l.font(kit.TEXT, look.SANS_BOLD) })
+    kit.styled(l, mut v, "more", if c.whole { words.inbox.show_less() } else { words.git.show_more() }, kit.TEXT, look.SANS_BOLD, box)
+    v.on_click(msg(at, .More(c.key.clone())))
+}
+
+/// A cut ask's pictures, small, and its Show more after them.
+fn tastes(s: views.Model, at: views.At, c: Card, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let all = c.previews
+    let tall = all.len() >= 4 && all[0..4].all(|p| (p.height ?? 0) > (p.width ?? 0))
+    let n = std.num.min<u64>(all.len(), if tall { 4 } else { 3 })
+    let said = l.wide(words.git.show_more(), kit.TEXT, look.SANS_BOLD)
+    let wides = [std.f32.round(TASTE * std.num.clamp<f32>((p.width ?? 4).to_f32() / std.num.max<f32>((p.height ?? 3).to_f32(), 1.0), 0.6, 1.6)) for p in all[0..n]]
+    let sum: f32 = 0.0
+    for x in wides { sum += x + 8.0 }
+    let k = std.num.min<f32>((w - said) / std.num.max<f32>(sum, 1.0), 1.0)
+    v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(TASTE), gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..n {
+            let p = all[i]
+            let pw = std.num.max<f32>(std.f32.floor(wides[i] * k), 24.0)
+            let url = client.file_url(client.kept_picture(c.a.host, c.a.ask.id, c.n, p.name))
+            v.stack_ix(i, ui.Box { w: .Fixed(pw), h: .Fixed(TASTE) }) { mut v =>
+                picture(s, at, mut v, "it", url, pw, TASTE, 8.0, false, "")
+                if p.number > 0 { v.stack("n", ui.Box { w: .Fixed(25.0), h: .Fixed(25.0), pad: ui.Insets { left: 5.0, top: 5.0, right: 0.0, bottom: 0.0 } }) { mut v => badge(l, mut v, p.number) } }
+                if i + 1 == n && all.len() > n {
+                    let over = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45)), radius: 8.0 })
+                    v.row("rest", ui.Box { w: .Fixed(pw), h: .Fixed(TASTE), align: .Center, justify: .Center, style: over }) { mut v => kit.text(l, mut v, "n", words.git.added("${all.len() - n}"), kit.TEXT, ui.Color.srgb(255u8, 255u8, 255u8, 1.0), look.SANS_BOLD) }
+                }
+            }
+            v.on_click(msg(at, .Large(c.a.item(), url.clone())))
+        }
+        more(s, at, c, mut v)
+    }
+}
+
+/// A picture button's number, in a circle.
+fn badge(l: look.Look, mut v: ui.View<views.Msg>, n: u64) {
+    let box = v.style(ui.Style { bg: .Some(ink(l, 0.75)), corners: .Circle })
+    v.row("badge", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: box }) { mut v => kit.text(l, mut v, "n", "${n}", kit.SMALL, l.c.frame, look.SANS_BOLD) }
+}
+
+fn tint_of(l: look.Look, b: wire.InboxButtonStyle) -> Option<(ui.Color, ui.Color)> {
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    match b {
+        .Primary => .Some(l.primary())
+        .Blue => .Some((l.c.accent_blue, white))
+        .Teal => .Some((l.c.accent_teal, white))
+        .Green => .Some((l.c.accent_green, white))
+        .Yellow => .Some((l.c.accent_yellow, look.mix(l.c.accent_yellow, ui.Color.srgb(0u8, 0u8, 0u8, 1.0), 0.8)))
+        .Orange => .Some((l.c.accent_orange, white))
+        .Red => .Some((l.c.accent_red, white))
+        .Pink => .Some((l.c.accent_pink, white))
+        .Purple => .Some((l.c.accent_purple, white))
+        .Slate => .Some((l.c.accent_slate, white))
+        _ => .None
+    }
+}
+
+/// One of the ask's own buttons.
+fn press(s: views.Model, at: views.At, c: Card, n: u64, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let b = c.v.buttons[n]
+    let live = s.areas.inbox.i.can_press(c.a)
+    let ringed = c.a.proposed_button() == .Some(n)
+    let (bg, words, hover, down) = if tint_of(l, b.style) is .Some(t) {
+        (t.0, t.1, look.mix(t.0, t.1, 0.1), look.mix(t.0, ui.Color.srgb(0u8, 0u8, 0u8, 1.0), 0.12))
+    } else { (ink(l, 0.1), kit.ink(l), ink(l, 0.16), ink(l, 0.2)) }
+    let box = v.style(ui.Style {
+        bg: .Some(bg), hover_bg: if live { .Some(hover) } else { .None }, pressed_bg: if live { .Some(down) } else { .None }, radius: l.control(8.0)
+        border_w: if ringed { 2.0 } else { 0.0 }, border: .Some(kit.glaze_on(l, l.c.frame, l.c.accent_bg_color, 0.8)), opacity: if live { 1.0 } else { kit.faded(l, 0.5) }, transition: .Snap, caret_ink: if live { .None } else { kit.shape(.Default) }
+    })
+    v.row("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 8.0, align: .Center, justify: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        if c.tasting && b.picture is .Some(p) { badge(l, mut v, client.number_of_picture(c.v, p)) }
+        let said = kit.cut(l, mut v, b.label, kit.TEXT, w - 24.0, look.SANS_BOLD)
+        kit.text(l, mut v, "said", said, kit.TEXT, words, look.SANS_BOLD)
+    }
+    v.on_click(msg(at, .Press(c.a.item(), n)))
+    if !live { kit.unlit(mut v, b.label) }
+}
+
+/// A picture button: its picture, which opens large, over the button that presses it.
+fn unit(s: views.Model, at: views.At, c: Card, n: u64, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let name = c.v.buttons[n].picture ?? ""
+    let url = client.file_url(client.kept_picture(c.a.host, c.a.ask.id, c.n, name))
+    let ph = press_h(l)
+    v.col("unit", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0 }) { mut v =>
+        let edge = v.style(ui.Style { radius: l.card(10.0), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), clip_children: true })
+        v.stack("picture", ui.Box { w: .Fixed(w), h: .Fixed(h - 6.0 - ph), style: edge }) { mut v => picture(s, at, mut v, "it", url, w, h - 6.0 - ph, 10.0, false, c.v.buttons[n].label) }
+        v.on_click(msg(at, .Large(c.a.item(), url.clone())))
+        v.stack("press", ui.Box { w: .Fixed(w), h: .Fixed(ph) }) { mut v => press(s, at, c, n, w, ph, mut v) }
+    }
+}
+
+/// A model's answer, for the person to confirm.
+fn proposal(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let .Some(p) = c.a.proposed() else { return }
+    let busy = p.status is .Answering
+    v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 10.0, align: if busy { .Center } else { .Start }, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        if busy { kit.spinner(l, s.kit, mut v, "busy", 16.0, kit.dim(l)) }
+        let mark = look.Icon.named(p.icon)
+        let has = !(mark is .None)
+        if has { kit.icon(l, mut v, "mark", mark, 16.0, kit.ink(l)) }
+        kit.line(l, mut v, "said", p.head, kit.TEXT, kit.ink(l), w - 24.0 - 90.0 - (if has { kit.icon_size(l, 16.0) + 10.0 } else { 0.0 }), if p.status is .Ready { look.SANS_BOLD } else { look.SANS })
+        kit.tip(l, s.kit, mut v, p.head)
+        v.space()
+        if !busy { quiet(l, s.kit, mut v, "off", words.code_apart.dismiss(), 0.0, kit.SHORT, 6.0, "", msg(at, .ProposalOff(c.a.item()))) }
+    }
+}
+
+/// A form's field: a box to tick, a drop-down, or what's typed.
+fn field(s: views.Model, at: views.At, c: Card, n: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let f = c.v.form[n]
+    let item = c.a.item()
+    let had = s.areas.inbox.i.values(c.a)
+    if n >= had.len() { return }
+    let title = client.field_title(f)
+    // (on paper: a faint tint of its ink, with a hairline)
+    let box = if l.field is .Some(_) { v.style(ui.Style { bg: .Some(ink(l, 0.05)), radius: l.control(), border_w: 1.0, border: .Some(ink(l, 0.18)) }) } else { v.style(ui.Style { }) }
+    if f.r#type is .Bool { views.form_tick(l, mut v, "row", title, had[n] == client.FormValue.On(true), w, false, box, msg(at, .Check(item, n))); return }
+    let side = field_side(l, f)
+    let said = if had[n] is .Text(t) { t.clone() } else { "" }
+    views.form_row(l, mut v, "row", title, w, side, box) { mut v =>
+        if f.r#type is .Choice { choice(s, at, c, item, n, said, side, mut v) }
+        else { entry(s, at, mut v, "field ${n} ${name_of(item)}", side, !client.field_valid(f, had[n]), "") }
+    }
+}
+
+/// How wide what a field's set with is; 0 for a box to tick.
+fn field_side(l: look.Look, f: wire.TaskField) -> f32 { if f.r#type is .Bool { 0.0 } else if f.r#type is .Choice { choice_w(l, f) } else { views.FORM_ENTRY } }
+
+/// A drop-down, on the page's own colour as what's typed in is.
+fn choice(s: views.Model, at: views.At, c: Card, item: client.Item, n: u64, said: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(c.paper)
+    let on = l.field ?? l.c.frame
+    let what = views.menu(at, .Inbox, "field-${n}", name_of(item))
+    let box = v.style(ui.Style { bg: .Some(if s.kit.shows(what) { look.mix(on, l.c.window_fg_color, 0.06) } else { on }), hover_bg: .Some(look.mix(on, l.c.window_fg_color, 0.06)), radius: l.control(), border_w: 1.0, border: .Some(kit.solid(l, l.c.borders)), transition: .Snap })
+    v.row("choice", ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "more", .PanDown, 16.0, kit.ink(l))
+        kit.line(l, mut v, "said", said, kit.TEXT, kit.ink(l), w - 24.0 - 8.0 - kit.icon_size(l, 16.0))
+    }
+    v.on_click(views.Msg.Kit(.Wake))
+    kit.opens(s.kit, mut v, what, .Button, true)
+}
+
+fn choice_w(l: look.Look, f: wire.TaskField) -> f32 {
+    let wide: f32 = 0.0
+    for x in f.choices { wide = std.num.max<f32>(wide, l.wide(x, kit.TEXT)) }
+    std.num.min<f32>(std.f32.ceil(wide) + 24.0 + 8.0 + kit.icon_size(l, 16.0), 260.0)
+}
+

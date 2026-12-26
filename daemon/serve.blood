@@ -1,0 +1,108 @@
+/// The host taken up: its folder's lock, who it is, the code it's from, then the loop till it ends.
+namespace daemon
+
+/// It can't be served, and why.
+pub struct Unservable { pub why: str }
+
+/// Folders programs are often in that a PATH from a desktop or ssh leaves out.
+const BINS: [str; 7] = ["~/.local/bin", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin", "/snap/bin"]
+
+/// This process's PATH with those of them that are there last. Before any thread's begun.
+fn widen_path() needs { std.sys.Fs, std.sys.Env, Native } {
+    let have: Vec<str> = []
+    for p in std.text.split(std.sys.Env.var("PATH") ?? "", ":") { if p != "" { have.push(p.clone()) } }
+    let n = have.len()
+    for b in BINS {
+        let dir = expand(b)
+        if !have.any(|p: str| -> bool { p == dir }) && is_dir(dir) { have.push(dir) }
+    }
+    if have.len() > n { let _ = Native.set_env("PATH=${std.text.join(have, ":")}") }
+}
+
+/// The data folder's lock, held till this process ends: a host that's ending is waited for.
+fn lock_of(dir: str, host: str) needs { std.sys.Fs, std.sys.Clock, Native } fails { Unservable } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail Unservable { why: os_text(e, dir) } }
+    let name: str = ""
+    for i in 0..host.len {
+        let b = host.byte(i)
+        if b == '.' || name.len == 64 { break }
+        let plain = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b == '-'
+        name.push_byte(if plain { b } else { '-' })
+    }
+    let path = join(dir, "host-${if name == "" { "host" } else { name }}.lock")
+    let stopping = join(dir, ".stopping")
+    let left = if is_file(stopping) { (GRACE_S + 10) * 1000 } else { 500 }
+    loop {
+        let fd = Native.lock(c(path).view_of(), c("${Native.pid()}").view_of())
+        if fd >= 0 { break }
+        if fd != Native.again() { fail Unservable { why: "${why(fd)} (os error ${0 - fd})" } }
+        if left < 50 { fail Unservable { why: "a host process is running here already ($dir)" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+        left -= 50
+    }
+    try { std.sys.Fs.remove(stopping)? } catch { _ => {} }
+}
+
+fn first_of(a: str, b: str, c: str) -> str { if a != "" { a.clone() } else if b != "" { b.clone() } else { c.clone() } }
+
+/// server.json: this host's id (made once), its name and its group, what else is in it kept.
+fn identify(mut h: Host) needs { Starting } fails { Unservable } {
+    let path = join(h.dir, "server.json")
+    let v = daemon.js.parse(try { std.sys.Fs.read_text(path)? } catch { _ => "" }) ?? .Null
+    if !v.is_object() { v = daemon.js.obj([]) }
+    let dot = h.host.find(".") ?? h.host.len
+    h.id = daemon.js.text_in(v, "id")
+    if !is_id(h.id) { h.id = new_id() }
+    h.name = first_of(h.options.name, daemon.js.text_in(v, "name"), if dot == 0 { h.host.clone() } else { h.host[0..dot].clone() })
+    h.group = first_of(h.options.group, daemon.js.text_in(v, "group"), h.name)
+    daemon.js.put(mut v, "id", daemon.js.s(h.id))
+    daemon.js.put(mut v, "name", daemon.js.s(h.name))
+    daemon.js.put(mut v, "group", daemon.js.s(h.group))
+    let line = without_field(daemon.js.line_of(v), "advertise")
+    try { let _ = write_whole(path, pretty(line), 0, false)? } catch { e => fail Unservable { why: os_text(e, path) } }
+    h.core.identity = daemon.js.parse(line) ?? .Null
+}
+
+/// The Baude checkout it's from, "" for none: BAUDE_CHECKOUT, else install.json's.
+fn checkout_here() -> str needs { std.sys.Fs, std.sys.Env } {
+    let given = std.sys.Env.var("BAUDE_CHECKOUT") ?? ""
+    if given != "" { return given }
+    let at = join(xdg("XDG_DATA_HOME", ".local/share"), "baude/daemon/install.json")
+    daemon.js.text_in(daemon.js.parse(try { std.sys.Fs.read_text(at)? } catch { _ => "" }) ?? .Null, "checkout")
+}
+
+fn git_says(checkout: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let ran = try { run_git(GitRun { cwd: checkout.clone(), args: args.clone(), seconds: 5 })? } catch { _ => return "" }
+    if ran.code == 0 { trimmed(ran.text()).to_owned() } else { "" }
+}
+
+/// The program an update put in its place, or this one again, with the same arguments. It comes back only if it couldn't be.
+pub fn start_again(exe: str, args: Vec<str>) needs { std.sys.Env, std.sys.Stdio, Native } {
+    let all: Vec<u8> = []
+    put(mut all, exe)
+    for a in args { put(mut all, a) }
+    let env: Vec<u8> = []
+    for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    std.sys.Stdio.eprintln("baude-headless: couldn't start again: ${why(Native.become(all.view_of(), env.view_of()))}")
+}
+
+/// Runs the host till it's told to end: whether it's to be started again.
+pub fn serve(move options: Options, exe: str, args: Vec<str>) -> bool needs { std.sys.Host, std.tasks.Tasks, Native } fails { Unservable } {
+    let host = hostname()
+    let h = Host { host, exe: exe.clone(), args: args.clone(), dir: real(options.state), home: home(), pid: Native.pid().to_i64(), options: move options }
+    lock_of(h.dir, h.host)?
+    let socket = h.options.socket.clone()
+    hold_socket(socket)?
+    for e in std.sys.Env.vars_bytes() { h.vars.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
+    identify(mut h)?
+    h.checkout = checkout_here()
+    if h.checkout != "" {
+        h.commit = git_says(h.checkout, ["rev-parse", "HEAD"])
+        h.made = (parse_int(git_says(h.checkout, ["show", "-s", "--format=%ct", "HEAD"])) ?? 0)
+    }
+    try { daemon.core.room_for(socket)? } catch { e => fail Unservable { why: if e.kind is .Invalid { "$socket: too long a path for a socket" } else { os_text(e, socket) } } }
+    let again = try { run_host(mut h)? } catch { e => fail Unservable { why: os_text(e, "") } }
+    daemon.core.leave(h)
+    if h.failed { fail Unservable { why: "it couldn't listen there" } }
+    again
+}

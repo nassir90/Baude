@@ -1,0 +1,118 @@
+/// infer: an HTTP request from a member (or an app here) to one of this machine's providers, its answer sent back as it comes:
+/// infer_head, infer_data, infer_end.
+namespace daemon.accounts
+
+pub struct Infer {
+    pub n: u64, pub who: daemon.Who, pub name: str, pub begun: bool = false
+    /// It uses MLX's server, which is told when it's over.
+    pub mlx: bool = false
+    /// What's asked once that server's up.
+    pub held: Option<daemon.Request> = .None
+    /// The request itself, ended when whoever asked goes.
+    pub asked: u64 = 0
+}
+
+/// What a request to MLX's server is counted in by, among the processes that use it.
+priv fn mlx_user(h: daemon.Host, n: u64) -> str { "${h.pid}-mesh$n" }
+priv fn mlx_where(h: daemon.Host) -> daemon.codex.Where { daemon.codex.Where { vars: h.vars.clone(), home: h.home.clone() } }
+
+const INFER_CHUNK: u64 = 65536
+
+pub fn infer_op(mut h: daemon.Host, who: daemon.Who, m: std.json.Cursor) needs { daemon.Here } {
+    look_for_providers(mut h, PROVIDERS_AGE_MS)
+    if h.accounts.providers.found is .None { h.accounts.providers.waiting.push((who.clone(), daemon.raw_of(m))); return }
+    let id = daemon.text_at(m, "provider")
+    let provider = ""
+    for p in local_providers(h) { if daemon.text_at(daemon.cursor(p), "id") == id && daemon.text_at(daemon.cursor(p), "base_url") != "" { provider = p.clone() } }
+    if provider == "" { return h.fail(who, "no provider ${if daemon.opt_text(m, "provider") is .Some(t) { daemon.quoted(t) } else { "None" }} on ${h.name}") }
+    let path = daemon.some_text(m, "path") ?? "/"
+    let method = std.text.upper(daemon.some_text(m, "method") ?? "POST")
+    let ok = path.starts_with("/") && !path.contains("..") && !path.contains("\\") && !path.contains("://")
+    if !ok || method != "GET" && method != "POST" { return h.fail(who, "not a request for a provider") }
+    let headers: Vec<(str, str)> = []
+    if daemon.node_at(m, "headers") is .Some(given) {
+        let it = given
+        while daemon.next_field(mut it) is .Some(f) {
+            let low = std.text.lower(daemon.key_of(f))
+            if low == "content-type" || low == "accept" { if daemon.as_text(f.value) is .Some(v) { headers.push((daemon.key_of(f), v)) } }
+        }
+    }
+    let c = daemon.cursor(provider)
+    if id.starts_with("openai/") {
+        for e in h.accounts.providers.eps { if "openai/${e.id}" == id && e.key != "" { headers.push(("Authorization", "Bearer ${e.key}")) } }
+    }
+    let body: Vec<u8> = []
+    if method == "POST" { body = try { std.enc.base64_decode_vec(daemon.text_at(m, "body"), .Standard)? } catch { _ => return h.fail(who, "its body isn't base64") } }
+    let name = daemon.text_at(c, "name")
+    let mlx = false
+    if daemon.text_at(c, "kind") == "mlx" && method == "POST" {
+        let text = std.text.from_utf8_lossy(body)
+        let want = daemon.text_at(daemon.cursor(text), "model")
+        let it = daemon.list_at(c, "models")
+        let has = false
+        while daemon.next_of(mut it) is .Some(x) { if want != "" && daemon.text_at(x, "id") == want { has = true } }
+        if !has { return h.fail(who, "${name} on ${h.name} has no model ${daemon.raw_at(daemon.cursor(if text == "" { "{}" } else { text }), "model")}") }
+        mlx = true
+    }
+    let n = h.token()
+    let q = daemon.Request {
+        straight: true,
+        method, url: "${without_slashes(daemon.text_at(c, "base_url"))}${path}", headers, body, timeout_ms: (daemon.constants.INFER_S * 1000).to_u64(), stream: true,
+    }
+    if mlx {
+        // (its one server, started for a request to it if no chat here has: minutes, where it's cold)
+        h.accounts.infers.push(Infer { n, who: who.clone(), name, mlx, held: .Some(q) })
+        let _ = h.job("infer-mlx:${n}", .Accounts { work: .MlxJoin { where: mlx_where(h), user: mlx_user(h, n), exe: h.exe.clone() } })
+        return
+    }
+    let asked = h.http(.Accounts, "infer:${n}", move q)
+    h.accounts.infers.push(Infer { n, who: who.clone(), name, asked })
+}
+
+priv fn mlx_left(mut h: daemon.Host, n: u64) { let _ = h.job("infer-left", .Accounts { work: .MlxLeave { where: mlx_where(h), user: mlx_user(h, n) } }) }
+
+/// MLX's server is up, or why it isn't.
+pub fn infer_joined(mut h: daemon.Host, n: u64, why: str) {
+    // (whoever asked has gone meanwhile)
+    let .Some(i) = h.accounts.infers.find_index({ x => x.n == n }) else { return mlx_left(mut h, n) }
+    let held = h.accounts.infers[i].held.clone()
+    h.accounts.infers[i].held = .None
+    if why == "" && held is .Some(q) { let asked = h.http(.Accounts, "infer:${n}", q.clone()); h.accounts.infers[i].asked = asked; return }
+    mlx_left(mut h, n)
+    if h.accounts.infers.try_remove(i) is .Some(x) { h.fail(x.who, "${x.name} on ${h.name}: ${why}") }
+}
+
+pub fn infer_head(mut h: daemon.Host, n: u64, a: daemon.Answer) {
+    let .Some(i) = h.accounts.infers.find_index({ x => x.n == n }) else { return }
+    h.accounts.infers[i].begun = true
+    let f = daemon.Fields.op("infer_head")
+    f.int("status", a.status.to_i64())
+    let kind = ""
+    for x in a.headers { if std.text.lower(x.0) == "content-type" { kind = x.1.clone() } }
+    f.raw("headers", if kind == "" { "{}" } else { "{\"Content-Type\":${daemon.quoted(kind)}}" })
+    h.reply_line(h.accounts.infers[i].who.clone(), f.finish())
+}
+
+pub fn infer_part(mut h: daemon.Host, n: u64, bytes: Vec<u8>) {
+    let .Some(i) = h.accounts.infers.find_index({ x => x.n == n }) else { return }
+    let who = h.accounts.infers[i].who.clone()
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = if at + INFER_CHUNK < bytes.len() { at + INFER_CHUNK } else { bytes.len() }
+        h.reply_line(who, "{\"op\":\"infer_data\",\"data\":${daemon.quoted(std.enc.base64_str(bytes.view_of()[at..end], .Standard))}}")
+        at = end
+    }
+}
+
+pub fn infer_end(mut h: daemon.Host, n: u64, a: daemon.Answer) {
+    let .Some(i) = h.accounts.infers.find_index({ x => x.n == n }) else { return }
+    // (an answer that came whole)
+    if a.failed == "" && !h.accounts.infers[i].begun { infer_head(mut h, n, a); infer_part(mut h, n, a.body) }
+    let .Some(x) = h.accounts.infers.try_remove(i) else { return }
+    if x.mlx { mlx_left(mut h, n) }
+    if a.failed != "" { return h.fail(x.who, if x.begun { "${x.name} on ${h.name}: ${a.failed}" } else { "${x.name} on ${h.name}: <urlopen error ${a.failed}>" }) }
+    h.reply_line(x.who, "{\"op\":\"infer_end\"}")
+}
+
+/// Whoever asked has gone: the provider's let go of.
+pub fn infers_gone(mut h: daemon.Host, conn: u64) { for x in h.accounts.infers.clone() { if x.who.conn == conn { if x.asked != 0 { h.end(x.asked) }; if x.mlx && x.held is .None { mlx_left(mut h, x.n) }; h.accounts.infers.retain { y => y.n != x.n } } } }

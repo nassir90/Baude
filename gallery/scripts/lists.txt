@@ -1,0 +1,58 @@
+# page lists
+wait 200
+press Everything
+wait 100
+show Restart Daemon
+key escape
+wait 100
+press Opus
+wait 150
+type hai
+wait 100
+lack Opus 5.6
+key enter
+wait 100
+show did Haiku 4.5
+lack Search models
+press All groups
+wait 100
+key escape
+wait 60
+press All hosts
+wait 100
+key down
+key down
+key enter
+wait 60
+show did garden
+press Everything
+wait 100
+key escape
+wait 100
+hurry
+press Opus
+type hai
+calm
+wait 150
+lack Opus 5.6
+show Haiku 4.5
+type zz
+wait 80
+show No models found
+key escape
+wait 60
+key escape
+wait 150
+lack Search models
+press Everything
+wait 100
+key escape
+wait 100
+press Opus
+wait 150
+at @ 679 311
+wait 60
+rush hai
+wait 100
+show did Haiku 4.5
+lack Search models

@@ -1,0 +1,119 @@
+/// The matcher against nucleo-matcher 0.3.1's own answers (score, then each letter's place), made by running it.
+namespace daemon.chats
+
+const TYPED: [str; 40] = ["auto", "autoupd", "clock", "clk", "cc", "c", "a", "d", "ccw", "42", "srcdc", "cafe", "café", "ub", "deja", "aab", "'case", "^fix", "clock$$", "^autoupdate$$", "!clock", "!zzz", "5\\$$", "\\!bar", "pad\\ ded", "s\\ s", "queue", "tw", "sent", "lodz", "strasse", "v2", "over,", "^padded", "marks;$$", "bcd", "e", "x", "the clock", "auto up !zz"]
+
+fn tried(text: str, typed: str) -> str {
+    let plain = variants()
+    let sought = Sought {}
+    let at: Vec<u64> = []
+    let all: Vec<str> = []
+    let score: u64 = 0
+    for w in typed_words(typed, plain) {
+        sought.take(text, plain, w.accents)
+        let .Some(s) = sought.find(w, mut at) else { return "" }
+        score += s
+        for p in at { all.push("$p") }
+    }
+    "$typed=$score:${std.text.join(all, " ")}"
+}
+
+/// Every word of `typed` asked: those that match are `want`, a line each, and the rest aren't there.
+fn same(text: str, typed: Vec<str>, want: Vec<str>) -> str {
+    let got: Vec<str> = []
+    for w in typed { let a = tried(text, w); if a != "" { got.push(a) } }
+    for i in 0..std.num.max<u64>(got.len(), want.len()) {
+        let g = if i < got.len() { got[i] } else { "" }
+        let w = if i < want.len() { want[i] } else { "" }
+        if g != w { return "want $w, got $g" }
+    }
+    ""
+}
+
+test "matched as nucleo does, 1" {
+    assert same("the auto update button at the foot of the sidebar", TYPED.to_vec(), ["auto=114:4 5 6 7", "autoupd=189:4 5 6 7 9 10 11", "a=36:4", "d=16:11", "ub=54:9 16", "aab=64:4 12 16", "!clock=0:", "!zzz=0:", "e=16:2", "auto up !zz=176:4 5 6 7 9 10"]) == ""
+}
+
+test "matched as nucleo does, 2" {
+    assert same("autoupdate", TYPED.to_vec(), ["auto=114:0 1 2 3", "autoupd=192:0 1 2 3 4 5 6", "a=36:0", "d=16:6", "^autoupdate$$=270:0 1 2 3 4 5 6 7 8 9", "!clock=0:", "!zzz=0:", "e=16:9", "auto up !zz=150:0 1 2 3 4 5"]) == ""
+}
+
+test "matched as nucleo does, 3" {
+    assert same("nothing to see here at all", TYPED.to_vec(), ["a=36:20", "!clock=0:", "!zzz=0:", "e=16:12"]) == ""
+}
+
+test "matched as nucleo does, 4" {
+    assert same("Fix the slow clock", TYPED.to_vec(), ["clock=140:13 14 15 16 17", "clk=74:13 14 17", "cc=48:13 16", "c=36:13", "^fix=88:0 1 2", "clock$$=140:13 14 15 16 17", "!zzz=0:", "tw=44:4 11", "e=16:6", "x=16:2", "the clock=228:4 5 6 13 14 15 16 17"]) == ""
+}
+
+test "matched as nucleo does, 5" {
+    assert same("camelCaseWord and snake_case_word", TYPED.to_vec(), ["clk=45:0 4 21", "cc=51:0 5", "c=36:0", "a=36:14", "d=16:12", "ccw=67:0 5 9", "'case=104:24 25 26 27", "!clock=0:", "!zzz=0:", "s\\ s=57:7 17 18", "e=16:3"]) == ""
+}
+
+test "matched as nucleo does, 6" {
+    assert same("src/daemon/chats.rs: line 42", TYPED.to_vec(), ["cc=31:2 11", "c=34:11", "a=16:5", "d=34:4", "42=62:26 27", "srcdc=127:0 1 2 4 11", "!clock=0:", "!zzz=0:", "sent=67:0 6 9 14", "e=16:6"]) == ""
+}
+
+test "matched as nucleo does, 7" {
+    assert same("  padded, with: marks;  ", TYPED.to_vec(), ["a=16:3", "d=16:4", "!clock=0:", "!zzz=0:", "^padded=166:2 3 4 5 6 7", "marks;$$=166:16 17 18 19 20 21", "e=16:6"]) == ""
+}
+
+test "matched as nucleo does, 8" {
+    // (it says there's no clock in it, for "!clock": it never looks at the last place of a text with other than ASCII. Ours does)
+    assert same("Déjà vu: the café's Über-clock", TYPED.to_vec(), ["auto=47:3 6 9 27", "clock=128:25 26 27 28 29", "clk=68:25 26 29", "cc=47:13 25", "c=36:13", "a=16:3", "d=36:0", "cafe=114:13 14 15 16", "café=114:13 14 15 16", "ub=62:20 21", "deja=114:0 1 2 3", "aab=28:3 14 21", "clock$$=128:25 26 27 28 29", "!zzz=0:", "e=16:1", "the clock=216:9 10 11 25 26 27 28 29"]) == ""
+}
+
+test "matched as nucleo does, 9" {
+    assert same("aaaaabaaaab", TYPED.to_vec(), ["a=36:0", "aab=73:0 1 5", "!clock=0:", "!zzz=0:"]) == ""
+}
+
+test "matched as nucleo does, 10" {
+    assert same("x1y2 z3 v2.0.1 — done", TYPED.to_vec(), ["d=36:17", "!clock=0:", "!zzz=0:", "v2=62:8 9", "e=16:20", "x=36:0"]) == ""
+}
+
+test "matched as nucleo does, 11" {
+    assert same("clock CLOCK cLoCk o'clock", TYPED.to_vec(), ["clock=140:12 13 14 15 16", "clk=74:12 13 16", "cc=55:6 12", "c=36:0", "clock$$=128:20 21 22 23 24", "!zzz=0:"]) == ""
+}
+
+test "matched as nucleo does, 12" {
+    assert same("a b c d e f g", TYPED.to_vec(), ["c=36:4", "a=36:0", "d=36:6", "!clock=0:", "!zzz=0:", "bcd=82:2 4 6", "e=36:8"]) == ""
+}
+
+test "matched as nucleo does, 13" {
+    assert same("$$HOME costs 5$$", TYPED.to_vec(), ["c=36:6", "!clock=0:", "!zzz=0:", "5\\$$=62:12 13", "e=16:4"]) == ""
+}
+
+test "matched as nucleo does, 14" {
+    assert same("foo!bar ^caret", TYPED.to_vec(), ["c=32:9", "a=16:5", "!clock=0:", "!zzz=0:", "\\!bar=104:3 4 5 6", "e=16:12"]) == ""
+}
+
+test "matched as nucleo does, 15" {
+    assert same("ÀÉÎ straße ŁÓDŹ", TYPED.to_vec(), ["a=36:0", "d=16:13", "!clock=0:", "!zzz=0:", "e=16:1"]) == ""
+}
+
+test "matched as nucleo does, 16" {
+    assert same("The queue is sent once the turn is over, and nothing in it is ever sent twice; if the agent dies half way, what it had not read goes back in the queue.", TYPED.to_vec(), ["clock=45:75 99 129 135 136", "clk=16:75 99 136", "cc=16:75 135", "c=16:20", "a=36:41", "d=36:92", "ccw=26:20 75 107", "srcdc=22:60 65 75 126 135", "cafe=27:20 41 80 84", "ub=26:28 133", "aab=39:116 125 133", "!clock=0:", "!zzz=0:", "s\\ s=68:11 12 13", "queue=140:145 146 147 148 149", "tw=62:72 73", "sent=114:67 68 69 70", "strasse=113:13 23 29 41 60 67 68", "over,=140:35 36 37 38 39", "e=36:62", "the clock=133:141 142 143 75 99 129 135 136"]) == ""
+}
+
+test "a long text: the first way there is" {
+    let parts: Vec<str> = ["lorem ", "ipsum ", "dolor-sit ", "Amet, ", "clockWise "]
+    let text = std.text.join([parts[i * 7 % 5].clone() for i in 0..400], "")
+    assert same(text, ["lc", "clkw", "amet", "dolorsit", "ipsumdolorlorem", "wiselorem", "zz"], ["lc=45:3002 3018", "clkw=95:3018 3019 3022 3023", "amet=114:3034 3035 3036 3037", "dolorsit=209:3008 3009 3010 3011 3012 3014 3015 3016", "ipsumdolorlorem=356:2952 2953 2954 2955 2956 2970 2971 2972 2973 2974 3002 3003 3004 3005 3006", "wiselorem=204:2985 2986 2987 2988 3002 3003 3004 3005 3006"]) == ""
+}
+
+test "a snippet's marks are its matched runs" {
+    let (text, marks) = snippet("deploy the gtk release now", [11, 12, 13])
+    assert text == "deploy the gtk release now" && marks.len() == 1 && marks[0].0 == 11 && marks[0].1 == 14
+    let long = "${"x".repeat(300)}needle${"y".repeat(300)}"
+    let (cut, runs) = snippet(long, [300, 301, 302, 303, 304, 305])
+    assert cut.starts_with("…") && cut.ends_with("…") && runs.len() == 1 && runs[0].0 == 81 && runs[0].1 == 87
+}
+
+fn read(line: str) -> str { if said_of(line, 0) is .Some(s) { "${s.user} ${s.text}" } else { "" } }
+
+test "whose lines are searched" {
+    assert read("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"tool_use\",\"name\":\"x\"},{\"type\":\"text\",\"text\":\"\"},{\"type\":\"text\",\"text\":\"two\"}]}}") == "false one\ntwo"
+    assert read("{\"type\":\"user\",\"message\":{\"content\":\"hi there\"}}") == "true hi there"
+    assert read("{\"type\":\"system\",\"message\":{\"content\":\"\\\"user\\\"\"}}") == "" && read("{\"type\":\"user\",\"message\":5}") == ""
+    assert read("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"hidden\"}}") == "" && read("{\"type\":\"user\",\"turnCompanion\":true,\"message\":{\"content\":\"hidden\"}}") == ""
+}

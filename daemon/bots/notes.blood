@@ -1,0 +1,389 @@
+/// Record's notebooks on this machine, as the host gives them to another's Record (op `notes`): listed from Record's
+/// store, changed through the Record running here if one is (record.sock), else in the store itself; each Bot's docs, and
+/// the Shared notebook where this host keeps it, listed and written as notebooks too; and the edits proposed to their pages.
+/// These ops run one at a time, in the order asked.
+namespace daemon.bots
+
+const NOTES_MOST: u64 = 8388608
+/// A Bot's docs as one of the notebooks: its id, then the Bot's chat's.
+const BOT_BOOK: str = "bot:"
+const RECORD_WAIT_MS: u64 = 5000
+
+struct NoteAsk { who: daemon.Who, m: daemon.Message }
+
+/// A Bot whose docs are a notebook: its chat, its name, its folder and the stamp its docs were last kept at.
+pub struct BotBook { pub chat: str, pub name: str, pub folder: str, pub stamp: str }
+
+/// A look at what's written: `was`, as it was at the last.
+pub struct NotesLook { pub dir: str, pub docs: Vec<str>, pub was: str }
+pub struct NotesSeen { pub written: str = "", pub seen: str = "" }
+
+pub enum NoteWork {
+    List { m: daemon.Message, bots: Vec<BotBook>, shared: str }
+    /// `taken`: the Record here has made the changes to its own.
+    Write { m: daemon.Message, bots: Vec<BotBook>, taken: bool }
+    Edit { m: daemon.Message }
+}
+pub struct NoteJob { pub dir: str, pub work: NoteWork, pub now: f64 }
+/// Its answer's line, or why there's none; the stamps of the folders written; edits.json as it is now.
+pub struct NoteGot { pub line: str = "", pub wrong: str = "", pub stamps: Vec<(str, str)> = [], pub shared: bool = false, pub edits: str = "" }
+
+pub struct Notes {
+    queue: Vec<NoteAsk> = []
+    /// The one being answered, and the Bots' folders it needs to itself; whether it waits for them.
+    at: Option<NoteAsk> = .None
+    held: Vec<str> = []
+    waits: bool = false
+    /// The Record here, dialled with its changes, and whether it's there.
+    record: u64 = 0
+    opened: bool = false
+    said: Vec<u8> = []
+    /// Info's `notes` and `edits`; the files as last looked at.
+    pub seen: str = ""
+    pub edits_seen: str = ""
+    file: str = ""
+    looking: bool = false
+    looked: u64 = 0
+}
+
+fn record_dir(h: daemon.Host) -> str {
+    let given = h.env("RECORD_DATA")
+    if given != "" { return given }
+    if !std.os.linux() { return "${h.env("HOME")}/Library/Application Support/Record" }
+    let data = h.env("XDG_DATA_HOME")
+    "${if data == "" { "${h.env("HOME")}/.local/share" } else { data }}/record"
+}
+
+fn note_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    h.bots.notes.queue.push(NoteAsk { who: who.clone(), m: m.clone() })
+    next_note(mut h)
+}
+
+/// The next one begun, once the one before is answered and nothing's at a folder it needs.
+fn next_note(mut h: daemon.Host) needs { daemon.Here } {
+    if h.bots.notes.at is .None {
+        let .Some(ask) = h.bots.notes.queue.try_remove(0) else { return }
+        h.bots.notes.held = note_folders(h, ask.m)
+        h.bots.notes.at = .Some(ask)
+        h.bots.notes.waits = true
+    }
+    if !h.bots.notes.waits { return }
+    if h.bots.notes.held.any(|c| h.bots.at_shelf.contains(c)) { return }
+    h.bots.notes.waits = false
+    for c in h.bots.notes.held.clone() { h.bots.at_shelf.push(c.clone()) }
+    let .Some(ask) = h.bots.notes.at else { return }
+    let m = ask.m.clone()
+    if m.op != "notes" { return note_job(mut h, .Edit { m }) }
+    if daemon.text_at(m.at(), "action") != "write" {
+        return note_job(mut h, .List { m, bots: bot_books(h), shared: if shared_here(h) { folder_of(h, SHARED) } else { "" } })
+    }
+    let own = own_changes(changes_of(m))
+    if own.len() == 0 || own.any(|c| c.id == "") { return write_notes(mut h, false) }
+    h.bots.notes.opened = false
+    h.bots.notes.said = []
+    h.bots.notes.record = h.dial(.Bots, "record", "${record_dir(h)}/record.sock", true)
+}
+
+fn changes_of(m: daemon.Message) -> Vec<BookChange> {
+    let out: Vec<BookChange> = []
+    let it = daemon.list_at(m.at(), "changes")
+    while daemon.next_of(mut it) is .Some(c) { out.push(BookChange.read(c)) }
+    out
+}
+
+/// Those of Record's own notebooks. (With one that names no notebook they're all refused together.)
+fn own_changes(all: Vec<BookChange>) -> Vec<BookChange> {
+    if all.any(|c| c.id == "") { return all.clone() }
+    [c.clone() for c in all if !c.id.starts_with(BOT_BOOK)]
+}
+
+/// The Bots (and the Shared notebook) whose folders an op needs.
+fn note_folders(h: daemon.Host, m: daemon.Message) -> Vec<str> {
+    if m.op != "notes" { return [] }
+    if daemon.text_at(m.at(), "action") != "write" {
+        let out = [b.chat.clone() for b in bot_books(h)]
+        if shared_here(h) { out.push(SHARED.clone()) }
+        return out
+    }
+    let out: Vec<str> = []
+    for c in changes_of(m) {
+        if !c.id.starts_with(BOT_BOOK) { continue }
+        let chat = c.id[BOT_BOOK.len..c.id.len].clone()
+        if (chat == SHARED || is_bot(h, chat)) && !out.contains(chat) { out.push(chat) }
+    }
+    out
+}
+
+fn bot_book(h: daemon.Host, chat: str) -> BotBook {
+    let name = "Bot"
+    if h.chats.at(chat) is .Some(i) { if h.chats.all[i].meta.bot_name() is .Some(n) { if n != "" { name = n.clone() } } }
+    let folder = folder_of(h, chat)
+    BotBook { chat: chat.clone(), name: "$name (Bot)", stamp: h.bots.stamps.get_cloned(folder) ?? "", folder }
+}
+
+/// Every Bot here not archived, the first made first.
+fn bot_books(h: daemon.Host) -> Vec<BotBook> {
+    let all: Vec<(f64, str)> = []
+    for i in h.chats.each() { let m = h.chats.all[i].meta; if m.is_bot() && !m.archived { all.push((m.created, m.id.clone())) } }
+    all.sort_by { (x: (f64, str), y: (f64, str)) -> Ordering => if x.0 < y.0 { Ordering.Less } else if x.0 > y.0 { Ordering.Greater } else { std.Ord.cmp(x.1, y.1) } }
+    [bot_book(h, x.1) for x in all]
+}
+
+fn note_job(mut h: daemon.Host, move work: NoteWork) needs { daemon.Here } {
+    let _ = h.job("notes", .Bots { work: .Note { job: NoteJob { dir: record_dir(h), work: move work, now: h.now } } })
+}
+
+fn write_notes(mut h: daemon.Host, taken: bool) needs { daemon.Here } {
+    let .Some(ask) = h.bots.notes.at else { return }
+    note_job(mut h, .Write { m: ask.m.clone(), bots: [bot_book(h, c) for c in h.bots.notes.held], taken })
+}
+
+/// The Record here is asked to make the changes itself: it has the notebooks open. None running (or it says nothing for
+/// five seconds): its store's written.
+fn record_said(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    if id != h.bots.notes.record { return }
+    match move ev {
+        .Opened => {
+            let .Some(ask) = h.bots.notes.at else { return }
+            h.bots.notes.opened = true
+            h.write(id, "{\"notes\":[${std.text.join([c.raw.clone() for c in own_changes(changes_of(ask.m))], ",")}]}\n")
+            h.after(.Bots, "record", RECORD_WAIT_MS)
+        }
+        .Bytes { bytes } => { for b in bytes { h.bots.notes.said.push(b) }; record_over(mut h) }
+        .Failed { .. } => { h.bots.notes.record = 0; write_notes(mut h, false) }
+        .Closed => record_over(mut h)
+        _ => {}
+    }
+}
+
+fn record_over(mut h: daemon.Host) needs { daemon.Here } {
+    let took = daemon.trimmed(std.text.from_utf8_lossy(h.bots.notes.said.view_of())) == "notes"
+    h.end(h.bots.notes.record)
+    h.cancel(.Bots, "record")
+    h.bots.notes.record = 0
+    if took { write_notes(mut h, true) } else { note_done(mut h, NoteGot { line: "{\"op\":\"notes\",\"error\":${daemon.quoted(words.host_errors.changes_not_taken())}}" }) }
+}
+
+/// It said nothing in its time.
+fn record_late(mut h: daemon.Host) needs { daemon.Here } {
+    if h.bots.notes.record == 0 { return }
+    h.end(h.bots.notes.record)
+    h.bots.notes.record = 0
+    write_notes(mut h, false)
+}
+
+fn note_done(mut h: daemon.Host, move got: NoteGot) needs { daemon.Here } {
+    let .Some(ask) = h.bots.notes.at else { return }
+    let who = ask.who.clone()
+    let held = h.bots.notes.held.clone()
+    h.bots.notes.at = .None
+    h.bots.notes.held = []
+    h.bots.at_shelf.retain(|c| !held.contains(c))
+    for s in got.stamps { h.bots.stamps.insert(s.0.clone(), s.1.clone()) }
+    if got.shared { poke_shared(mut h) }
+    if got.edits != "" && got.edits != h.bots.notes.edits_seen { h.bots.notes.edits_seen = got.edits.clone(); h.info_changed() }
+    if got.wrong != "" { h.fail(who, got.wrong) } else { h.reply_line(who, got.line) }
+    for c in held { next_shelf(mut h, c) }
+    next_note(mut h)
+}
+
+/// What's written looked at again, off the loop: Info's `notes` said anew once it changes.
+fn look_at_notes(mut h: daemon.Host) needs { daemon.Here } {
+    if h.bots.notes.looking || (h.bots.notes.looked > 0 && h.mono < h.bots.notes.looked + 1000) { return }
+    h.bots.notes.looking = true
+    h.bots.notes.looked = h.mono
+    let docs: Vec<str> = []
+    for i in h.chats.each() { if h.chats.all[i].meta.is_bot() { docs.push("${daemon.chats.bot_dir(h.dir, h.chats.all[i].meta)}/docs") } }
+    docs.sort()
+    let _ = h.job("notes look", .Bots { work: .NotesLook { look: NotesLook { dir: record_dir(h), docs, was: h.bots.notes.file.clone() } } })
+}
+
+fn notes_seen(mut h: daemon.Host, got: NotesSeen) {
+    h.bots.notes.looking = false
+    if got.written == "" { return }
+    h.bots.notes.file = got.written.clone()
+    if got.seen != h.bots.notes.seen { h.bots.notes.seen = got.seen.clone(); h.info_changed() }
+}
+
+// ---- off the loop
+
+pub fn notes_look(l: NotesLook) -> NotesSeen needs { std.sys.Fs, daemon.Native } {
+    let key = docs_key(l.docs)
+    let written = "${written_at("${l.dir}/records.json")} $key"
+    if written == l.was { return NotesSeen {} }
+    NotesSeen { written, seen: "${records_stamp(l.dir)}:$key" }
+}
+
+/// Bots' docs as written last, in a word.
+fn docs_key(roots: Vec<str>) -> str needs { std.sys.Fs } {
+    let all = ""
+    for r in roots { key_in(r, mut all) }
+    hashed(all, 12)
+}
+
+fn key_in(root: str, mut all: str) needs { std.sys.Fs } {
+    let (dirs, files) = entries_of(root)
+    for f in files { let at = written_at("${root}/$f"); if at != "" { all.push("${root}/$f:$at;") } }
+    for d in dirs { key_in("${root}/$d", mut all) }
+}
+
+pub fn note_work(move job: NoteJob) -> NoteGot needs { Gits } {
+    let got = NoteGot {}
+    try {
+        match job.work {
+            .List { m, bots, shared } => got.line = notes_listed(job.dir, m.at(), bots, shared)
+            .Write { m, bots, taken } => write_both(job, m, bots, taken, mut got)?
+            .Edit { m } => got.line = edits_op(job.dir, m, job.now)?
+        }
+    } catch { e => got.wrong = e.text }
+    got.edits = written_at("${job.dir}/edits.json")
+    got
+}
+
+fn edits_op(dir: str, m: daemon.Message, now: f64) -> str needs { Files } fails { daemon.Said } {
+    let d = EditDesk {}
+    try { let r = read_records(dir)?; d.edits = read_edits(dir, r, now)?; d.books = r.books.clone() } catch { e => fail wrong("Record's store here: ${e.text}") }
+    let f = d.op(m.op, m.at(), now)?
+    if d.changed { try { write_edits(dir, d.edits)? } catch { e => fail wrong("edits.json: ${e.text}") } }
+    if m.op == "edits" || m.op == "edit_adopt" { f.text("stamp", written_at("${dir}/edits.json")) }
+    f.finish()
+}
+
+/// The notebooks here the asker hasn't as they are (`have`: its own's digests), and every one's id.
+fn notes_listed(dir: str, c: std.json.Cursor, bots: Vec<BotBook>, shared: str) -> str needs { Gits } {
+    let have = if daemon.node_at(c, "have") is .Some(x) { texts_by_name(x) } else { std.BTreeMap.new<str, str>() }
+    let sent: Vec<str> = []
+    let ids: Vec<str> = []
+    let f = daemon.Fields.op("notes")
+    let r = try { read_records(dir)? } catch { e => { f.raw("notebooks", "[]"); f.text("error", e.text); return f.finish() } }
+    let size: u64 = 2
+    for b in r.books {
+        if b.id == "" { continue }
+        ids.push(b.id.clone())
+        if have.get_cloned(b.id) != .Some(b.digest()) { let s = b.said(); size += s.len + 1; sent.push(s) }
+    }
+    if size > NOTES_MOST + 1 { f.raw("notebooks", "[]"); f.text("error", words.host_errors.notebooks_too_big()); return f.finish() }
+    for b in bots {
+        let docs = "${b.folder}/docs"
+        if daemon.is_dir(docs) { try { let _ = docs_folder(b.folder)? } catch { _ => {} } }
+        add_book(have, "$BOT_BOOK${b.chat}", b.name, pages_said(page_texts(docs, NOTES_MOST, false)), mut ids, mut sent)
+    }
+    if shared != "" {
+        let all = page_texts("$shared/docs", NOTES_MOST, true)
+        if !all.contains(HOME_PAGE) { all.insert(HOME_PAGE.clone(), "") }
+        add_book(have, "$BOT_BOOK$SHARED", SHARED_NAME, pages_said(all), mut ids, mut sent)
+    }
+    f.raw("notebooks", "[${std.text.join(sent, ",")}]")
+    f.raw("ids", daemon.quoted_all(ids))
+    f.finish()
+}
+
+fn add_book(have: std.BTreeMap<str, str>, id: str, name: str, pages: std.BTreeMap<str, str>, mut ids: Vec<str>, mut sent: Vec<str>) {
+    ids.push(id.clone())
+    if have.get_cloned(id) != .Some(digest(id, name, pages)) { sent.push(book_said(id, name, pages)) }
+}
+
+/// Docs' texts by path, as pages by name: Ideas/One.md is Ideas:One.
+fn pages_said(texts: std.BTreeMap<str, str>) -> std.BTreeMap<str, str> {
+    let out = std.BTreeMap.new<str, str>()
+    for e in texts.entries_cloned() { let page = e.0[0..e.0.len - 3].clone(); out.insert(std.text.replace(page, "/", ":"), e.1.clone()) }
+    out
+}
+
+/// notes write: Record's own notebooks (unless the Record here has), the edits waiting on a page moved, then Bots' docs.
+fn write_both(job: NoteJob, m: daemon.Message, bots: Vec<BotBook>, taken: bool, mut got: NoteGot) needs { Gits } fails { daemon.Said } {
+    let all = changes_of(m)
+    let own = own_changes(all)
+    let f = daemon.Fields.op("notes")
+    let done: Vec<str> = []
+    let by = ""
+    try {
+        if own.any(|c| c.id == "") { fail wrong("not changes to notebooks") }
+        if taken { by = "record"; done = [c.id.clone() for c in own] }
+        else if own.len() > 0 {
+            let r = read_records(job.dir)?
+            let before = books_written(r.books)
+            done = apply_changes(mut r.books, own, job.now)
+            if books_written(r.books) != before { save_records(job.dir, r)?; by = "file" }
+        }
+        if daemon.node_at(m.at(), "moved") is .Some(moved) { move_edits(job.dir, moved, job.now)? }
+    } catch { e => { f.text("error", e.text); got.line = f.finish(); return } }
+    let conflict = ""
+    let conflicts = daemon.Fields.new()
+    let partial = daemon.Fields.new()
+    let parts = false
+    for c in all {
+        if own.len() == all.len() || !c.id.starts_with(BOT_BOOK) { continue }
+        let chat = c.id[BOT_BOOK.len..c.id.len].clone()
+        let .Some(i) = bots.find_index(|b| b.chat == chat) else { continue }
+        let s = Shelf { folder: bots[i].folder.clone(), stamp: bots[i].stamp.clone() }
+        for x in got.stamps { if x.0 == s.folder { s.stamp = x.1.clone() } }
+        let w = write_book(mut s, c)?
+        got.stamps.push((s.folder.clone(), s.stamp.clone()))
+        if chat == SHARED && w.pages.len() > 0 { got.shared = true }
+        if w.conflict == "" { done.push(c.id.clone()); continue }
+        if conflict == "" { conflict = w.conflict.clone() }
+        conflicts.text(c.id, w.conflict)
+        if w.pages.len() > 0 { partial.raw(c.id, daemon.quoted_all(w.pages)); parts = true }
+    }
+    f.raw("done", daemon.quoted_all(done))
+    if parts { f.raw("written_pages", partial.finish()) } else { let _ = partial.finish() }
+    if conflict != "" { f.raw("conflicts", conflicts.finish()); f.text("error", words.hosts.page_conflict(conflict)) } else { let _ = conflicts.finish() }
+    if by != "" { f.text("by", by) }
+    got.line = f.finish()
+}
+
+/// Edits waiting on pages moved or renamed, moved with them: {notebook: {old name: new name}}.
+fn move_edits(dir: str, moved: std.json.Cursor, now: f64) needs { Files } fails { daemon.Said } {
+    let it = moved
+    if daemon.next_field(mut it) is .None { return }
+    let edits: Vec<wire.Edit> = []
+    try { let r = read_records(dir)?; edits = read_edits(dir, r, now)? } catch { e => fail wrong("Record's store here: ${e.text}") }
+    let changed = false
+    for i in 0..edits.len() {
+        let .Some(pages) = daemon.node_at(moved, edits[i].notebook) else { continue }
+        let .Some(to) = daemon.opt_text(pages, edits[i].page) else { continue }
+        if edits[i].status is .Pending && to != edits[i].page { edits[i].page = to; changed = true }
+    }
+    if changed { try { write_edits(dir, edits)? } catch { e => fail wrong("edits.json: ${e.text}") } }
+}
+
+/// What came of a change to a Bot's docs: the pages written, and the page somebody else changed since, "" for none.
+pub struct WroteBook { pub pages: Vec<str> = [], pub conflict: str = "" }
+struct PageWrite { page: str, path: str, was: Option<str>, text: Option<str> }
+
+/// A change to a Bot's docs. The whole of it's looked at first: a page that can't be put together with what's there leaves
+/// every page as it was.
+pub fn write_book(mut s: Shelf, c: BookChange) -> WroteBook needs { Gits } fails { daemon.Said } {
+    let docs = docs_folder(s.folder)?
+    let out = WroteBook {}
+    let writes: Vec<PageWrite> = []
+    for p in c.pages {
+        let page = p.0.clone()
+        let path = "${std.text.replace(page, ":", "/")}.md"
+        let here = text_in(doc_path(docs, path)?)?
+        if p.1 == here { continue }
+        let base: Option<str> = if c.was is .Some(w) { w.get_cloned(page) } else { .None }
+        let text = p.1.clone()
+        if !(here == base || (base is .None && here == .Some(""))) {
+            let merged: Option<str> = .None
+            if base is .Some(b) { if here is .Some(x) { if text is .Some(t) { merged = client.clean_merge(b, x, t) } } }
+            if merged is .None { out.conflict = page; return out }
+            text = merged
+        }
+        if text is .None && page == "Home" { out.conflict = page; return out }
+        writes.push(PageWrite { page, path, was: here, text })
+    }
+    for w in writes {
+        // (its Bot may write while the page before is put in its history)
+        let at = doc_path(docs, w.path)?
+        if text_in(at)? != w.was { out.conflict = w.page.clone(); return out }
+        if w.text is .Some(t) { let _ = bot_docs(mut s, DocsAsk { action: "write", path: w.path.clone(), text: .Some(t.clone()) })? }
+        else if daemon.is_file(at) {
+            try { std.sys.Fs.remove(at)? } catch { e => fail wrong(daemon.os_text(e, at)) }
+            s.version()?
+        }
+        out.pages.push(w.page.clone())
+    }
+    out
+}

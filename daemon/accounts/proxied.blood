@@ -1,0 +1,481 @@
+/// What runs a model of another host's for a chat here (agent/<member>/<its value>) is run there, reached over a tunnel of the
+/// mesh's; its tools (this host's tool servers, and the host tools: Read, Write, … in the chat's folder) run here and are
+/// carried to it; what it says comes to the chat as a program's lines would, under the run's number in place of a child's.
+namespace daemon.proxied
+
+/// How long what's closed is given to end by itself, and what's killed to say it's gone.
+const GRACE_MS: u64 = 10_000
+const GONE_MS: u64 = 5_000
+const TOOL_MS: u64 = 2_000
+const BEFORE_MS: u64 = 6_000
+const HELLO_MS: u64 = 30_000
+const HOST: str = "host"
+
+/// One of a chat's tool servers.
+pub struct Server { pub name: str, pub argv: Vec<str>, pub env: Vec<(str, str)> = [] }
+
+/// What a run's started with.
+pub struct Start {
+    /// The chat, and the member and its model's value (`daemon.codex.proxied`).
+    pub chat: str
+    pub member: str
+    pub model: str
+    /// The program that runs it there: pi, apple…
+    pub program: str
+    pub cwd: str
+    /// The conversation's own id: pi's session's.
+    pub session: str
+    pub effort: Option<str> = .None
+    pub system: Option<str> = .None
+    pub told: Option<str> = .None
+    pub servers: Vec<Server> = []
+    /// Only what reads, of the host's tools (Meta's).
+    pub reads: bool = false
+    /// Whether its model calls tools, as its host says: one that doesn't starts no servers.
+    pub calls_tools: bool = true
+    /// What its tool servers' environment has besides this process's, and hasn't of it.
+    pub env: Vec<(str, str)> = []
+    pub unset: Vec<str> = []
+}
+
+enum Stage { Loading, Reaching, Hello, Starting, Running, Over }
+
+/// A tool server here, by the far host's number for it.
+struct Relay { conn: i64, child: u64, name: str }
+
+pub struct Run {
+    pub id: u64
+    start: Start
+    host_tools: Vec<str> = []
+    stage: Stage = .Loading
+    tunnel: u64 = 0
+    /// The far host's name.
+    host: str = ""
+    relays: Vec<Relay> = []
+    opened: Vec<str> = []
+    checked: bool = false
+    /// What's said to it before it runs, in its order, and whether that has its end in it.
+    waiting: Vec<str> = []
+    stopped: bool = false
+    /// Told to go: after a grace it's killed; killed, it's given up on.
+    closing: bool = false
+    killed: bool = false
+    /// pi's session: `.None` while a job has it, with what's to be written after.
+    session: Option<Session> = .None
+    writing: bool = false
+    loading: bool = false
+    notices: Vec<str> = []
+    sessions: str = "{}"
+    code: i64 = 0
+    /// pi here has its session now: nothing more of this run's is written in it.
+    let_go: bool = false
+}
+
+pub enum Work { Load { session: Session }, Take { session: Session, said: str } }
+pub enum Got { Loaded { session: Session, packed: Option<str> }, Took { session: Session, kept: bool } }
+
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .Load { session } => { let s = move session; s.load(); let packed = s.packed(); .Loaded { session: move s, packed } }
+        .Take { session, said } => { let s = move session; let kept = s.take(said); .Took { session: move s, kept } }
+    }
+}
+
+fn at(h: daemon.Host, id: u64) -> Option<u64> { h.accounts.proxied.find_index({ r => r.id == id }) }
+
+fn say(mut h: daemon.Host, id: u64, line: str) {
+    let .Some(i) = at(h, id) else { return }
+    let tunnel = h.accounts.proxied[i].tunnel
+    if tunnel != 0 { daemon.mesh.say_to(mut h, tunnel, line) }
+}
+
+/// What the chat hears of its agent.
+fn tell(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let chat = h.accounts.proxied[i].start.chat.clone()
+    daemon.child(mut h, .Chats, id, chat, move ev)
+}
+
+/// A note in the chat; `warn`: one shown over its reply too.
+fn note(mut h: daemon.Host, id: u64, text: str, warn: bool) needs { daemon.Here } {
+    let f = daemon.Fields.new()
+    f.text("type", "_stderr")
+    f.text("text", text)
+    if warn { f.flag("warn", true) }
+    tell(mut h, id, .Line { text: f.finish() })
+}
+
+/// Runs it: its number, by which it's written to (`input`), and by which the chats' `child` hears its lines and its end.
+pub fn start(mut h: daemon.Host, move s: Start) -> u64 needs { daemon.Here } {
+    let id = h.token()
+    let host_tools = daemon.tools.wanted(if s.reads { .Some(daemon.tools.READS.to_vec()) } else { .None })
+    s.servers.retain { v => v.name != HOST && v.argv.len() > 0 && daemon.is_id(v.name) }
+    // (Apple's window is too small for them beside Meta's own: as here, it has the app's alone)
+    if !(s.program == "apple" && s.reads) {
+        s.servers.push(Server { name: HOST, argv: [h.exe.clone(), "tools", "--cwd", s.cwd.clone(), "--only", std.text.join(host_tools, ",")] })
+    }
+    let pi = s.program == "pi"
+    let session = Session { root: daemon.join(daemon.codex.Where { vars: h.vars.clone(), home: h.home.clone() }.pi_dir(), "sessions"), id: s.session.clone(), cwd: s.cwd.clone() }
+    h.accounts.proxied.push(Run { id, start: move s, host_tools })
+    if !pi { reach(mut h, id); return id }
+    if at(h, id) is .Some(i) { h.accounts.proxied[i].session = .Some(move session) }
+    // (one of the same session's that's still ending: its last entries are written first, waited for so long)
+    if before(h, id) { h.after(.Accounts, "run-wait:$id", BEFORE_MS) } else { load(mut h, id) }
+    id
+}
+
+/// Whether another run of the same session of pi's is still here.
+fn before(h: daemon.Host, id: u64) -> bool {
+    let .Some(i) = at(h, id) else { return false }
+    let session = h.accounts.proxied[i].start.session.clone()
+    h.accounts.proxied.find_index({ r => r.id != id && r.start.program == "pi" && r.start.session == session }) is .Some(_)
+}
+
+/// pi's session here read, for pi to take up there.
+fn load(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].loading || !(h.accounts.proxied[i].stage is .Loading) { return }
+    let .Some(session) = move std.mem.take(mut h.accounts.proxied[i].session) else { return }
+    h.accounts.proxied[i].loading = true
+    h.cancel(.Accounts, "run-wait:$id")
+    let _ = h.job("run-load:$id", .Accounts { work: .Proxied { work: .Load { session: move session } } })
+}
+
+fn reach(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let (member, chat) = (h.accounts.proxied[i].start.member.clone(), h.accounts.proxied[i].start.chat.clone())
+    h.accounts.proxied[i].stage = .Reaching
+    let tunnel = daemon.mesh.reach(mut h, .Accounts, "run:$id", member, .None, chat)
+    if at(h, id) is .Some(j) { h.accounts.proxied[j].tunnel = tunnel }
+}
+
+// ---- what the chat says to it
+
+/// A line for it, in Claude Code's terms.
+pub fn input(mut h: daemon.Host, id: u64, line: str) {
+    let f = daemon.Fields.op("in")
+    f.text("line", line)
+    to_run(mut h, id, f.finish())
+}
+
+fn to_run(mut h: daemon.Host, id: u64, line: str) {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].stage is .Running { if !h.accounts.proxied[i].killed { say(mut h, id, line) } } else { h.accounts.proxied[i].waiting.push(line.clone()) }
+}
+
+/// Its input's over: it ends by itself, or is killed after a grace.
+pub fn close(mut h: daemon.Host, id: u64) {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].closing || h.accounts.proxied[i].killed { return }
+    h.accounts.proxied[i].closing = true
+    to_run(mut h, id, "{\"op\":\"close\"}")
+    // (before it runs, its grace is from when it does)
+    if h.accounts.proxied[i].stage is .Running { h.after(.Accounts, "run-late:$id", GRACE_MS) }
+}
+
+/// Whether an agent's number is one of these runs'.
+pub fn runs(h: daemon.Host, id: u64) -> bool { at(h, id) is .Some(_) }
+
+/// It's to go now, in the loop's next turn: its chat may be in the middle of something.
+pub fn end_soon(mut h: daemon.Host, id: u64) { h.after(.Accounts, "run-end:$id", 0) }
+
+/// pi's started here on a session: no run elsewhere writes to it from now on.
+pub fn release(mut h: daemon.Host, session: str) {
+    for i in 0..h.accounts.proxied.len() { if h.accounts.proxied[i].start.session == session { h.accounts.proxied[i].let_go = true } }
+}
+
+/// It goes now: one that isn't running yet is let go of, and what's started there ends with its tunnel.
+fn kill(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].killed || h.accounts.proxied[i].stage is .Over { return }
+    h.accounts.proxied[i].killed = true
+    if !(h.accounts.proxied[i].stage is .Running) { return end(mut h, id, -1) }
+    say(mut h, id, "{\"op\":\"kill\"}")
+    h.after(.Accounts, "run-late:$id", GONE_MS)
+}
+
+/// A timer of a run's: `what:id`.
+pub fn tick(mut h: daemon.Host, what: str, id: u64) needs { daemon.Here } {
+    // (`id`: the tool server's)
+    if what == "run-tool" { return h.kill(id) }
+    if what == "run-wait" { return load(mut h, id) }
+    if what == "run-end" { return kill(mut h, id) }
+    let .Some(i) = at(h, id) else { return }
+    if what == "run-ping" {
+        say(mut h, id, "{\"op\":\"ping\"}")
+        return h.after(.Accounts, "run-ping:$id", daemon.constants.PING_S.to_u64() * 1000)
+    }
+    if h.accounts.proxied[i].stage is .Hello || h.accounts.proxied[i].stage is .Starting { return unanswered(mut h, id) }
+    if h.accounts.proxied[i].killed { return end(mut h, id, -1) }
+    kill(mut h, id)
+}
+
+fn unanswered(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let r = h.accounts.proxied[i].stage is .Hello
+    let short = daemon.shorten(h.accounts.proxied[i].start.member, 8)
+    if r { note(mut h, id, words.agent_proxy.unreachable(short, "$short didn't answer"), false) }
+    else { note(mut h, id, words.agent_proxy.didnt_run(h.accounts.proxied[i].host, words.agent_proxy.no_answer()), false) }
+    end(mut h, id, 1)
+}
+
+// ---- pi's session
+
+pub fn worked(mut h: daemon.Host, id: u64, move got: Got) needs { daemon.Here } {
+    match move got {
+        .Loaded { session, packed } => {
+            let .Some(i) = at(h, id) else { return }
+            h.accounts.proxied[i].session = .Some(move session)
+            h.accounts.proxied[i].loading = false
+            if h.accounts.proxied[i].stage is .Over { return over(mut h, id) }
+            let .Some(text) = packed else { note(mut h, id, words.agent_proxy.pi_too_big(), false); return end(mut h, id, 1) }
+            h.accounts.proxied[i].sessions = text
+            reach(mut h, id)
+        }
+        .Took { session, kept } => {
+            let .Some(i) = at(h, id) else { return }
+            h.accounts.proxied[i].session = .Some(move session)
+            h.accounts.proxied[i].writing = false
+            if !kept { note(mut h, id, words.agent_proxy.pi_not_kept(), false) }
+            write_next(mut h, id)
+        }
+    }
+}
+
+/// The next of what pi said of its session, in order; and the run's end, once all of it's written.
+fn write_next(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].writing { return }
+    if h.accounts.proxied[i].let_go { h.accounts.proxied[i].notices.clear() }
+    if h.accounts.proxied[i].notices.len() == 0 { if h.accounts.proxied[i].stage is .Over { over(mut h, id) }; return }
+    let .Some(s) = move std.mem.take(mut h.accounts.proxied[i].session) else { return }
+    let said = h.accounts.proxied[i].notices[0].clone()
+    let _ = h.accounts.proxied[i].notices.try_remove(0)
+    h.accounts.proxied[i].writing = true
+    let _ = h.job("run-took:$id", .Accounts { work: .Proxied { work: .Take { session: move s, said } } })
+}
+
+// ---- its tunnel
+
+/// What the far host is asked to run.
+fn asked(r: Run) -> str {
+    let f = daemon.Fields.op("agent")
+    f.int("req", 1)
+    f.text("model", r.start.model)
+    f.text("mode", "default")
+    f.opt_text("effort", if r.start.program == "pi" { r.start.effort.clone() } else { .None })
+    f.text("resume", r.start.session)
+    f.opt_text("system_prompt", r.start.system)
+    f.flag("persist", true)
+    f.opt_text("append_system_prompt", if r.start.program == "pi" { r.start.told.clone() } else { .None })
+    let names: Vec<str> = [s.name.clone() for s in r.start.servers]
+    names.sort()
+    f.raw("servers", daemon.quoted_all(names))
+    f.text("cwd", r.start.cwd)
+    if r.start.program == "pi" { f.raw("sessions", r.sessions) }
+    f.finish()
+}
+
+/// A tunnel's, or a tool server's, news: `tag` is `run:id`, or `run-tool:id:conn`.
+pub fn child(mut h: daemon.Host, child: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    let parts = std.text.split(tag, ":")
+    let id = (daemon.parse_int(parts[1]) ?? 0).to_u64()
+    if parts[0] == "run-tool" { return tool_said(mut h, id, daemon.parse_int(parts[2]) ?? 0, child, move ev) }
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].tunnel != child && h.accounts.proxied[i].tunnel != 0 { return }
+    match move ev {
+        .Opened => {
+            h.accounts.proxied[i].stage = .Hello
+            h.after(.Accounts, "run-late:$id", HELLO_MS)
+            say(mut h, id, "{\"op\":\"hello\",\"client\":\"tool\",\"version\":${daemon.constants.VERSION}}")
+        }
+        .Failed { why } => {
+            h.accounts.proxied[i].tunnel = 0
+            // (once it's been reached, however the link went: gone)
+            if h.accounts.proxied[i].stage is .Running { note(mut h, id, words.agent_proxy.connection_gone(), false); return end(mut h, id, 1) }
+            if h.accounts.proxied[i].stage is .Starting { return unanswered(mut h, id) }
+            note(mut h, id, words.agent_proxy.unreachable(daemon.shorten(h.accounts.proxied[i].start.member, 8), why), false)
+            end(mut h, id, 1)
+        }
+        .Line { text } => told(mut h, id, text),
+        .Closed => {
+            h.accounts.proxied[i].tunnel = 0
+            if h.accounts.proxied[i].stage is .Running { note(mut h, id, words.agent_proxy.connection_gone(), false); return end(mut h, id, 1) }
+            unanswered(mut h, id)
+        }
+        _ => {}
+    }
+}
+
+/// A line of the far host's.
+fn told(mut h: daemon.Host, id: u64, line: str) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let m = daemon.cursor(line)
+    let op = daemon.text_at(m, "op")
+    if op == "ping" { return }
+    match h.accounts.proxied[i].stage {
+        .Hello => {
+            let short = daemon.shorten(h.accounts.proxied[i].start.member, 8)
+            if op != "hello" { note(mut h, id, words.agent_proxy.unreachable(short, "$short isn't a Baude host"), false); return end(mut h, id, 1) }
+            let name = if daemon.node_at(m, "server") is .Some(s) { daemon.text_at(s, "name") } else { "" }
+            h.accounts.proxied[i].host = if name == "" { short } else { name }
+            h.accounts.proxied[i].stage = .Starting
+            h.after(.Accounts, "run-late:$id", (daemon.constants.OPEN_S.to_u64() + 60) * 1000)
+            let ask = asked(h.accounts.proxied[i])
+            h.accounts.proxied[i].sessions = "{}"
+            say(mut h, id, ask)
+        }
+        .Starting => {
+            if op != "agent_started" {
+                let (error, detail) = (daemon.text_at(m, "error"), daemon.text_at(m, "detail"))
+                let why = if error == "" { words.agent_proxy.no_answer() } else if detail == "" { error } else { "$error: $detail" }
+                note(mut h, id, words.agent_proxy.didnt_run(h.accounts.proxied[i].host, why), false)
+                return end(mut h, id, 1)
+            }
+            h.accounts.proxied[i].stage = .Running
+            if h.accounts.proxied[i].closing { h.after(.Accounts, "run-late:$id", GRACE_MS) } else { h.cancel(.Accounts, "run-late:$id") }
+            h.after(.Accounts, "run-ping:$id", daemon.constants.PING_S.to_u64() * 1000)
+            for w in std.mem.take(mut h.accounts.proxied[i].waiting) { say(mut h, id, w) }
+        }
+        .Running => heard(mut h, id, op, m),
+        _ => {}
+    }
+}
+
+fn heard(mut h: daemon.Host, id: u64, op: str, m: std.json.Cursor) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    match op {
+        "out" => out(mut h, id, daemon.opt_text(m, "line") ?? daemon.raw_at(m, "line")),
+        "err" => note(mut h, id, daemon.opt_text(m, "line") ?? "", false),
+        "exit" => end(mut h, id, daemon.opt_int(m, "code") ?? 1),
+        "mcp_open" => open(mut h, id, daemon.opt_int(m, "conn"), daemon.text_at(m, "name")),
+        "mcp" => {
+            let (conn, line) = (daemon.opt_int(m, "conn") ?? -1, daemon.opt_text(m, "line"))
+            if line is .Some(l) { for r in h.accounts.proxied[i].relays { if r.conn == conn { h.write(r.child, "$l\n"); return } } }
+        }
+        "mcp_close" => { if daemon.opt_int(m, "conn") is .Some(conn) { shut(mut h, id, conn) } }
+        _ => {}
+    }
+}
+
+/// A line of what its program says.
+fn out(mut h: daemon.Host, id: u64, line: str) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if !daemon.is_json(line) { return note(mut h, id, line, false) }
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) { return }
+    let kind = daemon.text_at(c, "type")
+    if kind == "system" && daemon.text_at(c, "subtype") == "baude_pi_session" {
+        if h.accounts.proxied[i].start.program != "pi" { return note(mut h, id, words.agent_proxy.pi_not_kept(), false) }
+        h.accounts.proxied[i].notices.push(line.clone())
+        return write_next(mut h, id)
+    }
+    if kind == "stream_event" || kind == "control_request" { check(mut h, id) }
+    // (its tools on this host named as they'd be if it ran here)
+    let text = line.clone()
+    if line.contains(HOST_TOOL) { if daemon.js.parse(line) is .Some(v) { text = daemon.js.line_of(bare(v)) } }
+    tell(mut h, id, .Line { text })
+}
+
+/// Once, as the model first says anything: the chat's told if any of its tool servers never reached the program there, as the
+/// model would otherwise make up what they'd have said.
+fn check(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].checked { return }
+    h.accounts.proxied[i].checked = true
+    if !h.accounts.proxied[i].start.calls_tools { return }
+    let opened = h.accounts.proxied[i].opened.clone()
+    let missing: Vec<str> = [s.name.clone() for s in h.accounts.proxied[i].start.servers if !opened.contains(s.name)]
+    if missing.len() == 0 { return }
+    missing.sort()
+    let which: Vec<str> = [if n == HOST { words.agent_proxy.chat_tools(std.text.join(h.accounts.proxied[i].host_tools, ", ")) } else { words.agent_proxy.server_tools(capital(n)) } for n in missing]
+    note(mut h, id, words.agent_proxy.tools_missing(capital(std.text.join(which, " and ")), h.accounts.proxied[i].host), true)
+}
+
+fn capital(t: str) -> str { if t.len == 0 { "" } else { "${std.text.upper(t[0..1])}${t[1..t.len]}" } }
+
+// ---- its tool servers
+
+/// One of them started here for it (`conn`: its number there), its lines carried both ways.
+fn open(mut h: daemon.Host, id: u64, conn: Option<i64>, name: str) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let known = h.accounts.proxied[i].start.servers.find_index({ s => s.name == name })
+    let .Some(n) = conn else { return say(mut h, id, "{\"op\":\"mcp_close\"}") }
+    let .Some(k) = known else { return say(mut h, id, "{\"op\":\"mcp_close\",\"conn\":$n}") }
+    let s = h.accounts.proxied[i].start.servers[k].clone()
+    let c = daemon.Command { argv: s.argv.clone(), cwd: h.accounts.proxied[i].start.cwd.clone(), input: true, err: .Drop }
+    for e in h.accounts.proxied[i].start.env { c.env.push((e.0.clone(), e.1.clone())) }
+    for e in s.env { c.env.push((e.0.clone(), e.1.clone())) }
+    for u in h.accounts.proxied[i].start.unset { c.unset.push(u.clone()) }
+    let child = h.child(.Accounts, "run-tool:$id:$n", move c)
+    h.accounts.proxied[i].relays.push(Relay { conn: n, child, name: name.clone() })
+}
+
+fn tool_said(mut h: daemon.Host, id: u64, conn: i64, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let .Some(k) = h.accounts.proxied[i].relays.find_index({ r => r.child == child }) else { return }
+    match move ev {
+        .Opened => { let name = h.accounts.proxied[i].relays[k].name.clone(); h.accounts.proxied[i].opened.push(name) }
+        .Line { text } => {
+            if text.trim() == "" { return }
+            let f = daemon.Fields.op("mcp")
+            f.int("conn", conn)
+            f.text("line", text)
+            say(mut h, id, f.finish())
+        }
+        .Failed { why } => {
+            let name = h.accounts.proxied[i].relays[k].name.clone()
+            let _ = h.accounts.proxied[i].relays.try_remove(k)
+            note(mut h, id, words.agent_proxy.tools_not_started(name, why), false)
+            say(mut h, id, "{\"op\":\"mcp_close\",\"conn\":$conn}")
+        }
+        .Closed | .Exit { .. } => {
+            let _ = h.accounts.proxied[i].relays.try_remove(k)
+            h.after(.Accounts, "run-tool:$child", TOOL_MS)
+            say(mut h, id, "{\"op\":\"mcp_close\",\"conn\":$conn}")
+        }
+        _ => {}
+    }
+}
+
+/// The far program's done with one: its input closed, and killed if that doesn't end it.
+fn shut(mut h: daemon.Host, id: u64, conn: i64) {
+    let .Some(i) = at(h, id) else { return }
+    let .Some(k) = h.accounts.proxied[i].relays.find_index({ r => r.conn == conn }) else { return }
+    let child = h.accounts.proxied[i].relays[k].child
+    let _ = h.accounts.proxied[i].relays.try_remove(k)
+    h.close_input(child)
+    h.after(.Accounts, "run-tool:$child", TOOL_MS)
+}
+
+// ---- its end
+
+/// Its tool servers closed, its tunnel let go of, and the chat told it's gone, once pi's session is written.
+fn end(mut h: daemon.Host, id: u64, code: i64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    if h.accounts.proxied[i].stage is .Over { return }
+    let loading = h.accounts.proxied[i].loading
+    h.cancel(.Accounts, "run-wait:$id")
+    h.accounts.proxied[i].stage = .Over
+    h.accounts.proxied[i].code = code
+    h.cancel(.Accounts, "run-late:$id")
+    h.cancel(.Accounts, "run-ping:$id")
+    h.cancel(.Accounts, "run-end:$id")
+    let conns: Vec<i64> = [r.conn for r in h.accounts.proxied[i].relays]
+    for c in conns { shut(mut h, id, c) }
+    let tunnel = h.accounts.proxied[i].tunnel
+    h.accounts.proxied[i].tunnel = 0
+    if tunnel != 0 { daemon.mesh.leave_member(mut h, tunnel) }
+    if !loading { write_next(mut h, id) }
+}
+
+fn over(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = at(h, id) else { return }
+    let code = h.accounts.proxied[i].code
+    tell(mut h, id, .Exit { code, signal: 0 })
+    let .Some(j) = at(h, id) else { return }
+    let .Some(gone) = h.accounts.proxied.try_remove(j) else { return }
+    // (the next of its session's, waiting for this)
+    let next = h.accounts.proxied.find_index({ r => (r.stage is .Loading) && !r.loading && r.start.session == gone.start.session })
+    if next is .Some(n) { let id = h.accounts.proxied[n].id; load(mut h, id) }
+}

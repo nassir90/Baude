@@ -1,0 +1,311 @@
+/// A tool's permission and Claude's questions, asked in a chat and answered by the person: what each press sends, and
+/// that an answer always reaches its host. One given while the connection's gone is kept, and sent as the host next
+/// lists the ask still waiting; answered elsewhere, it's dropped.
+namespace client
+
+/// How an ask was answered. Always: allowed, and its tool never asked about again in this chat.
+@derive(Copy, Eq) pub enum AskPress { Allow, Always, Deny, Skip, Answer }
+
+/// What its buttons are: live; pressed, the host yet to take it (dimmed); or gone, though an older list may still have
+/// the ask.
+@derive(Copy, Eq, Show) pub enum AskLook { Live, Pressed, Gone }
+
+@derive(Copy, Eq) enum Sending { Going, Kept, Taken }
+
+struct AskAnswer { chat: Item, request: str, body: str, sending: Sending }
+
+struct AskForm { chat: Item, from: str, request: str, form: QuestionForm }
+
+pub struct AskState {
+    answers: Vec<AskAnswer> = []
+    forms: Vec<AskForm> = []
+    /// Forms half filled in before a restart, till each is made again: only what was picked and written in them.
+    back: Vec<AskForm> = []
+    /// Folders asked to be trusted, by host: true once they are.
+    trusted: Map<str, bool> = Map.new<str, bool>()
+}
+
+/// An ask as a card says it. `always`, `skip` and the rest are the buttons' words, "" for one it hasn't.
+pub struct AskCard {
+    pub request: str
+    /// Its tool, as it's named everywhere.
+    pub tool: str
+    /// What it would do, for a card of its own.
+    pub about: str
+    /// Claude's own question: a form with Answer and Skip, never Allow and Deny.
+    pub question: bool
+    pub allow: str = ""
+    pub always: str = ""
+    pub deny: str = ""
+    pub answer: str = ""
+    pub skip: str = ""
+    pub circumvent: str = ""
+    pub look: AskLook = .Live
+}
+
+pub fn AskState.card(s: AskState, hosts: Vec<Host>, chat: Item, x: wire.Ask) -> AskCard {
+    let question = x.tool == "AskUserQuestion"
+    let c = AskCard { request: x.request_id.clone(), tool: ask_label(x.tool, if joined(hosts, chat.host) is .Some(h) { hosts[h].info.tool_names.clone() } else { wire.ToolNames {} }), about: ask_about(x.input), question, look: s.look(chat, x.request_id) }
+    if question {
+        c.answer = words.asks.answer()
+        c.skip = words.asks.skip()
+        return c
+    }
+    c.allow = words.common.allow()
+    c.deny = words.common.deny()
+    // No tool named: nothing to allow always. Named by its tool, never by its call: a script made the button huge.
+    // (nor where you're below Host Write: its host takes no rule for later from you)
+    let may = if joined(hosts, chat.host) is .Some(i) { (hosts[i].level ?? .HostWrite).has(.HostWrite) } else { true }
+    if x.tool != "" && may { c.always = words.asks.always_allow(c.tool) }
+    if hands_over(hosts, chat.host) { c.circumvent = words.circumvent.button() }
+    c
+}
+
+/// What a notification says of a chat's ask.
+pub fn ask_notice(x: wire.Ask, who: str) -> str {
+    if x.tool == "AskUserQuestion" { words.asks.has_question_for_you(who) } else { words.asks.waiting_for_tool(plain_line(permission_title(x), NOTICE_CHARS)) }
+}
+
+/// Whether a chat's permission can be handed to a chat on another model: its host does that, and has models.
+pub fn hands_over(hosts: Vec<Host>, host: str) -> bool {
+    let .Some(i) = joined(hosts, host) else { return false }
+    hosts[i].info.ops.contains("circumvent") && hosts[i].info.models.len() > 0
+}
+
+fn AskState.find(s: AskState, chat: Item, request: str) -> Option<u64> { s.answers.find_index(|x| x.request == request && x.chat == chat) }
+
+pub fn AskState.look(s: AskState, chat: Item, request: str) -> AskLook {
+    let .Some(i) = s.find(chat, request) else { return .Live }
+    if s.answers[i].sending is .Taken { .Gone } else { .Pressed }
+}
+
+/// A chat's asks still to be answered here, those pressed and not taken yet among them.
+pub fn AskState.waiting(s: AskState, chat: Item, asks: Vec<wire.Ask>) -> Vec<wire.Ask> {
+    [x.clone() for x in asks if !(s.look(chat, x.request_id) is .Gone)]
+}
+
+/// The agent's answer to `can_use_tool`, as it reads it.
+pub fn permission_answer(request: str, how: AskPress, input: str = "") -> str {
+    // What the agent is told, not the person: the same words from every app.
+    let said = match how {
+        .Allow | .Always => "{\"behavior\":\"allow\"}"
+        .Deny => "{\"behavior\":\"deny\",\"message\":\"The user denied this tool use.\"}"
+        .Skip => "{\"behavior\":\"deny\",\"message\":\"The user chose not to answer. Carry on without their answers, or ask in your reply.\"}"
+        .Answer => "{\"behavior\":\"allow\",\"updatedInput\":${input}}"
+    }
+    "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${quoted(request)},\"response\":${said}}}"
+}
+
+/// A button pressed. `input`: the call's own, for the answers to go back in (the ask's comes cut short); "" when no call
+/// shown has it. Pressed again, nothing more is sent.
+pub fn AskState.press(mut s: AskState, hosts: Vec<Host>, chat: Item, x: wire.Ask, how: AskPress, input: str = "") -> Did {
+    if s.find(chat, x.request_id) is .Some(_) { return Did.none() }
+    let filled = ""
+    if how is .Answer {
+        let given = if input != "" { input } else { x.input }
+        let .Some(i) = s.form_at(chat, x.request_id) else { return Did.none() }
+        if !s.forms[i].form.ready() { return Did.none() }
+        filled = s.forms[i].form.filled(given)
+    }
+    let there = joined(hosts, chat.host) is .Some(_)
+    let did = Did.none()
+    if how is .Always && x.tool != "" && there {
+        did.ask.push(Request { host: chat.host.clone(), tag: "always:${x.tool}", body: wire.AlwaysAllow { session: chat.id.clone(), add: [x.tool.clone()] }.write() })
+    }
+    let body = wire.Input { session: chat.id.clone(), msg: .Some(permission_answer(x.request_id, how, filled)) }.write()
+    s.answers.push(AskAnswer { chat: chat.clone(), request: x.request_id.clone(), body: move body, sending: if there { .Going } else { .Kept } })
+    if there { did.ask.push(s.sent(s.answers.len() - 1)) }
+    did
+}
+
+fn AskState.sent(s: AskState, i: u64) -> Request {
+    let x = s.answers[i]
+    Request { host: x.chat.host.clone(), tag: "answer:${x.request}\n${x.chat.id}", body: x.body.clone() }
+}
+
+/// A permission handed to a new chat on `model`, which does it and tells this one what came of it; its host answers the
+/// ask no.
+pub fn AskState.hand_over(mut s: AskState, hosts: Vec<Host>, chat: Item, request: str, model: str) -> Did {
+    if s.find(chat, request) is .Some(_) { return Did.none() }
+    if joined(hosts, chat.host) is .None { return Did.told(words.circumvent.refused(words.sidebar.no_connection())) }
+    s.answers.push(AskAnswer { chat: chat.clone(), request: request.clone(), body: "", sending: .Going })
+    let body = wire.Circumvent { session: chat.id.clone(), request: .Some(request.clone()), model: .Some(model.clone()) }.write()
+    Did.one(chat.host, "hand:${request}\n${chat.id}", move body)
+}
+
+/// A host's answer to one of these requests.
+pub fn AskState.replied(mut s: AskState, r: Reply) -> Did {
+    let colon = std.text.find_sub_in(r.tag, 0, r.tag.len, ":") ?? r.tag.len
+    let kind = r.tag[0..colon].clone()
+    let rest = r.tag[std.num.min<u64>(colon + 1, r.tag.len)..r.tag.len].clone()
+    let no = refusal(r)
+    if kind == "always" {
+        // The call itself was allowed all the same.
+        if no is .Some(why) { return Did.told(words.asks.not_always_allowed(ask_label(rest), why)) }
+        return Did.none()
+    }
+    if kind == "trust" {
+        let key = "${r.host}\n${rest}"
+        if no is .Some(why) { let _ = s.trusted.remove(key); return Did.told(why.clone()) }
+        s.trusted.insert(move key, true)
+        return Did.none()
+    }
+    let cut = std.text.find_sub_in(rest, 0, rest.len, "\n") ?? rest.len
+    let chat = Item { host: r.host.clone(), id: rest[std.num.min<u64>(cut + 1, rest.len)..rest.len].clone() }
+    // Not there any more: answered elsewhere, and its host's list said so first.
+    let .Some(i) = s.find(chat, rest[0..cut]) else { return Did.none() }
+    let .Some(why) = no else { s.answers[i].sending = .Taken; return Did.none() }
+    if kind == "answer" && r.op == "lost" { s.answers[i].sending = .Kept; return Did.none() }
+    let _ = s.answers.try_remove(i)
+    Did.told(if kind == "hand" { words.circumvent.refused(why) } else { why.clone() })
+}
+
+/// A host has just listed its chats: answers it never had go again where it still lists their asks, and those of asks it
+/// no longer lists are let go of, so an id asked again (an agent started over) is a new ask, its buttons live.
+pub fn AskState.listed(mut s: AskState, hosts: Vec<Host>, host: str) -> Did {
+    let did = Did.none()
+    let .Some(h) = joined(hosts, host) else { return did }
+    s.answers.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
+    s.forms.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
+    s.back.retain(|x| x.chat.host != host || still_asked(hosts[h], x.chat.id, x.request))
+    for i in 0..s.answers.len() {
+        if s.answers[i].chat.host != host || !(s.answers[i].sending is .Kept) { continue }
+        s.answers[i].sending = .Going
+        did.ask.push(s.sent(i))
+    }
+    did
+}
+
+fn still_asked(h: Host, chat: str, request: str) -> bool {
+    let .Some(c) = h.sessions.find_index(|c| c.id == chat) else { return false }
+    h.sessions[c].asks.any(|x| x.request_id == request)
+}
+
+// ---- Claude's questions
+
+fn AskState.form_at(s: AskState, chat: Item, request: str) -> Option<u64> { s.forms.find_index(|x| x.request == request && x.chat == chat) }
+
+/// The questions' form made, if it isn't: before it's drawn, as the ask comes or its chat's opened. What's picked is kept
+/// while another chat's open. `input`: the call's own, or the ask's where no call shown has it.
+/// Whether there's something in it that wasn't.
+pub fn AskState.make_form(mut s: AskState, chat: Item, request: str, input: str) -> bool {
+    if s.form_at(chat, request) is .Some(i) {
+        // The host's list says it cut short: the call's own words, read since, have its options.
+        if s.forms[i].from.len < input.len {
+            let form = QuestionForm.of(input)
+            form.take(s.forms[i].form)
+            s.forms[i].from = input.clone()
+            s.forms[i].form = move form
+            s.given_back(i)
+            return true
+        }
+        return false
+    }
+    s.forms.push(AskForm { chat: chat.clone(), request: request.clone(), from: input.clone(), form: QuestionForm.of(input) })
+    s.given_back(s.forms.len() - 1)
+    true
+}
+
+/// What was in it before a restart, once it has the questions that was for.
+fn AskState.given_back(mut s: AskState, i: u64) {
+    if s.forms[i].form.questions.len() == 0 { return }
+    let at = s.back.find_index(|x| x.request == s.forms[i].request && x.chat == s.forms[i].chat)
+    let .Some(k) = at else { return }
+    let was = s.back[k].form
+    s.forms[i].form.take(was)
+    // (a host cuts what it lists of an ask: what was picked waits for the options to be there)
+    if s.forms[i].form.has_room(was) { let _ = s.back.try_remove(k) }
+}
+
+/// The forms half filled in, for a restart: a JSON list, "" for none.
+pub fn AskState.kept(s: AskState) -> str {
+    let out = ""
+    for x in s.forms { if x.form.begun() && s.find(x.chat, x.request) is .None && !s.back.any(|b| b.request == x.request && b.chat == x.chat) { out.push("${if out == "" { "" } else { "," }}${form_kept(x)}") } }
+    for x in s.back { out.push("${if out == "" { "" } else { "," }}${form_kept(x)}") }
+    if out == "" { out } else { "[${out}]" }
+}
+
+fn form_kept(x: AskForm) -> str {
+    let out = "{\"host\":${quoted(x.chat.host)},\"chat\":${quoted(x.chat.id)},\"request\":${quoted(x.request)},\"questions\":["  // (untyped: this app's own file, kept by the shell)
+    for i in 0..x.form.questions.len() {
+        let q = x.form.questions[i]
+        out.push("${if i > 0 { "," } else { "" }}{\"question\":${quoted(q.question)},\"other\":${q.other},\"own\":${quoted(q.own)},\"picked\":[")
+        for k in 0..q.picked.len() { out.push("${if k > 0 { "," } else { "" }}{\"on\":${q.picked[k]}}") }
+        out.push("]}")
+    }
+    out.push("]}")
+    out
+}
+
+/// Those back as the app starts, before their chats are read. Each window has them: one that's here already stays.
+pub fn AskState.restore(mut s: AskState, kept: std.json.Cursor) {
+    let all = kept
+    while next_of(mut all) is .Some(x) {
+        let (chat, request) = (Item { host: text_at(x, "host"), id: text_at(x, "chat") }, text_at(x, "request"))  // (untyped: this app's own file, kept by the shell)
+        if request == "" || s.form_at(chat, request) is .Some(_) || s.back.any(|b| b.request == request && b.chat == chat) { continue }
+        let form = QuestionForm { questions: [] }
+        if node_at(x, "questions") is .Some(found) {
+            let list = found
+            while next_of(mut list) is .Some(q) {
+                let picked: Vec<bool> = []
+                if node_at(q, "picked") is .Some(on) { let each = on; while next_of(mut each) is .Some(p) { picked.push(flag_at(p, "on")) } }  // (untyped: this app's own file, kept by the shell)
+                form.questions.push(FormQuestion { question: text_at(q, "question"), header: "", options: [], many: false, picked: move picked, other: flag_at(q, "other"), own: text_at(q, "own") })  // (untyped: this app's own file, kept by the shell)
+            }
+        }
+        s.back.push(AskForm { chat: move chat, from: "", request: move request, form: move form })
+    }
+}
+
+pub fn AskState.form(s: AskState, chat: Item, request: str) -> Option<view QuestionForm> {
+    let .Some(i) = s.form_at(chat, request) else { return .None }
+    .Some(s.forms[i].form)
+}
+
+/// An option pressed, or Other (`.None`).
+pub fn AskState.pick(mut s: AskState, chat: Item, request: str, question: u64, at: Option<u64>) {
+    if !(s.look(chat, request) is .Live) { return }
+    if s.form_at(chat, request) is .Some(i) { s.forms[i].form.pick(question, at) }
+}
+
+/// The person's own answer, as it's typed under Other.
+pub fn AskState.own_words(mut s: AskState, chat: Item, request: str, question: u64, move text: str) {
+    if s.form_at(chat, request) is .Some(i) { if question < s.forms[i].form.questions.len() { s.forms[i].form.questions[question].own = move text } }
+}
+
+// ---- a folder Claude doesn't trust yet
+
+/// Claude's line saying so: the folder, the .claude.json its trust is written in, and how many of its rules it ignores.
+pub struct Untrusted { pub folder: str, pub config: str, pub rules: u64 }
+
+/// It, read out of what Claude wrote; .None for any other line. The note's words are `words.chat_notes.untrusted`.
+pub fn untrusted(text: str) -> Option<Untrusted> {
+    let .Some(at) = after(text, 0, "Ignoring ") else { return .None }
+    let end = std.text.skip_bytes(text, at, |b| std.text.is_ascii_digit(b))
+    if end == at || !text[end..text.len].starts_with(" permission") { return .None }
+    let .Some(said) = after(text, end, "this workspace has not been trusted") else { return .None }
+    let .Some(from) = after(text, said, "projects[\"") else { return .None }
+    let .Some(to) = std.text.find_sub_in(text, from, text.len, "\"]") else { return .None }
+    let .Some(file) = after(text, to, "hasTrustDialogAccepted: true in ") else { return .None }
+    let name = ".claude.json"
+    let .Some(stop) = after(text, file, name) else { return .None }
+    if text[file..stop].contains(" ") || to == from { return .None }
+    let rules = try { std.num.parse_i64(text[at..end])?.to_u64() } catch { _ => { return .None } }
+    .Some(Untrusted { folder: text[from..to].clone(), config: text[file..stop].clone(), rules })
+}
+
+/// Where `needle` ends, from `from` on.
+priv fn after(text: str, from: u64, needle: str) -> Option<u64> {
+    let .Some(at) = std.text.find_sub_in(text, from, text.len, needle) else { return .None }
+    .Some(at + needle.len)
+}
+
+/// Trust This Folder pressed: Claude's told, and takes its rules from its next start there.
+pub fn AskState.trust(mut s: AskState, hosts: Vec<Host>, chat: Item, x: Untrusted) -> Did {
+    if joined(hosts, chat.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    // By its host too: the same path on another isn't trusted by it.
+    s.trusted.insert("${chat.host}\n${x.folder}", false)
+    Did.one(chat.host, "trust:${x.folder}", wire.TrustFolder { session: chat.id.clone(), folder: x.folder.clone(), config: x.config.clone() }.write())
+}
+
+/// .None: not asked yet; false: on its way, its button dimmed; true: trusted, `words.chat_notes.trusted_next` said.
+pub fn AskState.trusts(s: AskState, host: str, folder: str) -> Option<bool> { s.trusted.lookup("${host}\n${folder}") }

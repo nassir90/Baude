@@ -1,0 +1,342 @@
+/// A chat on a subscription: which one it's on, moved to another, and stopped, told of and carried on as its limits say.
+namespace daemon.accounts
+
+/// The id of the account a chat's agent runs under ("": the program's own sign-in, or a model on no subscription): the
+/// one picked for it while it waits for its turn's end, else its own.
+pub fn profile_of(h: daemon.Host, place: u64) -> str {
+    let c = h.chats.all[place]
+    let program = daemon.chats.program(c.meta.model)
+    if !is_provider(program) { return "" }
+    h.accounts.moving.get_cloned_str(c.meta.id) ?? c.meta.profile(program)
+}
+
+/// Its subscription's usage key, `.None` for a model on none.
+pub fn subscription(h: daemon.Host, place: u64) -> Option<str> {
+    let program = daemon.chats.program(h.chats.all[place].meta.model)
+    if is_provider(program) { .Some(usage_key(program, profile_of(h, place))) } else { .None }
+}
+
+/// What its listing says of its account: the account, whether it's gone, whether it's disabled.
+pub fn account_listed(h: daemon.Host, place: u64) -> (Option<Account>, bool, bool) {
+    let c = h.chats.all[place]
+    let profile = profile_of(h, place)
+    let account: Option<Account> = if h.accounts.store.find(profile) is .Some(i) { .Some(h.accounts.store.accounts[i].clone()) } else { .None }
+    let disabled = !(c.meta.draft && c.meta.spawned_by is .Some(_)) && (if subscription(h, place) is .Some(k) { h.accounts.store.disabled(k) } else { false })
+    let gone = profile != "" && account is .None
+    (account, gone, disabled)
+}
+
+priv fn has_text(s: Option<str>) -> bool { if s is .Some(t) { t != "" } else { false } }
+
+/// The account new chats on a program's models take from now on; those not written in yet take it too.
+pub fn account_kept(mut h: daemon.Host, program: str, profile: str, move then: Then) needs { daemon.Here } {
+    let writes = try { h.accounts.store.select(program, profile)? } catch { Refused { .. } => return change(mut h, [], move then) }
+    change(mut h, move writes, move then)
+    for i in h.chats.each() {
+        let c = h.chats.all[i]
+        if !c.meta.draft || c.agent is .Some(_) || has_text(c.meta.fork_from) || has_text(c.meta.spawned_by) || c.meta.account_picked { continue }
+        let id = c.meta.id.clone()
+        h.chats.all[i].meta.set_profile(program, profile)
+        daemon.chats.save(mut h, id)
+    }
+    h.changed()
+}
+
+priv fn runs(h: daemon.Host, place: u64) -> bool { if h.chats.all[place].agent is .Some(a) { !a.stopping } else { false } }
+
+/// A subscription's disabled: every chat on it stopped, and listed so.
+pub fn subscription_disabled(mut h: daemon.Host, key: str) needs { daemon.Here } {
+    let stopped: Vec<(str, str, str)> = []
+    for i in h.chats.each() {
+        if (subscription(h, i) ?? "\n") != key { continue }
+        let id = h.chats.all[i].meta.id.clone()
+        // (not carried on onto it, disabled by hand)
+        if h.chats.all[i].meta.resume_at is .Some(_) && !resume_wanted(h, i) {
+            h.chats.all[i].meta.resume_at = .None
+            daemon.chats.save(mut h, id)
+        }
+        if !runs(h, i) { continue }
+        std.sys.Stdio.eprintln("baude-server: ${id}: its subscription's disabled: its agent stopped")
+        if h.chats.all[i].meta.spawned_by is .Some(parent) { stopped.push((id.clone(), title_of(h, i), parent.clone())) }
+        daemon.chats.stop(mut h, id)
+    }
+    for (id, title, parent) in stopped { tell_parent(mut h, id, title, parent, daemon.copy.say_with("child_stopped.disabled", [("chat", daemon.copy.text(title))])) }
+    h.changed()
+}
+
+priv fn title_of(h: daemon.Host, place: u64) -> str { h.chats.all[place].title() ?? words.common.untitled() }
+
+/// A chat another started here has stopped, as its subscription can't carry it on: the one that started it is told.
+priv fn tell_parent(mut h: daemon.Host, id: str, title: str, parent: str, text: str) needs { daemon.Here } {
+    if parent == id || !h.chats.has(parent) { return }
+    let f = daemon.Fields.new()
+    f.text("kind", "chat")
+    f.text("name", title)
+    f.text("host", h.id)
+    f.text("host_name", h.name)
+    f.text("session", id)
+    report(mut h, parent, text, f.finish(), "child-stopped:${id}")
+}
+
+/// A limit's refused a chat's turn till `reset`: kept for its turn's end, and its starter told, once for each reset.
+priv fn limit_said(mut h: daemon.Host, place: u64, reset: f64) needs { daemon.Here } {
+    let id = h.chats.all[place].meta.id.clone()
+    let was = h.accounts.limit_resets.get_cloned_str(id)
+    h.accounts.limit_resets.insert(id.clone(), reset)
+    if was == .Some(reset) { return }
+    let .Some(parent) = h.chats.all[place].meta.spawned_by.clone() else { return }
+    let title = title_of(h, place)
+    let text = daemon.copy.say_with("child_stopped.limit_until", [("chat", daemon.copy.text(title)), ("time", daemon.copy.text(time_said(reset, h.now)))])
+    tell_parent(mut h, id, title, parent, text)
+}
+
+/// A time as it's said here: with its day, if that isn't today.
+fn time_said(at: f64, now: f64) -> str needs { std.sys.Clock } {
+    let day = civil(at, "%Y-%m-%d")
+    let time = civil(at, "%H:%M")
+    if day == civil(now, "%Y-%m-%d") { time } else { "${day} ${time}" }
+}
+
+priv fn civil(at: f64, how: str) -> str needs { std.sys.Clock } {
+    let s = std.time.Timestamp { ns: at.to_i64() * 1_000_000_000 }
+    std.time.format_civil(try { std.time.local(s)? } catch { _ => std.time.utc(s) }, how)
+}
+
+/// When the limit a Claude message says refused its request resets.
+fn claude_limit(m: std.json.Cursor) -> Option<f64> {
+    let kind = daemon.text_at(m, "type")
+    let info = if daemon.node_at(m, "rate_limit_info") is .Some(i) { daemon.raw_of(i) } else { "" }
+    if kind == "assistant" && daemon.text_at(m, "error") == "rate_limit" {
+        for name in ["api_error_params", "apiErrorParams"] {
+            let .Some(p) = daemon.node_at(m, name) else { continue }
+            if daemon.node_at(p, "rate_limit_info") is .Some(i) { if daemon.opt_text(i, "status") is .Some(_) { info = daemon.raw_of(i) } }
+            if daemon.node_at(p, "rateLimitInfo") is .Some(i) { if daemon.opt_text(i, "status") is .Some(_) { info = daemon.raw_of(i) } }
+        }
+    } else if kind != "rate_limit_event" { return .None }
+    if info == "" { return .None }
+    let i = daemon.cursor(info)
+    if daemon.text_at(i, "status") != "rejected" { return .None }
+    if daemon.field(i, "resetsAt") is .Some(r) { reset_time(r) } else { .None }
+}
+
+priv fn whole(m: std.json.Cursor, key: str) -> Option<i64> { if daemon.opt_num(m, key) is .Some(n) { .Some(n.to_i64()) } else { .None } }
+
+/// What a chat's agent said that's the host's own: its account's limits and sign-in (claude's), and an adapter's notes
+/// for the host. True: taken here, not a head's.
+pub fn claude_message(mut h: daemon.Host, id: str, m: std.json.Cursor) -> bool needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return false }
+    let (kind, reset) = (daemon.text_at(m, "type"), daemon.opt_num(m, "reset"))
+    if kind == "_stopping" {
+        // (an adapter's agent that can't go on, stopping itself: as one the host stopped)
+        if h.chats.all[i].agent is .Some(_) { let a = std.mem.take(mut h.chats.all[i].agent); if a is .Some(it) { let b = it.clone(); b.stopping = true; h.chats.all[i].agent = .Some(b) } }
+        return true
+    }
+    if kind == "_limit_reset" { if reset is .Some(at) { limit_said(mut h, i, at) }; return true }
+    if kind == "_codex_exhausted" { exhausted_said(mut h, i, usage_key("codex", daemon.text_at(m, "profile")), reset); return true }
+    if kind == "_agy_models" { agy_models(mut h, daemon.text_at(m, "profile"), m); return true }
+    // (the host's own: no watcher's told it)
+    if kind == "_agy_usage" {
+        let writes = h.accounts.store.note_native(AgySession {
+            profile: daemon.text_at(m, "profile"), session: daemon.text_at(m, "conversation"), used: whole(m, "used"), size: whole(m, "size"), // (untyped: the adapter's own note to its host)
+            cost: daemon.opt_num(m, "cost"), currency: daemon.text_at(m, "currency"), seen: h.now, // (untyped: the same)
+        })
+        if writes.len() > 0 { change(mut h, move writes, .Nothing) }
+        return true
+    }
+    if kind == "_agy_exhausted" {
+        // (disabled only where its limits say every other family's used up too: chats on another go on)
+        let key = usage_key("antigravity", daemon.text_at(m, "profile"))
+        let limits: Vec<Limit> = if h.accounts.usage.get_view_str(key) is .Some(r) { r.limits.clone() } else { [] }
+        if all_families_exhausted(limits, daemon.text_at(m, "model")) { exhausted_said(mut h, i, key, reset) }
+        return true
+    }
+    if kind == "system" {
+        let what = daemon.text_at(m, "subtype")
+        if what == "codex_discard_empty_thread" {
+            h.chats.all[i].meta.cli_id = .None
+            daemon.chats.save(mut h, id)
+            return true
+        }
+        if what == "codex_turn_started" {
+            let thread = daemon.opt_text(m, "session_id")
+            if !h.chats.all[i].meta.ephemeral && h.chats.all[i].meta.cli_id != thread {
+                h.chats.all[i].meta.cli_id = thread
+                h.chats.all[i].meta.codex_started = true
+                daemon.chats.save(mut h, id)
+            }
+            return false
+        }
+    }
+    if daemon.chats.program(h.chats.all[i].meta.model) != "claude" { return false }
+    let profile = profile_of(h, i)
+    if kind == "system" && daemon.text_at(m, "subtype") == "init" && profile != "" {
+        let cli = daemon.text_at(m, "session_id")
+        if cli != "" && !h.accounts.remembered.contains_str(id) {
+            h.accounts.remembered.insert(id.clone(), true)
+            let writes = h.accounts.store.remember_session(cli, profile)
+            if writes.len() > 0 { change(mut h, move writes, .Nothing) }
+        }
+    }
+    if claude_limit(m) is .Some(at) { limit_said(mut h, i, at) }
+    if kind == "rate_limit_event" {
+        if daemon.node_at(m, "rate_limit_info") is .Some(info) {
+            let key = usage_key("claude", profile)
+            let said = said_limits(info)
+            if said.found.len() > 0 {
+                h.accounts.seen.note(key, said.found, h.now)
+                keep_seen(mut h)
+            }
+            if said.spent { exhausted_said(mut h, i, key, h.accounts.limit_resets.get_cloned_str(id)) }
+        }
+    }
+    heard(mut h, id, m)
+    false
+}
+
+/// A chat's agent says a subscription's used up. If that disables it: the chat's agent and every other chat's on it
+/// stopped, and this one carried on once the limit resets, as it's what the limit stopped.
+priv fn exhausted_said(mut h: daemon.Host, place: u64, key: str, reset: Option<f64>) needs { daemon.Here } {
+    if !spent_now(mut h, key, reset) { return }
+    if (subscription(h, place) ?? "\n") != key { return }
+    if !resume_keep(mut h, place, reset) && !resume_wanted(h, place) { resume_drop(mut h, place) }
+}
+
+// Onto another account
+
+/// A chat being moved: its record's carried by a job.
+pub struct Move { pub id: u64, pub a: Option<Ask>, pub chat: str, pub program: str, pub profile: str }
+
+/// A chat moved onto another of its host's accounts for its model's provider; `a`: who asked, `.None` for a move that
+/// waited for its turn's end.
+pub fn use_account(mut h: daemon.Host, a: Option<Ask>, chat: str, profile: str) needs { daemon.Here } fails { Refused } {
+    let .Some(i) = h.chats.at(chat) else { fail Refused { why: words.subscriptions.no_account_here() } }
+    let program = daemon.chats.program(h.chats.all[i].meta.model)
+    if !is_provider(program) { fail Refused { why: words.subscriptions.no_account_here() } }
+    if profile != "" && h.accounts.store.provider_of(profile) != program { fail Refused { why: words.subscriptions.gone() } }
+    let was = h.chats.all[i].meta.profile(program)
+    let then: Then = if a is .Some(it) { .Answer { a: it.clone(), said: Answered {} } } else { .Nothing }
+    if profile == was {
+        let _ = h.accounts.moving.remove(chat)
+        return account_kept(mut h, program, profile, move then)
+    }
+    if program == "antigravity" && !h.chats.all[i].meta.draft { fail Refused { why: words.subscriptions.antigravity_switch_existing() } }
+    if h.chats.all[i].busy {
+        // (mid-turn: moved once it's over)
+        h.accounts.moving.insert(chat.clone(), profile.clone())
+        h.changed()
+        if a is .Some(it) { finish(mut h, it, Answered {}) }
+        return
+    }
+    let carry = carry_of(h, i, program, was, profile)
+    let id = h.token()
+    h.accounts.moves.push(Move { id, a: a.clone(), chat: chat.clone(), program, profile: profile.clone() })
+    let _ = h.job("move:${id}", .Accounts { work: .Carry { carry } })
+}
+
+/// What's to be copied: Codex's thread's rollouts from one CODEX_HOME to the other, or claude's transcript into the
+/// account's projects folder.
+pub enum Carry { None, Rollouts { thread: str, from: str, to: str }, Transcript { from: daemon.chats.Finder, projects: str } }
+
+priv fn carry_of(h: daemon.Host, place: u64, program: str, was: str, now: str) -> Carry {
+    let c = h.chats.all[place]
+    if program == "codex" {
+        let .Some(thread) = c.meta.cli_id else { return .None }
+        let .Some(from) = home_of(h, was) else { return .None }
+        let .Some(to) = home_of(h, now) else { return .None }
+        return .Rollouts { thread: thread.clone(), from, to }
+    }
+    if program != "claude" || c.keeps_transcript() { return .None }
+    // (found by the job: the host may not have come to this one since it started)
+    let from = c.finder(h.dir, h.accounts.places.claude)
+    let own = "${h.accounts.places.claude}/projects"
+    let mine = if h.accounts.store.kind_of(now) == "folder" { try { "${claude_folder(h.accounts.store, now)?}/projects" } catch { Refused { .. } => own } } else { own }
+    .Transcript { from, projects: if mine == own { own } else { "${mine}\n${own}" } }
+}
+
+priv fn home_of(h: daemon.Host, profile: str) -> Option<str> {
+    if profile == "" { return .Some(if h.vars.contains("CODEX_HOME") { h.env("CODEX_HOME") } else { "${h.home}/.codex" }) }
+    try { .Some(codex_home(h.accounts.store, profile)?) } catch { Refused { .. } => .None }
+}
+
+/// Copies `from` to `to` unless that's as new, its time with it: `to` is whole or as it was.
+priv fn carry_file(from: str, to: str) needs { daemon.Away } fails { std.sys.IoError } {
+    if daemon.real(from) == daemon.real(to) { return }
+    let time = daemon.stat_of(from)?.modified
+    let there: Option<std.time.Timestamp> = try { .Some(daemon.stat_of(to)?.modified) } catch { _ => .None }
+    if there is .Some(t) { if t.ns >= time.ns { return } }
+    std.sys.Fs.make_dir_all(daemon.parent(to))?
+    let temp = "${daemon.parent(to)}/.${daemon.base_name(to)}.${daemon.new_id()}.tmp"
+    let done: Result<(), std.sys.IoError> = try {
+        let _ = std.sys.Fs.copy_file_with(from, temp, std.sys.CopyOptions {})?
+        try { std.sys.Fs.set_times(temp, .Omit, .At { value: time })? } catch { _ => {} }
+        std.sys.Fs.rename(temp, to)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if done is .Err(e) {
+        try { std.sys.Fs.remove(temp)? } catch { _ => {} }
+        fail e.clone()
+    }
+}
+
+/// The files under a folder whose name is a thread's rollout, as paths in it.
+priv fn rollouts(folder: str, thread: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let names = try { std.sys.Fs.list(folder)? } catch { _ => return }
+    for e in names {
+        let path = "${folder}/${e.name}"
+        if daemon.is_dir(path) { rollouts(path, thread, mut out) }
+        else if e.name.starts_with("rollout-") && e.name.ends_with("${thread}.jsonl") { out.push(path) }
+    }
+}
+
+/// The job: the transcript's new path, "" for none.
+pub fn carried(c: Carry) -> Result<str, str> needs { daemon.Away } {
+    match c {
+        .None => .Ok(""),
+        .Rollouts { thread, from, to } => {
+            let all: Vec<str> = []
+            rollouts("${from}/sessions", thread, mut all)
+            for path in all { try { carry_file(path, "${to}${path[from.len..path.len]}")? } catch { e => return .Err(daemon.os_text(e, path)) } }
+            .Ok("")
+        }
+        .Transcript { from, projects } => {
+            let .Some(from) = from.find() else { return .Ok("") }
+            let folders = std.text.split(projects, "\n")
+            let to = folders[folders.len() - 1].clone()
+            for f in folders { if (try { let _ = std.sys.Fs.stat(f)?; true } catch { _ => false }) { to = f.clone(); break } }
+            let path = "${daemon.real(to)}/${daemon.base_name(daemon.parent(from))}/${daemon.base_name(from)}"
+            try { carry_file(from, path)? } catch { e => return .Err(daemon.os_text(e, from)) }
+            .Ok(path)
+        }
+    }
+}
+
+/// Its record's carried (its new path, or why not): the chat's on the account, and its agent begun again there.
+pub fn moved(mut h: daemon.Host, n: u64, got: Result<str, str>) needs { daemon.Here } {
+    let .Some(at) = h.accounts.moves.find_index({ m => m.id == n }) else { return }
+    let .Some(m) = h.accounts.moves.try_remove(at) else { return }
+    let _ = h.accounts.moving.remove(m.chat)
+    let path = match got {
+        .Ok(p) => p.clone(),
+        .Err(why) => {
+            std.sys.Stdio.eprintln("baude-server: ${m.chat}: not moved to another account: ${why}")
+            h.changed()
+            if m.a is .Some(a) { finish(mut h, a, failed(why)) }
+            return
+        }
+    }
+    let then: Then = if m.a is .Some(a) { .Answer { a: a.clone(), said: Answered {} } } else { .Nothing }
+    let .Some(i) = h.chats.at(m.chat) else { return change(mut h, [], move then) }
+    let was = h.chats.all[i].meta.profile(m.program)
+    h.chats.all[i].meta.set_profile(m.program, m.profile)
+    if m.program == "claude" { login_moved(mut h, m.chat, was, m.profile) }
+    if m.program == "antigravity" { h.chats.all[i].meta.cli_id = .None }
+    h.chats.all[i].meta.account_picked = true
+    if m.program == "claude" {
+        let writes = h.accounts.store.use_session(m.chat, m.profile)
+        change(mut h, move writes, .Nothing)
+        if path != "" { h.chats.all[i].meta.path = .Some(path) }
+    }
+    if runs(h, i) { daemon.chats.stop(mut h, m.chat) }
+    daemon.chats.save(mut h, m.chat)
+    account_kept(mut h, m.program, m.profile, move then)
+}

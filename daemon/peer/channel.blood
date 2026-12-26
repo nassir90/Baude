@@ -1,0 +1,195 @@
+/// The call's data channel: as much of SCTP (RFC 9260) and of its opening (RFC 8832) as one channel of short texts needs. It's only
+/// listened to in a call; what it says is a nicety (a person's heard to begin at once), so nothing here ends a call.
+namespace daemon.peer
+
+const MASK: u64 = 0xffff_ffff
+const LABEL: str = "oai-events"
+/// A text longer than this is nobody's.
+const MOST_TEXT: u64 = 1_048_576
+const PIECE: u64 = 1000
+
+pub struct Channel {
+    /// Its number, once DTLS says which end takes the even ones.
+    pub stream: u16 = 0
+    opens: bool
+    port: u16
+    up: bool = false
+    mine: u32
+    theirs: u32 = 0
+    /// The next number of ours, and the last of theirs that came with all before it.
+    next: u64
+    upto: u64 = 0
+    met: bool = false
+    /// Sent, and not known to have come; what begins it all, till that's answered.
+    out: Vec<(u64, Vec<u8>)> = []
+    begins: Vec<u8> = []
+    sent: u64 = 0
+    /// Come too early.
+    early: Vec<Bit> = []
+    text: Vec<u8> = []
+    seq: u16 = 0
+    pub packets: Vec<Vec<u8>> = []
+    pub said: Vec<str> = []
+}
+struct Bit { n: u64, flags: u8, stream: u16, kind: u32, data: Vec<u8> }
+
+pub fn Channel.new(opens: bool, port: u32, seed: [u8]) -> Channel {
+    let n = std.bytes.load_u32_be(seed, 0)
+    Channel { opens, port: port.to_u16(), mine: n | 1, next: std.bytes.load_u32_be(seed, 4).to_u64() }
+}
+
+fn chunk(kind: u8, flags: u8, body: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(kind); b.push_byte(flags); b.push_u16_be((body.len + 4).to_u16()); b.push_bytes(body)
+    while b.len() % 4 != 0 { b.push_byte(0) }
+    b
+}
+
+fn whole(port: u16, tag: u32, sum: u32, chunks: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_be(5000); b.push_u16_be(port); b.push_u32_be(tag); b.push_u32_le(sum); b.push_bytes(chunks)
+    b
+}
+
+fn Channel.packet(mut c: Channel, tag: u32, chunks: [u8]) {
+    let sum = std.hash.crc32c(whole(c.port, tag, 0, chunks).view_of())
+    c.packets.push(whole(c.port, tag, sum, chunks).view_of().to_vec())
+}
+
+fn Channel.hello(c: Channel) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(c.mine); b.push_u32_be(131_072); b.push_u16_be(1024); b.push_u16_be(1024); b.push_u32_be((c.next & MASK).to_u32())
+    b
+}
+
+/// DTLS is up.
+pub fn Channel.start(mut c: Channel, now: u64) {
+    c.begins = chunk(1, 0, c.hello().view_of()).view_of().to_vec()
+    let first = c.begins.clone()
+    c.packet(0, first.view_of())
+    c.sent = now
+}
+
+/// What's had no answer said again, once a second.
+pub fn Channel.tick(mut c: Channel, now: u64) {
+    if now < c.sent + 1000 { return }
+    if c.begins.len() > 0 {
+        let first = c.begins.clone()
+        c.packet(if first[0] == 1 { 0 } else { c.theirs }, first.view_of())
+        c.sent = now
+    } else if c.up && c.out.len() > 0 {
+        let tag = c.theirs
+        let again = [x.1.clone() for x in c.out]
+        for x in again { c.packet(tag, x.view_of()) }
+        c.sent = now
+    }
+}
+
+fn Channel.put(mut c: Channel, stream: u16, kind: u32, data: [u8], now: u64) {
+    let at: u64 = 0
+    while at < data.len || at == 0 {
+        let end = std.num.min<u64>(at + PIECE, data.len)
+        let b = std.bytes.Bytes.new()
+        b.push_u32_be((c.next & MASK).to_u32()); b.push_u16_be(stream); b.push_u16_be(c.seq); b.push_u32_be(kind); b.push_bytes(data[at..end])
+        let one = chunk(0, (if at == 0 { 2u8 } else { 0 }) | (if end == data.len { 1u8 } else { 0 }), b.view_of()).view_of().to_vec()
+        if c.out.len() == 0 { c.sent = now }
+        c.out.push((c.next & MASK, one.clone()))
+        c.next = (c.next + 1) & MASK
+        let tag = c.theirs
+        if c.up { c.packet(tag, one.view_of()) }
+        at = std.num.max<u64>(end, 1)
+    }
+    c.seq = ((c.seq.to_u32() + 1) & 0xffff).to_u16()
+}
+
+/// A text said on it.
+pub fn Channel.say(mut c: Channel, text: str, now: u64) { let s = c.stream; c.put(s, 51, bytes(text).view_of(), now) }
+
+fn Channel.opened(mut c: Channel, now: u64) {
+    if c.up { return }
+    c.up = true
+    c.begins = []
+    if !c.opens { return }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(3); b.push_byte(0); b.push_u16_be(0); b.push_u32_be(0); b.push_u16_be(LABEL.len.to_u16()); b.push_u16_be(0); b.push_str(LABEL)
+    let s = c.stream
+    c.put(s, 50, b.view_of(), now)
+}
+
+/// Whether `a` comes after `b`: the numbers go round.
+fn after(a: u64, b: u64) -> bool { let d = (a + MASK + 1 - b) & MASK; d != 0 && d < 0x8000_0000 }
+
+/// A packet that came.
+pub fn Channel.take(mut c: Channel, p: [u8], now: u64) {
+    if p.len < 16 { return }
+    let none = std.bytes.Bytes.new()
+    none.push_bytes(p[0..8]); none.push_u32_be(0); none.push_bytes(p[12..p.len])
+    if std.hash.crc32c(none.view_of()) != std.bytes.load_u32_le(p, 8) { return }
+    let tag = std.bytes.load_u32_be(p, 4)
+    let at: u64 = 12
+    let told = false
+    while at + 4 <= p.len {
+        let kind = p[at]
+        let len = std.bytes.load_u16_be(p, at + 2).to_u64()
+        if len < 4 || at + len > p.len { break }
+        let body = p[at + 4..at + len]
+        if tag != c.mine && !(kind == 1 && tag == 0) { break }
+        if kind == 0 && body.len >= 12 && c.met {
+            told = true
+            let n = std.bytes.load_u32_be(body, 0).to_u64()
+            if after(n, c.upto) && c.early.len() < 512 && !c.early.any(|e| e.n == n) {
+                c.early.push(Bit { n, flags: p[at + 1], stream: std.bytes.load_u16_be(body, 4), kind: std.bytes.load_u32_be(body, 8), data: body[12..body.len].to_vec() })
+                c.in_order(now)
+            }
+        } else if (kind == 1 || kind == 2) && body.len >= 16 {
+            c.theirs = std.bytes.load_u32_be(body, 0)
+            if !c.met { c.met = true; c.upto = (std.bytes.load_u32_be(body, 12).to_u64() + MASK) & MASK }
+            let to = c.theirs
+            if kind == 1 {
+                let b = c.hello()
+                // (our cookie holds nothing: there's one other end, and DTLS has judged it)
+                b.push_u16_be(7); b.push_u16_be(8); b.push_u32_be(c.mine)
+                c.packet(to, chunk(2, 0, b.view_of()).view_of())
+            } else if !c.up {
+                let k: u64 = 16
+                while k + 4 <= body.len {
+                    let size = std.bytes.load_u16_be(body, k + 2).to_u64()
+                    if size < 4 || k + size > body.len { break }
+                    if std.bytes.load_u16_be(body, k) == 7 { c.begins = chunk(10, 0, body[k + 4..k + size]).view_of().to_vec(); break }
+                    k += size + (4 - size % 4) % 4
+                }
+                let echo = c.begins.clone()
+                if echo.len() > 0 && echo[0] == 10 { c.packet(to, echo.view_of()); c.sent = now }
+            }
+        } else if kind == 3 && body.len >= 12 {
+            let n = std.bytes.load_u32_be(body, 0).to_u64()
+            c.out.retain(|x: (u64, Vec<u8>)| -> bool { after(x.0, n) })
+        } else if kind == 4 { let to = c.theirs; c.packet(to, chunk(5, 0, body).view_of()) }
+        else if kind == 10 { let to = c.theirs; c.packet(to, chunk(11, 0, b"").view_of()); c.opened(now) }
+        else if kind == 11 { c.opened(now) }
+        at += len + (4 - len % 4) % 4
+    }
+    if told {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_be(c.upto.to_u32()); b.push_u32_be(131_072); b.push_u32_be(0)
+        let to = c.theirs
+        c.packet(to, chunk(3, 0, b.view_of()).view_of())
+    }
+}
+
+/// What's come with nothing missing before it: texts put together again.
+fn Channel.in_order(mut c: Channel, now: u64) {
+    loop {
+        let next = (c.upto + 1) & MASK
+        let .Some(i) = c.early.find_index(|e| e.n == next) else { return }
+        let .Some(e) = c.early.try_remove(i) else { return }
+        c.upto = next
+        if (e.flags & 2) != 0 { c.text = [] }
+        if c.text.len() + e.data.len() <= MOST_TEXT { for b in e.data { c.text.push(b) } }
+        if (e.flags & 1) == 0 { continue }
+        let all = std.mem.take(mut c.text)
+        if e.kind == 51 { c.said.push(std.text.from_utf8_lossy(all.view_of())) }
+        // (opened by the other end: that's the one we say things on)
+        if e.kind == 50 && all.len() > 0 && all[0] == 3 { c.stream = e.stream; let s = e.stream; c.put(s, 50, b"\x02", now) }
+    }
+}

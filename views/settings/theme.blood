@@ -1,0 +1,202 @@
+/// A theme's package, fetched from the host it's on and opened: its skin.json, the pictures and fonts that names, and the CSS of the choices
+/// made under it. What a package names is read out of it and nowhere else.
+namespace views.settings
+
+/// The package of the theme that's on, as it comes in pieces.
+pub struct Pack {
+    /// Its SHA-256: "" for none.
+    sha: str = ""
+    bytes: Vec<u8> = []
+    whole: bool = false
+    skin: str = ""
+    /// The CSS its options' choices add, by file.
+    css: Map<str, str> = Map.new<str, str>()
+    /// Its fonts, by what for: base64, the regular one, then bold, slanted and both.
+    fonts: Vec<(str, Vec<str>)> = []
+    /// It has a 3D scene, and its skin isn't plain.
+    scene: bool = false
+    /// What it's drawn with has been given to the kit, and its fonts to the shell.
+    given: str = ""
+}
+
+const PIECE: u64 = 1048576
+/// More than any theme that's been made: a host that says so isn't asked for it.
+const MOST: i64 = 67108864
+
+/// The theme that was on last, in the app's own files: what its host said of it, and its package.
+const LAST: str = "theme.json"
+/// Whether it has been read.
+@derive(Copy, Eq)
+enum Last { Unasked, Asked, Answered }
+
+/// The newest package format drawn here, and the version of Baude's wire this app speaks (daemon/base/constants.blood's VERSION).
+const FORMAT: i64 = 3
+const WIRE: i64 = 58
+
+/// Whether a package is made for this app.
+fn fits(p: wire.ThemePackage) -> bool { p.format <= FORMAT && p.baude.wire_min <= WIRE && (p.baude.wire_max == 0 || p.baude.wire_max >= WIRE) }
+
+/// Whether there's nothing more to wait for: the pieces are asked for as they're needed.
+fn packed(mut s: views.Model, t: wire.Theme) -> bool {
+    let sha = t.package.sha256.clone()
+    if sha == s.areas.settings.pack.sha { return sha == "" || s.areas.settings.pack.whole }
+    s.areas.settings.pack = Pack { sha: sha.clone(), given: s.areas.settings.pack.given.clone() }
+    // (one made for another Baude is only its colours)
+    if sha == "" || t.package.size > MOST || !fits(t.package) { s.areas.settings.pack.whole = true; return true }
+    ask_piece(mut s, t.name, 0)
+    false
+}
+
+priv fn ask_piece(mut s: views.Model, name: str, from: u64) {
+    let host = s.app.meta_host()
+    if host != "" { let _ = s.app.ask(host, .Settings, "theme-file ${name}", "{\"op\":\"theme_file\",\"name\":${client.quoted(name)},\"offset\":${from},\"length\":${PIECE}}") }
+}
+
+fn piece_came(mut s: views.Model, r: client.Reply) {
+    let name = r.tag[11..r.tag.len].clone()
+    if r.error != "" { s.areas.settings.pack.whole = true; s.areas.settings.dressed = ""; dress(mut s); return }
+    let p = wire.ThemeFileReply.read(std.json.Cursor.new(r.body))
+    if p.sha256 != s.areas.settings.pack.sha || p.offset.to_u64() != s.areas.settings.pack.bytes.len() { return }
+    let some = try { std.enc.base64_decode_vec(std.bytes.of_str(p.data).view_of(), .Standard)? } catch { _ => [] }
+    let had = some.len()
+    s.areas.settings.pack.bytes.push_bytes(some.view_of())
+    let here = s.areas.settings.pack.bytes.len()
+    if had > 0 && here < p.size.to_u64() { ask_piece(mut s, name, here); return }
+    s.areas.settings.pack.whole = true
+    if here == p.size.to_u64() { s.open_pack() }
+    s.areas.settings.dressed = ""
+    dress(mut s)
+    s.areas.settings.pack.bytes = []
+}
+
+priv fn views.Model.open_pack(mut s: views.Model) {
+    let a = try { zip.Archive.from_bytes(s.areas.settings.pack.bytes.view_of())? } catch { _ => return }
+    let json = words_in(a, "skin.json")
+    s.areas.settings.pack.skin = json.clone()
+    for e in a.entries() { if e.path.ends_with(".css") && e.path != "theme.css" { s.areas.settings.pack.css.insert(e.path.clone(), words_in(a, e.path)) } }
+    let faces: Vec<(str, Vec<str>)> = []
+    for (what, file) in look.skin_files(json) {
+        if what == "welcome" || what == "working" || what == "texture" || what == "art" { if file_in(a, file) is .Some(b) { s.kit.pictures.put("theme:${file}", move b) }; continue }
+        // (regular, bold, slanted and both: "" for one that isn't there)
+        let all: Vec<str> = []
+        for one in beside(file) { all.push(if file_in(a, one) is .Some(b) { std.enc.base64_str(b.view_of(), .Standard) } else { "" }) }
+        if all.any(|f| f != "") { faces.push((what.clone(), move all)) }
+    }
+    s.areas.settings.pack.fonts = move faces
+    // (a package without a skin.json has its scene behind the window all the same as one whose skin dresses something)
+    s.areas.settings.pack.scene = a.find("scene.json") is .Some(_) && (json == "" || look.dresses(json))
+    if s.areas.settings.pack.scene { views.set_scene(mut s, s.areas.settings.pack.sha.clone(), s.areas.settings.pack.bytes.clone()) }
+}
+
+/// The pictures that are drawn in pieces or turn are cut up for that.
+fn cut_up(mut s: views.Model, k: look.Skin) {
+    for a in [k.address.clone(), k.tab.clone(), k.tab_on.clone()] {
+        if a is .Some(a) { if s.kit.pictures.bytes(a.key) is .Some(b) { let png = b.to_owned(); s.kit.cut_art(a.key, png.view_of(), a) } }
+    }
+    if k.working is .Some(m) { if s.kit.pictures.bytes(m.key) is .Some(b) { let png = b.to_owned(); s.kit.cut_mark(m.key, png.view_of(), k.spins, k.pulses) } }
+}
+
+/// A font's file and its bold and slanted ones, as they're named beside it.
+fn beside(file: str) -> Vec<str> {
+    let dot = file.len
+    while dot > 0 && file.byte(dot - 1) != '.' { dot -= 1 }
+    if dot == 0 { return [file.clone(), "", "", ""] }
+    let (stem, end) = (file[0..dot - 1].clone(), file[dot - 1..file.len].clone())
+    let base = if stem.ends_with("-Regular") { stem[0..stem.len - 8].clone() } else { stem.clone() }
+    [file.clone(), "${base}-Bold${end}", "${base}-Italic${end}", "${base}-BoldItalic${end}"]
+}
+
+fn file_in(a: zip.Archive, file: str) -> Option<Vec<u8>> { if a.find(file) is .None { return .None }; try { .Some(a.bytes(file, zip.Options.default())?) } catch { _ => .None } }
+fn words_in(a: zip.Archive, file: str) -> str { if file_in(a, file) is .Some(b) { std.text.from_utf8_lossy(b.view_of()) } else { "" } }
+
+/// The CSS of the choices under it: what the person picked, or each option's own.
+fn chosen(s: views.Model, t: wire.Theme) -> str {
+    let out = ""
+    for o in t.package.options {
+        let id = choice_of(s, t.name, o)
+        for c in o.choices { if c.id == id && c.css != "" { if s.areas.settings.pack.css.get_view_str(c.css) is .Some(css) { out.push("\n"); out.push(css) } } }
+    }
+    out
+}
+
+/// An option's choice that's drawn: the one picked, else its own, else its first.
+fn choice_of(s: views.Model, theme: str, o: wire.ThemeOption) -> str {
+    let id = if s.app.prefs.theme_options(theme).get_view_str(o.id) is .Some(p) { p.to_owned() } else { o.r#default.clone() }
+    if o.choices.any(|c| c.id == id) || o.choices.len() == 0 { return id }
+    if o.choices.any(|c| c.id == o.r#default) { o.r#default.clone() } else { o.choices[0].id.clone() }
+}
+
+/// The theme that's on, as its host says it.
+fn worn(s: views.Model) -> Option<view wire.Theme> {
+    let name = s.app.theme_shown()
+    if name == "" { return .None }
+    for i in 0..s.areas.settings.themes.len() { if s.areas.settings.themes[i].name == name && s.areas.settings.themes[i].error == "" { return .Some(s.areas.settings.themes[i]) } }
+    .None
+}
+
+fn named(title: str, id: str) -> str { if title == "" { id.clone() } else { title.clone() } }
+
+/// The fonts for the shell to draw with: "" for its own.
+fn faces_of(s: views.Model) -> str {
+    let out = ""
+    for (what, files) in s.areas.settings.pack.fonts {
+        if out != "" { out.push(",") }
+        out.push("{\"for\":\"${what}\",\"weight\":${if what == "heading" { look.heading_weight(s.areas.settings.pack.skin) } else { 400 }},\"files\":[")
+        for i in 0..files.len() { if i > 0 { out.push(",") }; out.push("\""); out.push(files[i]); out.push("\"") }
+        out.push("]}")
+    }
+    out
+}
+
+// The theme that was on last, kept here.
+
+/// Keeps the theme that's on, once all of it's here and unless it's kept already.
+fn keep_last(mut s: views.Model, name: str) {
+    let p = s.areas.settings.pack
+    let mark = "${name} ${p.sha} ${std.hash.crc32(std.bytes.of_str(s.areas.settings.said).view_of())}"
+    if !(p.whole || p.sha == "") || s.areas.settings.said == "" || s.areas.settings.kept == mark { return }
+    // (its package was read before, and let go of)
+    if p.sha != "" && p.bytes.len() == 0 { return }
+    let said = try { std.json.Value.parse(s.areas.settings.said)? } catch { _ => return }  // (untyped: the reply as it came, one of its themes kept whole)
+    let one = ""
+    if said.get_view("themes") is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(t) { if t.get_view("name") is .Some(n) { if (n.as_str() ?? "") == name { one = std.json.encode(t) } } } }
+    }
+    if one == "" { return }
+    let text = "{\"themes\":[${one}],\"package\":\"${std.enc.base64_str(p.bytes.view_of(), .Standard)}\"}"  // (untyped: this app's own file, kept by the shell)
+    s.areas.settings.kept = move mark
+    s.areas.settings.pack.bytes = []
+    let sum = std.hash.crc32(std.bytes.of_str(text).view_of())
+    if sum == s.areas.settings.sum { return }
+    s.areas.settings.sum = sum
+    s.app.call(.Settings, "theme-let-go", .Keep, "{\"name\":${client.quoted(LAST)},\"text\":${client.quoted(text)}}")  // (untyped: this app's own file, kept by the shell)
+}
+
+/// It's read: worn, unless the host has said more meanwhile or another is picked.
+fn last_came(mut s: views.Model, r: client.Reply) {
+    if s.areas.settings.last is .Answered { return }
+    s.areas.settings.last = .Answered
+    let text = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "text") } else { "" }  // (untyped: this app's own file, kept by the shell)
+    if text != "" {
+        let c = std.json.Cursor.new(text)
+        let themes = wire.ThemesReply.read(c).themes
+        if themes.len() == 1 && themes[0].name == s.app.prefs.word(.Theme) {
+            let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(client.text_at(c, "package")).view_of(), .Standard)? } catch { _ => [] }  // (untyped: this app's own file, kept by the shell)
+            s.areas.settings.pack = Pack { sha: themes[0].package.sha256.clone(), whole: true, given: s.areas.settings.pack.given.clone(), bytes: move bytes }
+            s.areas.settings.themes = move themes
+            s.areas.settings.sum = std.hash.crc32(std.bytes.of_str(text).view_of())
+            s.open_pack()
+        }
+    }
+    // (just picked in Baude, which keeps it once it has all of it)
+    if s.emission && s.areas.settings.tries < 30 && worn(s) is .None && s.app.prefs.word(.Theme) != "" {
+        s.areas.settings.tries += 1
+        s.later(views.At { window: s.windows[0].id }, 500, .Settings(.Worn), "theme worn")
+    }
+    s.areas.settings.dressed = ""
+    s.looks += 1
+    dress(mut s)
+}
+
+/// Whether the look is the one that was picked, or as near as is known here: before that a window isn't shown.
+pub fn ready(s: views.Model) -> bool { s.app.settled() && (s.app.prefs.word(.Theme) == "" || s.areas.settings.last is .Answered) }

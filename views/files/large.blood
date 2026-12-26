@@ -1,0 +1,688 @@
+/// A picture opened large over the window: it flies out of where it was and back, is zoomed at the pointer, dragged, and stepped through
+/// with those beside it. Any area opens one with `views.files.view_large`.
+namespace views.files
+
+/// A picture as it's shown and acted on. Its bytes are `s.kit.pictures`', under `key`.
+pub struct Shown {
+    pub key: str
+    /// Its file's name, or what's said of it; "" for neither.
+    pub name: str = ""
+    /// The file it came from, and the host that's on.
+    pub path: str = ""
+    pub host: str = ""
+    /// The chat that names it: what lets its host read it, if it's outside the chats' folders.
+    pub session: str = ""
+    /// The web address it came from.
+    pub url: str = ""
+    /// A film of this computer's, played there: its bytes are its first frame. What it weighs, 0 where that isn't known.
+    pub film: bool = false
+    pub weighs: u64 = 0
+    /// A PDF of this computer's, its pages drawn there: its bytes are its first one, small.
+    pub pdf: bool = false
+    /// How large it is, where its bytes don't say.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+struct Held { x: f32, y: f32, pan_x: f32, pan_y: f32, moved: bool, t_ns: u64 }
+
+struct Large {
+    window: u32
+    items: Vec<Shown>
+    at: u64
+    /// The one it was opened on, the node it was in, and where that was (no width: it wasn't in sight).
+    first: u64
+    by: ui.Id
+    from: ui.Rect
+    zoom: f32 = 1.0
+    /// Where the picture's middle is from the stage's.
+    pan_x: f32 = 0.0
+    pan_y: f32 = 0.0
+    held: Option<Held> = .None
+    /// When it was first drawn (0: not yet).
+    seen: u64 = 0
+    /// When its flight in began, and out (0: not yet), and how long the way out is.
+    begun: u64 = 0
+    leaving: bool = false
+    left: u64 = 0
+    /// A frame of it on its way has been drawn, and one of it on its way back.
+    off: bool = false
+    homing: bool = false
+    way: u64 = 0
+    /// The key of the picture's own file, a better copy, while its image is made.
+    better: str = ""
+    /// The film that's played, while one's in sight.
+    film: Option<Film> = .None
+    /// The PDF whose pages are shown, while one's in sight.
+    pdf: Option<Paged> = .None
+}
+
+pub enum Do {
+    Step(i64)
+    /// Zoomed by this much about a point of the window.
+    Zoom(f32, f32, f32)
+    /// By this much about the middle.
+    Times(f32)
+    Fit
+    Pan(f32, f32)
+    Down(f32, f32, u32, u64)
+    Move(f32, f32)
+    Up(f32, f32, u64)
+    Drop
+    Close
+    Copy
+    Save
+    Folder
+    Open
+    Browser
+    /// Given to another app that the person picks, or shown among its host's files: a phone's.
+    Share
+    Files
+    /// A film: played or paused, heard or not; along its line, 0 to 1, as the pointer pulls it there and as it lets go.
+    Turn
+    Mute
+    Along(f32)
+    Seek
+    Unpull
+}
+
+/// The numbers films' frames come under: from here, past every web page's.
+const FILMS: u32 = 1000000
+const FLY: u64 = 240000000
+/// How long a flight waits for its image, at most.
+const MAKING: u64 = 400000000
+/// The furthest into its flight that its first frame can be.
+const FIRST: u64 = 40000000
+const BAR: f32 = 50.0
+const ABOVE: f32 = 8.0
+const BELOW: f32 = 40.0
+/// Coming out of the middle: this much smaller as it starts to show.
+const FROM_MIDDLE: f32 = 0.08
+/// The longer side of the smallest picture that's made to fill the stage.
+const FILLS: f32 = 400.0
+/// Screen pixels a picture's own can take, at most.
+const MOST: f32 = 8.0
+const TICKS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.6, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.6, bounce: 0.0 } }
+const ZOOMS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.16, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.16, bounce: 0.0 } }
+const AT_ONCE: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.01, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 } }
+
+/// Opens `items` large on the `nth`, out of the node `by`, which is at `from`.
+pub fn view_large(mut s: views.Model, at: views.At, move items: Vec<Shown>, nth: u64, by: ui.Id, from: ui.Rect) {
+    if nth >= items.len() { return }
+    // (one on its way out makes room)
+    if s.areas.files.of(at.window) is .Some(was) { film_ends(mut s, was); pages_end(mut s, was) }
+    s.areas.files.large.retain(|l| l.window != at.window)
+    let i = s.window(at)
+    s.windows[i].over.retain(|o| !(o.area is .Files && o.what == "large"))
+    s.areas.files.large.push(Large { window: at.window, items: move items, at: nth, first: nth, by, from })
+    s.open(at, views.Over { area: .Files, kind: .Full, what: "large", by, from })
+    let n = s.windows[i].over.len()
+    let stage = views.place_over(s.windows[i].over[n - 1]).child("large").child("stage")
+    s.focus(at.window, stage)
+    if s.look.touch { views.settings.bars(mut s) }
+    s.touch(.Files)
+    s.touch(.Chat)
+}
+
+/// Whether anything's open large, or on its way out.
+pub fn any_large(s: views.Model) -> bool { s.areas.files.large.len() > 0 }
+
+/// The pictures a window's large view shows now and next, so whoever has their bytes gives them to `s.kit.pictures`.
+pub fn looked_at(s: views.Model, window: u32) -> Vec<str> {
+    let .Some(i) = s.areas.files.of(window) else { return [] }
+    let (n, at) = (s.areas.files.large[i].items.len(), s.areas.files.large[i].at)
+    let out: Vec<str> = [s.areas.files.large[i].items[at].key.clone()]
+    if n > 1 { out.push(s.areas.files.large[i].items[(at + 1) % n].key.clone()) }
+    if n > 2 { out.push(s.areas.files.large[i].items[(at + n - 1) % n].key.clone()) }
+    out
+}
+
+/// A path's last part.
+pub fn name_of(path: str) -> str {
+    let cut = path.len
+    while cut > 0 && path.byte(cut - 1) != 47 { cut -= 1 }
+    path[cut..path.len].clone()
+}
+
+/// Whether the picture drawn at that node is the one seen large: it's in one place at a time.
+pub fn flying(s: views.Model, by: ui.Id) -> bool { s.areas.files.large.any(|l| l.by == by && l.at == l.first) }
+
+fn State.of(f: State, window: u32) -> Option<u64> { f.large.find_index(|l| l.window == window) }
+
+priv fn margin(room: ui.Size) -> f32 { if room.w < views.frame.NARROW { 12.0 } else { 56.0 } }
+
+/// Where a picture's fitted: the window less the system's bars, the bar and what's kept free round it.
+fn stage_of(room: ui.Size, edges: ui.Insets) -> ui.Rect {
+    let side = margin(room)
+    let above = edges.top + BAR + ABOVE
+    ui.Rect { x: side, y: above, w: std.num.max<f32>(room.w - 2.0 * side, 40.0), h: std.num.max<f32>(room.h - above - BELOW - edges.bottom, 40.0) }
+}
+
+/// The best copy of it that's here: the picture's own file once that has come in for what the chat has.
+priv fn finest(g: Large, item: Shown) -> str { if g.better != "" && item.path != "" { g.better.clone() } else { item.key.clone() } }
+
+priv fn size_at(s: views.Model, l: Large, i: u64) -> ui.Size {
+    let own = s.kit.pictures.size(l.items[i].key) ?? (if l.items[i].w > 0.0 && l.items[i].h > 0.0 { ui.Size { w: l.items[i].w, h: l.items[i].h } } else { ui.Size { w: 400.0, h: 300.0 } })
+    if !l.items[i].film { return own }
+    // (a film fills the stage, whatever its first frame was made at)
+    if l.film is .Some(f) && f.item == i && f.w > 0.0 { own = ui.Size { w: f.w, h: f.h } }
+    let k = std.num.max<f32>(FILLS / std.num.max<f32>(std.num.max<f32>(own.w, own.h), 1.0), 1.0)
+    ui.Size { w: own.w * k, h: own.h * k }
+}
+
+/// How many points a pixel of it is, fitted.
+priv fn fit(size: ui.Size, stage: ui.Rect) -> f32 {
+    let k = std.num.min<f32>(stage.w / size.w, stage.h / size.h)
+    if std.num.max<f32>(size.w, size.h) < FILLS { std.num.min<f32>(k, 1.0) } else { k }
+}
+
+priv fn most(k: f32) -> f32 { std.num.max<f32>(MOST / (k * 2.0), 1.0) }
+
+/// Kept so a zoomed picture covers the stage it's larger than, and is in its middle where it isn't.
+priv fn Large.keep_in(mut l: Large, size: ui.Size, stage: ui.Rect) {
+    let k = fit(size, stage) * l.zoom
+    let x = std.num.max<f32>((size.w * k - stage.w) / 2.0, 0.0)
+    let y = std.num.max<f32>((size.h * k - stage.h) / 2.0, 0.0)
+    l.pan_x = std.num.clamp<f32>(l.pan_x, 0.0 - x, x)
+    l.pan_y = std.num.clamp<f32>(l.pan_y, 0.0 - y, y)
+}
+
+/// Zoomed to `to`, what's at the point `x`, `y` staying there.
+priv fn Large.zoom_to(mut l: Large, size: ui.Size, stage: ui.Rect, to: f32, x: f32, y: f32) {
+    let z = std.num.clamp<f32>(to, 1.0, most(fit(size, stage)))
+    let k = z / l.zoom
+    let (dx, dy) = (x - stage.x - stage.w / 2.0, y - stage.y - stage.h / 2.0)
+    l.zoom = z
+    l.pan_x = dx + (l.pan_x - dx) * k
+    l.pan_y = dy + (l.pan_y - dy) * k
+    l.keep_in(size, stage)
+}
+
+priv fn drawn(size: ui.Size, stage: ui.Rect, zoom: f32, x: f32, y: f32) -> ui.Rect {
+    let k = fit(size, stage) * zoom
+    let (w, h) = (size.w * k, size.h * k)
+    ui.Rect { x: stage.x + stage.w / 2.0 + x - w / 2.0, y: stage.y + stage.h / 2.0 + y - h / 2.0, w, h }
+}
+
+priv fn Large.step(mut l: Large, by: i64) {
+    let n = l.items.len().to_i64()
+    l.at = ((l.at.to_i64() + by + n) % n).to_u64()
+    l.zoom = 1.0
+    l.pan_x = 0.0
+    l.pan_y = 0.0
+    l.held = .None
+}
+
+/// Its way out begins; the frame lets go of it when `after_large` says it's home.
+pub fn leave(mut s: views.Model, window: u32) -> bool {
+    let .Some(i) = s.areas.files.of(window) else { return false }
+    if s.areas.files.large[i].leaving { return false }
+    film_ends(mut s, i)
+    pages_end(mut s, i)
+    s.areas.files.large[i].leaving = true
+    s.areas.files.large[i].zoom = 1.0
+    s.areas.files.large[i].pan_x = 0.0
+    s.areas.files.large[i].pan_y = 0.0
+    s.areas.files.large[i].held = .None
+    s.touch(.Files)
+    s.touch(.Chat)
+    true
+}
+
+fn did(mut s: views.Model, at: views.At, move what: Do, mut cmds: ui.Cmds<views.Msg>) {
+    let _ = cmds.len()
+    let .Some(i) = s.areas.files.of(at.window) else { return }
+    if s.areas.files.large[i].leaving { return }
+    let room = s.windows[s.window(at)].room
+    let stage = stage_of(room, s.edges)
+    let nth = s.areas.files.large[i].at
+    let size = size_at(s, s.areas.files.large[i], nth)
+    let item = s.areas.files.large[i].items[nth].clone()
+    // (a press beside the voice card closes it)
+    if what is .Down(_, _, _, _) | .Close { let _ = views.voice.uncard(mut s, at.window) }
+    if item.film && (what is .Zoom(_, _, _) | .Times(_) | .Fit | .Pan(_, _)) { return }
+    if item.pdf && (what is .Zoom(_, _, _) | .Times(_) | .Fit | .Pan(_, _)) { pages_did(mut s, i, room, move what); return }
+    match what {
+        .Step(by) => if s.areas.files.large[i].zoom <= 1.0 && s.areas.files.large[i].items.len() > 1 { s.areas.files.large[i].step(by); s.touch(.Chat) } else { s.areas.files.large[i].pan_x -= by.to_f32() * stage.w / 5.0; s.areas.files.large[i].keep_in(size, stage) }
+        .Zoom(k, x, y) => { let z = s.areas.files.large[i].zoom * k; s.areas.files.large[i].zoom_to(size, stage, z, x, y) }
+        .Times(k) => { let z = s.areas.files.large[i].zoom * k; s.areas.files.large[i].zoom_to(size, stage, z, stage.x + stage.w / 2.0, stage.y + stage.h / 2.0) }
+        .Fit => { s.areas.files.large[i].zoom = 1.0; s.areas.files.large[i].pan_x = 0.0; s.areas.files.large[i].pan_y = 0.0 }
+        .Pan(x, y) => { s.areas.files.large[i].pan_x += x; s.areas.files.large[i].pan_y += y; s.areas.files.large[i].keep_in(size, stage) }
+        .Down(x, y, clicks, t_ns) => {
+            let l = s.areas.files.large[i]
+            let on = l.zoom > 1.0 || drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y)
+            let z: f32 = if l.zoom > 1.0 { 1.0 } else { 2.0 }
+            if clicks == 2 && on && !item.film && !item.pdf { s.areas.files.large[i].held = .None; s.areas.files.large[i].zoom_to(size, stage, z, x, y); return }
+            let held = Held { x, y, pan_x: l.pan_x, pan_y: l.pan_y, moved: false, t_ns }
+            s.areas.files.large[i].held = .Some(held)
+        }
+        .Move(x, y) => {
+            let .Some(h) = s.areas.files.large[i].held else { return }
+            let (dx, dy) = (x - h.x, y - h.y)
+            let moved = h.moved || std.f32.abs(dx) + std.f32.abs(dy) > 3.0
+            let next = Held { x: h.x, y: h.y, pan_x: h.pan_x, pan_y: h.pan_y, moved, t_ns: h.t_ns }
+            let from = (h.pan_x, h.pan_y)
+            s.areas.files.large[i].held = .Some(next)
+            if !moved { return }
+            let swipes = s.look.touch && s.areas.files.large[i].items.len() > 1
+            if s.areas.files.large[i].zoom > 1.0 {
+                s.areas.files.large[i].pan_x = from.0 + dx
+                s.areas.files.large[i].pan_y = from.1 + dy
+                s.areas.files.large[i].keep_in(size, stage)
+            } else if swipes {
+                // (the first and the last stop it)
+                let edge = (dx > 0.0 && nth == 0) || (dx < 0.0 && nth + 1 == s.areas.files.large[i].items.len())
+                s.areas.files.large[i].pan_x = if edge { dx / 4.0 } else { dx }
+            }
+        }
+        .Up(x, y, t_ns) => {
+            let .Some(h) = s.areas.files.large[i].held else { return }
+            let (moved, dx, quick) = (h.moved, x - h.x, t_ns < h.t_ns + 250000000)
+            s.areas.files.large[i].held = .None
+            let zoomed = s.areas.files.large[i].zoom > 1.0
+            if moved {
+                if zoomed || !s.look.touch { return }
+                let far = std.f32.abs(dx) > room.w / 2.0 || (quick && std.f32.abs(dx) > 40.0)
+                let last = nth + 1 == s.areas.files.large[i].items.len()
+                if far && dx > 0.0 && nth > 0 { s.areas.files.large[i].step(0 - 1) } else if far && dx < 0.0 && !last { s.areas.files.large[i].step(1) } else { s.areas.files.large[i].pan_x = 0.0 }
+                return
+            }
+            let on = if item.pdf { on_page(s.areas.files.large[i], x, y, room) } else { drawn(size, stage, 1.0, 0.0, 0.0).contains(x, y) }
+            if !zoomed && !on { let _ = s.shut(at) } else if item.film { film_turned(mut s, i) }
+        }
+        .Drop => { s.areas.files.large[i].held = .None; if s.areas.files.large[i].zoom <= 1.0 { s.areas.files.large[i].pan_x = 0.0 } }
+        .Close => { let _ = s.shut(at) }
+        .Copy => {
+            let data = base64_of(s, finest(s.areas.files.large[i], item))
+            if data == "" { s.toast(at, words.images.cannot_copy()) } else { s.app.call(.Files, at.tag("copy"), .Clip, "{\"png\":${client.quoted(data)}}") }
+        }
+        .Save => s.app.call(.Files, at.tag("save"), .Save, "{\"name\":${client.quoted(file_name(s, item))},\"data\":${client.quoted(base64_of(s, finest(s.areas.files.large[i], item)))}}")
+        .Folder => s.app.call(.Files, at.tag("folder"), .Reveal, item.path)
+        .Open if s.look.native => hand(mut s, at, item.key, false)
+        .Share => hand(mut s, at, item.key, true)
+        .Files => { let _ = s.shut(at); open_file(mut s, at, item.host, item.path, 0) }
+        .Open => if item.path != "" && item.host == "" { s.app.call(.Files, at.tag("open"), .Url, client.file_url(item.path)) } else if item.film && item.path != "" { let k = s.window(at); let to = views.At { window: at.window, pane: s.windows[k].now() }; views.chat.open_away(mut s, to, item.host, item.path) } else { open_kept(mut s, at, item.key, false) }
+        .Browser => s.app.call(.Files, at.tag("open"), .Url, item.url)
+        .Turn | .Mute | .Along(_) | .Seek | .Unpull => film_did(mut s, i, move what)
+    }
+}
+
+/// The answer to one of those; true if it was.
+fn said(mut s: views.Model, r: client.Reply) -> bool {
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("moves ") { moved(mut s, what[6..what.len].clone(), r); return true }
+    if what == "hand" { if r.error != "" { s.toast(at, words.images.cannot_show()) }; return true }
+    if what.starts_with("reel ") { piece_said(mut s, what[5..what.len].clone(), r); return true }
+    if what.starts_with("face ") { face_said(mut s, what[5..what.len].clone(), r); return true }
+    if what.starts_with("fed ") { return true }
+    if what.starts_with("film ") { film_said(mut s, what[5..what.len].clone(), r); return true }
+    if what.starts_with("pages ") { pages_said(mut s, at.window, what[6..what.len].clone(), r); return true }
+    if what.starts_with("page ") { page_came(mut s, at.window); return true }
+    if what == "copy" { s.toast(at, if r.error == "" { words.images.copied() } else { words.images.cannot_copy() }); return true }
+    if what == "save" || what == "folder" || what == "open" { if r.error != "" { s.toast(at, r.error) }; return true }
+    false
+}
+
+/// A picture with no file on this computer, in its default app, or shown in the folder it's kept in for that: the Mac app's.
+pub fn open_kept(mut s: views.Model, at: views.At, key: str, folder: bool) {
+    let data = base64_of(s, key)
+    if data == "" { return }
+    s.app.call(.Files, at.tag("open"), .Url, "{\"folder\":${folder},\"picture\":${client.quoted(data)}}")
+}
+
+/// What a phone gives another app: the picture or video, for its default app or for one the person picks.
+@derive(std.Json)
+struct Handed { picture: str, share: bool }
+
+priv fn hand(mut s: views.Model, at: views.At, key: str, share: bool) {
+    let picture = base64_of(s, key)
+    if picture == "" { s.toast(at, words.images.cannot_show()); return }
+    s.app.call(.Files, at.tag("hand"), .Url, std.json.encode<Handed>(Handed { picture, share }))
+}
+
+/// What doesn't fit by its title on a phone.
+fn large_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let .Some(i) = s.areas.files.of(at.window) else { return }
+    let item = s.areas.files.large[i].items[s.areas.files.large[i].at]
+    m.item(words.file_view.share(), say(at, .Share))
+    if !item.film { m.item(words.images.copy_image(), say(at, .Copy)) }
+    if item.path != "" && item.host != "" { m.item(words.linked_media.open_in_files(), say(at, .Files)) }
+    if item.url != "" {
+        m.item(words.html_links.open_in_your_browser(), say(at, .Browser))
+        m.item(words.html_links.open_in_internal_browser(), .In(at, .Frame(.Inside(item.url.clone()))))
+    }
+}
+
+fn base64_of(s: views.Model, key: str) -> str { if s.kit.pictures.bytes(key) is .Some(b) { std.enc.base64_str(b.view_of(), .Standard) } else { "" } }
+
+/// A name to save it under: its file's, or one with its kind's ending.
+priv fn file_name(s: views.Model, item: Shown) -> str {
+    if item.name != "" { return item.name.clone() }
+    let end = "png"
+    if s.kit.pictures.bytes(item.key) is .Some(b) {
+        if b.len() > 11 {
+            if b[0] == 0xff && b[1] == 0xd8 { end = "jpg" } else if b[0] == 71 && b[1] == 73 { end = "gif" } else if b[8] == 87 && b[9] == 69 { end = "webp" }
+        }
+    }
+    "${words.images.untitled()}.${end}"
+}
+
+/// After each frame of its window: its flight begins with the first it's drawn in, and once it's back it's gone.
+pub fn after_large(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, t_ns: u64, scale: f32 = 2.0) -> bool {
+    if paper_after(mut s, window, w, t_ns) { return true }
+    let .Some(i) = s.areas.files.of(window) else { return false }
+    let l = s.areas.files.large[i]
+    // (the arrows are the viewer's own: they don't put a ring round all of it)
+    if !w.eph.pointer_focus { let n = s.window(views.At { window }); if s.windows[n].over.find_index(|o| o.area is .Files && o.what == "large") is .Some(o) { if w.eph.focus == views.place_over(s.windows[n].over[o]).child("large").child("stage") { w.eph.pointer_focus = true; w.invalidate() } } }
+    let (begun, leaving, left, way, by, home, nth) = (l.begun, l.leaving, l.left, l.way, l.by, l.at == l.first, l.at)
+    let films = l.film is .Some(_) || l.items[nth].film
+    let papers = l.pdf is .Some(_) || l.items[nth].pdf
+    let fly = if s.look.still { 0 } else { FLY }
+    if begun == 0 {
+        // Its image for this size is made first, and the flight begun after: made on the way, it'd cost the flight's own frames.
+        let seen = s.areas.files.large[i].seen
+        if seen == 0 { s.areas.files.large[i].seen = std.num.max<u64>(t_ns, 1); return true }
+        let item = s.areas.files.large[i].items[nth].key.clone()
+        let to = opens_at(s, s.areas.files.large[i], s.windows[s.window(views.At { window })].room)
+        if fly > 0 && !leaving && t_ns < seen + MAKING && !s.kit.pictures.ready(window.to_u64(), item, to.w, to.h) { return true }
+        s.areas.files.large[i].begun = std.num.max<u64>(t_ns, 1)
+        return true
+    }
+    // However long the first frame of its flight took to come, it's the first: the flight goes by the clock from there.
+    if !leaving && !s.areas.files.large[i].off && t_ns > begun {
+        s.areas.files.large[i].off = true
+        if t_ns > begun + FIRST { s.areas.files.large[i].begun = t_ns - FIRST; begun = t_ns - FIRST }
+    }
+    if left != 0 && !s.areas.files.large[i].homing && t_ns > left {
+        s.areas.files.large[i].homing = true
+        if t_ns > left + FIRST { s.areas.files.large[i].left = t_ns - FIRST; left = t_ns - FIRST }
+    }
+    if !leaving { if papers { let had = films && film_goes(mut s, i, false); return pages_go(mut s, i, t_ns >= begun + fly, scale) || had }; return if films { film_goes(mut s, i, t_ns >= begun + fly) } else { sharpen(mut s, window, i) } }
+    if left == 0 {
+        // Home is where its picture is by now.
+        if home { if w.rect_of(by) is .Some(r) { s.areas.files.large[i].from = r } else { s.areas.files.large[i].from = ui.Rect.zero() } }
+        s.areas.files.large[i].left = t_ns
+        // (as long back as it's come)
+        s.areas.files.large[i].way = std.num.min<u64>(if t_ns > begun { t_ns - begun } else { 0 }, fly)
+        return true
+    }
+    if t_ns < left + way { return false }
+    let _ = s.areas.files.large.try_remove(i)
+    if s.look.touch { views.settings.bars(mut s) }
+    let n = s.window(views.At { window })
+    s.windows[n].over.retain(|o| !(o.area is .Files && o.what == "large"))
+    s.touch(.Chat)
+    s.touch(.Frame)
+    true
+}
+
+/// Its file's own copy in the place of a smaller one, once it's here and its image for this size is made: nothing moves.
+priv fn sharpen(mut s: views.Model, window: u32, i: u64) -> bool {
+    let n = s.areas.files.large[i].at
+    let (key, path, host) = (s.areas.files.large[i].items[n].key.clone(), s.areas.files.large[i].items[n].path.clone(), s.areas.files.large[i].items[n].host.clone())
+    let k = s.window(views.At { window })
+    let own: str = views.chat.better_copy(mut s, views.At { window, pane: s.windows[k].now() }, host, path, key)
+    if own == "" { return false }
+    let to = drawn(s.kit.pictures.size(own) ?? ui.Size { w: 400.0, h: 300.0 }, stage_of(s.windows[k].room, s.edges), 1.0, 0.0, 0.0)
+    if !s.kit.pictures.ready(window.to_u64(), own, to.w, to.h) {
+        if s.areas.files.large[i].better != own { s.areas.files.large[i].better = own; s.touch(.Files) }
+        return true
+    }
+    s.areas.files.large[i].better = ""
+    s.areas.files.large[i].items[n].key = own
+    s.touch(.Files)
+    true
+}
+
+/// How far out it is, 0 in its place to 1 open.
+priv fn Large.out(l: Large, now: u64, still: bool) -> f32 {
+    if still { return if l.leaving { 0.0 } else { 1.0 } }
+    if l.begun == 0 { return 0.0 }
+    if l.left != 0 {
+        let gone = if now > l.left { now - l.left } else { 0 }
+        if !l.homing { gone = std.num.min<u64>(gone, FIRST) }
+        return if gone >= l.way { 0.0 } else { (l.way - gone).to_f32() / FLY.to_f32() }
+    }
+    let gone = if now > l.begun { now - l.begun } else { 0 }
+    if !l.off { gone = std.num.min<u64>(gone, FIRST) }
+    std.num.min<f32>(gone.to_f32() / FLY.to_f32(), 1.0)
+}
+
+/// `inner` at `r` in a box of `room`, wherever `r` is, outside it too.
+priv fn at_rect(mut v: ui.View<views.Msg>, key: str, room: ui.Size, r: ui.Rect, inner: |mut ui.View<views.Msg>| -> ()) {
+    // In the middle, moved by half of what stands beside it.
+    let x = 2.0 * r.x + r.w - room.w
+    let y = 2.0 * r.y + r.h - room.h
+    v.row(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), justify: .Center }) { mut v =>
+        if x > 0.0 { v.spacer("left", .Fixed(x), .Fixed(1.0)) }
+        v.col("in", ui.Box { w: .Fixed(r.w), h: .Fixed(room.h), justify: .Center }) { mut v =>
+            if y > 0.0 { v.spacer("top", .Fixed(1.0), .Fixed(y)) }
+            inner(mut v)
+            if y < 0.0 { v.spacer("under", .Fixed(1.0), .Fixed(0.0 - y)) }
+        }
+        if x < 0.0 { v.spacer("right", .Fixed(0.0 - x), .Fixed(1.0)) }
+    }
+}
+
+/// Where the one in sight is once it has flown in.
+priv fn opens_at(s: views.Model, g: Large, room: ui.Size) -> ui.Rect {
+    let size = size_at(s, g, g.at)
+    if g.items[g.at].pdf { first_page(g, size, room) } else { drawn(size, stage_of(room, s.edges), 1.0, 0.0, 0.0) }
+}
+
+fn say(at: views.At, move d: Do) -> views.Msg { .In(at, .Files(.Large(move d))) }
+
+fn white(l: look.Look, a: f32) -> ui.Color { kit.glaze_on(l, ui.Color.from_rgb(0x000000, 1.0), ui.Color.from_rgb(0xffffff, 1.0), a) }
+
+fn draw_large(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(i) = s.areas.files.of(o.at.window) else { return }
+    let g = s.areas.files.large[i]
+    let l = s.look
+    let at = o.at
+    // (these only keep the frames coming while it flies)
+    let _ = v.spring("in", if g.begun == 0 { 0.0 } else { 1.0 }, TICKS) + v.spring("back", if g.left == 0 { 0.0 } else { 1.0 }, TICKS)
+    let t = g.out(v.now_ns, l.still)
+    let e = kit.ease(t)
+    let flies = t < 1.0
+    let item = g.items[g.at]
+    let size = size_at(s, g, g.at)
+    let stage = stage_of(room, s.edges)
+    let hand = g.held is .Some(_)
+    let zoom = v.spring("zoom ${g.at}", g.zoom, ZOOMS)
+    let x = v.spring("x ${g.at}", g.pan_x, if hand { AT_ONCE } else { ZOOMS })
+    let y = v.spring("y ${g.at}", g.pan_y, if hand { AT_ONCE } else { ZOOMS })
+    let to = if item.pdf { opens_at(s, g, room) } else { drawn(size, stage, zoom, if hand { g.pan_x } else { x }, if hand { g.pan_y } else { y }) }
+    let home = g.at == g.first && g.from.w > 0.0
+    let rect = if !flies { to } else if home {
+        ui.Rect { x: g.from.x + (to.x - g.from.x) * e, y: g.from.y + (to.y - g.from.y) * e, w: g.from.w + (to.w - g.from.w) * e, h: g.from.h + (to.h - g.from.h) * e }
+    } else { let k = 1.0 - FROM_MIDDLE * (1.0 - e); ui.Rect { x: to.x + to.w * (1.0 - k) / 2.0, y: to.y + to.h * (1.0 - k) / 2.0, w: to.w * k, h: to.h * k } }
+    let fitted = drawn(size, stage, 1.0, 0.0, 0.0)
+    let shade = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.view_bg_color, ui.Color.from_rgb(0x000000, 1.0), 0.94 * e)) })
+    let faint = v.style(ui.Style { opacity: if home || !flies { 1.0 } else { e } })
+    let clipped = v.style(ui.Style { clip_children: true, caret_ink: kit.shape(.Default) })
+    let fades = v.style(ui.Style { opacity: e })
+    let many = g.items.len() > 1
+    v.stack("large", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: shade }) { mut v =>
+        if !g.leaving { keys(at, g.zoom > 1.0, item, pages_box(room).h, mut v) }
+        // Flying it's over everything; there, it's kept to the stage.
+        let whole = ui.Rect { x: 0.0, y: 0.0, w: room.w, h: room.h }
+        let cut = if flies || g.zoom <= 1.0 { whole } else { ui.Rect { x: 0.0, y: stage.y, w: room.w, h: room.h - stage.y } }
+        if g.better != "" && !flies {
+            // (what isn't drawn isn't made: a point of it, under the one that's shown)
+            let t = drawn(s.kit.pictures.size(g.better) ?? size, stage, 1.0, 0.0, 0.0)
+            at_rect(mut v, "better", room, ui.Rect { x: stage.x + stage.w / 2.0, y: stage.y + stage.h / 2.0, w: 1.0, h: 1.0 }) { mut v => kit.stretched(s.kit.pictures, mut v, "drawn", g.better, ui.Size { w: t.w, h: t.h }, 1.0, 1.0) }
+        }
+        let read: Option<Paged> = if item.pdf && !flies { if g.pdf is .Some(p) { if p.item == g.at && p.sizes.len() > 0 { .Some(p.clone()) } else { .None } } else { .None } } else { .None }
+        if read is .Some(p) { pages(s, g, p, room, item.key, mut v) }
+        else { views.part(mut v, "cut", cut) { mut v =>
+            v.stack("in", ui.Box { w: .Fixed(cut.w), h: .Fixed(cut.h), style: clipped }) { mut v =>
+                // At its own pixels once it's zoomed, for the shells that make one image for a size.
+                let own = if zoom > 1.01 { ui.Size { w: std.num.min<f32>(size.w, 2800.0 * std.num.min<f32>(size.w / size.h, 1.0)) / 2.0, h: std.num.min<f32>(size.h, 2800.0 * std.num.min<f32>(size.h / size.w, 1.0)) / 2.0 } } else { ui.Size { w: fitted.w, h: fitted.h } }
+                at_rect(mut v, "picture", ui.Size { w: cut.w, h: cut.h }, ui.Rect { x: rect.x - cut.x, y: rect.y - cut.y, w: rect.w, h: rect.h }) { mut v =>
+                    let live = g.film is .Some(f) && f.item == g.at && s.kit.pictures.going(f.slot, at.window.to_u64())
+                    if live && !g.leaving { kit.lively(s.kit.pictures, mut v, "film", FILMS + at.window, rect.w, rect.h) }
+                    else if item.film && s.kit.pictures.is_film(item.key) { if s.kit.pictures.going_as(at.window.to_u64(), item.key) is .Some(n) { kit.lively(s.kit.pictures, mut v, "film", n, rect.w, rect.h) } }
+                    else { kit.stretched(s.kit.pictures, mut v, "drawn", item.key, own, rect.w, rect.h, true, faint) }
+                }
+                if l.touch && g.zoom <= 1.0 && x != 0.0 { beside(s, g, room, stage, x, mut v) }
+            }
+        } }
+        v.rect("stage", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) })
+        v.describe(0, words.common.close())
+        v.on_input { move ev: ui.InputEvent =>
+            let (px, py) = (ev.rect.x + ev.x, ev.rect.y + ev.y)
+            match ev.kind {
+                .Down { button, clicks } => if button is .Left { .Send(say(at, .Down(px, py, clicks, ev.time_ns))) } else { .Take }
+                .Move => if hand { .Send(say(at, .Move(px, py))) } else { .Pass }
+                .Up { .. } => .Send(say(at, .Up(px, py, ev.time_ns)))
+                .Cancel => .Send(say(at, .Drop))
+                .Wheel { dx, dy, precise } => {
+                    let held = ev.mods.cmd || ev.mods.ctrl
+                    // A wheel's notch is one step; a trackpad's scroll goes with the fingers.
+                    if item.pdf && !held { .Send(say(at, .Pan(0.0 - dx, 0.0 - dy))) }
+                    else if !precise && std.f32.abs(dy) >= 40.0 { .Send(say(at, .Zoom(if dy > 0.0 { 1.0 / 1.25 } else { 1.25 }, px, py))) }
+                    else if g.zoom <= 1.0 || held { if dy == 0.0 { .Take } else { .Send(say(at, .Zoom(std.num.max<f32>(1.0 - dy / 200.0, 0.5), px, py))) } }
+                    else { .Send(say(at, .Pan(0.0 - dx, 0.0 - dy))) }
+                }
+                _ => .Pass
+            }
+        }
+        if item.pdf {
+            if g.pdf is .Some(p) { if p.item == g.at && p.failed { v.col("cannot", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "why", words.linked_media.not_a_pdf(item.name), kit.TEXT, white(l, 0.7)) } } }
+        }
+        else if item.film { film_bar(s, at, g, room, stage, mut v) }
+        else if s.kit.pictures.failed(item.key) || (s.kit.pictures.known(item.key) && !s.kit.pictures.has(item.key)) {
+            v.col("cannot", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "why", words.images.cannot_show(), kit.TEXT, white(l, 0.7)) }
+        }
+        v.col("bar", ui.Box { w: .Fixed(room.w), h: .Fixed(s.edges.top + BAR), pad: ui.Insets { left: 0.0, top: s.edges.top, right: 0.0, bottom: 0.0 }, style: fades }) { mut v => bar(s, at, g, size, room, mut v) }
+        if many && g.zoom <= 1.0 && !l.touch {
+            let top = stage.y + stage.h / 2.0 - 22.0
+            v.col("sides", ui.Box { w: .Fixed(room.w), h: .Fixed(top + 44.0), pad: ui.Insets { left: 10.0, top, right: 10.0, bottom: 0.0 }, style: fades }) { mut v =>
+                v.row("both", ui.Box { h: .Fixed(44.0) }) { mut v =>
+                    round(l, mut v, "before", .GoPrevious, 44.0, true, "", say(at, .Step(0 - 1)))
+                    v.space()
+                    round(l, mut v, "next", .GoNext, 44.0, true, "", say(at, .Step(1)))
+                }
+            }
+        }
+        // (over a film's bar)
+        if !g.leaving { views.voice.over_picture(s, at, if item.film { ui.Size { w: room.w, h: room.h - 38.0 } } else { room }, g.zoom > 1.0, mut v) }
+    }
+}
+
+/// The pictures at its sides, while a finger pulls it.
+priv fn beside(s: views.Model, g: Large, room: ui.Size, stage: ui.Rect, x: f32, mut v: ui.View<views.Msg>) {
+    let i = if x > 0.0 { if g.at == 0 { return }; g.at - 1 } else { if g.at + 1 >= g.items.len() { return }; g.at + 1 }
+    let r = drawn(size_at(s, g, i), stage, 1.0, x + (if x > 0.0 { 0.0 - room.w } else { room.w }), 0.0)
+    at_rect(mut v, "beside", room, r) { mut v => kit.picture(s.kit.pictures, mut v, "drawn", g.items[i].key, r.w, r.h) }
+}
+
+/// `page`: how much of a PDF is in sight at once.
+priv fn keys(at: views.At, zoomed: bool, item: Shown, page: f32, mut v: ui.View<views.Msg>) {
+    let none = ui.Mods {}
+    v.key(.Left, none, say(at, .Step(0 - 1)))
+    v.key(.Right, none, say(at, .Step(1)))
+    if item.film { v.key(.Space, none, say(at, .Turn)) }
+    if item.pdf {
+        let most = page * 0.9
+        v.key(.Up, none, say(at, .Pan(0.0, 60.0)))
+        v.key(.Down, none, say(at, .Pan(0.0, 0.0 - 60.0)))
+        v.key(.PageUp, none, say(at, .Pan(0.0, most)))
+        v.key(.PageDown, none, say(at, .Pan(0.0, 0.0 - most)))
+        v.key(.Space, none, say(at, .Pan(0.0, 0.0 - most)))
+        v.key(.Home, none, say(at, .Pan(0.0, 10000000.0)))
+        v.key(.End, none, say(at, .Pan(0.0, 0.0 - 10000000.0)))
+        v.key(.Space, ui.Mods { shift: true }, say(at, .Pan(0.0, most)))
+    }
+    if zoomed {
+        v.key(.Up, none, say(at, .Pan(0.0, 120.0)))
+        v.key(.Down, none, say(at, .Pan(0.0, 0.0 - 120.0)))
+    }
+    for c in ["+", "="] { v.key(.Char { ch: c.byte(0).to_u32() }, none, say(at, .Times(1.5))); v.key(.Char { ch: c.byte(0).to_u32() }, ui.Mods { shift: true }, say(at, .Times(1.5))) }
+    v.key(.Char { ch: 45 }, none, say(at, .Times(1.0 / 1.5)))
+    v.key(.Char { ch: 95 }, ui.Mods { shift: true }, say(at, .Times(1.0 / 1.5)))
+    v.key(.Char { ch: 48 }, none, say(at, .Fit))
+}
+
+priv fn round(l: look.Look, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, size: f32, dark: bool, name: str, move msg: views.Msg) {
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    let (rest, over) = if dark { (black.with_alpha(0.55), black.with_alpha(0.75)) } else { (white(l, 0.1), white(l, 0.18)) }
+    let box = v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), pressed_bg: .Some(over), radius: size / 2.0, transition: .Snap })
+    v.row(key, ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.on_click(move msg)
+        kit.icon(l, mut v, "icon", icon, 16.0, ui.Color.from_rgb(0xffffff, 1.0))
+    }
+    if name != "" { v.describe(0, name) }
+}
+
+/// Its size as pictures' are said: 34 kB, 2.1 MB.
+fn bytes_said(n: u64) -> str {
+    let x = n.to_f64()
+    let out = ""
+    if n > 0 && n < 1024 { return words.images.size_kb("1") }
+    if x < 1048064.0 { out.push_f64(x / 1024.0, 0); return words.images.size_kb(out) }
+    out.push_f64(x / 1048576.0, 1)
+    words.images.size_mb(out)
+}
+
+priv fn bar(s: views.Model, at: views.At, g: Large, size: ui.Size, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let item = g.items[g.at]
+    let ink = ui.Color.from_rgb(0xffffff, 1.0)
+    let narrow = room.w < views.frame.NARROW
+    let web = s.app.signed is .In
+    let mine = item.path != "" && item.host == "" && !web
+    let held = finest(g, item)
+    let sized = if s.kit.pictures.size(held) is .Some(z) { "${z.w.to_u64()}×${z.h.to_u64()} · " } else { "" }
+    let info = if item.pdf { page_now(g, room) } else if item.film { if item.weighs > 0 { bytes_said(item.weighs) } else { "" } } else { "${sized}${bytes_said(if s.kit.pictures.bytes(held) is .Some(b) { b.len() } else { 0 })}" }
+    if item.pdf && item.weighs > 0 { let n = bytes_said(item.weighs); info = if info == "" { n } else { "${n} · ${info}" } }
+    if g.items.len() > 1 { if info != "" { info.push("  ·  ") }; info.push("${g.at + 1} / ${g.items.len()}") }
+    if item.pdf { if g.pdf is .Some(p) { if p.zoom > 1.005 || p.zoom < 0.995 { info.push("  ·  ${(p.zoom * 100.0 + 0.5).to_u64()}%") } } }
+    if g.zoom > 1.0 { info.push("  ·  ${(g.zoom * 100.0 + 0.5).to_u64()}%") }
+    let buttons: Vec<(str, str, str, Do)> = []
+    // (a phone has room for one by the title, and what's known of it under that: the rest are in a menu)
+    let phone = l.native && narrow
+    if phone { buttons.push(("open", words.common.open(), words.images.open_with_the_default_app(), Do.Open)) }
+    if !item.film && !item.pdf && !phone { buttons.push(("copy", words.common.copy(), words.images.copy_image(), Do.Copy)) }
+    if mine {
+        buttons.push(("folder", words.images.show_in_folder(), words.images.open_its_folder(), Do.Folder))
+    }
+    if l.native && !phone {
+        if item.path != "" && item.host != "" { buttons.push(("files", words.linked_media.open_in_files(), words.images.open_its_folder(), Do.Files)) }
+        buttons.push(("share", words.file_view.share(), words.file_view.share(), Do.Share))
+        buttons.push(("open", words.common.open(), words.images.open_with_the_default_app(), Do.Open))
+    } else if phone {} else if !web && (mine || l.mac && (!item.film || item.host != "") && !item.pdf) { buttons.push(("open", words.common.open(), words.images.open_with_the_default_app(), Do.Open)) } else { buttons.push(("save", words.common.save(), words.common.save(), Do.Save)) }
+    if item.url != "" && !phone { buttons.push(("browser", words.images.open_in_browser(), words.images.open_original_in_browser(), Do.Browser)) }
+    let left: f32 = if l.mac && !web { 84.0 } else { 16.0 }
+    let used = left + 12.0 + 34.0 + 8.0 + (if phone { 34.0 + 8.0 } else { 0.0 })
+    for b in buttons { used += std.f32.ceil(l.width(mut v, b.1, kit.TEXT)) + 24.0 + 8.0 }
+    let info_w = std.f32.ceil(l.width(mut v, info, kit.TEXT)) + 1.0
+    let shows = !phone && (!narrow || room.w - used - info_w > 60.0)
+    if shows { used += info_w + 8.0 }
+    v.row("row", ui.Box { h: .Fixed(BAR), gap: 8.0, align: .Center, pad: ui.Insets { left, top: 4.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+        let title = if item.name != "" { item.name } else if item.url != "" { item.url } else { words.images.untitled() }
+        let title_w = std.num.max<f32>(room.w - used, 20.0)
+        if phone {
+            v.col("known", ui.Box { w: .Fixed(title_w), h: .Hug }) { mut v =>
+                kit.line(l, mut v, "title", title, kit.TEXT, ink, title_w, look.SANS_BOLD)
+                kit.line(l, mut v, "info", info, kit.SMALL, white(l, 0.7), title_w)
+            }
+        } else { kit.line(l, mut v, "title", title, kit.TEXT, ink, title_w, look.SANS_BOLD) }
+        if shows { kit.text(l, mut v, "info", info, kit.TEXT, white(l, 0.7)) }
+        for b in buttons {
+            let box = v.style(ui.Style { bg: .Some(white(l, 0.1)), hover_bg: .Some(white(l, 0.18)), pressed_bg: .Some(white(l, 0.18)), radius: l.control(), transition: .Snap })
+            v.row(b.0, ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, justify: .Center, pad: ui.Insets.xy(12.0, 0.0), style: box }) { mut v =>
+                v.on_click(say(at, b.3.clone()))
+                kit.text(l, mut v, "label", b.1, kit.TEXT, ink)
+            }
+            v.describe(0, b.2)
+        }
+        if phone {
+            let box = v.style(ui.Style { bg: .Some(white(l, 0.1)), pressed_bg: .Some(white(l, 0.18)), radius: 17.0, transition: .Snap })
+            v.row("more", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), align: .Center, justify: .Center, style: box }) { mut v => kit.icon(l, mut v, "icon", .ViewMore, 16.0, ink) }
+            kit.opens(s.kit, mut v, views.menu(at, .Files, "large", ""), .Button)
+            v.describe(0, words.linked_media.more_actions())
+        }
+        round(l, mut v, "close", .WindowClose, 34.0, false, words.images.close(), say(at, .Close))
+    }
+}

@@ -1,0 +1,448 @@
+/// Deciders: the decision models this host knows, servers that answer Strands Decider's System One API. Kept in deciders.json,
+/// [{id, name, url}]; whether each answers is looked at again once that's 15 s old as they're asked for, and said with it, to
+/// apps and (with no URL) to the mesh. `decide` asks one of this host's here, or carries the question to the member that has it.
+namespace daemon.accounts
+
+const DECIDERS_MOST: u64 = 32
+const DECIDER_AGE_MS: u64 = 15_000
+const DECIDER_LOOK_MS: u64 = 2_000
+
+pub struct Decider { pub id: str, pub name: str, pub url: str, pub now: DeciderNow = DeciderNow {} }
+
+/// Whether it answers, as last looked at.
+@derive(Eq)
+pub struct DeciderNow {
+    pub reachable: bool = false
+    pub model: Option<str> = .None
+    pub error: Option<str> = .None
+    /// Whether its model sees pictures; `.None`: not said.
+    pub vision: Option<bool> = .None
+    /// Its health was looked at, not only a question asked.
+    pub looked: bool = false
+    /// When; 0 for never.
+    pub at: u64 = 0
+}
+
+/// A `deciders` that waits for looks (`left`: whose), or a `decide`.
+pub struct DecidersAsk { pub who: daemon.Who, pub what: str, pub tested: str = "", pub failed: str = "", pub left: Vec<str> = [] }
+pub struct DecideAsk {
+    pub n: u64, pub who: daemon.Who, pub decider: str, pub host: str, pub body: str = "", pub pictures: bool = false, pub began: u64 = 0
+    /// Why it couldn't be asked, while the deciders are looked at again before that's said.
+    pub why: str = ""
+}
+
+pub struct Deciding {
+    pub all: Vec<Decider> = []
+    pub looking: Vec<str> = []
+    pub asks: Vec<DecidersAsk> = []
+    pub decides: Vec<DecideAsk> = []
+    /// What the mesh was last told of them (JSON objects).
+    pub published: Vec<str> = []
+}
+
+fn decider_id_ok(id: str) -> bool { good_id(id) }
+
+priv fn first_of(text: str, most: u64) -> str { daemon.shorten(text, most) }
+
+/// An id for a decider of that name: its words in lower case, joined by -.
+fn slug(name: str) -> str {
+    let low = std.text.lower(name)
+    let out = ""
+    for i in 0..low.len {
+        let c = low.byte(i)
+        if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' { out.push(low[i..i + 1]) }
+        else if (c < 128 || c >= 192) && !out.ends_with("-") { out.push("-") }
+    }
+    let (from, to): (u64, u64) = (0, out.len)
+    while from < to && out.byte(from) == '-' { from += 1 }
+    while to > from && out.byte(to - 1) == '-' { to -= 1 }
+    let cut = first_of(out[from..to].clone(), 31)
+    if cut == "" { "decider" } else { cut }
+}
+
+/// A decider's base URL as given, its /v1/systemone or a trailing / taken off; "" if it isn't one.
+fn clean_url(given: str) -> str {
+    let url = without_slashes(given.trim())
+    for end in ["/v1/systemone", "/v1"] { if url.ends_with(end) { url = url[0..url.len - end.len].clone(); break } }
+    let from: u64 = if url.starts_with("http://") { 7 } else if url.starts_with("https://") { 8 } else { return "" }
+    let at = from
+    while at < url.len && url.byte(at) != '/' && url.byte(at) != '?' && url.byte(at) != '#' { at += 1 }
+    let place = url[from..at].clone()
+    if daemon.last_place_of(place, "@") is .Some(i) { place = place[i + 1..place.len].clone() }
+    let host = if place.starts_with("[") { place[1..daemon.place_of(place, "]") ?? place.len].clone() } else { place[0..daemon.place_of(place, ":") ?? place.len].clone() }
+    if host == "" { "" } else { url }
+}
+
+/// Why a server didn't answer, said after its name.
+fn unreachable(url: str, why: str) -> str {
+    let low = std.text.lower(why)
+    if low.contains("refused") { return words.model_providers.not_running(url) }
+    if low.contains("timed out") || low.contains("timeout") { return words.model_providers.not_answering(url) }
+    words.model_providers.said(url, why)
+}
+
+/// What an answer says when it isn't a good one; `.None` for one that is. `refused`: a question it won't take.
+struct Wrong { pub why: str, pub refused: bool }
+priv fn wrong(url: str, a: daemon.Answer) -> Option<Wrong> {
+    if a.status == 0 { return .Some(Wrong { why: unreachable(url, a.failed), refused: false }) }
+    if a.status < 400 { return .None }
+    let c = daemon.cursor(a.text())
+    let said = if daemon.opt_text(c, "detail") is .Some(t) { t } else if daemon.truthy_at(c, "detail") { daemon.raw_at(c, "detail") } else { reason_of(a.status) }
+    let text = "${a.status}: ${said}"
+    if a.status < 500 && a.status != 404 && a.status != 408 && a.status != 429 { return .Some(Wrong { why: text, refused: true }) }
+    .Some(Wrong { why: unreachable(url, text), refused: false })
+}
+
+fn reason_of(status: u64) -> str {
+    match status {
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 408 => "Request Timeout",
+        409 => "Conflict", 413 => "Payload Too Large", 415 => "Unsupported Media Type", 422 => "Unprocessable Entity", 429 => "Too Many Requests",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", _ => "",
+    }
+}
+
+fn read_deciders(text: str) -> Vec<Decider> {
+    let out: Vec<Decider> = []
+    let it = daemon.cursor(text)
+    if !(daemon.kind_of(it) is .Array) { return out }
+    while daemon.next_of(mut it) is .Some(e) {
+        let (id, url) = (daemon.text_at(e, "id"), clean_url(daemon.text_at(e, "url")))
+        if !decider_id_ok(id) || url == "" { continue }
+        out.push(Decider { id: id.clone(), name: first_of(daemon.some_text(e, "name") ?? id, 64), url })
+    }
+    out
+}
+
+priv fn deciders_file(h: daemon.Host) -> str { daemon.join(h.dir, "deciders.json") }
+
+pub fn deciders_start(mut h: daemon.Host) needs { daemon.Starting } { h.accounts.dec.all = read_deciders(text_of(deciders_file(h))) }
+
+/// Those there are now kept, on the writer; then what was asked is gone on with.
+priv fn keep_deciders(mut h: daemon.Host, a: DecidersAsk) {
+    let rows: Vec<str> = []
+    for d in h.accounts.dec.all { rows.push("\n {\n  \"id\": ${daemon.quoted(d.id)},\n  \"name\": ${daemon.quoted(d.name)},\n  \"url\": ${daemon.quoted(d.url)}\n }") }
+    let text = if rows.len() == 0 { "[]" } else { "[${std.text.join(rows, ",")}\n]" }
+    let _ = h.put_work("deciders", .Accounts { work: .Deciders { path: deciders_file(h), text, a: a.clone() } })
+}
+
+/// "", or why they couldn't be.
+fn put_deciders(path: str, text: str) -> str needs { daemon.Away } { try { let _ = daemon.write_whole(path, text, 0, false)?; "" } catch { e => daemon.os_text(e, path) } }
+
+pub fn deciders_kept(mut h: daemon.Host, a: DecidersAsk, why: str) needs { daemon.Here } {
+    let now = a.clone()
+    if why != "" { now.failed = why.clone(); now.tested = "" }
+    look_then(mut h, move now, false)
+}
+
+priv fn decider_at(h: daemon.Host, id: str) -> Option<u64> { h.accounts.dec.all.find_index({ d => d.id == id }) }
+
+// Looked at
+
+priv fn look_at_decider(mut h: daemon.Host, id: str) {
+    if h.accounts.dec.looking.contains(id) { return }
+    let .Some(i) = decider_at(h, id) else { return }
+    h.accounts.dec.looking.push(id.clone())
+    let _ = h.http(.Accounts, "health:${id}", daemon.Request { url: "${h.accounts.dec.all[i].url}/health", timeout_ms: DECIDER_LOOK_MS })
+}
+
+/// A decider's health came: it's known, and whoever waited on it goes on.
+pub fn decider_looked(mut h: daemon.Host, id: str, a: daemon.Answer) needs { daemon.Here } {
+    h.accounts.dec.looking.retain { x => x != id }
+    if decider_at(h, id) is .Some(i) {
+        let url = h.accounts.dec.all[i].url.clone()
+        let now = DeciderNow { looked: true, at: h.mono }
+        let c = a.text()
+        if wrong(url, a) is .Some(w) { now.error = .Some(w.why.clone()) }
+        else if !daemon.is_object(daemon.cursor(c)) || !is_ok(daemon.cursor(c)) { now.error = .Some(words.deciders.not_decider(url)) }
+        else {
+            now.reachable = true
+            now.model = if daemon.some_text(daemon.cursor(c), "model") is .Some(m) { .Some(first_of(m, 200)) } else if daemon.some_text(daemon.cursor(c), "checkpoint") is .Some(m) { .Some(first_of(m, 200)) } else { .None }
+            now.vision = daemon.opt_flag(daemon.cursor(c), "vision")
+        }
+        h.accounts.dec.all[i].now = now
+    }
+    let ready: Vec<DecidersAsk> = []
+    let still: Vec<DecidersAsk> = []
+    for x in h.accounts.dec.asks {
+        let a2 = x.clone()
+        a2.left.retain { l => l != id }
+        if a2.left.len() == 0 { ready.push(a2) } else { still.push(a2) }
+    }
+    h.accounts.dec.asks = still
+    for x in ready { deciders_said(mut h, x) }
+}
+
+priv fn is_ok(c: std.json.Cursor) -> bool { let s = daemon.opt_text(c, "status"); s is .None || s == .Some("ok") }
+
+// deciders
+
+pub fn deciders_op(mut h: daemon.Host, who: daemon.Who, m: std.json.Cursor) needs { daemon.Here } {
+    let what = daemon.some_text(m, "what") ?? "list"
+    let a = DecidersAsk { who: who.clone(), what: what.clone() }
+    if what == "add" {
+        let (id, why) = add_decider(mut h, daemon.text_at(m, "name"), daemon.text_at(m, "url"))
+        a.tested = id
+        a.failed = why
+        if a.failed == "" { return keep_deciders(mut h, a) }
+    } else if what == "remove" {
+        let id = daemon.text_at(m, "id")
+        let was = h.accounts.dec.all.len()
+        h.accounts.dec.all.retain { d => d.id != id }
+        if h.accounts.dec.all.len() != was { return keep_deciders(mut h, a) }
+    } else if what == "test" && decider_at(h, daemon.text_at(m, "id")) is .Some(_) { a.tested = daemon.text_at(m, "id") }
+    look_then(mut h, move a, what == "list")
+}
+
+/// Those not looked at lately (`fresh`: all) looked at, then it's answered.
+priv fn look_then(mut h: daemon.Host, move a: DecidersAsk, fresh: bool) needs { daemon.Here } {
+    for d in h.accounts.dec.all { if fresh || d.id == a.tested || d.now.at == 0 || h.mono - d.now.at >= DECIDER_AGE_MS { a.left.push(d.id.clone()) } }
+    if a.left.len() == 0 { return deciders_said(mut h, a) }
+    let left = a.left.clone()
+    h.accounts.dec.asks.push(a)
+    for id in left { look_at_decider(mut h, id) }
+}
+
+/// The one added's id, or why it wasn't.
+priv fn add_decider(mut h: daemon.Host, given: str, url: str) -> (str, str) needs { daemon.Here } {
+    let name = first_of(given.trim().clone(), 64)
+    if name == "" { return ("", words.deciders.named()) }
+    let base = clean_url(url)
+    if base == "" { return ("", words.deciders.bad_url()) }
+    for d in h.accounts.dec.all { if std.text.lower(d.name) == std.text.lower(name) { return ("", words.deciders.taken(name)) } }
+    let start = slug(name)
+    let (id, n): (str, u64) = (start.clone(), 2)
+    while decider_at(h, id) is .Some(_) { id = "${first_of(start, 28)}-${n}"; n += 1 }
+    h.accounts.dec.all.push(Decider { id: id.clone(), name, url: base })
+    (id, "")
+}
+
+priv fn decider_fields(d: Decider) -> daemon.Fields {
+    let f = daemon.Fields.new()
+    f.text("value", d.id)
+    f.text("id", d.id)
+    f.text("name", d.name)
+    f.text("url", d.url)
+    f.flag("reachable", d.now.reachable)
+    f.opt_text("model", d.now.model)
+    f.opt_text("error", d.now.error)
+    f
+}
+
+priv fn deciders_said(mut h: daemon.Host, a: DecidersAsk) needs { daemon.Here } {
+    if a.what == "" { return decide_failed(mut h, a) }
+    if a.what != "list" || a.failed == "" { publish_deciders(mut h) }
+    let all: Vec<str> = []
+    for d in h.accounts.dec.all {
+        let f = decider_fields(d)
+        f.raw("host", "null")
+        f.text("host_name", h.name)
+        all.push(f.finish())
+    }
+    for d in members_deciders(h) { all.push(d.clone()) }
+    let f = daemon.Fields.op("deciders")
+    f.text("what", a.what)
+    f.raw("deciders", "[${std.text.join(all, ",")}]")
+    if a.tested != "" { if decider_at(h, a.tested) is .Some(i) { f.raw("tested", decider_fields(h.accounts.dec.all[i]).finish()) } }
+    if a.failed != "" { f.text("error", a.failed) }
+    h.reply_line(a.who, f.finish())
+}
+
+/// The other members' as their records say, by member's name.
+priv fn members_deciders(h: daemon.Host) -> Vec<str> {
+    let out: Vec<str> = []
+    let (of, n): (str, u64) = ("", 0)
+    for m in daemon.mesh.member_deciders(h) {
+        let (member, name, said): (str, str, str) = (m.0.clone(), m.1.clone(), m.2.clone())
+        if member != of { of = member.clone(); n = 0 }
+        n += 1
+        if n > DECIDERS_MOST { continue }
+        let c = daemon.cursor(said)
+        let id = daemon.text_at(c, "id")
+        if !decider_id_ok(id) { continue }
+        let f = daemon.Fields.new()
+        f.text("value", "${name}/${id}")
+        f.text("id", id)
+        f.text("name", first_of(daemon.some_text(c, "name") ?? id, 64))
+        f.text("host", member)
+        f.text("host_name", name)
+        f.raw("url", "null")
+        f.flag("reachable", daemon.flag_at(c, "reachable"))
+        if daemon.opt_text(c, "model") is .Some(t) { f.text("model", first_of(t, 200)) }
+        if daemon.opt_text(c, "error") is .Some(t) { f.text("error", first_of(t, 300)) }
+        out.push(f.finish())
+    }
+    out
+}
+
+/// What the mesh is told of this host's, with no URL: told anew if it's news.
+priv fn publish_deciders(mut h: daemon.Host) needs { daemon.Here } {
+    let out: Vec<str> = []
+    for d in h.accounts.dec.all {
+        let f = daemon.Fields.new()
+        f.text("id", d.id)
+        f.text("name", d.name)
+        f.flag("reachable", d.now.reachable)
+        if d.now.model is .Some(t) { if t != "" { f.text("model", t) } }
+        if d.now.error is .Some(t) { if t != "" { f.text("error", t) } }
+        out.push(f.finish())
+    }
+    if out == h.accounts.dec.published { return }
+    h.accounts.dec.published = out
+    mesh_publish(mut h)
+}
+
+/// The deciders this host's record has.
+pub fn published_deciders(h: daemon.Host) -> Vec<str> { h.accounts.dec.published.clone() }
+
+// decide
+
+priv fn unavailable(mut h: daemon.Host, who: daemon.Who, decider: str, host: str, why: str) {
+    let f = daemon.Fields.op("decided")
+    f.text("decider", decider)
+    f.text("host", host)
+    f.text("unavailable", why)
+    h.reply_line(who, f.finish())
+}
+
+pub fn decide_op(mut h: daemon.Host, who: daemon.Who, m: std.json.Cursor) needs { daemon.Here } {
+    let name = daemon.text_at(m, "decider")
+    if name.trim() == "" { name = "" }
+    let (member, which) = if daemon.last_place_of(name, "/") is .Some(i) { (name[0..i].clone(), name[i + 1..name.len].clone()) } else { ("", name.clone()) }
+    let state = if daemon.node_at(m, "state") is .Some(s) { daemon.raw_of(s) } else { "\"\"" }
+    let pictures = if daemon.node_at(m, "images") is .Some(l) { if daemon.raw_of(l).trim() == "[]" { "" } else { daemon.raw_of(l) } } else { "" }
+    let f = daemon.Fields.new()
+    f.raw("state", state)
+    f.raw("questions", if daemon.node_at(m, "questions") is .Some(q) { daemon.raw_of(q) } else { "{}" })
+    if pictures != "" { f.raw("images", pictures) }
+    let n = h.token()
+    if member != "" && std.text.lower(member) != std.text.lower(h.name) && member != h.id {
+        let to = daemon.mesh.member_named(h, member)
+        if to == "" { return unavailable(mut h, who, which, member, words.deciders.host_gone(member)) }
+        h.accounts.dec.decides.push(DecideAsk { n, who: who.clone(), decider: which.clone(), host: member })
+        f.text("op", "decide")
+        f.text("decider", which)
+        let _ = daemon.mesh.ask(mut h, .Accounts, "decide:${n}", to, [f.finish()], (daemon.constants.SILENT_S * 1000).to_u64())
+        return
+    }
+    let low = std.text.lower(which.trim())
+    let at = if which == "" { if h.accounts.dec.all.len() > 0 { Option<u64>.Some(0) } else { Option<u64>.None } } else { h.accounts.dec.all.find_index({ d => d.id == low || std.text.lower(d.name) == low }) }
+    let .Some(i) = at else { return unavailable(mut h, who, which, h.name.clone(), if which == "" { words.deciders.none_here(h.name) } else { words.deciders.no_such(h.name, which) }) }
+    let d = h.accounts.dec.all[i].clone()
+    h.accounts.dec.decides.push(DecideAsk { n, who: who.clone(), decider: d.id.clone(), host: h.name.clone(), body: f.finish(), pictures: pictures != "" })
+    if pictures != "" && !d.now.looked {
+        let _ = h.http(.Accounts, "sees:${n}", daemon.Request { url: "${d.url}/health", timeout_ms: DECIDER_LOOK_MS })
+        return
+    }
+    ask_decider(mut h, n)
+}
+
+/// Its eyes are known: the question goes.
+pub fn decider_seen(mut h: daemon.Host, n: u64, a: daemon.Answer) needs { daemon.Here } {
+    if h.accounts.dec.decides.find_index({ x => x.n == n }) is .Some(i) { let id = h.accounts.dec.decides[i].decider.clone(); decider_looked(mut h, id, a) }
+    ask_decider(mut h, n)
+}
+
+priv fn ask_decider(mut h: daemon.Host, n: u64) {
+    let .Some(i) = h.accounts.dec.decides.find_index({ x => x.n == n }) else { return }
+    let a = h.accounts.dec.decides[i].clone()
+    let .Some(j) = decider_at(h, a.decider) else { let _ = h.accounts.dec.decides.try_remove(i); return unavailable(mut h, a.who, a.decider, a.host, words.deciders.no_such(h.name, a.decider)) }
+    let d = h.accounts.dec.all[j].clone()
+    if a.pictures && d.now.vision == .Some(false) {
+        let _ = h.accounts.dec.decides.try_remove(i)
+        return h.fail(a.who, words.deciders.blind(d.name, h.name))
+    }
+    h.accounts.dec.decides[i].began = h.mono
+    let _ = h.http(.Accounts, "decided:${n}", daemon.Request {
+        method: "POST", url: "${d.url}/v1/systemone", headers: [("Content-Type", "application/json")], body: std.bytes.of_str(a.body).view_of().to_vec(),
+        timeout_ms: (daemon.constants.INFER_S * 1000).to_u64(),
+    })
+}
+
+/// A decider's answered here.
+pub fn decider_answered(mut h: daemon.Host, n: u64, r: daemon.Answer) needs { daemon.Here } {
+    let .Some(i) = h.accounts.dec.decides.find_index({ x => x.n == n }) else { return }
+    let .Some(a) = h.accounts.dec.decides.try_remove(i) else { return }
+    let .Some(j) = decider_at(h, a.decider) else { return unavailable(mut h, a.who, a.decider, a.host, words.deciders.no_such(h.name, a.decider)) }
+    let d = h.accounts.dec.all[j].clone()
+    let text = r.text()
+    let bad = wrong(d.url, r)
+    if bad is .None && !(daemon.node_at(daemon.cursor(text), "answers") is .Some(x) && daemon.is_object(x)) { bad = .Some(Wrong { why: words.deciders.not_decider(d.url), refused: false }) }
+    if bad is .Some(w) {
+        if w.refused { return h.fail(a.who, words.deciders.said(d.name, h.name, w.why)) }
+        h.accounts.dec.all[j].now = DeciderNow { error: .Some(w.why.clone()), at: h.mono }
+        let ask = DecidersAsk { who: a.who.clone(), what: "", tested: "", failed: words.deciders.unavailable(d.name, h.name, w.why) }
+        // (`tested` is whose it was: said when the others have been looked at)
+        ask.tested = d.id.clone()
+        return look_others(mut h, move ask)
+    }
+    let c = daemon.cursor(text)
+    let model = daemon.some_text(c, "model")
+    h.accounts.dec.all[j].now.reachable = true
+    h.accounts.dec.all[j].now.error = .None
+    h.accounts.dec.all[j].now.at = h.mono
+    if model is .Some(_) { h.accounts.dec.all[j].now.model = model.clone() }
+    let f = daemon.Fields.op("decided")
+    f.text("decider", d.name)
+    f.text("host", h.name)
+    f.text("model", model ?? "")
+    f.raw("answers", clean_answers(c))
+    f.num("latency_ms", daemon.opt_num(c, "latency_ms") ?? (h.mono - a.began).to_f64())
+    h.reply_line(a.who, f.finish())
+}
+
+priv fn look_others(mut h: daemon.Host, move a: DecidersAsk) needs { daemon.Here } {
+    for d in h.accounts.dec.all { if d.now.at == 0 || h.mono - d.now.at >= DECIDER_AGE_MS { a.left.push(d.id.clone()) } }
+    if a.left.len() == 0 { return decide_failed(mut h, a) }
+    let left = a.left.clone()
+    h.accounts.dec.asks.push(a)
+    for id in left { look_at_decider(mut h, id) }
+}
+
+priv fn decide_failed(mut h: daemon.Host, a: DecidersAsk) needs { daemon.Here } {
+    publish_deciders(mut h)
+    let name = if decider_at(h, a.tested) is .Some(i) { h.accounts.dec.all[i].name.clone() } else { a.tested.clone() }
+    unavailable(mut h, a.who, name, h.name.clone(), a.failed)
+}
+
+/// A server's answers as the wire's: those that aren't one left out, in their names' order.
+fn clean_answers(c: std.json.Cursor) -> str {
+    let out: Vec<(str, str)> = []
+    let .Some(all) = daemon.node_at(c, "answers") else { return "{}" }
+    let it = all
+    while daemon.next_field(mut it) is .Some(f) {
+        let kind = daemon.text_at(f.value, "type")
+        if kind != "choice" && kind != "noul" && kind != "score" { continue }
+        let o = daemon.Fields.new()
+        let good = true
+        o.text("type", kind)
+        for key in ["choice", "noul", "score", "probabilities", "legend", "confidence"] {
+            let .Some(v) = daemon.node_at(f.value, key) else { continue }
+            let is_text = daemon.as_text(v) is .Some(_)
+            let is_num = daemon.as_num(v) is .Some(_)
+            let ok = if key == "choice" { is_text } else if key == "probabilities" || key == "legend" { daemon.is_object(v) } else { is_num }
+            if !ok { good = false; break }
+            o.raw(key, daemon.raw_of(v))
+        }
+        if good { out.push((daemon.key_of(f), o.finish())) }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    let f = daemon.Fields.new()
+    for x in out { f.raw(x.0, x.1) }
+    f.finish()
+}
+
+/// What the member that has the decider said.
+pub fn decide_told(mut h: daemon.Host, n: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = h.accounts.dec.decides.find_index({ x => x.n == n }) else { return }
+    let a = h.accounts.dec.decides[i].clone()
+    match move ev {
+        .Line { text } => {
+            let _ = h.accounts.dec.decides.try_remove(i)
+            if daemon.text_at(daemon.cursor(text), "op") == "error" { return unavailable(mut h, a.who, a.decider, a.host, daemon.text_at(daemon.cursor(text), "error")) }
+            h.reply_line(a.who, text)
+        }
+        .Failed { why } => { let _ = h.accounts.dec.decides.try_remove(i); unavailable(mut h, a.who, a.decider, a.host, if why == "" { words.deciders.host_gone(a.host) } else { why }) }
+        .Closed => { let _ = h.accounts.dec.decides.try_remove(i); unavailable(mut h, a.who, a.decider, a.host, words.deciders.host_gone(a.host)) }
+        _ => {}
+    }
+}

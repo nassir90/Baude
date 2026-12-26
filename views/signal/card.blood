@@ -1,0 +1,483 @@
+/// One name: its card on the page, the popover with its places, the one while it's looked up, and what a press on it opens.
+namespace views.signal
+
+/// A heading over part of a card.
+fn heading(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, w: f32) { kit.line(l, mut v, key, words, kit.SMALL, kit.dim(l, 0.6), w, look.SANS_BOLD) }
+
+/// A line of facts: words, some bold, in the code font, dim, or a link.
+fn fact(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, bits: Vec<client.signal.Bit>, w: f32) {
+    let l = s.look
+    let r = kit.text.Rich {}
+    let to = ""
+    for b in bits {
+        let color = if b.to != "" { l.c.accent_color } else if b.dim { kit.dim(l) } else { kit.ink(l) }
+        r.push(b.text, kit.text.Style { size: kit.TEXT, face: if b.mono { look.MONO } else if b.bold { look.SANS_BOLD } else { look.SANS }, color, under: b.to != "" })
+        if b.to != "" { to = b.to.clone() }
+    }
+    let said = r.text.clone()
+    let d = kit.text.lay(r, w, l, kit.text.How { line: kit.TEXT * views.work.LEAD })
+    let st = if to != "" { v.style(ui.Style { hover_opacity: .Some(kit.faded(l, 0.8)) }) } else { ui.StyleId.none() }
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(d.h), style: st }) { mut v => d.paint(r, mut v, l, 0.0, 0.0, 0.0, d.h, []) }
+    v.describe(0, said)
+    if to != "" { v.on_click(tag(at, .Url(to.clone()))); if views.frame.on_the_web(to) { kit.opens(s.kit, mut v, views.frame.link(at, to), .Pointer) } }
+}
+
+/// The one pressed: what it is, how its lookup went, and where it's found.
+fn card(s: views.Model, at: views.At, r: client.signal.Ref, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - views.work.LEFT - views.work.RIGHT
+    let root = root_of(s, at)
+    head(s, mut v, room.w, r.surface, words.signal.all_names(), tag(at, .Card("")))
+    views.work.cards(mut v, "card") { mut v =>
+        let kind = r.label()
+        if kind != "" { views.parts.para(l, mut v, "kind", kind, kit.TEXT, kit.dim(l, 0.65), w) }
+        views.parts.para(l, mut v, "canonical", r.canonical, 13.0, kit.ink(l), w, look.MONO)
+        if !r.told_by_facts() {
+            if r.status == .Pending {
+                v.row("looking", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                    kit.spinner(l, s.kit, mut v, "busy", 14.0, kit.dim(l))
+                    kit.text(l, mut v, "said", words.lookup.looking_it_up(), kit.TEXT, kit.dim(l))
+                }
+            } else { views.parts.para(l, mut v, "status", r.status_text(s.app.zone), kit.TEXT, if r.status == .Stale { l.c.warning_color } else { kit.dim(l) }, w) }
+        }
+        let facts = r.facts(s.app.zone)
+        for i in 0..facts.len() { fact(s, at, mut v, "fact ${i}", facts[i], w) }
+        let known = known_as(s, at, r.surface)
+        if known != "" { views.parts.para(l, mut v, "known", known, kit.TEXT, kit.dim(l), w) }
+        inputs(l, mut v, r, w)
+        if r.kind == "tool" && r.status == .Resolved { tool_used(s, at, r, w, mut v) }
+        let places = r.places(root)
+        if places.len() > 0 {
+            heading(l, mut v, "heading", words.signal.locations(), w)
+            v.col("places", ui.Box { w: .Fixed(w), h: .Hug, gap: 2.0 }) { mut v =>
+                for p in places {
+                    if p.was { continue }
+                    let st = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), radius: l.control() })
+                    let tall = std.num.max<f32>(if l.touch { 40.0 } else { 24.0 }, l.line(kit.TEXT) + 4.0)
+                    let was = places.any(|x| x.was && x.index == p.index)
+                    let side = if was { std.f32.ceil(l.wide(client.signal.AS_IT_WAS, kit.TEXT)) + 13.0 } else { 0.0 }
+                    v.row("at ${p.index}", ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: if was { 4.0 } else { 0.0 } }) { mut v =>
+                        let wide = if was { w - side - 4.0 } else { w }
+                        v.row("place ${p.index}", ui.Box { w: .Fixed(wide), h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v => kit.line(l, mut v, "said", r.locations[p.index].text(), kit.TEXT, kit.ink(l), wide - 12.0) }
+                        v.on_click(tag(at, .Place(r.surface.clone(), p.index)))
+                        kit.tip(l, s.kit, mut v, p.full)
+                        if was {
+                            v.row("was ${p.index}", ui.Box { w: .Fixed(side), h: .Fixed(tall), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v => kit.line(l, mut v, "said", client.signal.AS_IT_WAS, kit.TEXT, kit.ink(l), side - 12.0) }
+                            v.on_click(tag(at, .AsItWas))
+                            kit.tip(l, s.kit, mut v, "Open the version that was read when it was looked up")
+                        }
+                    }
+                }
+            }
+            let from = r.read_from()
+            if from != "" { views.parts.para(l, mut v, "from", from, kit.SMALL, kit.dim(l, 0.6), w) }
+        }
+        running(s, at, r, w, mut v)
+        v.row("actions", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0 }) { mut v =>
+            if can_look(s, at) { kit.button(l, s.kit, mut v, "refresh", kit.Button { label: words.signal.refresh(), small: true, tip: words.signal.refresh_tip() }, tag(at, .Again(r.surface.clone()))) }
+            if r.click() is .Git(_, _, _) { kit.button(l, s.kit, mut v, "git", kit.Button { label: words.signal.show_in_git(), small: true, tip: words.signal.show_in_git_tip() }, tag(at, .Press(r.surface.clone()))) }
+            if r.click() is .Schema { kit.button(l, s.kit, mut v, "schema", kit.Button { label: words.window.database_schemas(), small: true, tip: SHOW_SCHEMA }, tag(at, .Schema(r.surface.clone()))) }
+            if r.click() is .Cluster(_) { kit.button(l, s.kit, mut v, "cluster", kit.Button { label: words.window.kubernetes(), small: true, tip: SHOW_CLUSTER }, tag(at, .Cluster(r.surface.clone()))) }
+        }
+    }
+}
+
+const SHOW_SCHEMA: str = "Show it in its database's schema diagram"
+const SHOW_CLUSTER: str = "Open this cluster in the Kubernetes view"
+
+/// What a tool takes.
+fn inputs(l: look.Look, mut v: ui.View<views.Msg>, r: client.signal.Ref, w: f32) {
+    if !r.has("input") { return }
+    let all = r.inputs()
+    if all.len() == 0 { views.parts.para(l, mut v, "no inputs", words.signal_card.no_inputs(), kit.TEXT, kit.dim(l, 0.6), w); return }
+    heading(l, mut v, "inputs", words.signal_card.inputs(), w)
+    views.work.card(l, mut v, "takes") { mut v =>
+        for i in 0..all.len() {
+            if i > 0 { views.work.rule(l, mut v, "rule ${i}") }
+            v.col("input ${i}", ui.Box { w: .Fixed(w - 2.0), h: .Hug, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+                views.parts.para(l, mut v, "name", "${all[i].name}  ${all[i].sort}${if all[i].required { "  ${words.signal_card.required()}" } else { "" }}", 13.0, kit.ink(l), w - 22.0, look.MONO)
+                if all[i].doc != "" { views.parts.para(l, mut v, "doc", all[i].doc, kit.SMALL, kit.dim(l, 0.75), w - 22.0) }
+            }
+        }
+    }
+}
+
+/// Its lines keep what they begin with: a paragraph drops plain spaces there.
+fn indented(said: str) -> str {
+    let out: Vec<str> = []
+    for l in said.split("\n") {
+        let n: u64 = 0
+        while n < l.len && l.byte(n) == 32 { n += 1 }
+        out.push("${"\u{a0}".repeat(n)}${l[n..l.len]}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// Code in a card of its own.
+fn code(l: look.Look, mut v: ui.View<views.Msg>, key: str, said: str, w: f32) {
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), radius: 6.0 })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(8.0), style: ground }) { mut v => views.parts.para(l, mut v, "code", indented(said), kit.SMALL, kit.ink(l), w - 16.0, look.MONO) }
+}
+
+/// What a tool gives, its calls in this chat with the last two's inputs, and the kinds of subagents or the skills it can run.
+fn tool_used(s: views.Model, at: views.At, r: client.signal.Ref, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let gives = r.of("output_text")
+    if gives != "" { heading(l, mut v, "gives", words.meta.output(), w); code(l, mut v, "output", gives, w) }
+    let (host, chat) = chat_there(s, at)
+    let name = r.of("tool")
+    if s.app.talk_at(host, chat) is .Some(t) {
+        let n: u64 = 0
+        let last: Vec<str> = []
+        for c in s.app.talks[t].talk.calls {
+            if c.name != name { continue }
+            let input = client.pretty_json(c.input)
+            if input == "" { continue }
+            n += 1
+            if last.len() == 2 { let _ = last.try_remove(0) }
+            last.push(client.signal.letters(input, 1500))
+        }
+        if n > 0 {
+            v.row("called", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+                kit.text(l, mut v, "times", words.signal_card.called(n), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+                kit.text(l, mut v, "more", if n > 1 { words.signal_card.last_ones() } else { ":" }, kit.TEXT, kit.ink(l))
+            }
+            for i in 0..last.len() { code(l, mut v, "call ${i}", last[i], w) }
+        }
+    }
+    if net_of(s, host, chat) is .Some(k) {
+        let line = s.areas.signal.nets[k].g.kinds_line(name)
+        if line != "" { views.parts.para(l, mut v, "kinds", line, kit.TEXT, kit.dim(l, 0.7), w) }
+    }
+}
+
+fn known_as(s: views.Model, at: views.At, name: str) -> str {
+    let (host, chat) = chat_there(s, at)
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.known_as(name) } else { "" }
+}
+
+// ---- over the window
+
+const NARROW: f32 = 320.0
+const WIDE: f32 = 520.0
+const PLACE_ROW: f32 = 24.0
+
+/// Where the popover that's open hangs: what it opens next hangs there too.
+fn hung(s: views.Model, at: views.At) -> ui.Rect {
+    let o = s.windows[s.window(at)].over
+    if o.len() > 0 { o[o.len() - 1].from } else { ui.Rect.zero() }
+}
+
+fn pops(mut s: views.Model, at: views.At, what: str, name: str, from: ui.Rect, w: f32) {
+    let room = s.windows[s.window(at)].room
+    let most = room.w - 16.0
+    // (about as tall as it'll be, for whether there's room under the link)
+    let tall: f32 = 110.0
+    if what == "name" { if ref_of(s, at, name) is .Some(r) { tall += std.num.min<f32>(r.locations.len().to_f32(), 12.0) * PLACE_ROW + (if r.run_names().len() > 0 { 80.0 } else { 0.0 }) } }
+    let under = room.h - from.y - from.h - 17.0
+    let lift = under < tall * s.look.text && from.y - 15.0 > under
+    s.open(at, views.Over { area: .Signal, kind: .Popover, what: what.clone(), id: name.clone(), from, lift, w: std.num.min<f32>(w, most) })
+}
+
+fn titled_row(s: views.Model, o: views.Over, r: client.signal.Ref, w: f32, mut v: ui.View<views.Msg>, buttons: u64, end: |mut ui.View<views.Msg>| -> ()) {
+    let l = s.look
+    v.row("title", ui.Box { w: .Fixed(w), h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+        let kind = r.label()
+        let room = w - views.work.small_wide(buttons) - 4.0
+        let before = if kind == "" { 0.0 } else { std.f32.ceil(l.wide(kind, kit.TEXT)) + 6.0 }
+        if kind != "" { v.row("kind", ui.Box { w: .Fixed(before), h: .Hug }) { mut v => kit.text(l, mut v, "said", kind, kit.TEXT, kit.dim(l, 0.65)) } }
+        kit.line(l, mut v, "name", r.surface, 13.0, kit.ink(l), std.num.max<f32>(room - before, 40.0), look.MONO)
+        v.space()
+        end(mut v)
+    }
+    let _ = o.n
+}
+
+/// A name's places, to open one: what's known of it, and where it runs.
+fn names_popover(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - 20.0
+    let .Some(r) = ref_of(s, o.at, o.id) else { v.col("gone", ui.Box { w: .Fixed(room.w), h: .Fixed(40.0) }) { mut v => }; return }
+    let places = r.places(root_of(s, o.at))
+    v.col("name", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        let looks = can_look(s, o.at)
+        let (schema, cluster) = (r.is_db(), r.of("context") != "")
+        let n: u64 = 1 + (if looks { 1 } else { 0 }) + (if schema { 1 } else { 0 }) + (if cluster { 1 } else { 0 })
+        titled_row(s, o, r, w, mut v, n) { mut v =>
+            if cluster { views.work.small(s, mut v, "cluster", .LinksK8s, SHOW_CLUSTER, tag(o.at, .Cluster(r.surface.clone()))) }
+            if schema { views.work.small(s, mut v, "schema", .LinksDb, SHOW_SCHEMA, tag(o.at, .Schema(r.surface.clone()))) }
+            if looks { views.work.small(s, mut v, "again", .ViewRefresh, if r.status == .NotFound || r.status == .Stale { words.common.try_again() } else { words.signal.search_again_one() }, tag(o.at, .Again(r.surface.clone()))) }
+            views.work.small(s, mut v, "open", .Open, words.common.open(), tag(o.at, .Card(r.surface.clone())))
+        }
+        let status = if r.status == .Pending { words.lookup.looking_it_up() } else { r.status_text(s.app.zone) }
+        if status != "" { views.work.wrapped(l, mut v, "status", status, kit.TEXT, if r.status == .Stale { l.c.warning_color } else { kit.dim(l) }, w) }
+        let tall = std.num.max<f32>(if l.touch { 40.0 } else { PLACE_ROW }, l.line(kit.TEXT) + 6.0)
+        if places.len() > 0 {
+            v.scroll("places", ui.Box { w: .Fixed(w), h: .Fixed(std.num.min<f32>(places.len().to_f32(), 12.0) * tall) }) { mut v => for p in places { place_row(s, o.at, r, p, w, tall, mut v) } }
+        }
+        running(s, o.at, r, w, mut v)
+    }
+}
+
+/// As a name's row in the @ list and ⌘K.
+fn place_row(s: views.Model, at: views.At, r: client.signal.Ref, p: client.signal.Place, w: f32, tall: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let st = v.style(ui.Style { hover_bg: .Some(kit.glaze_on(l, l.c.dialog_bg_color, l.c.window_fg_color, 0.06)), radius: l.control() })
+    let ink = if p.was { kit.dim(l, 0.6) } else { kit.ink(l) }
+    v.row(if p.was { "was ${p.index}" } else { "place ${p.index}" }, ui.Box { w: .Fixed(w), h: .Fixed(tall), gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+        kit.icon(l, mut v, "icon", icon_of(p.icon), 18.0, ink)
+        let name = std.num.min<f32>(std.f32.ceil(l.wide(p.name, kit.TEXT)) + 1.0, std.num.min<f32>(220.0 * l.text, w * 0.6))
+        kit.line(l, mut v, "name", p.name, kit.TEXT, ink, name)
+        let about = if p.kind != "" && p.folder != "" { "${p.kind} · ${p.folder}" } else { "${p.kind}${p.folder}" }
+        kit.line(l, mut v, "about", about, kit.TEXT, kit.dim(l), w - 12.0 - kit.icon_size(l, 18.0) - 16.0 - name)
+    }
+    v.on_click(tag(at, if p.was { .AsItWas } else { .Place(r.surface.clone(), p.index) }))
+    v.describe(0, p.full)
+}
+
+/// While a name's looked up, and what came of it.
+fn lookup_popover(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let w = room.w - 20.0
+    let r = ref_of(s, o.at, o.id) ?? client.signal.Ref.missing(o.id, "file", "Signal was turned off")
+    v.col("lookup", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        titled_row(s, o, r, w, mut v, 0) { mut v => }
+        let busy = r.status == .Pending
+        v.row("status", ui.Box { w: .Fixed(w), h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            if busy { kit.spinner(l, s.kit, mut v, "busy", 14.0, kit.dim(l)) }
+            let said = if busy { words.lookup.looking_it_up() } else if r.found() && r.status != .Stale { words.signal.found(r.status_text(s.app.zone)) } else { r.status_text(s.app.zone) }
+            views.work.wrapped(l, mut v, "said", said, kit.TEXT, kit.dim(l), w - if busy { 20.0 } else { 0.0 })
+        }
+        if !busy {
+            let there = r.found()
+            v.row("does", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+                v.space()
+                kit.button(l, s.kit, mut v, "action", kit.Button { label: if there { words.common.open() } else { words.common.try_again() }, kind: .Suggested, small: true }, tag(o.at, if there { .Press(r.surface.clone()) } else { .Again(r.surface.clone()) }))
+            }
+        }
+    }
+}
+
+// ---- where it runs
+
+/// A workload of the chat's host's Kubernetes that has one of a name's names.
+pub struct Running { pub context: str, pub space: str, pub kind: str, pub name: str, pub state: str, pub ok: bool }
+
+const RUNS: Vec<(str, str)> = [("Deployment", "deployments"), ("StatefulSet", "statefulsets"), ("DaemonSet", "daemonsets"), ("CronJob", "cronjobs")]
+
+/// Where a name's names run on a host, asked once.
+struct Runs { host: str, names: Vec<str>, found: Vec<Running> = [] }
+
+fn runs_at(s: views.Model, host: str, names: Vec<str>) -> Option<u64> { s.areas.signal.runs.find_index(|x| x.host == host && x.names == names) }
+
+/// Asks its host where these run: its own clusters on that computer only.
+fn find_runs(mut s: views.Model, at: views.At, name: str) {
+    let .Some(r) = ref_of(s, at, name) else { return }
+    let names = r.run_names()
+    let host = chat_there(s, at).0
+    if names.len() == 0 || !s.app.there(host) || runs_at(s, host, names) is .Some(_) { return }
+    s.areas.signal.runs.push(Runs { host: host.clone(), names })
+    let _ = s.app.ask(host, .Signal, "runs ${s.areas.signal.runs.len() - 1}", wire.Kube { what: .Contexts }.write())
+}
+
+fn runs_came(mut s: views.Model, r: client.Reply) {
+    if r.error != "" { return }
+    let part = r.tag.splitn(" ", 5)
+    let k = try { std.num.parse_u64(part[1])? } catch { _ => return }
+    let x = wire.KubeReply.read(std.json.Cursor.new(r.body))
+    if part.len() < 5 {
+        for c in x.contexts {
+            if !c.local { continue }
+            for (kind, page) in RUNS { let _ = s.app.ask(r.host, .Signal, "runs ${k} ${kind} ${page} ${c.name}", wire.Kube { what: .List, context: .Some(c.name.clone()), server: .Some(c.server.clone()), page: .Some(page.clone()) }.write()) }
+        }
+        return
+    }
+    let names = s.areas.signal.runs[k].names.clone()
+    let ready = x.columns.find_index(|c| c.title == "Ready")
+    let paused = x.columns.find_index(|c| c.title == "Suspend" || c.title == "Suspended")
+    for row in x.rows {
+        if !names.contains(row.name) { continue }
+        let state = ""
+        if paused is .Some(i) { if i < row.cells.len() && (row.cells[i].lower() == "true" || row.cells[i].lower() == "yes") { state = words.lookup.kube_suspended() } }
+        let ok = state == ""
+        if ready is .Some(i) { if i < row.cells.len() {
+            let n = row.cells[i].splitn("/", 2)
+            if n.len() == 2 { state = if n[1] == "0" { words.lookup.kube_scaled_to_0() } else { words.lookup.kube_ready(n[0], n[1]) }; ok = n[0] == n[1] && n[1] != "0" }
+        } }
+        s.areas.signal.runs[k].found.push(Running { context: part[4].clone(), space: row.r#namespace.clone(), kind: part[2].clone(), name: row.name.clone(), state, ok })
+    }
+    s.touch(.Signal)
+    s.touch(.Frame)
+}
+
+fn running(s: views.Model, at: views.At, r: client.signal.Ref, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let names = r.run_names()
+    if names.len() == 0 { return }
+    let found = if runs_at(s, chat_there(s, at).0, names) is .Some(k) { s.areas.signal.runs[k].found.clone() } else { [] }
+    if found.len() == 0 { return }
+    v.col("running", ui.Box { w: .Fixed(w), h: .Hug, gap: 2.0 }) { mut v =>
+        heading(l, mut v, "heading", words.signal.running(), w)
+        for i in 0..found.len() {
+            let x = found[i]
+            let st = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), radius: l.control() })
+            let said = "${x.kind} ${x.name} · ${x.context} · ${x.space}${if x.state != "" { " · ${x.state}" } else { "" }}"
+            v.row("runs ${i}", ui.Box { w: .Fixed(w), h: .Fixed(std.num.max<f32>(if l.touch { 40.0 } else { 24.0 }, l.line(kit.TEXT) + 4.0)), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+                kit.dot(l, mut v, "state", if x.ok { l.c.success_color } else { l.c.warning_color })
+                kit.line(l, mut v, "said", said, kit.TEXT, kit.ink(l), w - 12.0 - 22.0)
+            }
+            v.on_click(tag(at, .Object(x.clone())))
+            kit.tip(l, s.kit, mut v, "Open it in the Kubernetes view: ${x.context}, namespace ${x.space}")
+        }
+    }
+}
+
+// ---- a press
+
+/// A link's name, "" for a link to anything else.
+pub fn linked(url: str) -> str { client.signal.read_address(url) ?? "" }
+
+/// Whether Signal knows where that name is. Till it does, one that's a file's is a link to the file.
+pub fn placed(s: views.Model, host: str, chat: str, name: str) -> bool {
+    let .Some(k) = net_of(s, host, chat) else { return false }
+    if s.areas.signal.nets[k].g.of_name(chat, name) is .Some(r) { r.found() } else { false }
+}
+
+/// What a name's link copies, and the menu's words for that: its file's path, a pull request's page, else the name.
+pub fn copies(s: views.Model, host: str, chat: str, name: str) -> (str, str) {
+    let .Some(k) = net_of(s, host, chat) else { return (words.references.copy_name(), name.clone()) }
+    let .Some(r) = s.areas.signal.nets[k].g.of_name(chat, name) else { return (words.references.copy_name(), name.clone()) }
+    let text = r.copied(s.areas.signal.nets[k].g.root)
+    (if r.click() is .Open(_) { words.code_view.copy_path() } else if text.starts_with("https://") { words.tabs.copy_link() } else { words.references.copy_name() }, text)
+}
+
+/// The file a name's link goes to, whole; "" for a name that's no one file's.
+pub fn file_meant(s: views.Model, host: str, chat: str, name: str) -> str {
+    let .Some(k) = net_of(s, host, chat) else { return "" }
+    if s.areas.signal.nets[k].g.of_name(chat, name) is .Some(r) { if r.kind == "file" && r.click() is .Open(_) { return r.copied(s.areas.signal.nets[k].g.root) } }
+    ""
+}
+
+/// What's known of a name in that chat's replies, as the lists of names have it.
+pub fn name_in(s: views.Model, host: str, chat: str, name: str) -> Option<client.Name> {
+    let .Some(k) = net_of(s, host, chat) else { return .None }
+    let .Some(r) = s.areas.signal.nets[k].g.of_name(chat, name) else { return .None }
+    if !r.found() { return .None }
+    .Some(client.Name { surface: r.surface.clone(), canonical: r.canonical.clone(), icon: r.icon(), kind: r.kind.clone(), what: r.label(), line: r.line(s.app.zone), faint: r.status == .Stale, host: host.clone() })
+}
+
+/// A name's link was pressed in a reply, there in the window.
+pub fn press(mut s: views.Model, at: views.At, name: str, from: ui.Rect) {
+    let .Some(r) = ref_of(s, at, name) else { return }
+    find_runs(mut s, at, name)
+    match r.click() {
+        .Nothing => {}
+        .Open(n) => open_place(mut s, at, name, n)
+        .Lookup => pops(mut s, at, "lookup", name, from, NARROW)
+        .Popover => pops(mut s, at, "name", name, from, if r.locations.len() == 0 { NARROW } else { WIDE })
+        .Url(url) => if !views.feedback.open_issue(mut s, at, url) { s.app.call(.Signal, "url", .Url, url) }
+        .Card => show_name(mut s, at, name)
+        .Git(rev, sha, folder) => views.git.show_in_git(mut s, at, rev, sha, folder)
+        .Schema => if !open_table(mut s, at, name) { pops(mut s, at, "name", name, from, if r.locations.len() == 0 { NARROW } else { WIDE }) }
+        .Cluster(_) => open_cluster(mut s, at, name)
+    }
+    s.touch(.Signal)
+}
+
+/// A name picked in a list, or on a page, opened where it is: a file at its line, a branch in Git, an object of a cluster, a table, a page on
+/// the web. False: there's nowhere to open it.
+pub fn opens(mut s: views.Model, at: views.At, name: str) -> bool {
+    let .Some(r) = ref_of(s, at, name) else { return false }
+    if !r.found() { return false }
+    if r.kind == "k8s" && r.of("kind") != "" && r.of("name") != "" && !r.yes("cluster_only") {
+        let (to, host) = (front(s, at), chat_there(s, at).0)
+        views.resources.show_object(mut s, to, host, if r.of("context") != "" { r.of("context") } else { r.of("cluster") }, r.of("kind"), r.of("namespace"), r.of("name"))
+        return true
+    }
+    match r.click() {
+        .Open(n) => open_place(mut s, at, name, n)
+        .Url(url) => if !views.feedback.open_issue(mut s, at, url) { s.app.call(.Signal, "url", .Url, url) }
+        .Git(rev, sha, folder) => views.git.show_in_git(mut s, at, rev, sha, folder)
+        .Schema => return open_table(mut s, at, name)
+        .Cluster(_) => open_cluster(mut s, at, name)
+        _ => return false
+    }
+    true
+}
+
+/// The pointer's on a name's link in a reply, or on none (""): a commit's or a branch's row in Git is lit.
+pub fn pointed(mut s: views.Model, at: views.At, url: str) {
+    if s.areas.signal.pointed == url { return }
+    s.areas.signal.pointed = url.clone()
+    let to = ("", "", "")
+    let name = linked(url)
+    if name != "" { if ref_of(s, at, name) is .Some(r) { if r.status == .Resolved && (r.kind == "commit" || r.kind == "branch") { to = r.in_git() } } }
+    views.git.point_at(mut s, at, to.1, to.0, to.2)
+}
+
+/// Its card, in the side panel.
+pub fn show_name(mut s: views.Model, at: views.At, name: str) {
+    s.shut_menus(at)
+    find_runs(mut s, at, name)
+    let i = s.seat(views.At { window: at.window })
+    s.seats[i].signal.card = name.clone()
+    s.seats[i].signal.reading = false
+    s.show_side(at, views.Page.of(.Signal))
+    s.touch(.Signal)
+}
+
+/// What's copied for it, where its page's menu asks.
+pub fn copied(s: views.Model, at: views.At, name: str) -> str { if ref_of(s, at, name) is .Some(r) { r.copied(root_of(s, at)) } else { name.clone() } }
+
+/// Opens a place of its, where its line is now.
+fn open_place(mut s: views.Model, at: views.At, name: str, n: u64) {
+    let .Some(r) = ref_of(s, at, name) else { return }
+    if n >= r.locations.len() { return }
+    if !can_look(s, at) { go(mut s, at, r.locations[n], r.locations[n].line); return }
+    run(mut s, at.tag("place ${n} ${name}"), r.locations[n].where_now(root_of(s, at)), "")
+}
+
+fn place_came(mut s: views.Model, at: views.At, what: str, x: client.Reply) {
+    let part = what.splitn(" ", 3)
+    let n = try { std.num.parse_u64(part[1])? } catch { _ => return }
+    let .Some(r) = ref_of(s, at, part[2]) else { return }
+    if n >= r.locations.len() { return }
+    let place = r.locations[n].clone()
+    let out = if x.error == "" { client.text_at(std.json.Cursor.new(x.body), "out") } else { "" }
+    if place.found_at(out) is .Some(line) { go(mut s, at, place, line); return }
+    let (host, chat) = chat_there(s, at)
+    if net_of(s, host, chat) is .Some(k) { s.areas.signal.nets[k].g.stale(part[2]); s.touch(.Signal); s.touch(.Chat) }
+    s.toast(at, "The code there changed and this couldn't be found again", "", .None, 6000)
+}
+
+fn go(mut s: views.Model, at: views.At, place: client.signal.Loc, line: i64) {
+    let (host, chat) = chat_there(s, at)
+    let path = if place.path.starts_with("/") { place.path.clone() } else { "${root_of(s, at)}/${place.path}" }
+    let to = front(s, at)
+    let _ = views.chat.open_linked(mut s, to, host, chat, "baude-file:${path}${if line > 0 { ":${line}" } else { "" }}")
+}
+
+fn open_cluster(mut s: views.Model, at: views.At, name: str) {
+    let .Some(r) = ref_of(s, at, name) else { return }
+    if r.of("context") == "" { return }
+    let host = chat_there(s, at).0
+    let to = front(s, at)
+    views.resources.show_object(mut s, to, host, r.of("context"), "", "", "")
+}
+
+/// Its table in Databases. False: no database that runs is known to have it.
+fn open_table(mut s: views.Model, at: views.At, name: str) -> bool {
+    let .Some(r) = ref_of(s, at, name) else { return false }
+    let (host, chat) = chat_there(s, at)
+    let to = front(s, at)
+    if r.has("db") { views.resources.show_table(mut s, to, host, r.db("container"), r.db("database"), r.db("schema"), if r.db("table") == "" { "" } else { r.db("table") }); return true }
+    let .Some(k) = net_of(s, host, chat) else { return false }
+    let (table, column) = r.table()
+    for t in s.areas.signal.nets[k].g.tables.clone() {
+        if table != "" && t.name.lower() != table.lower() && t.name.lower() != "e_${table.lower()}" { continue }
+        if table == "" && !t.columns.contains(column) { continue }
+        views.resources.show_table(mut s, to, host, t.server, t.database, t.schema, t.name)
+        return true
+    }
+    false
+}

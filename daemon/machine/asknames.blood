@@ -1,0 +1,190 @@
+/// `catalogue` answered. A folder's names are read by a job when they're asked for and kept two minutes; its repositories'
+/// pull requests and issues are read one repository at a time. Somebody who waits is answered once it's all in, or after
+/// half a minute with what there is.
+namespace daemon.machine
+
+const NAMES_KEPT_S: f64 = 120.0
+const NAMES_WAIT_MS: u64 = 30000
+/// And for the databases' alone: it's asked again for the rest, which one that doesn't answer has no end to.
+const TABLES_WAIT_MS: u64 = 3000
+/// How long a folder's repositories stay the ones they were.
+const REPOS_KEPT_S: f64 = 300.0
+const NAMED_FOLDERS_MOST: u64 = 16
+
+struct Waiter { who: daemon.Who, cwd: str }
+
+struct FolderState {
+    folder: str
+    names: FolderNames = FolderNames {}
+    reading: bool = false
+    /// Read before the databases' tables were known: to be read again.
+    old: bool = false
+    /// Its repositories are being looked for.
+    scanning: bool = false
+    waiters: Vec<Waiter> = []
+}
+
+pub struct Catalogues {
+    folders: Vec<FolderState> = []
+    github: GhLists = GhLists {}
+    /// The running databases' tables are being read, for every folder.
+    tables: bool = false
+}
+
+fn Catalogues.at(c: Catalogues, folder: str) -> Option<u64> { c.folders.find_index(|f: FolderState| -> bool { f.folder == folder }) }
+
+fn Catalogues.busy(c: Catalogues, at: u64) -> bool { c.folders[at].reading || c.folders[at].scanning || c.github.busy(c.folders[at].folder) }
+
+fn catalogue_asked(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let _ = h.job(reply_tag(who), .Machine { work: .Folder { cwd: daemon.opt_text(m.at(), "cwd"), wait: daemon.flag_at(m.at(), "wait"), places: chats_places(h) } })
+}
+
+/// A folder asked about, made real, and why it isn't answered ("": it is).
+fn catalogued_folder(cwd: str, places: Places) -> (str, str) needs { std.sys.Fs, std.sys.Env } {
+    let at = daemon.expand(cwd)
+    if !at.starts_with("/") { return ("", words.host_errors.not_absolute()) }
+    let real = daemon.real(at)
+    (real, if places.has(real) && daemon.is_dir(real) { "" } else { words.host_errors.not_session_folder() })
+}
+
+fn catalogue_refused(mut h: daemon.Host, who: daemon.Who, cwd: Option<str>, why: str) {
+    let f = daemon.Fields.op("catalogue")
+    f.opt_text("cwd", cwd)
+    f.raw("items", "[]")
+    f.text("error", why)
+    h.reply_line(who, f.finish())
+}
+
+/// Reads what's old of the folder, and answers now or once it's read.
+fn catalogue_of(mut h: daemon.Host, who: daemon.Who, cwd: str, folder: str, wait: bool) needs { daemon.Here } {
+    let at = h.machine.names.at(folder) ?? h.machine.names.folders.len()
+    if at == h.machine.names.folders.len() {
+        if at >= NAMED_FOLDERS_MOST { forget_names(mut h) }
+        h.machine.names.folders.push(FolderState { folder: folder.clone() })
+        at = h.machine.names.folders.len() - 1
+    }
+    let now = daemon.now()
+    if !h.machine.names.folders[at].reading && now - h.machine.names.folders[at].names.at > NAMES_KEPT_S {
+        read_folder(mut h, at)
+    }
+    if !h.machine.names.tables && now - h.machine.dbs.names_at > DB_NAMES_S {
+        h.machine.names.tables = true
+        let _ = h.job("tables", .Machine { work: .DbNames { kube: h.machine.kube.clone(), dbs: h.machine.dbs.clone() } })
+    }
+    let seen = if h.machine.names.github.folders.lookup(folder) is .Some(f) { f.at } else { 0.0 }
+    if !h.machine.names.folders[at].scanning {
+        if now - seen > REPOS_KEPT_S {
+            h.machine.names.folders[at].scanning = true
+            let known: Vec<str> = [e.0.clone() for e in h.machine.names.github.repos.entries()]
+            let _ = h.job("repos", .Machine { work: .Repos { folder: folder.clone(), known, git: GitKept { exe: h.machine.git.exe.clone() } } })
+        } else { read_due(mut h, folder) }
+    }
+    if !wait && h.machine.names.folders[at].names.at > 0.0 { send_names(mut h, who, cwd, at); return }
+    h.machine.names.folders[at].waiters.push(Waiter { who: who.clone(), cwd: cwd.clone() })
+    if h.machine.names.busy(at) { h.after(.Machine, "waits $folder", NAMES_WAIT_MS) }
+    else if h.machine.names.tables && h.machine.dbs.names_at == 0.0 { h.after(.Machine, "waits $folder", TABLES_WAIT_MS) } else { answer_waiters(mut h, folder, true) }
+}
+
+/// The folder nobody's read for longest, let go of.
+fn forget_names(mut h: daemon.Host) {
+    let oldest: Option<u64> = .None
+    for i in 0..h.machine.names.folders.len() {
+        let f = h.machine.names.folders[i].clone()
+        if f.reading || f.scanning || f.waiters.len() > 0 { continue }
+        if oldest is .None || f.names.at < h.machine.names.folders[oldest ?? 0].names.at { oldest = .Some(i) }
+    }
+    if oldest is .Some(i) { try { let _ = h.machine.names.folders.remove(i)? } catch { _ => {} } }
+}
+
+/// Those of a folder's repositories that are due put in line.
+fn read_due(mut h: daemon.Host, folder: str) needs { daemon.Here } {
+    let repos = if h.machine.names.github.folders.lookup(folder) is .Some(f) { f.repos.clone() } else { [] }
+    for r in repos {
+        let due = if h.machine.names.github.repos.lookup(r) is .Some(l) { l.due(daemon.now(), repos.len()) } else { false }
+        if due && h.machine.names.github.reading != r && !h.machine.names.github.todo.contains(r) { h.machine.names.github.todo.push(r.clone()) }
+    }
+    read_next(mut h)
+}
+
+/// The next repository in line, unless one's being read or GitHub's to be left alone.
+fn read_next(mut h: daemon.Host) needs { daemon.Here } {
+    if h.machine.names.github.reading != "" || h.machine.names.github.todo.len() == 0 { return }
+    if daemon.now() < h.machine.names.github.pause.until { h.machine.names.github.todo = []; return }
+    let repo = h.machine.names.github.todo[0].clone()
+    h.machine.names.github.todo.drop_front(1)
+    let list = if h.machine.names.github.repos.lookup(repo) is .Some(l) { l.clone() } else { RepoList { repo: repo.clone() } }
+    h.machine.names.github.reading = repo
+    let _ = h.job("repo", .Machine { work: .Repo { list, pause: h.machine.names.github.pause.clone() } })
+}
+
+/// Everybody waiting for the folder, if it's all read or they've waited long enough.
+fn answer_waiters(mut h: daemon.Host, folder: str, late: bool) needs { daemon.Here } {
+    let .Some(at) = h.machine.names.at(folder) else { return }
+    if h.machine.names.folders[at].waiters.len() == 0 || (!late && h.machine.names.busy(at)) { return }
+    h.cancel(.Machine, "waits $folder")
+    for w in std.mem.take(mut h.machine.names.folders[at].waiters) { send_names(mut h, w.who, w.cwd, at) }
+}
+
+fn send_names(mut h: daemon.Host, who: daemon.Who, cwd: str, at: u64) {
+    let f = h.machine.names.folders[at].names.clone()
+    let github = h.machine.names.github.of(h.machine.names.folders[at].folder)
+    // (the first read of the databases' alone is waited for: after that the last there were are here)
+    let busy = h.machine.names.busy(at) || h.machine.names.tables && h.machine.dbs.names_at == 0.0
+    let out = "{\"op\":\"catalogue\",\"cwd\":${daemon.quoted(cwd)},\"items\":["
+    out.push(f.items)
+    let first = f.items == ""
+    for p in f.pulls {
+        if github.any(|g: (str, str)| -> bool { g.0 == p.0 }) { continue }
+        if !first { out.push(",") }
+        first = false
+        out.push(p.1)
+    }
+    for g in github {
+        if !first { out.push(",") }
+        first = false
+        out.push(g.1)
+    }
+    out.push("],\"busy\":$busy}")
+    h.reply_line(who, out)
+}
+
+/// The databases' tables read: every folder's names are made again with them.
+fn tables_named(mut h: daemon.Host) needs { daemon.Here } {
+    h.machine.names.tables = false
+    for at in 0..h.machine.names.folders.len() {
+        if h.machine.names.folders[at].reading { h.machine.names.folders[at].old = true } else if h.machine.names.folders[at].names.at > 0.0 { read_folder(mut h, at) }
+    }
+}
+
+fn read_folder(mut h: daemon.Host, at: u64) needs { daemon.Here } {
+    h.machine.names.folders[at].reading = true
+    h.machine.names.folders[at].old = false
+    let _ = h.job("names", .Machine { work: .Names { folder: h.machine.names.folders[at].folder.clone(), git: GitKept { exe: h.machine.git.exe.clone() }, kube: h.machine.kube.clone(), dbs: h.machine.dbs.clone() } })
+}
+
+/// A folder's names read.
+fn names_read(mut h: daemon.Host, folder: str, move names: FolderNames) needs { daemon.Here } {
+    let .Some(at) = h.machine.names.at(folder) else { return }
+    h.machine.names.folders[at].names = names
+    h.machine.names.folders[at].reading = false
+    // (the databases' tables came meanwhile)
+    if h.machine.names.folders[at].old { read_folder(mut h, at) }
+    answer_waiters(mut h, folder, false)
+}
+
+/// The repositories a folder's in, found; `lists` are those not known before, as they were last kept.
+fn repos_found(mut h: daemon.Host, folder: str, repos: Vec<str>, lists: Vec<RepoList>) needs { daemon.Here } {
+    for l in lists { if h.machine.names.github.repos.lookup(l.repo) is .None { h.machine.names.github.repos.insert(l.repo.clone(), l.clone()) } }
+    h.machine.names.github.folders.insert(folder.clone(), InFolder { repos: repos.clone(), at: daemon.now() })
+    if h.machine.names.at(folder) is .Some(at) { h.machine.names.folders[at].scanning = false }
+    read_due(mut h, folder)
+    answer_waiters(mut h, folder, false)
+}
+
+fn repo_read(mut h: daemon.Host, move list: RepoList, pause: GhPause) needs { daemon.Here } {
+    h.machine.names.github.repos.insert(list.repo.clone(), list)
+    h.machine.names.github.pause = pause.clone()
+    h.machine.names.github.reading = ""
+    read_next(mut h)
+    for f in [x.folder.clone() for x in h.machine.names.folders] { answer_waiters(mut h, f, false) }
+}

@@ -1,0 +1,253 @@
+/// Claude Code's tools with what each takes and gives: Anthropic's Agent SDK types and the docs' reference of tools, kept a folder for
+/// each version of Claude Code beside the Rust app's, and fetched once as Tools is switched on. Rust's `signal/resolve.rs` (ToolCatalog).
+namespace client.signal
+
+/// An input as a name's `data` has it (the glossary's own shape).
+@derive(std.Json) struct InputKept { name: str, r#type: str, required: bool, doc: str }
+
+/// What's known of one: from the docs, and from the SDK's types.
+struct Tool { says: str = "", asks: Option<bool> = .None, anchor: str = "", input: Option<Vec<Input>> = .None, output: str = "" }
+
+/// The kept ones, and the versions of Claude Code and of the SDK they're of.
+pub struct Tools { list: Map<str, Tool> = Map.new<str, Tool>(), cli: str = "", sdk: str = "" }
+
+pub fn Tools.empty(t: Tools) -> bool { t.list.len() == 0 }
+
+const WHERE: str = "K=\"$${XDG_DATA_HOME:-$$HOME/.local/share}/baude/tool-schemas\"
+version() { \"$${BAUDE_CLAUDE:-claude}\" --version </dev/null 2>/dev/null | grep -Eo '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n 1; }
+"
+
+/// The version here, else the newest kept. With nothing kept Claude Code isn't run at all.
+const KEPT: str = "s() { printf '\\001%s\\n' \"$$1\"; }
+[ -d \"$$K\" ] || exit 0
+[ -n \"$$V\" ] || V=$$(version)
+if [ -z \"$$V\" ] || ! [ -d \"$$K/$$V\" ]; then V=$$(cd \"$$K\" && for d in */; do [ -d \"$$d\" ] && printf '%s\\n' \"$${d%/}\"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1); fi
+[ -n \"$$V\" ] || exit 0
+s cli; printf '%s\\n' \"$$V\"
+s sdk; cat \"$$K/$$V/sdk-version\" 2>/dev/null; echo
+s types; cat \"$$K/$$V/sdk-tools.d.ts\" 2>/dev/null; echo
+s docs; cat \"$$K/$$V/tools-reference.md\" 2>/dev/null; echo
+"
+
+/// The SDK of that version of Claude Code, else the newest.
+const FETCH: str = "V=$$(version); V=$${V:-unknown}; D=\"$$K/$$V\"; mkdir -p \"$$D\" || exit 1
+B=https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk
+get() { curl -fsSL --max-time 60 -A baude -o \"$$2\" \"$$1\"; }
+S=; case \"$$V\" in 2.1.*) S=0.3.$${V#2.1.};; esac
+if [ -z \"$$S\" ] || ! get \"$$B/-/claude-agent-sdk-$$S.tgz\" \"$$D/sdk.tgz\"; then
+S=; if get \"$$B/latest\" \"$$D/latest.json\"; then S=$$(sed -n 's/.*\"version\"[[:space:]]*:[[:space:]]*\"\\([0-9][0-9A-Za-z.+-]*\\)\".*/\\1/p' \"$$D/latest.json\" | head -n 1); fi
+rm -f \"$$D/latest.json\"
+[ -n \"$$S\" ] && { get \"$$B/-/claude-agent-sdk-$$S.tgz\" \"$$D/sdk.tgz\" || S=; }
+fi
+if [ -n \"$$S\" ] && tar -xzf \"$$D/sdk.tgz\" -C \"$$D\" --strip-components=1 package/sdk-tools.d.ts; then
+printf '%s' \"$$S\" > \"$$D/sdk-version\"
+get https://code.claude.com/docs/en/tools-reference.md \"$$D/tools-reference.md\"
+fi
+rm -f \"$$D/sdk.tgz\"; rmdir \"$$D\" 2>/dev/null
+"
+
+/// The script that writes what's kept, fetched before if `fetch`.
+pub fn tools_script(fetch: bool) -> str { "${WHERE}${if fetch { FETCH } else { "V=\n" }}${KEPT}" }
+
+pub fn Tools.read(text: str) -> Tools {
+    let h = Heard.read(text)
+    let out = Tools { cli: h.first("cli"), sdk: h.first("sdk").trim() }
+    read_docs(h.of("docs"), mut out.list)
+    read_types(h.of("types"), mut out.list)
+    out
+}
+
+fn dollar_word(b: u8) -> bool { wordy(b) || b == 36 || b == 45 }
+
+/// The interfaces and types named after a tool: "BashInput", "BashOutput".
+fn read_types(lines: Vec<str>, mut into: Map<str, Tool>) {
+    let name = ""
+    let chunk: Vec<str> = []
+    for i in 0..lines.len() + 1 {
+        let next = if i < lines.len() { exported(lines[i]) } else { "" }
+        if next != "" || i == lines.len() {
+            type_read(name, chunk, mut into)
+            name = next
+            chunk = []
+        }
+        if name != "" && i < lines.len() { chunk.push(lines[i].clone()) }
+    }
+}
+
+/// What a line begins the type of, "" for none.
+fn exported(line: str) -> str {
+    for (head, tail) in [("export interface ", " {"), ("export type ", " =")] {
+        if !line.starts_with(head) { continue }
+        let end = word_end(line, head.len)
+        if end > head.len && std.text.matches_at(line, end, tail) { return line[head.len..end].clone() }
+    }
+    ""
+}
+
+fn type_read(name: str, lines: Vec<str>, mut into: Map<str, Tool>) {
+    let gives = name.ends_with("Output")
+    if !gives && !name.ends_with("Input") { return }
+    let base = name[0..name.len - if gives { 6 } else { 5 }].clone()
+    if base == "" || base == "Mcp" { return }
+    let tool = match base { "FileRead" => "Read", "FileEdit" => "Edit", "FileWrite" => "Write", "ListMcpResources" => "ListMcpResourcesTool", "ReadMcpResource" => "ReadMcpResourceTool", _ => base.clone() }
+    // (the comment at its end is the next one's)
+    let n = lines.len()
+    while n > 0 && lines[n - 1].trim() == "" { n -= 1 }
+    if n > 0 && lines[n - 1].trim().ends_with("*/") {
+        let k = n
+        while k > 0 && !lines[k - 1].starts_with("/**") { k -= 1 }
+        if k > 0 { n = k - 1 }
+    }
+    let t = if into.lookup(tool) is .Some(x) { x.clone() } else { Tool {} }
+    if gives { t.output = std.text.join([l.clone() for l in lines[0..n]], "\n").trim().clone() }
+    else if lines[0].starts_with("export interface") {
+        while n > 1 && !lines[n - 1].contains("}") { n -= 1 }
+        t.input = .Some(fields_of([l.clone() for l in lines[1..std.num.max<u64>(n, 2) - 1]]))
+    }
+    into.insert(tool, t)
+}
+
+/// The fields of an interface's own, not of what's inside them, each with the comment before it.
+fn fields_of(lines: Vec<str>) -> Vec<Input> {
+    let out: Vec<Input> = []
+    let doc = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i].clone()
+        if l.starts_with("  /**") {
+            let said: Vec<str> = [comment_line(l)]
+            while !lines[i].contains("*/") && i + 1 < lines.len() { i += 1; said.push(comment_line(lines[i])) }
+            doc = std.text.join([x.clone() for x in said if x != ""], " ")
+        } else if field_at(l) is .Some((name, must, from)) {
+            let text = l[from..l.len].clone()
+            let deep = depth(text)
+            while (deep > 0 || !text.trim().ends_with(";")) && i + 1 < lines.len() { i += 1; text.push("\n"); text.push(lines[i]); deep += depth(lines[i]) }
+            out.push(Input { name, sort: plain_type(text), required: must, doc: std.mem.take(mut doc) })
+        } else if l.trim() != "" && !l.starts_with("  ") { doc = "" }
+        i += 1
+    }
+    out
+}
+
+fn depth(t: str) -> i64 { std.text.count(t, "{").to_i64() - std.text.count(t, "}").to_i64() }
+
+/// `  name?: type`: the name, whether it's required, and where its type begins.
+fn field_at(l: str) -> Option<(str, bool, u64)> {
+    if !l.starts_with("  ") { return .None }
+    let at: u64 = if l.len > 2 && l.byte(2) == 34 { 3 } else { 2 }
+    let end = run_of(l, at, dollar_word)
+    if end == at { return .None }
+    let k = if end < l.len && l.byte(end) == 34 { end + 1 } else { end }
+    let maybe = k < l.len && l.byte(k) == 63
+    if maybe { k += 1 }
+    if !std.text.matches_at(l, k, ": ") { return .None }
+    .Some((l[at..end].clone(), !maybe, k + 2))
+}
+
+fn comment_line(l: str) -> str {
+    let t = l.trim().clone()
+    for mark in ["/**", "*/", "*"] { if t.starts_with(mark) { t = t[mark.len..t.len].clone(); break } }
+    t.replace("*/", "").trim().clone()
+}
+
+/// A type on one line, without its comments.
+fn plain_type(text: str) -> str {
+    let t = text.clone()
+    while std.text.find_sub_in(t, 0, t.len, "/**") is .Some(a) {
+        let b = std.text.find_sub_in(t, a, t.len, "*/") ?? t.len - 2
+        t = "${t[0..a]}${t[b + 2..t.len]}"
+    }
+    let words: Vec<str> = [w.clone() for w in t.replace("\n", " ").replace("\t", " ").split(" ") if w != ""]
+    let one = std.text.join(words, " ")
+    while one.ends_with(";") { one = one[0..one.len - 1].trim().clone() }
+    one
+}
+
+/// The rows of the docs' table: | `Bash` | what it does | Yes |
+fn read_docs(lines: Vec<str>, mut into: Map<str, Tool>) {
+    for line in lines {
+        let l = line.trim()
+        if !l.starts_with("| `") || !l.ends_with("|") { continue }
+        let end = std.text.find_byte_in(l, 3, l.len, 96)
+        if end == 3 || !std.text.matches_at(l, end, "` | ") || !all_of(l, 3, end, |b| wordy(b) || b == 45) { continue }
+        let last = l.len - 1
+        let cut_at = last
+        while cut_at > end && l.byte(cut_at - 1) != 124 { cut_at -= 1 }
+        if cut_at < end + 6 { continue }
+        let leave = l[cut_at..last].trim()
+        if !leave.starts_with("Yes") && !leave.starts_with("No") { continue }
+        let (says, anchor) = doc_said(l[end + 4..cut_at - 1])
+        into.insert(l[3..end].clone(), Tool { says, asks: .Some(leave.starts_with("Yes")), anchor })
+    }
+}
+
+/// A row's words without its links, nor the sentence that sends one to another part of the page; and that part's name.
+fn doc_said(cell: str) -> (str, str) {
+    let (out, anchor, i): (str, str, u64) = ("", "", 0)
+    while i < cell.len {
+        if cell.byte(i) == 91 {
+            let mid = std.text.find_byte_in(cell, i, cell.len, 93)
+            if std.text.matches_at(cell, mid, "](") {
+                let end = std.text.find_byte_in(cell, mid, cell.len, 41)
+                if end < cell.len {
+                    let to = cell[mid + 2..end].clone()
+                    if anchor == "" && to.starts_with("#") { anchor = to[1..to.len].clone() }
+                    out.push(cell[i + 1..mid])
+                    i = end + 1
+                    continue
+                }
+            }
+        }
+        let j = i + 1
+        while j < cell.len && cell.byte(j) != 91 { j += 1 }
+        out.push(cell[i..j])
+        i = j
+    }
+    let from: u64 = 0
+    while std.text.find_sub_in(out, from, out.len, "See ") is .Some(a) {
+        let b = std.text.find_byte_in(out, a, out.len, 46)
+        let said = out[a..b].clone()
+        if said.contains("behavior") || said.contains("tool") { out = "${out[0..a].trim()}${out[std.num.min<u64>(b + 1, out.len)..out.len]}"; from = std.num.min<u64>(a, out.len) } else { from = a + 4 }
+    }
+    (out.trim().clone(), anchor)
+}
+
+/// One of Claude Code's tools: what it does, whether it asks first, and what it takes where that's kept.
+pub fn Tools.found(t: Tools, surface: str) -> Ref {
+    let name = if surface.ends_with(" tool") { surface[0..surface.len - 5].clone() } else { surface.clone() }
+    if name == "Task" { name = "Agent" }
+    let .Some(x) = t.list.lookup(name) else { return tool_ref(surface) }
+    let r = Ref.new(surface, "tool", .Resolved)
+    r.canonical = name.clone()
+    r.set("tool", name)
+    r.set("description", x.says)
+    if x.asks is .Some(asks) { r.put("permission", if asks { "true" } else { "false" }) }
+    r.set("anchor", x.anchor)
+    r.set("source", "anthropic")
+    r.set("cli", t.cli)
+    r.set("sdk", t.sdk)
+    r.set("output_text", x.output)
+    if x.input is .Some(all) {
+        let each: Vec<str> = [std.json.encode<InputKept>(InputKept { name: f.name.clone(), r#type: f.sort.clone(), required: f.required, doc: f.doc.clone() }) for f in all]
+        r.put("input", "[${std.text.join(each, ",")}]")
+    }
+    r
+}
+
+/// What's kept came: the tools its replies named say it.
+pub fn Signal.tooled(mut g: Signal, t: Tools) {
+    g.tools = t.clone()
+    let names: Vec<str> = []
+    g.refs.for_each(|name, r| { if r.kind == "tool" { names.push(name.clone()) } })
+    for n in names { let r = t.found(n); g.put(r) }
+}
+
+/// The Agent tool's kinds of subagents, the Skill tool's skills: "" for any other.
+pub fn Signal.kinds_line(g: Signal, tool: str) -> str {
+    let kind = match tool { "Agent" | "Task" => "subagent", "Skill" => "skill", _ => return "" }
+    let all: Vec<Defined> = [d.clone() for d in g.defined if d.kind == kind]
+    if all.len() == 0 { return "" }
+    all.sort_by_key(|d| d.name.clone())
+    if kind == "skill" { return "Skills: ${std.text.join([d.name.clone() for d in all], ", ")}" }
+    "Subagent types: ${std.text.join(["${d.name} (${if d.path == "" { "built in" } else { "defined here" }})" for d in all], ", ")}"
+}

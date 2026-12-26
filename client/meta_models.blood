@@ -1,0 +1,99 @@
+/// Meta's tools for this computer's models: what runs them, whether Ollama's load, one of another host's brought here, a server added.
+/// The host does all of it (`model_setup`); where it says that the person's to be asked, they are, over Meta's box, and it's done
+/// only once they've pressed the button.
+namespace client
+
+pub const SETUP_TOOLS: str = r#"[{"name":"local_models","description":"What runs models on this machine and which are here: Ollama, MLX, Apple's on-device model, and the servers added.","inputSchema":{"type":"object","properties":{}}},{"name":"check_models","description":"Whether Ollama's models here load and answer, each loaded in turn for one word (slow for large ones).","inputSchema":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"},"description":"By Ollama's names. Left out: all of them."}}}},{"name":"prune_models","description":"Remove models from Ollama here, such as those check_models found broken. The user is asked first.","inputSchema":{"type":"object","properties":{"models":{"type":"array","items":{"type":"string"},"description":"By Ollama's names."}},"required":["models"]}},{"name":"add_mlx_model","description":"List a downloaded MLX model among this machine's models.","inputSchema":{"type":"object","properties":{"repo":{"type":"string","description":"Its Hugging Face repo, or its folder's path."},"name":{"type":"string","description":"What it's listed by."},"thinking":{"type":"boolean","description":"Whether it thinks before it answers."}},"required":["repo"]}},{"name":"add_endpoint","description":"Add an OpenAI-compatible model server, once it answers. The user is asked first.","inputSchema":{"type":"object","properties":{"name":{"type":"string"},"url":{"type":"string","description":"Its URL, to /v1."},"key_env":{"type":"string","description":"The environment variable that holds its key, never the key itself."},"window":{"type":"integer","description":"Its models' context window, in tokens."}},"required":["name","url"]}},{"name":"model_files","description":"Where a model's files are, on this machine or on another host of the mesh.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"host":{"type":"string","description":"The host's name. Left out: this machine."},"kind":{"type":"string","enum":["ollama","mlx"]}},"required":["model"]}},{"name":"fetch_model","description":"Copy a model of another mesh host's onto this machine, in the background. The user is asked first. Its answer has the copy's id: called with that alone, it says how the copy is going.","inputSchema":{"type":"object","properties":{"model":{"type":"string"},"host":{"type":"string","description":"The host that has it, by name."},"kind":{"type":"string","enum":["ollama","mlx"]},"id":{"type":"string","description":"A copy or a build that was begun: how it's going."}}}},{"name":"build_apple_adapter","description":"Build apple-claude, which runs Apple's on-device model, in the background. The user is asked first.","inputSchema":{"type":"object","properties":{}}}]"#
+
+/// What a call of theirs is up to: asked of the host, or of the person (`form`).
+struct SetupCall { n: u64, by: Caller, host: str, ask: wire.ModelSetup, rest: Vec<str> = [], said: Vec<str> = [], form: str = "" }
+
+/// The form that asks the person, by its name.
+const SETUP_FORM: str = "model_setup"
+
+/// All an app's tools as tools/list says them: its own, these, and those for themes.
+fn with_setup_tools(own: str) -> str {
+    let ours = "${SETUP_TOOLS[1..SETUP_TOOLS.len - 1]},${THEME_TOOLS[1..THEME_TOOLS.len]}"
+    if own.len > 2 { "${own[0..own.len - 1]},${ours}" } else { "[${ours}" }
+}
+
+/// What it was given by that name, if anything.
+fn given(c: std.json.Cursor, key: str) -> Option<str> { let x = text_at(c, key).trim(); if x == "" { .None } else { .Some(x) } }
+
+/// What a call asks of the host; .None for a tool that isn't one of these.
+fn setup_asked(tool: str, c: std.json.Cursor) -> Option<wire.ModelSetup> {
+    let one: Vec<str> = if given(c, "model") is .Some(m) { [m] } else { [] }
+    let kind = wire.ModelSetupKind.of(given(c, "kind") ?? "")
+    match tool {
+        "local_models" => .Some(wire.ModelSetup { what: .Report })
+        "check_models" => .Some(wire.ModelSetup { what: .List, models: strings(c, "models") })
+        "prune_models" => .Some(wire.ModelSetup { what: .Remove, models: strings(c, "models") })
+        "add_mlx_model" => .Some(wire.ModelSetup { what: .AddMlx, repo: given(c, "repo"), name: given(c, "name"), thinking: if node_at(c, "thinking") is .Some(_) { .Some(flag_at(c, "thinking")) } else { .None } })      // (untyped: a tool's arguments, as Claude gives them)
+        "add_endpoint" => .Some(wire.ModelSetup { what: .AddServer, name: given(c, "name"), url: given(c, "url"), key_env: given(c, "key_env"), window: if size_at(c, "window") > 0 { .Some(size_at(c, "window").to_i64()) } else { .None } })
+        "model_files" => .Some(wire.ModelSetup { what: .Where, models: one, host: given(c, "host"), kind })
+        "fetch_model" => .Some(if given(c, "id") is .Some(id) { wire.ModelSetup { what: .Job, id: .Some(id) } } else { wire.ModelSetup { what: .Copy, models: one, host: given(c, "host"), kind } })
+        "build_apple_adapter" => .Some(wire.ModelSetup { what: .BuildApple })
+        _ => .None
+    }
+}
+
+/// True for one of these tools: it's asked of the host.
+fn App.setup_call(mut a: App, by: Caller, tool: str, args: str) -> bool {
+    let .Some(ask) = setup_asked(tool, std.json.Cursor.new(args)) else { return false }
+    let host = a.meta_host()
+    if !a.there(host) {
+        a.meta_said(by, words.meta_prompt.host_away(if a.host_at(host) is .Some(i) { host_label(a.hosts[i]) } else { words.senders.local() }), true)
+        return true
+    }
+    a.meta.count += 1
+    a.setup_ask(SetupCall { n: a.meta.count, by: by.clone(), host, ask: move ask })
+    true
+}
+
+fn App.setup_ask(mut a: App, move call: SetupCall) {
+    let (host, tag, body) = (call.host.clone(), "setup ${call.n}", call.ask.write())
+    a.meta.setups.push(move call)
+    let _ = a.ask(host, .Meta, tag, body)
+}
+
+/// Its host's answer. True when `r` was one.
+fn App.setup_replied(mut a: App, r: Reply) -> bool {
+    if !r.tag.starts_with("setup ") { return false }
+    let n = std.text.parse_u64(r.tag[6..r.tag.len]) ?? 0
+    let .Some(i) = a.meta.setups.find_index(|c| c.n == n) else { return true }
+    let .Some(call) = a.meta.setups.try_remove(i) else { return true }
+    if r.error != "" { a.meta_said(call.by, r.error, true); return true }
+    let got = wire.ModelSetupReply.read(std.json.Cursor.new(r.body))
+    if got.ask != "" {
+        a.meta.count += 1
+        let id = "f${a.meta.count}"
+        a.meta.forms.push(MetaForm { id: id.clone(), name: SETUP_FORM, values: Map.new<str, str>(), own: .Some(FormShape { heading: "", body: got.ask.clone(), verb: got.button.clone(), no: words.common.deny(), fields: [] }) })
+        call.form = move id
+        call.ask.agreed = .Some(got.token.clone())
+        a.meta.setups.push(move call)
+        return true
+    }
+    // (one at a time: each is loaded, and may fill the machine's memory)
+    match call.ask.what {
+        .List => {
+            call.rest = got.names.clone()
+            if call.rest.len() == 0 { a.meta_said(call.by, words.kube.no_value()); return true }
+        }
+        .Check => call.said.push("${call.ask.models[0]}: ${got.verdict.text()}${if got.said != "" { " (${got.said})" } else { "" }}")
+        _ => { a.meta_said(call.by, if got.id != "" { "${got.said} (id: ${got.id})" } else { got.said.clone() }); return true }
+    }
+    if call.rest.try_remove(0) is .Some(next) { call.ask = wire.ModelSetup { what: .Check, models: [next] }; a.setup_ask(move call) } else { a.meta_said(call.by, std.text.join(call.said, "\n")) }
+    true
+}
+
+/// The person's answer to what they were asked: sent again with what they agreed to, or Meta's told that they said no.
+fn App.setup_answered(mut a: App, form: str, yes: bool) {
+    let .Some(i) = a.meta.setups.find_index(|c| c.form == form) else { return }
+    let .Some(call) = a.meta.setups.try_remove(i) else { return }
+    if !yes { a.meta_said(call.by, "The user said no.", true); return }
+    call.form = ""
+    a.setup_ask(move call)
+}
+
+/// Its turn was stopped: what the person was still being asked is answered with no.
+pub fn App.setup_stopped(mut a: App) { for f in a.forms_up() { if f.name == SETUP_FORM { a.form_cancel(f.id) } } }

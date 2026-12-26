@@ -1,6 +1,0 @@
-{
- "id": "840-escape-closes-the-menu",
- "rows": [],
- "feature": "Escape closes what's on top, the main menu and Send Feedback too (BaudeInternal#840)",
- "check": "Given ☰ open, when Escape is pressed, then it closes and nothing else does; and when Settings is opened by its shortcut instead, then ☰ closes and Settings is shown whole. Given Send Feedback open, when Escape is pressed, then it closes, and what's typed next is where the caret was before."
-}

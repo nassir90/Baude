@@ -1,0 +1,95 @@
+/// An ask of the Inbox's: as its host keeps it (inbox/asks.json), as a head's sent it, and as its asker's told its answer.
+namespace daemon.bots
+
+const ASK_TITLE_MOST: u64 = 200
+const ASK_TEXT_MOST: u64 = 20000
+const ASK_VERSIONS_MOST: u64 = 50
+/// Ids of what's been written to an ask that are kept, so one sent again is taken once.
+const ASK_TAKEN_MOST: u64 = 64
+/// How long an answered or withdrawn ask is still listed, under Dismissed.
+const DISMISSED_S: f64 = 172800.0
+
+/// A picture of an ask's, and where it's kept: pictures/<sha>.
+@derive(Eq) pub struct KeptPicture { pub name: str = "", pub mime: str = "", pub size: u64 = 0, pub width: Option<u64> = .None, pub height: Option<u64> = .None, pub sha: str = "" }
+
+/// One version of an ask, as it's kept. `by`, `title`: "" for none.
+pub struct KeptVersion {
+    pub n: i64 = 0
+    pub at: f64 = 0.0
+    pub by: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub pictures: Vec<KeptPicture> = []
+    pub buttons: Vec<wire.InboxButton> = []
+    pub form: Vec<wire.TaskField> = []
+}
+
+/// How an ask was answered.
+pub struct AskAnswer {
+    /// The button pressed; -1: in words, -2: dismissed.
+    pub button: i64 = 0
+    pub label: str = ""
+    pub values: Values = Values {}
+    /// The Bot's name, "" when a person answered.
+    pub by: str = ""
+    /// The operator who answered: "" for a Bot, or for somebody who's no operator's.
+    pub operator: str = ""
+    pub at: f64 = 0.0
+    pub text: Option<str> = .None
+    pub dismissed: bool = false
+    /// Dismissed without its asker told.
+    pub quiet: bool = false
+}
+
+@derive(Eq) pub struct QuestionOption { pub label: str = "", pub description: str = "" }
+
+/// One of a model's AskUserQuestion's questions.
+@derive(Eq) pub struct Question { pub question: str = "", pub header: str = "", pub options: Vec<QuestionOption> = [], pub multi: bool = false }
+
+/// Who wrote what's still to be told an ask's chat: `key` is a comment's id, "" a button or a dismissal.
+pub struct AskWriter { pub key: str, pub writer: daemon.chats.Writer }
+
+/// What was written to an ask and isn't an answer yet. `by`: who, if not the person ("" for them). `attachments`: a list, as it was written ("" for none).
+pub struct KeptComment { pub id: str = "", pub text: str = "", pub at: f64 = 0.0, pub pending: bool = false, pub by: str = "", pub attachments: str = "" }
+
+/// An ask as it's kept: what the wire has of it, and (with a _ before their names in the file) what's the host's own, never sent.
+pub struct KeptAsk {
+    pub id: str = ""
+    pub session: str = ""
+    pub bot: str = ""
+    pub chat: str = ""
+    pub task: str = ""
+    pub task_name: str = ""
+    pub run: str = ""
+    /// The operator it's for: whose message began the turn that raised it, or the chat's own. Others who may write can answer it too.
+    pub for_operator: str = ""
+    pub at: f64 = 0.0
+    pub status: wire.InboxAskStatus = .Waiting
+    pub versions: Vec<KeptVersion> = []
+    pub proposal: Option<wire.InboxProposal> = .None
+    pub sent_to: str = ""
+    /// The permission request of a model's AskUserQuestion call it's for.
+    pub question: str = ""
+    pub sent_to_name: str = ""
+    pub answer: Option<AskAnswer> = .None
+    pub replied: Option<i64> = .None
+    pub comments: Vec<KeptComment> = []
+    /// Its box's text not sent yet (a ChatDraft, JSON), of this machine's own operator; "" for none.
+    pub draft: str = ""
+    /// The same of each operator but this machine's own.
+    pub drafts: Vec<(str, str)> = []
+    pub done: Option<f64> = .None
+    pub writers: Vec<AskWriter> = []
+    /// Its answer's still to be told its chat; `urgent`: now, in the middle of a turn.
+    pub tell: bool = false
+    pub urgent: bool = false
+    /// The comment its answer came with.
+    pub comment: str = ""
+    /// The version its chat was last told it as.
+    pub said_version: Option<i64> = .None
+    pub sent_to_host: str = ""
+    pub questions: Option<Vec<Question>> = .None
+    pub taken: Vec<str> = []
+    /// What another Baude's file says of it that we don't know: written back as it was.
+    pub rest: Vec<(str, str)> = []
+}

@@ -1,0 +1,139 @@
+/// A Bot's browser on a phone: the app there says it shows a Bot of this host's (emission_serve), and from then on its
+/// browser tools' requests go to it on its connection (emission_call), its answer back (emission_answer), instead of to
+/// Emission here. Once it's Emission's again, the Bot's next request there is told so.
+namespace daemon.tools
+
+const PHONE_GONE: str = "the phone's browser closed before it answered"
+
+struct Serving { bot: str, conn: u64 }
+struct Carried { id: str, conn: u64, bot: str, who: daemon.Who, call: str }
+
+/// The connection that shows a Bot's browser.
+fn on_phone(h: daemon.Host, bot: str) -> Option<u64> {
+    let i = h.tools.serving.find_index(|s| s.bot == bot)?
+    .Some(h.tools.serving[i].conn)
+}
+
+fn browser_note(mut h: daemon.Host, bot: str, note: str) { to_browser(mut h, Browse { n: 0, who: daemon.Who {}, want: .Note { note: note.clone() }, bot: bot.clone() }) }
+
+/// What a Bot's told of a browser that's here again.
+fn back_here(why: str, urls: Vec<str>, note: str) -> str {
+    let first: Vec<str> = []
+    for u in urls { if first.len() < 10 { first.push(u.clone()) } }
+    let s = "Your browser was on a phone till now ($why): this is this host's browser again, with its own tabs (their ids and refs aren't the phone's)"
+    if first.len() > 0 { s.push(", and the pages the phone had open are closed: ${std.text.join(first, ", ")}") }
+    s.push(".")
+    if note != "" { s.push(" $note") }
+    s
+}
+
+/// What waits for a phone that's gone, or shows that Bot's no more ("": any Bot's).
+fn fail_carried(mut h: daemon.Host, conn: u64, bot: str) {
+    let gone = [c.clone() for c in h.tools.carried if c.conn == conn && (bot == "" || c.bot == bot)]
+    h.tools.carried.retain(|c| !(c.conn == conn && (bot == "" || c.bot == bot)))
+    for c in gone { h.cancel(.Tools, "phone ${c.id}"); h.fail(c.who, PHONE_GONE) }
+}
+
+/// emission_serve {bot, on}: a phone showing that Bot's browser, or not now.
+fn serve_phone(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) {
+    let bot = daemon.text_at(c, "bot")
+    if bot == "" { h.fail(who, "emission_serve needs a Bot's id"); return }
+    let was = on_phone(h, bot)
+    if !daemon.flag_at(c, "on") {
+        let had = was == .Some(who.conn)
+        if had { h.tools.serving.retain(|s| s.bot != bot) }
+        fail_carried(mut h, who.conn, bot)
+        if had {
+            browser_note(mut h, bot, back_here("the phone closed it", daemon.texts_at(c, "urls"), daemon.text_at(c, "note")))
+            h.changed()
+        }
+        h.reply_line(who, "{\"op\":\"emission_serving\",\"bot\":${daemon.quoted(bot)},\"on\":false}")
+        return
+    }
+    let there = if h.chats.at(bot) is .Some(i) { h.chats.all[i].meta.is_bot() } else { false }
+    if !there { h.fail(who, words.host_errors.no_such_bot()); return }
+    h.reply_line(who, "{\"op\":\"emission_serving\",\"bot\":${daemon.quoted(bot)},\"on\":true}")
+    browser_note(mut h, bot, "")
+    h.tools.serving.retain(|s| s.bot != bot)
+    h.tools.serving.push(Serving { bot: bot.clone(), conn: who.conn })
+    if was is .Some(other) { if other != who.conn {
+        fail_carried(mut h, other, bot)
+        h.send_line(other, "{\"op\":\"emission_unserved\",\"bot\":${daemon.quoted(bot)},\"why\":${daemon.quoted(words.host_errors.another_phone())}}")
+    } }
+    h.changed()
+}
+
+/// A Bot's tools' request carried to the phone that shows its browser.
+fn to_phone(mut h: daemon.Host, who: daemon.Who, bot: str, name: str, call: str) needs { daemon.Here } {
+    let .Some(conn) = on_phone(h, bot) else { return }
+    let id = daemon.new_id()
+    h.tools.carried.push(Carried { id: id.clone(), conn, bot: bot.clone(), who: who.clone(), call: call.clone() })
+    let f = daemon.Fields.op("emission_call")
+    f.text("id", id)
+    f.raw("bot", if name == "" { "{\"id\":${daemon.quoted(bot)}}" } else { "{\"id\":${daemon.quoted(bot)},\"name\":${daemon.quoted(name)}}" })
+    f.raw("call", call)
+    h.send_line(conn, f.finish())
+    h.after(.Tools, "phone $id", BROWSER_WAIT_MS)
+}
+
+fn carried_out(mut h: daemon.Host, id: str) -> Option<Carried> {
+    let i = h.tools.carried.find_index(|c| c.id == id)?
+    h.cancel(.Tools, "phone $id")
+    h.tools.carried.try_remove(i)
+}
+
+/// emission_answer {id, result | error}, from the phone it went to.
+fn phone_answered(mut h: daemon.Host, conn: u64, m: std.json.Cursor) {
+    let id = daemon.text_at(m, "id")
+    if !h.tools.carried.any(|c| c.id == id && c.conn == conn) { return }
+    let .Some(c) = carried_out(mut h, id) else { return }
+    let .Some(result) = daemon.node_at(m, "result") else {
+        let why = daemon.text_at(m, "error")
+        h.fail(c.who, if why == "" { "no answer" } else { why })
+        return
+    }
+    let asked = daemon.cursor(c.call)
+    if daemon.text_at(asked, "op") == "save_pdf" && !daemon.truthy_at(asked, "data") {
+        let _ = h.job("pdf", .Tools { work: .Pdf { who: c.who, path: daemon.text_at(asked, "path"), result: daemon.raw_of(result) } })
+        return
+    }
+    h.reply_line(c.who, "{\"op\":\"emission\",\"result\":${daemon.raw_of(result)}}")
+}
+
+/// (a job) A phone's PDF written on this host, where its call asked or in Downloads: the answer with where it is.
+fn phone_pdf(asked: str, result: str) -> str needs { daemon.Away } fails { Fail } {
+    let c = daemon.cursor(result)
+    let data = try { std.enc.base64_decode_vec(daemon.text_at(c, "data"), .Standard)? } catch { _ => [] }
+    if data.len() < 4 || std.text.from_utf8_lossy(data.view_of()[0..4]) != "%PDF" { fail Fail { text: "no PDF: the phone's answer had none" } }
+    let path = pdf_path(asked, daemon.text_at(c, "title"), daemon.text_at(c, "url"))?
+    try { let _ = daemon.write_whole(path, data.view_of(), 0o644, true)? } catch { e => fail Fail { text: daemon.os_text(e, path) } }
+    let out = daemon.without_field(daemon.without_field(result, "data"), "name")
+    daemon.set_field(daemon.set_field(out, "path", daemon.quoted(path)), "bytes", "${data.len()}")
+}
+
+fn pdf_path(asked: str, title: str, url: str) -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+    let path = daemon.join("${daemon.home()}/Downloads", daemon.expand(asked))
+    if asked == "" { path = "${daemon.home()}/Downloads" }
+    if asked == "" || asked.ends_with("/") || daemon.is_dir(path) {
+        let whole = daemon.join(path, client.pdf_name(title, url))
+        let stem = whole[0..whole.len - 4].clone()
+        path = whole
+        let n: u64 = 2
+        while is_there(path) { path = "$stem ($n).pdf"; n += 1 }
+    } else {
+        if !std.text.lower(path).ends_with(".pdf") { path.push(".pdf") }
+        if is_there(path) { fail Fail { text: "$path is there already: give another path" } }
+    }
+    try { std.sys.Fs.make_dir_all(daemon.parent(path))? } catch { e => fail Fail { text: daemon.os_text(e, "") } }
+    daemon.join(daemon.real(daemon.parent(path)), daemon.base_name(path))
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { daemon.is_file(path) || daemon.is_dir(path) }
+
+/// A connection's gone: the Bots it was showing are Emission's again.
+fn phone_gone(mut h: daemon.Host, conn: u64) {
+    let bots = [s.bot.clone() for s in h.tools.serving if s.conn == conn]
+    h.tools.serving.retain(|s| s.conn != conn)
+    fail_carried(mut h, conn, "")
+    for b in bots { browser_note(mut h, b, back_here("the phone's connection went", [], "")); h.changed() }
+}

@@ -1,0 +1,56 @@
+namespace daemon.machine
+
+const GH_BODY: str = r#"[{"number": 7, "title": "Fix  the\nthing", "pull_request": {"merged_at": "2026-01-01T00:00:00Z"}, "state": "closed", "draft": false, "updated_at": "2026-01-02T00:00:00Z"}, {"number": 8, "title": "An issue", "state": "open", "updated_at": "2026-01-03T00:00:00Z"}]"#
+
+test "a pull request is kept and listed" {
+    let .Some(items) = gh_items(GH_BODY) else { assert false; return }
+    let r = RepoList { repo: "o/r", recent: items }
+    r.list()
+    assert r.items.len() == 2 && r.items[0].0 == "o/r#8" && r.items[0].1.contains("\"icon\":\"issue\"")
+    assert r.items[1].1 == r#"{"surface":"o/r#7","canonical":"o/r#7","faint":false,"icon":"pr_merged","what":"Merged pull request","summary":"Fix the thing · o/r","kind":"pr","path":null,"line":null,"entry":{"kind":"pr","hint":null,"sources":[["Merged pull request","o/r"]],"github":{"number":7,"title":"Fix the thing","pr":true,"state":"merged","draft":false,"updated":"2026-01-02T00:00:00Z","repo":"o/r","url":"https://github.com/o/r/pull/7"}},"label":"7"}"#
+}
+
+test "a repository read through gh: kept with its ETag, the same again, no issues, too many requests, signed out" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = folder("items")
+        std.sys.Fs.write_atomic("$dir/body", GH_BODY)?
+        std.sys.Fs.write_atomic("$dir/gh", "#!/bin/sh\necho \"$$*\" >> $dir/asked\n[ -e $dir/out ] && exit 4\n[ -e $dir/limit ] && { printf 'HTTP/2.0 403 Forbidden\\r\\nRetry-After: 90\\r\\n\\r\\n{}'; exit 1; }\ncase \"$$*\" in\n*None-Match*state=all*) printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: W/\"a\"\\r\\n\\r\\n'; exit 1;;\n*o/quiet/issues*) printf 'HTTP/2.0 410 Gone\\r\\n\\r\\n{}'; exit 1;;\n*) printf 'HTTP/2.0 200 OK\\r\\nEtag: W/\"a\"\\r\\nX-Ratelimit-Remaining: 4000\\r\\n\\r\\n'; cat $dir/body;;\nesac\n")?
+        daemon.set_mode("$dir/gh", 0o700)?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("BAUDE_GH", "$dir/gh")
+            std.sys.Env.TestControl.set("XDG_CACHE_HOME", "$dir/cache")
+            let p = GhPause {}
+            let r = RepoList.load("o/r")
+            assert r.items.len() == 0 && r.due(daemon.now(), 1)
+            r.read(mut p)
+            assert r.items.len() == 2 && r.recent_etag == "W/\"a\"" && !r.open_due && p.until == 0.0 && !r.due(daemon.now(), 1)
+            let kept = std.sys.Fs.read_text("$dir/cache/baude/github/o%2Fr.json")?
+            assert daemon.is_json(kept) && kept.starts_with("{\n \"etags\": {\n  \"open\": \"W/\\\"a\\\"\",\n  \"recent\"")
+            let again = RepoList.load("o/r")
+            assert again.items == r.items && again.recent == r.recent
+            again.read(mut p)
+            assert again.items.len() == 2 && std.sys.Fs.read_text("$dir/asked")?.contains("If-None-Match: W/\"a\"")
+            let quiet = RepoList.load("o/quiet")
+            quiet.read(mut p)
+            assert quiet.pulls && quiet.items.len() == 2
+            std.sys.Fs.write_atomic("$dir/limit", "")?
+            r.read(mut p)
+            assert p.until > daemon.now() + 80.0 && r.items.len() == 2
+            std.sys.Fs.write_atomic("$dir/out", "")?
+            r.read(mut p)
+            assert p.out
+        }
+    }
+}
+
+test "a folder's items, and whether they're still to come" {
+    let g = GhLists {}
+    assert !g.busy("/x") && g.of("/x").len() == 0
+    g.folders.insert("/x", InFolder { repos: ["o/r"], at: 1.0 })
+    g.reading = "o/r"
+    assert g.busy("/x")
+    g.repos.insert("o/r", RepoList { repo: "o/r", items: [("o/r#1", "{}")] })
+    assert !g.busy("/x") && g.of("/x").len() == 1
+    g.pause.out = true
+    assert g.of("/x").len() == 0
+}

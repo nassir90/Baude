@@ -1,0 +1,217 @@
+/// Bots, their tasks and docs, the Inbox, notes and edits.
+namespace daemon.bots
+
+/// What it keeps.
+pub struct State {
+    /// What waits for a Bot's folder, whose has a job at it, and the stamp each folder's docs were last kept at.
+    pub shelves: Vec<Shelved> = []
+    pub at_shelf: Vec<str> = []
+    pub stamps: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    pub shared: Notebook = Notebook {}
+    pub inbox: Inbox = Inbox {}
+    pub tasks: Tasks = Tasks {}
+    pub notes: Notes = Notes {}
+    pub autofix: Autofix = Autofix {}
+    /// Feedback's: what's known of GitHub, the notes being filed now, and those that wait for one.
+    pub seen: GhSeen = GhSeen {}
+    pub filing: Vec<str> = []
+    pub feed_waits: Vec<FeedWait> = []
+    pub memories: Vec<FarMemory> = []
+}
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    None
+    Shelf { job: ShelfJob }
+    /// A Bot's folder named after it: a name found, then it put there.
+    Place { p: Placing }
+    Picture { who: daemon.Who, chat: str, path: str }
+    /// The Inbox's: pictures nothing has any more, a request's files kept, a picture read, an answer's files as an agent's sent them.
+    Sweep { folder: str, used: Vec<str> }
+    KeepFiles { who: daemon.Who, m: daemon.Message, folder: str }
+    AskPicture { who: daemon.Who, path: str, mime: str }
+    Blocks { ask: str, folder: str, said: str, files: Vec<str> }
+    /// The Shared notebook's: this host's own pages, its skills written out.
+    SharedOwn { docs: str }
+    Skills { skills: Vec<Skill>, folders: Vec<str>, manifest: str }
+    /// The tasks': a Bot's read, a run's log, a script's pictures, a push trigger's branch, a background task's output, this machine's.
+    OpenTasks { chat: str, folder: str }
+    SweepScripts { folder: str, used: Vec<str> }
+    RunLog { who: daemon.Who, said: str, base: str, pictures: bool }
+    RunPictures { folder: str, m: daemon.Message }
+    Look { p: Pushed, t: KeptTrigger }
+    Output { who: daemon.Who, finder: Option<daemon.chats.Finder>, path: str, most: u64 }
+    Python { given: str }
+    Zone
+    /// Record's notebooks and the edits proposed to them: an op's, and a look at what's written.
+    Note { job: NoteJob }
+    NotesLook { look: NotesLook }
+    /// Auto-fix's: a branch's pull request found, or one it follows read.
+    Fix { job: FixJob }
+    /// Feedback's: what's asked of its fixes, and a note filed.
+    Fixes { job: FixesJob }
+    FixReady { got: FixesGot }
+    KeepFix { key: str, why: str }
+    Feed { job: FeedJob }
+}
+pub enum Got {
+    None
+    Shelf { got: ShelfGot }
+    Line { who: daemon.Who, line: std.Result<str, str> }
+    Swept
+    Kept { who: daemon.Who, m: daemon.Message, files: AskFiles }
+    Blocks { ask: str, packed: Packed }
+    SharedOwn { pages: std.BTreeMap<str, str> }
+    Skills
+    OpenTasks { chat: str, store: Store }
+    RunPictures { pictures: str, why: str }
+    Look { p: Pushed }
+    Python { path: str }
+    Zone { name: str }
+    Note { got: NoteGot }
+    NotesSeen { got: NotesSeen }
+    Fix { got: FixGot }
+    Fixes { got: FixesGot }
+    FixReady { got: FixesGot, wrong: str }
+    Placed { p: Placing }
+    Feed { got: FeedGot }
+}
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    settle(mut h)
+    load_inbox(mut h)
+    start_tasks(mut h)
+    start_fixes(mut h)
+    // (the mesh has begun by then)
+    h.after(.Bots, "shared", 0)
+}
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    match m.op {
+        "bot" | "bot_docs" | "memory" | "bookmarks" | "bookmark_add" => shelf_op(mut h, who, m)
+        "notes" | "edits" | "edit_propose" | "edit_revise" | "edit_withdraw" | "edit_decide" | "edit_adopt" => note_op(mut h, who, m)
+        "autofix" => autofix_op(mut h, who, m)
+        "fixes" => fixes_op(mut h, who, m)
+        "feedback" => feed_op(mut h, who, m)
+        "bot_picture" => picture_op(mut h, who, m)
+        "tasks" | "task" | "run_task" | "task_run" | "task_stop" | "task_bind" | "task_choices" | "answer_task" => task_op(mut h, who, m)
+        "task_ask" | "task_report" => script_op(mut h, who, m)
+        "task_output" => output_op(mut h, who, m)
+        _ => if m.op == "inbox" || m.op.starts_with("inbox_") || m.op == "draft_save" { inbox_op(mut h, who, m) } else { h.no_op(who, m.op) }
+    }
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if tag == "shared" { shared_told(mut h, id, move ev) }
+    else if tag == "memory" { memory_told(mut h, id, ev) }
+    else if tag == "record" { record_said(mut h, id, move ev) }
+    else if tag.starts_with("fix ") { fix_begun(mut h, tag[4..].clone(), ev) }
+    else if tag.starts_with("run ") { run_said(mut h, tag[4..].clone(), id, move ev) }
+}
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    match move got {
+        .Job { got: g } => match move g {
+            .Shelf { got: s } => shelf_done(mut h, move s),
+            .Line { who, line } => { match move line { .Ok(l) => h.reply_line(who, l), .Err(e) => h.fail(who, e) } }
+            .Swept => h.bots.inbox.sweeping = false,
+            .Kept { who, m, files } => inbox_kept(mut h, who, m, files),
+            .Blocks { ask, packed } => answer_packed(mut h, ask, packed),
+            .SharedOwn { pages } => shared_own(mut h, move pages),
+            .Skills => shared_over(mut h, SHARED_EVERY_MS),
+            .OpenTasks { chat, store } => store_open(mut h, chat, move store),
+            .RunPictures { pictures, why } => shown_kept(mut h, pictures, why),
+            .Look { p } => push_seen(mut h, p),
+            .Python { path } => h.bots.tasks.python = path,
+            .Zone { name } => h.bots.tasks.zone = name,
+            .Note { got: n } => note_done(mut h, move n),
+            .NotesSeen { got: n } => notes_seen(mut h, n),
+            .Fix { got: f } => fix_done(mut h, move f),
+            .Fixes { got: f } => fixes_done(mut h, f),
+            .FixReady { got: f, wrong } => fix_starts(mut h, f, wrong),
+            .Placed { p } => placed(mut h, move p),
+            .Feed { got: f } => feed_done(mut h, move f),
+            .None => {}
+        },
+        _ => {}
+    }
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    match tag {
+        "inbox" => deliver(mut h)
+        "shared" => read_shared(mut h)
+        "tasklog" => flush_logs(mut h)
+        "record" => record_late(mut h)
+        "looked tell" => tell_bots(mut h)
+        _ => if tag.starts_with("run ") { go(mut h, tag[4..].clone()) }
+            else if tag.starts_with("looked fix ") { send_fix(mut h, tag[11..].clone()) }
+            else if tag.starts_with("looked said ") { ask_again(mut h, tag[12..].clone()) }
+            else if tag.starts_with("looked ask ") { answer_looked(mut h, tag[11..].clone()) }
+    }
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .Shelf { job } => .Shelf { got: shelf_work(move job) }
+        .Picture { who, chat, path } => .Line { who, line: picture_line(chat, path) }
+        .Sweep { folder, used } => { sweep(folder, used); .Swept }
+        .KeepFiles { who, m, folder } => { let files = keep_files(folder, m); .Kept { who, m, files } }
+        .AskPicture { who, path, mime } => .Line { who, line: ask_picture_line(path, mime) }
+        .Blocks { ask, folder, said, files } => { let content = answer_blocks(folder, said, files); .Blocks { ask, packed: Packed { said, files, content } } }
+        .SharedOwn { docs } => .SharedOwn { pages: own_pages(docs) }
+        .Skills { skills, folders, manifest } => { write_skills(skills, folders, manifest); .Skills }
+        .SweepScripts { folder, used } => { sweep_scripts(folder, used); .None }
+        .OpenTasks { chat, folder } => .OpenTasks { chat, store: open_store(folder) }
+        .RunLog { who, said, base, pictures } => .Line { who, line: .Ok(run_log_line(said, base, pictures)) }
+        .RunPictures { folder, m } => { let (pictures, why) = keep_run_pictures(folder, m); .RunPictures { pictures, why } }
+        .Look { p, t } => .Look { p: pushed(move p, t) }
+        .Output { who, finder, path, most } => .Line { who, line: .Ok(output_line(finder, path, most)) }
+        .Python { given } => .Python { path: python_here(given) }
+        .Zone => .Zone { name: zone_here() }
+        .Note { job } => .Note { got: note_work(move job) }
+        .NotesLook { look } => .NotesSeen { got: notes_look(look) }
+        .Fix { job } => .Fix { got: fix_work(move job) }
+        .Fixes { job } => .Fixes { got: fixes_work(move job) }
+        .FixReady { got } => { let wrong = fix_ready(got); .FixReady { got, wrong } }
+        .KeepFix { key, why } => { keep_fix(key, [("pid", ""), ("error", daemon.quoted(why))]); .None }
+        .Place { p } => .Placed { p: place_work(move p) }
+        .Feed { job } => .Feed { got: feed_work(move job) }
+        .None => .None
+    }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) {}
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {
+    archive_children(mut h)
+    settle_waits(mut h)
+    if h.bots.inbox.asks.any(|a| a.tell) { deliver(mut h) }
+    look_at_tasks(mut h)
+    look_at_notes(mut h)
+    look_at_fixes(mut h)
+    feed_late(mut h)
+}
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [("notes", daemon.quoted(h.bots.notes.seen)), ("edits", daemon.quoted(h.bots.notes.edits_seen))] }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { runs_blocking(h) }
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { tasks_keep(h) }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    for run in [g.run.clone() for g in h.bots.tasks.going] { stop_run(mut h, run, words.tasks.host_stopped()) }
+    flush_logs(mut h)
+}

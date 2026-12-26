@@ -1,0 +1,220 @@
+/// A diff as it's read: git's patch as its files, each one's hunks as rows with the line's number on both sides and what
+/// the line is, so whoever draws it only looks at the rows in sight.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum PatchKind { Same, Added, Removed, Hunk }
+
+@derive(Copy, Eq, Show)
+pub enum PatchChange { Edited, Added, Removed, Renamed }
+
+/// A line of code, or where a hunk starts: `from..to` is then the code it's in (git's guess at the function).
+@derive(Copy)
+pub struct PatchRow {
+    pub kind: PatchKind
+    /// Its number before and after, 0 where it has none; a hunk's first ones.
+    pub old: u64 = 0
+    pub new: u64 = 0
+    /// How many lines a hunk has, before and after.
+    pub olds: u64 = 0
+    pub news: u64 = 0
+    /// Its words, in `Patch.text`.
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+pub struct PatchFile {
+    pub path: str
+    /// What it was called, if it was renamed or copied.
+    pub was: str = ""
+    pub change: PatchChange = .Edited
+    pub binary: bool = false
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    /// Its rows, in `Patch.rows`: from, and past the last.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Its longest line, in letters.
+    pub widest: u64 = 0
+}
+
+pub struct Patch {
+    pub text: str = ""
+    pub files: Vec<PatchFile> = []
+    pub rows: Vec<PatchRow> = []
+    /// Cut short by the host: it goes on past the last row.
+    pub cut: bool = false
+}
+
+/// As much of a line as is shown, in bytes: a minified file's one line is too much to draw.
+const LONGEST: u64 = 2000
+
+/// A path's name, and the folder it's in ("" at the top).
+pub fn name_and_folder(path: str) -> (str, str) {
+    let cut = path.len
+    while cut > 0 && path.byte(cut - 1) != '/' { cut -= 1 }
+    if cut == 0 { return (path.clone(), "") }
+    (path[cut..path.len].clone(), path[0..cut - 1].clone())
+}
+
+priv fn past(line: str, start: str) -> Option<str> { if line.starts_with(start) { .Some(line[start.len..line.len].clone()) } else { .None } }
+
+priv fn letters(s: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to { if s.byte(i) & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+pub fn Patch.of(given: str, cut: bool) -> Patch {
+    let d = Patch { text: spaced(given), cut }
+    // The lines still to come of the hunk being read, before and after: one that looks like a header within them is code.
+    let (left_old, left_new): (u64, u64) = (0, 0)
+    let (old, new): (u64, u64) = (0, 0)
+    let start: u64 = 0
+    while start < d.text.len {
+        let end = start
+        while end < d.text.len && d.text.byte(end) != '\n' { end += 1 }
+        let next = end + 1
+        if end > start && d.text.byte(end - 1) == '\r' { end -= 1 }
+        let first: u8 = if end > start { d.text.byte(start) } else { ' ' }
+        // (nothing git writes within a hunk: it ended early)
+        if first != '+' && first != '-' && first != ' ' && first != '\\' { left_old = 0; left_new = 0 }
+        if left_old + left_new > 0 {
+            if first != '\\' { d.line(first, start, end, old, new) }
+            if first != '\\' && first != '+' { old += 1; if left_old > 0 { left_old -= 1 } }
+            if first != '\\' && first != '-' { new += 1; if left_new > 0 { left_new -= 1 } }
+        } else if end > start {
+            let line = d.text[start..end].clone()
+            if hunk_of(line) is .Some(h) {
+                if d.files.len() > 0 {
+                    old = h.old; new = h.new; left_old = h.olds; left_new = h.news
+                    d.rows.push(PatchRow { from: start + h.from, to: end, ..h })
+                    let f = d.files.len() - 1
+                    d.files[f].to = d.rows.len()
+                }
+            } else { d.header(line) }
+        }
+        start = next
+    }
+    d
+}
+
+/// A tab has no width of its own as it's drawn: its spaces.
+priv fn spaced(text: str) -> str {
+    if !text.contains("\t") { return text.clone() }
+    let out = str.with_capacity(text.len + text.len / 4)
+    let from: u64 = 0
+    for i in 0..text.len { if text.byte(i) == '\t' { out.push(text[from..i]); out.push("    "); from = i + 1 } }
+    out.push(text[from..text.len])
+    out
+}
+
+priv fn Patch.line(mut d: Patch, first: u8, start: u64, end: u64, old: u64, new: u64) {
+    let kind: PatchKind = if first == '+' { .Added } else if first == '-' { .Removed } else { .Same }
+    let to = end
+    if to > start + LONGEST {
+        to = start + LONGEST
+        while to > start && d.text.byte(to) & 0xc0 == 0x80 { to -= 1 }
+    }
+    let from = std.num.min<u64>(start + 1, to)
+    d.rows.push(PatchRow { kind, old: if kind is .Added { 0 } else { old }, new: if kind is .Removed { 0 } else { new }, from, to })
+    let n = d.files.len()
+    if n == 0 { return }
+    let long = letters(d.text, from, to)
+    if long > d.files[n - 1].widest { d.files[n - 1].widest = long }
+    if kind is .Added { d.files[n - 1].added += 1 }
+    if kind is .Removed { d.files[n - 1].removed += 1 }
+    d.files[n - 1].to = d.rows.len()
+}
+
+/// A line between hunks: which file comes, and what became of it.
+priv fn Patch.header(mut d: Patch, line: str) {
+    if past(line, "diff --git ") is .Some(paths) { d.files.push(PatchFile { path: header_path(paths), from: d.rows.len(), to: d.rows.len() }); return }
+    if d.files.len() == 0 { return }
+    let n = d.files.len() - 1
+    if past(line, "rename from ") is .Some(p) { d.files[n].was = unquoted(p); d.files[n].change = .Renamed; return }
+    if past(line, "copy from ") is .Some(p) { d.files[n].was = unquoted(p); d.files[n].change = .Renamed; return }
+    if past(line, "rename to ") is .Some(p) { d.files[n].path = unquoted(p); return }
+    if past(line, "copy to ") is .Some(p) { d.files[n].path = unquoted(p); return }
+    if line.starts_with("new file mode") { d.files[n].change = .Added; return }
+    if line.starts_with("deleted file mode") { d.files[n].change = .Removed; return }
+    if line.starts_with("Binary files ") || line == "GIT binary patch" { d.files[n].binary = true; return }
+    if line.starts_with("+++ ") || line.starts_with("--- ") {
+        // Sure of its path where the header's two run together. (git ends one with a space in it with a tab)
+        let p = line[4..line.len].clone()
+        if p.ends_with("    ") { p = p[0..p.len - 4].clone() }
+        p = unquoted(p)
+        if p.starts_with("b/") || p.starts_with("a/") { d.files[n].path = p[2..p.len].clone() }
+    }
+}
+
+/// "@@ -a,b +c,d @@ within": `from` is where within starts in the line.
+priv fn hunk_of(line: str) -> Option<PatchRow> {
+    if !line.starts_with("@@ -") { return .None }
+    let close = std.text.find_sub_in(line, 4, line.len, " @@")?
+    let plus = std.text.find_sub_in(line, 4, close, " +")?
+    let (old, olds) = range_of(line[4..plus])?
+    let (new, news) = range_of(line[plus + 2..close])?
+    let from = close + 3
+    while from < line.len && line.byte(from) == ' ' { from += 1 }
+    .Some(PatchRow { kind: .Hunk, old, new, olds, news, from })
+}
+
+priv fn range_of(s: str) -> Option<(u64, u64)> {
+    let at: u64 = 0
+    let many: u64 = 0
+    let comma = false
+    if s.len == 0 { return .None }
+    for i in 0..s.len {
+        let b = s.byte(i)
+        if b == ',' { comma = true; continue }
+        if b < '0' || b > '9' { return .None }
+        if comma { many = many * 10 + (b - '0').to_u64() } else { at = at * 10 + (b - '0').to_u64() }
+    }
+    .Some((at, if comma { many } else { 1 }))
+}
+
+/// The path of a "diff --git a/x b/x" (its second), as well as can be told: its other lines say for sure.
+priv fn header_path(paths: str) -> str {
+    if last_of(paths, " \"b/") is .Some(i) { let p = unquoted(paths[i + 1..paths.len].clone()); return p[2..p.len].clone() }
+    // (the same twice, but for a rename's, which says so on a line of its own)
+    let half = paths.len / 2 + 1
+    if half < paths.len && paths[half..paths.len].starts_with("b/") { return paths[half + 2..paths.len].clone() }
+    if last_of(paths, " b/") is .Some(i) { return paths[i + 3..paths.len].clone() }
+    paths.clone()
+}
+
+priv fn last_of(s: str, what: str) -> Option<u64> {
+    let got: Option<u64> = .None
+    let from: u64 = 0
+    while std.text.find_sub_in(s, from, s.len, what) is .Some(i) { got = .Some(i); from = i + 1 }
+    got
+}
+
+/// A path as git quotes one with odd characters in it ("na\303\257ve.txt"), plain.
+priv fn unquoted(path: str) -> str {
+    if path.len < 2 || path.byte(0) != '"' || path.byte(path.len - 1) != '"' { return path.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    let end = path.len - 1
+    while i < end {
+        let b = path.byte(i)
+        i += 1
+        if b != '\\' { out.push(b); continue }
+        if i >= end { break }
+        let c = path.byte(i)
+        i += 1
+        if c >= '0' && c <= '7' {
+            let n = (c - '0').to_u64()
+            let k: u64 = 0
+            while k < 2 && i < end && path.byte(i) >= '0' && path.byte(i) <= '7' { n = n * 8 + (path.byte(i) - '0').to_u64(); i += 1; k += 1 }
+            out.push((n & 255).to_u8())
+        } else { out.push(if c == 't' { 9 } else if c == 'n' { 10 } else { c }) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Whether a line goes on past what's shown of it.
+pub fn Patch.goes_on(d: Patch, r: PatchRow) -> bool { r.to < d.text.len && d.text.byte(r.to) != '\n' && d.text.byte(r.to) != '\r' }
+
+pub fn Patch.words(d: Patch, r: PatchRow) -> view str from { d } { d.text[r.from..r.to] }

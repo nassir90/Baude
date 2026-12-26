@@ -1,0 +1,357 @@
+/// Meta: the assistant that works Baude itself. Its page is its chat's transcript, its box and its status row; the chat,
+/// and what its tools do, are the client's (client/meta.blood).
+namespace views.meta
+
+pub enum Msg {
+    None
+    /// A key, a press or anything else of its box.
+    Edit(ui.InputEvent)
+    Blink(u64)
+    /// Its +: files are asked for.
+    Attach
+    Send
+    Stop
+    Rotate
+    /// Its changes accepted; undone, or done again.
+    Keep(Vec<str>)
+    Undo(Vec<str>, bool)
+    /// All the chats it showed; New session put on a host.
+    More
+    Host(str)
+    /// The chat it proposes to delete: asked first, as from its row.
+    Trash(str, str)
+    /// Something done in a form it brought up, by its id.
+    Form(str, FormDo)
+    /// The whole of that answer over the shell's box, or its first lines again.
+    Whole
+    /// While what was asked from the shell is being done.
+    Step
+    /// The working dots go on.
+    Dots
+}
+
+/// What the app keeps once: what's typed in its box, wherever that's shown.
+pub struct State {
+    pub edit: kit.Edit = kit.Edit {}
+    /// The window it was last talked to in: the one whose panes it lays out.
+    pub window: u32 = 0
+    ready: bool = false
+    /// What was in its box before a restart, till that's made.
+    was: str = ""
+    /// All the chats it showed are listed, not the first few.
+    all: bool = false
+    shell: Shell = Shell {}
+    boxes: Vec<FormBox> = []
+    /// The dots' next step is asked for.
+    dotting: bool = false
+    clock: u64 = 0
+}
+
+/// What one place it's drawn in keeps. (its transcript's place is the chat's to keep)
+pub struct Seat { nothing: bool = false }
+
+/// Its box's text, for `s.focus`.
+pub fn box_id(s: views.Model, at: views.At) -> ui.Id {
+    let page = views.place(at, .Meta)
+    let line = if in_shell(s, at) { page.child("in").child("line") } else { page.child("foot").child("line") }
+    line.child("card").child("words").child("text")
+}
+
+/// As a chat's box has it: ↩ is a new line and ⌘↩ (Ctrl+↩ off a Mac) sends. The phone's own ↩ sends.
+fn rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: if l.touch { .Sends } else { .Breaks }, tab: .Lists, markdown: true, ups: true, mac: l.mac } }
+
+/// That key, as a tip names it.
+fn send_key(l: look.Look) -> str { if l.touch { "Enter" } else if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() } }
+
+fn make_ready(mut s: views.Model) {
+    if s.areas.meta.ready { return }
+    s.areas.meta.ready = true
+    s.areas.meta.edit = kit.Edit.new(std.mem.take(mut s.areas.meta.was), rules(s.look))
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    match m {
+        .None => {}
+        .Edit(ev) => {
+            // (in the panel beside the page: ⌘F and the like are for it while its box has the keys)
+            if ev.kind is .Focus { let w = s.window(at); s.windows[w].side_keys = at.pane == 0 }
+            if views.chat.boxed_key(mut s, at, ev) { return }
+            let r = ev.rect
+            if views.voice.typed(mut s, at, .Meta, ev, ui.Rect { x: r.x + r.w - BUTTON - INSET, y: r.y + r.h - BUTTON - INSET, w: BUTTON, h: BUTTON }, mut cmds) { return }
+            s.areas.meta.clock = std.num.max<u64>(s.areas.meta.clock, ev.time_ns)
+            let was = views.composer.names_before(mut s, at, .Meta, ev)
+            let did = s.areas.meta.edit.apply(s.look, ev.clone())
+            match move did {
+                .Send => send(mut s, at)
+                .Changed => { s.app.meta.note = "" }
+                .Escape => { if !views.composer.names_away(mut s, at, .Meta) { cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) } }
+                .List { key } => views.composer.names_key(mut s, key)
+                .Copy { text, .. } => s.app.call(.Meta, "copy", .Copy, text)
+                .Paste => s.app.call(.Meta, "paste", .Paste, "")
+                _ => {}
+            }
+            if !(ev.kind is .Blur) { views.composer.names_after(mut s, at, .Meta, was, r) }
+            blink(mut s, at, mut cmds)
+        }
+        .Blink(ns) => { s.areas.meta.clock = std.num.max<u64>(s.areas.meta.clock, ns); s.areas.meta.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
+        .Attach => s.app.call(.Meta, "pick", .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}")  // (untyped: the platform's own picker, not the host's wire)
+        .Send => { send(mut s, at); s.focus(at.window, box_id(s, at)) }
+        .Stop => { views.voice.stopped(mut s, at, .Meta); stop(mut s); s.areas.meta.shell.asked = false; s.focus(at.window, box_id(s, at)) }
+        .Rotate => { s.app.meta_rotate(); if s.record { views.record.untold(mut s) }; s.focus(at.window, box_id(s, at)) }
+        .Keep(ids) => { s.app.meta.journal.keep(ids); keys_back(mut s, at) }
+        .Undo(ids, undo) => { s.app.meta_undo(ids, undo); s.looks += 1; keys_back(mut s, at) }
+        .Form(id, what) => form_on(mut s, at, id, move what, mut cmds)
+        .Step => shell_step(mut s, at)
+        .Dots => { s.areas.meta.dotting = false }
+        .Whole => { s.areas.meta.shell.open = !s.areas.meta.shell.open; s.touch(.Frame) }
+        .More => { s.areas.meta.all = true }
+        .Trash(host, id) => views.sidebar.ask_trash(mut s, at, host, id)
+        .Host(key) => { if s.app.host_at(key) is .Some(_) { s.app.new_cwd = s.app.first_folder(key); s.app.new_host = key.clone() } }
+    }
+}
+
+/// A button was pressed: its box has the keys again (not on a phone, whose keyboard would come up).
+fn keys_back(mut s: views.Model, at: views.At) { if !s.look.touch { s.focus(at.window, box_id(s, at)) } }
+
+fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    if s.areas.meta.edit.next() is .Some(d) { cmds.after(d, .In(at, .Meta(.Blink(s.areas.meta.clock + d.ns.to_u64())))) }
+}
+
+pub fn send(mut s: views.Model, at: views.At) {
+    s.areas.meta.window = at.window
+    let text = s.areas.meta.edit.value()
+    if views.voice.speaks(s, at, .Meta) {
+        // (its last words are still to come: it goes once they're in)
+        views.voice.replies(mut s, at, client.Item.of("", ""), [], text, .Meta)
+        s.areas.meta.edit.set("")
+        s.areas.meta.edit.fit(s.look)
+        return
+    }
+    if text.trim() == "" && !(s.record && views.record.has_quote(s)) { return }
+    if !tell(mut s, at, text) { return }
+    s.areas.meta.edit.set("")
+    s.areas.meta.edit.fit(s.look)
+}
+
+/// Said to Meta, in Record with what's been quoted. False: it can't go now.
+fn tell(mut s: views.Model, at: views.At, text: str) -> bool {
+    if text.trim().lower() is "clear" | "/clear" {
+        s.app.meta_rotate()
+        if s.record { views.record.untold(mut s) }
+        return true
+    }
+    let all = text.clone()
+    if s.record { views.record.telling(mut s); all = views.record.asked_with(mut s, text) }
+    s.app.meta.window = window_of(s)
+    let went = s.app.meta_say(all)
+    if s.record { views.record.told(mut s, went) }
+    if !went { return false }
+    s.areas.meta.all = false
+    if in_shell(s, at) { shell_asked(mut s, at) }
+    views.chat.to_end(mut s, at)
+    true
+}
+
+/// How many tokens its model's known to hold; 0 for not known.
+fn window_of(s: views.Model) -> u64 {
+    let model = s.app.prefs.meta_model()
+    let listed: u64 = 0
+    if s.app.host_at(s.app.meta_host()) is .Some(i) { listed = client.model_window(s.app.hosts[i].info, model) }
+    s.areas.composer.windows.likely(model, listed) ?? 0
+}
+
+/// One of the person's messages taken back: what it said is in the box, and it and all after it are hidden till that's sent.
+pub fn revert(mut s: views.Model, at: views.At, uuid: str, text: str) {
+    let (host, chat) = (s.app.meta.host.clone(), s.app.meta.chat.clone())
+    if chat == "" || !s.app.revert(host, chat, uuid, s.areas.meta.edit.value()) { return }
+    refill(mut s, at, client.unindexed(text).trim())
+}
+
+/// Escape while one's being taken back: it's as it was. False: none is.
+fn unrevert(mut s: views.Model, at: views.At) -> bool {
+    let (host, chat) = (s.app.meta.host.clone(), s.app.meta.chat.clone())
+    let .Some(was) = s.app.revert_off(host, chat) else { return false }
+    refill(mut s, at, was)
+    true
+}
+
+fn refill(mut s: views.Model, at: views.At, text: str) {
+    s.areas.meta.edit.follow(text)
+    let n = s.areas.meta.edit.text.len
+    s.areas.meta.edit.select(n, n)
+    s.areas.meta.edit.fit(s.look)
+    s.focus(at.window, box_id(s, at))
+    looks_other(mut s)
+}
+
+/// What was spoken, all of it heard. It's back in the box if it can't go.
+pub fn say_heard(mut s: views.Model, at: views.At, text: str) {
+    if !tell(mut s, at, text) { put_back(mut s, text) }
+    looks_other(mut s)
+}
+
+/// What's drawn of it may be another: its page, and the shell, whose height goes by it.
+pub fn looks_other(mut s: views.Model) { s.touch(.Meta); if s.windows.any(|w| w.asking) { s.touch(.Frame) } }
+
+/// What couldn't be said, before what's been written since.
+fn put_back(mut s: views.Model, was: str) {
+    make_ready(mut s)
+    let now = s.areas.meta.edit.value()
+    s.areas.meta.edit.follow(if now.trim() == "" { was.clone() } else { "${was}\n\n${now}" })
+    let n = s.areas.meta.edit.text.len
+    s.areas.meta.edit.select(n, n)
+    s.areas.meta.edit.fit(s.look)
+}
+
+fn stop(mut s: views.Model) {
+    let (host, chat) = (s.app.meta.host.clone(), s.app.meta.chat.clone())
+    if chat != "" { s.app.interrupt(host, chat) }
+    s.app.setup_stopped()
+    forms_now(mut s)
+}
+
+/// Whether it's at a turn, or being started, or what was said to it is on its way.
+fn working(s: views.Model) -> bool {
+    let m = s.app.meta
+    m.from != "" || (m.chat != "" && (s.app.busy(m.host, m.chat) || s.app.outgoing(m.host, m.chat).len() > 0))
+}
+
+/// What this area asked for with `s.app.ask(…, .Meta, tag, …)` or `s.app.call(.Meta, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if s.app.meta_replied(r) { return }
+    if r.tag.starts_with("form ") {
+        let to = s.app.form_replied(r)
+        forms_now(mut s)
+        s.touch(.Meta)
+        s.touch(.Frame)
+        if to is .Some((host, chat)) { s.show(views.At { window: r_window(s) }, views.Page.chat(host, chat)) }
+        return
+    }
+    if r.tag.starts_with("paste ") { form_pasted(mut s, r.tag, client.text_at(std.json.Cursor.new(r.body), "text")); return }
+    if r.tag == "back" {
+        if s.record { views.record.untold(mut s) }
+        let was = std.mem.replace(mut s.app.meta.back, "")
+        put_back(mut s, was)
+    } else if r.tag == "pick" {
+        // (the files' paths, quoted, where the caret is)
+        let c = std.json.Cursor.new(r.body)
+        if client.node_at(c, "files") is .Some(list) {
+            let items = list
+            let said = ""
+            while client.next_of(mut items) is .Some(f) {
+                // (a page is told no path: the name, then)
+                let path = client.text_at(f, "path")  // (untyped: the platform's own picker, not the host's wire)
+                if path == "" { path = client.text_at(f, "name") }  // (untyped: the platform's own picker, not the host's wire)
+                if path != "" { said.push(" ${client.quoted(path)} ") }
+            }
+            if said != "" { let _ = s.areas.meta.edit.paste(said); s.areas.meta.edit.fit(s.look); s.touch(.Meta) }
+        }
+    } else if r.tag == "paste" {
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        if text != "" { let _ = s.areas.meta.edit.paste(text); s.areas.meta.edit.fit(s.look) }
+    }
+}
+
+/// Something a host said that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    let mine = s.app.meta_heard(h)
+    // (a tool of its may have changed how the app looks)
+    if mine { s.looks += 1; forms_now(mut s) }
+    if mine || h.op is "sessions" | "claude" | "exited" { s.touch(.Meta) }
+    if s.windows.any(|w| w.asking) { s.touch(.Frame) }
+    // (listed by now: the last conversation can be taken up)
+    if h.op == "sessions" && in_sight(s) { let _ = s.app.meta_resume() }
+}
+
+/// The window in front, for what no place asked for.
+fn r_window(s: views.Model) -> u32 { for w in s.windows { if w.looked { return w.id } }; s.windows[0].id }
+
+fn in_sight(s: views.Model) -> bool {
+    for i in 0..s.windows.len() { if s.sight(i).any(|x| x.1.area is .Meta) { return true } }
+    false
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), o.what.len, room.w, v.node_count())
+}
+
+/// What's in a menu it named with `views.menu(at, .Meta, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { if what == "form" { form_menu(s, at, id, mut m) } }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = (at.pane, page.id.len)
+    make_ready(mut s)
+    if here { let _ = s.app.meta_resume() } else { views.chat.left(mut s, at) }
+}
+
+/// The page was opened or pressed: its box has the keys.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
+    let _ = page.id.len
+    if !s.look.touch { s.focus(at.window, box_id(s, at)) }
+}
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (at.pane, page.id.len)
+    if p is .Find && s.app.meta.chat != "" { views.palette.open_find(mut s, at, "", .Meta); return true }
+    if views.chat.key(mut s, at, p) { return true }
+    if p is .Escape { if views.voice.escape(mut s, at, .Meta) { return true } }
+    if p is .Escape && unrevert(mut s, at) { return true }
+    if !(p is .Escape) || s.app.meta.chat == "" || !working(s) { return false }
+    stop(mut s)
+    true
+}
+
+/// Its page was laid out, or something moved in it.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    if w.rect_of(box_id(s, at)) is .Some(r) {
+        let want = shape(s.look, r.w, corner_w(s, at))
+        if s.areas.meta.edit.shape != want { s.areas.meta.edit.shape = want; s.areas.meta.edit.fit(s.look) }
+    }
+    let (host, chat, from) = (s.app.meta.host.clone(), s.app.meta.chat.clone(), s.app.meta.from.clone())
+    let moved = views.chat.follow(mut s, at, .Meta, host, chat, from, mut w, t_ns)
+    if in_shell(s, at) && shell_level(mut s, at) { return true }
+    // (a shell that moves them by itself isn't asked)
+    if working(s) && !s.look.beats && !s.areas.meta.dotting {
+        s.areas.meta.dotting = true
+        s.later(at, views.STEP - s.now() % views.STEP, .Meta(.Dots), "meta-dots")
+    }
+    moved
+}
+
+/// A changed setting's Keep, Undo or Redo was pressed on its call's card.
+pub fn changed(mut s: views.Model, at: views.At, call: str, what: views.chat.Act) {
+    let all = s.app.meta.journal.batch(call)
+    let undo = !(what is .Redo)
+    let ids = [x.id.clone() for x in all if x.undone != undo]
+    if what is .Keep { s.app.meta.journal.keep(ids) } else { s.app.meta_undo(ids, undo); s.looks += 1 }
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    let _ = (s.now(), page.id.len)
+    views.Title { text: words.meta_settings.title(), tip: words.meta.row_tip(), icon: .Meta }
+}
+
+/// What this place keeps over a restart, and what it was given back: what's typed in its box, the one box every window has.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    if at.pane != 0 { return "" }
+    let text = if s.areas.meta.ready { s.areas.meta.edit.value() } else { s.areas.meta.was.clone() }
+    if text.trim() == "" { "" } else { text }
+}
+
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    let _ = at.pane
+    if !s.areas.meta.ready { s.areas.meta.was = text.clone(); return }
+    if s.areas.meta.edit.value() == "" { s.areas.meta.edit.set(text); s.areas.meta.edit.fit(s.look) }
+}

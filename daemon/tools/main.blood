@@ -1,0 +1,86 @@
+/// The tool servers' own subcommands, run in place of the host: `chat-tools`, `mesh-tools`, `emission-tools`,
+/// `multiplex-tools`, `mcp` (baude-mcp, for an agent outside the apps) and `tools` (an agent's on another host).
+namespace daemon.tools
+
+/// Runs one if the arguments name one, and gives its exit code.
+pub fn run(args: Vec<str>) -> Option<i32> needs { Hands, std.sys.Env } {
+    if args.len() == 0 { return .None }
+    if args[0] == "follow" {
+        if args.len() == 4 && args[1] == "--socket" { return .Some(follow_main(args[2], args[3])) }
+        std.sys.Stdio.eprintln("Usage: baude-daemon follow --socket PATH CHAT")
+        return .Some(2)
+    }
+    let what: view str = args[0]
+    let kind: Kind = if what == "chat-tools" { .Chat } else if what == "mesh-tools" { .Mesh } else if what == "emission-tools" { .Emission }
+        else if what == "multiplex-tools" { .Multiplex } else if what == "mcp" { .Outside } else if what == "tools" { .Here } else { return .None }
+    let said = if what == "mcp" { "baude-mcp" } else { "baude-headless $what" }
+    let socket: Option<str> = .None
+    let cwd: Option<str> = .None
+    let by: Option<str> = .None
+    let only: Option<str> = .None
+    let meta = false
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        let flag = arg.clone()
+        let given: Option<str> = .None
+        let server = !(kind is .Outside) && !(kind is .Here)
+        if server { if daemon.place_of(arg, "=") is .Some(at) { flag = arg[0..at].clone(); given = .Some(arg[at + 1..arg.len].clone()) } }
+        if server && flag == "--as-meta" { meta = true; continue }
+        let known = if kind is .Outside { flag == "--socket" || flag == "--name" } else if kind is .Here { flag == "--cwd" || flag == "--only" } else { flag == "--socket" || flag == "--only" }
+        if !known {
+            std.sys.Stdio.eprintln("$said: unrecognized argument: $arg")
+            return .Some(2)
+        }
+        if given.is_none() && i < args.len() { given = .Some(args[i].clone()); i += 1 }
+        if flag == "--socket" { socket = given } else if flag == "--cwd" { cwd = given } else if flag == "--name" { by = given } else { only = given }
+    }
+    let names: Option<Vec<str>> = if only is .Some(o) { .Some(std.text.split(o, ",")) } else { .None }
+    let s = Setup { kind, meta, cwd: daemon.real(".") }
+    for v in ["HOME", "PATH", "BAUDE_BOT_OF", "BAUDE_BROWSER_AS", "BAUDE_SPAWNED_BY", "BAUDE_TASK_RUN", "BAUDE_TASK_TOKEN"] {
+        if std.sys.Env.var(v) is .Some(x) { s.env.push((v.clone(), x)) }
+    }
+    if s.kind is .Here {
+        let .Some(dir) = cwd else {
+            std.sys.Stdio.eprintln("$said: the following arguments are required: --cwd")
+            return .Some(2)
+        }
+        let full = daemon.expand(dir)
+        s.cwd = if daemon.is_dir(full) { daemon.real(full) } else { daemon.normpath(full) }
+        serve(s, "host", "Host", listed(here_list(), .Some(wanted(names))))
+        return .Some(0)
+    }
+    if s.kind is .Outside { s.agent = .Some(by ?? "baude-mcp") }
+    else if std.sys.Env.var("BAUDE_SESSION") is .Some(me) { if me != "" { s.me = .Some(me) } }
+    if socket.is_none() && s.me.is_none() && std.sys.Env.var("BAUDE_TASK_RUN").is_some() { if std.sys.Env.var("BAUDE_SOCKET") is .Some(x) { if x != "" { socket = .Some(x) } } }
+    s.socket = socket ?? default_socket()
+    match s.kind {
+        .Chat => serve(s, "chat", "Chat", chat_list()),
+        .Mesh => serve(s, "mesh", "Mesh", listed(mesh_list(), names)),
+        .Emission => serve(s, "emission", "Emission", emission_list()),
+        .Multiplex => serve(s, "multiplex", "Multiplex", multiplex_list()),
+        .Outside | .Here => serve(s, "baude", "baude", outside_list()),
+    }
+    .Some(0)
+}
+
+/// The mesh's tools and Record's notebooks, for an agent that can't be sent a message.
+fn outside_list() -> str {
+    let out: Vec<std.json.Value> = []
+    let notified = " With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on)."
+    if daemon.js.parse(mesh_list()) is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let t = items.get(i).clone()
+            daemon.js.put(mut t, "description", daemon.js.s(std.text.replace(daemon.js.text_in(t, "description"), notified, "")))
+            let schema = member(t, "inputSchema")
+            daemon.js.put(mut schema, "properties", without(member(schema, "properties"), "notify"))
+            daemon.js.put(mut t, "inputSchema", schema)
+            out.push(t)
+        }
+    }
+    if daemon.js.parse(notebooks_list()) is .Some(.List { items }) { for i in 0..items.len() { out.push(items.get(i).clone()) } }
+    daemon.js.list(move out).encode()
+}
+
+fn default_socket() -> str needs { std.sys.Env, daemon.Native } { "${daemon.runtime_dir()}/host.sock" }

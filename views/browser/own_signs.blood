@@ -1,0 +1,232 @@
+/// Emission's sign-ins: brought in from another browser, filled in, and copied to a Bot; and the network its pages go by.
+namespace views.browser
+
+/// This device, among the networks its pages may go by, as the shell names it.
+const THIS: str = "This device"
+
+/// Import Credentials: the browsers there are, the one picked, and how it went.
+struct Bring { found: Vec<client.Elsewhere> = [], looking: bool = true, picked: Option<u64> = .None, passwords: bool = false, busy: bool = false, result: str = "", good: bool = false }
+
+/// Copy Sign-ins to a Bot: which there are, and the sites there are and are ticked.
+struct Copying { bots: Vec<client.BotHere> = [], bot: u64 = 0, all: Vec<str> = [], sites: Vec<str> = [], read: u8 = 0 }
+
+struct Filling { site: str = "", users: Vec<str> = [], tab: u32 = 0 }
+
+/// Of this window's profile.
+priv fn ask_shell(mut s: views.Model, at: views.At, tag: str, ask: client.ShellAsk) {
+    let id = s.seats[s.seat(at)].browser.own.b.profile.clone()
+    s.app.call(.Browser, at.tag(tag), .Web, client.ShellAsk { profile: id, ..ask.clone() }.text())
+}
+
+fn own_signs(mut s: views.Model, at: views.At, m: OwnMsg) {
+    let k = s.seat(at)
+    match m {
+        .From(i) => if !s.seats[k].browser.own.bring.busy { s.seats[k].browser.own.bring.picked = i; s.seats[k].browser.own.bring.passwords = false }
+        .Passwords(on) => if !s.seats[k].browser.own.bring.busy { s.seats[k].browser.own.bring.passwords = on }
+        .Again => s.seats[k].browser.own.bring.result = ""
+        .Bot(i) => s.seats[k].browser.own.copy.bot = i
+        .Site(x) => if s.seats[k].browser.own.copy.sites.any(|y| y == x) { s.seats[k].browser.own.copy.sites.retain(|y| y != x) } else { s.seats[k].browser.own.copy.sites.push(x.clone()) }
+        .Csv => s.app.call(.Browser, at.tag("own csv"), .Pick, client.ShellPick { title: "Import passwords" }.text())
+        .Fill => { let n = s.seats[k].browser.own.b.front; s.seats[k].browser.own.fill = Filling { tab: n }; ask_shell(mut s, at, "own passwords", client.ShellAsk { does: "passwords", id: .Some(n) }) }
+        .FillAs(i) => {
+            let f = s.seats[k].browser.own.fill
+            if i < f.users.len() {
+                let ask = client.ShellAsk { does: "fill", id: .Some(f.tab), site: f.site.clone(), user: f.users[i].clone() }
+                ask_shell(mut s, at, "own filled", ask)
+            }
+            own_answer(mut s, at, false)
+        }
+        _ => {}
+    }
+}
+
+/// Import pressed; or Done, once it's over.
+fn bring_in(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    let b = s.seats[k].browser.own.bring
+    if b.busy { return }
+    if b.result != "" { own_answer(mut s, at, false); return }
+    let .Some(i) = b.picked else { return }
+    let x = b.found[i]
+    let ask = client.ShellAsk { does: "import", browser: x.browser.clone(), path: x.path.clone(), firefox: .Some(x.firefox), passwords: .Some(b.passwords) }
+    s.seats[k].browser.own.bring.busy = true
+    ask_shell(mut s, at, "own brought", ask)
+    s.touch(.Browser)
+    s.touch(.Frame)
+}
+
+/// Its Bots and its sites are read, then it's asked.
+fn copy_begins(mut s: views.Model, at: views.At) {
+    s.seats[s.seat(at)].browser.own.copy = Copying {}
+    ask_shell(mut s, at, "own bots", client.ShellAsk { does: "bots" })
+    ask_shell(mut s, at, "own domains", client.ShellAsk { does: "cookies" })
+}
+
+fn copy_out(mut s: views.Model, at: views.At) {
+    let c = s.seats[s.seat(at)].browser.own.copy
+    if c.bot >= c.bots.len() { return }
+    let ask = client.ShellAsk { does: "cookies", to: c.bots[c.bot].id.clone(), bot: c.bots[c.bot].bot.clone(), sites: c.sites.clone() }
+    ask_shell(mut s, at, "own copied", ask)
+}
+
+/// Something to be read, over the window; where another question's there, in the line over the page.
+priv fn own_told(mut s: views.Model, at: views.At, heading: str, text: str) {
+    let k = s.seat(at)
+    if s.seats[k].browser.own.asked != "" { s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: "${heading}: ${text}" }); after_own(mut s, at); return }
+    s.seats[k].browser.own.told = heading.clone()
+    s.seats[k].browser.own.told_more = text.clone()
+    own_ask(mut s, at, "told")
+}
+
+priv fn own_says(mut s: views.Model, at: views.At, text: str) {
+    let k = s.seat(at)
+    s.seats[k].browser.own.b.said = .Some(client.WebSaid { text: text.clone() })
+    after_own(mut s, at)
+}
+
+fn signs_replied(mut s: views.Model, at: views.At, what: str, r: client.Reply) {
+    let k = s.seat(at)
+    let x = client.ShellSaid.read(r.body)
+    match what {
+        "own browsers" => {
+            s.seats[k].browser.own.bring.looking = false
+            s.seats[k].browser.own.bring.found = x.profiles.clone()
+        }
+        "own brought" => {
+            let (n, skipped, words, why) = (x.cookies, x.skipped, x.passwords, x.why.clone())
+            let text = if r.error != "" { r.error.clone() }
+                else if why != "" { "Imported ${n} sign-in cookies. Passwords could not be saved: ${why}" }
+                else { "Imported ${n} sign-in cookies. ${if words < 0 { "Passwords were not imported. " } else { "Imported ${words} passwords. " }}${skipped} partitioned or container cookies skipped." }
+            s.seats[k].browser.own.bring.busy = false
+            s.seats[k].browser.own.bring.good = r.error == "" && why == ""
+            s.seats[k].browser.own.bring.result = text.clone()
+            if s.seats[k].browser.own.asked != "import" { own_says(mut s, at, text) }
+        }
+        "own csv" => if x.files.len() > 0 { let ask = client.ShellAsk { does: "csv", path: x.files[0].path.clone() }; ask_shell(mut s, at, "own csv in", ask) }
+        "own csv in" => own_says(mut s, at, if r.error != "" { r.error } else { "Imported ${x.count} passwords · ${x.skipped} skipped. Delete the plaintext CSV when done." })
+        "own passwords" => {
+            if r.error != "" { own_says(mut s, at, r.error); return }
+            s.seats[k].browser.own.fill.site = x.site.clone()
+            s.seats[k].browser.own.fill.users = x.users.clone()
+            own_ask(mut s, at, "fill")
+        }
+        "own filled" => if r.error != "" { own_says(mut s, at, r.error) } else if !x.filled { own_says(mut s, at, "No matching login form") }
+        "own bots" => {
+            s.seats[k].browser.own.copy.bots = x.bots.clone()
+            copy_read(mut s, at)
+        }
+        "own domains" => {
+            if r.error != "" { own_told(mut s, at, "Couldn't read the sign-ins", r.error); return }
+            s.seats[k].browser.own.copy.all = client.sites_of(x.domains)
+            copy_read(mut s, at)
+        }
+        "own copied" => {
+            let y = s.seats[k].browser.own.copy
+            if r.error != "" { own_told(mut s, at, "Couldn't copy the sign-ins", r.error) }
+            else if y.bot < y.bots.len() { let text = "“${y.bots[y.bot].name}” is now signed in to ${std.text.join(y.sites, ", ")}."; own_told(mut s, at, "Sign-ins copied", text) }
+        }
+        _ => {}
+    }
+    s.touch(.Browser)
+    s.touch(.Frame)
+}
+
+priv fn copy_read(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    s.seats[k].browser.own.copy.read += 1
+    if s.seats[k].browser.own.copy.read < 2 || s.seats[k].browser.own.copy.bots.len() == 0 { return }
+    if s.seats[k].browser.own.copy.all.len() == 0 { own_told(mut s, at, "No sign-ins yet", "Sign in to some sites in this profile first."); return }
+    own_ask(mut s, at, "copy")
+}
+
+// ---- the network
+
+fn own_routed(mut s: views.Model, at: views.At, r: client.Reply) {
+    let k = s.seat(at)
+    s.seats[k].browser.own.routing = false
+    if r.error != "" { own_says(mut s, at, r.error) }
+    else {
+        let said = client.ShellSaid.read(r.body)
+        let exits: Vec<(str, str)> = []
+        for x in said.exit_nodes { if x.len() == 2 { exits.push((x[0].clone(), x[1].clone())) } }
+        let (exit, offline) = (said.exit_node.clone(), said.offline)
+        let id = s.here(at).id
+        for x in windows(s) {
+            if s.here(x).id != id { continue }
+            let i = s.seat(x)
+            s.seats[i].browser.own.exits = exits.clone()
+            s.seats[i].browser.own.exit = exit.clone()
+            s.seats[i].browser.own.offline = offline
+        }
+        own_exits(mut s, id, exit)
+    }
+    own_begin(mut s, at)
+    s.touch(.Browser)
+    s.touch(.Frame)
+}
+
+/// The network a profile's pages go out by was picked, here or from elsewhere: it's kept, and its windows' bars say so.
+fn own_exits(mut s: views.Model, id: str, exit: str) {
+    for x in windows(s) { if s.here(x).id == id { let i = s.seat(x); s.seats[i].browser.own.exit = exit.clone() } }
+    let to = if exit == THIS { "" } else { exit.clone() }
+    if s.areas.browser.own.profiles.find_index(|p| p.id == id) is .Some(i) { if s.areas.browser.own.profiles[i].exit != to { s.areas.browser.own.profiles[i].exit = to; keep_profiles(mut s) } }
+}
+
+fn own_exit_label(o: OwnSeat) -> str {
+    if o.routing { return "Exit Node · Connecting…" }
+    if o.exit == "" || o.exit == THIS { return "Exit Node" }
+    let name = if o.exits.find_index(|x| x.0 == o.exit) is .Some(i) { o.exits[i].1.clone() } else { o.exit.clone() }
+    if o.offline { "Exit Node · ${name} offline" } else { "Exit Node · ${name}" }
+}
+
+// ---- its dialogs, under their headings
+
+/// What's in the one that's open, between its words and its answers.
+fn draw_signs(s: views.Model, at: views.At, k: Seat, what: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if what == "import" { draw_bring(s, at, k, w, mut v) }
+    if what == "fill" {
+        for i in 0..k.own.fill.users.len() { let u = k.own.fill.users[i]; kit.answer(l, s.kit, mut v, "user $i", if u == "" { "Password only" } else { "Fill ${u}" }, .Plain, w, own(at, .FillAs(i))) }
+    }
+    if what == "copy" {
+        let c = k.own.copy
+        v.col("bots", ui.Box { w: .Fixed(w), h: .Hug, gap: 2.0 }) { mut v =>
+            for i in 0..c.bots.len() { kit.radio(l, mut v, "bot $i", c.bots[i].name, i == c.bot, own(at, .Bot(i))) }
+        }
+        v.scroll("sites", ui.Box { w: .Fixed(w), h: .Hug, max_h: 240.0, gap: 6.0 }) { mut v =>
+            for i in 0..c.all.len() { let x = c.all[i]; kit.check(l, mut v, "site $i", x, c.sites.any(|y| y == x), own(at, .Site(x.clone()))) }
+        }
+    }
+}
+
+priv fn draw_bring(s: views.Model, at: views.At, k: Seat, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let b = k.own.bring
+    if b.result != "" {
+        kit.text(l, mut v, "how", if b.good { "Import complete" } else { "Import needs attention" }, 14.0, kit.ink(l))
+        kit.para(l, mut v, "result", b.result, kit.TEXT, kit.ink(l), w)
+        if !b.good { kit.button(l, s.kit, mut v, "again", kit.Button { label: "Try again" }, own(at, .Again)) }
+        return
+    }
+    if b.picked is .Some(i) {
+        let x = b.found[i]
+        kit.para(l, mut v, "from", "From ${x.browser} \"${x.name}\" into \"${profile(s, k.own.b.profile).name}\"", kit.TEXT, kit.dim(l), w)
+        kit.card(l, mut v, "with", w) { mut v => kit.row_of(l, mut v, "passwords", w, kit.Row { title: "Include passwords", end: 48.0 }, { mut v => let _ = v.node_count() }, { mut v => kit.switch(l, mut v, "on", "Include passwords", b.passwords, own(at, .Passwords(!b.passwords)), b.busy) }) }
+        kit.para(l, mut v, "note", if b.passwords { "Your system may ask to unlock saved passwords. Only HTTPS passwords are imported." } else { "Saved passwords stay in your browser." }, 12.0, kit.dim(l), w)
+        if !b.busy { kit.button(l, s.kit, mut v, "back", kit.Button { label: "Back" }, own(at, .From(.None))) }
+        return
+    }
+    kit.para(l, mut v, "choose", "Choose a browser profile on this device.", kit.TEXT, kit.dim(l), w)
+    if b.found.len() == 0 { kit.para(l, mut v, "none", if b.looking { "Finding profiles…" } else { "No supported profiles found. Open Chrome, Chromium, Brave, Edge or Firefox on this device first." }, kit.TEXT, kit.ink(l), w); return }
+    v.scroll("profiles", ui.Box { w: .Fixed(w), h: .Hug, max_h: 260.0 }) { mut v =>
+        kit.card(l, mut v, "all", w) { mut v =>
+            for i in 0..b.found.len() {
+                let x = b.found[i]
+                if i > 0 { kit.card_rule(l, mut v, "rule $i") }
+                kit.row_of(l, mut v, "profile $i", w, kit.Row { title: x.browser.clone(), about: x.name.clone(), start: 16.0, end: 16.0, live: true }, { mut v => kit.icon(l, mut v, "icon", .WebBrowser, 16.0, kit.ink(l)) }, { mut v => kit.icon(l, mut v, "go", .GoNext, 16.0, kit.dim(l)) })
+                v.describe(0, "${x.browser} ${x.name}")
+                v.on_click(own(at, .From(.Some(i))))
+            }
+        }
+    }
+}

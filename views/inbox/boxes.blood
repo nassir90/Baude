@@ -1,0 +1,505 @@
+/// What's typed in on these pages: an ask's reply, a form's fields, the searches, Forward…'s message.
+namespace views.inbox
+
+struct Box {
+    key: str
+    e: kit.Edit
+    /// `InboxState.box_put` as it was last put in.
+    put: u64 = 0
+}
+
+/// A reply's row round its words, and a picked file's chip.
+const REPLY_X: f32 = 8.0
+const REPLY_Y: f32 = 4.0
+const ENTRY: f32 = 32.0
+/// How far its corner is past its words' own edge.
+const CORNER_OUT: f32 = REPLY_X - 1.0 - REPLY_Y
+/// A reply's box at its least.
+const LINE: f32 = 31.0
+
+/// What a reply's box is filled with, on its card.
+fn paper(l: look.Look, on: Mode) -> ui.Color { if l.field is .Some(f) { return f }; look.mix(ground(l, on), l.c.card_bg_color, l.c.card_bg_color.a) }
+
+/// What a place's asks stand on.
+fn mode_in(s: views.Model, k: u64) -> Mode { if s.seats[k].chat.on { .Chat } else if open_ask(s) { .Page } else { .List } }
+
+fn reply_key(x: client.Item) -> str { "reply ${name_of(x)}" }
+
+fn box_at(s: views.Model, k: u64, key: str) -> Option<u64> { s.seats[k].inbox.boxes.find_index(|b| b.key == key) }
+
+fn dress(l: look.Look, key: str, w: f32, on: Mode, corner: f32) -> kit.edit.Shape {
+    let line = l.line(kit.TEXT)
+    if key.starts_with("reply ") {
+        return kit.edit.Shape { corner_w: corner, corner_h: LINE, width: w, size: kit.TEXT, signs: .OnLine, chat: true, pad_x: 12.0, pad_y: std.num.max<f32>(std.f32.round((LINE - line) / 2.0), 2.0), least: LINE, most: line * 10.0 + 8.0, ground: .Some(paper(l, on)) }
+    }
+    let on = if key == "search" { look.mix(l.c.frame, l.c.window_fg_color, l.c.window_fg_color.a * 0.08) } else { l.field ?? l.c.frame }
+    kit.edit.Shape { width: w, size: kit.TEXT, pad_x: if key == "search" { 11.0 } else { 10.0 }, pad_y: std.num.max<f32>(std.f32.round((ENTRY - line) / 2.0), 2.0), least: ENTRY, most: ENTRY, ground: .Some(on) }
+}
+
+fn rules_of(l: look.Look, key: str) -> kit.Rules {
+    if key.starts_with("reply ") { kit.Rules { lines: true, enter: .Sends, tab: .Lists, markdown: true, rolls: true, ups: true, mac: l.mac } }
+    else { kit.Rules { lines: false, enter: .Sends, tab: .Leaves, leaves: key == "find", rolls: true, mac: l.mac } }
+}
+
+/// The card an ask's box is on, by the box's name: a reply's, or a form's field's.
+fn card_under(s: views.Model, k: u64, key: str) -> Option<look.Card> {
+    if !s.look.skin.papers.on { return .None }
+    let parts = key.splitn(" ", if key.starts_with("field ") { 3 } else { 2 })
+    if parts.len() < 2 || !(key.starts_with("field ") || key.starts_with("reply ")) { return .None }
+    let .Some(a) = s.areas.inbox.i.ask(s.app.hosts, named(parts[parts.len() - 1])) else { return .None }
+    paper_of(s, a, mode_in(s, k))
+}
+
+/// The box `key`, made if it isn't there with `text` in it, and as wide as `w`.
+fn ready(mut s: views.Model, k: u64, key: str, text: str, w: f32) {
+    let l = s.on_card(card_under(s, k, key)).to_owned()
+    let i = match box_at(s, k, key) {
+        .Some(i) => i
+        .None => {
+            s.seats[k].inbox.boxes.push(Box { key: key.clone(), e: kit.Edit.new(text, rules_of(l, key)) })
+            s.seats[k].inbox.boxes.len() - 1
+        }
+    }
+    let want = dress(l, key, w, mode_in(s, k), corner_in(s, k, key))
+    if s.seats[k].inbox.boxes[i].e.shape == want { return }
+    s.seats[k].inbox.boxes[i].e.shape = want
+    s.seats[k].inbox.boxes[i].e.fit(l)
+}
+
+/// How much of a box's foot its corner takes.
+fn corner_in(s: views.Model, k: u64, key: str) -> f32 { if key.starts_with("reply ") { views.voice.corner_w(s, s.seats[k].at, .Reply(key.clone())) - CORNER_OUT } else { 0.0 } }
+
+/// How wide a reply's words are in a row of `w`: they go round what's in its corner.
+fn words_w(a: client.AskRef, w: f32) -> f32 { std.num.max<f32>(w - REPLY_X * 2.0 - (if a.takes_files() { 28.0 } else { 0.0 }), 60.0) }
+
+/// An ask's reply box ready to be drawn `w` wide, with what its host has of it.
+fn reply_ready(mut s: views.Model, k: u64, a: client.AskRef, w: f32) {
+    let key = reply_key(a.item())
+    let text = s.areas.inbox.i.box_text(a.item())
+    let put = s.areas.inbox.i.box_put(a.item())
+    let new = box_at(s, k, key) is .None
+    ready(mut s, k, key, text, words_w(a, w))
+    let .Some(i) = box_at(s, k, key) else { return }
+    if s.seats[k].inbox.boxes[i].put != put {
+        s.seats[k].inbox.boxes[i].put = put
+        if new { return }
+        let l = s.look.clone()
+        s.seats[k].inbox.boxes[i].e.catch_up(text)
+        s.seats[k].inbox.boxes[i].e.fit(l)
+    }
+}
+
+/// A form's typed fields ready.
+fn fields_ready(mut s: views.Model, k: u64, a: client.AskRef) {
+    let .Some(v) = a.latest() else { return }
+    if v.form.len() == 0 { return }
+    let had = s.areas.inbox.i.values(a)
+    for n in 0..v.form.len() {
+        if v.form[n].r#type is .Bool | .Choice || n >= had.len() { continue }
+        let said = if had[n] is .Text(t) { t.clone() } else { "" }
+        let key = "field ${n} ${name_of(a.item())}"
+        ready(mut s, k, key, said, 148.0)
+        // A model's answer fills it in while nobody's typing there.
+        if box_at(s, k, key) is .Some(i) {
+            s.seats[k].inbox.boxes[i].e.name = client.field_title(v.form[n])
+            if s.seats[k].inbox.boxes[i].e.text != said && !s.seats[k].inbox.boxes[i].e.focused {
+                let l = s.look.clone()
+                s.seats[k].inbox.boxes[i].e.set(said)
+                s.seats[k].inbox.boxes[i].e.fit(l)
+            }
+        }
+    }
+}
+
+fn chips(s: views.Model, item: client.Item) -> u64 { if s.areas.inbox.i.attached(item) is .Some(f) { f.len() } else { 0 } }
+fn files_h(s: views.Model, item: client.Item, w: f32) -> f32 { if s.areas.inbox.i.attached(item) is .Some(f) { views.composer.strip_h(s, f, w - 12.0) } else { 0.0 } }
+
+/// How tall an ask's reply box is, what's attached over it and all.
+fn reply_h(s: views.Model, at: views.At, item: client.Item, w: f32) -> f32 {
+    let k = s.seat(at)
+    let h: f32 = if box_at(s, k, reply_key(item)) is .Some(i) { s.seats[k].inbox.boxes[i].e.height() } else { LINE }
+    files_h(s, item, w) + std.num.max<f32>(h, LINE) + REPLY_Y * 2.0 + 2.0
+}
+
+/// The box you answer an ask in.
+fn reply(s: views.Model, at: views.At, a: client.AskRef, w: f32, mut v: ui.View<views.Msg>) {
+    let k = s.seat(at)
+    let l = s.on_card(paper_of(s, a, mode_in(s, k)))
+    let item = a.item()
+    let up = files_h(s, item, w)
+    let h = reply_h(s, at, item, w) - up
+    let under = ground(l, mode_in(s, k))
+    let which = box_at(s, k, reply_key(item))
+    v.col("reply", ui.Box { w: .Fixed(w), h: .Fixed(up + h) }) { mut v =>
+        if s.areas.inbox.i.attached(item) is .Some(files) {
+            views.composer.strip(s, files, w - 12.0, 12.0, { n => msg(at, .Look(item.clone(), n)) }, { n => msg(at, .Detach(item.clone(), n)) }, mut v)
+        }
+        let live = if which is .Some(i) { s.seats[k].inbox.boxes[i].e.focused } else { false }
+        let box = v.style(ui.Style { bg: .Some(paper(l, mode_in(s, k))), radius: l.card(), border_w: 1.0, border: .Some(if live || s.seats[k].inbox.over == name_of(item) { kit.glaze_on(l, under, l.c.accent_bg_color, 0.6) } else { look.mix(under, l.c.borders, l.c.borders.a) }) })
+        v.stack("line", ui.Box { w: .Fixed(w), h: .Fixed(h), style: box }) { mut v =>
+            let text = v.scope_id().child("row").child("text")
+            v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, pad: ui.Insets.xy(REPLY_X, REPLY_Y + 1.0) }) { mut v =>
+                if a.takes_files() {
+                    kit.button(l, s.kit, mut v, "attach", kit.Button { icon: .ListAdd, kind: .Flat, small: true, tip: words.attachments.attach_tip() }, msg(at, .Attach(item.clone())))
+                }
+                if which is .Some(i) {
+                    let key = reply_key(item)
+                    s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", words.inbox.reply_tip(), { move e => msg(at, .Box(key.clone(), move e)) })
+                }
+            }
+            v.row("corner", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: REPLY_Y + 1.0, bottom: REPLY_Y + 1.0 } }) { mut v =>
+                views.voice.corner(s, at, .Reply(reply_key(item)), text, paper(l, mode_in(s, k)), s.areas.inbox.i.can_say(item), msg(at, .Say(item.clone())), words.inbox.send_to(who(a)), mut v)
+            }
+        }
+    }
+}
+
+fn who(a: client.AskRef) -> str { if a.bot != "" { a.bot.clone() } else if a.asker != "" { a.asker.clone() } else { a.title.clone() } }
+
+/// A box on one line, its edge red when what's in it won't do.
+fn entry(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, bad: bool, hint: str, icon: look.Icon = .None) {
+    let k = s.seat(at)
+    let l = s.on_card(card_under(s, k, key))
+    let which = box_at(s, k, key)
+    let live = if which is .Some(i) { s.seats[k].inbox.boxes[i].e.focused } else { false }
+    let find = key == "search"
+    let edge = if bad { l.c.error_color } else if live { l.c.accent_bg_color } else { kit.solid(l, l.c.borders) }
+    let box = v.style(ui.Style { bg: .Some(if find { ink(l, 0.08) } else { l.field ?? l.c.frame }), radius: l.control(), border_w: if find { 0.0 } else { 1.0 }, border: .Some(edge) })
+    v.row("entry", ui.Box { w: .Fixed(w), h: .Fixed(ENTRY + 2.0), align: .Center, style: box, pad: ui.Insets.xy(1.0, 1.0) }) { mut v =>
+        if !(icon is .None) { v.spacer("in", .Fixed(8.0), .Fixed(1.0)); kit.icon(l, mut v, "icon", icon, 14.0, kit.dim(l)) }
+        if which is .Some(i) { s.seats[k].inbox.boxes[i].e.draw(mut v, l, "text", hint, { move e => msg(at, .Box(key.clone(), move e)) }) }
+    }
+}
+
+/// Where a box is, to give it the keys.
+fn reply_id(at: views.At) -> ui.Id { views.place(at, .Inbox).child("inbox").child("foot").child("in").child("reply").child("line").child("row").child("text") }
+fn over_box(s: views.Model, at: views.At, within: str) -> ui.Id {
+    for o in s.windows[s.window(at)].over { if o.area is .Inbox { return views.place_over(o).child("pop").child(within).child("entry").child("text") } }
+    ui.Id.none()
+}
+
+/// Something came to a box. True when the page is another for it.
+fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return false }
+    if key.starts_with("reply ") {
+        let r = e.rect
+        if views.voice.typed(mut s, at, .Reply(key.clone()), e, ui.Rect { x: r.x + r.w + CORNER_OUT - 28.0, y: r.y + r.h - 28.0, w: 28.0, h: 28.0 }, mut cmds) { return false }
+    }
+    let l = s.look.clone()
+    let was = s.seats[k].inbox.boxes[i].e.height()
+    let wheel: Option<kit.Ev> = if e.kind is .Wheel { dx, dy, .. } { .Some(.Roll { x: e.rect.x + e.x, y: e.rect.y + e.y, dx, dy, window: at.window.to_u64() }) } else { .None }
+    if e.kind is .Focus {
+        leave(mut s, k, key)
+        s.seats[k].inbox.typing = key.clone()
+        s.seats[k].inbox.typing_at = .None
+        s.seats[k].inbox.away = false
+    }
+    if e.kind is .Blur && s.seats[k].inbox.typing == key {
+        // (one scrolled out of sight is told so too)
+        if key.starts_with("reply ") && !open_ask(s) && typed_in(s, k) is .None { s.seats[k].inbox.away = true } else { s.seats[k].inbox.typing = "" }
+    }
+    if key == "find" { if e.kind is .Key { key: pressed_, .. } { if pressed_ == .PageDown || pressed_ == .PageUp { step(mut s, at, if pressed_ == .PageDown { 10 } else { -10 }); s.touch(.Inbox); return false } } }
+    let (to, spot, typing) = (views.composer.Box.Reply(key.clone()), e.rect, !(e.kind is .Blur))
+    let names = key.starts_with("reply ")
+    let long = if names { views.composer.names_before(mut s, at, to, e) } else { 0 }
+    let did = s.seats[k].inbox.boxes[i].e.apply(l, move e)
+    if names {
+        if did is .List { key: pressed } { views.composer.names_key(mut s, pressed); s.touch(.Inbox); return false }
+        if did is .Escape { if views.composer.names_away(mut s, at, to) { s.touch(.Inbox); return false } }
+    }
+    if move wheel is .Some(w) { if did is .Pass { cmds.send(.Kit(move w)) }; s.touch(.Inbox); return false }
+    let out = done(mut s, at, k, key, move did, mut cmds)
+    if names && typing { views.composer.names_after(mut s, at, to, long, spot) }
+    blink(mut s, at, key, mut cmds)
+    s.touch(.Inbox)
+    if box_at(s, k, key) is .Some(j) { if s.seats[k].inbox.boxes[j].e.height() != was { taller(mut s, k, key) } }
+    out
+}
+
+/// The keys have gone from every box but `key`: one that's drawn no more isn't told.
+fn leave(mut s: views.Model, k: u64, key: str) {
+    for i in 0..s.seats[k].inbox.boxes.len() { if s.seats[k].inbox.boxes[i].key != key { s.seats[k].inbox.boxes[i].e.focused = false } }
+}
+
+/// Whether the box typed in still has the keys. One that was scrolled out of sight gets them back with it.
+fn keys(mut s: views.Model, at: views.At, k: u64, w: ui.Scene<views.Msg>) -> bool {
+    if s.seats[k].inbox.typing == "" { return false }
+    let on = w.focused()
+    let .Some(id) = s.seats[k].inbox.typing_at else { s.seats[k].inbox.typing_at = .Some(on); return false }
+    let here = w.rect_of(id) is .Some(_)
+    if on == id || on == ui.Id.none() {
+        if !here { s.seats[k].inbox.away = true; return false }
+        if on == id { s.seats[k].inbox.away = false; return false }
+        if !s.seats[k].inbox.away { return false }
+        // (asked again before they've come, they'd be waited for from the start, frame after frame)
+        if s.windows[s.window(at)].wanted is .Some(x) && x == id { return false }
+        s.focus(at.window, id)
+        return true
+    }
+    s.seats[k].inbox.typing = ""
+    leave(mut s, k, "")
+    true
+}
+
+/// A box grew or shrank: the row it's in is laid again.
+fn taller(mut s: views.Model, k: u64, key: str) {
+    if !key.starts_with("reply ") { return }
+    let item = named(key[6..key.len])
+    for n in 0..s.seats[k].inbox.lines.len() { if s.seats[k].inbox.lines[n] is .Ask(x) { if x == item { s.seats[k].inbox.list.changed(n) } } }
+    let _ = fit(mut s, k)
+}
+
+/// The caret goes on blinking.
+fn blink(mut s: views.Model, at: views.At, key: str, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return }
+    let clock = s.seats[k].inbox.clock
+    if s.seats[k].inbox.boxes[i].e.next() is .Some(d) { cmds.after(d, msg(at, .Blink(key.clone(), clock + d.ns.to_u64()))) }
+}
+
+/// What a box has typed in it now, put where it belongs.
+fn wrote(mut s: views.Model, k: u64, key: str) -> bool {
+    let .Some(i) = box_at(s, k, key) else { return false }
+    let text = s.seats[k].inbox.boxes[i].e.value()
+    if key.starts_with("reply ") {
+        let item = named(key[6..key.len])
+        let n = now(s)
+        let t = std.mem.replace(mut s.areas.inbox.i, client.InboxState {})
+        t.typed(s.app.hosts, item, move text, n)
+        let put = t.box_put(item)
+        s.areas.inbox.i = move t
+        s.seats[k].inbox.boxes[i].put = put
+        return false
+    }
+    if key == "search" { s.areas.inbox.i.filters.query = move text; s.seats[k].inbox.list.to_top(); return true }
+    if key == "find" { let at = s.seats[k].at; let lit = first_lit(s, at); s.seats[k].inbox.lit = move lit; return false }
+    if key.starts_with("field ") {
+        let gap = std.text.find_sub_in(key, 6, key.len, " ") ?? key.len
+        let n = try { std.num.parse_i64(key[6..gap])?.to_u64() } catch { _ => 0 }
+        fill(mut s, named(key[std.num.min<u64>(gap + 1, key.len)..key.len]), n, |_| client.FormValue.Text(text.clone()))
+    }
+    false
+}
+
+/// A reply's box, for what's spoken into it (views/voice). .None once the ask is over, or its box gone.
+pub fn reply_text(s: views.Model, at: views.At, key: str) -> Option<str> {
+    let k = s.seat(at)
+    let i = box_at(s, k, key)?
+    if client.live_ask(s.app.hosts, named(key[6..key.len])) is .None { return .None }
+    .Some(s.seats[k].inbox.boxes[i].e.value())
+}
+/// A box, for the @ list over it (views/composer/elsewhere.blood), and that back again.
+pub fn box_edit(s: views.Model, at: views.At, key: str) -> Option<kit.Edit> { let k = s.seat(at); if box_at(s, k, key) is .Some(i) { .Some(s.seats[k].inbox.boxes[i].e.clone()) } else { .None } }
+pub fn box_back(mut s: views.Model, at: views.At, key: str, move e: kit.Edit, put: bool) {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return }
+    let was = s.seats[k].inbox.boxes[i].e.height()
+    s.seats[k].inbox.boxes[i].e = move e
+    if put { let _ = wrote(mut s, k, key) }
+    if s.seats[k].inbox.boxes[i].e.height() != was { taller(mut s, k, key) }
+    s.touch(.Inbox)
+}
+/// Whose ask a reply's box answers: its host and its chat.
+pub fn asker_of(s: views.Model, key: str) -> (str, str) {
+    let item = named(key[6..key.len])
+    if s.areas.inbox.i.ask(s.app.hosts, item) is .Some(a) { (item.host.clone(), a.ask.session.clone()) } else { (item.host.clone(), "") }
+}
+pub fn reply_at_last(s: views.Model, at: views.At, key: str) -> bool { let k = s.seat(at); if box_at(s, k, key) is .Some(i) { s.seats[k].inbox.boxes[i].e.at_last() } else { false } }
+pub fn put_said(mut s: views.Model, at: views.At, key: str, text: str, run: u64) -> str {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return "" }
+    let l = s.look.clone()
+    let was = s.seats[k].inbox.boxes[i].e.height()
+    let has = s.seats[k].inbox.boxes[i].e.say(l, text, run)
+    let _ = wrote(mut s, k, key)
+    if s.seats[k].inbox.boxes[i].e.height() != was { taller(mut s, k, key) }
+    has
+}
+
+/// Its corner takes more of the box, or less: its words go round it.
+pub fn corner_moved(mut s: views.Model, at: views.At, key: str) {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return }
+    let want = corner_in(s, k, key)
+    if s.seats[k].inbox.boxes[i].e.shape.corner_w == want { return }
+    let l = s.look.clone()
+    let was = s.seats[k].inbox.boxes[i].e.height()
+    s.seats[k].inbox.boxes[i].e.shape.corner_w = want
+    s.seats[k].inbox.boxes[i].e.fit(l)
+    if s.seats[k].inbox.boxes[i].e.height() != was { taller(mut s, k, key) }
+}
+
+fn done(mut s: views.Model, at: views.At, k: u64, key: str, move did: kit.Did, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    match move did {
+        .Changed => return wrote(mut s, k, key)
+        .Send => {
+            if key.starts_with("reply ") { on(mut s, at, .Say(named(key[6..key.len])), mut cmds) }
+            else if key == "find" || key == "note" { on(mut s, at, .Chosen, mut cmds) }
+        }
+        .Copy { text, cut } => {
+            s.app.call(.Inbox, at.tag("copied"), .Copy, text)
+            if cut { return wrote(mut s, k, key) }
+        }
+        .Paste => s.app.call(.Inbox, at.tag(if key.starts_with("reply ") { "paste ${key[6..key.len]}" } else { "text ${key}" }), .Paste, "")
+        .Out { down, .. } => if key == "find" { step(mut s, at, if down { 1 } else { -1 }) }
+        .Escape => { if !s.shut(at) && !views.chat.paused(mut s, at) { let page = s.here(at); if !pressed(mut s, at, page, .Escape) { let _ = views.voice.escape(mut s, at, .Reply(key.clone())) } } }
+        _ => {}
+    }
+    false
+}
+
+/// Files picked with +, dropped or pasted: attached, those only named read first.
+fn took_files(mut s: views.Model, at: views.At, name: str, r: client.Reply, from_paste: bool) {
+    if r.error != "" { s.toast(at, r.error); return }
+    let c = std.json.Cursor.new(r.body)
+    if client.node_at(c, "files") is .Some(f) { if take_all(mut s, at, name, f) { return } }
+    if !from_paste { return }
+    // (anything with words in it is pasted as words: a browser's or a sheet's copy has a picture too)
+    let text = client.text_at(c, "text")
+    if text != "" { put_in(mut s, at, "reply ${name}", text); return }
+    if client.text_at(c, "picture") == "" { return }
+    let body = "{\"data\":${client.quoted(client.text_at(c, "picture"))},\"media\":${client.quoted(client.text_at(c, "media"))},\"small\":${client.quoted(client.text_at(c, "small"))},\"w\":${client.size_at(c, "w")},\"h\":${client.size_at(c, "h")}}"
+    if client.ready_of(body, words.attachments.pasted()) is .Some(a) { attach(mut s, at, named(name), move a) }
+}
+
+/// Each of a list of files: with bytes of its own it's in at once, else it's read. False for none.
+fn take_all(mut s: views.Model, at: views.At, name: str, list: std.json.Cursor) -> bool {
+    let e = list
+    let any = false
+    while client.next_of(mut e) is .Some(f) {
+        any = true
+        if client.kind_of(f) is .Str { read_it(mut s, at, name, wire.str_of(f)); continue }
+        if client.text_at(f, "data") != "" { if client.ready_of(client.raw_of(f), "") is .Some(a) { attach(mut s, at, named(name), move a) }; continue }
+        let path = client.text_at(f, "path")
+        if path != "" { read_it(mut s, at, name, path) }
+    }
+    any
+}
+
+fn read_it(mut s: views.Model, at: views.At, name: str, path: str) {
+    s.areas.inbox.reads += 1
+    let n = s.areas.inbox.reads
+    s.areas.inbox.reading.push(Reading { n, name: name.clone(), path: path.clone() })
+    s.app.call(.Inbox, at.tag("read ${n}"), .Read, "{\"path\":${client.quoted(path)},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+}
+
+/// A file read: those of one box go in as they were given, whichever's read first.
+fn read_file(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
+    let .Some(i) = s.areas.inbox.reading.find_index(|x| "${x.n}" == n) else { return }
+    if r.error != "" { s.toast(at, r.error); let _ = s.areas.inbox.reading.try_remove(i) }
+    else {
+        let path = s.areas.inbox.reading[i].path.clone()
+        let from: u64 = 0
+        while std.text.find_sub_in(path, from, path.len, "/") is .Some(k) { from = k + 1 }
+        s.areas.inbox.reading[i].done = true
+        let about = std.json.Cursor.new(r.body)  // (untyped: the shell's own)
+        s.areas.inbox.reading[i].size = client.size_at(about, "size")
+        s.areas.inbox.reading[i].folder = client.flag_at(about, "folder")  // (untyped: the same)
+        s.areas.inbox.reading[i].words = client.text_at(about, "words")  // (untyped: the same)
+        s.areas.inbox.reading[i].pieces = !path.starts_with("dropped:") || client.flag_at(about, "pieces")  // (untyped: the same)
+        s.areas.inbox.reading[i].ready = client.ready_of(r.body, path[from..path.len].clone())
+    }
+    let later: Vec<Reading> = []
+    for x in move std.mem.replace(mut s.areas.inbox.reading, []) {
+        if !x.done || later.any(|y| y.name == x.name) { later.push(move x); continue }
+        let Reading { name, path, ready, size, folder, words: said, pieces, .. } = move x
+        match move ready {
+            .Some(a) => attach(mut s, at, named(name), move a)
+            // (a page is never told where a file is: what it says goes in what's written, or it can't go at all)
+            .None => if said != "" { put_in(mut s, at, "reply ${name}", said) } else if !pieces { s.toast(at, "${client.leaf_of(path)} can't be attached from ${if s.look.native { "a phone" } else { "a browser" }}: only pictures, PDFs and text can") } else { given(mut s, at, name, path, size, folder) }
+        }
+    }
+    s.areas.inbox.reading = move later
+}
+
+/// Neither a picture nor a PDF: the file goes to the host of the chat that asked, with the reply. A folder can't, and on
+/// this computer its path is in what's written.
+fn given(mut s: views.Model, at: views.At, name: str, path: str, size: u64, folder: bool) {
+    let item = named(name)
+    let there = !s.app.elsewhere(item.host)
+    if there && (folder || s.app.there(item.host) && !s.app.takes_files(item.host)) { put_in(mut s, at, "reply ${name}", "${path} "); return }
+    let leaf = client.leaf_of(path)
+    if folder { let host = if s.app.host_at(item.host) is .Some(k) { s.app.hosts[k].called() } else { item.host.clone() }; s.toast(at, words.attachments.folder(leaf, host)); return }
+    attach(mut s, at, item, client.Ready { file: client.Attachment { name: leaf, media_type: "", data: "", id: s.app.token(), path: path.clone(), size } })
+}
+
+/// Files held over an ask, or dropped on it: its box's, on its page or in the list.
+fn dragged(mut s: views.Model, h: client.Heard) {
+    let c = std.json.Cursor.new(h.body)
+    let what = client.text_at(c, "do")
+    let window = client.size_at(c, "window").to_u32()
+    if window == 0 { window = views.FIRST }
+    let (x, y) = (client.num_at(c, "x").to_f32(), client.num_at(c, "y").to_f32())
+    for k in 0..s.seats.len() {
+        if s.seats[k].inbox.over != "" { s.seats[k].inbox.over = ""; s.touch(.Inbox) }
+        let at = s.seats[k].at
+        if at.window != window || !(s.here(at).area is .Inbox) { continue }
+        let .Some(to) = ask_under(s, k, x, y) else { continue }
+        if what == "over" { s.seats[k].inbox.over = name_of(to); s.touch(.Inbox) }
+        if what != "drop" { continue }
+        if client.node_at(c, "files") is .Some(list) { let _ = take_all(mut s, at, name_of(to), list) }
+        if open_ask(s) { s.focus(at.window, reply_id(at)) }
+    }
+}
+
+/// The ask at a point of the window that files can go to.
+fn ask_under(s: views.Model, k: u64, x: f32, y: f32) -> Option<client.Item> {
+    let r = if open_ask(s) { s.seats[k].inbox.room } else { s.seats[k].inbox.within }
+    if x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h { return .None }
+    if s.areas.inbox.i.page() is .Some(p) { return if p.writes && !p.gone && p.ask.takes_files() { .Some(p.ask.item()) } else { .None } }
+    let i = s.seats[k].inbox.list.row_at(y - r.y)?
+    if i >= s.seats[k].inbox.lines.len() { return .None }
+    let .Ask(item) = s.seats[k].inbox.lines[i] else { return .None }
+    let a = client.live_ask(s.app.hosts, item)?
+    if a.takes_files() { .Some(item.clone()) } else { .None }
+}
+
+fn attach(mut s: views.Model, at: views.At, item: client.Item, move a: client.Ready) {
+    let many = chips(s, item) >= client.ATTACHED_MOST
+    let client.Ready { file, small, w, h } = move a
+    views.composer.show_picture(mut s, file, small, w, h)
+    let _ = s.areas.inbox.i.attach(item, move file)
+    if many { s.toast(at, words.attachments.too_many("${client.ATTACHED_MOST}")) }
+    let k = s.seat(at)
+    lines(mut s, k)
+    let _ = fit(mut s, k)
+    s.touch(.Inbox)
+}
+
+/// One of the pictures attached, large, with the others.
+fn look_at(mut s: views.Model, at: views.At, item: client.Item, n: u64) {
+    let all: Vec<views.files.Shown> = []
+    let nth: u64 = 0
+    if s.areas.inbox.i.attached(item) is .Some(files) {
+        for i in 0..files.len() {
+            if !files[i].media_type.starts_with("image/") { continue }
+            if i == n { nth = all.len() }
+            let key = "whole ${views.composer.picture_key(files[i])}"
+            if !s.kit.pictures.has(key) { s.kit.pictures.put_base64(key, files[i].data) }
+            all.push(views.files.Shown { key: move key, name: files[i].name.clone() })
+        }
+    }
+    views.files.view_large(mut s, at, move all, nth, ui.key("inbox-large"), ui.Rect.zero())
+}
+
+/// The clipboard's words put in a box.
+fn pasted(mut s: views.Model, at: views.At, key: str, r: client.Reply) {
+    if r.error != "" { return }
+    let c = std.json.Cursor.new(r.body)
+    let text = ""
+    while next_field(mut c) is .Some(f) { if f.key_eq("text") { text = wire.str_of(f.value) } }
+    if text != "" { put_in(mut s, at, key, text) }
+}
+
+fn put_in(mut s: views.Model, at: views.At, key: str, text: str) {
+    let k = s.seat(at)
+    let .Some(i) = box_at(s, k, key) else { return }
+    let l = s.look.clone()
+    let _ = s.seats[k].inbox.boxes[i].e.paste(text)
+    s.seats[k].inbox.boxes[i].e.fit(l)
+    let _ = wrote(mut s, k, key)
+    taller(mut s, k, key)
+}
+
+fn next_field(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }

@@ -1,0 +1,142 @@
+/// Home's history: once a cluster's Home has been asked for, its totals are read each ten seconds for a day after it last
+/// was (further apart while they can't be), half an hour of them kept. The loop has them; jobs read.
+namespace daemon.machine
+
+const HOME_IDLE_S: f64 = 86400.0
+const HOME_BACKOFF_S: f64 = 300.0
+const HOMES_MS: u64 = 1000
+
+pub struct KubeHome {
+    /// Its own among this host's: a read that began for one since forgotten is nobody's.
+    n: u64
+    context: str
+    server: str
+    /// The kubeconfig's entry as it was: another starts it over.
+    entry: str
+    began: f64
+    asked: f64
+    /// When it's read next.
+    next: f64
+    fails: u64 = 0
+    /// What an app's told while it can't be read (the reply's own fields, JSON), "" while it can.
+    fault: str = ""
+    reading: bool = false
+    /// When it was last read, 0 for never.
+    at: f64 = 0.0
+    totals: KubeTotals = KubeTotals {}
+    samples: Vec<KubeSample> = []
+    /// Who asked, and their request, waiting for the read that's under way.
+    waiters: Vec<(daemon.Who, str)> = []
+}
+
+/// What a summary is made of, for a job.
+pub struct KubeHomeSaid { line: str, totals: KubeTotals, samples: Vec<KubeSample>, began: f64 }
+
+/// Which cluster's Home a request is for: its context's name, its server and its entry; or the answer, if there's one already.
+pub struct KubeHomeAsked { line: str, answer: str = "", context: str = "", server: str = "", entry: str = "" }
+
+pub fn kube_home_asked(line: str, mut k: KubeKept) -> KubeHomeAsked needs { daemon.Away } {
+    let c = daemon.cursor(line)
+    if kube_barred(c, mut k) is .Some(said) { return KubeHomeAsked { line: line.clone(), answer: said } }
+    let context = daemon.text_at(c, "context")
+    for x in kube_contexts(mut k) {
+        if x.name != context || x.cluster_only { continue }
+        return KubeHomeAsked { line: line.clone(), context, server: x.server.clone() ?? "", entry: std.text.join([x.cluster.clone() ?? "", x.user.clone() ?? "", x.ns.clone() ?? "", x.server.clone() ?? "", x.kubeconfig.clone()], "\n") }
+    }
+    let f = kube_reply(c)
+    f.flag("removed", true)
+    KubeHomeAsked { line: line.clone(), answer: f.finish() }
+}
+
+/// A cluster's totals read: with them "", or why not as a reply's fields.
+pub struct KubeHomeRead { totals: KubeTotals = KubeTotals {}, fault: str = "", at: f64 = 0.0 }
+
+pub fn kube_home_read(context: str, mut k: KubeKept) -> KubeHomeRead needs { Runs, daemon.Native } {
+    let out = KubeHomeRead {}
+    try { out.totals = kube_totals(mut k, context)? } catch { e => {
+        let f = daemon.Fields.new()
+        put_failed(mut f, mut k, e, context)
+        out.fault = f.finish()
+    } }
+    out.at = daemon.now()
+    out
+}
+
+pub fn kube_home_said(s: KubeHomeSaid) -> str {
+    let c = daemon.cursor(s.line)
+    let since = daemon.num_at(c, "since")
+    let spaces: Option<Vec<str>> = if daemon.node_at(c, "namespaces") is .Some(_) { .Some(daemon.texts_at(c, "namespaces")) } else { .None }
+    let f = kube_reply(c)
+    f.raw("summary", kube_summary(s.totals, spaces, [x.clone() for x in s.samples if x.at > since], s.began))
+    f.finish()
+}
+
+fn home_at(h: daemon.Host, n: u64) -> Option<u64> { h.machine.homes.find_index(|x: KubeHome| -> bool { x.n == n }) }
+
+/// A summary's cluster is known: answered from what was just read, or once it's read.
+pub fn home_found(mut h: daemon.Host, who: daemon.Who, a: KubeHomeAsked) needs { daemon.Here } {
+    if a.answer != "" { h.reply_line(who, a.answer); return }
+    let now = daemon.now()
+    let i = h.machine.homes.find_index(|x: KubeHome| -> bool { x.context == a.context && x.server == a.server }) ?? h.machine.homes.len()
+    if i == h.machine.homes.len() {
+        h.machine.followed += 1
+        h.machine.homes.push(KubeHome { n: h.machine.followed, context: a.context.clone(), server: a.server.clone(), entry: a.entry.clone(), began: now, asked: now, next: now })
+        h.after(.Machine, "homes", HOMES_MS)
+    }
+    h.machine.homes[i].asked = now
+    if h.machine.homes[i].entry != a.entry { h.machine.homes[i].entry = a.entry.clone(); h.machine.homes[i].fails = 0; h.machine.homes[i].fault = ""; h.machine.homes[i].next = now }
+    let fresh = daemon.flag_at(daemon.cursor(a.line), "fresh")
+    if !fresh && h.machine.homes[i].fault != "" && daemon.still_ahead(h.machine.homes[i].next, now, HOME_BACKOFF_S) { h.reply_line(who, faulted(a.line, h.machine.homes[i].fault)); return }
+    if !fresh && h.machine.homes[i].fault == "" && now - h.machine.homes[i].at < KUBE_REFRESH_S.to_f64() / 2.0 { say_home(mut h, i, who, a.line); return }
+    h.machine.homes[i].waiters.push((who.clone(), a.line.clone()))
+    read_home(mut h, i)
+}
+
+fn faulted(line: str, fault: str) -> str {
+    let f = kube_reply(daemon.cursor(line))
+    for x in fields_of(fault) { f.raw(x.0, x.1) }
+    f.finish()
+}
+
+fn say_home(mut h: daemon.Host, i: u64, who: daemon.Who, line: str) {
+    let said = KubeHomeSaid { line: line.clone(), totals: h.machine.homes[i].totals.clone(), samples: h.machine.homes[i].samples.clone(), began: h.machine.homes[i].began }
+    let _ = h.job(reply_tag(who), .Machine { work: .KubeHomeSay { said } })
+}
+
+/// One read at a time for each.
+fn read_home(mut h: daemon.Host, i: u64) {
+    if h.machine.homes[i].reading { return }
+    h.machine.homes[i].reading = true
+    let _ = h.job("home ${h.machine.homes[i].n}", .Machine { work: .KubeHomeRead { context: h.machine.homes[i].context.clone(), kube: h.machine.kube.clone() } })
+}
+
+pub fn home_read(mut h: daemon.Host, n: u64, move r: KubeHomeRead) needs { daemon.Here } {
+    let .Some(i) = home_at(h, n) else { return }
+    h.machine.homes[i].reading = false
+    if r.fault != "" {
+        h.machine.homes[i].fails += 1
+        h.machine.homes[i].fault = r.fault.clone()
+        let wait = KUBE_REFRESH_S.to_f64()
+        for _ in 1..h.machine.homes[i].fails { if wait < HOME_BACKOFF_S { wait = wait * 2.0 } }
+        h.machine.homes[i].next = r.at + std.num.min<f64>(wait, HOME_BACKOFF_S)
+    } else {
+        h.machine.homes[i].fails = 0
+        h.machine.homes[i].fault = ""
+        h.machine.homes[i].next = r.at + KUBE_REFRESH_S.to_f64()
+        h.machine.homes[i].at = r.at
+        h.machine.homes[i].samples.push(kube_sample(r.totals, r.at))
+        h.machine.homes[i].samples.retain(|s: KubeSample| -> bool { r.at - s.at <= HISTORY_S })
+        h.machine.homes[i].totals = r.totals.clone()
+    }
+    let waiting = h.machine.homes[i].waiters.clone()
+    h.machine.homes[i].waiters = []
+    for (who, line) in waiting { if r.fault != "" { h.reply_line(who, faulted(line, r.fault)) } else { say_home(mut h, i, who, line) } }
+}
+
+/// Each second while there's a Home kept: one not asked for in a day is let go of, one that's due is read.
+pub fn look_at_homes(mut h: daemon.Host) needs { daemon.Here } {
+    let now = daemon.now()
+    h.machine.homes.retain(|x: KubeHome| -> bool { now - x.asked <= HOME_IDLE_S })
+    for i in 0..h.machine.homes.len() { if !daemon.still_ahead(h.machine.homes[i].next, now, HOME_BACKOFF_S) { read_home(mut h, i) } }
+    if h.machine.homes.len() > 0 { h.after(.Machine, "homes", HOMES_MS) }
+}

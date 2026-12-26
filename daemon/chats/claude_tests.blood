@@ -1,0 +1,48 @@
+namespace chats_tests
+
+fn meta() -> daemon.chats.Meta { daemon.chats.Meta { id: "c1", cwd: "/w" } }
+
+test "a new chat's claude is started as today's host starts it" {
+    let m = meta()
+    m.model = .Some("opus")
+    m.mode = .Some("default")
+    m.effort = .Some("high")
+    m.options.system = .Some("Own")
+    m.options.add_dirs = ["/a", "/b"]
+    m.options.allowed_tools = ["Bash(ls:*)"]
+    m.options.disallowed_tools = ["WebFetch"]
+    m.fast = true
+    let r = daemon.chats.ClaudeRun { told: .Some("Told"), folder: .Some("/d/bots/c1"), rules: ["mcp__chat"], servers: .Some("{}"), chrome: true, fast: true }
+    assert std.text.join(daemon.chats.claude_args(m, r), " ") == "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --forward-subagent-text --permission-mode manual --model opus --session-id c1 --effort high --chrome --append-system-prompt Own\n\nTold --add-dir /a /b --add-dir /d/bots/c1 --allowedTools mcp__chat Edit(//d/bots/c1/**) Write(//d/bots/c1/**) Bash(ls:*) --disallowedTools WebFetch --fast-mode on --mcp-config {}"
+}
+
+fn said(m: daemon.chats.Meta, r: daemon.chats.ClaudeRun) -> str { std.text.join(daemon.chats.claude_args(m, r), " ") }
+
+test "a chat's conversation is resumed, or forked once" {
+    let m = meta()
+    m.fork_from = .Some("src")
+    assert said(m, daemon.chats.ClaudeRun {}).ends_with("--permission-mode manual --resume src --fork-session --session-id c1")
+    assert said(m, daemon.chats.ClaudeRun { resumed: true }).ends_with("--permission-mode manual --resume c1")
+    m.cli_id = .Some("other")
+    m.ephemeral = true
+    assert said(m, daemon.chats.ClaudeRun { resumed: true }).ends_with("--resume other --no-session-persistence")
+}
+
+test "a claude named but gone isn't a pin, and its flags are looked for in its file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}/claude"
+        std.sys.Fs.write(at, b"#!/bin/sh\n# options: --chrome\n")?
+        // (not one that can be run)
+        assert daemon.chats.claude_path("", dir.path(), "/none", false) is .None
+        assert daemon.chats.holds(at, ["--chrome", "--fast-mode"]) == [true, false]
+        assert daemon.chats.holds("${at}x", ["--chrome"]) == [false]
+        std.sys.Fs.write("${dir.path()}/x", b"")?
+        assert daemon.chats.program(.Some("codex/gpt")) == "codex"
+        assert daemon.chats.program(.Some("agent/m1/apple")) == "apple"
+        assert daemon.chats.program(.Some("openai/x")) == "pi"
+        assert daemon.chats.program(.Some("agent/m1/claude-x")) == "pi"
+        assert daemon.chats.program(.None) == "claude"
+    }
+}

@@ -1,0 +1,209 @@
+/// `baude-daemon quit|list|models|stop|archive|unarchive|delete|link|unlink|activate|deactivate|mesh`: a host's chats and the
+/// mesh, from a terminal. This machine's host, another's over ssh (--host), or a member of the mesh through this one (--member).
+namespace daemon
+
+/// Those here, for the launcher and the usage.
+pub const COMMANDS: [str; 11] = ["list", "models", "stop", "archive", "unarchive", "delete", "link", "unlink", "deactivate", "activate", "mesh"]
+
+pub struct CliError { pub why: str }
+
+/// A host's connection: `to` and `from` the same for a socket, a program's two pipes for ssh.
+struct HostLine { to: i32, from: i32, got: std.bytes.Bytes = std.bytes.Bytes.new(), looked: u64 = 0 }
+
+fn HostLine.open(socket: str, ssh: str) -> HostLine needs { std.sys.Host, Native } fails { CliError } {
+    if ssh == "" {
+        let bad = daemon.mesh.not_own_socket(socket)
+        let fd = if bad == "" { dialled(socket) } else { -1 }
+        if fd < 0 { fail CliError { why: "no host process is running here (${if bad != "" { bad } else { why(fd) }})" } }
+        return HostLine { to: fd, from: fd }
+    }
+    if !daemon.mesh.is_ssh_dest(ssh) { fail CliError { why: "not somewhere ssh can go: $ssh" } }
+    let args: Vec<u8> = []
+    for a in daemon.mesh.ssh_argv(std.sys.Env.var("BAUDE_SSH") ?? "", ssh, false) { put(mut args, a) }
+    let env: Vec<u8> = []
+    for e in std.sys.Env.vars_bytes() { put(mut env, "${std.text.from_utf8_lossy(e.key.view_of())}=${std.text.from_utf8_lossy(e.value.view_of())}") }
+    let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
+    // (what ssh has to say goes where this program's does)
+    let pid = Native.spawn(args.view_of(), env.view_of(), c("").view_of(), c("/dev/stderr").view_of(), Vec.new<u8>().view_of(), 2 | 16, 0, 0, mut to, mut from, mut errs)
+    if pid < 0 { fail CliError { why: why(pid) } }
+    HostLine { to, from }
+}
+
+fn HostLine.put(l: HostLine, line: str) needs { Native } fails { CliError } {
+    let all = std.bytes.of_str("$line\n")
+    let at: u64 = 0
+    while at < all.len() {
+        let n = Native.write(l.to, all.view_range(at, all.len()))
+        if n == Native.again().to_i64() { let _ = Native.wait(l.to, 1, 10_000); continue }
+        if n <= 0 { fail CliError { why: if n < 0 { why(n.to_i32()) } else { "the host hung up" } } }
+        at += n.to_u64()
+    }
+}
+
+/// A whole line that's come already. `looked`: how much of what's come has none.
+fn HostLine.taken(mut l: HostLine) -> Option<str> {
+    let end = std.bytes.find_byte(l.got.view_of(), l.looked, l.got.len(), '\n')
+    if end >= l.got.len() { l.looked = l.got.len(); return .None }
+    let line = std.text.from_utf8_lossy(l.got.view_range(0, end))
+    l.got.consume(end + 1)
+    l.looked = 0
+    .Some(line)
+}
+
+/// What there is to read, read: false at its end.
+fn HostLine.more(mut l: HostLine) -> bool needs { Native } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let n = Native.read(l.from, mut buf.view_of_mut())
+    if n > 0 { l.got.push_bytes(buf.view_of()[0..n.to_u64()]) }
+    n > 0 || n == Native.again().to_i64()
+}
+
+/// The next line, `.None` at its end or after `ms` of nothing (0: however long).
+fn HostLine.next(mut l: HostLine, ms: i32) -> Option<str> needs { Native } {
+    loop {
+        if l.taken() is .Some(line) { return .Some(line) }
+        if Native.wait(l.from, 0, if ms == 0 { -1 } else { ms }) == 0 { return .None }
+        if !l.more() { return .None }
+    }
+}
+
+/// What's said after is a member's, through this machine's host.
+fn HostLine.through(mut l: HostLine, member: str) needs { Native } fails { CliError } {
+    let _ = l.ask(0, "{\"op\":\"relay\",\"req\":0,\"to\":${quoted(member)}}", "relayed")?
+}
+
+/// A request's answer, by its number, what else comes before it passed over; refused: the host's words.
+fn HostLine.ask(mut l: HostLine, req: u64, line: str, want: str) -> std.json.Value needs { Native } fails { CliError } {
+    l.put(line)?
+    while l.next(0) is .Some(text) {
+        let head = cursor(text)
+        if opt_int(head, "req") != .Some(req.to_i64()) { continue }
+        let op = text_at(head, "op")
+        if op == "error" || want != "" && op != want { fail CliError { why: opt_text(head, "error") ?? "it refused" } }
+        return daemon.js.parse(text) ?? .Null
+    }
+    fail CliError { why: "no answer" }
+}
+
+fn asking(op: str) -> Fields { let f = Fields.op(op); f.raw("req", "1"); f }
+
+fn ssh_place(dest: str) -> str { "{\"via\":\"ssh\",\"dest\":${quoted(dest)}}" }
+
+/// A text padded to so many characters, as a table's column.
+fn column(text: str, wide: u64) -> str {
+    let out = text.clone()
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    while n < wide { out.push(" "); n += 1 }
+    out
+}
+
+fn items(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+fn said_error(v: std.json.Value) -> str { let e = daemon.js.text_in(v, "error"); if e == "" { "" } else { " ($e)" } }
+
+fn said_place(v: std.json.Value) -> str {
+    let Some(w) = v.get_view("where") else { return "" }
+    match daemon.js.text_in(w, "via") { "mesh" => daemon.copy.say("senders.through_mesh"), "ssh" => daemon.js.text_in(w, "dest"), _ => daemon.copy.say("senders.local") }
+}
+
+/// One command, its arguments after its name: what it prints.
+fn commanded(command: str, args: Vec<str>, socket: str) needs { std.sys.Host, Native } fails { CliError } {
+    let (host, member, archived) = ("", "", false)
+    let rest: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--host" || a == "--member" {
+            if i == args.len() { fail CliError { why: if a == "--host" { "--host needs where ssh goes" } else { "--member needs a member's id" } } }
+            if a == "--host" { host = args[i].clone() } else { member = args[i].clone() }
+            i += 1
+        } else if a == "--archived" && command == "list" { archived = true }
+        else { rest.push(a) }
+    }
+    if ["link", "unlink", "activate", "deactivate", "mesh"].any(|x| x == command) && (host != "" || member != "") {
+        fail CliError { why: "$command is this machine's host process's: no --host or --member" }
+    }
+    let wants = match command {
+        "link" => "where ssh goes", "unlink" => "a link's destination or id", "activate" | "deactivate" => "a member's id or where ssh goes",
+        "stop" | "archive" | "unarchive" | "delete" => "a chat's id", _ => "",
+    }
+    if wants != "" && rest.len() != 1 { fail CliError { why: "$command takes $wants" } }
+    let name = if rest.len() > 0 { rest[0].clone() } else { "" }
+    let line = HostLine.open(socket, host)?
+    if member != "" { line.through(member)? }
+    let f = asking(match command { "list" | "models" | "mesh" => "subscribe", other => other })
+    match command {
+        "list" => f.flag("archived", archived)
+        "models" | "mesh" => {}
+        "link" => f.raw("where", ssh_place(name))
+        "unlink" | "activate" | "deactivate" => {
+            if is_id(name) { f.text("id", name) }
+            if if command == "unlink" { !is_id(name) } else { daemon.mesh.is_ssh_dest(name) } { f.raw("where", ssh_place(name)) }
+        }
+        _ => f.text("session", name)
+    }
+    let got = line.ask(1, f.finish(), "")?
+    let any = daemon.js.flag_in(got, "any")
+    match command {
+        "list" => for c in items(got, "sessions") {
+            if daemon.js.flag_in(c, "draft") { continue }
+            let bot = if c.get_view("bot") is .Some(b) { daemon.js.text_in(b, "name") } else { "" }
+            let model = daemon.js.text_in(c, "model")
+            print("${daemon.js.text_in(c, "id")}  ${column(daemon.js.text_in(c, "state"), 8)}  ${column(daemon.js.text_in(c, "group"), 12)}  ${column(if model == "" { "default" } else { model }, 14)}  ${if bot == "" { daemon.js.text_in(c, "title") } else { bot }}  (${daemon.js.text_in(c, "cwd")})${if daemon.js.flag_in(c, "archived") { "  [archived]" } else { "" }}")
+        }
+        "models" => if got.get_view("server") is .Some(s) { for m in items(s, "models") { print("${column(daemon.js.text_in(m, "value"), 24)}  ${daemon.js.text_in(m, "displayName")}") } }
+        "link" => print("linking to $name: `baude-daemon mesh` says how it goes")
+        "unlink" => print(if any { "no longer linked to $name" } else { "no link to $name here" })
+        "activate" | "deactivate" => print(if any { "$name ${command}d" } else { "no member or link $name here" })
+        "mesh" => mesh_said(got)
+        "delete" => if got.get_view("trashed") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(p) { print("moved to the trash: ${p.as_str() ?? ""}") } } }
+        _ => {}
+    }
+}
+
+fn mesh_said(got: std.json.Value) needs { std.sys.Stdio } {
+    let mesh: std.json.Value = if got.get_view("server") is .Some(s) { if s.get_view("mesh") is .Some(m) { m.to_owned() } else { .Null } } else { .Null }
+    let n: u64 = 0
+    for m in items(mesh, "members") {
+        n += 1
+        let through = daemon.js.text_in(m, "through")
+        let providers = ""
+        for p in items(m, "providers") { providers.push("  [${daemon.js.text_in(p, "name")}: ${items(p, "models").len()} models]") }
+        print("${daemon.js.text_in(m, "id")}  ${column(daemon.js.text_in(m, "name"), 16)}  ${if through == "" { "linked" } else { "through $through" }}$providers")
+    }
+    for x in items(mesh, "links") {
+        n += 1
+        let off = x.get_view("active") is .Some(a) && a.as_bool() == .Some(false)
+        print("link to ${said_place(x)}: ${if off { "deactivated" } else { daemon.js.text_in(x, "state") }}${said_error(x)}")
+    }
+    for x in items(mesh, "found") {
+        n += 1
+        print("${daemon.js.text_in(x, "id")}  link straight to ${daemon.js.text_in(x, "name")} (found through the mesh): ${daemon.js.text_in(x, "state")}${said_error(x)}")
+    }
+    for x in items(mesh, "inactive") { n += 1; print("${x.as_str() ?? ""}  deactivated") }
+    if n == 0 { print("in no mesh: link to another host with `link DEST`") }
+}
+
+/// `quit [--socket PATH]`: the host there told to stop, its chats kept.
+fn quitted(socket: str) needs { std.sys.Host, Native } fails { CliError } {
+    let line = try { HostLine.open(socket, "")? } catch { CliError { .. } => { print("no host process is running here"); return } }
+    line.put("{\"op\":\"quit\",\"req\":1}")?
+    while line.next(10_000) is .Some(text) {
+        if opt_int(cursor(text), "req") != .Some(1) { continue }
+        let e = opt_text(cursor(text), "error")
+        if text_at(cursor(text), "op") == "error" || e is .Some(_) { fail CliError { why: "the host process here didn't stop: ${e ?? "it refused"}" } }
+        print("the host process here is stopping (its chats are kept)")
+        return
+    }
+    if line.ended() { print("the host process here is stopping (its chats are kept)"); return }
+    fail CliError { why: "asked the host process here to stop: it didn't answer in 10 s" }
+}
+
+/// Whether the other end has gone, not just said nothing.
+fn HostLine.ended(l: HostLine) -> bool needs { Native } { let b = Vec.filled<u8>(1, 0); Native.read(l.from, mut b.view_of_mut()) == 0 }

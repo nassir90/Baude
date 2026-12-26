@@ -1,0 +1,158 @@
+/// A subscription's limits: which of its windows are used up, when they reset, and what each provider calls them.
+namespace daemon.accounts
+
+/// A usage window: its key, how much of it is used in percent, and when it resets, in seconds since 1970.
+pub struct Limit {
+    pub key: str
+    pub used: f64
+    pub resets: Option<f64> = .None
+}
+
+/// Claude's limits that are the whole subscription's.
+pub fn whole_window(key: str) -> bool { key == "five_hour" || key == "seven_day" }
+
+/// Which quota family a model draws from on Antigravity: "gemini" or "claude_gpt".
+pub fn model_family(provider: str, model: str) -> Option<str> {
+    if provider != "antigravity" || model == "" { return .None }
+    let low = std.text.lower(model)
+    if low.contains("gemini") { return .Some("gemini") }
+    for maker in ["claude", "gpt", "opus", "sonnet", "haiku", "fable"] { if low.contains(maker) { return .Some("claude_gpt") } }
+    if has_o_series(low) { .Some("claude_gpt") } else { .None }
+}
+
+/// o1, o3 or o4 as a word of its own, or after a slash, colon, dash or underscore.
+priv fn has_o_series(low: str) -> bool {
+    for i in 0..low.len {
+        if low.byte(i) != 'o' || i + 1 >= low.len { continue }
+        if i > 0 { let b = low.byte(i - 1); if b != '/' && b != ':' && b != '_' && b != '-' { continue } }
+        let n = low.byte(i + 1)
+        if n != '1' && n != '3' && n != '4' { continue }
+        if i + 2 >= low.len { return true }
+        let after = low.byte(i + 2)
+        if !std.text.is_ascii_alnum(after) && after != '_' { return true }
+    }
+    false
+}
+
+priv fn full(l: Limit) -> bool { l.used >= 100.0 }
+
+/// The limits that stop a subscription's chats now, by where they are in `limits`.
+priv fn spent(limits: Vec<Limit>, provider: str, model: str) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for i in 0..limits.len() { if !limits[i].key.contains("overage") && full(limits[i]) { all.push(i) } }
+    if provider == "claude" { all.retain { i => whole_window(limits[i].key) }; return all }
+    if provider != "antigravity" { return all }
+    if model_family(provider, model) is .Some(family) { all.retain { i => limits[i].key.starts_with("${family}_") }; return all }
+    // (no model to go by: only when every family that's listed is used up)
+    let listed = false
+    let out: Vec<u64> = []
+    for family in ["gemini", "claude_gpt"] {
+        if !limits.any({ l => !l.key.contains("overage") && l.key.starts_with("${family}_") }) { continue }
+        listed = true
+        let before = out.len()
+        for i in all { if limits[i].key.starts_with("${family}_") { out.push(i) } }
+        if out.len() == before { return [] }
+    }
+    if listed { out } else { all }
+}
+
+pub fn limits_exhausted(limits: Vec<Limit>, provider: str, model: str) -> bool { spent(limits, provider, model).len() > 0 }
+
+/// When the used-up windows are all reset (the latest of them), where one says.
+pub fn limits_reset(limits: Vec<Limit>, provider: str, model: str) -> Option<f64> {
+    let latest: Option<f64> = .None
+    for i in spent(limits, provider, model) {
+        if limits[i].resets is .Some(at) { latest = .Some(if latest is .Some(was) && was > at { was } else { at }) }
+    }
+    latest
+}
+
+/// Whether an Antigravity subscription's limits say every family but the one of the model just used up is used up too:
+/// chats on another family go on otherwise.
+pub fn all_families_exhausted(limits: Vec<Limit>, spent_model: str) -> bool {
+    if limits.len() == 0 { return false }
+    let spent = model_family("antigravity", spent_model) ?? ""
+    for family in ["gemini", "claude_gpt"] {
+        if family == spent { continue }
+        if !limits.any({ l => !l.key.contains("overage") && l.key.starts_with("${family}_") && full(l) }) { return false }
+    }
+    true
+}
+
+/// When a limit resets, as an agent says it: an ISO time, or seconds or milliseconds since 1970.
+pub fn reset_time(c: std.json.Cursor) -> Option<f64> {
+    match daemon.kind_of(c) {
+        .Number => { let n = wire.num_of(c); .Some(if n > 1.0e11 { n / 1000.0 } else { n }) }
+        .Str => iso_time(wire.str_of(c))
+        _ => .None
+    }
+}
+
+/// Seconds since 1970 of an ISO time; one that names no offset is in UTC.
+pub fn iso_time(said: str) -> Option<f64> {
+    let t = said.trim()
+    if t.len < 10 { return .None }
+    let whole = if t.len == 10 { "${t}T00:00:00Z" } else {
+        let tail = t[10..t.len]
+        let zoned = tail.ends_with("Z") || tail.ends_with("z") || tail.contains("+") || tail.contains("-")
+        if !zoned { "${t}Z" } else { t.clone() }
+    }
+    let at = try { std.time.parse_rfc3339(whole)? } catch { _ => return .None }
+    .Some(at.ns.to_f64() / 1.0e9)
+}
+
+/// A Codex window's key by its length: five_hour or seven_day as Claude's, else its length (2_hour, 3_day).
+pub fn codex_window_key(minutes: i64, fallback: str) -> str {
+    if minutes <= 0 { return fallback.clone() }
+    if minutes == 300 { return "five_hour" }
+    if minutes == 10080 { return "seven_day" }
+    if minutes % 1440 == 0 { return "${minutes / 1440}_day" }
+    if minutes % 60 == 0 { return "${minutes / 60}_hour" }
+    "${minutes}_minute"
+}
+
+/// A Codex rate-limit snapshot's primary and secondary windows.
+pub fn codex_limits(snapshot: std.json.Cursor) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    for which in ["primary", "secondary"] {
+        let .Some(w) = daemon.node_at(snapshot, which) else { continue }
+        let .Some(used) = daemon.node_at(w, "usedPercent") else { continue }
+        if !(daemon.kind_of(used) is .Number) { continue }
+        let minutes: i64 = if daemon.node_at(w, "windowDurationMins") is .Some(m) && daemon.kind_of(m) is .Number { wire.int_of(m) } else { 0 }
+        let resets: Option<f64> = if daemon.node_at(w, "resetsAt") is .Some(r) { reset_time(r) } else { .None }
+        out.push(Limit { key: codex_window_key(minutes, which), used: wire.num_of(used), resets })
+    }
+    out
+}
+
+/// Whether a Codex rate-limit snapshot says the subscription's used up.
+pub fn codex_exhausted(snapshot: std.json.Cursor) -> bool {
+    if !daemon.is_object(snapshot) { return false }
+    if daemon.node_at(snapshot, "limitId") is .Some(id) && wire.str_of(id) != "codex" { return false }
+    if daemon.truthy_at(snapshot, "rateLimitReachedType") { return true }
+    if daemon.node_at(snapshot, "spendControlReached") is .Some(v) && wire.flag_of(v) { return true }
+    if daemon.node_at(snapshot, "credits") is .Some(c) && daemon.node_at(c, "spendControlReached") is .Some(v) && wire.flag_of(v) { return true }
+    limits_exhausted(codex_limits(snapshot), "codex", "")
+}
+
+/// One window as Claude says it: `utilization`, and `resets_at` or `resetsAt`.
+priv fn window(name: str, c: std.json.Cursor) -> Option<Limit> {
+    let used = daemon.node_at(c, "utilization")?
+    if !(daemon.kind_of(used) is .Number) { return .None }
+    let resets: Option<f64> = if daemon.node_at(c, "resets_at") is .Some(r) { reset_time(r) } else if daemon.node_at(c, "resetsAt") is .Some(r) { reset_time(r) } else { .None }
+    .Some(Limit { key: name.clone(), used: wire.num_of(used), resets })
+}
+
+/// An object of windows by name: each that reads as one.
+pub fn windows(c: std.json.Cursor) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    if !daemon.is_object(c) { return out }
+    let it = c
+    while daemon.next_field(mut it) is .Some(f) {
+        if window(daemon.key_of(f), f.value) is .Some(l) { out.push(move l) }
+    }
+    out
+}
+
+/// To one decimal.
+pub fn tenth(x: f64) -> f64 { (x * 10.0).round_ties_even() / 10.0 }

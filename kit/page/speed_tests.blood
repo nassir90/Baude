@@ -1,0 +1,88 @@
+/// How long it takes: the limits are several times what this Mac needs, so they hold on a busy one.
+namespace kit.page.tests
+
+/// About `kb` KB of a reply with everything in it.
+fn long(kb: u64) -> str {
+    let out = ""
+    let n: u64 = 0
+    while out.len < kb * 1024 {
+        n += 1
+        out.push("## Part ${n}\n\nIt has **${n}** things in it, with `code_${n}` and [a link](https://example.com/${n}), said at enough length to go round the end of the line and on to the next one, and then some more.\n\n- one of them, which is a little longer than the others are\n- another\n  - and one inside it\n\n```rust\nfn part_${n}(at: usize) -> Option<&'static str> {\n    // ${n} of them\n    Some(\"done\")\n}\n```\n\n| Name | What | Count |\n| --- | --- | ---: |\n| `a${n}` | Some words about it | ${n} |\n| b | More | 2 |\n\n")
+    }
+    out
+}
+
+fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+/// The middle one: on a busy machine some are held up by others.
+fn middle(mut all: Vec<u64>) -> u64 { all.sort(); all[all.len() / 2] }
+
+fn us(ns: u64) -> u64 { ns / 1000 }
+
+test "a reply of 100 KB is read and laid in a frame or few, and a token more on its end next to nothing" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let look = l()
+        let names = kit.text.Names {}
+        let paper = kit.text.Paper {}
+        let src = long(100)
+        let best: u64 = 1000000000
+        let blocks: u64 = 0
+        for _ in 0..5 {
+            let p = kit.text.Prose.new(src.clone())
+            let t = now()
+            let _ = p.fit(700.0, look, paper, names)
+            best = std.num.min<u64>(best, now() - t)
+            blocks = p.blocks.len()
+        }
+        std.sys.Stdio.eprintln("100 KB: ${us(best)} us, ${blocks} blocks")
+        assert best < 60000000
+        let each: Vec<u64> = []
+        for kb in [1u64, 100] {
+            let p = kit.text.Prose.new(long(kb), true)
+            let _ = p.fit(700.0, look, paper, names)
+            let all: Vec<u64> = []
+            let more = long(2)
+            let at: u64 = 0
+            let src = long(kb)
+            while at + 5 < more.len {
+                src.push(more[at..at + 5])
+                at += 5
+                let t = now()
+                p.say(src)
+                let _ = p.fit(700.0, look, paper, names)
+                all.push(now() - t)
+            }
+            each.push(middle(mut all))
+            std.sys.Stdio.eprintln("on ${kb} KB: ${us(middle(mut all))} us a token")
+        }
+        assert each[1] < 1000000
+    }
+}
+
+test "ten thousand turns open, scroll and are looked through without a long frame" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let p = filled(10000)
+        let t = now()
+        step(mut p, 700.0, 800.0)
+        let open = now() - t
+        let all: Vec<u64> = []
+        for n in 0..300 {
+            let t = now()
+            p.scroll(-120.0)
+            step(mut p, 700.0, 800.0)
+            all.push(now() - t)
+        }
+        std.sys.Stdio.eprintln("10,000 turns: open ${us(open)} us, a scrolled step ${us(middle(mut all))} us")
+        assert middle(mut all) < 2000000
+        p.find("row 77")
+        let found: Vec<u64> = []
+        loop {
+            let t = now()
+            step(mut p, 700.0, 800.0)
+            found.push(now() - t)
+            if !p.found_at().2 { break }
+        }
+        std.sys.Stdio.eprintln("found ${p.found_at().1} in ${found.len()} steps of ${us(middle(mut found))} us")
+        assert p.found_at().1 == 111 && middle(mut found) < 60000000
+    }
+}

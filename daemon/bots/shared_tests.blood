@@ -1,0 +1,57 @@
+/// The Shared notebook: its pages, its skills, and which host keeps it.
+namespace bots_tests
+
+fn pages(all: Vec<(str, str)>) -> std.BTreeMap<str, str> {
+    let m = std.BTreeMap.new<str, str>()
+    for p in all { m.insert(p.0.clone(), p.1.clone()) }
+    m
+}
+
+test "a page with a description in its header is a skill, the pages under it its files" {
+    let (f, body) = daemon.bots.page_header("---\nDescription: \"Ships 'it'\"\nother\n---\n\nDo it.")
+    assert f.get_cloned("description") == .Some("Ships 'it") && body == "Do it."
+    assert daemon.bots.page_header("--- a").1 == "--- a" && daemon.bots.page_header("---\na: b").0.len() == 0
+    assert daemon.bots.skill_name("Team/Release Notes!.md") == "release-notes" && daemon.bots.skill_name("é.md") == ""
+    let s = daemon.bots.skills_of(pages([("Home.md", "x"), ("Ship.md", "---\ndescription: ships\n---\nDo"), ("Ship/steps.md", "one"), ("a/ship.md", "---\ndescription: other\n---\n")]))
+    assert s.len() == 1 && s[0].name == "ship" && s[0].files.len() == 2 && s[0].files.get_cloned("steps.md") == .Some("one")
+    assert s[0].files.get_cloned("SKILL.md") == .Some("---\nname: ship\ndescription: ships\n---\n\nDo")
+}
+
+test "skills are written out, taken away again, and what isn't Shared's is left" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let _ = daemon.write_whole("$d/s/own/SKILL.md", "mine", 0, true)?
+        let both = daemon.bots.skills_of(pages([("Own.md", "---\ndescription: a\n---\n"), ("Ship.md", "---\ndescription: b\n---\nDo"), ("Ship/x/y.md", "deep")]))
+        daemon.bots.write_skills(both, ["$d/s"], "$d/m.json")
+        assert read("$d/s/own/SKILL.md") == "mine" && read("$d/s/ship/x/y.md") == "deep" && read("$d/m.json").contains("\"ship\"") && !read("$d/m.json").contains("\"own\"")
+        let _ = daemon.write_whole("$d/s/ship/extra", "added by hand", 0, true)?
+        daemon.bots.write_skills(both, ["$d/s"], "$d/m.json")
+        assert !daemon.is_file("$d/s/ship/extra") && daemon.is_file("$d/s/ship/SKILL.md")
+        daemon.bots.write_skills([], ["$d/s"], "$d/m.json")
+        assert !daemon.is_dir("$d/s/ship") && daemon.is_dir("$d/s/own")
+    }
+}
+
+test "this host's own pages are every agent's to be told, as they're written" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = hosting(d, [])
+        h.vars.insert("HOME", "$d/home")
+        h.vars.insert("CODEX_HOME", "")
+        daemon.bots.tick(mut h, "shared")
+        jobs(mut h)
+        // (nobody else to ask: none anywhere, so it may be begun here)
+        assert daemon.bots.shared_here(h) && h.bots.shared.none_anywhere && h.bots.shared.told == ""
+        assert at(asked(mut h, r#"{"op":"bot_docs","session":"shared","action":"write","path":"Ship.md","text":"---\ndescription: ships\n---\nDo"}"#), "op") == "bot_docs"
+        daemon.bots.tick(mut h, "shared")
+        jobs(mut h)
+        assert h.bots.shared.keeper == h.id && !h.bots.shared.none_anywhere
+        assert h.bots.shared.told.starts_with("There are Shared docs, for every agent on every host. Their pages: Home, Ship. ")
+        assert read("$d/home/.claude/skills/ship/SKILL.md").ends_with("\n\nDo") && daemon.is_dir("$d/home/.codex/skills/ship")
+        assert daemon.bots.shared_said(["p$i.md" for i in 0..62]).contains("p59 (and 2 more). Read") 
+    }
+}

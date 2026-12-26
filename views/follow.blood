@@ -1,0 +1,159 @@
+/// Where things came to be, after each step of a window.
+namespace views
+
+/// The chat's transcript, in the first window's first pane.
+pub fn list_id() -> ui.Id { place(At { pane: 1 }).child("list") }
+
+/// How far the end of that chat is under the bottom of its view.
+pub fn from_end(w: ui.Scene<Msg>) -> f32 {
+    let .Some(view) = w.rect_of(list_id()) else { return 0.0 }
+    let .Some(end) = w.rect_of(list_id().child("foot")) else { return 0.0 }
+    end.h - view.h
+}
+
+/// For a shell, before it draws a window something's new for: what's in sight there is made level with what's known, so that one
+/// drawing is enough. `after` sees to places that weren't there yet. True when that changed something, so the window's to be drawn.
+pub fn ready(mut s: Model, window: u32, t_ns: u64) -> bool {
+    let moved = false
+    for x in s.sight(s.window(At { window })) {
+        let at = At { window, pane: x.0 }
+        if x.1.area is .Chat { moved = views.chat.ready(mut s, at, x.1, t_ns) || moved } else if x.1.area is .Sidebar { views.sidebar.fresh(mut s, at) }
+    }
+    moved
+}
+
+/// What a shell calls after each step of a window: areas see where things came to be. True when something moved, so the
+/// frame's drawn again. `scale`: device pixels a point. Then it's `s.kit.pictures.upload` and `s.kit.pointer`, both the shell's.
+pub fn after(mut s: Model, window: u32, mut w: ui.Scene<Msg>, t_ns: u64, scale: f32 = 2.0) -> bool {
+    let i = s.window(At { window })
+    let sized = sizes(mut s)
+    let moved = s.kit.turn(w, s.look, scale, t_ns) || sized
+    views.files.movers(mut s)
+    views.sidebar.photos(mut s)
+    views.sidebar.dirs(mut s)
+    s.ask_faces()
+    s.tell_front()
+    s.kit.down = s.pressed_ms
+    if s.kit.hover(mut w, t_ns) { moved = true }
+    if views.composer.other_after(mut s, window, mut w, t_ns) { w.invalidate() }
+    s.windows[i].focused = w.focused()
+    let typed = s.windows[i].typed
+    let from_box = !typed.is_none() && s.windows[i].typed_deep == s.windows[i].over.len() && !w.focus_visible() && w.rect_of(typed).is_some()
+    s.windows[i].keys_from = if from_box { typed } else { w.focused() }
+    // Where the innermost thing over the window is: a press on a blank part of it isn't one beside it.
+    let n = s.windows[i].over.len()
+    s.windows[i].card = if n == 0 { .None } else { w.rect_of(place_over(s.windows[i].over[n - 1])) }
+    let room = w.vp()
+    if s.windows[i].room != room {
+        // A phone's width shows other pages than a desk's.
+        let before = s.sight(i)
+        s.windows[i].room = room
+        s.windows[i].phone = s.look.touch && s.look.native
+        views.frame.reveal_tab(mut s, At { window })
+        s.seen_after(i, before)
+        moved = true
+    }
+    // What's open over it too, as a page called what the area called it.
+    for o in s.windows[i].over.clone() { moved = page_after(mut s, o.at, Page { area: o.area, what: o.what.clone(), id: o.id.clone() }, mut w, t_ns) || moved }
+    // While another app's in front nothing has the keys, so no caret blinks for nobody; they go back where they were, unless
+    // something was pressed.
+    if !s.windows[i].looked {
+        if s.windows[i].wanted is .Some(id) { s.windows[i].away = .Some(id); s.windows[i].wanted = .None }
+        if !w.focused().is_none() {
+            s.windows[i].away = .Some(w.focused())
+            keys_at(mut w, ui.Id.none(), .None)
+            s.windows[i].focused = ui.Id.none()
+            moved = true
+        }
+    } else if s.windows[i].away is .Some(id) {
+        s.windows[i].away = .None
+        if w.focused().is_none() && s.kit.open_now() == "" && s.windows[i].wanted is .None && w.rect_of(id).is_some() { s.windows[i].wanted = .Some(id) }
+    } else if s.windows[i].wanted is .None { s.keys_kept(i, w) }
+    // (what had them is gone from the page and nothing takes them after it, as on a phone: the next press would be that one's leaving)
+    if s.look.touch && s.windows[i].wanted is .None && !w.focused().is_none() && w.rect_of(w.focused()).is_none() {
+        keys_at(mut w, ui.Id.none(), .None)
+        s.windows[i].focused = ui.Id.none()
+        moved = true
+    }
+    // What's to have the keys is there now, whatever it was that brought it.
+    let given = false
+    if s.windows[i].wanted is .Some(id) {
+        if w.control(id) is .Some(pick) {
+            given = true
+            s.windows[i].wanted = .None
+            if w.focused() != id {
+                keys_at(mut w, id, .Some(pick.target.owner))
+                // (a dialog's card that's given them as it opens has no ring. Only then: Tab that comes by it is still a key's, or kit
+                // wouldn't step over it)
+                if s.windows[i].over.any(|o| o.kind is .Dialog && place_over(o) == id) { w.eph.pointer_focus = true }
+                s.windows[i].focused = id
+                moved = true
+            }
+        }
+    }
+    moved = s.give_held(window, given, mut w, t_ns) || moved
+    moved = views.files.after_large(mut s, window, mut w, t_ns, scale) || moved
+    moved = views.record.after_over(mut s, window, mut w, t_ns) || moved
+    // Notices stand over the message box, and over what's being asked; where that fills the page, at its top.
+    let pane = At { window, pane: s.windows[i].now() }
+    let foot: f32 = 0.0
+    // (Meta's is in its page's foot)
+    let box = w.rect_of(place(pane).child("composer"))
+    if box is .None { box = w.rect_of(place(pane).child("foot")) }
+    if box is .Some(r) && r.h > 0.0 {
+        let over = if s.windows[i].toasts.len() > 0 && views.chat.ask_top(s, pane, w) is .Some(y) { std.num.min<f32>(y, r.y) } else { r.y }
+        foot = std.num.max<f32>(room.h - over, 0.0)
+        if over < 110.0 { foot = room.h - 110.0 }
+    }
+    if foot != s.windows[i].foot { s.windows[i].foot = foot; moved = s.windows[i].toasts.len() > 0 || moved }
+    moved = s.put_bare_away(i, w) || moved
+    let tiled = s.windows[i].tiles.parts.len() > 0
+    for x in s.sight(i) { if x.0 != 0 && x.1.area is .Chat { let n = s.seat(At { window, pane: x.0 }); s.seats[n].chat.page.lifts = tiled; s.seats[n].chat.page.zooms = true } }
+    for x in s.sight(i) { moved = page_after(mut s, At { window, pane: x.0 }, x.1, mut w, t_ns) || moved }
+    views.feedback.look_at(mut s, window, w)
+    moved = views.terminal.placed(mut s, window, w, t_ns) || moved
+    moved = views.resources.placed(mut s, window, mut w, t_ns) || moved
+    moved = risen(mut s, i, mut w, t_ns) || moved
+    moved
+}
+
+/// Settings' Text size and Icon size, as they're read or changed. True when they're others.
+priv fn sizes(mut s: Model) -> bool {
+    let (text, icons) = (s.app.prefs.scale(.Text).to_f32(), s.app.prefs.scale(.Icon).to_f32())
+    if s.look.text == text && s.look.icons == icons { return false }
+    s.repaint(look.Look { text, icons, ..s.look.clone() })
+    true
+}
+
+/// Straight into the scene: an effect asked for between messages would wait for the next one.
+priv fn keys_at(mut w: ui.Scene<Msg>, id: ui.Id, owner: Option<ui.authority.Owner>) {
+    w.eph.caret = .None
+    w.eph.selection = .None
+    w.eph.focus = id
+    w.eph.focus_owner = owner
+    w.eph.pointer_focus = false
+    w.invalidate()
+}
+
+/// Blood gives the keys to whatever's pressed, a button too. The box that had them has them back, unless what was pressed takes keys
+/// itself, or the keyboard went there.
+fn Model.keys_kept(mut s: Model, i: u64, w: ui.Scene<Msg>) {
+    if s.kit.awaits() { return }
+    let on = if s.kit.keeper() == .Some(w.focused()) && s.holding == 0 { ui.Id.none() } else { w.focused() }
+    let deep = s.windows[i].over.len()
+    if !on.is_none() && kit.boxes(w).contains(on) { s.windows[i].typed = on; s.windows[i].typed_deep = deep; return }
+    let box = s.windows[i].typed
+    if box.is_none() || s.windows[i].typed_deep != deep || w.focus_visible() || !w.pressed().is_none() || w.is_dragging() || s.kit.open_now() != "" { return }
+    let decl = w.slab.v.decl
+    if !on.is_none() && decl.find(on) is .Some(n) && decl.msg[n.to_u64()] is .None && !s.own_ground(i, on) { return }
+    if w.rect_of(box).is_some() { s.windows[i].wanted = .Some(box) }
+}
+
+/// The frame's own listening round a page, which takes no keys.
+priv fn Model.own_ground(s: Model, i: u64, id: ui.Id) -> bool {
+    let window = s.windows[i].id
+    if id == place(At { window }, .Work) { return true }
+    for x in s.windows[i].panes { if id == place(At { window, pane: x.n }) || id == ui.key("window").child("pane").index(x.n.to_u64()).child("bar") { return true } }
+    false
+}
+

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<title>Baude</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="app.webmanifest">
+<link rel="stylesheet" href="baude.css">
+<link rel="preload" href="surface.wasm.gz" as="fetch" crossorigin>
+<link rel="modulepreload" href="host.js">
+<link rel="modulepreload" href="render.js">
+<div id="surface" data-capture-scroll="true" role="group" aria-label="Baude">
+  <canvas id="scene" aria-hidden="true" hidden></canvas>
+  <canvas id="back" aria-hidden="true"></canvas>
+  <canvas id="labels" aria-hidden="true"></canvas>
+  <div id="said"></div>
+  <div id="access"></div>
+</div>
+<form id="sign-in" hidden>
+  <h1>Baude</h1>
+  <label>Name <input name="name" autocomplete="username" autocapitalize="none" required></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button>Sign in</button>
+  <p id="wrong" role="alert"></p>
+</form>
+<p id="error" role="alert" hidden></p>
+<script type="module" src="baude.js"></script>
+</html>

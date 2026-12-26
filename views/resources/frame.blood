@@ -1,0 +1,787 @@
+/// What Docker's page and Kubernetes' are both made of: the bar, the sidebar of pages, a page's objects in a table (or why it can't be
+/// read), the one selected beside it, logs and shells docked under them, and the line that says how many there are.
+namespace views.resources
+
+@derive(Copy, Eq, Show)
+pub enum Which { Docker, Kube, Databases }
+
+fn Which.word(w: Which) -> str { match w { .Docker => "docker", .Kube => "kube", .Databases => "databases" } }
+fn which_of(word: str) -> Option<Which> { match word { "docker" => .Some(.Docker), "kube" => .Some(.Kube), "databases" => .Some(.Databases), _ => .None } }
+
+/// Something done in one of them.
+pub enum Ev {
+    Page(str)
+    /// The pages themselves, in a narrow place: shown, or put away.
+    Pages
+    /// Kubernetes': a name that's a link, to its namespace's objects or to what controls the row; namespaces of the list, alone or one
+    /// more, or all; a pod's container, or its run before, in the tab that's shown.
+    Space(str)
+    SpacePick(str, bool)
+    Spaces
+    Owner(str)
+    Box(str)
+    Before
+    /// Home's: a column of one of its tables; those tables sideways; its histories pointed at.
+    ShareSort(u64, u64, bool)
+    Slide(u64, f32, f32)
+    Over(u64, f32)
+    /// A pod's deleted, once that's been asked.
+    Delete
+    Db(Db)
+    /// What's followed is followed again.
+    Watch
+    Contexts
+    Fold(str)
+    Refresh
+    Again
+    Out
+    Shut
+    /// The filter's box, and the one that finds in a log.
+    Filter(ui.InputEvent)
+    Find(ui.InputEvent)
+    Blink(bool, u64)
+    /// A column's heading; one of its values, alone or one more.
+    Sort(u64)
+    Value(u64, str, bool)
+    Row(str)
+    Logs(str)
+    Shell(str)
+    /// What's done to an object: the host's word for it, and its id.
+    Act(str, str)
+    Remove(str)
+    Context(str)
+    Format(str)
+    Hide
+    Lines(kit.lines.Act)
+    /// A tab of the dock, by number.
+    Tab(u64)
+    TabShut(u64)
+    Follow
+    Wrap
+    Finding
+    /// All that was said by the program that failed, shown or not.
+    Said
+    Copy(str)
+    Cancel
+    Press(views.Press)
+    Tick
+}
+
+/// A line of the sidebar.
+enum Side {
+    Head { title: str, icon: look.Icon, folds: bool }
+    Page { key: str, title: str, icon: look.Icon, nested: bool, section: str, off: str }
+}
+
+enum Body {
+    Empty
+    Table
+    Home
+    /// The cluster that was shown was removed.
+    Gone
+    Missing { title: str, dep: wire.Dep }
+    Wrong { title: str, why: str, fix: str, said: str, more: bool }
+}
+
+struct Details { title: str, reading: bool = true, lines: kit.lines.Lines = kit.lines.Lines {}, seq: u64 = 0 }
+
+/// A tab of the dock: a log that's followed, or a shell.
+struct DockTab {
+    n: u64, key: str, title: str, tip: str, state: str = ""
+    /// Its terminal, by number; 0 for a log.
+    shell: u64 = 0
+    log: client.Log = client.Log {}
+    /// A pod's: its namespace and name, the containers it may be of, the one it is, and whether it's the run before.
+    pod: (str, str) = nobody()
+    boxes: Vec<wire.KubeContainer> = []
+    box: str = ""
+    before: bool = false
+    /// Its cluster was removed.
+    dead: bool = false
+    follow: bool = true
+    finding: bool = false
+    /// Where the log was scrolled, and could be, when last looked; and the line it's to go to.
+    last: f32 = 0.0
+    most: f32 = 0.0
+    to: Option<u64> = .None
+}
+
+fn nobody() -> (str, str) { ("", "") }
+
+/// What a row can do.
+struct Can { logs: bool = false, shell: Vec<str> = [], acts: Vec<str> = [], running: bool = false }
+
+/// One of them, over a window or on a page.
+pub struct Frame {
+    n: u64
+    which: Which
+    at: views.At
+    /// The view over the window it was last opened for.
+    over: u64 = 0
+    /// Its bar's lists, by their menus' names, and where their buttons are: known while one's open.
+    picks: Vec<(str, ui.Rect)> = []
+    /// Shown: its list is read again every so often.
+    live: bool = false
+    host: str = ""
+    page: str = ""
+    side: Vec<Side> = []
+    body: Body = .Empty
+    table: client.Table = client.Table {}
+    can: Map<str, Can> = Map.new<str, Can>()
+    loading: bool = false
+    spinning: bool = false
+    faded: bool = false
+    /// Said in the line under it: what's being read; first, for a while, what an action did.
+    status: str = ""
+    note: str = ""
+    note_till: u64 = 0
+    extra: str = ""
+    details: Option<Details> = .None
+    dock: Vec<DockTab> = []
+    on: u64 = 0
+    /// A read's number: an older one's answer is dropped.
+    seq: u64 = 0
+    faulted: bool = false
+    filter: kit.Edit
+    find: kit.Edit
+    clock: u64 = 0
+    /// It's in a narrow place.
+    slim: bool = false
+    /// There, the pages are shown in the table's place.
+    paging: bool = false
+    /// Where the rows are scrolled and how much of them is seen, as last drawn; the log's the same.
+    top: f32 = 0.0
+    high: f32 = 600.0
+    log_top: f32 = 0.0
+    /// Whose log was last drawn, by its tab; 0 with none.
+    log_of: u64 = 0
+    log_high: f32 = 300.0
+    log_wide: f32 = 600.0
+    /// The rows go back to the first.
+    to_top: bool = false
+    /// The row that's selected comes into sight.
+    show_row: bool = false
+    kube: Cluster = Cluster {}
+    db: Diagram = Diagram {}
+    contexts: Vec<str> = []
+    context: str = ""
+    pages: Vec<wire.DockerPage> = []
+    /// By host: the context it showed last (Kubernetes', with its server).
+    last: Map<str, str> = Map.new<str, str>()
+}
+
+const BAR: f32 = 46.0
+const SIDE: f32 = 230.0
+const GAP: f32 = 6.0
+const HEAD: f32 = 30.0
+const ROW: f32 = 30.0
+const STATUS: f32 = 26.0
+/// Rows drawn past each edge.
+const PAST: u64 = 12
+const AGAIN_MS: u64 = 10000
+const NOTE_MS: u64 = 30000
+
+fn msg(at: views.At, n: u64, move e: Ev) -> views.Msg { .In(at, .Resources(.F(n, move e))) }
+
+fn frame_at(s: views.Model, n: u64) -> Option<u64> { s.areas.resources.frames.find_index(|f| f.n == n) }
+
+/// What it's drawn in: the view over a window, or its pane.
+fn base(s: views.Model, f: Frame) -> ui.Id {
+    if f.at.pane == 0 { if over_of(s, f.at.window, f.which) is .Some(k) { return views.place_over(s.windows[s.window(f.at)].over[k]) } }
+    views.place(f.at, .Resources)
+}
+/// What has the keys while nothing's typed in.
+fn hold_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("bar").child("hold") }
+fn rows_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("all").child("lower").child("card").child("left").child("table").child("rows") }
+priv fn second(s: views.Model, f: Frame) -> ui.Id { let bar = base(s, f).child("bar"); (if f.slim { bar } else { bar.child("bar") }).child("second") }
+fn log_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("all").child("lower").child("dock").child("body").child("log") }
+fn term_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("all").child("lower").child("dock").child("body").child("screen") }
+fn filter_id(s: views.Model, f: Frame) -> ui.Id { second(s, f).child("filter").child("text") }
+fn find_id(s: views.Model, f: Frame) -> ui.Id { base(s, f).child("all").child("lower").child("dock").child("strip").child("find").child("text") }
+
+fn over_of(s: views.Model, window: u32, w: Which) -> Option<u64> {
+    s.windows[s.window(views.At { window })].over.find_index(|o| o.area == .Resources && o.kind == .Full && o.what == w.word())
+}
+
+fn made(mut s: views.Model, at: views.At, w: Which) -> u64 {
+    if s.areas.resources.frames.find_index(|f| f.at == at && f.which == w) is .Some(i) { return i }
+    s.areas.resources.made += 1
+    let l = s.look.clone()
+    s.areas.resources.frames.push(Frame { n: s.areas.resources.made, which: w, at, filter: views.parts.field(l, ""), find: views.parts.field(l, "") })
+    s.areas.resources.frames.len() - 1
+}
+
+// ---- its state
+
+fn Frame.reading(mut f: Frame, quiet: bool, other: bool, said: str) {
+    f.loading = true
+    f.faded = f.faded || other
+    if !quiet { f.status = said.clone(); f.spinning = true }
+}
+fn Frame.read(mut f: Frame) { f.loading = false; f.spinning = false; f.faded = false }
+
+/// It can't be read: why, in the table's place, and the title in the line under it.
+fn Frame.wrong(mut f: Frame, on: str, title: str, why: str = "", fix: str = "", said: str = "") {
+    f.read()
+    f.faulted = true
+    f.body = .Wrong { title: title.clone(), why: why.clone(), fix: fix.clone(), said: said.clone(), more: false }
+    f.status = "${on}: ${title}"
+}
+
+fn Frame.missing(mut f: Frame, d: wire.Dep, feature: str) {
+    f.read()
+    f.faulted = true
+    f.table.rows = []
+    f.table.settle()
+    f.body = .Missing { title: lacks(d, feature), dep: d.clone() }
+    f.status = ""
+}
+
+/// Says how many there are, after what's just been done.
+fn Frame.count(mut f: Frame, now: u64) {
+    if f.which is .Databases || !(f.body is .Table | .Home) { return }
+    f.status = std.text.join([x.clone() for x in [if now < f.note_till { f.note.clone() } else { "" }, f.counted(), f.extra.clone()] if x != ""], " · ")
+}
+
+fn Frame.counted(f: Frame) -> str {
+    if f.body is .Home { return "" }
+    if f.table.only is .Some(_) { words.kube.in_namespaces(f.table.count(), client.spaces(f.table.only)) } else { f.table.count() }
+}
+
+fn Frame.say(mut f: Frame, text: str, now: u64) {
+    f.note = text.clone()
+    f.note_till = now + NOTE_MS
+    if f.body is .Table | .Home { f.count(now) } else { f.status = text.clone() }
+}
+
+fn Frame.hide(mut f: Frame) { f.details = .None; f.table.selected = "" }
+
+fn Frame.rows(mut f: Frame, page: str, what: str, move columns: Vec<client.TableColumn>, move rows: Vec<client.TableRow>, picked: Map<str, Vec<str>>, now: u64) {
+    f.read()
+    f.faulted = false
+    f.body = .Table
+    let same = f.table.page == page && f.table.columns.len() == columns.len()
+    if same { for i in 0..columns.len() { if columns[i].title != f.table.columns[i].title { same = false } } }
+    if !same {
+        f.table = client.Table { page: page.clone(), by: columns.find_index(|c| c.kind == "name") ?? 0, columns: move columns, picked: picked.clone() }
+        f.to_top = true
+    }
+    f.table.what = what.clone()
+    f.table.rows = move rows
+    f.table.query = f.filter.text.trim().lower()
+    f.table.only = f.keeps()
+    f.table.settle()
+    f.count(now)
+}
+
+fn Frame.folded(f: Frame, p: client.Prefs, title: str) -> bool { f.which is .Kube && title != "" && p.has_name(.KubeFolded, title) }
+
+// ---- the dock
+
+fn Frame.tab(f: Frame) -> Option<u64> { f.dock.find_index(|t| t.n == f.on) }
+
+/// Its log's stopped or its shell ended; the one beside it is shown.
+fn shut_tab(mut s: views.Model, i: u64, n: u64) {
+    let .Some(k) = s.areas.resources.frames[i].dock.find_index(|t| t.n == n) else { return }
+    let .Some(t) = s.areas.resources.frames[i].dock.try_remove(k) else { return }
+    if t.shell == 0 { s.app.end_alone("log${t.n}") } else { views.terminal.stop(mut s, t.shell) }
+    let left = s.areas.resources.frames[i].dock.len()
+    if s.areas.resources.frames[i].on == n && left > 0 { s.areas.resources.frames[i].on = s.areas.resources.frames[i].dock[if k > 0 { std.num.min<u64>(k - 1, left - 1) } else { 0 }].n }
+    // (Escape still reaches it)
+    let id = hold_id(s, s.areas.resources.frames[i])
+    s.focus(s.areas.resources.frames[i].at.window, id)
+}
+
+fn shut_dock(mut s: views.Model, i: u64) {
+    while s.areas.resources.frames[i].dock.len() > 0 { let n = s.areas.resources.frames[i].dock[0].n; shut_tab(mut s, i, n) }
+}
+
+fn dock(mut s: views.Model, i: u64, key: str, title: str, tip: str, shell: u64, state: str = "") -> u64 {
+    s.areas.resources.made += 1
+    let n = s.areas.resources.made
+    s.areas.resources.frames[i].dock.push(DockTab { n, key: key.clone(), title: title.clone(), tip: tip.clone(), state: state.clone(), shell })
+    s.areas.resources.frames[i].on = n
+    n
+}
+
+/// What a log being followed said.
+fn log_came(mut s: views.Model, r: client.Reply) {
+    let n = try { std.num.parse_u64(r.tag[3..r.tag.len])? } catch { _ => { return } }
+    for i in 0..s.areas.resources.frames.len() {
+        let .Some(k) = s.areas.resources.frames[i].dock.find_index(|t| t.n == n) else { continue }
+        let said = ""
+        let over = true
+        let c = std.json.Cursor.new(r.body)
+        if r.op == "docker_text" || r.op == "kube_text" { s.areas.resources.frames[i].dock[k].log.add(client.text_at(c, "text")); over = false }
+        else {
+            s.areas.resources.frames[i].dock[k].log.end()
+            let docker = s.areas.resources.frames[i].which is .Docker
+            if r.op == "docker_end" || r.op == "kube_end" {
+                let (code, why) = (client.num_at(c, "code").to_i64(), client.text_at(c, "said").trim())
+                said = if code == 0 { words.kube.ended() } else if why != "" { failed(docker, why) } else if docker { words.docker.exited("${code}") } else { words.kube.kubectl_exited("${code}") }
+            } else { said = failed(docker, if r.error != "" { r.error } else { words.host_status.no_answer() }) }
+        }
+        // (the run before is all there is of it)
+        if over && r.op == "kube_end" { if client.flag_at(c, "removed") { said = words.kube.removed_state() } else if s.areas.resources.frames[i].dock[k].before && client.num_at(c, "code") == 0.0 { said = words.kube.previous_run() } }
+        if over { s.areas.resources.frames[i].dock[k].state = said; s.app.end_alone(r.tag) }
+        s.touch(.Resources)
+        return
+    }
+    s.app.end_alone(r.tag)
+}
+
+/// The last line of what it said.
+priv fn failed(docker: bool, why: str) -> str {
+    let last = ""
+    for x in why.split("\n") { if x.trim() != "" { last = x.trim().clone() } }
+    if docker { words.docker.error(last) } else { words.kube.kubectl_error(last) }
+}
+
+// ---- opened, shown and closed
+
+/// After each step of a window: one just opened over it reads what it shows; what's scrolled, and how large the rows' and the log's places
+/// are, is known here. True when there's something new to draw.
+pub fn placed(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let news = false
+    for which in [Which.Docker, .Kube, .Databases] {
+        let .Some(k) = over_of(s, window, which) else { continue }
+        let o = s.windows[s.window(views.At { window })].over[k].n
+        let i = made(mut s, views.At { window }, which)
+        if s.areas.resources.frames[i].over == o { continue }
+        s.areas.resources.frames[i].over = o
+        let host = s.windows[s.window(views.At { window })].over[k].id.clone()
+        open(mut s, i, host)
+        news = true
+    }
+    let i: u64 = 0
+    while i < s.areas.resources.frames.len() {
+        let at = s.areas.resources.frames[i].at
+        if !s.seated(at) { forget(mut s, i); let _ = s.areas.resources.frames.try_remove(i); continue }
+        if at.window == window && s.areas.resources.frames[i].live { news = measured(mut s, i, mut w, t_ns) || news }
+        i += 1
+    }
+    if news { s.touch(.Resources) }
+    news
+}
+
+fn open(mut s: views.Model, i: u64, host: str) {
+    let on = if host != "" { host.clone() } else if s.areas.resources.frames[i].host != "" { s.areas.resources.frames[i].host.clone() } else if s.app.new_host != "" { s.app.new_host.clone() } else { client.HERE.clone() }
+    if s.areas.resources.frames[i].host != on {
+        forget(mut s, i)
+        s.areas.resources.frames[i].host = move on
+    }
+    s.areas.resources.frames[i].live = true
+    let id = hold_id(s, s.areas.resources.frames[i])
+    s.focus(s.areas.resources.frames[i].at.window, id)
+    ticks(mut s, i)
+    again(mut s, i)
+}
+
+/// Try Again, and what's done by itself as the host it was asked of comes.
+fn try_again(mut s: views.Model, i: u64) {
+    let kube = s.areas.resources.frames[i].which is .Kube
+    if s.areas.resources.frames[i].which is .Databases { dbs_open(mut s, i) } else if kube && s.areas.resources.frames[i].context != "" { let c = s.areas.resources.frames[i].context.clone(); if s.areas.resources.frames[i].kube.sections.len() == 0 { kube_context(mut s, i, c) } else { kube_load(mut s, i, false, true) } } else if kube { kube_contexts(mut s, i) } else { docker_contexts(mut s, i) }
+}
+
+/// A host's there again (as after a restart, where a page is asked for before there's any): what couldn't be read of it is read.
+fn joined(mut s: views.Model, host: str) {
+    for i in 0..s.areas.resources.frames.len() {
+        if s.areas.resources.frames[i].live && s.areas.resources.frames[i].host == host && s.areas.resources.frames[i].faulted { try_again(mut s, i) }
+    }
+}
+
+/// Its contexts are read, then its page.
+fn again(mut s: views.Model, i: u64) { match s.areas.resources.frames[i].which { .Docker => docker_contexts(mut s, i), .Kube => kube_open(mut s, i), .Databases => dbs_open(mut s, i) } }
+
+/// Its page is read. `quiet`: nothing's said of it.
+fn load(mut s: views.Model, i: u64, quiet: bool) {
+    if s.areas.resources.frames[i].which is .Databases { if !quiet { dbs_open(mut s, i) }; return }
+    if s.areas.resources.frames[i].which is .Docker { docker_load(mut s, i, quiet, false); return }
+    // (a list that's followed says itself when it changes)
+    if quiet && s.areas.resources.frames[i].kube.watch != "" { return }
+    if !quiet { s.areas.resources.frames[i].kube.home.fresh = true }
+    kube_load(mut s, i, quiet, false)
+}
+
+fn ticks(mut s: views.Model, i: u64) {
+    let (n, at) = (s.areas.resources.frames[i].n, s.areas.resources.frames[i].at)
+    s.later(at, AGAIN_MS, .Resources(.F(n, .Tick)), "resources ${n}")
+}
+
+/// Nothing of what it showed is kept: its logs stop and its shells end.
+fn forget(mut s: views.Model, i: u64) {
+    shut_dock(mut s, i)
+    if s.areas.resources.frames[i].which is .Kube { kube_rest(mut s, i); s.areas.resources.frames[i].kube = Cluster {}; s.areas.resources.frames[i].side = []; s.areas.resources.frames[i].page = ""; s.areas.resources.frames[i].extra = "" }
+    s.areas.resources.frames[i].db = Diagram {}
+    s.areas.resources.frames[i].details = .None
+    s.areas.resources.frames[i].table = client.Table {}
+    s.areas.resources.frames[i].body = .Empty
+    s.areas.resources.frames[i].note_till = 0
+    s.areas.resources.frames[i].seq += 1
+    s.areas.resources.frames[i].contexts = []
+    s.areas.resources.frames[i].context = ""
+    s.areas.resources.frames[i].can = Map.new<str, Can>()
+}
+
+fn let_go(mut s: views.Model, i: u64) {
+    forget(mut s, i)
+    s.areas.resources.frames[i].live = false
+    s.areas.resources.frames[i].read()
+    s.not_later("resources ${s.areas.resources.frames[i].n}")
+}
+
+/// To a window of its own, as it is: still reading, its logs and shells going on.
+fn move_out(mut s: views.Model, i: u64) {
+    let from = s.areas.resources.frames[i].at
+    let (word, host) = (s.areas.resources.frames[i].which.word(), s.areas.resources.frames[i].host.clone())
+    // (`shown` moves it there)
+    let to = s.open_alone(views.Page { area: .Resources, what: word, host: move host, id: "${from.window}" })
+    let w = s.window(views.At { window: to })
+    s.windows[w].from = from.window
+    let _ = s.shut(from)
+    s.keys_to_page(to)
+}
+
+/// The view that's over the window a page was moved out of, now that page's.
+fn moved(mut s: views.Model, at: views.At, page: views.Page) -> bool {
+    let .Some(from) = origin(page) else { return false }
+    let .Some(i) = s.areas.resources.frames.find_index(|f| f.at.pane == 0 && f.at.window == from && f.which.word() == page.what && f.live) else { return false }
+    s.areas.resources.frames[i].at = at
+    ticks(mut s, i)
+    true
+}
+
+/// The window a view was moved out of.
+fn origin(page: views.Page) -> Option<u32> { if page.id == "" { return .None }; try { .Some(std.num.parse_u64(page.id)?.to_u32()) } catch { _ => .None } }
+
+/// The windows with a view of that window's in them.
+pub fn out_of(s: views.Model, window: u32) -> Vec<u32> {
+    [w.id for w in s.windows if w.only && w.id != window && w.page_at(1).area is .Resources && origin(w.page_at(1)) == .Some(window)]
+}
+
+/// That view asked for again while it's in a window of its own: that window comes forward, on `host`. False if it isn't out.
+pub fn bring(mut s: views.Model, window: u32, what: str, host: str) -> bool {
+    for n in out_of(s, window) {
+        let w = s.window(views.At { window: n })
+        if s.windows[w].page_at(1).what != what { continue }
+        let at = views.At { window: n, pane: 1 }
+        if s.areas.resources.frames.find_index(|f| f.at == at) is .Some(i) { if host != "" && s.areas.resources.frames[i].host != host { s.windows[w].panes[0].page.host = host.clone(); open(mut s, i, host); s.touch(.Resources) } }
+        forward(mut s, n)
+        return true
+    }
+    false
+}
+
+/// The window's closing: the view in it is back over the one it came from, as it is.
+pub fn put_back(mut s: views.Model, window: u32) {
+    let w = s.window(views.At { window })
+    if s.windows[w].id != window || !s.windows[w].only || !(s.windows[w].page_at(1).area is .Resources) { return }
+    let .Some(from) = origin(s.windows[w].page_at(1)) else { return }
+    if from == window || !s.windows.any(|x| x.id == from) { return }
+    let .Some(i) = s.areas.resources.frames.find_index(|f| f.at == views.At { window, pane: 1 }) else { return }
+    let (n, which, host) = (s.areas.resources.frames[i].n, s.areas.resources.frames[i].which, s.areas.resources.frames[i].host.clone())
+    let to = views.At { window: from }
+    // (what was over it there before)
+    s.areas.resources.frames.retain(|f| f.at != to || f.which != which)
+    s.open(to, views.Over { area: .Resources, kind: .Full, what: which.word(), id: move host })
+    let .Some(i) = frame_at(s, n) else { return }
+    s.areas.resources.frames[i].at = to
+    if over_of(s, from, which) is .Some(k) { let o = s.windows[s.window(to)].over[k].n; s.areas.resources.frames[i].over = o }
+    let id = hold_id(s, s.areas.resources.frames[i])
+    s.focus(from, id)
+    ticks(mut s, i)
+    forward(mut s, from)
+}
+
+priv fn forward(mut s: views.Model, window: u32) { s.app.out.push(client.Out { kind: .Window, data: "{\"window\":$window}" }) }
+
+/// The lists in the bar: what each button's called, and its menu.
+const PICKS: [(str, str); 5] = [("context", "context"), ("spaces", "spaces"), ("server", "dbserver"), ("database", "dbbase"), ("schema", "dbspace")]
+
+priv fn measured(mut s: views.Model, i: u64, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let news = false
+    if w.rect_of(base(s, s.areas.resources.frames[i])) is .Some(r) { s.areas.resources.frames[i].slim = r.w < NARROW }
+    let f = s.areas.resources.frames[i].clone()
+    let lists = [(x.0.clone(), views.menu(f.at, .Resources, "${x.1}/${f.n}")) for x in PICKS]
+    if lists.any(|x| s.kit.shows(x.1)) {
+        let bar = second(s, f)
+        let there: Vec<(str, ui.Rect)> = []
+        for x in lists { if w.rect_of(bar.child(x.0)) is .Some(r) { there.push((x.1.clone(), r)) } }
+        s.areas.resources.frames[i].picks = move there
+    }
+    if s.areas.resources.frames[i].which is .Databases { return dbs_placed(mut s, i, w) || news }
+    let rows = rows_id(s, s.areas.resources.frames[i])
+    if w.rect_of(rows) is .Some(r) {
+        let y = w.scroll_of(rows)
+        if s.areas.resources.frames[i].to_top { s.areas.resources.frames[i].to_top = false; if y > 0.0 { let _ = w.eph.scroll_by(rows, 0.0 - y, y, t_ns); w.invalidate(); y = 0.0; news = true } }
+        if (y - s.areas.resources.frames[i].top).abs() > ROW * 5.0 || r.h != s.areas.resources.frames[i].high { s.areas.resources.frames[i].top = y; s.areas.resources.frames[i].high = r.h; news = true }
+    }
+    if s.areas.resources.frames[i].show_row {
+        s.areas.resources.frames[i].show_row = false
+        let t = s.areas.resources.frames[i].table
+        let at = t.shown.find_index(|x| t.rows[x].id == t.selected)
+        if at is .Some(k) { if w.rect_of(rows) is .Some(r) {
+            let y = w.scroll_of(rows)
+            let want = std.num.clamp<f32>(k.to_f32() * ROW - r.h / 2.0, 0.0, std.num.max<f32>(t.shown.len().to_f32() * ROW - r.h, 0.0))
+            if k.to_f32() * ROW < y || (k + 1).to_f32() * ROW > y + r.h { let _ = w.eph.scroll_by(rows, want - y, std.num.max<f32>(t.shown.len().to_f32() * ROW - r.h, y), t_ns); w.invalidate(); s.areas.resources.frames[i].top = want; news = true }
+        } }
+    }
+    if s.areas.resources.frames[i].details is .Some(d) { if d.lines.busy() { s.wake_at(s.now() + 1); news = true } }
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return news }
+    let x = s.areas.resources.frames[i].dock[k].shell
+    if x != 0 && s.areas.resources.frames[i].dock[k].dead { return news }
+    if x != 0 { s.areas.resources.frames[i].log_of = 0; let id = term_id(s, s.areas.resources.frames[i]); return views.terminal.held(mut s, x, id, w, t_ns) || news }
+    news = followed(mut s, i, k, mut w, t_ns) || news
+    news
+}
+
+/// The log's kept at its newest line while it's followed: scrolled up it stays, and at the end again it goes on.
+priv fn followed(mut s: views.Model, i: u64, k: u64, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let id = log_id(s, s.areas.resources.frames[i])
+    let .Some(r) = w.rect_of(id) else { s.areas.resources.frames[i].log_of = 0; return false }
+    let l = s.look.clone()
+    let news = false
+    if r.h != s.areas.resources.frames[i].log_high || r.w != s.areas.resources.frames[i].log_wide { s.areas.resources.frames[i].log_high = r.h; s.areas.resources.frames[i].log_wide = r.w; news = true }
+    let wrap = s.app.prefs.flag(.KubeLogWrap)
+    let real = w.scroll_of(id)
+    let line = log_line(l)
+    let cols = log_cols(l, r.w, wrap)
+    let gone = s.areas.resources.frames[i].dock[k].log.gone()
+    let tab = s.areas.resources.frames[i].dock[k]
+    let last = tab.last
+    // (the logs are drawn in one place: another's was there, or a shell, and it's where this one was left that counts)
+    let y = if s.areas.resources.frames[i].log_of == tab.n { real } else { last }
+    s.areas.resources.frames[i].log_of = tab.n
+    let end = std.num.max<f32>(log_rows(tab.log, cols, tab.log.lines.len()).to_f32() * line - r.h, 0.0)
+    // (at the end it may only have been moved up by lines that went)
+    let follow = if y < last - 1.0 && y < end - 1.0 { false } else if y > last + 1.0 && y >= tab.most - 2.0 { true } else { tab.follow }
+    let want = y
+    if tab.to is .Some(x) {
+        want = log_rows(tab.log, cols, x).to_f32() * line
+        want = if want >= y && want < y + r.h - line { y } else { want - r.h / 2.0 }
+        follow = false
+    } else if follow { want = end }
+    else if gone > 0 { want = y - gone.to_f32() * line }
+    want = std.num.clamp<f32>(want, 0.0, end)
+    if follow != tab.follow { news = true }
+    if want != real { let _ = w.eph.scroll_by(id, want - real, std.num.max<f32>(end, real), t_ns); w.invalidate(); news = true }
+    s.areas.resources.frames[i].dock[k].to = .None
+    s.areas.resources.frames[i].dock[k].follow = follow
+    s.areas.resources.frames[i].dock[k].last = want
+    s.areas.resources.frames[i].dock[k].most = end
+    if (want - s.areas.resources.frames[i].log_top).abs() > line * 5.0 || news { s.areas.resources.frames[i].log_top = want; news = true }
+    news
+}
+
+fn log_line(l: look.Look) -> f32 { kit.lead(l, 12.0) }
+/// Letters to a row of a log that's wrapped, 0 for one that isn't.
+fn log_cols(l: look.Look, w: f32, wrap: bool) -> u64 { if wrap { std.num.max<f32>((w - 20.0) / (l.wide("0000000000", 12.0, look.MONO) / 10.0), 10.0).to_u64() } else { 0 } }
+fn log_tall(t: str, cols: u64) -> u64 { if cols == 0 || t.len <= cols { 1 } else { (t.len + cols - 1) / cols } }
+/// How many rows the first `n` lines are.
+fn log_rows(g: client.Log, cols: u64, n: u64) -> u64 {
+    if cols == 0 { return n }
+    let k: u64 = 0
+    for i in 0..std.num.min<u64>(n, g.lines.len()) { k += log_tall(g.lines[i], cols) }
+    k
+}
+
+// ---- keys
+
+/// A key for the view that's over a window, before the window has it. Escape closes the tab that's docked, then what's beside the table,
+/// then the view.
+pub fn took(mut s: views.Model, at: views.At, p: views.Press) -> bool {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return false }
+    let o = s.windows[w].over[n - 1].clone()
+    if !(o.area is .Resources) || !(o.kind is .Full) { return false }
+    let .Some(i) = s.areas.resources.frames.find_index(|f| f.at.pane == 0 && f.at.window == at.window && f.which.word() == o.what) else { return false }
+    key(mut s, i, p)
+}
+
+fn key(mut s: views.Model, i: u64, p: views.Press) -> bool {
+    let f = s.areas.resources.frames[i].clone()
+    match p {
+        .Escape => {
+            if f.paging { s.areas.resources.frames[i].paging = false; s.touch(.Resources); return true }
+            if f.dock.len() > 0 { shut_tab(mut s, i, f.on); s.touch(.Resources); return true }
+            if f.details is .Some(_) { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = ""; s.touch(.Resources); return true }
+            false
+        }
+        .Find => {
+            if f.tab() is .Some(k) { if f.dock[k].shell == 0 { finding(mut s, i, true); return true } }
+            s.focus(f.at.window, filter_id(s, f))
+            true
+        }
+        .Bigger => if f.which is .Databases { dbs_does(mut s, i, .Zoom(1)); s.touch(.Resources); true } else { false }
+        .Smaller => if f.which is .Databases { dbs_does(mut s, i, .Zoom(-1)); s.touch(.Resources); true } else { false }
+        .Normal => if f.which is .Databases { dbs_does(mut s, i, .Zoom(0)); s.touch(.Resources); true } else { false }
+        .Copy => if f.details is .Some(d) { let t = d.lines.copied(); if t == "" { false } else { s.app.call(.Resources, "copy", .Copy, t); true } } else { false }
+        .All => if std.mem.take(mut s.areas.resources.frames[i].details) is .Some(x) { let d = x; d.lines.select_all(); s.areas.resources.frames[i].details = .Some(move d); s.touch(.Resources); true } else { false }
+        _ => false
+    }
+}
+
+fn finding(mut s: views.Model, i: u64, on: bool) {
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+    s.areas.resources.frames[i].dock[k].finding = on
+    if on { s.focus(s.areas.resources.frames[i].at.window, find_id(s, s.areas.resources.frames[i])) }
+}
+
+// ---- done in it
+
+fn does(mut s: views.Model, n: u64, move e: Ev, mut cmds: ui.Cmds<views.Msg>) {
+    let .Some(i) = frame_at(s, n) else { return }
+    let at = s.areas.resources.frames[i].at
+    let kube = s.areas.resources.frames[i].which is .Kube
+    match move e {
+        .Space(name) => kube_space(mut s, i, name)
+        .SpacePick(name, add) => kube_space_picked(mut s, i, name, add)
+        .Spaces => kube_spaces(mut s, i, .None)
+        .Owner(id) => kube_owner(mut s, i, id)
+        .Box(name) => kube_box(mut s, i, name)
+        .Before => {
+            let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+            if s.areas.resources.frames[i].dock[k].dead { return }
+            s.areas.resources.frames[i].dock[k].before = !s.areas.resources.frames[i].dock[k].before
+            kube_log(mut s, i, s.areas.resources.frames[i].dock[k].n)
+        }
+        .ShareSort(k, by, name) => home_sort(mut s.areas.resources.frames[i].kube.home, k, by, name)
+        .Slide(k, by, most) => { let to = std.num.clamp<f32>(s.areas.resources.frames[i].kube.home.slid[k] + by, 0.0, most); s.areas.resources.frames[i].kube.home.slid[k] = to }
+        .Over(k, across) => { s.areas.resources.frames[i].kube.home.over = k; s.areas.resources.frames[i].kube.home.across = across }
+        .Delete => { let _ = s.shut(at); kube_delete(mut s, i) }
+        .Db(x) => dbs_does(mut s, i, move x)
+        .Watch => kube_watch(mut s, i)
+        .Contexts => if s.areas.resources.frames[i].live { kube_follow(mut s, i) }
+        .Pages => s.areas.resources.frames[i].paging = !s.areas.resources.frames[i].paging
+        .Page(key) => {
+            s.areas.resources.frames[i].paging = false
+            // (its row's dimmed: the cluster hasn't it)
+            if s.areas.resources.frames[i].side.any(|x| if x is .Page { key: k, off, .. } { k == key && off != "" } else { false }) { return }
+            if kube { kube_page(mut s, i, key); return }
+            s.areas.resources.frames[i].page = move key
+            s.areas.resources.frames[i].hide()
+            docker_load(mut s, i, false, true)
+        }
+        .Fold(title) => { let on = !s.app.prefs.has_name(.KubeFolded, title); s.app.prefs.set_name(.KubeFolded, title, on); s.app.keep_prefs() }
+        .Refresh => load(mut s, i, false)
+        .Again => try_again(mut s, i)
+        .Out => move_out(mut s, i)
+        .Shut => { let _ = s.shut(at) }
+        .Filter(ev) => typed(mut s, i, false, move ev, mut cmds)
+        .Find(ev) => typed(mut s, i, true, move ev, mut cmds)
+        .Blink(find, ns) => {
+            let l = s.look.clone()
+            s.areas.resources.frames[i].clock = std.num.max<u64>(s.areas.resources.frames[i].clock, ns)
+            if find { s.areas.resources.frames[i].find.tick(l, ns) } else { s.areas.resources.frames[i].filter.tick(l, ns) }
+            blink(s, i, find, mut cmds)
+        }
+        .Sort(c) => s.areas.resources.frames[i].table.sort(c)
+        .Value(c, v, add) => {
+            let left = s.areas.resources.frames[i].table.pick(c, v, add)
+            let t = s.areas.resources.frames[i].table.clone()
+            s.app.prefs.set_filter(if s.areas.resources.frames[i].which is .Docker { .Docker } else { .Kube }, t.page, t.columns[c].title, left)
+            s.app.keep_prefs()
+            s.areas.resources.frames[i].count(s.now())
+        }
+        .Row(id) => if kube { kube_pressed(mut s, i, id) } else { docker_select(mut s, i, id) }
+        .Logs(id) => if kube { kube_logs(mut s, i, id) } else { docker_logs(mut s, i, id) }
+        .Shell(id) => if kube { kube_shell(mut s, i, id) } else { docker_shell(mut s, i, id) }
+        .Act(what, id) => if kube { kube_ask(mut s, i, what == "force", id) } else { docker_act(mut s, i, what, id) }
+        .Remove(id) => { let _ = s.shut(at); docker_run(mut s, i, "remove", id) }
+        .Cancel => { let _ = s.shut(at) }
+        .Context(name) => if kube { kube_context(mut s, i, name) } else { docker_context(mut s, i, name) }
+        .Format(f) => { s.app.prefs.set_word(.DockerInspect, f); s.app.keep_prefs(); docker_inspect(mut s, i) }
+        .Hide => { s.areas.resources.frames[i].hide(); s.areas.resources.frames[i].kube.seen = "" }
+        .Lines(a) => {
+            let l = s.look.clone()
+            if std.mem.take(mut s.areas.resources.frames[i].details) is .Some(d) {
+                d.lines.on(a, l)
+                let hit = d.lines.hit
+                d.lines.hit = .None
+                s.areas.resources.frames[i].details = .Some(move d)
+                if hit is .Some(k) { kube_linked(mut s, i, k) }
+            }
+        }
+        .Tab(t) => {
+            s.areas.resources.frames[i].on = t
+            if s.areas.resources.frames[i].tab() is .Some(k) { if s.areas.resources.frames[i].dock[k].shell != 0 { s.focus(at.window, term_id(s, s.areas.resources.frames[i])) } }
+        }
+        .TabShut(t) => shut_tab(mut s, i, t)
+        .Follow => {
+            let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+            s.areas.resources.frames[i].dock[k].follow = !s.areas.resources.frames[i].dock[k].follow
+        }
+        .Wrap => { let on = !s.app.prefs.flag(.KubeLogWrap); s.app.prefs.set_flag(.KubeLogWrap, on); s.app.keep_prefs() }
+        .Finding => {
+            let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+            let on = s.areas.resources.frames[i].dock[k].finding
+            finding(mut s, i, !on)
+        }
+        .Said => if s.areas.resources.frames[i].body.clone() is .Wrong { title, why, fix, said, more } { s.areas.resources.frames[i].body = .Wrong { title, why, fix, said, more: !more } }
+        .Copy(text) => { s.app.call(.Resources, "copy", .Copy, text); s.areas.resources.frames[i].say(words.deps.copied_try_again(), s.now()) }
+        .Press(p) => { let _ = key(mut s, i, p) }
+        .Tick => {
+            if !s.areas.resources.frames[i].live { return }
+            ticks(mut s, i)
+            s.areas.resources.frames[i].count(s.now())
+            // (a page that can't be read isn't asked for again by itself: Try Again is there)
+            if !s.areas.resources.frames[i].loading && !s.areas.resources.frames[i].faulted { load(mut s, i, true) }
+        }
+    }
+}
+
+priv fn blink(s: views.Model, i: u64, find: bool, mut cmds: ui.Cmds<views.Msg>) {
+    let f = s.areas.resources.frames[i]
+    let next = if find { let e = f.find.clone(); e.next() } else { let e = f.filter.clone(); e.next() }
+    if next is .Some(d) { cmds.after(d, msg(f.at, f.n, .Blink(find, f.clock + d.ns.to_u64()))) }
+}
+
+priv fn typed(mut s: views.Model, i: u64, find: bool, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let l = s.look.clone()
+    let at = s.areas.resources.frames[i].at
+    let db = s.areas.resources.frames[i].which is .Databases
+    if db && ev.mods.shift { if ev.kind is .Key { key: .Enter, .. } { dbs_step(mut s, i, false); return } }
+    s.areas.resources.frames[i].clock = std.num.max<u64>(s.areas.resources.frames[i].clock, ev.time_ns)
+    let did = if find { s.areas.resources.frames[i].find.apply(l, move ev) } else { s.areas.resources.frames[i].filter.apply(l, move ev) }
+    match move did {
+        .Changed => if !find { refilter(mut s, i) }
+        .Send => if find { next_found(mut s, i) } else if db { dbs_step(mut s, i, true) }
+        .Escape => {
+            if find { finding(mut s, i, false); s.focus(at.window, hold_id(s, s.areas.resources.frames[i])) }
+            else if db && s.areas.resources.frames[i].filter.text != "" { s.areas.resources.frames[i].filter = views.parts.field(l, ""); refilter(mut s, i) }
+            else if !key(mut s, i, .Escape) { if at.pane == 0 { let _ = s.shut(at) } }
+            return
+        }
+        .Copy { text, cut } => { s.app.call(.Resources, "copy", .Copy, text); if cut && !find { refilter(mut s, i) } }
+        .Paste => s.app.call(.Resources, "paste ${s.areas.resources.frames[i].n} ${if find { "1" } else { "0" }}", .Paste, "")
+        .Tab { .. } => s.focus(at.window, hold_id(s, s.areas.resources.frames[i]))
+        _ => {}
+    }
+    blink(s, i, find, mut cmds)
+}
+
+fn pasted(mut s: views.Model, r: client.Reply) {
+    if r.op == "err" || r.error != "" { return }
+    let part = r.tag.splitn(" ", 3)
+    if part.len() < 3 { return }
+    let .Some(i) = frame_at(s, try { std.num.parse_u64(part[1])? } catch { _ => 0 }) else { return }
+    let text = client.text_at(std.json.Cursor.new(r.body), "text")
+    let l = s.look.clone()
+    if part[2] == "1" { let _ = s.areas.resources.frames[i].find.paste(text); s.areas.resources.frames[i].find.fit(l) }
+    else { let _ = s.areas.resources.frames[i].filter.paste(text); s.areas.resources.frames[i].filter.fit(l); refilter(mut s, i) }
+    s.touch(.Resources)
+}
+
+priv fn refilter(mut s: views.Model, i: u64) {
+    if s.areas.resources.frames[i].which is .Databases { dbs_find(mut s, i); return }
+    s.areas.resources.frames[i].table.query = s.areas.resources.frames[i].filter.text.trim().lower()
+    s.areas.resources.frames[i].table.settle()
+    s.areas.resources.frames[i].count(s.now())
+}
+
+priv fn next_found(mut s: views.Model, i: u64) {
+    let .Some(k) = s.areas.resources.frames[i].tab() else { return }
+    let q = s.areas.resources.frames[i].find.text.clone()
+    if s.areas.resources.frames[i].dock[k].log.next(q) is .Some(hit) { s.areas.resources.frames[i].dock[k].to = .Some(hit); s.areas.resources.frames[i].dock[k].follow = false }
+}

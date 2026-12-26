@@ -1,0 +1,975 @@
+/// A chat's Codex thread: its App Server's JSON-RPC, said as Claude Code's stream-json.
+namespace daemon.codex
+
+/// A permission mode Codex has.
+pub fn is_mode(mode: str) -> bool { mode == "default" || mode == "auto" || mode == "bypassPermissions" }
+
+pub fn codex_mode(mode: str) -> str { if is_mode(mode) { mode.clone() } else { "default" } }
+
+/// What a request of ours was for.
+pub enum Pending { Inject, Initialize, Open { resume: bool }, TurnStart, Steer { message: std.json.Value }, Interrupt }
+
+/// A request of its not answered yet: its id as it came, and what it asked.
+pub struct Asked { id: std.json.Value, params: std.json.Value }
+
+/// A thread's token totals: its input has its cached and cache-written ones in it, its output its reasoning.
+@derive(Copy)
+pub struct Tokens { input: i64 = 0, cached: i64 = 0, written: i64 = 0, output: i64 = 0 }
+
+/// What a chat's Codex thread starts with.
+pub struct Start {
+    pub cwd: str
+    pub model: str
+    pub resume: Option<str> = .None
+    pub effort: Option<str> = .None
+    pub fast: bool = false
+    pub ephemeral: bool = false
+    /// It only reads, whatever its mode: an app's Meta.
+    pub reads: bool = false
+    /// Its account's models, as last listed.
+    pub catalog: Vec<Choice> = []
+    pub mode: str = "default"
+    pub recover_empty: bool = false
+    pub profile: str = ""
+    /// Its MCP servers, as `servers_config` has them.
+    pub servers: Option<std.json.Value> = .None
+    pub instructions: str = ""
+    /// Folders it may write besides its own: a Bot's memory's.
+    pub writable: Vec<str> = []
+    /// The sandbox its policy demands.
+    pub within: Within = .Free
+    /// Whoever it's for has less than Host Write here.
+    pub forced: bool = false
+    /// What a plan's limits are read with, when there's a codex.
+    pub server: Option<AppServer> = .None
+}
+
+pub struct Thread {
+    pub now: f64 = 0.0
+    server: Option<AppServer>
+    profile: str
+    model: str
+    catalog: Vec<Choice>
+    read_only: bool
+    /// An app's Meta: what it asks to do beyond reading is declined, never put to the user.
+    reads: bool
+    mode: str
+    writable: Vec<str>
+    within: Within
+    /// The sandbox its turn was asked to have: what it has, once Codex takes the turn.
+    turn_sandbox: std.json.Value = daemon.js.null()
+    effort: Option<str>
+    fast: bool
+    recover_empty: bool
+    /// thread/start's and thread/resume's params.
+    params: std.json.Value
+    ids: u64 = 0
+    pending: Map<u64, Pending> = Map.new<u64, Pending>()
+    /// Its requests not answered yet, by their id as text.
+    asks: Map<str, Asked> = Map.new<str, Asked>()
+    inputs: Vec<std.json.Value> = []
+    voice_history: Vec<std.json.Value> = []
+    context_usage: Option<std.json.Value> = .None
+    last_text: str = ""
+    streams: Map<str, u64> = Map.new<str, u64>()
+    patches: Map<str, std.json.Value> = Map.new<str, std.json.Value>()
+    held: Map<str, str> = Map.new<str, str>()
+    tools: Set<str> = Set.new<str>()
+    steers: Vec<std.json.Value> = []
+    indices: u64 = 0
+    thread: Option<str> = .None
+    turn: Option<str> = .None
+    starting: bool = false
+    interrupting: bool = false
+    /// The permission mode changed while a turn went on: that turn's interrupted, and the work carried on at once as a
+    /// turn of the new mode's (Codex takes a sandbox and approval policy only as a turn starts, and what's sent while
+    /// one goes on is steered into it: BaudeInternal#697).
+    remode: bool = false
+    /// Stop pressed for the turn going on: a mode picked before it's over doesn't carry it on.
+    stopped: bool = false
+    /// The plan's limits as last said ("" for never), and when.
+    limits: str = ""
+    limits_at: f64 = 0.0
+    turn_at: f64 = 0.0
+    used_from: Option<Tokens> = .None
+    used: Option<Tokens> = .None
+    said: Map<str, Notice> = Map.new<str, Notice>()
+    continuing: bool = false
+    broken: bool = false
+    /// A turn's end waiting on its limits being read.
+    completing: Option<std.json.Value> = .None
+    /// When the usage limit that stopped its turn resets, for the host to go on then.
+    reset: Option<f64> = .None
+    /// The item whose picture's being read, to be its Read's result.
+    viewing: str = ""
+}
+
+// ---- how it may act
+
+priv fn sandbox_policy(mode: str, read_only: bool, writable: Vec<str>, within: Within) -> std.json.Value {
+    let held = within != .Free
+    if read_only || within == .ReadOnly { return daemon.js.obj([("type", daemon.js.s("readOnly")), ("networkAccess", daemon.js.b(false))]) }
+    if mode == "bypassPermissions" && !held { return daemon.js.obj([("type", daemon.js.s("dangerFullAccess"))]) }
+    daemon.js.obj([
+        ("type", daemon.js.s("workspaceWrite")), ("writableRoots", daemon.js.texts(writable)), ("networkAccess", daemon.js.b(false)),
+        ("excludeTmpdirEnvVar", daemon.js.b(held)), ("excludeSlashTmp", daemon.js.b(held)),
+    ])
+}
+
+/// Who approves, and its sandbox: a thread's, or a turn's. Manual and automatic review use the same workspace sandbox.
+/// In a sandbox its policy demands nothing's asked: what's approved runs outside it.
+pub fn permission_params(mode: str, turn: bool, given_read_only: bool, writable: Vec<str>, within: Within) -> Vec<(str, std.json.Value)> {
+    let held = within != .Free
+    let read_only = given_read_only || within == .ReadOnly
+    let full = mode == "bypassPermissions" && !read_only && !held
+    let reviewer = if mode == "auto" && !read_only && !held { "auto_review" } else { "user" }
+    let out: Vec<(str, std.json.Value)> = [("approvalPolicy", daemon.js.s(if full || held { "never" } else { "on-request" })), ("approvalsReviewer", daemon.js.s(reviewer))]
+    if turn { out.push(("sandboxPolicy", sandbox_policy(mode, read_only, writable, within))) }
+    else { out.push(("sandbox", daemon.js.s(if read_only { "read-only" } else if full { "danger-full-access" } else { "workspace-write" }))) }
+    out
+}
+
+/// The host's tool servers ({name: {command, args, env, url}}) as a Codex thread's mcp_servers config: each tool run
+/// without asking, as claude's --allowedTools has them, but for the mesh's that run code here (`asked`), asked about as
+/// a command is but in full access; chat's and the mesh's given as long as their longest wait. `.None` for none.
+pub fn servers_config(servers: std.json.Value, mode: str, asked: Vec<str>, chat_wait_s: u64, mesh_wait_s: u64) -> Option<std.json.Value> {
+    if !servers.is_object() || servers.len() == 0 { return .None }
+    let names = keys_of(servers)
+    names.sort()
+    let out: Vec<(str, std.json.Value)> = []
+    for name in names {
+        let .Some(entry) = servers.get_view(name) else { continue }
+        let one: Vec<(str, std.json.Value)> = []
+        for key in ["command", "args", "env", "url"] { if daemon.js.some(entry, key) is .Some(v) { one.push((key.clone(), v.to_owned())) } }
+        one.push(("default_tools_approval_mode", daemon.js.s("approve")))
+        if name == "chat" { one.push(("tool_timeout_sec", daemon.js.n(chat_wait_s + 60))) }
+        if name == "mesh" {
+            one.push(("tool_timeout_sec", daemon.js.n(mesh_wait_s + 60)))
+            if codex_mode(mode) != "bypassPermissions" {
+                let sorted = asked.clone()
+                sorted.sort()
+                let prompt: Vec<(str, std.json.Value)> = []
+                for t in sorted { prompt.push((t.clone(), daemon.js.obj([("approval_mode", daemon.js.s("prompt"))]))) }
+                one.push(("tools", daemon.js.obj(move prompt)))
+            }
+        }
+        out.push((name.clone(), daemon.js.obj(move one)))
+    }
+    .Some(daemon.js.obj(move out))
+}
+
+pub fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for at in 0..v.len() { out.push(keys.get(at).clone()) } }
+    out
+}
+
+pub fn Thread.of(start: Start) -> Thread {
+    let read_only = start.ephemeral || start.reads
+    let mode = if read_only { "default" } else { codex_mode(start.mode) }
+    let effort = effort_of(start.catalog, start.model, start.effort)
+    let config: Vec<(str, std.json.Value)> = []
+    let instructions = start.instructions.clone()
+    if start.servers is .Some(servers) {
+        if servers.len() > 0 {
+            config.push(("mcp_servers", servers.clone()))
+            for name in ["voice", "frames", "app"] {
+                if servers.get_view(name).is_none() { continue }
+                if instructions.len > 0 { instructions.push("\n\n") }
+                instructions.push("When the user asks to transfer or end a Baude voice call, use the voice tool on the $name MCP server. Use action meta to open Meta Shell, list to find bots, switch to transfer to one, or end to hang up. Only report success after the tool confirms it.")
+                break
+            }
+        }
+    }
+    // (the folders it may write besides its own: only where it writes in a workspace sandbox)
+    let held = start.within != .Free
+    if held {
+        // (said whole: what the account's own config.toml loosens isn't its policy's)
+        config.push(("sandbox_workspace_write", daemon.js.obj([
+            ("writable_roots", daemon.js.texts(start.writable)), ("network_access", daemon.js.b(false)),
+            ("exclude_tmpdir_env_var", daemon.js.b(true)), ("exclude_slash_tmp", daemon.js.b(true)),
+        ])))
+    } else if !read_only && start.writable.len() > 0 && mode != "bypassPermissions" {
+        config.push(("sandbox_workspace_write", daemon.js.obj([("writable_roots", daemon.js.texts(start.writable))])))
+    }
+    let p: Vec<(str, std.json.Value)> = [("serviceTier", daemon.js.null()), ("cwd", daemon.js.s(start.cwd))]
+    for x in move permission_params(mode, false, read_only, [], start.within) { p.push(move x) }
+    if start.model != "codex/default" { p.push(("model", daemon.js.s(codex_id(start.model)))) }
+    if start.resume is .Some(id) { p.push(("threadId", daemon.js.s(id))); p.push(("excludeTurns", daemon.js.b(true))) }
+    else if start.ephemeral { p.push(("ephemeral", daemon.js.b(true))) }
+    if config.len() > 0 { p.push(("config", daemon.js.obj(move config))) }
+    if instructions.len > 0 { p.push(("developerInstructions", daemon.js.s(instructions))) }
+    let fast = start.fast && (fast_support(start.catalog, start.model) ?? true)
+    Thread {
+        server: start.server.clone()
+        profile: start.profile.clone()
+        model: start.model.clone()
+        catalog: start.catalog.clone()
+        read_only
+        reads: start.reads
+        mode
+        writable: start.writable.clone()
+        within: start.within
+        effort
+        fast
+        recover_empty: start.recover_empty
+        params: daemon.js.obj(move p)
+    }
+}
+
+/// "codex/gpt-5.5" as Codex names it.
+pub fn codex_id(model: str) -> str { if model.starts_with("codex/") { model[6..model.len].clone() } else { model.clone() } }
+
+/// What can't be sent to it, and why.
+pub struct Unsendable { pub why: str }
+
+priv fn input_text(text: str) -> std.json.Value { daemon.js.obj([("type", daemon.js.s("text")), ("text", daemon.js.s(text)), ("text_elements", daemon.js.list([]))]) }
+
+/// A user message's content as a turn's input, or why it can't be one.
+pub fn user_input(content: std.json.Value) -> std.json.Value fails { Unsendable } {
+    if content.as_str() is .Some(text) { return daemon.js.list([input_text(text)]) }
+    if !content.is_array() { fail Unsendable { why: "Codex input must be text or a list of content blocks" } }
+    let items: Vec<std.json.Value> = []
+    for at in 0..content.len() {
+        let .Some(block) = content.at_view(at) else { break }
+        if !block.is_object() { fail Unsendable { why: "Invalid Codex content block" } }
+        let kind = daemon.js.said_in(block, "type")
+        if kind == "text" && daemon.js.opt_text(block, "text").is_some() { items.push(input_text(daemon.js.text_in(block, "text"))); continue }
+        if kind != "image" { fail Unsendable { why: "Codex does not support ${if kind.len > 0 { kind } else { "None" }} attachments in Baude" } }
+        let .Some(source) = block.get_view("source") else { fail Unsendable { why: "Codex images must have a base64 source" } }
+        let whole = daemon.js.text_in(source, "type") == "base64" && daemon.js.opt_text(source, "media_type").is_some() && daemon.js.opt_text(source, "data").is_some()
+        if !whole { fail Unsendable { why: "Codex images must have a base64 source" } }
+        let url = "data:${daemon.js.text_in(source, "media_type")};base64,${daemon.js.text_in(source, "data")}"
+        items.push(daemon.js.obj([("type", daemon.js.s("image")), ("url", daemon.js.s(url))]))
+    }
+    daemon.js.list(move items)
+}
+
+priv fn input_of(message: std.json.Value) -> std.json.Value fails { Unsendable } {
+    let .Some(m) = daemon.js.some(message, "message") else { fail Unsendable { why: "'message'" } }
+    let .Some(content) = daemon.js.some(m, "content") else { fail Unsendable { why: "'content'" } }
+    user_input(content)?
+}
+
+/// What a turn carried on under a new permission mode starts with: that the mode changed, what it lets the agent do
+/// now, and to carry on (BaudeInternal#697).
+priv fn remode_note(mode: str) -> std.json.Value {
+    let now = if mode == "bypassPermissions" { "Bypass Permissions: no sandbox, and nothing is asked first" }
+        else if mode == "auto" { "Auto: in the workspace sandbox, with Codex's reviewer approving anything outside it" }
+        else { "Manual: in the workspace sandbox, asking the person before anything outside it" }
+    let text = "(Baude: the person changed this chat's permissions to $now. Carry on with what you were doing, and retry anything the old permissions stopped.)"
+    daemon.js.obj([("message", daemon.js.obj([("content", daemon.js.s(text))]))])
+}
+
+// ---- what it's sent
+
+priv fn Thread.rpc(mut w: Thread, mut io: Io, method: str, move params: std.json.Value, move then: Pending) {
+    w.ids += 1
+    w.pending.insert(w.ids, move then)
+    write(mut io, daemon.js.obj([("id", daemon.js.n(w.ids)), ("method", daemon.js.s(method)), ("params", move params)]))
+}
+
+priv fn refuse_request(mut io: Io, rid: std.json.Value, message: str) {
+    let error = daemon.js.obj([("code", daemon.js.i(-32601)), ("message", daemon.js.s(message))])
+    write(mut io, daemon.js.obj([("id", rid.clone()), ("error", move error)]))
+}
+
+pub fn Thread.start(mut w: Thread, mut io: Io) {
+    let client = daemon.js.obj([("name", daemon.js.s("baude")), ("version", daemon.js.s("0.1"))])
+    w.rpc(mut io, "initialize", daemon.js.obj([("clientInfo", move client)]), .Initialize)
+}
+
+priv fn tier(fast: bool) -> std.json.Value { if fast { daemon.js.s("priority") } else { daemon.js.null() } }
+
+priv fn Thread.open(mut w: Thread, mut io: Io) {
+    let resume = w.params.get_view("threadId").is_some()
+    let params = w.params.clone()
+    // (said even as null: left out, it's as the CLI or the resumed thread has it)
+    daemon.js.put(mut params, "serviceTier", tier(w.fast))
+    w.rpc(mut io, if resume { "thread/resume" } else { "thread/start" }, move params, .Open { resume })
+}
+
+priv fn Thread.injecting(w: Thread) -> bool {
+    for p in w.pending.values_view() { if p is .Inject { return true } }
+    false
+}
+
+/// Its next message run as a turn, if none's going.
+priv fn Thread.advance(mut w: Thread, mut io: Io) {
+    while w.thread.is_some() && w.turn.is_none() && !w.starting && !w.injecting() {
+        if w.voice_history.len() > 0 {
+            let items = std.mem.take(mut w.voice_history)
+            let params = daemon.js.obj([("threadId", daemon.js.s_or_null(w.thread)), ("items", daemon.js.list(move items))])
+            w.rpc(mut io, "thread/inject_items", move params, .Inject)
+            return
+        }
+        if w.inputs.len() == 0 { return }
+        let msg = w.inputs.remove(0) ?? daemon.js.null()
+        match (try input_of(msg)) {
+            .Err(e) => w.result(mut io, .Some(e.why.clone()), false, daemon.js.i(0)),
+            .Ok(input) => { w.turn_start(mut io, msg, input); return }
+        }
+    }
+}
+
+/// (a changed setting applies from the next turn, without interrupting or restarting work already billed)
+priv fn Thread.turn_start(mut w: Thread, mut io: Io, msg: std.json.Value, input: std.json.Value) {
+    let p: Vec<(str, std.json.Value)> = [("serviceTier", tier(w.fast)), ("threadId", daemon.js.s_or_null(w.thread)), ("input", input.clone())]
+    let uuid = daemon.js.said_in(msg, "uuid")
+    if uuid.len > 0 { p.push(("clientUserMessageId", daemon.js.s(uuid))) }
+    let model = if w.model != "codex/default" { codex_id(w.model) } else { resolved(w.catalog, w.model) }
+    if model.len > 0 { p.push(("model", daemon.js.s(model))) }
+    if w.effort is .Some(effort) { if effort.len > 0 { p.push(("effort", daemon.js.s(effort))) } }
+    for x in move permission_params(w.mode, true, w.read_only, w.writable, w.within) { p.push(move x) }
+    w.turn_sandbox = sandbox_policy(w.mode, w.read_only, w.writable, w.within)
+    w.starting = true
+    w.forget(.Error) // (a turn's own: one that comes back on a later turn is said again)
+    w.forget(.Raw)
+    w.rpc(mut io, "turn/start", daemon.js.obj(move p), .TurnStart)
+}
+
+/// A message sent at the turn going on given to it (turn/steer): Codex takes it in as the turn goes on, with no turn
+/// of its own; one the turn's over before it's taken (or that Codex won't take into it) runs as the next turn.
+priv fn Thread.steer(mut w: Thread, mut io: Io, msg: std.json.Value) {
+    match (try input_of(msg)) {
+        .Err(_) => w.refused(mut io, msg), // (said as the turn it runs as fails)
+        .Ok(input) => {
+            let p: Vec<(str, std.json.Value)> = [("threadId", daemon.js.s_or_null(w.thread)), ("expectedTurnId", daemon.js.s_or_null(w.turn)), ("input", input.clone())]
+            let uuid = daemon.js.said_in(msg, "uuid")
+            if uuid.len > 0 { p.push(("clientUserMessageId", daemon.js.s(uuid))) }
+            w.rpc(mut io, "turn/steer", daemon.js.obj(move p), .Steer { message: msg.clone() })
+        }
+    }
+}
+
+priv fn Thread.refused(mut w: Thread, mut io: Io, msg: std.json.Value) {
+    w.inputs.push(msg.clone())
+    w.advance(mut io)
+}
+
+priv fn Thread.interrupt(mut w: Thread, mut io: Io) {
+    w.interrupting = w.turn.is_none() && (w.starting || w.inputs.len() > 0)
+    if w.turn.is_none() { return }
+    let params = daemon.js.obj([("threadId", daemon.js.s_or_null(w.thread)), ("turnId", daemon.js.s_or_null(w.turn))])
+    w.rpc(mut io, "turn/interrupt", move params, .Interrupt)
+}
+
+// ---- what it says
+
+priv fn Thread.result(mut w: Thread, mut io: Io, error: Option<str>, interrupted: bool, move duration: std.json.Value) {
+    let usage = turn_usage(w.used_from, w.used)
+    w.used_from = .None
+    w.used = .None
+    turn_result(mut io, w.last_text, error, interrupted, move duration, move usage)
+}
+
+/// It can't go on: its start refused, the turn ended with why, and it's stopped.
+priv fn Thread.fail(mut w: Thread, mut io: Io, error: str) {
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("_stopping"))]))
+    reply_error(mut io, daemon.js.s(INIT_RID), error)
+    w.result(mut io, .Some(error.clone()), false, daemon.js.i(0))
+    io.kill = true
+}
+
+/// The chat's model, its id and its name, once it's known which the default is.
+priv fn Thread.current_model(w: Thread) -> Option<(str, str)> {
+    let model = w.model.clone()
+    if model == "codex/default" {
+        let id = resolved(w.catalog, model)
+        if id.len == 0 { return .None }
+        model = "codex/$id"
+    }
+    let name = codex_id(model)
+    for c in w.catalog { if c.value == model && c.name.len > 0 { name = c.name.clone(); break } }
+    .Some((codex_id(model), name))
+}
+
+/// A line of its log.
+pub fn Thread.notice(mut w: Thread, line: str, mut io: Io) {
+    // (the lines an error's ':' said follow: its one line says what's wrong, BaudeInternal#322)
+    if w.continuing && line.trim().len > 0 && log_record(without_ansi(line)).is_none() { return }
+    w.continuing = continues(line)
+    let .Some(notice) = stderr_notice(line, w.current_model()) else { return }
+    let (kind, text) = move notice
+    if w.said.contains(text) { return } // (each once: Codex repeats its warnings for every request)
+    w.said.insert(text.clone(), kind)
+    stderr(mut io, text)
+}
+
+priv fn Thread.forget(mut w: Thread, kind: Notice) {
+    let gone: Vec<str> = []
+    w.said.for_each { text, k => if k == kind { gone.push(text.clone()) } }
+    for text in gone { let _ = w.said.remove(text) }
+}
+
+/// A message without what it must have, or with something else there.
+pub struct Odd { why: str }
+
+priv fn missing(key: str) -> Odd { Odd { why: "missing field \"$key\"" } }
+
+priv fn need(v: std.json.Value, key: str) -> str fails { Odd } {
+    let .Some(m) = daemon.js.some(v, key) else { fail missing(key) }
+    daemon.js.said(m)
+}
+
+priv fn is_id(v: std.json.Value) -> bool { v.is_str() || v.as_i64().is_some() }
+
+/// A message's member that's an object: an empty one for none.
+pub fn part(msg: std.json.Value, key: str) -> std.json.Value {
+    if msg.get_view(key) is .Some(p) { if p.is_object() { return p.to_owned() } }
+    nothing()
+}
+
+/// A message's member, whatever it is: null for none.
+pub fn member(msg: std.json.Value, key: str) -> std.json.Value { if msg.get_view(key) is .Some(p) { p.to_owned() } else { .Null } }
+
+/// A line of its stdout.
+pub fn Thread.out(mut w: Thread, line: str, mut io: Io) {
+    if w.broken { return }
+    let .Some(msg) = daemon.js.message(line) else {
+        // (JSON that isn't a message is passed over; anything else is its log, on stdout)
+        if daemon.js.parse(line).is_none() { w.notice(line, mut io) }
+        return
+    }
+    let method = daemon.js.text_in(msg, "method")
+    let why = try { if method.len > 0 { w.event(mut io, method, msg)? } else { w.answered(mut io, msg)? }; "" } catch { Odd { why } => why }
+    if why.len > 0 {
+        w.fail(mut io, "Invalid Codex response: $why")
+        w.broken = true // (its stdin closed, its end waited for)
+        io.close = true
+    }
+}
+
+priv fn Thread.event(mut w: Thread, mut io: Io, method: str, msg: std.json.Value) fails { Odd } {
+    let params = part(msg, "params")
+    let rid: std.json.Value = if msg.get_view("id") is .Some(id) { if is_id(id) { id.to_owned() } else { .Null } } else { .Null }
+    if daemon.js.some(params, "threadId") is .Some(of) {
+        let ours = if of.as_str() is .Some(id) { id == (w.thread.clone() ?? "") } else { false }
+        if !ours {
+            if !rid.is_null() { refuse_request(mut io, rid, "Request is for a different Codex thread") }
+            return
+        }
+    }
+    if !rid.is_null() { w.approval(mut io, method, rid, params); return }
+    if method == "turn/started" {
+        let .Some(turn) = daemon.js.some(params, "turn") else { fail missing("turn") }
+        w.turn = .Some(need(turn, "id")?)
+        w.turn_at = w.now
+        w.starting = false
+        if w.interrupting { w.interrupt(mut io) }
+        else { let steers = std.mem.take(mut w.steers); for m in steers { w.steer(mut io, m) } }
+        if !w.remode { w.steers.clear() } // (interrupted for a new mode: what was sent meanwhile runs after it, as finish has it)
+        system(mut io, "codex_turn_started", [("session_id", daemon.js.s_or_null(w.thread))])
+    } else if method == "turn/completed" {
+        let .Some(turn) = daemon.js.some(params, "turn") else { fail missing("turn") }
+        let (error, status) = completed_error(turn)
+        if error.is_some() && status != "interrupted" {
+            if w.stopped_by_limit(turn) is .Some(ask) { w.completing = .Some(turn.to_owned()); io.jobs.push(ask.clone()); return }
+        }
+        w.finish(mut io, error, duration_of(turn), status == "interrupted")
+    } else if method == "account/rateLimits/updated" {
+        if daemon.js.some(params, "rateLimits") is .Some(limits) { if limits.is_object() { w.limited(mut io, limits) } }
+    } else if method == "thread/tokenUsage/updated" {
+        w.used_tokens(mut io, part(params, "tokenUsage"))
+    } else if method == "item/agentMessage/delta" {
+        let item = need(params, "itemId")?
+        let .Some(delta) = daemon.js.some(params, "delta") else { fail missing("delta") }
+        let .Some(text) = delta.as_str() else { fail Odd { why: "can only concatenate str" } }
+        w.delta(mut io, item, text, false)
+    } else if method == "item/started" || method == "item/completed" {
+        let .Some(item) = daemon.js.some(params, "item") else { fail missing("item") }
+        w.item(mut io, item, method == "item/completed")?
+    } else if method == "serverRequest/resolved" {
+        if params.get_view("requestId") is .Some(id) { let _ = w.asks.remove(daemon.js.said(id)) }
+    }
+}
+
+priv fn Thread.limited(mut w: Thread, mut io: Io, limits: std.json.Value) {
+    let raw = daemon.js.line_of(limits)
+    if of_codex(limits) { w.limits = raw.clone(); w.limits_at = w.now }
+    if !daemon.accounts.codex_exhausted(std.json.Cursor.new(raw)) { return }
+    // (its subscription used up: the host disables it, and stops its chats)
+    let reset: std.json.Value = if limits_reset(raw) is .Some(at) { daemon.js.f(at) } else { .Null }
+    emit(mut io, daemon.js.obj([("type", daemon.js.s("_codex_exhausted")), ("reset", move reset), ("profile", daemon.js.s(w.profile))]))
+}
+
+priv fn tokens(v: std.json.Value) -> Tokens {
+    Tokens {
+        input: daemon.js.num_in(v, "inputTokens").to_i64()
+        cached: daemon.js.num_in(v, "cachedInputTokens").to_i64()
+        written: daemon.js.num_in(v, "cacheWriteInputTokens").to_i64()
+        output: daemon.js.num_in(v, "outputTokens").to_i64()
+    }
+}
+
+priv fn positive(n: i64) -> i64 { std.num.max<i64>(n, 0) }
+
+/// A turn's tokens, the thread's totals before it and after: input not read from a cache or written to it apart from
+/// those that were.
+priv fn turn_usage(before: Option<Tokens>, after: Option<Tokens>) -> std.json.Value {
+    let a = before ?? Tokens {}
+    let z = after ?? a
+    let input = positive(z.input - a.input)
+    let cached = positive(z.cached - a.cached)
+    let written = positive(z.written - a.written)
+    daemon.js.obj([
+        ("input_tokens", daemon.js.i(positive(input - cached - written))), ("cache_read_input_tokens", daemon.js.i(cached)),
+        ("cache_creation_input_tokens", daemon.js.i(written)), ("output_tokens", daemon.js.i(positive(z.output - a.output))),
+    ])
+}
+
+priv fn Thread.used_tokens(mut w: Thread, mut io: Io, usage: std.json.Value) {
+    let .Some(last) = daemon.js.some(usage, "last") else { return }
+    if !last.is_object() { return }
+    if daemon.js.some(usage, "total") is .Some(total) {
+        if total.is_object() {
+            let t = tokens(total)
+            let l = tokens(last)
+            if w.used_from.is_none() {
+                w.used_from = .Some(Tokens { input: t.input - l.input, cached: t.cached - l.cached, written: t.written - l.written, output: t.output - l.output })
+            }
+            w.used = .Some(t)
+        }
+    }
+    let .Some(used) = daemon.js.opt_int(last, "totalTokens") else { return }
+    let said = daemon.js.obj([("totalTokens", daemon.js.i(used)), ("maxTokens", number(usage, "modelContextWindow")), ("showWithoutLimit", daemon.js.b(true))])
+    w.context_usage = .Some(said.clone())
+    system(mut io, "codex_context", [("usage", move said)])
+}
+
+/// How long a turn took (0 if it doesn't say).
+priv fn duration_of(turn: std.json.Value) -> std.json.Value {
+    if turn.get_view("durationMs") is .Some(d) { if d.is_number() && daemon.js.truthy(d) { return d.to_owned() } }
+    daemon.js.i(0)
+}
+
+/// (its error, its status) of a turn's turn/completed.
+priv fn completed_error(turn: std.json.Value) -> (Option<str>, str) {
+    let status = daemon.js.said_in(turn, "status")
+    if turn.get_view("error") is .Some(e) {
+        let message = daemon.js.said_in(e, "message")
+        if message.len > 0 { return (.Some(message), status) }
+    }
+    if status.len > 0 && status != "completed" { return (.Some(status.clone()), status) }
+    (.None, status)
+}
+
+/// Whether Codex's kind of error (its name, or an object named by it) says a usage limit stopped the turn.
+priv fn says_limit(turn: std.json.Value) -> bool {
+    let .Some(info) = daemon.js.deep(turn, "error.codexErrorInfo") else { return false }
+    if info.as_str() is .Some(name) { return name.contains("usageLimitExceeded") }
+    for key in keys_of(info) { if key.contains("usageLimitExceeded") { return true } }
+    false
+}
+
+/// The plan's limits asked for, where a failed turn's error says a usage limit stopped it and none's been read since
+/// it began; else the reset's worked out now and `.None`.
+priv fn Thread.stopped_by_limit(mut w: Thread, turn: std.json.Value) -> Option<Ask> {
+    let said = says_limit(turn)
+    let fresh = if w.limits_at >= w.turn_at { w.limits.clone() } else { "" }
+    if fresh.len == 0 && said { if w.server is .Some(server) { return .Some(.CodexLimits { server: server.clone() }) } }
+    w.reset = reset_of(said, fresh)
+    .None
+}
+
+/// What one of its jobs came back with (`Ask`).
+pub fn Thread.back(mut w: Thread, answer: std.json.Value, mut io: Io) {
+    if w.viewing.len > 0 {
+        let id = std.mem.take(mut w.viewing)
+        let error = daemon.js.text_in(answer, "error")
+        if error.len > 0 { tool_result(mut io, "", id, daemon.js.s(error), true) }
+        else { tool_result(mut io, "", id, daemon.js.list([image_block(daemon.js.text_in(answer, "media_type"), daemon.js.text_in(answer, "data"))]), false) }
+        return
+    }
+    let .Some(turn) = std.mem.take(mut w.completing) else { return }
+    let fresh = if daemon.js.some(answer, "fresh") is .Some(f) { daemon.js.line_of(f) } else { "" }
+    w.reset = reset_of(true, fresh)
+    let (error, status) = completed_error(turn)
+    w.finish(mut io, error, duration_of(turn), status == "interrupted")
+}
+
+priv fn Thread.finish(mut w: Thread, mut io: Io, error: Option<str>, move duration: std.json.Value, interrupted: bool) {
+    if w.reset is .Some(at) { emit(mut io, daemon.js.obj([("type", daemon.js.s("_limit_reset")), ("reset", daemon.js.f(at))])) }
+    w.reset = .None
+    w.turn = .None
+    w.interrupting = false
+    w.streams.clear()
+    w.held.clear()
+    w.tools.clear()
+    w.patches.clear()
+    w.asks.clear()
+    let carried = w.remode && interrupted
+    w.remode = false
+    w.stopped = false
+    let next: Vec<std.json.Value> = []
+    // (interrupted for a new mode: no end said, as the work goes on at once as a turn of the new mode's, told why; what
+    // was steered into the old one follows it)
+    if carried { next.push(remode_note(w.mode)) } else { w.result(mut io, error, interrupted, move duration) }
+    w.last_text = ""
+    w.starting = false
+    for m in move std.mem.take(mut w.steers) { next.push(move m) } // (sent as a turn that never started was: turns of their own)
+    for m in move std.mem.take(mut w.inputs) { next.push(move m) }
+    w.inputs = move next
+    w.advance(mut io)
+}
+
+/// Streamed text of an item's, sent on with its directives said as the finished reply says them: a line that may be one
+/// held till it's whole; `done`: the item's finished, what's held sent.
+priv fn Thread.delta(mut w: Thread, mut io: Io, item: str, given: str, done: bool) {
+    let text = "${w.held.remove(item) ?? ""}$given"
+    if !done {
+        let start: u64 = if text.contains("\n") { (text.rfind("\n") ?? 0) + 1 } else { 0 }
+        let line = text[start..text.len].clone()
+        let tail = line.trim_start()
+        let cut = text.len
+        if line.len > 0 && (tail.len == 0 || tail == ":" || tail.starts_with("::")) { cut = start }
+        else if citation_begun(line) is .Some(at) { cut = start + at } // (held till it's closed, so it's never seen half drawn)
+        if cut < text.len {
+            w.held.insert(item.clone(), text[cut..text.len].clone())
+            text = text[0..cut].clone()
+        }
+    }
+    let said = directives(text)
+    if said.len == 0 { return }
+    if !w.streams.contains(item) {
+        w.streams.insert(item.clone(), w.indices)
+        w.indices += 1
+        message_start(mut io, item)
+        block_start(mut io, w.indices - 1, "text")
+    }
+    block_delta(mut io, w.streams.get(item) ?? 0, "text", said)
+}
+
+priv fn Thread.item(mut w: Thread, mut io: Io, item: std.json.Value, completed: bool) fails { Odd } {
+    let kind = need(item, "type")?
+    let id = need(item, "id")?
+    if kind == "contextCompaction" {
+        // (its conversation compacted: marked in the chat as Claude Code's is, #324)
+        if !completed { system(mut io, "status", [("status", daemon.js.s("compacting"))]); return }
+        system(mut io, "status", [("status", daemon.js.null()), ("compact_result", daemon.js.s("success"))])
+        system(mut io, "compact_boundary", [("compact_metadata", daemon.js.obj([("trigger", daemon.js.s("auto"))]))])
+    } else if completed && (kind == "agentMessage" || kind == "plan") {
+        if w.held.contains(id) { w.delta(mut io, id, "", true) }
+        if item.get_view("text").is_none() { fail missing("text") }
+        let text = directives(daemon.js.text_in(item, "text"))
+        if kind == "agentMessage" { w.last_text = text.clone() }
+        assistant(mut io, "", id, [text_block(text)])
+    } else if completed && kind == "reasoning" {
+        let parts: Vec<str> = []
+        if item.get_view("summary") is .Some(summary) {
+            if summary.is_array() { for at in 0..summary.len() { if summary.at_view(at) is .Some(x) { parts.push(daemon.js.said(x)) } } }
+        }
+        if parts.len() > 0 { assistant(mut io, "", id, [thinking_block(std.text.join(parts, "\n"))]) }
+    } else if completed && kind == "imageView" {
+        // (Codex looked at a picture: a Read of it, the picture its result, as Claude Code's Read of an image is)
+        let .Some(path) = daemon.js.opt_text(item, "path") else { return }
+        if !w.tools.insert(id.clone()) { return }
+        assistant(mut io, "", id, [tool_block(id, "Read", daemon.js.obj([("file_path", daemon.js.s(path))]))])
+        w.viewing = id
+        io.jobs.push(.Picture { path })
+    } else if completed && kind == "webSearch" {
+        w.searched(mut io, item, id)
+    } else {
+        let .Some(call) = tool_of(kind, item) else { return }
+        let (name, input, output) = move call
+        if kind == "fileChange" && !completed {
+            if daemon.js.some(item, "changes").is_none() { fail missing("changes") }
+            w.patches.insert(id.clone(), changes_of(item))
+        }
+        if completed { let _ = w.patches.remove(id) }
+        if w.tools.insert(id.clone()) { assistant(mut io, "", id, [tool_block(id, name, move input)]) }
+        if completed {
+            let status = daemon.js.text_in(item, "status")
+            tool_result(mut io, "", id, move output, status == "failed" || status == "declined" || daemon.js.truthy_in(item, "exitCode"))
+        }
+    }
+}
+
+priv fn Thread.searched(mut w: Thread, mut io: Io, item: std.json.Value, id: str) {
+    let query = daemon.js.text_in(item, "query")
+    if query.len == 0 { query = daemon.js.text_in(part(item, "action"), "query") }
+    if w.tools.insert(id.clone()) { assistant(mut io, "", id, [tool_block(id, "WebSearch", daemon.js.obj([("query", daemon.js.s(query))]))]) }
+    let found: Vec<str> = []
+    if item.get_view("results") is .Some(results) {
+        for at in 0..results.len() {
+            let .Some(r) = results.at_view(at) else { break }
+            let url = daemon.js.text_in(r, "url")
+            let title = daemon.js.text_in(r, "title")
+            if url.len > 0 { found.push("- [${if title.len > 0 { title } else { url.clone() }}]($url)") }
+        }
+    }
+    tool_result(mut io, "", id, daemon.js.s(std.text.join(found, "\n")), false)
+}
+
+/// An item's file changes, each its path, what's done to it and its diff; none if one of them isn't that.
+priv fn changes_of(item: std.json.Value) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    let .Some(changes) = item.get_view("changes") else { return daemon.js.list([]) }
+    if !changes.is_array() { return daemon.js.list([]) }
+    for at in 0..changes.len() {
+        let .Some(c) = changes.at_view(at) else { break }
+        if !c.is_object() { return daemon.js.list([]) }
+        let one: Vec<(str, std.json.Value)> = [("path", daemon.js.s(daemon.js.text_in(c, "path")))]
+        if daemon.js.some(c, "kind") is .Some(kind) {
+            if kind.is_str() { one.push(("kind", kind.to_owned())) }
+            else {
+                let k: Vec<(str, std.json.Value)> = [("type", daemon.js.s(daemon.js.text_in(kind, "type")))]
+                if daemon.js.opt_text(kind, "move_path") is .Some(to) { k.push(("move_path", daemon.js.s(to))) }
+                one.push(("kind", daemon.js.obj(move k)))
+            }
+        }
+        if daemon.js.opt_text(c, "diff") is .Some(diff) { one.push(("diff", daemon.js.s(diff))) }
+        out.push(daemon.js.obj(move one))
+    }
+    daemon.js.list(move out)
+}
+
+priv fn said_or_null(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(m) { daemon.js.said(m) } else { "null" } }
+
+/// An item that's a tool call: (its Claude Code name, its input, its result's content).
+priv fn tool_of(kind: str, item: std.json.Value) -> Option<(str, std.json.Value, std.json.Value)> {
+    if kind == "commandExecution" {
+        let input: Vec<(str, std.json.Value)> = [("command", daemon.js.s(daemon.js.text_in(item, "command"))), ("cwd", daemon.js.s_or_null(daemon.js.opt_text(item, "cwd")))]
+        let does = command_summary(item)
+        if does.len > 0 { input.push(("description", daemon.js.s(does))) }
+        return .Some(("Bash", daemon.js.obj(move input), daemon.js.s(daemon.js.text_in(item, "aggregatedOutput"))))
+    }
+    if kind == "fileChange" { return .Some(("Codex file changes", daemon.js.obj([("changes", changes_of(item))]), daemon.js.s(daemon.js.text_in(item, "status")))) }
+    if kind != "mcpToolCall" { return .None }
+    let args = nothing()
+    if item.get_view("arguments") is .Some(a) { if daemon.js.truthy(a) { args = a.to_owned() } }
+    .Some(("mcp__${said_or_null(item, "server")}__${said_or_null(item, "tool")}", move args, mcp_output(item)))
+}
+
+/// An MCP tool call's result as Claude Code's is: its text and pictures as blocks of their own (a screenshot a picture,
+/// not its base64 in a JSON string); an error, its message.
+priv fn mcp_output(item: std.json.Value) -> std.json.Value {
+    if daemon.js.some(item, "error") is .Some(e) {
+        if e.as_str() is .Some(text) { if text.len > 0 { return daemon.js.s(text) } }
+        if daemon.js.some(e, "message").is_some() {
+            let text = daemon.js.text_in(e, "message")
+            return daemon.js.s(if text.len > 0 { text } else { "{}" })
+        }
+    }
+    let result = part(item, "result")
+    let blocks: Vec<std.json.Value> = []
+    if result.get_view("content") is .Some(content) {
+        for at in 0..content.len() {
+            let .Some(c) = content.at_view(at) else { break }
+            if !c.is_object() { continue }
+            let kind = daemon.js.text_in(c, "type")
+            if kind == "text" { blocks.push(result_text(daemon.js.said_in(c, "text"))) }
+            else if kind == "image" && daemon.js.opt_text(c, "data").is_some() {
+                let type_of = daemon.js.text_in(c, "mimeType")
+                blocks.push(image_block(if type_of.len > 0 { type_of } else { "image/png" }, daemon.js.text_in(c, "data")))
+            }
+            else { blocks.push(result_text(daemon.js.line_of(c))) }
+        }
+    }
+    let title = site_title(item, result)
+    if title != "" { blocks.push(result_text("Site title: ${title}")) }
+    if blocks.len() > 0 { return daemon.js.list(move blocks) }
+    if of_sites(item) { return daemon.js.s("{}") }
+    daemon.js.s(if result.get_view("structuredContent") is .Some(v) { daemon.js.line_of(v) } else { "{}" })
+}
+
+/// Whether a call's one of Codex's Sites app.
+priv fn of_sites(item: std.json.Value) -> bool { daemon.js.text_in(item, "server") == "codex_apps" && daemon.js.text_in(item, "tool").starts_with("sites.") }      // (untyped: Codex's Sites' own)
+
+/// The title of the Site a Sites call says is up: only its structured result has it, its text is the address alone. The rest of that isn't read: some
+/// of its calls answer with credentials.
+priv fn site_title(item: std.json.Value, result: std.json.Value) -> str {
+    if !of_sites(item) { return "" }
+    let .Some(site) = result.get_view("structuredContent") else { return "" }      // (untyped: MCP's)
+    if !site.is_object() || daemon.js.text_in(site, "url") == "" { return "" }      // (untyped: Codex's Sites' own)
+    let title = ""
+    for w in std.text.replace(std.text.replace(daemon.js.text_in(site, "title"), "\n", " "), "\t", " ").split(" ") { if w != "" { if title != "" { title.push(" ") }; title.push(w) } }      // (untyped: Codex's Sites' own)
+    title
+}
+
+// ---- what it asks
+
+/// An approval Codex asks for (a command's, a file change's, an MCP tool's elicitation), as Claude Code's name for the
+/// tool and its input; `.None` for what Baude has no way to ask.
+priv fn Thread.asked_for(w: Thread, method: str, params: std.json.Value) -> Option<(str, std.json.Value)> {
+    if method == "item/commandExecution/requestApproval" {
+        if params.get_view("networkApprovalContext") is .Some(n) { if daemon.js.truthy(n) { return .Some(("Codex network access", n.to_owned())) } }
+        let command = daemon.js.text_in(params, "command")
+        if command.len == 0 || daemon.js.truthy_in(params, "additionalPermissions") { return .None }
+        return .Some(("Bash", daemon.js.obj([
+            ("command", daemon.js.s(command)), ("cwd", daemon.js.s_or_null(daemon.js.opt_text(params, "cwd"))), ("description", daemon.js.s(command_summary(params))),
+        ])))
+    }
+    if method == "item/fileChange/requestApproval" {
+        if daemon.js.truthy_in(params, "grantRoot") { return .None }
+        let changes = w.patches.get_view(daemon.js.text_in(params, "itemId"))?
+        return .Some(("Codex file changes", daemon.js.obj([("changes", changes.to_owned()), ("reason", daemon.js.s(daemon.js.text_in(params, "reason")))])))
+    }
+    if method != "mcpServer/elicitation/request" { return .None }
+    let meta = part(params, "_meta")
+    let tool = daemon.js.opt_text(meta, "tool_name")?
+    if daemon.js.text_in(meta, "codex_approval_kind") != "mcp_tool_call" { return .None }
+    .Some(("mcp__${said_or_null(params, "serverName")}__$tool", part(meta, "tool_params")))
+}
+
+/// What it offers as answers: `.None` when it doesn't say.
+priv fn offered(params: std.json.Value) -> Option<Vec<str>> {
+    let v = params.get_view("availableDecisions")?
+    if v.is_array() && v.len() > 0 { .Some(texts_of(v)) } else { .None }
+}
+
+pub fn Thread.approval(mut w: Thread, mut io: Io, method: str, rid: std.json.Value, params: std.json.Value) {
+    let .Some(ask) = w.asked_for(method, params) else { refuse_request(mut io, rid, "Unsupported Codex request: $method"); return }
+    let (name, input) = move ask
+    let mcp = params.get_view("_meta").is_some()
+    let accepts = mcp || (if offered(params) is .Some(all) { all.contains("accept") } else { true })
+    w.asks.insert(daemon.js.said(rid), Asked { id: rid.clone(), params: params.clone() })
+    // (allowed, it would run outside the sandbox it's held to)
+    if (w.reads || w.within != .Free) && !mcp { w.decide(mut io, rid, false); return }
+    // (Bypass Permissions asks nothing: what Codex still asks, with a thread's approvals as they were before the mode
+    // changed (its MCP tools'), or a turn started before it did, allowed at once: BaudeInternal#697)
+    if w.mode == "bypassPermissions" && !w.read_only && accepts { w.decide(mut io, rid, true); return }
+    ask_permission(mut io, rid, name, move input, if name == "Bash" { daemon.js.opt_text(params, "itemId") } else { .None })
+}
+
+priv fn Thread.decide(mut w: Thread, mut io: Io, rid: std.json.Value, allow: bool) {
+    let .Some(ask) = w.asks.remove(daemon.js.said(rid)) else { return }
+    let decision = if allow { "accept" } else { "decline" }
+    // (an MCP tool's: an elicitation's answer)
+    if ask.params.get_view("_meta").is_some() {
+        write(mut io, daemon.js.obj([("id", ask.id.clone()), ("result", daemon.js.obj([("action", daemon.js.s(decision)), ("content", daemon.js.null())]))]))
+        return
+    }
+    if offered(ask.params) is .Some(all) { if !all.contains(decision) { decision = "cancel" } }
+    write(mut io, daemon.js.obj([("id", ask.id.clone()), ("result", daemon.js.obj([("decision", daemon.js.s(decision))]))]))
+}
+
+/// The answer to a request of ours.
+priv fn Thread.answered(mut w: Thread, mut io: Io, msg: std.json.Value) fails { Odd } {
+    let id = daemon.js.opt_int(msg, "id") ?? -1
+    if id < 0 { return }
+    let .Some(then) = w.pending.remove(id.to_u64()) else { return }
+    if daemon.js.some(msg, "error") is .Some(e) {
+        let message = daemon.js.said_in(e, "message")
+        w.failed(mut io, then, if message.len > 0 { message } else { "Codex request failed" })
+        return
+    }
+    match then {
+        .Initialize => { write(mut io, daemon.js.obj([("method", daemon.js.s("initialized"))])); w.open(mut io) }
+        .Inject => w.advance(mut io),
+        .Open { .. } => w.opened(mut io, part(msg, "result"))?,
+        .TurnStart => { io.sandbox = .Some(sandbox_said(w.turn_sandbox)) }
+        .Steer { .. } | .Interrupt => (),
+    }
+}
+
+priv fn Thread.failed(mut w: Thread, mut io: Io, then: Pending, message: str) {
+    match then {
+        .Inject => { stderr(mut io, "Could not add voice context to Codex: $message"); w.advance(mut io) }
+        .Initialize => w.fail(mut io, message),
+        .TurnStart => w.finish(mut io, .Some(message.clone()), daemon.js.i(0), false),
+        .Steer { message: m } => w.refused(mut io, m),
+        .Interrupt => stderr(mut io, message),
+        .Open { resume } => {
+            if !(resume && w.recover_empty && message.lower().contains("no rollout found")) { w.fail(mut io, message); return }
+            // (a thread nothing was ever said in has no file to go on from: a new one)
+            let fresh: Vec<(str, std.json.Value)> = []
+            if w.params is .Object { keys, values } {
+                for at in 0..w.params.len() {
+                    if keys.get(at) != "threadId" && keys.get(at) != "excludeTurns" { fresh.push((keys.get(at).clone(), values.get(at).clone())) }
+                }
+            }
+            w.params = daemon.js.obj(move fresh)
+            system(mut io, "codex_discard_empty_thread", [])
+            w.open(mut io)
+        }
+    }
+}
+
+priv fn Thread.applied(w: Thread) -> std.json.Value {
+    let out: Vec<(str, std.json.Value)> = []
+    for c in w.catalog { if c.value == w.model { if c.fast.is_some() { out.push(("fastMode", daemon.js.b(w.fast))) }; break } }
+    out.push(("model", daemon.js.s(w.model)))
+    out.push(("effort", daemon.js.s_or_null(w.effort)))
+    daemon.js.obj(move out)
+}
+
+priv fn Thread.opened(mut w: Thread, mut io: Io, result: std.json.Value) fails { Odd } {
+    let .Some(thread) = daemon.js.some(result, "thread") else { fail missing("thread") }
+    let id = need(thread, "id")?
+    w.thread = .Some(id.clone())
+    let sandbox = part(result, "sandbox")
+    io.sandbox = .Some(sandbox_said(sandbox))
+    if !holds_to(sandbox, w.within) { w.fail(mut io, "Codex didn't take the sandbox this chat's policy asks for"); return }
+    let model = daemon.js.text_in(result, "model")
+    system(mut io, "init", [("session_id", daemon.js.s(id)), ("model", daemon.js.s(if model.len > 0 { model } else { w.model.clone() }))])
+    reply(mut io, daemon.js.s(INIT_RID), daemon.js.obj([("current_permission_mode", daemon.js.s(w.mode)), ("commands", daemon.js.list([])), ("applied", w.applied())]))
+    w.advance(mut io)
+}
+
+// ---- what a head sends it
+
+/// A message for it, in Claude Code's terms: what's not one of these is passed over.
+pub fn Thread.input(mut w: Thread, msg: std.json.Value, mut io: Io) {
+    let type_of = daemon.js.text_in(msg, "type")
+    if type_of == "realtime_message" {
+        let role = daemon.js.text_in(msg, "role")
+        let block = daemon.js.obj([("type", daemon.js.s(if role == "assistant" { "output_text" } else { "input_text" })), ("text", daemon.js.s(daemon.js.text_in(msg, "text")))])
+        w.voice_history.push(daemon.js.obj([("type", daemon.js.s("message")), ("role", daemon.js.s(role)), ("content", daemon.js.list([move block]))]))
+        w.advance(mut io)
+    } else if type_of == "user" {
+        // (at a turn: given it; starting one, kept for it; else a turn of its own)
+        if w.turn.is_some() && !w.interrupting { w.steer(mut io, msg) }
+        else if w.starting && w.thread.is_some() && !w.interrupting && w.inputs.len() == 0 { w.steers.push(msg.clone()) }
+        else { w.inputs.push(msg.clone()); w.advance(mut io) }
+    } else if type_of == "control_response" {
+        let response = part(msg, "response")
+        let allow = daemon.js.text_in(part(response, "response"), "behavior") == "allow"
+        if response.get_view("request_id") is .Some(rid) { w.decide(mut io, rid, allow) }
+    } else if type_of == "control_request" {
+        let rid: std.json.Value = if msg.get_view("request_id") is .Some(id) { if is_id(id) { id.to_owned() } else { .Null } } else { .Null }
+        w.request(mut io, rid, part(msg, "request"))
+    } else if type_of == "_codex_catalog" {
+        if msg.get_view("catalog") is .Some(c) { w.catalog = catalog_of(c) }
+        w.fast = w.fast && (fast_support(w.catalog, w.model) ?? true)
+        w.effort = effort_of(w.catalog, w.model, w.effort)
+    }
+}
+
+pub fn Thread.request(mut w: Thread, mut io: Io, rid: std.json.Value, request: std.json.Value) {
+    let subtype = daemon.js.said_in(request, "subtype")
+    let model = daemon.js.said_in(request, "model")
+    let mode = daemon.js.text_in(request, "mode")
+    if subtype == "get_context_usage" {
+        // (what it last said, else that it has no limit to show)
+        reply(mut io, rid, w.context_usage.clone() ?? daemon.js.obj([("showWithoutLimit", daemon.js.b(true))]))
+    } else if subtype == "get_settings" {
+        reply(mut io, rid, daemon.js.obj([("applied", w.applied())]))
+    } else if subtype == "interrupt" {
+        w.remode = false // (stopped: not carried on)
+        w.stopped = w.turn.is_some() || w.starting
+        w.interrupt(mut io)
+        reply(mut io, rid, nothing())
+    } else if subtype == "set_model" && model.starts_with("codex/") {
+        w.model = model
+        w.forget(.Model) // (back to a model it can't use: said again)
+        w.fast = w.fast && (fast_support(w.catalog, w.model) ?? true)
+        w.effort = effort_of(w.catalog, w.model, w.effort)
+        reply(mut io, rid, nothing())
+    } else if subtype == "set_permission_mode" && is_mode(mode) {
+        let changed = mode != w.mode
+        w.mode = mode
+        reply(mut io, rid, nothing())
+        // (a turn going on keeps the sandbox and approvals it started with: it's carried on under the new ones now, not
+        // when it's done: BaudeInternal#697)
+        if changed && !w.read_only && !w.stopped && (w.turn.is_some() || w.starting) { w.interrupt(mut io); w.remode = true }
+    } else if subtype == "apply_flag_settings" {
+        if request.get_view("settings") is .Some(settings) {
+            if settings.get_view("fastMode").is_some() { w.fast = daemon.js.flag_in(settings, "fastMode") && (fast_support(w.catalog, w.model) ?? true) }
+            if settings.get_view("effortLevel") is .Some(level) { w.effort = effort_of(w.catalog, w.model, level.as_str()) }
+        }
+        reply(mut io, rid, nothing())
+    } else {
+        reply_error(mut io, rid, "Codex backend does not support ${if subtype.len > 0 { subtype } else { "null" }}")
+    }
+}

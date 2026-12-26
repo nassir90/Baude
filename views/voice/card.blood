@@ -1,0 +1,108 @@
+/// The voice card: over the app that's in front while this one listens, saying whose chat it's for and what's heard, with a pause, an end
+/// and ↵. The shell draws it (desktop/native/card.m); here's what's on it, and when.
+namespace views.voice
+
+const CARD: str = "card"
+/// How long it says that some words were lost.
+const MISSED: u64 = 12000
+const SHORT: str = "Sent without its last words."
+const NOT_SENT: str = "Not sent. No words heard."
+
+/// The app's behind another, or the call's chat isn't in sight: it's said on the card what goes on.
+fn float(mut s: views.Model) {
+    let now = s.now()
+    panel_drawn(mut s)
+    let v = s.areas.voice
+    let said = ""
+    if v.missed != "" && now >= v.missed_till { s.areas.voice.missed = "" }
+    if s.areas.voice.call.len() > 0 {
+        let c = s.areas.voice.call[0]
+        let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+        if s.areas.voice.behind || in_sight(s, host, chat) is .None { said = on_card(s, host, chat, c.muted, false, c.caption(), "", named(s.areas.voice.call_to)) }
+    } else if s.areas.voice.ears.on.len() > 0 && s.areas.voice.ears.on[0].listening() {
+        let d = s.areas.voice.ears.on[0]
+        let words = d.recent(now)
+        if s.areas.voice.behind { said = on_card(s, s.areas.voice.host, s.areas.voice.chat, d.muted, !only_heard(s.areas.voice.into), words, "", named(s.areas.voice.into)) }
+        if words != "" && s.areas.voice.behind { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
+    } else if s.areas.voice.missed != "" {
+        said = on_card(s, s.areas.voice.host, s.areas.voice.chat, false, false, "", s.areas.voice.missed)
+        let at = resting(s)
+        s.later(at, 500, .Voice(.Card), CARD)
+    }
+    if said == s.areas.voice.card { return }
+    s.areas.voice.card = said.clone()
+    s.app.call(.Voice, CARD, .Speech, if said == "" { "{\"do\":\"card\",\"on\":false}" } else { said })
+}
+
+/// The one over a picture is drawn again as what it says changes; what's just been said goes from it by itself.
+fn panel_drawn(mut s: views.Model) {
+    let says = panel_says(s)
+    if says != s.areas.voice.panel_said { s.areas.voice.panel_said = says; s.touch(.Files) }
+    if s.areas.voice.panel != 0 && !s.areas.voice.behind && s.areas.voice.ears.on.len() > 0 { let at = resting(s); s.later(at, 500, .Voice(.Card), CARD) }
+}
+
+/// A message went without its last words, or didn't go: said over the other app too.
+fn missed(mut s: views.Model, nothing: bool) {
+    if !s.areas.voice.behind || s.areas.voice.call.len() > 0 { return }
+    s.areas.voice.missed = if nothing { NOT_SENT } else { SHORT }
+    s.areas.voice.missed_till = s.now() + MISSED
+}
+
+/// A box that's no chat's goes by where it is.
+fn named(to: Into) -> str { match to { .Chat => "", .Meta => words.meta_settings.title(), .Note => "Feedback", .Reply(_) => words.inbox.title() } }
+
+fn rgb(c: ui.Color) -> str { "[${views.channel(c.r)},${views.channel(c.g)},${views.channel(c.b)}]" }
+
+/// Whose chat it is: its name, and whose picture or initials.
+struct About { name: str, who: str, photo: str, host: str, id: str }
+
+fn about(s: views.Model, host: str, chat: str, named: str) -> About {
+    let name = if named != "" { named.clone() } else { words.sidebar.new_session() }
+    let who = name.clone()
+    let (at, id) = (host.clone(), chat.clone())
+    if s.app.session(host, chat) is .Some(c) {
+        name = client.chat_name(c)
+        who = name.clone()
+        // (a Bot's child has its Bot's picture)
+        if c.bot_of is .Some(b) { if b.name != "" { who = b.name.clone() }; id = b.id.clone(); if b.host != "" { at = b.host.clone() } }
+    }
+    About { photo: views.sidebar.photo_by(s, at, id), name, who, host: at, id }
+}
+
+fn on_card(s: views.Model, host: str, chat: str, paused: bool, send: bool, caption: str, status: str, named: str = "") -> str {
+    let l = s.look
+    let a = about(s, host, chat, named)
+    let who = a.who.clone()
+    let (top, bottom, letters) = kit.shades(l.c, kit.colour(who))
+    let ground = l.c.dialog_bg_color
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("do", "card")
+    w.field_str("name", a.name)
+    w.field_str("initials", kit.initials(who))
+    w.field_str("picture", s.picture_of(a.host, a.id))
+    w.field_str("caption", caption)
+    w.field_str("status", status)
+    w.field_str("play", look.Icon.MediaPlaybackStart.glyph())
+    w.field_str("close", look.Icon.WindowClose.glyph())
+    w.field_str("return", look.Icon.Return.glyph())
+    w.end_object()
+    let rest = w.finish()
+    let size = kit.TEXT * l.text
+    "${rest[0..rest.len - 1]},\"on\":true,\"paused\":${paused},\"send\":${send},\"size\":${size},\"radius\":${look.RADIUS_COMPOSER},\"colours\":{\"ground\":${rgb(ground)},\"rule\":${rgb(look.mix(ground, l.c.rule, l.c.rule.a))},\"ink\":${rgb(look.mix(ground, l.c.window_fg_color, l.c.window_fg_color.a))},\"accent\":${rgb(l.c.accent_bg_color)},\"accent_ground\":${rgb(l.c.accent_bg_color)},\"accent_ink\":${rgb(l.c.accent_fg_color)},\"red\":${rgb(l.c.destructive_color)},\"top\":${rgb(top)},\"bottom\":${rgb(bottom)},\"letters\":${rgb(letters)}}}"
+}
+
+/// A press on it.
+fn card_pressed(mut s: views.Model, press: str) {
+    let now = s.now()
+    if press == "end" {
+        if s.areas.voice.call.len() > 0 { hang_up(mut s) } else if s.areas.voice.ears.on.len() > 0 { off(mut s) } else { s.areas.voice.missed = "" }
+    } else if s.areas.voice.call.len() > 0 {
+        if press == "pause" { s.areas.voice.call[0].mute(); talk(mut s) }
+    } else if s.areas.voice.ears.on.len() > 0 {
+        if press == "pause" { s.areas.voice.ears.on[0].mute(mut s.areas.voice.ears.out) }
+        else if press == "send" { s.areas.voice.ears.on[0].send(now, mut s.areas.voice.ears.out) }
+        look(mut s)
+    }
+    float(mut s)
+}

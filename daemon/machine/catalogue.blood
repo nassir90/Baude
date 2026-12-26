@@ -1,0 +1,445 @@
+/// The names a folder has, for @ and ⌘K: Signal's glossary, its files and branches, the Kubernetes objects its manifests and
+/// charts define, the kubeconfig's contexts, what runs in local clusters, and the tables of the databases running here.
+/// Only ever read: git, kubectl and docker are asked, and nothing's written.
+namespace daemon.machine
+
+const NAMED_FILES_MOST: u64 = 20000
+const PLAIN_FILES_MOST: u64 = 10000
+const SKIPPED_FOLDERS: [str; 8] = ["node_modules", "__pycache__", "target", "build", "dist", "venv", "vendor", "Pods"]
+const SKIPPED_AT_HOME: [str; 7] = ["Library", "Applications", "Movies", "Music", "Pictures", "Public", "Trash"]
+/// The most of a file that's read for what it defines.
+const DEFINES_MOST: u64 = 4194304
+
+/// A name: what it is, and where each thing that says so is.
+struct NameFound {
+    kind: str
+    hint: str = ""
+    sources: Vec<(str, str)> = []
+    at: f64 = 0.0
+}
+
+/// A folder's names in the order they were found.
+struct Names {
+    order: Vec<str> = []
+    entries: Map<str, NameFound> = Map.new<str, NameFound>()
+}
+
+fn rank_of(kind: str) -> u64 { match kind { "k8s" => 0, "symbol" => 1, "branch" => 2, "file" => 3, _ => 9 } }
+
+fn char_count(t: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..t.len { if t.byte(i) & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+/// Found as `what` in `place`; a name that's two things is the first of them by rank_of.
+fn Names.add(mut n: Names, name: str, kind: str, what: str, place: str, hint: str = "", at: f64 = 0.0) {
+    let long = char_count(name)
+    if long < 2 || (kind != "file" && (long > 120 || name.contains("{") || name.starts_with("_"))) { return }
+    let e = if n.entries.lookup(name) is .Some(old) { old.clone() } else {
+        n.order.push(name.clone())
+        NameFound { kind: kind.clone(), hint: hint.clone() }
+    }
+    if at > e.at { e.at = at }
+    if rank_of(kind) < rank_of(e.kind) { e.kind = kind.clone(); e.hint = hint.clone() } else if kind == e.kind && hint == "" { e.hint = "" }
+    if e.sources.len() < 8 && !e.sources.any(|s: (str, str)| -> bool { s.0 == what && s.1 == place }) { e.sources.push((what.clone(), place.clone())) }
+    n.entries.insert(name.clone(), e)
+}
+
+fn counted_files(place: str) -> bool { place.ends_with(" files") && all_digits(place[0..place.len - 6]) is .Some(_) }
+
+/// The catalogue's item of it.
+fn NameFound.json(e: NameFound, name: str, root: str) -> str {
+    let (what, place) = e.sources[0].clone()
+    let icon = match e.kind {
+        "k8s" => "k8s"
+        "branch" => "git"
+        "file" => "file"
+        _ => if what.starts_with("Database") { "db" } else { "code" }
+    }
+    let on_disk = (e.kind == "file" && !counted_files(place)) || (e.kind == "k8s" && place.contains("/") && !what.ends_with(" running"))
+    let summary = if on_disk && e.kind == "file" { folder_of(place) } else { place.clone() }
+    if e.sources.len() > 1 { summary.push(words.lookup.more("${e.sources.len() - 1}")) }
+    let f = daemon.Fields.new()
+    f.text("surface", name)
+    f.text("canonical", "")
+    f.flag("faint", false)
+    f.text("icon", icon)
+    f.text("what", what)
+    f.text("summary", if summary.starts_with(" · ") { summary[4..summary.len].clone() } else { summary.clone() })
+    f.text("kind", e.kind)
+    f.opt_text("path", if on_disk { .Some(daemon.join(root, place)) } else { .None })
+    f.raw("line", "null")
+    let own = daemon.Fields.new()
+    own.text("kind", e.kind)
+    own.opt_text("hint", some_or_none(e.hint))
+    // (its first source alone, as the Rust host sends it: how many more there are is in the summary)
+    own.raw("sources", "[[${daemon.quoted(what)},${daemon.quoted(place)}]]")
+    if e.at > 0.0 { own.num("at", e.at) }
+    f.raw("entry", own.finish())
+    f.finish()
+}
+
+/// The catalogue's item of a name in the glossary.
+fn SignalRef.item(r: SignalRef, root: str) -> str needs { std.sys.Clock } {
+    let f = daemon.Fields.new()
+    f.text("surface", r.surface)
+    f.text("canonical", r.canonical)
+    f.flag("faint", false)
+    f.opt_text("icon", r.icon())
+    f.text("what", if kind_words(r.kind) == "" { r.kind } else { kind_words(r.kind) })
+    f.text("summary", r.row())
+    f.text("kind", r.kind)
+    let at: str = ""
+    for l in r.locations { if at == "" && field_text(l, "path") != "" { at = l.clone() } }
+    f.opt_text("path", if at == "" { .None } else { .Some(daemon.join(root, field_text(at, "path"))) })
+    let line: Option<i64> = if at == "" { .None } else { daemon.opt_int(daemon.cursor(at), "line") }
+    f.raw("line", if line is .Some(n) { "$n" } else { "null" })
+    f.raw("entry", "null")
+    f.finish()
+}
+
+/// What's read of a folder: git's own list of its files, or what a walk finds outside a repository.
+struct Contents {
+    root: str
+    git: bool
+    files: Vec<str> = []
+    /// Each file name's paths, and the names in order.
+    named: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    names: Vec<str> = []
+}
+
+fn Contents.of(t: Contents, name: str) -> Vec<str> { if t.named.lookup(name) is .Some(v) { v.clone() } else { [] } }
+
+fn tree_of(mut g: GitKept, folder: str) -> Contents needs { Runs } {
+    let top = tidied(git(mut g, folder, ["rev-parse", "--show-toplevel"]) ?? "")
+    let t = Contents { root: if top == "" { folder.clone() } else { top.clone() }, git: top != "" }
+    if t.git {
+        for f in std.text.split(git(mut g, top, ["ls-files", "-z", "-co", "--exclude-standard"]) ?? "", "\0") { if f != "" { t.files.push(f.clone()) } }
+    } else { t.files = walked(folder) }
+    for f in t.files {
+        let base = daemon.base_name(f)
+        if t.named.lookup(base) is .Some(v) { let more = v.clone(); more.push(f.clone()); t.named.insert(base, more) } else { t.names.push(base.clone()); t.named.insert(base, [f.clone()]) }
+    }
+    t
+}
+
+/// The files under a folder that's in no repository, the nearest first, without what's hidden, made or installed.
+fn walked(root: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<str> = []
+    let at_home = daemon.real(root) == daemon.real(daemon.home())
+    let queue: Vec<str> = [""]
+    let next: u64 = 0
+    while next < queue.len() {
+        let rel = queue[next].clone()
+        next += 1
+        let folders: Vec<str> = []
+        for name in listed(if rel == "" { root } else { daemon.join(root, rel) }) {
+            let path = if rel == "" { name.clone() } else { "$rel/$name" }
+            let kind = try { std.sys.Fs.stat(daemon.join(root, path))?.kind } catch { _ => continue }
+            if kind is .Dir && !name.starts_with(".") && !one_of(name, SKIPPED_FOLDERS) && !(at_home && rel == "" && one_of(name, SKIPPED_AT_HOME)) { folders.push(path.clone()) }
+            if kind is .File && (rel == "" || !name.starts_with(".")) { out.push(path) }
+            if out.len() >= PLAIN_FILES_MOST { return out }
+        }
+        folders.sort()
+        for f in folders { queue.push(f.clone()) }
+    }
+    out
+}
+
+/// The start of a file of the folder's, "" if it can't be read or isn't text.
+fn Contents.text(t: Contents, path: str) -> str needs { std.sys.Fs } {
+    let said = start_of(daemon.join(t.root, path), DEFINES_MOST)
+    let head = std.num.min<u64>(said.len, 8192)
+    if std.text.find_byte_in(said, 0, head, 0) < head { "" } else { said }
+}
+
+/// git grep's output, "" for nothing found.
+fn grepped(mut g: GitKept, t: Contents, args: Vec<str>) -> str needs { Runs } {
+    let all: Vec<str> = ["grep"]
+    for a in args { all.push(a.clone()) }
+    git(mut g, t.root, all, 60) ?? ""
+}
+
+/// Whether a file's worth looking through for a command: not made by a tool, nor data.
+fn looked_through(path: str) -> bool {
+    let base = std.text.lower(daemon.base_name(path))
+    if base.ends_with(".lock") || base.ends_with("-lock.json") || base.ends_with(".min.js") { return false }
+    let dot = daemon.last_place_of(base, ".") ?? 0
+    if dot == 0 { return true }
+    !one_of(base[dot..base.len], [".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar", ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov",
+        ".webm", ".mp3", ".wav", ".flac", ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".pyc", ".pyo", ".class", ".jar", ".apk", ".woff", ".woff2", ".ttf", ".otf",
+        ".rlib", ".rmeta", ".wasm", ".bin"])
+}
+
+/// The files that run `helm upgrade` or `helm install`.
+fn helm_files(mut g: GitKept, t: Contents) -> Vec<str> needs { Runs } {
+    if t.git {
+        return daemon.splitlines(grepped(mut g, t, ["-l", "-I", "--untracked", "-F", "-e", "helm upgrade", "-e", "helm install", "--", ".", ":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.min.js", ":(exclude).baude"]))
+    }
+    [f.clone() for f in t.files if looked_through(f) && runs_helm(t.text(f))]
+}
+
+fn runs_helm(t: str) -> bool { t.contains("helm upgrade") || t.contains("helm install") }
+
+/// The YAML files with an object in them, by name; 5000 at most.
+fn manifest_files(mut g: GitKept, t: Contents) -> Vec<str> needs { Runs } {
+    let out: Vec<str> = if t.git { daemon.splitlines(grepped(mut g, t, ["-l", "-I", "--untracked", "-e", "^kind:", "--", "*.yaml", "*.yml", ":(exclude).baude"])) } else {
+        [f.clone() for f in t.files if (f.ends_with(".yaml") || f.ends_with(".yml")) && "\n${t.text(f)}".contains("\nkind:")]
+    }
+    out.sort()
+    if out.len() > 5000 { out.truncate(5000) }
+    out
+}
+
+/// A shell line's own command: up to the next one, a pipe or a comment.
+fn one_command(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len {
+        let b = line.byte(i)
+        if b == ';' || b == '`' { return line[0..i].clone() }
+        if space_at(line, i) {
+            let rest = line[i + line.decode_char(i).len..line.len].clone()
+            for mark in ["&&", "||", "|", "#"] { if rest.starts_with(mark) && rest.len > mark.len && space_at(rest, mark.len) { return line[0..i].clone() } }
+        }
+        i += line.decode_char(i).len
+    }
+    line.clone()
+}
+
+/// The releases the folder's own scripts install, each put in its chart.
+fn find_releases(mut g: GitKept, t: Contents, mut charts: Vec<Chart>) needs { Runs } {
+    if charts.len() == 0 { return }
+    for path in helm_files(mut g, t) {
+        let lines = daemon.splitlines(t.text(path))
+        for i in 0..lines.len() {
+            if !runs_helm(lines[i]) { continue }
+            let command = lines[i][daemon.place_of(lines[i], "helm ") ?? 0..lines[i].len].clone()
+            let j = i + 1
+            while j < lines.len() && j < i + 13 && tidied(command).ends_with("\\") {
+                let so_far = tidied(command)
+                command = "${so_far[0..so_far.len - 1]} ${tidied(lines[j])}"
+                j += 1
+            }
+            let w = command_words([std.text.trim_matches(x, "\"'") for x in daemon.words_of(one_command(command))])
+            if w.len() < 3 || (w[0] != "upgrade" && w[0] != "install") || !is_kube_name(w[1]) { continue }
+            if ["$$", "<", "{", "*"].any(|c: str| -> bool { w[1].contains(c) || w[2].contains(c) }) { continue }
+            if chart_named(charts, w[2], path) is .Some(at) && !charts[at].releases.contains(w[1]) { charts[at].releases.push(w[1].clone()) }
+        }
+    }
+}
+
+/// A path without its needless parts, one from a folder kept so ("." for the folder itself).
+fn short_path(path: str) -> str {
+    if path.starts_with("/") { return daemon.normpath(path) }
+    let out: Vec<str> = []
+    for part in std.text.split(path, "/") {
+        if part == "" || part == "." { continue }
+        if part == ".." && out.len() > 0 && out[out.len() - 1] != ".." { out.truncate(out.len() - 1); continue }
+        out.push(part.clone())
+    }
+    if out.len() == 0 { "." } else { std.text.join(out, "/") }
+}
+
+/// The chart a command in the file `path` installs: from its folder, the root's, or one whose path ends so.
+fn chart_named(charts: Vec<Chart>, asked: str, path: str) -> Option<u64> {
+    let arg = without_end(asked, "/")
+    if arg == "" { arg = "." }
+    let here = short_path(daemon.join(folder_of(path), arg))
+    let there = short_path(arg)
+    let near = charts.find_index(|c: Chart| -> bool { c.root == here || c.root == there || (c.root == "" && (here == "." || there == ".")) })
+    if near is .Some(_) { return near }
+    let tail = "/${without_start(arg, "./")}"
+    charts.find_index(|c: Chart| -> bool { c.root != "" && c.root.ends_with(tail) })
+}
+
+/// The charts of the folder, each named as its Chart.yaml says and with its values as they are by default.
+fn charts_in(t: Contents) -> Vec<Chart> needs { std.sys.Fs } {
+    let out: Vec<Chart> = []
+    for f in t.of("Chart.yaml") {
+        let root = folder_of(f)
+        let name: str = ""
+        for line in daemon.splitlines(t.text(f)) {
+            if name == "" && line.starts_with("name:") && key_line(line, false) is .Some(k) { name = yaml_scalar(k.value) }
+        }
+        if name == "" { name = if root == "" { "chart" } else { daemon.base_name(root) } }
+        let c = Chart { root: root.clone(), name }
+        for v in ["values.yaml", "values.yml"] {
+            let at = if root == "" { v.clone() } else { "$root/$v" }
+            if c.values.len() == 0 && t.of(v).contains(at) { c.values = yaml_scalars(t.text(at)) }
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// An object a file defines, by its name once it's deployed.
+@derive(Eq) struct KubeNamed { kind: str, name: str, path: str, line: u64, made: bool = false }
+
+/// What a kustomization's folder gives: its resources' and its own objects, named as it names them.
+fn emitted(dir: str, seen: Vec<str>, all: Map<str, Kustomization>, by_file: Map<str, Vec<KubeNamed>>) -> Vec<KubeNamed> {
+    let out: Vec<KubeNamed> = []
+    let .Some(k) = all.lookup(dir) else { return out }
+    for r in k.resources {
+        let p = short_path(if dir == "" { r } else { daemon.join(dir, r) })
+        if p == "." { p = "" }
+        if all.lookup(p) is .Some(_) && p != dir && !seen.contains(p) {
+            let now = seen.clone()
+            now.push(dir.clone())
+            for o in emitted(p, now, all, by_file) { out.push(o.clone()) }
+        } else if by_file.lookup(p) is .Some(v) { for o in v { out.push(o.clone()) } }
+    }
+    for g in k.generated { out.push(KubeNamed { kind: g.kind.clone(), name: g.name.clone(), path: k.path.clone(), line: g.line, made: true }) }
+    if k.prefix != "" || k.suffix != "" { for i in 0..out.len() { out[i].name = "${k.prefix}${out[i].name}${k.suffix}"; out[i].made = true } }
+    out
+}
+
+/// Every Kubernetes object the folder defines: its manifests', its charts' as each release makes them, its overlays'.
+fn kube_objects(mut g: GitKept, t: Contents) -> Vec<KubeNamed> needs { Runs } {
+    let charts = charts_in(t)
+    find_releases(mut g, t, mut charts)
+    let out: Vec<KubeNamed> = []
+    let by_file = Map.new<str, Vec<KubeNamed>>()
+    for path in manifest_files(mut g, t) {
+        let chart = charts.find_index(|c: Chart| -> bool { path.starts_with(if c.root == "" { "templates/" } else { "${c.root}/templates/" }) })
+        let here: Vec<KubeNamed> = []
+        for o in manifest_objects(t.text(path)) {
+            if actions(o.name).len() == 0 { here.push(KubeNamed { kind: o.kind.clone(), name: o.name.clone(), path: path.clone(), line: o.line }); continue }
+            let .Some(at) = chart else { continue }
+            for release in charts[at].releases {
+                if rendered_name(o.name, charts[at], release) is .Some(name) { out.push(KubeNamed { kind: o.kind.clone(), name, path: path.clone(), line: o.line }) }
+            }
+        }
+        for o in here { out.push(o.clone()) }
+        by_file.insert(path.clone(), here)
+    }
+    let all = Map.new<str, Kustomization>()
+    let dirs: Vec<str> = []
+    for name in ["kustomization.yaml", "kustomization.yml", "Kustomization"] {
+        for f in t.of(name) { let dir = folder_of(f); if !dirs.contains(dir) { dirs.push(dir.clone()) }; all.insert(dir, kustomization(t.text(f), f)) }
+    }
+    dirs.sort()
+    for dir in dirs { for o in emitted(dir, [], all, by_file) { if o.made && !out.contains(o) { out.push(o.clone()) } } }
+    out
+}
+
+/// The clusters k3d, kind and minikube made here, by their API server's port: what made it, and its name there.
+fn made_clusters() -> Vec<(i64, str, str)> needs { Runs, daemon.Native } {
+    let out: Vec<(i64, str, str)> = []
+    let ids = try { daemon.words_of(docker_said(["ps", "-aq"], 10)?) } catch { _ => return out }
+    if ids.len() == 0 { return out }
+    let makers = [("k3d", "k3d.cluster", "6443/tcp"), ("kind", "io.x-k8s.kind.cluster", "6443/tcp"), ("minikube", "name.minikube.sigs.k8s.io", "8443/tcp")]
+    let args: Vec<str> = ["inspect", "--format", "${std.text.join(["{{index .Config.Labels \"${m.1}\"}}" for m in makers], "\t")}\t{{json .HostConfig.PortBindings}}"]
+    for id in ids { args.push(id.clone()) }
+    let said = try { docker_said(args, 10)? } catch { _ => return out }
+    for line in daemon.splitlines(said) {
+        let parts = std.text.split(line, "\t")
+        if parts.len() != makers.len + 1 || !daemon.is_json(parts[makers.len]) { continue }
+        for i in 0..makers.len {
+            if parts[i] == "" { continue }
+            let bindings = daemon.list_at(daemon.cursor(parts[makers.len]), makers[i].2)
+            while daemon.next_of(mut bindings) is .Some(b) { if all_digits(daemon.text_at(b, "HostPort")) is .Some(port) { out.push((port, makers[i].0.clone(), parts[i].clone())) } }
+        }
+    }
+    out
+}
+
+/// What a context's cluster was made with and its name there: a local one by its port, EKS's by its address.
+fn made_as(c: KubeContext, made: Vec<(i64, str, str)>) -> Option<(str, str)> {
+    let (host, port) = host_and_port(c.server ?? "")
+    if kube_local(c.server ?? "") {
+        for m in made { if m.0 == port { return .Some((m.1.clone(), m.2.clone())) } }
+        return .None
+    }
+    let names: Vec<str> = [(c.cluster ?? "").clone(), c.name.clone()]
+    for n in names {
+        let p = std.text.split(n, ":")
+        if p.len() != 6 || p[0] != "arn" || !p[1].starts_with("aws") || p[2] != "eks" || p[4].len != 12 || !p[5].starts_with("cluster/") { continue }
+        if host.ends_with(".${p[3]}.eks.amazonaws.com") { return .Some(("EKS", p[5][8..p[5].len].clone())) }
+    }
+    .None
+}
+
+/// The contexts of the kubeconfig, the clusters behind them, and what runs in those on this machine.
+fn add_clusters(mut n: Names, mut k: KubeKept) needs { Runs, daemon.Native } {
+    let contexts = kube_contexts(mut k)
+    let made = if contexts.any(|c: KubeContext| -> bool { kube_local(c.server ?? "") }) { made_clusters() } else { [] }
+    for c in contexts {
+        n.add(c.name, "k8s", if c.cluster_only { words.lookup.kubeconfig_cluster() } else { words.lookup.kubeconfig_context() }, "", "context")
+        if made_as(c, made) is .Some(m) { n.add(m.1, "k8s", words.lookup.made_cluster(m.0), c.name, "context") }
+    }
+    for context in local_contexts(mut k) {
+        for (kind, path) in [("Deployment", "/apis/apps/v1/deployments"), ("StatefulSet", "/apis/apps/v1/statefulsets"), ("DaemonSet", "/apis/apps/v1/daemonsets"), ("CronJob", "/apis/batch/v1/cronjobs")] {
+            let said = try { kube_get(mut k, context, ["--raw", path.clone(), "--request-timeout=5s"], 10)? } catch { _ => break }
+            if !daemon.is_json(said) { continue }
+            let all: Vec<(str, str)> = []
+            let items = daemon.list_at(daemon.cursor(said), "items")
+            while daemon.next_of(mut items) is .Some(x) { if daemon.is_object(x) { all.push((daemon.text_at(part_of(x, "metadata"), "namespace"), daemon.text_at(part_of(x, "metadata"), "name"))) } }
+            all.sort()
+            for w in all { n.add(w.1, "k8s", "$kind running", "$context · ${w.0}") }
+        }
+    }
+}
+
+/// A folder's names as they were read, ready to be sent.
+pub struct FolderNames {
+    pub root: str = ""
+    /// The items (JSON, joined), but the glossary's pull requests: those are left out once GitHub's own list has them.
+    pub items: str = ""
+    pub pulls: Vec<(str, str)> = []
+    pub at: f64 = 0.0
+}
+
+fn changed_at(path: str) -> f64 needs { std.sys.Fs } { try { daemon.stat_of(path)?.modified.ns.to_f64() / 1000000000.0 } catch { _ => 0.0 } }
+
+/// The files by name, or by path where a name's nothing by itself (no ending, or in more than three folders).
+fn add_files(mut n: Names, t: Contents) needs { std.sys.Fs } {
+    let word = words.lookup.file()
+    let left = NAMED_FILES_MOST
+    for name in t.names {
+        let paths = t.of(name)
+        if left < paths.len() + 1 { return }
+        let by_name = std.text.trim_matches(name, ".").contains(".") && paths.len() <= 3
+        let latest: f64 = 0.0
+        let times: Vec<f64> = [changed_at(daemon.join(t.root, p)) for p in paths]
+        for x in times { latest = std.num.max<f64>(latest, x) }
+        if by_name { n.add(name, "file", word, if paths.len() == 1 { paths[0] } else { "${paths.len()} files" }, "", latest); left -= 1 }
+        if !by_name || paths.len() > 1 { for i in 0..paths.len() { n.add(paths[i], "file", word, paths[i], "", times[i]) }; left -= paths.len() }
+    }
+}
+
+fn add_branches(mut n: Names, mut g: GitKept, t: Contents) needs { Runs } {
+    if !t.git { return }
+    for line in daemon.splitlines(git(mut g, t.root, ["for-each-ref", "--format=%(refname:short) %(committerdate:unix)", "refs/heads", "refs/remotes"]) ?? "") {
+        let space = daemon.last_place_of(line, " ") ?? 0
+        let name = line[0..space].clone()
+        if name == "" || name == "HEAD" || name.ends_with("/HEAD") { continue }
+        n.add(name, "branch", words.lookup.branch(), "", "", if all_digits(line[space + 1..line.len]) is .Some(at) { at.to_f64() } else { 0.0 })
+    }
+}
+
+/// The names of a folder (real, absolute), read now.
+pub fn read_names(folder: str, mut g: GitKept, mut k: KubeKept, d: DbKept) -> FolderNames needs { Runs, daemon.Native } {
+    let t = tree_of(mut g, folder)
+    let out = FolderNames { root: t.root.clone() }
+    let known = Set.new<str>()
+    let items: Vec<str> = []
+    for r in glossary(signal_place(mut g, folder), folder) {
+        if r.status == "pending" || r.status == "not_found" { continue }
+        let _ = known.insert(r.surface.clone())
+        if r.kind == "pr" { out.pulls.push((r.canonical.clone(), r.item(t.root))) } else { items.push(r.item(t.root)) }
+    }
+    let n = Names {}
+    add_files(mut n, t)
+    add_branches(mut n, mut g, t)
+    for o in kube_objects(mut g, t) { if is_kube_name(o.name) { n.add(o.name, "k8s", o.kind, o.path) } }
+    add_clusters(mut n, mut k)
+    // (as they're known now: a folder's own names wait for no database)
+    for x in d.names {
+        n.add(x.name, "symbol", if x.table { "Database table" } else { "Database" }, if x.table { "${x.database} (${x.container})" } else { x.container.clone() })
+    }
+    for name in n.order { if !known.contains_str(name) && n.entries.lookup(name) is .Some(e) { items.push(e.json(name, t.root)) } }
+    out.items = std.text.join(items, ",")
+    out.at = daemon.now()
+    out
+}

@@ -1,0 +1,30 @@
+# Type-checks every package and runs the tests that need no window and no host. It publishes nothing.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  # (on main each push is checked; a newer push to a PR replaces its running check)
+  group: check-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: The Blood compiler
+        run: sh tools/get-blood.sh
+      - name: Types
+        run: sh tools/check.sh
+      - name: What the apps know
+        run: ./sandboxed-blood test client
+      - name: The host
+        run: ./sandboxed-blood test daemon

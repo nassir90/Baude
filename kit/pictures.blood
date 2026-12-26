@@ -1,0 +1,449 @@
+/// Images each window holds, by key: what faces are drawn with, and pictures from bytes, each at the sizes it's drawn at. Drawing asks by
+/// key and says what's missing; the shell makes that, uploads it and lets go of what's been out of sight longest.
+namespace kit
+
+/// Blood keeps 256 in a window. Some are other parts'.
+const MOST: u64 = 200
+/// Read and shrunk in one turn of the loop at most, in bytes: a big one goes alone.
+const TURN: u64 = 400000
+/// Where a frame's edges are looked at.
+const EDGES: u64 = 32
+
+pub struct Pictures {
+    /// Device pixels a point.
+    scale: f32 = 0.0
+    linear: bool = true
+    held: Map<str, Held> = Map.new<str, Held>()
+    from: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    /// Bytes that are no picture.
+    bad: Set<str> = Set.new<str>()
+    made: Vec<Made> = []
+    gone: Vec<Gone> = []
+    wants: Vec<Want> = []
+    /// The windows that have what faces are drawn with.
+    begun: Vec<u64> = []
+    /// Where a page draws (the web): it's handed each picture's bytes once (`next`), reads them itself, and draws them at any size.
+    pub page: bool = false
+    numbers: u32 = 0
+    hand: Vec<Hand> = []
+    /// Pictures that go on changing, by number.
+    lives: Map<u32, Live> = Map.new<u32, Live>()
+    /// Whether the shell plays what moves by itself (the Mac's app); what does, what's still to be begun, and how large films are.
+    pub plays: bool = false
+    movers: u32 = 0
+    moving: Vec<Moving> = []
+    begin: Vec<Begun> = []
+    sizes: Map<str, ui.Size> = Map.new<str, ui.Size>()
+    /// When each window was last drawn.
+    drew: Map<u64, u64> = Map.new<u64, u64>()
+}
+
+/// For the page: a picture's file, or pixels where `w` isn't 0; nothing at all, that it's let go of. `cut`: its middle fills where it's drawn.
+struct Hand { id: u32, w: u32 = 0, h: u32 = 0, cut: bool = false, bytes: Vec<u8> = [] }
+
+/// The window one's drawn in, and its colour at its edges.
+@derive(Copy)
+struct Live { window: u64, edge: ui.Color }
+struct Gone { window: u64, id: ui.ImageId }
+struct Held { window: u64, id: ui.ImageId, seen: u64, fixed: bool = false }
+
+/// Pixels to upload under a key.
+pub struct Made { pub window: u64, pub key: str, pub w: u64, pub h: u64, pub rgba: Vec<u8>, fixed: bool = false }
+
+@derive(Eq)
+struct Want { window: u64, key: str, w: f32, h: f32, whole: bool }
+
+/// Gives a picture's bytes, a file's as they are. Under a key it has already, they replace what was there.
+pub fn Pictures.put(mut p: Pictures, key: str, move bytes: Vec<u8>) {
+    if p.from.get_view_str(key) is .Some(had) && std.bytes.eq(had.view_of(), bytes.view_of()) { return }
+    let _ = p.bad.remove(key.clone())
+    p.forget(key)
+    p.from.insert(key.clone(), move bytes)
+}
+
+/// The same from base64, as hosts send them, with or without its "data:…," before it.
+pub fn Pictures.put_base64(mut p: Pictures, key: str, data: str) {
+    let start = if data.starts_with("data:") { (std.text.find_sub_in(data, 0, data.len, ",") ?? 0) + 1 } else { 0 }
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(data[start..data.len]).view_of(), .Standard)? } catch { _ => [] }
+    p.put(key, move bytes)
+}
+
+/// Every key there are bytes for.
+pub fn Pictures.names(p: Pictures) -> Vec<str> { p.from.keys() }
+
+pub fn Pictures.has(p: Pictures, key: str) -> bool { p.from.contains_str(key) && !p.bad.contains(key.clone()) }
+
+/// Whether its bytes were given, a picture they can't be read as too.
+pub fn Pictures.known(p: Pictures, key: str) -> bool { p.from.contains_str(key) }
+
+/// Lets go of a key's bytes and images.
+pub fn Pictures.drop(mut p: Pictures, key: str) { let _ = p.from.remove(key.clone()); p.forget(key) }
+
+priv fn Pictures.forget(mut p: Pictures, key: str) {
+    let mine = ":${key}@"
+    for k in p.held.keys() {
+        if !k.contains(mine) { continue }
+        if p.held.remove(k) is .Some(h) { p.gone.push(Gone { window: h.window, id: h.id }) }
+    }
+}
+
+/// A picture that goes on changing, a page's on another computer: its next frame is drawn where the last was. `n` is its number, as the
+/// shell is told it (`client/shell.blood`, Web's frame); `window` the drawing's own (`ui.View.window`).
+pub fn Pictures.live(mut p: Pictures, n: u32, window: u64) { p.lives.insert(n, Live { window, edge: p.edge(n) }) }
+
+/// The colour round its edges, for what's drawn there to be mixed with (`glaze_on`): white till there's a frame.
+pub fn Pictures.edge(p: Pictures, n: u32) -> ui.Color { try { p.lives.get(n)?.edge } catch { _ => ui.Color.from_rgb(0xffffff, 1.0) } }
+
+/// It's over: its last frame is let go of.
+pub fn Pictures.still(mut p: Pictures, n: u32) {
+    let .Some(was) = p.lives.remove(n) else { return }
+    let window = was.window
+    if p.held.remove("${window}:frame ${n}") is .Some(h) { p.gone.push(Gone { window: h.window, id: h.id }) }
+}
+
+/// The next frame, from the shell: its number, width and height, 4 bytes each, then its pixels.
+pub fn Pictures.frame(mut p: Pictures, b: [u8]) {
+    if b.len() < 12 { return }
+    let (n, w, h) = (std.bytes.load_u32_le(b, 0), std.bytes.load_u32_le(b, 4).to_u64(), std.bytes.load_u32_le(b, 8).to_u64())
+    let window = try { p.lives.get(n)?.window } catch { _ => return }
+    if w == 0 || h == 0 || b.len() < 12 + w * h * 4 { return }
+    let edge = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+    for i in 0..EDGES {
+        let (x, y) = (if i % 2 == 0 { 0 } else { w - 1 }, (h - 1) * i / (EDGES - 1))
+        let at = 12 + (y * w + x) * 4
+        let c = ui.Color.from_rgb(b[at].to_u32() * 65536 + b[at + 1].to_u32() * 256 + b[at + 2].to_u32(), 1.0)
+        edge = ui.Color { r: edge.r + c.r / EDGES.to_f32(), g: edge.g + c.g / EDGES.to_f32(), b: edge.b + c.b / EDGES.to_f32(), a: 1.0 }
+    }
+    p.lives.insert(n, Live { window, edge })
+    let key = "frame ${n}"
+    p.made.retain(|m| m.window != window || m.key != key)
+    p.made.push(Made { window, key: move key, w, h, rgba: b[12..12 + w * h * 4].to_vec(), fixed: true })
+}
+
+/// Draws the frame there is. A page keeps those itself, under numbers of their own (`web/page/baude.js`, FRAMES).
+pub fn lively<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, n: u32, w: f32, h: f32) {
+    v.image(key, ui.Size { w, h }, if p.page { ui.ImageId { raw: 1000000000 + n } } else { p.kept(v.window, "frame ${n}") })
+}
+
+/// Whether a frame of it has come.
+pub fn Pictures.going(p: Pictures, n: u32, window: u64) -> bool { !p.kept(window, "frame ${n}").is_none() }
+
+/// Draws a picture `w` by `h` points: all of it (`whole`), or cut to fill that. Room is kept for it until it's there.
+pub fn picture<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, from: str, w: f32, h: f32, whole: bool = true, style: ui.StyleId = ui.StyleId.none()) {
+    stretched(p, mut v, key, from, ui.Size { w, h }, w, h, whole, style)
+}
+
+/// The same made for `at` points and drawn `w` by `h`: one that flies, or is zoomed, isn't made again for each size on its way.
+/// While it isn't there for `at`, any that is stands in.
+pub fn stretched<Msg>(p: Pictures, mut v: ui.View<Msg>, key: str, from: str, at: ui.Size, w: f32, h: f32, whole: bool = true, style: ui.StyleId = ui.StyleId.none()) {
+    let moves = p.moves(from)
+    let mover: Option<u64> = if moves { p.mover(v.window, p.called(from, if whole { 0.0 } else { at.w }, if whole { 0.0 } else { at.h }, whole)) } else { .None }
+    if mover is .Some(m) && p.going(p.moving[m].slot, v.window) { v.image_styled(key, ui.Size { w, h }, p.kept(v.window, "frame ${p.moving[m].slot}"), style); return }
+    let mine = p.kept(v.window, p.called(from, at.w, at.h, whole))
+    let id = if mine.is_none() && whole { p.any(v.window, from) } else { mine }
+    v.image_styled(key, ui.Size { w, h }, id, style)
+    // (a film's first picture is the first of its frames)
+    if moves && mover.is_none() && (!mine.is_none() || p.is_film(from)) { v.describe(0, "${NOTE}v${at.w}|${at.h}|${whole}|${from}") }
+    else if mine.is_none() && p.has(from) && !(moves && p.is_film(from)) { v.describe(0, "${NOTE}i${at.w}|${at.h}|${whole}|${from}") }
+}
+
+/// One of a key's images, whatever its size.
+priv fn Pictures.any(p: Pictures, window: u64, from: str) -> ui.ImageId {
+    let start = "${window}:${from}@"
+    for i in 0..p.held.len() {
+        let k = p.held.keys_view()[i]
+        if k.starts_with(start) && !k.ends_with("c") { return p.held.values_view()[i].id }
+    }
+    ui.ImageId.none()
+}
+
+/// Whether a picture's own image for a size is there to be drawn, or never will be.
+pub fn Pictures.ready(p: Pictures, window: u64, from: str, w: f32, h: f32) -> bool { p.failed(from) || !p.kept(window, p.called(from, w, h, true)).is_none() }
+
+/// The name an image is kept under. A page has one of all sizes.
+fn Pictures.called(p: Pictures, key: str, w: f32, h: f32, whole: bool) -> str {
+    if p.page { "${key}@${if whole { "" } else { "c" }}" } else { named(key, w, h, whole) }
+}
+
+/// How large a picture is, from its file's first bytes; nothing where they're no picture. (A photo taken on its side is as it's shown.)
+pub fn Pictures.size(p: Pictures, key: str) -> Option<ui.Size> {
+    if p.from.get_view_str(key) is .Some(b) { if size_of(b.view_of()) is .Some(z) { .Some(z) } else { p.sizes.lookup(key) } } else { .None }
+}
+
+pub fn size_of(bytes: [u8]) -> Option<ui.Size> {
+    let h = image.probe(bytes, image.Caps { max_pixels: 4000000000 })?
+    let (w, t) = (h.w.to_f32(), h.h.to_f32())
+    .Some(if on_side(bytes) { ui.Size { w: t, h: w } } else { ui.Size { w, h: t } })
+}
+
+priv fn two(b: [u8], i: u64, little: bool) -> u64 {
+    if i + 2 > b.len() { 0 } else if little { b[i].to_u64() + b[i + 1].to_u64() * 256 } else { b[i].to_u64() * 256 + b[i + 1].to_u64() }
+}
+
+/// A JPEG whose camera says it was held on its side (Exif's orientation 5 to 8).
+priv fn on_side(b: [u8]) -> bool {
+    if b.len() < 4 || b[0] != 0xff || b[1] != 0xd8 { return false }
+    let at: u64 = 2
+    while at + 4 <= b.len() && b[at] == 0xff {
+        let mark = b[at + 1]
+        let end = at + 2 + b[at + 2].to_u64() * 256 + b[at + 3].to_u64()
+        if mark == 0xda || end > b.len() { return false }
+        if mark == 0xe1 && end >= at + 18 && b[at + 4] == 69 && b[at + 5] == 120 {
+            let t = at + 10
+            let little = b[t] == 73
+            let first = t + (if little { two(b, t + 4, little) } else { two(b, t + 6, little) })
+            for i in 0..two(b, first, little) {
+                let e = first + 2 + i * 12
+                if two(b, e, little) == 0x112 { return two(b, e + 8, little) >= 5 && two(b, e + 8, little) <= 8 }
+            }
+            return false
+        }
+        at = end
+    }
+    false
+}
+
+/// How many images it holds, of all windows.
+pub fn Pictures.count_all(p: Pictures) -> u64 { p.held.len() }
+
+/// How many files of pictures it has, and their bytes.
+pub fn Pictures.given(p: Pictures) -> (u64, u64) {
+    let bytes: u64 = 0
+    for k in p.from.keys() { if p.from.get_view_str(k) is .Some(b) { bytes += b.len() } }
+    (p.from.len(), bytes)
+}
+
+/// Goes up as images are made and gone: what's drawn of them is drawn again.
+pub fn Pictures.made_so_far(p: Pictures) -> u64 { p.held.len() + p.bad.len() * 1000 + p.from.len() * 1000000 }
+
+/// The bytes as they were given.
+pub fn Pictures.bytes(p: Pictures, key: str) -> Option<view Vec<u8>> { p.from.get_view_str(key) }
+
+priv fn named(key: str, w: f32, h: f32, whole: bool) -> str { "${key}@${w}x${h}${if whole { "" } else { "c" }}" }
+
+/// What the last frame had no image for: "W|H|whole|key", a shade's under "shade".
+fn Pictures.want(mut p: Pictures, said: str, window: u64) {
+    let parts = std.text.splitn(said, "|", 4)
+    if parts.len() < 4 { return }
+    let w = Want { window, key: parts[3].clone(), w: number(parts[0]), h: number(parts[1]), whole: parts[2] == "true" }
+    if w.w > 0.0 && w.h > 0.0 && !p.wants.contains(w) { p.wants.push(move w) }
+}
+
+fn number(s: str) -> f32 { try { std.num.parse_f64(s)?.to_f32() } catch { _ => 0.0 } }
+
+fn Pictures.gradient(p: Pictures, window: u64, n: u64) -> ui.ImageId { p.kept(window, "colour ${n}") }
+fn Pictures.shade(p: Pictures, window: u64, size: f32) -> ui.ImageId { p.kept(window, "shade ${size}") }
+
+priv fn Pictures.kept(p: Pictures, window: u64, name: str) -> ui.ImageId { match p.held.get_view_str("${window}:${name}") { .Some(h) => h.id, .None => ui.ImageId.none() } }
+
+/// Makes what faces are drawn with, before a window's first frame: nothing changes on screen as they come.
+fn Pictures.start(mut p: Pictures, l: look.Look, scale: f32, window: u64) {
+    if p.scale != scale || p.linear != l.linear {
+        for k in p.held.keys() { if p.held.remove(k) is .Some(h) { p.gone.push(Gone { window: h.window, id: h.id }) } }
+        p.scale = scale
+        p.linear = l.linear
+        p.begun = []
+    }
+    if p.begun.contains(window) { return }
+    p.begun.push(window)
+    for n in 0..14 {
+        let (top, bottom, _) = shades(l.c, n)
+        let rgba = Vec.with_capacity<u8>(STEPS * 8)
+        for i in 0..STEPS {
+            let c = look.mix(top, bottom, (i.to_f32() + 0.5) / STEPS.to_f32())
+            for x in 0..2 { rgba.push(byte(c.r)); rgba.push(byte(c.g)); rgba.push(byte(c.b)); rgba.push(255) }
+        }
+        p.made.push(Made { window, key: "colour ${n}", w: 2, h: STEPS, rgba: move rgba, fixed: true })
+    }
+    for s in SIZES { p.make_shade(s, window) }
+}
+
+priv fn byte(v: f32) -> u8 { ui.linear_to_srgb_u8(v) }
+
+priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
+    let px = std.f32.round(size * p.scale).to_u64()
+    p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
+}
+
+/// Makes what the last frame asked for and hadn't. True when there's something to upload.
+pub fn Pictures.make(mut p: Pictures) -> bool {
+    let wants = std.mem.replace(mut p.wants, [])
+    let spent: u64 = 0
+    for w in wants {
+        if w.key == "shade" { p.make_shade(w.w, w.window); continue }
+        if p.page {
+            let bytes = match p.from.get_view_str(w.key) { .Some(b) => b.to_owned(), .None => continue }
+            let name = "${w.window}:${p.called(w.key, w.w, w.h, w.whole)}"
+            if p.held.get_view_str(name) is .Some(_) { continue }
+            let id = p.number()
+            p.held.insert(name, Held { window: w.window, id: ui.ImageId { raw: id }, seen: 0 })
+            p.hand.push(Hand { id, cut: !w.whole, bytes: move bytes })
+            continue
+        }
+        // What's left is asked for again by the next frame.
+        if spent >= TURN { continue }
+        let done = match p.from.get_view_str(w.key) {
+            .Some(bytes) => { spent += bytes.len(); shrink(bytes.view_of(), w, p.scale) }
+            .None => continue
+        }
+        match move done {
+            .Some(m) => p.made.push(move m)
+            .None => { let _ = p.bad.insert(w.key.clone()) }
+        }
+    }
+    if p.page { return p.numbered() }
+    p.made.len() > 0 || p.gone.len() > 0
+}
+
+priv fn Pictures.number(mut p: Pictures) -> u32 { p.numbers += 1; p.numbers }
+
+/// For a page: what's made gets its number, what's gone is said. True: there's something to draw that wasn't.
+priv fn Pictures.numbered(mut p: Pictures) -> bool {
+    let any = p.hand.len() > 0
+    for m in move std.mem.replace(mut p.made, []) {
+        let id = p.number()
+        p.held.insert("${m.window}:${m.key}", Held { window: m.window, id: ui.ImageId { raw: id }, seen: 0, fixed: m.fixed })
+        p.hand.push(Hand { id, w: m.w.to_u32(), h: m.h.to_u32(), bytes: m.rgba.clone() })
+        any = true
+    }
+    for g in std.mem.replace(mut p.gone, []) { p.hand.push(Hand { id: g.id.raw }) }
+    any
+}
+
+/// The next thing for the page, 0 when there's none: its number, `w`, `h` (4 bytes each), 1 for `cut`, then its bytes. It's written, and
+/// gone from here, once `into` has the room for it.
+pub fn Pictures.next(mut p: Pictures, mut into: [u8]) -> u64 {
+    if p.hand.len() == 0 { return 0 }
+    let size = 13 + p.hand[0].bytes.len()
+    if into.len() < size { return size }
+    std.bytes.store_u32_le_slice(mut into, 0, p.hand[0].id)
+    std.bytes.store_u32_le_slice(mut into, 4, p.hand[0].w)
+    std.bytes.store_u32_le_slice(mut into, 8, p.hand[0].h)
+    into[12] = if p.hand[0].cut { 1 } else { 0 }
+    for i in 0..p.hand[0].bytes.len() { into[13 + i] = p.hand[0].bytes[i] }
+    let _ = p.hand.try_remove(0)
+    size
+}
+
+/// The page couldn't read that one.
+pub fn Pictures.unread(mut p: Pictures, id: u32) {
+    for i in 0..p.held.len() {
+        if p.held.values_view()[i].id.raw != id { continue }
+        let k = p.held.keys_view()[i].clone()
+        let from = std.text.find_sub_in(k, 0, k.len, ":") ?? 0
+        let to = k.len
+        while to > 0 && k.byte(to - 1) != 64 { to -= 1 }
+        if to > from + 1 { let _ = p.bad.insert(k[from + 1..to - 1].clone()) }
+        let _ = p.held.remove(k)
+        return
+    }
+}
+
+/// No picture of that key can be drawn here.
+pub fn Pictures.failed(p: Pictures, key: str) -> bool { p.bad.contains(key.clone()) }
+
+/// Read, cut and shrunk to `w` device pixels.
+priv fn shrink(bytes: [u8], want: Want, scale: f32) -> Option<Made> {
+    let w = std.num.max<f32>(std.f32.round(want.w * scale), 1.0).to_u32()
+    let h = std.num.max<f32>(std.f32.round(want.h * scale), 1.0).to_u32()
+    try {
+        let read = image.decode(bytes, image.Caps.default())?
+        let cut = if want.whole { move read } else { crop(move read, w, h) }
+        let small = image.resize(cut, w, h)?
+        .Some(Made { window: want.window, key: named(want.key, want.w, want.h, want.whole), w: w.to_u64(), h: h.to_u64(), rgba: small.pixels.clone() })
+    } catch { _ => .None }
+}
+
+/// The middle of a picture, in the shape `w` by `h`.
+priv fn crop(move m: image.Image, w: u32, h: u32) -> image.Image {
+    let (iw, ih) = (m.w.to_u64(), m.h.to_u64())
+    let (tw, th) = (w.to_u64(), h.to_u64())
+    let cw = std.num.max<u64>(std.num.min<u64>(iw, ih * tw / th), 1)
+    let ch = std.num.max<u64>(std.num.min<u64>(ih, iw * th / tw), 1)
+    if cw == iw && ch == ih { return move m }
+    let (x, y) = ((iw - cw) / 2, (ih - ch) / 2)
+    let out = Vec.with_capacity<u8>(cw * ch * 4)
+    for row in 0..ch {
+        let from = ((y + row) * iw + x) * 4
+        out.push_bytes(m.pixels.view_of()[from..from + cw * 4])
+    }
+    image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: move out }
+}
+
+/// Uploads what's been made for this window and lets go of what isn't wanted. True: draw again.
+pub fn Pictures.upload<Msg>(mut p: Pictures, mut sh: ui.Window, scene: ui.Scene<Msg>, now: u64) -> bool needs { ui.WindowHost } {
+    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId { if old.is_none() { return sh.upload_image(rgba, w, h) }; sh.release_image(old); old })
+}
+
+/// The same for a shell with no `ui.Window`, by its host's number: Android's.
+pub fn Pictures.upload_to<Msg>(mut p: Pictures, host: u64, scene: ui.Scene<Msg>, now: u64) -> bool needs { ui.WindowHost } {
+    p.moved_up(scene, now, |old: ui.ImageId, rgba: [u8], w: u64, h: u64| -> ui.ImageId { if old.is_none() { return ui.ImageId { raw: ui.WindowHost.image(host, 0, rgba, w, h).to_u32() } }; let _ = ui.WindowHost.release_image(host, old.raw.to_u64()); old })
+}
+
+/// `put` uploads, or lets go of the one it's given.
+priv fn Pictures.moved_up<Msg>(mut p: Pictures, scene: ui.Scene<Msg>, now: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId) -> bool {
+    let window = scene.slab.v.window
+    p.drew.insert(window, now)
+    for s in scene.slab.v.decl.images {
+        for i in 0..p.held.len() {
+            let h = p.held.values_view()[i]
+            if h.window == window && h.id == s.image { p.held.with_value_mut(i) { mut h => h.seen = now }; break }
+        }
+    }
+    let any = false
+    let rest: Vec<Made> = []
+    for m in move std.mem.replace(mut p.made, []) {
+        if m.window != window { rest.push(move m); continue }
+        any = true
+        if p.count(window) >= MOST { p.evict(window, now) }
+        let id = put(ui.ImageId.none(), m.rgba.view_of(), m.w, m.h)
+        // A host that's full (a phone keeps 16 MB) takes it once the longest unseen have gone.
+        for _ in 0..8 {
+            if !id.is_none() { break }
+            p.evict(window, now)
+            if p.gone.len() == 0 { break }
+            p.let_go(window, put)
+            id = put(ui.ImageId.none(), m.rgba.view_of(), m.w, m.h)
+        }
+        // (a changing one's last frame makes room for this one)
+        if !id.is_none() && p.held.remove("${window}:${m.key}") is .Some(h) { p.gone.push(Gone { window, id: h.id }) }
+        if !id.is_none() { p.held.insert("${window}:${m.key}", Held { window, id, seen: now, fixed: m.fixed }) }
+    }
+    p.made = move rest
+    p.let_go(window, put)
+    any
+}
+
+priv fn Pictures.let_go(mut p: Pictures, window: u64, put: |ui.ImageId, [u8], u64, u64| -> ui.ImageId) {
+    let kept: Vec<Gone> = []
+    for g in std.mem.replace(mut p.gone, []) { if g.window == window { let _ = put(g.id, [], 0, 0) } else { kept.push(Gone { window: g.window, id: g.id }) } }
+    p.gone = move kept
+}
+
+/// A window that's closed took its images with it.
+pub fn Pictures.closed(mut p: Pictures, window: u64) {
+    for k in p.held.keys() { if k.starts_with("${window}:") { let _ = p.held.remove(k) } }
+    p.begun.retain(|w| w != window)
+    p.gone.retain(|g| g.window != window)
+    p.made.retain(|m| m.window != window)
+    p.wants.retain(|w| w.window != window)
+    p.moving.retain(|m| m.window != window)
+    p.begin.retain(|b| b.window != window)
+}
+
+priv fn Pictures.count(p: Pictures, window: u64) -> u64 {
+    let n: u64 = 0
+    for h in p.held.values_view() { if h.window == window { n += 1 } }
+    n
+}
+
+/// The one longest out of sight goes, never one that's shown or that faces are drawn with.
+priv fn Pictures.evict(mut p: Pictures, window: u64, now: u64) {
+    let oldest = now
+    let key = ""
+    for i in 0..p.held.len() {
+        let h = p.held.values_view()[i]
+        if h.window == window && !h.fixed && h.seen < oldest { oldest = h.seen; key = p.held.keys_view()[i].clone() }
+    }
+    if key != "" && p.held.remove(key) is .Some(h) { p.gone.push(Gone { window, id: h.id }) }
+}

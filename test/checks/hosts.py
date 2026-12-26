@@ -1,0 +1,363 @@
+"""The hosts as the window shows them: one that's gone, one short of memory, one added; and what's told of their chats outside the window."""
+import contextlib, os, pathlib, subprocess, time
+
+from checks import *
+
+
+def told(p):
+    """What the app gave the system to post: its lines, "TITLE | WORDS", with " | with a picture" after one that has one."""
+    return re.findall(r"! notify (.*)", (p.rig.root / "apps" / p.name / "wire").read_text(errors="replace"))
+
+
+def foot(p, f=None):
+    """The words over the message box, a little above it."""
+    f = f or p.now
+    boxes = [c.rect for c in f.controls if c.role == "field" and c.rect.x >= 100 and c.rect.y > f.size[1] * 0.5]
+    # (with a menu or a list open nothing behind it is said to be a control: a one-line box is where it always is)
+    top = max(boxes, key=lambda r: r.bottom).y if boxes else f.size[1] - 73
+    return " ".join(tidy(l.text) for l in f.lines if l.rect.x > p.edge and top - 110 < l.rect.cy < top)
+
+
+def clouded(side, name, f):
+    """Whether the chat's row in the list there has the crossed-out cloud."""
+    row = f.find("=" + name, kind="text", inside=side)
+    return row and any("no-connection" == t.icon and abs(t.rect.cy - row.rect.cy) < 14 and side.meets(t.rect) for t in f.texts)
+
+
+def on_attic(p):
+    """New session with the Attic picked for it."""
+    p.press(p.any("=local", kind="text", inside=Rect(0, 0, p.side.right, 200)))
+    p.press(p.need("Attic", last=True))
+    p.rest(0.5)
+    p.press(p.any("=New session", "New session"))
+    p.rest(0.5)
+
+
+@check("5-14", own=True, ways=(DARK, LIGHT_NARROW), s=90)
+def start_out_of_reach(p):
+    "A new session for a host that's gone starts nowhere, says why at the foot and keeps its words; Send again changes nothing; the host back, the same Send starts it there, once"
+    on_attic(p)
+    words = p.fresh("oil the hinges")
+    p.press(p.box)
+    p.type(words)
+    def there(host):
+        with contextlib.closing(p.rig.host(host)) as h:
+            return sum(words in json.dumps(c) for c in h.chats().values())
+    p.rig.link("far", "cut")
+    try:
+        p.until(lambda f: "Can't connect to Attic" in f.all, "that the Attic's gone", 15)
+        for n in range(2):
+            p.press(p.box)
+            p.key("cmd+enter")
+            p.rest(1.5)
+            p.shot(f"start-out-of-reach-{n + 1}.png")
+            expect(words in p.box.value, f"Send {n + 1} took the words out of the box: {p.box.value!r}")
+            expect("Attic" in foot(p), f"Send {n + 1}: over the box it says {foot(p)!r}")
+        expect(there("workshop") == 0 and there("attic") == 0, "a session started")
+    finally:
+        p.rig.link("far", "ok")
+    p.until(lambda f: "Attic" not in foot(p, f), "nothing over the box any more", 25)
+    p.press(p.box)
+    p.key("cmd+enter")
+    p.until(lambda f: there("attic") == 1, "it started on the Attic", 15)
+    p.rest(1)
+    expect(there("attic") == 1 and there("workshop") == 0, "it started more than once")
+
+
+@check("1-102", "5-17", "6-298", own=True, ways=(DARK,), s=150)
+def gone_said_alike(p):
+    "This computer's own host is called the daemon when it's gone, another by its name; the chat's row, its box and the hosts' list say so together, and are right again together"
+    p.mine()
+    p.settle(0.3, 5)
+    # its own: only ever the daemon, there a moment ago or not there from the start
+    w = p.watch()
+    p.rig.link("near", "cut")
+    try:
+        p.until(lambda f: "Can't connect to daemon at the moment" in foot(p, f), "that the daemon can't be reached", 20)
+        over = {foot(p, f) for f in w.stop().frames}
+        expect(not any("Workshop" in o for o in over), f"it's called by its name: {over}")
+        dots = {o for o in over if o.startswith("Lost the connection to daemon")}
+        expect(len(dots) >= 3 and all(set(o[len("Lost the connection to daemon"):]) <= {"."} for o in dots), f"the connection lost isn't said with dots that step: {over}")
+        p.shot("daemon-gone.png")
+        p.quit()
+        p.start()
+        p.until(lambda f: "Can't connect to daemon at the moment" in f.all, "that it isn't there", 20)
+        expect(any("Looking for daemon…" in f.all for f in p.frames), "it never said that it looks for it")
+        expect("Can't connect to Workshop" not in p.now.all, "it's called by its name")
+    finally:
+        p.rig.link("near", "ok")
+    p.until(lambda f: "daemon" not in f.all, "nothing said of it any more", 20)
+    # another's: by its name, in all three places
+    with contextlib.closing(p.rig.host("attic")) as h:
+        title = next(c["title"] for c in h.chats().values() if c.get("title") and not c.get("archived") and not c.get("bot_of"))
+    p.go_to(title)
+    p.row(title)
+    p.settle(0.3, 5)
+    side = p.side                           # (the hosts' list, once open, scrolls there too)
+    light = sorted((c for c in p.now.controls if c.role == "button" and c.rect.bottom <= 46 and c.rect.x < p.edge and c.rect.w > 20), key=lambda c: c.rect.x)[1]
+    p.press(light)
+    p.see("Recent", 3)
+    listed = lambda f: any("Can't connect to Attic" in l.text or "Looking for Attic" in l.text for l in f.lines if l.rect.y < 300 and l.rect.x < 500)
+    places = {"its row": lambda f: clouded(side, title, f), "its box": lambda f: "Attic" in foot(p, f), "the hosts' list": listed}
+    p.until(lambda f: not any(x(f) for x in places.values()), "the Attic there in all three", 30)
+    for how, gone in (("cut", True), ("ok", False)):
+        w = p.watch()
+        p.rig.link("far", how)
+        try: p.until(lambda f: all(bool(x(f)) == gone for x in places.values()), f"all three saying it's {'gone' if gone else 'back'}", 30)
+        except Wrong: raise Wrong(f"not all three say it's {'gone' if gone else 'back'}: { {n: bool(x(p.now)) for n, x in places.items()} }, {side}, {[(t.icon, t.rect[:2]) for t in p.now.texts if t.icon and t.rect.x < p.edge]}")
+        w.stop()
+        at = {n: next((f.ms for f in w.frames if bool(x(f)) == gone), None) for n, x in places.items()}
+        p.shot(f"attic-{how}.png")
+        first, last = min(v for v in at.values() if v is not None), max(v for v in at.values() if v is not None)
+        expect(last - first <= 2000, f"{'gone' if gone else 'back'}, they said so {last - first:.0f} ms apart: {at}")
+
+
+@check("1-104", own=True, ways=(DARK, LIGHT_NARROW), s=90)
+def host_added(p):
+    "Add Host… has a heading, its field and its button and no paragraph; added, it's shut, the host's in the list to pick from, and nothing's said about looking for it"
+    # (a stand-in for ssh: whoever's asked for, it's the rig's other host that answers, which the app hears of no other way)
+    ssh = p.rig.root / "bin/ssh-stand-in"
+    ssh.write_text(f"#!/bin/sh\necho \"$@\" >> '{p.rig.root}/ssh-asked'\nexec '{p.rig.root}/bin/attic-command' connect\n")
+    ssh.chmod(0o755)
+    p.quit()
+    p.rig.link("far", "cut")
+    p.more = {**p.more, "BAUDE_SSH": str(ssh)}
+    p.start()
+    p.settle(0.5, 8)
+    where = lambda: p.any("=local", kind="text", inside=Rect(0, 0, p.side.right, 200))
+    p.press(where())
+    p.settle(0.3, 4)
+    expect(not p.now.find("=Attic", kind="text", inside=Rect(0, 0, 420, 320)), "it's there before it's added")
+    p.key("esc"); p.settle(0.2, 3)
+    p.right(where())
+    p.press(p.see("Add Host", 3, kind="text"))
+    add = p.until(lambda f: f.find("=Add"), "its button", 4)
+    p.settle(0.3, 4)
+    p.shot("add-host.png")
+    f = p.now
+    field = f.field.rect
+    inside = Rect(field.x - 30, field.y - 60, field.w + 60, add.rect.bottom - field.y + 80)
+    said = [tidy(l.text) for l in f.lines if inside.holds(l.rect.cx, l.rect.cy)]
+    expect(all(len(x.split()) <= 5 for x in said) and len(said) <= 5, f"it says more than a heading, a field and buttons: {said}")
+    w = p.watch()
+    p.type("ada@lighthouse.invalid")
+    p.key("enter")
+    p.until(lambda f: not f.find("=Add"), "it shut", 4)
+    p.rest(3)
+    w.stop()
+    over = {l.text for f in w.frames for l in f.lines if "Looking for" in l.text and "lighthouse" in l.text}
+    expect(not over, f"left behind: {over}")
+    expect("ada@lighthouse.invalid" in (p.rig.root / "ssh-asked").read_text(), "it was never asked for")
+    p.press(where())
+    p.see("=Attic", 10, kind="text", inside=Rect(0, 0, 420, 320))
+    p.shot("host-added.png")
+    p.key("esc")
+
+
+@check("3-55", "5-64", "6-321", own=True, ways=(DARK,), s=120)
+def bot_told(p):
+    "A Bot's turn that ends out of sight posts one notification: its picture, its name, the reply's words without marks and none about the app; pressed, its chat's in front; looked at, it's taken back"
+    import base64
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        bot = next(c for c in h.chats().values() if (c.get("bot") or {}).get("name") == "Sorrel")
+        photo = base64.b64encode((rigs.HERE / "photos/clear.png").read_bytes()).decode()
+        h.ask("bot", session=bot["id"], bot={"name": "Sorrel", "picture": photo})
+    p.go_to("Sorrel")
+    p.settle(0.4, 6)
+    p.say("TOOLS 1")                        # (by its words, not by Stop: a busy host lists what's at work seconds late)
+    p.see("All done.", 15)
+    p.rest(2)
+    n = len(told(p))
+    p.say("SLOW 60")
+    p.see("The clock keeps", 8, last=True)
+    other = p.mine()
+    p.verb('call looked {"on":false}')
+    p.until(lambda f: len(told(p)) > n, "a notification of its end", 25)
+    p.rest(2)
+    got = told(p)[n:]
+    expect(len(got) == 1, f"it's told {len(got)} times: {got}")
+    title, words = got[0].split(" | ")[:2]
+    expect(title == "Sorrel", f"its title is {title!r}")
+    expect(words and "Baude" not in got[0] and not re.search(r"\*\*|`|^#", words), f"it says {words!r}")
+    expect(got[0].endswith(" | with a picture"), f"without its picture: {got[0]}")
+    p.verb('call looked {"on":true}')
+    p.verb("call opened " + json.dumps({"host": "here", "id": bot["id"]}))
+    p.until(lambda f: f.page == bot["id"], "its chat in front", 5)
+    p.until(lambda f: "! unnotify" in (p.rig.root / "apps" / p.name / "wire").read_text(errors="replace"), "it taken back", 5)
+
+
+@check("6-322", own=True, ways=(DARK,), s=90)
+def looked_at_elsewhere(p):
+    "A chat that ends while it's in front on another machine of the person's is told on none"
+    first = p.mine()
+    chat = p.rig.ids[p.key_of_chat]
+    with contextlib.closing(p.rig.host("workshop")) as h, contextlib.closing(p.rig.host("attic")) as far:
+        here = h.ask("hello")["server"]["id"]
+        front = lambda kind: far.ask("telemetry", app="baude", pid=os.getpid(), events=[{"at": time.time(), "app": "baude", "kind": kind, "host": here, "session": chat}], counts=[])
+        p.verb('call looked {"on":false}')
+        front("chat_front")
+        p.until(lambda f: any(x["session"] == chat for x in far.ask("hello")["server"].get("front") or []), "the Attic saying it's in front there", 5)
+        p.rest(1)
+        say = lambda: h.ask("input", session=chat, msg={"type": "user", "message": {"role": "user", "content": "SLOW 10"}})
+        idle = lambda: h.chats()[chat].get("state") != "working"
+        def turn():
+            say()
+            p.rest(2)
+            p.until(lambda f: idle(), "its end", 20)
+            p.rest(2)
+        turn()
+        expect(not told(p), f"it was told though it's looked at: {told(p)}")
+        front("chat_left")
+        p.rest(1)
+        turn()
+        expect(len(told(p)) == 1 and told(p)[0].startswith(first), f"in front nowhere, it's told {told(p)}")
+        p.verb('call looked {"on":true}')
+
+
+@check("5-15", ways=(DARK, LIGHT_NARROW), s=90)
+def picked_alone(p):
+    "In every list of hosts to filter by, Subscriptions', Dependencies', the sidebar's and the Inbox's, a press picks one alone and shuts it, a press with Shift or Command adds one and leaves it open"
+    def list_of(where, all_, one):
+        """`where`: which part of the window its button's in; its words with none picked and with how many."""
+        at = p.see(all_, 6, inside=where()).rect
+        p.press((at.cx, at.cy))
+        p.settle(0.3, 3)
+        row = lambda name: p.see("=" + name, 3, kind="text", inside=Rect(at.x - 160, at.bottom, 480, 260))
+        try:
+            p.press(row("Attic"))
+            p.until(lambda f: f.find(one, inside=where()), "one picked", 3)
+            p.settle(0.3, 3)
+            b = p.now.find(one, inside=where()).rect
+            try: p.until(lambda f: not f.find("Search hosts"), "", 2)
+            except Wrong: raise Wrong("the list's still open after a press") from None
+            p.rest(0.6)
+            p.press(p.see(one, 3, inside=where()))
+            p.settle(0.3, 3)
+            p.press(row("local"), mods="cmd")
+            p.rest(0.6)
+            expect(p.now.find("=Attic", kind="text", inside=Rect(b.x - 160, b.bottom, 480, 260)), "the list shut at a press with Command")
+        finally:
+            p.key("esc")
+            p.rest(0.4)
+    left = lambda: Rect(0, 60, p.edge, 260)
+    right = lambda: Rect(p.edge, 40, 2000, 160)
+    list_of(left, "All hosts", "All hosts (1)")
+    p.press("=Inbox")
+    p.see("Search", 6, inside=Rect(p.edge, 40, 2000, 200))
+    list_of(right, "All hosts", "All hosts (1)")
+    p.key("cmd+,")
+    for page in ("Subscriptions", "Dependencies"):
+        p.press(p.see("=" + page, 5, role="button"))
+        p.rest(0.5)
+        list_of(lambda: Rect(0, 0, *p.now.size), "Hosts: ", "Hosts: Attic")
+
+
+@check("4-98", own=True, ways=(DARK,), s=120)
+def agents_end(p):
+    "Restarted with three agents at work that don't end when they're told to, the host says it's restarting and how many are left, is back within some ten seconds, and none of the old agents' processes is left"
+    home = pathlib.Path(p.rig.env()["CLAUDE_CONFIG_DIR"])
+    (home / "lingers").write_text("600")
+    for _ in range(3):
+        p.mine()
+        p.say("STEPS 1 90")
+        p.until(p.is_working, "it at work", 10)
+    def agents():
+        """The agents' processes of this rig: pid to its command line."""
+        out = subprocess.run(["ps", "-axwwo", "pid=,command="], capture_output=True, text=True).stdout.splitlines()
+        return {int(l.split(None, 1)[0]): l.split(None, 1)[1] for l in out if str(p.rig.root) in l and ("fake_claude" in l or "/bin/claude" in l)}
+    p.until(lambda f: len(agents()) >= 3, "three agents running", 10)
+    old = agents()
+    (home / "lingers").unlink()                     # (those started after are as ever)
+    p.key("cmd+k"); p.see("out of", 6)
+    p.type("Restart Daemon"); p.settle(0.2, 4)
+    p.key("enter")
+    p.settle(0.4, 5)
+    w = p.watch()
+    p.press(p.see("Force Restart", 5, role="button"))
+    p.until(lambda f: any("estarting" in g.all for g in p.frames[-60:]), "that it's restarting", 10)
+    p.until(lambda f: "Cut short by a restart" in f.all and "estarting" not in f.all and "stopped" not in foot(p, f), "it back, and the chat cut short", 40)
+    w.stop()
+    says = [(f.ms, tidy(l.text)) for f in w.frames for l in f.lines if "estarting" in l.text]
+    took = (says[-1][0] - says[0][0]) / 1000
+    said = list(dict.fromkeys(x for _, x in says))
+    p.rest(1)
+    left = {pid: c[c.find("fake_claude"):][:700] for pid, c in agents().items() if pid in old}
+    expect(not left, f"still running: {left}")
+    wire = [l[:260] for l in (p.rig.root / "apps" / p.name / "wire").read_text(errors="replace").splitlines() if '"procs"' in l or "quitting" in l]
+    expect(any(re.search(r"Daemon restarting — \d of \d+ process(es)? to stop", x) for x in said), f"it never counted them down in {took:.0f} s: {says[:2]} {says[-1]} {wire[-8:]}")
+    expect(7 < took < 16, f"it was away {took:.0f} s; it said {said}")
+
+
+@check("7-92", own=True, ways=(DARK,), s=150)
+def many_waiting(p):
+    "Stopped with ten chats waiting on each other, some of them archived since or gone, the host answers at once as it starts, drops the waits on what's gone, and is still up a while later; the window shows it away for a moment only"
+    with contextlib.closing(p.rig.host()) as h:
+        all = [c["id"] for c in h.chats().values() if not c.get("archived") and not c.get("bot") and not c.get("busy")][:10]
+        expect(len(all) == 10, f"only {len(all)} chats to do it with")
+        until = time.time() + 3600
+        for i, s in enumerate(all):
+            for other in (all[(i + 1) % 10], all[(i + 3) % 10]):
+                h.ask("waits_on", session=s, on={"session": other, "host": None, "kind": "chat", "text": "Is it wound?", "offset": 0, "until": until, "title": "The hands", "key": other[:8]})
+        gone = "0" * 32
+        h.ask("waits_on", session=all[0], on={"session": gone, "host": None, "kind": "chat", "text": "Is it wound?", "offset": 0, "until": until, "title": "Gone", "key": "gone"})
+        for s in all[7:]: h.ask("archive", session=s)
+    file = lambda s: next(p.rig.root.rglob(f"sessions/{s}.json"))
+    expect(len(json.loads(file(all[0]).read_text()).get("waits_on") or []) == 3, "its waits weren't kept")
+    title = p.mine()
+    p.settle(0.3, 5)
+    w = p.watch()
+    p.rig.bounce("workshop", away=1.0)
+    began = time.time()
+    def answers(_):
+        try:
+            with contextlib.closing(p.rig.host()) as h: return bool(h.chats())
+        except OSError: return False
+    p.until(answers, "the host to answer", 10)
+    took = time.time() - began
+    p.until(lambda f: "daemon" not in foot(p, f), "the window has it again", 15)
+    expect(took < 4, f"it answered after {took:.1f} s")
+    p.rest(60)                              # (what the owner saw: it fell over as each wait went off)
+    w.stop()
+    away = [f.ms for f in w.frames if "daemon" in foot(p, f)]
+    expect(not away or away[-1] - away[0] < 8000, f"the window showed it away for {(away[-1] - away[0]) / 1000:.0f} s" if away else "")
+    expect(answers(None), "it's down a minute later")
+    left = json.loads(file(all[0]).read_text()).get("waits_on") or []
+    expect(not any(x["session"] == gone for x in left), f"it still waits on a chat that's gone: {left}")
+    words = p.fresh("still there")
+    p.say(words)
+    p.until(lambda f: p.host_has(words), "the host to have what's sent after", 15)
+
+
+@check("2-97", own=True, ways=(DARK,), s=90)
+def claude_cleared_away(p):
+    "The Claude it ran is cleared away while newer ones are there: a new chat, and one that was open, are answered by the newest"
+    root = p.rig.root
+    title = p.mine()
+    p.say(p.fresh("before"))
+    p.show("The short answer is", 20)
+    p.done()
+    was = root / "bin/claude"
+    script = was.read_text()
+    ran = root / "claude-builds-run"
+    for v in ("2.1.9", "2.1.10", "2.0.88"):
+        at = pathlib.Path(p.rig.env()["HOME"]) / f"Library/Application Support/Claude/claude-code/{v}/a1/claude.app/Contents/MacOS/claude"
+        at.parent.mkdir(parents=True)
+        at.write_text(script.replace("#!/bin/sh\n", f"#!/bin/sh\necho {v} >> '{ran}'\n"))
+        at.chmod(0o755)
+    was.rename(root / "claude-cleared-away")
+    for name in ("a new chat", "the open one"):
+        ran.unlink(missing_ok=True)
+        if name == "a new chat":
+            p.press(p.any("=New session", "New session"))
+            p.settle(0.5, 5)
+        else:
+            with contextlib.closing(p.rig.host()) as h: h.ask("stop", session=p.rig.ids[p.key_of_chat])
+            p.go_to(title)
+        words = p.fresh(name)
+        p.press(p.box)
+        p.type(words)
+        p.key("cmd+enter")
+        p.until(lambda f: f.find(words, kind="text", inside=p.pane, last=True) and any("The short answer is" in l.text and l.rect.y > f.find(words, kind="text", inside=p.pane, last=True).rect.y for l in f.lines), f"{name} answered", 25)
+        p.done()
+        by = set(ran.read_text().split()) if ran.exists() else set()
+        if name == "a new chat" or by: expect(by == {"2.1.10"}, f"{name} was answered by {by}")

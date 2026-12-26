@@ -1,0 +1,95 @@
+namespace views_composer_tests
+
+fn joined() -> views.Model {
+    let s = views.Model.new(7, false)
+    s.app.tick(1000)
+    s.app.opened("here")
+    s.app.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"h1\",\"name\":\"desk\",\"home\":\"/home/sam\"}}")
+    s.app.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Beds\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"size\":0},{\"id\":\"s2\",\"title\":\"Hands\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"size\":0}]}")
+    views.settle(mut s)
+    s
+}
+
+const CHAT: views.At = views.At { pane: 1 }
+
+fn words_at(s: views.Model, at: views.At) -> str { s.seats[s.seat(at)].composer.edit.value() }
+
+fn begun(mut s: views.Model, from: str, chat: str) {
+    s.app.outbox.begun.push(client.Begun { from: from.clone(), host: "here", chat: chat.clone() })
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: "outbox", host: "", op: "native", body: "" })
+}
+
+test "what's pasted goes to the chat it was asked for in, though another's shown when it comes" {
+    let s = joined()
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    let tag = CHAT.tag("paste\nhere\ns1")
+    s.show(CHAT, views.Page.chat("here", "s2"))
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag, host: "", op: "native", body: "{\"text\":\"a secret of the first\"}" })
+    assert words_at(s, CHAT) == ""
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    assert words_at(s, CHAT) == "a secret of the first"
+}
+
+test "a new session gets its chat in its own place, not in the one beside it" {
+    let s = joined()
+    s.show(CHAT, views.Page.chat("here", ""))
+    let by = s.split(CHAT, views.Page.chat("here", "s2"), false)
+    s.seats[s.seat(CHAT)].composer.opening = "new 1"
+    begun(mut s, "new 1", "s1")
+    let w = s.window(CHAT)
+    assert s.windows[w].page_at(1).id == "s1" && s.windows[w].page_at(by.pane).id == "s2"
+    // The box, the transcript and the page are of one chat in each.
+    for at in [CHAT, by] {
+        let x = s.seats[s.seat(at)]
+        let id = s.windows[w].page_at(at.pane).id.clone()
+        assert x.composer.chat == id && x.chat.chat == id
+    }
+}
+
+test "the line under the box is never wider than its room, and its meter is whole wherever there's room for it" {
+    let wants: Vec<views.composer.Foot> = [
+        views.composer.Foot { host: 52.0, folder: 900.0, tasks: 260.0, notes: 700.0, price: 50.0, meter: 110.0 }
+        views.composer.Foot { host: 260.0, folder: 40.0, price: 110.0, meter: 110.0 }
+        views.composer.Foot { host: 52.0, folder: 20.0, notes: 60.0, price: 50.0, meter: 170.0 }
+    ]
+    for want in wants {
+        let folder: f32 = 0.0
+        for n in 20..1600 {
+            let room = n.to_f32()
+            let f = views.composer.share(room, want)
+            assert f.wide() <= room + 0.01
+            assert f.meter == std.num.min<f32>(want.meter, room)
+            assert (f.price == want.price) == (room >= want.price + want.meter + 6.0)
+            if want.notes > 0.0 && room > 400.0 { assert f.notes > 50.0 }
+            assert f.folder >= folder - 0.01
+            folder = f.folder
+        }
+        assert folder == want.folder || want.notes > 0.0
+    }
+}
+
+test "on a phone the microphone moves nothing in the box: what's sent or stopped is in the +'s place, and the text beside them as wide as without" {
+    let s = joined()
+    s.look.touch = true
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    let wide = views.composer.corner_w(s, CHAT)
+    s.areas.voice.ears.press("", 1000, false, false, true)
+    s.areas.voice.ears.on[0].begun = true
+    s.areas.voice.ears.on[0].open = true
+    s.areas.voice.at = CHAT
+    s.areas.voice.host = "here"
+    s.areas.voice.chat = "s1"
+    assert views.voice.listens(s, CHAT)
+    let bare = views.composer.corner(s, CHAT)
+    assert bare.first && bare.mic && !bare.send && !bare.stops
+    let l = s.look.clone()
+    s.seats[s.seat(CHAT)].composer.edit.set("water the beds")
+    s.seats[s.seat(CHAT)].composer.edit.fit(l)
+    let written = views.composer.corner(s, CHAT)
+    assert written.first && written.mic && !written.stops && views.composer.corner_w(s, CHAT) == wide
+    // sent, it's listened to still
+    let cmds = ui.Cmds.new<views.Msg>()
+    views.composer.on(mut s, CHAT, .Send, mut cmds)
+    assert words_at(s, CHAT) == "" && views.voice.listens(s, CHAT) && s.app.outbox.sends.len() == 1
+}
+

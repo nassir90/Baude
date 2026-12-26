@@ -1,0 +1,17 @@
+namespace daemon_tests
+
+fn saved(was: str, json: str) -> str {
+    match daemon.save_draft(was, daemon.cursor(json), 5.0) { .Saved { draft, new } => if new { draft.clone() } else { "same ${draft}" }, .Stale { draft } => "stale ${draft}", .TooLong => "long" }
+}
+
+test "a draft's last write wins, and what was sent never comes back into its box" {
+    let one = saved("", r#"{"text":"hel","epoch":0,"head":"a1"}"#)
+    assert one == r#"{"text":"hel","rev":1,"epoch":0,"sent":null,"head":"a1","at":5.0}"#
+    let two = saved(one, r#"{"text":"hello","epoch":0}"#)
+    assert two.starts_with(r#"{"text":"hello","rev":2,"#)
+    let sent = saved(two, r#"{"text":"hello","epoch":0,"sent":"s1"}"#)
+    assert sent.starts_with(r#"{"text":"","rev":3,"epoch":1,"sent":"s1""#)
+    assert saved(sent, r#"{"text":"hello","epoch":0,"sent":"s1"}"#) == "same $sent"
+    assert saved(sent, r#"{"text":"hello","epoch":0}"#) == "stale $sent"
+    assert saved(sent, r#"{"text":"next","epoch":1}"#).contains(r#""text":"next","rev":4,"epoch":1,"sent":"s1""#)
+}

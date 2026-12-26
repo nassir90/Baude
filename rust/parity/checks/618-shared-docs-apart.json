@@ -1,7 +1,0 @@
-{
-  "id": "618-shared-docs-apart",
-  "rows": [],
-  "feature": "Shared docs are kept up to date without holding up the host",
-  "check": "Given a host whose Shared notebook has pages, when a page is written there or accepted from an agent, then a chat started soon after is told of the page, and a skill page is written out for the agents. And given another member keeps the notebook, when it stops answering while still linked and no other member has pages, then this host goes on telling its chats of the pages it last read.",
-  "gpui": ""
-}

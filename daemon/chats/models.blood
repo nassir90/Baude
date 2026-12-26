@@ -1,0 +1,239 @@
+/// The models a chat can run, for the apps' pickers. Claude's list is what a claude on the account new chats have last said:
+/// kept in server.json, asked of it again while an app's here, without a chat.
+namespace daemon.chats
+
+const AGAIN_MS: u64 = 60_000
+const SETTLED_MS: u64 = 900_000
+const ANSWER_MS: u64 = 15_000
+const ANSWER_LONGEST: u64 = 4_194_304
+/// The tag of the claude that's asked: no chat's id.
+const ASKING: str = "models"
+
+/// Whom it was asked of: another account, or another claude, is asked at once.
+@derive(Eq)
+pub struct Source { pub profile: str = "", pub exe: str = "", pub time: i64 = 0 }
+
+pub struct Lookup {
+    last: Option<Source> = .None
+    /// When it's looked at again whom to ask, and when they're asked again, ms on the host's clock.
+    look: u64 = 0
+    due: u64 = 0
+    child: u64 = 0
+    /// The list there was as it was asked, whether it's another whom it's asked of, and what it's said so far.
+    before: str = ""
+    fresh: bool = false
+    of: Source = Source {}
+    said: str = ""
+    size: u64 = 0
+}
+
+/// Claude's list as the CLI gives it, "" for one that can't be a list of its models. One it calls only Opus is given the
+/// version it stands for.
+pub fn claude_list(given: str) -> str {
+    let out: Vec<str> = []
+    let some = false
+    let it = daemon.cursor(given)
+    if !(daemon.kind_of(it) is .Array) { return "" }
+    while daemon.next_of(mut it) is .Some(m) {
+        let value = daemon.text_at(m, "value")
+        if daemon.trimmed(value) == "" || program(.Some(value.clone())) != "claude" { return "" }
+        if value != "default" { some = true }
+        let one = daemon.raw_of(m)
+        if daemon.opt_text(m, "displayName") is .Some(name) {
+            if name.lower() == value.lower() {
+                let v = version_of(daemon.text_at(m, "resolvedModel"), value)
+                if v != "" { one = daemon.set_field(one, "displayName", daemon.quoted("$name $v")) }
+            }
+        }
+        out.push(one)
+    }
+    if some { "[${std.text.join(out, ",")}]" } else { "" }
+}
+
+/// 4.8 of claude-opus-4-8[1m], "" where it says none.
+fn version_of(id: str, value: str) -> str {
+    let lead = "claude-$value-"
+    if !id.starts_with(lead) { return "" }
+    let rest = id[lead.len..id.len].clone()
+    if rest.ends_with("[1m]") { rest = rest[0..rest.len - 4].clone() }
+    let parts = std.text.split(rest, "-")
+    let major = small(parts[0])
+    if major is .None { return "" }
+    if parts.len() == 1 { return "${major ?? 0}" }
+    // (a date after it's no part of its version, and says nothing of one)
+    if small(parts[1]) is .Some(minor) { "${major ?? 0}.$minor" } else { "" }
+}
+
+fn small(text: str) -> Option<u64> { try { let n = std.text.parse_u64(text)?; if n < 65_536 { .Some(n) } else { .None } } catch { _ => .None } }
+
+/// Claude's models as last said, as JSON; "[]" while none are known.
+pub fn claude_models(h: daemon.Host) -> str { if h.core.identity.get_view("claude_models") is .Some(v) { if v.is_array() { daemon.js.line_of(v) } else { "[]" } } else { "[]" } }
+
+/// Every model a chat can run, as an agent's initialize has them.
+priv fn models_here(h: daemon.Host) -> str {
+    let out: Vec<str> = []
+    let it = daemon.cursor(claude_models(h))
+    while daemon.next_of(mut it) is .Some(m) { out.push(daemon.raw_of(m)) }
+    for m in daemon.codex.listed(h) { out.push(daemon.js.line_of(m)) }
+    for m in daemon.accounts.runnable(h) { out.push(offer(m)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// One of this machine's own, or an endpoint's.
+fn offer(m: daemon.accounts.Model) -> str {
+    let f = daemon.Fields.new()
+    f.text("value", m.value); f.text("displayName", if m.name == "" { m.value } else { m.name })
+    if m.provider != "" { f.text("provider", m.provider) }
+    if m.provider_name != "" { f.text("providerName", m.provider_name) }
+    if m.tools is .Some(t) { f.flag("tools", t) }
+    if m.thinking { f.flag("thinking", true) }
+    if m.effort { f.flag("supportsEffort", true); f.raw("supportedEffortLevels", "[\"off\",\"low\",\"medium\",\"high\"]") }
+    if m.input.len() > 0 { f.raw("input", daemon.quoted_all(m.input)) }
+    if m.window > 0 { f.int("window", m.window) }
+    if m.size > 0 { f.int("size", m.size) }
+    if m.version != "" { f.text("version", m.version) }
+    if m.digest != "" { f.text("digest", m.digest) }
+    f.finish()
+}
+
+/// The same as the host's Info has them: Claude's and this machine's own by value and name alone.
+priv fn models_listed(h: daemon.Host) -> str {
+    let out: Vec<str> = []
+    let it = daemon.cursor(claude_models(h))
+    while daemon.next_of(mut it) is .Some(m) {
+        let value = daemon.text_at(m, "value")
+        out.push("{\"value\":${daemon.quoted(value)},\"displayName\":${daemon.quoted(daemon.some_text(m, "displayName") ?? value)}}")
+    }
+    for m in daemon.codex.listed(h) { out.push(daemon.js.line_of(m)) }
+    for m in daemon.accounts.runnable(h) { out.push("{\"value\":${daemon.quoted(m.value)},\"displayName\":${daemon.quoted(if m.name == "" { m.value } else { m.name })}}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+// What's kept
+
+priv fn keep_identity(mut h: daemon.Host) needs { daemon.Here } {
+    h.info_changed()
+    let path = "${h.dir}/server.json"
+    h.keep(path, daemon.pretty(daemon.js.line_of(h.core.identity)))
+}
+
+/// Both of server.json's: its own list, and in what claude's initialize said.
+fn install(mut h: daemon.Host, list: str) {
+    let init = if h.core.identity.get_view("init") is .Some(v) { if v.is_object() { daemon.js.line_of(v) } else { "{}" } } else { "{}" }
+    daemon.js.put(mut h.core.identity, "init", daemon.js.parse(daemon.set_field(init, "models", list)) ?? .Null)
+    daemon.js.put(mut h.core.identity, "claude_models", daemon.js.parse(list) ?? .Null)
+}
+
+/// Whether a chat's on another Claude account than new chats have: it has that one's list, and gives the host none.
+priv fn other_account(h: daemon.Host, m: Meta) -> bool {
+    let .Some(kept) = daemon.js.opt_text(h.core.identity, "claude_profile") else { return false }
+    program(m.model) == "claude" && kept != m.profile("claude")
+}
+
+/// What a chat's claude said as it began: its commands and styles, and its models.
+priv fn learn(mut h: daemon.Host, given: str) needs { daemon.Here } {
+    let was = if h.core.identity.get_view("init") is .Some(v) { if v.is_object() { daemon.js.line_of(v) } else { "{}" } } else { "{}" }
+    let init = was.clone()
+    for key in ["commands", "output_style", "available_output_styles"] { if daemon.field(daemon.cursor(given), key) is .Some(v) { init = daemon.set_field(init, key, daemon.raw_of(v)) } }
+    daemon.js.put(mut h.core.identity, "init", daemon.js.parse(init) ?? .Null)
+    let list = claude_list(daemon.raw_at(daemon.cursor(given), "models"))
+    if list != "" { install(mut h, list) }
+    keep_identity(mut h)
+}
+
+/// The account new chats have is this now: another's list is let go of.
+priv fn select_account(mut h: daemon.Host, profile: str) -> bool {
+    let kept = daemon.js.opt_text(h.core.identity, "claude_profile")
+    if kept == .Some(profile.clone()) { return false }
+    if kept is .Some(_) {
+        daemon.js.put(mut h.core.identity, "claude_models", daemon.js.list([]))
+        if h.core.identity.get_view("init") is .Some(v) { if v.is_object() {
+            let less = daemon.without_field(daemon.js.line_of(v), "models")
+            daemon.js.put(mut h.core.identity, "init", daemon.js.parse(less) ?? .Null)
+        } }
+    }
+    daemon.js.put(mut h.core.identity, "claude_profile", daemon.js.s(profile))
+    true
+}
+
+// Asking for it
+
+/// Whom to ask now, `.None` for nobody: no claude here, or its subscription's off.
+fn source(h: daemon.Host) -> Option<Source> {
+    if h.chats.claude.path == "" { return .None }
+    let profile = h.accounts.store.selected("claude")
+    if h.accounts.store.disabled(daemon.accounts.usage_key("claude", profile)) { return .None }
+    .Some(Source { profile, exe: h.chats.claude.path.clone(), time: h.chats.claude.time })
+}
+
+/// Twice a second: asked, if it's time and an app's here.
+priv fn look_at_models(mut h: daemon.Host) needs { daemon.Here } {
+    if h.chats.lookup.child != 0 || !h.conns.any(|c| c.subscribed) { return }
+    let .Some(now) = source(h) else { h.chats.lookup.last = .None; return }
+    let changed = h.chats.lookup.last != .Some(now.clone())
+    if !changed && h.mono < h.chats.lookup.due { return }
+    if select_account(mut h, now.profile) { keep_identity(mut h) }
+    let c = daemon.Command {
+        argv: [now.exe.clone(), "-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--safe-mode",
+            "--strict-mcp-config", "--setting-sources", "user", "--no-session-persistence"],
+        cwd: h.home.clone(), input: true,
+    }
+    for k in h.vars.keys_view() { if kept_from_agents(k) { c.unset.push(k.clone()) } }
+    h.chats.lookup.last = .Some(now.clone())
+    h.chats.lookup.due = h.mono + AGAIN_MS
+    let on = Meta {}
+    on.set_profile("claude", now.profile)
+    try { sign_in(mut h, on, mut c)? } catch { _ => return }
+    h.chats.lookup.of = now
+    h.chats.lookup.before = claude_models(h)
+    h.chats.lookup.fresh = changed
+    h.chats.lookup.said = ""
+    h.chats.lookup.size = 0
+    let child = h.child(.Chats, ASKING, move c)
+    h.chats.lookup.child = child
+    // (its input closed: it ends once it's answered, and keeps its own list for the next time)
+    h.write(child, "{\"type\":\"control_request\",\"request_id\":\"models\",\"request\":{\"subtype\":\"initialize\"}}\n")
+    h.close_input(child)
+    h.after(.Chats, "models $child", ANSWER_MS)
+}
+
+/// It hasn't ended in time.
+priv fn models_late(mut h: daemon.Host, child: u64) { if h.chats.lookup.child == child { h.chats.lookup.said = ""; h.kill(child) } }
+
+/// What it says, and that it's gone.
+priv fn models_ev(mut h: daemon.Host, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    if h.chats.lookup.child != child { return }
+    match move ev {
+        .Line(text) => {
+            h.chats.lookup.size += text.len
+            if h.chats.lookup.size > ANSWER_LONGEST { h.kill(child); return }
+            let c = daemon.cursor(text)
+            if !text.contains("control_response") || daemon.text_at(c, "type") != "control_response" { return }
+            if daemon.node_at(c, "response") is .Some(r) {
+                if daemon.text_at(r, "request_id") == "models" && daemon.text_at(r, "subtype") == "success" {
+                    if daemon.node_at(r, "response") is .Some(gave) { h.chats.lookup.said = claude_list(daemon.raw_at(gave, "models")) }
+                }
+            }
+        }
+        .Failed(_) => models_came(mut h, child, "")
+        .Exit { code, signal } => models_came(mut h, child, if code == 0 { h.chats.lookup.said.clone() } else { "" })
+        _ => {}
+    }
+}
+
+fn models_came(mut h: daemon.Host, child: u64, list: str) needs { daemon.Here } {
+    h.cancel(.Chats, "models $child")
+    h.chats.lookup.child = 0
+    h.chats.lookup.said = ""
+    // (another account or another claude since: theirs is asked for)
+    if source(h) != .Some(h.chats.lookup.of.clone()) { h.chats.lookup.last = .None; return }
+    if list == "" { h.chats.lookup.due = h.mono + AGAIN_MS; return }
+    let now = claude_models(h)
+    let raced = now != h.chats.lookup.before
+    if !raced {
+        let kept = daemon.js.line_of(daemon.js.parse(list) ?? .Null)
+        if kept != now { install(mut h, list); keep_identity(mut h) }
+    }
+    // (the first one after an upgrade may be the list from before it: asked once more)
+    h.chats.lookup.due = h.mono + (if h.chats.lookup.fresh || raced { 3_000 } else { SETTLED_MS })
+}

@@ -1,0 +1,84 @@
+/// A ChatGPT plan's quota as Codex says it: when a limit that stopped a turn resets, and the usage endpoint's answer in
+/// the App Server's shape.
+namespace daemon.codex
+
+/// Whether a snapshot is Codex's own limit's (not another's).
+pub fn of_codex(limits: std.json.Value) -> bool { if daemon.js.opt_text(limits, "limitId") is .Some(id) { id == "codex" } else { true } }
+
+/// When a snapshot's used-up windows reset (those full, else any): the latest. A window that doesn't say how much is
+/// used counts as one that isn't full.
+pub fn limits_reset(raw: str) -> Option<f64> {
+    let v = daemon.js.parse(raw) ?? daemon.js.null()
+    let some_full = false
+    for key in ["primary", "secondary"] { if used_of(v, key) >= 100.0 { some_full = true } }
+    let latest: Option<f64> = .None
+    for key in ["primary", "secondary"] {
+        if some_full && used_of(v, key) < 100.0 { continue }
+        let .Some(at) = daemon.js.deep(v, "$key.resetsAt") else { continue }
+        let text = daemon.js.line_of(at)
+        if daemon.accounts.reset_time(std.json.Cursor.new(text)) is .Some(t) { if t > (latest ?? 0.0) { latest = .Some(t) } }
+    }
+    latest
+}
+
+priv fn used_of(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(w) { daemon.js.num_in(w, "usedPercent") } else { 0.0 } }
+
+/// When the usage limit that stopped a failed turn resets, where one did: its error says so (`said`), or the limits
+/// read since the turn began (`fresh`, "" for none) say one's reached.
+pub fn reset_of(said: bool, fresh: str) -> Option<f64> {
+    if fresh.len == 0 { return .None }
+    let v = daemon.js.parse(fresh) ?? daemon.js.null()
+    if !said && daemon.js.text_in(v, "rateLimitReachedType").len == 0 { return .None }
+    limits_reset(fresh)
+}
+
+priv fn number(w: std.json.Value, key: str) -> std.json.Value {
+    if w.get_view(key) is .Some(n) { if n.is_number() { return n.to_owned() } }
+    .Null
+}
+
+priv fn window(limit: std.json.Value, key: str) -> std.json.Value {
+    let .Some(w) = limit.get_view(key) else { return .Null }
+    if !w.is_object() { return .Null }
+    let minutes: std.json.Value = if daemon.js.opt_int(w, "limit_window_seconds") is .Some(s) { daemon.js.i(s / 60) } else { .Null }
+    daemon.js.obj([("usedPercent", number(w, "used_percent")), ("windowDurationMins", move minutes), ("resetsAt", number(w, "reset_at"))])
+}
+
+/// The usage endpoint's answer isn't one.
+@derive(Copy, Show)
+pub struct Invalid {}
+
+/// The usage endpoint's answer as a snapshot of the App Server's shape, `.None` for one that says nothing.
+pub fn usage_snapshot(body: str) -> Option<std.json.Value> fails { Invalid } {
+    let .Some(v) = daemon.js.message(body) else { fail Invalid {} }
+    let limit = nothing()
+    // (two names for the one thing: whichever says something)
+    for key in ["rate_limit", "rate_limits"] {
+        let .Some(l) = daemon.js.some(v, key) else { continue }
+        if !l.is_object() { fail Invalid {} }
+        if daemon.js.some(l, "primary_window").is_some() || daemon.js.some(l, "secondary_window").is_some() || daemon.js.some(l, "limit_reached").is_some() {
+            limit = l.to_owned()
+            break
+        }
+    }
+    let out: Vec<(str, std.json.Value)> = []
+    let first = window(limit, "primary_window")
+    let second = window(limit, "secondary_window")
+    if !first.is_null() { out.push(("primary", move first)) }
+    if !second.is_null() { out.push(("secondary", move second)) }
+    if daemon.js.truthy_in(limit, "limit_reached") { out.push(("rateLimitReachedType", daemon.js.s("quota"))) }
+    if out.len() == 0 { .None } else { .Some(daemon.js.obj(move out)) }
+}
+
+/// What the usage endpoint's asked with.
+pub struct Bearer { pub access_token: str, pub account_id: str }
+
+/// auth.json's ChatGPT sign-in, if it's signed in with a plan (not an API key) and has an access token.
+pub fn auth_tokens(auth: str) -> Option<Bearer> {
+    let v = daemon.js.message(auth)?
+    if daemon.js.text_in(v, "auth_mode") == "apikey" { return .None }
+    let tokens = v.get_view("tokens")?
+    let access_token = daemon.js.text_in(tokens, "access_token")
+    if access_token.len == 0 { return .None }
+    .Some(Bearer { access_token, account_id: daemon.js.said_in(tokens, "account_id") })
+}

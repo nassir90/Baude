@@ -1,0 +1,164 @@
+/// Which boxes can be spoken into, and the corner of those that aren't a chat's: an ask's reply and Feedback's note have the one here.
+namespace views.voice
+
+@derive(Eq)
+pub enum Into {
+    Chat
+    Meta
+    /// Feedback's note.
+    Note
+    /// An ask's reply, by its box's name in the Inbox.
+    Reply(str)
+}
+
+/// Nobody answers what's written there: nothing's sent as it's said, and there's no call.
+fn only_heard(to: Into) -> bool { to is .Note | .Reply(_) }
+
+/// A box's microphone: whose, its text, where the button is, and the pointer on it.
+pub struct Mic { pub to: Into, pub text: ui.Id, pub at: ui.Rect, pub x: f32 = 0.0, pub y: f32 = 0.0, pub window: u64 }
+
+const SIZE: f32 = look.COMPOSER_BUTTON
+const GAP: f32 = look.COMPOSER_INSET
+/// A chip's words at their full width.
+pub const CHIP: f32 = 80.0
+/// A chip let go of has shrunk away by then.
+const CHIP_GONE: i64 = 140
+
+/// Whether that box is still there to be written in.
+fn there(s: views.Model, at: views.At, to: Into) -> bool {
+    match to { .Chat => views.composer.is_open(s, at), .Meta => true, .Note => views.feedback.writes(s), .Reply(key) => views.inbox.reply_text(s, at, key) is .Some(_) }
+}
+fn text_in(s: views.Model, at: views.At, to: Into) -> str {
+    match to { .Chat => views.composer.text_at(s, at), .Meta => s.areas.meta.edit.value(), .Note => views.feedback.note_text(s), .Reply(key) => views.inbox.reply_text(s, at, key) ?? "" }
+}
+fn last_in(s: views.Model, at: views.At, to: Into) -> bool {
+    match to { .Chat => views.composer.at_last(s, at), .Meta => s.areas.meta.edit.at_last(), .Note => views.feedback.note_at_last(s), .Reply(key) => views.inbox.reply_at_last(s, at, key) }
+}
+/// What's heard, in the box that's spoken into. As it has it.
+fn put(mut s: views.Model, at: views.At, text: str) -> str {
+    let run = s.areas.voice.run
+    match s.areas.voice.into.clone() {
+        .Chat => views.composer.put_said(mut s, at, text, run)
+        .Meta => { let l = s.look.clone(); s.areas.meta.edit.say(l, text, run) }
+        .Note => views.feedback.put_said(mut s, at, text, run)
+        .Reply(key) => views.inbox.put_said(mut s, at, key, text, run)
+    }
+}
+
+/// What's drawn of it may be another.
+fn seen(mut s: views.Model) {
+    let at = s.areas.voice.at
+    match s.areas.voice.into.clone() {
+        .Chat => s.touch(.Composer)
+        .Meta => views.meta.looks_other(mut s)
+        .Note => s.touch(.Feedback)
+        .Reply(key) => { views.inbox.corner_moved(mut s, at, key); s.touch(.Inbox) }
+    }
+}
+
+/// Something for a box that's not a chat's, offered here before the box has it. True: it's been taken. `corner` is where its button is.
+pub fn typed(mut s: views.Model, at: views.At, to: Into, ev: ui.InputEvent, corner: ui.Rect, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    if !key(mut s, at, ev, to) { return false }
+    if configures(mut s) { cmds.after(std.time.millis(CHIP_GONE), .In(at, .Voice(.Picker(Mic { to: to.clone(), text: ui.Id.none(), at: corner, x: corner.x, y: corner.y, window: at.window.to_u64() })))) }
+    true
+}
+
+/// The box is gone, or what's in it has been: it's not spoken into any more.
+pub fn let_go(mut s: views.Model, to: Into) {
+    if s.areas.voice.ears.on.len() == 0 || s.areas.voice.into != to { return }
+    let _ = s.areas.voice.ears.stop()
+    look(mut s)
+}
+
+/// How much of the box's foot the corner takes, from its right edge. A chip counts as grown from the first.
+pub fn corner_w(s: views.Model, at: views.At, to: Into) -> f32 { SIZE + GAP + if chip(s, at, to) is .Some(_) { CHIP } else { 0.0 } }
+
+/// The corner of a box that isn't a chat's: the microphone while there's nothing to send, else ↩, which does `send`. `text` is the box's words,
+/// `ground` what they're on.
+pub fn corner(s: views.Model, at: views.At, to: Into, text: ui.Id, ground: ui.Color, full: bool, send: views.Msg, tip: str, mut v: ui.View<views.Msg>) {
+    let l = s.on_ground(ground)
+    if chip(s, at, to) is .Some((said, fill, grown)) { held_chip(l, mut v, ground, .AudioInputMicrophone, said, fill, grown); return }
+    let mine = ours(s, at, to)
+    if full && !(mine && s.areas.voice.ears.on[0].visible(s.now())) {
+        let ink = l.c.window_fg_color
+        let box = v.style(ui.Style { bg: .Some(over_on(ground, ink, 0.14)), hover_bg: .Some(over_on(ground, ink, 0.22)), radius: 8.0 })
+        v.row("send", ui.Box { w: .Fixed(SIZE), h: .Fixed(SIZE), align: .Center, justify: .Center, style: box }) { mut v =>
+            v.on_click(send.clone())
+            sign(l, mut v, .Return, over_on(ground, ink, 1.0))
+        }
+        v.describe(0u8, tip)
+        kit.tip(l, s.kit, mut v, tip)
+        return
+    }
+    if s.areas.voice.here { mic(s, at, to, text, ground, true, if mine { ON } else { "Dictate" }, mut v) }
+}
+
+const ON: str = "Turn microphone off"
+
+/// A microphone: pressed and held, it's told so (`Msg.Down`, `Msg.Up`). `plated`: it has a ground at rest.
+pub fn mic(s: views.Model, at: views.At, to: Into, text: ui.Id, ground: ui.Color, plated: bool, tip: str, mut v: ui.View<views.Msg>) {
+    let l = s.on_ground(ground)
+    let part = pulse(s, at, to)
+    let ink = if receives(s, at, to) { over_on(ground, l.c.accent_bg_color, 1.0) } else { over_on(ground, l.c.window_fg_color, 0.55 * l.c.window_fg_color.a) }
+    let calm: Option<ui.Color> = if plated { .Some(look.mix(ground, ink, 0.14 * part)) } else { .None }
+    v.row("mic", ui.Box { w: .Fixed(SIZE), h: .Fixed(SIZE), align: .Center, justify: .Center, style: v.style(ui.Style { bg: calm, hover_bg: .Some(look.mix(ground, ink, 0.22 * part)), radius: 8.0 }) }) { mut v =>
+        sign(l, mut v, .AudioInputMicrophone, look.mix(ground, ink, part))
+    }
+    v.describe(0u8, tip)
+    if to is .Chat { kit.tip(l, s.kit, mut v, tip) }
+    let window = v.window
+    let menu = s.kit.shows(views.menu(at, .Voice, menu_of(to), menu_id(to)))
+    v.on_input { move e: ui.InputEvent =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        let m = Mic { to: to.clone(), text, at: e.rect, x, y, window }
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(.In(at, .Voice(.Down(move m)))) } else { .Pass }
+            .Move => if menu { .Send(.Kit(.MenuAt { x, y })) } else { .Pass }
+            .Up { button } => if menu { .Send(.Kit(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else if button is .Left { .Send(.In(at, .Voice(.Up(move m, e.x >= 0.0 && e.y >= 0.0 && e.x <= e.rect.w && e.y <= e.rect.h)))) } else { .Pass }
+            .Key { key, .. } => if key == .Enter || key == .Space { .Send(.In(at, .Voice(.Up(move m, true)))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// A held key's chip: what letting go does, how full it is, and how far it's grown out.
+pub fn held_chip(l: look.Look, mut v: ui.View<views.Msg>, ground: ui.Color, icon: look.Icon, said: str, fill: f32, grown: f32) {
+    let w = SIZE + CHIP * grown
+    let ink = l.c.window_fg_color
+    let color = over_on(ground, ink, 0.55)
+    let plate = v.style(ui.Style { bg: .Some(over_on(ground, ink, 0.14 * 0.55)), radius: 8.0, clip_children: true })
+    let sweep = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 0.32)), radius: l.control() })
+    v.stack("hold", ui.Box { w: .Fixed(w), h: .Fixed(SIZE), style: plate }) { mut v =>
+        v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(SIZE), gap: 5.0 * grown, align: .Center, justify: .Center }) { mut v =>
+            sign(l, mut v, icon, color)
+            if grown > 0.3 { v.text_box("now", said, .Fixed(std.num.min<f32>(l.wide(said, kit.TEXT) + 1.0, w - SIZE)), .Fixed(l.line(kit.TEXT)), v.style(ui.Style { color: .Some(color), font: l.font(kit.TEXT) })) }
+        }
+        v.col("sweep", ui.Box { w: .Fixed(w * fill), h: .Fixed(SIZE), style: sweep }) { mut v => v.spacer("fill", .Fill, .Fill) }
+    }
+}
+
+fn over_on(ground: ui.Color, c: ui.Color, a: f32) -> ui.Color { look.mix(ground, ui.Color { a: 1.0, ..c }, a) }
+
+fn sign(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
+    let size = std.f32.round(look.ICON * l.icons)
+    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
+    v.decorative()
+}
+
+// ---- which model hears
+
+fn menu_of(to: Into) -> str { if only_heard(to) { "inputs" } else { "models" } }
+fn menu_id(to: Into) -> str { if to is .Meta { "meta" } else { "" } }
+fn menu_for(id: str) -> Into { if id == "meta" { .Meta } else { .Chat } }
+
+/// Where nothing's read aloud there's only what hears to choose.
+fn hearers(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.pick = true
+    m.least = 288.0
+    m.most = 288.0
+    m.head("Input Model")
+    let now = s.areas.voice.choices.of("").input
+    for i in client.voice_inputs() { m.add(kit.Item<views.Msg> { label: i.label(), icon: icon_of(i), checked: .Some(now == i), msg: .Some(.In(at, .Voice(.Pick(.Chat, .Hears(i))))) }) }
+}
+
+fn icon_of(i: client.VoiceIn) -> look.Icon { if i is .Whisper { .ModelsBaudeModelOpenai } else { .ModelsBaudeModelNvidia } }

@@ -8,15 +8,24 @@
       "description": "A UUID the host made as it started it (claude's --session-id: what it's resumed by)."
     },
     "title": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its title: given, its agent's, or its prompt's start."
     },
     "cwd": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The folder its agent runs in."
     },
     "model": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its model."
     },
     "fast": {
@@ -24,11 +33,17 @@
       "description": "Claude's fast mode is on for it (BaudeInternal#440)."
     },
     "effort": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its effort."
     },
     "mode": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its permission mode."
     },
     "delivery_hold": {
@@ -40,19 +55,31 @@
       "description": "A permission mode saved for the next launch. Absent when there is no pending change. The active mode remains in mode."
     },
     "group": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its group."
     },
     "created": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "When it was made, epoch seconds: the earlier of when the host took it up and its transcript's first record."
     },
     "said": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "When something was last said in it, epoch seconds."
     },
     "updated": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "Its transcript's mtime."
     },
     "size": {
@@ -60,7 +87,12 @@
       "description": "Its transcript's size."
     },
     "state": {
-      "enum": ["working", "waiting", "idle", "stopped"],
+      "enum": [
+        "working",
+        "waiting",
+        "idle",
+        "stopped"
+      ],
       "description": "working: at a turn; waiting: asking permission; idle: its agent running, between turns; stopped: no agent running."
     },
     "prompts": {
@@ -68,11 +100,17 @@
       "description": "How many prompts it's had."
     },
     "cli_id": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The id claude has for it where that's another (a fork's: its transcript's named so)."
     },
     "transcript": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Where its transcript is on its host's machine (what's on the same machine reads it there rather than fetching a copy)."
     },
     "archived": {
@@ -84,7 +122,10 @@
       "description": "A new chat not written in yet (a head leaves it out of its lists)."
     },
     "written": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "Its transcript's size as its own agent last left it (more since, with it stopped: another program's writing to it)."
     },
     "subagents": {
@@ -113,7 +154,10 @@
       "description": "The subagents its agent is running now, oldest first; none once its agent's gone. Not given by a host too old to say."
     },
     "cut": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it."
     },
     "bot": {
@@ -128,7 +172,10 @@
       "description": "A Bot's; null for a chat."
     },
     "rotated": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes."
     },
     "autofix": {
@@ -144,7 +191,12 @@
     },
     "peeks": {
       "type": "array",
-      "items": {"enum": ["browser", "terminal"]},
+      "items": {
+        "enum": [
+          "browser",
+          "terminal"
+        ]
+      },
       "description": "While it works: what its turn's tools have looked at (its browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492); none otherwise."
     },
     "doing": {
@@ -153,10 +205,19 @@
       "items": {
         "type": "object",
         "properties": {
-          "text": {"type": "string", "description": "The call, said: its description, or its tool and what it was for."},
-          "at": {"type": "number", "description": "When it was called."}
+          "text": {
+            "type": "string",
+            "description": "The call, said: its description, or its tool and what it was for."
+          },
+          "at": {
+            "type": "number",
+            "description": "When it was called."
+          }
         },
-        "required": ["text", "at"],
+        "required": [
+          "text",
+          "at"
+        ],
         "additionalProperties": false
       }
     },
@@ -180,37 +241,91 @@
       "description": "A Bot's browser is on a phone now."
     },
     "fork_from": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The session it was forked from."
     },
     "browser": {
-      "anyOf": [{"$ref": "BotRef.json"}, {"type": "null"}],
+      "anyOf": [
+        {
+          "$ref": "BotRef.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "The browser profile its browser tools drive (a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it."
     },
     "bot_of": {
-      "anyOf": [{"$ref": "BotOf.json"}, {"type": "null"}],
+      "anyOf": [
+        {
+          "$ref": "BotOf.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows (BaudeInternal#400): one it started, one demoted from it, or a fork of one of its chats (BaudeInternal#454); null for a Bot, and a chat of no Bot's."
     },
     "spawned_by": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The chat whose mesh tools started it (start's spawned_by), or the Bot whose task's run started it."
     },
     "bot_child_archive_at": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds, ten minutes after it was last at work (at a turn, asking, running a command, a background task or subagent, a task's run, or a chat it started that is); null while it is at work, and always for a chat its user wrote in from a New session draft (BaudeInternal#466, #522, #503)."
     },
     "task_runs": {
       "type": "array",
-      "items": {"type": "object", "properties": {"run": {"type": "string"}, "task": {"type": "string"}, "name": {"type": "string"}, "started": {"type": ["number", "null"]}, "asking": {"type": "boolean"}}},
+      "items": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "started": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "asking": {
+            "type": "boolean"
+          }
+        }
+      },
       "description": "A Bot's: the runs of its tasks going now, oldest first (the Inbox's Running lists them, BaudeInternal#530). Empty for every other."
     },
     "task_asks": {
       "type": "array",
-      "items": {"type": "string"},
+      "items": {
+        "type": "string"
+      },
       "description": "A Bot's: the uuids of the messages its tasks' runs have sent it as asks, each run waiting for input (asking) till the turn that message began ends. Empty for every other."
     },
     "task_run": {
-      "anyOf": [{"$ref": "TaskRunRef.json"}, {"type": "null"}],
+      "anyOf": [
+        {
+          "$ref": "TaskRunRef.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "The task's run that started it (start's task_run), on its Bot's host."
     },
     "desktop": {
@@ -230,7 +345,10 @@
       "description": "How many earlier copies of its conversation Claude Desktop keeps beside it: not listed on their own, and moved to the trash with it. Missing: none."
     },
     "start_key": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its start's start_key, if it was given one."
     },
     "account": {
@@ -257,11 +375,17 @@
       "description": "The subscription it runs on is exhausted on its host, whichever chat found it so: its limits as last read or as its chats' turns said them, a usage limit that ended a turn on it, or its disabling itself as it was exhausted (accounts' auto_disable), till its limit resets (account_resets) or a turn goes through on it. Every app's banner says so, with a way to Subscriptions."
     },
     "account_resets": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted."
     },
     "resume_at": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "When its host sends it a message to carry on (seconds since 1970): its last turn was stopped by a usage limit and the subscription it runs on has Auto Resume on Reset on (accounts' auto_resume), so it's resumed a minute after the limit resets. Null once anything's sent to it, it's cancelled (resume_cancel), or the subscription's disabled or no longer resumes its chats."
     },
     "held": {
@@ -290,14 +414,68 @@
       "description": "What it's asking, not answered yet."
     },
     "ended": {
-      "anyOf": [{"$ref": "TurnEnd.json"}, {"type": "null"}],
+      "anyOf": [
+        {
+          "$ref": "TurnEnd.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "Its last turn's end, as its host keeps it; null before one has ended (and always for a chat another chat's mesh tools, or a task's run, started)."
     },
     "seen": {
-      "anyOf": [{"$ref": "TurnEnd.json"}, {"type": "null"}],
+      "anyOf": [
+        {
+          "$ref": "TurnEnd.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "description": "The last turn's end that's been seen: a head showed it on screen (seen), or its user wrote in it since. Ended and not seen: every head keeps its notification of it, and its dot, till it is; then every head takes them back."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator who started it (null: not known)."
+    },
+    "shares": {
+      "type": "array",
+      "items": {
+        "$ref": "Share.json"
+      },
+      "description": "Who it's shared with."
+    },
+    "can": {
+      "type": "string",
+      "enum": [
+        "read",
+        "ask",
+        "write"
+      ],
+      "description": "What whoever this is listed to may do with it."
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The agent profile it has; null: a policy of its own, or its host's default."
+    },
+    "policy": {
+      "$ref": "AgentPolicy.json",
+      "description": "Its agent's policy."
+    },
+    "sandbox": {
+      "$ref": "SandboxState.json",
+      "description": "How its agent's commands are really contained."
     }
   },
-  "required": ["id"],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false
 }

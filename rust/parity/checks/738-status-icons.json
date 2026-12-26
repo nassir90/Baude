@@ -1,9 +1,0 @@
-{
-  "id": "738-status-icons",
-  "rows": ["P738-1", "P722-1"],
-  "feature": "The phone's clock and battery, and the header's icons, read over a theme's scene",
-  "check": "Given a light phone and a theme with a dark scene (Christmas). When Home, the Inbox, an opened ask and a chat are shown, the phone's own status icons are white, as the header's title is; in Settings, which has no scene, they are white too, as Christmas is dark blue there. With no theme they are dark. Given a dark phone with Appearance set to Light and no theme, they are dark on the light app. With two panes (Open in Other Pane) there is no scene: the header, the lists and the status icons are drawn as in Settings, in the theme's own colours, and a tap anywhere on them is theirs, never a present's. A picture opened large has white status icons over its black. Over a pale sky (Aero), the header's icons have a soft shadow, as its title has (a sharp one on Android 11 and older).",
-  "gtk": "",
-  "gpui": "",
-  "android": "ThemePackageTest.statusIconsReadOverAScene and screensOverTheScene; by eye: Home, the Inbox, an ask and a chat under Christmas and Aero"
-}

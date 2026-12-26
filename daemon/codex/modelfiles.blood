@@ -1,0 +1,244 @@
+/// A model's files on this machine, read-only, for another host of the mesh: which file a path means, or where a model's
+/// files are.
+///   /v2/<namespace>/<model>/manifests/<tag>       an Ollama model's manifest (registry.ollama.ai's)
+///   /v2/<namespace>/<model>/blobs/sha256:<hex>    one of its blobs (a Range of it; first sent on to itself)
+///   /where/ollama/<name>, /where/mlx/<org>/<repo> where a model's files are (JSON)
+///   /mlx/<org>/<repo>/<file>                      one of an MLX model's files
+/// Nothing else.
+namespace daemon.codex
+
+/// Where in its folder Ollama keeps its own registry's manifests (<namespace>/<model>/<tag>): what it writes now, then what
+/// it wrote before and still reads.
+priv fn manifests(dir: str) -> Vec<str> { ["$dir/manifests-v2/ollama.com", "$dir/manifests/registry.ollama.ai"] }
+
+const MANIFEST_TYPE: str = "application/vnd.docker.distribution.manifest.v2+json"
+const BYTES_TYPE: str = "application/octet-stream"
+
+/// The answer to one: its status and headers, and what it's of: `text`, or `length` bytes of `file` from `from`.
+pub struct Served { pub status: u64, pub headers: Vec<(str, str)>, pub text: str = "", pub file: str = "", pub from: u64 = 0, pub length: u64 = 0 }
+
+/// It isn't here, in words.
+struct Missing { why: str }
+
+priv fn json_served(status: u64, v: std.json.Value) -> Served {
+    let text = daemon.js.line_of(v)
+    Served { status, headers: [("Content-Type", "application/json"), ("Content-Length", "${text.len}")], text }
+}
+
+pub fn not_served(status: u64, why: str) -> Served {
+    let e = daemon.js.obj([("code", daemon.js.s(if status == 404 { "NOT_FOUND" } else { "UNSUPPORTED" })), ("message", daemon.js.s(why))])
+    json_served(status, daemon.js.obj([("errors", daemon.js.list([move e])), ("error", daemon.js.s(why))]))
+}
+
+/// Whether a path asked for could be a model's file at all.
+pub fn asks_a_file(path: str) -> bool { path.starts_with("/") && !path.split("/").any(|p: str| -> bool { p == ".." }) && !path.contains("\\") }
+
+// ---- names
+
+/// A part of a model's name: letters, digits, dots, dashes and _, 80 at most, none but a letter or a digit first.
+fn is_part(s: str) -> bool {
+    if s.len == 0 || s.len > 80 || !std.text.is_ascii_alnum(s.byte(0)) { return false }
+    for i in 0..s.len { let c = s.byte(i); if !std.text.is_ascii_alnum(c) && c != '.' && c != '_' && c != '-' { return false } }
+    true
+}
+
+/// A file's path in a model's folder: four parts at most, each of plain characters.
+fn is_model_file(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() > 4 { return false }
+    for p in parts {
+        if p.len == 0 || p.len > 200 || p == ".." || p.byte(0) == ' ' { return false }
+        for i in 0..p.len { let c = p.byte(i); if !std.text.is_ascii_alnum(c) && c != '.' && c != '_' && c != '-' && c != ' ' { return false } }
+    }
+    true
+}
+
+/// The hex of a blob's digest (sha256:… or sha256-…), "" for what isn't one.
+priv fn digest_of(s: str) -> str {
+    if s.len != 71 || !(s.starts_with("sha256:") || s.starts_with("sha256-")) { return "" }
+    for i in 7..71 { let c = s.byte(i); if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return "" } }
+    s[7..71]
+}
+
+struct OllamaName { space: str, model: str, tag: str }
+
+fn ollama_name(name: str) -> Option<OllamaName> {
+    let rest = name.trim()
+    let space = "library"
+    let slash = rest.find("/") ?? rest.len
+    if slash < rest.len { space = rest[0..slash].clone(); rest = rest[(slash + 1)..rest.len].clone() }
+    let tag = "latest"
+    let colon = rest.find(":") ?? rest.len
+    if colon < rest.len { tag = rest[(colon + 1)..rest.len].clone(); rest = rest[0..colon].clone() }
+    if is_part(space) && is_part(rest) && is_part(tag) { .Some(OllamaName { space, model: rest, tag }) } else { .None }
+}
+
+// ---- Ollama's
+
+/// Where Ollama may keep its models: OLLAMA_MODELS, settings.json's ollama_models, then the usual places.
+pub fn Where.ollama_dirs(w: Where) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for d in [
+        w.env("OLLAMA_MODELS"), daemon.js.text_in(w.settings(), "ollama_models"), "~/.ollama/models", "/usr/share/ollama/.ollama/models",
+        "/var/lib/ollama/.ollama/models", "/var/lib/ollama/models",
+    ] {
+        let at = at_home(d, w.home)
+        if at.len > 0 && !one_of(at, out) { out.push(at) }
+    }
+    out
+}
+
+/// A folder of Ollama's and the manifest in it, of a model with this name.
+priv fn Where.manifest(w: Where, n: OllamaName) -> Option<(str, str)> needs { std.sys.Fs } {
+    for d in w.ollama_dirs() {
+        for root in manifests(d) {
+            let path = "$root/${n.space}/${n.model}/${n.tag}"
+            if daemon.is_file(path) { return .Some((d.clone(), path)) }
+        }
+    }
+    .None
+}
+
+/// The digests a manifest names: its config's, then its layers'.
+priv fn digests(manifest: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = [daemon.js.text_in(part(manifest, "config"), "digest")]
+    let layers = member(manifest, "layers")
+    for i in 0..(if layers.is_array() { layers.len() } else { 0 }) { if layers.at_view(i) is .Some(l) { out.push(daemon.js.text_in(l, "digest")) } }
+    out
+}
+
+/// Whether a manifest of the model's (any tag) in a folder of Ollama's names the blob.
+priv fn named_in(dir: str, space: str, model: str, hex: str) -> bool needs { std.sys.Fs } {
+    for root in manifests(dir) {
+        for tag in names("$root/$space/$model") {
+            let m = daemon.js.message(std.sys.Fs.read_text("$root/$space/$model/$tag") ?? "") ?? nothing()
+            if digests(m).any(|d: str| -> bool { d == "sha256:$hex" }) { return true }
+        }
+    }
+    false
+}
+
+fn Where.ollama_where(w: Where, name: str) -> std.json.Value needs { std.sys.Fs } fails { Missing } {
+    let n = ollama_name(name)
+    let found: Option<(str, str)> = if n is .Some(x) { w.manifest(x) } else { .None }
+    let .Some((dir, path)) = found else { fail Missing { why: "no Ollama model $name here (looked in ${std.text.join(w.ollama_dirs(), ", ")})" } }
+    let .Some(manifest) = daemon.js.message(std.sys.Fs.read_text(path) ?? "") else { fail Missing { why: "$path isn't a manifest" } }
+    let blobs: Vec<std.json.Value> = []
+    let total: u64 = 0
+    for d in digests(manifest) {
+        let hex = digest_of(d)
+        if hex.len == 0 { continue }
+        let at = "$dir/blobs/sha256-$hex"
+        let size: Option<u64> = match (try std.sys.Fs.stat(at)) { .Ok(s) => .Some(s.len), .Err(_) => .None }
+        total += size ?? 0
+        blobs.push(daemon.js.obj([("digest", daemon.js.s("sha256:$hex")), ("path", daemon.js.s(at)), ("size", if size is .Some(x) { daemon.js.n(x) } else { daemon.js.null() })]))
+    }
+    let x = n ?? OllamaName { space: "", model: "", tag: "" }
+    let shown = if x.space == "library" { "${x.model}:${x.tag}" } else { "${x.space}/${x.model}:${x.tag}" }
+    daemon.js.obj([("name", daemon.js.s(shown)), ("dir", daemon.js.s(dir)), ("manifest", daemon.js.s(path)), ("blobs", daemon.js.list(move blobs)), ("size", daemon.js.n(total))])
+}
+
+// ---- MLX's
+
+struct MlxHere { dir: str, files: Vec<(str, u64)> = [] }
+
+fn Where.mlx_here(w: Where, repo: str) -> MlxHere needs { std.sys.Fs } fails { Missing } {
+    let parts = repo.split("/")
+    if parts.len() != 2 || !is_part(parts[0]) || !is_part(parts[1]) { fail Missing { why: "\"$repo\" isn't a Hugging Face repo (org/name)" } }
+    let .Some(snap) = hub_snapshot(daemon.join(w.hub(), "models--${parts[0]}--${parts[1]}")) else { fail Missing { why: "no MLX model $repo in the Hugging Face cache here (${w.hub()})" } }
+    let out = MlxHere { dir: snap.clone() }
+    walk(snap, "", mut out.files)
+    out
+}
+
+/// A folder's files, then its folders' (none hidden, links to folders not followed), by name.
+priv fn walk(root: str, under: str, mut files: Vec<(str, u64)>) needs { std.sys.Fs } {
+    let folders: Vec<str> = []
+    let dir = if under.len > 0 { daemon.join(root, under) } else { root.clone() }
+    for n in names(dir) {
+        if n.starts_with(".") { continue }
+        let path = daemon.join(dir, n)
+        let rel = if under.len > 0 { "$under/$n" } else { n.clone() }
+        match (try std.sys.Fs.stat(path)) {
+            .Ok(s) => {
+                if s.kind is .Dir { if !is_link(path) { folders.push(rel) } }
+                else if s.kind is .File && is_model_file(rel) { files.push((rel, s.len)) }
+            }
+            .Err(_) => {}
+        }
+    }
+    for f in folders { walk(root, f, mut files) }
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } { match (try std.sys.Fs.read_link(path)) { .Ok(_) => true, .Err(_) => false } }
+
+fn mlx_said(repo: str, m: MlxHere) -> std.json.Value {
+    let total: u64 = 0
+    let files: Vec<std.json.Value> = []
+    for (name, size) in m.files { total += size; files.push(daemon.js.obj([("name", daemon.js.s(name)), ("size", daemon.js.n(size))])) }
+    daemon.js.obj([("repo", daemon.js.s(repo)), ("dir", daemon.js.s(m.dir)), ("revision", daemon.js.s(daemon.base_name(m.dir))), ("files", daemon.js.list(move files)), ("size", daemon.js.n(total))])
+}
+
+// ---- a file
+
+/// The part of a file a Range asks for: its first byte and its last; `.None` where it isn't a Range as we know them (the
+/// whole file then).
+pub fn range_of(range: str, size: u64) -> Option<(u64, i64)> {
+    if !range.starts_with("bytes=") { return .None }
+    let rest = range[6..range.len]
+    let at = rest.find("-") ?? return .None
+    let from = rest[0..at]
+    let to = rest[(at + 1)..rest.len]
+    if !digits(from) || to.len > 0 && !digits(to) { return .None }
+    let last = size.to_i64() - 1
+    let end = if to.len == 0 { last } else { std.text.parse_i64(to) ?? last }
+    .Some((std.text.parse_u64(from) ?? 9_000_000_000_000_000_000, if end < last { end } else { last }))
+}
+
+priv fn file_served(path: str, range: str, kind: str) -> Served needs { std.sys.Fs, daemon.Native } {
+    let size = try { std.sys.Fs.stat(path)?.len } catch { e => return not_served(500, daemon.os_text(e, path)) }
+    let headers: Vec<(str, str)> = [("Content-Type", kind.clone()), ("Accept-Ranges", "bytes")]
+    let .Some((from, end)) = range_of(range, size) else {
+        headers.push(("Content-Length", "$size"))
+        return Served { status: 200, headers, file: path.clone(), length: size }
+    }
+    if from.to_i64() > end { return Served { status: 416, headers: [("Content-Range", "bytes */$size")] } }
+    let length = (end + 1).to_u64() - from
+    headers.push(("Content-Length", "$length"))
+    headers.push(("Content-Range", "bytes $from-$end/$size"))
+    Served { status: 206, headers, file: path.clone(), from, length }
+}
+
+/// What a path is answered with, `range` its Range header ("" for none).
+pub fn Where.serve(w: Where, path: str, range: str) -> Served needs { std.sys.Fs, daemon.Native } {
+    let p: Vec<str> = [x.clone() for x in (path.split("?").get_cloned(0) ?? "").split("/")]
+    let n = p.len()
+    try {
+        if n == 6 && p[1] == "v2" && is_part(p[2]) && is_part(p[3]) {
+            if p[4] == "manifests" && is_part(p[5]) {
+                if w.manifest(OllamaName { space: p[2].clone(), model: p[3].clone(), tag: p[5].clone() }) is .Some(m) { return file_served(m.1, "", MANIFEST_TYPE) }
+                return not_served(404, "no Ollama model ${p[3]}:${p[5]} here")
+            }
+            let hex = digest_of(p[5])
+            if p[4] == "blobs" && hex.len > 0 {
+                for d in w.ollama_dirs() {
+                    let blob = "$d/blobs/sha256-$hex"
+                    if !daemon.is_file(blob) || !named_in(d, p[2], p[3], hex) { continue }
+                    if !path.contains("?") && range.len == 0 { return Served { status: 307, headers: [("Location", "$path?direct"), ("Content-Length", "0")] } }
+                    return file_served(blob, range, BYTES_TYPE)
+                }
+                return not_served(404, "no blob ${p[5]} of ${p[3]} here")
+            }
+        }
+        if (n == 4 || n == 5) && p[1] == "where" && p[2] == "ollama" { return json_served(200, w.ollama_where(if n == 5 { "${p[3]}/${p[4]}" } else { p[3].clone() })?) }
+        if n == 5 && p[1] == "where" && p[2] == "mlx" { let repo = "${p[3]}/${p[4]}"; return json_served(200, mlx_said(repo, w.mlx_here(repo)?)) }
+        if n >= 5 && p[1] == "mlx" {
+            let repo = "${p[2]}/${p[3]}"
+            let here = w.mlx_here(repo)?
+            let rel = std.text.join([p[i].clone() for i in 4..n], "/")
+            if here.files.any(|f: (str, u64)| -> bool { f.0 == rel }) { return file_served(daemon.join(here.dir, rel), range, BYTES_TYPE) }
+            return not_served(404, "no file $rel of $repo here")
+        }
+        not_served(404, "not a model's file: /v2/..., /where/..., /mlx/...")
+    } catch { Missing { why } => not_served(404, why) }
+}

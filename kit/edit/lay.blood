@@ -1,0 +1,810 @@
+/// A box's text in rows: each line of it laid by `kit.text`, and only those that changed laid again.
+namespace kit.edit
+
+/// How Markdown's own signs show. The words of a quote never have their ">": it's the bar beside them.
+@derive(Copy, Eq, Show)
+pub enum Signs {
+    /// Faint, always: a message box.
+    Faint
+    /// Faint on the line the caret is on, unseen elsewhere.
+    OnLine
+    /// Unseen: a page, where pressing somewhere changes nothing in how it looks.
+    Unseen
+}
+
+/// The box: what the caller says of its size and looks. Points, unscaled but for the letters.
+@derive(Copy, Eq)
+pub struct Shape {
+    pub width: f32 = 300.0
+    pub size: f32 = kit.TEXT
+    pub face: u8 = look.SANS
+    pub color: Option<ui.Color> = .None
+    /// What the box is filled with, for the colours that are mixed with it: the page's own unless said.
+    pub ground: Option<ui.Color> = .None
+    /// A row's height before Settings' Text size, 0 for the text's own.
+    pub line: f32 = 0.0
+    pub pad_x: f32 = 10.0
+    pub pad_y: f32 = 8.0
+    /// The box is never lower than `least` nor taller than `most`, its padding included. 0 is no limit.
+    pub least: f32 = 0.0
+    pub most: f32 = 0.0
+    /// Room at the lower right that the last row keeps off: the box's buttons.
+    pub corner_w: f32 = 0.0
+    pub corner_h: f32 = 0.0
+    pub signs: Signs = .Faint
+    /// Headings are larger and stand apart, lists stand in columns, as on a page that's read.
+    pub page: bool = false
+    /// Its words look as the chat will show them once they're sent: headings as large, code among words as large as they are, lines close.
+    pub chat: bool = false
+    /// All of it is code: lines aren't wrapped, tabs are four wide.
+    pub code: bool = false
+    pub numbers: bool = false
+    /// Dots for letters: a password.
+    pub masked: bool = false
+}
+
+/// The caller's own look for a stretch: code's colours, names it knows, what a change put in.
+@derive(Copy, Eq)
+pub struct Tint { pub from: u64, pub to: u64, pub color: Option<ui.Color> = .None, pub bg: Option<ui.Color> = .None, pub strike: bool = false, pub slanted: bool = false }
+
+/// Room left under a line for what the caller draws there: what a change puts in after it. `hides`: that many lines, up to and
+/// with it, aren't shown, and the room is in their place: a table drawn as one.
+@derive(Copy, Eq)
+pub struct Gap { pub line: u64, pub h: f32, pub hides: u64 = 0 }
+
+/// Words drawn after byte `at` that aren't the text's: what a change puts in. They're on one line; `room` is left free after them,
+/// before Settings' Text size, for what the caller draws at `put_end`.
+@derive(Eq)
+pub struct Put { pub at: u64, pub words: str, pub bg: ui.Color, pub room: f32 = 0.0 }
+
+@derive(Copy, Eq)
+struct Stamp { shape: Shape, text: f32, code: f32, dark: bool, ruled: bool, markdown: bool, lines: bool, focused: bool, whose: ui.Color, pages: bool }
+
+/// One line of the text: its marker laid on its own, its words beside it.
+struct Para {
+    from: u64 = 0
+    to: u64 = 0
+    look: LineLook = .Plain
+    open: bool = false
+    /// Where its words start, and how far in.
+    body: u64 = 0
+    dx: f32 = 0.0
+    /// Its marker, `mx` in.
+    mark: kit.text.Rich = kit.text.Rich {}
+    marked: kit.text.Laid = kit.text.Laid {}
+    mx: f32 = 0.0
+    rich: kit.text.Rich = kit.text.Rich {}
+    laid: kit.text.Laid = kit.text.Laid {}
+    /// The words in `rich` that aren't the text's: after which byte of its words, and how long.
+    puts: Vec<(u64, u64)> = []
+    /// The signs that aren't shown, from the line's start, in order.
+    unseen: Vec<kit.Span> = []
+    above: f32 = 0.0
+    below: f32 = 0.0
+    /// The caller's room under it (`Edit.gaps`).
+    gap: f32 = 0.0
+    /// "---" on a page: a line across.
+    ruled: bool = false
+    /// Not shown: the caller draws something in its place.
+    hidden: bool = false
+    y: f32 = 0.0
+    row: u64 = 0
+    /// Its last row was wrapped short of the box's corner.
+    cornered: bool = false
+}
+
+pub struct Laid {
+    paras: Vec<Para> = []
+    was: str = ""
+    stamp: Option<Stamp> = .None
+    /// The caret's line, for what shows on it.
+    here: u64 = 0
+    /// Something it was laid for is another now.
+    pub stale: bool = true
+    /// The caret is brought into sight.
+    pub follow: bool = false
+    /// Where the box was at its last event.
+    pub placed: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    /// The box, and what of it shows text.
+    pub height: f32 = 0.0
+    pub shown: f32 = 0.0
+    /// All of the text.
+    pub tall: f32 = 0.0
+    pub wide: f32 = 0.0
+    /// One plain row.
+    pub line: f32 = 0.0
+    /// Line numbers' column.
+    pub gutter: f32 = 0.0
+}
+
+const CODE_IN: f32 = 8.0
+const PAGE_CODE_IN: f32 = 12.0
+const QUOTE_IN: f32 = look.MARKDOWN_QUOTE_RULE + look.MARKDOWN_QUOTE_PAD
+const PAGE_MARK: f32 = 16.0
+const PAGE_GAP: f32 = 6.0
+
+/// `c` at `a` over the box, opaque, as a browser mixes it: letters let through come out paler on one platform than another.
+fn over(ground: ui.Color, c: ui.Color, a: f32 = 1.0) -> ui.Color { look.mix(ground, c.with_alpha(1.0), c.a * a) }
+
+// ---- places
+
+/// The paragraph byte `at` is in.
+fn Laid.para_of(d: Laid, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.paras.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if d.paras[mid].from <= at { lo = mid } else { hi = mid } }
+    lo
+}
+
+/// The line byte `at` is on.
+pub fn Laid.line_of(d: Laid, at: u64) -> u64 { if d.paras.len() == 0 { 0 } else { d.para_of(at) } }
+
+/// The one at `y`, from the text's top.
+fn Laid.para_at(d: Laid, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.paras.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if d.paras[mid].y <= y { lo = mid } else { hi = mid } }
+    lo
+}
+
+fn Laid.para_with(d: Laid, row: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.paras.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if d.paras[mid].row <= row { lo = mid } else { hi = mid } }
+    lo
+}
+
+fn spot(p: Para, at: u64, before: bool) -> kit.text.Spot { kit.text.Spot { at: drawn(p, std.num.clamp<u64>(at, p.body, p.to) - p.body, false), end: before } }
+
+/// A byte of its words in what's drawn, before what's put in there or `past` it.
+fn drawn(p: Para, at: u64, past: bool) -> u64 { let out = at; for x in p.puts { if x.0 < at || past && x.0 == at { out += x.1 } }; out }
+
+/// And back: anywhere in what's put in is where that stands.
+fn written(p: Para, at: u64) -> u64 {
+    let over: u64 = 0
+    for x in p.puts {
+        if at <= x.0 + over { break }
+        if at < x.0 + over + x.1 { return x.0 }
+        over += x.1
+    }
+    at - over
+}
+
+pub fn Laid.count(d: Laid) -> u64 { let n = d.paras.len(); if n == 0 { 1 } else { d.paras[n - 1].row + d.paras[n - 1].laid.lines.len() } }
+
+/// How much there is to scroll.
+pub fn Laid.over(d: Laid) -> f32 { std.num.max<f32>(d.tall - d.shown, 0.0) }
+
+/// The row the caret is on at `at`: with `before`, the end of the one above where a row was wrapped there.
+pub fn Laid.row_of(d: Laid, at: u64, before: bool) -> u64 {
+    if d.paras.len() == 0 { return 0 }
+    let p = d.para_of(at)
+    d.paras[p].row + d.paras[p].laid.line_of(spot(d.paras[p], at, before))
+}
+
+pub fn Laid.row_from(d: Laid, row: u64) -> u64 {
+    if d.paras.len() == 0 { return 0 }
+    let p = d.para_with(row)
+    let i = row - d.paras[p].row
+    if i == 0 { if d.paras[p].look is .Quote { d.paras[p].body } else { d.paras[p].from } } else { d.paras[p].body + written(d.paras[p], d.paras[p].laid.lines[i].from.to_u64()) }
+}
+
+/// Where ⌘→ goes: before the space a row was wrapped at.
+pub fn Laid.row_to(d: Laid, row: u64) -> (u64, bool) {
+    if d.paras.len() == 0 { return (0, false) }
+    let p = d.para_with(row)
+    let n = d.paras[p].laid.lines[row - d.paras[p].row]
+    let s = d.paras[p].laid.end(d.paras[p].rich, kit.text.Spot { at: n.from.to_u64() })
+    (d.paras[p].body + written(d.paras[p], s.at), s.end)
+}
+
+/// The place on `row` nearest to `x`.
+pub fn Laid.at_x(d: Laid, l: look.Look, row: u64, x: f32) -> (u64, bool) {
+    if d.paras.len() == 0 { return (0, false) }
+    let p = d.para_with(row)
+    let i = row - d.paras[p].row
+    let marked = d.paras[p].mark.text.len
+    if i == 0 && marked > 0 && x < d.paras[p].dx {
+        let s = d.paras[p].marked.spot_on(d.paras[p].mark, l, 0, x - d.paras[p].mx)
+        // (nearer the words than the end of the marker)
+        return if s.at >= marked { (d.paras[p].body, false) } else { (d.paras[p].from + s.at, false) }
+    }
+    let s = d.paras[p].laid.spot_on(d.paras[p].rich, l, i, x - d.paras[p].dx)
+    (d.paras[p].body + written(d.paras[p], s.at), s.end)
+}
+
+/// The place nearest to a point of the text.
+pub fn Laid.at_point(d: Laid, l: look.Look, x: f32, y: f32) -> (u64, bool) {
+    if d.paras.len() == 0 { return (0, false) }
+    let p = d.para_at(y)
+    d.at_x(l, d.paras[p].row + d.paras[p].laid.line_at(y - d.paras[p].y - d.paras[p].above), x)
+}
+
+/// The caret at `at`, from the text's top left.
+pub fn Laid.rect(d: Laid, l: look.Look, at: u64, before: bool) -> ui.Rect {
+    if d.paras.len() == 0 { return ui.Rect.new(0.0, 0.0, 0.0, d.line) }
+    let p = d.para_of(at)
+    let top = d.paras[p].y + d.paras[p].above
+    if at < d.paras[p].body && d.paras[p].mark.text.len > 0 {
+        let x = d.paras[p].marked.x_of(d.paras[p].mark, l, 0, at - d.paras[p].from)
+        return ui.Rect.new(d.paras[p].mx + x, top, 0.0, d.paras[p].laid.lines[0].h)
+    }
+    let r = d.paras[p].laid.caret(d.paras[p].rich, l, spot(d.paras[p], at, before))
+    ui.Rect.new(r.x + d.paras[p].dx, r.y + top, 0.0, r.h)
+}
+
+/// The unseen signs `at` is in, or at either end of.
+pub fn Laid.unseen_at(d: Laid, at: u64) -> Option<kit.Span> {
+    if d.paras.len() == 0 { return .None }
+    let p = d.para_of(at)
+    let from = d.paras[p].from
+    for s in d.paras[p].unseen { if from + s.from <= at && at <= from + s.to { return .Some(kit.Span { from: from + s.from, to: from + s.to }) } }
+    .None
+}
+
+/// Boxes round `from..to` of the text, only those between `top` and `bottom`.
+pub fn Laid.boxes(d: Laid, l: look.Look, from: u64, to: u64, top: f32, bottom: f32) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    if to <= from || d.paras.len() == 0 { return out }
+    let p = std.num.max(d.para_of(from), d.para_at(top))
+    while p < d.paras.len() && d.paras[p].from < to && d.paras[p].y < bottom {
+        if d.paras[p].hidden { p += 1; continue }
+        let y = d.paras[p].y + d.paras[p].above
+        let body = d.paras[p].body
+        if d.paras[p].mark.text.len > 0 && from < body {
+            for r in d.paras[p].marked.boxes(d.paras[p].mark, l, std.num.max(from, d.paras[p].from) - d.paras[p].from, std.num.min(to, body) - d.paras[p].from) {
+                // (as far as the words, where they're taken too)
+                let w = if to > body { d.paras[p].dx - d.paras[p].mx - r.x } else { r.w }
+                out.push(ui.Rect.new(d.paras[p].mx + r.x, y, w, d.paras[p].laid.lines[0].h))
+            }
+        }
+        let a = std.num.max(from, body)
+        let z = std.num.min(to, d.paras[p].to + 1)
+        if d.paras[p].puts.len() > 0 && a < z { a = body + drawn(d.paras[p], a - body, true); z = body + drawn(d.paras[p], z - body, false) }
+        let n = d.paras[p].laid.lines.len()
+        let i = std.num.max(d.paras[p].laid.line_of(kit.text.Spot { at: std.num.min(a - body, d.paras[p].rich.text.len) }), d.paras[p].laid.line_at(top - y))
+        while a < z && i < n {
+            let t = d.paras[p].laid.lines[i]
+            if body + t.from.to_u64() > z || y + t.y > bottom { break }
+            let x = if a > body + t.from.to_u64() { d.paras[p].laid.x_of(d.paras[p].rich, l, i, a - body) } else { 0.0 }
+            let end = body + t.to.to_u64()
+            let right = if z >= end { t.w } else { d.paras[p].laid.x_of(d.paras[p].rich, l, i, z - body) }
+            // The line break is taken too: a little past the end shows it.
+            if z > end && t.ends { right = std.num.max<f32>(right, x) + 4.0 }
+            if right > x && a <= end { out.push(ui.Rect.new(d.paras[p].dx + x, y + t.y, right - x, t.h)) }
+            i += 1
+        }
+        p += 1
+    }
+    out
+}
+
+// ---- laying
+
+/// Whether two texts end the same, and for how long.
+fn same_end(a: [u8], b: [u8], most: u64) -> u64 {
+    let n: u64 = 0
+    while n + 1024 <= most && std.bytes.eq(a[a.len - n - 1024..a.len - n], b[b.len - n - 1024..b.len - n]) { n += 1024 }
+    while n < most && a[a.len - 1 - n] == b[b.len - 1 - n] { n += 1 }
+    n
+}
+
+@derive(Copy)
+struct Edge { at: u64, on: bool, kind: MarkKind }
+
+/// What a stretch is, all its marks counted.
+@derive(Copy)
+struct Is { strike: i32 = 0, lit: i32 = 0, code: i32 = 0, bold: i32 = 0, italic: i32 = 0, link: i32 = 0, name: i32 = 0, marker: i32 = 0, sign: i32 = 0 }
+
+fn Is.set(mut s: Is, e: Edge) {
+    let by: i32 = if e.on { 1 } else { -1 }
+    match e.kind {
+        .Inline => s.code += by
+        .Bold => s.bold += by
+        .Strike => s.strike += by
+        .Highlight => s.lit += by
+        .Italic => s.italic += by
+        .Link => s.link += by
+        .Mention => s.name += by
+        .Marker => s.marker += by
+        .Markup | .Quote => s.sign += by
+    }
+}
+
+/// Code's shade: a page's is a page's that's read.
+fn shade_of(sh: Shape, l: look.Look) -> ui.Color { let ground = sh.ground ?? l.c.view_bg_color; if sh.page { over(ground, l.c.view_fg_color, 0.06) } else { over(ground, l.c.markdown_code_span) } }
+
+struct Pen { shape: Shape, ground: ui.Color, ink: ui.Color, accent: ui.Color, shade: ui.Color, code: f32 }
+
+/// An @name on a page.
+const NAMED: ui.Color = ui.Color.srgb(0x2Fu8, 0x8Fu8, 0x72u8, 1.0)
+const NAME_SHADE: ui.Color = ui.Color.srgb(0x4Fu8, 0x8Au8, 0x7Cu8, 0.14)
+
+fn style(p: Pen, line: LineLook, is: Is) -> kit.text.Style {
+    let sh = p.shape
+    let size = sh.size
+    let face = sh.face
+    let color = p.ink
+    let strong = is.bold > 0 || is.marker > 0
+    let half = false
+    match line {
+        .Head { level } => {
+            strong = true
+            if sh.page || sh.chat { size = sh.size * head_scale(level); half = level > 1 && is.bold <= 0 }
+        }
+        .Quote => color = over(p.ground, color, look.MARKDOWN_QUOTE_OPACITY)
+        .Fence => color = over(p.ground, color, 0.45)
+        _ => {}
+    }
+    let mono = is.code > 0 || line is .Code || line is .Fence || sh.code
+    // (on a page code among words is as large as they are)
+    let small = !(sh.page || sh.chat) || line is .Code | .Fence
+    if mono { if small { size = size * p.code }; face = if strong { look.MONO_BOLD } else if is.italic > 0 { look.MONO_ITALIC } else { look.MONO } }
+    else if half && is.italic <= 0 { face = look.SANS_SEMIBOLD }
+    else if strong { face = if is.italic > 0 { look.SANS_BOLD_ITALIC } else { look.SANS_BOLD } }
+    else if is.italic > 0 { face = look.SANS_ITALIC }
+    else if is.name > 0 { face = look.SANS_SEMIBOLD }
+    if is.link > 0 || is.name > 0 { color = p.accent }
+    if is.name > 0 && sh.page { color = NAMED }
+    if is.marker > 0 { color = over(p.ground, color, look.MARKDOWN_MARKER_OPACITY) }
+    if is.sign > 0 { color = over(p.ground, p.ink, 0.35) }
+    kit.text.Style { size, face, color, bg: if is.name > 0 && sh.page { .Some(over(p.ground, NAME_SHADE)) } else if is.code > 0 { .Some(p.shade) } else if is.lit > 0 { .Some(over(p.ground, ui.Color.srgb(0xF5u8, 0xD0u8, 0x2Eu8, 0.35))) } else { .None }, strike: is.strike > 0, under: is.link > 0 && is.sign <= 0, link: if is.name > 0 { 1u32 } else { 0u32 } }
+}
+
+/// A heading's size on a page, to the text's.
+fn head_scale(level: u8) -> f32 { (if level <= 1 { 22.0 } else if level == 2 { 18.0 } else if level == 3 { 16.0 } else { 15.0 }) / 12.0 }
+
+/// How wide an atom's chip is, unscaled.
+fn chip(l: look.Look, a: kit.Atom, size: f32) -> f32 { (l.wide(a.label, size, look.SANS_SEMIBOLD) + if a.icon.len > 0 { size * l.text + 3.0 } else { 0.0 } + 10.0) / l.text + 2.0 }
+
+/// `from..to` of the text in its looks.
+fn write(e: kit.Edit, l: look.Look, pen: Pen, line: LineLook, marks: Vec<Mark>, hide: bool, from: u64, to: u64) -> kit.text.Rich {
+    let whole = e.text[from..to]
+    if to == from { return kit.text.Rich.plain("", style(pen, line, Is {})) }
+    if pen.shape.masked {
+        let out = kit.text.Rich { text: whole.clone(), runs: [] }
+        let st = kit.text.Style { atom: l.wide("•", pen.shape.size, pen.shape.face) / l.text + 1.0, ..style(pen, line, Is {}) }
+        let i: u64 = 0
+        while i < out.text.len { i = kit.text.after(out.text, i); out.runs.push(kit.text.Run { to: i, style: st }) }
+        return out
+    }
+    let atoms = e.atoms.len() > 0
+    if marks.len() == 0 && !atoms && e.tints.len() == 0 { return kit.text.Rich.plain(whole.clone(), style(pen, line, Is {})) }
+    let edges: Vec<Edge> = []
+    for m in marks {
+        let a = std.num.max(m.from, from)
+        let z = std.num.min(m.to, to)
+        if a < z { edges.push(Edge { at: a, on: true, kind: m.kind }); edges.push(Edge { at: z, on: false, kind: m.kind }) }
+    }
+    edges.sort_by({ (a: Edge, b: Edge) -> Ordering => a.at.cmp(b.at) })
+    let out = kit.text.Rich { text: whole.clone(), runs: [] }
+    let is = Is {}
+    let b: [u8] = e.text
+    let k: u64 = 0
+    let t: u64 = 0
+    let at = from
+    while at < to {
+        while k < edges.len() && edges[k].at <= at { is.set(edges[k]); k += 1 }
+        let next = if k < edges.len() { edges[k].at } else { to }
+        let st = style(pen, line, is)
+        while t < e.tints.len() && e.tints[t].to <= at { t += 1 }
+        if t < e.tints.len() {
+            let c = e.tints[t]
+            if c.from > at { next = std.num.min(next, c.from) } else {
+                next = std.num.min(next, c.to)
+                if c.color is .Some(x) { st.color = x }
+                if c.bg is .Some(x) { st.bg = .Some(x) }
+                st.strike = st.strike || c.strike
+                if c.slanted { st.face = look.SANS_ITALIC }
+            }
+        }
+        if atoms {
+            if e.atom_at(at) is .Some(n) {
+                out.runs.push(kit.text.Run { to: at + 4 - from, style: kit.text.Style { atom: chip(l, e.atoms[n], pen.shape.size), ..st } })
+                at += 4
+                continue
+            }
+            let i = at + 1
+            while i < next && b[i] < 0xf3 { i += 1 }
+            next = i
+        }
+        if hide && is.sign > 0 { st.atom = 0.01 }
+        let n = out.runs.len()
+        if n > 0 && out.runs[n - 1].style == st && st.atom == 0.0 { out.runs[n - 1].to = next - from } else { out.runs.push(kit.text.Run { to: next - from, style: st }) }
+        at = next
+    }
+    out
+}
+
+/// `r` with what's put in it, in `st`; `.1`: where each is.
+fn with_puts(r: kit.text.Rich, puts: Vec<Put>, body: u64, st: kit.text.Style) -> (kit.text.Rich, Vec<(u64, u64)>) {
+    let out = kit.text.Rich {}
+    let spots: Vec<(u64, u64)> = []
+    let k: u64 = 0
+    let from: u64 = 0
+    for n in 0..r.runs.len() {
+        let to = r.runs[n].to
+        while k < puts.len() && (std.num.max(puts[k].at, body) - body <= to || n + 1 == r.runs.len()) {
+            let at = std.num.clamp<u64>(std.num.max(puts[k].at, body) - body, from, to)
+            if at > from { out.text.push(r.text[from..at]); out.runs.push(kit.text.Run { to: out.text.len, style: r.runs[n].style }); from = at }
+            let was = out.text.len
+            if puts[k].words != "" { out.text.push(puts[k].words); out.runs.push(kit.text.Run { to: out.text.len, style: kit.text.Style { bg: .Some(puts[k].bg), ..st } }) }
+            if puts[k].room > 0.0 { out.text.push("\u{fffc}"); out.runs.push(kit.text.Run { to: out.text.len, style: kit.text.Style { atom: puts[k].room, ..st } }) }
+            spots.push((at, out.text.len - was))
+            k += 1
+        }
+        if to > from { out.text.push(r.text[from..to]); out.runs.push(kit.text.Run { to: out.text.len, style: r.runs[n].style }); from = to }
+    }
+    (move out, move spots)
+}
+
+/// How many rows of `d` stand as they were with `was` now being `r`.
+fn kept(d: kit.text.Laid, was: kit.text.Rich, r: kit.text.Rich) -> u64 {
+    let same = std.bytes.common_prefix_len(was.text, r.text)
+    let from: u64 = 0
+    for i in 0..std.num.min(was.runs.len(), r.runs.len()) {
+        if !(was.runs[i].style == r.runs[i].style) { same = std.num.min(same, from); break }
+        if was.runs[i].to != r.runs[i].to { same = std.num.min(same, std.num.max(from, std.num.min(was.runs[i].to, r.runs[i].to))); if same < from { same = from }; break }
+        from = r.runs[i].to
+    }
+    if same >= std.num.min(was.text.len, r.text.len) && was.text.len == r.text.len && was.runs.len() == r.runs.len() && d.lines.len() > 0 && same == r.text.len { return d.lines.len() }
+    let line = d.line_of(kit.text.Spot { at: same })
+    if line == 0 { 0 } else { line - 1 }
+}
+
+fn how(sh: Shape, one: bool) -> kit.text.How { kit.text.How { line: sh.line, whole: sh.code || one } }
+
+fn again(mut p: Para, width: f32, l: look.Look, how: kit.text.How, keep: u64) { let _ = kit.text.relay(mut p.laid, p.rich, width, l, how, keep) }
+
+/// A line longer than this has its Markdown left as it's written, so a key in one costs what it changes.
+const HUGE: u64 = 16384
+
+/// Lays `r`, all in one look, where `p` had another text: the rows round what changed, then those after it as they were
+/// from the first that starts at the same letter. False when none does.
+fn patch(mut p: Para, r: kit.text.Rich, width: f32, l: look.Look, how: kit.text.How) -> bool {
+    let was = p.rich.text.len
+    let same = std.bytes.common_prefix_len(p.rich.text, r.text)
+    let end = same_end(p.rich.text, r.text, std.num.min(was, r.text.len) - same)
+    let row = p.laid.line_of(kit.text.Spot { at: same })
+    if row > 0 { row -= 1 }
+    let from = p.laid.lines[row].from.to_u64()
+    let to = r.text.floor_char_boundary(std.num.min(r.text.len - end + 4096, r.text.len))
+    if to == r.text.len { return false }
+    let part = kit.text.lay(kit.text.Rich.plain(r.text[from..to].clone(), r.runs[0].style), width, l, how)
+    // The first new row past the change that an old one starts with too.
+    let old: u64 = 0
+    let new: u64 = 0
+    for i in 0..part.lines.len() {
+        let at = from + part.lines[i].from.to_u64()
+        if at < r.text.len - end || at >= to { continue }
+        let o = p.laid.line_of(kit.text.Spot { at: at + was - r.text.len })
+        if p.laid.lines[o].from.to_u64() + r.text.len == at + was { old = o; new = i; break }
+    }
+    if new == 0 { return false }
+    let out = kit.text.Laid { lines: Vec.with_capacity<kit.text.Line>(p.laid.lines.len() + 8), pieces: Vec.with_capacity<kit.text.Piece>(p.laid.pieces.len() + 8) }
+    add_rows(mut out, p.laid, 0, row, 0)
+    add_rows(mut out, part, 0, new, from.to_i64())
+    add_rows(mut out, p.laid, old, p.laid.lines.len(), r.text.len.to_i64() - was.to_i64())
+    p.laid = move out
+    true
+}
+
+/// `d`'s rows `from..to` after `out`'s, their letters `by` further on.
+fn add_rows(mut out: kit.text.Laid, d: kit.text.Laid, from: u64, to: u64, by: i64) {
+    if from >= to { return }
+    let first = d.lines[from].first.to_u64()
+    let last = if to < d.lines.len() { d.lines[to].first.to_u64() } else { d.pieces.len() }
+    let start = out.pieces.len()
+    for i in from..to {
+        let n = d.lines[i]
+        n.from = (n.from.to_i64() + by).to_u32()
+        n.to = (n.to.to_i64() + by).to_u32()
+        n.first = (n.first.to_u64() - first + start).to_u32()
+        n.y = out.h
+        out.h += n.h
+        out.w = std.num.max<f32>(out.w, n.w)
+        n.most = out.w
+        out.lines.push(n)
+    }
+    for i in first..last {
+        let q = d.pieces[i]
+        q.from = (q.from.to_i64() + by).to_u32()
+        q.to = (q.to.to_i64() + by).to_u32()
+        out.pieces.push(q)
+    }
+}
+
+/// The room over and under a heading in a message's box, to the text's size.
+const CLOSE: f32 = 0.3
+
+/// The room under a heading, but for one right over another.
+fn under(em: f32, level: u8) -> f32 { std.f32.round(em * (if level <= 2 { 6.0 } else { 4.0 }) / 11.0) }
+
+/// Lays the line `n` says over what `p` had.
+fn put_line(e: kit.Edit, mut p: Para, l: look.Look, pen: Pen, n: Line, open: bool, inner: f32) {
+    let sh = pen.shape
+    let marks: Vec<Mark> = if e.rules.markdown && !sh.masked && n.to - n.from <= HUGE { marks(e.text, n, e.rules.pages) } else { [] }
+    let hide = sh.signs is .Unseen || (sh.signs is .OnLine && !open)
+    let body = n.from
+    let dx: f32 = 0.0
+    let right: f32 = 0.0
+    let mx: f32 = 0.0
+    let em = sh.size * l.text
+    p.above = if sh.page { std.f32.round(em * 0.25) } else { 0.0 }
+    p.below = 0.0
+    p.unseen.clear()
+    p.ruled = (sh.page || sh.chat) && hide && n.look is .Plain && rule_of(e.text, n)
+    p.mark = kit.text.Rich {}
+    p.marked = kit.text.Laid {}
+    match n.look {
+        .Item { depth } => {
+            if item_of(e.text, n.from, n.to) is .Some(x) {
+                body = x.words
+                p.mark = write(e, l, pen, n.look, if x.number && sh.page { [] } else { marks.clone() }, false, n.from, body)
+                p.marked = kit.text.lay(p.mark, 0.0, l, kit.text.How { line: sh.line, whole: true })
+                let w: f32 = 0.0
+                for q in p.marked.pieces { w = std.num.max<f32>(w, q.x + q.w) }
+                if sh.page {
+                    let level = if x.number { x.depth } else { depth.to_u64() }
+                    dx = look.MARKDOWN_ITEM_START + look.MARKDOWN_INDENT_STEP * level.to_f32() + PAGE_MARK + PAGE_GAP
+                    mx = dx - w
+                    if mx < 0.0 { mx = 0.0; dx = w }
+                } else { dx = w }
+            }
+        }
+        .Quote => { body = n.from + quote_len(e.text, n); dx = QUOTE_IN; p.unseen.push(kit.Span { from: 0, to: body - n.from }) }
+        .Code | .Fence => { dx = if sh.page { PAGE_CODE_IN } else { CODE_IN }; right = dx; p.above = if sh.page { em * 0.23 } else { 0.0 } }
+        .Head { level } => if sh.page {
+            p.above = std.f32.round(em * (if level == 1 { 20.0 } else if level == 2 { 18.0 } else if level == 3 { 16.0 } else if level == 4 { 14.0 } else { 12.0 }) / 11.0)
+            p.below = under(em, level)
+        } else if sh.chat {
+            p.above = std.f32.round(em * CLOSE)
+            p.below = p.above
+        }
+        _ => {}
+    }
+    if hide { for m in marks { if (m.kind is .Markup) && m.from >= body { p.unseen.push(kit.Span { from: m.from - n.from, to: m.to - n.from }) } } }
+    let rich = write(e, l, pen, n.look, marks, hide, body, n.to)
+    p.puts.clear()
+    if e.puts.len() > 0 {
+        let mine = [x.clone() for x in e.puts if x.at >= n.from && x.at <= n.to]
+        if mine.len() > 0 { let (r, spots) = with_puts(rich, mine, body, style(pen, n.look, Is {})); rich = move r; p.puts = move spots }
+    }
+    // (a code block's fences are only there to be written on)
+    if hide && n.look is .Fence && n.to > body { rich = kit.text.Rich.plain(e.text[body..n.to].clone(), kit.text.Style { atom: 0.01, ..style(pen, n.look, Is {}) }) }
+    let by = how(sh, !e.rules.lines)
+    // (code's rows are as tall as the text's, its letters smaller)
+    if n.look is .Head { level } && (sh.page || sh.chat) && by.line > 0.0 { by.line = by.line * head_scale(level) }
+    if by.line == 0.0 && (n.look is .Code | .Fence || sh.code) { by.line = sh.size * 1.45 }
+    // (whole points, as a page's lines are)
+    if sh.page && by.line > 0.0 { by.line = std.f32.round((if n.look is .Code | .Fence { by.line * pen.code } else { by.line }) * l.text) / l.text }
+    let width = std.num.max<f32>(inner - dx - right, em * 2.0)
+    let huge = rich.text.len > HUGE && rich.runs.len() == 1 && p.rich.runs.len() == 1 && p.rich.runs[0].style == rich.runs[0].style
+    let done = huge && !by.whole && !p.cornered && p.dx == dx && p.laid.lines.len() > 1 && patch(mut p, rich, width, l, by)
+    let keep = if done { p.laid.lines.len() } else if p.cornered || p.dx != dx || p.laid.lines.len() == 0 { 0 } else { kept(p.laid, p.rich, rich) }
+    if keep == 0 || keep < p.laid.lines.len() { let _ = kit.text.relay(mut p.laid, rich, width, l, by, keep) }
+    p.rich = move rich
+    p.cornered = false
+    p.from = n.from
+    p.to = n.to
+    p.look = n.look
+    p.open = open
+    p.body = body
+    p.dx = dx
+    p.mx = mx
+}
+
+namespace kit
+
+/// Lays what isn't yet: after another width, look or text. `apply` has done it for what it changed.
+pub fn Edit.fit(mut e: Edit, l: look.Look) {
+    let sh = e.shape
+    let ground = sh.ground ?? l.c.view_bg_color
+    let ink = kit.edit.over(ground, sh.color ?? l.c.view_fg_color)
+    let stamp = kit.edit.Stamp { shape: sh, text: l.text, code: l.code, dark: l.dark, ruled: l.ruler.known(), markdown: e.rules.markdown, lines: e.rules.lines, focused: e.focused && sh.signs is .OnLine, whose: if sh.page { l.c.link(l.dark) } else { l.c.accent_color }, pages: e.rules.pages }
+    let fresh = if e.laid.stamp is .Some(s) { !(s == stamp) } else { true }
+    let here = if e.laid.paras.len() == 0 || e.laid.stale { 0 } else { e.laid.para_of(e.caret) }
+    // (what the caret's line shows, and which ``` is being typed, change with the line)
+    let moved = !e.laid.stale && e.rules.markdown && here != e.laid.here
+    if fresh || e.laid.stale || moved {
+        if fresh { e.laid.paras.clear(); e.laid.was = "" }
+        e.laid.stamp = .Some(stamp)
+        e.lay_lines(l, kit.edit.Pen { shape: sh, ground, ink, accent: if sh.page { l.c.link(l.dark) } else { kit.edit.over(ground, l.c.accent_color) }, shade: kit.edit.shade_of(sh, l), code: l.code })
+    }
+    if e.laid.follow { e.show(l) }
+    // (a line longer than its box is read from its start while nobody writes in it)
+    if !e.focused && !e.rules.lines { e.across = 0.0 }
+    e.scroll = std.num.clamp<f32>(e.scroll, 0.0, e.laid.over())
+    e.across = std.num.clamp<f32>(e.across, 0.0, std.num.max<f32>(e.laid.wide + 2.0 - e.inner(), 0.0))
+    e.laid.follow = false
+}
+
+/// How wide a row may be.
+fn Edit.inner(e: Edit) -> f32 { std.num.max<f32>(e.shape.width - e.shape.pad_x * 2.0 - e.laid.gutter, 1.0) }
+
+/// Where the text starts in the box.
+pub fn Edit.corner(e: Edit) -> (f32, f32) { (e.shape.pad_x + e.laid.gutter - e.across, e.shape.pad_y - e.scroll) }
+
+/// The box's height for its text.
+pub fn Edit.height(e: Edit) -> f32 { e.laid.height }
+
+/// The caret, from the box's corner: where a list or the input method's candidates go.
+pub fn Edit.caret_rect(e: Edit, l: look.Look) -> ui.Rect { e.rect_of(l, e.caret, e.before) }
+
+/// The same for any place: a list that opens at its "/".
+pub fn Edit.rect_of(e: Edit, l: look.Look, at: u64, before: bool = false) -> ui.Rect {
+    let r = e.laid.rect(l, at, before)
+    let (x, y) = e.corner()
+    ui.Rect.new(r.x + x, r.y + y, 0.0, r.h)
+}
+
+/// Leaves room under lines, in order, for what the caller draws there with `line_spot`.
+pub fn Edit.leave(mut e: Edit, move gaps: Vec<kit.edit.Gap>) {
+    if e.gaps == gaps { return }
+    e.gaps = move gaps
+    e.laid.stale = true
+}
+
+/// Words put in that aren't the text's, in order: they're read and pressed through, and never typed in.
+pub fn Edit.insert(mut e: Edit, move puts: Vec<kit.edit.Put>) {
+    if e.puts == puts { return }
+    e.puts = move puts
+    e.laid.stamp = .None
+}
+
+/// Where the words of the `i`th of them end and its room starts, from the box's corner, as tall as its row.
+pub fn Edit.put_end(e: Edit, l: look.Look, i: u64) -> ui.Rect {
+    let (x, y) = e.corner()
+    if e.laid.paras.len() == 0 || i >= e.puts.len() { return ui.Rect.new(x, y, 0.0, e.laid.line) }
+    let p = e.laid.para_of(e.puts[i].at)
+    let k: u64 = 0
+    for j in 0..i { if e.puts[j].at >= e.laid.paras[p].from { k += 1 } }
+    let at = e.puts[i].words.len
+    if k < e.laid.paras[p].puts.len() { at += e.laid.paras[p].puts[k].0; for j in 0..k { at += e.laid.paras[p].puts[j].1 } }
+    let r = e.laid.paras[p].laid.caret(e.laid.paras[p].rich, l, kit.text.Spot { at: std.num.min(at, e.laid.paras[p].rich.text.len) })
+    ui.Rect.new(x + e.laid.paras[p].dx + r.x, y + e.laid.paras[p].y + e.laid.paras[p].above + r.y, 0.0, r.h)
+}
+
+/// Where line `n` is, from the box's top: its first row's top, and the foot of its last, where its gap starts.
+pub fn Edit.line_spot(e: Edit, n: u64) -> (f32, f32) {
+    if e.laid.paras.len() == 0 { return (0.0, 0.0) }
+    let i = std.num.min<u64>(n, e.laid.paras.len() - 1)
+    let y = e.corner().1 + e.laid.paras[i].y
+    if e.laid.paras[i].hidden { return (y, y) }
+    (y + e.laid.paras[i].above, y + e.laid.paras[i].above + e.laid.paras[i].laid.h + e.laid.paras[i].below)
+}
+
+/// Shows only what's `from` points down, `tall` of it, for a box that's part of a page which scrolls itself. `fit` first.
+pub fn Edit.part(mut e: Edit, from: f32, tall: f32) {
+    e.scroll = std.num.clamp<f32>(from, 0.0, e.laid.tall)
+    e.laid.shown = std.num.max<f32>(tall, 0.0)
+    e.laid.height = e.laid.shown + e.shape.pad_y * 2.0
+}
+
+fn Edit.show(mut e: Edit, l: look.Look) {
+    let r = e.laid.rect(l, e.caret, e.before)
+    let give = std.num.max<f32>(e.shape.pad_y - RIM, 0.0)
+    if r.y < e.scroll - give { e.scroll = r.y + give } else if r.y + r.h > e.scroll + e.laid.shown + give { e.scroll = r.y + r.h - e.laid.shown - give }
+    if !e.rules.lines || e.shape.code {
+        let w = e.inner()
+        if r.x < e.across { e.across = std.num.max<f32>(r.x - 24.0, 0.0) } else if r.x + 2.0 > e.across + w { e.across = r.x + 2.0 - w }
+    } else { e.across = 0.0 }
+}
+
+fn Edit.lay_lines(mut e: Edit, l: look.Look, pen: kit.edit.Pen) {
+    let sh = e.shape
+    let typing: Option<u64> = if e.focused { .Some(e.caret) } else { .None }
+    let lines = if e.rules.markdown && !sh.masked { kit.edit.read(e.text, typing) } else { kit.edit.lines_of(e.text) }
+    let count = lines.len()
+    let here = kit.edit.line_at(lines, e.caret)
+    let old = e.laid.paras.len()
+    e.laid.line = if sh.line > 0.0 { std.f32.ceil(sh.line * l.text) } else { l.line(sh.size) }
+    let gutter: f32 = 0.0
+    if sh.numbers {
+        let digits: u64 = 2
+        let n = count
+        while n >= 100 { digits += 1; n = n / 10 }
+        gutter = std.f32.ceil(l.wide("0", sh.size * l.code, look.MONO) * digits.to_f32()) + 14.0
+    }
+    e.laid.gutter = gutter
+    let inner = e.inner()
+    // What's the same at both ends keeps its rows.
+    let head: u64 = 0
+    let tail: u64 = 0
+    if old > 0 {
+        let was = std.mem.replace(mut e.laid.was, "")
+        let same = std.bytes.common_prefix_len(was, e.text)
+        let most = std.num.min(was.len, e.text.len) - same
+        let end = kit.edit.same_end(was, e.text, most)
+        while head < old && head < count && e.laid.paras[head].to < same { head += 1 }
+        if same == was.len && same == e.text.len { head = old } else {
+            while tail < old - head && tail < count - head && e.laid.paras[old - 1 - tail].from > was.len - end { tail += 1 }
+        }
+    }
+    if old - tail - head != count - tail - head {
+        // The lines between are more or fewer: those after them make room.
+        let after: Vec<kit.edit.Para> = Vec.with_capacity<kit.edit.Para>(tail)
+        for _ in 0..tail { if e.laid.paras.try_pop() is .Some(p) { after.push(move p) } }
+        while e.laid.paras.len() > count - tail { let _ = e.laid.paras.try_pop() }
+        while e.laid.paras.len() < count - tail { e.laid.paras.push(kit.edit.Para {}) }
+        for _ in 0..tail { if after.try_pop() is .Some(p) { e.laid.paras.push(move p) } }
+    }
+    let paras = std.mem.replace(mut e.laid.paras, [])
+    let y: f32 = 0.0
+    let row: u64 = 0
+    let wide: f32 = 0.0
+    let next_gap: u64 = 0
+    for i in 0..count {
+        let n = lines[i]
+        let open = i == here && e.focused && sh.signs is .OnLine
+        let stands = (i < head || i >= count - tail) && paras[i].look == n.look && paras[i].open == open && !paras[i].cornered
+        if stands {
+            let by = n.from - std.num.min(n.from, paras[i].from)
+            let back = paras[i].from - std.num.min(n.from, paras[i].from)
+            paras[i].body = paras[i].body + by - back
+            paras[i].from = n.from
+            paras[i].to = n.to
+        } else { kit.edit.put_line(e, mut paras[i], l, pen, n, open, inner) }
+        if n.look is .Head { .. } && sh.chat { paras[i].below = if i + 1 < count && lines[i + 1].look is .Head { .. } { 0.0 } else { std.f32.round(sh.size * l.text * kit.edit.CLOSE) } }
+        if n.look is .Head { level } && sh.page { paras[i].below = if i + 1 < count && lines[i + 1].look is .Head { .. } { 0.0 } else { kit.edit.under(sh.size * l.text, level) } }
+        if i == 0 && !sh.page { y = 0.0 - paras[i].above }
+        paras[i].y = y
+        paras[i].row = row
+        let gap: f32 = 0.0
+        while next_gap < e.gaps.len() && e.gaps[next_gap].line <= i { if e.gaps[next_gap].line == i { gap += e.gaps[next_gap].h }; next_gap += 1 }
+        paras[i].gap = gap
+        paras[i].hidden = e.gaps.any(|g| g.hides > 0 && i <= g.line && i + g.hides > g.line)
+        y += gap + if paras[i].hidden { 0.0 } else { paras[i].above + paras[i].laid.h + paras[i].below }
+        row += paras[i].laid.lines.len()
+        if !paras[i].hidden { wide = std.num.max<f32>(wide, paras[i].dx + paras[i].laid.w) }
+    }
+    // The last row keeps off the corner: its last word goes on a row of its own, or the corner gets a strip under the text.
+    let foot: f32 = 0.0
+    // (from two rows up all but the last have the whole width: they end above what's in the corner)
+    let under: f32 = 0.0
+    let over = std.num.max<f32>(sh.corner_h - sh.pad_y - e.laid.line, 0.0)
+    let most = if sh.most > 0.0 { std.num.max<f32>(sh.most - sh.pad_y * 2.0, e.laid.line) } else { 1000000000.0 }
+    if sh.corner_w > 0.0 && count > 0 {
+        let z = count - 1
+        let last = paras[z].laid.lines.len() - 1
+        let room = inner - sh.corner_w - paras[z].dx
+        let w = paras[z].laid.lines[last].w
+        if w > room {
+            let was = paras[z].laid.lines[last].from.to_u64()
+            let h = paras[z].laid.h
+            let how = kit.edit.how(sh, false)
+            kit.edit.again(mut paras[z], w - 0.5, l, how, last)
+            if last == 0 { kit.edit.again(mut paras[z], w - 0.5, l, how, 0) }
+            paras[z].cornered = true
+            let now = paras[z].laid.lines.len() - 1
+            let from = paras[z].laid.lines[now].from.to_u64()
+            let grown = paras[z].laid.h - h
+            let split = now != last + 1 || from <= was || !kit.edit.apart(paras[z].rich.text, from) || paras[z].laid.lines[now].w > room
+            if split || y + grown + over > most {
+                kit.edit.again(mut paras[z], std.num.max<f32>(inner - paras[z].dx, 1.0), l, how, 0)
+                foot = sh.corner_h
+            } else { y += grown }
+        }
+        if foot == 0.0 && (count > 1 || paras[z].laid.lines.len() > 1) { under = over }
+        if y + under > most { foot = sh.corner_h; under = 0.0 }
+    }
+    e.laid.paras = move paras
+    e.laid.was = e.text.clone()
+    e.laid.here = here
+    e.laid.stale = false
+    e.laid.tall = y
+    e.laid.wide = wide
+    let least = std.num.max<f32>(sh.least - sh.pad_y * 2.0, 0.0)
+    least = std.num.max<f32>(least - under, 0.0)
+    if foot > 0.0 { least = std.num.max<f32>(least - foot, 0.0); most = std.num.max<f32>(most - foot, e.laid.line) }
+    // (what scrolls over the strip stops between two rows)
+    if foot > 0.0 && y > most { most = std.f32.floor(most / e.laid.line) * e.laid.line; foot = sh.most - sh.pad_y * 2.0 - most }
+    e.laid.shown = std.num.clamp<f32>(y, std.num.min<f32>(least, most), most)
+    e.laid.height = e.laid.shown + sh.pad_y * 2.0 + foot + under
+}
+
+namespace kit.edit
+
+/// Whether a row may start at `at`: not in the middle of a word.
+fn apart(t: str, at: u64) -> bool {
+    if at == 0 || at >= t.len { return true }
+    let (a, z) = kit.text.word_at(t, at)
+    t.byte(at - 1) == 32 || t.byte(at - 1) == 9 || a == at || z == at || t.byte(at) >= 0xe3
+}

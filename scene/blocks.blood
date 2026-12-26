@@ -1,0 +1,35 @@
+/// The numbers a pass and each thing in it are drawn with, four and four as a shader has them (desktop/native/scene.m says which is which).
+namespace scene
+
+struct Block { n: Vec<f32> = [] }
+
+fn Block.v(mut b: Block, v: math.Vec3, w: f32 = 0.0) { for x in [v.x, v.y, v.z, w] { b.n.push(x) } }
+fn Block.four(mut b: Block, v: [f32; 4]) { for x in v { b.n.push(x) } }
+fn Block.mat(mut b: Block, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] { for x in [c.x, c.y, c.z, c.w] { b.n.push(x) } } }
+/// Eight fours, with nothing in what `all` hasn't.
+fn Block.eight(mut b: Block, all: [f32]) { for i in 0u64..32u64 { b.n.push(if i < all.len() { all[i] } else { 0.0 }) } }
+
+/// A frame's: the camera, the light and the lamps.
+fn Scene.block(s: Scene, t: f32, lamps: (Vec<f32>, Vec<f32>)) -> Vec<f32> {
+    let (lk, cam, texel) = (s.light, s.cam, 1.0 / s.shade.to_f32())
+    let b = Block {}
+    b.mat(cam.view); b.mat(cam.both); b.mat(cam.proj); b.mat(cam.light)
+    b.v(cam.pos, t); b.v(cam.right); b.v(cam.up); b.v(cam.sun, 1.0)
+    b.v(lk.sun); b.v(lk.sky); b.v(lk.ground); b.v(lk.zenith); b.v(lk.horizon); b.v(lk.below, lk.around); b.v(lk.fog, lk.density)
+    b.four([s.targets.w.to_f32(), s.targets.h.to_f32(), texel, texel])
+    b.four([s.lamps.len().to_f32(), 0.0, 0.0, 0.0])
+    b.eight(lamps.0.view_of()); b.eight(lamps.1.view_of())
+    b.n
+}
+
+/// One thing's: where it stands and how it looks.
+fn own(at: math.Mat4, m: Surface, foggy: bool) -> Vec<f32> {
+    let b = Block {}
+    b.mat(at); b.four(m.params); b.four(m.base); b.v(m.glow, m.cutoff)
+    b.four([m.metallic, m.rough, m.normal_scale, if m.bumpy { 1.0 } else { 0.0 }])
+    b.four([if m.unlit { 1.0 } else { 0.0 }, if m.fog && foggy { 1.0 } else { 0.0 }, 0.0, 0.0])
+    b.n
+}
+
+/// A pass's over a whole picture: how large a dot of what it's drawn from is, and what else it takes.
+fn dots(w: u32, h: u32, by: f32 = 0.0) -> Vec<f32> { let b = Block {}; b.four([1.0 / w.to_f32(), 1.0 / h.to_f32(), by, 0.0]); b.four([0.0, 0.0, 0.0, 0.0]); b.eight([]); b.eight([]); b.n }

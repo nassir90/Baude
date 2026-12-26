@@ -1,0 +1,207 @@
+namespace client_tests
+
+/// A made-up host: what it takes, keeps and says, over a line that's slow, out of order and cut at any point.
+struct Bench {
+    seed: u64
+    up: bool = false
+    /// On their way, oldest first.
+    there: Vec<str> = []
+    here: Vec<str> = []
+    /// Its chat: the ids it took, its transcript, its queue.
+    taken: Vec<str> = []
+    file: str = ""
+    queue: Vec<(str, str)> = []
+    rev: u64 = 0
+    works: bool = false
+    /// Everything sent here, in order.
+    sent: Vec<str> = []
+    log: str = ""
+}
+
+fn Bench.roll(mut b: Bench, n: u64) -> u64 {
+    b.seed = b.seed ^ std.u64.wrapping_mul(b.seed, 8192)
+    b.seed = b.seed ^ (b.seed >> 7)
+    b.seed = b.seed ^ std.u64.wrapping_mul(b.seed, 131072)
+    b.seed % n
+}
+
+fn Bench.listed(b: Bench) -> str { "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Beds\",\"cwd\":\"/home/sam\",\"state\":\"${if b.works { "working" } else { "idle" }}\",\"size\":${b.file.len}}]}" }
+
+fn Bench.queue_json(b: Bench) -> str { "{\"turns\":[${std.text.join(["{\"id\":\"${q.0}\",\"text\":${client.quoted(q.1)},\"content\":${client.quoted(q.1)}}" for q in b.queue], ",")}],\"rev\":${b.rev}}" }
+
+/// Said to the app, in any order among themselves.
+fn Bench.say(mut b: Bench, move lines: Vec<str>) {
+    while lines.len() > 0 {
+        let at = b.roll(lines.len())
+        if lines.try_remove(at) is .Some(l) { if b.up { b.here.push(move l) } }
+    }
+}
+
+/// A message of the person's begins a turn: in the transcript, and told as it's said.
+fn Bench.takes(mut b: Bench, id: str, text: str) -> str {
+    b.taken.push(id.clone())
+    let msg = "{\"type\":\"user\",\"uuid\":\"${id}\",\"message\":{\"role\":\"user\",\"content\":${client.quoted(text)}}}"
+    b.file.push("${msg}\n")
+    b.works = true
+    "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":${msg}}"
+}
+
+fn Bench.has(b: Bench, id: str) -> bool { b.taken.contains(id) || b.queue.any(|q| q.0 == id) }
+
+fn Bench.hears(mut b: Bench, line: str) {
+    let c = std.json.Cursor.new(line)
+    let op = client.text_at(c, "op")
+    let req = client.size_at(c, "req")
+    if op == "hello" { b.here.push("{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"takes_once\":true}}") }
+    else if op == "subscribe" { b.here.push(b.listed()) }
+    else if op == "attach" { b.here.push("{\"op\":\"attached\",\"req\":${req},\"session\":{\"id\":\"s1\"},\"writes\":true,\"queue\":${b.queue_json()}}") }
+    else if op == "transcript" {
+        let from = std.num.min<u64>(client.size_at(c, "offset"), b.file.len)
+        // (a page at a time, cut anywhere)
+        let to = std.num.min<u64>(from + 1 + b.roll(400), b.file.len)
+        let bytes: [u8] = b.file
+        b.here.push("{\"op\":\"transcript\",\"req\":${req},\"offset\":${from},\"next\":${to},\"size\":${b.file.len},\"data\":\"${std.enc.base64_str(bytes[from..to], .Standard)}\"}")
+    } else if op == "input" {
+        let .Some(m) = client.node_at(c, "msg") else { return }
+        if client.text_at(m, "type") != "user" { return }
+        let id = client.text_at(m, "uuid")
+        let out: Vec<str> = ["{\"op\":\"ok\",\"req\":${req}}"]
+        if !b.has(id) { if client.node_at(m, "message") is .Some(x) { out.push(b.takes(id, client.text_at(x, "content"))) }; out.push(b.listed()) }
+        b.say(move out)
+    } else if op == "queue" {
+        let out: Vec<str> = []
+        if client.node_at(c, "add") is .Some(adds) {
+            let it = adds
+            while client.next_of(mut it) is .Some(q) { let id = client.text_at(q, "id"); if !b.has(id) { b.queue.push((id, client.text_at(q, "text"))); b.rev += 1 } }
+        }
+        if !b.works && b.queue.len() > 0 { out.push(b.next_turn()); b.here.push(b.listed()) }
+        out.push("{\"op\":\"queue\",\"req\":${req},\"session\":\"s1\",\"queue\":${b.queue_json()}}")
+        out.push("{\"op\":\"queue_changed\",\"session\":\"s1\",\"queue\":${b.queue_json()}}")
+        b.say(move out)
+    }
+}
+
+fn Bench.next_turn(mut b: Bench) -> str {
+    let q = b.queue[0].clone()
+    let _ = b.queue.try_remove(0)
+    b.rev += 1
+    b.takes(q.0, q.1)
+}
+
+fn Bench.turn_ends(mut b: Bench) {
+    if !b.works { return }
+    b.works = false
+    let n = b.taken.len()
+    let answer = "{\"type\":\"assistant\",\"uuid\":\"a${n}\",\"message\":{\"id\":\"m${n}\",\"content\":[{\"type\":\"text\",\"text\":\"Answer ${n}\"}]}}"
+    b.file.push("${answer}\n")
+    let out: Vec<str> = ["{\"op\":\"claude\",\"session\":\"s1\",\"msg\":${answer}}"]
+    if b.queue.len() > 0 { out.push(b.next_turn()); out.push("{\"op\":\"queue_changed\",\"session\":\"s1\",\"queue\":${b.queue_json()}}") }
+    out.push(b.listed())
+    // (its answer before the next turn's prompt, as claude says them)
+    let first = out[0].clone()
+    let _ = out.try_remove(0)
+    if b.up { b.here.push(first) }
+    b.say(move out)
+}
+
+/// What the app asked of the shell.
+fn Bench.carries(mut b: Bench, mut a: client.App) {
+    for o in move std.mem.replace(mut a.out, []) {
+        if o.host != "here" { continue }
+        if o.kind is .Open { b.log.push(" open") }
+        else if o.kind is .Send { if b.up { b.there.push(o.data.clone()) } }
+    }
+}
+
+fn Bench.joins(mut b: Bench, mut a: client.App) { b.up = true; a.opened("here"); b.carries(mut a) }
+
+/// The line's cut: some of what was on its way got there, and some didn't.
+fn Bench.cut(mut b: Bench, mut a: client.App) {
+    let got = b.roll(b.there.len() + 1)
+    let heard = b.roll(b.here.len() + 1)
+    for l in b.here.slice(0, heard) { a.line("here", l); b.carries(mut a) }
+    let lines = b.there.slice(0, std.num.min<u64>(got, b.there.len()))
+    b.up = false
+    for l in lines { b.hears(l) }
+    b.here = []
+    b.there = []
+    a.closed("here", "cut")
+    b.carries(mut a)
+}
+
+fn Bench.step(mut b: Bench, mut a: client.App) {
+    let what = b.roll(20)
+    if what < 3 {
+        // (with its host away what is written stays in its box)
+        if !a.there("here") { return }
+        let n = b.sent.len()
+        b.sent.push(a.send_to("here", "s1", "message ${n}", []))
+        b.log.push(" send")
+    } else if what < 9 { if b.there.len() > 0 { let l = b.there[0].clone(); let _ = b.there.try_remove(0); b.hears(l); b.log.push(" got") } }
+    else if what < 15 { if b.here.len() > 0 { let l = b.here[0].clone(); let _ = b.here.try_remove(0); a.line("here", l); b.log.push(" <${client.text_at(std.json.Cursor.new(l), "op")}>") } }
+    else if what < 17 { b.turn_ends(); b.log.push(" ended") }
+    else if what < 18 { if b.up { b.cut(mut a); b.log.push(" cut") } }
+    else { 
+        // (what's on its way here comes within moments; what's going there may take long)
+        let by: u64 = if b.here.is_empty() { 1000 + b.roll(20000) } else { b.roll(200) }
+        a.tick(a.now + by); b.log.push(" tick"); if !b.up && b.roll(2) == 0 { b.joins(mut a); b.log.push(" joined") } }
+    b.carries(mut a)
+}
+
+/// Everything on its way gets there, and every turn ends.
+fn Bench.rests(mut b: Bench, mut a: client.App) {
+    for _ in 0..4000 {
+        if !b.up { a.tick(a.now + 31000); b.joins(mut a) }
+        else if b.there.len() > 0 { let l = b.there[0].clone(); let _ = b.there.try_remove(0); b.hears(l) }
+        else if b.here.len() > 0 { let l = b.here[0].clone(); let _ = b.here.try_remove(0); a.line("here", l) }
+        else if b.works { b.turn_ends() }
+        else if a.outbox.sends.len() > 0 { a.tick(a.now + 31000); if !(a.hosts[0].link is .Joined) { b.up = false } }
+        else { break }
+        b.carries(mut a)
+    }
+}
+
+/// How many places show a message: said, on its way, queued, or given back.
+fn shown_times(a: client.App, id: str) -> u64 {
+    let n: u64 = if said_in(a, id) { 1 } else { 0 }
+    for i in a.outgoing("here", "s1") { if a.outbox.sends[i].id == id { n += 1 } }
+    for q in a.queue_of("here", "s1") { if q.id == id { n += 1 } }
+    n
+}
+
+fn said_in(a: client.App, id: str) -> bool { a.shows_message("here", "s1", id) }
+
+fn ran(seed: u64, steps: u64) -> str {
+    let a = client.App.new(seed, false)
+    let b = Bench { seed: seed * 7919 + 1 }
+    a.tick(1000)
+    b.joins(mut a)
+    b.rests(mut a)
+    a.see("here", "s1")
+    b.carries(mut a)
+    for _ in 0..steps {
+        b.step(mut a)
+        for id in b.sent.clone() {
+            let n = shown_times(a, id)
+            // (between one line of its host's and the next, one taken from the queue may be on its way to being said)
+            let on_its_way = b.here.any(|l| l.contains(id))
+            if n == 0 { return "seed ${seed}: lost from sight: ${b.sent.find_index(|x| x == id) ?? 99} (host took ${b.taken.contains(id)}, queue ${b.queue.any(|q| q.0 == id)}, near ${on_its_way}, sends ${a.outbox.sends.any(|m| m.id == id)}, joined ${a.outbox.sends.any(|m| m.id == id && m.joined)}, inq ${a.in_queue("here", "s1", id)}, turns ${if a.talk_at("here", "s1") is .Some(t) { a.talks[t].next } else { 0 }} of ${b.file.len}) ${b.log}" }
+            if n > 1 && !on_its_way && b.here.is_empty() { return "seed ${seed}: shown ${n} times (said ${said_in(a, id)}, ${a.outgoing("here", "s1").len()} going, ${a.queue_of("here", "s1").len()} queued, ${a.outbox.sends.len()} sends, taken ${b.taken.contains(id)}):${b.log}" }
+        }
+    }
+    b.rests(mut a)
+    if b.taken.len() != b.sent.len() { return "seed ${seed}: ${b.sent.len()} sent, ${b.taken.len()} taken" }
+    for i in 0..b.sent.len() {
+        if b.taken[i] != b.sent[i] { return "seed ${seed}: out of order, ${b.sent} but ${b.taken}:${b.log}" }
+        if shown_times(a, b.sent[i]) != 1 { return "seed ${seed}: message ${i} shown ${shown_times(a, b.sent[i])} times in the end:${b.log}" }
+    }
+    if a.outbox.returned.len() > 0 { return "seed ${seed}: one was given back" }
+    ""
+}
+
+test "sent over a line that's slow, cut anywhere and out of order, each is taken once, in order, and never out of sight" {
+    let wrong: Vec<str> = []
+    for seed in 1..401 { let w = ran(seed, 60); if w != "" { wrong.push(move w) } }
+    let some = std.text.join(wrong.slice(0, std.num.min<u64>(wrong.len(), 4)), "\n")
+    assert some == ""
+}

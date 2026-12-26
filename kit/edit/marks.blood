@@ -1,0 +1,451 @@
+/// How Markdown reads while it's typed: each line's look and the stretches in it, as Baude's own boxes read it
+/// (client-core/src/markdown_box.rs, composer.rs). Offsets are bytes, a line's own unless said.
+namespace kit.edit
+
+/// A line's look, whole.
+@derive(Copy, Eq, Show)
+pub enum LineLook {
+    Plain
+    /// Inside a ``` block, and its ``` lines.
+    Code, Fence
+    Quote
+    /// 1 to 6.
+    Head { level: u8 }
+    /// A list item and how deep it is, 0 to 5.
+    Item { depth: u8 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MarkKind {
+    Inline, Bold, Italic, Link, Mention
+    /// On pages only: ~~so~~, ==so==.
+    Strike, Highlight
+    /// A list's bullet or number.
+    Marker
+    /// #, **, `, *, a link's brackets and address: dim on the line that's typed on, hidden elsewhere.
+    Markup
+    /// A quote's "> ": never shown.
+    Quote
+}
+
+@derive(Copy, Eq, Show)
+pub struct Mark { pub from: u64, pub to: u64, pub kind: MarkKind }
+
+/// Where a line starts and ends, its line break left out.
+@derive(Copy, Eq, Show)
+pub struct Line { pub from: u64, pub to: u64, pub look: LineLook = .Plain }
+
+pub fn lines_of(b: [u8]) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let at: u64 = 0
+    loop {
+        let to = std.bytes.find_byte(b, at, b.len, 10)
+        out.push(Line { from: at, to })
+        if to >= b.len { break }
+        at = to + 1
+    }
+    out
+}
+
+/// The line `at` is on.
+pub fn line_at(lines: Vec<Line>, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = lines.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if lines[mid].from <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+priv fn blank(c: u8) -> bool { c == 32 || c == 9 || c == 13 }
+priv fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+priv fn spaces(b: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && blank(b[i]) { i += 1 }
+    i
+}
+
+@derive(Copy)
+priv struct Fence { line: u64, bare: bool }
+
+priv fn fence_of(b: [u8], l: Line) -> Option<bool> {
+    let i = spaces(b, l.from, l.to)
+    if i + 3 > l.to || b[i] != 96 || b[i + 1] != 96 || b[i + 2] != 96 { return .None }
+    .Some(spaces(b, i + 3, l.to) == l.to)
+}
+
+/// A block's first line, its last, and whether a fence closes it.
+@derive(Copy, Eq, Show)
+pub struct Block { pub first: u64, pub last: u64, pub closed: bool }
+
+priv fn pair(some: Vec<Fence>, skip: u64) -> (Vec<Block>, Vec<u64>) {
+    let closed: Vec<Block> = []
+    let loose: Vec<u64> = []
+    let i: u64 = if skip == 0 { 1 } else { 0 }
+    while i < some.len() {
+        let next = if i + 1 == skip { i + 2 } else { i + 1 }
+        if next < some.len() && some[next].bare {
+            closed.push(Block { first: some[i].line, last: some[next].line, closed: true })
+            i = if next + 1 == skip { next + 2 } else { next + 1 }
+        } else {
+            loose.push(some[i].line)
+            i = next
+        }
+    }
+    (closed, loose)
+}
+
+/// Where the code blocks are. A fence that nothing closes has only the lines right after it, to a blank one. Of an odd
+/// number the one being typed is the one left over, else the one that leaves the least in code: a fence typed above
+/// others mustn't turn them inside out.
+pub fn blocks(b: [u8], lines: Vec<Line>, typing: Option<u64>) -> Vec<Block> {
+    let fences: Vec<Fence> = []
+    for n in 0..lines.len() { if fence_of(b, lines[n]) is .Some(bare) { fences.push(Fence { line: n, bare }) } }
+    if fences.len() == 0 { return [] }
+    let none = std.u64.MAX
+    let (closed, loose) = pair(fences, none)
+    if fences.len() % 2 == 1 && fences.len() <= 64 {
+        let here = none
+        if typing is .Some(t) { for i in 0..fences.len() { if fences[i].line == t { here = i } } }
+        if here != none {
+            let (c, l) = pair(fences, here)
+            closed = move c; loose = move l
+            loose.push(fences[here].line)
+        } else {
+            let best = none
+            let i = fences.len()
+            while i > 0 {
+                i -= 1
+                let (c, l) = pair(fences, i)
+                let held: u64 = l.len() * 0x100000000
+                for x in c { held += x.last - x.first }
+                if held < best {
+                    best = held
+                    closed = move c; loose = move l
+                    loose.push(fences[i].line)
+                }
+            }
+        }
+    }
+    for first in loose {
+        let last = first
+        while last + 1 < lines.len() {
+            let l = lines[last + 1]
+            if spaces(b, l.from, l.to) == l.to || fence_of(b, l) is .Some(_) { break }
+            last += 1
+        }
+        closed.push(Block { first, last, closed: false })
+    }
+    closed.sort_by({ (a: Block, c: Block) -> Ordering => a.first.cmp(c.first) })
+    closed
+}
+
+/// Every line and its look.
+pub fn read(b: [u8], typing: Option<u64>) -> Vec<Line> {
+    let lines = lines_of(b)
+    let code = blocks(b, lines, if typing is .Some(at) { .Some(line_at(lines, at)) } else { .None })
+    for n in 0..lines.len() { lines[n].look = look_of(b, lines[n]) }
+    for x in code {
+        for n in x.first + 1..x.last + 1 { lines[n].look = .Code }
+        lines[x.first].look = .Fence
+        if x.closed { lines[x.last].look = .Fence }
+    }
+    lines
+}
+
+/// A list item's parts: its marker, and where its words start.
+@derive(Copy, Eq, Show)
+pub struct Item { pub mark: u64, pub mark_to: u64, pub words: u64, pub number: bool, pub depth: u64 }
+
+/// How long the bullet at `i` is, 0 where there's none.
+pub fn bullet_len(b: [u8], i: u64, to: u64) -> u64 {
+    if i >= to { return 0 }
+    if b[i] == 45 || b[i] == 42 || b[i] == 43 { return 1 }
+    // • e2 80 a2, ◦ e2 97 a6
+    if i + 2 < to && b[i] == 0xe2 && ((b[i + 1] == 0x80 && b[i + 2] == 0xa2) || (b[i + 1] == 0x97 && b[i + 2] == 0xa6)) { return 3 }
+    0
+}
+
+pub fn item_of(b: [u8], from: u64, to: u64) -> Option<Item> {
+    let i = from
+    let wide: u64 = 0
+    while i < to && blank(b[i]) { wide += if b[i] == 9 { 4 } else { 1 }; i += 1 }
+    let n = bullet_len(b, i, to)
+    let number = false
+    if n == 0 {
+        while i + n < to && digit(b[i + n]) { n += 1 }
+        if n == 0 || i + n >= to || (b[i + n] != 46 && b[i + n] != 41) { return .None }
+        n += 1
+        number = true
+    }
+    let words = spaces(b, i + n, to)
+    if words == i + n { return .None }
+    .Some(Item { mark: i, mark_to: i + n, words, number, depth: wide / 2 })
+}
+
+priv fn head_of(b: [u8], l: Line) -> Option<(u8, u64)> {
+    let i = l.from
+    while i < l.to && b[i] == 35 { i += 1 }
+    let n = i - l.from
+    if n == 0 || n > 6 { return .None }
+    let words = spaces(b, i, l.to)
+    if words == i { .None } else { .Some((n.to_u8(), words)) }
+}
+
+priv fn look_of(b: [u8], l: Line) -> LineLook {
+    if l.from == l.to { return .Plain }
+    let c = b[l.from]
+    if c == 35 { return if head_of(b, l) is .Some((level, _)) { .Head { level } } else { .Plain } }
+    if c == 62 { return .Quote }
+    if blank(c) || digit(c) || bullet_len(b, l.from, l.to) > 0 {
+        if item_of(b, l.from, l.to) is .Some(x) { return .Item { depth: std.num.min<u64>(x.depth, 5).to_u8() } }
+    }
+    .Plain
+}
+
+/// Whether a line is only "---", "***" or "___".
+pub fn rule_of(b: [u8], l: Line) -> bool {
+    let i = spaces(b, l.from, l.to)
+    if i >= l.to || b[i] != 45 && b[i] != 42 && b[i] != 95 { return false }
+    let c = b[i]
+    let n: u64 = 0
+    while i < l.to { if b[i] == c { n += 1 } else if !blank(b[i]) { return false }; i += 1 }
+    n >= 3
+}
+
+/// The "> " at a quote's start, or its ">".
+pub fn quote_len(b: [u8], l: Line) -> u64 { if l.from + 1 < l.to && b[l.from + 1] == 32 { 2 } else { 1 } }
+
+priv fn word_at(b: [u8], i: u64, limit: u64) -> bool {
+    if i >= limit { return false }
+    if b[i] < 128 { return std.text.is_ascii_alnum(b[i]) || b[i] == 95 }
+    let (c, _) = ui.utf8_scalar(b, i, limit)
+    std.text.is_alphanumeric(std.text.Char(c))
+}
+
+priv fn word_before(b: [u8], i: u64, from: u64) -> bool {
+    if i <= from { return false }
+    let p = i - 1
+    while p > from && (b[p] & 192) == 128 { p -= 1 }
+    word_at(b, p, i)
+}
+
+priv fn within(all: Vec<Mark>, kind: MarkKind, from: u64, to: u64) -> bool {
+    for m in all { if m.kind == kind && m.from <= from && to <= m.to { return true } }
+    false
+}
+
+/// The stretches of one line that isn't code, by their place in the whole text, in the order they're put on.
+/// `pages`: [[Page]] and [[Page|words]] are links too.
+pub fn marks(b: [u8], l: Line, pages: bool = false) -> Vec<Mark> {
+    let out: Vec<Mark> = []
+    match l.look {
+        .Code | .Fence => { return out }
+        .Head { .. } => { if head_of(b, l) is .Some((_, words)) { out.push(Mark { from: l.from, to: words, kind: .Markup }) } }
+        .Quote => out.push(Mark { from: l.from, to: l.from + quote_len(b, l), kind: .Quote })
+        .Item { .. } => { if item_of(b, l.from, l.to) is .Some(x) { out.push(Mark { from: x.mark, to: x.mark_to, kind: .Marker }) } }
+        .Plain => {}
+    }
+    // Most lines have none of it.
+    let ticks = false
+    let stars = false
+    let links = false
+    let names = false
+    let pairs = false
+    for i in l.from..l.to {
+        let c = b[i]
+        if pages && (c == 126 || c == 61) { pairs = true }
+        if c == 96 { ticks = true } else if c == 42 { stars = true } else if c == 64 { names = true }
+        else if c == 91 || (c == 58 && i + 2 < l.to && b[i + 1] == 47 && b[i + 2] == 47) { links = true }
+    }
+    let i = l.from
+    while ticks && i < l.to {
+        if b[i] != 96 { i += 1; continue }
+        let to = std.bytes.find_byte(b, i + 1, l.to, 96)
+        if to >= l.to { break }
+        if to == i + 1 { i = to; continue }
+        put(mut out, i, to + 1, .Inline, 1)
+        i = to + 1
+    }
+    let code: Vec<Mark> = []
+    for m in out { if m.kind is .Inline { code.push(m) } }
+    // ***bold and slanted***
+    let both: Vec<(u64, u64)> = []
+    i = l.from
+    while stars && i + 6 < l.to {
+        if b[i] != 42 || b[i + 1] != 42 || b[i + 2] != 42 || b[i + 3] == 42 || blank(b[i + 3]) || i > l.from && b[i - 1] == 42 { i += 1; continue }
+        let to = std.bytes.find_byte(b, i + 3, l.to, 42)
+        if to + 2 < l.to && b[to + 1] == 42 && b[to + 2] == 42 && !(to + 3 < l.to && b[to + 3] == 42) && !blank(b[to - 1]) {
+            put(mut out, i, to + 3, .Bold, 3)
+            out.push(Mark { from: i, to: to + 3, kind: .Italic })
+            both.push((i, to + 3))
+            i = to + 3
+        } else { i += 1 }
+    }
+    i = l.from
+    while stars && i + 4 < l.to {
+        if both.find_index(|x| x.0 == i) is .Some(k) { i = both[k].1; continue }
+        if b[i] != 42 || b[i + 1] != 42 || b[i + 2] == 42 { i += 1; continue }
+        let to = std.bytes.find_byte(b, i + 2, l.to, 42)
+        if to + 1 < l.to && b[to + 1] == 42 { put(mut out, i, to + 2, .Bold, 2); i = to + 2 } else { i += 1 }
+    }
+    i = l.from
+    while stars && i + 2 < l.to {
+        if both.find_index(|x| x.0 == i) is .Some(k) { i = both[k].1; continue }
+        let opens = b[i] == 42 && !(i > l.from && b[i - 1] == 42) && !word_before(b, i, l.from) && b[i + 1] != 42 && !blank(b[i + 1])
+        if !opens { i += 1; continue }
+        let to = std.bytes.find_byte(b, i + 2, l.to, 42)
+        if to < l.to && !blank(b[to - 1]) && !(to + 1 < l.to && b[to + 1] == 42) && !word_at(b, to + 1, l.to) {
+            put(mut out, i, to + 1, .Italic, 1)
+            i = to + 1
+        } else { i += 1 }
+    }
+    i = l.from
+    while pairs && i + 4 < l.to {
+        let c = b[i]
+        if c != 126 && c != 61 || b[i + 1] != c || b[i + 2] == c || blank(b[i + 2]) { i += 1; continue }
+        let to = i + 2
+        while to + 1 < l.to && !(b[to] == c && b[to + 1] == c) { to += 1 }
+        if to + 1 >= l.to || blank(b[to - 1]) || within(code, .Inline, i, to + 2) { i += 2; continue }
+        put(mut out, i, to + 2, if c == 126 { .Strike } else { .Highlight }, 2)
+        i = to + 2
+    }
+    let linked: Vec<Mark> = []
+    i = l.from
+    while pages && links && i + 4 < l.to {
+        if b[i] != 91 || b[i + 1] != 91 { i += 1; continue }
+        let from = i + 2
+        let to = from
+        let bar: u64 = 0
+        while to < l.to && b[to] != 93 && b[to] != 91 { if b[to] == 124 && bar == 0 { bar = to }; to += 1 }
+        if to + 1 >= l.to || b[to] != 93 || b[to + 1] != 93 || spaces(b, from, to) == to { i += 1; continue }
+        if !within(code, .Inline, i, to + 2) {
+            let words = if bar > 0 && spaces(b, bar + 1, to) < to { bar + 1 } else { from }
+            let end = if bar > 0 && words == from { bar } else { to }
+            out.push(Mark { from: words, to: end, kind: .Link })
+            out.push(Mark { from: i, to: words, kind: .Markup })
+            out.push(Mark { from: end, to: to + 2, kind: .Markup })
+            linked.push(Mark { from: i, to: to + 2, kind: .Link })
+        }
+        i = to + 2
+    }
+    i = l.from
+    while links && i < l.to {
+        if b[i] != 91 { i += 1; continue }
+        let mid = std.bytes.find_byte(b, i + 1, l.to, 93)
+        if mid + 2 >= l.to || mid == i + 1 || b[mid + 1] != 40 { i += 1; continue }
+        let to = mid + 2
+        while to < l.to && b[to] != 41 && !blank(b[to]) { to += 1 }
+        if to >= l.to || b[to] != 41 || to == mid + 2 { i += 1; continue }
+        if !within(code, .Inline, i, to + 1) && !within(linked, .Link, i, i + 1) {
+            out.push(Mark { from: i + 1, to: mid, kind: .Link })
+            out.push(Mark { from: i, to: i + 1, kind: .Markup })
+            out.push(Mark { from: mid, to: to + 1, kind: .Markup })
+            linked.push(Mark { from: i, to: to + 1, kind: .Link })
+        }
+        i = to + 1
+    }
+    i = l.from
+    while links && i + 8 < l.to {
+        let n: u64 = if b[i] != 104 { 0 } else if std.bytes.starts_with(b[i..l.to], b"https://") { 8 } else if std.bytes.starts_with(b[i..l.to], b"http://") { 7 } else { 0 }
+        if n == 0 { i += 1; continue }
+        let to = i + n
+        while to < l.to && !blank(b[to]) && b[to] != 60 && b[to] != 62 && b[to] != 40 && b[to] != 41 && b[to] != 91 && b[to] != 93 { to += 1 }
+        let end = to
+        // A full stop or comma after an address ends the sentence, not the address.
+        while end > i + n && (b[end - 1] == 46 || b[end - 1] == 44 || b[end - 1] == 59 || b[end - 1] == 58 || b[end - 1] == 33 || b[end - 1] == 63 || b[end - 1] == 39 || b[end - 1] == 34) { end -= 1 }
+        if end > i + n && !within(code, .Inline, i, end) && !within(linked, .Link, i, end) { out.push(Mark { from: i, to: end, kind: .Link }) }
+        i = to
+    }
+    i = l.from
+    while names && i + 1 < l.to {
+        // (a name with spaces in it: @{a name})
+        if b[i] == 64 && b[i + 1] == 123 && !word_before(b, i, l.from) {
+            let to = i + 2
+            while to < l.to && b[to] != 125 { to += 1 }
+            if to < l.to && to > i + 2 && !within(code, .Inline, i, to + 1) && !within(linked, .Link, i, to + 1) { out.push(Mark { from: i, to: to + 1, kind: .Mention }); i = to + 1; continue }
+        }
+        if b[i] != 64 || !word_at(b, i + 1, l.to) { i += 1; continue }
+        let to = i + 1
+        let end = to
+        while to < l.to && (word_at(b, to, l.to) || b[to] == 46 || b[to] == 45 || b[to] == 47) {
+            let w = word_at(b, to, l.to)
+            to += 1
+            while to < l.to && (b[to] & 192) == 128 { to += 1 }
+            if w { end = to }
+        }
+        let after = word_before(b, i, l.from) || (i > l.from && b[i - 1] == 64)
+        if !after && !within(code, .Inline, i, end) && !within(linked, .Link, i, end) { out.push(Mark { from: i, to: end, kind: .Mention }) }
+        i = end
+    }
+    out
+}
+
+priv fn put(mut out: Vec<Mark>, from: u64, to: u64, kind: MarkKind, n: u64) {
+    out.push(Mark { from, to, kind })
+    out.push(Mark { from, to: from + n, kind: .Markup })
+    out.push(Mark { from: to - n, to, kind: .Markup })
+}
+
+/// • at the top, ◦ one in, and so on.
+pub fn bullet_for(depth: u64) -> str { if depth % 2 == 0 { "•" } else { "◦" } }
+
+/// A change to make: what's at `from..to` becomes `put`.
+pub struct Swap { pub from: u64, pub to: u64, pub put: str }
+
+/// The bullets to make real of the lines `first..=last`.
+pub fn bullets(b: [u8], lines: Vec<Line>, first: u64, last: u64, dashes_only: bool = false) -> Vec<Swap> {
+    let out: Vec<Swap> = []
+    for n in first..std.num.min<u64>(last + 1, lines.len()) {
+        if !(lines[n].look is .Item { .. }) { continue }
+        let .Some(x) = item_of(b, lines[n].from, lines[n].to) else { continue }
+        if x.number || b[x.mark_to] != 32 || (dashes_only && b[x.mark] != 45) { continue }
+        let want = bullet_for(x.depth)
+        if !std.bytes.eq(b[x.mark..x.mark_to], want) { out.push(Swap { from: x.mark, to: x.mark_to, put: move want }) }
+    }
+    out
+}
+
+/// `text` with `swaps` made, which are in order.
+pub fn swapped(text: str, swaps: Vec<Swap>) -> str {
+    if swaps.len() == 0 { return text.clone() }
+    let out = std.text.with_capacity(text.len + swaps.len() * 3)
+    let at: u64 = 0
+    for s in swaps { out.push(text[at..s.from]); out.push(s.put); at = s.to }
+    out.push(text[at..text.len])
+    out
+}
+
+/// Markdown as a box shows it, and back. "* " and "+ " items stay as they're written, so a page comes back as it was.
+pub fn with_bullets(text: str) -> str {
+    let lines = read(text, .None)
+    swapped(text, bullets(text, lines, 0, lines.len() - 1, true))
+}
+
+pub fn to_markdown(text: str) -> str {
+    let b: [u8] = text
+    let swaps: Vec<Swap> = []
+    for l in read(text, .None) {
+        if !(l.look is .Item { .. }) { continue }
+        let i = spaces(b, l.from, l.to)
+        if bullet_len(b, i, l.to) == 3 && i + 3 < l.to && b[i + 3] == 32 { swaps.push(Swap { from: i, to: i + 3, put: "-" }) }
+    }
+    swapped(text, swaps)
+}
+
+/// The start of the line `at` is on, and its end.
+pub fn line_from(b: [u8], at: u64) -> u64 { let i = at; while i > 0 && b[i - 1] != 10 { i -= 1 }; i }
+pub fn line_to(b: [u8], at: u64) -> u64 { std.bytes.find_byte(b, at, b.len, 10) }
+
+/// Whether any line of `b` starts with a bullet's sign.
+pub fn may_have_bullets(b: [u8]) -> bool {
+    let at: u64 = 0
+    while at < b.len {
+        let i = spaces(b, at, b.len)
+        if bullet_len(b, i, b.len) > 0 { return true }
+        at = line_to(b, i) + 1
+    }
+    false
+}

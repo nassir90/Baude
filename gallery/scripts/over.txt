@@ -1,0 +1,52 @@
+# page over
+wait 200
+press Dialog
+wait 60
+wait 400
+at Save
+shape hand
+to 300 700
+shape arrow
+key tab
+key tab
+key tab
+key tab
+key tab
+key tab
+press Another question
+wait 400
+press Move to Trash
+show did Question off
+wait 60
+wait 400
+gone Move to Trash
+show Rename Session
+press Save
+show did saved
+press Cancel
+wait 500
+lack Rename Session
+press Dialog
+wait 400
+to 40 40
+press
+wait 500
+show did Dialog off
+lack Rename Session
+press Sheet
+wait 60
+wait 400
+press Close
+wait 400
+gone Close
+press Popover
+wait 100
+press Fine
+wait 100
+gone Fine
+press Notice
+wait 400
+press Dialog
+wait 400
+press Details
+show did details

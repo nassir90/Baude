@@ -1,0 +1,131 @@
+/// The mesh as heads are told of it (Info's `mesh`, the wire's MeshView): the members reached and those gone, the links made
+/// from here, those found, and the newest commit any of them was built from.
+namespace daemon.mesh
+
+/// How many commits one lacks of another, as git counted it in this host's checkout.
+struct MeshCount { commit: str, newest: str, n: Option<i64> = .None, asked: bool = false, retry: u64 = 0 }
+
+const FETCH_MS: u64 = 600_000
+
+pub fn is_commit(s: str) -> bool { is_hex_commit(s) }
+
+/// How many commits `commit` lacks of the newest there is: None if it isn't counted (yet).
+pub fn behind(h: daemon.Host, commit: str) -> Option<i64> {
+    let newest = h.mesh.newest
+    if commit == "" || newest == "" { return .None }
+    if commit == newest { return .Some(0) }
+    let i = h.mesh.counts.find_index({ c => c.commit == commit && c.newest == newest })?
+    h.mesh.counts[i].n
+}
+
+fn num_or(n: Option<i64>) -> str { if n is .Some(n) { "$n" } else { "null" } }
+
+/// The newest commit of this host's and those of the members reached, their apps' too.
+fn newest_of(h: daemon.Host) -> str {
+    let made = h.made
+    let newest = if made > 0 && is_commit(h.commit) { h.commit.clone() } else { "" }
+    if newest == "" { made = 0 }
+    let m = h.mesh.m
+    let near = m.nearest()
+    near.push(m.id.clone())
+    for r in m.records {
+        if !near.contains(r.id) { continue }
+        if r.info.made is .Some(at) { if at > made && r.info.commit.is_some() { made = at; newest = (r.info.commit ?? "").clone() } }
+        for head in r.info.heads {
+            let c = std.json.Cursor.new(head)
+            let (at, commit) = (daemon.opt_int(c, "made") ?? 0, daemon.opt_text(c, "commit") ?? "")
+            if at > made && is_commit(commit) { made = at; newest = commit }
+        }
+    }
+    newest
+}
+
+/// The commits this host's told of that `newest` hasn't been counted against: one asked of git at a time.
+fn uncounted(h: daemon.Host) -> str {
+    let all: Vec<str> = [h.commit.clone()]
+    for r in h.mesh.m.records {
+        all.push((r.info.commit ?? "").clone())
+        for head in r.info.heads { all.push(daemon.opt_text(std.json.Cursor.new(head), "commit") ?? "") }
+    }
+    let newest = h.mesh.newest
+    for c in all {
+        if !is_commit(c) || c == newest { continue }
+        let had = h.mesh.counts.find_index({ x => x.commit == c && x.newest == newest })
+        let .Some(i) = had else { return c.clone() }
+        if h.mesh.counts[i].retry > 0 && h.mono >= h.mesh.counts[i].retry { return c.clone() }
+    }
+    ""
+}
+
+fn put_opt(mut f: daemon.Fields, key: str, s: Option<str>) { if s is .Some(t) { f.text(key, t) } }
+
+/// The wire's MeshView, as JSON.
+pub fn mesh_view(h: daemon.Host) -> str {
+    let m = h.mesh.m
+    let routes = m.routes()
+    let members: Vec<(u64, str, str)> = []
+    for r in routes {
+        let .Some(l) = m.link_at(r.link) else { continue }
+        // (a member reached with no record yet: what its link said of it, with no providers)
+        let info = if m.record_at(r.member) is .Some(i) { m.records[i].info.clone() } else { MeshInfo { hello: m.links[l].peer.clone() } }
+        let hello = info.hello.clone()
+        let f = daemon.Fields.new()
+        f.text("id", r.member)
+        put_opt(mut f, "name", hello.name)
+        put_opt(mut f, "group", hello.group)
+        put_opt(mut f, "host", hello.host)
+        if hello.version is .Some(v) { f.int("version", v) }
+        put_opt(mut f, "bonjour", hello.bonjour)
+        if hello.dial is .Some(d) { f.flag("dial", d) }
+        if hello.acts == .Some(true) { f.flag("acts", true) }
+        put_opt(mut f, "key", hello.key)
+        f.raw("providers", "[${std.text.join(info.providers, ",")}]")
+        f.int("hops", r.hops.to_i64())
+        f.raw("through", if r.hops > 1 { wire.quoted(m.links[l].peer.name ?? "") } else { "null" })
+        f.raw("commit", if info.commit is .Some(c) { wire.quoted(c) } else { "null" })
+        f.raw("made", num_or(info.made))
+        let heads = [daemon.set_field(d, "behind", num_or(behind(h, daemon.opt_text(std.json.Cursor.new(d), "commit") ?? ""))) for d in info.heads]
+        f.raw("heads", "[${std.text.join(heads, ",")}]")
+        f.raw("behind", num_or(behind(h, info.commit ?? "")))
+        f.raw("deciders", "[${std.text.join(info.deciders, ",")}]")
+        let operator = m.operator_of(r.member)
+        if operator != "" { f.text("operator", operator) }
+        members.push((r.hops, std.text.lower(hello.name ?? ""), f.finish()))
+    }
+    members.sort_by({ a, b => match std.Ord.cmp(a.0, b.0) { .Equal => std.Ord.cmp(a.1, b.1), other => other } })
+    let links: Vec<str> = []
+    let found: Vec<str> = []
+    for o in m.outs {
+        let f = daemon.Fields.new()
+        if !o.direct { f.raw("where", o.place.write()) }
+        f.raw("id", or_null(o.id))
+        f.raw("name", or_null(o.name))
+        if o.direct && o.state != .Inactive || !o.direct && o.state != .Waiting { f.text("state", o.state.text()) }
+        f.raw("error", or_null(o.error))
+        if o.direct { found.push(f.finish()) } else { f.flag("active", o.active); links.push(f.finish()) }
+    }
+    let gone = ["{\"id\":${wire.quoted(r.id)}${if r.info.hello.name is .Some(n) { ",\"name\":${wire.quoted(n)}" } else { "" }}}" for r in m.records if r.id != m.id && !m.inactive.contains(r.id) && route_to(routes, r.id).is_none()]
+    let o = daemon.Fields.new()
+    o.raw("members", "[${std.text.join([x.2.clone() for x in members], ",")}]")
+    o.raw("links", "[${std.text.join(links, ",")}]")
+    o.raw("proxy", if h.mesh.proxy.url == "" { "null" } else { "{\"url\":${wire.quoted(h.mesh.proxy.url)},\"key\":${wire.quoted(h.mesh.proxy.key)}}" })
+    o.raw("inactive", daemon.quoted_all(m.inactive))
+    o.raw("found", "[${std.text.join(found, ",")}]")
+    o.raw("gone", "[${std.text.join(gone, ",")}]")
+    o.raw("newest", or_null(h.mesh.newest))
+    o.raw("operators", "[${std.text.join([operator_json(p) for p in m.people()], ",")}]")
+    o.finish()
+}
+
+/// The operators this host has heard of, by their checked cards.
+pub fn Mesh.people(m: Mesh) -> Vec<wire.Operator> {
+    [wire.Operator {
+        id: p.said.operator.clone(), name: p.said.name.clone(), color: p.said.color.clone(), picture: p.said.picture.clone()
+        key: p.said.key.clone(), machines: m.machines_of(p.said.operator)
+    } for p in m.profiles]
+}
+
+/// An operator as the wire has one.
+pub fn operator_json(o: wire.Operator) -> str {
+    "{\"id\":${wire.quoted(o.id)},\"name\":${wire.quoted(o.name)},\"color\":${or_null(o.color)},\"picture\":${or_null(o.picture)},\"key\":${wire.quoted(o.key)},\"machines\":${daemon.quoted_all(o.machines)}}"
+}

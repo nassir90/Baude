@@ -1,0 +1,334 @@
+/// The agents: started when a chat needs one, spoken to and heard through their program's wire, told to end.
+namespace daemon.chats
+
+/// Asked to end first (its input closed), told to after so long, killed after as long again; told at once, killed after
+/// `KILL_MS`.
+const ASK_MS: u64 = 5_000
+const KILL_MS: u64 = 3_000
+/// How long a turn's end waits, so what claude writes in its transcript as it says so is counted in it.
+const SETTLE_MS: u64 = 5
+
+/// Why something asked of a chat wasn't done: in words, as a whole answer without its request's number, or for a level.
+pub struct No { pub text: str = "", pub reply: str = "", pub level: daemon.core.Level = .None }
+
+pub fn No.words(n: No) -> str {
+    if n.reply != "" { return daemon.text_at(daemon.cursor(n.reply), "error") }
+    if n.level != .None { return "access denied" }
+    n.text.clone()
+}
+pub fn No.tell(n: No, mut h: daemon.Host, who: daemon.Who) {
+    if n.level != .None { h.denied(who, n.level) } else if n.reply != "" { h.reply_line(who, n.reply) } else { h.fail(who, n.text) }
+}
+
+/// What an agent said, or that it's gone, waiting to be taken in: never in the middle of something else done to its chat.
+pub struct Heard { pub chat: str, pub child: u64, pub line: str = "", pub gone: Option<i64> = .None }
+
+/// Something for a wire.
+priv enum Turned { Start, Out { line: str }, Err { line: str }, In { line: str }, Back { answer: str }, Tick }
+
+/// A line as those attached to its chat are sent it: its agent's own message.
+pub fn claude_line(id: str, msg: str) -> str { "{\"op\":\"claude\",\"session\":${daemon.quoted(id)},\"msg\":$msg}" }
+
+pub fn say(mut h: daemon.Host, id: str, msg: str, live: bool, except: u64) { h.event_line(id, claude_line(id, msg), live, except) }
+
+/// A quiet line in a chat.
+pub fn note(mut h: daemon.Host, id: str, subtype: str, text: str) {
+    let f = daemon.Fields.new()
+    f.text("type", "_stderr")
+    word(mut f, "subtype", subtype)
+    f.text("text", text)
+    say(mut h, id, f.finish(), false, 0)
+}
+
+/// Whether a message to it starts an agent: none runs, or the one there has older tools and nothing to do.
+pub fn needs_launch(h: daemon.Host, id: str) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    let c = h.chats.all[i]
+    !c.runs() || c.tools_changed && !c.at_work()
+}
+
+/// Whether it's at a turn, waits on somebody, or runs something in the background.
+pub fn Chat.at_work(c: Chat) -> bool { c.busy || c.asks.len() > 0 || c.track.running_tasks().len() > 0 }
+
+/// Its agent, started if there's none to take what's said to it.
+pub fn ensure(mut h: daemon.Host, id: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    if h.chats.all[i].deleting is .Some(_) { fail No { text: "session $id is being deleted" } }
+    if !needs_launch(h, id) { return }
+    // (its tools are given it as it starts: the one there's ended, its conversation taken up by the next)
+    if h.chats.all[i].runs() { end_agent(mut h, id, true, true) }
+    h.chats.all[i].apply_safer_mode()
+    if h.chats.all[i].cancel_other_mode() {
+        save(mut h, id)
+        note(mut h, id, "mode_cancelled", words.chat_header.mode_cancelled())
+    }
+    let cwd = h.chats.all[i].meta.cwd.clone()
+    let s = sight_of(h, i)?
+    if !s.there { fail s.gone.no() }
+    tasks_ended(mut h, id, true)
+    // (before any program's looked for: none starts with less round it than its policy says)
+    let sandbox = launch(h, h.chats.all[i])?
+    if daemon.codex.proxied(h.chats.all[i].meta.model ?? "") is .Some((member, model)) {
+        let child = elsewhere(mut h, id, member, model)
+        taken_up(mut h, id, child, false, .Claude, sandbox, .None)
+        return
+    }
+    let runs = program(h.chats.all[i].meta.model)
+    // (pi here writes its session itself: a run of it elsewhere no more)
+    if runs == "pi" { daemon.proxied.release(mut h, h.chats.all[i].meta.agent_id()) }
+    if runs != "claude" {
+        let daemon.codex.Started { command, wire } = other_program(mut h, id, runs, sandbox)?
+        launched(mut h, id, move command, move wire, sandbox, .None)
+        return
+    }
+    if h.chats.claude.path == "" {
+        h.chats.claude = s.claude.clone()
+    }
+    if h.chats.claude.path == "" { fail No { text: s.no_claude.clone() } }
+    let held = sandbox != .None || h.chats.all[i].meta.asks
+    let resumed = s.found is .Some(_)
+    let (told, folder) = told_to(mut h, id)
+    let (rules, servers) = tools_for(h, id)
+    // (one held to a policy has no tools in its shell: its commands don't reach the host)
+    let given: Vec<(str, str)> = if held { daemon.tools.shell_gone(mut h, id); [] } else { shell_env(mut h, id) }
+    let settings: Option<str> = if held { .Some(claude_settings(s.secrets, sandbox, cwd)) } else { .None }
+    let run = ClaudeRun {
+        settings, resumed, told: filled(.Some(told)), folder: filled(.Some(folder)), rules, servers: filled(.Some(servers)),
+        chrome: h.chats.claude.chrome && h.env("BAUDE_CHROME") != "0", fast: h.chats.claude.fast && fast_capable(h.chats.all[i].meta.model),
+    }
+    // (a Bypass its last one refused, for having been started without it)
+    let was = h.chats.all[i].meta.mode.clone()
+    let bypass = (h.chats.all[i].meta.next_mode ?? "") == BYPASS
+    if bypass { h.chats.all[i].meta.mode = .Some(BYPASS) }
+    let argv: Vec<str> = [h.chats.claude.path.clone()]
+    for a in claude_args(h.chats.all[i].meta, run) { argv.push(a.clone()) }
+    let command = daemon.Command { argv, cwd: if cwd == "" { "." } else { cwd.clone() }, input: true }
+    // (its commands see its environment: none of the host's keys, nor a way to its tools' socket. Claude Code's own way to clear
+    // its commands' environment isn't used: it also puts Plan and Accept Edits back to Manual)
+    if held { command.clear = true; for e in plain_env(h.vars) { command.env.push((e.0.clone(), e.1.clone())) } }
+    else { for k in h.vars.keys_view() { if kept_from_agents(k) { command.unset.push(k.clone()) } } }
+    if h.chats.all[i].meta.app_tools.len() > 0 { command.env.push(("ENABLE_TOOL_SEARCH", "false")) }
+    for e in h.chats.all[i].environment { command.env.push((e.key.clone(), e.value.clone())) }
+    if !held { for e in given { command.env.push((e.0.clone(), e.1.clone())) } }
+    try { let its = h.chats.all[i].meta.clone(); sign_in(mut h, its, mut command)? } catch { No { text, reply, level } => { h.chats.all[i].meta.mode = was; fail No { text, reply, level } } }
+    launched(mut h, id, move command, .Claude, sandbox, if bypass { .Some(was ?? "") } else { .None })
+}
+
+/// An agent started for a chat, whatever its program, held by `sandbox`. `bypass_from`: the mode it had before the Bypass it's started with.
+priv fn launched(mut h: daemon.Host, id: str, move command: daemon.Command, move wire: daemon.codex.Wire, sandbox: Sandbox, bypass_from: Option<str>) needs { daemon.Here } {
+    let child = h.child(.Chats, id, move command)
+    taken_up(mut h, id, child, true, move wire, sandbox, bypass_from)
+}
+
+/// An agent that's been started made its chat's: a process here, or a run on another host.
+priv fn taken_up(mut h: daemon.Host, id: str, child: u64, here: bool, move wire: daemon.codex.Wire, sandbox: Sandbox, bypass_from: Option<str>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    h.chats.all[i].streamed = false
+    h.chats.all[i].quiet()
+    if h.chats.all[i].agent is .Some(_) { tell_routes(mut h, id) }
+    if bypass_from is .Some(_) { h.chats.all[i].meta.next_mode = .None; save(mut h, id) }
+    h.chats.all[i].agent = .Some(Agent { child, here, sandbox, initializing: true, wire: move wire, bypass_from: bypass_from.clone() })
+    h.chats.all[i].tools_changed = false
+    h.chats.all[i].touched = h.mono
+    turn_wire(mut h, id, child, .Start)
+    to_agent(mut h, id, initialize())
+    h.changed()
+}
+
+/// A chat whose model, or its program, isn't here.
+pub fn not_here(h: daemon.Host, model: Option<str>) -> No {
+    No { text: "${h.name} can't run ${filled(model) ?? "the default model"}: it, or its program, isn't here" }
+}
+
+/// Whether Claude's fast mode might be on for a model: an Opus, or its default, which is one.
+pub fn fast_capable(model: Option<str>) -> bool {
+    let m = (filled(model) ?? "default").lower()
+    program(model) == "claude" && (m == "default" || m.contains("opus"))
+}
+
+/// Nothing of a turn's going on in it as it's shown.
+pub fn Chat.quiet(mut c: Chat) {
+    c.writes.clear()
+    c.acting = false
+    c.acting_by.clear()
+    c.doing.clear()
+    c.peeks.clear()
+}
+
+/// What its agent ran went with it; `tell`: those attached are told which.
+priv fn tasks_ended(mut h: daemon.Host, id: str, tell: bool) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].track.is_tracking() { return }
+    let ended = h.chats.all[i].track.forget()
+    if tell && ended.len() > 0 && !h.stopped { say(mut h, id, "{\"type\":\"_tasks_ended\",\"task_ids\":${daemon.quoted_all(ended)}}", true, 0) }
+    h.changed()
+}
+
+/// Whoever waited on an agent for an answer is told it's gone.
+priv fn tell_routes(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    for (conn, line) in h.chats.all[i].cancel_routes() { h.send_line(conn, claude_line(id, line)) }
+}
+
+/// Its agent told to end: asked first when there's time (`graceful`). `restart`: another takes its place, so nobody's told.
+pub fn end_agent(mut h: daemon.Host, id: str, graceful: bool, restart: bool) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(a) = move std.mem.take(mut h.chats.all[i].agent) else { return }
+    a.stopping = true
+    a.restarting = a.restarting || restart
+    let child = a.child
+    h.chats.all[i].agent = .Some(move a)
+    end_child(mut h, child, graceful)
+}
+
+priv fn end_child(mut h: daemon.Host, child: u64, graceful: bool) {
+    // (one on another host has its own time to end in)
+    if daemon.proxied.runs(h, child) { if graceful { daemon.proxied.close(mut h, child) } else { daemon.proxied.end_soon(mut h, child) }; return }
+    h.close_input(child)
+    if graceful { h.after(.Chats, "term $child", ASK_MS); return }
+    h.cancel(.Chats, "term $child")
+    h.term(child)
+    h.after(.Chats, "kill $child", KILL_MS)
+}
+
+/// Stopped, as Stop does: what it's in the middle of is cut.
+pub fn stop(mut h: daemon.Host, id: str) { end_agent(mut h, id, false, false) }
+
+/// A line for its agent, in Claude Code's terms.
+pub fn to_agent(mut h: daemon.Host, id: str, line: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let child = if h.chats.all[i].agent is .Some(a) { a.child } else { return }
+    turn_wire(mut h, id, child, .In { line: line.clone() })
+}
+
+/// Something given to a chat's agent's wire, and what came of it done. One that's been replaced since is left alone.
+priv fn turn_wire(mut h: daemon.Host, id: str, child: u64, what: Turned) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].has_child(child) { return }
+    let .Some(a) = move std.mem.take(mut h.chats.all[i].agent) else { return }
+    let io = daemon.codex.Io.new()
+    match what {
+        .Start => a.wire.start(mut io, h.now),
+        // (its output's held while a job it asked for is out: in order again once it's back)
+        .Out(line) => if a.jobs > 0 { a.waiting.push(line.clone()) } else { a.wire.out(line, mut io, h.now) },
+        .Err(line) => a.wire.err(line, mut io, h.now),
+        .In(line) => a.wire.input(line, mut io, h.now),
+        .Back(answer) => { if a.jobs > 0 { a.jobs -= 1 }; a.wire.back(answer, mut io, h.now) }
+        .Tick => a.wire.tick(mut io, h.now),
+    }
+    a.settle(mut h, id, move io)
+    while a.jobs == 0 && a.waiting.len() > 0 {
+        let line = a.waiting[0].clone()
+        a.waiting = a.waiting.view_of()[1..a.waiting.len()].to_vec()
+        let io = daemon.codex.Io.new()
+        a.wire.out(line, mut io, h.now)
+        a.settle(mut h, id, move io)
+    }
+    h.chats.all[i].agent = .Some(move a)
+}
+
+pub fn Chat.has_child(c: Chat, child: u64) -> bool { if c.agent is .Some(a) { a.child == child } else { false } }
+
+/// What a wire's call did, done.
+priv fn Agent.settle(mut a: Agent, mut h: daemon.Host, id: str, move io: daemon.codex.Io) {
+    if io.wake is .Some(wake) {
+        if wake is .Some(ms) { h.after(.Chats, "wake ${a.child} $id", ms) } else { h.cancel(.Chats, "wake ${a.child} $id") }
+    }
+    for line in io.write { if a.here { h.write(a.child, line); h.write(a.child, "\n") } else { daemon.proxied.input(mut h, a.child, line) } }
+    if io.emit.len() > 0 {
+        if io.settle && a.late.len() == 0 { h.after(.Chats, "settle ${a.child} $id", SETTLE_MS) }
+        for line in io.emit {
+            if io.settle || a.late.len() > 0 { a.late.push(line.clone()) } else { h.chats.hears(Heard { chat: id.clone(), child: a.child, line: line.clone() }) }
+        }
+    }
+    let kill = io.kill
+    let close = io.close
+    for ask in move io.jobs {
+        a.jobs += 1
+        let _ = h.job("wire ${a.child} $id", .Chats { work: .Wire { ask: move ask } })
+    }
+    if kill { end_child(mut h, a.child, false) }
+    if close { if a.here { h.close_input(a.child) } else { daemon.proxied.close(mut h, a.child) } }
+}
+
+pub fn State.hears(mut s: State, move x: Heard) { s.heard.push_back(move x) }
+
+/// All that's been heard since taken in, in order. Every entry from the loop ends with it.
+pub fn hear(mut h: daemon.Host) needs { daemon.Here } {
+    while h.chats.heard.pop_front() is .Some(x) {
+        if !waits_to_hear(mut h, x) { take_heard(mut h, x) }
+    }
+}
+
+priv fn take_heard(mut h: daemon.Host, x: Heard) needs { daemon.Here } {
+    if x.gone is .Some(code) { agent_gone(mut h, x.chat, x.child, code) } else { agent_says(mut h, x.chat, x.child, x.line) }
+}
+
+/// What a part's timer tag names: its word, the child, the chat.
+priv fn timer_of(tag: str) -> (str, u64, str) {
+    let parts = std.text.splitn(tag, " ", 3)
+    let child: u64 = if parts.len() > 1 { try { std.text.parse_u64(parts[1])? } catch { _ => 0 } } else { 0 }
+    (parts[0].clone(), child, if parts.len() > 2 { parts[2].clone() } else { "" })
+}
+
+/// A timer about an agent's process.
+priv fn agent_tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    let (what, child, id) = timer_of(tag)
+    match what {
+        "term" => { h.term(child); h.after(.Chats, "kill $child", ASK_MS) }
+        "kill" => h.kill(child),
+        "wake" => turn_wire(mut h, id, child, .Tick),
+        "settle" => settled(mut h, id, child),
+        "given" => look_for_given(mut h, id),
+        "models" => models_late(mut h, child),
+        "memory" => memory_here(mut h, id)
+        _ => {}
+    }
+}
+
+/// What waited behind a turn's end is heard now.
+priv fn settled(mut h: daemon.Host, id: str, child: u64) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].has_child(child) { return }
+    let .Some(a) = move std.mem.take(mut h.chats.all[i].agent) else { return }
+    let late = std.mem.take(mut a.late)
+    h.chats.all[i].agent = .Some(move a)
+    for line in late { h.chats.hears(Heard { chat: id.clone(), child, line: line.clone() }) }
+}
+
+/// What an agent's process says.
+priv fn agent_ev(mut h: daemon.Host, child: u64, id: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if id == ASKING { models_ev(mut h, child, move ev); return }
+    if id == WAITING { wait_ev(mut h, child, move ev); return }
+    match move ev {
+        .Line(text) => turn_wire(mut h, id, child, .Out { line: text }),
+        .ErrLine(text) => turn_wire(mut h, id, child, .Err { line: text }),
+        .Failed(why) => not_started(mut h, id, child, why),
+        .Exit { code, signal } => {
+            h.cancel(.Chats, "term $child")
+            h.cancel(.Chats, "kill $child")
+            h.cancel(.Chats, "wake $child $id")
+            h.cancel(.Chats, "settle $child $id")
+            settled(mut h, id, child)
+            h.chats.hears(Heard { chat: id.clone(), child, gone: .Some(code) })
+        }
+        _ => {}
+    }
+}
+
+/// Its agent's program couldn't be started: what was said to it is back in the queue, for its writer to send again.
+priv fn not_started(mut h: daemon.Host, id: str, child: u64, why: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].has_child(child) { return }
+    if h.chats.all[i].agent is .Some(a) {
+        if a.bypass_from is .Some(was) {
+            h.chats.all[i].meta.mode = if was == "" { .None } else { .Some(was.clone()) }
+            h.chats.all[i].meta.next_mode = .Some(BYPASS)
+        }
+    }
+    put_back(mut h, id, [g.sent.clone() for g in h.chats.all[i].meta.given])
+    h.chats.all[i].busy = false
+    h.chats.all[i].meta.turning = .None
+    note(mut h, id, "", why)
+    h.chats.hears(Heard { chat: id.clone(), child, gone: .Some(-1) })
+}

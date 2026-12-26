@@ -1,0 +1,75 @@
+/// A person who uses Baude: their colour, and their picture with it.
+namespace kit
+
+/// Who's in a chat, as `people` draws them. `photo`: a key of `State.pictures`, "" for none.
+pub struct Someone { pub key: str, pub name: str, pub colour: ui.Color, pub photo: str = "" }
+
+/// The colours of those who've chosen none, by their ids: the same in every app (docs/operators-design.md of the contract).
+const CHOSEN: [u32; 8] = [0x257de0, 0xf47230, 0x00b894, 0xf2a600, 0xee7fac, 0x008a17, 0x6a4ce2, 0xec4647]
+
+/// "#C4572E", else one picked by `id`.
+pub fn person_colour(id: str, color: str) -> ui.Color {
+    if hex(color) is .Some(c) { return c }
+    // (FNV-1a, 32 bits)
+    let n: u64 = 0x811c9dc5
+    for i in 0..id.len { n = ((n ^ id.byte(i).to_u64()) * 0x01000193) % 0x100000000 }
+    ui.Color.from_rgb(CHOSEN[n % CHOSEN.len()], 1.0)
+}
+
+pub fn hex(color: str) -> Option<ui.Color> {
+    if color.len != 7 || color.byte(0) != 35 { return .None }
+    let n: u32 = 0
+    for i in 1..7u64 {
+        let b = color.byte(i)
+        let v: u8 = if b >= 48 && b <= 57 { b - 48 } else if b >= 65 && b <= 70 { b - 55 } else if b >= 97 && b <= 102 { b - 87 } else { return .None }
+        n = n * 16 + v.to_u32()
+    }
+    .Some(ui.Color.from_rgb(n, 1.0))
+}
+
+/// How light it is, 0 to 1, as contrast is reckoned. (A colour's parts are kept as light, not as they're written.)
+fn lightness(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+
+pub fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let (x, y) = (lightness(a), lightness(b))
+    (std.num.max<f32>(x, y) + 0.05) / (std.num.min<f32>(x, y) + 0.05)
+}
+
+/// Their picture, else their initials on their colour.
+pub fn person<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, name: str, colour: ui.Color, size: f32, photo: str = "") {
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x000000, 1.0)
+    let ink = if contrast(colour, white) >= 2.2 { white } else { look.mix(colour, black, 0.75) }
+    round(l, k, mut v, key, name, size, photo, (look.mix(colour, white, 0.14), look.mix(colour, black, 0.10), ink), ui.ImageId.none())
+}
+
+/// How far one picture of `people` is from the next.
+fn step(size: f32) -> f32 { std.f32.round(size * 0.6) }
+/// The ring of what's behind them that's round each, and the room for "+2" after them.
+const RING: f32 = 1.5
+const MORE: f32 = 18.0
+
+/// How wide `people` is with `n` of them, `most` pictures at most.
+pub fn people_wide(n: u64, size: f32, most: u64) -> f32 {
+    if n == 0 { return 0.0 }
+    size + 2.0 * RING + (std.num.min<u64>(n, most) - 1).to_f32() * step(size) + if n > most { MORE } else { 0.0 }
+}
+
+/// Small pictures of who's there on `ground`, who came first first and over the edge of the next. `over`: the ground with the pointer on what
+/// they're in. After `most` of them, how many more.
+pub fn people<Msg>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, all: Vec<Someone>, size: f32, most: u64, ground: ui.Color, over: Option<ui.Color> = .None) {
+    let n = std.num.min<u64>(all.len(), most)
+    let side = size + 2.0 * RING
+    v.stack(key, ui.Box { w: .Fixed(people_wide(all.len(), size, most)), h: .Fixed(side) }) { mut v =>
+        for j in 0..n {
+            let i = n - 1 - j
+            v.row(all[i].key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: i.to_f32() * step(size), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let ring = v.style(ui.Style { corners: .Circle, bg: .Some(ground), hover_bg: over, inherit_hover: over.is_some(), transition: .Snap })
+                v.row("ring", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ring }) { mut v => person(l, k, mut v, "face", all[i].name, all[i].colour, size, all[i].photo) }
+            }
+        }
+        if all.len() > most {
+            v.row("more", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => text(l, mut v, "word", "+${all.len() - most}", 11.0 * TEXT / 12.0, solid(l, l.c.window_fg_color, 0.6)) }
+        }
+    }
+}

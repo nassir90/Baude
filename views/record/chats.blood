@@ -1,0 +1,287 @@
+/// Chats read beside the notes: each in a tab of its own, its prose only and drawn as Baude draws it, and the list one's picked from.
+/// Nothing's ever said to a chat from here.
+namespace views.record
+
+const CHATS_W: f32 = 560.0
+const CHATS_H: f32 = 620.0
+/// The most chats listed, and for how long after something's written in one it's live.
+const CHATS_MOST: u64 = 80
+const LIVE_S: f64 = 180.0
+const NOT_HERE: str = "That chat isn't on this computer"
+
+/// What's typed to find a chat, and which row's picked.
+pub struct Finder { edit: kit.Edit = kit.Edit {}, lit: u64 = 0, reveal: bool = false }
+
+fn chat_page(id: str) -> views.Page { views.Page { area: .Record, what: "chat", host: client.HERE.clone(), id: id.clone() } }
+
+/// A transcript's session: its file's name.
+fn stem(path: str) -> str {
+    let from = path.len
+    while from > 0 && path.byte(from - 1) != 47 { from -= 1 }
+    let to = if path.ends_with(".jsonl") { path.len - 6 } else { path.len }
+    path[from..std.num.max<u64>(to, from)].clone()
+}
+
+/// The chat a tab's of, by its place on this computer: by its id, or the one its agent has for it.
+fn chat_at(s: views.Model, id: str) -> Option<(u64, u64)> {
+    let h = s.app.host_at(client.HERE)?
+    let n = s.app.hosts[h].sessions.find_index(|c| c.id == id) ?? (s.app.hosts[h].sessions.find_index(|c| c.cli_id == id && id != "")?)
+    .Some((h, n))
+}
+
+/// Its id on its host, "" while that isn't known.
+pub fn chat_id(s: views.Model, id: str) -> str { if chat_at(s, id) is .Some((h, n)) { s.app.hosts[h].sessions[n].id.clone() } else { "" } }
+
+/// This computer has said what chats it has.
+priv fn chats_known(s: views.Model) -> bool { if s.app.host_at(client.HERE) is .Some(h) { s.app.hosts[h].listed && s.app.hosts[h].link is .Joined } else { false } }
+
+/// What the notebooks' file keeps of a chat: as it's known now, else as it was kept.
+fn chat_kept(s: views.Model, id: str) -> record.OpenChat {
+    if chat_at(s, id) is .Some((h, n)) {
+        let c = s.app.hosts[h].sessions[n]
+        return record.OpenChat { path: if c.transcript != "" { c.transcript.clone() } else { "${c.id}.jsonl" }, title: client.chat_title(c), cwd: c.cwd.clone() }
+    }
+    let st = s.areas.record.store
+    for c in st.chats { if stem(c.path) == id { return c.clone() } }
+    if stem(st.reading.path) == id { return st.reading.clone() }
+    record.OpenChat { path: "${id}.jsonl" }
+}
+
+/// A chat read in its tab, the one it's in already if it is.
+pub fn read_chat(mut s: views.Model, at: views.At, host: str, id: str) {
+    if host != client.HERE && host != "" || chats_known(s) && chat_at(s, id) is .None { s.toast(at, NOT_HERE, "", .None, 4000); return }
+    let to = chat_id(s, id)
+    s.show(at, chat_page(if to == "" { id } else { to }))
+}
+
+/// Back as Record starts: the chats that were open, after the notebook's pages.
+fn chats_back(mut s: views.Model, w: u64, chats: Vec<record.OpenChat>) {
+    s.areas.record.laying = true
+    for c in chats {
+        let page = chat_page(stem(c.path))
+        if page.id == "" || s.windows[w].panes.any(|p| p.page.same(page)) { continue }
+        let _ = s.new_pane(w, page, true)
+    }
+    s.areas.record.laying = false
+    s.areas.record.store.chats = chats.clone()
+}
+
+/// The chats in tabs now, and the one read last. True if it's another than was kept.
+fn chats_are(mut s: views.Model, w: u64) -> bool {
+    let open: Vec<record.OpenChat> = []
+    for p in s.windows[w].panes { if p.tab && p.page.area is .Record && p.page.what == "chat" { open.push(chat_kept(s, p.page.id)) } }
+    let front = s.windows[w].page_at(s.windows[w].front)
+    let reading = if s.windows[w].front != 0 && front.area is .Record && front.what == "chat" { chat_kept(s, front.id) } else { s.areas.record.store.reading.clone() }
+    if open == s.areas.record.store.chats && reading == s.areas.record.store.reading { return false }
+    s.areas.record.store.chats = move open
+    s.areas.record.store.reading = move reading
+    true
+}
+
+// ---- its tab
+
+fn read(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let id = chat_id(s, page.id)
+    if id == "" {
+        if chats_known(s) { kit.empty(s.look, s.kit, mut v, "gone", .Claude, NOT_HERE, "", room.w, room.h, |mut v| {}) }
+        return
+    }
+    let find = views.palette.find_height(s, at)
+    if find > 0.0 { views.palette.draw_find(s, at, room.w, mut v) }
+    views.chat.transcript(s, at, client.HERE, id, ui.Size { w: room.w, h: std.num.max<f32>(room.h - find, 0.0) }, mut v)
+}
+
+fn read_after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let id = chat_id(s, page.id)
+    if id == "" { return false }
+    if !views.chat.shows(s, at, client.HERE, id) { s.app.see(client.HERE, id) }
+    let moved = views.chat.follow(mut s, at, .Record, client.HERE, id, "", mut w, t_ns)
+    let i = s.seat(at)
+    if s.seats[i].chat.page.tapped() { unquote_chat(mut s, at) }
+    let on = s.seats[i].chat.page.selection()
+    if on != s.seats[i].record.picked { let some = on is .Some(_); s.seats[i].record.picked = move on; if some { s.later(at, QUOTE_REST, .Record(.Quote), "record.quote${at.pane}") } }
+    moved
+}
+
+/// Out of sight: it's no longer followed, unless another place shows it.
+fn read_left(mut s: views.Model, at: views.At, page: views.Page) {
+    views.chat.left(mut s, at)
+    let id = chat_id(s, page.id)
+    if id != "" && !views.chat.shown_elsewhere(s, client.HERE, id) { s.app.unsee(client.HERE, id) }
+}
+
+fn chat_titled(s: views.Model, page: views.Page) -> views.Title {
+    let c = chat_kept(s, page.id)
+    let title = if c.title == "" { words.chats.chat() } else { c.title.clone() }
+    views.Title { text: title, tip: "${title} · ${folder_of(s, c.cwd)}", icon: .Claude }
+}
+
+/// A folder as it's said here: ~ for home.
+fn folder_of(s: views.Model, cwd: str) -> str {
+    if cwd == "" { return words.chats.no_folder() }
+    if s.app.host_at(client.HERE) is .Some(h) { client.pretty_path(cwd, s.app.hosts[h].home) } else { cwd.clone() }
+}
+
+// ---- Open a Chat…
+
+/// The list of this computer's chats, the search with the keys.
+fn choose_chat(mut s: views.Model, at: views.At) {
+    let place = views.At { window: at.window }
+    if s.is_open(place, .Record, "chats") { return }
+    let edit = views.parts.field(s.look, "")
+    edit.rules.list = true
+    s.areas.record.finder = Finder { edit: move edit }
+    s.open(place, views.Over { area: .Record, kind: .Dialog, what: "chats", w: CHATS_W, h: CHATS_H })
+    let w = s.window(place)
+    s.focus(at.window, views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("card").child("in").child("search").child("text"))
+}
+
+/// The chats that fit what's typed, by their places on this computer, the one last used first.
+fn chats_found(s: views.Model) -> Vec<u64> {
+    let .Some(h) = s.app.host_at(client.HERE) else { return [] }
+    let list = s.app.hosts[h].sessions
+    let all: Vec<u64> = []
+    for i in 0..list.len() { if !list[i].draft && (list[i].bot is .Some(_) || list[i].title.trim() != "") { all.push(i) } }
+    all.sort_by(|a, b| client.last_used(list[b]).to_i64().cmp(client.last_used(list[a]).to_i64()))
+    all.truncate(std.num.min<u64>(all.len(), CHATS_MOST))
+    let q = s.areas.record.finder.edit.text.trim().lower()
+    if q != "" { all.retain(|i| client.chat_title(list[i]).lower().contains(q) || list[i].cwd.lower().contains(q)) }
+    all
+}
+
+fn find_chat(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
+    let l = s.look.clone()
+    let did = s.areas.record.finder.edit.apply(l, move ev)
+    match move did {
+        .Changed => { s.areas.record.finder.lit = 0; s.areas.record.finder.reveal = true }
+        .List { key } => {
+            let n = chats_found(s).len()
+            let lit = s.areas.record.finder.lit
+            match key {
+                .Down => lit += 1
+                .Up => if lit > 0 { lit -= 1 }
+                .PageDown => lit += 8
+                .PageUp => lit = if lit > 8 { lit - 8 } else { 0 }
+                .Enter => { take_chat(mut s, at, lit); return }
+                _ => return
+            }
+            s.areas.record.finder.lit = if n > 0 { std.num.min<u64>(lit, n - 1) } else { 0 }
+            s.areas.record.finder.reveal = true
+        }
+        .Escape => { let _ = s.shut(at) }
+        .Copy { text, .. } => s.app.call(.Record, "copy", .Copy, text)
+        .Paste => s.app.call(.Record, "paste-chat", .Paste, "")
+        _ => {}
+    }
+}
+
+fn take_chat(mut s: views.Model, at: views.At, n: u64) {
+    let found = chats_found(s)
+    if n >= found.len() { return }
+    let .Some(h) = s.app.host_at(client.HERE) else { return }
+    let id = s.app.hosts[h].sessions[found[n]].id.clone()
+    let _ = s.shut(at)
+    s.show(at, chat_page(id))
+}
+
+priv fn chat_h(l: look.Look) -> f32 { l.line(kit.TEXT) + l.line(kit.SMALL) + 17.0 }
+
+fn draw_chats(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    views.parts.dialog(l, mut v, "Open a chat", room.w, room.h) { mut v => chats_all(s, at, room, mut v) }
+}
+
+priv fn chats_all(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    chats_head(s, at, room.w - 2.0, mut v)
+    v.col("in", ui.Box { w: .Fixed(room.w - 2.0), h: .Fill, gap: 6.0, pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 12.0 } }) { mut v => chats_in(s, at, room.w - 26.0, room.h, mut v) }
+}
+
+priv fn chats_head(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    v.row("head", ui.Box { w: .Fixed(w), h: .Fixed(47.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.spacer("start", .Fixed(kit.SHORT), .Fixed(1.0))
+        v.space()
+        kit.text(l, mut v, "title", "Open a chat", kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        v.space()
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, msg(at, .Shut))
+    }
+}
+
+priv fn chats_in(s: views.Model, at: views.At, inner: f32, tall: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    views.parts.draw_field(l, mut v, "search", s.areas.record.finder.edit, "Search chats", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Find(move ev)) })
+    if !chats_known(s) { v.row("wait", ui.Box { h: .Fixed(80.0), align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "turning", 24.0, kit.dim(l)) }; return }
+    let found = chats_found(s)
+    if found.len() == 0 { return }
+    let each = chat_h(l)
+    let most = tall - 2.0 - 47.0 - std.num.max<f32>(kit.TALL, l.line(kit.TEXT) + 6.0) - 6.0 - 12.0
+    let card = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: 8.0, clip_children: true })
+    v.scroll("chats", ui.Box { w: .Fixed(inner), h: .Fixed(std.num.min<f32>(each * found.len().to_f32(), most)), style: card }) { mut v =>
+        for k in 0..found.len() { chat_row(s, at, found[k], k == s.areas.record.finder.lit, k + 1 == found.len(), inner, mut v) }
+    }
+}
+
+priv fn chat_row(s: views.Model, at: views.At, n: u64, on: bool, last: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(h) = s.app.host_at(client.HERE) else { return }
+    let c = s.app.hosts[h].sessions[n]
+    let now = s.now().to_f64() / 1000.0
+    let title = client.chat_title(c)
+    let used = client.last_used(c)
+    let live = now - (c.updated ?? 0.0) < LIVE_S
+    let ground = v.style(ui.Style { bg: if on { .Some(ink(l, 0.1)) } else { .None }, hover_bg: .Some(ink(l, 0.06)) })
+    let wide = w - 24.0 - if live { 40.0 } else { 0.0 }
+    let folder = if c.cwd == "" { words.chats.no_folder_desktop() } else { folder_of(s, c.cwd) }
+    v.col(c.id, ui.Box { w: .Fixed(w), h: .Fixed(chat_h(l)) }) { mut v =>
+        v.row("line", ui.Box { w: .Fixed(w), h: .Fixed(chat_h(l) - 1.0), align: .Center, style: ground, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.col("said", ui.Box { w: .Fixed(wide), h: .Hug }) { mut v =>
+                let shown = kit.cut(l, mut v, title, kit.TEXT, wide)
+                kit.text(l, mut v, "title", shown, kit.TEXT, kit.ink(l))
+                let about = kit.cut(l, mut v, "${folder} · ${client.time_ago(used, now)}", kit.SMALL, wide)
+                kit.text(l, mut v, "about", about, kit.SMALL, kit.dim(l))
+                kit.tip(l, s.kit, mut v, client.in_full(used, s.app.zone))
+            }
+            if live { v.space(); kit.text(l, mut v, "live", "live", kit.SMALL, l.c.success_color, look.SANS_BOLD) }
+        }
+        if !last { v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink(l, 0.08)) }) }) }
+    }
+    v.on_click(msg(at, .Chat(c.id.clone())))
+    v.describe(if on { ui.SELECTED } else { 0u8 }, title)
+}
+
+/// The row picked is brought in sight. True when the list moved.
+pub fn after_over(mut s: views.Model, window: u32, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if !s.areas.record.finder.reveal { return false }
+    let i = s.window(views.At { window })
+    let .Some(n) = s.windows[i].over.find_index(|o| o.area is .Record && o.what == "chats") else { return false }
+    let id = views.place_over(s.windows[i].over[n]).child("card").child("in").child("chats")
+    let .Some(r) = w.rect_of(id) else { return false }
+    s.areas.record.finder.reveal = false
+    let h = chat_h(s.look)
+    let y = h * s.areas.record.finder.lit.to_f32()
+    let at = w.scroll_of(id)
+    let to = if y < at { y } else if y + h > at + r.h { y + h - r.h } else { at }
+    if to == at { return false }
+    let _ = w.eph.scroll_by(id, to - at, to, t_ns)
+    w.invalidate()
+    true
+}
+
+/// The chat that's read in front, as Baude's own page of it is named; no page while it's notes.
+pub fn read_now(s: views.Model, at: views.At) -> views.Page {
+    let p = s.here(views.At { window: at.window, pane: s.windows[s.window(at)].front })
+    if !(p.area is .Record) || p.what != "chat" { return views.Page { area: .Chat } }
+    let .Some((h, n)) = chat_at(s, p.id) else { return views.Page { area: .Chat } }
+    views.Page { area: .Chat, host: s.app.hosts[h].key.clone(), id: s.app.hosts[h].sessions[n].id.clone() }
+}
+
+/// The chat that's read in the tab in front, and its title; "" for none.
+pub fn chat_shown(s: views.Model, at: views.At) -> (str, str) {
+    let page = s.here(views.At { window: at.window, pane: s.windows[s.window(at)].front })
+    if !(page.area is .Record) || page.what != "chat" { return ("", "") }
+    let kept = chat_kept(s, page.id)
+    (chat_id(s, page.id), if kept.title == "" { words.chats.chat() } else { kept.title.clone() })
+}
+
+/// The chat read last, as its host knows it; "" for none.
+pub fn chat_read(s: views.Model) -> str { let id = stem(s.areas.record.store.reading.path); if id == "" { "" } else { chat_id(s, id) } }

@@ -1,0 +1,401 @@
+/// What's done with rows: renamed, moved, archived, put in the Trash, dragged; and what their hosts say to it.
+namespace views.sidebar
+
+fn send(mut s: views.Model, at: views.At, x: client.Send) {
+    let i = s.seat(at)
+    if x.op == "archive" || x.op == "delete" { goes(mut s, i, x.host, x.chat) } else { loosen(mut s, i, 1500) }
+    if x.op == "delete" { if s.app.session(x.host, x.chat) is .Some(c) { let cwd = c.cwd.clone(); s.areas.sidebar.trashed.push((x.chat.clone(), cwd)) } }
+    // (a Demote is a rotate that says so: its reply is told apart, to be asked again as what it was)
+    let op = if x.op == "rotate" && x.body.contains("\"demote\":true") { "demote" } else { x.op.clone() }
+    let _ = s.app.ask(x.host, .Sidebar, at.tag("${op} ${x.chat}"), x.body)
+}
+
+fn ask_about(mut s: views.Model, at: views.At, move q: Asking, typed: str) {
+    let i = s.seat(at)
+    let (named, bot) = (!(q.name is .None), q.name is .Bot)
+    s.shut_menus(at)
+    s.seats[i].sidebar.ask = move q
+    s.seats[i].sidebar.typed = typed.clone()
+    if named { let l = s.look.clone(); s.seats[i].sidebar.said = box_new(l, typed, 300.0, 34.0, kit.solid(l, l.c.window_fg_color, 0.06), false) }
+    s.open(at, views.Over { area: .Sidebar, kind: .Dialog, what: "ask", w: if named && !bot { 360.0 } else { 400.0 } })
+    let w = s.window(at)
+    let o = s.windows[w].over[s.windows[w].over.len() - 1].clone()
+    // Its box with the name in it; else Cancel, so Enter does nothing that can't be undone.
+    s.focus(at.window, if named { views.place_over(o).child("ask").child("box").child("name") } else { views.place_over(o).child("ask").child("answers").child("no") })
+}
+
+/// Renames the open chat, or a Bot: F2, or its row's menu.
+fn rename(mut s: views.Model, at: views.At, f: client.RowFacts) {
+    let (head, name) = f.rename_words()
+    s.seats[s.seat(at)].sidebar.menu = f.clone()
+    ask_about(mut s, at, Asking { head, yes: words.common.rename(), name: .Chat }, name)
+}
+
+/// Promote for a chat, Bot Settings for a Bot: its name, and a picture.
+fn bot_settings(mut s: views.Model, at: views.At, f: client.RowFacts) {
+    let is_bot = f.bot != ""
+    let has = false
+    let photo = ""
+    if s.app.host_at(f.host) is .Some(h) { for c in s.app.hosts[h].sessions { if c.id == f.chat { if c.bot is .Some(b) { has = b.picture is .Some(_); photo = photo_of(f.host, f.chat, b.picture) } } } }
+    let name = if is_bot { f.bot.clone() } else { client.new_name("", f.title) ?? "" }
+    ask_about(mut s, at, Asking {
+        head: if is_bot { words.bot_settings.settings() } else { words.bot_settings.promote() }, body: if is_bot { "" } else { words.bot_settings.body() }
+        yes: if is_bot { words.common.save() } else { words.bot_settings.promote() }, name: .Bot, bot: BotAsk { host: f.host.clone(), chat: f.chat.clone(), photo, had: has }
+    }, name)
+}
+
+/// Choose Picture asks for a file; Remove Picture takes the one there is away.
+fn photo_asked(mut s: views.Model, at: views.At, choose: bool) {
+    let i = s.seat(at)
+    if choose { s.app.call(.Sidebar, at.tag("photo"), .Pick, "{\"title\":${client.quoted(words.bot_settings.choose_a_picture())},\"many\":false,\"types\":[\"png\",\"jpg\",\"jpeg\",\"gif\",\"webp\"]}"); return }
+    s.seats[i].sidebar.ask.bot.photo = ""
+    s.seats[i].sidebar.ask.bot.picked = if s.seats[i].sidebar.ask.bot.had { .Some("") } else { .None }
+}
+
+/// The file's name came, or the file made small.
+fn photo_came(mut s: views.Model, at: views.At, op: str, r: client.Reply) {
+    let i = s.seat(at)
+    if !(s.seats[i].sidebar.ask.name is .Bot) { return }
+    if r.error != "" { s.toast(at, words.bot_settings.unreadable(r.error)); return }
+    let c = std.json.Cursor.new(r.body)
+    let ready: Option<client.Ready> = .None
+    if op == "photo" {
+        let .Some(list) = client.node_at(c, "files") else { return }
+        let files = list
+        let .Some(f) = client.next_of(mut files) else { return }
+        if client.text_at(f, "data") == "" {
+            s.app.call(.Sidebar, at.tag("shrunk"), .Read, "{\"path\":${client.quoted(client.text_at(f, "path"))},\"attach\":true,\"most\":${client.ATTACHED_BYTES + 1}}")
+            return
+        }
+        ready = client.ready_of(client.raw_of(f), "")
+    } else { ready = client.ready_of(r.body, "") }
+    let png = if ready is .Some(a) { a.small.clone() } else { "" }
+    if png == "" { s.toast(at, words.bot_settings.unreadable(words.fixes.image_unreadable())); return }
+    let key = "photo:${s.now()}"
+    s.kit.pictures.put_base64(key, png)
+    s.seats[i].sidebar.ask.bot.photo = move key
+    s.seats[i].sidebar.ask.bot.picked = .Some(move png)
+}
+
+/// Asks whether a chat goes to the Trash, as its row's menu does.
+pub fn ask_trash(mut s: views.Model, at: views.At, host: str, chat: str) {
+    let .Some(f) = client.RowFacts.of(s.app.hosts, host, chat, 0) else { return }
+    s.seats[s.seat(at)].sidebar.menu = f
+    do_it(mut s, at, .Trash)
+}
+
+fn do_it(mut s: views.Model, at: views.At, d: client.RowDo) {
+    let i = s.seat(at)
+    let f = s.seats[i].sidebar.menu.clone()
+    match d {
+        .NewSession => under(mut s, at, f)
+        .Rename => rename(mut s, at, f)
+        .BotSettings => bot_settings(mut s, at, f)
+        .Access => views.access.share(mut s, at, f.host, f.chat)
+        .MoveTo(group) => { put_in(mut s, at, [f.chat.clone()], group) }
+        .NewGroup => ask_about(mut s, at, Asking { head: words.new_session.new_group(), yes: words.common.create(), name: .NewGroup, group: if s.is_open(at, .Sidebar, "groups") { "" } else { f.chat.clone() } }, "")
+        .RenameGroup(g) => ask_about(mut s, at, Asking { head: words.new_session.rename_group(), yes: words.common.rename(), name: .Group, group: g.clone() }, g)
+        .DeleteGroup(g) => {
+            s.shut_menus(at)
+            let was = s.app.prefs.delete_group(g)
+            s.areas.sidebar.gone = .Some(was)
+            s.app.keep_prefs()
+            s.toast(at, words.sidebar.group_deleted(g), words.common.undo(), .Some(msg(at, .Undo)))
+        }
+        .Trash => {
+            let (head, body) = client.trash_words(s.app.hosts, f.host, f.chat)
+            let sends: Vec<client.Send> = if f.request(.Trash) is .Some(x) { [x.clone()] } else { [] }
+            ask_about(mut s, at, Asking { head, body, yes: words.trash.r#move(), danger: true, sends }, "")
+        }
+        .Hide => {
+            goes(mut s, i, f.host, f.chat)
+            s.app.prefs.hide_chat(s.app.hosts, f.host, f.chat, s.now().to_f64() / 1000.0)
+            s.app.keep_prefs()
+            left(mut s, f.host, f.chat)
+        }
+        .Paste => {
+            let (sends, said) = s.seats[i].sidebar.picks.paste(f)
+            for x in sends { send(mut s, at, x) }
+            changed(mut s, i)
+            if said != "" { s.toast(at, said) }
+        }
+        .ArchivePicked => {
+            let hosts = s.app.hosts.clone()
+            let (sends, said) = s.seats[i].sidebar.picks.archive(hosts)
+            for x in sends { send(mut s, at, x) }
+            changed(mut s, i)
+            if said != "" { s.toast(at, said) }
+        }
+        .TrashPicked => if s.seats[i].sidebar.picks.to_trash(s.app.hosts) is .Some(q) { ask_about(mut s, at, Asking { head: q.0, body: q.1, yes: words.trash.r#move(), danger: true, sends: q.2.clone() }, "") }
+        .Cut => { s.seats[i].sidebar.picks.cut_them(); changed(mut s, i) }
+        .Activate | .Deactivate => if host_named(s, at) is .Some(h) {
+            s.app.activate_host(h.0, d is .Activate)
+            s.app.keep_prefs()
+            s.toast(at, if d is .Activate { words.hosts.now_activated(h.1) } else { words.hosts.now_deactivated(h.1) })
+        }
+        .AddHost => ask_about(mut s, at, Asking { head: words.new_session.add_host(), yes: words.common.add(), name: .Host }, "")
+        _ => if f.request(d) is .Some(x) { send(mut s, at, x) }
+    }
+}
+
+/// A blank chat under this one, with its model, effort and subscription: grey in its place till it's sent. The same one again
+/// while it's still being written. `was`: one its host lost, which it's to be as.
+fn under(mut s: views.Model, at: views.At, f: client.RowFacts, was: Option<wire.Session> = .None) {
+    let i = s.seat(at)
+    let parent = client.chat_key(f.host, f.chat)
+    let .Some(h) = s.app.host_at(f.host) else { return }
+    if s.areas.sidebar.kids.get_cloned_str(parent) is .Some(kid) {
+        for c in s.app.hosts[h].sessions {
+            if c.id == kid && c.draft {
+                open(mut s, at, f.host, kid)
+                s.seats[i].sidebar.set.pending = .Some(client.Writing { host: f.host.clone(), parent: f.chat.clone(), chat: kid.clone() })
+                changed(mut s, i)
+                return
+            }
+        }
+    }
+    let .Some(k) = s.app.hosts[h].sessions.find_index(|c| c.id == f.chat) else { return }
+    if s.seats[i].sidebar.set.pending is .Some(w) { if w.chat == "" { return } }
+    let c = s.app.hosts[h].sessions[k]
+    let host_id = if s.app.hosts[h].id != "" { s.app.hosts[h].id.clone() } else { f.host.clone() }
+    // (a Bot's own, or of the Bot this one's of)
+    let bot_of: Option<wire.StartBotOf> = if c.bot is .Some(b) { .Some(wire.StartBotOf { id: c.id.clone(), name: .Some(b.name.clone()), host: .Some(host_id) }) }
+        else if c.bot_of is .Some(o) { .Some(wire.StartBotOf { id: o.id.clone(), name: .Some(o.name.clone()), host: .Some(if o.host != "" { o.host.clone() } else { host_id }) }) } else { .None }
+    let o = was ?? c.clone()
+    let start = wire.Start {
+        draft: .Some(true), spawned_by: .Some(c.id.clone()), bot_of: move bot_of, group: c.group.clone(), cwd: if c.cwd == "" { .None } else { .Some(c.cwd.clone()) }
+        model: if o.model == "" { .None } else { .Some(o.model.clone()) }, effort: if o.effort == "" { .None } else { .Some(o.effort.clone()) }
+        mode: if o.mode == "" { .None } else { .Some(o.mode.clone()) }, account: .Some(if o.account is .Some(a) { a.id.clone() } else { "" })
+    }
+    s.seats[i].sidebar.set.pending = .Some(client.Writing { host: f.host.clone(), parent: f.chat.clone() })
+    s.seats[i].sidebar.cursor = ""
+    s.seats[i].sidebar.reveal = true
+    changed(mut s, i)
+    let _ = s.app.ask(f.host, .Sidebar, at.tag("start ${f.chat}"), start.write())
+    // Its page and its box are there at once, and what's typed meanwhile is its.
+    s.show(at, views.Page.chat(f.host, unmade(f.chat)))
+}
+
+/// A chat under `parent` till its host has made it.
+fn unmade(parent: str) -> str { client.unmade(parent) }
+
+/// It's been made: opened, unless another chat was meanwhile.
+fn begun(mut s: views.Model, at: views.At, host: str, parent: str, chat: str) {
+    let i = s.seat(at)
+    s.areas.sidebar.kids.insert(client.chat_key(host, parent), chat.clone())
+    s.app.chat_made(host, unmade(parent), chat)
+    let mine = if s.seats[i].sidebar.set.pending is .Some(w) { w.host == host && w.parent == parent && w.chat == "" } else { false }
+    if !mine { return }
+    views.composer.became(mut s, host, unmade(parent), chat)
+    if s.here(at).id != unmade(parent) { return }
+    open(mut s, at, host, chat)
+    s.seats[i].sidebar.set.pending = .Some(client.Writing { host: host.clone(), parent: parent.clone(), chat: chat.clone() })
+    changed(mut s, i)
+}
+
+/// The one open is begun under a Bot and not sent yet: it's another host's from now on, still that Bot's, as it was set, with what's
+/// written in it. False if it's no such one.
+fn child_to(mut s: views.Model, at: views.At, to: str) -> bool {
+    let i = s.seat(at)
+    let p = s.here(at)
+    let (host, chat) = (p.host.clone(), p.id.clone())
+    // (still being made there, or made and not listed yet: as the one it's under)
+    let listed = s.app.session_of(host, chat) is .Some(_)
+    let parent = if s.seats[i].sidebar.set.pending is .Some(w) { if w.host == host && (w.chat == "" && chat == unmade(w.parent) || w.chat == chat && !listed) { w.parent.clone() } else { "" } } else { "" }
+    let .Some(was) = s.app.session_of(host, if parent != "" { parent } else { chat }) else { return false }
+    let of: Option<wire.BotOf> = if parent != "" && was.bot is .Some(b) { .Some(wire.BotOf { id: parent.clone(), name: b.name.clone() }) } else { was.bot_of.clone() }
+    let .Some(bot) = of else { return false }
+    let .Some(h) = s.app.host_at(host) else { return false }
+    if !was.draft && parent == "" || host == to || s.app.outgoing(host, chat).len() > 0 { return false }
+    if !s.app.there(to) { s.toast(at, client.host_in_the_way(s.app.hosts, set_of(s, at), to, "")); return true }
+    // (and still under the chat it was begun from: every list places it by that, wherever it is)
+    let by = if parent != "" { parent.clone() } else if was.spawned_by is .Some(x) { if x != "" { x.clone() } else { bot.id.clone() } } else { bot.id.clone() }
+    let start = wire.Start {
+        draft: .Some(true), spawned_by: .Some(by), bot_of: .Some(wire.StartBotOf { id: bot.id.clone(), name: .Some(bot.name.clone()), host: .Some(if bot.host != "" { bot.host.clone() } else { s.app.hosts[h].id.clone() }) })
+        group: was.group.clone(), cwd: .Some(folder_on(s, at, to)), model: if was.model == "" { .None } else { .Some(was.model.clone()) }
+        effort: if was.effort == "" { .None } else { .Some(was.effort.clone()) }, mode: if was.mode == "" { .None } else { .Some(was.mode.clone()) }
+    }
+    s.seats[i].sidebar.set.pending = .Some(client.Writing { host: to.clone(), parent: bot.id.clone() })
+    changed(mut s, i)
+    let _ = s.app.ask(to, .Sidebar, at.tag("start ${bot.id}"), start.write())
+    views.composer.carry(mut s, host, chat, unmade(bot.id), to)
+    s.show(at, views.Page.chat(to, unmade(bot.id)))
+    true
+}
+
+fn put_in(mut s: views.Model, at: views.At, chats: Vec<str>, group: str) {
+    let i = s.seat(at)
+    loosen(mut s, i)
+    for c in chats { s.app.prefs.put_in_group(c, group) }
+    s.app.keep_prefs()
+}
+
+/// The dialog's answer.
+fn yes(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let q = s.seats[i].sidebar.ask.clone()
+    let typed = s.seats[i].sidebar.typed.clone()
+    if !can(q, typed) { return }
+    let _ = s.shut(at)
+    loosen(mut s, i)
+    match q.name {
+        .None => {
+            for x in q.sends { send(mut s, at, x) }
+            if q.sends.len() > 1 { s.seats[i].sidebar.picks.clear(); changed(mut s, i) }
+        }
+        .Chat => if s.seats[i].sidebar.menu.renamed(typed) is .Some(x) { send(mut s, at, x) }
+        .Host => { let _ = s.app.add_host(typed) }
+        .NewGroup => { s.app.prefs.make_group(typed, q.group); s.app.keep_prefs() }
+        .Group => { s.app.prefs.rename_group(q.group, typed); s.app.keep_prefs() }
+        .Bot => {
+            let name = std.text.join(typed.split_whitespace(), " ")
+            send(mut s, at, client.Send { host: q.bot.host.clone(), chat: q.bot.chat.clone(), op: "bot", body: wire.Bot { session: q.bot.chat.clone(), bot: .Some(wire.BotFields { name, picture: q.bot.picked.clone() }) }.write() })
+        }
+    }
+}
+
+/// One that went to the trash: where it was open, a blank one on its host in its folder, with what's in its box.
+fn trashed(mut s: views.Model, host: str, chat: str) {
+    let cwd = ""
+    for t in s.areas.sidebar.trashed { if t.0 == chat { cwd = t.1.clone() } }
+    s.areas.sidebar.trashed.retain(|t| t.0 != chat)
+    let open = false
+    for w in 0..s.windows.len() {
+        let p = s.here(views.At { window: s.windows[w].id })
+        if p.area is .Chat && p.host == host && p.id == chat && !s.windows[w].at_home { open = true }
+    }
+    if open && s.app.there(host) {
+        if cwd != "" { s.app.new_cwd = cwd.clone(); s.areas.sidebar.folders.insert(host.clone(), move cwd) }
+        else if s.app.new_host != host { s.app.new_cwd = "" }
+        s.app.new_host = host.clone()
+        s.app.first_there = ""
+        views.composer.carry(mut s, host, chat)
+    }
+    left(mut s, host, chat)
+}
+
+/// An empty chat its host lost (it was started again without it): a new one in its place, set as it was, with what's in its box.
+fn draft_lost(mut s: views.Model, host: str, chat: str) {
+    let .Some(t) = s.app.talk_at(host, chat) else { return }
+    let .Some(was) = s.app.talks[t].was.clone() else { return }
+    let shown: Vec<views.At> = []
+    for w in 0..s.windows.len() {
+        let there = views.At { window: s.windows[w].id }
+        let p = s.here(there)
+        if p.area is .Chat && p.host == host && p.id == chat && !s.windows[w].at_home { shown.push(there) }
+    }
+    // (one under another chat still is)
+    if was.spawned_by is .Some(parent) {
+        if client.RowFacts.of(s.app.hosts, host, parent, 0) is .Some(f) {
+            if shown.len() > 0 { views.composer.carry(mut s, host, chat, unmade(parent)); under(mut s, shown[0], f, .Some(was)) }
+            return
+        }
+    }
+    s.areas.sidebar.trashed.push((chat.clone(), was.cwd.clone()))
+    trashed(mut s, host, chat)
+    for at in shown { views.frame.draft_as(mut s, at, was) }
+}
+
+/// A chat that's gone: a blank one in every window it was open in.
+fn left(mut s: views.Model, host: str, chat: str) {
+    s.revision += 1
+    for w in 0..s.windows.len() {
+        let there = views.At { window: s.windows[w].id }
+        let p = s.here(there)
+        if p.area is .Chat && p.host == host && p.id == chat && !s.windows[w].at_home { s.show(there, views.Page.chat(s.app.new_host, "")) }
+    }
+}
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    let (at, what) = views.asked(r.tag)
+    let gap = std.text.find_sub_in(what, 0, what.len, " ") ?? what.len
+    let demoted = what[0..gap] == "demote"
+    let op = if demoted { "rotate" } else { what[0..gap].clone() }
+    let chat = if gap < what.len { what[gap + 1..what.len].clone() } else { "" }
+    if op == "copy" { return }
+    if op == "folder" { folder_came(mut s, at, r); return }
+    if op == "photo" || op == "shrunk" { photo_came(mut s, at, op, r); return }
+    if op == "paste" { if r.error == "" { box_pasted(mut s, at, if chat == "find" { .Find } else { .Said }, r.body) }; return }
+    if op == "picture" { photo_here(mut s, chat, r); return }
+    if op == "dir" { dir_said(mut s, chat, r); return }
+    if op == "face" { s.face_came(chat, r); return }
+    let x = client.Send { host: r.host.clone(), chat: chat.clone(), op: op.clone(), body: "" }
+    if op == "start" && (r.op == "err" || r.op == "lost") {
+        let i = s.seat(at)
+        s.seats[i].sidebar.set.pending = .None
+        changed(mut s, i)
+        s.app.chat_unmade(r.host, unmade(chat), r.error)
+        if s.here(at).id == unmade(chat) { open(mut s, at, r.host, chat) }
+    }
+    if r.op == "err" || r.op == "lost" {
+        s.areas.sidebar.waits.retain(|w| w.0 != chat)
+        s.areas.sidebar.trashed.retain(|t| t.0 != chat)
+        let e = wire.Error.read(std.json.Cursor.new(r.body))
+        if op == "rotate" && e.code is .BackgroundRunning {
+            if client.RowFacts.of(s.app.hosts, r.host, chat, 0) is .Some(f) {
+                let (head, body, yes, again) = f.anyway(if demoted { .Demote } else { .Rotate }, e.detail)
+                ask_about(mut s, at, Asking { head, body, yes, danger: true, sends: [again] }, "")
+                return
+            }
+        }
+        s.toast(at, if op == "bot" { words.bot_settings.failed(r.error) } else { x.refused(s.app.hosts, r.error) })
+        return
+    }
+    if op == "start" { begun(mut s, at, r.host, chat, wire.Started.read(std.json.Cursor.new(r.body)).session.id) }
+    else if op == "nest" {
+        let to: Vec<(str, str)> = [w.clone() for w in s.areas.sidebar.waits if w.0 == chat]
+        for w in to { put_in(mut s, at, [w.0.clone()], w.1) }
+        s.areas.sidebar.waits.retain(|w| w.0 != chat)
+    } else if op == "delete" {
+        let d = wire.Deleted.read(std.json.Cursor.new(r.body))
+        if d.kept_in != "" { s.toast(at, client.kept_words(words.trash.this_session(), d.kept_in)) }
+        trashed(mut s, r.host, chat)
+    }
+}
+
+// ---- dragging
+
+/// A row's held at a point: which chat or group it's over, of those it can be let go on.
+fn drag(mut s: views.Model, at: views.At, key: str, x: f32, y: f32) {
+    let i = s.seat(at)
+    let d = s.seats[i].sidebar.drag.clone()
+    if !d.moving {
+        if key == "" { return }
+        d = Drag { key: key.clone(), moving: true, what: s.seats[i].sidebar.picks.dragged(key) }
+    }
+    d.x = x
+    d.y = y
+    d.over = ""
+    d.group = .None
+    let r = s.seats[i].sidebar.at
+    if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h {
+        let n = row_at(s.seats[i].sidebar.tops, y - r.y + s.seats[i].sidebar.top)
+        if n < s.seats[i].sidebar.rows.len() { if client.can_drop(s.seats[i].sidebar.rows, d.what, n) { d.over = s.seats[i].sidebar.rows[n].key.clone() } }
+    } else if x >= r.x && x < r.x + r.w && y >= r.y + r.h {
+        // The groups come in under the list, which gives them room.
+        let all = drop_groups(s)
+        let n = ((y - r.y - r.h - 5.0) / ROW)
+        if n >= 0.0 && n < all.len().to_f32() { d.group = .Some(all[n.to_u64()].clone()) }
+    }
+    s.seats[i].sidebar.drag = move d
+}
+
+/// Let go: under the chat it's over, or in the group.
+fn drop_there(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let d = std.mem.replace(mut s.seats[i].sidebar.drag, Drag {})
+    if d.over != "" {
+        if s.seats[i].sidebar.rows.find_index(|r| r.key == d.over) is .Some(n) {
+            let (sends, said) = client.drop_on(s.seats[i].sidebar.rows, d.what, n)
+            for x in sends { send(mut s, at, x) }
+            if said != "" { s.toast(at, said) }
+        }
+    } else if d.group is .Some(g) {
+        let (now, first, said) = client.drop_in_group(s.app.hosts, d.what)
+        put_in(mut s, at, now, g)
+        for x in first { s.areas.sidebar.waits.push((x.chat.clone(), g.clone())); send(mut s, at, x) }
+        if said != "" { s.toast(at, said) }
+    } else { return }
+    s.seats[i].sidebar.picks.clear()
+    changed(mut s, i)
+}

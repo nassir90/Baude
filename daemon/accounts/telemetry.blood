@@ -1,0 +1,728 @@
+/// The host's telemetry: what apps on its machine tell it, its own turns, and all of it read back. Kept in its own folder
+/// only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time here, a row a line), telemetry/errors.json and
+/// telemetry/state.json. Told by anybody who hasn't Host Write here it's answered as kept, and isn't.
+namespace daemon.accounts
+
+const KINDS: [(str, i64); 7] = [("events", 400), ("metrics", 90), ("profiles", 30), ("errors", 90), ("counters", 90), ("links", 90), ("memory", 90)]
+const PROFILED: [str; 3] = ["host", "baude", "record"]
+const ROWS_MAX: u64 = 1000
+const READ_LIMIT: i64 = 5000
+const TEXT_MAX: u64 = 200
+const COUNTS_MAX: u64 = 2000
+const LINES_MAX: u64 = 200
+const ERRORS_KEPT: u64 = 1000
+const ERRORS_TOLD: u64 = 500
+const ERROR_TEXT: u64 = 300
+const SENDERS_KEPT: u64 = 5
+
+const PLACES: [str; 4] = ["direct", "lan", "relay", "mesh"]
+const REASONS: [str; 12] = ["let_go", "silent", "eof", "server_closed", "socket", "timeout", "refused", "dns", "auth", "key", "no_route", "hello_refused"]
+const CAUSES: [str; 6] = ["network_lost", "network_changed", "frozen", "idle", "background", "screen_off"]
+
+pub struct Tel {
+    pub on: bool = true
+    pub profiling: bool = false
+    pub tracing: bool = false
+    pub machine: bool = true
+    /// The functions named to profile, by app.
+    pub named: Map<str, Vec<str>> = Map.new()
+    /// Why an app couldn't profile, as it last said.
+    pub troubles: Map<str, str> = Map.new()
+    /// The chat in front in each app here: its process, and the chat's host and id.
+    pub fronts: Vec<(i64, str, str)> = []
+    /// Errors kept, as errors.json has them; read the first time they're wanted.
+    pub errors: Option<Vec<ErrorRow>> = .None
+    pub errors_due: bool = false
+    /// Rows are being put on their files, and those that wait for that: two at one file would each mend it under the other when the disk's full.
+    pub putting: bool = false
+    pub to_put: Vec<(str, f64, str)> = []
+    /// The day old files were last cleared away.
+    pub pruned: str = ""
+}
+
+/// An error kept: `rest` is its whole row.
+pub struct ErrorRow { pub key: str, pub count: i64, pub first: f64, pub last: f64, pub rest: std.json.Value }
+
+pub fn telemetry_dir(h: daemon.Host) -> str { daemon.join(h.dir, "telemetry") }
+
+pub fn telemetry_start(mut h: daemon.Host) needs { daemon.Starting } {
+    let c = daemon.cursor(text_of("${telemetry_dir(h)}/state.json"))
+    let t = Tel { on: daemon.opt_flag(c, "on") ?? true, profiling: daemon.flag_at(c, "line_profiling"), tracing: daemon.flag_at(c, "trace_memory") }
+    t.machine = daemon.opt_flag(c, "machine") ?? t.on
+    if daemon.node_at(c, "named") is .Some(n) {
+        let it = n
+        while daemon.next_field(mut it) is .Some(f) { if profiled(daemon.key_of(f)) { t.named.insert(daemon.key_of(f), texts_in(f.value)) } }
+    }
+    h.accounts.tel = move t
+    read_errors(mut h)
+}
+
+priv fn profiled(app: str) -> bool { app == "host" || app == "baude" || app == "record" }
+
+priv fn texts_in(c: std.json.Cursor) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = c
+    if !(daemon.kind_of(c) is .Array) { return out }
+    while daemon.next_of(mut it) is .Some(x) { if daemon.as_text(x) is .Some(t) { out.push(t) } }
+    out
+}
+
+/// As the wire's TelemetryState has it.
+pub fn telemetry_state(h: daemon.Host) -> str {
+    said_of_state(h.accounts.tel, h.accounts.sampler.picked)
+}
+
+priv fn said_of_state(t: Tel, picked: Map<str, str>) -> str {
+    let f = daemon.Fields.new()
+    f.flag("on", t.on)
+    f.flag("line_profiler", true)
+    f.flag("line_profiling", t.profiling)
+    f.flag("trace_memory", t.tracing)
+    let each: Vec<str> = []
+    for app in PROFILED {
+        let named = t.named.get_view_str(app)
+        let p = daemon.Fields.new()
+        let picks = if named is .Some(_) { "[]" } else { picked.get_cloned_str(app) ?? "[]" }
+        let functions: Vec<str> = []
+        let it = daemon.cursor(picks)
+        while daemon.next_of(mut it) is .Some(x) { functions.push(daemon.text_at(x, "function")) }
+        p.text("app", app)
+        p.raw("functions", if named is .Some(n) { daemon.quoted_all(n) } else { daemon.quoted_all(functions) })
+        p.flag("default", named is .None)
+        p.opt_text("error", if app == "host" { .None } else { t.troubles.get_cloned_str(app) })
+        p.raw("picked", picks)
+        each.push(p.finish())
+    }
+    f.raw("profiling", "[${std.text.join(each, ",")}]")
+    f.flag("machine", t.machine)
+    f.finish()
+}
+
+/// The chats in front in the apps on this machine (Info's front): its own operator's.
+pub fn telemetry_front(h: daemon.Host) -> str {
+    let all: Vec<str> = []
+    for x in h.accounts.tel.fronts {
+        let f = daemon.Fields.new()
+        f.text("host", x.1)
+        f.text("session", x.2)
+        f.opt_text("operator", if h.core.access.owner == "" { .None } else { .Some(h.core.access.owner.clone()) })
+        let one = f.finish()
+        if !all.contains(one) { all.push(one) }
+    }
+    all.sort()
+    "[${std.text.join(all, ",")}]"
+}
+
+// Rows as they're kept
+
+priv enum How { At, Must, Text, OrNull, Seconds, Count, Flag, Word { of: Vec<str> }, Raw }
+
+priv fn put_field(mut f: daemon.Fields, c: std.json.Cursor, key: str, how: How) {
+    match how {
+        .At => f.num(key, places(daemon.opt_num(c, key) ?? 0.0, 1000.0)),
+        .Must => f.text(key, cut(daemon.text_at(c, key), TEXT_MAX)),
+        .Text => { let t = daemon.text_at(c, key); if t != "" { f.text(key, cut(t, TEXT_MAX)) } }
+        .OrNull => { let t = daemon.text_at(c, key); f.opt_text(key, if t == "" { .None } else { .Some(cut(t, TEXT_MAX)) }) }
+        .Seconds => if daemon.opt_num(c, key) is .Some(n) { if n >= 0.0 { f.num(key, places(n, 1000.0)) } },
+        .Count => if daemon.opt_int(c, key) is .Some(n) { if n >= 0 { f.int(key, n) } },
+        .Flag => if daemon.opt_flag(c, key) is .Some(b) { f.flag(key, b) },
+        .Word { of } => { let t = daemon.text_at(c, key); if of.contains(t) { f.text(key, t) } }
+        .Raw => if daemon.node_at(c, key) is .Some(v) { f.raw(key, daemon.raw_of(v)) },
+    }
+}
+
+/// The code that made a row: its commit (12 characters) and wire version.
+pub struct Ver { pub commit: str = "", pub wire: Option<i64> = .None }
+
+priv fn put_ver(mut f: daemon.Fields, v: Ver) {
+    f.opt_text("commit", if v.commit == "" { .None } else { .Some(cut(v.commit, 12)) })
+    f.raw("wire", if v.wire is .Some(n) { "${n}" } else { "null" })
+}
+
+/// A told event, `.None` for one with no host or chat. (Whose a turn was is this host's to say: one told has none.)
+fn event_row(c: std.json.Cursor, app: str, v: Ver) -> Option<str> {
+    if daemon.text_at(c, "host") == "" || daemon.text_at(c, "session") == "" { return .None }
+    let f = daemon.Fields.new()
+    put_field(mut f, c, "at", .At)
+    f.text("app", app)
+    put_field(mut f, c, "kind", .Must)
+    put_field(mut f, c, "host", .Must)
+    put_field(mut f, c, "session", .Must)
+    put_field(mut f, c, "seconds", .Seconds)
+    for key in ["turn", "model", "effort"] { put_field(mut f, c, key, .Text) }
+    for key in ["tokens_input", "tokens_cache_write", "tokens_cache_read", "tokens_out", "tokens_in"] { put_field(mut f, c, key, .Count) }
+    put_ver(mut f, v)
+    .Some(f.finish())
+}
+
+fn link_row(c: std.json.Cursor, app: str, v: Ver) -> str {
+    let f = daemon.Fields.new()
+    put_field(mut f, c, "at", .At)
+    f.text("app", if app == "baude" || app == "record" { app } else { "phone" })
+    put_field(mut f, c, "kind", .Must)
+    put_field(mut f, c, "host", .Text)
+    put_field(mut f, c, "name", .Text)
+    put_field(mut f, c, "place", .Word { of: [x.clone() for x in PLACES] })
+    put_field(mut f, c, "reason", .Word { of: [x.clone() for x in REASONS] })
+    put_field(mut f, c, "cause", .Word { of: [x.clone() for x in CAUSES] })
+    put_field(mut f, c, "error", .Text)
+    put_field(mut f, c, "said", .Text)
+    put_field(mut f, c, "up_seconds", .Seconds)
+    put_field(mut f, c, "down_seconds", .Seconds)
+    put_field(mut f, c, "attempts", .Count)
+    put_field(mut f, c, "network", .Text)
+    put_field(mut f, c, "network_before", .Text)
+    for key in ["screen", "front", "idle"] { put_field(mut f, c, key, .Flag) }
+    put_field(mut f, c, "frozen_seconds", .Seconds)
+    put_ver(mut f, v)
+    put_field(mut f, c, "trace", .Text)
+    f.finish()
+}
+
+/// The first `most` of a list's items, each as `kept` writes it ("": left out).
+priv fn some_of(c: std.json.Cursor, key: str, most: u64, kept: std.json.Cursor -> str) -> str {
+    let out: Vec<str> = []
+    if daemon.node_at(c, key) is .Some(l) {
+        let (it, n): (std.json.Cursor, u64) = (l, 0)
+        if daemon.kind_of(l) is .Array {
+            while daemon.next_of(mut it) is .Some(x) { if n == most { break }; n += 1; let row = kept(x); if row != "" { out.push(row) } }
+        }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A row with one of its texts cut: to its first characters, or (`end`) its last.
+priv fn cut_field(x: std.json.Cursor, key: str, most: u64, end: bool = false) -> str {
+    let t = daemon.text_at(x, key)
+    let n = std.text.char_count(t)
+    if n <= most { return daemon.raw_of(x) }
+    let kept = cut(t, most)
+    if end { kept = t[cut(t, n - most).len..t.len].clone() }
+    daemon.set_field(daemon.raw_of(x), key, daemon.quoted(kept))
+}
+
+/// A count: what a function took by itself and in what, and how a program ended, only of those.
+fn count_row(x: std.json.Cursor) -> str {
+    let (kind, name) = (daemon.text_at(x, "kind"), cut(daemon.text_at(x, "name"), TEXT_MAX))
+    if name == "" || daemon.int_at(x, "count") < 0 { return "" }
+    // (a part said by its copy's key)
+    if kind == "part" || kind == "menu" { name = daemon.machine.counted_name(name) }
+    let f = daemon.Fields.new()
+    f.text("kind", kind)
+    f.text("name", name)
+    f.int("count", daemon.int_at(x, "count"))
+    f.num("seconds", places(daemon.num_at(x, "seconds"), 1000000.0))
+    f.opt_num("max", if daemon.opt_num(x, "max") is .Some(m) { .Some(places(m, 1000000.0)) } else { .None })
+    if kind == "function" && daemon.opt_num(x, "own") is .Some(own) {
+        f.num("own", places(if own > 0.0 { own } else { 0.0 }, 1000000.0))
+        f.raw("within", some_of(x, "within", 3, { w => within_row(w) }))
+    }
+    if kind == "subprocess" { put_field(mut f, x, "failures", .Raw) }
+    f.finish()
+}
+priv fn within_row(w: std.json.Cursor) -> str {
+    let f = daemon.Fields.new()
+    f.text("kind", daemon.text_at(w, "kind"))
+    f.text("name", cut(daemon.text_at(w, "name"), TEXT_MAX))
+    f.num("seconds", places(daemon.num_at(w, "seconds"), 1000000.0))
+    f.finish()
+}
+
+/// A line of a profile.
+priv fn line_row(x: std.json.Cursor) -> str {
+    let f = daemon.Fields.new()
+    f.text("file", cut(daemon.text_at(x, "file"), TEXT_MAX))
+    put_field(mut f, x, "line", .Raw)
+    f.text("function", cut(daemon.text_at(x, "function"), TEXT_MAX))
+    f.opt_text("code", if daemon.opt_text(x, "code") is .Some(t) { .Some(cut(t, TEXT_MAX)) } else { .None })
+    put_field(mut f, x, "hits", .Raw)
+    put_field(mut f, x, "seconds", .Raw)
+    f.finish()
+}
+
+/// A told row of counts, a line profile or a memory snapshot: its lists held to what's kept; `.None` for an empty one.
+fn bulk_row(c: std.json.Cursor, kind: str, app: str, v: Ver) -> Option<str> {
+    let f = daemon.Fields.new()
+    put_field(mut f, c, "at", .At)
+    if kind != "memory" { put_field(mut f, c, "from", .At) }
+    f.text("app", app)
+    if kind == "counters" {
+        let all = some_of(c, "counts", COUNTS_MAX, { x => count_row(x) })
+        if all == "[]" { return .None }
+        f.raw("counts", all)
+    } else if kind == "profiles" {
+        let all = some_of(c, "lines", LINES_MAX, { x => line_row(x) })
+        if all == "[]" { return .None }
+        f.raw("lines", all)
+        f.raw("picked", some_of(c, "picked", 8, { x => cut_field(x, "function", 400) }))
+    } else {
+        put_field(mut f, c, "pid", .Raw)
+        if daemon.opt_num(c, "took") is .Some(s) && s >= 0.0 { f.num("took", places(s, 10000.0)) }
+        for key in ["objects", "trim"] { put_field(mut f, c, key, .Raw) }
+        f.raw("totals", some_of(c, "totals", 40, { x => cut_field(x, "name", 120) }))
+        f.raw("held", some_of(c, "held", 60, { x => cut_field(x, "name", 120) }))
+        if daemon.node_at(c, "sites") is .Some(_) { f.raw("sites", some_of(c, "sites", 25, { x => cut_field(x, "where", 120, true) })) }
+    }
+    put_ver(mut f, v)
+    if kind != "profiles" { put_field(mut f, c, "span", .Raw) }
+    .Some(f.finish())
+}
+
+// Errors
+
+priv fn hex_id(s: str, most: u64) -> bool {
+    if s.len != most { return false }
+    let some = false
+    for i in 0..s.len { let b = s.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f') { return false }; if b != '0' { some = true } }
+    some
+}
+
+priv fn sender_key(c: std.json.Cursor) -> str { "${daemon.text_at(c, "app")}\n${daemon.text_at(c, "host")}\n${daemon.text_at(c, "commit")}" }
+
+/// A trace as it's kept: its ids, the span it came under (null for none), and who sent it.
+fn trace_row(t: std.json.Cursor) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", daemon.text_at(t, "id"))
+    f.text("span", daemon.text_at(t, "span"))
+    let parent = daemon.text_at(t, "parent")
+    f.opt_text("parent", if hex_id(parent, 16) { .Some(parent) } else { .None })
+    let none = "{}"
+    f.raw("from", sent_by(if daemon.node_at(t, "from") is .Some(x) { x } else { daemon.cursor(none) }).finish())
+    f.finish()
+}
+
+/// Who sent it, as kept: its app ("?" for none), host, process and commit, with a trace, how often and when last.
+priv fn sender_row(c: std.json.Cursor, trace: str, count: i64, last: f64) -> str {
+    let f = sent_by(c)
+    f.opt_text("trace", if hex_id(trace, 32) { .Some(trace.clone()) } else { .None })
+    f.int("count", count)
+    f.num("last", places(last, 1000.0))
+    f.finish()
+}
+
+priv fn sent_by(c: std.json.Cursor) -> daemon.Fields {
+    let f = daemon.Fields.new()
+    let app = daemon.text_at(c, "app")
+    f.text("app", if app == "" { "?" } else { cut(app, TEXT_MAX) })
+    put_field(mut f, c, "host", .OrNull)
+    f.raw("pid", if daemon.opt_int(c, "pid") is .Some(n) { "${n}" } else { "null" })
+    let commit = daemon.text_at(c, "commit")
+    f.opt_text("commit", if commit == "" { .None } else { .Some(cut(commit, 12)) })
+    f
+}
+
+/// Two lists of senders (JSON lists) as one: each one's counts added, its latest process and trace, the latest five.
+fn merged_senders(old: str, new: str) -> str {
+    let rows: Vec<(str, str, i64, f64)> = []
+    for text in [new.clone(), old.clone()] {
+        let it = daemon.cursor(text)
+        if !(daemon.kind_of(it) is .Array) { continue }
+        while daemon.next_of(mut it) is .Some(s) {
+            let (n, last, key) = (daemon.int_at(s, "count"), daemon.num_at(s, "last"), sender_key(s))
+            if n < 1 { continue }
+            let at = rows.find_index({ r => r.0 == key }) ?? rows.len()
+            if at == rows.len() { rows.push((key, daemon.raw_of(s), n, last)); continue }
+            let r = rows[at].clone()
+            rows[at] = (key, if last > r.3 { daemon.raw_of(s) } else { r.1 }, r.2 + n, if last > r.3 { last } else { r.3 })
+        }
+    }
+    rows.sort_by { a, b => if a.3 > b.3 { .Less } else if a.3 < b.3 { .Greater } else { .Equal } }
+    rows.truncate(SENDERS_KEPT)
+    let out: Vec<str> = []
+    for r in rows { let c = daemon.cursor(r.1); out.push(sender_row(c, daemon.text_at(c, "trace"), r.2, r.3)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// A told error as it's kept, `.None` for one with no fingerprint, type or count.
+fn error_row(c: std.json.Cursor, app: str, v: Ver) -> Option<ErrorRow> {
+    let count = daemon.int_at(c, "count")
+    let print = cut(daemon.text_at(c, "fingerprint"), TEXT_MAX)
+    if print == "" || daemon.text_at(c, "type") == "" || count < 1 { return .None }
+    let (first, last) = (places(daemon.num_at(c, "first"), 1000.0), places(daemon.num_at(c, "last"), 1000.0))
+    let f = daemon.Fields.new()
+    f.text("app", app)
+    put_field(mut f, c, "kind", .Must)
+    f.text("fingerprint", print)
+    put_field(mut f, c, "type", .Must)
+    f.text("message", cut(daemon.text_at(c, "message"), ERROR_TEXT))
+    put_field(mut f, c, "file", .OrNull)
+    f.raw("line", if daemon.opt_int(c, "line") is .Some(n) { "${n}" } else { "null" })
+    put_field(mut f, c, "function", .OrNull)
+    let stack: Vec<str> = if daemon.node_at(c, "stack") is .Some(s) { [cut(x, TEXT_MAX) for x in texts_in(s)] } else { [] }
+    let tail: Vec<str> = []
+    for i in 0..stack.len() { if stack.len() - i <= 20 { tail.push(stack[i].clone()) } }
+    f.raw("stack", daemon.quoted_all(tail))
+    f.int("count", count)
+    f.num("first", first)
+    f.num("last", last)
+    // (its own commit and wire where it says either, else the teller's)
+    let said = daemon.text_at(c, "commit") != "" || daemon.opt_int(c, "wire") is .Some(_)
+    let commit = if said { cut(daemon.text_at(c, "commit"), TEXT_MAX) } else { cut(v.commit, 12) }
+    let wire = if said { daemon.opt_int(c, "wire") } else { v.wire }
+    f.opt_text("commit", if commit == "" { .None } else { .Some(commit.clone()) })
+    f.raw("wire", if wire is .Some(n) { "${n}" } else { "null" })
+    let first_commit = daemon.text_at(c, "first_commit")
+    if first_commit == "" { first_commit = commit }
+    f.opt_text("first_commit", if first_commit == "" { .None } else { .Some(cut(first_commit, TEXT_MAX)) })
+    for key in ["screen", "part", "wire_op"] { put_field(mut f, c, key, .OrNull) }
+    f.raw("code", if daemon.node_at(c, "code") is .Some(x) { daemon.raw_of(x) } else { "null" })
+    let trace = "null"
+    if daemon.node_at(c, "trace") is .Some(t) { if hex_id(daemon.text_at(t, "id"), 32) && hex_id(daemon.text_at(t, "span"), 16) { trace = trace_row(t) } }
+    f.raw("trace", trace)
+    f.raw("senders", merged_senders("[]", if daemon.node_at(c, "senders") is .Some(s) { daemon.raw_of(s) } else { "[]" }))
+    let crumbs: Vec<str> = []
+    if daemon.node_at(c, "crumbs") is .Some(l) {
+        let it = l
+        while daemon.next_of(mut it) is .Some(x) {
+            let o = daemon.Fields.new()
+            put_field(mut o, x, "at", .At)
+            put_field(mut o, x, "action", .Must)
+            for key in ["screen", "part", "widget"] { put_field(mut o, x, key, .OrNull) }
+            crumbs.push(o.finish())
+        }
+    }
+    let late: Vec<str> = []
+    for i in 0..crumbs.len() { if crumbs.len() - i <= 8 { late.push(crumbs[i].clone()) } }
+    f.raw("crumbs", "[${std.text.join(late, ",")}]")
+    .Some(ErrorRow { key: "${app}:${print}", count, first, last, rest: daemon.js.parse(f.finish()) ?? daemon.js.null() })
+}
+
+priv fn read_errors(mut h: daemon.Host) needs { daemon.Starting } {
+    if h.accounts.tel.errors is .Some(_) { return }
+    let out: Vec<ErrorRow> = []
+    if daemon.node_at(daemon.cursor(text_of("${telemetry_dir(h)}/errors.json")), "errors") is .Some(l) {
+        let it = l
+        while daemon.next_of(mut it) is .Some(e) {
+            let (app, print) = (daemon.text_at(e, "app"), daemon.text_at(e, "fingerprint"))
+            if app == "" || print == "" { continue }
+            out.push(ErrorRow { key: "${app}:${print}", count: daemon.int_at(e, "count"), first: daemon.num_at(e, "first"), last: daemon.num_at(e, "last"), rest: daemon.js.parse(daemon.raw_of(e)) ?? daemon.js.null() })
+        }
+    }
+    h.accounts.tel.errors = .Some(move out)
+}
+
+/// Errors added to those kept: one there already counted on, and said as it was last.
+fn add_errors(mut all: Vec<ErrorRow>, rows: Vec<ErrorRow>) {
+    for r in rows {
+        let at = all.find_index({ e => e.key == r.key }) ?? all.len()
+        if at == all.len() { all.push(r.clone()); continue }
+        let was = all[at].clone()
+        let senders = merged_senders(raw_in(was.rest, "senders"), raw_in(r.rest, "senders"))
+        let latest = r.last >= was.last
+        let now = if latest { r.rest.clone() } else { was.rest.clone() }
+        if latest { for key in ["kind", "type", "first_commit"] { if was.rest.get_view(key) is .Some(v) { daemon.js.put(mut now, key, v.to_owned()) } } }
+        let (count, first, last) = (was.count + r.count, if r.first < was.first { r.first } else { was.first }, if latest { r.last } else { was.last })
+        daemon.js.put(mut now, "count", daemon.js.i(count))
+        daemon.js.put(mut now, "first", std.json.Value.from_f64(first))
+        daemon.js.put(mut now, "last", std.json.Value.from_f64(last))
+        daemon.js.put(mut now, "senders", daemon.js.parse(senders) ?? daemon.js.null())
+        all[at] = ErrorRow { key: was.key.clone(), count, first, last, rest: move now }
+    }
+    if all.len() > ERRORS_KEPT {
+        all.sort_by { a, b => if a.last > b.last { .Less } else if a.last < b.last { .Greater } else { .Equal } }
+        all.truncate(ERRORS_KEPT)
+    }
+}
+
+priv fn raw_in(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { daemon.js.line_of(x) } else { "[]" } }
+
+/// errors.json written, a second after the first of them came.
+pub fn flush_errors(mut h: daemon.Host) needs { daemon.Here } {
+    h.accounts.tel.errors_due = false
+    let old = h.now - 90.0 * 86400.0
+    let lines: Vec<str> = []
+    let .Some(all) = h.accounts.tel.errors.clone() else { return }
+    all.retain { e => e.last >= old }
+    for e in all { lines.push(daemon.js.line_of(e.rest)) }
+    h.accounts.tel.errors = .Some(all)
+    let _ = h.job("telemetry", .Accounts { work: .Errors { dir: telemetry_dir(h), text: "{\"errors\":[${std.text.join(lines, ",")}]}" } })
+}
+
+// Told, and kept
+
+/// What an app told, answered as kept whoever told it.
+pub fn telemetry_op(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { daemon.Here } {
+    if h.level(who.conn).has(.HostWrite) { keep_told(mut h, c) }
+    h.reply_line(who, "{\"op\":\"telemetry_kept\"}")
+}
+
+priv fn keep_told(mut h: daemon.Host, c: std.json.Cursor) needs { daemon.Here } {
+    let app = daemon.text_at(c, "app")
+    let own = app == "baude" || app == "record"
+    if !own && app != "phone" && app != "emission" { return }
+    heard_from(mut h, daemon.int_at(c, "pid"), app)
+    if own {
+        let (said, was) = (daemon.text_at(c, "profile_error"), h.accounts.tel.troubles.get_cloned_str(app) ?? "")
+        if said != was { if said == "" { let _ = h.accounts.tel.troubles.remove(app) } else { h.accounts.tel.troubles.insert(app.clone(), said) }; h.info_changed() }
+    }
+    if !h.accounts.tel.on { return }
+    let v = Ver { commit: daemon.text_at(c, "commit"), wire: daemon.opt_int(c, "wire") }
+    let errors: Vec<ErrorRow> = []
+    if daemon.node_at(c, "errors") is .Some(l) {
+        let (it, n): (std.json.Cursor, u64) = (l, 0)
+        while daemon.next_of(mut it) is .Some(e) { if n == ERRORS_TOLD { break }; n += 1; if error_row(e, app, v) is .Some(r) { errors.push(r.clone()) } }
+    }
+    keep_errors(mut h, errors)
+    if !own && app != "phone" { return }
+    let rows: Vec<(str, f64, str)> = []
+    for kind in ["links", "events"] {
+        let .Some(l) = daemon.node_at(c, kind) else { continue }
+        let (it, n): (std.json.Cursor, u64) = (l, 0)
+        while daemon.next_of(mut it) is .Some(x) {
+            if n == ROWS_MAX { break }
+            n += 1
+            let row: Option<str> = if kind == "links" { .Some(link_row(x, app, v)) } else { event_row(x, app, v) }
+            if row is .Some(r) { rows.push((kind.clone(), daemon.num_at(x, "at"), r.clone())) }
+            if kind == "events" { follow_front(mut h, daemon.int_at(c, "pid"), x) }
+        }
+    }
+    for (key, kind) in [("counters", "counters"), ("profile", "profiles"), ("memory", "memory")] {
+        if key != "counters" && !own { continue }
+        let .Some(x) = daemon.node_at(c, key) else { continue }
+        if bulk_row(x, kind, app, v) is .Some(r) { rows.push((kind.clone(), daemon.num_at(x, "at"), r.clone())) }
+    }
+    keep_rows(mut h, rows)
+}
+
+/// Errors added to those kept, written in a second.
+fn keep_errors(mut h: daemon.Host, errors: Vec<ErrorRow>) needs { daemon.Here } {
+    if errors.len() == 0 { return }
+    if std.mem.take(mut h.accounts.tel.errors) is .Some(had) {
+        let all = had.clone()
+        add_errors(mut all, errors)
+        h.accounts.tel.errors = .Some(move all)
+    }
+    if !h.accounts.tel.errors_due { h.accounts.tel.errors_due = true; h.after(.Accounts, "errors", 1000) }
+}
+
+priv fn follow_front(mut h: daemon.Host, pid: i64, x: std.json.Cursor) {
+    let kind = daemon.text_at(x, "kind")
+    let (host, session) = (daemon.text_at(x, "host"), daemon.text_at(x, "session"))
+    let at = h.accounts.tel.fronts.find_index({ f => f.0 == pid }) ?? h.accounts.tel.fronts.len()
+    let there = at < h.accounts.tel.fronts.len()
+    let same = there && h.accounts.tel.fronts[at].1 == host && h.accounts.tel.fronts[at].2 == session
+    if kind == "chat_front" && !same {
+        if there { h.accounts.tel.fronts[at] = (pid, host, session) } else { h.accounts.tel.fronts.push((pid, host, session)) }
+        h.info_changed()
+    } else if kind == "chat_left" && same { let _ = h.accounts.tel.fronts.try_remove(at); h.info_changed() }
+}
+
+/// Rows (a kind, a time, a line) put on their days' files by a job; the day's first also clears away what's too old.
+priv fn keep_rows(mut h: daemon.Host, rows: Vec<(str, f64, str)>) needs { daemon.Here } {
+    if rows.len() == 0 { return }
+    if h.accounts.tel.putting { for r in rows { h.accounts.tel.to_put.push(r.clone()) }; return }
+    h.accounts.tel.putting = true
+    let files: Vec<(str, str)> = []
+    for r in rows {
+        let path = "${r.0}/${day_of(r.1)}.jsonl"
+        let at = files.find_index({ f => f.0 == path }) ?? files.len()
+        if at == files.len() { files.push((path, "")) }
+        files[at] = (files[at].0.clone(), "${files[at].1}${r.2}\n")
+    }
+    let today = day_of(h.now)
+    let prune = h.accounts.tel.pruned != today
+    h.accounts.tel.pruned = today.clone()
+    let _ = h.job("telemetry", .Accounts { work: .Rows { dir: telemetry_dir(h), files: move files, today: if prune { today } else { "" } } })
+}
+
+/// Those are on their files: the ones that waited.
+fn rows_put(mut h: daemon.Host) needs { daemon.Here } {
+    h.accounts.tel.putting = false
+    keep_rows(mut h, std.mem.replace(mut h.accounts.tel.to_put, []))
+}
+
+/// A turn of a chat here ended, by its agent's result: a row of the host's own, with whose message began it.
+pub fn turn_ended(mut h: daemon.Host, id: str, m: std.json.Cursor) needs { daemon.Here } {
+    if !h.accounts.tel.on { return }
+    let .Some(i) = h.chats.at(id) else { return }
+    let meta = h.chats.all[i].meta
+    let t = turn_of(m, meta.model ?? "")
+    t.at = h.now
+    t.host = h.id.clone()
+    t.session = id.clone()
+    t.effort = meta.effort.clone()
+    t.operator = meta.turn_by.clone()
+    keep_rows(mut h, [("events", t.at, t.write(h.commit, daemon.constants.VERSION))])
+}
+
+/// Days from 1970 to a "YYYY-MM-DD", `.None` for anything else.
+fn day_number(day: str) -> Option<i64> {
+    if day.len != 10 || day.byte(4) != '-' || day.byte(7) != '-' { return .None }
+    let y = daemon.parse_int(day[0..4])?
+    let m = daemon.parse_int(day[5..7])?
+    let d = daemon.parse_int(day[8..10])?
+    let y2 = if m <= 2 { y - 1 } else { y }
+    let era = y2 / 400
+    let yoe = y2 - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    .Some(era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468)
+}
+
+/// The job that puts rows on their files, and clears away days older than they're kept.
+pub fn write_rows(dir: str, files: Vec<(str, str)>, today: str) needs { daemon.Away } {
+    for f in files {
+        let path = "${dir}/${f.0}"
+        try {
+            daemon.make_private_dir(dir)?
+            daemon.make_private_dir(daemon.parent(path))?
+            daemon.add_text(path, f.1)?
+        } catch { _ => {} }
+    }
+    let .Some(now) = day_number(today) else { return }
+    roll_days(dir, now)
+    for k in KINDS {
+        let names = try { std.sys.Fs.list("${dir}/${k.0}")? } catch { _ => continue }
+        for e in names {
+            if !e.name.ends_with(".jsonl") { continue }
+            if day_number(e.name[0..e.name.len - 6]) is .Some(day) { if now - day > k.1 { try { std.sys.Fs.remove("${dir}/${k.0}/${e.name}")? } catch { _ => {} } } }
+        }
+    }
+}
+
+pub fn write_errors(dir: str, text: str) needs { daemon.Away } {
+    try { daemon.make_private_dir(dir)?; let _ = daemon.write_whole("${dir}/errors.json", text, 0, false)? } catch { _ => {} }
+}
+
+// Switched, and read back
+
+pub fn telemetry_set(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { daemon.Here } {
+    let was = (h.accounts.tel.on, h.accounts.tel.machine)
+    if daemon.opt_flag(c, "on") is .Some(on) { h.accounts.tel.on = on; if !on { h.accounts.tel.fronts = [] } }
+    if daemon.opt_flag(c, "machine") is .Some(on) { h.accounts.tel.machine = on }
+    if daemon.opt_flag(c, "line_profiling") is .Some(on) { h.accounts.tel.profiling = on }
+    if daemon.opt_flag(c, "trace_memory") is .Some(on) { h.accounts.tel.tracing = on }
+    let app = daemon.text_at(c, "app")
+    if profiled(app) {
+        if daemon.flag_at(c, "default") {
+            let _ = h.accounts.tel.named.remove(app)
+            let _ = h.accounts.tel.troubles.remove(app)
+        } else if daemon.node_at(c, "functions") is .Some(l) {
+            let names: Vec<str> = []
+            for n in texts_in(l) { let t = n.trim(); if t != "" && !names.contains(t) { names.push(t) } }
+            h.accounts.tel.named.insert(app.clone(), move names)
+            let _ = h.accounts.tel.troubles.remove(app)
+        }
+    }
+    if h.accounts.tel.on != was.0 || h.accounts.tel.machine != was.1 { if !h.accounts.tel.on { h.accounts.sampler.cpu = Map.new() }; sample_again(mut h) }
+    if daemon.flag_at(c, "line_profiling") { let _ = h.job("aimed", .Accounts { work: .Aim { dir: telemetry_dir(h), now: h.now } }) }
+    let t = h.accounts.tel
+    let f = daemon.Fields.new()
+    f.flag("on", t.on)
+    f.flag("line_profiling", t.profiling)
+    let named: Vec<str> = []
+    for app in PROFILED { if t.named.get_view_str(app) is .Some(n) { named.push("${daemon.quoted(app)}:${daemon.quoted_all(n)}") } }
+    f.raw("named", "{${std.text.join(named, ",")}}")
+    f.flag("trace_memory", t.tracing)
+    f.flag("machine", t.machine)
+    let (dir, text) = (telemetry_dir(h), f.finish())
+    // (told only once it's there: else why it isn't)
+    let _ = h.must_put(.Whole { path: "${dir}/state.json", bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0 }, daemon.refusal(daemon.ITS_WORDS))
+    h.info_changed()
+    h.reply_line(who, "{\"op\":\"telemetry_set\",\"state\":${telemetry_state(h)}}")
+}
+
+/// What's asked of the files: a job's.
+pub struct Reading { pub dir: str, pub what: Vec<str>, pub from: f64, pub to: f64, pub limit: u64, pub now: f64, pub head: str, pub errors: Vec<ErrorRow>
+    /// For the local models loaded: the host's environment and home, and its chats on them (JSON).
+    pub vars: Map<str, str> = Map.new(), pub home: str = "", pub chats: str = "[]"
+}
+
+/// The chats here that run on a model of this machine's: a JSON list.
+fn on_local_models(h: daemon.Host) -> str {
+    let all: Vec<str> = []
+    for c in h.chats.all {
+        let model = c.meta.model ?? ""
+        if !model.starts_with("mlx-") && !model.starts_with("ollama/") { continue }
+        let .Some(a) = c.agent else { continue }
+        let f = daemon.Fields.new()
+        f.text("session", c.meta.id)
+        f.opt_text("title", c.name())
+        f.text("model", model)
+        f.raw("tokens", if daemon.opt_int(daemon.cursor(if c.meta.context == "" { "{}" } else { c.meta.context }), "totalTokens") is .Some(n) { "$n" } else { "null" })
+        f.int("pid", h.pid_of(a.child))
+        all.push(f.finish())
+    }
+    "[${std.text.join(all, ",")}]"
+}
+
+pub fn telemetry_read(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) needs { daemon.Here } {
+    let what: Vec<str> = if daemon.node_at(c, "what") is .Some(l) { texts_in(l) } else { [] }
+    let limit = daemon.opt_int(c, "limit") ?? READ_LIMIT
+    if limit < 1 { limit = 1 }
+    if limit > 100_000 { limit = 100_000 }
+    let r = Reading {
+        dir: telemetry_dir(h), what: what.clone(), from: daemon.num_at(c, "from"), to: daemon.opt_num(c, "to") ?? h.now, limit: limit.to_u64(), now: h.now,
+        head: "\"host\":${daemon.quoted(h.id)},\"state\":${telemetry_state(h)}", errors: [],
+    }
+    if what.contains("local_models") { r.vars = h.vars.clone(); r.home = h.home.clone(); r.chats = on_local_models(h) }
+    if what.contains("errors") { if h.accounts.tel.errors is .Some(all) { r.errors = all.clone() } }
+    let n = h.token()
+    h.accounts.asked.push((n, who.clone()))
+    // (what Baude takes of the disk: measured before the first answer, then again behind one once it's an hour old)
+    let measured = h.accounts.disk != ""
+    if measured { r.head = "${r.head},\"disk\":${h.accounts.disk}" }
+    let _ = h.job("telemetry_read:${n}", .Accounts { work: .Read { read: move r, disk: if measured { .None } else { .Some(weighing(h)) }, wait: !measured } })
+    if measured && !h.accounts.disk_now && h.mono - h.accounts.disk_at >= DISK_FRESH_MS { h.accounts.disk_now = true; let _ = h.job("weighed", .Accounts { work: .Weigh { of: weighing(h) } }) }
+}
+
+/// Each row of a kind from one time to another, a line at a time: no file's ever held whole.
+priv fn each_row(r: Reading, kind: str, each: ([u8], f64) -> ()) needs { daemon.Away } {
+    let keep: i64 = 90
+    for k in KINDS { if k.0 == kind { keep = k.1 } }
+    let days: Vec<str> = []
+    let at = if r.from < r.to - (keep + 1).to_f64() * 86400.0 { r.to - (keep + 1).to_f64() * 86400.0 } else { r.from }
+    if at < 0.0 { at = 0.0 }
+    while at < r.to { let d = day_of(at); if !days.contains(d) { days.push(d) }; at += 43200.0 }
+    let last = day_of(r.to)
+    if !days.contains(last) { days.push(last) }
+    for d in days {
+        let lines = try { daemon.Lines.open("${r.dir}/${kind}/${d}.jsonl", 0)? } catch { _ => continue }
+        while lines.next() is .Some(line) {
+            let n = if line.len() > 0 && line[line.len() - 1] == 10 { line.len() - 1 } else { line.len() }
+            let .Some(when) = daemon.opt_num(std.json.Cursor.new(line.view_of()[0..n]), "at") else { continue }
+            if when >= r.from && when <= r.to { each(line.view_of()[0..n], when) }
+        }
+        lines.close()
+    }
+}
+
+/// The job: telemetry_read's answer.
+pub fn read_back(r: Reading) -> str needs { daemon.Away } {
+    let short: Vec<str> = []
+    let out = "{\"op\":\"telemetry_read\",${r.head}"
+    for kind in ["events", "links", "metrics", "profiles", "memory", "counters"] {
+        if !r.what.contains(kind) { continue }
+        let rows: std.VecDeque<(f64, str)> = std.VecDeque.new<(f64, str)>()
+        each_row(r, kind) { (line: [u8], at: f64) -> () => rows.push_back((at, std.text.from_utf8_lossy(line))); if rows.len() > r.limit + 1 { let _ = rows.pop_front() } }
+        let all: Vec<(f64, str)> = []
+        while rows.pop_front() is .Some(x) { all.push(move x) }
+        all.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let skip: u64 = if all.len() > r.limit { all.len() - r.limit } else { 0 }
+        if skip > 0 { short.push(kind.clone()) }
+        out.push(",\"${kind}\":[")
+        for i in skip..all.len() { if i > skip { out.push(",") }; out.push(all[i].1) }
+        out.push("]")
+    }
+    if r.what.contains("usage") {
+        let turns: Vec<Turn> = []
+        each_row(r, "events") { (line: [u8], _: f64) -> () => if Turn.read(line) is .Some(t) { turns.push(t.clone()) } }
+        out.push(",\"usage\":${usage_of(turns, r.now)}")
+    }
+    if r.what.contains("errors") {
+        let rows: Vec<ErrorRow> = []
+        for e in r.errors { if e.last >= r.from && e.first <= r.to { rows.push(e.clone()) } }
+        rows.sort_by { a, b => if a.last > b.last { .Less } else if a.last < b.last { .Greater } else { .Equal } }
+        if rows.len() > r.limit { rows.truncate(r.limit); short.push("errors") }
+        let lines: Vec<str> = [daemon.js.line_of(e.rest) for e in rows]
+        out.push(",\"errors\":[${std.text.join(lines, ",")}]")
+    }
+    if r.what.contains("counted") {
+        let rows: Vec<str> = [t.write(true) for t in counted_in(r, true)]
+        if rows.len() > r.limit { rows.truncate(r.limit); short.push("counted") }
+        out.push(",\"counted\":[${std.text.join(rows, ",")}]")
+    }
+    if r.what.contains("local_models") { out.push(",\"local_models\":${daemon.codex.loaded_models(r.vars, r.home, r.chats)}") }
+    if short.len() > 0 { out.push(",\"truncated\":${daemon.quoted_all(short)}") }
+    out.push("}")
+    out
+}

@@ -1,0 +1,419 @@
+namespace client_tests
+
+const NOON: f64 = 1700000000.0
+const DAY: f64 = 86400.0
+
+/// A chat in /p, last spoken in `ago` seconds before noon.
+fn chat(id: str, ago: f64) -> wire.Session { wire.Session { id: id.clone(), title: id.clone(), cwd: "/p", said: .Some(NOON - ago) } }
+fn under(id: str, parent: str, ago: f64) -> wire.Session { wire.Session { spawned_by: .Some(parent.clone()), ..chat(id, ago) } }
+fn bot(id: str, name: str, ago: f64) -> wire.Session { wire.Session { bot: .Some(wire.BotListing { name: name.clone() }), ..chat(id, ago) } }
+
+fn desk(move all: Vec<wire.Session>) -> client.Host { client.Host { key: "here", name: "desk", link: .Joined, sessions: all } }
+fn far(name: str, move all: Vec<wire.Session>) -> client.Host { client.Host { key: name.clone(), name: name.clone(), link: .Joined, sessions: all } }
+
+fn bare() -> client.Prefs { client.Prefs.read("{}") }
+fn dated(g: client.Grouping) -> client.Prefs { let p = bare(); p.set_grouping(g); p }
+fn at_chat(id: str) -> client.ListState { client.ListState { host: "here", chat: id.clone() } }
+
+fn rows(h: client.Host, p: client.Prefs, s: client.ListState) -> Vec<client.Row> { client.list_rows([h.clone()], p, s, NOON, client.Zone {}) }
+
+/// Headings as [key], chats as their ids with a dot for each level.
+fn drawn(rs: Vec<client.Row>) -> str {
+    let out: Vec<str> = []
+    for r in rs {
+        out.push(match r.kind {
+            .Group => "[${r.group}${if r.folded { " shut" } else { "" }}]"
+            .More => "+${r.count}"
+            _ => "${std.text.repeat(".", r.depth)}${if r.chat == "" { "<${r.title}>" } else { r.chat }}"
+        })
+    }
+    std.text.join(out, " ")
+}
+
+fn row(rs: Vec<client.Row>, id: str) -> client.Row {
+    for r in rs { if r.chat == id { return r.clone() } }
+    client.Row { title: "not listed" }
+}
+
+test "by folder: Bots lead, then the window's folder, then the last used; Archived is last and shut" {
+    let h = desk([
+        chat("a", 50.0), wire.Session { cwd: "/q", ..chat("q", 10.0) }, bot("b", "Juniper", 9000.0), chat("a2", 90.0),
+        wire.Session { archived: true, ..chat("old", 1.0) },
+    ])
+    let rs = rows(h, bare(), client.ListState {})
+    assert drawn(rs) == "b [/q] q [/p] a a2 [archived shut]"
+    assert rs[0].kind is .Bot && rs[0].title == "Juniper"
+    assert rs[1].title == "q" && rs[1].start_tip == "New session in q" && rs[1].start_in == "/q"
+    assert drawn(rows(h, bare(), at_chat("a2"))) == "b [/p] a a2 [/q] q [archived shut]"
+    assert rows(h, bare(), at_chat("a2"))[1].current
+}
+
+test "by date, Bots are among the chats by their time" {
+    let h = desk([chat("newer", 60.0), bot("b", "Juniper", 600.0), chat("older", 3600.0)])
+    let rs = rows(h, dated(.Updated), client.ListState {})
+    assert drawn(rs) == "[date:0] newer b older"
+    assert rs[0].title == "Today" && rs[0].start_tip == ""
+}
+
+test "a fork used today brings its parent into today; by when they were made it doesn't" {
+    let h = desk([
+        wire.Session { created: .Some(NOON - 3.0 * DAY), ..chat("parent", 3.0 * DAY) },
+        wire.Session { created: .Some(NOON - 100.0), fork_from: "parent", ..chat("child", 100.0) },
+        wire.Session { created: .Some(NOON - 2.0 * DAY), ..chat("other", 2.0 * DAY) },
+    ])
+    assert drawn(rows(h, dated(.Updated), client.ListState {})) == "[date:0] parent .child [date:2] other"
+    assert drawn(rows(h, dated(.Created), client.ListState {})) == "[date:2] other [date:3] parent .child"
+}
+
+test "only a parent's last child has the corner, and a line goes on past what's nested deeper" {
+    let h = desk([chat("a", 1.0), under("b", "a", 2.0), under("c", "b", 3.0), under("d", "b", 4.0), under("e", "a", 5.0), chat("f", 6.0)])
+    let rs = rows(h, bare(), client.ListState {})
+    assert drawn(rs) == "[/p] a .b ..c ..d .e f"
+    assert row(rs, "a").lines.is_empty() && row(rs, "a").stem
+    assert row(rs, "b").lines == [.Through] && row(rs, "b").stem
+    assert row(rs, "c").lines == [.Through, .Through] && !row(rs, "c").stem
+    assert row(rs, "d").lines == [.Through, .Corner]
+    assert row(rs, "e").lines == [.Corner] && !row(rs, "e").stem
+}
+
+test "a chat whose parent isn't listed, or that's under itself, is still listed" {
+    let h = desk([under("a", "gone", 1.0), under("x", "y", 2.0), under("y", "x", 3.0), under("me", "me", 4.0)])
+    let rs = rows(h, bare(), client.ListState {})
+    for id in ["a", "x", "y", "me"] { assert row(rs, id).chat == id }
+    assert rs.len() == 5
+}
+
+test "a chat put at the top by hand isn't under what it was forked from" {
+    let h = desk([chat("a", 1.0), wire.Session { fork_from: "a", ..under("b", "", 2.0) }])
+    assert drawn(rows(h, bare(), client.ListState {})) == "[/p] a b"
+}
+
+test "an agent's chat on another host is under it and nowhere else" {
+    let here = desk([bot("b", "Juniper", 1.0)])
+    let there = far("studio", [under("kid", "b", 2.0), under("grandkid", "kid", 1.0), chat("own", 3.0)])
+    let p = bare()
+    let all = client.list_rows([here.clone(), there.clone()], p, client.ListState {}, NOON, client.Zone {})
+    assert drawn(all) == "b .kid ..grandkid [remote:studio:/p] own"
+    assert all[3].title == "p on studio" && all[3].start_tip == "New session in p, on studio"
+    // its own host picked alone: not among that host's chats; the agent's picked alone: still under it
+    p.set_names(.HostsShown, ["studio"])
+    assert drawn(client.list_rows([here.clone(), there.clone()], p, client.ListState {}, NOON, client.Zone {})) == "[remote:studio:/p] own"
+    p.set_names(.HostsShown, ["local"])
+    assert drawn(client.list_rows([here.clone(), there.clone()], p, client.ListState {}, NOON, client.Zone {})) == "b .kid ..grandkid"
+}
+
+test "the open archived chat stays where it was, greyed, with its archived parents" {
+    let h = desk([
+        wire.Session { archived: true, ..chat("top", 1.0) }, wire.Session { archived: true, ..under("child", "top", 1.0) },
+        wire.Session { archived: true, ..chat("other", 1.0) }, chat("live", 2.0), wire.Session { archived: true, ..under("done", "live", 3.0) },
+    ])
+    let p = bare()
+    assert drawn(rows(h, p, at_chat("child"))) == "[/p] top .child live [archived shut]"
+    let kid = row(rows(h, p, at_chat("child")), "child")
+    assert kid.dim && kid.lit is .Full && kid.archived
+    p.fold("archived")
+    assert drawn(rows(h, p, at_chat("live"))) == "[/p] live [archived] top .child other done"
+    assert !row(rows(h, p, at_chat("live")), "top").dim
+}
+
+test "a new chat is listed once it's typed in, first in its folder, and only while it's open" {
+    let h = desk([chat("old", 100.0), wire.Session { draft: true, title: "", said: .None, created: .Some(NOON - 5000.0), ..chat("new", 0.0) }])
+    assert drawn(rows(h, bare(), at_chat("new"))) == "[/p] old"
+    // its folder leads before anything's written, so the first letter moves nothing
+    let two = desk([chat("old", 100.0), wire.Session { cwd: "/q", ..chat("q", 10.0) }, wire.Session { draft: true, title: "", said: .None, cwd: "/q", ..chat("new", 0.0) }])
+    assert drawn(rows(two, bare(), at_chat("new"))) == "[/q] q [/p] old"
+    assert drawn(rows(two, bare(), client.ListState { cwd: "/q" })) == "[/q] q [/p] old"
+    let s = client.ListState { typed: "fix the", ..at_chat("new") }
+    let rs = rows(h, bare(), s)
+    assert drawn(rs) == "[/p] new old"
+    assert rs[1].unsaved && rs[1].title == "New session"
+    assert drawn(rows(h, bare(), client.ListState { typed: "fix the", ..at_chat("old") })) == "[/p] old"
+    assert drawn(rows(h, dated(.Updated), s)) == "[date:0] new old"
+}
+
+test "a chat being written under another is grey after its children, and moves nothing" {
+    let h = desk([chat("x", 1.0), chat("a", 5.0), under("a1", "a", 6.0), under("a11", "a1", 7.0), wire.Session { draft: true, created: .Some(NOON), ..under("new", "a", 0.0) }])
+    let s = client.ListState { typed: "  fix the   build\nplease ", pending: .Some(client.Writing { host: "here", parent: "a", chat: "new", typed: "  fix the   build\nplease " }), ..at_chat("new") }
+    let rs = rows(h, bare(), s)
+    assert drawn(rs) == "[/p] x a .a1 ..a11 .<fix the build please>"
+    assert row(rs, "a1").lines == [.Through]
+    assert rs[rs.len() - 1].lines == [.Corner] && rs[rs.len() - 1].unsaved
+    // sent: it's listed as itself, and brings its parent up
+    let sent = desk([chat("x", 1.0), chat("a", 5.0), under("new", "a", 0.0)])
+    assert drawn(rows(sent, bare(), s)) == "[/p] a .new x"
+}
+
+test "Claude Desktop's chats are hidden till their group's picked, a search finds one, or it's open" {
+    let h = desk([chat("own", 1.0), wire.Session { taken_up: .Some(false), group: .Some("Desktop"), cwd: "/q", ..chat("term", 0.0) }])
+    let p = bare()
+    assert drawn(rows(h, p, client.ListState {})) == "[/p] own"
+    assert drawn(rows(h, p, at_chat("term"))) == "[desktop] term [/p] own"
+    assert drawn(rows(h, p, client.ListState { search: "TERM" })) == "[desktop] term"
+    p.set_names(.GroupsShown, ["Desktop"])
+    assert drawn(rows(h, p, client.ListState {})) == "[desktop] term"
+}
+
+test "a search opens every group, keeps a family whole and says where it matched" {
+    let h = desk([chat("a", 1.0), wire.Session { title: "Fix the Clock", ..under("b", "a", 2.0) }, chat("c", 3.0), wire.Session { archived: true, title: "clock", ..chat("d", 4.0) }])
+    let rs = rows(h, bare(), client.ListState { search: "clock" })
+    assert drawn(rs) == "[/p] a .b [archived] d"
+    assert row(rs, "b").found == [client.Found { from: 8, to: 13 }]
+    assert row(rs, "a").found.is_empty()
+    assert rows(h, bare(), client.ListState { search: "nothing at all" }).is_empty()
+}
+
+test "long groups are cut short, never the window's folder nor the open chat" {
+    let all: Vec<wire.Session> = []
+    for i in 0..12 { all.push(wire.Session { cwd: "/q", ..chat("q${i}", i.to_f64()) }) }
+    all.push(chat("p", 100.0))
+    let h = desk(move all)
+    let rs = rows(h, bare(), at_chat("p"))
+    assert drawn(rs) == "[/p] p [/q] q0 q1 q2 q3 q4 q5 q6 q7 +4"
+    assert rs[rs.len() - 1].title == "Show 4 more"
+    let s = at_chat("p")
+    s.spread.insert("/q")
+    assert rows(h, bare(), s).len() == 15
+    assert rows(h, bare(), client.ListState { limits: false, ..at_chat("p") }).len() == 15
+    assert rows(h, bare(), at_chat("q10")).len() == 15
+}
+
+test "a host out of reach keeps its chats, greyed under a crossed-out cloud, less the ones deleted" {
+    let h = client.Host { link: .Away, ..far("studio", [wire.Session { state: .Working, ..chat("a", 1.0) }, wire.Session { updated: .Some(5.0), ..chat("b", 2.0) }]) }
+    let s = client.ListState {}
+    let p = bare()
+    let r = row(rows(h, p, s), "a")
+    assert r.cloud && r.dim && r.dot is .None
+    assert rows(h, p, s)[0].start_tip == ""
+    p.hide("b", .Some(5.0), 9.0)
+    assert row(rows(h, p, s), "b").chat == ""
+    // One under another goes too, and one with others under it leaves them there.
+    let nested = client.Host { link: .Away, ..far("studio", [chat("a", 3.0), wire.Session { spawned_by: .Some("a"), ..chat("c", 2.0) }, wire.Session { spawned_by: .Some("c"), ..chat("d", 1.0) }]) }
+    let q = bare()
+    q.hide("c", .None, 9.0)
+    assert row(rows(nested, q, s), "a").chat == "a" && row(rows(nested, q, s), "c").chat == "" && row(rows(nested, q, s), "d").chat == "d"
+    s.notes.insert("studio", client.HostNote { off: true })
+    assert !row(rows(h, p, s), "a").cloud && row(rows(h, p, s), "a").dim
+    let back = client.Host { link: .Joined, ..h.clone() }
+    assert row(rows(back, p, s), "b").chat == "b"
+    assert client.found_again([back.clone()], p) == ["b"] && client.found_again([h.clone()], p).is_empty()
+}
+
+test "a chat's dot" {
+    let c = chat("c", 1.0)
+    assert client.Dot.of(c, false) is .None
+    let end = wire.TurnEnd { uuid: "u", size: 5 }
+    let ended = wire.Session { ended: .Some(end.clone()), ..chat("c", 1.0) }
+    assert client.Dot.of(ended, false) is .Done && client.Dot.of(ended, true) is .None
+    assert client.Dot.of(wire.Session { seen: .Some(end), ..ended.clone() }, false) is .None
+    assert client.Dot.of(wire.Session { cut: .Some(1.0), ..ended.clone() }, false) is .Waiting
+    assert client.Dot.of(wire.Session { state: .Working, cut: .Some(1.0), ..ended.clone() }, false) is .Working
+    // a command left running in the background isn't a turn
+    assert client.Dot.of(wire.Session { commands: [wire.Command { background: true }], ..c }, false) is .None
+}
+
+test "a working dot pulses between bright and faint, and is still where nobody looks" {
+    let pairs: Vec<(f64, f64)> = [(0.0, 1.0), (0.45, 0.625), (0.9, 0.25), (1.8, 1.0)]
+    for (at, want) in pairs { assert std.f64.abs(client.pulse(at, true) - want) < 0.001 }
+    assert client.pulse(0.3, false) == 0.6
+}
+
+test "folders are named by their last part, a worktree's by its repository" {
+    let home = "/home/me"
+    assert client.folder_group("/home/me/code/app", home) == ("/home/me/code/app", "app", "~/code/app")
+    assert client.folder_group("/home/me", home).1 == "~" && client.folder_group("/", home).1 == "/"
+    assert client.folder_group("/home/me/code/app/.claude/worktrees/fox/src", home) == ("/home/me/code/app", "app", "~/code/app")
+    assert client.folder_group("/home/me/.config/Claude/scratch-workspaces/a/b", home).1 == "No folder (Claude Desktop)"
+    assert client.folder_group("", home).0 == "?" && client.folder_group("", home).1 == "Unknown folder"
+    assert client.pretty_path("/home/meow/x", home) == "/home/meow/x"
+}
+
+test "a fork named after its parent says only its own part" {
+    let h = desk([wire.Session { title: "Fix login", ..chat("a", 1.0) }, wire.Session { title: "Fix login (tests)", fork_from: "a", ..chat("b", 2.0) }])
+    let r = row(rows(h, bare(), client.ListState {}), "b")
+    assert r.title == "tests" && r.fork
+}
+
+test "a row's tooltip says its host, group and worktree, and a Bot's never its chat's title" {
+    let c = wire.Session { title: "Fix login", cwd: "/src/app/.claude/worktrees/brave-fox", group: .Some("Work"), ..chat("a", 1.0) }
+    let s = client.ListState {}
+    s.notes.insert("Studio", client.HostNote { off: true, address: "studio.lan" })
+    let tip = client.row_tip([far("Studio", [c])], bare(), s, "Studio", "a", NOON)
+    assert tip == "Fix login\n/src/app/.claude/worktrees/brave-fox\nOn Studio (studio.lan), deactivated\nGroup Work\nWorktree brave-fox of /src/app"
+    assert client.row_tip([desk([bot("b", "Juniper", 1.0)])], bare(), s, "here", "b", NOON) == "Juniper\n/p"
+}
+
+test "the groups filter: Desktop first, the ones made too, No group last" {
+    let h = desk([wire.Session { group: .Some("Desktop"), taken_up: .Some(false), ..chat("d", 1.0) }, wire.Session { group: .Some("zeta"), ..chat("z", 1.0) }])
+    let p = client.Prefs.read("{\"group_names\":[\"Alpha\",\"beta\"],\"chat_groups\":{\"a\":\"beta\",\"b\":\"\",\"c\":\"Moved\"}}")
+    assert client.filter_groups([h.clone()], p) == ["Desktop", "Alpha", "beta", "Moved", "zeta", ""]
+    assert client.group_label("") == "No group"
+}
+
+test "a click picks one, Shift or ⌘ adds, and the last taken out shows all" {
+    let one = client.pick_filter([], "a", false)
+    let two = client.pick_filter(one, "b", true)
+    assert two == ["a", "b"]
+    assert client.pick_filter(two, "b", false) == ["b"]
+    assert client.pick_filter(["b"], "b", false).is_empty() && client.pick_filter(["b"], "b", true).is_empty()
+}
+
+test "a new chat goes in the one group picked or listed" {
+    let of = desk([wire.Session { group: .Some("Work"), ..chat("a", 1.0) }, wire.Session { group: .Some("Work"), ..chat("b", 2.0) }, wire.Session { group: .Some("Home"), ..chat("c", 3.0) }])
+    let p = bare()
+    let s = at_chat("c")
+    assert client.new_chat_group([of.clone()], p, s, NOON, client.Zone {}) == ""
+    p.list_group("Home")
+    assert p.names(.GroupsShown).is_empty()
+    p.set_names(.GroupsShown, ["Work"])
+    assert client.new_chat_group([of.clone()], p, s, NOON, client.Zone {}) == "Work"
+    p.list_group("Home")
+    assert client.new_chat_group([of.clone()], p, s, NOON, client.Zone {}) == "Home"
+    p.set_names(.GroupsShown, ["Home", "Gone"])
+    assert client.new_chat_group([of.clone()], p, client.ListState {}, NOON, client.Zone {}) == "Home"
+}
+
+test "a chat follows the group it's moved to over the one it was started in" {
+    let h = desk([wire.Session { group: .Some("Work"), ..chat("a", 1.0) }])
+    let p = bare()
+    p.set_names(.GroupsShown, ["Work", "Other"])
+    assert drawn(rows(h, p, client.ListState {})) == "[/p] a"
+    p.put_in_group("a", "Home")
+    assert rows(h, p, client.ListState {}).is_empty()
+    p.forget_group("a")
+    assert drawn(rows(h, p, client.ListState {})) == "[/p] a"
+}
+
+test "an unsent New session follows the host picked beside it" {
+    let s = at_chat("new")
+    let blank = wire.Session { draft: true, ..chat("new", 0.0) }
+    let there = far("there", [])
+    assert client.draft_move([desk([]), there.clone()], s, "there") is .Wait
+    assert client.draft_move([desk([blank.clone()]), there.clone()], s, "there") is .Move
+    assert client.draft_move([desk([blank.clone()]), there.clone()], s, "here") is .Stay
+    assert client.draft_move([desk([blank.clone()]), client.Host { link: .Joining, ..there.clone() }], s, "there") is .Wait
+    assert client.draft_move([desk([chat("new", 0.0)]), there], s, "there") is .Stay
+}
+
+test "one host list: this machine first, then by name; one gone only while its chats are listed" {
+    let gone = client.Host { link: .Away, ..far("ghost", []) }
+    let old = client.Host { link: .Away, ..far("beta", [chat("a", 1.0)]) }
+    let hosts: Vec<client.Host> = [far("zeta", []), client.Host { link: .Joining, ..desk([]) }, far("Alpha", []), gone, old, far("phone", [])]
+    let s = client.ListState {}
+    s.notes.insert("phone", client.HostNote { phone: true })
+    let reached = client.host_list(hosts, s, false)
+    assert [h.name.clone() for h in reached] == ["local", "Alpha", "zeta"]
+    assert [h.name.clone() for h in client.host_list(hosts, s, true)] == ["local", "Alpha", "beta", "zeta"]
+    let p = bare()
+    let local = client.chosen_host(reached, p)
+    if local is .Some(c) { assert c.host == "here" && c.key == "local" } else { assert false }
+    p.set_new_host("Alpha", "Alpha")
+    if client.chosen_host(reached, p) is .Some(c) { assert c.host == "Alpha" }
+    assert p.picked(.Deps, false) == .Keys(["Alpha"]) && p.picked(.Deps, true) == .All
+    let two = client.Picked.Keys(["local"]).click(reached, "zeta", true)
+    assert two == .Keys(["local", "zeta"]) && two.label(reached) == "local, zeta"
+    assert two.click(reached, "Alpha", true) == .All
+    assert two.click(reached, "Alpha", false) == .Keys(["Alpha"])
+    assert client.Picked.Keys(["local"]).click(reached, "local", true) == .All
+}
+
+test "why the host picked can't be started on" {
+    let h = client.Host { link: .Away, why: "timed out", ..far("studio", []) }
+    let s = client.ListState {}
+    assert client.host_in_the_way([h.clone()], s, "studio", "") == "Can't connect to studio at the moment: timed out"
+    assert client.host_in_the_way([h.clone()], s, "lost", "Attic") == "Looking for Attic on the network…"
+    s.notes.insert("studio", client.HostNote { off: true })
+    assert client.host_in_the_way([h.clone()], s, "studio", "") == "studio is deactivated"
+}
+
+test "titles: the first words, without marks, cut between words" {
+    assert client.pending_title("  fix the   build\nplease ") == "fix the build please"
+    assert client.pending_title("## Look at `main.rs` and **this**") == "Look at main.rs and this"
+    assert client.pending_title("") == "" && client.pending_title("**") == "**"
+    assert client.pending_title("See [the plan](https://example.com/plan)\n\n- one\n- two") == "See the plan - one - two"
+    let long = client.pending_title(std.text.repeat("wörds, ", 30))
+    assert long.ends_with("wörds…") && long.len < 110
+    assert client.pending_title(std.text.repeat("x", 200)).len == 90
+}
+
+test "a picture's colour and initials are the ones every Baude gives a name" {
+    assert client.initials("ada lovelace king") == "AK" && client.initials("juniper") == "J" && client.initials(" ") == ""
+    // (5381 * 33 + 97) % 14 + 1
+    assert client.avatar_colour("a") == 1 + (5381 * 33 + 97) % 14
+    assert client.avatar_colour("") == 1 + 5381 % 14
+    for n in ["é", "Juniper", "a much longer name than most have"] { let c = client.avatar_colour(n); assert c >= 1 && c <= 14 }
+}
+
+test "a host's health" {
+    let h = wire.Health {
+        items: [wire.HealthItem { kind: .Disk, free: .Some(600000000) }, wire.HealthItem { kind: .Oom, at: .Some(NOON) }],
+        memory: wire.HealthMemory { total: .Some(17179869184), host: .Some(188743680), agents: .Some(2576980378) },
+    }
+    let all = client.health_rows(h, NOON, client.Zone { h24: true })
+    assert all[0].disk && all[0].about == "572 MB free where the host keeps its state"
+    assert all[1].title == "OOM Killed 22:13"
+    assert client.health_memory(h) == "Host 180 MB · agents 2.4 GB of 16.0 GB"
+}
+
+/// `n` chats on four hosts, in chains and wide families, in 40 folders each.
+fn crowd(n: u64) -> Vec<client.Host> {
+    let hosts: Vec<client.Host> = []
+    for h in 0..4 {
+        let all: Vec<wire.Session> = []
+        for i in 0..n / 4 {
+            let c = wire.Session { cwd: "/src/p${i % 40}", ..chat("h${h}c${i}", (if i < 1000 { i * 7919 % 500 } else { 200 + i % 300 }).to_f64() * 3600.0) }
+            if i % 3 == 1 { c.spawned_by = .Some("h${h}c${i - 1}") } else if i % 3 == 2 { c.spawned_by = .Some("h${h}c${i % 30}") }
+            all.push(c)
+        }
+        hosts.push(if h == 0 { desk(move all) } else { far("host${h}", move all) })
+    }
+    hosts
+}
+
+/// The least time one list of `n` chats takes, in ns.
+fn time_of(n: u64) -> u64 {
+    let hosts = crowd(n)
+    let best: u64 = 1000000000
+    for _ in 0..10 {
+        let at = std.perf.now_ns()
+        let rs = client.list_rows(hosts, bare(), client.ListState { limits: false }, NOON, client.Zone {})
+        best = std.num.min<u64>(best, std.perf.now_ns() - at)
+        assert rs.len() > n
+    }
+    best
+}
+
+test "2,000 chats are listed in a few ms, and four times as many take about four times as long" {
+    let few = time_of(500)
+    let many = time_of(2000)
+    // (3.5 ms on an M-series Mac; the rest is for a busy one)
+    assert many < 15000000
+    assert many < few * 9
+}
+
+/// `n` chats of one computer in 40 folders, none under another, as most are.
+/// The ones past the first thousand are older than a week: under what's cut short, however it's grouped.
+fn plenty(n: u64) -> client.Host {
+    let all: Vec<wire.Session> = []
+    for i in 0..n { all.push(wire.Session { cwd: "/src/projects/a-folder-of-its-own-${i % 40}", ..chat("0b1005cb-0c17-472b-8544-${100000000000 + i}", (if i < 1000 { i * 7919 % 500 } else { 200 + i % 300 }).to_f64() * 3600.0) }) }
+    desk(move all)
+}
+
+/// How often room's asked for as `n` chats are listed.
+fn asked_for(n: u64, g: client.Grouping) -> u64 {
+    let hosts: Vec<client.Host> = [plenty(n)]
+    let p = dated(g)
+    let was = std.perf.heap_allocs()
+    let rs = client.list_rows(hosts, p, at_chat("0b1005cb-0c17-472b-8544-100000000000"), NOON, client.Zone {})
+    let took = std.perf.heap_allocs() - was
+    assert rs.len() > 20
+    took
+}
+
+// (made again each time a chat at work says something, several times a second: one that isn't in sight has to cost next to nothing)
+test "a chat more in the list, not in sight, asks for room once at most" {
+    provide { std.sys.SystemStdio } { for g in [client.Grouping.Folder, client.Grouping.Updated] {
+        let (few, many) = (asked_for(1000, g), asked_for(3000, g))
+        std.sys.Stdio.eprintln("room asked for, 1,000 chats and 3,000: ${few}, ${many}")
+        assert many - few <= 3000
+    } }
+}

@@ -1,0 +1,155 @@
+namespace daemon.chats
+
+/// A folder of a test's own, new each time: nothing's deleted.
+priv fn programs_folder() -> str needs { daemon.Here, daemon.Away } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(".tmp/programs-tests")?
+    let at = daemon.join(daemon.real(".tmp/programs-tests"), daemon.new_id())
+    std.sys.Fs.make_dir_all(at)?
+    at
+}
+
+test "a transcript with no answer in it is known" {
+    provide { std.sys.Host, daemon.Native } {
+        let at = "${programs_folder()?}/t.jsonl"
+        for (text, none) in [("", true), ("{\"type\":\"user\"}\n\n{\"type\":\"user\"}\n", true), ("{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n", false), ("{\"type\":\"user\"}\n{\"type\"", false)] {
+            std.sys.write_text(at, text)?
+            assert no_answer_in(at) == none
+        }
+        assert !no_answer_in("$at.none")
+    }
+}
+
+/// What a kept transcript has: each line's kind and its message's text or id.
+priv fn kept_lines(h: daemon.Host, id: str) -> str needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for l in (std.sys.Fs.read_text("${h.dir}/transcripts/$id.jsonl") ?? "").split("\n") {
+        if l == "" { continue }
+        let c = daemon.cursor(l)
+        let m = daemon.raw_at(c, "message")
+        out.push("${daemon.text_at(c, "type")}:${daemon.text_at(daemon.cursor(m), "content")}${daemon.text_at(daemon.cursor(m), "id")}")
+    }
+    std.text.join(out, " ")
+}
+
+test "a chat's transcript kept here: what's sent at a turn goes in where its agent takes it in" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.dir = programs_folder()?
+        daemon.keep("${h.dir}/sessions/c.json", "{\"id\":\"c\",\"cwd\":\"/w\",\"model\":\"codex/gpt\"}")
+        daemon.keep("${h.dir}/sessions/a.json", "{\"id\":\"a\",\"cwd\":\"/w\",\"model\":\"opus\"}")
+        start(mut h)
+        keep_sent(mut h, "c", "{\"content\":\"one\"}", "u1", false)
+        for l in [
+            "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}}", "{\"type\":\"assistant\",\"message\":{\"id\":\"m1\"}}",
+        ] { keep_heard(mut h, "c", said(l), l) }
+        keep_sent(mut h, "c", "{\"content\":\"two\"}", "u2", true)
+        h.write_now()
+        assert kept_lines(h, "c") == "user:one assistant:m1"
+        // (still the message it was writing: not taken in yet)
+        for l in ["{\"type\":\"assistant\",\"message\":{\"id\":\"m1\"}}", "{\"type\":\"assistant\",\"message\":{\"id\":\"m2\"}}"] { keep_heard(mut h, "c", said(l), l) }
+        h.write_now()
+        assert kept_lines(h, "c") == "user:one assistant:m1 assistant:m1 user:two assistant:m2"
+        keep_sent(mut h, "c", "{\"content\":\"three\"}", "u3", true)
+        keep_heard(mut h, "c", said("{\"type\":\"result\"}"), "{\"type\":\"result\"}")
+        h.write_now()
+        assert kept_lines(h, "c").ends_with("assistant:m2 user:three")
+        let text = std.sys.Fs.read_text("${h.dir}/transcripts/c.jsonl")?
+        assert text.contains("\"uuid\":\"u1\"") && text.contains("\"uuid\":\"u2\"") && text.contains("\"uuid\":\"u3\"")
+        // (Claude Code keeps its own)
+        keep_sent(mut h, "a", "{\"content\":\"one\"}", "u1", false)
+        h.write_now()
+        assert !daemon.is_file("${h.dir}/transcripts/a.jsonl")
+    }
+}
+
+test "a Codex chat's tools that run code here are asked about, but in full access" {
+    let mesh = daemon.js.parse("{\"mesh\":{\"command\":\"baude\"},\"chat\":{\"command\":\"baude\"}}") ?? daemon.js.null()
+    let config = daemon.js.line_of(daemon.codex.servers_config(mesh, "default", daemon.tools.ASKED_ABOUT, CHAT_WAIT_S, MESH_WAIT_S) ?? daemon.js.null())
+    for t in ["set_task", "run_task", "inline_task", "call_op"] { assert config.contains("\"$t\":{\"approval_mode\":\"prompt\"}") }
+    assert config.contains("\"tool_timeout_sec\":3660") && config.contains("\"tool_timeout_sec\":660")
+    assert !daemon.js.line_of(daemon.codex.servers_config(mesh, "bypassPermissions", daemon.tools.ASKED_ABOUT, CHAT_WAIT_S, MESH_WAIT_S) ?? daemon.js.null()).contains("prompt")
+}
+
+const ADA: str = "0a000000-0000-8000-8000-000000000001"
+const SAM: str = "0b000000-0000-8000-8000-000000000002"
+
+/// A host with one chat, `c`, on a model, and what's kept of it besides; its programs are only names: nothing's started here.
+priv fn with_chat(model: str, more: str) -> daemon.Host needs { daemon.Here, daemon.Away } fails { std.sys.IoError } {
+    let h = daemon.Host.blank()
+    let at = programs_folder()?
+    h.dir = "$at/data"
+    h.home = "$at/home"
+    std.sys.Fs.make_dir_all("$at/work")?
+    h.core.access.owner = ADA
+    h.core.access.grants.push(daemon.core.Given { who: "operator:$SAM", level: "baude_write" })
+    for (k, v) in [("PATH", "/usr/bin:/bin"), ("OPENAI_API_KEY", "sk-made-up"), ("GH_TOKEN", "made-up"), ("CODEX_HOME", "$at/codex")] { h.vars.insert(k.clone(), v.clone()) }
+    daemon.keep("${h.dir}/sessions/c.json", "{\"id\":\"c\",\"cwd\":\"$at/work\",\"model\":${daemon.quoted(model)}$more}")
+    start(mut h)
+    h.codex.codex = "/made/up/codex"
+    h.codex.agy = "/made/up/agy"
+    h
+}
+
+/// Why its agent isn't started, "" when it is.
+priv fn started(mut h: daemon.Host) -> str needs { daemon.Away } {
+    if h.chats.at("c") is .Some(i) { let s = see(to_see(h, i)); h.chats.all[i].holds = s.holds; h.chats.all[i].sight = .Some(move s) }
+    try { ensure(mut h, "c")?; "" } catch { No { text, reply, .. } => "no: $text$reply" }
+}
+
+/// What it's started with.
+priv fn command_in(h: daemon.Host) -> Option<daemon.Command> {
+    for d in h.todo { if d is .Start { command, .. } { return .Some(command.clone()) } }
+    .None
+}
+
+const HELD: str = ",\"policy\":{\"sandbox\":\"workspace\",\"level\":\"baude_write\"}"
+const ONLY_READS: str = ",\"policy\":{\"sandbox\":\"read_only\",\"level\":\"host_read\"}"
+
+test "a Codex chat with a policy runs in its sandbox, with nothing of the host's that signs in" {
+    provide { std.sys.Host, daemon.Native } {
+        for (policy, sandbox, held) in [(HELD, Sandbox.Workspace, true), (ONLY_READS, Sandbox.ReadOnly, true), ("", Sandbox.None, false)] {
+            let h = with_chat("codex/default", policy)?
+            assert started(mut h) == ""
+            let .Some(c) = command_in(h) else { assert false; return }
+            assert c.argv[0] == "/made/up/codex" && c.clear
+            let names: Vec<str> = [e.0.clone() for e in c.env]
+            assert names.contains("PATH") && names.contains("CODEX_HOME")
+            assert names.contains("OPENAI_API_KEY") != held && names.contains("GH_TOKEN") != held
+            let .Some(i) = h.chats.at("c") else { assert false; return }
+            let .Some(a) = h.chats.all[i].agent else { assert false; return }
+            assert a.sandbox == sandbox
+            let inside = match a.wire { .Codex { thread } => thread.within == within(sandbox), _ => false }
+            assert inside
+        }
+    }
+}
+
+test "no program without a sandbox runs a chat that's to be held in one, nor Codex one for somebody with less than Host Write" {
+    provide { std.sys.Host, daemon.Native } {
+        let sams = ",\"operator\":\"$SAM\",\"started_by\":{\"id\":\"m2\",\"verified\":true,\"operator\":\"$SAM\"}"
+        for (model, more) in [
+            ("antigravity/default", HELD), ("ollama/tiny:1b", HELD), ("mlx-qwen3-4b", HELD), ("apple", HELD), ("antigravity/default", ONLY_READS),
+            ("antigravity/default", sams.clone()), ("ollama/tiny:1b", sams.clone()), ("codex/default", sams), ("codex/default", ",\"asks\":true"), ("antigravity/default", ",\"asks\":true"),
+        ] {
+            let h = with_chat(model, more)?
+            assert started(mut h).starts_with("no: ")
+            assert command_in(h) is .None
+            let .Some(i) = h.chats.at("c") else { assert false; return }
+            assert h.chats.all[i].agent is .None
+        }
+        // (and agy with no policy does run: it's the policy that's refused)
+        let free = with_chat("antigravity/default", "")?
+        assert started(mut free) == "" && command_in(free) is .Some(_)
+    }
+}
+
+test "a PDF sent to a program that takes none is kept as a file, and its place said" {
+    provide { std.sys.Host, daemon.Native } {
+        let root = programs_folder()?
+        let msg = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"read it\"},{\"type\":\"document\",\"title\":\"../a plan.pdf\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERg==\"}}]}}"
+        let got = documents_as_files(root, "desk", "tea", msg)?
+        assert got.contains("read it") && !got.contains("document") && got.contains("Attached file: [a_plan.pdf](<$root/tea/a_plan.pdf>) (")
+        assert std.sys.Fs.read_text("$root/tea/a_plan.pdf")? == "%PDF"
+        assert documents_as_files(root, "desk", "tea", "{\"message\":{\"content\":\"a document\"}}")? == "{\"message\":{\"content\":\"a document\"}}"
+    }
+}

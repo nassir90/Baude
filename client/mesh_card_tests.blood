@@ -1,0 +1,45 @@
+namespace client_tests
+
+const DONE: client.CallState = client.CallState { came: true, ended: true }
+
+fn meshed(tool: str, input: str, output: str, s: client.CallState, hosts: Vec<client.Host> = []) -> client.MeshCard {
+    client.mesh_card("mcp__mesh__${tool}", input, output, s, "me", hosts, client.Models.none()) ?? client.MeshCard { message: false, mark: .Done, title: "none", sub: "" }
+}
+
+test "a chat started reads as its title, host and model" {
+    let c = meshed("start_session", "{\"title\":\"Fix the build\",\"host\":\"cache\",\"model\":\"opus\",\"prompt\":\"Do it\"}", "{\"session\":\"s1\",\"host_name\":\"cache\",\"answer\":\"Done.\"}", DONE)
+    assert !c.message && c.mark is .Done && c.title == "Fix the build" && c.sub == "cache · Opus" && c.answer == "Done." && c.whole
+    assert c.tip == words.mesh_card.not_listed_on("cache") && c.chat == ""
+}
+
+test "one lost before it answered says so, with what it had said" {
+    let c = meshed("start_session", "{\"prompt\":\"Look  at\\nthis\"}", "{\"session\":\"s\",\"answer\":null,\"lost\":true,\"said_so_far\":\"half\",\"error\":\"gone\"}", DONE)
+    assert c.mark is .Failed && c.title == "Look at this" && c.sub == words.mesh_card.lost() && c.answer == "half" && !c.whole
+}
+
+test "a message whose answer was lost was sent all the same, and one refused says why" {
+    let h = client.Host { key: "test", name: "test", sessions: [wire.Session { id: "s", title: "Beds", state: .Waiting }] }
+    let c = meshed("message_chat", "{\"session\":\"s\",\"text\":\"Check\"}", "{\"session\":\"s\",\"lost\":true,\"said_so_far\":\"Started\",\"error\":\"disconnected\"}", DONE, [h.clone()])
+    assert c.mark is .Failed && c.title == "Beds" && c.sub == "test · ${words.mesh_card.lost()}" && c.failure == "" && c.answer == "Started" && c.host == "test" && c.chat == "s"
+    let sent = meshed("message_chat", "{\"session\":\"other123456\",\"text\":\"Check\"}", "{\"session\":\"other123456\",\"sent\":true,\"lost\":true}", DONE)
+    assert sent.sub == "" && sent.failure == "" && sent.title == words.mesh_card.chat("other123")
+    assert meshed("message_chat", "{\"session\":\"s\"}", "{\"error\":\"Access denied\"}", DONE, [h]).failure == "Access denied"
+}
+
+test "a message to a chat whose subscription is off or used up waits for it, till it's there again" {
+    let said = "{\"session\":\"s\",\"sent\":true,\"waiting\":true}"
+    let chat = wire.Session { id: "s", title: "Beds", state: .Idle, account_disabled: true }
+    let h = client.Host { key: "test", name: "test", sessions: [chat.clone()] }
+    let ask = "{\"session\":\"s\",\"text\":\"Check\"}"
+    assert meshed("message_chat", ask, said, DONE, [h.clone()]).sub == "test · ${words.mesh_card.subscription()}"
+    h.sessions = [wire.Session { account_disabled: false, ..chat }]
+    assert meshed("message_chat", ask, said, DONE, [h]).sub == "test"
+    assert meshed("message_chat", ask, said, DONE).sub == words.mesh_card.subscription()
+}
+
+test "one being started is found by who started it" {
+    let h = client.Host { key: "test", name: "test", sessions: [wire.Session { id: "a", title: "Dig", spawned_by: .Some("me"), created: .Some(5.0), state: .Working }, wire.Session { id: "b", title: "Dig", spawned_by: .Some("me"), created: .Some(9.0), state: .Working }] }
+    let c = meshed("start_session", "{\"title\":\"Dig\"}", "", client.CallState {}, [h])
+    assert c.chat == "b" && c.mark is .Running && c.tip == words.mesh_card.open_on("test")
+    assert !client.is_mesh_call("mcp__mesh__read_chat") && !client.is_mesh_call("start_session")
+}

@@ -1,0 +1,220 @@
+namespace daemon.codex
+
+priv fn agy(model: str) -> Session {
+    Session.of(AgyStart {
+        cwd: "/w"
+        model: model.clone()
+        instructions: "be brief"
+        servers: agy_servers(daemon.js.parse("{\"t\":{\"command\":\"x\",\"args\":[\"a\"],\"env\":{\"K\":\"1\"}},\"none\":{}}") ?? daemon.js.null())
+    })
+}
+
+priv fn js_of(text: str) -> std.json.Value { daemon.js.parse(text) ?? daemon.js.null() }
+
+/// The kinds of what it said, and it's cleared.
+priv fn kinds(mut io: Io) -> str {
+    let out: Vec<str> = []
+    for l in std.mem.take(mut io.emit) { let m = js_of(l); let sub = daemon.js.text_in(m, "subtype"); out.push("${daemon.js.text_in(m, "type")}${if sub.len > 0 { ":$sub" } else { "" }}") }
+    std.text.join(out, " ")
+}
+
+priv fn update(what: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":$what}}" }
+
+priv fn chunk(text: str) -> str { update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}") }
+
+test "agy: a session opens and a turn runs" {
+    let w = agy("antigravity/gemini-4-neon")
+    let io = Io.new()
+    w.start(mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":false,\"writeTextFile\":false},\"terminal\":false},\"clientInfo\":{\"name\":\"baude\",\"title\":\"Baude\",\"version\":\"1\"}}}"]
+    io.write.clear()
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"version\":\"1.6.0\"},\"agentCapabilities\":{\"sessionCapabilities\":{\"systemPrompt\":{}}}}}", mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/new\",\"params\":{\"cwd\":\"/w\",\"mcpServers\":[{\"name\":\"t\",\"command\":\"x\",\"args\":[\"a\"],\"env\":[{\"name\":\"K\",\"value\":\"1\"}]}],\"systemPrompt\":{\"mode\":\"append\",\"content\":[{\"type\":\"text\",\"text\":\"be brief\"}]}}}"]
+    io.write.clear()
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"s1\",\"configOptions\":[{\"id\":\"model\",\"type\":\"select\",\"options\":[{\"options\":[{\"value\":\"gemini-4-neon\",\"name\":\"Neon\"},{\"value\":\"gemini-4-neon\"}]},{\"value\":\"flash\",\"description\":\"fast\"}]}],\"modes\":{\"currentModeId\":\"default\",\"availableModes\":[{\"id\":\"default\"}]}}}", mut io)
+    let models = js_of(io.emit[0])
+    assert daemon.js.text_in(models, "type") == "_agy_models"
+    let want = js_of("[{\"value\":\"antigravity/default\",\"displayName\":\"Antigravity (default model)\"},{\"value\":\"antigravity/gemini-4-neon\",\"resolvedModel\":\"gemini-4-neon\",\"displayName\":\"Neon\",\"description\":\"\"},{\"value\":\"antigravity/flash\",\"resolvedModel\":\"flash\",\"displayName\":\"flash\",\"description\":\"fast\"}]")
+    assert daemon.js.line_of(part_list(models, "choices")) == daemon.js.line_of(want)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"session/set_config_option\",\"params\":{\"sessionId\":\"s1\",\"configId\":\"model\",\"value\":\"gemini-4-neon\"}}"]
+    io.write.clear()
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}", mut io)
+    assert w.opened == .Some(true)
+    let ready = js_of(io.emit[io.emit.len() - 1])
+    assert daemon.js.text_in(part(ready, "response"), "subtype") == "success"
+    io.emit.clear()
+    w.input(js_of("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"AA==\"}}]}}"), mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s1\",\"prompt\":[{\"type\":\"text\",\"text\":\"hi\"},{\"type\":\"image\",\"data\":\"AA==\",\"mimeType\":\"image/png\"}]}}"]
+    w.out(chunk("hello"), mut io)
+    w.out(update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"web_search\",\"rawInput\":{\"q\":\"x\"},\"status\":\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"found\"}}]}"), mut io)
+    w.out(update("{\"sessionUpdate\":\"usage_update\",\"used\":10,\"size\":100}"), mut io)
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}", mut io)
+    assert io.emit[4].contains("\"name\":\"WebSearch\"")
+    assert io.emit[5].contains("\"content\":\"found\"")
+    assert io.emit[6].contains("{\"totalTokens\":10,\"maxTokens\":100,\"showWithoutLimit\":true}")
+    assert io.emit[7].contains("\"used\":10,\"size\":100,\"cost\":null")
+    assert daemon.js.text_in(js_of(io.emit[8]), "result") == "hello"
+    assert kinds(mut io) == "stream_event stream_event stream_event assistant assistant user system:codex_context _agy_usage result:success"
+}
+
+test "agy: permissions are asked and answered" {
+    let w = agy("antigravity/default")
+    let io = Io.new()
+    w.thread = .Some("s1")
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":\"run\",\"rawInput\":\"ls\"},\"options\":[{\"kind\":\"allow_once\",\"optionId\":\"yes\"},{\"kind\":\"reject_once\",\"optionId\":\"no\"}]}}", mut io)
+    let ask = js_of(io.emit[0])
+    assert daemon.js.text_in(ask, "request_id") == "p1"
+    assert daemon.js.text_in(part(ask, "request"), "tool_use_id") == "t2"
+    assert daemon.js.line_of(part(part(ask, "request"), "input")) == "{\"input\":\"ls\"}"
+    w.input(js_of("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"p1\",\"response\":{\"behavior\":\"deny\",\"message\":\"member supplied text\"}}}"), mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"no\"}}}"]
+    io.write.clear()
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"fs/read_text_file\",\"params\":{}}", mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32601,\"message\":\"Unsupported Antigravity request: fs/read_text_file\"}}"]
+    io.write.clear()
+    io.emit.clear()
+    w.input(js_of("{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"rewind\"}}"), mut io)
+    assert daemon.js.text_in(part(js_of(io.emit[0]), "response"), "error") == "Antigravity backend does not support rewind"
+    w.turn = true
+    w.input(js_of("{\"type\":\"control_request\",\"request_id\":\"r2\",\"request\":{\"subtype\":\"interrupt\"}}"), mut io)
+    assert io.write == ["{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":\"s1\"}}"]
+}
+
+test "agy: a tool the chat allows runs without asking, and any in full access" {
+    let ask = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"toolCallId\":\"t\",\"title\":\"ls\",\"rawInput\":{\"CommandLine\":\"ls\"}},\"options\":[{\"kind\":\"allow_always\",\"optionId\":\"ever\"}]}}"
+    let yes = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"ever\"}}}"
+    let w = agy("antigravity/default")
+    w.allowed_tools.push("Bash")
+    let io = Io.new()
+    w.out(ask, mut io)
+    assert io.emit.len() == 0
+    assert io.write == [yes.clone()]
+    let full = agy("antigravity/default")
+    full.mode = "bypassPermissions"
+    let more = Io.new()
+    full.out(ask, mut more)
+    assert more.write == [yes]
+}
+
+test "agy: an old one, or its error, says why" {
+    let w = agy("antigravity/default")
+    let io = Io.new()
+    w.start(mut io)
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"version\":\"1.4.9\"}}}", mut io)
+    assert w.opened == .Some(false)
+    assert daemon.js.text_in(part(js_of(io.emit[1]), "response"), "error") == "Antigravity 1.4.9 cannot serve Baude; update agy to 1.5.1 or later"
+    let other = agy("antigravity/default")
+    let more = Io.new()
+    other.start(mut more)
+    other.out("{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32000,\"message\":\"Authentication required\"}}", mut more)
+    assert daemon.js.text_in(part(js_of(more.emit[1]), "response"), "error") == "Authentication required"
+    assert more.kill
+    assert agy_supported("1.5.1") && agy_supported("v2.0.0") && agy_supported("agy_acp_server_1.6.0") && agy_supported("") && agy_supported("dev")
+    assert !agy_supported("1.5.0") && !agy_supported("0.9.9")
+}
+
+test "agy: attachments it can't send are refused" {
+    assert unprompted_why("[{\"type\":\"document\"}]") == "Antigravity cannot send a document attachment"
+    assert unprompted_why("[{\"type\":\"image\",\"source\":{\"type\":\"url\"}}]") == "Antigravity images must contain base64 data"
+    let empty = (try agy_prompt(nothing())).ok() ?? []
+    assert daemon.js.line_of(daemon.js.list(empty)) == "[{\"type\":\"text\",\"text\":\"\"}]"
+}
+
+priv fn unprompted_why(content: str) -> str {
+    match (try agy_prompt(js_of("{\"message\":{\"content\":$content}}"))) { .Ok(_) => "", .Err(e) => e.why.clone() }
+}
+
+test "agy: its quota used up is a turn stopped by a limit" {
+    let said = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h50m55s."
+    assert quota_reset(said, 1000.0) == .Some(1000.0 + 13855.0)
+    assert quota_reset("Quota reached. Resets in 5m", 0.0) == .Some(300.0)
+    assert quota_reset("Quota reached. Resets in a while", 0.0).is_none()
+    assert quota_reset("The quota resets in 3h", 0.0).is_none()
+    let w = agy("antigravity/flash")
+    let io = Io.new()
+    w.thread = .Some("s1")
+    w.now = 1000.0
+    w.input(js_of("{\"type\":\"user\",\"message\":{\"content\":\"go\"}}"), mut io)
+    w.out(chunk(said), mut io)
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"stopReason\":\"end_turn\"}}", mut io)
+    let last = js_of(io.emit[io.emit.len() - 1])
+    assert daemon.js.text_in(last, "subtype") == "error"
+    assert daemon.js.text_in(last, "result") == said
+    assert kinds(mut io).contains("_limit_reset _agy_exhausted result:error")
+}
+
+test "agy: what it says by itself is a turn of its own, over once it's quiet" {
+    let w = agy("antigravity/default")
+    let io = Io.new()
+    w.thread = .Some("s1")
+    w.now = 10.0
+    w.out(chunk("done"), mut io)
+    assert w.turn
+    assert io.wake is .Some(ms) && ms == .Some(3000)
+    w.now = 12.0
+    w.tick(mut io)
+    assert w.turn
+    w.now = 13.0
+    w.tick(mut io)
+    assert !w.turn
+    assert kinds(mut io) == "stream_event stream_event stream_event assistant result:success"
+}
+
+test "agy: a session it doesn't know is a new one; a steer it refuses waits its turn" {
+    let w = agy("antigravity/default")
+    w.resume = .Some("old")
+    let io = Io.new()
+    w.start(mut io)
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true}}}", mut io)
+    assert io.write[1].contains("\"method\":\"session/load\"") && io.write[1].contains("\"sessionId\":\"old\"")
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"message\":\"no such session\"}}", mut io)
+    assert io.write[2].contains("\"method\":\"session/new\"") && !io.write[2].contains("sessionId")
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"sessionId\":\"s1\"}}", mut io)
+    w.input(js_of("{\"type\":\"user\",\"message\":{\"content\":\"one\"}}"), mut io)
+    // (its instructions first, as its session couldn't be told them)
+    assert io.write[3].contains("\"prompt\":[{\"type\":\"text\",\"text\":\"be brief\"},{\"type\":\"text\",\"text\":\"one\"}]")
+    w.input(js_of("{\"type\":\"user\",\"message\":{\"content\":\"two\"}}"), mut io)
+    assert io.write.len() == 5
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"message\":\"busy\"}}", mut io)
+    assert io.write.len() == 5
+    w.out("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}", mut io)
+    assert io.write[5].contains("\"text\":\"two\"")
+}
+
+test "agy: a subagent's steps are told as its messages, its report as its end" {
+    let w = agy("antigravity/default")
+    let io = Io.new()
+    w.thread = .Some("s1")
+    w.now = 10.0
+    w.out(update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a1\",\"title\":\"Start\",\"rawInput\":{\"Prompt\":\"look\",\"Role\":\"scout\",\"TypeName\":\"x\"}}"), mut io)
+    assert kinds(mut io) == "assistant system:task_started"
+    w.now = 11.0
+    w.tick(mut io)
+    assert io.jobs.len() == 1
+    let step = "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"content\":\"hm\",\"tool_calls\":[{\"name\":\"view\",\"args\":{\"Path\":\"\\\"a.txt\\\"\"}}]}"
+    let result = "{\"type\":\"GENERIC\",\"status\":\"ERROR\",\"error\":\"gone\"}"
+    let report = "{\"step_index\":4,\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"send_message\",\"args\":{\"Message\":\"all good\",\"Recipient\":\"main\"}}]}"
+    let sent = "{\"type\":\"GENERIC\",\"content\":\"ok\"}"
+    let lines = daemon.js.texts([step, result, report, sent])
+    w.back(daemon.js.obj([("found", daemon.js.list([daemon.js.obj([("tool", daemon.js.s("a1")), ("conversation", daemon.js.s("c1")), ("offset", daemon.js.i(99)), ("lines", lines)])]))]), mut io)
+    assert io.emit[0].contains("\"parent_tool_use_id\":\"a1\"") && io.emit[0].contains("{\"type\":\"tool_use\",\"id\":\"a1:3:0\",\"name\":\"Read\",\"input\":{\"file_path\":\"a.txt\"}}")
+    assert io.emit[1].contains("\"tool_use_id\":\"a1:3:0\",\"content\":\"gone\",\"is_error\":true")
+    assert io.emit[4].contains("\"summary\":\"all good\"")
+    assert kinds(mut io) == "assistant user assistant user system:task_notification"
+    assert !w.helpers.open()
+}
+
+test "agy: settings it has are applied, others refused" {
+    let w = agy("antigravity/gemini-4-neon")
+    for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+        let io = Io.new()
+        w.input(js_of(asks("settings", "{\"subtype\":\"$kind\",\"settings\":{\"effortLevel\":\"low\"}}")), mut io)
+        assert daemon.js.text_in(part(js_of(io.emit[0]), "response"), "subtype") == (if kind == "apply_flag_settings" { "success" } else { "error" })
+        assert io.write.len() == 0
+    }
+}
+
+test "the end of a long output" {
+    assert tail_of("abc", 5) == ("abc", false)
+    assert tail_of("aébc", 3) == ("ébc", true)
+}

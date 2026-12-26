@@ -1,0 +1,780 @@
+/// The chats open in this app: read from their ends up, heard as they go on, and kept a while after they're left, so one
+/// come back to is there at once.
+namespace client
+
+/// How much of a transcript is read at a time: its end first, then what's before it.
+const TAIL_PAGE: u64 = 262144
+const PAGE: u64 = 1048576
+/// What's read before a chat's first words are shown: a screenful or two. The rest of its last page comes behind it, so a chat on a slow or
+/// far host isn't blank till all of that has got here.
+const FIRST_PAGE: u64 = 49152
+/// Chats left that are kept, and how much of them.
+const LEFT_MOST: u64 = 12
+const LEFT_BYTES: u64 = 24000000
+const TURN_KEEP_MS: u64 = 500
+const LONG_KEEP_MS: u64 = 15000
+/// How long its host is there without listing a chat that's open before it's asked for it again.
+const UNLISTED_MS: u64 = 2000
+
+@derive(Copy, Eq)
+enum Gone { No, Exited, Lost }
+
+pub struct Chatting {
+    pub host: str
+    pub chat: str
+    pub talk: Talk = Talk {}
+    /// Some place shows it.
+    pub shown: bool = true
+    /// It's heard as it happens.
+    pub attached: bool = false
+    /// It was only listed by its host then, a terminal's or Claude's own app's.
+    foreign: bool = false
+    /// When that was last read on, being such a one.
+    looked: u64 = 0
+    /// Its transcript is being read on to its end.
+    pub reading: bool = false
+    /// What's before the part held is being read, and how much of it at once.
+    pub older: bool = false
+    /// Why it can't be read, by its host's word.
+    pub why: str = ""
+    /// Why its host wouldn't do what was last asked about it, till it's opened again.
+    pub refused: str = ""
+    /// Its sign-in is wanted: a turn failed for it.
+    pub login: Option<wire.ChatLogin> = .None
+    /// What its agent is asking to do, whole, as its host gave it: the list's is cut short (`asked_whole`).
+    pub requests: Vec<str> = []
+    /// False: this app only reads it.
+    pub writes: bool = true
+    /// This app answers its own tools for it (Meta's), so it's followed whether it's shown or not.
+    tools: bool = false
+    /// Its replies are read aloud (`keep_talk`): followed too. `unseen`: some place would have let go of it since.
+    kept: bool = false
+    unseen: bool = false
+    /// Its side panel covers it, on a phone's width: followed too, for what's said there of its work (`covered`).
+    covered: bool = false
+    /// Not a chat of its host's: its lines are read by who opened it (a subagent's, from its file). See `side_talk`.
+    fed: bool = false
+    /// Its host said it was at a turn, last it listed it.
+    worked: bool = false
+    /// When something was last heard, and the first of that not read to be kept yet, 0 for none.
+    heard: u64 = 0
+    unkept: u64 = 0
+    /// How many times its host had written down who said what, as last asked.
+    senders: i64 = 0
+    /// Since when its host hasn't listed it, 0 while it does; and whether it's been asked for since.
+    unlisted: u64 = 0
+    doubted: bool = false
+    /// Why its agent stopped, when it wasn't told to, for the line over the message that starts it again.
+    gone: Gone = .No
+    /// Stopped, last its host listed it; running as the connection was lost.
+    stopped: bool = false
+    ran: bool = false
+    /// Something's been sent to it that starts it again, and it isn't listed as running yet.
+    woken: bool = false
+    /// Goes up as anything in it changes.
+    pub turn: u64 = 0
+    next: u64 = 0
+    size: u64 = 0
+    /// Where the page asked for starts: before `next` where what's held is held against what its host has.
+    asked: u64 = 0
+    /// What this computer kept of it is being read.
+    recalled: bool = false
+    /// What it was, last its host had it as its own; `retaken`: it was lost since, and what can be done of that has been.
+    pub was: Option<wire.Session> = .None
+    retaken: bool = false
+    /// Its host's being asked to take it up again.
+    taking: bool = false
+    /// When it was last rotated, 0 for never, as its host listed it: what's held is of the conversation since.
+    rotated: f64 = 0.0
+    before: Talk = Talk {}
+    span: u64 = TAIL_PAGE
+    left: u64 = 0
+}
+
+pub fn App.talk_at(a: App, host: str, chat: str) -> Option<u64> { a.talks.find_index(|t| t.chat == chat && t.host == host) }
+
+/// Shown somewhere: read, and heard from now on.
+pub fn App.see(mut a: App, host: str, chat: str) {
+    if chat == "" { return }
+    let i = a.talk_at(host, chat) ?? a.talks.len()
+    if i == a.talks.len() { a.talks.push(Chatting { host: host.clone(), chat: chat.clone() }); a.recall(i) }
+    a.talks[i].shown = true
+    a.talks[i].unseen = false
+    if !a.talks[i].attached && !a.talks[i].fed { a.join_talk(i) }
+}
+
+/// Followed though nothing shows it, till this is off.
+pub fn App.keep_talk(mut a: App, host: str, chat: str, on: bool) {
+    if on && a.talk_at(host, chat) is .None { a.see(host, chat); if a.talk_at(host, chat) is .Some(i) { a.talks[i].unseen = true } }
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    a.talks[i].kept = on
+    if !on && a.talks[i].unseen { a.unsee(host, chat) }
+}
+
+/// The chats their side panels cover, in every window: followed as if in sight, and no longer once none does.
+pub fn App.covered(mut a: App, chats: Vec<(str, str)>) {
+    let gone: Vec<(str, str)> = []
+    for i in 0..a.talks.len() {
+        let on = chats.any(|c| c.0 == a.talks[i].host && c.1 == a.talks[i].chat)
+        if a.talks[i].covered && !on && a.talks[i].unseen { gone.push((a.talks[i].host.clone(), a.talks[i].chat.clone())) }
+        a.talks[i].covered = on
+    }
+    for c in gone { a.unsee(c.0, c.1) }
+}
+
+/// A transcript inside a chat, drawn as a chat's is under this name (`${chat} ${call}`, by its place in `talks`): who opens it
+/// gives it its lines, `a.talks[i].talk.take(line, false)`, and says so with `a.changed_talk(i)`; `unsee` when it's shut.
+pub fn App.side_talk(mut a: App, host: str, name: str) -> u64 {
+    if a.talk_at(host, name) is .Some(i) { a.talks[i].shown = true; return i }
+    a.talks.push(Chatting { host: host.clone(), chat: name.clone(), fed: true, talk: Talk { side: true, loaded: true } })
+    a.talks.len() - 1
+}
+
+/// What this computer kept of a chat is asked for, once it's known that the shell keeps things: `recalled` has it.
+fn App.recall(mut a: App, i: u64) {
+    if !a.keeps || a.talks[i].talk.loaded || a.talks[i].attached || a.talks[i].recalled { return }
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    a.talks[i].recalled = a.mirror_ask(host, chat)
+}
+
+/// Chats opened before it was known whether anything's kept, or which hosts they're on.
+fn App.recall_all(mut a: App) { for i in 0..a.talks.len() { a.recall(i) } }
+
+/// Shown at once, whether its host is there or not; what's newer is read on from it.
+fn App.recalled(mut a: App, host: str, chat: str, move kept: Option<Mirrored>) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if !a.talks[i].recalled { return }
+    a.talks[i].recalled = false
+    if kept is .Some(m) {
+        let good = if a.listed_session(host, chat) is .Some(s) { m.fits(s) } else { true }
+        if good && !a.talks[i].talk.loaded {
+            a.talks[i].talk = Talk { start: m.from, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()) }
+            a.talks[i].before = Talk { start: m.from }
+            a.talks[i].rotated = m.rotated
+            a.talks[i].talk.page(m.data.view_of())
+            a.talks[i].talk.ready(false)
+            a.talks[i].next = m.next
+            a.mirrors.retain(|x| x.chat != chat || x.host != host)
+            a.mirrors.push(m.clone())
+            a.taken_out(host, chat)
+            a.sent_said(host, chat)
+            a.changed_talk(i)
+        }
+    }
+    if a.talks[i].shown && !a.talks[i].attached { a.join_talk(i) }
+}
+
+/// The chat as its host lists it now, not as it did before it went.
+fn App.listed_session(a: App, host: str, chat: str) -> Option<view wire.Session> from { a } {
+    if !a.there(host) { return .None }
+    if a.host_at(host) is .Some(h) { if !a.hosts[h].listed { return .None } }
+    a.session(host, chat)
+}
+
+/// Followed from now on with this app's own tools, till `unfollow`. `fresh`: just started from here, so it's attached already
+/// and all there is of it comes live.
+fn App.follow(mut a: App, host: str, chat: str, fresh: bool) {
+    let i = a.talk_at(host, chat) ?? a.talks.len()
+    if i == a.talks.len() { a.talks.push(Chatting { host: host.clone(), chat: chat.clone() }) }
+    a.talks[i].tools = true
+    a.talks[i].shown = true
+    if fresh { a.talks[i].attached = true; a.talks[i].talk.ready(true) } else { a.join_talk(i) }
+}
+
+fn App.unfollow(mut a: App, host: str, chat: str) {
+    if a.talk_at(host, chat) is .Some(i) { a.talks[i].tools = false; a.unsee(host, chat) }
+}
+
+/// Shown nowhere any more.
+pub fn App.unsee(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if a.talks[i].tools { return }
+    if a.talks[i].kept || a.talks[i].covered { a.talks[i].unseen = true; return }
+    a.talks[i].shown = false
+    a.talks[i].left = a.now
+    // (left while it answers it's followed to the turn's end: a host doesn't say again what of a message it has said, so come back
+    // to it would be there without its beginning. `talks_listed` lets go of it then)
+    if !(a.talks[i].attached && a.works(host, chat)) { a.drop_talk(i) }
+    a.mirror_keep(host, chat)
+    a.keep_turn(i)
+    // The ones left longest ago go first.
+    loop {
+        let (n, bytes, oldest, at): (u64, u64, u64, u64) = (0, 0, 0xffffffffffffffff, 0)
+        for k in 0..a.talks.len() {
+            if a.talks[k].shown { continue }
+            n += 1
+            bytes += a.talks[k].next - std.num.min<u64>(a.talks[k].talk.start, a.talks[k].next)
+            if a.talks[k].left < oldest { oldest = a.talks[k].left; at = k }
+        }
+        if n <= 1 || n <= LEFT_MOST && bytes <= LEFT_BYTES { break }
+        a.drop_talk(at)
+        if a.talks.try_remove(at) is .Some(t) { a.mirrors.retain(|m| m.chat != t.chat || m.host != t.host) }
+    }
+}
+
+/// Not heard any more.
+fn App.drop_talk(mut a: App, i: u64) {
+    if a.talks[i].attached { let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone()); a.tell(host, wire.Detach { session: chat }.write()) }
+    a.talks[i].attached = false
+}
+
+/// Attached, and its transcript read on from where it was left.
+fn App.join_talk(mut a: App, i: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    let .Some(h) = a.host_at(host) else { return }
+    // (not before its list says how long the chat is and whether its agent's at a turn: `talks_listed` comes back here)
+    if !(a.hosts[h].link is .Joined) || !a.hosts[h].listed || a.talks[i].recalled { return }
+    let (size, rotated): (u64, f64) = if a.session(host, chat) is .Some(s) { (std.num.max<i64>(s.size, 0).to_u64(), s.rotated ?? 0.0) } else { (0, a.talks[i].rotated) }
+    // (rotated, or grown far past what's held: its end is read as if it was never seen. One listed shorter may only be
+    // listed late: its page says so)
+    let far = a.talks[i].talk.loaded && size > a.talks[i].next + MIRROR_FAR
+    let stale = rotated != a.talks[i].rotated && a.talks[i].talk.loaded || far
+    if stale { if rotated != a.talks[i].rotated { a.said_over(host, chat) } else { a.said_doubted(host, chat) } }
+    a.talks[i].rotated = rotated
+    if stale { a.mirrors.retain(|m| m.chat != chat || m.host != host) }
+    if stale || a.talks[i].next == 0 && !a.talks[i].talk.loaded { a.from_its_end(i, size) }
+    a.talks[i].attached = true
+    a.talks[i].unlisted = 0
+    a.talks[i].doubted = false
+    a.talks[i].foreign = a.session(host, chat) is .Some(s) && s.taken_up == .Some(false)
+    a.still_had(i)
+    a.talks[i].why = ""
+    a.talks[i].refused = ""
+    if a.talks[i].foreign { if a.take_up(i) { return } }
+    a.talks[i].talk.again()
+    let ask = wire.Attach { session: chat.clone(), live: .Some(true), answers: .Some(true) }
+    if a.talks[i].tools { ask.app_tools = .Some(true) }
+    a.expect(host, chat, .Attach, ask.write())
+    a.ask_senders(i)
+    let from = a.talks[i].next
+    if a.mirrors.find_index(|m| m.chat == chat && m.host == host) is .Some(k) { from = std.num.min<u64>(a.mirrors[k].check_from(), from) }
+    a.read_from(i, from)
+    // (what waited for that)
+    a.pump(host, chat)
+}
+
+/// This computer's host has no session for a chat that's open, or only lists it by now. Once a loss: one of Claude's is taken up again
+/// from its transcript, as it was; an empty draft gets a new one in its place (`views.sidebar`). Whether something was done.
+fn App.take_up(mut a: App, i: u64) -> bool {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    if host != HERE || a.talks[i].retaken || a.talks[i].fed { return false }
+    let .Some(w) = a.talks[i].was.clone() else { return false }
+    if w.draft {
+        if !a.talks[i].talk.pieces.is_empty() { return false }
+        a.talks[i].retaken = true
+        a.heard.push(Heard { host, op: "draft_lost", body: chat })
+        return false
+    }
+    // (only Claude's transcripts can be)
+    if program(w.model) != "claude" { return false }
+    a.talks[i].retaken = true
+    a.talks[i].taking = true
+    let as_it_was = wire.Start { adopt: .Some(chat.clone()), cwd: some_text(w.cwd), model: some_text(w.model), effort: some_text(w.effort), mode: some_text(w.mode), title: some_text(w.title), group: w.group.clone() }
+    a.expect(host, chat, .TakeUp, as_it_was.write())
+    true
+}
+
+fn some_text(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
+
+/// It's its host's, as listed: what it is by now is what it would be taken up as.
+fn App.still_had(mut a: App, i: u64) {
+    let .Some(now) = a.session_of(a.talks[i].host, a.talks[i].chat) else { return }
+    if now.taken_up != .Some(false) { a.talks[i].was = .Some(now); a.talks[i].retaken = false }
+}
+
+/// Nothing of it held: its last part is what's read.
+fn App.from_its_end(mut a: App, i: u64, size: u64) {
+    let from = if size > FIRST_PAGE { size - FIRST_PAGE } else { 0 }
+    let cuts = if a.talks[i].talk.pieces.is_empty() { a.talks[i].talk.cuts } else { a.talks[i].talk.cuts + 1 }
+    a.talks[i].next = from
+    a.talks[i].size = size
+    a.talks[i].span = TAIL_PAGE
+    a.talks[i].talk = Talk { start: from, cut: from > 0, cuts, whose: std.mem.replace(mut a.talks[i].talk.whose, Map.new<str, str>()), waiting: std.mem.replace(mut a.talks[i].talk.waiting, []) }
+    a.talks[i].before = Talk { start: from }
+}
+
+/// A chat's sign-in moved on its host.
+fn App.login_told(mut a: App, host: str, c: std.json.Cursor) {
+    let got = wire.LoginState.read(c)
+    let .Some(i) = a.talk_at(host, got.session) else { return }
+    a.talks[i].login = got.login.clone()
+    a.changed_talk(i)
+}
+
+/// A turn's over. Its host tells nobody of the sign-in it found wanting then, nor of one that's no longer (`accounts.rs` `tell`, while the
+/// chat's in its hands), only who asks: so a turn that failed is asked about, and one that went well needs none.
+fn App.login_after(mut a: App, host: str, c: std.json.Cursor) {
+    let e = wire.TurnEnded.read(c)
+    let .Some(i) = a.talk_at(host, e.session) else { return }
+    if !a.talks[i].attached { return }
+    if !e.is_error { if a.talks[i].login is .Some(_) { a.talks[i].login = .None; a.changed_talk(i) }; return }
+    let ask = wire.Attach { session: e.session.clone(), live: .Some(true), answers: .Some(true) }
+    if a.talks[i].tools { ask.app_tools = .Some(true) }
+    a.expect(host, e.session, .Attach, ask.write())
+}
+
+fn App.expect(mut a: App, host: str, chat: str, want: Want, body: str) {
+    a.req += 1
+    a.wanted.push(Wanted { req: a.req, host: host.clone(), chat: chat.clone(), want })
+    a.tell(host, "{\"req\":${a.req},${body[1..body.len]}")
+}
+
+fn App.read_on(mut a: App, i: u64) { let from = a.talks[i].next; a.read_from(i, from) }
+
+fn App.read_from(mut a: App, i: u64, from: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    a.talks[i].reading = true
+    a.talks[i].asked = from
+    // (listed as short, or not measured yet: then how long it is, is what's asked, and it's most often another part that's wanted)
+    let short = from == 0 && a.talks[i].size <= FIRST_PAGE && !a.talks[i].talk.loaded
+    a.expect(host, chat, .Page, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some((if short { FIRST_PAGE } else { PAGE }).to_i64()) }.write())
+}
+
+/// Near the top of what's held: what came before.
+pub fn App.read_older(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if a.talks[i].older || !a.talks[i].talk.loaded || a.talks[i].talk.start == 0 || !a.talks[i].attached { return }
+    a.talks[i].older = true
+    a.older_from(i)
+}
+
+fn App.older_from(mut a: App, i: u64) {
+    let start = a.talks[i].talk.start
+    let from = if start > a.talks[i].span { start - a.talks[i].span } else { 0 }
+    a.talks[i].before = Talk { start: from, cut: from > 0 }
+    a.ask_older(i, from)
+}
+
+fn App.ask_older(mut a: App, i: u64, from: u64) {
+    let (host, chat, to) = (a.talks[i].host.clone(), a.talks[i].chat.clone(), a.talks[i].talk.start)
+    a.expect(host, chat, .Older, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(std.num.min<u64>(to - from, PAGE).to_i64()) }.write())
+}
+
+@derive(Copy, Eq)
+enum Want { Page, Older, Attach, Keep, Senders, TakeUp }
+struct Wanted { req: u64, host: str, chat: str, want: Want }
+
+/// Something in it changed: what's drawn of it is made level.
+pub fn App.changed_talk(mut a: App, i: u64) { a.talks[i].turn += 1 }
+
+/// An answer to one of these. True if it was.
+fn App.talk_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor, line: str) -> bool {
+    if req == 0 { return false }
+    let .Some(w) = a.wanted.find_index(|x| x.req == req && x.host == host) else { return false }
+    let (chat, want) = (a.wanted[w].chat.clone(), a.wanted[w].want)
+    let _ = a.wanted.try_remove(w)
+    let .Some(i) = a.talk_at(host, chat) else { return true }
+    a.changed_talk(i)
+    // (lost by its host: nothing's said of it while it's being taken up again, and it's all asked for anew then)
+    if a.talks[i].taking && !(want is .TakeUp) { return true }
+    if op == "err" || op == "error" {
+        if want is .Attach && text_at(c, "error").starts_with("no session") && a.take_up(i) { return true }     // (untyped: from before the rule)
+        match want {
+            .TakeUp => {
+                a.talks[i].taking = false
+                a.talks[i].reading = false
+                let why = text_at(c, "error")     // (untyped: from before the rule)
+                let listed = a.session(host, chat) is .Some(_)
+                if listed { a.join_talk(i) }
+                // (nothing kept of it there either: no longer had, and no more to say)
+                a.talks[i].why = if !why.starts_with("no conversation") { "no session ${chat}\n${why}" } else if listed { "" } else { "no session ${chat}" }
+                if listed { return true }
+                if !a.talks[i].talk.loaded { a.talks[i].talk.ready(false) }
+                a.sent_said(host, chat)
+            }
+            .Older => a.talks[i].older = false
+            .Keep | .Senders => {}
+            _ => { a.talks[i].why = text_at(c, "error"); a.talks[i].reading = false; if !a.talks[i].talk.loaded { a.talks[i].talk.ready(false) }; a.sent_said(host, chat) }
+        }
+        return true
+    }
+    match want {
+        .Attach => {
+            let got = wire.Attached.read(c)
+            a.talks[i].login = got.login.clone()
+            a.talks[i].writes = got.writes
+            a.talks[i].requests = got.asks.clone()
+        }
+        .Page => {
+            let data = bytes_of(c)
+            let next = size_at(c, "next")
+            let size = size_at(c, "size")
+            // Shorter than what was read: not the file it was.
+            if size < a.talks[i].next { a.start_over(i, size); return true }
+            // Listed before its host had measured it: longer than was thought, so it's its end that's read, not all of it from its start.
+            if !a.talks[i].talk.loaded && a.talks[i].next == 0 && next > 0 && size > next + FIRST_PAGE {
+                let from = size - FIRST_PAGE
+                // (what's been said live meanwhile stays)
+                a.talks[i].talk.start = from
+                a.talks[i].talk.cut = true
+                a.talks[i].before = Talk { start: from }
+                a.talks[i].next = from
+                a.talks[i].size = size
+                a.read_on(i)
+                return true
+            }
+            let (asked, was) = (a.talks[i].asked, a.talks[i].next)
+            if asked < was {
+                // Not what's held of it: rewound, or cleared, and grown again since.
+                if a.mirrors.find_index(|m| m.chat == chat && m.host == host) is .Some(k) { if !a.mirrors[k].same(asked, data.view_of()) { a.start_over(i, size); return true } }
+                if next < was { if data.len() > 0 { a.read_from(i, next) } else { a.start_over(i, size) }; return true }
+            }
+            let fresh = std.num.min<u64>(was - asked, data.len())
+            a.talks[i].talk.page(data.view_of()[fresh..data.len()])
+            if next == asked + data.len() { a.mirror_page(host, chat, was, data.view_of()[fresh..data.len()]) }
+            a.talks[i].next = next
+            a.talks[i].size = size
+            if next < size && data.len() > 0 { a.read_on(i) }
+            else {
+                a.talks[i].reading = false
+                a.talks[i].talk.ready(a.works(host, chat))
+                a.queue_read(host, chat)
+                a.mirror_keep(host, chat)
+                a.read_titles(i)
+                // The rest of its last page; or a line longer than all that was read.
+                let (start, held) = (a.talks[i].talk.start, size - std.num.min<u64>(a.talks[i].talk.start, size))
+                if start > 0 && (held + FIRST_PAGE <= TAIL_PAGE || a.talks[i].talk.pieces.is_empty()) {
+                    if held < TAIL_PAGE { a.talks[i].span = TAIL_PAGE - held }
+                    a.read_older(host, chat)
+                }
+            }
+        }
+        .TakeUp => {
+            a.talks[i].taking = false
+            // (taken up on its program's own sign-in: one it had that's gone since leaves it there, as its header says)
+            if a.talks[i].was is .Some(w) { if w.account is .Some(x) { if x.id != "" { a.tell(host, wire.Accounts { what: .Use, session: .Some(chat.clone()), id: .Some(x.id.clone()) }.write()) } } }
+            a.join_talk(i)
+        }
+        .Keep => a.kept_page(host, chat, c)
+        .Senders => {
+            for x in wire.SendersReply.read(c).senders { if x.1.kind is .Operator && x.1.operator != "" { let _ = a.talks[i].talk.whose.put(x.0.clone(), x.1.operator.clone()) } }
+        }
+        .Older => {
+            let data = bytes_of(c)
+            let next = size_at(c, "next")
+            // (a line longer than what's asked for comes whole, on past where what's held begins: that part's here already)
+            let past = next - std.num.min<u64>(next, a.talks[i].talk.start)
+            a.talks[i].before.page(data.view_of()[0..data.len() - std.num.min<u64>(past, data.len())])
+            // (come in one piece)
+            if next == a.talks[i].talk.start && data.len() == std.num.min<u64>(a.talks[i].span, next) { a.mirror_older(host, chat, next, data.view_of()) }
+            if next < a.talks[i].talk.start && data.len() > 0 { a.ask_older(i, next); return true }
+            let got = std.mem.replace(mut a.talks[i].before, Talk {})
+            let start = a.talks[i].talk.start
+            if got.cut || got.pieces.is_empty() && got.start > 0 {
+                // Nothing whole in it yet: more at once.
+                if !got.cut { a.talks[i].talk.start = got.start }
+                if a.talks[i].span < start { a.talks[i].span *= 4; a.older_from(i); return true }
+            }
+            // (what came behind the first words was the rest of that page: the first step up from there is one as long, not a megabyte)
+            a.talks[i].span = if a.talks[i].span < TAIL_PAGE { TAIL_PAGE } else { PAGE }
+            a.talks[i].talk.prepend(move got)
+            a.read_titles(i)
+            a.talks[i].older = false
+            a.old_found(host, chat)
+        }
+    }
+    let _ = line.len
+    true
+}
+
+/// The most of a published page that's read for its title.
+const TITLE_MOST: i64 = 200000
+
+/// Reads the start of the pages this chat published without naming them.
+fn App.read_titles(mut a: App, i: u64) {
+    let all = std.mem.replace(mut a.talks[i].talk.untitled, [])
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    for (call, path) in all { let _ = a.ask(host, .Work, "title ${call} ${chat}", wire.ReadFile { path: .Some(path.clone()), limit: .Some(TITLE_MOST), session: .Some(chat.clone()) }.write()) }
+}
+
+/// One came: `tag` is as `read_titles` asked it.
+pub fn App.title_read(mut a: App, r: Reply) {
+    if r.error != "" || r.op == "lost" { return }
+    let said = r.tag.clone().split(" ")
+    if said.len() != 3 { return }
+    let .Some(i) = a.talk_at(r.host, said[2]) else { return }
+    a.talks[i].talk.page_titled(said[1], page_title(std.text.from_utf8_lossy(bytes_of(std.json.Cursor.new(r.body)).view_of())))
+    a.changed_talk(i)
+}
+
+/// Asks for the end of what a command wrote that ended in the background, once: the `n`th call of that chat's, whose card is open. `tag` + its id comes back to `printed`.
+pub fn App.read_printed(mut a: App, i: u64, n: u64, area: Area, tag: str) {
+    if a.talks[i].talk.calls[n].asked { return }
+    let file = a.talks[i].talk.calls[n].unread()
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    if file == "" || !a.there(host) { return }
+    a.talks[i].talk.calls[n].asked = true
+    let _ = a.ask(host, area, "${tag}${a.talks[i].talk.calls[n].id} ${chat}", read_tail(chat, file, 0))
+}
+
+/// It came, `tag` and all: asked again from where its end is, if there's more than was asked for.
+pub fn App.printed(mut a: App, r: Reply, call: str, chat: str) {
+    let .Some(i) = a.talk_at(r.host, chat) else { return }
+    if r.error != "" || r.op == "lost" { return }
+    let f = wire.File.read(std.json.Cursor.new(r.body))
+    if f.error != "" { return }
+    if tail_of(f) is .Some(text) { a.talks[i].talk.printed(call, text); a.changed_talk(i); return }
+    // (one that's still growing after that keeps its summary)
+    let size = std.num.max<i64>(f.size, 0).to_u64()
+    if f.offset > 0 || size <= TAIL { return }
+    for c in a.talks[i].talk.calls { if c.id == call { let file = c.unread(); if file != "" { let _ = a.ask(r.host, r.area, r.tag, read_tail(chat, file, tail_from(size))) }; return } }
+}
+
+/// Its card is opened again: what couldn't be read before is asked for again.
+pub fn App.printed_again(mut a: App, i: u64, n: u64) { if !a.talks[i].talk.calls[n].printed { a.talks[i].talk.calls[n].asked = false } }
+
+/// It isn't the transcript it was: read anew.
+fn App.start_over(mut a: App, i: u64, size: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    a.wanted.retain(|w| w.chat != chat || w.host != host || w.want is .Attach)
+    a.talks[i].older = false
+    a.mirrors.retain(|m| m.chat != chat || m.host != host)
+    a.said_doubted(host, chat)
+    a.from_its_end(i, size)
+    a.read_on(i)
+}
+
+/// How often a chat that goes on elsewhere is read on while it's looked at.
+const FOREIGN_MS: u64 = 2000
+
+fn App.talks_tick(mut a: App) {
+    // (one its host only lists is written elsewhere, and its host tells nobody of it: its end's asked for while it's looked at)
+    for i in 0..a.talks.len() {
+        let due = a.foreign_due(a.talks[i])
+        if due == 0 || a.now < due { continue }
+        a.talks[i].looked = a.now
+        a.read_on(i)
+    }
+    for i in 0..a.talks.len() { let due = a.keep_due(a.talks[i]); if due != 0 && a.now >= due { a.keep_turn(i) } }
+    for i in 0..a.talks.len() { let due = a.doubt_due(a.talks[i]); if due != 0 && a.now >= due { a.doubt(i) } }
+}
+
+fn App.foreign_due(a: App, t: Chatting) -> u64 { if !t.foreign || !t.shown || !t.attached || t.reading || !t.talk.loaded || !a.there(t.host) { 0 } else { t.looked + FOREIGN_MS } }
+
+/// Its host has stopped listing one that's open: gone, or no longer yours to see. It says which as it's asked for again.
+fn App.doubt_due(a: App, t: Chatting) -> u64 { if t.unlisted == 0 || t.doubted || !t.shown || !t.attached || t.fed || !a.there(t.host) { 0 } else { t.unlisted + UNLISTED_MS } }
+
+fn App.doubt(mut a: App, i: u64) {
+    a.talks[i].doubted = true
+    let ask = wire.Attach { session: a.talks[i].chat.clone(), live: .Some(true), answers: .Some(true) }
+    if a.talks[i].tools { ask.app_tools = .Some(true) }
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    a.expect(host, chat, .Attach, ask.write())
+}
+
+fn App.talks_due(a: App) -> u64 {
+    let due: u64 = 0
+    for t in a.talks { due = first_of(first_of(first_of(due, a.keep_due(t)), a.doubt_due(t)), a.foreign_due(t)) }
+    due
+}
+
+/// It's in the transcript a moment after it's said; a long turn's is kept now and then as it goes.
+fn App.keep_due(a: App, t: Chatting) -> u64 {
+    if !a.keeps || t.unkept == 0 || !a.there(t.host) { 0 } else if a.works(t.host, t.chat) { t.unkept + LONG_KEEP_MS } else { t.heard + TURN_KEEP_MS }
+}
+
+/// What was heard as it happened is read once more, only to be kept.
+fn App.keep_turn(mut a: App, i: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    if !a.keeps || !a.there(host) { return }
+    if a.talks[i].reading || a.wanted.any(|w| w.want is .Keep && w.chat == chat && w.host == host) { a.talks[i].heard = a.now; a.talks[i].unkept = std.num.max<u64>(a.now, 1); return }
+    a.talks[i].unkept = 0
+    if a.mirrors.find_index(|m| m.chat == chat && m.host == host) is .Some(k) { let from = a.mirrors[k].next; a.ask_kept(host, chat, from) }
+}
+
+fn App.ask_kept(mut a: App, host: str, chat: str, from: u64) {
+    if a.wanted.any(|w| w.want is .Keep && w.chat == chat && w.host == host) { return }
+    a.expect(host, chat, .Keep, wire.Transcript { session: chat.clone(), offset: .Some(from.to_i64()), limit: .Some(PAGE.to_i64()) }.write())
+}
+
+/// What was read to be kept: only a transcript's end is, so more than that is passed over.
+fn App.kept_page(mut a: App, host: str, chat: str, c: std.json.Cursor) {
+    let data = bytes_of(c)
+    let (from, next, size) = (size_at(c, "offset"), size_at(c, "next"), size_at(c, "size"))
+    if next != from + data.len() { return }
+    a.mirror_page(host, chat, from, data.view_of())
+    if next < size && data.len() > 0 { a.ask_kept(host, chat, std.num.max<u64>(next, if size > MIRROR_MOST { size - MIRROR_MOST } else { 0 })) }
+    else { a.mirror_keep(host, chat) }
+}
+
+/// Whether its host says its agent's at a turn.
+pub fn App.works(a: App, host: str, chat: str) -> bool {
+    let .Some(s) = a.session(host, chat) else { return false }
+    s.state is .Working | .Waiting
+}
+
+/// The chat as its host lists it.
+pub fn App.session(a: App, host: str, chat: str) -> Option<view wire.Session> from { a } {
+    let .Some(h) = a.host_at(host) else { return .None }
+    let .Some(s) = a.hosts[h].sessions.find_index(|s| s.id == chat) else { return .None }
+    .Some(a.hosts[h].sessions[s])
+}
+
+/// How many of a chat's requests are kept as they came.
+const REQUESTS: u64 = 32
+
+/// What a request would do, whole, where its host has said it: a question's options are only there.
+pub fn App.asked_whole(a: App, host: str, chat: str, request: str) -> Option<str> {
+    let .Some(i) = a.talk_at(host, chat) else { return .None }
+    for r in a.talks[i].requests {
+        let c = std.json.Cursor.new(r)
+        if text_at(c, "request_id") != request { continue }  // (untyped: the agent's program's own line, not the host's wire)
+        if node_at(c, "request") is .Some(q) { if node_at(q, "input") is .Some(x) { return .Some(raw_of(x)) } }
+    }
+    .None
+}
+
+/// What an agent said, as its host passes it on.
+fn App.talk_heard(mut a: App, host: str, chat: str, m: std.json.Cursor) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if !a.talks[i].attached { return }
+    let kind = text_at(m, "type")
+    if kind == "control_request" {
+        if a.talks[i].requests.len() >= REQUESTS { let _ = a.talks[i].requests.try_remove(0) }
+        a.talks[i].requests.push(raw_of(m))
+        return
+    }
+    if kind is "control_cancel_request" | "control_response" | "keep_alive" { return }
+    if kind is "stream_event" | "assistant" { a.sent_heard(host, chat) }
+    a.talks[i].talk.live(raw_of(m))
+    a.read_titles(i)
+    a.changed_talk(i)
+    a.talks[i].heard = a.now
+    if a.talks[i].unkept == 0 { a.talks[i].unkept = std.num.max<u64>(a.now, 1) }
+    if kind is "stream_event" | "assistant" && a.talks[i].talk.loaded && !a.talks[i].reading && a.leaving_sought(host, chat) { a.read_on(i) }
+}
+
+/// Who said what, where its host has written down more of it than was read.
+fn App.ask_senders(mut a: App, i: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    let has = if a.session(host, chat) is .Some(s) { if s.operator == "" { 0 } else { s.senders } } else { 0 }
+    if has == 0 || has == a.talks[i].senders { return }
+    a.talks[i].senders = has
+    a.expect(host, chat, .Senders, wire.SendersOp { session: chat.clone() }.write())
+}
+
+/// Its agent ended.
+fn App.talk_exited(mut a: App, host: str, e: wire.Exited) {
+    if a.talk_at(host, e.session) is .Some(i) {
+        a.talks[i].gone = if e.stopped || e.code == .Some(0) { .No } else { .Exited }
+        a.talks[i].talk.idle()
+        a.changed_talk(i)
+    }
+}
+
+/// A host's list has come: what's shown is read on from where it was left, and a chat whose turn is over isn't running anything.
+fn App.talks_listed(mut a: App, host: str) {
+    for i in 0..a.talks.len() {
+        if a.talks[i].host != host { continue }
+        if a.talks[i].fed { continue }
+        a.why_stopped(i)
+        a.still_had(i)
+        if !a.talks[i].shown {
+            // (left at a turn, and that's over, or its conversation is another one now)
+            let same = if a.session(host, a.talks[i].chat) is .Some(s) { (s.rotated ?? 0.0) == a.talks[i].rotated } else { false }
+            if a.talks[i].attached && !(same && a.works(host, a.talks[i].chat)) { a.drop_talk(i); a.keep_turn(i) }
+            continue
+        }
+        if !a.talks[i].attached { a.join_talk(i); continue }
+        // (let go of by its host, which only lists it now)
+        if !a.talks[i].foreign && a.session(host, a.talks[i].chat) is .Some(s) && s.taken_up == .Some(false) { if a.take_up(i) { continue } }
+        // (one its host only listed is nobody's to be told of: taken up since, as it's written in, it's joined again)
+        if a.talks[i].foreign && a.session(host, a.talks[i].chat) is .Some(s) && s.taken_up != .Some(false) { a.join_talk(i); continue }
+        a.ask_senders(i)
+        if a.session(host, a.talks[i].chat) is .None { if a.talks[i].unlisted == 0 { a.talks[i].unlisted = std.num.max<u64>(a.now, 1) } }
+        else if a.talks[i].doubted && a.talks[i].why != "" { a.join_talk(i); a.changed_talk(i); continue }
+        else { a.talks[i].unlisted = 0; a.talks[i].doubted = false }
+        if a.session(host, a.talks[i].chat) is .Some(s) {
+            let (rotated, size) = (s.rotated ?? 0.0, std.num.max<i64>(s.size, 0).to_u64())
+            if rotated != a.talks[i].rotated { a.talks[i].rotated = rotated; let c = a.talks[i].chat.clone(); a.said_over(host, c); a.start_over(i, size); a.changed_talk(i); continue }
+        }
+        let works = a.works(host, a.talks[i].chat)
+        // (a list may come between a message sent and its turn's start: only a turn that was going is over)
+        let over = a.talks[i].worked && !works && a.session(host, a.talks[i].chat) is .Some(_)
+        a.talks[i].worked = works
+        if over && a.talks[i].talk.loaded && (a.talks[i].talk.stream.len() > 0 || a.talks[i].talk.has_open()) { a.talks[i].talk.idle(); a.changed_talk(i) }
+    }
+}
+
+fn App.why_stopped(mut a: App, i: u64) {
+    let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone())
+    let (stopped, rotated) = if a.session(host, chat) is .Some(s) { (s.state is .Stopped, s.rotated ?? 0.0) } else { return }
+    if rotated != a.talks[i].rotated { a.talks[i].gone = .No }
+    if a.talks[i].ran && stopped && a.talks[i].gone is .No { a.talks[i].gone = .Lost }
+    // (started again since, from here or elsewhere: why it had stopped is over)
+    if !stopped && a.talks[i].stopped { a.talks[i].gone = .No }
+    if !stopped || !a.talks[i].stopped { a.talks[i].woken = false }
+    a.talks[i].ran = false
+    a.talks[i].stopped = stopped
+}
+
+/// The line over a message that starts the chat's stopped agent again, or "": it's running, or nothing's been said in it.
+fn App.resumes(a: App, host: str, chat: str) -> str {
+    let .Some(i) = a.talk_at(host, chat) else { return "" }
+    let .Some(s) = a.session(host, chat) else { return "" }
+    if !(s.state is .Stopped) || a.talks[i].woken || s.draft || a.talks[i].size == 0 && !a.talks[i].talk.pieces.any(|p| !(p.sort is .Note)) { return "" }
+    match a.talks[i].gone {
+        .No => words.chat_notes.resumed()
+        .Exited => words.chat_notes.resumed_from(words.chat_notes.exited())
+        .Lost => words.chat_notes.resumed_from(words.chat_notes.lost())
+    }
+}
+
+fn App.talks_lost(mut a: App, host: str) {
+    a.wanted.retain(|w| w.host != host)
+    for i in 0..a.talks.len() {
+        if a.talks[i].host != host { continue }
+        if a.talks[i].attached { a.talks[i].ran = if a.session(host, a.talks[i].chat) is .Some(s) { !(s.state is .Stopped) } else { false } }
+        a.talks[i].attached = false
+        a.talks[i].reading = false
+        a.talks[i].older = false
+        a.talks[i].taking = false
+        a.changed_talk(i)
+    }
+}
+
+/// A message the person sent, shown as said from here on; its transcript's copy is left out as it comes. `frame`: as it was sent.
+/// `over`: a quiet line that goes above it, "" for none.
+pub fn App.said_here(mut a: App, host: str, chat: str, frame: str, over: str = "") {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if over != "" { a.talks[i].talk.note(over, Beside {}) }
+    a.talks[i].talk.echo(std.json.Cursor.new(frame))
+    a.changed_talk(i)
+}
+
+/// A held answer its host was told to give its agent (Talk.give), and one it wouldn't.
+pub fn App.give_held(mut a: App, host: str, chat: str, id: str, text: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    a.talks[i].talk.give(id, text)
+    a.changed_talk(i)
+}
+
+pub fn App.ungive_held(mut a: App, host: str, chat: str, id: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    a.talks[i].talk.ungive(id)
+    a.changed_talk(i)
+}
+
+/// A quiet line of the app's own in a chat that's held: a setting that changed, or (`wrong`) why one didn't.
+pub fn App.note_in(mut a: App, host: str, chat: str, text: str, wrong: bool) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if wrong { a.talks[i].talk.add(Piece { sort: .ApiError, text: text.clone() }) } else { a.talks[i].talk.note(text, Beside {}) }
+    a.changed_talk(i)
+}
+
+pub fn App.shows_message(a: App, host: str, chat: str, id: str) -> bool { if a.talk_at(host, chat) is .Some(i) { a.talks[i].talk.has(id) } else { false } }
+
+/// Its end is on screen: no app marks it unread.
+pub fn App.seen_to_end(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    if !a.talks[i].attached || a.talks[i].reading { return }
+    // What was heard as it happened is in the file too by now.
+    let upto = a.talks[i].next.to_i64()
+    if a.session(host, chat) is .Some(s) {
+        upto = std.num.max<i64>(upto, s.size)
+        if s.ended is .Some(e) { upto = std.num.max<i64>(upto, e.size) }
+    }
+    a.tell(host, wire.Seen { session: chat.clone(), upto }.write())
+}
+
+priv fn bytes_of(c: std.json.Cursor) -> Vec<u8> { from_base64(text_at(c, "data")) }

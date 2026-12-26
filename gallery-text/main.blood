@@ -1,0 +1,241 @@
+/// The text engine and the page in a window of their own, to look at and to drive: a file of Markdown (`TEXT_FILE`), or a
+/// made chat of `TEXT_TURNS` turns with bubbles, cards and pictures among them.
+namespace prosewindow
+
+pub enum Msg { Page(kit.page.Act), Wake }
+
+struct Model {
+    look: look.Look
+    page: kit.page.Page = kit.page.Page {}
+    names: kit.text.Names = kit.text.Names {}
+    /// The window, and the page's width when a script picks one.
+    w: f32 = 900.0
+    h: f32 = 700.0
+    narrow: f32 = 0.0
+    driven: bool = false
+    /// Pictures as an ask has them.
+    asked: bool = false
+    did: str = "nothing"
+    clip: str = ""
+    /// The longest a frame's own work took, in ns.
+    worst: u64 = 0
+    source: str = ""
+    told: u64 = 0
+    by: u64 = 0
+}
+
+const WORDS: u32 = 0
+const BUBBLE: u32 = 1
+const CARD: u32 = 2
+const SHOT: u32 = 3
+
+fn row(key: u64, sort: u32, src: str) -> kit.page.Row {
+    kit.page.Row { key, sort, parts: if sort == CARD || sort == SHOT { [] } else { [kit.page.Part { prose: kit.text.Prose.new(src.clone()) }] } }
+}
+
+/// One row's height at a width.
+fn lay(l: look.Look, names: kit.text.Names, mut r: kit.page.Row, w: f32, wide: bool = false) {
+    let col = std.num.min<f32>(w - 48.0, 760.0)
+    let left = (w - col) / 2.0
+    if r.sort == CARD { r.h = 48.0; return }
+    if r.sort == SHOT { r.h = 212.0; return }
+    if r.sort == BUBBLE {
+        r.parts[0].paper.over = .Some(look.mix(l.c.view_bg_color, l.c.accent_bg_color, 0.18))
+        let _ = r.parts[0].fit(col * 0.8 - 24.0, l, names)
+        r.parts[0].x = left + col - r.parts[0].prose.wide - 12.0
+        r.parts[0].y = 8.0
+        r.h = r.parts[0].prose.h + 16.0 + 12.0
+        return
+    }
+    r.parts[0].x = left
+    r.parts[0].y = 0.0
+    r.parts[0].paper.wide_pictures = wide
+    // As if they'd come, or couldn't.
+    let paper = r.parts[0].paper
+    r.parts[0].prose.sized("https://example.com/chart.png", ui.Size { w: 800.0, h: 300.0 }, l, paper)
+    r.parts[0].prose.broken("gone.png", l, paper)
+    r.h = r.parts[0].fit(col, l, names) + 12.0
+}
+
+fn Model.wide(m: Model) -> f32 { if m.narrow > 0.0 { m.narrow } else { m.w } }
+
+fn Model.settle(mut m: Model) -> bool {
+    let w = m.wide()
+    let l = m.look
+    let names = m.names
+    let asked = m.asked
+    m.page.fit(w, m.h, l, |mut r, w| lay(l, names, mut r, w, asked))
+}
+
+fn Model.taken(mut m: Model, source: bool) -> str {
+    let l = m.look
+    let names = m.names
+    let asked = m.asked
+    let w = m.wide()
+    m.page.copied(source, |mut r, w| lay(l, names, mut r, w, asked))
+}
+
+fn Model.key(mut m: Model, name: str) {
+    if name == "all" { m.page.select_all() }
+    else if name == "copy" { m.clip = m.taken(false) }
+    else if name == "source" { m.clip = m.taken(true) }
+    else if name == "escape" { let _ = m.page.let_go() }
+    else if name == "end" { m.page.to_end() }
+}
+
+/// The file told a bit at a time, `by` bytes a frame, as a reply comes in.
+fn Model.stream(mut m: Model, by: u64) {
+    m.by = by
+    m.told = 0
+    m.page.push(kit.page.Row { key: 900000, parts: [kit.page.Part { prose: kit.text.Prose.new("", true) }] })
+}
+
+fn Model.more(mut m: Model) -> bool {
+    if m.by == 0 { return false }
+    m.told = std.num.min<u64>(m.told + m.by, m.source.len)
+    while m.told < m.source.len && (m.source.byte(m.told) & 0xc0) == 0x80 { m.told += 1 }
+    let i = m.page.rows.len() - 1
+    m.page.rows[i].parts[0].prose.say(m.source[0..m.told].clone())
+    if m.told == m.source.len { m.page.rows[i].parts[0].prose.live = false; m.by = 0 }
+    m.page.changed(i)
+    true
+}
+
+/// Where words in sight are, the middle of their first letters; for scripts.
+fn Model.whereis(m: Model, words: str) -> (f32, f32) {
+    let low = std.text.ascii_lower_str(words)
+    for i in m.page.top..m.page.rows.len() {
+        let y = m.page.top_of(i)
+        if y > m.h { break }
+        for q in m.page.rows[i].parts {
+            let hits: Vec<(kit.text.Place, kit.text.Place)> = []
+            q.prose.find(low, mut hits, 1)
+            if hits.len() == 0 { continue }
+            let r = q.prose.rect_of(m.look, hits[0].0)
+            return (q.x + r.x + 3.0, y + q.y + r.y + r.h / 2.0)
+        }
+    }
+    (-10000.0, 0.0)
+}
+
+fn p_on(l: look.Look, a: f32) -> ui.Color { look.mix(l.c.view_bg_color, l.c.view_fg_color, l.c.view_fg_color.a * a) }
+
+/// One row: its owner's frame, then its words, then its pictures.
+fn row_of(s: Model, mut v: ui.View<Msg>, i: u64) {
+    let l = s.look
+    let r = s.page.rows[i]
+    let col = std.num.min<f32>(s.wide() - 48.0, 760.0)
+    let left = (s.wide() - col) / 2.0
+    if r.sort == BUBBLE {
+        let p = r.parts[0]
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x - 12.0, 0.0, p.prose.wide + 24.0, p.prose.h + 16.0), fill: look.mix(l.c.view_bg_color, l.c.accent_bg_color, 0.18), radius: 12.0 })
+    } else if r.sort == CARD {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, col, 36.0), fill: p_on(l, 0.05), radius: 8.0, border_w: 1.0, border_color: p_on(l, 0.15) })
+        let _ = v.paint_text("A card of its owner's", ui.PaintText { at: ui.Rect.new(left + 12.0, 8.0, col, 20.0), color: p_on(l, 0.7), font: l.font(13.0) })
+    } else if r.sort == SHOT {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, 0.0, 300.0, 200.0), fill: l.c.accent_bg_color.with_alpha(0.4), radius: 6.0 })
+    }
+    for k in 0..r.parts.len() {
+        s.page.part(mut v, l, i, k)
+        let y = s.page.top_of(i) + r.parts[k].y
+        for p in r.parts[k].prose.pictures(-y, s.h - y) {
+            if p.known { v.stack_at("picture", p.block * 100 + k, ui.Box { w: .Fixed { pt: r.parts[k].x + p.at.x + p.at.w }, h: .Fixed { pt: r.parts[k].y + p.at.y + p.at.h } }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.parts[k].x + p.at.x, r.parts[k].y + p.at.y, p.at.w, p.at.h), fill: l.c.accent_purple, radius: 6.0 })
+            } }
+        }
+    }
+}
+
+priv fn draw(_id: ui.app.Main, s: Model, mut v: ui.View<Msg>) {
+    let l = s.look
+    v.stack("back", ui.Box { style: v.style(ui.Style { bg: .Some(l.c.view_bg_color) }), w: .Fill, h: .Fill }) { mut v =>
+        v.stack("chat", ui.Box { w: .Fixed { pt: s.wide() }, h: .Fixed { pt: s.h } }) { mut v =>
+            s.page.draw(mut v, "page", l, |a| Msg.Page(a), |mut v: ui.View<Msg>, i: u64| row_of(s, mut v, i))
+        }
+    }
+}
+
+priv fn on(mut s: Model, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Page(a) => {
+            match s.page.on(a, s.look) {
+                .Nothing => {}
+                .Link { url, .. } => s.did = "link ${url}"
+                .Picture { url, .. } => s.did = "picture ${url}"
+                .Copy { text } => { s.did = "copy ${text.len}"; s.clip = text.clone() }
+                .Menu { url, .. } => s.did = "menu ${url}"
+            }
+            let _ = s.settle()
+        }
+        .Wake => {}
+    }
+}
+
+priv fn shell(s: Model, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec.standard(s.w, s.h)
+    spec.theme = if s.look.dark { .Dark } else { .Light }
+    sh.window_with(ui.app.MAIN, "Text", spec)
+    if s.driven { sh.every("tick", std.time.millis(8), .Wake) }
+}
+
+priv fn env(name: str, other: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? other }
+
+fn made(n: u64, sample: str) -> Vec<kit.page.Row> {
+    let out: Vec<kit.page.Row> = []
+    for i in 0..n {
+        let k = i % 5
+        out.push(if k == 0 { row(i + 1, BUBBLE, "Turn ${i}: could you look at `views/chat.blood` and say what's in it?") }
+            else if k == 1 { row(i + 1, WORDS, "It has **${i}** things in it. Here they are, with enough said about each for a line or two:\n\n- the first, which is a bit longer than the others so that it goes round the end of the line and on to the next one\n- the second\n- the third, with [a link](https://example.com/${i})") }
+            else if k == 2 { row(i + 1, CARD, "") }
+            else if k == 3 { row(i + 1, WORDS, if i % 50 == 3 { sample } else { "```rust\nfn turn_${i}(at: usize) -> Option<&'static str> {\n    // ${i} of them\n    Some(\"done\")\n}\n```\n\nThat's all of turn ${i}." }) }
+            else if i % 20 == 4 { row(i + 1, SHOT, "") }
+            else { row(i + 1, WORDS, "And that was it for ${i}.") })
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs } {
+        let s = Model { look: look.Look.of(env("TEXT_LOOK", "dark") != "light"), w: num(env("TEXT_WIDTH", "900")), h: num(env("TEXT_HEIGHT", "700")) }
+        s.look.text = num(env("TEXT_SIZE", "1"))
+        s.source = try { std.sys.Fs.read_text(env("TEXT_FILE", ""))? } catch { _ => "" }
+        s.asked = env("TEXT_ASK", "") != ""
+        s.names.links.insert("kit/text/lay.blood", "/work/kit/text/lay.blood")
+        s.names.links.insert("#12", "https://github.com/acme/notes/pull/12")
+        s.names.pills.insert(kit.text.pull_key("acme/notes", "12"), kit.text.Pill { color: s.look.c.git_pr_merged })
+        let n = num(env("TEXT_TURNS", "0")).to_u64()
+        if n > 0 { s.page.insert(0, made(n, s.source)) } else if s.source != "" { s.page.push(row(1, WORDS, s.source)) }
+        if env("TEXT_TOP", "") != "" { s.page.to_top() }
+        let code = env("TEXT_FONTS", "")
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        for w in 0u8..4u8 { r.font(look.SANS + w, ".AppleSystemUIFont", w) }
+        r.font(look.SANS_ITALIC, ".AppleSystemUIFontItalic")
+        r.font(look.SANS_BOLD_ITALIC, ".AppleSystemUIFontEmphasizedItalic")
+        r.font(look.MONO, "${code}/mono.ttf")
+        r.font(look.MONO_BOLD, "${code}/mono-bold.ttf")
+        r.font(look.MONO_ITALIC, "${code}/mono-italic.ttf")
+        r.font(look.ICONS, env("TEXT_ICONS", "look/icons.ttf"))
+        let drive = driver()
+        s.driven = drive.steps.len() > 0
+        while r.next(mut s, shell, draw, on) {
+            let again = false
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(slot) {
+                    if !s.look.ruler.known() { s.look.ruler.measure(slot.sh); s.page.stale() }
+                    again = drive.step(mut s, slot.sh, std.sys.Clock.now())
+                    let t = std.sys.Clock.now()
+                    if s.more() { again = true }
+                    if s.page.tick(t) { again = true }
+                    if s.settle() { again = true }
+                    s.worst = std.num.max<u64>(s.worst, std.sys.Clock.now() - t)
+                    let _ = slot.sh.set_cursor(s.page.pointer() ?? .Default)
+                    r.restore_slot(ix, move slot)
+                }
+            }
+            if again || s.page.busy() || s.by > 0 { r.invalidate(ui.app.MAIN); r.wake_now() }
+        }
+        0
+    }
+}

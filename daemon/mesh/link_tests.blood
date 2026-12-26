@@ -1,0 +1,115 @@
+namespace daemon.mesh
+
+fn frame(tunnel: u64, size: u64) -> str {
+    "{\"op\":\"data\",\"t\":${tunnel},\"msg\":{\"op\":\"x\",\"text\":\"${"é\\\"".repeat(size / 3)}\"}}"
+}
+
+fn piece(mut l: LinkOut) -> str {
+    let out = std.bytes.Bytes.with_capacity(LINK_PIECE)
+    let _ = l.piece(mut out)
+    try { out.to_str()? } catch { _ => "not text" }
+}
+
+/// The frames whole at the other end, by their lines.
+fn took(mut p: LinkParts, said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(said) {
+        let c = std.json.Cursor.new(line)
+        if (try { c.str_or("op", "")? } catch { _ => "" }) != "part" { out.push(line.clone()); continue }
+        match p.take(c) {
+            .Line { text } => out.push(text)
+            .Nothing => {}
+            .TooMuch => out.push("too much")
+        }
+    }
+    out
+}
+
+test "a long frame goes in parts, others go between them, and it comes out whole" {
+    let l = LinkOut.new(true)
+    let p = LinkParts {}
+    let long = frame(1, 3000000)
+    let _ = l.push(1, long.clone(), false)
+    let begun = took(mut p, piece(mut l))
+    assert begun.len() == 0
+    let _ = l.push(2, frame(2, 30), false)
+    l.push_first("{\"op\":\"mesh\"}")
+    let first = took(mut p, piece(mut l))
+    assert first.len() == 1 && first[0] == "{\"op\":\"mesh\"}"
+    let next = took(mut p, piece(mut l))
+    next.append_move(took(mut p, piece(mut l)))
+    assert next.len() == 1 && next[0] == frame(2, 30)
+    let rest: Vec<str> = []
+    while l.waiting() { rest.append_move(took(mut p, piece(mut l))) }
+    assert rest.len() == 1 && rest[0] == long
+    assert p.size == 0
+}
+
+test "a slow link holds each tunnel's newest listing only, and one partly gone is finished" {
+    let l = LinkOut.new(true)
+    let _ = l.push(1, "old", true)
+    let _ = l.push(1, "turn_ended", false)
+    let _ = l.push(2, "two's", true)
+    let _ = l.push(1, "new", true)
+    let _ = l.push(1, "answer", false)
+    let said = ""
+    while l.waiting() { said.push(piece(mut l)) }
+    assert said == "turn_ended\nnew\nanswer\ntwo's\n"
+    let long = "l".repeat(LINK_PIECE + 1)
+    assert l.push(1, long.clone(), true) == long.len
+    assert piece(mut l).starts_with("{\"op\":\"part\",\"n\":1,\"data\":\"lll")
+    for _ in 0..50 { assert l.push(1, long.clone(), true) == 1 + long.len }
+}
+
+test "a part is written as the Rust host writes it" {
+    let l = LinkOut.new(true)
+    let _ = l.push(3, "a\"\\\n\t\u{1}é${"x".repeat(LINK_PIECE)}", false)
+    let first = piece(mut l)
+    assert first.starts_with("{\"op\":\"part\",\"n\":1,\"data\":\"a\\\"\\\\\\n\\t\\u0001éxxx")
+    assert first.ends_with("xxx\",\"more\":true}\n")
+    assert piece(mut l) == "{\"op\":\"part\",\"n\":1,\"data\":\"xxxxxxxx\",\"more\":false}\n"
+}
+
+test "an end that takes no parts gets whole lines" {
+    let l = LinkOut.new(false)
+    let long = frame(1, 200000)
+    let _ = l.push(1, long.clone(), false)
+    assert piece(mut l) == "${long}\n"
+    assert !l.waiting()
+}
+
+test "a full tunnel has no room, and one let go of does, its frame begun finished" {
+    let l = LinkOut.new(true)
+    let _ = l.push(1, "x".repeat(LINK_FULL + 1), false)
+    assert !l.room(1) && l.room(2)
+    l.forget(1)
+    assert l.room(1) && !l.waiting()
+    let _ = l.push(1, "y".repeat(LINK_PIECE * 2), false)
+    let _ = l.push(1, "z", false)
+    let _ = piece(mut l)
+    l.forget(1)
+    assert piece(mut l).ends_with("\"more\":false}\n") && !l.waiting()
+}
+
+test "a queue of thousands keeps its order and its size" {
+    let l = LinkOut.new(true)
+    let line = "0123456789".repeat(100)
+    for n in 0..5000 { let _ = l.push(1, "${n} ${line}", false) }
+    let seen: u64 = 0
+    while l.waiting() {
+        for row in std.text.lines(piece(mut l)) { assert row.starts_with("${seen} "); seen += 1 }
+        let left: u64 = l.size(1)
+        assert left < 5000 * 1006 && (left > 0) == l.waiting()
+    }
+    assert seen == 5000
+}
+
+test "a line still coming is waited for, an end that sends or takes nothing isn't" {
+    let l = LinkLife.new(100.0)
+    assert l.look(110.0, 109.0, 0, false)
+    assert l.look(120.0, 119.5, 5000, true)
+    assert l.look(130.0, 129.0, 4000, false)
+    assert !l.look(147.0, 146.0, 4000, false)
+    let quiet = LinkLife.new(100.0)
+    assert quiet.look(116.0, 0.0, 0, false) && !quiet.look(116.5, 0.0, 0, false)
+}

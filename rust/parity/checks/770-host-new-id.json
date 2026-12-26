@@ -1,7 +1,0 @@
-{
- "id": "770-host-new-id",
- "rows": [],
- "feature": "A chat stays with its host when that comes back with a new identity",
- "check": "Open a chat, type a few words in its box and don't send them. Stop its host, take its id away (server.json in its state folder), start it again at the same address. The same chat is open, picked in the left bar, with its words still in the box, and takes a message. Do it again with a picture attached and no words: it's still attached. Again with a message sent just before the host stops: it's given once. Again with the host's chats deleted too: the line over the box says by the host's name that it no longer has this chat, and offers a new one. No id is shown at any point; a chat whose host isn't known at all says \"Looking for this chat's host on the network…\".",
- "gpui": "tests client_core::hosts a_host_back_with_a_new_id_is_known_by_the_old_one_too, client_core::chat a_chat_whose_hosts_known_by_another_id_keeps_what_was_written, client_core::chat_line a_host_out_of_reach_is_said_as_its_state_has_it"
-}

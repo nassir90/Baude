@@ -1,0 +1,299 @@
+/// Record's notebooks as records.json keeps them, and what the window had open. What this doesn't know of is kept as it was.
+/// client-core/src/record/store.rs is the other app that reads and writes the file.
+namespace record
+
+/// A name's spaces evened out.
+pub fn base_name(text: str) -> str { std.text.join(text.split_whitespace(), " ") }
+
+pub struct Notebook {
+    pub id: str = ""
+    pub name: str = ""
+    /// By name, in order.
+    pub pages: Vec<Page> = []
+    /// Made with New and nothing done with it since: dropped when it's left blank.
+    pub fresh: bool = false
+    /// Another host's name, for one of its notebooks.
+    pub host: str = ""
+    /// The page shown last, and the pages that had tabs.
+    pub page: str = ""
+    pub open: Vec<str> = []
+    /// As JSON: when it was made, and its old conversation.
+    created: str = ""
+    messages: str = "[]"
+    rest: Vec<(str, str)> = []
+}
+
+pub fn Notebook.text(n: Notebook, page: str) -> str { for p in n.pages { if p.name == page { return p.text.clone() } }; "" }
+pub fn Notebook.has(n: Notebook, page: str) -> bool { n.pages.any(|p| p.name == page) }
+
+/// A page written; made if it isn't there.
+pub fn Notebook.write(mut n: Notebook, page: str, text: str) {
+    for i in 0..n.pages.len() { if n.pages[i].name == page { n.pages[i].text = text.clone(); return } }
+    n.pages.push(Page { name: page.clone(), text: text.clone() })
+    sorted(mut n.pages)
+}
+
+/// Its name as it's shown.
+pub fn Notebook.full_name(n: Notebook) -> str { let t = base_name(n.name); if t == "" { "Untitled" } else { t } }
+
+/// Not named, nothing written or asked.
+pub fn Notebook.is_blank(n: Notebook) -> bool { n.fresh && !n.pages.any(|p| !blank(p.text)) && bare_list(n.messages) }
+
+priv fn bare_list(raw: str) -> bool { let c = cursor(raw); client.next_of(mut c) is .None }
+
+/// A page with those under it renamed and every link following: what moved (old, new), or why not.
+pub fn Notebook.rename(mut n: Notebook, old: str, new: str) -> Result<Vec<(str, str)>, str> {
+    let to = bare(new.trim().replace("/", ":"))
+    if old == HOME { return .Err("Home can't be renamed") }
+    if to == "" || to == old { return .Ok([]) }
+    let under = "${old}:"
+    let moved: Vec<(str, str)> = []
+    for p in n.pages { if p.name == old || p.name.starts_with(under) { moved.push((p.name.clone(), "${to}${p.name[old.len..p.name.len]}")) } }
+    for m in moved { if n.has(m.1) && !moved.any(|x| x.0 == m.1) { return .Err("There's a page called “${m.1}” already") } }
+    n.pages = relinked(n.pages, moved)
+    for i in 0..n.open.len() { n.open[i] = now_named(n.open[i], moved) }
+    n.page = now_named(n.page, moved)
+    .Ok(move moved)
+}
+
+/// A page gone. Links to it stay, and make it again when they're followed; those under it stay too.
+pub fn Notebook.remove(mut n: Notebook, page: str) { if page != HOME { n.pages.retain(|p| p.name != page) } }
+
+/// A page in the left list, and whether nothing's written in it yet.
+pub struct Row { pub page: str, pub empty: bool }
+
+/// Home, then the pages that say something, the `open` ones, every one a link goes to, and those over them.
+pub fn Notebook.rows(n: Notebook, open: Vec<str>) -> Vec<Row> {
+    let names = Set.new<str>()
+    let _ = names.insert(HOME.clone())
+    for p in n.pages {
+        if !blank(p.text) { let _ = names.insert(p.name.clone()) }
+        for l in links(p.text) { if !l.target.trim().starts_with("@") { let _ = names.insert(target(p.name, l.target, n.pages)) } }
+    }
+    for o in open { let _ = names.insert(o.clone()) }
+    let all: Vec<str> = []
+    names.for_each(|x| { all.push(x.clone()) })
+    for i in 0..all.len() {
+        let up = parent(all[i])
+        while up != "" { if names.insert(up.clone()) { all.push(up.clone()) }; up = parent(up) }
+    }
+    all.sort_by({ (a: str, b: str) -> Ordering => {
+        let (x, y) = (a == HOME || a.starts_with("Home:"), b == HOME || b.starts_with("Home:"))
+        if x != y { if x { .Less } else { .Greater } } else { name_order(a, b) }
+    } })
+    [Row { page: x.clone(), empty: x != HOME && blank(n.text(x)) } for x in all]
+}
+
+/// An empty page nothing links to and that isn't open goes, but Home.
+pub fn Notebook.sweep(mut n: Notebook, open: Vec<str>) -> bool {
+    let keep = n.rows(open)
+    let before = n.pages.len()
+    n.pages.retain(|p| p.name == HOME || !blank(p.text) || keep.any(|r| r.page == p.name))
+    n.pages.len() != before
+}
+
+@derive(Eq)
+pub struct OpenChat { pub path: str = "", pub title: str = "", pub cwd: str = "" }
+
+/// Its formatting shown on the caret's line, nowhere, or everywhere but in links.
+pub const MARKUP: [str; 3] = ["line", "none", "all"]
+
+pub struct Store {
+    pub notebooks: Vec<Notebook> = []
+    /// The notebook open in the window, by id; "" for none.
+    pub open: str = ""
+    pub full_width: bool = true
+    pub markup: str = "line"
+    pub zoom: Option<f64> = .None
+    pub reading: OpenChat = OpenChat {}
+    pub chats: Vec<OpenChat> = []
+    pub pages_folded: bool = false
+    pub books_folded: bool = false
+    pub books_tab: str = "notebooks"
+    pub books_width: Option<f64> = .None
+    pub backup_all: bool = false
+    /// The build that ran last, as it said itself.
+    pub build: str = ""
+    pub spell_check: bool = true
+    /// "here" for this computer, else a host's key.
+    pub host: str = "here"
+    /// Changes proposed to pages, waiting.
+    pub edits: Vec<Edit> = []
+    /// Changes of other machines' notebooks that aren't there yet, as `hosted_written` has them; "" for none.
+    pub unsent: str = ""
+    edit_moves: str = "{}"
+    rest: Vec<(str, str)> = []
+}
+
+priv fn field(mut c: std.json.Cursor) -> Option<(str, str)> {
+    let f = try { c.next_field()? } catch { _ => .None }
+    let .Some(x) = f else { return .None }
+    .Some((try { x.key_str()? } catch { _ => "" }, client.raw_of(x.value)))
+}
+priv fn cursor(raw: str) -> std.json.Cursor from { raw } { std.json.Cursor.new(raw) }
+priv fn text(raw: str) -> str { try { cursor(raw).as_str()? } catch { _ => "" } }
+priv fn flag(raw: str) -> bool { raw == "true" }
+priv fn number(raw: str) -> Option<f64> { try { .Some(cursor(raw).as_f64()?) } catch { _ => .None } }
+priv fn nothing(raw: str) -> bool { raw == "" || raw == "null" }
+priv fn texts(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let c = cursor(raw)
+    while client.next_of(mut c) is .Some(x) { let t = try { x.as_str()? } catch { _ => "" }; if t != "" { out.push(move t) } }
+    out
+}
+
+fn chat_read(raw: str) -> OpenChat { if nothing(raw) { OpenChat {} } else { OpenChat { path: client.text_at(cursor(raw), "path"), title: client.text_at(cursor(raw), "title"), cwd: client.text_at(cursor(raw), "cwd") } } }
+fn chat_written(c: OpenChat) -> str { "{\"path\":${client.quoted(c.path)},\"title\":${client.quoted(c.title)},\"cwd\":${client.quoted(c.cwd)}}" }
+
+/// The terms of a notebook from before it had pages, as its Home.
+priv fn glossary(raw: str) -> str {
+    let known: Vec<str> = []
+    let vague: Vec<str> = []
+    if raw != "" {
+        let c = cursor(raw)
+        while client.next_of(mut c) is .Some(x) {
+            let (t, m) = (client.text_at(x, "term").trim().clone(), client.text_at(x, "meaning").trim().clone())
+            if t == "" { continue }
+            if m == "" { vague.push("- ${t}") } else { known.push("- **${t}**: ${m}") }
+        }
+    }
+    let out = std.text.join(known, "\n")
+    if vague.len() > 0 { if out != "" { out.push("\n\n") }; out.push("## ${TO_LEARN}\n${std.text.join(vague, "\n")}") }
+    out
+}
+
+/// A notebook, and the chat an old one had.
+fn Notebook.read(raw: str) -> (Notebook, OpenChat) {
+    let n = Notebook {}
+    let chat = OpenChat {}
+    let terms = ""
+    let paged = false
+    let c = cursor(raw)
+    while field(mut c) is .Some((k, v)) {
+        match k {
+            "id" => n.id = text(v)
+            "name" => n.name = text(v)
+            "pages" => if !nothing(v) { paged = true; let p = cursor(v); while field(mut p) is .Some((name, t)) { n.pages.push(Page { name: move name, text: text(t) }) } }
+            "glossary" => terms = move v
+            "chat" => chat = chat_read(v)
+            "fresh" => n.fresh = flag(v)
+            "host" => n.host = text(v)
+            "page" => n.page = text(v)
+            "open" => n.open = texts(v)
+            "created" => n.created = move v
+            "messages" => if !nothing(v) { n.messages = move v }
+            _ => n.rest.push((move k, move v))
+        }
+    }
+    if !paged { n.pages.push(Page { name: HOME.clone(), text: glossary(terms) }) }
+    sorted(mut n.pages)
+    (move n, move chat)
+}
+
+fn Notebook.written(n: Notebook) -> str {
+    let o = std.text.with_capacity(256)
+    o.push("{\"id\":${client.quoted(n.id)},\"name\":${client.quoted(n.name)},\"pages\":{")
+    for i in 0..n.pages.len() { o.push("${if i > 0 { "," } else { "" }}\n      ${client.quoted(n.pages[i].name)}:"); o.push(client.quoted(n.pages[i].text)) }
+    o.push("}")
+    if n.fresh { o.push(",\"fresh\":true") }
+    if n.host != "" { o.push(",\"host\":${client.quoted(n.host)}") }
+    if n.page != "" { o.push(",\"page\":${client.quoted(n.page)}") }
+    if n.open.len() > 0 { o.push(",\"open\":[${std.text.join([client.quoted(x) for x in n.open], ",")}]") }
+    if !nothing(n.created) { o.push(",\"created\":${n.created}") }
+    o.push(",\"messages\":${n.messages}")
+    for r in n.rest { o.push(",${client.quoted(r.0)}:${r.1}") }
+    o.push("}")
+    move o
+}
+
+/// What the file says; .None for one that isn't Record's: it's kept aside, never written over. "" is a new person's.
+pub fn Store.read(raw: str) -> Option<Store> {
+    if raw == "" { return .Some(Store {}) }
+    if !whole(raw) { return .None }
+    let s = Store { full_width: false }
+    let explicit = false
+    let old = OpenChat {}
+    let c = cursor(raw)
+    while field(mut c) is .Some((k, v)) {
+        match k {
+            "records" => {
+                let all = cursor(v)
+                while client.next_of(mut all) is .Some(x) {
+                    let (n, chat) = Notebook.read(client.raw_of(x))
+                    if old.path == "" { old = move chat }
+                    s.notebooks.push(move n)
+                }
+            }
+            "open" => s.open = text(v)
+            "full_width" => s.full_width = flag(v)
+            "zoom" => s.zoom = if nothing(v) { .None } else { number(v) }
+            "zoom_explicit" => explicit = flag(v)
+            "reading" => s.reading = chat_read(v)
+            "chats" => { let all = cursor(v); while client.next_of(mut all) is .Some(x) { let t = chat_read(client.raw_of(x)); if t.path != "" { s.chats.push(move t) } } }
+            "pages_folded" => s.pages_folded = flag(v)
+            "books_folded" => s.books_folded = flag(v)
+            "books_tab" => s.books_tab = if text(v) == "bots" { "bots" } else { "notebooks" }
+            "markup" => { let m = text(v); if m is "none" | "all" { s.markup = move m } }
+            "books_width" => s.books_width = if nothing(v) { .None } else { number(v) }
+            "build" => s.build = text(v)
+            "backup_all" => s.backup_all = flag(v)
+            "spell_check" => s.spell_check = v != "false"
+            "edit_moves" => if !nothing(v) { s.edit_moves = move v }
+            "host" => { let h = text(v); if h != "" { s.host = move h } }
+            "notes" => {}
+            "unsent" => if !nothing(v) { s.unsent = move v }
+            "waiting_edits" => s.edits = edits_read(v)
+            _ => s.rest.push((move k, move v))
+        }
+    }
+    // (older ones always wrote 1, also where nothing was picked)
+    if s.zoom is .Some(z) { if z <= 0.0 || (z == 1.0 && !explicit) { s.zoom = .None } }
+    if s.reading.path == "" { s.reading = move old }
+    if s.chats.len() == 0 && s.reading.path != "" { s.chats.push(s.reading.clone()) }
+    .Some(move s)
+}
+
+/// An object, whole to its end.
+priv fn whole(raw: str) -> bool {
+    let c = cursor(raw)
+    if !(client.kind_of(c) is .Object) { return false }
+    let after = c
+    try { after.skip_value()?; true } catch { _ => false }
+}
+
+/// The file.
+pub fn Store.written(s: Store) -> str {
+    let o = std.text.with_capacity(4096)
+    o.push("{\n  \"records\":[")
+    for i in 0..s.notebooks.len() { o.push(if i > 0 { ",\n    " } else { "\n    " }); o.push(s.notebooks[i].written()) }
+    o.push("],\n  \"notes\":\"markdown\",\"full_width\":${s.full_width}")
+    if s.zoom is .Some(z) { o.push(",\"zoom\":${z}") }
+    o.push(",\"zoom_explicit\":${s.zoom is .Some(_)},\"reading\":${if s.reading.path == "" { "null" } else { chat_written(s.reading) }}")
+    o.push(",\"chats\":[${std.text.join([chat_written(c) for c in s.chats], ",")}]")
+    o.push(",\"pages_folded\":${s.pages_folded},\"books_folded\":${s.books_folded},\"books_tab\":${client.quoted(s.books_tab)},\"markup\":${client.quoted(s.markup)}")
+    o.push(",\"books_width\":${if s.books_width is .Some(w) { "${w}" } else { "null" }},\"backup_all\":${s.backup_all},\"spell_check\":${s.spell_check}")
+    o.push(",\"edit_moves\":${s.edit_moves},\"host\":${client.quoted(s.host)},\"open\":${if s.open == "" { "null" } else { client.quoted(s.open) }}")
+    if s.build != "" { o.push(",\"build\":${client.quoted(s.build)}") }
+    if s.edits.len() > 0 { o.push(",\n  \"waiting_edits\":${edits_written(s.edits)}") }
+    if s.unsent != "" { o.push(",\n  \"unsent\":${s.unsent}") }
+    for r in s.rest { o.push(",\n  ${client.quoted(r.0)}:${r.1}") }
+    o.push("\n}\n")
+    move o
+}
+
+pub fn Store.book(s: Store, id: str) -> Option<u64> { s.notebooks.find_index(|n| n.id == id) }
+
+/// A new one, first in the list. `id`: 12 letters and digits nothing else has; `now` in seconds.
+pub fn Store.add(mut s: Store, id: str, name: str, now: f64) {
+    let all: Vec<Notebook> = [Notebook { id: id.clone(), name: name.clone(), pages: [Page { name: HOME.clone(), text: "" }], fresh: true, created: "${now}" }]
+    for n in move std.mem.replace(mut s.notebooks, []) { all.push(move n) }
+    s.notebooks = move all
+}
+
+/// `want`, or with a number where a notebook has that name.
+pub fn Store.free_name(s: Store, want: str) -> str {
+    let out = want.clone()
+    let n: u64 = 1
+    while s.notebooks.any(|b| fold(b.full_name()) == fold(out)) { n += 1; out = "${want} ${n}" }
+    out
+}

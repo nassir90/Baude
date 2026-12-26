@@ -1,0 +1,152 @@
+/// pi-claude's flags (of claude's, those it uses), and pi's own command line and files made from them.
+namespace daemon.codex
+
+/// What an MCP tool's call may take, in s: one of Meta's waits on a model being loaded, or on the user's answer.
+const MCP_TIMEOUT: i64 = 900
+
+pub struct PiArgs {
+    pub model: str = ""
+    /// The session taken up again, "" for a new one.
+    pub resume: str = ""
+    pub effort: str = ""
+    pub mode: str = ""
+    /// The caller's own instructions, all of them (Meta's); `.None`: pi's.
+    pub system: Option<str> = .None
+    pub append: str = ""
+    /// `.None`: pi's own.
+    pub tools: Option<str> = .None
+    pub mcp: str = ""
+    pub keep: bool = true
+    pub serve: bool = false
+    /// Its model's server got ready for the process of this pid, by a pi-claude of its own; "" for a chat.
+    pub boot: str = ""
+}
+
+/// What follows a flag; `.None` where it isn't given.
+priv fn flag_after(argv: Vec<str>, name: str) -> Option<str> {
+    let at = argv.find_index(|a| a == name) ?? argv.len()
+    if at + 1 < argv.len() { .Some(argv[at + 1].clone()) } else { .None }
+}
+
+pub fn pi_args(argv: Vec<str>) -> PiArgs {
+    PiArgs {
+        model: flag_after(argv, "--model") ?? "", resume: flag_after(argv, "--resume") ?? "", effort: flag_after(argv, "--effort") ?? "",
+        mode: flag_after(argv, "--permission-mode") ?? "", system: flag_after(argv, "--system-prompt"), append: flag_after(argv, "--append-system-prompt") ?? "",
+        tools: flag_after(argv, "--tools"), mcp: flag_after(argv, "--mcp-config") ?? "", keep: !one_of("--no-session-persistence", argv),
+        serve: one_of("--serve", argv), boot: flag_after(argv, "--boot") ?? "",
+    }
+}
+
+/// --mcp-config's servers that are programs, by name, from its JSON.
+pub fn pi_servers(config: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out: Vec<(str, std.json.Value)> = []
+    let all = part(config, "mcpServers")
+    for name in keys_of(all) {
+        let s = part(all, name)
+        if daemon.js.text_in(s, "command").len == 0 { continue }
+        let own: Vec<(str, std.json.Value)> = []
+        for key in ["command", "args", "env"] { if daemon.js.some(s, key) is .Some(v) { own.push((key.clone(), v.to_owned())) } }
+        out.push((name.clone(), daemon.js.obj(move own)))
+    }
+    out
+}
+
+/// pi's mcp.json: its own MCP support, the tools declared to the model as they are.
+pub fn pi_mcp_file(servers: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let all: Vec<(str, std.json.Value)> = []
+    for (name, s) in servers {
+        let own = s.clone()
+        daemon.js.put(mut own, "exposure", daemon.js.s("direct"))
+        daemon.js.put(mut own, "timeout", daemon.js.i(MCP_TIMEOUT))
+        all.push((name.clone(), move own))
+    }
+    daemon.js.obj([("mcpServers", daemon.js.obj(move all))])
+}
+
+/// pi's settings.json: in a small window it summarises once three quarters of it's used, keeping a quarter as it is, so
+/// what's left after is well under where it summarises again.
+pub fn pi_settings(m: PiModel, window: i64) -> std.json.Value {
+    if window >= MLX_WINDOW { return nothing() }
+    let room = out_room(m.thinking, window)
+    let quarter = window / 4
+    daemon.js.obj([("compaction", daemon.js.obj([("reserveTokens", daemon.js.i(if room > quarter { room } else { quarter })), ("keepRecentTokens", daemon.js.i(quarter))]))])
+}
+
+/// --tools as pi's, with each MCP server's; `.None`: pi's own.
+pub fn pi_tool_names(tools: Option<str>, servers: Vec<(str, std.json.Value)>) -> Option<Vec<str>> {
+    let asked = tools?
+    let out: Vec<str> = []
+    for t in asked.split(",") {
+        let name = pi_tool(t.trim())
+        if name.len > 0 && !one_of(name, out) { out.push(name) }
+    }
+    for (name, _) in servers { out.push("mcp__${name}__*") }
+    .Some(out)
+}
+
+/// What pi's started with.
+pub struct PiLaunch {
+    /// pi's program, and the folder of this chat's files.
+    pub pi: str
+    pub dir: str
+    pub sessions: str
+    pub session: str
+    pub cwd: str
+    pub provider: str
+    pub model: PiModel
+    pub level: str
+    pub relay: bool = false
+    pub servers: Vec<(str, std.json.Value)> = []
+}
+
+/// pi's command line, after node.
+pub fn PiLaunch.argv(p: PiLaunch, a: PiArgs) -> Vec<str> {
+    let out: Vec<str> = [p.pi.clone(), "--mode", "rpc", "--provider", p.provider.clone(), "--model", p.model.repo.clone()]
+    let more: Vec<str> = if a.keep { ["--session-dir", p.sessions.clone(), "--session-id", p.session.clone()] } else { ["--no-session"] }
+    for x in more { out.push(x.clone()) }
+    for x in ["--thinking", p.level.clone(), "--no-extensions", "-e", "${p.dir}/ask.ts", "-e", "${p.dir}/revert.ts"] { out.push(x.clone()) }
+    for x in ["--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve", "--offline"] { out.push(x.clone()) }
+    if p.relay && a.keep { out.push("-e"); out.push("${p.dir}/session.ts") }
+    if p.servers.len() == 0 { out.push("--no-mcp") } else { out.push("-e"); out.push("builtin:mcp") }
+    // (a model that can't call tools only talks here)
+    let names: Option<Vec<str>> = if p.model.tools { pi_tool_names(a.tools, p.servers) } else { .Some([]) }
+    if names is .Some(all) { if all.len() == 0 { out.push("--no-tools") } else { out.push("--tools"); out.push(std.text.join(all, ",")) } }
+    if a.system.is_some() {
+        // (the caller's instructions, all of them: no AGENTS.md or CLAUDE.md added)
+        for x in ["--system-prompt", "${p.dir}/system.md", "--no-context-files"] { out.push(x.clone()) }
+    } else {
+        let told = "The user's project is ${p.cwd}, the working folder: the files they mention are there, not in pi's own documentation."
+        if a.append.len > 0 { told.push("\n\n"); told.push(a.append) }
+        out.push("--append-system-prompt")
+        out.push(told)
+    }
+    out
+}
+
+/// What pi's folder has, each file by its name; written whole each time, so a run finds nothing of the last one's.
+pub fn PiLaunch.files(p: PiLaunch, a: PiArgs, window: i64, config: std.json.Value) -> Vec<(str, str)> {
+    [
+        ("ask.ts", std.text.join(ASK_TS.to_vec(), "\n")), ("revert.ts", std.text.join(REVERT_TS.to_vec(), "\n")), ("session.ts", std.text.join(SESSION_TS.to_vec(), "\n")),
+        ("models.json", daemon.js.line_of(daemon.js.obj([("providers", daemon.js.obj([(p.provider.clone(), config.clone())]))]))),
+        ("settings.json", daemon.js.line_of(pi_settings(p.model, window))), ("mcp.json", daemon.js.line_of(pi_mcp_file(p.servers))),
+        ("system.md", a.system.clone() ?? ""),
+    ]
+}
+
+/// A chat's folder by its session, whatever that's called.
+pub fn pi_folder(session: str) -> str {
+    let plain = session.len > 0
+    for i in 0..session.len { let c = session.byte(i); if !(wordy(c) || c == '-') { plain = false } }
+    if plain && session.len <= 64 { session.clone() } else { daemon.hex(std.crypto.sha256(std.bytes.of_str(session).view_of()))[0..32].clone() }
+}
+
+/// A count of tokens as it's read: 8,192.
+pub fn thousands(n: i64) -> str {
+    let digits = "${n}"
+    let out = ""
+    for i in 0..digits.len {
+        if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..(i + 1)])
+    }
+    out
+}

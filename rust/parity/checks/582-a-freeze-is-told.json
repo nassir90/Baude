@@ -1,7 +1,0 @@
-{
- "id": "582-a-freeze-is-told",
- "rows": [],
- "feature": "Settings → Telemetry",
- "check": "Given the desktop app on macOS, when its window stands still for more than about a quarter of a second, then once it goes on Settings → Telemetry for this machine lists that under Freezes, the newest first: how long it was, how long ago, how much of it was work and how much waiting, the app's version, and the functions it was in by their names alone. When the app is quit while it stands still, then that's listed the next time it's opened, and says so. When the window is only busy, one short thing after another, or at rest, then nothing is listed. Given another machine's Telemetry page, then no Freezes are on it. What's kept is in the app's own state on this machine, at most half a megabyte, and is sent nowhere.",
- "gpui": "cargo test -p client-core --lib freezes"
-}

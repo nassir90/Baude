@@ -1,0 +1,146 @@
+/// `baude-daemon mcp-relay --socket PATH RUN NAME TOKEN`: the MCP server an agent run here (or a chat with an app's tools)
+/// was given, relaying its input and output through this host to whoever runs the real one.
+namespace daemon.mesh
+
+/// Its two sides' bytes, each way going on while the other waits: the host stops reading while it writes, so a long
+/// request and a long answer crossing would otherwise wait for each other for good.
+struct RelayOn {
+    said: std.bytes.Bytes
+    up: std.bytes.Bytes
+    /// (what of `down` has gone already: taken off it now and then, as that moves all the rest)
+    down: std.bytes.Bytes
+    gone: u64 = 0
+    heard: std.bytes.Bytes
+    /// The host took it; its input's over; why it ended.
+    taken: bool = false
+    over: bool = false
+    why: str = ""
+}
+
+const RELAY_ROOM: u64 = 4_194_304
+/// As much as a pipe that's ready surely takes.
+const RELAY_BIT: u64 = 512
+const RELAY_PING_NS: i64 = 5_000_000_000
+
+fn RelayOn.new() -> RelayOn { RelayOn { said: std.bytes.Bytes.new(), up: std.bytes.Bytes.new(), down: std.bytes.Bytes.new(), heard: std.bytes.Bytes.new() } }
+
+fn RelayOn.waits(r: RelayOn) -> u64 { r.down.len() - r.gone }
+fn RelayOn.went(mut r: RelayOn, n: u64) {
+    r.gone += n
+    if r.waits() == 0 || r.gone > 1_048_576 { r.down.consume(r.gone); r.gone = 0 }
+}
+
+/// The next whole line of what came, or what's left of it at the end.
+fn line_from(mut b: std.bytes.Bytes, end: bool) -> Option<str> {
+    let all = b.view_of()
+    let at: Option<u64> = .None
+    for i in 0..all.len { if all[i] == '\n' { at = .Some(i); break } }
+    if at is .Some(i) {
+        let line = std.text.from_utf8_lossy(all[0..i])
+        b.consume(i + 1)
+        return .Some(line)
+    }
+    if !end || all.len == 0 { return .None }
+    let line = std.text.from_utf8_lossy(all)
+    b.consume(line.len)
+    .Some(line)
+}
+
+/// What the program said, on its way to the host.
+fn RelayOn.lines_up(mut r: RelayOn) {
+    while line_from(mut r.said, r.over) is .Some(line) {
+        if line.trim().len > 0 { r.up.push_bytes(std.bytes.of_str("${mcp_line(line)}\n").view_of()) }
+    }
+}
+
+/// What the host said: its answer, then the MCP server's lines.
+fn RelayOn.lines_down(mut r: RelayOn) {
+    while line_from(mut r.heard, false) is .Some(line) {
+        let c = daemon.cursor(line)
+        match daemon.text_at(c, "op") {
+            "relaying" => { r.taken = true }
+            "error" => if !r.taken { r.why = "mcp-relay: ${daemon.opt_text(c, "error") ?? "refused"}"; return }
+            "mcp_line" => if r.taken { if daemon.opt_text(c, "line") is .Some(said) { r.down.push_bytes(std.bytes.of_str("$said\n").view_of()) } }
+            _ => {}
+        }
+    }
+}
+
+/// Runs it to the end: "" when either side ended, or why it couldn't.
+pub fn mcp_relay(socket: str, run: str, name: str, token: str) -> str needs { std.sys.Host, daemon.Native } {
+    let fd = daemon.dialled(socket)
+    if fd < 0 { return daemon.why(fd) }
+    let r = RelayOn.new()
+    let ask = daemon.Fields.op("mcp_relay")
+    ask.int("req", 1)
+    ask.text("run", run)
+    ask.text("name", name)
+    ask.text("token", token)
+    r.up.push_bytes(std.bytes.of_str("${ask.finish()}\n").view_of())
+    let why = try { relayed(fd, mut r)? } catch { e => "$e" }
+    daemon.Native.close(fd)
+    why
+}
+
+/// (its number for the poller, and what's now asked of it)
+struct Side { fd: i32, asks: u8 = 0 }
+
+fn Side.ask(mut s: Side, mut poll: std.sys.Poller, want: u8) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if want == s.asks { return }
+    let i = std.sys.Interest.empty()
+    if (want & 1) != 0 { i = i.with(.Readable) }
+    if (want & 2) != 0 { i = i.with(.Writable) }
+    let t = std.sys.Token { raw: s.fd.to_u64() }
+    if want == 0 { std.sys.Poll.deregister(mut poll, s.fd)? }
+    else if s.asks == 0 { std.sys.Poll.register(mut poll, s.fd, t, i)? }
+    else { std.sys.Poll.modify(mut poll, s.fd, t, i)? }
+    s.asks = want
+}
+
+fn relayed(fd: i32, mut r: RelayOn) -> str needs { std.sys.Host, daemon.Native } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let (input, output, host) = (Side { fd: 0 }, Side { fd: 1 }, Side { fd })
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = Vec.filled<u8>(65536, 0)
+    let ping = std.sys.Clock.now() + RELAY_PING_NS.to_u64()
+    let gone = false
+    loop {
+        // (its input over, and all of it passed on; or the host gone, and all it said passed on)
+        if r.why != "" || r.over && r.up.len() == 0 || gone && r.waits() == 0 { break }
+        let now = std.sys.Clock.now()
+        if now >= ping { ping = now + RELAY_PING_NS.to_u64(); if r.taken && r.up.len() == 0 { r.up.push_bytes(std.bytes.of_str("{\"op\":\"ping\"}\n").view_of()) } }
+        input.ask(mut poll, if r.taken && !r.over && r.up.len() < RELAY_ROOM { 1 } else { 0 })?
+        output.ask(mut poll, if r.waits() > 0 { 2 } else { 0 })?
+        host.ask(mut poll, (if !gone && r.waits() < RELAY_ROOM { 1 } else { 0 }) | (if !gone && r.up.len() > 0 { 2 } else { 0 }))?
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(ping - now))?
+        for e in events {
+            let ends = e.readable || e.hangup || e.error
+            if e.token.raw == 0 {
+                let n = daemon.Native.read(0, mut buf.view_of_mut())
+                if n > 0 { r.said.push_bytes(buf.view_of()[0..n.to_u64()]) }
+                else if n != daemon.Native.again().to_i64() { r.over = true }
+                r.lines_up()
+                continue
+            }
+            if e.token.raw == 1 {
+                let n = daemon.Native.write(1, r.down.view_range(r.gone, r.gone + std.num.min<u64>(r.waits(), RELAY_BIT)))
+                if n > 0 { r.went(n.to_u64()) }
+                else if n != daemon.Native.again().to_i64() { return daemon.why(n.to_i32()) }
+                continue
+            }
+            if e.writable && r.up.len() > 0 {
+                let n = daemon.Native.write(fd, r.up.view_of())
+                if n > 0 { r.up.consume(n.to_u64()) }
+                else if n != daemon.Native.again().to_i64() { gone = true }
+            }
+            if ends && r.waits() < RELAY_ROOM {
+                let n = daemon.Native.read(fd, mut buf.view_of_mut())
+                if n > 0 { r.heard.push_bytes(buf.view_of()[0..n.to_u64()]); r.lines_down() }
+                else if n != daemon.Native.again().to_i64() { gone = true }
+            }
+        }
+    }
+    std.sys.Poll.close(mut poll)?
+    if r.why == "" && gone && !r.taken { "mcp-relay: the host closed the connection" } else { r.why.clone() }
+}

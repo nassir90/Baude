@@ -1,0 +1,26 @@
+namespace daemon.mesh
+
+test "a member's name keeps its letters' marks, and its accents are made one" {
+    let names: Vec<(str, str)> = [("here", "Studio")]
+    let given = ["प्रियंका", "น้ำฝน", "Cafe\u{301}", "\u{301}\u{94d}", "", "مُحَمَّد", "Ho\u{301}st", "한국"]
+    for i in 0..given.len { names.push(("${i}-peer-of-mine", given[i].clone())) }
+    let want = ["प्रियंका", "น้ำฝน", "Café", "3-peer-o", "4-peer-o", "مُحَمَّد", "Hóst", "한국"]
+    for i in 0..want.len {
+        let .Some(got) = label_among(names, "${i}-peer-of-mine") else { assert false; return }
+        std.test.assert_eq("name $i", got.0, want[i])
+        assert got.1 == (i == 6)
+    }
+    assert label_among(names, "gone") is .None
+}
+
+test "names that look the same are told apart by their ids" {
+    let given = ["Stu\u{ad}dio", "St\u{200d}udio", "Studio\u{e0061}", "STUDIO", "Host", "o-w.n_e r", "YOU", "Studio\u{34f}\u{115f}\u{1160}\u{3164}\u{ffa0}\u{180e}\u{fe0f}\u{e0100}", "Straße", "STRASSE", "Build machine in the second floor workshop", "Mill"]
+    let names: Vec<(str, str)> = [("here", "Studio")]
+    for i in 0..given.len { names.push(("$i", given[i].clone())) }
+    for i in 0..given.len {
+        let .Some(got) = label_among(names, "$i") else { assert false; return }
+        assert got.1 == (i < 10)
+        if i < 3 || i == 7 { assert got.0 == "Studio" }
+        if i == 10 { assert got.0 == "Build machine in the second flo…" }
+    }
+}

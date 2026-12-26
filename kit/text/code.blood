@@ -1,0 +1,510 @@
+/// Code's colours. Blood's own lexers for the languages they know, and a small one, by words and signs, for the rest that
+/// Baude colours.
+namespace kit.text
+
+/// Past this many bytes the rest is left plain.
+const COLOURED: u64 = 100000
+
+/// How far a block's code is coloured, so that more on its end goes on from there.
+@derive(Copy)
+pub struct Hue {
+    lexer: syntax.Lexer = syntax.start("")
+    tongue: Tongue = .None
+    /// Inside what the line before left open: 0 nothing, 1 a comment, 2 a fence, 3 a tag, 4 and 5 a shell's quotes.
+    open: u8 = 0
+    done: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Tongue { None, Go, Java, Php, Ruby, Lua, Haskell, Yaml, Toml, Tags, Css, Make, Docker, Markdown, Regex, Lisp, Tex, Shell }
+
+fn Hue.of(name: str) -> Hue {
+    let low = std.text.ascii_lower_str(name)
+    // What the fence says, or a file's ending.
+    let ext = low[after_last(low, 46)..low.len].clone()
+    if syntax.lang_from_name(ext) == .Shell || " sh-session shellsession zsh-session terminal bat powershell ps1 pwsh console ".contains(" ${ext} ") { return Hue { tongue: .Shell } }
+    if syntax.lang_from_name(ext) != .Plain { return Hue { lexer: syntax.start(ext) } }
+    if " hh h++ arduino ino glsl metal ".contains(" ${ext} ") { return Hue { lexer: syntax.start("cpp") } }
+    if " node mdx graphql ".contains(" ${ext} ") { return Hue { lexer: syntax.start("ts") } }
+    if " pyi ipython ".contains(" ${ext} ") { return Hue { lexer: syntax.start("python") } }
+    let t: Tongue = match ext {
+        "go" => .Go, "golang" => .Go, "zig" => .Go, "java" => .Java, "kt" => .Java, "kts" => .Java, "kotlin" => .Java, "cs" => .Java, "csharp" => .Java, "c#" => .Java, "scala" => .Java, "dart" => .Java, "groovy" => .Java, "gradle" => .Java, "proto" => .Java
+        "php" => .Php, "rb" => .Ruby, "ruby" => .Ruby, "ex" => .Ruby, "exs" => .Ruby, "elixir" => .Ruby, "pl" => .Ruby, "perl" => .Ruby, "r" => .Ruby, "nix" => .Ruby
+        "lua" => .Lua, "hs" => .Haskell, "haskell" => .Haskell, "elm" => .Haskell, "yaml" => .Yaml, "yml" => .Yaml, "toml" => .Toml, "ini" => .Toml, "cfg" => .Toml, "conf" => .Toml, "env" => .Toml, "properties" => .Toml, "editorconfig" => .Toml
+        "html" => .Tags, "htm" => .Tags, "xml" => .Tags, "svg" => .Tags, "plist" => .Tags, "vue" => .Tags, "svelte" => .Tags, "css" => .Css, "scss" => .Css, "sass" => .Css, "less" => .Css
+        "make" => .Make, "makefile" => .Make, "mk" => .Make, "dockerfile" => .Docker, "docker" => .Docker, "md" => .Markdown, "markdown" => .Markdown, "regex" => .Regex, "regexp" => .Regex
+        "clj" => .Lisp, "clojure" => .Lisp, "lisp" => .Lisp, "el" => .Lisp, "scm" => .Lisp, "scheme" => .Lisp, "tex" => .Tex, "latex" => .Tex, _ => .None
+    }
+    Hue { tongue: t }
+}
+
+/// Past the last `sign` of a text, or its start.
+fn after_last(s: str, sign: u8) -> u64 {
+    let i = s.len
+    while i > 0 && s.byte(i - 1) != sign { i -= 1 }
+    i
+}
+
+fn Hue.knows(h: Hue) -> bool { h.tongue != .None || h.lexer.language != .Plain }
+
+/// Code in its language's colours, outside any block: a command on one line.
+pub fn coloured(text: str, language: str, style: Style, l: look.Look) -> Rich {
+    let b = Block { sort: .Code, flows: [Flow { rich: Rich.plain(text.clone(), style) }], hue: Hue.of(language) }
+    colour(mut b, style.color, l)
+    std.mem.replace(mut b.flows[0].rich, Rich {})
+}
+
+/// Colours a text a line at a time, from its first on: what a line leaves open goes on in the next, so a long file's can be
+/// had in stretches.
+pub struct Painter { hue: Hue = Hue {}, spans: Vec<syntax.Span> = [] }
+pub fn Painter.of(language: str) -> Painter { Painter { hue: Hue.of(language) } }
+
+/// The next line's runs put after `runs`; it starts `at` bytes into the text, and `end` is past its newline.
+pub fn Painter.line(mut p: Painter, line: str, at: u64, end: u64, style: Style, l: look.Look, mut runs: Vec<Run>) {
+    if p.hue.knows() {
+        p.spans.clear()
+        if p.hue.tongue == .None { syntax.lex_line(mut p.hue.lexer, line, mut p.spans) } else { p.hue.lex(line, mut p.spans) }
+        for n in 0..p.spans.len() { p.hue.paint(mut runs, line, p.spans, n, at, style, style.color, l) }
+    }
+    add_run(mut runs, end, style)
+}
+
+/// Takes over what's already coloured and laid of code that only grew.
+fn carry(mut b: Block, mut was: Block) {
+    if b.flows.len() == 0 || was.flows.len() == 0 || was.hue.done == 0 { return }
+    if !b.flows[0].rich.text.starts_with(was.flows[0].rich.text) { return }
+    let done = was.hue.done
+    b.hue = was.hue
+    let runs = std.mem.replace(mut was.flows[0].rich.runs, [])
+    // The runs up to `done`, which one of them may run past.
+    let n: u64 = 0
+    while n < runs.len() && runs[n].to < done { n += 1 }
+    runs.truncate(std.num.min<u64>(n + 1, runs.len()))
+    if runs.len() > 0 { let k = runs.len() - 1; runs[k].to = std.num.min<u64>(runs[k].to, done) }
+    b.flows[0].rich.runs = move runs
+    b.flows[0].laid = std.mem.replace(mut was.flows[0].laid, Laid {})
+    // Laid again from the first line that isn't coloured yet.
+    b.flows[0].laid.of = done
+}
+
+/// Its text, that many bytes of `src` from `from` on: more than there was, or its last line gone, which closes it.
+fn grow(mut b: Block, src: str, from: u64, len: u64) {
+    let had = b.flows[0].rich.text.len
+    if len == had { return }
+    let done = b.hue.done
+    let runs = std.mem.replace(mut b.flows[0].rich.runs, [])
+    let up = std.num.min<u64>(done, len)
+    let n: u64 = runs.len()
+    while n > 1 && runs[n - 2].to >= up { n -= 1 }
+    runs.truncate(n)
+    if n > 0 { runs[n - 1].to = std.num.min<u64>(runs[n - 1].to, up) }
+    b.flows[0].rich.runs = move runs
+    if len > had { b.flows[0].rich.text.push(src[from + had..from + len]); b.flows[0].laid.of = done }
+    else { b.flows[0].rich.text = src[from..from + len].clone(); b.flows[0].laid.of = std.num.min<u64>(after_last(src[from..from + len], 10), done) }
+}
+
+/// Colours the lines that aren't yet.
+fn colour(mut b: Block, ink: ui.Color, l: look.Look) {
+    if b.flows.len() == 0 || b.flows[0].rich.runs.len() == 0 { return }
+    let text = std.mem.replace(mut b.flows[0].rich.text, "")
+    let plain = Style { size: b.flows[0].rich.runs[0].style.size, face: look.MONO, color: ink }
+    let h = b.hue
+    let runs = std.mem.replace(mut b.flows[0].rich.runs, [])
+    if h.done == 0 { runs.clear() }
+    let n = text.len
+    let at = h.done
+    let spans: Vec<syntax.Span> = []
+    let knows = h.knows()
+    while at < n {
+        let end = std.text.find_sub_in(text, at, n, "\n") ?? n
+        if knows && at < COLOURED {
+            let line = text[at..end]
+            // What a line that isn't finished leaves open isn't known yet.
+            let state = h
+            spans.clear()
+            if h.tongue == .None { syntax.lex_line(mut h.lexer, line, mut spans) } else { h.lex(line, mut spans) }
+            for n in 0..spans.len() { h.paint(mut runs, line, spans, n, at, plain, ink, l) }
+            if end == n { h = state }
+        }
+        let to = std.num.min<u64>(end + 1, n)
+        add_run(mut runs, to, plain)
+        if end < n { h.done = to }
+        at = to
+    }
+    if runs.len() == 0 { runs.push(Run { to: n, style: plain }) }
+    b.hue = h
+    b.flows[0].rich.runs = move runs
+    b.flows[0].rich.text = move text
+}
+
+/// Words a language comes with, that its lexer takes for anyone's.
+const PYTHON: str = " print len range open sorted sum min max any all abs map filter zip enumerate isinstance issubclass getattr setattr hasattr repr iter next super input round reversed vars dir id hash format callable type self cls "
+const PYTHON_TYPES: str = " int str float bool list dict set tuple bytes object bytearray frozenset complex "
+const GO_TYPES: str = " bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any "
+const JAVA_TYPES: str = " boolean byte char double float int long short void class interface enum bool string decimal "
+
+/// One span of a line, in its colour: what the lexer says, but for what Baude's colours tell apart further.
+fn Hue.paint(h: Hue, mut runs: Vec<Run>, line: str, spans: Vec<syntax.Span>, n: u64, at: u64, plain: Style, ink: ui.Color, l: look.Look) {
+    let s = spans[n]
+    let word = " ${line[s.start..s.end].trim()} "
+    let c = l.c
+    let put: Option<ui.Color> = tone(s.tone, h, l)
+    let before = line[0..s.start].trim()
+    let is = h.lexer.language
+    let first = if s.start < line.len { line.byte(s.start) } else { 32 }
+    let capital = first >= 65 && first <= 90
+    let head = line.trim()
+    if is == .Rust {
+        if head.starts_with("#[") || head.starts_with("#![") { put = .Some(c.syntax_decorator) }
+        else if s.tone == .Comment && (head.starts_with("///") || head.starts_with("//!")) { put = .Some(c.syntax_doc) }
+        else if word == " let " || word == " Self " { put = .Some(c.syntax_keyword_type) }
+        else if s.tone == .Type && capital || s.tone == .Function && !before.ends_with("fn") { put = .None }
+    } else if is == .Python {
+        if head.starts_with("@") && s.tone != .StringLit && s.tone != .Comment { put = .Some(c.syntax_decorator) }
+        else if s.end < line.len && s.end - s.start <= 2 && letter(first) && (line.byte(s.end) == 34 || line.byte(s.end) == 39) { put = .Some(c.syntax_keyword_type) }
+        else if " and or not is ".contains(word) && word.len > 2 || word == " in " && before != "" && !" ${before} ".contains(" for ") { put = .Some(c.syntax_operator_word) }
+        else if s.tone == .StringLit || s.tone == .Comment || s.tone == .Keyword { }
+        else if s.tone == .Constant && !KNOWN.contains(word) { put = .Some(c.syntax_constant) }
+        else if word.ends_with("Error ") || word.ends_with("Exception ") || word.ends_with("Warning ") { put = .Some(c.syntax_exception) }
+        else if head.starts_with("class ") && capital { put = .Some(c.syntax_class_name) }
+        else if PYTHON.contains(word) && word.len > 2 && (word != " self " || s.end < line.len && line.byte(s.end) == 46) { put = .Some(c.syntax_builtin) }
+        else if PYTHON_TYPES.contains(word) && word.len > 2 { put = .Some(c.syntax_keyword_type) }
+        else if s.tone == .Function && !before.ends_with("def") || s.tone == .Type { put = .None }
+    } else if h.tongue == .Go {
+        if " func type struct var const interface map chan fn ".contains(word) && word.len > 2 || GO_TYPES.contains(word) && word.len > 2 { put = .Some(c.syntax_keyword_type) }
+        else if s.tone == .Type || s.tone == .Function && !before.ends_with("func") && !before.ends_with("fn") && !(before.starts_with("func (") && before.ends_with(")")) { put = .None }
+    } else if h.tongue == .Java {
+        if JAVA_TYPES.contains(word) && word.len > 2 { put = .Some(c.syntax_keyword_type) }
+        else if s.tone == .Type { put = .Some(c.syntax_class_name) }
+        else if first == 64 { put = .Some(c.syntax_decorator) }
+    } else if h.tongue == .Ruby {
+        if s.tone == .Type { put = .Some(c.syntax_class_name) }
+        else if " puts print printf raise p ".contains(word) && word.len > 2 { put = .Some(c.syntax_builtin) }
+    } else if h.tongue == .Tags {
+        if s.tone == .Keyword && word.trim() == ">" { put = .None }
+        else if s.tone == .Constant { put = .Some(c.syntax_entity) }
+    } else if h.tongue == .Css {
+        if s.tone == .Property { put = .Some(c.syntax_keyword_type) }
+    } else if is == .Diff && s.tone == .Info { put = .None }
+    else if is == .C && head.starts_with("#include") && s.start > 7 { put = .Some(c.syntax_string) }
+    let style = Style { color: put ?? ink, ..plain }
+    if s.tone == .StringLit { h.filled(mut runs, line, s, at, style, l) }
+    add_run(mut runs, at + s.end, style)
+}
+
+/// What a string is filled with, told apart from it: `{name}` in Python's f"" and Rust's, `$name` in a shell's "", `\n`.
+fn Hue.filled(h: Hue, mut runs: Vec<Run>, line: str, s: syntax.Span, at: u64, style: Style, l: look.Look) {
+    let b: [u8] = line
+    let is = h.lexer.language
+    let fits = is == .Python && s.start > 0 && (b[s.start - 1] == 102 || b[s.start - 1] == 70)
+    let shell = h.tongue == .Shell && b[s.start] == 34
+    let slashes = !(h.tongue == .Shell && b[s.start] == 39) && is != .Sql && is != .Json
+    let i = s.start
+    while i < s.end {
+        let j = i + 1
+        let color = l.c.syntax_interpol
+        if slashes && b[i] == 92 { color = l.c.syntax_escape; j += 1 }
+        else if (fits || is == .Rust) && b[i] == 123 {
+            if j < s.end && b[j] == 123 { i += 2; continue }
+            while j < s.end && b[j] != 125 && b[j] != 32 && b[j] != 34 { j += 1 }
+            if j >= s.end || b[j] != 125 { i = j; continue }
+            j += 1
+            if is == .Rust { color = l.c.syntax_constant }
+        } else if shell && b[i] == 36 {
+            color = l.c.syntax_variable
+            if j < s.end && b[j] == 123 { while j < s.end && b[j] != 125 { j += 1 }; j += 1 }
+            else { while j < s.end && (letter(b[j]) || digit(b[j])) { j += 1 } }
+        }
+        j = std.num.min<u64>(j, s.end)
+        if j > i + 1 { add_run(mut runs, at + i, style); add_run(mut runs, at + j, Style { color, ..style }); i = j } else { i += 1 }
+    }
+}
+
+/// A shell's line: words are plain but for its own; what's quoted, its variables and its signs are told apart.
+fn Hue.shell(mut h: Hue, line: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = line
+    let n = line.len
+    let i: u64 = 0
+    // Whether a command may start here.
+    let fresh = true
+    while i < n {
+        let c = b[i]
+        // Quotes left open by the line before.
+        if h.open == 4 || h.open == 5 || c == 34 || c == 39 {
+            let sign: u8 = if h.open == 4 { 34 } else if h.open == 5 { 39 } else { c }
+            let j = if h.open > 0 { i } else { i + 1 }
+            while j < n && b[j] != sign { j += if b[j] == 92 && sign == 34 { 2 } else { 1 } }
+            h.open = if j < n { 0 } else if sign == 34 { 4 } else { 5 }
+            i = std.num.min<u64>(j + 1, n)
+            say(mut out, i, .StringLit)
+            fresh = false
+            continue
+        }
+        if c == 35 && (i == 0 || b[i - 1] == 32 || b[i - 1] == 9 || b[i - 1] == 59) { say(mut out, n, .Comment); return }
+        if c == 92 { i = std.num.min<u64>(i + 2, n); say(mut out, i, .Plain); fresh = false; continue }
+        if c == 36 {
+            let j = i + 1
+            if j < n && b[j] == 123 { while j < n && b[j] != 125 { j += 1 }; j += 1 }
+            else if j < n && (letter(b[j]) || digit(b[j])) { while j < n && (letter(b[j]) || digit(b[j])) { j += 1 } }
+            else if j < n && (b[j] == 63 || b[j] == 64 || b[j] == 35 || b[j] == 42 || b[j] == 33 || b[j] == 36) { j += 1 }
+            let call = j < n && b[j] == 40
+            i = std.num.min<u64>(j, n)
+            say(mut out, i, .Variable)
+            fresh = call
+            continue
+        }
+        if c == 32 || c == 9 { i += 1; say(mut out, i, .Plain); continue }
+        if c == 38 || c == 124 || c == 59 || c == 62 || c == 60 || c == 40 || c == 41 || c == 96 {
+            i += 1
+            say(mut out, i, if c == 40 || c == 41 || c == 96 { .Plain } else { .Operator })
+            fresh = c != 62 && c != 60 && !(c == 38 && i >= 2 && (b[i - 2] == 62 || b[i - 2] == 60))
+            if !fresh { while i < n && digit(b[i]) { i += 1; say(mut out, i, .Operator) } }
+            continue
+        }
+        let j = i
+        while j < n && !(b[j] == 32 || b[j] == 9 || b[j] == 34 || b[j] == 39 || b[j] == 36 || b[j] == 38 || b[j] == 124 || b[j] == 59 || b[j] == 62 || b[j] == 60 || b[j] == 40 || b[j] == 41 || b[j] == 96 || b[j] == 92) { j += 1 }
+        if j == i { j += 1 }
+        let word = " ${line[i..j]} "
+        let set = std.bytes.find_byte(b, i, j, 61)
+        if j < n && (b[j] == 62 || b[j] == 60) && digit(c) && j == i + 1 { say(mut out, j, .Operator); i = j; continue }
+        if set < j && set > i && b[i] != 45 {
+            // A name and what it's set to.
+            say(mut out, set, .Plain)
+            say(mut out, set + 1, .Operator)
+            say(mut out, j, .StringLit)
+        } else if SHELL.contains(word) && (fresh || word == " in " || word == " do ") { say(mut out, j, .Keyword); i = j; fresh = word != " in " && word != " for " && word != " case " && word != " function " && word != " export " && word != " local "; continue }
+        else if (word == " [ " || word == " [[ " || word == " ] " || word == " ]] ") || fresh && SHELL_OWN.contains(word) { say(mut out, j, .Function) }
+        else if j < n && b[j] == 40 && fresh { say(mut out, j, .Function) }
+        else { say(mut out, j, .Plain) }
+        i = j
+        fresh = false
+    }
+}
+
+const SHELL: str = " if then else elif fi for in do done while until case esac function select export local declare readonly typeset unset return time ! { } "
+const SHELL_OWN: str = " echo cd printf read source . eval exec exit set shift test trap wait alias bg fg kill pushd popd ulimit umask type command builtin break continue jobs "
+
+fn add_run(mut runs: Vec<Run>, to: u64, style: Style) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].to >= to { return }
+    if n > 0 && runs[n - 1].style == style { runs[n - 1].to = to } else { runs.push(Run { to, style }) }
+}
+
+fn tone(t: syntax.Tone, h: Hue, l: look.Look) -> Option<ui.Color> {
+    match t {
+        .Keyword => .Some(l.c.syntax_keyword)
+        .StringLit => .Some(l.c.syntax_string)
+        .Comment => .Some(l.c.syntax_comment)
+        .Number => .Some(l.c.syntax_number)
+        .Type => .Some(l.c.syntax_keyword_type)
+        .Function => .Some(l.c.syntax_function)
+        .Property => if h.lexer.language == .Json { .Some(l.c.syntax_string) } else if h.tongue != .None { .Some(l.c.syntax_attribute) } else { .None }
+        .Variable => if h.tongue != .None { .Some(l.c.syntax_variable) } else { .None }
+        .Constant => .Some(l.c.syntax_keyword_constant)
+        .Operator => .Some(l.c.syntax_operator)
+        .Addition => .Some(l.c.syntax_inserted)
+        .Deletion => .Some(l.c.syntax_deleted)
+        .Info => .Some(l.c.syntax_heading)
+        _ => .None
+    }
+}
+
+const GO: str = " break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var pub fn try catch error comptime while and or orelse test usingnamespace "
+const JAVA: str = " abstract as assert async await base break by case catch class companion const constructor continue data def default delegate do else enum event explicit extends extension external final finally fixed fn for foreach fun get global goto if implements implicit import in infix init inline instanceof interface internal is it lateinit lazy lock match message mixin namespace native new object oneof open operator out override package params partial private protected public readonly record ref repeated required reserved return rpc sealed service set static strictfp struct super suspend switch synchronized syntax template this throw throws trait transient try type typealias typeof unchecked unsafe using val var virtual volatile when where while with yield "
+const PHP: str = " abstract and as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield php "
+const RUBY: str = " alias and assert begin break case class def defined do else elsif end ensure for if in include inherit let module next not or private protected public raise redo require require_relative rescue retry return self super then undef unless until use when while with yield attr_accessor attr_reader attr_writer defmodule defp defstruct fn cond quote unquote import my our sub local foreach package function library rec "
+const LUA: str = " and break do else elseif end for function goto if in local not or repeat return then until while "
+const HASKELL: str = " case class data default deriving do else exposing family forall foreign if import in infix infixl infixr instance let module newtype of port qualified then type where as hiding "
+const MAKE: str = " include ifeq ifneq ifdef ifndef else endif define endef export unexport override vpath private "
+const DOCKER: str = " from as run cmd label maintainer expose env add copy entrypoint volume user workdir arg onbuild stopsignal healthcheck shell "
+const LISP: str = " def defn defn- defmacro defun defvar defparameter define lambda fn let let* letrec if cond when unless do loop recur ns require import and or not setq setf begin quote case "
+const KNOWN: str = " true false null nil none undefined iota True False None Nil "
+
+fn letter(c: u8) -> bool { c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 95 || c >= 128 }
+
+fn digit(c: u8) -> bool { c >= 48 && c <= 57 }
+
+/// One line's spans, for the languages Blood has no lexer for.
+fn Hue.lex(mut h: Hue, line: str, mut out: Vec<syntax.Span>) {
+    let t = h.tongue
+    if t == .Shell { h.shell(line, mut out); return }
+    if t == .Markdown { h.markdown(line, mut out); return }
+    if t == .Tags { h.tags(line, mut out); return }
+    if t == .Regex { regex(line, mut out); return }
+    let b: [u8] = line
+    let n = line.len
+    let words: str = match t { .Go => GO, .Java => JAVA, .Php => PHP, .Ruby => RUBY, .Lua => LUA, .Haskell => HASKELL, .Make => MAKE, .Lisp => LISP, _ => " " }
+    let hash = t == .Ruby || t == .Php || t == .Yaml || t == .Toml || t == .Make || t == .Docker
+    let slashes = t == .Go || t == .Java || t == .Php
+    let dashes = t == .Lua || t == .Haskell
+    let semi = t == .Lisp || t == .Toml
+    let i: u64 = 0
+    // Yaml's and toml's names, before their : or =, and a rule's in a makefile.
+    if (t == .Yaml || t == .Toml || t == .Make) && h.open == 0 {
+        let from: u64 = 0
+        while from < n && (b[from] == 32 || b[from] == 45 && t == .Yaml && from + 1 < n && b[from + 1] == 32) { from += 1 }
+        if t == .Toml && from < n && b[from] == 91 { say(mut out, n, .Function); return }
+        let to = from
+        while to < n && b[to] != 58 && b[to] != 61 && b[to] != 35 && b[to] != 34 && b[to] != 39 && b[to] != 123 && b[to] != 91 { to += 1 }
+        if to > from && to < n && (b[to] == 58 && t != .Toml && (to + 1 == n || b[to + 1] == 32 || t == .Make) || b[to] == 61 && t != .Yaml) {
+            say(mut out, from, .Plain)
+            say(mut out, to, if t == .Make { .Function } else { .Keyword })
+            i = to
+        }
+    }
+    while i < n {
+        let c = b[i]
+        if h.open == 1 {
+            let shut = if t == .Haskell { "-}" } else if t == .Lua { "]]" } else { "*/" }
+            if std.text.find_sub_in(line, i, n, shut) is .Some(e) { h.open = 0; i = e + 2 } else { i = n }
+            say(mut out, i, .Comment)
+            continue
+        }
+        let next: u8 = if i + 1 < n { b[i + 1] } else { 0 }
+        let apart = i == 0 || b[i - 1] == 32 || b[i - 1] == 9
+        if hash && c == 35 && (apart || t == .Ruby && next != 123) || slashes && c == 47 && next == 47 || semi && c == 59 || t == .Tex && c == 37 { say(mut out, n, .Comment); return }
+        if dashes && c == 45 && next == 45 {
+            if t == .Lua && line[i..n].starts_with("--[[") { h.open = 1; i += 4; say(mut out, i, .Comment); continue }
+            say(mut out, n, .Comment)
+            return
+        }
+        if (slashes || t == .Css) && c == 47 && next == 42 || t == .Haskell && c == 123 && next == 45 { h.open = 1; i += 2; say(mut out, i, .Comment); continue }
+        if c == 34 || c == 39 && t != .Haskell && t != .Lisp || c == 96 && (t == .Go || t == .Ruby) {
+            let j = i + 1
+            while j < n && b[j] != c { j += if b[j] == 92 { 2 } else { 1 } }
+            i = std.num.min<u64>(j + 1, n)
+            say(mut out, i, .StringLit)
+            continue
+        }
+        if t == .Tex && c == 92 {
+            let j = i + 1
+            while j < n && letter(b[j]) { j += 1 }
+            i = std.num.min<u64>(std.num.max<u64>(j, i + 2), n)
+            say(mut out, i, .Keyword)
+            continue
+        }
+        if c == 36 && (t == .Php || t == .Make || t == .Ruby || t == .Docker) || c == 64 && (t == .Ruby || t == .Java || t == .Css) {
+            let j = i + 1
+            while j < n && (letter(b[j]) || digit(b[j]) || c == 36 && b[j] == 123 || t == .Make && b[j] == 40 || t == .Css && b[j] == 45) { j += 1 }
+            i = j
+            say(mut out, i, if c == 64 && t != .Ruby { .Keyword } else { .Variable })
+            continue
+        }
+        if t == .Css && c == 35 && (letter(next) || digit(next)) {
+            let j = i + 1
+            while j < n && (letter(b[j]) || digit(b[j]) || b[j] == 45) { j += 1 }
+            i = j
+            say(mut out, i, .Constant)
+            continue
+        }
+        if digit(c) {
+            let j = i + 1
+            while j < n && (digit(b[j]) || letter(b[j]) || b[j] == 46 && j + 1 < n && digit(b[j + 1])) { j += 1 }
+            i = j
+            say(mut out, i, .Number)
+            continue
+        }
+        if letter(c) {
+            let j = i + 1
+            while j < n && (letter(b[j]) || digit(b[j]) || b[j] == 45 && (t == .Css || t == .Lisp || t == .Yaml) || b[j] == 42 && t == .Lisp) { j += 1 }
+            let word = line[i..j].clone()
+            let kind: syntax.Tone = .Plain
+            if t == .Css {
+                let k = j
+                while k < n && b[k] == 32 { k += 1 }
+                kind = if k < n && b[k] == 58 && !(k + 1 < n && letter(b[k + 1])) { .Property } else if !line.contains(":") || line.contains("{") { .Keyword } else { .Constant }
+            } else if t == .Docker { if i == 0 && DOCKER.contains(" ${std.text.ascii_lower_str(word)} ") { kind = .Keyword } }
+            else if words.contains(" ${word} ") { kind = .Keyword }
+            else if KNOWN.contains(" ${word} ") { kind = .Constant }
+            else if t == .Go && GO_TYPES.contains(" ${word} ") || t == .Java && JAVA_TYPES.contains(" ${word} ") { kind = .Type }
+            else if t == .Yaml { kind = .StringLit }
+            else if t == .Toml || t == .Make { kind = .Plain }
+            else if j < n && b[j] == 40 { kind = .Function }
+            else if c >= 65 && c <= 90 { kind = .Type }
+            i = j
+            say(mut out, i, kind)
+            continue
+        }
+        i += 1
+        say(mut out, i, if c == 61 || c == 43 || c == 42 || c == 60 || c == 62 || c == 33 || c == 38 || c == 124 || c == 45 && t != .Yaml { .Operator } else { .Plain })
+    }
+}
+
+fn say(mut out: Vec<syntax.Span>, to: u64, tone: syntax.Tone) {
+    let n = out.len()
+    let from = if n > 0 { out[n - 1].end } else { 0 }
+    if to <= from { return }
+    if n > 0 && out[n - 1].tone == tone { out[n - 1].end = to; return }
+    out.push(syntax.Span { start: from, end: to, tone })
+}
+
+fn Hue.markdown(mut h: Hue, line: str, mut out: Vec<syntax.Span>) {
+    let s = line.trim()
+    if s.starts_with("```") || s.starts_with("~~~") { h.open = if h.open == 2 { 0 } else { 2 }; say(mut out, line.len, .StringLit); return }
+    if h.open == 2 { say(mut out, line.len, .StringLit); return }
+    if s.starts_with("#") { say(mut out, line.len, .Info); return }
+    if s.starts_with(">") { say(mut out, line.len, .Comment); return }
+    let b: [u8] = line
+    let i: u64 = 0
+    let lead = true
+    while i < line.len {
+        if b[i] == 96 {
+            i = std.num.min<u64>(std.bytes.find_byte(b, i + 1, line.len, 96) + 1, line.len)
+            say(mut out, i, .StringLit)
+            lead = false
+            continue
+        }
+        let mark = lead && (b[i] == 45 || b[i] == 42 || b[i] == 43) && i + 1 < line.len && b[i + 1] == 32
+        if b[i] != 32 { lead = false }
+        i += 1
+        say(mut out, i, if mark { .Keyword } else { .Plain })
+    }
+}
+
+fn Hue.tags(mut h: Hue, line: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = line
+    let n = line.len
+    let i: u64 = 0
+    while i < n {
+        if h.open == 1 {
+            if std.text.find_sub_in(line, i, n, "-->") is .Some(e) { h.open = 0; i = e + 3 } else { i = n }
+            say(mut out, i, .Comment)
+        } else if h.open == 3 {
+            // Inside a tag: names and their values.
+            if b[i] == 62 { h.open = 0; i += 1; say(mut out, i, .Keyword) }
+            else if b[i] == 34 || b[i] == 39 { i = std.num.min<u64>(std.bytes.find_byte(b, i + 1, n, b[i]) + 1, n); say(mut out, i, .StringLit) }
+            else if letter(b[i]) { while i < n && (letter(b[i]) || digit(b[i]) || b[i] == 45 || b[i] == 58) { i += 1 }; say(mut out, i, .Property) }
+            else { i += 1; say(mut out, i, if b[i - 1] == 47 { .Keyword } else { .Plain }) }
+        } else if line[i..n].starts_with("<!--") { h.open = 1 }
+        else if b[i] == 60 && i + 1 < n && (letter(b[i + 1]) || b[i + 1] == 47 || b[i + 1] == 33 || b[i + 1] == 63) {
+            i += 2
+            while i < n && (letter(b[i]) || digit(b[i]) || b[i] == 45 || b[i] == 58) { i += 1 }
+            say(mut out, i, .Keyword)
+            h.open = 3
+        } else if b[i] == 38 {
+            let end = i + 1
+            while end < n && (letter(b[end]) || digit(b[end]) || b[end] == 35) { end += 1 }
+            let whole = end < n && b[end] == 59
+            i = if whole { end + 1 } else { i + 1 }
+            say(mut out, i, if whole { .Constant } else { .Plain })
+        } else { i += 1; say(mut out, i, .Plain) }
+    }
+}
+
+fn regex(line: str, mut out: Vec<syntax.Span>) {
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < line.len {
+        let c = b[i]
+        if c == 92 { i = std.num.min<u64>(i + 2, line.len); say(mut out, i, .Constant); continue }
+        if c == 91 {
+            i += 1
+            while i < line.len && b[i] != 93 { i += if b[i] == 92 { 2 } else { 1 } }
+            i = std.num.min<u64>(i + 1, line.len)
+            say(mut out, i, .StringLit)
+            continue
+        }
+        i += 1
+        say(mut out, i, if c == 40 || c == 41 || c == 124 { .Keyword } else if c == 42 || c == 43 || c == 63 || c == 123 || c == 125 || c == 94 || c == 36 || c == 46 { .Operator } else { .Plain })
+    }
+}

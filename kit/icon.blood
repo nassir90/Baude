@@ -1,0 +1,74 @@
+/// Icons and plain text.
+namespace kit
+
+/// How big an icon is at Settings' Icon size.
+pub fn icon_size(l: look.Look, size: f32) -> f32 { std.f32.round(size * l.icons) }
+
+/// An icon in a square its own size: beside text in a row that's centred, it's centred on the text's line.
+pub fn icon<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, which: look.Icon, size: f32, color: ui.Color, hover: Option<ui.Color> = .None) {
+    let s = icon_size(l, size)
+    let (full, faint, part) = which.parts()
+    let ink = v.style(ui.Style { color: .Some(color), hover_color: hover, inherit_hover: hover is .Some(_), font: ui.Font.sized(s, look.ICONS), text_align: .Some(.Center) })
+    if faint == "" { v.text_box(key, full, .Fixed(s), .Fixed(s), ink); v.decorative(); return }
+    let lit: Option<ui.Color> = if hover is .Some(c) { .Some(c.scale_alpha(part)) } else { .None }
+    let through = v.style(ui.Style { color: .Some(color.scale_alpha(part)), hover_color: lit, inherit_hover: hover is .Some(_), font: ui.Font.sized(s, look.ICONS), text_align: .Some(.Center) })
+    v.stack(key, ui.Box { w: .Fixed(s), h: .Fixed(s) }) { mut v =>
+        v.text_box("full", full, .Fixed(s), .Fixed(s), ink)
+        v.decorative()
+        v.text_box("faint", faint, .Fixed(s), .Fixed(s), through)
+        v.decorative()
+    }
+}
+
+/// How tall Blood makes a line of its own accord, for a letter's size.
+const LINE: f32 = 1.2273
+
+/// One line of text, as wide as it is.
+pub fn text<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, face: u8 = look.SANS) {
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face) })
+    // (its size said: a web page has no measuring of its own, so Blood guesses by the letters' number: off centre and, a hair too wide, wrapped)
+    if words.contains("\n") { v.text(key, words, ink) } else { v.text_box(key, words, .Fixed(std.f32.ceil(l.width(mut v, words, size, face))), .Fixed(size * l.text * LINE), ink) }
+}
+
+/// Words on one line in a look of their own (a colour under the pointer), as wide as they are: `text` for all else.
+pub fn styled<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, face: u8, style: ui.StyleId) {
+    v.text_box(key, words, .Fixed(std.f32.ceil(l.width(mut v, words, size, face))), .Fixed(size * l.text * LINE), style)
+}
+
+/// `words`, or as many as fit in `w` with … after them.
+pub fn cut<Msg>(l: look.Look, mut v: ui.View<Msg>, words: str, size: f32, w: f32, face: u8 = look.SANS) -> str {
+    // (its box was made by `wide`: till the ruler's there that's a guess, and a name isn't cut for it)
+    if l.wide(words, size, face) <= w + 0.01 || l.width(mut v, words, size, face) <= w + 0.01 { return words.clone() }
+    let room = w - l.width(mut v, "…", size, face)
+    let lo: u64 = 0
+    let hi = words.len
+    // The longest start that fits, at a character's edge.
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        while mid < words.len && (words.byte(mid) & 0xc0) == 0x80 { mid += 1 }
+        if mid > hi { break }
+        if l.width(mut v, words[0..mid], size, face) <= room { lo = mid } else {
+            hi = mid - 1
+            while hi > lo && (words.byte(hi) & 0xc0) == 0x80 { hi -= 1 }
+        }
+    }
+    "${words[0..lo].trim_end()}…"
+}
+
+/// One line `w` wide, cut with … where it's longer.
+pub fn line<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS) {
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face) })
+    let said = cut(l, mut v, words, size, w, face)
+    v.text_box(key, said, .Fixed(w), .Fixed(l.line(size)), ink)
+}
+
+/// One line in a box `tall` high, as wide as it is, its letters at the box's middle.
+pub fn one<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, tall: f32, face: u8 = look.SANS) {
+    let w = std.f32.ceil(l.width(mut v, words, size, face))
+    v.text_box(key, words, .Fixed(w), .Fixed(tall), v.style(ui.Style { color: .Some(color), font: l.font(size, face) }))
+}
+
+/// A line in the middle of a box.
+pub fn text_mid<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, words: str, size: f32, color: ui.Color, w: f32, h: f32, face: u8 = look.SANS) {
+    v.text_box(key, words, .Fixed(w), .Fixed(h), v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_align: .Some(.Center) }))
+}

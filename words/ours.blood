@@ -1,0 +1,7 @@
+/// What only this app says so far: written here by hand, as Baude's schema has no words for it. A word it gets goes from here.
+namespace words.ours
+
+/// `words.feedback.click_to_mark` where that has no room: a phone's picture is narrow.
+pub fn mark() -> str { "mark" }
+
+pub fn disk_full() -> str { "This computer's disk is full: settings and drafts aren't saved till there's room." }

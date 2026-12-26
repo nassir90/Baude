@@ -1,0 +1,31 @@
+namespace daemon_tests
+
+test "words, trimming and lines take every kind of white space" {
+    assert daemon.words_of("  one\ttwo\u{a0}three\n") == ["one", "two", "three"]
+    assert daemon.words_of("   ").len() == 0
+    assert daemon.trimmed("\u{2003} hi there \n") == "hi there" && daemon.trimmed(" \n") == ""
+    assert daemon.splitlines("a\r\nb\rc\n\nd") == ["a", "b", "c", "", "d"] && daemon.splitlines("a\n") == ["a"]
+    assert daemon.capitalize("éLAN vital") == "Élan vital" && daemon.capitalize("") == ""
+}
+
+test "a whole number is read however it's given" {
+    assert daemon.parse_int(" 12 ") == .Some(12) && daemon.parse_int("-3") == .Some(-3) && daemon.parse_int("1.5") is .None
+    let given = std.json.Value.parse(r#"[7, 2.9, -2.9, "12", "x", true, null, []]"#)?
+    let got = [daemon.loose_int(given.at_view(i) ?? given) for i in 0..8u64]
+    assert got == [.Some(7), .Some(2), .Some(-2), .Some(12), .None, .Some(1), .None, .None]
+}
+
+test "a character cut between two pieces is said once it's whole" {
+    let d = daemon.Decoder {}
+    assert d.decode([104u8, 195]) == "h" && d.decode([169u8, 33]) == "é!"
+    assert d.decode([240u8, 159, 145]) == "" && d.decode([141u8]) == "\u{1f44d}"
+    assert d.decode([255u8, 65]) == "\u{fffd}A"
+}
+
+test "an id made from a name is always the same" {
+    assert daemon.uuid_v5("a 1.5 b") == "d4763680-a611-5197-8ed0-e09f6ee15230"
+}
+
+test "a file's text has its lines ended one way" {
+    assert daemon.decode_text(b"a\r\nb\rc") == .Some("a\nb\nc") && daemon.decode_text([255u8]) is .None
+}

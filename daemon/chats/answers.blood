@@ -1,0 +1,130 @@
+/// Permissions and questions: asked by an agent, kept till somebody answers, answered once.
+namespace daemon.chats
+
+/// How long a turn has to end once it's interrupted.
+const INTERRUPT_S: f64 = 5.0
+/// How long an agent that's idle has had to begin a turn with what was said to it at the last one.
+const TAKEN_S: f64 = 10.0
+
+/// Something an agent asks of the host. A tool that's always allowed goes on; for any other, those attached are asked.
+priv fn asked(mut h: daemon.Host, id: str, line: str) needs { daemon.Here } {
+    let c = daemon.cursor(line)
+    let rid = daemon.raw_at(c, "request_id")
+    let .Some(r) = daemon.node_at(c, "request") else { return }
+    let what = daemon.text_at(r, "subtype")
+    if what != "can_use_tool" {
+        to_agent(mut h, id, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":$rid,\"error\":${daemon.quoted("baude-server: unsupported $what")}}}")
+        return
+    }
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(a) = Ask.of(line) else { return }
+    let tool = a.tool()
+    if h.chats.all[i].allowed.any(|t| t == tool) || (if h.chats.measured is .Some(m) { m.attached } else { false }) {
+        to_agent(mut h, id, a.answer("{\"behavior\":\"allow\",\"updatedInput\":${a.input()}}"))
+        return
+    }
+    if tool == QUESTION { question(mut h, id, a.key, a.input()) }
+    if h.chats.all[i].ask_wait() is .Some(wait) { a.due = .Some(h.now + wait) }
+    h.chats.all[i].put_ask(move a)
+    say(mut h, id, line, false, 0)
+    h.changed()
+}
+
+/// An answer to one of them. The first counts: one allowed after it's been answered, or has gone, is told so.
+priv fn on_answer(mut h: daemon.Host, id: str, conn: u64, msg: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(r) = daemon.node_at(daemon.cursor(msg), "response") else { return }
+    let key = if daemon.field(r, "request_id") is .Some(x) { ask_key(x) ?? "" } else { "" }
+    let gave = if daemon.node_at(r, "response") is .Some(x) { daemon.raw_of(x) } else { "{}" }
+    let allows = daemon.text_at(daemon.cursor(gave), "behavior") == "allow"
+    let .Some(a) = h.chats.all[i].take_ask(key) else {
+        // (the host's own answer to one that's gone is nothing: conn 0)
+        if allows && conn != 0 { fail No { text: "That permission is no longer waiting" } }
+        return
+    }
+    let out = msg.clone()
+    if allows {
+        let its = daemon.node_at(daemon.cursor(gave), "updatedInput")
+        if conn != 0 && h.level(conn) != .HostWrite {
+            // (somebody who may write to it but not run a shell here allows what was asked, as it was asked: not another
+            // command in its place, nor a rule for later; a question's answers are theirs)
+            let input = a.input()
+            if a.tool() == QUESTION && its is .Some(x) {
+                if daemon.node_at(x, "answers") is .Some(said) { if daemon.is_object(said) { input = daemon.set_field(input, "answers", daemon.raw_of(said)) } }
+            }
+            out = a.answer("{\"behavior\":\"allow\",\"updatedInput\":$input}")
+        } else if its is .None { out = daemon.set_path(msg, ["response", "response", "updatedInput"], a.input()) }
+    }
+    if a.tool() == QUESTION { question_closed(mut h, id, key, true) }
+    to_agent(mut h, id, out)
+    h.changed()
+}
+
+/// What it waits on refused, before it's told to stop: it'd hear that only after the answer it's blocked on.
+priv fn refuse_asks(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].asks.len() == 0 || !h.chats.all[i].runs() { return }
+    for a in std.mem.take(mut h.chats.all[i].asks) {
+        if a.tool() == QUESTION { question_closed(mut h, id, a.key, false) }
+        to_agent(mut h, id, a.answer("{\"behavior\":\"deny\",\"message\":\"The user stopped this turn.\"}"))
+    }
+    h.changed()
+}
+
+/// What it asked and wasn't answered, gone with its turn or with itself.
+priv fn asks_gone(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    for a in std.mem.take(mut h.chats.all[i].asks) { if a.tool() == QUESTION { question_closed(mut h, id, a.key, false) } }
+}
+
+/// What's overdue: asks nobody answered in time, a turn that didn't end as it was told to.
+priv fn overdue(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        if h.chats.all[i].agent is .None { continue }
+        if h.chats.all[i].asks.len() > 0 {
+            let lines: Vec<str> = []
+            let closed: Vec<str> = []
+            if h.chats.all[i].answer_overdue(h.now, mut lines, mut closed) {
+                for key in closed { question_closed(mut h, id, key, false) }
+                for line in lines { to_agent(mut h, id, line) }
+                h.changed()
+            }
+        }
+        if h.chats.all[i].interrupted is .Some(at) {
+            if h.chats.all[i].busy && h.chats.all[i].runs() && h.now - at >= INTERRUPT_S { interrupt_over(mut h, id) }
+        }
+        // (said to it at a turn that's over, and it began no other: it took it in there)
+        if h.chats.all[i].meta.given.any(|g| !g.gone) && !h.chats.all[i].busy && h.chats.all[i].runs() && h.now - (h.chats.all[i].meta.said ?? 0.0) > TAKEN_S {
+            h.chats.all[i].meta.given.retain(|g| g.gone)
+            save(mut h, id)
+        }
+    }
+}
+
+/// Its program stopped as Stop does (the next message starts another), and the turn told over, and why.
+priv fn interrupt_over(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    h.chats.all[i].interrupted = .None
+    end_agent(mut h, id, false, false)
+    let runs = program(h.chats.all[i].meta.model)
+    let name = if runs == "claude" { "claude" } else { daemon.copy.say("programs.$runs") }
+    note(mut h, id, "", words.chat_notes.interrupt_overdue(name))
+    say(mut h, id, "{\"type\":\"result\",\"subtype\":\"interrupted\",\"is_error\":false}", false, 0)
+    h.changed()
+}
+
+/// always_allow: the tools a chat's agent runs unasked, for as long as the host's up.
+priv fn always_allow(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) {
+    let .Some(i) = h.chats.at(id) else { return }
+    if daemon.node_at(m.at(), "add") is .None { h.chats.all[i].allowed.clear() }
+    h.chats.all[i].allow(daemon.texts_at(m.at(), if daemon.node_at(m.at(), "add") is .Some(_) { "add" } else { "tools" }))
+    h.changed()
+    h.reply_line(who, "{\"op\":\"allowed\",\"session\":${daemon.quoted(id)},\"tools\":${daemon.quoted_all(h.chats.all[i].allowed)}}")
+}
+
+/// More tools allowed: each once, in order.
+pub fn Chat.allow(mut c: Chat, tools: Vec<str>) {
+    for t in tools { if !c.allowed.any(|x| x == t) { c.allowed.push(t.clone()) } }
+    c.allowed.sort()
+}

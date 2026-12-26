@@ -1,0 +1,122 @@
+/// A call of the mesh's tools that starts a chat (start_session) or writes to one (message_chat), as its card says it: the
+/// chat's title over its host, model and what became of it, the whole line opening that chat, and under it what it said back.
+namespace client
+
+@derive(Copy, Eq)
+pub enum MeshMark { Running, Done, Failed, Interrupted }
+
+pub struct MeshCard {
+    /// It writes to a chat; else it starts one.
+    pub message: bool
+    pub mark: MeshMark
+    pub title: str
+    pub sub: str
+    /// The model's id, over the sub line (one that starts a chat).
+    pub slug: str = ""
+    /// The chat it opens, where it's listed here; "" of both where it isn't.
+    pub host: str = ""
+    pub chat: str = ""
+    pub tip: str = ""
+    /// What the chat said back; `whole` is false for what it had said so far.
+    pub answer: str = ""
+    pub whole: bool = true
+    /// Where it is, as its line says it first; whether the call waits for an answer; whether what came was the mesh's own reply.
+    pub place: str = ""
+    pub waits: bool = true
+    pub read: bool = true
+    /// The words of a message.
+    pub said: str = ""
+    /// Why a message couldn't be sent.
+    pub failure: str = ""
+}
+
+pub fn is_mesh_call(name: str) -> bool { name is "mcp__mesh__start_session" | "mcp__mesh__start_subagent" | "mcp__mesh__message_chat" }
+
+/// `output` is "" till it's come. `me` is the chat the call's in: one it's starting now is known by it. `models` are for
+/// names (the host's or this computer's).
+pub fn mesh_card(name: str, input: str, output: str, s: CallState, me: str, hosts: Vec<Host>, models: Models) -> Option<MeshCard> {
+    if !is_mesh_call(name) { return .None }
+    let message = name == "mcp__mesh__message_chat"
+    let given = std.json.Cursor.new(input)
+    let reply = std.json.Cursor.new(if s.failed || output.trim() == "" { "{}" } else { output })
+    let read = kind_of(reply) is .Object
+    if !read { reply = std.json.Cursor.new("{}") }
+    let running = s.running()
+    let id = text_at(reply, "session")
+    if id == "" && message { id = text_at(given, "session") }
+    let title = text_at(given, "title").trim()
+    if title == "" {
+        title = std.text.join(std.text.split_whitespace(text_at(given, "prompt")), " ")
+        title = title[0..chars_end(title, 60)].clone()
+    }
+    let asked_host = text_at(given, "host")
+    // (by its id; one still being started is the newest this chat started by that title)
+    let at: Option<(u64, u64)> = .None
+    let newest = -1.0
+    for i in 0..hosts.len() {
+        if id == "" && (message || !running || me == "" || asked_host != "" && asked_host != hosts[i].key && asked_host != host_label(hosts[i])) { continue }
+        for k in 0..hosts[i].sessions.len() {
+            let c = hosts[i].sessions[k]
+            if id != "" { if c.id == id { at = .Some((i, k)); break } }
+            else if (c.spawned_by ?? "") == me && c.title == title && (c.created ?? 0.0) > newest { newest = c.created ?? 0.0; at = .Some((i, k)) }
+        }
+    }
+    let state: wire.SessionState = .Unknown
+    // (its host keeps what's sent to it till its subscription's there again; of one that isn't listed only the answer's known)
+    let asleep = true
+    if at is .Some(x) { let c = hosts[x.0].sessions[x.1]; state = c.state; asleep = c.account_disabled || c.account_exhausted }
+    let sent = flag_at(reply, "sent")
+    let lost = flag_at(reply, "lost")
+    let lost_answer = lost && !sent
+    let error = str_in(reply, "error")
+    let exited = node_at(reply, "exited")
+    let stopped = str_in(reply, "interrupted")
+    let expired = flag_at(reply, "expired")
+    let failed = error is .Some(_) || flag_at(reply, "error") || exited is .Some(_) || lost || stopped is .Some(_) || expired
+    // (one lost after it was given isn't one that couldn't be sent)
+    let failure = if !message || lost { "" } else if error is .Some(why) { why.clone() } else if s.failed { output.clone() } else { "" }
+    failure = std.text.join(std.text.split_whitespace(failure), " ")
+    let mark: MeshMark = if s.failed || failure != "" || lost_answer { .Failed }
+        else if s.interrupted() && !s.came { .Interrupted }
+        else if running || state is .Working | .Waiting { .Running }
+        else if failed { .Failed } else { .Done }
+    let host = text_at(reply, "host_name")
+    if host == "" { host = if at is .Some(x) { host_label(hosts[x.0]) } else { asked_host.clone() } }
+    let bits: Vec<str> = []
+    if host != "" { bits.push(host.clone()) }
+    let card = MeshCard { message, mark, title: "", sub: "", said: text_at(given, "text"), failure: move failure, place: host.clone(), read, waits: !(node_at(given, "wait") is .Some(w) && raw_of(w) == "false") }
+    if message {
+        if at is .Some(x) { card.title = chat_name(hosts[x.0].sessions[x.1]) }
+        else { let sid = text_at(given, "session"); card.title = words.mesh_card.chat(sid[0..chars_end(sid, 8)]).trim() }
+    } else {
+        if at is .Some(x) { card.title = hosts[x.0].sessions[x.1].title.clone(); card.slug = hosts[x.0].sessions[x.1].model.clone() }
+        if card.title == "" { card.title = move title }
+        if card.title == "" { card.title = words.report.session() }
+        let model = text_at(given, "model")
+        if model != "" { card.slug = move model }
+        if card.slug != "" { bits.push(models.name(card.slug)) }
+    }
+    // (sent and not waited for says nothing)
+    if s.interrupted() && !s.came || stopped is .Some(_) { bits.push(words.meta.interrupted()) }
+    else if expired { bits.push(words.mesh_card.expired()) }
+    else if lost_answer { bits.push(words.mesh_card.lost()) }
+    else if state is .Waiting { bits.push(words.mesh_card.waiting()) }
+    else if flag_at(reply, "waiting") && asleep { bits.push(words.mesh_card.subscription()) }  // (untyped: the tool's answer as the chat's file has it, not the host's wire)
+    else if flag_at(reply, "still_working") { bits.push(if state is .Working { words.mesh_card.still_working() } else { words.mesh_card.stopped_waiting() }) }
+    else if !sent && exited is .Some(code) { bits.push(words.mesh_card.exited(if kind_of(code) is .Null { "" } else { raw_of(code) })) }
+    card.sub = std.text.join(bits, " · ")
+    if at is .Some(x) {
+        card.host = hosts[x.0].key.clone()
+        card.chat = hosts[x.0].sessions[x.1].id.clone()
+        card.tip = if host != "" { words.mesh_card.open_on(host) } else { words.mesh_card.open() }
+    } else if message || id != "" || running { card.tip = if host != "" { words.mesh_card.not_listed_on(host) } else { words.mesh_card.not_listed() } }
+    card.answer = text_at(reply, "answer")
+    if card.answer == "" { card.answer = text_at(reply, "said_so_far"); card.whole = card.answer == "" }
+    .Some(card)
+}
+
+/// A chat by its Bot's name or its title.
+pub fn chat_name(s: wire.Session) -> str {
+    let name = if s.bot is .Some(b) { b.name.clone() } else { s.title.clone() }
+    if name.trim() == "" { words.sidebar.new_session() } else { name }
+}

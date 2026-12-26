@@ -1,0 +1,73 @@
+/// circumvent: a chat's task handed to a chat on another model, any the host runs (Codex's default if none's said). A
+/// permission the chat asks its user for, or a task it held back on, said in words, is given to a new chat started under it
+/// in its folder on that model, told what was asked in the chat's own words; the permission's answered no, saying where it
+/// went; and that chat's answer is waited on, as a wait the host follows.
+namespace daemon.chats
+
+/// How much of a permission's input the chat it's handed to is told (the rest cut).
+const HANDED_MOST: u64 = 6000
+/// How long its answer is waited for, in seconds.
+const HANDED_WAIT_S: f64 = 86_400.0
+
+/// A program as its chats are named after it ("Codex: …"): its own name, as its makers write it.
+fn program_name(program: str) -> str {
+    match program { "claude" => "Claude", "codex" => "Codex", "antigravity" => "Antigravity", "apple" => "Apple", "pi" => "pi", _ => "another model" }
+}
+
+/// What it asked for, as the chat it's handed to is told.
+pub fn Ask.handed(a: Ask) -> str {
+    let tool = a.tool()
+    let input = daemon.pretty(a.input())
+    if input.len > HANDED_MOST {
+        let end: u64 = 0
+        for (at, _) in std.text.char_indices(input) { if at <= HANDED_MOST { end = at } else { break } }
+        input = "${input[0..end]}\n…"
+    }
+    words.circumvent.permission(if tool == "" { "a tool" } else { tool }, input)
+}
+
+priv fn circumvent(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = m.at()
+    let codex = h.codex.codex != ""
+    let model = daemon.text_at(c, "model").trim().clone()
+    if model == "" { if codex { model = "codex/default" } else { fail No { text: words.circumvent.no_model() } } }
+    let runs = program(.Some(model.clone()))
+    if runs == "codex" && !codex { fail No { text: words.circumvent.no_codex() } }
+    let key = daemon.text_at(c, "request")
+    let task = daemon.text_at(c, "task").trim().clone()
+    if key != "" {
+        let .Some(at) = h.chats.all[i].asked(key) else { fail No { text: words.circumvent.no_permission() } }
+        task = h.chats.all[i].asks[at].handed()
+    } else if task == "" { fail No { text: words.circumvent.no_task() } }
+    let title = filled(h.chats.all[i].meta.title) ?? id.clone()
+    let cwd = h.chats.all[i].meta.cwd.clone()
+    let prompt = words.circumvent.prompt(title, cwd, task)
+    let name = words.circumvent.title(program_name(runs), title)
+    let f = daemon.Fields.op("start")
+    f.text("prompt", prompt); f.text("title", name); f.text("cwd", cwd); f.text("model", model); f.text("mode", "auto")
+    f.text("spawned_by", id); f.text("start_key", daemon.new_id())
+    let (chat, _) = begin(mut h, who.conn, daemon.Message { op: "start", line: f.finish() })?
+    let .Some(at) = h.chats.at(id) else { return }
+    let wait = Wait {
+        writer: .Some(writer_of(h, who.conn)), chat: chat.clone(), of_chat: true, text: .Some(prompt), title: .Some(name),
+        until: h.now + HANDED_WAIT_S, notify: true, key: .Some(daemon.new_id()), followed: true,
+        // (a chat made for it: its first turn's the one, though its transcript hasn't the message yet as it's looked at)
+        skip: .Some(0),
+    }
+    h.chats.all[at].meta.waits_on.push(wait.clone())
+    // (the permission answered no, saying where it went)
+    if key != "" {
+        if h.chats.all[at].take_ask(key) is .Some(a) {
+            to_agent(mut h, id, a.answer("{\"behavior\":\"deny\",\"message\":${daemon.quoted(words.circumvent.denied(program_name(runs), chat))}}"))
+            if a.tool() == QUESTION { question_closed(mut h, id, key, true) }
+        }
+    }
+    save(mut h, id)
+    follow(mut h, id, wait, false, false)
+    h.changed()
+    std.sys.Stdio.eprintln("baude-server: ${id}: its task handed to the ${program_name(runs)} chat ${chat}")
+    let done = answer("circumvented", id)
+    done.text("chat", chat)
+    h.reply_line(who, done.finish())
+}

@@ -1,0 +1,180 @@
+/// A chat whose turn a usage limit stopped, carried on by its host once the limit resets: where its subscription has Auto
+/// Resume on Reset on, the turn's end keeps when (resume_at, in the chat's file). A subscription that disabled itself as
+/// it was used up is enabled again as its limit resets. Resumes that keep failing back off, and stop after three till a
+/// turn gets through.
+namespace daemon.accounts
+
+const MARGIN: f64 = 60.0
+const MAX_RUNS: i64 = 3
+const BACKOFF: f64 = 300.0
+
+/// When a chat's carried on (and a subscription enabled again) for a limit that resets at `reset`: a minute after it.
+pub fn resume_after(reset: f64, now: f64) -> f64 { ((if reset > now { reset } else { now }) + MARGIN).round_ties_even() }
+
+priv fn family_key(h: daemon.Host, key: str, model: str) -> str {
+    "${key}\n${model_family(h.accounts.store.key_provider(key), model) ?? ""}"
+}
+
+/// Till when a subscription that disabled itself is off: `.None` if it didn't.
+priv fn off_till(h: daemon.Host, key: str) -> Option<Option<f64>> {
+    if h.accounts.store.disabled(key) { h.accounts.store.autooff.get_cloned_str(key) } else { .None }
+}
+
+/// Whether a subscription takes resumes: it's not disabled, or it disabled itself.
+priv fn takes(h: daemon.Host, key: str) -> bool { !h.accounts.store.disabled(key) || off_till(h, key) is .Some(_) }
+
+/// Whether a chat's resume is still to go.
+pub fn resume_wanted(h: daemon.Host, place: u64) -> bool {
+    if subscription(h, place) is .Some(key) { h.accounts.store.resumes.contains(key) && takes(h, key) } else { false }
+}
+
+/// A chat's resume kept for when its limit resets, if its subscription's to resume its chats and it isn't a task's
+/// run's: later where resumes in a row have failed. Whether it was.
+pub fn resume_keep(mut h: daemon.Host, place: u64, reset: Option<f64>) -> bool needs { daemon.Here } {
+    let .Some(till) = reset else { return false }
+    let m = h.chats.all[place].meta
+    if m.ephemeral || m.task_run != "" || !resume_wanted(h, place) { return false }
+    let id = m.id.clone()
+    let tried = m.resumed ?? daemon.chats.Resumed { n: 0, at: 0.0 }
+    if tried.n >= MAX_RUNS {
+        std.sys.Stdio.eprintln("baude-server: ${id}: its resume not kept: ${tried.n} in a row didn't get a turn through")
+        return false
+    }
+    let at = resume_after(till, h.now)
+    if tried.n > 0 {
+        let later = (tried.at + BACKOFF * (if tried.n > 1 { 2.0 } else { 1.0 })).round_ties_even()
+        if later > at { at = later }
+    }
+    h.chats.all[place].meta.resume_at = .Some(at)
+    daemon.chats.save(mut h, id)
+    h.changed()
+    std.sys.Stdio.eprintln("baude-server: ${id}: a usage limit stopped its turn: resumed at ${at.to_i64()}")
+    resume_look(mut h)
+    true
+}
+
+pub fn resume_drop(mut h: daemon.Host, place: u64) needs { daemon.Here } {
+    if h.chats.all[place].meta.resume_at is .None { return }
+    h.chats.all[place].meta.resume_at = .None
+    daemon.chats.save(mut h, h.chats.all[place].meta.id.clone())
+    h.changed()
+}
+
+/// The subscriptions' switches changed: resumes no longer wanted let go of.
+pub fn switched(mut h: daemon.Host) needs { daemon.Here } {
+    for i in h.chats.each() { if h.chats.all[i].meta.resume_at is .Some(_) && !resume_wanted(h, i) { resume_drop(mut h, i) } }
+    h.changed()
+}
+
+/// A chat's turn is over, by its agent's result: one that got through ends the resumes in a row; one a limit stopped has
+/// its resume kept. A move onto another account that waited for it is made.
+pub fn turn_over(mut h: daemon.Host, id: str, m: std.json.Cursor) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let reset = h.accounts.limit_resets.remove(id)
+    let model = h.chats.all[i].meta.model.clone() ?? ""
+    let key = subscription(h, i)
+    if !daemon.truthy_at(m, "is_error") {
+        if h.chats.all[i].meta.resumed is .Some(_) {
+            h.chats.all[i].meta.resumed = .None
+            daemon.chats.save(mut h, id)
+        }
+        if key is .Some(k) { if h.accounts.limits_said.remove(family_key(h, k, model)) is .Some(_) { h.changed() } }
+    } else {
+        let turn = Turned { key, model }
+        let text = daemon.text_at(m, "result")
+        // (when the words of it say: its zone's times are read by a job)
+        if reset is .None && reset_worded(text) is .Some(_) { let _ = h.job("reset", .Accounts { work: .Reset { id: id.clone(), text, now: h.now, turn } }); return }
+        return turn_rest(mut h, id, turn, reset)
+    }
+    move_waiting(mut h, id)
+}
+
+/// The subscription and the model of a turn that ended in an error.
+pub struct Turned { pub key: Option<str>, pub model: str }
+
+/// When its limit resets is known, or that nothing says: kept, and a move that waited for the turn's end made.
+pub fn turn_rest(mut h: daemon.Host, id: str, t: Turned, reset: Option<f64>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let (key, model) = (t.key.clone(), t.model.clone())
+    if reset is .Some(_) {
+        if reset is .Some(at) && key is .Some(k) {
+            h.accounts.limits_said.insert(family_key(h, k, model), (at, h.now))
+            h.changed()
+            if off_till(h, k) is .Some(till) {
+                if till is .None {
+                    let writes = h.accounts.store.mark_auto_off(k, .Some(resume_after(at, h.now)))
+                    change(mut h, move writes, .Nothing)
+                }
+            }
+            let _ = resume_keep(mut h, i, reset)
+        }
+    }
+    move_waiting(mut h, id)
+}
+
+fn move_waiting(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    if h.accounts.moving.get_cloned_str(id) is .Some(to) {
+        try { use_account(mut h, .None, id, to)? } catch { Refused { why } => {
+            let _ = h.accounts.moving.remove(id)
+            std.sys.Stdio.eprintln("baude-server: ${id}: not moved to another account: ${why}")
+        } }
+    }
+}
+
+/// Whether a subscription's used up for a model, and till when if that's known.
+fn used_up_till(h: daemon.Host, key: str, model: str) -> Option<Option<f64>> {
+    let k = h.accounts.store
+    let provider = k.key_provider(key)
+    let off = off_till(h, key)
+    let times: Vec<f64> = []
+    let read = h.accounts.usage.get_view_str(key)
+    if h.accounts.limits_said.get_cloned_str(family_key(h, key, model)) is .Some(s) {
+        // (read since, and not used up: it reset early)
+        let early = if read is .Some(r) { r.read > s.1 && !limits_exhausted(r.limits, provider, model) } else { false }
+        if !early { times.push(s.0) }
+    }
+    if off is .Some(till) { if till is .Some(at) { times.push(at) } }
+    let full: Option<Vec<Limit>> = .None
+    if read is .Some(r) { if limits_exhausted(r.limits, provider, model) { full = .Some(r.limits.clone()) } }
+    if full is .None { if h.accounts.seen.limits(key, h.now) is .Some(s) { if limits_exhausted(s.0, provider, model) { full = .Some(s.0.clone()) } } }
+    if full is .Some(l) { if limits_reset(l, provider, model) is .Some(at) { times.push(at) } }
+    let last: Option<f64> = .None
+    for t in times { if t > h.now && t > (last ?? 0.0) { last = .Some(t) } }
+    if last is .Some(_) { .Some(last) } else if off is .Some(_) { .Some(.None) } else { .None }
+}
+
+/// Whether a subscription's used up now for a model.
+pub fn is_used_up(h: daemon.Host, key: str, model: str) -> bool { used_up_till(h, key, model) is .Some(_) }
+
+/// What a chat's listing says of its subscription: whether it's used up, and till when.
+pub fn resume_listed(h: daemon.Host, place: u64) -> (bool, Option<f64>) {
+    let m = h.chats.all[place].meta
+    if m.draft && m.spawned_by is .Some(_) { return (false, .None) }
+    let .Some(key) = subscription(h, place) else { return (false, .None) }
+    match used_up_till(h, key, m.model ?? "") { .Some(till) => (true, till), .None => (false, .None) }
+}
+
+/// Subscriptions whose limits have reset enabled again, chats that are due carried on, and the next look set: when the
+/// next is due, within 30 s.
+pub fn resume_look(mut h: daemon.Host) needs { daemon.Here } {
+    let wait: f64 = 30.0
+    for (key, until) in h.accounts.store.auto_off() {
+        let .Some(at) = until else { continue }
+        if at > h.now { if at - h.now < wait { wait = at - h.now }; continue }
+        let writes = try { h.accounts.store.set_switch(key, .Some(false), .None)? } catch { Refused { .. } => continue }
+        change(mut h, move writes, .Nothing)
+        std.sys.Stdio.eprintln("baude-server: a subscription's usage limit has reset: enabled again")
+        switched(mut h)
+    }
+    for i in h.chats.each() {
+        let .Some(at) = h.chats.all[i].meta.resume_at else { continue }
+        if at > h.now { if at - h.now < wait { wait = at - h.now }; continue }
+        let c = h.chats.all[i]
+        let id = c.meta.id.clone()
+        let busy = c.busy
+        let skip = busy || c.deleting is .Some(_) || c.meta.archived || !resume_wanted(h, i)
+        resume_drop(mut h, i)
+        if skip { std.sys.Stdio.eprintln("baude-server: ${id}: its resume not sent: ${if busy { "busy" } else { "not wanted now" }}") } else { go_on(mut h, id) }
+    }
+    h.after(.Accounts, "resume", ((if wait < 1.0 { 1.0 } else { wait }) * 1000.0).to_u64())
+}

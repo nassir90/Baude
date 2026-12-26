@@ -1,0 +1,284 @@
+/// rotate: a Bot's conversation archived as a past thread of its own (a chat, read-only, "<Bot> / <its title>"), or made a
+/// chat nested under the Bot (demote), and the Bot carried on afresh, on another model if one's given. Kept in an order a
+/// crash can't spoil: the thread's settings first (rotating), then its files moved, then the Bot's; one left half done is
+/// finished or undone as the host next starts (settle_rotations).
+namespace daemon.chats
+
+/// One that takes longer is said on stderr.
+const ROTATE_SLOW_S: f64 = 1.0
+
+/// Whether a program keeps its conversations' ids itself: it gives a new one its own.
+fn gives_ids(program: str) -> bool { program == "codex" || program == "antigravity" }
+
+/// What it runs in the background, in words ("" for one that says nothing of it).
+fn Chat.in_background(c: Chat) -> Vec<str> {
+    let out: Vec<str> = []
+    let it = daemon.cursor(c.track.commands(c.asked_tools()))
+    while daemon.next_of(mut it) is .Some(x) { out.push(daemon.text_at(x, "what")) }
+    for a in c.track.background_agents() { out.push(a.clone()) }
+    out
+}
+
+/// Fails if a chat can't be rotated now: it isn't a Bot, it's at a turn or has turns queued, it runs something in the
+/// background (`anyway`: that's let go of), or a task's ask waits on it (`asking`).
+pub fn Chat.can_rotate(c: Chat, anyway: bool, asking: bool) fails { No } {
+    if !c.meta.is_bot() { fail No { text: words.host_errors.not_a_bot() } }
+    // (a message given its agent that it hasn't been seen to take is of a turn too)
+    if c.busy || c.asks.len() > 0 || c.meta.has_queue() || c.meta.given.len() > 0 { fail No { text: words.host_errors.at_a_turn() } }
+    let runs = c.in_background()
+    if runs.len() > 0 && !anyway {
+        let named = [r.clone() for r in runs if r != ""]
+        let f = daemon.Fields.op("error")
+        f.text("error", words.host_errors.background_running()); f.flag("plain", true); f.text("code", "background_running")
+        f.text("detail", if named.len() == 0 { "?" } else { std.text.join(named, ", ") })
+        fail No { reply: f.finish() }
+    }
+    if asking { fail No { text: words.host_errors.task_asking() } }
+}
+
+/// What a rotation moves from the Bot to its thread, each where it is and where it goes: the host's own transcript, its senders.
+fn rotated_files(dir: str, bot: str, thread: str) -> [(str, str); 2] {
+    [("${dir}/transcripts/${bot}.jsonl", "${dir}/transcripts/${thread}.jsonl"), (senders_path(dir, bot), senders_path(dir, thread))]
+}
+
+/// A rotation not kept to its end: its files moved back to the Bot, and the thread gone.
+fn undo_rotation(dir: str, bot: str, thread: str) needs { std.sys.Fs, std.sys.Stdio } {
+    for (from, to) in rotated_files(dir, bot, thread) {
+        if daemon.is_file(to) && !daemon.is_file(from) { try { std.sys.Fs.rename(to, from)? } catch { e => std.sys.Stdio.eprintln("baude-server: ${to}: ${e}") } }
+    }
+    try { std.sys.Fs.remove("${dir}/sessions/${thread}.json")? } catch { _ => {} }
+}
+
+/// As the host starts: rotations a crash left half done. One whose Bot's settings were kept is finished; any other's undone,
+/// its Bot as it was.
+priv fn settle_rotations(mut h: daemon.Host) needs { daemon.Starting } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        if !h.chats.all[i].meta.rotating { continue }
+        let bot = h.chats.all[i].meta.thread_of.clone() ?? ""
+        let kept = if h.chats.at(bot) is .Some(b) { (h.chats.all[b].meta.last_thread.clone() ?? "") == id } else { false }
+        if kept {
+            h.chats.all[i].meta.rotating = false
+            save(mut h, id)
+        } else {
+            std.sys.Stdio.eprintln("baude-server: rotating ${bot}: undone, the host stopped before it was")
+            undo_rotation(h.dir, bot, id)
+            let _ = h.chats.take(id)
+        }
+    }
+}
+
+/// Its agent between turns let go of: a new one starts with its next message.
+priv fn let_agent_go(mut h: daemon.Host, id: str) {
+    let .Some(i) = h.chats.at(id) else { return }
+    let .Some(a) = move std.mem.take(mut h.chats.all[i].agent) else { return }
+    end_child(mut h, a.child, false)
+    let _ = h.chats.all[i].track.forget()
+    tell_routes(mut h, id)
+}
+
+/// 3 Jan 2026, here.
+fn day_said(at: f64) -> str needs { std.sys.Clock } {
+    let t = std.time.Timestamp { ns: (at * 1.0e9).to_i64() }
+    let said = std.time.format_civil(try { std.time.local(t)? } catch { _ => std.time.utc(t) }, "%d %b %Y")
+    if said.starts_with("0") { said[1..said.len].clone() } else { said }
+}
+
+/// What a Bot's conversation is as a past thread of its own: the Bot's settings without what's the Bot's.
+pub fn Chat.as_thread(c: Chat, id: str, title: str, of: Option<BotOf>) -> Meta {
+    let m = c.meta.clone()
+    let cli = filled(m.cli_id)
+    m.clear_bot()
+    // (their drafts are the Bot's box's)
+    m.drafts = []
+    m.given = []; m.turning = .None
+    m.id = id.clone(); m.archived = true; m.next_mode = .None; m.thread_of = .Some(c.meta.id.clone())
+    m.title = .Some("${c.meta.bot_name() ?? ""} / ${title}")
+    m.bot_of = of.clone()
+    m.rotating = true
+    m.cli_id = if cli is .Some(_) { cli } else if gives_ids(program(c.meta.model)) { .None } else { .Some(c.meta.id.clone()) }
+    // (nobody has it to read again)
+    if m.ended is .Some(e) {
+        m.seen = .Some(e.clone())
+        for s in mut m.seen_by { s.at = e.clone() }
+    }
+    m
+}
+
+/// The Bot's conversation archived as a past thread, and the Bot carried on afresh. The thread's id.
+priv fn rotate(mut h: daemon.Host, id: str, anyway: bool) -> str needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    let began = daemon.now()
+    h.chats.all[i].can_rotate(anyway, daemon.bots.task_asking(h, id))?
+    if anyway { let _ = h.chats.all[i].track.forget() }
+    let .Some(found) = sight_of(h, i)?.found else { fail No { text: words.host_errors.nothing_to_rotate() } }
+    let c = h.chats.all[i]
+    let title = filled(c.title()) ?? day_said(if c.meta.created != 0.0 { c.meta.created } else { h.now })
+    let said = c.said_at()
+    let tid = daemon.new_id()
+    let was = c.meta.clone()
+    let picture = c.scan.picture_mtime
+    let thread = Chat { meta: c.as_thread(tid, title, passed_on(h, c.meta)), scan: c.scan.clone(), touched: h.mono }
+    if !thread.keeps_transcript() { thread.meta.path = .Some(found) }
+    thread.scan.picture_mtime = .None
+    thread.meta.init = h.chats.init_of(i)
+    // (in this order on the disk: a crash between is settled as the host starts, `settle_rotations`)
+    let (from, no) = (h.disk.asked, daemon.refusal(not_on_disk(h)))
+    let _ = h.must_put(thread_file(h.dir, thread), no)
+    for (at, to) in rotated_files(h.dir, id, tid) { let _ = h.must_put(.Move { from: at.clone(), to: to.clone() }, no) }
+    h.chats.all[i].meta.afresh(tid, said, h.now)
+    must_save(mut h, id, not_on_disk(h), .None)
+    else_undo(mut h, from, .Rotated { id: id.clone(), thread: tid.clone(), was: move was })
+    let_agent_go(mut h, id)
+    thread.meta.rotating = false
+    h.put(thread_file(h.dir, thread))
+    // (what's read of the Bot's transcript is its thread's now, not read again from its start)
+    h.chats.all[i].scan = Transcript { picture_mtime: picture }
+    let _ = h.chats.put(move thread)
+    scan_soon(mut h, tid)
+    scan_soon(mut h, id)
+    h.changed()
+    let took = daemon.now() - began
+    if took > ROTATE_SLOW_S { std.sys.Stdio.eprintln("baude-server: rotating ${id} took ${std.text.fmt_f64_fixed_ties_even(took, 2)}s") }
+    tid
+}
+
+fn thread_file(dir: str, c: Chat) -> daemon.Put { .Whole { path: chat_path(dir, c.meta.id), bytes: std.bytes.of_str(c.file(c.meta.init)).view_of().to_vec(), mode: 0 } }
+
+/// A Bot carried on afresh: its conversation's `thread` now. It keeps its place among the chats, `said`.
+pub fn Meta.afresh(mut m: Meta, thread: str, said: f64, now: f64) needs { std.sys.Random } {
+    let ended = m.ended.clone()
+    m.clear_thread()
+    m.seen = ended
+    if !gives_ids(program(m.model)) { m.cli_id = .Some(daemon.new_id()) }
+    m.said = .Some(said)
+    m.rotated = .Some(now)
+    m.senders += 1
+    m.last_thread = .Some(thread.clone())
+}
+
+/// The Bot's conversation made a chat of its own nested under it; the Bot goes on afresh.
+priv fn demote(mut h: daemon.Host, id: str, anyway: bool) -> str needs { daemon.Here } fails { No } {
+    let tid = rotate(mut h, id, anyway)?
+    let .Some(i) = h.chats.at(id) else { return tid }
+    let .Some(t) = h.chats.at(tid) else { return tid }
+    let of = passed_on(h, h.chats.all[i].meta)
+    h.chats.all[t].meta.demoted(id, h.chats.all[i].meta.bot_name() ?? "", of)
+    must_save(mut h, tid, not_on_disk(h), .None)
+    std.sys.Stdio.eprintln("baude-server: demoted ${id}: its conversation a chat of its own, ${tid}")
+    tid
+}
+
+/// A past thread made a chat under its Bot.
+pub fn Meta.demoted(mut m: Meta, bot: str, name: str, of: Option<BotOf>) {
+    m.archived = false; m.thread_of = .None; m.seen = .None; m.fork_from = .None; m.desktop = false; m.bot_child_archive_at = .None
+    m.spawned_by = .Some(bot.clone())
+    let title = m.title.clone() ?? ""
+    let lead = "${name} / "
+    m.title = .Some(if title.starts_with(lead) { title[lead.len..title.len].clone() } else { title })
+    m.bot_of = of.clone()
+    m.bot_child_reused = true
+}
+
+/// The mode and effort a model's started with: those of its program's that it has.
+pub fn launch_of(model: str, mode: Option<str>, effort: Option<str>) -> (str, Option<str>) {
+    let runs = program(.Some(model.clone()))
+    let known: Vec<str> = match runs {
+        "codex" => ["default", "auto", BYPASS], "antigravity" => ["default", "acceptEdits", "plan", "auto", BYPASS], "apple" | "pi" => ["default"], _ => [],
+    }
+    let asked = mode.clone() ?? "default"
+    let its = if known.len() == 0 || known.any(|k| k == asked) { asked } else { "default" }
+    (its, if runs == "antigravity" || runs == "apple" { .None } else { effort.clone() })
+}
+
+/// A chat moved onto a model, of whatever program, at `effort` if its program has one: a new program starts a new
+/// conversation of its own, so what ties it to the old one is dropped.
+priv fn move_onto(mut h: daemon.Host, id: str, model: str, effort: Option<str>) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let was = program(h.chats.all[i].meta.model)
+    let now = program(.Some(model.clone()))
+    h.chats.all[i].apply_safer_mode()
+    let (mode, its) = launch_of(model, h.chats.all[i].meta.mode, effort)
+    h.chats.all[i].meta.model = .Some(model.clone())
+    h.chats.all[i].meta.mode = .Some(mode)
+    h.chats.all[i].meta.effort = its
+    // (a speed chosen for one provider never opts in to another's paid tier)
+    if now != was { h.chats.all[i].meta.fast = false }
+    if now == "codex" {
+        let catalog = daemon.codex.codex_catalog(mut h, h.chats.all[i].meta.profile("codex"))
+        if !(daemon.codex.fast_support(catalog, model) ?? false) { h.chats.all[i].meta.fast = false }
+        h.chats.all[i].meta.effort = daemon.codex.effort_of(catalog, model, filled(h.chats.all[i].meta.effort))
+    }
+    if now != was { h.chats.all[i].meta.new_program(now); h.chats.set_init(i, "") }
+    if h.chats.all[i].cancel_other_mode() { note(mut h, id, "mode_cancelled", words.chat_header.mode_cancelled()) }
+}
+
+/// Another program's now: nothing of the last one's conversation.
+pub fn Meta.new_program(mut m: Meta, runs: str) needs { std.sys.Random } {
+    m.path = .None; m.codex_started = false; m.context = ""
+    m.cli_id = if gives_ids(runs) { .None } else { .Some(daemon.new_id()) }
+}
+
+/// The Bot moved onto a model: rotated if anything's been said in it, and carried on afresh on it. Its past thread, if so.
+priv fn rotate_onto(mut h: daemon.Host, id: str, model: str, effort: Option<str>) -> Option<str> needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    if model.trim() == "" { fail No { text: "model is a model's name" } }
+    if !can_run(h, .Some(model.clone())) { fail No { text: words.host_errors.cant_run(h.name, model) } }
+    h.chats.all[i].can_rotate(false, daemon.bots.task_asking(h, id))?
+    let said = sight_of(h, i)?.found is .Some(_)
+    let thread: Option<str> = if said { .Some(rotate(mut h, id, false)?) } else { .None }
+    move_fresh(mut h, id, model, if filled(effort) is .Some(e) { .Some(e) } else { h.chats.all[i].meta.effort.clone() })?
+    thread
+}
+
+/// A chat with nothing said in it moved onto a model, its agent, if one's starting, let go of.
+priv fn move_fresh(mut h: daemon.Host, id: str, model: str, effort: Option<str>) needs { daemon.Here } fails { No } {
+    if !can_run(h, .Some(model.clone())) { fail No { text: words.host_errors.cant_run(h.name, model) } }
+    move_onto(mut h, id, model, effort)
+    must_save(mut h, id, not_on_disk(h), .None)
+    let_agent_go(mut h, id)
+    h.changed()
+    std.sys.Stdio.eprintln("baude-server: moved ${id} onto ${model}")
+}
+
+/// A model of another program's picked in a chat: a Bot's rotated onto it, a chat with nothing said in it moved. One with a
+/// conversation can't be carried on by another kind of model.
+priv fn pick_other(mut h: daemon.Host, id: str, model: str) needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if h.chats.all[i].meta.is_bot() {
+        try { let _ = rotate_onto(mut h, id, model, .None)? } catch { No { text, reply, level } => {
+            // (what it runs, said in the one line there is for it)
+            let what = daemon.text_at(daemon.cursor(reply), "detail")
+            let said = No { text, reply, level }.words()
+            fail No { text: if what == "" || what == "?" { said } else { "${said}: ${what}" } }
+        } }
+        return
+    }
+    if sight_of(h, i)?.found is .Some(_) { fail No { text: words.host_errors.other_model() } }
+    move_fresh(mut h, id, model, h.chats.all[i].meta.effort.clone())?
+}
+
+/// rotate, answered with the Bot and its past thread as they're listed, or why it can't be.
+priv fn on_rotate(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let anyway = daemon.flag_at(c, "anyway")
+    let thread: Option<str> = try {
+        if daemon.flag_at(c, "demote") { .Some(demote(mut h, id, anyway)?) }
+        else if daemon.opt_text(c, "model") is .Some(model) { rotate_onto(mut h, id, model, daemon.opt_text(c, "effort"))? }
+        else { .Some(rotate(mut h, id, anyway)?) }
+    } catch { No { text, reply, level } => {
+        let said = if text == "" { reply } else { "{\"op\":\"error\",\"error\":${daemon.quoted(text)},\"plain\":true}" }
+        No { reply: said, level }.tell(mut h, who)
+        return
+    } }
+    let f = daemon.Fields.op("rotated")
+    let .Some(i) = h.chats.at(id) else { return }
+    f.raw("session", daemon.core.listed_to(h, who.conn, one_listed(h, h.chats.all[i])))
+    let its = "null"
+    if thread is .Some(tid) {
+        std.sys.Stdio.eprintln("baude-server: rotated ${id}: its conversation archived as ${tid}")
+        if h.chats.at(tid) is .Some(t) { its = daemon.core.listed_to(h, who.conn, one_listed(h, h.chats.all[t])) }
+    }
+    f.raw("thread", its)
+    h.reply_line(who, f.finish())
+}

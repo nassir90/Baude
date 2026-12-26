@@ -1,0 +1,62 @@
+namespace chats_tests
+
+const ADA: str = "0a000000-0000-8000-8000-000000000001"
+const SAM: str = "0b000000-0000-8000-8000-000000000002"
+
+fn hosting(files: Vec<(str, str)>, dir: str) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    let h = daemon.Host.blank()
+    h.dir = dir.clone()
+    h.core.access.owner = ADA
+    for f in files { daemon.keep("${dir}/sessions/${f.0}", f.1) }
+    daemon.chats.start(mut h)
+    h
+}
+
+test "the chats kept are read, one that's no chat's left alone, and saved as they were with who wrote what" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = "${dir.path()}"
+        let h = hosting([("b.json", "{\"id\":\"b\",\"cwd\":\"/w\",\"created\":2.0,\"title\":\"Second\",\"later\":7}"),
+            ("a.json", "{\"id\":\"a\",\"cwd\":\"/w\",\"created\":1.0,\"queue\":{\"turns\":[{\"id\":\"t1\",\"text\":\"hi\"}]}}"),
+            ("broken.json", "{\"id\":\"c\"")], at)
+        assert h.chats.ids() == ["a", "b"]
+        h.write_now()
+        let a = std.sys.Fs.read_text("${at}/sessions/a.json")?
+        assert a.contains("\n  \"queue_writers\": {\n    \"t1\": \"Host\"\n  }")
+        assert std.sys.Fs.read_text("${at}/sessions/broken.json")? == "{\"id\":\"c\""
+        daemon.chats.save(mut h, "b")
+        h.write_now()
+        assert std.sys.Fs.read_text("${at}/sessions/b.json")?.contains("\"later\": 7")
+        // (the last said to first)
+        let all = daemon.chats.listing(h)
+        assert [l.id.clone() for l in all] == ["b", "a"]
+        assert daemon.is_json(all[0].line) && all[0].line.contains("\"title\":\"Second\"")
+    }
+}
+
+test "a chat's its operator's, and its tools do no more than who started it and its policy leave" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = hosting([
+            ("old.json", "{\"id\":\"old\",\"cwd\":\"/w\"}"),
+            ("held.json", "{\"id\":\"held\",\"cwd\":\"/w\",\"policy\":{\"sandbox\":\"workspace\",\"level\":\"baude_read\"}}"),
+            ("sam.json", "{\"id\":\"sam\",\"cwd\":\"/w\",\"operator\":\"$SAM\",\"only\":true,\"shares\":[{\"who\":\"operators\",\"level\":\"ask\"}],\"started_by\":{\"id\":\"m2\",\"verified\":true,\"operator\":\"$SAM\",\"most\":\"baude_write\"}}"),
+            ("asks.json", "{\"id\":\"asks\",\"cwd\":\"/w\",\"asks\":true}")], "${dir.path()}")
+        h.core.access.grants.push(daemon.core.Given { who: "operator:$SAM", level: "baude_write" })
+        assert daemon.chats.shared(h, "old").operator == ADA
+        assert daemon.chats.started_by(h, "old") is .None
+        let .Some(held) = daemon.chats.started_by(h, "held") else { assert false; return }
+        assert held.most == .BaudeRead && held.verified
+        let .Some(sam) = daemon.chats.started_by(h, "sam") else { assert false; return }
+        assert sam.member == "m2" && sam.acting == SAM && sam.most == .BaudeWrite
+        let its = daemon.chats.shared(h, "sam")
+        assert its.operator == SAM && its.only && its.shares.len() == 1 && its.shares[0].level == "ask"
+        let .Some(asks) = daemon.chats.started_by(h, "asks") else { assert false; return }
+        assert asks.most == .None
+        // (one that isn't there gets nothing)
+        let .Some(gone) = daemon.chats.started_by(h, "gone") else { assert false; return }
+        assert !gone.verified
+    }
+}

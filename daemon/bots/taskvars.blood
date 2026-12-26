@@ -1,0 +1,150 @@
+/// A task's variables: names a task declares, each with a type, bound once for the task; what's offered as one's bound is
+/// what this host has of that type, and one bound to what isn't there now is warned of (on the task's page, and in a run's
+/// log as it starts). The run starts all the same.
+namespace daemon.bots
+
+const VARIABLES_MOST: u64 = 30
+const VARIABLE_CHARS: u64 = 60
+const DESCRIBED_MOST: u64 = 300
+const BOUND_MOST: u64 = 500
+const CHOICES_MOST: u64 = 400
+
+/// A variable's name as a script reads it as an attribute: "Translation Model" is translation_model.
+pub fn variable_key(name: str) -> str {
+    let out = ""
+    let gap = false
+    for ch in std.text.chars(std.text.lower(daemon.trimmed(name))) {
+        if std.text.is_alphanumeric(ch) || ch == '_' { if gap && out != "" { out.push("_") }; gap = false; out.push_char(ch) } else { gap = true }
+    }
+    let a: u64 = 0
+    let b = out.len
+    while a < b && out.byte(a) == 95 { a += 1 }
+    while b > a && out.byte(b - 1) == 95 { b -= 1 }
+    if a == b { "_" } else { out[a..b].clone() }
+}
+
+pub fn clean_variables(c: std.json.Cursor) -> Vec<wire.TaskVariable> fails { daemon.Said } {
+    let out: Vec<wire.TaskVariable> = []
+    let keys: Vec<str> = []
+    if !(daemon.kind_of(c) is .Array) { return out }
+    let it = c
+    while daemon.next_of(mut it) is .Some(v) {
+        if out.len() == VARIABLES_MOST { break }
+        let name = std.text.join(daemon.words_of(if daemon.is_object(v) { daemon.text_at(v, "name") } else { "" }), " ")
+        let bad = name == "" || std.text.char_count(name) > VARIABLE_CHARS
+        for i in 0..name.len { if name.byte(i) < 32 || name.byte(i) == 127 { bad = true } }
+        if bad { fail wrong(words.tasks.variable_needs_name()) }
+        let kind = wire.TaskVariableType.of(daemon.text_at(v, "type"))
+        let what = daemon.shorten(std.text.join(daemon.words_of(daemon.text_at(v, "description")), " "), DESCRIBED_MOST)
+        out.push(wire.TaskVariable { name: name.clone(), r#type: if kind is .Unknown { .Text } else { kind }, description: what })
+        let k = variable_key(name)
+        if keys.any(|x| x == k) { fail wrong(words.tasks.variables_one_name()) }
+        keys.push(k)
+    }
+    out
+}
+
+fn some_or(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+fn bound_text(t: str) -> str { daemon.shorten(daemon.trimmed(t).to_owned(), BOUND_MOST) }
+fn bound_at(c: std.json.Cursor, key: str) -> Option<str> { some_or(bound_text(daemon.text_at(c, key))) }
+
+/// A binding as it's kept: its value, or an object of its fields, each trimmed, cut short and left out if it's blank. None
+/// with no value.
+pub fn clean_binding(c: std.json.Cursor) -> Option<wire.TaskBinding> {
+    if daemon.as_text(c) is .Some(t) { let v = bound_text(t); return if v == "" { .None } else { .Some(wire.TaskBinding { value: v }) } }
+    if !daemon.is_object(c) { return .None }
+    let value = bound_text(daemon.text_at(c, "value"))
+    if value == "" { return .None }
+    .Some(wire.TaskBinding { value, label: bound_at(c, "label"), effort: bound_at(c, "effort"), host: bound_at(c, "host"), model: bound_at(c, "model"), context: bound_at(c, "context"), r#namespace: bound_at(c, "namespace"), container: bound_at(c, "container") })
+}
+
+// ---- what's here of each type
+
+struct Offered { value: str, label: str = "", detail: str = "", host: str = "", efforts: Vec<str> = [], gone: bool = false }
+
+/// The models this host runs, as Info lists them; none while they aren't known.
+fn models_here(h: daemon.Host) -> Option<Vec<Offered>> {
+    let all = daemon.chats.info(h)
+    let .Some(i) = all.find_index(|x| x.0 == "models") else { return .None }
+    let out: Vec<Offered> = []
+    let it = daemon.cursor(all[i].1)
+    while daemon.next_of(mut it) is .Some(m) {
+        let value = daemon.text_at(m, "value")
+        if value == "" || out.any(|o| o.value == value) { continue }
+        let label = daemon.text_at(m, "displayName")
+        let by = daemon.text_at(m, "providerName")
+        let host = daemon.text_at(m, "host")
+        out.push(Offered { value: value.clone(), label: if label == "" { value.clone() } else { label }, detail: if by == "" { host.clone() } else { by }, host, efforts: daemon.texts_at(m, "supportedEffortLevels") })
+    }
+    .Some(out)
+}
+
+fn member_named(h: daemon.Host, id: str) -> str { let n = h.mesh.m.name_of(id); if n == "" { id.clone() } else { n } }
+
+/// This host, the mesh's members, and those reached lately but not now.
+fn hosts_here(h: daemon.Host) -> Vec<Offered> {
+    let out: Vec<Offered> = [Offered { value: h.id.clone(), label: h.name.clone(), detail: words.tasks.this_host() }]
+    let near = h.mesh.m.nearest()
+    for m in near { if m != h.id && !h.mesh.m.inactive.contains(m) { out.push(Offered { value: m.clone(), label: member_named(h, m) }) } }
+    for m in h.mesh.m.recorded() { if m != h.id && !near.contains(m) && !h.mesh.m.inactive.contains(m) { out.push(Offered { value: m.clone(), label: member_named(h, m), gone: true }) } }
+    out
+}
+
+fn host_like(kind: str) -> bool { one_of(kind, ["host", "browser_host", "terminal_host"]) }
+
+fn offered(h: daemon.Host, kind: str) -> Option<Vec<Offered>> {
+    if kind == "model" { models_here(h) } else if host_like(kind) { .Some(hosts_here(h)) } else { .None }
+}
+
+/// Whether listing what a variable of a type is of needs more than Baude Read (the catalogue holds these back too).
+fn reads_host(kind: str) -> bool { one_of(kind, ["kube_context", "pod", "container", "database"]) }
+
+/// What a variable of a type could be bound to here, best first: the wire's TaskChoices, as JSON.
+pub fn choices_of(h: daemon.Host, kind: str) -> str {
+    let out: Vec<str> = []
+    for o in offered(h, kind) ?? [] {
+        if out.len() == CHOICES_MOST { break }
+        let b = if host_like(kind) && o.label != "" { wire.TaskBinding { value: o.label.clone(), label: .Some(o.label.clone()) } }
+            else { wire.TaskBinding { value: o.value.clone(), label: if o.label == "" { .None } else { .Some(o.label.clone()) }, host: if o.host == "" { .None } else { .Some(o.host.clone()) } } }
+        let f = daemon.Fields.new()
+        f.raw("binding", b.write())
+        let detail = if o.gone { words.tasks.out_of_reach() } else { o.detail.clone() }
+        if detail != "" { f.text("detail", detail) }
+        if o.efforts.len() > 0 { f.raw("efforts", daemon.quoted_all(o.efforts)) }
+        out.push(f.finish())
+    }
+    listed(out)
+}
+
+/// Why what a variable's bound to isn't there now, "" if it is (or can't be told).
+fn warning_of(h: daemon.Host, kind: str, value: str) -> str {
+    let .Some(all) = offered(h, kind) else { return "" }
+    if kind == "model" {
+        let ok = all.any(|o| o.value == value) || (!value.contains("/") && daemon.chats.program(.Some(value.clone())) == "claude")
+        return if ok { "" } else { words.tasks.model_missing() }
+    }
+    let .Some(i) = all.find_index(|o| o.value == value || o.label == value) else { return words.tasks.no_host() }
+    if all[i].gone { words.tasks.out_of_reach() } else { "" }
+}
+
+/// Each bound variable of a task's that isn't there now, and why.
+pub fn warnings_of(h: daemon.Host, t: KeptTask) -> std.BTreeMap<str, str> {
+    let out = std.BTreeMap.new<str, str>()
+    for v in t.variables {
+        if t.bindings.get_cloned(v.name) is .Some(b) { let w = warning_of(h, v.r#type.text(), b.value); if w != "" { out.insert(v.name.clone(), w) } }
+    }
+    out
+}
+
+/// What a run's script reads its variables from (BAUDE_TASK_VARS): {name: {type, binding, warning}}.
+fn for_script(t: KeptTask, warned: std.BTreeMap<str, str>) -> str {
+    let f = daemon.Fields.new()
+    for v in t.variables {
+        let one = daemon.Fields.new()
+        one.text("type", v.r#type.text())
+        one.raw("binding", if t.bindings.get_cloned(v.name) is .Some(b) { b.write() } else { "null" })
+        if warned.get_cloned(v.name) is .Some(w) { one.text("warning", w) }
+        f.raw(v.name, one.finish())
+    }
+    f.finish()
+}

@@ -1,0 +1,125 @@
+namespace client_tests
+
+fn hit(id: str, score: u64, text: str = "a boiler", marks: str = "[[2,8]]") -> str { "{\"session\":\"${id}\",\"title\":\"T ${id}\",\"offset\":10,\"at\":\"2026-01-02T03:04:05.000Z\",\"who\":\"user\",\"text\":\"${text}\",\"score\":${score},\"marks\":${marks}}" }
+
+fn answers(mut s: client.AllSearch, a: client.App, tag: str, hits: str, host: str = "here") {
+    s.replied(a.hosts, client.Reply { area: .Palette, tag: tag.clone(), host: host.clone(), op: "search_chats", body: "{\"op\":\"search_chats\",\"hits\":[${hits}]}" })
+}
+
+test "typing is searched once it pauses, lately written chats first, then all" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("boi", 1000000000 + 1000)
+    s.write("boiler", 1000000000 + 1050)
+    assert s.tick(a.hosts, 1000000000 + 1100).ask.is_empty() && s.busy()
+    let d = s.tick(a.hosts, 1000000000 + 1140)
+    assert d.ask.len() == 2 && d.ask[0].body.contains("\"since\"") && !d.ask[1].body.contains("\"since\"") && d.ask[1].body.contains("\"query\":\"boiler\"")
+    answers(mut s, a, d.ask[0].tag, "${hit("b", 5)},${hit("a", 9)}")
+    assert s.shown.len() == 2 && s.shown[0].chat == "a" && s.busy() && s.shown[0].marks[0].0 == 2 && s.shown[0].at > 1700000000.0
+    s.step(true)
+    answers(mut s, a, d.ask[1].tag, "${hit("c", 12)},${hit("b", 5)}")
+    // (the one picked stays picked)
+    assert s.shown.len() == 2 && s.shown[0].chat == "c" && s.pick == 1 && !s.busy()
+    s.enter(1000000000 + 2000)
+    assert s.words == "boiler" && (if s.chosen is .Some(f) { f.chat == "b" } else { false })
+}
+
+test "an older search's answer is dropped, and a host that doesn't answer isn't waited for" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("one", 0)
+    let old = s.tick(a.hosts, 100)
+    s.write("two", 200)
+    let new = s.tick(a.hosts, 300)
+    answers(mut s, a, old.ask[1].tag, hit("a", 1))
+    assert s.shown.is_empty() && s.busy() && s.next() == 4300
+    s.enter(400)
+    answers(mut s, a, new.ask[0].tag, hit("b", 1))
+    assert s.chosen is .None
+    let _ = s.tick(a.hosts, 4300)
+    assert !s.busy()
+}
+
+test "a slow host's lately written stay, and what it says too late is shown all the same" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("two", 200)
+    let d = s.tick(a.hosts, 300)
+    answers(mut s, a, d.ask[0].tag, hit("b", 1))
+    let _ = s.tick(a.hosts, 4300)
+    assert !s.busy() && s.shown.len() == 1 && s.shown[0].chat == "b"
+    answers(mut s, a, d.ask[1].tag, "${hit("b", 1)},${hit("c", 9)}")
+    assert s.shown.len() == 2 && s.shown[0].chat == "c"
+    // Nobody has said there's nothing, till they have.
+    s.write("three", 5000)
+    let e = s.tick(a.hosts, 5100)
+    let _ = s.tick(a.hosts, 9200)
+    assert s.shown.is_empty() && !s.nothing()
+    answers(mut s, a, e.ask[1].tag, "")
+    assert s.nothing()
+}
+
+test "Enter before the search is in opens its first hit once it is" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("blr", 0)
+    s.enter(10)
+    let d = s.tick(a.hosts, 10)
+    answers(mut s, a, d.ask[1].tag, hit("a", 1, "a boiler", "[[2,3],[4,8]]"))
+    assert (if s.chosen is .Some(f) { f.chat == "a" } else { false }) && s.words == "iler"
+}
+
+test "hosts picked: one alone, one more, and all again" {
+    let s = client.AllSearch {}
+    s.pick_host("a", false, 0)
+    s.pick_host("b", true, 0)
+    assert s.hosts.len() == 2
+    s.pick_host("b", false, 0)
+    assert s.hosts.len() == 1 && s.hosts[0] == "b"
+    s.pick_host("b", false, 0)
+    assert s.hosts.is_empty()
+}
+
+test "in a chat, any case, round and round, with a count" {
+    let m = client.find_in("The login form's bug: Login twice. LOGIN", "login")
+    assert m.len() == 3 && m[1].0 == 22
+    assert client.find_in("Größe İ größe", "größe").len() >= 1 && client.find_in("x", "  ").is_empty()
+    assert client.find_step(.Some(2), 3, true) == .Some(0) && client.find_step(.Some(0), 3, false) == .Some(2) && client.find_step(.None, 0, true) == .None
+    assert client.find_count(.Some(0), 3, "a") == "1 of 3" && client.find_count(.None, 0, "a") == words.find.no_matches() && client.find_count(.None, 0, " ") == ""
+}
+
+test "a search lost on its way to the only host is asked again, and nobody's said there's nothing till then" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("two", 200)
+    let d = s.tick(a.hosts, 300)
+    let _ = s.tick(a.hosts, 4400)
+    s.replied(a.hosts, client.Reply { area: .Palette, host: "here", tag: d.ask[1].tag.clone(), op: "lost", body: "" })
+    assert s.busy() && !s.nothing()
+    assert s.tick(a.hosts, 20000).ask.len() == 0
+    let e = s.tick(a.hosts, 22100)
+    assert e.ask.len() == 2
+    answers(mut s, a, e.ask[1].tag, hit("b", 1))
+    assert s.shown.len() == 1 && !s.busy()
+}
+
+test "a host picked while it's away is waited for, and nobody else's hits stand in for its" {
+    let a = started()
+    let s = client.AllSearch {}
+    s.write("two", 200)
+    let d = s.tick(a.hosts, 300)
+    answers(mut s, a, d.ask[1].tag, hit("b", 1))
+    assert s.shown.len() == 1
+    let key = a.hosts[0].key.clone()
+    let other = a.hosts[0].clone()
+    other.key = "attic"
+    a.hosts.push(other)
+    a.hosts[0].link = .Away
+    s.pick_host(key, false, 400)
+    assert s.tick(a.hosts, 400).ask.len() == 0
+    assert s.busy() && s.shown.is_empty() && !s.nothing()
+    a.hosts[0].link = .Joined
+    let _ = s.tick(a.hosts, 500)
+    let e = s.tick(a.hosts, 2600)
+    assert e.ask.len() == 2 && e.ask[0].host == key
+}

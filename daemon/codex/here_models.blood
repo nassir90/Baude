@@ -1,0 +1,83 @@
+/// The local models here as the accounts' part lists them, and those loaded now as telemetry tells of them.
+namespace daemon.codex
+
+/// How long a server here has to answer, in ms.
+const ANSWER_MS: u64 = 3_000
+
+/// Apple's (on a Mac) and MLX's models on this machine, each with why it can't run here.
+pub fn look_here(vars: Map<str, str>, home: str) -> Vec<daemon.accounts.Found> needs { std.sys.Fs } {
+    let w = Where { vars: vars.clone(), home: home.clone() }
+    let out: Vec<daemon.accounts.Found> = []
+    if std.os.macos() {
+        let apple = daemon.accounts.Model { value: "apple", id: "apple-foundation-model", name: "Apple Foundation Model", provider: "apple", provider_name: "Apple" }
+        out.push(daemon.accounts.Found { id: "apple", name: "Apple", models: [apple], error: if w.apple().len == 0 { words.model_providers.apple_not_built() } else { "" } })
+    }
+    let models: Vec<daemon.accounts.Model> = []
+    for m in w.mlx() {
+        if !w.has(m.repo) { continue }
+        models.push(daemon.accounts.Model {
+            value: m.value.clone(), id: m.repo.clone(), name: if m.name.len > 0 { m.name.clone() } else { m.value.clone() }, provider: "mlx", provider_name: "MLX",
+            thinking: m.thinking, effort: m.thinking, input: m.input.clone(), window: MLX_WINDOW,
+        })
+    }
+    out.push(daemon.accounts.Found { id: "mlx", name: "MLX", models, error: std.text.join(w.mlx_missing(), "; ") })
+    out
+}
+
+/// Whether pi's here, to run the models of this machine.
+pub fn pi_installed(vars: Map<str, str>, home: str) -> bool needs { std.sys.Fs } {
+    daemon.chats.executable(pi_path(vars, home), "") is .Some(_)
+}
+/// Apple's model's program, "" where it isn't built.
+pub fn apple_exe(vars: Map<str, str>, home: str) -> str needs { std.sys.Fs } { Where { vars: vars.clone(), home: home.clone() }.apple() }
+/// Where it would be.
+pub fn pi_path(vars: Map<str, str>, home: str) -> str { Where { vars: vars.clone(), home: home.clone() }.pi() }
+
+/// MLX's server's OpenAI-compatible API, through its gate.
+pub fn mlx_base_url(vars: Map<str, str>) -> str { "${Where { vars: vars.clone(), home: "" }.mlx_url()}/v1" }
+
+/// The chats on local models, from JSON: each with its `session`, `title`, `model`, `tokens` and its agent's `pid`.
+pub fn local_chats(text: str) -> Vec<LocalChat> {
+    let out: Vec<LocalChat> = []
+    let all = daemon.js.parse(text) ?? .Null
+    for i in 0..(if all.is_array() { all.len() } else { 0 }) {
+        let .Some(c) = all.at_view(i) else { continue }
+        out.push(LocalChat {
+            session: daemon.js.text_in(c, "session"), title: daemon.js.opt_text(c, "title"), model: daemon.js.text_in(c, "model"), tokens: daemon.js.opt_int(c, "tokens"),
+            pid: daemon.js.int_in(c, "pid"),
+        })
+    }
+    out
+}
+
+/// Every local model loaded on this machine now, MLX's first, with the chats on each: a JSON list.
+pub fn loaded_models(vars: Map<str, str>, home: str, chats: str) -> str needs { daemon.Away } {
+    let w = Where { vars: vars.clone(), home: home.clone() }
+    let on = local_chats(chats)
+    let out: Vec<std.json.Value> = []
+    let got = daemon.fetch(daemon.Request { url: "${w.mlx_url()}/baude/status", timeout_ms: ANSWER_MS })
+    if got.failed.len == 0 && got.status < 400 {
+        let status = daemon.js.message(got.text()) ?? nothing()
+        if mlx_loaded(status, w.mlx(), w.config_of(daemon.js.text_in(status, "model")), on) is .Some(m) { out.push(m) }
+    }
+    let url = daemon.accounts.ollama_url(daemon.js.line_of(w.settings()), vars)
+    if daemon.accounts.ask_json("$url/api/ps", "", "", ANSWER_MS) is .Ok(text) {
+        let all = member(daemon.js.message(text) ?? nothing(), "models")
+        for i in 0..(if all.is_array() { all.len() } else { 0 }) {
+            let .Some(e) = all.at_view(i) else { continue }
+            let name = daemon.js.text_in(e, "name")
+            if name.len == 0 { name = daemon.js.text_in(e, "model") }
+            let info = part(daemon.js.message(daemon.accounts.ollama_show(url, name, ANSWER_MS)) ?? nothing(), "model_info")
+            if ollama_loaded(e, ollama_token_bytes(info, w.env("OLLAMA_KV_CACHE_TYPE")), on) is .Some(m) { out.push(m) }
+        }
+    }
+    daemon.js.line_of(daemon.js.list(move out))
+}
+
+/// The config.json of an MLX model: its folder's, or its repo's in the Hugging Face cache.
+fn Where.config_of(w: Where, repo: str) -> std.json.Value needs { std.sys.Fs } {
+    if repo.len == 0 { return nothing() }
+    let path = at_home(repo, w.home)
+    let dir = if path.starts_with("/") { path } else { hub_snapshot(daemon.join(w.hub(), "models--${std.text.replace(repo, "/", "--")}")) ?? "" }
+    daemon.js.message(std.sys.Fs.read_text(daemon.join(dir, "config.json")) ?? "") ?? nothing()
+}

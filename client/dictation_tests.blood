@@ -1,0 +1,265 @@
+namespace client_tests
+
+/// A box holding `text`, the microphone on and giving sound, asked for already.
+fn spoken_into(text: str, hands_free: bool = false, input_only: bool = false) -> client.Ears {
+    let e = client.Ears {}
+    e.press(text, 0, hands_free, input_only, true)
+    assert ear_look(mut e, text, 0) == .None
+    assert e.out == [client.EarDo.Begin(1)]
+    e.out.clear()
+    assert e.receives(true)
+    e
+}
+
+fn ear_look(mut e: client.Ears, text: str, now: u64) -> Option<client.SpaceDo> {
+    let .Some(d) = e.on.try_pop() else { return .None }
+    let does = d.look(text, now, mut e.out)
+    e.on.push(move d)
+    does
+}
+
+fn shows(e: client.Ears) -> str { if e.on.len() > 0 { e.on[0].rendered() } else { "(none)" } }
+fn chip(e: client.Ears) -> str { if e.on.len() > 0 { e.on[0].label.clone() } else { "(none)" } }
+fn says(mut e: client.Ears, s: str) { let to = if e.on.len() > 0 { e.on[0].to } else { 0 }; e.heard(to, .Said(s.clone())) }
+
+/// Looked at till nothing moves, as the frames go by.
+fn shown_after(mut e: client.Ears, text: str, now: u64) -> str {
+    let t = text.clone()
+    for _i in 0..40 { assert ear_look(mut e, t, now) == .None; t = shows(e) }
+    t
+}
+
+test "Space is a space when it's let go of soon, and what it's held to when it isn't" {
+    let cases: Vec<(u64, str, client.SpaceDo)> = [
+        (0, "", .Draft("")), (189, "", .Draft("")), (850, "Call", .Call), (1649, "Call", .Call), (1650, "Configure", .Configure), (3999, "Configure", .Configure)
+    ]
+    for c in cases {
+        let e = client.Ears {}
+        e.press("one", 1000)
+        // (the space was typed as the key went down)
+        assert ear_look(mut e, "one ", 1000 + c.0) == .None
+        assert chip(e) == c.1
+        assert shows(e) == (if c.1 == "" { "one " } else { "one" })
+        assert e.key_up(1000 + c.0) == (c.1 != "")
+        if c.1 != "" { assert ear_look(mut e, "one", 3000 + c.0) == .Some(c.2.clone()) } else { assert e.on.len() == 0 }
+        assert e.out.len() == 0
+    }
+}
+
+test "held to Dictate it listens, at the key's own time, however late it's looked at" {
+    let e = client.Ears {}
+    e.press("", 0)
+    assert ear_look(mut e, " ", 200) == .None && chip(e) == "Dictate"
+    assert e.key_up(400) && e.out.len() == 0
+    assert ear_look(mut e, "", 9000) == .None
+    assert e.out == [client.EarDo.Begin(1)]
+}
+
+test "the chip fills to the next, and begins again there" {
+    let e = client.Ears {}
+    e.press("", 0, true)
+    for c in [(520u64, "Dictate \u{2192}"), (1250, "Call \u{2192}")] {
+        assert ear_look(mut e, " ", c.0) == .None && chip(e) == c.1
+        assert e.on[0].fill > 0.45 && e.on[0].fill < 0.55 && e.on[0].grown == 1.0
+    }
+}
+
+test "a key that never came up does nothing, by time or by the next press" {
+    let e = client.Ears {}
+    e.press("", 0)
+    assert ear_look(mut e, " ", 1000) == .None
+    assert ear_look(mut e, "", 4000) == .Some(.Draft(""))
+    let f = client.Ears {}
+    f.press("", 0)
+    assert f.drop_stale() && f.on.len() == 0 && !f.drop_stale()
+}
+
+test "typing on while Space is down is typing" {
+    let e = client.Ears {}
+    e.press("one", 0)
+    assert ear_look(mut e, "one t", 100) == .Some(.Draft(""))
+}
+
+test "pauses only put words in the box; a send takes them and it goes on" {
+    let e = spoken_into("Typed")
+    says(mut e, "spoken words.")
+    assert shown_after(mut e, "Typed", 10) == "Typed spoken words."
+    says(mut e, "more")
+    assert shown_after(mut e, "Typed spoken words.", 60000) == "Typed spoken words. more"
+    e.on[0].send(60000, mut e.out)
+    assert ear_look(mut e, "Typed spoken words. more", 60000) == .Some(.Send(false))
+    assert e.leave("m1", "Typed spoken words. more", 60000) == .Some("Typed spoken words. more")
+    assert shows(e) == "" && (if e.on.len() > 0 { e.on[0].listening() } else { false })
+    assert e.out == [client.EarDo.Route(2)]
+    // (nothing said since: the message goes as soon as that's known)
+    e.heard(1, .Cut)
+    let s = e.settle(60016)
+    assert s.len() == 1 && s[0].over && s[0].text == "Typed spoken words. more" && s[0].why == "" && s[0].id == "m1"
+}
+
+test "the last words follow the message out, and what's said next is another's" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("one two"))
+    let text = shown_after(mut e, "", 100)
+    assert text == "one two"
+    assert e.leave("m1", text, 100) == .Some("one two")
+    e.heard(1, .Cut)
+    e.heard(2, .Onset)
+    e.heard(2, .Partial("four"))
+    assert shown_after(mut e, "", 150) == "four"
+    assert e.settle(150).len() == 0
+    e.heard(1, .Said("one two three"))
+    let s = e.settle(400)
+    assert s.len() == 1 && s[0].over && s[0].text == "one two three" && s[0].why == ""
+    e.heard(2, .Said("four five"))
+    assert shown_after(mut e, "four", 900) == "four five"
+}
+
+test "a recogniser gone quiet keeps no message back" {
+    let e = spoken_into("")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("one two"))
+    let _ = shown_after(mut e, "", 0)
+    let _ = e.leave("m1", "one two", 0)
+    e.heard(1, .Cut)
+    assert e.settle(9999).len() == 0
+    let s = e.settle(10000)
+    assert s.len() == 1 && s[0].over && s[0].text == "one two" && s[0].why.contains("timed out")
+    // Nothing captioned at all: as long as any last words.
+    e.heard(2, .Onset)
+    let _ = shown_after(mut e, "", 10000)
+    let _ = e.leave("m2", "", 10000)
+    assert e.settle(99000).len() == 0
+    assert e.settle(100000)[0].why.contains("timed out")
+}
+
+test "a send before the microphone gives anything waits for nothing" {
+    let e = client.Ears {}
+    e.press("typed", 0, false, false, true)
+    assert ear_look(mut e, "typed", 0) == .None
+    let _ = e.leave("m1", "typed", 5)
+    let s = e.settle(5)
+    assert s.len() == 1 && s[0].over && s[0].text == "typed"
+}
+
+test "hands-free: sent by a pause as long as its words ask for, never while somebody's speaking, never a command" {
+    assert client.send_after("I went home.") == 4280 && client.send_after("ship it") == 7280 && client.send_after("fix the") == 11280
+    for t in ["I want to", "first,", "so...", "we'll see and", "I'm", "I\u{2019}m", "um", "wait \u{2014}"] { assert client.send_after(t) == 11280 }
+    for t in ["is it done?", "stop!"] { assert client.send_after(t) == 4280 }
+    let e = spoken_into("", true)
+    e.heard(1, .Onset)
+    e.heard(1, .Said("Go home."))
+    assert shown_after(mut e, "", 1000) == "Go home."
+    assert ear_look(mut e, "Go home.", 5279) == .None
+    e.heard(1, .Onset)
+    assert ear_look(mut e, "Go home.", 5281) == .None
+    assert ear_look(mut e, "Go home.", 30000) == .None
+    // (it was only a noise)
+    e.heard(1, .Said(""))
+    assert ear_look(mut e, "Go home.", 30000) == .None
+    assert ear_look(mut e, "Go home.", 34280) == .Some(.Send(false))
+    let f = spoken_into("", true)
+    says(mut f, "/clear.")
+    assert shown_after(mut f, "", 0) == "/clear."
+    assert ear_look(mut f, "/clear.", 90000) == .None
+}
+
+test "what's typed over a phrase as it's said is kept, and only what's heard after it is added" {
+    let e = spoken_into("")
+    e.heard(1, .Partial("fix the bild"))
+    assert shown_after(mut e, "", 0) == "fix the bild"
+    assert shown_after(mut e, "fix the build", 0) == "fix the build"
+    e.heard(1, .Partial("fix the bild now"))
+    assert shown_after(mut e, "fix the build", 0) == "fix the build now"
+    e.heard(1, .Said("fix the bild now please"))
+    assert shown_after(mut e, "fix the build now", 0) == "fix the build now please"
+}
+
+test "stopped, its last words still come, before what's typed since" {
+    let e = spoken_into("Typed")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("spoken"))
+    assert shown_after(mut e, "Typed", 0) == "Typed spoken"
+    e.on[0].release(10, mut e.out)
+    assert e.on[0].finishing() && !e.on[0].listening()
+    assert e.out == [client.EarDo.Stop]
+    assert ear_look(mut e, "Typed spoken and mine", 20) == .None
+    e.heard(1, .Said("spoken words"))
+    e.heard(1, .Cut)
+    e.heard(1, .Done)
+    assert ear_look(mut e, "Typed spoken and mine", 30) == .Some(.Draft("Typed spoken words and mine"))
+}
+
+test "a failure keeps all that was heard, and says its own reason" {
+    let e = spoken_into("Typed")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("these are quite a few words"))
+    assert ear_look(mut e, "Typed", 0) == .None
+    e.heard(0, .Failed("the disk went"))
+    assert ear_look(mut e, shows(e), 16) == .Some(.Failed("the disk went"))
+    assert e.on[0].recovered() == "Typed these are quite a few words"
+    let f = spoken_into("")
+    f.heard(1, .Done)
+    assert ear_look(mut f, "", 0) == .Some(.Failed("Dictation stopped"))
+}
+
+test "another chat in front: its words go there, the first's last words to the first" {
+    let e = spoken_into("A")
+    e.heard(1, .Onset)
+    e.heard(1, .Partial("for the"))
+    let _ = shown_after(mut e, "A", 0)
+    let .Some(old) = e.retarget("B", 10) else { assert false; return }
+    e.left_at(move old, "h", "a")
+    e.heard(2, .Onset)
+    e.heard(2, .Said("second"))
+    assert shown_after(mut e, "B", 20) == "B second"
+    assert e.land(20).len() == 0
+    e.heard(1, .Said("for the first"))
+    e.heard(1, .Done)
+    let l = e.land(40)
+    assert l.len() == 1 && l[0].was == "A for the" && l[0].text == "A for the first" && l[0].chat == "a"
+}
+
+test "Space held while dictating sends as it's let go, Shift with it sends now, and a short one nothing" {
+    let e = spoken_into("")
+    says(mut e, "hello")
+    let t = shown_after(mut e, "", 0)
+    e.on[0].press_send(false, 1000)
+    assert ear_look(mut e, t, 1100) == .None && chip(e) == "Send"
+    assert e.key_up(1449)
+    assert ear_look(mut e, t, 1450) == .None && chip(e) == ""
+    e.on[0].press_send(true, 2000)
+    assert ear_look(mut e, t, 2100) == .None && chip(e) == "Send now"
+    assert e.key_up(2450)
+    assert ear_look(mut e, t, 2460) == .Some(.Send(true))
+}
+
+test "with nobody to send to, Space and Enter only stop, and there's no call" {
+    let e = spoken_into("", false, true)
+    e.on[0].send(5, mut e.out)
+    assert e.out == [client.EarDo.Stop]
+    let f = client.Ears {}
+    f.press("", 0, false, true)
+    assert ear_look(mut f, " ", 900) == .None && chip(f) == "Configure"
+}
+
+test "a queued message back in the box goes before what's being said" {
+    let e = spoken_into("draft")
+    e.heard(1, .Partial("live"))
+    let t = shown_after(mut e, "draft", 0)
+    assert e.restored(t, "queued") == "draft\n\nqueued live"
+    e.heard(1, .Said("live words"))
+    assert shown_after(mut e, "draft\n\nqueued live", 0) == "draft\n\nqueued live words"
+    let f = client.Ears {}
+    assert f.restored("", "queued") == "queued"
+}
+
+test "it's looked at again only when there's something to see" {
+    let e = spoken_into("")
+    assert e.wake(100) == 0
+    e.heard(1, .Partial("some words"))
+    assert e.wake(100) == 116
+    let _ = shown_after(mut e, "", 100)
+    assert e.wake(100) == 4100
+}

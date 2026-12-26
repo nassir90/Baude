@@ -1,0 +1,332 @@
+/// Ongoing Feedback: all the feedback and where each stands. The issues on Baude's repository come from this machine's host (its
+/// `fixes`, which runs gh), and the notes saved here that aren't filed yet are listed with them.
+namespace client
+
+pub const FIX_OPEN: str = "open"
+pub const FIX_WORKING: str = "working"
+pub const FIX_READY: str = "ready"
+pub const FIX_MERGED: str = "merged"
+pub const FIX_REJECTED: str = "rejected"
+pub const FIX_CLOSED: str = "closed"
+/// A note here that no host has filed yet.
+pub const FIX_SAVED: str = "saved"
+/// A note Baude saved here: filed as an issue that can't be read just now, or closed with a word on how it was resolved.
+pub const FIX_FILED: str = "filed"
+pub const FIX_RESOLVED: str = "resolved"
+
+/// Read again this often while the page is shown, and this often while a round's running.
+pub const FIXES_EVERY_MS: u64 = 60000
+pub const FIXES_WORKING_MS: u64 = 15000
+
+/// One thing a round shows, before and after: the host's paths of its pictures, "" for none.
+pub struct FixShot { pub label: str, pub before: str, pub after: str }
+
+/// What someone said on it, or how a round of its fix went.
+pub struct FixSaid {
+    pub author: str
+    pub at: f64
+    pub text: str
+    /// A round's: working, ready, failed, stopped, nochange, discarded; "" for what a person said.
+    pub state: str = ""
+    pub machine: str = ""
+    pub shots: Vec<FixShot> = []
+}
+
+pub struct Fix {
+    /// Its issue's number, `repo-N` for one on another repository, or a note's id.
+    pub key: str
+    pub number: u64 = 0
+    pub location: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub author: str = ""
+    pub url: str = ""
+    pub created: f64 = 0.0
+    pub updated: f64 = 0.0
+    pub status: str = ""
+    pub thread: Vec<FixSaid> = []
+    /// A round is running, on that machine ("" where it isn't said), and whether that's this host's.
+    pub running: bool = false
+    pub machine: str = ""
+    pub here: bool = false
+    pub error: str = ""
+    pub pr: u64 = 0
+    pub pr_url: str = ""
+    /// Its pull request is open and from its own branch, so another round can go on from it.
+    pub ours: bool = false
+    pub captures: u64 = 0
+    /// The notes Baude saved on this computer that are this, or were filed as it.
+    pub notes: Vec<SavedNote> = []
+    /// As the host gave it: sent back with what's done to it.
+    pub raw: str = ""
+}
+
+/// What the host said last.
+pub struct Fixes {
+    pub issues: Vec<Fix> = []
+    /// Where it's read from, "" where GitHub isn't connected.
+    pub repo: str = ""
+    pub locations: Vec<str> = []
+    pub can_write: bool = false
+    /// Answered at least once, when (seconds), and why not the last time.
+    pub read: bool = false
+    pub at: f64 = 0.0
+    pub error: str = ""
+}
+
+fn there(c: std.json.Cursor, key: str) -> bool {
+    if node_at(c, key) is .Some(n) { raw_of(n) != "null" } else { false }
+}
+
+fn said_of(x: std.json.Cursor) -> FixSaid {
+    let s = FixSaid { author: text_at(x, "author"), at: num_at(x, "at"), text: text_at(x, "text") }
+    if !there(x, "mark") { return s }
+    if node_at(x, "mark") is .Some(m) {
+        s.state = text_at(m, "state")
+        s.machine = text_at(m, "machine")
+        if node_at(m, "shots") is .Some(list) {
+            let each = list
+            while next_of(mut each) is .Some(p) {
+                s.shots.push(FixShot { label: text_at(p, "label"), before: text_at(p, "before"), after: text_at(p, "after") })
+            }
+        }
+    }
+    s
+}
+
+/// An issue as the host's list has it.
+pub fn fix_of(raw: str) -> Fix {
+    let x = std.json.Cursor.new(raw)
+    let number = size_at(x, "number")
+    let key = text_at(x, "key")
+    let f = Fix {
+        key: if key != "" { key } else if size_at(x, "key") > 0 { "${size_at(x, "key")}" } else { "${number}" }
+        number, location: text_at(x, "issue_location"), title: text_at(x, "title"), body: text_at(x, "body"), author: text_at(x, "author")
+        url: text_at(x, "url"), created: num_at(x, "created"), updated: num_at(x, "updated"), status: text_at(x, "status")
+        running: there(x, "working"), here: flag_at(x, "here"), error: text_at(x, "error"), raw: raw.clone()
+    }
+    if f.running { if node_at(x, "working") is .Some(w) { f.machine = text_at(w, "machine") } }
+    if there(x, "pr") {
+        if node_at(x, "pr") is .Some(p) {
+            f.pr = size_at(p, "number")
+            f.pr_url = text_at(p, "url")
+            f.ours = text_at(p, "state") == "OPEN" && text_at(p, "head") == "fix/${f.key}" && !flag_at(p, "cross")
+        }
+    }
+    if node_at(x, "thread") is .Some(list) {
+        let each = list
+        while next_of(mut each) is .Some(e) { f.thread.push(said_of(e)) }
+    }
+    f
+}
+
+/// A note saved here, not filed: its first line is its title, as an issue's would be.
+pub fn Unfiled.fix(u: Unfiled) -> Fix {
+    let x = std.json.Cursor.new(u.body)
+    let said = text_at(x, "text")
+    let end = std.text.find_sub_in(said, 0, said.len, "\n") ?? said.len
+    let f = Fix { key: u.id.clone(), title: said[0..end].trim(), body: said[end..said.len].trim(), created: u.at, updated: u.at, status: FIX_SAVED }
+    if node_at(x, "captures") is .Some(list) {
+        let each = list
+        while next_of(mut each) is .Some(_) { f.captures += 1 }
+    }
+    f
+}
+
+/// A note Baude saved on this computer: a folder with what was written, its captures, what it was filed as and how it was resolved.
+pub struct SavedNote {
+    pub folder: str
+    pub text: str = ""
+    pub at: f64 = 0.0
+    pub pictures: Vec<str> = []
+    pub number: u64 = 0
+    pub repo: str = ""
+    pub url: str = ""
+    pub resolution: Option<str> = .None
+    pub resolved: f64 = 0.0
+}
+
+/// The shell's answer to `Do.Saved`.
+pub fn saved_notes(body: str, z: Zone) -> Vec<SavedNote> {
+    let out: Vec<SavedNote> = []
+    let .Some(list) = node_at(std.json.Cursor.new(body), "notes") else { return out }
+    let each = list
+    while next_of(mut each) is .Some(x) {
+        let md = text_at(x, "text")
+        // ("# Feedback 2026-12-25 14:05", then what was written, then headings of what went with it)
+        let head = std.text.find_sub_in(md, 0, md.len, "\n") ?? md.len
+        let rest = md[std.num.min<u64>(head + 1, md.len)..md.len].clone()
+        let end = std.text.find_sub_in("\n${rest}", 0, rest.len + 1, "\n## ") ?? rest.len
+        let text = rest[0..std.num.min<u64>(end, rest.len)].trim()
+        let n = SavedNote { folder: text_at(x, "folder"), text: if text == "(no text)" { "" } else { move text }, at: saved_when(md[0..head].clone(), z) ?? num_at(x, "at") }
+        if node_at(x, "captures") is .Some(pics) {
+            let each = pics
+            while next_of(mut each) is .Some(p) { let path = try { p.as_str()?.clone() } catch { _ => "" }; if path != "" { n.pictures.push(move path) } }
+        }
+        if node_at(x, "issue") is .Some(i) { n.url = text_at(i, "url"); if n.url != "" { n.number = size_at(i, "number"); n.repo = text_at(i, "repo") } }
+        if there(x, "resolution") { n.resolution = .Some(text_at(x, "resolution").trim()); n.resolved = num_at(x, "resolved") }
+        out.push(move n)
+    }
+    out
+}
+
+/// When its heading says it was written, on this computer's clock.
+fn saved_when(head: str, z: Zone) -> Option<f64> {
+    let said = if head.starts_with("# Feedback") { head[10..head.len].trim() } else { "" }
+    if said.len != 16 { return .None }
+    let at = try { std.time.parse_rfc3339("${said[0..10]}T${said[11..16]}:00Z")?.ns / 1000000000 } catch { _ => return .None }
+    .Some((at - z.offset(at - z.offset(at))).to_f64())
+}
+
+/// As an item of its own, where its issue isn't in the list.
+fn SavedNote.fix(n: SavedNote) -> Fix {
+    let end = std.text.find_sub_in(n.text, 0, n.text.len, "\n") ?? n.text.len
+    let title = n.text[0..end].trim()
+    while title.starts_with("#") { title = title[1..title.len].clone() }
+    Fix {
+        key: n.folder.clone(), title: title.trim(), body: n.text[end..n.text.len].trim(), url: n.url.clone(), created: n.at, updated: n.at
+        status: if n.resolution is .Some(_) { FIX_RESOLVED } else if n.url != "" { FIX_FILED } else { FIX_SAVED }
+        captures: n.pictures.len(), notes: [n.clone()]
+    }
+}
+
+/// Where it's listed: what's waiting for the person first, what's finished last.
+fn Fix.place(f: Fix) -> u64 {
+    match f.status { "ready" => 0, "working" => 1, "open" => 2, "saved" => 3, _ => 4 }
+}
+
+pub fn Fix.ongoing(f: Fix) -> bool { f.place() < 4 }
+
+/// All of it in the order it's listed: by where it stands, the newest first within each.
+pub fn Fixes.all(x: Fixes, unfiled: Vec<Unfiled>, saved: Vec<SavedNote> = []) -> Vec<Fix> {
+    let out: Vec<Fix> = []
+    let from: Vec<Fix> = x.issues.clone()
+    for u in unfiled { from.push(u.fix()) }
+    // (one filed as an issue that's listed goes with it: its captures are only here)
+    for n in saved {
+        let with = from.find_index(|f| n.number != 0 && f.number == n.number && (if f.location == "" { x.repo } else { f.location }) == (if n.repo == "" { x.repo } else { n.repo }))
+        let .Some(i) = with else { from.push(n.fix()); continue }
+        from[i].captures += n.pictures.len()
+        from[i].notes.push(n.clone())
+    }
+    for f in from {
+        let at = out.len()
+        while at > 0 && (out[at - 1].place() > f.place() || out[at - 1].place() == f.place() && out[at - 1].updated < f.updated) { at -= 1 }
+        try { out.insert(at, f.clone())? } catch { _ => {} }
+    }
+    out
+}
+
+/// What's ongoing, or all of it; the one selected stays though it's finished since, so nothing typed or pressed lands on another.
+pub fn fixes_listed(all: Vec<Fix>, every: bool, picked: str) -> Vec<Fix> {
+    let out: Vec<Fix> = []
+    for f in all { if every || f.ongoing() || f.key == picked { out.push(f.clone()) } }
+    out
+}
+
+/// Where its issue is (Baude#12), "" for a note not filed.
+pub fn Fix.place_said(f: Fix) -> str { if f.number == 0 { "" } else { "${leaf_of(f.location)}#${f.number}" } }
+
+/// The issue a GitHub address is of: its repository and number.
+pub fn issue_at(url: str) -> Option<(str, u64)> {
+    let start = "https://github.com/"
+    if !url.starts_with(start) { return .None }
+    let parts = std.text.split(url[start.len..url.len].clone(), "/")
+    if parts.len() != 4 || parts[2] != "issues" { return .None }
+    let digits = parts[3]
+    let n: u64 = 0
+    let k: u64 = 0
+    while k < digits.len && k < 9 && digits.byte(k) >= '0' && digits.byte(k) <= '9' { n = n * 10 + (digits.byte(k) - '0').to_u64(); k += 1 }
+    if n == 0 || k < digits.len && digits.byte(k) != '#' && digits.byte(k) != '?' { return .None }
+    .Some(("${parts[0]}/${parts[1]}", n))
+}
+
+pub fn fix_status(status: str) -> str {
+    match status {
+        "open" => words.common.open()
+        "working" => words.fixes.status_working()
+        "ready" => words.fixes.status_ready()
+        "merged" => words.references.pr_merged()
+        "rejected" => words.fixes.status_rejected()
+        "closed" => words.fixes.status_closed()
+        "saved" => words.fixes.status_saved()
+        "filed" => words.fixes.status_filed()
+        "resolved" => words.fixes.status_resolved()
+        _ => status.clone()
+    }
+}
+
+/// A round's heading, by how it went.
+pub fn fix_round(state: str) -> str {
+    match state {
+        "working" => words.fixes.round_working()
+        "ready" => words.fixes.status_ready()
+        "failed" => words.fixes.round_failed()
+        "stopped" => words.fixes.round_stopped()
+        "nochange" => words.fixes.round_nochange()
+        "discarded" => words.fixes.round_discarded()
+        _ => state.clone()
+    }
+}
+
+/// What the bar says of it, "" for nothing: a round running where, writing not allowed, a round that failed.
+pub fn Fixes.hint(x: Fixes, f: Fix) -> str {
+    if f.status == FIX_FILED { return words.fixes.filed_unreadable() }
+    if f.status == FIX_WORKING {
+        if !f.running { return words.fixes.draft("${f.pr}") }
+        return if f.machine != "" { words.fixes.running_on(f.place_said(), f.machine) } else { words.fixes.running_elsewhere(f.place_said()) }
+    }
+    if f.status != FIX_OPEN && f.status != FIX_READY { return "" }
+    if !x.can_write { return words.fixes.write_access(x.repo) }
+    if f.error != "" { words.fixes.fix_failed(f.error) } else { "" }
+}
+
+/// What it's read from, each repository by its name.
+pub fn Fixes.places(x: Fixes) -> str {
+    if x.locations.len() == 0 { return leaf_of(x.repo) }
+    std.text.join([leaf_of(l) for l in x.locations], ", ")
+}
+
+/// What the list's foot says.
+pub fn Fixes.foot(x: Fixes, z: Zone) -> str {
+    if !x.read { return "" }
+    if x.error != "" && x.repo != "" {
+        let end = std.text.find_sub_in(x.error, 0, x.error.len, "\n") ?? x.error.len
+        return words.fixes.read_failed(x.error[0..end].clone())
+    }
+    if x.repo == "" { return words.fixes.only_saved_here() }
+    words.fixes.read_from_at(x.places(), clock_time(x.at, z))
+}
+
+/// Its pictures made links (`![a](b)` as `[a](b)`): an issue's writer doesn't get a picture fetched, which would tell its host who's
+/// reading, nor a file of this machine's drawn on their word.
+pub fn unpictured(text: str) -> str {
+    let o = std.text.Builder.new()
+    let from: u64 = 0
+    for i in 0..text.len {
+        if text.byte(i) != 33 || i + 1 >= text.len || text.byte(i + 1) != 91 { continue }
+        o.push_str(text[from..i])
+        from = i + 1
+    }
+    o.push_str(text[from..text.len])
+    o.finish()
+}
+
+/// How many wait for the person, ready to be reviewed: what the page's tab says.
+pub fn Fixes.waiting(x: Fixes) -> u64 {
+    let n: u64 = 0
+    for f in x.issues { if f.status == FIX_READY { n += 1 } }
+    n
+}
+
+/// Takes the host's answer to `list`, or why there's none.
+pub fn Fixes.came(mut x: Fixes, reply: wire.FixesReply, why: str, now: f64) {
+    x.read = true
+    x.at = now
+    x.error = if why != "" { why } else { reply.error.clone() }
+    if x.error != "" { return }
+    x.repo = reply.repo.clone()
+    x.can_write = reply.can_write
+    x.locations = reply.locations.clone()
+    x.issues = [fix_of(i) for i in reply.items]
+}

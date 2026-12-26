@@ -1,0 +1,313 @@
+/// A Bot at this app's terminals (rust/client-core/src/terminal/link.rs, frontend-gpui/src/term_bots.rs): what its tools ask over this process's socket, a line
+/// of JSON each, answered from the terminals here; one it waits for is looked at every 50 ms. The shell carries the lines (desktop/native/terms.m).
+namespace views.terminal
+
+/// No output this long: what was typed has had its answer. And no longer waited for than that, after typing.
+const SETTLE: u64 = 400
+const SETTLE_MOST: u64 = 5000
+const LOOK_MS: u64 = 50
+const WAIT_MOST: f64 = 120.0
+/// The glow on a terminal a Bot's at: in, held on, and out again.
+const GLOW_IN: f32 = 160.0
+const GLOW_OUT: f32 = 380.0
+const GLOW_HOLD: u64 = 320
+
+pub struct Bots {
+    /// This process's, the person's folder and their shell.
+    pid: i64 = 0
+    home: str = ""
+    shell: str = ""
+    waits: Vec<Waiting> = []
+    /// Answers the shell hasn't taken yet: whose, and the line.
+    said: Vec<(u64, str)> = []
+}
+
+struct Waiting {
+    call: u64
+    n: u64
+    began: u64
+    /// After typing, or an open's; else a wait for what its pattern says, for quiet, or for its end.
+    settles: bool = false
+    opened: bool = false
+    pattern: Option<regex.Matcher> = .None
+    quiet: u64 = 0
+    most: u64 = 0
+    seen: str = ""
+    already: bool = false
+    since: Option<u64> = .None
+}
+
+struct Ask {
+    op: str
+    terminal: Option<str>
+    query: str
+    argv: Vec<str>
+    argv_bad: bool
+    command: Option<str>
+    cwd: str
+    title: str
+    show: bool
+    lines_above: i64
+    text: Option<str>
+    enter: bool
+    keys: str
+    pattern: str
+    quiet: f64
+    timeout: f64
+    bot: bool
+}
+
+/// A field that's text, or none.
+priv fn given(c: std.json.Cursor, name: str) -> Option<str> { if client.node_at(c, name) is .Some(x) { if client.kind_of(x) is .Str { return .Some(client.text_at(c, name)) } }; .None }
+
+/// The one place its fields are named.
+priv fn Ask.read(line: str) -> Ask {
+    let raw = std.bytes.of_str(line)
+    let c = std.json.Cursor.new(raw.view_of())
+    let (argv, bad): (Vec<str>, bool) = ([], false)
+    if client.node_at(c, "argv") is .Some(x) { match client.kind_of(x) { .Array => { let all = x; while client.next_of(mut all) is .Some(y) { if client.kind_of(y) is .Str { argv.push(try { y.as_str()? } catch { _ => "" }) } else { bad = true } } }, .Null => {}, _ => bad = true } }
+    let bot = if client.node_at(c, "bot") is .Some(b) { client.kind_of(b) is .Object } else { false }
+    Ask {
+        op: given(c, "op") ?? "", terminal: given(c, "terminal"), query: given(c, "query") ?? "", argv: move argv, argv_bad: bad, command: given(c, "command"), cwd: given(c, "cwd") ?? "", title: given(c, "title") ?? "", text: given(c, "text"), keys: given(c, "keys") ?? ""
+        pattern: given(c, "pattern") ?? "", bot
+        show: client.flag_at(c, "show"), lines_above: client.num_at(c, "lines_above").to_i64(), enter: client.flag_at(c, "enter") // (untyped: read once into Ask, here)
+        quiet: client.num_at(c, "quiet"), timeout: client.num_at(c, "timeout") // (untyped: read once into Ask, here)
+    }
+}
+
+struct About { id: str, title: str, cwd: str, command: Vec<str>, app: str, columns: u64, rows: u64, running: bool, exit_status: Option<i64>, host: str, matching_lines: Vec<str> }
+
+/// What's answered: only what it has is said.
+struct Reply {
+    error: Option<str> = .None
+    /// `info`'s: the process, its app and whether it opens terminals.
+    who: Option<(i64, str, bool)> = .None
+    terminals: Option<Vec<About>> = .None
+    about: Option<About> = .None
+    shown: Option<term.Screenful> = .None
+    matched: Option<str> = .None
+    quiet_for_s: Option<u64> = .None
+    exited: Option<i64> = .None
+    timed_out_after_s: Option<u64> = .None
+    closed: Option<str> = .None
+}
+
+priv fn put(mut o: str, name: str, value: str) { wire.member(mut o, name); o.push(value) }
+priv fn words_of(all: Vec<str>) -> str { "[${std.text.join([client.quoted(x) for x in all], ",")}]" }
+
+priv fn About.fields(a: About, mut o: str) {
+    put(mut o, "id", client.quoted(a.id)); put(mut o, "title", client.quoted(a.title)); put(mut o, "cwd", client.quoted(a.cwd)); put(mut o, "command", words_of(a.command)); put(mut o, "app", client.quoted(a.app))
+    put(mut o, "columns", "${a.columns}"); put(mut o, "rows", "${a.rows}"); put(mut o, "running", "${a.running}")
+    if a.exit_status is .Some(n) { put(mut o, "exit_status", "$n") }
+    put(mut o, "host", client.quoted(a.host))
+    if a.matching_lines.len() > 0 { put(mut o, "matching_lines", words_of(a.matching_lines)) }
+}
+
+priv fn Reply.write(r: Reply) -> str {
+    let o = "{"
+    if r.error is .Some(x) { put(mut o, "error", client.quoted(x)) }
+    if r.who is .Some(x) { put(mut o, "pid", "${x.0}"); put(mut o, "app", client.quoted(x.1)); put(mut o, "opens", "${x.2}") }
+    if r.terminals is .Some(all) {
+        let each: Vec<str> = []
+        for a in all { let one = "{"; a.fields(mut one); one.push("}"); each.push(one) }
+        put(mut o, "terminals", "[${std.text.join(each, ",")}]")
+    }
+    if r.about is .Some(a) { a.fields(mut o) }
+    if r.shown is .Some(g) {
+        put(mut o, "screen", client.quoted(g.text))
+        let at = "{"
+        put(mut at, "row", "${g.row}"); put(mut at, "column", "${g.col}")
+        put(mut o, "cursor", "${at}}")
+        if g.above > 0 { put(mut o, "lines_above_screen", "${g.above}") }
+        if g.more > 0 { put(mut o, "more_above", "${g.more}") }
+    }
+    if r.matched is .Some(x) { put(mut o, "matched", client.quoted(x)) }
+    if r.quiet_for_s is .Some(n) { put(mut o, "quiet_for_s", secs(n)) }
+    if r.exited is .Some(n) { put(mut o, "exited", "$n") }
+    if r.timed_out_after_s is .Some(n) { put(mut o, "timed_out_after_s", secs(n)) }
+    if r.closed is .Some(x) { put(mut o, "closed", client.quoted(x)) }
+    o.push("}")
+    o
+}
+
+/// Who this is, before anything's asked: its process, the person's folder and shell.
+pub fn known(mut s: views.Model, pid: i64, home: str, shell: str) {
+    s.areas.terminal.bots.pid = pid
+    s.areas.terminal.bots.home = home.clone()
+    s.areas.terminal.bots.shell = if shell != "" { shell.clone() } else { "/bin/sh" }
+}
+/// Whether there's anything here to reach: Multiplex from its start, the others with their first.
+pub fn reached(s: views.Model) -> bool { s.multiplex || s.areas.terminal.tabs.len() > 0 }
+pub fn answers(mut s: views.Model) -> Vec<(u64, str)> { std.mem.replace(mut s.areas.terminal.bots.said, []) }
+
+priv fn answered(mut s: views.Model, call: u64, move r: Reply) { s.areas.terminal.bots.said.push((call, r.write())) }
+priv fn failed(mut s: views.Model, call: u64, why: str) { answered(mut s, call, Reply { error: .Some(why.clone()) }) }
+
+priv fn called(s: views.Model) -> str { if s.record { "record" } else if s.multiplex { "multiplex" } else { "baude" } }
+priv fn id_of(s: views.Model, x: Tab) -> str { "${s.areas.terminal.bots.pid}.${x.n}" }
+
+/// What's asked over the socket. `folder` says whether there's one of that name here.
+pub fn asked(mut s: views.Model, call: u64, line: str, folder: |str| -> bool) {
+    let a = Ask.read(line)
+    match a.op {
+        "info" => { let r = Reply { who: .Some((s.areas.terminal.bots.pid, called(s), s.multiplex)) }; answered(mut s, call, move r) }
+        "list" => {
+            let all: Vec<About> = []
+            for k in 0..s.areas.terminal.tabs.len() { if listed(s, k, a.query.trim()) is .Some(x) { all.push(x.clone()) } }
+            answered(mut s, call, Reply { terminals: .Some(move all) })
+        }
+        "open" => opens(mut s, call, a, folder)
+        "read" | "type" | "key" | "wait" | "close" => at_one(mut s, call, a)
+        _ => failed(mut s, call, "no op ${client.quoted(a.op)}")
+    }
+    glows(mut s)
+}
+
+priv fn opens(mut s: views.Model, call: u64, a: Ask, folder: |str| -> bool) {
+    if a.argv_bad { failed(mut s, call, "argv is a list of strings"); return }
+    let cwd = if a.cwd == "~" || a.cwd.starts_with("~/") { "${s.areas.terminal.bots.home}${a.cwd[1..a.cwd.len]}" } else { a.cwd.clone() }
+    if cwd != "" && !folder(cwd) { failed(mut s, call, "no folder $cwd"); return }
+    if !s.multiplex { failed(mut s, call, "terminals are opened in Multiplex's window"); return }
+    let argv = a.argv.clone()
+    if argv.len() == 0 && a.command is .Some(c) { argv = [s.areas.terminal.bots.shell.clone(), "-lc", c.clone()] }
+    let w = s.windows[0].id
+    let at = views.At { window: w, pane: s.windows[0].panes[0].n }
+    // (one opened for a Bot leaves the person at theirs)
+    let n = tab_with(mut s, at, cwd, a.title, move argv, a.show)
+    if a.show { s.app.out.push(client.Out { kind: .Window, data: "{\"window\":$w}" }) } // (untyped: from before the rule)
+    if tab(s, n) is .Some(k) { s.areas.terminal.tabs[k].since = .Some(0); touched(mut s, k, a.bot) }
+    waits(mut s, Waiting { call, n, began: s.now(), settles: true, opened: true })
+    s.touch(.Terminal)
+}
+
+priv fn at_one(mut s: views.Model, call: u64, a: Ask) {
+    // (what's asked is looked at before what it's asked of)
+    let bytes = ""
+    let pattern: Option<regex.Matcher> = .None
+    if a.op == "type" && a.text is .None { failed(mut s, call, "type needs text"); return }
+    if a.op == "key" {
+        if a.keys.trim() == "" { failed(mut s, call, "key needs keys"); return }
+        for k in std.text.split_whitespace(a.keys) { try { bytes.push(term.key_bytes(k)?) } catch { term.NoKey { why } => { failed(mut s, call, why); return } } }
+    }
+    if a.op == "wait" && a.pattern != "" { try { pattern = .Some(regex.Matcher.compile(a.pattern, regex.CompileOptions {})?) } catch { _ => { failed(mut s, call, "pattern: ${client.quoted(a.pattern)} isn't one"); return } } }
+    let .Some(id) = a.terminal else { failed(mut s, call, "no terminal given (list_terminals: the ones there are)"); return }
+    let .Some(k) = s.areas.terminal.tabs.find_index(|x| id_of(s, x) == id) else { failed(mut s, call, "no terminal $id (list_terminals: the ones there are)"); return }
+    touched(mut s, k, a.bot)
+    let n = s.areas.terminal.tabs[k].n
+    match a.op {
+        "read" => {
+            let r = Reply { about: .Some(about(s, k)), shown: .Some(s.areas.terminal.tabs[k].t.screenful(if a.lines_above > 0 { a.lines_above.to_u64() } else { 0 })) }
+            answered(mut s, call, move r)
+        }
+        "type" | "key" => {
+            if s.areas.terminal.tabs[k].t.ended { failed(mut s, call, "$id's program has ended (exit status ${s.areas.terminal.tabs[k].ended ?? 0 - 1})"); return }
+            if a.op == "key" { s.areas.terminal.tabs[k].since = .None; s.areas.terminal.tabs[k].t.send(std.bytes.of_str(bytes)) }
+            else {
+                let text = a.text ?? ""
+                s.areas.terminal.tabs[k].since = if a.enter || text.ends_with("\n") || text.ends_with("\r") { s.areas.terminal.tabs[k].t.answer_row(text) } else { .None }
+                s.areas.terminal.tabs[k].t.type_for(text, a.enter)
+            }
+            sent(mut s, k)
+            waits(mut s, Waiting { call, n, began: s.now(), settles: true })
+        }
+        "wait" => {
+            let seen = s.areas.terminal.tabs[k].t.screenful(0).text
+            let already = if pattern is .Some(p) { p.find_bytes_at(std.bytes.of_str(seen), 0) is .Some(_) } else { false }
+            let quiet = if a.quiet != 0.0 { a.quiet } else if a.pattern != "" { 0.0 } else { 2.0 }
+            let most = std.num.min<f64>(if a.timeout != 0.0 { a.timeout } else { 30.0 }, WAIT_MOST)
+            let since = s.areas.terminal.tabs[k].since
+            waits(mut s, Waiting { call, n, began: s.now(), pattern: move pattern, quiet: ms(quiet), most: ms(most), seen: move seen, already, since })
+        }
+        _ => {
+            answered(mut s, call, Reply { closed: .Some(id.clone()) })
+            // (a page that has it has its own way to be rid of it)
+            if s.areas.terminal.tabs[k].held { ended_there(mut s, n); return }
+            for i in 0..s.seats.len() { if s.seats[i].terminal.tabs.contains(n) { let at = s.seats[i].at; end(mut s, at, n); return } }
+        }
+    }
+}
+
+priv fn ms(secs: f64) -> u64 { (std.num.max<f64>(secs, 0.0) * 1000.0).to_u64() }
+priv fn secs(ms: u64) -> str { if ms % 1000 == 0 { "${ms / 1000}.0" } else { "${ms.to_f64() / 1000.0}" } }
+
+/// A Bot's request is about it: it glows, and where it's known which Bot, it's the Bot's to read once it's ended, till the person types in it.
+priv fn touched(mut s: views.Model, k: u64, bot: bool) {
+    if bot { s.areas.terminal.tabs[k].bot = true; s.areas.terminal.tabs[k].t.touched = false }
+    s.areas.terminal.tabs[k].lit = s.now() + GLOW_HOLD
+}
+fn kept_to_read(x: Tab) -> bool { x.bot && !x.t.touched }
+
+// ---- what's said of one
+
+priv fn about(s: views.Model, k: u64) -> About {
+    let x = s.areas.terminal.tabs[k]
+    About {
+        id: id_of(s, x), title: name_of(s, x), cwd: x.cwd.clone(), command: x.argv.clone(), app: called(s), columns: x.t.cols(), rows: x.t.rows(), running: !x.t.ended
+        exit_status: if x.t.ended { .Some(x.ended ?? 0 - 1) } else { .None }, host: host_name(s, x.host), matching_lines: []
+    }
+}
+
+/// What a list says of it, or none where neither its lines nor its name, folder and command have those words.
+priv fn listed(s: views.Model, k: u64, query: str) -> Option<About> {
+    let a = about(s, k)
+    if query == "" { return .Some(move a) }
+    a.matching_lines = s.areas.terminal.tabs[k].t.matching(query)
+    if a.matching_lines.len() == 0 && !term.has_words("${a.title} ${a.cwd} ${std.text.join(a.command, " ")}", query) { return .None }
+    .Some(move a)
+}
+
+// ---- waited for
+
+priv fn waits(mut s: views.Model, move w: Waiting) { s.areas.terminal.bots.waits.push(move w) }
+
+/// Its answer, once it has one.
+priv fn over_yet(s: views.Model, w: Waiting) -> Option<Reply> {
+    let .Some(k) = tab(s, w.n) else { return .Some(Reply { error: .Some("no terminal ${s.areas.terminal.bots.pid}.${w.n} (list_terminals: the ones there are)") }) }
+    let x = s.areas.terminal.tabs[k]
+    let now = s.now()
+    let last = std.num.max<u64>(x.changed, w.began)
+    let still = now - std.num.min<u64>(last, now)
+    let shown = x.t.screenful(0)
+    if w.settles {
+        // (one that was opened: once its program has said something)
+        let begun = !w.opened || (x.id != "" && (x.changed > w.began || shown.text.trim() != ""))
+        if !(still >= SETTLE && begun) && now <= w.began + SETTLE_MOST && !x.t.ended { return .None }
+        return .Some(Reply { about: if w.opened { .Some(about(s, k)) } else { .None }, shown: .Some(move shown) })
+    }
+    if w.pattern is .Some(p) {
+        let text = if w.since is .Some(row) { x.t.since(row) } else { shown.text.clone() }
+        if p.find_bytes_at(std.bytes.of_str(text), 0) is .Some(m) { if w.since is .Some(_) || !w.already || text != w.seen { return .Some(Reply { shown: .Some(move shown), matched: .Some(text[m.lo..m.hi].clone()) }) } }
+    }
+    if w.quiet > 0 && still >= w.quiet { return .Some(Reply { shown: .Some(move shown), quiet_for_s: .Some(w.quiet) }) }
+    if x.t.ended { return .Some(Reply { shown: .Some(move shown), exited: .Some(x.ended ?? 0 - 1) }) }
+    if now >= w.began + w.most { return .Some(Reply { shown: .Some(move shown), timed_out_after_s: .Some(w.most) }) }
+    .None
+}
+
+/// Every so often while one's waited for or glows: answers what can be, and the glow a step on.
+fn bots_look(mut s: views.Model) {
+    for w in move std.mem.replace(mut s.areas.terminal.bots.waits, []) {
+        if over_yet(s, w) is .Some(r) { s.areas.terminal.bots.said.push((w.call, r.write())); continue }
+        if tab(s, w.n) is .Some(k) { s.areas.terminal.tabs[k].lit = s.now() + GLOW_HOLD }
+        s.areas.terminal.bots.waits.push(move w)
+    }
+    glows(mut s)
+}
+
+priv fn glows(mut s: views.Model) {
+    let now = s.now()
+    let (moves, on) = (false, false)
+    for k in 0..s.areas.terminal.tabs.len() {
+        let (was, before, held) = (s.areas.terminal.tabs[k].glow, s.areas.terminal.tabs[k].glowed, s.areas.terminal.tabs[k].held)
+        let lit = now < s.areas.terminal.tabs[k].lit
+        let dt = if before == 0 { 0.0 } else { std.num.min<u64>(now - std.num.min<u64>(before, now), 100).to_f32() }
+        let to = if s.look.still { if lit { 1.0 } else { 0.0 } } else if lit { std.num.min<f32>(was + dt / GLOW_IN, 1.0) } else { std.num.max<f32>(was - dt / GLOW_OUT, 0.0) }
+        s.areas.terminal.tabs[k].glow = to
+        s.areas.terminal.tabs[k].glowed = if lit || to > 0.0 { now } else { 0 }
+        if to != was { if held { s.touch(.Resources) } else { s.touch(.Terminal) } }
+        if lit || to > 0.0 { on = true }
+        if (lit && to < 1.0) || (!lit && to > 0.0) { moves = true }
+    }
+    if moves { s.later(views.At {}, 16, .Terminal(.Bots), "terminal bots") }
+    else if on || s.areas.terminal.bots.waits.len() > 0 { s.later(views.At {}, LOOK_MS, .Terminal(.Bots), "terminal bots") }
+}

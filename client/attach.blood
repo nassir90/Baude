@@ -1,0 +1,105 @@
+/// What's attached to a message: what kind a file is by its first bytes, how large a picture is, and what the shell has read.
+namespace client
+
+/// What the shell read of a file or the clipboard, ready to go with a message.
+pub struct Ready {
+    pub file: Attachment
+    /// A small picture of it, base64; "" for none.
+    pub small: str = ""
+    pub w: u64 = 0
+    pub h: u64 = 0
+}
+
+/// The kind of file these are the first bytes of; "" for none that's attached as it is.
+pub fn media_of(b: [u8]) -> str {
+    if starts(b, [0x89, 0x50, 0x4e, 0x47]) { return "image/png" }
+    if starts(b, [0xff, 0xd8, 0xff]) { return "image/jpeg" }
+    if starts(b, [0x47, 0x49, 0x46, 0x38]) { return "image/gif" }
+    if starts(b, [0x25, 0x50, 0x44, 0x46]) { return "application/pdf" }
+    if b.len >= 12 && starts(b, [0x52, 0x49, 0x46, 0x46]) && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50 { return "image/webp" }
+    ""
+}
+
+priv fn starts(b: [u8], with: [u8]) -> bool {
+    if b.len < with.len { return false }
+    for i in 0..with.len { if b[i] != with[i] { return false } }
+    true
+}
+
+/// A picture's width and height, from its first bytes; 0 by 0 where they don't say.
+pub fn picture_size(b: [u8]) -> (u64, u64) {
+    match media_of(b) {
+        "image/png" => if b.len >= 24 { return (big(b, 16, 4), big(b, 20, 4)) }
+        "image/gif" => if b.len >= 10 { return (small(b, 6, 2), small(b, 8, 2)) }
+        "image/webp" => return webp_size(b)
+        "image/jpeg" => return jpeg_size(b)
+        _ => {}
+    }
+    (0, 0)
+}
+
+priv fn big(b: [u8], at: u64, n: u64) -> u64 { let x: u64 = 0; for i in 0..n { x = x * 256 + b[at + i].to_u64() }; x }
+priv fn small(b: [u8], at: u64, n: u64) -> u64 { let x: u64 = 0; for i in 0..n { x = x * 256 + b[at + n - 1 - i].to_u64() }; x }
+
+priv fn webp_size(b: [u8]) -> (u64, u64) {
+    if b.len < 30 { return (0, 0) }
+    // VP8X (with more in it), VP8L (nothing lost), or VP8.
+    if b[15] == 0x58 { return (small(b, 24, 3) + 1, small(b, 27, 3) + 1) }
+    if b[15] == 0x4c { let n = small(b, 21, 4); return (n % 16384 + 1, n / 16384 % 16384 + 1) }
+    (small(b, 26, 2) % 16384, small(b, 28, 2) % 16384)
+}
+
+priv fn jpeg_size(b: [u8]) -> (u64, u64) {
+    let i: u64 = 2
+    while i + 9 < b.len {
+        if b[i] != 0xff { i += 1; continue }
+        let kind = b[i + 1]
+        if kind == 0xff { i += 1; continue }
+        if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc { return (big(b, i + 7, 2), big(b, i + 5, 2)) }
+        if kind == 0x01 || kind >= 0xd0 && kind <= 0xd9 { i += 2; continue }
+        i += 2 + big(b, i + 2, 2)
+    }
+    (0, 0)
+}
+
+/// How large an attached picture is, read from no more of it than says so.
+pub fn Attachment.dims(x: Attachment) -> (u64, u64) {
+    if !x.media_type.starts_with("image/") { return (0, 0) }
+    // (a photo's size may come after a small picture and notes of its own)
+    let n = std.num.min<u64>(x.data.len, 262144) / 4 * 4
+    let head = try { std.enc.base64_decode_vec(std.bytes.of_str(x.data[0..n]).view_of(), .Standard)? } catch { _ => return (0, 0) }
+    picture_size(head.view_of())
+}
+
+/// The shell's answer to `Read` with `attach`, or `Pick`'s own bytes; `.None` for what isn't attached but named by its path.
+pub fn ready_of(body: str, name: str) -> Option<Ready> {
+    let c = std.json.Cursor.new(body)
+    let data = text_at(c, "data")
+    if data == "" { return .None }
+    let media = text_at(c, "media")
+    let size = data.len / 4 * 3
+    if media == "" {
+        let head = try { std.enc.base64_decode_vec(std.bytes.of_str(data[0..std.num.min<u64>(data.len, 64) / 4 * 4]).view_of(), .Standard)? } catch { _ => return .None }
+        media = media_of(head.view_of())
+    }
+    if !Attachment.taken(media) || size > ATTACHED_BYTES { return .None }
+    let said = text_at(c, "name")
+    let file = Attachment { name: if name != "" { name.clone() } else { move said }, media_type: move media, data: move data }
+    let (w, h) = (size_at(c, "w"), size_at(c, "h"))
+    if w == 0 || h == 0 { let d = file.dims(); w = d.0; h = d.1 }
+    .Some(Ready { file: move file, small: text_at(c, "small"), w, h })
+}
+
+/// `text` cut to `n` letters in its middle: a file's name keeps its start and its ending.
+pub fn cut_middle(text: str, n: u64) -> str {
+    let all: Vec<str> = []
+    for c in text.chars() { let s = ""; s.push_char(c); all.push(move s) }
+    if all.len() <= n || n < 3 { return text.clone() }
+    let head = n / 2
+    let tail = n - 1 - head
+    let out = ""
+    for i in 0..head { out.push(all[i]) }
+    out.push("…")
+    for i in all.len() - tail..all.len() { out.push(all[i]) }
+    out
+}

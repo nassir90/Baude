@@ -1,0 +1,244 @@
+/// Other members' HTTP providers (Ollama's, MLX's, an OpenAI-style endpoint's) on 127.0.0.1 for what runs here, as a proxy:
+/// at {url}/{member}/{provider}/..., each an OpenAI-compatible server's address for a member's models, run there. A request,
+/// with the proxy's key, is carried to the member (`infer`, or `files` for its model files) and its answer passed on as it
+/// comes. Also /files/{member}/... and /v2/{namespace}/... with no key (a registry this machine's Ollama pulls from).
+namespace daemon.mesh
+
+/// Where a request is: being read, its member reached, its host's hello waited for, its answer's head, its rest; over.
+@derive(Copy, Eq, Show)
+enum AskAt { Head, Body, Opening, Hello, Answer, Rest, Over }
+
+struct AskOn {
+    stream: u64
+    at: AskAt = .Head
+    got: std.bytes.Bytes
+    head: AskHead = AskHead {}
+    body: Option<AskBody> = .None
+    member: str = ""
+    fields: str = ""
+    space: str = ""
+    /// It's asked with its body.
+    whole: bool = false
+    tunnel: u64 = 0
+    name: str = ""
+    /// It's given up by then (ms).
+    by: u64
+}
+
+pub struct Proxy {
+    pub url: str = ""
+    pub key: str = ""
+    listener: u64 = 0
+    port: u64 = 0
+    tries: u64 = 0
+    asks: Vec<AskOn> = []
+}
+
+const PROXY_TRIES: u64 = 20
+const ASK_HEAD_MS: u64 = 30_000
+const ASK_BODY_MS: u64 = 120_000
+const ASK_OPEN_MS: u64 = 25_000
+const ASK_HELLO_MS: u64 = 10_000
+const ASK_SILENT_MS: u64 = 16_000
+
+/// Started once a member reached has something to ask for, on a port of its own, with a key made for this run.
+fn proxy_look(mut h: daemon.Host) needs { daemon.Here } {
+    let now = h.mono
+    for a in [(a.stream, a.at) for a in h.mesh.proxy.asks if now >= a.by] { ask_late(mut h, a.0, a.1) }
+    if h.mesh.proxy.listener != 0 || h.mesh.proxy.tries >= PROXY_TRIES { return }
+    if h.mesh.m.stopped || !h.mesh.m.nearest().any({ x => h.mesh.m.record_at(x) is .Some(i) && h.mesh.m.records[i].info.providers.len() > 0 }) { return }
+    let some = try { std.sys.Random.bytes(26)? } catch { _ => return }
+    if h.mesh.proxy.key == "" { h.mesh.proxy.key = std.enc.base64_str(some.view_of()[0..24], .UrlNoPad) }
+    h.mesh.proxy.tries += 1
+    // (one of those nobody's given: it's taken, another)
+    h.mesh.proxy.port = 49152 + (some[24].to_u64() * 256 + some[25].to_u64()) % 16384
+    h.mesh.proxy.listener = h.listen(.Mesh, "proxy", "127.0.0.1:${h.mesh.proxy.port}", true)
+}
+
+fn Proxy.ask_of(p: Proxy, stream: u64) -> Option<u64> { p.asks.find_index({ a => a.stream == stream }) }
+
+/// What comes on its connections.
+fn proxy_child(mut h: daemon.Host, id: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    if id == h.mesh.proxy.listener {
+        match move ev {
+            .Opened => { h.mesh.proxy.url = "http://127.0.0.1:${h.mesh.proxy.port}/mesh"; h.mesh.m.news = true }
+            .Accepted(stream) => h.mesh.proxy.asks.push(AskOn { stream, got: std.bytes.Bytes.new(), by: h.mono + ASK_HEAD_MS })
+            .Failed(why) => {
+                h.mesh.proxy.listener = 0
+                h.mesh.proxy.url = ""
+                if h.mesh.proxy.tries >= PROXY_TRIES { std.sys.Stdio.eprintln("mesh: no proxy for other members' models: $why") }
+            }
+            _ => {}
+        }
+        return
+    }
+    let .Some(i) = h.mesh.proxy.ask_of(id) else { return }
+    match move ev {
+        .Bytes(bytes) => {
+            // (one request on a connection: what follows it isn't read)
+            if h.mesh.proxy.asks[i].at == .Head || h.mesh.proxy.asks[i].at == .Body { h.mesh.proxy.asks[i].got.push_bytes(bytes.view_of()); ask_read(mut h, id) }
+        }
+        // (its client's gone, or won't be sent more)
+        .Closed | .Failed(_) => ask_gone(mut h, id)
+        _ => {}
+    }
+}
+
+/// A connection's over: the member told, if it's still answering.
+fn ask_gone(mut h: daemon.Host, id: u64) {
+    let .Some(i) = h.mesh.proxy.ask_of(id) else { return }
+    let .Some(a) = h.mesh.proxy.asks.try_remove(i) else { return }
+    if a.tunnel != 0 { leave_member(mut h, a.tunnel) }
+    h.end(id)
+}
+
+/// The last it's told, and then its end.
+fn ask_told(mut h: daemon.Host, id: u64, text: str) {
+    let .Some(i) = h.mesh.proxy.ask_of(id) else { return }
+    let tunnel = h.mesh.proxy.asks[i].tunnel
+    h.mesh.proxy.asks[i].tunnel = 0
+    h.mesh.proxy.asks[i].at = .Over
+    h.mesh.proxy.asks[i].by = h.mono + ASK_HEAD_MS
+    if tunnel != 0 { leave_member(mut h, tunnel) }
+    h.write(id, text)
+    h.close_input(id)
+}
+
+fn ask_refused(mut h: daemon.Host, id: u64, status: i64, why: str) { ask_told(mut h, id, refusal_page(status, why)) }
+
+fn ask_late(mut h: daemon.Host, id: u64, at: AskAt) {
+    let .Some(i) = h.mesh.proxy.ask_of(id) else { return }
+    let member = h.mesh.proxy.asks[i].member.clone()
+    match at {
+        .Head | .Over => ask_gone(mut h, id)
+        .Body => ask_refused(mut h, id, 400, "the request's body didn't come")
+        .Opening => ask_refused(mut h, id, 502, "the host process here didn't answer")
+        .Hello => ask_refused(mut h, id, 502, "$member didn't answer")
+        .Answer => { let name = h.mesh.proxy.asks[i].name.clone(); ask_refused(mut h, id, 502, "${if name == "" { member } else { name }} went") }
+        // (cut short: no last chunk)
+        .Rest => ask_told(mut h, id, "")
+    }
+}
+
+/// What's come of a request read: where it goes once its headers are here, asked once its body is.
+fn ask_read(mut h: daemon.Host, id: u64) needs { daemon.Here } {
+    let .Some(i) = h.mesh.proxy.ask_of(id) else { return }
+    if h.mesh.proxy.asks[i].at == .Head {
+        let .Some(end) = head_end(h.mesh.proxy.asks[i].got.view_of()) else {
+            if h.mesh.proxy.asks[i].got.len() > ASK_HEAD_MAX { ask_refused(mut h, id, 400, "the request's headers are too big") }
+            return
+        }
+        let text = std.text.from_utf8_lossy(h.mesh.proxy.asks[i].got.view_range(0, end))
+        h.mesh.proxy.asks[i].got.consume(end)
+        let .Some(head) = AskHead.read(text) else { return ask_refused(mut h, id, 400, "not an HTTP request") }
+        let there = h.mesh.m.nearest()
+        let to = ask_to(head, h.mesh.proxy.key, there)
+        let .Member { member, fields, space, body } = to else {
+            if to is .Nowhere { status, why } { ask_refused(mut h, id, status, why) }
+            return
+        }
+        let .Some(its) = AskBody.of(head) else { return ask_refused(mut h, id, 400, "the request's body didn't come") }
+        if !its.whole && (head.header("Expect") ?? "") != "" { h.write(id, "HTTP/1.1 100 Continue\r\n\r\n") }
+        h.mesh.proxy.asks[i].member = member.clone()
+        h.mesh.proxy.asks[i].fields = fields.clone()
+        h.mesh.proxy.asks[i].space = space.clone()
+        h.mesh.proxy.asks[i].whole = body
+        h.mesh.proxy.asks[i].head = move head
+        h.mesh.proxy.asks[i].body = .Some(move its)
+        h.mesh.proxy.asks[i].at = .Body
+    }
+    h.mesh.proxy.asks[i].by = h.mono + ASK_BODY_MS
+    let .Some(body) = std.mem.take(mut h.mesh.proxy.asks[i].body) else { return }
+    let read = body.take(mut h.mesh.proxy.asks[i].got)
+    match read {
+        .More => { h.mesh.proxy.asks[i].body = .Some(move body); return }
+        .TooBig => return ask_refused(mut h, id, 413, "the request's body is too big")
+        .Bad => return ask_refused(mut h, id, 400, "the request's body didn't come")
+        .Whole => {}
+    }
+    let more = if h.mesh.proxy.asks[i].whole { ",\"body\":\"${encode64(body.got.view_of())}\"" } else { "" }
+    h.mesh.proxy.asks[i].fields.push(more)
+    h.mesh.proxy.asks[i].got = std.bytes.Bytes.new()
+    let to = h.mesh.proxy.asks[i].member.clone()
+    h.mesh.proxy.asks[i].at = .Opening
+    h.mesh.proxy.asks[i].by = h.mono + ASK_OPEN_MS
+    let tunnel = reach(mut h, .Mesh, "asked", to, .None, "")
+    h.mesh.proxy.asks[i].tunnel = tunnel
+}
+
+/// What the member's host says to a request.
+fn proxy_told(mut h: daemon.Host, tunnel: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = h.mesh.proxy.asks.find_index({ a => a.tunnel == tunnel }) else { return }
+    let (id, at) = (h.mesh.proxy.asks[i].stream, h.mesh.proxy.asks[i].at)
+    match move ev {
+        .Opened => {
+            h.mesh.proxy.asks[i].at = .Hello
+            h.mesh.proxy.asks[i].by = h.mono + ASK_HELLO_MS
+            say_to(mut h, tunnel, "{\"op\":\"hello\",\"client\":\"tool\",\"version\":$MESH_VERSION}")
+        }
+        .Failed(why) => { h.mesh.proxy.asks[i].tunnel = 0; if at == .Rest { ask_told(mut h, id, "") } else { ask_refused(mut h, id, 502, why) } }
+        .Closed => { h.mesh.proxy.asks[i].tunnel = 0; ask_late(mut h, id, if at == .Opening { .Hello } else { at }) }
+        .Line(line) => ask_line(mut h, i, line)
+        _ => {}
+    }
+}
+
+fn ask_line(mut h: daemon.Host, i: u64, line: str) needs { daemon.Here } {
+    let c = std.json.Cursor.new(line)
+    let op = daemon.text_at(c, "op")
+    // (its host's there: a model that's long at the first word sends nothing till then)
+    if op == "ping" { if h.mesh.proxy.asks[i].at == .Answer { h.mesh.proxy.asks[i].by = h.mono + ASK_SILENT_MS }; return }
+    let (id, tunnel, at) = (h.mesh.proxy.asks[i].stream, h.mesh.proxy.asks[i].tunnel, h.mesh.proxy.asks[i].at)
+    if at == .Hello {
+        if op != "hello" { return ask_refused(mut h, id, 502, "${h.mesh.proxy.asks[i].member} isn't a Baude host") }
+        if daemon.node_at(c, "server") is .Some(s) { h.mesh.proxy.asks[i].name = daemon.text_at(s, "name") }
+        h.mesh.proxy.asks[i].at = .Answer
+        h.mesh.proxy.asks[i].by = h.mono + ASK_SILENT_MS
+        let fields = std.mem.take(mut h.mesh.proxy.asks[i].fields)
+        return say_to(mut h, tunnel, "{\"req\":1,$fields}")
+    }
+    h.mesh.proxy.asks[i].by = h.mono + ASK_SILENT_MS
+    let heads = h.mesh.proxy.asks[i].head.method == "HEAD"
+    let old = h.mesh.proxy.asks[i].head.old
+    if at == .Answer {
+        if op == "error" {
+            let why = daemon.text_at(c, "error")
+            let more = daemon.text_at(c, "detail")
+            return ask_refused(mut h, id, 502, if more == "" || more == why { why.clone() } else { "$why: $more" })
+        }
+        if op != "infer_head" { return }
+        let head = answer_head(c, heads, old, h.mesh.proxy.asks[i].space, h.mesh.proxy.port)
+        if heads { return ask_told(mut h, id, head) }
+        h.mesh.proxy.asks[i].at = .Rest
+        return h.write(id, head)
+    }
+    if at != .Rest { return }
+    match op {
+        "infer_data" => {
+            let .Some(data) = decode64(daemon.text_at(c, "data")) else { return }
+            if data.len() == 0 { return }
+            if old { return h.write(id, data.view_of()) }
+            h.write(id, "${chunk_size(data.len())}\r\n")
+            h.write(id, data.view_of())
+            h.write(id, "\r\n")
+        }
+        "infer_end" => ask_told(mut h, id, if old { "" } else { "0\r\n\r\n" })
+        "error" => ask_told(mut h, id, "")
+        _ => {}
+    }
+}
+
+/// What this machine's Ollama pulls a member's model by, from the proxy.
+pub fn pulled_name(p: Proxy, member: str, model: str) -> str { "127.0.0.1:${p.port}/${namespace_of(p.key, member)}/$model" }
+
+/// The members in reach that have models, by their names.
+pub fn with_models(m: Mesh) -> Vec<daemon.codex.Elsewhere> {
+    let out: Vec<daemon.codex.Elsewhere> = []
+    for r in m.routes() {
+        let .Some(i) = m.record_at(r.member) else { continue }
+        if m.records[i].info.providers.len() == 0 { continue }
+        let name = m.records[i].info.hello.name.clone() ?? ""
+        out.push(daemon.codex.Elsewhere { id: r.member.clone(), name: if name == "" { daemon.shorten(r.member, 8) } else { name } })
+    }
+    out
+}

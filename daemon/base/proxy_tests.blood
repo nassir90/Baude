@@ -1,0 +1,99 @@
+/// A proxy of the test's own on this machine; the hosts asked for by it aren't anywhere.
+namespace daemon
+
+/// Takes each connection, hears the CONNECT, answers with the next of `says`, and once it's a tunnel is the host at its end too:
+/// what each asked, the CONNECT and then the request.
+fn a_proxy(on: std.os.Fd, says: Vec<(str, str)>) -> Vec<(str, str)> needs { std.sys.Net } {
+    let heard: Vec<(str, str)> = []
+    for (opens, then) in says {
+        let peer = std.sys.Net.accept(on) catch { _ => break }
+        let connect = head_of(peer)
+        std.sys.Net.send(peer, std.bytes.of_str(opens).view_of()) ?? ()
+        let asked = ""
+        if then != "" {
+            asked = head_of(peer)
+            std.sys.Net.send(peer, std.bytes.of_str(then).view_of()) ?? ()
+        }
+        heard.push((connect, asked))
+        std.sys.Net.close(move peer) ?? ()
+    }
+    heard
+}
+
+fn head_of(peer: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        if (std.sys.Net.recv(peer, mut got) ?? 0) == 0 { break }
+        if std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") { break }
+    }
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+test "a request goes by the proxy in a tunnel, a redirect to another host in one of its own; a refusal is said" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move here) ?? () }
+        let port = std.sys.Net.local_port(here)?.to_u64()
+        let open = "HTTP/1.1 200 Connection established\r\n\r\n"
+        let says: Vec<(str, str)> = [
+            (open.clone(), reply("200 OK", "", "hello")),
+            (open.clone(), reply("302 Found", "Location: http://other.example.test:8080/moved\r\n", "")),
+            (open.clone(), reply("200 OK", "", "moved")),
+            ("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n", ""),
+            ("", ""),
+        ]
+        scope {
+            let a: std.tasks.Task<Vec<(str, str)>, std.tasks.NoError> = fork { a_proxy(here, says) }
+            let by = Proxy { host: "127.0.0.1", port, auth: "bWFkZTp1cA==" }
+            let plain = fetch_by(Request { url: "http://api.example.test/one", timeout_ms: 5000 }, .Some(by.clone()), "")
+            let moved = fetch_by(Request { url: "http://api.example.test/two", headers: [("Authorization", "Bearer made-up")], timeout_ms: 5000 }, .Some(by.clone()), "")
+            let refused = fetch_by(Request { url: "http://api.example.test/three", timeout_ms: 5000 }, .Some(by.clone()), "")
+            let silent = fetch_by(Request { url: "http://api.example.test/four", timeout_ms: 5000 }, .Some(by.clone()), "")
+            let heard = a.join_ok()
+            assert plain.failed == "" && plain.status == 200 && plain.text() == "hello"
+            assert heard[0].0.starts_with("CONNECT api.example.test:80 HTTP/1.1\r\nHost: api.example.test:80\r\n")
+            assert heard[0].0.contains("\r\nProxy-Authorization: Basic bWFkZTp1cA==\r\n")
+            assert heard[0].1.starts_with("GET /one HTTP/1.1\r\n") && !heard[0].1.contains("bWFkZTp1cA==")
+            assert moved.text() == "moved"
+            assert !heard[1].0.contains("made-up") && heard[1].1.contains("Bearer made-up")
+            assert heard[2].0.starts_with("CONNECT other.example.test:8080 ") && !heard[2].1.contains("made-up")
+            assert refused.status == 0 && refused.failed == "CONNECT proxy failed: proxy server responded 407"
+            assert silent.status == 0 && silent.failed == "CONNECT proxy failed: proxy server did not respond"
+        }
+    }
+}
+
+test "this machine's own servers, and NO_PROXY's, are asked straight" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move here) ?? () }
+        let port = std.sys.Net.local_port(here)?
+        scope {
+            let a: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork { standing_in(here, [reply("200 OK", "", "hello")]) }
+            // (nothing listens at port 1)
+            let got = fetch_by(Request { url: "http://127.0.0.1:$port/", timeout_ms: 5000 }, .Some(Proxy { host: "127.0.0.1", port: 1 }), "")
+            let asked = a.join_ok()
+            assert got.text() == "hello" && asked[0].starts_with("GET / ")
+        }
+        let tls = fetch_by(Request { url: "http://api.example.test/", timeout_ms: 5000 }, .Some(Proxy { host: "127.0.0.1", port: 1, tls: true }), "")
+        assert tls.failed == "a proxy spoken to over https can't be gone by here"
+    }
+    assert straight("api.example.test", "other.test, .example.test") == true
+    assert straight("example.test", ".example.test") == false
+    assert straight("API.example.test", "api.example.TEST") && straight("10.1.2.3", "10.1.") && straight("10.1.2.3", "10.*")
+    assert straight("a.b.test", "*b.test") && straight("anything", "*") && !straight("anything", "") && straight("x.localhost", "") && straight("[::1]", "") && straight("127.0.0.53", "") && !straight("127.example.test", "")
+}
+
+test "the first variable that's a proxy's address is the proxy" {
+    let .Some(plain) = proxy_of([("https_proxy", "proxy.test:3128")]) else { assert false; return }
+    assert plain.host == "proxy.test" && plain.port == 3128 && plain.auth == "" && !plain.tls
+    let .Some(told) = proxy_of([("https_proxy", "http://made%40up:w%3Ard@proxy.test/")]) else { assert false; return }
+    assert told.host == "proxy.test" && told.port == 80 && told.auth == std.enc.base64_str(b"made@up:w:rd", .Standard)
+    let .Some(safe) = proxy_of([("https_proxy", "https://proxy.test")]) else { assert false; return }
+    assert safe.tls && safe.port == 443
+    assert proxy_of([("https_proxy", "")]) is .None && proxy_of([("https_proxy", "ftp://proxy.test")]) is .None && proxy_of([("https_proxy", "proxy.test:0")]) is .None && proxy_of([("https_proxy", "socks5://proxy.test")]) is .None
+    let .Some(all) = proxy_of([("http_proxy", "http://last.test"), ("ALL_PROXY", "first.test")]) else { assert false; return }
+    assert all.host == "first.test"
+    // (SOCKS named first: nothing after it is looked at)
+    assert proxy_of([("ALL_PROXY", "socks5://first.test"), ("http_proxy", "http://last.test")]) is .None
+}

@@ -1,0 +1,255 @@
+/// The clusters this host's kubeconfig reaches, for the apps' Kubernetes view: what each serves, a kind's objects, an
+/// object's YAML, what controls it, a pod deleted, objects applied, a pod's log, a command run in a pod. Secrets' values are
+/// never read, and kubectl is only given the arguments made here.
+namespace daemon.machine
+
+pub const KUBE_LOG_TAIL: i64 = 500
+const DEFINITION_S: f64 = 60.0
+const SECRETS_TEMPLATE: str = "go-template={{range .items}}{{.metadata.namespace}}{{\"\\t\"}}{{.metadata.name}}{{\"\\t\"}}{{.type}}{{\"\\t\"}}{{.metadata.creationTimestamp}}{{\"\\t\"}}{{range $$k, $$v := .data}}{{$$k}},{{end}}{{\"\\n\"}}{{end}}"
+
+/// A page's objects in a context, as kubectl gives them; a Secret is only its metadata, type and keys.
+pub fn kube_list(mut k: KubeKept, context: str, p: KubePage, selector: str) -> Vec<str> needs { Runs, daemon.Native } fails { KubeError } {
+    if p.source == "helm" {
+        let said = kube_run(mut k, "helm", ["list", "--all-namespaces", "--output", "json", "--kube-context", context.clone()], 30)?
+        if said == "" { return [] }
+        if !daemon.is_json(said) { fail own_error("helm's list isn't JSON") }
+        return items_of(tidied(said))
+    }
+    if p.source == "secrets" {
+        let out: Vec<str> = []
+        for line in daemon.splitlines(kube_get(mut k, context, ["secrets", "--all-namespaces", "-o", SECRETS_TEMPLATE])?) {
+            let w = std.text.split(line, "\t")
+            if w.len() != 5 { continue }
+            let keys = [x.clone() for x in std.text.split(w[4], ",") if x != ""]
+            out.push("{\"metadata\":{\"namespace\":${daemon.quoted(w[0])},\"name\":${daemon.quoted(w[1])},\"creationTimestamp\":${daemon.quoted(w[3])}},\"type\":${daemon.quoted(w[2])},\"keys\":${daemon.quoted_all(keys)}}")
+        }
+        return out
+    }
+    let args: Vec<str> = [p.resource.clone(), "-o", "json"]
+    if p.namespaced { args.push("--all-namespaces") }
+    if selector != "" { args.push("-l"); args.push(selector.clone()) }
+    let said = kube_get(mut k, context, args)?
+    if said == "" { return [] }
+    if !daemon.is_json(said) { fail own_error("kubectl's list isn't JSON") }
+    items_of(within(said, "items"))
+}
+
+/// The page asked for: one of the view's own by its resource, or a custom resource's by its definition.
+pub fn kube_page(mut k: KubeKept, context: str, key: str, crd: str) -> KubePage needs { Runs, daemon.Native } fails { KubeError } {
+    if kube_page_of(key) is .Some(p) { return p }
+    let name = if crd == "" { key.clone() } else { crd.clone() }
+    if name == "" { fail own_error("a kind's page, or a definition") }
+    let of = "$context\n$name"
+    if k.custom.lookup(of) is .Some(p) { return p.clone() }
+    let said = kube_get(mut k, context, ["customresourcedefinitions", name, "-o", "json"])?
+    if said != "" && !daemon.is_json(said) { fail own_error("kubectl's definition isn't JSON") }
+    let p = custom_page(if said == "" { "{}" } else { said })
+    k.custom.insert(of, p.clone())
+    p
+}
+
+/// A page's columns on a context: a custom resource's are its definition's as this cluster has it, read again each minute.
+pub fn kube_columns(mut k: KubeKept, context: str, p: KubePage, items: Vec<str>) -> Vec<KubeColumn> needs { Runs, daemon.Native } {
+    if p.crd == "" { return p.columns.clone() }
+    let of = "$context\n${p.crd}"
+    let kept = k.definitions.lookup(of) ?? (0.0, "")
+    if daemon.now() - kept.0 >= DEFINITION_S {
+        let said = try { kube_get(mut k, context, ["customresourcedefinitions", p.crd.clone(), "-o", "json"])? } catch { _ => "" }
+        kept = (daemon.now(), if daemon.is_json(said) { "{\"spec\":{\"versions\":${some_words(some_or_none(within(said, "spec.versions")), "[]")},\"additionalPrinterColumns\":${some_words(some_or_none(within(said, "spec.additionalPrinterColumns")), "null")}}}" } else { "" })
+        k.definitions.insert(of, kept.clone())
+    }
+    let version: str = ""
+    for i in items { version = said_true(member(i, "apiVersion")); if version != "" { version = daemon.base_name(version); break } }
+    let printer = if kept.1 == "" { [] } else { printers_of(kept.1, version) }
+    printer_columns(p.namespaced, if printer.len() == 0 { p.printer.clone() } else { printer })
+}
+
+/// Whether a page's CPU and memory could be read, as JSON: null for one that shows none.
+pub fn meters_json(resource: str, m: KubeMeters) -> str {
+    match resource { "pods" => if m.pods is .Some(_) { "true" } else { "false" }, "nodes" => if m.nodes is .Some(_) { "true" } else { "false" }, _ => "null" }
+}
+
+/// The kubeconfig's contexts, and where it is.
+pub fn put_kube_contexts(mut f: daemon.Fields, mut k: KubeKept) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    f.raw("contexts", listed_json(["{\"name\":${daemon.quoted(c.name)},\"server\":${daemon.quoted(c.server ?? "")},\"current\":${c.current},\"local\":${kube_local(c.server ?? "")}}" for c in kube_contexts(mut k) if !c.cluster_only]))
+    let paths = [daemon.tilde(daemon.real(p)) for p in kubeconfig_named() if daemon.is_file(p)]
+    f.text("where", if paths.len() == 0 { words.kube.no_kubeconfig() } else { std.text.join(paths, ", ") })
+}
+
+/// A read that failed: its context gone from the kubeconfig, or why the cluster can't be read.
+pub fn put_failed(mut f: daemon.Fields, mut k: KubeKept, e: KubeError, context: str) needs { Runs, daemon.Native } {
+    if e.removed { f.flag("removed", true); return }
+    let how = kube_signin(mut k, context)
+    f.raw("fault", kube_diagnose(e.said, how).json(e.said))
+}
+
+fn put_connected(mut f: daemon.Fields, mut k: KubeKept, context: str) needs { Runs, daemon.Native } {
+    let said = try { kube_run(mut k, "kubectl", ["--context", context.clone(), "api-resources", "-o", "name"], 30)? } catch { e => { put_failed(mut f, mut k, e, context); return } }
+    let serves = daemon.words_of(said)
+    let spaces: Vec<str> = []
+    let listed = try { kube_get(mut k, context, ["namespaces", "-o", "json"])? } catch { _ => "" }
+    if daemon.is_json(listed) { for n in items_of(within(listed, "items")) { let name = said_raw(within(n, "metadata.name")); if name != "" { spaces.push(name) } } }
+    spaces.sort()
+    let nodes = try { daemon.words_of(kube_get(mut k, context, ["nodes", "-o", "name"])?).len() } catch { _ => 0 }
+    let sections: Vec<str> = []
+    for (title, icon, pages) in kube_sections() {
+        let all = [p.json(p.source == "summary" || p.api == "" || serves.contains(p.api) || serves.contains(p.resource)) for p in pages]
+        sections.push("{\"title\":${daemon.quoted(title)},\"icon\":${daemon.quoted(icon)},\"pages\":${listed_json(all)}}")
+    }
+    f.raw("sections", listed_json(sections))
+    f.raw("namespaces", daemon.quoted_all(spaces))
+    f.int("nodes", nodes.to_i64())
+}
+
+fn put_list(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } fails { KubeError } {
+    let p = kube_page(mut k, context, daemon.text_at(c, "page"), daemon.text_at(c, "crd"))?
+    let items = try { kube_list(mut k, context, p, daemon.text_at(c, "selector"))? } catch { e => { put_failed(mut f, mut k, e, context); return } }
+    let columns = kube_columns(mut k, context, p, items)
+    let m = kube_meters(mut k, context, p.resource)
+    if daemon.text_at(c, "crd") != "" && kube_page_of(daemon.text_at(c, "page")) is .None { f.raw("page", p.json(true)) }
+    f.raw("columns", kube_columns_json(columns))
+    f.raw("rows", kube_rows(items, columns, m, p.resource == "pods"))
+    f.raw("metrics", meters_json(p.resource, m))
+}
+
+fn put_text(mut f: daemon.Fields, text: str, file: str, refs: str) { f.text("text", text); f.text("file", file); f.raw("refs", refs) }
+
+fn put_yaml(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } fails { KubeError } {
+    let p = kube_page(mut k, context, daemon.text_at(c, "page"), daemon.text_at(c, "crd"))?
+    let space = daemon.text_at(c, "namespace")
+    let name = daemon.text_at(c, "name")
+    if p.source == "secrets" || p.source == "helm" {
+        let found: str = ""
+        for i in kube_list(mut k, context, p, "")? { let o = kube_object(i); if found == "" && o.name() == name && o.space() == space { found = i.clone() } }
+        if p.source == "helm" { put_text(mut f, daemon.pretty(if found == "" { "{}" } else { found }), "release.json", "[]"); return }
+        let keys: str = ""
+        for x in items_of(member(found, "keys")) { keys.push("  - ${said_raw(x)}\n") }
+        put_text(mut f, "# Secret $space/$name (${said_raw(member(found, "type"))})\n# ${words.kube.secret_values_hidden()}\nkeys:\n$keys", "secret.yaml", "[]")
+        return
+    }
+    let args: Vec<str> = [p.resource.clone(), name, "-o", "yaml"]
+    if space != "" { args.push("-n"); args.push(space.clone()) }
+    let said = try { kube_get(mut k, context, args)? } catch { e => {
+        if e.removed { f.flag("removed", true); return }
+        let d = kube_diagnose(e.said, KubeSignin {})
+        put_text(mut f, "# ${d.title}: ${d.why}\n", "object.yaml", "[]")
+        return
+    } }
+    put_text(mut f, said, "object.yaml", refs_json(yaml_refs(said, space)))
+}
+
+/// The kinds whose objects a person never made: what controls one of theirs is looked for further up.
+fn climbed(kind: str) -> str { match kind { "ReplicaSet" => "replicasets", "Job" => "jobs", _ => "" } }
+
+fn put_owner(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } {
+    let kind = daemon.text_at(c, "kind")
+    let name = daemon.text_at(c, "name")
+    for _ in 0..3 {
+        if climbed(kind) == "" { break }
+        let said = try { kube_get(mut k, context, [climbed(kind), name.clone(), "-n", daemon.text_at(c, "namespace"), "-o", "json"])? } catch { _ => break }
+        if !daemon.is_json(said) { break }
+        let up = kube_controller(kube_object(said))
+        if said_true(member(up, "kind")) == "" || said_true(member(up, "name")) == "" { break }
+        kind = said_true(member(up, "kind"))
+        name = said_true(member(up, "name"))
+    }
+    f.text("kind", kind)
+    if daemon.opt_text(c, "name") is .Some(_) { f.text("name", name) }
+    f.text("resource", if climbed(kind) == "" { kube_resource(kind) } else { climbed(kind) })
+}
+
+fn put_deleted(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } {
+    let name = daemon.text_at(c, "name")
+    let args = kube_target(context, daemon.text_at(c, "server"))
+    for a in ["delete", "pod", name.clone(), "-n", daemon.text_at(c, "namespace")] { args.push(a.clone()) }
+    if daemon.flag_at(c, "force") { args.push("--grace-period=0"); args.push("--force") } else { args.push("--wait=false") }
+    let said = try { tidied(kube_run(mut k, "kubectl", args, 60)?) } catch { e => words.kube.delete_failed(name, e.last) }
+    f.text("said", if said == "" { words.kube.deleted(name) } else { said })
+}
+
+fn put_applied(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } fails { KubeError } {
+    let manifest = daemon.text_at(c, "manifest")
+    if tidied(manifest) == "" { fail own_error("kube's apply needs a manifest") }
+    let args = kube_target(context, daemon.text_at(c, "server"))
+    for a in ["apply", "-f", "-"] { args.push(a.clone()) }
+    let space = daemon.text_at(c, "namespace")
+    if space != "" { args.push("-n"); args.push(space) }
+    f.text("said", tidied(kube_run(mut k, "kubectl", args, 120, .Some(manifest))?))
+}
+
+fn put_log(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } fails { KubeError } {
+    let space = daemon.text_at(c, "namespace")
+    let name = daemon.text_at(c, "name")
+    if space == "" || name == "" { fail own_error("kube's logs needs a pod's namespace and name") }
+    let tail = daemon.int_at(c, "tail")
+    let args = kube_target(context, daemon.text_at(c, "server"))
+    for a in ["logs", "--tail=${if tail > 0 { tail } else { KUBE_LOG_TAIL }}", "-n", space, name] { args.push(a.clone()) }
+    let container = daemon.text_at(c, "container")
+    if container != "" { args.push("-c"); args.push(container) }
+    if daemon.flag_at(c, "previous") { args.push("--previous") }
+    f.text("text", kube_run(mut k, "kubectl", args, 60)?)
+}
+
+fn put_exec(mut f: daemon.Fields, context: str, c: std.json.Cursor) needs { Runs, daemon.Native } fails { KubeError } {
+    let space = daemon.text_at(c, "namespace")
+    let name = daemon.text_at(c, "name")
+    if space == "" || name == "" { fail own_error("kube's exec needs a pod's namespace and name") }
+    let command = daemon.texts_at(c, "command")
+    if command.len() == 0 { fail own_error("kube's exec needs a command: its argv") }
+    let argv: Vec<str> = [tool_of("kubectl")]
+    for a in kube_target(context, daemon.text_at(c, "server")) { argv.push(a.clone()) }
+    for a in ["exec", "-n", space, name] { argv.push(a.clone()) }
+    let container = daemon.text_at(c, "container")
+    if container != "" { argv.push("-c"); argv.push(container) }
+    argv.push("--")
+    for a in command { argv.push(a.clone()) }
+    let (text, status) = command_ran(argv, daemon.num_at(c, "timeout"))
+    f.text("text", text)
+    f.int("status", status)
+}
+
+fn kube_reply(c: std.json.Cursor) -> daemon.Fields { let f = daemon.Fields.op("kube"); if daemon.opt_text(c, "what") is .Some(w) { f.text("what", w) }; f }
+
+/// What's answered before any cluster's asked: a name kubectl would take for an option, no kubectl, no context, or one that's
+/// gone. `.None`: the cluster may be asked.
+fn kube_barred(c: std.json.Cursor, mut k: KubeKept) -> Option<str> needs { daemon.Away } {
+    let f = kube_reply(c)
+    let bad = option_like(c, ["context", "namespace", "name", "container", "kind", "page", "crd", "selector"])
+    if bad != "" { f.text("error", bad); return .Some(f.finish()) }
+    let missing = missing_dep("kubectl")
+    if missing != "" { f.raw("missing", missing); return .Some(f.finish()) }
+    if daemon.text_at(c, "what") == "contexts" { put_kube_contexts(mut f, mut k); return .Some(f.finish()) }
+    let context = daemon.text_at(c, "context")
+    if context == "" { f.text("error", "kube needs a context"); return .Some(f.finish()) }
+    if kube_removed(mut k, context, daemon.opt_text(c, "server")) { f.flag("removed", true); return .Some(f.finish()) }
+    .None
+}
+
+/// A kube request's answer (Home's is kubehomes.blood's).
+pub fn kube_answer(line: str, mut k: KubeKept) -> Answered needs { daemon.Away } {
+    let c = daemon.cursor(line)
+    if kube_barred(c, mut k) is .Some(said) { return .Line { json: said } }
+    if daemon.text_at(c, "what") == "owner" && daemon.opt_text(c, "kind") is .None { return .Failed { why: "missing resource kind" } }
+    let f = kube_reply(c)
+    try { put_kube(mut f, mut k, daemon.text_at(c, "context"), c)? } catch { e => {
+        let g = kube_reply(c)
+        if e.removed { g.flag("removed", true) } else { g.text("error", e.last) }
+        return .Line { json: g.finish() }
+    } }
+    .Line { json: f.finish() }
+}
+
+fn put_kube(mut f: daemon.Fields, mut k: KubeKept, context: str, c: std.json.Cursor) needs { daemon.Away } fails { KubeError } {
+    match daemon.text_at(c, "what") {
+        "check" => {}
+        "connect" => put_connected(mut f, mut k, context)
+        "list" => put_list(mut f, mut k, context, c)?
+        "yaml" => put_yaml(mut f, mut k, context, c)?
+        "owner" => put_owner(mut f, mut k, context, c)
+        "delete" => put_deleted(mut f, mut k, context, c)
+        "apply" => put_applied(mut f, mut k, context, c)?
+        "logs" => put_log(mut f, mut k, context, c)?
+        "exec" => put_exec(mut f, context, c)?
+        _ => fail own_error("kube takes contexts, check, connect, list, yaml, owner, summary, delete, apply, logs or exec")
+    }
+}

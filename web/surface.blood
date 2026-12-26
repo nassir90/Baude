@@ -1,0 +1,511 @@
+/// What the page calls: Blood's own surface, and the wire's lines in and out.
+namespace web
+
+struct State {
+    model: views.Model
+    surface: ui.web.Surface<views.Msg>
+    dump: str = ""
+    said: views.Said = views.Said {}
+    /// The theme's scene: what its next picture's drawn by, till the page has taken it.
+    scene: Vec<u8> = []
+}
+
+/// `seed`: a random number, which the names it goes by are made from: two tabs with one name take each other's typing for their own.
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool, seed: u64) -> u64 {
+    let model = views.Model.new(seed, true)
+    model.own_sign_in = true
+    // (for this tab only, and emptied as it signs out: page/baude.js)
+    model.app.keep_lists()
+    // (the page mixes see-through colours as a browser does, not in linear light: build.sh)
+    model.look.linear = false
+    model.kit.pictures.page = true
+    std.hot.box_new<State>(State { model: move model, surface: ui.web.Surface.open<views.Msg>(width, height, reduced) })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
+
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind0: u32, mods0: u32, a0: i32, b0: i32, mut header: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.step_ms = now_ns / 1000000
+    let (kind, mods, a, b) = (kind0, mods0, a0, b0)
+    // (a stroke of a finger's that takes a page along is that page's alone)
+    if s.model.strokes(ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, mut s.surface.win) { kind = 0; mods = 0; a = 0; b = 0 }
+    let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, views.draw, views.on)
+    // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
+    for _ in 0..3 {
+        if !views.after(mut s.model, views.FIRST, mut s.surface.win, now_ns) { break }
+        s.surface.win.invalidate()
+        h = s.surface.step_with(mut s.model, now_ns, 0, 0, 0, 0, views.draw, views.on)
+    }
+    ui.web.write_header(h, mut header)
+}
+
+/// A button or a finger went down, by the event's own time.
+@export("app_pressed")
+pub fn pressed(handle: u64, ms: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.pressed_ms = ms
+}
+
+/// The frame is on the page.
+@export("app_drawn")
+pub fn drawn(handle: u64, ms: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.step_ms = ms
+    views.sidebar.drawn(mut s.model, views.FIRST)
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, views.draw, views.on)
+}
+
+/// What the page tells the app. `host` and `data` are one buffer, split at `split`.
+@export("app_tell")
+pub fn tell(handle: u64, what: u32, split: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if what == 10 {
+        let op = std.text.from_utf8_lossy(data[0u64..split.to_u64()])
+        let c = std.json.Cursor.new(data[split.to_u64()..data.len()])
+        if op == "front" { s.model.looked_at(views.FIRST, client.flag_at(c, "on")) }
+        // A notification pressed.
+        if op == "opened" { let id = client.text_at(c, "id"); if id != "" { s.model.open_from(views.FIRST, client.text_at(c, "area"), client.text_at(c, "host"), id) } }
+    }
+    let news = views.told(mut s.model, what, split, data) || what == 10
+    if news { s.surface.win.invalidate() }
+    s.model.tell_outside()
+    news
+}
+
+/// How wide everything is in the page's own faces, in `look.Ruler.learn`'s order. True when it was a ruler's worth.
+@export("app_measured")
+pub fn measured(handle: u64, widths: [f32]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !s.model.look.ruler.take(widths) { return false }
+    s.model.refit()
+    s.model.looks += 1
+    s.surface.win.invalidate()
+    true
+}
+
+/// The time, and a random number for the first call to start ids from.
+@export("app_tick")
+pub fn tick(handle: u64, now_ms: u64, seed: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.app.stir(seed)
+    s.model.app.tick(now_ms)
+    s.model.tell_outside()
+    let due = s.model.woken()
+    if due { s.surface.win.invalidate() }
+    due || s.model.app.out.len() > 0
+}
+
+/// Milliseconds till the app has something to do by itself, if that's sooner than half a second; else 0.
+@export("app_next")
+pub fn next(handle: u64, now_ms: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let at = s.model.next_wake()
+    if at == 0 || at >= now_ms + 500 { return 0u32 }
+    if at <= now_ms { 1u32 } else { (at - now_ms).to_u32() }
+}
+
+/// How many bytes the oldest thing the app asked for takes; 0 when there's nothing.
+@export("app_out")
+pub fn out(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    views.next_out(mut s.model, mut into).to_u32()
+}
+
+/// What the pointer should look like: the numbers of ui.PointerCursor.
+@export("app_shape")
+pub fn shape(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    match s.model.kit.pointer(s.surface.win) { .Default => 0, .Pointer => 1, .Text => 2, .ResizeEW => 3, .ResizeNS => 4 }
+}
+
+/// For the tests: how long the line of JSON is that says what the frame shows (views/dump.blood), and that line.
+@export("app_dump")
+pub fn dump(handle: u64, n: u32, now_ms: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.said.page = s.model.open_chat(views.FIRST)
+    s.dump = views.dump(mut s.said, s.surface.win, n.to_u64(), 0, now_ms, 0, kit.shape_name(s.model.kit.pointer(s.surface.win)))
+    s.dump.len.to_u32()
+}
+
+@export("app_dumped")
+pub fn dumped(handle: u64, mut into: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if into.len() < s.dump.len { return false }
+    for i in 0..s.dump.len { into[i] = s.dump.byte(i) }
+    s.dump = ""
+    true
+}
+
+/// 0 nothing to sign in to, 1 looking, 2 signed out, 3 signing in, 4 signed in.
+@export("app_signed")
+pub fn signed(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    match s.model.app.signed { .NotNeeded => 0, .Checking => 1, .Out => 2, .Busy => 3, .In => 4 }
+}
+
+/// Why the last sign-in didn't work.
+@export("app_sign_error")
+pub fn sign_error(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let why = s.model.app.sign_error.clone()
+    if into.len() >= why.len { for i in 0..why.len { into[i] = why.byte(i) } }
+    why.len.to_u32()
+}
+
+// Reborrow `out` as `out[0u64..len]` so its scope ends before `defer` restores `s`
+// (all `Surface.copy_*` planes hold plain `Copy` values, never views into `s`).
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+/// The next picture for the page to keep (kit.Pictures.next says how it's written); 0 when there's none.
+@export("app_picture")
+pub fn picture(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.kit.pictures.next(mut into).to_u32()
+}
+
+/// One of them is no picture the page can read.
+@export("app_picture_unread")
+pub fn picture_unread(handle: u64, id: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.kit.pictures.unread(id)
+    s.surface.win.invalidate()
+    true
+}
+
+/// Our own text boxes, for the page's keyboard (page/ime.js): their ids on a line; then, when one has the keys, its id, where its caret and the
+/// selection's other end are, and kit.Typing's numbers; and the text round the caret. How many bytes that is.
+@export("app_typing")
+pub fn typing(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let said = ""
+    for id in kit.boxes(s.surface.win) { if said != "" { said.push(",") }; said.push("${id.bits}") }
+    said.push("\n")
+    if kit.typing(s.surface.win) is .Some(t) {
+        let flags = (if t.masked { 2u64 } else { 0u64 }) + (if t.lines { 4u64 } else { 0u64 }) + (if t.raw { 8u64 } else { 0u64 })
+        said.push("${t.id.bits},${t.at.x},${t.at.y},${t.at.h},${t.other.x},${t.other.y},${t.other.h},${t.base},${t.from},${t.to},${t.mark_from},${t.mark_to},${flags}\n")
+        said.push(t.text)
+    }
+    if into.len() >= said.len { for i in 0..said.len { into[i] = said.byte(i) } }
+    said.len.to_u32()
+}
+
+/// Text for the box that has the keys: typed (0), or being composed (1) with its caret at a byte of it.
+@export("app_write")
+pub fn write(handle: u64, what: u32, caret: u32, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = std.text.from_utf8_lossy(data)
+    let ev: ui.Input = if what == 1 { .Preedit { text: move text, cursor_start: caret, cursor_end: caret } } else { .Commit { text: move text } }
+    s.surface.win.input_with(mut s.model, ev, views.draw, views.on)
+    true
+}
+
+/// Whether it's worked with fingers.
+@export("app_touch")
+pub fn touch(handle: u64, yes: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.look.touch != yes { s.model.repaint(look.Look { touch: yes, ..s.model.look.clone() }); s.surface.win.invalidate() }
+    true
+}
+
+/// What a screen reader reads of the page (views.spoken), as JSON: [[id, role, x, y, w, h, name, value]…].
+@export("app_spoken")
+pub fn spoken(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let w = std.json.Writer.with_capacity(8192)
+    w.begin_array()
+    for x in views.spoken(s.surface.win).all {
+        w.begin_array()
+        w.str("${x.id}"); w.u64(x.role.to_u64())
+        for f in [x.at.x, x.at.y, x.at.w, x.at.h] { w.u64(std.num.max<f32>(f, 0.0).to_u64()) }
+        w.str(x.name); w.str(x.value)
+        w.end_array()
+    }
+    w.end_array()
+    written(w.finish(), mut into)
+}
+
+/// How many Backs there are: a narrow window's go from the panel to the chat to the list, and out of what's open over them, a wide one's through what it showed.
+@export("app_step")
+pub fn step(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let w = s.model.windows[0]
+    if !w.narrow() { return w.step.to_u32() }
+    // (what's open over a page is a Back of its own: without one, Back would leave the app)
+    let over: u32 = if s.model.kit.open_now() != "" { 1 } else { 0 }
+    for o in w.over { if !o.going { over += 1 } }
+    over + (if w.at_home { 0u32 } else if w.in_side { 2 } else { 1 })
+}
+
+/// Back, or Forward: whatever has a use for it first, as with the keys. 0 when it's done; 1 when it's Escape's to do, as something's open over a
+/// narrow window; 2 when the page itself is to be shown, a narrow window having no Forward of its own.
+@export("app_go")
+pub fn go(handle: u64, on: bool) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let narrow = s.model.windows[0].narrow()
+    // (what's open over the page takes it, at any width: never the page under it)
+    if s.model.back_to() is .Shut { return 1u32 }
+    if narrow && on { return 2u32 }
+    let msg: views.frame.Msg = if narrow && s.model.back_to() is .Close { .Key(.Shut) } else if narrow { .Home } else { .Key(if on { .Forward } else { .Back }) }
+    s.surface.win.later.push(ui.engine.Later<views.Msg> { due_ns: s.surface.win.now_ns, msg: .In(views.At {}, .Frame(move msg)) })
+    s.surface.win.invalidate()
+    0u32
+}
+
+/// What's open over all of it is moved by hand, whichever way a finger goes: a picture, pulled to the next one.
+@export("app_by_hand")
+pub fn by_hand(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    views.by_hand(s.model)
+}
+
+/// What a finger scrolled stops as it lifts.
+@export("app_no_glide")
+pub fn no_glide(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    views.no_glide(s.model)
+}
+
+/// One page at a time, as on a phone.
+@export("app_narrow")
+pub fn narrow(handle: u64) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.windows[0].narrow()
+}
+
+/// How many wait in the Inbox, for the tab.
+@export("app_waiting")
+pub fn waiting(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !(s.model.app.signed is .In) { return 0u32 }
+    client.waiting_count(s.model.app.hosts, client.InboxState {}).to_u32()
+}
+
+priv fn written(t: str, mut into: [u8]) -> u32 {
+    if into.len() >= t.len { for i in 0..t.len { into[i] = t.byte(i) } }
+    t.len.to_u32()
+}
+
+/// The page shown, for `app_show`; and the window as it is, for `app_kept_back` before the first frame of another day.
+@export("app_page")
+pub fn page(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    written(s.model.page_now(views.FIRST), mut into)
+}
+
+@export("app_kept")
+pub fn kept(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !(s.model.app.signed is .In) { return 0u32 }
+    written(s.model.keep_window(views.FIRST), mut into)
+}
+
+@export("app_kept_back")
+pub fn kept_back(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.kept_window(views.FIRST, std.json.Cursor.new(data))
+    true
+}
+
+/// The page is going, or being loaded again: what's only held is to be kept.
+@export("app_leaving")
+pub fn leaving(handle: u64) {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.app.signed is .In { s.model.app.leaving() }
+}
+
+@export("app_show")
+pub fn show(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.show_kept(views.FIRST, std.json.Cursor.new(data))
+    s.surface.win.invalidate()
+    true
+}
+
+/// The window's title: how long it is, and written once `into` has the room.
+@export("app_title")
+pub fn title(handle: u64, mut into: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let t = s.model.window_title(1)
+    if into.len() >= t.len { for i in 0..t.len { into[i] = t.byte(i) } }
+    t.len.to_u32()
+}
+
+/// Whether the keys are a Mac's.
+@export("app_mac")
+pub fn mac(handle: u64, yes: bool) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.set_mac(yes)
+    true
+}
+
+/// The theme's scene behind the window: how many bytes of commands its next picture is (`app_scene_take` gives them), 0 for none due now,
+/// 1 when the one there was is over. `now`: the clock of frames.
+@export("app_scene")
+pub fn scene_next(handle: u64, now: u64, dense: f32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if s.model.scene_gone().len() > 0 { return 1u32 }
+    let room = s.surface.win.vp()
+    let .Some(due) = s.model.scene_due(views.FIRST, room, now) else { return 0u32 }
+    if due > now { return 0u32 }
+    let .Some(b) = s.model.scene_frame(views.FIRST, room, dense, now) else { return 0u32 }
+    s.scene = move b
+    s.scene.len().to_u32()
+}
+@export("app_scene_take")
+pub fn scene_take(handle: u64, mut into: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if into.len() < s.scene.len() { return false }
+    for i in 0..s.scene.len() { into[i] = s.scene[i] }
+    s.scene = []
+    true
+}
+/// It's on the page: how long it took, in µs; `how` is 1 where the processor drew it, 2 where it can't be drawn at all. Gives back whether the
+/// window is to be drawn again for it.
+@export("app_scene_shown")
+pub fn scene_shown(handle: u64, took: u64, how: u32) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let anew = if how == 2 { s.model.scene_broke(); true } else { s.model.scene_shown(views.FIRST, took, how == 1) }
+    if anew { s.surface.win.invalidate() }
+    anew
+}

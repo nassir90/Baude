@@ -1,0 +1,213 @@
+/// Settings → Operator: how the person's called and drawn everywhere, which machines are theirs, the others there are, and an invitation
+/// made or used.
+namespace views.access
+
+const PORTRAIT: f32 = 64.0
+/// A colour to pick, its ring round it, and how far it is from the next.
+const RING: f32 = 26.0
+const APART: f32 = 4.0
+
+fn me_page(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let m = s.areas.access.me
+    if !m.known || m.old {
+        views.parts.boxed(l, mut v, "card", w) { mut v => note_row(l, mut v, "said", w, if m.old { words.mesh_versions.older() } else { "" }, !m.old && m.home != "", s.kit) }
+        return
+    }
+    let o = m.me ?? wire.Operator {}
+    v.col("me", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v =>
+        views.parts.boxed(l, mut v, "card", w) { mut v =>
+            if m.me is .None { set_up(s, at, mut v, m.busy, w) } else { mine(s, at, mut v, o, w) }
+        }
+        if m.said != "" { sign_line(l, mut v, "said", .DialogError, m.said, l.c.error_color, w) }
+    }
+    if m.me is .Some(_) {
+        let all = m.machines(s.app.hosts)
+        machines_card(s, at, mut v, "machines", words.operators.your_machines(), [x.clone() for x in all if x.operator != ""], w)
+        others_card(s, mut v, m.others, w)
+        machines_card(s, at, mut v, "unclaimed", words.access.unclaimed(), [x.clone() for x in all if x.operator == ""], w)
+    }
+    v.row("invitations", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        kit.button(l, s.kit, mut v, "join", kit.Button { label: words.operators.join(), disabled: m.me is .None, tip: if m.me is .None { words.operators.none_yet() } else { "" } }, msg(at, .Join))
+        if m.me is .Some(_) { kit.button(l, s.kit, mut v, "invite", kit.Button { label: words.operators.invite() }, msg(at, .Invite(""))) }
+    }
+}
+
+/// Nobody yet: a name, and it's done.
+fn set_up(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, busy: bool, w: f32) {
+    let l = s.look
+    let name = typed(s, .Name)
+    let go = std.f32.ceil(l.wide(words.operators.set_up(), kit.TEXT)) + 28.0
+    let field = w - 34.0 - PORTRAIT - 16.0 - go - 8.0
+    v.row("who", ui.Box { w: .Fixed(w - 2.0), h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        let disc = v.style(ui.Style { corners: .Circle, bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+        v.row("face", ui.Box { w: .Fixed(PORTRAIT), h: .Fixed(PORTRAIT), align: .Center, justify: .Center, style: disc }) { mut v => kit.icon(l, mut v, "icon", .Operator, 28.0, kit.dim(l)) }
+        v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            typing(s, at, mut v, "field", .Name, words.common.name(), field)
+            kit.button(l, s.kit, mut v, "go", kit.Button { label: words.operators.set_up(), kind: .Suggested, w: go, busy, disabled: name == "" }, msg(at, .Named))
+        }
+    }
+}
+
+/// The colours to pick from, with the one that's theirs where it isn't among them.
+fn colours(now: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in client.OPERATOR_COLORS { out.push(c.clone()) }
+    if now != "" && !out.any(|c| c.lower() == now.lower()) { out.push(now.clone()) }
+    out
+}
+
+fn mine(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, o: wire.Operator, w: f32) {
+    let l = s.look
+    // (kept with Enter, or with this once it's another)
+    let other = typed(s, .Name) != "" && typed(s, .Name) != o.name
+    let keep = if other { std.f32.ceil(l.wide(words.common.save(), kit.TEXT)) + 24.0 } else { 0.0 }
+    let field = w - 34.0 - PORTRAIT - 16.0 - (if other { keep + 8.0 } else { 0.0 })
+    v.row("who", ui.Box { w: .Fixed(w - 2.0), h: .Hug, gap: 16.0, align: .Center, pad: ui.Insets.all(16.0) }) { mut v =>
+        kit.person(l, s.kit, mut v, "face", o.name, kit.person_colour(o.id, o.color), PORTRAIT, views.face_key(o.picture))
+        v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            typing(s, at, mut v, "field", .Name, words.common.name(), field)
+            if other { kit.button(l, s.kit, mut v, "save", kit.Button { label: words.common.save(), kind: .Suggested, w: keep, busy: s.areas.access.me.busy }, msg(at, .Named)) }
+        }
+    }
+    views.parts.rule(l, mut v, "rule colour")
+    let all = colours(o.color)
+    let one = RING + APART
+    let wide = one * all.len().to_f32()
+    let room = w - 26.0 - 90.0
+    let across = std.num.max<u64>(if wide <= room { all.len() } else { (all.len() + 1) / 2 }, 1)
+    // (the last disc ends where the field does, its ring's room outside that)
+    v.row("colour", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, pad: ui.Insets { left: 12.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
+        kit.text(l, mut v, "title", words.operators.color(), kit.TEXT, kit.ink(l))
+        v.space()
+        swatches(l, at, mut v, all, o.color, across)
+    }
+    views.parts.rule(l, mut v, "rule picture")
+    let choose = words.operators.choose_picture()
+    let remove = words.bot_settings.remove_picture()
+    let photo = o.picture != ""
+    let rw = if photo { little_w(l, remove) } else { 0.0 }
+    let cw = little_w(l, choose)
+    views.parts.row(l, mut v, "picture", w, words.inbox.picture(), "", 0.0, |mut v| {}, cw + (if photo { rw + 12.0 } else { 0.0 }), |mut v| {
+        // (a row's end has 6 between its things, and these want 12)
+        if photo { little(l, mut v, "none", remove, false, msg(at, .NoPhoto)); v.rect("apart", ui.Box { w: .Fixed(0.0), h: .Fixed(1.0) }) }
+        little(l, mut v, "choose", choose, false, msg(at, .Photo))
+    })
+}
+
+fn swatches(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, all: Vec<str>, now: str, across: u64) {
+    let one = RING + APART
+    v.col("lines", ui.Box { w: .Fixed(one * across.to_f32() - APART), h: .Hug, gap: 4.0 }) { mut v =>
+        for n in 0..(all.len() + across - 1) / across {
+            v.row_ix(n, ui.Box { h: .Hug, gap: APART }) { mut v => for i in n * across..std.num.min<u64>((n + 1) * across, all.len()) { swatch(l, at, mut v, all[i], all[i].lower() == now.lower()) } }
+        }
+    }
+}
+
+/// One colour: a disc, with a ring round the one that's theirs.
+fn swatch(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, c: str, on: bool) {
+    let ink = kit.hex(c) ?? kit.dim(l)
+    let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if on { kit.ink(l) } else { ui.Color.clear() }), hover_border: .Some(if on { kit.ink(l) } else { kit.glaze(l, l.c.window_fg_color, 0.25) }) })
+    let disc = v.style(ui.Style { corners: .Circle, bg: .Some(ink) })
+    v.row("colour ${c}", ui.Box { w: .Fixed(RING), h: .Fixed(RING), align: .Center, justify: .Center, style: ring }) { mut v => v.rect("disc", ui.Box { w: .Fixed(RING - 8.0), h: .Fixed(RING - 8.0), style: disc }) }
+    v.on_click(msg(at, .Color(c.clone())))
+    v.describe(if on { ui.SELECTED } else { 0u8 }, "${words.operators.color()} ${c}")
+}
+
+fn machines_card(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, name: str, all: Vec<client.MeshMachine>, w: f32) {
+    if all.is_empty() { return }
+    let l = s.look
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, }) { mut v =>
+        heading(l, mut v, "head", name, w, 3.0)
+        views.parts.boxed(l, mut v, "card", w) { mut v =>
+            for i in 0..all.len() {
+                let x = all[i]
+                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                let yours = x.operator != ""
+                let label = words.operators.claim()
+                let end = if yours { 0.0 } else { little_w(l, label) }
+                let side = kit.icon_size(l, 16.0)
+                views.parts.row(l, mut v, "machine ${x.id}", w, x.name, x.said, side, |mut v| { kit.icon(l, mut v, "icon", .Computer, 16.0, kit.ink(l)) }, end, |mut v| {
+                    if x.busy { kit.spinner(l, s.kit, mut v, "busy", 16.0, kit.dim(l)) } else { little(l, mut v, "claim", label, false, msg(at, .Claim(x.id.clone()))) }
+                })
+            }
+        }
+    }
+}
+
+fn others_card(s: views.Model, mut v: ui.View<views.Msg>, all: Vec<wire.Operator>, w: f32) {
+    if all.is_empty() { return }
+    let l = s.look
+    v.col("others", ui.Box { w: .Fixed(w), h: .Hug, }) { mut v =>
+        heading(l, mut v, "head", words.operators.others(), w, 3.0)
+        views.parts.boxed(l, mut v, "card", w) { mut v =>
+            for i in 0..all.len() {
+                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                let on = client.machines_named(s.app.hosts, all[i].machines)
+                views.parts.row(l, mut v, "operator ${all[i].id}", w, all[i].name, std.text.join(on, ", "), FACE, |mut v| { face(s, mut v, all[i].id, all[i].name, .SystemUsers, FACE) }, 0.0, |mut v| {})
+            }
+        }
+    }
+}
+
+// ---- its dialogs
+
+/// Somebody new: which host they're let on to and how far, then a code for them.
+fn invite_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(i) = s.areas.access.me.invite else { return }
+    let host = host_name(s, i.host)
+    let many: u64 = 0
+    for h in s.app.hosts { if h.there() && !h.phone && h.info.operator != "" { many += 1 } }
+    let heading = words.operators.invite()
+    views.parts.alert(l, s.kit, mut v, room, if heading.ends_with("…") { heading[0..heading.len - 3].clone() } else { heading.clone() }, |mut v, w: f32| {
+        invite_form(s, at, mut v, i, host, many, w)
+    }, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "close", if i.code != "" { words.common.done() } else { words.common.cancel() }, .Plain, each, msg(at, .Close))
+        views.parts.answer(s, mut v, "make", words.operators.invite_code(), .Suggested, each, msg(at, .AskInvite), i.busy || i.code != "")
+    }, 2)
+}
+
+/// Somebody else's invitation, pasted.
+fn join_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(j) = s.areas.access.me.join else { return }
+    views.parts.alert(l, s.kit, mut v, room, words.operators.invite_code(), |mut v, w: f32| {
+        join_form(s, at, mut v, j, w)
+    }, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "close", words.common.cancel(), .Plain, each, msg(at, .Close))
+        views.parts.answer(s, mut v, "join", words.operators.join_do(), .Suggested, each, msg(at, .AskJoin), j.busy || typed(s, .Code) == "")
+    }, 2)
+}
+
+fn invite_form(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: client.Invite, host: str, many: u64, w: f32) {
+    let l = s.look
+    v.col("form", ui.Box { w: .Fixed(w), gap: 12.0 }) { mut v =>
+        views.parts.boxed(l, mut v, "picks", w) { mut v =>
+            views.parts.row(l, mut v, "host", w, words.new_session.host(), "", 0.0, |mut v| {}, views.parts.drop_w(l, host, 180.0), |mut v| { views.parts.drop(s, mut v, "host", words.new_session.host(), host, views.menu(at, .Access, "to"), many < 2, 0.0, 180.0) })
+            views.parts.rule(l, mut v, "rule")
+            views.parts.row(l, mut v, "level", w, words.operators.invite_level(host), i.level.means(), 0.0, |mut v| {}, views.parts.drop_w(l, i.level.name()), |mut v| { views.parts.drop(s, mut v, "level", words.operators.invite_level(host), i.level.name(), views.menu(at, .Access, "invited")) })
+        }
+        if i.said != "" { sign_line(l, mut v, "said", .DialogError, i.said, l.c.error_color, w) }
+        if i.code != "" {
+            let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.05)), radius: 8.0 })
+            v.col("code", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0), style: ground }) { mut v =>
+                v.row("top", ui.Box { h: .Hug, align: .Center }) { mut v =>
+                    kit.text(l, mut v, "name", words.operators.invite_code(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+                    v.space()
+                    kit.button(l, s.kit, mut v, "copy", kit.Button { label: words.common.copy(), icon: .EditCopy, small: true }, msg(at, .Copy(i.code.clone())))
+                }
+                views.parts.para(l, mut v, "text", i.code, 11.0, kit.ink(l), w - 24.0, look.MONO)
+                views.parts.para(l, mut v, "until", words.operators.invite_until(client.clock_ahead(i.until, secs(s), s.app.zone)), views.parts.ABOUT, kit.dim(l), w - 24.0)
+            }
+        }
+    }
+}
+
+fn join_form(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, j: client.Joining, w: f32) {
+    let l = s.look
+    v.col("form", ui.Box { w: .Fixed(w), gap: 12.0 }) { mut v =>
+        typing(s, at, mut v, "code", .Code, words.operators.invite_code(), w)
+        if j.said != "" { sign_line(l, mut v, "said", .DialogError, j.said, l.c.error_color, w) }
+    }
+}

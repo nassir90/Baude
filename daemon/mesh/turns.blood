@@ -1,0 +1,153 @@
+/// What the mesh says is to be done, done on the host's streams: once a turn of the loop, after whatever told it something.
+namespace daemon.mesh
+
+/// A wire of the mesh's, and the stream it's on.
+struct WireOn { wire: u64, stream: u64, ssh: bool = false }
+/// A connection served here for a member.
+struct ServedOn { here: u64, conn: u64 }
+
+fn clock(mut h: daemon.Host) {
+    h.mesh.m.wall = h.now
+    h.mesh.m.now = h.mono.to_f64() / 1000.0
+    h.mesh.m.ruled = [g.who[8..g.who.len].clone() for g in h.core.access.grants if g.who.starts_with("machine:")]
+}
+
+fn stream_of(h: daemon.Host, wired: u64) -> u64 {
+    if h.mesh.wires.find_index({ w => w.wire == wired }) is .Some(i) { h.mesh.wires[i].stream } else { 0 }
+}
+fn conn_of(h: daemon.Host, here: u64) -> u64 {
+    if h.mesh.served.find_index({ s => s.here == here }) is .Some(i) { h.mesh.served[i].conn } else { 0 }
+}
+
+/// Once a turn, before the loop waits: whatever's been said since goes out, and the next look's set.
+pub fn turn(mut h: daemon.Host) needs { daemon.Here } {
+    if !h.mesh.ready { return }
+    clock(mut h)
+    // (a stranger's line that has no end)
+    let long = [w.wire for w in h.mesh.wires if h.mesh.m.meeting(w.wire) && h.unread(w.stream) > MEET_LINE_MAX]
+    for w in long { h.mesh.m.too_long(w) }
+    for round in 0..64 {
+        let any = false
+        while h.mesh.m.todo.len() > 0 {
+            any = true
+            for what in move std.mem.take(mut h.mesh.m.todo) { act(mut h, move what) }
+        }
+        // (a served connection's lines are made only as its link has room for them)
+        for i in 0..h.mesh.served.len() {
+            let ServedOn { here, conn } = h.mesh.served[i].clone()
+            while h.waiting(conn) && h.mesh.m.room(here) {
+                let .Some(line) = h.taken(conn) else { break }
+                h.mesh.m.says(here, line)
+            }
+        }
+        for i in 0..h.mesh.wires.len() {
+            let WireOn { wire: wired, stream, .. } = h.mesh.wires[i].clone()
+            let out = std.bytes.Bytes.new()
+            h.mesh.m.fill(wired, h.pending(stream), mut out)
+            if out.len() > 0 { any = true; h.write(stream, out.view_of()) }
+        }
+        if !any { break }
+    }
+    if h.mesh.m.news {
+        h.mesh.m.news = false
+        h.mesh.newest = newest_of(h)
+        h.info_changed()
+        told(mut h)
+    }
+    // (who a member acts for is what its level goes by)
+    if h.mesh.m.cards_new { h.mesh.m.cards_new = false; daemon.core.rules_changed(mut h) }
+    if h.mesh.m.stopped { return }
+    let wait = std.num.max(h.mesh.m.due() - h.mesh.m.now, 0.0)
+    h.after(.Mesh, "due", (std.num.min(wait, 60.0) * 1000.0).to_u64() + 1)
+}
+
+fn act(mut h: daemon.Host, move what: MeshDo) needs { daemon.Here } {
+    match move what {
+        .Ssh { wire: w, dest, strict } => {
+            let stream = h.child(.Mesh, "wire", daemon.Command { argv: ssh_argv(h.env("BAUDE_SSH"), dest, strict), input: true })
+            h.mesh.wires.push(WireOn { wire: w, stream, ssh: true })
+            // (its hello goes at once: it waits in the pipe while ssh connects)
+            h.mesh.m.wire_opened(w)
+        }
+        .Socket { wire: w, path } => {
+            h.mesh.looking.push(w)
+            let _ = h.job("socket", .Mesh { work: .Socket { wire: w, path } })
+        }
+        .Address { wire: w, at } => {
+            let stream = h.dial(.Mesh, "wire", at, false)
+            h.mesh.wires.push(WireOn { wire: w, stream })
+        }
+        .Write { wire: w, text } => h.write(stream_of(h, w), text)
+        .Close { wire: w } => {
+            let s = stream_of(h, w)
+            h.mesh.looking.retain({ x => x != w })
+            h.mesh.wires.retain({ x => x.wire != w })
+            // (what it's been told is read before it's gone)
+            if s != 0 { h.close_input(s); h.mesh.ending.push((s, h.mono + CLOSING_MS)) }
+        }
+        .End { wire: w } => {
+            let s = stream_of(h, w)
+            h.mesh.looking.retain({ x => x != w })
+            h.mesh.wires.retain({ x => x.wire != w })
+            if s != 0 { h.end(s) }
+        }
+        .Pause { wire: w } => h.pause(stream_of(h, w))
+        .Resume { wire: w } => h.resume(stream_of(h, w))
+        .Serve { here, origin } => {
+            let sender = if origin.sender is .Some(s) { s.write() } else { "" }
+            let most: daemon.core.Level = if origin.most == "" { .HostWrite } else { daemon.core.Level.of(origin.most) }
+            let conn = h.serve(.Mesh, "", daemon.Origin { member: origin.member.clone(), verified: origin.verified, operator: origin.operator.clone(), acting: origin.acting.clone(), most, sender })
+            h.mesh.served.push(ServedOn { here, conn })
+        }
+        .Given { here, line } => { let conn = conn_of(h, here); if conn != 0 { h.given(conn, line) } }
+        .HangUp { here } => {
+            let conn = conn_of(h, here)
+            h.mesh.served.retain({ s => s.here != here })
+            if conn != 0 { h.hang_up(conn) }
+        }
+        .Opened { here } => part_told(mut h, here, .Opened)
+        .Line { here, line } => part_told(mut h, here, .Line { text: move line })
+        .Closed { here, why } => part_told(mut h, here, if why == "" { .Closed } else { .Failed { why: move why } })
+        .Keep { file, text } => h.keep("${h.dir}/$file", text)
+        .KeepSecret { file, text } => {
+            h.put(.Whole { path: "${h.dir}/$file", bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0o600 })
+        }
+        .Admit { operator, level, member, by } => {
+            if by != "" { return daemon.core.admit(mut h, operator, daemon.core.Level.of(level), member, by) }
+            // (come by ssh: its user has a shell here. That's this machine alone, not all of its operator's; and one that has a
+            // level by its own name keeps it, a lower one too)
+            let owner = h.core.access.owner.clone()
+            if !h.core.access.grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:$member" }) { daemon.core.admit(mut h, "", daemon.core.Level.of(level), member, owner) }
+        }
+        .Unlinked { member, by } => daemon.core.unlinked(mut h, member, by)
+        .Joined { token, why } => joined(mut h, token, why)
+        .Log { text } => std.sys.Stdio.eprintln(text)
+    }
+}
+
+/// How long a connection told why it's turned away has to read it.
+const CLOSING_MS: u64 = 2000
+
+/// ssh to a host's `baude-headless connect`: a connection of its own, kept for days, not one shared with an app's (whose
+/// bytes it would wait behind, and with whose end it would go), compressed: it's JSON.
+pub fn ssh_argv(given: str, dest: str, strict: bool) -> Vec<str> {
+    let out = [if given == "" { "ssh" } else { given.clone() }, "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "Compression=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"].to_vec()
+    if strict { out.push("-o"); out.push("StrictHostKeyChecking=yes") }
+    out.push("--")
+    out.push(dest.clone())
+    out.push("~/.local/bin/baude-headless connect")
+    out
+}
+
+/// Why a socket isn't one to connect to: it, and the folder it's in, must be this user's own, and nobody else's to write.
+/// "" for one that is.
+pub fn not_own_socket(path: str) -> str needs { std.sys.Fs, daemon.Native } {
+    let dir = daemon.parent(path)
+    let bad = "$path isn't this user's own: not connected to"
+    let folder: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(dir)?) } catch { _ => .None }
+    let .Some(folder) = folder else { return daemon.os_text(std.sys.io(.NotFound, dir), dir) }
+    let mine = daemon.Native.uid().to_i64()
+    let owner = daemon.Native.owner(daemon.c(path).view_of())
+    if owner < 0 { return daemon.os_text(std.sys.io(.NotFound, path), path) }
+    if owner != mine || daemon.Native.owner(daemon.c(dir).view_of()) != mine || (folder.mode & 0o022) != 0 || !(folder.kind is .Dir) { bad } else { "" }
+}

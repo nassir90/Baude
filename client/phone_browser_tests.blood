@@ -1,0 +1,47 @@
+/// A Bot's browser on the phone (phone_browser.blood): what its host's told, and its requests carried.
+namespace client_tests
+
+const PHONE_HELLO: str = "{\"is\":\"hello\",\"host\":\"here\",\"bot\":\"b1\"}"
+
+fn said_since(a: client.App, n: u64) -> str { let o = ""; for i in n..a.out.len() { o.push(a.out[i].data); o.push("\n") }; o }
+
+fn phone_served() -> client.App {
+    let a = joined()
+    a.shell_says("phone_browser", PHONE_HELLO)
+    let said = last(a)
+    assert said.contains("\"op\":\"emission_serve\"") && said.contains("\"bot\":\"b1\"") && said.contains("\"on\":true")
+    a.phone_served(client.Reply { area: .Browser, tag: "phone serve b1", host: "here", op: "emission_serving", body: "{}" })
+    assert last(a) == "{\"do\":\"serving\",\"on\":true}"
+    a
+}
+
+test "its Bot's requests go to the phone's browser, and its answers back" {
+    let a = phone_served()
+    a.line("here", "{\"op\":\"emission_call\",\"id\":\"c7\",\"bot\":{\"id\":\"b1\"},\"call\":{\"op\":\"find\",\"query\":\"a \\\"b\\\"\"}}")
+    assert last(a) == "{\"do\":\"call\",\"id\":\"c7\",\"call\":{\"op\":\"find\",\"query\":\"a \\\"b\\\"\"}}"
+    a.shell_says("phone_browser", "{\"is\":\"answer\",\"id\":\"c7\",\"result\":{\"found\":[1]}}")
+    assert last(a) == "{\"op\":\"emission_answer\",\"id\":\"c7\",\"result\":{\"found\":[1]}}"
+    a.shell_says("phone_browser", "{\"is\":\"answer\",\"id\":\"c8\",\"error\":\"no tab\"}")
+    assert last(a) == "{\"op\":\"emission_answer\",\"id\":\"c8\",\"error\":\"no tab\"}"
+}
+
+test "another Bot's request, and one with no browser open, are answered as closed" {
+    let both = [phone_served(), joined()]
+    for a in mut both {
+        let n = a.out.len()
+        a.line("here", "{\"op\":\"emission_call\",\"id\":\"c9\",\"bot\":{\"id\":\"b2\"},\"call\":{\"op\":\"tabs\"}}")
+        let said = said_since(a, n)
+        assert said.contains("\"op\":\"emission_answer\"") && said.contains("\"error\":") && !said.contains("\"do\":\"call\"")
+    }
+}
+
+test "closed, its host's told what the Bot wasn't yet; shown on another phone, it says so here" {
+    let a = phone_served()
+    a.shell_says("phone_browser", "{\"is\":\"bye\",\"urls\":[\"https://a.test/\"],\"note\":\"by hand\"}")
+    a.shell_says("phone_browser", "{\"is\":\"gone\",\"bot\":\"b1\"}")
+    let off = last(a)
+    assert off.contains("\"on\":false") && off.contains("https://a.test/") && off.contains("\"note\":\"by hand\"")
+    let b = phone_served()
+    b.line("here", "{\"op\":\"emission_unserved\",\"bot\":\"b1\",\"why\":\"elsewhere\"}")
+    assert last(b) == "{\"do\":\"serving\",\"on\":false,\"said\":\"elsewhere\"}"
+}

@@ -1,0 +1,422 @@
+/// The dialogs over a task's page: its name, deleting it, running it with its inputs filled, adding a trigger, changing its inputs, and
+/// binding a variable. What's in each is `client.TaskDialog`'s; the boxes typed in are kept here, beside it.
+namespace views.tasks
+
+/// A box to type in, by what it's for.
+struct Box { key: str, e: kit.Edit }
+
+/// Something done in a dialog.
+pub enum Put {
+    Box(str, ui.InputEvent)
+    Blink(str, u64)
+    /// A yes or no input; a choice's.
+    Tick(u64)
+    Choose(u64, str)
+    Push(bool)
+    AtTime(bool)
+    Hours(bool)
+    Step(i64)
+    Day(u64)
+    Fill(u64, str)
+    AddInput
+    DropInput(u64)
+    Kind(u64, wire.TaskFieldType)
+    Pick(wire.TaskChoice)
+    Effort(str)
+    Clear
+    Send
+    Cancel
+}
+
+const NARROW: f32 = 300.0
+const WIDE_ONE: f32 = 420.0
+const MARGIN: f32 = 24.0
+const INPUT: f32 = 34.0
+const OFFERED: f32 = 260.0
+
+fn opened(s: views.Model, at: views.At) -> Option<views.Over> { for o in s.windows[s.window(at)].over { if o.area is .Tasks && o.kind is .Dialog && o.at == at { return .Some(o.clone()) } }; .None }
+
+/// A dialog's been made: over the window, its first box with the keys.
+fn form_opened(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let .Some(d) = s.seats[i].tasks.t.dialog else { return }
+    s.seats[i].tasks.boxes.clear()
+    let wide = d.kind is .Run | .Bind
+    if opened(s, at) is .None { s.open(at, views.Over { area: .Tasks, kind: .Dialog, what: "form", w: if wide { WIDE_ONE } else { NARROW } }) }
+    form_now(mut s, at)
+    let first = if s.seats[i].tasks.boxes.len() > 0 { s.seats[i].tasks.boxes[0].key.clone() } else { "" }
+    if first != "" {
+        s.seats[i].tasks.boxes[0].e.select_all()
+        to_box(mut s, at, first)
+    }
+}
+
+/// Where a box is, to give it the keys.
+fn to_box(mut s: views.Model, at: views.At, key: str) {
+    let .Some(o) = opened(s, at) else { return }
+    let all = views.place_over(o).child("in").child("all")
+    let within = if key.starts_with("v") { all.child("rows") } else { all }
+    s.focus(at.window, within.child("line ${key}").child("box ${key}").child("in").child("text"))
+}
+
+/// The dialog as it stands: gone once its host has taken it, a box for each thing typed in, with what's there.
+fn form_now(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let want: Vec<(str, str, f32)> = []
+    let gone = true
+    if s.seats[i].tasks.t.dialog is .Some(d) { gone = false; want = typed_in(d) }
+    if gone {
+        if s.is_open(at, .Tasks, "form") { let _ = s.shut(at) }
+        return
+    }
+    let l = s.look.clone()
+    let boxes = std.mem.replace(mut s.seats[i].tasks.boxes, [])
+    boxes.retain(|b| wanted(want, b.key))
+    for n in 0..want.len() { box_now(mut boxes, want[n].0, want[n].1, want[n].2, l) }
+    s.seats[i].tasks.boxes = move boxes
+}
+
+fn wanted(want: Vec<(str, str, f32)>, key: str) -> bool { for x in want { if x.0 == key { return true } }; false }
+
+fn box_now(mut boxes: Vec<Box>, key: str, text: str, w: f32, l: look.Look) {
+    let k = boxes.find_index(|b| b.key == key) ?? boxes.len()
+    if k == boxes.len() { boxes.push(Box { key: key.clone(), e: kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves, mac: l.mac }) }) }
+    if boxes[k].e.text != text { boxes[k].e.set(text) }
+    let line = l.line(kit.TEXT)
+    boxes[k].e.shape = kit.edit.Shape { width: w - 2.0, size: kit.TEXT, pad_x: 10.0, pad_y: std.num.max<f32>(std.f32.round((INPUT - 2.0 - line) / 2.0), 2.0), least: INPUT - 2.0, most: INPUT - 2.0, ground: .Some(l.c.view_bg_color) }
+    boxes[k].e.fit(l)
+}
+
+/// What's typed in a dialog: each box's key, its words and its width.
+fn typed_in(d: client.TaskDialog) -> Vec<(str, str, f32)> {
+    let w = NARROW - MARGIN * 2.0
+    let out: Vec<(str, str, f32)> = []
+    match d.kind {
+        .Change => out.push(("name", d.name.clone(), w))
+        .Run => for n in 0..std.num.min<u64>(d.task.form.len(), d.values.len()) { if d.values[n] is .Text(t) { if !(d.task.form[n].r#type is .Choice) { out.push(("v${n}", t.clone(), 150.0)) } } }
+        .Trigger => {
+            if d.push { out.push(("repo", d.repo.clone(), w)); out.push(("branch", d.branch.clone(), w)) }
+            else if d.at_time { out.push(("at", d.at.clone(), 90.0)) } else { out.push(("amount", d.amount.clone(), 56.0)) }
+        }
+        .Inputs => for n in 0..d.inputs.len() {
+            out.push(("n${n}", d.inputs[n].name.clone(), w - 6.0 - views.work.WIDE - 6.0 - 100.0))
+            if d.inputs[n].kind is .Choice { out.push(("c${n}", d.inputs[n].choices.clone(), w)) }
+            out.push(("d${n}", d.inputs[n].start.clone(), w))
+        }
+        .Bind => out.push(("bind", d.typed.clone(), WIDE_ONE - MARGIN * 2.0))
+        .Delete => {}
+    }
+    out
+}
+
+/// What a box has now, put where it belongs.
+fn wrote(mut d: client.TaskDialog, key: str, move text: str) {
+    let n = try { std.num.parse_i64(key[1..key.len])?.to_u64() } catch { _ => 999999 }
+    match key {
+        "name" => d.name = move text
+        "at" => d.at = move text
+        "amount" => d.amount = move text
+        "repo" => d.repo = move text
+        "branch" => d.branch = move text
+        "bind" => d.type_binding(text)
+        _ => {
+            if key.starts_with("v") && n < d.values.len() { d.values[n] = .Text(move text) }
+            else if n < d.inputs.len() { if key.starts_with("n") { d.inputs[n].name = move text } else if key.starts_with("c") { d.inputs[n].choices = move text } else { d.inputs[n].start = move text } }
+        }
+    }
+}
+
+fn put(mut s: views.Model, at: views.At, move p: Put, mut cmds: ui.Cmds<views.Msg>) -> client.Did {
+    let i = s.seat(at)
+    match move p {
+        .Box(key, e) => return typed(mut s, at, key, move e, mut cmds)
+        .Blink(key, now_ns) => {
+            let l = s.look.clone()
+            s.seats[i].tasks.clock = std.num.max<u64>(s.seats[i].tasks.clock, now_ns)
+            if s.seats[i].tasks.boxes.find_index(|b| b.key == key) is .Some(k) { s.seats[i].tasks.boxes[k].e.tick(l, now_ns); blink(mut s, at, k, mut cmds) }
+        }
+        .Send => return s.seats[i].tasks.t.submit(s.app.hosts)
+        .Clear => return s.seats[i].tasks.t.unbind(s.app.hosts)
+        .Cancel => s.seats[i].tasks.t.close_dialog()
+        x => {
+            let .Some(d) = std.mem.take(mut s.seats[i].tasks.t.dialog) else { return client.Did.none() }
+            set(mut d, move x)
+            s.seats[i].tasks.t.dialog = .Some(move d)
+        }
+    }
+    client.Did.none()
+}
+
+fn set(mut d: client.TaskDialog, move p: Put) {
+    match move p {
+        .Tick(n) => if n < d.values.len() { let on = d.values[n] == client.FormValue.On(true); d.values[n] = .On(!on) }
+        .Choose(n, x) => if n < d.values.len() { d.values[n] = .Text(move x) }
+        .Push(on) => d.pick_push(on)
+        .AtTime(on) => d.at_time = on
+        .Hours(on) => { d.hours = on; d.step(0) }
+        .Step(by) => d.step(by)
+        .Day(n) => if n < d.days.len() { d.days[n] = !d.days[n] }
+        .Fill(n, x) => if n < d.fills.len() { d.fills[n] = move x }
+        .AddInput => d.inputs.push(client.InputEdit {})
+        .DropInput(n) => { let _ = d.inputs.try_remove(n) }
+        .Kind(n, k) => if n < d.inputs.len() { d.inputs[n].kind = k }
+        .Pick(c) => d.pick_binding(c)
+        .Effort(x) => d.effort = move x
+        _ => {}
+    }
+}
+
+fn blink(mut s: views.Model, at: views.At, k: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let key = s.seats[i].tasks.boxes[k].key.clone()
+    let now_ns = s.seats[i].tasks.clock
+    if s.seats[i].tasks.boxes[k].e.next() is .Some(d) { cmds.after(d, msg(at, .In(.Blink(move key, now_ns + d.ns.to_u64())))) }
+}
+
+fn typed(mut s: views.Model, at: views.At, key: str, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> client.Did {
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].tasks.boxes.find_index(|b| b.key == key) else { return client.Did.none() }
+    let l = s.look.clone()
+    s.seats[i].tasks.clock = std.num.max<u64>(s.seats[i].tasks.clock, e.time_ns)
+    let did = s.seats[i].tasks.boxes[k].e.apply(l, move e)
+    let again = false
+    match move did {
+        .Changed => again = true
+        .Send => return s.seats[i].tasks.t.submit(s.app.hosts)
+        .Escape => { s.seats[i].tasks.t.close_dialog(); return client.Did.none() }
+        .Copy { text, cut } => { s.app.call(.Tasks, at.tag("copied"), .Copy, text); again = cut }
+        .Paste => s.app.call(.Tasks, at.tag("paste ${key}"), .Paste, "")
+        .Tab { back } => {
+            let n = s.seats[i].tasks.boxes.len()
+            let to = s.seats[i].tasks.boxes[(k + if back { n - 1 } else { 1 }) % n].key.clone()
+            to_box(mut s, at, to)
+        }
+        _ => {}
+    }
+    if again { put_down(mut s, i, k) }
+    blink(mut s, at, k, mut cmds)
+    client.Did.none()
+}
+
+fn put_down(mut s: views.Model, i: u64, k: u64) {
+    let text = s.seats[i].tasks.boxes[k].e.value()
+    let key = s.seats[i].tasks.boxes[k].key.clone()
+    let .Some(d) = std.mem.take(mut s.seats[i].tasks.t.dialog) else { return }
+    wrote(mut d, key, move text)
+    s.seats[i].tasks.t.dialog = .Some(move d)
+}
+
+fn pasted(mut s: views.Model, at: views.At, key: str, r: client.Reply) {
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].tasks.boxes.find_index(|b| b.key == key) else { return }
+    if r.error != "" { return }
+    let _ = s.seats[i].tasks.boxes[k].e.paste(client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text"))
+    put_down(mut s, i, k)
+    form_now(mut s, at)
+    s.touch(.Tasks)
+}
+
+// ---- drawing
+
+/// The inside of a dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let at = o.at
+    if !s.seated(at) { return }
+    let l = s.look
+    let .Some(d) = s.seats[s.seat(at)].tasks.t.dialog else { return }
+    let w = room.w - MARGIN * 2.0
+    v.scroll("in", ui.Box { h: .Hug, max_h: std.num.max<f32>(room.h - INPUT - MARGIN, 60.0) }) { mut v =>
+        v.col("all", ui.Box { h: .Hug, gap: 10.0, pad: ui.Insets { left: MARGIN, top: MARGIN, right: MARGIN, bottom: MARGIN } }) { mut v =>
+            kit.para(l, mut v, "heading", d.heading(), 18.0, kit.ink(l), w, look.SANS_BOLD, true)
+            match d.kind {
+                .Change => line(s, at, mut v, "name", w, words.common.name(), false)
+                .Run => run_form(s, at, d, w, mut v)
+                .Trigger => trigger_form(s, at, d, w, mut v)
+                .Inputs => inputs_form(s, at, d, w, mut v)
+                .Bind => bind_form(s, at, d, w, mut v)
+                .Delete => {}
+            }
+            if d.error != "" { kit.pickable(l, s.kit, mut v, "error", "task error", d.error, kit.TEXT, l.c.error_color, w) }
+        }
+    }
+    let clear = d.kind is .Bind && d.task.bindings.any(|b| b.0 == d.variable.name)
+    let n: f32 = if clear { 3.0 } else { 2.0 }
+    let each = std.f32.floor((w - 12.0 * (n - 1.0)) / n)
+    v.row("foot", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: MARGIN, top: 0.0, right: MARGIN, bottom: MARGIN } }) { mut v =>
+        kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, msg(at, .In(.Cancel)))
+        if clear { kit.answer(l, s.kit, mut v, "clear", words.common.clear(), .Plain, each, msg(at, .In(.Clear)), d.busy) }
+        let (name, kind): (str, kit.Answer) = match d.kind { .Delete => (words.common.delete(), .Destructive), .Run => (words.tasks.run(), .Suggested), _ => (words.common.save(), .Suggested) }
+        kit.answer(l, s.kit, mut v, "send", name, kind, each, msg(at, .In(.Send)), !d.ready())
+    }
+}
+
+/// A box to type in.
+fn field(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, hint: str, wrong: bool) {
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].tasks.boxes.find_index(|b| b.key == key) else { return }
+    let lit = s.seats[i].tasks.boxes[k].e.focused
+    kit.framed(s.look, mut v, "box ${key}", w, INPUT, lit, |mut v| s.seats[i].tasks.boxes[k].e.draw(mut v, s.look, "text", hint, { move e => msg(at, .In(.Box(key.clone(), move e))) }), wrong)
+}
+
+fn line(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, w: f32, hint: str, wrong: bool) {
+    v.row("line ${key}", ui.Box { h: .Hug }) { mut v => field(s, at, mut v, key, w, hint, wrong) }
+}
+
+fn pick(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, name: str, value: str, w: f32) {
+    let l = s.look
+    let what = views.menu(at, .Tasks, key, "")
+    let box = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.frame, l.c.window_fg_color, if s.kit.shows(what) { 0.14 } else { 0.08 })), hover_bg: .Some(kit.glaze_on(l, l.c.frame, l.c.window_fg_color, 0.12)), radius: l.control() })
+    let wide = if w > 0.0 { w } else { std.num.min<f32>(std.f32.ceil(l.width(mut v, value, kit.TEXT, look.SANS_BOLD)), 180.0) + 20.0 + 6.0 + kit.icon_size(l, 16.0) }
+    v.row("pick ${key}", ui.Box { w: .Fixed(wide), h: .Fixed(INPUT), gap: 6.0, align: .Center, style: box, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        kit.line(l, mut v, "value", value, kit.TEXT, kit.ink(l), wide - 26.0 - kit.icon_size(l, 16.0), look.SANS_BOLD)
+        kit.icon(l, mut v, "arrow", .PanDown, 16.0, kit.ink(l))
+    }
+    v.on_click(views.Msg.Kit(.Wake))
+    kit.opens(s.kit, mut v, what, .Button)
+    v.describe(0, "${name}: ${value}")
+}
+
+/// Its inputs as the app's settings are: one box of rows, each named in full.
+fn run_form(s: views.Model, at: views.At, d: client.TaskDialog, w: f32, mut v: ui.View<views.Msg>) {
+    kit.card(s.look, mut v, "rows", w) { mut v => for n in 0..std.num.min<u64>(d.task.form.len(), d.values.len()) { run_row_of(s, at, d, n, w, mut v) } }
+}
+
+fn run_row_of(s: views.Model, at: views.At, d: client.TaskDialog, n: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let f = d.task.form[n]
+    let title = client.field_title(f)
+    if n > 0 { kit.card_rule(l, mut v, "rule${n}") }
+    let ground = v.style(ui.Style { })
+    if f.r#type is .Bool { views.form_tick(l, mut v, "tick${n}", title, d.values[n] == client.FormValue.On(true), w - 2.0, d.busy, ground, msg(at, .In(.Tick(n)))); return }
+    let said = if d.values[n] is .Text(t) { t.clone() } else { "" }
+    let side: f32 = if f.r#type is .Choice { std.num.min<f32>(std.f32.ceil(l.width(mut v, said, kit.TEXT, look.SANS_BOLD)), 180.0) + 26.0 + kit.icon_size(l, 16.0) } else { views.FORM_ENTRY }
+    views.form_row(l, mut v, "line v${n}", title, w - 2.0, side, ground) { mut v =>
+        if f.r#type is .Choice { pick(s, at, mut v, "choose-${n}", title, said, side) }
+        else { field(s, at, mut v, "v${n}", side, "", !client.field_valid(f, d.values[n])) }
+    }
+}
+
+fn trigger_form(s: views.Model, at: views.At, d: client.TaskDialog, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    pick(s, at, mut v, "push", words.tasks.trigger_heading(), if d.push { words.tasks.git_push() } else { words.tasks.schedule() }, w)
+    if d.push {
+        kit.text(l, mut v, "repo-name", words.tasks.repo(), kit.TEXT, kit.ink(l))
+        line(s, at, mut v, "repo", w, words.tasks.repo(), false)
+        kit.text(l, mut v, "branch-name", words.lookup.branch(), kit.TEXT, kit.ink(l))
+        line(s, at, mut v, "branch", w, words.lookup.branch(), false)
+    } else {
+        pick(s, at, mut v, "when", words.tasks.schedule(), if d.at_time { words.tasks.at_a_time() } else { words.tasks.every() }, w)
+        if d.at_time { at_form(s, at, d, w, mut v) }
+        else {
+            v.row("line amount", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                field(s, at, mut v, "amount", 56.0, "", false)
+                views.work.small(s, mut v, "less", .ListRemove, "", msg(at, .In(.Step(-1))))
+                views.work.small(s, mut v, "more", .ListAdd, "", msg(at, .In(.Step(1))))
+                pick(s, at, mut v, "unit", words.tasks.every(), if d.hours { words.tasks.hours() } else { words.tasks.minutes() }, 0.0)
+            }
+        }
+    }
+    if d.task.form.len() == 0 { return }
+    kit.text(l, mut v, "fills", words.tasks.fills(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+    for n in 0..std.num.min<u64>(d.fills.len(), d.task.form.len()) {
+        let name = words.tasks.fills_field(client.field_title(d.task.form[n]))
+        let value = if d.fills[n] == "" { words.tasks.nothing() } else { d.fills[n].clone() }
+        let side = std.f32.ceil(l.width(mut v, value, kit.TEXT, look.SANS_BOLD)) + 26.0 + kit.icon_size(l, 16.0)
+        v.row_ix(n, ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            kit.para(l, mut v, "name", name, kit.TEXT, kit.ink(l), w - 8.0 - side)
+            pick(s, at, mut v, "fill-${n}", name, value, side)
+        }
+    }
+}
+
+fn at_form(s: views.Model, at: views.At, d: client.TaskDialog, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let zone = if s.seats[s.seat(at)].tasks.t.page is .Some(p) { p.clock.zone.clone() } else { "" }
+    kit.para(l, mut v, "zone", if zone != "" { words.tasks.times_in(zone) } else { words.tasks.host_clock() }, kit.TEXT, kit.ink(l), w)
+    line(s, at, mut v, "at", 90.0, "HH:MM", false)
+    let names = client.task_days()
+    let each = std.f32.floor((w - 12.0) / 7.0)
+    v.row("days", ui.Box { h: .Hug, gap: 2.0 }) { mut v =>
+        for n in 0..7u64 { v.stack_ix(n, ui.Box { w: .Fixed(each), h: .Hug }) { mut v => kit.button(l, s.kit, mut v, "day", kit.Button { label: names[n].clone(), kind: .Flat, small: true, tight: true, pad: 1.0, w: each, on: d.days[n] }, msg(at, .In(.Day(n)))) } }
+    }
+}
+
+fn inputs_form(s: views.Model, at: views.At, d: client.TaskDialog, w: f32, mut v: ui.View<views.Msg>) {
+    for n in 0..d.inputs.len() {
+        let x = d.inputs[n]
+        v.row("line n${n}", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            field(s, at, mut v, "n${n}", w - 6.0 - views.work.WIDE - 6.0 - 100.0, words.common.name(), false)
+            pick(s, at, mut v, "kind-${n}", x.name, client.field_type(x.kind), 100.0)
+            views.work.small(s, mut v, "remove", .ListRemove, words.tasks.remove_input(), msg(at, .In(.DropInput(n))))
+        }
+        if x.kind is .Choice { line(s, at, mut v, "c${n}", w, words.tasks.choices(), false) }
+        line(s, at, mut v, "d${n}", w, words.meta_settings.effort_default(), false)
+    }
+    kit.button(s.look, s.kit, mut v, "add", kit.Button { label: words.tasks.add_input() }, msg(at, .In(.AddInput)))
+}
+
+fn bind_form(s: views.Model, at: views.At, d: client.TaskDialog, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    line(s, at, mut v, "bind", w, client.variable_type(d.variable.r#type), false)
+    let found = d.offered()
+    if found.len() > 0 {
+        let n = std.num.min<u64>(found.len(), 100)
+        let tall = std.num.min<f32>(n.to_f32() * (dense(l) + 1.0) + 1.0, OFFERED)
+        let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), border: .Some(kit.solid(l, l.c.borders)), border_w: 1.0, radius: views.work.CARD, clip_children: true })
+        v.scroll("offered", ui.Box { h: .Fixed(tall), style: box, pad: ui.Insets.all(1.0) }) { mut v => for i in 0..n { offer(s, at, d, found[i], i, w, mut v) } }
+    }
+    if !(d.variable.r#type is .Model) { return }
+    let value = if d.effort == "" { words.meta_settings.effort_default() } else { d.effort.clone() }
+    v.row("effort", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        kit.text(l, mut v, "name", words.meta_settings.effort(), kit.TEXT, kit.ink(l))
+        v.space()
+        pick(s, at, mut v, "effort", words.meta_settings.effort(), value, 0.0)
+    }
+}
+
+fn offer(s: views.Model, at: views.At, d: client.TaskDialog, c: wire.TaskChoice, i: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let on = if d.picked is .Some(p) { p.r#value == c.binding.r#value } else { false }
+    let side = std.num.min<f32>(std.f32.ceil(l.width(mut v, c.detail, kit.TEXT)), 180.0)
+    let press = v.style(ui.Style { hover_bg: .Some(kit.glaze_on(l, l.c.view_bg_color, l.c.window_fg_color, 0.06)) })
+    let name = client.bound_label(c.binding)
+    v.col_ix(i, ui.Box { h: .Hug }) { mut v =>
+        if i > 0 { kit.card_rule(l, mut v, "rule") }
+        v.row("line", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, style: press, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), w - 26.0 - 8.0 - side - if on { 24.0 } else { 0.0 })
+            if on { kit.icon(l, mut v, "on", .ObjectSelect, 16.0, kit.ink(l)) }
+            if c.detail != "" { kit.line(l, mut v, "detail", c.detail, kit.TEXT, kit.dim(l), side) }
+        }
+        v.on_click(msg(at, .In(.Pick(c.clone()))))
+        v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+    }
+}
+
+/// What's in a drop-down of a dialog's.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let _ = id.len
+    let .Some(d) = s.seats[s.seat(at)].tasks.t.dialog else { return }
+    let dash = std.text.find_sub_in(what, 0, what.len, "-") ?? what.len
+    let n = if dash < what.len { try { std.num.parse_i64(what[dash + 1..what.len])?.to_u64() } catch { _ => 0 } } else { 0 }
+    match what[0..dash].clone() {
+        "push" => { choice(mut m, words.tasks.schedule(), !d.push, msg(at, .In(.Push(false)))); choice(mut m, words.tasks.git_push(), d.push, msg(at, .In(.Push(true)))) }
+        "when" => { choice(mut m, words.tasks.every(), !d.at_time, msg(at, .In(.AtTime(false)))); choice(mut m, words.tasks.at_a_time(), d.at_time, msg(at, .In(.AtTime(true)))) }
+        "unit" => { choice(mut m, words.tasks.minutes(), !d.hours, msg(at, .In(.Hours(false)))); choice(mut m, words.tasks.hours(), d.hours, msg(at, .In(.Hours(true)))) }
+        "choose" => if n < d.task.form.len() { for x in d.task.form[n].choices { choice(mut m, x, d.values[n] == client.FormValue.Text(x.clone()), msg(at, .In(.Choose(n, x.clone())))) } }
+        "fill" => if n < d.fills.len() {
+            choice(mut m, words.tasks.nothing(), d.fills[n] == "", msg(at, .In(.Fill(n, ""))))
+            for x in client.trigger_payload(d.push) { choice(mut m, x, d.fills[n] == x, msg(at, .In(.Fill(n, x.clone())))) }
+        }
+        "kind" => if n < d.inputs.len() { for k in client.FIELD_TYPES { choice(mut m, client.field_type(k), d.inputs[n].kind == k, msg(at, .In(.Kind(n, k)))) } }
+        "effort" => {
+            choice(mut m, words.meta_settings.effort_default(), d.effort == "", msg(at, .In(.Effort(""))))
+            for x in d.efforts() { choice(mut m, x, d.effort == x, msg(at, .In(.Effort(x.clone())))) }
+        }
+        _ => {}
+    }
+}
+
+fn choice(mut m: kit.Menu<views.Msg>, label: str, on: bool, move does: views.Msg) { m.add(kit.Item<views.Msg> { label: label.clone(), msg: .Some(move does), checked: .Some(on) }) }
+
+/// A row of such a menu that it draws itself: none.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }

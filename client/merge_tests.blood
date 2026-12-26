@@ -1,0 +1,11 @@
+namespace client_tests
+
+test "a page becomes another a change at a time, the lowest first" {
+    let was = "Top.\n\nMiddle.\n\nLast."
+    let now = "Top 2.\n\nMiddle.\n\nLast.\nand one"
+    let all = client.stages(was, now)
+    assert all.len() == 2 && all[0] == "Top.\n\nMiddle.\n\nLast.\nand one" && all[1] == now
+    assert client.stages(was, was) == [was.clone()] && client.stages("", now) == [now.clone()] && client.stages(now, "") == [""]
+    let far = client.stages("a\nb\nc\nd\ne\n", "b\nC\nd\ne\nf\n")
+    assert far.len() == 3 && far[2] == "b\nC\nd\ne\nf\n" && far[0] == "a\nb\nc\nd\ne\nf\n"
+}

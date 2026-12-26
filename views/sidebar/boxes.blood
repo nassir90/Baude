@@ -1,0 +1,165 @@
+/// What's typed in here: the search, and the one box of the open list or dialog.
+namespace views.sidebar
+
+@derive(Copy, Eq)
+pub enum Field { Find, Said }
+
+const FIND_X: f32 = 20.0
+
+fn box_new(l: look.Look, text: str, width: f32, h: f32, ground: ui.Color, leaves: bool) -> kit.Edit {
+    let e = kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, leaves, mac: l.mac })
+    e.shape = shape_of(l, width, h, ground)
+    e.fit(l)
+    e.select_all()
+    e
+}
+
+fn shape_of(l: look.Look, width: f32, h: f32, ground: ui.Color) -> kit.edit.Shape {
+    kit.edit.Shape { width: std.num.max<f32>(width, 20.0), size: kit.TEXT, pad_x: 2.0, pad_y: std.num.max<f32>(std.f32.round((h - l.line(kit.TEXT)) / 2.0), 0.0), least: h, most: h, ground: .Some(ground) }
+}
+
+fn find_h(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(34.0, l.line(kit.TEXT) + 8.0) } }
+
+/// The search's box as wide as there's room for in a bar of `w`. True where it was another.
+fn find_fits(mut s: views.Model, i: u64, w: f32) -> bool {
+    let l = s.side.clone()
+    let typed = s.seats[i].sidebar.find.text != ""
+    let ground = if l.worn(.Find) is .Some(d) { d.rest.on(l.c.frame) } else { kit.solid(l, l.c.window_fg_color, 0.1) }
+    let want = shape_of(l, w - 16.0 - top_in(l) * 2.0 - FIND_X * 2.0 - kit.icon_size(l, 16.0) - 4.0 - if typed { 26.0 } else { 0.0 }, find_h(l), ground)
+    if s.seats[i].sidebar.find.shape == want && s.seats[i].sidebar.fitted == l.text { return false }
+    s.seats[i].sidebar.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+    s.seats[i].sidebar.find.shape = want
+    s.seats[i].sidebar.find.fit(l)
+    s.seats[i].sidebar.fitted = l.text
+    true
+}
+
+/// An event of one of them.
+fn box_on(mut s: views.Model, at: views.At, f: Field, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = if f is .Find { s.side.clone() } else { s.look.clone() }
+    s.seats[i].sidebar.clock = std.num.max<u64>(s.seats[i].sidebar.clock, e.time_ns)
+    if f is .Find {
+        if e.kind is .Focus { s.seats[i].sidebar.sought = true }
+        else if e.kind is .Blur { s.seats[i].sidebar.seeks = false; s.seats[i].sidebar.sought = false }
+    }
+    if f is .Said && list_key(mut s, at, e, mut cmds) { return }
+    let did = if f is .Find { s.seats[i].sidebar.find.apply(l, move e) } else { s.seats[i].sidebar.said.apply(l, move e) }
+    match move did {
+        .Changed => box_wrote(mut s, at, f)
+        .Send => if f is .Find { step(mut s, at, .Enter) } else { box_enter(mut s, at, mut cmds) }
+        .Escape => if f is .Find { step(mut s, at, .Out) } else { let _ = s.shut(at) }
+        .Tab { back } => if f is .Said { box_left(mut s, at, back) }
+        .Out { down, .. } => if f is .Find { step(mut s, at, if down { .Down } else { .Up }) }
+        .Copy { text, cut } => { s.app.call(.Sidebar, "copy", .Copy, text); if cut { box_wrote(mut s, at, f) } }
+        .Paste => s.app.call(.Sidebar, at.tag(if f is .Find { "paste find" } else { "paste said" }), .Paste, "")
+        _ => {}
+    }
+    box_blink(mut s, at, f, mut cmds)
+}
+
+/// Tab out of a dialog's name goes on to its Cancel, or back round to the last of its buttons.
+fn box_left(mut s: views.Model, at: views.At, back: bool) {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 || !(s.windows[w].over[n - 1].kind is .Dialog) { return }
+    let last = back && s.seats[s.seat(at)].sidebar.typed.trim() != ""
+    s.focus(at.window, views.place_over(s.windows[w].over[n - 1]).child("ask").child("answers").child(if last { "yes" } else { "no" }))
+}
+
+/// Enter in a dialog is the answer.
+fn box_enter(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return }
+    if s.windows[w].over[n - 1].kind is .Dialog { cmds.send(msg(at, .Yes)) }
+}
+
+/// A key of the open list's: the arrows and Page keys move what's lit, Enter picks it, with ⌘ or Ctrl beside the others. True where it was one.
+fn list_key(mut s: views.Model, at: views.At, e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    let .Key { key, .. } = e.kind else { return false }
+    if e.mods.shift || e.mods.opt { return false }
+    let ours = match key { .Up | .Down | .PageUp | .PageDown | .Enter => true, _ => false }
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if !ours || n == 0 || s.windows[w].over[n - 1].kind is .Dialog { return false }
+    let what = s.windows[w].over[n - 1].what.clone()
+    let i = s.seat(at)
+    let all = picks(s, at, what, e.mods.cmd || e.mods.ctrl)
+    if key is .Enter {
+        if s.seats[i].sidebar.under is .Some(k) { if k < all.len() { cmds.send(msg(at, all[k].clone())) } }
+        return true
+    }
+    s.seats[i].sidebar.under = kit.lit_by(s.seats[i].sidebar.under, all.len(), key)
+    s.seats[i].sidebar.lit_moved = true
+    s.touch(.Sidebar)
+    true
+}
+
+/// The row a key has just lit, brought into sight. True when the list moved.
+fn lit_seen(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    if !s.seats[i].sidebar.lit_moved { return false }
+    s.seats[i].sidebar.lit_moved = false
+    let .Some(k) = s.seats[i].sidebar.under else { return false }
+    let n = s.window(at)
+    let .Some(o) = s.windows[n].over.find_index(|o| o.area is .Sidebar && !(o.kind is .Dialog)) else { return false }
+    let h = one_h(s.look)
+    kit.bring_row(mut w, views.place_over(s.windows[n].over[o]).child("list").child("rows"), k.to_f32() * h, h, t_ns)
+}
+
+fn box_blink(mut s: views.Model, at: views.At, f: Field, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let next = if f is .Find { s.seats[i].sidebar.find.next() } else { s.seats[i].sidebar.said.next() }
+    if next is .Some(d) { cmds.after(d, msg(at, .Blink(f, s.seats[i].sidebar.clock + d.ns.to_u64()))) }
+}
+
+fn box_tick(mut s: views.Model, at: views.At, f: Field, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].sidebar.clock = std.num.max<u64>(s.seats[i].sidebar.clock, ns)
+    if f is .Find { s.seats[i].sidebar.find.tick(l, ns) } else { s.seats[i].sidebar.said.tick(l, ns) }
+    box_blink(mut s, at, f, mut cmds)
+}
+
+/// What's in the box is another: the list's made again from it.
+fn box_wrote(mut s: views.Model, at: views.At, f: Field) {
+    let i = s.seat(at)
+    if f is .Said {
+        s.seats[i].sidebar.typed = s.seats[i].sidebar.said.value()
+        // (what's typed lights the first it finds)
+        s.seats[i].sidebar.under = if s.seats[i].sidebar.typed.trim() == "" { .None } else { .Some(0) }
+        s.seats[i].sidebar.lit_moved = true
+        return
+    }
+    loosen(mut s, i)
+    s.seats[i].sidebar.set.search = s.seats[i].sidebar.find.value()
+    s.seats[i].sidebar.cursor = ""
+    s.seats[i].sidebar.top = 0.0
+    s.seats[i].sidebar.back = true
+    changed(mut s, i)
+}
+
+/// The box is there: always, but in a theme that has a Search row for it, till it's asked for.
+fn seeking(s: views.Model, i: u64) -> bool { let q = s.seats[i].sidebar; !s.look.skin.finds || q.seeks || q.find.text != "" || q.find.focused }
+
+/// The search put to that, as by its ×.
+fn find_set(mut s: views.Model, at: views.At, text: str) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].sidebar.find.set(text)
+    s.seats[i].sidebar.find.fit(l)
+    box_wrote(mut s, at, .Find)
+}
+
+fn box_pasted(mut s: views.Model, at: views.At, f: Field, body: str) {
+    let text = client.text_at(std.json.Cursor.new(body), "text")
+    if text == "" { return }
+    let i = s.seat(at)
+    let l = s.look.clone()
+    if f is .Find { let _ = s.seats[i].sidebar.find.paste(text); s.seats[i].sidebar.find.fit(l) } else { let _ = s.seats[i].sidebar.said.paste(text); s.seats[i].sidebar.said.fit(l) }
+    box_wrote(mut s, at, f)
+}
+
+/// Where the search is, to give it the keys.
+pub fn search_id() -> ui.Id { views.place(views.At {}, .Sidebar).child("side").child("head").child("find").child("find-search").child("search") }

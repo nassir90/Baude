@@ -1,7 +1,0 @@
-{
- "id": "761-stream-video",
- "rows": [],
- "feature": "A video on another host plays as it comes",
- "check": "Given a 500 MB video on another host over a link of a few MB a second, when it's opened, then its first frame comes after a few MB, not all of it, and so it does when the file's index is at its end. The bar shows what's played, then in grey what's here ahead of it, then the rest. When it's moved to 80%, then it's fetched from there, nothing between, with a spinner over it till it plays. The app never holds all of it in memory. When the link's lost, then it plays what it has, waits, and after half a minute says it lost the connection to that host; ▶ goes on from where it was. Given a host that can't send part of a file, when a video there is opened, then it's fetched whole and that's said, with how much has come.",
- "gpui": "cargo test -p client-core --lib host_stream; cargo test -p frontend-gpui --features frontend-gpui/runtime-shaders --lib media:: ; rust/scenes/stream.sh VIDEO"
-}

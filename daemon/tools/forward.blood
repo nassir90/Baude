@@ -1,0 +1,378 @@
+/// A desktop's call through this host's Codex: the host has the WebRTC peer (daemon/peer, a process of its own), the desktop the
+/// microphone and the speaker, and packets of Opus go between them as they are. Codex signs in, passes the offer on and says
+/// what was said. A connection that fails is made again once, with a new peer and a new thread.
+namespace daemon.tools
+
+const CALL_CONNECTS_MS: u64 = 30_000
+/// How often a call's looked at while it runs.
+const CALL_LOOK_MS: u64 = 50
+/// A reply asked for that isn't heard by then is asked for once more.
+const CALL_HEARD_MS: u64 = 5_000
+/// The microphone's packets waiting for the peer, and the voice's for the app: more is dropped, never late.
+const CALL_ROOM: u64 = 8_000
+
+struct Forward {
+    n: u64
+    call: str
+    who: daemon.Who
+    history: Vec<(str, str)>
+    peer: u64 = 0
+    codex: u64 = 0
+    /// What was last said of its connection.
+    phase: str = ""
+    /// This is the second try, or the one after it was cut off.
+    again: bool = false
+    /// By when it's all to be up, and by when what's waited for now.
+    deadline: u64
+    due: u64
+    cut: Option<u64> = .None
+    /// It begins again then.
+    begins: u64 = 0
+    offer: str = ""
+    thread: str = ""
+    id: i64 = 4
+    way: daemon.peer.At = .Connecting
+    negotiating: bool = false
+    ready: bool = false
+    /// It hasn't been up in this try.
+    fresh: bool = true
+    partial: str = ""
+    handed: Vec<str> = []
+    /// The last request passed on: a handoff and its transcript are one, whichever comes first.
+    passed: str = ""
+    hushed: Vec<i64> = []
+    says: Vec<str> = []
+    /// A reply asked for: since when, and its words till they've been asked for twice.
+    since: Option<u64> = .None
+    words: Option<str> = .None
+    audible: Option<u64> = .None
+    /// The person's spoken since it was asked for: it isn't waited for.
+    let_go: bool = false
+}
+
+/// The chat so far: roles and words in turn. None if it isn't so.
+fn call_history(all: Vec<str>) -> Result<Vec<(str, str)>, str> {
+    let len: u64 = 0
+    for x in all { len += x.len }
+    if all.len() > 64 || all.len() % 2 != 0 || len > 8000 { return .Err("Invalid voice history") }
+    let out: Vec<(str, str)> = []
+    for i in 0..all.len() / 2 {
+        if all[i * 2] != "user" && all[i * 2] != "assistant" { return .Err("Invalid voice role") }
+        out.push((all[i * 2].clone(), all[i * 2 + 1].clone()))
+    }
+    .Ok(out)
+}
+
+/// voice_call with `forward`; why it can't be, "" if it's begun.
+fn begin_forward(mut h: daemon.Host, who: daemon.Who, call: str, x: wire.VoiceCall) -> str {
+    if x.sdp != "" { return "Forwarded calls cannot supply a WebRTC offer" }
+    let history = match call_history(x.history) { .Ok(all) => all, .Err(why) => return why }
+    if h.codex.codex == "" { return "Install Codex on the voice provider" }
+    let n = h.token()
+    let deadline = h.mono + CALL_CONNECTS_MS
+    h.tools.forwards.push(Forward { n, call: call.clone(), who: who.clone(), history: move history, deadline, due: deadline })
+    try_forward(mut h, n)
+    ""
+}
+
+fn forward_at(h: daemon.Host, n: u64) -> Option<u64> { h.tools.forwards.find_index(|f| f.n == n) }
+
+fn phase(mut h: daemon.Host, i: u64, code: str) {
+    if h.tools.forwards[i].phase == code { return }
+    h.tools.forwards[i].phase = code.clone()
+    let who = h.tools.forwards[i].who.clone()
+    say_voice(mut h, who, if code == "connected" { .Connected } else { .Status }, .None, .Some(code.clone()))
+}
+
+/// A try: its own peer first, whose offer Codex is given.
+fn try_forward(mut h: daemon.Host, n: u64) {
+    let .Some(i) = forward_at(h, n) else { return }
+    phase(mut h, i, if h.tools.forwards[i].again { "reconnecting" } else { "signing_in" })
+    let peer = h.child(.Tools, "forward-peer $n", daemon.Command { argv: [h.exe.clone(), "voice-peer"], input: true, err: .Drop })
+    h.tools.forwards[i].peer = peer; h.tools.forwards[i].codex = 0; h.tools.forwards[i].offer = ""; h.tools.forwards[i].thread = ""; h.tools.forwards[i].id = 4; h.tools.forwards[i].way = .Connecting; h.tools.forwards[i].negotiating = false; h.tools.forwards[i].ready = false; h.tools.forwards[i].fresh = true
+    h.tools.forwards[i].partial = ""; h.tools.forwards[i].handed = []; h.tools.forwards[i].passed = ""; h.tools.forwards[i].hushed = []; h.tools.forwards[i].since = .None; h.tools.forwards[i].words = .None; h.tools.forwards[i].begins = 0; h.tools.forwards[i].due = h.tools.forwards[i].deadline
+    h.after(.Tools, "forward-look $n", CALL_LOOK_MS)
+}
+
+/// A try's programs ended; Codex told so when it can be.
+fn end_try(mut h: daemon.Host, i: u64) {
+    let (peer, codex, thread, id) = (h.tools.forwards[i].peer, h.tools.forwards[i].codex, h.tools.forwards[i].thread.clone(), h.tools.forwards[i].id)
+    h.tools.forwards[i].peer = 0
+    h.tools.forwards[i].codex = 0
+    if codex != 0 {
+        if thread != "" { h.write(codex, codex_stop(id + 1, thread)) }
+        h.close_input(codex)
+        h.after(.Tools, "voice-end $codex", VOICE_LEAVES_MS)
+    }
+    // (its input's end tells the other end it's over)
+    if peer != 0 { h.close_input(peer); h.after(.Tools, "voice-end $peer", VOICE_LEAVES_MS) }
+}
+
+fn forward_over(mut h: daemon.Host, n: u64, why: str) {
+    let .Some(i) = forward_at(h, n) else { return }
+    end_try(mut h, i)
+    h.cancel(.Tools, "forward-look $n")
+    let .Some(f) = h.tools.forwards.try_remove(i) else { return }
+    say_voice(mut h, f.who, .Closed, .Some(f.call), .Some(why.clone()))
+}
+
+/// This try's failed: another, if it was the first and hadn't been up; else it's over, for `why`.
+fn try_failed(mut h: daemon.Host, n: u64, why: str) {
+    let .Some(i) = forward_at(h, n) else { return }
+    if h.tools.forwards[i].again || !h.tools.forwards[i].fresh { forward_over(mut h, n, why); return }
+    if h.mono >= h.tools.forwards[i].deadline { forward_over(mut h, n, "WebRTC could not connect. Check your network and try again."); return }
+    end_try(mut h, i)
+    h.tools.forwards[i].again = true
+    try_forward(mut h, n)
+}
+
+/// The service cut it off: made again once in half a minute.
+fn cut_off(mut h: daemon.Host, n: u64) {
+    let .Some(i) = forward_at(h, n) else { return }
+    let last = h.tools.forwards[i].cut
+    if last is .Some(t) { if h.mono < t + 30_000 { forward_over(mut h, n, "Codex voice lost its connection again. Please reconnect."); return } }
+    end_try(mut h, i)
+    h.tools.forwards[i].cut = .Some(h.mono)
+    h.tools.forwards[i].again = true
+    h.tools.forwards[i].ready = false
+    h.tools.forwards[i].begins = h.mono + 450
+    h.tools.forwards[i].phase = ""
+    phase(mut h, i, "reconnecting")
+}
+
+/// Every 50 ms: what's waited too long for.
+fn forward_look(mut h: daemon.Host, n: u64) {
+    let .Some(i) = forward_at(h, n) else { return }
+    h.after(.Tools, "forward-look $n", CALL_LOOK_MS)
+    let begins = h.tools.forwards[i].begins
+    if begins != 0 {
+        if h.mono >= begins { h.tools.forwards[i].deadline = h.mono + CALL_CONNECTS_MS; try_forward(mut h, n) }
+        return
+    }
+    if !h.tools.forwards[i].ready {
+        if h.mono < h.tools.forwards[i].due { return }
+        let why = if h.tools.forwards[i].negotiating {
+            if h.tools.forwards[i].way == .Reached { "WebRTC could not establish secure audio. Try again." } else { "WebRTC could not reach the audio server. Check your network and try again." }
+        } else if h.tools.forwards[i].phase == "signing_in" { "Codex sign-in timed out. Check your Codex login and try again." }
+        else { "Codex did not start WebRTC in time. Try again." }
+        if h.tools.forwards[i].negotiating { try_failed(mut h, n, why) } else { forward_over(mut h, n, why) }
+        return
+    }
+    let .Some(since) = h.tools.forwards[i].since else { return }
+    let heard = if h.tools.forwards[i].audible is .Some(t) { t >= since } else { false }
+    if heard || h.tools.forwards[i].let_go { h.tools.forwards[i].since = .None; phase(mut h, i, "connected"); return }
+    if h.mono < since + CALL_HEARD_MS { return }
+    // (it can be taken and nothing come of it: the words are asked for again, never the chat's turn)
+    if std.mem.take(mut h.tools.forwards[i].words) is .Some(text) {
+        phase(mut h, i, "retrying_audio")
+        h.tools.forwards[i].since = .Some(h.mono)
+        append_speech(mut h, i, text)
+    } else { phase(mut h, i, "no_audio") }
+}
+
+fn append_speech(mut h: daemon.Host, i: u64, text: str) {
+    h.tools.forwards[i].id += 1
+    h.write(h.tools.forwards[i].codex, codex_speech(h.tools.forwards[i].id, h.tools.forwards[i].thread, text))
+}
+
+/// What waits to be said, once it's up.
+fn forward_says(mut h: daemon.Host, i: u64) {
+    if !h.tools.forwards[i].ready { return }
+    for text in move std.mem.take(mut h.tools.forwards[i].says) {
+        phase(mut h, i, "waiting_for_audio")
+        append_speech(mut h, i, text)
+        h.tools.forwards[i].since = .Some(h.mono)
+        h.tools.forwards[i].let_go = false
+        h.tools.forwards[i].words = .Some(text)
+    }
+}
+
+/// voice_speak on such a call. Its answer's the asker's to have, but for a packet with no number.
+fn speak_forward(mut h: daemon.Host, who: daemon.Who, i: u64, x: wire.VoiceSpeak) {
+    if x.opus.clone() is .Some(data) {
+        if data == "" || data.len > 1700 { h.fail(who, "Invalid voice packet"); return }
+        if (try { let _ = std.enc.base64_decode_vec(std.bytes.of_str(data).view_of(), .Standard)?; true } catch { _ => false }) == false { h.fail(who, "Invalid Opus packet"); return }
+        let peer = h.tools.forwards[i].peer
+        if h.tools.forwards[i].ready && h.pending(peer) < CALL_ROOM { h.write(peer, daemon.peer.Word { what: .Opus, text: data }.write()) }
+        if who.req != "null" { h.reply_line(who, wire.VoiceSpoken {}.write()) }
+        return
+    }
+    h.reply_line(who, wire.VoiceSpoken {}.write())
+    let n = h.tools.forwards[i].n
+    if x.stop == .Some(true) { forward_over(mut h, n, ""); return }
+    h.tools.forwards[i].says.push(x.text.clone() ?? "")
+    forward_says(mut h, i)
+}
+
+/// What a call's peer says.
+fn peer_ev(mut h: daemon.Host, n: u64, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = forward_at(h, n) else { return }
+    if h.tools.forwards[i].peer != child { return }
+    let who = h.tools.forwards[i].who.clone()
+    match move ev {
+        .Line(line) => {
+            let w = daemon.peer.Word.read(line)
+            match w.what {
+                .Sdp => {
+                    h.tools.forwards[i].offer = w.text
+                    let codex = voice_child(mut h, "forward-codex $n")
+                    h.tools.forwards[i].codex = codex
+                }
+                .State => {
+                    let way = daemon.peer.At.of(w.text)
+                    h.tools.forwards[i].way = way
+                    if !h.tools.forwards[i].negotiating { return }
+                    let up = way == .Connected
+                    if up == h.tools.forwards[i].ready { return }
+                    h.tools.forwards[i].ready = up
+                    if up { h.tools.forwards[i].fresh = false; phase(mut h, i, "connected"); forward_says(mut h, i) }
+                    else { phase(mut h, i, "reconnecting"); h.tools.forwards[i].due = h.mono + 12_000 }
+                }
+                .Opus => {
+                    h.tools.forwards[i].audible = .Some(h.mono)
+                    // (an app that reads slowly gets the newest late, not all of it later)
+                    if h.conn(who.conn) is .Some(at) { if h.pending(at.stream) > CALL_ROOM * 8 { return } }
+                    say_voice(mut h, who, .Opus, .None, .Some(w.text))
+                }
+                .Event => if begins_to_speak(w.text) { onset(mut h, i) }
+                .Failed => if h.tools.forwards[i].offer == "" { forward_over(mut h, n, w.text) } else { try_failed(mut h, n, "WebRTC audio disconnected. Restart voice.") }
+                .Unknown => {}
+            }
+        }
+        .Failed(why) => forward_over(mut h, n, coded(why))
+        .Closed | .Exit { .. } => try_failed(mut h, n, "WebRTC audio disconnected. Restart voice.")
+        _ => {}
+    }
+}
+
+/// The person's begun to speak: what was being said is let go of.
+fn onset(mut h: daemon.Host, i: u64) {
+    h.tools.forwards[i].let_go = true
+    let who = h.tools.forwards[i].who.clone()
+    say_voice(mut h, who, .SpeechStarted, .None, .Some(""))
+}
+
+/// A request for the chat's agent, by its words, or none: what's asked of Codex by name, or handed over by it (`native`), once.
+fn passes_on(mut last: str, text: str, native: bool) -> bool {
+    let words: Vec<str> = []
+    for w in std.text.split_whitespace(text) { words.push(unpointed(w)) }
+    let said = std.text.join(words, " ")
+    let asked = if said.starts_with("please ") { said[7..said.len].clone() } else { said.clone() }
+    if (!native && !asked.starts_with("ask codex to ")) || last == said { return false }
+    last = said
+    true
+}
+
+/// A word without ASCII's points round it, in small letters.
+fn unpointed(w: str) -> str {
+    let b = std.bytes.of_str(w)
+    let v = b.view_of()
+    let (from, to) = (0u64, v.len)
+    while from < to && is_point(v[from]) { from += 1 }
+    while to > from && is_point(v[to - 1]) { to -= 1 }
+    w[from..to].lower()
+}
+fn is_point(b: u8) -> bool { (b >= 33 && b <= 47) || (b >= 58 && b <= 64) || (b >= 91 && b <= 96) || (b >= 123 && b <= 126) }
+
+fn forward_codex(mut h: daemon.Host, n: u64, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = forward_at(h, n) else { return }
+    if h.tools.forwards[i].codex != child { return }
+    match move ev {
+        .Line(line) => forward_heard(mut h, i, line)
+        .Failed(why) => forward_over(mut h, n, "Start Codex CLI (codex login with ChatGPT): ${coded(why)}")
+        .Closed | .Exit { .. } => forward_over(mut h, n, "Codex disconnected. Restart voice.")
+        _ => {}
+    }
+}
+
+/// What Codex says of it.
+fn forward_heard(mut h: daemon.Host, i: u64, line: str) {
+    let (n, codex, peer) = (h.tools.forwards[i].n, h.tools.forwards[i].codex, h.tools.forwards[i].peer)
+    let who = h.tools.forwards[i].who.clone()
+    let .Some(m) = voice_line(line) else { forward_over(mut h, n, "Invalid response from Codex CLI: expected value at line 1 column 1"); return }
+    let number = m.number ?? 0
+    // (the thread that signals can be done before it's told to stop its turn)
+    if !m.asks { if h.tools.forwards[i].hushed.find_index(|x| x == number) is .Some(k) { let _ = h.tools.forwards[i].hushed.try_remove(k); return } }
+    if m.error is .Some(why) {
+        let what = match number { 1 => "initializing the CLI", 2 => "checking sign-in", 3 => "creating the voice thread", 4 => "starting WebRTC", _ => "requesting reply audio" }
+        forward_over(mut h, n, "Codex failed while $what: $why")
+        return
+    }
+    let user = m.role == "user"
+    match m.method {
+        "" => {}
+        "thread/realtime/sdp" => {
+            let .Some(sdp) = m.sdp else { forward_over(mut h, n, "Missing SDP answer"); return }
+            h.write(peer, daemon.peer.Word { what: .Sdp, text: sdp }.write())
+            h.tools.forwards[i].negotiating = true
+            h.tools.forwards[i].due = std.num.min<u64>(h.tools.forwards[i].deadline, h.mono + (if h.tools.forwards[i].again { 12_000 } else { 7_000 }))
+            if !h.tools.forwards[i].again { phase(mut h, i, "connecting") }
+            return
+        }
+        "thread/realtime/closed" => {
+            if m.reason == .Some("transport_closed") { cut_off(mut h, n); return }
+            forward_over(mut h, n, "Codex ended the call: ${if m.reason is .Some(why) { daemon.quoted(why) } else { "null" }}")
+            return
+        }
+        "thread/realtime/error" => {
+            if m.message == .Some("transport_closed") { cut_off(mut h, n) } else { forward_over(mut h, n, "Codex Realtime: ${m.message ?? "unknown error"}") }
+            return
+        }
+        "thread/realtime/transcript/delta" => if user {
+            let .Some(delta) = m.delta else { return }
+            if h.tools.forwards[i].partial == "" { onset(mut h, i); h.tools.forwards[i].passed = "" }
+            h.tools.forwards[i].partial.push(delta)
+            let all = h.tools.forwards[i].partial.clone()
+            say_voice(mut h, who, .Partial, .None, .Some(all))
+            return
+        }
+        "thread/realtime/transcript/done" => {
+            let .Some(text) = m.text else { return }
+            if !user { say_voice(mut h, who, .Caption, .None, .Some(text)); return }
+            h.tools.forwards[i].partial = ""
+            let words = text.trim()
+            say_voice(mut h, who, .Transcript, .None, .Some(words.clone()))
+            if passes_on(mut h.tools.forwards[i].passed, words, false) { say_voice(mut h, who, .Said, .None, .Some(words)) }
+            return
+        }
+        "thread/realtime/itemAdded" => {
+            let (its, words) = (m.handoff.clone(), m.asked.trim())
+            if its == "" || words == "" || client.spoken_decision(words) is .Some(_) || h.tools.forwards[i].handed.contains(its) { return }
+            h.tools.forwards[i].handed.push(its)
+            if passes_on(mut h.tools.forwards[i].passed, words, true) { say_voice(mut h, who, .Said, .None, .Some(words)) }
+            return
+        }
+        "turn/started" => {
+            // (it begins a turn of its own behind the voice: only the chat's agent does the work)
+            let thread = h.tools.forwards[i].thread.clone()
+            if thread != "" && m.on == thread {
+                if m.turn == "" { return }
+                h.tools.forwards[i].id += 1
+                let id = h.tools.forwards[i].id
+                h.tools.forwards[i].hushed.push(id)
+                h.write(codex, codex_hush(id, thread, m.turn))
+                return
+            }
+        }
+        _ => {}
+    }
+    if m.method != "" {
+        if m.id != "" { h.write(codex, codex_refusal(m.id)) }
+        return
+    }
+    match number {
+        1 => { h.write(codex, CODEX_READY); h.write(codex, CODEX_ACCOUNT) }
+        2 => {
+            if m.account != "chatgpt" { forward_over(mut h, n, "Sign into Codex using ChatGPT first"); return }
+            if !h.tools.forwards[i].again { phase(mut h, i, "starting") }
+            h.write(codex, codex_thread())
+        }
+        3 => {
+            let .Some(thread) = m.thread else { forward_over(mut h, n, "Missing Codex thread"); return }
+            let start = codex_forwarded(thread, h.tools.forwards[i].offer, h.tools.forwards[i].history)
+            h.tools.forwards[i].thread = thread
+            h.write(codex, start)
+        }
+        _ => {}
+    }
+}

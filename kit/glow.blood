@@ -1,0 +1,31 @@
+/// The glow inside the edges of something a Bot is at: a page of its browser, a terminal.
+namespace kit
+
+const GLOW_REACH: f32 = 18.0
+const GLOW_STRONG: f32 = 0.3
+const GLOW_BANDS: u64 = 9
+
+priv fn glow_at(d: f32) -> f32 { GLOW_STRONG * std.f32.pow(std.num.max<f32>(1.0 - d / GLOW_REACH, 0.0), 2.4) }
+
+/// Inside `r` of a canvas `room` large, over `edge` (what's drawn there, for a theme that blends): `on` is how much of it there is, to 1.
+pub fn glow<M>(l: look.Look, mut v: ui.View<M>, key: str, r: ui.Rect, room: ui.Size, edge: ui.Color, on: f32) {
+    let accent = l.c.accent_bg_color
+    let (x, y, x2, y2) = (r.x, r.y, r.x + r.w, r.y + r.h)
+    v.canvas(key, room) { mut c, _t =>
+        let reach = std.num.min<f32>(GLOW_REACH, std.num.min<f32>(r.w, r.h) / 2.0)
+        for i in 0..GLOW_BANDS {
+            let (d, e) = (reach * i.to_f32() / GLOW_BANDS.to_f32(), reach * (i + 1).to_f32() / GLOW_BANDS.to_f32())
+            let (near, far) = (glaze_on(l, edge, accent, glow_at(d) * on), glaze_on(l, edge, accent, glow_at(e) * on))
+            glow_band(mut c, x, y + d, x2, y + d, x, y + e, x2, y + e, near, far)
+            glow_band(mut c, x, y2 - d, x2, y2 - d, x, y2 - e, x2, y2 - e, near, far)
+            glow_band(mut c, x + d, y, x + d, y2, x + e, y, x + e, y2, near, far)
+            glow_band(mut c, x2 - d, y, x2 - d, y2, x2 - e, y, x2 - e, y2, near, far)
+        }
+    }
+}
+
+priv fn glow_band(mut c: ui.canvas.Ctx, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, dx: f32, dy: f32, near: ui.Color, far: ui.Color) {
+    let (a, b, p, q) = (ui.canvas.Pt { x: ax, y: ay }, ui.canvas.Pt { x: bx, y: by }, ui.canvas.Pt { x: cx, y: cy }, ui.canvas.Pt { x: dx, y: dy })
+    c.tri(a, b, p, near, near, far, 0)
+    c.tri(b, q, p, near, far, far, 0)
+}

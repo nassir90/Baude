@@ -1,0 +1,1221 @@
+/// A host's subscriptions: Claude's, Codex's and Antigravity's accounts with how much of each limit is used, switched
+/// off and on, added, renamed and signed in to; the one a chat runs on; and a chat's own sign-in.
+namespace client
+
+/// How often a page that's shown reads usage again; how old a host's list may be for a chat's picker; how soon it's
+/// asked again while the host still looks for Antigravity's sign-in; and how soon after a list another's worth asking.
+const USAGE_EVERY: f64 = 30.0
+const LIST_EVERY: f64 = 30.0
+const PENDING_EVERY: f64 = 1.0
+const LIST_FRESH: f64 = 2.0
+
+pub const PROVIDERS: [str; 3] = ["claude", "codex", "antigravity"]
+/// An OpenAI-compatible endpoint, added with its key: its models are run by pi.
+const OPENROUTER: str = "openrouter"
+const OPENROUTER_URL: str = "https://openrouter.ai/api/v1"
+
+pub fn provider_title(provider: str) -> str {
+    match provider { "claude" => words.report.claude(), "codex" => words.programs.codex(), "antigravity" => words.programs.antigravity(), _ => provider.clone() }
+}
+
+/// The model family whose logo is a provider's.
+pub fn provider_logo(provider: str) -> str { match provider { "codex" => "openai", "antigravity" => "gemini", _ => "claude" } }
+
+fn provider_wire(provider: str) -> wire.AccountsProvider { match provider { "codex" => .Codex, "antigravity" => .Antigravity, _ => .Claude } }
+
+/// What a host lists a subscription's usage and switches under: its id, "" Claude's own sign-in, the program's name
+/// for Codex's and Antigravity's.
+fn usage_key(provider: str, id: str) -> str { if id != "" || provider == "claude" { id.clone() } else { provider.clone() } }
+
+fn id_of(key: str) -> str { if key == "codex" || key == "antigravity" { "" } else { key.clone() } }
+
+// ---- its limits
+
+/// A subscription's usage: its limits, or what's said instead.
+pub struct UsageRead {
+    pub limits: Vec<wire.UsageLimit> = []
+    /// Antigravity's reported cost.
+    pub cost: Option<f64> = .None
+    /// When its chats' turns last said them, 0 when they've just been read.
+    pub as_of: f64 = 0.0
+    pub said: str = ""
+    /// It couldn't be read: what was read before stands.
+    pub failed: bool = false
+}
+
+fn UsageRead.has(u: UsageRead) -> bool { u.limits.len() > 0 || u.cost is .Some(_) }
+
+/// A host's answer to `usage`.
+pub fn usage_in(r: Reply) -> UsageRead {
+    if refusal(r) is .Some(why) { return UsageRead { said: why.clone(), failed: true } }
+    let c = std.json.Cursor.new(r.body)
+    let a = wire.AccountsReply.read(c)
+    if a.error != "" { return UsageRead { said: a.error.clone(), failed: true } }
+    let u = UsageRead { as_of: a.as_of }
+    if a.tracked is .Some(t) { u.cost = t.cost_usd }
+    u.limits = std.mem.take(mut a.usage)
+    if u.has() { return u }
+    let tracked = node_at(c, "tracked") is .Some(_)
+    UsageRead { said: if !tracked && a.api_key { words.subscriptions.no_limits() } else if !tracked && a.after_turn { words.subscriptions.after_turn() } else { words.subscriptions.usage_unavailable() } }
+}
+
+/// Which window a limit's of: 5h, the week, or another.
+@derive(Copy, Eq) enum Window { Week, Hours, Other }
+
+priv fn window_of(key: str) -> Window {
+    if key.contains("five_hour") || key.contains("5_hour") { .Hours } else if key.contains("seven_day") || key.contains("7_day") { .Week } else { .Other }
+}
+
+pub fn limit_name(l: wire.UsageLimit) -> str {
+    match window_of(l.key) { .Hours => words.subscriptions.five_hour(), .Week => words.subscriptions.week(), .Other => l.name.clone() }
+}
+
+/// A subscription's limits as they're read everywhere: the week, the five hours, then the rest as they came.
+pub fn week_first(limits: Vec<wire.UsageLimit>) -> Vec<wire.UsageLimit> {
+    let out: Vec<wire.UsageLimit> = []
+    for w in [Window.Week, Window.Hours, Window.Other] { for l in limits { if window_of(l.key) == w { out.push(l.clone()) } } }
+    out
+}
+
+/// Its whole name with when it resets: its tip.
+pub fn limit_tip(l: wire.UsageLimit, now: f64, z: Zone) -> str {
+    if l.resets <= 0.0 { return l.name.clone() }
+    let time = clock_time(l.resets, z)
+    let today = is_today(l.resets, now, z)
+    if l.key == "five_hour" { return words.subscriptions.five_hour_limit(time) }
+    if l.key == "seven_day" { return if today { words.subscriptions.weekly_limit_today(time) } else { words.subscriptions.weekly_limit(day_name(l.resets, z), time) } }
+    if today { words.subscriptions.other_limit_today(l.name, time) } else { words.subscriptions.other_limit(l.name, day_name(l.resets, z), time) }
+}
+
+/// A limit as it's drawn: its bar with its percentage in it, and when it resets ("" once that's past).
+pub struct LimitCell {
+    pub name: str
+    pub resets: str
+    pub tip: str
+    pub fraction: f64
+    pub percent: str
+    /// Alone on its line: as wide as the row.
+    pub lone: bool = false
+}
+
+pub struct LimitGroup { pub heading: str, pub cells: Vec<LimitCell> }
+
+/// A subscription's usage as it's drawn: `said` alone, or its limits in groups, then dim notes.
+pub struct LimitLines { pub said: str = "", pub columns: u64 = 2, pub groups: Vec<LimitGroup> = [], pub notes: Vec<str> = [] }
+
+/// A limit's group, first to last: the whole subscription's; a Claude model's own under its name; Antigravity's kinds of
+/// model; extra usage.
+priv fn group_at(key: str) -> (u64, str) {
+    if key.contains("overage") { return (9, words.subscriptions.extra_usage()) }
+    if key.starts_with("gemini_") { return (5, words.subscriptions.neon()) }
+    if key.starts_with("claude_gpt_") { return (6, words.report.claude()) }
+    for window in ["five_hour_", "seven_day_"] {
+        if !key.starts_with(window) { continue }
+        let name = ""
+        let rest = key[window.len..key.len].clone()
+        for part in rest.split("_") {
+            if part == "" { continue }
+            if name != "" { name.push(" ") }
+            name.push(std.text.upper(part[0..1]))
+            name.push(part[1..part.len])
+        }
+        return (2, move name)
+    }
+    (0, "")
+}
+
+/// A reading drawn in so many columns; .None is one not read yet.
+pub fn limit_lines(read: Option<UsageRead>, columns: u64, now: f64, z: Zone) -> LimitLines {
+    let .Some(u) = read else { return LimitLines { said: words.subscriptions.checking(), columns } }
+    if !u.has() { return LimitLines { said: u.said.clone(), columns } }
+    let all: Vec<(u64, str, u64, u64)> = []
+    for i in 0..u.limits.len() {
+        let (n, heading) = group_at(u.limits[i].key)
+        // The week before the five hours, then the rest as they came.
+        let place: u64 = match window_of(u.limits[i].key) { .Week => 0, .Hours => 1, .Other => 2 }
+        all.push((n, move heading, place, i))
+    }
+    all.sort_by(|a, b| {
+        if a.0 != b.0 { a.0.cmp(b.0) } else if a.1 != b.1 { a.1.cmp(b.1) } else if a.2 != b.2 { a.2.cmp(b.2) } else { a.3.cmp(b.3) }
+    })
+    let out = LimitLines { columns }
+    for x in all {
+        let l = u.limits[x.3]
+        let last = out.groups.len()
+        if last == 0 || out.groups[last - 1].heading != x.1 { out.groups.push(LimitGroup { heading: x.1.clone(), cells: [] }); last += 1 }
+        let percent = ""
+        std.text.push_f64_trimmed(mut percent, l.percent, 4)
+        let resets: Option<f64> = if l.resets > 0.0 { .Some(l.resets) } else { .None }
+        out.groups[last - 1].cells.push(LimitCell {
+            name: limit_name(l), resets: resets_in(resets, now), tip: limit_tip(l, now, z)
+            fraction: std.num.max<f64>(0.0, std.num.min<f64>(1.0, l.percent / 100.0)), percent: words.subscriptions.usage_percent(percent)
+        })
+    }
+    for g in 0..out.groups.len() {
+        let n = out.groups[g].cells.len()
+        if n % columns == 1 || columns == 1 { out.groups[g].cells[n - 1].lone = true }
+    }
+    if u.cost is .Some(cost) { out.notes.push(words.subscriptions.antigravity_cost(std.text.fmt_f64_fixed(cost, 4))) }
+    if u.limits.len() > 0 && u.as_of > 0.0 { out.notes.push(words.subscriptions.last_update(time_ago(u.as_of, now))) }
+    out
+}
+
+/// The same for a menu's narrow row: in two columns only from four limits on.
+pub fn menu_lines(read: Option<UsageRead>, now: f64, z: Zone) -> LimitLines {
+    let many = if read is .Some(u) { u.limits.len() >= 4 } else { false }
+    limit_lines(read, if many { 2 } else { 1 }, now, z)
+}
+
+// ---- one host's
+
+/// A host's subscriptions as it last said them. Kept while nothing shows them, so a page opened again, or arranged
+/// another way, draws at once what's known and reads it again after.
+pub struct HostAccounts {
+    pub key: str
+    pub name: str = ""
+    /// It hasn't answered yet.
+    pub listed: bool = false
+    /// Why its list couldn't be had.
+    pub error: str = ""
+    /// Its accounts, what's switched off and on, each one's usage as it last had it, and the programs it hasn't got.
+    pub said: wire.AccountsReply = wire.AccountsReply {}
+    /// Usage as this app read it.
+    usage: Map<str, UsageRead> = Map.new<str, UsageRead>()
+    reading: Set<str> = Set.new<str>()
+    asked_at: f64 = -1000.0
+    read_at: f64 = -1000.0
+}
+
+/// An `accounts` answer that has the list; what it says of itself either way.
+fn HostAccounts.took(mut h: HostAccounts, r: Reply) {
+    if refusal(r) is .Some(why) { h.error = why.clone(); return }
+    let c = std.json.Cursor.new(r.body)
+    let a = wire.AccountsReply.read(c)
+    if node_at(c, "accounts") is .None {
+        if a.what == "list" { h.error = a.error.clone() }
+        return
+    }
+    h.error = ""
+    h.listed = true
+    h.said = move a
+}
+
+/// A subscription's limits as its host last had them.
+priv fn HostAccounts.last(h: HostAccounts, key: str) -> Vec<wire.UsageLimit> {
+    if h.said.last_usage.find_index(|u| u.0 == key) is .Some(i) { h.said.last_usage[i].1.usage.clone() } else { [] }
+}
+
+/// A usage answer. One that couldn't be read leaves the last figures standing.
+fn HostAccounts.read(mut h: HostAccounts, key: str, move u: UsageRead) {
+    let _ = h.reading.remove(key)
+    if u.failed {
+        if h.usage.get_view(key) is .Some(was) { if was.has() { return } }
+        if h.last(key).len() > 0 { return }
+    }
+    h.usage.insert(key.clone(), move u)
+}
+
+pub fn HostAccounts.is_missing(h: HostAccounts, provider: str) -> bool { h.said.missing.any(|m| m.0 == provider) }
+
+/// The programs to install there, said only by a host that answered.
+pub fn HostAccounts.missing_programs(h: HostAccounts) -> Vec<wire.Dep> {
+    if h.error != "" { return [] }
+    let out: Vec<wire.Dep> = []
+    for p in PROVIDERS { for m in h.said.missing { if m.0 == p && !m.1.present { out.push(m.1.clone()) } } }
+    out
+}
+
+/// Whether a program's own sign-in is one of its subscriptions: not one that isn't signed in, or isn't there.
+pub fn HostAccounts.has_cli(h: HostAccounts, provider: str) -> bool {
+    match provider { "claude" => h.said.claude_cli ?? true, "antigravity" => !h.is_missing(provider) && h.said.antigravity_cli, _ => !h.is_missing(provider) && h.said.codex_usage }
+}
+
+/// Every subscription there: its provider, and its account's place (.None: the program's own sign-in, first).
+priv fn HostAccounts.each(h: HostAccounts) -> Vec<(str, Option<u64>)> {
+    let out: Vec<(str, Option<u64>)> = []
+    for p in PROVIDERS {
+        if h.has_cli(p) { out.push((p.clone(), .None)) }
+        for i in 0..h.said.accounts.len() { if h.said.accounts[i].provider.text() == p { out.push((p.clone(), .Some(i))) } }
+    }
+    out
+}
+
+/// The ones whose usage can be read.
+pub fn HostAccounts.usage_keys(h: HostAccounts) -> Vec<str> {
+    [usage_key(x.0, if x.1 is .Some(i) { h.said.accounts[i].id } else { "" }) for x in h.each() if x.0 != "codex" || h.said.codex_usage]
+}
+
+/// A subscription's reading as it's drawn, and whether it's greyed: the host's last until this app's own, and any while
+/// it's being read again.
+pub fn HostAccounts.shown(h: HostAccounts, provider: str, key: str) -> (Option<UsageRead>, bool) {
+    if h.usage.get_view(key) is .Some(u) { return (.Some(u.to_owned()), h.reading.contains(key)) }
+    let last = h.last(key)
+    if last.len() > 0 { return (.Some(UsageRead { limits: move last }), true) }
+    if provider == "antigravity" {
+        if h.said.antigravity_usage.find_index(|u| u.0 == key) is .Some(i) {
+            let cost = h.said.antigravity_usage[i].1.cost_usd
+            if cost is .Some(_) { return (.Some(UsageRead { cost }), h.reading.contains(key)) }
+        }
+    }
+    (.None, false)
+}
+
+// ---- the page
+
+@derive(Copy, Eq, Show) pub enum AccountDo { Rename, SignInAgain, Disable, AutoDisable, AutoResume, Remove }
+
+/// A line of a subscription's ⋮; `ticked` for one that's a switch.
+pub struct AccountItem { pub does: AccountDo, pub label: str, pub ticked: Option<bool> = .None }
+
+/// A subscription's row.
+pub struct AccountCard {
+    pub host: str
+    pub host_name: str
+    /// Its host is named beside it, where the heading doesn't say it.
+    pub tagged: bool = false
+    pub provider: str
+    /// What its host lists it under (`usage_key`).
+    pub key: str
+    pub name: str
+    /// Its account; .None: the program's own sign-in.
+    pub account: Option<wire.Account>
+    pub disabled: bool
+    pub auto_disable: bool
+    pub auto_resume: bool
+    /// Its usage; .None where the host can't read it at all.
+    pub lines: Option<LimitLines>
+    pub stale: bool
+    /// Every limit that stops it is used up.
+    pub spent: bool
+    /// What it's sorted by: how much of the week is used, and the next reset; .None last.
+    week: Option<f64> = .None
+    next: Option<f64> = .None
+}
+
+pub fn HostAccounts.cards(h: HostAccounts, now: f64, z: Zone) -> Vec<AccountCard> {
+    let out: Vec<AccountCard> = []
+    for x in h.each() {
+        let account: Option<wire.Account> = if x.1 is .Some(i) { .Some(h.said.accounts[i].clone()) } else { .None }
+        let key = usage_key(x.0, if x.1 is .Some(i) { h.said.accounts[i].id } else { "" })
+        let (read, stale) = h.shown(x.0, key)
+        let c = AccountCard {
+            host: h.key.clone(), host_name: h.name.clone(), provider: x.0.clone(), key: key.clone()
+            name: if x.1 is .Some(i) { h.said.accounts[i].name.clone() } else { words.subscriptions.cli_default() }, account: move account
+            disabled: h.said.disabled.contains(key), auto_disable: h.said.auto_disable.contains(key), auto_resume: h.said.auto_resume.contains(key)
+            lines: if x.0 != "codex" || h.said.codex_usage { .Some(limit_lines(read, 2, now, z)) } else { .None }, stale
+            spent: if read is .Some(u) { limits_used_up(u.limits, x.0) } else { false }
+        }
+        if read is .Some(u) {
+            if u.limits.len() > 0 { c.week = .Some(week_used(u.limits)) }
+            for l in u.limits { if l.resets > now { c.next = .Some(if c.next is .Some(n) { std.num.min<f64>(n, l.resets) } else { l.resets }) } }
+        }
+        out.push(move c)
+    }
+    out
+}
+
+/// The weekly limits' most used, else any limit's.
+priv fn week_used(limits: Vec<wire.UsageLimit>) -> f64 {
+    let most: Option<f64> = .None
+    for l in limits { if l.key.contains("seven_day") || l.key.contains("week") { most = .Some(std.num.max<f64>(most ?? 0.0, l.percent)) } }
+    if most is .Some(m) { return m }
+    let any = 0.0
+    for l in limits { any = std.num.max<f64>(any, l.percent) }
+    any
+}
+
+/// Its ⋮, in sections.
+pub fn AccountCard.menu(c: AccountCard) -> Vec<Vec<AccountItem>> {
+    let out: Vec<Vec<AccountItem>> = []
+    if c.account is .Some(a) {
+        let again = if a.kind is .Token { words.subscriptions.replace_token() } else { words.subscriptions.sign_in_again() }
+        out.push([AccountItem { does: .Rename, label: "${words.common.rename()}…" }, AccountItem { does: .SignInAgain, label: "${again}…" }])
+    }
+    out.push([
+        AccountItem { does: .Disable, label: if c.disabled { words.subscriptions.enable() } else { words.subscriptions.disable() } }
+        AccountItem { does: .AutoDisable, label: words.subscriptions.auto_disable(), ticked: .Some(c.auto_disable) }
+        AccountItem { does: .AutoResume, label: words.subscriptions.auto_resume(), ticked: .Some(c.auto_resume) }
+    ])
+    if c.account is .Some(_) { out.push([AccountItem { does: .Remove, label: "${words.common.remove()}…" }]) }
+    out
+}
+
+/// A heading and what's under it; `error`: what's said in place of a host's rows.
+pub struct AccountGroup { pub heading: str, pub logo: str = "", pub error: str = "", pub cards: Vec<AccountCard> = [] }
+
+/// The rows laid out: by host or by provider (`Prefs.word(.SubscriptionView)`: host, provider, none), sorted by name, the
+/// week's use or the next reset (`.SubscriptionSort`: usage, reset, "-" before it the other way round), those used up last.
+pub fn arrange(sections: Vec<HostAccounts>, view: str, sort: str, now: f64, z: Zone) -> Vec<AccountGroup> {
+    let many = sections.len() > 1
+    let cards: Vec<(u64, str, AccountCard)> = []
+    for i in 0..sections.len() { for c in move sections[i].cards(now, z) { cards.push((i, std.text.lower(c.name), move c)) } }
+    let down = sort.starts_with("-")
+    let by_week = sort == "usage" || sort == "-usage"
+    cards.sort_by(|a, b| {
+        let x = if sort == "" { Option<f64>.None } else if by_week { a.2.week } else { a.2.next }
+        let y = if sort == "" { Option<f64>.None } else if by_week { b.2.week } else { b.2.next }
+        if x is .Some(v) {
+            let .Some(w) = y else { return .Less }
+            let o = if down { by_time(w, v) } else { by_time(v, w) }
+            if !(o is .Equal) { return o }
+        } else if y is .Some(_) { return .Greater }
+        if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.host_name.cmp(b.2.host_name) }
+    })
+    let out: Vec<AccountGroup> = []
+    let heads: Vec<u64> = []
+    // Each host's place among the groups, or each provider's.
+    if view == "host" {
+        for s in sections {
+            heads.push(out.len())
+            out.push(AccountGroup { heading: if many { s.name.clone() } else { "" }, error: s.error.clone() })
+        }
+    } else {
+        for s in sections { if s.error != "" { out.push(AccountGroup { heading: if many { s.name.clone() } else { "" }, error: s.error.clone() }) } }
+        if view == "provider" { for p in PROVIDERS { heads.push(out.len()); out.push(AccountGroup { heading: provider_title(p), logo: provider_logo(p) }) } }
+        else { heads.push(out.len()); out.push(AccountGroup { heading: "" }) }
+    }
+    let spent = AccountGroup { heading: words.subscriptions.exhausted() }
+    for x in move cards {
+        let (at, _, c) = move x
+        if sections[at].error != "" && view == "host" { continue }
+        if c.spent { c.tagged = many && c.host != HERE; spent.cards.push(move c); continue }
+        c.tagged = many && view != "host" && c.host != HERE
+        let to = if view == "host" { at } else if view == "provider" { PROVIDERS.find_index(|p| p == c.provider) ?? 0 } else { 0 }
+        out[heads[to]].cards.push(move c)
+    }
+    out.push(move spent)
+    out.retain(|g| g.cards.len() > 0 || g.error != "")
+    out
+}
+
+/// Group By's Host or Provider pressed: pressed again while on, not grouped. What's kept in the settings.
+pub fn next_view(now: str, pressed: str) -> str { if now == pressed { "none" } else { pressed.clone() } }
+
+/// Sort By's Usage or Time to Reset pressed: up, then down, then off.
+pub fn next_sort(now: str, pressed: str) -> str { if now == pressed { "-${pressed}" } else if now == "-${pressed}" { "" } else { pressed.clone() } }
+
+/// A sort's button, with which way it goes while it's on.
+pub fn sort_label(now: str, key: str) -> str {
+    let name = if key == "reset" { words.subscriptions.sort_reset() } else { words.subscriptions.sort_usage() }
+    if now == key { words.subscriptions.sorted_up(name) } else if now == "-${key}" { words.subscriptions.sorted_down(name) } else { name }
+}
+
+/// A kind Add Subscription offers; `why`: greyed, its program isn't there.
+pub struct AccountKind { pub provider: str, pub title: str, pub logo: str, pub why: str = "" }
+
+pub fn HostAccounts.kinds(h: HostAccounts) -> Vec<AccountKind> {
+    [AccountKind { provider: p.clone(), title: provider_title(p), logo: provider_logo(p), why: if h.is_missing(p) { words.subscriptions.not_installed(h.name) } else { "" } } for p in PROVIDERS]
+}
+
+// ---- the one a chat runs on
+
+/// What's said over a chat's box while its subscription can't be used, "" while it can.
+pub fn subscription_out(c: wire.Session, now: f64) -> str {
+    // (asked of every chat there is with each frame: most are done with here)
+    if !c.account_exhausted && !c.account_disabled { return "" }
+    let name = if c.account is .Some(a) { a.name.clone() } else { "" }
+    if name == "" { name = words.subscriptions.cli_default() }
+    let over = if c.account_resets is .Some(at) { at <= now } else { false }
+    if c.account_exhausted && !over {
+        let resets = resets_in(c.account_resets, now)
+        return if resets != "" { words.subscriptions.exhausted_chat(name, resets) } else { words.subscriptions.exhausted_chat_open(name) }
+    }
+    if c.account_disabled { words.subscriptions.disabled_chat(name) } else { "" }
+}
+
+// ---- adding one, and changing it
+
+@derive(Copy, Eq, Show) pub enum AccountSource { Login, Token, Folder }
+
+@derive(Copy, Eq, Show) pub enum AccountFormKind { Add, Rename, Token, SignInAgain }
+
+/// The dialog for one subscription. Its boxes are the view's to fill: `name`, `token` (masked), `folder`, `code`.
+pub struct AccountForm {
+    pub host: str
+    pub host_name: str
+    pub kind: AccountFormKind
+    pub provider: str
+    pub account: Option<wire.Account> = .None
+    pub source: AccountSource = .Login
+    /// The tabs there are.
+    pub sources: Vec<AccountSource> = []
+    pub name: str = ""
+    pub token: str = ""
+    pub folder: str = ""
+    /// What the sign-in's card asks to have pasted: Claude's code, or the address Codex's browser ended on.
+    pub code: str = ""
+    pub busy: bool = false
+    pub error: str = ""
+    pub card: Option<SignInCard> = .None
+    n: u64 = 0
+    cb: i64 = 0
+}
+
+pub fn AccountForm.heading(f: AccountForm) -> str {
+    let name = if f.account is .Some(a) { a.name.clone() } else { "" }
+    match f.kind {
+        .Rename => words.subscriptions.rename_heading(name)
+        .Token => words.subscriptions.replace_heading(name)
+        .SignInAgain => words.subscriptions.sign_in_heading(name)
+        .Add => match f.provider { "codex" => words.subscriptions.add_codex(), "antigravity" => words.subscriptions.add_antigravity(), _ => words.subscriptions.add_claude() }
+    }
+}
+
+pub fn AccountSource.tab(s: AccountSource) -> str {
+    match s { .Login => words.subscriptions.new_login(), .Token => words.subscriptions.token_tab(), .Folder => words.common.folder() }
+}
+
+pub fn AccountForm.token_hint(f: AccountForm) -> str { if f.provider == "codex" { words.subscriptions.openai_key_hint() } else { words.subscriptions.token_hint() } }
+
+pub fn AccountForm.folder_hint(f: AccountForm) -> str {
+    match f.provider { "codex" => words.subscriptions.codex_home_hint(), "antigravity" => words.subscriptions.antigravity_folder_hint(), _ => words.subscriptions.claude_folder_hint() }
+}
+
+/// The dialog's own button, "" while a sign-in's card has the step to take: one accent button at a time.
+pub fn AccountForm.button(f: AccountForm) -> str {
+    if f.card is .Some(_) { return "" }
+    match f.kind {
+        .Rename => words.common.rename()
+        .Token => words.common.save()
+        .SignInAgain => words.sign_in.sign_in()
+        .Add => match f.source {
+            .Login => words.sign_in.sign_in()
+            .Token => words.subscriptions.add_account()
+            .Folder => if f.provider == "codex" { words.subscriptions.use_profile() } else { words.subscriptions.use_folder() }
+        }
+    }
+}
+
+/// Whether that button can be pressed.
+pub fn AccountForm.ready(f: AccountForm) -> bool {
+    if f.busy { return false }
+    match f.kind {
+        .Rename => f.name.trim() != ""
+        .Token => f.token.trim() != ""
+        .SignInAgain => true
+        .Add => f.name.trim() != "" && match f.source { .Login => true, .Token => f.token.trim() != "", .Folder => true }
+    }
+}
+
+/// Folder's picked and its box is empty: its button gives that the keys.
+pub fn AccountForm.wants_folder(f: AccountForm) -> bool { f.kind is .Add && f.source is .Folder && f.card is .None && f.folder.trim() == "" }
+
+/// Whether its switcher can be used: not while a sign-in runs.
+pub fn AccountForm.switches(f: AccountForm) -> bool {
+    if !(f.kind is .Add) || f.sources.len() < 2 { return false }
+    if f.card is .Some(c) { !c.going } else { true }
+}
+
+/// A tab picked. A sign-in that's over is let go of, so the tab's own button is there again.
+pub fn AccountForm.pick_source(mut f: AccountForm, s: AccountSource) {
+    if !f.switches() { return }
+    f.source = s
+    f.error = ""
+    if f.card is .Some(c) { if !c.going { f.card = .None } }
+}
+
+/// What its button asks for.
+fn AccountForm.request(f: AccountForm) -> wire.Accounts {
+    let id: Option<str> = if f.account is .Some(a) { .Some(a.id.clone()) } else { .None }
+    let name: Option<str> = .Some(f.name.trim().clone())
+    match f.kind {
+        .Rename => wire.Accounts { what: .Rename, id, name }
+        .Token => wire.Accounts { what: .Token, id, token: .Some(f.token.trim().clone()) }
+        .SignInAgain => wire.Accounts { what: .SignIn, id, provider: provider_wire(f.provider) }
+        .Add => match f.source {
+            .Login => wire.Accounts { what: .SignIn, provider: provider_wire(f.provider), name }
+            .Token => wire.Accounts { what: .Add, provider: provider_wire(f.provider), name, token: .Some(f.token.trim().clone()) }
+            .Folder => {
+                let r = wire.Accounts { what: .Add, provider: provider_wire(f.provider), name }
+                if f.provider == "claude" { r.folder = .Some(f.folder.trim().clone()) } else { r.home = .Some(f.folder.trim().clone()) }
+                r
+            }
+        }
+    }
+}
+
+// ---- a sign-in's card
+
+/// A sign-in as it goes, one step at a time: a bold title, a line with the page's link in it, then what can be done now.
+pub struct SignInCard {
+    pub provider: str
+    pub title: str = ""
+    /// The line: before the link, the link and where it goes, after it.
+    pub before: str = ""
+    pub link: str = ""
+    pub url: str = ""
+    pub after: str = ""
+    pub dim: bool = false
+    /// The box for the code Claude's page shows, or for the address Codex's browser ended on; Continue beside it.
+    pub code_box: bool = false
+    pub address_box: bool = false
+    /// Codex's device code, large, with Copy.
+    pub device_code: str = ""
+    /// What became of what was pasted.
+    pub note: str = ""
+    pub checking: bool = false
+    pub cancel: bool = false
+    pub again: bool = false
+    /// "Use a device code instead" is offered.
+    pub device: bool = false
+    pub done: bool = false
+    /// It runs on its host now.
+    pub going: bool = false
+    /// Codex's, on another machine: the port of this one's 127.0.0.1 the browser comes back to, 0 for none. A shell that
+    /// can listen there passes what it gets on as `sign_in_address` does.
+    pub port: u64 = 0
+    /// The host is this machine: its own browser opens the page.
+    here: bool = false
+    by_device: bool = false
+    opened: bool = false
+}
+
+pub fn SignInCard.starting(provider: str, here: bool, by_device: bool) -> SignInCard {
+    let c = SignInCard { provider: provider.clone(), here, by_device, dim: true, cancel: true, going: true, device: provider == "codex" && !by_device }
+    c.title = signing_in(provider)
+    c.before = if by_device { words.subscriptions.requesting_code() } else { words.sign_in.starting() }
+    c
+}
+
+/// Named by what's signed in to, never another's name.
+priv fn signing_in(provider: str) -> str {
+    match provider { "codex" => words.subscriptions.codex_signing_in(), "antigravity" => words.subscriptions.antigravity_signing_in(), _ => words.sign_in.signing_in() }
+}
+
+/// The line with a page's link in its place.
+priv fn SignInCard.at_page(mut c: SignInCard, url: str) {
+    c.url = url.clone()
+    c.link = if c.here && c.provider == "codex" { words.sign_in.open_page() } else { words.sign_in.open_page_there() }
+    let mark = "\u{1}"
+    let line = if c.here && c.provider == "codex" { words.sign_in.browser_opened(mark) } else { words.sign_in.page_there(mark) }
+    let at = std.text.find_sub_in(line, 0, line.len, mark) ?? line.len
+    c.before = line[0..at].clone()
+    c.after = if at < line.len { line[at + 1..line.len].clone() } else { "" }
+    c.dim = false
+}
+
+/// An address in a line a sign-in wrote, without the full stop after it.
+fn address_in(line: str) -> str {
+    let .Some(at) = std.text.find_sub_in(line, 0, line.len, "https://") else { return "" }
+    let end = std.text.skip_bytes(line, at, |b| b > 32)
+    while end > at && (line.byte(end - 1) == 46 || line.byte(end - 1) == 44 || line.byte(end - 1) == 41) { end -= 1 }
+    line[at..end].clone()
+}
+
+/// A line Claude's or Antigravity's sign-in wrote: the page to open, or what it says of the code pasted. Gives a page to
+/// open here, once: a sign-in on this machine opens it itself.
+fn SignInCard.heard(mut c: SignInCard, line: str) -> str {
+    let url = address_in(line)
+    if url == "" {
+        if c.checking && !line.starts_with("Opening browser") { c.checking = false; c.note = line.trim().clone() }
+        return ""
+    }
+    c.at_page(url)
+    c.code_box = true
+    if c.opened || c.here { return "" }
+    c.opened = true
+    url
+}
+
+/// Codex's sign-in as its host says it now. Gives a page to open here, once.
+fn SignInCard.follow(mut c: SignInCard, l: wire.ChatLogin) -> str {
+    let device = l.method is .Device
+    let signing = l.state is .SigningIn
+    c.by_device = device
+    c.device_code = ""
+    c.address_box = signing && !device && l.url != "" && !c.here
+    if !c.address_box { c.note = ""; c.checking = false }
+    c.cancel = signing
+    c.going = signing
+    c.again = !signing && !(l.state is .SignedIn)
+    c.device = !device && !(l.state is .SignedIn)
+    c.port = 0
+    if signing {
+        c.title = words.subscriptions.codex_signing_in()
+        if l.url == "" {
+            c.said(if device { words.subscriptions.requesting_code() } else { words.sign_in.starting() }, true)
+            return ""
+        }
+        c.at_page(l.url)
+        if device { c.device_code = l.code.clone() }
+        if c.address_box && l.port > 0 && l.port < 65536 { c.port = l.port.to_u64() }
+        if !c.here || c.opened { return "" }
+        c.opened = true
+        return if l.opened { "" } else { l.url.clone() }
+    }
+    if l.state is .SignedIn {
+        c.title = words.subscriptions.codex_signed_in()
+        c.said(if l.who != "" { words.sign_in.as_who(l.who) } else { "" }, false)
+        c.done = true
+        return ""
+    }
+    c.title = words.sign_in.failed()
+    c.said(if l.reason != "" { l.reason.clone() } else { words.subscriptions.codex_failed() }, true)
+    ""
+}
+
+fn SignInCard.said(mut c: SignInCard, move line: str, dim: bool) {
+    c.before = move line
+    c.link = ""
+    c.url = ""
+    c.after = ""
+    c.dim = dim
+}
+
+/// It didn't finish: why, and Try Again.
+fn SignInCard.failed(mut c: SignInCard, move why: str) {
+    if c.provider == "codex" {
+        let _ = c.follow(wire.ChatLogin { state: .Failed, method: if c.by_device { .Device } else { .Browser }, reason: move why })
+        return
+    }
+    c.title = words.sign_in.failed()
+    c.said(move why, true)
+    c.code_box = false
+    c.note = ""
+    c.checking = false
+    c.cancel = false
+    c.going = false
+    c.again = true
+}
+
+/// The answer to an address passed back: nothing where Codex took it, else why not.
+fn SignInCard.passed(mut c: SignInCard, r: wire.AccountsReply) {
+    c.checking = false
+    c.note = if r.error != "" { r.error.clone() } else if r.page.status >= 400 && r.page.r#type.starts_with("text/plain") { r.page.body.clone() } else { "" }
+}
+
+// ---- what's asked, and what comes back
+
+pub struct AccountsState {
+    /// Every host's asked about since the app started.
+    hosts: Vec<HostAccounts> = []
+    /// Those the page shows, in its order.
+    pages: Vec<str> = []
+    pub form: Option<AccountForm> = .None
+    /// Chats moved to a subscription their hosts have yet to list them on.
+    moved: Map<Item, str> = Map.new<Item, str>()
+    logins: Vec<ChatSignIn> = []
+    n: u64 = 0
+}
+
+fn AccountsState.at(mut s: AccountsState, hosts: Vec<Host>, key: str) -> u64 {
+    let i = s.hosts.len()
+    if s.hosts.find_index(|h| h.key == key) is .Some(k) { i = k } else { s.hosts.push(HostAccounts { key: key.clone() }) }
+    s.hosts[i].name = if hosts.find_index(|h| h.key == key) is .Some(k) { host_label(hosts[k]) } else { key.clone() }
+    i
+}
+
+/// A host's subscriptions as far as they're known.
+pub fn AccountsState.of(s: AccountsState, host: str) -> Option<view HostAccounts> { s.hosts.get_view(s.hosts.find_index(|h| h.key == host) ?? s.hosts.len()) }
+
+/// Those the page shows, for `arrange`.
+pub fn AccountsState.shown(s: AccountsState) -> Vec<HostAccounts> {
+    let out: Vec<HostAccounts> = []
+    for key in s.pages { if s.of(key) is .Some(h) { out.push(h.to_owned()) } }
+    out
+}
+
+/// The page shown, with these hosts' (its Hosts filter's): each listed and its usage read; what's known stays drawn.
+pub fn AccountsState.show(mut s: AccountsState, hosts: Vec<Host>, keys: Vec<str>, now: f64) -> Did {
+    s.pages = keys.clone()
+    let did = Did.none()
+    for key in keys {
+        let i = s.at(hosts, key)
+        if now - s.hosts[i].asked_at >= LIST_FRESH { did.add(s.list(hosts, i, now)) }
+        did.add(s.read_usage(hosts, i, now))
+    }
+    did
+}
+
+/// The page left: nothing's read until it's shown again.
+pub fn AccountsState.hide(mut s: AccountsState) { s.pages.clear() }
+
+fn AccountsState.list(mut s: AccountsState, hosts: Vec<Host>, i: u64, now: f64) -> Did {
+    s.hosts[i].asked_at = now
+    if joined(hosts, s.hosts[i].key) is .None {
+        if !s.hosts[i].listed { s.hosts[i].error = words.sidebar.no_connection() }
+        return Did.none()
+    }
+    // (it's back: what was said while it was away isn't so any more)
+    if s.hosts[i].error == words.sidebar.no_connection() { s.hosts[i].error = "" }
+    Did.one(s.hosts[i].key, "list", wire.Accounts { what: .List }.write())
+}
+
+/// The usage of each subscription of a host that isn't being read already.
+fn AccountsState.read_usage(mut s: AccountsState, hosts: Vec<Host>, i: u64, now: f64) -> Did {
+    let did = Did.none()
+    s.hosts[i].read_at = now
+    if joined(hosts, s.hosts[i].key) is .None || !s.hosts[i].listed { return did }
+    for key in move s.hosts[i].usage_keys() { if s.hosts[i].reading.insert(key.clone()) { did.ask.push(usage_read(s.hosts[i].key, key)) } }
+    did
+}
+
+fn usage_read(host: str, key: str) -> Request {
+    let r = wire.Accounts { what: .Usage, id: .Some(id_of(key)) }
+    if key == "codex" || key == "antigravity" { r.provider = provider_wire(key) }
+    Request { host: host.clone(), tag: "usage:${key}", body: r.write() }
+}
+
+/// A host's subscriptions wanted for a chat's picker: listed if they weren't lately. Cheap to call often.
+pub fn AccountsState.need(mut s: AccountsState, hosts: Vec<Host>, host: str, now: f64) -> Did {
+    let i = s.at(hosts, host)
+    let every = if s.hosts[i].said.antigravity_cli_pending { PENDING_EVERY } else { LIST_EVERY }
+    if now - s.hosts[i].asked_at < every || joined(hosts, host) is .None { return Did.none() }
+    s.list(hosts, i, now)
+}
+
+/// When the page next has something to read, if it's shown.
+pub fn AccountsState.wake(s: AccountsState) -> Option<f64> {
+    let at: Option<f64> = .None
+    for h in s.hosts {
+        if !s.pages.contains(h.key) { continue }
+        at = sooner(at, .Some(h.read_at + USAGE_EVERY))
+        if h.said.antigravity_cli_pending { at = sooner(at, .Some(h.asked_at + PENDING_EVERY)) }
+    }
+    at
+}
+
+pub fn AccountsState.tick(mut s: AccountsState, hosts: Vec<Host>, now: f64) -> Did {
+    let did = Did.none()
+    for i in 0..s.hosts.len() {
+        if !s.pages.contains(s.hosts[i].key) { continue }
+        if s.hosts[i].said.antigravity_cli_pending && now - s.hosts[i].asked_at >= PENDING_EVERY { did.add(s.list(hosts, i, now)) }
+        if now - s.hosts[i].read_at >= USAGE_EVERY {
+            // One that hadn't answered, or wasn't there, may now.
+            if s.hosts[i].listed { did.add(s.read_usage(hosts, i, now)) } else { s.hosts[i].read_at = now; did.add(s.list(hosts, i, now)) }
+        }
+    }
+    did
+}
+
+/// A line of a subscription's ⋮: a switch is asked for at once; the rest open their dialog. Remove asks first, as
+/// `words.subscriptions.remove_heading`; then `remove`.
+pub fn AccountsState.does(mut s: AccountsState, hosts: Vec<Host>, c: AccountCard, what: AccountDo) -> Did {
+    if what is .Rename || what is .SignInAgain || what is .Remove {
+        let .Some(a) = c.account else { return Did.none() }
+        if what is .Remove { return Did.none() }
+        let kind: AccountFormKind = if what is .Rename { .Rename } else if a.kind is .Token { .Token } else { .SignInAgain }
+        return s.open_form(hosts, c.host, kind, c.provider, .Some(a.clone()))
+    }
+    if joined(hosts, c.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    let r = wire.Accounts { provider: provider_wire(c.provider), id: .Some(id_of(c.key)) }
+    if what is .Disable { r.what = .Disable; r.on = .Some(!c.disabled) }
+    if what is .AutoDisable { r.what = .AutoDisable; r.on = .Some(!c.auto_disable) }
+    if what is .AutoResume { r.what = .AutoResume; r.on = .Some(!c.auto_resume) }
+    Did.one(c.host, "switch", r.write())
+}
+
+pub fn AccountsState.remove(s: AccountsState, hosts: Vec<Host>, c: AccountCard) -> Did {
+    let .Some(a) = c.account else { return Did.none() }
+    if joined(hosts, c.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    Did.one(c.host, "switch", wire.Accounts { what: .Remove, id: .Some(a.id.clone()) }.write())
+}
+
+/// The chat goes on under another subscription, from its next turn on.
+pub fn AccountsState.move_chat(s: AccountsState, hosts: Vec<Host>, chat: Item, to: AccountChoice) -> Did {
+    if to.gone { return Did.none() }
+    if joined(hosts, chat.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    Did.one(chat.host, "use:${chat.id}\n${to.id}\n${to.label}", use_account(chat.id, to.id).write())
+}
+
+/// An open chat's picker, on the subscription it was just moved to though its host doesn't list it so yet.
+pub fn AccountsState.picker(s: AccountsState, chat: Item, c: wire.Session) -> Option<AccountPicker> {
+    let .Some(h) = s.of(chat.host) else { return .None }
+    if !h.listed { return .None }
+    let .Some(p) = account_picker(program_of(c.model), .Some(c.clone()), "", h.said) else { return .None }
+    if s.moved.get_view(chat) is .Some(to) {
+        if p.choices.find_index(|x| x.id == to && !x.gone) is .Some(i) { p.choices.retain(|x| !x.gone); p.picked = i }
+    }
+    .Some(p)
+}
+
+/// A new chat's, starting on `draft`.
+pub fn AccountsState.new_picker(s: AccountsState, host: str, model: str, draft: str) -> Option<AccountPicker> {
+    let .Some(h) = s.of(host) else { return .None }
+    if h.listed { account_picker(program_of(model), .None, draft, h.said) } else { .None }
+}
+
+/// Whether what's sent to a chat waits for its subscription: each such message shows zzz.
+pub fn AccountsState.waits(s: AccountsState, host: str, c: wire.Session) -> bool {
+    let said: Option<wire.AccountsReply> = .None
+    if s.of(host) is .Some(h) { if h.listed { said = .Some(h.said.clone()) } }
+    asleep(c, said)
+}
+
+/// A host just listed its chats: those it has on the subscription they were moved to are its word again; and one that
+/// has come back is asked for what the page couldn't get.
+pub fn AccountsState.listed(mut s: AccountsState, hosts: Vec<Host>, host: str, now: f64) -> Did {
+    let .Some(k) = joined(hosts, host) else { return Did.none() }
+    let done: Vec<Item> = []
+    s.moved.for_each(|chat, to| {
+        if chat.host != host { return }
+        let .Some(i) = hosts[k].sessions.find_index(|c| c.id == chat.id) else { done.push(chat.clone()); return }
+        let on = if hosts[k].sessions[i].account is .Some(a) { a.id.clone() } else { "" }
+        if on == to && !hosts[k].sessions[i].account_gone { done.push(chat.clone()) }
+    })
+    for chat in done { let _ = s.moved.remove(chat) }
+    if !s.pages.contains(host) { return Did.none() }
+    let i = s.at(hosts, host)
+    if s.hosts[i].error == "" || now - s.hosts[i].asked_at < PENDING_EVERY { return Did.none() }
+    s.list(hosts, i, now)
+}
+
+// OpenRouter
+
+/// Whether a host has it: it lists its models.
+pub fn openrouter_on(i: wire.Info) -> bool { i.models.any(|m| m.value.starts_with("openai/${OPENROUTER}/")) }
+
+/// Whether a host can have it added; one that doesn't say what it takes is taken to.
+pub fn takes_openrouter(i: wire.Info) -> bool { i.ops.len() == 0 || i.ops.contains("endpoint_add") }
+
+/// Added with its key (or $NAME for one in the host's environment), or its key replaced.
+pub fn openrouter_add(host: str, key: str) -> Did {
+    if key.trim() == "" { return Did.none() }
+    Did.one(host, "openrouter:add", wire.EndpointAdd { id: OPENROUTER, url: OPENROUTER_URL, name: .Some(words.subscriptions.openrouter()), key: .Some(key.trim().clone()) }.write())
+}
+
+pub fn openrouter_remove(host: str) -> Did { Did.one(host, "openrouter:remove", wire.EndpointRemove { id: OPENROUTER }.write()) }
+
+// The dialog
+
+/// Add Subscription's kind picked, or a subscription's own dialog. Sign In Again has nothing to fill in: it starts.
+pub fn AccountsState.open_form(mut s: AccountsState, hosts: Vec<Host>, host: str, kind: AccountFormKind, provider: str, move account: Option<wire.Account>) -> Did {
+    let did = s.close_form()
+    let i = s.at(hosts, host)
+    let f = AccountForm { host: host.clone(), host_name: s.hosts[i].name.clone(), kind, provider: provider.clone(), account: move account }
+    if kind is .Add {
+        f.sources = if provider == "antigravity" { [.Login, .Folder] } else if provider == "claude" && !(s.hosts[i].said.claude_cli ?? true) { [.Token] } else { [.Login, .Token, .Folder] }
+        f.source = f.sources[0]
+    }
+    if kind is .Rename { if f.account is .Some(a) { f.name = a.name.clone() } }
+    s.form = .Some(move f)
+    if kind is .SignInAgain { did.add(s.submit(hosts)) }
+    did
+}
+
+/// The dialog shut: a sign-in going on is stopped on its host.
+pub fn AccountsState.close_form(mut s: AccountsState) -> Did {
+    let did = s.cancel_sign_in()
+    s.form = .None
+    did
+}
+
+/// The dialog's button, or its card's Try Again.
+pub fn AccountsState.submit(mut s: AccountsState, hosts: Vec<Host>) -> Did {
+    let .Some(f) = s.form else { return Did.none() }
+    if !f.ready() || f.wants_folder() { return Did.none() }
+    let request = f.request()
+    if request.what is .SignIn { return s.start_sign_in(hosts, false) }
+    let host = f.host.clone()
+    if joined(hosts, host) is .None { s.form_said(words.sidebar.no_connection()); return Did.none() }
+    s.n += 1
+    if std.mem.take(mut s.form) is .Some(g) { g.busy = true; g.error = ""; g.n = s.n; s.form = .Some(move g) }
+    Did.one(host, "form:${s.n}", request.write())
+}
+
+/// The dialog's button, "" while there's none.
+pub fn AccountsState.form_button(s: AccountsState) -> str { if s.form is .Some(f) { f.button() } else { "" } }
+
+fn AccountsState.form_said(mut s: AccountsState, move why: str) {
+    if std.mem.take(mut s.form) is .Some(f) { f.busy = false; f.error = move why; s.form = .Some(move f) }
+}
+
+/// Codex's card's "Use a device code instead".
+pub fn AccountsState.device_instead(mut s: AccountsState, hosts: Vec<Host>) -> Did { s.start_sign_in(hosts, true) }
+
+fn AccountsState.start_sign_in(mut s: AccountsState, hosts: Vec<Host>, device: bool) -> Did {
+    let did = s.cancel_sign_in()
+    let .Some(f) = std.mem.take(mut s.form) else { return did }
+    s.n += 1
+    f.n = s.n
+    f.code = ""
+    f.error = ""
+    let card = SignInCard.starting(f.provider, f.host == HERE, device)
+    if joined(hosts, f.host) is .None { card.failed(words.sidebar.no_connection()) }
+    else {
+        let r = f.request()
+        r.what = .SignIn
+        if device { r.method = .Device }
+        did.ask.push(Request { host: f.host.clone(), tag: "signin:${s.n}", body: r.write(), stays: true, alone: true })
+    }
+    f.card = .Some(move card)
+    s.form = .Some(move f)
+    did
+}
+
+/// Cancel in its card: the sign-in there stops, and the dialog's own button is back.
+pub fn AccountsState.cancel_sign_in(mut s: AccountsState) -> Did {
+    let did = Did.none()
+    let .Some(f) = std.mem.take(mut s.form) else { return did }
+    if f.card is .Some(c) { if c.going { did.close.push("signin:${f.n}") } }
+    f.card = .None
+    s.form = .Some(move f)
+    did
+}
+
+/// Continue, beside the code or the address pasted.
+pub fn AccountsState.go_on(mut s: AccountsState) -> Did {
+    let .Some(f) = std.mem.take(mut s.form) else { return Did.none() }
+    let did = Did.none()
+    let pasted = f.code.trim().clone()
+    if std.mem.take(mut f.card) is .Some(c) {
+        if c.going && !c.checking && pasted != "" && (c.code_box || c.address_box) {
+            c.checking = true
+            c.note = if c.code_box { words.sign_in.checking_code() } else { words.subscriptions.checking_address() }
+            f.code = ""
+            let r = wire.Accounts { what: .Code, code: .Some(pasted.clone()) }
+            if c.address_box { f.cb += 1; r = wire.Accounts { what: .Callback, url: .Some(pasted.clone()), cb: .Some(f.cb) } }
+            let tag = "signin:${f.n}"
+            did.ask.push(Request { host: f.host.clone(), tag: tag.clone(), body: r.write(), more_of: move tag })
+        }
+        f.card = .Some(move c)
+    }
+    s.form = .Some(move f)
+    did
+}
+
+/// A host's answer to one of these requests.
+pub fn AccountsState.replied(mut s: AccountsState, hosts: Vec<Host>, r: Reply, now: f64) -> Did {
+    let colon = std.text.find_sub_in(r.tag, 0, r.tag.len, ":") ?? r.tag.len
+    let kind = r.tag[0..colon].clone()
+    let rest = r.tag[std.num.min<u64>(colon + 1, r.tag.len)..r.tag.len].clone()
+    let i = s.at(hosts, r.host)
+    if kind == "usage" {
+        // (it has the list as well: reading one that's used up may have turned it off)
+        if refusal(r) is .None { s.hosts[i].took(r) }
+        s.hosts[i].read(rest, usage_in(r))
+        return Did.none()
+    }
+    if kind == "signin" { return s.signing(hosts, i, rest, r, now) }
+    if kind == "chatlogin" { return s.chat_signing(rest, r) }
+    let why = if refusal(r) is .Some(w) { w.clone() } else { text_at(std.json.Cursor.new(r.body), "error") }
+    if kind == "openrouter" {
+        if why != "" { return Did.told(move why) }
+        return if rest == "add" { Did.told(words.subscriptions.openrouter_added(s.hosts[i].name)) } else { Did.none() }
+    }
+    if kind == "list" || why == "" { s.hosts[i].took(r) }
+    let unread: Vec<str> = []
+    if s.pages.contains(r.host) { unread = [k.clone() for k in s.hosts[i].usage_keys() if !s.hosts[i].usage.contains(k)] }
+    let did = Did.none()
+    for key in unread { if s.hosts[i].reading.insert(key.clone()) { did.ask.push(usage_read(r.host, key)) } }
+    if kind == "form" {
+        if s.form is .Some(f) { if "${f.n}" == rest { if why == "" { did.add(s.close_form()) } else { s.form_said(move why) } } }
+    } else if kind == "use" {
+        let parts = rest.split("\n")
+        if why != "" { did.tell.push(move why); return did }
+        s.moved.insert(Item { host: r.host.clone(), id: parts[0].clone() }, parts[1].clone())
+        did.tell.push(words.subscriptions.account_note(parts[2]))
+    } else if kind == "chattoken" {
+        did.tell.push(if why == "" { words.subscriptions.token_saved() } else { move why })
+    } else if kind == "switch" && why != "" { did.tell.push(move why) }
+    did
+}
+
+/// What the dialog's sign-in says. One cancelled or started over says nothing any more.
+fn AccountsState.signing(mut s: AccountsState, hosts: Vec<Host>, i: u64, n: str, r: Reply, now: f64) -> Did {
+    let did = Did.none()
+    let .Some(f) = std.mem.take(mut s.form) else { return did }
+    if "${f.n}" != n { s.form = .Some(move f); return did }
+    let .Some(c) = std.mem.take(mut f.card) else { s.form = .Some(move f); return did }
+    let shut = false
+    if refusal(r) is .Some(why) { c.failed(if r.op == "lost" { words.host_status.connection_dropped() } else { why.clone() }) }
+    else {
+        let at = std.json.Cursor.new(r.body)
+        let a = wire.AccountsReply.read(at)
+        let page = ""
+        if a.what == "callback" { c.passed(a) }
+        else if a.line != "" && node_at(at, "accounts") is .None { page = c.heard(a.line) }
+        else if node_at(at, "login") is .Some(_) && node_at(at, "accounts") is .None { page = c.follow(a.login) }
+        else {
+            c.going = false
+            did.close.push(r.tag.clone())
+            s.hosts[i].took(r)
+            if a.error != "" { c.failed(a.error.clone()) }
+            else if c.provider != "codex" { shut = true }
+            else if node_at(at, "login") is .Some(_) { let _ = c.follow(a.login) }
+            else { let _ = c.follow(wire.ChatLogin { state: if a.signed_in { .SignedIn } else { .Failed }, method: if c.by_device { .Device } else { .Browser }, who: a.who.clone() }) }
+        }
+        if page != "" { did.open.push(move page) }
+    }
+    if !shut { f.card = .Some(move c); s.form = .Some(move f) }
+    if s.pages.contains(r.host) { did.add(s.read_usage(hosts, i, now)) }
+    did
+}
+
+// ---- a chat's own sign-in
+
+/// One started from this window, for a chat whose program isn't signed in.
+struct ChatSignIn {
+    chat: Item
+    n: u64
+    card: SignInCard
+    /// A turn had failed for want of it: Send again once it's done.
+    retry: bool
+    last: str = ""
+    /// It signs in to a subscription of its own, not the program's sign-in.
+    account: bool = false
+}
+
+/// The card at a chat's end.
+pub struct ChatLoginCard {
+    pub card: SignInCard
+    /// The subscription's token is what's to be replaced: a masked box and Save, no sign-in.
+    pub token: bool = false
+    /// What the failed turn sent can be sent again.
+    pub send_again: bool = false
+    /// Why, as Claude's error in the transcript says it too: that one isn't drawn (`login_says`).
+    pub reason: str = ""
+}
+
+/// The card as it is now: this window's own sign-in, else what the chat's host says of it (`login`, from its attach's
+/// answer and `login_state`), the same in every app. .None: nothing to say.
+pub fn AccountsState.login_card(s: AccountsState, hosts: Vec<Host>, chat: Item, c: wire.Session, login: Option<wire.ChatLogin>) -> Option<ChatLoginCard> {
+    if s.logins.find_index(|x| x.chat == chat) is .Some(i) {
+        return .Some(ChatLoginCard { card: s.logins[i].card.clone(), send_again: s.logins[i].card.done && s.logins[i].retry })
+    }
+    let .Some(l) = login else { return .None }
+    let card = SignInCard { provider: "claude" }
+    let out = ChatLoginCard { card: move card }
+    let there = if chat.host == HERE { "" } else if hosts.find_index(|h| h.key == chat.host) is .Some(i) { host_label(hosts[i]) } else { chat.host.clone() }
+    match l.state {
+        .Needed => {
+            out.card.title = if l.expired { if there != "" { words.sign_in.expired_on(there) } else { words.sign_in.expired() } }
+                else if there != "" { words.sign_in.not_signed_in_on(there) } else { words.sign_in.not_signed_in() }
+            // Its subscription's own sign-in is what ran out, not the program's.
+            if c.account is .Some(a) {
+                if a.kind is .Token { out.card.title = words.subscriptions.replace_heading(a.name); out.token = true }
+                else if a.kind is .Folder { out.card.title = words.subscriptions.sign_in_heading(a.name) }
+            }
+            out.card.before = l.reason.clone()
+            out.card.again = !out.token
+            out.reason = l.reason.clone()
+        }
+        .SigningIn => {
+            out.card.title = words.sign_in.signing_in()
+            out.card.before = words.sign_in.starting()
+            out.card.dim = true
+        }
+        .SignedIn => {
+            out.card.title = words.sign_in.signed_in()
+            out.card.before = if l.who != "" { words.sign_in.as_who(l.who) } else { "" }
+            out.card.done = true
+            out.send_again = true
+        }
+        .Failed => {
+            out.card.title = words.sign_in.failed()
+            out.card.before = l.reason.clone()
+            out.card.dim = true
+            out.card.again = true
+            out.reason = l.reason.clone()
+        }
+        .Unknown => { return .None }
+    }
+    .Some(out)
+}
+
+/// Whether the transcript's last error is the one the card gives as its reason: hosts say its first sentence, cut at 200
+/// characters.
+pub fn login_says(error: str, reason: str) -> bool {
+    let why = reason.trim()
+    let said = error.trim()
+    if why == "" || !said.starts_with(why) { return false }
+    said.len == why.len || std.text.is_ascii_space(said.byte(why.len)) || std.text.char_count(why) == 200
+}
+
+/// Sign in pressed, or /login (`args`: its own): run on the machine the chat runs on, for its subscription if it has one.
+pub fn AccountsState.login_start(mut s: AccountsState, hosts: Vec<Host>, chat: Item, c: wire.Session, needed: bool, args: Vec<str> = []) -> Did {
+    if chat.host == "" || chat.id == "" { return Did.told(words.chat_notes.login_needs_chat()) }
+    let did = s.login_cancel(chat)
+    s.n += 1
+    let x = ChatSignIn { chat: chat.clone(), n: s.n, card: SignInCard.starting("claude", chat.host == HERE, false), retry: needed }
+    let body = wire.Login { args: args.clone(), session: .Some(chat.id.clone()) }.write()
+    if c.account is .Some(a) {
+        if a.kind is .Folder && a.provider is .Claude && args.len() == 0 {
+            x.account = true
+            body = wire.Accounts { what: .SignIn, provider: .Claude, id: .Some(a.id.clone()), session: .Some(chat.id.clone()) }.write()
+        }
+    }
+    if joined(hosts, chat.host) is .None { x.card.failed(words.sidebar.no_connection()) }
+    else { did.ask.push(Request { host: chat.host.clone(), tag: "chatlogin:${s.n}", body: move body, stays: true, alone: true }) }
+    s.logins.push(move x)
+    did
+}
+
+/// Cancel, or its chat left once it's over: the card says again what the host says.
+pub fn AccountsState.login_cancel(mut s: AccountsState, chat: Item) -> Did {
+    let did = Did.none()
+    for x in s.logins { if x.chat == chat && x.card.going { did.close.push("chatlogin:${x.n}") } }
+    s.logins.retain(|x| x.chat != chat)
+    did
+}
+
+/// Whether this window signs in for that chat, or did.
+pub fn AccountsState.login_own(s: AccountsState, chat: Item) -> bool { s.logins.any(|x| x.chat == chat) }
+
+/// Another chat opened: a sign-in that's over is let go of; one going on goes on.
+pub fn AccountsState.login_left(mut s: AccountsState, open: Item) { s.logins.retain(|x| x.chat == open || x.card.going) }
+
+/// The code the page showed, pasted.
+pub fn AccountsState.login_code(mut s: AccountsState, chat: Item, code: str) -> Did {
+    let .Some(i) = s.logins.find_index(|x| x.chat == chat) else { return Did.none() }
+    if code.trim() == "" || !s.logins[i].card.going || s.logins[i].card.checking { return Did.none() }
+    s.logins[i].card.checking = true
+    s.logins[i].card.note = words.sign_in.checking_code()
+    let body = if s.logins[i].account { wire.Accounts { what: .Code, code: .Some(code.trim().clone()) }.write() } else { wire.LoginCode { code: code.trim().clone() }.write() }
+    let tag = "chatlogin:${s.logins[i].n}"
+    Did { ask: [Request { host: chat.host.clone(), tag: tag.clone(), body: move body, more_of: move tag }] }
+}
+
+/// A chat's subscription's token replaced from its card: its host starts the chat's agent again on it.
+pub fn AccountsState.login_token(s: AccountsState, hosts: Vec<Host>, chat: Item, c: wire.Session, token: str) -> Did {
+    let .Some(a) = c.account else { return Did.none() }
+    if token.trim() == "" { return Did.none() }
+    if joined(hosts, chat.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    Did.one(chat.host, "chattoken:${chat.id}", wire.Accounts { what: .Token, id: .Some(a.id.clone()), token: .Some(token.trim().clone()), session: .Some(chat.id.clone()) }.write())
+}
+
+fn AccountsState.chat_signing(mut s: AccountsState, n: str, r: Reply) -> Did {
+    let did = Did.none()
+    let .Some(i) = s.logins.find_index(|x| "${x.n}" == n) else { return did }
+    if !s.logins[i].card.going { return did }
+    if refusal(r) is .Some(why) {
+        s.logins[i].card.failed(if r.op == "lost" { words.host_status.connection_dropped() } else { why.clone() })
+        return did
+    }
+    let line = ""
+    let end = false
+    let why = ""
+    let who = ""
+    let at = std.json.Cursor.new(r.body)
+    if r.op == "login_said" { line = text_at(at, "line") }
+    else if r.op == "login_end" {
+        end = true
+        let e = wire.LoginEnd.read(at)
+        who = e.who.clone()
+        if (e.code ?? 1) != 0 { why = if e.why != "" { e.why.clone() } else if s.logins[i].last != "" { s.logins[i].last.clone() } else { words.sign_in.failed() } }
+    } else {
+        let a = wire.AccountsReply.read(at)
+        if a.line != "" && node_at(at, "accounts") is .None { line = a.line.clone() }
+        else { end = true; why = a.error.clone(); who = a.who.clone() }
+    }
+    if !end {
+        if line.trim() != "" { s.logins[i].last = line.trim().clone() }
+        let page = s.logins[i].card.heard(line)
+        if page != "" { did.open.push(move page) }
+        return did
+    }
+    did.close.push(r.tag.clone())
+    if why != "" { s.logins[i].card.failed(move why); return did }
+    s.logins[i].card.title = words.sign_in.signed_in()
+    s.logins[i].card.said(if who != "" { words.sign_in.as_who(who) } else { words.sign_in.who_unknown() }, false)
+    s.logins[i].card.code_box = false
+    s.logins[i].card.note = ""
+    s.logins[i].card.checking = false
+    s.logins[i].card.cancel = false
+    s.logins[i].card.going = false
+    s.logins[i].card.done = true
+    did
+}
+
+/// Why a host refused, "" where it didn't.
+pub fn refused_with(r: Reply) -> str { if refusal(r) is .Some(w) { w.clone() } else { "" } }

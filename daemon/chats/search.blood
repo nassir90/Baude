@@ -1,0 +1,300 @@
+/// What's been said in the chats, searched: every transcript read once, then only what's been added to it, and let go of when
+/// nothing's been searched for a while.
+namespace daemon.chats
+
+const AROUND: u64 = 160
+const SEARCH_KEPT_MS: u64 = 1_200_000
+const HEAD_KEPT: u64 = 256
+
+/// A message of a transcript: where its line starts, when, who (whether the person), its text.
+struct Spoken { offset: u64, at: Option<str>, time: f64, user: bool, text: str, plain: bool }
+
+/// A transcript's messages, read as far as `len`. `head`: how it began then (another start: it's been rewritten). `tail`: its
+/// last line, while that isn't whole.
+pub struct Indexed { len: u64 = 0, head: Vec<u8> = [], said: Vec<Spoken> = [], tail: Option<Spoken> = .None }
+
+/// What there is to add to one: from the start again if `anew`.
+struct More { anew: bool = false, len: u64 = 0, head: Vec<u8> = [], said: Vec<Spoken> = [], tail: Option<Spoken> = .None }
+
+/// The index, away while a search has it, and who's waiting for it.
+pub struct Searching {
+    index: std.BTreeMap<str, Indexed> = std.BTreeMap.new<str, Indexed>()
+    away: bool = false
+    waiting: Vec<(daemon.Who, daemon.Message)> = []
+    last: u64 = 0
+}
+
+/// A chat to search: its id, title, Bot's name, and its transcript.
+pub struct Searched { id: str, title: Option<str>, bot: str, finder: Finder }
+
+pub struct SearchAsk { conn: u64, req: str, query: str, limit: u64, regex: bool, fuzzy: bool, since: f64 }
+
+struct Hit { chat: u64, offset: u64, at: Option<str>, time: f64, user: bool, score: u64, text: str, marks: Vec<(u64, u64)> }
+
+// Read
+
+/// A message's text: its own, or its text blocks', a line each. Nobody said a note on how an image was scaled.
+fn text_said(message: std.json.Cursor) -> str {
+    if daemon.field(message, "content") is .Some(c) { if daemon.as_text(c) is .Some(s) { return if is_image_scale_note(s) { "" } else { s } } }
+    let all: Vec<str> = []
+    let it = daemon.list_at(message, "content")
+    while daemon.next_of(mut it) is .Some(b) {
+        if !is_block(b, "text") { continue }
+        let t = daemon.text_at(b, "text")
+        if t != "" && !is_image_scale_note(t) { all.push(t) }
+    }
+    std.text.join(all, "\n")
+}
+
+/// A line as a message, if it's one somebody said.
+fn said_of(raw: [u8], offset: u64) -> Option<Spoken> {
+    if std.bytes.find(raw, 0, raw.len, "\"user\"") == raw.len && std.bytes.find(raw, 0, raw.len, "\"assistant\"") == raw.len { return .None }
+    let line = std.text.from_utf8_lossy(raw)
+    if !daemon.is_json(line) { return .None }
+    let c = daemon.cursor(line)
+    let kind = daemon.text_at(c, "type")
+    if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") { return .None }
+    let .Some(m) = daemon.node_at(c, "message") else { return .None }
+    let text = text_said(m)
+    if daemon.trimmed(text) == "" { return .None }
+    let at = daemon.opt_text(c, "timestamp")
+    let time = if at is .Some(t) { time_of(t) ?? 0.0 } else { 0.0 }
+    let plain = std.bytes.find_non_ascii(text, 0, text.len) == text.len
+    .Some(Spoken { offset, at, time, user: kind == "user", text, plain })
+}
+
+fn start_of(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return [] }
+    let part = std.bytes.Bytes.with_capacity(HEAD_KEPT)
+    let _ = try { std.sys.Fs.read_at(fd, 0, HEAD_KEPT, mut part)? } catch { _ => 0 }
+    try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+    part.view_of().to_vec()
+}
+
+fn begins(all: Vec<u8>, with: Vec<u8>) -> bool {
+    if with.len() > all.len() { return false }
+    for i in 0..with.len() { if all[i] != with[i] { return false } }
+    true
+}
+
+/// What a transcript has past what's been read of it.
+fn read_more(path: str, was: Option<view Indexed>) -> More needs { std.sys.Fs } {
+    let len = try { daemon.stat_of(path)?.len } catch { _ => 0 }
+    let head = start_of(path)
+    let (had, start): (u64, Vec<u8>) = if was is .Some(w) { (w.len, w.head.clone()) } else { (0, []) }
+    let anew = len < had || !begins(head, start)
+    let from: u64 = if anew { 0 } else { had }
+    let out = More { anew, len: from, head: if from == 0 || start.len() == 0 { head } else { start } }
+    if len <= from { if !anew { if was is .Some(w) { out.tail = w.tail.clone() } }; return out }
+    let lines = try { daemon.Lines.open(path, from)? } catch { _ => return out }
+    while true {
+        let at = lines.done
+        let .Some(raw) = lines.next() else { break }
+        let one = said_of(raw.view_of(), at)
+        if raw[raw.len() - 1] == 10 { if one is .Some(s) { out.said.push(s.clone()) }; out.len = lines.done } else { out.tail = one }
+    }
+    (move lines).close()
+    out
+}
+
+fn Indexed.add(mut x: Indexed, move m: More) {
+    if m.anew { x.said.clear() }
+    x.len = m.len
+    x.head = m.head.clone()
+    x.tail = m.tail.clone()
+    for s in move m.said { x.said.push(move s) }
+}
+
+// Matched
+
+/// A text cut to what's round its first matched letter, … where it's cut, and the matched runs in what's left.
+pub fn snippet(text: str, matched: Vec<u64>) -> (str, Vec<(u64, u64)>) {
+    let first = if matched.len() > 0 { matched[0] } else { 0 }
+    let start = if first > AROUND / 2 { first - AROUND / 2 } else { 0 }
+    let end = start + AROUND * 2
+    let out = if start > 0 { "…" } else { "" }
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == end { out.push("…"); break }
+        if n >= start { out.push_char(std.text.Char(c)) }
+        n += 1
+    }
+    let lead: u64 = if start > 0 { 1 } else { 0 }
+    let marks: Vec<(u64, u64)> = []
+    for i in matched {
+        if i < start || i >= end { continue }
+        let at = i - start + lead
+        let k = marks.len()
+        if k > 0 && marks[k - 1].1 == at { marks[k - 1] = (marks[k - 1].0, at + 1) } else { marks.push((at, at + 1)) }
+    }
+    (out, marks)
+}
+
+fn Spoken.hit(m: Spoken, chat: u64, score: u64, matched: Vec<u64>) -> Hit {
+    let (text, marks) = snippet(m.text, matched)
+    Hit { chat, offset: m.offset, at: m.at.clone(), time: m.time, user: m.user, score, text, marks }
+}
+
+/// Typed letters, not letters strewn across a long message.
+fn compact(m: u64, at: Vec<u64>) -> bool { at.len() > 0 && at[at.len() - 1] - at[0] < m * 2 + 2 }
+
+/// What a search by words needs at hand.
+struct Typed { words: Vec<Word>, whole: str, plain: std.BTreeMap<u32, u32>, since: f64 }
+
+/// How well a message matches and where, `.None` if it doesn't.
+fn weigh(m: Spoken, t: Typed, mut sought: Sought, mut at: Vec<u64>) -> Option<(u64, Vec<u64>)> {
+    if m.time < t.since || m.plain && t.words.any(|w| !may_have(m.text, w)) { return .None }
+    let matched: Vec<u64> = []
+    let score: u64 = 0
+    for i in 0..t.words.len() {
+        let w = t.words[i]
+        if i == 0 || w.accents != t.words[i - 1].accents { sought.take(m.text, t.plain, w.accents) }
+        let .Some(s) = sought.find(w, mut at) else { return .None }
+        if !w.without && !compact(w.letters.len(), at) { return .None }
+        score += s
+        for p in at { matched.push(p) }
+    }
+    // (what's typed as it is: before every scattered match)
+    if t.whole != "" && std.text.lower(m.text).contains(t.whole) { score += 1000 }
+    matched.sort_by { (a: u64, b: u64) -> Ordering => a.cmp(b) }
+    let once: Vec<u64> = []
+    for p in matched { if once.len() == 0 || once[once.len() - 1] != p { once.push(p) } }
+    .Some((score, once))
+}
+
+struct Weighed { score: u64, time: f64, at: u64, matched: Vec<u64> }
+
+fn best_of(x: Indexed, chat: u64, t: Typed, limit: u64) -> Vec<Hit> {
+    if t.words.len() == 0 { return [] }
+    let found: Vec<Weighed> = []
+    let sought = Sought {}
+    let at: Vec<u64> = []
+    let n = x.said.len()
+    for k in 0..n { if weigh(x.said[k], t, mut sought, mut at) is .Some(got) { found.push(Weighed { score: got.0, time: x.said[k].time, at: k, matched: got.1.clone() }) } }
+    if x.tail is .Some(m) { if weigh(m, t, mut sought, mut at) is .Some(got) { found.push(Weighed { score: got.0, time: m.time, at: n, matched: got.1.clone() }) } }
+    found.sort_by { (a: Weighed, b: Weighed) -> Ordering => if a.score != b.score { b.score.cmp(a.score) } else { b.time.cmp(a.time) } }
+    let out: Vec<Hit> = []
+    for f in found {
+        if out.len() == limit { break }
+        if f.at < n { out.push(x.said[f.at].hit(chat, f.score, f.matched)) } else if x.tail is .Some(m) { out.push(m.hit(chat, f.score, f.matched)) }
+    }
+    out
+}
+
+fn find_in(m: Spoken, chat: u64, re: regex.Matcher, since: f64) -> Option<Hit> {
+    if m.time < since { return .None }
+    let .Some(span) = re.find_bytes_at(m.text, 0) else { return .None }
+    let from = std.text.char_count(m.text[0..span.lo])
+    let to = std.text.char_count(m.text[0..span.hi])
+    .Some(m.hit(chat, 0, [i for i in from..std.num.max<u64>(to, from + 1)]))
+}
+
+/// The newest first.
+fn newest_of(x: Indexed, chat: u64, re: regex.Matcher, limit: u64, since: f64) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    if x.tail is .Some(m) { if find_in(m, chat, re, since) is .Some(hit) { out.push(hit) } }
+    let k = x.said.len()
+    while k > 0 && out.len() < limit { k -= 1; if find_in(x.said[k], chat, re, since) is .Some(hit) { out.push(hit) } }
+    out
+}
+
+/// What's typed, as a pattern that finds just that.
+fn pattern_for(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c < 128 && !std.text.is_alphanumeric(std.text.Char(c)) && c > 32 && c != 95 { out.push("\\") }
+        out.push_char(std.text.Char(c))
+    }
+    out
+}
+
+/// The search itself: the index read up to now, then every chat's messages.
+pub fn searched(mut index: std.BTreeMap<str, Indexed>, chats: Vec<Searched>, ask: SearchAsk) -> str needs { daemon.Away, std.tasks.Tasks } {
+    let re: Option<regex.Matcher> = .None
+    if !ask.fuzzy {
+        let source = if ask.regex { ask.query.clone() } else { pattern_for(ask.query) }
+        re = try { .Some(regex.Matcher.compile("(?i)$source", budget: .Runtime)?) } catch { _ => return "{\"op\":\"error\",\"error\":${daemon.quoted("query: regex parse error: ${ask.query}")}}" }
+    }
+    let found = std.tasks.par_map(chats) { c => c.finder.find() }
+    let paths: Vec<str> = []
+    let whose: Vec<u64> = []
+    for i in 0..chats.len() { if found[i] is .Some(p) { paths.push(p.clone()); whose.push(i) } }
+    // (chats no longer here let go of)
+    let here: std.BTreeMap<str, bool> = std.BTreeMap.new<str, bool>()
+    for p in paths { here.insert(p.clone(), true) }
+    let gone = [k.clone() for k in index.keys_cloned() if !here.contains(k)]
+    for k in gone { let _ = index.remove(k) }
+    let more = std.tasks.par_map(paths) { p => read_more(p, index.get_view(p)) }
+    let k: u64 = 0
+    for m in move more {
+        let x = index.remove(paths[k]) ?? Indexed {}
+        x.add(move m)
+        index.insert(paths[k].clone(), move x)
+        k += 1
+    }
+    let plain = variants()
+    let words: Vec<Word> = if ask.fuzzy { typed_words(ask.query, plain) } else { [] }
+    let typed = Typed { words, whole: std.text.lower(daemon.trimmed(ask.query)), plain, since: ask.since }
+    let order: Vec<u64> = [i for i in 0..paths.len()]
+    let each = std.tasks.par_map(order) { i =>
+        if index.get_view(paths[i]) is .Some(x) { if re is .Some(r) { newest_of(x, whose[i], r, ask.limit, ask.since) } else { best_of(x, whose[i], typed, ask.limit) } } else { [] }
+    }
+    let hits: Vec<Hit> = []
+    for e in each { for x in e { hits.push(x.clone()) } }
+    hits.sort_by { (a: Hit, b: Hit) -> Ordering => if a.score != b.score { b.score.cmp(a.score) } else { b.time.cmp(a.time) } }
+    let out: Vec<str> = []
+    for x in hits {
+        if out.len() == ask.limit { break }
+        let c = chats[x.chat]
+        let f = daemon.Fields.new()
+        f.text("session", c.id); f.opt_text("title", c.title)
+        if c.bot != "" { f.text("bot", c.bot) }
+        f.int("offset", x.offset.to_i64()); f.opt_text("at", x.at); f.text("who", if x.user { "user" } else { "assistant" }); f.text("text", x.text)
+        f.int("score", x.score.to_i64())
+        f.raw("marks", "[${std.text.join(["[${p.0},${p.1}]" for p in x.marks], ",")}]")
+        out.push(f.finish())
+    }
+    "{\"op\":\"search_chats\",\"hits\":[${std.text.join(out, ",")}]}"
+}
+
+// The host's side
+
+/// search_chats: over the chats this connection may read. (route.blood leaves it to us.)
+priv fn search_chats(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    h.chats.search.last = h.mono
+    if h.chats.search.away { h.chats.search.waiting.push((who.clone(), m.clone())); return }
+    let c = m.at()
+    let regex = daemon.flag_at(c, "regex")
+    if regex { if h.conn(who.conn) is .Some(asker) { if asker.origin is .Some(_) { h.fail(who, words.host_errors.search_regex_here()); return } } }
+    let bots = daemon.flag_at(c, "bots")
+    let chats: Vec<Searched> = []
+    for i in h.chats.each() {
+        let x = h.chats.all[i]
+        if bots && x.meta.bot is .None || !h.allowed(who.conn, .BaudeRead, x.meta.id) { continue }
+        chats.push(Searched { id: x.meta.id.clone(), title: x.title(), bot: x.meta.bot_name() ?? "", finder: x.finder(h.dir, claude_home(h)) })
+    }
+    // (and those the host hasn't taken up: whoever may read this machine's files)
+    if !bots && h.allowed(who.conn, .HostRead, "") {
+        for p in h.chats.plain.found.listed { chats.push(Searched { id: p.id.clone(), title: p.title.clone(), bot: "", finder: .Agent { path: .Some(p.path.clone()), id: p.id.clone(), config: claude_home(h) } }) }
+    }
+    let asked = daemon.opt_int(c, "limit") ?? 0
+    let limit = if asked == 0 { 20 } else if asked < 1 { 1 } else if asked > 200 { 200 } else { asked }
+    let ask = SearchAsk { conn: who.conn, req: who.req.clone(), query: daemon.text_at(c, "query"), limit: limit.to_u64(), regex, fuzzy: daemon.flag_at(c, "fuzzy") && !regex, since: daemon.opt_num(c, "since") ?? 0.0 }
+    h.chats.search.away = true
+    let index = std.mem.replace(mut h.chats.search.index, std.BTreeMap.new<str, Indexed>())
+    let _ = h.job("search", .Chats { work: .Search { index, chats, ask } })
+}
+
+priv fn search_done(mut h: daemon.Host, move index: std.BTreeMap<str, Indexed>, conn: u64, req: str, line: str) needs { daemon.Here } {
+    h.chats.search.index = move index
+    h.chats.search.away = false
+    h.reply_line(daemon.Who { conn, req: req.clone() }, line)
+    let waiting = std.mem.replace(mut h.chats.search.waiting, [])
+    for w in waiting { search_chats(mut h, w.0, w.1) }
+}
+
+/// Twice a second: the index let go of, once nothing's been searched for a while.
+priv fn look_at_search(mut h: daemon.Host) {
+    if h.chats.search.away || h.chats.search.index.len() == 0 || h.mono < h.chats.search.last + SEARCH_KEPT_MS { return }
+    h.chats.search.index = std.BTreeMap.new<str, Indexed>()
+}

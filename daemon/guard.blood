@@ -1,0 +1,62 @@
+/// What keeps a host off a place that isn't its own: a build that's only being tried never serves or connects where this
+/// user's own host is, and no build takes a socket that somebody answers on.
+namespace daemon
+
+/// Whether the data folder and the socket were said, by a flag or by a variable.
+@derive(Copy, Eq)
+pub struct Given { pub state: bool = false, pub socket: bool = false }
+
+fn given_here() -> Given needs { std.sys.Env } {
+    Given { state: (std.sys.Env.var("XDG_DATA_HOME") ?? "") != "", socket: (std.sys.Env.var("BAUDE_RUNTIME_DIR") ?? "") != "" }
+}
+
+/// Why this program mayn't serve or connect there, "" if it may. One that's installed may anywhere. Any other only where
+/// both places are given, and neither is one a host has by itself, in the home folder HOME says or the user's real one.
+pub fn misplaced(exe: str, state: str, socket: str, given: Given) -> str needs { std.sys.Fs, std.sys.Env, Native } {
+    let own = own_home()
+    if own != "" && exe != "" && under(real(exe), real(join(own, ".local/share/baude/daemon"))) { return "" }
+    let how = "This build isn't installed: it serves and connects only with a data folder (--state or XDG_DATA_HOME) and a socket (--socket or BAUDE_RUNTIME_DIR) of its own"
+    if !given.state || !given.socket { return "$how. ${if given.state { "No socket was" } else if given.socket { "No data folder was" } else { "Neither was" }} given." }
+    let theirs: Vec<str> = ["/run/user/${Native.uid()}/baude", "/tmp/baude-${Native.uid()}"]
+    let run = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if run != "" { theirs.push(join(run, "baude")) }
+    for h in [own.clone(), home()] {
+        if h != "" { for at in [".local/share/baude", ".local/state/baude", ".config/baude"] { theirs.push(join(h, at)) } }
+    }
+    for at in theirs {
+        let place = real(at)
+        for said in [state.clone(), socket.clone()] { if under(real(said), place) { return "$how. $said is where the installed one is." } }
+    }
+    ""
+}
+
+/// Who's on a socket, "" for nobody: its file isn't there, or is one that a host that has gone left. Whatever else is said of
+/// it, it's somebody's.
+pub fn answered(path: str) -> str needs { Native } {
+    let fd = dialled(path)
+    if fd >= 0 { Native.close(fd); return "a host is running on $path already: it's left as it is" }
+    if fd == 0 - std.os.ENOENT || fd == 0 - std.os.ECONNREFUSED { return "" }
+    if fd == Native.again() { return "a host is running on $path already, too busy to answer: it's left as it is" }
+    "$path: ${why(fd)} (os error ${0 - fd})"
+}
+
+/// The lock beside its socket, held till this process ends, and nobody on the socket. Not a byte of it's touched before.
+fn hold_socket(path: str) needs { std.sys.Fs, std.sys.Clock, Native } fails { Unservable } {
+    let folder = parent(path)
+    let own = if folder == "" { "." } else { folder.clone() }
+    try { own_dir(own)? } catch { e => {
+        let theirs = is_dir(own) && Native.owner(c(own).view_of()) != Native.uid().to_i64()
+        fail Unservable { why: if theirs { "$own isn't a folder of this user's own" } else { os_text(e, folder) } }
+    } }
+    let left: u64 = 500
+    loop {
+        let fd = Native.lock(c("$path.lock").view_of(), c("${Native.pid()}").view_of())
+        if fd >= 0 { break }
+        if fd != Native.again() { fail Unservable { why: "$path.lock: ${why(fd)} (os error ${0 - fd})" } }
+        if left < 50 { fail Unservable { why: "another host has $path: it's left as it is" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+        left -= 50
+    }
+    let who = answered(path)
+    if who != "" { fail Unservable { why: who } }
+}

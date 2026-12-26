@@ -1,0 +1,125 @@
+/// Emission's own pages: where a profile's been, its bookmarks, and the files that have come. Each is a tab with a box to look in it.
+namespace views.browser
+
+const LISTS: [str; 3] = ["history", "bookmarks", "downloads"]
+/// As many rows as are drawn, and files kept in the list.
+const LISTED: u64 = 300
+const LIST_W: f32 = 720.0
+
+fn own_list_w(w: f32) -> f32 { std.num.max<f32>(std.num.min<f32>(LIST_W, w - OWN_EDGE * 2.0 - 50.0), 120.0) }
+fn own_list_box(at: views.At) -> ui.Id { own_top(at).child("margin").child("frame").child("listed").child("list").child("in").child("text") }
+
+/// Whose bookmarks a window has: its profile's, or a private one's that it was opened from.
+fn marks_of(s: views.Model, k: u64) -> str { let o = s.seats[k].browser.own; if o.of != "" { o.of.clone() } else { o.b.profile.clone() } }
+fn marked(s: views.Model, k: u64) -> bool {
+    let of = marks_of(s, k)
+    if s.seats[k].browser.own.b.now() is .Some(t) { s.areas.browser.own.marks.any(|x| x.profile == of && x.url == t.url) } else { false }
+}
+
+fn keep_marks(mut s: views.Model) { let text = client.kept_marks(s.areas.browser.own.marks); s.app.call(.Browser, "own kept", .Keep, client.ShellFile { name: MARKS, text: .Some(text) }.text()) }
+fn keep_loads(mut s: views.Model) { let text = client.kept_loads(s.areas.browser.own.loads); s.app.call(.Browser, "own kept", .Keep, client.ShellFile { name: LOADS, text: .Some(text) }.text()) }
+
+/// The page in front bookmarked, or not any more.
+fn own_mark(mut s: views.Model, at: views.At) {
+    let k = s.seat(at)
+    let .Some(t) = s.seats[k].browser.own.b.now() else { return }
+    if t.url == "" || t.url == "about:blank" || client.list_in(t.url) != "" { return }
+    let of = marks_of(s, k)
+    if marked(s, k) { let url = t.url.clone(); s.areas.browser.own.marks.retain(|x| x.profile != of || x.url != url) }
+    else { s.areas.browser.own.marks.push(client.Bookmarked { profile: of, url: t.url.clone(), title: t.title.clone() }) }
+    keep_marks(mut s)
+}
+
+fn own_list(mut s: views.Model, at: views.At, what: str) {
+    let k = s.seat(at)
+    let n = new_slot(mut s)
+    s.seats[k].browser.own.b.list(n, what)
+    page_keys(mut s, k)
+    set_box(mut s, k, "list", "")
+}
+
+/// A row of the list in front gone from it: by its address, or its place in the files.
+fn unlist(mut s: views.Model, at: views.At, what: str) {
+    let k = s.seat(at)
+    let list = if s.seats[k].browser.own.b.now() is .Some(t) { client.list_in(t.url) } else { "" }
+    if list == "history" { s.seats[k].browser.own.b.unbeen(what) }
+    if list == "bookmarks" { let of = marks_of(s, k); s.areas.browser.own.marks.retain(|x| x.profile != of || x.url != what); keep_marks(mut s) }
+    if list == "downloads" { let i = std.text.parse_u64(what) ?? LISTED; if i < s.areas.browser.own.loads.len() { let _ = s.areas.browser.own.loads.try_remove(i) }; keep_loads(mut s) }
+}
+
+fn draw_list(s: views.Model, at: views.At, list: str, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].browser
+    let typed = if field(k, "list") is .Some(i) { k.fields[i].e.text.clone() } else { "" }
+    let wide = own_list_w(k.w)
+    let side = std.num.max<f32>((w - wide) / 2.0, 0.0)
+    v.col("listed", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 12.0, pad: ui.Insets { left: side, top: 16.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let name = if list == "history" { words.inbox.history() } else if list == "bookmarks" { words.bookmarks.list() } else { "Downloads" }
+        kit.text(l, mut v, "name", name, 20.0, kit.ink(l), look.SANS_BOLD)
+        draw_box(s, at, k, "list", "list", words.common.search(), wide, false, mut v)
+        let tall = std.num.max<f32>(h - 16.0 - kit.lead(l, 20.0) - kit.TALL - 24.0, 40.0)
+        v.scroll("rows", ui.Box { w: .Fixed(w - side), h: .Fixed(tall), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+            if list == "history" {
+                let now = s.now().to_f64() / 1000.0
+                let all = k.own.b.been_like(typed, LISTED)
+                for i in 0..all.len() { let x = all[i]; place(s, at, i, x.title, x.url, client.clock_when(x.last.to_f64(), now, s.app.zone), wide, mut v) }
+            } else if list == "bookmarks" {
+                let all = client.marks_like(s.areas.browser.own.marks, marks_of(s, s.seat(at)), typed, LISTED)
+                for i in 0..all.len() { place(s, at, i, all[i].title, all[i].url, "", wide, mut v) }
+            } else {
+                let low = std.text.lower(typed.trim())
+                for i in 0..s.areas.browser.own.loads.len() {
+                    let x = s.areas.browser.own.loads[i]
+                    if (x.passing && !client.is_private(k.own.b.profile)) || (low != "" && !std.text.lower(x.name).contains(low)) { continue }
+                    file(s, at, i, x, wide, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// A row's own box, two lines high.
+priv fn row_box(l: look.Look, mut v: ui.View<views.Msg>, wide: f32, live: bool) -> ui.Box {
+    let ground = v.style(ui.Style { radius: 6.0, hover_bg: if live { .Some(kit.glaze(l, l.c.window_fg_color, 0.07)) } else { .None } })
+    ui.Box { w: .Fixed(wide), h: .Fixed(kit.lead(l, kit.TEXT) + kit.lead(l, 12.0) + 14.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: ground }
+}
+
+/// A page: its name over its address, when, and a cross.
+priv fn place(s: views.Model, at: views.At, i: u64, title: str, url: str, when: str, wide: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let end = if when == "" { 0.0 } else { std.f32.ceil(l.wide(when, 12.0)) + 8.0 }
+    let room = wide - 16.0 - 28.0 - end
+    let box = row_box(l, mut v, wide, true)
+    v.row_ix(i, box) { mut v =>
+        v.col("page", ui.Box { w: .Fixed(room), h: .Hug }) { mut v =>
+            kit.line(l, mut v, "name", if title == "" { url } else { title }, kit.TEXT, kit.ink(l), room)
+            kit.line(l, mut v, "site", url, 12.0, kit.dim(l), room)
+        }
+        if when != "" { kit.text(l, mut v, "when", when, 12.0, kit.dim(l)) }
+        v.space()
+        kit.cross(l, mut v, "gone", 20.0, own(at, .Unlist(url.clone())))
+    }
+    v.describe(0, if title == "" { url } else { title })
+    v.on_click(own(at, .Visit(url.clone())))
+}
+
+/// A file: its name, how it is, and what can be done with it.
+priv fn file(s: views.Model, at: views.At, i: u64, x: client.Loaded, wide: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let room = wide - 16.0 - 36.0 - 90.0
+    let box = row_box(l, mut v, wide, false)
+    v.row_ix(i, box) { mut v =>
+        v.col("file", ui.Box { w: .Fixed(room), h: .Hug, gap: 2.0 }) { mut v =>
+            kit.line(l, mut v, "name", x.name, kit.TEXT, kit.ink(l), room)
+            if x.n != 0 { v.row("coming", ui.Box { w: .Fixed(room), h: .Fixed(kit.lead(l, 12.0)), align: .Center }) { mut v => kit.progress(l, mut v, "part", x.part.to_f32(), std.num.min<f32>(room, 240.0)) } }
+            else { kit.line(l, mut v, "how", if x.error != "" { x.error } else { client.clock_when(x.at.to_f64(), s.now().to_f64() / 1000.0, s.app.zone) }, 12.0, kit.dim(l), room) }
+        }
+        v.space()
+        if x.n != 0 { kit.button(l, s.kit, mut v, "stop", kit.Button { label: words.common.cancel(), small: true }, own(at, .Undownload(x.n))) }
+        else {
+            if x.error == "" { kit.button(l, s.kit, mut v, "show", kit.Button { label: words.common.show(), small: true }, own(at, .Reveal(x.path.clone()))) }
+            kit.cross(l, mut v, "gone", 20.0, own(at, .Unlist("$i")))
+        }
+    }
+    v.describe(0, x.name)
+}

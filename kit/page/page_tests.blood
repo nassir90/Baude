@@ -1,0 +1,389 @@
+namespace kit.page.tests
+
+fn l() -> look.Look { look.Look.of(true) }
+
+fn said(key: u64, src: str) -> kit.page.Row { kit.page.Row { key, parts: [kit.page.Part { prose: kit.text.Prose.new(src.clone()) }] } }
+
+fn filled(n: u64) -> kit.page.Page {
+    let p = kit.page.Page {}
+    let rows: Vec<kit.page.Row> = []
+    for i in 0..n { rows.push(said(i + 1000, "Row ${i} has **words** in it that go on for a good while, so that it's more than a line of them.\n\nAnd a second paragraph.")) }
+    p.insert(0, move rows)
+    p
+}
+
+fn step(mut p: kit.page.Page, w: f32 = 400.0, h: f32 = 500.0) {
+    let look = l()
+    let names = kit.text.Names {}
+    let _ = p.fit(w, h, look, |mut r, w| {
+        let y: f32 = 0.0
+        for k in 0..r.parts.len() { r.parts[k].y = y; y += r.parts[k].fit(w, look, names) }
+        r.h = (if r.parts.len() == 0 { 80.0 } else { y }) + 10.0
+    })
+}
+
+/// Which row is at the top, and where it is.
+fn seen(p: kit.page.Page) -> (u64, f32) { let s = p.stand(); let i = p.find_row(s.key) ?? 0; (s.key, p.top_of(i)) }
+
+test "it opens at its end and stays there as more comes" {
+    let p = filled(200)
+    step(mut p)
+    assert p.follows && (p.offset() + 500.0 - p.tall()).abs() < 0.5
+    p.push(said(9000, "New"))
+    step(mut p)
+    assert p.follows && (p.offset() + 500.0 - p.tall()).abs() < 0.5
+}
+
+test "read further up, nothing moves whatever comes above or below" {
+    let p = filled(200)
+    step(mut p)
+    p.scroll(-3000.0)
+    step(mut p)
+    assert !p.follows
+    let was = seen(p)
+    p.push(said(9000, "New"))
+    step(mut p)
+    assert seen(p) == was
+    p.insert(0, [said(1, "Old one\n\nwith more"), said(2, "Older")])
+    step(mut p)
+    assert seen(p).0 == was.0 && (seen(p).1 - was.1).abs() < 0.01
+    // One above grows by a lot.
+    let i = (p.find_row(was.0) ?? 0) - 1
+    p.rows[i].parts.clear()
+    p.changed(i)
+    step(mut p)
+    assert seen(p).0 == was.0 && (seen(p).1 - was.1).abs() < 0.01
+}
+
+test "every scroll moves the way it's scrolled, by as much" {
+    let p = filled(300)
+    step(mut p)
+    for n in 0..200 {
+        let (key, y) = seen(p)
+        p.scroll(-37.0)
+        step(mut p)
+        assert (p.top_of(p.find_row(key) ?? 0) - y - 37.0).abs() < 0.1
+    }
+    for n in 0..100 {
+        let (key, y) = seen(p)
+        p.scroll(61.0)
+        step(mut p)
+        assert (p.top_of(p.find_row(key) ?? 0) - y + 61.0).abs() < 0.1
+    }
+    p.scroll(-10000000.0)
+    step(mut p)
+    assert p.offset() == 0.0
+    p.scroll(10000000.0)
+    step(mut p)
+    assert p.follows
+}
+
+test "at another width the letter that was at the top still is" {
+    let p = filled(100)
+    step(mut p)
+    p.scroll(-2010.0)
+    step(mut p)
+    let was = p.stand()
+    step(mut p, 260.0)
+    let now = p.stand()
+    assert now.key == was.key && now.place.block == was.place.block
+    // And after a restart.
+    let q = filled(100)
+    step(mut q, 260.0)
+    q.come_back(now)
+    step(mut q, 260.0)
+    let then = q.stand()
+    assert then.key == now.key && then.place == now.place && (then.down - now.down).abs() < 0.6
+}
+
+test "come back to the top of a page shorter than its window till its pictures come, it stays there" {
+    let p = filled(1)
+    p.push(kit.page.Row { key: 5 })
+    step(mut p)
+    p.come_back(kit.page.Stand { key: 1000, part: 0xffffffff, down: 0.0, end: false })
+    step(mut p)
+    let i = p.find_row(5) ?? 0
+    p.rows[i].parts = [kit.page.Part { prose: kit.text.Prose.new(std.text.join(["Line ${n}" for n in 0..60], "\n\n")) }]
+    p.changed(i)
+    step(mut p)
+    assert !p.follows && p.stand().key == 1000 && p.top_of(p.find_row(1000) ?? 9).abs() < 0.6
+}
+
+test "come back before what's under it has its height, it's there once that has" {
+    let p = filled(3)
+    p.push(kit.page.Row { key: 5 })
+    step(mut p)
+    // (a picture not read yet: a row of 90, then of a thousand)
+    p.come_back(kit.page.Stand { key: 1002, part: 0xffffffff, down: 3.0, end: false })
+    step(mut p)
+    assert !p.follows
+    let i = p.find_row(5) ?? 0
+    p.rows[i].parts = [kit.page.Part { prose: kit.text.Prose.new(std.text.join(["Line ${n}" for n in 0..60], "\n\n")) }]
+    p.changed(i)
+    step(mut p)
+    assert p.stand().key == 1002 && (p.top_of(p.find_row(1002) ?? 0) + 3.0).abs() < 0.6
+    // Scrolled meanwhile, it's left where it was put.
+    let q = filled(30)
+    q.push(kit.page.Row { key: 5 })
+    step(mut q)
+    q.come_back(kit.page.Stand { key: 1028, part: 0xffffffff, down: 3.0, end: false })
+    step(mut q)
+    q.scroll(-40.0)
+    step(mut q)
+    let was = seen(q)
+    let k = q.find_row(5) ?? 0
+    q.rows[k].parts = [kit.page.Part { prose: kit.text.Prose.new(std.text.join(["Line ${n}" for n in 0..60], "\n\n")) }]
+    q.changed(k)
+    step(mut q)
+    assert seen(q).0 == was.0 && (seen(q).1 - was.1).abs() < 0.6
+}
+
+test "a selection runs over rows never seen, and over cards" {
+    let p = filled(50)
+    p.insert(25, [kit.page.Row { key: 7 }])
+    step(mut p)
+    p.select_all()
+    let look = l()
+    let names = kit.text.Names {}
+    let all = p.copied(false, |mut r, w| { for k in 0..r.parts.len() { let _ = r.parts[k].fit(w, look, names) } })
+    assert all.starts_with("Row 0 has words") && all.ends_with("And a second paragraph.") && all.contains("Row 37 has")
+    assert p.let_go() && !p.selects()
+}
+
+test "a drag up from left of the words takes the line it began beside, one down begins with it" {
+    let p = kit.page.Page {}
+    let row = said(1, "First line here.\n\nSecond line here.\n\nThird line here.")
+    row.parts[0].x = 30.0
+    p.insert(0, [move row])
+    p.to_top()
+    step(mut p)
+    let (look, names) = (l(), kit.text.Names {})
+    let end = p.tall().to_f32() - 34.0
+    let _ = p.on(.Down { x: 5.0, y: end, clicks: 1, shift: false, right: false, add: false, ns: 0 }, l())
+    let _ = p.on(.Move { x: 5.0, y: 20.0 }, l())
+    assert p.copied(false, |mut r, w| { for k in 0..r.parts.len() { let _ = r.parts[k].fit(w, look, names) } }).ends_with("Third line here.")
+    // (back under where it began, the line's end isn't where it starts)
+    let _ = p.on(.Move { x: 5.0, y: end }, l())
+    assert !p.selects()
+    let _ = p.on(.Down { x: 5.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, l())
+    let _ = p.on(.Move { x: 5.0, y: end }, l())
+    let down = p.copied(false, |mut r, w| { for k in 0..r.parts.len() { let _ = r.parts[k].fit(w, look, names) } })
+    assert down.starts_with("First line here.") && !down.contains("Third")
+}
+
+test "a drag whose moves were all passed over still takes the words it went over" {
+    let p = kit.page.Page {}
+    p.insert(0, [said(1, "some words to be marked"), said(2, long(4))])
+    p.to_top()
+    step(mut p)
+    let _ = p.on(.Down { x: 20.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, l())
+    let _ = p.on(.Up { x: 160.0, y: 20.0, ns: 0 }, l())
+    assert p.selects()
+    // (a press that hardly moved takes nothing)
+    let _ = p.on(.Down { x: 20.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, l())
+    let _ = p.on(.Up { x: 21.0, y: 21.0, ns: 0 }, l())
+    assert !p.selects()
+}
+
+test "find looks through every row and comes to each in turn" {
+    let p = filled(500)
+    p.insert(3, [said(5, "a Needle here")])
+    p.push(said(6, "and another needle"))
+    step(mut p)
+    p.find("needle")
+    for _ in 0..5 { step(mut p) }
+    let (at, of, more) = p.found_at()
+    assert of == 2 && !more && at == 2
+    p.step(false)
+    step(mut p)
+    assert p.found_at().0 == 1
+    let y = p.top_of(p.find_row(5) ?? 0)
+    assert y >= 0.0 && y < 500.0
+}
+
+test "find stays at its match as rows come above, go and change" {
+    let p = filled(50)
+    p.insert(20, [said(5, "a needle here")])
+    p.push(said(6, "and another needle"))
+    step(mut p)
+    p.find("needle")
+    for _ in 0..5 { step(mut p) }
+    p.go_found(1)
+    step(mut p)
+    assert p.found_row() == p.find_row(6)
+    // Older ones read in above, one of them with it.
+    p.insert(0, [said(7, "an old needle"), said(8, "nothing")])
+    for _ in 0..3 { step(mut p) }
+    assert p.found_at() == (3, 3, false) && p.found_row() == p.find_row(6)
+    // A row that says more now, over it.
+    let i = p.find_row(5) ?? 0
+    p.rows[i].parts[0].prose.say("a needle here and one more needle")
+    p.changed(i)
+    for _ in 0..3 { step(mut p) }
+    assert p.found_at() == (4, 4, false) && p.found_row() == p.find_row(6)
+    p.remove(p.find_row(5) ?? 0)
+    for _ in 0..3 { step(mut p) }
+    assert p.found_at() == (2, 2, false) && p.found_row() == p.find_row(6)
+    // More at its end is looked in as it comes.
+    p.push(said(9, "the last needle"))
+    for _ in 0..3 { step(mut p) }
+    assert p.found_at() == (2, 3, false)
+}
+
+test "a finger scrolls, flings, taps a link, and held still takes a word" {
+    let p = kit.page.Page {}
+    p.insert(0, [said(1, "[A link](https://example.com/a) and some words after it"), said(2, long(40))])
+    p.to_top()
+    step(mut p)
+    let hand = look.Look.of(true)
+    hand.touch = true
+    let _ = p.tick(5000000000)
+    // A tap, though the page's clock had stood still.
+    let _ = p.on(.Down { x: 24.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
+    let _ = p.tick(9000000000)
+    step(mut p)
+    let did = p.on(.Up { x: 24.0, y: 20.0, ns: 0 }, hand)
+    assert did is .Link { .. } && !p.selects()
+    // Held.
+    let _ = p.on(.Down { x: 24.0, y: 20.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
+    let _ = p.tick(9100000000)
+    assert p.busy()
+    let _ = p.tick(9700000000)
+    step(mut p)
+    let _ = p.on(.Up { x: 24.0, y: 20.0, ns: 0 }, hand)
+    let names = kit.text.Names {}
+    let look = l()
+    assert p.copied(false, |mut r, w| r.stack(w, look, names)) == "link"
+    // Dragged and let go: it goes on.
+    let _ = p.on(.Down { x: 100.0, y: 400.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
+    for n in 1u64..6 {
+        let _ = p.tick(10000000000 + n * 16000000)
+        let _ = p.on(.Move { x: 100.0, y: 400.0 - n.to_f32() * 20.0 }, hand)
+        step(mut p)
+    }
+    let _ = p.on(.Up { x: 100.0, y: 300.0, ns: 0 }, hand)
+    let at = p.offset()
+    assert at > 60.0 && p.busy()
+    let _ = p.tick(10100000000)
+    step(mut p)
+    assert p.offset() > at
+}
+
+test "a finger's long press takes the word under it, more as it moves, and hangs a menu as it's let go of; on a link at once" {
+    let p = kit.page.Page {}
+    p.insert(0, [said(1, "[A link](https://example.com/a) and some words after it"), said(2, long(4))])
+    p.to_top()
+    step(mut p)
+    let hand = look.Look.of(true)
+    hand.touch = true
+    let _ = p.tick(5000000000)
+    let on_link = p.on(.Down { x: 24.0, y: 20.0, clicks: 1, shift: false, right: true, add: false, ns: 0 }, hand)
+    assert on_link is .Menu { .. } && !p.selects()
+    let _ = p.on(.Up { x: 24.0, y: 20.0, ns: 0 }, hand)
+    let on_word = p.on(.Down { x: 100.0, y: 20.0, clicks: 1, shift: false, right: true, add: false, ns: 0 }, hand)
+    assert on_word is .Nothing && p.selects()
+    let names = kit.text.Names {}
+    let look = l()
+    let one = p.copied(false, |mut r, w| r.stack(w, look, names))
+    assert one != "" && !one.contains(" ")
+    let _ = p.on(.Move { x: 160.0, y: 60.0 }, hand)
+    step(mut p)
+    let let_go = p.on(.Up { x: 160.0, y: 60.0, ns: 0 }, hand)
+    assert let_go is .Menu { url: "", .. } && p.copied(false, |mut r, w| r.stack(w, look, names)).contains(one) && p.copied(false, |mut r, w| r.stack(w, look, names)).len > one.len
+    // A tap lets it go.
+    let _ = p.on(.Down { x: 100.0, y: 60.0, clicks: 1, shift: false, right: false, add: false, ns: 0 }, hand)
+    let tapped = p.on(.Up { x: 100.0, y: 60.0, ns: 0 }, hand)
+    assert tapped is .Nothing && !p.selects()
+}
+
+test "a window's edge dragged there and back leaves what's read where it was" {
+    let table = "| a | b | c |\n|---|---|---|\n"
+    for n in 0..60 { table.push("| ${n} | some words that go on for a while in row ${n} | 3 |\n") }
+    let words = ""
+    for n in 0..900 { words.push(if n % 7 == 0 { "considerably " } else if n % 3 == 0 { "of " } else { "words${n} " }) }
+    for src in [table, words] {
+        let p = kit.page.Page {}
+        p.insert(0, [said(1, src), said(2, src)])
+        p.to_top()
+        step(mut p, 700.0)
+        p.scroll(731.0)
+        step(mut p, 700.0)
+        let was = p.offset()
+        for n in 1..13 {
+            step(mut p, if n <= 6 { 700.0 - n.to_f32() * 27.0 } else { 538.0 + (n - 6).to_f32() * 27.0 })
+            // (a frame more at the same width changes nothing)
+            let at = p.offset()
+            step(mut p, p.w)
+            assert p.offset() == at
+        }
+        assert (p.offset() - was).abs() < 0.5
+        // Scrolled, it's from there.
+        p.scroll(300.0)
+        step(mut p, 700.0)
+        assert (p.offset() - was - 300.0).abs() < 0.5
+        step(mut p, 640.0)
+        step(mut p, 700.0)
+        assert (p.offset() - was - 300.0).abs() < 0.5
+    }
+}
+
+test "a row shut at the page's end stays where it was, over room that goes as it's scrolled up or more comes" {
+    let p = filled(30)
+    step(mut p)
+    let foot = p.top_of(28)
+    // Opened: longer by a hundred lines, and read down into.
+    let long = ""
+    for n in 0..100 { long.push("line ${n}\n\n") }
+    let shut = said(1029, p.rows[29].parts[0].prose.src)
+    p.rows[29].parts = said(1029, long).parts
+    p.changed(29)
+    p.stay()
+    step(mut p)
+    assert (p.top_of(28) - foot).abs() < 0.5
+    p.scroll(200.0)
+    step(mut p)
+    p.rows[29].parts = move shut.parts
+    p.changed(29)
+    p.stay()
+    step(mut p)
+    assert (p.top_of(28) - foot + 200.0).abs() < 0.5
+    step(mut p)
+    p.scroll(500.0)
+    step(mut p)
+    assert (p.top_of(28) - foot + 200.0).abs() < 0.5
+    // More comes into it, and nothing moves till it's full.
+    p.push(said(2000, "one more"))
+    step(mut p)
+    assert (p.top_of(28) - foot + 200.0).abs() < 0.5
+    p.scroll(-150.0)
+    step(mut p)
+    p.scroll(500.0)
+    step(mut p)
+    assert p.top_of(28) > foot - 199.0
+    p.to_end()
+    step(mut p)
+    assert p.follows && p.tall() - p.h.to_f64() - p.offset() < 1.0
+}
+
+test "a part in a box of its own scrolls inside it, then the page does" {
+    let p = filled(30)
+    p.rows[0].parts[0].most = 30.0
+    p.rows[0].parts[0].rolls = true
+    let look = l()
+    let names = kit.text.Names {}
+    let _ = p.fit(400.0, 500.0, look, |mut r, w| { let _ = r.parts[0].fit(w, look, names); r.h = 60.0 })
+    p.to_top()
+    let _ = p.fit(400.0, 500.0, look, |mut r, w| { let _ = r.parts[0].fit(w, look, names); r.h = 60.0 })
+    let most = p.rows[0].parts[0].prose.h - 30.0
+    assert most > 10.0
+    let at = p.offset()
+    let y = p.top_of(0) + 10.0
+    let _ = p.on(.Wheel { x: 20.0, y, dx: 0.0, dy: 10.0 }, look)
+    assert p.rows[0].parts[0].over == 10.0 && p.offset() == at
+    let _ = p.on(.Wheel { x: 20.0, y, dx: 0.0, dy: 1000.0 }, look)
+    assert (p.rows[0].parts[0].over - most).abs() < 0.5
+    p.now += 1000000000
+    let _ = p.on(.Wheel { x: 20.0, y, dx: 0.0, dy: 40.0 }, look)
+    let _ = p.fit(400.0, 500.0, look, |mut r, w| { let _ = r.parts[0].fit(w, look, names); r.h = 60.0 })
+    assert (p.rows[0].parts[0].over - most).abs() < 0.5 && p.offset() == at + 40.0
+}

@@ -1,0 +1,203 @@
+/// How full a model's window is, through a turn. pi counts what the session holds as the last reply's usage (the tokens
+/// of its request and of what it said, as the server counted them) and what's been added since at 4 characters a token.
+/// A model's tokenizer can take far more than that: MLX's server says how many tokens each request holds before it reads
+/// it (`flight`), and for the others how many the server counted for what was added, against pi's estimate, is learned
+/// as the session goes (`ratio`).
+namespace daemon.codex
+
+/// What pi counts an image as, in characters.
+pub const IMAGE_CHARS: i64 = 4800
+/// Characters added between two of the server's counts, at least, for the ratio to be learned from them.
+const RATIO_FROM: i64 = 2000
+
+pub fn chars_in(s: str) -> i64 { std.text.char_count(s).to_i64() }
+
+priv fn chars_at(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { if x.as_str() is .Some(s) { return chars_in(s) } }; 0 }
+
+/// A content's characters: a text's, or its parts'.
+pub fn content_chars(content: std.json.Value) -> i64 {
+    if content.as_str() is .Some(s) { return chars_in(s) }
+    let n: i64 = 0
+    if content.is_array() {
+        for i in 0..content.len() {
+            let .Some(p) = content.at_view(i) else { continue }
+            match daemon.js.text_in(p, "type") {
+                "text" => { n += chars_at(p, "text") }
+                "image" => { n += IMAGE_CHARS }
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
+/// A tool call's input or result, counted as text.
+priv fn compact(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { if !x.is_null() { return chars_in(daemon.js.line_of(x)) } }; 4 }
+
+/// A message's characters, as pi estimates its tokens from them.
+pub fn message_chars(m: std.json.Value) -> i64 {
+    let content = member(m, "content")
+    match daemon.js.text_in(m, "role") {
+        "system" => {
+            let n = content_chars(content)
+            let sections = member(m, "sections")
+            for key in keys_of(sections) { n += chars_at(sections, key) }
+            if daemon.js.truthy_in(m, "toolsAdded") { n += compact(m, "toolsAdded") }
+            n
+        }
+        "assistant" => {
+            let n: i64 = 0
+            if content.is_array() {
+                for i in 0..content.len() {
+                    let .Some(b) = content.at_view(i) else { continue }
+                    match daemon.js.text_in(b, "type") {
+                        "toolCall" => { n += chars_at(b, "name") + compact(b, "arguments") }
+                        "text" => { n += chars_at(b, "text") }
+                        _ => { n += chars_at(b, "thinking") }
+                    }
+                }
+            }
+            n
+        }
+        "bashExecution" => chars_at(m, "command") + chars_at(m, "output")
+        "branchSummary" | "compactionSummary" => chars_at(m, "summary")
+        _ => content_chars(content)
+    }
+}
+
+/// A reply's usage, as pi has it.
+pub struct PiUsage { pub input: i64 = 0, pub output: i64 = 0, pub cache_read: i64 = 0, pub cache_write: i64 = 0, pub total: i64 = 0 }
+
+pub fn pi_usage(m: std.json.Value) -> PiUsage {
+    let u = part(m, "usage")
+    PiUsage { input: daemon.js.int_in(u, "input"), output: daemon.js.int_in(u, "output"), cache_read: daemon.js.int_in(u, "cacheRead"), cache_write: daemon.js.int_in(u, "cacheWrite"), total: daemon.js.int_in(u, "totalTokens") }
+}
+
+/// What a reply's request held and it said, as pi counts it; 0 for one pi doesn't count from.
+pub fn counted_of(m: std.json.Value) -> i64 {
+    if daemon.js.text_in(m, "role") != "assistant" { return 0 }
+    let why = daemon.js.text_in(m, "stopReason")
+    if why == "aborted" || why == "error" { return 0 }
+    let u = pi_usage(m)
+    if u.total != 0 { u.total } else { u.input + u.output + u.cache_read + u.cache_write }
+}
+
+/// The session's count, as it goes.
+pub struct Tally {
+    /// Characters added to the session, all told.
+    chars: i64 = 0
+    /// The last reply's usage, all of it, and `chars` then.
+    counted: Option<i64> = .None
+    counted_at: i64 = 0
+    /// Nothing but tools' results added since the count: what the ratio's learned from.
+    results_only: bool = false
+    /// The server's tokens for what was added, over pi's estimate of them.
+    ratio: Option<f64> = .None
+    /// pi's estimate of what's left once it's summarised, or of a session taken up again.
+    estimated: Option<i64> = .None
+    estimated_at: i64 = 0
+    /// The tokens of the request in flight, as MLX's server says, and `chars` then.
+    sent: Option<i64> = .None
+    sent_at: i64 = 0
+    pub compacting: bool = false
+    /// The tokens of the last reply's request (still in flight a moment after it's said).
+    last_prompt: Option<i64> = .None
+}
+
+pub fn Tally.sent_message(mut t: Tally, chars: i64) { t.chars += chars; t.results_only = false }
+
+pub fn Tally.tool_result(mut t: Tally, chars: i64) { t.chars += chars }
+
+pub fn Tally.compaction_started(mut t: Tally) { t.compacting = true; t.sent = .None }
+
+/// `done`: it was summarised, to about `estimated` tokens.
+pub fn Tally.compaction_ended(mut t: Tally, done: bool, estimated: Option<i64>) {
+    t.compacting = false
+    if !done { return }
+    t.counted = .None
+    t.sent = .None
+    t.estimated = estimated
+    t.estimated_at = t.chars
+}
+
+/// A revert: counted again once it's done (`recount`).
+pub fn Tally.forget(mut t: Tally) { t.counted = .None; t.estimated = .None; t.sent = .None }
+
+/// A reply's usage. How many tokens what was added since the last count took, over pi's estimate of them, is learned from
+/// it: once enough was added to tell, tools' results only.
+pub fn Tally.measured(mut t: Tally, m: std.json.Value) {
+    let total = counted_of(m)
+    if total == 0 { return }
+    let prompt = total - pi_usage(m).output
+    let added = t.chars - t.counted_at
+    if t.counted is .Some(counted) {
+        if t.results_only && added >= RATIO_FROM && prompt > counted {
+            let r = (prompt - counted).to_f64() / (added.to_f64() / 4.0)
+            r = if r < 0.5 { 0.5 } else if r > 3.0 { 3.0 } else { r }
+            t.ratio = .Some(if t.ratio is .Some(was) { (was + r) / 2.0 } else { r })
+        }
+    }
+    t.counted = .Some(total)
+    t.counted_at = t.chars
+    t.results_only = true
+    t.estimated = .None
+    t.sent = .None
+    t.last_prompt = .Some(prompt)
+}
+
+priv fn rounded(x: f64) -> i64 { if x < 0.0 { 0 - (0.5 - x).to_i64() } else { (x + 0.5).to_i64() } }
+
+/// How many tokens the session holds: the request in flight's and what's been added since; else from pi's contextUsage
+/// (null for none), what came since the last reply in the ratio learned. Once pi has summarised, or a summarised session's
+/// taken up again, pi's estimate of what's left and what's come since, in that ratio too.
+pub fn Tally.used(t: Tally, usage: std.json.Value) -> i64 {
+    let r = t.ratio ?? 1.0
+    if t.sent is .Some(sent) { return rounded(sent.to_f64() + (t.chars - t.sent_at).to_f64() / 4.0 * r) }
+    if !usage.is_object() { return 0 }
+    let .Some(tokens) = daemon.js.opt_int(usage, "tokens") else {
+        return rounded(((t.estimated ?? 0).to_f64() + (t.chars - t.estimated_at).to_f64() / 4.0) * r)
+    }
+    if t.counted is .Some(c) { if tokens >= c { return rounded(c.to_f64() + (tokens - c).to_f64() * r) } }
+    rounded(tokens.to_f64() * r)
+}
+
+/// Where pi's count of the session starts, read from its messages: the last reply it counts and what came after; and its
+/// estimate of all of them.
+pub fn Tally.recount(mut t: Tally, msgs: Vec<std.json.Value>) {
+    let whole: i64 = 0
+    let system: Option<u64> = .None
+    let last: Option<u64> = .None
+    for i in 0..msgs.len() {
+        if counted_of(msgs[i]) != 0 { last = .Some(i) }
+        if daemon.js.text_in(msgs[i], "role") == "system" { system = .Some(i) } else { whole += (message_chars(msgs[i]) + 3) / 4 }
+    }
+    if system is .Some(i) { whole += (message_chars(msgs[i]) + 3) / 4 }
+    t.estimated = .Some(whole)
+    t.estimated_at = t.chars
+    t.sent = .None
+    let .Some(i) = last else { t.counted = .None; return }
+    t.counted = .Some(counted_of(msgs[i]))
+    t.results_only = true
+    let after: i64 = 0
+    for k in (i + 1)..msgs.len() {
+        after += message_chars(msgs[k])
+        if daemon.js.text_in(msgs[k], "role") != "toolResult" { t.results_only = false }
+    }
+    t.counted_at = t.chars - after
+}
+
+/// MLX's server's count of the request in flight (`sure`: it's this chat's for certain): true if it's new and, when it
+/// isn't sure, near what's expected.
+pub fn Tally.flight(mut t: Tally, n: i64, sure: bool) -> bool {
+    if n == 0 || t.sent == .Some(n) || t.last_prompt == .Some(n) || t.compacting { return false }
+    if !sure {
+        if t.counted is .Some(counted) {
+            let expected = counted.to_f64() + (t.chars - t.counted_at).to_f64() / 4.0 * (t.ratio ?? 1.0)
+            let off = n.to_f64() - expected
+            if (if off < 0.0 { 0.0 - off } else { off }) > expected / 4.0 { return false }
+        }
+    }
+    t.sent = .Some(n)
+    t.sent_at = t.chars
+    true
+}

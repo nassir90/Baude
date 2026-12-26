@@ -1,0 +1,552 @@
+namespace client_tests
+
+fn it(id: str) -> client.Item { client.Item.of("h", id) }
+
+fn cursor(text: str) -> std.json.Cursor from { text } { std.json.Cursor.new(text) }
+
+/// A host reached, with this Inbox and these chats (JSON lists).
+fn ask_host(asks: str, chats: str = "[]", once: bool = true) -> client.Host {
+    let h = client.Host { key: "h", id: "h1", name: "desk", link: .Joined }
+    h.info.takes_once = once
+    let r = "{\"asks\":${asks}}"
+    h.inbox_read(wire.InboxReply.read(cursor(r)))
+    let c = cursor(chats)
+    while client.next_of(mut c) is .Some(x) { h.sessions.push(wire.Session.read(x)) }
+    h
+}
+
+fn put_ask(id: str, at: u64, status: str = "waiting", more: str = "") -> str {
+    "{\"id\":\"${id}\",\"session\":\"s1\",\"chat\":\"Clock\",\"at\":${at},\"status\":\"${status}\",\"comments\":[],\"versions\":[{\"n\":1,\"at\":${at},\"title\":\"Ask ${id}\",\"body\":\"Body ${id}\",\"pictures\":[],\"buttons\":[{\"label\":\"Yes\",\"style\":\"suggested\"},{\"label\":\"No\"}],\"form\":[]}]${more}}"
+}
+
+fn three() -> Vec<client.Host> { [ask_host("[${put_ask("a", 30)},${put_ask("b", 20)},${put_ask("c", 10)}]")] }
+
+fn changed(mut hosts: Vec<client.Host>, ask: str) {
+    let c = "{\"ask\":${ask}}"
+    hosts[0].inbox_changed(wire.InboxChanged.read(cursor(c)))
+}
+
+fn answer(tag: str, op: str = "ok", body: str = "{}") -> client.Reply {
+    let c = cursor(body)
+    client.Reply { area: .Inbox, tag: tag.clone(), host: "h", op: op.clone(), body: body.clone(), error: if op == "err" { client.text_at(c, "error") } else { "" } }
+}
+
+fn look(mut s: client.InboxState, hosts: Vec<client.Host>, now: f64 = 100.0) -> client.Inbox {
+    let (x, _) = s.refreshed(hosts, now, client.Zone {})
+    x
+}
+
+fn ask_names(items: Vec<client.AskRef>) -> str { std.text.join([a.ask.id.clone() for a in items], " ") }
+fn ids(items: Vec<client.Item>) -> str { std.text.join([a.id.clone() for a in items], " ") }
+fn front(s: client.InboxState) -> str { if s.open is .Some(x) { x.id.clone() } else { "" } }
+
+test "a host's asks are kept in order, one of an unknown status dropped, and a change keeps the draft" {
+    let h = ask_host("[${put_ask("b", 20, "waiting", ",\"draft\":{\"text\":\"half\",\"rev\":1}")},${put_ask("a", 10)},${put_ask("x", 5, "pondering")}]")
+    assert std.text.join([x.id.clone() for x in h.inbox], " ") == "a b"
+    let hosts: Vec<client.Host> = [move h]
+    changed(mut hosts, put_ask("c", 15))
+    changed(mut hosts, put_ask("b", 20, "answered"))
+    assert std.text.join([x.id.clone() for x in hosts[0].inbox], " ") == "a c b"
+    assert hosts[0].inbox[2].status is .Answered
+    assert (hosts[0].inbox[2].draft ?? wire.ChatDraft {}).text == "half"
+    changed(mut hosts, put_ask("c", 15, "pondering"))
+    assert hosts[0].inbox.len() == 2
+}
+
+test "pending has permissions and interrupted chats, but not running ones" {
+    let hosts: Vec<client.Host> = [ask_host("[]", "[{\"id\":\"waiting\",\"state\":\"waiting\"},{\"id\":\"cut\",\"state\":\"stopped\",\"cut\":10},{\"id\":\"permission\",\"state\":\"waiting\",\"asks\":[{\"request_id\":\"r\",\"tool\":\"Bash\",\"input\":{\"description\":\"Build preview\"}}]},{\"id\":\"running\",\"state\":\"working\",\"model\":\"claude-opus-4-6\"},{\"id\":\"old\",\"state\":\"waiting\",\"archived\":true}]")]
+    let s = client.InboxState {}
+    let x = client.Inbox.of(hosts, s, 11.0, client.Zone {})
+    assert client.waiting_count(hosts, s) == 3
+    assert std.text.join([r.item.id.clone() for r in x.pending], " ") == "waiting cut permission"
+    assert x.pending[0].permission is .None
+    assert x.pending[1].cut && x.pending[1].permission is .None
+    assert (x.pending[2].permission ?? wire.Ask {}).request_id == "r"
+    assert x.pending[2].tag.contains("Build preview")
+    assert x.running.len() == 1 && x.running[0].item.id == "running"
+}
+
+test "a chat stands under the one that started it, and a ring of them is still listed" {
+    let hosts: Vec<client.Host> = [ask_host("[]", "[{\"id\":\"kid\",\"state\":\"working\",\"spawned_by\":\"top\"},{\"id\":\"top\",\"state\":\"working\"},{\"id\":\"p\",\"state\":\"working\",\"spawned_by\":\"q\"},{\"id\":\"q\",\"state\":\"working\",\"spawned_by\":\"p\"}]")]
+    let x = client.Inbox.of(hosts, client.InboxState {}, 11.0, client.Zone {})
+    assert std.text.join(["${r.item.id}${r.depth}" for r in x.running], " ") == "top0 kid1 p0 q1"
+}
+
+test "a repeated heading is taken off the card only" {
+    let v = wire.InboxVersion { title: "Nightly build", body: "## Nightly build\n\nChoose settings" }
+    let a = client.AskRef {}
+    a.ask.status = .Waiting
+    assert a.body(v, true) == "Choose settings"
+    assert a.body(v, false) == v.body
+    v.body = "# Something else"
+    assert a.body(v, true) == v.body
+}
+
+test "an earlier version picked is let go of as a new one comes" {
+    assert client.revision(2, .None) == 2
+    assert client.revision(2, .Some((1, 2))) == 1
+    assert client.revision(3, .Some((1, 2))) == 3
+}
+
+test "filters hide rows, not open tabs" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    let _ = s.open_ask(hosts, it("a"))
+    s.filters.query = "unmatched"
+    let x = look(mut s, hosts)
+    assert x.asks.len() == 0 && x.empty == words.find.no_matches()
+    assert front(s) == "a"
+    let p = s.page() ?? client.AskPage { ask: client.AskRef {} }
+    assert p.ask.waiting() && p.writes && !p.gone
+    // Answered on another machine: said so, on the page still open.
+    changed(mut hosts, put_ask("a", 30, "answered"))
+    let _ = look(mut s, hosts)
+    let p = s.page() ?? client.AskPage { ask: client.AskRef {} }
+    assert p.gone && !p.writes
+}
+
+test "the next open ask is never the one answered, nor one no longer waiting" {
+    assert (client.next_open([it("a"), it("d")], it("b"), 1) ?? it("")).id == "d"
+    assert (client.next_open([it("a"), it("b"), it("c")], it("c"), 2) ?? it("")).id == "b"
+    assert client.next_open([it("a")], it("a"), 0) is .None
+}
+
+test "an answer shows at once and opens the next ask; refused, it's back where it was" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let x = look(mut s, hosts)
+    assert ask_names(x.asks) == "a b c"
+    let _ = s.open_ask(hosts, it("a"))
+    let _ = s.open_ask(hosts, it("b"))
+    let did = s.press(hosts, it("b"), 0)
+    assert did.ask.len() == 1 && did.ask[0].tag == "press:b"
+    assert did.ask[0].body == "{\"op\":\"inbox_press\",\"ask\":\"b\",\"button\":0,\"version\":1}"
+    assert ids(s.tabs) == "a c" && front(s) == "c"
+    let x = look(mut s, hosts)
+    assert ask_names(x.asks) == "a c"
+    assert x.dismissed[0].asks[0].ended().said == "Yes"
+    assert client.waiting_count(hosts, s) == 2
+    // Pressed twice, it's asked once.
+    assert s.press(hosts, it("b"), 0).ask.len() == 0
+    let did = s.replied(hosts, answer("press:b", "error", "{\"error\":\"No longer there\"}"), 101.0)
+    assert did.tell.len() == 1 && did.tell[0] == "No longer there"
+    assert ids(s.tabs) == "a b" && front(s) == "b"
+    assert ask_names(look(mut s, hosts).asks) == "a b c"
+}
+
+test "an answer refused doesn't take the place of what was opened since" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    let _ = s.open_ask(hosts, it("b"))
+    let _ = s.dismiss(hosts, it("b"), false)
+    let _ = s.open_ask(hosts, it("a"))
+    let _ = s.replied(hosts, answer("dismiss:b", "lost", ""), 101.0)
+    assert front(s) == "a" && s.tabs.contains(it("b"))
+}
+
+test "an answer to an ask put anew meanwhile leaves the new version waiting" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    let _ = s.dismiss(hosts, it("a"), true)
+    assert ask_names(look(mut s, hosts).asks) == "b c"
+    hosts[0].inbox[2].versions.push(wire.InboxVersion { n: 2, at: 40.0, title: "Again" })
+    assert ask_names(look(mut s, hosts).asks) == "a b c"
+}
+
+test "with its host away nothing's answered, and it's said" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    hosts[0].link = .Away
+    assert s.press(hosts, it("a"), 0).tell[0] == words.sidebar.no_connection()
+    assert ask_names(look(mut s, hosts).asks) == "a b c"
+}
+
+test "many are dismissed sixteen at a time, and those refused are counted" {
+    let list = "["
+    for i in 0..40 { if i > 0 { list.push(",") }; list.push(put_ask("n${i}", 1000 + i)) }
+    list.push("]")
+    let hosts: Vec<client.Host> = [ask_host(list)]
+    let s = client.InboxState {}
+    let x = look(mut s, hosts)
+    let all = s.dismissable(x)
+    assert all.len() == 40
+    let did = s.dismiss_many(hosts, all, true)
+    assert did.ask.len() == 16
+    assert look(mut s, hosts).asks.len() == 0
+    let left = move did.ask
+    let answered: u64 = 0
+    let told = ""
+    while left.try_pop() is .Some(r) {
+        answered += 1
+        let more = s.replied(hosts, if answered <= 2 { answer(r.tag, "error", "{\"error\":\"busy\"}") } else { answer(r.tag) }, 101.0)
+        left.append_move(move more.ask)
+        if more.tell.len() > 0 { told = more.tell[0].clone() }
+    }
+    assert answered == 40
+    assert told == words.inbox.dismiss_many_failed("2", "busy")
+    assert look(mut s, hosts).asks.len() == 2
+}
+
+test "words to an ask leave its box at once, one at a time, and close its tab when they're taken" {
+    let hosts = three()
+    let s = client.InboxState { head: "me" }
+    let _ = look(mut s, hosts)
+    let _ = s.open_ask(hosts, it("a"))
+    s.typed(hosts, it("a"), "First", 100.0)
+    let did = s.say(hosts, it("a"), "u1", 100.0)
+    assert did.ask.len() == 1 && did.ask[0].tag == "say:u1"
+    assert did.ask[0].body.contains("\"id\":\"u1\"") && did.ask[0].body.contains("\"text\":\"First\"")
+    assert s.box_text(it("a")) == "" && s.said.len() == 1
+    s.typed(hosts, it("a"), "Second", 100.0)
+    assert s.say(hosts, it("a"), "u2", 100.0).ask.len() == 0
+    let did = s.replied(hosts, answer("say:u1"), 101.0)
+    assert front(s) == "b"
+    let next = [r.tag.clone() for r in did.ask]
+    assert next.contains("say:u2")
+}
+
+test "words refused come back to the box, after what's been written since" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    let _ = s.open_ask(hosts, it("a"))
+    s.typed(hosts, it("a"), "Sent", 100.0)
+    let _ = s.say(hosts, it("a"), "u1", 100.0)
+    s.typed(hosts, it("a"), "Since", 100.0)
+    let did = s.replied(hosts, answer("say:u1", "error", "{\"error\":\"It's over\"}"), 101.0)
+    assert did.tell[0] == "It's over"
+    assert s.box_text(it("a")) == "Since\n\nSent"
+    assert s.said.len() == 0
+}
+
+test "words whose answer was lost go again under the same id to a host that takes them once" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    s.typed(hosts, it("a"), "Hello", 100.0)
+    let _ = s.say(hosts, it("a"), "u1", 100.0)
+    hosts[0].link = .Away
+    let _ = s.replied(hosts, answer("say:u1", "lost", ""), 101.0)
+    let (line, there) = s.unconfirmed(hosts, s.said[0], 101.0) ?? ("", true)
+    assert line == words.unanswered.lost("desk") && !there
+    // Over a restart, too.
+    let kept = s.kept()
+    let again = client.InboxState {}
+    again.restore(kept, 102.0)
+    hosts[0].link = .Joined
+    let did = again.reached(hosts, "h", 103.0)
+    assert did.ask.len() == 1 && did.ask[0].tag == "say:u1" && did.ask[0].body.contains("\"id\":\"u1\"")
+    // An older host would take it twice: it's back in its box.
+    hosts[0].info.takes_once = false
+    let did = s.reached(hosts, "h", 103.0)
+    assert s.box_text(it("a")) == "Hello"
+}
+
+test "a reply's files go to the chat that asked before it, and it says where each is; one that can't go brings it all back" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    let film = client.Attachment { name: "room.mp4", media_type: "", data: "", id: "f1", path: "/films/room.mp4", size: 9 }
+    s.typed(hosts, it("a"), "Watch it", 100.0)
+    assert s.attach(it("a"), film.clone())
+    let did = s.say(hosts, it("a"), "u1", 100.0)
+    assert did.ask.len() == 0 && did.give.len() == 1 && did.give[0].msg == "u1" && did.give[0].chat == "s1" && did.give[0].file.path == film.path
+    // Its app closed meanwhile, it goes on.
+    let again = client.InboxState {}
+    again.restore(s.kept(), 102.0)
+    let more = again.reached(hosts, "h", 103.0)
+    assert more.give.len() == 1 && more.give[0].file.path == film.path
+    let did = s.handed(hosts, client.Handed { msg: "u1", file: "f1", line: "Attached file: [room.mp4](</h/room.mp4>) (9 bytes)" }, 104.0)
+    assert did.give.len() == 0 && did.ask.len() == 1 && did.ask[0].tag == "say:u1"
+    assert did.ask[0].body.contains("Watch it\\n\\nAttached file: [room.mp4](</h/room.mp4>)") && !did.ask[0].body.contains("/films/")
+    let did = again.handed(hosts, client.Handed { msg: "u1", file: "f1", why: "The disk is full" }, 104.0)
+    assert did.tell[0] == "The disk is full" && again.box_text(it("a")) == "Watch it" && again.said.len() == 0
+    assert again.can_say(it("a"))
+}
+
+test "a reply written in a chat's box goes to its ask, and back to that box if it's refused" {
+    let hosts = three()
+    let s = client.InboxState {}
+    let _ = look(mut s, hosts)
+    if s.ask(hosts, it("a")) is .Some(a) { s.reply_to(a) }
+    let chat = it("s1")
+    assert s.replying_in(chat, true) is .Some(_)
+    let did = s.say_from_chat(hosts, "Do it", [], "u1", 100.0)
+    assert did.ask[0].body.contains("\"ask\":\"a\"")
+    assert s.replying is .None
+    let did = s.replied(hosts, answer("say:u1", "err", "{\"error\":\"no\"}"), 101.0)
+    assert did.back.len() == 1 && did.back[0].text == "Do it" && did.back[0].chat == chat
+    assert s.replying is .Some(_)
+}
+
+test "a form's entry is kept by its field and kind, never another's" {
+    let f = wire.TaskField { name: "publish", r#type: .Text }
+    let s = client.InboxState {}
+    s.fill(it("a"), f, .Text("old"))
+    assert s.entry(it("a"), f) == .Text("old")
+    f.r#type = .Bool
+    assert s.entry(it("a"), f) == .On(false)
+    assert client.form_json([f.clone()], [s.entry(it("a"), f)]) == "{\"publish\":false}"
+}
+
+fn fields_of(text: str) -> Vec<wire.TaskField> {
+    let out: Vec<wire.TaskField> = []
+    let c = cursor(text)
+    while client.next_of(mut c) is .Some(x) { out.push(wire.TaskField.read(x)) }
+    out
+}
+
+test "a form's fields keep their kinds, and a number has to be one" {
+    let fields = fields_of("[{\"name\":\"on\",\"type\":\"bool\",\"default\":true},{\"name\":\"size\",\"type\":\"choice\",\"choices\":[\"S\",\"M\"],\"default\":\"M\"},{\"name\":\"jobs\",\"type\":\"number\",\"default\":2,\"required\":true},{\"name\":\"why\",\"type\":\"text\"}]")
+    let values = client.form_start(fields)
+    assert client.form_json(fields, values) == "{\"on\":true,\"size\":\"M\",\"jobs\":2,\"why\":\"\"}"
+    values[2] = .Text(" 3.50 ")
+    assert client.form_json(fields, values).contains("\"jobs\":3.5,")
+    values[2] = .Text("three")
+    assert !client.form_valid(fields, values)
+    values[2] = .Text("")
+    assert !client.form_valid(fields, values)
+    assert (client.number_json("-1e3") ?? "") == "-1000"
+    assert client.number_json("1.2.3") is .None
+    assert client.number_json("inf") is .None
+}
+
+test "a model's answer fills only what the fields can hold, once" {
+    let fields = fields_of("[{\"name\":\"ok\",\"type\":\"bool\"},{\"name\":\"size\",\"type\":\"choice\",\"choices\":[\"S\",\"M\"]},{\"name\":\"why\",\"type\":\"text\"},{\"name\":\"n\",\"type\":\"number\"},{\"name\":\"colour\",\"type\":\"choice\",\"choices\":[\"red\"]},{\"name\":\"left\",\"type\":\"text\"}]")
+    let got = client.form_filled(fields, "{\"ok\":true,\"size\":\"M\",\"why\":\"because\",\"n\":3,\"colour\":\"blue\"}")
+    assert got[0] == .Some(.On(true)) && got[1] == .Some(.Text("M")) && got[2] == .Some(.Text("because")) && got[3] == .Some(.Text("3"))
+    assert got[4] is .None && got[5] is .None
+
+    let hosts = three()
+    hosts[0].inbox[2].versions[0].form = move fields
+    hosts[0].inbox[2].proposal = .Some(wire.InboxProposal { model: "m", name: "M", status: .Ready, button: .Some(1), values: "{\"why\":\"because\"}" })
+    let s = client.InboxState {}
+    let x = look(mut s, hosts)
+    assert s.values(x.asks[0])[2] == .Text("because")
+    assert (x.asks[0].proposed_button() ?? 9) == 1
+    s.fill(it("a"), hosts[0].inbox[2].versions[0].form[2], .Text("mine"))
+    let x = look(mut s, hosts)
+    assert s.values(x.asks[0])[2] == .Text("mine")
+}
+
+test "an ask's pictures point at where they're kept" {
+    let v = wire.InboxVersion { pictures: [wire.InboxPicture { name: "a.png" }] }
+    let text = "see ![the dialog](a.png) and ![x](https://e.com/b.png)"
+    let p = client.with_pictures(text, v, |_| Option<str>.None)
+    assert p.text == text && p.missing.len() == 1 && p.missing[0] == "a.png"
+    let p = client.with_pictures(text, v, |n| .Some(client.file_url("/k/my ${n}")))
+    assert p.text == "see ![the dialog](file:///k/my%20a.png) and ![x](https://e.com/b.png)" && p.missing.len() == 0
+    assert client.file_url("/k/100%#?(1).png") == "file:///k/100%25%23%3F%281%29.png"
+    // (and read back as they were written, by whomever)
+    for path in ["/k/100%#?(1).png", "/k/my plan.md", "/k/été.md"] { assert client.file_named(client.file_url(path)) == path }
+    assert client.file_named("file://localhost/a%20b.rs:12") == "/a b.rs:12" && client.file_named("file:///a.html#top") == "/a.html"
+    assert client.file_and_line("file:///a%20b.rs#L12-L20") == "/a b.rs#L12-L20" && client.file_and_line("file:///a.html#Lamp") == "/a.html" && client.file_and_line("file:///a.rs:3") == "/a.rs:3"
+    assert client.file_named("https://a.example/b") == "" && client.file_named("file://elsewhere/b") == ""
+    assert client.kept_picture("h", "../x", 2, "../../etc") == "inbox/h/.._x/2/.._.._etc"
+    assert client.kept_picture("..", "a", 1, "b") == "inbox/_/a/1/b"
+    // (and back from its address, or one that can't be fetched is never known for it)
+    for name in ["lamp.png", "the lamp 100%.png", "été.png"] { let path = client.kept_picture("h", "x", 2, name); assert client.kept_at(client.file_url(path)) == .Some(path) }
+    assert client.kept_at("file:///home/robin/inbox/a.png") is .None && client.kept_at("https://example.com/inbox/a.png") is .None
+}
+
+test "the gallery has the newer ask first, its body's picture before the rest, a heading a day" {
+    let now = 1000000000.0
+    let old = client.AskRef { ask: wire.InboxAsk { id: "old", at: now - 259200.0, versions: [wire.InboxVersion { pictures: [wire.InboxPicture { name: "o.png" }] }] } }
+    let new = client.AskRef { ask: wire.InboxAsk { id: "new", at: now - 60.0, versions: [wire.InboxVersion { body: "see ![the second](b.png)", pictures: [wire.InboxPicture { name: "a.png" }, wire.InboxPicture { name: "b.png" }] }] } }
+    let x = client.Inbox { asks: [move old, move new] }
+    let days = x.gallery(now, client.Zone {})
+    assert days.len() == 2 && days[0].title == words.sidebar.today()
+    assert std.text.join([p.picture.name.clone() for p in days[0].pictures], " ") == "b.png a.png"
+    assert days[1].pictures[0].picture.name == "o.png"
+}
+
+test "a picture that can't be fetched is tried again after 1.5, 3 and 6 seconds, then only when it's asked for" {
+    let s = client.InboxState {}
+    let path = "/k/h/a/1/x.png"
+    let steps: Vec<(f64, f64)> = [(100.0, 1.5), (101.5, 3.0), (104.5, 6.0)]
+    for (at, wait) in steps {
+        s.picture_missed(path, at)
+        assert !s.picture_failed(path)
+        assert s.wake() == .Some(at + wait)
+    }
+    s.picture_missed(path, 110.5)
+    assert s.picture_failed(path) && s.wake() is .None
+    s.picture_again(path)
+    assert !s.picture_failed(path)
+}
+
+test "a restart's tabs come back in their order once their asks are listed" {
+    let hosts = three()
+    let s = client.InboxState { shown_now: true }
+    let _ = look(mut s, hosts)
+    let _ = s.open_ask(hosts, it("c"))
+    let _ = s.open_ask(hosts, it("a"))
+    let _ = s.tab_pick(hosts, 1)
+    let kept = s.kept()
+    let again = client.InboxState {}
+    again.restore(kept, 200.0)
+    let away: Vec<client.Host> = [client.Host { key: "h", link: .Joining }]
+    let _ = look(mut again, away, 201.0)
+    assert again.tabs.len() == 0 && again.kept() == kept
+    let _ = look(mut again, hosts, 202.0)
+    assert ids(again.tabs) == "c a" && front(again) == "c" && again.shown_now
+    // Put back before the app had the time, its host has as long.
+    let early = client.InboxState {}
+    early.restore(kept, 0.0)
+    let _ = look(mut early, away, 1_000_001.0)
+    let _ = look(mut early, hosts, 1_000_005.0)
+    assert ids(early.tabs) == "c a" && front(early) == "c"
+}
+
+test "a usage warning is told once, and stays till it's put away" {
+    let hosts = three()
+    let c = cursor("{\"key\":\"k\",\"name\":\"Work\",\"window\":\"five_hour\",\"percent\":92,\"resets\":5000,\"chats\":2}")
+    hosts[0].info.usage_alerts.push(wire.UsageAlert.read(c))
+    let s = client.InboxState {}
+    let (x, did) = s.refreshed(hosts, 100.0, client.Zone {})
+    assert x.warnings.len() == 1 && did.tell.len() == 1
+    assert x.warnings[0].line.starts_with(did.tell[0])
+    let (x, did) = s.refreshed(hosts, 101.0, client.Zone {})
+    assert x.warnings.len() == 1 && did.tell.len() == 0
+}
+
+test "an ask forwarded to a Bot on another host is told through that host" {
+    let hosts = three()
+    let other = client.Host { key: "o", id: "o1", name: "shed", link: .Joined }
+    let c = cursor("{\"id\":\"b9\",\"bot\":{\"name\":\"Ada\"}}")
+    other.sessions.push(wire.Session.read(c))
+    hosts.push(move other)
+    let bots = client.forward_bots(hosts)
+    assert bots.len() == 1 && bots[0].name == "Ada"
+    let s = client.InboxState {}
+    let did = s.forward(hosts, it("a"), bots[0], " please ", "u1")
+    assert did.ask[0].host == "h" && did.ask[0].body.contains("\"bot_host\":\"o1\"") && did.ask[0].body.contains("\"note\":\"please\"")
+    let did = s.replied(hosts, answer(did.ask[0].tag, "inbox_done", "{\"deliver\":\"Over to you\"}"), 100.0)
+    assert did.ask[0].host == "o" && did.ask[0].body.contains("Over to you")
+    let r = answer(did.ask[0].tag, "lost", "")
+    assert s.replied(hosts, r, 100.0).tell[0] == words.inbox.forward_failed("Ada", "shed", words.sidebar.no_connection())
+}
+
+// ---- a box's draft
+
+fn writing(text: str) -> client.BoxDraft {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    assert b.opened(true, .None) is .None
+    b.typed(text.clone(), true, 10.0)
+    assert b.tick(true, 10.1) is .None
+    assert b.tick(true, 10.5) is .Some(_)
+    b
+}
+
+fn elsewhere() -> wire.ChatDraft { wire.ChatDraft { rev: 1, text: "elsewhere", head: "other" } }
+
+test "typing unsaved over a restart survives the host's older copy, a clearing too" {
+    for text in ["updated", ""] {
+        let b = client.BoxDraft.of(it("chat"), false, "me")
+        let _ = b.opened(true, .Some(elsewhere()))
+        assert b.text == "elsewhere" && b.put == 1
+        b.typed(text.clone(), true, 10.0)
+        let new = client.BoxDraft.of(it("chat"), false, "me2")
+        new.text = b.text.clone()
+        new.dirty = b.dirty
+        new.base = b.base.clone()
+        new.typed_in = b.typed_in
+        let r = new.opened(true, .Some(elsewhere()))
+        assert new.text == text && r is .Some(_)
+    }
+}
+
+test "what another app shared stands after the host's words, known only later" {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    b.give("a link", true, 10.0)
+    let r = b.opened(true, .Some(elsewhere()))
+    assert b.text == "elsewhere\na link" && r is .Some(_)
+    // its host away as it's opened
+    let away = client.BoxDraft.of(it("chat"), false, "me")
+    assert away.opened(false, .None) is .None
+    away.give("a link", false, 10.0)
+    assert away.text == "a link"
+    let r = away.reattached(.Some(elsewhere()), 11.0)
+    assert away.text == "elsewhere\na link" && r is .Some(_)
+    // what's typed since stays as it is
+    let typed = client.BoxDraft.of(it("chat"), false, "me")
+    let _ = typed.opened(false, .None)
+    typed.give("a link", false, 10.0)
+    typed.typed("a link, read it", false, 11.0)
+    let _ = typed.reattached(.Some(elsewhere()), 12.0)
+    assert typed.text == "a link, read it"
+}
+
+test "a save lost is made again three times, and never overwrites what's typed" {
+    let b = writing("local")
+    let now = 20.0
+    for wait in [1.0f64, 2.0, 4.0] {
+        b.saved(b.n, answer("", "lost", ""), now)
+        b.came(elsewhere(), now)
+        assert b.dirty && b.text == "local"
+        assert (b.wake() ?? 0.0) == now + wait
+        now += wait
+        assert b.tick(true, now) is .Some(_)
+    }
+    b.saved(b.n, answer("", "lost", ""), now)
+    assert b.wake() is .None && b.dirty && b.text == "local"
+}
+
+test "a draft too long stays here and isn't sent again until it's changed" {
+    let b = writing("far too long")
+    b.saved(b.n, answer("", "error", "{\"error\":\"too long\",\"code\":\"invalid_data_type\"}"), 20.0)
+    b.came(elsewhere(), 20.0)
+    assert b.text == "far too long" && b.dirty && b.wake() is .None
+    b.typed("short", true, 21.0)
+    assert b.tick(true, 21.4) is .Some(_)
+}
+
+test "a send from elsewhere keeps only what was typed here since" {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    let _ = b.opened(true, .Some(elsewhere()))
+    b.typed("elsewhere and more", true, 10.0)
+    b.came(wire.ChatDraft { rev: 2, epoch: 1, text: "", head: "other" }, 10.1)
+    assert b.text == "and more" && b.dirty
+    // Its own send starts the next epoch, and nothing from before comes back.
+    b.typed("", true, 11.0, "u1")
+    let r = b.tick(true, 11.0) ?? client.Request { host: "", tag: "", body: "" }
+    assert r.body.contains("\"sent\":\"u1\"") && r.body.contains("\"epoch\":1")
+    b.came(wire.ChatDraft { rev: 3, epoch: 1, text: "and mo", head: "other" }, 11.1)
+    assert b.text == ""
+}
+
+test "a caret keeps its place as text changes round it, a character at a time" {
+    assert client.moved_caret("one three", "one two three", 9) == 13
+    assert client.moved_caret("one three", "one two three", 2) == 2
+    assert client.after_send("caf\u{e9}", "caf\u{e8}", "") == "\u{e8}"
+}
+
+fn how_it_ended(more: str) -> client.Ended {
+    let hosts: Vec<client.Host> = [ask_host("[${put_ask("a", 30, "answered", more)}]")]
+    let s = client.InboxState {}
+    look(mut s, hosts).dismissed[0].asks[0].ended()
+}
+
+test "who answered an ask is said with the answer, and not of a comment that wasn't it" {
+    let x = how_it_ended(",\"answer\":{\"button\":0,\"label\":\"Yes\",\"operator\":\"sam\",\"at\":40}")
+    assert x.said == "Yes" && x.by == "sam" && x.comment is .None
+    let x = how_it_ended(",\"answer\":{\"button\":-2,\"label\":\"\",\"dismissed\":true,\"operator\":\"sam\",\"at\":40}")
+    assert x.note == words.inbox.dismissed() && x.by == "sam"
+    let x = how_it_ended(",\"answer\":{\"button\":0,\"label\":\"Yes\",\"by\":\"Fern\",\"at\":40}")
+    assert x.said == "Yes" && x.by == ""
+}
+
+test "the line of a model's answer has the model's icon, a Bot's none" {
+    let hosts = three()
+    hosts[0].inbox[2].proposal = .Some(wire.InboxProposal { model: "claude-opus-5-6", name: "Opus 5.6", status: .Answering })
+    let s = client.InboxState {}
+    let x = look(mut s, hosts)
+    if x.asks[0].proposed() is .Some(p) { assert p.icon == client.model_icon("claude-opus-5-6", "Opus 5.6") && p.icon != "" } else { assert false }
+    hosts[0].inbox[2].proposal = .Some(wire.InboxProposal { model: "Opus", name: "Opus", status: .Answering })
+    let x = look(mut s, hosts)
+    if x.asks[0].proposed() is .Some(p) { assert p.icon == "" } else { assert false }
+}

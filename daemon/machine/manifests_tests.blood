@@ -1,0 +1,32 @@
+namespace daemon.machine
+
+test "a manifest's objects and their names" {
+    let said = "apiVersion: v1\nkind: Service\nmetadata:\n  name: web # the front\n  namespace: shop\n  labels:\n    app: web\n---\nkind: Deployment\nmetadata:\n  labels:\n    app.kubernetes.io/name: api\n    chart: {{ .Chart.Name }}\n  name: \"api\"\nspec:\n  template:\n    metadata:\n      name: not-this\n---\nkind: List\n"
+    assert manifest_objects(said) == [Declared { kind: "Service", name: "web", line: 4 }, Declared { kind: "Deployment", name: "api", line: 14 }]
+}
+
+test "what a kustomization does to names" {
+    let k = kustomization("namePrefix: staging-\nnamespace: shop\nresources:\n- ../base\n- web.yaml # the front\nconfigMapGenerator:\n- name: settings\n  literals:\n  - name=x\nsecretGenerator:\n- literals: [a=b]\n  name: keys\ngeneratorOptions:\n  disableNameSuffixHash: true\n", "over/kustomization.yaml")
+    assert k.prefix == "staging-" && k.suffix == ""
+    assert k.resources == ["../base", "web.yaml"]
+    assert k.generated == [Declared { kind: "ConfigMap", name: "settings", line: 7 }, Declared { kind: "Secret", name: "keys", line: 12 }]
+}
+
+test "a chart's names as Helm makes them" {
+    let values = yaml_scalars("# defaults\nimage:\n  tag: \"1.2\"\n  pull: [a]\nweb:\n  # the front's\n  service:\n    name: front\nlist:\n  - name: no\n")
+    assert values.lookup_str("image.tag") == .Some("1.2") && values.lookup_str("web.service.name") == .Some("front")
+    assert values.lookup_str("image.pull") is .None && values.lookup_str("list.name") is .None
+    let c = Chart { root: "c", name: "app", values }
+    assert rendered_name("{{ include \"app.fullname\" . }}-runner", c, "prod") == .Some("prod-app-runner")
+    assert rendered_name("{{ include \"app.fullname\" $$ }}", c, "my-app") == .Some("my-app")
+    assert rendered_name("\"{{- .Values.web.service.name -}}\"", c, "prod") == .Some("front")
+    assert rendered_name("{{ .Values.missing }}", c, "prod") is .None
+    assert rendered_name("{{ printf \"%s-%s\" .Release.Name (include \"app.name\" .) | trunc 6 | trimSuffix \"-\" }}", c, "prod") == .Some("prod-a")
+    assert rendered_name("{{ printf \"%d\" 3 }}", c, "prod") is .None
+    assert rendered_name("{{ .Release.Name | upper }}", c, "prod") is .None
+}
+
+test "a helm command's words without its flags, and what's a name to Kubernetes" {
+    assert command_words(daemon.words_of("helm upgrade web ./chart -n shop --set=a=b --install --timeout 5m -- -x")) == ["upgrade", "web", "./chart"]
+    assert is_kube_name("a.b-1") && !is_kube_name("a-") && !is_kube_name("A") && !is_kube_name("")
+}

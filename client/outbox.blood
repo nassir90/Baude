@@ -1,0 +1,994 @@
+/// Everything the person sends to a chat, by one path. It leaves its box and shows in its chat the moment it's sent, goes in
+/// order, and is sent again by its own id when an answer's lost, so its host takes it once. Only a refused one comes back,
+/// to the box it was written in (`App.returned`). Queued ones are the host's (`App.queue_of`).
+namespace client
+
+/// With no answer after this long it's sent again on the same connection, and twice that long the next time.
+const ANSWER_MS: u64 = 30000
+const LONGEST_MS: u64 = 480000
+/// What's kept of messages their hosts have: so many, and so much of them.
+const SAID_KEPT: u64 = 40
+const SAID_BYTES: u64 = 16000000
+/// How long one may take to be written to its transcript, and how far up that's looked through for it.
+const OLD_MS: u64 = 10000
+const OLD_FAR: u64 = 4000000
+/// One its host took out of the queue stays in sight till it's said: it's told of the two apart. No longer than this, as it
+/// may have been deleted from another app.
+const LEAVE_MS: u64 = 3000
+/// Taken while this app was away: till the transcript is read again.
+const LEAVE_READ_MS: u64 = 60000
+/// How often it's looked for there meanwhile, as its answer comes.
+const SEEK_MS: u64 = 500
+
+@derive(Copy, Eq, Show)
+pub enum Went {
+    /// Behind another to the same chat, or its chat isn't there yet.
+    Ready
+    /// Its host's to answer for.
+    Going
+    /// Its host has it; its chat's transcript is still being read, and it goes after that.
+    Has
+}
+
+pub struct Outgoing {
+    /// The uuid its transcript, or its chat's queue, has it by.
+    pub id: str
+    pub host: str
+    /// "" until the chat it starts is there.
+    pub chat: str = ""
+    /// Which new session's box it's from (`App.start_chat`).
+    pub from: str = ""
+    pub text: str
+    pub files: Vec<Attachment> = []
+    pub at: Went = .Ready
+    /// For its chat's queue.
+    pub queued: bool = false
+    /// Ahead of what's queued, into the turn going on.
+    pub now: bool = false
+    /// Given to its host, which hasn't said whether it has it: the quiet line under it, with Cancel.
+    pub unsure: bool = false
+    /// Spoken, its last words still to come: it's in sight, and goes once they're in. `said` counts them.
+    pub hearing: bool = false
+    pub said: u64 = 0
+    since: u64 = 0
+    again: bool = false
+    behind: bool = false
+    /// What's put above it as it's said: its agent was stopped, and is started again by it.
+    over: str = ""
+    /// Its host had it, and it isn't in the chat till its transcript says so: from before this start of the app. `base` is how long that was as it was
+    /// sent, `looked` that it was read again to find it.
+    old: bool = false
+    base: u64 = 0
+    looked: bool = false
+    /// Said already, joined with others under an id of its host's.
+    joined: bool = false
+    req: u64 = 0
+    due: u64 = 0
+    wait: u64 = ANSWER_MS
+}
+
+/// A chat being started: what's sent meanwhile waits for it.
+pub struct Opening {
+    pub key: str
+    pub host: str
+    pub from: str
+    pub unsure: bool = false
+    body: str
+    req: u64 = 0
+    due: u64 = 0
+    wait: u64 = ANSWER_MS
+}
+
+/// Words given back to the box they were written in, before what's there now. `why` is "" when they were taken back.
+pub struct Returned { pub host: str, pub chat: str, pub from: str, pub text: str, pub files: Vec<Attachment>, pub why: str = "" }
+
+/// A chat's draft as its host has it, told as the chat's attached.
+pub struct Drafted { pub host: str, pub chat: str, pub draft: Option<wire.ChatDraft> }
+
+/// A new session's chat, there now.
+pub struct Begun { pub from: str, pub host: str, pub chat: str }
+
+/// A chat's queue as its host has it.
+/// `kept`: from before this start, not heard of since.
+pub struct ChatsQueue { pub host: str, pub chat: str, pub queue: wire.ChatQueue, kept: bool = false }
+
+/// One that's left its chat's queue and hasn't been said yet. `read`: the transcript, once read to its end, has it,
+/// below the chat's piece `key`, or will as its answer comes; `sought`: when it's next looked for there.
+struct Leaving { host: str, chat: str, turn: wire.QueuedMessage, due: u64, read: bool = false, key: u64 = 0, sought: u64 = 0 }
+
+@derive(Copy, Eq)
+enum QueueDo { Drop, Now, Clear }
+struct QueueAsk { req: u64, host: str, chat: str, id: str, does: QueueDo, tries: u64 = 0 }
+
+struct Called { host: str, chat: str, title: str }
+
+pub struct Outbox {
+    pub sends: Vec<Outgoing> = []
+    /// Said in their chats, and not in what's kept of those yet: they're kept with what's unsent till they are.
+    said: Vec<Outgoing> = []
+    /// Chats those and queues are of, that their hosts listed: (host, chat).
+    listed: Vec<(str, str)> = []
+    pub starts: Vec<Opening> = []
+    pub queues: Vec<ChatsQueue> = []
+    /// What new chats are called from their first message on, till their hosts name them: a name once shown doesn't go back.
+    called: Vec<Called> = []
+    /// For the composer to take in: `App.outbox_news` says there's some.
+    pub returned: Vec<Returned> = []
+    pub begun: Vec<Begun> = []
+    pub drafts: Vec<Drafted> = []
+    /// Said once in a toast: a queued one that couldn't be dropped or sent now.
+    pub told: Vec<str> = []
+    /// Messages being taken back (revert.blood).
+    pub cuts: Vec<Cut> = []
+    /// Taken back of late: (host, chat, message). What's kept of those chats may still say them.
+    taken: Vec<(str, str, str)> = []
+    asked: Vec<QueueAsk> = []
+    leaving: Vec<Leaving> = []
+    /// Dropped here, its host yet to say so.
+    dropping: Vec<str> = []
+    /// Goes up with every change of what would be kept over a quit.
+    pub kept: u64 = 0
+    /// Files of messages on their way to their hosts (filesend.blood), how often one was begun or gone on with, and how often any got further.
+    uploads: Vec<Upload> = []
+    /// Files of replies to asks that are there, or can't be: the Inbox's to take.
+    pub handed: Vec<Handed> = []
+    goes: u64 = 0
+    pub moved: u64 = 0
+    /// When the composer has asked to look again, 0 for never.
+    wake: u64 = 0
+}
+
+/// A name nothing else has.
+pub fn App.token(mut a: App) -> str { a.uuid() }
+
+fn App.outbox_news(mut a: App) {
+    a.replies.push(Reply { area: .Composer, tag: "outbox", host: "", op: "native", body: "" })
+}
+
+/// A message's content: its text, or its files and its text.
+pub fn content_of(text: str, files: Vec<Attachment>) -> str {
+    if files.len() == 0 { return quoted(text) }
+    let o = std.text.Builder.new()
+    o.push_str("[")
+    for i in 0..files.len() { if i > 0 { o.push_str(",") }; o.push_str(files[i].block()) }
+    if text.trim() != "" { o.push_str(",{\"type\":\"text\",\"text\":"); o.push_str(quoted(text)); o.push_str("}") }
+    o.push_str("]")
+    o.finish()
+}
+
+/// The files in a message's content, to put back in a box. `own`: kept by this app itself, so one may be a file of this computer's by its
+/// path; what a host says never is, or it could have any file here sent to it.
+pub fn files_in(content: str, own: bool = false) -> Vec<Attachment> {
+    let c = std.json.Cursor.new(content)
+    let out: Vec<Attachment> = []
+    if !(kind_of(c) is .Array) { return out }
+    let items = c
+    while next_of(mut items) is .Some(x) {
+        let kind = text_at(x, "type")
+        if own && kind == "file" && text_at(x, "path") != "" {  // (untyped: our own keeping, in Claude's content)
+            out.push(Attachment { name: text_at(x, "title"), media_type: "", data: "", id: text_at(x, "id"), path: text_at(x, "path"), size: size_at(x, "size") })  // (untyped: the same)
+            continue
+        }
+        if kind != "image" && kind != "document" { continue }
+        let .Some(s) = node_at(x, "source") else { continue }
+        let data = text_at(s, "data")
+        if data == "" { continue }
+        let name = text_at(x, "title")
+        out.push(Attachment { name: if name == "" { kind.clone() } else { move name }, media_type: text_at(s, "media_type"), data: move data })
+    }
+    out
+}
+
+fn Outgoing.frame(m: Outgoing) -> str {
+    "{\"type\":\"user\",\"uuid\":\"${m.id}\",\"message\":{\"role\":\"user\",\"content\":${content_of(m.text, m.files)}}}"
+}
+
+fn Outgoing.to(m: Outgoing, host: str, chat: str) -> bool { m.host == host && m.chat == chat && chat != "" }
+
+/// Whether the chat's agent is at a turn, so what's sent is queued.
+pub fn App.busy(a: App, host: str, chat: str) -> bool {
+    let .Some(i) = a.host_at(host) else { return false }
+    let .Some(s) = a.hosts[i].sessions.find_index(|s| s.id == chat) else { return false }
+    a.hosts[i].sessions[s].state is .Working | .Waiting
+}
+
+/// Sends to a chat that's there. The id it goes by. `asleep`: its subscription's off or used up, so its host queues it.
+pub fn App.send_to(mut a: App, host: str, chat: str, text: str, move files: Vec<Attachment>, now: bool = false, hearing: bool = false, asleep: bool = false) -> str {
+    let id = a.uuid()
+    let behind = asleep || a.outbox.sends.any(|m| m.to(host, chat) && !(m.at is .Has))
+    a.outbox.sends.push(Outgoing { id: id.clone(), host: host.clone(), chat: chat.clone(), text: text.trim(), files: move files, now, behind, hearing, since: a.now })
+    a.outbox.kept += 1
+    a.said_by_you(host, chat, id)
+    a.turn_told(host, chat)
+    a.call_chat(host, chat, text)
+    a.cut(host, chat)
+    a.pump(host, chat)
+    id
+}
+
+/// Sends the first message of a new session, or the next ones while it starts. `from` names the box: its chat comes in
+/// `outbox.begun` with it. `start` is how it's to be started; pressed again while it is, nothing's started twice.
+pub fn App.start_chat(mut a: App, host: str, from: str, move start: wire.Start, text: str, move files: Vec<Attachment>, hearing: bool = false) -> str {
+    let id = a.uuid()
+    let behind = a.outbox.sends.any(|m| m.from == from && m.chat == "")
+    if text.trim() != "" || files.len() > 0 || hearing {
+        a.outbox.sends.push(Outgoing { id: id.clone(), host: host.clone(), from: from.clone(), text: text.trim(), files: move files, behind, hearing, since: a.now })
+        a.outbox.kept += 1
+    }
+    if a.outbox.starts.any(|s| s.from == from) { return id }
+    if a.held(host) { hold(mut start) }
+    let key = a.uuid()
+    start.start_key = .Some(key.clone())
+    a.outbox.starts.push(Opening { key: move key, host: host.clone(), from: from.clone(), body: start.write() })
+    let i = a.outbox.starts.len() - 1
+    a.give_start(i)
+    id
+}
+
+/// A new chat's first message is on its way: it's called by that at once, as its host will call it a moment later.
+fn App.call_chat(mut a: App, host: str, chat: str, text: str) {
+    let title = pending_title(text)
+    if chat == "" || title == "" || a.outbox.called.any(|c| c.host == host && c.chat == chat) { return }
+    // (one that's going already is named by its host, from what was said first)
+    if a.session(host, chat) is .Some(s) { if !s.draft || !s.title.trim().is_empty() || s.bot is .Some(_) { return } }
+    a.outbox.called.push(Called { host: host.clone(), chat: chat.clone(), title: move title })
+    if a.outbox.called.len() > SAID_KEPT { let _ = a.outbox.called.try_remove(0) }
+    a.call_chats(host)
+    a.listings += 1
+}
+
+/// What a chat's called by its first message, "" where its host has named it, or nothing's been sent.
+pub fn App.called(a: App, host: str, chat: str) -> str {
+    for c in a.outbox.called { if c.host == host && c.chat == chat { return c.title.clone() } }
+    ""
+}
+
+/// A chat's name as everything shows it: its host's, or till that's come what its first message calls it. A new one's is "New session", one unknown's "".
+pub fn App.chat_name(a: App, host: str, chat: str) -> str {
+    if a.session(host, chat) is .Some(s) { return chat_title(s) }
+    let mine = a.called(host, chat)
+    if mine == "" && chat == "" { words.sidebar.new_session() } else { mine }
+}
+
+/// Its host's list has come, maybe from before the message: those it has no name for keep ours.
+fn App.call_chats(mut a: App, host: str) {
+    let .Some(h) = a.host_at(host) else { return }
+    let still: Vec<Called> = []
+    for c in move std.mem.replace(mut a.outbox.called, []) {
+        if c.host == host {
+            if a.hosts[h].sessions.find_index(|s| s.id == c.chat) is .Some(k) {
+                let its = a.hosts[h].sessions[k].title.trim()
+                if !its.is_empty() && its != c.title { continue }
+                a.hosts[h].sessions[k].title = c.title.clone()
+            }
+        }
+        still.push(move c)
+    }
+    a.outbox.called = move still
+}
+
+/// Its message came back to the box: not begun after all, so it's called by what's in there again.
+fn App.uncall_chat(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.outbox.called.find_index(|c| c.host == host && c.chat == chat) else { return }
+    let .Some(c) = a.outbox.called.try_remove(i) else { return }
+    if a.host_at(host) is .Some(h) {
+        if a.hosts[h].sessions.find_index(|s| s.id == chat && s.draft && s.title == c.title) is .Some(k) { a.hosts[h].sessions[k].title = "" }
+    }
+    a.listings += 1
+}
+
+/// How long a spoken message nothing's been heard of yet waits to be shown.
+const UNHEARD: u64 = 150
+
+fn Outgoing.unheard(m: Outgoing, now: u64) -> bool { m.hearing && m.text == "" && m.files.len() == 0 && now < m.since + UNHEARD }
+
+/// What's drawn of it: dots while nothing's been heard yet.
+pub fn Outgoing.shown(m: Outgoing) -> str {
+    // (nothing but files, and they're on their way)
+    if m.text == "" && m.files.any(|f| f.given()) { return std.text.join([f.name.clone() for f in m.files if f.given()], "\n") }
+    if m.hearing && m.text == "" && m.files.len() == 0 { "\u{2026}" } else { m.text.clone() }
+}
+
+/// More of a spoken message's words; `over`: all of them, so it goes. One with nothing in it after all doesn't: false.
+pub fn App.words_of(mut a: App, id: str, text: str, over: bool) -> bool {
+    let .Some(i) = a.outbox.sends.find_index(|m| m.id == id) else { return true }
+    if !a.outbox.sends[i].hearing { return true }
+    a.outbox.sends[i].text = text.trim()
+    a.outbox.sends[i].said += 1
+    if !over { return true }
+    a.outbox.sends[i].hearing = false
+    a.outbox.kept += 1
+    let (host, chat, from) = (a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone(), a.outbox.sends[i].from.clone())
+    if a.outbox.sends[i].text == "" && a.outbox.sends[i].files.len() == 0 {
+        let now = a.outbox.sends[i].now
+        let _ = a.outbox.sends.try_remove(i)
+        // (⇧Space held over an empty box: the last queued one goes now)
+        if now && chat != "" { let q = a.queue_of(host, chat); if q.len() > 0 { a.send_now(host, chat, q[q.len() - 1].id) } }
+        // (nothing to begin a chat with)
+        if chat == "" && !a.outbox.sends.any(|m| m.from == from && m.chat == "") { a.outbox.starts.retain(|s| s.from != from || s.req != 0) }
+        a.pump(host, chat)
+        return false
+    }
+    for k in 0..a.outbox.starts.len() { if a.outbox.starts[k].from == from && a.outbox.starts[k].req == 0 { a.give_start(k) } }
+    a.pump(host, chat)
+    true
+}
+
+/// Whether a new session's box has its chat on the way.
+pub fn App.starting_from(a: App, from: str) -> bool { a.outbox.starts.any(|s| s.from == from) }
+
+pub fn App.there(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].link is .Joined } else { false } }
+
+fn App.takes_once(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].info.takes_once } else { false } }
+
+fn App.numbered(mut a: App, host: str, body: str) -> u64 {
+    a.req += 1
+    a.tell(host, "{\"req\":${a.req},${body[1..body.len]}")
+    a.req
+}
+
+fn App.give_start(mut a: App, i: u64) {
+    let (host, from) = (a.outbox.starts[i].host.clone(), a.outbox.starts[i].from.clone())
+    // (its first message is still being heard)
+    if a.outbox.sends.find_index(|m| m.from == from && m.chat == "") is .Some(k) { if a.outbox.sends[k].hearing { return } }
+    if !a.there(host) { return }
+    let body = a.outbox.starts[i].body.clone()
+    a.outbox.starts[i].req = a.numbered(host, body)
+    a.outbox.starts[i].due = a.now + a.outbox.starts[i].wait
+}
+
+/// The next message to a chat, given to its host: none while the one before it is unanswered.
+fn App.pump(mut a: App, host: str, chat: str) {
+    // (it's still being made: `chat_made`)
+    if is_unmade(chat) { return }
+    if a.cutting(host, chat) { return }
+    if chat == "" || !a.there(host) && !a.outbox.sends.any(|m| m.to(host, chat) && !m.again && !(m.at is .Has)) { return }
+    let .Some(i) = a.outbox.sends.find_index(|m| m.to(host, chat) && !(m.at is .Has)) else { return }
+    if a.outbox.sends[i].at is .Going || a.outbox.sends[i].hearing { return }
+    // (its host's back, and the chat on screen isn't attached to yet: what its host says of a message now would be missed)
+    if a.there(host) { if a.talk_at(host, chat) is .Some(t) { if a.talks[t].shown && !a.talks[t].attached && !a.talks[t].fed { return } } }
+    if !a.there(host) {
+        if a.comes_back(host) {
+            for k in 0..a.outbox.sends.len() { if a.outbox.sends[k].to(host, chat) && a.outbox.sends[k].at is .Ready { a.outbox.sends[k].unsure = true } }
+            return
+        }
+        // (never given to it: nothing to wait for)
+        while a.outbox.sends.find_index(|m| m.to(host, chat) && m.at is .Ready && !m.again) is .Some(k) { a.give_back(k, words.sidebar.no_connection()) }
+        return
+    }
+    if !a.outbox.sends[i].again { a.outbox.sends[i].queued = a.outbox.sends[i].behind || a.busy(host, chat) }
+    if a.outbox.sends[i].again && a.outbox.sends[i].queued && !a.takes_once(host) {
+        a.give_back(i, words.sidebar.no_connection())
+        a.pump(host, chat)
+        return
+    }
+    // (its files first)
+    if !a.files_there(i) { return }
+    a.give(i)
+}
+
+/// What a chat under another is called till its host has made it.
+pub fn unmade(parent: str) -> str { "~${parent}" }
+fn is_unmade(chat: str) -> bool { chat.starts_with("~") }
+
+/// It's been made, as `chat`: what was sent to it meanwhile goes.
+pub fn App.chat_made(mut a: App, host: str, from: str, chat: str) {
+    for m in mut a.outbox.sends { if m.to(host, from) { m.chat = chat.clone() } }
+    for c in mut a.outbox.called { if c.host == host && c.chat == from { c.chat = chat.clone() } }
+    a.outbox.kept += 1
+    a.pump(host, chat)
+}
+
+/// It couldn't be: what was sent to it is back in its box.
+pub fn App.chat_unmade(mut a: App, host: str, from: str, why: str) {
+    while a.outbox.sends.find_index(|m| m.to(host, from)) is .Some(k) { a.give_back(k, why) }
+}
+
+/// It was there since the app was started and isn't turned off: what's written to it meanwhile waits for it.
+fn App.comes_back(a: App, host: str) -> bool { if a.host_at(host) is .Some(i) { a.hosts[i].been && !a.hosts[i].off } else { false } }
+
+fn App.give(mut a: App, i: u64) {
+    // (it was only waiting for its host)
+    if !a.outbox.sends[i].again { a.outbox.sends[i].unsure = false }
+    let m = a.outbox.sends[i].clone()
+    let body = if m.queued {
+        wire.QueueOp { session: m.chat.clone(), add: [m.as_queued(a.now)] }.write()
+    } else {
+        "{\"op\":\"input\",\"session\":${quoted(m.chat)},\"msg\":${m.frame()}}"
+    }
+    if !m.again && !m.queued { a.outbox.sends[i].over = a.resumes(m.host, m.chat) }
+    let req = a.numbered(m.host, body)
+    a.outbox.sends[i].at = .Going
+    if a.outbox.sends[i].base == 0 { a.outbox.sends[i].base = a.length_of(a.outbox.sends[i].host, a.outbox.sends[i].chat) }
+    a.outbox.sends[i].req = req
+    a.outbox.sends[i].due = a.now + a.outbox.sends[i].wait
+}
+
+fn Outgoing.as_queued(m: Outgoing, now: u64) -> wire.QueuedMessage {
+    wire.QueuedMessage { id: m.id.clone(), text: m.shown(), content: content_of(m.text, m.files), at: .Some(now.to_f64() / 1000.0) }
+}
+
+/// Taken out and given back to its box: refused, with why, or taken back, with "".
+fn App.give_back(mut a: App, i: u64, why: str) {
+    let .Some(m) = a.outbox.sends.try_remove(i) else { return }
+    a.outbox.kept += 1
+    a.outbox.uploads.retain(|u| u.msg != m.id)
+    let Outgoing { host, chat, from, text, files, .. } = move m
+    if chat != "" && chat == a.meta.chat && host == a.meta.host { a.meta_back(text, why); return }
+    a.uncall_chat(host, chat)
+    a.outbox.returned.push(Returned { host: move host, chat: move chat, from: move from, text: move text, files: move files, why: why.clone() })
+    a.outbox_news()
+}
+
+/// Why a host refused: of somebody's level, what it needs; else its own words.
+fn refused_by(c: std.json.Cursor) -> str {
+    let more = if text_at(c, "code") == "access_denied" { text_at(c, "detail") } else { "" }
+    if more != "" { more } else { text_at(c, "error") }
+}
+
+/// An answer to something of the outbox's: true if it was.
+fn App.outbox_answered(mut a: App, host: str, op: str, req: u64, c: std.json.Cursor) -> bool {
+    if req == 0 { return false }
+    let refused = op == "error" || op == "err"
+    let why = if refused { refused_by(c) } else { "" }
+    let code = if refused { text_at(c, "code") } else { "" }
+    if a.outbox.sends.find_index(|m| m.req == req && m.host == host) is .Some(i) {
+        let chat = a.outbox.sends[i].chat.clone()
+        if refused { a.reports.refused(if a.outbox.sends[i].queued { "queue" } else { "input" }, code, why, a.now); a.give_back(i, why) }
+        else if a.outbox.sends[i].queued { a.queued_now(i, c) }
+        // (its host kept it in the queue instead: the subscription's off or used up, and that wasn't known here yet)
+        else if a.in_queue(host, chat, a.outbox.sends[i].id) { let _ = a.outbox.sends.try_remove(i); a.outbox.kept += 1 }
+        else {
+            a.outbox.sends[i].at = .Has
+            a.outbox.sends[i].unsure = false
+            a.outbox.kept += 1
+            if a.outbox.sends[i].over != "" { if a.talk_at(host, chat) is .Some(t) { a.talks[t].woken = true } }
+            a.sent_said(host, chat)
+        }
+        a.pump(host, chat)
+        // (it's no longer one to send again after a quit)
+        a.outbox_news()
+        return true
+    }
+    if a.outbox.starts.find_index(|s| s.req == req && s.host == host) is .Some(i) {
+        let .Some(s) = a.outbox.starts.try_remove(i) else { return true }
+        if refused { a.reports.refused("start", code, why, a.now); a.not_started(s.from, why); return true }
+        let chat = if node_at(c, "session") is .Some(x) { text_at(x, "id") } else { "" }
+        if a.outbox.sends.find_index(|m| m.from == s.from && m.chat == "") is .Some(k) { let first = a.outbox.sends[k].text.clone(); a.call_chat(host, chat, first) }
+        for k in 0..a.outbox.sends.len() {
+            if a.outbox.sends[k].from == s.from && a.outbox.sends[k].chat == "" { a.outbox.sends[k].chat = chat.clone(); a.outbox.sends[k].host = host.clone() }
+        }
+        if s.from == a.meta.from { a.meta_begun(host, chat) } else { a.outbox.begun.push(Begun { from: s.from.clone(), host: host.clone(), chat: chat.clone() }) }
+        a.outbox.kept += 1
+        a.outbox_news()
+        a.pump(host, chat)
+        return true
+    }
+    if a.outbox.asked.find_index(|q| q.req == req && q.host == host) is .Some(i) {
+        let .Some(q) = a.outbox.asked.try_remove(i) else { return true }
+        if refused {
+            a.outbox.told.push(if q.does is .Drop { "Not deleted: ${why}" } else { "Not sent: ${why}" })
+            a.outbox_news()
+        } else {
+            a.queue_is(host, q.chat, wire.QueueReply.read(c).queue.clone())
+            if q.does is .Now {
+                // (still queued: its program takes nothing mid-turn, so the turn's stopped and it goes as that ends)
+                if a.in_queue(host, q.chat, q.id) { a.interrupt(host, q.chat) }
+            }
+        }
+        a.outbox.dropping.retain(|id| id != q.id)
+        return true
+    }
+    false
+}
+
+/// Those its host has are part of the chat, once its transcript's been read to its end for them to follow, on this connection: what's kept
+/// of it may be behind. One from before this start of the
+/// app isn't till the transcript says so itself. `answered`: its agent's answering already, so they stand over that, read to its end or not.
+fn App.sent_said(mut a: App, host: str, chat: str, answered: bool = false) {
+    let open = a.talk_at(host, chat)
+    let size: u64 = 0
+    if open is .Some(t) { if !a.talks[t].talk.loaded || !a.talks[t].attached || a.talks[t].reading && !answered { return }; size = a.talks[t].next }
+    while a.outbox.sends.find_index(|m| m.to(host, chat) && m.at is .Has && !m.old) is .Some(i) {
+        // (the chat went on far past it meanwhile, and what's read of it begins after it: it's further up, and never at the end)
+        if open is .Some(t) { if a.outbox.sends[i].base > 0 && a.talks[t].talk.start > a.outbox.sends[i].base { a.outbox.sends[i].old = true; a.outbox.sends[i].due = 0; a.outbox.kept += 1; continue } }
+        let .Some(m) = a.outbox.sends.try_remove(i) else { return }
+        // (a new session's first: its chat wasn't there as it was sent)
+        a.said_by_you(host, chat, m.id)
+        a.turn_told(host, chat)
+        a.outbox.kept += 1
+        a.said_here(host, chat, m.frame(), m.over)
+        if m.base == 0 { m.base = size }
+        // (a command's record has an id of its agent's)
+        if open is .Some(_) && !m.text.starts_with("/") && !a.mirror_has(host, chat, m.id) { a.outbox.said.push(move m) }
+    }
+    while a.outbox.said.len() > SAID_KEPT { let _ = a.outbox.said.try_remove(0) }
+}
+
+/// How long a chat's transcript is, as far as is known here: what's sent now is written after that.
+fn App.length_of(a: App, host: str, chat: str) -> u64 {
+    if a.talk_at(host, chat) is .Some(t) { if a.talks[t].talk.loaded && a.talks[t].next > 0 { return a.talks[t].next } }
+    if a.session(host, chat) is .Some(s) { std.num.max<i64>(s.size, 0).to_u64() } else { 0 }
+}
+
+/// Its agent answers. One that had stopped was started by what was sent, so its host has that, whether it has said so yet or not.
+fn App.sent_heard(mut a: App, host: str, chat: str) {
+    if !a.outbox.sends.any(|m| m.to(host, chat) && !m.old && !(m.at is .Ready)) { return }
+    let .Some(t) = a.talk_at(host, chat) else { return }
+    if !a.talks[t].talk.loaded { return }
+    let woke = a.outbox.sends.find_index(|m| m.to(host, chat) && !m.old && !m.queued && m.at is .Going && m.over != "")
+    if woke is .Some(i) { a.outbox.sends[i].at = .Has; a.outbox.sends[i].unsure = false; a.talks[t].woken = true }
+    a.sent_said(host, chat, true)
+    if woke is .Some(_) { a.pump(host, chat); a.outbox_news() }
+}
+
+/// One of yours that its host has given its agent from the queue: kept as those sent at once are, till the transcript kept here has it.
+fn App.keep_said(mut a: App, host: str, chat: str, id: str, text: str, move files: Vec<Attachment>) {
+    let .Some(t) = a.talk_at(host, chat) else { return }
+    if id == "" || a.outbox.said.any(|m| m.id == id) || a.mirror_has(host, chat, id) || a.other_than_you(host, chat, id, "") != "" { return }
+    a.outbox.said.push(Outgoing { id: id.clone(), host: host.clone(), chat: chat.clone(), text: text.clone(), files: move files, at: .Has, base: a.talks[t].next })
+    while a.outbox.said.len() > SAID_KEPT { let _ = a.outbox.said.try_remove(0) }
+}
+
+/// More of a chat is kept, so what's said in it needn't be on its own. By their ids: two with the same words are two.
+fn App.said_kept(mut a: App, host: str, chat: str, page: [u8]) {
+    if !a.outbox.said.any(|m| m.to(host, chat)) && !a.outbox.sends.any(|m| m.old && m.to(host, chat)) { return }
+    let text = std.text.from_utf8_lossy(page)
+    let n = a.outbox.said.len() + a.outbox.sends.len()
+    a.outbox.said.retain(|m| !(m.to(host, chat) && text.contains(m.id)))
+    a.outbox.sends.retain(|m| !(m.old && m.to(host, chat) && text.contains(m.id)))
+    if a.outbox.said.len() + a.outbox.sends.len() != n { a.outbox.kept += 1; a.outbox_news() }
+}
+
+/// What came of those its host had isn't known any more: they're no longer said, and wait to be found in its transcript.
+fn App.said_doubted(mut a: App, host: str, chat: str) {
+    for m in move std.mem.replace(mut a.outbox.said, []) {
+        if !m.to(host, chat) { a.outbox.said.push(move m); continue }
+        m.old = true
+        m.looked = false
+        m.due = 0
+        a.outbox.sends.push(move m)
+    }
+    a.outbox.kept += 1
+}
+
+/// Its transcript has been read to its end. One that isn't in it, as its agent's at nothing and after a moment for it to be
+/// written: its host doesn't have it after all. It's said to be unconfirmed, with Cancel, which gives its words back.
+fn App.old_read(mut a: App, host: str, chat: str) {
+    let still = a.works(host, chat)
+    let start = if a.talk_at(host, chat) is .Some(t) { a.talks[t].talk.start } else { return }
+    for i in 0..a.outbox.sends.len() {
+        if !a.outbox.sends[i].old || a.outbox.sends[i].unsure || !a.outbox.sends[i].to(host, chat) { continue }
+        if a.shows_message(host, chat, a.outbox.sends[i].id) { continue }
+        if a.outbox.sends[i].looked && !still && start <= a.outbox.sends[i].base { a.outbox.sends[i].unsure = true; a.outbox.sends[i].due = 0; a.outbox.kept += 1; a.outbox_news() }
+        else { a.outbox.sends[i].due = a.now + OLD_MS }
+    }
+}
+
+/// Looked for once more, further up where what's held doesn't go back to when it was sent.
+fn App.old_look(mut a: App, i: u64) {
+    let (host, chat, base) = (a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone(), a.outbox.sends[i].base)
+    a.outbox.sends[i].due = 0
+    let .Some(t) = a.talk_at(host, chat) else { return }
+    if !a.talks[t].attached || !a.talks[t].talk.loaded { return }
+    a.outbox.sends[i].due = a.now + OLD_MS
+    if a.talks[t].reading || a.talks[t].older || a.works(host, chat) || a.shows_message(host, chat, a.outbox.sends[i].id) { return }
+    let start = a.talks[t].talk.start
+    if start > base + OLD_FAR { let _ = a.outbox.sends.try_remove(i); a.outbox.kept += 1; return }
+    if start > base { a.read_older(host, chat); return }
+    a.outbox.sends[i].looked = true
+    a.read_on(t)
+}
+
+/// Found further up than what's kept of its chat.
+fn App.old_found(mut a: App, host: str, chat: str) {
+    let n = a.outbox.sends.len()
+    for i in 0..n { let k = n - 1 - i; if a.outbox.sends[k].old && a.outbox.sends[k].to(host, chat) && a.shows_message(host, chat, a.outbox.sends[k].id) { let _ = a.outbox.sends.try_remove(k) } }
+    if a.outbox.sends.len() != n { a.outbox.kept += 1; a.outbox_news() }
+}
+
+/// Another conversation's in that chat now, or what was said was taken back: nothing's to be found of it.
+fn App.said_over(mut a: App, host: str, chat: str) {
+    a.outbox.said.retain(|m| !m.to(host, chat))
+    a.outbox.sends.retain(|m| !(m.old && m.to(host, chat)))
+    a.outbox.kept += 1
+}
+
+/// Chats its host no longer lists. One that's still on screen has what was sent to it given as unconfirmed; what was kept for any other goes with it.
+fn App.chats_gone(mut a: App, host: str) {
+    if a.outbox.listed.is_empty() && a.outbox.said.is_empty() && a.outbox.queues.is_empty() && !a.outbox.sends.any(|m| m.old) { return }
+    let .Some(h) = a.host_at(host) else { return }
+    let there: Set<str> = Set.new<str>()
+    for s in a.hosts[h].sessions { let _ = there.insert(s.id.clone()) }
+    let gone: Vec<str> = []
+    for c in a.outbox.listed { if c.0 == host && !there.contains(c.1.clone()) && !gone.contains(c.1) { gone.push(c.1.clone()) } }
+    for m in a.outbox.sends { if m.old && m.host == host && !there.contains(m.chat.clone()) && !gone.contains(m.chat) { gone.push(m.chat.clone()) } }
+    for q in a.outbox.queues { if q.kept && q.host == host && !there.contains(q.chat.clone()) && !gone.contains(q.chat) { gone.push(q.chat.clone()) } }
+    a.outbox.listed.retain(|c| c.0 != host)
+    for m in a.outbox.said { if m.host == host && there.contains(m.chat.clone()) { a.outbox.listed.push((host.clone(), m.chat.clone())) } }
+    for q in a.outbox.queues { if q.host == host && there.contains(q.chat.clone()) { a.outbox.listed.push((host.clone(), q.chat.clone())) } }
+    for chat in gone {
+        let shown = if a.talk_at(host, chat) is .Some(t) { a.talks[t].shown } else { false }
+        a.said_doubted(host, chat)
+        a.queue_lost(host, chat)
+        if shown { for i in 0..a.outbox.sends.len() { if a.outbox.sends[i].old && a.outbox.sends[i].to(host, chat) { a.outbox.sends[i].unsure = true; a.outbox.sends[i].due = 0 } } }
+        else { a.outbox.sends.retain(|m| !(m.old && m.to(host, chat))) }
+        a.outbox_news()
+    }
+}
+
+/// Its queue's gone, and not because its agent took what was in it.
+fn App.queue_lost(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) else { return }
+    let .Some(q) = a.outbox.queues.try_remove(i) else { return }
+    for t in move q.queue.turns {
+        if a.outbox.dropping.contains(t.id) || a.shows_message(host, chat, t.id) || a.outbox.sends.any(|m| m.id == t.id) { continue }
+        a.outbox.sends.push(Outgoing { id: t.id.clone(), host: host.clone(), chat: chat.clone(), text: t.text.clone(), files: files_in(t.content), at: .Has, old: true, unsure: true })
+    }
+    a.outbox.kept += 1
+}
+
+/// Everything written for a new session that couldn't be started goes back to its box, one paragraph after another.
+fn App.not_started(mut a: App, from: str, why: str) {
+    let text = ""
+    let files: Vec<Attachment> = []
+    let host = ""
+    for m in move std.mem.replace(mut a.outbox.sends, []) {
+        if m.from != from || m.chat != "" { a.outbox.sends.push(move m); continue }
+        let Outgoing { host: h, text: t, files: f, .. } = move m
+        host = move h
+        if t != "" { if text != "" { text.push("\n\n") }; text.push(t) }
+        files.append_move(move f)
+    }
+    a.outbox.kept += 1
+    if from != "" && from == a.meta.from { a.meta_back(text, why); return }
+    a.outbox.returned.push(Returned { host: move host, chat: "", from: from.clone(), text: move text, files: move files, why: why.clone() })
+    a.outbox_news()
+}
+
+/// Its host has it in the queue.
+fn App.queued_now(mut a: App, i: u64, c: std.json.Cursor) {
+    let .Some(m) = a.outbox.sends.try_remove(i) else { return }
+    a.outbox.kept += 1
+    a.queue_is(m.host, m.chat, wire.QueueReply.read(c).queue.clone())
+    if a.in_queue(m.host, m.chat, m.id) { if m.now { a.send_now(m.host, m.chat, m.id) } }
+    else if !m.joined { let t = m.as_queued(a.now); a.leaves(m.host, m.chat, move t, false) }
+}
+
+// ---- its host's queue
+
+fn App.queue_is(mut a: App, host: str, chat: str, move q: wire.ChatQueue, read: bool = false) {
+    let i = a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) ?? a.outbox.queues.len()
+    if i == a.outbox.queues.len() { a.outbox.queues.push(ChatsQueue { host: host.clone(), chat: chat.clone(), queue: move q }); a.outbox.kept += 1; a.outbox_news(); return }
+    // (one from before a change that's known already, but for a host that has lost what it had)
+    if q.rev < a.outbox.queues[i].queue.rev {
+        if !a.outbox.queues[i].kept || q.rev < 0 { return }
+        a.queue_again(host, chat, i, move q)
+        return
+    }
+    let was = std.mem.replace(mut a.outbox.queues[i].queue, move q)
+    a.outbox.kept += 1
+    a.outbox.queues[i].kept = false
+    a.outbox_news()
+    // Those its agent's been given are its first ones.
+    for t in move was.turns { if a.in_queue(host, chat, t.id) { break }; a.leaves(host, chat, move t, read) }
+}
+
+/// A host that's lost what it had tells of its queue as new: what it still has is in it, the rest is lost.
+fn App.queue_again(mut a: App, host: str, chat: str, i: u64, move q: wire.ChatQueue) {
+    let has: Vec<str> = []
+    for t in q.turns { has.push(t.id.clone()) }
+    a.outbox.queues[i].queue.turns.retain(|t| !has.contains(t.id))
+    a.queue_lost(host, chat)
+    a.outbox.queues.push(ChatsQueue { host: host.clone(), chat: chat.clone(), queue: move q })
+    a.outbox_news()
+}
+
+/// Whether its host has it queued, by the last it said.
+fn App.in_queue(a: App, host: str, chat: str, id: str) -> bool {
+    let .Some(i) = a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) else { return false }
+    a.outbox.queues[i].queue.turns.any(|t| t.id == id)
+}
+
+fn App.leaves(mut a: App, host: str, chat: str, move t: wire.QueuedMessage, read: bool) {
+    if a.outbox.dropping.contains(t.id) || a.shows_message(host, chat, t.id) || a.outbox.leaving.any(|x| x.turn.id == t.id) { return }
+    a.outbox.kept += 1
+    let key = if a.talk_at(host, chat) is .Some(i) { a.talks[i].talk.next_key() } else { 0 }
+    a.outbox.leaving.push(Leaving { host: host.clone(), chat: chat.clone(), turn: move t, due: a.now + if read { LEAVE_READ_MS } else { LEAVE_MS }, read, key })
+}
+
+/// A message was said in a chat: the queue's have become it, one under its own id, or several joined under a new one.
+fn App.queue_said(mut a: App, host: str, chat: str, m: std.json.Cursor) {
+    let id = text_at(m, "uuid")
+    a.outbox.kept += 1
+    let known = a.outbox.leaving.any(|x| x.turn.id == id) || a.in_queue(host, chat, id) || a.outbox.sends.any(|x| x.id == id)
+    let content = if node_at(m, "message") is .Some(x) { node_at(x, "content") } else { Option.None<std.json.Cursor> }
+    let text = if content is .Some(k) { content_said(k) } else { "" }
+    let ours = known || a.outbox.leaving.any(|x| x.chat == chat && x.host == host && text.contains(x.turn.text.trim())) || a.outbox.sends.any(|x| x.to(host, chat) && x.queued && text.contains(x.text))
+    let theirs = a.outbox.leaving.any(|x| x.turn.id == id && x.turn.sender is .Some(_)) || a.outbox.queues.any(|x| x.host == host && x.chat == chat && x.queue.turns.any(|t| t.id == id && t.sender is .Some(_)))
+    if ours && !theirs { a.keep_said(host, chat, id, text, if content is .Some(k) { files_in(raw_of(k)) } else { [] }) }
+    a.outbox.leaving.retain(|x| !(x.chat == chat && x.host == host && (x.turn.id == id || !known && text.contains(x.turn.text.trim()))))
+    if known { return }
+    for i in 0..a.outbox.sends.len() {
+        if a.outbox.sends[i].to(host, chat) && a.outbox.sends[i].queued && a.outbox.sends[i].at is .Going && text.contains(a.outbox.sends[i].text) { a.outbox.sends[i].joined = true }
+    }
+}
+
+/// Its transcript has been read to its end.
+fn App.queue_read(mut a: App, host: str, chat: str) { 
+    a.outbox.kept += 1
+    a.sent_said(host, chat)
+    a.old_read(host, chat)
+    // (its agent was given it a moment ago and hasn't written it down yet: it stays in sight, and is looked for as the answer starts)
+    let working = a.works(host, chat)
+    let shown: Vec<str> = []
+    if a.talk_at(host, chat) is .Some(i) {
+        for x in a.outbox.leaving { if x.chat == chat && x.host == host && (a.talks[i].talk.has(x.turn.id) || a.talks[i].talk.said_since(x.key, x.turn.text)) { shown.push(x.turn.id.clone()) } }
+    }
+    a.outbox.leaving.retain(|x| !(x.read && x.chat == chat && x.host == host && (!working || shown.contains(x.turn.id))))
+}
+
+/// Its agent is answering, with one it was given while this app was away still not seen said: whether to read its transcript on now,
+/// so that it stands above its answer.
+fn App.leaving_sought(mut a: App, host: str, chat: str) -> bool {
+    let .Some(i) = a.outbox.leaving.find_index(|x| x.read && x.chat == chat && x.host == host && x.sought <= a.now) else { return false }
+    a.outbox.leaving[i].sought = a.now + SEEK_MS
+    true
+}
+
+/// What a host says of a queue unasked, or as a chat's attached: `None` where nothing's been queued.
+fn App.queue_told(mut a: App, host: str, op: str, c: std.json.Cursor) {
+    if op == "queue_changed" { let q = wire.QueueChanged.read(c); a.queue_is(host, q.session, q.queue.clone()) }
+    else if op == "attached" {
+        let chat = if node_at(c, "session") is .Some(s) { text_at(s, "id") } else { "" }
+        if chat == "" { return }
+        if node_at(c, "queue") is .Some(q) { a.queue_is(host, chat, wire.ChatQueue.read(q), true) }
+        else if a.outbox.queues.any(|x| x.host == host && x.chat == chat && x.kept) {
+            let k = a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) ?? 0
+            let rev = a.outbox.queues[k].queue.rev
+            a.queue_is(host, chat, wire.ChatQueue { rev }, true)
+        }
+        let draft: Option<wire.ChatDraft> = if node_at(c, "draft") is .Some(d) { .Some(wire.ChatDraft.read(d)) } else { .None }
+        a.outbox.drafts.push(Drafted { host: host.clone(), chat, draft: move draft })
+        a.outbox_news()
+    }
+}
+
+/// The messages queued in a chat, oldest first: those just taken from its host's and not said yet, its host's, then those
+/// sent here that it hasn't answered for yet.
+pub fn App.queue_of(a: App, host: str, chat: str) -> Vec<wire.QueuedMessage> {
+    let out: Vec<wire.QueuedMessage> = []
+    for x in a.outbox.leaving { if x.chat == chat && x.host == host && !a.shows_message(host, chat, x.turn.id) { out.push(x.turn.clone()) } }
+    if a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) is .Some(i) {
+        // (one its chat shows as said already has left the queue, whatever was last heard of that)
+        for t in a.outbox.queues[i].queue.turns { if !a.outbox.dropping.contains(t.id) && !a.shows_message(host, chat, t.id) && !out.any(|x| x.id == t.id) { out.push(t.clone()) } }
+    }
+    for m in a.outbox.sends {
+        if !m.to(host, chat) || m.joined || m.unheard(a.now) || out.any(|t| t.id == m.id) || a.outbox.dropping.contains(m.id) || a.shows_message(host, chat, m.id) { continue }
+        if m.queued || (m.at is .Ready && !m.again && !a.cutting(host, chat) && (m.behind || a.busy(host, chat)) && m.from == "") { out.push(m.as_queued(a.now)) }
+    }
+    out
+}
+
+/// What's been sent to a chat that its transcript doesn't show yet and isn't queued: drawn at its end as said.
+/// With `chat` "" those of the new session `from`.
+pub fn App.outgoing(a: App, host: str, chat: str, from: str = "") -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..a.outbox.sends.len() {
+        let m = a.outbox.sends[i]
+        if m.unheard(a.now) { continue }
+        if chat == "" { if m.chat == "" && m.from == from { out.push(i) }; continue }
+        if !m.to(host, chat) || m.queued || (m.at is .Ready && !m.again && !a.cutting(host, chat) && (m.behind || a.busy(host, chat)) && m.from == "") { continue }
+        if a.shows_message(host, chat, m.id) || a.further_up(host, chat, m) { continue }
+        out.push(i)
+    }
+    out
+}
+
+/// It was sent before what's held of its chat begins: it's further up, where it was sent, and never at the end.
+fn App.further_up(a: App, host: str, chat: str, m: Outgoing) -> bool {
+    if !m.old || m.unsure { return false }
+    if a.talk_at(host, chat) is .Some(t) { a.talks[t].talk.loaded && a.talks[t].talk.start > m.base } else { false }
+}
+
+fn App.queue_ask(mut a: App, host: str, chat: str, id: str, does: QueueDo) {
+    let op = wire.QueueOp { session: chat.clone() }
+    if does is .Now { op.upto = .Some(id.clone()) } else { op.r#drop.push(id.clone()) }
+    let req = a.numbered(host, op.write())
+    a.outbox.asked.push(QueueAsk { req, host: host.clone(), chat: chat.clone(), id: id.clone(), does })
+}
+
+/// ✕ on a queued message.
+pub fn App.drop_queued(mut a: App, host: str, chat: str, id: str) {
+    if a.outbox.sends.find_index(|m| m.id == id) is .Some(i) {
+        let given = a.outbox.sends[i].at is .Going
+        let _ = a.outbox.sends.try_remove(i)
+        a.outbox.kept += 1
+        if !given { a.pump(host, chat); return }
+    }
+    if !a.there(host) { a.outbox.told.push("Not deleted: ${words.sidebar.no_connection()}"); a.outbox_news(); return }
+    a.outbox.dropping.push(id.clone())
+    a.queue_ask(host, chat, id, .Drop)
+    a.pump(host, chat)
+}
+
+/// ↑ on a queued message: it and those before it go into the turn that's going on.
+pub fn App.send_now(mut a: App, host: str, chat: str, id: str) {
+    if a.outbox.sends.find_index(|m| m.id == id) is .Some(i) { a.outbox.sends[i].now = true; return }
+    if !a.there(host) { a.outbox.told.push("Not sent: ${words.sidebar.no_connection()}"); a.outbox_news(); return }
+    a.queue_ask(host, chat, id, .Now)
+}
+
+/// ⟳ on a queued message: out of the queue and back in its box, its files with it.
+pub fn App.take_back(mut a: App, host: str, chat: str, id: str) {
+    let found = a.queue_of(host, chat)
+    let .Some(t) = found.find_index(|t| t.id == id) else { return }
+    a.outbox.returned.push(Returned { host: host.clone(), chat: chat.clone(), from: "", text: found[t].text.clone(), files: files_in(found[t].content) })
+    a.outbox_news()
+    a.drop_queued(host, chat, id)
+}
+
+/// Cancel, under a message its host hasn't said it has: no longer sent, and back in its box.
+pub fn App.cancel_send(mut a: App, id: str) {
+    let .Some(i) = a.outbox.sends.find_index(|m| m.id == id) else { return }
+    let (host, chat, queued) = (a.outbox.sends[i].host.clone(), a.outbox.sends[i].chat.clone(), a.outbox.sends[i].queued && a.outbox.sends[i].again)
+    a.give_back(i, "")
+    if queued && a.there(host) { a.outbox.dropping.push(id.clone()); a.queue_ask(host, chat, id, .Clear) }
+    a.pump(host, chat)
+}
+
+/// Stops the turn that's going on, one waiting on a question or a permission too.
+pub fn App.interrupt(mut a: App, host: str, chat: str) {
+    let id = a.uuid()
+    a.tell(host, "{\"op\":\"input\",\"session\":${quoted(chat)},\"msg\":{\"type\":\"control_request\",\"request_id\":\"${id}\",\"request\":{\"subtype\":\"interrupt\"}}}")
+}
+
+// ---- connections and time
+
+/// The connection went: whether its host has what it was given isn't known.
+fn App.outbox_lost(mut a: App, host: str) {
+    a.outbox.uploads.retain(|u| u.host != host)
+    a.cuts_lost(host)
+    for i in 0..a.outbox.sends.len() { if a.outbox.sends[i].old && a.outbox.sends[i].host == host { a.outbox.sends[i].looked = false; a.outbox.sends[i].due = 0 } }
+    // (what would have said it is lost too: the transcript has it)
+    for i in 0..a.outbox.leaving.len() { if a.outbox.leaving[i].host == host { a.outbox.leaving[i].read = true } }
+    for i in 0..a.outbox.sends.len() {
+        if a.outbox.sends[i].host != host || !(a.outbox.sends[i].at is .Going) { continue }
+        a.outbox.sends[i].at = .Ready
+        a.outbox.sends[i].again = true
+        a.outbox.sends[i].unsure = true
+    }
+    for i in 0..a.outbox.starts.len() { if a.outbox.starts[i].host == host { a.outbox.starts[i].unsure = true; a.outbox.starts[i].req = 0 } }
+    let asked = std.mem.replace(mut a.outbox.asked, [])
+    for q in move asked { if q.host != host { a.outbox.asked.push(move q) } else { a.outbox.dropping.retain(|id| id != q.id) } }
+}
+
+/// The host's back: what it may not have is sent again as itself.
+fn App.outbox_back(mut a: App, host: str) {
+    a.cuts_back(host)
+    for i in 0..a.outbox.starts.len() { if a.outbox.starts[i].host == host && a.outbox.starts[i].req == 0 { a.give_start(i) } }
+    let chats: Vec<str> = []
+    for m in a.outbox.sends { if m.host == host && m.chat != "" && !chats.contains(m.chat) { chats.push(m.chat.clone()) } }
+    for c in chats { a.pump(host, c) }
+}
+
+fn App.outbox_tick(mut a: App) {
+    a.cuts_tick()
+    if a.outbox.wake != 0 && a.now >= a.outbox.wake {
+        a.outbox.wake = 0
+        a.replies.push(Reply { area: .Composer, tag: "tick", host: "", op: "native", body: "" })
+    }
+    for i in 0..a.outbox.leaving.len() {
+        // (nothing's said in a chat till its transcript's there, nor with its host away)
+        let still = if !a.there(a.outbox.leaving[i].host) { true } else if a.talk_at(a.outbox.leaving[i].host, a.outbox.leaving[i].chat) is .Some(t) { !a.talks[t].talk.loaded } else { false }
+        if still && a.outbox.leaving[i].due <= a.now { a.outbox.leaving[i].due = a.now + if a.outbox.leaving[i].read { LEAVE_READ_MS } else { LEAVE_MS } }
+    }
+    if a.outbox.leaving.any(|x| x.due <= a.now) { a.outbox.leaving.retain(|x| x.due > a.now); a.outbox.kept += 1; a.outbox_news() }
+    for i in 0..a.outbox.sends.len() {
+        if !(a.outbox.sends[i].at is .Going) || a.now < a.outbox.sends[i].due || !a.there(a.outbox.sends[i].host) { continue }
+        a.outbox.sends[i].unsure = true
+        a.outbox.sends[i].again = true
+        a.outbox.sends[i].wait = std.num.min<u64>(a.outbox.sends[i].wait * 2, LONGEST_MS)
+        if a.outbox.sends[i].queued && !a.takes_once(a.outbox.sends[i].host) { a.outbox.sends[i].due = a.now + a.outbox.sends[i].wait; continue }
+        a.give(i)
+    }
+    // (one looked for may go)
+    while a.outbox.sends.find_index(|m| m.old && m.due != 0 && a.now >= m.due) is .Some(i) { a.old_look(i) }
+    for i in 0..a.outbox.starts.len() {
+        if a.outbox.starts[i].req == 0 || a.now < a.outbox.starts[i].due { continue }
+        a.outbox.starts[i].unsure = true
+        a.outbox.starts[i].wait = std.num.min<u64>(a.outbox.starts[i].wait * 2, LONGEST_MS)
+        a.give_start(i)
+    }
+}
+
+/// The host was taken away: what was kept to send to it goes too.
+pub fn App.outbox_forget(mut a: App, host: str) {
+    a.outbox.sends.retain(|m| m.host != host)
+    a.outbox.uploads.retain(|u| u.host != host)
+    a.outbox.starts.retain(|s| s.host != host)
+    a.outbox.cuts.retain(|c| c.host != host)
+    a.outbox.said.retain(|m| m.host != host)
+    a.outbox.queues.retain(|q| q.host != host)
+    a.outbox.leaving.retain(|x| x.host != host)
+    a.outbox.kept += 1
+}
+
+// ---- over a quit
+
+/// What hosts haven't said they have, and (`has`) what they have that isn't in what's kept of its chat yet: for the shell to keep.
+pub fn App.unsent(a: App) -> str {
+    let all: Vec<str> = []
+    let bytes: u64 = 0
+    // (its host's queue, as last heard: shown while it's away)
+    for q in a.outbox.queues {
+        for t in q.queue.turns {
+            if a.outbox.dropping.contains(t.id) || bytes + t.content.len > SAID_BYTES { continue }
+            bytes += t.content.len
+            all.push("{\"held\":true,\"rev\":${q.queue.rev},\"host\":${quoted(q.host)},\"chat\":${quoted(q.chat)},\"turn\":${t.write()}}")
+        }
+    }
+    for t in a.outbox.taken { all.push("{\"taken\":${quoted(t.2)},\"host\":${quoted(t.0)},\"chat\":${quoted(t.1)}}") }
+    let said: Vec<str> = []
+    // (those that have left it and haven't been said yet, the newest)
+    for i in 0..a.outbox.leaving.len() {
+        let x = a.outbox.leaving[a.outbox.leaving.len() - 1 - i]
+        if x.turn.sender is .Some(_) || a.outbox.dropping.contains(x.turn.id) || a.outbox.said.any(|m| m.id == x.turn.id) || bytes + x.turn.content.len > SAID_BYTES { continue }
+        bytes += x.turn.content.len
+        said.push(Outgoing { id: x.turn.id.clone(), host: x.host.clone(), chat: x.chat.clone(), text: x.turn.text.clone(), files: files_in(x.turn.content), at: .Has }.kept())
+    }
+    for i in 0..a.outbox.said.len() {
+        let one = a.outbox.said[a.outbox.said.len() - 1 - i].kept()
+        if bytes + one.len > SAID_BYTES { break }
+        bytes += one.len
+        said.push(move one)
+    }
+    said.reverse()
+    all.append_move(move said)
+    for m in a.outbox.sends {
+        if m.chat == "" { continue }
+        let one = m.kept()
+        // (what it takes the place of isn't taken back yet)
+        let of = if m.at is .Ready { a.cut_at(m.host, m.chat) } else { Option.None<u64> }
+        if of is .Some(i) { if a.outbox.cuts[i].asked && a.outbox.cuts[i].until == 0 { one = "${one[0..one.len - 1]},\"instead\":${quoted(a.outbox.cuts[i].uuid)}}" } }
+        all.push(move one)
+    }
+    "[${std.text.join(all, ",")}]"
+}
+
+fn Outgoing.kept(m: Outgoing) -> str {
+    "{\"has\":${m.at is .Has},\"id\":\"${m.id}\",\"host\":${quoted(m.host)},\"chat\":${quoted(m.chat)},\"queued\":${m.queued || m.at is .Ready && !m.again && m.behind},\"again\":${m.again || m.at is .Going || m.unsure},\"base\":${m.base},\"lost\":${m.old && m.unsure},\"content\":${content_of(m.text, m.files)},\"text\":${quoted(m.text)}}"
+}
+
+/// Queued as the app was last here: so till its host says otherwise, which any word of it does.
+fn App.held_again(mut a: App, host: str, chat: str, rev: i64, move t: wire.QueuedMessage) {
+    if t.id == "" || chat == "" { return }
+    let i = a.outbox.queues.find_index(|x| x.host == host && x.chat == chat) ?? a.outbox.queues.len()
+    if i == a.outbox.queues.len() { a.outbox.queues.push(ChatsQueue { host: host.clone(), chat: chat.clone(), queue: wire.ChatQueue { rev }, kept: true }) }
+    if a.outbox.queues[i].kept && !a.outbox.queues[i].queue.turns.any(|x| x.id == t.id) { a.outbox.queues[i].queue.turns.push(move t) }
+}
+
+/// Given back as the app starts: sent again as themselves once their hosts are there.
+pub fn App.resend(mut a: App, text: str) {
+    let c = std.json.Cursor.new(text)
+    if !(kind_of(c) is .Array) { return }
+    let items = c
+    while next_of(mut items) is .Some(x) {
+        if flag_at(x, "held") { if node_at(x, "turn") is .Some(t) { a.held_again(text_at(x, "host"), text_at(x, "chat"), size_at(x, "rev").to_i64(), wire.QueuedMessage.read(t)) }; continue }
+        let taken = text_at(x, "taken")
+        if taken != "" { a.took_back(text_at(x, "host"), text_at(x, "chat"), taken); continue }
+        let id = text_at(x, "id")
+        if id == "" || a.outbox.sends.any(|m| m.id == id) || a.outbox.said.any(|m| m.id == id) { continue }
+        let files = if node_at(x, "content") is .Some(k) { files_in(raw_of(k), true) } else { [] }
+        let instead = text_at(x, "instead")
+        if instead != "" && a.cut_at(text_at(x, "host"), text_at(x, "chat")) is .None {
+            a.outbox.cuts.push(Cut { host: text_at(x, "host"), chat: text_at(x, "chat"), uuid: move instead, draft: "", asked: true })
+        }
+        a.outbox.sends.push(Outgoing { id: move id, host: text_at(x, "host"), chat: text_at(x, "chat"), text: text_at(x, "text"), files: move files, queued: flag_at(x, "queued"), again: true, unsure: if flag_at(x, "has") { flag_at(x, "lost") } else { flag_at(x, "again") }, base: size_at(x, "base"), at: if flag_at(x, "has") { .Has } else { .Ready }, old: flag_at(x, "has") })
+    }
+    // (its transcript may have been read before this came)
+    for t in 0..a.talks.len() { if a.talks[t].attached && a.talks[t].talk.loaded && !a.talks[t].reading { let (h, c) = (a.talks[t].host.clone(), a.talks[t].chat.clone()); a.old_found(h, c); a.old_read(h, c) } }
+    let hosts: Vec<str> = []
+    for h in a.hosts { if h.link is .Joined { hosts.push(h.key.clone()) } }
+    for h in hosts { a.outbox_back(h) }
+}

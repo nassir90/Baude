@@ -1,0 +1,39 @@
+/// Rotate Anyway's list: what a Bot runs in the background, as Processes draws it, each with its Stop.
+namespace views.work
+
+/// What its host lists as running there.
+fn running_of(s: views.Model, host: str, chat: str) -> Vec<wire.Command> {
+    let .Some(h) = s.app.host_at(host) else { return [] }
+    let .Some(i) = s.app.hosts[h].sessions.find_index(|x| x.id == chat) else { return [] }
+    [c.clone() for c in s.app.hosts[h].sessions[i].commands if c.background]
+}
+
+/// Whether there's any to list.
+pub fn runs(s: views.Model, host: str, chat: str) -> bool { running_of(s, host, chat).len() > 0 }
+
+/// The rows, `w` wide. A Stop pressed goes; its row does once the host says it's ended.
+pub fn draw_running(s: views.Model, at: views.At, host: str, chat: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = running_of(s, host, chat)
+    card(l, mut v, "running") { mut v =>
+        for i in 0..all.len() {
+            let c = all[i]
+            let stops = c.id != "" && !s.areas.work.stopping.any(|x| x == c.id)
+            let under = if c.since > 0.0 { client.time_ago(c.since, s.app.now.to_f64() / 1000.0) } else { "" }
+            if i > 0 { rule(l, mut v, "rule ${i}") }
+            v.row("r ${c.id}", ui.Box { h: .Fixed(row_tall(l, under != "")), gap: PAD, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+                mark(s, mut v, .Running)
+                two_lines(l, mut v, c.what, true, under, w - 2.0 - PAD * 4.0 - 16.0 - small_wide(1))
+                if stops { small(s, mut v, "stop", .MediaPlaybackStop, words.side_panel.stop_process(), msg(at, .StopOf(host.clone(), chat.clone(), c.id.clone()))) }
+            }
+        }
+    }
+}
+
+fn stop_of(mut s: views.Model, host: str, chat: str, task: str) {
+    s.areas.work.stopping.push(task.clone())
+    if s.areas.work.stopping.len() > 200 { let _ = s.areas.work.stopping.try_remove(0) }
+    let uuid = s.app.uuid()
+    s.app.tell(host, client.stop_task(chat, task, uuid))
+    s.touch(.Sidebar)
+}

@@ -1,0 +1,283 @@
+/// The chats as they run: each one's kept state (meta.blood) with its agent and what's going on in it. Who has it open is the host's (`h.watching`).
+namespace daemon.chats
+
+/// A permission or question its agent waits on: the whole control_request, as the agent wrote it.
+pub struct Ask {
+    /// Its request id.
+    pub key: str
+    pub raw: str
+    /// When it's answered without anyone, in the host's seconds.
+    pub due: Option<f64> = .None
+}
+
+/// A change of mode its agent hasn't answered, in the order asked, whether or not who asked is still there.
+pub struct PendingMode {
+    pub route: str
+    pub mode: str
+    pub superseded: bool = false
+    pub save_for_next_launch: bool = false
+    /// An earlier Bypass was accepted, but this one may take its place.
+    pub bypass_accepted: bool = false
+}
+
+/// A request passed on to its agent under the host's own id, till it's answered.
+pub struct Route { pub id: str, pub who: daemon.Who }
+
+/// A rename its agent was asked to make, done without it at `by`.
+pub struct Rename { pub route: str, pub who: daemon.Who, pub title: str, pub by: f64 }
+
+/// A tool call of a turn's in plain words, and when it began.
+pub struct Doing { pub text: str, pub at: f64 }
+
+/// What a turn's tool looked at (its browser, a terminal: its id), and when.
+pub struct Peek { pub kind: str, pub at: f64, pub id: Option<str> = .None }
+
+/// Whose call is at the browser's tools: `.None` for the chat's own, else a subagent's Agent call.
+pub struct Acting { pub by: Option<str>, pub on: bool }
+
+pub struct Env { pub key: str, pub value: str }
+
+/// Its agent's process, or a proxied run's.
+pub struct Agent {
+    /// The host's child. What an older one says after a restart is told apart by it.
+    pub child: u64
+    /// Whether it's a process here (a proxied run's isn't).
+    pub here: bool = true
+    pub stopping: bool = false
+    pub restarting: bool = false
+    pub initializing: bool = false
+    /// How its commands were contained as it was started.
+    pub sandbox: Sandbox = .None
+    /// How its program's spoken to.
+    pub wire: daemon.codex.Wire = .Claude
+    /// The wire's jobs that are out, and its output held meanwhile.
+    pub jobs: u64 = 0
+    pub waiting: Vec<str> = []
+    /// Said, and heard a moment on (a turn's end, and what came behind it).
+    pub late: Vec<str> = []
+    /// The mode it had before the Bypass it was started with.
+    pub bypass_from: Option<str> = .None
+}
+
+pub struct Chat {
+    /// What was seen of it on the disk, while what waited for that is done; and whether its folders may hold a contained agent.
+    pub sight: Option<Sight> = .None
+    pub holds: bool = false
+    pub meta: Meta = Meta {}
+    /// What its agent said of itself as it started (State.inits), and none in `meta` while the chat's here.
+    pub init: Vec<u64> = []
+    /// Tools allowed for as long as it runs, in order.
+    pub allowed: Vec<str> = []
+    pub environment: Vec<Env> = []
+    pub agent: Option<Agent> = .None
+    /// Its agent was started with an older set of tools' servers.
+    pub tools_changed: bool = false
+    pub busy: bool = false
+    pub turn_began: Option<f64> = .None
+    /// When the turn going on was interrupted, till it ends.
+    pub interrupted: Option<f64> = .None
+    /// By their keys, in order.
+    pub asks: Vec<Ask> = []
+    /// Connections that answer its asks for people who aren't there.
+    pub answerers: Vec<u64> = []
+    pub answerer_left: Option<f64> = .None
+    pub pending_modes: Vec<PendingMode> = []
+    pub routes: Vec<Route> = []
+    /// Who waits for its agent's initialize to be answered.
+    pub init_wanted: Vec<daemon.Who> = []
+    /// Attached, or being: its start's done.
+    pub attached: bool = false
+    pub deleting: Option<daemon.Who> = .None
+    pub track: Track = Track {}
+    pub queue_held: bool = false
+    /// Turns looked at again when who wrote them may write again.
+    pub queue_access_held: Vec<str> = []
+    /// Its queue kept past a turn a revert stopped: sent at the next turn's end, or a send-now.
+    pub queue_left: bool = false
+    /// Its agent sent a follow-up of its own at the turn going on: one more turn to come.
+    pub sent_at_turn: bool = false
+    /// Where the host keeps its transcript: what was sent at its turn and isn't taken in yet, and the message its agent's writing.
+    pub unread: Vec<Unread> = []
+    pub writing: str = ""
+    /// A remote Bot's Home.md, fetched before its agent starts.
+    pub remote_bot_memory: Option<str> = .None
+    pub acting: bool = false
+    pub acting_by: Vec<Acting> = []
+    /// Its agent streams what it writes: text come whole after is what was streamed.
+    pub streamed: bool = false
+    /// The message it's writing, block by block (writing.blood).
+    pub writes: Vec<Written> = []
+    pub scanning: bool = false
+    pub scan_again: bool = false
+    pub doing: Vec<Doing> = []
+    pub peeks: Vec<Peek> = []
+    pub scan: Transcript = Transcript {}
+    /// The host's own get_context_usage, unanswered.
+    pub context_route: Option<str> = .None
+    pub context_pending: bool = false
+    pub renames: Vec<Rename> = []
+    /// What its given/<id>.json says now, "" for no file.
+    pub given_kept: str = ""
+    /// When something last came to it or its agent, ms on the host's clock.
+    pub touched: u64 = 0
+}
+
+/// The listing's word for how a chat is.
+@derive(Copy, Eq)
+pub enum How { Stopped, Waiting, Working, Idle }
+
+/// Every chat, by its place: a place holds for as long as its chat does, and is another's after. Keep ids, not places, over a wait.
+pub struct State {
+    pub all: Vec<Chat> = []
+    pub places: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    pub free: Vec<u64> = []
+    pub inits: Inits = Inits {}
+    /// The claude there is, as last looked for.
+    pub claude: Found = Found {}
+    /// A look at the files is on its way.
+    pub looking: u64 = 0
+    /// Every transcript has been read once since the start; and who's attaching to a chat whose own hasn't.
+    pub all_read: bool = false
+    pub unread: Vec<(str, daemon.Who, daemon.Message)> = []
+    /// Files on their way to the chats (attached.blood).
+    pub coming: Vec<Coming> = []
+    /// What they were last seen to look at (peek.blood).
+    pub peeps: Vec<Peeped> = []
+    /// The agents' profiles made here.
+    pub profiles: Vec<(str, Policy)> = []
+    undoing: Vec<Undoing> = []
+    /// Claude's list of models, being asked for.
+    pub lookup: Lookup = Lookup {}
+    /// Claude Code's own chats here that the host hasn't taken up.
+    pub plain: Plains = Plains {}
+    /// What's been said in them, once it's been searched.
+    pub search: Searching = Searching {}
+    /// Their waits on other chats that are followed.
+    pub following: Vec<Following> = []
+    /// Those written to whose agent waits for something to start.
+    pub starting: Vec<Starting> = []
+    /// Those being looked at before what's asked of them is done.
+    pub sighting: Vec<Looking> = []
+    /// The memory of the Bot a chat being begun is of, fetched from another host.
+    pub prefetched: str = ""
+    /// What waits for its folder to be looked at, and what was seen for the one being done.
+    pub beginning: Vec<Beginning> = []
+    pub prepared: Option<Prepared> = .None
+    /// What agents said that's still to be taken in, in order.
+    pub heard: std.VecDeque<Heard> = std.VecDeque.new<Heard>()
+    /// What waits for something to be looked at first, and what was seen for the one being taken in.
+    pub measuring: Vec<Measuring> = []
+    pub measured: Option<Measured> = .None
+}
+
+pub fn State.at(s: State, id: str) -> Option<u64> {
+    s.places.get_cloned(id)
+}
+
+pub fn State.has(s: State, id: str) -> bool { s.at(id) is .Some(_) }
+
+/// The chats' ids, in order: the order they're listed in.
+pub fn State.ids(s: State) -> Vec<str> { s.places.keys_cloned() }
+
+/// The chats' places, in the order of their ids.
+pub fn State.each(s: State) -> Vec<u64> { [e.1 for e in s.places.entries_cloned()] }
+
+pub fn State.len(s: State) -> u64 { s.places.len() }
+
+/// A chat put in, in place of one of its id.
+pub fn State.put(mut s: State, move c: Chat) -> u64 {
+    let id = c.meta.id.clone()
+    if c.meta.init != "" { c.init = s.inits.hold(c.meta.init); c.meta.init = "" }
+    if s.at(id) is .Some(i) { s.inits.drop(s.all[i].init); s.all[i] = move c; return i }
+    let i = try { s.free.pop()? } catch { _ => s.all.len() }
+    if i < s.all.len() { s.all[i] = move c } else { s.all.push(move c) }
+    s.places.insert(id, i)
+    i
+}
+
+pub fn State.take(mut s: State, id: str) -> Option<Chat> {
+    let .Some(i) = s.places.remove(id) else { return .None }
+    s.free.push(i)
+    s.inits.drop(std.mem.take(mut s.all[i].init))
+    try { .Some(std.Vec.replace(mut s.all, i, Chat {})?) } catch { _ => .None }
+}
+
+/// What a chat's agent said of itself as it started, "" for nothing yet.
+pub fn State.init_of(s: State, i: u64) -> str { s.inits.text(s.all[i].init) }
+
+pub fn State.set_init(mut s: State, i: u64, init: str) {
+    let was = std.mem.take(mut s.all[i].init)
+    s.all[i].init = s.inits.hold(init)
+    s.inits.drop(was)
+}
+
+pub fn Chat.how(c: Chat) -> How {
+    if c.agent is .None { .Stopped } else if c.asks.len() > 0 { .Waiting } else if c.busy { .Working } else { .Idle }
+}
+
+pub fn How.word(how: How) -> str {
+    match how { .Stopped => "stopped", .Waiting => "waiting", .Working => "working", .Idle => "idle" }
+}
+
+/// Another agent's than Claude's: the host keeps its transcript itself.
+pub fn Chat.keeps_transcript(c: Chat) -> bool { match c.meta.model { .Some(m) => m.contains("/"), .None => false } }
+
+/// Whether it has a file: a start's throwaway, a draft and one that's only listed don't.
+pub fn Chat.kept(c: Chat) -> bool { !(c.meta.ephemeral || c.meta.draft || c.meta.listed_only) }
+
+/// Its title as the listing gives it: its own, its transcript's, else its prompt's words.
+pub fn Chat.title(c: Chat) -> Option<str> {
+    if c.meta.title is .Some(t) { if t != "" { return .Some(t.clone()) } }
+    if c.scan.title() is .Some(t) { return .Some(t) }
+    let .Some(p) = c.meta.prompt else { return .None }
+    let words = titled(p)
+    if words == "" { .None } else { .Some(words) }
+}
+
+/// What it's called wherever it's named: a Bot's name alone, else its title.
+pub fn Chat.name(c: Chat) -> Option<str> {
+    match c.meta.bot {
+        .Some(b) => if b.name == "" { .Some("Bot") } else { .Some(b.name.clone()) },
+        .None => c.title(),
+    }
+}
+
+/// What its turn's tools looked at, of this turn.
+pub fn Chat.peeked(c: Chat, kind: str) -> Option<Peek> {
+    let since = c.turn_began ?? 0.0
+    for p in c.peeks { if p.kind == kind && p.at >= since { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn Chat.asked(c: Chat, key: str) -> Option<u64> { c.asks.find_index(|a| a.key == key) }
+
+/// The calls whose own permission is asked: they haven't started.
+pub fn Chat.asked_tools(c: Chat) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in c.asks {
+        if daemon.node_at(daemon.cursor(a.raw), "request") is .Some(r) {
+            if daemon.some_text(r, "tool_use_id") is .Some(id) { out.push(id) }
+        }
+    }
+    out
+}
+
+/// Each chat's id and its folder, as kept.
+pub fn folders(h: daemon.Host) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in h.chats.each() { out.push((h.chats.all[i].meta.id.clone(), h.chats.all[i].meta.cwd.clone())) }
+    out
+}
+
+/// A chat's transcript's path as last found, "" for none. The disk isn't looked at.
+pub fn transcript_of(h: daemon.Host, id: str) -> str {
+    let .Some(i) = h.chats.at(id) else { return "" }
+    if h.chats.all[i].scan.path is .Some(p) { return p.clone() }
+    h.chats.all[i].meta.path.clone() ?? ""
+}
+
+/// Where a job looks for it, if the host hasn't come to it yet (it reads them one after the other once it's up).
+pub fn looked_for(h: daemon.Host, id: str) -> Option<Finder> {
+    let i = h.chats.at(id)?
+    .Some(h.chats.all[i].finder(h.dir, claude_home(h)))
+}

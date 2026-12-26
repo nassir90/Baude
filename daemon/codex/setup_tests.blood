@@ -1,0 +1,150 @@
+namespace daemon.codex
+
+priv fn named_as(asked: Vec<str>) -> str {
+    try { let all = as_ollama_names(asked, [("qwen3:latest", 5), ("tiny:1b", 1)])?; let names: Vec<str> = [m.0.clone() for m in all]; std.text.join(names, " ") } catch { Refused { why } => why }
+}
+
+test "models go by Ollama's names, and a missing one is said" {
+    assert named_as(["qwen3", "qwen3:latest", "tiny:1b"]) == "qwen3:latest tiny:1b"
+    assert named_as(["tiny:1b", "gone"]) == "Ollama has no gone: it has qwen3:latest, tiny:1b."
+}
+
+test "only what Ollama says of the model is its fault" {
+    for own in ["500: read GGUF metadata: too long", "400: does not support embeddings", "404: model 'x' not found"] { assert models_fault(own) }
+    for not in ["503: server busy", "401: sign in first", "500: model requires more system memory", "Connection reset by peer", "timed out", "its answer couldn't be read"] { assert !models_fault(not) }
+}
+
+test "a macOS too old for Apple's model is told apart" {
+    for v in ["26.4", "26.5.1", "27.0", "27"] { assert runs_apples(v) }
+    for v in ["26.3.9", "26", "15.6", ""] { assert !runs_apples(v) }
+}
+
+test "sizes as they're said" {
+    assert size_said(999) == "999 B" && size_said(4_200) == "4 KB" && size_said(500_000_000) == "500 MB" && size_said(4_660_000_000) == "4.7 GB"
+}
+
+test "a job's begun once, and told of when it's over" {
+    let doing: SetupDoing = .Copy { model: "tiny:1b", host: "Desk", member: "m1" }
+    let jobs: Vec<SetupJob> = []
+    assert begin_setup(mut jobs, "one", doing, 2_000_000_000) == "one"
+    assert begin_setup(mut jobs, "two", doing, 2_000_000_000) == ""
+    jobs[0].done = 500_000_000
+    assert jobs[0].line() == "Copying tiny:1b from Desk: 500 MB of 2.0 GB"
+    jobs[0].end = .Failed { why: "it went" }
+    assert jobs[0].told() == "Copying tiny:1b from Desk failed: it went" && jobs[0].line() == "Copying tiny:1b from Desk: failed (it went)"
+    assert begin_setup(mut jobs, "two", doing, 1) == "two" && jobs.len() == 1
+}
+
+priv fn followed_to(lines: Vec<str>, agreed: u64) -> str {
+    let p = Pull { agreed }
+    let said: Vec<str> = []
+    // (cut anywhere, as it comes)
+    let all = "${std.text.join(lines, "\n")}\n"
+    let half = all.len / 2
+    p.take(std.bytes.of_str(all[0..half]).view_of())
+    said.push("${p.done()}")
+    p.take(std.bytes.of_str(all[half..all.len]).view_of())
+    said.push("${p.done()}")
+    said.push(p.ended())
+    std.text.join(said, " ")
+}
+
+test "a pull is followed to its end" {
+    let pull: Vec<str> = [
+        "{\"status\":\"pulling manifest\"}", "{\"status\":\"pulling a\",\"digest\":\"sha256:a\",\"total\":100,\"completed\":40}",
+        "{\"status\":\"pulling b\",\"digest\":\"sha256:b\",\"total\":10}", "{\"status\":\"pulling b\",\"digest\":\"sha256:b\",\"total\":10,\"completed\":10}",
+    ]
+    assert followed_to(pull, 1000).ends_with(" 110 Ollama's pull ended at \"pulling b\"")
+    assert followed_to(pull, 109).ends_with("the other host sends more than it said: stopped")
+    assert followed_to(["{\"error\":\"no space left\"}"], 9) == "0 0 Ollama: no space left"
+    pull.push("{\"status\":\"success\"}")
+    assert followed_to(pull, 1000).ends_with(" 110 ")
+    let p = Pull { agreed: 1000 }
+    let steps: Vec<u64> = []
+    for l in pull { p.line(l); steps.push(p.done()) }
+    assert steps == [0, 40, 100, 110, 110]
+}
+
+priv fn picked(all: Vec<Elsewhere>, host: str) -> str { try { host_named(all, host)?.id } catch { Refused { why } => why } }
+
+test "a host is named as it's said" {
+    let all: Vec<Elsewhere> = [Elsewhere { id: "m1", name: "Desk" }, Elsewhere { id: "m2", name: "Loft" }, Elsewhere { id: "m3", name: "loft" }]
+    assert picked(all, "desk") == "m1" && picked(all, "m3") == "m3" && picked(all, "Loft").contains("m2 or m3") && picked(all, "Attic").contains("Desk, Loft")
+    assert picked([], "Desk").contains("none is linked")
+}
+
+priv fn tiny_model(repo: str, revision: str, files: Vec<(str, i64)>) -> std.json.Value {
+    let all: Vec<std.json.Value> = [daemon.js.obj([("name", daemon.js.s(f.0)), ("size", daemon.js.i(f.1))]) for f in files]
+    daemon.js.obj([("repo", daemon.js.s(repo)), ("revision", daemon.js.s(revision)), ("files", daemon.js.list(move all))])
+}
+
+/// Where a copy is once a piece is written: the file and byte it asks for next, or how it ended.
+priv fn step(hub: str, of: std.json.Value, mut at: CopyAt, piece: str) -> str needs { daemon.Away } {
+    match copy_written(hub, of, at, std.bytes.of_str(piece).view_of()) {
+        .CopyNext { at: next } => { at = next.clone(); "${next.file} ${next.from} ${next.before}" }
+        .CopyEnded { at: dir, why } => if why == "" { "all in $dir" } else { why.clone() }
+        _ => "?"
+    }
+}
+
+test "a copy goes on from where it stopped, config.json last, and nothing here already is asked for again" {
+    provide { std.sys.Host, daemon.Native } {
+        // (a folder of its own each time: nothing's deleted)
+        let hub = ".tmp/copy-tests/${daemon.new_id()}"
+        let text = "weights, all of them"
+        let of = tiny_model("org/Tiny", "abc123", [("config.json", 20), ("part/model.safetensors", 20)])
+        let at = CopyAt {}
+        assert step(hub, of, mut at, "") == "0 0 0"
+        assert step(hub, of, mut at, "weigh") == "0 5 0"
+        let snap = "$hub/models--org--Tiny/snapshots/abc123"
+        assert !daemon.is_file("$snap/config.json") && !daemon.is_file("$snap/part/model.safetensors") && !daemon.is_file("$hub/models--org--Tiny/refs/main")
+        // (begun again: the part's carried on)
+        at = CopyAt {}
+        assert step(hub, of, mut at, "") == "0 5 0"
+        assert step(hub, of, mut at, text[5..20]) == "1 0 20"
+        assert step(hub, of, mut at, text) == "all in $snap"
+        assert std.sys.Fs.read_text("$snap/part/model.safetensors")? == text && std.sys.Fs.read_text("$snap/config.json")? == text
+        assert hub_snapshot("$hub/models--org--Tiny") == .Some(snap.clone())
+        at = CopyAt {}
+        assert step(hub, of, mut at, "") == "all in $snap"
+        let more = tiny_model("org/Long", "abc123", [("model.safetensors", 8)])
+        at = CopyAt {}
+        assert step(hub, more, mut at, "") == "0 0 0" && step(hub, more, mut at, text).contains("more than the 8 bytes")
+        assert !daemon.is_file("$hub/models--org--Long/snapshots/abc123/model.safetensors")
+    }
+}
+
+test "nothing's written outside the model's folder" {
+    for name in ["../escape", "a/../../escape", "/etc/escape", "a/./b"] { assert not_to_write(tiny_model("org/Tiny", "abc", [(name.clone(), 1)])) != "" }
+    for (repo, revision) in [("org/../x", "abc"), ("org/Tiny", "../../x"), ("org/Tiny", ".."), ("Tiny", "abc")] { assert not_to_write(tiny_model(repo, revision, [("config.json", 1)])) != "" }
+    assert not_to_write(tiny_model("org/Tiny", "abc", [("config.json", 1)])) == "" && not_to_write(tiny_model("org/Tiny", "abc", [])) != ""
+}
+
+priv fn server_asked(url: str, key_env: str, agreed: str) -> (str, str, str) needs { daemon.Away } {
+    let asked = daemon.js.obj([("what", daemon.js.s("add_server")), ("name", daemon.js.s("Lab")), ("url", daemon.js.s(url)), ("key_env", daemon.js.s(key_env)), ("agreed", daemon.js.s(agreed))])
+    let vars: Map<str, str> = Map.new()
+    vars.insert("LAB_KEY", "a-secret")
+    match looked_into(asked, SetupPlace { here: Where { vars, home: ".tmp/setup-home" } }) { .SetUp { reply, why, .. } => (reply.ask.clone(), reply.token.clone(), why.clone()), _ => ("?", "?", "?") }
+}
+
+test "a server needs a plain URL, and asks before a key or another machine" {
+    provide { std.sys.Host, daemon.Native } {
+        for bad in ["lab.example/v1", "ftp://lab.example", "http://me:pass@lab.example/v1", "http://lab.example/v1?key=1"] { assert server_asked(bad, "", "").2 != "" }
+        assert server_asked("http://127.0.0.1:1/v1", "NO_SUCH_VARIABLE_HERE", "").2.contains("NO_SUCH_VARIABLE_HERE")
+        let far = server_asked("https://lab.example/v1", "", "")
+        assert far.0.contains("lab.example") && far.1.len == 64 && far.2 == ""
+        // (yes to one address isn't yes to another, though the question reads the same)
+        let other = server_asked("https://lab.example/elsewhere", "", far.1)
+        assert other.0 == far.0 && other.1 != far.1
+        let key = server_asked("http://127.0.0.1:1/v1", "$$LAB_KEY", "").0
+        assert key.contains("$$LAB_KEY") && !key.contains("a-secret")
+        // (this machine's, no key: tried at once, and nothing's there)
+        assert server_asked("http://127.0.0.1:1/v1", "", "").2.ends_with("not added.")
+    }
+}
+
+test "what a server's added by, and a model's checked with" {
+    assert server_id("  Desk: LM Studio!") == "desk-lm-studio" && server_id("日本") == "server" && server_id("a very long name of a server indeed").len <= 24
+    assert check_body("q", true, false) == "{\"model\":\"q\",\"prompt\":\"Say OK.\",\"stream\":false,\"options\":{\"num_predict\":1},\"keep_alive\":0}"
+    assert check_body("q", false, true) == "{\"model\":\"q\",\"input\":\"OK\"}"
+}

@@ -1,0 +1,213 @@
+/// The list under the caret while a +, an @ or a # is typed on a page: this notebook's pages to link to, everything that has a name,
+/// or the issues and pull requests of the folder of the chat read.
+/// It narrows with what's typed; the arrows light a row; Enter, Tab or a press puts it in.
+namespace views.record
+
+fn shut_names(mut s: views.Model, k: u64) { s.seats[k].record.names = .None; s.seats[k].record.sheet.e.rules.list = false }
+
+/// After what was typed: the list opens with its sign, follows what's after it, and goes with it. `was`: how long the page was before.
+fn follow_names(mut s: views.Model, at: views.At, was: u64) {
+    let k = s.seat(at)
+    let t = views.memory.naming(s.seats[k].record.sheet.e, s.seats[k].record.names, "+@#", was)
+    let .Some((sign, from, query)) = t else {
+        let ended = s.seats[k].record.names.clone()
+        if ended is .Some(n) { shut_names(mut s, k); plus_name(mut s, at, n) }
+        return
+    }
+    if s.seats[k].record.names is .Some(n) { if n.query == query && n.from == from { return } }
+    look_names(mut s, at, sign, from, query)
+}
+
+/// The folder of the chat read, on this computer: its files, branches, pull requests and issues have names here too.
+pub fn folder_read(s: views.Model) -> str { s.areas.record.store.reading.cwd.clone() }
+
+fn folder_names(s: views.Model) -> Option<u64> { let cwd = folder_read(s); if cwd == "" { return .None }; views.composer.book_of(s, client.HERE, cwd) }
+
+/// More of a folder's names came: they're in the lists open over it.
+pub fn folder_came(mut s: views.Model, host: str, cwd: str) {
+    if host != client.HERE || cwd == "" || cwd != folder_read(s) { return }
+    for k in 0..s.seats.len() {
+        let .Some(n) = s.seats[k].record.names.clone() else { continue }
+        if n.sign == views.memory.PLUS { continue }
+        let at = s.seats[k].at
+        look_names(mut s, at, n.sign, n.from, n.query)
+        let .Some(now) = s.seats[k].record.names.clone() else { continue }
+        if !n.moved || n.lit >= n.rows.len() { continue }
+        // (the one lit stays lit)
+        now.moved = true
+        now.lit = now.rows.find_index(|r| r.surface == n.rows[n.lit].surface && r.chat == n.rows[n.lit].chat) ?? 0
+        s.seats[k].record.names = .Some(move now)
+    }
+}
+
+/// +Ideas with a space or a new line after it is a link to that page under this one.
+fn plus_name(mut s: views.Model, at: views.At, n: views.memory.Names) {
+    let k = s.seat(at)
+    let e = s.seats[k].record.sheet.e
+    let to = n.to()
+    if n.sign != views.memory.PLUS || !may_name(n.query) || (n.query.byte(0) >= 48 && n.query.byte(0) <= 57) || e.caret <= to || e.text.len <= to || e.text.byte(to) > 32 { return }
+    if e.text[n.from..to] != "+${n.query}" { return }
+    let back = e.caret + 4
+    let l = views.memory.page_look(s)
+    s.seats[k].record.sheet.e.replace_with(n.from, to, "[[+${n.query}]]")
+    s.seats[k].record.sheet.e.select(back, back)
+    s.seats[k].record.sheet.e.fit(l)
+}
+
+/// Whether a page may be called that, a part at a time.
+fn may_name(q: str) -> bool {
+    if q == "" { return false }
+    for part in q.split(":") {
+        if part == "" { return false }
+        let first = true
+        for c in part.chars() {
+            if !(std.text.is_alphabetic(c) || (c >= '0' && c <= '9') || c == '_' || (!first && (c == '.' || c == '-'))) { return false }
+            first = false
+        }
+    }
+    true
+}
+
+fn look_names(mut s: views.Model, at: views.At, sign: u8, from: u64, query: str) {
+    let k = s.seat(at)
+    let n = views.memory.Names { sign, from, query: query.clone() }
+    if sign != views.memory.PLUS && s.seats[k].record.names is .None { let cwd = folder_read(s); views.composer.ask_folder(mut s, client.HERE, cwd) }
+    if sign == views.memory.PLUS { links_to(s, at, mut n) } else if sign == views.memory.HASH {
+        // (a line's first # with nothing after it yet may be a heading's)
+        let text = s.seats[k].record.sheet.e.text
+        let i = from
+        while i > 0 && (text.byte(i - 1) == 32 || text.byte(i - 1) == 9) { i -= 1 }
+        if query != "" || (i > 0 && text.byte(i - 1) != 10) { if folder_names(s) is .Some(b) {
+            for x in client.issues_of(s.areas.composer.books[b].names, query) { n.puts.push("${x.canonical} "); n.rows.push(x.clone()) }
+        } }
+        n.found = n.rows.len()
+    } else {
+        let .Some(x) = views.memory.named(things(s, at, "").names, from, query, s.now().to_f64() / 1000.0) else { shut_names(mut s, k); return }
+        n = move x
+    }
+    s.seats[k].record.sheet.e.rules.list = n.rows.len() > 0
+    s.seats[k].record.names = .Some(move n)
+    s.touch(.Record)
+}
+
+/// This notebook's pages for +: those under this one first; last, a new one under it, called what's typed.
+fn links_to(s: views.Model, at: views.At, mut n: views.memory.Names) {
+    let .Some((i, page)) = page_at(s, at) else { return }
+    let b = s.areas.record.store.notebooks[i]
+    let q = n.query.lower().replace(":", " ")
+    let under = "${page}:"
+    for mine in [true, false] {
+        for deep in 0..8u64 {
+            for p in b.pages {
+                if p.name == page || p.name.starts_with(under) != mine || std.num.min<u64>(record.depth(p.name), 7) != deep || (record.blank(p.text) && p.name != record.HOME) { continue }
+                let low = p.name.lower()
+                if q.split_whitespace().any(|w| !low.contains(w)) { continue }
+                n.rows.push(client.Name.plain(p.name, "page", "page", "", first_words(p.text)))
+                n.puts.push("[[${record.link_to(page, p.name)}]]")
+            }
+        }
+    }
+    n.found = n.rows.len()
+    if may_name(n.query) {
+        let to = record.target(page, "+${n.query}", b.pages)
+        if !b.pages.any(|p| p.name.lower() == to.lower()) { n.rows.push(client.Name.plain(to, "list-add-symbolic", "new", "", "New sub-page of ${record.short(page)}")); n.puts.push("[[+${n.query}]]") }
+    }
+}
+
+/// A page's first line with something on it, without its signs.
+fn first_words(text: str) -> str {
+    for line in text.split("\n") {
+        let from: u64 = 0
+        while from < line.len && (line.byte(from) == 35 || line.byte(from) == 62 || line.byte(from) == 45 || line.byte(from) == 42 || line.byte(from) == 43 || line.byte(from) <= 32) { from += 1 }
+        if from < line.len { return line[from..line.floor_char_boundary(std.num.min<u64>(line.len, from + 60))].clone() }
+    }
+    "nothing in it yet"
+}
+
+/// Before a key goes to the page: Enter is the page's own in +'s list and after more than one word, with no arrow used.
+fn before_names(mut s: views.Model, k: u64, ev: ui.InputEvent) {
+    let .Some(n) = s.seats[k].record.names else { return }
+    if n.leaves_enter(ev) { s.seats[k].record.sheet.e.rules.list = false }
+}
+
+/// A key while the list is up.
+fn names_key(mut s: views.Model, at: views.At, key: ui.KeyIn, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let .Some(n) = s.seats[k].record.names.clone() else { return }
+    if !n.key(key) { take_name(mut s, at, n.lit, mut cmds); return }
+    s.seats[k].record.names = .Some(move n)
+    s.touch(.Record)
+}
+
+/// Puts that row in.
+fn take_name(mut s: views.Model, at: views.At, row: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let .Some(n) = s.seats[k].record.names.clone() else { return }
+    if row >= n.rows.len() { return }
+    shut_names(mut s, k)
+    let to = n.to()
+    if to > s.seats[k].record.sheet.e.text.len { return }
+    let l = views.memory.page_look(s)
+    s.seats[k].record.sheet.e.replace_with(n.from, to, n.puts[row])
+    s.seats[k].record.sheet.e.fit(l)
+    let did = s.seats[k].record.sheet.written()
+    sheet_did(mut s, at, move did, mut cmds)
+    s.focus(at.window, text_id(at))
+}
+
+/// A name pressed on a page: the notebook, the page or the chat it is. False: there's none.
+/// `say`: one there's nowhere to open says what it is.
+pub fn go_to_name(mut s: views.Model, at: views.At, name: str, say: bool = true) -> bool {
+    let own = here(s)
+    if own is .Some(i) { if s.areas.record.store.notebooks[i].has(name) { open_page(mut s, at, name); return true } }
+    for b in s.areas.record.store.notebooks.clone() {
+        let called = b.full_name()
+        if called == name { show_book(mut s, at, b.id); return true }
+        if name.starts_with("${called}/") && b.has(name[called.len + 1..name.len]) { let page = name[called.len + 1..name.len].clone(); show_book(mut s, at, b.id); open_page(mut s, at, page); return true }
+    }
+    for h in s.app.hosts { for c in h.sessions { if !c.draft && client.chat_title(c) == name { let (host, id) = (h.key.clone(), c.id.clone()); read_chat(mut s, at, host, id); return true } } }
+    if folder_names(s) is .Some(b) {
+        for n in s.areas.composer.books[b].names.clone() { if n.surface == name { return folder_name(mut s, at, n, say) } }
+    }
+    false
+}
+
+/// One of the read chat's folder's opened where it is, or what it is, said.
+fn folder_name(mut s: views.Model, at: views.At, n: client.Name, say: bool) -> bool {
+    if views.signal.opens(mut s, at, n.surface) { return true }
+    let url = client.hub_page(n.surface)
+    if url != "" { s.app.call(.Record, "url", .Url, url); return true }
+    if n.path != "" && views.chat.open_linked(mut s, views.At { window: at.window, pane: s.windows[s.window(at)].front }, client.HERE, chat_read(s), "baude-file:${n.path}") { return true }
+    if n.kind == "branch" { views.git.show_in_git(mut s, at, n.surface, "", ""); return true }
+    if say { s.toast(at, card_line(n), "", .None, 6000) }
+    say
+}
+
+/// {name}: {kind} · {summary}
+fn card_line(n: client.Name) -> str {
+    let line = n.what.clone()
+    if n.line != "" { line = if line == "" { n.line.clone() } else { "$line · ${n.line}" } }
+    if line == "" { n.surface.clone() } else { "${n.surface}: $line" }
+}
+
+// ---- drawn
+
+fn names_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("names").child("list").child("rows") }
+
+fn draw_names(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let r = s.seats[s.seat(at)].record
+    let .Some(n) = r.names else { return }
+    let said = if n.sign != views.memory.PLUS { views.memory.found_said(n.found) } else if n.found == 0 { "No page named that yet" } else if n.found == 1 { words.linked_media.one_page() } else { words.linked_media.pages("${n.found}") }
+    n.draw(s.look, s.kit, r.sheet.e.rect_of(views.memory.page_look(s), n.from), ui.Size { w: r.w, h: r.h }, said, mut v, msg(at, .None), |i| msg(at, .Take(i)))
+}
+
+/// The lit row's brought in sight; the list goes as the page loses the keys. True: something moved.
+fn names_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let k = s.seat(at)
+    let .Some(n) = s.seats[k].record.names.clone() else { return false }
+    // (the keys went elsewhere, not to a row being pressed)
+    if !n.stays(w.focused(), text_id(at), names_id(at)) && s.windows[s.window(at)].wanted is .None { shut_names(mut s, k); return true }
+    let moved = n.show_lit(mut w, names_id(at), t_ns)
+    s.seats[k].record.names = .Some(move n)
+    moved
+}

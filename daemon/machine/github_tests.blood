@@ -1,0 +1,101 @@
+namespace daemon.machine
+
+test "what a pull request says" {
+    let page = page_in("{\"number\": 12, \"title\": \"Totals\", \"state\": \"OPEN\", \"isDraft\": true, \"headRefName\": \"totals\", \"url\": \"u\", \"body\": \"**Why**\\r\\nOnce\", \"author\": {\"login\": \"ada\"}, \"baseRefName\": \"main\", \"createdAt\": \"2026-11-25T10:00:00Z\", \"commits\": [{\"authors\": [{\"login\": \"ada\", \"name\": \"Ada\", \"email\": \"a@example.com\"}, {\"login\": \"claude\", \"name\": \"Claude\", \"email\": \"c\"}]}, {\"authors\": [{\"login\": \"\", \"name\": \"Bo\", \"email\": \"bo@example.com\"}, {\"login\": \"claude\"}]}]}")
+    assert page.error == ""
+    assert page.pull.state == "draft"
+    assert (page.pull.head ?? "") == "totals"
+    assert page.author == "ada"
+    assert page.base == "main"
+    assert page.body == "**Why**\nOnce"
+    assert page.at == 1795600800
+    assert std.text.join([w.email.clone() for w in page.co], " ") == "claude@users.noreply.github.com bo@example.com"
+    assert page.co[0].name == "Claude"
+    // a bot opens as app/NAME and commits as NAME[bot]
+    let bot = page_in("{\"number\": 12, \"author\": {\"login\": \"app/tidy\"}, \"commits\": [{\"authors\": [{\"login\": \"tidy[bot]\"}]}]}")
+    assert bot.co.len() == 0
+    // its author gone from GitHub, nothing written
+    let bare = page_in("{\"number\": 12, \"author\": null, \"body\": \"\"}")
+    assert bare.author == ""
+    assert bare.at == 0
+    assert bare.error == ""
+    assert page_in("{}").error != ""
+}
+
+test "a pull request in gh's list" {
+    let prs = pulls_listed("[{\"number\": \"7\", \"title\": \"  Two\\n  lines \", \"state\": \"OPEN\", \"reviewDecision\": \"CHANGES_REQUESTED\", \"isDraft\": true, \"headRefName\": \"x\", \"isCrossRepository\": true}, {\"number\": 8, \"state\": \"MERGED\"}, {\"number\": 7, \"state\": \"CLOSED\", \"url\": \"u\"}]") ?? []
+    assert std.text.join([p.json() for p in prs], "\n") == "{\"number\":7,\"title\":\"\",\"state\":\"closed\",\"url\":\"u\",\"head\":null}\n{\"number\":8,\"title\":\"\",\"state\":\"merged\",\"url\":\"\",\"head\":null}"
+    assert pulls_listed("{}") is .None
+    assert pulls_listed("[{\"title\": \"no number\"}]") is .None
+    assert one_line("  a \n b  ", 300) == "a b"
+    assert one_line("éèà", 2) == "éè"
+}
+
+test "a picture is GitHub's own" {
+    assert face_ok("https://avatars.githubusercontent.com/u/1?v=4")
+    assert face_ok("https://avatars3.githubusercontent.com:443/u/1")
+    assert face_ok("https://github.com/ada.png")
+    assert !face_ok("http://github.com/ada.png")
+    assert !face_ok("https://github.com.example.com/ada.png")
+    assert !face_ok("https://ada@github.com/ada.png")
+    assert !face_ok("https://github.com:8443/ada.png")
+    assert !face_ok("https://avatars3x.githubusercontent.com/u/1")
+    assert !face_ok("https://github.com/a b")
+    assert percent_quoted("example/shop.js") == "example%2Fshop.js"
+}
+
+fn topic(number: i64, state: str) -> Pull { Pull { number, state: state.clone(), head: .Some("topic") } }
+
+test "a branch's pull request is found in the list read" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let g = GhKept {}
+                let found = g.pull_from("example/shop", "topic", [topic(3, "merged"), topic(9, "draft"), topic(5, "closed")], false) ?? Pull { number: 0 }
+        assert found.number == 9
+        assert found.state == "open"
+        assert found.head is .None
+    }
+}
+
+/// A stand-in gh in a folder of its own, which writes down how it was asked.
+fn stand_in(name: str, script: str) -> str needs { Runs } {
+    let at = folder(name)
+    let ok = try { std.sys.Fs.write_atomic("$at/gh", "#!/bin/sh\necho \"$$*\" >> \"$at/asked\"\n$script\n")?; true } catch { _ => false }
+    assert ok
+    let _ = try { daemon.run(daemon.Run { argv: ["chmod", "+x", "$at/gh"] })?.code } catch { _ => -1 }
+    at
+}
+
+fn times_asked(at: str) -> u64 needs { std.sys.Fs } { daemon.splitlines(try { std.sys.Fs.read_text("$at/asked")? } catch { _ => "" }).len() }
+
+test "gh is asked once, kept, and left alone once it's signed out" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let at = stand_in("gh", "case \"$$1 $$2\" in\n'auth status') exit 0;;\n'api user') echo '{\"login\": \"ada\"}';;\n'pr list') echo '[{\"number\": 4, \"title\": \"T\", \"state\": \"OPEN\", \"headRefName\": \"topic\", \"url\": \"u\"}]';;\n*) echo '[{\"commit\": {\"author\": {\"email\": \"Ada@example.com\"}}, \"author\": {\"avatar_url\": \"https://github.com/ada.png\"}}, 5]';;\nesac")
+        let real_home = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("BAUDE_GH", "$at/gh")
+            std.sys.Env.TestControl.set("XDG_CACHE_HOME", "$at/cache")
+            let g = GhKept {}
+            assert g.look(false) == "signed_in"
+            assert (g.login ?? "") == "ada"
+            assert g.look(false) == "signed_in"
+            assert times_asked(at) == 2
+            assert ((g.pulls_read("example/shop", false) ?? []).len()) == 1
+            assert ((g.pulls_read("example/shop", false) ?? []).len()) == 1
+            assert times_asked(at) == 3
+            assert (g.faces_of("example/shop").lookup_str("ada@example.com") ?? "") == "https://github.com/ada.png?s=40"
+            // kept on disk: another host's start has it unasked
+            let next = GhKept {}
+            assert ((next.pulls_states("example/shop") ?? [])[0].head ?? "") == "topic"
+            assert times_asked(at) == 4
+            let out = stand_in("ghout", "echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4")
+            std.sys.Env.TestControl.set("BAUDE_GH", "$out/gh")
+            assert next.pulls_read("example/shop", true) is .None
+            assert next.signed_out()
+            assert next.pulls_read("example/shop", false) is .None
+            assert times_asked(out) == 1
+            std.sys.Env.TestControl.set("BAUDE_GH", "")
+            let none = GhKept {}
+            assert none.look(false) == "missing"
+        }
+    }
+}

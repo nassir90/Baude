@@ -1,0 +1,91 @@
+namespace client
+
+fn called(surface: str, host: str, at: f64 = 0.0, more: str = "") -> client.Name {
+    let n = client.Name { surface: surface.clone(), host: host.clone(), at }
+    n.ready(more)
+}
+
+fn found(names: Vec<client.Name>, typed: str, most: u64 = 10) -> Vec<str> {
+    let hits: Vec<client.Hit> = []
+    client.Query.of(typed, "h", 1000000000.0).look(names, 0, mut hits)
+    let out: Vec<str> = []
+    for x in client.best(move hits, most) { out.push(names[x.at].surface.clone()) }
+    out
+}
+
+test "names are ranked as the Rust app ranks them" {
+    let names: Vec<client.Name> = [called("relay_gen_job", "h"), called("job relay", "h"), called("prelayed", "h"), called("Relay", "other")]
+    let both = found(names, "relay job")
+    assert both.len() == 2 && both[0] == "relay_gen_job"
+    let one = found(names, "relay")
+    assert one.len() == 4 && one[3] == "Relay"
+    assert found(names, "rgj").len() == 1
+    assert found(names, "nothing").len() == 0
+}
+
+test "with nothing typed what was touched last is first" {
+    let names: Vec<client.Name> = [called("old", "h", 1.0), called("lately", "h", 999999000.0), called("now", "h", 999999990.0), called("never", "h")]
+    let all = found(names, "")
+    assert all[0] == "now" && all[1] == "lately" && all.len() == 4
+}
+
+test "the best of many are the same as all of them in order" {
+    let names: Vec<client.Name> = []
+    for i in 0..500u64 { names.push(called("name ${i * 7919 % 500}${if i % 3 == 0 { " key" } else { "" }}", "h", 0.0, "a key")) }
+    let some = found(names, "key", 20)
+    let all = found(names, "key", 400)
+    assert some.len() == 20 && all.len() == 400
+    for i in 0..20 { assert some[i] == all[i] }
+}
+
+test "what's typed is lit" {
+    let typed: Vec<str> = ["job", "rgj"]
+    let s = client.lit_spans("Relay gen job", typed, true)
+    assert s.len() == 3 && s[0].0 == 0 && s[0].1 == 1 && s[2].0 == 10 && s[2].1 == 13
+    assert client.mention_text("a name") == "@{a name}" && client.mention_text("lamp.py") == "@lamp.py"
+}
+
+
+test "a pull request's page is found by its name, and nothing else's" {
+    assert client.hub_page("acme/notes#12") == "https://github.com/acme/notes/issues/12"
+    for x in ["#12", "notes#12", "acme/notes#", "acme/notes#1a", "a/b/c#1", "acme/no tes#1", "/notes#1", "acme/#1", "acme/notes"] { assert client.hub_page(x) == "" }
+}
+
+fn led(entry: str) -> client.Leads {
+    let b = client.Book { host: "h", cwd: "/w" }
+    let _ = b.told(client.Reply { area: .Composer, host: "h", tag: "", op: "catalogue", body: "{\"busy\":false,\"items\":[{\"surface\":\"ferry\",\"kind\":\"k8s\",\"what\":\"x\",\"summary\":\"\",\"entry\":${entry}}]}" })
+    b.names[0].leads.clone()
+}
+
+test "a name leads to where it is: its cluster and namespace, its database, and to neither by guess" {
+    let a = led("{\"hint\":\"Deployment\",\"sources\":[[\"Deployment\",\"deploy/ferry.yaml\"],[\"Deployment running\",\"kind-quay · harbour\"]]}")
+    assert a.context == "kind-quay" && a.space == "harbour" && a.kind == "Deployment" && a.server == ""
+    let b = led("{\"sources\":[[\"Deployment running\",\"kind-quay · harbour\"],[\"Deployment running\",\"kind-quay · far\"]]}")
+    assert b.context == "" && b.space == ""
+    let c = led("{\"hint\":\"context\",\"sources\":[[\"Kubeconfig context\",\"\"]]}")
+    assert c.context == "ferry" && c.kind == ""
+    let d = led("{\"sources\":[[\"Database table\",\"tides (quay-db)\"]]}")
+    assert d.server == "quay-db" && d.database == "tides" && d.table
+    let e = led("{\"sources\":[[\"Database\",\"quay-db\"]]}")
+    assert e.server == "quay-db" && e.database == "ferry" && !e.table
+}
+
+
+fn shown(names: Vec<client.Name>, typed: str) -> str { std.text.join([n.surface.clone() for n in client.issues_of(names, typed)], " ") }
+
+fn asks(line: str, at: u64) -> str { client.issue_query(line, at) ?? "-" }
+
+test "# lists a folder's issues and pull requests, the newest first" {
+    let said = r#"{"op":"catalogue","busy":false,"items":[{"surface":"o/r#7","icon":"issue","kind":"issue","entry":{"github":{"number":7,"title":"Crash on start","state":"open"}}},{"surface":"o/r#12","icon":"pr_merged","kind":"pr","entry":{"github":{"number":12,"title":"Fix the crash","state":"merged"}}},{"surface":"a.txt","kind":"file"}]}"#
+    let b = client.Book { host: "h", cwd: "/x" }
+    let _ = b.told(client.Reply { area: .Record, tag: "", host: "h", op: "catalogue", body: said })
+    let names = b.names.clone()
+    assert names.len() == 3 && shown(names, "") == "#12 #7" && shown(names, "1") == "#12" && shown(names, "crash") == "#12 #7" && shown(names, "fix crash") == "#12" && shown(names, "9") == ""
+    let all = client.issues_of(names, "")
+    assert all[0].faint && all[0].icon == "merge" && all[0].line == "Fix the crash" && !all[1].faint
+}
+
+test "a # asks for an issue, and a heading's doesn't" {
+    assert asks("#", 0) == "" && asks("#12", 0) == "12" && asks("see #cra sh", 4) == "cra sh" && asks("(#7", 1) == "7" && asks("- [ ] #7", 6) == "7"
+    assert asks("# ", 0) == "-" && asks("##", 0) == "-" && asks("a#1", 1) == "-" && asks("#12 is", 0) == "-" && asks("## Title #1", 9) == "-"
+}

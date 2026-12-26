@@ -1,0 +1,344 @@
+/// Kubernetes' Home: what the whole cluster's pods ask for and use of its CPU and memory, how that went, and each namespace's and node's
+/// part of it.
+namespace views.resources
+
+struct Home {
+    /// Whose it is: another cluster's or other namespaces' history isn't gone on with.
+    of: str = ""
+    history: Vec<wire.KubeSample> = []
+    has: Option<wire.KubeSummary> = .None
+    /// The next read is asked for by the person: not from what its host has.
+    fresh: bool = false
+    /// The namespaces' and the nodes' tables: the column each is by, which way, and what columns it was for; how many are past the edge.
+    by: Vec<u64> = [0, 0]
+    down: Vec<bool> = [true, true]
+    titles: Vec<str> = ["", ""]
+    slid: Vec<f32> = [0.0, 0.0]
+    /// Each card's history goes up to what the nodes can give.
+    full: Vec<bool> = [false, false]
+    /// The card pointed at, 1 or 2, and how far across.
+    over: u64 = 0
+    across: f32 = 0.0
+}
+
+const CARD_LEAST: f32 = 320.0
+const SPARK: f32 = 48.0
+const SHARE_NAME: f32 = 180.0
+const SHARE: f32 = 124.0
+
+/// Its sums, for the namespaces shown; of the history only what's come since.
+fn kube_home(mut s: views.Model, i: u64, quiet: bool, other: bool) {
+    let context = s.areas.resources.frames[i].context.clone()
+    let only = s.areas.resources.frames[i].kube.only.clone()
+    let of = "${s.areas.resources.frames[i].kube.docked} ${std.text.join(only ?? ["*"], ",")}"
+    if s.areas.resources.frames[i].kube.home.of != of { s.areas.resources.frames[i].kube.home.of = of; s.areas.resources.frames[i].kube.home.history = [] }
+    s.areas.resources.frames[i].reading(quiet, other, words.kube.reading("home", context))
+    let fresh = std.mem.replace(mut s.areas.resources.frames[i].kube.home.fresh, false)
+    let f = s.areas.resources.frames[i]
+    let q = on_cluster(f, .Summary)
+    q.namespaces = only ?? []
+    let n = f.kube.home.history.len()
+    if n > 0 { q.since = .Some(f.kube.home.history[n - 1].at) }
+    if fresh { q.fresh = .Some(true) }
+    let (host, t) = (f.host.clone(), tag(f, "home", if fresh { "now" } else { "" }))
+    let _ = s.app.ask(host, .Resources, t, q.write())
+}
+
+fn kube_summed(mut s: views.Model, i: u64, r: wire.KubeSummary) {
+    let minutes = (if r.minutes > 0 { r.minutes } else { 30 }).to_f64()
+    // (what's from before this history began was another cluster's of the same name)
+    let held = [h.clone() for h in s.areas.resources.frames[i].kube.home.history if h.at >= r.began]
+    let last = if held.len() > 0 { held[held.len() - 1].at } else { -1.0 }
+    for h in r.history { if h.at > last { held.push(h.clone()) } }
+    let edge = if held.len() > 0 { held[held.len() - 1].at - 60.0 * minutes } else { 0.0 }
+    held.retain(|h| h.at >= edge)
+    for n in 0..2u64 {
+        let cols = if n == 0 { r.namespace_columns } else { r.node_columns }
+        let titles = std.text.join([c.title.clone() for c in cols], "\n")
+        if titles != s.areas.resources.frames[i].kube.home.titles[n] {
+            s.areas.resources.frames[i].kube.home.titles[n] = move titles
+            s.areas.resources.frames[i].kube.home.by[n] = std.num.max<i64>(r.sorted_by, 0).to_u64()
+            s.areas.resources.frames[i].kube.home.down[n] = true
+        }
+        let peak: f64 = 0.0
+        for h in held { for x in [if n == 0 { h.cpu_used } else { h.memory_used }, .Some(if n == 0 { h.cpu_requests } else { h.memory_requests })] { peak = std.num.max<f64>(peak, x ?? 0.0) } }
+        let (_, full) = client.spark_top(peak, (if n == 0 { r.cpu } else { r.memory }).allocatable, s.areas.resources.frames[i].kube.home.full[n])
+        s.areas.resources.frames[i].kube.home.full[n] = full
+    }
+    s.areas.resources.frames[i].read()
+    s.areas.resources.frames[i].faulted = false
+    s.areas.resources.frames[i].body = .Home
+    s.areas.resources.frames[i].extra = if r.metrics { "" } else { words.kube.no_metrics() }
+    s.areas.resources.frames[i].kube.home.history = move held
+    s.areas.resources.frames[i].kube.home.has = .Some(r.clone())
+    s.areas.resources.frames[i].count(s.now())
+}
+
+fn home_sort(mut h: Home, n: u64, by: u64, name: bool) {
+    if h.by[n] == by { h.down[n] = !h.down[n] } else { h.by[n] = by; h.down[n] = !name }
+}
+
+// ---- drawn
+
+fn home(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(r) = f.kube.home.has else { return }
+    let w = room.w - 44.0
+    let faded = v.style(ui.Style { opacity: if f.faded { kit.faded(s.look, 0.4) } else { 1.0 } })
+    v.scroll("home", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(room.w), h: .Hug, pad: ui.Insets.xy(22.0, 18.0), style: faded }) { mut v =>
+            let two = w >= CARD_LEAST * 2.0 + 18.0
+            let each = if two { (w - 18.0) / 2.0 } else { w }
+            if two { v.row("cards", ui.Box { w: .Fixed(w), h: .Hug, gap: 18.0 }) { mut v => card(s, f, r, 0, r.cpu, each, mut v, !past(r.cpu) && past(r.memory)); card(s, f, r, 1, r.memory, each, mut v, !past(r.memory) && past(r.cpu)) } }
+            else { v.col("cards", ui.Box { w: .Fixed(w), h: .Hug, gap: 18.0 }) { mut v => card(s, f, r, 0, r.cpu, each, mut v); card(s, f, r, 1, r.memory, each, mut v) } }
+            shares(s, f, 0, r.namespace_columns, r.namespaces, r, w, mut v)
+            if r.nodes.len() > 1 { shares(s, f, 1, r.node_columns, r.nodes, r, w, mut v) }
+        }
+    }
+}
+
+/// Whether something's a twentieth over what there is, which is said.
+priv fn past(u: wire.KubeUse) -> bool { let most = u.allocatable ?? 0.0; most > 0.0 && std.num.max<f64>(u.requests, std.num.max<f64>(u.used ?? 0.0, u.limits ?? 0.0)) >= most * 1.05 }
+
+/// CPU or memory: what's asked for, used and allowed, each against what the nodes can give, and how it went.
+priv fn card(s: views.Model, f: Frame, r: wire.KubeSummary, n: u64, u: wire.KubeUse, w: f32, mut v: ui.View<views.Msg>, level: bool = false) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let most = u.allocatable ?? 0.0
+    let values: Vec<Option<f64>> = [.Some(u.requests), u.used, u.limits]
+    let scale = most
+    for x in values { scale = std.num.max<f64>(scale, x ?? 0.0) }
+    if scale <= 0.0 { scale = 1.0 }
+    let names = [words.kube.requested(), words.kube.used(), words.kube.limits()]
+    let tips = [words.kube.requested_tip(), words.kube.used_tip(), words.kube.limits_tip()]
+    let ground = look.mix(l.c.frame, fg, fg.a * 0.04)
+    let inks = [l.c.accent_bg_color, l.c.success_color, look.mix(ground, fg, 0.45)]
+    v.col("card ${n}", ui.Box { w: .Fixed(w), h: .Hug, gap: 4.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: l.card(10.0), bg: .Some(ground) }) }) { mut v =>
+        let in = w - 28.0
+        let tall = kit.lead(l, kit.TEXT)
+        v.row("head", ui.Box { w: .Fixed(in), h: .Fixed(tall + 4.0), align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            kit.text(l, mut v, "title", u.title, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+            v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => }
+            kit.text(l, mut v, "most", if u.cells.len() > 3 { u.cells[3] } else { "" }, kit.TEXT, kit.dim(l))
+            kit.tip(l, s.kit, mut v, words.kube.allocatable_tip())
+        }
+        let wide = in - 84.0 - 80.0 - 46.0 - 30.0
+        v.col("bars", ui.Box { w: .Fixed(in), h: .Hug, gap: 7.0 }) { mut v =>
+            for i in 0..3u64 {
+                v.row("measure ${i}", ui.Box { w: .Fixed(in), h: .Fixed(tall), gap: 10.0, align: .Center }) { mut v =>
+                    v.row("name", ui.Box { w: .Fixed(84.0), h: .Fixed(tall), align: .Center }) { mut v => kit.text(l, mut v, "words", names[i], kit.TEXT, kit.ink(l)) }
+                    kit.tip(l, s.kit, mut v, tips[i])
+                    v.stack("bar", ui.Box { w: .Fixed(wide), h: .Fixed(16.0) }) { mut v => if most > 0.0 { bar_of(mut v, l, values[i] ?? 0.0, most, scale, inks[i], ground, wide) } }
+                    v.row("amount", ui.Box { w: .Fixed(80.0), h: .Fixed(tall), align: .Center, justify: .End }) { mut v => kit.text(l, mut v, "words", if i < u.cells.len() { u.cells[i] } else { "" }, kit.TEXT, kit.ink(l)) }
+                    v.row("share", ui.Box { w: .Fixed(46.0), h: .Fixed(tall), align: .Center, justify: .End }) { mut v => kit.text(l, mut v, "words", if i < u.shares.len() { u.shares[i] } else { "" }, kit.TEXT, kit.dim(l)) }
+                }
+            }
+        }
+        // (under a twentieth over isn't said: "1.0×")
+        let (over, which): (f64, u64) = (0.0, 0)
+        for i in 0..3u64 { if (values[i] ?? 0.0) > over { over = values[i] ?? 0.0; which = i } }
+        if most > 0.0 && over >= most * 1.05 { v.row("over", ui.Box { w: .Fixed(in), h: .Fixed(tall + 2.0), align: .Center, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.text(l, mut v, "words", words.kube.over_allocatable(names[which], client.fixed(over / most, 1)), kit.TEXT, l.c.warning_color) } }
+        spark(s, f, r, n, u, in, ground, mut v)
+        // (as tall as the one beside it, which says more)
+        if level { v.rect("level", ui.Box { w: .Fixed(1.0), h: .Fixed(tall + 2.0) }) }
+    }
+}
+
+priv fn part_of(mut v: ui.View<views.Msg>, x: f32, y: f32, wide: f32, h: f32, color: ui.Color, radius: f32) { if wide > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, wide, h), fill: color, radius }) } }
+
+/// What's used up to what there is; past that, orange, with a tick at what there is.
+priv fn bar_of(mut v: ui.View<views.Msg>, l: look.Look, value: f64, most: f64, scale: f64, ink: ui.Color, ground: ui.Color, w: f32) {
+    let fg = l.c.window_fg_color
+    let within = (std.num.min<f64>(value, most) / scale).to_f32() * w
+    let past = (std.num.max<f64>(value - most, 0.0) / scale).to_f32() * w
+    part_of(mut v, 0.0, 3.0, w, 10.0, look.mix(ground, fg, 0.1), 5.0)
+    // (its ends are the track's: one that stops within it is cut straight, as it's laid over in two)
+    // (and side by side, neither under the other: faded while it's read again, what's under would show through)
+    if past > 0.0 {
+        part_of(mut v, within, 3.0, past, 10.0, l.c.warning_color, 5.0); part_of(mut v, within, 3.0, std.num.min<f32>(past / 2.0, 5.0), 10.0, l.c.warning_color, 0.0)
+        part_of(mut v, 0.0, 3.0, within, 10.0, ink, 5.0); part_of(mut v, within - 5.0, 3.0, 5.0, 10.0, ink, 0.0)
+    } else { part_of(mut v, 0.0, 3.0, std.num.max<f32>(within, if value > 0.0 { 2.0 } else { 0.0 }), 10.0, ink, 5.0) }
+    if scale > most * 1.001 { part_of(mut v, (most / scale).to_f32() * w, 0.0, 2.0, 16.0, look.mix(ground, fg, 0.75), 0.0) }
+}
+
+priv fn sample(h: wire.KubeSample, n: u64, asked: bool) -> Option<f64> { if n == 0 { if asked { .Some(h.cpu_requests) } else { h.cpu_used } } else if asked { .Some(h.memory_requests) } else { h.memory_used } }
+
+/// Where a moment and an amount are in a history.
+@derive(Copy) struct Plot { last: f64, long: f64, w: f32, top: f64 }
+fn Plot.x(p: Plot, at: f64) -> f32 { 1.0 + (p.w - 2.0) * (1.0 - (p.last - at) / p.long).to_f32() }
+fn Plot.y(p: Plot, a: f64) -> f32 { SPARK - 2.0 - (SPARK - 4.0) * (a / p.top).to_f32() }
+priv fn amount(n: u64, a: Option<f64>) -> str { if n == 0 { client.cores(a) } else { client.bytes_said(a) } }
+
+/// Used, a line, and asked for, a dashed one, over the last while; what there is and what's allowed across. Pointed at, the nearest
+/// moment's numbers.
+priv fn spark(s: views.Model, f: Frame, r: wire.KubeSummary, n: u64, u: wire.KubeUse, w: f32, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let g = f.kube.home.history
+    let every = (if r.every > 0 { r.every } else { 10 }).to_f64()
+    let long = (if r.minutes > 0 { r.minutes } else { 30 }).to_f64() * 60.0
+    let last = if g.len() > 0 { g[g.len() - 1].at } else { 0.0 }
+    let peak: f64 = 0.0
+    for h in g { peak = std.num.max<f64>(peak, std.num.max<f64>(sample(h, n, true) ?? 0.0, sample(h, n, false) ?? 0.0)) }
+    let (top, _) = client.spark_top(peak, u.allocatable, f.kube.home.full[n])
+    let g0 = Plot { last, long, w, top }
+    let near: Option<u64> = .None
+    if f.kube.home.over == n + 1 {
+        let t = last - long * (1.0 - f.kube.home.across.to_f64())
+        let best = 2.0 * every
+        for i in 0..g.len() { let d = (g[i].at - t).abs(); if d <= best { best = d; near = .Some(i) } }
+    }
+    let said = if near is .Some(i) {
+        "${client.clock_second(g[i].at, s.app.zone)}  ·  ${words.kube.used()} ${amount(n, sample(g[i], n, false))}  ·  ${words.kube.requested()} ${amount(n, sample(g[i], n, true))}  ·  ${words.kube.limits()} ${amount(n, u.limits)}  ·  ${words.kube.allocatable()} ${amount(n, u.allocatable)}"
+    } else { "" }
+    v.col("history", ui.Box { w: .Fixed(w), h: .Fixed(SPARK + 14.0) }) { mut v =>
+        v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(14.0), align: .Center }) { mut v => if said != "" { kit.line(l, mut v, "words", said, 11.0, kit.dim(l), w) } }
+        v.stack("lines", ui.Box { w: .Fixed(w), h: .Fixed(SPARK) }) { mut v =>
+            if g.len() >= 2 {
+                v.canvas_static("across", ui.Size { w, h: SPARK }) { mut c =>
+                    for (a, faint, width, on, off) in [(u.allocatable, 0.6f32, 1.2f32, 4.0f32, 3.0f32), (u.limits, 0.45, 1.5, 6.0, 3.0)] {
+                        let z = a ?? 0.0
+                        if z > 0.0 && z <= top { c.line(ui.canvas.Pt.new(1.0, g0.y(z)), ui.canvas.Pt.new(w - 1.0, g0.y(z)), ui.canvas.StrokeStyle { width, ink: look.mix(ground, fg, faint), caps: ui.CAP_DASH, dash_period: on + off, dash_duty: on / (on + off) }) }
+                    }
+                }
+                v.canvas_static("asked", ui.Size { w, h: SPARK }) { mut c => course(mut c, g, n, true, every, look.mix(ground, l.c.accent_bg_color, 0.9), g0) }
+                v.canvas_static("used", ui.Size { w, h: SPARK }) { mut c => course(mut c, g, n, false, every, look.mix(ground, fg, 0.9), g0) }
+                // (over the lines: a box of its own, for what's painted in one goes under what's in it)
+                if near is .Some(i) { v.col("near", ui.Box { w: .Fixed(w), h: .Fixed(SPARK) }) { mut v =>
+                    let at = g0.x(g[i].at)
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at - 0.5, 0.0, 1.0, SPARK), fill: look.mix(ground, fg, 0.35), radius: 0.0 })
+                    for asked in [true, false] { if sample(g[i], n, asked) is .Some(a) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at - 2.5, g0.y(a) - 2.5, 5.0, 5.0), fill: if asked { l.c.accent_bg_color } else { fg }, radius: 2.5 }) } }
+                } }
+            }
+        }
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            .Down { .. } | .Move => .Send(msg(f.at, f.n, .Over(n + 1, std.num.clamp<f32>(e.x / w, 0.0, 1.0))))
+            .Leave | .Cancel => .Send(msg(f.at, f.n, .Over(0, 0.0)))
+            _ => .Pass
+        } }
+        if near is .None { kit.tip(l, s.kit, mut v, words.kube.history_tip("${(long / 60.0).to_i64()}")) }
+    }
+}
+
+/// One of them from moment to moment, broken where some are missing. A stretch that's level is one line, so a long one fits.
+priv fn course(mut c: ui.canvas.Ctx, g: Vec<wire.KubeSample>, n: u64, asked: bool, every: f64, ink: ui.Color, g0: Plot) {
+    let from: Option<(f64, f64)> = .None
+    let (at, val): (f64, f64) = (0.0, 0.0)
+    let gone: f32 = 0.0
+    for i in 0..g.len() + 1 {
+        let next = if i < g.len() { sample(g[i], n, asked) } else { Option<f64>.None }
+        let t = if i < g.len() { g[i].at } else { 0.0 }
+        if from is .Some((t0, v0)) {
+            let on = next is .Some(_) && t - at <= 2.0 * every
+            if on && val == v0 && next == .Some(val) { at = t; continue }
+            // (the level stretch so far, then the step from it)
+            if at > t0 { gone = stroke(mut c, g0.x(t0), g0.y(v0), g0.x(at), g0.y(val), asked, gone, ink) }
+            if on { if next is .Some(z) { gone = stroke(mut c, g0.x(at), g0.y(val), g0.x(t), g0.y(z), asked, gone, ink) } }
+        }
+        if next is .Some(z) { from = .Some((t, z)); at = t; val = z } else { from = .None }
+    }
+}
+
+/// A piece of a line; one that's dashed goes on with its dashes from the piece before.
+priv fn stroke(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, dashed: bool, gone: f32, ink: ui.Color) -> f32 {
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink }
+    if !dashed { c.line(ui.canvas.Pt.new(x0, y0), ui.canvas.Pt.new(x1, y1), st); return 0.0 }
+    let long = std.f32.sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+    if long <= 0.0 { return gone }
+    let at: f32 = 0.0
+    let phase = gone
+    while at < long {
+        let left = (if phase < 3.0 { 3.0 } else { 6.0 }) - phase
+        let to = std.num.min<f32>(at + left, long)
+        if phase < 3.0 { c.line(ui.canvas.Pt.new(x0 + (x1 - x0) * at / long, y0 + (y1 - y0) * at / long), ui.canvas.Pt.new(x0 + (x1 - x0) * to / long, y0 + (y1 - y0) * to / long), st) }
+        phase += to - at
+        if phase >= 6.0 { phase = 0.0 }
+        at = to
+    }
+    phase
+}
+
+/// The namespaces' or the nodes' parts, by any column; the first few, and the rest added up. Its columns past the edge come by scrolling
+/// sideways, the names staying.
+priv fn shares(s: views.Model, f: Frame, n: u64, cols: Vec<wire.KubeShareColumn>, all: Vec<wire.KubeShare>, r: wire.KubeSummary, w: f32, mut v: ui.View<views.Msg>) {
+    if cols.len() == 0 { return }
+    let l = s.look
+    let ground = l.c.frame
+    let (head, ink) = head_colors(l)
+    let q = f.filter.text.trim().lower()
+    let (by, down) = (f.kube.home.by[n], f.kube.home.down[n])
+    let rows = client.share_order([x.clone() for x in all if q == "" || x.cells.any(|c| c.lower().contains(q))], by, down)
+    let most = (if r.shown > 0 { r.shown } else { 10 }).to_u64()
+    let rest = false
+    if rows.len() > most + 1 {
+        let others = [rows[i].clone() for i in most..rows.len()]
+        rows = [rows[i].clone() for i in 0..most]
+        rows.push(client.share_rest(cols, others, r.metrics))
+        rest = true
+    }
+    let fits = std.num.max<u64>(((w - SHARE_NAME) / SHARE).to_u64(), 1)
+    let from = 1 + share_from(cols.len(), w, f.kube.home.slid[n])
+    let to = std.num.min<u64>(from + fits, cols.len())
+    let first = w - (to - from).to_f32() * SHARE
+    v.col("shares ${n}", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: 0.0, top: 18.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let tall = kit.lead(l, 12.0) + 6.0
+        v.row("head", ui.Box { w: .Fixed(w), h: .Fixed(tall), align: .Center, style: v.style(ui.Style { radius: l.control(), bg: .Some(head) }) }) { mut v =>
+            for i in 0..cols.len() {
+                if i != 0 && (i < from || i >= to) { continue }
+                v.row("col ${i}", ui.Box { w: .Fixed(if i == 0 { first } else { SHARE }), h: .Fixed(tall), gap: 3.0, align: .Center, justify: if i == 0 { .Start } else { .End }, pad: ui.Insets { left: if i == 0 { 8.0 } else { 2.0 }, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                    let said = kit.cut(l, mut v, cols[i].title, 12.0, (if i == 0 { first - 16.0 } else { SHARE - 10.0 }) - if i == by { 13.0 } else { 0.0 }, look.SANS_BOLD)
+                    kit.text(l, mut v, "title", said, 12.0, ink, look.SANS_BOLD)
+                    if i == by { kit.icon(l, mut v, "way", if down { .GoDown } else { .GoUp }, 10.0, kit.dim(l)) }
+                }
+                v.on_click(msg(f.at, f.n, .ShareSort(n, i, cols[i].kind is .Name)))
+                v.describe(if i == by { ui.SELECTED } else { 0u8 }, cols[i].title)
+            }
+        }
+        let line = kit.lead(l, kit.TEXT) + 7.0
+        for k in 0..rows.len() {
+            let x = rows[k]
+            let other = rest && k == rows.len() - 1
+            v.row("share ${k}", ui.Box { w: .Fixed(w), h: .Fixed(line - 1.0), align: .Center }) { mut v =>
+                for i in 0..x.cells.len() {
+                    if i != 0 && (i < from || i >= to) { continue }
+                    let wide = if i == 0 { first } else { SHARE }
+                    v.row("cell ${i}", ui.Box { w: .Fixed(wide), h: .Fixed(line - 1.0), align: .Center, justify: if i == 0 { .Start } else { .End }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        if i == 0 && n == 0 && !other { link(s, mut v, "link", x.cells[0], kit.TEXT, ground, wide - 16.0, words.kube.only_namespace(x.cells[0]), msg(f.at, f.n, .Space(x.name.clone()))) }
+                        else { let said = kit.cut(l, mut v, x.cells[i], kit.TEXT, wide - 16.0); kit.text(l, mut v, "text", said, kit.TEXT, if other && i == 0 { kit.dim(l) } else { kit.ink(l) }) }
+                    }
+                }
+            }
+            v.rect("rule ${k}", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, ground, l.c.borders, 0.4)) }) })
+        }
+    }
+    if to - from < cols.len() - 1 {
+        let past = share_past(cols.len(), w)
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            .Wheel { dx, dy, .. } => {
+                let by = if e.mods.shift && dx == 0.0 { dy } else { dx }
+                if by.abs() > 0.0 && (e.mods.shift || dx.abs() > dy.abs()) { .Send(msg(f.at, f.n, .Slide(n, by, past))) } else { .Pass }
+            }
+            _ => .Pass
+        } }
+    }
+}
+
+/// How far its columns go past the edge, and which is the first seen after the name.
+fn share_past(cols: u64, w: f32) -> f32 { std.num.max<f32>(SHARE_NAME + (cols - 1).to_f32() * SHARE - w, 0.0) }
+fn share_from(cols: u64, w: f32, slid: f32) -> u64 {
+    let fits = std.num.max<u64>(((w - SHARE_NAME) / SHARE).to_u64(), 1)
+    let most = if cols - 1 > fits { cols - 1 - fits } else { 0 }
+    std.num.min<u64>(std.f32.round(std.num.max<f32>(slid, 0.0) / SHARE).to_u64(), most)
+}
+
+/// A name that goes somewhere: underlined under the pointer.
+fn link(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, size: f32, ground: ui.Color, w: f32, tip: str, move m: views.Msg) {
+    let l = s.look
+    let ink = l.c.accent_color
+    let wide = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, size)), w)
+    v.stack(key, ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)) }) { mut v =>
+        kit.line(l, mut v, "text", name, size, ink, wide)
+        v.col("under", ui.Box { w: .Fixed(wide), h: .Fixed(l.line(size)), justify: .End }) { mut v => v.rect("rule", ui.Box { w: .Fixed(wide), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink), opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true }) }) }
+    }
+    v.on_click(move m)
+    if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+}

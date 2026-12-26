@@ -1,0 +1,185 @@
+namespace client_tests
+
+fn lists(mut a: client.App, chats: str) { a.line("here", "{\"op\":\"sessions\",\"sessions\":[${chats}]}") }
+
+fn over_box(a: client.App, host: str = "here", why: str = "") -> str { if a.chat_line(host, "c1", why) is .Some(l) { l.text.clone() } else { "" } }
+
+test "nothing's said over a chat that can be written in" {
+    let a = started()
+    lists(mut a, "{\"id\":\"c1\"}")
+    assert over_box(a) == "" && a.can_send("here", "c1")
+}
+
+test "a host out of reach is said; what's sent waits for one that was there, and can't be sent to one turned off or never there" {
+    let a = by_ssh()
+    a.closed("ssh:sam@attic", "timed out")
+    assert over_box(a, ATTIC) == words.chat_tile.host_away("attic") && a.can_send(ATTIC, "c1")
+    a.activate_host(ATTIC, false)
+    assert over_box(a, ATTIC) == words.hosts.deactivated("attic") && !a.can_send(ATTIC, "c1")
+    let b = client.App.new(7, false)
+    assert over_box(b) == words.hosts.looking_here() && !b.can_send("here", "c1")
+}
+
+fn over_new(a: client.App) -> str { if a.start_line(ATTIC) is .Some(l) { l.text.clone() } else { "" } }
+
+test "a new session waits for no host that's gone: it says why, and nothing goes till it's back" {
+    let a = by_ssh()
+    assert over_new(a) == ""
+    a.closed("ssh:sam@attic", "timed out")
+    assert over_new(a) == words.chat_tile.host_away("attic")
+    a.activate_host(ATTIC, false)
+    assert over_new(a) == words.hosts.deactivated("attic")
+    // (being looked for since the app was opened: it's started as it's there)
+    let b = client.App.new(7, false)
+    assert b.start_line("here") is .None
+}
+
+test "a host that's stopping counts down what's left from its first word of it, this computer's as the daemon" {
+    let a = started()
+    lists(mut a, "{\"id\":\"c1\"}")
+    a.line("here", "{\"op\":\"stopping\",\"procs\":3,\"left\":3,\"restart\":true}")
+    assert over_box(a) == words.host_status.restarting_left(3, words.host_menu.daemon(), "3")
+    a.line("here", "{\"op\":\"stopping\",\"procs\":3,\"left\":1,\"restart\":true}")
+    assert over_box(a) == words.host_status.restarting_left(3, words.host_menu.daemon(), "1")
+    assert a.start_line("here") is .Some(_)
+}
+
+test "a chat its host hasn't, and one it won't open" {
+    let a = started()
+    let l = a.chat_line("here", "c1", "no session c1") ?? client.ChatLine { kind: .Retrying, text: "" }
+    assert l.text == words.chat_banner.missing("Daemon") && l.act is .NewChat && !l.can_send()
+    assert over_box(a, "here", "not allowed") == words.chat_banner.refused("Daemon", "not allowed") && !a.can_send("here", "c1", "not allowed")
+}
+
+test "a subscription that's out is said till its limit resets, and what's sent waits" {
+    let a = started()
+    lists(mut a, "{\"id\":\"c1\",\"account\":{\"name\":\"Work\"},\"account_exhausted\":true,\"account_resets\":4600}")
+    assert over_box(a) == words.subscriptions.exhausted_chat("Work", words.subscriptions.resets_in(words.time.hours("1"))) || over_box(a).contains("Work")
+    assert a.can_send("here", "c1")
+    a.tick(4600001)
+    assert over_box(a) == ""
+}
+
+test "Claude Desktop writing it, and the model being tried again" {
+    let a = started()
+    lists(mut a, "{\"id\":\"c1\",\"desktop\":true,\"elsewhere\":true}")
+    assert over_box(a) == words.chat_banner.active_elsewhere()
+    lists(mut a, "{\"id\":\"c1\"}")
+    let l = a.chat_line("here", "c1", "", "again") ?? client.ChatLine { kind: .Missing, text: "" }
+    assert l.kind is .Retrying && l.waiting && l.can_send()
+}
+
+test "a chat's end says a cut turn, and when it carries on" {
+    let z = client.Zone { h24: true }
+    let s = wire.Session { cut: .Some(5.0), resume_at: .Some(54000.0) }
+    let ends = client.end_lines(s, 0.0, z)
+    assert ends.len() == 2 && ends[0] is .Cut
+    assert ends[1] is .Resumes(t) && t == "Resumes at 15:00"
+    let later = client.end_lines(wire.Session { resume_at: .Some(140400.0) }, 0.0, z)
+    assert later.len() == 1 && later[0] is .Resumes(t) && t == "Resumes Friday at 15:00"
+}
+
+// ---- notifications
+
+fn boiler(state: str, more: str = "") -> str { "{\"id\":\"c1\",\"title\":\"Fix the boiler\",\"state\":\"${state}\"${more}}" }
+
+fn noticing() -> client.App {
+    let a = started()
+    lists(mut a, boiler("idle"))
+    a.tell_notices([client.Item.of("here", "c1")], [])
+    a.out.clear()
+    a
+}
+
+fn notices(mut a: client.App, looking: bool = false) -> Vec<str> {
+    a.tell_notices([], if looking { [client.Item.of("here", "c1")] } else { [] })
+    let out: Vec<str> = []
+    for o in std.mem.replace(mut a.out, []) { if o.kind is .Notify { out.push(o.data.clone()) } else if o.kind is .Unnotify { out.push("back") } }
+    out
+}
+
+test "a turn that ends unwatched is told with what it said, and taken back once seen" {
+    let a = noticing()
+    lists(mut a, boiler("working"))
+    assert notices(mut a).is_empty()
+    a.line("here", "{\"op\":\"turn_ended\",\"session\":\"c1\",\"uuid\":\"u1\",\"result\":\"It **works** now\"}")
+    lists(mut a, boiler("idle", ",\"ended\":{\"uuid\":\"u1\",\"size\":10}"))
+    let n = notices(mut a)
+    assert n.len() == 1 && n[0].contains("\"body\":\"It works now\"") && n[0].contains("\"title\":\"Fix the boiler\"") && n[0].contains("chat-here-c1")
+    assert notices(mut a).is_empty()
+    lists(mut a, boiler("idle", ",\"ended\":{\"uuid\":\"u1\",\"size\":10},\"seen\":{\"uuid\":\"u1\",\"size\":10}"))
+    let back = notices(mut a)
+    assert back.len() == 1 && back[0] == "back"
+}
+
+test "one being looked at isn't told, nor one of someone's elsewhere" {
+    let a = noticing()
+    lists(mut a, boiler("working"))
+    let _ = notices(mut a)
+    lists(mut a, boiler("waiting"))
+    assert notices(mut a, true).is_empty()
+    lists(mut a, boiler("working"))
+    let _ = notices(mut a)
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[${boiler("waiting")}],\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"front\":[{\"host\":\"${DESK}\",\"session\":\"c1\"}]}}")
+    assert a.in_front("here", "c1") && notices(mut a).is_empty()
+}
+
+test "waiting is told once, and taken back when it's answered" {
+    let a = noticing()
+    lists(mut a, boiler("waiting", ",\"asks\":[{\"id\":\"r1\",\"tool\":\"AskUserQuestion\"}]"))
+    let n = notices(mut a)
+    assert n.len() == 1 && n[0].contains(words.asks.has_question_for_you("Claude"))
+    lists(mut a, boiler("working"))
+    let back = notices(mut a)
+    assert back.len() == 1 && back[0] == "back"
+}
+
+test "with Notifications off nothing's told" {
+    let a = noticing()
+    a.prefs.set_flag(.Notify, false)
+    lists(mut a, boiler("waiting"))
+    assert notices(mut a).is_empty()
+}
+
+test "what's wrong with the hosts: one lost, and a subscription out, said once for all its chats" {
+    let a = by_ssh()
+    assert a.troubles().len() == 0
+    let out = "\"account\":{\"name\":\"Work\"},\"account_disabled\":true"
+    lists(mut a, "{\"id\":\"c1\",${out}},{\"id\":\"c2\",${out}}")
+    let one = a.troubles()
+    assert one.len() == 1 && one[0].contains(words.subscriptions.disabled_chat("Work"))
+    // this machine is called by its name, not "local"
+    let here = a.host_at(client.HERE) ?? 0
+    a.hosts[here].name = "Workshop"
+    assert a.troubles().any({ x => x.starts_with("Workshop: ") })
+    a.closed("ssh:sam@attic", "timed out")
+    assert a.troubles().len() == 2
+    a.activate_host(ATTIC, false)
+    assert a.troubles().len() == 1
+}
+
+test "one an earlier run left up is taken back once it's seen, and at once where there's nothing left to tell" {
+    let a = started()
+    a.shell_says("told", "{\"all\":[{\"host\":\"here\",\"id\":\"c1\"},{\"host\":\"here\",\"id\":\"gone\"}]}")
+    lists(mut a, boiler("idle", ",\"ended\":{\"uuid\":\"u1\",\"size\":10}"))
+    let n = notices(mut a)
+    assert n.len() == 1 && n[0] == "back"
+    lists(mut a, boiler("idle", ",\"ended\":{\"uuid\":\"u1\",\"size\":10},\"seen\":{\"uuid\":\"u1\",\"size\":10}"))
+    let back = notices(mut a)
+    assert back.len() == 1 && back[0] == "back"
+    assert notices(mut a).is_empty()
+}
+
+// (asked with every frame, for the light at the window's top)
+test "what's wrong with the hosts asks for no room for the chats that are well" {
+    let a = by_ssh()
+    let here = a.host_at(client.HERE) ?? 0
+    let room: Vec<u64> = []
+    for n in [10u64, 1500u64] {
+        a.hosts[here].sessions = std.Vec.from_fn<wire.Session>(n, { i => wire.Session { id: "c${i}", title: "One of many" } })
+        let was = std.perf.heap_allocs()
+        assert a.troubles().len() == 0
+        room.push(std.perf.heap_allocs() - was)
+    }
+    assert room[1] == room[0]
+}

@@ -1,0 +1,194 @@
+/// Boxes that fall, tumble and rest on the ground, or float about a home of their own; a pillar and walls; one pulled about on a string.
+/// As Baude's own engine has it (rust/scene/src/physics.rs), step for step.
+namespace scene
+
+struct Body {
+    half: math.Vec3
+    mass: f32
+    p: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    q: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    w: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    inertia: math.Vec3
+    still: f32 = 0.0
+    asleep: bool = false
+    /// Where it floats; none: it falls and rests.
+    home: Option<math.Vec3> = .None
+    phase: f32 = 0.0
+    radius: f32
+}
+
+priv fn heft(mass: f32, a: f32, b: f32) -> f32 { 12.0 / (mass * (4.0 * a * a + 4.0 * b * b)) }
+fn Body.new(half: math.Vec3, mass: f32) -> Body {
+    let h = half.max(math.Vec3.splat(0.001))
+    Body { half, mass, inertia: math.Vec3.new(heft(mass, h.y, h.z), heft(mass, h.x, h.z), heft(mass, h.x, h.y)), radius: std.f32.sqrt(half.x * half.x + half.z * half.z) }
+}
+fn Body.matrix(b: Body) -> math.Mat4 { composed(b.p, b.q, math.Vec3.ONE) }
+fn Body.world(b: Body, local: math.Vec3) -> math.Vec3 { b.q.mul_vec3(local).add(b.p) }
+fn Body.speed_at(b: Body, at: math.Vec3) -> math.Vec3 { b.v.add(b.w.cross(at.sub(b.p))) }
+fn Body.wake(mut b: Body) { b.asleep = false; b.still = 0.0 }
+fn Body.push(mut b: Body, j: math.Vec3, at: math.Vec3) {
+    b.v = b.v.add(j.scale(1.0 / b.mass))
+    let t = at.sub(b.p).cross(j)
+    b.w = b.w.add(b.q.mul_vec3(b.q.conjugate().mul_vec3(t).mul(b.inertia)))
+    b.wake()
+}
+
+/// Floating, as bubbles do: how hard it's drawn home, how fast that dies down, how far it wanders, how fast it turns upright.
+@derive(Copy)
+struct Hover { spring: f32, damping: f32, wander: f32, upright: f32 }
+
+/// A body pulled from a point on it towards another; the string snaps when it's stretched too far.
+@derive(Copy)
+struct Pull { body: u64, local: math.Vec3, to: math.Vec3 }
+
+const STRETCH: f32 = 1.4
+const FORCE: f32 = 42.0
+const DAMPING: f32 = 3.2
+const SNAP: f32 = 2.4
+
+struct Physics {
+    ground: f32 = 0.0
+    /// x, z, how wide, its top.
+    pillar: Option<[f32; 4]> = .None
+    /// From x, to x, from z, to z.
+    walls: Option<[f32; 4]> = .None
+    gravity: f32 = 9.8
+    hover: Option<Hover> = .None
+    round: bool = false
+    /// Where what floats turns to: the camera.
+    face: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    clock: f32 = 0.0
+    bodies: Vec<Body> = []
+    pull: Option<Pull> = .None
+}
+
+fn Physics.step(mut ph: Physics, dt: f32) { let h = std.num.min<f32>(dt, 1.0 / 30.0) / 4.0; for _ in 0..4 { ph.sub_step(h) } }
+
+/// Whether something's moving that the next frames must show: one held, or one falling.
+fn Physics.moving(ph: Physics) -> bool { ph.pull is .Some(_) || ph.bodies.any(|b| !b.asleep && b.home is .None) }
+
+priv fn Physics.sub_step(mut ph: Physics, h: f32) {
+    if ph.pull is .Some(pull) {
+        if pull.body < ph.bodies.len() {
+            let from = ph.bodies[pull.body].world(pull.local)
+            let d = pull.to.sub(from)
+            let long = d.length()
+            if long > STRETCH * SNAP { ph.pull = .None }
+            else if long > 0.00001 {
+                let tight = std.num.min<f32>(long / STRETCH, 1.0)
+                let j = d.scale(FORCE * tight / long).sub(ph.bodies[pull.body].speed_at(from).scale(DAMPING)).scale(h * ph.bodies[pull.body].mass)
+                ph.bodies[pull.body].push(j, from)
+                ph.bodies[pull.body].w = ph.bodies[pull.body].w.scale(std.f32.exp(-1.2 * h))
+            }
+        }
+    }
+    ph.clock += h
+    let (lin, ang) = (std.f32.exp(-0.08 * h), std.f32.exp(-0.5 * h))
+    let held: Option<u64> = if ph.pull is .Some(p) { .Some(p.body) } else { .None }
+    for i in 0..ph.bodies.len() {
+        if ph.bodies[i].asleep { continue }
+        if !(ph.hover is .None) && !(ph.bodies[i].home is .None) { ph.float(i, h, held == .Some(i)) } else { ph.bodies[i].v.y -= ph.gravity * h }
+        let v = ph.bodies[i].v.scale(lin)
+        let w = ph.bodies[i].w.scale(ang)
+        ph.bodies[i].v = v
+        ph.bodies[i].w = w
+        ph.bodies[i].p = ph.bodies[i].p.add(v.scale(h))
+        ph.bodies[i].q = ph.bodies[i].q.integrate(w, h)
+    }
+    for _ in 0..2 { ph.contacts() }
+    let hovers = !(ph.hover is .None)
+    for i in 0..ph.bodies.len() {
+        if ph.bodies[i].asleep || held == .Some(i) || (hovers && !(ph.bodies[i].home is .None)) { continue }
+        if ph.bodies[i].v.length_sq() < 0.004 && ph.bodies[i].w.length_sq() < 0.012 {
+            ph.bodies[i].still += h
+            if ph.bodies[i].still > 0.5 { ph.bodies[i].asleep = true; ph.bodies[i].v = math.Vec3.ZERO; ph.bodies[i].w = math.Vec3.ZERO }
+        } else { ph.bodies[i].still = 0.0 }
+    }
+}
+
+/// A floating one's step: home, past a point that wanders by three slow sines, and turned upright, its front to the camera.
+priv fn Physics.float(mut ph: Physics, i: u64, h: f32, held: bool) {
+    let .Some(hv) = ph.hover else { return }
+    let .Some(home) = ph.bodies[i].home else { return }
+    let (t, face) = (ph.clock, ph.face)
+    let k = ph.bodies[i].phase * 6.2831855
+    let goal = home.add(math.Vec3.new(hv.wander * std.f32.sin(t * 0.31 + k), hv.wander * 0.6 * std.f32.sin(t * 0.43 + k * 1.7), hv.wander * 0.5 * std.f32.sin(t * 0.27 + k * 2.3)))
+    let p = ph.bodies[i].p
+    ph.bodies[i].v = ph.bodies[i].v.add(goal.sub(p).scale(hv.spring * h)).scale(std.f32.exp(-hv.damping * h))
+    if held { return }
+    let want = math.Quat.from_rotation_y(std.f32.atan2(face.x - p.x, face.z - p.z) + 0.12 * std.f32.sin(t * 0.5 + k))
+    ph.bodies[i].q = ph.bodies[i].q.nlerp(want, 1.0 - std.f32.exp(-hv.upright * h))
+    ph.bodies[i].w = ph.bodies[i].w.scale(std.f32.exp(-hv.upright * 2.0 * h))
+}
+
+priv fn Physics.contacts(mut ph: Physics) {
+    let g = ph.ground
+    for i in 0..ph.bodies.len() {
+        if ph.bodies[i].asleep { continue }
+        let b = ph.bodies[i].half
+        let mass = ph.bodies[i].mass
+        let deepest: f32 = 0.0
+        for c in 0u32..8u32 {
+            let at = ph.bodies[i].world(math.Vec3.new(if c & 1 == 0 { -b.x } else { b.x }, if c & 4 == 0 { -b.y } else { b.y }, if c & 2 == 0 { -b.z } else { b.z }))
+            let depth = g - at.y
+            if depth <= 0.0 { continue }
+            deepest = std.num.max<f32>(deepest, depth)
+            let va = ph.bodies[i].speed_at(at)
+            if va.y < 0.0 {
+                let e: f32 = if va.y < -1.0 { 0.2 } else { 0.0 }
+                let up = -(1.0 + e) * va.y * mass / 4.0
+                let slide = std.f32.sqrt(va.x * va.x + va.z * va.z)
+                let rub: f32 = if slide > 0.0001 { std.num.min<f32>(0.7 * up, slide * mass / 4.0) / slide } else { 0.0 }
+                ph.bodies[i].push(math.Vec3.new(-va.x * rub, up, -va.z * rub), at)
+            }
+        }
+        if deepest > 0.002 { ph.bodies[i].p.y += 0.8 * (deepest - 0.002) }
+        if ph.pillar is .Some(q) {
+            let p = ph.bodies[i].p
+            let (dx, dz) = (p.x - q[0], p.z - q[1])
+            let d = std.f32.sqrt(dx * dx + dz * dz)
+            let r = q[2] + ph.bodies[i].radius * 0.8
+            if d < r && p.y - b.y < q[3] && d > 0.0001 {
+                let (nx, nz) = (dx / d, dz / d)
+                ph.bodies[i].p.x += nx * (r - d)
+                ph.bodies[i].p.z += nz * (r - d)
+                let vn = ph.bodies[i].v.x * nx + ph.bodies[i].v.z * nz
+                if vn < 0.0 { ph.bodies[i].v.x -= 1.3 * vn * nx; ph.bodies[i].v.z -= 1.3 * vn * nz }
+            }
+        }
+        if ph.walls is .Some(w) {
+            let (p, v) = (ph.bodies[i].p, ph.bodies[i].v)
+            if p.x < w[0] { ph.bodies[i].p.x = w[0]; ph.bodies[i].v.x = std.f32.abs(v.x) * 0.3 }
+            if p.x > w[1] { ph.bodies[i].p.x = w[1]; ph.bodies[i].v.x = -std.f32.abs(v.x) * 0.3 }
+            if p.z < w[2] { ph.bodies[i].p.z = w[2]; ph.bodies[i].v.z = std.f32.abs(v.z) * 0.3 }
+            if p.z > w[3] { ph.bodies[i].p.z = w[3]; ph.bodies[i].v.z = -std.f32.abs(v.z) * 0.3 }
+        }
+        if ph.bodies[i].p.y < g - 1.0 { ph.bodies[i].p.y = g + b.y; ph.bodies[i].v = math.Vec3.ZERO }
+    }
+    for i in 0..ph.bodies.len() { for k in i + 1..ph.bodies.len() { if !(ph.bodies[i].asleep && ph.bodies[k].asleep) { ph.apart(i, k) } } }
+}
+
+priv fn least(h: math.Vec3, round: bool) -> f32 { let m = std.num.min<f32>(h.x, h.z); if round { std.num.min<f32>(m, h.y) } else { m } }
+/// Two that are in each other pushed apart: balls in every direction, boxes along the ground.
+priv fn Physics.apart(mut ph: Physics, i: u64, k: u64) {
+    let d = ph.bodies[k].p.sub(ph.bodies[i].p)
+    let (a, b) = (ph.bodies[i].half, ph.bodies[k].half)
+    if !ph.round { if std.f32.abs(d.y) > a.y + b.y { return }; d.y = 0.0 }
+    let r = (least(a, ph.round) + least(b, ph.round)) * if ph.round { 1.0 } else { 1.05 }
+    let long = d.length()
+    if long >= r || long < 0.0001 { return }
+    let n = d.scale(1.0 / long)
+    let over = n.scale((r - long) * 0.5)
+    ph.bodies[i].p = ph.bodies[i].p.sub(over)
+    ph.bodies[k].p = ph.bodies[k].p.add(over)
+    let rv = ph.bodies[k].v.sub(ph.bodies[i].v).dot(n)
+    if rv < 0.0 {
+        let (ma, mb) = (ph.bodies[i].mass, ph.bodies[k].mass)
+        let j = (if ph.round { -1.4 } else { -1.15 }) * rv / (1.0 / ma + 1.0 / mb)
+        ph.bodies[i].v = ph.bodies[i].v.sub(n.scale(j / ma))
+        ph.bodies[k].v = ph.bodies[k].v.add(n.scale(j / mb))
+    }
+    ph.bodies[i].wake()
+    ph.bodies[k].wake()
+}

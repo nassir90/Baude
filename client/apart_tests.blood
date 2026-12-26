@@ -1,0 +1,48 @@
+/// The app and its host on different code (apart.blood): what's asked of git, when it's said, and what each button is.
+namespace client_apart_tests
+
+const MINE: str = "4e07238aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const ITS: str = "9e7909d0d4292f1b77d5d98c0d767d9d1939be0e"
+
+fn apart(release: bool = false, more: str = "") -> client.App {
+    let a = client_tests.started()
+    a.tick(1_000_000)
+    let _ = a.updates.told("mine", "{\"code\":10,\"name\":\"0.2.10\",\"commit\":\"$MINE\",\"made\":100,\"release\":$release,\"folder\":\"${if release { "" } else { "/w/baude" }}\",\"bundled\":true}", "")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"c1\"}],\"server\":{\"id\":\"${client_tests.DESK}\",\"name\":\"desk\",\"pid\":7,\"home\":\"/w\",\"commit\":\"$ITS\",\"made\":90$more}}")
+    a
+}
+
+fn said(a: client.App) -> str { if a.chat_line("here", "c1") is .Some(l) { "${l.text} | ${l.button}" } else { "" } }
+
+test "a host on older code is said once it's lasted, till its button's pressed; it's looked at once" {
+    let a = apart()
+    let ask = a.apart_look()
+    assert ask.contains(MINE) && ask.contains(ITS) && ask.contains("/w/baude")
+    assert a.apart_look() == ""
+    a.apart_told("{\"code\":0,\"out\":\"daemon\\n\"}")
+    assert said(a) == ""
+    a.tick(1_091_000)
+    assert said(a) == "Daemon is older than Baude | Restart Daemon"
+    assert a.can_send("here", "c1")
+    a.apart_done()
+    assert said(a) == ""
+}
+
+test "another checkout's is said at once, by its folder; level or unknown, nothing is" {
+    let a = apart(false, ",\"checkout\":\"/w/other\"")
+    let _ = a.apart_look()
+    a.apart_told("{\"code\":0,\"out\":\"elsewhere\\n\"}")
+    assert said(a) == "Daemon runs the code in ~/other | Dismiss"
+    a.apart_told("{\"code\":0,\"out\":\"\"}")
+    a.tick(9_000_000)
+    assert said(a) == ""
+}
+
+test "two releases are told apart by when they were made, after two hours" {
+    let a = apart(true)
+    assert a.apart_look() == ""
+    a.tick(8_000_000)
+    assert said(a) == ""
+    a.tick(8_300_000)
+    assert said(a) == "Daemon is older than Baude | Restart Daemon"
+}

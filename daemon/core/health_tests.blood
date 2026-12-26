@@ -1,0 +1,23 @@
+/// The host's look at its own health, and what it clears after a run that was killed.
+namespace daemon.core
+
+test "what a killed run was writing is cleared, and nothing else" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let home = ".tmp/health-test-${daemon.hex(try { std.sys.Random.bytes(6)? } catch { _ => Vec.new<u8>() })}"
+        let (half, deep) = (".c1.json.c5c7f6e9f7d9.tmp", "sessions/in/.c1.json.c5c7f6e9f7d9.tmp")
+        let kept = ["sessions/c1.json", "sessions/notes.tmp", "sessions/.c1.json.tmp", "sessions/.mine.not-of-hexes.tmp", deep]
+        let made: Result<(), std.sys.IoError> = try {
+            for f in [half.clone(), "sessions/$half"] { let _ = daemon.write_whole("$home/$f", "x", 0, true)? }
+            for f in kept { let _ = daemon.write_whole("$home/$f", "x", 0, true)? }
+            .Ok(())
+        } catch { e => .Err(e) }
+        assert made is .Ok(_)
+        // (one that's being written now is newer than this run)
+        clear_halves(home, daemon.now() - 100.0)
+        assert daemon.is_file("$home/$half") && daemon.is_file("$home/sessions/$half")
+        clear_halves(home, daemon.now() + 100.0)
+        assert !daemon.is_file("$home/$half") && !daemon.is_file("$home/sessions/$half")
+        assert kept.all(|f| daemon.is_file("$home/$f"))
+        try { std.sys.Fs.remove_tree(home)? } catch { _ => {} }
+    }
+}

@@ -1,0 +1,8 @@
+/// JSON the files here make by hand.
+namespace daemon.bots
+
+/// A text, null where it's empty.
+fn null_or(text: str) -> str { if text == "" { "null" } else { daemon.quoted(text) } }
+
+/// JSON values made a list.
+fn listed(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }

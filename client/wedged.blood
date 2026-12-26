@@ -1,0 +1,72 @@
+/// This computer's host process while it's silent: whether it's there all the same, holding its lock and not answering, and ending it
+/// for another in its place.
+namespace client
+
+/// How often it's looked for while it's silent.
+const LOOK_MS: u64 = 5000
+
+/// `pid` 0: none found.
+struct Wedged { pid: u64 = 0, restarting: bool = false, failed: str = "", due: u64 = 0, asked: bool = false, never: bool = false }
+
+/// Where its lock is, whether it's held, and by whom. (Asked by trying the lock, which is let go of at once.)
+const HOLDER: str = "d=\"$${XDG_DATA_HOME:-$$HOME/.local/share}/baude/server\"\nn=$$(uname -n | cut -d. -f1 | tr -d '\\n' | tr -c 'A-Za-z0-9_-' '-' | cut -c1-64)\nf=\"$$d/host-$${n:-host}.lock\"\nfree() { if command -v lockf >/dev/null; then lockf -k -n -s -t 0 \"$$f\" true; else flock -n \"$$f\" true; fi; }\nholder() { [ -f \"$$f\" ] && ! free && cat \"$$f\"; }\n"
+/// The process that holds it, said once it's had a minute to start in, and not while it's stopping.
+const FIND: str = "[ -f \"$$f\" ] && [ ! -e \"$$d/.stopping\" ] || exit 0\nat=$$(stat -f %m \"$$f\" 2>/dev/null || stat -c %Y \"$$f\")\n[ $$(($$(date +%s) - at)) -ge 60 ] && holder\nexit 0\n"
+/// Ends that one, asked first and then not (ten seconds and two by the clock: on a busy machine each look takes long), as long as it's what holds the lock; then starts another, if none has been.
+const AGAIN: str = "p=$$0\nfor s in TERM KILL; do\n  [ \"$$(holder)\" = \"$$p\" ] || break\n  kill -$$s -- -$$p 2>/dev/null || kill -$$s $$p 2>/dev/null\n  [ $$s = TERM ] && end=10 || end=2\n  end=$$(($$(date +%s) + end))\n  while [ $$(date +%s) -lt $$end ] && [ \"$$(holder)\" = \"$$p\" ]; do sleep 0.1; done\ndone\nb=\"$${BAUDE_BINS:-$$HOME/.local/bin}/baude-headless\"\nif [ -z \"$$(holder)\" ]; then\n  mkdir -p \"$$d\"\n  [ -x \"$$b\" ] || { echo \"$$d/host.log\" >&2; exit 1; }\n  set -m\n  \"$$b\" serve </dev/null >/dev/null 2>>\"$$d/host.log\" &\nfi\ni=0\nwhile [ $$i -lt 100 ]; do\n  h=$$(holder); [ -n \"$$h\" ] && [ \"$$h\" != \"$$p\" ] && exit 0\n  sleep 0.1; i=$$((i+1))\ndone\necho \"$$d/host.log\" >&2; exit 1\n"
+
+priv fn App.sh(mut a: App, tag: str, script: str, more: str) { a.call(.Frame, tag, .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${quoted(script)}${more}],\"cwd\":\"/\",\"stdin\":\"\"}") }
+
+fn App.here_silent(a: App) -> bool { if a.host_at(HERE) is .Some(i) { !a.hosts[i].off && !a.hosts[i].there() && a.hosts[i].why != "" } else { false } }
+
+/// When it's looked for next, 0 for not.
+fn App.wedge_due(a: App) -> u64 { if a.wedged.never || a.wedged.asked || a.wedged.restarting || a.wedged.failed != "" || !a.here_silent() { 0 } else { std.num.max<u64>(a.wedged.due, 1) } }
+
+fn App.wedge_tick(mut a: App) {
+    if !a.here_silent() { if a.wedged.due != 0 || a.wedged.pid != 0 { a.wedged = Wedged { never: a.wedged.never } }; return }
+    let due = a.wedge_due()
+    if due == 0 || a.now < due { return }
+    a.wedged.due = a.now + LOOK_MS
+    a.wedged.asked = true
+    a.sh("wedged look", "${HOLDER}${FIND}", "")
+}
+
+/// Restart It.
+pub fn App.restart_wedged(mut a: App) {
+    if a.wedged.pid == 0 || a.wedged.restarting { return }
+    a.wedged.restarting = true
+    a.wedged.failed = ""
+    a.sh("wedged again", "${HOLDER}${AGAIN}", ",\"${a.wedged.pid}\"")
+}
+
+/// What those said. True if it was one of them.
+pub fn App.wedge_said(mut a: App, r: Reply) -> bool {
+    if !r.tag.starts_with("wedged ") { return false }
+    let c = std.json.Cursor.new(r.body)
+    let ran = r.error == "" && node_at(c, "code") is .Some(_)
+    if r.tag == "wedged look" {
+        a.wedged.asked = false
+        // (nothing's run from a web page or a phone)
+        if !ran { a.wedged.never = true; return true }
+        if a.wedged.restarting || !a.here_silent() { return true }
+        let pid = try { std.num.parse_i64(text_at(c, "out").trim())? } catch { _ => 0 }
+        let was = a.wedged.pid
+        a.wedged.pid = if pid > 1 { pid.to_u64() } else { 0 }
+        if was != a.wedged.pid { a.listings += 1 }
+        return true
+    }
+    a.wedged.restarting = false
+    if !ran || num_at(c, "code") != 0.0 { a.wedged.failed = if ran { words.host_status.none_started(text_at(c, "err").trim()) } else { r.error.clone() } }
+    // (another's there: it connects by itself)
+    else { a.wedged.pid = 0 }
+    a.listings += 1
+    true
+}
+
+/// What's said of it over a chat's box, before anything else of its being away.
+fn App.wedge_line(a: App) -> Option<ChatLine> {
+    let w = a.wedged
+    if w.pid == 0 || !a.here_silent() { return .None }
+    if w.restarting { return .Some(ChatLine { kind: .HostAway, text: words.host_status.restarting("Daemon") }) }
+    .Some(ChatLine { kind: .HostAway, text: if w.failed != "" { words.hosts.restart_failed(w.failed) } else { words.hosts.wedged("Daemon", "${w.pid}") }, button: words.hosts.restart_wedged(), act: .RestartHost })
+}

@@ -1,0 +1,93 @@
+/// The other people who use Baude, as they're drawn: their colours and pictures, and who's in which chat now.
+namespace views
+
+/// Pictures asked for at once at most.
+const FACES_AT_ONCE: u64 = 4
+
+/// Someone's picture: asked for, the hosts asked this time round, how often it hasn't come, and when they're all asked again.
+struct Face { asked: bool = false, of: Vec<str> = [], tries: u32 = 0, next: u64 = 0 }
+
+/// What the app keeps of them.
+pub struct People { faces: Map<str, Face> = Map.new<str, Face>(), at: u64 = 0, due: u64 = 1 }
+
+/// The key of a picture in `s.kit.pictures`, by its hash: a changed one is another picture.
+pub fn face_key(hash: str) -> str { if hash == "" { "" } else { "person:${hash}" } }
+
+/// An operator by their id. `name`: what to call one nobody knows.
+pub fn Model.someone(s: Model, id: str, name: str = "") -> kit.Someone {
+    let o = s.app.operator(id) ?? wire.Operator {}
+    let called = if o.name.trim() != "" { o.name.trim().clone() } else if name != "" { name.clone() } else { words.operators.unknown_operator() }
+    kit.Someone { key: id.clone(), name: called, colour: kit.person_colour(id, o.color), photo: face_key(o.picture) }
+}
+
+/// Who else has this chat in front.
+pub fn Model.present(s: Model, host: str, chat: str) -> Vec<kit.Someone> {
+    let out: Vec<kit.Someone> = []
+    for p in s.app.people_in(host, chat) { out.push(s.someone(p.id, p.name)) }
+    out
+}
+
+/// Tells the hosts which chat you have in front: the one in the window that's in use.
+pub fn Model.tell_front(mut s: Model) {
+    let at: Option<client.Item> = .None
+    let open: Vec<client.Item> = []
+    for i in 0..s.windows.len() {
+        for x in s.sight(i) { if x.1.area is .Chat && x.1.id != "" { open.push(client.Item.of(x.1.host, x.1.id)) } }
+        if !s.windows[i].looked { continue }
+        for x in s.sight(i) { if at is .None && x.1.area is .Chat && x.1.id != "" { at = .Some(client.Item.of(x.1.host, x.1.id)) } }
+    }
+    s.app.looked_at(open, at)
+    s.app.at_front(at)
+}
+
+/// Asks for the pictures that aren't here. After each step of a window: nothing's looked at while nothing's changed.
+pub fn Model.ask_faces(mut s: Model) {
+    let now = s.app.now
+    if s.people.at == s.app.listings && (s.people.due == 0 || now < s.people.due) { return }
+    s.people.at = s.app.listings
+    s.people.due = 0
+    let going: u64 = 0
+    for f in s.people.faces.values_view() { if f.asked { going += 1 } }
+    let want: Vec<(str, str, str)> = []
+    for h in s.app.hosts {
+        if !(h.link is .Joined) || h.info.operator == "" { continue }
+        for o in h.info.mesh.operators {
+            if o.picture == "" || s.kit.pictures.known(face_key(o.picture)) || want.any(|w| w.2 == o.picture) { continue }
+            let f = s.people.faces.get_cloned_str(o.picture) ?? Face {}
+            if f.asked { continue }
+            // (a host has the pictures it's been given: their own first, then each that knows them in turn)
+            let ask: Vec<str> = []
+            for own in [true, false] { for x in s.app.hosts { if x.link is .Joined && (x.info.operator == o.id) == own && x.info.mesh.operators.any(|p| p.id == o.id) { ask.push(x.key.clone()) } } }
+            let next = ask.find_index(|k| !f.of.contains(k))
+            if next is .None && now < f.next { if s.people.due == 0 || f.next < s.people.due { s.people.due = f.next }; continue }
+            if going >= FACES_AT_ONCE { continue }
+            going += 1
+            want.push((ask[next ?? 0].clone(), o.id.clone(), o.picture.clone()))
+        }
+    }
+    if s.people.due != 0 { let due = s.people.due; s.wake_at(due) }
+    for w in want {
+        let f = s.people.faces.get_cloned_str(w.2) ?? Face {}
+        f.asked = true
+        if f.of.contains(w.0) { f.of = [] }
+        f.of.push(w.0.clone())
+        s.people.faces.insert(w.2.clone(), f)
+        let _ = s.app.ask(w.0, .Sidebar, At {}.tag("face ${w.2}"), wire.OperatorPicture { operator: w.1.clone() }.write())
+    }
+}
+
+/// One came, or is asked for again after a while, longer each time.
+pub fn Model.face_came(mut s: Model, hash: str, r: client.Reply) {
+    let now = s.app.now
+    let got = if r.op == "operator_picture" { wire.OperatorPictureReply.read(std.json.Cursor.new(r.body)) } else { wire.OperatorPictureReply {} }
+    let f = s.people.faces.get_cloned_str(hash) ?? Face {}
+    let tries = f.tries + 1
+    // (changed since it was asked for: its host's next word of them has the new one's hash)
+    let data = if got.hash == hash { got.picture.clone() } else { "" }
+    if data != "" { s.kit.pictures.put_base64(face_key(hash), data) }
+    let of = if r.op == "lost" { f.of.filter(|k| k != r.host) } else { f.of.clone() }
+    let next = if data != "" || r.op == "lost" { now } else { now + std.num.min<u64>(1000 << std.num.min<u32>(tries, 6).to_u64(), 60000) }
+    s.people.faces.insert(hash.clone(), Face { of, tries, next })
+    s.people.due = std.num.max<u64>(now, 1)
+    s.wake_at(now)
+}

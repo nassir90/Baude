@@ -1,0 +1,16 @@
+namespace kit.text.tests
+
+test "words are found whatever's a capital, in any alphabet, and at their own place" {
+    assert kit.text.has_words("The Light goes out", "light")
+    assert kit.text.has_words("light", "light") && !kit.text.has_words("ligh", "light")
+    assert kit.text.has_words("a LiLight", "light") && !kit.text.has_words("anything", "")
+    assert kit.text.has_words("Édith Ó Néill", kit.text.small("ÉDITH")) && kit.text.has_words("ПРИВЕТ, мир", kit.text.small("Привет"))
+    // (the capital İ has a small one of another length)
+    let odd = "İstanbul ÉTÉ"
+    assert kit.text.small(odd).len == odd.len && kit.text.small(odd).ends_with("été")
+    let p = kit.text.Prose.new("Say ÉDITH twice: édith.")
+    let _ = p.fit(400.0, look.Look.of(true), kit.text.Paper {}, kit.text.Names {})
+    let out: Vec<(kit.text.Place, kit.text.Place)> = []
+    p.find(kit.text.small("Édith"), mut out, 10)
+    assert out.len() == 2 && out[0].0.at == 4
+}

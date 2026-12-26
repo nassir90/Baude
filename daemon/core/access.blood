@@ -1,0 +1,141 @@
+/// Who may do what here, as it's kept and changed: access.json, and a line of access-log.jsonl for each change.
+namespace daemon.core
+
+fn take_access(mut h: daemon.Host) needs { daemon.Starting } {
+    let path = daemon.join(h.dir, "access.json")
+    let kept = try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { kind: .NotFound, .. } => "", _ => "not text" }
+    h.core.access.me = h.id.clone()
+    if grants_in(kept) is .Some(gs) {
+        h.core.access.grants = move gs
+        h.core.before = rules_before(kept)
+        if h.core.before != "" { return }
+        // (made so by a build that left the old rules only beside it)
+        h.core.before = rules_before(try { std.sys.Fs.read_text(daemon.join(h.dir, "access-before-operators.json"))? } catch { _ => "" })
+        if h.core.before != "" { h.keep(path, access_text(h)) }
+        return
+    }
+    // (one that's there and can't be read lets nobody in but its owner, till it's mended or set again: as no rules it'd be
+    // everybody's)
+    if kept != "" && !(daemon.js.parse(kept) ?? .Null).is_object() { return std.sys.Stdio.eprintln("access: $path can't be read: nobody else has access here") }
+    let known = daemon.mesh.known(h)
+    h.core.access.grants = grants_of_old(kept, known, h.now)
+    // (each chat's own rules become its shares as the chats are read)
+    h.core.old = .Some(Old.read(kept))
+    h.core.known = move known
+    h.core.before = rules_before(kept)
+    if kept != "" { h.keep(daemon.join(h.dir, "access-before-operators.json"), kept) }
+    h.keep(access_path(h), access_text(h))
+}
+
+fn access_path(h: daemon.Host) -> str { daemon.join(h.dir, "access.json") }
+
+/// The rules and groups a host from before operators kept in it, as fields ("" for none). They stay in the file beside the
+/// grants made of them: such a host, put back on this folder, reads a file with no rules as everything let to everybody.
+fn rules_before(kept: str) -> str {
+    if !daemon.is_json(kept) { return "" }
+    let c = daemon.cursor(kept)
+    let o = ""
+    for key in ["rules", "groups"] { if daemon.node_at(c, key) is .Some(v) { o.push(",\"$key\":${daemon.raw_of(v)}") } }
+    o
+}
+
+fn access_text(h: daemon.Host) -> str { daemon.pretty("{\"grants\":${daemon.js.line_of(given_json(h.core.access.grants))}${h.core.before}}") } // (untyped: the older host's rules go back as they were read, whatever is in them)
+
+/// What somebody had before a change that's being written, and that write's number.
+pub struct Giving { n: u64, who: str, was: Option<Given> }
+
+/// Somebody's level here set (No Access is one), or no longer said. If it can't be kept it's as it was (`unkept`), and
+/// `refusal` is what's answered ("": what's answered is about something else).
+fn put_grant(mut h: daemon.Host, who: str, level: Option<Level>, by: str, refusal: str) needs { daemon.Here } {
+    let was: Option<Given> = if h.core.access.grants.find_index(|g| g.who == who) is .Some(i) { .Some(h.core.access.grants[i].twin()) } else { .None }
+    h.core.access.grants.retain(|g| g.who != who)
+    if level is .Some(level) { h.core.access.grants.push(Given { who: who.clone(), level: level.name(), by: by.clone(), at: h.now }) }
+    let done = h.disk.done()
+    h.core.giving.retain(|g| g.n > done)
+    let text = access_text(h)
+    let n = h.must_put(.Whole { path: access_path(h), bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0, strict: true }, refusal)
+    h.core.giving.push(Giving { n, who: who.clone(), was: move was })
+    rules_changed(mut h)
+}
+
+/// A grant that couldn't be written was never given: that one's as it was, and the log hasn't it.
+pub fn unkept(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    h.core.log.retain(|l| !(l.from < n && l.upto >= n))
+    let .Some(i) = h.core.giving.find_index(|g| g.n == n) else { return }
+    let .Some(g) = h.core.giving.try_remove(i) else { return }
+    let Giving { who, was, .. } = move g
+    // (changed again since: it's that one's to go back to)
+    if h.core.giving.find_index(|l| l.who == who) is .Some(l) { h.core.giving[l].was = move was; return }
+    h.core.access.grants.retain(|x| x.who != who)
+    if move was is .Some(w) { h.core.access.grants.push(move w) }
+    h.keep(access_path(h), access_text(h))
+    rules_changed(mut h)
+}
+
+/// A change made, as the log has it ("" for null).
+pub struct Change {
+    pub id: str = ""
+    pub at: f64 = 0.0
+    pub by: str = ""
+    pub session: str = ""
+    pub title: str = ""
+    /// "" when it's whether only those a chat's shared with may use it.
+    pub who: str = ""
+    pub was: str = ""
+    pub now: str = ""
+    pub undoes: str = ""
+}
+
+fn or_null(s: str) -> str { if s == "" { "null" } else { wire.quoted(s) } }
+
+fn Change.line(c: Change) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", c.id)
+    f.num("at", c.at)
+    f.raw("by", or_null(c.by))
+    f.raw("session", or_null(c.session))
+    f.raw("title", or_null(c.title))
+    f.raw("who", or_null(c.who))
+    f.raw("was", or_null(c.was))
+    f.raw("now", or_null(c.now))
+    f.raw("undoes", or_null(c.undoes))
+    f.finish()
+}
+
+/// A change in the log, with the writes it hangs on: if one of those fails it wasn't made.
+pub struct Logged { from: u64 = 0, upto: u64 = 0, change: Change }
+
+/// `from`: how many writes there had been before the change; `after`: the file it's in.
+fn log_change(mut h: daemon.Host, from: u64, after: str, c: Change) needs { daemon.Here } {
+    h.core.log.push(Logged { from, upto: h.disk.asked, change: c.clone() })
+    h.put(.Line { path: daemon.join(h.dir, "access-log.jsonl"), line: c.line(), after: after.clone() })
+}
+
+/// Somebody who came by an invitation, or a machine that linked here over ssh (its user has a shell here anyway), given
+/// this level by name. One who has more keeps it.
+pub fn admit(mut h: daemon.Host, operator: str, level: Level, member: str, by: str) needs { daemon.Here } {
+    let who = if operator != "" { "operator:$operator" } else if member != "" { "machine:$member" } else { return }
+    let was = if h.core.access.grants.find_index(|g| g.who == who) is .Some(i) { h.core.access.grants[i].level.clone() } else { "" }
+    if was != "" && Level.of(was).has(level) { return }
+    let from = h.disk.asked
+    put_grant(mut h, who, .Some(level), by, "")
+    log_change(mut h, from, access_path(h), Change { id: daemon.new_id(), at: h.now, by: by.clone(), who, was, now: level.name() })
+}
+
+/// A machine unlinked: what its own id was given goes too, as another could come by the id.
+pub fn unlinked(mut h: daemon.Host, member: str, by: str) needs { daemon.Here } {
+    let who = "machine:$member"
+    let .Some(i) = h.core.access.grants.find_index(|g| g.who == who) else { return }
+    let was = h.core.access.grants[i].level.clone()
+    let from = h.disk.asked
+    put_grant(mut h, who, .None, by, "")
+    log_change(mut h, from, access_path(h), Change { id: daemon.new_id(), at: h.now, by: by.clone(), who, was })
+}
+
+/// Who may do what isn't as it was (or who this machine's owner is): agents with less round them than they'd now get are
+/// stopped, and everybody's told anew.
+pub fn rules_changed(mut h: daemon.Host) {
+    daemon.chats.hold(mut h)
+    h.info_changed()
+    h.changed()
+}

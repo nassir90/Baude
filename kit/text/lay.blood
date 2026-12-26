@@ -1,0 +1,536 @@
+/// Text laid out: words broken into lines, and where everything in them is. Nothing here needs a window, and nothing is drawn.
+namespace kit.text
+
+/// How a stretch of text looks. Sizes are points before Settings' Text size.
+@derive(Copy, Eq)
+pub struct Style {
+    pub size: f32 = look.BODY
+    pub face: u8 = look.SANS
+    pub color: ui.Color
+    /// Behind it, as inline code has.
+    pub bg: Option<ui.Color> = .None
+    pub under: bool = false
+    /// The line under it, where it isn't the letters' colour; `wave`: a wavy one.
+    pub line: Option<ui.Color> = .None
+    pub wave: bool = false
+    /// Seen, never copied, found or taken as a word: a name's logo, how many places it has.
+    pub extra: bool = false
+    pub strike: bool = false
+    /// Which of the caller's links it is, from 1.
+    pub link: u32 = 0
+    /// Not letters but a thing this wide, unscaled, that's never broken: a chip, a picture. The caller draws it: its pieces are those whose run says so.
+    pub atom: f32 = 0.0
+    /// How tall the thing is, when it's taller than the line.
+    pub tall: f32 = 0.0
+}
+
+/// A stretch of a text in one look, to byte `to`, from where the one before ends.
+@derive(Copy)
+pub struct Run { pub to: u64, pub style: Style }
+
+/// A text and its looks.
+pub struct Rich { pub text: str = "", pub runs: Vec<Run> = [] }
+
+pub fn Rich.plain(move text: str, style: Style) -> Rich { let to = text.len; Rich { text: move text, runs: [Run { to, style }] } }
+
+pub fn Rich.push(mut r: Rich, text: str, style: Style) {
+    if text.len == 0 { return }
+    r.text.push(text)
+    let n = r.runs.len()
+    if n > 0 && r.runs[n - 1].style == style && style.atom == 0.0 { r.runs[n - 1].to = r.text.len } else { r.runs.push(Run { to: r.text.len, style }) }
+}
+
+/// The look at byte `at`: what a caret there would type in.
+pub fn Rich.style_at(r: Rich, at: u64) -> Option<Style> {
+    let i = run_at(r.runs, at)
+    if i < r.runs.len() { .Some(r.runs[i].style) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub enum Align { Left, Center, Right }
+
+@derive(Copy)
+pub struct How {
+    /// Every line's height in points before Settings' Text size, to the nearest half; 0 is `look.Look.line` of the largest text on it.
+    pub line: f32 = 0.0
+    /// Lines as they were written, however long.
+    pub whole: bool = false
+    pub align: Align = .Left
+}
+
+/// Text in one look on one line.
+@derive(Copy)
+pub struct Piece {
+    pub run: u32
+    pub from: u32
+    pub to: u32
+    pub x: f32
+    pub w: f32
+    /// Some of its width is a guess.
+    pub rough: bool = false
+}
+
+@derive(Copy)
+pub struct Line {
+    pub from: u32
+    /// Where what's on it ends: before the line break, after the spaces it was wrapped at.
+    pub to: u32
+    /// Its pieces: from this one up to the next line's first.
+    pub first: u32
+    pub y: f32
+    pub h: f32
+    /// Where its letters stand, from its top.
+    pub base: f32
+    pub x: f32
+    /// How wide its letters are, without the spaces it was wrapped at.
+    pub w: f32
+    /// It ends in a line break, or is the last.
+    pub ends: bool
+    /// The widest so far, itself among them.
+    pub most: f32 = 0.0
+}
+
+pub struct Laid {
+    pub lines: Vec<Line> = []
+    pub pieces: Vec<Piece> = []
+    /// The widest line.
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// How much of the text it was laid from, for whoever keeps it as more comes: from here on it may be another.
+    pub of: u64 = 0
+}
+
+/// Where a pointer or a caret is: before byte `at`. Where a line was wrapped that's the end of one and the start of the next:
+/// `end` is the former.
+@derive(Copy, Eq)
+pub struct Spot { pub at: u64, pub end: bool = false }
+
+/// The run byte `at` is in.
+priv fn run_at(runs: Vec<Run>, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, runs.len())
+    while lo < hi { let mid = (lo + hi) / 2; if runs[mid].to <= at { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+/// Lines no wider than `width`.
+pub fn lay(r: Rich, width: f32, l: look.Look, how: How = How {}) -> Laid {
+    let out = Laid {}
+    let _ = relay(mut out, r, width, l, how, 0)
+    out
+}
+
+/// The same, keeping the lines before `keep` as they are: what's after them is all that changed. Gives back how many bytes
+/// it went over.
+pub fn relay(mut out: Laid, r: Rich, width: f32, l: look.Look, how: How, keep: u64) -> u64 {
+    let text: [u8] = r.text
+    let n = text.len()
+    let at: u64 = 0
+    if keep > 0 && keep <= out.lines.len() {
+        // From the line that was wrapped last: what follows may now fit on it.
+        let k = keep
+        at = if k < out.lines.len() { out.lines[k].from.to_u64() } else { n }
+        out.h = if k < out.lines.len() { out.lines[k].y } else { out.h }
+        out.pieces.truncate(if k < out.lines.len() { out.lines[k].first.to_u64() } else { out.pieces.len() })
+        out.lines.truncate(k)
+    } else { out.lines.clear(); out.pieces.clear(); out.h = 0.0 }
+    out.w = if out.lines.len() > 0 { out.lines[out.lines.len() - 1].most } else { 0.0 }
+    let went = n - at
+    if n == 0 {
+        let size = if r.runs.len() > 0 { r.runs[0].style.size } else { look.BODY }
+        let face = if r.runs.len() > 0 { r.runs[0].style.face } else { look.SANS }
+        let h = height(l, how, size)
+        out.lines.push(Line { from: 0, to: 0, first: 0, y: 0.0, h, base: h / 2.0 + l.ruler.drop(size * l.text, face), x: 0.0, w: 0.0, ends: true })
+        out.h = h
+        return 0
+    }
+    let limit = if how.whole { 1000000000.0f32 } else { std.num.max<f32>(width, 1.0) + 0.01 }
+    let run = run_at(r.runs, at)
+    let pen = l.ruler.pen(l.text, look.SANS)
+    let inked: u64 = r.runs.len() + 1
+    while at < n {
+        // One line: as far as it goes, then back to the last place it may be broken.
+        let from = at
+        let x: f32 = 0.0
+        let before: u32 = 0
+        let broken: u64 = 0
+        let ends = false
+        let i = from
+        let next = n
+        while i < n {
+            while run + 1 < r.runs.len() && r.runs[run].to <= i { run += 1 }
+            let st = r.runs[run].style
+            if text[i] == 10 { ends = true; next = i + 1; break }
+            if st.atom > 0.0 {
+                if i > from && breaks(before, THING) { broken = i }
+                let to = r.runs[run].to
+                if x + st.atom * l.text > limit && i > from { next = if broken > from { broken } else { i }; break }
+                x += st.atom * l.text
+                before = THING
+                i = to
+                continue
+            }
+            if inked != run { pen = l.ruler.pen(st.size * l.text, st.face); inked = run }
+            let g = l.ruler.next(pen, text, i, before)
+            let w = if g.cp == 9 { tab(x, l, st) } else { g.w }
+            if i > from && breaks(before, g.cp) { broken = i }
+            // Spaces hang over the edge; nothing else does.
+            if x + w > limit && i > from && g.cp != 32 && g.cp != 9 { next = if broken > from { broken } else { i }; break }
+            x += w
+            before = g.cp
+            i = g.to
+        }
+        if i >= n && !ends { next = n; ends = true }
+        close(mut out, r, l, how, from, if ends && next > from && text[next - 1] == 10 { next - 1 } else { next }, ends)
+        at = next
+        // (it went past where the line was broken)
+        if run > 0 && r.runs[run - 1].to > at { run = run_at(r.runs, at) }
+    }
+    // After a last line break there's one more line, with nothing on it.
+    if text[n - 1] == 10 && out.lines[out.lines.len() - 1].from.to_u64() < n { close(mut out, r, l, how, n, n, true) }
+    aside(mut out, width, how)
+    went
+}
+
+/// Its lines to the side they're said to stand at.
+fn aside(mut out: Laid, width: f32, how: How) {
+    if how.align != .Left {
+        for k in 0..out.lines.len() {
+            let room = (if how.whole { std.num.max<f32>(width, out.w) } else { width }) - out.lines[k].w
+            let by = std.num.max<f32>(if how.align is .Center { room / 2.0 } else { room }, 0.0) - out.lines[k].x
+            out.lines[k].x += by
+            let to = if k + 1 < out.lines.len() { out.lines[k + 1].first.to_u64() } else { out.pieces.len() }
+            for p in out.lines[k].first.to_u64()..to { out.pieces[p].x += by }
+        }
+    }
+}
+
+priv fn tab(x: f32, l: look.Look, st: Style) -> f32 {
+    let four = l.wide("    ", st.size, st.face)
+    if four <= 0.0 { return 0.0 }
+    (std.f32.floor(x / four + 0.01) + 1.0) * four - x
+}
+
+priv fn height(l: look.Look, how: How, size: f32) -> f32 { if how.line > 0.0 { std.f32.round(how.line * l.text * 2.0) / 2.0 } else { l.line(size) } }
+
+/// Puts bytes from..to on a line of their own.
+priv fn close(mut out: Laid, r: Rich, l: look.Look, how: How, from: u64, to: u64, ends: bool) {
+    let text: [u8] = r.text
+    let first = out.pieces.len()
+    // Where its letters end, before the spaces it was wrapped at.
+    let shown = to
+    while shown > from && (text[shown - 1] == 32 || text[shown - 1] == 9 || text[shown - 1] == 13) { shown -= 1 }
+    let run = std.num.min<u64>(run_at(r.runs, from), r.runs.len() - 1)
+    let x: f32 = 0.0
+    let ink: f32 = 0.0
+    let big: f32 = 0.0
+    let size: f32 = 0.0
+    let face = look.SANS
+    let tall: f32 = 0.0
+    let at = from
+    while at < to || (from == to && size == 0.0) {
+        while run + 1 < r.runs.len() && r.runs[run].to <= at { run += 1 }
+        let st = r.runs[run].style
+        if st.atom == 0.0 && st.size > size { size = st.size; face = st.face }
+        if at >= to { break }
+        let end = std.num.min<u64>(r.runs[run].to, to)
+        if st.atom > 0.0 {
+            out.pieces.push(Piece { run: run.to_u32(), from: at.to_u32(), to: end.to_u32(), x, w: st.atom * l.text })
+            x += st.atom * l.text
+            tall = std.num.max<f32>(tall, st.tall * l.text)
+            ink = x
+            at = end
+            continue
+        }
+        let pen = l.ruler.pen(st.size * l.text, st.face)
+        while at < end {
+            // Up to a tab, which stands alone.
+            let start = at
+            let w: f32 = 0.0
+            let rough = false
+            let before: u32 = 0
+            let tabbed = false
+            while at < end {
+                let g = l.ruler.next(pen, text, at, before)
+                if g.cp == 9 {
+                    if at > start { break }
+                    w = tab(x, l, st); at = g.to; tabbed = true
+                    break
+                }
+                w += g.w
+                if at < shown { ink = x + w }
+                before = g.cp; at = g.to
+                rough = rough || g.rough
+            }
+            out.pieces.push(Piece { run: run.to_u32(), from: start.to_u32(), to: at.to_u32(), x, w, rough })
+            x += w
+        }
+    }
+    if size == 0.0 { size = if tall > 0.0 { 0.0 } else { look.BODY } }
+    let h = if size > 0.0 { height(l, how, size) } else { 0.0 }
+    let base = h / 2.0 + l.ruler.drop(size * l.text, face)
+    // A thing taller than the line stands on its middle, and makes room for itself.
+    if tall > h { base += (tall - h) / 2.0; h = tall }
+    out.w = std.num.max<f32>(out.w, ink)
+    out.lines.push(Line { from: from.to_u32(), to: to.to_u32(), first: first.to_u32(), y: out.h, h, base, x: 0.0, w: ink, ends, most: out.w })
+    out.h += h
+}
+
+/// What an atom counts as among letters: a word.
+const THING: u32 = 0xfffc
+
+@derive(Copy, Eq)
+priv enum Kind { Space, Word, Digit, Open, Shut, Hyphen, Slash, Dash, Quote, Han, Small, Thing, Glue }
+
+priv fn kind(c: u32) -> Kind {
+    if c < 0x80 {
+        if c == 32 || c == 9 { return .Space }
+        if c >= 48 && c <= 57 { return .Digit }
+        return match c {
+            40 => .Open, 91 => .Open, 123 => .Open, 41 => .Shut, 93 => .Shut, 125 => .Shut, 45 => .Hyphen, 47 => .Slash, 124 => .Dash
+            34 => .Quote, 39 => .Quote, 33 => .Small, 63 => .Small, 44 => .Glue, 46 => .Glue, 58 => .Glue, 59 => .Glue, _ => .Word
+        }
+    }
+    if c == THING { return .Thing }
+    if c == 0xa0 || c == 0x202f || c == 0x2011 { return .Glue }
+    if c == 0x2013 || c == 0x2014 || c == 0xad { return .Dash }
+    if c == 0x2026 { return .Shut }
+    if c >= 0x2018 && c < 0x2020 { return .Quote }
+    if c >= 0x2000 && c < 0x200c { return .Space }
+    if c >= 0x1f000 && c < 0x1fc00 { return .Han }
+    if !look.wide(c) { return .Word }
+    match c {
+        0x3001 => .Small, 0x3002 => .Small, 0xff0c => .Small, 0xff0e => .Small, 0xff01 => .Small, 0xff1f => .Small, 0xff1a => .Small, 0xff1b => .Small
+        0x30fc => .Small, 0x3063 => .Small, 0x30c3 => .Small, 0x3083 => .Small, 0x3085 => .Small, 0x3087 => .Small, 0x30e3 => .Small, 0x30e5 => .Small, 0x30e7 => .Small
+        0x300d => .Small, 0x300f => .Small, 0x3011 => .Small, 0x3009 => .Small, 0x300b => .Small, 0xff09 => .Small
+        0x300c => .Open, 0x300e => .Open, 0x3010 => .Open, 0x3008 => .Open, 0x300a => .Open, 0xff08 => .Open
+        _ => .Han
+    }
+}
+
+/// Whether a line may be broken between these two, as Unicode's rules have it, near enough.
+priv fn breaks(a: u32, b: u32) -> bool {
+    if a == 0 { return false }
+    let (x, y) = (kind(a), kind(b))
+    if y is .Space { return false }
+    if x is .Space { return true }
+    if x is .Glue || y is .Glue || y is .Shut || y is .Small || y is .Slash || x is .Open || x is .Quote || y is .Quote { return false }
+    match x {
+        .Hyphen => !(y is .Digit | .Hyphen)
+        .Dash => true
+        .Slash => !(y is .Digit)
+        .Shut => y is .Han
+        .Small => true
+        .Han => true
+        .Thing => y is .Han
+        _ => y is .Han
+    }
+}
+
+/// How tall and wide what's laid out is, for boxes that hug it.
+pub fn Laid.size(d: Laid) -> ui.Size { ui.Size { w: d.w, h: d.h } }
+
+// ---- places in it
+
+/// The line at `y`: the first above them all, the last below.
+pub fn Laid.line_at(d: Laid, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.lines.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if d.lines[mid].y <= y { lo = mid } else { hi = mid } }
+    lo
+}
+
+/// The line a spot is on.
+pub fn Laid.line_of(d: Laid, s: Spot) -> u64 {
+    let (lo, hi): (u64, u64) = (0, d.lines.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if d.lines[mid].from.to_u64() <= s.at { lo = mid } else { hi = mid } }
+    if s.end && lo > 0 && d.lines[lo].from.to_u64() == s.at && !d.lines[lo - 1].ends { lo - 1 } else { lo }
+}
+
+/// The pieces on a line, from one up to another.
+pub fn Laid.pieces_of(d: Laid, line: u64) -> (u64, u64) {
+    (d.lines[line].first.to_u64(), if line + 1 < d.lines.len() { d.lines[line + 1].first.to_u64() } else { d.pieces.len() })
+}
+
+/// The gap between letters nearest to a point.
+pub fn Laid.spot(d: Laid, r: Rich, l: look.Look, x: f32, y: f32) -> Spot {
+    if d.lines.len() == 0 { return Spot { at: 0 } }
+    d.spot_on(r, l, d.line_at(y), x)
+}
+
+/// The same on one line, however far above or below it the point is.
+pub fn Laid.spot_on(d: Laid, r: Rich, l: look.Look, line: u64, x: f32) -> Spot {
+    let text: [u8] = r.text
+    let n = d.lines[line]
+    let (a, b) = d.pieces_of(line)
+    let at = n.to.to_u64()
+    for i in a..b {
+        let p = d.pieces[i]
+        if x >= p.x + p.w && i + 1 < b { continue }
+        let st = r.runs[p.run.to_u64()].style
+        if st.atom > 0.0 || text[p.from.to_u64()] == 9 {
+            at = if x < p.x + p.w / 2.0 { p.from } else { p.to }.to_u64()
+            break
+        }
+        let pen = l.ruler.pen(st.size * l.text, st.face)
+        let pos = p.x
+        let k = p.from.to_u64()
+        let before: u32 = 0
+        while k < p.to.to_u64() {
+            let g = l.ruler.next(pen, text, k, before)
+            if x < pos + g.w / 2.0 { break }
+            pos += g.w; before = g.cp; k = g.to
+        }
+        at = k
+        break
+    }
+    Spot { at, end: at == n.to.to_u64() && !n.ends }
+}
+
+/// The byte of the letter under a point; nothing past a line's end or outside the text.
+pub fn Laid.under(d: Laid, r: Rich, l: look.Look, x: f32, y: f32) -> Option<u64> {
+    if d.lines.len() == 0 || y < 0.0 || y >= d.h { return .None }
+    let line = d.line_at(y)
+    let (a, b) = d.pieces_of(line)
+    for i in a..b {
+        let p = d.pieces[i]
+        if x < p.x || x >= p.x + p.w { continue }
+        let st = r.runs[p.run.to_u64()].style
+        if st.atom > 0.0 { return .Some(p.from.to_u64()) }
+        let pen = l.ruler.pen(st.size * l.text, st.face)
+        let pos = p.x
+        let k = p.from.to_u64()
+        let before: u32 = 0
+        while k < p.to.to_u64() {
+            let g = l.ruler.next(pen, r.text, k, before)
+            if x < pos + g.w { return .Some(k) }
+            pos += g.w; before = g.cp; k = g.to
+        }
+    }
+    .None
+}
+
+/// Which link is under a point, 0 for none.
+pub fn Laid.link_at(d: Laid, r: Rich, x: f32, y: f32) -> u32 {
+    if d.lines.len() == 0 || y < 0.0 || y >= d.h { return 0 }
+    let (a, b) = d.pieces_of(d.line_at(y))
+    for i in a..b { let p = d.pieces[i]; if x >= p.x && x < p.x + p.w { return r.runs[p.run.to_u64()].style.link } }
+    0
+}
+
+/// How far along its line byte `at` is.
+pub fn Laid.x_of(d: Laid, r: Rich, l: look.Look, line: u64, at: u64) -> f32 {
+    let (a, b) = d.pieces_of(line)
+    let x = d.lines[line].x
+    for i in a..b {
+        let p = d.pieces[i]
+        if at >= p.to.to_u64() { x = p.x + p.w; continue }
+        if at <= p.from.to_u64() { return if at == p.from.to_u64() { p.x } else { x } }
+        let st = r.runs[p.run.to_u64()].style
+        if st.atom > 0.0 { return p.x }
+        return p.x + l.ruler.sum(r.text[p.from.to_u64()..at], st.size * l.text, st.face)
+    }
+    x
+}
+
+/// The caret before a spot: as tall as its line, no width of its own.
+pub fn Laid.caret(d: Laid, r: Rich, l: look.Look, s: Spot) -> ui.Rect {
+    if d.lines.len() == 0 { return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    let line = d.line_of(s)
+    ui.Rect.new(d.x_of(r, l, line, s.at), d.lines[line].y, 0.0, d.lines[line].h)
+}
+
+/// The start and the end of the line a spot is on, as it's wrapped.
+pub fn Laid.home(d: Laid, s: Spot) -> Spot { Spot { at: d.lines[d.line_of(s)].from.to_u64() } }
+
+pub fn Laid.end(d: Laid, r: Rich, s: Spot) -> Spot {
+    let n = d.lines[d.line_of(s)]
+    // Before the space it was wrapped at, where typing goes on on this line.
+    let at = n.to.to_u64()
+    if !n.ends && at > n.from.to_u64() && r.text.byte(at - 1) == 32 { return Spot { at: at - 1 } }
+    Spot { at, end: !n.ends }
+}
+
+/// A line up or down from a spot, kept to `x` as the caret was when it began to go up and down. None past the first or last line.
+pub fn Laid.beside(d: Laid, r: Rich, l: look.Look, s: Spot, down: bool, x: f32) -> Option<Spot> {
+    let line = d.line_of(s)
+    if down && line + 1 >= d.lines.len() || !down && line == 0 { return .None }
+    .Some(d.spot_on(r, l, if down { line + 1 } else { line - 1 }, x))
+}
+
+/// What a stretch covers, a box for each line it's on: a selection, a mark. An empty line in the middle of it is a sliver.
+pub fn Laid.boxes(d: Laid, r: Rich, l: look.Look, from: u64, to: u64) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    if to <= from || d.lines.len() == 0 { return out }
+    let i = d.line_of(Spot { at: from })
+    while i < d.lines.len() && d.lines[i].from.to_u64() < to {
+        let n = d.lines[i]
+        let x = if from > n.from.to_u64() { d.x_of(r, l, i, from) } else { n.x }
+        let past = to > n.to.to_u64()
+        let right = if past || to == n.to.to_u64() { n.x + n.w } else { d.x_of(r, l, i, to) }
+        // The line break is taken too: a little past the end shows it.
+        if past && n.ends { right = std.num.max<f32>(right, x) + 4.0 }
+        if right > x { out.push(ui.Rect.new(x, n.y, right - x, n.h)) }
+        i += 1
+    }
+    out
+}
+
+// ---- words and lines of the text itself
+
+/// The next place a caret may stand, and the one before.
+pub fn after(text: str, at: u64) -> u64 { if at >= text.len { text.len } else { std.text.next_grapheme(text, at) } }
+
+pub fn before(text: str, at: u64) -> u64 { if at == 0 { 0 } else { std.text.prev_grapheme(text, at) } }
+
+/// Letters, digits and _ are a word; spaces are a run; every other sign stands alone.
+priv fn sort(c: u32) -> u8 {
+    if c == 10 { 3 } else if c == 32 || c == 9 || c == 0xa0 { 0 }
+    else if (c >= 48 && c < 58) || (c >= 65 && c < 91) || (c >= 97 && c < 123) || c == 95 || c == 39 || c == 0x2019 || (c >= 0xaa && c < 0x2000 && c != 0xab && c != 0xb7 && c != 0xbb && c != 0xd7 && c != 0xf7) || look.wide(c) { 1 }
+    else { 2 }
+}
+
+/// The word at `at`: what a double press takes.
+pub fn word_at(text: str, at: u64) -> (u64, u64) {
+    let b: [u8] = text
+    if b.len() == 0 { return (0, 0) }
+    let i = if at >= b.len() { before(text, at) } else { std.text.floor_char_boundary(text, at) }
+    let of = sort(look.scalar(b, i).0)
+    // At a line's end it's the word before.
+    if of == 3 && i > 0 { let p = before(text, i); if sort(look.scalar(b, p).0) == 1 { i = p; of = 1 } }
+    if of == 3 { return (i, i) }
+    let from = i
+    let to = after(text, i)
+    if of == 2 { return (from, to) }
+    while from > 0 { let p = before(text, from); if sort(look.scalar(b, p).0) != of { break }; from = p }
+    while to < b.len() && sort(look.scalar(b, to).0) == of { to = after(text, to) }
+    // Quotes round a word aren't its own.
+    while of == 1 && to - from > 1 && b[from] == 39 { from += 1 }
+    while of == 1 && to - from > 1 && b[to - 1] == 39 { to -= 1 }
+    (from, to)
+}
+
+/// ⌥← and ⌥→: over spaces and signs, then over a word.
+pub fn word_before(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let i = at
+    while i > 0 { let p = before(text, i); if sort(look.scalar(b, p).0) == 1 { break }; i = p }
+    while i > 0 { let p = before(text, i); if sort(look.scalar(b, p).0) != 1 { break }; i = p }
+    i
+}
+
+pub fn word_after(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let i = at
+    while i < b.len() && sort(look.scalar(b, i).0) != 1 { i = after(text, i) }
+    while i < b.len() && sort(look.scalar(b, i).0) == 1 { i = after(text, i) }
+    i
+}
+
+/// The line of the text itself that `at` is on, without its line break: what a triple press takes.
+pub fn line_at(text: str, at: u64) -> (u64, u64) {
+    let b: [u8] = text
+    let from = std.num.min<u64>(at, b.len())
+    while from > 0 && b[from - 1] != 10 { from -= 1 }
+    let to = std.num.min<u64>(at, b.len())
+    while to < b.len() && b[to] != 10 { to += 1 }
+    (from, to)
+}

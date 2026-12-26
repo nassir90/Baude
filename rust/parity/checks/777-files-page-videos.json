@@ -1,7 +1,0 @@
-{
- "id": "777-files-page-videos",
- "rows": [],
- "feature": "Files shows a video's first frame on another host",
- "check": "Given a chat on another host whose folder has videos too big to be fetched unasked, when Files shows that folder as a gallery, then each video in view shows its first frame, with only a small part of each file fetched, at most three at a time. When the chat's reply shows a card of the same video, then the video is read once for both. When the host goes away before a frame has come, then the video's place stays waiting, and the frame shows once the host is back, with nothing pressed. When the host is too old to send part of a file, then a video small enough to be fetched unasked is fetched once for both, at most three at a time. When Files shows the folder as a list, then nothing is fetched until a video is pointed at, and its tooltip then shows the frame.",
- "gpui": "cargo test -p frontend-gpui --lib --features gpui,runtime-shaders remote_tree_only_asks; ONLY=PNG FILES=1 CARDS=\"VIDEO VIDEO\" rust/scenes/stream.sh VIDEO"
-}

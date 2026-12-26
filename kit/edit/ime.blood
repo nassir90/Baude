@@ -1,0 +1,202 @@
+/// What a platform's input method has to know of the box that has the keys: said in the frame itself, so a shell finds it there
+/// whichever area drew the box, and the app has nothing to pass on.
+namespace kit
+
+pub struct Typing {
+    pub id: ui.Id
+    /// The caret, in the window, and the selection's other end.
+    pub at: ui.Rect
+    pub other: ui.Rect
+    /// Goes up with every change of the text.
+    pub rev: u64
+    /// How long the whole text is.
+    pub size: u64
+    /// The text round the caret, from byte `base` of the box's. Nothing of a password's.
+    pub base: u64
+    pub text: str
+    /// What's selected and what's being composed, in bytes of `text`; the latter empty when nothing is.
+    pub from: u64
+    pub to: u64
+    pub mark_from: u64
+    pub mark_to: u64
+    /// Its spelling is to be looked at (`Edit.spelt` takes the answer).
+    pub spell: bool
+    pub masked: bool
+    pub lines: bool
+    /// A terminal: every key is its own, with what's held with it, and nothing typed stays in the platform's field.
+    pub raw: bool = false
+}
+
+const TYPING: str = "\u{2063}e"
+/// How far each way of the caret's line is told.
+const ROUND: u64 = 1500
+
+fn Edit.note(e: Edit, l: look.Look) -> str {
+    let r = e.caret_rect(l)
+    let o = if e.anchor == e.caret { r } else { e.rect_of(l, e.anchor, e.anchor > e.caret) }
+    let s = e.selection()
+    let line = kit.edit.line_from(e.text, s.from)
+    let base = if s.from - line > ROUND { let at = line + (s.from - line) / ROUND * ROUND - ROUND / 2; e.text.floor_char_boundary(at) } else { line }
+    let end = kit.edit.line_to(e.text, s.to)
+    end = e.text.floor_char_boundary(std.num.min(end, std.num.max(s.to, base) + ROUND))
+    let c = e.composing ?? Span { from: base, to: base }
+    let text = if e.shape.masked || end - base > ROUND * 4 { "" } else { e.text[base..end].clone() }
+    if text.len == 0 { base = s.from; end = s.from }
+    let to = std.num.max(std.num.min(s.to, end), base)
+    "${TYPING}${r.x},${r.y},${r.h},${o.x},${o.y},${o.h},${e.rev},${e.text.len},${base},${s.from - base},${to - base},${std.num.max(c.from, base) - base},${std.num.max(c.to, base) - base},${bit(e.rules.spell && !e.shape.masked)},${bit(e.shape.masked)},${bit(e.rules.lines)},${text}"
+}
+
+/// In a node of the caller's own that has the keys and takes them as they are, last in it: where its cursor is, on that node.
+/// `edits`: select all, cut and undo are its too.
+pub fn raw_typing<Msg>(mut v: ui.View<Msg>, at: ui.Rect, edits: bool = false) {
+    v.stack("typing", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 } }) { mut v => }
+    v.describe(0, "${TYPING}${at.x},${at.y},${at.h},${at.x},${at.y},${at.h},0,0,0,0,0,0,0,0,2,${bit(edits)},")
+}
+
+/// The same node, just closed: a text field to the platform, `name`d, with `said` in it. Its `on_input` comes after.
+pub fn raw_box<Msg>(mut v: ui.View<Msg>, key: str, name: str, said: str) {
+    let at = v.decl.bytes.len().to_u32()
+    v.describe(0, said)
+    labelled(mut v, v.scope_id().child(key), at, name)
+}
+
+/// The box that has the keys in what this window last drew.
+pub fn typing<Msg>(scene: ui.Scene<Msg>) -> Option<Typing> {
+    let decl = scene.slab.v.decl
+    for m in decl.marks {
+        if m.value_len < 4 { continue }
+        let from = m.value_at.to_u64()
+        let said = decl.bytes.view_of()[from..from + m.value_len.to_u64()]
+        if !std.bytes.starts_with(said, TYPING) { continue }
+        let parts = std.text.splitn(std.text.from_utf8_lossy(said[TYPING.len..said.len()]), ",", 17)
+        if parts.len() < 17 { continue }
+        let n: Vec<u64> = []
+        for i in 6..16 { n.push(try { std.num.parse_u64(parts[i])? } catch { _ => 0 }) }
+        let at: Vec<f32> = []
+        for i in 0..6 { at.push(try { std.num.parse_f32(parts[i])? } catch { _ => 0.0f32 }) }
+        let .Some(r) = scene.rect_of(decl.id[m.node.to_u64()]) else { continue }
+        return .Some(Typing {
+            id: decl.id[decl.parent[m.node.to_u64()].to_u64()], at: ui.Rect.new(r.x + at[0], r.y + at[1], 1.0, at[2]), other: ui.Rect.new(r.x + at[3], r.y + at[4], 1.0, at[5])
+            rev: n[0], size: n[1], base: n[2], text: parts[16].clone(), from: n[3], to: n[4], mark_from: n[5], mark_to: n[6], spell: n[7] == 1, masked: n[8] > 0, raw: n[8] == 2, lines: n[9] == 1 })
+    }
+    .None
+}
+
+/// The node `me`, whose value is at `at` of the frame's text, is a text field of that name.
+fn labelled<Msg>(mut v: ui.View<Msg>, me: ui.Id, at: u32, name: str) {
+    let from = v.decl.bytes.len().to_u32()
+    std.buf.push_str(mut v.decl.bytes.items, name)
+    let i = v.decl.marks.len()
+    while i > 0 {
+        i -= 1
+        if v.decl.marks[i].value_at == at && v.decl.id[v.decl.marks[i].node.to_u64()] == me { v.decl.marks[i].field_label = .Some((from, v.decl.bytes.len().to_u32() - from)); break }
+    }
+}
+
+/// Every box of ours in what this window last drew.
+pub fn boxes<Msg>(scene: ui.Scene<Msg>) -> Vec<ui.Id> {
+    let decl = scene.slab.v.decl
+    let out: Vec<ui.Id> = []
+    for m in decl.marks {
+        if m.field_label is .None { continue }
+        let id = decl.id[m.node.to_u64()]
+        let theirs = false
+        for f in scene.slab.v.fields { if f.id == id { theirs = true } }
+        if !theirs { out.push(id) }
+    }
+    out
+}
+
+/// A platform's own text field, unseen, holds `Typing.held()` for its keyboard to work on. What came of it since: what to give the box.
+@derive(Eq, Show)
+pub enum Typed {
+    Nothing
+    Enter
+    Text { text: str }
+}
+
+/// The text round the caret with the line break before it, when there's one, so it can be rubbed out.
+pub fn Typing.held(t: Typing) -> str { if t.base > 0 && !t.masked { "\n${t.text}" } else { t.text.clone() } }
+fn Typing.lead(t: Typing) -> u64 { if t.base > 0 && !t.masked { 1 } else { 0 } }
+fn Typing.place(t: Typing, i: u64) -> u64 { if i < t.lead() { t.base - 1 } else { t.base + i - t.lead() } }
+/// Where the selection is in that.
+pub fn Typing.pick(t: Typing) -> (u64, u64) { (t.from + t.lead(), t.to + t.lead()) }
+
+/// `was` with `from..to` selected has become `text`, its caret after what was put in. Offsets are `held`'s; `t` says where in the box that is.
+pub fn Typing.typed(t: Typing, was: str, from: u64, to: u64, text: str, anchor: u64, caret: u64) -> Typed {
+    if was == text {
+        let (a, b) = (std.num.min(anchor, caret), std.num.max(anchor, caret))
+        if (a == from && b == to) || t.masked { return .Nothing }
+        return .Text { text: "${INSTEAD}=${t.place(a)},${t.place(b)}${INSTEAD}" }
+    }
+    let most = std.num.min(was.len, text.len)
+    let end: u64 = 0
+    let after = text.len - std.num.min(text.len, std.num.max(anchor, caret))
+    while end < std.num.min(most, after) && was.byte(was.len - 1 - end) == text.byte(text.len - 1 - end) { end += 1 }
+    let start: u64 = 0
+    while start < most - end && was.byte(start) == text.byte(start) { start += 1 }
+    while start > 0 && !(was.is_char_boundary(start) && text.is_char_boundary(start)) { start -= 1 }
+    while end > 0 && !(was.is_char_boundary(was.len - end) && text.is_char_boundary(text.len - end)) { end -= 1 }
+    let put = text[start..text.len - end].clone()
+    let gone = was.len - end
+    if start == from && gone == to && put != "" { return if put == "\n" { .Enter } else { .Text { text: move put } } }
+    if t.masked { return if put != "" { .Text { text: move put } } else { .Text { text: instead(t.base + from - (gone - start), t.base + from, "") } } }
+    .Text { text: instead(t.place(start), t.place(gone), put) }
+}
+
+/// `from..to` of what's held is being composed, or nothing is any more: what to give the box.
+pub fn Typing.composes(t: Typing, from: u64, to: u64) -> str { if from < to && !t.masked { "${INSTEAD}_${t.place(from)},${t.place(to)}${INSTEAD}" } else { "${INSTEAD}_0,0${INSTEAD}" } }
+
+/// What a shell sends the box as if it were typed, when it's text to put in another's place (`from..to` of the box's bytes)...
+pub fn instead(from: u64, to: u64, text: str) -> str { "${INSTEAD}${from},${to}${INSTEAD}${text}" }
+
+/// ...or what's wrong in `from..to`, as the text was at `rev`: `from,to,1 for grammar,fix|fix` of each.
+fn Edit.spelt(mut e: Edit, said: str) -> bool {
+    let parts = said.split(";")
+    let head = numbers(parts[0])
+    if head.len() < 4 || head[0] != e.rev || head[1] != e.text.len { return false }
+    let (from, to) = (head[2], head[3])
+    let out: Vec<Slip> = []
+    for s in e.slips { if s.to <= from || s.from >= to { out.push(s.clone()) } }
+    let lines: Vec<kit.edit.Line> = if e.rules.markdown { kit.edit.read(e.text, .None) } else { [] }
+    for i in 1..parts.len() {
+        let f = std.text.splitn(parts[i], ",", 4)
+        if f.len() < 4 { continue }
+        let n = numbers("${f[0]},${f[1]}")
+        if n.len() < 2 || n[1] > e.text.len || n[0] >= n[1] { continue }
+        let s = Span { from: n[0], to: n[1] }
+        // The word that's being written isn't wrong yet.
+        if e.anchor == e.caret && e.caret == s.to && e.focused { continue }
+        if lines.len() > 0 && !e.prose(lines[kit.edit.line_at(lines, s.from)], s) { continue }
+        let fixes: Vec<str> = []
+        for w in f[3].split("|") { if w != "" { fixes.push(w.clone()) } }
+        out.push(Slip { from: s.from, to: s.to, grammar: f[2] == "1", fixes: move fixes })
+    }
+    out.sort_by({ (a: Slip, b: Slip) -> Ordering => a.from.cmp(b.from) })
+    e.slips = move out
+    true
+}
+
+/// What's wrong with the word at `at`, for its menu.
+pub fn Edit.slip_at(e: Edit, at: u64) -> Option<Slip> {
+    for s in e.slips { if s.from <= at && at <= s.to { return .Some(s.clone()) } }
+    .None
+}
+
+/// Puts one of its fixes there, to be undone by itself.
+pub fn Edit.fix(mut e: Edit, s: Slip, text: str) { e.replace_with(s.from, s.to, text) }
+
+/// Whether a word is one of the person's own: not in code, a link, a heading or a name.
+fn Edit.prose(e: Edit, l: kit.edit.Line, s: Span) -> bool {
+    if l.look is .Code | .Fence | .Head { .. } { return false }
+    for m in kit.edit.marks(e.text, l) { if m.from < s.to && s.from < m.to && m.kind is .Inline | .Link | .Mention | .Markup { return false } }
+    true
+}
+
+fn numbers(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in s.split(",") { out.push(try { std.num.parse_u64(p)? } catch { _ => { return [] } }) }
+    out
+}
+
+fn bit(on: bool) -> str { if on { "1" } else { "0" } }

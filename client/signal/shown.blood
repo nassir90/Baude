@@ -1,0 +1,257 @@
+/// What the page, the popovers and the links say of Signal's names, and what a press on one does. Rust's `signal/page.rs`, `links.rs`.
+namespace client.signal
+
+/// How a link looks.
+@derive(Copy, Eq)
+pub enum Look { Found, Several(u64), Pending, NotFound, Stale }
+
+/// A name's link in a reply.
+pub struct Link { pub surface: str, pub look: Look, pub tip: str = "", pub icon: str = "" }
+
+/// What a found name's link looks like.
+pub fn Ref.link(r: Ref, zone: client.Zone) -> Link {
+    let look: Look = match r.status { .Pending => .Pending, .NotFound => .NotFound, .Stale => .Stale, .Ambiguous => .Several(r.locations.len()), .Resolved => .Found }
+    Link { surface: r.surface.clone(), look, tip: r.said(zone), icon: if r.found() { r.icon() } else { "" } }
+}
+
+/// `#12` between backticks alone: too often a list's number.
+fn bare_issue(t: str) -> bool { t.len > 1 && t.byte(0) == 35 && all_of(t, 1, t.len, digit) }
+
+pub const SCHEME: str = "baude-ref:"
+
+/// A link's address: the name.
+pub fn address(surface: str) -> str { "${SCHEME}${percent(surface)}" }
+
+const HEX_UP: str = "0123456789ABCDEF"
+fn percent(t: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..t.len {
+        let b = t.byte(i)
+        if letter(b) || digit(b) || among(b, "-_.~/") { continue }
+        if i > from { out.push(t[from..i]) }
+        out.push("%${HEX_UP[(b >> 4).to_u64()..(b >> 4).to_u64() + 1]}${HEX_UP[(b & 15).to_u64()..(b & 15).to_u64() + 1]}")
+        from = i + 1
+    }
+    out.push(t[from..t.len])
+    out
+}
+
+/// The name a link is to.
+pub fn read_address(to: str) -> Option<str> {
+    if !to.starts_with(SCHEME) { return .None }
+    let name = ""
+    try { std.url.decode_segment(to[SCHEME.len..to.len], mut name)? } catch { _ => return .None }
+    if name == "" { .None } else { .Some(name) }
+}
+
+// ---- The page's list
+
+pub struct Row { pub surface: str, pub status: Status, pub line: str, pub tip: str }
+pub struct Group { pub kind: str, pub title: str, pub rows: Vec<Row> }
+pub struct Listing { pub summary: str = "", pub groups: Vec<Group> = [], pub not_found: Vec<str> = [] }
+
+/// The group it's listed in.
+fn Ref.group(r: Ref) -> str { if r.status == .Pending { "pending" } else if r.is_db() { "db" } else { r.kind.clone() } }
+
+/// A chat's names in groups. `want`: what's in the filter.
+pub fn listing(refs: Vec<Ref>, want: str, zone: client.Zone) -> Listing {
+    let w = want.trim().lower()
+    let all: Vec<Ref> = [r.clone() for r in refs if w == "" || r.surface.lower().contains(w) || r.canonical.lower().contains(w)]
+    let out = Listing {}
+    let says: Vec<str> = []
+    let (linked, several, looking, missing, stale) = (all.count(|r| r.status == .Resolved), all.count(|r| r.status == .Ambiguous), all.count(|r| r.status == .Pending), all.count(|r| r.status == .NotFound), all.count(|r| r.status == .Stale))
+    if linked > 0 { says.push(words.signal.linked("${linked}")) }
+    if several > 0 { says.push(words.signal.several("${several}")) }
+    if looking > 0 { says.push(words.signal.looking_up("${looking}")) }
+    if missing > 0 { says.push(words.signal.not_found("${missing}")) }
+    if stale > 0 { says.push(words.signal.stale("${stale}")) }
+    out.summary = std.text.join(says, " · ")
+    out.not_found = [r.surface.clone() for r in all if r.status == .NotFound]
+    let order: Vec<(str, str)> = [("pending", words.signal.looking_up_group())]
+    for k in KINDS { order.push((k.clone(), kind_words(k).1)); if k == "symbol" { order.push(("db", words.signal.database_tables())) } }
+    for (kind, title) in order {
+        let rows: Vec<Row> = [Row { surface: r.surface.clone(), status: r.status, line: r.line(zone), tip: r.said(zone) } for r in all if r.group() == kind]
+        if rows.len() > 0 { out.groups.push(Group { kind: kind.clone(), title: title.clone(), rows }) }
+    }
+    out
+}
+
+// ---- A name's card
+
+/// A line about a name: words, some bold, in the code font, dim, or a link.
+pub struct Bit { pub text: str, pub bold: bool = false, pub mono: bool = false, pub dim: bool = false, pub to: str = "" }
+
+fn plainly(text: str) -> Vec<Bit> { [Bit { text: text.clone() }] }
+fn dimly(text: str) -> Vec<Bit> { [Bit { text: text.clone(), dim: true }] }
+fn boldly(text: str) -> Vec<Bit> { [Bit { text: text.clone(), bold: true }] }
+
+/// `said` with what `mark` stands for in the code font.
+fn with_name(said: str, name: str) -> Vec<Bit> {
+    let (before, after) = cut(said, "\u{1}")
+    let out: Vec<Bit> = [Bit { text: before }, Bit { text: name.clone(), mono: true }]
+    if after != "" { out.push(Bit { text: after }) }
+    out
+}
+
+fn short_sha(t: str) -> str { t[0..std.num.min<u64>(t.len, 9)].clone() }
+
+/// What's worth saying of a commit, a branch, a pull request, a tool, a subagent type, a skill or an object, a line each.
+pub fn Ref.facts(r: Ref, zone: client.Zone) -> Vec<Vec<Bit>> {
+    let out: Vec<Vec<Bit>> = []
+    if r.status != .Resolved { return out }
+    let about = r.of("description")
+    if r.kind == "tool" {
+        if about != "" { out.push(plainly(about)) }
+        if r.has("permission") { out.push(plainly(if r.yes("permission") { words.signal_card.asks_yes() } else { words.signal_card.asks_no() })) }
+        match r.of("source") {
+            "anthropic" => {
+                let page = "https://code.claude.com/docs/en/tools-reference${if r.of("anchor") == "" { "" } else { "#${r.of("anchor")}" }}"
+                let types = if r.of("sdk") != "" && r.has("input") { words.signal_card.sdk_types(r.of("sdk")) } else { "" }
+                out.push([Bit { text: "${words.signal_card.claude_code(r.of("cli")).trim()}${types} · ", dim: true }, Bit { text: words.signal_card.docs(), to: page }])
+            }
+            "mcp" => out.push(dimly(words.signal_card.from_mcp(r.of("server"))))
+            _ => out.push(dimly(words.signal_card.no_schema()))
+        }
+        return out
+    }
+    if r.kind == "subagent" || r.kind == "skill" {
+        if about != "" { out.push(plainly(about)) }
+        if r.of("model") != "" { out.push([Bit { text: "${words.common.model()}: " }, Bit { text: r.of("model"), mono: true }]) }
+        if r.of("tools") != "" { out.push([Bit { text: "${words.lookup.tools()}: " }, Bit { text: r.of("tools"), mono: true }]) }
+        if r.yes("built_in") { out.push(dimly(words.signal_card.built_in())) }
+        return out
+    }
+    if r.kind == "k8s" && r.of("kind") != "" {
+        let line: Vec<Bit> = [Bit { text: r.of("kind"), bold: true }, Bit { text: " ${r.of("name")}", mono: true }]
+        if r.of("namespace") != "" { for b in with_name(words.signal_card.in_namespace("\u{1}"), r.of("namespace")) { line.push(b.clone()) } }
+        out.push(line)
+        return out
+    }
+    if r.kind == "commit" {
+        out.push(boldly(r.of("subject")))
+        if r.of("range") != "" { out.push(plainly(words.signal_card.commits_range(r.count("count").to_u64(), short_sha(r.of("range")), short_sha(r.of("sha"))))) }
+        out.push(plainly("${r.of("author")} · ${date_said(r.of("date"), zone)}"))
+        out.push(plainly(words.signal_card.changed("${r.count("added")}", "${r.count("removed")}", "${r.count("files")}")))
+        out.push(if r.of("url") == "" { plainly(words.signal_card.local_only()) } else { [Bit { text: words.signal_card.open_github(), to: r.of("url") }] })
+        if r.yes("rewritten") {
+            let line = plainly(words.signal_card.rewritten())
+            if r.of("successor") != "" { for b in with_name(words.signal_card.replaced_by("\u{1}"), short_sha(r.of("successor"))) { line.push(b.clone()) } }
+            out.push(line)
+        } else {
+            let on = r.each("branches")
+            for b in r.each("remotes") { on.push(b.clone()) }
+            let first = std.text.join([b.clone() for b in on[0..std.num.min<u64>(on.len(), 8)]], ", ")
+            if on.len() > 8 { out.push(plainly(words.git.on_branches_more(first, "${on.len() - 8}"))) } else if on.len() > 0 { out.push(plainly(words.git.on_branches(first))) }
+        }
+    }
+    if r.kind == "branch" && r.of("subject") != "" {
+        out.push(boldly(r.of("subject")))
+        out.push(with_name(words.signal_card.last_commit(date_said(r.of("date"), zone), "\u{1}"), short_sha(r.of("sha"))))
+        if r.has("ahead") { out.push(plainly(words.signal_card.ahead_behind("${r.count("ahead")}", "${r.count("behind")}", r.of("base")))) }
+        if r.of("upstream") != "" { out.push(plainly(words.signal_card.tracks(r.of("upstream")))) }
+        out.push(if r.of("url") == "" { plainly(words.signal_card.not_pushed()) } else { [Bit { text: words.signal_card.open_github(), to: r.of("url") }] })
+    }
+    if r.kind == "pr" {
+        out.push(boldly(if r.of("title") == "" { "#${r.count("number")}" } else { r.of("title") }))
+        if r.of("url") != "" { out.push([Bit { text: words.signal_card.open_github(), to: r.of("url") }]) }
+    }
+    out
+}
+
+/// Whether its facts say it all: no status line over them.
+pub fn Ref.told_by_facts(r: Ref) -> bool {
+    r.status == .Resolved && (r.kind == "commit" || r.kind == "branch" && r.of("subject") != "" || r.kind == "pr" || r.kind == "tool" || r.kind == "subagent" || r.kind == "skill" || r.of("context") != "")
+}
+
+pub const AS_IT_WAS: str = "As it was"
+
+/// A place in the popover's table: its logo, the file's name and line, what's there, and its folder. `was`: that place as
+/// it was read when the name was looked up, for one that has changed since.
+pub struct Place { pub was: bool = false, pub index: u64, pub icon: str, pub name: str, pub kind: str, pub folder: str, pub full: str }
+
+pub fn Ref.places(r: Ref, root: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    for i in 0..r.locations.len() {
+        let l = r.locations[i]
+        let path = if l.path.ends_with("/") { l.path[0..l.path.len - 1].clone() } else { l.path.clone() }
+        let icon = icon_for(r.kind, l.role)
+        out.push(Place {
+            index: i, icon: if icon == "" { "code" } else { icon }
+            name: "${last_name(path)}${if l.role == "folder" { "/" } else { "" }}${if l.line > 0 { ":${l.line}" } else { "" }}"
+            kind: if l.role == "file" || l.role == "folder" { "" } else { first_up(l.role) }
+            folder: "${folder_of(path)}${if l.note != "" { "  (${l.note})" } else { "" }}"
+            full: if l.path.starts_with("/") { l.path.clone() } else { "${root}/${l.path}" }
+        })
+        if r.status == .Stale && l.said != "" { let was = out[out.len() - 1].clone(); was.was = true; was.kind = AS_IT_WAS; out.push(was) }
+    }
+    out
+}
+
+/// "Read from committed content at 1a2b3c4 on main", where that's known.
+pub fn Ref.read_from(r: Ref) -> str {
+    if r.locations.len() == 0 || r.locations[0].state == "" { return "" }
+    let l = r.locations[0]
+    "${words.signal_card.read_from(l.state)}${if l.sha != "" { words.signal_card.read_from_at(short_sha(l.sha)) } else { "" }}${if l.branch != "" { words.signal_card.read_from_on(l.branch) } else { "" }}"
+}
+
+// ---- What a press does
+
+pub enum Click {
+    Nothing
+    /// The place of that number, where it is now.
+    Open(u64)
+    /// It's still being looked for: the popover that says so.
+    Lookup
+    /// The popover with its places.
+    Popover
+    /// A page on the web.
+    Url(str)
+    /// Its card on the Signal page.
+    Card
+    /// A branch's history, or a commit in it, on the Git page; another repository's folder.
+    Git(str, str, str)
+    /// Its table or column in Databases.
+    Schema
+    /// Kubernetes, at a context.
+    Cluster(str)
+}
+
+/// Where a commit or a branch is in Git: the branch, the commit, its repository's folder where it's another.
+pub fn Ref.in_git(r: Ref) -> (str, str, str) {
+    if r.kind == "commit" { return ("", r.of("sha"), r.of("repo")) }
+    let rev = r.of("ref")
+    for start in ["refs/heads/", "refs/remotes/"] { if rev.starts_with(start) { rev = rev[start.len..rev.len].clone() } }
+    (rev, "", r.of("repo"))
+}
+
+pub fn Ref.click(r: Ref) -> Click {
+    if r.status == .Pending { return .Lookup }
+    if r.has("db") { return .Schema }
+    let sure = r.status == .Resolved
+    if sure && r.kind == "pr" && r.of("url") != "" { return .Url(r.of("url")) }
+    if sure && (r.kind == "tool" || r.kind == "subagent" || r.kind == "skill") { return .Card }
+    if sure && (r.kind == "commit" || r.kind == "branch") { let (rev, sha, folder) = r.in_git(); return if rev == "" && sha == "" { .Card } else { .Git(rev, sha, folder) } }
+    if sure && r.of("context") != "" { return if r.yes("cluster_only") { .Popover } else { .Cluster(r.of("context")) } }
+    if r.is_db() && r.found() { return .Schema }
+    let one = sure && r.locations.len() == 1 && (r.kind == "file" || r.kind == "symbol" || r.kind == "constant" || r.kind == "config" || r.kind == "cli" || r.kind == "k8s") && !(r.kind == "k8s" && r.run_names().len() > 0)
+    if one { .Open(0) } else { .Popover }
+}
+
+/// The table and column its press opens in Databases.
+pub fn Ref.table(r: Ref) -> (str, str) {
+    if r.has("db") { return (r.db("table"), "") }
+    let name = code_name(r.surface)
+    for l in r.locations {
+        if l.role == "table" { return (name.1.clone(), "") }
+        if l.role == "column" { let (owner, rest) = cut(name.0, "."); return (if rest == name.1 { owner } else { "" }, name.1.clone()) }
+    }
+    ("", "")
+}
+
+/// What Copy gives for it: its file at its line where a press goes to one, a pull request's page, else the name.
+pub fn Ref.copied(r: Ref, root: str) -> str {
+    if r.kind == "pr" && r.status == .Resolved && r.of("url") != "" { return r.of("url") }
+    if r.click() is .Open(i) { let l = r.locations[i]; return if l.path.starts_with("/") { l.at() } else { "${root}/${l.at()}" } }
+    r.surface.clone()
+}

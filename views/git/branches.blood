@@ -1,0 +1,223 @@
+/// The branches to choose from and the pull requests the chat touches: a picker's list and the pull requests' names over the log,
+/// or a column beside it.
+namespace views.git
+
+/// A branch's row in the column, and the gap under it.
+const BRANCH: f32 = 34.0
+/// The same in the picker's list, as the other lists' (with the 2 between them).
+const LISTED: f32 = 32.0
+const FIND_H: f32 = 34.0
+
+/// A pull request's name as it's laid.
+struct PullLaid { lines: Vec<str>, h: f32 }
+
+/// Every name starts where the widest number leaves off.
+fn numbers_wide(l: look.Look, all: Vec<wire.PullInfo>) -> f32 {
+    let w: f32 = 0.0
+    for p in all { w = std.num.max<f32>(w, mark_wide(l, .Pull(p.clone()), true)) }
+    w
+}
+
+fn pulls_laid(l: look.Look, all: Vec<wire.PullInfo>, w: f32) -> Vec<PullLaid> {
+    let room = std.num.max<f32>(w - 16.0 - 6.0 - numbers_wide(l, all), 40.0)
+    let out: Vec<PullLaid> = []
+    for p in all { let lines = clamped(l, p.title, kit.TEXT, room, 3); let h = std.num.max<f32>(line_of(l), title_tall(l, lines.len())); out.push(PullLaid { lines, h }) }
+    out
+}
+
+/// The pull requests, each its number and its name: a press shows what it says in the dock.
+fn pulls(s: views.Model, at: views.At, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let all = k.view.shown_pulls()
+    let numbers = numbers_wide(l, all)
+    let docked: i64 = if k.view.pull is .Some(p) { p.pull.number } else { -1 }
+    let repo = if k.view.page is .Some(q) { q.repo.clone() } else { "" }
+    v.scroll("pulls", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        for i in 0..std.num.min<u64>(all.len(), k.pulls.len()) {
+            let p = all[i]
+            let on = p.number == docked
+            let st = v.style(ui.Style { radius: l.control(), bg: if on { .Some(picked_ink(l)) } else { .None }, hover_bg: if on { .None } else { .Some(hover_ink(l)) } })
+            v.row_ix(i, ui.Box { w: .Fixed(w), h: .Fixed(k.pulls[i].h), gap: 6.0, style: st, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.row("number", ui.Box { w: .Fixed(numbers), h: .Fixed(line_of(l)), align: .Center }) { mut v => pull_chip(s, at, p, "", mut v) }
+                title_of(l, mut v, "title", k.pulls[i].lines, w - 22.0 - numbers, kit.ink(l), look.SANS)
+            }
+            v.on_click(msg(at, .Pull(p.clone())))
+            kit.tip(l, s.kit, mut v, client.pull_title(p, repo))
+        }
+    }
+}
+
+/// The branch shown, over its list: a press shows another alone, one with Shift or ⌘ adds it or takes it off.
+fn picker(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (name, more, tip) = s.seats[s.seat(at)].git.view.picker()
+    let what = views.menu(at, .Git, "branches", "")
+    let fg = l.c.window_fg_color
+    let st = v.style(ui.Style { radius: l.control(7.0), bg: .Some(kit.glaze_on(l, ground(l), fg, if s.kit.shows(what) { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze_on(l, ground(l), fg, 0.12)) })
+    v.row("picker", ui.Box { w: .Fixed(w), h: .Fixed(line_of(l) + 5.0), gap: 6.0, align: .Center, style: st, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", .LinksBranch, 16.0, kit.ink(l))
+        let extra = if more > 0 { "+${more}" } else { "" }
+        let room = w - 18.0 - kit.icon_size(l, 16.0) * 2.0 - 12.0 - if more > 0 { std.f32.ceil(l.wide(extra, kit.TEXT)) + 6.0 } else { 0.0 }
+        exact(l, mut v, "name", kit.text.cut_middle(name, room, l, kit.TEXT, look.SANS_MEDIUM), kit.TEXT, kit.ink(l), look.SANS_MEDIUM)
+        if more > 0 { exact(l, mut v, "more", extra, kit.TEXT, muted(l)) }
+        v.space()
+        kit.icon(l, mut v, "down", .PanDown, 16.0, kit.ink(l))
+    }
+    v.on_click(.Kit(.Wake))
+    kit.opens(s.kit, mut v, what, .Button)
+    kit.tip(l, s.kit, mut v, tip)
+}
+
+/// The branches as the list has them: those shown first.
+fn picked_first(all: Vec<client.GitBranchRow>) -> (Vec<client.GitBranchRow>, u64) {
+    let out: Vec<client.GitBranchRow> = []
+    for b in all { if b.picked { out.push(b.clone()) } }
+    let n = out.len()
+    for b in all { if !b.picked { out.push(b.clone()) } }
+    (out, n)
+}
+
+fn branch_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let g = room_of(s, at)
+    let (all, n) = picked_first(s.seats[s.seat(at)].git.view.branches())
+    let w = picker_wide(g)
+    m.roomy = true
+    m.least = w
+    m.most = w
+    m.hang = .Left
+    m.search = words.git.search_branches()
+    for i in 0..all.len() {
+        if i == n && n > 0 { m.line() }
+        let b = all[i]
+        m.add(kit.Item<views.Msg> { own: b.rev.clone(), h: LISTED, on: b.picked, words: b.label.clone(), tip: b.tip.clone(), msg: .Some(msg(at, .Branch(b.rev.clone(), false))), also: .Some(msg(at, .Branch(b.rev.clone(), true))) })
+    }
+}
+
+/// The picker's width: all the line's but its two buttons', or in a roomier page enough for a name.
+fn picker_wide(g: Room) -> f32 { if g.roomy { 240.0 } else { std.num.max<f32>(g.w - END - 108.0, 120.0) } }
+
+/// What a branch's row says: its name, the chat's own marked, how far it is from what it tracks.
+fn branch_words(l: look.Look, mut v: ui.View<views.Msg>, b: client.GitBranchRow, w: f32, size: f32) {
+    let ahead = if b.ahead > 0 { "↑${b.ahead}" } else { "" }
+    let behind = if b.behind > 0 { "↓${b.behind}" } else { "" }
+    let ends: f32 = 0.0
+    if b.mine { ends += kit.icon_size(l, kit.SMALL) + 8.0 }
+    for t in [ahead.clone(), behind.clone()] { if t != "" { ends += std.f32.ceil(l.wide(t, kit.SMALL)) + 8.0 } }
+    v.row("words", ui.Box { w: .Fixed(w), h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        exact(l, mut v, "name", cut_end(l, b.label, size, w - ends), size, kit.ink(l))
+        v.space()
+        if b.mine { kit.icon(l, mut v, "mine", .LinksSpark, kit.SMALL, chat_ink(l)) }
+        if ahead != "" { exact(l, mut v, "ahead", ahead, kit.SMALL, l.c.diff_added) }
+        if behind != "" { exact(l, mut v, "behind", behind, kit.SMALL, muted(l)) }
+    }
+}
+
+// ---- the column
+
+/// The branches the column's search finds.
+fn found(s: views.Model, at: views.At) -> (Vec<client.GitBranchRow>, u64) {
+    let k = s.seats[s.seat(at)].git
+    let want = std.text.lower(k.find.text.trim())
+    picked_first(k.view.branches().filter(|b| want == "" || std.text.lower(b.label).contains(want)))
+}
+
+/// The branches, and under them the pull requests with their names.
+fn column(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    let w = g.side - GRIP
+    if w <= 0.0 { return }
+    let tall = g.h - 16.0
+    let under = column_pulls(s, at, g)
+    let shown: f32 = if under > 0.0 { under + GRIP } else { 0.0 }
+    v.col("column", ui.Box { w: .Fixed(w), h: .Fixed(g.h), pad: ui.Insets { left: 8.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+        v.col("branches", ui.Box { h: .Fixed(std.num.max<f32>(tall - shown, 0.0)), gap: 4.0 }) { mut v =>
+            find_box(s, at, w - 8.0, mut v)
+            let (all, n) = found(s, at)
+            v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0..all.len() {
+                    if i == n && n > 0 { v.col("rule", ui.Box { pad: ui.Insets.xy(0.0, 3.0) }) { mut v => v.rect("line", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(on_page(l, l.c.borders, 1.0)) }) }) } }
+                    branch_row(s, at, all[i], w - 8.0, k.lit == .Some(i), mut v)
+                }
+            }
+        }
+        if k.pulls.len() > 0 { grip(s, at, mut v, .Pulls, w - 8.0); pulls(s, at, w - 8.0, under, mut v) }
+    }
+}
+
+/// How tall the pull requests are in the column.
+fn column_pulls(s: views.Model, at: views.At, g: Room) -> f32 {
+    let all: f32 = 0.0
+    for p in s.seats[s.seat(at)].git.pulls { all += p.h }
+    if all == 0.0 { return 0.0 }
+    let room = g.h - 16.0 - GRIP
+    match share(s, at, .Pulls) { .Some(x) => std.f32.round(x * room), .None => std.num.min<f32>(all, std.f32.round(room * 0.5)) }
+}
+
+fn branch_row(s: views.Model, at: views.At, b: client.GitBranchRow, w: f32, lit: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let bg: Option<ui.Color> = if lit { .Some(if b.picked { kit.glaze_on(l, picked_ink(l), l.c.window_fg_color, 0.1) } else { hover_ink(l) }) } else if b.picked { .Some(picked_ink(l)) } else { .None }
+    let st = v.style(ui.Style { radius: l.control(), bg, hover_bg: if b.picked { .None } else { .Some(hover_ink(l)) } })
+    v.row_bytes(std.bytes.of_str(b.rev).view_of(), ui.Box { w: .Fixed(w), h: .Fixed(BRANCH), align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => branch_words(l, mut v, b, w - 20.0, 13.0) }
+    let rev = b.rev.clone()
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, .. } => if button is .Left { .Send(msg(at, .Branch(rev.clone(), e.mods.shift || e.mods.ctrl || e.mods.cmd))) } else { .Pass }
+        .Key { key, .. } => if key == .Enter || key == .Space { .Send(msg(at, .Branch(rev.clone(), e.mods.shift || e.mods.ctrl || e.mods.cmd))) } else { .Pass }
+        _ => .Pass
+    } }
+    v.describe(0, b.label)
+    kit.tip(l, s.kit, mut v, b.tip)
+}
+
+/// A key of the column's search: the arrows and Page keys move what's lit, Enter shows that branch alone, with ⌘ or Ctrl beside the others.
+fn branch_key(mut s: views.Model, at: views.At, e: ui.InputEvent) -> bool {
+    let .Key { key, .. } = e.kind else { return false }
+    if e.mods.shift || e.mods.opt { return false }
+    let ours = match key { .Up | .Down | .PageUp | .PageDown | .Enter => true, _ => false }
+    if !ours { return false }
+    let i = s.seat(at)
+    let (all, _) = found(s, at)
+    if key is .Enter {
+        let .Some(n) = s.seats[i].git.lit else { return true }
+        if n >= all.len() { return true }
+        let rev = all[n].rev.clone()
+        s.seats[i].git.view.pick_branch(rev, e.mods.cmd || e.mods.ctrl)
+        // (those shown come first: it's gone to where it is now)
+        s.seats[i].git.lit = found(s, at).0.find_index(|b| b.rev == rev)
+    } else { s.seats[i].git.lit = kit.lit_by(s.seats[i].git.lit, all.len(), key) }
+    s.seats[i].git.reveal = true
+    s.touch(.Git)
+    true
+}
+
+/// The branch a key has just lit, brought into sight. True when the list moved.
+fn branch_seen(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    if !s.seats[i].git.reveal { return false }
+    s.seats[i].git.reveal = false
+    let .Some(n) = s.seats[i].git.lit else { return false }
+    let (_, first) = found(s, at)
+    let y = n.to_f32() * (BRANCH + 2.0) + if first > 0 && n >= first { 9.0 } else { 0.0 }
+    kit.bring_row(mut w, views.place(at, .Git).child("page").child("column").child("branches").child("list"), y, BRANCH, t_ns)
+}
+
+fn find_box(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let e = s.seats[s.seat(at)].git.find
+    let st = v.style(ui.Style { radius: l.card(8.0), bg: .Some(kit.glaze_on(l, ground(l), l.c.window_fg_color, 0.1)) })
+    v.row("find", ui.Box { w: .Fixed(w), h: .Fixed(FIND_H), gap: 4.0, align: .Center, style: st, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "glass", .SystemSearch, 16.0, muted(l))
+        e.draw(mut v, l, "search", words.git.search_branches(), { move ev => msg(at, .Find(move ev)) })
+    }
+}
+
+/// The search's box for its width.
+fn find_fits(mut s: views.Model, i: u64, w: f32) {
+    let l = s.look.clone()
+    let want = kit.edit.Shape { width: std.num.max<f32>(w - 24.0 - kit.icon_size(l, 16.0), 20.0), size: kit.TEXT, pad_x: 2.0, pad_y: std.f32.round((FIND_H - l.line(kit.TEXT)) / 2.0), least: FIND_H, most: FIND_H, ground: .Some(kit.glaze_on(l, ground(l), l.c.window_fg_color, 0.1)) }
+    if s.seats[i].git.find.shape == want { return }
+    s.seats[i].git.find.rules = kit.Rules { lines: false, enter: .Sends, leaves: true, mac: l.mac }
+    s.seats[i].git.find.shape = want
+    s.seats[i].git.find.fit(l)
+}

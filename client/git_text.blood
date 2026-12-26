@@ -1,0 +1,313 @@
+/// What the Git page says of what it's read: marks, tooltips, titles, where a branch stands, who made what.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum GitRefKind { Head, Local, Remote, Tag }
+
+/// A mark before a commit's title: a pull request from a branch at it, or a branch or tag.
+pub enum GitMark { Pull(wire.PullInfo), Ref(str, GitRefKind) }
+
+/// A name's longest before it's cut in the middle.
+pub const CHIP_CHARS: u64 = 24
+
+/// 12400 as "12,400".
+pub fn grouped(n: i64) -> str {
+    let s = "${n}"
+    let out = ""
+    for i in 0..s.len { if i > 0 && (s.len - i) % 3 == 0 && s.byte(i - 1) != '-' { out.push(",") }; out.push(s[i..i + 1]) }
+    out
+}
+
+/// A time in full, as the Git page has it: 00:00 Mon 4th May 2020.
+pub fn full_time(at: i64, z: Zone) -> str {
+    let m = z.moment(at.to_f64())
+    "${m.clock(true)} ${std.time.weekday_short(std.time.weekday(m.date))} ${words.time.day_of_month(m.date.day.to_u64())} ${std.time.month_long(m.date.month)} ${m.date.year}"
+}
+
+priv fn letter_starts(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.len { if s.byte(i) & 0xc0 != 0x80 { out.push(i) } }
+    out
+}
+
+/// A long name cut in the middle: its start and end are what tell branches apart.
+pub fn middle_cut(name: str, most: u64) -> str {
+    let at = letter_starts(name)
+    if at.len() <= most { return name.clone() }
+    "${name[0..at[most / 2 - 1]]}…${name[at[at.len() - (most - most / 2)]..name.len]}"
+}
+
+/// The remote a ref's on and its branch there (origin/main), if it's a remote's.
+priv fn remote_of(name: str) -> Option<(str, str)> {
+    if name.starts_with("origin/") { return .Some(("origin", name[7..name.len].clone())) }
+    if name.starts_with("upstream/") { return .Some(("upstream", name[9..name.len].clone())) }
+    .None
+}
+
+/// A ref as git's log names it (HEAD -> main, origin/main, tag: v1): its name and what it is.
+priv fn ref_named(r: str) -> (str, GitRefKind) {
+    if r.starts_with("tag: ") { (r[5..r.len].clone(), .Tag) }
+    else if r.starts_with("HEAD -> ") { (r[8..r.len].clone(), .Head) }
+    else if r.starts_with("HEAD") { (r.clone(), .Head) }
+    else if remote_of(r) is .Some(_) { (r.clone(), .Remote) }
+    else { (r.clone(), .Local) }
+}
+
+/// The pull request from the branch a ref names (its local name, or a remote's copy's), the latest where there are several.
+pub fn pull_at(prs: Vec<wire.PullInfo>, r: str) -> Option<wire.PullInfo> {
+    let (name, kind) = ref_named(r)
+    if kind is .Tag || name == "HEAD" { return .None }
+    if remote_of(name) is .Some(x) { name = x.1.clone() }
+    if name == "" { return .None }
+    let got: Option<wire.PullInfo> = .None
+    let best: i64 = -1
+    for p in prs { if p.head == name && p.number > best { best = p.number; got = .Some(p.clone()) } }
+    got
+}
+
+/// A commit's marks: its branches' pull requests (once each), then the checkout's branch, others here, the remotes' and
+/// tags. A remote's copy of a branch marked here is only its remote (origin); its HEAD goes unsaid beside a branch of it.
+pub fn git_marks(refs: Vec<str>, prs: Vec<wire.PullInfo>) -> Vec<GitMark> {
+    let out: Vec<GitMark> = []
+    let seen: Vec<i64> = []
+    let named: Vec<(str, GitRefKind)> = []
+    for r in refs {
+        if pull_at(prs, r) is .Some(p) { if !seen.contains(p.number) { seen.push(p.number); out.push(.Pull(p.clone())) } }
+        named.push(ref_named(r))
+    }
+    let branched = named.any({ n => remote_of(n.0) is .Some(x) && x.1 != "HEAD" })
+    let kinds: Vec<GitRefKind> = [.Head, .Local, .Remote, .Tag]
+    for kind in kinds {
+        for n in named {
+            if n.1 != kind { continue }
+            let text = middle_cut(n.0, CHIP_CHARS)
+            if kind is .Remote && remote_of(n.0) is .Some(x) {
+                if x.1 == "HEAD" && branched { continue }
+                if named.any({ h => (h.1 is .Head || h.1 is .Local) && h.0 == x.1 }) { text = x.0.clone() }
+            }
+            out.push(.Ref(text, kind))
+        }
+    }
+    out
+}
+
+/// A title's pull request apart from its words: "#12 A feature" is (#12, A feature).
+pub fn title_number(title: str) -> (str, str) {
+    if title.len < 4 || title.byte(0) != '#' { return ("", title.clone()) }
+    let i: u64 = 1
+    while i < title.len && title.byte(i) >= '0' && title.byte(i) <= '9' { i += 1 }
+    if i == 1 || i + 1 >= title.len || title.byte(i) != ' ' { return ("", title.clone()) }
+    (title[0..i].clone(), title[i + 1..title.len].clone())
+}
+
+/// The pull requests a chat touches: those from the branches it worked on and those it opened, the latest first, then
+/// those its replies name, the last named first.
+pub fn touched_pulls(prs: Vec<wire.PullInfo>, repo: str, heads: Vec<str>, opened: Vec<i64>, links: Vec<wire.PullLink>) -> Vec<wire.PullInfo> {
+    let out: Vec<wire.PullInfo> = []
+    for p in prs { if (opened.contains(p.number) || p.head != "" && heads.contains(p.head)) && !out.any({ x => x.number == p.number }) { out.push(p.clone()) } }
+    out.sort_by({ a, b => b.number.cmp(a.number) })
+    let ours = std.text.lower(repo)
+    for i in 0..links.len() {
+        let l = links[links.len() - 1 - i]
+        if l.repo != "" && std.text.lower(l.repo) != ours || out.any({ x => x.number == l.number }) { continue }
+        if prs.find_index({ p => p.number == l.number }) is .Some(n) { out.push(prs[n].clone()) }
+    }
+    out
+}
+
+/// Where a pull request stands, said.
+pub fn pull_state(state: str) -> str {
+    if state == "open" { words.common.open() }
+    else if state == "draft" { words.references.pr_draft() }
+    else if state == "changes" { words.references.pr_changes_requested() }
+    else if state == "merged" { words.references.pr_merged() }
+    else if state == "closed" { words.references.pr_closed_unmerged() }
+    else { "" }
+}
+
+priv fn said_with(parts: Vec<str>, by: str) -> str {
+    let out = ""
+    for p in parts { if p != "" { if out != "" { out.push(by) }; out.push(p) } }
+    out
+}
+
+/// A pull request's tooltip: owner/name#12 · where it stands · its name.
+pub fn pull_title(p: wire.PullInfo, repo: str) -> str { said_with(["${repo}#${p.number}", pull_state(p.state), p.title.clone()], " · ") }
+
+priv fn many(n: i64) -> u64 { std.num.max<i64>(n, 0).to_u64() }
+
+/// 2 commits ahead, 1 commit behind (either left out at 0; nothing at all if both are).
+pub fn ahead_behind(ahead: i64, behind: i64) -> str {
+    said_with([if ahead > 0 { words.git.ahead(many(ahead)) } else { "" }, if behind > 0 { words.git.behind(many(behind)) } else { "" }], ", ")
+}
+
+priv fn stands(ahead: i64, behind: i64) -> str { let t = ahead_behind(ahead, behind); if t == "" { words.git.up_to_date() } else { t } }
+
+/// What a branch tracks and where it stands beside it, "" if it tracks none.
+pub fn branch_tracks(b: wire.Branch) -> str {
+    if b.upstream == "" { return "" }
+    words.git.tracks(b.upstream, if b.gone { words.git.gone_from_remote() } else { stands(b.ahead, b.behind) })
+}
+
+priv fn sha_start(sha: str, n: u64) -> str { sha[0..std.num.min<u64>(sha.len, n)].clone() }
+
+/// The branch one came from, at which commit, and where it stands beside it.
+pub fn came_from(p: wire.GitParent) -> str { words.git.from_branch(p.name, sha_start(p.base, 7), stands(p.ahead, p.behind)) }
+
+/// A branch's tooltip: its name in full, and what it tracks.
+pub fn branch_tip(b: wire.Branch) -> str { said_with([b.label.clone(), branch_tracks(b)], "\n") }
+
+/// "+12 −3", a side with none left out.
+pub fn delta_said(added: i64, removed: i64) -> str {
+    said_with([if added > 0 { words.git.added(grouped(added)) } else { "" }, if removed > 0 { words.git.removed(grouped(removed)) } else { "" }], " ")
+}
+
+/// "with Claude and Bo Sample".
+pub fn made_with(co: Vec<wire.GitWho>) -> str {
+    if co.len() == 0 { return "" }
+    let last = co[co.len() - 1].name.clone()
+    if co.len() == 1 { return words.git.with_one(last) }
+    let rest = ""
+    for i in 0..co.len() - 1 { if i > 0 { rest.push(", ") }; rest.push(co[i].name) }
+    words.git.with_several(rest, last)
+}
+
+/// An author, and who they made it with.
+pub fn together(author: str, co: Vec<wire.GitWho>) -> str { said_with([author.clone(), made_with(co)], " ") }
+
+/// A log row's tooltip: its sha and title, its own subject under a pull request's name, what in the chat made it, who and
+/// how much, when in full, and what names it.
+pub fn commit_tip(c: wire.Commit, made: Option<wire.GitMade>, z: Zone) -> str {
+    let much = if c.files > 0 { said_with([delta_said(c.added, c.removed), words.git.in_files(many(c.files))], " ") } else { "" }
+    said_with([
+        "${sha_start(c.sha, 9)} · ${c.title}",
+        if c.title != c.subject { c.subject.clone() } else { "" },
+        match made { .Some(m) => words.git.made_by_chat(m.subject), .None => "" },
+        said_with([together(c.author, c.co), much], " · "),
+        full_time(c.at, z),
+        said_with(c.refs.clone(), ", "),
+    ], "\n")
+}
+
+priv fn ends_in(line: str, email: str) -> bool {
+    let l = std.text.lower(std.text.trim(line))
+    l.ends_with("<${std.text.lower(email)}>")
+}
+
+priv fn all_dashes(l: str) -> bool { for i in 0..l.len { if l.byte(i) != '-' { return false } }; true }
+
+priv fn co_line(l: str, pictured: Vec<wire.GitWho>) -> bool { std.text.lower(std.text.trim(l)).starts_with("co-authored-by:") && pictured.any({ w => w.email != "" && ends_in(l, w.email) }) }
+
+/// A commit's message without the Co-Authored-By lines of those pictured with it, nor the rule GitHub puts over them.
+pub fn without_co(message: str, pictured: Vec<wire.GitWho>) -> str {
+    let lines = std.text.lines(message)
+    let rule: Option<u64> = .None
+    let first = lines.find_index({ l => co_line(l, pictured) })
+    if first is .Some(n) {
+        let i = n
+        while i > 0 && std.text.trim(lines[i - 1]) == "" { i -= 1 }
+        if i > 1 && lines[i - 1].len > 2 && all_dashes(lines[i - 1]) { rule = .Some(i - 1) }
+    }
+    let out = ""
+    for i in 0..lines.len() {
+        if rule is .Some(n) && n == i || co_line(lines[i], pictured) { continue }
+        out.push(lines[i]); out.push("\n")
+    }
+    std.text.trim(out)
+}
+
+priv fn trailer(line: str) -> bool {
+    let l = std.text.lower(line)
+    for w in ["co-authored", "signed-off", "reviewed", "tested", "acked", "reported", "suggested", "helped"] { if l.starts_with("${w}-by: ") { return true } }
+    false
+}
+
+/// What a commit's called: a pull request GitHub merged by #78 and its name (the merge's body's first line), else its
+/// subject.
+pub fn commit_title(subject: str, body: str) -> str {
+    let start = "Merge pull request #"
+    if !subject.starts_with(start) { return subject.clone() }
+    let i = start.len
+    while i < subject.len && subject.byte(i) >= '0' && subject.byte(i) <= '9' { i += 1 }
+    let number = subject[start.len..i].clone()
+    let rest = subject[i..subject.len].clone()
+    if number == "" || !rest.starts_with(" from ") || rest.len <= 6 { return subject.clone() }
+    for line in std.text.lines(body) {
+        let name = std.text.trim(line)
+        if name == "" { continue }
+        if !trailer(name) { return "#${number} ${name}" }
+        break
+    }
+    let from = rest[6..rest.len].clone()
+    let (_, folder) = name_and_folder(from)
+    if folder == "" || from.contains(" ") { return subject.clone() }
+    let cut: u64 = 0
+    while from.byte(cut) != '/' { cut += 1 }
+    "#${number} ${from[cut + 1..from.len]}"
+}
+
+/// Where the picture is of whom a noreply email names: by the account's number where it says that, else by its name; "" for another's.
+pub fn face_url(email: str) -> str {
+    let login = github_login(email)
+    if login == "" { return "" }
+    let n: u64 = 0
+    while n < email.len && email.byte(n) >= 48 && email.byte(n) <= 57 { n += 1 }
+    if n > 0 && n < email.len && email.byte(n) == 43 { "https://avatars.githubusercontent.com/u/${email[0..n]}?s=40" } else { "https://github.com/${login}.png?size=40" }
+}
+
+/// The GitHub account a noreply email names (12345+ada@users.noreply.github.com), "" else.
+pub fn github_login(email: str) -> str {
+    if std.text.lower(email) == "noreply@anthropic.com" { return "claude" }
+    let end = "@users.noreply.github.com"
+    if !email.ends_with(end) { return "" }
+    let login = email[0..email.len - end.len].clone()
+    let i: u64 = 0
+    while i < login.len && login.byte(i) >= '0' && login.byte(i) <= '9' { i += 1 }
+    if i < login.len && login.byte(i) == '+' { login = login[i + 1..login.len].clone() }
+    for k in 0..login.len { let b = login.byte(k); if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-') { return "" } }
+    login
+}
+
+/// Their page on GitHub, "" where their account isn't known.
+pub fn profile_of(email: str, login: str = "") -> str {
+    let l = if login != "" { login.clone() } else { github_login(email) }
+    if l == "" { "" } else { "https://github.com/${l}" }
+}
+
+/// Whether what's at `at` (a "<") is a link or an address in angle brackets: `<https://…>`, `<ada@example.com>`.
+priv fn angled_link(t: str, at: u64) -> bool {
+    let (colon, mail): (bool, bool) = (false, false)
+    for i in at + 1..t.len {
+        let c = t.byte(i)
+        if c == '>' { return i > at + 1 && (colon || mail) }
+        if c == ' ' || c == '\n' || c == '\t' || c == '<' { return false }
+        if c == ':' && i > at + 2 { colon = true }
+        if c == '@' && i > at + 1 { mail = true }
+    }
+    false
+}
+
+/// A commit's message as Markdown: what's between < and > in it is what someone typed (Vec<String>, <name>), not HTML to be
+/// dropped. A link or an address in them stays one, and code is left as it is.
+pub fn message_markdown(text: str) -> str {
+    let out = ""
+    let fenced = false
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let bare = line.trim_start()
+        if bare.starts_with("```") || bare.starts_with("~~~") { fenced = !fenced; out.push(line); continue }
+        if fenced || line.starts_with("    ") || line.starts_with("\t") { out.push(line); continue }
+        let from: u64 = 0
+        let ticks = false
+        for i in 0..line.len {
+            let c = line.byte(i)
+            if c == '`' { ticks = !ticks }
+            let escaped = i > 0 && line.byte(i - 1) == '\\'
+            if c == '<' && !ticks && !escaped && !angled_link(line, i) { out.push(line[from..i]); out.push("\\"); from = i }
+        }
+        out.push(line[from..line.len])
+    }
+    out
+}

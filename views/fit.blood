@@ -1,0 +1,136 @@
+/// Whether what a frame says fits where it's said, for `test/checks/sizes.py`: every text in sight that's wider than its box and has no
+/// second line for the rest, that reaches out of what it lies in, or that lies over another.
+namespace views
+
+/// A text as it's drawn: `ink`, about its letters; `i`, the node that has it.
+priv struct Said1 { i: u64, ink: ui.Rect, seen: ui.Rect, words: str }
+
+priv fn beyond(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.x - 1.5 || a.y < b.y - 1.5 || a.x + a.w > b.x + b.w + 1.5 || a.y + a.h > b.y + b.h + 1.5 }
+
+/// `wrong` a line of JSON each: [what's wrong, the words, the letters' rect, the rect of what they don't fit, or the other words'].
+priv fn wrong(mut w: std.json.Writer, what: str, t: Said1, by: ui.Rect, other: str) {
+    w.begin_array()
+    w.str(what); w.str(t.words); put_rect(mut w, t.ink); put_rect(mut w, by); w.str(other)
+    w.end_array()
+}
+
+/// The letters of a line at the top of `r`, `wide` wide.
+priv fn letters(r: ui.Rect, wide: f32, pt: f32, lines: f32, align: u8) -> ui.Rect {
+    let x = if align == 1 { r.x + (r.w - wide) / 2.0 } else if align == 2 { r.x + r.w - wide } else { r.x }
+    ui.Rect { x, y: r.y + pt * 0.25, w: wide, h: pt * (0.75 + 1.2273 * (lines - 1.0)) }
+}
+
+/// Draws something of its own, or cuts what's in it: a box a person sees the edge of.
+priv fn edged(s: ui.Style) -> bool { s.clip_children || s.border is .Some(_) && s.border_w > 0.0 || s.bg is .Some(c) && c.a > 0.0 }
+
+pub fn misfits<M>(l: look.Look, sc: ui.Scene<M>) -> str {
+    let shown = sc.slab.shown
+    let decl = sc.slab.v.decl
+    let laid = sc.slab.laid
+    let size = sc.vp()
+    let all = ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_array()
+    let texts: Vec<Said1> = []
+    let p: u64 = 0
+    let n = std.num.min<u64>(shown.id.len(), decl.len())
+    for i in 0..n {
+        let r = shown.presented[i]
+        let seen = in_sight(r, shown.clip[i], all)
+        let there = shown.alpha[i] > 0.1 && seen.w > 1.0 && seen.h > 1.0
+        if there && decl.text_len[i] > 0 && (shown.kind[i] is .Text || shown.kind[i] is .Button) {
+            let at = decl.text_at[i].to_u64()
+            let pt = decl.font[i].effective_pt()
+            let words = std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + decl.text_len[i].to_u64()])
+            let long = laid.line[i]
+            let lines = std.num.max<f32>(std.f32.round(laid.nat[i].h / (pt * 1.2273)), 1.0)
+            let one = !words.contains("\n") && r.h < pt * 2.3
+            let align: u8 = if shown.style[i].text_align is .Some(a) { match a { .Left => 0u8, .Center => 1u8, .Right => 2u8 } } else { 0 }
+            let t = Said1 { i, ink: letters(r, if one { long } else { std.num.min<f32>(long, r.w) }, pt, if one { 1.0 } else { lines }, align), seen, words }
+            if one && long > r.w + 1.5 { wrong(mut w, "wide", t, r, "") }
+            if !one && laid.nat[i].h > r.h + 2.0 { wrong(mut w, "tall", t, r, "") }
+            texts.push(t)
+        }
+        while p < decl.paint_texts.len() && decl.paint_texts[p].node.to_u64() == i {
+            let q = decl.paint_texts[p]
+            p += 1
+            if !there { continue }
+            let at = q.byte_off.to_u64()
+            let words = std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + q.byte_len.to_u64()])
+            let box = ui.Rect { x: r.x + q.x + q.shift_x, y: r.y + q.y + q.shift_y, w: q.w, h: q.h }
+            let part = cut(box, seen)
+            if words.trim() == "" || part.w <= 1.0 || part.h <= 1.0 { continue }
+            let long = l.wide(words.trim_end(), q.size_pt / l.text, q.face)
+            let t = Said1 { i, ink: letters(box, long, q.size_pt, 1.0, 0), seen: part, words }
+            if long > box.w + 1.5 && q.face != look.ICONS { wrong(mut w, "wide", t, box, "") }
+            // (the smallest thing painted under its start is what it lies in)
+            let under: Option<ui.Rect> = .None
+            for m in decl.paints {
+                if m.node.to_u64() != i || m.caret_ink || m.mark.fill.a <= 0.0 { continue }
+                let b = ui.Rect { x: r.x + m.mark.at.x, y: r.y + m.mark.at.y, w: m.mark.at.w, h: m.mark.at.h }
+                let y = t.ink.y + t.ink.h / 2.0
+                if b.h < q.size_pt * 1.4 || t.ink.x < b.x || t.ink.x + std.num.min<f32>(t.ink.w, q.size_pt) > b.x + b.w || y < b.y || y > b.y + b.h { continue }
+                if under is .Some(u) && u.w * u.h <= b.w * b.h { continue }
+                under = .Some(b)
+            }
+            if under is .Some(b) && beyond(t.ink, b) { wrong(mut w, "outside", t, b, "") }
+            texts.push(t)
+        }
+    }
+    // Reaches out of what it lies in: up to where that slides, or lies over the page.
+    for k in 0..texts.len() {
+        let t = texts[k]
+        if texts.any(|o| o.i != t.i && o.words == t.words && o.ink == t.ink) { continue }
+        let a = t.i
+        loop {
+            if a != t.i || !(shown.kind[a] is .Text) {
+                if shown.kind[a] is .Scroll { break }
+                let s = shown.style[a]
+                if edged(s) && beyond(t.ink, shown.presented[a]) {
+                    // (faded out at its edge on purpose)
+                    let faded = false
+                    for k in a..decl.end[a].to_u64() { if shown.style[k].gradient is .Some(_) { faded = true } }
+                    if !faded { wrong(mut w, if s.clip_children { "cut" } else { "outside" }, t, shown.presented[a], "") }
+                    break
+                }
+                if s.overlay { break }
+            }
+            let up = decl.parent[a]
+            if up == ui.NO_NODE { break }
+            a = up.to_u64()
+        }
+    }
+    for x in 0..texts.len() {
+        let t = texts[x]
+        for y in x + 1..texts.len() {
+            let o = texts[y]
+            let both = cut(cut(t.ink, t.seen), cut(o.ink, o.seen))
+            // (an icon of two shades is two letters in one place, and words over a gauge's edge are drawn once for each side)
+            if both.w < 3.0 || both.h < 3.0 || t.words == o.words || t.ink == o.ink { continue }
+            if !hidden(sc, t.i, o.i, both) { wrong(mut w, "over", t, o.ink, o.words) }
+        }
+    }
+    w.end_array()
+    w.finish()
+}
+
+/// The later of two is in something that covers the earlier there, or lies over the page.
+priv fn hidden<M>(sc: ui.Scene<M>, first: u64, then: u64, there: ui.Rect) -> bool {
+    let shown = sc.slab.shown
+    let decl = sc.slab.v.decl
+    let (x, y) = (there.x + there.w / 2.0, there.y + there.h / 2.0)
+    for (from, not) in [(then, first), (first, then)] {
+        let a = from
+        loop {
+            // (what both are in covers neither)
+            if a <= not && decl.end[a].to_u64() > not { break }
+            let (s, r) = (shown.style[a], shown.presented[a])
+            if s.overlay { return true }
+            if from == then && s.bg is .Some(c) && c.a * shown.alpha[a] > 0.85 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h { return true }
+            let up = decl.parent[a]
+            if up == ui.NO_NODE { break }
+            a = up.to_u64()
+        }
+    }
+    false
+}

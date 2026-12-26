@@ -1,0 +1,490 @@
+/// The list: groups, Bots and chats, each row with the lines of the tree it's in. Only what's near sight is drawn.
+namespace views.sidebar
+
+// As the desktop's rows (schema/tokens rows.*): a chat's, a Bot's, and what's between and beside them.
+const ROW: f32 = 28.0
+const BOT_ROW: f32 = 52.0
+/// Under a finger, a fifth more: the list as close-set as the desktop's.
+const TOUCH_ROW: f32 = 34.0
+const SPACE: f32 = 1.0
+const MARGIN: f32 = 6.0
+const PAD: f32 = 8.0
+const START: f32 = 6.0
+const END: f32 = 4.0
+const GAP: f32 = 6.0
+const INDENT: f32 = 18.0
+const BOT_START: f32 = 4.0
+const AVATAR: f32 = 32.0
+const SUB_AVATAR: f32 = 18.0
+/// A tree's line, this far into what it hangs from.
+const LINE: f32 = 5.0
+const HEAD_TOP: f32 = 6.0
+/// Room over the first row and under the last.
+const ABOVE: f32 = 8.0
+const BELOW: f32 = 12.0
+/// Drawn past each edge of what's in sight, so a scroll has rows to show before the next draw.
+const OVER: f32 = 500.0
+
+fn is_row(r: client.Row) -> bool { r.kind is .Chat | .Bot }
+
+/// How tall a row is, with the space over it.
+fn row_h(l: look.Look, r: client.Row, first: bool) -> f32 {
+    let one = if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(ROW, l.line(kit.TEXT) + 4.0) }
+    SPACE + match r.kind {
+        .Group => one + if first { 0.0 } else { HEAD_TOP }
+        .Bot => if l.roomy() { TOUCH_ROW * 2.0 } else { std.num.max<f32>(BOT_ROW, one) }
+        _ => one
+    }
+}
+
+/// The card a chat and all under it are on, under a theme whose chats are on paper: the row's own where it's the first on it.
+struct Slip { card: look.Card, own: Option<look.Own> = .None, key: str = "", first: bool = false, last: bool = false }
+
+/// Beside a card, between two, and round the rows on it.
+const CARD_SIDE: f32 = 12.0
+const CARD_GAP: f32 = 8.0
+
+/// Each row's, none at all without such a theme. `kept`: what each had before a search left some out.
+fn slips_of(l: look.Look, rows: Vec<client.Row>, kept: Map<str, look.Card>, seeking: bool) -> Vec<Option<Slip>> {
+    let p = l.skin.papers
+    let out: Vec<Option<Slip>> = []
+    if !p.on { return move out }
+    let now: Option<Slip> = .None
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if !is_row(r) { now = .None; out.push(.None); continue }
+        if r.depth == 0 {
+            let kids: u64 = 0
+            while i + 1 + kids < rows.len() && is_row(rows[i + 1 + kids]) && rows[i + 1 + kids].depth > 0 { kids += 1 }
+            let bot = r.kind is .Bot
+            let own: Option<look.Own> = if bot { p.own(r.chat) } else { .None }
+            let card: Option<look.Card> = if own is .Some(o) { .Some(o.paper.card()) } else { p.card(r.chat, kids, bot) }
+            if seeking { if kept.get_view_str(r.chat) is .Some(k) { let k = k.to_owned(); card = .Some(k); if own is .Some(o) { if o.paper.card() != k { own = .None } } } }
+            now = if card is .Some(c) { .Some(Slip { card: c, own, key: r.chat.clone(), first: true }) } else { .None }
+        } else if now is .Some(q) { now = .Some(Slip { first: false, ..q.clone() }) }
+        let last = i + 1 >= rows.len() || !is_row(rows[i + 1]) || rows[i + 1].depth == 0
+        out.push(if now is .Some(q) { .Some(Slip { last, ..q.clone() }) } else { .None })
+    }
+    move out
+}
+
+/// What's kept free over a row, and under it, for the cards.
+fn over_row(slips: Vec<Option<Slip>>, i: u64) -> f32 {
+    if i >= slips.len() { return 0.0 }
+    let gap: f32 = if i == 0 { 0.0 } else { CARD_GAP }
+    if slips[i] is .Some(q) { if q.first { gap + kit.CARD_PAD } else { 0.0 } } else { gap }
+}
+fn under_row(slips: Vec<Option<Slip>>, i: u64) -> f32 { if i < slips.len() { if slips[i] is .Some(q) { if q.last { return kit.CARD_PAD } } }; 0.0 }
+
+/// Where each row's top is, and last the foot of them all.
+fn tops_of(l: look.Look, rows: Vec<client.Row>, slips: Vec<Option<Slip>>) -> Vec<f32> {
+    let y = ABOVE
+    let first = true
+    let out: Vec<f32> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push(y)
+        y += over_row(slips, i) + row_h(l, r, first) + under_row(slips, i)
+        if r.kind is .Group { first = false }
+    }
+    out.push(y)
+    out
+}
+
+/// The first row whose foot is under `y`.
+fn row_at(tops: Vec<f32>, y: f32) -> u64 {
+    let lo: u64 = 0
+    let hi = if tops.len() == 0 { 0 } else { tops.len() - 1 }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if tops[mid + 1] <= y { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// What every row is drawn with.
+struct Inks {
+    fg: ui.Color
+    dim: ui.Color
+    ground: ui.Color
+    lit: ui.Color
+    faint: ui.Color
+    picked: ui.Color
+    line: ui.Color
+    dim_line: ui.Color
+    /// The chat picked in the window's ⌘K or @ list, by its key; "" for none.
+    pointed: str = ""
+}
+
+fn Inks.of(l: look.Look) -> Inks {
+    let fg = l.c.window_fg_color
+    Inks {
+        fg: kit.ink(l), dim: kit.dim(l), ground: l.c.sidebar_bg_color
+        lit: kit.solid(l, fg, 0.1), faint: kit.solid(l, fg, 0.05), picked: kit.solid(l, l.c.accent_bg_color, 0.22)
+        line: kit.solid(l, fg, 0.35), dim_line: kit.solid(l, fg, 0.19)
+    }
+}
+
+fn pointed(s: views.Model, at: views.At) -> str {
+    for x in s.seats {
+        if x.at.window != at.window { continue }
+        if views.palette.picked(x.palette) is .Some(n) { return if n.chat != "" { client.chat_key(n.host, n.chat) } else { "" } }
+        if views.composer.pointed(x.composer) is .Some(n) { return if n.chat != "" { client.chat_key(n.host, n.chat) } else { "" } }
+    }
+    ""
+}
+
+/// The same for rows on a card.
+fn Inks.on_paper(l: look.Look) -> Inks { let fg = l.c.window_fg_color; Inks { lit: kit.solid(l, fg, 0.12), faint: kit.solid(l, fg, 0.06), dim_line: kit.solid(l, fg, 0.19), ..Inks.of(l) } }
+
+/// The list, `room` tall. `rows` and `tops` go together.
+fn list(s: views.Model, at: views.At, rows: Vec<client.Row>, tops: Vec<f32>, slips: Vec<Option<Slip>>, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let seat = s.seats[s.seat(at)].sidebar
+    let l = s.side
+    let ink = Inks { pointed: pointed(s, at), ..Inks.of(l) }
+    let set = set_of(s, at)
+    let from = row_at(tops, seat.drawn - OVER)
+    let to = std.num.min<u64>(rows.len(), row_at(tops, seat.drawn + std.num.max<f32>(room.h, 200.0) + OVER) + 1)
+    // (a card is drawn with the first row on it)
+    while from > 0 && from < slips.len() && (if slips[from] is .Some(q) { !q.first } else { false }) { from -= 1 }
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("above", .Fill, .Fixed(if from < tops.len() { tops[from] } else { ABOVE }))
+        for i in from..to {
+            let r = rows[i]
+            let slip: Option<Slip> = if i < slips.len() { slips[i].clone() } else { .None }
+            let clear = over_row(slips, i)
+            if clear > 0.0 { v.stack_at("over", i, ui.Box { h: .Fixed(clear), pad: ui.Insets { left: CARD_SIDE, top: clear - kit.CARD_PAD, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if slip is .Some(q) {
+                    let end = i + 1
+                    while end < slips.len() && (if slips[end] is .Some(z) { !z.first } else { false }) { end += 1 }
+                    kit.paper_card(s.look, s.kit, mut v, q.card, q.own, if q.card == .Blob { s.look.skin.papers.tint(q.key) } else { .None }, room.w - CARD_SIDE * 2.0, tops[end] - tops[i] - clear + kit.CARD_PAD)
+                }
+            } }
+            match r.kind {
+                .Group => heading(s, at, r, i == 0 || !rows.view_of()[0..i].any(|x| x.kind is .Group), room.w, ink, mut v)
+                .More => more(s, at, r, ink, mut v)
+                _ => chat(s, at, rows, i, room.w, if slip is .Some(q) { Inks.on_paper(s.on_card(.Some(q.card))) } else { ink }, set, slip, mut v)
+            }
+            if under_row(slips, i) > 0.0 { v.stack_at("under", i, ui.Box { h: .Fixed(kit.CARD_PAD) }) { mut _v => {} } }
+        }
+        v.spacer("below", .Fill, .Fixed(BELOW + if to < tops.len() { tops[rows.len()] - tops[to] } else { 0.0 }))
+    }
+}
+
+/// A group's name, what folds it when it's pointed at, and its + at the end.
+fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, w: f32, ink: Inks, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let h = row_h(l, r, first)
+    let top = SPACE + if first { 0.0 } else { HEAD_TOP }
+    // (over cards, in the theme's own font for titles, where it has one)
+    let own = l.skin.papers.on && l.skin.titled
+    let face = if own { look.TITLES } else { look.SANS_BOLD }
+    let size: f32 = kit.TEXT * if own { 1.45 } else { 0.85 }
+    v.col_bytes(std.bytes.of_str(r.key).view_of(), ui.Box { h: .Fixed(h), pad: ui.Insets { left: MARGIN, top, right: MARGIN, bottom: 0.0 } }) { mut v =>
+        v.row("head", ui.Box { h: .Fill, gap: 2.0, align: .Center, pad: ui.Insets { left: PAD + 4.0, top: 0.0, right: PAD, bottom: 0.0 } }) { mut v =>
+            let side: f32 = if l.touch { 32.0 } else { 20.0 }
+            let adds = starts(s, r)
+            let plus: f32 = if adds { side + 6.0 } else { 0.0 }
+            let room = w - MARGIN * 2.0 - PAD * 2.0 - 4.0 - side - plus - 6.0
+            let name = kit.cut(l, mut v, r.title, size, room, face)
+            kit.text(l, mut v, "name", name, size, if r.current { if l.skin.glass is .Some(_) { look.readable(l.c.accent_color, l.c.frame, l.c.window_fg_color) } else { l.c.accent_color } } else { l.ink_of(.Folder, kit.solid(l, l.c.window_fg_color, 0.6)) }, face)
+            if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
+            // Shown while the heading's pointed at; always where it's folded, or there's no pointer.
+            let shown: f32 = if r.folded || l.touch { 0.75 } else { 0.0 }
+            let quiet = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), opacity: shown, hover_opacity: .Some(kit.faded(l, 0.75)), inherit_hover: true })
+            v.row("fold", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: quiet }) { mut v =>
+                kit.icon(l, mut v, "icon", if r.folded { .PanEnd } else { .PanDown }, 16.0, ink.fg)
+            }
+            v.describe(0, "${if r.folded { words.common.expand() } else { words.common.collapse() }} ${r.title}")
+            v.on_click(msg(at, .Fold(r.group.clone())))
+            v.space()
+            if adds {
+                let round = v.style(ui.Style { radius: 4.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), opacity: kit.faded(l, 0.75) })
+                v.row("add", ui.Box { w: .Fixed(side + 4.0), h: .Fixed(side + 4.0), align: .Center, justify: .Center, style: round }) { mut v => kit.icon(l, mut v, "icon", .ListAdd, 16.0, ink.fg) }
+                v.describe(0, r.start_tip)
+                v.on_click(msg(at, .NewIn(r.start_host.clone(), r.start_in.clone())))
+                kit.tip(l, s.kit, mut v, r.start_tip)
+            }
+        }
+        // The heading's pointed at wherever the pointer is on it.
+        v.on_input { move e: ui.InputEvent => .Pass }
+    }
+}
+
+fn more(s: views.Model, at: views.At, r: client.Row, ink: Inks, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let h = row_h(l, r, false)
+    v.col_bytes(std.bytes.of_str(r.key).view_of(), ui.Box { h: .Fixed(h), pad: ui.Insets { left: MARGIN, top: SPACE, right: MARGIN, bottom: 0.0 } }) { mut v =>
+        let ground = v.style(ui.Style { radius: l.control(), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.05)), transition: .Snap })
+        v.row("row", ui.Box { h: .Fill, align: .Center, style: ground, pad: ui.Insets { left: PAD + START, top: 0.0, right: PAD, bottom: 0.0 } }) { mut v => kit.text(l, mut v, "name", r.title, kit.TEXT, ink.dim) }
+        v.on_click(msg(at, .More(r.group.clone())))
+    }
+}
+
+/// Where a row's picture or name starts, from the bar's edge.
+fn anchor(r: client.Row) -> f32 { MARGIN + PAD + if r.kind is .Bot { BOT_START } else { START + r.depth.to_f32() * INDENT } }
+
+/// The tree's lines through a row: down past it, or down to its middle and across to it, and down from under its own name. `under` is
+/// what's left free between it and the next.
+fn lines(rows: Vec<client.Row>, i: u64, h: f32, color: ui.Color, mut v: ui.View<views.Msg>, under: f32 = 0.0, back: f32 = 0.0) {
+    let r = rows[i]
+    let middle = SPACE + (h - SPACE) / 2.0
+    let own = anchor(r)
+    for level in 0..r.lines.len() {
+        if r.lines[level] is .Gap { continue }
+        // The row it hangs from: the nearest above that's as deep as this level.
+        let up = i
+        while up > 0 && (rows[up].depth != level || up == i) { up -= 1 }
+        let x = anchor(rows[up]) + LINE - back
+        if r.lines[level] is .Through { bar(mut v, x, 0.0, 1.0, h + under, color) }
+        else {
+            bar(mut v, x, 0.0, 1.0, middle + 1.0, color)
+            bar(mut v, x + 1.0, middle, std.num.max<f32>(own - back - 4.0 - x - 1.0, 2.0), 1.0, color)
+        }
+    }
+    if r.stem {
+        let half: f32 = if r.kind is .Bot { AVATAR / 2.0 } else if r.bot { SUB_AVATAR / 2.0 } else { 9.0 }
+        let top = middle + half + 1.0
+        if h > top { bar(mut v, own + LINE - back, top, 1.0, h + under - top, color) }
+    }
+}
+
+/// `x` and `y` in the whole row's room, drawn in the box inside its margins.
+priv fn bar(mut v: ui.View<views.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - MARGIN, y: y - SPACE, w, h }, fill: color }) }
+
+/// What a row's drawn with: the card's own colours on one.
+fn row_look(s: views.Model, slip: Option<Slip>) -> view look.Look from { s } { if slip is .Some(q) { return s.on_card(.Some(q.card)) }; s.side }
+
+/// Title ··· [cloud] [held] [zzz] [dot]; a Bot's picture before its name.
+/// How many of those who have a chat in front are shown on its row.
+const FACES: u64 = 3
+
+fn chat(s: views.Model, at: views.At, rows: Vec<client.Row>, i: u64, w: f32, ink: Inks, set: client.ListState, slip: Option<Slip>, mut v: ui.View<views.Msg>) {
+    let l = row_look(s, slip)
+    let r = rows[i]
+    let seat = s.seats[s.seat(at)].sidebar
+    let h = row_h(l, r, false)
+    let bot = r.kind is .Bot
+    let body: f32 = kit.TEXT
+    // (the arrow keys' own row is the lit one while they're in the search, and so is the chat picked in ⌘K's list or the @ list; the open chat steps back)
+    let cursor = if seat.cursor != "" { seat.cursor.clone() } else { ink.pointed.clone() }
+    let keyed = cursor != ""
+    let ground = if seat.drag.over == r.key && r.key != "" { kit.solid(l, l.c.accent_bg_color, 0.32) } else if r.picked { ink.picked } else if keyed && cursor == r.key { ink.lit } else if r.lit is .Full { if keyed { ink.faint } else { ink.lit } } else if r.lit is .Faint { ink.faint } else { ink.ground }
+    let plain = ground == ink.ground
+    let over = if plain { ink.faint } else { ground }
+    // As a theme has it: a row of its own ground, and one of that and of its words where it's the one open.
+    let part: look.Part = if r.lit is .Full && !keyed { .RowOn } else if r.depth > 0 { .SubRow } else { .Row }
+    let worn = slip is .None && kit.grounded(l, part) && (plain || part is .RowOn) && !r.picked && seat.drag.over != r.key
+    if worn && l.worn(part) is .Some(d) {
+        let under = l.c.frame
+        ground = d.rest.on(under)
+        over = if d.over is .Some(o) { o.on(under) } else { ground }
+    }
+    let said = l.ink_of(if part is .RowOn { .RowOnWords } else { part }, l.ink_of(part, ink.fg))
+    let half = r.unsaved && r.chat == ""
+    // (on a card, in the room its kind leaves; the tree in it starts there too)
+    let (left, right, back): (f32, f32, f32) = if slip is .Some(q) { let (a, b) = kit.card_room(q.card, q.own is .Some(_)); (CARD_SIDE + a, CARD_SIDE + b, PAD) } else { (MARGIN, MARGIN, 0.0) }
+    let end = if slip is .Some(_) { END } else { PAD + END }
+    let framed = slip is .Some(_) && r.lit is .Full && !keyed
+    v.col_bytes(std.bytes.of_str(r.key).view_of(), ui.Box { h: .Fixed(h), pad: ui.Insets { left, top: SPACE, right, bottom: 0.0 } }) { mut v =>
+        let box = v.style(ui.Style {
+            radius: if slip is .Some(_) { 4.0 } else if bot { l.control(10.0) } else { l.control() }, border_w: if framed { 2.0 } else { 0.0 }, border: if framed { .Some(l.skin.papers.gold) } else { .None }, bg: if plain || worn { .None } else { .Some(ground) }, hover_bg: if half || worn { .None } else { .Some(over) }
+            opacity: if r.unsaved { kit.faded(l, 0.5) } else if r.cut { kit.faded(l, 0.45) } else { 1.0 }, transition: .Snap
+        })
+        let start = anchor(r) - MARGIN - back
+        let gap: f32 = if bot { PAD } else { GAP }
+        if worn { v.stack("coats", ui.Box { h: .Fixed(0.0) }) { mut v => kit.coats(l, s.kit, mut v, part, w - MARGIN * 2.0, h - SPACE, if bot { l.control(10.0) } else { l.control() }) } }
+        v.row("row", ui.Box { h: .Fill, gap, align: .Center, style: box, pad: ui.Insets { left: start, top: 0.0, right: end, bottom: 0.0 } }) { mut v =>
+            // (on the row's own ground, so that they show where it's lit)
+            lines(rows, i, h, if r.asleep { ink.dim_line } else { ink.line }, mut v, 0.0, back)
+            let icon = kit.icon_size(l, 16.0)
+            let room = w - left - right - start - end
+            if bot || r.bot {
+                let side = kit.icon_size(l, if bot { AVATAR } else { SUB_AVATAR })
+                kit.face(l, s.kit, mut v, "picture", r.title, side, photo_of(r.host, r.chat, r.picture))
+                room -= side + gap
+            }
+            if r.cloud { room -= icon + gap }
+            let called = views.voice.with(s, r.host, r.chat)
+            if called { room -= icon + gap }
+            if r.asleep { room -= icon + gap }
+            if !(r.dot is .None) { room -= icon + gap }
+            let tag = l.width(mut v, words.sidebar.held(), 9.0) + 10.0
+            if r.held { room -= tag + gap }
+            let there = s.present(r.host, r.chat)
+            let faces: f32 = if bot { 20.0 } else { 16.0 }
+            if there.len() > 0 { room -= kit.people_wide(there.len(), faces, FACES) + gap }
+            // (what Meta points out: its name in the accent till the next thing said to it)
+            let color = if r.chat != "" && s.app.meta.marked.contains(client.chat_key(r.host, r.chat)) { l.c.accent_color } else if r.dim { if r.asleep && r.depth > 0 { kit.dim(l, 0.35) } else { ink.dim } } else if r.depth > 0 { look.mix(l.c.frame, said, 0.85) } else { said }
+            title(l, r, room, body, color, if bot { look.SANS_SEMIBOLD } else { look.SANS }, ground, over, plain && !worn && (if slip is .Some(q) { l.skin.papers.uneven(q.card) } else { graded(l, .Side) }), mut v)
+            if r.cloud { kit.icon(l, mut v, "cloud", .NoConnection, 16.0, ink.dim); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
+            if called { kit.icon(l, mut v, "voice", .AudioVolumeHigh, 16.0, l.c.accent_bg_color); kit.tip(l, s.kit, mut v, words.voice.on_here_tip()) }
+            if r.held {
+                let pill = v.style(ui.Style { radius: 4.0, bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) })
+                v.row("held", ui.Box { w: .Fixed(tag), h: .Hug, align: .Center, justify: .Center, style: pill }) { mut v => kit.text(l, mut v, "word", words.sidebar.held(), 9.0, ink.dim) }
+            }
+            if r.asleep { kit.icon(l, mut v, "asleep", .Sleeping, 16.0, ink.dim); kit.tip(l, s.kit, mut v, words.sidebar.subscription_disabled()) }
+            if there.len() > 0 {
+                kit.people(l, s.kit, mut v, "here", there, faces, FACES, ground, .Some(over))
+                kit.tip(l, s.kit, mut v, client.here_line(s.app.people_in(r.host, r.chat)))
+            }
+            dot(s, at, r, ink, mut v)
+        }
+        if !half { pressed_row(s, at, r, client.row_tip(s.app.hosts, s.app.prefs, set, r.host, r.chat, s.app.now.to_f64() / 1000.0), mut v) }
+    }
+}
+
+/// Between a menu's rows.
+const BETWEEN: f32 = 2.0
+
+/// A chat in a list of them all: its lines, its picture and its name, `w` wide.
+pub fn brief(s: views.Model, rows: Vec<client.Row>, i: u64, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ink = Inks.of(l)
+    let r = rows[i]
+    let bot = r.kind is .Bot
+    let h = row_h(l, r, false)
+    let start = anchor(r) - MARGIN
+    let gap: f32 = if bot { PAD } else { GAP }
+    let quiet = r.cloud || r.asleep || r.unsaved || r.archived || views.composer.read_only(s, r.host, r.chat)
+    v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap, align: .Center, style: v.style(ui.Style { opacity: if quiet { kit.faded(l, 0.5) } else { 1.0 } }), pad: ui.Insets { left: start, top: 0.0, right: PAD, bottom: 0.0 } }) { mut v =>
+        lines(rows, i, h, ink.line, mut v, BETWEEN)
+        let room = w - start - PAD
+        if bot || r.bot {
+            let side = kit.icon_size(l, if bot { AVATAR } else { SUB_AVATAR })
+            kit.face(l, s.kit, mut v, "picture", r.title, side, photo_of(r.host, r.chat, r.picture))
+            room -= side + gap
+        }
+        kit.line(l, mut v, "name", r.title, kit.TEXT, ink.fg, room, if bot { look.SANS_SEMIBOLD } else { look.SANS })
+    }
+}
+pub fn brief_h(l: look.Look, r: client.Row) -> f32 { row_h(l, r, false) }
+
+/// Every chat, under its headings, but for those archived.
+pub fn every_chat(s: views.Model) -> Vec<client.Row> {
+    let set = client.ListState { notes: notes(s), limits: false }
+    let out = client.list_rows(s.app.hosts, s.app.prefs, set, s.app.now.to_f64() / 1000.0, s.app.zone)
+    out.retain(|r| r.group != "archived" && !(r.kind is .More))
+    out
+}
+
+fn dot(s: views.Model, at: views.At, r: client.Row, ink: Inks, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let color = match r.dot {
+        .None => return
+        .Working => working(s, at)
+        .Waiting => ui.Color.from_rgb(0xe5a50a, 1.0)
+        .Done => ui.Color.from_rgb(0x3584e4, 1.0)
+    }
+    kit.icon(l, mut v, "dot", .Dot, 16.0, if r.asleep { ink.dim } else { color })
+    kit.tip(l, s.kit, mut v, r.dot.tip())
+    if r.dot is .Working && !r.asleep { views.beating(mut v) }
+}
+
+/// A working dot's ink now.
+fn working(s: views.Model, at: views.At) -> ui.Color { kit.solid(s.side, s.side.c.window_fg_color, 0.55 * pulse(s, at)) }
+
+/// Whether a theme's ground there isn't all one colour.
+fn graded(l: look.Look, p: look.Part) -> bool { if l.worn(p) is .Some(d) { (d.rest.layers ?? []).len() > 0 } else { false } }
+
+/// `uneven`: on a ground of more colours than one. One line in the room it has: faded out where it's cut, never "…", and what was searched for shaded in it.
+fn title(l: look.Look, r: client.Row, room: f32, size: f32, color: ui.Color, face: u8, ground: ui.Color, over: ui.Color, uneven: bool, mut v: ui.View<views.Msg>) {
+    let words = r.title.replace("\n", " ")
+    let room = std.num.max<f32>(room, 8.0)
+    let wide = l.width(mut v, words, size, face)
+    let h = l.line(size)
+    let clip = v.style(ui.Style { clip_children: true })
+    let far = from_right(words)
+    v.stack("title", ui.Box { w: .Fill, h: .Fixed(h), style: clip }) { mut v =>
+        let x = if far { room - wide } else { 0.0 }
+        for f in r.found {
+            let a = l.width(mut v, words[0..f.from], size, face)
+            let b = l.width(mut v, words[0..f.to], size, face)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: if far { x + wide - b } else { a }, y: 0.0, w: b - a, h }, fill: l.c.found_match, radius: 3.0 })
+        }
+        let style = v.style(ui.Style { color: .Some(color), font: l.font(size, face) })
+        if x < 0.0 {
+            // From the right: its start's at the right edge, and what's cut is at the left.
+            v.row("far", ui.Box { h: .Fill, justify: .End }) { mut v => v.text_box("words", words, .Fixed(wide + 1.0), .Fixed(h), style) }
+        } else if wide > room && uneven {
+            // (its last letters go one by one: there's no one colour to fade it into)
+            v.describe(0, words)
+            let from = room - std.num.min<f32>(28.0, room / 3.0)
+            v.row("near", ui.Box { h: .Fill, justify: .Start }) { mut v =>
+                let whole: u64 = 0
+                let done: f32 = 0.0
+                let i: u64 = 0
+                while i < words.len && done < room {
+                    let next = i + 1
+                    while next < words.len && (words.byte(next) & 0xc0) == 0x80 { next += 1 }
+                    let to = l.width(mut v, words[0..next], size, face)
+                    if to > from {
+                        if whole == 0 && i > 0 { v.text_box("words", words[0..i], .Fixed(done), .Fixed(h), style) }
+                        whole = 1
+                        let part = std.num.clamp<f32>((room - (done + to) / 2.0) / (room - from), 0.0, 1.0)
+                        v.stack_at("letter", i, ui.Box { w: .Fixed(to - done), h: .Fixed(h) }) { mut v => let faint = v.style(ui.Style { color: .Some(color.with_alpha(color.a * part)), font: l.font(size, face) }); v.text_box("it", words[i..next], .Fixed(to - done + 1.0), .Fixed(h), faint) }
+                    }
+                    done = to
+                    i = next
+                }
+            }
+        } else {
+            v.row("near", ui.Box { h: .Fill, justify: if far { .End } else { .Start } }) { mut v => v.text_box("words", words, .Fixed(wide + 1.0), .Fixed(h), style) }
+        }
+        if wide > room && (far || !uneven) {
+            let fade = std.num.min<f32>(28.0, room / 3.0)
+            // One for the row as it is, one for it pointed at.
+            for (key, to, seen) in [("fade", ground, true), ("fade-over", over, false)] {
+                let none = to.with_alpha(0.0)
+                let style = v.style(ui.Style { gradient: .Some(ui.Gradient { from: if far { to } else { none }, to: if far { none } else { to } }), opacity: if seen { 1.0 } else { 0.0 }, hover_opacity: .Some(if seen { 0.0 } else { 1.0 }), inherit_hover: true, transition: .Snap })
+                v.row(key, ui.Box { h: .Fill, justify: if far { .Start } else { .End } }) { mut v => v.rect("shade", ui.Box { w: .Fixed(fade), h: .Fill, style }) }
+            }
+        }
+    }
+}
+
+/// Whether text reads from the right: its first letter of a strong direction does.
+fn from_right(text: str) -> bool {
+    for c in text.chars() {
+        if (c >= '\u{590}' && c <= '\u{8ff}') || (c >= '\u{fb1d}' && c <= '\u{fdff}') || (c >= '\u{fe70}' && c <= '\u{feff}') || (c >= '\u{10800}' && c <= '\u{10fff}') || (c >= '\u{1e800}' && c <= '\u{1efff}') { return true }
+        if std.text.is_alphabetic(c) { return false }
+    }
+    false
+}
+
+/// A press on a row: opened as it's let go, picked with Shift or ⌘, dragged once it's moved; its menu with the right button.
+fn pressed_row(s: views.Model, at: views.At, r: client.Row, tip: str, mut v: ui.View<views.Msg>) {
+    let seat = s.seats[s.seat(at)].sidebar
+    let key = r.key.clone()
+    let mac = s.look.mac
+    let touch = s.look.touch
+    v.on_click(msg(at, .Press(key.clone(), -1.0)))
+    if !touch {
+        let dragging = seat.drag.key == key && seat.drag.moving
+        v.on_drag { ev => match ev.kind {
+            .Start => .None
+            .Move => if dragging || std.f32.abs(ev.dx) + std.f32.abs(ev.dy) > 5.0 { .Some(msg(at, .Drag(key.clone(), ev.x, ev.y))) } else { .None }
+            .End => .Some(msg(at, if dragging { .Drop(ev.x, ev.y) } else { .Press(key.clone(), ev.y) }))
+            .Cancel => .Some(msg(at, .DragOff))
+        } }
+    }
+    let what = views.menu(at, .Sidebar, "row", r.key)
+    let open = s.kit.shows(what)
+    let window = v.window
+    v.on_input { move e: ui.InputEvent =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        match e.kind {
+            .Down { button, .. } => {
+                let add = e.mods.cmd || e.mods.ctrl  // (Ctrl is `cmd` off a Mac)
+                if (button is .Left) && (add || e.mods.shift) { return .Send(msg(at, .Pick(key.clone(), add, e.mods.shift))) }
+                if button is .Right && mac && e.mods.ctrl { return .Send(msg(at, .Pick(key.clone(), true, e.mods.shift))) }
+                if button is .Right { return .Send(msg(at, .RowMenu(key.clone(), e.rect, x, y, e.time_ns, window))) }
+                .Pass
+            }
+            .Move => if open { .Send(.Kit(.MenuAt { x, y })) } else { .Pass }
+            .Up { button } => if open && !(button is .Left) { .Send(.Kit(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    if !r.unsaved { kit.tip(s.look, s.kit, mut v, tip) }
+}

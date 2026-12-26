@@ -1,0 +1,370 @@
+/// What manifests, kustomizations, charts and kubectl's and helm's commands say, read line by line: a template isn't YAML
+/// until it's rendered, so no parser of YAML reads these.
+namespace daemon.machine
+
+const VALUE_FLAGS: [str; 40] = [
+    "-n", "--namespace", "--context", "--cluster", "--user", "-c", "--container", "-l", "--selector", "-f", "--filename", "-k",
+    "--kustomize", "-o", "--output", "--kubeconfig", "--kube-context", "--type", "--since", "--tail", "--timeout",
+    "--field-selector", "-p", "--patch", "--replicas", "--image", "-L", "--values", "--set", "--set-string", "--set-file",
+    "--set-json", "--set-literal", "--version", "--repo", "--description", "--post-renderer", "--revision", "--port", "--address",
+]
+
+/// Whether a text is one of these.
+fn one_of(t: str, all: [str]) -> bool {
+    for x in all { if x == t { return true } }
+    false
+}
+
+/// Helm's words after the program, up to a "--", without its flags and what those take.
+pub fn command_words(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 1
+    while i < words.len() && words[i] != "--" {
+        let w = words[i].clone()
+        i += 1
+        if !w.starts_with("-") || w.len < 2 { out.push(w); continue }
+        if !w.contains("=") && one_of(w, VALUE_FLAGS) { i += 1 }
+    }
+    out
+}
+
+/// A name Kubernetes takes: small letters, digits, dots and dashes, a letter or digit at each end, 253 at most.
+pub fn is_kube_name(t: str) -> bool {
+    if t.len == 0 || t.len > 253 { return false }
+    for i in 0..t.len {
+        let b = t.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || std.text.is_ascii_digit(b)
+        if !plain && (i == 0 || i + 1 == t.len || (b != '.' && b != '-')) { return false }
+    }
+    true
+}
+
+/// Without the characters of white space it begins with, and how many they were.
+fn indented(t: str) -> (u64, str) {
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < t.len && space_at(t, at) { at += t.decode_char(at).len; n += 1 }
+    (n, t[at..t.len].clone())
+}
+
+/// Without any of `cut`'s characters (of one byte each) at its end, or at its start.
+fn without_end(t: str, cut: str) -> str { let to = t.len; while to > 0 && byte_from(cut, 0, t.byte(to - 1)) < cut.len { to -= 1 }; t[0..to].clone() }
+fn without_start(t: str, cut: str) -> str { let at: u64 = 0; while at < t.len && byte_from(cut, 0, t.byte(at)) < cut.len { at += 1 }; t[at..t.len].clone() }
+
+/// A YAML value as written, without a comment after it or the quotes round it.
+pub fn yaml_scalar(value: str) -> str {
+    let v = tidied(value)
+    let at: u64 = 0
+    while at < v.len {
+        if !space_at(v, at) { at += v.decode_char(at).len; continue }
+        let from = at
+        while at < v.len && space_at(v, at) { at += v.decode_char(at).len }
+        if at < v.len && v.byte(at) == '#' { v = v[0..from].clone(); break }
+    }
+    if v.len >= 2 && v.byte(0) == v.byte(v.len - 1) && (v.byte(0) == '"' || v.byte(0) == '\'') { return v[1..v.len - 1].clone() }
+    v
+}
+
+/// A line that gives a key a value.
+struct KeyLine { indent: u64, dash: bool, key: str, value: str }
+
+/// `key: value` of a line, a list item's too. `slash`: a key may have a / (a label's).
+fn key_line(line: str, slash: bool) -> Option<KeyLine> {
+    let (indent, rest) = indented(line)
+    let at: u64 = 0
+    let dash = rest.starts_with("-")
+    if dash { at = 1; while at < rest.len && space_at(rest, at) { at += rest.decode_char(at).len } }
+    let from = at
+    while at < rest.len && (wordy(rest, at) || rest.byte(at) == '.' || rest.byte(at) == '-' || (slash && rest.byte(at) == '/')) { at += rest.decode_char(at).len }
+    if at == from { return .None }
+    let key = rest[from..at].clone()
+    while at < rest.len && space_at(rest, at) { at += rest.decode_char(at).len }
+    if at >= rest.len || rest.byte(at) != ':' { return .None }
+    let (_, value) = indented(rest[at + 1..rest.len])
+    .Some(KeyLine { indent, dash, key, value })
+}
+
+/// An object a manifest declares, and its name's line.
+@derive(Eq) pub struct Declared { pub kind: str = "", pub name: str = "", pub line: u64 = 0 }
+
+fn is_divider(line: str) -> bool { line.starts_with("---") && (line.len == 3 || space_at(line, 3)) }
+
+/// The objects a manifest or a Helm template declares: each document's kind, and the name in its own metadata.
+pub fn manifest_objects(text: str) -> Vec<Declared> {
+    let out: Vec<Declared> = []
+    let d = Declared {}
+    let in_metadata = false
+    // (how deep metadata's own fields are; 0: none seen)
+    let deep: u64 = 0
+    let n: u64 = 0
+    let lines = daemon.splitlines(text)
+    lines.push("---")
+    for line in lines {
+        n += 1
+        if is_divider(line) {
+            if d.kind != "" && d.name != "" { out.push(d.clone()) }
+            d = Declared {}
+            in_metadata = false
+            deep = 0
+            continue
+        }
+        let (indent, rest) = indented(line)
+        if rest == "" || rest.starts_with("#") || rest.starts_with("{{") { continue }
+        let found = key_line(line, true)
+        if indent == 0 {
+            in_metadata = false
+            if found is .Some(k) && !k.dash {
+                in_metadata = k.key == "metadata"
+                if k.key == "kind" && d.kind == "" { d.kind = yaml_scalar(k.value) }
+            }
+            continue
+        }
+        let .Some(k) = found else { continue }
+        if !in_metadata { continue }
+        if deep == 0 { deep = indent }
+        if indent == deep && k.key == "name" && k.value != "" && d.name == "" { d.name = yaml_scalar(k.value); d.line = n }
+    }
+    out
+}
+
+/// What a kustomization does to names.
+pub struct Kustomization {
+    pub path: str
+    pub prefix: str = ""
+    pub suffix: str = ""
+    pub resources: Vec<str> = []
+    /// Each ConfigMap or Secret it makes.
+    pub generated: Vec<Declared> = []
+}
+
+pub fn kustomization(text: str, path: str) -> Kustomization {
+    let out = Kustomization { path: path.clone() }
+    let section: str = ""
+    // (in a generator's item whose name hasn't come yet)
+    let unnamed = false
+    let n: u64 = 0
+    for line in daemon.splitlines(text) {
+        n += 1
+        let (indent, rest) = indented(line)
+        if rest == "" || rest.starts_with("#") { continue }
+        if indent == 0 && !line.starts_with("-") {
+            let colon = byte_from(line, 0, ':')
+            section = tidied(line[0..colon])
+            unnamed = false
+            let value = if colon < line.len { yaml_scalar(line[colon + 1..line.len]) } else { "" }
+            if value == "" { continue }
+            match section {
+                "namePrefix" => out.prefix = value
+                "nameSuffix" => out.suffix = value
+                _ => {}
+            }
+            continue
+        }
+        let s = tidied(line)
+        match section {
+            "resources" | "bases" | "components" => if s.starts_with("- ") { out.resources.push(yaml_scalar(s[2..s.len])) }
+            "configMapGenerator" | "secretGenerator" => {
+                if s.starts_with("-") { unnamed = true; s = tidied(s[1..s.len]) }
+                if !unnamed { continue }
+                let .Some(k) = key_line(s, false) else { continue }
+                if k.key != "name" || k.dash || k.value == "" { continue }
+                unnamed = false
+                let name = yaml_scalar(daemon.words_of(k.value)[0])
+                out.generated.push(Declared { kind: if section == "configMapGenerator" { "ConfigMap" } else { "Secret" }, name, line: n })
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The dotted path of the key on line `i`, from the keys above it that are less deep.
+fn yaml_path(lines: Vec<str>, i: u64) -> str {
+    let .Some(k) = key_line(lines[i], false) else { return "" }
+    let path = k.key.clone()
+    let deep = k.indent
+    let j = i
+    while j > 0 && deep > 0 {
+        j -= 1
+        let (indent, rest) = indented(lines[j])
+        if indent >= deep || rest == "" || rest.starts_with("#") || rest.starts_with("{{") { continue }
+        if key_line(lines[j], false) is .Some(up) { path = "${up.key}.${path}" }
+        deep = indent
+    }
+    path
+}
+
+/// A values file's scalars by their dotted paths.
+pub fn yaml_scalars(text: str) -> Map<str, str> {
+    let lines = daemon.splitlines(text)
+    let out = Map.new<str, str>()
+    for i in 0..lines.len() {
+        let .Some(k) = key_line(lines[i], false) else { continue }
+        if k.dash || k.value == "" { continue }
+        let value = yaml_scalar(k.value)
+        if value != "" && "|>{[&*".contains(value[0..value.decode_char(0).len]) { continue }
+        out.insert(yaml_path(lines, i), value)
+    }
+    out
+}
+
+/// A chart in a folder: its values as they are by default, and the releases that install it.
+pub struct Chart {
+    pub root: str
+    pub name: str
+    pub values: Map<str, str> = Map.new<str, str>()
+    pub releases: Vec<str> = []
+}
+
+/// The first of its 63 characters, as Helm's helpers cut a name.
+fn cut_63(t: str) -> str { without_end(first_chars(t, 63), "-") }
+
+fn Chart.value(c: Chart, key: str) -> str { c.values.lookup_str(key) ?? "" }
+
+/// What Helm's own `name` helper calls it.
+fn Chart.short(c: Chart) -> str { let n = c.value("nameOverride"); if n == "" { c.name.clone() } else { n } }
+
+/// What Helm's own `fullname` helper calls a release of it.
+fn Chart.full(c: Chart, release: str) -> str {
+    let whole = c.value("fullnameOverride")
+    if whole != "" { return cut_63(whole) }
+    let name = c.short()
+    cut_63(if release.contains(name) { release.clone() } else { "${release}-${name}" })
+}
+
+/// A template's actions ({{ … }}): where each begins and ends, and what's in it.
+pub fn actions(text: str) -> Vec<(u64, u64, str)> {
+    let out: Vec<(u64, u64, str)> = []
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len, "{{") is .Some(open) {
+        let .Some(close) = std.text.find_sub_in(text, open + 2, text.len, "}}") else { break }
+        let from = if open + 2 < close && text.byte(open + 2) == '-' { open + 3 } else { open + 2 }
+        let to = if close > from && text.byte(close - 1) == '-' { close - 1 } else { close }
+        let inner = tidied(text[from..to])
+        at = close + 2
+        if !inner.contains("\n") { out.push((open, at, inner)) }
+    }
+    out
+}
+
+/// A text in double quotes that ends where `t` does, without them.
+fn quoted_whole(t: str) -> Option<str> {
+    if t.len < 2 || t.byte(0) != '"' || quote_end(t, 0) != t.len { return .None }
+    .Some(t[1..t.len - 1].clone())
+}
+
+/// Past the end of the quoted text at `at`; 0 if it doesn't end.
+fn quote_end(t: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < t.len {
+        if t.byte(i) == '\\' { i += 2; continue }
+        if t.byte(i) == '"' { return i + 1 }
+        i += 1
+    }
+    0
+}
+
+/// printf's arguments: each in parentheses, in quotes, or a word.
+fn printf_args(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < t.len {
+        if space_at(t, i) { i += t.decode_char(i).len; continue }
+        let end: u64 = 0
+        if t.byte(i) == '(' {
+            let j = i + 1
+            while j < t.len && t.byte(j) != '(' && t.byte(j) != ')' { j += 1 }
+            if j < t.len && t.byte(j) == ')' { end = j + 1 }
+        } else if t.byte(i) == '"' { end = quote_end(t, i) }
+        if end == 0 { end = i; while end < t.len && !space_at(t, end) { end += t.decode_char(end).len } }
+        out.push(t[i..end].clone())
+        i = end
+    }
+    out
+}
+
+fn dotted_name(t: str) -> bool {
+    let i: u64 = 0
+    while i < t.len { if !wordy(t, i) && t.byte(i) != '.' && t.byte(i) != '-' { return false }; i += t.decode_char(i).len }
+    t != ""
+}
+
+/// The word a term begins with, and what's after the space behind it.
+fn word_and_rest(t: str) -> (str, str) {
+    let i: u64 = 0
+    while i < t.len && !space_at(t, i) { i += t.decode_char(i).len }
+    (t[0..i].clone(), tidied(t[i..t.len]))
+}
+
+fn template_term(asked: str, c: Chart, release: str) -> Option<str> {
+    let t = tidied(asked)
+    if t.len >= 2 && t.starts_with("(") && t.ends_with(")") { return template_pipeline(t[1..t.len - 1], c, release) }
+    if quoted_whole(t) is .Some(s) { return .Some(s) }
+    match t {
+        ".Release.Name" | "$$.Release.Name" => return .Some(release.clone())
+        ".Chart.Name" | "$$.Chart.Name" => return .Some(c.name.clone())
+        _ => {}
+    }
+    let bare = if t.starts_with("$$") { t[1..t.len].clone() } else { t.clone() }
+    if bare.starts_with(".Values.") && dotted_name(bare[8..bare.len]) {
+        let v = c.value(bare[8..bare.len])
+        return if v == "" { .None } else { .Some(v) }
+    }
+    let (word, rest) = word_and_rest(t)
+    if word == "include" || word == "template" {
+        let (name, of) = word_and_rest(rest)
+        if of != "." && of != "$$" { return .None }
+        let helper = quoted_whole(name)?
+        if !dotted_name(helper) { return .None }
+        if helper.ends_with(".fullname") { return .Some(c.full(release)) }
+        if helper.ends_with(".name") { return .Some(cut_63(c.short())) }
+        return .None
+    }
+    if word != "printf" || !rest.starts_with("\"") { return .None }
+    let end = quote_end(rest, 0)
+    if end == 0 || end >= rest.len || !space_at(rest, end) { return .None }
+    let format = rest[1..end - 1].clone()
+    let args = printf_args(rest[end..rest.len])
+    let parts = std.text.split(format, "%s")
+    if parts.len() != args.len() + 1 { return .None }
+    let out = parts[0].clone()
+    if out.contains("%") { return .None }
+    for i in 0..args.len() {
+        if parts[i + 1].contains("%") { return .None }
+        out.push(template_term(args[i], c, release)?)
+        out.push(parts[i + 1])
+    }
+    .Some(out)
+}
+
+fn template_pipeline(expr: str, c: Chart, release: str) -> Option<str> {
+    let stages = std.text.split(expr, "|")
+    let v = template_term(stages[0], c, release)?
+    for i in 1..stages.len() {
+        let stage = tidied(stages[i])
+        let (word, rest) = word_and_rest(stage)
+        match word {
+            "trunc" => { if rest == "" || digits_end(rest, 0) != rest.len { return .None }; v = first_chars(v, int_of(rest).to_u64()) }
+            "trimSuffix" => { let end = quoted_whole(rest)?; if end != "" && v.ends_with(end) { v = v[0..v.len - end.len].clone() } }
+            "default" => { let other = quoted_whole(rest)?; if v == "" { v = other } }
+            "lower" => { if rest != "" { return .None }; v = std.text.lower(v) }
+            "quote" => if rest != "" { return .None }
+            _ => return .None
+        }
+    }
+    .Some(v)
+}
+
+/// A template's metadata.name as one release makes it; none if that can't be told without Helm.
+pub fn rendered_name(raw: str, c: Chart, release: str) -> Option<str> {
+    let out: str = ""
+    let at: u64 = 0
+    for a in actions(raw) {
+        out.push(raw[at..a.0])
+        out.push(template_pipeline(a.2, c, release)?)
+        at = a.1
+    }
+    out.push(raw[at..raw.len])
+    let name = std.text.trim_matches(tidied(out), "\"'")
+    if is_kube_name(name) { .Some(name) } else { .None }
+}

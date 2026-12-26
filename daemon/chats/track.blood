@@ -1,0 +1,262 @@
+/// What a chat's agent runs, from what it says: a Bash or PowerShell call (its subagents' too) from its tool_use to its
+/// tool_result; a background task (not a subagent's) from task_started to task_notification; subagents, and which run in the
+/// background. A turn's result ends any call still unanswered but one in a subagent in the background, which goes on past it.
+namespace daemon.chats
+
+/// A command running: its call's (or its background task's) id, what it's for, since when, and the subagent call it's in.
+pub struct Running {
+    id: str
+    what: str
+    since: f64
+    background: bool = false
+    parent: Option<str> = .None
+}
+
+/// A background task that's a subagent, and the Agent call that started it, if it said.
+pub struct AgentTask { task: str, call: Option<str> }
+
+/// An Agent call: its parent call, and whether it was asked to run in the background.
+pub struct AgentCall { id: str, parent: Option<str>, background: bool, over: bool = false }
+
+pub struct Track {
+    /// In the order they began.
+    calls: Vec<Running> = []
+    /// Background shells, by task id in order.
+    tasks: Vec<Running> = []
+    agent_tasks: Vec<AgentTask> = []
+    agent_calls: Vec<AgentCall> = []
+    /// Agent calls, in order.
+    background: Vec<str> = []
+}
+
+/// An id an agent gives, if it's one.
+priv fn given_id(id: Option<str>) -> Option<str> {
+    let .Some(i) = id else { return .None }
+    if daemon.is_id(i) { .Some(i.clone()) } else { .None }
+}
+
+/// What a line changes; whether it did.
+pub fn Track.follow(mut t: Track, s: Said, now: f64) -> bool {
+    let kind = s.kind.clone()
+    if kind == "assistant" { t.called(s, now) }
+    else if kind == "user" { t.answered(s) }
+    else if kind == "system" { t.told(s, now) }
+    else if kind == "result" { t.over() }
+    else { false }
+}
+
+priv fn Track.called(mut t: Track, s: Said, now: f64) -> bool {
+    let parent = given_id(s.parent())
+    let changed = false
+    let it = s.blocks()
+    while daemon.next_of(mut it) is .Some(b) {
+        if !is_block(b, "tool_use") { continue }
+        let .Some(id) = daemon.opt_text(b, "id") else { continue }
+        let .Some(name) = daemon.opt_text(b, "name") else { continue }
+        if name == "Agent" || name == "Task" {
+            let background = if daemon.node_at(b, "input") is .Some(i) { daemon.flag_at(i, "run_in_background") } else { false }
+            t.agent_calls.retain(|c| c.id != id)
+            t.agent_calls.push(AgentCall { id, parent: parent.clone(), background })
+        } else if (name == "Bash" || name == "PowerShell") && !t.calls.any(|c| c.id == id) {
+            let what = command_words(input_text(b, "description") ?? "", input_text(b, "command") ?? "")
+            t.calls.push(Running { id, what, since: now, parent: parent.clone() })
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn Track.answered(mut t: Track, s: Said) -> bool {
+    let changed = false
+    let it = s.blocks()
+    while daemon.next_of(mut it) is .Some(b) {
+        if !is_block(b, "tool_result") { continue }
+        let id = given_id(daemon.opt_text(b, "tool_use_id")) ?? ""
+        let text = content_text(b)
+        for c in mut t.agent_calls { if c.id == id { c.over = true } }
+        if t.calls.find_index(|c| c.id == id) is .Some(i) {
+            let what = t.calls[i].what.clone()
+            let since = t.calls[i].since
+            t.calls.retain(|c| c.id != id)
+            changed = true
+            if backgrounded(text) is .Some(task) {
+                if !t.tasks.any(|x| x.id == task) { t.add_task(Running { id: task, what, since, background: true }) }
+            }
+        } else if t.agent_calls.any(|c| c.id == id) && text.contains("Async agent launched") {
+            let .Some(agent) = async_agent(text) else { continue }
+            if t.agent_tasks.any(|a| a.task == agent) { continue }
+            t.set_agent(agent, .Some(id.clone()))
+            t.in_background(id)
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn Track.told(mut t: Track, s: Said, now: f64) -> bool {
+    let .Some(task) = s.text("task_id") else { return false }
+    let tool = given_id(s.text("tool_use_id"))
+    let subtype = s.subtype.clone()
+    if subtype == "task_started" && (s.text("task_type") ?? "") == "local_agent" {
+        let changed = !t.agent_tasks.any(|a| a.task == task)
+        t.set_agent(task, tool.clone())
+        let .Some(call) = tool else { return changed }
+        let behind = daemon.truthy_at(s.all, "is_backgrounded")
+        for c in t.agent_calls { if c.id == call && (c.background || t.behind(c.parent)) { behind = true } }
+        if behind { t.in_background(call) }
+        return changed
+    }
+    if subtype == "task_started" {
+        if t.tasks.any(|x| x.id == task) { return false }
+        let what = command_words(s.text("description") ?? "", "")
+        let since = now
+        if tool is .Some(call) {
+            for c in t.calls { if c.id == call { since = c.since; if what == "" { what = c.what.clone() } } }
+        }
+        if what == "" { what = "a task" }
+        t.add_task(Running { id: task, what, since, background: true })
+        return true
+    }
+    if subtype != "task_notification" { return false }
+    let changed = t.tasks.any(|x| x.id == task)
+    t.tasks.retain(|x| x.id != task)
+    if t.agent_tasks.find_index(|a| a.task == task) is .Some(i) {
+        changed = true
+        let call = t.agent_tasks[i].call.clone()
+        t.agent_tasks.retain(|a| a.task != task)
+        if call is .Some(id) { t.background.retain(|b| b != id) }
+        t.calls.retain(|c| c.parent != call)
+    }
+    changed
+}
+
+/// A turn's end.
+priv fn Track.over(mut t: Track) -> bool {
+    let before = t.calls.len()
+    for c in mut t.agent_calls { c.over = true }
+    let keep = [c.id.clone() for c in t.calls if t.behind(c.parent)]
+    t.calls.retain(|c| keep.any(|k| k == c.id))
+    t.calls.len() != before
+}
+
+priv fn Track.add_task(mut t: Track, move r: Running) {
+    t.tasks.push(r)
+    t.tasks.sort_by(|a, b| a.id.cmp(b.id))
+}
+
+priv fn Track.set_agent(mut t: Track, task: str, call: Option<str>) {
+    t.agent_tasks.retain(|a| a.task != task)
+    t.agent_tasks.push(AgentTask { task: task.clone(), call: call.clone() })
+}
+
+priv fn Track.in_background(mut t: Track, call: str) {
+    if t.background.any(|b| b == call) { return }
+    t.background.push(call.clone())
+    t.background.sort_by(|a, b| a.cmp(b))
+}
+
+/// Whether a call's in a subagent that runs in the background, however deep.
+priv fn Track.behind(t: Track, call: Option<str>) -> bool {
+    let at = call.clone()
+    for _ in 0..10 {
+        let .Some(id) = at else { return false }
+        if t.background.any(|b| b == id) { return true }
+        let up: Option<str> = .None
+        for c in t.agent_calls { if c.id == id { up = c.parent.clone() } }
+        at = up
+    }
+    false
+}
+
+/// What it's running, oldest first, as the listing has it: its calls (but one waiting on its own permission: not started yet)
+/// and its background tasks other than subagents.
+pub fn Track.commands(t: Track, asked: Vec<str>) -> str {
+    let all: Vec<(f64, str)> = []
+    for c in t.calls { if !asked.any(|a| a == c.id) { all.push((c.since, c.write())) } }
+    for c in t.tasks { all.push((c.since, c.write())) }
+    all.sort_by(|a, b| by_time(a.0, b.0))
+    let o = "["
+    for i in 0..all.len() { if i > 0 { o.push(",") }; o.push(all[i].1) }
+    o.push("]")
+    o
+}
+
+priv fn Running.write(r: Running) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", r.id); f.text("what", r.what); f.num("since", r.since); f.flag("background", r.background)
+    f.finish()
+}
+
+/// The background tasks (commands and subagents) running now: their ids, in order.
+pub fn Track.running_tasks(t: Track) -> Vec<str> {
+    let out = [x.id.clone() for x in t.tasks]
+    for a in t.agent_tasks { if !out.any(|o| o == a.task) { out.push(a.task.clone()) } }
+    out.sort_by(|a, b| a.cmp(b))
+    out
+}
+
+/// The calls its turn itself waits on now, its own commands and subagents: not one that waits on a permission, one in the
+/// background already, or a command a subagent runs for itself.
+pub fn Track.in_front(t: Track, asked: Vec<str>) -> Vec<str> {
+    let out = [c.id.clone() for c in t.calls if c.parent is .None]
+    for c in t.agent_calls { if c.parent is .None && !c.over && !c.background && !t.background.any(|b| b == c.id) { out.push(c.id.clone()) } }
+    out.retain(|c| !asked.any(|a| a == c))
+    out
+}
+
+/// The subagents in the background, by their calls.
+pub fn Track.background_agents(t: Track) -> Vec<str> { t.background.clone() }
+
+pub fn Track.is_tracking(t: Track) -> bool {
+    t.calls.len() + t.tasks.len() + t.agent_tasks.len() + t.agent_calls.len() + t.background.len() > 0
+}
+
+/// Its agent's gone: nothing it ran is running. The ids of the background tasks and subagents that were.
+pub fn Track.forget(mut t: Track) -> Vec<str> {
+    let ended = t.running_tasks()
+    t = Track {}
+    ended
+}
+
+/// A command as a listing shows it: what it says it's for, else its first line; cut short.
+pub fn command_words(description: str, command: str) -> str {
+    let from = if description.trim() != "" { description.clone() } else {
+        let lines = std.text.lines(command.trim())
+        if lines.len() > 0 { lines[0].clone() } else { "" }
+    }
+    let text = std.text.join(from.split_whitespace(), " ")
+    if text.char_count() <= 80 { return text }
+    "${daemon.shorten(text, 79)}…"
+}
+
+/// "Command running in background with ID: <id>. Output is being written to: <path>" -> the id.
+priv fn backgrounded(text: str) -> Option<str> {
+    for lead in ["Command running in background with ID: ", "Command was manually backgrounded by user with ID: "] {
+        let parts = text.split(lead)
+        if parts.len() < 2 { continue }
+        let rest = parts[1].clone()
+        let end: u64 = 0
+        while end < rest.len && !is_space(rest.byte(end)) { end += 1 }
+        if end == rest.len { return .None }
+        let task = rest[0..end].clone()
+        if task.ends_with(".") { task = task[0..task.len - 1].clone() }
+        if task != "" && rest[end..rest.len].trim_start().starts_with("Output is being written to: ") { return .Some(task) }
+    }
+    .None
+}
+
+priv fn by_time(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn is_space(b: u8) -> bool { b == 32 || b >= 9 && b <= 13 }
+
+/// "agentId: <word>" -> the word.
+priv fn async_agent(text: str) -> Option<str> {
+    let parts = text.split("agentId: ")
+    if parts.len() < 2 { return .None }
+    let rest = parts[1].clone()
+    let end: u64 = 0
+    while end < rest.len && is_word(rest.byte(end)) { end += 1 }
+    if end == 0 { .None } else { .Some(rest[0..end].clone()) }
+}
+
+priv fn is_word(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }

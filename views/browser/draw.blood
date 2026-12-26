@@ -1,0 +1,346 @@
+/// How the Browser page is drawn: the bar, the tabs, what the pages ask, and the page's room with the Bot's glow and pointer over it.
+namespace views.browser
+
+/// The address at its narrowest in one row with the buttons; narrower, it has a line of its own.
+const ADDRESS: f32 = 74.0
+const GAP: f32 = 4.0
+const TAB: f32 = 30.0
+
+/// Back, forward, reload, new tab and read-only, with a host to pick where there's more than one, and a window's menu or the way to one.
+fn buttons(k: Seat) -> f32 { (5.0 + (if k.picks { 1.0 } else { 0.0 }) + (if k.parts || k.p.window { 1.0 } else { 0.0 }) + (if k.streams { 1.0 } else { 0.0 })) * (kit.TALL + 2.0) }
+fn two_rows(k: Seat, w: f32) -> bool { !k.p.window && w < ADDRESS + buttons(k) }
+fn address_w(l: look.Look, k: Seat, w: f32) -> f32 {
+    if two_rows(k, w) { return w }
+    let more: f32 = 0.0
+    if k.p.window { more += owner_w(l, k, w) + 2.0; if k.p.exits.len() > 0 { more += exit_w(l, k, w) + 2.0 } }
+    std.num.max<f32>(w - buttons(k) - more, ADDRESS)
+}
+/// In a window: whose it is and where, and its way out; no more than a quarter of the bar each.
+priv fn owner_w(l: look.Look, k: Seat, w: f32) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(k.p.owned(k.on), kit.TEXT)) + 12.0, w / 4.0) }
+// (its sides: a button's `pad` of 10 and its border, twice)
+priv fn exit_w(l: look.Look, k: Seat, w: f32) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(k.p.exit_label(), kit.TEXT)) + 22.0, w / 4.0) }
+
+priv const PUT_BACK: str = "Put Back in the Side Panel"
+priv const GONE_OUT: str = "Currently disembodied"
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == "own" { draw_own(s, at, room, mut v); return }
+    let l = s.look
+    let k = s.seats[s.seat(at)].browser
+    let p = k.p
+    // (in a tile or a tab it has the edges the side panel gives it)
+    let edge: f32 = if at.pane == 0 { 0.0 } else { 6.0 }
+    let w = room.w - edge * 2.0
+    let h = room.h - edge * 2.0
+    let out: Vec<f32> = []
+    let bar = if two_rows(k, w) { kit.TALL * 2.0 + GAP } else { kit.TALL }
+    let tabs = if p.body is .Out { [] } else { p.tabs() }
+    let strip = if tabs.len() > 1 { TAB + 6.0 } else { 0.0 }
+    let cards = if p.body is .Out { [] } else { p.cards() }
+    let asks: f32 = 0.0
+    for c in cards { let t = card_h(l, c, w); out.push(t); asks += t + GAP }
+    let foot = if p.said is .Some(_) { l.line(kit.TEXT) + 8.0 } else { 0.0 }
+    let tall = std.num.max<f32>(h - bar - strip - asks - foot - GAP, 40.0)
+    v.col("browser", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets.all(edge) }) { mut v =>
+        let main = l.main()
+        v.key(.Char { ch: 108 }, main, msg(at, .Address))
+        if p.window { v.key(.Char { ch: 116 }, main, msg(at, .NewTab)); v.key(.Char { ch: 114 }, main, msg(at, .Go("reload"))) }
+        draw_bar(s, at, k, w, bar, mut v)
+        if tabs.len() > 1 { draw_tabs(s, at, p, tabs, w, mut v) }
+        for i in 0..cards.len() { draw_card(s, at, k, cards[i], w, out[i], mut v) }
+        v.col("body", ui.Box { w: .Fixed(w), h: .Fixed(tall + GAP), pad: ui.Insets { left: 0.0, top: GAP, right: 0.0, bottom: 0.0 } }) { mut v => draw_page(s, at, k, w, tall, mut v) }
+        if p.said is .Some(x) {
+            v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(foot), align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { mut v => kit.line(l, mut v, "text", x.text, kit.TEXT, kit.dim(l), w - 16.0) }
+            if x.tip != "" { kit.tip(l, s.kit, mut v, x.tip) }
+        }
+    }
+}
+
+/// What a control's for, or why it's only watched here.
+priv fn tip_or(p: client.Pane, tip: str) -> str { if p.barred != "" { p.barred.clone() } else { tip.clone() } }
+
+/// What a button with that tip is called still: a node goes by the last thing said of it.
+priv fn called(mut v: ui.View<views.Msg>, p: client.Pane, name: str) { if p.barred != "" { kit.unlit(mut v, name) } }
+
+priv fn fresh(s: views.Model, at: views.At, p: client.Pane, off: bool, mut v: ui.View<views.Msg>) { kit.button(s.look, s.kit, mut v, "new", kit.Button { icon: .TabNew, kind: .Flat, disabled: off, tip: tip_or(p, words.browser.new_tab()) }, msg(at, .NewTab)); called(mut v, p, words.browser.new_tab()) }
+
+priv fn away(s: views.Model, at: views.At, out: bool, mut v: ui.View<views.Msg>) {
+    kit.button(s.look, s.kit, mut v, "out", kit.Button { icon: .WindowNew, kind: .Flat, on: out, tip: if out { PUT_BACK } else { words.common.move_out() } }, msg(at, .Out))
+}
+
+priv fn draw_bar(s: views.Model, at: views.At, k: Seat, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = k.p
+    let off = !p.drives()
+    let two = two_rows(k, w)
+    if p.body is .Out {
+        v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(h), justify: .End, align: .Center }) { mut v => away(s, at, true, mut v) }
+        return
+    }
+    // (the address is the same node in one row or two, over the room left for it: what's being typed in it keeps the keys as hosts come and go)
+    let x = 3.0 * (kit.TALL + 2.0)
+    v.stack("bar", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL), gap: if two { 0.0 } else { 2.0 }, justify: if two { .SpaceBetween } else { .Start }, align: .Center }) { mut v =>
+            ways(s, at, p, off, mut v)
+            if !two { v.rect("room", ui.Box { w: .Fixed(address_w(l, k, w)), h: .Fixed(kit.TALL) }) }
+            others(s, at, k, off, mut v)
+        }
+        v.row("line", ui.Box { h: .Fixed(h), pad: ui.Insets { left: if two { 0.0 } else { x }, top: if two { kit.TALL + GAP } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+            draw_box(s, at, k, "address", "address", words.browser.address(), address_w(l, k, w), off, mut v)
+        }
+    }
+}
+
+priv fn ways(s: views.Model, at: views.At, p: client.Pane, off: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let loading = if p.front() is .Some(t) { t.loading } else { false }
+    kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, disabled: off, tip: tip_or(p, words.browser.back()) }, msg(at, .Go("back")))
+    called(mut v, p, words.browser.back())
+    kit.button(l, s.kit, mut v, "forward", kit.Button { icon: .GoNext, kind: .Flat, disabled: off, tip: tip_or(p, words.browser.forward()) }, msg(at, .Go("forward")))
+    called(mut v, p, words.browser.forward())
+    kit.button(l, s.kit, mut v, "reload", kit.Button { icon: if loading { .ProcessStop } else { .ViewRefresh }, kind: .Flat, disabled: off, tip: tip_or(p, words.browser.reload()) }, msg(at, .Go("reload")))
+    called(mut v, p, words.browser.reload())
+}
+
+priv fn others(s: views.Model, at: views.At, k: Seat, off: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = k.p
+    if p.window {
+        fresh(s, at, p, off, mut v)
+        let wide = owner_w(l, k, k.w)
+        v.row("owner", ui.Box { w: .Fixed(wide), h: .Fill, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => kit.line(l, mut v, "text", p.owned(k.on), kit.TEXT, kit.dim(l), wide - 12.0) }
+    }
+    if k.picks {
+        let name = if s.app.host_at(p.host) is .Some(i) { s.app.hosts[i].called() } else { p.host.clone() }
+        kit.menu_button(l, s.kit, mut v, "host", kit.Button { icon: .NetworkServer, kind: .Flat, tip: "Profile: ${name}" }, views.menu(at, .Browser, "host"))
+    }
+    if !p.window { fresh(s, at, p, off, mut v) }
+    if k.streams { kit.button(l, s.kit, mut v, "native", kit.Button { icon: .Computer, kind: .Flat, disabled: off, tip: tip_or(p, words.bot_browser.native_tip()) }, msg(at, .Native)); called(mut v, p, words.bot_browser.native()) }
+    if k.parts { away(s, at, false, mut v) }
+    if p.window && p.exits.len() > 0 {
+        let wide = exit_w(l, k, k.w)
+        let name = kit.cut(l, mut v, p.exit_label(), kit.TEXT, wide - 22.0)
+        kit.menu_button(l, s.kit, mut v, "exit", kit.Button { label: name, kind: .Flat, w: wide, pad: 10.0, disabled: p.read_only || p.barred != "" }, views.menu(at, .Browser, "exit"))
+    }
+    kit.button(l, s.kit, mut v, "lock", kit.Button { icon: .ChangesPrevent, kind: .Flat, on: p.read_only, disabled: p.phoned || p.barred != "", tip: tip_or(p, words.bot_browser.read_only()) }, msg(at, .ReadOnly))
+    called(mut v, p, words.bot_browser.read_only())
+    if p.window { kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, disabled: p.phoned, tip: words.chat_header.menu() }, views.menu(at, .Browser, "main")) }
+}
+
+/// A line to type in, in its frame.
+/// A box as it's drawn: while a page has the keys there's no caret in it, and nothing picked.
+fn seen_box(k: Seat, i: u64) -> kit.Edit {
+    let e = k.fields[i].e.clone()
+    if k.own.inside { e.focused = false; e.select(0, 0) }
+    e
+}
+
+priv fn draw_box(s: views.Model, at: views.At, k: Seat, key: str, name: str, hint: str, w: f32, off: bool, mut v: ui.View<views.Msg>) {
+    // (Emission's address is on the window's bar)
+    let l = if name == "address" && s.emission { s.head } else { s.look }
+    let .Some(i) = field(k, name) else { v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL) }); return }
+    let e = seen_box(k, i)
+    let lit = e.focused && !off && !k.own.inside
+    let faded = v.style(ui.Style { opacity: if off { kit.faded(l, 0.5) } else { 1.0 } })
+    let worn = address_art(l, k, name)
+    let tall = if worn is .Some(a) { std.num.max<f32>(a.high, kit.TALL) } else { kit.TALL }
+    let pad = if worn is .Some(a) { a.pad } else { [0.0f32, 0.0, 0.0, 0.0] }
+    // (the address is filled as a search field is, with no edge; a prompt's box has one)
+    let box = v.style(if worn is .Some(_) { ui.Style { clip_children: true } }
+        else if name == "address" { ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), radius: l.control(), border_w: 1.0, border: if lit { .Some(l.c.accent_bg_color) } else { .None }, clip_children: true } }
+        else { ui.Style { bg: .Some(l.c.view_bg_color), radius: l.control(), border_w: 1.0, border: .Some(if lit { l.c.accent_bg_color } else { kit.solid(l, l.c.borders) }), clip_children: true } })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(tall), style: faded }) { mut v =>
+        if lit && worn is .None { kit.ring(mut v, "ring", w, kit.TALL, 6.0, l.c.accent_bg_color.scale_alpha(0.3)) }
+        if worn is .Some(a) { v.col("art", ui.Box { w: .Fixed(w), h: .Fixed(tall), justify: .Center }) { mut v => kit.art(s.kit, mut v, "pieces", a, w) } }
+        // (the words are in the middle of the art's field, whatever its height)
+        v.stack("in", ui.Box { w: .Fixed(w), h: .Fixed(tall), style: box, pad: ui.Insets { left: 1.0 + pad[3], top: 1.0 + std.num.max<f32>((tall - kit.TALL + pad[0] - pad[2]) / 2.0, 0.0), right: 1.0, bottom: 0.0 } }) { mut v =>
+            if off { v.row("still", ui.Box { h: .Fixed(kit.TALL - 2.0), align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => kit.line(l, mut v, "text", if e.text == "" { hint } else { e.text }, kit.TEXT, kit.dim(l), w - 20.0) } }
+            else { e.draw(mut v, l, "text", hint, { move x => msg(at, .Box(name.clone(), move x)) }) }
+        }
+    }
+}
+
+/// The theme's art under the address, in Emission's own windows.
+fn address_art(l: look.Look, k: Seat, name: str) -> Option<look.Slices> { if name == "address" && k.own.begun { l.skin.address.clone() } else { .None } }
+
+/// How much of the box is the art's own edges.
+fn art_sides(l: look.Look, k: Seat, name: str) -> f32 { match address_art(l, k, name) { .Some(a) => a.pad[1] + a.pad[3], .None => 0.0 } }
+
+priv fn draw_tabs(s: views.Model, at: views.At, p: client.Pane, tabs: Vec<client.PaneTab>, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let on = p.drives()
+    let n = tabs.len().to_f32()
+    let each = (w - 12.0 - 2.0 * (n - 1.0)) / n
+    let faded = v.style(ui.Style { opacity: if on { 1.0 } else { kit.faded(l, 0.5) } })
+    v.row("tabs", ui.Box { w: .Fixed(w), h: .Fixed(TAB + 6.0), gap: 2.0, align: .Center, pad: ui.Insets.xy(6.0, 3.0), style: faded }) { mut v =>
+        for i in 0..tabs.len() {
+            let t = tabs[i]
+            let accent = l.c.accent_bg_color
+            let ground = v.style(ui.Style {
+                radius: l.control(), bg: if t.acting { .Some(kit.glaze(l, accent, 0.12)) } else if t.front { .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) } else { .None }
+                hover_bg: if t.front || t.acting || !on { .None } else { .Some(kit.glaze(l, l.c.window_fg_color, 0.05)) }
+                border_w: if t.acting { 1.0 } else { 0.0 }, border: .Some(kit.glaze(l, accent, 0.45))
+            })
+            v.row_ix(i, ui.Box { w: .Fixed(each), h: .Fixed(TAB), gap: 4.0, align: .Center, justify: .Center, style: ground, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                let room = each - 16.0 - (if t.loading { 16.0 } else { 0.0 }) - (if t.front { 24.0 } else { 0.0 })
+                if t.loading { kit.spinner(l, s.kit, mut v, "busy", 12.0, kit.ink(l)) }
+                let face = if t.front { look.SANS_SEMIBOLD } else { look.SANS }
+                let short = kit.cut(l, mut v, t.title, kit.SMALL, std.num.max<f32>(room, 10.0), face)
+                kit.text(l, mut v, "name", short, kit.SMALL, kit.ink(l), face)
+                if t.front {
+                    if on { kit.cross(l, mut v, "close", 20.0, msg(at, .CloseTab(t.id.clone()))); kit.tip(l, s.kit, mut v, words.bot_browser.close_tab()) }
+                }
+            }
+            v.describe(if t.front { ui.SELECTED } else { 0u8 }, t.title)
+            if on { v.on_click(msg(at, .Tab(t.id.clone()))) }
+            kit.tip(l, s.kit, mut v, t.title)
+        }
+    }
+}
+
+priv fn card_h(l: look.Look, c: client.PaneCard, w: f32) -> f32 {
+    let boxes: f32 = (if c.field is .Some(_) { 1.0 } else { 0.0 }) + (if c.sign_in { 2.0 } else { 0.0 })
+    2.0 + 6.0 + kit.para_h(l, c.text, kit.TEXT, w - 30.0) + GAP + boxes * (kit.TALL + GAP) + kit.SHORT + 6.0
+}
+
+/// What a page asks: its words, what it wants typed, and Cancel and OK.
+priv fn draw_card(s: views.Model, at: views.At, k: Seat, c: client.PaneCard, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let off = !k.p.drives()
+    let inner = w - 12.0
+    let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: l.card(16.0), border_w: 1.0, border: .Some(inside_line(l)) })
+    v.col("ask ${c.id}", ui.Box { w: .Fixed(w), h: .Fixed(h + GAP), pad: ui.Insets { left: 6.0, top: GAP, right: 6.0, bottom: 0.0 } }) { mut v =>
+        v.col("card", ui.Box { w: .Fixed(inner), h: .Fixed(h), gap: GAP, style: box, pad: ui.Insets { left: 9.0, top: 7.0, right: 9.0, bottom: 7.0 } }) { mut v =>
+            kit.para(l, mut v, "words", c.text, kit.TEXT, kit.ink(l), inner - 18.0)
+            if c.field is .Some(_) { draw_box(s, at, k, "text", "${c.id} text", "", inner - 18.0, off, mut v) }
+            if c.sign_in {
+                draw_box(s, at, k, "user", "${c.id} user", words.browser.user_name(), inner - 18.0, off, mut v)
+                draw_box(s, at, k, "password", "${c.id} password", words.browser.password(), inner - 18.0, off, mut v)
+            }
+            v.row("answers", ui.Box { w: .Fixed(inner - 18.0), h: .Fixed(kit.SHORT), gap: 6.0, justify: .End }) { mut v =>
+                if c.cancel { kit.button(l, s.kit, mut v, "cancel", kit.Button { label: words.common.cancel(), small: true, disabled: off }, msg(at, .Answer(c.id.clone(), false))) }
+                kit.button(l, s.kit, mut v, "ok", kit.Button { label: words.common.ok(), small: true, kind: .Suggested, disabled: off || !c.ok }, msg(at, .Answer(c.id.clone(), true)))
+            }
+        }
+    }
+}
+
+/// The line round what's set into the frame: over its own paper, as a pane's is, not over the frame.
+fn inside_line(l: look.Look) -> ui.Color { look.mix(l.c.view_bg_color, l.c.borders, l.c.borders.a) }
+
+priv fn draw_page(s: views.Model, at: views.At, k: Seat, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = k.p
+    let live = p.body is .Page
+    let on = live && p.drives()
+    let inside = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radius: 4.0, border_w: 1.0, border: .Some(inside_line(l)), clip_children: true })
+    v.stack("page", ui.Box { w: .Fixed(w), h: .Fixed(h), style: inside }) { mut v =>
+        match p.body {
+            .Blank => empty(l, s.kit, w, h, "", "", mut v)
+            .Says { title, text } => empty(l, s.kit, w, h, title, text, mut v)
+            .Out => v.col("gone", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "text", GONE_OUT, 20.0, kit.dim(l), look.SANS_BOLD) }
+            .Page => {
+                let r = p.place(w.to_f64(), h.to_f64()) ?? (0.0, 0.0, w.to_f64(), h.to_f64())
+                let (x, y, fw, fh) = (r.0.to_f32(), r.1.to_f32(), r.2.to_f32(), r.3.to_f32())
+                let slot = native_at(s, s.seat(at))
+                if slot != 0 { v.surface("web", slot, .Fixed(w), .Fixed(h)) }
+                else { v.stack("frame", ui.Box { w: .Fixed(x + fw), h: .Fixed(y + fh), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v => kit.lively(s.kit.pictures, mut v, "picture", k.slot, fw, fh) } }
+                let a = p.pointer.look
+                if p.watching && (a.glow > 0.0 || a.alpha > 0.0) { presence(l, p, s.kit.pictures.edge(k.slot), w, h, x, y, fw, fh, mut v) }
+                if k.typing && on && slot == 0 { kit.raw_typing(mut v, ui.Rect { x: k.pressed.x, y: k.pressed.y, w: 1.0, h: 18.0 }, true) }
+            }
+        }
+    }
+    if live { kit.raw_box(mut v, "page", words.bot_browser.title(), "") } else { v.describe(0, words.bot_browser.title()) }
+    let had = p.watching
+    v.on_input { move e: ui.InputEvent =>
+        // (it may be given the keys while it's still connecting)
+        if !live && !(e.kind is .Focus | .Blur) { return .Pass }
+        match e.kind {
+            .Down { .. } | .Move | .Up { .. } | .Cancel | .Leave | .Focus | .Blur => .Send(msg(at, .Page(move e)))
+            .Wheel { .. } | .Text { .. } => if on { .Send(msg(at, .Page(move e))) } else { .Pass }
+            .Key { key, .. } => if on && had && pages_key(l, key, e.mods) { .Send(msg(at, .Page(move e))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn empty(l: look.Look, k: kit.State, w: f32, h: f32, title: str, text: str, mut v: ui.View<views.Msg>) {
+    v.col("empty", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, justify: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "icon", .WebBrowser, std.num.min<f32>(128.0, w - 24.0), kit.dim(l, 0.5))
+        if title != "" { kit.pickable(l, k, mut v, "title", "browser title", title, 26.0, kit.ink(l), w - 24.0, look.SANS_BOLD, true) }
+        if text != "" { kit.pickable(l, k, mut v, "text", "browser text", text, kit.TEXT, kit.ink(l), w - 24.0, look.SANS, true) }
+    }
+}
+
+// ---- the Bot at it
+
+priv fn seen(c: ui.Color, a: f64) -> ui.Color { c.scale_alpha(a.to_f32()) }
+priv fn pt(x: f64, y: f64) -> ui.canvas.Pt { ui.canvas.Pt { x: x.to_f32(), y: y.to_f32() } }
+
+/// The glow round the page and the Bot's pointer on it, over the page itself.
+priv fn presence(l: look.Look, p: client.Pane, edge: ui.Color, w: f32, h: f32, x: f32, y: f32, fw: f32, fh: f32, mut v: ui.View<views.Msg>) {
+    let a = p.pointer.look
+    let accent = l.c.accent_bg_color
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let z = p.zoom(w.to_f64(), h.to_f64())
+    v.stack("presence", ui.Box { w: .Fixed(w), h: .Fixed(h), style: over }) { mut v =>
+        if a.glow > 0.0 {
+            kit.glow(l, mut v, "glow", ui.Rect { x, y, w: fw, h: fh }, ui.Size { w, h }, edge, a.glow.to_f32())
+        }
+        if a.alpha > 0.0 {
+            v.canvas("pointer", ui.Size { w, h }) { mut c, _t =>
+                let (ox, oy) = (x.to_f64(), y.to_f64())
+                for r in a.rings {
+                    let m = (ox + r.at.x * z.0, oy + r.at.y * z.1)
+                    let mid = pt(m.0, m.1)
+                    for i in 0..24 {
+                        let (t, u) = (std.f64.TAU * i.to_f64() / 24.0, std.f64.TAU * (i + 1).to_f64() / 24.0)
+                        c.tri_solid(mid, pt(m.0 + r.r * std.f64.cos(t), m.1 + r.r * std.f64.sin(t)), pt(m.0 + r.r * std.f64.cos(u), m.1 + r.r * std.f64.sin(u)), seen(accent, 0.22 * r.a * a.alpha), 0)
+                    }
+                    c.arc(mid, r.r.to_f32(), 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.5, ink: seen(accent, r.a * a.alpha) })
+                }
+                for q in a.hints {
+                    let m = (ox + q.at.x * z.0, oy + q.at.y * z.1)
+                    let n = std.f64.sqrt(q.dx * q.dx + q.dy * q.dy)
+                    let (ux, uy) = if n > 0.0 { (q.dx / n, q.dy / n) } else { (0.0f64, 1.0f64) }
+                    let d = 30.0 + 12.0 * q.k
+                    let (cx, cy) = (m.0 + 9.0 + ux * d, m.1 + 13.0 + uy * d)
+                    for (wide, col) in [(5.0f32, ui.Color.from_rgb(0xffffff, 1.0)), (2.8f32, accent)] {
+                        for back in [-4.5f64, 3.5f64] {
+                            let (bx, by) = (cx + ux * back, cy + uy * back)
+                            let tip = pt(bx + ux * 3.0, by + uy * 3.0)
+                            let st = ui.canvas.StrokeStyle { width: wide, ink: seen(col, q.a * a.alpha) }
+                            c.line(pt(bx - ux * 4.0 - uy * 7.0, by - uy * 4.0 + ux * 7.0), tip, st)
+                            c.line(tip, pt(bx - ux * 4.0 + uy * 7.0, by - uy * 4.0 - ux * 7.0), st)
+                        }
+                    }
+                }
+                if a.at is .Some(q) {
+                    let m = (ox + q.x * z.0, oy + q.y * z.1)
+                    arrow(mut c, m.0 + 0.6, m.1 + 1.6, a.scale, seen(ui.Color.from_rgb(0x000000, 1.0), 0.28 * a.alpha))
+                    arrow(mut c, m.0, m.1, a.scale, seen(accent, a.alpha))
+                    let st = ui.canvas.StrokeStyle { width: 1.6, ink: seen(ui.Color.from_rgb(0xffffff, 1.0), a.alpha) }
+                    for i in 0..ARROW.len() {
+                        let (f, g) = (ARROW[i], ARROW[(i + 1) % ARROW.len()])
+                        c.line(pt(m.0 + f.0 * a.scale, m.1 + f.1 * a.scale), pt(m.0 + g.0 * a.scale, m.1 + g.1 * a.scale), st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+const ARROW: [(f64, f64); 7] = [(0.0, 0.0), (0.0, 21.0), (5.5, 16.1), (9.1, 24.0), (12.5, 22.6), (9.0, 14.9), (16.1, 14.9)]
+
+/// The arrow filled: its head's two halves, and its tail.
+priv fn arrow(mut c: ui.canvas.Ctx, x: f64, y: f64, k: f64, ink: ui.Color) {
+    let q: Vec<ui.canvas.Pt> = []
+    for t in ARROW { q.push(pt(x + t.0 * k, y + t.1 * k)) }
+    c.tri_solid(q[0], q[1], q[2], ink, 0)
+    c.tri_solid(q[0], q[2], q[5], ink, 0)
+    c.tri_solid(q[0], q[5], q[6], ink, 0)
+    c.tri_solid(q[2], q[3], q[4], ink, 0)
+    c.tri_solid(q[2], q[4], q[5], ink, 0)
+}

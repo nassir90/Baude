@@ -1,0 +1,101 @@
+/// Themes kept as packages, brought up to date from the site's index: at most hourly, and not at all with BAUDE_THEME_SITE=0
+/// (an address there is the index's: a check's own).
+namespace daemon.themes
+
+pub const SITE_INDEX: str = "https://mpts.ie/apps/baude/themes.json"
+pub const SITE_EVERY_MS: u64 = 3_600_000
+
+/// Whether any theme here is a package: there's nothing to ask the site for without one.
+pub fn any_packages(s: Shelf) -> bool needs { std.sys.Fs } {
+    for n in names(s) { if package_path(s, n) != "" { return true } }
+    false
+}
+
+/// A version's numbers, in order.
+fn version_parts(v: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let in_number = false
+    for i in 0..v.len {
+        let c = v.byte(i)
+        if !std.text.is_ascii_digit(c) { in_number = false; continue }
+        let d = (c - '0').to_u64()
+        if in_number { let last = out.len() - 1; if out[last] < 1_000_000_000_000 { out[last] = out[last] * 10 + d } }
+        else { out.push(d) }
+        in_number = true
+    }
+    out
+}
+
+fn newer(a: str, b: str) -> bool {
+    if a.len == 0 { return false }
+    let (x, y): (Vec<u64>, Vec<u64>) = (version_parts(a), version_parts(b))
+    for i in 0..x.len() {
+        if i >= y.len() { return true }
+        if x[i] != y[i] { return x[i] > y[i] }
+    }
+    false
+}
+
+/// Whether a package or an offer works with this host's wire.
+fn works(c: std.json.Cursor) -> bool {
+    let .Some(b) = daemon.node_at(c, "baude") else { return true }
+    if whole_at(b, "wire_min") is .Some(n) { if n > daemon.constants.VERSION { return false } }
+    if whole_at(b, "wire_max") is .Some(n) { if n < daemon.constants.VERSION { return false } }
+    true
+}
+
+/// An offer's version: text, or a number as it's written.
+fn version_of(c: std.json.Cursor) -> str {
+    if daemon.opt_text(c, "version") is .Some(t) { t } else { daemon.raw_at(c, "version") }
+}
+
+/// Where `to` is, said on the page at `base`; "" for nowhere on the web.
+fn joined(base: str, to: str) -> str {
+    if to.starts_with("https://") || to.starts_with("http://") { return to.clone() }
+    if to.contains("://") { return "" }
+    let .Some(scheme) = daemon.place_of(base, "://") else { return "" }
+    if to.starts_with("//") { return "${base[0..scheme + 1]}${to}" }
+    let host_end = base.len
+    if daemon.place_of(base[scheme + 3..base.len], "/") is .Some(i) { host_end = scheme + 3 + i }
+    if to.starts_with("/") { return "${base[0..host_end]}${to}" }
+    let slash = daemon.last_place_of(base, "/") ?? base.len
+    if slash < host_end { "${base}/${to}" } else { "${base[0..slash + 1]}${to}" }
+}
+
+priv fn asked(url: str) -> Vec<u8> needs { daemon.Away } fails { Bad } {
+    let a = daemon.fetch(daemon.Request { url: url.clone(), headers: [("Cache-Control", "no-cache"), ("User-Agent", "baude-host")], timeout_ms: 60_000, most: PACKAGE_MAX })
+    if a.failed != "" { fail Bad { why: a.failed } }
+    if a.status < 200 || a.status > 299 { fail Bad { why: "http status: ${a.status}" } }
+    a.body.clone()
+}
+
+/// Each package here the index at `index` has a newer one of, put in its place: their names. One that isn't what the index
+/// says it is (its size, its hash) is left alone.
+pub fn site_update(s: Shelf, index: str) -> Vec<str> needs { daemon.Away } fails { Bad } {
+    let text = std.text.from_utf8_lossy(asked(index)?)
+    if !daemon.is_json(text) || !daemon.is_object(daemon.cursor(text)) { fail Bad { why: "its index isn't JSON" } }
+    let done: Vec<str> = []
+    for name in names(s) {
+        let .Some(here) = package(s, name) else { continue }
+        let (best, url, sha): (str, str, str) = ("", "", "")
+        let size: i64 = -1
+        let version = daemon.text_at(daemon.cursor(here), "version")
+        let it = daemon.list_at(daemon.cursor(text), "themes")
+        while daemon.next_of(mut it) is .Some(o) {
+            let v = version_of(o)
+            if daemon.text_at(o, "name") != name || !works(o) || !newer(v, version) || best != "" && !newer(v, best) { continue }
+            best = v
+            url = daemon.text_at(o, "url")
+            sha = daemon.text_at(o, "sha256")
+            size = whole_at(o, "size") ?? -1
+        }
+        if best == "" || url == "" { continue }
+        let from = joined(index, url)
+        if from == "" { continue }
+        let data = asked(from)?
+        if data.len().to_i64() != size || daemon.hex(std.crypto.sha256(data)) != sha { continue }
+        let _ = install(s, data)?
+        done.push(name.clone())
+    }
+    done
+}

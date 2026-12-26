@@ -1,0 +1,390 @@
+/// What a row says, made from its piece of the talk: its proses, and what stands round them. Where it all goes is `lay.blood`'s.
+namespace views.chat
+
+const BODY: f32 = 12.0
+/// Notes, folds' heads, small print.
+const NOTE: f32 = 10.2
+const CODE: f32 = BODY * kit.text.CODE
+/// A sender's message is cut this far down till it's asked for whole.
+/// The prompt a chat was started with, taller than this, scrolls in a box of its own.
+const STARTED: f32 = 260.0
+const PEEK: f32 = 160.0
+
+/// How much of a message of the person's is shown where a chat's only read.
+const PROSE_MOST: u64 = 1200
+
+fn first_of(text: str, most: u64) -> str {
+    if text.len <= most { return text.clone() }
+    let (n, at): (u64, u64) = (0, 0)
+    while at < text.len { if (text.byte(at) & 0xc0) != 0x80 { if n == most { return "${text[0..at]}…" }; n += 1 }; at += 1 }
+    text.clone()
+}
+
+/// What rows need to know that isn't in the talk.
+pub struct Around {
+    pub asks: Vec<wire.Ask> = []
+    pub cards: Vec<client.AskCard> = []
+    pub forms: Vec<Filling> = []
+    /// Its agent is Claude Code's, which moves calls to the background when asked to.
+    pub claude: bool = false
+    pub moving: Set<str> = Set.new<str>()
+    /// What the Inbox has of what this chat asked the person, by the last call that made or changed it.
+    pub posts: Vec<Post> = []
+    /// Changes with anything in the Inbox.
+    pub inbox: u64 = 0
+    /// Subagents with a page of their own, by their calls.
+    pub agents: Set<str> = Set.new<str>()
+    /// The calls whose background task went with its agent, by id.
+    pub cut: Set<str> = Set.new<str>()
+    pub names: wire.ToolNames = wire.ToolNames {}
+    pub sends: Vec<Going> = []
+    /// What's queued that was sent from here.
+    pub sent: Vec<str> = []
+    pub queued: Vec<wire.QueuedMessage> = []
+    /// The pictures of each of those.
+    pub shots: Vec<Vec<client.Picture>> = []
+    pub held: Vec<wire.HeldMessage> = []
+    pub asleep: bool = false
+    pub reverts: bool = false
+    /// One page at a time, as on a phone.
+    pub phone: bool = false
+    /// You, and who the chat is of, by their ids: "" where its host knows nobody. The others, for their names and looks.
+    pub you: str = ""
+    pub starter: str = ""
+    pub others: Vec<kit.Someone> = []
+    /// Signing in to Claude for it, and the error that card stands for: one more than its key.
+    pub login: Option<client.ChatLoginCard> = .None
+    pub first_time: bool = false
+    pub unsaid: u64 = 0
+    /// What's said at its very end.
+    pub ends: Vec<Ending> = []
+    /// Folders trusted now, or on their way to it.
+    pub trusted: Map<str, bool> = Map.new<str, bool>()
+    pub wrap: bool = false
+    pub whole: bool = false
+    pub full: bool = true
+    /// Only what was said is shown, as Record reads a chat: no calls, thoughts, asks or anything to press.
+    pub prose: bool = false
+    /// How tall a code box may be before it scrolls.
+    pub most: f32 = 400.0
+    /// It's Meta's page: the app's tools are named with no server.
+    pub meta: bool = false
+    /// What Meta changed, on its page: each on its call's card.
+    pub changes: Vec<client.Action> = []
+    /// The forms it brought up, for their calls' cards.
+    pub brought: Vec<client.MetaForm> = []
+    /// In Record, the calls of Meta's that change a page's text.
+    pub notes: Vec<views.record.NoteEdit> = []
+    /// Changes with what any host lists.
+    pub listings: u64 = 0
+    /// Changes with what every row reads of this.
+    seal: u64 = 0
+}
+
+/// `live`: it waits on the person still, so it's here as the Inbox shows it; else its call says it's been answered.
+pub struct Post { pub call: str, pub ask: str, pub live: bool }
+
+pub struct Filling { pub request: str, pub form: client.QuestionForm }
+
+/// A line at a chat's end, and its button; `busy` once that's pressed, till its host has done it.
+pub struct Ending { pub said: str, pub act: Act, pub button: str, pub tip: str = "", pub busy: bool = false }
+
+/// A message on its way to its host, shown as said.
+pub struct Going { pub id: str, pub text: str, pub pictures: Vec<client.Picture> = [], pub unsure: str = "" }
+
+fn Around.post(x: Around, call: str) -> Option<Post> { if x.posts.find_index(|p| p.call == call) is .Some(i) { .Some(x.posts[i].clone()) } else { .None } }
+
+fn Around.other(x: Around, id: str, name: str) -> kit.Someone {
+    if x.others.find_index(|o| o.key == id) is .Some(i) { return x.others[i].clone() }
+    kit.Someone { key: id.clone(), name: if name != "" { name.clone() } else { words.operators.unknown_operator() }, colour: kit.person_colour(id, "") }
+}
+
+fn Around.paper(x: Around) -> kit.text.Paper { kit.text.Paper { size: BODY, wrap: x.wrap, whole: x.whole, most: x.most } }
+
+fn ink(l: look.Look, a: f32 = 1.0) -> ui.Color { if a >= 1.0 { l.c.view_fg_color } else { l.c.view_fg_color.scale_alpha(l.quiet(a)) } }
+
+/// The ink so thin it only shades what's under it. In light the ink is see-through itself, so it's that much of it as seen.
+fn tint(l: look.Look, a: f32) -> ui.Color { solid(l, l.c.view_fg_color).with_alpha(a) }
+
+/// A colour as it's seen on another.
+fn solid(l: look.Look, over: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, over.with_alpha(1.0), over.a) }
+
+fn plain(text: str, size: f32, color: ui.Color, face: u8 = look.SANS) -> kit.text.Rich { kit.text.Rich.plain(text.clone(), kit.text.Style { size, face, color }) }
+
+/// A prose of the row, made or, when it's Markdown there already, brought up to date.
+fn say(mut r: kit.page.Row, k: u64, text: str, live: bool, paper: kit.text.Paper) {
+    if k < r.parts.len() {
+        r.parts[k].prose.say(text)
+        r.parts[k].prose.live = live
+        r.parts[k].paper = paper
+    } else { r.parts.push(kit.page.Part { prose: kit.text.Prose.new(text.clone(), live), paper }) }
+}
+
+fn add(mut c: Cell, mut r: kit.page.Row, move p: kit.text.Prose, paper: kit.text.Paper, gap: f32 = 0.0, x: f32 = 0.0, put: Put = .Prose, text: str = "", color: ui.Color = ui.Color.clear()) {
+    r.parts.push(kit.page.Part { prose: move p, paper })
+    c.items.push(Item { put, part: r.parts.len() - 1, gap, x, text: text.clone(), color })
+}
+
+/// Code as it's shown in a card: in its language's colours, Copy in its corner.
+fn boxed(text: str, lang: str, l: look.Look, x: Around) -> (kit.text.Prose, kit.text.Paper) {
+    let st = kit.text.Style { size: CODE, face: look.MONO, color: ink(l) }
+    let said = text.trim_end()
+    let rich = if lang == "" || said.len > 100000 { kit.text.Rich.plain(move said, st) } else { kit.text.coloured(said, lang, st, l) }
+    (kit.text.Prose.boxed(move rich), kit.text.Paper { nameless: true, ..x.paper() })
+}
+
+fn make(s: views.Model, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, t: client.Talk, x: Around, l: look.Look) {
+    let paper = x.paper()
+    c.items.clear()
+    c.shows.clear()
+    c.buttons.clear()
+    c.cut = false
+    c.face = ""
+    c.photo = ""
+    c.back = 0
+    // A message that only grew keeps what's laid of it.
+    if !(c.kind is .Reply | .Thinking) { r.parts.clear() }
+    match c.kind {
+        .Sending | .Queued | .Held => { waiting(mut c, mut r, x, l); return }
+        .Ask => { lone_ask(mut c, mut r, x, l); return }
+        .Post => return
+        .Login => { if x.login is .Some(k) { signs_in(mut c, mut r, k, x, l) }; return }
+        .End => {
+            if c.piece >= x.ends.len() { return }
+            let e = x.ends[c.piece]
+            c.title = e.said.clone()
+            c.spins = e.busy && e.act is .Continue
+            if c.spins { c.title = words.cut_short.continuing(); return }
+            c.buttons.push(Bit { what: .Button, at: ui.Rect.zero(), text: e.button.clone(), size: BODY * 0.92, color: ink(l), fill: tint(l, 0.1), hover: tint(l, 0.15), border: l.c.borders, radius: l.control(), act: e.act, tip: e.tip.clone(), off: e.busy })
+            return
+        }
+        _ => {}
+    }
+    if c.piece < t.first || c.piece >= t.first + t.len() { return }
+    let i = c.piece - t.first
+    let p = t.piece(i)
+    match c.kind {
+        .Said => {
+            c.about = ""
+            if c.who != "" { from(mut c, x.other(c.who, p.title)) }
+            let ground = behind(l, if c.who != "" { theirs(c.color) } else { l.c.accent_bg_color.with_alpha(0.15) })
+            say(mut r, 0, if x.prose { first_of(p.text, PROSE_MOST) } else { p.text.clone() }, false, kit.text.Paper { over: .Some(ground), ..paper })
+            if x.reverts && p.uuid != "" && c.who == "" { c.buttons.push(round_button(l, .ViewRefresh, words.chat_turns.revert(), .Revert)) }
+        }
+        .From => {
+            let who = t.senders[p.n]
+            c.title = who.called()
+            c.about = std.text.join(who.from_line(), " · ")
+            c.many = bit(who.session != "")
+            // (only Bots have pictures)
+            let there = if s.app.host_named(who.host) is .Some(h) { s.app.hosts[h].key.clone() } else { host.clone() }
+            faced(mut c, s, there, who.session, if who.name != "" { who.name } else { who.bot }, who.kind == "bot")
+            say(mut r, 0, p.text, false, kit.text.Paper { over: .Some(solid(l, tint(l, 0.08))), ..paper })
+        }
+        .Start => {
+            if i > 0 && t.piece(i - 1).sort is .Pictures { let q = t.piece(i - 1); for k in q.n..q.n + q.count { shot(mut c, t.pictures[k]) } }
+            say(mut r, 0, p.text, false, paper)
+        }
+        .Reply => say(mut r, 0, client.titled_links(p.text, t.artifacts), i >= t.pieces.len(), paper)
+        .Thinking => say(mut r, 0, p.text, i >= t.pieces.len(), kit.text.Paper { fade: 0.62, ..paper })
+        .Run => {
+            let (failed, stopped): (u64, u64) = (0, 0)
+            c.spins = false
+            let seen: Vec<str> = []
+            for k in i..i + c.many {
+                let s = state_of(t.calls[t.piece(k).n], x)
+                if s.failed { failed += 1 } else if s.interrupted() { stopped += 1 }
+                if s.running() && !s.interrupted() { c.spins = true }
+                let m = t.piece(k).n
+                let path = t.calls[m].file_read()
+                // (each file once, however often it was read)
+                if path != "" { if seen.contains(path) { continue }; seen.push(path.clone()) }
+                if t.calls[m].pictures.len() > 0 { for n in 0..(if path == "" { t.calls[m].pictures.len() } else { 1 }) { shot(mut c, t.calls[m].pictures[n]) } }
+                else if media_of(path) is .Some(sort) && sort is .Video | .Sound && !s.failed && !s.running() && !s.interrupted() { c.shows.push(Shot { key: file_key(host, path), name: views.files.name_of(path), path: move path, sort }) }
+            }
+            c.title = client.run_line(c.many, failed, stopped)
+        }
+        .Card => card(mut c, mut r, t.calls[p.n], x, l)
+        .Session | .Told => meshed(s, host, chat, mut c, mut r, t.calls[p.n], x, l)
+        .Compaction => {
+            let m = t.marks[p.n]
+            c.title = m.line()
+            c.spins = m.state is .Running
+            c.color = if m.state is .Failed { l.c.error_color } else { ink(l, 0.6) }
+            c.about = ""
+            if m.summary != "" {
+                c.about = words.compaction.summary()
+                c.hint = std.text.join([client.tool_label(t) for t in m.tools], ", ")
+                if c.open { say(mut r, 0, m.summary, false, paper) }
+            }
+        }
+        .TaskNote => {
+            let e = if p.sort is .Call { let .Some(e) = t.calls[p.n].end else { return }; e } else { t.ends[p.n] }
+            let color = if e.failed { l.c.error_color.scale_alpha(0.6) } else { ink(l, 0.6) }
+            let rich = plain(e.what, NOTE, color, look.SANS_BOLD)
+            rich.push(" · ${e.about} — ${e.ending}", kit.text.Style { size: NOTE, color })
+            r.parts.push(kit.page.Part { prose: kit.text.Prose.made(move rich, note_line()), paper })
+        }
+        .Fold => {
+            c.about = p.title.clone()
+            if c.open { say(mut r, 0, p.text, false, paper) }
+        }
+        .Answer => answered(mut c, mut r, t.answers[p.n], x, l)
+        .ApiError => {
+            let bold = p.text.starts_with("API Error")
+            let rich = kit.text.Rich {}
+            if bold { rich.push("API Error", kit.text.Style { size: BODY, face: look.SANS_BOLD, color: l.c.error_color }) }
+            rich.push(if bold { p.text[9..p.text.len] } else { p.text[0..p.text.len] }, kit.text.Style { size: BODY, color: l.c.error_color })
+            r.parts.push(kit.page.Part { prose: kit.text.Prose.made(move rich, body_line()), paper })
+        }
+        .Stopped => { r.parts.push(kit.page.Part { prose: kit.text.Prose.made(plain(words.chat_notes.interrupted(), NOTE, ink(l, 0.6)), note_line()), paper }) }
+        .Note => {
+            let b = t.notes[p.n]
+            r.parts.push(kit.page.Part { prose: kit.text.Prose.made(plain(p.text, NOTE, ink(l, 0.6)), note_line()), paper })
+            if SHOWS_IN_GIT && b.git { c.buttons.push(small_button(l, words.signal.show_in_git(), .Git, words.signal.show_in_git_tip())) }
+            if b.trust != "" {
+                match x.trusted.lookup(b.trust) {
+                    .Some(true) => c.tail = words.chat_notes.trusted_next()
+                    .Some(false) => { let k = small_button(l, words.chat_notes.trust(), .Trust); k.off = true; c.buttons.push(move k) }
+                    .None => c.buttons.push(small_button(l, words.chat_notes.trust(), .Trust))
+                }
+            }
+        }
+        .Pictures => { for k in p.n..p.n + p.count { shot(mut c, t.pictures[k]) } }
+        _ => {}
+    }
+}
+
+/// How much of their colour another operator's bubble has.
+fn theirs(colour: ui.Color) -> ui.Color { colour.with_alpha(0.15) }
+
+/// Another operator's: who, over their words.
+fn from(mut c: Cell, who: kit.Someone) {
+    c.who = who.key.clone()
+    c.title = who.name.clone()
+    c.about = words.operators.r#from(who.name)
+    c.color = who.colour
+    c.face = who.name.clone()
+    c.photo = who.photo.clone()
+}
+
+/// Signing in to Claude, a step at a time.
+fn signs_in(mut c: Cell, mut r: kit.page.Row, k: client.ChatLoginCard, x: Around, l: look.Look) {
+    let paper = x.paper()
+    let a = k.card
+    c.edge = l.c.warning_color
+    c.color = ink(l)
+    add(mut c, mut r, words_of(a.title, l, ink(l), look.SANS_BOLD), paper)
+    if a.link != "" { add(mut c, mut r, kit.text.Prose.new("${a.before}[${a.link}](<${a.url}>)${a.after}"), paper, 2.0) }
+    else if a.before != "" { add(mut c, mut r, words_of(a.before, l, ink(l, if a.dim || k.reason != "" { 0.6 } else { 1.0 })), paper, 2.0) }
+    if a.code_box || a.address_box {
+        let go = choice(l, words.common.r#continue(), .CodeGo, .Some(true), a.checking)
+        c.items.push(Item { put: .Code, gap: 8.0, text: words.sign_in.code_hint(), buttons: [move go] })
+    }
+    if a.note != "" { add(mut c, mut r, words_of(a.note, l, ink(l, 0.6)), paper, 6.0) }
+    let b: Vec<Bit> = []
+    if k.token { b.push(choice(l, words.subscriptions.replace_token(), .SignIn, .Some(true), false)) }
+    else if a.again { b.push(choice(l, if x.first_time { words.sign_in.sign_in() } else { words.common.try_again() }, .SignIn, .Some(true), false)) }
+    if k.send_again { b.push(choice(l, words.sign_in.send_again(), .SendAgain, .Some(true), false)) }
+    if a.cancel { b.push(choice(l, words.common.cancel(), .SignStop, .None, false)) }
+    if b.len() > 0 { c.items.push(Item { put: .Buttons, gap: 8.0, buttons: move b }) }
+}
+
+/// The picture of the Bot a message is from or to; any other chat has none.
+fn faced(mut c: Cell, s: views.Model, host: str, chat: str, name: str, bot: bool) {
+    c.photo = views.sidebar.photo_by(s, host, chat)
+    let is = bot || c.photo != ""
+    if s.app.session(host, chat) is .Some(x) { if x.bot is .Some(_) { is = true } }
+    c.face = if is { name.trim().clone() } else { "" }
+}
+
+fn note_line() -> kit.text.How { kit.text.How { line: NOTE * kit.text.LEAD } }
+/// Lines as far apart as an answer's, in what a card says.
+fn body_line() -> kit.text.How { kit.text.How { line: BODY * kit.text.LEAD } }
+
+fn shot(mut c: Cell, p: client.Picture) { c.shows.push(Shot { key: p.key.clone(), w: p.w, h: p.h }) }
+
+fn small_button(l: look.Look, words: str, act: Act, tip: str = "") -> Bit {
+    Bit { what: .Button, at: ui.Rect.zero(), text: words.clone(), size: NOTE, color: ink(l, 0.9), hover: tint(l, 0.08), radius: 5.0, act, tip: tip.clone() }
+}
+
+/// One of the round buttons beside a message.
+fn round_button(l: look.Look, icon: look.Icon, tip: str, act: Act) -> Bit {
+    Bit { what: .Button, at: ui.Rect.zero(), text: icon.glyph(), face: look.ICONS, size: 12.0, color: ink(l, 0.6), hover: tint(l, 0.08), radius: 12.0, act, tip: tip.clone(), shy: true }
+}
+
+fn up_button(l: look.Look, tip: str) -> Bit { round_button(l, .GoUp, tip, .SendNow) }
+
+/// What a bubble's words are on: `c` over the page, or what the theme has there.
+fn behind(l: look.Look, c: ui.Color) -> ui.Color { if kit.grounded(l, .Bubble) { l.c.view_bg_color } else { solid(l, c) } }
+
+/// What was answered in the Inbox.
+fn answered(mut c: Cell, mut r: kit.page.Row, a: client.Answer, x: Around, l: look.Look) {
+    let paper = kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), ..x.paper() }
+    let dim = ink(l, 0.6)
+    if a.task != "" { add(mut c, mut r, kit.text.Prose.made(plain(words.inbox_reply.task(a.task), NOTE, dim), note_line()), paper) }
+    add(mut c, mut r, kit.text.Prose.made(plain(a.title, BODY, ink(l), look.SANS_BOLD), body_line()), paper, if c.items.len() > 0 { 10.0 } else { 0.0 })
+    if a.pressed is .Some(said) {
+        let b: Vec<Bit> = [Bit { what: .Words, at: ui.Rect.zero(), text: words.inbox_reply.pressed(), color: dim }]
+        b.push(Bit { what: .Box, at: ui.Rect.zero(), text: said.clone(), face: look.SANS_BOLD, color: ink(l), fill: tint(l, 0.1), radius: 8.0 })
+        if a.by != "" { b.push(Bit { what: .Words, at: ui.Rect.zero(), text: words.inbox_reply.by(a.by), color: dim }) }
+        c.items.push(Item { put: .Buttons, gap: 10.0, buttons: move b })
+    }
+    let wide: f32 = 0.0
+    for f in a.fields { wide = std.num.max<f32>(wide, l.wide(f.label, BODY) / l.text) }
+    for k in 0..a.fields.len() {
+        add(mut c, mut r, kit.text.Prose.made(plain(a.fields[k].value, BODY, ink(l)), body_line()), paper, if k == 0 { 10.0 } else { 4.0 }, 0.0, .Named { key: -std.num.min<f32>(wide, 220.0) }, a.fields[k].label, dim)
+    }
+    if a.wrote != "" { add(mut c, mut r, kit.text.Prose.new(a.wrote.clone()), paper, 10.0) }
+    if a.dismissed { add(mut c, mut r, kit.text.Prose.made(plain(words.inbox_reply.dismissed(), BODY, dim), body_line()), paper, 10.0) }
+    c.about = if a.ask != "" { words.inbox_reply.the_ask() } else { "" }
+    if c.open && a.ask != "" { add(mut c, mut r, kit.text.Prose.new(a.ask.clone()), paper, 0.0, 18.0) }
+}
+
+/// A message on its way, waiting for its turn, or held by its host.
+fn waiting(mut c: Cell, mut r: kit.page.Row, x: Around, l: look.Look) {
+    let k = c.piece
+    let grey = behind(l, tint(l, 0.07))
+    let paper = kit.text.Paper { over: .Some(grey), fade: 0.55, ..x.paper() }
+    c.about = ""
+    c.tail = ""
+    c.many = 0
+    match c.kind {
+        .Sending => {
+            if k >= x.sends.len() { return }
+            let s = x.sends[k]
+            say(mut r, 0, s.text, false, kit.text.Paper { over: .Some(behind(l, l.c.accent_bg_color.with_alpha(0.15))), fade: 0.55, ..x.paper() })
+            for p in s.pictures { shot(mut c, p) }
+            c.tail = s.unsure.clone()
+            if s.unsure != "" { c.buttons.push(small_button(l, words.common.cancel(), .Drop)) }
+        }
+        .Queued => {
+            if k >= x.queued.len() { return }
+            say(mut r, 0, x.queued[k].text, false, paper)
+            if k < x.shots.len() { for p in x.shots[k] { shot(mut c, p) } }
+            c.many = bit(x.asleep)
+            let q = x.queued[k]
+            let said = if q.sender is .Some(w) { if w.kind is .Operator { w.operator.clone() ?? "" } else { "-" } } else if x.sent.contains(q.id) { x.you.clone() } else { "" }
+            let who = if said == "-" { "" } else { client.other_of(x.you, x.starter, said) }
+            c.who = ""
+            if who != "" { from(mut c, x.other(who, if q.sender is .Some(w) { w.name.clone() ?? "" } else { "" })) }
+            c.buttons.push(round_button(l, .WindowClose, words.chat_turns.queued_delete(), .Drop))
+            c.buttons.push(up_button(l, words.chat_turns.queued_send_now()))
+            // (somebody else's words don't go in your box)
+            if who == "" { c.buttons.push(round_button(l, .ViewRefresh, words.chat_turns.queued_edit(), .TakeBack)) }
+        }
+        _ => {
+            if k >= x.held.len() { return }
+            let h = x.held[k]
+            let said = if h.shown != "" { h.shown.clone() } else if client.said_by(h.text) is .Some((_, rest)) { rest.clone() } else { h.text.clone() }
+            c.who = ""
+            if h.sender is .Some(w) {
+                let id = if w.kind is .Operator { w.operator.clone() ?? "" } else { "" }
+                if id == "" { c.about = std.text.join(client.Sender.of(w).from_line(), " · ") } else if id != x.you { from(mut c, x.other(id, w.name.clone() ?? "")) }
+            }
+            say(mut r, 0, said, false, paper)
+            c.buttons.push(round_button(l, .WindowClose, words.held.delete(), .Drop))
+            c.buttons.push(up_button(l, words.held.send()))
+        }
+    }
+}

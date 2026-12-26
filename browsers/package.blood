@@ -1,0 +1,6 @@
+/// What a browser of Baude's and the host that starts it both go by: Emission's profiles and their files and sockets.
+Package {
+    name: "browsers"
+    caps: [.Env, .Fs]
+    deps: [Dep { name: "wire", source: .Path { path: "../wire" } }]
+}

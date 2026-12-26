@@ -1,0 +1,64 @@
+/// What's served, and where it may be.
+namespace guard_tests
+
+fn said(args: Vec<str>) -> str {
+    let none = daemon.Given {}
+    match daemon.asked(args, "/data/baude/server", "/run/baude", none) {
+        .Serve { options, given } => "serve ${options.state} ${options.socket} ${given.state} ${given.socket}"
+        .Print(text) => "print ${text[0..5]}"
+        .Wrong(why) => "wrong $why"
+        .Connect { .. } => "connect"
+        .Command { command, .. } => "word $command"
+        .Fix { key, reply } => "fix $key ${reply ?? "-"}"
+        .Relay { socket, run, name, token } => "relay $socket $run $name $token"
+        .Peer(answers) => "peer $answers"
+        .MenuBar(picture) => "menu-bar $picture"
+    }
+}
+
+test "only the word serve serves" {
+    for args in [Vec.new<str>(), ["--state", "/x"], ["--auto-update"], ["sevre"], ["serve-all"], [""]] {
+        let is = said(args)
+        assert is.starts_with("wrong ") && is.contains("Usage: baude-daemon serve|")
+    }
+    assert said(["serve"]) == "serve /data/baude/server /run/baude/host.sock false false"
+    assert said(["serve", "--state", "/x"]) == "serve /x /x/host.sock true false"
+    assert said(["serve", "--state=/x", "--socket", "/y/s"]) == "serve /x /y/s true true"
+    assert said(["connect"]) == "connect" && said(["--auto-update", "connect"]) == "connect"
+    assert said(["fix", "7", "--reply=x y"]) == "fix 7 x y" && said(["fix"]).starts_with("wrong ")
+    assert said(["install"]) == "word install" && said(["--help"]) == "print Usage"
+}
+
+test "a build that isn't installed is kept off the places a host has by itself" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let at = daemon.real("${dir.path()}")
+        let own = daemon.own_home()
+        assert own.starts_with("/")
+        let both = daemon.Given { state: true, socket: true }
+        let (exe, state, socket) = ("$at/baude-daemon", "$at/data/baude/server", "$at/run/host.sock")
+        assert daemon.misplaced(exe, state, socket, both) == ""
+        // (each has to be said)
+        for given in [daemon.Given {}, daemon.Given { state: true }, daemon.Given { socket: true }] { assert daemon.misplaced(exe, state, socket, given).contains("isn't installed") }
+        // (and said to be somewhere else)
+        let run = "/run/user/${daemon.Native.uid()}/baude/host.sock"
+        for bad in [run.clone(), "/tmp/baude-${daemon.Native.uid()}/host.sock", "$own/.local/state/baude/run/host.sock", "$at/../../../../../../../..$run"] { assert daemon.misplaced(exe, state, bad, both).contains("installed one") }
+        assert daemon.misplaced(exe, "$own/.local/share/baude/server", socket, both).contains("installed one")
+        // (by a link too)
+        std.sys.Fs.symlink("$own/.local/share/baude", "$at/link")?
+        assert daemon.misplaced(exe, "$at/link/server", socket, both).contains("installed one")
+        // (the installed one is as it was)
+        assert daemon.misplaced("$own/.local/share/baude/daemon/baude-daemon", "$own/.local/share/baude/server", run, daemon.Given {}) == ""
+        assert daemon.misplaced("$own/.local/share/baude/daemon-old/baude-daemon", state, socket, daemon.Given {}) != ""
+    }
+}
+
+fn refused(args: Vec<str>) -> bool { try { let _ = daemon.oneshot_asked(args)?; false } catch { _ => true } }
+
+test "oneshot's arguments are checked as Baude's own checks them" {
+    assert refused([]) && refused(["--follow", "hi"]) && refused(["--resume", "x", "--ask-timeout", "5", "hi"]) && refused(["--mode", "nope", "hi"]) && refused(["a", "b"]) && refused(["hi", "--cwd"])
+    let a = daemon.oneshot_asked(["--add-dir", "a", "--add-dir", "b", "--allow", "Bash(git:*)", "hi"])?
+    assert a.add_dirs == ["a", "b"] && a.allow.len() == 1 && a.prompt == .Some("hi")
+    assert !refused(["--input"])
+}

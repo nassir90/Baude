@@ -1,0 +1,70 @@
+/// The diagram's sums.
+namespace client_tests
+
+priv fn two_cards() -> Vec<client.CardAt> { [client.CardAt { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, client.CardAt { x: 400.0, y: 300.0, w: 200.0, h: 100.0 }] }
+
+test "a table stands right of what it references" {
+    let sizes: Vec<(f32, f32)> = [(100.0, 50.0), (100.0, 80.0), (100.0, 60.0), (100.0, 40.0)]
+    let at = client.cards_laid(sizes, [(1, 0), (2, 1)], 56.0)
+    assert at[0].0 < at[1].0 && at[1].0 < at[2].0
+    assert at[3].0 > at[2].0
+}
+
+test "a ring of references is cut and one to itself is no link" {
+    let sizes: Vec<(f32, f32)> = [(100.0, 50.0), (100.0, 50.0), (100.0, 50.0)]
+    let at = client.cards_laid(sizes, [(0, 1), (1, 0), (2, 2)], 56.0)
+    assert at[0].0 != at[1].0
+    assert at[2].0 > at[0].0 && at[2].0 > at[1].0
+}
+
+test "it fits and the middle stays over the cards" {
+    let cards = two_cards()
+    let e = client.Eye {}
+    e.fit(cards, 800.0, 600.0)
+    assert e.k <= 1.2
+    e.pan(cards, 800.0, 600.0, -100000.0, 0.0)
+    assert e.on_canvas(400.0, 300.0).0 <= 600.1
+    e.zoom(cards, 800.0, 600.0, 99.0, 400.0, 300.0)
+    assert e.k == client.EYE_MOST
+}
+
+test "zoomed about a point that point stays" {
+    let cards = two_cards()
+    let e = client.Eye {}
+    e.fit(cards, 800.0, 600.0)
+    let was = e.on_canvas(420.0, 310.0)
+    e.zoom(cards, 800.0, 600.0, e.k * 1.1, 420.0, 310.0)
+    let now = e.on_canvas(420.0, 310.0)
+    assert (was.0 - now.0).abs() < 0.1 && (was.1 - now.1).abs() < 0.1
+}
+
+test "the small map stays in its corner" {
+    let .Some(m) = client.minimap(two_cards(), 800.0, 600.0, 180.0, 120.0, 12.0) else { assert false; return }
+    assert (m.at.x + m.at.w - 788.0).abs() < 0.01 && (m.at.y + m.at.h - 588.0).abs() < 0.01
+    assert m.at.w <= 180.01 && m.at.h <= 120.01
+    assert client.minimap(two_cards(), 300.0, 600.0, 180.0, 120.0, 12.0) is .None
+}
+
+test "servers databases and client.schemas are named" {
+    assert client.server_label(wire.DbServer { container: "db", engine: "postgres", version: "17" }) == "db (Postgres 17)"
+    assert client.server_label(wire.DbServer { container: "db" }) == "db"
+    assert (client.first_database(["postgres", "app"]) ?? "") == "app"
+    assert (client.first_database(["postgres"]) ?? "") == "postgres"
+    let t: Vec<wire.DbTable> = [wire.DbTable { schema: "zoo", name: "b" }, wire.DbTable { schema: "public", name: "a" }, wire.DbTable { schema: "art", name: "c" }]
+    assert client.schemas(t) == ["public", "art", "zoo"]
+    assert client.schemas([]) == ["public"]
+}
+
+test "find takes tables and columns" {
+    let t: Vec<wire.DbTable> = [wire.DbTable { name: "orders", columns: [wire.DbColumn { name: "id" }, wire.DbColumn { name: "order_no" }] }, wire.DbTable { name: "items", columns: [wire.DbColumn { name: "Order_id" }] }]
+    let m = client.tables_like(t, " ORDER ")
+    assert m.len() == 3 && m[0] == (0u64, Option<u64>.None) && m[1] == (0u64, Option<u64>.Some(1)) && m[2] == (1u64, Option<u64>.Some(0))
+    assert client.tables_like(t, " ").len() == 0
+}
+
+test "rows are in the tables order with null said" {
+    let t = wire.DbTable { columns: [wire.DbColumn { name: "id" }, wire.DbColumn { name: "note" }, wire.DbColumn { name: "gone" }] }
+    let (cols, cells) = client.rows_read(t, ["{\"note\":null,\"id\":7}", "{\"id\":8,\"note\":\"x\"}"])
+    assert cols == ["id", "note"]
+    assert cells[0][0] == ("7", false) && cells[0][1].1 && cells[1][1] == ("x", false)
+}

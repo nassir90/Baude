@@ -1,0 +1,950 @@
+/// The box under the chat: text, attachments, @ and / lists, the queue, model, mode and effort.
+namespace views.composer
+
+pub enum Msg {
+    None
+    /// A key, a press or anything else of the box's text.
+    Edit(ui.InputEvent)
+    /// The caret's blink, and a selection pulled past the box's edge.
+    Blink(u64)
+    Send
+    Stop
+    /// ✕ on something attached.
+    Unpin(u64)
+    /// A picture attached, large.
+    Look(u64)
+    Attach
+    Folder
+    Tasks
+    Line(client.LineAct)
+    Cancel(str)
+    /// The pointer's over the @ or / list; a row of it's pressed; the box is to have the keys.
+    Over(f32, f32)
+    Take(str)
+    Keys
+    /// The same of the list over a box that's no chat's.
+    OtherOver(f32, f32)
+    OtherTake(str)
+    OtherKeys
+    /// ⌘↩ is still down, as it was at that time.
+    Held(u64)
+    /// Cut, Copy, Paste or Select All of its right-click menu.
+    Do(kit.edit.Act)
+}
+
+/// The box of a new session, whichever pane it's in: what's typed there is kept till it's sent.
+const NEW: str = "new"
+
+/// One chat's box: what's written in it, wherever it's shown.
+pub struct Held {
+    pub draft: client.BoxDraft
+    pub files: Vec<client.Attachment> = []
+    /// The text with its caret and what can be undone, while no pane shows it.
+    edit: Option<kit.Edit> = .None
+    /// Why the last thing done with it didn't work, said once over the box till something's typed or sent.
+    pub failed: str = ""
+}
+
+pub struct State {
+    pub held: Vec<Held> = []
+    /// This app's name for its drafts.
+    head: str = ""
+    due: Option<f64> = .None
+    asked_kept: bool = false
+    /// What was kept has come.
+    knows: bool = false
+    /// What was last written to disk, and of which outbox.
+    written: str = ""
+    serial: u64 = 0
+    reading: Vec<Reading> = []
+    /// How large attached pictures are, by their key.
+    sizes: Vec<(str, f32, f32)> = []
+    /// When each chat that's working last had something said in it, and the dots' step.
+    beats: Vec<Beat> = []
+    /// The window each model's chats last said they had.
+    pub windows: client.Windows = client.Windows.new()
+    /// What @ and / list: every host's chats as the list opened, what folders have, commands.
+    chats: Vec<client.Name> = []
+    books: Vec<client.Book> = []
+    commands: Vec<client.SlashCommand> = []
+    /// The @ list over a box that's no chat's.
+    other: Option<Other> = .None
+    /// Nobody's looking: nothing moves.
+    unseen: bool = false
+}
+
+
+@derive(std.Default)
+pub struct Seat {
+    host: str = ""
+    chat: str = ""
+    open: bool = false
+    pub edit: kit.Edit = kit.Edit {}
+    /// The new session sent from here that's being started.
+    opening: str = ""
+    /// The window's clock at the last event.
+    clock: u64 = 0
+    /// Where the page is in its window.
+    room: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// Files are held over it.
+    over: bool = false
+    hold: Option<Hold> = .None
+    /// The picture pressed, to be opened large out of where it is.
+    look: Option<u64> = .None
+    /// The @ or / list, and where the text is in the window.
+    list: Option<List> = .None
+    spot: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// ⌘↩ held in a chat that's working: let go it's queued, held long enough it's sent now.
+struct Hold { since: u64, fired: bool = false }
+
+const HOLD_MS: u64 = 900
+const SEND_NOW: str = "Send now"
+
+/// The Claude its host is given where one's named, else the one on the path, else where it's put by those who install it.
+const SIGN_OUT: str = "c=$${BAUDE_CLAUDE:-$$(command -v claude || PATH=$$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin command -v claude)}; exec \"$${c:-claude}\" auth logout"
+
+// ---- which box
+
+fn Held.is(h: Held, host: str, chat: str) -> bool { if chat == "" { h.draft.to.id == NEW } else { h.draft.to.id == chat && h.draft.to.host == host } }
+
+fn State.at(s: State, host: str, chat: str) -> Option<u64> { s.held.find_index(|h| h.is(host, chat)) }
+
+/// The box of that chat, made if there's none yet.
+fn held(mut s: views.Model, host: str, chat: str) -> u64 {
+    if s.areas.composer.head == "" { s.areas.composer.head = "blood-${s.app.token()}" }
+    if s.areas.composer.at(host, chat) is .Some(i) { return i }
+    let to = if chat == "" { client.Item.of("", NEW) } else { client.Item.of(host, chat) }
+    s.areas.composer.held.push(Held { draft: client.BoxDraft.of(to, false, s.areas.composer.head) })
+    s.areas.composer.held.len() - 1
+}
+
+/// What's attached in a place's box.
+pub fn files_of(s: views.Model, at: views.At) -> Vec<client.Attachment> {
+    let c = s.seats[s.seat(at)].composer
+    if s.areas.composer.at(c.host, c.chat) is .Some(i) { s.areas.composer.held[i].files.clone() } else { [] }
+}
+
+/// The new session being started from this place, "" for none: what `App.outgoing` has for it.
+pub fn opening_of(s: views.Model, at: views.At) -> str { s.seats[s.seat(at)].composer.opening.clone() }
+
+/// The box's text node, for `s.focus`.
+pub fn box_id(at: views.At) -> ui.Id { views.place(at, .Chat).child("composer").child("line").child("card").child("words").child("text") }
+
+fn rules(l: look.Look) -> kit.Rules { kit.Rules { lines: true, enter: .Breaks, tab: .Lists, markdown: true, ups: true, mac: l.mac } }
+
+fn at_end(move e: kit.Edit) -> kit.Edit { let n = e.text.len; e.select(n, n); e }
+
+/// ⟳ on a message of the person's: it and all after it are hidden, and its words and pictures are in the box till Esc or a send.
+pub fn revert(mut s: views.Model, at: views.At, uuid: str, text: str) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    let was = s.seats[i].composer.edit.value()
+    let k = held(mut s, host, chat)
+    if !s.seats[i].composer.open || !s.app.owned(host, chat) || !s.app.revert(host, chat, uuid, was, s.areas.composer.held[k].files) { return }
+    s.areas.composer.held[k].files = if s.app.talk_at(host, chat) is .Some(t) { s.app.talks[t].talk.sent_with(uuid) } else { [] }
+    show_all(mut s, k)
+    refill(mut s, at, text)
+}
+
+/// The pictures in a box that weren't read by the shell for it: drawn from what they are.
+fn show_all(mut s: views.Model, k: u64) {
+    for n in 0..s.areas.composer.held[k].files.len() { let f = s.areas.composer.held[k].files[n].clone(); let (w, h) = f.dims(); show_picture(mut s, f, "", w, h) }
+}
+
+/// Esc while one's being taken back: it's as it was. False: none is.
+fn unrevert(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    let had = s.app.revert_had(host, chat)
+    let .Some(was) = s.app.revert_off(host, chat) else { return false }
+    let k = held(mut s, host, chat)
+    s.areas.composer.held[k].files = move had
+    refill(mut s, at, was)
+    true
+}
+
+fn refill(mut s: views.Model, at: views.At, text: str) {
+    let i = s.seat(at)
+    s.seats[i].composer.edit = at_end(kit.Edit { shape: s.seats[i].composer.edit.shape, focused: s.seats[i].composer.edit.focused, name: words.composer.label(), ..kit.Edit.new(text, rules(s.look)) })
+    s.seats[i].composer.edit.fit(s.look)
+    wrote(mut s, i)
+    s.focus(at.window, box_id(at))
+}
+
+/// The place shows this chat's box: its words, its caret, where they were left.
+fn open_box(mut s: views.Model, at: views.At, host: str, chat: str) {
+    let i = s.seat(at)
+    if s.seats[i].composer.open && s.seats[i].composer.chat == chat && (chat == "" || s.seats[i].composer.host == host) {
+        s.seats[i].composer.host = host.clone()
+        return
+    }
+    close_box(mut s, at)
+    let k = held(mut s, host, chat)
+    let text = s.areas.composer.held[k].draft.text.clone()
+    let e = std.mem.take(mut s.areas.composer.held[k].edit) ?? at_end(kit.Edit.new(text, rules(s.look)))
+    e.rules = rules(s.look)
+    // (it's the same node for every chat: one that has the keys isn't told so again)
+    e.focused = s.windows[s.window(at)].focused == box_id(at)
+    e.name = words.composer.label()
+    if e.value() != text { e.catch_up(text) }
+    e.shape = shape(s.look, s.seats[i].composer.edit.shape.width, corner_w(s, at))
+    e.fit(s.look)
+    s.seats[i].composer = Seat { host: host.clone(), chat: chat.clone(), open: true, edit: move e }
+}
+
+/// A chat shown before its host had made it has its own name now: what's been typed there is its.
+pub fn became(mut s: views.Model, host: str, from: str, to: str) {
+    if s.areas.composer.at(host, from) is .Some(k) { s.areas.composer.held[k].draft.to = client.Item.of(host, to) }
+    for i in 0..s.seats.len() { if s.seats[i].composer.open && s.seats[i].composer.host == host && s.seats[i].composer.chat == from { s.seats[i].composer.chat = to.clone() } }
+}
+
+/// The place shows another: what's typed goes to its host now.
+fn close_box(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if !s.seats[i].composer.open { return }
+    let c = std.mem.take(mut s.seats[i].composer)
+    let Seat { host, chat, edit, .. } = move c
+    let k = held(mut s, host, chat)
+    if shown_in(s, host, chat).len() == 0 { s.areas.composer.held[k].edit = .Some(move edit) }
+    let there = chat != "" && s.app.there(host)
+    let ask = s.areas.composer.held[k].draft.flush(there)
+    send_draft(mut s, ask)
+}
+
+/// The seats a chat's box is shown in.
+fn shown_in(s: views.Model, host: str, chat: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.seats.len() { let c = s.seats[i].composer; if c.open && c.chat == chat && (chat == "" || c.host == host) { out.push(i) } }
+    out
+}
+
+/// The box's words became others than were typed there: every place that shows it has them, its caret by its words.
+fn put_text(mut s: views.Model, k: u64) {
+    let to = s.areas.composer.held[k].draft.to.clone()
+    let text = s.areas.composer.held[k].draft.text.clone()
+    for i in shown_in(s, to.host, if to.id == NEW { "" } else { to.id }) {
+        if s.seats[i].composer.edit.value() == text { continue }
+        s.seats[i].composer.edit.catch_up(text)
+        s.seats[i].composer.edit.fit(s.look)
+    }
+    if s.areas.composer.held[k].edit is .Some(_) { s.areas.composer.held[k].edit = .None }
+}
+
+/// Something was typed in a place: kept, and on its way to its host; `sent` when a message emptied it.
+fn wrote(mut s: views.Model, i: u64, sent: str = "") {
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    let k = held(mut s, host, chat)
+    let text = s.seats[i].composer.edit.value()
+    let hosted = chat != "" && s.app.there(host) && s.app.lent(host, chat) is .Write
+    let now = s.now().to_f64() / 1000.0
+    s.areas.composer.held[k].draft.typed(text.clone(), hosted, now, sent)
+    s.areas.composer.held[k].failed = ""
+    s.app.type_in(host, chat, text.trim() != "", s.now())
+    for j in shown_in(s, host, chat) {
+        if j == i { continue }
+        s.seats[j].composer.edit.catch_up(text)
+        s.seats[j].composer.edit.fit(s.look)
+    }
+    due_in(mut s, if sent != "" { 0 } else { 400 })
+}
+
+/// What's typed is to be saved in so long.
+fn due_in(mut s: views.Model, ms: u64) {
+    let at = s.now() + ms
+    if s.areas.composer.due is .Some(d) { if d <= at.to_f64() / 1000.0 { return } }
+    s.areas.composer.due = .Some(at.to_f64() / 1000.0)
+    s.app.wake_by(at)
+}
+
+fn send_draft(mut s: views.Model, ask: Option<client.Request>) {
+    if ask is .Some(r) { let _ = s.app.ask(r.host, .Composer, r.tag, r.body) }
+}
+
+/// Saves what's due.
+fn save_due(mut s: views.Model) {
+    let now = s.now().to_f64() / 1000.0
+    let next: Option<f64> = .None
+    for k in 0..s.areas.composer.held.len() {
+        let there = s.app.there(s.areas.composer.held[k].draft.to.host)
+        let ask = s.areas.composer.held[k].draft.tick(there, now)
+        send_draft(mut s, ask)
+        if s.areas.composer.held[k].draft.wake() is .Some(w) { if next is .Some(n) { if w < n { next = .Some(w) } } else { next = .Some(w) } }
+    }
+    keep_all(mut s)
+    if next is .Some(w) { if w <= now { next = .Some(now + 0.05) } }
+    s.areas.composer.due = next
+    if next is .Some(w) { s.app.wake_by((w * 1000.0).to_u64() + 1) }
+}
+
+// ---- over a quit
+
+/// The app's ending: what's typed goes to its host now, and is written down here.
+pub fn ending(mut s: views.Model) {
+    for k in 0..s.areas.composer.held.len() {
+        let there = s.areas.composer.held[k].draft.to.id != NEW && s.app.there(s.areas.composer.held[k].draft.to.host)
+        let ask = s.areas.composer.held[k].draft.flush(there)
+        send_draft(mut s, ask)
+    }
+    keep_all(mut s)
+}
+
+const KEPT: str = "drafts.json"
+
+fn keep_all(mut s: views.Model) {
+    // (what was written isn't known yet: writing now would lose it)
+    if !s.areas.composer.knows { return }
+    let o = std.text.Builder.new()
+    o.push_str("{\"drafts\":[")
+    let n: u64 = 0
+    for h in s.areas.composer.held {
+        let one = h.draft.kept()
+        if one == "" && h.files.len() == 0 { continue }
+        if n > 0 { o.push_str(",") }
+        n += 1
+        if one == "" { one = "{\"host\":${client.quoted(h.draft.to.host)},\"id\":${client.quoted(h.draft.to.id)}}" }
+        o.push_str(one[0..one.len - 1])
+        o.push_str(",\"files\":")
+        o.push_str(if h.files.len() == 0 { "[]" } else { client.content_of("", h.files) })
+        o.push_str("}")
+    }
+    o.push_str("],\"unsent\":")
+    o.push_str(s.app.unsent())
+    o.push_str(",\"windows\":")
+    o.push_str(s.areas.composer.windows.write())
+    o.push_str("}")
+    let text = o.finish()
+    if text == s.areas.composer.written { return }
+    s.areas.composer.written = text.clone()
+    s.app.call(.Composer, "keep", .Keep, "{\"name\":\"${KEPT}\",\"text\":${client.quoted(text)}}")
+}
+
+/// Asked for as the first box is shown.
+fn ask_kept(mut s: views.Model) {
+    if s.areas.composer.asked_kept { return }
+    s.areas.composer.asked_kept = true
+    s.app.call(.Composer, "kept", .Kept, "{\"name\":\"${KEPT}\"}")
+}
+
+fn kept_came(mut s: views.Model, body: str) {
+    let text = client.text_at(std.json.Cursor.new(body), "text")
+    if text == "" { return }
+    let c = std.json.Cursor.new(text)
+    let _ = held(mut s, "", "")
+    if client.node_at(c, "drafts") is .Some(list) {
+        let items = list
+        while client.next_of(mut items) is .Some(x) {
+            let id = client.text_at(x, "id")
+            if id == "" { continue }
+            let k = held(mut s, client.text_at(x, "host"), if id == NEW { "" } else { id })
+            // (something's been typed there already: that stays)
+            if s.areas.composer.held[k].draft.dirty || s.areas.composer.held[k].draft.is_open() { continue }
+            s.areas.composer.held[k].draft = client.BoxDraft.back(x, s.areas.composer.head)
+            if client.node_at(x, "files") is .Some(f) {
+                s.areas.composer.held[k].files = client.files_in(client.raw_of(f), true)
+                show_all(mut s, k)
+            }
+            put_text(mut s, k)
+        }
+    }
+    if client.node_at(c, "unsent") is .Some(u) { s.app.resend(client.raw_of(u)) }
+    if client.node_at(c, "windows") is .Some(w) { s.areas.composer.windows = client.Windows.read(client.raw_of(w)); learn_windows(mut s) }
+}
+
+// ---- what's done in it
+
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    match m {
+        .None => {}
+        .Edit(ev) => {
+            // (the press is the box's own: the pane round it never hears that the keys are here now)
+            if ev.kind is .Down { .. } { if at.pane != 0 && at.pane < views.work.THREADS { s.activate(at, at.pane) } }
+            if views.chat.boxed_key(mut s, at, ev) { return }
+            let r = s.seats[i].composer.spot
+            if views.voice.typed(mut s, at, .Chat, ev, ui.Rect { x: r.x + r.w - BUTTON - INSET, y: r.y + r.h - BUTTON - INSET, w: BUTTON, h: BUTTON }, mut cmds) { return }
+            s.seats[i].composer.clock = std.num.max<u64>(s.seats[i].composer.clock, ev.time_ns)
+            if !held_down(mut s, at, ev, mut cmds) {
+                before_key(mut s, i, ev)
+                let was = s.seats[i].composer.edit.text.len
+                let did = s.seats[i].composer.edit.apply(s.look, ev.clone())
+                if did is .Menu { .. } { views.memory.hang(at, views.menu(at, .Composer, "text"), (ev.rect.x + ev.x, ev.rect.y + ev.y, ev.time_ns), mut cmds) }
+                done(mut s, at, move did, mut cmds)
+                let n = s.seat(at)
+                if !(ev.kind is .Blur) { follow_list(mut s, n, was) }
+            }
+            blink(mut s, at, mut cmds)
+        }
+        .Blink(ns) => { s.seats[i].composer.clock = std.num.max<u64>(s.seats[i].composer.clock, ns); s.seats[i].composer.edit.tick(s.look, ns); blink(mut s, at, mut cmds) }
+        .Held(since) => holding(mut s, at, since, mut cmds)
+        .Do(what) => {
+            let was = s.seats[i].composer.edit.text.len
+            let did = s.seats[i].composer.edit.key(s.look, what)
+            done(mut s, at, move did, mut cmds)
+            let n = s.seat(at)
+            follow_list(mut s, n, was)
+            s.focus(at.window, box_id(at))
+        }
+        .Send => { send(mut s, at, false); s.focus(at.window, box_id(at)) }
+        .Stop => { stop(mut s, at); s.focus(at.window, box_id(at)) }
+        .Attach => pick_files(mut s, at)
+        .Look(n) => { s.seats[i].composer.look = .Some(n); s.focus(at.window, box_id(at)); s.touch(.Composer) }
+        .Over(x, y) => list_over(mut s, i, x, y)
+        .Take(key) => { if s.seats[i].composer.list is .Some(l) { if l.rows.find_index(|r| r.key() == key) is .Some(n) { pick(mut s, i, n) } }; s.focus(at.window, box_id(at)) }
+        .Keys => s.focus(at.window, box_id(at))
+        .OtherOver(x, y) => other_over(mut s, x, y)
+        .OtherTake(key) => other_take(mut s, key)
+        .OtherKeys => { if s.areas.composer.other is .Some(o) { s.focus(o.at.window, o.id) } }
+        .Folder => change_folder(mut s, at)
+        .Line(act) => line_act(mut s, at, act, mut cmds)
+        .Tasks => s.show_side(at, views.Page.of(.Work, side_of(s, at)))
+        .Unpin(n) => {
+            let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+            let k = held(mut s, host, chat)
+            if s.areas.composer.held[k].files.try_remove(n) is .Some(f) { s.app.file_unwanted(host, chat, f) }
+            due_in(mut s, 0)
+            s.focus(at.window, box_id(at))
+        }
+        .Cancel(id) => { s.app.cancel_send(id); s.focus(at.window, box_id(at)) }
+    }
+}
+
+fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].composer.edit.next() is .Some(d) { cmds.after(d, .In(at, .Composer(.Blink(s.seats[i].composer.clock + d.ns.to_u64())))) }
+}
+
+fn done(mut s: views.Model, at: views.At, move did: kit.Did, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    match move did {
+        .Changed => wrote(mut s, i)
+        .Send => send(mut s, at, false)
+        // (what the window has open closes first, then the turn stops: `pressed`)
+        .Escape => if s.seats[i].composer.list is .Some(l) && l.rows.len() > 0 { shut_list(mut s, i) } else { shut_list(mut s, i); cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) }
+        .List { key } => list_key(mut s, i, key)
+        .Copy { text, cut } => { s.app.call(.Composer, "copy", .Copy, text); if cut { wrote(mut s, i) } }
+        .Paste => s.app.call(.Composer, at.tag("paste\n${s.seats[i].composer.host}\n${s.seats[i].composer.chat}"), .Paste, "")
+        .Link { to, .. } => s.app.call(.Composer, "url", .Url, to)
+        _ => {}
+    }
+}
+
+/// ⌘↩ where it would queue is held, not sent, till it's let go. True: the box itself has no use for this one.
+fn held_down(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    let i = s.seat(at)
+    let down = s.seats[i].composer.hold is .Some(_)
+    match ev.kind {
+        .Key { key, repeat } => {
+            if !(key is .Enter) || !(ev.mods.cmd || ev.mods.ctrl) || ev.mods.shift || ev.mods.opt { return false }
+            // (pressed anew with the last one never heard to come up: that one's over, or no ⌘↩ would do anything from then on)
+            if down && !repeat {
+                let fired = if s.seats[i].composer.hold is .Some(h) { h.fired } else { false }
+                let_go(mut s, at)
+                if !fired { return true }
+            } else if down { return true }
+            if !would_queue(s, at) { return false }
+            s.seats[i].composer.hold = .Some(Hold { since: s.now() })
+            cmds.after(std.time.millis(16), .In(at, .Composer(.Held(s.now()))))
+            true
+        }
+        .KeyUp { key } => { if down && key is .Enter { let_go(mut s, at) }; true }
+        .Mods => { if down && !ev.mods.cmd && !ev.mods.ctrl { let_go(mut s, at) }; true }
+        .Blur => { s.seats[i].composer.hold = .None; false }
+        _ => false
+    }
+}
+
+fn let_go(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if s.seats[i].composer.hold is .Some(h) { s.seats[i].composer.hold = .None; if !h.fired { send(mut s, at, false) } }
+}
+
+fn holding(mut s: views.Model, at: views.At, since: u64, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let .Some(h) = s.seats[i].composer.hold else { return }
+    if h.since != since || h.fired { return }
+    if s.now() >= since + HOLD_MS { s.seats[i].composer.hold = .Some(Hold { since, fired: true }); send(mut s, at, true); return }
+    cmds.after(std.time.millis(16), .In(at, .Composer(.Held(since))))
+}
+
+/// Whether ⌘↩ here now would queue, so holding it has something to do.
+fn would_queue(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].composer
+    if !working(s, c) && !asleep(s, c.host, c.chat) || !can_send(s, at) { return false }
+    let text = c.edit.value()
+    if text.trim() != "" { return client.own_command(text) is .None }
+    let files = if s.areas.composer.at(c.host, c.chat) is .Some(k) { s.areas.composer.held[k].files.len() } else { 0 }
+    files > 0 || s.app.queue_of(c.host, c.chat).len() > 0
+}
+
+// ---- sending
+
+/// What's in the chat's way from outside it, said in one line over its box.
+fn line_of(s: views.Model, at: views.At) -> Option<client.ChatLine> {
+    let c = s.seats[s.seat(at)].composer
+    if c.chat == "" { return s.app.start_line(s.app.new_host) }
+    let line = s.app.chat_line(c.host, c.chat, refused_open(s, c.host, c.chat), retrying(s, c.host, c.chat))
+    if line is .Some(l) { if l.text == "" { return .None } }
+    line
+}
+
+/// What's in the box can go now.
+pub fn can_send(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].composer
+    if c.chat == "" { return s.app.start_line(s.app.new_host) is .None }
+    s.app.can_send(c.host, c.chat, refused_open(s, c.host, c.chat))
+}
+
+/// Read-only by choice, shared with you only to read, archived, or going on in another app: there's no box at all.
+pub fn read_only(s: views.Model, host: str, chat: str) -> bool {
+    if chat == "" { return false }
+    if s.app.prefs.has_name(.ReadOnlyChats, chat) || s.app.lent(host, chat) is .Read { return true }
+    if chat_at(s, host, chat) is .Some((h, j)) { let x = s.app.hosts[h].sessions[j]; return x.archived || (x.desktop && x.elsewhere) }
+    false
+}
+
+/// The line's button.
+fn line_act(mut s: views.Model, at: views.At, act: client.LineAct, mut cmds: ui.Cmds<views.Msg>) {
+    match act {
+        .None => {}
+        .NewChat => {
+            let host = s.seats[s.seat(at)].composer.host.clone()
+            s.app.new_host = host.clone()
+            s.show(at, views.Page.chat(host, ""))
+        }
+        .Subscriptions => cmds.send(.In(at, .Settings(.Open("subscriptions"))))
+        .RestartHost => s.app.restart_wedged()
+        .Level(older) => views.dialogs.apart_level(mut s, at, older)
+    }
+}
+
+/// The conversation holds more than its model can: nothing but Baude's own commands goes.
+pub fn exhausted(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].composer
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { let x = s.app.hosts[h].sessions[j]; return client.context_exhausted(x.context, x.model, x.state is .Working | .Waiting) }
+    false
+}
+
+/// No host has its model any more: nothing goes till one has, or another's picked.
+pub fn model_gone(s: views.Model, at: views.At) -> bool {
+    let c = s.seats[s.seat(at)].composer
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { return s.app.chat_model_gone(c.host, s.app.hosts[h].sessions[j].model) }
+    false
+}
+
+fn chat_at(s: views.Model, host: str, chat: str) -> Option<(u64, u64)> {
+    if chat == "" { return .None }
+    let h = s.app.host_at(host)?
+    let j = s.app.hosts[h].sessions.find_index(|c| c.id == chat)?
+    .Some((h, j))
+}
+
+/// The box's words and files go, and it's empty in the same frame. `now`: into the turn that's running, not after it.
+fn send(mut s: views.Model, at: views.At, now: bool, spoken: bool = false) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    let k = held(mut s, host, chat)
+    let text = s.seats[i].composer.edit.value()
+    let files = s.areas.composer.held[k].files.clone()
+    // (its last words may be still to come: they go with it, and only then is it known for a command, or for nothing)
+    let hearing = views.voice.speaks(s, at)
+    if files.len() == 0 && !hearing { if client.own_command(text) is .Some(own) { command(mut s, at, move own); return } }
+    if text.trim() == "" && files.len() == 0 && !hearing {
+        if now && chat != "" { let q = s.app.queue_of(host, chat); if q.len() > 0 { s.app.send_now(host, chat, q[q.len() - 1].id) } }
+        return
+    }
+    if hearing && chat != "" && s.areas.inbox.i.replying_in(client.Item.of(host, chat), files.len() > 0) is .Some(_) {
+        views.voice.replies(mut s, at, client.Item.of(host, chat), files, text)
+        s.areas.composer.held[k].files.clear()
+        empty_box(mut s, i, "")
+        return
+    }
+    // (somebody else's chat that you may only ask: a copy of it answers, and nothing's said in it)
+    if chat != "" && s.app.lent(host, chat) is .Ask {
+        if text.trim() != "" && views.work.ask_aside(mut s, at, host, chat, text) { empty_box(mut s, i, s.app.token()) }
+        return
+    }
+    if chat != "" && views.inbox.say_from_chat(mut s, at, client.Item.of(host, chat), text, files.clone()) { s.areas.composer.held[k].files.clear(); empty_box(mut s, i, ""); return }
+    if !can_send(s, at) || exhausted(s, at) || model_gone(s, at) { return }
+    let id = if chat == "" { start(mut s, at, text, files, hearing) } else { s.app.send_to(host, chat, text, files.clone(), now, hearing, asleep(s, host, chat)) }
+    s.areas.composer.held[k].files.clear()
+    if hearing { let _ = views.voice.leaves(mut s, id, text) }
+    empty_box(mut s, i, id)
+    // (sent by speaking, the chat stays where it's scrolled to)
+    if !spoken { views.chat.to_end(mut s, at) }
+}
+
+/// The new session's first message, from the box there.
+fn start(mut s: views.Model, at: views.At, text: str, files: Vec<client.Attachment>, hearing: bool) -> str {
+    let i = s.seat(at)
+    let from = s.seats[i].composer.opening.clone()
+    if from == "" || !s.app.starting_from(from) { from = "${NEW} ${s.app.token()}"; s.seats[i].composer.opening = from.clone() }
+    s.app.start_chat(s.app.new_host.clone(), from, wire.Start { group: .Some(views.sidebar.new_group(mut s, at)), ..start_of(s, at) }, text, files.clone(), hearing)
+}
+
+// ---- spoken into (views/voice)
+
+/// A call's first words begin the session. Which start it is, as `views.voice.begun` is told.
+pub fn start_said(mut s: views.Model, at: views.At, text: str) -> str {
+    let _ = start(mut s, at, text, [], false)
+    s.seats[s.seat(at)].composer.opening.clone()
+}
+
+/// What was heard for that chat and never sent, after what's in its box.
+pub fn keep_said(mut s: views.Model, host: str, chat: str, text: str) {
+    let k = held(mut s, host, chat)
+    let was = s.areas.composer.held[k].draft.text.trim_end()
+    s.areas.composer.held[k].draft.typed(if was == "" { text.clone() } else { "${was} ${text}" }, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0)
+    put_text(mut s, k)
+    due_in(mut s, 0)
+}
+
+/// What's in a chat's box, words and files, goes to the new session's, after what's there; or to that of `to`, on its host or `there`.
+pub fn carry(mut s: views.Model, host: str, chat: str, to: str = "", there: str = "") {
+    let there = if to == "" { "" } else if there != "" { there.clone() } else { host.clone() }
+    let .Some(k) = s.areas.composer.at(host, chat) else { return }
+    let (text, files) = (s.areas.composer.held[k].draft.text.clone(), s.areas.composer.held[k].files.clone())
+    if text.trim() == "" && files.is_empty() { return }
+    let n = held(mut s, there, to)
+    for f in files { s.areas.composer.held[n].files.push(f.clone()) }
+    keep_said(mut s, there, to, text)
+}
+
+/// Something for that chat, from outside the app: its words after what's in its box, on a line of their own, its files attached.
+pub fn give(mut s: views.Model, host: str, chat: str, text: str, files: str) {
+    if text != "" {
+        let k = held(mut s, host, chat)
+        s.areas.composer.held[k].draft.give(text, chat != "" && s.app.there(host), s.now().to_f64() / 1000.0)
+        put_text(mut s, k)
+        due_in(mut s, 0)
+    }
+    if files != "" { let all = "{\"files\":${files}}"; take_files(mut s, host, chat, std.json.Cursor.new(std.bytes.of_str(all).view_of())) }  // (untyped: from before the rule)
+}
+
+/// The model its chat runs on, or a new session would; "" for its host's own.
+pub fn model_at(s: views.Model, at: views.At) -> str {
+    let (host, chat) = whose(s, at)
+    if chat != "" { return if s.app.session(host, chat) is .Some(c) { c.model.clone() } else { "" } }
+    start_of(s, at).model ?? ""
+}
+
+/// Whose box is shown there.
+pub fn whose(s: views.Model, at: views.At) -> (str, str) { let c = s.seats[s.seat(at)].composer; (c.host.clone(), c.chat.clone()) }
+pub fn is_open(s: views.Model, at: views.At) -> bool { s.seats[s.seat(at)].composer.open }
+pub fn text_at(s: views.Model, at: views.At) -> str { s.seats[s.seat(at)].composer.edit.value() }
+/// The caret's after all of it, and nothing's selected.
+pub fn at_last(s: views.Model, at: views.At) -> bool { s.seats[s.seat(at)].composer.edit.at_last() }
+/// Its @ or / list is up: Enter picks from it.
+pub fn picking(s: views.Model, at: views.At) -> bool { if s.seats[s.seat(at)].composer.list is .Some(l) { l.rows.len() > 0 } else { false } }
+
+/// The box holds these words, heard in the dictation `run`. As it has them.
+pub fn put_said(mut s: views.Model, at: views.At, text: str, run: u64) -> str {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let has = s.seats[i].composer.edit.say(l, text, run)
+    wrote(mut s, i)
+    has
+}
+
+/// What was said is sent, as Send does it.
+pub fn send_dictated(mut s: views.Model, at: views.At, now: bool) { send(mut s, at, now, true) }
+
+/// The last words said in a chat that's been left, for its box if nobody's written there since.
+pub fn landed(mut s: views.Model, x: client.Landed) {
+    let .Some(k) = s.areas.composer.at(x.host, x.chat) else { return }
+    if s.areas.composer.held[k].draft.text != x.was { return }
+    s.areas.composer.held[k].draft.typed(x.text.clone(), x.chat != "" && s.app.there(x.host), s.now().to_f64() / 1000.0)
+    put_text(mut s, k)
+    due_in(mut s, 0)
+}
+
+/// A spoken message's words are all in: it goes, unless there's nothing in it, or it's one of Baude's own commands.
+pub fn heard_out(mut s: views.Model, id: str, text: str, short: bool) {
+    let .Some(k) = s.app.outbox.sends.find_index(|m| m.id == id) else { return }
+    let bare = s.app.outbox.sends[k].files.len() == 0
+    if bare && client.own_command(text) is .Some(own) {
+        let (host, chat) = (s.app.outbox.sends[k].host.clone(), s.app.outbox.sends[k].chat.clone())
+        let _ = s.app.words_of(id, "", true)
+        for i in shown_in(s, host, chat) { command(mut s, s.seats[i].at, move own); return }
+        return
+    }
+    // (none of it heard: what's attached isn't sent without the words meant for it)
+    if short && !bare && text.trim() == "" { s.app.cancel_send(id); return }
+    let _ = s.app.words_of(id, text, true)
+}
+
+fn empty_box(mut s: views.Model, i: u64, sent: str) {
+    s.seats[i].composer.edit.set("")
+    s.seats[i].composer.edit.fit(s.look)
+    wrote(mut s, i, sent)
+}
+
+/// One of Baude's own, which no host is sent. What can't be done now stays in the box, with why.
+fn command(mut s: views.Model, at: views.At, move own: client.Own) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    match own {
+        .New => {
+            empty_box(mut s, i, s.app.token())
+            if chat != "" {
+                s.app.new_host = host.clone()
+                if chat_at(s, host, chat) is .Some((h, j)) { s.app.new_cwd = s.app.hosts[h].sessions[j].cwd.clone() }
+            }
+            s.show(at, views.Page.chat(s.app.new_host, ""))
+            s.focus(at.window, box_id(at))
+        }
+        .Cd(path) => { if move_to(mut s, at, path) { empty_box(mut s, i, s.app.token()) } }
+        .Btw(text) => {
+            if views.work.ask_aside(mut s, at, host, chat, text) { empty_box(mut s, i, s.app.token()); if !s.look.touch { s.focus(at.window, box_id(at)) } }
+        }
+        // (their own parts take these, once they're there)
+        .Login(args) => { if chat != "" { empty_box(mut s, i, s.app.token()) }; views.chat.sign_in(mut s, at, host, chat, args) }
+        .Logout => {
+            // (the program's own sign-in is one for a whole computer: another's is ended there)
+            let there = if chat == "" { s.app.new_host.clone() } else { host.clone() }
+            empty_box(mut s, i, s.app.token())
+            if there != client.HERE {
+                let name = if s.app.host_at(there) is .Some(h) { client.host_label(s.app.hosts[h]) } else { there.clone() }
+                s.toast(at, words.sign_in.signs_out_there(name))
+                return
+            }
+            s.toast(at, words.chat_notes.signing_out())
+            s.app.call(.Composer, at.tag("logout"), .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${client.quoted(SIGN_OUT)}],\"cwd\":\"/\",\"stdin\":\"\"}")
+        }
+    }
+}
+
+fn does(at: views.At, what: kit.edit.Act) -> Option<views.Msg> { .Some(.In(at, .Composer(.Do(what)))) }
+
+/// What's in a menu it named with `views.menu(at, .Composer, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    let _ = id.len
+    if what != "text" { return }
+    let e = s.seats[s.seat(at)].composer.edit
+    let (writes, picked) = (!e.rules.read_only, e.anchor != e.caret)
+    m.add(kit.Item<views.Msg> { label: "Cut", keys: "<Primary>X", disabled: !writes || !picked, msg: does(at, .Cut) })
+    m.add(kit.Item<views.Msg> { label: words.common.copy(), keys: "<Primary>C", disabled: !picked, msg: does(at, .Copy) })
+    m.add(kit.Item<views.Msg> { label: "Paste", keys: "<Primary>V", disabled: !writes, msg: does(at, .Paste) })
+    m.line()
+    m.add(kit.Item<views.Msg> { label: words.common.select_all(), keys: "<Primary>A", msg: does(at, .All) })
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+fn said(x: str) -> Option<str> { if x == "" { .None } else { .Some(x.clone()) } }
+
+/// How a new session is to be started, as it's picked.
+fn start_of(s: views.Model, at: views.At) -> wire.Start {
+    // (what's been picked: with nothing picked its host's own)
+    let o = s.seats[views.frame.draft_seat(s, at)].frame.draft
+    wire.Start {
+        draft: .Some(true), cwd: said(s.app.new_cwd), model: said(o.model), effort: said(o.effort), mode: .Some(o.mode_shown()), group: said(o.group)
+        account: views.frame.picked_account(s, at), fast: if o.fast { .Some(true) } else { .None }
+    }
+}
+
+fn stop(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+    views.voice.stopped(mut s, at)
+    if chat != "" { s.app.interrupt(host, chat) }
+}
+
+fn working(s: views.Model, c: Seat) -> bool { c.chat != "" && s.app.busy(c.host, c.chat) }
+
+// ---- what comes back
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag == "outbox" { news(mut s); return }
+    if r.tag == "tick" { ticked(mut s); return }
+    if r.tag.starts_with("read:") { read_came(mut s, r); return }
+    if r.tag.starts_with("pick:") { picked(mut s, r); return }
+    if r.tag.starts_with("folder:") { folder_picked(mut s, r); return }
+    if r.tag.starts_with("cwd:") { folder_answered(mut s, r); return }
+    if r.tag.starts_with("names:") { names_came(mut s, r); return }
+    // (what wasn't written is again with the next that's typed)
+    if r.tag == "keep" { if r.error != "" { s.areas.composer.written = "" }; s.app.was_written(r.error); return }
+    if r.tag == "kept" { kept_came(mut s, r.body); s.areas.composer.knows = true; return }
+    if r.tag.starts_with("draft:") {
+        let rest = r.tag[6..r.tag.len].clone()
+        let gap = std.text.find_sub_in(rest, 0, rest.len, ":") ?? 0
+        let n = try { std.num.parse_i64(rest[0..gap])?.to_u64() } catch { _ => 0 }
+        let id = rest[gap + 1..rest.len].clone()
+        if s.areas.composer.at(r.host, id) is .Some(k) {
+            let was = s.areas.composer.held[k].draft.put
+            s.areas.composer.held[k].draft.saved(n, r, s.now().to_f64() / 1000.0)
+            if s.areas.composer.held[k].draft.put != was { put_text(mut s, k) }
+        }
+        return
+    }
+    let (at, what) = views.asked(r.tag)
+    if what == "logout" { signed_out(mut s, at, r); return }
+    let to = what.split("\n")
+    if to.len() == 3 && to[0] == "paste" { pasted(mut s, at, to[1].clone(), to[2].clone(), r) }
+}
+
+/// What `claude auth logout` came to.
+fn signed_out(mut s: views.Model, at: views.At, r: client.Reply) {
+    let c = std.json.Cursor.new(r.body)
+    if r.error == "" && client.num_at(c, "code") == 0.0 { s.toast(at, words.chat_notes.signed_out()); return }  // (untyped: the shell's own)
+    let err = client.text_at(c, "err").trim()  // (untyped: the shell's own)
+    s.toast(at, words.chat_notes.sign_out_failed(if r.error != "" { r.error.clone() } else { err.clone() }))
+}
+
+/// Whether the place still shows a chat that isn't begun.
+fn blank(s: views.Model, at: views.At) -> bool {
+    let w = s.window(at)
+    if s.windows[w].pane(at.pane) is .Some(n) { let p = s.windows[w].panes[n].page; p.area is .Chat && p.id == "" } else { false }
+}
+
+/// What the outbox has for the boxes: messages given back, chats started, drafts told.
+fn news(mut s: views.Model) {
+    for d in move std.mem.replace(mut s.app.outbox.drafts, []) {
+        let k = held(mut s, d.host, d.chat)
+        let was = s.areas.composer.held[k].draft.put
+        let now = s.now().to_f64() / 1000.0
+        let ask = if s.areas.composer.held[k].draft.is_open() { s.areas.composer.held[k].draft.reattached(d.draft, now) }
+            else { s.areas.composer.held[k].draft.opened(true, d.draft) }
+        send_draft(mut s, ask)
+        if s.areas.composer.held[k].draft.put != was { put_text(mut s, k) }
+    }
+    for b in move std.mem.replace(mut s.app.outbox.begun, []) {
+        views.voice.begun(mut s, b.from, b.host, b.chat)
+        for i in 0..s.seats.len() {
+            if !s.seats[i].composer.open || s.seats[i].composer.opening != b.from { continue }
+            let at = s.seats[i].at
+            // (what was typed while it started is the new chat's)
+            let k = held(mut s, "", "")
+            let text = s.areas.composer.held[k].draft.text.clone()
+            let files = std.mem.replace(mut s.areas.composer.held[k].files, [])
+            let edit = s.seats[i].composer.edit.clone()
+            s.areas.composer.held[k].draft.typed("", false, 0.0)
+            s.areas.composer.held[k].edit = .None
+            let to = held(mut s, b.host, b.chat)
+            s.areas.composer.held[to].files = move files
+            if text != "" { s.areas.composer.held[to].draft.typed(text, false, 0.0) }
+            s.areas.composer.held[to].edit = .Some(move edit)
+            s.seats[i].composer.open = false
+            views.voice.became(mut s, at, b.host, b.chat)
+            // (gone to another chat meanwhile, the person stays there: this seat hasn't heard of it yet)
+            if blank(s, at) { s.became(at, views.Page.chat(b.host, b.chat)) }
+        }
+    }
+    for g in move std.mem.replace(mut s.app.outbox.returned, []) {
+        if g.chat == "" { views.voice.unbegun(mut s) }
+        let k = held(mut s, g.host, g.chat)
+        let now = s.areas.composer.held[k].draft.text.clone()
+        let text = if g.text == "" { now } else if now.trim() == "" { g.text.clone() } else { "${g.text}\n\n${now}" }
+        let there = g.chat != "" && s.app.there(g.host)
+        s.areas.composer.held[k].draft.typed(text, there, s.now().to_f64() / 1000.0)
+        put_text(mut s, k)
+        let files = g.files.clone()
+        files.append_move(std.mem.replace(mut s.areas.composer.held[k].files, []))
+        s.areas.composer.held[k].files = move files
+        show_all(mut s, k)
+        let shown = shown_in(s, g.host, g.chat)
+        if g.why != "" { if shown.len() > 0 { s.areas.composer.held[k].failed = g.why.clone() } else { s.toast(views.At {}, g.why) } }
+        for i in shown { s.seats[i].composer.opening = ""; let at = s.seats[i].at; s.focus(at.window, box_id(at)) }
+    }
+    for t in move std.mem.replace(mut s.app.outbox.told, []) { s.toast(views.At {}, t) }
+    keep_all(mut s)
+}
+
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if h.host == client.SHELL {
+        if h.op == "files" { dragged(mut s, h.body) }
+        if h.op == "seen" { s.areas.composer.unseen = !client.flag_at(std.json.Cursor.new(h.body), "on") }
+        return
+    }
+    if h.op == "sessions" || h.op == "joined" { learn_windows(mut s) }
+    if h.op != "draft_changed" { return }
+    let d = wire.DraftChanged.read(std.json.Cursor.new(h.body))
+    let .Some(k) = s.areas.composer.at(h.host, d.session) else { return }
+    let was = s.areas.composer.held[k].draft.put
+    s.areas.composer.held[k].draft.came(d.draft, s.now().to_f64() / 1000.0)
+    if s.areas.composer.held[k].draft.put != was { put_text(mut s, k); s.touch(.Composer) }
+}
+
+/// What the models of the chats on screen hold, for the next chat on one before it's said (Rust's `context_shown`).
+fn learn_windows(mut s: views.Model) {
+    let news = false
+    for i in 0..s.seats.len() {
+        let (at, host, chat) = (s.seats[i].at, s.seats[i].composer.host.clone(), s.seats[i].composer.chat.clone())
+        if !s.seats[i].composer.open { continue }
+        let .Some((h, j)) = chat_at(s, host, chat) else { continue }
+        let usage = s.app.hosts[h].sessions[j].context.clone()
+        let model = views.frame.runs(s, at).model
+        if s.areas.composer.windows.remember(model, usage) { news = true }
+    }
+    if news { keep_all(mut s); s.touch(.Composer) }
+}
+
+// ---- the window's side
+
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    ask_kept(mut s)
+    views.voice.ask_kept(mut s)
+    views.voice.box_moved(mut s)
+    if !here {
+        // (asked for before the page's width was known, the keys would be taken from every other box till this one's drawn)
+        let n = s.window(at)
+        if s.windows[n].wanted == .Some(box_id(at)) { s.windows[n].wanted = .None }
+        close_box(mut s, at)
+        return
+    }
+    open_box(mut s, at, page.host, page.id)
+    learn_windows(mut s)
+    // (as the app starts nothing has the keys)
+    let w = s.windows[s.window(at)]
+    if w.wanted is .None && w.focused.is_none() && s.kit.open_now() == "" && !s.look.touch && !read_only(s, page.host, page.id) { s.focus(at.window, box_id(at)) }
+}
+
+/// The chat was opened or pressed: its box has the keys.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
+    open_box(mut s, at, page.host, page.id)
+    s.focus(at.window, if read_only(s, page.host, page.id) { views.place(at, .Chat) } else { box_id(at) })
+}
+
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if p is .Escape { if views.voice.escape(mut s, at) { return true } }
+    if !(p is .Escape) || page.id == "" { return false }
+    if unrevert(mut s, at) { return true }
+    if !s.app.busy(page.host, page.id) { return false }
+    s.app.interrupt(page.host, page.id)
+    true
+}
+
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    if !s.seats[i].composer.open { return false }
+    beat(mut s, i)
+    if w.rect_of(views.place(at, .Chat)) is .Some(r) { s.seats[i].composer.room = r }
+    if std.mem.take(mut s.seats[i].composer.look) is .Some(n) { look_at(mut s, at, n, w); return true }
+    // The width it was drawn at is the one its rows are kept for: `draw` lays a copy out where they differ.
+    let .Some(r) = w.rect_of(box_id(at)) else { return false }
+    let up = s.seats[i].composer.list is .Some(_)
+    let moved = up && s.seats[i].composer.spot != r
+    s.seats[i].composer.spot = r
+    if up {
+        // (the keys went elsewhere, not to a row being pressed)
+        let f = w.focused()
+        if f != box_id(at) && s.windows[s.window(at)].wanted is .None && !in_list(s, i, f) { shut_list(mut s, i); moved = true }
+        else { moved = list_after(mut s, i, mut w, t_ns) || moved }
+    }
+    let want = shape(s.look, r.w, corner_w(s, at))
+    if s.seats[i].composer.edit.shape == want { return moved }
+    s.seats[i].composer.edit.shape = want
+    s.seats[i].composer.edit.fit(s.look)
+    moved
+}
+
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), o.what.len, room.w, v.node_count())
+}
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

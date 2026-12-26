@@ -1,0 +1,303 @@
+/// A Kubernetes page's columns, and what each shows of an object: its cell's text, and what it sorts by (JSON).
+namespace daemon.machine
+
+/// The CPU (cores) and memory (bytes) in use, by pod ("namespace/name") or by node; none without a metrics API.
+pub struct KubeMeters { pub now: f64 = 0.0, pub pods: Option<Map<str, (f64, f64)>> = .None, pub nodes: Option<Map<str, (f64, f64)>> = .None }
+
+/// What a column reads.
+pub enum KubeReads {
+    Name,
+    Space,
+    /// How long ago the time at a path was.
+    Age { path: str },
+    /// A number, sorted as one.
+    Number { path: str },
+    Said { path: str },
+    /// Worked out: which one, own_cell knows.
+    Own { which: str },
+    /// A definition's printer column (its steps, none if they can't be read) of its type.
+    Printer { steps: Option<Vec<JsonStep>>, kind: str },
+}
+
+/// `kind` is how a view draws it, "" for plain; `tone` how a condition's status reads (tones_of), "" for the common way.
+pub struct KubeColumn { pub title: str, pub kind: str = "", pub reads: KubeReads, pub tone: str = "" }
+
+const BORN: str = "metadata.creationTimestamp"
+
+fn name_col() -> KubeColumn { KubeColumn { title: "Name", kind: "name", reads: .Name } }
+fn space_col() -> KubeColumn { KubeColumn { title: "Namespace", kind: "namespace", reads: .Space } }
+fn age_col(title: str, path: str) -> KubeColumn { KubeColumn { title: title.clone(), kind: "age", reads: .Age { path: path.clone() } } }
+fn born_col() -> KubeColumn { age_col("Age", BORN) }
+fn num_col(title: str, path: str) -> KubeColumn { KubeColumn { title: title.clone(), reads: .Number { path: path.clone() } } }
+fn said_col(title: str, path: str, kind: str = "") -> KubeColumn { KubeColumn { title: title.clone(), kind: kind.clone(), reads: .Said { path: path.clone() } } }
+fn own_col(title: str, which: str, kind: str = "") -> KubeColumn { KubeColumn { title: title.clone(), kind: kind.clone(), reads: .Own { which: which.clone() } } }
+
+fn is_born(c: KubeColumn) -> bool { if c.reads is .Age { path } { path == BORN } else { false } }
+
+/// A cell sorted by its text.
+fn by_text(text: str) -> (str, str) { (text.clone(), daemon.quoted(std.text.lower(text))) }
+/// A value's own text, sorted by it where it says something.
+fn by_value(json: str) -> (str, str) { (said_raw(json), if is_said(json) { daemon.quoted(std.text.lower(said_raw(json))) } else { "\"\"" }) }
+fn by_age(s: Option<f64>) -> (str, str) { if s is .Some(x) { (daemon.age(x), daemon.num(x)) } else { ("", "null") } }
+
+fn KubeColumn.cell(c: KubeColumn, o: KubeObject, m: KubeMeters) -> (str, str) needs { std.sys.Clock } {
+    match c.reads {
+        .Name => by_text(o.name())
+        .Space => by_text(o.space())
+        .Age { path } => by_age(kube_seconds(said_raw(o.at(path)), m.now))
+        .Number { path } => { let v = o.at(path); (said_raw(v), if v == "" { "-1" } else { v }) }
+        .Said { path } => by_value(o.at(path))
+        .Own { which } => own_cell(which, o, m)
+        .Printer { steps, kind } => printer_cell(if steps is .Some(s) { jsonpath_values(o.raw, s) } else { [] }, kind, m.now)
+    }
+}
+
+/// The CPU or the memory a pod or a node uses.
+fn used_cell(uses: Option<(f64, f64)>, memory: bool) -> (str, str) {
+    let .Some(u) = uses else { return ("N/A", "-1") }
+    if memory { (daemon.iec(.Some(u.1)), daemon.num(u.1)) } else { (std.text.fmt_f64_fixed_ties_even(u.0, 3), daemon.num(u.0)) }
+}
+
+fn pod_use(o: KubeObject, m: KubeMeters) -> Option<(f64, f64)> {
+    let .Some(all) = m.pods else { return .None }
+    all.lookup("${said_raw(o.at("metadata.namespace"))}/${said_raw(o.at("metadata.name"))}")
+}
+
+fn node_use(o: KubeObject, m: KubeMeters) -> Option<(f64, f64)> { if m.nodes is .Some(all) { all.lookup(said_raw(o.at("metadata.name"))) } else { .None } }
+
+fn joined(parts: Vec<str>) -> str { std.text.join(parts, ", ") }
+fn yes_no(b: bool) -> str { if b { words.common.yes() } else { words.common.no() } }
+/// A field said as Rust's host says a missing one.
+fn or_none_said(json: str) -> str { if json == "" { "None" } else { said_raw(json) } }
+/// How many there are of what's a list, an object or a text.
+fn count_in(json: str) -> u64 { if json.starts_with("[") { items_of(json).len() } else if json.starts_with("{") { fields_of(json).len() } else if json.starts_with("\"") { said_raw(json).char_count() } else { 0 } }
+fn counted_cell(n: u64) -> (str, str) { ("$n", "$n") }
+fn pairs_said(json: str) -> str { joined(["${f.0}=${said_raw(f.1)}" for f in fields_of(json)]) }
+fn and_more(items: Vec<str>) -> str { if items.len() <= 6 { joined(items) } else { words.kube.list_and_more(joined([items[i].clone() for i in 0..6]), "${items.len() - 6}") } }
+
+fn load_balancer(o: KubeObject) -> str {
+    let here = joined([if said_true(member(x, "ip")) != "" { said_true(member(x, "ip")) } else { said_true(member(x, "hostname")) } for x in items_of(o.at("status.loadBalancer.ingress"))])
+    if here != "" { here } else { joined([said_raw(x) for x in items_of(o.at("spec.externalIPs"))]) }
+}
+
+fn port_said(p: str) -> str {
+    let node = said_true(member(p, "nodePort"))
+    "${or_none_said(member(p, "port"))}${if node == "" { "" } else { ":$node" }}/${said_or(member(p, "protocol"), "TCP")}"
+}
+
+fn endpoint_addresses(o: KubeObject) -> str {
+    let out: Vec<str> = []
+    for sub in items_of(o.at("subsets")) {
+        let ports = [or_none_said(member(p, "port")) for p in items_of(member(sub, "ports"))]
+        for a in items_of(member(sub, "addresses")) {
+            if ports.len() == 0 { out.push(said_raw(member(a, "ip"))) }
+            for p in ports { out.push("${or_none_said(member(a, "ip"))}:$p") }
+        }
+    }
+    and_more(out)
+}
+
+fn ingress_rules(o: KubeObject) -> str {
+    let out: Vec<str> = []
+    for r in items_of(o.at("spec.rules")) {
+        for p in items_of(within(r, "http.paths")) {
+            let to = within(p, "backend.service")
+            let port = said_true(within(to, "port.number"))
+            if port == "" { port = said_true(within(to, "port.name")) }
+            out.push("${said_or(member(r, "host"), "*")}${said_or(member(p, "path"), "/")} → ${said_raw(member(to, "name"))}:$port")
+        }
+    }
+    joined(out)
+}
+
+fn job_status(o: KubeObject) -> str {
+    for x in items_of(o.at("status.conditions")) {
+        let kind = text_in(x, "type")
+        if text_in(x, "status") == "True" && (kind == "Complete" || kind == "Failed" || kind == "Suspended") { return kind }
+    }
+    if is_said(o.at("status.active")) { "Running" } else { "Pending" }
+}
+
+fn job_took(o: KubeObject, now: f64) -> Option<f64> {
+    let began = kube_seconds(said_raw(o.at("status.startTime")), now)?
+    .Some(began - (kube_seconds(said_raw(o.at("status.completionTime")), now) ?? 0.0))
+}
+
+fn node_ready(o: KubeObject) -> str {
+    let ready = items_of(o.at("status.conditions")).any(|x: str| -> bool { text_in(x, "type") == "Ready" && text_in(x, "status") == "True" })
+    "${if ready { "Ready" } else { "NotReady" }}${if is_said(o.at("spec.unschedulable")) { ", SchedulingDisabled" } else { "" }}"
+}
+
+fn data_keys(o: KubeObject) -> str {
+    let keys = [f.0.clone() for f in fields_of(o.at("data"))]
+    for f in fields_of(o.at("binaryData")) { keys.push(f.0.clone()) }
+    keys.sort()
+    joined(keys)
+}
+
+fn node_roles(o: KubeObject) -> str {
+    let roles = [f.0[24..f.0.len].clone() for f in fields_of(o.at("metadata.labels")) if f.0.starts_with("node-role.kubernetes.io/")]
+    roles.sort()
+    if roles.len() == 0 { "<none>" } else { joined(roles) }
+}
+
+/// A size asked for, sorted by how much it is.
+fn size_cell(json: str) -> (str, str) {
+    let n = quantity_in(json) ?? 0.0
+    (said_raw(json), if n == 0.0 { "0" } else { daemon.num(n) })
+}
+
+fn first_in(list: str, key: str, text: str) -> str { for x in items_of(list) { if text_in(x, key) == text { return x.clone() } }; "" }
+
+fn own_cell(which: str, o: KubeObject, m: KubeMeters) -> (str, str) needs { std.sys.Clock } {
+    match which {
+        "containers" => {
+            let states = items_of(o.at("status.containerStatuses"))
+            let all = count_in(o.at("spec.containers"))
+            let ready = states.count(|x: str| -> bool { is_said(member(x, "ready")) })
+            let n = if all == 0 { states.len() } else { all }
+            ("$ready/$n", "[$ready,$n]")
+        }
+        "pod cpu" => used_cell(pod_use(o, m), false)
+        "pod memory" => used_cell(pod_use(o, m), true)
+        "node cpu" => used_cell(node_use(o, m), false)
+        "node memory" => used_cell(node_use(o, m), true)
+        "restarts" => {
+            let n: i64 = 0
+            for x in items_of(o.at("status.containerStatuses")) {
+                let count = member(x, "restartCount")
+                if count != "" && !is_number(count) { return ("", "\"\"") }
+                n += number_in(count).to_i64()
+            }
+            ("$n", "$n")
+        }
+        "owner" => { let r = kube_controller(o); by_text(if r == "" { "" } else { "${or_none_said(member(r, "kind"))}/${or_none_said(member(r, "name"))}" }) }
+        "pod status" => by_text(pod_status(o))
+        "roles" => by_text(node_roles(o))
+        "node ip" => by_value(member(first_in(o.at("status.addresses"), "type", "InternalIP"), "address"))
+        "node ready" => by_text(node_ready(o))
+        "ready" => { let r = o.at("status.readyReplicas"); ("${said_or(r, "0")}/${said_or(o.at("spec.replicas"), "0")}", if r == "" { "0" } else { r.clone() }) }
+        "conditions" => by_text(joined([said_raw(member(x, "type")) for x in items_of(o.at("status.conditions")) if text_in(x, "status") == "True"]))
+        "selector" => by_text(pairs_said(o.at("spec.template.spec.nodeSelector")))
+        "job status" => by_text(job_status(o))
+        "duration" => { let d = job_took(o, m.now); if d is .Some(s) && s != 0.0 { by_age(d) } else { (by_age(d).0, "0") } }
+        "suspended" => by_text(yes_no(is_said(o.at("spec.suspend"))))
+        "active" => counted_cell(count_in(o.at("status.active")))
+        "data keys" => by_text(data_keys(o))
+        "secret keys" => by_text(joined([said_raw(k) for k in items_of(o.at("keys"))]))
+        "global default" => by_text(if is_said(o.at("globalDefault")) { "True" } else { "False" })
+        "webhooks" => counted_cell(count_in(o.at("webhooks")))
+        "load balancer" => by_text(load_balancer(o))
+        "ports" => by_text(joined([port_said(p) for p in items_of(o.at("spec.ports"))]))
+        "service status" => by_text(if text_in(o.at("spec"), "type") == "LoadBalancer" && load_balancer(o) == "" { "Pending" } else { "Active" })
+        "endpoints" => by_text(endpoint_addresses(o))
+        "slice ports" => by_text(joined(["${or_none_said(member(p, "port"))}/${said_or(member(p, "protocol"), "TCP")}" for p in items_of(o.at("ports"))]))
+        "slice endpoints" => {
+            let ips: Vec<str> = []
+            for e in items_of(o.at("endpoints")) { for a in items_of(member(e, "addresses")) { ips.push(said_raw(a)) } }
+            by_text(and_more(ips))
+        }
+        "rules" => by_text(ingress_rules(o))
+        "policy types" => by_text(joined([said_raw(x) for x in items_of(o.at("spec.policyTypes"))]))
+        "claim size" => { let s = o.at("status.capacity.storage"); size_cell(if is_said(s) { s } else { o.at("spec.resources.requests.storage") }) }
+        "capacity" => size_cell(o.at("spec.capacity.storage"))
+        "claim" => by_text(std.text.join([said_raw(x) for x in [o.at("spec.claimRef.namespace"), o.at("spec.claimRef.name")] if is_said(x)], "/"))
+        "default class" => by_text(if said_raw(member(o.at("metadata.annotations"), "storageclass.kubernetes.io/is-default-class")) == "true" { words.common.yes() } else { "" })
+        "labels" => by_text(joined(["${f.0}=${said_raw(f.1)}" for f in fields_of(o.at("metadata.labels")) if !f.0.starts_with("kubernetes.io/metadata")]))
+        "involved" => by_text("${said_raw(o.at("involvedObject.kind"))}/${said_raw(o.at("involvedObject.name"))}")
+        "source" => { let s = o.at("source.component"); by_value(if is_said(s) { s } else { let r = o.at("reportingComponent"); if is_said(r) { r } else { "" } }) }
+        "last seen" => { let t = o.at("lastTimestamp"); by_age(kube_seconds(said_raw(if is_said(t) { t } else { o.at("eventTime") }), m.now)) }
+        "revision" => {
+            let r = o.at("revision")
+            let n = daemon.parse_int(said_raw(r))
+            if is_said(r) && !is_number(r) && n is .None { return ("", "\"\"") }
+            (said_raw(r), if is_number(r) { "${number_in(r).to_i64()}" } else { "${n ?? 0}" })
+        }
+        "updated" => by_text(first_chars(said_raw(o.at("updated")), 19))
+        "subjects" => by_text(joined(["${or_none_said(member(x, "kind"))}/${or_none_said(member(x, "name"))}" for x in items_of(o.at("subjects"))]))
+        "stored version" => { for v in items_of(o.at("spec.versions")) { if is_said(member(v, "storage")) { return by_value(member(v, "name")) } }; ("", "\"\"") }
+        _ => ("", "\"\"")
+    }
+}
+
+/// A value as kubectl prints one in a column.
+fn printed(json: str) -> str {
+    if json == "" || json == "null" { return "" }
+    if is_number(json) && !is_whole_number(json) {
+        let x = number_in(json)
+        return if x == std.f64.floor(x) && x < 9.0e15 && x > -9.0e15 { "${x.to_i64()}" } else { "$x" }
+    }
+    if json.starts_with("[") {
+        let all = items_of(json)
+        if !all.any(|x: str| -> bool { x.starts_with("{") || x.starts_with("[") }) { return joined([printed(x) for x in all if x != "null"]) }
+    }
+    if json.starts_with("[") || json.starts_with("{") { compacted(json) } else { said_raw(json) }
+}
+
+fn printer_cell(values: Vec<str>, kind: str, now: f64) -> (str, str) {
+    let keyed = kind == "integer" || kind == "number" || kind == "date"
+    if values.len() == 0 { return ("", if keyed { "null" } else { "\"\"" }) }
+    let v = values[0].clone()
+    if kind == "date" { return by_age(if v.starts_with("\"") { kube_seconds(said_raw(v), now) } else { .None }) }
+    if keyed && is_number(v) { return (printed(v), if kind == "integer" { printed(v) } else { v }) }
+    let text = joined([printed(x) for x in values if printed(x) != ""])
+    if keyed { (text, "null") } else { by_text(text) }
+}
+
+/// How a condition's status reads, by how much it matters that it holds: "must" (Ready), "fault" (Failed), "hold" (Paused)
+/// or "plain".
+fn condition_kind(kind: str) -> str {
+    let k = std.text.lower(kind)
+    if one_of(k, ["ready", "available", "synced", "healthy", "established", "reconciled", "accepted", "programmed", "resolvedrefs", "valid"]) { "must" }
+    else if one_of(k, ["degraded", "failed", "stalled"]) { "fault" } else if one_of(k, ["paused", "suspended", "fallback"]) { "hold" } else { "plain" }
+}
+
+/// A status cell's tone, by the first of what it says.
+fn KubeColumn.toned(c: KubeColumn, text: str) -> str {
+    if c.kind != "status" { return "" }
+    let first = tidied(text[0..byte_from(text, 0, ',')])
+    if c.tone == "" { return status_tone(first) }
+    match "${c.tone} $first" {
+        "must True" | "plain True" => "ok"
+        "must False" | "fault True" => "bad"
+        "must Unknown" | "fault Unknown" | "plain Unknown" | "hold True" => "warn"
+        _ => ""
+    }
+}
+
+/// A page's objects as its rows (JSON).
+pub fn kube_rows(items: Vec<str>, columns: Vec<KubeColumn>, m: KubeMeters, pods: bool) -> str needs { std.sys.Clock } {
+    let out: Vec<str> = []
+    for raw in items {
+        let o = kube_object(raw)
+        let texts: Vec<str> = []
+        let keys: Vec<str> = []
+        let tones: Vec<str> = []
+        let tips: Vec<str> = []
+        for c in columns {
+            let (text, key) = c.cell(o, m)
+            tones.push(c.toned(text))
+            tips.push(if c.kind == "age" && is_number(key) { daemon.full_time(m.now - number_in(key)) } else { "" })
+            texts.push(text)
+            keys.push(key)
+        }
+        let owner = kube_controller(o)
+        let f = daemon.Fields.new()
+        f.raw("cells", daemon.quoted_all(texts))
+        f.raw("keys", listed_json(keys))
+        f.raw("tones", daemon.quoted_all(tones))
+        f.raw("tips", daemon.quoted_all(tips))
+        f.text("name", o.name())
+        f.text("namespace", o.space())
+        f.text("uid", o.uid())
+        f.text("version", said_true(o.at("metadata.resourceVersion")))
+        f.text("owner_kind", said_true(member(owner, "kind")))
+        f.text("owner_name", said_true(member(owner, "name")))
+        f.raw("containers", if pods { pod_containers(o, m.now) } else { "[]" })
+        f.text("default", said_true(member(o.at("metadata.annotations"), "kubectl.kubernetes.io/default-container")))
+        out.push(f.finish())
+    }
+    listed_json(out)
+}
+
+pub fn kube_columns_json(columns: Vec<KubeColumn>) -> str { columns_json([(c.title.clone(), c.kind.clone()) for c in columns]) }

@@ -1,0 +1,177 @@
+/// Claude Code run for a chat: which claude, its arguments and its environment, exactly as today's host has them.
+namespace daemon.chats
+
+/// The claude this host runs, and what it knows: found by a job, known by its file's size and time.
+@derive(Eq)
+pub struct Found {
+    /// "" for none installed.
+    pub path: str = ""
+    pub size: u64 = 0
+    pub time: i64 = 0
+    pub chrome: bool = false
+    pub fast: bool = false
+}
+
+/// What a run of it needs beside the chat's own.
+pub struct ClaudeRun {
+    /// Its conversation's there already, to be resumed.
+    pub resumed: bool = false
+    /// What the host tells every chat, after its own system prompt.
+    pub told: Option<str> = .None
+    /// A Bot's own folder: its to edit, never asked about.
+    pub folder: Option<str> = .None
+    /// The rules that let the host's tools through, and their servers (--mcp-config).
+    pub rules: Vec<str> = []
+    pub servers: Option<str> = .None
+    /// How it's contained (contain.blood's `claude_settings`): the only settings it has.
+    pub settings: Option<str> = .None
+    pub chrome: bool = false
+    /// Its model and its claude have fast mode.
+    pub fast: bool = false
+}
+
+priv fn filled(v: Option<str>) -> Option<str> {
+    let .Some(s) = v else { return .None }
+    if s == "" { .None } else { .Some(s.clone()) }
+}
+
+priv fn both(mut a: Vec<str>, flag: str, value: str) { a.push(flag.clone()); a.push(value.clone()) }
+
+/// The arguments of a chat's claude, without the program's own name.
+pub fn claude_args(m: Meta, r: ClaudeRun) -> Vec<str> {
+    let a: Vec<str> = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+        "--permission-prompt-tool", "stdio", "--forward-subagent-text", "--permission-mode", mode_flag(m.mode),
+    ]
+    if filled(m.model) is .Some(model) { both(mut a, "--model", model) }
+    let source = if r.resumed || m.desktop { "" } else { filled(m.fork_from) ?? "" }
+    if source != "" {
+        both(mut a, "--resume", source)
+        a.push("--fork-session")
+        both(mut a, "--session-id", m.id)
+    } else { both(mut a, if r.resumed { "--resume" } else { "--session-id" }, m.agent_id()) }
+    if filled(m.effort) is .Some(effort) { both(mut a, "--effort", effort) }
+    if m.ephemeral { a.push("--no-session-persistence") }
+    if r.settings is .Some(settings) {
+        // (a list in the user's or a project's own settings is added to the same list in these, which could let commands out; and
+        // their hooks and MCP servers run outside its sandbox)
+        both(mut a, "--settings", settings)
+        both(mut a, "--setting-sources", "")
+        a.push("--strict-mcp-config"); a.push("--no-chrome")
+    } else if r.chrome { a.push("--chrome") }
+    // (a copy that only answers: no tools at all)
+    if m.asks { both(mut a, "--tools", "") }
+    let system: Option<str> = r.told.clone()
+    if m.options.system is .Some(own) { system = .Some(if r.told is .Some(told) { "${own}\n\n${told}" } else { own.clone() }) }
+    if system is .Some(text) { both(mut a, "--append-system-prompt", text) }
+    if m.options.add_dirs.len() > 0 { a.push("--add-dir"); for d in m.options.add_dirs { a.push(d.clone()) } }
+    let allowed = r.rules.clone()
+    if r.folder is .Some(folder) {
+        both(mut a, "--add-dir", folder)
+        for tool in ["Edit", "Write"] { allowed.push("${tool}(/${folder}/**)") }
+    }
+    for rule in m.options.allowed_tools { allowed.push(rule.clone()) }
+    if allowed.len() > 0 { a.push("--allowedTools"); for rule in allowed { a.push(rule.clone()) } }
+    if m.options.disallowed_tools.len() > 0 {
+        a.push("--disallowedTools")
+        for rule in m.options.disallowed_tools { a.push(rule.clone()) }
+    }
+    if m.fast && r.fast { both(mut a, "--fast-mode", "on") }
+    if r.servers is .Some(config) { both(mut a, "--mcp-config", config) }
+    a
+}
+
+/// Whether a variable of the host's own environment is kept from its agents: what a claude it was started by left.
+pub fn kept_from_agents(name: str) -> bool {
+    name.starts_with("CLAUDE_CODE_") || name == "CLAUDECODE" || name == "CLAUDE_PID" || name == "CLAUDE_EFFORT"
+}
+
+/// What an agent's asked first: what it is and has.
+pub fn initialize() -> str {
+    "{\"type\":\"control_request\",\"request_id\":\"baude_1\",\"request\":{\"subtype\":\"initialize\",\"hooks\":null,\"perTaskStopAffordance\":true}}"
+}
+
+/// A program that can be run: a path itself, a name on PATH.
+pub fn executable(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") { return if runs(name) { .Some(name.clone()) } else { .None } }
+    for dir in std.text.split(path, ":") {
+        if dir == "" { continue }
+        let at = daemon.join(dir, name)
+        if runs(at) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn runs(path: str) -> bool needs { std.sys.Fs } {
+    let st = try { daemon.stat_of(path)? } catch { _ => return false }
+    st.kind is .File && (st.mode & 73u16) != 0u16
+}
+
+/// The claude to run: the one BAUDE_CLAUDE names if it's there to run, else the one on PATH, else (macOS) the desktop app's
+/// newest build: a BAUDE_CLAUDE whose build was cleared away isn't a pin that stops every chat.
+pub fn claude_path(named: str, path: str, home: str, mac: bool) -> Option<str> needs { std.sys.Fs } {
+    if named != "" { if executable(named, path) is .Some(p) { return .Some(p) } }
+    if executable("claude", path) is .Some(p) { return .Some(p) }
+    if !mac { return .None }
+    let builds = "${home}/Library/Application Support/Claude/claude-code"
+    let best: Option<str> = .None
+    let newest: Vec<u64> = []
+    let newest_time: i64 = 0
+    let versions = try { std.sys.Fs.list(builds)? } catch { _ => return .None }
+    for v in versions {
+        let .Some(number) = version(v.name) else { continue }
+        let inside = try { std.sys.Fs.list("${builds}/${v.name}")? } catch { _ => continue }
+        for b in inside {
+            let at = "${builds}/${v.name}/${b.name}/claude.app/Contents/MacOS/claude"
+            if !runs(at) { continue }
+            let time = try { daemon.stat_of(at)?.modified.ns } catch { _ => continue }
+            let newer = match compare(number, newest) { .Greater => true, .Equal => time > newest_time, .Less => false }
+            if best is .None || newer { best = .Some(at); newest = number.clone(); newest_time = time }
+        }
+    }
+    best
+}
+
+priv fn version(name: str) -> Option<Vec<u64>> {
+    let out: Vec<u64> = []
+    for part in std.text.split(name, ".") { out.push(try { std.text.parse_u64(part)? } catch { _ => return .None }) }
+    .Some(out)
+}
+
+priv fn compare(a: Vec<u64>, b: Vec<u64>) -> std.Ordering {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+        i += 1
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+
+/// The claude there is now and what it knows. Its file's searched for its flags, never run (a claude too old for one would
+/// refuse to start with it), once for each version: `was` is what was found last.
+pub fn find_claude(was: Found, named: str, path: str, home: str, mac: bool) -> Found needs { std.sys.Fs } {
+    let .Some(at) = claude_path(named, path, home, mac) else { return Found {} }
+    let st = try { daemon.stat_of(at)? } catch { _ => return Found {} }
+    if was.path == at && was.size == st.len && was.time == st.modified.ns { return was.clone() }
+    let has = holds(at, ["--chrome", "--fast-mode"])
+    Found { path: at, size: st.len, time: st.modified.ns, chrome: has[0], fast: has[1] }
+}
+
+/// Whether a file holds each of these words, read a part at a time.
+pub fn holds(path: str, words: Vec<str>) -> Vec<bool> needs { std.sys.Fs } {
+    let out = [false for _ in words]
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return out }
+    let part: u64 = 1_048_576
+    let at: u64 = 0
+    while true {
+        let buf = std.bytes.Bytes.with_capacity(part + 64)
+        // (each part begins a little before the last one's end: a word can lie across them)
+        let n = try { std.sys.Fs.read_at(fd, at, part + 64, mut buf)? } catch { _ => 0 }
+        for i in 0..words.len() { if !out[i] && std.bytes.find(buf.view_of(), 0, buf.len(), words[i]) < buf.len() { out[i] = true } }
+        if n < part + 64 || out.all(|x| x) { break }
+        at += part
+    }
+    try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+    out
+}

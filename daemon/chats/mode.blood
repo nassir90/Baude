@@ -1,0 +1,119 @@
+/// A chat's permission mode: which one it has, which it's been asked for and not told of yet, and which its next start takes.
+/// What's to be said to its agent is given back, to be sent.
+namespace daemon.chats
+
+pub const BYPASS: str = "bypassPermissions"
+/// Claude's refusal of Bypass for having been started without it: the one refusal that's kept for its next start. A refusal by
+/// policy never raises what the next process may do.
+const NOT_LAUNCHED: str = "Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions"
+
+/// A mode that lets an agent do nothing unasked but edit.
+pub fn safe_mode(mode: Option<str>) -> bool {
+    let .Some(m) = mode else { return true }
+    m == "default" || m == "plan" || m == "acceptEdits"
+}
+
+/// How much a mode lets an agent do without asking, least first.
+pub fn mode_rank(mode: str) -> u64 {
+    match mode { "plan" => 0, "acceptEdits" => 2, "auto" => 3, "dontAsk" => 4, "bypassPermissions" => 5, _ => 1 }
+}
+
+/// A mode as a program has it.
+pub fn mode_of(program: str, asked: str) -> str {
+    if program != "codex" || asked == BYPASS || asked == "auto" { return asked.clone() }
+    if asked == "acceptEdits" { "auto" } else { "default" }
+}
+
+/// Whether a model's this machine's own claude's.
+pub fn local_claude(model: Option<str>) -> bool {
+    if model is .Some(m) { if m.starts_with("agent/") { return false } }
+    program(model) == "claude"
+}
+
+/// Its agent's there and isn't being ended.
+pub fn Chat.runs(c: Chat) -> bool { if c.agent is .Some(a) { !a.stopping } else { false } }
+
+/// A mode chosen: a saved Bypass is let go of at once. If its agent or the host ends before it answers, the next start still
+/// takes the safer choice.
+pub fn Chat.prepare_mode(mut c: Chat, mode: str) {
+    let saved = c.meta.next_mode.clone() ?? ""
+    c.meta.next_mode = .None
+    if !c.runs() {
+        c.pending_modes.clear()
+        c.meta.mode = .Some(mode.clone())
+        return
+    }
+    let active = (c.meta.mode ?? "") == BYPASS
+    let leaving = active || saved == BYPASS || c.pending_modes.any(|p| p.mode == BYPASS)
+    if leaving && (safe_mode(.Some(mode.clone())) || active && (mode == "auto" || mode == "dontAsk")) { c.meta.next_mode = .Some(mode.clone()) }
+}
+
+/// A stopped agent has no mode to keep. Before each start too, and before a mode's made another program's.
+pub fn Chat.apply_safer_mode(mut c: Chat) {
+    let next = c.meta.next_mode.clone() ?? BYPASS
+    if next == BYPASS { return }
+    c.meta.mode = .Some(move next)
+    c.meta.next_mode = .None
+}
+
+/// A saved Bypass is the claude's here that refused it: it's not brought back when a chat comes from another provider.
+/// Whether one was let go of, which its watchers are told.
+pub fn Chat.cancel_other_mode(mut c: Chat) -> bool {
+    if (c.meta.next_mode ?? "") != BYPASS || local_claude(c.meta.model) { return false }
+    c.meta.next_mode = .None
+    true
+}
+
+pub fn Chat.request_mode(mut c: Chat, route: str, mode: str, save_for_next_launch: bool) {
+    if c.pending_modes.len() > 0 { let last = c.pending_modes.len() - 1; c.pending_modes[last].superseded = true }
+    c.pending_modes.push(PendingMode { route: route.clone(), mode: mode.clone(), save_for_next_launch })
+}
+
+/// Its agent's answer to a mode it was asked for: only one it took is applied. An older success never takes a newer one's
+/// place, nor lets waiting tools through after another choice was made. True when it's done (or kept for its next start);
+/// what's said to its agent then is put in `say`.
+pub fn Chat.finish_mode(mut c: Chat, route: str, accepted: bool, error: str, mut say: Vec<str>) -> bool {
+    let .Some(at) = c.pending_modes.find_index(|p| p.route == route) else { return false }
+    let change = c.pending_modes[at].clone()
+    let approved = if accepted { change.mode == BYPASS } else { change.bypass_accepted }
+    let later: Vec<PendingMode> = []
+    for i in 0..c.pending_modes.len() { if i > at || i < at && !accepted { later.push(c.pending_modes[i].clone()) } }
+    c.pending_modes = move later
+    if accepted {
+        if !change.superseded || (c.meta.next_mode ?? "") == change.mode { c.meta.next_mode = .None }
+        c.meta.mode = .Some(change.mode.clone())
+    } else if change.save_for_next_launch && !change.superseded && change.mode == BYPASS && local_claude(c.meta.model) && error == NOT_LAUNCHED {
+        c.meta.next_mode = .Some(BYPASS)
+        return true
+    }
+    // (a Bypass since replaced can still be the last mode it took, when every newer choice is refused: those answers first)
+    if approved {
+        if c.pending_modes.len() > 0 { c.pending_modes[0].bypass_accepted = true } else { let _ = c.allow_waiting(mut say) }
+    }
+    accepted
+}
+
+/// Every permission its agent waits on given, as it was asked (its questions are still the person's). Whether any was.
+pub fn Chat.allow_waiting(mut c: Chat, mut say: Vec<str>) -> bool {
+    if !c.runs() { return false }
+    let any = false
+    for a in c.asks {
+        if a.tool() == QUESTION { continue }
+        say.push(a.answer("{\"behavior\":\"allow\",\"updatedInput\":${a.input()}}"))
+        any = true
+    }
+    c.asks.retain(|a| a.tool() == QUESTION)
+    any
+}
+
+/// Its agent's gone or replaced: whoever waited on it for an answer is told so.
+pub fn Chat.cancel_routes(mut c: Chat) -> Vec<(u64, str)> {
+    c.apply_safer_mode()
+    c.pending_modes.clear()
+    let out: Vec<(u64, str)> = []
+    for r in c.routes {
+        out.push((r.who.conn, "{\"type\":\"control_response\",\"response\":{\"request_id\":${r.who.req},\"subtype\":\"error\",\"error\":${daemon.quoted(words.host_errors.agent_replaced())}}}"))
+    }
+    c.routes.clear()
+    out
+}

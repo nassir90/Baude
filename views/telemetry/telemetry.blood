@@ -1,0 +1,141 @@
+/// Telemetry.
+namespace views.telemetry
+
+pub enum Msg {
+    None
+    Turn(client.Turned, bool)
+    /// A row that opens, by its key; the processes' heading pressed.
+    Fold(str)
+    Sort(bool)
+}
+
+/// What the app keeps once: the page of the host it's about, "" while it's out of sight, and the rows opened or shut by hand.
+pub struct State {
+    page: client.TelemetryPage = client.TelemetryPage {}
+    host: str = ""
+    turned: Vec<str> = []
+    next: u64 = 0
+}
+
+fn State.open(a: State, r: client.TelemetryRow) -> bool { a.turned.any(|k| k == r.key) != r.open }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { pub none: bool = false }
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let _ = (at.pane, cmds.len())
+    match m {
+        .None => return
+        .Turn(what, on) => { let q = s.areas.telemetry.page.turn(what, on); send(mut s, [move q]) }
+        .Fold(key) => if s.areas.telemetry.turned.find_index(|k| k == key) is .Some(i) { let _ = s.areas.telemetry.turned.try_remove(i) } else { s.areas.telemetry.turned.push(key.clone()) }
+        .Sort(memory) => s.areas.telemetry.page.sort(memory)
+    }
+    s.touch(.Telemetry)
+}
+
+/// The page is in sight, about that host; "" when it's gone. It's read again every few seconds meanwhile.
+pub fn watch(mut s: views.Model, host: str) {
+    if s.areas.telemetry.host == host { return }
+    s.areas.telemetry.host = host.clone()
+    if host == "" { return }
+    if s.areas.telemetry.page.host != host { s.areas.telemetry.page = client.TelemetryPage { host: host.clone() }; s.areas.telemetry.turned.clear() }
+    let reads = s.areas.telemetry.page.first(s.now().to_f64() / 1000.0)
+    send(mut s, move reads)
+    s.areas.telemetry.next = s.now() + client.TELEMETRY_EVERY_MS
+    s.wake_at(s.areas.telemetry.next)
+    s.touch(.Telemetry)
+}
+
+/// The clock: what's due is read.
+pub fn passed(mut s: views.Model) {
+    if s.areas.telemetry.host == "" { return }
+    if s.areas.telemetry.next <= s.now() {
+        let reads = s.areas.telemetry.page.again(s.now().to_f64() / 1000.0)
+        send(mut s, move reads)
+        s.areas.telemetry.next = s.now() + client.TELEMETRY_EVERY_MS
+    }
+    s.wake_at(s.areas.telemetry.next)
+}
+
+/// The host's in the tag: an answer that comes after the page went to another is nobody's.
+fn send(mut s: views.Model, move reads: Vec<client.Request>) {
+    for q in reads { let _ = s.app.ask(q.host, .Telemetry, "${q.host}\n${q.tag}", q.body) }
+}
+
+/// What this area asked for with `s.app.ask(…, .Telemetry, tag, …)` or `s.app.call(.Telemetry, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) { 
+    let host = s.areas.telemetry.page.host.clone()
+    let .Some(i) = s.app.host_at(host) else { return }
+    if !r.tag.starts_with("${host}\n") { return }
+    let mine = r.clone()
+    mine.tag = r.tag[host.len + 1..r.tag.len].clone()
+    let names = client.Models.of(client.host_rows(s.app.hosts[i].info))
+    s.areas.telemetry.page.took(mine, names, s.now().to_f64() / 1000.0, s.app.zone)
+    s.touch(.Telemetry)
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Telemetry)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { if h.host == client.SHELL && h.op == "holds" { s.app.call(.Telemetry, "holds", .Phone, held(s)) } }
+
+/// What the app's lists and caches hold now, for the phone's own telemetry: by today's app's names where it has the same.
+fn held(s: views.Model) -> str {
+    let sessions: u64 = 0
+    for h in s.app.hosts { sessions += h.sessions.len() }
+    let (lines, calls, inside, their): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for q in s.app.talks { let t = q.talk; lines += t.pieces.len() + t.stream.len(); calls += t.calls.len(); inside += t.pictures.len(); for x in t.pictures { their += x.data.len } }
+    let queued: u64 = 0
+    for q in s.app.outbox.queues { queued += q.queue.turns.len() }
+    let (given, bytes) = s.kit.pictures.given()
+    client.HeldNow { held: [
+        client.HeldCache { name: "mesh.hosts", count: s.app.hosts.len() }, client.HeldCache { name: "mesh.sessions", count: sessions }
+        client.HeldCache { name: "chat.lines", count: lines }, client.HeldCache { name: "chat.queued", count: queued }, client.HeldCache { name: "chat.calls", count: calls }
+        client.HeldCache { name: "chat.pictures", count: inside, bytes: .Some(their) }, client.HeldCache { name: "pictures.files", count: given, bytes: .Some(bytes) }
+        client.HeldCache { name: "pictures.drawn", count: s.kit.pictures.count_all() }
+    ] }.text()
+}
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), at.pane, page.id.len, room.w, v.node_count())
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), o.what.len, room.w, v.node_count())
+}
+
+/// What's in a menu it named with `views.menu(at, .Telemetry, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) { let _ = (s.now(), at.pane, page.id.len, here) }
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, p)
+    false
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = (s.now(), at.pane, page.id.len, w.node_count(), t_ns)
+    false
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

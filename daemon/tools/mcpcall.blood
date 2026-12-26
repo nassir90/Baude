@@ -1,0 +1,224 @@
+/// A task's script's way to its host's MCP servers: those Claude Code here is set up with (its user settings' and each
+/// project's), listed (mcp_servers), and one started, its tools listed or one called, and stopped again (mcp_call). Only
+/// servers run as a command: one reached by URL needs a sign-in this doesn't do.
+namespace daemon.tools
+
+/// How long a call waits, its server's start included, unless it's asked for another.
+const MCP_WAIT_S: f64 = 60.0
+const MCP_MOST_S: f64 = 600.0
+const MCP_PAGES: i64 = 50
+
+/// A server as Claude Code has it: `project` is the folder whose it is, none for the user's own.
+pub struct McpFound { pub name: str, pub project: Option<str> = .None, pub command: Option<str> = .None, pub args: Vec<str> = [], pub env: Vec<(str, str)> = [], pub url: Option<str> = .None }
+
+/// A call to one that's out.
+struct McpOut {
+    child: u64
+    who: daemon.Who
+    name: str
+    tool: str
+    args: str
+    seconds: f64
+    /// What was asked last, the pages of tools there've been, and their marks.
+    id: i64 = 1
+    tools: Vec<str> = []
+    marks: Vec<str> = []
+}
+
+/// What's to be run for a call, or why not (a job's answer).
+pub struct McpRun { pub argv: Vec<str> = [], pub env: Vec<(str, str)> = [], pub cwd: str = "", pub why: str = "" }
+
+/// Those in Claude Code's own file: the user's first, then each project's.
+pub fn mcp_found(text: str) -> Vec<McpFound> {
+    let out: Vec<McpFound> = []
+    if !daemon.is_json(text) { return out }
+    let c = daemon.cursor(text)
+    if daemon.node_at(c, "mcpServers") is .Some(all) { mcp_read(mut out, all, .None) }
+    let folders: Vec<(str, str)> = []
+    if daemon.node_at(c, "projects") is .Some(all) {
+        let it = all
+        while daemon.next_field(mut it) is .Some(x) { folders.push((daemon.key_of(x), daemon.raw_at(x.value, "mcpServers"))) }
+    }
+    folders.sort_by(|a, b| a.0.cmp(b.0))
+    for f in folders { if f.1 != "" { mcp_read(mut out, daemon.cursor(f.1), .Some(f.0.clone())) } }
+    out
+}
+
+fn mcp_read(mut out: Vec<McpFound>, all: std.json.Cursor, project: Option<str>) {
+    if !daemon.is_object(all) { return }
+    let some: Vec<McpFound> = []
+    let it = all
+    while daemon.next_field(mut it) is .Some(x) {
+        let f = McpFound { name: daemon.key_of(x), project: project.clone(), command: daemon.opt_text(x.value, "command"), args: daemon.texts_at(x.value, "args"), url: daemon.opt_text(x.value, "url") }
+        if daemon.node_at(x.value, "env") is .Some(env) { if daemon.is_object(env) {
+            let each = env
+            while daemon.next_field(mut each) is .Some(e) { if daemon.as_text(e.value) is .Some(v) { f.env.push((daemon.key_of(e), v)) } }
+        } }
+        some.push(f)
+    }
+    some.sort_by(|a, b| a.name.cmp(b.name))
+    for f in some { out.push(f.clone()) }
+}
+
+/// A server's URL as it's shown: its query and anybody's name or password in it left out, for a token may be there.
+pub fn shown_url(url: str) -> str {
+    let url = url.clone()
+    for stop in ["?", "#"] { if daemon.place_of(url, stop) is .Some(at) { url = url[0..at].clone() } }
+    let .Some(at) = daemon.place_of(url, "://") else { return url }
+    let scheme = url[0..at].clone()
+    let rest = url[at + 3..url.len].clone()
+    let slash = daemon.place_of(rest, "/")
+    let path = if slash is .Some(i) { rest[i + 1..rest.len].clone() } else { "" }
+    let who = if slash is .Some(i) { rest[0..i].clone() } else { rest }
+    let from = try { std.text.rfind(who, "@")? + 1 } catch { _ => 0 }
+    let host = who[from..who.len].clone()
+    if path == "" { "$scheme://$host" } else { "$scheme://$host/$path" }
+}
+
+/// `${NAME}` and `${NAME:-default}` in a server's settings, as Claude Code has them.
+pub fn mcp_expanded(text: str) -> str needs { std.sys.Env } {
+    let out = ""
+    let rest = text.clone()
+    while daemon.place_of(rest, "$${") is .Some(at) {
+        out.push(rest[0..at])
+        let after = rest[at + 2..rest.len].clone()
+        let .Some(end) = daemon.place_of(after, "}") else { out.push(rest[at..rest.len]); return out }
+        let inner = after[0..end].clone()
+        let mark = daemon.place_of(inner, ":-")
+        let name = if mark is .Some(i) { inner[0..i].clone() } else { inner.clone() }
+        let value = std.sys.Env.var(name) ?? ""
+        if value != "" { out.push(value) }
+        else if mark is .Some(i) { out.push(inner[i + 2..inner.len]) }
+        else { out.push(rest[at..at + 3 + end]) }
+        rest = after[end + 1..after.len].clone()
+    }
+    out.push(rest)
+    out
+}
+
+fn mcp_file() -> Vec<McpFound> needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+    let own = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
+    let path = daemon.join(if own != "" { own } else { daemon.home() }, ".claude.json")
+    if !daemon.is_file(path) { return [] }
+    let text = try { std.sys.Fs.read(path)? } catch { e => fail Fail { text: daemon.os_text(e, path) } }
+    mcp_found(std.text.from_utf8_lossy(text.view_of()))
+}
+
+/// (a job) mcp_servers' answer.
+fn mcp_listed() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } fails { Fail } {
+    let all: Vec<str> = []
+    for f in mcp_file()? {
+        let one = daemon.Fields.new()
+        one.text("name", f.name); one.opt_text("project", f.project); one.opt_text("command", f.command)
+        one.opt_text("url", if f.url is .Some(u) { .Some(shown_url(u)) } else { .None })
+        all.push(one.finish())
+    }
+    "{\"op\":\"mcp_servers_reply\",\"servers\":[${std.text.join(all, ",")}]}"
+}
+
+/// The server asked for: that of the project named, else the user's, else the only one of the name.
+pub fn mcp_pick(all: Vec<McpFound>, name: str, project: str) -> McpFound fails { Fail } {
+    let named = [f.clone() for f in all if f.name == name]
+    if project != "" && named.any(|f| f.project == .Some(project.clone())) { named.retain(|f| f.project == .Some(project.clone())) }
+    else if named.any(|f| f.project is .None) { named.retain(|f| f.project is .None) }
+    if named.len() == 0 { fail Fail { text: "no MCP server called $name here (mcp_servers lists them)" } }
+    if named.len() > 1 { fail Fail { text: "${named.len()} projects here have an MCP server called $name: say which project" } }
+    named[0].clone()
+}
+
+/// (a job) What's to be run for a call.
+fn mcp_run(name: str, project: str) -> McpRun needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    let f = try { mcp_pick(mcp_file()?, name, project)? } catch { Fail { text } => return McpRun { why: text } }
+    let command = f.command ?? ""
+    if command == "" {
+        return McpRun { why: "${f.name} is reached by URL (${if f.url is .Some(u) { shown_url(u) } else { "no URL either" }}), which needs a sign-in Baude doesn't do: only servers run as a command" }
+    }
+    let r = McpRun { argv: [mcp_expanded(command)] }
+    for a in f.args { r.argv.push(mcp_expanded(a)) }
+    for e in f.env { r.env.push((e.0.clone(), mcp_expanded(e.1))) }
+    let folder = f.project ?? ""
+    r.cwd = if folder != "" && daemon.is_dir(folder) { folder } else { daemon.home() }
+    r
+}
+
+/// mcp_call: its server looked for.
+fn on_mcp_call(mut h: daemon.Host, who: daemon.Who, c: std.json.Cursor) {
+    let asked = daemon.opt_num(c, "timeout") ?? 0.0
+    let args = daemon.raw_at(c, "arguments")
+    let out = McpOut { child: 0, who: who.clone(), name: daemon.text_at(c, "server"), tool: daemon.text_at(c, "tool"), args: if args == "" || args == "null" { "{}" } else { args },
+        seconds: if asked > 0.0 { std.num.min(asked, MCP_MOST_S) } else { MCP_WAIT_S } }
+    let n = h.token()
+    // (by its number till it has a child's)
+    out.child = n
+    h.tools.calls.push(move out)
+    let _ = h.job("mcp $n", .Tools { work: .McpRun { name: daemon.text_at(c, "server"), project: daemon.text_at(c, "project") } })
+}
+
+fn mcp_start(mut h: daemon.Host, n: u64, run: McpRun) {
+    let .Some(i) = h.tools.calls.find_index(|x| x.child == n) else { return }
+    if run.why != "" { let who = h.tools.calls[i].who.clone(); let _ = h.tools.calls.try_remove(i); h.fail(who, run.why); return }
+    let child = h.child(.Tools, "mcp", daemon.Command { argv: run.argv.clone(), env: run.env.clone(), cwd: run.cwd.clone(), input: true, err: .Drop })
+    h.tools.calls[i].child = child
+    h.after(.Tools, "mcp $child", (h.tools.calls[i].seconds * 1000.0).to_u64())
+    h.write(child, "$MCP_HELLO\n")
+}
+
+fn mcp_over(mut h: daemon.Host, child: u64, answer: str, why: str) {
+    let .Some(i) = h.tools.calls.find_index(|x| x.child == child) else { return }
+    let who = h.tools.calls[i].who.clone()
+    let _ = h.tools.calls.try_remove(i)
+    h.cancel(.Tools, "mcp $child")
+    // (its whole group: an npx or uvx wrapper's server is stopped with it)
+    h.kill(child)
+    h.end(child)
+    if why != "" { h.fail(who, why) } else { h.reply_line(who, answer) }
+}
+
+fn mcp_ev(mut h: daemon.Host, child: u64, move ev: daemon.Ev) needs { daemon.Here } {
+    let .Some(i) = h.tools.calls.find_index(|x| x.child == child) else { return }
+    let name = h.tools.calls[i].name.clone()
+    match move ev {
+        .Line(text) => mcp_says(mut h, child, text)
+        .Failed(why) => mcp_over(mut h, child, "", "$name didn't start: ${coded(why)}")
+        .Closed | .Exit { .. } => mcp_over(mut h, child, "", "$name stopped before it answered")
+        _ => {}
+    }
+}
+
+/// Whole seconds without their point.
+fn seconds_said(s: f64) -> str { let whole = s.to_i64(); if whole.to_f64() == s { "$whole" } else { daemon.num(s) } }
+
+fn mcp_late(mut h: daemon.Host, child: u64) {
+    let .Some(i) = h.tools.calls.find_index(|x| x.child == child) else { return }
+    mcp_over(mut h, child, "", "${h.tools.calls[i].name} didn't answer within ${seconds_said(h.tools.calls[i].seconds)} s")
+}
+
+fn mcp_says(mut h: daemon.Host, child: u64, line: str) {
+    let .Some(i) = h.tools.calls.find_index(|x| x.child == child) else { return }
+    if !daemon.is_json(line) { return }
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) || own_request(mut h, child, c) { return }
+    let x = h.tools.calls[i].clone()
+    if daemon.opt_int(c, "id") != .Some(x.id) { return }
+    if daemon.node_at(c, "error") is .Some(e) { mcp_over(mut h, child, "", "${x.name}: ${daemon.text_at(e, "message")}"); return }
+    let result = daemon.raw_at(c, "result")
+    if result == "" { result = "null" }
+    if x.id == 1 {
+        h.tools.calls[i].id = 2
+        h.write(child, "$MCP_READY\n")
+        h.write(child, if x.tool == "" { "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n" }
+            else { "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":${daemon.quoted(x.tool)},\"arguments\":${x.args}}}\n" })
+        return
+    }
+    if x.tool != "" { mcp_over(mut h, child, "{\"op\":\"mcp_call_reply\",\"result\":$result}", ""); return }
+    let page = daemon.cursor(result)
+    let it = daemon.list_at(page, "tools")
+    while daemon.next_of(mut it) is .Some(t) { h.tools.calls[i].tools.push(daemon.raw_of(t)) }
+    let next = daemon.raw_at(page, "nextCursor")
+    if next == "" || next == "null" { mcp_over(mut h, child, "{\"op\":\"mcp_call_reply\",\"tools\":[${std.text.join(h.tools.calls[i].tools, ",")}]}", ""); return }
+    if x.id >= MCP_PAGES { mcp_over(mut h, child, "", "${x.name} lists more than 50 pages of tools"); return }
+    if x.marks.contains(next) { mcp_over(mut h, child, "", "${x.name} lists the same page of tools again"); return }
+    h.tools.calls[i].marks.push(next.clone())
+    h.tools.calls[i].id = x.id + 1
+    h.write(child, "{\"jsonrpc\":\"2.0\",\"id\":${x.id + 1},\"method\":\"tools/list\",\"params\":{\"cursor\":$next}}\n")
+}

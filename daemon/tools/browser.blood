@@ -1,0 +1,311 @@
+/// A chat's browser and terminals. The browser's each drive a Bot's own Emission profile (a Bot's chat that Bot's, one started
+/// with a named profile that, any other the chats' shared one: BAUDE_BROWSER_AS) on a host of the mesh, through that host's
+/// process; the terminals' each reach a host's, Multiplex's own and the Kubernetes view's pod shells.
+namespace daemon.tools
+
+const TABS_SAID: [str; 6] = ["tabId", "title", "url", "loading", "selected", "acted"]
+
+fn emission_op(tool: str) -> str {
+    let does = match tool {
+        "tabs_context" => "tabs", "tabs_create" => "new_tab", "tabs_close" => "close_tab", "get_page_text" => "get_text", "javascript_tool" => "javascript",
+        "read_console_messages" => "console", "read_network_requests" => "network", "resize_window" => "resize", _ => "",
+    }
+    if does != "" { return does }
+    if one_of(tool, ["navigate", "screenshot", "zoom", "read_page", "find", "click", "hover", "drag", "type", "key", "scroll", "form_input", "save_pdf", "prompts", "answer_prompt"]) { return tool.clone() }
+    "wait"
+}
+
+/// Whether a list's tool of that name takes an argument, by its input's schema.
+fn takes(list: std.json.Value, tool: str, key: str) -> bool {
+    let .List { items } = list else { return false }
+    for i in 0..items.len() {
+        if daemon.js.text_in(items.get(i), "name") == tool { return daemon.js.at(member(member(items.get(i), "inputSchema"), "properties"), key).is_some() }
+    }
+    false
+}
+
+/// An object's members as pairs.
+fn members(v: std.json.Value) -> Vec<(str, std.json.Value)> {
+    if v is .Object { keys, values } { return [(keys.get(i).clone(), values.get(i).clone()) for i in 0..keys.len()] }
+    []
+}
+
+fn without(v: std.json.Value, key: str) -> std.json.Value {
+    let kept: Vec<(str, std.json.Value)> = []
+    for (k, m) in members(v) { if k != key { kept.push((k.clone(), m.clone())) } }
+    daemon.js.obj(move kept)
+}
+
+/// An object with its members in order of key, as a map of the wire's is.
+fn sorted(v: std.json.Value) -> std.json.Value { daemon.schema.fitted(v, daemon.schema.any_map()) }
+
+/// The tool's request, its arguments named as Emission's ops name them.
+pub fn emission_request(name: str, args: std.json.Value) -> std.json.Value fails { Fail } {
+    let list = daemon.js.parse(emission_list()) ?? std.json.Value.Null
+    if !names_in(emission_list()).contains(name) { fail Fail { text: "missing field ${daemon.debug(name)}" } }
+    if name == "javascript_tool" {
+        if daemon.js.some(args, "action") is .Some(x) { if x.as_str() != .Some("javascript_exec") { fail Fail { text: "javascript_tool's action is javascript_exec" } } }
+    }
+    let out = daemon.js.obj([])
+    for (k, v) in members(args) {
+        if k == "host" || k == "action" || !takes(list, name, k) { continue }
+        daemon.js.put(mut out, if k == "tabId" { "tab" } else if k == "ref_id" { "ref" } else { k }, v.clone())
+    }
+    daemon.js.put(mut out, "op", daemon.js.s(emission_op(name)))
+    out
+}
+
+fn tab_named(v: std.json.Value) -> std.json.Value {
+    let out = daemon.js.obj([])
+    for (k, m) in members(v) { daemon.js.put(mut out, if k == "tab" { "tabId" } else { k }, m.clone()) }
+    out
+}
+
+/// Emission's answer with tabId for its tab, as the tools take it.
+fn emission_answer(result: std.json.Value) -> std.json.Value {
+    let out = tab_named(result)
+    for key in ["tabs", "prompts"] {
+        if !(daemon.js.at(out, key) is .Some(.List { .. })) { continue }
+        let list: Vec<std.json.Value> = []
+        for e in items_of(out, key) {
+            if !e.is_object() { list.push(e.clone()); continue }
+            let one = tab_named(e)
+            if daemon.js.at(one, "prompts") is .Some(.List { .. }) {
+                let inner = daemon.js.list([if p.is_object() { tab_named(p) } else { p.clone() } for p in items_of(one, "prompts")])
+                daemon.js.put(mut one, "prompts", inner)
+            }
+            list.push(one)
+        }
+        daemon.js.put(mut out, key, daemon.js.list(move list))
+    }
+    out
+}
+
+fn plain_said(v: std.json.Value) -> str { if v is .Null { "None" } else { daemon.js.said(v) } }
+
+fn shortened(text: str) -> str { if chars(text) > 60000 { cut(text) } else { text.clone() } }
+
+/// A result as it's shown: its picture, then its JSON; a page's text, a scroll's view or an action's change as text.
+fn browser_shown(tool: str, result: std.json.Value) -> Vec<Piece> {
+    if (tool == "screenshot" || tool == "zoom") && daemon.js.truthy_in(result, "image") {
+        let mime = if daemon.js.at(result, "mime") is .Some(m) { daemon.js.said(m) } else { "image/jpeg" }
+        return [.Image { data: daemon.js.said_in(result, "image"), mime }, .Text { text: without(without(result, "image"), "mime").encode() }]
+    }
+    let rest = result.clone()
+    let words: Option<std.json.Value> = .None
+    let away: Vec<str> = []
+    if tool == "read_page" || tool == "get_page_text" {
+        away.push("page")
+        if daemon.js.truthy_in(result, "page") { words = .Some(member(result, "page")) } else { away.push("text"); if daemon.js.at(result, "text") is .Some(t) { words = .Some(t.to_owned()) } }
+    }
+    if tool == "scroll" { away.push("in_view"); words = if daemon.js.at(result, "in_view") is .Some(t) { .Some(t.to_owned()) } else { .None } }
+    else if daemon.js.at(result, "changed") is .Some(t) { away.push("changed"); words = .Some(t.to_owned()) }
+    for k in away { rest = without(rest, k) }
+    let out: Vec<Piece> = [.Text { text: rest.encode() }]
+    if words is .Some(w) { out.push(.Text { text: shortened(plain_said(w)) }) }
+    out
+}
+
+/// The name of this chat, as its host lists it: asked once.
+fn own_name(c: Call) -> str needs { Hands } {
+    let known: Option<str> = c.kept.with_mutex { mut k => k.name.clone() }
+    if known is .Some(n) { return n.clone() }
+    let listed = try { sessions(c, Where {})? } catch { _ => return "Bot" }
+    for s in listed {
+        if daemon.js.opt_text(s, "id") == c.setup.me {
+            let n = chat_name(s) ?? "Bot"
+            c.kept.with_mutex { mut k => k.name = .Some(n.clone()) }
+            return n
+        }
+    }
+    "Bot"
+}
+
+/// Whose browser it is: the profile the host said, else this chat's own.
+fn browser_as(c: Call) -> Option<std.json.Value> {
+    let v = daemon.js.message(c.setup.var("BAUDE_BROWSER_AS")?)?
+    if daemon.schema.misfit(v, daemon.schema.named("BotRef")).is_some() { return .None }
+    .Some(daemon.js.obj([("id", member(v, "id")), ("name", daemon.js.s(text(v, "name") ?? "Chats"))]))
+}
+
+fn emission(c: Call, at: Where, call: std.json.Value) -> std.json.Value needs { Hands } fails { Fail } {
+    let who = browser_as(c) ?? daemon.js.obj([("id", daemon.js.s(c.setup.me ?? "")), ("name", daemon.js.s(own_name(c)))])
+    let got = ask_for(c, at, op("emission", [("bot", who), ("call", sorted(call))]), "EmissionReply", 130.0)?
+    if daemon.js.some(got, "result") is .Some(r) { r.to_owned() } else { daemon.js.obj([]) }
+}
+
+/// The tab this chat last used on a host.
+fn tab_of(c: Call, key: str) -> Option<str> {
+    c.kept.with_mutex { mut k => { for t in k.tabs { if t.0 == key { return .Some(t.1.clone()) } }; .None } }
+}
+
+fn set_tab(c: Call, key: str, tab: Option<str>) {
+    c.kept.with_mutex { mut k => { k.tabs.retain { t => t.0 != key }; if tab is .Some(x) { k.tabs.push((key.clone(), x.clone())) } } }
+}
+
+fn browse(c: Call, tool: str, given: std.json.Value) -> std.json.Value needs { Hands } fails { Fail } {
+    if c.setup.me.is_none() && browser_as(c).is_none() { fail Fail { text: "these tools are a chat's (its chat's id wasn't given)" } }
+    let at = where_is(c, daemon.js.opt_text(given, "host"))?
+    let args = without(given, "host")
+    let key = at.host ?? ""
+    let own = tab_of(c, key)
+    let list = daemon.js.parse(emission_list()) ?? std.json.Value.Null
+    let injected = own.is_some() && tool != "tabs_close" && !daemon.js.truthy_in(args, "tabId") && takes(list, tool, "tabId")
+    if injected { daemon.js.put(mut args, "tabId", daemon.js.s(own ?? "")) }
+    let no_tab = "no tab ${own ?? ""}"
+    let first: Result<std.json.Value, str> = try { .Ok(emission(c, at, emission_request(tool, args)?)?) } catch { Fail { text } => .Err(text) }
+    let got = std.json.Value.Null
+    let gone = false
+    match first {
+        .Ok(r) => { got = r.clone(); gone = injected && daemon.js.truthy_in(r, "error") && daemon.js.said_in(r, "error").contains(no_tab) }
+        .Err(why) => { if !injected || !why.contains(no_tab) { fail Fail { text: why } }; gone = true }
+    }
+    if gone {
+        // (its tab was closed since: the browser's own then)
+        set_tab(c, key, .None)
+        args = without(args, "tabId")
+        got = emission(c, at, emission_request(tool, args)?)?
+    }
+    let result = emission_answer(got)
+    if tool == "tabs_close" {
+        let closed = daemon.js.opt_text(args, "tabId")
+        if closed.is_some() && closed == tab_of(c, key) { set_tab(c, key, .None) }
+    } else if tool != "tabs_context" && daemon.js.opt_text(result, "tabId").is_some() { set_tab(c, key, daemon.js.opt_text(result, "tabId")) }
+    if tool == "tabs_context" && daemon.js.truthy_in(args, "sites") {
+        let sites = emission(c, at, op("sites", []))?
+        daemon.js.put(mut result, "sites", if daemon.js.at(sites, "sites") is .Some(s) { s.to_owned() } else { daemon.js.list([]) })
+    }
+    result
+}
+
+/// A result with its tab's description cut to what's changed since the last one given.
+fn brief(c: Call, result: std.json.Value) -> std.json.Value {
+    if daemon.js.at(result, "tabId").is_none() { return result.clone() }
+    c.kept.with_mutex { mut k => {
+        if !k.said.is_object() || member(k.said, "tabId") != member(result, "tabId") { k.said = daemon.js.obj([]) }
+        let out = result.clone()
+        for key in TABS_SAID {
+            let .Some(v) = daemon.js.at(result, key) else { continue }
+            let same = if daemon.js.at(k.said, key) is .Some(old) { old == v } else { false }
+            if same { out = without(out, key) } else { daemon.js.put(mut k.said, key, v.to_owned()) }
+        }
+        out
+    } }
+}
+
+fn browser_call(c: Call) -> Option<Said> needs { Hands } fails { Fail } {
+    if c.tool == "browser_batch" { return batch(c)? }
+    if c.stopped() { return .None }
+    let result = browse(c, c.tool, c.input)?
+    .Some(Said { pieces: browser_shown(c.tool, brief(c, result)), error: daemon.js.truthy_in(result, "error") })
+}
+
+/// How a value reads where a name was wanted.
+fn odd_name(v: std.json.Value) -> str {
+    match v {
+        .Null => "null", .Bool { value } => if value { "True" } else { "False" }, .Number { .. } => v.encode(), .Str { value } => daemon.debug(value),
+        .List { .. } => "a list", .Object { .. } => "an object",
+    }
+}
+
+/// Each action called as that tool would be, in order, till one fails.
+fn batch(c: Call) -> Option<Said> needs { Hands } fails { Fail } {
+    let actions = items_of(c.input, "actions")
+    if actions.len() == 0 { fail Fail { text: "browser_batch needs actions: a list of {name, input}" } }
+    let most = daemon.constants.BATCH_MAX
+    if actions.len() > most.to_u64() { fail Fail { text: "a batch takes $most actions at most" } }
+    let names = names_in(emission_list())
+    let alone: Vec<str> = ["browser_batch", "javascript_tool"]
+    let steps: Vec<(str, std.json.Value)> = []
+    for i in 0..actions.len() {
+        let given = member(actions[i], "name")
+        let name = given.as_str() ?? ""
+        if name.starts_with("mcp__emission__") { name = name["mcp__emission__".len..name.len].clone(); given = daemon.js.s(name) }
+        if alone.contains(name) { fail Fail { text: "action ${i + 1}: $name isn't done in a batch: call it on its own" } }
+        if !names.contains(name) {
+            let some: Vec<str> = []
+            for n in names { if !alone.contains(n) { some.push(n.clone()) } }
+            fail Fail { text: "action ${i + 1}: no tool ${odd_name(given)} (the tools: ${std.text.join(some, ", ")})" }
+        }
+        let input = member(actions[i], "input")
+        if input is .Null { input = daemon.js.obj([]) }
+        if !input.is_object() { fail Fail { text: "action ${i + 1}: its input is an object of $name's arguments" } }
+        steps.push((name, input))
+    }
+    let out: Vec<Piece> = []
+    let room: i64 = daemon.constants.BATCH_CHARS
+    let trimmed = false
+    let failed = false
+    let done: u64 = 0
+    for i in 0..steps.len() {
+        let n = i + 1
+        if c.stopped() { return .None }
+        let name = steps[i].0.clone()
+        let args = steps[i].1.clone()
+        if name == "read_page" || name == "get_page_text" {
+            let cap: i64 = 30000
+            if daemon.js.truthy_in(args, "max_chars") { if daemon.js.opt_num(args, "max_chars") is .Some(f) { cap = f.to_i64() } }
+            if room - 600 < cap { daemon.js.put(mut args, "max_chars", daemon.js.i(std.num.max<i64>(1, std.num.min<i64>(cap, room - 600)))) }
+        }
+        let got: Result<std.json.Value, str> = try { .Ok(browse(c, name, args)?) } catch { Fail { text } => .Err(text) }
+        let result = match got { .Ok(r) => r.clone(), .Err(why) => { out.push(.Text { text: "$n. $name failed: $why" }); failed = true; break } }
+        done = n
+        result = brief(c, result)
+        let size = daemon.js.int_in(result, "width") * daemon.js.int_in(result, "height") / 750 * 4
+        let texts: Vec<str> = []
+        let shown: Vec<Piece> = []
+        for p in browser_shown(name, result) { match p { .Text { text } => texts.push(text.clone()), .Image { data, mime } => shown.push(.Image { data: data.clone(), mime: mime.clone() }) } }
+        texts[0] = if members(result).len() > 0 { "$n. $name: ${texts[0]}" } else { "$n. $name" }
+        for j in 0..texts.len() {
+            if chars(texts[j]).to_i64() > room {
+                texts[j] = if room > 0 { daemon.shorten(texts[j], room.to_u64()) } else if j == 0 { "$n. $name" } else { "" }
+                if !trimmed { texts[j] = "${texts[j]}\n(… the rest trimmed: the batch's answer is at its limit)" }
+                trimmed = true
+            }
+            room -= chars(texts[j]).to_i64()
+        }
+        texts.retain { t => t != "" }
+        if shown.len() > 0 {
+            if size > room {
+                if !trimmed { texts.push("(… the rest trimmed: the batch's answer is at its limit)") }
+                shown = []
+                trimmed = true
+            } else { room -= size }
+        }
+        for j in 0..texts.len() {
+            out.push(.Text { text: texts[j].clone() })
+            if j == 0 { for p in shown { out.push(p.clone()) } }
+        }
+        if texts.len() == 0 { for p in shown { out.push(p.clone()) } }
+    }
+    let summary = "Done $done of ${steps.len()}"
+    if failed {
+        summary = "$summary; ${steps[done].0} failed"
+        if done + 1 < steps.len() { summary = "$summary; not done: ${std.text.join([steps[k].0.clone() for k in done + 1..steps.len()], ", ")}" }
+    }
+    if trimmed { summary = "$summary; later answers trimmed" }
+    out.push(.Text { text: "$summary." })
+    .Some(Said { pieces: out, error: failed })
+}
+
+// ---- terminals
+
+fn terminal_call(c: Call) -> Said needs { Hands } fails { Fail } {
+    let does = match c.tool {
+        "list_terminals" => "list", "open_terminal" => "open", "read_terminal" => "read", "send_text" => "type",
+        "send_keys" => "key", "wait_for" => "wait", "close_terminal" => "close", _ => "",
+    }
+    if does == "" { fail Fail { text: "no tool ${c.tool}" } }
+    let .Some(me) = c.setup.me else { fail Fail { text: "these tools are a Bot's (its chat's id wasn't given)" } }
+    let list = daemon.js.parse(multiplex_list()) ?? std.json.Value.Null
+    let at = where_is(c, daemon.js.opt_text(c.input, "host"))?
+    let call = daemon.js.obj([])
+    for (k, v) in members(c.input) { if k != "host" && takes(list, c.tool, k) { daemon.js.put(mut call, k, v.clone()) } }
+    daemon.js.put(mut call, "op", daemon.js.s(does))
+    let bot = daemon.js.obj([("id", daemon.js.s(me)), ("name", daemon.js.s(own_name(c)))])
+    let got = ask_for(c, at, op("multiplex", [("bot", bot), ("call", sorted(call))]), "MultiplexReply", 160.0)?
+    let result = if daemon.js.some(got, "result") is .Some(r) { r.to_owned() } else { daemon.js.obj([]) }
+    let pieces: Vec<Piece> = [.Text { text: pretty(without(result, "screen")) }]
+    if daemon.js.at(result, "screen") is .Some(s) { pieces.push(.Text { text: shortened(plain_said(s)) }) }
+    Said { pieces, error: daemon.js.truthy_in(result, "error") }
+}

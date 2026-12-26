@@ -1,0 +1,461 @@
+/// The Inbox: what asks a person, the chats waiting and running, pictures, and an ask on its own page.
+/// What it holds and does is `client.InboxState`; here is how it's drawn, pressed and typed in. Another area shows an ask with
+/// `ask_fit` and `ask_card`, and answers one from its box with `reply_bar` and `say_from_chat`.
+namespace views.inbox
+
+pub enum Msg {
+    None
+    /// The page's own tabs: 0 is the list.
+    Tab(u64)
+    TabShut(u64)
+    /// One dragged along: which, how far. And the bar slid sideways.
+    TabDrag(u64, f32, ui.DragKind)
+    Along(f32)
+    /// An ask on a page of its own; picked with the others, where Shift or ⌘ was held.
+    Ask(client.Item)
+    Pick(client.Item)
+    /// A picture that couldn't be fetched, wanted again.
+    PictureAgain(str)
+    Chat(client.Item)
+    /// A chat with its Browser page beside it.
+    Browser(client.Item)
+    Press(client.Item, u64)
+    Dismiss(client.Item, bool)
+    Remove(client.Item)
+    Version(client.Item, u64)
+    /// Show more, Show less.
+    More(str)
+    Fold(str)
+    Pictures(bool)
+    /// The dismiss bar's, quietly or not: asks first. Then done.
+    Many(bool)
+    Sure(bool)
+    Shut
+    /// A form's field, by its place in it.
+    Check(client.Item, u64)
+    Choose(client.Item, u64, u64)
+    /// Something came to one of the boxes, or to the list's or the page's words.
+    Box(str, ui.InputEvent)
+    Page(kit.page.Act)
+    Copy
+    Say(client.Item)
+    Attach(client.Item)
+    Detach(client.Item, u64)
+    /// The nth thing attached, large.
+    Look(client.Item, u64)
+    SendNow(client.Item, str)
+    Cancel(str)
+    ProposalOff(client.Item)
+    AlertOff(u64)
+    Allow(client.Item, bool)
+    Continue(client.Item)
+    /// What's typed in the chat's box next goes to this ask; or to the chat again.
+    Reply(client.Item)
+    ReplyOff
+    History
+    Whole(bool)
+    /// A drop-down of the page's own: what, whose, hanging from there.
+    Pop(str, str, ui.Rect, f32)
+    PickBot(str, bool)
+    PickHost(str, bool)
+    /// A Bot lit in Forward…; sent to the one lit.
+    Lit(str)
+    /// The button that opened a list is still held, and moved to here; true: let go.
+    Dragged(f32, f32, bool)
+    Forward
+    /// A picture large: its ask, its name; "" of the gallery.
+    Large(client.Item, str)
+    Tick
+    /// A box's caret: which, and the time by then.
+    Blink(str, u64)
+    /// ↩ in an open list: what's lit is picked.
+    Chosen
+}
+
+/// What the app keeps once.
+pub struct State {
+    pub i: client.InboxState = client.InboxState {}
+    /// The page as last made.
+    pub list: client.Inbox = client.Inbox {}
+    pub waiting: u64 = 0
+    /// The Bots its filter offers.
+    bots: Vec<str> = []
+    gallery: Vec<client.GalleryDay> = []
+    /// Show more pressed: a card and its version.
+    whole: Set<str> = Set.new<str>()
+    /// Goes up as anything here changes: texts are laid again then.
+    turn: u64 = 1
+    /// Chats told to go on, or allowed: their buttons are pressed once.
+    told: Set<str> = Set.new<str>()
+    pub asks: client.AskState = client.AskState {}
+    reading: Vec<Reading> = []
+    reads: u64 = 0
+    /// What was kept over the last restart has been read.
+    restored: bool = false
+}
+
+/// A file on its way into an ask's reply, `name` the ask's.
+struct Reading { n: u64, name: str, path: str, size: u64 = 0, folder: bool = false, words: str = "", pieces: bool = true, done: bool = false, ready: Option<client.Ready> = .None }
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    /// The list, or the gallery; and what each of its rows is.
+    list: kit.page.Page = kit.page.Page { follows: false, ends: false, lead: 16.0, tail: 16.0 }
+    lines: Vec<Line> = []
+    /// The ask opened, its thread under it.
+    page: kit.page.Page = kit.page.Page { follows: false, ends: false, lead: 18.0, tail: 18.0 }
+    parts: Vec<Line> = []
+    of: Option<client.Item> = .None
+    /// How tall its form and buttons are at the page's foot; 0 where they stand under its words.
+    pin: f32 = 0.0
+    boxes: Vec<Box> = []
+    /// The box with the keys, and where it's drawn; `away`, scrolled out of sight with them.
+    typing: str = ""
+    typing_at: Option<ui.Id> = .None
+    away: bool = false
+    /// Where a press went down, till it's let go or moved.
+    down: Option<(f32, f32)> = .None
+    /// The frame's time, as last heard.
+    clock: u64 = 0
+    /// The look it was last laid in.
+    looks: u64 = 0
+    /// The tab taken hold of, the one held and carried, where it was and how far it's come; how far the bar's slid.
+    took: u64 = 0
+    held: u64 = 0
+    was: f32 = 0.0
+    drag_x: f32 = 0.0
+    along: f32 = 0.0
+    /// Where the page is in its window, and the words under its tabs; the ask files are held over.
+    room: ui.Rect = ui.Rect.zero()
+    within: ui.Rect = ui.Rect.zero()
+    over: str = ""
+    /// The Bot lit in Forward…, by its key.
+    lit: str = ""
+    /// It's been moved to by a key: that row of the list is brought into sight.
+    reveal: Option<u64> = .None
+    /// Where an open list's rows are in the window, and how far they're scrolled.
+    rows: ui.Rect = ui.Rect.zero()
+    rolled: f32 = 0.0
+}
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Inbox(move m)) }
+
+/// How many asks and chats wait on the person: the left bar's count, the dock's badge.
+pub fn waiting(s: views.Model) -> u64 { s.areas.inbox.waiting }
+
+fn now(s: views.Model) -> f64 { s.now().to_f64() / 1000.0 }
+fn zone(s: views.Model) -> client.Zone { s.app.zone.clone() }
+
+/// Sent from a chat's box: true if it went to the ask it's a reply to, not to the chat.
+pub fn say_from_chat(mut s: views.Model, at: views.At, chat: client.Item, text: str, move files: Vec<client.Attachment>) -> bool {
+    if s.areas.inbox.i.replying_in(chat, files.len() > 0) is .None { return false }
+    let id = s.app.uuid()
+    let n = now(s)
+    let i = std.mem.replace(mut s.areas.inbox.i, client.InboxState {})
+    let did = i.say_from_chat(s.app.hosts, text, move files, id, n)
+    s.areas.inbox.i = move i
+    carry(mut s, at, move did)
+    refresh(mut s, at)
+    true
+}
+
+/// Said from an ask's own box, all its words heard.
+pub fn say_heard(mut s: views.Model, at: views.At, item: client.Item, text: str, move files: Vec<client.Attachment>) {
+    let id = s.app.uuid()
+    let n = now(s)
+    let i = std.mem.replace(mut s.areas.inbox.i, client.InboxState {})
+    let did = i.say_heard(s.app.hosts, item, text, move files, id, n)
+    s.areas.inbox.i = move i
+    carry(mut s, at, move did)
+    refresh(mut s, at)
+}
+
+/// The Inbox's own state, lent out: what it does needs the hosts beside it.
+fn with(mut s: views.Model, does: |mut client.InboxState, Vec<client.Host>| -> client.Did) -> client.Did {
+    let i = std.mem.replace(mut s.areas.inbox.i, client.InboxState {})
+    let did = does(mut i, s.app.hosts)
+    s.areas.inbox.i = move i
+    did
+}
+
+pub fn ending(mut s: views.Model) { let did = with(mut s, |mut i, hosts| i.ending(hosts)); carry(mut s, views.At {}, move did) }
+
+/// Asks, says and gives back what came of something.
+fn carry(mut s: views.Model, at: views.At, move d: client.Did) {
+    // (Multiplex has nothing of chats: their limits aren't said there either)
+    for t in move std.mem.take(mut d.tell) { if !s.multiplex { s.toast(at, t) } }
+    if d.back.len() > 0 { s.touch(.Composer) }
+    for f in s.app.carry(.Inbox, move d) {
+        s.kit.pictures.put_base64(client.file_url(f.path), f.data)
+        s.areas.inbox.i.picture_here(f.path)
+    }
+}
+
+/// The page made again from what the hosts say and what's been done, and its texts laid.
+fn refresh(mut s: views.Model, at: views.At) {
+    let i = std.mem.replace(mut s.areas.inbox.i, client.InboxState {})
+    let (x, did) = i.refreshed(s.app.hosts, now(s), zone(s))
+    s.areas.inbox.waiting = client.waiting_count(s.app.hosts, i)
+    s.areas.inbox.i = move i
+    s.areas.inbox.list = move x
+    s.areas.inbox.turn += 1
+    s.areas.inbox.bots = client.inbox_bots(s.app.hosts)
+    s.areas.inbox.gallery = if pictures_on(s) { s.areas.inbox.list.gallery(now(s), s.app.zone) } else { [] }
+    carry(mut s, at, move did)
+    s.touch(.Inbox)
+    for i in 0..s.seats.len() { if s.seats[i].inbox.list.w > 0.0 || s.seats[i].inbox.page.w > 0.0 { lines(mut s, i); let _ = fit(mut s, i) } }
+}
+
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let did = client.Did.none()
+    let n = now(s)
+    match move m {
+        .None => return
+        .Tab(i) => {
+            if !(s.here(at).area is .Inbox) { s.show(at, views.Page.of(.Inbox)) }
+            did = with(mut s, { mut x, h => x.tab_pick(h, i) })
+        }
+        .TabShut(i) => did = with(mut s, { mut x, h => x.tab_close(h, i) })
+        .TabDrag(i, dx, how) => {
+            // (what can be dragged has no click of its own: let go where it was taken hold of, it's a press)
+            let k = s.seat(at)
+            let pressed = how is .End && s.seats[k].inbox.held == 0
+            drag_tab(mut s, at, i, dx, how)
+            if !pressed { return }
+            did = with(mut s, { mut x, h => x.tab_pick(h, i) })
+        }
+        .Along(by) => { let k = s.seat(at); let all = s.areas.inbox.i.tabs.len(); let room = s.seats[k].inbox.list.w; let most = std.num.max<f32>((tab_w(all, room) + TAB_GAP) * (all + 1).to_f32() - TAB_GAP - room + 16.0, 0.0); s.seats[k].inbox.along = std.num.clamp<f32>(s.seats[k].inbox.along + by, 0.0, most); s.touch(.Inbox); return }
+        .Ask(item) => {
+            if !(s.here(at).area is .Inbox) { s.show(at, views.Page.of(.Inbox)) }
+            did = with(mut s, { mut x, h => x.open_ask(h, item) })
+        }
+        .Pick(item) => if client.live_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.pick(a) }
+        .Chat(item) => { s.show(at, views.Page.chat(item.host, item.id)); return }
+        .Browser(item) => { s.show(at, views.Page.chat(item.host, item.id)); s.show_side(at, views.Page.of(.Browser)); return }
+        .Press(item, i) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.press(h, item, i) }) }
+        .Dismiss(item, quiet) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.dismiss(h, item, quiet) }) }
+        .Remove(item) => { views.voice.let_go(mut s, .Reply(reply_key(item))); did = with(mut s, { mut x, h => x.remove(h, item) }) }
+        .Version(item, k) => if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.pick_version(a, k); s.areas.inbox.i.picked.retain(|x| x != item) }
+        .More(key) => { if !s.areas.inbox.whole.insert(key.clone()) { let _ = s.areas.inbox.whole.remove(key) } }
+        .Fold(name) => {
+            if name == "dismissed" { let on = s.app.prefs.flag(.DismissedOpen); s.app.prefs.set_flag(.DismissedOpen, !on) }
+            else { let on = folded(s, name); s.app.prefs.set_name(.InboxFolded, name, !on) }
+            s.app.keep_prefs()
+        }
+        .Pictures(yes) => { s.app.prefs.set_word(.InboxView, if yes { "pictures" } else { "asks" }); s.app.keep_prefs(); let k = s.seat(at); s.seats[k].inbox.list.to_top() }
+        .Many(quiet) => {
+            let some = s.areas.inbox.i.dismissable(s.areas.inbox.list)
+            if some.len() < 2 { did = with(mut s, { mut x, h => x.dismiss_many(h, some, quiet) }) }
+            else { s.open(at, views.Over { area: .Inbox, kind: .Dialog, what: if quiet { "quietly" } else { "dismiss" }, w: 380.0 }) }
+        }
+        .Sure(quiet) => {
+            let some = s.areas.inbox.i.dismissable(s.areas.inbox.list)
+            let _ = s.shut(at)
+            did = with(mut s, { mut x, h => x.dismiss_many(h, some, quiet) })
+        }
+        .Shut => { let _ = s.shut(at); return }
+        .Check(item, k) => {
+            fill(mut s, item, k, |v| client.FormValue.On(!(v == client.FormValue.On(true))))
+            // (the box pressed has the keys, so Space takes the tick back, not the one last typed in)
+            s.windows[s.window(at)].typed = ui.Id.none()
+        }
+        .Choose(item, k, c) => {
+            if client.live_ask(s.app.hosts, item) is .Some(a) {
+                if a.latest() is .Some(v) { if k < v.form.len() && c < v.form[k].choices.len() { let to = v.form[k].choices[c].clone(); fill(mut s, item, k, |_| client.FormValue.Text(to.clone())) } }
+            }
+        }
+        .Box(key, e) => { if !typed(mut s, at, key, move e, mut cmds) { return } }
+        .Page(a) => { if move pointed(mut s, at, a, mut cmds) is .Some(m) { on(mut s, at, move m, mut cmds) }; return }
+        .Look(item, n) => { look_at(mut s, at, item, n); return }
+        .Copy => { let _ = copy_picked(mut s, at); return }
+        .Say(item) => {
+            let id = s.app.uuid()
+            let box = views.voice.Into.Reply(reply_key(item))
+            if views.voice.speaks(s, at, box) {
+                // (its last words are still to come: it goes once they're in)
+                let text = s.areas.inbox.i.box_text(item)
+                let files = s.areas.inbox.i.lift(item, id, n)
+                views.voice.replies(mut s, at, item, move files, text, box)
+            } else { did = with(mut s, { mut x, h => x.say(h, item, id, n) }) }
+        }
+        .Attach(item) => { s.app.call(.Inbox, at.tag("files ${item.host}\n${item.id}"), .Pick, "{\"title\":${client.quoted(words.attachments.attach_tip())},\"many\":true}"); return }
+        .Detach(item, k) => s.areas.inbox.i.detach(item, k)
+        .SendNow(item, c) => did = with(mut s, { mut x, h => x.send_now(h, item, c) })
+        .Cancel(id) => { s.app.files_stop(id); did = with(mut s, { mut x, h => x.cancel(h, id, n) }) }
+        .ProposalOff(item) => did = with(mut s, { mut x, h => x.proposal_off(h, item) })
+        .AlertOff(k) => if k < s.areas.inbox.list.warnings.len() { let w = s.areas.inbox.list.warnings[k].clone(); did = with(mut s, { mut x, _h => x.alert_off(w) }) }
+        .Allow(item, yes) => did = allow(mut s, item, yes)
+        .Continue(item) => {
+            if s.areas.inbox.told.insert("${item.host} ${item.id}") {
+                let id = s.app.uuid()
+                let said = "{\"type\":\"user\",\"uuid\":${client.quoted(id)},\"message\":{\"role\":\"user\",\"content\":${client.quoted(words.cut_short.message())}}}"
+                let _ = s.app.ask(item.host, .Inbox, "continue:${item.id}", wire.Input { session: item.id.clone(), msg: .Some(move said) }.write())
+            }
+        }
+        .Reply(item) => {
+            if client.any_ask(s.app.hosts, item) is .Some(a) { s.areas.inbox.i.reply_to(a); s.touch(.Composer); s.focus(at.window, views.entry_id()) }
+        }
+        .ReplyOff => { s.areas.inbox.i.reply_off(); s.touch(.Composer) }
+        .History => s.areas.inbox.i.history = !s.areas.inbox.i.history
+        .Whole(yes) => s.areas.inbox.i.whole = yes
+        .Pop(what, id, from, w) => { pop(mut s, at, what, id, from, w); return }
+        .PickBot(name, more) => { s.areas.inbox.i.filters.bots = client.pick_filter(s.areas.inbox.i.filters.bots, name, more); if !more { let _ = s.shut(at) } }
+        .PickHost(name, more) => { s.areas.inbox.i.filters.hosts = client.pick_filter(s.areas.inbox.i.filters.hosts, name, more); if !more { let _ = s.shut(at) } }
+        .Dragged(x, y, up) => { held_over(mut s, at, x, y, up, mut cmds); return }
+        .Lit(key) => { let i = s.seat(at); s.seats[i].inbox.lit = move key; s.touch(.Inbox); return }
+        .Forward => did = forward(mut s, at)
+        .PictureAgain(path) => s.areas.inbox.i.picture_again(path)
+        .Large(item, name) => { large(mut s, at, item, name); return }
+        .Blink(key, t) => {
+            let k = s.seat(at)
+            let l = s.look.clone()
+            if box_at(s, k, key) is .Some(i) { s.seats[k].inbox.clock = std.num.max<u64>(s.seats[k].inbox.clock, t); s.seats[k].inbox.boxes[i].e.tick(l, t) }
+            blink(mut s, at, key, mut cmds)
+            return
+        }
+        .Chosen => { if move choose(mut s, at) is .Some(m) { on(mut s, at, move m, mut cmds) }; return }
+        .Tick => did = with(mut s, { mut x, h => x.tick(h, n) })
+    }
+    carry(mut s, at, move did)
+    refresh(mut s, at)
+    // (a phone's keyboard waits for a press on the box)
+    if s.areas.inbox.i.focus { s.areas.inbox.i.focus = false; if s.areas.inbox.i.page() is .Some(p) { if p.latest && p.writes && !p.gone && !s.look.native { s.focus(at.window, reply_id(at)) } } }
+    if s.areas.inbox.i.wake() is .Some(when) { cmds.after(std.time.millis((std.num.clamp<f64>(when - n, 0.05, 30.0) * 1000.0).to_i64()), msg(at, .Tick)) }
+}
+
+/// A field of the ask's form made anything of what it was.
+fn fill(mut s: views.Model, item: client.Item, k: u64, to: |client.FormValue| -> client.FormValue) {
+    let .Some(a) = client.live_ask(s.app.hosts, item) else { return }
+    let .Some(v) = a.latest() else { return }
+    let had = s.areas.inbox.i.values(a)
+    if k < v.form.len() && k < had.len() { s.areas.inbox.i.fill(item, v.form[k], to(had[k])) }
+}
+
+fn allow(mut s: views.Model, item: client.Item, yes: bool) -> client.Did {
+    let .Some(k) = s.areas.inbox.list.pending.find_index(|r| r.item == item) else { return client.Did.none() }
+    let .Some(p) = s.areas.inbox.list.pending[k].permission.clone() else { return client.Did.none() }
+    s.areas.inbox.asks.press(s.app.hosts, item, p, if yes { .Allow } else { .Deny })
+}
+
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.op == "native" { shell_said(mut s, r); return }
+    let at = views.At {}
+    let n = now(s)
+    let peek = r.tag.starts_with("peek:")
+    let did = if r.tag.starts_with("answer:") || r.tag.starts_with("always:") { s.areas.inbox.asks.replied(r) } else { with(mut s, { mut x, h => x.replied(h, r, n) }) }
+    if peek { peeked(mut s, client.Item.of(r.host, r.tag[5..r.tag.len].clone())) }
+    carry(mut s, at, move did)
+    refresh(mut s, at)
+}
+
+/// The shell's answers: files picked for a reply, or pasted in one.
+fn shell_said(mut s: views.Model, r: client.Reply) {
+    if r.tag == client.SENDING { s.touch(.Inbox); return }
+    if r.tag == client.HANDED {
+        let n = now(s)
+        for h in move std.mem.replace(mut s.app.outbox.handed, []) {
+            let did = with(mut s, { mut x, hosts => x.handed(hosts, h, n) })
+            carry(mut s, views.At {}, move did)
+        }
+        refresh(mut s, views.At {})
+        return
+    }
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("files ") || what.starts_with("paste ") { took_files(mut s, at, what[6..what.len].clone(), r, what.starts_with("paste ")) }
+    else if what.starts_with("read ") { read_file(mut s, at, what[5..what.len], r) }
+    else if what.starts_with("text ") { pasted(mut s, at, what[5..what.len].clone(), r) }
+}
+
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    let at = views.At {}
+    match h.op {
+        "inbox" => {
+            let n = now(s)
+            let host = h.host.clone()
+            refresh(mut s, at)
+            let did = with(mut s, { mut x, h => x.reached(h, host, n) })
+            carry(mut s, at, move did)
+            refresh(mut s, at)
+        }
+        "joined" | "inbox_changed" | "draft_changed" => refresh(mut s, at)
+        "sessions" => {
+            s.areas.inbox.told = Set.new<str>()
+            let did = s.areas.inbox.asks.listed(s.app.hosts, h.host)
+            carry(mut s, at, move did)
+            refresh(mut s, at)
+        }
+        "exited" => refresh(mut s, at)
+        "files" => dragged(mut s, h)
+        _ => {}
+    }
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) {
+    let i = s.seat(o.at)
+    s.seats[i].inbox.boxes.retain(|b| b.key != "find" && b.key != "note")
+}
+
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    if !(page.area is .Inbox) { return }
+    s.areas.inbox.i.shown_now = here
+    if here { refresh(mut s, at) }
+}
+
+/// Meta reads the ask that's open, or fills in its form.
+pub fn asked_by_meta(mut s: views.Model, x: client.AskCall) {
+    if x.read { s.app.meta_ask_read(x, s.areas.inbox.i) } else { s.app.meta_ask_filled(x, mut s.areas.inbox.i); s.touch(.Inbox) }
+}
+
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) {
+    if page.area is .Inbox && s.areas.inbox.i.open is .Some(_) && !s.look.native { s.focus(at.window, reply_id(at)) }
+}
+
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if !(page.area is .Inbox) { return false }
+    let k = s.seat(at)
+    match p {
+        .Escape => {
+            let had = if s.areas.inbox.i.open is .Some(_) { s.seats[k].inbox.page.let_go() } else { s.seats[k].inbox.list.let_go() }
+            if had { s.touch(.Inbox); return true }
+            if s.areas.inbox.i.picked.len() > 0 { s.areas.inbox.i.picked.clear(); s.touch(.Inbox); return true }
+            false
+        }
+        // On a phone an ask is a screen of its own over the list's.
+        .Back => {
+            if !s.windows[s.window(at)].narrow() || s.areas.inbox.i.open is .None { return false }
+            let did = with(mut s, { mut x, h => x.tab_pick(h, 0) })
+            carry(mut s, at, move did)
+            refresh(mut s, at)
+            true
+        }
+        .Find => { if s.areas.inbox.i.open is .Some(_) { return false }; s.focus(at.window, search_id(s, at)); true }
+        .Shut => {
+            let shut = false
+            let did = with(mut s, { mut x, h => if x.close_front(h) is .Some(d) { shut = true; move d } else { client.Did.none() } })
+            if shut { carry(mut s, at, move did); refresh(mut s, at) }
+            shut
+        }
+        .Copy => copy_picked(mut s, at)
+        .All => {
+            if s.areas.inbox.i.open is .Some(_) { s.seats[k].inbox.page.select_all() } else { s.seats[k].inbox.list.select_all() }
+            s.touch(.Inbox)
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    let _ = (s.now(), page.id.len)
+    views.Title { text: words.inbox.title(), tip: words.inbox.tip(), icon: .MailUnread }
+}
+
+/// Its tabs, what's typed and not yet anywhere, over a restart.
+pub fn keep(s: views.Model, at: views.At) -> str { if s.here(at).area is .Inbox || at.pane <= 1 { s.areas.inbox.i.kept() } else { "" } }
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    let _ = at.pane
+    if text == "" || s.areas.inbox.restored { return }
+    s.areas.inbox.restored = true
+    s.areas.inbox.i.restore(text, now(s))
+}

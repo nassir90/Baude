@@ -1,0 +1,160 @@
+namespace client.signal
+
+/// What the first script answers in a checkout with one skill of its own.
+const FIRST: str = "\u{1}top\n/home/ada/notes\n\u{1}origin\ngit@github.com:acme/notes.git\n\u{1}agents\n\u{2}skill /home/ada/notes/.claude/skills/release-notes/SKILL.md\n---\nname: release-notes\ndescription: \"Writes them\"\n---\n"
+
+fn begun() -> Signal {
+    let g = Signal.of("", "/home/ada/notes", true)
+    let _ = g.next()
+    g.came(FIRST)
+    g
+}
+
+fn state_of(g: Signal, chat: str, name: str) -> str {
+    let .Some(r) = g.of_name(chat, name) else { return "none" }
+    match r.status { .Pending => "pending", .Resolved => "resolved", .Ambiguous => "ambiguous", .NotFound => "missing", .Stale => "stale" }
+}
+
+test "a reply's names wait, are found, and are counted" {
+    let g = begun()
+    assert g.github == "acme/notes" && g.root == "/home/ada/notes"
+    g.read("c1", 1, "See `src/app.py:12` and `MAX_SIZE`, with AWS and the `release-notes` skill.", true)
+    assert state_of(g, "c1", "src/app.py:12") == "pending" && state_of(g, "c1", "AWS") == "none"
+    assert state_of(g, "c1", "release-notes") == "resolved"
+    assert g.status_text("c1") == "Waiting to start · 1 reply waiting · 0 replies read"
+    let .Some(said) = g.next() else { assert false; return }
+    assert said.contains("ls-files") && g.next() is .None
+    assert g.busy("c1")
+    let n0 = if g.out is .Some(b) { b.wants[0].surface.clone() } else { "" }
+    assert n0 == "src/app.py:12"
+    g.came("\u{1}top\n/home/ada/notes\n\u{1}0 there\n\u{1}0 files\nold/src/app.py\nsrc/app.py\n\u{1}1 words\nsettings.py:4:MAX_SIZE = 10\nsrc/app.py:9:    if n > MAX_SIZE:\n\u{1}1 fields\n")
+    assert state_of(g, "c1", "src/app.py:12") == "ambiguous" && state_of(g, "c1", "MAX_SIZE") == "resolved"
+    assert !g.busy("c1") && g.status_text("c1") == "1 reply read"
+    let list = listing(g.names("c1"), "", client.Zone {})
+    assert list.summary == "2 linked · 1 with several matches"
+    assert std.text.join([x.kind.clone() for x in list.groups], " ") == "file constant skill"
+    assert listing(g.names("c1"), "max", client.Zone {}).summary == "1 linked"
+}
+
+test "with Signal off what isn't found isn't said, and is looked for again once it's on" {
+    let g = begun()
+    g.read("c1", 1, "`src/gone.py` it was.", false)
+    assert state_of(g, "c1", "src/gone.py") == "none"
+    let _ = g.next()
+    g.came("\u{1}top\n/home/ada/notes\n")
+    assert g.names("c1").len() == 0 && g.next() is .None
+    g.read("c1", 1, "`src/gone.py` it was.", true)
+    assert state_of(g, "c1", "src/gone.py") == "pending"
+    assert g.stop("c1") == "1 reply waiting" && state_of(g, "c1", "src/gone.py") == "none"
+}
+
+test "another computer's folder has what its host knows" {
+    let g = Signal.of("far", "/srv/notes", false)
+    g.read("c1", 1, "The `worker` table, on branch `fix/late-start`, and `lost_name`.", true)
+    assert g.next() is .None && g.names("c1").len() == 0
+    g.catalogued("{\"items\":[{\"surface\":\"fix/late-start\",\"path\":null,\"entry\":{\"kind\":\"branch\",\"hint\":null,\"sources\":[[\"Branch\",\"\"]]}}]}")
+    g.tables.push(Table { server: "db-1", engine: "postgres", database: "notes", schema: "public", name: "worker" })
+    g.tabled(wire.DatabasesReply {}, "other", "postgres", "x")
+    assert state_of(g, "c1", "fix/late-start") == "resolved" && state_of(g, "c1", "worker") == "resolved" && state_of(g, "c1", "lost_name") == "none"
+    let .Some(r) = g.of_name("c1", "worker") else { assert false; return }
+    assert r.click() is .Schema && r.table().0 == "worker"
+}
+
+test "a commit, a branch and a pull request are read" {
+    let h = Heard.read("\u{1}0 commit\n1111111111111111111111111111111111111111\nAda\n2026-10-17T14:03:00+00:00\n2026-10-17T14:03:00+00:00\nWater less\n\u{1}0 stat\n 3 files changed, 5 insertions(+), 2 deletions(-)\n\u{1}0 on\nrefs/heads/main\nrefs/remotes/origin/main\nrefs/remotes/origin/HEAD\n\u{1}1 branch\nrefs/heads/fix/x\n2222222222222222222222222222222222222222\n2026-10-17T14:03:00Z\nFix x\n\norigin/main\nlocal\n1\t2\n")
+    let c = Want { surface: "1111111", kind: "commit" }.read(0, h, "acme/notes")
+    assert c.count("files") == 3 && c.count("added") == 5 && c.count("removed") == 2 && c.each("remotes").len() == 1
+    assert c.of("url") == "https://github.com/acme/notes/commit/1111111111111111111111111111111111111111"
+    let zone = client.Zone {}
+    assert c.said(zone) == "Water less (17 Oct 2026, 14:03, +5 −2)"
+    let b = Want { surface: "fix/x", kind: "branch" }.read(1, h, "acme/notes")
+    assert b.count("ahead") == 2 && b.count("behind") == 1 && !b.yes("pushed") && b.of("url") == ""
+    assert Want { surface: "#12", kind: "pr" }.read(2, h, "acme/notes").copied("/r") == "https://github.com/acme/notes/pull/12"
+}
+
+test "what a line does with a name" {
+    assert def_role("a.py", "def water(self):", "water") == "function" && def_role("a.py", "    def water(self):", "water") == "method"
+    assert def_role("a.ts", "export const depth = 3", "depth") == "variable" && def_role("a.py", "print(water)", "water") == ""
+    assert def_role("a.sql", "CREATE TABLE plants (", "plants") == "table"
+    assert env_role("a.py", "x = os.environ[\"DEPTH_CM\"]", "DEPTH_CM") == "read" && env_role(".env", "DEPTH_CM=3", "DEPTH_CM") == "set"
+    assert env_role("values.yaml", "  DEPTH_CM: 3", "DEPTH_CM") == "set" && env_role("a.md", "Set DEPTH_CM", "DEPTH_CM") == "doc"
+}
+
+test "a line is found where it went" {
+    let l = Loc { role: "function", path: "a.py", line: 9, said: "def water():" }
+    assert l.found_at("there\ndef water():\n9:def water():\n") == .Some(9)
+    assert l.found_at("there\nx = 1\n2:# def water():\n14:def water():\n40:def water():\n") == .Some(14)
+    assert l.found_at("there\nx = 1\n") is .None && l.found_at("") is .None
+}
+
+test "an address keeps any name" {
+    for n in ["GET /api/x", "a b#c%d", "naïve.py", "x"] { assert read_address(address(n)) == .Some(n.clone()) }
+    assert read_address("https://a.example") is .None
+}
+
+test "the reader reads a chat in parts, and only what holds is kept" {
+    let g = begun()
+    let r = Reader { chat: "c1", model: "sonnet", called: "Sonnet", budget: 1.0 }
+    r.follow([Event { who: .You, text: "water them" }, Event { who: .Reply, text: "The pump runs it, with Terraform; see quay." }])
+    assert r.mark() == .Running
+    let .Some((_, text)) = r.next(g, 100.0) else { assert false; return }
+    assert text.contains("[you] water them\n[reply 1]\nThe pump runs it") && r.line() == "Reading replies 1 to 1" && r.next(g, 100.0) is .None
+    let answer = "{\"decisions\":[{\"name\":\"pump\",\"verdict\":\"link\",\"path\":\"src/pump.py\",\"line\":3,\"role\":\"file\",\"kind\":\"file\",\"note\":\"the runner\"},{\"name\":\"quay\",\"verdict\":\"link\",\"path\":\"../../etc/x\"},{\"name\":\"Terraform\",\"verdict\":\"not_in_code\",\"why\":\"external\"},{\"name\":\"nowhere\",\"verdict\":\"plain\"}]}"
+    let ask = r.came(g, "{\"type\":\"result\",\"is_error\":false,\"total_cost_usd\":0.25,\"result\":${client.quoted(answer)}}", 112.0)
+    assert ask.contains("src/pump.py") && !ask.contains("etc/x")
+    r.checked("\u{1}src/pump.py\nrun()\n", 112.0)
+    assert r.line() == "Part 1 read in 12 s ($$0.250; $$0.250 so far)" && r.mark() == .Done
+    assert r.lines[r.lines.len() - 1].text == "Linked pump (file)\nNot in the code: Terraform\n2 rejected by the checks"
+    g.readers.push(r)
+    let .Some(p) = g.of_name("c1", "pump") else { assert false; return }
+    assert p.click() is .Open(0) && g.in_prose("c1", p) && g.of_name("c2", "pump") is .None
+}
+
+test "names from a host's glossary are the chat's, in its order, and what's looked up here wins" {
+    let g = Signal.of("far", "/srv/notes", false)
+    let r = wire.SignalNamesReply { root: "/srv" }
+    for (name, kind, status) in [("b.py", "file", "resolved"), ("LIMIT", "env", "stale"), ("lost", "symbol", "not_found")] { r.refs.push(wire.SignalRef { surface: name.clone(), kind: kind.clone(), status: status.clone() }) }
+    g.remembered(r, "c1")
+    assert std.text.join([x.surface.clone() for x in g.names("c1")], " ") == "b.py LIMIT"
+    assert g.root == "/srv" && state_of(g, "c1", "LIMIT") == "stale" && g.names("c2").len() == 0
+}
+
+test "a commit's and a branch's press goes to the Git page, and to the card where nothing's known" {
+    let c = Ref { data: "{\"sha\":\"abc1234\",\"repo\":\"/srv/other\"}", ..Ref.new("abc1234", "commit", .Resolved) }
+    assert if c.click() is .Git(rev, sha, folder) { rev == "" && sha == "abc1234" && folder == "/srv/other" } else { false }
+    let b = Ref { data: "{\"ref\":\"refs/remotes/origin/fix/late\"}", ..Ref.new("fix/late", "branch", .Resolved) }
+    assert if b.click() is .Git(rev, sha, folder) { rev == "origin/fix/late" && sha == "" && folder == "" } else { false }
+    assert Ref.new("main", "branch", .Resolved).click() is .Card
+}
+
+test "the script's variables are the shell's" {
+    let wants = [Want { surface: x.0.clone(), kind: x.1.clone() } for x in [("a.py", "file"), ("abc1234", "commit"), ("fix/x", "branch"), ("MAX", "env"), ("GET /x", "route"), ("deployment/a", "k8s"), ("a.b", "config"), ("water", "symbol")]]
+    let s = script("/srv/notes", wants, true)
+    assert s.contains("cd \"$$T\"") && !s.contains("$$$$")
+}
+
+test "a place that changed since it was read is there as it was too" {
+    let r = Ref { surface: "MAX_SIZE", kind: "constant", status: .Resolved, locations: [Loc { role: "definition", path: "src/settings.py", line: 4, said: "MAX_SIZE = 10" }, Loc { role: "used", path: "src/app.py", line: 9 }] }
+    assert r.places("/home/ada/notes").len() == 2
+    r.status = .Stale
+    let p = r.places("/home/ada/notes")
+    assert p.len() == 3 && !p[0].was && p[0].kind == "Definition"
+    assert p[1].was && p[1].kind == AS_IT_WAS && p[1].index == 0 && p[1].name == "settings.py:4" && p[2].index == 1
+}
+
+test "a reply's names are kept once they're all looked up, and again as one's found anew; none with Signal off" {
+    let g = begun()
+    g.read("c1", 1, "See `MAX_SIZE` in `src/app.py`.", true)
+    g.read("c2", 1, "See `MAX_SIZE` too.", false)
+    let _ = g.next()
+    assert g.to_keep() is .None
+    g.came("\u{1}top\n/home/ada/notes\n\u{1}0 words\nsettings.py:4:MAX_SIZE = '10'\n\u{1}1 there\n\u{1}1 files\nsrc/app.py\n")
+    let .Some((script, sql)) = g.to_keep() else { assert false; return }
+    assert script.starts_with("cd '/home/ada/notes' || exit 0\n") && sql.contains("'MAX_SIZE = ''10'''") && sql.contains("'c1'") && !sql.contains("'c2'")
+    assert g.to_keep() is .None
+    g.refresh(["MAX_SIZE"])
+    let _ = g.next()
+    assert g.to_keep() is .None
+    g.came("\u{1}top\n/home/ada/notes\n")
+    assert g.to_keep() is .Some(_)
+}

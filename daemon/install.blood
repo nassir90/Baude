@@ -1,0 +1,114 @@
+/// This program as this machine's host: `baude-daemon install` puts a copy of it in the data folder and writes `baude-headless` and
+/// `baude-oneshot` in ~/.local/bin (BAUDE_BINS instead: a rig's), the first the command ssh runs on a host (`baude-headless connect`) and the one Baude's
+/// apps start. `uninstall` takes it away.
+///
+/// The Rust host may be installed here already. Nothing of it's written over but that one command, with --force, and that's
+/// kept: `uninstall` puts it back, and it goes on with the same chats.
+namespace daemon
+
+/// A launcher's first lines: any Baude's, and this one's.
+const MARK: str = "#!/bin/sh\n# baude-daemon:"
+const OUR_MARK: str = "#!/bin/sh\n# baude-daemon: this machine's host process, the Blood daemon."
+
+/// Where the commands go, and where this program's own things are.
+fn bins() -> str needs { std.sys.Env } {
+    let given = std.sys.Env.var("BAUDE_BINS") ?? ""
+    if given == "" { join(home(), ".local/bin") } else { given }
+}
+fn installed_in() -> str needs { std.sys.Env } { daemon.core.installed_folder(xdg("XDG_DATA_HOME", ".local/share")) }
+
+fn shell_quoted(path: str) -> str { "'${path.replace("'", "'\\''")}'" }
+
+/// The command `name`: the program with `first` before what's typed.
+fn launcher(exe: str, name: str, first: str = "") -> str {
+    "$OUR_MARK\nexe=${shell_quoted(exe)}\nif [ ! -x \"$$exe\" ]; then\n  echo \"$name: $$exe is missing: install the daemon again\" >&2\n  exit 127\nfi\nexec \"$$exe\" $first\"$$@\"\n"
+}
+
+/// What's at a path, `.None` for nothing.
+fn bytes_at(path: str) -> Option<Vec<u8>> needs { std.sys.Fs, Native } fails { CliError } {
+    try { .Some(std.sys.Fs.read(path)?) } catch { e => if e.kind is .NotFound { .None } else { fail CliError { why: os_text(e, path) } } }
+}
+fn is_ours(bytes: Vec<u8>) -> bool { bytes.view_of().starts_with(std.bytes.of_str(OUR_MARK).view_of()) }
+
+/// A file put in place whole: a program that's running is never written over where it is.
+fn put_file(path: str, bytes: [u8], mode: u32) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, Native } fails { CliError } {
+    try { let _ = write_whole(path, bytes, mode, true)?; set_mode(path, mode)? } catch { e => fail CliError { why: os_text(e, path) } }
+}
+
+/// The themes that come with the program (Claude, IceWM, XP), which it reads from a folder beside it: put beside the new one,
+/// whole or not at all. What's said of it, for without them they're missing from Settings with no other word.
+fn put_themes(from: str, to: str) -> str needs { std.sys.Host, Native } fails { CliError } {
+    let names = try { [e.name.clone() for e in std.sys.Fs.list(from)?] } catch { _ => Vec.new<str>() }
+    if names.len() == 0 {
+        let kept = try { std.sys.Fs.list(to)?.len() > 0 } catch { _ => false }
+        return if kept { "left the themes of the one before in $to: there are none beside this program ($from)" } else { "NO THEMES: Claude, IceWM and XP won't be in Settings, for there's no $from" }
+    }
+    let new = "$to.new"
+    try { std.sys.Fs.remove_tree(new)? } catch { _ => () }
+    try {
+        daemon.chats.copy_all(from, new)?
+        try { std.sys.Fs.remove_tree(to)? } catch { e => if !(e.kind is .NotFound) { fail e } }
+        std.sys.Fs.rename(new, to)?
+    } catch { e => fail CliError { why: os_text(e, to) } }
+    "copied its themes to $to"
+}
+
+/// `install [--force]`: what it did, line by line.
+fn install(args: Vec<str>, exe: str) -> str needs { std.sys.Host, Native } fails { CliError } {
+    let force = false
+    for a in args { if a == "--force" { force = true } else { fail CliError { why: "unrecognized argument: $a" } } }
+    let said: Vec<str> = []
+    let dir = installed_in()
+    let (path, kept, to) = (join(bins(), "baude-headless"), join(dir, "baude-headless.replaced"), join(dir, "baude-daemon"))
+    let there = bytes_at(path)?
+    let others = if there is .Some(b) { !is_ours(b) } else { false }
+    if others && !force {
+        let what = if there is .Some(b) { if b.view_of().starts_with(std.bytes.of_str(MARK).view_of()) { "another build of Baude's host is installed" } else { "Baude didn't write it" } } else { "" }
+        fail CliError { why: "left $path: $what (--force writes over it, and uninstall puts it back)" }
+    }
+    let from = real(exe)
+    if from != real(to) {
+        let .Some(program) = bytes_at(from)? else { fail CliError { why: "$from is gone" } }
+        put_file(to, program.view_of(), 0o755)?
+        said.push("copied $from to $to")
+        // (local models' agent is this program under another name: a link, so what updates one updates both)
+        let pi = join(dir, "pi-claude")
+        try { std.sys.Fs.remove(pi)? } catch { _ => () }
+        try { std.sys.Fs.symlink("baude-daemon", pi)? } catch { e => fail CliError { why: os_text(e, pi) } }
+        said.push(put_themes(join(parent(from), "themes"), join(dir, "themes"))?)
+        // (where it's updated from stays as it was said; a build of one's own counts as older than any that's given out)
+        try { daemon.core.set_installed(dir, to, 0, "")? } catch { e => fail CliError { why: os_text(e, join(dir, "install.json")) } }
+    }
+    if others { if there is .Some(b) { put_file(kept, b.view_of(), 0o755)?; said.push("kept the $path it wrote over as $kept") } }
+    put_file(path, std.bytes.of_str(launcher(to, "baude-headless")).view_of(), 0o755)?
+    said.push("installed $path: the Blood daemon, $to")
+    // (one chat from a shell; the Rust host's does the same, and stays where it is)
+    let once = join(bins(), "baude-oneshot")
+    if bytes_at(once)? is .Some(b) && !is_ours(b) { said.push("left $once: it isn't this daemon's") } else {
+        put_file(once, std.bytes.of_str(launcher(to, "baude-oneshot", "oneshot ")).view_of(), 0o755)?
+        said.push("installed $once")
+    }
+    said.push("a host process running now goes on till it's quit: `baude-headless quit`, and the next start is this one's")
+    std.text.join(said, "\n")
+}
+
+/// `uninstall`: the launcher gone, and what `install --force` wrote over put back. The program's left in the data folder.
+fn uninstall() -> str needs { std.sys.Host, Native } fails { CliError } {
+    let dir = installed_in()
+    let (path, kept) = (join(bins(), "baude-headless"), join(dir, "baude-headless.replaced"))
+    let there = bytes_at(path)?
+    if there is .Some(b) { if !is_ours(b) { fail CliError { why: "left $path: it isn't this daemon's launcher" } } }
+    let once = join(bins(), "baude-oneshot")
+    if bytes_at(once)? is .Some(b) && is_ours(b) { try { std.sys.Fs.remove(once)? } catch { e => fail CliError { why: os_text(e, once) } } }
+    let before = bytes_at(kept)?
+    if before is .None && there is .None { return "the daemon isn't installed here" }
+    let said = if before is .Some(b) {
+        put_file(path, b.view_of(), 0o755)?
+        try { std.sys.Fs.remove(kept)? } catch { e => fail CliError { why: os_text(e, kept) } }
+        "put back the $path install --force wrote over"
+    } else {
+        try { std.sys.Fs.remove(path)? } catch { e => fail CliError { why: os_text(e, path) } }
+        "removed $path"
+    }
+    "$said\na host process running now goes on till it's quit: `${shell_quoted(join(dir, "baude-daemon"))} quit`"
+}

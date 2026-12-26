@@ -1,0 +1,57 @@
+# page menus
+wait 200
+press Menu
+wait 100
+show Quit Baude
+key escape
+wait 100
+lack Quit Baude
+press Menu
+wait 100
+show Quit Baude
+down
+up
+wait 100
+lack Quit Baude
+press Menu
+wait 100
+to 900 100
+wait 60
+type s
+wait 100
+show did settings
+lack Quit Baude
+press Manual
+wait 100
+key down
+key down
+key right
+wait 60
+key down
+key enter
+wait 100
+show did to release
+right A row with a menu
+wait 100
+type t
+wait 100
+show did trash
+press Manual
+wait 100
+to 500 600
+down
+wait 50
+up
+wait 80
+lack Archive
+press Cancel
+wait 50
+show did cancel
+hurry
+press Menu
+to 913 301
+down
+up
+calm
+wait 100
+show did settings

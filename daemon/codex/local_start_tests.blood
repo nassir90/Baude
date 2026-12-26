@@ -1,0 +1,26 @@
+namespace daemon.codex
+
+test "a local model's chat started: pi-claude's flags, and apple-claude's" {
+    let s = LocalStart { program: "pi", model: "ollama/tiny:1b", session: "s1", effort: "low", told: "be kind", tools: "{}" }
+    let base = "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio --forward-subagent-text --permission-mode manual"
+    assert std.text.join(local_args(s), " ") == "$base --model ollama/tiny:1b --resume s1 --effort low --append-system-prompt be kind --mcp-config {}"
+    s.program = "apple"
+    s.model = "apple"
+    assert std.text.join(local_args(s), " ") == "$base --model apple --resume s1"
+    s.meta = true
+    s.system = "You are Meta"
+    s.reads = ["Read", "Grep"]
+    assert std.text.join(local_args(s), " ") == "$base --model apple --resume s1 --system-prompt You are Meta --tools Read,Grep --mcp-config {}"
+}
+
+test "neither runs where a sandbox is demanded" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        let held = LocalStart { program: "pi", model: "ollama/a", session: "s", within: .Workspace }
+        let why = try { let _ = local_start(h, held, "")?; "" } catch { Refused { why } => why }
+        assert why == words.access.no_sandbox_program("ollama/a")
+        h.vars.insert("BAUDE_PI_CLAUDE", "/pi-claude")
+        assert local_start(h, LocalStart { program: "pi", model: "ollama/a", session: "s" }, "")?[0] == "/pi-claude"
+        assert (try { let _ = local_start(h, LocalStart { program: "apple", model: "apple", session: "s" }, "")?; "" } catch { Refused { why } => why }) == "apple-claude isn't built"
+    }
+}

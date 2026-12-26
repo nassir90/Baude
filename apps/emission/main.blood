@@ -1,0 +1,430 @@
+/// `emission --agent --bot ID [--name NAME]`: a Bot's browser out of sight, which the host starts for its tools (daemon-core/src/emission.rs) and Baude's Browser
+/// panel watches. It answers on the profile's socket, one request a line, and goes when nobody's asked it anything for half an hour.
+/// With `--pages` the pages are the program's that started it, which it asks for them on its input (desktop/native/lent.m): the person's own window's (`--own`), or
+/// a Bot's in Baude's panel.
+namespace emission
+
+shareable extern service Native {
+    fn getuid() -> u32 = "getuid";
+    fn getpid() -> i32 = "getpid";
+    fn begin(what: [u8]) = "emission_begin";
+    fn run() = "emission_run";
+    fn stop() = "emission_stop";
+    fn ask(what: [u8]) -> u64 = "emission_ask";
+    fn took(ticket: u64) -> u64 = "emission_took";
+    fn take(ticket: u64, mut out: [u8]) = "emission_take";
+    fn tells(what: [u8]) = "emission_tells";
+    fn over() -> bool = "emission_over";
+}
+
+const WIDE: u64 = 1280
+const TALL: u64 = 860
+const IDLE_MS: u64 = 1800000
+/// A request longer than this is dropped.
+const LONGEST: u64 = 4194304
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// `home`, `down`: the person's own folder, and where files are saved.
+layer Real(home: str, down: str): Pages needs { Native, std.sys.Clock, std.sys.Fs } {
+    fn ask(what: str, most: u64) -> std.json.Value fails { Why } {
+        let t = Native.ask(std.bytes.of_str(what).view_of())
+        let began = std.sys.Clock.now() / 1000000
+        let nap: i64 = 1
+        while true {
+            let n = Native.took(t)
+            if n > 0 {
+                let out: Vec<u8> = Vec.filled<u8>(n, 0)
+                Native.take(t, mut out)
+                let v = try { std.json.Value.parse_bytes(out.view_of())? } catch { _ => std.json.Value.Null }
+                let why = browsers.text_in(v, "error")
+                if why != "" { fail Why { text: why } }
+                return v
+            }
+            if std.sys.Clock.now() / 1000000 - began > most { break }
+            std.sys.Clock.sleep(std.time.millis(nap))
+            if nap < 8 { nap += 1 }
+        }
+        let none: Vec<u8> = []
+        Native.take(t, mut none)
+        fail Why { text: "it hadn't finished after ${most / 1000} s" }
+    }
+    fn rest(ms: u64) { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+    fn now() -> u64 { std.sys.Clock.now() / 1000000 }
+    fn home() -> str { home.clone() }
+    fn saves() -> str { down.clone() }
+    fn there(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
+}
+
+/// The browser's own state, beside what its requests keep.
+struct Life {
+    used: u64
+    watchers: u64 = 0
+    /// What the Bot's told with its next answer: that it was opened again, and what a phone said.
+    note: str = ""
+    /// Its size before someone watching made the page their own.
+    unfit: str = ""
+    why: str = ""
+    over: bool = false
+}
+
+/// Whose browser it is. `own`: the person's own window's; `far`: its pages are another program's.
+struct Mine { id: str, name: str, home: str, own: bool = false, far: bool = false }
+
+fn send(fd: std.os.Fd, text: str) -> bool needs { std.sys.Net } { try { std.sys.Net.send(fd, std.bytes.of_str("$text\n").view_of())?; true } catch { _ => false } }
+
+/// The first line of a connection, and what came after it.
+fn first_line(fd: std.os.Fd) -> (str, str) needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < LONGEST {
+        let from = got.len()
+        let n = try { std.sys.Net.recv_upto(fd, mut got, 65536)? } catch { _ => 0 }
+        if n == 0 { break }
+        let at = std.bytes.find_byte(got.view_of(), from, got.len(), 10)
+        if at < got.len() { return (std.text.from_utf8_lossy(got.view_of()[0..at]), std.text.from_utf8_lossy(got.view_of()[at + 1..got.len()])) }
+    }
+    ("", "")
+}
+
+/// Whoever asked has hung up.
+fn left(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => return true }
+    let more = std.bytes.Bytes.new()
+    // (nothing yet is an error, the end is nothing)
+    let over = try { std.sys.Net.recv_upto(fd, mut more, 64)? == 0 } catch { _ => false }
+    try { std.sys.Net.set_nonblocking(fd, false)? } catch { _ => return true }
+    over
+}
+
+fn there_now() -> std.json.Value needs { Pages } { try { now_there()? } catch { _ => std.json.Value.Null } }
+
+/// One connection's request.
+fn serve(kept: std.sync.Mutex<Kept>, life: std.sync.Mutex<Life>, mine: Mine, fd: std.os.Fd) needs { Pages, Native, std.sys.Net, std.sys.Fs, std.sys.Clock } {
+    let (line, more) = first_line(fd)
+    if line.trim() == "" { return }
+    let a = Asked.of(line)
+    if a.op != "info" { let now = now_ms(); life.with { mut l => l.used = now } }
+    match a.op {
+        "info" => {
+            let now = there_now()
+            let busy = list_in(now, "prompts").len() > 0 || list_in(now, "tabs").any(|t| yes_in(t, "loading"))
+            let at = now_ms()
+            let (idle, watchers) = life.with { mut l => (at - l.used, l.watchers) }
+            let _ = send(fd, Running { agent: !mine.own, hosted: mine.far && !mine.own, profile: mine.name.clone(), pid: Native.getpid().to_i64(), tabs: list_in(now, "tabs").len(), idle_s: if busy { 0.0 } else { tenth(idle.to_f64() / 1000.0) }, watchers }.text())
+        }
+        "show" => {
+            if mine.own { let _ = try Pages.ask(ToPages { op: "show" }.text(), 10000) }
+            let _ = send(fd, if mine.own { Done {}.text() } else { Refused { error: "not a window of that profile's" }.text() })
+        }
+        "phone_note" => { phone_note(life, mine, a.text("note")); let _ = send(fd, Done {}.text()) }
+        "quit" => {
+            let _ = send(fd, Done {}.text())
+            // (the person's window is asked to go, and this goes with it)
+            if mine.own { let _ = try Pages.ask(ToPages { op: "quit" }.text(), 10000) }
+            else { life.with { mut l => { l.over = true; l.why = if a.pane { "moved" } else { "" } } } }
+        }
+        "open" => {
+            for u in list_in(a.v, "urls") { let _ = try Pages.ask(ToPages { op: "open", url: client.web_address(u.as_str() ?? "", Pages.home()) }.text(), 10000) }
+            let _ = send(fd, Done {}.text())
+        }
+        "watch" => watch(kept, life, mine, a, fd, more)
+        _ => {
+            if mine.own && !a.pane { let _ = send(fd, Refused { error: "Emission takes tools' requests for a Bot's own profile only" }.text()); return }
+            // (a watcher's size for the page is a window's nobody sees, never the person's or Baude's)
+            if a.op == "resize" && a.pane && mine.far { let _ = send(fd, Done {}.text()); return }
+            if a.op == "resize" && fits(life, a, fd) { return }
+            let t = if a.waits() { kept.with({ mut k => k.ticket() }) } else { 0 }
+            while t != 0 && !kept.with({ mut k => k.turn(t) }) {
+                // (whoever asked has gone: it's never done)
+                if left(fd) { kept.with { mut k => k.done(t) }; return }
+                Pages.rest(5)
+            }
+            let note = if a.pane { "" } else { life.with { mut l => std.mem.replace(mut l.note, "") } }
+            if note != "" { browsers.remove_file("${mine.home}/profiles/${mine.id}.note"); browsers.remove_file("${mine.home}/profiles/${mine.id}.reopen") }
+            let _ = send(fd, answered(kept, a, t, mine.name, note))
+        }
+    }
+}
+
+/// Someone watching has the page their own size, and the Bot's back when they've gone. True: answered.
+fn fits(life: std.sync.Mutex<Life>, a: Asked, fd: std.os.Fd) -> bool needs { Pages, std.sys.Net } {
+    if !a.pane { life.with { mut l => l.unfit = "" }; return false }
+    if a.yes("restore") {
+        if life.with({ mut l => l.watchers }) <= 1 { unfit(life) }
+        let _ = send(fd, Done {}.text())
+        return true
+    }
+    if life.with({ mut l => l.unfit == "" }) {
+        let v = there_now()
+        if v.get_view("view") is .Some(s) { let was = "\"w\":${js_num(num_at(s, 0))},\"h\":${js_num(num_at(s, 1))}"; life.with { mut l => l.unfit = was.clone() } }
+    }
+    false
+}
+fn unfit(life: std.sync.Mutex<Life>) needs { Pages } {
+    let was = life.with { mut l => std.mem.replace(mut l.unfit, "") }
+    if was != "" { let _ = try Pages.ask("{\"op\":\"size\",$was}", 10000) }
+}
+
+/// A phone's word on this browser in what the Bot's still to be told, in place of what a phone said last.
+fn phone_note(life: std.sync.Mutex<Life>, mine: Mine, note: str) needs { std.sys.Fs } {
+    let at = "${mine.home}/profiles/${mine.id}"
+    let last = browsers.read_file("$at.phone")
+    let before = browsers.read_file("$at.note").trim()
+    let now = if last != "" && before.contains(last) { before.replace(last, note) } else { "$before $note" }
+    let now = std.text.join(now.split_whitespace(), " ")
+    if now == "" { browsers.remove_file("$at.note") } else { browsers.write_file("$at.note", now) }
+    if note == "" { browsers.remove_file("$at.phone") } else { browsers.write_file("$at.phone", note) }
+    let again = browsers.read_file("$at.reopen").trim()
+    let all = "$again $now".trim()
+    life.with { mut l => l.note = all.clone() }
+}
+
+/// What a watcher's shown: the tabs and what's asked, and the page in front as it changes. A picture's sent once the ones before it have been seen (two may be
+/// on their way), quickly while the page moves and four times a second while it rests.
+fn watch(kept: std.sync.Mutex<Kept>, life: std.sync.Mutex<Life>, mine: Mine, a: Asked, fd: std.os.Fd, more: str) needs { Pages, std.sys.Net, std.sys.Clock } {
+    let (most_w, most_h) = (std.num.clamp(a.whole("max_w", 1280), 100, 3840), std.num.clamp(a.whole("max_h", 900), 100, 2400))
+    // (none wide: whoever watches has the page itself, and wants no pictures)
+    let pictured = a.whole("max_w", 1280) > 0
+    if life.with({ mut l => { l.watchers += 1; l.watchers } }) == 1 { let _ = try Pages.ask(Seen { on: true }.text(), 10000) }
+    let _ = try { std.sys.Net.set_nonblocking(fd, true)? } catch { _ => () }
+    let got = std.bytes.Bytes.new()
+    got.push_bytes(std.bytes.of_str(more).view_of())
+    let (said, last) = ("", "")
+    let (n, acked, sent_at, next_at, fast_till): (u64, u64, u64, u64, u64) = (0, 0, 0, 0, now_ms() + 3000)
+    let bad: u32 = 0
+    while !life.with({ mut l => l.over }) {
+        // What the watcher says: a picture seen, another size.
+        let open = true
+        while true {
+            let k = try { std.sys.Net.recv_upto(fd, mut got, 65536)? } catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { open = false }; break } }
+            if k == 0 { open = false; break }
+        }
+        if !open { break }
+        while true {
+            let at = std.bytes.find_byte(got.view_of(), 0, got.len(), 10)
+            if at >= got.len() { break }
+            let m = Asked.of(std.text.from_utf8_lossy(got.view_of()[0..at]))
+            let rest = got.view_of()[at + 1..got.len()].to_vec()
+            got.clear()
+            got.push_bytes(rest.view_of())
+            if m.num("ack") is .Some(x) { acked = std.num.max(acked, x.to_u64()) }
+            if m.num("max_w") is .Some(x) { pictured = x > 0.0; most_w = std.num.clamp(x.to_i64(), 100, 3840); last = "" }
+            if m.num("max_h") is .Some(x) { most_h = std.num.clamp(x.to_i64(), 100, 2400); last = "" }
+        }
+        let v = there_now()
+        let (acted, pointer) = kept.with { mut k => (k.acted.clone(), std.text.join(k.pointer, ",")) }
+        let front = browsers.text_in(v, "selected")
+        let view = if v.get_view("view") is .Some(s) { s.encode() } else { "null" }
+        let page = "null"
+        for t in list_in(v, "tabs") { if browsers.text_in(t, "tab") == front { page = "{\"title\":${wire.quoted(browsers.text_in(t, "title"))},\"url\":${wire.quoted(browsers.text_in(t, "url"))},\"loading\":${yes_in(t, "loading")},\"back\":${yes_in(t, "back")},\"forward\":${yes_in(t, "forward")},\"progress\":${js_num(num_in(t, "progress"))}}" } }
+        let some: str = if v.get_view("downloads") is .Some(d) { d.encode() } else { "[]" }
+        let asks: str = if v.get_view("prompts") is .Some(p) { p.encode() } else { "[]" }
+        let state = "{\"state\":{\"profile\":${wire.quoted(mine.name)},\"agent\":${!mine.own},\"view\":$view,\"selected\":${wire.quoted(front)},\"tabs\":${all_tabs(v, acted)},\"prompts\":$asks,\"downloads\":$some,\"now\":$page,\"pointer\":[$pointer]}}"
+        let now = now_ms()
+        if state != said { if !push(fd, state) { break }; said = move state; fast_till = std.num.max(fast_till, now + 1000) }
+        if pictured && front != "" && now >= next_at && (n < acked + 2 || now > sent_at + 5000) {
+            let shot = try Pages.ask(call("shot", front, ",\"within\":[$most_w,$most_h],\"quality\":72,\"same\":\"$last\""), SHOT_MS)
+            match move shot {
+                .Ok(p) => {
+                    bad = 0
+                    if !yes_in(p, "same") {
+                        last = browsers.text_in(p, "is")
+                        n += 1
+                        sent_at = now_ms()
+                        fast_till = std.num.max(fast_till, sent_at + 1000)
+                        if !push(fd, "{\"frame\":$n,\"w\":${js_num(num_in(p, "w"))},\"h\":${js_num(num_in(p, "h"))},\"jpeg\":\"${browsers.text_in(p, "image")}\",\"view\":$view}") { break }
+                    }
+                }
+                .Err(e) => { bad += 1; if bad > 12 { let _ = push(fd, Refused { error: e.text.clone() }.text()); break } }
+            }
+            next_at = now_ms() + if now_ms() < fast_till { 16 } else { 250 }
+        }
+        Pages.rest(if now_ms() < fast_till { 12 } else { 50 })
+        let used = life.with { mut l => l.used }
+        if used + 300 > now_ms() { fast_till = std.num.max(fast_till, used + 3000); next_at = std.num.min(next_at, now_ms()) }
+    }
+    if life.with({ mut l => { l.watchers -= 1; l.watchers } }) == 0 { unfit(life); let _ = try Pages.ask(Seen { on: false }.text(), 10000) }
+}
+
+/// A line to a watcher who may be reading slowly: ten seconds of nothing taken, and they're gone.
+fn push(fd: std.os.Fd, text: str) -> bool needs { Pages, std.sys.Net } {
+    let all = std.bytes.Bytes.new()
+    all.push_bytes(std.bytes.of_str(text).view_of())
+    all.push_byte(10)
+    let at: u64 = 0
+    let since = Pages.now()
+    while at < all.len() {
+        let n: u64 = try { std.sys.Net.send_from(fd, all, at)? } catch { std.sys.IoError { kind, .. } => { if !(kind is .WouldBlock) { return false }; 0 } }
+        if n > 0 { at += n; since = Pages.now() } else { if Pages.now() - since > 10000 { return false }; Pages.rest(2) }
+    }
+    true
+}
+
+/// The tabs written down as they change, for the next browser on the profile.
+fn keep(mine: Mine, why: str, mut was: str, mut last: std.json.Value) needs { Pages, std.sys.Fs } {
+    // (the person's own window keeps its own; pages that went with their window are kept as they last were)
+    if mine.own { return }
+    let v = there_now()
+    if v.is_null() { v = last.clone() } else { last = v.clone() }
+    let o = browsers.Opened { why: why.clone() }
+    for t in list_in(v, "tabs") {
+        let url = browsers.text_in(t, "url")
+        if url == "" || url == "about:blank" { continue }
+        if browsers.text_in(t, "tab") == browsers.text_in(v, "selected") { o.front = o.urls.len() }
+        o.urls.push(url)
+    }
+    let text = if o.urls.len() == 0 { "" } else { browsers.write_opened(o) }
+    if text == was || v.is_null() { return }
+    let at = "${mine.home}/profiles/${mine.id}.open"
+    if text == "" { browsers.remove_file(at) } else { browsers.write_file(at, text) }
+    was = move text
+}
+
+/// Its tabs as they were left, or a blank one.
+fn opens(start: browsers.Opened) needs { Pages } {
+    for u in start.urls { let _ = try Pages.ask(ToPages { op: "open", url: client.web_address(u, Pages.home()) }.text(), 10000) }
+    if start.urls.len() == 0 { let _ = try Pages.ask(ToPages { op: "open", url: "about:blank" }.text(), 10000) }
+    else { let tabs = list_in(there_now(), "tabs"); if start.front < tabs.len() { let _ = try told("select", browsers.text_in(tabs[start.front], "tab"), "") } }
+}
+
+/// Everything but the main thread's: the socket, its requests, and when it's time to go.
+fn work(mine: Mine, path: str, listener: std.os.Fd, start: browsers.Opened) needs { Pages, Native, std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let kept = std.sync.Mutex.new(Kept {})
+    let life = std.sync.Mutex.new(Life { used: now_ms(), note: "${browsers.read_file("${mine.home}/profiles/${mine.id}.reopen").trim()} ${browsers.read_file("${mine.home}/profiles/${mine.id}.note").trim()}".trim() })
+    if !mine.own { opens(start) }
+    let (was, last) = ("", std.json.Value.Null)
+    let looked: u64 = 0
+    let conns = std.sync.Channel.new<std.os.Fd>(0)
+    scope {
+        let going: Vec<std.tasks.Task<(), std.tasks.NoError>> = []
+        while true {
+            let now = now_ms()
+            let used = life.with { mut l => l.used }
+            if Native.over() { life.with { mut l => { l.over = true; if l.why == "" { l.why = "window_closed" } } } }
+            if !mine.own && now > used + IDLE_MS && list_in(there_now(), "prompts").len() == 0 && life.with({ mut l => l.watchers }) == 0 { life.with { mut l => { l.over = true; l.why = "idle" } } }
+            if life.with({ mut l => l.over }) { break }
+            if now > looked + 1000 { keep(mine, "", mut was, mut last); looked = now }
+            let came: Option<std.os.Fd> = try { .Some(std.sys.Unix.accept(listener)?) } catch { _ => .None }
+            if move came is .Some(fd) {
+                match move conns.send(move fd) {
+                    .Ok(_) => {}
+                    .Err(.Full { item }) => std.sys.Net.close_quiet(move item)
+                    .Err(.Closed { item }) => std.sys.Net.close_quiet(move item)
+                }
+                going.push_linear(fork {
+                    let one: Option<std.os.Fd> = try { .Some(conns.recv()?) } catch { _ => .None }
+                    if move one is .Some(fd) {
+                        let _ = try { std.sys.Net.set_nonblocking(fd, false)? } catch { _ => () }
+                        serve(kept, life, mine, fd)
+                        std.sys.Net.close_quiet(move fd)
+                    }
+                })
+            } else { std.sys.Clock.sleep(std.time.millis(if now < used + 5000 { 4 } else { 25 })) }
+        }
+        for t in move going { t.join_ok() }
+    }
+    std.sync.Channel.close_drain(move conns) { move fd => std.sys.Net.close_quiet(move fd) }
+    let _ = std.sync.Mutex.into_inner(move kept)
+    let ended = std.sync.Mutex.into_inner(move life)
+    keep(mine, ended.why, mut was, mut last)
+    browsers.remove_file(path)
+    Native.stop()
+}
+
+struct Given { bot: str = "", name: str = "", agent: bool = false, pages: bool = false, own: bool = false, force: bool = false, watched: i64 = 0, wrong: str = "" }
+
+fn given(args: Vec<str>) -> Given {
+    let g = Given {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        let more = i + 1 < args.len()
+        if a == "--agent" { g.agent = true }
+        else if a == "--pages" { g.pages = true }
+        else if a == "--own" { g.own = true }
+        else if a == "--force" { g.force = true }
+        else if a == "--bot" && more { i += 1; g.bot = args[i].clone() }
+        else if a == "--name" && more { i += 1; g.name = args[i].clone() }
+        else if a == "--watched" && more { i += 1; g.watched = std.text.parse_i64(args[i]) ?? 0 }
+        else { g.wrong = a.clone() }
+        i += 1
+    }
+    g
+}
+
+const USAGE: str = "emission-blood-agent --agent --bot ID [--name NAME] [--pages [--force] [--watched N]] | --pages --own"
+/// Taken over sooner after its last use than this, it'd be taken from under somebody.
+const REST_S: f64 = 5.0
+const LOCK_MS: u64 = 10000
+
+/// A line asked at a browser's socket, and its answer. Null: nobody's there.
+fn asked_at(path: str, line: str) -> std.json.Value needs { std.sys.Net, std.sys.Unix } {
+    let fd = try { std.sys.Unix.connect(path)? } catch { _ => return std.json.Value.Null }
+    defer std.sys.Net.close_quiet(move fd)
+    if !send(fd, line) { return std.json.Value.Null }
+    let (said, _) = first_line(fd)
+    try { std.json.Value.parse_bytes(std.bytes.of_str(said).view_of())? } catch { _ => std.json.Value.Null }
+}
+
+/// A Bot's browser that's running, asked to go so that Baude has it (client-core/src/emission/profiles.rs, `can_host`): why it isn't to be, "" when it went.
+fn taken_over(path: str, g: Given) -> str needs { std.sys.Net, std.sys.Unix } {
+    let v = asked_at(path, ToBrowser { op: "info" }.text())
+    if v.is_null() { return "" }
+    if !yes_in(v, "agent") { return "someone's own Emission has the Bot's profile" }
+    if yes_in(v, "hosted") { return "another app hosts the Bot's browser" }
+    if !g.force {
+        if num_in(v, "watchers") > g.watched.to_f64() { return "someone's watching the Bot's browser" }
+        if num_in(v, "idle_s") < REST_S { return "the Bot's browser is busy" }
+    }
+    let _ = asked_at(path, ToBrowser { op: "quit", from_pane: .Some(true) }.text())
+    ""
+}
+
+pub fn main() -> u8 {
+    let (home, down) = provide { std.sys.SystemEnv } { (std.sys.Env.var("HOME") ?? "", std.sys.Env.var("BAUDE_SAVE") ?? "") }
+    provide { Native, Real(home, if down == "" { "$home/Downloads" } else { down }), std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.Net.Live, std.sys.Unix.Live, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let g = given(std.os.args())
+        if g.wrong != "" || (if g.own { !g.pages } else { !g.agent || g.bot == "" }) { std.sys.Stdio.eprintln(USAGE); return 2 }
+        std.sys.Process.ignore_sigpipe()
+        let mine = if g.own { Mine { id: browsers.named_id(browsers.DEFAULT), name: browsers.DEFAULT.clone(), home: browsers.data_home(), own: true, far: true } } else {
+            let p = browsers.bot_profile(g.bot, g.name)
+            Mine { id: p.id.clone(), name: p.name.clone(), home: browsers.data_home(), far: g.pages }
+        }
+        let runtime = std.sys.Env.var("BAUDE_RUNTIME_DIR") ?? ""
+        if runtime == "" { std.sys.Stdio.eprintln("emission: BAUDE_RUNTIME_DIR says where the host's sockets are"); return 1 }
+        let path = browsers.socket_of(mine.home, runtime, Native.getuid(), mine.id)
+        if g.pages && !mine.own { let why = taken_over(path, g); if why != "" { no(why); return 0 } }
+        // One browser a profile: the lock's held as long as this runs.
+        // (the person's first window of all comes before anything has been kept)
+        browsers.folder("${mine.home}/profiles")
+        let lock = try { std.sys.Fs.open("${mine.home}/profiles/${mine.id}.lock", .ReadWriteCreate)? } catch { e => { std.sys.Stdio.eprintln("emission: $e"); return 1 } }
+        defer std.sys.Fs.close_quiet(move lock)
+        let till = now_ms() + if g.pages { LOCK_MS } else { 0 }
+        while (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) {
+            if now_ms() >= till { if g.pages { no("the Bot's browser didn't let its profile go") }; return 0 }
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        browsers.folder(path[0..std.text.rfind(path, "/") ?? 0].clone())
+        browsers.remove_file(path)
+        let listener = try { std.sys.Unix.listen_with_mode(path, 64, 384)? } catch { e => { std.sys.Stdio.eprintln("emission: $e"); return 1 } }
+        defer std.sys.Net.close_quiet(move listener)
+        let _ = try { std.sys.Net.set_nonblocking(listener, true)? } catch { _ => () }
+        let start = browsers.read_opened(browsers.read_file("${mine.home}/profiles/${mine.id}.open"))
+        let again = browsers.reopened(start)
+        if again == "" { browsers.remove_file("${mine.home}/profiles/${mine.id}.reopen") } else { browsers.write_file("${mine.home}/profiles/${mine.id}.reopen", again) }
+        let quiet = (std.sys.Env.var("BAUDE_QUIET") ?? "") != ""
+        Native.begin(std.bytes.of_str(Begin { profile: mine.id.clone(), w: WIDE, h: TALL, quiet, far: mine.far, failure: FAILED.clone(), scripts: [PageScript { code: CONSOLE_JS.clone(), world: "page" }] }.text()).view_of())
+        scope {
+            let t: std.tasks.Task<(), std.tasks.NoError> = fork { work(mine, path, listener, start) }
+            Native.run()
+            t.join_ok()
+        }
+        0
+    }
+}
+
+/// Told to the program that has its pages.
+fn no(why: str) needs { Native } { Native.tells(std.bytes.of_str(NotOurs { no: why.clone() }.text()).view_of()) }
+
+/// What a page that couldn't be opened shows.
+const FAILED: str = r#"<!doctype html><meta charset=utf-8><title>Couldn't open this page</title><style>body{font:15px system-ui,sans-serif;margin:3em auto;max-width:36em;color:#333}@media(prefers-color-scheme:dark){body{background:#1e1e1e;color:#ddd}}h1{font-size:20px}code{word-break:break-all}</style><h1>Couldn't open this page</h1><p>{why}</p><p><code>{url}</code></p>"#

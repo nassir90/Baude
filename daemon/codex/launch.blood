@@ -1,0 +1,63 @@
+/// How Codex and agy are found and run: their command lines and environments, exactly as today's host has them.
+namespace daemon.codex
+
+/// What would sign agy in, or put its files, somewhere else than its account's own folder.
+const AGY_KEYS: [str; 7] = [
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "ANTIGRAVITY_CREDENTIAL_SCOPE", "ANTIGRAVITY_GEMINI_DIR", "ANTIGRAVITY_APP_DATA_DIR",
+    "JETSKI_OAUTH_TOKEN", "GEMINI_API_KEY", "AGY_ADC_AUTH",
+]
+
+/// The codex there is to run, "" for none.
+pub fn codex_exe(vars: Map<str, str>, home: str) -> str needs { std.sys.Fs } { dep(vars, home, "codex") }
+
+/// The agy there is to run, "" for none.
+pub fn agy_exe(vars: Map<str, str>, home: str) -> str needs { std.sys.Fs } { dep(vars, home, "antigravity") }
+
+priv fn dep(vars: Map<str, str>, home: str, key: str) -> str needs { std.sys.Fs } {
+    let w = daemon.deps.Where { vars: vars.clone(), home: home.clone() }
+    if daemon.deps.hidden(w, key) { "" } else { daemon.deps.program(w, key) }
+}
+
+/// A path with its ~ as the home folder.
+priv fn at_home(path: str, home: str) -> str {
+    if path == "~" { home.clone() } else if path.starts_with("~/") { "$home/${path[2..path.len]}" } else { path.clone() }
+}
+
+/// An environment with more in it.
+pub fn env_and(env: Map<str, str>, more: Vec<(str, str)>) -> Map<str, str> {
+    let out = env.clone()
+    for (k, v) in more { out.insert(k.clone(), v.clone()) }
+    out
+}
+
+/// The whole of an environment, for a program that's given nothing else.
+pub fn env_pairs(env: Map<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    env.for_each { k, v => out.push((k.clone(), v.clone())) }
+    out
+}
+
+pub struct AgyLaunch { pub argv: Vec<str>, pub env: Map<str, str> }
+
+/// How agy is run signed in in `folder` ("": the CLI's own sign-in), a real path; `login`: to sign in.
+pub fn agy_launch(exe: str, folder: str, env: Map<str, str>, login: bool) -> AgyLaunch {
+    let argv: Vec<str> = [exe.clone(), "acp"]
+    let out = env.clone()
+    for k in AGY_KEYS { let _ = out.remove(k) }
+    if folder.len > 0 {
+        argv.push("--gemini-dir")
+        argv.push(folder.clone())
+        argv.push("--app-data-dir")
+        argv.push("antigravity-acp")
+        out.insert("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
+        out.insert("ANTIGRAVITY_CREDENTIAL_SCOPE", credential_scope(folder))
+    }
+    if login { argv.push("--login") }
+    AgyLaunch { argv, env: out }
+}
+
+/// What tells an account's sign-in from another's in agy's own store: by its folder.
+pub fn credential_scope(folder: str) -> str { "baude-${daemon.hex(std.crypto.sha256(std.bytes.of_str(folder).view_of()))[0..16]}" }
+
+/// Where agy keeps its conversations.
+pub fn agy_brain(folder: str, home: str) -> str { if folder.len > 0 { "$folder/antigravity-acp/brain" } else { "$home/.gemini/antigravity-cli/brain" } }

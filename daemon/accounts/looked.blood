@@ -1,0 +1,64 @@
+/// What's looked at on the disk before a request of the accounts is dealt with: a job's, for one request at a time, in the
+/// order they came. What it finds is kept (`h.accounts.sights`) till the next.
+namespace daemon.accounts
+
+/// What's looked at: the programs always, and for a request to add an account or sign in to one, its folder.
+pub struct ToLook { pub on: daemon.deps.Where, pub folder: str = "", pub auth: str = "", pub gemini: str = "" }
+
+pub struct Sights {
+    /// Baude's programs by their dependency's key; agy's path.
+    pub programs: Map<str, daemon.deps.Found> = Map.new()
+    pub agy: str = ""
+    /// The folder named, as it really is ("" for none); whether it's there, and isn't agy's own.
+    pub folder: str = ""
+    pub there: bool = false
+    pub own: bool = false
+    /// The auth.json asked for.
+    pub auth: str = ""
+}
+
+pub struct Waiting { pub who: daemon.Who, pub line: str, pub login: bool }
+
+pub fn look_at(l: ToLook) -> Sights needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    let s = Sights { agy: daemon.codex.agy_exe(l.on.vars, l.on.home) }
+    for key in ["claude", "codex", "antigravity"] { s.programs.insert(key.clone(), daemon.deps.program_info(l.on, key)) }
+    if l.folder != "" {
+        s.folder = daemon.real(daemon.deps.at_home(l.on, l.folder))
+        s.there = daemon.is_dir(s.folder)
+        s.own = s.folder == daemon.real("${l.on.home}/.gemini")
+        s.auth = text_of("${s.folder}/auth.json")
+    }
+    if l.auth != "" { s.auth = text_of(l.auth) }
+    s
+}
+
+pub fn program_of(h: daemon.Host, key: str) -> daemon.deps.Found { h.accounts.sights.programs.get_cloned_str(key) ?? daemon.deps.Found { key: key.clone() } }
+
+/// A request that waits its turn to be looked into.
+pub fn look_into(mut h: daemon.Host, who: daemon.Who, line: str, login: bool) {
+    h.accounts.waiting.push(Waiting { who: who.clone(), line: line.clone(), login })
+    if h.accounts.waiting.len() == 1 { look_next(mut h) }
+}
+
+priv fn look_next(mut h: daemon.Host) {
+    if h.accounts.waiting.len() == 0 { return }
+    let w = h.accounts.waiting[0].clone()
+    let a = Ask.read(w.who, daemon.cursor(w.line))
+    let l = ToLook { on: places_of(h) }
+    if !w.login {
+        if a.what == "add" { l.folder = (if a.provider == "claude" { a.folder } else { a.home }).trim().clone() }
+        if a.what == "usage" { if h.accounts.store.find(a.id) is .Some(i) { let x = h.accounts.store.accounts[i]; if x.provider == "codex" { l.auth = "${x.credential}/auth.json" } } }
+    }
+    let _ = h.job("looked", .Accounts { work: .Look { l } })
+}
+
+pub fn looked(mut h: daemon.Host, move s: Sights) needs { daemon.Here } {
+    if s.agy != "" { h.codex.agy = s.agy.clone() }
+    h.accounts.sights = move s
+    let .Some(w) = h.accounts.waiting.try_remove(0) else { return }
+    if h.conn(w.who.conn) is .Some(_) {
+        let c = daemon.cursor(w.line)
+        if w.login { login_op(mut h, w.who, c) } else { asked(mut h, Ask.read(w.who, c)) }
+    }
+    look_next(mut h)
+}

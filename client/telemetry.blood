@@ -1,0 +1,644 @@
+/// Settings' Telemetry page as rows: what's asked of the host picked, and what its answers make of each group. Drawing them is views/telemetry's.
+namespace client
+
+pub const TELEMETRY_EVERY_MS: u64 = 5000
+const TELEMETRY_SLOW: u64 = 6
+const WEEKS: i64 = 53
+const DAY_S: f64 = 86400.0
+const HISTORY_S: f64 = 600.0
+const HISTORY_GAP_S: f64 = 300.0
+const ROWS_SHOWN: u64 = 10
+const LINKS_SHOWN: u64 = 20
+/// The page's groups, in order.
+const GROUPS: [str; 14] = ["error", "tokens", "models", "machine", "disk", "local", "processes", "memory", "used", "slowest", "errors", "links", "profiling", "lines"]
+
+@derive(Copy, Eq, Show)
+pub enum Turned { On, Machine, Lines, Memory }
+
+/// A square of the year: its share of the busiest day's tokens, 0 (none) to 4, and what's said pointing at it.
+pub struct TokenDay { pub level: u8, pub tip: str }
+
+pub struct ProcLine {
+    pub app: str
+    pub name: str
+    pub cpu: str
+    pub rss: str
+    /// Over the last ten minutes, 0 to 1 each way; a gap where there's none.
+    pub cpus: Vec<Option<(f32, f32)>> = []
+    pub rsses: Vec<Option<(f32, f32)>> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum TelemetryKind { Plain, Opens, Switch(Turned) }
+
+pub struct TelemetryRow {
+    pub kind: TelemetryKind = .Plain
+    pub title: str = ""
+    pub under: str = ""
+    pub values: Vec<str> = []
+    pub off: bool = false
+    pub mono: bool = false
+    /// The app whose logo's before it.
+    pub app: str = ""
+    pub tip: str = ""
+    /// Long values are cut in their middle.
+    pub fit: bool = false
+    pub on: bool = false
+    /// What an opened one is known by, whether it starts open, and what's in it.
+    pub key: str = ""
+    pub open: bool = false
+    pub rows: Vec<TelemetryRow> = []
+}
+
+pub struct TelemetryGroup {
+    pub key: str
+    pub title: str = ""
+    pub rows: Vec<TelemetryRow> = []
+    pub days: Vec<TokenDay> = []
+    pub procs: Vec<ProcLine> = []
+    pub total_cpu: str = ""
+    pub total_rss: str = ""
+}
+
+struct ProcPoint { pid: i64, at: f64, cpu: Option<f64>, rss: Option<i64> }
+
+pub struct TelemetryPage {
+    pub host: str = ""
+    pub state: Option<wire.TelemetryState> = .None
+    groups: Vec<TelemetryGroup> = []
+    pub by_memory: bool = false
+    /// A switch turned and not answered yet: greyed meanwhile.
+    pub turning: Option<Turned> = .None
+    sampled: f64 = 0.0
+    history: Vec<ProcPoint> = []
+    procs: Vec<wire.TelemetryProc> = []
+    procs_at: f64 = 0.0
+    profiles: Vec<wire.TelemetryProfile> = []
+    ticks: u64 = 0
+}
+
+fn line_of(title: str, value: str) -> TelemetryRow { TelemetryRow { title: title.clone(), values: [value.clone()] } }
+fn quiet(title: str) -> TelemetryRow { TelemetryRow { title: title.clone(), off: true } }
+fn fixed(n: f64, places: u8) -> str { let s = ""; s.push_f64(n, places); s }
+
+// ---- what's asked
+
+fn read_of(since: f64, what: wire.TelemetryReadWhatItem, limit: i64) -> Request {
+    Request { host: "", tag: "read ${what.text()}", body: wire.TelemetryRead { r#from: since, what: [what], limit: if limit > 0 { .Some(limit) } else { .None } }.write() }
+}
+
+/// What the page reads as it opens. `now` is seconds since 1970.
+pub fn TelemetryPage.first(p: TelemetryPage, now: f64) -> Vec<Request> {
+    let out = [read_of(now - ((WEEKS * 7 + 7) * 86400).to_f64(), .Usage, 0), read_of(now - HISTORY_S, .Metrics, 300), read_of(now, .LocalModels, 0), read_of(now - 3600.0, .Profiles, 500)]
+    out.append_move(seldom(now))
+    for r in mut out { r.host = p.host.clone() }
+    out
+}
+
+fn seldom(now: f64) -> Vec<Request> { [read_of(now - 7.0 * DAY_S, .Errors, 20), read_of(now - 7.0 * DAY_S, .Counted, 2000), read_of(now - 3.0 * DAY_S, .Links, 2000), read_of(now - HISTORY_S, .Memory, 400)] }
+
+/// What it reads every `TELEMETRY_EVERY_MS` while it's in sight.
+pub fn TelemetryPage.again(mut p: TelemetryPage, now: f64) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let .Some(s) = p.state else { return out }
+    p.ticks += 1
+    if !s.on {
+        if s.machine && (p.ticks - 1) % 12 == 0 { out.push(read_of(now - 180.0, .Metrics, 5)); out.push(read_of(now, .LocalModels, 0)) }
+    } else {
+        out.push(read_of(std.num.max<f64>(p.sampled, now - 15.0), .Metrics, 20))
+        out.push(read_of(now, .LocalModels, 0))
+        if p.ticks % TELEMETRY_SLOW == 0 {
+            out.append_move(seldom(now))
+            if s.line_profiling { out.push(read_of(now - 3600.0, .Profiles, 500)) }
+        }
+    }
+    for r in mut out { r.host = p.host.clone() }
+    out
+}
+
+pub fn TelemetryPage.turn(mut p: TelemetryPage, what: Turned, on: bool) -> Request {
+    p.turning = .Some(what)
+    let s = wire.TelemetrySet {}
+    match what { .On => s.on = .Some(on), .Machine => s.machine = .Some(on), .Lines => s.line_profiling = .Some(on), .Memory => s.trace_memory = .Some(on) }
+    Request { host: p.host.clone(), tag: "set", body: s.write() }
+}
+
+// ---- what comes back
+
+fn TelemetryPage.put(mut p: TelemetryPage, move g: TelemetryGroup) {
+    if p.groups.find_index(|x| x.key == g.key) is .Some(i) { p.groups[i] = move g } else { p.groups.push(move g) }
+}
+fn TelemetryPage.drop(mut p: TelemetryPage, key: str) { p.groups.retain(|g| g.key != key) }
+
+/// The groups to draw, in the page's order.
+pub fn TelemetryPage.shown(p: TelemetryPage) -> Vec<TelemetryGroup> {
+    let out: Vec<TelemetryGroup> = []
+    for k in GROUPS { if p.groups.find_index(|g| g.key == k) is .Some(i) { out.push(p.groups[i].clone()) } }
+    out
+}
+
+/// The switches over them.
+pub fn TelemetryPage.switches(p: TelemetryPage) -> Vec<TelemetryRow> {
+    let known = p.state is .Some(_)
+    let (on, machine) = if p.state is .Some(s) { (s.on, s.machine) } else { (false, false) }
+    let out = [p.switch(.On, words.telemetry.collect(), on, known)]
+    if known {
+        let m = p.switch(.Machine, words.telemetry.sample_machine(), machine, true)
+        m.tip = words.telemetry.sample_machine_tip()
+        out.push(move m)
+    }
+    out
+}
+
+fn TelemetryPage.switch(p: TelemetryPage, what: Turned, title: str, on: bool, free: bool) -> TelemetryRow {
+    TelemetryRow { kind: .Switch(what), title: title.clone(), on, off: !free || p.turning == .Some(what) }
+}
+
+/// An answer to one of `first`, `again` or `turn`.
+pub fn TelemetryPage.took(mut p: TelemetryPage, r: Reply, names: Models, now: f64, zone: Zone) {
+    let c = std.json.Cursor.new(r.body)
+    if r.tag == "set" {
+        p.turning = .None
+        if r.error == "" { if node_at(c, "state") is .Some(s) { p.state_came(wire.TelemetryState.read(s)) } }
+        return
+    }
+    if r.error != "" {
+        if r.tag != "read local_models" && r.tag != "read links" && r.tag != "read memory" { p.put(TelemetryGroup { key: "error", rows: [quiet(r.error)] }) }
+        return
+    }
+    p.drop("error")
+    let a = wire.TelemetryReadReply.read(c)
+    p.state_came(a.state.clone())
+    if a.disk is .Some(d) { p.disk_came(d) }
+    if r.tag == "read usage" { p.usage_came(a.usage ?? wire.TelemetryUsage {}, names, now, zone) }
+    else if r.tag == "read metrics" { p.metrics_came(a.metrics) }
+    else if r.tag == "read local_models" { p.local_came(a.local_models) }
+    else if r.tag == "read profiles" { p.profiles = a.profiles.clone(); p.lines_came() }
+    else if r.tag == "read errors" { p.errors_came(a.errors, now) }
+    else if r.tag == "read counted" { p.counts_came(a.counted) }
+    else if r.tag == "read links" { p.links_came(a.links, now) }
+    else if r.tag == "read memory" { p.memory_came(a.memory) }
+}
+
+fn TelemetryPage.state_came(mut p: TelemetryPage, move s: wire.TelemetryState) {
+    let (on, machine) = (s.on, s.machine)
+    p.state = .Some(move s)
+    if !on {
+        if !machine || !p.groups.any(|g| g.key == "machine") { p.put(TelemetryGroup { key: "machine", rows: [quiet(words.telemetry.off())] }) }
+        p.drop("processes")
+        if !machine { p.drop("local") }
+    }
+    p.profiling_shown()
+}
+
+fn TelemetryPage.disk_came(mut p: TelemetryPage, d: wire.TelemetryDisk) {
+    let total = line_of(words.telemetry.disk_total(), memory_said(.Some(d.total)))
+    total.tip = words.telemetry.disk_total_tip()
+    let rows: Vec<TelemetryRow> = []
+    rows.push(move total)
+    for x in d.parts {
+        let row = line_of(if x.path != "" { x.path } else { words.telemetry.disk_transcripts() }, words.telemetry.disk_files(std.num.max<i64>(x.files, 0).to_u64(), memory_said(.Some(x.bytes))))
+        row.mono = x.path != ""
+        rows.push(move row)
+    }
+    p.put(TelemetryGroup { key: "disk", title: words.telemetry.disk(), rows: move rows })
+}
+
+@derive(Copy)
+struct Kinds { input: i64 = 0, written: i64 = 0, read: i64 = 0, out: i64 = 0, older: i64 = 0 }
+
+fn said_count_of(n: i64) -> str { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) }
+
+fn Kinds.rows(k: Kinds) -> Vec<TelemetryRow> {
+    let out = [line_of(words.meta.input(), said_count_of(k.input)), line_of(words.telemetry.cache_write(), said_count_of(k.written)), line_of(words.telemetry.cache_read(), said_count_of(k.read)), line_of(words.meta.output(), said_count_of(k.out))]
+    if k.older > 0 { out.push(line_of(words.telemetry.input_with_cache(), said_count_of(k.older))) }
+    out
+}
+
+fn Kinds.said(k: Kinds) -> str {
+    let out: Vec<str> = []
+    if k.older > 0 { out.push(words.telemetry.day_input_with_cache(said_count_of(k.older))) }
+    if k.input > 0 { out.push(words.telemetry.day_input(said_count_of(k.input))) }
+    if k.written > 0 { out.push(words.telemetry.day_cache_write(said_count_of(k.written))) }
+    if k.read > 0 { out.push(words.telemetry.day_cache_read(said_count_of(k.read))) }
+    out.push(words.telemetry.day_output(said_count_of(k.out)))
+    std.text.join(out, " · ")
+}
+
+fn effort_said(e: str) -> str {
+    if e == "" { "–" } else if e == "off" { words.mode_effort.effort_off() } else if e == "low" { words.mode_effort.effort_low() } else if e == "medium" { words.mode_effort.effort_medium() }
+    else if e == "high" { words.mode_effort.effort_high() } else if e == "xhigh" { words.mode_effort.effort_xhigh() } else if e == "max" { words.mode_effort.effort_max() } else { e.clone() }
+}
+
+fn TelemetryPage.usage_came(mut p: TelemetryPage, u: wire.TelemetryUsage, names: Models, now: f64, zone: Zone) {
+    let today = zone.moment(now).date
+    // (a column a week, Sunday first)
+    let last = std.time.days_from_civil(today)
+    let start = last - (WEEKS - 1) * 7 - (last + 4) % 7
+    let most: i64 = 0
+    let all = Kinds {}
+    let by_day = Map.new<str, u64>()
+    for i in 0..u.days.len() {
+        let d = u.days[i]
+        most = std.num.max<i64>(most, d.tokens)
+        all.input += d.input; all.written += d.cache_write; all.read += d.cache_read; all.out += d.output; all.older += d.input_with_cache
+        by_day.insert(d.day.clone(), i)
+    }
+    let days: Vec<TokenDay> = []
+    let n = start
+    while n <= last {
+        let date = std.time.civil_from_days(n)
+        let day = date.day.to_u64()
+        let key = std.time.format_date(date)
+        let k = Kinds {}
+        let tokens: i64 = 0
+        if by_day.get_cloned_str(key) is .Some(i) {
+            let d = u.days[i]
+            k = Kinds { input: d.input, written: d.cache_write, read: d.cache_read, out: d.output, older: d.input_with_cache }
+            tokens = d.tokens
+        }
+        let level = if tokens <= 0 || most <= 0 { 0u8 } else { std.num.min<i64>(1 + tokens * 4 / (most + 1), 4).to_u8() }
+        let said = "${std.time.weekday_short(std.time.weekday(date))} ${day} ${std.time.month_short(date.month)} ${date.year}"
+        days.push(TokenDay { level, tip: words.telemetry.day_tokens(said, k.said()) })
+        n += 1
+    }
+    let rows: Vec<TelemetryRow> = []
+    if u.combos.len() > 0 {
+        let c = u.combos[0]
+        let row = line_of(words.telemetry.most_used(), words.telemetry.model_effort(names.name(c.model), effort_said(c.effort)))
+        row.tip = c.model.clone()
+        rows.push(move row)
+    }
+    rows.append_move(all.rows())
+    p.put(TelemetryGroup { key: "tokens", title: words.telemetry.tokens_by_day(), rows: move rows, days: move days })
+    let models: Vec<TelemetryRow> = []
+    for m in u.models {
+        let k = Kinds { input: m.input, written: m.cache_write, read: m.cache_read, out: m.output, older: m.input_with_cache }
+        models.push(TelemetryRow { kind: .Opens, key: "model ${m.model}", title: names.name(m.model), values: [words.telemetry.turns(std.num.max<i64>(m.turns, 0).to_u64())], tip: m.model.clone(), rows: k.rows() })
+    }
+    if models.len() == 0 { p.drop("models") } else { p.put(TelemetryGroup { key: "models", title: words.telemetry.models(), rows: move models }) }
+}
+
+fn TelemetryPage.metrics_came(mut p: TelemetryPage, all: Vec<wire.TelemetrySample>) {
+    let .Some(st) = p.state else { return }
+    if (!st.on && !st.machine) || all.len() == 0 { return }
+    let s = all[all.len() - 1]
+    p.sampled = s.at
+    let rows: Vec<TelemetryRow> = []
+    if s.load.len() > 0 { rows.push(line_of(words.telemetry.load(), std.text.join([fixed(x, 2) for x in s.load], " · "))) }
+    if (s.memory_total ?? 0) > 0 { rows.push(line_of(words.bot_memory.title(), words.telemetry.memory_of(memory_said(s.memory_used), memory_said(s.memory_total)))) }
+    if (s.swap_total ?? 0) > 0 { rows.push(line_of(words.telemetry.swap(), words.telemetry.memory_of(memory_said(s.swap_used), memory_said(s.swap_total)))) }
+    let press = s.memory_pressure
+    if press != "" {
+        rows.push(line_of(words.telemetry.memory_pressure(), if press == "normal" { words.telemetry.pressure_normal() } else if press == "warning" { words.telemetry.pressure_warning() } else if press == "critical" { words.telemetry.pressure_critical() } else { press.clone() }))
+    } else if s.memory_stall is .Some(x) { rows.push(line_of(words.telemetry.memory_pressure(), words.telemetry.stalled(fixed(x, 1)))) }
+    if (s.disk_total ?? 0) > 0 { rows.push(line_of(words.telemetry.disk(), words.telemetry.memory_of(memory_said(s.disk_used), memory_said(s.disk_total)))) }
+    if s.disk_read is .Some(_) && s.disk_write is .Some(_) { rows.push(line_of(words.telemetry.disk_activity(), words.telemetry.disk_rates(memory_said(s.disk_read), memory_said(s.disk_write)))) }
+    if s.battery is .Some(b) { rows.push(line_of(words.telemetry.battery(), if s.battery_charging == .Some(true) { words.telemetry.battery_charging("${b}") } else { words.telemetry.battery_level("${b}") })) }
+    p.put(TelemetryGroup { key: "machine", title: words.telemetry.machine(), rows: move rows })
+    let newest: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i].procs.len() == 0 { continue }
+        newest = .Some(i)
+        for x in all[i].procs {
+            if p.history.any(|h| h.pid == x.pid && h.at >= all[i].at) { continue }
+            p.history.push(ProcPoint { pid: x.pid, at: all[i].at, cpu: x.cpu, rss: x.rss })
+        }
+    }
+    let .Some(i) = newest else { return }
+    if all[i].at == p.procs_at { return }
+    p.procs_at = all[i].at
+    let since = p.procs_at - HISTORY_S
+    p.history.retain(|h| h.at >= since)
+    p.procs = [x.clone() for x in all[i].procs if !(x.app is .Unknown)]
+    p.procs_shown()
+}
+
+/// Sorted by the heading pressed.
+pub fn TelemetryPage.sort(mut p: TelemetryPage, by_memory: bool) { p.by_memory = by_memory; p.procs_shown() }
+
+fn app_place(app: str) -> u64 { ["host", "baude", "record", "emission", "multiplex", "phone"].find_index(|a| a == app) ?? 99 }
+fn app_said(app: str) -> str {
+    if app == "host" { words.telemetry.host_process() } else if app == "record" { words.mesh_versions.record() } else if app == "emission" { words.mesh_versions.emission() }
+    else if app == "multiplex" { words.deps.multiplex() } else if app == "baude" || app == "phone" { words.mesh_versions.baude() } else { app.clone() }
+}
+
+/// Each one's name, numbered by pid where an app has several.
+fn proc_name(app: str, pid: i64, all: Vec<(str, i64)>) -> str {
+    let of: u64 = 0
+    let n: u64 = 1
+    for x in all { if x.0 == app { of += 1; if x.1 < pid { n += 1 } } }
+    if of > 1 { words.telemetry.process_n(app_said(app), "${n}") } else { app_said(app) }
+}
+
+fn cpu_said(cpu: Option<f64>) -> str { words.telemetry.cpu_percent(if cpu is .Some(c) { fixed(c, 1) } else { "–" }) }
+
+fn TelemetryPage.points(p: TelemetryPage, pid: i64, memory: bool) -> Vec<Option<(f32, f32)>> {
+    let top: f64 = 0.0
+    let end: f64 = 0.0
+    for h in p.history { end = std.num.max<f64>(end, h.at); top = std.num.max<f64>(top, if memory { (h.rss ?? 0).to_f64() } else { h.cpu ?? 0.0 }) }
+    top = std.num.max<f64>(top * 1.05, 0.000000001)
+    let out: Vec<Option<(f32, f32)>> = []
+    let before: Option<f64> = .None
+    let n: u64 = 0
+    for h in p.history {
+        if h.pid != pid { continue }
+        let v = if memory { if h.rss is .Some(r) { r.to_f64() } else { continue } } else { if h.cpu is .Some(c) { c } else { continue } }
+        if before is .Some(b) { if h.at - b > HISTORY_GAP_S { out.push(.None) } }
+        out.push(.Some(((1.0 - (end - h.at) / HISTORY_S).to_f32(), std.num.min<f64>(v / top, 1.0).to_f32())))
+        before = .Some(h.at)
+        n += 1
+    }
+    if n < 2 { return [] }
+    out
+}
+
+fn TelemetryPage.procs_shown(mut p: TelemetryPage) {
+    if p.procs.len() == 0 { p.drop("processes"); return }
+    let all: Vec<(str, i64)> = [(x.app.text(), x.pid) for x in p.procs]
+    let procs = p.procs.clone()
+    let by_memory = p.by_memory
+    procs.sort_by(|a, b| {
+        let (x, y) = if by_memory { ((a.rss ?? -1).to_f64(), (b.rss ?? -1).to_f64()) } else { (a.cpu ?? -1.0, b.cpu ?? -1.0) }
+        if x > y { .Less } else if x < y { .Greater } else { let (m, n) = (app_place(a.app.text()), app_place(b.app.text())); if m < n || (m == n && a.pid < b.pid) { .Less } else { .Greater } }
+    })
+    let lines: Vec<ProcLine> = []
+    let cpu: Option<f64> = .None
+    let rss: Option<i64> = .None
+    for x in procs {
+        if x.cpu is .Some(c) { cpu = .Some((cpu ?? 0.0) + c) }
+        if x.rss is .Some(r) { rss = .Some((rss ?? 0) + r) }
+        lines.push(ProcLine { app: x.app.text(), name: proc_name(x.app.text(), x.pid, all), cpu: cpu_said(x.cpu), rss: memory_said(x.rss), cpus: p.points(x.pid, false), rsses: p.points(x.pid, true) })
+    }
+    p.put(TelemetryGroup { key: "processes", title: words.side_panel.processes(), procs: move lines, total_cpu: cpu_said(cpu), total_rss: memory_said(rss) })
+}
+
+fn TelemetryPage.local_came(mut p: TelemetryPage, all: Vec<wire.TelemetryLocalModel>) {
+    let .Some(st) = p.state else { return }
+    if !st.on && !st.machine { return }
+    let rows: Vec<TelemetryRow> = []
+    for m in all {
+        let size = memory_said(m.bytes)
+        if m.vram is .Some(v) && m.bytes is .Some(b) { if v < b { size = words.telemetry.model_gpu(size, memory_said(.Some(v))) } }
+        let chats: Vec<TelemetryRow> = []
+        for x in m.chats { chats.push(line_of(if x.title != "" { x.title } else { words.common.untitled() }, words.telemetry.chat_cache(if x.tokens is .Some(n) { said_count_of(n) } else { "–" }, memory_said(x.cache)))) }
+        rows.push(TelemetryRow { kind: .Opens, key: "local ${m.provider.text()}/${m.model}", title: if m.name != "" { m.name.clone() } else { m.model.clone() }, under: words.telemetry.model_chats(m.chats.len(), if m.provider is .Mlx { "MLX" } else { "Ollama" }), values: [move size], open: chats.len() > 0, rows: move chats })
+    }
+    if rows.len() == 0 { rows.push(quiet(words.telemetry.no_local_models())) }
+    p.put(TelemetryGroup { key: "local", title: words.telemetry.local_models(), rows: move rows })
+}
+
+fn where_said(screen: Option<str>, part: Option<str>) -> str {
+    let both: Vec<str> = []
+    if screen is .Some(x) { if x != "" { both.push(x.clone()) } }
+    if part is .Some(x) { if x != "" { both.push(x.clone()) } }
+    if both.len() == 0 { "–" } else { std.text.join(both, " · ") }
+}
+
+fn fitted(title: str, value: str, mono: bool) -> TelemetryRow { let r = line_of(title, value); r.fit = true; r.mono = mono; r }
+
+fn error_rows(e: wire.TelemetryError, now: f64) -> Vec<TelemetryRow> {
+    let out: Vec<TelemetryRow> = []
+    if e.file is .Some(f) { out.push(fitted(words.telemetry.error_where(), "${f}:${if e.line is .Some(l) { "${l}" } else { "null" }}${if e.function is .Some(n) { " ${n}" } else { "" }}", true)) }
+    if e.wire_op is .Some(op) { out.push(fitted(words.telemetry.error_op(), "${op}${if e.code is .Some(c) { " · ${c}" } else { "" }}", false)) }
+    else if e.code is .Some(c) { out.push(fitted(words.telemetry.error_code(), c, false)) }
+    if e.screen is .Some(_) || e.part is .Some(_) { out.push(fitted(words.telemetry.error_screen(), where_said(e.screen, e.part), false)) }
+    let i = e.crumbs.len()
+    while i > 0 {
+        i -= 1
+        let c = e.crumbs[i]
+        let title = match c.action { .Click => words.telemetry.action_click(), .Menu => words.telemetry.action_menu(), .Open => words.telemetry.action_open(), _ => c.action.text() }
+        let row = fitted(title, where_said(c.screen, if c.part is .Some(_) { c.part } else { c.widget }), false)
+        row.values.push(time_ago(c.at, now))
+        out.push(move row)
+    }
+    if e.commit is .Some(_) || e.wire is .Some(_) { out.push(fitted(words.telemetry.error_version(), words.telemetry.version_of(e.commit ?? "–", if e.wire is .Some(w) { "${w}" } else { "–" }), true)) }
+    if e.count > 1 { out.push(fitted(words.telemetry.error_first(), time_ago(e.first, now), false)) }
+    out
+}
+
+fn TelemetryPage.errors_came(mut p: TelemetryPage, all: Vec<wire.TelemetryError>, now: f64) {
+    let rows: Vec<TelemetryRow> = []
+    for e in all {
+        let title = if e.message != "" && e.message != e.r#type { "${e.r#type}: ${e.message}" } else { e.r#type.clone() }
+        rows.push(TelemetryRow { kind: .Opens, key: "error ${e.app.text()}:${e.fingerprint}", title, app: e.app.text(), values: [time_ago(e.last, now), words.telemetry.error_times(std.num.max<i64>(e.count, 0).to_u64())], tip: e.message.clone(), rows: error_rows(e, now) })
+    }
+    if rows.len() == 0 { rows.push(quiet(words.telemetry.no_errors())) }
+    p.put(TelemetryGroup { key: "errors", title: words.telemetry.errors(), rows: move rows })
+}
+
+// ---- what was used, and what was slow
+
+/// A count: 950, 12.3k, 1.2M.
+fn some_said(n: i64) -> str {
+    let a = std.num.max<i64>(n, 0)
+    if a >= 1000000 { "${fixed(a.to_f64() / 1000000.0, 1)}M" } else if a >= 10000 { "${fixed(a.to_f64() / 1000.0, 1)}k" } else { thousands(a.to_u64()) }
+}
+
+/// A screen by the title the person sees; "" for one with none here.
+fn screen_said(name: str) -> str {
+    let settings = words.window.settings_title()
+    match name {
+        "Settings.dialog" => settings
+        "Telemetry.dialog" => "${settings} → ${words.telemetry.title()}"
+        "Subscriptions.dialog" => "${settings} → ${words.subscriptions.title()}"
+        "MetaSettings.dialog" => "${settings} → ${words.meta_settings.title()}"
+        "Changelog.dialog" => words.changelog.title()
+        "MeshVersions.dialog" => words.mesh_versions.title()
+        _ => ""
+    }
+}
+
+fn after_of(text: str, mark: str) -> str { text[mark.len..text.len].clone() }
+
+fn count_said(c: wire.TelemetryCount) -> str {
+    if c.kind is .Screen { let t = screen_said(c.name); if t != "" { return t } }
+    if c.kind is .Menu { for m in ["MainMenu.menu/", "RecordMenu.menu/"] { if c.name.starts_with(m) { return "☰ → ${after_of(c.name, m)}" } } }
+    if c.kind is .Part | .Menu {
+        for m in ["|copy:", "/"] {
+            if std.text.find_sub_in(c.name, 0, c.name.len, m) is .Some(i) { return "${c.name[0..i]} · ${c.name[i + m.len..c.name.len]}" }
+        }
+    }
+    c.name.clone()
+}
+
+fn count_row(c: wire.TelemetryCount, slow: bool) -> TelemetryRow {
+    let r = line_of(count_said(c), words.telemetry.error_times(std.num.max<i64>(c.count, 0).to_u64()))
+    let before = if slow { words.telemetry.average_ms(fixed(1000.0 * c.seconds / std.num.max<f64>(c.count.to_f64(), 1.0), 1)) } else if c.kind is .Screen && c.seconds > 0.0 { span(c.seconds) } else { "" }
+    if before != "" { r.values = [before, r.values[0].clone()] }
+    r.mono = c.kind is .Op | .Callback | .Function | .Subprocess
+    r.app = c.app.text()
+    r.tip = "${c.kind.text()}: ${c.name}"
+    r.fit = true
+    r
+}
+
+fn each_of(c: wire.TelemetryCount) -> f64 { c.seconds / c.count.to_f64() }
+
+fn TelemetryPage.counts_came(mut p: TelemetryPage, all: Vec<wire.TelemetryCount>) {
+    let used: Vec<wire.TelemetryCount> = []
+    let slow: Vec<wire.TelemetryCount> = []
+    for c in all {
+        if c.count <= 0 { continue }
+        if c.kind is .Part | .Menu | .Screen && !(c.app is .Host) { used.push(c.clone()) }
+        if c.kind is .Part | .Menu | .Op | .Callback { slow.push(c.clone()) }
+    }
+    used.sort_by(|a, b| if a.count > b.count || (a.count == b.count && a.seconds > b.seconds) { .Less } else if a.count == b.count && a.seconds == b.seconds { .Equal } else { .Greater })
+    slow.sort_by(|a, b| { let (x, y) = (each_of(a), each_of(b)); if x > y { .Less } else if x == y { .Equal } else { .Greater } })
+    used.truncate(ROWS_SHOWN)
+    slow.truncate(ROWS_SHOWN)
+    if used.len() == 0 { p.drop("used") } else { p.put(TelemetryGroup { key: "used", title: words.telemetry.most_used(), rows: [count_row(c, false) for c in used] }) }
+    if slow.len() == 0 { p.drop("slowest") } else { p.put(TelemetryGroup { key: "slowest", title: words.telemetry.slowest(), rows: [count_row(c, true) for c in slow] }) }
+}
+
+// ---- connections
+
+fn link_row(r: wire.TelemetryLink, now: f64) -> TelemetryRow {
+    let name = r.name ?? r.host ?? "–"
+    let title = if r.kind is .Up { words.telemetry.link_up(name, span(r.down_seconds ?? 0.0)) }
+        else if r.kind is .Down { words.telemetry.link_down(name, r.reason ?? "–") }
+        else { words.telemetry.link_failed(name, r.reason ?? "–") }
+    let bits: Vec<str> = []
+    if r.place is .Some(x) { bits.push(x.clone()) }
+    if r.kind is .Down { if r.up_seconds is .Some(x) { bits.push(words.telemetry.link_was_up(span(x))) } }
+    else if (r.attempts ?? 0) > 0 { bits.push(words.telemetry.link_tries((r.attempts ?? 0).to_u64())) }
+    if r.cause is .Some(x) { bits.push(x.clone()) }
+    let error = if r.error is .Some(x) { x.clone() } else { "" }
+    if error != "" { bits.push(within(error, 80, false)) }
+    let row = line_of(title, time_ago(r.at, now))
+    row.under = std.text.join(bits, " · ")
+    row.app = r.app.text()
+    row.tip = error
+    row
+}
+
+fn TelemetryPage.links_came(mut p: TelemetryPage, all: Vec<wire.TelemetryLink>, now: f64) {
+    let rows: Vec<TelemetryRow> = []
+    let i = all.len()
+    while i > 0 && rows.len() < LINKS_SHOWN {
+        i -= 1
+        if all[i].kind is .Down | .Failed | .Up { rows.push(link_row(all[i], now)) }
+    }
+    if rows.len() == 0 { p.drop("links") } else { p.put(TelemetryGroup { key: "links", title: words.telemetry.links(), rows: move rows }) }
+}
+
+// ---- what holds memory
+
+fn total_of(m: wire.TelemetryMemory) -> Option<i64> {
+    for name in ["pss_total", "rss", "footprint"] { for t in m.totals { if t.name == name { return .Some(t.bytes) } } }
+    .None
+}
+
+/// What a process holds that grew most over its snapshots, each one's changes after the first added up: the most of them first.
+fn grew(all: Vec<wire.TelemetryMemory>, of: wire.TelemetryMemory) -> Vec<TelemetryRow> {
+    let by: Vec<(str, i64, i64)> = []
+    let first = true
+    for m in all {
+        if m.app != of.app || m.pid != of.pid { continue }
+        if first { first = false; continue }
+        for h in m.held {
+            let (n, b) = (h.count_change ?? 0, h.bytes_change ?? 0)
+            if by.find_index(|x| x.0 == h.name) is .Some(i) { by[i] = (h.name.clone(), by[i].1 + n, by[i].2 + b) } else { by.push((h.name.clone(), n, b)) }
+        }
+    }
+    by.retain(|x| x.1 > 0 || x.2 > 0)
+    by.sort_by(|a, b| if a.1 > b.1 || (a.1 == b.1 && (a.2 > b.2 || (a.2 == b.2 && a.0 < b.0))) { .Less } else { .Greater })
+    by.truncate(8)
+    [fitted(x.0, words.telemetry.memory_grew(some_said(x.1), "+${memory_said(.Some(x.2))}"), true) for x in by]
+}
+
+fn TelemetryPage.memory_came(mut p: TelemetryPage, all: Vec<wire.TelemetryMemory>) {
+    // (each process's last)
+    let last: Vec<wire.TelemetryMemory> = []
+    for m in all {
+        if last.find_index(|x| x.app == m.app && x.pid == m.pid) is .Some(i) { last[i] = m.clone() } else { last.push(m.clone()) }
+    }
+    if last.len() == 0 { p.drop("memory"); return }
+    last.sort_by(|a, b| {
+        let (x, y) = (app_place(a.app.text()), app_place(b.app.text()))
+        if x < y || (x == y && (a.pid ?? 0) < (b.pid ?? 0)) { .Less } else { .Greater }
+    })
+    let names: Vec<(str, i64)> = [(m.app.text(), m.pid ?? 0) for m in last]
+    let rows: Vec<TelemetryRow> = []
+    if p.state is .Some(st) {
+        let (on, traced) = (st.on, st.trace_memory)
+        let row = p.switch(.Memory, words.telemetry.trace_memory(), traced, on)
+        rows.push(move row)
+    }
+    for m in last {
+        let size = memory_said(total_of(m))
+        let under = if m.objects is .Some(n) { words.telemetry.memory_objects(size, some_said(n)) } else if m.trim is .Some(n) { "${size} · ${words.telemetry.memory_trim("${n}")}" } else { move size }
+        let inside = grew(all, m)
+        for x in m.sites {
+            if (x.bytes_change ?? 0) <= 0 || inside.len() >= 8 { continue }
+            inside.push(fitted(x.r#where, words.telemetry.memory_grew(some_said(x.count_change ?? 0), "+${memory_said(x.bytes_change)}"), true))
+        }
+        if inside.len() == 0 { inside.push(quiet(words.telemetry.nothing_grew())) }
+        for t in m.totals { let r = line_of(t.name, memory_said(.Some(t.bytes))); r.mono = true; inside.push(move r) }
+        let app = m.app.text()
+        rows.push(TelemetryRow { kind: .Opens, key: "memory ${app}:${m.pid ?? 0}", title: proc_name(app, m.pid ?? 0, names), under, app, rows: move inside })
+    }
+    p.put(TelemetryGroup { key: "memory", title: words.bot_memory.title(), rows: move rows })
+}
+
+// ---- the host's own lines
+
+fn profiled(app: str) -> bool { app == "host" || app == "baude" || app == "record" }
+
+fn TelemetryPage.profiling_shown(mut p: TelemetryPage) {
+    let .Some(st) = p.state else { return }
+    let (on, lines) = (st.on, st.line_profiling)
+    let failed: Vec<(str, str)> = []
+    for x in st.profiling { if x.error != "" && profiled(x.app.text()) { failed.push((x.error.clone(), x.app.text())) } }
+    let rows: Vec<TelemetryRow> = []
+    let first = p.switch(.Lines, words.telemetry.line_profiling(), on && lines, on)
+    rows.push(move first)
+    for x in failed { let r = quiet(x.0); r.app = x.1.clone(); rows.push(move r) }
+    p.put(TelemetryGroup { key: "profiling", rows: move rows })
+    p.lines_came()
+}
+
+struct Busy { app: str, file: str, line: i64, name: str, code: str, hits: i64, seconds: f64 }
+
+fn TelemetryPage.lines_came(mut p: TelemetryPage) {
+    let all: Vec<Busy> = []
+    let at = Map.new<str, u64>()
+    for x in p.profiles {
+        let app = x.app.text()
+        if !profiled(app) { continue }
+        for l in x.lines {
+            let key = "${app}|${l.file}|${l.line}"
+            if at.get_cloned_str(key) is .Some(i) { all[i].hits += std.num.max<i64>(l.hits, 0); all[i].seconds += l.seconds; continue }
+            at.insert(move key, all.len())
+            all.push(Busy { app: app.clone(), file: l.file.clone(), line: l.line, name: l.function.clone(), code: if l.code is .Some(c) { c.clone() } else { l.function.clone() }, hits: std.num.max<i64>(l.hits, 0), seconds: l.seconds })
+        }
+    }
+    all.sort_by(|a, b| if a.seconds > b.seconds { .Less } else if a.seconds == b.seconds { .Equal } else { .Greater })
+    all.truncate(ROWS_SHOWN)
+    let rows: Vec<TelemetryRow> = []
+    for x in all {
+        let r = line_of("${leaf_of(x.file)}:${x.line}  ${x.code}", words.telemetry.hits_seconds(thousands(x.hits.to_u64()), fixed(x.seconds, 3)))
+        r.mono = true
+        r.app = x.app.clone()
+        r.tip = "${app_said(x.app)}: ${x.file}:${x.line} (${x.name})"
+        rows.push(move r)
+    }
+    // (none yet: no card, rather than an empty one)
+    if rows.len() == 0 { p.drop("lines"); return }
+    p.put(TelemetryGroup { key: "lines", title: words.telemetry.top_lines(), rows: move rows })
+}
+
+pub fn leaf_of(path: str) -> str {
+    let at = path.len
+    while at > 0 && path.byte(at - 1) != 47 { at -= 1 }
+    path[at..path.len].clone()
+}
+
+/// `text`, at most `most` bytes of it, from its start or its end.
+fn within(text: str, most: u64, end: bool) -> str {
+    if text.len <= most { return text.clone() }
+    if !end { return text[0..text.floor_char_boundary(most)].clone() }
+    let at = text.len - most
+    while at < text.len && (text.byte(at) & 0xc0) == 0x80 { at += 1 }
+    text[at..text.len].clone()
+}

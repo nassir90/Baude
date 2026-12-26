@@ -1,8 +1,0 @@
-{
-  "id": "719-bot-docs-offline",
-  "rows": [],
-  "feature": "A Bot's page changed on the phone while its host can't be reached",
-  "check": "On the phone, change a Bot's page with its host off, close the app and open it again: the list has the page and it opens with your change. Turn the host on without opening the page: your change is on the host soon after. If the Bot changed the same lines meanwhile, nothing is sent, and opening the page shows both versions with what differs marked and long parts they share left out; with the phone on its side they're beside each other. Keep yours: a line the Bot added right beside yours is kept too. A page the Bot removed and you put back isn't a change to review. A page it moved and also changed is said to be moved, and where to. A folder's page you write first, whose save fails, isn't said to be removed.",
-  "gtk": "",
-  "gpui": ""
-}

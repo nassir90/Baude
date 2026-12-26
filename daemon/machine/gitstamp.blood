@@ -1,0 +1,78 @@
+/// Where a repository's branches and tags stand, told from its own files without running git: a number that changes whenever
+/// they do (a commit, a fetch, a checkout, a branch made or deleted, its settings), so what was read of it is known to hold.
+namespace daemon.machine
+
+/// A checkout's git folder, and the one its repository's checkouts share.
+@derive(Eq) pub struct GitPlace { pub git: str, pub common: str }
+
+fn words_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.text.from_utf8_lossy(std.sys.Fs.read(path)?)) } catch { _ => .None }
+}
+
+/// The repository a folder is in; none if it's in none, or git's told of it some other way (GIT_DIR).
+pub fn git_place(folder: str) -> Option<GitPlace> needs { std.sys.Fs, std.sys.Env } {
+    if std.sys.Env.var("GIT_DIR") is .Some(_) { return .None }
+    let top = folder.clone()
+    let dot = ""
+    loop {
+        dot = daemon.join(top, ".git")
+        if exists(dot) { break }
+        if top == "/" || top == "" { return .None }
+        top = daemon.parent(top)
+    }
+    let git = dot.clone()
+    if !daemon.is_dir(dot) {
+        // (a worktree's or a submodule's: a file naming its git folder)
+        let said = words_in(dot) ?? ""
+        if !said.starts_with("gitdir:") { return .None }
+        git = daemon.join(top, tidied(said[7..said.len]))
+    }
+    let common = match words_in(daemon.join(git, "commondir")) {
+        .Some(at) => daemon.join(git, tidied(at)),
+        .None => git.clone(),
+    }
+    if !daemon.is_file(daemon.join(git, "HEAD")) { return .None }
+    .Some(GitPlace { git: move git, common: move common })
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { try { let _ = daemon.stat_of(path)?; true } catch { _ => false } }
+
+/// Its number, as its files are now.
+pub fn git_stamp(p: GitPlace) -> u64 needs { std.sys.Fs } {
+    let h: str = ""
+    for name in ["HEAD", "reftable/tables.list"] { stamp_file(mut h, daemon.join(p.git, name)) }
+    for name in ["HEAD", "packed-refs", "config", "config.worktree", "shallow", "reftable/tables.list"] { stamp_file(mut h, daemon.join(p.common, name)) }
+    stamp_tree(mut h, daemon.join(p.common, "refs"))
+    let checkouts = daemon.join(p.common, "worktrees")
+    for name in listed(checkouts) {
+        for file in ["HEAD", "gitdir", "reftable/tables.list"] { stamp_file(mut h, "${checkouts}/${name}/${file}") }
+    }
+    summed(h)
+}
+
+/// Its settings' number (its remotes' addresses).
+pub fn git_config_stamp(p: GitPlace) -> u64 needs { std.sys.Fs } {
+    let h: str = ""
+    stamp_file(mut h, daemon.join(p.common, "config"))
+    summed(h)
+}
+
+fn summed(said: str) -> u64 { std.bytes.load_u64_be(std.crypto.sha1(said), 0) }
+
+/// What a folder holds, by name.
+fn listed(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    try { [e.name.clone() for e in std.sys.Fs.list(folder)?] } catch { _ => [] }
+}
+
+fn stamp_tree(mut h: str, folder: str) needs { std.sys.Fs } {
+    for name in listed(folder) {
+        let path = daemon.join(folder, name)
+        if daemon.is_dir(path) { stamp_tree(mut h, path) } else { stamp_file(mut h, path) }
+    }
+}
+
+/// A file as it stands: git writes each anew and renames it over the old, so its inode and time are another's.
+fn stamp_file(mut h: str, path: str) needs { std.sys.Fs } {
+    let .Some(s) = (try { .Some(daemon.stat_of(path)?) } catch { _ => .None }) else { return }
+    h.push("${path}\n${s.len} ${s.modified.ns} ${s.inode}\n")
+}

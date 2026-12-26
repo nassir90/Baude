@@ -1,0 +1,120 @@
+/// `usage_seen.json`: each subscription's limits as its chats' turns last said them. A setup token's can't be asked for,
+/// so these are all there is of them.
+namespace daemon.accounts
+
+/// A window as a turn last said it, and when.
+pub struct Seen { pub name: str, pub percent: f64, pub resets: Option<f64> = .None, pub seen: f64 = 0.0 }
+
+/// Each subscription's windows, by usage key.
+pub struct SeenFile { pub keys: Map<str, Vec<Seen>> = Map.new() }
+
+pub fn SeenFile.read(text: str) -> SeenFile {
+    let f = SeenFile {}
+    let it = daemon.cursor(text)
+    if !daemon.is_object(it) { return f }
+    while daemon.next_field(mut it) is .Some(one) {
+        let mine: Vec<Seen> = []
+        let w = one.value
+        if !daemon.is_object(w) { continue }
+        while daemon.next_field(mut w) is .Some(x) {
+            let .Some(percent) = daemon.opt_num(x.value, "percent") else { continue }
+            mine.push(Seen { name: daemon.key_of(x), percent, resets: daemon.opt_num(x.value, "resets"), seen: daemon.num_at(x.value, "seen") })
+        }
+        f.keys.insert(daemon.key_of(one), move mine)
+    }
+    f
+}
+
+/// As the file has it, its keys in order; compact (`daemon.pretty` makes it the file's).
+pub fn SeenFile.write(f: SeenFile) -> str {
+    let keys = f.keys.keys()
+    keys.sort()
+    let all = daemon.Fields.new()
+    for key in keys {
+        let one = daemon.Fields.new()
+        let .Some(mine) = f.keys.get_view_str(key) else { continue }
+        let order = [i for i in 0..mine.len()]
+        order.sort_by { (a: u64, b: u64) -> Ordering => mine[a].name.cmp(mine[b].name) }
+        for i in order {
+            let w = daemon.Fields.new()
+            w.num("percent", mine[i].percent)
+            if mine[i].resets is .Some(at) { w.num("resets", at) }
+            w.num("seen", mine[i].seen)
+            one.raw(mine[i].name, w.finish())
+        }
+        all.raw(key, one.finish())
+    }
+    all.finish()
+}
+
+priv fn put(mut mine: Vec<Seen>, move s: Seen) {
+    if mine.find_index({ x => x.name == s.name }) is .Some(i) { mine[i] = move s } else { mine.push(move s) }
+}
+
+/// What a claude chat's rate_limit_event says of its subscription.
+pub struct Said {
+    /// Whether it says the subscription's used up.
+    pub spent: bool = false
+    pub found: Vec<Limit> = []
+}
+
+pub fn said_limits(info: std.json.Cursor) -> Said {
+    let kind = daemon.text_at(info, "rateLimitType")
+    let refused = daemon.text_at(info, "status") == "rejected" && !kind.starts_with("seven_day_")
+    let out = Said { spent: refused || daemon.flag_at(info, "isUsingOverage") || daemon.flag_at(info, "overageInUse") }
+    let given: Vec<Limit> = if daemon.field(info, "unifiedWindows") is .Some(w) { windows(w) } else { [] }
+    // (the window it names, unless the list has it)
+    if kind != "" && daemon.opt_num(info, "utilization") is .Some(used) {
+        given.push(Limit { key: kind, used, resets: if daemon.field(info, "resetsAt") is .Some(r) { reset_time(r) } else { .None } })
+    }
+    for l in given {
+        if l.key.contains("overage") || out.found.any({ x => x.key == l.key }) { continue }
+        out.found.push(Limit { key: l.key.clone(), used: tenth(l.used * 100.0), resets: l.resets })
+    }
+    out
+}
+
+/// The windows a turn said, kept beside those said before.
+pub fn SeenFile.note(mut f: SeenFile, key: str, found: Vec<Limit>, now: f64) {
+    if found.len() == 0 { return }
+    let mine = f.keys.get_cloned_str(key) ?? []
+    for l in found { put(mut mine, Seen { name: l.key.clone(), percent: l.used, resets: l.resets, seen: now }) }
+    f.keys.insert(key.clone(), move mine)
+}
+
+/// What a quota read said, in place of all that was kept.
+pub fn SeenFile.replace(mut f: SeenFile, key: str, limits: Vec<Limit>, now: f64) {
+    if limits.len() == 0 { return }
+    f.keys.insert(key.clone(), [Seen { name: l.key.clone(), percent: tenth(l.used), resets: l.resets, seen: now } for l in limits])
+}
+
+/// Whether there was anything to forget.
+pub fn SeenFile.forget(mut f: SeenFile, key: str) -> bool { f.keys.remove(key) is .Some(_) }
+
+priv fn window_order(name: str) -> u64 {
+    let at: u64 = 0
+    for known in ["five_hour", "seven_day", "gemini_5_hour", "gemini_7_day", "claude_gpt_5_hour", "claude_gpt_7_day"] {
+        if known == name { return at }
+        at += 1
+    }
+    at
+}
+
+/// A subscription's limits as last said, and when the latest was: a window that has reset since is empty again.
+pub fn SeenFile.limits(f: SeenFile, key: str, now: f64) -> Option<(Vec<Limit>, f64)> {
+    let mine = f.keys.get_view_str(key)?
+    if mine.len() == 0 { return .None }
+    let order = [i for i in 0..mine.len()]
+    order.sort_by { (a: u64, b: u64) -> Ordering =>
+        let (x, y) = (window_order(mine[a].name), window_order(mine[b].name))
+        if x != y { x.cmp(y) } else { mine[a].name.cmp(mine[b].name) }
+    }
+    let out: Vec<Limit> = []
+    let latest = 0.0
+    for i in order {
+        let over = mine[i].resets is .Some(at) && at <= now
+        out.push(Limit { key: mine[i].name.clone(), used: if over { 0.0 } else { mine[i].percent }, resets: if over { .None } else { mine[i].resets } })
+        if mine[i].seen > latest { latest = mine[i].seen }
+    }
+    .Some((out, latest))
+}

@@ -1,0 +1,231 @@
+/// Lenient reads over JSON another program wrote, and the few ways it's written again. A line is passed on as text and read
+/// where it lies: a missing or odd field reads as nothing.
+namespace daemon
+
+pub fn cursor(text: str) -> std.json.Cursor from { text } { std.json.Cursor.new(text) }
+
+pub fn kind_of(c: std.json.Cursor) -> std.json.Kind { try { c.kind()? } catch { _ => .Null } }
+
+pub fn is_object(c: std.json.Cursor) -> bool { kind_of(c) is .Object }
+
+/// A field as it's there, null too; `.None` for one that isn't, or of what isn't an object.
+pub fn field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    if !is_object(c) { return .None }
+    let got: Option<std.json.Cursor> = try { c.get_field(key)? } catch { _ => .None }
+    got
+}
+
+/// A field that holds something: absent and null are both `.None`.
+pub fn node_at(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    let .Some(v) = field(c, key) else { return .None }
+    if kind_of(v) is .Null { .None } else { .Some(v) }
+}
+
+pub fn next_of(mut c: std.json.Cursor) -> Option<std.json.Cursor> { try { c.next_elem()? } catch { _ => .None } }
+
+pub fn next_field(mut c: std.json.Cursor) -> Option<std.json.Field> { try { c.next_field()? } catch { _ => .None } }
+
+pub fn key_of(f: std.json.Field) -> str { try { f.key_str()? } catch { _ => "" } }
+
+/// A string as it is, empty or not; `.None` for anything else.
+pub fn as_text(c: std.json.Cursor) -> Option<str> {
+    if !(kind_of(c) is .Str) { return .None }
+    try { .Some(c.as_str()?) } catch { _ => .None }
+}
+
+pub fn opt_text(c: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(v) = field(c, key) else { return .None }
+    as_text(v)
+}
+
+/// A string that isn't empty.
+pub fn some_text(c: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(s) = opt_text(c, key) else { return .None }
+    if s == "" { .None } else { .Some(s) }
+}
+
+pub fn text_at(c: std.json.Cursor, key: str) -> str { opt_text(c, key) ?? "" }
+
+pub fn as_num(c: std.json.Cursor) -> Option<f64> {
+    if !(kind_of(c) is .Number) { return .None }
+    try { .Some(c.as_f64()?) } catch { _ => .None }
+}
+
+pub fn opt_num(c: std.json.Cursor, key: str) -> Option<f64> {
+    let .Some(v) = field(c, key) else { return .None }
+    as_num(v)
+}
+
+pub fn num_at(c: std.json.Cursor, key: str) -> f64 { opt_num(c, key) ?? 0.0 }
+
+/// A whole number: 7, and not 7.0.
+pub fn as_int(c: std.json.Cursor) -> Option<i64> {
+    if !(kind_of(c) is .Number) { return .None }
+    try { .Some(c.as_i64()?) } catch { _ => .None }
+}
+
+pub fn opt_int(c: std.json.Cursor, key: str) -> Option<i64> {
+    let .Some(v) = field(c, key) else { return .None }
+    as_int(v)
+}
+
+pub fn int_at(c: std.json.Cursor, key: str) -> i64 { opt_int(c, key) ?? 0 }
+
+pub fn opt_flag(c: std.json.Cursor, key: str) -> Option<bool> {
+    let .Some(v) = field(c, key) else { return .None }
+    if !(kind_of(v) is .Bool) { return .None }
+    try { .Some(v.as_bool()?) } catch { _ => .None }
+}
+
+/// True only as true.
+pub fn flag_at(c: std.json.Cursor, key: str) -> bool { opt_flag(c, key) ?? false }
+
+/// A value that isn't null, false, 0, "", [] or {}: what a head may send as any JSON.
+pub fn truthy(c: std.json.Cursor) -> bool {
+    match kind_of(c) {
+        .Null => false,
+        .Bool => try { c.as_bool()? } catch { _ => false },
+        .Number => (as_num(c) ?? 0.0) != 0.0,
+        .Str => (as_text(c) ?? "") != "",
+        .Array => { let it = c; next_of(mut it) is .Some(_) },
+        .Object => { let it = c; next_field(mut it) is .Some(_) },
+    }
+}
+
+pub fn truthy_at(c: std.json.Cursor, key: str) -> bool {
+    let .Some(v) = field(c, key) else { return false }
+    truthy(v)
+}
+
+/// The value as it was written, on one line: a file's may be over several, and what's sent is a line each.
+pub fn raw_of(c: std.json.Cursor) -> str {
+    let raw = try { std.text.from_utf8_slice(c.raw()?)? } catch { _ => return "null" }
+    // (a break is never inside a text: JSON has those escaped)
+    if !raw.contains("\n") { return raw }
+    let out = ""
+    for line in std.text.lines(raw) { out.push(line.trim()) }
+    out
+}
+
+/// A field as it was written: "" when it isn't there or is null.
+pub fn raw_at(c: std.json.Cursor, key: str) -> str {
+    let .Some(v) = node_at(c, key) else { return "" }
+    raw_of(v)
+}
+
+/// A field that's a list, to be gone through with `next_of`; an empty one if it isn't.
+pub fn list_at(c: std.json.Cursor, key: str) -> std.json.Cursor {
+    let .Some(v) = field(c, key) else { return cursor("[]") }
+    if kind_of(v) is .Array { v } else { cursor("[]") }
+}
+
+/// The strings of a list, anything else in it left out.
+pub fn texts_at(c: std.json.Cursor, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(it) = field(c, key) else { return out }
+    if !(kind_of(it) is .Array) { return out }
+    while next_of(mut it) is .Some(x) { if as_text(x) is .Some(s) { out.push(s) } }
+    out
+}
+
+/// `text` as a JSON string, quotes and all, on the end of `out`.
+pub fn quote(mut out: str, text: str) { wire.quote(mut out, text) }
+
+pub fn quoted(text: str) -> str { wire.quoted(text) }
+
+pub fn quoted_or_null(text: Option<str>) -> str { match text { .Some(s) => quoted(s), .None => "null" } }
+
+pub fn quoted_all(texts: Vec<str>) -> str {
+    let o = "["
+    for i in 0..texts.len() { if i > 0 { o.push(",") }; quote(mut o, texts[i]) }
+    o.push("]")
+    o
+}
+
+/// A float as the files and lines have it: 1.0, 1735100000.25; what JSON hasn't (NaN, infinity) as 0.
+pub fn num(x: f64) -> str {
+    if x != x || x - x != 0.0 { return "0" }
+    let o = ""
+    std.text.push_f64_shortest(mut o, x)
+    o
+}
+
+pub fn num_or_null(x: Option<f64>) -> str { match x { .Some(n) => num(n), .None => "null" } }
+
+/// An object being written: `Fields.new()`, its fields in order, `finish()`.
+pub struct Fields { priv out: str = "{", priv any: bool = false }
+
+pub fn Fields.new() -> Fields { Fields {} }
+
+/// A message of the wire's, its op first.
+pub fn Fields.op(op: str) -> Fields { let f = Fields {}; f.text("op", op); f }
+
+/// A value already written as JSON.
+pub fn Fields.raw(mut f: Fields, key: str, value: str) {
+    if f.any { f.out.push(",") }
+    f.any = true
+    quote(mut f.out, key)
+    f.out.push(":")
+    f.out.push(value)
+}
+
+pub fn Fields.text(mut f: Fields, key: str, value: str) { f.raw(key, quoted(value)) }
+
+/// Null for none.
+pub fn Fields.opt_text(mut f: Fields, key: str, value: Option<str>) { f.raw(key, quoted_or_null(value)) }
+
+pub fn Fields.num(mut f: Fields, key: str, value: f64) { f.raw(key, num(value)) }
+
+pub fn Fields.opt_num(mut f: Fields, key: str, value: Option<f64>) { f.raw(key, num_or_null(value)) }
+
+pub fn Fields.int(mut f: Fields, key: str, value: i64) { f.raw(key, "${value}") }
+
+pub fn Fields.flag(mut f: Fields, key: str, value: bool) { f.raw(key, if value { "true" } else { "false" }) }
+
+/// Raw JSON, null for "".
+pub fn Fields.raw_or_null(mut f: Fields, key: str, value: str) { f.raw(key, if value == "" { "null" } else { value.clone() }) }
+
+pub fn Fields.finish(move f: Fields) -> str { let o = f.out.clone(); o.push("}"); o }
+
+/// An object with one field set (in its place, or at its end), the others as they were written.
+pub fn set_field(object: str, key: str, value: str) -> str {
+    let f = Fields.new()
+    let put = false
+    let it = cursor(object)
+    if is_object(it) {
+        while next_field(mut it) is .Some(x) {
+            let k = key_of(x)
+            if k == key { f.raw(k, value); put = true } else { f.raw(k, raw_of(x.value)) }
+        }
+    }
+    if !put { f.raw(key, value) }
+    f.finish()
+}
+
+pub fn without_field(object: str, key: str) -> str {
+    let f = Fields.new()
+    let it = cursor(object)
+    if is_object(it) {
+        while next_field(mut it) is .Some(x) {
+            let k = key_of(x)
+            if k != key { f.raw(k, raw_of(x.value)) }
+        }
+    }
+    f.finish()
+}
+
+/// A path of fields set, the objects on the way made where they aren't there: set_path(m, ["response", "request_id"], "7").
+pub fn set_path(object: str, path: Vec<str>, value: str) -> str { set_from(object, path, 0, value) }
+
+priv fn set_from(object: str, path: Vec<str>, at: u64, value: str) -> str {
+    if at + 1 >= path.len() { return set_field(object, path[at], value) }
+    let c = cursor(object)
+    let inner = if field(c, path[at]) is .Some(v) { if is_object(v) { raw_of(v) } else { "{}" } } else { "{}" }
+    set_field(object, path[at], set_from(inner, path, at + 1, value))
+}
+
+/// The same value on many lines, two spaces a level, as the host's files have it.
+pub fn pretty(raw: str) -> str { try { std.json.format_pretty(raw)? } catch { _ => raw.clone() } }
+
+/// Whether a text is one JSON value and nothing else.
+pub fn is_json(text: str) -> bool { try { let _ = std.json.format_pretty(text)?; true } catch { _ => false } }

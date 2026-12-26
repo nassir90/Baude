@@ -1,0 +1,240 @@
+/// A task as a head gives it (any of its fields, any JSON), checked and made the one that's kept.
+namespace daemon.bots
+
+const TRIGGERS_MOST: u64 = 10
+const SCRIPT_MOST: u64 = 262144
+const TIMEOUT_S: i64 = 3600
+const TIMEOUT_MOST: i64 = 86400
+const EVERY_LEAST: i64 = 5
+const EVERY_MOST: i64 = 44640
+const POLL_S: i64 = 30
+const POLL_LEAST: i64 = 10
+const POLL_MOST: i64 = 3600
+const STOP_ON_MOST: u64 = 20
+const STOP_ON_CHARS: u64 = 500
+
+/// A new task's or trigger's id: the one given if it can be one, and isn't the inline task's.
+fn short_id(given: str) -> str needs { std.sys.Random } {
+    if daemon.is_id(given) && given != INLINE { given.clone() } else { daemon.new_id().replace("-", "")[0..12].clone() }
+}
+
+pub fn version_of(script: str) -> str { daemon.hex(std.crypto.sha256(std.bytes.of_str(script).view_of()))[0..12].clone() }
+
+/// Any JSON as text; true and false as Python says them.
+fn as_said(c: std.json.Cursor) -> str {
+    match daemon.kind_of(c) { .Bool => if daemon.truthy(c) { "True" } else { "False" }, .Null => "None", _ => daemon.as_text(c) ?? daemon.raw_of(c) }
+}
+/// What's at a key as text, "" if it isn't there or says nothing.
+fn given_text(c: std.json.Cursor, key: str) -> str { if daemon.node_at(c, key) is .Some(v) { if daemon.truthy(v) { return as_said(v) } }; "" }
+
+fn whole_number(c: std.json.Cursor) -> i64 fails { daemon.Said } {
+    match daemon.kind_of(c) {
+        .Bool => if daemon.truthy(c) { 1i64 } else { 0i64 }
+        .Number => daemon.as_int(c) ?? (daemon.as_num(c) ?? 0.0).to_i64()
+        .Str => {
+            let t = daemon.as_text(c) ?? ""
+            let .Some(n) = daemon.parse_int(daemon.trimmed(t).to_owned().replace("_", "")) else { fail wrong("invalid integer: ${daemon.quoted(t)}") }
+            n
+        }
+        .Array => fail wrong("expected an integer, got a list")
+        .Object => fail wrong("expected an integer, got an object")
+        .Null => fail wrong("expected an integer, got None")
+    }
+}
+
+fn valid_branch(b: str) -> bool {
+    if b.len == 0 || b.len > 200 || b.contains("..") { return false }
+    for i in 0..b.len { let c = b.byte(i); if !(std.text.is_ascii_alnum(c) || c == '.' || c == '_' || c == '/' || c == '-') { return false } }
+    true
+}
+
+/// A time of day, H:MM or HH:MM, as HH:MM; "" for anything else.
+fn time_of_day(at: str) -> str {
+    let .Some(i) = daemon.place_of(at, ":") else { return "" }
+    let h = at[0..i].clone()
+    let m = at[i + 1..].clone()
+    if h.len == 0 || h.len > 2 || m.len != 2 { return "" }
+    for k in 0..h.len { if !std.text.is_ascii_digit(h.byte(k)) { return "" } }
+    if !std.text.is_ascii_digit(m.byte(0)) || !std.text.is_ascii_digit(m.byte(1)) || m.byte(0) > '5' || (daemon.parse_int(h) ?? 99) > 23 { return "" }
+    if h.len == 1 { "0${h}:${m}" } else { "${h}:${m}" }
+}
+
+/// A trigger as it's given, checked. `old`: the same one as it was.
+fn clean_trigger(c: std.json.Cursor, was: Option<KeptTrigger>, fields: Vec<str>, now: f64) -> KeptTrigger needs { daemon.Here } fails { daemon.Said } {
+    let kind = if daemon.is_object(c) { daemon.text_at(c, "kind") } else { "" }
+    if kind != "schedule" && kind != "git_push" { fail wrong("a trigger is a schedule or a git push") }
+    let old: Option<KeptTrigger> = if was is .Some(o) { if o.kind == kind { was.clone() } else { .None } } else { .None }
+    let id = if old is .Some(o) { o.id.clone() } else { "" }
+    let out = KeptTrigger { id: if id != "" { id } else { short_id(daemon.text_at(c, "id")) }, kind: kind.clone() }
+    if kind == "schedule" {
+        let every = daemon.node_at(c, "every")
+        if every is .Some(v) { if daemon.as_text(v) == .Some("") { every = .None } }
+        if every is .Some(v) {
+            let n = whole_number(v)?
+            if n < EVERY_LEAST || n > EVERY_MOST { fail wrong("every is in minutes, ${EVERY_LEAST} at least and a month at most") }
+            out.every = .Some(n)
+        } else if given_text(c, "at") != "" {
+            let at = time_of_day(given_text(c, "at"))
+            if at == "" { fail wrong("at is a time of day, HH:MM") }
+            let days: Vec<i64> = []
+            if daemon.node_at(c, "days") is .Some(d) {
+                if daemon.kind_of(d) is .Array {
+                    let it = d
+                    while daemon.next_of(mut it) is .Some(x) { let n = whole_number(x)?; if n >= 0 && n < 7 && !days.any(|y| y == n) { days.push(n) } }
+                }
+                days.sort()
+            } else { days = [0, 1, 2, 3, 4, 5, 6] }
+            if days.len() == 0 { fail wrong("at needs a day to be on") }
+            out.at = .Some(at)
+            out.days = .Some(days)
+        } else { fail wrong("a schedule runs every so many minutes (every), or at a time of day (at)") }
+        let next = out.next_run(now)
+        if old is .Some(o) { if o.every == out.every && o.at == out.at && o.days == out.days && (o.next ?? 0.0) != 0.0 { next = o.next ?? 0.0 } }
+        out.next = .Some(next)
+    } else {
+        let repo = daemon.expand(daemon.trimmed(given_text(c, "repo")).to_owned())
+        if !repo.starts_with("/") { fail wrong("a git push trigger needs a repo: a folder on the host") }
+        let branch = given_text(c, "branch")
+        branch = if branch == "" { "main" } else { daemon.trimmed(branch).to_owned() }
+        if !valid_branch(branch) { fail wrong("not a branch's name") }
+        let poll = POLL_S
+        if daemon.node_at(c, "poll_s") is .Some(p) { if daemon.truthy(p) { poll = whole_number(p)? } }
+        out.poll_s = .Some(std.num.min(std.num.max(poll, POLL_LEAST), POLL_MOST))
+        if old is .Some(o) { if o.repo == .Some(repo.clone()) && o.branch == .Some(branch.clone()) && (o.seen ?? "") != "" { out.seen = o.seen.clone() } }
+        out.repo = .Some(repo)
+        out.branch = .Some(branch)
+    }
+    if daemon.node_at(c, "fills") is .Some(f) {
+        for (k, v) in texts_in(f, false).entries_cloned() { if fields.any(|n| n == k) { out.fills.insert(k.clone(), daemon.shorten(v, 80)) } }
+    }
+    if old is .Some(o) { if (o.fired ?? 0.0) != 0.0 { out.fired = o.fired } }
+    out
+}
+
+/// Texts whose appearance in a run's output stops it: a text or a list of them, each once.
+pub fn clean_stop_on(c: Option<std.json.Cursor>) -> Vec<str> fails { daemon.Said } {
+    let .Some(v) = c else { return [] }
+    let all: Vec<str> = []
+    let ok = true
+    match daemon.kind_of(v) {
+        .Null => return []
+        .Str => all.push(daemon.as_text(v) ?? "")
+        .Array => { let it = v; while daemon.next_of(mut it) is .Some(x) { if daemon.as_text(x) is .Some(t) { all.push(t) } else { ok = false } } }
+        _ => ok = false
+    }
+    if !ok || all.len() > STOP_ON_MOST || all.any(|t| t == "" || std.text.char_count(t) > STOP_ON_CHARS) { fail wrong(words.host_errors.stop_on_list("$STOP_ON_MOST", "$STOP_ON_CHARS")) }
+    let out: Vec<str> = []
+    for t in all { if !out.any(|o| o == t) { out.push(t.clone()) } }
+    out
+}
+
+fn flag_or(c: std.json.Cursor, key: str, other: bool) -> bool { if daemon.field(c, key) is .Some(v) { daemon.truthy(v) } else { other } }
+
+/// A task as it's to be kept, and its script if one was given ("" if not), from what's given and the one it replaces.
+pub fn clean_task(c: std.json.Cursor, was: Option<KeptTask>, now: f64) -> (KeptTask, str) needs { daemon.Here } fails { daemon.Said } {
+    let old = (was ?? KeptTask {}).clone()
+    let new = was is .None
+    let runtime = daemon.text_at(c, "runtime")
+    if runtime == "" { runtime = old.runtime.clone() } else if !one_of(runtime, ["python", "shell", "bot"]) { fail wrong("a task's runtime is python, shell or bot") }
+    let script = ""
+    if daemon.node_at(c, "script") is .Some(s) {
+        script = daemon.as_text(s) ?? ""
+        if daemon.trimmed(script).len == 0 { fail wrong("a task needs a script") }
+        if script.len > SCRIPT_MOST { fail wrong("its script is too long") }
+    } else if new { fail wrong("a task needs a script") }
+    let form: Vec<wire.TaskField> = []
+    let f = daemon.list_at(c, "form")
+    while daemon.next_of(mut f) is .Some(x) { if form.len() < FIELDS_MOST { form.push(clean_field(x)?) } }
+    let names: Vec<str> = []
+    for x in form { if names.any(|n| n == x.name) { fail wrong("two form fields have one name") }; names.push(x.name.clone()) }
+    let triggers: Vec<KeptTrigger> = []
+    let g = daemon.list_at(c, "triggers")
+    while daemon.next_of(mut g) is .Some(x) {
+        if triggers.len() == TRIGGERS_MOST { break }
+        let id = daemon.text_at(x, "id")
+        let same: Option<KeptTrigger> = if id == "" { .None } else if old.triggers.find_index(|t| t.id == id) is .Some(i) { .Some(old.triggers[i].clone()) } else { .None }
+        triggers.push(clean_trigger(x, same, names, now)?)
+    }
+    let variables = if daemon.node_at(c, "variables") is .Some(v) { clean_variables(v)? } else { old.variables.clone() }
+    let bindings = std.BTreeMap.new<str, wire.TaskBinding>()
+    if daemon.node_at(c, "bindings") is .Some(b) {
+        if daemon.is_object(b) { let it = b; while daemon.next_field(mut it) is .Some(x) { if clean_binding(x.value) is .Some(y) { bindings.insert(daemon.key_of(x), y) } } }
+    } else { bindings = old.bindings.clone() }
+    for k in bindings.keys_cloned() { if !variables.any(|v| v.name == k) { let _ = bindings.remove(k) } }
+    let name = daemon.shorten(std.text.join(daemon.words_of(given_text(c, "name")), " "), 80)
+    if name == "" {
+        name = old.name.clone()
+        if script != "" { let first = daemon.splitlines(daemon.trimmed(script).to_owned()); name = if first.len() > 0 { daemon.shorten(first[0], 40) } else { "" } }
+        if name == "" { name = "Task" }
+    }
+    let timeout = TIMEOUT_S
+    if (old.timeout_s ?? 0) != 0 { timeout = old.timeout_s ?? TIMEOUT_S }
+    if daemon.node_at(c, "timeout_s") is .Some(t) { if daemon.truthy(t) { timeout = whole_number(t)? } }
+    let out = KeptTask {
+        id: if old.id != "" { old.id.clone() } else { short_id(daemon.text_at(c, "id")) }, name, runtime, version: if script != "" { version_of(script) } else { old.version.clone() },
+        form, triggers, variables, bindings, notify_failure: flag_or(c, "notify_failure", flag_or(c, "fallback", if new { true } else { old.notify_failure })), notify_exit: flag_or(c, "notify_exit", old.notify_exit),
+        timeout_s: .Some(std.num.min(std.num.max(timeout, 10i64), TIMEOUT_MOST)), stop_on: if daemon.field(c, "stop_on") is .Some(s) { clean_stop_on(.Some(s))? } else { old.stop_on.clone() },
+        paused: daemon.truthy_at(c, "paused"),
+    }
+    // (going on after a pause: from now)
+    if old.paused && !out.paused { for i in 0..out.triggers.len() { if out.triggers[i].kind == "schedule" { let n = out.triggers[i].next_run(now); out.triggers[i].next = .Some(n) } } }
+    (out, script)
+}
+
+/// A task for a routine as an older host kept it: a Bot's prompt on a schedule. And its prompt.
+pub fn task_of_routine(c: std.json.Cursor, now: f64) -> (KeptTask, str) needs { std.sys.Clock } {
+    let id = daemon.text_at(c, "id")
+    if !daemon.is_id(id) { id = version_of(daemon.raw_of(c)) }
+    let t = KeptTrigger { id: "${daemon.shorten(id, 10)}-s", kind: "schedule", next: daemon.opt_num(c, "next") }
+    if daemon.truthy_at(c, "every") { t.every = daemon.opt_int(c, "every") }
+    else { let at = daemon.text_at(c, "at"); t.at = .Some(if at == "" { "09:00" } else { at }); t.days = .Some(ints_at(c, "days") ?? [0, 1, 2, 3, 4, 5, 6]) }
+    if t.next is .None { t.next = .Some(t.next_run(now)) }
+    let prompt = said_at(c, "prompt")
+    let name = given_text(c, "name")
+    (KeptTask { id, name: if name == "" { "Task" } else { name }, runtime: "bot", version: version_of(prompt), triggers: [t], notify_failure: false, timeout_s: .Some(TIMEOUT_S), paused: daemon.truthy_at(c, "paused") }, prompt)
+}
+
+// ---- a run's inputs
+
+/// What a run of a task is given: by hand, by its trigger's event, by the form's defaults; and what's still missing.
+pub fn fill(t: KeptTask, event: std.BTreeMap<str, str>, fills: std.BTreeMap<str, str>, given: Option<std.json.Cursor>) -> (Values, Vec<str>) fails { daemon.Said } {
+    let out = Values {}
+    let missing: Vec<str> = []
+    for f in t.form {
+        let v = ""
+        if given is .Some(c) { if daemon.field(c, f.name) is .Some(x) { v = daemon.raw_of(x) } }
+        if v == "" { if fills.get_cloned(f.name) is .Some(k) { if event.get_cloned(k) is .Some(x) { v = daemon.quoted(x) } } }
+        if v == "" { if event.get_cloned(f.name) is .Some(x) { v = daemon.quoted(x) } }
+        if v == "" { if f.r#default is .Some(d) { if d != "null" { v = d.clone() } } }
+        if v != "" { out.set(f.name, coerce(f, daemon.cursor(v))?) }
+        else if f.required == .Some(true) { missing.push(if (f.label ?? "") != "" { (f.label ?? "").clone() } else { f.name.clone() }) }
+        else { out.set(f.name, if f.r#type is .Bool { "false" } else { "\"\"" }) }
+    }
+    (out, missing)
+}
+
+/// An inline run's inputs: each named as a form field is; a list or an object as its JSON.
+pub fn loose(given: Option<std.json.Cursor>) -> Values {
+    let out = Values {}
+    let .Some(c) = given else { return out }
+    if !daemon.is_object(c) { return out }
+    let it = c
+    let n: u64 = 0
+    while daemon.next_field(mut it) is .Some(x) {
+        n += 1
+        if n > FIELDS_MOST { break }
+        let k = daemon.key_of(x)
+        if !field_name(k) { continue }
+        match daemon.kind_of(x.value) { .Str | .Number | .Bool => out.set(k, daemon.raw_of(x.value)), _ => out.set(k, daemon.quoted(daemon.shorten(daemon.raw_of(x.value), FIELD_TEXT_MOST))) }
+    }
+    out
+}
+
+/// A description as it's kept: its first line, trimmed and short; none if it's empty.
+pub fn described(text: str) -> Option<str> {
+    for l in daemon.splitlines(text) {
+        let t = daemon.trimmed(l).to_owned()
+        if t != "" { return .Some(if std.text.char_count(t) > 160 { "${daemon.trimmed(daemon.shorten(t, 160))}…" } else { t }) }
+    }
+    .None
+}

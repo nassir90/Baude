@@ -1,0 +1,582 @@
+/// Feedback's fixes, for an app with no gh of its own: the issues and where each stands (list), a fix's picture (shot),
+/// and what's done about one (merge, discard, reopen, reply, fix, stop). A fix's round is a program of its own,
+/// `baude-daemon fix KEY` (fix_round.blood), so it outlives the host starting again. All that runs gh or git is a job.
+namespace daemon.bots
+
+const PRIVATE_FEEDBACK: (str, str) = ("nassir90/Baude", "nassir90/BaudeInternal")
+const ISSUE_FIELDS: str = "number,title,body,state,stateReason,author,createdAt,updatedAt,url,comments"
+const PR_FIELDS: str = "number,title,state,isDraft,headRefName,headRefOid,isCrossRepository,url,mergedAt,updatedAt,closingIssuesReferences"
+/// After this long a round that never said it ended isn't going: its 45 minutes and five more.
+const STALE_S: f64 = 3000.0
+const ONGOING: [str; 5] = ["ready", "working", "open", "filed", "saved"]
+const FIX_STATES: [str; 6] = ["working", "ready", "failed", "stopped", "nochange", "discarded"]
+const FIX_HEADINGS: [str; 6] = ["In progress", "Ready for review", "Failed", "Stopped", "No change", "Fix discarded"]
+const SHOTS_BRANCH: str = "fix-shots"
+const MARK_OPENS: str = "<!-- baude-fix "
+const TEXT_END: str = "<!-- /baude-fix -->"
+/// GitHub's asked at most this often whether it's there, in seconds.
+const GH_CHECKED: f64 = 60.0
+
+/// What's been learnt of GitHub: a job has a copy, and gives it back.
+pub struct GhSeen {
+    pub at: f64 = 0.0
+    /// Where feedback's read from, "" where it can't be.
+    pub repo: str = ""
+    pub private_seen: Map<str, bool> = Map.new<str, bool>()
+    pub writes: Map<str, bool> = Map.new<str, bool>()
+}
+
+pub struct FixesJob {
+    pub who: daemon.Who
+    pub m: daemon.Message
+    pub on: daemon.deps.Where
+    /// The checkout fixes are made from ("" for none).
+    pub root: str
+    pub seen: GhSeen
+}
+
+/// Its answer, and the round to start before it's given.
+pub struct FixesGot { pub who: daemon.Who, pub line: str, pub seen: GhSeen, pub starts: str = "", pub reply: Option<str> = .None }
+
+/// A round's mark, in its comment: where it stands, which round, on which machine, its pictures.
+pub struct FixMark { pub state: str, pub round: i64, pub machine: Option<str> = .None, pub shots: Vec<FixShot> = [] }
+
+/// A round's pictures of one scene, each its path on the shots branch.
+pub struct FixShot { pub label: str = "", pub before: Option<str> = .None, pub after: Option<str> = .None }
+
+/// What's said on a fix's issue. Its mark is only read from one who may write there.
+pub struct FixSaid { pub author: str = "", pub at: f64 = 0.0, pub text: str = "", pub mark: Option<FixMark> = .None, pub trusted: bool = false }
+
+pub struct GhPull {
+    pub number: i64 = 0, pub state: str = "", pub draft: bool = false, pub head: str = "", pub sha: str = "", pub cross: bool = false, pub url: str = ""
+    pub merged: bool = false, pub updated: f64 = 0.0, pub closes: Vec<i64> = []
+}
+
+pub struct FixItem {
+    pub number: i64 = 0
+    /// Its issue: the number in the checkout's own repository, else NAME-NUMBER.
+    pub key: str = ""
+    pub location: str = ""
+    pub title: str = "", pub body: str = "", pub author: str = "", pub url: str = ""
+    pub created: f64 = 0.0, pub updated: f64 = 0.0
+    pub status: str = ""
+    pub thread: Vec<FixSaid> = []
+    pub rounds: i64 = 0
+    /// The round going: its machine, which, since when.
+    pub working: Option<(str, i64, f64)> = .None
+    pub here: bool = false
+    pub error: Option<str> = .None
+    pub pr: Option<GhPull> = .None
+}
+
+// ---- keys, marks and comments
+
+/// Whether a text names a fix: a number, or a repository's name, - and a number.
+pub fn is_fix_key(text: str) -> bool {
+    if all_digits(text) { return true }
+    let .Some(at) = daemon.last_place_of(text, "-") else { return false }
+    if at == 0 || !all_digits(text[at + 1..text.len]) || !std.text.is_ascii_alpha(text.byte(0)) { return false }
+    for i in 0..at { let b = text.byte(i); if !(std.text.is_ascii_alnum(b) || b == '_' || b == '.') { return false } }
+    true
+}
+
+fn fix_key(repo: str, number: i64, code: str) -> str {
+    if repo == code { return "${number}" }
+    let at = daemon.place_of(repo, "/")
+    "${if at is .Some(i) { repo[i + 1..repo.len].clone() } else { repo.clone() }}-${number}"
+}
+
+fn key_json(key: str) -> str { if all_digits(key) { key.clone() } else { daemon.quoted(key) } }
+
+/// A picture's path on the shots branch, KEY/ROUND/NAME.png: nothing else is read or shown.
+pub fn shot_path_ok(path: str) -> bool {
+    let parts = std.text.split(path, "/")
+    if parts.len() != 3 || !is_fix_key(parts[0]) || !all_digits(parts[1]) || !parts[2].ends_with(".png") || parts[2].len == 4 { return false }
+    for i in 0..parts[2].len - 4 { let b = parts[2].byte(i); if !(std.text.is_ascii_alnum(b) || b == '_' || b == '-') { return false } }
+    true
+}
+
+pub fn FixShot.write(s: FixShot) -> str {
+    let f = daemon.Fields.new()
+    f.text("label", s.label)
+    f.opt_text("before", s.before)
+    f.opt_text("after", s.after)
+    f.finish()
+}
+
+pub fn FixMark.write(m: FixMark) -> str {
+    let f = daemon.Fields.new()
+    f.text("state", m.state)
+    f.int("round", m.round)
+    if m.machine is .Some(at) { f.text("machine", at) }
+    if m.shots.len() > 0 { f.raw("shots", "[${std.text.join([s.write() for s in m.shots], ",")}]") }
+    f.finish()
+}
+
+/// The mark a comment carries; none if it has none that's right.
+pub fn mark_in(body: str) -> Option<FixMark> {
+    let start = daemon.place_of(body, "${MARK_OPENS}{")? + MARK_OPENS.len
+    let rest = body[start..body.len].clone()
+    let end = daemon.place_of(rest, "} -->")? + 1
+    let raw = rest[0..end].clone()
+    if !daemon.is_json(raw) { return .None }
+    let c = daemon.cursor(raw)
+    let state = daemon.opt_text(c, "state")?
+    if !FIX_STATES.any(|s| s == state) { return .None }
+    let round = daemon.opt_int(c, "round")?
+    let m = FixMark { state, round, machine: daemon.opt_text(c, "machine") }
+    let it = daemon.list_at(c, "shots")
+    while daemon.next_of(mut it) is .Some(x) {
+        let label = if daemon.node_at(x, "label") is .Some(l) { if daemon.truthy(l) { daemon.as_text(l) ?? daemon.raw_of(l) } else { "" } } else { "" }
+        m.shots.push(FixShot { label, before: shot_side(x, "before"), after: shot_side(x, "after") })
+    }
+    .Some(m)
+}
+
+fn shot_side(x: std.json.Cursor, side: str) -> Option<str> {
+    let path = daemon.opt_text(x, side)?
+    if shot_path_ok(path) { .Some(path) } else { .None }
+}
+
+/// What a comment says without its mark, its heading, and what follows its text (pictures, for who reads it on GitHub).
+pub fn comment_said(body: str) -> str {
+    let .Some(start) = daemon.place_of(body, "${MARK_OPENS}{") else { return daemon.trimmed(body).to_owned() }
+    let tail = body[start..body.len].clone()
+    let end = if daemon.place_of(tail, " -->") is .Some(e) { e + 4 } else { tail.len }
+    let rest = "${body[0..start]}${tail[end..tail.len]}"
+    if daemon.place_of(rest, TEXT_END) is .Some(at) { rest = rest[0..at].clone() }
+    rest = daemon.trimmed(rest).to_owned()
+    if rest.starts_with("### ") { rest = if daemon.place_of(rest, "\n") is .Some(at) { rest[at + 1..rest.len].clone() } else { "" } }
+    daemon.trimmed(rest).to_owned()
+}
+
+/// A round's comment: the mark, then for who reads it on GitHub a heading, its text and its pictures.
+pub fn round_comment(repo: str, text: str, m: FixMark) -> str {
+    // (a -- inside would end GitHub's comment there)
+    let heading = m.state.clone()
+    for i in 0..FIX_STATES.len { if FIX_STATES[i] == m.state { heading = FIX_HEADINGS[i].clone() } }
+    let lines: Vec<str> = ["${MARK_OPENS}${std.text.replace(m.write(), "--", "-\\u002d")} -->", "### ${heading}", "", daemon.trimmed(text).to_owned(), "", TEXT_END.clone()]
+    for s in m.shots {
+        lines.push("")
+        lines.push("**${s.label}**")
+        lines.push("")
+        lines.push("| Before | After |")
+        lines.push("|---|---|")
+        lines.push("| ${shot_cell(repo, "before", s.before)} | ${shot_cell(repo, "after", s.after)} |")
+    }
+    "${daemon.trimmed(std.text.join(lines, "\n"))}\n"
+}
+
+fn shot_cell(repo: str, side: str, path: Option<str>) -> str {
+    if path is .Some(p) { "![${side}](https://github.com/${repo}/blob/${SHOTS_BRANCH}/${p}?raw=true)" } else { "(none)" }
+}
+
+// ---- gh, git and what's kept on disk (jobs)
+
+/// gh, given a body on its input: whether it worked, and what it printed or its error.
+fn gh_does(on: daemon.deps.Where, args: Vec<str>, body: str, seconds: u64, feature: str) -> (bool, str) needs { daemon.Away } {
+    let .Some(gh) = daemon.machine.gh_path() else { return (false, no_gh(on, feature).text) }
+    let argv: Vec<str> = [gh]
+    for a in args { argv.push(a.clone()) }
+    let ran = try { daemon.run(daemon.Run { argv, input: .Some(body.clone()), seconds, env: ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"] })? } catch { e => return (false, daemon.os_text(e, "")) }
+    if ran.late { return (false, "Command '\"gh\"' timed out after ${seconds} seconds") }
+    let ok = ran.code == 0
+    (ok, daemon.trimmed(if ok || ran.err.len() == 0 { ran.text() } else { ran.said() }).to_owned())
+}
+
+pub fn must_gh(on: daemon.deps.Where, args: Vec<str>, body: str, seconds: u64) -> str needs { daemon.Away } fails { daemon.Said } {
+    let (ok, out) = gh_does(on, args, body, seconds, words.window.ongoing_feedback())
+    if ok { return out }
+    fail wrong(if out == "" { "gh ${args[0]} ${args[1]} failed" } else { out })
+}
+
+fn fixes_home() -> str needs { std.sys.Env } { daemon.join(daemon.xdg("XDG_DATA_HOME", ".local/share"), "baude/fixes") }
+pub fn fix_folder(key: str) -> str needs { std.sys.Env } { "${fixes_home()}/${key}" }
+
+/// A fix as this machine keeps it (fix.json): its round's `pid`, its last `error`, its agent's `session`.
+pub fn fix_kept(key: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_text("${fix_folder(key)}/fix.json")? } catch { _ => return "{}" }
+    if daemon.is_json(raw) && daemon.is_object(daemon.cursor(raw)) { raw } else { "{}" }
+}
+
+/// A field of it set (JSON), or taken away ("").
+pub fn keep_fix(key: str, set: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    let raw = fix_kept(key)
+    for s in set { raw = if s.1 == "" { daemon.without_field(raw, s.0) } else { daemon.set_field(raw, s.0, s.1) } }
+    try { let _ = daemon.write_whole("${fix_folder(key)}/fix.json", raw, 0, true)? } catch { e => std.sys.Stdio.eprintln("baude-server: fix ${key}: it couldn't be kept") }
+}
+
+/// Whether a round of its is running on this machine.
+fn runs_here(key: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let pid = daemon.int_at(daemon.cursor(fix_kept(key)), "pid")
+    if pid <= 1 { return false }
+    let ran = try { daemon.run(daemon.Run { argv: ["ps", "-p", "${pid}", "-o", "command="] })? } catch { _ => return false }
+    ran.code == 0 && (ran.text().contains(" fix ") || ran.text().contains("fixes.py"))
+}
+
+/// This machine as a mark names it.
+pub fn this_machine() -> str needs { daemon.Native } {
+    let name = daemon.hostname()
+    daemon.trimmed(if daemon.place_of(name, ".") is .Some(at) { name[0..at].clone() } else { name }).to_owned()
+}
+
+pub fn git_out(root: str, args: Vec<str>, uses: daemon.GitUse, seconds: u64) -> Option<daemon.RanHere> needs { Asks } {
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: root.clone(), args: args.clone(), uses: match uses { .Reads => .Reads, .Compares => .Compares, .Fetches => .Fetches }, seconds })? } catch { _ => return .None }
+    if ran.code == 0 && !ran.late { .Some(ran) } else { .None }
+}
+
+/// OWNER/NAME of the GitHub repository a checkout came from.
+pub fn code_repo(root: str) -> Option<str> needs { Asks } {
+    if root == "" { return .None }
+    daemon.machine.github_of(git_word(root, ["config", "--get", "remote.origin.url"]))
+}
+
+/// Where new feedback's filed: the private repository the checkout's has if gh shows it, else the checkout's own.
+pub fn filing_repo(on: daemon.deps.Where, root: str, mut seen: GhSeen) -> Option<str> needs { daemon.Away } {
+    let code = code_repo(root)?
+    if code != PRIVATE_FEEDBACK.0 { return .Some(code) }
+    let private = PRIVATE_FEEDBACK.1.clone()
+    let shown = if seen.private_seen.get_cloned(private) is .Some(s) { s } else {
+        let (ok, out) = gh_does(on, ["repo", "view", private.clone(), "--json", "name"], "", 20, words.window.ongoing_feedback())
+        if !ok && !out.contains("Could not resolve to a Repository") { return .None }
+        seen.private_seen.insert(private.clone(), ok)
+        ok
+    }
+    .Some(if shown { private } else { code })
+}
+
+/// Where feedback's read from, if gh's there and signed in ("" if not).
+fn feedback_repo(on: daemon.deps.Where, root: str, mut seen: GhSeen) -> str needs { daemon.Away } {
+    let now = daemon.now()
+    if seen.at > 0.0 && now - seen.at < GH_CHECKED { return seen.repo.clone() }
+    let found = ""
+    if daemon.machine.gh_path() is .Some(_) { found = (filing_repo(on, root, mut seen) ?? "").clone() }
+    if found != "" && !gh_does(on, ["api", "repos/${found}", "--silent"], "", 20, words.window.ongoing_feedback()).0 { found = "" }
+    seen.repo = found.clone()
+    seen.at = daemon.now()
+    found
+}
+
+fn may_write(on: daemon.deps.Where, repo: str, mut seen: GhSeen) -> bool needs { daemon.Away } {
+    if seen.writes.get_cloned(repo) is .Some(known) { return known }
+    let (ok, out) = gh_does(on, ["repo", "view", repo.clone(), "--json", "viewerPermission", "--jq", ".viewerPermission"], "", 20, words.window.ongoing_feedback())
+    if !ok { return false }
+    let may = std.text.upper(out)
+    let yes = ["ADMIN", "MAINTAIN", "WRITE"].any(|a| a == may)
+    seen.writes.insert(repo.clone(), yes)
+    yes
+}
+
+// ---- the list
+
+pub struct FixList { pub items: Vec<FixItem> = [], pub locations: Vec<str> = [] }
+
+fn when_of(c: std.json.Cursor, key: str) -> f64 { github_time(daemon.text_at(c, key)) ?? 0.0 }
+
+fn login_of(c: std.json.Cursor) -> str { if daemon.node_at(c, "author") is .Some(a) { daemon.text_at(a, "login") } else { "" } }
+
+pub fn GhPull.read(p: std.json.Cursor) -> GhPull {
+    let out = GhPull {
+        number: daemon.int_at(p, "number"), state: daemon.text_at(p, "state"), draft: daemon.flag_at(p, "isDraft"), head: daemon.text_at(p, "headRefName"), sha: daemon.text_at(p, "headRefOid"),
+        cross: daemon.flag_at(p, "isCrossRepository"), url: daemon.text_at(p, "url"), merged: daemon.text_at(p, "mergedAt") != "", updated: when_of(p, "updatedAt"),
+    }
+    let it = daemon.list_at(p, "closingIssuesReferences")
+    while daemon.next_of(mut it) is .Some(x) { out.closes.push(daemon.int_at(x, "number")) }
+    out
+}
+
+/// The pull request of a fix: an open one first, then a merged one, then the newest.
+pub fn pull_for(key: str, pulls: Vec<GhPull>) -> Option<GhPull> {
+    let best: Option<GhPull> = .None
+    for p in pulls {
+        if !((p.head == "fix/${key}" && !p.cross) || p.closes.any(|n| "${n}" == key)) { continue }
+        let better = if best is .Some(b) { let (x, y) = (pull_rank(p), pull_rank(b)); x > y || (x == y && p.updated > b.updated) } else { true }
+        if better { best = .Some(p.clone()) }
+    }
+    best
+}
+
+fn pull_rank(p: GhPull) -> i64 { if p.state == "OPEN" { 2 } else if p.state == "MERGED" { 1 } else { 0 } }
+
+/// Where an issue stands.
+pub fn fix_status(state: str, reason: str, pr: Option<GhPull>, working: bool) -> str {
+    let merged = (if pr is .Some(p) { p.merged } else { false }) && reason != "REOPENED"
+    if state == "CLOSED" { return if reason == "NOT_PLANNED" { "rejected" } else if merged { "merged" } else { "closed" } }
+    if merged { return "merged" }
+    if working { return "working" }
+    if pr is .Some(p) { if p.state == "OPEN" { return if p.draft { "working" } else { "ready" } } }
+    "open"
+}
+
+/// An issue as gh says it, with what this machine knows of it: `here` a round of its runs here, `me` this machine.
+pub fn FixItem.read(c: std.json.Cursor, pulls: Vec<GhPull>, key: str, location: str, here: bool, me: str, now: f64) -> FixItem {
+    let x = FixItem {
+        number: daemon.int_at(c, "number"), key: key.clone(), location: location.clone(), title: daemon.text_at(c, "title"), body: daemon.trimmed(daemon.text_at(c, "body")).to_owned(),
+        author: login_of(c), url: daemon.text_at(c, "url"), created: when_of(c, "createdAt"), updated: when_of(c, "updatedAt"), here,
+    }
+    // (rounds that began and haven't said how they ended, each its machine, its round, when)
+    let going: Vec<(Option<str>, i64, f64)> = []
+    let it = daemon.list_at(c, "comments")
+    while daemon.next_of(mut it) is .Some(s) {
+        let trusted = may_write_there(daemon.text_at(s, "authorAssociation"))
+        let body = daemon.text_at(s, "body")
+        let said = FixSaid { author: login_of(s), at: when_of(s, "createdAt"), text: comment_said(body), mark: if trusted { mark_in(body) } else { .None }, trusted }
+        if said.mark is .Some(m) {
+            if m.round > x.rounds { x.rounds = m.round }
+            let left: Vec<(Option<str>, i64, f64)> = []
+            for g in going { if !(g.0 == m.machine && g.1 == m.round) { left.push((g.0.clone(), g.1, g.2)) } }
+            if m.state == "working" { left.push((m.machine.clone(), m.round, said.at)) }
+            going = left
+        }
+        x.thread.push(said)
+    }
+    for g in going { if now - g.2 < STALE_S && (here || (g.0 ?? "") != me) { x.working = .Some(((g.0 ?? "").clone(), g.1, g.2)) } }
+    if x.working is .None && here { x.working = .Some((me.clone(), x.rounds + 1, now)) }
+    x.pr = pull_for(key, pulls)
+    x.status = fix_status(daemon.text_at(c, "state"), std.text.upper(daemon.text_at(c, "stateReason")), x.pr, x.working is .Some(_))
+    x
+}
+
+fn said_json(s: FixSaid) -> str {
+    let f = daemon.Fields.new()
+    f.text("author", s.author)
+    f.num("at", s.at)
+    f.text("text", s.text)
+    f.raw("mark", if s.mark is .Some(m) { m.write() } else { "null" })
+    f.flag("trusted", s.trusted)
+    f.finish()
+}
+
+pub fn FixItem.write(x: FixItem) -> str {
+    let f = daemon.Fields.new()
+    f.int("number", x.number)
+    f.raw("key", key_json(x.key))
+    f.text("issue_location", x.location)
+    f.text("title", x.title)
+    f.text("body", x.body)
+    f.text("author", x.author)
+    f.text("url", x.url)
+    f.num("created", x.created)
+    f.num("updated", x.updated)
+    f.text("status", x.status)
+    f.raw("thread", "[${std.text.join([said_json(s) for s in x.thread], ",")}]")
+    f.int("rounds", x.rounds)
+    if x.working is .Some(w) {
+        let g = daemon.Fields.new()
+        g.text("machine", w.0)
+        g.int("round", w.1)
+        g.num("at", w.2)
+        f.raw("working", g.finish())
+    } else { f.raw("working", "null") }
+    f.flag("here", x.here)
+    f.opt_text("error", x.error)
+    if x.pr is .Some(p) {
+        let g = daemon.Fields.new()
+        g.int("number", p.number)
+        g.text("url", p.url)
+        g.text("state", p.state)
+        g.text("head", p.head)
+        g.text("sha", p.sha)
+        g.flag("cross", p.cross)
+        f.raw("pr", g.finish())
+    } else { f.raw("pr", "null") }
+    f.finish()
+}
+
+fn gh_list(on: daemon.deps.Where, what: str, repo: str, fields: str) -> str needs { daemon.Away } fails { daemon.Said } {
+    let out = must_gh(on, [what.clone(), "list", "--repo", repo.clone(), "--state", "all", "--limit", "100", "--json", fields.clone()], "", 60)?
+    if out == "" { return "[]" }
+    if !daemon.is_json(out) || !(daemon.kind_of(daemon.cursor(out)) is .Array) { fail wrong("gh's answer isn't JSON") }
+    out
+}
+
+/// Every issue there and on the checkout's own repository, what's to be done first.
+pub fn load_fixes(on: daemon.deps.Where, root: str, target: str) -> FixList needs { daemon.Away } fails { daemon.Said } {
+    let code = (code_repo(root) ?? target).clone()
+    let out = FixList { locations: if code == target { [target.clone()] } else { [target.clone(), code.clone()] } }
+    let pulls: Vec<GhPull> = []
+    let listed = gh_list(on, "pr", code, PR_FIELDS)?
+    let ps = daemon.cursor(listed)
+    while daemon.next_of(mut ps) is .Some(p) { pulls.push(GhPull.read(p)) }
+    let me = this_machine()
+    let now = daemon.now()
+    for location in out.locations {
+        let issues = gh_list(on, "issue", location, ISSUE_FIELDS)?
+        let it = daemon.cursor(issues)
+        while daemon.next_of(mut it) is .Some(c) {
+            let key = fix_key(location, daemon.int_at(c, "number"), code)
+            let x = FixItem.read(c, pulls, key, location, runs_here(key), me, now)
+            x.error = daemon.opt_text(daemon.cursor(fix_kept(key)), "error")
+            out.items.push(x)
+        }
+    }
+    out.items.sort_by { (a: FixItem, b: FixItem) -> Ordering => fix_order(a, b) }
+    out
+}
+
+/// What's to be done first, then the newest.
+pub fn fix_order(a: FixItem, b: FixItem) -> Ordering {
+    let (x, y) = (ongoing_at(a.status), ongoing_at(b.status))
+    if x != y { std.Ord.cmp(x, y) } else if a.updated > b.updated { .Less } else if a.updated < b.updated { .Greater } else { .Equal }
+}
+
+fn ongoing_at(status: str) -> u64 { for i in 0..ONGOING.len { if ONGOING[i] == status { return i } }; ONGOING.len }
+
+// ---- what's asked
+
+/// The item a request names, as list gave it: as much of it as acting on it takes.
+fn item_given(m: daemon.Message) -> FixItem fails { daemon.Said } {
+    let no = "fixes needs the issue, as list gave it"
+    let .Some(c) = daemon.node_at(m.at(), "item") else { fail wrong(no) }
+    let .Some(number) = daemon.opt_int(c, "number") else { fail wrong(no) }
+    let key = "${number}"
+    if daemon.node_at(c, "key") is .Some(k) { key = daemon.as_text(k) ?? daemon.raw_of(k) }
+    if !is_fix_key(key) { fail wrong("not a fix: ${key}") }
+    let x = FixItem { number, key, location: daemon.text_at(c, "issue_location"), rounds: daemon.int_at(c, "rounds") }
+    if daemon.node_at(c, "pr") is .Some(p) { x.pr = .Some(GhPull { number: daemon.int_at(p, "number"), url: daemon.text_at(p, "url"), sha: daemon.text_at(p, "sha") }) }
+    x
+}
+
+pub fn drop_worktree(root: str, key: str) needs { daemon.Away } {
+    let src = "${fix_folder(key)}/src"
+    let _ = git_out(root, ["worktree", "remove", "--force", src.clone()], .Reads, 60)
+    try { std.sys.Fs.remove_tree(src)? } catch { _ => {} }
+    let _ = git_out(root, ["worktree", "prune"], .Reads, 60)
+}
+
+fn shot_bytes(root: str, path: str) -> Option<str> needs { daemon.Away } {
+    if !shot_path_ok(path) { return .None }
+    let kept = "${fixes_home()}/shots/${path}"
+    let have = try { std.enc.base64_str(std.sys.Fs.read(kept)?, .Standard) } catch { _ => "" }
+    if have != "" { return .Some(have) }
+    if root == "" { return .None }
+    let spec: Vec<str> = ["show", "origin/${SHOTS_BRANCH}:${path}"]
+    let got = git_out(root, spec, .Reads, 60)
+    if got is .None {
+        let _ = git_out(root, ["fetch", "--quiet", "origin", "+refs/heads/${SHOTS_BRANCH}:refs/remotes/origin/${SHOTS_BRANCH}"], .Fetches, 60)
+        got = git_out(root, spec, .Reads, 60)
+    }
+    let .Some(ran) = got else { return .None }
+    if ran.out.len() == 0 { return .None }
+    try { let _ = daemon.write_whole(kept, ran.out.view_of(), 0, false)? } catch { _ => {} }
+    .Some(std.enc.base64_str(ran.out.view_of(), .Standard))
+}
+
+fn fixes_reply(what: str) -> daemon.Fields { let f = daemon.Fields.op("fixes"); f.text("what", what); f }
+
+pub fn fixes_work(move job: FixesJob) -> FixesGot needs { daemon.Away } {
+    let what = daemon.text_at(job.m.at(), "what")
+    let got = FixesGot { who: job.who.clone(), line: "", seen: job.seen.clone() }
+    let f = fixes_reply(what)
+    try { fixes_do(job, what, mut f, mut got)? } catch { e => { f = fixes_reply(what); f.text("error", e.text) } }
+    got.line = f.finish()
+    got
+}
+
+fn fixes_do(job: FixesJob, what: str, mut f: daemon.Fields, mut got: FixesGot) needs { daemon.Away } fails { daemon.Said } {
+    let on = job.on.clone()
+    let found = feedback_repo(on, job.root, mut got.seen)
+    if what == "list" {
+        f.opt_text("repo", if found == "" { .None } else { .Some(found.clone()) })
+        let l = FixList {}
+        if found != "" { l = try { load_fixes(on, job.root, found)? } catch { e => { f.text("error", e.text); return } } }
+        let writes = found != ""
+        for r in l.locations { writes = writes && may_write(on, r, mut got.seen) }
+        let items = "[${std.text.join([x.write() for x in l.items], ",")}]"
+        f.raw("items", items)
+        f.flag("can_write", writes)
+        f.raw("locations", daemon.quoted_all(l.locations))
+        if found != "" {
+            let k = daemon.Fields.new()
+            k.raw("items", items)
+            k.flag("can_write", writes)
+            k.raw("locations", daemon.quoted_all(l.locations))
+            k.text("repo", found)
+            k.num("read", daemon.now())
+            try { let _ = daemon.write_whole("${fixes_home()}/issues.json", k.finish(), 0, false)? } catch { _ => {} }
+        }
+        return
+    }
+    if what == "shot" {
+        if shot_bytes(job.root, daemon.text_at(job.m.at(), "path")) is .Some(data) { f.text("data", data) } else { f.text("error", "no image") }
+        return
+    }
+    if !["merge", "discard", "reopen", "reply", "fix", "stop"].any(|a| a == what) { fail wrong("fixes doesn't take ${daemon.quoted(what)}") }
+    let x = item_given(job.m)?
+    if found == "" { fail wrong("GitHub isn't connected") }
+    let code = (code_repo(job.root) ?? found).clone()
+    let number = "${x.number}"
+    let location = if x.location == "" { found } else { x.location.clone() }
+    let pr = (x.pr ?? GhPull {}).clone()
+    let says: Vec<str> = ["issue", "comment", number.clone(), "--repo", location.clone(), "--body-file", "-"]
+    match what {
+        "merge" => {
+            let args: Vec<str> = ["pr", "merge", "${pr.number}", "--repo", code.clone(), "--merge", "--delete-branch"]
+            if pr.sha != "" { args.push("--match-head-commit"); args.push(pr.sha.clone()) }
+            let _ = must_gh(on, args, "", 120)?
+            drop_worktree(job.root, x.key)
+            // (a pull request closes only its own repository's issues)
+            if code != location {
+                let url = if pr.url == "" { "${code}#${pr.number}" } else { pr.url.clone() }
+                let _ = gh_does(on, ["issue", "close", number.clone(), "--repo", location.clone(), "--comment", "Merged: ${url}"], "", 60, words.window.ongoing_feedback())
+            }
+        }
+        "discard" => {
+            let _ = must_gh(on, ["pr", "close", "${pr.number}", "--repo", code.clone(), "--delete-branch", "--comment", "Discarded from Baude."], "", 120)?
+            let round = if x.rounds < 1 { 1i64 } else { x.rounds }
+            let _ = must_gh(on, says, round_comment(code, "", FixMark { state: "discarded", round, machine: .Some(this_machine()) }), 60)?
+            drop_worktree(job.root, x.key)
+        }
+        "reopen" => { let _ = must_gh(on, ["issue", "reopen", number.clone(), "--repo", location.clone()], "", 60)? }
+        "reply" => {
+            let said = daemon.trimmed(daemon.text_at(job.m.at(), "text")).to_owned()
+            if said == "" { fail wrong("reply needs its text") }
+            let _ = must_gh(on, says, said, 60)?
+            if !runs_here(x.key) { got.starts = x.key.clone(); got.reply = .Some(said) }
+        }
+        "fix" => { if !runs_here(x.key) { got.starts = x.key.clone() } }
+        _ => {
+            let pid = daemon.int_at(daemon.cursor(fix_kept(x.key)), "pid")
+            if pid > 1 && runs_here(x.key) { try { std.sys.Process.kill(pid.to_u64(), 15)? } catch { _ => {} } }
+        }
+    }
+}
+
+// ---- on the loop
+
+fn feedback_root(h: daemon.Host) -> str { let own = h.env("BAUDE_FIX_ROOT"); if own == "" { h.checkout.clone() } else { own } }
+
+fn gh_where(h: daemon.Host) -> daemon.deps.Where { daemon.deps.Where { vars: h.vars.clone(), home: h.env("HOME") } }
+
+fn fixes_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let _ = h.job("fixes", .Bots { work: .Fixes { job: FixesJob { who: who.clone(), m: m.clone(), on: gh_where(h), root: feedback_root(h), seen: h.bots.seen.clone() } } })
+}
+
+fn fixes_done(mut h: daemon.Host, got: FixesGot) needs { daemon.Here } {
+    h.bots.seen = got.seen.clone()
+    if got.starts == "" { return h.reply_line(got.who, got.line) }
+    // (its folder's there, and the round before's end forgotten, before it begins)
+    let _ = h.put_work("fixes", .Bots { work: .FixReady { got: got.clone() } })
+}
+
+/// Its folder made, on the writer: what went wrong, "" when it's there.
+fn fix_ready(got: FixesGot) -> str needs { daemon.Away } {
+    try { std.sys.Fs.make_dir_all(fix_folder(got.starts))? } catch { e => return daemon.os_text(e, "") }
+    keep_fix(got.starts, [("pid", ""), ("error", "")])
+    ""
+}
+
+fn fix_starts(mut h: daemon.Host, got: FixesGot, wrong: str) needs { daemon.Here } {
+    if wrong != "" { let f = daemon.Fields.op("fixes"); f.text("error", wrong); return h.reply_line(got.who, f.finish()) }
+    let key = got.starts.clone()
+    let argv: Vec<str> = [h.exe.clone(), "fix", key.clone()]
+    if got.reply is .Some(text) { argv.push("--reply=${text}") }
+    // (a session of its own: it outlives a host starting again onto a new version; it keeps its own pid)
+    let _ = h.child(.Bots, "fix ${key}", daemon.Command { argv, cwd: h.checkout.clone(), detached: true, err: .File { path: "${fix_folder(key)}/log" } })
+    h.reply_line(got.who, got.line)
+}
+
+/// A round that couldn't be started.
+fn fix_begun(mut h: daemon.Host, key: str, ev: daemon.Ev) {
+    if ev is .Failed { why } { let _ = h.put_work("fixes", .Bots { work: .KeepFix { key: key.clone(), why: why.clone() } }) }
+}

@@ -1,0 +1,167 @@
+/// What's read of a chat whole, on another thread: a page of its transcript, its subagents' files, who wrote to it, its size.
+namespace daemon.chats
+
+pub enum Reading {
+    Page { offset: Option<i64>, limit: Option<i64> }
+    /// `only`: the one of that name. `have`: what the asker has of each, `{name: [size, mtime]}` (JSON).
+    Subagents { only: Option<str>, metas: bool, have: str, limit: Option<i64> }
+    Senders { rev: i64 }
+    Size
+}
+
+/// The read a request asks for, `.None` for another request.
+fn reading_of(m: daemon.Message, rev: i64) -> Option<Reading> {
+    let c = m.at()
+    match m.op {
+        "transcript" => .Some(.Page { offset: daemon.opt_int(c, "offset"), limit: daemon.opt_int(c, "limit") }),
+        "subagents" => .Some(.Subagents { only: daemon.opt_text(c, "name"), metas: daemon.flag_at(c, "metas"), have: daemon.raw_at(c, "have"), limit: daemon.opt_int(c, "limit") }),
+        "senders" => .Some(.Senders { rev }),
+        "chat_size" => .Some(.Size),
+        _ => .None,
+    }
+}
+
+/// Its answer.
+fn Reading.answer(r: Reading, id: str, dir: str, finder: Finder) -> str needs { std.sys.Fs, daemon.Native } {
+    match r {
+        .Page { offset, limit } => "{\"op\":\"transcript\",\"session\":${daemon.quoted(id)},${read_page(finder.find(), offset, limit)}}",
+        .Subagents { only, metas, have, limit } => "{\"op\":\"subagents\",\"session\":${daemon.quoted(id)},${read_subagents(if finder is .Kept { .. } { .None } else { finder.find() }, only, metas, have, limit)}}",
+        .Senders { rev } => if kept_senders(dir, id) is .Some(s) { "{\"op\":\"senders\",\"session\":${daemon.quoted(id)},\"senders\":$s,\"rev\":$rev}" }
+            else { "{\"op\":\"error\",\"error\":\"its sender store couldn't be read: see the host's log\"}" },
+        .Size => {
+            let (bytes, messages, images) = chat_size(finder.find())
+            wire.ChatSizeReply { session: id.clone(), bytes: bytes.to_i64(), messages: messages.to_i64(), images: images.to_i64() }.write()
+        }
+    }
+}
+
+const PAGE: i64 = 1_048_576
+const LONGEST: u64 = 67_108_864
+
+pub struct Part { pub offset: u64 = 0, pub next: u64 = 0, pub size: u64 = 0, pub data: str = "" }
+
+/// How much is read at once, by what was asked for.
+fn page_size(limit: Option<i64>) -> u64 {
+    let want = limit ?? 0
+    if want == 0 { want = PAGE }
+    std.num.max<i64>(4_096, std.num.min<i64>(want, 16 * PAGE)).to_u64()
+}
+
+/// Whole lines of a file from an offset: a page's worth, or the one line that's longer than that.
+fn read_part(path: str, offset: Option<i64>, limit: Option<i64>) -> Part needs { std.sys.Fs } {
+    let none = Part {}
+    let asked = offset ?? 0
+    if asked < 0 { return none }
+    let size = try { daemon.stat_of(path)?.len } catch { _ => return none }
+    let from: u64 = if asked.to_u64() <= size { asked.to_u64() } else { 0 }
+    let chunk = page_size(limit)
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { _ => return none }
+    let got = std.bytes.Bytes.new()
+    let whole: u64 = 0
+    while got.len() < LONGEST {
+        let part = std.bytes.Bytes.with_capacity(chunk)
+        let n = try { std.sys.Fs.read_at(fd, from + got.len(), chunk, mut part)? } catch { _ => 0 }
+        if n == 0 { break }
+        let had = got.len()
+        got.push_bytes(part.view_of())
+        let at = got.len()
+        while at > had && got.view_of()[at - 1] != 10 { at -= 1 }
+        if at > had { whole = at; break }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { _ => {} }
+    Part { offset: from, next: from + whole, size, data: std.enc.base64_str(got.view_of()[0..whole], .Standard) }
+}
+
+pub fn read_page(path: Option<str>, offset: Option<i64>, limit: Option<i64>) -> str needs { std.sys.Fs } {
+    let p = if path is .Some(x) { read_part(x, offset, limit) } else { Part {} }
+    "\"offset\":${p.offset},\"next\":${p.next},\"size\":${p.size},\"data\":\"${p.data}\""
+}
+
+/// Its subagents' files, each from where the asker's copy ends: transcripts in whole lines, a meta.json whole when it's
+/// changed. Past `limit` the rest is said to be more.
+pub fn read_subagents(path: Option<str>, only: Option<str>, metas: bool, have: str, limit: Option<i64>) -> str needs { std.sys.Fs } {
+    let .Some(p) = path else { return "\"files\":[],\"more\":false" }
+    let room = page_size(limit).to_i64()
+    let files: Vec<str> = []
+    let more = false
+    // (picked from the folder's own list, so a name can't lead out of it)
+    for (name, st) in subagent_files(p) {
+        if only is .Some(o) { if o != name { continue } }
+        if metas && !name.ends_with(".meta.json") { continue }
+        let file = "${subagent_dir(p)}/${name}"
+        let had: Vec<str> = []
+        if daemon.node_at(daemon.cursor(if have == "" { "{}" } else { have }), name) is .Some(h) {
+            let it = h
+            while daemon.next_of(mut it) is .Some(x) { had.push(daemon.raw_of(x)) }
+        }
+        let offset: i64 = if had.len() > 0 { daemon.as_int(daemon.cursor(had[0])) ?? 0 } else { 0 }
+        if offset < 0 { offset = 0 }
+        let size = st.len.to_i64()
+        let lines = name.ends_with(".jsonl")
+        let same_time = had.len() > 1 && had[1] == "${st.modified.ns}"
+        let changed = offset != size || !lines && !same_time
+        if changed && room <= 0 { more = true; break }
+        if metas && !changed { continue }
+        let part = Part { offset: offset.to_u64(), next: offset.to_u64(), size: st.len }
+        if changed && lines {
+            let got = read_part(file, .Some(if offset < size { offset } else { 0 }), .Some(room))
+            room -= (got.next - got.offset).to_i64()
+            if got.data != "" && got.next < got.size { more = true }
+            part = Part { offset: got.offset, next: got.next, size: std.num.max<u64>(st.len, got.size), data: got.data }
+        } else if changed {
+            let bytes = try { std.sys.Fs.read(file)? } catch { _ => continue }
+            let n = std.num.min<u64>(bytes.len(), 16_777_216)
+            room -= n.to_i64()
+            part = Part { next: n, size: st.len, data: std.enc.base64_str(bytes.view_of()[0..n], .Standard) }
+        }
+        files.push("{\"name\":${daemon.quoted(name)},\"size\":${part.size},\"mtime\":${st.modified.ns},\"offset\":${part.offset},\"next\":${part.next},\"data\":\"${part.data}\"}")
+    }
+    "\"files\":[${std.text.join(files, ",")}],\"more\":${more}"
+}
+
+fn images_in(content: std.json.Cursor) -> u64 {
+    if !(daemon.kind_of(content) is .Array) { return 0 }
+    let n: u64 = 0
+    let it = content
+    while daemon.next_of(mut it) is .Some(b) {
+        if is_block(b, "image") { n += 1 }
+        if daemon.node_at(b, "content") is .Some(inner) { n += images_in(inner) }
+    }
+    n
+}
+
+/// Whether a user's line has something they sent: words that aren't the note beside a scaled picture, or a picture.
+fn sent_in(content: std.json.Cursor) -> bool {
+    if daemon.as_text(content) is .Some(t) { return !is_image_scale_note(t) }
+    if !(daemon.kind_of(content) is .Array) { return false }
+    let it = content
+    while daemon.next_of(mut it) is .Some(b) {
+        if is_block(b, "image") || is_block(b, "text") && !is_image_scale_note(daemon.text_at(b, "text")) { return true }
+    }
+    false
+}
+
+/// A transcript's size, its messages (each prompt sent and each reply), and the pictures in it.
+pub fn chat_size(path: Option<str>) -> (u64, u64, u64) needs { std.sys.Fs } {
+    let .Some(p) = path else { return (0, 0, 0) }
+    let bytes = try { daemon.stat_of(p)?.len } catch { _ => return (0, 0, 0) }
+    let lines = try { daemon.Lines.open(p, 0)? } catch { _ => return (bytes, 0, 0) }
+    let (messages, images): (u64, u64) = (0, 0)
+    let replies: std.BTreeMap<str, bool> = std.BTreeMap.new()
+    while lines.next_text() is .Some(line) {
+        if !line.contains("\"user\"") && !line.contains("\"assistant\"") { continue }
+        let c = daemon.cursor(line)
+        let kind = daemon.text_at(c, "type")
+        if kind != "user" && kind != "assistant" || daemon.truthy_at(c, "isMeta") || daemon.truthy_at(c, "turnCompanion") { continue }
+        let msg = daemon.node_at(c, "message")
+        let content: Option<std.json.Cursor> = if msg is .Some(x) { daemon.node_at(x, "content") } else { .None }
+        if content is .Some(x) { images += images_in(x) }
+        if kind == "assistant" {
+            let id = if msg is .Some(x) { daemon.text_at(x, "id") } else { "" }
+            if id == "" { id = daemon.text_at(c, "uuid") }
+            if !replies.contains(id) { messages += 1; replies.insert(id, true) }
+        } else if content is .Some(x) { if sent_in(x) { messages += 1 } }
+    }
+    lines.close()
+    (bytes, messages, images)
+}

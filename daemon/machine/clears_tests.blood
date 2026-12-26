@@ -1,0 +1,67 @@
+namespace daemon.machine
+
+fn put(mut c: Clears, text: str) -> str { std.text.from_utf8_lossy(c.take(text, true)) }
+
+test "a clear scrolls only the written rows" {
+    let c = Clears.new(5, 80)
+    assert put(mut c, "line1\r\nline2") == "line1\r\nline2"
+    assert put(mut c, "\x1b[H\x1b[2J") == "\x1b[2;1H\n\n\n\n\n\x1b[H\x1b[J"
+}
+
+test "a clear split across reads is held" {
+    let c = Clears.new(4, 80)
+    let _ = put(mut c, "hello")
+    assert put(mut c, "\x1b[H") == ""
+    assert c.holds()
+    assert put(mut c, "\x1b[2J") == "\x1b[1;1H\n\n\n\n\x1b[H\x1b[J"
+    assert !c.holds()
+}
+
+test "a held half is given as it was" {
+    let c = Clears.new(4, 80)
+    assert put(mut c, "\x1b[H") == ""
+    assert std.text.from_utf8_lossy(c.flush()) == "\x1b[H"
+    assert !c.holds()
+}
+
+test "the alternate screen's clears are left as they are" {
+    let c = Clears.new(5, 80)
+    let _ = put(mut c, "hi")
+    let _ = put(mut c, "\x1b[?1049h")
+    assert put(mut c, "\x1b[2J\x1b[H") == "\x1b[2J\x1b[H"
+    let _ = put(mut c, "\x1b[?1049l")
+    assert put(mut c, "\x1b[H\x1b[2J") == "\x1b[1;1H\n\n\n\n\n\x1b[H\x1b[J"
+}
+
+test "a clear either way round, then again at once" {
+    let c = Clears.new(24, 80)
+    let rows = std.text.repeat("\n", 24)
+    assert put(mut c, "$$ ls\r\na b\r\n$$ \x1b[H\x1b[2J") == "$$ ls\r\na b\r\n$$ \x1b[3;1H${rows}\x1b[H\x1b[J"
+    let out = put(mut c, "$$ \x1b[2J\x1b[H")
+    out.push(std.text.from_utf8_lossy(c.flush()))
+    assert out == "$$ \x1b[1;1H${rows}\x1b[H\x1b[J"
+}
+
+test "nothing written clears without newlines" {
+    let c = Clears.new(24, 80)
+    assert put(mut c, "\x1b[H\x1b[2J") == "\x1b[H\x1b[J"
+}
+
+test "a number past any screen moves to its edge" {
+    let c = Clears.new(4, 10)
+    let nines = std.text.repeat("9", 40)
+    for f in std.text.split("H f d G A B E F C D L M S T", " ") {
+        for _ in 0..3 {
+            let said = "\x1b[${nines};${nines}${f}"
+            assert put(mut c, said) == said
+        }
+    }
+    let _ = put(mut c, "\x1b[999999999999999999999Bx")
+    assert put(mut c, "\x1b[H\x1b[2J") == "\x1b[4;1H\n\n\n\n\x1b[H\x1b[J"
+}
+
+test "a size not known is a terminal's usual" {
+    let c = Clears.new(0, 0)
+    let _ = put(mut c, "x")
+    assert put(mut c, "\x1b[H\x1b[2J") == "\x1b[1;1H${std.text.repeat("\n", 24)}\x1b[H\x1b[J"
+}

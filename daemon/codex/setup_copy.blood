@@ -1,0 +1,343 @@
+/// A model's files on another host: where they are, and copied here in the background, by the mesh proxy's /files/. Ollama's
+/// are pulled by this machine's own Ollama, with the proxy as its registry. MLX's go into the Hugging Face cache, a piece at
+/// a time: each file written aside (<file>.part) and put in place once it's all there, one that's there already kept, a part
+/// carried on from where it stopped.
+namespace daemon.codex
+
+/// How much of a file's asked for at once: what's been asked for is held till it's written.
+const COPY_PIECE: u64 = 16_777_216
+const MEMBER_MS: u64 = 60_000
+/// The longest another host, or Ollama, goes quiet for as it sends one.
+const QUIET_MS: u64 = 600_000
+const PULL_MS: u64 = 604_800_000
+
+/// A copy that's going.
+pub struct Copying {
+    pub job: str, pub tag: str
+    pub of: ModelFiles
+    pub from: Elsewhere
+    /// The request that's out.
+    ask: u64 = 0
+    status: u64 = 0
+    got: std.bytes.Bytes
+    heard: u64 = 0
+    /// Where in the files it is: MLX's.
+    at: CopyAt = CopyAt {}
+    pull: Pull
+    /// What it's pulled as: Ollama's.
+    pulled: str = ""
+}
+
+/// Which file is next, from which byte, and the bytes of those before it.
+pub struct CopyAt { pub file: u64 = 0, pub from: u64 = 0, pub before: u64 = 0 }
+
+// ---- where they are, asked in a job
+
+/// A host by its id or its name; refused with those there are, if it isn't one or two have the name.
+pub fn host_named(all: Vec<Elsewhere>, host: str) -> Elsewhere fails { Refused } {
+    if all.find_index({ m => m.id == host }) is .Some(i) { return all[i].clone() }
+    let named = [m.clone() for m in all if std.text.lower(m.name) == std.text.lower(host)]
+    if named.len() == 1 { return named[0].clone() }
+    if named.len() > 1 { fail Refused { why: "two hosts are called $host: name one by its id, ${named[0].id} or ${named[1].id}" } }
+    if all.len() == 0 { fail Refused { why: "no host \"$host\" with models in the mesh (none is linked)" } }
+    let names: Vec<str> = [m.name.clone() for m in all]
+    fail Refused { why: "no host \"$host\" with models in the mesh: there's ${std.text.join(names, ", ")}" }
+}
+
+priv fn SetupPlace.is_here(p: SetupPlace, host: str) -> bool {
+    let low = std.text.lower(host)
+    if low == "" || low == "here" || low == "this machine" { return true }
+    p.me.any({ n => n != "" && std.text.lower(n) == low })
+}
+
+fn SetupPlace.where_is(p: SetupPlace, asked: std.json.Value) -> SetupReply needs { daemon.Away } fails { Refused } {
+    let (model, host) = (one_model(asked)?, asked_text(asked, "host"))
+    if p.is_here(host) { return said_only(files_said(p.files_of(model, daemon.js.text_in(asked, "kind"), .None)?, "this machine")) }
+    let from = host_named(p.hosts, host)?
+    said_only(files_said(p.files_of(model, daemon.js.text_in(asked, "kind"), .Some(from.clone()))?, from.name))
+}
+
+/// Where a model's files are, here or on another host: Ollama's looked for first, unless it's said whose it is.
+fn SetupPlace.files_of(p: SetupPlace, model: str, kind: str, on: Option<Elsewhere>) -> ModelFiles needs { daemon.Away } fails { Refused } {
+    let why: Vec<str> = []
+    for ollama in [true, false] {
+        if kind == "mlx" && ollama || kind == "ollama" && !ollama { continue }
+        let got: Result<std.json.Value, str> = try { .Ok(if on is .Some(m) { p.there(m, model, ollama)? } else { p.here_of(model, ollama)? }) } catch { Refused { why: w } => .Err(w) }
+        match got { .Ok(of) => return ModelFiles { ollama, of: of.clone() }, .Err(w) => why.push(w.clone()) }
+    }
+    let all = std.text.join(why, "; ")
+    fail Refused { why: if on is .Some(m) { "${m.name}: $all" } else { all } }
+}
+
+priv fn SetupPlace.here_of(p: SetupPlace, model: str, ollama: bool) -> std.json.Value needs { std.sys.Fs } fails { Refused } {
+    try { if ollama { p.here.ollama_where(model)? } else { mlx_said(model, p.here.mlx_here(model)?) } } catch { Missing { why } => fail Refused { why } }
+}
+
+priv fn SetupPlace.there(p: SetupPlace, m: Elsewhere, model: str, ollama: bool) -> std.json.Value needs { daemon.Away } fails { Refused } {
+    let n = ollama_name(model)
+    if ollama && n is .None { fail Refused { why: "$model isn't an Ollama model's name" } }
+    if !ollama && !is_repo(model) { fail Refused { why: "$model isn't a Hugging Face repo (org/name)" } }
+    let of = p.asked_of(m, if ollama { "/where/ollama/$model" } else { "/where/mlx/$model" })?
+    let name = daemon.js.text_in(of, if ollama { "name" } else { "repo" })
+    if if ollama { full_name(name) != full_name(model) } else { name != model } { fail Refused { why: "asked for $model, it answered with $name" } }
+    if !ollama { let n: u64 = 0; for f in each_in(of, "files") { n += size_in(f) }; daemon.js.put(mut of, "size", daemon.js.n(n)) }
+    of
+}
+
+/// An Ollama model's whole name, "" for what isn't one.
+priv fn full_name(name: str) -> str { if ollama_name(name) is .Some(n) { "${n.space}/${n.model}:${n.tag}" } else { "" } }
+
+priv fn is_repo(repo: str) -> bool { let p = repo.split("/"); p.len() == 2 && is_part(p[0]) && is_part(p[1]) }
+
+priv fn SetupPlace.asked_of(p: SetupPlace, m: Elsewhere, path: str) -> std.json.Value needs { daemon.Away } fails { Refused } {
+    if p.url == "" { fail Refused { why: NO_WAY } }
+    let a = daemon.fetch(daemon.Request { url: "${p.url}/files/${m.id}$path", headers: [("Authorization", "Bearer ${p.key}")], timeout_ms: MEMBER_MS, straight: true })
+    if a.failed != "" { fail Refused { why: a.failed } }
+    if a.status >= 400 { fail Refused { why: refused_as(a.text(), a.status) } }
+    daemon.js.message(a.text()) ?? fail Refused { why: "its answer couldn't be read" }
+}
+
+const NO_WAY: str = "this host has no way to the others in the mesh now (none with models is linked)"
+
+/// Why a host, or the proxy, said no.
+priv fn refused_as(text: str, status: u64) -> str {
+    let v = daemon.js.message(text) ?? nothing()
+    if daemon.js.opt_text(v, "error") is .Some(e) { return e }
+    let e = daemon.js.text_in(part(v, "error"), "message")
+    if e == "" { "HTTP $status" } else { e }
+}
+
+/// A model of another host's to be copied here, once its user's said yes.
+fn SetupPlace.copy_asked(p: SetupPlace, asked: std.json.Value, mut then: SetupThen) -> SetupReply needs { daemon.Away } fails { Refused } {
+    let model = one_model(asked)?
+    let from = host_named(p.hosts, asked_text(asked, "host"))?
+    let of = p.files_of(model, daemon.js.text_in(asked, "kind"), .Some(from.clone()))?
+    let known = of.name()
+    let doing: SetupDoing = .Copy { model: known.clone(), host: from.name.clone(), member: from.id.clone() }
+    if p.jobs.any({ j => j.doing == doing && j.going() }) { return already_copied(known, from.name) }
+    let with: Vec<(str, daemon.copy.Arg)> = [("model", daemon.copy.text(known)), ("size", daemon.copy.text(gigabytes(of.size()))), ("host", daemon.copy.text(from.name))]
+    let key = "meta_asks.copy_mlx"
+    if of.ollama {
+        let n = ollama_name(known) ?? fail Refused { why: "\"$known\" isn't an Ollama model's name" }
+        if n.space != "library" { fail Refused { why: "$known isn't one of Ollama's library models: only those come through the mesh as yet (model_files says where its files are, to copy by hand)" } }
+        key = "meta_asks.copy_ollama"
+        if p.ollama_models()?.any({ m => m.0 == known }) { key = "meta_asks.copy_ollama_replacing"; with.push(("name", daemon.copy.text(known))) }
+    } else {
+        with.push(("hub", daemon.copy.text(p.here.hub())))
+        let bad = not_to_write(of.of)
+        if bad != "" { fail Refused { why: bad } }
+    }
+    if unagreed(asked_text(asked, "agreed"), daemon.copy.say_with(key, with), "common.copy", "${from.id}\n${daemon.js.line_of(of.of)}") is .Some(ask) { return ask }
+    then = .Copy { of, from }
+    SetupReply {}
+}
+
+priv fn already_copied(known: str, host: str) -> SetupReply { said_only("$known is being copied from $host already: local_models says how it's going.") }
+
+/// Why what another host says a model's made of can't be written here, "" when it can.
+pub fn not_to_write(of: std.json.Value) -> str {
+    let (repo, revision) = (daemon.js.text_in(of, "repo"), daemon.js.text_in(of, "revision"))
+    if !is_repo(repo) || !is_part(revision) { return "\"$repo\" at \"$revision\" isn't a model to write here" }
+    let files = each_in(of, "files")
+    for f in files {
+        let name = daemon.js.text_in(f, "name")
+        if !is_model_file(name) || name.split("/").any({ p => p == "." || p == ".." }) || name.ends_with(".part") || daemon.js.int_in(f, "size") < 0 { return "\"$name\" isn't a file to write here" }
+    }
+    if files.len() == 0 { "$repo has no files there" } else { "" }
+}
+
+// ---- copied, on the host's loop: a request out, what it gave written in a job, the next
+
+/// A copy agreed to is begun.
+fn copy_begun(mut h: daemon.Host, move of: ModelFiles, from: Elsewhere) -> SetupReply needs { daemon.Here } {
+    let known = of.name()
+    let id = begin_setup(mut h.codex.jobs, daemon.new_id(), .Copy { model: known.clone(), host: from.name.clone(), member: from.id.clone() }, of.size())
+    if id == "" { return already_copied(known, from.name) }
+    let tag = "copy $id"
+    let c = Copying { job: id.clone(), tag: tag.clone(), pull: Pull { agreed: of.size() }, of: move of, from: from.clone(), got: std.bytes.Bytes.new() }
+    let pulls = c.of.ollama
+    if pulls { c.pulled = daemon.mesh.pulled_name(h.mesh.proxy, from.id, known) }
+    h.codex.copying.push(move c)
+    if pulls { pull_asked(mut h, tag) } else { copy_step(mut h, tag, []) }
+    SetupReply { id, said: "Copying $known in the background; you're told when it's done (local_models says how it's going)." }
+}
+
+priv fn copying(h: daemon.Host, tag: str) -> Option<u64> { h.codex.copying.find_index({ c => c.tag == tag }) }
+
+priv fn copy_over(mut h: daemon.Host, tag: str, why: str, said: str) needs { daemon.Here } {
+    let at = copying(h, tag) ?? return
+    let id = h.codex.copying[at].job.clone()
+    h.codex.copying.retain { c => c.tag != tag }
+    setup_over(mut h, id, if why == "" { .Done { said: said.clone() } } else { .Failed { why: why.clone() } })
+}
+
+priv fn pull_asked(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    let at = copying(h, tag) ?? return
+    if h.mesh.proxy.url == "" { return copy_over(mut h, tag, NO_WAY, "") }
+    let url = daemon.accounts.ollama_at(h)
+    let body = daemon.js.line_of(daemon.js.obj([("model", daemon.js.s(h.codex.copying[at].pulled)), ("insecure", daemon.js.b(true)), ("stream", daemon.js.b(true))]))
+    let r = daemon.Request { method: "POST", url: "$url/api/pull", headers: [("Content-Type", "application/json")], body: daemon.accounts.bytes_of(body), timeout_ms: PULL_MS, most: std.u64.MAX, stream: true, straight: true }
+    h.codex.copying[at].heard = h.mono
+    let ask = h.http(.Codex, tag, r)
+    h.codex.copying[at].ask = ask
+}
+
+/// What came of the last piece written, and where it's to go on from found.
+priv fn copy_step(mut h: daemon.Host, tag: str, move bytes: Vec<u8>) needs { daemon.Here } {
+    let at = copying(h, tag) ?? return
+    let hub = Where { vars: h.vars.clone(), home: h.home.clone() }.hub()
+    let _ = h.job(tag, .Codex { work: .CopyStep { hub, of: h.codex.copying[at].of.of.clone(), at: h.codex.copying[at].at.clone(), bytes } })
+}
+
+/// It's written so far: the next piece asked for.
+pub fn copy_next(mut h: daemon.Host, tag: str, move next: CopyAt) needs { daemon.Here } {
+    let at = copying(h, tag) ?? return
+    let id = h.codex.copying[at].job.clone()
+    if h.codex.jobs.find_index({ j => j.id == id }) is .Some(i) { h.codex.jobs[i].done = next.before + next.from }
+    let files = files_in_order(h.codex.copying[at].of.of)
+    let (name, size) = files.get_cloned(next.file) ?? return copy_over(mut h, tag, "it stopped short", "")
+    if h.mesh.proxy.url == "" { return copy_over(mut h, tag, NO_WAY, "") }
+    let url = "${h.mesh.proxy.url[0..h.mesh.proxy.url.len - 5]}/files/${h.codex.copying[at].from.id}/mlx/${daemon.js.text_in(h.codex.copying[at].of.of, "repo")}/${std.text.replace(name, " ", "%20")}"
+    let left = size - next.from
+    let last = next.from + (if left < COPY_PIECE { left } else { COPY_PIECE }) - 1
+    let headers: Vec<(str, str)> = [("Authorization", "Bearer ${h.mesh.proxy.key}"), ("Range", "bytes=${next.from}-$last")]
+    h.codex.copying[at].at = move next
+    h.codex.copying[at].status = 0
+    h.codex.copying[at].got = std.bytes.Bytes.new()
+    h.codex.copying[at].heard = h.mono
+    let ask = h.http(.Codex, tag, daemon.Request { url, headers, timeout_ms: QUIET_MS, most: COPY_PIECE + 1, stream: true, straight: true })
+    h.codex.copying[at].ask = ask
+}
+
+/// What a copy's request says as it comes.
+pub fn copy_heard(mut h: daemon.Host, tag: str, status: u64, bytes: [u8]) {
+    let at = copying(h, tag) ?? return
+    h.codex.copying[at].heard = h.mono
+    if status > 0 { h.codex.copying[at].status = status }
+    if h.codex.copying[at].of.ollama && h.codex.copying[at].status < 400 {
+        h.codex.copying[at].pull.take(bytes)
+        let id = h.codex.copying[at].job.clone()
+        let done = h.codex.copying[at].pull.done()
+        if h.codex.jobs.find_index({ j => j.id == id }) is .Some(i) { h.codex.jobs[i].done = done }
+    } else { h.codex.copying[at].got.push_bytes(bytes) }
+}
+
+/// A copy's request is over.
+pub fn copy_answered(mut h: daemon.Host, tag: str, a: daemon.Answer) needs { daemon.Here } {
+    // (without a curl it all comes at the end)
+    copy_heard(mut h, tag, a.status, a.body.view_of())
+    let at = copying(h, tag) ?? return
+    h.codex.copying[at].ask = 0
+    let status = h.codex.copying[at].status
+    let text = if status >= 400 { std.text.from_utf8_lossy(h.codex.copying[at].got.view_of()) } else { "" }
+    let why = if a.failed != "" { a.failed.clone() } else if status >= 400 { refused_as(text, status) } else { "" }
+    if h.codex.copying[at].of.ollama {
+        h.codex.copying[at].pull.take(b"\n")
+        // (stopped here for sending too much: that's why it was cut short)
+        let ended = h.codex.copying[at].pull.ended()
+        if why == "" || h.codex.copying[at].pull.why != "" { why = ended }
+        let url = daemon.accounts.ollama_at(h)
+        let _ = h.job(tag, .Codex { work: .NamePulled { url, pulled: h.codex.copying[at].pulled.clone(), name: h.codex.copying[at].of.name(), why } })
+        return
+    }
+    let next = h.codex.copying[at].at.clone()
+    if why == "" && status != 206 && next.from > 0 { why = "it sent a file from its start where the rest was asked for" }
+    if why == "" && h.codex.copying[at].got.len() == 0 { why = "nothing came of ${file_of(h.codex.copying[at].of.of, next.file)}" }
+    if why != "" { return copy_over(mut h, tag, why, "") }
+    let bytes = h.codex.copying[at].got.view_of().to_vec()
+    h.codex.copying[at].got = std.bytes.Bytes.new()
+    copy_step(mut h, tag, move bytes)
+}
+
+/// All of it's here, or it isn't to be (`why`). `at`: where it is, or by what name.
+pub fn copy_ended(mut h: daemon.Host, tag: str, at: str, why: str) needs { daemon.Here } {
+    let i = copying(h, tag) ?? return
+    let (name, host, ollama) = (h.codex.copying[i].of.name(), h.codex.copying[i].from.name.clone(), h.codex.copying[i].of.ollama)
+    copy_over(mut h, tag, why, "Copied $name from $host: ${if ollama { "Ollama has it as $at." } else { "it's in $at, and listed among MLX's models." }}")
+}
+
+/// Those that send too much, or have said nothing for too long, stopped.
+pub fn look_at_copies(mut h: daemon.Host) needs { daemon.Here } {
+    for (tag, ask, quiet, over) in [(c.tag.clone(), c.ask, h.mono - c.heard > QUIET_MS, c.pull.why != "") for c in h.codex.copying if c.ask != 0] {
+        if !quiet && !over { continue }
+        h.end(ask)
+        // (what's let go of says nothing more)
+        copy_answered(mut h, tag, daemon.Answer { failed: "it went quiet" })
+    }
+}
+
+// ---- in a job
+
+/// The files in the order they're copied in, each with its size: config.json last, as without it a folder isn't a model's, so
+/// one that's half there is never listed.
+fn files_in_order(of: std.json.Value) -> Vec<(str, u64)> {
+    let (first, last): (Vec<(str, u64)>, Vec<(str, u64)>) = ([], [])
+    for f in each_in(of, "files") { let one = (daemon.js.text_in(f, "name"), size_in(f)); if one.0 == "config.json" { last.push(one) } else { first.push(one) } }
+    for f in last { first.push(f.clone()) }
+    first
+}
+
+priv fn file_of(of: std.json.Value, at: u64) -> str { (files_in_order(of).get_cloned(at) ?? ("the model", 0)).0 }
+
+/// A piece written where it goes, and the files past it that are here already passed over: what's to be asked for next, or
+/// that it's all here.
+pub fn copy_written(hub: str, of: std.json.Value, at: CopyAt, bytes: [u8]) -> Got needs { daemon.Away } {
+    let bad = not_to_write(of)
+    if bad != "" { return .CopyEnded { at: "", why: bad } }
+    let on = hub.clone()
+    try { copied_on(hub, of, at, bytes, mut on)? } catch { e => .CopyEnded { at: "", why: daemon.os_text(e, on) } }
+}
+
+/// `on`: the file it's at, for what's said if the disk won't.
+priv fn copied_on(hub: str, of: std.json.Value, at: CopyAt, bytes: [u8], mut on: str) -> Got needs { daemon.Away } fails { std.sys.IoError } {
+    let revision = daemon.js.text_in(of, "revision")
+    let root = daemon.join(hub, "models--${std.text.replace(daemon.js.text_in(of, "repo"), "/", "--")}")
+    let snap = "$root/snapshots/$revision"
+    let files = files_in_order(of)
+    let next = at.clone()
+    if bytes.len > 0 {
+        let (name, size) = files.get_cloned(next.file) ?? return .CopyEnded { at: "", why: "it stopped short" }
+        if next.from + bytes.len > size { return .CopyEnded { at: "", why: "$name is more than the $size bytes it was said to be" } }
+        let to = "$snap/$name"
+        on = "$to.part"
+        let fd = std.sys.Fs.open(on, if next.from == 0 { .Truncate } else { .Append })?
+        let put: Result<(), std.sys.IoError> = try { std.sys.Fs.write_all(fd, bytes)?; .Ok(()) } catch { e => .Err(e) }
+        std.sys.Fs.close(move fd)?
+        if put is .Err(e) { fail e }
+        next.from += bytes.len
+        if next.from < size { return .CopyNext { at: next } }
+        std.sys.Fs.rename(on, to)?
+        next = CopyAt { file: next.file + 1, before: next.before + size }
+    }
+    while next.file < files.len() {
+        let (name, size) = files[next.file].clone()
+        let to = "$snap/$name"
+        on = to.clone()
+        if daemon.is_file(to) && std.sys.Fs.stat(to)?.len == size { next = CopyAt { file: next.file + 1, before: next.before + size }; continue }
+        std.sys.Fs.make_dir_all(daemon.parent(to))?
+        if size == 0 { std.sys.write_text(to, "")?; next = CopyAt { file: next.file + 1, before: next.before }; continue }
+        let aside = "$to.part"
+        let had = if daemon.is_file(aside) { std.sys.Fs.stat(aside)?.len } else { 0 }
+        return .CopyNext { at: CopyAt { file: next.file, from: if had < size { had } else { 0 }, before: next.before } }
+    }
+    // (refs/main names it, unless it names another that's here)
+    let main = "$root/refs/main"
+    on = main.clone()
+    if !daemon.is_file(main) || (hub_snapshot(root) ?? snap) == snap {
+        std.sys.Fs.make_dir_all("$root/refs")?
+        std.sys.write_text(main, revision)?
+    }
+    .CopyEnded { at: snap, why: "" }
+}
+
+/// What Ollama pulled named as it's named there, and the name it was pulled by taken off: the copy keeps its blobs, and a
+/// pull cut short keeps what it had for the next. `why`: the pull's own end.
+pub fn pulled_named(url: str, pulled: str, name: str, why: str) -> Got needs { daemon.Away } {
+    let end = why.clone()
+    if end == "" {
+        let body = daemon.js.line_of(daemon.js.obj([("source", daemon.js.s(pulled)), ("destination", daemon.js.s(name))]))
+        end = why_refused(daemon.accounts.ask_json("$url/api/copy", body, "", MEMBER_MS))
+    }
+    let _ = ollama_removed(url, pulled)
+    .CopyEnded { at: name.clone(), why: end }
+}

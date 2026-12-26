@@ -1,0 +1,34 @@
+/// A plan's usage read without a turn, for the accounts' part.
+namespace daemon.codex
+
+pub enum UsageRead {
+    /// It has none: an API key, or no codex.
+    None
+    SignedOut
+    Failed { why: str }
+    Limits { limits: Vec<daemon.accounts.Limit> }
+}
+
+/// A Codex account's: `vars` as `codex_environment` gives them, `codex_home` its own folder ("" for the CLI's own sign-in).
+pub fn codex_usage(vars: Map<str, str>, home: str, codex_home: str) -> UsageRead needs { daemon.Away } {
+    let env = if codex_home.len > 0 { env_and(vars, [("CODEX_HOME", codex_home.clone())]) } else { vars.clone() }
+    let own = env.get("CODEX_HOME") ?? ""
+    let server = AppServer { exe: codex_exe(vars, home), profile: codex_home.clone(), home: if own.len > 0 { own } else { daemon.join(home, ".codex") }, env }
+    try {
+        let said = read_limits(server, 20)?
+        if said is .Some(l) {
+            let text = daemon.js.line_of(l)
+            let limits = daemon.accounts.codex_limits(std.json.Cursor.new(text))
+            if limits.len() == 0 { .None } else { .Limits { limits } }
+        } else { .None }
+    } catch {
+        NoLimits.SignedOut => .SignedOut,
+        NoLimits.Failed { why } => .Failed { why },
+    }
+}
+
+/// Its own sign-in looked at, if it's a while since it was: what the accounts are answered with has whether it's signed in.
+pub fn look_at_agy_cli(mut h: daemon.Host) needs { daemon.Here } { if h.codex.agy.len > 0 { let _ = agy_catalog(mut h, "") } }
+
+/// agy's own sign-in: whether it's signed in, and whether the first look hasn't answered yet.
+pub fn agy_cli(h: daemon.Host) -> (bool, bool) { (h.codex.agy_signed_in, h.codex.agy.len > 0 && !h.codex.agy_checked) }

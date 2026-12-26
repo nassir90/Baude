@@ -1,0 +1,47 @@
+/// Why what's been sent to a chat waits: whoever wrote it may not write there any more, or not with what it asks.
+namespace daemon.chats
+
+fn needs_level(l: daemon.core.Level) -> str { words.agent_access.required(l.title()) }
+
+/// A member as a person would know it: by its name, with its id where another has the same.
+fn member_said(h: daemon.Host, w: Writer) -> str {
+    let .Member { by } = w else { return words.agent_access.unknown_member() }
+    let short = daemon.shorten(by.id, 8)
+    let .Some(name) = daemon.mesh.member_label(h, by.id) else { return words.agent_access.departed(short) }
+    if name.1 { "“${name.0}” (${short})" } else { "“${name.0}”" }
+}
+
+/// Answers in the Inbox that wait: whose they are.
+fn answers_held(h: daemon.Host, id: str) -> str {
+    let all = daemon.bots.held_for(h, id)
+    if all.len() == 0 { return "" }
+    let first = all[0].1
+    if all.len() == 1 && all[0].0 == .Nobody { return words.agent_access.inbox(needs_level(first)) }
+    let why = if all.any(|w| w.1 != first) { words.agent_access.mixed() } else { needs_level(first) }
+    let one = member_said(h, all[0].0)
+    if all.len() == 1 { return words.agent_access.inbox_member(one, why) }
+    let two = member_said(h, all[1].0)
+    if all.len() == 2 { return words.agent_access.inbox_pair(one, two, why) }
+    if all.len() == 3 { return words.agent_access.inbox_three(one, two, why) }
+    words.agent_access.inbox_group(one, two, "${all.len() - 2}", why)
+}
+
+/// `delivery_hold`: none when nothing waits for access.
+priv fn delivery_hold(h: daemon.Host, c: Chat) -> Option<str> {
+    let out: Vec<str> = []
+    for t in c.meta.queued().turns {
+        let l = queue_lacks(h, c.meta, t.id)
+        if l != .None { out.push(words.agent_access.queue(needs_level(l))); break }
+    }
+    let answers = answers_held(h, c.meta.id)
+    if answers != "" { out.push(answers) }
+    for r in c.meta.reports {
+        let l = (r.writer ?? .Nobody).lacks(h, c.meta.id, false)
+        if l != .None { out.push(words.agent_access.report(needs_level(l))); break }
+    }
+    if c.meta.autofix != "" && c.meta.autofix != "null" {
+        let l = daemon.bots.autofix_lacks(h, c.meta.id)
+        if l != .None { out.push(words.agent_access.autofix(needs_level(l))) }
+    }
+    if out.len() > 0 { .Some(std.text.join(out, ". ")) } else { .None }
+}

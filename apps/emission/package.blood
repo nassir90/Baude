@@ -1,0 +1,22 @@
+/// Emission's browser for Claude's tools: the host starts `emission --agent --bot ID` out of sight, and each request is a line on the profile's socket.
+/// The pages are the desktop shell's own (desktop/native/web.m), in a window nobody sees.
+Package {
+    name: "emission"
+    entry: "emission.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
+    deps: [
+        Dep { name: "client", source: .Path { path: "../../client" } },
+        Dep { name: "wire", source: .Path { path: "../../wire" } },
+        Dep { name: "words", source: .Path { path: "../../words" } },
+        Dep { name: "browsers", source: .Path { path: "../../browsers" }, caps: [.Env, .Fs] },
+    ]
+    ffi: Ffi {
+        symbols: ["emission_*", "getuid", "getpid"]
+        macos: Link {
+            c_sources: ["native/agent.m"]
+            include_dirs: ["native"]
+            c_flags: ["-fobjc-arc"]
+            frameworks: ["AppKit", "Foundation", "QuartzCore", "WebKit", "ImageIO", "CoreGraphics", "Network", "UniformTypeIdentifiers"]
+        }
+    }
+}

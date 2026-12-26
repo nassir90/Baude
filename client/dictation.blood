@@ -1,0 +1,539 @@
+/// Speaking into a box: what a held Space means, how the words heard go into the box beside what's typed, when they're sent, and the
+/// last words following a message out. Told the time and what was heard: it opens no microphone, and asks for what's needed in `Ears.out`.
+namespace client
+
+/// How long Space is held for each (schema/tokens dictation.hold), in ms.
+pub const HOLD_DICTATE: u64 = 190
+pub const HOLD_CALL: u64 = 850
+pub const HOLD_CONFIGURE: u64 = 1650
+const HOLD_ABANDON: u64 = 4000
+/// Space held while dictating: from here on, letting it go sends.
+pub const HOLD_SEND: u64 = 450
+/// The silence that ends a phrase, waited out before its words come.
+pub const PAUSE: u64 = 720
+const SEND_FINISHED: u64 = 5000
+const SEND_UNSURE: u64 = 8000
+const SEND_UNFINISHED: u64 = 12000
+const GROWS: f32 = 170.0
+const SHRINKS: f32 = 120.0
+/// How long the last words of something stopped may take.
+const DRAIN: u64 = 90000
+/// How long a message waits for a recogniser that has captioned its last words and gone quiet: it's sent as captioned.
+const CAPTIONED: u64 = 10000
+const CAPTION_STAYS: u64 = 4000
+const LATE: str = "Dictation timed out waiting for the last words"
+
+@derive(Copy, Eq, Show)
+pub enum Tier { Tap, Dictate, Call, Configure }
+
+fn tier_of(ms: u64) -> Tier { if ms >= HOLD_CONFIGURE { .Configure } else if ms >= HOLD_CALL { .Call } else if ms >= HOLD_DICTATE { .Dictate } else { .Tap } }
+
+/// What's to be done with the box.
+@derive(Eq, Show)
+pub enum SpaceDo {
+    /// It's over: the box holds this, or stays as it is with "".
+    Draft(str)
+    /// What's in it goes. `now`: ahead of what's queued.
+    Send(bool)
+    Call
+    Configure
+    Failed(str)
+}
+
+/// What the recogniser says of one destination's words.
+@derive(Eq, Show)
+pub enum HeardWord {
+    Onset
+    Partial(str)
+    Said(str)
+    /// No phrase begins for it any more: only those begun already are to come.
+    Cut
+    /// All of them are in.
+    Done
+    Failed(str)
+}
+
+/// What's asked of the shell.
+@derive(Eq, Show)
+pub enum EarDo {
+    Begin(u64)
+    /// What's said from here on is for that one.
+    Route(u64)
+    Stop
+    Mute(bool)
+}
+
+// ---- how a phrase ends, and how long a pause sends it
+
+@derive(Copy, Eq, Show)
+enum Ending { Finished, Unsure, Unfinished }
+
+/// Words a spoken sentence almost never ends on.
+const DANGLING: str = " a an the and or but nor so because cause since than if when while whereas although though unless until whether to of in into onto on at for with without from by about like as via which who whose where is are was were be been being am i i'm my your our their its we they you he she can could would should will shall might must do does did don't not very just also really um uh er erm hmm maybe let's there's it's what's that's "
+
+fn ending(said: str) -> Ending {
+    let text = said.trim().replace("\u{2019}", "'")
+    if text.ends_with("...") || ["\u{2026}", ",", ";", ":", "-", "\u{2013}", "\u{2014}"].any(|e| text.ends_with(e)) { return .Unfinished }
+    if text.ends_with(".") || text.ends_with("?") || text.ends_with("!") { return .Finished }
+    let last = ""
+    for c in text.chars() { if std.text.is_whitespace(c) { last = "" } else { last.push_char(c) } }
+    let word = ""
+    for c in std.text.lower(last).chars() { if c == '\'' || std.text.is_alphanumeric(c) { word.push_char(c) } }
+    if word != "" && DANGLING.contains(" ${word} ") { .Unfinished } else { .Unsure }
+}
+
+/// How long after a phrase's words come it's sent by itself.
+pub fn send_after(text: str, waited: u64 = PAUSE) -> u64 { (match ending(text) { .Finished => SEND_FINISHED, .Unsure => SEND_UNSURE, .Unfinished => SEND_UNFINISHED }) - waited }
+
+// ---- the words as they're heard
+
+/// The phrase so far, let out a few letters at a time.
+pub struct Caption { target: str = "", shown: str = "" }
+
+fn Caption.partial(mut p: Caption, text: str) {
+    p.target = text.clone()
+    if p.target.starts_with(p.shown) { return }
+    let same = ""
+    let next: Vec<std.text.Char> = []
+    for c in p.target.chars() { next.push(c) }
+    let n: u64 = 0
+    for c in p.shown.chars() {
+        if n >= next.len() || next[n] != c { break }
+        same.push_char(c)
+        n += 1
+    }
+    p.shown = same
+}
+
+fn Caption.tick(mut p: Caption) {
+    let rest: Vec<std.text.Char> = []
+    for c in p.target[p.shown.len..].chars() { rest.push(c) }
+    let n = (rest.len() + 5) / 6
+    for i in 0..n { p.shown.push_char(rest[i]) }
+}
+
+fn Caption.moves(p: Caption) -> bool { p.shown.len < p.target.len }
+
+fn Caption.unsent(p: Caption) -> bool { p.target.trim() != "" }
+
+// ---- one box spoken into
+
+pub struct Dictation {
+    /// Which words are its.
+    pub to: u64
+    /// Nothing to send to: a pause, Space and Enter only leave the words there.
+    pub input_only: bool = false
+    /// Sends by itself after a pause.
+    pub hands_free: bool = false
+    pub started: u64
+    /// Its recogniser's asked for; the microphone's still for it; and has given something.
+    begun: bool = false
+    open: bool = false
+    received: bool = false
+    pub muted: bool = false
+    words: Vec<HeardWord> = []
+    drain: Option<u64> = .None
+    asked: bool = false
+    now: bool = false
+    pressed: Option<(u64, bool)> = .None
+    due: Option<u64> = .None
+    /// A phrase has gone in since the last send.
+    spoke: bool = false
+    phrases: u64 = 0
+    /// So many letters of the phrase being said are the person's own by now.
+    edited: u64 = 0
+    /// Typed after the phrase that was being said as it was stopped.
+    trailing: str = ""
+    cut: bool = false
+    caption: Option<(u64, str)> = .None
+    released: Option<Tier> = .None
+    prefix: str = ""
+    rendered: str = ""
+    closing: Option<(u64, f32)> = .None
+    preview: Caption = Caption {}
+    /// The chip: its words, how full it is, how far it's grown out.
+    pub label: str = ""
+    pub fill: f32 = 0.0
+    pub grown: f32 = 0.0
+}
+
+fn since(now: u64, at: u64) -> u64 { if now > at { now - at } else { 0 } }
+fn eased(t: f32) -> f32 { let x = std.num.clamp<f32>(t, 0.0, 1.0); x * x * (3.0 - 2.0 * x) }
+
+/// Asked for, whether or not it's stopped since.
+pub fn Dictation.recording(d: Dictation) -> bool { d.begun }
+/// The microphone's on for it: Space and Enter are its.
+pub fn Dictation.listening(d: Dictation) -> bool { d.begun && d.open }
+/// Stopped, its last words still to come: the box is the person's again.
+pub fn Dictation.finishing(d: Dictation) -> bool { d.begun && !d.open }
+pub fn Dictation.receiving(d: Dictation) -> bool { d.open && d.received }
+pub fn Dictation.rendered(d: Dictation) -> str { d.rendered.clone() }
+/// The box has it as this: what an editor made of it isn't something typed.
+pub fn Dictation.placed(mut d: Dictation, has: str) { d.rendered = has.clone() }
+/// Space is down and nothing's come of it yet.
+pub fn Dictation.pending(d: Dictation) -> bool { !d.begun && d.released is .None }
+
+/// Only what was heard, never what's typed; gone four seconds after.
+pub fn Dictation.recent(d: Dictation, now: u64) -> str { if d.caption is .Some((at, text)) { if since(now, at) < CAPTION_STAYS { return text.clone() } }; "" }
+
+fn Dictation.level(d: Dictation, ms: u64) -> Tier { let t = tier_of(ms); if t is .Call && d.input_only { .Configure } else { t } }
+
+/// It's more than a space that was pressed: a chip's up, or it's heard.
+pub fn Dictation.visible(d: Dictation, now: u64) -> bool { d.begun || !((d.released ?? d.level(since(now, d.started))) is .Tap) }
+
+fn Dictation.compose(d: Dictation, words: str) -> str {
+    let out = d.prefix.clone()
+    if d.edited > 0 {
+        // (what's been typed over is the person's: only what's heard after it is added)
+        let n: u64 = 0
+        for c in words.chars() { if n >= d.edited { out.push_char(c) }; n += 1 }
+        return out
+    }
+    if d.prefix != "" && words != "" && std.text.trim_end_view(d.prefix).len == d.prefix.len { out.push(" ") }
+    out.push(words)
+    out
+}
+
+fn Dictation.with(d: Dictation, words: str) -> str { let t = d.compose(words); t.push(d.trailing); t }
+
+/// The best there is after a failure: all that was captioned, shown yet or not.
+pub fn Dictation.recovered(d: Dictation) -> str { d.with(if d.preview.unsent() { d.preview.target.clone() } else { "" }) }
+
+/// The box holds `current`: what's been changed in it is the person's.
+fn Dictation.edits(mut d: Dictation, current: str) {
+    if current == d.rendered { return }
+    if d.finishing() && d.edited == 0 && (d.preview.shown != "" || d.trailing != "") && d.rendered.ends_with(d.trailing) {
+        let spoken = d.rendered[0..d.rendered.len - d.trailing.len].clone()
+        if current.starts_with(spoken) {
+            d.trailing = current[spoken.len..].clone()
+            d.rendered = current.clone()
+            return
+        }
+    }
+    d.trailing = ""
+    d.edited = std.num.max<u64>(d.edited, std.text.char_count(d.preview.shown))
+    d.prefix = current.clone()
+    d.rendered = current.clone()
+}
+
+/// Everything heard is taken, and the box's text is `rendered` after it. .None: it goes on.
+pub fn Dictation.look(mut d: Dictation, current: str, now: u64, mut out: Vec<EarDo>) -> Option<SpaceDo> {
+    if d.begun { d.edits(current) }
+    else {
+        // (the space is typed as the key goes down, and only a hold takes it back)
+        if current != d.prefix && current != "${d.prefix} " { return .Some(.Draft("")) }
+        d.rendered = if d.visible(now) { d.prefix.clone() } else { current.clone() }
+    }
+    if d.closing is .Some((at, from)) {
+        d.grown = from * (1.0 - eased(since(now, at).to_f32() / SHRINKS))
+        if d.grown <= 0.0 { d.grown = 0.0; d.label = ""; d.closing = .None }
+        else if !(d.released is .Some(.Dictate)) { return .None }
+    }
+    let does = d.poll(now, mut out)
+    if does is .None && d.begun {
+        d.rendered = if d.preview.shown == "" && d.trailing == "" { d.prefix.clone() } else { d.with(d.preview.shown) }
+    }
+    does
+}
+
+fn Dictation.poll(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<SpaceDo> {
+    if !d.begun { return d.held(now, mut out) }
+    // (decided before what's heard is looked at: a slow recogniser keeps no message back)
+    if d.asked { d.asked = false; let n = d.now; d.now = false; return .Some(.Send(n)) }
+    if !d.input_only && d.closing is .None {
+        if d.pressed is .Some((at, at_once)) {
+            let held = since(now, at).to_f32()
+            d.label = if at_once { "Send now" } else { "Send" }
+            d.fill = std.num.min<f32>(held / HOLD_SEND.to_f32(), 1.0)
+            d.grown = eased(held / GROWS)
+        } else { d.label = ""; d.fill = 0.0; d.grown = 0.0 }
+    }
+    for w in move std.mem.replace(mut d.words, []) {
+        match move w {
+            .Onset => { d.phrases += 1; d.due = .None }
+            .Partial(s) => { d.due = .None; d.caption = .Some((now, s.clone())); d.preview.partial(s) }
+            .Said(s) => d.said(s, now)
+            .Cut => d.cut = true
+            .Failed(why) => return .Some(.Failed(why))
+            .Done => {
+                if d.open { return .Some(.Failed("Dictation stopped")) }
+                if d.phrases != 0 || d.preview.unsent() { return .Some(.Failed("Dictation stopped before the last words arrived")) }
+                let text = d.prefix.clone()
+                text.push(d.trailing)
+                return .Some(.Draft(text))
+            }
+        }
+    }
+    if d.drain is .Some(at) { if since(now, at) >= DRAIN { return .Some(.Failed(LATE)) } }
+    d.preview.tick()
+    if d.due is .Some(at) {
+        if d.phrases == 0 && now >= at && d.preview.shown == "" && d.open { d.due = .None; d.spoke = false; return .Some(.Send(false)) }
+    }
+    .None
+}
+
+fn Dictation.said(mut d: Dictation, s: str, now: u64) {
+    if d.phrases > 0 { d.phrases -= 1 }
+    d.preview = Caption {}
+    d.caption = .Some((now, s.clone()))
+    let text = d.compose(s.trim())
+    let over = d.edited > 0
+    d.edited = 0
+    if s.trim() == "" || (over && text == d.prefix) {
+        // (a noise, or words typed over: the pause before sending begins again)
+        if d.open && d.spoke { d.due = .Some(now + send_after(d.prefix)) }
+        return
+    }
+    // A command is never sent by itself.
+    if d.open && d.hands_free && !d.muted && !d.input_only && !text.trim().starts_with("/") { d.due = .Some(now + send_after(text)); d.spoke = true }
+    d.prefix = text
+}
+
+/// Space is down, or was let go, and nothing's being heard yet.
+fn Dictation.held(mut d: Dictation, now: u64, mut out: Vec<EarDo>) -> Option<SpaceDo> {
+    let ms = since(now, d.started)
+    d.fill = 0.0
+    if d.released is .Some(at) {
+        return match at {
+            .Tap => .Some(.Draft(""))
+            .Call => .Some(.Call)
+            .Configure => .Some(.Configure)
+            .Dictate => { d.begun = true; d.open = true; out.push(.Begin(d.to)); .None }
+        }
+    }
+    let at = d.level(ms)
+    // (so long with nothing let go: it was, unheard)
+    if ms >= HOLD_ABANDON { d.released = .Some(.Tap); d.label = ""; d.grown = 0.0; return .Some(.Draft("")) }
+    let ms_f = ms.to_f32()
+    d.fill = match at {
+        .Dictate => (ms_f - HOLD_DICTATE.to_f32()) / (HOLD_CALL - HOLD_DICTATE).to_f32()
+        .Call => (ms_f - HOLD_CALL.to_f32()) / (HOLD_CONFIGURE - HOLD_CALL).to_f32()
+        _ => 0.0
+    }
+    d.fill = std.num.clamp<f32>(d.fill, 0.0, 1.0)
+    d.grown = if at is .Tap { 0.0 } else { eased((ms_f - HOLD_DICTATE.to_f32()) / GROWS) }
+    d.label = match at { .Dictate => if d.hands_free { "Dictate \u{2192}" } else { "Dictate" }, .Call => if d.hands_free { "Call \u{2192}" } else { "Call" }, .Configure => "Configure", .Tap => "" }
+    .None
+}
+
+/// The microphone's off for it and the words stay; before it was on, Space is let go of.
+pub fn Dictation.release(mut d: Dictation, now: u64, mut out: Vec<EarDo>) {
+    if d.open { d.open = false; d.drain = .Some(now); out.push(.Stop) }
+    else if !d.begun && d.released is .None { d.released = .Some(d.level(since(now, d.started))); d.closing = .Some((now, d.grown)) }
+}
+
+/// What's in the box goes, and it's listened on for the next. Where there's nobody to send to it only stops.
+pub fn Dictation.send(mut d: Dictation, now: u64, mut out: Vec<EarDo>) { if d.input_only { d.release(now, mut out) } else { d.asked = d.begun } }
+
+/// It can't go yet (its chat's being started): asked again at the next look.
+pub fn Dictation.ask_again(mut d: Dictation, at_once: bool) { d.now = at_once; d.asked = true }
+
+pub fn Dictation.press_send(mut d: Dictation, at_once: bool, now: u64) { if d.listening() { d.pressed = .Some((now, at_once)) } }
+
+pub fn Dictation.mute(mut d: Dictation, mut out: Vec<EarDo>) {
+    d.muted = !d.muted
+    // (a pause of the person's isn't the silence that sends)
+    if d.muted { d.due = .None; d.asked = false; d.now = false; d.spoke = false; d.pressed = .None }
+    out.push(.Mute(d.muted))
+}
+
+
+/// When it's to be looked at again though nothing's heard, 0 for not.
+fn Dictation.wake(d: Dictation, now: u64) -> u64 {
+    if !d.begun || d.closing is .Some(_) || d.pressed is .Some(_) || d.asked || d.words.len() > 0 || d.preview.moves() { return now + 16 }
+    let at: u64 = 0
+    if d.due is .Some(t) { at = first_of(at, std.num.max<u64>(t, now + 16)) }
+    if d.drain is .Some(t) { at = first_of(at, t + DRAIN) }
+    if d.caption is .Some((t, _)) { if since(now, t) < CAPTION_STAYS { at = first_of(at, t + CAPTION_STAYS) } }
+    at
+}
+
+// ---- a message gone with its last words still to come
+
+pub struct LastWords { pub words: Dictation, pub id: str = "", since: u64 }
+
+/// Its words as heard so far.
+pub fn LastWords.heard(l: LastWords) -> str { l.words.recovered() }
+
+/// All of them, once they're in, and why they aren't all, "" if they are.
+fn LastWords.look(mut l: LastWords, now: u64) -> Option<(str, str)> {
+    let none: Vec<EarDo> = []
+    match l.words.poll(now, mut none) {
+        .Some(.Draft(text)) => return .Some((text, ""))
+        .Some(.Failed(why)) => return .Some((l.heard(), why))
+        _ => {}
+    }
+    if l.words.cut && l.words.phrases == 0 && !l.words.preview.unsent() { return .Some((l.heard(), "")) }
+    if l.words.phrases <= 1 && l.words.preview.unsent() && since(now, l.since) >= CAPTIONED { return .Some((l.heard(), LATE)) }
+    .None
+}
+
+/// A box left while it was spoken into, which its last words still go to, if nobody's changed it.
+pub struct LeftBox { pub words: Dictation, pub host: str, pub chat: str }
+
+// ---- all of it: one microphone
+
+pub struct Ears {
+    /// The box being spoken into, one at most.
+    pub on: Vec<Dictation> = []
+    pub leaving: Vec<LastWords> = []
+    pub left: Vec<LeftBox> = []
+    pub out: Vec<EarDo> = []
+    last: u64 = 0
+}
+
+/// A message's last words, for its place in the outbox; `over` once they're all in, with why if they aren't.
+pub struct Settled { pub id: str, pub text: str, pub over: bool, pub why: str = "" }
+
+/// Space went down in a box holding `text`, or (`clicked`) its microphone was pressed.
+pub fn Ears.press(mut e: Ears, text: str, now: u64, hands_free: bool = false, input_only: bool = false, clicked: bool = false) {
+    e.last += 1
+    e.on = [Dictation { to: e.last, input_only, hands_free, started: now, prefix: text.clone(), rendered: text.clone(), released: if clicked { .Some(.Dictate) } else { .None } }]
+}
+
+/// Space went down anew with the last one never heard to come up: that's dropped, and does nothing.
+pub fn Ears.drop_stale(mut e: Ears) -> bool {
+    let stale = e.on.len() > 0 && e.on[0].pending()
+    if stale { e.on.clear() }
+    stale
+}
+
+/// Space came up. True: it was the hold's, so it's nobody else's.
+pub fn Ears.key_up(mut e: Ears, now: u64) -> bool {
+    let .Some(d) = e.on.try_pop() else { return false }
+    if d.pressed is .Some((at, at_once)) {
+        d.pressed = .None
+        d.label = ""
+        d.fill = 0.0
+        d.grown = 0.0
+        if since(now, at) >= HOLD_SEND { if at_once { d.now = !d.input_only }; d.send(now, mut e.out) }
+    } else if !d.begun {
+        d.release(now, mut e.out)
+        if !d.visible(now) { return false }
+    }
+    e.on.push(move d)
+    true
+}
+
+/// What's said from now on goes in another box, holding `text`. The one before, its last words still to come.
+pub fn Ears.retarget(mut e: Ears, text: str, now: u64) -> Option<Dictation> {
+    let .Some(old) = e.on.try_pop() else { return .None }
+    if !old.listening() { e.on.push(move old); return .None }
+    e.last += 1
+    let next = Dictation {
+        to: e.last, hands_free: old.hands_free, started: old.started, prefix: text.clone(), rendered: text.clone(), released: .Some(.Dictate)
+        begun: true, open: true, received: old.received, muted: old.muted
+    }
+    e.out.push(.Route(next.to))
+    old.open = false
+    old.asked = false
+    old.drain = .Some(now)
+    e.on.push(move next)
+    .Some(move old)
+}
+
+/// The box, holding `current`, is sent as message `id`: its words so far, those not heard yet following it. It's listened on into the
+/// emptied box, unless this ends it or it was stopped.
+pub fn Ears.leave(mut e: Ears, id: str, current: str, now: u64, end: bool = false) -> Option<str> {
+    if e.on.len() == 0 || !e.on[0].begun { return .None }
+    e.on[0].edits(current)
+    let words: Option<Dictation> = if end { .None } else { e.retarget("", now) }
+    if words is .None {
+        for d in mut e.on { d.release(now, mut e.out) }
+        words = e.on.try_pop()
+    }
+    let .Some(d) = move words else { return .None }
+    d.asked = false
+    // (nothing's come from the microphone yet: there's nothing to wait for)
+    if !d.received { d.cut = true }
+    let l = LastWords { words: move d, id: id.clone(), since: now }
+    let text = l.heard()
+    e.leaving.push(move l)
+    .Some(text)
+}
+
+/// The box's own words go with it as a chat is left.
+pub fn Ears.left_at(mut e: Ears, move d: Dictation, host: str, chat: str) { e.left.push(LeftBox { words: move d, host: host.clone(), chat: chat.clone() }) }
+
+/// It's over at once, the words heard so far kept: what the box is to hold.
+pub fn Ears.stop(mut e: Ears) -> str {
+    let .Some(d) = e.on.try_pop() else { return "" }
+    if d.open { e.out.push(.Stop) }
+    if d.begun { d.recovered() } else { d.rendered.clone() }
+}
+
+/// Nothing's said to it, and nothing's still to come.
+pub fn Ears.over(e: Ears) -> bool { e.on.len() == 0 && e.leaving.len() == 0 && e.left.len() == 0 }
+
+/// Something the recogniser said, for whichever words it's of. `to` 0: of the microphone itself.
+pub fn Ears.heard(mut e: Ears, to: u64, move w: HeardWord) {
+    if e.on.len() > 0 && (to == 0 || e.on[0].to == to) { e.on[0].words.push(move w); return }
+    if e.leaving.find_index(|l| l.words.to == to) is .Some(i) { e.leaving[i].words.words.push(move w); return }
+    if e.left.find_index(|l| l.words.to == to) is .Some(i) { e.left[i].words.words.push(move w) }
+}
+
+/// The recogniser's gone, and nothing more comes from it.
+pub fn Ears.gone(mut e: Ears, why: str) {
+    for d in mut e.on { if d.begun { d.words.push(.Failed(why.clone())) } }
+    for l in mut e.leaving { l.words.words.push(.Done) }
+    for l in mut e.left { l.words.words.push(.Done) }
+}
+
+/// The microphone gives sound now, or none any more.
+pub fn Ears.receives(mut e: Ears, on: bool) -> bool {
+    if e.on.len() == 0 || !e.on[0].open || e.on[0].received == on { return false }
+    e.on[0].received = on
+    true
+}
+
+/// The messages whose words have changed since.
+pub fn Ears.settle(mut e: Ears, now: u64) -> Vec<Settled> {
+    let out: Vec<Settled> = []
+    for l in move std.mem.replace(mut e.leaving, []) {
+        let before = l.heard()
+        if l.look(now) is .Some((text, why)) { out.push(Settled { id: l.id.clone(), text, over: true, why }); continue }
+        let text = l.heard()
+        if text != before { out.push(Settled { id: l.id.clone(), text, over: false }) }
+        e.leaving.push(move l)
+    }
+    out
+}
+
+/// A left box's last words: what it held, what it's to hold.
+pub struct Landed { pub host: str, pub chat: str, pub was: str, pub text: str }
+
+pub fn Ears.land(mut e: Ears, now: u64) -> Vec<Landed> {
+    let out: Vec<Landed> = []
+    let none: Vec<EarDo> = []
+    for l in move std.mem.replace(mut e.left, []) {
+        let text = match l.words.poll(now, mut none) {
+            .Some(.Draft(t)) => t
+            .Some(.Failed(_)) => l.words.recovered()
+            _ => { e.left.push(move l); continue }
+        }
+        if text != l.words.rendered { out.push(Landed { host: l.host.clone(), chat: l.chat.clone(), was: l.words.rendered.clone(), text }) }
+    }
+    out
+}
+
+/// When it's all to be looked at again, 0 for when something's heard.
+pub fn Ears.wake(e: Ears, now: u64) -> u64 {
+    let at: u64 = if e.on.len() > 0 { e.on[0].wake(now) } else { 0 }
+    for l in e.leaving {
+        let t = if l.words.words.len() > 0 || l.words.preview.moves() || l.words.cut { now + 16 } else { std.num.max<u64>(l.since + CAPTIONED, now + 250) }
+        if at == 0 || t < at { at = t }
+    }
+    if e.left.len() > 0 { let t = now + 32; if at == 0 || t < at { at = t } }
+    at
+}
+
+/// A queued message is back in the box, over what's being said: before it, a paragraph of its own.
+pub fn Ears.restored(mut e: Ears, current: str, queued: str) -> str {
+    if e.on.len() > 0 && e.on[0].begun && e.on[0].rendered == current {
+        e.on[0].prefix = before(e.on[0].prefix, queued)
+        e.on[0].rendered = e.on[0].with(e.on[0].preview.shown)
+        return e.on[0].rendered.clone()
+    }
+    before(current, queued)
+}
+fn before(draft: str, queued: str) -> str { if draft.trim() == "" { queued.clone() } else { "${draft}\n\n${queued}" } }

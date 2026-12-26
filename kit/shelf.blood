@@ -1,0 +1,203 @@
+/// The side panel's pages as a theme's presents on a wooden shelf: each a picture of a present with a page's icon on its front, on a square of
+/// white paper with a corner folded over, laid on the present's face in perspective and standing a little off it.
+namespace kit
+
+/// The paper's own square, 0 to S, and how much of its corner is folded.
+const S: f32 = 100.0
+const FOLD: f32 = 26.0
+/// The icon's share of it, and how finely its shape is made.
+const SIGN: f32 = 76.0
+const GRID: u64 = 152
+/// Looked at in so many places each way in a pixel.
+const PLACES: u64 = 3
+
+/// The picture of the present that page `n`, with this icon, has.
+pub fn present_of(shelf: look.Shelf, n: u64, icon: look.Icon) -> str { "present ${n % shelf.presents.len()} ${icon.glyph()}" }
+
+/// Makes the presents these pages have, but those that are made.
+pub fn State.deal(mut k: State, shelf: look.Shelf, icons: Vec<look.Icon>) {
+    if shelf.presents.len() == 0 { return }
+    for n in 0..icons.len() {
+        let key = present_of(shelf, n, icons[n])
+        if k.pictures.known(key) { continue }
+        let which = n % shelf.presents.len()
+        let .Some(b) = k.pictures.bytes(shelf.presents[which]) else { continue }
+        let plain = b.to_owned()
+        let made = if which < shelf.plates.len() { with_label(plain.view_of(), shelf.plates[which], icons[n].shape(), rgba_of(shelf.tag_ink)) } else { [] }
+        k.pictures.put(key, if made.len() > 0 { move made } else { move plain })
+    }
+}
+/// Another theme's are gone.
+pub fn State.undeal(mut k: State) { for old in k.pictures.names() { if old.starts_with("present ") { k.pictures.drop(old) } } }
+
+/// The present with an icon's label on its face; empty where it can't be read, or has no face.
+fn with_label(png: [u8], plate: look.Plate, shape: str, ink: [f32; 4]) -> Vec<u8> {
+    if plate.at.len() != 8 || shape == "" { return [] }
+    let m = try { image.decode(png, image.Caps.default())? } catch { _ => return [] }
+    let (w, h) = (m.w.to_f32(), m.h.to_f32())
+    let at: Vec<f32> = []
+    for i in 0..8u64 { at.push(plate.at[i] * if i % 2 == 0 { w } else { h }) }
+    let .Some(back) = from_face(at) else { return [] }
+    let (ox, oy) = (plate.out.0 * w, plate.out.1 * h)
+    let sign = sign_of(shape)
+    let side: [f32; 4] = [ink[0] * 0.5, ink[1] * 0.5, ink[2] * 0.5, 1.0]
+    let front: [f32; 4] = [ink[0], ink[1], ink[2], 1.0]
+    lay_on(mut m, at, back, ox * 0.12, oy * 0.12, |u, v| if on_sheet(u, v) { [0.0, 0.0, 0.0, 0.25] } else { CLEAR })
+    lay_on(mut m, at, back, ox * 0.3, oy * 0.3, |u, v| paper_at(u, v))
+    for n in 0..6u64 { let off = 0.3 + n.to_f32() * 0.15; lay_on(mut m, at, back, ox * off, oy * off, |u, v| sign_at(sign, u, v, side)) }
+    lay_on(mut m, at, back, ox * 1.25, oy * 1.25, |u, v| sign_at(sign, u, v, front))
+    try { image.png_encode(m)? } catch { _ => [] }
+}
+
+const CLEAR: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+
+/// The way from the picture to the paper's square, whose corners are at `p` there: x0 y0 (top left), then clockwise.
+fn from_face(p: Vec<f32>) -> Option<[f64; 9]> {
+    let q: Vec<f64> = [x.to_f64() for x in p]
+    let (dx1, dx2, sx) = (q[2] - q[4], q[6] - q[4], q[0] - q[2] + q[4] - q[6])
+    let (dy1, dy2, sy) = (q[3] - q[5], q[7] - q[5], q[1] - q[3] + q[5] - q[7])
+    let den = dx1 * dy2 - dx2 * dy1
+    if std.f64.abs(den) < 0.000001 { return .None }
+    let (g, k) = ((sx * dy2 - dx2 * sy) / den, (dx1 * sy - sx * dy1) / den)
+    let (a, b, c) = (q[2] - q[0] + g * q[2], q[6] - q[0] + k * q[6], q[0])
+    let (d, e, f) = (q[3] - q[1] + g * q[3], q[7] - q[1] + k * q[7], q[1])
+    let det = a * (e - f * k) - b * (d - f * g) + c * (d * k - e * g)
+    if std.f64.abs(det) < 0.000001 { return .None }
+    .Some([(e - f * k) / det, (c * k - b) / det, (b * f - c * e) / det, (f * g - d) / det, (a - c * g) / det, (c * d - a * f) / det, (d * k - e * g) / det, (b * g - a * k) / det, (a * e - b * d) / det])
+}
+
+priv fn pixel_at(x: f32, most: u64) -> u64 { std.num.clamp<f32>(x, 0.0, most.to_f32()).to_u64() }
+
+/// Lays something flat of the paper's on the face, `dx`, `dy` off it.
+fn lay_on(mut m: image.Image, at: Vec<f32>, back: [f64; 9], dx: f32, dy: f32, what: |f32, f32| -> [f32; 4]) {
+    let (l, t, r, b) = (at[0], at[1], at[0], at[1])
+    for i in 1..4u64 { l = std.num.min<f32>(l, at[i * 2]); r = std.num.max<f32>(r, at[i * 2]); t = std.num.min<f32>(t, at[i * 2 + 1]); b = std.num.max<f32>(b, at[i * 2 + 1]) }
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    for y in pixel_at(std.f32.floor(t + dy), h)..pixel_at(std.f32.ceil(b + dy), h) {
+        for x in pixel_at(std.f32.floor(l + dx), w)..pixel_at(std.f32.ceil(r + dx), w) {
+            let sum: [f32; 4] = CLEAR
+            for k in 0..PLACES * PLACES {
+                let px = (x.to_f32() - dx + ((k % PLACES).to_f32() + 0.5) / PLACES.to_f32()).to_f64()
+                let py = (y.to_f32() - dy + ((k / PLACES).to_f32() + 0.5) / PLACES.to_f32()).to_f64()
+                let z = back[6] * px + back[7] * py + back[8]
+                if z == 0.0 { continue }
+                let c = what(((back[0] * px + back[1] * py + back[2]) / z).to_f32() * S, ((back[3] * px + back[4] * py + back[5]) / z).to_f32() * S)
+                for n in 0..3u64 { sum[n] += c[n] * c[3] }
+                sum[3] += c[3]
+            }
+            if sum[3] <= 0.0 { continue }
+            let many = (PLACES * PLACES).to_f32()
+            let i = (y * w + x) * 4
+            let under = m.pixels[i + 3].to_f32() / 255.0
+            let kept = 1.0 - sum[3] / many
+            let a = sum[3] / many + under * kept
+            for n in 0..3u64 { m.pixels[i + n] = std.num.clamp<f32>((sum[n] / many + m.pixels[i + n].to_f32() / 255.0 * under * kept) / a * 255.0 + 0.5, 0.0, 255.0).to_u8() }
+            m.pixels[i + 3] = std.num.clamp<f32>(a * 255.0 + 0.5, 0.0, 255.0).to_u8()
+        }
+    }
+}
+
+/// On the paper: a square whose top right corner is folded.
+fn on_sheet(u: f32, v: f32) -> bool { u >= 0.0 && v >= 0.0 && u <= S && v <= S && v >= u - (S - FOLD) }
+
+/// The paper: warm white, its edge, the folded flap and the shadow under it.
+fn paper_at(u: f32, v: f32) -> [f32; 4] {
+    if !on_sheet(u, v) { return CLEAR }
+    let from = S - FOLD
+    if u >= from && v <= FOLD {
+        let t = std.num.clamp<f32>((u - from + FOLD - v) / FOLD, 0.0, 1.0)
+        return dark([0.863 + 0.106 * t, 0.835 + 0.118 * t, 0.776 + 0.142 * t, 1.0], if u - from < 0.4 || FOLD - v < 0.4 { 0.15 } else { 0.0 })
+    }
+    let t = (u + v) / (S * 2.0)
+    // (the shadow's a thin triangle from the fold's two ends to a point a little in from the flap's own corner)
+    let shade = (u - from) * 30.0 + v * 4.0 >= 0.0 && u * 4.0 + (v - FOLD) * 30.0 <= S * 4.0 && u >= from - 4.0 && v <= FOLD + 4.0
+    let edge = std.num.min<f32>(std.num.min<f32>(u, v), std.num.min<f32>(S - u, S - v)) < 0.4
+    dark([1.0 - 0.063 * t, 0.996 - 0.078 * t, 0.98 - 0.105 * t, 1.0], if shade { 0.19 } else if edge { 0.13 } else { 0.0 })
+}
+priv fn dark(c: [f32; 4], a: f32) -> [f32; 4] { [c[0] * (1.0 - a), c[1] * (1.0 - a), c[2] * (1.0 - a), c[3]] }
+
+priv fn sign_at(sign: Vec<f32>, u: f32, v: f32, c: [f32; 4]) -> [f32; 4] {
+    let (x, y) = ((u - (S - SIGN) / 2.0) / SIGN * GRID.to_f32(), (v - (S - SIGN) / 2.0) / SIGN * GRID.to_f32())
+    if x < 0.0 || y < 0.0 || x >= GRID.to_f32() || y >= GRID.to_f32() { return CLEAR }
+    [c[0], c[1], c[2], sign[y.to_u64() * GRID + x.to_u64()]]
+}
+
+/// How much of each of GRID by GRID places a shape (`Icon.shape`) covers.
+fn sign_of(shape: str) -> Vec<f32> {
+    let lines = edges_of(shape)
+    let out = Vec.filled<f32>(GRID * GRID, 0.0)
+    for row in 0..GRID * 4 {
+        let y = (row.to_f32() + 0.5) / 4.0
+        // (where its lines cross this row, from the left, and which way each goes)
+        let hits: Vec<(f32, i64)> = []
+        for e in lines {
+            let (x0, y0, x1, y1) = e
+            if (y0 <= y) == (y1 <= y) { continue }
+            let x = x0 + (y - y0) / (y1 - y0) * (x1 - x0)
+            let to = hits.len()
+            hits.push((x, if y1 > y0 { 1 } else { -1 }))
+            while to > 0 && hits[to - 1].0 > hits[to].0 { hits.swap(to - 1, to); to -= 1 }
+        }
+        let turns: i64 = 0
+        for i in 0..hits.len() {
+            turns += hits[i].1
+            if turns == 0 || i + 1 >= hits.len() { continue }
+            let (a, b) = (std.num.clamp<f32>(hits[i].0, 0.0, GRID.to_f32()), std.num.clamp<f32>(hits[i + 1].0, 0.0, GRID.to_f32()))
+            let x = a.to_u64()
+            while x < GRID && x.to_f32() < b {
+                out[row / 4 * GRID + x] += (std.num.min<f32>(b, x.to_f32() + 1.0) - std.num.max<f32>(a, x.to_f32())) / 4.0
+                x += 1
+            }
+        }
+    }
+    out
+}
+
+/// A shape's lines, each from and to.
+priv fn edges_of(shape: str) -> Vec<(f32, f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32, f32)> = []
+    let ns: Vec<f32> = []
+    let n: f32 = 0.0
+    for i in 0..shape.len + 1 {
+        let b = if i < shape.len { shape.byte(i) } else { ';' }
+        if b >= '0' && b <= '9' { n = n * 10.0 + (b - '0').to_f32(); continue }
+        ns.push(n * GRID.to_f32() / 1000.0)
+        n = 0.0
+        if b != ';' { continue }
+        let many = ns.len() / 2
+        for k in 0..many { let to = (k + 1) % many; out.push((ns[k * 2], ns[k * 2 + 1], ns[to * 2], ns[to * 2 + 1])) }
+        ns.clear()
+    }
+    out
+}
+
+/// The shelf's board, `w` by `h`: its wood, and the snow along its top.
+pub fn shelf_board<Msg>(k: State, mut v: ui.View<Msg>, shelf: look.Shelf, w: f32, h: f32) {
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x7a4a22, 1.0)), clip_children: true })
+    v.stack("board", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        if shelf.wood != "" { tiles(k, mut v, shelf.wood, w, h) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, 4.0), fill: shelf.snow })
+    }
+}
+
+// (its own name, for `icon` is what's given here too)
+priv fn sign<Msg>(l: look.Look, mut v: ui.View<Msg>, i: look.Icon, ink: ui.Color) { icon(l, mut v, "icon", i, 16.0, ink) }
+
+/// An orb `size` across with a page's icon in it.
+pub fn orb<Msg>(l: look.Look, mut v: ui.View<Msg>, o: look.Orbs, on: bool, icon: look.Icon, size: f32) {
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let ball = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: if on { o.top } else { o.idle_top }, to: if on { o.foot } else { o.idle_foot }, vertical: true }), radius: size / 2.0
+        border_w: 1.0, border: .Some(white.with_alpha(0.6)), shadow_blur: 6.0, shadow_dy: 3.0, shadow_alpha: o.shadow.a
+    })
+    let gloss = v.style(ui.Style { gradient: .Some(ui.Gradient { from: white.with_alpha(0.75), to: white.with_alpha(0.0), vertical: true }), radius: size * 0.24 })
+    v.stack("orb", ui.Box { w: .Fixed(size), h: .Fixed(size), style: ball }) { mut v =>
+        at_place(mut v, "gloss", 4.0, 1.0) { mut v => v.rect("in", ui.Box { w: .Fixed(size - 8.0), h: .Fixed(size * 0.48), style: gloss }) }
+        v.row("middle", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center }) { mut v => sign(l, mut v, icon, o.ink) }
+    }
+}
+/// The strip of glass they're on.
+pub fn orb_bar<Msg>(mut v: ui.View<Msg>, o: look.Orbs, w: f32, h: f32) {
+    let glass = v.style(ui.Style { gradient: .Some(ui.Gradient { from: o.bar_top, to: o.bar_foot, vertical: true }), radius: std.num.min<f32>(26.0, h / 2.0) })
+    v.rect("board", ui.Box { w: .Fixed(w), h: .Fixed(h), style: glass })
+}

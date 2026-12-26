@@ -1,0 +1,102 @@
+namespace client_tests
+
+test "ages and lengths" {
+    let now = 1588593600.0
+    assert client.time_ago(now - 7205.0, now) == "2h ago"
+    assert client.time_short(now - 7205.0, now) == "2h"
+    assert client.time_ago(now, now) == "just now"
+    assert client.time_ago(now + 50.0, now) == "just now"
+    assert client.time_short(now - 45.0 * 86400.0, now) == "1mo"
+    assert client.time_ago(now - 800.0 * 86400.0, now) == "2y ago"
+    assert client.span(45.4) == "45s"
+    assert client.span(125.0) == "2m 5s"
+    assert client.span(4320.0) == "1h 12m"
+    assert client.span(-3.0) == "0s"
+}
+
+test "a reset says how long till it, and nothing once it's past" {
+    assert client.resets_in(.None, 100.0) == ""
+    assert client.resets_in(.Some(90.0), 100.0) == ""
+    assert client.resets_in(.Some(130.0), 100.0) == "resets in 1m"
+    assert client.resets_in(.Some(100.0 + 4320.0), 100.0) == "resets in 1h 12m"
+    assert client.resets_in(.Some(100.0 + 4.5 * 3600.0), 100.0) == "resets in 4h"
+    assert client.resets_in(.Some(100.0 + 3.0 * 86400.0), 100.0) == "resets in 3d"
+}
+
+/// London's offset, by its rule for these years: an hour ahead between the last Sundays of March and October.
+priv fn london(at: i64) -> i64 {
+    // (2025: 30 March to 26 October; 2026: 29 March to 25 October, each at 01:00 UTC)
+    if at >= 1743296400 && at < 1761440400 || at >= 1774746000 && at < 1792890000 { 3600 } else { 0 }
+}
+
+priv fn here(h24: bool) -> client.Zone { client.Zone.found(1735689600, 1798761600, h24) { at => london(at) } }
+
+test "a zone is found by asking, and each time is said by the offset of its own day" {
+    let z = here(true)
+    assert z.shifts.len() == 5
+    assert z.shifts[1].since == 1743296400
+    assert z.shifts[4].since == 1792890000
+    // Read in December: July is an hour ahead, December isn't.
+    assert client.clock_time(1783080000.0, z) == "13:00"
+    assert client.clock_time(1796126400.0, z) == "12:00"
+    assert client.clock_time(1792890000.0 - 1.0, z) == "01:59"
+    assert client.clock_time(1792890000.0, z) == "01:00"
+    // Before what was asked about, and past it.
+    assert client.clock_time(0.0, z) == "00:00"
+    assert client.clock_time(1900000000000.0, z) != ""
+}
+
+test "a shell in another language says its zone as JSON" {
+    let z = client.Zone.read("{\"shifts\":[[0,-18000],[1000000,19800]],\"h24\":false}")
+    assert client.clock_time(0.0, z) == "7:00 PM"
+    assert client.day_name(0.0, z) == "Wednesday"
+    assert client.clock_time(1000000.0, z) == "7:16 PM"
+    assert client.Zone.read("").shifts.len() == 0
+}
+
+test "a clock of twelve hours has no hour nought" {
+    let z = client.Zone { h24: false }
+    assert client.clock_time(0.0, z) == "12:00 AM"
+    assert client.clock_time(43200.0, z) == "12:00 PM"
+    assert client.clock_time(54960.0, z) == "3:16 PM"
+    assert client.locale_h24("de_DE.UTF-8")
+    assert !client.locale_h24("en-US")
+    assert !client.locale_h24("C.UTF-8")
+}
+
+test "a time ahead says its day unless it's today" {
+    let z = client.Zone { h24: true }
+    let noon = 1588593600.0
+    assert client.clock_ahead(noon, noon, z) == "12:00"
+    assert client.clock_ahead(noon + 2.0 * 86400.0, noon, z) == "Wed 12:00"
+    assert client.is_today(noon + 3600.0, noon, z)
+    assert !client.is_today(noon + 43200.0, noon, z)
+}
+
+test "when something was, by how long ago the viewer's days say it is" {
+    let z = client.Zone { h24: true }
+    let noon = 1588593600.0
+    assert client.clock_when(noon, noon, z) == "12:00"
+    assert client.clock_when(noon - 43201.0, noon, z) == "Sun 23:59"
+    assert client.clock_when(noon - 7.0 * 86400.0, noon, z) == "27 Apr"
+    assert client.in_full(noon, z) == "Monday 4 May 2020, 12:00"
+    assert client.date_group(noon, noon, z).title == "Today"
+    assert client.date_group(noon - 86400.0, noon, z).title == "Yesterday"
+    let third = client.date_group(noon - 3.0 * 86400.0, noon, z)
+    assert third.key == "date:3"
+    assert third.title == "May 1"
+    assert client.date_group(noon - 7.0 * 86400.0, noon, z).key == "date:older"
+}
+
+test "many contexts are under the starts of their names that others share, few are only in order" {
+    let few = client.contexts_grouped(["slice-10", "Beta", "slice-2"])
+    assert few.len() == 3 && few[0].0 == "Beta" && few[1].0 == "slice-2" && few[2].0 == "slice-10" && !few.any(|x| x.1 != "")
+    let names: Vec<str> = ["slice-${n}" for n in 1..16]
+    for x in ["prod.eu", "prod/us", "Prod-b", "sandbox-1", "local"] { names.push(x.clone()) }
+    let all = client.contexts_grouped(names)
+    assert all.len() == 20
+    for x in all {
+        let want = if x.0.starts_with("slice") { "slice" } else if x.0 == "sandbox-1" || x.0 == "local" { "" } else { "Prod" }
+        assert x.1 == want
+    }
+}

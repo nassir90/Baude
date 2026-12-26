@@ -1,0 +1,225 @@
+/// What Enter, Tab, ⌥↑, ⌥↓ and Backspace do to a list, a quote and a code block, and what * ` and / do round a selection.
+/// Each says what to put where; the box makes it one step to undo.
+namespace kit.edit
+
+/// Put `put` over `from..to`, then select `anchor..caret`.
+pub struct Change { pub from: u64, pub to: u64, pub put: str, pub anchor: u64, pub caret: u64 }
+
+priv fn at(from: u64, to: u64, move put: str) -> Change {
+    let end = from + put.len
+    Change { from, to, put: move put, anchor: end, caret: end }
+}
+
+/// Enter on a list item starts the next, or ends the list on an empty one. On an open code block's first line it closes it.
+pub fn enter(text: str, lines: Vec<Line>, caret: u64) -> Option<Change> {
+    let b: [u8] = text
+    let n = line_at(lines, caret)
+    let l = lines[n]
+    if l.look is .Fence {
+        let i = spaces(b, l.from, l.to)
+        let open = false
+        for x in blocks(b, lines, .Some(n)) { if x.first == n && !x.closed { open = true } }
+        if !open || caret != l.to || i + 3 > l.to { return .None }
+        let lead = text[l.from..i]
+        return .Some(Change { from: caret, to: caret, put: "\n${lead}\n${lead}```", anchor: caret + 1 + lead.len, caret: caret + 1 + lead.len })
+    }
+    if !(l.look is .Item { .. }) { return .None }
+    let .Some(x) = item_of(b, l.from, l.to) else { return .None }
+    if caret < x.words { return .None }
+    let boxed = x.words + 3 <= l.to && b[x.words] == 91 && b[x.words + 2] == 93 && (b[x.words + 1] == 32 || b[x.words + 1] == 120 || b[x.words + 1] == 88) && (x.words + 3 == l.to || b[x.words + 3] == 32)
+    let words = if boxed { std.num.min<u64>(x.words + 4, l.to) } else { x.words }
+    if spaces(b, words, l.to) == l.to { return .Some(at(l.from, l.to, "")) }
+    let mark = text[x.mark..x.mark_to].clone()
+    if x.number {
+        let n: u64 = 0
+        for i in x.mark..x.mark_to - 1 { if n < 1000000000 { n = n * 10 + (b[i] - 48).to_u64() } }
+        mark = "${n + 1}${text[x.mark_to - 1..x.mark_to]}"
+    }
+    .Some(at(caret, caret, "\n${text[l.from..x.mark]}${mark} ${if boxed { "[ ] " } else { "" }}"))
+}
+
+/// ``` typed as a code block's last line, right above the one that closes it (`enter` put it there, or it was there): it's that one.
+pub fn close(text: str, lines: Vec<Line>, caret: u64, typed: str) -> Option<Change> {
+    let n = line_at(lines, caret)
+    if !(lines[n].look is .Code) || caret != lines[n].to || n + 1 >= lines.len() || !(lines[n + 1].look is .Fence) { return .None }
+    let next = lines[n + 1]
+    if "${text[lines[n].from..caret]}${typed}".trim() != "```" || text[next.from..next.to].trim() != "```" { return .None }
+    .Some(at(lines[n].from, next.to, text[next.from..next.to].clone()))
+}
+
+/// Tab and ⇧Tab: the selected lines' items in or out a level, code four spaces. None where there's neither.
+pub fn indent(text: str, lines: Vec<Line>, anchor: u64, caret: u64, back: bool) -> Option<Change> {
+    let b: [u8] = text
+    let lo = std.num.min(anchor, caret)
+    let hi = std.num.max(anchor, caret)
+    let first = line_at(lines, lo)
+    let last = line_at(lines, if hi > lo && b[hi - 1] == 10 { hi - 1 } else { hi })
+    let from = lines[first].from
+    let to = lines[last].to
+    let put = std.text.with_capacity(to - from + 64)
+    let new_anchor = anchor
+    let new_caret = caret
+    let changed = false
+    for n in first..last + 1 {
+        let l = lines[n]
+        let start = from + put.len
+        let lead = spaces(b, l.from, l.to)
+        let item = if l.look is .Item { .. } { item_of(b, l.from, l.to) } else { Option<Item>.None }
+        let code = l.look is .Code
+        let was = lead - l.from
+        let now = was
+        if code || item is .Some(_) {
+            let wide: u64 = 0
+            for i in l.from..lead { wide += if b[i] == 9 { 4 } else { 1 } }
+            let unit: u64 = if item is .Some(x) { if x.number { x.mark_to - x.mark + 1 } else { 2 } } else { 4 }
+            now = if back { wide - std.num.min(wide, unit) } else { wide + unit }
+            if now != wide { changed = true } else { now = was }
+        }
+        if now != was || code || item is .Some(_) { for _ in 0..now { put.push(" ") } } else { put.push(text[l.from..lead]) }
+        let rest = lead
+        if item is .Some(x) && !x.number && bullet_len(b, x.mark, l.to) == 3 { put.push(bullet_for(now / 2)); rest = x.mark_to }
+        put.push(text[rest..l.to])
+        if n < last { put.push("\n") }
+        // (a selection from a line's start still is)
+        let whole = hi > lo && lo == l.from
+        if anchor >= l.from && anchor <= l.to { new_anchor = if whole && anchor == lo { start } else { start + std.num.max(anchor - l.from + now, was) - was } }
+        if caret >= l.from && caret <= l.to { new_caret = if whole && caret == lo { start } else { start + std.num.max(caret - l.from + now, was) - was } }
+    }
+    // (a selection that ends where the line after it starts)
+    if hi > to { if anchor == hi { new_anchor = from + put.len + 1 } else { new_caret = from + put.len + 1 } }
+    if !changed { return .None }
+    .Some(Change { from, to, put: move put, anchor: new_anchor, caret: new_caret })
+}
+
+/// Where the item on line `n` ends, everything under it included.
+priv fn item_end(b: [u8], lines: Vec<Line>, n: u64, depth: u64) -> u64 {
+    let last = n
+    while last + 1 < lines.len() {
+        let l = lines[last + 1]
+        if spaces(b, l.from, l.to) == l.to { break }
+        if item_of(b, l.from, l.to) is .Some(x) { if x.depth <= depth { break } }
+        else if !blank(b[l.from]) { break }
+        last += 1
+    }
+    last
+}
+
+/// ⌥↑ and ⌥↓: the item past its neighbour, what's under each going with it.
+pub fn move_item(text: str, lines: Vec<Line>, caret: u64, down: bool) -> Option<Change> {
+    let b: [u8] = text
+    let n = line_at(lines, caret)
+    if !(lines[n].look is .Item { .. }) { return .None }
+    let .Some(x) = item_of(b, lines[n].from, lines[n].to) else { return .None }
+    let end = item_end(b, lines, n, x.depth)
+    let first = n
+    let mid = n
+    let last = end
+    if down {
+        if end + 1 >= lines.len() || !(lines[end + 1].look is .Item { .. }) { return .None }
+        let .Some(y) = item_of(b, lines[end + 1].from, lines[end + 1].to) else { return .None }
+        if y.depth != x.depth { return .None }
+        mid = end + 1
+        last = item_end(b, lines, mid, x.depth)
+    } else {
+        let i = n
+        loop {
+            if i == 0 { return .None }
+            i -= 1
+            if !(lines[i].look is .Item { .. }) { return .None }
+            let .Some(y) = item_of(b, lines[i].from, lines[i].to) else { return .None }
+            if y.depth < x.depth { return .None }
+            if y.depth == x.depth { break }
+        }
+        first = i
+    }
+    let from = lines[first].from
+    let to = lines[last].to
+    let upper = text[from..lines[mid].from - 1].clone()
+    let lower = text[lines[mid].from..to].clone()
+    // Numbers stay where they were: the items change places under them.
+    let (one, two) = renumbered(upper, lower)
+    let put = "${two}\n${one}"
+    let caret_in = caret - lines[n].from
+    let shift: i64 = if down { one.len.to_i64() - upper.len.to_i64() } else { two.len.to_i64() - lower.len.to_i64() }
+    let base = if down { from + two.len + 1 } else { from }
+    let c = base + std.num.max<i64>(caret_in.to_i64() + shift, 0).to_u64()
+    .Some(Change { from, to, put: move put, anchor: c, caret: c })
+}
+
+priv fn renumbered(upper: str, lower: str) -> (str, str) {
+    if item_of(upper, 0, std.bytes.find_byte(upper, 0, upper.len, 10)) is .Some(a) && item_of(lower, 0, std.bytes.find_byte(lower, 0, lower.len, 10)) is .Some(b) {
+        if a.number && b.number {
+            return ("${upper[0..a.mark]}${lower[b.mark..b.mark_to]}${upper[a.mark_to..upper.len]}", "${lower[0..b.mark]}${upper[a.mark..a.mark_to]}${lower[b.mark_to..lower.len]}")
+        }
+    }
+    (upper.clone(), lower.clone())
+}
+
+/// Backspace at a quote's or an item's first letter: the "> " goes whole; an item goes out a level, then is plain text.
+pub fn rub_start(text: str, lines: Vec<Line>, caret: u64) -> Option<Change> {
+    let b: [u8] = text
+    let l = lines[line_at(lines, caret)]
+    if l.look is .Quote { return if caret > l.from && caret <= l.from + quote_len(b, l) { .Some(at(l.from, l.from + quote_len(b, l), "")) } else { .None } }
+    if !(l.look is .Item { .. }) { return .None }
+    let .Some(x) = item_of(b, l.from, l.to) else { return .None }
+    if caret != x.words { return .None }
+    if x.mark > l.from { return indent(text, lines, caret, caret, true) }
+    .Some(at(l.from, x.words, ""))
+}
+
+/// * ` or / typed over a selection goes round it, line by line, and comes off again the second time.
+pub fn wrap(text: str, lines: Vec<Line>, anchor: u64, caret: u64, typed: u8) -> Option<Change> {
+    let mark = if typed == 42 { "**" } else if typed == 96 { "`" } else if typed == 47 { "*" } else { return .None }
+    let b: [u8] = text
+    let lo = std.num.min(anchor, caret)
+    let hi = std.num.max(anchor, caret)
+    if lo == hi { return .None }
+    let first = line_at(lines, lo)
+    let last = line_at(lines, hi)
+    // The words of each line, its marker, heading and quote left out.
+    let parts: Vec<(u64, u64)> = []
+    for n in first..last + 1 {
+        let l = lines[n]
+        if l.look is .Code || l.look is .Fence { return .None }
+        let from = l.from
+        for m in marks(b, l) {
+            if m.from == l.from && (m.kind is .Quote || m.kind is .Markup) && (l.look is .Quote || l.look is .Head { .. }) { from = m.to; break }
+        }
+        if l.look is .Item { .. } { if item_of(b, l.from, l.to) is .Some(x) { from = x.words } }
+        from = std.num.max(from, lo)
+        let to = std.num.min(l.to, hi)
+        while from < to && blank(b[from]) { from += 1 }
+        while to > from && blank(b[to - 1]) { to -= 1 }
+        if to <= from { continue }
+        // The words alone may be selected, their marks hidden round them.
+        let k: u64 = 0
+        while from >= l.from + k + 1 && to + k < l.to && b[from - k - 1] == mark.byte(0) && b[to + k] == mark.byte(0) { k += 1 }
+        if k > 0 && wrapped(b, from - k, to + k, mark) { from -= k; to += k }
+        parts.push((from, to))
+    }
+    if parts.len() == 0 { return .None }
+    let on = true
+    for p in parts { if !wrapped(b, p.0, p.1, mark) { on = false } }
+    let n = mark.len
+    let start = parts[0].0
+    let end = parts[parts.len() - 1].1
+    let put = std.text.with_capacity(end - start + parts.len() * 4)
+    let done = start
+    for p in parts {
+        put.push(text[done..p.0])
+        if on { put.push(text[p.0 + n..p.1 - n]) } else { put.push(mark); put.push(text[p.0..p.1]); put.push(mark) }
+        done = p.1
+    }
+    let to = start + put.len
+    .Some(if anchor <= caret { Change { from: start, to: end, put: move put, anchor: start, caret: to } } else { Change { from: start, to: end, put: move put, anchor: to, caret: start } })
+}
+
+/// Whether `from..to` has `mark` round it: a * isn't one of a **'s, but is of a ***'s.
+priv fn wrapped(b: [u8], from: u64, to: u64, mark: str) -> bool {
+    let n = mark.len
+    if to - from <= n * 2 || !std.bytes.starts_with(b[from..to], mark) || !std.bytes.eq(b[to - n..to], mark) { return false }
+    if mark == "`" { return true }
+    let stars: u64 = 0
+    while from + stars < to && b[from + stars] == 42 { stars += 1 }
+    if mark == "*" { stars % 2 == 1 } else { stars >= 2 }
+}

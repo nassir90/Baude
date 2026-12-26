@@ -1,0 +1,12 @@
+<resources>
+    <item name="blood" type="id" />
+    <color name="brand">#3584e4</color>
+    <color name="page">#ebebed</color>
+    <style name="App" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/page</item>
+    </style>
+</resources>

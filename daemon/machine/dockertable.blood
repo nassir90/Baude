@@ -1,0 +1,297 @@
+/// The Docker view's tables, from what docker says (--format json): containers, images, volumes, networks and Compose
+/// projects, a row each; and an object of its as YAML.
+namespace daemon.machine
+
+const PREDEFINED: [str; 3] = ["bridge", "host", "none"]
+const TABLE_SHELL: str = "command -v bash >/dev/null 2>&1 && exec bash || exec sh"
+
+/// A page's columns: each one's title, and what kind its cells are, "" for plain.
+pub fn docker_columns(page: str) -> Vec<(str, str)> {
+    match page {
+        "running" | "containers" => [("Name", "name"), ("Image", ""), ("Status", "status"), ("Ports", ""), ("Project", ""), ("Age", "age")]
+        "images" => [("Repository", "name"), ("Tag", ""), ("ID", ""), ("Size", ""), ("Age", "age")]
+        "volumes" => [("Name", "name"), ("Driver", ""), ("Project", ""), ("Mountpoint", "")]
+        "networks" => [("Name", "name"), ("Driver", ""), ("Scope", ""), ("ID", ""), ("Age", "age")]
+        _ => [("Name", "name"), ("Status", "status"), ("Config Files", "")]
+    }
+}
+
+fn columns_json(columns: Vec<(str, str)>) -> str {
+    listed_json(["{\"title\":${daemon.quoted(c.0)},\"kind\":${daemon.quoted_or_null(some_or_none(c.1))}}" for c in columns])
+}
+
+/// One of a row's cells: what it shows, what it sorts by (JSON), its tone and its tip.
+struct TableCell { text: str, key: str, tone: str = "", tip: str = "" }
+
+fn plain_cell(text: str) -> TableCell { TableCell { text: text.clone(), key: daemon.quoted(text) } }
+
+/// How long ago, by the seconds; its tip the time in full.
+fn age_cell(at: Option<i64>, now: f64) -> TableCell needs { std.sys.Clock } {
+    let .Some(s) = at else { return TableCell { text: "", key: "null" } }
+    let old = now - s.to_f64()
+    TableCell { text: daemon.age(old), key: daemon.num(old), tip: daemon.full_time(s.to_f64()) }
+}
+
+struct TableRow {
+    id: str
+    name: str
+    cells: Vec<TableCell>
+    actions: Vec<str>
+    logs: bool = false
+    shell: Vec<str> = []
+    running: bool = false
+    /// What a cell's filtered by where that's not its text (none: nothing is).
+    filters: Vec<str> = []
+}
+
+fn TableRow.json(r: TableRow) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", r.id)
+    f.text("name", r.name)
+    f.raw("cells", daemon.quoted_all([c.text.clone() for c in r.cells]))
+    f.raw("keys", listed_json([c.key.clone() for c in r.cells]))
+    f.raw("tones", daemon.quoted_all([c.tone.clone() for c in r.cells]))
+    f.raw("tips", daemon.quoted_all([c.tip.clone() for c in r.cells]))
+    if r.filters.len() > 0 { f.raw("filters", daemon.quoted_all(r.filters)) }
+    f.raw("actions", daemon.quoted_all(r.actions))
+    f.flag("logs", r.logs)
+    f.raw("shell", daemon.quoted_all(r.shell))
+    f.flag("running", r.running)
+    f.finish()
+}
+
+/// docker's (or colima's) objects, one a line or one list of them; none if a list isn't JSON.
+pub fn docker_objects(said: str) -> Option<Vec<str>> {
+    let text = tidied(said)
+    let out: Vec<str> = []
+    if text.starts_with("[") {
+        if !daemon.is_json(text) { return .None }
+        let c = daemon.cursor(text)
+        while daemon.next_of(mut c) is .Some(x) { if daemon.is_object(x) { out.push(daemon.raw_of(x)) } }
+        return .Some(out)
+    }
+    for line in daemon.splitlines(text) {
+        let l = tidied(line)
+        if l.starts_with("{") && daemon.is_json(l) { out.push(l) }
+    }
+    .Some(out)
+}
+
+/// A field as its text whatever it is, "" if there's none.
+fn any_text(object: str, key: str) -> str {
+    let .Some(v) = daemon.node_at(daemon.cursor(object), key) else { return "" }
+    daemon.as_text(v) ?? daemon.raw_of(v)
+}
+
+/// The Compose project an object's labels say it's of: a map of them, or a=b,c=d.
+fn compose_project(object: str) -> str {
+    let .Some(v) = daemon.node_at(daemon.cursor(object), "Labels") else { return "" }
+    if daemon.is_object(v) { return daemon.text_at(v, "com.docker.compose.project") }
+    for part in std.text.split(daemon.as_text(v) ?? "", ",") {
+        let eq = byte_from(part, 0, '=')
+        if tidied(part[0..eq]) == "com.docker.compose.project" { return if eq < part.len { part[eq + 1..part.len].clone() } else { "" } }
+    }
+    ""
+}
+
+/// docker's CreatedAt ("2026-11-26 13:00:00 +0000 UTC", or RFC 3339), in seconds.
+fn created_at(object: str) -> Option<i64> {
+    let t = daemon.text_at(daemon.cursor(object), "CreatedAt")
+    if t.len < 19 { return .None }
+    for i in 0..19 { if t.byte(i) >= 128 { return .None } }
+    if t.byte(10) != ' ' && t.byte(10) != 'T' { return .None }
+    let at: i64 = time_of("${t[0..10]}T${t[11..19]}Z")?.ns / 1_000_000_000
+    let i: u64 = 19
+    if i < t.len && t.byte(i) == '.' && digits_end(t, i + 1) > i + 1 { i = digits_end(t, i + 1) }
+    while i < t.len && space_at(t, i) { i += 1 }
+    if i < t.len && (t.byte(i) == '+' || t.byte(i) == '-') && digits_end(t, i + 1) >= i + 3 {
+        let sign: i64 = if t.byte(i) == '+' { 1 } else { -1 }
+        let hours = int_of(t[i + 1..i + 3])
+        let m = if i + 3 < t.len && t.byte(i + 3) == ':' { i + 4 } else { i + 3 }
+        if digits_end(t, m) >= m + 2 { at -= sign * (hours * 3600 + int_of(t[m..m + 2]) * 60) }
+    }
+    .Some(at)
+}
+
+/// A size docker writes (187MB, 1.2GB, 0B) in bytes, as JSON, to sort by.
+fn docker_size(text: str) -> str {
+    let t = tidied(text)
+    let end: u64 = 0
+    while end < t.len && (std.text.is_ascii_digit(t.byte(end)) || t.byte(end) == '.') { end += 1 }
+    let n = try { std.num.parse_f64(t[0..end])? } catch { _ => return "null" }
+    while end < t.len && t.byte(end) == ' ' { end += 1 }
+    let unit = std.text.upper(t[end..t.len])
+    let times = 0
+    for i in 0..5 { if unit == "${"KMGTP"[i..i + 1]}B" || unit == "${"KMGTP"[i..i + 1]}IB" { times = i + 1 } }
+    for _ in 0..times { n = n * 1000.0 }
+    daemon.num(n)
+}
+
+fn docker_tone(state: str, status: str) -> str {
+    let low = std.text.lower(status)
+    match state {
+        "running" => if low.contains("unhealthy") { "bad" } else if low.contains("health: starting") { "warn" } else { "ok" }
+        "restarting" | "paused" | "created" | "removing" => "warn"
+        "dead" => "bad"
+        "exited" => if low.contains("exited (0)") { "" } else { "bad" }
+        _ => ""
+    }
+}
+
+/// A container's state, with its exit code or its health.
+fn docker_state(state: str, status: str) -> str {
+    let text = daemon.capitalize(state)
+    let low = std.text.lower(status)
+    if state == "exited" {
+        let .Some(at) = daemon.place_of(low, "exited (") else { return text }
+        let end = digits_end(low, at + 8)
+        return if end > at + 8 && end < low.len && low.byte(end) == ')' { "$text (${low[at + 8..end]})" } else { text }
+    }
+    for h in [("(healthy)", "healthy"), ("(unhealthy)", "unhealthy"), ("(health: starting)", "starting")] { if low.contains(h.0) { return "$text (${h.1})" } }
+    text
+}
+
+/// `docker` and the arguments that reach its context: what a shell in a container is started with.
+fn container_row(o: str, docker: Vec<str>, now: f64) -> TableRow needs { std.sys.Clock } {
+    let id = any_text(o, "ID")
+    let state = std.text.lower(any_text(o, "State"))
+    let status = any_text(o, "Status")
+    let names = any_text(o, "Names")
+    if names == "" { names = first_chars(id, 12) }
+    let name = names[0..byte_from(names, 0, ',')].clone()
+    let ports = std.text.join([tidied(p) for p in std.text.split(any_text(o, "Ports"), ",") if tidied(p) != ""], ", ")
+    let running = state == "running"
+    let shown = if state == "" { status.clone() } else { docker_state(state, status) }
+    let actions: Vec<str> = if running || state == "restarting" { ["stop", "restart", "remove"] } else if state == "exited" || state == "created" || state == "dead" { ["start", "remove"] } else { ["stop", "remove"] }
+    let shell: Vec<str> = []
+    if running {
+        for a in docker { shell.push(a.clone()) }
+        for a in ["exec", "-it"] { shell.push(a.clone()) }
+        shell.push(id.clone())
+        for a in ["sh", "-c", TABLE_SHELL] { shell.push(a.clone()) }
+    }
+    let cells: Vec<TableCell> = [
+        plain_cell(name), plain_cell(any_text(o, "Image")), TableCell { text: shown.clone(), key: daemon.quoted(shown), tone: docker_tone(state, status) },
+        plain_cell(ports), plain_cell(compose_project(o)), age_cell(created_at(o), now),
+    ]
+    TableRow { id, name, cells, actions, logs: true, shell, running, filters: ["", "", daemon.capitalize(state), "", "", ""] }
+}
+
+fn image_row(o: str, now: f64) -> TableRow needs { std.sys.Clock } {
+    let id = any_text(o, "ID")
+    let repo = some_words(some_or_none(any_text(o, "Repository")), "<none>")
+    let tag = some_words(some_or_none(any_text(o, "Tag")), "<none>")
+    let name = if repo == "<none>" { id.clone() } else { "$repo:$tag" }
+    let size = any_text(o, "Size")
+    let bare = if id.starts_with("sha256:") { id[7..id.len].clone() } else { id.clone() }
+    let cells: Vec<TableCell> = [
+        plain_cell(repo), plain_cell(tag), TableCell { text: first_chars(bare, 12), key: daemon.quoted(id) },
+        TableCell { text: size.clone(), key: docker_size(size) }, age_cell(created_at(o), now),
+    ]
+    TableRow { id: if repo == "<none>" || tag == "<none>" { id.clone() } else { name.clone() }, name, cells, actions: ["remove"] }
+}
+
+fn volume_row(o: str) -> TableRow {
+    let name = any_text(o, "Name")
+    TableRow { id: name.clone(), name: name.clone(), cells: [plain_cell(name), plain_cell(any_text(o, "Driver")), plain_cell(compose_project(o)), plain_cell(any_text(o, "Mountpoint"))], actions: ["remove"] }
+}
+
+fn network_row(o: str, now: f64) -> TableRow needs { std.sys.Clock } {
+    let name = any_text(o, "Name")
+    let id = any_text(o, "ID")
+    let cells: Vec<TableCell> = [
+        plain_cell(name), plain_cell(any_text(o, "Driver")), plain_cell(any_text(o, "Scope")), TableCell { text: first_chars(id, 12), key: daemon.quoted(id) }, age_cell(created_at(o), now),
+    ]
+    TableRow { id: if id == "" { name.clone() } else { id.clone() }, name: name.clone(), cells, actions: if one_of(name, PREDEFINED) { [] } else { ["remove"] } }
+}
+
+fn compose_row(o: str) -> TableRow needs { std.sys.Env } {
+    let name = any_text(o, "Name")
+    let status = any_text(o, "Status")
+    let running = status.contains("running")
+    let tone = if running && status.contains("(") && !status.contains(",") { "ok" } else if running { "warn" } else { "" }
+    let files = std.text.join([daemon.tilde(tidied(p)) for p in std.text.split(any_text(o, "ConfigFiles"), ",") if tidied(p) != ""], ", ")
+    let cells: Vec<TableCell> = [plain_cell(name), TableCell { text: status.clone(), key: daemon.quoted(status), tone: tone.clone() }, plain_cell(files)]
+    TableRow { id: name.clone(), name: name.clone(), cells, actions: if running { ["stop", "restart", "remove"] } else { ["start", "remove"] }, logs: true, running }
+}
+
+/// A page's rows (JSON) from what docker said of it; none if that's no list.
+pub fn docker_rows(page: str, said: str, docker: Vec<str>, now: f64) -> Option<str> needs { std.sys.Clock, std.sys.Env } {
+    let out: Vec<str> = []
+    for o in docker_objects(said)? {
+        let row = match page {
+            "running" | "containers" => container_row(o, docker, now)
+            "images" => image_row(o, now)
+            "volumes" => volume_row(o)
+            "networks" => network_row(o, now)
+            _ => compose_row(o)
+        }
+        out.push(row.json())
+    }
+    .Some(listed_json(out))
+}
+
+/// Text in YAML: as it is where nothing would read it as something else, else quoted.
+fn yaml_text(t: str) -> str {
+    let plain = t != "" && !t.ends_with(" ") && !t.contains(": ") && !one_of(std.text.lower(t), ["true", "false", "null", "yes", "no", "on", "off", "~"])
+    for i in 0..t.len {
+        let b = t.byte(i)
+        let fine = std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '/' || b == '@' || (i > 0 && (b == ':' || b == '+' || b == ' ' || b == '-'))
+        if !fine { plain = false }
+    }
+    if plain && !like_number(t) { t.clone() } else { daemon.quoted(t) }
+}
+
+/// Digits and dots, with a sign before and an exponent after perhaps.
+fn like_number(t: str) -> bool {
+    let i: u64 = if t.starts_with("-") || t.starts_with("+") { 1 } else { 0 }
+    let from = i
+    while i < t.len && (std.text.is_ascii_digit(t.byte(i)) || t.byte(i) == '.') { i += 1 }
+    if i == from { return false }
+    if i == t.len { return true }
+    if t.byte(i) != 'e' && t.byte(i) != 'E' { return false }
+    i += 1
+    if i < t.len && (t.byte(i) == '-' || t.byte(i) == '+') { i += 1 }
+    i < t.len && digits_end(t, i) == t.len
+}
+
+fn yaml_leaf(c: std.json.Cursor) -> str {
+    match daemon.kind_of(c) {
+        .Object => "{}"
+        .Array => "[]"
+        .Str => yaml_text(daemon.as_text(c) ?? "")
+        _ => daemon.raw_of(c)
+    }
+}
+
+fn is_filled(c: std.json.Cursor) -> bool {
+    let at = c
+    match daemon.kind_of(c) {
+        .Object => daemon.next_field(mut at) is .Some(_)
+        .Array => daemon.next_of(mut at) is .Some(_)
+        _ => false
+    }
+}
+
+/// JSON as YAML, block style.
+pub fn yaml_of(json: str, indent: u64 = 0) -> str {
+    let out: str = ""
+    let pad = std.text.repeat("  ", indent)
+    let c = daemon.cursor(json)
+    if !is_filled(c) { return "$pad${yaml_leaf(c)}\n" }
+    if daemon.is_object(c) {
+        while daemon.next_field(mut c) is .Some(f) {
+            out.push(pad)
+            out.push(yaml_text(daemon.key_of(f)))
+            if is_filled(f.value) { out.push(":\n"); out.push(yaml_of(daemon.raw_of(f.value), indent + 1)) } else { out.push(": "); out.push(yaml_leaf(f.value)); out.push("\n") }
+        }
+        return out
+    }
+    while daemon.next_of(mut c) is .Some(x) {
+        out.push(pad)
+        out.push("- ")
+        // (the first line of what's in it stands beside the dash)
+        if is_filled(x) { let inner = yaml_of(daemon.raw_of(x), indent + 1); out.push(inner[pad.len + 2..inner.len]) } else { out.push(yaml_leaf(x)); out.push("\n") }
+    }
+    out
+}

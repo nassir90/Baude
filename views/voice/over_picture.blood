@@ -1,0 +1,223 @@
+/// Over a picture that's open large, while the microphone's on: a button in its corner, and what that opens, the voice card, whose name
+/// opens the chats it can go on in. (Over other apps the card's the shell's: views/voice/card.blood.)
+namespace views.voice
+
+const CARD_W: f32 = 248.0
+const FACE: f32 = 44.0
+const CARD_PAD: f32 = 11.0
+const CARD_BUTTON: f32 = 28.0
+const CARD_GAP: f32 = 7.0
+/// From the picture's right edge, and its foot.
+const FROM_RIGHT: f32 = 12.0
+const FROM_FOOT: f32 = 10.0
+const CHATS_W: f32 = 324.0
+/// ↵ comes where the button was: the second press of two isn't meant for it.
+const TWICE: u64 = 500
+
+/// Which call or dictation goes on, 0 for none. (A call's number is never a dictation's.)
+fn going(s: views.Model) -> u64 {
+    let v = s.areas.voice
+    if v.call.len() > 0 { v.call[0].to } else if v.ears.on.len() > 0 && v.ears.on[0].listening() { v.run } else { 0 }
+}
+
+/// The card's open over that window's picture.
+fn carded(s: views.Model, window: u32) -> bool { let v = s.areas.voice; v.panel != 0 && v.panel_in == window && v.panel == going(s) && !v.behind }
+
+/// The card's closed, if it was open there.
+pub fn uncard(mut s: views.Model, window: u32) -> bool {
+    let was = carded(s, window)
+    s.areas.voice.panel = 0
+    if was { s.touch(.Files) }
+    was
+}
+
+/// What the card says now, so that it's drawn again only for that.
+fn panel_says(s: views.Model) -> str {
+    let v = s.areas.voice
+    let n = going(s)
+    if n == 0 || v.behind { return "" }
+    if v.panel != n { return "${n}" }
+    let (caption, paused, _) = panel_now(s)
+    "${n} ${paused} ${v.host}/${v.chat} ${v.call_host}/${v.call_chat} ${caption}"
+}
+
+/// Its caption, whether it's paused, and whether it has ↵.
+fn panel_now(s: views.Model) -> (str, bool, bool) {
+    let v = s.areas.voice
+    if v.call.len() > 0 { return (v.call[0].caption(), v.call[0].muted, false) }
+    if v.ears.on.len() == 0 { return ("", false, false) }
+    (v.ears.on[0].recent(s.now()), v.ears.on[0].muted, !only_heard(v.into))
+}
+
+/// Whose chat it's for: "" where it's no chat's box.
+fn panel_whose(s: views.Model) -> (Into, str, str) {
+    let v = s.areas.voice
+    if v.call.len() > 0 { (v.call_to.clone(), v.call_host.clone(), v.call_chat.clone()) } else { (v.into.clone(), v.host.clone(), v.chat.clone()) }
+}
+
+fn pale(l: look.Look, a: f32) -> ui.Color { kit.glaze_on(l, ui.Color.from_rgb(0x000000, 1.0), ui.Color.from_rgb(0xffffff, 1.0), a) }
+
+/// Drawn over the picture. `zoomed`: it may be under this corner, which is darkened then.
+pub fn over_picture(s: views.Model, at: views.At, room: ui.Size, zoomed: bool, mut v: ui.View<views.Msg>) {
+    let n = going(s)
+    if n == 0 || s.areas.voice.behind { return }
+    let l = s.look
+    if carded(s, at.window) {
+        if !s.kit.shows(views.menu(at, .Voice, "chats", "")) { over_card(s, at, room, mut v) }
+        return
+    }
+    let (rest, over) = if zoomed { let black = ui.Color.from_rgb(0x000000, 1.0); (black.with_alpha(0.8), pale(l, 0.18)) } else { (pale(l, 0.1), pale(l, 0.18)) }
+    let box = v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), pressed_bg: .Some(over), radius: l.control(), transition: .Snap })
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    v.col("voice", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: FROM_RIGHT, bottom: FROM_FOOT } }) { mut v =>
+        v.row("show", ui.Box { w: .Hug, h: .Fixed(34.0), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            v.on_click(.In(at, .Voice(.Panel(at.window))))
+            kit.icon(l, mut v, "mic", .AudioInputMicrophone, 16.0, white)
+            kit.icon(l, mut v, "up", .GoUp, 14.0, white)
+        }
+        v.describe(0u8, "Show voice controls")
+        kit.tip(l, s.kit, mut v, "Show voice controls")
+    }
+}
+
+fn over_card(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (to, host, chat) = panel_whose(s)
+    let (caption, paused, sends) = panel_now(s)
+    let who = about(s, host, chat, named(to))
+    let line = std.f32.ceil(kit.TEXT * l.text * 1.25)
+    let inner = CARD_W - CARD_PAD * 2.0
+    let words = if caption == "" { let none: Vec<str> = []; none } else { kit.wrap(l, caption, kit.TEXT, inner) }
+    // (always the newest lines)
+    while words.len() > 2 { let _ = words.try_remove(0) }
+    let said = if words.len() == 0 { 0.0 } else { CARD_GAP + line * words.len().to_f32() }
+    let h = CARD_PAD * 2.0 + std.num.max<f32>(FACE, line + 4.0 + CARD_BUTTON) + said
+    let ground = l.c.dialog_bg_color
+    let ink = kit.glaze_on(l, ground, l.c.window_fg_color, l.c.window_fg_color.a)
+    let edge = v.style(ui.Style { bg: .Some(look.mix(ground, l.c.rule, l.c.rule.a)), radius: look.RADIUS_COMPOSER, blocks_input: true })
+    let paper = v.style(ui.Style { bg: .Some(ground), radius: look.RADIUS_COMPOSER - 1.0, clip_children: true })
+    v.col("voice", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: FROM_RIGHT, bottom: FROM_FOOT } }) { mut v =>
+        v.stack("card", ui.Box { w: .Fixed(CARD_W), h: .Fixed(h) }) { mut v =>
+            kit.shadow(l, mut v, CARD_W, h, look.RADIUS_COMPOSER, false)
+            v.stack("edge", ui.Box { w: .Fixed(CARD_W), h: .Fixed(h), pad: ui.Insets.all(1.0), style: edge }) { mut v =>
+                v.col("paper", ui.Box { w: .Fixed(CARD_W - 2.0), h: .Fixed(h - 2.0), gap: CARD_GAP, pad: ui.Insets.all(CARD_PAD - 1.0), style: paper }) { mut v =>
+                    card_top(s, at, who, paused, sends, ink, ground, line, mut v)
+                    if words.len() > 0 { card_words(s, at, words, ink, line, inner, mut v) }
+                }
+            }
+        }
+    }
+}
+
+fn card_top(s: views.Model, at: views.At, who: About, paused: bool, sends: bool, ink: ui.Color, ground: ui.Color, line: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let wide = CARD_W - CARD_PAD * 2.0 - FACE - 10.0
+    v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        kit.face(l, s.kit, mut v, "face", who.who, FACE, who.photo)
+        v.col("side", ui.Box { w: .Fixed(wide), h: .Hug, gap: 4.0 }) { mut v =>
+            v.row("title", ui.Box { w: .Fixed(wide), h: .Fixed(line), gap: 4.0, align: .Center }) { mut v =>
+                v.on_click(.In(at, .Voice(.Chats)))
+                kit.line(l, mut v, "name", who.name, kit.TEXT, ink, wide - kit.icon_size(l, 12.0) - 4.0, look.SANS_SEMIBOLD)
+                v.space()
+                kit.icon(l, mut v, "down", .GoDown, 12.0, kit.glaze_on(l, ground, l.c.window_fg_color, 0.55))
+            }
+            v.row("does", ui.Box { w: .Fixed(wide), h: .Fixed(CARD_BUTTON), gap: 6.0, align: .Center }) { mut v =>
+                let accent = l.c.accent_bg_color
+                card_button(s, at, "pause", if paused { "Resume transcription" } else { "Pause transcription" }, if paused { .MediaPlaybackStart } else { .None }, accent, look.mix(ground, accent, 0.1), look.mix(ground, accent, 0.2), mut v)
+                card_button(s, at, "end", "Cancel transcription", .WindowClose, l.c.destructive_color, look.mix(ground, l.c.destructive_color, 0.1), look.mix(ground, l.c.destructive_color, 0.2), mut v)
+                v.space()
+                if sends { card_button(s, at, "send", "Finish dictation and send", .Return, l.c.accent_fg_color, l.c.accent_bg_color, look.mix(ground, l.c.accent_bg_color, 0.85), mut v) }
+            }
+        }
+    }
+}
+
+/// One of its buttons, by what it does. Without an icon: the pause's two bars.
+fn card_button(s: views.Model, at: views.At, does: str, tip: str, icon: look.Icon, ink: ui.Color, rest: ui.Color, over: ui.Color, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let box = v.style(ui.Style { bg: .Some(rest), hover_bg: .Some(over), radius: l.control(7.0), transition: .Snap })
+    v.row(does, ui.Box { w: .Fixed(CARD_BUTTON), h: .Fixed(CARD_BUTTON), gap: 4.0, align: .Center, justify: .Center, style: box }) { mut v =>
+        v.on_click(.In(at, .Voice(.Does(does.clone()))))
+        if icon is .None {
+            let bar = v.style(ui.Style { bg: .Some(ink), radius: 1.0 })
+            v.rect("one", ui.Box { w: .Fixed(3.0), h: .Fixed(13.0), style: bar })
+            v.rect("two", ui.Box { w: .Fixed(3.0), h: .Fixed(13.0), style: bar })
+        } else { kit.icon(l, mut v, "icon", icon, 16.0, ink) }
+    }
+    v.describe(0u8, tip)
+    kit.tip(l, s.kit, mut v, tip)
+}
+
+fn card_words(s: views.Model, at: views.At, words: Vec<str>, ink: ui.Color, line: f32, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let style = v.style(ui.Style { color: .Some(ink), font: l.font(kit.TEXT) })
+    v.col("said", ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        v.on_click(.In(at, .Voice(.Chats)))
+        for i in 0..words.len() { v.text_box("line ${i}", words[i], .Fixed(w), .Fixed(line), style) }
+    }
+}
+
+/// One of its buttons was pressed.
+fn panel_does(mut s: views.Model, window: u32, does: str) {
+    if !carded(s, window) || (does == "send" && s.now() < s.areas.voice.panel_at + TWICE) { return }
+    card_pressed(mut s, does)
+    s.touch(.Files)
+}
+
+// ---- the chats it can go on in
+
+fn open_chats(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    if !carded(s, at.window) { return }
+    s.areas.voice.chats = views.sidebar.every_chat(s)
+    let room = s.windows[s.window(at)].room
+    // (in the card's own place: its foot where the card's is)
+    let by = ui.Rect { x: room.w - FROM_RIGHT - CHATS_W, y: room.h - FROM_FOOT + 4.0, w: CHATS_W, h: 0.0 }
+    cmds.send(.Kit(.MenuDown { what: views.menu(at, .Voice, "chats", ""), at: by, x: by.x, y: by.y, ns: 0, by: .Key, window: at.window.to_u64() }))
+}
+
+fn chats(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    m.pick = true
+    m.least = CHATS_W
+    m.most = CHATS_W
+    m.hang = .Right
+    m.search = words.sidebar.search()
+    m.none = words.find.no_matches()
+    let (to, host, chat) = panel_whose(s)
+    for i in 0..s.areas.voice.chats.len() {
+        let r = s.areas.voice.chats[i]
+        if r.kind is .Group { m.head(r.title); continue }
+        let mine = to is .Chat && r.host == host && r.chat == chat
+        let can = !(r.cloud || r.asleep || r.unsaved || r.archived || views.composer.read_only(s, r.host, r.chat))
+        m.add(kit.Item<views.Msg> { own: "${i}", h: views.sidebar.brief_h(s.look, r), words: r.title.clone(), on: mine, disabled: !can, msg: .Some(.In(at, .Voice(.Goes(r.host.clone(), r.chat.clone())))) })
+    }
+}
+
+/// What's said goes to that chat from now on, which is shown: a call goes on with it, a dictation in its box.
+fn moves(mut s: views.Model, at: views.At, host: str, chat: str) {
+    if !carded(s, at.window) { return }
+    let (to, from_host, from_chat) = panel_whose(s)
+    if to is .Chat && from_host == host && from_chat == chat { return }
+    let page = views.Page.chat(host, chat)
+    let w = s.window(at)
+    let there = views.At { window: at.window, pane: s.windows[w].chat }
+    if s.areas.voice.call.len() > 0 {
+        let (by_hand, muted) = (s.areas.voice.call[0].by_hand(), s.areas.voice.call[0].muted)
+        hang_up(mut s)
+        s.show(there, page)
+        call(mut s, there, .Chat, by_hand)
+        if muted && s.areas.voice.call.len() > 0 { s.areas.voice.call[0].mute(); talk(mut s) }
+    } else if to is .Chat && s.areas.voice.at == there {
+        s.show(there, page)
+        look(mut s)
+    } else {
+        // (the box it was in keeps what it's heard)
+        let muted = s.areas.voice.ears.on[0].muted
+        let _ = escape(mut s, s.areas.voice.at, to)
+        s.show(there, page)
+        begin(mut s, there, .Chat, true, true)
+        if muted { s.areas.voice.ears.on[0].mute(mut s.areas.voice.ears.out) }
+        look(mut s)
+    }
+    s.areas.voice.panel = going(s)
+    s.touch(.Files)
+}

@@ -1,0 +1,56 @@
+/// A box for one line: a search, a name, an address. 34 high, an edge all round, the keyboard's ring while it has the keys.
+namespace kit
+
+pub struct Field {
+    pub edit: kit.Edit = kit.Edit {}
+    clock: u64 = 0
+}
+
+/// `list`: ↑ ↓ ⇞ ⇟ ↩ and Tab come as `Did.List`. Without it ↩ is `Did.Send`. What's in it is selected.
+pub fn Field.new(l: look.Look, text: str, list: bool = false) -> Field {
+    let e = kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, list, mac: l.mac })
+    e.shape = field_shape(l, e.shape.width)
+    e.fit(l)
+    e.select_all()
+    Field { edit: move e }
+}
+
+pub fn Field.text(f: Field) -> str { f.edit.value() }
+
+/// What a key or a press did to it. `Copy` and `Paste` are the app's to do.
+pub fn Field.hear(mut f: Field, l: look.Look, move ev: ui.InputEvent) -> kit.Did {
+    f.clock = std.num.max<u64>(f.clock, ev.time_ns)
+    if ev.rect.w > 0.0 && f.edit.shape != field_shape(l, ev.rect.w) { f.edit.shape = field_shape(l, ev.rect.w); f.edit.fit(l) }
+    f.edit.apply(l, move ev)
+}
+
+pub fn Field.put(mut f: Field, l: look.Look, text: str) { let _ = f.edit.paste(text); f.edit.fit(l) }
+
+/// When the caret's next to blink, and what to give `blinked` then.
+pub fn Field.blink(mut f: Field) -> Option<(std.time.Duration, u64)> {
+    match f.edit.next() { .Some(d) => .Some((d, f.clock + d.ns.to_u64())), .None => .None }
+}
+pub fn Field.blinked(mut f: Field, l: look.Look, ns: u64) { f.clock = std.num.max<u64>(f.clock, ns); f.edit.tick(l, ns) }
+
+fn field_shape(l: look.Look, w: f32) -> kit.edit.Shape {
+    let line = l.line(TEXT)
+    kit.edit.Shape { width: w, size: TEXT, ground: .Some(l.c.dialog_bg_color), pad_x: 10.0, pad_y: std.num.max<f32>(TALL - 2.0 - line, 0.0) / 2.0, least: TALL - 2.0, most: TALL - 2.0 }
+}
+
+/// Drawn `w` wide. The keys go to `field_id` of where it is.
+pub fn field<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, f: Field, hint: str, w: f32, send: |move ui.InputEvent| -> Msg) {
+    let on = f.edit.focused
+    let edge = v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: l.control(), border_w: 1.0, border: .Some(if on { solid(l, l.c.accent_color) } else { solid(l, l.c.rule) }) })
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(TALL), pad: ui.Insets.all(1.0), style: edge }) { mut v =>
+        let shape = field_shape(l, w - 2.0)
+        if f.edit.shape == shape { f.edit.draw(mut v, l, "text", hint, send) } else {
+            let e = f.edit.clone()
+            e.shape = shape
+            e.fit(l)
+            e.draw(mut v, l, "text", hint, send)
+        }
+    }
+}
+
+/// What to give the keys to, `at` being what `field` was called in and `key` its key.
+pub fn field_id(at: ui.Id, key: str) -> ui.Id { at.child(key).child("text") }

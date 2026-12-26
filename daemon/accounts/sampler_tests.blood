@@ -1,0 +1,109 @@
+namespace daemon.accounts
+
+test "errors that differ only by a number, an address or an id are one" {
+    assert shape_of("no chat 0192ab34-1234-7abc-8def-0123456789ab at 0x1Fg, try 12 of 3\nand more") == "no chat # at #g, try # of #"
+    assert shape_of("deadbeef is a word") == "deadbeef is a word"
+    assert plain_line("  one\ntwo") == "one"
+}
+
+/// What's been given to jobs to write since: each file's name and its lines.
+fn wrote_now(mut h: daemon.Host) -> str {
+    let out: Vec<str> = []
+    let all = std.mem.take(mut h.todo)
+    for t in all { if t is .Job { work, .. } { if work is .Accounts { work: w } { if w is .Rows { files, .. } { for f in files { out.push("${f.0} ${f.1}") } } } } }
+    std.text.join(out, "")
+}
+
+test "a sample has each process's CPU since the last, the disks' bytes a second, and forgets an app that's gone" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.now = 1780000000.0
+        h.mono = 1000
+        h.pid = 1
+        h.accounts.tel.on = true
+        h.accounts.sampler.pids = [(1, "host"), (7, "baude")]
+        h.accounts.tel.fronts = [(7, "h1", "s1")]
+        sampled(mut h, 0, true, true, Looked { io: .Some((1000, 0)), running: [Running { pid: 1, cpu: 2.0, rss: 10 }, Running { pid: 7, cpu: 1.0, rss: 20 }] })
+        assert wrote_now(mut h) == ""
+        h.now += 10.0
+        sampled(mut h, 0, true, false, Looked { load: [0.5, 1.0, 2.0], io: .Some((6000, 20)), memory: .Some((100, 40)), running: [Running { pid: 1, cpu: 3.0, rss: 11 }, Running { pid: 7, cpu: 1.5, rss: 21 }], own: [("rss", 11)] })
+        let wrote = wrote_now(mut h)
+        assert wrote.contains("metrics/")
+        assert wrote.contains("\"disk_read\":500")
+        assert wrote.contains("\"disk_write\":2")
+        assert wrote.contains("\"memory_used\":40")
+        assert wrote.contains("\"app\":\"host\",\"pid\":1,\"cpu\":10")
+        assert wrote.contains("\"app\":\"baude\",\"pid\":7,\"cpu\":5")
+        assert wrote.contains("\"totals\":[{\"name\":\"rss\",\"bytes\":11}]")
+        h.now += 10.0
+        sampled(mut h, 0, true, false, Looked { running: [Running { pid: 1, cpu: 3.0, rss: 11 }] })
+        assert h.accounts.sampler.pids.len() == 1
+        assert h.accounts.tel.fronts.len() == 0
+        // one begun before the switches changed is nothing
+        let _ = wrote_now(mut h)
+        sampled(mut h, 9, true, false, Looked {})
+        assert wrote_now(mut h) == ""
+    }
+}
+
+test "the host's ops are counted, and written with the time they were counted over" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.now = 1780000060.0
+        h.accounts.tel.on = true
+        h.accounts.sampler.since = 1780000000.0
+        count_op(mut h, "send", 0.25)
+        count_op(mut h, "send", 0.5)
+        count_op(mut h, "ping", 9.0)
+        flush_counts(mut h)
+        let wrote = wrote_now(mut h)
+        assert wrote.contains("\"counts\":[{\"kind\":\"op\",\"name\":\"send\",\"count\":2,\"seconds\":0.75,\"max\":0.5}]")
+        assert wrote.contains("\"from\":1780000000")
+        flush_counts(mut h)
+        assert wrote_now(mut h) == ""
+    }
+}
+
+test "an error answered is kept with who sent it, and those alike are one" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.now = 1780000000.0
+        h.accounts.tel.on = true
+        h.accounts.tel.errors = .Some([])
+        let trace = "{\"id\":\"0123456789abcdef0123456789abcdef\",\"span\":\"0123456789abcdef\",\"from\":{\"app\":\"baude\",\"host\":\"h1\",\"pid\":7}}"
+        error_answered(mut h, "send", trace, "{\"op\":\"error\",\"error\":\"no chat 12\"}")
+        error_answered(mut h, "send", trace, "{\"op\":\"error\",\"error\":\"no chat 13\"}")
+        error_answered(mut h, "send", "", "{\"op\":\"sent\"}")
+        let .Some(all) = h.accounts.tel.errors else { assert false; return }
+        assert all.len() == 1
+        assert all[0].count == 2
+        assert all[0].key == "host:wire:send:no chat #"
+        let row = daemon.js.line_of(all[0].rest)
+        assert row.contains("\"wire_op\":\"send\"")
+        assert row.contains("\"host\":\"h1\"")
+    }
+}
+
+test "programs are counted by their file's name, with how their runs failed, and a part's turn only when it's long" {
+    provide { std.sys.Host, daemon.Native } {
+        let h = daemon.Host.blank()
+        h.accounts.tel.on = true
+        count_program(mut h, "/usr/bin/git", 0.5, "")
+        count_program(mut h, "git", 1.0, "nonzero")
+        count_program(mut h, "/opt/x/git", 0.25, "nonzero")
+        count_program(mut h, "claude", 0.0, "unstarted")
+        let c = h.accounts.sampler.counts
+        assert c.len() == 2 && c[0].name == "git" && c[0].count == 3 && c[0].seconds == 1.75 && c[0].most == 1.0
+        assert c[0].failures == [("nonzero", 2)] && c[1].failures == [("unstarted", 1)]
+        let now = std.sys.Clock.now().to_i64()
+        let _ = count_turn(mut h, "chats.look", now)
+        assert h.accounts.sampler.counts.len() == 2
+        let _ = count_turn(mut h, "chats.look", now - 5000000)
+        assert h.accounts.sampler.counts.len() == 3 && h.accounts.sampler.counts[2].kind == "callback"
+        assert tag_kind("health:12") == "health" && tag_kind("infer-mlx:3") == "infer-mlx" && tag_kind("9f") == ""
+        // (what's held: more than the time before)
+        assert held_now(mut h).contains("{\"name\":\"connections\",\"count\":0,\"bytes\":null,\"count_change\":null")
+        h.conns.push(daemon.Conn { id: 1, stream: 0 })
+        assert held_now(mut h).contains("{\"name\":\"connections\",\"count\":1,\"bytes\":null,\"count_change\":1")
+    }
+}

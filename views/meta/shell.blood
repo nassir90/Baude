@@ -1,0 +1,238 @@
+/// Meta's shell: asked from one line under the main area (Ctrl+/). What was asked stays there in grey, a bar running along the top, while Meta's at
+/// it; then the shell goes, if Meta did something, or has its answer over the box, or what it asks for.
+namespace views.meta
+
+const EDGE: f32 = 12.0
+const LINE: f32 = 38.0
+const STOP: f32 = 28.0
+/// The bar goes across and back in 1.5 s, a step at a time.
+const STEP_MS: i64 = 40
+const STEPS: f32 = 37.5
+/// The most of the window what's over its box takes.
+const SHARE: f32 = 0.4
+
+pub struct Shell {
+    /// Asked from the shell and not done yet; and how many things Meta had done before it.
+    asked: bool = false
+    had: u64 = 0
+    step: u64 = 0
+    /// Steps since it was last at a turn.
+    idle: u64 = 0
+    /// Its host has said it's at a turn since it was asked.
+    begun: bool = false
+    /// The whole answer, not its first three lines.
+    open: bool = false
+    /// The row that was put at the top of what's over the box.
+    at: u64 = 0
+}
+
+/// (Record's side panel is Meta's whole page, and in pane 0 too)
+fn in_shell(s: views.Model, at: views.At) -> bool { at.pane == 0 && s.windows[s.window(at)].asking }
+
+/// The longest a turn takes to begin, or its answer to come after it: a minute (a slow host's; Stop gives the box back sooner).
+const IDLE_MOST: u64 = 1500
+/// The longest after a call of its that nothing followed: its doing may still be on its way, and few turns end with one. 3 s.
+const CALL_MOST: u64 = 75
+/// The longest an answer's first words may be here before the host has said a turn is on: 1.5 s. Told so after them, the box would come and go.
+const TOLD_MOST: u64 = 38
+
+/// Whether Meta's still at it, for the shell: also while what was asked is on its way, or there with nothing said to it yet.
+fn at_work(s: views.Model) -> bool {
+    if working(s) { return true }
+    let m = s.app.meta
+    if !s.areas.meta.shell.asked || m.note != "" { return false }
+    s.app.outgoing(m.host, m.chat, m.from).len() > 0 || s.areas.meta.shell.idle < still_most(s)
+}
+
+/// How many steps with no turn going may still be before or inside one, by the last thing in its conversation: a chat just begun
+/// isn't listed as at its turn yet when the first of it is here.
+fn still_most(s: views.Model) -> u64 {
+    let .Some(k) = s.app.talk_at(s.app.meta.host, s.app.meta.chat) else { return IDLE_MOST }
+    let n = s.app.talks[k].talk.len()
+    for i in 0..n {
+        match s.app.talks[k].talk.piece(n - 1 - i).sort {
+            .User => return IDLE_MOST
+            .Call => return CALL_MOST
+            .Reply => return if s.areas.meta.shell.begun { 0 } else { TOLD_MOST }
+            .ApiError | .Stopped => return 0
+            _ => {}
+        }
+    }
+    IDLE_MOST
+}
+
+/// What it's at, in the words it was asked with; "" while it's at nothing.
+fn prompt(s: views.Model) -> str {
+    let m = s.app.meta
+    if !at_work(s) { return "" }
+    let going = s.app.outgoing(m.host, m.chat, m.from)
+    if going.len() > 0 { return on_one(client.unindexed(s.app.outbox.sends[going[going.len() - 1]].text)) }
+    if s.app.talk_at(m.host, m.chat) is .Some(k) {
+        let n = s.app.talks[k].talk.len()
+        for i in 0..n { let p = s.app.talks[k].talk.piece(n - 1 - i); if p.sort is .User { return on_one(client.unindexed(p.text)) } }
+    }
+    "…"
+}
+
+fn on_one(text: str) -> str { std.text.join(text.split_whitespace(), " ") }
+
+/// What's over the box of its conversation: its last row, which is what it asks or its answer.
+@derive(Copy, Eq)
+enum End { Nothing, Asks, Said, Wrong }
+
+fn end_of(s: views.Model) -> End {
+    let m = s.app.meta
+    if s.app.session(m.host, m.chat) is .Some(c) { if c.asks.len() > 0 { return .Asks } }
+    if at_work(s) { return .Nothing }
+    if s.app.talk_at(m.host, m.chat) is .Some(k) {
+        let n = s.app.talks[k].talk.len()
+        for i in 0..n {
+            let p = s.app.talks[k].talk.piece(n - 1 - i)
+            if p.sort is .Reply { return .Said }
+            if p.sort is .ApiError { return .Wrong }
+            if p.sort is .User { return .Nothing }
+        }
+    }
+    .Nothing
+}
+
+/// Which row of the transcript that is.
+fn end_row(s: views.Model, at: views.At, end: End) -> Option<u64> {
+    let cells = s.seats[s.seat(at)].chat.cells
+    for i in 0..cells.len() {
+        let k = cells.len() - 1 - i
+        let hit = match end { .Asks => cells[k].ask > 0, .Said => cells[k].kind is .Reply, .Wrong => cells[k].kind is .ApiError, .Nothing => false }
+        if hit { return .Some(k) }
+    }
+    .None
+}
+
+/// How tall that row's shown, and whether there's more of it.
+fn end_h(s: views.Model, at: views.At) -> (f32, bool) {
+    let end = end_of(s)
+    if end is .Nothing { return (0.0, false) }
+    let most = s.windows[s.window(at)].room.h * SHARE
+    let three = s.look.line(kit.TEXT) * 3.0 + 16.0
+    // (not laid yet: as tall as most are, and right with the next frame)
+    let .Some(k) = end_row(s, at, end) else { return (if end is .Asks { 160.0 } else { 40.0 }, false) }
+    let page = s.seats[s.seat(at)].chat.page
+    let h = if k < page.rows.len() && page.rows[k].h > 0.0 { page.rows[k].h } else { 40.0 }
+    if end is .Asks || s.areas.meta.shell.open { return (std.num.min<f32>(h, most), h > three && !(end is .Asks)) }
+    (std.num.min<f32>(h, three), h > three + 4.0)
+}
+
+/// That row stands at the top of what's shown. True when the page had to be moved.
+fn shell_level(mut s: views.Model, at: views.At) -> bool {
+    let .Some(k) = end_row(s, at, end_of(s)) else { return false }
+    let i = s.seat(at)
+    let key = s.seats[i].chat.cells[k].key
+    let mark = key * 2 + if s.areas.meta.shell.open { 1 } else { 0 }
+    let there = s.seats[i].chat.page.stand()
+    if s.areas.meta.shell.open && s.areas.meta.shell.at == mark { return false }
+    if s.areas.meta.shell.at == mark && there.key == key && std.f32.abs(s.seats[i].chat.page.top_of(k)) < 1.0 { return false }
+    s.areas.meta.shell.at = mark
+    s.seats[i].chat.page.come_back(kit.page.Stand { key, part: 0xffffffff, down: 0.0, end: false })
+    true
+}
+
+/// How tall Meta's shell is, under the main area, `w` wide: its box, and over it what Meta asks for or its answer. Its page is
+/// `Page.of(.Meta, "shell")` in pane 0; `views.frame.shut_shell` puts it away.
+pub fn shell_tall(s: views.Model, at: views.At, w: f32) -> f32 {
+    let foot = views.At { window: at.window, pane: 0 }
+    let asked = shown_asked(s)
+    let line = (if asked != "" { LINE } else { 0.0f32 }) + if boxed(s, foot, asked) { laid(s, foot, w - EDGE * 2.0 - 2.0 - MARK).height() + 2.0 } else { 0.0 }
+    let note = if s.app.meta_over_box().0 != "" { s.look.line(kit.SMALL) + 4.0 } else { 0.0 }
+    let (end, more) = end_h(s, foot)
+    EDGE * 2.0 + end + (if more { s.look.line(kit.SMALL) + 6.0 } else { 0.0 }) + forms_h(s, w - EDGE * 2.0, form_room(s, at)) + shows_h(s, w - EDGE * 2.0) + note + line
+}
+
+/// What was asked, where that's shown: not while Meta's talked with, whose words are in its box.
+fn shown_asked(s: views.Model) -> str { if views.voice.calls(s, views.At {}, .Meta) { "" } else { prompt(s) } }
+
+/// Its box is there: also under what was asked, while the next is dictated.
+fn boxed(s: views.Model, at: views.At, asked: str) -> bool { asked == "" || views.voice.listens(s, at, .Meta) }
+
+fn shows_h(s: views.Model, w: f32) -> f32 { if at_work(s) { 0.0 } else { results_h(s, 220.0, w) } }
+
+/// Forms may take this much of the window over the shell's box.
+fn form_room(s: views.Model, at: views.At) -> f32 { s.windows[s.window(at)].room.h * 0.5 }
+
+fn draw_shell(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let m = s.app.meta
+    let w = std.num.max<f32>(room.w - EDGE * 2.0, 80.0)
+    let asked = shown_asked(s)
+    let (end, more) = end_h(s, at)
+    let (ink, still) = (l.c.accent_bg_color, l.still)
+    let gone = if still { 0.0f32 } else { room.w * 0.375 * (1.0 - std.f32.cos(s.areas.meta.shell.step.to_f32() / STEPS * 6.2831855)) }
+    let ground = v.style(ui.Style { bg: if asked != "" { .Some(look.mix(l.c.window_bg_color, ink, 0.12)) } else { .None } })
+    v.row("way", ui.Box { w: .Fixed(room.w), h: .Fixed(2.0), pad: ui.Insets { left: gone, top: 0.0, right: 0.0, bottom: 0.0 }, style: ground }) { mut v =>
+        if asked != "" { v.rect("run", ui.Box { w: .Fixed(room.w * 0.25), h: .Fixed(2.0), style: v.style(ui.Style { bg: .Some(ink) }) }) }
+    }
+    v.spacer("top", .Fill, .Fixed(EDGE - 2.0))
+    if end > 0.0 { views.chat.transcript(s, at, m.host, m.chat, ui.Size { w: room.w, h: end }, mut v) }
+    v.col("in", ui.Box { w: .Fixed(room.w), pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        if more {
+            v.row("all", ui.Box { h: .Fixed(l.line(kit.SMALL) + 6.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                v.on_click(.In(at, .Meta(.Whole)))
+                kit.text(l, mut v, "text", if s.areas.meta.shell.open { words.inbox.show_less() } else { words.git.show_more() }, kit.SMALL, kit.dim(l))
+            }
+        }
+        forms(s, at, w, form_room(s, at), 0.0, mut v)
+        if asked == "" { results(s, at, w, 220.0, 0.0, mut v) }
+        let (note, wrong) = s.app.meta_over_box()
+        if note != "" { kit.line(l, mut v, "note", note, kit.SMALL, if wrong { l.c.error_color } else { kit.dim(l) }, w); v.spacer("under", .Fill, .Fixed(4.0)) }
+        if asked != "" { at_it(s, at, asked, w, mut v) }
+        if boxed(s, at, asked) {
+            let e = laid(s, at, w - 2.0 - MARK)
+            input(s, at, e, w, e.height(), 0.0, 0.0, mut v)
+        }
+    }
+}
+
+/// What was asked, in the box's place while Meta's at it, and Stop.
+fn at_it(s: views.Model, at: views.At, asked: str, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let begun = s.app.meta.chat != ""
+    v.row("asking", ui.Box { h: .Fixed(LINE), gap: 8.0, align: .Center }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(MARK), h: .Fixed(LINE), align: .Center, justify: .End }) { mut v => glyph(l, mut v, .Meta, on_view(l, l.c.window_fg_color.with_alpha(0.55))) }
+        kit.line(l, mut v, "asked", asked, kit.TEXT, on_view(l, l.c.window_fg_color.with_alpha(0.55)), std.num.max<f32>(w - MARK - STOP - 20.0, 40.0))
+        v.space()
+        let red = l.c.destructive_color
+        let box = v.style(ui.Style { hover_bg: if begun { .Some(red.with_alpha(0.15)) } else { .None }, radius: 8.0, opacity: if begun { 1.0 } else { kit.faded(l, 0.4) } })
+        v.row("stop", ui.Box { w: .Fixed(STOP), h: .Fixed(STOP), align: .Center, justify: .Center, style: box }) { mut v =>
+            if begun { v.on_click(.In(at, .Meta(.Stop))) }
+            glyph(l, mut v, .MediaPlaybackStop, red)
+        }
+        v.describe(0u8, words.composer.stop())
+    }
+}
+
+/// Asked from here: it's watched until it's done.
+fn shell_asked(mut s: views.Model, at: views.At) {
+    let going = s.areas.meta.shell.asked
+    s.areas.meta.shell = Shell { asked: true, had: s.app.meta.journal.actions.len() }
+    if !going { s.later(at, STEP_MS.to_u64(), .Meta(.Step), "meta-step") }
+}
+
+/// The bar's next step, and whether it's done.
+fn shell_step(mut s: views.Model, at: views.At) {
+    s.areas.meta.shell.step += 1
+    if s.app.busy(s.app.meta.host, s.app.meta.chat) { s.areas.meta.shell.begun = true }
+    s.areas.meta.shell.idle = if working(s) { 0 } else { s.areas.meta.shell.idle + 1 }
+    shell_done(mut s)
+    if s.areas.meta.shell.asked { s.later(at, STEP_MS.to_u64(), .Meta(.Step), "meta-step") }
+}
+
+/// What was asked from the shell may be done: the shell goes if Meta did it, else its box is there again, under the answer.
+fn shell_done(mut s: views.Model) {
+    if !s.areas.meta.shell.asked || at_work(s) { return }
+    s.areas.meta.shell.asked = false
+    let did = s.app.meta.journal.actions.len() > s.areas.meta.shell.had && s.app.meta.note == "" && !(end_of(s) is .Wrong)
+    for i in 0..s.windows.len() {
+        if !s.windows[i].asking { continue }
+        let at = views.At { window: s.windows[i].id, pane: 0 }
+        if did { views.frame.shut_shell(mut s, at) } else { s.focus(at.window, box_id(s, at)) }
+    }
+    s.touch(.Frame)
+}

@@ -1,8 +1,0 @@
-{
- "id": "809-under-popups",
- "rows": [],
- "feature": "A web page never covers what Baude draws over it",
- "check": "With a Bot's browser open in Baude (in the side panel, in a pane, and in a frame of its own) and in Emission's own window, open each of these where it reaches over the page: Send Feedback (Command and .), the command palette, the ☰ menu, a drop-down in the header or the page's own bar (model, host, exit node, profile), a right-click menu, the @ and / lists over the message box, the address's suggestions, a tooltip, a toast (Signal's too), a dialog, a page's own alert, a picture made large, and Docker, Kubernetes or Databases over the window. Each is whole and can be clicked, the page showing as a picture behind it; it's the live page again once it's gone. Open one and close it at once, many times over: the page is always back in its place. Go to another tab of the page's with one open: the picture is the new tab's. One that doesn't reach over the page leaves it live.",
- "gpui": "gpui_kit::above; frontend-gpui with a Bot's browser open, the window as the screen has it (its own drawing has no page in it)",
- "tests": "gpui_kit::above::tests"
-}

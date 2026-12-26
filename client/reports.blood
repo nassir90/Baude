@@ -1,0 +1,314 @@
+/// What the app tells this computer's host of itself for Telemetry, while the host collects: its process (so the host samples it), each chat
+/// opened, in front, left and sent to, what of it was used and how long hosts took to answer, and whose request each one is.
+/// Only this computer's own host is told, and nothing's kept from before it said it collects.
+namespace client
+
+/// What's counted goes about once a minute.
+const COUNTS_MS: u64 = 60000
+const EVENTS_MOST: u64 = 1000
+const MISSED_MOST: u64 = 3
+const NAME_MOST: u64 = 200
+/// The tag its answers come back by (ask.blood).
+const REPORT: str = "\u{1}report"
+
+struct Count { kind: wire.TelemetryCountKind, name: str, n: i64, seconds: f64, most: f64 }
+
+pub struct Reports {
+    /// The app's process and which app it is, as its shell says; no process where there's none to tell of (a web page).
+    pub pid: i64 = 0
+    pub record: bool = false
+    /// The phone's app: hosts list it, and the errors it met, as that.
+    pub phone: bool = false
+    /// Whether the host collects; not said yet, what's used is counted and goes if it does.
+    on: Option<bool> = .None
+    host_pid: i64 = 0
+    hello: bool = false
+    opened: Vec<Item> = []
+    front: Option<Item> = .None
+    events: Vec<wire.TelemetryEvent> = []
+    counts: Vec<Count> = []
+    since: u64 = 0
+    /// What was told and not answered yet: it's told again if it wasn't kept.
+    told: Vec<wire.TelemetryEvent> = []
+    told_counts: Vec<Count> = []
+    told_since: u64 = 0
+    /// How runs before this one ended by themselves, and those of them that were told and aren't answered yet.
+    errors: Vec<wire.TelemetryError> = []
+    told_errors: Vec<wire.TelemetryError> = []
+    asked: bool = false
+    /// How often in a row what was told wasn't kept.
+    missed: u64 = 0
+    /// What was on screen as the run before this one ended.
+    was_on: str = ""
+    /// What's on screen now, by its name in schema/ui.
+    pub screen: str = ""
+    /// The commit it runs, 12 characters of it.
+    commit: str = ""
+}
+
+/// What hosts know the app by.
+fn Reports.called(r: Reports) -> str { if r.phone { "baude-android" } else if r.record { "record" } else { "baude" } }
+
+/// Whom it tells: this computer's host, and on a phone the one that's in the app.
+fn Reports.to(r: Reports) -> str { if r.phone { PHONE.clone() } else { HERE.clone() } }
+
+priv fn seconds(ms: u64) -> f64 { ms.to_f64() / 1000.0 }
+
+/// `name` used once; `took` in seconds, 0 for a use and not a run.
+fn Reports.count(mut r: Reports, kind: wire.TelemetryCountKind, name: str, now: u64, took: f64 = 0.0) {
+    if r.on == .Some(false) || r.pid == 0 { return }
+    let short = name[0..name.floor_char_boundary(std.num.min<u64>(name.len, NAME_MOST))].clone()
+    if r.counts.len() == 0 { r.since = now }
+    r.add(Count { kind, name: move short, n: 1, seconds: took, most: took })
+}
+
+fn Reports.add(mut r: Reports, move c: Count) {
+    for x in mut r.counts { if x.kind == c.kind && x.name == c.name { x.n += c.n; x.seconds += c.seconds; x.most = std.num.max<f64>(x.most, c.most); return } }
+    r.counts.push(move c)
+}
+
+/// The host has said whether it collects, and which process it is: one that began to, or was started again, is told who this is.
+fn Reports.heard(mut r: Reports, on: bool, pid: i64) {
+    if r.on != .Some(on) {
+        r.on = .Some(on)
+        r.hello = on
+        if !on { r.events.clear(); r.counts.clear(); r.opened.clear(); r.front = .None }
+    } else if on && pid != r.host_pid {
+        r.hello = true
+        r.front = .None
+    }
+    r.host_pid = pid
+}
+
+fn Reports.event(mut r: Reports, kind: wire.TelemetryEventKind, chat: Item, now: u64) {
+    r.events.push(wire.TelemetryEvent { at: seconds(now), app: if r.phone { .Phone } else if r.record { .Record } else { .Baude }, kind, host: chat.host.clone(), session: chat.id.clone() })
+    if r.events.len() > EVENTS_MOST { let _ = r.events.try_remove(0) }
+}
+
+/// The chats open now, and the one in front with someone at it. Their hosts by the ids they go by among hosts.
+fn Reports.look(mut r: Reports, open: Vec<Item>, front: Option<Item>, now: u64) {
+    if r.on != .Some(true) || r.pid == 0 { return }
+    for x in open { if !r.opened.contains(x) { r.event(.ChatOpened, x, now) } }
+    r.opened = open.clone()
+    let same = match (front, r.front) { (.Some(a), .Some(b)) => a == b, (.None, .None) => true, _ => false }
+    if same { return }
+    if r.front.clone() is .Some(was) { r.event(.ChatLeft, was, now) }
+    if front is .Some(x) { r.event(.ChatFront, x, now) }
+    r.front = front.clone()
+}
+
+/// What's to be told now; nothing while the last isn't answered.
+fn Reports.take(mut r: Reports, now: u64) -> Option<wire.Telemetry> {
+    if r.on != .Some(true) || r.pid == 0 || r.asked { return .None }
+    let due = r.counts.len() > 0 && now >= r.since + COUNTS_MS
+    if !r.hello && r.events.len() == 0 && r.errors.len() == 0 && !due { return .None }
+    let t = wire.Telemetry { app: if r.phone { .Phone } else if r.record { .Record } else { .Baude }, pid: r.pid }
+    r.hello = false
+    r.asked = true
+    r.told = std.mem.replace(mut r.events, [])
+    t.events = r.told.clone()
+    if r.commit != "" { t.commit = .Some(r.commit.clone()) }
+    t.wire = .Some(wire.VERSION)
+    r.told_errors = std.mem.replace(mut r.errors, [])
+    t.errors = r.told_errors.clone()
+    if due {
+        r.told_since = r.since
+        r.told_counts = std.mem.replace(mut r.counts, [])
+        r.told_counts.sort_by(|a, b| b.n.cmp(a.n))
+        t.counters = .Some(wire.TelemetryCounters {
+            at: seconds(now), r#from: seconds(r.since), app: if r.phone { .Phone } else if r.record { .Record } else { .Baude }
+            counts: [wire.TelemetryCount { kind: c.kind, name: c.name.clone(), count: c.n, seconds: c.seconds, max: if c.most > 0.0 { .Some(c.most) } else { .None } } for c in r.told_counts]
+        })
+    }
+    .Some(move t)
+}
+
+fn signal_named(n: str) -> str {
+    match n { "4" => "SIGILL", "5" => "SIGTRAP", "6" => "SIGABRT", "7" => "SIGBUS", "8" => "SIGFPE", "10" => "SIGBUS", "11" => "SIGSEGV", _ => "signal ${n}" }
+}
+
+/// What the run before this one said, as its shell kept it: "screen NAME" as that changed, whatever went to stderr, and "ended SECONDS". A trap
+/// of Blood's ends it with no signal, saying "blood trap: WHAT in FUNCTION at FILE:LINE". Asked before `fell`, which wants the screen too.
+pub fn Reports.trapped(mut r: Reports, said: str) {
+    let e = wire.TelemetryError { app: r.error_app(), kind: .Crash, r#type: "trap", count: 1 }
+    for l in std.text.lines(said) {
+        if l.starts_with("screen ") { r.was_on = l[7..l.len].clone() }
+        else if l.starts_with("ended ") { e.last = (std.text.parse_u64(l[6..l.len]) ?? 0).to_f64(); e.first = e.last }
+        else if l.starts_with("blood trap: ") {
+            e.message = l[12..l.len].clone()
+            let (what, at) = parted(e.message, " in ")
+            let (function, place) = parted(at, " at ")
+            let (file, rest) = parted(place, ":")
+            let n: u64 = 0
+            while n < rest.len && std.text.is_ascii_digit(rest.byte(n)) { n += 1 }
+            let line = rest[0..n].clone()
+            e.fingerprint = "crash@${if file == "" { function.clone() } else { "${file}:${line}" }}:${what}"
+            if function != "" { e.function = .Some(move function) }
+            if file != "" { e.file = .Some(move file) }
+            if line != "" { e.line = .Some((std.text.parse_u64(line) ?? 0).to_i64()) }
+        }
+    }
+    if e.fingerprint == "" { return }
+    if r.was_on != "" { e.screen = .Some(r.was_on.clone()) }
+    r.errors.push(move e)
+}
+
+/// Before and after the first `by`; all of it and nothing where there's none.
+fn parted(s: str, by: str) -> (str, str) {
+    if std.text.find_sub_in(s, 0, s.len, by) is .Some(n) { (s[0..n].clone(), s[n + by.len..s.len].clone()) } else { (s.clone(), "") }
+}
+
+/// The run before this one ended by a fault, as its shell wrote it down: "SIGNAL SECONDS", then a line a frame, the innermost first
+/// ("3   baude   0x00000001 name + 12"). The frames of the writing itself and the system's own aren't where it was.
+pub fn Reports.fell(mut r: Reports, said: str) {
+    let lines = said.split("\n")
+    let head = lines[0].split(" ")
+    if head.len() != 2 { return }
+    let kind = signal_named(head[0])
+    let at = (std.text.parse_u64(head[1]) ?? 0).to_f64()
+    let stack: Vec<str> = []
+    let place = ""
+    for i in 1..lines.len() {
+        let parts = lines[i].split_whitespace()
+        if parts.len() < 4 { continue }
+        let (image, name) = (parts[1].clone(), parts[3].clone())
+        if name is "faulted" | "_sigtramp" { stack.clear(); continue }
+        stack.push(std.text.join(parts[3..parts.len()].to_vec(), " "))
+        if place == "" && !image.starts_with("lib") { place = name.clone() }
+    }
+    stack.reverse()
+    if stack.len() > 20 { stack = stack[stack.len() - 20..stack.len()].to_vec() }
+    r.errors.push(wire.TelemetryError {
+        app: r.error_app(), kind: .Crash, r#type: kind.clone(), message: if place == "" { kind.clone() } else { "${kind} in ${place}" }
+        fingerprint: "crash@${place}:${kind}", function: if place == "" { .None } else { .Some(move place) }, stack: move stack, count: 1, first: at, last: at
+        screen: if r.was_on == "" { .None } else { .Some(r.was_on.clone()) }
+    })
+}
+
+fn Reports.error_app(r: Reports) -> wire.TelemetryErrorApp { if r.phone { .Phone } else if r.record { .Record } else { .Baude } }
+
+/// A request of the person's that a host refused, or that was lost on its way: a message not sent, a draft not saved. Once each, by what was asked and why, with how often.
+fn Reports.refused(mut r: Reports, op: str, code: str, why: str, now: u64) {
+    let kind: wire.TelemetryErrorKind = match op { "input" | "start" | "held" | "queue" => .Send, "draft_save" => .DraftSave, _ => return }
+    if r.on == .Some(false) || r.pid == 0 { return }
+    let print = "${kind.text()}:${op}:${if code != "" { code.clone() } else { shape_of(why) }}"
+    let at = seconds(now)
+    for e in mut r.errors { if e.fingerprint == print { e.count += 1; e.last = at; return } }
+    if r.errors.len() >= 500 { return }
+    r.errors.push(wire.TelemetryError {
+        app: r.error_app(), kind, r#type: op.clone(), message: if why == "" { op.clone() } else { why[0..why.floor_char_boundary(std.num.min<u64>(why.len, 300))].clone() }
+        fingerprint: move print, wire_op: .Some(op.clone()), code: if code == "" { .None } else { .Some(quoted(code)) }, count: 1, first: at, last: at
+        screen: if r.screen == "" { .None } else { .Some(r.screen.clone()) }
+    })
+}
+
+/// Words with their numbers left out, so the same refusal of two chats is one.
+priv fn shape_of(said: str) -> str {
+    let out = std.text.Builder.new()
+    let number = false
+    for i in 0..std.num.min<u64>(said.len, 120) {
+        let digit = std.text.is_ascii_digit(said.byte(i))
+        if digit { if !number { out.push_str("#") } } else if said.byte(i) < 128 { out.push_str(said[i..i + 1]) }
+        number = digit
+    }
+    out.finish()
+}
+
+/// How the run before this one ended, as a phone says it: a trap's own words, else the signal.
+fn Reports.ended(mut r: Reports, body: str) {
+    r.phone = true
+    let f = HowEnded.read(body)
+    let had = r.errors.len()
+    r.trapped(f.said)
+    if r.errors.len() == had && f.fault != "" { r.fell(f.fault) }
+    r.was_on = ""
+}
+
+/// The host has it, or (`!kept`) hasn't: then it's told again with the next, but not for ever. One it can't take ends the connection each time,
+/// and nothing else would go to it any more.
+fn Reports.answered(mut r: Reports, kept: bool) {
+    r.asked = false
+    let events = std.mem.replace(mut r.told, [])
+    let counts = std.mem.replace(mut r.told_counts, [])
+    let errors = std.mem.replace(mut r.told_errors, [])
+    r.missed = if kept { 0 } else { r.missed + 1 }
+    if kept || r.on == .Some(false) { return }
+    if r.missed >= MISSED_MOST { r.missed = 0; return }
+    for x in std.mem.replace(mut r.events, []) { events.push(x.clone()) }
+    r.events = move events
+    for x in std.mem.replace(mut r.errors, []) { errors.push(x.clone()) }
+    r.errors = move errors
+    if counts.len() > 0 { r.since = r.told_since }
+    for c in move counts { r.add(move c) }
+}
+
+// ---- the app's
+
+/// A menu's item picked, a screen opened: by its name in schema/ui ("MainMenu.menu/Settings", "Changelog.dialog").
+pub fn App.used(mut a: App, kind: wire.TelemetryCountKind, name: str) { if name != "" { a.reports.count(kind, name, a.now) } }
+
+/// The chats in sight, and the one in front.
+pub fn App.looked_at(mut a: App, open: Vec<Item>, front: Option<Item>) {
+    if a.reports.pid == 0 { return }
+    let known: Vec<Item> = []
+    for x in open { if a.among(x) is .Some(y) { known.push(move y) } }
+    let first = if front is .Some(x) { a.among(x) } else { Option<Item>.None }
+    a.reports.look(known, first, a.now)
+}
+
+/// The same chat by its host's id.
+fn App.among(a: App, x: Item) -> Option<Item> {
+    let .Some(i) = a.host_at(x.host) else { return .None }
+    if a.hosts[i].id == "" || x.id == "" { .None } else { .Some(Item.of(a.hosts[i].id, x.id)) }
+}
+
+fn App.turn_told(mut a: App, host: str, chat: str) {
+    if a.reports.on != .Some(true) || a.reports.pid == 0 { return }
+    if a.among(Item.of(host, chat)) is .Some(x) { a.reports.event(.TurnSent, x, a.now) }
+}
+
+/// With each tick.
+fn App.report(mut a: App) {
+    if a.reports.pid == 0 { return }
+    let .Some(i) = a.host_at(a.reports.to()) else { return }
+    if !(a.hosts[i].link is .Joined) { return }
+    let mine = a.updates.mine.commit
+    if a.reports.commit == "" && mine != "" { a.reports.commit = mine[0..mine.floor_char_boundary(std.num.min<u64>(mine.len, 12))].clone() }
+    a.reports.heard(a.hosts[i].info.telemetry.on, a.hosts[i].info.pid)
+    if a.reports.take(a.now) is .Some(t) { let _ = a.ask(a.reports.to(), .Telemetry, REPORT, t.write()) }
+}
+
+/// Requests that carry no trace: a host refuses one that does.
+const UNTRACED: [str; 10] = ["close", "hello", "in", "kill", "mcp", "mcp_close", "mcp_line", "ping", "presence_set", "theme_file"]
+
+/// A request with whose it is on it, where its host takes that: an error it's answered with then says who asked.
+fn App.traced(mut a: App, i: u64, move data: str) -> str {
+    if !a.hosts[i].info.traces || !data.starts_with("{") { return move data }
+    let op = op_of(data)
+    if op == "" || UNTRACED.any(|x| x == op) || data.starts_with("{\"trace\":") { return move data }
+    let here = if a.host_at(a.reports.to()) is .Some(h) { a.hosts[h].id.clone() } else { "" }
+    let t = wire.Trace { id: "${hex(a.random())}${hex(a.random())}", span: hex(a.random()), r#from: .Some(wire.TraceFrom {
+        app: a.reports.called(), pid: if a.reports.pid != 0 { .Some(a.reports.pid) } else { .None },
+        commit: if a.updates.mine.commit != "" { .Some(a.updates.mine.commit[0..a.updates.mine.commit.floor_char_boundary(12)].clone()) } else { .None }
+        host: if here != "" { .Some(move here) } else { .None }
+    }) }
+    "{\"trace\":${t.write()},${data[1..data.len]}"
+}
+
+/// What's asked, read from where a request says it: at its start, after its number at most.
+fn op_of(data: str) -> str {
+    let end = data.floor_char_boundary(std.num.min<u64>(data.len, 96))
+    let key = "\"op\":\""
+    let .Some(at) = std.text.find_sub_in(data, 0, end, key) else { return "" }
+    let from = at + key.len
+    let to = from
+    while to < end && data.byte(to) != 34 { to += 1 }
+    data[from..to].clone()
+}
+
+/// 16 digits.
+fn hex(n: u64) -> str {
+    let out = ""
+    for i in 0..16u64 { let d = (n >> ((15 - i) * 4)) & 15; out.push("0123456789abcdef"[d..d + 1]) }
+    out
+}

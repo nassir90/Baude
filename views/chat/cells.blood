@@ -1,0 +1,321 @@
+/// What a chat is as rows of its page: which there are, in order, and which of them changed. A row's words are made when it
+/// first comes near what's in sight (`make.blood`), so a chat of any length opens at once.
+namespace views.chat
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Said, From, Start, Reply, Thinking, Run, Card, Compaction, TaskNote, Fold, Answer, ApiError, Stopped, Note, Pictures, Sending, Queued, Held, Ask, Post, End, Session, Told, Login }
+
+/// What pressing something in a row does. `n` and `m` are the row's own numbers for it.
+@derive(Copy, Eq, Show)
+pub enum Act {
+    None
+    /// The row's own fold: a run, a thought's more, a summary, a long message's rest.
+    Fold
+    Input, Output, View, Background
+    /// A page's change that waits: into the page, or away.
+    Take, Refuse
+    Allow, Always, Deny, Circumvent, Answer, Skip
+    Pick { question: u64, option: u64 }
+    Other { question: u64 }
+    Picture(u64)
+    /// A file a reply names, by its place among those shown under it.
+    File(u64)
+    /// Who said it: their chat; the one a call started or wrote to.
+    Who, Goes
+    Link
+    /// A picture's file it read, in its own app.
+    OpenFile
+    Git, Trust
+    Revert
+    Drop, SendNow, TakeBack
+    /// What Meta's call changed: accepted, put back, done again.
+    Keep, Undo, Redo
+    /// At its end: on with a turn cut short, or no going on by itself after all.
+    Continue, Cancel
+    /// Signing in from the chat: start it, stop it, the code its page showed, and what failed for want of it said again.
+    SignIn, SignStop, Code, CodeGo, SendAgain
+    /// A summary's heading held at the top: shut, its mark at the top again.
+    FoldUp
+}
+
+/// One thing drawn in a row, where it stands in it.
+pub struct Bit {
+    pub what: What
+    pub at: ui.Rect
+    pub text: str = ""
+    pub size: f32 = BODY
+    pub face: u8 = look.SANS
+    pub color: ui.Color = ui.Color.clear()
+    pub fill: ui.Color = ui.Color.clear()
+    pub hover: ui.Color = ui.Color.clear()
+    pub border: ui.Color = ui.Color.clear()
+    pub radius: f32 = 0.0
+    pub act: Act = .None
+    pub tip: str = ""
+    /// Said by the pointer over one that has no words of its own.
+    pub hint: str = ""
+    /// Seen only with the pointer over its row.
+    pub shy: bool = false
+    pub off: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum What {
+    Box, Words, Button, Spin, Picture, Field
+    /// A Bot's round picture, or another operator's, which has their colour: `text` the name, `tip` the picture's key.
+    Face
+}
+
+/// How a part of a row goes under the one before it.
+@derive(Copy, Eq)
+pub enum Put {
+    /// A prose as wide as there's room.
+    Prose
+    /// A name at the right of its column, and its value beside it.
+    Named { key: f32 }
+    /// A mark, and the words beside it.
+    Marked
+    /// A row of buttons.
+    Buttons
+    /// One of a question's options.
+    Option { question: u64, option: u64, many: bool, on: bool }
+    Field { question: u64 }
+    /// The box for a code, and its button beside it.
+    Code
+    /// Pictures: one large, or a grid of small ones.
+    Pictures
+}
+
+pub struct Item {
+    pub put: Put
+    /// Its prose, among its row's parts.
+    pub part: u64 = 0
+    pub text: str = ""
+    /// Over it, and from the left.
+    pub gap: f32 = 0.0
+    pub x: f32 = 0.0
+    pub color: ui.Color = ui.Color.clear()
+    pub buttons: Vec<Bit> = []
+    /// Of `Cell.shows`: from, and how many.
+    pub from: u64 = 0
+    pub count: u64 = 0
+}
+
+/// A picture a row shows.
+/// `path`: the file it is on the chat's host, where a reply names it.
+pub struct Shot { pub key: str, pub w: f32 = 0.0, pub h: f32 = 0.0, pub name: str = "", pub path: str = "", pub sort: Media = .Picture }
+
+pub struct Cell {
+    pub key: u64
+    pub kind: Kind
+    /// Changes with anything that's drawn of it.
+    pub stamp: u64 = 0
+    /// The piece it's of, by its key in the talk; its place in the asks, what's queued, held or going out.
+    pub piece: u64 = 0
+    pub many: u64 = 0
+    pub open: bool = false
+    pub open_out: bool = false
+    pub in_run: bool = false
+    /// The last card of an open run.
+    pub last: bool = false
+    /// The ask its call waits on, by its place among the chat's: one more than it, 0 for none.
+    pub ask: u64 = 0
+    /// The Inbox's ask it is, by its id.
+    pub post: str = ""
+    /// The permission asked that opens it by itself, 0 for none: by this it's remembered as shut all the same.
+    pub by: u64 = 0
+    /// What its words were made for.
+    pub made: u64 = 0
+    pub items: Vec<Item> = []
+    pub shows: Vec<Shot> = []
+    pub bits: Vec<Bit> = []
+    /// What its line says, for those that have one.
+    pub title: str = ""
+    pub about: str = ""
+    /// What the pointer over that is told: a summary's tools.
+    pub hint: str = ""
+    pub tail: str = ""
+    pub color: ui.Color = ui.Color.clear()
+    pub edge: ui.Color = ui.Color.clear()
+    pub spins: bool = false
+    /// Its line is two on a phone: its name with its buttons at the right, then what it's about, whole.
+    pub two: bool = false
+    /// The other operator whose message it is, by their id; "" for yours.
+    pub who: str = ""
+    pub buttons: Vec<Bit> = []
+    /// Its bubble or card, as laid.
+    pub box: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// How often it's been laid again for pictures whose sizes came.
+    known: u64 = 0
+    /// The Bot it's from or to, and the key of its picture; the chat it goes to, and what that says under the pointer.
+    pub face: str = ""
+    pub photo: str = ""
+    pub goes: client.Item = client.Item { host: "", id: "" }
+    pub tip: str = ""
+    /// Which of its parts is what a chat said back, one more than it; 0 for none. Its being cut short is said over it.
+    pub back: u64 = 0
+    pub half: bool = false
+    /// How the chat it started did.
+    pub mark: look.Icon = .None
+    /// It's cut short: there's more of it than is shown.
+    pub cut: bool = false
+}
+
+// Keys: a piece's own is its place in the talk; what's made of it has a high bit of its own.
+const RUN: u64 = 1u64 << 60
+const OUT: u64 = 1u64 << 61
+const TAIL: u64 = 1u64 << 62
+const SHUT: u64 = 1u64 << 63
+
+/// A number for a text, for a key or a stamp.
+fn hashed(t: str) -> u64 {
+    let h: u64 = 1469598103934665603
+    for i in 0..t.len { h = std.u64.wrapping_mul(h ^ t.byte(i).to_u64(), 1099511628211) }
+    h
+}
+fn mixed(a: u64, b: u64) -> u64 { std.u64.wrapping_mul(std.u64.wrapping_mul(a ^ b, 1099511628211) ^ (a >> 29), 0x9E3779B97F4A7C15) ^ b }
+
+fn bit(b: bool) -> u64 { if b { 1 } else { 0 } }
+
+/// Opened by the person, or by find.
+fn Seat.shows(c: Seat, key: u64) -> bool { c.open.contains(key) || c.unfolded.contains(key) }
+
+/// Everything the chat shows now, in order, with nothing made yet.
+fn listed(t: client.Talk, hidden: str, seat: Seat, x: Around, tail: Vec<Cell>) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    let asks = x.asks
+    let n = t.len()
+    // (a message being taken back, and all after it)
+    if hidden != "" { if t.back_to(hidden) is .Some(to) { n = to } }
+    let taken: Set<u64> = Set.new<u64>()
+    let i: u64 = 0
+    while i < n {
+        let p = t.piece(i)
+        let key = t.first + i
+        if p.sort is .Call && t.call_at(i) is .None { i += 1; continue }
+        if !x.prose && fold_at(t, i) {
+            let end = i
+            while end < n && fold_at(t, end) { end += 1 }
+            if end - i > 1 {
+                let stamp = end - i
+                for k in i..end { stamp = mixed(stamp, t.piece(k).rev) }
+                let cards: Vec<Cell> = []
+                for k in i..end { cards.push(card_cell(t, seat, x.listings, asks, k, true, mut taken)) }
+                let by: u64 = 0
+                for c in cards { if c.by != 0 { by = c.by } }
+                let open = if by != 0 { !seat.open.contains(SHUT | RUN | by) } else { seat.shows(key | RUN) }
+                out.push(Cell { key: key | RUN, kind: .Run, stamp: mixed(mixed(stamp, by), bit(open)), piece: key, many: end - i, open, by })
+                if open { cards[cards.len() - 1].last = true; for c in move cards { out.push(move c) } }
+                i = end
+                continue
+            }
+        }
+        // (its sign-in card says so instead)
+        if key + 1 == x.unsaid { i += 1; continue }
+        if x.prose && !spoken(p.sort) {
+            // (what went on in the background has a line once it's over, its call unseen)
+            if t.call_at(i) is .Some(n) { if t.calls[n].end is .Some(_) { out.push(Cell { key, kind: .TaskNote, stamp: p.rev, piece: key }) } }
+            i += 1
+            continue
+        }
+        // (those sent with the prompt it was started with are in its box)
+        if p.sort is .Pictures && i + 1 < n && t.piece(i + 1).sort is .Start { i += 1; continue }
+        let kind: Kind = match p.sort {
+            .User => .Said, .From => .From, .Start => .Start, .Reply => .Reply, .Thinking => .Thinking, .Call => .Card, .Compaction => .Compaction
+            .TaskNote => .TaskNote, .Fold => .Fold, .Answer => .Answer, .ApiError => .ApiError, .Stopped => .Stopped, .Note => .Note, .Pictures => .Pictures
+        }
+        if t.call_at(i) is .Some(k) {
+            let post = x.post(t.calls[k].id)
+            if post is .Some(o) {
+                if o.live { out.push(Cell { key, kind: .Post, stamp: mixed(hashed(o.ask), x.inbox), piece: key, post: o.ask.clone() }); i += 1; continue }
+            }
+            let c = card_cell(t, seat, x.listings, asks, i, false, mut taken)
+            if post is .Some(_) { c.post = "answered"; c.stamp = mixed(c.stamp, 7) }
+            out.push(move c)
+        }
+        else if !((kind is .Reply | .Thinking) && blank(p.text)) {
+            let open = seat.shows(key)
+            let who = if kind is .Said { client.other_of(x.you, x.starter, t.whose(p)) } else { "" }
+            // The last of a message streaming in may grow.
+            out.push(Cell { key, kind, stamp: mixed(mixed(p.rev, bit(open)), if who == "" { 0 } else { hashed(who) }), piece: key, many: if kind is .Start && i > 0 && t.piece(i - 1).sort is .Pictures { t.piece(i - 1).count } else { p.count }, open, who })
+        }
+        i += 1
+    }
+    for k in 0..asks.len() { if !taken.contains(k) { out.push(Cell { key: TAIL | (hashed(asks[k].request_id) >> 4), kind: .Ask, stamp: mixed(hashed(asks[k].request_id), seat.answers), ask: k + 1 }) } }
+    for c in tail { out.push(Cell { key: c.key, kind: c.kind, stamp: c.stamp, piece: c.piece, open: c.open }) }
+    out
+}
+
+/// What's read of a chat where only what was said is.
+fn spoken(k: client.Sort) -> bool { k is .User | .From | .Start | .Reply | .Compaction | .TaskNote | .ApiError }
+
+/// A call that joins those beside it in one line.
+fn fold_at(t: client.Talk, i: u64) -> bool { if t.call_at(i) is .Some(n) { t.call_folds(n) } else { false } }
+
+fn blank(t: str) -> bool { for i in 0..t.len { if !std.text.is_ascii_space(t.byte(i)) { return false } }; true }
+
+fn card_cell(t: client.Talk, seat: Seat, listings: u64, asks: Vec<wire.Ask>, i: u64, in_run: bool, mut taken: Set<u64>) -> Cell {
+    let p = t.piece(i)
+    let key = t.first + i
+    let c = t.calls[p.n]
+    // (one its chat was opened on: its turn isn't known to go on, but the question's still there to be answered)
+    let state = if c.name == "AskUserQuestion" && i + 1 == t.len() && !c.state.came && !c.state.stopped { client.CallState {} } else { c.state }
+    let ask: u64 = match client.asked_of(c.name, c.input, state, asks) { .None => 0, .Permission(k) => k + 1, .Question(k) => k + 1 }
+    if ask > 0 { taken.insert(ask - 1) }
+    // What would run is there to see before it's allowed.
+    let by = if ask > 0 && c.name != "AskUserQuestion" { hashed(asks[ask - 1].request_id) >> 4 } else { 0 }
+    let open = if by != 0 { !seat.open.contains(SHUT | by) } else { seat.shows(key) }
+    let open_out = seat.shows(key | OUT)
+    let stamp = mixed(mixed(p.rev, bit(open) + bit(open_out) * 2), if ask > 0 { hashed(asks[ask - 1].request_id) } else { 0 })
+    if ask > 0 { stamp = mixed(stamp, seat.answers) }
+    // A chat it started or wrote to says how that one's doing; till it's allowed it's a card like any other.
+    let kind: Kind = .Card
+    if ask == 0 && client.is_mesh_call(c.name) { kind = if c.name == "mcp__mesh__message_chat" { .Told } else { .Session }; stamp = mixed(stamp, listings) }
+    Cell { key, kind, stamp, piece: key, open, open_out, in_run, ask, by }
+}
+
+/// Makes the page's rows what `want` says, leaving alone every one that's the same, and says whether anything changed.
+fn matched(mut cells: Vec<Cell>, mut page: kit.page.Page, move want: Vec<Cell>) -> bool {
+    let (had, has) = (cells.len(), want.len())
+    let head: u64 = 0
+    while head < had && head < has && cells[head].key == want[head].key { head += 1 }
+    let tail: u64 = 0
+    while tail < had - head && tail < has - head && cells[had - 1 - tail].key == want[has - 1 - tail].key { tail += 1 }
+    let changed = head + tail < had || head + tail < has
+    if changed {
+        let gone = had - head - tail
+        if gone > 0 { page.remove(head, gone) }
+        let rows: Vec<kit.page.Row> = []
+        for k in head..has - tail { rows.push(kit.page.Row { key: want[k].key, h: guess(want[k]) }) }
+        if head == page.rows.len() { for r in move rows { page.push(move r) } } else { page.insert(head, move rows) }
+    }
+    // Those that stay keep what was made of them.
+    let old = std.mem.replace(mut cells, [])
+    let kept: Vec<Cell> = []
+    let k: u64 = 0
+    let start = has - tail
+    let rest = had - tail
+    let was: Vec<Cell> = []
+    for c in move old { if k < head || k >= rest { was.push(move c) }; k += 1 }
+    let from: u64 = 0
+    let i: u64 = 0
+    for w in move want {
+        if i < head || i >= start {
+            let c = std.mem.replace(mut was[from], Cell { key: 0, kind: .Said })
+            from += 1
+            if c.stamp != w.stamp || c.last != w.last {
+                c.stamp = w.stamp; c.kind = w.kind; c.piece = w.piece; c.many = w.many; c.open = w.open; c.open_out = w.open_out; c.in_run = w.in_run; c.last = w.last; c.ask = w.ask; c.by = w.by; c.post = w.post.clone(); c.who = w.who.clone()
+                page.changed(i)
+                changed = true
+            }
+            kept.push(move c)
+        } else { kept.push(move w) }
+        i += 1
+    }
+    cells = move kept
+    for n in 0..cells.len() { page.rows[n].sort = n.to_u32() }
+    changed
+}
+
+/// How tall a row is, near enough, till it's laid.
+fn guess(c: Cell) -> f32 { match c.kind { .Card => 41.0, .Run => 32.0, .Session => 60.0, .Login => 90.0, .Said => 43.0, .Reply => 90.0, .Post => 180.0, .End => 36.0, .TaskNote | .Note | .Stopped => 24.0, _ => 40.0 } }

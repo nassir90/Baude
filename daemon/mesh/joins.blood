@@ -1,0 +1,387 @@
+/// Links made to here: another host's connection that asks to be one (join), by ssh, a socket, or at this host's own
+/// address, where each end first proves it's the member it says it is; and what's changed by hand: a link made or undone, a
+/// member deactivated or activated.
+namespace daemon.mesh
+
+/// A connection at this host's own address, not yet known by its key.
+struct MeshMeeting {
+    wire: u64
+    by: f64
+    /// Said it's this member, with this nonce; "" before.
+    member: str = ""
+    theirs: str = ""
+    mine: str = ""
+    key: str = ""
+    /// It's proved it.
+    proved: bool = false
+    /// The invitation it came with, and its hello then.
+    invite: str = ""
+    guest: Option<wire.HostHello> = .None
+}
+
+/// Why an isolated host links to nothing.
+fn Mesh.isolated_text(m: Mesh) -> str { "this host keeps its state in ${m.dir} rather than this user's own, so it's in no mesh (start it with --mesh to link it)" }
+
+/// A connection to this host's own socket asks to be a link: `line` its join. (What it sends next comes to `wire_line`.)
+/// Who made it has a shell here: by ssh, or as this very user.
+pub fn Mesh.join(mut m: Mesh, wired: u64, line: str) needs { std.sys.Random } { m.join_by(wired, line, true) }
+
+fn Mesh.join_by(mut m: Mesh, wired: u64, line: str, shell: bool) needs { std.sys.Random } {
+    let c = std.json.Cursor.new(line)
+    let peer: Option<wire.HostHello> = if daemon.field(c, "host") is .Some(h) { peer_hello(h, m.given) } else { .None }
+    let straight = daemon.flag_at(c, "straight")
+    let req = req_of(c)
+    let .Some(peer) = peer else { return m.refuse_wire(wired, req, "no host given") }
+    let why = if peer.id == m.id { "that's this host" }
+        else if m.isolated { m.isolated_text() }
+        else if m.inactive.contains(peer.id) { "deactivated on ${m.name}" }
+        else if straight && m.unlinked.contains(peer.id) { "unlinked on ${m.name}" }
+        else if !m.pin(peer) { wrong_key(peer) }
+        else { "" }
+    if why != "" { return m.refuse_wire(wired, req, why) }
+    m.to_do(.Write { wire: wired, text: "{\"op\":\"joined\",\"req\":$req,\"host\":${m.hello().write()}}\n" })
+    if !m.start_link(wired, peer, 0, straight) { return m.to_do(.End { wire: wired }) }
+    if shell { m.to_do(.Admit { operator: "", level: "host_write", member: peer.id.clone(), by: "" }) }
+}
+
+fn Mesh.refuse_wire(mut m: Mesh, wired: u64, req: str, why: str) {
+    m.to_do(.Write { wire: wired, text: "{\"op\":\"error\",\"req\":$req,\"error\":${wire.quoted(why)}}\n" })
+    m.to_do(.Close { wire: wired })
+}
+
+/// A request's number as it was written, "null" for none.
+pub fn req_of(c: std.json.Cursor) -> str {
+    let .Some(r) = daemon.field(c, "req") else { return "null" }
+    if daemon.kind_of(r) is .Number { daemon.raw_of(r) } else { "null" }
+}
+
+// ---- at this host's own address
+
+/// Somebody connected there: they've a while to say who they are. As many strangers as there's room for: one more is let
+/// go of.
+pub fn Mesh.met(mut m: Mesh, wired: u64) {
+    if m.stopped || m.isolated || m.meetings.len() >= MEETINGS_MAX { return m.to_do(.End { wire: wired }) }
+    m.meetings.push(MeshMeeting { wire: wired, by: m.now + MEET_STEP_S })
+}
+
+/// Turned away, told why.
+fn Mesh.turn_away(mut m: Mesh, i: u64, why: str) {
+    let .Some(gone) = m.meetings.try_remove(i) else { return }
+    m.to_do(.Write { wire: gone.wire, text: meeting_refused(why) })
+    m.to_do(.Close { wire: gone.wire })
+}
+
+/// Whether a connection's one that hasn't said who it is yet; and one whose line is longer than any of theirs.
+fn Mesh.meeting(m: Mesh, wired: u64) -> bool { m.meetings.any({ x => x.wire == wired }) }
+fn Mesh.too_long(mut m: Mesh, wired: u64) { if m.meetings.find_index({ x => x.wire == wired }) is .Some(i) { let _ = m.meetings.try_remove(i); m.to_do(.End { wire: wired }) } }
+
+const NOT_A_MEMBER: str = "that's not a member of the mesh"
+const NOT_WHO: str = "it isn't the member it says it is"
+
+/// The key a member that's come to this host's address must have, or why it's turned away.
+fn Mesh.welcome(m: Mesh, member: str) -> (str, str) {
+    if m.inactive.contains(member) { return ("", "deactivated on ${m.name}") }
+    if m.unlinked.contains(member) { return ("", "unlinked on ${m.name}") }
+    let key = m.pinned(member)
+    if key == "" { ("", "not known on ${m.name} yet") } else { (key, "") }
+}
+
+fn Mesh.meeting_said(mut m: Mesh, i: u64, line: str) needs { std.sys.Random } {
+    if line.len > MEET_LINE_MAX { return m.turn_away(i, NOT_A_MEMBER) }
+    let .Some(c) = line_object(line) else { return m.turn_away(i, NOT_A_MEMBER) }
+    let wired = m.meetings[i].wire
+    if m.meetings[i].member == "" {
+        let member = daemon.text_at(c, "meet")
+        let theirs = daemon.text_at(c, "nonce")
+        if theirs.len < 16 || theirs.len > 64 || !daemon.is_id(member) { return m.turn_away(i, NOT_A_MEMBER) }
+        let key: str = ""
+        if daemon.node_at(c, "invite") is .Some(v) {
+            let (guest, why) = m.invited(v, member, theirs)
+            let .Some(guest) = guest else { return m.turn_away(i, why) }
+            key = (guest.key ?? "").clone()
+            m.meetings[i].invite = daemon.text_at(v, "id")
+            m.meetings[i].guest = .Some(move guest)
+        } else {
+            let (known, why) = m.welcome(member)
+            if why != "" { return m.turn_away(i, why) }
+            key = move known
+        }
+        let mine = daemon.new_id()
+        let sig = m.key.sign(meeting_text("listener", m.id, member, theirs, mine))
+        m.meetings[i].member = move member
+        m.meetings[i].theirs = move theirs
+        m.meetings[i].mine = mine.clone()
+        m.meetings[i].key = move key
+        m.meetings[i].by = m.now + MEET_STEP_S
+        return m.to_do(.Write { wire: wired, text: meeting_line(m.hello(), mine, sig) })
+    }
+    if !m.meetings[i].proved {
+        let text = meeting_text("dialer", m.id, m.meetings[i].member, m.meetings[i].theirs, m.meetings[i].mine)
+        if !signed_by(m.meetings[i].key, text, daemon.text_at(c, "sig")) { return m.turn_away(i, NOT_WHO) }
+        m.meetings[i].proved = true
+        m.meetings[i].by = m.now + MEET_STEP_S
+        if m.meetings[i].invite != "" { let why = m.admit(i); if why != "" { return m.turn_away(i, why) } }
+        return
+    }
+    // (the member that proved itself, not another it names)
+    if daemon.text_at(c, "op") != "join" { return m.turn_away(i, NOT_A_MEMBER) }
+    let .Some(h) = daemon.field(c, "host") else { return m.turn_away(i, NOT_WHO) }
+    if daemon.text_at(h, "id") != m.meetings[i].member || daemon.text_at(h, "key") != m.meetings[i].key { return m.turn_away(i, NOT_WHO) }
+    let _ = m.meetings.try_remove(i)
+    m.join_by(wired, line, false)
+}
+
+/// A joiner's invitation as it comes: its hello, if the code's one that waits here, its proof is one the code's secret
+/// makes, and it says who it acts for; or why not.
+fn Mesh.invited(m: Mesh, v: std.json.Cursor, member: str, nonce: str) -> (Option<wire.HostHello>, str) {
+    let bad = words.operators.bad_code()
+    let id = daemon.text_at(v, "id")
+    let .Some(at) = m.invites.find_index({ n => n.id == id }) else { return (.None, bad) }
+    if m.invites[at].until.to_f64() <= m.wall { return (.None, bad) }
+    let guest: Option<wire.HostHello> = if daemon.field(v, "host") is .Some(h) { peer_hello(h, m.given) } else { .None }
+    let .Some(guest) = guest else { return (.None, bad) }
+    let key = guest.key ?? ""
+    if guest.id != member || key == "" || !invite_proved(m.invites[at].secret, m.id, member, key, nonce, daemon.text_at(v, "proof")) { return (.None, bad) }
+    let had = m.pinned(member)
+    if had != "" && had != key { return (.None, wrong_key(guest)) }
+    let good = if guest.operator is .Some(card) { card_checked(card, member, key).is_some() } else { false }
+    if good { (.Some(move guest), "") } else { (.None, words.operators.bad_card()) }
+}
+
+/// The joiner's proved its key: pinned, its card taken, its operator admitted here at the invitation's level, and the
+/// invitation gone. Why not, "" if it is.
+fn Mesh.admit(mut m: Mesh, i: u64) -> str {
+    let .Some(guest) = m.meetings[i].guest.clone() else { return NOT_A_MEMBER }
+    let id = m.meetings[i].invite.clone()
+    // (used by another in the meantime)
+    let .Some(at) = m.invites.find_index({ n => n.id == id }) else { return words.operators.bad_code() }
+    if !m.pin(guest) { return wrong_key(guest) }
+    let _ = m.take_card(guest.id, guest.operator)
+    let operator = m.operator_of(guest.id)
+    if operator == "" { return words.operators.bad_card() }
+    let .Some(used) = m.invites.try_remove(at) else { return words.operators.bad_code() }
+    m.keep_invites()
+    m.unlinked.retain({ u => u != guest.id })
+    m.save()
+    m.to_do(.Admit { operator: move operator, level: used.level.clone(), member: guest.id.clone(), by: used.by.clone() })
+    ""
+}
+
+// ---- invitations made here
+
+/// A code for somebody new, of this level here, made by an operator; when it runs out; or why there's none.
+pub fn Mesh.invite(mut m: Mesh, level: str, by: str) -> (str, i64, str) needs { std.sys.Random } {
+    if m.card_of(m.id).is_none() { return ("", 0, words.operators.none_yet()) }
+    if m.addresses.len() == 0 { return ("", 0, words.operators.no_address()) }
+    let wall = m.wall
+    m.invites.retain({ n => n.until.to_f64() > wall })
+    if m.invites.len() >= INVITES_MAX { return ("", 0, words.operators.many_invites()) }
+    let bytes = try { std.sys.Random.bytes(16)? } catch { _ => Vec.new<u8>() }
+    assert bytes.len() == 16
+    let one = Invite { id: daemon.new_id(), secret: std.enc.base64_str(bytes, .UrlNoPad), level: level.clone(), until: (m.wall + INVITE_S).to_i64(), by: by.clone() }
+    let code = InviteCode { id: m.id.clone(), key: m.key.public.clone(), name: m.name.clone(), addresses: m.addresses.clone(), invite: one.id.clone(), secret: one.secret.clone(), until: one.until }
+    let until = one.until
+    m.invites.push(move one)
+    m.keep_invites()
+    (code.write(), until, "")
+}
+
+/// An invitation somebody was given used: a link made to who made it. Its number, told of in a `Joined`; or why not.
+pub fn Mesh.use_invite(mut m: Mesh, text: str) -> (u64, str) {
+    if m.isolated { return (0, m.isolated_text()) }
+    let .Some(code) = InviteCode.read(text, m.given) else { return (0, words.operators.bad_code()) }
+    if m.card_of(m.id).is_none() { return (0, words.operators.none_yet()) }
+    if code.id == m.id || code.until.to_f64() <= m.wall { return (0, words.operators.bad_code()) }
+    let had = m.pinned(code.id)
+    if had != "" && had != code.key { return (0, wrong_key(wire.HostHello { id: code.id.clone(), name: .Some(code.name.clone()) })) }
+    let _ = m.pin(wire.HostHello { id: code.id.clone(), key: .Some(code.key.clone()) })
+    let token = m.token()
+    let out = MeshOut.new(token, wire.Where {}, true)
+    out.id = code.id.clone()
+    out.name = code.name.clone()
+    out.direct = true
+    out.guest = .Some(MeshGuest { invite: code.invite.clone(), secret: code.secret.clone(), addresses: code.addresses.clone(), new: had == "" })
+    m.outs.push(move out)
+    m.changed()
+    (token, "")
+}
+
+fn Mesh.keep_invites(mut m: Mesh) {
+    let o = "{"
+    for i in 0..m.invites.len() {
+        if i > 0 { o.push(",") }
+        let n = m.invites[i].clone()
+        o.push("${wire.quoted(n.id)}:{\"secret\":${wire.quoted(n.secret)},\"level\":${wire.quoted(n.level)},\"until\":${n.until},\"by\":${wire.quoted(n.by)}}")
+    }
+    o.push("}")
+    m.to_do(.KeepSecret { file: "operator-invites.json", text: move o })
+}
+
+/// Invitations made before this host was started, those run out left out.
+fn Mesh.load_invites(mut m: Mesh, text: str) {
+    let .Some(c) = line_object(text) else { return }
+    let it = c
+    while daemon.next_field(mut it) is .Some(f) {
+        let x = f.value
+        // (its time may be written with a fraction)
+        let n = Invite { id: daemon.key_of(f), secret: daemon.text_at(x, "secret"), level: daemon.text_at(x, "level"), until: daemon.num_at(x, "until").to_i64(), by: daemon.text_at(x, "by") }
+        if daemon.is_id(n.id) && invite_secret(n.secret).is_some() && n.until.to_f64() > m.wall && m.invites.len() < INVITES_MAX { m.invites.push(move n) }
+    }
+}
+
+// ---- changed by hand
+
+/// A link made from here to a place, or tried now if there's one and it's down. Why not, "" if it is. `said`: the place as
+/// the request has it.
+pub fn Mesh.make_link(mut m: Mesh, place: wire.Where, said: str) -> str {
+    if m.isolated { return m.isolated_text() }
+    if !dialable(place) { return "nowhere to link to: $said" }
+    let text = place.write()
+    if m.outs.find_index({ o => !o.direct && o.place.write() == text }) is .Some(i) {
+        if m.outs[i].link == 0 { m.outs[i].woken = true }
+        return ""
+    }
+    let token = m.token()
+    m.outs.push(MeshOut.new(token, place.clone(), true))
+    m.save()
+    m.changed()
+    ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum MeshChange { Unlink, Activate, Deactivate }
+
+/// Unlinks, activates or deactivates what's at a place, or a member. Was there any?
+pub fn Mesh.change(mut m: Mesh, what: MeshChange, place: wire.Where, id: str) -> bool needs { std.sys.Random } {
+    let member = if daemon.is_id(id) { id.clone() } else { "" }
+    let text = if dialable(place) { place.write() } else { "" }
+    let matched = [o.token for o in m.outs if text != "" && o.place.write() == text || member != "" && o.id == member]
+    let members: Vec<str> = []
+    for o in m.outs { if matched.contains(o.token) && daemon.is_id(o.id) { put_in_order(mut members, o.id) } }
+    if member != "" { put_in_order(mut members, member) }
+    let any = matched.len() > 0 || (if what == .Activate { members.any({ x => m.inactive.contains(x) }) } else { members.len() > 0 })
+    if !any { return false }
+    let closing: Vec<u64> = []
+    for t in matched {
+        let .Some(i) = m.out_at(t) else { continue }
+        if what != .Activate {
+            if m.outs[i].link != 0 { closing.push(m.outs[i].link) }
+            let wired = m.outs[i].wire
+            if wired != 0 { m.outs[i].wire = 0; m.outs[i].trying = false; m.to_do(.End { wire: wired }) }
+        }
+        if what == .Unlink { continue }
+        m.outs[i].active = what == .Activate
+        // (one that's linked stays so)
+        if m.outs[i].link == 0 || what == .Deactivate { m.outs[i].state = if what == .Activate { .Connecting } else { .Inactive } }
+        m.outs[i].error = ""
+        m.outs[i].woken = true
+    }
+    match what {
+        .Unlink => {
+            for x in members { put_in_order(mut m.unlinked, x) }
+            m.outs.retain({ o => !matched.contains(o.token) })
+            m.found.retain({ f => !members.contains(f.id) })
+            m.unpin(members)
+            for x in members { m.to_do(.Unlinked { member: x.clone(), by: m.by.clone() }) }
+        }
+        .Activate => {
+            m.inactive.retain({ x => !members.contains(x) })
+            m.refused.retain({ x => !members.contains(x) })
+        }
+        .Deactivate => { for x in members { put_in_order(mut m.inactive, x) } }
+    }
+    for l in m.links {
+        if members.contains(l.peer.id) && (what == .Deactivate || what == .Unlink && l.straight) && !closing.contains(l.token) { closing.push(l.token) }
+    }
+    if what == .Deactivate {
+        // (what goes on with it through others ends too)
+        let why = "deactivated on ${m.name}"
+        for h in [h.token for h in m.heres if members.contains(h.member)] {
+            let .Some(i) = m.here_at(h) else { continue }
+            let (link, tunnel) = (m.heres[i].link, m.heres[i].tunnel)
+            m.tunnel_says(link, tunnel, frame_close(tunnel, why))
+            let _ = m.forget_tunnel(link, tunnel)
+            m.here_closed(h, why)
+        }
+    }
+    for t in closing { m.drop_link(t) }
+    m.save()
+    m.publish()
+    m.changed()
+    true
+}
+
+// ---- a wire's lines, and time
+
+fn Mesh.relayed_wire(m: Mesh, wired: u64) -> Option<u64> { m.heres.find_index({ h => h.kind == .Relayed && h.wire == wired }) }
+
+/// A wire's there.
+pub fn Mesh.wire_opened(mut m: Mesh, wired: u64) needs { std.sys.Random } { if m.out_of_wire(wired) is .Some(i) { m.try_opened(i) } }
+
+/// A line off a wire, whatever it is by now.
+pub fn Mesh.wire_line(mut m: Mesh, wired: u64, line: str) needs { std.sys.Random } {
+    if m.link_of_wire(wired) is .Some(i) { return m.link_line(i, line) }
+    if m.relayed_wire(wired) is .Some(i) { let here = m.heres[i].token; return m.says(here, line) }
+    if m.out_of_wire(wired) is .Some(i) { return m.try_line(i, line) }
+    if m.meetings.find_index({ w => w.wire == wired }) is .Some(i) { return m.meeting_said(i, line) }
+}
+
+/// What ssh says on its stderr: the last three lines kept.
+pub fn Mesh.wire_said(mut m: Mesh, wired: u64, line: str) {
+    let text = line.trim().clone()
+    let .Some(i) = m.out_of_wire(wired) else { return }
+    if text == "" { return }
+    if m.outs[i].said.len() >= 3 { let _ = m.outs[i].said.try_remove(0) }
+    m.outs[i].said.push(move text)
+}
+
+/// A wire's over: it couldn't be made (`why`), or its other end closed it. `more`: why may still be said (on ssh's stderr,
+/// till it's ended).
+pub fn Mesh.wire_closed(mut m: Mesh, wired: u64, why: str, more: bool) needs { std.sys.Random } {
+    if m.link_of_wire(wired) is .Some(i) { let token = m.links[i].token; return m.drop_link(token) }
+    if m.relayed_wire(wired) is .Some(i) { let here = m.heres[i].token; return m.leave(here) }
+    if m.reaches.find_index({ r => r.kind == .Relayed && r.wire == wired }) is .Some(i) { let here = m.reaches[i].token; return m.reach_left(here) }
+    if m.meetings.find_index({ w => w.wire == wired }) is .Some(i) { let _ = m.meetings.try_remove(i); return m.to_do(.End { wire: wired }) }
+    let .Some(i) = m.out_of_wire(wired) else { return }
+    if more { m.outs[i].by = std.num.min(m.outs[i].by, m.now + 1.0); return }
+    if why == "" { return m.try_late(i) }
+    let place = m.outs[i].here()
+    m.try_failed(i, if place is .Direct(_) { "${place.said()}: $why" } else { why.clone() }, false)
+}
+
+/// As time goes by: what's due done.
+pub fn Mesh.tick(mut m: Mesh) needs { std.sys.Random } {
+    if m.stopped { return }
+    m.links_tick()
+    m.dials_tick()
+    let moved = std.mem.replace(mut m.moved, false)
+    m.reaches_tick(moved)
+    for w in [w.wire for w in m.meetings if m.now >= w.by] {
+        if m.meetings.find_index({ x => x.wire == w }) is .Some(i) { m.turn_away(i, NOT_A_MEMBER) }
+    }
+    if m.now >= m.minute { m.minute = m.now + 60.0; m.reroute() }
+    if m.now >= m.look { m.look = m.now + 60.0; m.discover(); m.dials_tick() }
+}
+
+/// When `tick` has something to do next (seconds on the monotonic clock).
+pub fn Mesh.due(m: Mesh) -> f64 {
+    if m.moved && m.reaches.len() > 0 { return m.now }
+    let at = std.num.min(m.minute, m.look)
+    for l in m.links {
+        at = std.num.min(at, l.pinged + MESH_PING_S)
+        if !l.held { at = std.num.min(at, l.since + HOLDS_S) }
+        if l.judged > 0.0 { at = std.num.min(at, l.judged) }
+    }
+    for o in m.outs {
+        if o.link != 0 { continue }
+        if o.trying { at = std.num.min(at, o.by) } else if o.woken { return m.now } else { at = std.num.min(at, o.due) }
+    }
+    for r in m.reaches { at = std.num.min(at, r.by) }
+    for w in m.meetings { at = std.num.min(at, w.by) }
+    for h in m.heres {
+        if h.kind != .Relayed { continue }
+        at = std.num.min(at, h.pinged + MESH_PING_S)
+        at = std.num.min(at, if h.paused > 0.0 { m.now + 0.25 } else { h.heard + MESH_SILENT_S + 0.1 })
+    }
+    at
+}

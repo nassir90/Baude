@@ -1,0 +1,284 @@
+/// What opens over the Inbox: its menus, the Bots and hosts it's narrowed to, Forward…, the question before many are dismissed,
+/// and a picture large.
+namespace views.inbox
+
+/// What's in one of its menus.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "many-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Many(true))); return }
+    let item = named(id)
+    if what == "ask-quietly" { m.item(words.inbox.dismiss_quietly(), msg(at, .Dismiss(item.clone(), true))); return }
+    let .Some(a) = s.areas.inbox.i.ask(s.app.hosts, item) else { return }
+    if what == "ask-more" {
+        m.head(words.inbox.history())
+        let shown = s.areas.inbox.i.version(a)
+        for h in a.history(now(s), s.app.zone) { m.add(kit.Item<views.Msg> { label: h.label.clone(), checked: .Some(h.n == shown), msg: .Some(msg(at, .Version(item.clone(), h.n))) }) }
+        return
+    }
+    if what.starts_with("field-") {
+        let n = try { std.num.parse_i64(what[6..what.len])?.to_u64() } catch { _ => 0 }
+        let .Some(v) = a.latest() else { return }
+        if n >= v.form.len() { return }
+        let had = s.areas.inbox.i.values(a)
+        let said = if n < had.len() && had[n] is .Text(t) { t.clone() } else { "" }
+        for c in 0..v.form[n].choices.len() { m.add(kit.Item<views.Msg> { label: v.form[n].choices[c].clone(), checked: .Some(v.form[n].choices[c] == said), msg: .Some(msg(at, .Choose(item.clone(), n, c))) }) }
+    }
+}
+
+/// A menu's row this area draws itself: none.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+fn forward_button(s: views.Model, at: views.At, on: Option<look.Card>, item: client.Item, w: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.on_card(on)
+    let name = name_of(item)
+    let open = s.is_open(at, .Inbox, "forward", name)
+    let box = v.style(ui.Style { radius: l.control(8.0), hover_bg: .Some(ink(l, 0.08)), bg: if open { .Some(ink(l, 0.08)) } else { .None }, transition: .Snap })
+    v.row("it", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 4.0, align: .Center, justify: .Center, style: box }) { mut v =>
+        kit.text(l, mut v, "said", words.inbox.forward_menu(), kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        kit.icon(l, mut v, "more", .PanDown, 14.0, kit.ink(l))
+    }
+    hangs(at, "forward", name, 320.0, open, mut v)
+    kit.tip(l, s.kit, mut v, words.inbox.forward_tip())
+}
+
+/// Opens a list hanging from what was pressed, or closes it.
+fn pop(mut s: views.Model, at: views.At, what: str, id: str, from: ui.Rect, w: f32) {
+    if s.is_open(at, .Inbox, what, id) { let _ = s.shut(at); return }
+    let k = s.seat(at)
+    s.seats[k].inbox.boxes.retain(|b| b.key != "find" && b.key != "note")
+    ready(mut s, k, "find", "", w - 16.0 - 2.0 - 22.0)
+    if what == "forward" { ready(mut s, k, "note", "", w - 16.0 - 2.0) }
+    // (under the button where there's room for it, else over it)
+    let rows = if what == "forward" { client.forward_bots(s.app.hosts).len().to_f32() * 34.0 } else { 320.0 }
+    let tall = std.num.min<f32>(rows, 320.0) + (if what == "forward" { 160.0 } else { 70.0 })
+    let under = s.windows[s.window(at)].room.h - from.y - from.h - 17.0
+    let lift = under < tall && from.y - 15.0 > under
+    s.open(at, views.Over { area: .Inbox, kind: .Popover, what: what.clone(), id: id.clone(), from, lift, w })
+    s.seats[k].inbox.lit = first_lit(s, at)
+    let to = over_box(s, at, "find")
+    s.focus(at.window, to)
+}
+
+/// One of a list's rows: what it's known by, what it says, what's at its end.
+struct Choice { key: str, name: str, tail: str = "", bot: bool = false, picture: str = "", here: bool = false, on: bool = false }
+
+fn over_now(s: views.Model, at: views.At) -> (str, str) {
+    for o in s.windows[s.window(at)].over { if o.area is .Inbox { return (o.what.clone(), o.id.clone()) } }
+    ("", "")
+}
+
+fn choices(s: views.Model, at: views.At) -> Vec<Choice> {
+    let (what, _) = over_now(s, at)
+    let k = s.seat(at)
+    let typed_ = if box_at(s, k, "find") is .Some(i) { std.text.lower(s.seats[k].inbox.boxes[i].e.value().trim()) } else { "" }
+    let f = s.areas.inbox.i.filters
+    let all: Vec<Choice> = []
+    match what {
+        "bots" => {
+            let known = client.forward_bots(s.app.hosts)
+            for b in s.areas.inbox.bots {
+                let c = Choice { key: b.clone(), name: b.clone(), bot: true, on: f.bots.contains(b) }
+                if known.find_index(|k| k.name == b) is .Some(n) { c.picture = bot_picture(known[n].host, known[n].session, known[n].picture) }
+                all.push(move c)
+            }
+        }
+        "hosts" => for h in client.host_list(s.app.hosts, views.sidebar.set_of(s, at), true) { all.push(Choice { key: h.host.clone(), name: h.name.clone(), here: h.host == client.HERE, on: f.hosts.contains(h.host) }) }
+        "forward" => for b in client.forward_bots(s.app.hosts) { all.push(Choice { key: "${b.host}\n${b.session}", name: b.name.clone(), tail: b.host_name.clone(), bot: true, picture: bot_picture(b.host, b.session, b.picture) }) }
+        _ => {}
+    }
+    if typed_ != "" { all.retain(|c| typed_.split(" ").all(|t| t == "" || std.text.lower("${c.name} ${c.tail}").contains(t))) }
+    // (what's picked is first)
+    let rest: Vec<Choice> = []
+    let first: Vec<Choice> = []
+    for c in move all { if c.on { first.push(move c) } else { rest.push(move c) } }
+    first.append_move(move rest)
+    first
+}
+
+fn first_lit(s: views.Model, at: views.At) -> str { let all = choices(s, at); if all.len() > 0 { all[0].key.clone() } else { "" } }
+
+/// The one lit moves by that many, and stops at the list's ends.
+fn step(mut s: views.Model, at: views.At, by: i64) {
+    let all = choices(s, at)
+    if all.len() == 0 { return }
+    let k = s.seat(at)
+    let to = match all.find_index(|c| c.key == s.seats[k].inbox.lit) { .Some(i) => std.num.clamp<i64>(i.to_i64() + by, 0, all.len().to_i64() - 1).to_u64(), .None => 0 }
+    s.seats[k].inbox.lit = all[to].key.clone()
+    // (the row it's at, brought into sight: 34 a row)
+    s.seats[k].inbox.reveal = .Some(to)
+}
+
+/// The button that opened the list is still held (it has the pointer till then, so the rows hear nothing): the row under the pointer is lit,
+/// and picked where it's let go.
+fn held_over(mut s: views.Model, at: views.At, x: f32, y: f32, up: bool, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    let what = over_now(s, at).0
+    if !s.seats[k].inbox.rows.contains(x, y) { return }
+    let all = choices(s, at)
+    let picked: u64 = 0
+    for c in all { if c.on { picked += 1 } }
+    let line = if picked > 0 && picked < all.len() { picked.to_f32() * 34.0 } else { 1000000.0 }
+    let down = y - s.seats[k].inbox.rows.y + s.seats[k].inbox.rolled
+    let n = std.num.max<f32>(std.f32.floor((if down > line { std.num.max<f32>(down - 7.0, line) } else { down }) / 34.0), 0.0).to_u64()
+    if n >= all.len() { return }
+    let key = all[n].key.clone()
+    if up {
+        cmds.send(msg(at, match what { "bots" => .PickBot(key, false), "hosts" => .PickHost(key, false), _ => .Lit(key) }))
+    } else if s.seats[k].inbox.lit != key { s.seats[k].inbox.lit = key; s.touch(.Inbox) }
+}
+
+/// The row a key has just lit, brought into sight.
+fn revealed(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let k = s.seat(at)
+    let i = s.window(at)
+    let .Some(o) = s.windows[i].over.find_index(|o| o.area is .Inbox) else { s.seats[k].inbox.rows = ui.Rect.zero(); return false }
+    let list = views.place_over(s.windows[i].over[o]).child("pop").child("rows")
+    let .Some(box) = w.rect_of(list) else { return false }
+    let top = w.scroll_of(list)
+    s.seats[k].inbox.rows = box
+    s.seats[k].inbox.rolled = top
+    let .Some(n) = s.seats[k].inbox.reveal else { return false }
+    s.seats[k].inbox.reveal = .None
+    let y = n.to_f32() * 34.0
+    let to = if y < top { y } else if y + 34.0 > top + box.h { y + 34.0 - box.h } else { top }
+    if to == top { return false }
+    let moved = w.eph.scroll_by(list, to - top, std.num.max<f32>(choices(s, at).len().to_f32() * 34.0 - box.h, 0.0), t_ns)
+    if moved { w.invalidate() }
+    moved
+}
+
+/// ↩: what's lit is picked, or what's forwarded goes.
+fn choose(mut s: views.Model, at: views.At) -> Option<Msg> {
+    let (what, _) = over_now(s, at)
+    let lit = s.seats[s.seat(at)].inbox.lit.clone()
+    if lit == "" { return .None }
+    match what { "bots" => .Some(.PickBot(lit, false)), "hosts" => .Some(.PickHost(lit, false)), "forward" => .Some(.Forward), _ => .None }
+}
+
+/// The ask sent to the Bot that's lit, with what's typed.
+fn forward(mut s: views.Model, at: views.At) -> client.Did {
+    let (what, id) = over_now(s, at)
+    if what != "forward" { return client.Did.none() }
+    let k = s.seat(at)
+    let lit = s.seats[k].inbox.lit.clone()
+    let .Some(bot) = client.forward_bots(s.app.hosts).find(|b| "${b.host}\n${b.session}" == lit) else { return client.Did.none() }
+    let bot_ = bot.clone()
+    let note = if box_at(s, k, "note") is .Some(i) { s.seats[k].inbox.boxes[i].e.value() } else { "" }
+    let mid = s.app.uuid()
+    let _ = s.shut(at)
+    with(mut s, { mut x, h => x.forward(h, named(id), bot_, note, mid) })
+}
+
+/// The inside of what this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match o.what {
+        "dismiss" | "quietly" => sure(s, o, room, mut v)
+        _ => listed(s, o, room, mut v)
+    }
+}
+
+fn listed(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let all = choices(s, at)
+    let w = room.w - 16.0
+    let forwards = o.what == "forward"
+    let lit = s.seats[s.seat(at)].inbox.lit
+    v.col("pop", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        v.row("find", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => entry(s, at, mut v, "find", w, false, if o.what == "hosts" { words.subscriptions.search_hosts() } else { words.inbox.search_bots() }, .SystemSearch) }
+        if all.len() == 0 { v.row("none", ui.Box { w: .Fixed(w), h: .Fixed(34.0), align: .Center, justify: .Center }) { mut v => kit.text(l, mut v, "it", if o.what == "hosts" || s.areas.inbox.bots.len() > 0 { words.find.no_matches() } else { words.inbox.no_bots() }, kit.TEXT, kit.dim(l)) } }
+        let most = std.num.max<f32>(std.num.min<f32>(320.0, room.h - (if forwards { 160.0 } else { 70.0 })), 68.0)
+        // (a line between what's picked and the rest)
+        let picked: u64 = 0
+        for c in all { if c.on { picked += 1 } }
+        let ruled = picked > 0 && picked < all.len()
+        let tall = all.len().to_f32() * 34.0 + (if ruled { 7.0 } else { 0.0 })
+        if all.len() > 0 {
+            v.scroll("rows", ui.Box { w: .Fixed(w), h: .Fixed(std.num.min<f32>(tall, most)) }) { mut v =>
+                for n in 0..all.len() {
+                    let c = all[n]
+                    let on = c.key == lit
+                    if ruled && n == picked { v.row("rule", ui.Box { w: .Fixed(w), h: .Fixed(7.0), align: .Center }) { mut v => v.rect("it", ui.Box { w: .Fixed(w), h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(l.c.borders) }) }) } }
+                    let box = v.style(ui.Style { radius: l.control(), bg: if on { .Some(ink(l, 0.1)) } else { .None }, hover_bg: .Some(ink(l, 0.07)) })
+                    v.row_ix(n, ui.Box { w: .Fixed(w), h: .Fixed(34.0), gap: 8.0, align: .Center, style: box, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        if c.bot { kit.face(l, s.kit, mut v, "face", c.name, if forwards { 24.0 } else { 18.0 }, c.picture) } else { kit.icon(l, mut v, "icon", if c.here { .Computer } else { .NetworkServer }, 16.0, kit.ink(l)) }
+                        let tw = if c.tail != "" { l.wide(c.tail, kit.TEXT) + 8.0 } else { 0.0 }
+                        kit.line(l, mut v, "name", c.name, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 16.0 - 32.0 - 24.0 - tw, 40.0))
+                        v.space()
+                        if c.tail != "" { kit.text(l, mut v, "tail", c.tail, kit.TEXT, kit.dim(l)) }
+                        if c.on { kit.icon(l, mut v, "on", .ObjectSelect, 14.0, kit.ink(l)) }
+                    }
+                    let (key, what) = (c.key.clone(), o.what.clone())
+                    v.on_input { move e: ui.InputEvent => match e.kind {
+                        .Down { clicks, .. } => {
+                            let more = e.mods.shift || e.mods.cmd || e.mods.ctrl
+                            match what {
+                                "bots" => .Send(msg(at, .PickBot(key.clone(), more)))
+                                "hosts" => .Send(msg(at, .PickHost(key.clone(), more)))
+                                _ => .Send(msg(at, if clicks > 1 { .Forward } else { .Lit(key.clone()) }))
+                            }
+                        }
+                        _ => .Pass
+                    } }
+                }
+            }
+        }
+        if forwards {
+            v.row("note", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => entry(s, at, mut v, "note", w, false, words.inbox.forward_note_hint()) }
+            v.row("foot", ui.Box { w: .Fixed(w), h: .Hug, justify: .End }) { mut v => kit.button(l, s.kit, mut v, "go", kit.Button { label: words.browser.forward(), kind: .Suggested, disabled: !all.any(|c| c.key == lit) }, msg(at, .Forward)) }
+        }
+    }
+}
+
+/// Before several are dismissed at once.
+fn sure(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let quiet_ = o.what == "quietly"
+    let n = s.areas.inbox.i.dismissable(s.areas.inbox.list).len()
+    v.col("pop", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        kit.pickable(l, s.kit, mut v, "head", "dismiss name", words.inbox.dismiss_all_heading("${n}"), 16.0, kit.ink(l), room.w - 48.0, look.SANS_BOLD, true)
+        kit.pickable(l, s.kit, mut v, "body", "dismiss", if quiet_ { words.inbox.dismiss_all_quietly_body() } else { words.inbox.dismiss_all_body() }, kit.TEXT, kit.ink(l), room.w - 48.0, look.SANS, true)
+        v.row("foot", ui.Box { w: .Fixed(room.w - 48.0), h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let each = (room.w - 60.0) / 2.0
+            kit.button(l, s.kit, mut v, "no", kit.Button { label: words.common.cancel(), w: each }, msg(o.at, .Shut))
+            kit.button(l, s.kit, mut v, "yes", kit.Button { label: words.code_apart.dismiss(), kind: .Destructive, w: each }, msg(o.at, .Sure(quiet_)))
+        }
+        v.key(.Enter, ui.Mods {}, msg(o.at, .Sure(quiet_)))
+    }
+}
+
+// ---- a picture, large
+
+fn large(mut s: views.Model, at: views.At, item: client.Item, url: str) {
+    if !s.kit.pictures.has(url) { return }
+    let all = others(s)
+    if !all.any(|p| p.key == url) { all = [views.files.Shown { key: url.clone(), host: item.host.clone(), film: s.kit.pictures.plays && s.kit.pictures.is_film(url), weighs: weighs(s, url) }] }
+    let nth = all.find_index(|p| p.key == url) ?? 0
+    views.files.view_large(mut s, at, move all, nth, ui.key("inbox-large"), ui.Rect.zero())
+}
+
+fn weighs(s: views.Model, key: str) -> u64 { if s.kit.pictures.bytes(key) is .Some(b) { b.len() } else { 0 } }
+
+/// Every picture there's to go on to: the gallery's, else the ask's.
+fn others(s: views.Model) -> Vec<views.files.Shown> {
+    let out: Vec<views.files.Shown> = []
+    if pictures_on(s) && !open_ask(s) { for d in s.areas.inbox.gallery { for p in d.pictures { add_shown(s, p.ask, p.version, p.picture, mut out) } } }
+    else {
+        let asks = [a.clone() for a in s.areas.inbox.list.asks]
+        if s.areas.inbox.i.page() is .Some(p) { asks = [p.ask.clone()] }
+        for a in asks { let n = s.areas.inbox.i.version(a); if n == 0 { continue }; for p in client.gallery_pictures(a.ask.versions[n - 1]) { add_shown(s, a.item(), n, p, mut out) } }
+    }
+    out
+}
+
+fn add_shown(s: views.Model, item: client.Item, version: u64, p: client.Preview, mut out: Vec<views.files.Shown>) {
+    let path = client.kept_picture(item.host, item.id, version, p.name)
+    let key = client.file_url(path)
+    let (film, weighs) = (s.kit.pictures.plays && s.kit.pictures.is_film(key), weighs(s, key))
+    if s.kit.pictures.has(key) { out.push(views.files.Shown { film, weighs, w: (p.width ?? 0).to_f32(), h: (p.height ?? 0).to_f32(), key: move key, name: if p.alt == "" { p.name.clone() } else { p.alt.clone() } }) }
+}
+
+/// What a chat's tools look at came: its browser's picture is drawn from memory.
+fn peeked(mut s: views.Model, x: client.Item) {
+    let jpeg = if s.areas.inbox.i.peeks.get_view(x) is .Some(p) { if p.browser is .Some(b) { b.jpeg.clone() } else { "" } } else { "" }
+    if jpeg != "" { s.kit.pictures.put_base64(peek_key(x), jpeg) }
+}

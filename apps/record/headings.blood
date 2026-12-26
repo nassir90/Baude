@@ -1,0 +1,90 @@
+/// Alt and an arrow on a page's heading, as Org mode's: past its sibling with all that's under it, or a level up or down.
+namespace record
+
+@derive(Eq, Show, Copy)
+pub enum OrgKey { Up, Down, Left, Right }
+
+/// What becomes of a page: nothing of these keys', nothing to do, or `put` over `from..to` with the caret there.
+@derive(Eq, Show)
+pub enum Org { Not, Stay, Put { from: u64, to: u64, put: str, caret: u64 } }
+
+/// Each line's level, 0 where it's no heading: a # in a code block isn't.
+fn levels_of(lines: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let open = ""
+    for line in lines {
+        let t = line.trim()
+        let sign = if t.starts_with("```") { "```" } else if t.starts_with("~~~") { "~~~" } else { "" }
+        if open != "" { if sign == open && only(t, sign.byte(0)) { open = "" }; out.push(0) }
+        else if sign != "" { open = sign.clone(); out.push(0) }
+        else { out.push(heading_level(line)) }
+    }
+    out
+}
+
+fn only(t: str, c: u8) -> bool { for i in 0..t.len { if t.byte(i) != c { return false } }; true }
+
+/// The line after all that's under the heading at `at`.
+fn under_end(levels: Vec<u64>, at: u64) -> u64 {
+    for i in at + 1..levels.len() { if levels[i] > 0 && levels[i] <= levels[at] { return i } }
+    levels.len()
+}
+
+/// Where the text of `from..to` ends, the empty lines after it left out.
+fn text_end(lines: Vec<str>, from: u64, to: u64) -> u64 {
+    let end = to
+    while end > from + 1 && lines[end - 1].trim() == "" { end -= 1 }
+    end
+}
+
+/// The selection is `from` to `to`, the caret one of them.
+pub fn org(text: str, from: u64, to: u64, caret: u64, key: OrgKey, shift: bool) -> Org {
+    let lines: Vec<str> = []
+    for l in text.split("\n") { lines.push(l.clone()) }
+    let levels = levels_of(lines)
+    let at = line_at(text, caret)
+    let column = caret - start_of(lines, at)
+    let new: Vec<str> = []
+    let now = at
+    if key is .Up | .Down {
+        if shift || levels[at] == 0 { return .Not }
+        let end = under_end(levels, at)
+        let (one, two, three) = if key is .Down {
+            if end >= lines.len() || levels[end] != levels[at] { return .Stay }
+            (at, end, under_end(levels, end))
+        } else {
+            let up = at
+            while up > 0 && (up == at || levels[up] == 0 || levels[up] > levels[at]) { up -= 1 }
+            if up == at || levels[up] != levels[at] { return .Stay }
+            (up, at, end)
+        }
+        let (first, second) = (text_end(lines, one, two), text_end(lines, two, three))
+        for (a, b) in [(0u64, one), (two, second), (first, two), (one, first), (second, three), (three, lines.len())] { for i in a..b { new.push(lines[i].clone()) } }
+        now = if key is .Down { one + (second - two) + (two - first) } else { one }
+    } else {
+        let rows: Vec<u64> = []
+        if shift { if levels[at] > 0 { for i in at..under_end(levels, at) { if levels[i] > 0 { rows.push(i) } } } }
+        else if from < to {
+            let last = line_at(text, to)
+            // (a selection that ends where a line begins hasn't that line)
+            if last > line_at(text, from) && text.byte(to - 1) == 10 { last -= 1 }
+            for i in line_at(text, from)..last + 1 { if levels[i] > 0 { rows.push(i) } }
+        } else if levels[at] > 0 { rows.push(at) }
+        if rows.len() == 0 { return .Not }
+        for r in rows { if (key is .Left && levels[r] == 1) || (key is .Right && levels[r] == 6) { return .Stay } }
+        for i in 0..lines.len() { new.push(if !rows.contains(i) { lines[i].clone() } else if key is .Right { "#${lines[i]}" } else { lines[i][1..lines[i].len].clone() }) }
+        if rows.contains(at) { if key is .Right { column += 1 } else if column > 0 { column -= 1 } }
+    }
+    let all = std.text.join(new, "\n")
+    let head: u64 = 0
+    while head < text.len && head < all.len && text.byte(head) == all.byte(head) { head += 1 }
+    head = std.num.min<u64>(text.floor_char_boundary(head), all.floor_char_boundary(head))
+    let tail: u64 = 0
+    while tail < text.len - head && tail < all.len - head && text.byte(text.len - 1 - tail) == all.byte(all.len - 1 - tail) { tail += 1 }
+    while tail > 0 && text.floor_char_boundary(text.len - tail) != text.len - tail { tail -= 1 }
+    let goes = start_of(new, now) + std.num.min<u64>(column, new[now].len)
+    .Put { from: head, to: text.len - tail, put: all[head..all.len - tail].clone(), caret: all.floor_char_boundary(goes) }
+}
+
+fn line_at(text: str, at: u64) -> u64 { let n: u64 = 0; for i in 0..std.num.min<u64>(at, text.len) { if text.byte(i) == 10 { n += 1 } }; n }
+fn start_of(lines: Vec<str>, line: u64) -> u64 { let n: u64 = 0; for i in 0..line { n += lines[i].len + 1 }; n }

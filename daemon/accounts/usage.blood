@@ -1,0 +1,191 @@
+/// How much of each subscription is used: read from its provider without a turn, one read at a time for each provider,
+/// and kept 25 seconds (one that couldn't be, 5).
+namespace daemon.accounts
+
+const KEPT_MS: u64 = 25_000
+const MISSED_MS: u64 = 5_000
+const CLAUDE_MS: u64 = 25_000
+
+/// A subscription's limits as last read: when, on `h.mono` and on the clock.
+pub struct Read { pub limits: Vec<Limit>, pub at: u64, pub read: f64 }
+
+/// Who a read's for.
+pub enum For { Reply { a: Ask }, Watch }
+
+pub struct Wanted { pub key: str, pub provider: str, pub profile: str, pub for_whom: For }
+
+/// What a read gave.
+pub enum Used { None, SignedOut, Failed, Limits { limits: Vec<Limit> } }
+
+/// Reads a subscription's limits, or takes them as kept: `used` hears of it.
+pub fn want(mut h: daemon.Host, provider: str, profile: str, move for_whom: For) needs { daemon.Here } {
+    let key = usage_key(provider, profile)
+    let w = Wanted { key, provider: provider.clone(), profile: profile.clone(), for_whom: move for_whom }
+    if still_good(h, w.key) is .Some(limits) { return used(mut h, move w, .Limits { limits }) }
+    if h.accounts.missed.get_cloned_str(w.key) is .Some(at) { if h.mono - at < MISSED_MS { return used(mut h, move w, .None) } }
+    if h.accounts.reading.contains(w.provider) { h.accounts.wanted.push(move w); return }
+    read_limits(mut h, move w)
+}
+
+priv fn still_good(h: daemon.Host, key: str) -> Option<Vec<Limit>> {
+    let r = h.accounts.usage.get_view_str(key)?
+    if h.mono - r.at < KEPT_MS { .Some(r.limits.clone()) } else { .None }
+}
+
+/// The next of those waiting for this provider.
+priv fn next(mut h: daemon.Host, provider: str) needs { daemon.Here } {
+    h.accounts.reading.retain { p => p != provider }
+    while h.accounts.wanted.find_index({ w => w.provider == provider }) is .Some(i) {
+        let .Some(w) = h.accounts.wanted.try_remove(i) else { return }
+        want(mut h, w.provider, w.profile, w.for_whom.clone())
+        if h.accounts.reading.contains(provider) { return }
+    }
+}
+
+priv fn read_limits(mut h: daemon.Host, move w: Wanted) needs { daemon.Here } {
+    let k = h.accounts.store
+    if w.provider == "claude" {
+        if w.profile != "" && k.kind_of(w.profile) != "folder" { return usage_got(mut h, move w, .None) }
+        let launch = try { claude_launch(h.accounts, claude_env(h.vars), w.profile)? } catch { Refused { .. } => return usage_got(mut h, move w, .Failed) }
+        let exe = claude_exe(h)
+        let cwd = "${tmp_dir(h)}/baude-usage-${daemon.new_id()}"
+        if exe == "" { return usage_got(mut h, move w, .Failed) }
+        let argv: Vec<str> = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""]
+        let c = daemon.command(move argv)
+        c.cwd = cwd.clone()
+        c.env = pairs(launch.env)
+        c.clear = true
+        c.err = .Drop
+        share_first(mut h, launch, cwd)
+        h.accounts.reading.push("claude")
+        h.accounts.claude_read = .Some((move w, cwd))
+        let _ = h.run(.Accounts, "usage", move c, CLAUDE_MS,
+            "{\"type\":\"control_request\",\"request_id\":\"usage\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n")
+        return
+    }
+    let folder = if w.profile == "" { "" } else { try { k.home_of(w.provider, w.profile)? } catch { Refused { .. } => return usage_got(mut h, move w, .Failed) } }
+    let vars = if w.provider != "codex" { h.vars.clone() } else { try { codex_environment(k, h.vars, .Some(w.profile.clone()))? } catch { Refused { .. } => return usage_got(mut h, move w, .Failed) } }
+    h.accounts.reading.push(w.provider.clone())
+    let _ = h.job("usage", .Accounts { work: .Usage { want: move w, vars, home: h.home.clone(), folder } })
+}
+
+pub fn tmp_dir(h: daemon.Host) -> str { let t = h.env("TMPDIR"); if t == "" { "/tmp" } else if t.ends_with("/") { t[0..t.len - 1].clone() } else { t } }
+
+pub fn pairs(env: Map<str, str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    env.for_each { k, v => out.push((k.clone(), v.clone())) }
+    out
+}
+
+/// The limits in what claude said to get_usage: the answer to our own request, whatever else it says.
+fn claude_usage(said: str) -> Vec<Limit> {
+    for line in std.text.split(said, "\n") {
+        let c = daemon.cursor(line)
+        let .Some(r) = daemon.node_at(c, "response") else { continue }
+        if daemon.text_at(r, "request_id") != "usage" { continue }
+        let .Some(inner) = daemon.node_at(r, "response") else { return [] }
+        return if daemon.node_at(inner, "rate_limits") is .Some(l) { windows(l) } else { [] }
+    }
+    []
+}
+
+/// claude's answered, or been ended.
+pub fn claude_said(mut h: daemon.Host, r: daemon.Ran) needs { daemon.Here } {
+    let .Some(one) = std.mem.take(mut h.accounts.claude_read) else { return }
+    let (w, cwd) = move one
+    h.put(.Tree { path: cwd })
+    let u: Used = if r.failed != "" || r.timed_out { .Failed } else { .Limits { limits: claude_usage(r.text()) } }
+    usage_got(mut h, move w, move u)
+}
+
+/// A read's end: kept, told, and the next begun.
+pub fn usage_got(mut h: daemon.Host, move w: Wanted, move u: Used) needs { daemon.Here } {
+    let provider = w.provider.clone()
+    if u is .Limits { limits } {
+        if limits.len() > 0 {
+            h.accounts.usage.insert(w.key.clone(), Read { limits: limits.clone(), at: h.mono, read: h.now })
+            let _ = h.accounts.missed.remove(w.key)
+        } else { h.accounts.missed.insert(w.key.clone(), h.mono) }
+    } else if u is .None { h.accounts.missed.insert(w.key.clone(), h.mono) }
+    used(mut h, move w, move u)
+    next(mut h, provider)
+}
+
+/// What was kept of a subscription's usage let go of: its sign-in's another's now, or it's gone.
+pub fn forget_usage(mut h: daemon.Host, key: str) {
+    let _ = h.accounts.usage.remove(key)
+    let _ = h.accounts.missed.remove(key)
+}
+
+/// A subscription's limits are known: whoever wanted them is told.
+priv fn used(mut h: daemon.Host, move w: Wanted, move u: Used) needs { daemon.Here } {
+    if u is .Limits { limits } { if limits.len() > 0 { used_up(mut h, w.key, limits, w.provider) } }
+    let a = match w.for_whom { .Reply { a } => a.clone(), .Watch => return }
+    let s = usage_said(mut h, w, u)
+    finish(mut h, a, s)
+}
+
+/// A usage read's answer.
+fn usage_said(mut h: daemon.Host, w: Wanted, u: Used) -> Answered needs { daemon.Here } {
+    let limits: Vec<Limit> = if u is .Limits { limits } { limits.clone() } else { [] }
+    if w.provider == "antigravity" {
+        let tracked = if h.accounts.store.tracked(w.profile) is .Some(t) { t.write() } else { "null" }
+        if limits.len() > 0 {
+            h.accounts.seen.replace(w.key, limits, h.now)
+            keep_seen(mut h)
+            return Answered {}.with("usage", limits_json(limits)).with("tracked", tracked)
+        }
+        if h.accounts.seen.limits(w.key, h.now) is .Some(was) { return as_seen(was).with("tracked", tracked) }
+        return Answered {}.with("usage", "null").with("tracked", tracked)
+    }
+    if u is .SignedOut { return failed(words.subscriptions.codex_signed_out()) }
+    if u is .Failed { return failed(if w.provider == "codex" { words.subscriptions.codex_usage_failed() } else { words.subscriptions.usage_failed() }) }
+    if limits.len() > 0 { return Answered {}.with("usage", limits_json(limits)) }
+    if w.provider == "claude" && h.accounts.store.kind_of(w.profile) == "token" {
+        if h.accounts.seen.limits(w.key, h.now) is .Some(was) { return as_seen(was) }
+        return Answered {}.with("usage", "null").with("after_turn", "true")
+    }
+    Answered {}.with("usage", "null")
+}
+
+priv fn as_seen(was: (Vec<Limit>, f64)) -> Answered {
+    Answered {}.with("usage", limits_json(was.0)).with("as_of", "${was.1.round_ties_even().to_i64()}")
+}
+
+/// Whether an account's signed in with an API key: paid for by use, with no limits.
+pub fn by_key(k: Store, profile: str, auth: str) -> bool {
+    let .Some(i) = k.find(profile) else { return false }
+    let a = k.accounts[i]
+    if a.provider == "claude" { return a.kind == "token" && is_api_key(a.credential) }
+    is_key_auth(auth)
+}
+
+/// The usage op.
+pub fn usage_op(mut h: daemon.Host, a: Ask) needs { daemon.Here } {
+    let own = h.accounts.store.provider_of(a.id)
+    let provider = if own != "" { own } else if a.provider != "" { a.provider.clone() } else { "claude" }
+    if provider != "antigravity" && a.id != "" && by_key(h.accounts.store, a.id, h.accounts.sights.auth) {
+        return finish(mut h, a, Answered {}.with("usage", "null").with("api_key", "true"))
+    }
+    want(mut h, provider, a.id, .Reply { a: a.clone() })
+}
+
+/// (each turn's limits come here: by the writer, never on the loop)
+pub fn keep_seen(mut h: daemon.Host) { h.keep(daemon.join(h.dir, "usage_seen.json"), daemon.pretty(h.accounts.seen.write())) }
+
+/// A subscription whose limits say it's used up, disabled if its switch asks for that.
+pub fn used_up(mut h: daemon.Host, key: str, limits: Vec<Limit>, provider: str) needs { daemon.Here } {
+    if !limits_exhausted(limits, provider, "") { return }
+    let _ = spent_now(mut h, key, limits_reset(limits, provider, ""))
+}
+
+/// A subscription said to be used up till `reset`: whether that disabled it now.
+pub fn spent_now(mut h: daemon.Host, key: str, reset: Option<f64>) -> bool needs { daemon.Here } {
+    let until: Option<f64> = if reset is .Some(at) { .Some(resume_after(at, h.now)) } else { .None }
+    let writes = h.accounts.store.exhausted(key, until)
+    if writes.len() == 0 { return false }
+    change(mut h, move writes, .Nothing)
+    subscription_disabled(mut h, key)
+    true
+}

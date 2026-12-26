@@ -1,0 +1,53 @@
+namespace daemon_tests
+
+const KEPT_ASK: str = r##"{"id":"a1","session":"s1","bot":null,"chat":"Site","task":null,"task_name":null,"run":null,"at":100.5,"status":"answered","versions":[{"n":3,"at":100.5,"by":null,"title":null,"body":"# Ship <it>?\n\n![x](p.png)","pictures":[{"name":"p.png","mime":"image/png","size":12,"width":3,"height":null,"sha":"abcd"}],"buttons":[{"label":"Yes","style":"primary"},{"label":"No","style":"secondary"}],"form":[{"name":"n","label":"How many","type":"number"}]}],"proposal":null,"sent_to":null,"question":null,"sent_to_name":null,"answer":{"button":0,"label":"Yes","values":{"n":2},"by":null,"operator":"o2","at":120.0},"replied":3,"comments":[{"id":"c1","text":"hm","at":110.0,"pending":true,"attachments":[{"kind":"image","media_type":"image/png","name":"","sha":"ef","size":3}]}],"for_operator":"o1","_draft":{"text":"d","rev":1},"_drafts":{"o2":{"text":"e","rev":2}},"_done":120.0,"_writers":{"":"Host","c1":"Unknown"},"_tell":true,"_comment":"c1","_said_version":2,"_taken":["t1"],"_newer":[1]}"##
+
+fn kept_ask(json: str = KEPT_ASK) -> daemon.bots.KeptAsk { daemon.bots.KeptAsk.read(daemon.cursor(json)) ?? daemon.bots.KeptAsk { id: "none" } }
+
+test "a kept ask is written back as it was, what we don't know with it" {
+    assert kept_ask().json() == KEPT_ASK
+    assert daemon.bots.KeptAsk.read(daemon.cursor("[]")) is .None && daemon.bots.KeptAsk.read(daemon.cursor(r#"{"id":"x","at":1}"#)) is .None
+}
+
+test "a head's shown nothing private, and the draft only if it may write" {
+    let a = kept_ask()
+    let shown = a.shown(true, a.draft_of("o1", "o1"))
+    assert !shown.contains("_") || !shown.contains("\"_") && !shown.contains("\"sha\":\"abcd\"")
+    assert shown.ends_with(r#""draft":{"text":"d","rev":1}}"#) && !a.shown(false, "x").contains("draft")
+    assert a.draft_of("o2", "o1") == r#"{"text":"e","rev":2}"# && a.draft_of("o3", "o1") == ""
+    a.put_draft("o3", "o1", "{}")
+    assert a.draft_of("o3", "o1") == "{}" && a.draft_of("", "o1") == a.draft
+}
+
+test "an answer's said to its asker" {
+    let a = kept_ask()
+    assert daemon.bots.answer_said(a, false) == "<baude-inbox ask=\"a1\" title=\"Ship &lt;it&gt;?\" version=\"3\">\n<pressed index=\"0\">Yes</pressed>\n<field name=\"n\" label=\"How many\">2</field>\n</baude-inbox>"
+    assert a.said().starts_with("## Ship <it>?\n\n# Ship <it>?") && a.said().contains("- 1: No") && a.said().ends_with("- n: a number (How many)")
+}
+
+test "it's reopened, closed and written to" {
+    let a = kept_ask()
+    assert a.version_n() == 3 && a.dismissed(121.0) && !a.dismissed(172921.0) && !a.waits()
+    a.reopen()
+    assert a.waits() && a.has_writer("c1") && !a.has_writer("")
+    a.close(.Answered, .Some(daemon.bots.AskAnswer { button: -1, at: 130.0 }), 130.0)
+    a.join_comments()
+    assert (if a.answer is .Some(x) { x.text ?? "" } else { "" }) == "hm"
+    for i in 0..70u64 { a.took("t${i}") }
+    assert a.taken.len() == 64 && a.taken[63] == "t69"
+    for i in 0..60i64 { a.put(daemon.bots.KeptVersion { n: i + 4 }) }
+    assert a.versions.len() == 50 && a.versions[0].n == 3 && a.version_n() == 63
+}
+
+const ASKED: str = r#"{"questions":[{"question":"Which?","header":7,"options":[{"label":"A","description":"first"},"B","",null]},{"question":"  "},{"question":"More?","multiSelect":true,"options":[{"label":"x"},{"label":"y","description":""}]}],"answers":{}}"#
+
+test "a model's questions are read, kept and answered" {
+    let qs = daemon.bots.questions_of(daemon.cursor(ASKED))
+    assert qs.len() == 2 && qs[0].header == "7" && qs[0].options.len() == 2 && qs[0].options[1].label == "B"
+    assert qs[1].multi && qs[1].options[1].description == ""
+    assert daemon.bots.questions_of(daemon.cursor(daemon.bots.questions_json(qs))) == qs
+    let form = if daemon.bots.question_given(qs) is .Some(g) { g.form ?? [] } else { [] }
+    let values = daemon.bots.answered(daemon.cursor(r#"{"q0":"B","q1_1":true,"q1_other":"z"}"#), form)?
+    assert daemon.bots.question_answers(qs, form, 0, values) == .Some(r#"{"More?":"y, z","Which?":"B"}"#)
+    assert daemon.bots.question_answers(qs, form, 1, values) is .None
+}

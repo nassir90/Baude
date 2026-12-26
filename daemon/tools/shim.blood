@@ -1,0 +1,111 @@
+/// The command a link to this program was run as (its name: mcp__server__tool), in the shell of a chat's agent: the call
+/// asked of its chat's socket (shell.blood), what it answered printed. Its exit code.
+namespace daemon.tools
+
+/// A command's arguments as a tool's: one JSON object, or `--name value` pairs (`--name=value` too), each value JSON where it
+/// reads as JSON (a number, true, a list) and text where it doesn't.
+pub fn shell_arguments(args: Vec<str>) -> str fails { Fail } {
+    if args.len() == 1 && daemon.trimmed(args[0]).starts_with("{") {
+        if !daemon.is_json(args[0]) { fail Fail { text: "the arguments aren't a JSON object" } }
+        return args[0].clone()
+    }
+    let out = daemon.js.obj([])
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("--") || arg.len == 2 { fail Fail { text: "$arg: give the arguments as one JSON object, or as --name value" } }
+        let key = arg[2..arg.len].clone()
+        let value = ""
+        if daemon.place_of(key, "=") is .Some(at) { value = key[at + 1..key.len].clone(); key = key[0..at].clone() }
+        else if i < args.len() { value = args[i].clone(); i += 1 }
+        else { fail Fail { text: "--$key has no value" } }
+        daemon.js.put(mut out, key.replace("-", "_"), daemon.js.parse(value) ?? daemon.js.s(value))
+    }
+    out.encode()
+}
+
+/// What a call's result says on stdout: its text as it is (a tool's JSON is text, for jq), an image saved in `dir` and its
+/// path, anything else as JSON; and whether the tool said it failed.
+pub fn shell_result(result: std.json.Value, dir: str) -> (str, bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    let out: Vec<str> = []
+    if daemon.js.some(result, "content") is .Some(.List { items }) {
+        for n in 0..items.len() {
+            let item = items.get(n)
+            match daemon.js.text_in(item, "type") {
+                "text" => out.push(daemon.js.text_in(item, "text"))
+                "image" => {
+                    let kind = daemon.js.text_in(item, "mimeType")
+                    let ext = if kind.starts_with("image/") { kind[6..kind.len].clone() } else { "png" }
+                    let path = "${dir}/out/${std.sys.Clock.wall().ns / 1000000}-${n}.${ext}"
+                    let bytes = try { std.enc.base64_decode_vec(daemon.js.text_in(item, "data"), .Standard)? } catch { _ => [] }
+                    try {
+                        daemon.make_private_dir("${dir}/out")?
+                        let _ = daemon.write_whole(path, bytes.view_of(), 0o600, true)?
+                        out.push(path)
+                    } catch { e => out.push("(an image it couldn't save: $e)") }
+                }
+                "resource" => {
+                    let said: Option<str> = if daemon.js.some(item, "resource") is .Some(r) { daemon.js.opt_text(r, "text") } else { .None }
+                    out.push(said ?? item.encode())
+                }
+                _ => out.push(item.encode())
+            }
+        }
+    }
+    if out.len() == 0 { if daemon.js.some(result, "structuredContent") is .Some(s) { out.push(s.encode()) } }
+    (std.text.join(out, "\n"), daemon.js.flag_in(result, "isError"))
+}
+
+/// `name` run with `args`.
+pub fn shim(name: str, args: Vec<str>) -> u8 needs { std.sys.Host, daemon.Native, std.os.Libc } {
+    let help = args.len() == 1 && (args[0] == "--help" || args[0] == "-h")
+    let f = daemon.Fields.new()
+    f.text("tool", name)
+    if help { f.flag("help", true) } else {
+        f.raw("arguments", try { shell_arguments(args)? } catch { Fail { text } => { std.sys.Stdio.eprintln("$name: $text"); return 2 } })
+    }
+    let dir = std.sys.Env.var("BAUDE_AGENT_DIR") ?? ""
+    if dir == "" {
+        std.sys.Stdio.eprintln("$name: BAUDE_AGENT_DIR isn't set: run it in a shell of a Baude chat's agent")
+        return 2
+    }
+    let said = try { shell_ask("${dir}/tools.sock", f.finish())? } catch { Fail { text } => { std.sys.Stdio.eprintln("$name: $text"); return 1 } }
+    let .Some(reply) = daemon.js.message(said) else { std.sys.Stdio.eprintln("$name: the host stopped before it answered"); return 1 }
+    if daemon.js.some(reply, "error") is .Some(e) { std.sys.Stdio.eprintln("$name: ${daemon.js.said(e)}"); return 1 }
+    if daemon.js.some(reply, "tool") is .Some(tool) {
+        daemon.print("usage: $name '{\"name\": value, …}'  or  $name --name value …\n")
+        if daemon.js.opt_text(tool, "description") is .Some(about) { daemon.print("$about\n") }
+        daemon.print(if daemon.js.some(tool, "inputSchema") is .Some(s) { pretty(s) } else { "null" })
+        return 0
+    }
+    let (text, failed) = if daemon.js.some(reply, "result") is .Some(r) { shell_result(r, dir) } else { ("", false) }
+    if failed { std.sys.Stdio.eprintln(text); return 1 }
+    if text != "" { daemon.print(text) }
+    0
+}
+
+/// One line said to a chat's socket, and the one it answers with.
+fn shell_ask(socket: str, line: str) -> str needs { std.sys.Host, daemon.Native, std.os.Libc } fails { Fail } {
+    let own = try { std.os.unix_connect(socket)? } catch { std.os.Errno { code } => {
+        if code == std.os.EACCES || code == std.os.EPERM {
+            fail Fail { text: "the sandbox this command runs in doesn't let it reach $socket (Codex's: run the chat in Full access, or call the MCP tool)" }
+        }
+        fail Fail { text: "this chat's tools aren't answering at $socket (${daemon.why(code)} (os error $code)): its agent may have stopped" }
+    } }
+    let said = shell_answer(own, line)
+    std.sys.Net.close_quiet(move own)
+    said ?? fail Fail { text: "the host stopped before it answered" }
+}
+
+fn shell_answer(fd: std.os.Fd, line: str) -> Option<str> needs { std.sys.Net } {
+    try { std.sys.Net.send(fd, "$line\n")? } catch { _ => return .None }
+    let got = std.bytes.Bytes.new()
+    loop {
+        let from = got.len()
+        let n = try { std.sys.Net.recv_upto(fd, mut got, 262144)? } catch { _ => 0u64 }
+        if n == 0 { return .None }
+        let end = std.bytes.find(got.view_of(), from, got.len(), b"\n")
+        if end < got.len() { return .Some(std.text.from_utf8_lossy(got.view_range(0, end))) }
+    }
+}

@@ -1,0 +1,65 @@
+namespace client_tests
+
+fn codex_call() -> client.Spoken { let c = client.spoken_call(7, client.VoiceChoice {}, false, 0); c.codex_heard(.State("connected")); let _ = c.look(0, false, ""); c.out.clear(); c }
+
+test "a call through Codex hands on its turns, and keeps what it answered itself once" {
+    let c = codex_call()
+    c.codex_heard(.Onset)
+    c.codex_heard(.Partial("What's the"))
+    assert c.look(100, false, "").len() == 0 && c.hearing && c.out == [.Hush]
+    // (the turn, then the same words as its transcript: only the turn)
+    c.codex_heard(.Said("What's the time?"))
+    assert c.look(200, false, "") == [.Said("What's the time?", false)]
+    c.codex_heard(.Transcript("what's the time"))
+    let _ = c.look(300, false, "")
+    let _ = c.look(900, false, "")
+    assert c.codex.record.len() == 0
+    // (the other way about)
+    c.codex_heard(.Transcript("And the date?"))
+    let _ = c.look(1000, false, "")
+    c.codex_heard(.Said("and the date"))
+    let _ = c.look(1200, false, "")
+    let _ = c.look(2000, false, "")
+    assert c.codex.record.len() == 0
+    // (answered there, without the chat)
+    c.codex_heard(.Transcript("Hello"))
+    c.codex_heard(.Caption(" Hi there! "))
+    let _ = c.look(2100, false, "")
+    assert c.codex.record == [("user", "Hello"), ("assistant", "Hi there!")]
+    c.out.clear()
+    c.reply("Hi there!", true)
+    assert c.out.len() == 0
+    c.reply("It's noon.", true)
+    assert c.out == [.Say(1, "It's noon.")]
+}
+
+test "a turn of Codex's waits for the last to have gone, and an approval is for what was asked" {
+    let c = codex_call()
+    c.codex_heard(.Said("one"))
+    c.codex_heard(.Said("two"))
+    assert c.look(10, true, "").len() == 0
+    assert c.look(20, false, "") == [.Said("one", false)]
+    assert c.look(30, false, "") == [.Said("two", false)]
+    c.codex_heard(.Onset)
+    let _ = c.look(40, false, "r1")
+    c.codex_heard(.Transcript("Approve request."))
+    assert c.look(50, false, "r1") == [.Said("Approve request.", false)]
+    c.codex_heard(.Onset)
+    let _ = c.look(60, false, "")
+    c.codex_heard(.Transcript("Approve request."))
+    assert c.look(70, false, "r2").len() == 0
+}
+
+test "the box says how far the connection is till it's there" {
+    let c = client.spoken_call(7, client.VoiceChoice {}, false, 0)
+    assert c.caption() == "Opening microphone…" && !c.codex.online()
+    c.codex_heard(.State("signing_in"))
+    let _ = c.look(1, false, "")
+    assert c.caption() == "Checking Codex auth…"
+    c.codex_heard(.State("connected"))
+    let _ = c.look(2, false, "")
+    assert c.caption() == "" && c.codex.online()
+    c.codex_heard(.State("no_audio"))
+    let _ = c.look(3, false, "")
+    assert c.caption() == "No reply audio"
+}

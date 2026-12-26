@@ -1,0 +1,60 @@
+/// `follow --socket PATH CHAT`: a wait of a chat's on another (its waits_on) followed to its end by a program of its own, as
+/// the call that made it would have: till that chat's turn is over, or a permission or question it waits on its user for.
+/// The wait is one JSON line on its input (chats' `Wait.write`, with `resumed` and `replaced`), what came of it one line out.
+namespace daemon.tools
+
+/// What came of a wait. `quiet`: it ran out, or the turn ended saying nothing.
+struct Followed {
+    text: str
+    over: Option<str> = .None
+    asking: bool = false
+    on: Named = Named {}
+    superseded: bool = false
+    quiet: bool = false
+}
+
+fn Followed.line(f: Followed) -> str {
+    daemon.js.obj([("text", daemon.js.s(f.text)), ("over", daemon.js.s_or_null(f.over)), ("asking", daemon.js.b(f.asking)),
+        ("host", daemon.js.s_or_null(f.on.host)), ("host_name", daemon.js.s_or_null(f.on.name)),
+        ("superseded", daemon.js.b(f.superseded)), ("quiet", daemon.js.b(f.quiet))]).encode()
+}
+
+fn follow_main(socket: str, chat: str) -> i32 needs { Hands } {
+    let took = std.bytes.Bytes.new()
+    loop {
+        if std.bytes.find(took.view_of(), 0, took.len(), b"\n") < took.len() { break }
+        let n = try { std.sys.Stdio.read_in(mut took)? } catch { _ => 0u64 }
+        if n == 0 { break }
+    }
+    let .Some(w) = daemon.js.message(daemon.trimmed(std.text.from_utf8_lossy(took.view_of()))) else {
+        std.sys.Stdio.eprintln("follow: the wait isn't a line of JSON")
+        return 2
+    }
+    let c = Call {
+        setup: Setup { kind: .Mesh, me: .Some(chat.clone()), socket: socket.clone() }, tool: "follow", input: w, id: "follow",
+        kept: std.sync.Shared.new_mutex<Kept>(Kept {}),
+    }
+    say("${followed(c).line()}\n")
+    c.close()
+    0
+}
+
+fn followed(c: Call) -> Followed needs { Hands } {
+    let w = c.input
+    let host = daemon.js.opt_text(w, "host")
+    let place = try { where_is(c, host)? } catch { Fail { text } => return Followed { text, over: .Some("failed"), on: Named { host } } }
+    let on = named(c, place)
+    let left = daemon.js.num_in(w, "until") - daemon.now()
+    if left <= 0.0 { return Followed { text: daemon.copy.say("held_answer.expired"), on, quiet: true } }
+    let (notify, resumed) = (daemon.js.flag_in(w, "notify"), daemon.js.flag_in(w, "resumed"))
+    let session = daemon.js.text_in(w, "session")
+    let t = Turn {
+        place, session: session.clone(), text: daemon.js.opt_text(w, "text"), kind: if daemon.js.text_in(w, "kind") == "chat" { "chat" } else { "subagent" },
+        offset: std.num.max<i64>(daemon.js.opt_int(w, "offset") ?? 0, 0), timeout_s: left, end: std.sys.Clock.now() + secs(left),
+        title: daemon.js.opt_text(w, "title"), asks: notify && !daemon.js.flag_in(w, "asked"), skip_first: daemon.js.opt_int(w, "skip"),
+        // (the host has this wait already, one its own call was at and the host's stop cut short too)
+        recover: daemon.js.flag_in(w, "replaced") || resumed && !notify, resumed, followed: true,
+    }
+    let a = try { answer_from(c, mut t)? } catch { Fail { text } => Answered { session, why: .Some(text) } }
+    Followed { text: a.shown(), over: a.over(), asking: a.asking.is_some(), on, superseded: a.superseded, quiet: a.quiet() }
+}

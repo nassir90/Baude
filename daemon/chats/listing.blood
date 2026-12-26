@@ -1,0 +1,197 @@
+/// A chat as the listing has it: what every app's list, header and rows are made from.
+namespace daemon.chats
+
+/// What other parts know of a chat, each as JSON.
+pub struct Beside {
+    pub bot_of: str = "null"
+    pub browser: str = "null"
+    /// Why its messages wait for access, `.None` when none do.
+    pub delivery_hold: Option<str> = .None
+    pub autofix: str = "null"
+    pub on_phone: bool = false
+    pub task_runs: str = "[]"
+    pub task_asks: str = "[]"
+    /// Its run's reference, of the task that started it.
+    pub task_run: str = "null"
+    pub account: str = "null"
+    pub account_gone: bool = false
+    pub account_disabled: bool = false
+    pub account_exhausted: bool = false
+    pub account_resets: Option<f64> = .None
+    /// Its agent's policy, and how the one that runs is really contained.
+    pub policy: str = "null"
+    pub sandbox: str = "null"
+    /// Earlier copies of its conversation, listed with it.
+    pub copies: u64 = 0
+}
+
+priv fn listed(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+pub fn Chat.entry(c: Chat, x: Beside, now: f64) -> str {
+    let m = c.meta
+    let how = c.how()
+    let working = how is .Working
+    let bot = m.bot is .Some(_)
+    let f = daemon.Fields.new()
+    f.text("id", m.id); f.opt_text("title", c.title()); f.text("cwd", m.cwd); f.opt_text("model", m.model); f.flag("fast", m.fast)
+    f.opt_text("effort", m.effort); f.opt_text("mode", m.mode)
+    if x.delivery_hold is .Some(why) { f.text("delivery_hold", why) }
+    if m.next_mode is .Some(next) { f.text("next_permission_mode", next) }
+    f.opt_text("group", m.group)
+    let made = m.created
+    if c.scan.born is .Some(b) { if b < made { made = b } }
+    f.num("created", made)
+    f.num("said", c.said_at())
+    f.num("updated", c.scan.modified() ?? m.created)
+    f.int("size", c.scan.size()); f.text("state", how.word()); f.int("prompts", c.scan.prompts)
+    f.opt_text("cli_id", m.cli_id); f.opt_text("transcript", c.scan.path)
+    f.flag("archived", m.archived); f.flag("draft", m.draft)
+    f.raw("written", match m.written { .Some(n) => "${n}", .None => "null" })
+    f.num("subagents", c.scan.subagents_time.to_f64())
+    f.raw("commands", c.track.commands(c.asked_tools())); f.raw("running_tasks", daemon.quoted_all(c.track.running_tasks()))
+    f.opt_num("cut", m.cut)
+    f.raw("bot", c.bot_listing()); f.opt_num("rotated", if bot { m.rotated } else { .None })
+    f.raw("autofix", x.autofix)
+    f.raw("peeks", c.peeks_listing(working)); f.raw("doing", c.doing_listing(working)); f.flag("acting", c.acting && working)
+    f.raw("context", context_listing(m.context)); f.flag("on_phone", x.on_phone); f.opt_text("fork_from", m.fork_from)
+    f.raw("browser", x.browser); f.raw("bot_of", x.bot_of); f.opt_text("spawned_by", m.spawned_by)
+    f.opt_num("bot_child_archive_at", m.bot_child_archive_at)
+    f.raw("task_runs", x.task_runs); f.raw("task_asks", x.task_asks); f.raw("task_run", x.task_run)
+    f.flag("desktop", m.desktop); f.flag("elsewhere", c.elsewhere(now))
+    if x.copies > 0 { f.raw("copies", "${x.copies}") }
+    f.opt_text("start_key", m.start_key)
+    f.raw("account", x.account); f.flag("account_gone", x.account_gone); f.flag("account_disabled", x.account_disabled)
+    f.flag("account_exhausted", x.account_exhausted); f.opt_num("account_resets", x.account_resets)
+    f.opt_num("resume_at", m.resume_at); f.raw("held", listed(m.held)); f.int("senders", m.senders)
+    f.raw("always_allow", daemon.quoted_all(c.allowed)); f.raw("asks", listed([a.listing() for a in c.asks]))
+    f.raw("ended", end_or_null(m.ended))
+    f.raw("operator", if m.operator == "" { "null" } else { daemon.quoted(m.operator) }); f.raw("shares", if m.shares == "" { "[]" } else { m.shares })
+    f.opt_text("profile", m.agent_profile); f.raw("policy", x.policy); f.raw("sandbox", x.sandbox)
+    f.finish()
+}
+
+/// When something was last said in it: by its transcript, or as the host took a message for it.
+pub fn Chat.said_at(c: Chat) -> f64 {
+    let kept = c.meta.said ?? 0.0
+    let .Some(read) = c.scan.said else { return c.meta.said ?? c.meta.created }
+    if kept > read { kept } else { read }
+}
+
+/// Claude Desktop is writing it now: written in the last minute, past what our own agent left.
+pub fn Chat.elsewhere(c: Chat, now: f64) -> bool {
+    if !c.meta.desktop || c.busy || c.asks.len() > 0 { return false }
+    let .Some(s) = c.scan.signature else { return false }
+    let past = if c.meta.written is .Some(own) { s.size > own } else { true }
+    past && now - seconds(s.time) < 60.0
+}
+
+priv fn Chat.bot_listing(c: Chat) -> str {
+    let .Some(b) = c.meta.bot else { return "null" }
+    "{\"name\":${daemon.quoted(b.name)},\"since\":${daemon.num_or_null(b.since)},\"picture\":${daemon.num_or_null(c.scan.picture_mtime)}}"
+}
+
+priv fn Chat.peeks_listing(c: Chat, working: bool) -> str {
+    let out: Vec<str> = []
+    if working { for kind in ["browser", "terminal"] { if c.peeked(kind) is .Some(_) { out.push(daemon.quoted(kind)) } } }
+    listed(out)
+}
+
+priv fn Chat.doing_listing(c: Chat, working: bool) -> str {
+    let out: Vec<str> = []
+    let began = c.turn_began ?? 0.0
+    if working { for d in c.doing { if d.at >= began { out.push("{\"text\":${daemon.quoted(d.text)},\"at\":${daemon.num(d.at)}}") } } }
+    listed(out)
+}
+
+/// An agent's context count without its categories: null for one with neither a window nor a wish to be shown without one.
+priv fn context_listing(kept: str) -> str {
+    if kept == "" { return "null" }
+    let c = daemon.cursor(kept)
+    let show = daemon.flag_at(c, "showWithoutLimit")
+    if daemon.int_at(c, "maxTokens") <= 0 && !show { return "null" }
+    // (what the wire has of it, and it has: a file may have more, or less)
+    let f = daemon.Fields.new()
+    for key in ["totalTokens", "maxTokens", "showWithoutLimit"] { if daemon.field(c, key) is .Some(v) { f.raw(key, daemon.raw_of(v)) } }
+    f.finish()
+}
+
+/// One in a chat's file, with what the wire has of it: what it doesn't say isn't said for it.
+pub fn context_read(kept: std.json.Cursor) -> str {
+    if !daemon.is_object(kept) { return "" }
+    let f = daemon.Fields.new()
+    for key in ["totalTokens", "maxTokens", "showWithoutLimit", "categories"] { if daemon.field(kept, key) is .Some(v) { f.raw(key, daemon.raw_of(v)) } }
+    f.finish()
+}
+
+/// An agent's context count as it's kept, "" for one with neither a window nor a wish to be shown without one.
+pub fn context_kept(usage: std.json.Cursor) -> str {
+    if !daemon.is_object(usage) { return "" }
+    let most = daemon.opt_int(usage, "maxTokens") ?? 0
+    let show = daemon.truthy_at(usage, "showWithoutLimit")
+    if most <= 0 && !show { return "" }
+    let f = daemon.Fields.new()
+    if daemon.opt_int(usage, "totalTokens") is .Some(n) { f.int("totalTokens", n) } else { f.raw("totalTokens", "null") }
+    if most > 0 { f.int("maxTokens", most) } else { f.raw("maxTokens", "null") }
+    f.flag("showWithoutLimit", show)
+    let all: Vec<str> = []
+    let it = daemon.list_at(usage, "categories")
+    while daemon.next_of(mut it) is .Some(x) {
+        let .Some(name) = daemon.opt_text(x, "name") else { continue }
+        let tokens = daemon.opt_num(x, "tokens")
+        if tokens is .None && daemon.node_at(x, "tokens") is .Some(_) { continue }
+        let n = (tokens ?? 0.0).trunc().to_i64()
+        all.push("{\"name\":${daemon.quoted(name)},\"tokens\":${n},\"kind\":${daemon.quoted_or_null(daemon.opt_text(x, "kind"))}}")
+    }
+    f.raw("categories", listed(all))
+    f.finish()
+}
+
+/// As a listing shows it: its tool, and its input with long strings cut and deep or long things summed up.
+pub fn Ask.listing(a: Ask) -> str {
+    let f = daemon.Fields.new()
+    f.text("request_id", a.key)
+    let tool: Option<str> = .None
+    let input = "null"
+    if daemon.field(daemon.cursor(a.raw), "request") is .Some(r) {
+        tool = daemon.opt_text(r, "tool_name")
+        if daemon.field(r, "input") is .Some(i) { if daemon.is_object(i) { input = shown(i, 0) } }
+    }
+    f.opt_text("tool", tool)
+    f.raw("input", input)
+    f.finish()
+}
+
+const PREVIEW: u64 = 400
+
+priv fn shown(v: std.json.Cursor, depth: u64) -> str {
+    match daemon.kind_of(v) {
+        .Str => {
+            let s = daemon.as_text(v) ?? ""
+            let cut = daemon.shorten(s, PREVIEW)
+            if cut.len < s.len { daemon.quoted("${cut}…") } else { daemon.raw_of(v) }
+        }
+        .Object => {
+            if depth >= 3 { return "\"(dict)\"" }
+            let f = daemon.Fields.new()
+            let n: u64 = 0
+            let it = v
+            while n < 20 {
+                let .Some(x) = daemon.next_field(mut it) else { break }
+                f.raw(daemon.key_of(x), shown(x.value, depth + 1))
+                n += 1
+            }
+            f.finish()
+        }
+        .Array => {
+            if depth >= 3 { return "\"(list)\"" }
+            let out: Vec<str> = []
+            let it = v
+            while out.len() < 20 {
+                let .Some(x) = daemon.next_of(mut it) else { break }
+                out.push(shown(x, depth + 1))
+            }
+            listed(out)
+        }
+        _ => daemon.raw_of(v),
+    }
+}

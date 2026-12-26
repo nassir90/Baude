@@ -1,0 +1,700 @@
+/// Docker's page and Kubernetes' drawn.
+namespace views.resources
+
+/// Under this there's no room for the sidebar: its pages are in a list in the bar, and what's beside the table is over it.
+const NARROW: f32 = 720.0
+
+fn bar_h(narrow: bool) -> f32 { if narrow { BAR * 2.0 - 6.0 } else { BAR } }
+
+/// All of it.
+fn whole(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let narrow = room.w < NARROW || f.which is .Databases && dbs_two(s, f, room.w, mut v)
+    let ground = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color) })
+    let top = bar_h(narrow)
+    v.col("bar", ui.Box { w: .Fixed(room.w), h: .Fixed(top), style: ground }) { mut v => bar(s, f, room.w, narrow, mut v) }
+    if f.which is .Databases {
+        v.col("all", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h - top), style: ground, pad: ui.Insets { left: GAP, top: 0.0, right: GAP, bottom: GAP } }) { mut v => dbs_draw(s, f, ui.Size { w: room.w - GAP * 2.0, h: room.h - top - GAP }, mut v) }
+        return
+    }
+    let side = if narrow { 0.0 } else { SIDE + GAP }
+    let (w, h) = (room.w - side - GAP - if narrow { GAP } else { 0.0 }, room.h - top - GAP)
+    v.row("all", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h - top), style: ground, gap: if narrow { 0.0 } else { GAP }, pad: ui.Insets { left: if narrow { GAP } else { 0.0 }, top: 0.0, right: GAP, bottom: GAP } }) { mut v =>
+        if !narrow { v.scroll("side", ui.Box { w: .Fixed(SIDE), h: .Fixed(h) }) { mut v => sides(s, f, SIDE, mut v) } }
+        // (a narrow place has no room beside it: the pages take the table's)
+        if narrow && f.paging { v.scroll("side", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v => sides(s, f, w, mut v) }; return }
+        v.col("lower", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            let low = if f.dock.len() > 0 { std.num.max<f32>(std.f32.round(h * 0.45), 140.0) } else { 0.0 }
+            let card = v.style(ui.Style { bg: .Some(l.c.frame), radius: 8.0, clip_children: true })
+            v.row("card", ui.Box { w: .Fixed(w), h: .Fixed(h - low), style: card }) { mut v =>
+                let beside = if f.details is .None { 0.0 } else if narrow { w } else { std.num.min<f32>(std.num.max<f32>(std.f32.round(w * 0.38), 320.0), w - 160.0) }
+                if w - beside > 1.0 { left(s, f, ui.Size { w: w - beside, h: h - low }, mut v) }
+                if f.details is .Some(d) { details(s, f, d, ui.Size { w: beside, h: h - low }, mut v) }
+            }
+            if low > 0.0 { docked(s, f, ui.Size { w, h: low }, mut v) }
+        }
+    }
+}
+
+/// A button of a bar: an icon in 28 points.
+fn mini(s: views.Model, mut v: ui.View<views.Msg>, key: str, which: look.Icon, tip: str, move m: views.Msg, on: bool = false, side: f32 = 28.0, size: f32 = 16.0) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let box = v.style(ui.Style { radius: l.control(), bg: if on { .Some(kit.glaze(l, fg, 0.14)) } else { .None }, hover_bg: .Some(kit.glaze(l, fg, if on { 0.18 } else { 0.08 })) })
+    v.row(key, ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: box }) { mut v => kit.icon(l, mut v, "icon", which, size, kit.ink(l)) }
+    v.on_click(move m)
+    if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+}
+
+fn picker(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, tip: str, what: str, most: f32) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, kit.TEXT)), most)
+    let face = v.style(ui.Style { bg: .Some(kit.glaze(l, fg, if s.kit.shows(what) { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze(l, fg, 0.12)), radius: l.control() })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 8.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: face }) { mut v =>
+        kit.line(l, mut v, "value", name, kit.TEXT, kit.ink(l), w)
+        kit.icon(l, mut v, "arrow", .PanDown, 12.0, kit.ink(l))
+    }
+    v.on_click(kit.Hears.hear(.Wake))
+    kit.opens(s.kit, mut v, what, .Button)
+    kit.tip(l, s.kit, mut v, tip)
+}
+
+/// Its name, the host's, what it's on, the filter; at the end reading it again, out to its own window, and away.
+priv fn bar(s: views.Model, f: Frame, w: f32, narrow: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let own = f.at.pane != 0
+    let title = bar_title(f)
+    let db = f.which is .Databases
+    let host = host_name(s, f.host)
+    let inset = bar_inset(s, f)
+    let main = l.main()
+    if !own {
+        v.key(.Char { ch: 102 }, main, msg(f.at, f.n, .Press(.Find)))
+        v.key(.Char { ch: 99 }, main, msg(f.at, f.n, .Press(.Copy)))
+        v.key(.Char { ch: 97 }, main, msg(f.at, f.n, .Press(.All)))
+    }
+    if db {
+        v.key(.Char { ch: 103 }, main, msg(f.at, f.n, .Db(.Step(true))))
+        v.key(.Char { ch: 103 }, ui.Mods { shift: true, ..main }, msg(f.at, f.n, .Db(.Step(false))))
+        for (ch, by) in [(61u32, 1i64), (43, 1), (45, -1), (48, 0)] { v.key(.Char { ch }, main, msg(f.at, f.n, .Db(.Zoom(by)))) }
+        v.key(.Char { ch: 43 }, ui.Mods { shift: true, ..main }, msg(f.at, f.n, .Db(.Zoom(1))))
+    }
+    v.rect("hold", ui.Box { w: .Fixed(1.0), h: .Fixed(1.0) })
+    v.on_input { move _e: ui.InputEvent => .Pass }
+    v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center, pad: ui.Insets { left: inset, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+        kit.text(l, mut v, "title", title, kit.TEXT, kit.ink(l), look.SANS_BOLD)
+        let wide = host_wide(s, f, mut v)
+        kit.line(l, mut v, "host", host, kit.TEXT, kit.dim(l), wide)
+        if !narrow { v.row("second", ui.Box { w: .Hug, h: .Fixed(BAR - 1.0), gap: 8.0, align: .Center }) { mut v => picks(s, f, bar_room(s, f, w, mut v), 8.0, false, mut v) } }
+        v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => }
+        if f.spinning { v.row("reading", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => kit.spinner(l, s.kit, mut v, "spin", 16.0, kit.ink(l)) } }
+        else if db { dbs_buttons(s, f, mut v) }
+        else { mini(s, mut v, "refresh", .ViewRefresh, words.common.read_again(), msg(f.at, f.n, .Refresh)) }
+        // (a page or a phone has the one window)
+        if !own && !s.own_sign_in && !l.touch && !narrow { mini(s, mut v, "out", .WindowNew, words.common.move_out(), msg(f.at, f.n, .Out)) }
+        if !own { mini(s, mut v, "shut", .WindowClose, words.images.close(), msg(f.at, f.n, .Shut)) }
+    }
+    if narrow { v.row("second", ui.Box { w: .Fixed(w), h: .Fixed(BAR - 6.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(GAP, 0.0) }) { mut v => picks(s, f, w - GAP * 2.0, 6.0, true, mut v) } }
+}
+
+/// A picker of the bar.
+struct Pick { key: str, said: str, tip: str, menu: str }
+
+/// The widest a picker's words are, and the least the filter is.
+const PICK_MOST: f32 = 220.0
+const FILTER_LEAST: f32 = 80.0
+
+/// The pages where there's no sidebar, and what it's on.
+priv fn picks_of(f: Frame, narrow: bool) -> Vec<Pick> {
+    let all: Vec<Pick> = []
+    let n = f.n
+    if f.which is .Databases {
+        let said = dbs_said_by(f)
+        let i: u64 = 0
+        if f.db.servers.len() > 0 { all.push(Pick { key: "server", said: said[i].clone(), tip: words.databases.server_tip(), menu: "dbserver/${n}" }); i += 1 }
+        if f.db.names().len() > 0 { all.push(Pick { key: "database", said: said[i].clone(), tip: words.databases.database(), menu: "dbbase/${n}" }); i += 1 }
+        if f.db.spaces.len() > 0 { all.push(Pick { key: "schema", said: said[i].clone(), tip: words.databases.schema_tip(), menu: "dbspace/${n}" }) }
+        return all
+    }
+    if narrow && f.side.len() > 0 {
+        let on = ""
+        for x in f.side { if x is .Page { key, title, .. } { if key == f.page { on = title.clone() } } }
+        all.push(Pick { key: "pages", said: on.clone(), tip: on, menu: "" })
+    }
+    if f.contexts.len() > 0 { all.push(Pick { key: "context", said: f.context.clone(), tip: if f.which is .Docker { words.docker.context_tip() } else { words.kube.context_tip() }, menu: "context/${n}" }) }
+    if f.which is .Kube && f.context != "" {
+        let only = f.kube.only ?? []
+        all.push(Pick { key: "spaces", said: client.spaces(f.kube.only), tip: if only.len() > 2 { std.text.join(only, ", ") } else { words.kube.namespaces_tip() }, menu: "spaces/${n}" })
+    }
+    all
+}
+
+/// How wide each picker's words are, and all that's round them, with the gaps after.
+priv fn picks_wide(l: look.Look, mut v: ui.View<views.Msg>, all: [Pick], gap: f32) -> (Vec<f32>, f32) {
+    let each: Vec<f32> = []
+    for x in all { each.push(std.num.min<f32>(std.f32.ceil(l.width(mut v, x.said, kit.TEXT)), PICK_MOST)) }
+    (each, all.len().to_f32() * (24.0 + kit.icon_size(l, 12.0) + gap))
+}
+
+/// The most any may take so that all fit in `room`: the longest give up theirs first.
+priv fn fair(each: [f32], room: f32) -> f32 {
+    let most = PICK_MOST
+    loop {
+        let all: f32 = 0.0
+        for w in each { all += std.num.min<f32>(w, most) }
+        if all <= room || most <= 24.0 { return most }
+        most -= 1.0
+    }
+}
+
+/// What the page is, where the pages are one of their own: opens that and shuts it.
+priv fn paged(s: views.Model, f: Frame, mut v: ui.View<views.Msg>, p: Pick, most: f32) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let w = std.num.min<f32>(std.f32.ceil(l.width(mut v, p.said, kit.TEXT)), most)
+    let face = v.style(ui.Style { bg: .Some(kit.glaze(l, fg, if f.paging { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze(l, fg, 0.12)), radius: 6.0 })
+    v.row(p.key, ui.Box { w: .Hug, h: .Fixed(kit.lead(l, kit.TEXT) + 8.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: face }) { mut v =>
+        kit.line(l, mut v, "value", p.said, kit.TEXT, kit.ink(l), w)
+        kit.icon(l, mut v, "arrow", .PanDown, 12.0, kit.ink(l))
+    }
+    v.on_click(msg(f.at, f.n, .Pages))
+    kit.tip(l, s.kit, mut v, p.tip)
+}
+
+/// The pickers and the filter, in `room`.
+priv fn picks(s: views.Model, f: Frame, room: f32, gap: f32, narrow: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = picks_of(f, narrow)
+    let (each, round) = picks_wide(l, mut v, all, gap)
+    let most = fair(each, room - round - FILTER_LEAST)
+    let left = room - round
+    for i in 0..all.len() {
+        if all[i].menu == "" { paged(s, f, mut v, all[i], most) } else { picker(s, mut v, all[i].key, all[i].said, all[i].tip, views.menu(f.at, .Resources, all[i].menu), most) }
+        left -= std.num.min<f32>(each[i], most)
+    }
+    let w = std.num.max<f32>(if narrow { left } else { std.num.min<f32>(left, 220.0) }, FILTER_LEAST)
+    views.parts.draw_field(l, mut v, "filter", f.filter, if f.which is .Databases { words.common.search() } else { words.kube.filter() }, w, |move e| msg(f.at, f.n, .Filter(move e)))
+}
+
+/// What's left of a bar `w` wide for the pickers and the filter, once its name, its host's and its buttons are in.
+priv fn bar_room(s: views.Model, f: Frame, w: f32, mut v: ui.View<views.Msg>) -> f32 {
+    let l = s.look
+    let own = f.at.pane != 0
+    let db = f.which is .Databases
+    let ends = (if db { std.f32.ceil(l.width(mut v, words.databases.rows_button(), kit.TEXT)) + 28.0 + 3.0 * 36.0 } else { 36.0 }) + (if own { 0.0 } else { 72.0 })
+    let named = std.f32.ceil(l.width(mut v, bar_title(f), kit.TEXT, look.SANS_BOLD)) + host_wide(s, f, mut v) + 16.0
+    w - bar_inset(s, f) - 10.0 - named - 8.0 - ends
+}
+
+priv fn host_wide(s: views.Model, f: Frame, mut v: ui.View<views.Msg>) -> f32 { std.num.min<f32>(std.f32.ceil(s.look.width(mut v, host_name(s, f.host), kit.TEXT)), 180.0) }
+priv fn bar_title(f: Frame) -> str { match f.which { .Docker => words.window.docker(), .Kube => words.window.kubernetes(), .Databases => words.window.database_schemas() } }
+// (moved out it's its window's title bar)
+priv fn bar_inset(s: views.Model, f: Frame) -> f32 { if f.at.pane != 0 && !s.windows[s.window(f.at)].only { 12.0 } else { std.num.max<f32>(s.windows[s.window(f.at)].inset, 12.0) } }
+
+/// Whether the database page's bar takes two lines: its three pickers haven't the room in one.
+priv fn dbs_two(s: views.Model, f: Frame, w: f32, mut v: ui.View<views.Msg>) -> bool {
+    let all = picks_of(f, false)
+    let (each, round) = picks_wide(s.look, mut v, all, 8.0)
+    let need = round + FILTER_LEAST
+    for x in each { need += x }
+    need > bar_room(s, f, w, mut v)
+}
+
+/// The pages, under their categories.
+priv fn sides(s: views.Model, f: Frame, wide: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let w = wide - 12.0
+    let tall = kit.lead(l, kit.TEXT)
+    v.col("in", ui.Box { w: .Fixed(wide), h: .Hug, gap: 2.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        for x in f.side { match x {
+            .Head { title, icon, folds } => {
+                v.row("head ${title}", ui.Box { w: .Fixed(w), h: .Fixed(tall + 10.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 6.0, top: 8.0, right: 6.0, bottom: 2.0 } }) { mut v =>
+                    if !(icon is .None) { kit.icon(l, mut v, "icon", icon, 16.0, kit.dim(l)) }
+                    kit.line(l, mut v, "name", title, kit.TEXT, kit.dim(l), w - 12.0 - 24.0 - if folds { 20.0 } else { 0.0 })
+                    if folds { kit.icon(l, mut v, "fold", if f.folded(s.app.prefs, title) { .PanEnd } else { .PanDown }, 12.0, kit.dim(l)) }
+                }
+                if folds { v.on_click(msg(f.at, f.n, .Fold(title.clone()))) }
+            }
+            .Page { key, title, icon, nested, section, off } => {
+                if f.folded(s.app.prefs, section) { continue }
+                let on = key == f.page
+                let box = v.style(ui.Style { radius: l.control(), bg: if on { .Some(kit.glaze(l, fg, 0.1)) } else { .None }, hover_bg: if on || off != "" { .None } else { .Some(kit.glaze(l, fg, 0.05)) }, opacity: if off != "" { kit.faded(l, 0.45) } else { 1.0 }, caret_ink: if off != "" { kit.shape(.Default) } else { .None } })
+                let before: f32 = if nested { 30.0 } else { 6.0 }
+                v.row("page ${key}", ui.Box { w: .Fixed(w), h: .Fixed(tall + 12.0), gap: 8.0, align: .Center, pad: ui.Insets { left: before, top: 0.0, right: 6.0, bottom: 0.0 }, style: box }) { mut v =>
+                    if !(icon is .None) { kit.icon(l, mut v, "icon", icon, 16.0, kit.ink(l)) }
+                    kit.line(l, mut v, "name", title, kit.TEXT, kit.ink(l), w - before - 6.0 - if icon is .None { 0.0 } else { 24.0 })
+                }
+                v.describe(if on { ui.SELECTED } else { 0u8 }, title)
+                v.on_click(msg(f.at, f.n, .Page(key.clone())))
+                if off != "" { kit.tip(l, s.kit, mut v, off); kit.unlit(mut v, title) }
+            }
+        } }
+    }
+}
+
+/// The table, or what's in its place, over the line that counts.
+fn left(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    v.col("left", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        let h = room.h - STATUS
+        match f.body {
+            .Table => table(s, f, ui.Size { w: room.w, h }, mut v)
+            .Home => home(s, f, ui.Size { w: room.w, h }, mut v)
+            .Gone => v.col("middle", ui.Box { w: .Fixed(room.w), h: .Fixed(h), gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                kit.icon(l, mut v, "icon", .NetworkServer, 32.0, kit.dim(l))
+                kit.para(l, mut v, "title", words.kube.removed(), 18.0, kit.ink(l), room.w - 48.0, look.SANS_BOLD, true)
+                if f.contexts.len() > 0 { picker(s, mut v, "another", words.kube.pick_context(), words.kube.context_tip(), views.menu(f.at, .Resources, "context/${f.n}", "gone"), 260.0) }
+            }
+            .Empty => { v.col("none", ui.Box { w: .Fixed(room.w), h: .Fixed(h) }) { mut v => } }
+            .Missing { title, dep } => missing(s, f.at, mut v, dep, title, "resource title ${f.n}", ui.Size { w: room.w, h }, msg(f.at, f.n, .Copy(dep.fix.clone())), msg(f.at, f.n, .Again))
+            .Wrong { title, why, fix, said, more } => v.scroll("middle", ui.Box { w: .Fixed(room.w), h: .Fixed(h) }) { mut v => v.col("in", ui.Box { w: .Fixed(room.w), h: .Hug, min_h: h, gap: 10.0, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                let wide = room.w - 48.0
+                kit.icon(l, mut v, "icon", .DialogWarning, 32.0, kit.dim(l))
+                kit.pickable(l, s.kit, mut v, "title", "resource title ${f.n}", title, 18.0, kit.ink(l), wide, look.SANS_BOLD, true)
+                if why != "" { kit.pickable(l, s.kit, mut v, "why", "resource why ${f.n}", why, kit.TEXT, kit.dim(l), std.num.min<f32>(wide, 560.0), look.SANS, true) }
+                if fix != "" { command(s, mut v, fix, wide, msg(f.at, f.n, .Copy(fix.clone()))) }
+                again_button(s, mut v, msg(f.at, f.n, .Again))
+                if said != "" && said.trim() != why {
+                    v.row("said", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                        kit.icon(l, mut v, "fold", if more { .PanDown } else { .PanEnd }, 14.0, kit.ink(l))
+                        kit.text(l, mut v, "words", if f.which is .Docker { words.docker.output() } else { words.kube.kubectl_output() }, kit.TEXT, kit.ink(l))
+                    }
+                    v.on_click(msg(f.at, f.n, .Said))
+                    if more { v.scroll("all", ui.Box { w: .Fixed(std.num.min<f32>(wide, 640.0)), h: .Hug, max_h: 220.0 }) { mut v => kit.para(l, mut v, "text", said, 12.0, kit.ink(l), std.num.min<f32>(wide, 640.0), look.MONO) } }
+                }
+            } }
+        }
+        v.row("status", ui.Box { w: .Fixed(room.w), h: .Fixed(STATUS), align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            let words = counted(l, f.status, room.w - 20.0, mut v)
+            kit.line(l, mut v, "words", words, 12.0, kit.dim(l), room.w - 20.0)
+        }
+    }
+}
+
+/// The line under a table in `w`: what's just been done is cut before how many there are.
+priv fn counted(l: look.Look, text: str, w: f32, mut v: ui.View<views.Msg>) -> str {
+    if l.width(mut v, text, 12.0) <= w { return text.clone() }
+    let parts: Vec<str> = [x.clone() for x in text.split(" · ")]
+    if parts.len() < 2 { return text.clone() }
+    let first = parts[0].clone()
+    let rest = ""
+    for i in 1..parts.len() { rest = "${rest} · ${parts[i]}" }
+    let room = w - l.width(mut v, rest, 12.0) - 2.0
+    if room < 60.0 { return text.clone() }
+    "${kit.cut(l, mut v, first, 12.0, room)}${rest}"
+}
+
+// ---- the table
+
+const BUTTONS: f32 = 86.0
+
+/// Where the Rust app's row runs off the edge, its buttons with it: the state is read whole if it's a word, the name gives way before a
+/// column goes, and of Docker's the age goes last.
+priv fn tight(f: Frame, avail: f32, name: u64, hid: Vec<bool>) -> Vec<f32> {
+    let cols = f.table.columns
+    let out: Vec<f32> = [0.0 for _c in cols]
+    let order: Vec<u64> = []
+    let left = avail - LEAST
+    let rest: Vec<u64> = []
+    for i in 0..cols.len() {
+        if i == name || hid[i] { continue }
+        if cols[i].kind == "status" {
+            let most: u64 = 0
+            for k in f.table.shown { most = std.num.max<u64>(most, f.table.rows[k].text(i).len) }
+            out[i] = std.num.clamp<f32>(std.num.max<f32>(most.to_f32() * 7.4 + 12.0, cols[i].title.len.to_f32() * 7.6 + 34.0), 56.0, 100.0)
+            left -= out[i]
+        } else if f.which is .Docker && cols[i].title == "Age" { order.push(i) } else { rest.push(i) }
+    }
+    for i in rest { order.push(i) }
+    let k: u64 = 0
+    for i in order {
+        // (its title read whole beside its funnel, if there's room for that)
+        let titled: f32 = if i < f.table.offers.len() && f.table.offers[i] { 34.0 } else { 12.0 } + cols[i].title.len.to_f32() * 7.6
+        let need: f32 = if cols[i].kind == "namespace" { 120.0 } else if titled > 56.0 && titled <= left { titled } else { 56.0 }
+        if need > left { break }
+        out[i] = need
+        left -= need
+        if cols[i].kind != "namespace" { k += 1 }
+    }
+    let more = std.num.min<f32>(left, 220.0 - LEAST)
+    out[name] = LEAST + more
+    if k > 0 { for i in order { if out[i] > 0.0 && cols[i].kind != "namespace" { out[i] += (left - more) / k.to_f32() } } } else { out[name] += left - more }
+    out
+}
+
+const LEAST: f32 = 140.0
+
+/// Each column's width, 0 for one there's no room for: a name fills what's left, the others are as wide as what they may have in them and
+/// give way, down to 56; past that the last ones go, a status after the others. `x`: how much larger than its own the text is.
+fn widths(f: Frame, w: f32, end: f32, x: f32) -> Vec<f32> {
+    let cols = f.table.columns
+    let out: Vec<f32> = [0.0 for _c in cols]
+    let hid = [f.hides(i) for i in 0..cols.len()]
+    if cols.len() == 0 { return out }
+    let name = cols.find_index(|c| c.kind == "name") ?? 0
+    let most: f32 = if f.which is .Docker { 316.0 } else { 360.0 }
+    let avail = (w - 12.0 - end) / x
+    if avail >= 420.0 {
+        let least: f32 = 220.0
+        for i in 0..cols.len() { if i != name && !hid[i] { least += if cols[i].kind == "namespace" { 120.0 } else { 56.0 } } }
+        if least > avail { return [y * x for y in tight(f, avail, name, hid)] }
+    }
+    let first: f32 = if avail < 420.0 { std.num.max<f32>(avail * 0.5, 110.0) } else { 220.0 }
+    let order: Vec<u64> = [i for i in 0..cols.len() if i != name && cols[i].kind == "status" && !hid[i]]
+    for i in 0..cols.len() { if i != name && cols[i].kind != "status" && !hid[i] { order.push(i) } }
+    let fixed = first
+    let k: u64 = 0
+    let n: u64 = 0
+    while n < order.len() {
+        let space = cols[order[n]].kind == "namespace"
+        if fixed + (if space { 120.0 } else { 0.0 }) + (k + if space { 0 } else { 1 }).to_f32() * 56.0 > avail { break }
+        if space { fixed += 120.0; out[order[n]] = 120.0 } else { k += 1 }
+        n += 1
+    }
+    let each = if k > 0 { std.num.min<f32>((avail - fixed) / k.to_f32(), most) } else { 0.0 }
+    for j in 0..n { if cols[order[j]].kind != "namespace" { out[order[j]] = each } }
+    out[name] = std.num.max<f32>(avail - (fixed - first) - each * k.to_f32(), first)
+    for w in mut out { w = w * x }
+    out
+}
+
+priv fn head_colors(l: look.Look) -> (ui.Color, ui.Color) {
+    (kit.glaze_on(l, l.c.frame, l.c.raised, 1.0), kit.ink(l))
+}
+
+fn table(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let on = l.c.frame
+    let fg = l.c.window_fg_color
+    let (ground, ink) = head_colors(l)
+    let t = f.table
+    let wide = widths(f, room.w, f.ends(), l.text)
+    let clear = ui.Color.from_rgb(0x808080, 0.0)
+    v.col("table", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { opacity: if f.faded { kit.faded(l, 0.4) } else { 1.0 }, clip_children: true }) }) { mut v =>
+        v.row("head", ui.Box { w: .Fixed(room.w), h: .Fixed(HEAD - 1.0), pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { bg: .Some(ground) }) }) { mut v =>
+            for i in 0..t.columns.len() {
+                let w = wide[i]
+                if w == 0.0 { continue }
+                let sorted = t.by == i
+                let offers = i < t.offers.len() && t.offers[i]
+                let what = views.menu(f.at, .Resources, "values/${f.n}", "${i}")
+                let open = s.kit.shows(what)
+                v.row("col ${i}", ui.Box { w: .Fixed(w), h: .Fixed(HEAD - 1.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { hover_bg: .Some(ground) }) }) { mut v =>
+                    let has = w - 12.0 - if offers { 22.0 } else { 0.0 } - if sorted { 14.0 } else { 0.0 }
+                    let said = kit.cut(l, mut v, t.columns[i].title, 12.0, has, look.SANS_BOLD)
+                    kit.text(l, mut v, "title", said, 12.0, ink, look.SANS_BOLD)
+                    if sorted { kit.icon(l, mut v, "way", if t.up { .GoUp } else { .GoDown }, 10.0, ink) }
+                    v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => }
+                    if offers {
+                        let filtering = t.filtering(i)
+                        let shown = filtering || open || l.touch
+                        let box = v.style(ui.Style { radius: 4.0, bg: if filtering { .Some(look.mix(ground, l.c.accent_bg_color, 0.2)) } else { .None }, hover_bg: .Some(look.mix(ground, fg, 0.1)) })
+                        v.row("funnel", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center, style: box }) { mut v =>
+                            kit.icon(l, mut v, "icon", .Filter, 12.0, if shown { kit.ink(l) } else { clear }, .Some(kit.ink(l)))
+                        }
+                        v.on_click(kit.Hears.hear(.Wake))
+                        kit.opens(s.kit, mut v, what, .Button)
+                        kit.tip(l, s.kit, mut v, words.kube.filter_column(t.columns[i].title))
+                    }
+                }
+                v.on_click(msg(f.at, f.n, .Sort(i)))
+                v.describe(if sorted { ui.SELECTED } else { 0u8 }, t.columns[i].title)
+            }
+        }
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, on, l.c.borders, 1.0)) }) })
+        let h = room.h - HEAD
+        let all = t.shown.len()
+        let a = std.num.min<u64>((std.num.max<f32>(f.top, 0.0) / ROW).to_u64(), all)
+        a = if a > PAST { a - PAST } else { 0 }
+        let b = std.num.min<u64>(a + (std.num.max<f32>(h, f.high) / ROW).to_u64() + PAST * 2 + 2, all)
+        v.scroll("rows", ui.Box { w: .Fixed(room.w), h: .Fixed(h) }) { mut v =>
+            v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(all.to_f32() * ROW), pad: ui.Insets { left: 0.0, top: a.to_f32() * ROW, right: 0.0, bottom: 0.0 } }) { mut v =>
+                for k in a..b { line(s, f, t.rows[t.shown[k]], wide, room.w, mut v) }
+            }
+        }
+    }
+}
+
+priv fn line(s: views.Model, f: Frame, r: client.TableRow, wide: Vec<f32>, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ground = l.c.frame
+    let on = f.table.selected == r.id
+    let face = v.style(ui.Style { bg: if on { .Some(look.mix(ground, l.c.accent_bg_color, 0.18)) } else { .None }, hover_bg: if on { .None } else { .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.05)) } })
+    v.row("row ${r.id}", ui.Box { w: .Fixed(w), h: .Fixed(ROW), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: face }) { mut v =>
+        for i in 0..wide.len() {
+            if wide[i] == 0.0 { continue }
+            let ink = match r.tone(i) { "ok" => l.c.success_color, "warn" => l.c.warning_color, "bad" => l.c.error_color, _ => kit.ink(l) }
+            let kind = f.table.columns[i].kind
+            if kind == "containers" { squares(s, f, r, i, wide[i], ground, mut v); continue }
+            if (kind == "namespace" || kind == "owner") && r.text(i) != "" {
+                v.row("cell ${i}", ui.Box { w: .Fixed(wide[i]), h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => link(s, mut v, "link", r.text(i), 13.0, ground, wide[i] - 12.0, if kind == "owner" { r.tip(i, kind) } else { words.kube.only_namespace(r.text(i)) }, msg(f.at, f.n, if kind == "owner" { .Owner(r.id.clone()) } else { .Space(r.text(i)) })) }
+                continue
+            }
+            v.col("cell ${i}", ui.Box { w: .Fixed(wide[i]), h: .Hug, pad: ui.Insets.xy(6.0, 0.0) }) { mut v => kit.line(l, mut v, "text", r.text(i), 13.0, ink, wide[i] - 12.0) }
+            let tip = r.tip(i, f.table.columns[i].kind)
+            if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+        }
+        if f.ends() > 0.0 { v.row("does", ui.Box { w: .Fixed(BUTTONS), h: .Fixed(ROW), gap: 2.0, align: .Center, justify: .End }) { mut v =>
+            if f.can.get_cloned_str(r.id) is .Some(can) {
+                // (kept in place where a row hasn't one, so they line up)
+                if can.logs { mini(s, mut v, "logs", .Logs, words.kube.logs(), msg(f.at, f.n, .Logs(r.id.clone())), false, 24.0, 14.0) } else { v.col("no logs", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
+                if can.shell.len() > 0 { mini(s, mut v, "shell", .UtilitiesTerminal, words.kube.shell(), msg(f.at, f.n, .Shell(r.id.clone())), false, 24.0, 14.0) } else { v.col("no shell", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
+                if can.acts.len() > 0 {
+                    let what = views.menu(f.at, .Resources, "row/${f.n}", r.id)
+                    let box = v.style(ui.Style { radius: 5.0, bg: if s.kit.shows(what) { .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze_on(l, ground, l.c.window_fg_color, 0.1)) })
+                    v.row("more", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: box }) { mut v => kit.icon(l, mut v, "icon", .ViewMore, 14.0, kit.ink(l)) }
+                    v.on_click(kit.Hears.hear(.Wake))
+                    v.describe(0, words.chat_header.menu())
+                    kit.opens(s.kit, mut v, what, .Button)
+                } else { v.col("no more", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0) }) { mut v => } }
+            }
+        } }
+    }
+    v.describe(if on { ui.SELECTED } else { 0u8 }, r.name)
+    v.on_click(msg(f.at, f.n, .Row(r.id.clone())))
+}
+
+/// The room a row keeps for its buttons: every page of Docker's, Kubernetes' pods.
+fn Frame.ends(f: Frame) -> f32 { if f.which is .Docker || f.table.page == "pods" { BUTTONS } else { 0.0 } }
+
+/// A pod's containers, a square each: green, orange as it starts, red when it's failed, grey when it's done; green ringed with orange,
+/// it fell over lately.
+priv fn squares(s: views.Model, f: Frame, r: client.TableRow, i: u64, w: f32, ground: ui.Color, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = if f.kube.rows.get_cloned_str(r.id) is .Some(x) { x.containers.clone() } else { [] }
+    v.row("cell ${i}", ui.Box { w: .Fixed(w), h: .Fixed(ROW), gap: look.KUBE_SQUARE_GAP, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        for k in 0..all.len() {
+            let ink = match all[k].look { "ok" | "restarted" => l.c.kube_ok, "starting" => l.c.kube_starting, "bad" => l.c.kube_bad, _ => look.mix(ground, l.c.window_fg_color, 0.35) }
+            let ring = all[k].look == "restarted"
+            v.rect("square ${k}", ui.Box { w: .Fixed(look.KUBE_SQUARE), h: .Fixed(look.KUBE_SQUARE), style: v.style(ui.Style { bg: .Some(ink), radius: 2.0, border_w: if ring { 1.0 } else { 0.0 }, border: if ring { .Some(l.c.kube_starting) } else { .None } }) })
+        }
+    }
+    if all.len() > 0 { kit.tip(l, s.kit, mut v, std.text.join(["${if c.init { words.kube.init_container(c.name) } else { c.name.clone() }}: ${c.words}" for c in all], "\n")) }
+}
+
+// ---- beside the table
+
+priv fn details(s: views.Model, f: Frame, d: Details, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let (ground, ink) = head_colors(l)
+    v.row("details", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        v.rect("edge", ui.Box { w: .Fixed(1.0), h: .Fixed(room.h), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.frame, l.c.borders, 1.0)) }) })
+        v.col("in", ui.Box { w: .Fixed(room.w - 1.0), h: .Fixed(room.h) }) { mut v =>
+            v.row("head", ui.Box { w: .Fixed(room.w - 1.0), h: .Fixed(HEAD - 1.0), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: v.style(ui.Style { bg: .Some(ground) }) }) { mut v =>
+                let ends: f32 = if f.which is .Docker { 102.0 + 34.0 } else { 34.0 }
+                kit.line(l, mut v, "title", d.title, 12.0, ink, std.num.max<f32>(room.w - 15.0 - ends, 20.0), look.SANS_BOLD)
+                v.col("gap", ui.Box { w: .Fill, h: .Fixed(1.0) }) { mut v => }
+                if f.which is .Docker {
+                    let yaml = s.app.prefs.word(.DockerInspect) == "yaml"
+                    v.row("format", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets.all(2.0), style: v.style(ui.Style { radius: l.control(7.0), bg: .Some(look.mix(ground, fg, 0.05)) }) }) { mut v =>
+                        for (name, value) in [("JSON", "json"), ("YAML", "yaml")] {
+                            let on = yaml == (value == "yaml")
+                            v.row(name, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: if on { .Some(look.mix(ground, fg, 0.14)) } else { .None }, hover_bg: .Some(look.mix(ground, fg, if on { 0.14 } else { 0.06 })) }) }) { mut v => kit.text(l, mut v, "words", name, 12.0, ink) }
+                            v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+                            v.on_click(msg(f.at, f.n, .Format(value.clone())))
+                        }
+                    }
+                    kit.tip(l, s.kit, mut v, words.docker.format_tip())
+                }
+                mini(s, mut v, "hide", .WindowClose, words.kube.hide(), msg(f.at, f.n, .Hide))
+            }
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.frame, l.c.borders, 1.0)) }) })
+            v.col("text", ui.Box { w: .Fixed(room.w - 1.0), h: .Fixed(room.h - HEAD), pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { opacity: if d.reading { kit.faded(l, 0.5) } else { 1.0 } }) }) { mut v =>
+                let g = d.lines.clone()
+                let _ = g.fit(room.w - 1.0, room.h - HEAD - 6.0, l)
+                g.draw(mut v, "lines", l, l.c.frame, |a| msg(f.at, f.n, .Lines(a)))
+            }
+        }
+    }
+}
+
+// ---- the dock
+
+/// A tab's name in `w`: without what it's on, then without its middle (pods of a set begin alike and differ at their ends).
+priv fn short(l: look.Look, title: str, w: f32, mut v: ui.View<views.Msg>) -> str {
+    if l.width(mut v, title, kit.TEXT) <= w + 0.01 { return title.clone() }
+    let parts: Vec<str> = [x.clone() for x in title.split(" · ")]
+    let name = parts[0].clone()
+    if l.width(mut v, name, kit.TEXT) <= w { return name }
+    for i in 0..name.len { if name.byte(i) >= 0x80 { return title.clone() } }
+    let best = "…"
+    for n in 2..name.len {
+        let a = n / 3
+        let x = "${name[0..a]}…${name[name.len - (n - a)..name.len]}"
+        if l.width(mut v, x, kit.TEXT) > w { break }
+        best = x
+    }
+    best
+}
+
+priv fn docked(s: views.Model, f: Frame, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let fg = l.c.window_fg_color
+    let .Some(at) = f.tab() else { return }
+    let tab = f.dock[at]
+    let strip = kit.lead(l, kit.TEXT) + 8.0
+    v.col("dock", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let state = if tab.shell != 0 && !tab.dead { if views.terminal.over_with(s, tab.shell) is .Some(code) { if f.which is .Docker { words.docker.exited("${code}") } else { words.kube.kubectl_exited("${code}") } } else { tab.state.clone() } } else { tab.state.clone() }
+        let slim = room.w < 560.0
+        let finds = tab.shell == 0 && tab.finding
+        let find: f32 = if slim { 110.0 } else { 200.0 }
+        let picks = tab.boxes.len() > 1
+        let boxed: f32 = if picks { std.num.min<f32>(std.f32.ceil(l.width(mut v, tab.box, 12.0)), if slim { 70.0 } else { 160.0 }) + 36.0 } else { 0.0 }
+        let prior: f32 = if tab.pod.1 != "" && tab.shell == 0 { std.f32.ceil(l.width(mut v, words.kube.previous(), 12.0)) + 22.0 } else { 0.0 }
+        let others = 6.0 + boxed + prior + if tab.shell == 0 { 3.0 * 34.0 } else { 0.0 } + if finds { find + 6.0 } else { 0.0 }
+        // (narrow, it has what the tabs leave)
+        let tabs: f32 = 0.0
+        for x in f.dock { tabs += std.num.min<f32>(std.f32.ceil(l.width(mut v, x.title, kit.TEXT)), 280.0) + 62.0 }
+        let spare = room.w - 18.0 - others - tabs
+        // (that it is followed can be seen: the tabs' names need the room more)
+        if slim && spare < 60.0 && state == words.kube.following() { state = "" }
+        let said = if state == "" { 0.0 } else { std.num.min<f32>(std.f32.ceil(l.width(mut v, state, 12.0)), if slim { std.num.clamp<f32>(spare, if tab.shell != 0 { 130.0 } else { 90.0 }, 220.0) } else { 220.0 }) }
+        let ends = said + others
+        let each = std.num.max<f32>((room.w - 12.0 - 6.0 - ends) / f.dock.len().to_f32() - 60.0, 24.0)
+        v.row("strip", ui.Box { w: .Fixed(room.w), h: .Fixed(std.num.max<f32>(strip, 36.0)), gap: 6.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.row("tabs", ui.Box { w: .Fixed(std.num.max<f32>(room.w - 12.0 - 6.0 - ends, 60.0)), h: .Fixed(36.0), gap: 2.0, align: .End, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+                for x in f.dock {
+                    let on = x.n == f.on
+                    // (lit as one, its × too)
+                    let lit = v.hover_within(v.scope_id().child("tab ${x.n}"))
+                    let box = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 8.0, tr: 8.0, br: 0.0, bl: 0.0 }), bg: if on { .Some(l.c.view_bg_color) } else if lit { .Some(kit.glaze(l, fg, 0.05)) } else { .None }, hover_bg: if on { .None } else { .Some(kit.glaze(l, fg, 0.05)) } })
+                    v.row("tab ${x.n}", ui.Box { w: .Hug, h: .Fixed(strip), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 }, style: box }) { mut v =>
+                        kit.icon(l, mut v, "icon", if x.shell != 0 { .UtilitiesTerminal } else { .Logs }, 14.0, kit.ink(l))
+                        let w = std.num.min<f32>(std.num.min<f32>(std.f32.ceil(l.width(mut v, x.title, kit.TEXT)), 280.0), each)
+                        let name = short(l, x.title, w, mut v)
+                        kit.line(l, mut v, "title", name, kit.TEXT, kit.ink(l), w)
+                        mini(s, mut v, "shut", .WindowClose, words.common.close(), msg(f.at, f.n, .TabShut(x.n)), false, 18.0, 12.0)
+                    }
+                    v.on_click(msg(f.at, f.n, .Tab(x.n)))
+                    v.describe(if on { ui.SELECTED } else { 0u8 }, x.title)
+                    let shut = x.n
+                    v.on_input { move e: ui.InputEvent => if e.kind is .Up { button } { if button is .Middle { .Send(msg(f.at, f.n, .TabShut(shut))) } else { .Pass } } else { .Pass } }
+                    kit.tip(l, s.kit, mut v, x.tip)
+                }
+            }
+            if state != "" { kit.line(l, mut v, "state", state, 12.0, kit.dim(l), said) }
+            if picks {
+                let what = views.menu(f.at, .Resources, "boxes/${f.n}")
+                v.row("box", ui.Box { w: .Fixed(boxed - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), gap: 4.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: l.control(), bg: .Some(kit.glaze(l, fg, if s.kit.shows(what) { 0.12 } else { 0.08 })), hover_bg: .Some(kit.glaze(l, fg, 0.12)) }) }) { mut v =>
+                    kit.line(l, mut v, "name", tab.box, 12.0, kit.ink(l), boxed - 36.0)
+                    kit.icon(l, mut v, "arrow", .PanDown, 10.0, kit.ink(l))
+                }
+                v.on_click(kit.Hears.hear(.Wake))
+                kit.opens(s.kit, mut v, what, .Button)
+                kit.tip(l, s.kit, mut v, words.kube.container())
+            }
+            if prior > 0.0 {
+                v.row("before", ui.Box { w: .Fixed(prior - 6.0), h: .Fixed(kit.lead(l, 12.0) + 6.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: l.control(), bg: if tab.before { .Some(kit.glaze(l, fg, 0.14)) } else { .None }, hover_bg: .Some(kit.glaze(l, fg, if tab.before { 0.14 } else { 0.06 })) }) }) { mut v => kit.text(l, mut v, "words", words.kube.previous(), 12.0, kit.ink(l)) }
+                v.describe(if tab.before { ui.SELECTED } else { 0u8 }, words.kube.previous())
+                v.on_click(msg(f.at, f.n, .Before))
+                kit.tip(l, s.kit, mut v, words.kube.previous_tip())
+            }
+            if tab.shell == 0 {
+                if finds { views.parts.draw_field(l, mut v, "find", f.find, words.code_view.find(), find, |move e| msg(f.at, f.n, .Find(move e))) }
+                mini(s, mut v, "follow", .GoBottom, words.kube.follow_tip(), msg(f.at, f.n, .Follow), tab.follow)
+                mini(s, mut v, "wrap", .Wrap, words.code_view.wrap(), msg(f.at, f.n, .Wrap), s.app.prefs.flag(.KubeLogWrap))
+                mini(s, mut v, "finds", .SystemSearch, words.code_view.find_tip(), msg(f.at, f.n, .Finding), finds)
+            }
+        }
+        let h = room.h - 6.0 - std.num.max<f32>(strip, 36.0)
+        let box = v.style(ui.Style { bg: .Some(l.c.view_bg_color), radii: .Some(ui.CornerRadii { tl: 0.0, tr: 8.0, br: 8.0, bl: 8.0 }), clip_children: true })
+        v.col("body", ui.Box { w: .Fixed(room.w), h: .Fixed(h), style: box }) { mut v =>
+            if tab.shell != 0 && tab.dead { v.col("over", ui.Box { w: .Fixed(room.w), h: .Hug, pad: ui.Insets.all(12.0) }) { mut v => kit.para(l, mut v, "words", words.kube.removed_shell(tab.tip.splitn(" · ", 3)[2]), 12.0, kit.dim(l), room.w - 24.0, look.MONO) } }
+            else if tab.shell != 0 { views.terminal.embedded(s, f.at, tab.shell, ui.Size { w: room.w, h }, mut v) }
+            else { log_lines(s, f, tab.log, finds, ui.Size { w: room.w, h }, mut v) }
+        }
+    }
+}
+
+priv fn log_lines(s: views.Model, f: Frame, g: client.Log, finding: bool, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let line = log_line(l)
+    let cols = log_cols(l, room.w, s.app.prefs.flag(.KubeLogWrap))
+    let all = g.lines.len()
+    let fit = log_cols(l, room.w, true) + 4
+    let q = if finding { f.find.text.lower() } else { "" }
+    let from = std.num.max<f32>(f.log_top - line * PAST.to_f32(), 0.0)
+    let to = f.log_top + std.num.max<f32>(room.h, f.log_high) + line * PAST.to_f32()
+    let a: u64 = 0
+    let y: f32 = 0.0
+    if cols == 0 { a = std.num.min<u64>((from / line).to_u64(), all); y = a.to_f32() * line }
+    else { while a < all { let h = log_tall(g.lines[a], cols).to_f32() * line; if y + h > from { break }; y += h; a += 1 } }
+    let ground = l.c.view_bg_color
+    let ink = v.style(ui.Style { color: .Some(kit.ink(l)), font: l.font(12.0, look.MONO) })
+    let none = v.style(ui.Style {})
+    let (some, this) = (v.style(ui.Style { bg: .Some(look.mix(ground, l.c.warning_color, 0.3)) }), v.style(ui.Style { bg: .Some(look.mix(ground, l.c.warning_color, 0.6)) }))
+    let tall = log_rows(g, cols, all).to_f32() * line
+    v.scroll("log", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v =>
+        v.col("in", ui.Box { w: .Fixed(room.w), h: .Fixed(tall), pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let i = a
+            while i < all && y < to {
+                let t = g.lines[i]
+                let n = log_tall(t, cols)
+                let hit = q != "" && t.lower().contains(q)
+                v.col("line ${i}", ui.Box { w: .Fixed(room.w), h: .Fixed(n.to_f32() * line), pad: ui.Insets.xy(10.0, 0.0), style: if hit { if g.found == .Some(i) { this } else { some } } else { none } }) { mut v =>
+                    if n == 1 { v.text_box("text", shorter(t, fit), .Fixed(room.w + 40.0), .Fixed(line), ink) }
+                    else {
+                        let at: u64 = 0
+                        for k in 0..n {
+                            let end = std.num.min<u64>(at + cols, t.len)
+                            while end < t.len && end > at && (t.byte(end) & 0xc0) == 0x80 { end -= 1 }
+                            v.text_box("part ${k}", t[at..end], .Fixed(room.w - 10.0), .Fixed(line), ink)
+                            at = end
+                        }
+                    }
+                }
+                y += n.to_f32() * line
+                i += 1
+            }
+        }
+    }
+    v.describe(0, words.kube.logs())
+}
+
+/// Of a line that goes on past the log's edge, what's seen: its first `n` letters.
+priv fn shorter(t: str, n: u64) -> str {
+    if t.len <= n { return t.clone() }
+    let (k, seen): (u64, u64) = (0, 0)
+    while k < t.len {
+        if (t.byte(k) & 0xc0) != 0x80 { if seen == n { break }; seen += 1 }
+        k += 1
+    }
+    t[0..k].clone()
+}
+
+// ---- asked first
+
+priv fn removing(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let part = o.id.splitn(" ", 2)
+    if part.len() < 2 { return }
+    let .Some(i) = frame_at(s, try { std.num.parse_u64(part[0])? } catch { _ => 0 }) else { return }
+    let f = s.areas.resources.frames[i]
+    let id = part[1].clone()
+    let (head, body) = docker_ask(f, id)
+    let l = s.look
+    views.parts.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
+        let k: u64 = 0
+        for x in body.split("\n\n") { k += 1; kit.pickable(l, s.kit, mut v, "body ${k}", "question ${k}", x, kit.TEXT, kit.ink(l), w, look.SANS, true) }
+    }, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
+        views.parts.answer(s, mut v, "remove", words.common.remove(), .Destructive, each, msg(f.at, f.n, .Remove(id.clone())))
+    }, 2)
+}
+
+priv fn deleting(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(i) = frame_at(s, try { std.num.parse_u64(o.id)? } catch { _ => 0 }) else { return }
+    let f = s.areas.resources.frames[i]
+    let a = f.kube.asked
+    let (head, body) = client.delete_words(a.row, a.context, a.local, a.force)
+    let l = s.look
+    views.parts.alert(l, s.kit, mut v, room, head, |mut v, w: f32| {
+        let k: u64 = 0
+        for x in body.split("\n\n") { k += 1; kit.pickable(l, s.kit, mut v, "body ${k}", "question ${k}", x, kit.TEXT, kit.ink(l), w, look.SANS, true) }
+    }, |mut v, each: f32| {
+        views.parts.answer(s, mut v, "cancel", words.common.cancel(), .Plain, each, msg(f.at, f.n, .Cancel))
+        views.parts.answer(s, mut v, "delete", if a.force { words.kube.force_delete_response() } else { words.common.delete() }, .Destructive, each, msg(f.at, f.n, .Delete))
+    }, 2)
+}

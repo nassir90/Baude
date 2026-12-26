@@ -1,7 +1,0 @@
-{
- "id": "763-typed-where-the-focus-is",
- "rows": [],
- "feature": "What's typed goes to the page or to the window, whichever was clicked, wherever the pointer is (BaudeInternal#763)",
- "check": "Given a page with a box to type in, in Emission's own window or in a browser pane of Baude's, when the box is clicked, the pointer is moved off the page and words are typed, then they're in the box, and the page knows it has the keys (its caret and its focus ring show). When the address (or Baude's message box) is clicked, the pointer is moved over the page and words are typed, then they're in the address (or the message box) and the page's box is unchanged. When the address is asked for by its key (Ctrl+L, ⌘L on a Mac) while the page has the keys, then the address has them. Tab goes to the page's next box and not to the window's.",
- "gpui": "rust/frontend-gpui/tests/by-hand/emission.py aim (macOS, Linux)"
-}

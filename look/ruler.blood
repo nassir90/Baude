@@ -1,0 +1,278 @@
+/// How wide text is, summed here from what each character and each pair of them takes: the sum the platform's own text makes, in
+/// a few nanoseconds a letter and with nobody asked, so text is laid out when it comes and not as it's drawn.
+/// A shell has the numbers measured once (`Ruler.learn`, or `Ruler.take` with a page's or an earlier run's).
+namespace look
+
+/// Characters 0x20 to 0x52f of each face.
+pub const SINGLES: u64 = 1296
+/// 0x2000 to 0x206f, 0x2100 to 0x23ff, 0x2500 to 0x27bf, of SANS and MONO.
+pub const SIGNS: u64 = 1584
+/// The characters whose pairs are measured: ASCII and `PAIRED`.
+pub const PAIRS: u64 = 106
+pub const PAIRED: [u32; 11] = [0x2018, 0x2019, 0x201c, 0x201d, 0x2013, 0x2014, 0x2026, 0xb7, 0x2022, 0xa0, 0xe9]
+/// Letters stand closer the larger they are: how close is measured at each of these.
+pub const SIZES: [f32; 32] = [
+    8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0
+    24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 48.0, 64.0, 100.0
+]
+/// The size characters and pairs are measured at.
+pub const RULED_AT: f32 = 14.0
+pub const SAMPLE: str = "The quick brown fox jumps over the lazy dog 0123456789"
+const STEPS: u64 = 32
+/// For each face: how far its baseline is under the middle of its line, then for each size its closeness and how wide 国, の, 한 and 👍
+/// are, then its characters and PAIRED's. All in ems.
+const HEAD: u64 = 161
+const EACH: u64 = 1468
+/// SANS to SANS_BOLD_ITALIC have pairs; code doesn't.
+const KERNED: u64 = 6
+const RULED_FACES: u64 = 9
+/// How many numbers a ruler is.
+pub const RULER: u64 = 9 * 1468 + 6 * 11236 + 2 * 1584
+/// A theme's font for replies, as SANS to SANS_BOLD_ITALIC are the page's. A ruler for it too is two: the page's, then one with these for those.
+pub const REPLY: u8 = 32
+
+pub struct Ruler { pub n: Vec<f32> = [] }
+
+/// One face at one size, ready to add up.
+@derive(Copy)
+pub struct Pen {
+    pub size: f32
+    /// Where its characters and its pairs are in the ruler.
+    base: u64
+    pairs: u64
+    signs: u64
+    known: bool
+    icons: bool = false
+    track: f32 = 0.0
+    han: f32 = 1.0
+    kana: f32 = 1.0
+    hangul: f32 = 0.92
+    emoji: f32 = 1.25
+}
+
+/// One character with all that's drawn onto it.
+@derive(Copy)
+pub struct Glyph {
+    pub to: u64
+    pub w: f32
+    pub cp: u32
+    /// Its width is a guess: it's of a script that isn't measured.
+    pub rough: bool = false
+}
+
+pub fn Ruler.known(r: Ruler) -> bool { r.n.len() == RULER || r.n.len() == RULER * 2 }
+
+/// Whether it says how wide a theme's own font for replies is.
+pub fn Ruler.replies(r: Ruler) -> bool { r.n.len() == RULER * 2 }
+
+/// `face` in a theme's font for replies.
+pub fn reply_face(face: u8) -> u8 { if face >= SANS && face < SANS + 6 { face - SANS + REPLY } else { face } }
+
+/// Measures everything it needs. `measure` gives a text's width in points at a size in a face; `drop` how far under the middle of
+/// its line a face's baseline is, in ems. `replies`: a theme has a font for replies.
+pub fn Ruler.learn(mut r: Ruler, measure: |[u8], f32, u8| -> f32, drop: |u8| -> f32, replies: bool = false) {
+    r.one(|b: [u8], s: f32, f: u8| measure(b, s, f), |f: u8| drop(f))
+    if !replies { return }
+    let more = Ruler {}
+    more.one(|b: [u8], s: f32, f: u8| measure(b, s, reply_face(f)), |f: u8| drop(reply_face(f)))
+    for x in more.n { r.n.push(x) }
+}
+
+priv fn Ruler.one(mut r: Ruler, measure: |[u8], f32, u8| -> f32, drop: |u8| -> f32) {
+    let n: Vec<f32> = Vec.with_capacity<f32>(RULER)
+    let sample = std.bytes.of_str(SAMPLE)
+    let count = SAMPLE.len.to_f32()
+    let b: Vec<u8> = []
+    for f in 0..RULED_FACES {
+        let face = SANS + f.to_u8()
+        n.push(drop(face))
+        let at_base = measure(sample, RULED_AT, face) / RULED_AT
+        for s in SIZES {
+            n.push((measure(sample, s, face) / s - at_base) / count)
+            for wide in [0x56fdu32, 0x306e, 0xd55c, 0x1f44d] { put(mut b, wide); n.push(measure(b, s, face) / s) }
+        }
+        for c in 0..SINGLES { put(mut b, (c + 32).to_u32()); n.push(if c >= 95 && c < 128 { 0.0 } else { measure(b, RULED_AT, face) / RULED_AT }) }
+        for c in PAIRED { put(mut b, c); n.push(measure(b, RULED_AT, face) / RULED_AT) }
+    }
+    for f in 0..KERNED {
+        let face = SANS + f.to_u8()
+        for x in 0..PAIRS {
+            for y in 0..PAIRS {
+                b.clear(); add(mut b, nth(x)); add(mut b, nth(y))
+                let apart = n[f * EACH + HEAD + own(x)] + n[f * EACH + HEAD + own(y)]
+                n.push(measure(b, RULED_AT, face) / RULED_AT - apart)
+            }
+        }
+    }
+    for face in [SANS, MONO] { for i in 0..SIGNS { put(mut b, sign(i)); n.push(measure(b, RULED_AT, face) / RULED_AT) } }
+    r.n = move n
+}
+
+/// Whether what it says is still so: after a new system, or another code font, it isn't.
+pub fn Ruler.fits(r: Ruler, measure: |[u8], f32, u8| -> f32) -> bool {
+    if !r.known() { return false }
+    for f in 0..RULED_FACES {
+        for s in [13.0f32, 21.0] {
+            let was = r.sum(SAMPLE, s, SANS + f.to_u8())
+            if std.f32.abs(measure(SAMPLE, s, SANS + f.to_u8()) - was) > 0.006 * was { return false }
+        }
+    }
+    if r.replies() {
+        for f in 0u8..6u8 {
+            let was = r.sum(SAMPLE, 13.0, REPLY + f)
+            if std.f32.abs(measure(SAMPLE, 13.0, REPLY + f) - was) > 0.006 * was { return false }
+        }
+    }
+    true
+}
+
+/// Numbers measured before, or by a page. False when they aren't a ruler's.
+pub fn Ruler.take(mut r: Ruler, n: [f32]) -> bool {
+    if n.len() != RULER && n.len() != RULER * 2 { return false }
+    r.n = n.to_vec()
+    true
+}
+
+priv fn put(mut b: Vec<u8>, c: u32) { b.clear(); add(mut b, c) }
+
+priv fn add(mut b: Vec<u8>, c: u32) {
+    if c < 0x80 { b.push(c.to_u8()) }
+    else if c < 0x800 { b.push((0xc0 | (c >> 6)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else if c < 0x10000 { b.push((0xe0 | (c >> 12)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+    else { b.push((0xf0 | (c >> 18)).to_u8()); b.push((0x80 | ((c >> 12) & 63)).to_u8()); b.push((0x80 | ((c >> 6) & 63)).to_u8()); b.push((0x80 | (c & 63)).to_u8()) }
+}
+
+/// Where the nth of the paired characters is among its face's.
+priv fn own(i: u64) -> u64 { if i < 95 { i } else { SINGLES + i - 95 } }
+
+priv fn nth(i: u64) -> u32 { if i < 95 { i.to_u32() + 32 } else { PAIRED[i - 95] } }
+
+priv fn sign(i: u64) -> u32 { if i < 112 { 0x2000 + i.to_u32() } else if i < 880 { 0x2100 + (i - 112).to_u32() } else { 0x2500 + (i - 880).to_u32() } }
+
+priv fn sign_at(c: u32) -> Option<u64> {
+    if c >= 0x2000 && c < 0x2070 { .Some((c - 0x2000).to_u64()) }
+    else if c >= 0x2100 && c < 0x2400 { .Some((c - 0x2100).to_u64() + 112) }
+    else if c >= 0x2500 && c < 0x27c0 { .Some((c - 0x2500).to_u64() + 880) }
+    else { .None }
+}
+
+@inline
+priv fn pair_at(c: u32) -> u64 {
+    if c >= 32 && c < 127 { return (c - 32).to_u64() }
+    if c < 0xa0 { return PAIRS }
+    match c {
+        0x2018 => 95, 0x2019 => 96, 0x201c => 97, 0x201d => 98, 0x2013 => 99, 0x2014 => 100, 0x2026 => 101, 0xb7 => 102, 0x2022 => 103, 0xa0 => 104
+        0xe9 => 105, _ => PAIRS
+    }
+}
+
+pub fn Ruler.pen(r: Ruler, size: f32, face: u8) -> Pen {
+    let q = std.f32.floor(size * 16.0 + 0.5) / 16.0
+    if face == ICONS { return Pen { size: q, base: 0, pairs: 0, signs: 0, known: false, icons: true } }
+    let f = nth_face(face)
+    if !r.known() { return Pen { size: q, base: f, pairs: 0, signs: 0, known: false } }
+    let from = r.from(face)
+    let at = from + f * EACH
+    // Between the two sizes it's between.
+    let hi: u64 = 1
+    while hi < STEPS - 1 && SIZES[hi] < q { hi += 1 }
+    let part = std.num.clamp<f32>((q - SIZES[hi - 1]) / (SIZES[hi] - SIZES[hi - 1]), 0.0, 1.0)
+    let lo = at + 1 + (hi - 1) * 5
+    Pen {
+        size: q, base: at + HEAD, pairs: if f < KERNED { from + RULED_FACES * EACH + f * PAIRS * PAIRS } else { 0 }
+        signs: from + RULED_FACES * EACH + KERNED * PAIRS * PAIRS + if f < KERNED { 0 } else { SIGNS }
+        known: true, track: r.between(lo + 0, part), han: r.between(lo + 1, part), kana: r.between(lo + 2, part), hangul: r.between(lo + 3, part), emoji: r.between(lo + 4, part)
+    }
+}
+
+@inline
+priv fn Ruler.between(r: Ruler, at: u64, part: f32) -> f32 { r.n[at] + (r.n[at + 5] - r.n[at]) * part }
+
+/// The character at `at`, with how much further it takes the line after `before` (0 at a line's start).
+pub fn Ruler.next(r: Ruler, p: Pen, text: [u8], at: u64, before: u32) -> Glyph {
+    let b = text[at].to_u32()
+    if b < 0x80 && (at + 1 == text.len() || text[at + 1] < 0x80) {
+        if b < 32 || b == 127 { return Glyph { to: at + 1, w: 0.0, cp: b } }
+        if !p.known { return Glyph { to: at + 1, w: p.size * if p.icons { 1.0 } else if p.base < KERNED { 0.5 } else { 0.6 }, cp: b } }
+        return Glyph { to: at + 1, w: p.size * (r.n[p.base + (b - 32).to_u64()] + p.track + r.kern(p, before, b)), cp: b }
+    }
+    let to = std.text.next_grapheme_bytes(text, at)
+    let (cp, len) = scalar(text, at)
+    if p.icons { return Glyph { to, w: p.size, cp } }
+    if cp < 32 { return Glyph { to, w: 0.0, cp } }
+    // More on it than accents: a joined or coloured picture.
+    let picture = cp >= 0x1f000 && cp < 0x1fc00
+    let i = at + len
+    while i < to && !picture {
+        let (c, n) = scalar(text, i)
+        picture = c == 0xfe0f || c == 0x20e3
+        i += n
+    }
+    if picture { return Glyph { to, w: p.size * p.emoji, cp: 0x1f000 } }
+    if cp >= 0x1100 && wide(cp) { return Glyph { to, w: p.size * if cp >= 0xac00 && cp < 0xd7b0 { p.hangul } else if cp >= 0x3041 && cp < 0x3100 { p.kana } else { p.han }, cp } }
+    if zero(cp) { return Glyph { to, w: 0.0, cp } }
+    if !p.known { return Glyph { to, w: p.size * if p.base < KERNED { 0.5 } else { 0.6 }, cp } }
+    let k = pair_at(cp)
+    if k < PAIRS { return Glyph { to, w: p.size * (r.n[p.base + own(k)] + p.track + r.kern(p, before, cp)), cp } }
+    if cp < 0x530 { return Glyph { to, w: p.size * (r.n[p.base + (cp - 32).to_u64()] + p.track), cp } }
+    if sign_at(cp) is .Some(i) { return Glyph { to, w: p.size * (r.n[p.signs + i] + p.track), cp } }
+    Glyph { to, w: p.size * 0.6, cp, rough: true }
+}
+
+@inline
+priv fn Ruler.kern(r: Ruler, p: Pen, a: u32, b: u32) -> f32 {
+    if p.pairs == 0 || a == 0 { return 0.0 }
+    let (x, y) = (pair_at(a), pair_at(b))
+    if x < PAIRS && y < PAIRS { r.n[p.pairs + x * PAIRS + y] } else { 0.0 }
+}
+
+/// How far under the middle of its line text of this face and size stands.
+pub fn Ruler.drop(r: Ruler, size: f32, face: u8) -> f32 {
+    if !r.known() || face == ICONS { return size * 0.36 }
+    size * r.n[r.from(face) + nth_face(face) * EACH]
+}
+
+/// Where the numbers of the ruler a face is on start.
+@inline
+priv fn Ruler.from(r: Ruler, face: u8) -> u64 { if face >= REPLY && face < REPLY + 6 && r.replies() { RULER } else { 0 } }
+
+/// Which of the nine it is.
+@inline
+priv fn nth_face(face: u8) -> u64 { if face == TITLES { 0 } else if face >= REPLY && face < REPLY + 6 { (face - REPLY).to_u64() } else { std.num.clamp<u64>(face.to_u64(), SANS.to_u64(), 24) - SANS.to_u64() } }
+
+/// One line's width.
+pub fn Ruler.sum(r: Ruler, text: [u8], size: f32, face: u8) -> f32 {
+    let p = r.pen(size, face)
+    let w: f32 = 0.0
+    let at: u64 = 0
+    let before: u32 = 0
+    while at < text.len() {
+        let g = r.next(p, text, at, before)
+        w += g.w; before = g.cp; at = g.to
+    }
+    w
+}
+
+@inline
+priv fn more(t: [u8], i: u64) -> u32 { t[i].to_u32() & 63 }
+
+/// The character at `at` and how many bytes it is.
+pub fn scalar(t: [u8], at: u64) -> (u32, u64) {
+    let b = t[at].to_u32()
+    let n = t.len()
+    if b < 0x80 { (b, 1) }
+    else if b >= 0xf0 && at + 3 < n { (((b & 7) << 18) | (more(t, at + 1) << 12) | (more(t, at + 2) << 6) | more(t, at + 3), 4) }
+    else if b >= 0xe0 && at + 2 < n { (((b & 15) << 12) | (more(t, at + 1) << 6) | more(t, at + 2), 3) }
+    else if b >= 0xc0 && at + 1 < n { (((b & 31) << 6) | more(t, at + 1), 2) }
+    else { (0xfffd, 1) }
+}
+
+/// Characters a whole square wide: Chinese, Japanese and Korean.
+pub fn wide(c: u32) -> bool {
+    c >= 0x1100 && (c < 0x1160 || (c >= 0x2e80 && c < 0xa4d0 && c != 0x303f) || (c >= 0xac00 && c < 0xd7b0) || (c >= 0xf900 && c < 0xfb00)
+        || (c >= 0xfe30 && c < 0xfe70) || (c >= 0xff00 && c < 0xff61) || (c >= 0xffe0 && c < 0xffe7) || (c >= 0x20000 && c < 0x3fffe))
+}
+
+priv fn zero(c: u32) -> bool {
+    (c >= 0x7f && c < 0xa0) || c == 0xad || (c >= 0x300 && c < 0x370) || (c >= 0x200b && c < 0x2010) || (c >= 0x2028 && c < 0x202f) || (c >= 0x2060 && c < 0x2070) || c == 0xfeff || (c >= 0xfe00 && c < 0xfe10)
+}

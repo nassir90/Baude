@@ -1,0 +1,308 @@
+/// The pull requests and issues of the GitHub repositories a folder's checkout came from, for the catalogue: read with gh,
+/// only ever with GET, kept on disk for the next start and asked again with the last answer's ETag. A repository's a job;
+/// the loop runs one at a time.
+namespace daemon.machine
+
+const GH_LOOK_S: f64 = 60.0
+/// How often one without an ETag is read whole again.
+const GH_PLAIN_S: f64 = 300.0
+const GH_LOOKS_A_MINUTE: f64 = 6.0
+const GH_REPOS: u64 = 24
+/// How many of its requests GitHub allows are left to the person's own use of gh.
+const GH_KEEP: i64 = 100
+
+@derive(Eq) pub struct GhItem {
+    pub number: i64
+    pub title: str
+    pub pr: bool
+    pub state: str
+    pub draft: bool
+    pub updated: str
+}
+
+/// A repository's lists as last read, and the catalogue's items of them (each its surface and its JSON).
+pub struct RepoList {
+    pub repo: str = ""
+    pub recent: Vec<GhItem> = []
+    pub open: Vec<GhItem> = []
+    pub recent_etag: str = ""
+    pub open_etag: str = ""
+    pub looked: f64 = 0.0
+    pub paused: f64 = 0.0
+    /// Its open ones are to be read again: the recent ones changed.
+    pub open_due: bool = false
+    /// It has no issues, so its pull requests are asked for alone.
+    pub pulls: bool = false
+    pub items: Vec<(str, str)> = []
+}
+
+/// Whether GitHub's to be left alone for now, whoever's asked about.
+pub struct GhPause { pub until: f64 = 0.0, pub fails: i64 = 0, pub out: bool = false }
+
+pub struct InFolder { pub repos: Vec<str> = [], pub at: f64 = 0.0 }
+
+/// What the loop knows of them, and what's still to be read.
+pub struct GhLists {
+    pub repos: Map<str, RepoList> = Map.new<str, RepoList>()
+    pub folders: Map<str, InFolder> = Map.new<str, InFolder>()
+    pub pause: GhPause = GhPause {}
+    pub todo: Vec<str> = []
+    pub reading: str = ""
+}
+
+/// Whether one's due, `among` as many as are in use: each a minute, but no more than six reads a minute in all.
+fn RepoList.due(r: RepoList, now: f64, among: u64) -> bool {
+    let every = std.num.max<f64>(GH_LOOK_S, 60.0 * among.to_f64() / GH_LOOKS_A_MINUTE)
+    now >= r.paused && now - r.looked >= (if r.recent_etag != "" { every } else { GH_PLAIN_S })
+}
+
+/// A folder's items; none while signed out, or if none of its repositories has been read.
+pub fn GhLists.of(g: GhLists, folder: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if g.pause.out { return out }
+    let .Some(f) = g.folders.lookup(folder) else { return out }
+    for repo in f.repos { if g.repos.lookup(repo) is .Some(r) { for i in r.items { out.push(i.clone()) } } }
+    out
+}
+
+/// Whether what's listed of a folder is still being read for the first time.
+pub fn GhLists.busy(g: GhLists, folder: str) -> bool {
+    let .Some(f) = g.folders.lookup(folder) else { return false }
+    f.repos.any(|r: str| -> bool { (g.reading == r || g.todo.contains(r)) && (if g.repos.lookup(r) is .Some(l) { l.items.len() == 0 } else { true }) })
+}
+
+/// The repositories a checkout came from: its origin's and its upstream's, else the first it has.
+fn github_remotes(mut g: GitKept, top: str) -> Vec<str> needs { Runs } {
+    let named: Vec<(str, str)> = []
+    for line in daemon.splitlines(git(mut g, top, ["config", "--get-regexp", "^remote\\..*\\.url$$"], 5) ?? "") {
+        let space = byte_from(line, 0, ' ')
+        if space >= line.len || space < 12 { continue }
+        let name = line[7..space - 4].clone()
+        if github_of(tidied(line[space + 1..line.len])) is .Some(repo) && !repo.contains("..") && !named.any(|n: (str, str)| -> bool { n.0 == name }) { named.push((name, repo)) }
+    }
+    let out: Vec<str> = []
+    for wanted in ["origin", "upstream"] { for n in named { if n.0 == wanted && !out.contains(n.1) { out.push(n.1.clone()) } } }
+    if out.len() == 0 && named.len() > 0 { out.push(named[0].1.clone()) }
+    out
+}
+
+/// The repositories of a folder; `git` is what's kept of git's.
+pub fn repos_in(mut g: GitKept, folder: str) -> Vec<str> needs { Runs } {
+    let top = tidied(git(mut g, folder, ["rev-parse", "--show-toplevel"], 5) ?? "")
+    if top == "" { return [] }
+    let out = github_remotes(mut g, top)
+    if out.len() > GH_REPOS { out.truncate(GH_REPOS) }
+    out
+}
+
+/// GitHub's answer to a GET: its status (0: none), headers (names in small letters), body, and gh's exit code.
+struct GhAnswer { status: i64 = 0, headers: Map<str, str> = Map.new<str, str>(), body: str = "", code: i64 = -1 }
+
+fn GhAnswer.header(a: GhAnswer, name: str) -> str { a.headers.lookup_str(name) ?? "" }
+
+/// `gh api -i`'s output.
+fn gh_answer(said: str, code: i64) -> GhAnswer {
+    let a = GhAnswer { code }
+    if !said.starts_with("HTTP/") { return a }
+    let at: u64 = 0
+    let first = true
+    while at < said.len {
+        let end = byte_from(said, at, '\n')
+        let line = tidied(said[at..end])
+        at = std.num.min<u64>(end + 1, said.len)
+        if line == "" { break }
+        if first {
+            first = false
+            let w = daemon.words_of(line)
+            if w.len() < 2 { return a }
+            a.status = int_of(w[1])
+            continue
+        }
+        let colon = byte_from(line, 0, ':')
+        if colon < line.len { a.headers.insert(std.text.lower(tidied(line[0..colon])), tidied(line[colon + 1..line.len])) }
+    }
+    a.body = said[at..said.len].clone()
+    a
+}
+
+fn gh_get(path: str, etag: str) -> GhAnswer needs { Runs } {
+    let args: Vec<str> = ["api", "--hostname", "github.com", "--method", "GET", "-i", "-H", "Accept: application/vnd.github+json"]
+    if etag != "" { args.push("-H"); args.push("If-None-Match: $etag") }
+    args.push(path.clone())
+    if asked_of_gh(args, 30) is .Some(ran) && !ran.late { gh_answer(ran.text(), ran.code) } else { GhAnswer {} }
+}
+
+/// One of GitHub's issues or pull requests, as it's kept.
+fn gh_item(c: std.json.Cursor) -> Option<GhItem> {
+    let number = daemon.opt_int(c, "number")?
+    let pull = daemon.node_at(c, "pull_request")
+    let merged = daemon.node_at(c, "merged_at")
+    let when = if pull is .Some(p) && daemon.is_object(p) { daemon.text_at(p, "merged_at") } else { daemon.text_at(c, "merged_at") }
+    let state = if when != "" { "merged" } else if daemon.text_at(c, "state") == "closed" { "closed" } else { "open" }
+    .Some(GhItem { number, title: one_line(daemon.text_at(c, "title"), 300), pr: pull.is_some() || merged.is_some(), state, draft: daemon.truthy_at(c, "draft"), updated: daemon.text_at(c, "updated_at") })
+}
+
+fn gh_items(body: str) -> Option<Vec<GhItem>> {
+    if !daemon.is_json(body) { return .None }
+    let out: Vec<GhItem> = []
+    let c = daemon.cursor(body)
+    if !(daemon.kind_of(c) is .Array) { return .None }
+    while daemon.next_of(mut c) is .Some(x) { out.push(gh_item(x)?) }
+    .Some(out)
+}
+
+fn GhItem.words(i: GhItem) -> str {
+    if !i.pr { return if i.state == "closed" { words.lookup.closed_issue() } else { words.lookup.issue() } }
+    match i.state {
+        "merged" => words.lookup.merged_pull_request()
+        "closed" => words.lookup.closed_pull_request()
+        _ => if i.draft { words.lookup.draft_pull_request() } else { words.lookup.pull_request() }
+    }
+}
+
+/// The catalogue's item of one.
+fn GhItem.json(i: GhItem, repo: str) -> str {
+    let what = i.words()
+    let kind = if i.pr { "pr" } else { "issue" }
+    let own = daemon.Fields.new()
+    own.int("number", i.number)
+    own.text("title", i.title)
+    own.flag("pr", i.pr)
+    own.text("state", i.state)
+    own.flag("draft", i.draft)
+    own.text("updated", i.updated)
+    own.text("repo", repo)
+    own.text("url", "https://github.com/$repo/${if i.pr { "pull" } else { "issues" }}/${i.number}")
+    let f = daemon.Fields.new()
+    f.text("surface", "$repo#${i.number}")
+    f.text("canonical", "$repo#${i.number}")
+    f.flag("faint", false)
+    f.text("icon", github_icon(!i.pr, i.state))
+    f.text("what", what)
+    f.text("summary", "${i.title} · $repo")
+    f.text("kind", kind)
+    f.raw("path", "null")
+    f.raw("line", "null")
+    f.raw("entry", "{\"kind\":\"$kind\",\"hint\":null,\"sources\":[[${daemon.quoted(what)},${daemon.quoted(repo)}]],\"github\":${own.finish()}}")
+    f.text("label", "${i.number}")
+    f.finish()
+}
+
+/// Its two lists as one, the latest first: each the later of what they say of it.
+fn RepoList.list(mut r: RepoList) {
+    let all: Vec<GhItem> = []
+    for i in r.recent { all.push(i.clone()) }
+    for i in r.open {
+        if all.find_index(|x: GhItem| -> bool { x.number == i.number }) is .Some(at) { if i.updated >= all[at].updated { all[at] = i.clone() } } else { all.push(i.clone()) }
+    }
+    all.sort_by({ a, b => std.Ord.cmp(b.updated, a.updated) })
+    r.items = [("${r.repo}#${i.number}", i.json(r.repo)) for i in all]
+}
+
+fn repo_path(repo: str) -> str needs { std.sys.Env } { daemon.join(daemon.xdg("XDG_CACHE_HOME", ".cache"), "baude/github/${percent_quoted(repo)}.json") }
+
+fn kept_items(c: std.json.Cursor, key: str) -> Vec<GhItem> {
+    let out: Vec<GhItem> = []
+    let list = daemon.list_at(c, key)
+    while daemon.next_of(mut list) is .Some(x) {
+        out.push(GhItem { number: daemon.int_at(x, "number"), title: daemon.text_at(x, "title"), pr: daemon.flag_at(x, "pr"), state: daemon.text_at(x, "state"), draft: daemon.flag_at(x, "draft"), updated: daemon.text_at(x, "updated") })
+    }
+    out
+}
+
+/// As it was when it was last kept.
+pub fn RepoList.load(repo: str) -> RepoList needs { std.sys.Fs, std.sys.Env } {
+    let r = RepoList { repo: repo.clone() }
+    let said = try { std.sys.Fs.read_text(repo_path(repo))? } catch { _ => return r }
+    if !daemon.is_json(said) { return r }
+    let c = daemon.cursor(said)
+    r.recent = kept_items(c, "recent")
+    r.open = kept_items(c, "open")
+    if daemon.field(c, "etags") is .Some(e) { r.recent_etag = daemon.text_at(e, "recent"); r.open_etag = daemon.text_at(e, "open") }
+    r.pulls = daemon.truthy_at(c, "pulls")
+    r.list()
+    r
+}
+
+fn items_kept(items: Vec<GhItem>) -> str {
+    if items.len() == 0 { return "[]" }
+    let out: Vec<str> = []
+    for i in items {
+        out.push("\n  {\n   \"draft\": ${i.draft},\n   \"number\": ${i.number},\n   \"pr\": ${i.pr},\n   \"state\": ${daemon.quoted(i.state)},\n   \"title\": ${daemon.quoted(i.title)},\n   \"updated\": ${daemon.quoted(i.updated)}\n  }")
+    }
+    "[${std.text.join(out, ",")}\n ]"
+}
+
+/// Kept for the next start, in the Rust host's own form.
+fn RepoList.keep(r: RepoList) needs { std.sys.Fs, std.sys.Env } {
+    let etags: Vec<str> = []
+    if r.open_etag != "" { etags.push("\n  \"open\": ${daemon.quoted(r.open_etag)}") }
+    if r.recent_etag != "" { etags.push("\n  \"recent\": ${daemon.quoted(r.recent_etag)}") }
+    let out = "{\n \"etags\": ${if etags.len() == 0 { "{}" } else { "{${std.text.join(etags, ",")}\n }" }},\n \"open\": ${items_kept(r.open)},\n \"pulls\": ${r.pulls},\n \"recent\": ${items_kept(r.recent)}\n}"
+    let path = repo_path(r.repo)
+    // (one that isn't written is read whole again at the next start)
+    try { std.sys.Fs.make_dir_all(daemon.parent(path))?; std.sys.Fs.write_atomic(path, out)? } catch { _ => {} }
+}
+
+enum GhRead { Failed, NoIssues, Same, Changed, Gone }
+
+fn number_of(t: str) -> f64 { try { std.num.parse_f64(t)? } catch { _ => 0.0 } }
+
+/// One of its lists asked for, and what the answer means for asking on.
+fn RepoList.get(mut r: RepoList, mut p: GhPause, recent: bool) -> GhRead needs { Runs } {
+    let query = if recent { "state=all&sort=updated&direction=desc&per_page=50" } else { "state=open&sort=updated&direction=desc&per_page=100" }
+    let a = gh_get("repos/${r.repo}/${if r.pulls { "pulls" } else { "issues" }}?$query", if recent { r.recent_etag } else { r.open_etag })
+    let now = daemon.now()
+    if a.code == 4 || a.status == 401 { p.out = true; p.until = now + 600.0; return .Failed }
+    if a.status == 0 || a.status >= 500 {
+        p.fails += 1
+        let wait = GH_LOOK_S
+        for _ in 0..std.num.min<i64>(p.fails, 10) { wait = wait * 2.0 }
+        p.until = now + std.num.min<f64>(1800.0, wait)
+        return .Failed
+    }
+    p.fails = 0
+    p.out = false
+    let left = a.header("x-ratelimit-remaining")
+    let reset = number_of(a.header("x-ratelimit-reset"))
+    let wait = number_of(a.header("retry-after"))
+    if (a.status == 403 || a.status == 429) && (wait != 0.0 || left == "0") {
+        p.until = std.num.max<f64>(std.num.max<f64>(now + wait, reset), now + GH_LOOK_S)
+        return .Failed
+    }
+    if all_digits(left) is .Some(n) && n < GH_KEEP { p.until = std.num.max<f64>(p.until, reset) }
+    if a.status == 304 { return .Same }
+    if a.status == 410 && !r.pulls { return .NoIssues }
+    if a.status != 200 {
+        r.paused = now + 3600.0
+        if a.status == 404 {
+            let looked = r.looked
+            let until = r.paused
+            r = RepoList { repo: r.repo.clone(), looked, paused: until, pulls: r.pulls }
+            try { std.sys.Fs.remove(repo_path(r.repo))? } catch { _ => {} }
+        }
+        return .Gone
+    }
+    let .Some(items) = gh_items(a.body) else { return .Failed }
+    let same = items == (if recent { r.recent } else { r.open })
+    if recent { r.recent = items; r.recent_etag = a.header("etag") } else { r.open = items; r.open_etag = a.header("etag") }
+    if !same { r.list() }
+    r.keep()
+    if same { .Same } else { .Changed }
+}
+
+/// A repository read again: the lately changed, and every open one if any of those did.
+pub fn RepoList.read(mut r: RepoList, mut p: GhPause) needs { Runs } {
+    r.looked = daemon.now()
+    let got = r.get(mut p, true)
+    if got is .NoIssues {
+        r.pulls = true
+        r.recent_etag = ""
+        r.open_etag = ""
+        got = r.get(mut p, true)
+    }
+    if got is .Changed { r.open_due = true }
+    if !r.open_due || !(got is .Changed || got is .Same) { return }
+    let open = r.get(mut p, false)
+    if open is .Changed || open is .Same { r.open_due = false }
+}

@@ -1,0 +1,63 @@
+namespace client_tests
+
+priv fn told(what: str, more: str) -> client.Reply { client.Reply { area: .Telemetry, host: "h", op: "telemetry_read", tag: "read ${what}", body: "{\"state\":{\"on\":true,\"machine\":true,\"line_profiling\":false,\"trace_memory\":false,\"profiling\":[]}${more}}" } }
+
+priv fn telemetry_took(mut p: client.TelemetryPage, what: str, more: str) { p.took(told(what, more), client.Models.none(), 1766620800.0, client.Zone {}) }
+
+priv fn group_of(p: client.TelemetryPage, key: str) -> client.TelemetryGroup { for g in p.shown() { if g.key == key { return g.clone() } }; client.TelemetryGroup { key: "none" } }
+
+test "telemetry: a year of days, each by its share of the busiest" {
+    let p = client.TelemetryPage { host: "h" }
+    telemetry_took(mut p, "usage", ",\"usage\":{\"days\":[{\"day\":\"2025-12-24\",\"tokens\":1000,\"input\":900,\"output\":100},{\"day\":\"2025-12-25\",\"tokens\":10,\"input\":10,\"output\":0}],\"models\":[],\"combos\":[]}")
+    let g = group_of(p, "tokens")
+    let n = g.days.len()
+    assert n >= 365
+    assert g.days[n - 1].level == 1
+    assert g.days[n - 2].level == 4
+    assert g.days[n - 3].level == 0
+    assert g.days[n - 2].tip.contains("24 Dec 2025")
+}
+
+test "telemetry: what's off is off, and says so" {
+    let p = client.TelemetryPage { host: "h" }
+    p.took(client.Reply { area: .Telemetry, host: "h", op: "telemetry_read", tag: "read metrics", body: "{\"state\":{\"on\":false,\"machine\":false,\"profiling\":[]},\"metrics\":[]}" }, client.Models.none(), 1000.0, client.Zone {})
+    assert group_of(p, "machine").rows[0].title == words.telemetry.off()
+    assert group_of(p, "processes").key == "none"
+    assert !p.switches()[0].on
+    // (nothing measured of its lines: no card for them, rather than an empty one)
+    assert p.shown().find_index(|g| g.key == "lines") is .None
+    // Nothing's read again while it's off.
+    assert p.again(1005.0).len() == 0
+}
+
+test "telemetry: a switch waits for its host" {
+    let p = client.TelemetryPage { host: "h" }
+    assert p.switches().len() == 1 && p.switches()[0].off
+    telemetry_took(mut p, "metrics", "")
+    let ask = p.turn(.On, false)
+    assert ask.body.contains("\"on\":false")
+    assert p.switches()[0].off && p.switches()[0].on
+    p.took(client.Reply { area: .Telemetry, host: "h", op: "telemetry_read", tag: "set", body: "{\"state\":{\"on\":false,\"machine\":true,\"profiling\":[]}}" }, client.Models.none(), 1000.0, client.Zone {})
+    assert !p.switches()[0].off && !p.switches()[0].on
+}
+
+test "telemetry: the slowest and the most used, and a dropped link" {
+    let p = client.TelemetryPage { host: "h" }
+    telemetry_took(mut p, "counted", ",\"counted\":[{\"app\":\"baude\",\"kind\":\"menu\",\"name\":\"MainMenu.menu/Settings\",\"count\":3,\"seconds\":0.3},{\"app\":\"host\",\"kind\":\"op\",\"name\":\"list\",\"count\":2,\"seconds\":4}]")
+    assert group_of(p, "used").rows.len() == 1
+    assert group_of(p, "used").rows[0].title == "☰ → Settings"
+    assert group_of(p, "slowest").rows[0].title == "list"
+    assert group_of(p, "slowest").rows[0].values[0] == words.telemetry.average_ms("2000.0")
+    telemetry_took(mut p, "links", ",\"links\":[{\"at\":1,\"app\":\"baude\",\"kind\":\"down\",\"name\":\"Workshop\",\"reason\":\"gone\"}]")
+    assert group_of(p, "links").rows[0].title == words.telemetry.link_down("Workshop", "gone")
+}
+
+priv fn snapshot(at: str, change: str) -> str { "{\"at\":${at},\"app\":\"phone\",\"pid\":9,\"totals\":[{\"name\":\"pss_total\",\"bytes\":104857600}],\"held\":[{\"name\":\"chat.lines\",\"count\":40,\"count_change\":${change},\"bytes\":2097152,\"bytes_change\":1048576}]}" }
+
+test "what a phone's caches grew by is added up over its snapshots" {
+    let p = client.TelemetryPage {}
+    telemetry_took(mut p, "memory", ",\"memory\":[${snapshot("10", "40")},${snapshot("40", "3")},${snapshot("70", "4")}]")
+    let g = group_of(p, "memory")
+    let row = g.rows[g.rows.len() - 1]
+    assert row.rows[0].title == "chat.lines" && row.rows[0].values[0] == words.telemetry.memory_grew("7", "+2 MB")
+}

@@ -1,0 +1,446 @@
+/// The other agents: Codex, Antigravity, pi, and the models on this machine.
+namespace daemon.codex
+
+/// How long after a listing an account's models are listed again, and after one that failed.
+const AGAIN_MS: u64 = 300_000
+const FAILED_MS: u64 = 60_000
+/// (agy unpacks a large runtime as it starts: one signed out isn't tried every minute)
+const SIGNED_OUT_MS: u64 = 600_000
+/// How often it's looked whether they're installed.
+const LOOK_MS: u64 = 5_000
+
+/// What it keeps.
+pub struct State {
+    /// The programs there are, "" for none, as last looked for.
+    pub codex: str = ""
+    pub agy: str = ""
+    looked: u64 = 0
+    pub codex_models: Catalogs = Catalogs {}
+    pub agy_models: Catalogs = Catalogs {}
+    /// Whether agy's own sign-in is signed in, and whether that's been found out.
+    pub agy_signed_in: bool = false
+    pub agy_checked: bool = false
+    /// pi's here, that runs other makers' models.
+    pub pi: bool = false
+    listed_once: bool = false
+    /// The models' files being sent.
+    sending: Vec<Sending> = []
+    /// model_setup's: who asked, by the job's tag; the copies and builds since this host started, oldest first; the copies that go.
+    setting: Vec<(str, daemon.Who)> = []
+    jobs: Vec<SetupJob> = []
+    copying: Vec<Copying> = []
+}
+
+/// A model's file on its way to whoever asked: where it's read from next, and how much is left of it.
+struct Sending { tag: str = "", who: daemon.Who = daemon.Who {}, file: str = "", at: u64 = 0, left: u64 = 0 }
+
+/// How much of a file goes at once, and how many pieces may wait for a connection to take them.
+const PIECE: u64 = 65536
+const WAITING: u64 = 4
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    None
+    /// The programs looked for.
+    Find { vars: Map<str, str>, home: str }
+    Built { on: Where, id: str }
+    CodexModels { server: AppServer }
+    AgyModels { probe: Probe }
+    /// Which of the models' files a path means.
+    File { here: Where, path: str, range: str }
+    Piece { file: str, at: u64, most: u64 }
+    SetUp { asked: std.json.Value, place: SetupPlace }
+    /// A piece of an MLX model's file written into the cache at `hub`, and what's next looked for.
+    CopyStep { hub: str, of: std.json.Value, at: CopyAt, bytes: Vec<u8> }
+    NamePulled { url: str, pulled: str, name: str, why: str }
+}
+pub enum Got {
+    None
+    Found { codex: str, agy: str, pi: bool }
+    Built { id: str, there: bool }
+    /// `why`: it couldn't be done, "" when it was.
+    CodexModels { profile: str, models: Vec<std.json.Value>, why: str }
+    AgyModels { profile: str, signed_in: bool, models: Vec<std.json.Value> }
+    File { served: Served }
+    Piece { data: str, n: u64, why: str }
+    SetUp { reply: SetupReply, then: SetupThen, why: str }
+    CopyNext { at: CopyAt }
+    CopyEnded { at: str, why: str }
+}
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    // (apple-claude where its build leaves it)
+    if std.os.macos() && h.checkout != "" && h.env("BAUDE_APPLE_CLAUDE") == "" { h.vars.insert("BAUDE_APPLE_CLAUDE", "${h.checkout}/apple-claude/.build/release/apple-claude") }
+    programs_found(mut h, codex_exe(h.vars, h.home), agy_exe(h.vars, h.home), pi_installed(h.vars, h.home))
+    h.codex.looked = h.mono
+}
+
+/// Looked for again: programs come and go while the host's up.
+priv fn find(mut h: daemon.Host) {
+    h.codex.looked = h.mono
+    let _ = h.job("find", .Codex { work: .Find { vars: h.vars.clone(), home: h.home.clone() } })
+}
+
+pub fn programs_found(mut h: daemon.Host, codex: str, agy: str, pi: bool) {
+    if codex != h.codex.codex || agy != h.codex.agy { h.info_changed() }
+    h.codex.codex = codex.clone()
+    h.codex.agy = agy.clone()
+    h.codex.pi = pi
+    if h.codex.agy.len == 0 { h.codex.agy_signed_in = false; h.codex.agy_checked = true }
+}
+
+// ---- their models
+
+/// Codex's models for an account ("": the CLI's own sign-in), as last listed, looked for again when that's due; none without codex.
+pub fn codex_catalog(mut h: daemon.Host, profile: str) -> Vec<Choice> needs { daemon.Here } {
+    if h.codex.codex.len == 0 { return [] }
+    if h.codex.codex_models.begin(profile, h.mono) {
+        match (try codex_server(h, profile, [])) {
+            .Ok(server) => { let _ = h.job("codex-models", .Codex { work: .CodexModels { server } }) }
+            .Err(_) => { let _ = h.codex.codex_models.done(profile, h.mono, FAILED_MS) }
+        }
+    }
+    listed_codex(h, profile)
+}
+
+priv fn listed_codex(h: daemon.Host, profile: str) -> Vec<Choice> {
+    if h.codex.codex_models.of(profile) is .Some(models) { catalog_of(models) } else { [default_choice()] }
+}
+
+/// Antigravity's, the same.
+pub fn agy_catalog(mut h: daemon.Host, profile: str) -> Vec<std.json.Value> needs { daemon.Here } {
+    if h.codex.agy.len == 0 { return [] }
+    if h.codex.agy_models.begin(profile, h.mono) {
+        match (try agy_folder(h, profile)) {
+            .Ok(folder) => {
+                let probe = Probe { launch: agy_launch(h.codex.agy, folder, h.vars, false), exe: h.codex.agy.clone(), folder, vars: h.vars.clone(), cwd: daemon.join(h.dir, "agy-probe"), profile: profile.clone() }
+                let _ = h.job("agy-models", .Codex { work: .AgyModels { probe } })
+            }
+            .Err(_) => { let _ = h.codex.agy_models.done(profile, h.mono, SIGNED_OUT_MS) }
+        }
+    }
+    listed_agy(h, profile)
+}
+
+priv fn listed_agy(h: daemon.Host, profile: str) -> Vec<std.json.Value> {
+    let .Some(models) = h.codex.agy_models.of(profile) else { return [agy_default()] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..models.len() { if models.at_view(i) is .Some(m) { out.push(m.to_owned()) } }
+    out
+}
+
+/// Both's models for the accounts new chats have, as Info lists them.
+pub fn listed(h: daemon.Host) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if h.codex.codex.len > 0 { for c in listed_codex(h, selected(h, "codex")) { out.push(c.listed()) } }
+    if h.codex.agy.len > 0 { for m in move listed_agy(h, selected(h, "antigravity")) { out.push(move m) } }
+    out
+}
+
+/// What a chat's agy said its account offers (`_agy_models`).
+pub fn agy_said(mut h: daemon.Host, profile: str, models: std.json.Value) {
+    if models.len() == 0 { return }
+    if profile.len == 0 {
+        if !h.codex.agy_signed_in { h.codex.agy_signed_in = true; h.info_changed() }
+        h.codex.agy_checked = true
+    }
+    if h.codex.agy_models.put(profile, models) {
+        h.codex.agy_models.fresh(profile, h.mono, AGAIN_MS)
+        h.info_changed()
+    }
+}
+
+/// An account's sign-in confirmed: its models looked for now, once more after a look that's going already.
+pub fn agy_signed_in(mut h: daemon.Host, profile: str) needs { daemon.Here } {
+    h.codex.agy_models.hurry(profile)
+    let _ = agy_catalog(mut h, profile)
+}
+
+// ---- their accounts
+
+/// The account new chats of a provider have, "" for its CLI's own sign-in.
+priv fn selected(h: daemon.Host, provider: str) -> str { h.accounts.store.selected(provider) }
+
+/// Codex run on an account, with `more` in its environment.
+pub fn codex_server(h: daemon.Host, profile: str, more: Vec<(str, str)>) -> AppServer fails { Refused } { codex_server_in(h, h.vars, profile, more)? }
+
+priv fn codex_server_in(h: daemon.Host, vars: Map<str, str>, profile: str, more: Vec<(str, str)>) -> AppServer fails { Refused } {
+    let env = try { daemon.accounts.codex_environment(h.accounts.store, env_and(vars, more), .Some(profile.clone()))? } catch { daemon.accounts.Refused { why } => fail Refused { why } }
+    let home = env.get("CODEX_HOME") ?? ""
+    AppServer { exe: h.codex.codex.clone(), profile: profile.clone(), home: if home.len > 0 { home } else { "${h.home}/.codex" }, env }
+}
+
+/// The folder an account of Antigravity's is signed in in; "" for the CLI's own. (Where it really is, is what agy's given: a
+/// job's, or as it was seen.)
+pub fn agy_folder(h: daemon.Host, profile: str) -> str fails { Refused } {
+    if profile.len > 0 {
+        let folder = try { daemon.accounts.antigravity_home(h.accounts.store, profile)? } catch { daemon.accounts.Refused { why } => fail Refused { why } }
+        return folder
+    }
+    let own = h.env("BAUDE_ANTIGRAVITY_HOME")
+    if own.len > 0 { at_home(own, h.home) } else { "" }
+}
+
+/// What a chat's start on any of the accounts asks of the disk: Codex's sign-ins, Antigravity's folders.
+pub fn start_files(h: daemon.Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in h.accounts.store.accounts {
+        if a.provider == "codex" { let at = auth_file(h, a.id); if at != "" { out.push(at) } }
+        if a.provider == "antigravity" { let at = try { agy_folder(h, a.id)? } catch { _ => "" }; if at != "" { out.push(at) } }
+    }
+    let own = try { agy_folder(h, "")? } catch { _ => "" }
+    if own != "" { out.push(own) }
+    out
+}
+
+/// Where Codex keeps an account's sign-in, "" for its own.
+pub fn auth_file(h: daemon.Host, profile: str) -> str {
+    if profile == "" { return "" }
+    let server = try { codex_server(h, profile, [])? } catch { _ => return "" }
+    "${server.home}/auth.json"
+}
+
+// ---- a chat's agent
+
+/// Why an agent can't be started.
+pub struct Refused { pub why: str }
+
+pub struct Started { pub command: daemon.Command, pub wire: Wire }
+
+priv fn command_of(argv: Vec<str>, cwd: str, env: Map<str, str>) -> daemon.Command {
+    daemon.Command { argv: argv.clone(), cwd: cwd.clone(), env: env_pairs(env), clear: true, input: true }
+}
+
+/// Codex for a chat. Its catalog, server and effort are put in here; `more`: what its environment has besides the host's.
+pub fn codex_start(mut h: daemon.Host, move start: Start, more: Vec<(str, str)>) -> Started needs { daemon.Here } fails { Refused } {
+    if h.codex.codex.len == 0 { fail Refused { why: "Codex isn't installed" } }
+    // (its sandbox keeps what's written in its folder but reads the whole disk: this host's keys, and so its rights)
+    if start.forced { fail Refused { why: words.access.reads_keys("Codex") } }
+    // (its commands see its environment: a contained one's has nothing that signs in, only where Codex keeps its own)
+    let vars = h.vars.clone()
+    if start.within != .Free {
+        vars = Map.new()
+        for (k, v) in daemon.chats.plain_env(h.vars) { vars.insert(k.clone(), v.clone()) }
+        if h.env("CODEX_HOME") != "" { vars.insert("CODEX_HOME", h.env("CODEX_HOME")) }
+    }
+    let server = codex_server_in(h, vars, start.profile, more)?
+    let s = move start
+    s.catalog = codex_catalog(mut h, s.profile)
+    s.effort = effort_of(s.catalog, s.model, s.effort)
+    s.mode = codex_mode(s.mode)
+    s.server = .Some(server.clone())
+    Started { command: command_of(server_args(server.exe, server.profile), s.cwd, server.env), wire: .Codex { thread: Thread.of(s) } }
+}
+
+/// agy for a chat, `folder`: where its account's really is; refused where its policy demands a sandbox, as agy has none.
+pub fn agy_start(mut h: daemon.Host, move start: AgyStart, within: Within, more: Vec<(str, str)>, folder: str) -> Started needs { daemon.Here } fails { Refused } {
+    let why = unheld(within, "Antigravity")
+    if why.len > 0 { fail Refused { why } }
+    if h.codex.agy.len == 0 { fail Refused { why: "Antigravity isn't installed" } }
+    let launch = agy_launch(h.codex.agy, folder, env_and(h.vars, more), false)
+    let s = move start
+    s.mode = agy_mode(s.mode)
+    s.brain = agy_brain(folder, h.home)
+    Started { command: command_of(launch.argv, s.cwd, launch.env), wire: .Agy { session: Session.of(s) } }
+}
+
+// ---- the host's hooks
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    match m.op {
+        "files" => send_file(mut h, who, m)
+        "model_setup" => set_up(mut h, who, m)
+        _ => h.no_op(who, m.op)
+    }
+}
+
+/// One of this machine's models' files, or where they are, read-only: its head, then its bytes in pieces, then its end.
+priv fn send_file(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let asked = m.value()
+    let path = daemon.js.text_in(asked, "path")
+    if !asks_a_file(path) { h.fail(who, "not a model's file"); return }
+    let range = ""
+    let headers = part(asked, "headers")
+    for k in keys_of(headers) { if std.text.lower(k) == "range" { range = daemon.js.text_in(headers, k) } }
+    let tag = "file ${h.token()}"
+    // (one asked only for its head has nothing left to send)
+    h.codex.sending.push(Sending { tag: tag.clone(), who: who.clone(), file: "", at: 0, left: if daemon.js.text_in(asked, "method") == "HEAD" { 0 } else { std.u64.MAX } })
+    let _ = h.job(tag, .Codex { work: .File { here: Where { vars: h.vars.clone(), home: h.home.clone() }, path, range } })
+}
+
+priv fn sending(h: daemon.Host, tag: str) -> Option<u64> { h.codex.sending.find_index(|s| s.tag == tag) }
+
+priv fn data_said(text: str) -> std.json.Value { daemon.js.obj([("op", daemon.js.s("infer_data")), ("data", daemon.js.s(text))]) }
+
+priv fn file_head(mut h: daemon.Host, tag: str, served: Served) {
+    let at = sending(h, tag) ?? return
+    let who = h.codex.sending[at].who.clone()
+    let headers = daemon.js.obj([(k.clone(), daemon.js.s(v)) for (k, v) in served.headers])
+    h.reply(who, daemon.js.obj([("op", daemon.js.s("infer_head")), ("status", daemon.js.n(served.status)), ("headers", move headers)]))
+    let whole = h.codex.sending[at].left > 0
+    if whole && served.text.len > 0 { h.reply(who, data_said(std.enc.base64_str(std.bytes.of_str(served.text).view_of(), .Standard))) }
+    h.codex.sending[at].file = served.file.clone()
+    h.codex.sending[at].at = served.from
+    h.codex.sending[at].left = if whole { served.length } else { 0 }
+    next_piece(mut h, tag)
+}
+
+/// The next piece read once the connection has taken those before it; a file that's all sent ended, and one whose
+/// asker has gone let go of.
+priv fn next_piece(mut h: daemon.Host, tag: str) {
+    let at = sending(h, tag) ?? return
+    let (conn, file, from, left) = (h.codex.sending[at].who.conn, h.codex.sending[at].file.clone(), h.codex.sending[at].at, h.codex.sending[at].left)
+    let waiting: Option<u64> = if h.conn(conn) is .Some(c) { .Some(c.queue.len()) } else { .None }
+    let .Some(n) = waiting else { let _ = h.codex.sending.remove(at) ?? Sending {}; return }
+    if left == 0 {
+        let s = h.codex.sending.remove(at) ?? Sending {}
+        h.reply(s.who, daemon.js.obj([("op", daemon.js.s("infer_end"))]))
+        return
+    }
+    if n >= WAITING { h.after(.Codex, tag, 2); return }
+    let _ = h.job(tag, .Codex { work: .Piece { file, at: from, most: if left < PIECE { left } else { PIECE } } })
+}
+
+priv fn piece_read(mut h: daemon.Host, tag: str, data: str, n: u64, why: str) {
+    let at = sending(h, tag) ?? return
+    if why.len > 0 {
+        let s = h.codex.sending.remove(at) ?? Sending {}
+        h.fail(s.who, "${h.name}: $why")
+        return
+    }
+    if n == 0 { h.codex.sending[at].left = 0 }
+    else {
+        h.codex.sending[at].at += n
+        h.codex.sending[at].left -= n
+        let who = h.codex.sending[at].who.clone()
+        h.reply(who, data_said(data))
+    }
+    next_piece(mut h, tag)
+}
+
+priv fn read_piece(file: str, at: u64, most: u64) -> Got needs { std.sys.Fs, daemon.Native } {
+    try {
+        let fd = std.sys.Fs.open(file, .Read)?
+        defer { std.sys.Fs.close(move fd) ?? () }
+        let got = std.bytes.Bytes.new()
+        let n = std.sys.Fs.read_at(fd, at, most, mut got)?
+        .Piece { data: std.enc.base64_str(got.view_of(), .Standard), n, why: "" }
+    } catch { e => .Piece { data: "", n: 0, why: daemon.os_text(e, file) } }
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } { if tag.starts_with("setup ") { build_said(mut h, tag, move ev) } }
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    match move got {
+        .Job { got: g } => match move g {
+            .None => {}
+            .Built { id, there } => built(mut h, id, there)
+            .Found { codex, agy, pi } => programs_found(mut h, codex, agy, pi)
+            .CodexModels { profile, models, why } => {
+                if why.len > 0 && why != "signed out" { std.sys.Stdio.eprintln("baude: Codex model discovery: $why") }
+                let _ = h.codex.codex_models.done(profile, h.mono, if why.len > 0 { FAILED_MS } else { AGAIN_MS })
+                if why.len == 0 { 
+                    let found = choices(models)
+                    if h.codex.codex_models.put(profile, catalog_listed(found)) { h.info_changed(); daemon.chats.codex_models(mut h, profile, found) }
+                 }
+            }
+            .AgyModels { profile, signed_in, models } => {
+                let again = h.codex.agy_models.done(profile, h.mono, if signed_in { AGAIN_MS } else { SIGNED_OUT_MS })
+                if profile.len == 0 {
+                    if h.codex.agy_signed_in != signed_in { h.codex.agy_signed_in = signed_in; h.info_changed() }
+                    if !signed_in { h.codex.agy_models.forget("") }
+                    h.codex.agy_checked = true
+                }
+                if models.len() > 0 { if h.codex.agy_models.put(profile, daemon.js.list(models)) { h.info_changed() } }
+                if again { let _ = agy_catalog(mut h, profile) }
+            }
+            .File { served } => file_head(mut h, tag, served)
+            .Piece { data, n, why } => piece_read(mut h, tag, data, n, why)
+            .SetUp { reply, then, why } => set_up_done(mut h, tag, move reply, move then, why)
+            .CopyNext { at } => copy_next(mut h, tag, move at)
+            .CopyEnded { at, why } => copy_ended(mut h, tag, at, why)
+        },
+        .HttpHead { answer } => copy_heard(mut h, tag, answer.status, [])
+        .HttpPart { bytes } => copy_heard(mut h, tag, 0, bytes.view_of())
+        .Http { answer } => copy_answered(mut h, tag, answer)
+        _ => {}
+    }
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } { if tag.starts_with("file ") { next_piece(mut h, tag) } }
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match move w {
+        .None => .None,
+        .CodexModels { server } => {
+            let why = ""
+            let signed = daemon.accounts.codex_signed_in(server.env, server.profile)
+            if !signed { return .CodexModels { profile: server.profile.clone(), models: [], why: "signed out" } }
+            let models = try { list_models(server, 15)? } catch { Failed { why: w } => { why = w; [] } }
+            .CodexModels { profile: server.profile.clone(), models, why }
+        }
+        .Built { on, id } => .Built { there: on.apple() != "", id }
+        .Find { vars, home } => .Found { codex: codex_exe(vars, home), agy: agy_exe(vars, home), pi: pi_installed(vars, home) }
+        .AgyModels { probe: given } => {
+            let probe = move given
+            if probe.folder != "" { probe.launch = agy_launch(probe.exe, daemon.real(probe.folder), probe.vars, false) }
+            let (signed_in, models) = agy_probe(probe)
+            .AgyModels { profile: probe.profile.clone(), signed_in, models }
+        }
+        .File { here, path, range } => .File { served: here.serve(path, range) }
+        .Piece { file, at, most } => read_piece(file, at, most)
+        .SetUp { asked, place } => looked_into(asked, place)
+        .CopyStep { hub, of, at, bytes } => copy_written(hub, of, at, bytes.view_of())
+        .NamePulled { url, pulled, name, why } => pulled_named(url, pulled, name, why)
+    }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) {}
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {
+    if h.mono >= h.codex.looked + LOOK_MS { find(mut h) }
+    if h.codex.copying.len() > 0 { look_at_copies(mut h) }
+    // (their models are for somebody to pick from: with nobody here they're listed once, so a chat started from elsewhere is known
+    // to be one they have, and not again)
+    if h.codex.listed_once && !h.conns.any(|c: daemon.Conn| -> bool { c.subscribed }) { return }
+    h.codex.listed_once = true
+    let _ = codex_catalog(mut h, selected(h, "codex"))
+    let _ = agy_catalog(mut h, selected(h, "antigravity"))
+}
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [] }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { [] }
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { false }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {}
+
+/// Whether a model can be run here now: its program's here, and it's one of what that has. What another member runs is,
+/// while that member's in reach. `model` "" is Claude's default; Claude's always can (its turn says what's missing).
+pub fn can_run(h: daemon.Host, model: str) -> bool {
+    if proxied(model) is .Some((member, _)) { return daemon.mesh.reached(h).contains(member) }
+    let program = daemon.chats.program(if model.len > 0 { .Some(model.clone()) } else { .None })
+    if program == "claude" { return true }
+    if program == "codex" { return h.codex.codex.len > 0 }
+    if program == "antigravity" {
+        if h.codex.agy.len == 0 { return false }
+        // (agy here isn't every Antigravity model: only one it lists)
+        let listed = listed_agy(h, "")
+        return model == "antigravity/default" || listed.len() == 0 || listed.any(|m: std.json.Value| -> bool { daemon.js.text_in(m, "value") == model })
+    }
+    if model.starts_with("ollama/") || model.starts_with("openai/") { return h.codex.pi }
+    daemon.accounts.runnable(h).any(|m: daemon.accounts.Model| -> bool { m.value == model })
+}

@@ -1,0 +1,54 @@
+/// A folder Claude Code hasn't been told to trust, trusted for a chat as the program itself keeps it: projects, the folder,
+/// hasTrustDialogAccepted in one of this host's Claude configs, the rest of the file kept.
+namespace daemon.chats
+
+/// The configs a trust may be written to here: the host's own, and each account folder's.
+fn claude_configs(p: daemon.accounts.Places) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = [daemon.real(p.claude_json)]
+    let all = try { std.sys.Fs.list(p.root)? } catch { _ => return out }
+    for e in all { out.push(daemon.real("${p.root}/${e.name}/.claude.json")) }
+    out
+}
+
+/// trust_folder: why it wasn't done, "" for done.
+fn trust(p: daemon.accounts.Places, asked: str, config: str, cwd: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    let path = daemon.real(config)
+    if daemon.base_name(path) != ".claude.json" || !claude_configs(p).any(|c| c == path) { return "${config} isn't one of this host's Claude configs" }
+    if asked == "" { return "? isn't this chat's folder" }
+    if !asked.starts_with("/") || !cwd.starts_with("/") || daemon.real(asked) != daemon.real(cwd) || daemon.real(asked) == "/" { return "${asked} isn't this chat's folder" }
+    write_trust(path, asked, config)
+}
+
+fn stamp(path: str) -> (i64, u64) needs { std.sys.Fs } { try { let s = daemon.stat_of(path)?; (s.modified.ns, s.len) } catch { _ => (0, 0) } }
+
+fn write_trust(path: str, asked: str, config: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    for _ in 0..5u64 {
+        let before = stamp(path)
+        let had = if daemon.is_file(path) { try { std.sys.Fs.read_text(path)? } catch { _ => return "${path} can't be read" } } else { "{}" }
+        if !daemon.is_json(had) || !daemon.is_object(daemon.cursor(had)) { return "${config} isn't a Claude config" }
+        if daemon.field(daemon.cursor(had), "projects") is .Some(x) { if !daemon.is_object(x) { return "${config} isn't a Claude config" } }
+        let text = daemon.pretty(daemon.set_path(had, ["projects", asked.clone(), "hasTrustDialogAccepted"], "true"))
+        // (written meanwhile by Claude: read again)
+        if stamp(path) != before { continue }
+        try { let _ = daemon.write_whole(path, text, 0o600, true)? } catch { e => return daemon.os_text(e, path) }
+        return ""
+    }
+    "${config} kept changing: try again"
+}
+
+fn trusts(path: str, asked: str) -> bool needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => return false }
+    let .Some(all) = daemon.node_at(daemon.cursor(text), "projects") else { return false }
+    if daemon.node_at(all, asked) is .Some(p) { daemon.flag_at(p, "hasTrustDialogAccepted") } else { false }
+}
+
+/// A chat another started trusted where that one is: its folder, in each config that trusts its parent's, so its project's
+/// allow rules are taken as its parent's are.
+fn inherit_trust(places: daemon.accounts.Places, parent: str, child: str) needs { daemon.Starting } {
+    if !child.starts_with("/") || child == parent { return }
+    for path in claude_configs(places) {
+        if !trusts(path, parent) || trusts(path, child) { continue }
+        let why = write_trust(path, child, path)
+        if why != "" { std.sys.Stdio.eprintln("baude-server: trusting ${child} as ${parent} is: ${why}") }
+    }
+}

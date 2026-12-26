@@ -1,0 +1,104 @@
+/// Messages kept for a chat from another, or from the host, said to it between its turns: a task's finished run told its Bot,
+/// the answer of a chat it didn't wait on. Kept in its file till they're taken, so a restart of the host sends them then; one
+/// at a time, the oldest first, once it's idle with nothing asked and its subscription's on.
+namespace daemon.chats
+
+const AGAIN_S: f64 = 5.0
+/// One its chat's refused for this long is let go of, not tried for ever.
+const STUCK_S: f64 = 3600.0
+
+/// `text` kept for a chat from `sender` (JSON), and sent if it's idle. One of the same `key` is replaced.
+pub fn report(mut h: daemon.Host, id: str, text: str, sender: str, key: str) needs { daemon.Here } { report_from(mut h, id, text, sender, key, .Host) }
+
+pub fn report_from(mut h: daemon.Host, id: str, text: str, sender: str, key: str, writer: Writer) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    // (a chat put away is told nothing: what's kept for it would wait there for good)
+    if h.chats.all[i].meta.archived { return }
+    if key != "" { h.chats.all[i].meta.reports.retain(|r| (r.key ?? "") != key) }
+    let from = clean_sender(sender)
+    if !h.chats.all[i].meta.reports.any(|r| r.writer == .Some(writer.clone()) && r.text == text && same_sender(r.sender, from)) {
+        h.chats.all[i].meta.reports.push(Report { writer: .Some(writer.clone()), id: daemon.new_id(), text: text.clone(), sender: from, key: if key == "" { .None } else { .Some(key.clone()) }, at: h.now })
+        h.changed()
+    }
+    save(mut h, id)
+    give_report(mut h, id)
+}
+
+/// Two senders that are the same chat, or, with none, the same as kept.
+fn same_sender(a: str, b: str) -> bool {
+    let (x, y) = (daemon.text_at(daemon.cursor(a), "session"), daemon.text_at(daemon.cursor(b), "session"))
+    if x != "" && y != "" { x == y } else { a == b }
+}
+
+/// Whether one's been refused for so long on end (`at` is its first refusal, once it has one).
+pub fn Report.stuck(r: Report, now: f64) -> bool { r.retry is .Some(_) && r.at > 0.0 && now - r.at > STUCK_S }
+
+/// Its oldest that may be said to it, if it can take one now.
+priv fn give_report(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let c = h.chats.all[i]
+    if h.stopped || !(c.deleting is .None) || c.meta.archived || c.busy || c.asks.len() > 0 || c.meta.given.len() > 0 { return }
+    // (one that may not be, held, neither expires nor keeps the others)
+    let .Some(at) = c.meta.reports.find_index(|r| (r.writer ?? .Nobody).lacks(h, id, false) == .None) else { return }
+    let r = c.meta.reports[at].clone()
+    let name = daemon.some_text(daemon.cursor(r.sender), "name") ?? "someone"
+    if r.stuck(h.now) {
+        std.sys.Stdio.eprintln("baude-server: ${id}: a message from ${name} let go of: refused for an hour")
+        h.chats.all[i].meta.reports.retain(|x| x.id != r.id)
+        save(mut h, id)
+        return
+    }
+    if (r.retry ?? 0.0) > h.now || subscription_off(h, id) || daemon.bots.task_asking(h, id) { return }
+    if look_first(mut h, id, .Tick { part: .Chats, tag: "looked report $id" }) { return }
+    let why = take_from(mut h, id, r.id, daemon.quoted(r.text), r.sender, r.writer ?? .Nobody)
+    if why == "" {
+        // (a crash before this is written: its id's among those taken, so it isn't said twice)
+        h.chats.all[i].meta.reports.retain(|x| x.id != r.id)
+        save(mut h, id)
+        return
+    }
+    if r.retry is .None {
+        std.sys.Stdio.eprintln("baude-server: ${id}: a message from ${name} not taken yet: ${why}")
+        // (from its first refusal on: one that waited its turn an hour isn't let go of on one)
+        r.at = h.now
+    }
+    r.retry = .Some(h.now + AGAIN_S)
+    if h.chats.all[i].meta.reports.find_index(|x| x.id == r.id) is .Some(n) { h.chats.all[i].meta.reports[n] = move r }
+    save(mut h, id)
+}
+
+priv fn deliver_reports(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() { if h.chats.at(id) is .Some(i) { if h.chats.all[i].meta.reports.len() > 0 { give_report(mut h, id) } } }
+}
+
+/// Whether one only says a wait ran out, or that its chat said nothing: no host keeps such now.
+fn quiet_report(r: Report) -> bool { r.text == words.held_answer.expired() || r.text == words.held_answer.nothing() }
+
+/// Those that say nothing let go of, and each copy of one after the first; whether any were.
+pub fn Meta.tidy_reports(mut m: Meta) -> bool {
+    let kept: Vec<Report> = []
+    for r in m.reports {
+        if quiet_report(r) || kept.any(|k| k.writer == r.writer && k.text == r.text && same_sender(k.sender, r.sender)) { continue }
+        kept.push(r.clone())
+    }
+    let fewer = kept.len() < m.reports.len()
+    m.reports = move kept
+    fewer
+}
+
+/// As the host starts: what its chats have taken already (sent as the host last stopped, before that was kept) never sent
+/// again, nor what says nothing, nor anything to one put away.
+priv fn tidy_all(mut h: daemon.Host) needs { daemon.Starting } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        let n = h.chats.all[i].meta.reports.len()
+        if n == 0 { continue }
+        if h.chats.all[i].meta.archived { h.chats.all[i].meta.reports.clear() } else {
+            let ids = [r.id.clone() for r in h.chats.all[i].meta.reports]
+            let left = missing(h.chats.all[i].finder(h.dir, claude_home(h)), ids)
+            h.chats.all[i].meta.reports.retain(|r| left.any(|x| x == r.id))
+            let _ = h.chats.all[i].meta.tidy_reports()
+        }
+        if h.chats.all[i].meta.reports.len() < n { save(mut h, id) }
+    }
+}

@@ -1,0 +1,83 @@
+/// Share, for a chat or a Bot: who it's shared with and as what, what else lets somebody at it, and what its agent lends whoever may write.
+namespace views.access
+
+/// Whose the chat is.
+fn chat_starter(s: views.Model) -> str { if s.areas.access.pages.chat is .Some(c) { s.app.starter(c.host, c.chat) } else { "" } }
+
+/// Those it's shared with, at the share being tried.
+fn sharers(s: views.Model) -> Vec<client.SharePerson> {
+    let me = s.app.you()
+    let rows = s.areas.access.pages.sharing(me)
+    let .Some(t) = s.areas.access.pages.trying else { return rows }
+    if t.chat == "" { return rows }
+    if t.to is .Lent(l) {
+        for r in mut rows { if r.who == t.who { r.lent = l } }
+        if !rows.any(|r| r.who == t.who) {
+            for o in s.areas.access.pages.shareable(chat_starter(s), me) {
+                if o.who == t.who { rows.push(client.SharePerson { who: o.who.clone(), name: o.name.clone(), id: o.id.clone(), picture: o.picture.clone(), you: o.you, all: o.all, lent: l }) }
+            }
+        }
+    }
+    rows
+}
+
+/// Whether the person here may share it: whoever started it, and those with Host Write.
+fn may_share(s: views.Model, host: str) -> bool { s.app.level(host).has(.HostWrite) || chat_starter(s) == s.app.you() }
+
+fn share_dialog(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(c) = s.areas.access.pages.chat else { return }
+    let .Some(chat) = s.app.session(c.host, c.chat) else { return }
+    let host = host_name(s, c.host)
+    let may = may_share(s, c.host)
+    let name = client.chat_title(chat)
+    views.parts.alert(l, s.kit, mut v, room, words.file_view.share(), |mut v, w: f32| {
+        views.parts.para(l, mut v, "chat", name, kit.TEXT, kit.ink(l), w, look.SANS, true)
+        if !c.known { views.parts.boxed(l, mut v, "people", w) { mut v => note_row(l, mut v, "waits", w, "", true, s.kit) }; return }
+        if c.said != "" { views.parts.boxed(l, mut v, "people", w) { mut v => note_row(l, mut v, "said", w, c.said, false, s.kit) }; return }
+        let rows = sharers(s)
+        let add = may && !s.areas.access.pages.shareable(chat_starter(s), s.app.you()).is_empty()
+        if add || !rows.is_empty() { views.parts.boxed(l, mut v, "people", w) { mut v =>
+            for i in 0..rows.len() {
+                if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+                sharer_row(s, at, mut v, rows[i], may, w)
+                if tried(s, c.host, c.chat, rows[i].who) { trial(s, at, mut v, w) }
+            }
+            if add {
+                if !rows.is_empty() { views.parts.rule(l, mut v, "rule add") }
+                add_row(s, mut v, views.menu(at, .Access, "with"))
+            }
+        } }
+        if rows.any(|r| r.lent == .Write) { lends(l, mut v, client.lends_host(chat), host, w) }
+        let trying = if s.areas.access.pages.trying is .Some(t) { if t.to is .Only(on) { Option.Some(on) } else { Option<bool>.None } } else { Option<bool>.None }
+        let only = trying ?? c.only
+        views.parts.boxed(l, mut v, "more", w) { mut v =>
+            views.parts.row(l, mut v, "only", w, words.access.only_shared(), words.access.only_shared_note(), 0.0, |mut v| {}, 48.0, |mut v| {
+                views.parts.switch(l, mut v, "switch", words.access.only_shared(), only, if may { msg(at, .Only(!only)) } else { msg(at, .None) })
+            }, !may)
+            if trying is .Some(_) { trial(s, at, mut v, w, 12.0) }
+            views.parts.rule(l, mut v, "rule")
+            let profile = if chat.profile != "" { chat.profile.clone() } else { words.access.own_policy() }
+            views.parts.row(l, mut v, "profile", w, words.access.profile(), client.sandbox_said(chat, host), 0.0, |mut v| {}, views.parts.drop_w(l, profile, 160.0), |mut v| {
+                views.parts.drop(s, mut v, "profile", words.access.profile(), profile, views.menu(at, .Access, "policy"), !may, 0.0, 160.0)
+            })
+        }
+    }, |mut v, each: f32| { views.parts.answer(s, mut v, "close", words.common.close(), .Plain, each, msg(at, .Close)) }, 1)
+}
+
+/// What Write lends, while anybody has it.
+fn lends(l: look.Look, mut v: ui.View<views.Msg>, all: bool, host: str, w: f32) {
+    v.row("lends", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.xy(4.0, 0.0) }) { mut v => views.parts.para(l, mut v, "said", if all { words.access.lends_host(host) } else { words.access.lends_sandbox() }, views.parts.ABOUT, kit.dim(l), w - 8.0) }
+}
+
+fn sharer_row(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, p: client.SharePerson, may: bool, w: f32) {
+    let l = s.look
+    let value = p.lent.name()
+    // (nobody's own share is theirs to change)
+    let said = p.you || !may
+    let end = if said { quiet_w(l, value) } else { views.parts.drop_w(l, value) }
+    views.parts.row(l, mut v, "who ${p.who}", w, called(p.name, p.you), "", FACE, |mut v| { face(s, mut v, p.id, p.name, if p.all { .SystemUsers } else { .Computer }, FACE) }, end, |mut v| {
+        if said { quiet(l, mut v, value); return }
+        views.parts.drop(s, mut v, "share", p.name, value, views.menu(at, .Access, "lent", p.who))
+    })
+}

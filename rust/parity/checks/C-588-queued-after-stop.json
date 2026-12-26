@@ -1,9 +1,0 @@
-{
- "id": "C-588-queued-after-stop",
- "rows": [
-  "P424-1"
- ],
- "feature": "A queued message is sent once when the turn is stopped",
- "check": "Given a chat at work with a message queued, when its turn is stopped, then the message is sent at once, and is in the chat one time. When another chat is opened and this one again, it's still there one time.",
- "gpui": "SENDNOW=1 rust/scenes/scenes.sh, its chat stopped through its host"
-}

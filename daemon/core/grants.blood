@@ -1,0 +1,212 @@
+/// Who may do what on this host: four levels, each with all of the ones before it, and a chat's own shares, which add to
+/// them (docs/operators-design.md). Its owner, the operator whose machine it is, is never refused.
+namespace daemon.core
+
+@derive(Copy, Eq, Show)
+pub enum Level { None, BaudeRead, HostRead, BaudeWrite, HostWrite }
+
+/// What one may do with a chat.
+@derive(Copy, Eq, Show)
+pub enum Reach { None, Read, Ask, Write }
+
+pub fn Level.rank(l: Level) -> u64 { match l { .None => 0, .BaudeRead => 1, .HostRead => 2, .BaudeWrite => 3, .HostWrite => 4 } }
+pub fn Level.has(l: Level, need: Level) -> bool { l.rank() >= need.rank() }
+pub fn Level.name(l: Level) -> str {
+    match l { .None => "none", .BaudeRead => "baude_read", .HostRead => "host_read", .BaudeWrite => "baude_write", .HostWrite => "host_write" }
+}
+/// As it's written on the wire and in files; None for anything else.
+pub fn Level.of(s: str) -> Level {
+    match s { "baude_read" => .BaudeRead, "host_read" => .HostRead, "baude_write" => .BaudeWrite, "host_write" => .HostWrite, _ => .None }
+}
+/// As people read it.
+pub fn Level.title(l: Level) -> str {
+    match l { .None => "No Access", .BaudeRead => "Baude Read", .HostRead => "Host Read", .BaudeWrite => "Baude Write", .HostWrite => "Host Write" }
+}
+pub fn lower(a: Level, b: Level) -> Level { if a.rank() < b.rank() { a } else { b } }
+fn higher(a: Level, b: Level) -> Level { if a.rank() > b.rank() { a } else { b } }
+
+pub fn Reach.rank(r: Reach) -> u64 { match r { .None => 0, .Read => 1, .Ask => 2, .Write => 3 } }
+pub fn Reach.has(r: Reach, need: Reach) -> bool { r.rank() >= need.rank() }
+pub fn Reach.name(r: Reach) -> str { match r { .None => "none", .Read => "read", .Ask => "ask", .Write => "write" } }
+pub fn Reach.of(s: str) -> Reach { match s { "read" => .Read, "ask" => .Ask, "write" => .Write, _ => .None } }
+
+/// A level (or a chat's: read, ask, write) somebody was given: who is "operator:<id>", "machine:<member id>" or "operators".
+pub struct Given { pub who: str = "", pub level: str = "", pub by: str = "", pub at: f64 = 0.0 }
+
+pub fn Given.twin(g: Given) -> Given { Given { who: g.who.clone(), level: g.level.clone(), by: g.by.clone(), at: g.at } }
+
+/// Whose a chat is, and who else it's for.
+pub struct Shared {
+    pub id: str = ""
+    /// The operator it belongs to; with none known, the machine it was started from ("" too: nobody's).
+    pub operator: str = ""
+    pub member: str = ""
+    pub shares: Vec<Given> = []
+    /// Only those: not those who may only read what the host has.
+    pub only: bool = false
+    /// A copy that only answers questions: whoever asked for it writes to it, on a share alone too.
+    pub asks: bool = false
+    /// The machine it was started from, whom the chat there acted for, and whether that chat could do no more than Baude
+    /// Write: then this one's agent has a sandbox too.
+    pub from: str = ""
+    pub from_acting: str = ""
+    pub kept_in: bool = false
+}
+
+/// The host's own.
+pub struct Access {
+    /// This host's own member id.
+    pub me: str = ""
+    /// The operator it acts for, "" while it has none.
+    pub owner: str = ""
+    pub grants: Vec<Given> = []
+}
+
+/// One of those a connection acts for: an operator, or a machine that has none.
+struct Party { operator: str = "", member: str = "" }
+
+/// Those whose rights it needs: its machine's, and the operator a chat there acts for, if that's another. A chat's tools
+/// here act for its operator alone: the machine is this one.
+fn Access.parties(a: Access, who: daemon.Origin) -> Vec<Party> {
+    let here = a.me != "" && who.member == a.me
+    let out: Vec<Party> = []
+    if !here || who.acting == "" { out.push(Party { operator: who.operator.clone(), member: who.member.clone() }) }
+    if who.acting != "" { out.push(Party { operator: who.acting.clone() }) }
+    out
+}
+
+/// Whether what's given to `who` is this one's. (`operators`: those admitted here, who've a grant by name.)
+fn Access.theirs(a: Access, p: Party, who: str) -> bool {
+    if p.operator == "" { return p.member != "" && who == "machine:${p.member}" }
+    who == "operator:${p.operator}" || (p.member != "" && who == "machine:${p.member}") || (who == "operators" && a.admitted(p.operator))
+}
+
+pub fn Access.admitted(a: Access, operator: str) -> bool {
+    operator != "" && (operator == a.owner || a.grants.any(|g: Given| -> bool { g.who == "operator:$operator" }))
+}
+
+/// Its level by what's been granted: the highest that's theirs.
+fn Access.level_of(a: Access, p: Party) -> Level {
+    // (this machine's own user's chat, on a host with no operator yet: only its policy holds it back)
+    if (p.operator != "" && p.operator == a.owner) || (p.operator == "" && a.owner == "" && a.me != "" && p.member == a.me) { return .HostWrite }
+    let l: Level = .None
+    for g in a.grants { if a.theirs(p, g.who) { l = higher(l, Level.of(g.level)) } }
+    l
+}
+
+/// Whose doing a connection's is, "" for a machine that has no operator: the one a chat's tools act for, if it's a chat here,
+/// or if its machine could do it all here anyway (one with less could name anybody); else its machine's.
+pub fn Access.who(a: Access, who: daemon.Origin) -> str {
+    let machine = Party { operator: who.operator.clone(), member: who.member.clone() }
+    let believed = who.chat != "" || (who.verified && a.level_of(machine) == .HostWrite)
+    if believed && who.acting != "" { who.acting.clone() } else { who.operator.clone() }
+}
+
+/// Whose drafts and unread marks a connection's are, "" for this machine's own user's: till it has an operator, whoever has
+/// Host Write here is that. A machine with no operator has its own, by its member id.
+pub fn Access.reader(a: Access, from: daemon.Origin) -> str {
+    let who = a.who(from)
+    if if a.owner != "" { who == a.owner } else { a.level(from) == .HostWrite } { return "" }
+    if who == "" { from.member.clone() } else { who }
+}
+
+/// What a connection from another host, or a chat's own tools, may do here: nothing if it isn't proven who it is, else the
+/// least of those it acts for, and no more than its agent's policy leaves.
+pub fn Access.level(a: Access, who: daemon.Origin) -> Level {
+    if !who.verified { return .None }
+    let l: Level = who.most
+    for p in a.parties(who) { l = lower(l, a.level_of(p)) }
+    l
+}
+
+/// Whether one of them started a chat.
+fn started(p: Party, chat: Shared) -> bool {
+    if chat.operator != "" { p.operator == chat.operator } else { chat.member != "" && p.member == chat.member }
+}
+
+fn Access.reach_of(a: Access, p: Party, chat: Shared) -> Reach {
+    let l = a.level_of(p)
+    if l == .HostWrite { return .Write }
+    let own = started(p, chat)
+    // (Host Read reads even one that's only for some: its transcript is a file there)
+    let r: Reach = if own && (l == .BaudeWrite || chat.asks) { .Write }
+        else if chat.only && !l.has(.HostRead) { .None }
+        else if l == .None { .None }
+        else if l == .BaudeWrite { .Ask }
+        else { .Read }
+    for s in chat.shares {
+        let given = Reach.of(s.level)
+        if given.rank() > r.rank() && a.theirs(p, s.who) { r = given }
+    }
+    r
+}
+
+/// What it may do with a chat. A chat's own tools have all of it on that chat.
+pub fn Access.reach(a: Access, who: daemon.Origin, chat: Shared) -> Reach {
+    if !who.verified { return .None }
+    if who.chat != "" && who.chat == chat.id { return .Write }
+    let all = a.parties(who)
+    let r: Reach = match who.most {
+        .None => .None
+        .BaudeRead | .HostRead => .Read
+        // (a sandboxed agent of somebody's with Host Write: writing in a chat with no sandbox would be its way out)
+        .BaudeWrite => if chat.kept_in || all.any(|p| a.level_of(p) != .HostWrite) { .Write } else { .Ask }
+        .HostWrite => .Write
+    }
+    // (one that a chat of the same operator's, on the same machine, started here)
+    if who.acting != "" && chat.from != "" && chat.from == who.member && chat.from_acting == who.acting && a.level(who).has(.BaudeWrite) { return r }
+    for p in all { let its = a.reach_of(p, chat); if its.rank() < r.rank() { r = its } }
+    r
+}
+
+/// Whether a chat's its own: whoever started it, while they've Baude Write here, or anybody with Host Write. They share it,
+/// move it and delete it; no share is enough, nor is being a chat's tools.
+pub fn Access.owns(a: Access, who: daemon.Origin, chat: Shared) -> bool {
+    let l = a.level(who)
+    if l == .HostWrite { return true }
+    if who.chat != "" || !l.has(.BaudeWrite) { return false }
+    a.all_started(who, chat)
+}
+
+pub fn Access.all_started(a: Access, who: daemon.Origin, chat: Shared) -> bool { a.parties(who).all(|p| started(p, chat)) }
+
+// As they're kept
+
+pub fn read_given(v: std.json.Value) -> Vec<Given> {
+    let out: Vec<Given> = []
+    let .List { items } = v else { return out }
+    for i in 0..items.len() {
+        let g = items.get(i)
+        let who = daemon.js.text_in(g, "who")
+        if who != "" { out.push(Given { who, level: daemon.js.text_in(g, "level"), by: daemon.js.text_in(g, "by"), at: daemon.js.num_in(g, "at") }) }
+    }
+    out
+}
+
+pub fn given_json(all: Vec<Given>) -> std.json.Value {
+    daemon.js.list([daemon.js.obj([("who", daemon.js.s(g.who)), ("level", daemon.js.s(g.level)),
+        ("by", if g.by == "" { .Null } else { daemon.js.s(g.by) }), ("at", if g.at == 0.0 { .Null } else { daemon.js.f(g.at) })]) for g in all])
+}
+
+/// access.json's `grants`, None for a file of a host from before operators.
+pub fn grants_in(kept: str) -> Option<Vec<Given>> {
+    let v = daemon.js.parse(kept)?
+    if v.get_view("grants") is .Some(gs) { .Some(read_given(gs)) } else { .None }
+}
+
+/// The rules of a host from before operators made into grants: each member a rule named gets the highest level those rules
+/// really reached. "everybody" is each machine the host knows, by name: never a rule for whoever comes.
+pub fn grants_of_old(kept: str, known: Vec<str>, now: f64) -> Vec<Given> {
+    // (a file that can't be read is no reason to let anybody in)
+    if kept != "" && !(daemon.js.parse(kept) ?? .Null).is_object() { return [] }
+    let old = Old.read(kept)
+    let out: Vec<Given> = []
+    for m in known {
+        let l = old.level(m)
+        // (one they left with nothing is kept as that: linking over ssh gives a machine what isn't said of it)
+        out.push(Given { who: "machine:$m", level: l.name(), by: "", at: now })
+    }
+    out
+}
+
+pub fn grants_json(all: Vec<Given>) -> str { daemon.js.line_of(daemon.js.obj([("grants", given_json(all))])) }

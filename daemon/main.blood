@@ -1,0 +1,179 @@
+/// `baude-daemon`: the host served (only by the word `serve`), and what's asked of one from a terminal.
+namespace daemon
+
+const USAGE: str = "Usage: baude-daemon serve|socket|connect|quit|install|uninstall|list|models|stop|archive|unarchive|delete|link|unlink|activate|deactivate|mesh|oneshot|--version [--state DIR] [--socket PATH] [--name NAME] [--group NAME] [--idle-minutes N] [--exit-after-hours N] [--mesh]\n  A --state other than this user's own runs in no mesh (--mesh links it), on a socket in that folder unless --socket says one."
+
+/// What the arguments ask for.
+pub enum Asked { Serve { options: Options, given: Given }, Print { text: str }, Wrong { why: str }, Connect { auto_update: bool, given: Given }, Relay { socket: str, run: str, name: str, token: str }, Fix { key: str, reply: Option<str> }, MenuBar { picture: str }, Peer { answers: bool }, Command { command: str, args: Vec<str> } }
+
+/// Read as the Rust one reads them, `--flag value` or `--flag=value`, but for the first: it's a command, always. (Rust's
+/// serves when there's none. Here nothing's served that wasn't asked for by its word.)
+/// `state` and `run` are the data folder there'd be with no flag and the one its socket's in, `given` whether each was said.
+pub fn asked(args: Vec<str>, state: str, run: str, given: Given) -> Asked {
+    let said = Given { state: given.state, socket: given.socket }
+    let o = Options { state: state.clone(), socket: join(run, "host.sock") }
+    let at: u64 = 0
+    // (`[--auto-update] connect`, for ssh)
+    let update = args.len() > 1 && args[0] == "--auto-update"
+    let first: u64 = if update { 1 } else { 0 }
+    if args.len() > 0 && args[first] == "connect" { return .Connect { auto_update: update, given: said } }
+    if args.len() == 0 { return .Wrong { why: "it does nothing without a word\n$USAGE" } }
+    match args[0] {
+        "serve" => { at = 1 }
+        "socket" => return .Print { text: o.socket.clone() }
+        "mcp-relay" => { let .Some(r) = relay_asked(args) else { return .Wrong { why: "usage: baude-daemon mcp-relay --socket PATH RUN NAME TOKEN" } }; return r }
+        // (the item in the Mac's menu bar, started by the host as a program of its own)
+        "menu-bar" => return .MenuBar { picture: if args.len() > 1 { args[1].clone() } else { "" } }
+        // (a call's WebRTC peer, started by the host as a program of its own; `--answer`: the tests' other end)
+        "voice-peer" => return .Peer { answers: args.len() > 1 && args[1] == "--answer" }
+        "--version" => return .Print { text: "baude-daemon 0.1.0 (a checkout's build, blood)" }
+        "--help" | "-h" => return .Print { text: USAGE }
+        // (one round of a feedback's fix, started by the host as a program of its own)
+        "fix" => {
+            let key = ""
+            let reply: Option<str> = .None
+            for i in 1..args.len() { if args[i].starts_with("--reply=") { reply = .Some(args[i][8..args[i].len].clone()) } else if key == "" && !args[i].starts_with("--") { key = args[i].clone() } }
+            return if key == "" { .Wrong { why: "Usage: baude-daemon fix KEY [--reply=TEXT]" } } else { .Fix { key, reply } }
+        }
+        "quit" | "install" | "uninstall" | "oneshot" => return .Command { command: args[0].clone(), args: args.view_of()[1..args.len()].to_vec() }
+        other => if COMMANDS.any(|x| x == other) { return .Command { command: other.clone(), args: args.view_of()[1..args.len()].to_vec() } } else { return .Wrong { why: "$other isn't a word it knows\n$USAGE" } }
+    }
+    let socket = false
+    while at < args.len() {
+        let arg = args[at].clone()
+        at += 1
+        let eq = place_of(arg, "=")
+        let flag = if eq is .Some(i) { arg[0..i].clone() } else { arg.clone() }
+        match flag {
+            "--auto-update" => { o.auto_update = true; continue }
+            "--follow-checkout" => { o.follow_checkout = true; continue }
+            "--mesh" => { o.mesh = true; continue }
+            "--no-menu-bar" => { o.no_menu_bar = true; continue }
+            "--advertise" | "--no-advertise" => continue
+            "--help" | "-h" => return .Print { text: USAGE }
+            "--state" | "--socket" | "--name" | "--group" | "--idle-minutes" | "--exit-after-hours" => {}
+            _ => return .Wrong { why: "unrecognized argument: $arg" }
+        }
+        let value: str = ""
+        if eq is .Some(i) { value = arg[i + 1..arg.len].clone() }
+        else if at < args.len() { value = args[at].clone(); at += 1 }
+        else { return .Wrong { why: "$flag needs a value" } }
+        match flag {
+            "--state" => { o.state = value; said.state = true }
+            "--socket" => { o.socket = value; socket = true; said.socket = true }
+            "--name" => { o.name = value }
+            "--group" => { o.group = value }
+            "--idle-minutes" => { let .Some(ms) = span(value, 60000.0) else { return .Wrong { why: "invalid duration: $value" } }; o.idle_ms = ms }
+            _ => { let .Some(ms) = span(value, 3600000.0) else { return .Wrong { why: "invalid duration: $value" } }; o.exit_ms = ms }
+        }
+    }
+    o.isolated = !o.mesh && normpath(o.state) != normpath(state)
+    // (never on this user's own socket from another folder: it'd take it from the real host, whose apps would then talk to it)
+    if !socket && o.isolated { o.socket = join(o.state, "host.sock") }
+    .Serve { options: o, given: said }
+}
+
+/// `mcp-relay --socket PATH RUN NAME TOKEN`, an agent's or a chat's MCP server.
+fn relay_asked(args: Vec<str>) -> Option<Asked> {
+    if args.len() != 6 || args[1] != "--socket" { return .None }
+    .Some(.Relay { socket: args[2].clone(), run: args[3].clone(), name: args[4].clone(), token: args[5].clone() })
+}
+
+fn span(value: str, unit: f64) -> Option<u64> {
+    let n = try { std.num.parse_f64(value)? } catch { _ => return .None }
+    if n >= 0.0 && n * unit < 1.0e15 { .Some((n * unit).to_u64()) } else { .None }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } { provide { Native, daemon.peer.Rtc, std.tasks.PoolTasks, std.os.Libc } { begun() } }
+
+fn begun() -> u8 needs { std.sys.Host, std.tasks.Tasks, Native, daemon.peer.Rtc, std.os.Libc } {
+    let args: Vec<str> = []
+    // (numbered from 0, the program's own name not among them)
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(a) { args.push(a.clone()); i += 1 }
+    // (a chat's MCP tool as a command in its agent's shell, a link to this program; and a chat's tool servers)
+    if called().starts_with(daemon.tools.PREFIX) { return daemon.tools.shim(called(), args) }
+    if daemon.tools.run(args) is .Some(code) { return code.to_u8() }
+    widen_path()
+    // (local models' agent: this same program under another name, or told so; it never touches the host's folder or socket)
+    if args.len() > 0 && args[0] == "pi-claude" { return daemon.codex.pi_main(args.view_of()[1..args.len()].to_vec()) }
+    if base_name(own_exe()) == "pi-claude" { return daemon.codex.pi_main(args) }
+    match asked(args, real(state_home()), runtime_dir(), given_here()) {
+        .Print(text) => { print(text); 0 }
+        .Wrong(why) => { std.sys.Stdio.eprintln("baude-headless: $why"); 1 }
+        .Connect { auto_update, given } => {
+            let socket = join(runtime_dir(), "host.sock")
+            let why = misplaced(own_exe(), state_home(), socket, given)
+            if why == "" { why = connected(socket, own_exe(), auto_update) }
+            if why != "" { std.sys.Stdio.eprintln("baude-headless: $why") }
+            if why == "" { 0 } else { 1 }
+        }
+        .Command { command: "oneshot", args } => {
+            let socket = try { host_here()? } catch { CliError { why } => { std.sys.Stdio.eprintln("baude-oneshot: $why"); return 2 } }
+            oneshot(args, socket)
+        }
+        .Command { command, args } => match try { done_here(command, args)?; "" } catch { CliError { why } => why } {
+            "" => 0
+            why => { std.sys.Stdio.eprintln("baude-headless: $why"); 1 }
+        }
+        .Fix { key, reply } => {
+            let why = misplaced(own_exe(), state_home(), join(runtime_dir(), "host.sock"), given_here())
+            if why != "" { std.sys.Stdio.eprintln("baude-headless: $why"); return 1 }
+            let vars = Map.new<str, str>()
+            for e in std.sys.Env.vars_bytes() { vars.insert(std.text.from_utf8_lossy(e.key.view_of()), std.text.from_utf8_lossy(e.value.view_of())) }
+            daemon.bots.fix_round(real("."), vars, key, reply)
+        }
+        .Relay { socket, run, name, token } => {
+            let why = daemon.mesh.mcp_relay(socket, run, name, token)
+            if why != "" { std.sys.Stdio.eprintln(why) }
+            if why == "" { 0 } else { 1 }
+        }
+        .Peer(answers) => daemon.peer.peer_main(answers)
+        .MenuBar(picture) => {
+            let r = Native.menu_bar(c(picture).view_of())
+            if r != 0 { std.sys.Stdio.eprintln("baude-headless: ${why(r)}") }
+            if r == 0 { 0 } else { 1 }
+        }
+        .Serve { options, given } => {
+            let exe = own_exe()
+            let wrong = misplaced(exe, options.state, options.socket, given)
+            if wrong != "" { std.sys.Stdio.eprintln("baude-headless: $wrong"); return 1 }
+            let again = try { serve(options, exe, args)? } catch { e => { std.sys.Stdio.eprintln("baude-headless: ${e.why}"); return 1 } }
+            if !again { return 0 }
+            start_again(exe, args)
+            1
+        }
+    }
+}
+
+/// A word for a terminal, on this machine's host unless it's told another's.
+fn done_here(command: str, args: Vec<str>) needs { std.sys.Host, Native } fails { CliError } {
+    if command == "install" { print(install(args, own_exe())?); return }
+    if command == "uninstall" { if args.len() > 0 { fail CliError { why: "unrecognized argument: ${args[0]}" } }; print(uninstall()?); return }
+    if command != "quit" { commanded(command, args, host_here()?)?; return }
+    if args.len() > 0 {
+        // (anything else is refused: a mistyped quit never stops this machine's own)
+        let socket = ""
+        if args.len() == 2 && args[0] == "--socket" { socket = args[1].clone() }
+        else if args.len() == 1 && args[0].starts_with("--socket=") { socket = args[0][9..args[0].len].clone() }
+        else { fail CliError { why: "quit takes only --socket PATH, not: ${std.text.join(args, " ")}" } }
+        let wrong = misplaced(own_exe(), "", socket, Given { state: true, socket: true })
+        if wrong != "" { fail CliError { why: wrong } }
+        return quitted(socket)?
+    }
+    quitted(host_here()?)?
+}
+
+/// The socket of the host a word in a terminal is for, where this build may go to it.
+fn host_here() -> str needs { std.sys.Host, Native } fails { CliError } {
+    let given = given_here()
+    let socket = join(runtime_dir(), "host.sock")
+    if (std.sys.Env.var("BAUDE_TASK_RUN") ?? "") != "" {
+        // (in a task's run: the host it's of)
+        let its = std.sys.Env.var("BAUDE_SOCKET") ?? ""
+        if its != "" { socket = its; given = Given { state: true, socket: true } }
+    }
+    let wrong = misplaced(own_exe(), if given.state { "" } else { state_home() }, socket, given)
+    if wrong != "" { fail CliError { why: wrong } }
+    socket
+}

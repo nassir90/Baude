@@ -1,0 +1,353 @@
+/// The header: the left bar's button and the health light, the open chat's name, and on the right what the chat runs on
+/// (its account, model, effort, mode), Signal, the side panel's button and ☰.
+namespace views.frame
+
+const BUTTON: f32 = 34.0
+/// Between the header's buttons, and between the left bar's button and the health light.
+const APART: f32 = 4.0
+/// Between its drop-downs.
+const DROPS: f32 = 6.0
+const LIGHT: f32 = 12.0
+const SIGNAL: f32 = 37.0
+const TITLE_CHARS: u64 = 48
+
+/// A button's height in a header `bar` high.
+priv fn button_h(bar: f32) -> f32 { std.num.min<f32>(bar - 6.0, BUTTON) }
+
+/// A drop-down of the header's, as it's laid out: least and most wide, and its words cut to fit.
+struct Drop { what: str, tip: str, words: str, icon: look.Icon = .None, live: bool = true, w: f32 = 0.0, caret: bool = true, pad: f32 = 9.0 }
+
+/// How wide a drop-down is with all its words.
+priv fn Drop.full(d: Drop, l: look.Look) -> f32 {
+    let icon = 6.0 + kit.icon_size(l, 16.0)
+    // (its sides: a button's `pad` of 9 and its border, twice)
+    d.pad * 2.0 + 2.0 + std.f32.ceil(l.wide(d.words, kit.TEXT)) + (if d.caret { icon } else { 0.0 }) + (if d.icon is .None { 0.0 } else { icon })
+}
+
+pub fn header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    if p.narrow { phone_header(s, at, p, mut v); return }
+    if s.record { record_header(s, at, p, mut v); return }
+    let l = s.head
+    let k = s.kit
+    let w = s.windows[s.window(at)]
+    let r = p.header
+    let tall = button_h(r.h)
+    if s.emission { views.browser.own_header(s, at.window, r, mut v); return }
+    if w.only && r.w == 0.0 { return }
+    if w.only && s.here(at).area is .Terminal { views.part(mut v, "header", r) { mut v => views.terminal.head(s, views.At { window: at.window, pane: w.now() }, ui.Size { w: r.w, h: r.h }, mut v) }; return }
+    if w.only { views.part(mut v, "header", r) { mut v => title(s, s.window_title(at.window), r, 0.0, w.inset, w.inset, mut v) }; return }
+    let h = heading(s, at)
+    let drops = drops_of(h)
+    // (they change the chat for everybody in it)
+    let front = s.here(at)
+    let may = !(front.area is .Chat) || s.app.lent(front.host, front.id) is .Write
+    if !may { for d in mut drops { d.live = false } }
+    // Too narrow for every word: the widest give up theirs first, down to a few letters.
+    let start = w.inset + BUTTON * 2.0 + LIGHT
+    let fixed = BUTTON * 2.0 + SIGNAL + APART * 4.0 + (if h.has_fast { BUTTON + APART + 1.0 } else { 0.0 })
+    let there = if front.area is .Chat { s.present(front.host, front.id) } else { [] }
+    let name = std.f32.ceil(l.wide(first(h.title, 4), kit.TEXT)) + 1.0 + if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + BESIDE } else { 0.0 }
+    let room = r.w - start - fixed - 16.0 - name - DROPS * drops.len().to_f32()
+    for d in mut drops { d.w = std.f32.ceil(d.full(l)) }
+    narrow(mut drops, room, 56.0 * std.num.max<f32>(l.text, 1.0))
+    let end = fixed - (if drops.len() > 0 { DROPS } else { 0.0 })
+    for d in drops { end += d.w + DROPS }
+    views.part(mut v, "header", r) { mut v =>
+        v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+            title(s, h.title, r, p.bar_x, start, end, mut v, "", there, client.here_line(s.app.people_in(front.host, front.id)))
+            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: APART, pad: ui.Insets { left: w.inset, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
+                kit.button(l, k, mut v, "left", kit.Button { icon: .SidebarShow, kind: .Flat, h: tall, part: .Some(.HeadButton), lit: .Some(.HeadButtonOn), on: w.left.shown, tip: words.window.sidebar_tip() }, msg(at, .Left))
+                v.spacer("light-gap", .Fixed(LIGHT - APART * 2.0), .Fixed(1.0))
+                light(s, at, h.trouble, tall, mut v)
+                v.space()
+                if h.has_fast {
+                    kit.button(l, k, mut v, "fast", kit.Button { icon: .Fast, kind: .Flat, h: tall, part: .Some(.HeadEnd), tint: if h.fast { .Some(l.c.warning_color) } else { .None }, disabled: !may, tip: h.fast_tip }, msg(at, .Fast(!h.fast)))
+                }
+                v.row("drops", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: DROPS, pad: ui.Insets { left: if h.has_fast { 1.0 } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => for d in drops { drop(s, at, d, tall, mut v) } }
+                let (tint, tip) = views.signal.button_look(s, at)
+                kit.button(l, k, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: tall, w: SIGNAL, on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
+                pops(mut v, at, "signal", 310.0)
+                kit.button(l, k, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.right.shown, tip: words.side_panel.toggle_tip(), keys: "Ctrl+Alt+B" }, msg(at, .Right))
+                kit.menu_button(l, k, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Frame, "main"))
+            }
+        }
+    }
+}
+
+const FACE: f32 = 20.0
+/// A Bot's picture on a phone.
+const AVATAR: f32 = 32.0
+const FACES: u64 = 3
+/// What's between a page's name and them.
+const BESIDE: f32 = 8.0
+/// What the name keeps beside them, or all it needs if that is less.
+const LEAST_NAME: f32 = 90.0
+
+/// Who else has the chat in front.
+priv fn here(s: views.Model, there: Vec<kit.Someone>, said: str, mut v: ui.View<views.Msg>) {
+    if there.len() == 0 { return }
+    let l = s.head
+    v.row("here", ui.Box { h: .Fill, align: .Center, w: .Hug }) { mut v => kit.people(l, s.kit, mut v, "people", there, FACE, FACES, l.c.frame) }
+    v.describe(0, said)
+    kit.tip(l, s.kit, mut v, said)
+}
+
+/// `sheet`: its list comes over the page, as a phone's do.
+priv fn drop(s: views.Model, at: views.At, d: Drop, h: f32, mut v: ui.View<views.Msg>, sheet: bool = false) {
+    let l = s.head
+    let given = d.w - (d.full(l) - l.wide(d.words, kit.TEXT))
+    let b = kit.Button { label: kit.cut(l, mut v, d.words, kit.TEXT, given), icon: d.icon.clone(), kind: .Flat, h, part: .Some(.HeadDrop), lit: .Some(.HeadDropOn), caret: d.caret, w: d.w, pad: d.pad, gap: 6.0, disabled: !d.live, tip: d.tip.clone() }
+    if sheet { kit.button(l, s.kit, mut v, d.what, b, msg(at, .Sheet(d.what.clone()))) } else { kit.menu_button(l, s.kit, mut v, d.what, b, views.menu(at, .Frame, d.what)) }
+}
+
+/// Record's: the notebooks' button, whose notebooks they are, the notebook's name, the right bar's button and ☰.
+priv fn record_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let l = s.head
+    let w = s.windows[s.window(at)]
+    let r = p.header
+    let tall = button_h(r.h)
+    let host = Drop { what: "host", tip: words.hosts.notebook_picker(), words: views.record.host_name(s) }
+    host.w = std.num.min<f32>(std.f32.ceil(host.full(l)), 200.0)
+    let end = BUTTON * 2.0 + APART * 2.0
+    views.part(mut v, "header", r) { mut v =>
+        v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+            title(s, views.record.name(s), r, p.bar_x, w.inset + BUTTON + APART + host.w, end, mut v, if s.areas.record.copy_of != "" { "A copy of your Record notes" } else { "" }, [], "", if s.areas.record.store.open != "" { words.window.rename_tip("notebook") } else { "" })
+            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: APART, pad: ui.Insets { left: w.inset, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
+                kit.button(l, s.kit, mut v, "left", kit.Button { icon: .SidebarShow, kind: .Flat, h: tall, part: .Some(.HeadButton), lit: .Some(.HeadButtonOn), on: w.left.shown, tip: "Notebooks and pages", keys: "<Primary>B" }, msg(at, .Left))
+                let said = kit.cut(l, mut v, host.words, kit.TEXT, host.w - (host.full(l) - l.wide(host.words, kit.TEXT)))
+                kit.menu_button(l, s.kit, mut v, "host", kit.Button { label: said, kind: .Flat, h: tall, part: .Some(.HeadDrop), lit: .Some(.HeadDropOn), caret: true, w: host.w, pad: 9.0, gap: 6.0, tip: host.tip.clone() }, views.menu(at, .Record, "host"), if s.areas.record.home is .Some(_) { views.menu(at, .Record, "host-own") } else { "" })
+                v.space()
+                kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.right.shown, tip: "Meta, Files and Git (Ctrl+Alt+B)" }, msg(at, .Right))
+                kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Record, "main"))
+            }
+        }
+    }
+}
+
+/// The button just drawn opens a popover of the frame's as it goes down, and closes it.
+priv fn pops(mut v: ui.View<views.Msg>, at: views.At, what: str, w: f32) {
+    let id = v.last_id()
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, .. } => if button is .Left { .Send(msg(at, .Pop(what.clone(), w, id, e.rect))) } else { .Pass }
+        .Key { key, .. } => if key == .Enter || key == .Space { .Send(msg(at, .Pop(what.clone(), w, id, e.rect))) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+/// Takes from the widest till they all fit, or are at their `least`.
+priv fn narrow(mut drops: Vec<Drop>, room: f32, least: f32) {
+    loop {
+        let all: f32 = 0.0
+        let widest: f32 = 0.0
+        let next: f32 = 0.0
+        for d in drops { all += d.w; if d.w > widest { next = widest; widest = d.w } else if d.w > next && d.w < widest { next = d.w } }
+        let over = all - room
+        if over <= 0.5 || widest <= least { return }
+        let n: f32 = 0.0
+        for d in drops { if d.w == widest { n += 1.0 } }
+        let to = std.num.max<f32>(std.num.max<f32>(widest - over / n, next), least)
+        if to >= widest { to = widest - 1.0 }
+        for d in mut drops { if d.w == widest { d.w = std.f32.floor(to) } }
+    }
+}
+
+/// The chat's name: in the middle of the window where the wider end leaves it room, else between the two.
+/// `from`: where the header starts, past a left bar as high as the window. `there`: who else has that page in front, after its name, which stays where it is as they come and go.
+priv fn title(s: views.Model, words: str, r: ui.Rect, from: f32, start: f32, end: f32, mut v: ui.View<views.Msg>, under: str = "", there: Vec<kit.Someone> = [], here_now: str = "", tip: str = "") {
+    let l = s.head
+    let own = std.num.max<f32>(start - from, 0.0)
+    let wide = std.num.max<f32>(own, end)
+    let (left, right) = if r.w - from - wide * 2.0 - 16.0 >= 160.0 { (from + wide + 8.0, wide + 8.0) } else { (from + own + 8.0, end + 8.0) }
+    // (a window's laid out before it's shown, with nothing known yet: from there it's no glide)
+    let shown = if views.settings.ready(s) { "" } else { "-early" }
+    let x = v.spring("title-left$shown", left, SLOW)
+    let y = v.spring("title-right$shown", right, SLOW)
+    let room = r.w - x - y
+    if room < 12.0 { return }
+    // (in a theme's own font for titles they're larger)
+    let face = l.titles(look.SANS)
+    let size = kit.TEXT * if !l.skin.titled { 1.0 } else if under == "" { 1.5 } else { 1.2 }
+    let said = kit.cut(l, mut v, first(words, TITLE_CHARS), size, room, face)
+    let pad = ui.Insets { left: x, top: 0.0, right: y, bottom: 0.0 }
+    let side = if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + BESIDE } else { 0.0 }
+    // (they never take the name's last letters: they're on the chat's row too)
+    if there.len() > 0 && room - side >= std.num.min<f32>(LEAST_NAME, std.f32.ceil(l.wide(words, size, face))) {
+        let short = kit.cut(l, mut v, first(words, TITLE_CHARS), size, std.num.max<f32>(room - side, 0.0), face)
+        let lead = std.num.min<f32>(side, std.num.max<f32>(room - side - std.f32.ceil(l.wide(short, size, face)), 0.0))
+        v.row("title", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: x, top: 0.0, right: y, bottom: 0.0 } }) { mut v =>
+            v.spacer("lead", .Fixed(lead), .Fixed(1.0))
+            kit.text(l, mut v, "name", short, size, kit.ink(l), face)
+            v.spacer("beside", .Fixed(BESIDE), .Fixed(1.0))
+            here(s, there, here_now, mut v)
+        }
+        return
+    }
+    if under == "" { v.row("title", ui.Box { h: .Fill, align: .Center, justify: .Center, pad }) { mut v => kit.text(l, mut v, "name", said, size, kit.ink(l), face); if tip != "" { kit.tip(l, s.kit, mut v, tip) } }; return }
+    let small = kit.TEXT * 0.85
+    let line = kit.cut(l, mut v, under, small, room)
+    v.col("title", ui.Box { h: .Fill, align: .Center, justify: .Center, pad }) { mut v =>
+        kit.text(l, mut v, "name", said, size, kit.ink(l), face)
+        if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+        kit.text(l, mut v, "under", line, small, kit.dim(l))
+    }
+}
+
+const SLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.22, bounce: 0.0 } }
+
+/// The first `n` characters, with … where there are more.
+fn first(t: str, n: u64) -> str {
+    let count: u64 = 0
+    let end = t.len
+    for i in 0..t.len {
+        if (t.byte(i) & 0xc0) == 0x80 { continue }
+        count += 1
+        if count == n { end = i }
+    }
+    if count <= n { t.clone() } else { "${t[0..end]}…" }
+}
+
+/// The health light, and what it lists.
+priv fn light(s: views.Model, at: views.At, trouble: u64, tall: f32, mut v: ui.View<views.Msg>) {
+    kit.button(s.head, s.kit, mut v, "health", kit.Button { icon: if trouble > 0 { .DialogWarning } else { .DocumentOpenRecent }, kind: .Flat, h: tall, part: .Some(.HeadButton), lit: .Some(.HeadButtonOn), on: s.is_open(at, .Frame, "health"), tip: if trouble > 0 { words.health.tip_items(trouble) } else { words.health.tip() } }, msg(at, .Ask))
+    pops(mut v, at, "health", 380.0)
+}
+
+/// On a phone's width, over the list: the light, the app's name, and its ☰.
+priv fn home_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let l = s.head
+    let r = p.header
+    let edge = std.num.max<f32>(s.windows[s.window(at)].inset, APART)
+    views.part(mut v, "header", r) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center, gap: APART, pad: ui.Insets { left: edge, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
+            if !s.record { light(s, at, heading(s, at).trouble, button_h(r.h - 8.0), mut v) } else { v.spacer("edge", .Fixed(8.0), .Fixed(1.0)) }
+            let name = if s.record { views.record.name(s) } else { "Baude" }
+            let short = kit.cut(l, mut v, name, look.BODY, r.w - edge - APART * 4.0 - (if l.roomy() { 48.0 } else { BUTTON }) * (if s.app.phone.here { 3.0 } else { 2.0 }), look.SANS_SEMIBOLD)
+            kit.text(l, mut v, "name", short, look.BODY, l.c.window_fg_color, look.SANS_SEMIBOLD)
+            v.space()
+            if s.app.phone.here && !s.record { kit.button(l, s.kit, mut v, "phone", kit.Button { icon: .Phone, kind: .Flat, tip: words.this_phone.title() }, msg(at, .Phone)) }
+            kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, tip: words.window.menu_tip() }, if s.record { views.menu(at, .Record, "main") } else { views.menu(at, .Frame, "home") })
+        }
+    }
+}
+
+/// The settings a chat runs with, as drop-downs, and whether its fast switch is there.
+priv fn drops_of(h: Head) -> Vec<Drop> {
+    let drops: Vec<Drop> = []
+    // (nor before it's known what models there are: an arrow with no word says nothing)
+    if h.unknown || h.model == "" { return drops }
+    if h.accounts > 0 { drops.push(Drop { what: "account", tip: words.subscriptions.account_tip(), words: h.account.clone() }) }
+    if h.places > 0 { drops.push(Drop { what: "place", tip: if h.places > 1 { words.chat_header.provider_tip() } else { words.chat_header.provider_tip_only() }, words: h.place.clone(), live: h.places > 1 }) }
+    drops.push(Drop { what: "model", tip: if h.slug != "" { h.slug.clone() } else { words.common.model() }, words: h.model.clone(), icon: h.mark.clone() })
+    if !h.no_effort { drops.push(Drop { what: "effort", tip: h.effort_tip.clone(), words: h.effort.clone(), live: h.efforts > 0 }) }
+    if h.modes > 0 { drops.push(Drop { what: "mode", tip: words.chat_header.mode_tip(), words: h.mode.clone() }) }
+    move drops
+}
+
+/// What Meta or a chat runs on, on a phone: its buttons in what room there is, and Fast.
+struct Runs { drops: Vec<Drop> = [], fast: bool = false, on: bool = false, tip: str = "", may: bool = true }
+
+/// Each from Meta's next message on: where its model runs, the model and its effort.
+priv fn meta_runs(s: views.Model, room: f32) -> Runs {
+    let drops = views.settings.meta_drops(s)
+    fit(s.look, mut drops, room)
+    Runs { drops }
+}
+
+/// What the chat runs on.
+priv fn chat_runs(s: views.Model, at: views.At, room: f32) -> Runs {
+    let h = heading(s, at)
+    let all = drops_of(h)
+    // (its account and place are in ☰: with them there's no room for a name)
+    let drops: Vec<Drop> = []
+    for d in all { if d.what != "account" && d.what != "place" { drops.push(Drop { what: d.what.clone(), tip: d.tip.clone(), words: d.words.clone(), icon: d.icon.clone(), live: d.live, pad: 6.0 }) } }
+    let front = s.here(at)
+    let may = s.app.lent(front.host, front.id) is .Write
+    if !may { for d in mut drops { d.live = false } }
+    fit(s.look, mut drops, room - (if h.has_fast { BUTTON } else { 0.0 }))
+    Runs { drops, fast: h.has_fast, on: h.fast, tip: h.fast_tip.clone(), may }
+}
+
+priv fn fit(l: look.Look, mut drops: Vec<Drop>, all: f32) {
+    let room = all - 2.0 * drops.len().to_f32()
+    let total: f32 = 0.0
+    for d in mut drops { d.w = std.f32.ceil(d.full(l)); total += d.w }
+    if total > room { for d in mut drops { d.caret = false; d.w = std.f32.ceil(d.full(l)) } }
+    narrow(mut drops, room, 40.0)
+}
+
+fn Runs.wide(r: Runs) -> f32 { let w: f32 = if r.fast { BUTTON + 2.0 } else { 0.0 }; for d in r.drops { w += d.w + 2.0 }; w }
+
+priv fn runs_in(s: views.Model, at: views.At, r: Runs, h: f32, mut v: ui.View<views.Msg>) {
+    for d in r.drops { drop(s, at, d, h, mut v, true) }
+    if r.fast { kit.button(s.look, s.kit, mut v, "fast", kit.Button { icon: .Fast, kind: .Flat, small: true, tint: if r.on { .Some(s.look.c.warning_color) } else { .None }, disabled: !r.may, tip: r.tip.clone() }, msg(at, .Fast(!r.on))) }
+}
+
+/// On a phone's width, over the page: what it runs on.
+priv fn runs_row(s: views.Model, at: views.At, r: ui.Rect, has: Runs, mut v: ui.View<views.Msg>) {
+    views.part(mut v, "runs", r) { mut v =>
+        v.row("row", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), align: .Center, gap: 2.0, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 4.0 } }) { mut v => runs_in(s, at, has, button_h(r.h), mut v) }
+    }
+}
+
+const FACE_BIG: f32 = 32.0
+
+/// On a phone's width: back, the page's name in the middle (a Bot's beside its picture, at the start), and ☰ for the rest.
+priv fn phone_header(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let l = s.head
+    let w = s.windows[s.window(at)]
+    if w.at_home { home_header(s, at, p, mut v); return }
+    let metas = w.at_side() && w.side.area is .Meta || w.page_at(w.now()).area is .Meta
+    if p.runs.h > 0.0 { runs_row(s, at, p.runs, if metas || w.split() { meta_runs(s, p.runs.w - 12.0) } else { chat_runs(s, at, p.runs.w - 12.0) }, mut v) }
+    let r = p.header
+    let tall = button_h(r.h - 8.0)
+    let size: f32 = if l.roomy() { 48.0 } else { BUTTON }
+    let page = s.here(at)
+    let front = s.here(views.At { window: at.window, pane: w.now() })
+    let chat = front.area is .Chat
+    // (a chat's pages are its own: its name stays over them)
+    let name = if s.record && w.at_side() { side_page_named(s.side_page(at)).1 } else if chat { heading(s, at).title } else if front.area is .Inbox { views.inbox.heading(s) } else { views.title_of(s, front).text }
+    let bot = ""
+    let photo = ""
+    if chat { if chat_of(s, at) is .Some((i, j)) { if s.app.hosts[i].sessions[j].bot is .Some(b) { bot = b.name.clone(); photo = views.sidebar.photo_by(s, front.host, front.id) } } }
+    let there = if chat && !w.at_side() { s.present(page.host, page.id) } else { [] }
+    let start = (if w.inset > 8.0 { w.inset } else { APART }) + size + APART
+    // (a chat's: whether its names are links, and looked up)
+    let links = chat && !w.at_side() && !s.record
+    // (a Bot's, on a phone whose browser it can have)
+    let browses = bot != "" && !w.at_side() && !s.record && s.app.phone_browses(front.host)
+    // (on its side: what the page in front runs on, and the button that puts a chat's other pages beside it)
+    let turned = w.turned() && !s.record
+    let has = if !turned { Runs {} } else if metas { meta_runs(s, r.w * 0.5) } else if chat && !w.at_side() { chat_runs(s, at, r.w * 0.5) } else { Runs {} }
+    let twin = turned && chat
+    let end = size + APART * 2.0 + has.wide() + (if twin { size + APART } else { 0.0 }) + (if links { size + APART } else { 0.0 }) + (if browses { size + APART } else { 0.0 }) + (if s.record && !w.at_side() { size + APART } else { 0.0 })
+    let people: f32 = if there.len() > 0 { kit.people_wide(there.len(), FACE, FACES) + APART * 2.0 } else { 0.0 }
+    let lead: f32 = if bot != "" { FACE_BIG + 8.0 } else { 0.0 }
+    let room = std.num.max<f32>(r.w - start - end - lead - people, 0.0)
+    views.part(mut v, "header", r) { mut v =>
+        v.stack("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+            let short = kit.cut(l, mut v, name, look.BODY, room, look.SANS_SEMIBOLD)
+            let wide = std.f32.ceil(l.wide(short, look.BODY, look.SANS_SEMIBOLD)) + people
+            // In the middle of the bar, or as near as its ends leave it.
+            let x = if bot != "" { start } else { std.num.clamp<f32>((r.w - wide) / 2.0, start, std.num.max<f32>(r.w - end - wide, start)) }
+            v.row("title", ui.Box { h: .Fill, align: .Center, gap: 8.0, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if bot != "" { kit.face(l, s.kit, mut v, "picture", bot, FACE_BIG, photo) }
+                kit.text(l, mut v, "name", short, look.BODY, kit.ink(l), look.SANS_SEMIBOLD)
+                here(s, there, client.here_line(s.app.people_in(page.host, page.id)), mut v)
+            }
+            v.row("ends", ui.Box { h: .Fill, align: .Center, gap: APART, pad: ui.Insets { left: if w.inset > 8.0 { w.inset } else { APART }, top: 0.0, right: APART, bottom: 0.0 } }) { mut v =>
+                kit.button(l, s.kit, mut v, "back", kit.Button { icon: .GoPrevious, kind: .Flat, h: tall, part: .Some(.HeadButton), tip: words.browser.back() }, msg(at, if w.at_side() && !s.record { .List } else { .Home }))
+                v.space()
+                if has.drops.len() > 0 { v.row("runs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { mut v => runs_in(s, at, has, tall, mut v) } }
+                if links {
+                    let (tint, tip) = views.signal.button_look(s, at)
+                    kit.button(l, s.kit, mut v, "signal", kit.Button { icon: .InsertLink, kind: .Flat, h: tall, part: .Some(.HeadEnd), on: s.is_open(at, .Signal, "signal"), tip, tint: .Some(tint) }, msg(at, .Ask))
+                    pops(mut v, at, "signal", 310.0)
+                }
+                if browses { kit.button(l, s.kit, mut v, "browser", kit.Button { icon: .WebBrowser, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.bot_browser.title() }, .In(at, .Browser(.OnPhone))) }
+                if twin { kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), on: w.split(), tip: words.side_panel.toggle_tip() }, msg(at, .Right)) }
+                if s.record && !w.at_side() { kit.button(l, s.kit, mut v, "right", kit.Button { icon: .SidebarShowRight, kind: .Flat, h: tall, part: .Some(.HeadEnd), tip: words.side_panel.toggle_tip() }, msg(at, .Right)) }
+                kit.menu_button(l, s.kit, mut v, "menu", kit.Button { icon: .OpenMenu, kind: .Flat, h: tall, part: .Some(.HeadEnd), lit: .Some(.HeadEndOn), tip: words.window.menu_tip() }, views.menu(at, .Frame, "chat"))
+            }
+        }
+    }
+}

@@ -1,0 +1,176 @@
+/// A chat's folder that's gone: a worktree of .claude/worktrees (Claude Code's and Claude Desktop's) made again from its
+/// branch before its chat is written to; else what to do instead, in a line.
+namespace daemon.chats
+
+const WORKTREES: str = "/.claude/worktrees/"
+/// How much of a transcript's end says which branch it was on.
+const BRANCH_TAIL: u64 = 4_194_304
+
+/// How long an agent waits for a Bot's memory from another host at most: it's started without it then.
+const MEMORY_MS: u64 = 12_000
+
+/// A folder that's gone and can't be made again: what's said, why, and where to carry on ("": nowhere to say).
+pub struct Gone { pub said: str = "", pub why: str = "", pub folder: str = "" }
+
+pub fn Gone.no(g: Gone) -> No {
+    let f = daemon.Fields.new()
+    f.text("why", g.why)
+    f.raw("folder", if g.folder == "" { "null" } else { daemon.quoted(g.folder) })
+    No { reply: "{\"op\":\"error\",\"error\":${daemon.quoted(g.said)},\"plain\":true,\"gone\":${f.finish()}}" }
+}
+
+fn carry_on(why: str, folder: str, in_project: bool) -> Gone needs { std.sys.Env } {
+    let said = if folder == "" { words.worktree.carry_on_elsewhere(why) }
+        else if in_project { words.worktree.carry_on_in_project(why, daemon.tilde(folder)) }
+        else { words.worktree.carry_on(why, daemon.tilde(folder)) }
+    Gone { said, why: why.clone(), folder: folder.clone() }
+}
+
+/// (its repository's folder, its name) for a path in one, else ("", "").
+fn worktree_of(path: str) -> (str, str) {
+    let .Some(at) = daemon.place_of(path, WORKTREES) else { return ("", "") }
+    let rest = path[at + WORKTREES.len..path.len].clone()
+    let name = if daemon.place_of(rest, "/") is .Some(end) { rest[0..end].clone() } else { rest }
+    if at == 0 || name == "" { ("", "") } else { (path[0..at].clone(), name) }
+}
+
+/// Its folder's gone, and nothing's been tried.
+pub fn gone_folder(path: str) -> Gone needs { daemon.Starting } {
+    let path = daemon.real(daemon.expand(path))
+    let (repo, name) = worktree_of(path)
+    if repo == "" { return carry_on(words.worktree.no_longer_exists(daemon.tilde(path)), "", false) }
+    carry_on(words.worktree.gone(name), repo, true)
+}
+
+/// What git printed, trimmed; none if it failed.
+fn git_of(cwd: str, move args: Vec<str>, move uses: daemon.GitUse, seconds: u64) -> Option<str> needs { daemon.Away } {
+    let ran = try { daemon.run_git(daemon.GitRun { cwd: cwd.clone(), args, uses, seconds })? } catch { _ => return .None }
+    if ran.code != 0 || ran.late { return .None }
+    .Some(std.text.trim(ran.text()).clone())
+}
+
+/// The branch a chat was on in the worktree at `top`, as its transcript last says it: "" for none.
+fn branch_said(transcript: str, top: str) -> str needs { daemon.Away } {
+    if transcript == "" { return "" }
+    let size = try { std.sys.Fs.stat(transcript)?.len } catch { _ => return "" }
+    let lines = try { daemon.Lines.open(transcript, if size > BRANCH_TAIL { size - BRANCH_TAIL } else { 0 })? } catch { _ => return "" }
+    let branch = ""
+    while lines.next_text() is .Some(line) {
+        if !line.contains("\"gitBranch\"") { continue }
+        let c = daemon.cursor(line)
+        let (cwd, on) = (daemon.text_at(c, "cwd"), daemon.text_at(c, "gitBranch"))
+        if (cwd == top || cwd.starts_with("$top/")) && on != "" && on != "HEAD" { branch = on }
+    }
+    (move lines).close()
+    branch
+}
+
+/// The folder `path` is in made again, if it's a worktree that's gone: the branch it's on, "" if it was there already.
+fn made_again(path: str, transcript: str) -> str needs { daemon.Away } fails { Gone } {
+    let path = daemon.real(daemon.expand(path))
+    if daemon.is_dir(path) { return "" }
+    let (repo, name) = worktree_of(path)
+    if repo == "" { fail carry_on(words.worktree.no_longer_exists(daemon.tilde(path)), "", false) }
+    let top = "$repo$WORKTREES$name"
+    if !daemon.is_dir(repo) { fail carry_on(words.worktree.repo_gone(daemon.tilde(repo), name), "", false) }
+    if git_of(repo, ["rev-parse", "--git-dir"], .Reads, 30) is .None { fail carry_on(words.worktree.not_a_repo(name, daemon.tilde(repo)), repo, false) }
+    let trees = daemon.machine.worktrees(git_of(repo, ["worktree", "list", "--porcelain"], .Reads, 30) ?? "")
+    for i in 0..trees.len() { let at = daemon.real(trees[i].path); trees[i].path = at }
+    let stale = false
+    let kept = ""
+    for t in trees { if t.path == top { stale = true; kept = (t.branch ?? "").clone() } }
+    let tried: Vec<str> = []
+    let wanted: Vec<str> = [branch_said(transcript, top), kept, "claude/$name", "worktree-$name", name.clone()]
+    for branch in wanted {
+        if branch == "" || tried.contains(branch) { continue }
+        tried.push(branch.clone())
+        if git_of(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/$branch"], .Reads, 30) is .None { continue }
+        for t in trees {
+            if (t.branch ?? "") == branch && t.path != top { fail carry_on(words.worktree.branch_elsewhere(name, branch, daemon.tilde(t.path)), t.path, false) }
+        }
+        let args: Vec<str> = if stale { ["worktree", "add", "-f", top.clone(), branch.clone()] } else { ["worktree", "add", top.clone(), branch.clone()] }
+        // (its files are written through the filters it has)
+        let made = git_of(repo, move args, .Compares, 120) is .Some(_)
+        if !made && !daemon.is_dir(top) { fail carry_on(words.worktree.checkout_failed(name, branch), repo, true) }
+        if !daemon.is_dir(path) { fail carry_on(words.worktree.back_without(name, branch, daemon.tilde(path)), top, false) }
+        return branch.clone()
+    }
+    fail carry_on(words.worktree.branch_gone(name), repo, true)
+}
+
+/// A chat whose agent can't be started yet, and what's been said to it since, in order. What it waits for: its folder to be
+/// made again (`cwd`; one folder at a time, as two chats may be in one), else its Bot's memory to come from another host.
+pub struct Starting { chat: str, cwd: str, finder: Finder, waiting: Vec<(daemon.Who, daemon.Message)> }
+
+/// Whether something said to a chat waits for what its agent needs to start.
+priv fn waits_to_start(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) -> bool needs { daemon.Here } {
+    if m.op == "input" {
+        let msg = daemon.node_at(m.at(), "msg") ?? m.at()
+        let kind = daemon.text_at(msg, "type")
+        let asked = if daemon.node_at(msg, "request") is .Some(r) { daemon.text_at(r, "subtype") } else { "" }
+        if kind != "user" && !(kind == "control_request" && asked == "rewind_conversation") { return false }
+    } else if !(m.op == "held" && daemon.flag_at(m.at(), "send")) { return false }
+    if h.chats.starting.find_index(|r| r.chat == id) is .Some(at) { h.chats.starting[at].waiting.push((who.clone(), m.clone())); return true }
+    let .Some(i) = h.chats.at(id) else { return false }
+    let there = if h.chats.all[i].sight is .Some(s) { if s.waited { return false }; s.there } else { true }
+    // (a contained one's isn't made again by itself: whoever may write there may write its git's config)
+    if contained(h, id) { return false }
+    let cwd = h.chats.all[i].meta.cwd.clone()
+    if !there {
+        let busy = h.chats.starting.any(|r| r.cwd != "")
+        h.chats.starting.push(Starting { chat: id.clone(), cwd, finder: h.chats.all[i].finder(h.dir, claude_home(h)), waiting: [(who.clone(), m.clone())] })
+        if !busy { remake(mut h) }
+        return true
+    }
+    if h.chats.all[i].runs() || !daemon.bots.fetch_memory(mut h, id) { return false }
+    h.chats.starting.push(Starting { chat: id.clone(), cwd: "", finder: h.chats.all[i].finder(h.dir, claude_home(h)), waiting: [(who.clone(), m.clone())] })
+    h.after(.Chats, "memory 0 $id", MEMORY_MS)
+    true
+}
+
+/// The next folder made again.
+fn remake(mut h: daemon.Host) {
+    let .Some(at) = h.chats.starting.find_index(|r| r.cwd != "") else { return }
+    let r = h.chats.starting[at]
+    let _ = h.job("folder", .Chats { work: .Folder { id: r.chat.clone(), cwd: r.cwd.clone(), finder: r.finder.clone() } })
+}
+
+/// A chat's folder is there again (`branch`: what it was made from), or it can't be: `gone` is what to say.
+priv fn folder_back(mut h: daemon.Host, id: str, name: str, branch: str, gone: Gone) needs { daemon.Here } {
+    let .Some(at) = h.chats.starting.find_index(|r| r.chat == id) else { return }
+    h.chats.starting[at].cwd = ""
+    remake(mut h)
+    let conns = [w.0.conn for w in h.chats.starting[at].waiting]
+    if gone.said != "" {
+        let held = try { h.chats.starting.remove(at)? } catch { _ => return }
+        for w in held.waiting { gone.no().tell(mut h, w.0) }
+        return
+    }
+    if branch != "" {
+        let note = claude_line(id, "{\"type\":\"_note\",\"text\":${daemon.quoted(words.worktree_notes.remade(name, branch))}}")
+        let to = [v.0 for v in h.watching(id) if v.1]
+        for c in conns { if !to.contains(c) { to.push(c) } }
+        for conn in to { h.send_line(conn, note.clone()) }
+    }
+    let runs = if h.chats.at(id) is .Some(i) { h.chats.all[i].runs() } else { true }
+    if !runs { if daemon.bots.fetch_memory(mut h, id) { h.after(.Chats, "memory 0 $id", MEMORY_MS); return } }
+    memory_here(mut h, id)
+}
+
+/// Its Bot's memory has come, or can't: what's been said to it since is said.
+pub fn memory_here(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(at) = h.chats.starting.find_index(|r| r.chat == id) else { return }
+    if h.chats.starting[at].cwd != "" { return }
+    h.cancel(.Chats, "memory 0 $id")
+    let .Some(held) = h.chats.starting.try_remove(at) else { return }
+    let Starting { waiting: asked, .. } = move held
+    // (one that's hung up isn't answered, so it says it again when it's back: said now, it would be with nobody told)
+    let waiting = [w.clone() for w in asked if h.conns.any(|c| c.id == w.0.conn)]
+    // (looked at once more: its folder may be a new one)
+    if h.chats.sighting.find_index(|l| l.chat == id) is .Some(n) {
+        for w in waiting { h.chats.sighting[n].waiting.push(w.clone()) }
+        h.chats.sighting[n].waited = true
+        return
+    }
+    look_at(mut h, Looking { chat: id.clone(), waited: true, waiting: move waiting })
+}

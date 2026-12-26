@@ -1,0 +1,392 @@
+/// Prose drawn: one node with everything flat on it, and one more for each block that scrolls inside itself.
+namespace kit.text
+
+/// A stretch shaded under the words: what's selected, what was found.
+@derive(Copy)
+pub struct Mark { pub from: Place, pub to: Place, pub color: ui.Color }
+
+/// A picture's place: the caller draws it there, over the prose.
+pub struct Shown { pub url: str, pub alt: str, pub block: u64, pub at: ui.Rect, pub known: bool }
+
+/// How far a drawing goes: what's outside it isn't drawn.
+@derive(Copy)
+struct Sight { top: f32, bottom: f32, left: f32 = -100000.0, right: f32 = 1000000.0, on: Option<ui.Color> = .None }
+
+/// A colour with some see-through in it as it comes out on what it's drawn on, mixed as a browser would.
+fn flat(c: ui.Color, s: Sight) -> ui.Color { if c.a >= 1.0 || c.a <= 0.0 { return c }; if s.on is .Some(g) { look.mix(g, c.with_alpha(1.0), c.a) } else { c } }
+
+/// One text in one look at a place, its letters standing on `base`.
+fn letters_at<Msg>(mut v: ui.View<Msg>, l: look.Look, said: str, x: f32, base: f32, w: f32, size: f32, face: u8, color: ui.Color, rough: bool) {
+    let h = std.f32.ceil(size * l.text * 1.5)
+    let at = ui.Rect.new(x, base - l.ruler.drop(size * l.text, face) - h / 2.0, if rough { w * 1.3 + size * 3.0 } else { w + 2.0 }, h)
+    let _ = v.paint_text(said, ui.PaintText { at, color, font: l.font(size, face) })
+}
+
+fn fill<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32 = 0.0) {
+    if w > 0.0 && h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: color, radius }) }
+}
+
+/// What's behind the letters of a laid text: code's shade, marks, lines under and through.
+fn ground<Msg>(mut v: ui.View<Msg>, r: Rich, d: Laid, l: look.Look, ox: f32, oy: f32, s: Sight, shades: Vec<(u64, u64, ui.Color)>) {
+    if d.lines.len() == 0 { return }
+    let i = d.line_at(s.top - oy)
+    while i < d.lines.len() && oy + d.lines[i].y < s.bottom {
+        let n = d.lines[i]
+        let (a, b) = d.pieces_of(i)
+        for k in a..b {
+            let p = d.pieces[k]
+            let st = r.runs[p.run.to_u64()].style
+            if st.bg is .Some(c) && st.atom == 0.0 { fill(mut v, ox + p.x, oy + n.y, p.w, n.h, flat(c, s)) }
+        }
+        i += 1
+    }
+    for (from, to, color) in shades { for box in d.boxes(r, l, from, to) { if oy + box.y < s.bottom && oy + box.bottom() > s.top { fill(mut v, ox + box.x, oy + box.y, box.w, box.h, color) } } }
+    i = d.line_at(s.top - oy)
+    while i < d.lines.len() && oy + d.lines[i].y < s.bottom {
+        let n = d.lines[i]
+        let (a, b) = d.pieces_of(i)
+        for k in a..b {
+            let p = d.pieces[k]
+            let st = r.runs[p.run.to_u64()].style
+            if st.atom > 0.0 { continue }
+            let right = std.num.min<f32>(p.x + p.w, n.x + n.w)
+            let size = st.size * l.text
+            if st.under {
+                let (x, y) = (ox + p.x, std.f32.round((oy + n.y + n.base + size * 0.17) * 2.0) / 2.0)
+                let c = flat(st.line ?? st.color, s)
+                if !st.wave { fill(mut v, x, y, right - p.x, 1.0, c) } else {
+                    let at: f32 = 0.0
+                    while at < right - p.x { fill(mut v, x + at, y + (if (at / 2.0).to_u64() % 2 == 0 { 0.0 } else { 1.0 }), std.num.min<f32>(2.0, right - p.x - at), 1.0, c); at += 2.0 }
+                }
+            }
+            if st.strike { fill(mut v, ox + p.x, std.f32.round((oy + n.y + n.base - size * 0.27) * 2.0) / 2.0, right - p.x, 1.0, flat(st.color, s)) }
+        }
+        i += 1
+    }
+}
+
+/// The letters themselves.
+fn write_out<Msg>(mut v: ui.View<Msg>, r: Rich, d: Laid, l: look.Look, ox: f32, oy: f32, s: Sight) {
+    if d.lines.len() == 0 { return }
+    let i = d.line_at(s.top - oy)
+    while i < d.lines.len() && oy + d.lines[i].y < s.bottom {
+        let n = d.lines[i]
+        let (a, b) = d.pieces_of(i)
+        for k in a..b {
+            let p = d.pieces[k]
+            if ox + p.x > s.right || ox + p.x + p.w < s.left { continue }
+            let st = r.runs[p.run.to_u64()].style
+            if st.atom > 0.0 { continue }
+            let said = r.text[p.from.to_u64()..p.to.to_u64()]
+            if blank(said) { continue }
+            // (a logo stands in the middle of the capitals, not on their line)
+            let base = if st.face == look.ICONS { oy + n.y + n.base - st.size * l.text * 0.4 + l.ruler.drop(st.size * l.text, look.ICONS) } else { oy + n.y + n.base }
+            letters_at(mut v, l, said, ox + p.x, base, p.w, st.size, st.face, flat(st.color, s), p.rough)
+        }
+        i += 1
+    }
+}
+
+fn blank(s: str) -> bool { for i in 0..s.len { if s.byte(i) != 32 && s.byte(i) != 9 { return false } }; true }
+
+/// Draws a laid text on the open group at `x`, `y`, with stretches of it shaded. Call before the group has a child. Only the
+/// lines between `top` and `bottom` (of the group) are.
+pub fn Laid.paint<Msg>(d: Laid, r: Rich, mut v: ui.View<Msg>, l: look.Look, x: f32, y: f32, top: f32, bottom: f32, shades: Vec<(u64, u64, ui.Color)>) {
+    let s = Sight { top, bottom }
+    ground(mut v, r, d, l, x, y, s, shades)
+    write_out(mut v, r, d, l, x, y, s)
+}
+
+/// Draws a prose as one box its own size. Only what's between `top` and `bottom` of it is. `over` is what the pointer is on
+/// (`Prose.hit`). Pictures are the caller's: `Prose.pictures`.
+pub fn Prose.draw<Msg>(p: Prose, mut v: ui.View<Msg>, key: str, l: look.Look, paper: Paper, marks: Vec<Mark>, top: f32, bottom: f32, over: Hit = .Nothing) {
+    let em = paper.size * l.text / EM
+    v.stack(key, ui.Box.fixed(p.w, p.h)) { mut v =>
+        let first = p.block_at(top)
+        let s = Sight { top, bottom, on: .Some(paper.ground(l)) }
+        let i = first
+        while i < p.blocks.len() && p.blocks[i].y < bottom {
+            p.behind(i, mut v, l, em, paper, over)
+            if !scrolls(p.blocks[i]) { p.inside(i, mut v, l, em, paper, p.blocks[i].x, p.blocks[i].y, s, marks) }
+            if !scrolls(p.blocks[i]) && !(p.blocks[i].sort is .Table) { p.floating(i, mut v, l, em, paper, over, p.blocks[i].x, p.blocks[i].y) }
+            i += 1
+        }
+        i = first
+        while i < p.blocks.len() && p.blocks[i].y < bottom {
+            if scrolls(p.blocks[i]) { p.scrolled(i, mut v, l, em, paper, s, marks, over) }
+            else if p.blocks[i].sort is .Table { p.floating(i, mut v, l, em, paper, over, p.blocks[i].x, p.blocks[i].y) }
+            i += 1
+        }
+        p.tipped(mut v, l, over)
+    }
+}
+
+/// A box over the link the pointer's on, for its tip to be of.
+fn Prose.tipped<Msg>(p: Prose, mut v: ui.View<Msg>, l: look.Look, over: Hit) {
+    if over is .Link { block, link } {
+        if link == 0 || link.to_u64() > p.links.len() || block >= p.blocks.len() || p.links[link.to_u64() - 1].tip == "" { return }
+        let b = p.blocks[block]
+        for f in b.flows {
+            let from: u64 = 0
+            for i in 0..f.rich.runs.len() {
+                let start = if i == 0 { 0 } else { f.rich.runs[i - 1].to }
+                if f.rich.runs[i].style.link != link { continue }
+                let end = f.rich.runs[i].to
+                while i + 1 < f.rich.runs.len() && f.rich.runs[i + 1].style.link == link { i += 1; end = f.rich.runs[i].to }
+                let boxes = f.laid.boxes(f.rich, l, start, end)
+                if boxes.len() == 0 { return }
+                let (x, y) = (b.x + f.x + boxes[0].x - b.over_x, b.y + f.y + boxes[0].y - b.over_y)
+                v.stack("tipped", ui.Box { w: .Fixed { pt: x + boxes[0].w }, h: .Fixed { pt: y + boxes[0].h }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                    v.stack("link ${link}", ui.Box.fixed(boxes[0].w, boxes[0].h)) { mut v => kit.tip_of(mut v, p.links[link.to_u64() - 1].tip) }
+                }
+                return
+            }
+            let _ = from
+        }
+    }
+}
+
+pub fn scrolls(b: Block) -> bool { (b.sort is .Code | .Table) && (b.inner_w > b.w + 0.5 || b.sort is .Code && b.inner_h > b.h + 0.5) }
+
+/// The block at `y`: the first above them all, the last below.
+pub fn Prose.block_at(p: Prose, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, p.blocks.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if p.blocks[mid].y <= y { lo = mid } else { hi = mid } }
+    lo
+}
+
+
+/// The row of a table at `y`, 0 above it and in anything else.
+fn Block.row_at(b: Block, y: f32) -> u64 {
+    let (lo, hi): (u64, u64) = (0, b.rows.len())
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if b.rows[mid] <= y { lo = mid } else { hi = mid } }
+    lo
+}
+
+/// A quote's bars, a list's mark, a box's fill: what a block has round its words.
+fn Prose.behind<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: f32, paper: Paper, over: Hit) {
+    let b = p.blocks[i]
+    let ink = l.c.view_fg_color
+    for k in 0..b.bars.len() { fill(mut v, b.bars[k], b.y, 3.0 * em, b.h + (if k < b.on.to_u64() { b.gap } else { 0.0 }), paper.on(l, ink, 0.25 * paper.fade)) }
+    if b.task > 0 {
+        let side = 10.5 * em
+        let y = b.y + 4.8 * em
+        let done = b.task == 2
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.mark_x, y, side, side), fill: if done { l.c.accent_bg_color } else { ui.Color.clear() }, radius: 3.0 * em, border_w: 1.0, border_color: l.c.accent_bg_color })
+        if done { letters_at(mut v, l, look.Icon.ObjectSelect.glyph(), b.mark_x + side * 0.17, y + side / 2.0 + l.ruler.drop(side * 0.66, look.ICONS), side, side * 0.66 / l.text, look.ICONS, l.c.accent_fg_color, false) }
+    } else if b.mark != "" {
+        let bullet = !(b.mark.byte(0) >= 48 && b.mark.byte(0) <= 57)
+        let base: f32 = if b.flows.len() > 0 && b.flows[0].laid.lines.len() > 0 { b.flows[0].laid.lines[0].base } else { 13.0 * em }
+        let c = if b.bars.len() > 0 { ink.scale_alpha(0.85) } else { ink }
+        let face = if bullet { look.SANS_BOLD } else if paper.reply { look.REPLY } else { look.SANS }
+        letters_at(mut v, l, b.mark.trim(), b.mark_x, b.y + (if b.flows.len() > 0 { b.flows[0].y } else { 0.0 }) + base, 40.0, paper.size, face, paper.on(l, c, (if bullet { 0.7 } else { 1.0 }) * paper.fade), false)
+    }
+    match b.sort {
+        .Code => fill(mut v, b.x, b.y, b.w, b.h, shade(l, paper), RADIUS * em)
+        .Rule => fill(mut v, b.x, b.y, b.w, b.h, paper.on(l, l.c.borders))
+        .Table => {
+            let w = std.num.min<f32>(b.w, b.inner_w)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b.x, b.y, w, b.inner_h), fill: l.field ?? ui.Color.clear(), radius: RADIUS * em, border_w: 1.0, border_color: l.seam(l.field ?? paper.ground(l)) })
+        }
+        _ => {}
+    }
+    let _ = over
+}
+
+const RADIUS: f32 = 6.0
+
+/// A block's own words, its corner at `x`, `y`.
+fn Prose.inside<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: f32, paper: Paper, x: f32, y: f32, s: Sight, marks: Vec<Mark>) {
+    let b = p.blocks[i]
+    if b.sort is .Table && b.rows.len() > 1 {
+        let ink = l.c.view_fg_color
+        // The head's shade keeps inside the frame's round corners.
+        let (w, h, r) = (b.inner_w - 2.0, b.rows[1] - b.rows[0] - 1.0, 5.0 * em)
+        let k: f32 = 0.0
+        while k < r {
+            let d = r - k - 0.5
+            let in_ = r - std.f32.sqrt(std.num.max<f32>(r * r - d * d, 0.0))
+            fill(mut v, x + 1.0 + in_, y + 1.0 + k, w - in_ * 2.0, std.num.min<f32>(1.0, r - k), paper.on(l, ink, 0.05))
+            k += 1.0
+        }
+        fill(mut v, x + 1.0, y + 1.0 + r, w, h - r, paper.on(l, ink, 0.05))
+        for n in std.num.max<u64>(b.row_at(s.top - y), 1)..b.rows.len() - 1 {
+            let at = y + b.rows[n] - 1.0
+            if at >= s.bottom { break }
+            if at > s.top - 1.0 { fill(mut v, x + 1.0, at, w, 1.0, if n == 1 { l.seam(paper.on(l, ink, 0.05)) } else { l.seam(l.field ?? paper.ground(l), 0.5) }) }
+        }
+    }
+    if b.bands.len() > 0 && b.flows.len() > 0 {
+        let d = b.flows[0].laid
+        let w = std.num.max<f32>(b.inner_w, b.w)
+        let k: u64 = 0
+        let n = if d.lines.len() == 0 { 0 } else { d.line_at(s.top - y - b.flows[0].y) }
+        while n < d.lines.len() && y + b.flows[0].y + d.lines[n].y < s.bottom {
+            while k + 1 < b.bands.len() && d.lines[n].from.to_u64() >= b.bands[k].0 { k += 1 }
+            if d.lines[n].from.to_u64() < b.bands[k].0 { fill(mut v, x, y + b.flows[0].y + d.lines[n].y, w, d.lines[n].h, flat(b.bands[k].1, s)) }
+            n += 1
+        }
+    }
+    let shades: Vec<(u64, u64, ui.Color)> = []
+    for q in b.row_at(s.top - y) * b.cols.len()..b.flows.len() {
+        let f = b.flows[q]
+        if y + f.y > s.bottom { break }
+        if y + f.y + f.laid.h < s.top { continue }
+        shades.clear()
+        for m in marks { if within(m, i, f) is .Some((from, to)) { shades.push((from, to, m.color)) } }
+        ground(mut v, f.rich, f.laid, l, x + f.x, y + f.y, s, shades)
+        for n in (if f.laid.lines.len() == 0 { 0 } else { f.laid.line_at(s.top - y - f.y) })..f.laid.lines.len() {
+            if y + f.y + f.laid.lines[n].y >= s.bottom { break }
+            // The tags in it: a pull request's.
+            let (from, to) = f.laid.pieces_of(n)
+            for k in from..to {
+                let q = f.laid.pieces[k]
+                let st = f.rich.runs[q.run.to_u64()].style
+                if st.atom == 0.0 || st.link > 0 && p.links[st.link.to_u64() - 1].picture { continue }
+                pill(mut v, l, paper, f.rich.text[q.from.to_u64()..q.to.to_u64()], st, x + f.x + q.x, y + f.y + f.laid.lines[n].y, f.laid.lines[n])
+            }
+        }
+        write_out(mut v, f.rich, f.laid, l, x + f.x, y + f.y, s)
+    }
+}
+
+/// The part of a mark that's in one text of block `i`, in its own bytes.
+fn within(m: Mark, i: u64, f: Flow) -> Option<(u64, u64)> {
+    let (a, b) = (m.from.block.to_u64(), m.to.block.to_u64())
+    if i < a || i > b { return .None }
+    let n = f.rich.text.len
+    let from = if i > a || m.from.at.to_u64() <= f.start { 0 } else { m.from.at.to_u64() - f.start }
+    let to = if i < b { n } else if m.to.at.to_u64() <= f.start { 0 } else { std.num.min<u64>(m.to.at.to_u64() - f.start, n) }
+    // (an empty line in the middle of what's selected is a sliver)
+    if from < to || n == 0 && i > a && i < b { .Some((from, std.num.max<u64>(to, 0))) } else { .None }
+}
+
+fn pill<Msg>(mut v: ui.View<Msg>, l: look.Look, paper: Paper, said: str, st: Style, x: f32, y: f32, line: Line) {
+    let size = st.size
+    let logo = std.f32.round(size * 0.86)
+    let h = std.num.min<f32>(std.f32.round(size * 1.3) * l.text, line.h)
+    let mid = y + line.h / 2.0
+    fill(mut v, x + l.text, mid - h / 2.0, (st.atom - 2.0) * l.text, h, look.mix(paper.ground(l), st.color, if st.bg is .Some(c) { c.a } else { 0.16 }), 4.0 * l.text)
+    letters_at(mut v, l, look.Icon.LinksMerge.glyph(), x + 4.0 * l.text, mid + l.ruler.drop(logo * l.text, look.ICONS), logo * l.text, logo, look.ICONS, st.color, false)
+    letters_at(mut v, l, said, x + (4.0 + logo + 3.0) * l.text, y + line.base, (st.atom - logo - 9.0) * l.text, size, look.SANS, st.color, false)
+    if st.strike { fill(mut v, x + (4.0 + logo + 3.0) * l.text, std.f32.round((y + line.base - size * l.text * 0.27) * 2.0) / 2.0, (st.atom - logo - 11.0) * l.text, 1.0, st.color) }
+}
+
+/// Whether code's first line runs under its corner: then the corner only shows while it's pointed at.
+fn under_corner(b: Block, em: f32, l: look.Look, paper: Paper) -> bool {
+    if b.clear > 0.0 || b.flows.len() == 0 || b.flows[0].laid.lines.len() == 0 { return false }
+    b.flows[0].x + b.flows[0].laid.lines[0].w - b.over_x > b.w - corner_w(b, em, l, paper) || b.over_y > 0.0
+}
+
+fn corner_w(b: Block, em: f32, l: look.Look, paper: Paper) -> f32 { 26.0 * em + (if b.name == "" || paper.nameless { 0.0 } else { l.wide(b.name, 11.0 * em / l.text, look.MONO) + 6.0 * em }) + 14.0 * em }
+
+/// Whether the pointer is over a block, whatever it's on in it.
+fn Hit.on(h: Hit, i: u64) -> bool {
+    match h { .Copy { block } => block == i, .Turn { block } => block == i, .Words { block } => block == i, .Slide { block, .. } => block == i, .Link { block, .. } => block == i, _ => false }
+}
+
+/// What floats over a block: code's language and Copy, a table's wrap button.
+fn Prose.floating<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: f32, paper: Paper, over: Hit, bx: f32, by: f32) {
+    let b = p.blocks[i]
+    if b.sort is .Code {
+        let hides = under_corner(b, em, l, paper)
+        if hides && !over.on(i) && !l.touch { return }
+        let dim = paper.on(l, l.c.view_fg_color, 0.55)
+        let w = corner_w(b, em, l, paper)
+        let right = bx + b.w
+        if hides {
+            let ground = shade(l, paper)
+            let feather = 14.0 * em
+            for k in 0..7 { fill(mut v, right - w + feather * k.to_f32() / 7.0, by + 1.0, feather / 7.0, 24.0 * em, ground.with_alpha((k.to_f32() + 1.0) / 8.0)) }
+            fill(mut v, right - w + feather, by + 1.0, w - feather - 3.0 * em, 24.0 * em, ground)
+            fill(mut v, right - 3.0 * em, by + 6.0 * em, 3.0 * em, 19.0 * em, ground)
+        }
+        let mid = by + 15.0 * em
+        let icon = 16.0 * em
+        letters_at(mut v, l, look.Icon.EditCopy.glyph(), right - 6.0 * em - icon, mid + l.ruler.drop(icon, look.ICONS), icon, icon / l.text, look.ICONS, if over is .Copy { block: i } { paper.on(l, l.c.view_fg_color) } else { dim }, false)
+        if b.name != "" && !paper.nameless {
+            let size = 11.0 * em / l.text
+            letters_at(mut v, l, b.name, right - w + 18.0 * em, mid + l.ruler.drop(size * l.text, look.MONO), w, size, look.MONO, dim, false)
+        }
+    }
+    if b.sort is .Table && (over.on(i) || b.turned || l.touch) {
+        let side = 24.0 * em
+        let (x, y) = (bx + std.num.min<f32>(b.w, b.inner_w) - side - 5.0 * em, by + 5.0 * em)
+        let ground = paper.on(l, l.c.view_fg_color, if over is .Turn { block: i } { 0.12 } else { 0.0 })
+        // (a box of its own: over the head's words, and what its tip is of)
+        v.stack_at("turn", i, ui.Box { w: .Fixed { pt: x + side }, h: .Fixed { pt: y + side }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+            v.stack("round", ui.Box.fixed(side, side)) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, side, side), fill: ground, radius: side / 2.0, border_w: 1.0, border_color: paper.on(l, l.c.borders) })
+                let icon = 12.0 * em
+                letters_at(mut v, l, look.Icon.Wrap.glyph(), (side - icon) / 2.0, side / 2.0 + l.ruler.drop(icon, look.ICONS), icon, icon / l.text, look.ICONS, if b.turned != paper.whole { l.c.accent_color } else { paper.on(l, l.c.view_fg_color, 0.6) }, false)
+            }
+            kit.tip_of(mut v, if b.turned != paper.whole { words.code_view.wrap_table() } else { words.code_view.unwrap_table() })
+        }
+    }
+}
+
+/// A block that scrolls inside itself, cut at its edges.
+fn Prose.scrolled<Msg>(p: Prose, i: u64, mut v: ui.View<Msg>, l: look.Look, em: f32, paper: Paper, s: Sight, marks: Vec<Mark>, over: Hit) {
+    let b = p.blocks[i]
+    let edge: f32 = if b.sort is .Table { 1.0 } else { 0.0 }
+    let rail = b.inner_w > b.w + 0.5
+    let (w, h) = (b.w - edge * 2.0, if b.sort is .Table { b.inner_h } else { b.h })
+    let cut = v.style(ui.Style { clip_children: true, radius: RADIUS * em })
+    let pad = ui.Insets { left: b.x + edge, top: b.y, right: 0.0, bottom: 0.0, specified: true }
+    v.stack_at("in", i, ui.Box { w: .Fixed { pt: b.x + edge + w }, h: .Fixed { pt: b.y + b.h }, pad }) { mut v =>
+        v.stack("cut", ui.Box { style: cut, w: .Fixed { pt: w - b.clear }, h: .Fixed { pt: h } }) { mut v =>
+            let inner = Sight { top: std.num.max<f32>(s.top - b.y, 0.0), bottom: std.num.min<f32>(s.bottom - b.y, h), left: 0.0, right: w, on: .Some(if b.sort is .Code { shade(l, paper) } else { paper.ground(l) }) }
+            p.inside(i, mut v, l, em, paper, -b.over_x - edge, -b.over_y, inner, marks)
+        }
+        if rail && (over.on(i) || l.touch) {
+            v.stack("rail", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: b.h } }) { mut v =>
+                let (x, long) = thumb(b.over_x, b.w, b.inner_w)
+                fill(mut v, x + 3.0, b.h - 7.0, std.num.max<f32>(long - 6.0, 8.0), 4.0, look.mix(shade(l, paper), l.c.view_fg_color, if over is .Slide { block: i, across: true } { 0.45 } else { 0.25 }), 2.0)
+            }
+        }
+        if b.sort is .Code && b.inner_h > b.h + 0.5 && (over.on(i) || l.touch) {
+            v.stack("side", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: b.h } }) { mut v =>
+                let (y, long) = thumb(b.over_y, b.h, b.inner_h)
+                fill(mut v, w - 7.0, y + 3.0, 4.0, std.num.max<f32>(long - 6.0, 8.0), look.mix(shade(l, paper), l.c.view_fg_color, if over is .Slide { block: i, across: false } { 0.45 } else { 0.25 }), 2.0)
+            }
+        }
+        // Over what scrolls: the corner again, which the letters would cover.
+        if b.sort is .Code | .Table { v.stack("top", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: b.h }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v => p.floating(i, mut v, l, em, paper, over, -edge, 0.0) } }
+    }
+}
+
+/// Where a scrollbar's thumb is, and how long.
+pub fn thumb(at: f32, view: f32, all: f32) -> (f32, f32) {
+    let long = std.num.min<f32>(std.num.max<f32>(view * view / std.num.max<f32>(all, 1.0), 24.0), view)
+    let most = std.num.max<f32>(all - view, 0.001)
+    (std.num.clamp<f32>(at / most, 0.0, 1.0) * (view - long), long)
+}
+
+/// The pictures between `top` and `bottom`, for the caller to draw where they go.
+pub fn Prose.pictures(p: Prose, top: f32, bottom: f32) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    let i = p.block_at(top)
+    while i < p.blocks.len() && p.blocks[i].y < bottom {
+        let b = p.blocks[i]
+        if b.sort is .Picture {
+            let lead = if b.flows.len() > 0 && b.flows[0].rich.text != "" { b.flows[0].laid.h + 4.0 } else { 0.0 }
+            out.push(Shown { url: b.name.clone(), alt: b.alt.clone(), block: i, at: ui.Rect.new(b.x, b.y + lead, b.shown.w, b.shown.h), known: b.size.w > 0.0 })
+        } else if b.sort is .Table {
+            for f in b.flows {
+                for n in 0..f.laid.lines.len() {
+                    let (from, to) = f.laid.pieces_of(n)
+                    for k in from..to {
+                        let q = f.laid.pieces[k]
+                        let st = f.rich.runs[q.run.to_u64()].style
+                        if st.atom == 0.0 || st.link == 0 || !p.links[st.link.to_u64() - 1].picture { continue }
+                        let line = f.laid.lines[n]
+                        let tall = std.num.min<f32>(st.tall * 1.0, line.h)
+                        out.push(Shown { url: p.links[st.link.to_u64() - 1].url.clone(), alt: f.rich.text[q.from.to_u64()..q.to.to_u64()].clone(), block: i, at: ui.Rect.new(b.x + f.x + q.x - b.over_x, b.y + f.y + line.y + (line.h - tall) / 2.0, q.w, tall), known: st.tall > EM })
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    out
+}

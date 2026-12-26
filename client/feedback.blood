@@ -1,0 +1,302 @@
+/// Send Feedback: the note being written, its pictures of the window with what's marked on them, and what's saved till a host has
+/// filed it. Nothing here goes anywhere by itself: `Unfiled.body` is what a host is asked, by the area that keeps these.
+namespace client
+
+/// A host takes this many pictures with a note, and marks on each.
+pub const SHOTS_MOST: u64 = 4
+pub const MARKS_MOST: u64 = 20
+/// What a note may say in an issue, in bytes: the host cuts what's longer, and its own lines come under it.
+const SAID_MOST: u64 = 58000
+/// Of that, the words in the marked regions.
+const MARKED_MOST: u64 = 20000
+
+/// Words that were on screen in a picture: where, in its pixels, and in which part of the window.
+pub struct Seen { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub text: str, pub part: str = "" }
+
+/// A region marked on a picture, in its pixels.
+@derive(Copy, Eq, Show)
+pub struct Mark { pub x: i64, pub y: i64, pub w: i64, pub h: i64 }
+
+pub struct Shot {
+    /// Its number among all taken: what its picture's kept under.
+    pub n: u64
+    /// The PNG, base64.
+    pub png: str
+    pub w: i64
+    pub h: i64
+    pub seen: Vec<Seen> = []
+    pub marks: Vec<Mark> = []
+}
+
+pub struct Note {
+    pub text: str = ""
+    pub shots: Vec<Shot> = []
+    /// Attach open chat transcripts: off for every new note.
+    pub transcripts: bool = false
+}
+
+pub fn Note.can_save(n: Note) -> bool { n.text.trim() != "" || n.shots.len() > 0 }
+
+/// The words in a region, line by line: those whose middle runs through it.
+pub fn Shot.words_in(s: Shot, m: Mark) -> Vec<str> {
+    let (x, y, w, h) = (m.x.to_f32(), m.y.to_f32(), m.w.to_f32(), m.h.to_f32())
+    let out: Vec<str> = []
+    // Where the last piece was: pieces side by side at one height are one line.
+    let right: f32 = 0.0
+    let mid: f32 = -1.0
+    for t in s.seen {
+        let at = t.y + t.h / 2.0
+        if at < y || at > y + h || t.x >= x + w || t.x + t.w <= x { continue }
+        let n = out.len()
+        if n > 0 && std.f32.abs(at - mid) < t.h * 0.35 && t.x >= right - 2.0 && t.x - right < t.h {
+            if t.x - right > 1.5 && !out[n - 1].ends_with(" ") && !t.text.starts_with(" ") { out[n - 1].push(" ") }
+            out[n - 1].push(t.text)
+        } else { out.push(t.text.clone()) }
+        right = t.x + t.w
+        mid = at
+    }
+    out
+}
+
+/// Adds what was dragged over, from one corner to the other, in points `scale` pixels wide. One 4 pixels or less either way is none.
+pub fn Shot.mark(mut s: Shot, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
+    let (w, h) = (s.w.to_f32(), s.h.to_f32())
+    let a = std.f32.round(std.num.clamp<f32>(std.num.min<f32>(x0, x1), 0.0, w)).to_i64()
+    let b = std.f32.round(std.num.clamp<f32>(std.num.min<f32>(y0, y1), 0.0, h)).to_i64()
+    let c = std.f32.round(std.num.clamp<f32>(std.num.max<f32>(x0, x1), 0.0, w)).to_i64()
+    let d = std.f32.round(std.num.clamp<f32>(std.num.max<f32>(y0, y1), 0.0, h)).to_i64()
+    if c - a <= 4 || d - b <= 4 || s.marks.len() >= MARKS_MOST { return false }
+    s.marks.push(Mark { x: a, y: b, w: c - a, h: d - b })
+    true
+}
+
+/// Takes away the newest region that point is in.
+pub fn Shot.unmark(mut s: Shot, x: f32, y: f32) -> bool {
+    let i = s.marks.len()
+    while i > 0 {
+        i -= 1
+        let m = s.marks[i]
+        if x < m.x.to_f32() || y < m.y.to_f32() || x > (m.x + m.w).to_f32() || y > (m.y + m.h).to_f32() { continue }
+        let _ = s.marks.try_remove(i)
+        return true
+    }
+    false
+}
+
+// ---- over a quit
+
+/// The note but for its pictures, which are kept apart: they're large, and change seldom.
+pub fn Note.kept(n: Note) -> str { "{\"text\":${quoted(n.text)},\"transcripts\":${n.transcripts}}" }
+
+pub fn shots_kept(shots: Vec<Shot>) -> str {
+    let o = std.text.Builder.new()
+    o.push_str("{\"shots\":[")
+    for i in 0..shots.len() {
+        let s = shots[i]
+        if i > 0 { o.push_str(",") }
+        o.push_str("{\"w\":${s.w},\"h\":${s.h},\"marks\":[")
+        for k in 0..s.marks.len() { if k > 0 { o.push_str(",") }; o.push_str(s.marks[k].written()) }
+        o.push_str("],\"seen\":[")
+        for k in 0..s.seen.len() {
+            let t = s.seen[k]
+            if k > 0 { o.push_str(",") }
+            o.push_str("{\"x\":${t.x},\"y\":${t.y},\"w\":${t.w},\"h\":${t.h},\"part\":${quoted(t.part)},\"text\":${quoted(t.text)}}")
+        }
+        o.push_str("],\"png\":\"")
+        o.push_str(s.png)
+        o.push_str("\"}")
+    }
+    o.push_str("]}")
+    o.finish()
+}
+
+fn Mark.written(m: Mark) -> str { "[${m.x},${m.y},${m.w},${m.h}]" }
+
+fn whole(c: std.json.Cursor) -> i64 { try { c.as_f64()?.to_i64() } catch { _ => 0 } }
+
+pub fn Note.back(text: str) -> Note {
+    let c = std.json.Cursor.new(text)
+    Note { text: text_at(c, "text"), transcripts: flag_at(c, "transcripts") }
+}
+
+/// The pictures kept, numbered from `from`.
+pub fn shots_back(text: str, from: u64) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    let .Some(list) = node_at(std.json.Cursor.new(text), "shots") else { return out }
+    let items = list
+    while next_of(mut items) is .Some(x) {
+        let s = Shot { n: from + out.len(), png: text_at(x, "png"), w: num_at(x, "w").to_i64(), h: num_at(x, "h").to_i64() }
+        if s.png == "" || s.w <= 0 || s.h <= 0 { continue }
+        if node_at(x, "marks") is .Some(ms) {
+            let each = ms
+            while next_of(mut each) is .Some(m) {
+                let n: Vec<i64> = []
+                let four = m
+                while next_of(mut four) is .Some(v) { n.push(whole(v)) }
+                if n.len() == 4 { s.marks.push(Mark { x: n[0], y: n[1], w: n[2], h: n[3] }) }
+            }
+        }
+        if node_at(x, "seen") is .Some(ts) {
+            let each = ts
+            while next_of(mut each) is .Some(t) {
+                s.seen.push(Seen { x: num_at(t, "x").to_f32(), y: num_at(t, "y").to_f32(), w: num_at(t, "w").to_f32(), h: num_at(t, "h").to_f32(), text: text_at(t, "text"), part: text_at(t, "part") })
+            }
+        }
+        out.push(move s)
+    }
+    out
+}
+
+// ---- what's sent
+
+fn ticks_in(text: str) -> u64 {
+    let most: u64 = 0
+    let run: u64 = 0
+    for i in 0..text.len { if text.byte(i) == 96 { run += 1; most = std.num.max<u64>(most, run) } else { run = 0 } }
+    most
+}
+
+/// In a code fence, where GitHub links and pings nothing.
+fn fenced(text: str) -> str {
+    let f = "`".repeat(std.num.max<u64>(ticks_in(text) + 1, 3))
+    "${f}text\n${text.trim_end()}\n${f}"
+}
+
+/// What the note says as it's sent: its words, the words in each marked region, and the transcripts asked for (their name, and
+/// what they say), whose newest part is kept where there's no room for all.
+pub fn Note.said(n: Note, transcripts: Vec<(str, str)>) -> str {
+    let o = std.text.Builder.new()
+    let words = n.text.trim()
+    // (a host names the issue by its first line)
+    o.push_str(if words != "" { within(words, SAID_MOST, false) } else if n.shots.len() == 1 { "Feedback: 1 screen capture" } else { "Feedback: ${n.shots.len()} screen captures" })
+    let used = std.num.min<u64>(words.len, SAID_MOST)
+    let room = std.num.min<u64>(SAID_MOST - used, MARKED_MOST)
+    for i in 0..n.shots.len() {
+        for k in 0..n.shots[i].marks.len() {
+            let there = std.text.join(n.shots[i].words_in(n.shots[i].marks[k]), "\n")
+            let head = "\n\n### Region ${k + 1} of capture ${i + 1}\n\n"
+            if room < head.len + 40 { continue }
+            let body = if there.trim() == "" { "(no text in it)" } else { fenced(within(there, room - head.len - 40, false)) }
+            o.push_str(head)
+            o.push_str(body)
+            used += head.len + body.len
+            room -= std.num.min<u64>(room, head.len + body.len)
+        }
+    }
+    if n.transcripts && transcripts.len() > 0 {
+        let each = (SAID_MOST - std.num.min<u64>(SAID_MOST, used)) / transcripts.len()
+        for t in transcripts {
+            if t.1.trim() == "" || each < 400 { continue }
+            o.push_str("\n\nTranscript of ${t.0}:\n\n")
+            o.push_str(fenced(within(t.1, each - 200, true)))
+        }
+    }
+    o.finish()
+}
+
+/// The chats in sight, for "Attach open chat transcripts": each one's name with what it says.
+pub fn App.open_transcripts(a: App) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for t in a.talks {
+        if !t.shown || t.fed || t.tools { continue }
+        let title = ""
+        if a.host_at(t.host) is .Some(h) { for x in a.hosts[h].sessions { if x.id == t.chat { title = x.title.clone() } } }
+        out.push((if title == "" { words.report.the_chat() } else { title }, transcript_of(t.talk)))
+    }
+    out
+}
+
+pub fn App.has_open_chat(a: App) -> bool { a.talks.any(|t| t.shown && !t.fed && !t.tools) }
+
+/// A chat as text, for a transcript: who said what, and each call by its name and what it's for.
+pub fn transcript_of(t: Talk) -> str {
+    let o = std.text.Builder.new()
+    for i in 0..t.len() {
+        let p = t.piece(i)
+        match p.sort {
+            .User | .From | .Start => { o.push_str("## ${words.report.user()}\n\n"); o.push_str(p.text); o.push_str("\n\n") }
+            .Reply => { o.push_str("## ${words.report.claude()}\n\n"); o.push_str(p.text); o.push_str("\n\n") }
+            .Call => {
+                let c = t.calls[p.n]
+                o.push_str(words.report.tool_call(c.name))
+                let about = text_at(std.json.Cursor.new(c.input), "description")
+                if about != "" { o.push_str(" ${about}") }
+                o.push_str("\n")
+                if c.input != "" { o.push_str(within(c.input, 2000, false)); o.push_str("\n") }
+                if c.output.trim() != "" { o.push_str(within(c.output.trim(), 2000, false)); o.push_str("\n") }
+                o.push_str("\n")
+            }
+            .ApiError => { o.push_str(p.text); o.push_str("\n\n") }
+            _ => {}
+        }
+    }
+    o.finish()
+}
+
+/// A note saved, and not known to be filed.
+pub struct Unfiled {
+    /// What its host tells it from others by: asked again under it, it's filed once.
+    pub id: str
+    /// The host's request, whole.
+    pub body: str
+    /// The host it was given to: that one knows it again by its id.
+    pub host: str = ""
+    /// When it was saved, in seconds.
+    pub at: f64 = 0.0
+    /// When it's asked next, and how often it has been.
+    pub due: u64 = 0
+    pub tries: u64 = 0
+    pub going: bool = false
+}
+
+/// Tried again after a minute.
+pub const FILE_EVERY_MS: u64 = 60000
+/// What the shell says of a file it had no room to keep.
+pub const DISK_FULL: str = "the disk is full"
+
+/// Saves the note: `pictures` are its shots' PNGs with their marks drawn on, in their order.
+pub fn Note.to_file(n: Note, id: str, context: Vec<str>, transcripts: Vec<(str, str)>, pictures: Vec<str>) -> Unfiled {
+    let f = wire.Feedback { note: .Some(id.clone()), text: .Some(n.said(transcripts)), context: context.clone() }
+    for i in 0..n.shots.len() {
+        let s = n.shots[i]
+        f.captures.push(wire.FeedbackCapturesItem {
+            png: if i < pictures.len() && pictures[i] != "" { pictures[i].clone() } else { s.png.clone() }
+            width: s.w, height: s.h, regions: [m.written() for m in s.marks]
+        })
+    }
+    Unfiled { id: id.clone(), body: f.write() }
+}
+
+pub fn unfiled_kept(all: Vec<Unfiled>) -> str {
+    let o = std.text.Builder.new()
+    o.push_str("{\"notes\":[")
+    for i in 0..all.len() {
+        if i > 0 { o.push_str(",") }
+        o.push_str("{\"id\":${quoted(all[i].id)},\"host\":${quoted(all[i].host)},\"at\":${all[i].at.to_i64()},\"body\":")
+        o.push_str(all[i].body)
+        o.push_str("}")
+    }
+    o.push_str("]}")
+    o.finish()
+}
+
+pub fn unfiled_back(text: str) -> Vec<Unfiled> {
+    let out: Vec<Unfiled> = []
+    let .Some(list) = node_at(std.json.Cursor.new(text), "notes") else { return out }
+    let items = list
+    while next_of(mut items) is .Some(x) {
+        let id = text_at(x, "id")
+        if id == "" { continue }
+        if node_at(x, "body") is .Some(b) { out.push(Unfiled { id, body: raw_of(b), host: text_at(x, "host"), at: num_at(x, "at") }) }
+    }
+    out
+}
+
+/// What's said once a host has answered: "" for why where it's filed.
+pub fn filed_said(repo: str, why: str) -> str {
+    if why == "" { return words.feedback.filed(repo) }
+    let end = std.text.find_sub_in(why, 0, why.len, "\n") ?? why.len
+    let line = why[0..end].clone()
+    if line.trim() == "" { return words.feedback.not_filed(repo) }
+    words.feedback.not_filed_why(repo, within(line, 100, false))
+}

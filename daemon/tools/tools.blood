@@ -1,0 +1,144 @@
+/// The tools agents are given, browsers, terminals, phones and voice.
+namespace daemon.tools
+
+/// What it keeps.
+pub struct State {
+    /// The tools of each chat whose agent runs, as commands in its shell, and the servers run for them now.
+    pub shells: Vec<Shell> = []
+    /// Where a task's script finds `baudetask`; and the run folder there's to be used, "" for the usual one.
+    pub sdk: str = ""
+    run: str = ""
+    running: Vec<Running> = []
+    /// Lines out to Emission and Multiplex, whose they are, the panes that watch a browser.
+    told: Vec<Told> = []
+    browses: Vec<Browse> = []
+    terms: Vec<Terms> = []
+    watching: Vec<Watching> = []
+    /// When Emission's window was last started, in `h.mono`.
+    window_at: u64 = 0
+    /// Bots' browsers on phones, and what's out to them.
+    serving: Vec<Serving> = []
+    carried: Vec<Carried> = []
+    /// Task scripts' calls to this machine's MCP servers.
+    calls: Vec<McpOut> = []
+    /// Calls through Codex's voice, and its voices being asked for.
+    voices: Vec<VoiceTalk> = []
+    picks: Vec<VoicePick> = []
+    forwards: Vec<Forward> = []
+}
+
+/// What its jobs are given, and what they give back.
+pub enum Work { None, Browser { bot: str, name: str, lazy: bool }, Log { path: str }, PhoneNote { bot: str, note: str }, Pdf { who: daemon.Who, path: str, result: str }, McpServers { who: daemon.Who }, McpRun { name: str, project: str }, Shell { dir: str, fresh: bool, exe: str, wanted: Vec<str>, kept: Vec<str> }, Terms { run: str } }
+pub enum Got { None, Answer { who: daemon.Who, line: str, why: str }, McpRun { run: McpRun }, Browser { at: BrowserAt }, Log { last: str }, Shell { why: str }, Terms { at: TermsAt } }
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    sweep_shells()
+    h.tools.sdk = sdk_folder(h.checkout, h.dir)
+    let run = h.env("BAUDE_RUNTIME_DIR")
+    h.tools.run = if run == "" { "" } else { daemon.real(run) }
+}
+
+/// A request of its own (route.blood).
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    match m.op {
+        "emission" | "browser_open" | "emission_watch" | "emission_watch_say" => on_emission(mut h, who, m)
+        "emission_serve" => serve_phone(mut h, who, m.at())
+        "emission_answer" => phone_answered(mut h, who.conn, m.at())
+        "multiplex" => on_multiplex(mut h, who, m)
+        "mcp_servers" => { let _ = h.job("mcp", .Tools { work: .McpServers { who: who.clone() } }) }
+        "mcp_call" => on_mcp_call(mut h, who, m.at())
+        "voice_call" => on_voice_call(mut h, who, wire.VoiceCall.read(m.at()))
+        "voice_speak" => on_voice_speak(mut h, who, wire.VoiceSpeak.read(m.at()))
+        "voice_settings" => on_voice_settings(mut h, who, wire.VoiceSettings.read(m.at()))
+        _ => h.no_op(who, m.op)
+    }
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if tag == "told" { if heard(mut h, id, move ev) is .Some((call, got)) { told_to(mut h, call, id, got) }; return }
+    if tag == "watch" { watch_ev(mut h, id, move ev); return }
+    // (Emission's window: its output is its log's, so its pipe shuts at once, and it's nobody's to end)
+    if tag == "window" { return }
+    if tag == "mcp" { mcp_ev(mut h, id, move ev); return }
+    if tag.starts_with("forward-peer ") { peer_ev(mut h, number_of(tag), id, move ev); return }
+    if tag.starts_with("forward-codex ") { forward_codex(mut h, number_of(tag), id, move ev); return }
+    if tag == "voice" { voice_ev(mut h, id, move ev); return }
+    if tag == "voice-set" { voices_ev(mut h, id, move ev); return }
+    let run = tag.starts_with("browser-run ") || tag.starts_with("terms-run ")
+    if !run { shell_ev(mut h, id, tag, move ev); return }
+    let code: i64 = match ev { .Exit { code, .. } => code, .Failed(_) => 1, _ => return }
+    if tag.starts_with("browser-run ") { browser_ended(mut h, number_of(tag), id, code) } else { terms_ended(mut h, number_of(tag), id, code) }
+}
+
+fn told_to(mut h: daemon.Host, call: u64, stream: u64, got: Heard) needs { daemon.Here } {
+    if browsing(h, call) is .Some(_) { browser_heard(mut h, call, got) } else { term_heard(mut h, call, stream, got) }
+}
+
+/// The number a tag ends with.
+fn number_of(tag: str) -> u64 { try { std.text.parse_u64(tag[(daemon.place_of(tag, " ") ?? 0) + 1..tag.len])? } catch { _ => 0 } }
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    let .Job { got: came } = got else { return }
+    match came {
+        .None => {}
+        .Browser(at) => browser_found(mut h, number_of(tag), at)
+        .Shell(why) => shell_there(mut h, number_of(tag), why)
+        .Terms(at) => terms_found(mut h, number_of(tag), at)
+        .Log(last) => if tag.starts_with("terms-log ") { terms_failed(mut h, number_of(tag), last) } else { browse_over(mut h, number_of(tag), .Failed { why: "Emission couldn't start for this Bot here${if last == "" { "" } else { ": $last" }}" }) }
+        .Answer { who, line, why } => if why == "" { h.reply_line(who, line) } else { h.fail(who, why) }
+        .McpRun(run) => mcp_start(mut h, number_of(tag), run)
+    }
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    let n = number_of(tag)
+    if tag.starts_with("late ") { shell_late(mut h, n) }
+    else if tag.starts_with("told ") { if told_late(mut h, n) is .Some((call, got)) { told_to(mut h, call, n, got) } }
+    else if tag.starts_with("browser ") { browser_again(mut h, n) }
+    else if tag.starts_with("mcp ") { mcp_late(mut h, n) }
+    else if tag.starts_with("forward-look ") { forward_look(mut h, n) }
+    else if tag.starts_with("voice-") { voice_tick(mut h, tag, n) }
+    else if tag.starts_with("terms ") { find_terms(mut h, n) }
+    else if tag.starts_with("phone ") { if carried_out(mut h, tag[6..tag.len].clone()) is .Some(c) { h.fail(c.who, "the phone's browser didn't answer in time") } }
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away } {
+    match w {
+        .None => .None
+        .Browser { bot, name, lazy } => .Browser { at: browser_at(bot, name, lazy) }
+        .Log(path) => .Log { last: last_said(path) }
+        .Shell { dir, fresh, exe, wanted, kept } => .Shell { why: shell_made(dir, fresh, exe, wanted, kept) }
+        .Terms(run) => .Terms { at: terms_there(run) }
+        .PhoneNote { bot, note } => { keep_note(bot, note); .None }
+        .Pdf { who, path, result } => try { .Answer { who, line: "{\"op\":\"emission\",\"result\":${phone_pdf(path, result)?}}", why: "" } } catch { Fail { text } => .Answer { who, line: "", why: text } }
+        .McpServers(who) => try { .Answer { who, line: mcp_listed()?, why: "" } } catch { Fail { text } => .Answer { who, line: "", why: text } }
+        .McpRun { name, project } => .McpRun { run: mcp_run(name, project) }
+    }
+}
+
+/// A connection's gone.
+pub fn gone(mut h: daemon.Host, conn: u64) { watch_gone(mut h, conn); phone_gone(mut h, conn); voice_gone(mut h, conn) }
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {}
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [] }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> { [] }
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { false }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    voice_stopping(mut h)
+    for r in std.mem.take(mut h.tools.running) { h.end(r.child) }
+    for c in std.mem.take(mut h.tools.calls) { h.end(c.child) }
+    for s in std.mem.take(mut h.tools.shells) { if s.on != 0 { h.end(s.on) }; h.put(.Tree { path: s.dir.clone() }) }
+}

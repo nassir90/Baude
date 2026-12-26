@@ -1,0 +1,108 @@
+/// How a page's script is asked: in the page or a frame of it, and the ways a REPL's text can be read.
+namespace emission
+
+const EM_REF: str = "id = 'ref_' + (++n)"
+const FRAME_REF: str = "id = __fr + '.' + (++n)"
+const CROSS: str = "\u{2063}cross"
+const AT: str = "\u{2063}at"
+const IN: str = "\u{2063}in"
+const THREW: str = "\u{2063}threw"
+/// The last statements tried as the one whose value comes back.
+const REPL_SPLITS: u64 = 6
+
+/// Where a frame is on the page: a point of its own at x + sx × its x.
+@derive(Copy)
+pub struct Offset { pub x: f64 = 0.0, pub y: f64 = 0.0, pub sx: f64 = 1.0, pub sy: f64 = 1.0 }
+
+/// Something asked that can't be done, in the words Claude is told.
+pub struct Why { pub text: str }
+
+/// The frames work is done in, outermost first, none for the page: a ref's own (ref_5.3 is in ref_5's), else those named, one in another after " >> ".
+pub fn frame_parts(ref: str, frame: str) -> Vec<str> fails { Why } {
+    if ref != "" && !ref.contains(".") && frame.trim() != "" {
+        fail Why { text: "$ref is the page's own, not a frame's: a ref inside a frame is ref_N.M, as read_page and find give it (it needs no frame)" }
+    }
+    if ref != "" {
+        let at = std.text.rfind(ref, ".") ?? 0
+        return if at == 0 { [] } else { [ref[0..at].clone()] }
+    }
+    let out: Vec<str> = []
+    for p in std.text.split(frame, ">>") { let t = p.trim(); if t != "" { out.push(move t) } }
+    out
+}
+
+fn listed(parts: Vec<str>) -> str {
+    let o = "["
+    for i in 0..parts.len() { if i > 0 { o.push(",") }; o.push(wire.quoted(parts[i])) }
+    o.push("]")
+    o
+}
+
+/// Work for a frame, as the page's script finds it. `page`: only where it is, for the page's own code.
+fn in_frame(parts: Vec<str>, body: str, page: bool) -> str {
+    let s = FRAME_RUN.replace("__SPEC__", listed(parts)).replace("__ROOT__", "\"\"").replace("__PATHONLY__", if page { "true" } else { "false" })
+    let s = s.replace("__PAGE__", PAGE_JS.replace(EM_REF, FRAME_REF)).replace("__BODY__", if page { "" } else { body })
+    "$PAGE_JS$s"
+}
+
+fn another_site(origin: str) -> str { if origin != "" && origin != "null" { "from another site ($origin)" } else { "sandboxed (an origin of its own)" } }
+
+fn first_of(s: str) -> u8 { let t = s.trim_start(); if t == "" { 0 } else { t.byte(0) } }
+fn last_of(s: str) -> u8 { let t = s.trim_end(); if t == "" { 0 } else { t.byte(t.len - 1) } }
+fn has_byte(s: str, b: u8) -> bool { for i in 0..s.len { if s.byte(i) == b { return true } }; false }
+
+/// A REPL's text as bodies to try in turn: all of it one expression; from the last statement back, those before one and that one's value; all of it.
+pub fn repl_bodies(given: str) -> Vec<str> {
+    let text = given.trim()
+    while text.ends_with(";") { text = text[0..text.len - 1].trim_end() }
+    let n = text.len
+    let splits: Vec<u64> = []
+    let depth: i32 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        if c == '\'' || c == '"' || c == '`' {
+            let j = i + 1
+            while j < n && text.byte(j) != c { j += if text.byte(j) == '\\' { 2 } else { 1 } }
+            i = j + 1
+            continue
+        }
+        if std.text.matches_at(text, i, "//") { i = std.text.find_from(text, "\n", i) ?? n; continue }
+        if std.text.matches_at(text, i, "/*") { i = (try { std.text.find_from(text, "*/", i + 2)? + 2 } catch { _ => n }); continue }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        else if c == ')' || c == ']' || c == '}' { depth = std.num.max(depth - 1, 0); if c == '}' && depth == 0 { splits.push(i + 1) } }
+        else if c == ';' && depth == 0 { splits.push(i + 1) }
+        else if c == '\n' && depth == 0 {
+            let (a, b) = (last_of(text[0..i]), first_of(text[i..n]))
+            if a != 0 && b != 0 && !has_byte("+-*/%&|^.,?:=<>([{!~", a) && !has_byte("+-*/%&|^.,?:=<>)]}([`", b) { splits.push(i + 1) }
+        }
+        i += 1
+    }
+    let out: Vec<str> = ["return ($text\n);"]
+    let lasts: Vec<str> = []
+    for k in 0..splits.len() {
+        let at = std.num.min(splits[splits.len() - 1 - k], n)
+        let last = text[at..n].trim()
+        if last == "" || lasts.len() >= REPL_SPLITS || lasts.any(|x| x == last) { continue }
+        out.push("${text[0..at]}\nreturn ($last\n);")
+        lasts.push(move last)
+    }
+    out.push(move text)
+    out
+}
+
+/// The sites cookies are for, from the domains they're under.
+pub fn sites_of(domains: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in domains {
+        let at: u64 = 0
+        while at < d.len && d.byte(at) == '.' { at += 1 }
+        let parts = std.text.split(std.text.lower(d[at..d.len]), ".")
+        if parts.len() == 0 || parts[parts.len() - 1] == "" { continue }
+        let most: u64 = if parts.len() > 2 && parts[parts.len() - 2].len <= 3 { 3 } else { 2 }
+        let site = std.text.join(parts.view_of()[parts.len() - std.num.min(most, parts.len())..parts.len()].to_vec(), ".")
+        if !out.any(|x| x == site) { out.push(move site) }
+    }
+    out.sort()
+    out
+}

@@ -1,0 +1,124 @@
+/// What a screen reader reads of a window, in order: what Blood's own tree has, with the words it can't know of. Text kit.text paints
+/// (a chat's messages, a page's lines) is the row's it's painted in, and a button's words are its name also where a tip is described on it.
+namespace views
+
+pub struct Spoken { pub id: u64, pub role: u32, pub flags: u32, pub at: ui.Rect, pub name: str, pub value: str = "", words: str = "", x: f32 = 0.0, y: f32 = 0.0, h: f32 = 0.0 }
+
+/// `depth`: how many sheets are over the window; only the last one's there then.
+pub struct Reading { pub depth: u32 = 0, pub all: Vec<Spoken> = [] }
+
+const LIST_ITEM: u32 = 4
+const BUTTON: u32 = 7
+/// It's pressed where it lies, being no button of Blood's.
+const PLACED: u32 = 64
+/// How kit/menu.blood marks an open menu, and each of its rows.
+const MENU: str = "\u{2063}m"
+const MENU_ROW: str = "\u{2063}r"
+const LABEL: u32 = 6
+const FIELD: u32 = 8
+
+/// More words of one thing: beside the last ones, after a space, or on a line of their own.
+priv fn Spoken.add(mut s: Spoken, text: str, r: ui.Rect) {
+    let said = ""
+    // (icons are letters of a face of their own, and marks nobody hears)
+    for c in text.chars() { let n = c.to_i32(); if !(n >= 0xe000 && n <= 0xf8ff) && !(n >= 0x2060 && n <= 0x2064) { said.push_char(c) } }
+    if said == "" { return }
+    if s.words != "" && !s.words.ends_with(" ") && !said.starts_with(" ") {
+        let same = (r.y + r.h / 2.0 - s.y - s.h / 2.0).abs() < std.num.max<f32>(r.h, s.h) * 0.5
+        if !same || r.x > s.x + 1.5 { s.words.push(" ") }
+    }
+    s.words.push(said)
+    s.x = r.x + r.w; s.y = r.y; s.h = r.h
+}
+
+/// What's described on a control as a person would hear it: a tip's words without its marks and its keys; "" for what kit notes to itself.
+priv fn heard_of(value: str) -> str {
+    if !value.starts_with("\u{2063}") { return value.clone() }
+    // (words to pick from, which are no stop: kit.pickable)
+    if value.starts_with("\u{2063}x   ") { return value[7..value.len].clone() }
+    if !value.starts_with("\u{2063}\u{2064}") { return "" }
+    let cut = std.text.find_sub_in(value, 6, value.len, "\u{2063}") ?? value.len
+    value[6..cut].clone()
+}
+
+priv fn said_at(b: Vec<u8>, at: u32, len: u32) -> str { std.text.from_utf8_lossy(b.view_of()[at.to_u64()..(at + len).to_u64()]) }
+
+pub fn spoken<M>(sc: ui.Scene<M>) -> Reading {
+    let shown = sc.slab.shown
+    let decl = sc.slab.v.decl
+    let size = sc.vp()
+    let all = ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }
+    let n = std.num.min<u64>(shown.id.len(), decl.len())
+    let out = Reading {}
+    let (start, end) = (0u64, n)
+    for i in 0..n {
+        if decl.is_overlay(i) && decl.styles[decl.style[i].to_u64()].blocks_input && shown.alpha[i] > 0.0 { out.depth += 1; start = i; end = decl.end[i].to_u64() }
+    }
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = sc.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    let by: Map<u64, u64> = Map.new<u64, u64>()
+    for k in 0..nodes.len() { by.insert(nodes[k].id, k) }
+    // Whose the words are now: (where it ends, which it is).
+    let owners: Vec<(u64, u64)> = []
+    let p: u64 = 0
+    for i in 0..end {
+        while p < decl.paint_texts.len() && decl.paint_texts[p].node.to_u64() < i { p += 1 }
+        if i < start { continue }
+        while owners.len() > 0 && owners[owners.len() - 1].0 <= i { owners.truncate(owners.len() - 1) }
+        let r = in_sight(shown.presented[i], shown.clip[i], all)
+        if shown.alpha[i] <= 0.0 || r.w <= 0.0 || r.h <= 0.0 { continue }
+        let owner: Option<u64> = if owners.len() > 0 { .Some(owners[owners.len() - 1].1) } else { .None }
+        if by.lookup(shown.id[i].bits) is .Some(k) {
+            let s = nodes[k]
+            let role = if shown.style[i].caret_ink is .Some(c) && c.a < 0.0 && c.r == 1.0 { FIELD } else { s.role.to_u32() }
+            let one = Spoken { id: s.id, role, flags: s.flags.to_u32(), at: r, name: heard_of(said_at(bytes, s.label_at, s.label_len)), value: said_at(bytes, s.value_at, s.value_len) }
+            if role == LABEL {
+                if owner is .Some(o) { out.all[o].add(one.name, r) } else { one.words = std.mem.replace(mut one.name, ""); out.all.push(move one) }
+            } else if one.value.starts_with(MENU) {
+                // (all of an open menu is pressed as one thing: a reader's told of its rows)
+                continue
+            } else if one.value.starts_with(MENU_ROW) {
+                // (a row lies over the whole menu, its own place inside it)
+                one.role = BUTTON
+                one.value = ""
+                one.flags = one.flags | PLACED
+                if i + 1 < decl.end[i].to_u64() { one.at = in_sight(shown.presented[i + 1], shown.clip[i + 1], all) }
+                owners.push((decl.end[i].to_u64(), out.all.len()))
+                owner = .Some(out.all.len())
+                out.all.push(move one)
+            } else if role != 0 || one.name != "" || one.value != "" {
+                // (a field says its own text, a list and what scrolls only that they're there)
+                if role != 1 && role != 2 && role != 3 && role != 10 && role != 0 { owners.push((decl.end[i].to_u64(), out.all.len())); owner = .Some(out.all.len()) }
+                out.all.push(move one)
+            }
+        }
+        let mine = owner
+        while p < decl.paint_texts.len() && decl.paint_texts[p].node.to_u64() == i {
+            let t = decl.paint_texts[p]
+            p += 1
+            let at = ui.Rect { x: shown.presented[i].x + t.x, y: shown.presented[i].y + t.y, w: t.w, h: t.h }
+            let from = t.byte_off.to_u64()
+            let k = mine ?? out.all.len()
+            if mine is .None { out.all.push(Spoken { id: shown.id[i].bits, role: LABEL, flags: 0, at: r, name: "" }); mine = .Some(k) }
+            out.all[k].add(std.text.from_utf8_lossy(decl.bytes.view_of()[from..from + t.byte_len.to_u64()]), at)
+        }
+    }
+    let kept: Vec<Spoken> = []
+    for x in move std.mem.replace(mut out.all, []) {
+        let one = x
+        let tip = heard_of(one.value)
+        if one.role != FIELD {
+            if one.name == "" { one.name = if one.words.trim() != "" { one.words.trim().clone() } else { tip.clone() } }
+            // (one that's off says "NAME, dimmed": `kit.unlit`)
+            let named = "${one.name}, "
+            one.value = if tip == one.name { "" } else if tip.starts_with(named) { tip[named.len..tip.len].clone() } else { tip }
+        }
+        // (nothing to say, and nothing to do with it)
+        if one.name.trim() == "" && one.role != 2 && one.role != 3 && one.role != FIELD { continue }
+        kept.push(move one)
+    }
+    out.all = move kept
+    out
+}

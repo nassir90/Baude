@@ -1,8 +1,0 @@
-{
-  "id": "C-804-sign-in-card",
-  "rows": [],
-  "feature": "A chat's sign-in card is about the subscription the chat is on",
-  "check": "Given a chat whose last message failed because its subscription's sign-in expired, with the card that says so and offers Sign in, open in two windows. When the chat is moved to a subscription that is signed in, then the card goes in both windows at once, with nothing sent first, and the failed message's own error stays in the conversation. When the chat is moved back, the card is back with the same words. When a sign-in to that subscription ends well, from the card or from Subscriptions, the card goes in every chat on it. The same holds for what is said of a disabled or used-up subscription: gone as the chat is moved off it, back as it is moved back.",
-  "gpui": "cargo test -p baude-daemon --test serve sign_in_card",
-  "android": "./gradlew :app:testDebugUnitTest --tests '*SignInCardTest'"
-}

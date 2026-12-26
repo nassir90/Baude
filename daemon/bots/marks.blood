@@ -1,0 +1,243 @@
+/// Bookmarks: what the person picked out to keep (a passage of a chat, a page, a web page), each with a note, kept as one
+/// Markdown page, Bookmarks, in a notebook: a Bot's docs (docs/Bookmarks.md, so the Bot and its children read it as they
+/// read the rest) or one of Record's notebooks. The page is the store: Record shows and edits it like any page, and
+/// what's read back from it is whatever it says now.
+///
+///     # Bookmarks
+///
+///     ## Backstudy cuts the review time
+///
+///     > Backstudy cuts the review time by half
+///     > once the cards are spaced.
+///
+///     Check this against the March numbers.
+///
+///     *From [Backstudy Optimisation Research](chat:3bd74631-bded-430f-9ddb-c78c8765e783), 2026-12-16 10:17*
+///
+/// The newest goes first, under the page's heading. Anything else on the page is kept as it is.
+namespace daemon.bots
+
+const BOOKMARKS_PAGE: str = "Bookmarks"
+const BOOKMARKS_DOC: str = "Bookmarks.md"
+/// The most words of its quote (or note) a bookmark's title's made of when none is given.
+const TITLE_WORDS: u64 = 8
+
+/// Where it came from: what that's called, and a link to it if there's one (an address, chat:SESSION, or a Record page as [[Page]]).
+@derive(Eq, Show) pub struct Source { pub label: str = "", pub link: Option<str> = .None }
+
+/// `at`: when it was made, local time, YYYY-MM-DD HH:MM.
+@derive(Eq, Show) pub struct Bookmark { pub title: str = "", pub quote: str = "", pub note: str = "", pub source: Option<Source> = .None, pub at: str = "" }
+
+priv fn one_line(text: str) -> str { std.text.join(daemon.words_of(text), " ") }
+priv fn blank(line: str) -> bool { daemon.trimmed(line).len == 0 }
+
+/// The chat's session, if it's a chat.
+pub fn Source.session(s: Source) -> Option<str> {
+    let link = s.link ?? ""
+    if link.starts_with("chat:") && link.len > 5 { .Some(link[5..link.len].clone()) } else { .None }
+}
+
+priv fn Source.written(s: Source) -> str {
+    let label = one_line(s.label)
+    let link = one_line(s.link ?? "")
+    if link == "" { return label }
+    if link.starts_with("[[") { return link }
+    "[${if label == "" { link.clone() } else { label }}](${link})"
+}
+
+priv fn Source.read(said: str) -> Source {
+    let text = daemon.trimmed(said).to_owned()
+    if text.starts_with("[[") && text.ends_with("]]") && text.len >= 4 {
+        let inner = text[2..text.len - 2].clone()
+        let label = if daemon.place_of(inner, "|") is .Some(at) { inner[at + 1..inner.len].clone() } else { inner.clone() }
+        return Source { label, link: .Some(text) }
+    }
+    if text.starts_with("[") && text.ends_with(")") {
+        if daemon.place_of(text, "](") is .Some(at) { return Source { label: text[1..at].clone(), link: .Some(text[at + 2..text.len - 1].clone()) } }
+    }
+    Source { label: text }
+}
+
+/// A title made of a text's first words, … where it's cut.
+priv fn title_from(text: str) -> str {
+    let words = daemon.words_of(text)
+    let title = std.text.join([words[i].clone() for i in 0..std.num.min(words.len(), TITLE_WORDS)], " ")
+    let end = title.len
+    while end > 0 && (title.byte(end - 1) == '.' || title.byte(end - 1) == ',' || title.byte(end - 1) == ';' || title.byte(end - 1) == ':') { end -= 1 }
+    title = title[0..end].clone()
+    if words.len() > TITLE_WORDS { title.push("…") }
+    title
+}
+
+/// A bookmark of a passage: its title the passage's first words, else the note's.
+pub fn Bookmark.new(quote: str, note: str, move source: Option<Source>, at: str) -> Bookmark {
+    let b = Bookmark { quote: daemon.trimmed(quote).to_owned(), note: daemon.trimmed(note).to_owned(), source: move source, at: at.clone() }
+    b.title = b.made_title()
+    b
+}
+
+pub fn Bookmark.made_title(b: Bookmark) -> str {
+    let given = one_line(b.title)
+    if given != "" { return given }
+    let made = title_from(if blank(b.quote) { b.note } else { b.quote })
+    if made != "" { return made }
+    if b.source is .Some(s) { one_line(s.label) } else { "" }
+}
+
+/// Nothing to keep: no passage and no note.
+pub fn Bookmark.is_empty(b: Bookmark) -> bool { blank(b.quote) && blank(b.note) }
+
+/// As the page has it.
+pub fn Bookmark.markdown(b: Bookmark) -> str {
+    let out = "## ${b.made_title()}\n"
+    let quote = daemon.trimmed(b.quote).to_owned()
+    if quote != "" {
+        out.push("\n")
+        for line in lines_of(quote) {
+            let end = line.len
+            while end > 0 && blank(line[line.char_start_before(end)..end]) { end = line.char_start_before(end) }
+            out.push(if end == 0 { ">" } else { "> " })
+            out.push(line[0..end])
+            out.push("\n")
+        }
+    }
+    let note = daemon.trimmed(b.note).to_owned()
+    if note != "" { out.push("\n"); out.push(escaped_note(note)); out.push("\n") }
+    let source = if b.source is .Some(s) { s.written() } else { "" }
+    let at = daemon.trimmed(b.at).to_owned()
+    if source != "" && at != "" { out.push("\n*From ${source}, ${at}*\n") }
+    else if source != "" { out.push("\n*From ${source}*\n") }
+    else if at != "" { out.push("\n*${at}*\n") }
+    out
+}
+
+/// Its lines, ended by \n or \r\n; none after the last one's end.
+fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if text == "" { return out }
+    for line in std.text.split(text, "\n") { out.push(if line.ends_with("\r") { line[0..line.len - 1].clone() } else { line.clone() }) }
+    if text.ends_with("\n") { out.truncate(out.len() - 1) }
+    out
+}
+
+priv fn fences(line: str) -> bool { daemon.trimmed(line).starts_with("```") }
+
+/// A note as the page has it: a line that would read as the page's own (a heading, which starts a bookmark; a quote's >
+/// first; one like a source line last) with a \ before it, as Markdown shows it as it is; a ``` fence left open, which
+/// would take every bookmark under it into this one, closed.
+fn escaped_note(note: str) -> str {
+    let lines = lines_of(note)
+    let fenced = false
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let line = lines[i].clone()
+        if fences(line) { fenced = !fenced; out.push(line); continue }
+        let pages = !fenced && (line.starts_with("#") || line.starts_with("\\") || (i == 0 && daemon.trimmed(line).starts_with(">")) || (i + 1 == lines.len() && source_line(line) is .Some(_)))
+        out.push(if pages { "\\${line}" } else { line })
+    }
+    if fenced { out.push("```") }
+    std.text.join(out, "\n")
+}
+
+fn unescaped_note(note: str) -> str {
+    let fenced = false
+    let out: Vec<str> = []
+    for line in lines_of(note) {
+        if fences(line) { fenced = !fenced }
+        let next = if line.len > 1 { line.byte(1) } else { 0 }
+        if !fenced && line.starts_with("\\") && (next == '#' || next == '>' || next == '*' || next == 92) { out.push(line[1..line.len].clone()) }
+        else { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn like_time(t: str) -> bool { t.len == 16 && t.byte(4) == '-' && t.byte(7) == '-' && t.byte(10) == ' ' && t.byte(13) == ':' }
+
+/// A bookmark's source line (*From …* or *YYYY-MM-DD HH:MM*): where it's from, and when.
+fn source_line(line: str) -> Option<(Option<Source>, str)> {
+    let said = daemon.trimmed(line).to_owned()
+    if said.len < 3 || !said.starts_with("*") || !said.ends_with("*") { return .None }
+    let inner = said[1..said.len - 1].clone()
+    if inner.starts_with("*") { return .None }
+    if like_time(inner) { return .Some((.None, inner)) }
+    if !inner.starts_with("From ") { return .None }
+    let rest = inner[5..inner.len].clone()
+    if daemon.last_place_of(rest, ", ") is .Some(at) {
+        let when = rest[at + 2..rest.len].clone()
+        if like_time(when) { return .Some((.Some(Source.read(rest[0..at])), when)) }
+    }
+    .Some((.Some(Source.read(rest)), ""))
+}
+
+/// The page split at its `## ` headings: what's before the first, then each bookmark's lines. One in a ``` fence isn't a heading.
+priv fn sections(text: str) -> (Vec<str>, Vec<Vec<str>>) {
+    let head: Vec<str> = []
+    let entries: Vec<Vec<str>> = []
+    let fenced = false
+    for line in lines_of(text) {
+        if fences(line) { fenced = !fenced }
+        if !fenced && line.starts_with("## ") { entries.push([line.clone()]) }
+        else if entries.len() > 0 { entries[entries.len() - 1].push(line.clone()) }
+        else { head.push(line.clone()) }
+    }
+    (head, entries)
+}
+
+/// Without the blank lines at its end.
+priv fn ended(lines: Vec<str>) -> Vec<str> {
+    let n = lines.len()
+    while n > 0 && blank(lines[n - 1]) { n -= 1 }
+    [lines[i].clone() for i in 0..n]
+}
+
+priv fn parse_entry(lines: Vec<str>) -> Bookmark {
+    let from: u64 = 0
+    while from < lines[0].len && lines[0].byte(from) == '#' { from += 1 }
+    let title = daemon.trimmed(lines[0][from..lines[0].len]).to_owned()
+    let body = ended([lines[i].clone() for i in 1..lines.len()])
+    let source: Option<Source> = .None
+    let at: str = ""
+    if body.len() > 0 {
+        if source_line(body[body.len() - 1]) is .Some(found) { source = found.0; at = found.1; body.truncate(body.len() - 1) }
+    }
+    let i: u64 = 0
+    while i < body.len() && blank(body[i]) { i += 1 }
+    let quote: Vec<str> = []
+    while i < body.len() {
+        let line = std.text.trim_start(body[i])
+        if !line.starts_with(">") { break }
+        quote.push(line[if line.starts_with("> ") { 2u64 } else { 1u64 }..line.len].clone())
+        i += 1
+    }
+    let note = daemon.trimmed(unescaped_note(std.text.join([body[j].clone() for j in i..body.len()], "\n"))).to_owned()
+    Bookmark { title, quote: daemon.trimmed(std.text.join(quote, "\n")).to_owned(), note, source, at }
+}
+
+/// The bookmarks a page holds, as it lists them: newest first.
+pub fn bookmarks_of(text: str) -> Vec<Bookmark> { [parse_entry(e) for e in sections(text).1] }
+
+/// The page with a bookmark added first; the page made if it was blank.
+pub fn with_bookmark(text: str, b: Bookmark) -> str {
+    let (head, entries) = sections(text)
+    let top = ended(head)
+    let out = if top.len() == 0 { "# ${BOOKMARKS_PAGE}" } else { std.text.join(top, "\n") }
+    out.push("\n\n")
+    out.push(b.markdown())
+    for e in entries { out.push("\n"); out.push(std.text.join(ended(e), "\n")); out.push("\n") }
+    out
+}
+
+/// The page without its bookmark at a place (as `bookmarks_of` lists them); none if there's none there.
+pub fn without_bookmark(text: str, index: u64) -> Option<str> {
+    let (head, entries) = sections(text)
+    if index >= entries.len() { return .None }
+    let out = std.text.join(head, "\n")
+    for i in 0..entries.len() {
+        if i == index { continue }
+        if out != "" && !out.ends_with("\n\n") { out.push(if out.ends_with("\n") { "\n" } else { "\n\n" }) }
+        out.push(std.text.join(ended(entries[i]), "\n"))
+        out.push("\n")
+    }
+    if !out.ends_with("\n") { out.push("\n") }
+    .Some(out)
+}

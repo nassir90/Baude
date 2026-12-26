@@ -1,0 +1,134 @@
+namespace daemon.codex
+
+/// A script of the test's own, to be run.
+priv fn script(path: str, text: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(daemon.parent(path))?
+    std.sys.write_text(path, text)?
+    let _ = daemon.Native.chmod(daemon.c(path).view_of(), 0o755)
+}
+
+/// Where the test's own pi-claude runs: a folder of its own under .tmp, its programs the ones written there.
+priv fn place(name: str, more: Vec<(str, str)>) -> Where needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(".tmp/$name/bin") ?? ()
+    let home = daemon.real(".tmp/$name")
+    let vars: Map<str, str> = Map.new()
+    vars.insert("HOME", home.clone())
+    vars.insert("XDG_DATA_HOME", "$home/data")
+    vars.insert("PATH", "$home/bin:/usr/bin:/bin")
+    vars.insert("BAUDE_PI", "$home/bin/pi")
+    for (k, v) in more { vars.insert(k.clone(), v.clone()) }
+    Where { vars, home }
+}
+
+/// pi as a chat has it: what it's told goes in told.txt, and a message has a reply.
+const PI_SAYS: str = "#!/bin/sh\necho \"$$PI_CODING_AGENT_DIR $$*\" > \"$$HOME/args.txt\"\ncat \"$$PI_CODING_AGENT_DIR/models.json\" > \"$$HOME/models.txt\"\n: > \"$$HOME/told.txt\"\nwhile read -r line; do\n  echo \"$$line\" >> \"$$HOME/told.txt\"\n  case \"$$line\" in\n    *'\"type\":\"prompt\"'*)\n      echo '{\"type\":\"response\",\"id\":\"b1\",\"success\":true}'\n      echo '{\"type\":\"message_start\",\"message\":{\"role\":\"assistant\"}}'\n      echo '{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello back\"}],\"usage\":{\"input\":5,\"output\":2,\"totalTokens\":7},\"stopReason\":\"stop\"}}'\n      echo '{\"type\":\"agent_settled\"}'\n      ;;\n  esac\ndone\necho '{\"type\":\"nothing we know\"}'\n"
+
+test "a chat of pi-claude's: its server got ready, pi started, a message answered, and its end" {
+    provide { std.sys.Host, daemon.Native } {
+        let w = place("pi-chat", [])
+        script("${w.home}/bin/pi", "#!/bin/sh\n")?
+        script("${w.home}/bin/node", PI_SAYS)?
+        // (this program as it's asked to get the server ready)
+        script("${w.home}/bin/self", "#!/bin/sh\necho \"$$*\" > \"$$HOME/boot.txt\"\necho '{\"said\":\"loading\"}'\necho '{\"route\":\"\",\"window\":32768}'\n")?
+        script("${w.home}/say.sh", "echo '{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"initialize\"}}'\necho 'not json'\necho '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hello\"}}'\nsleep 3\n")?
+        script("${w.home}/hear.sh", "cat > \"$$HOME/said.txt\"\n")?
+        let says = daemon.begin(["/bin/sh", "${w.home}/say.sh"], w.vars, "", .Drop, false, false)?
+        let hears = daemon.begin(["/bin/sh", "${w.home}/hear.sh"], w.vars, "", .Drop, true, false)?
+        let why = pi_chat(w, pi_args(["--model", "mlx-qwen3-4b", "--resume", "s-1"]), "${w.home}/bin/self", says.end.from, hears.end.to)
+        assert why == ""
+        daemon.Native.close(hears.end.to)
+        daemon.Native.close(says.end.from)
+        let code: i32 = 0
+        let ends = now_ms() + 5000
+        while now_ms() < ends && daemon.Native.ended(hears.pid, mut code) == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        let said = std.sys.Fs.read_text("${w.home}/said.txt")?
+        assert said.contains("\"request_id\":\"r1\"") && said.contains("\"subtype\":\"init\"")
+        assert said.contains("hello back") && said.contains("\"type\":\"result\"")
+        assert std.sys.Fs.read_text("${w.home}/boot.txt")?.contains("pi-claude --boot ")
+        let told = std.sys.Fs.read_text("${w.home}/told.txt")?
+        assert told.contains("get_messages") && told.contains("\"message\":\"hello\"")
+        let args = std.sys.Fs.read_text("${w.home}/args.txt")?
+        assert args.starts_with("${w.home}/data/baude/pi/agents/s-1 ${w.home}/bin/pi --mode rpc --provider mlx")
+        // (what it was given, and nothing of it left in its folder after)
+        assert std.sys.Fs.read_text("${w.home}/models.txt")?.contains("\"apiKey\":\"local\"")
+        assert std.sys.Fs.read_text("${w.home}/data/baude/pi/agents/s-1/models.json")? == "{}"
+    }
+}
+
+/// A server that holds a model, as mlx_vlm's: it says what it was asked, and ends when it's told to.
+const SERVER: str = "#!/usr/bin/env python3\nimport http.server, json, os, sys, threading, time\nclass H(http.server.BaseHTTPRequestHandler):\n    protocol_version = 'HTTP/1.1'\n    def log_message(self, *a): pass\n    def said(self, body):\n        self.send_response(200); self.send_header('Transfer-Encoding', 'chunked'); self.end_headers()\n        for part in (body[:3], body[3:]):\n            self.wfile.write(b'%x\\r\\n%s\\r\\n' % (len(part), part)); self.wfile.flush()\n        self.wfile.write(b'0\\r\\n\\r\\n')\n    def do_GET(self): self.said(('got ' + self.path).encode())\n    def do_POST(self):\n        body = self.rfile.read(int(self.headers['Content-Length']))\n        if self.path == '/quit': self.said(b'bye now'); threading.Timer(0.1, lambda: os._exit(0)).start(); return\n        n = json.loads(body)['n']\n        print('INFO Generation queued: request=%s model=x prompt_tokens=%d max=4096' % (n, len(body)), flush=True)\n        time.sleep(0.6)\n        self.said(('%s %s %s' % (self.path, n, self.headers['Host'].split(':')[0])).encode())\nhttp.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()\n"
+
+/// What asks it: two for one model at once, one for another, and the count of one in flight meanwhile.
+const ASKS: str = "import json, os, threading, time, urllib.request\nport, out = os.environ['BAUDE_MLX_PORT'], []\ndef ask(path, body=None):\n    r = urllib.request.Request('http://127.0.0.1:' + port + path, data=None if body is None else json.dumps(body).encode(), headers={'Content-Type': 'application/json'})\n    return urllib.request.urlopen(r, timeout=20).read().decode()\nfor _ in range(200):\n    try: out.append(ask('/v1/models')); break\n    except Exception: time.sleep(0.1)\nbegan, took = time.time(), {}\ndef one(n, model, chat):\n    said = ask('/c/%d/v1/chat/completions' % chat, {'model': model, 'n': n}); took[n] = (time.time() - began, said)\nts = [threading.Thread(target=one, args=a) for a in (('a', 'm1', 11), ('b', 'm1', 12), ('c', 'm2', 13))]\nfor t in ts: t.start(); time.sleep(0.1)\nflight = json.loads(ask('/baude/flight?chat=11')); status = json.loads(ask('/baude/status'))\nfor t in ts: t.join()\nout += [took[n][1] for n in 'abc']\nout.append('flight %s %s' % (flight['prompt_tokens'], flight['read'])); out.append('status %s %s %s' % (status['model'], status['bytes'] is not None and status['bytes'] > 0, sorted(status['flight'])))\nout.append('together' if abs(took['a'][0] - took['b'][0]) < 0.4 else 'apart'); out.append('waited' if took['c'][0] > max(took['a'][0], took['b'][0]) + 0.4 else 'early')\nout.append(json.dumps(json.loads(ask('/baude/flight?chat=11')))); out.append(ask('/quit', {}))\nopen(os.environ['HOME'] + '/asked.txt', 'w').write('\\n'.join(out))\n"
+
+test "MLX's server behind its gate: one model at a time, each chat's request counted, and its end" {
+    provide { std.sys.Host, daemon.Native } {
+        let free: u32 = 0
+        let probe = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), 0, mut free)
+        daemon.Native.close(probe)
+        let w = place("pi-serve", [("BAUDE_MLX_PORT", "$free")])
+        assert w.mlx_port() == free.to_u64()
+        script("${w.home}/bin/mlx_vlm.server", SERVER)?
+        script("${w.home}/asks.py", ASKS)?
+        std.sys.write_text("${w.home}/asked.txt", "")?
+        let asks = daemon.begin(["/usr/bin/env", "python3", "-I", "${w.home}/asks.py"], w.vars, "", .File { path: "${w.home}/asks.log" }, false, false)?
+        std.sys.Fs.make_dir_all(w.run_dir())?
+        w.keep(daemon.Native.pid().to_i64())
+        let why = pi_serve(w)
+        assert why == ""
+        let code: i32 = 0
+        let ends = now_ms() + 5000
+        while now_ms() < ends && daemon.Native.ended(asks.pid, mut code) == 0 { std.sys.Clock.sleep(std.time.millis(10)) }
+        daemon.Native.close(asks.end.from)
+        let asked = std.sys.Fs.read_text("${w.home}/asked.txt")?
+        assert asked == "got /v1/models\n/v1/chat/completions a 127.0.0.1\n/v1/chat/completions b 127.0.0.1\n/v1/chat/completions c 127.0.0.1\nflight 25 0\nstatus m1 True ['11', '12']\ntogether\nwaited\n{}\nbye now"
+        // (no longer said to be kept by this one)
+        assert w.keeper() == 0
+        assert std.sys.Fs.read_text(w.server_log())?.contains("Generation queued: request=a")
+    }
+}
+
+/// Ollama as it answers: one model it has, loaded once it's asked to be.
+const OLLAMA: str = "#!/usr/bin/env python3\nimport http.server, json, os\nloaded = []\nclass H(http.server.BaseHTTPRequestHandler):\n    def log_message(self, *a): pass\n    def said(self, v, status=200):\n        b = json.dumps(v).encode()\n        self.send_response(status); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)\n    def do_GET(self): self.said({'models': [{'name': n, 'context_length': 16384} for n in loaded]})\n    def do_POST(self):\n        m = json.loads(self.rfile.read(int(self.headers['Content-Length'])))\n        if m.get('model') != 'tiny:1b': return self.said({'error': 'model not found'}, 404)\n        if self.path == '/api/generate': loaded.append(m['model']); return self.said({'done': True})\n        self.said({'capabilities': ['completion', 'tools'], 'model_info': {'general.architecture': 'llama', 'llama.context_length': 131072}})\ns = http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), H)\ns.timeout = 20\nprint('up', flush=True)\ns.serve_forever()\n"
+
+test "a model of Ollama's got ready: loaded, its window the one it has then, and one that isn't there" {
+    provide { std.sys.Host, daemon.Native } {
+        let free: u32 = 0
+        let probe = daemon.Native.listen(daemon.c("127.0.0.1").view_of(), 0, mut free)
+        daemon.Native.close(probe)
+        let w = place("pi-ollama", [("OLLAMA_HOST", "127.0.0.1:$free"), ("PORT", "$free")])
+        script("${w.home}/ollama.py", OLLAMA)?
+        let o = daemon.begin(["/usr/bin/env", "python3", "-I", "${w.home}/ollama.py"], w.vars, "", .Drop, true, false)?
+        let ends = now_ms() + 10_000
+        while daemon.accounts.ask_json("http://127.0.0.1:$free/api/ps", "", "", 500) is .Err(_) && now_ms() < ends { std.sys.Clock.sleep(std.time.millis(50)) }
+        let ready = booted_for(w, "ollama/tiny:1b", "1", "")
+        let gone = booted_for(w, "ollama/nothing", "1", "")
+        let _ = daemon.Native.signal(o.pid, 9)
+        daemon.Native.close(o.end.to)
+        daemon.Native.close(o.end.from)
+        assert daemon.js.int_in(ready, "window") == 16384 && daemon.js.text_in(ready, "error") == ""
+        let m = pi_model_said(part(ready, "model"))
+        assert m.repo == "tiny:1b" && m.kind == .Ollama && m.tools && m.base_url == "http://127.0.0.1:$free/v1"
+        assert daemon.js.text_in(gone, "error").len > 0
+    }
+}
+
+priv fn given(data: str, port: str) -> Where {
+    let vars: Map<str, str> = Map.new()
+    vars.insert("XDG_DATA_HOME", data.clone())
+    vars.insert("BAUDE_MLX_PORT", port.clone())
+    Where { vars, home: "" }
+}
+
+test "a build that isn't installed keeps off this user's own pi folder and MLX's server" {
+    provide { std.sys.Host, daemon.Native } {
+        let own = daemon.own_home()
+        let exe = daemon.own_exe()
+        assert own.len > 0
+        assert pi_misplaced(exe, given("$own/.local/share", "9"), true).contains("installed one's is")
+        assert pi_misplaced(exe, given("", "9"), true).contains("No data folder")
+        assert pi_misplaced(exe, given("$own/elsewhere", ""), true).contains("No port") && pi_misplaced(exe, given("$own/elsewhere", "48151"), true).contains("No port")
+        assert pi_misplaced(exe, given("$own/elsewhere", "9"), true) == "" && pi_misplaced(exe, given("$own/elsewhere", ""), false) == ""
+        assert pi_misplaced("$own/.local/share/baude/daemon/baude-daemon", given("", ""), true) == ""
+    }
+}

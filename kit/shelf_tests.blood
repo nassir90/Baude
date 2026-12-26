@@ -1,0 +1,38 @@
+namespace kit
+
+test "a present's face goes back to its paper's square, corner by corner" {
+    let p: Vec<f32> = [20.0, 40.0, 70.0, 46.0, 72.0, 96.0, 18.0, 88.0]
+    let .Some(m) = from_face(p) else { assert false; return }
+    let want: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    for i in 0..4u64 {
+        let (x, y) = (p[i * 2].to_f64(), p[i * 2 + 1].to_f64())
+        let z = m[6] * x + m[7] * y + m[8]
+        assert std.f64.abs((m[0] * x + m[1] * y + m[2]) / z - want[i].0) < 0.0001
+        assert std.f64.abs((m[3] * x + m[4] * y + m[5]) / z - want[i].1) < 0.0001
+    }
+    let line: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert from_face(line) is .None
+}
+
+test "a shape is filled, and its hole isn't" {
+    // (a square of half the side in the middle, with one of a quarter cut out the other way about)
+    let all = sign_of("250 250 750 250 750 750 250 750;375 375 375 625 625 625 625 375")
+    let sum: f32 = 0.0
+    for a in all { sum += a }
+    let whole = (GRID * GRID).to_f32()
+    assert std.f32.abs(sum / whole - 0.1875) < 0.002
+    assert all[GRID / 2 * GRID + GRID / 2] == 0.0
+    assert all[GRID / 3 * GRID + GRID / 3] > 0.99
+}
+
+test "every page the side panel can have has an icon's shape" {
+    for i in [look.Icon.SystemUsers, .UtilitiesTerminal, .DialogQuestion, .WebBrowser, .Claude, .DocumentEdit, .Alarm, .Folder, .Meta, .MediaPlaylistShuffle, .InsertLink] {
+        let sum: f32 = 0.0
+        for a in sign_of(i.shape()) { sum += a }
+        let part = sum / (GRID * GRID).to_f32()
+        assert part > 0.05 && part < 0.95
+        // (only digits are read: a minus would shift all that's after it)
+        let shape = i.shape()
+        for n in 0..shape.len { let b = shape.byte(n); assert (b >= '0' && b <= '9') || b == ' ' || b == ';' }
+    }
+}

@@ -1,0 +1,150 @@
+/// Emission's profiles on disk, as the host and the present Emission keep them (daemon-core and client-core `emission/profiles.rs`): what they're called,
+/// one browser a profile, the pages it had, and what its Bot is still to be told.
+namespace browsers
+
+pub const DEFAULT: str = "Default"
+/// The ids' own space: a name's id is a version 5 UUID in it.
+const SPACE: str = "6b1f0d3e3c4e4f519b0e7a1e5e6d2c11"
+
+pub struct Profile { pub name: str, pub id: str, pub bot: str = "" }
+
+pub fn hex(bytes: [u8]) -> str {
+    let o = ""
+    for b in bytes { o.push_byte(std.enc.hex_digit_lower((b / 16).to_u64())); o.push_byte(std.enc.hex_digit_lower((b % 16).to_u64())) }
+    o
+}
+
+pub fn named_id(name: str) -> str {
+    let all: Vec<u8> = []
+    for i in 0..16u64 { all.push((std.enc.hex_nibble(SPACE.byte(i * 2)) ?? 0) * 16 + (std.enc.hex_nibble(SPACE.byte(i * 2 + 1)) ?? 0)) }
+    for i in 0..name.len { all.push(name.byte(i)) }
+    let h = std.crypto.sha1(all.view_of())
+    let b: Vec<u8> = []
+    for i in 0..16u64 { b.push(h[i]) }
+    b[6] = b[6] % 16 + 0x50
+    b[8] = b[8] % 64 + 0x80
+    let x = hex(b.view_of())
+    "${x[0..8]}-${x[8..12]}-${x[12..16]}-${x[16..20]}-${x[20..32]}"
+}
+
+pub fn bot_id(bot: str) -> str { named_id("bot:$bot") }
+
+pub fn data_home() -> str needs { std.sys.Env } {
+    let at = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if at == "" { "${std.sys.Env.var("HOME") ?? ""}/.local/share/baude/emission-blood" } else { "$at/baude/emission-blood" }
+}
+
+pub fn read_file(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { _ => "" } }
+pub fn write_file(path: str, text: str) needs { std.sys.Fs } { try { std.sys.Fs.write(path, std.bytes.of_str(text).view_of().to_vec())? } catch { _ => () } }
+pub fn remove_file(path: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(path)? } catch { _ => () } }
+pub fn folder(path: str) needs { std.sys.Fs } { try { std.sys.Fs.make_dir_all(path)? } catch { _ => () } }
+
+pub fn parsed(text: str) -> std.json.Value { try { std.json.Value.parse(text)? } catch { _ => std.json.Value.Null } }
+pub fn text_in(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// Those kept, as its file has them.
+pub fn read_profiles(text: str) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    let v = parsed(text)
+    let .Some(list) = v.get_view("profiles") else { return out }
+    for i in 0..list.len() {
+        let .Some(e) = list.at_view(i) else { continue }
+        let p = if e.as_str() is .Some(name) { Profile { id: named_id(name), name } } else { Profile { name: text_in(e, "name").trim(), id: text_in(e, "id"), bot: text_in(e, "bot") } }
+        if p.name.trim() == "" || p.name == DEFAULT || p.id.len != 36 { continue }
+        out.push(move p)
+    }
+    out
+}
+
+fn write_profiles(list: Vec<Profile>) -> str {
+    let o = "{\n  \"profiles\": ["
+    for i in 0..list.len() {
+        o.push("${if i > 0 { "," } else { "" }}\n    {\"name\": ${wire.quoted(list[i].name)}, \"id\": ${wire.quoted(list[i].id)}")
+        if list[i].bot != "" { o.push(", \"bot\": ${wire.quoted(list[i].bot)}") }
+        o.push("}")
+    }
+    o.push("\n  ]\n}\n")
+    o
+}
+
+/// A Bot's own profile among those kept, made or named after it again: none if there's nothing to change.
+pub fn named_after(kept: Vec<Profile>, bot: str, name: str) -> Option<Vec<Profile>> {
+    let id = bot_id(bot)
+    let words = std.text.join(name.split_whitespace(), " ")
+    let label = ""
+    let n: u64 = 0
+    for c in words.chars() { if n < 60 { label.push_char(c) }; n += 1 }
+    if label == "" { label = "Bot" }
+    let mine = kept.find_index(|p| p.id == id)
+    let taken: Vec<str> = [DEFAULT.clone()]
+    for p in kept { if p.id != id { taken.push(p.name.clone()) } }
+    if mine is .Some(i) {
+        if name == "" { return .None }
+        let now = kept[i].name
+        let numbered = now.starts_with("$label ") && (try { let _ = std.text.parse_u64(now[label.len + 1..now.len])?; true } catch { _ => false })
+        if now == label || (taken.any(|t| t == label) && numbered && !taken.any(|t| t == now)) { return .None }
+    }
+    let last = label.clone()
+    let k: u64 = 2
+    while taken.any(|t| t == last) { last = "$label $k"; k += 1 }
+    let out: Vec<Profile> = []
+    for p in kept { if p.id != id { out.push(p.clone()) } }
+    out.push(Profile { name: move last, id, bot: bot.clone() })
+    .Some(move out)
+}
+
+/// A Bot's own profile on this computer: its id, and what it's called. The file's changed by one program at a time.
+pub fn bot_profile(bot: str, name: str) -> Profile needs { std.sys.Fs, std.sys.Env } {
+    let at = data_home()
+    folder("$at/profiles")
+    let lock: Option<std.os.Fd> = try { .Some(std.sys.Fs.open("$at/profiles.lock", .ReadWriteCreate)?) } catch { _ => .None }
+    if lock is .Some(fd) { try { std.sys.Fs.lock(fd, .Exclusive)? } catch { _ => () } }
+    let kept = read_profiles(read_file("$at/profiles.json"))
+    if named_after(kept, bot, name) is .Some(now) { write_file("$at/profiles.json", write_profiles(now)); kept = now.clone() }
+    if move lock is .Some(fd) { try { std.sys.Fs.close(move fd)? } catch { _ => () } }
+    let id = bot_id(bot)
+    for p in kept { if p.id == id { return p.clone() } }
+    Profile { name: "Bot", id }
+}
+
+/// Where the browser that has a profile takes requests: the host works out the same. The folder's ours alone, as the one its profiles are kept in is: the Rust
+/// apps' are `emission`, and the two never meet.
+pub fn socket_of(home: str, runtime: str, uid: u32, id: str) -> str {
+    let h = std.crypto.sha1(std.bytes.of_str("$home\0$id").view_of())
+    let name = "${hex(h[0..10])}.sock"
+    let path = "$runtime/emission-blood/$name"
+    if path.len > 100 { "/tmp/emission-blood-$uid/$name" } else { path }
+}
+
+/// The pages a profile's browser had, which was in front, and why it went.
+pub struct Opened { pub urls: Vec<str> = [], pub front: u64 = 0, pub why: str = "" }
+
+pub fn read_opened(text: str) -> Opened {
+    let v = parsed(text)
+    let o = Opened { why: text_in(v, "why") }
+    let list = if v.is_array() { v.clone() } else if v.get_view("urls") is .Some(u) { u.to_owned() } else { return o }
+    for i in 0..list.len() { if list.at_view(i) is .Some(u) { o.urls.push(u.as_str() ?? "") } }
+    if v.get_view("selected") is .Some(n) { let at = n.as_u64() ?? 0; if at < o.urls.len() { o.front = at } }
+    o
+}
+
+pub fn write_opened(o: Opened) -> str {
+    let s = "{\n  \"urls\": ["
+    for i in 0..o.urls.len() { s.push("${if i > 0 { ", " } else { "" }}${wire.quoted(o.urls[i])}") }
+    s.push("],\n  \"selected\": ${o.front},\n  \"why\": ${if o.why == "" { "null" } else { wire.quoted(o.why) }}\n}\n")
+    s
+}
+
+/// What a Bot is told of its browser opened again, by why the last one went.
+pub fn reopened(o: Opened) -> str {
+    if o.urls.len() == 0 || o.why == "owner" { return "" }
+    let first: Vec<str> = []
+    for u in o.urls { if first.len() < 10 { first.push(u.clone()) } }
+    let why = match o.why {
+        "idle" => "This browser was closed after going unused for a while"
+        "window_closed" => "The Baude window hosting this browser closed"
+        "moved" => "This browser moved into Baude"
+        _ => "This browser was restarted (Baude or its host restarted)"
+    }
+    "$why: its pages were opened again from their addresses, in new tabs (what was typed in them, and their history, is gone): ${std.text.join(first, ", ")}"
+}

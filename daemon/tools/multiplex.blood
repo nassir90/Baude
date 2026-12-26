@@ -1,0 +1,199 @@
+/// Multiplex's terminals on this machine: a Bot's terminal tools' requests taken to the program that has the terminal asked
+/// about, or to Multiplex's window (started, if it isn't running) for a new one. Each such program listens on a socket of its
+/// own, named by its process, in a folder that's ours alone (the Rust apps' is `multiplex`: the two never meet); a terminal's id is its process's and its number there.
+namespace daemon.tools
+
+const TERMINAL_OPS: [str; 7] = ["list", "open", "read", "type", "key", "wait", "close"]
+const MULTIPLEX_START_MS: u64 = 20_000
+const TERMINAL_WAIT_MOST_S: f64 = 120.0
+
+enum TermStep {
+    /// Their folder looked at, for what's asked of all of them, or of one.
+    Finding,
+    /// Each program there asked what it is; then, for a list, its terminals.
+    Knowing, Listing,
+    /// The one it's for asked.
+    Asking,
+}
+
+/// A call of a Bot's on its way.
+struct Terms {
+    n: u64
+    who: daemon.Who
+    op: str
+    says: str
+    /// The terminal it's about.
+    terminal: str = ""
+    step: TermStep = .Knowing
+    folder: str = ""
+    exe: str = ""
+    /// The programs asked, in order: each one's line out, and what it said.
+    each: Vec<TermAsked> = []
+    /// Multiplex started for it: since when it's waited for, its child, and how it ended.
+    end: u64 = 0
+    child: u64 = 0
+    code: Option<i64> = .None
+}
+
+struct TermAsked { path: str, stream: u64, over: bool = false, line: str = "" }
+
+/// multiplex {bot, call}.
+fn on_multiplex(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let bot = if daemon.node_at(c, "bot") is .Some(b) { if daemon.text_at(b, "id") == "" { "" } else { daemon.raw_of(b) } } else { "" }
+    // (a task's: its Bot's own terminals, never another's)
+    if h.conn(who.conn) is .Some(x) { if x.task is .Some(t) { bot = named_as(t.bot, t.bot_name) } }
+    let .Some(call) = daemon.node_at(c, "call") else { h.fail(who, "multiplex needs a Bot (its id) and a call"); return }
+    if bot == "" { h.fail(who, "multiplex needs a Bot (its id) and a call"); return }
+    let op = daemon.text_at(call, "op")
+    if !TERMINAL_OPS.any(|o| o == op) {
+        let said = daemon.raw_at(call, "op")
+        h.fail(who, "multiplex takes list, open, read, type, key, wait, close, not ${if said == "" { "null" } else { said }}")
+        return
+    }
+    let t = Terms { n: h.token(), who: who.clone(), op: op.clone(), says: daemon.set_field(daemon.raw_of(call), "bot", bot) }
+    let n = t.n
+    if op == "list" || op == "open" { h.tools.terms.push(move t); find_terms(mut h, n); return }
+    if !daemon.truthy_at(call, "terminal") { h.fail(who, "$op needs a terminal (list_terminals' id)"); return }
+    let id = daemon.text_at(call, "terminal")
+    let pid = std.text.split(id, ".").get(0) ?? ""
+    if pid == "" || !digits(pid) { h.fail(who, "no terminal ${daemon.raw_at(call, "terminal")}: an id is list_terminals'"); return }
+    t.terminal = id
+    h.tools.terms.push(move t)
+    find_terms(mut h, n)
+}
+
+/// Where the terminals' programs listen: the folder, made if it isn't there (or why it can't be), their sockets, and
+/// Multiplex's own program.
+pub struct TermsAt { folder: str, why: str = "", paths: Vec<str> = [], exe: str = "" }
+
+fn terms_there(run: str) -> TermsAt needs { daemon.Away } {
+    let at = TermsAt { folder: "${daemon.real(run)}/multiplex-blood" }
+    if at.folder.len + 13 > 100 { at.folder = "/tmp/multiplex-blood-${daemon.Native.uid()}" }
+    try { if at.folder.starts_with(daemon.real(run)) { daemon.own_dir(run)? }; daemon.own_dir(at.folder)? } catch { e => { at.why = daemon.os_text(e, ""); return at } }
+    for e in (try { std.sys.Fs.list(at.folder)? } catch { _ => [] }) { if e.name.ends_with(".sock") { at.paths.push("${at.folder}/${e.name}") } }
+    at.paths.sort_by(|a, b| a.cmp(b))
+    at.exe = own_multiplex()
+    at
+}
+
+fn find_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    if terms_at(h, n) is .Some(i) { h.tools.terms[i].step = .Finding; let _ = h.job("terms $n", .Tools { work: .Terms { run: daemon.runtime_dir() } }) }
+}
+
+fn terms_found(mut h: daemon.Host, n: u64, at: TermsAt) needs { daemon.Here } {
+    let .Some(i) = terms_at(h, n) else { return }
+    if at.why != "" {
+        let .Some(t) = h.tools.terms.try_remove(i) else { return }
+        if t.op == "list" { h.reply_line(t.who, "{\"op\":\"multiplex\",\"result\":{\"terminals\":[]}}") } else { h.fail(t.who, at.why) }
+        return
+    }
+    h.tools.terms[i].folder = at.folder.clone()
+    h.tools.terms[i].exe = at.exe.clone()
+    let t = h.tools.terms[i].clone()
+    if t.op == "list" || t.op == "open" { know_terms(mut h, n, at.paths); return }
+    h.tools.terms[i].step = .Asking
+    let wait = if t.op == "wait" || t.op == "type" || t.op == "key" { term_wait(daemon.cursor(t.says)) } else { 0.0 }
+    ask_terms(mut h, n, ["${t.folder}/${std.text.split(t.terminal, ".").get(0) ?? ""}.sock"], t.says, 15_000 + (std.num.max(wait, 0.0) * 1000.0).to_u64())
+}
+
+fn digits(text: str) -> bool { for i in 0..text.len { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }; true }
+
+fn term_wait(call: std.json.Cursor) -> f64 {
+    let said = daemon.opt_num(call, "timeout") ?? (if daemon.opt_text(call, "timeout") is .Some(t) { try { std.num.parse_f64(t)? } catch { _ => 30.0 } } else { 30.0 })
+    std.num.min(if said == 0.0 { 30.0 } else { said }, TERMINAL_WAIT_MOST_S)
+}
+
+fn terms_at(h: daemon.Host, n: u64) -> Option<u64> { h.tools.terms.find_index(|t| t.n == n) }
+
+/// Each of these asked the same.
+fn ask_terms(mut h: daemon.Host, n: u64, paths: Vec<str>, line: str, ms: u64) {
+    let each: Vec<TermAsked> = []
+    for p in paths { each.push(TermAsked { path: p.clone(), stream: tell(mut h, n, p, line, ms, "lost the connection to the terminal before it answered", "its answer wasn't one") }) }
+    if terms_at(h, n) is .Some(i) { h.tools.terms[i].each = move each }
+}
+
+/// The programs there asked what they are.
+fn know_terms(mut h: daemon.Host, n: u64, paths: Vec<str>) needs { daemon.Here } {
+    let .Some(i) = terms_at(h, n) else { return }
+    h.tools.terms[i].step = .Knowing
+    let none = paths.len() == 0
+    ask_terms(mut h, n, paths, "{\"op\":\"info\"}", 3_000)
+    if none { known_terms(mut h, n) }
+}
+
+/// What one of them says.
+fn term_heard(mut h: daemon.Host, n: u64, stream: u64, got: Heard) needs { daemon.Here } {
+    let .Some(i) = terms_at(h, n) else { return }
+    let .Some(at) = h.tools.terms[i].each.find_index(|x| x.stream == stream) else { return }
+    if h.tools.terms[i].step is .Asking {
+        let t = h.tools.terms[i].clone()
+        let _ = h.tools.terms.try_remove(i)
+        match got {
+            .Said(line) => h.reply_line(t.who, "{\"op\":\"multiplex\",\"result\":${line}}")
+            .Gone(why) => h.fail(t.who, if t.terminal == "" { why.clone() } else { "no terminal ${t.terminal}: its process has gone (list_terminals: the ones there are)" })
+            .Failed(why) | .Refused(why) => h.fail(t.who, why)
+        }
+        return
+    }
+    h.tools.terms[i].each[at].over = true
+    if got is .Said(line) { h.tools.terms[i].each[at].line = line.clone() }
+    // (its process is gone)
+    if h.tools.terms[i].step is .Knowing && got is .Gone(_) { h.put(.Gone { path: h.tools.terms[i].each[at].path.clone(), after: "" }) }
+    if h.tools.terms[i].each.any(|x| !x.over) { return }
+    if h.tools.terms[i].step is .Knowing { known_terms(mut h, n); return }
+    let t = h.tools.terms[i].clone()
+    let _ = h.tools.terms.try_remove(i)
+    let all: Vec<str> = []
+    for x in t.each { let it = daemon.list_at(daemon.cursor(x.line), "terminals"); while daemon.next_of(mut it) is .Some(one) { all.push(daemon.raw_of(one)) } }
+    h.reply_line(t.who, "{\"op\":\"multiplex\",\"result\":{\"terminals\":[${std.text.join(all, ",")}]}}")
+}
+
+/// Ours, by the name its command has: never the Rust app's, which would open its window and be waited for in vain.
+priv fn own_multiplex() -> str needs { std.sys.Fs, std.sys.Env, daemon.Native } {
+    let given = std.sys.Env.var("BAUDE_MULTIPLEX_BIN") ?? ""
+    if given != "" && daemon.is_file(given) { given } else { companion("multiplex-blood") }
+}
+
+/// Every one there has said what it is.
+fn known_terms(mut h: daemon.Host, n: u64) needs { daemon.Here } {
+    let .Some(i) = terms_at(h, n) else { return }
+    let t = h.tools.terms[i].clone()
+    let there = [x.path.clone() for x in t.each if x.line != ""]
+    if t.op == "list" {
+        h.tools.terms[i].step = .Listing
+        if there.len() == 0 { let _ = h.tools.terms.try_remove(i); h.reply_line(t.who, "{\"op\":\"multiplex\",\"result\":{\"terminals\":[]}}"); return }
+        ask_terms(mut h, n, there, t.says, 30_000)
+        return
+    }
+    if t.each.find_index(|x| x.line != "" && daemon.truthy_at(daemon.cursor(x.line), "opens")) is .Some(at) {
+        h.tools.terms[i].step = .Asking
+        ask_terms(mut h, n, [t.each[at].path.clone()], t.says, 30_000)
+        return
+    }
+    let log = "${t.folder}/start.log"
+    if t.child == 0 {
+        let exe = t.exe.clone()
+        if exe == "" { let _ = h.tools.terms.try_remove(i); h.fail(t.who, "Multiplex isn't installed here (it comes with Baude's desktop: README.md)"); return }
+        let child = launch(mut h, "terms-run $n", exe, ["--empty"], log, false)
+        h.tools.terms[i].child = child
+        h.tools.terms[i].end = h.mono + MULTIPLEX_START_MS
+    }
+    else if t.code is .Some(_) || h.mono >= t.end {
+        // (what it said last tells why)
+        h.tools.terms[i].step = .Finding
+        let _ = h.job("terms-log $n", .Tools { work: .Log { path: log } })
+        return
+    }
+    h.after(.Tools, "terms $n", 200)
+}
+
+fn terms_failed(mut h: daemon.Host, n: u64, last: str) {
+    let .Some(i) = terms_at(h, n) else { return }
+    let .Some(t) = h.tools.terms.try_remove(i) else { return }
+    h.fail(t.who, if t.code is .None { "Multiplex didn't start (its log: ${t.folder}/start.log)" } else { "Multiplex couldn't start here${if last == "" { "" } else { ": $last" }}" })
+}
+
+fn terms_ended(mut h: daemon.Host, n: u64, child: u64, code: i64) {
+    if terms_at(h, n) is .Some(i) { if h.tools.terms[i].child == child { h.tools.terms[i].code = .Some(code) } }
+}

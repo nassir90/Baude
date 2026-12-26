@@ -1,0 +1,134 @@
+/// What a window's opened with again after a restart: its bars, tabs, tiles, and what each place in it says it keeps.
+namespace views
+
+/// JSON, for the shell to keep.
+pub fn Model.keep_window(s: Model, n: u32) -> str {
+    let w = s.windows[s.window(At { window: n })]
+    let out = "{\"left\":${bar_kept(w.left)},\"right\":${bar_kept(w.right)},\"side\":${page_kept(w.side)},\"front\":${w.front},\"active\":${w.active},\"chat\":${w.chat}"
+    if w.only { out.push(",\"only\":true") }
+    out.push(",\"home\":${w.at_home},\"in_side\":${w.in_side},\"beside\":${bar_kept(w.beside)},\"tiles\":${w.tiles.kept()},\"panes\":[")
+    for i in 0..w.panes.len() {
+        let p = w.panes[i]
+        out.push("${if i > 0 { "," } else { "" }}{\"n\":${p.n},\"tab\":${p.tab},\"page\":${page_kept(p.page)},\"seat\":${seat_kept(s, At { window: n, pane: p.n })}}")
+    }
+    out.push("],\"seat\":${seat_kept(s, At { window: n })}}")
+    move out
+}
+
+priv fn bar_kept(b: views.frame.Bar) -> str { "{\"on\":${b.shown},\"w\":${b.w}}" }
+
+fn page_kept(p: Page) -> str {
+    "{\"area\":${client.quoted("${p.area}")},\"what\":${client.quoted(p.what)},\"host\":${client.quoted(p.host)},\"id\":${client.quoted(p.id)},\"line\":${p.line},\"note\":${client.quoted(p.note)}}"
+}
+
+/// What each area keeps for that place, those that keep nothing left out.
+priv fn seat_kept(s: Model, at: At) -> str {
+    let out = "{"
+    for a in AREAS {
+        let t = kept_of(s, at, a)
+        if t != "" { out.push("${if out.len > 1 { "," } else { "" }}${client.quoted("${a}")}:${client.quoted(t)}") }
+    }
+    out.push("}")
+    move out
+}
+
+/// The same back, before the window's first frame: `add_window` first.
+pub fn Model.kept_window(mut s: Model, n: u32, c: std.json.Cursor) {
+    let w = s.window(At { window: n })
+    if s.windows[w].id != n { return }
+    if s.record {
+        // (its tabs are its notebook's, kept with it)
+        let before = s.sight(w)
+        if client.node_at(c, "left") is .Some(b) { s.windows[w].left = bar_back(b, 200.0) }
+        if client.node_at(c, "right") is .Some(b) { s.windows[w].right = bar_back(b, 0.0) }
+        if client.node_at(c, "side") is .Some(p) { s.windows[w].side = page_back(p) }
+        if client.node_at(c, "seat") is .Some(q) { for a in [client.Area.Record, .Meta] { let t = client.text_at(q, "${a}"); if t != "" { give_back(mut s, At { window: n }, a, t) } } }
+        s.seen_after(w, before)
+        return
+    }
+    let .Some(list) = client.node_at(c, "panes") else { return }
+    let panes: Vec<views.frame.Pane> = []
+    let seats: Vec<(u32, str)> = []
+    let made: u32 = 1
+    let all = list
+    while client.next_of(mut all) is .Some(p) {
+        let k = client.size_at(p, "n").to_u32()
+        let .Some(page) = client.node_at(p, "page") else { continue }
+        if k == 0 || panes.any(|x| x.n == k) { continue }
+        made = std.num.max<u32>(made, k)
+        panes.push(views.frame.Pane { n: k, page: page_back(page), tab: client.flag_at(p, "tab") })
+        if client.node_at(p, "seat") is .Some(q) { seats.push((k, client.raw_of(q))) }
+    }
+    if client.flag_at(c, "only") { s.windows[w].only = true; s.windows[w].first = false }
+    let tiles = if client.node_at(c, "tiles") is .Some(t) { views.frame.split_back(t) } else { views.frame.Split { pane: 1 } }
+    // Every tile has a pane, and there's always the chat's.
+    let laid: Vec<u32> = []
+    tiles.panes(mut laid)
+    if !panes.any(|x| x.n == 1) || !laid.contains(1) || laid.any(|k| !panes.any(|x| x.n == k)) { return }
+    let before = s.sight(w)
+    let (front, active, chat) = (client.size_at(c, "front").to_u32(), client.size_at(c, "active").to_u32(), client.size_at(c, "chat").to_u32())
+    s.windows[w].front = if panes.any(|x| x.n == front) { front } else { 0 }
+    s.windows[w].active = if laid.contains(active) { active } else { 1 }
+    s.windows[w].chat = if laid.contains(chat) { chat } else { 1 }
+    s.windows[w].made = made
+    for p in panes { if p.n != 1 { s.seats.push(Seat { at: At { window: n, pane: p.n } }) } }
+    s.windows[w].panes = move panes
+    s.windows[w].tiles = move tiles
+    if client.node_at(c, "left") is .Some(b) { s.windows[w].left = bar_back(b, 250.0) }
+    if client.node_at(c, "right") is .Some(b) { s.windows[w].right = bar_back(b, 0.0) }
+    if client.node_at(c, "side") is .Some(p) { s.windows[w].side = page_back(p) }
+    s.windows[w].at_home = client.flag_at(c, "home")
+    s.windows[w].in_side = client.flag_at(c, "in_side")
+    if client.node_at(c, "beside") is .Some(b) { s.windows[w].beside = bar_back(b, 0.0) }
+    if client.node_at(c, "seat") is .Some(q) { seats.push((0, client.raw_of(q))) }
+    for (k, text) in seats {
+        let q = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+        for a in AREAS {
+            let t = client.text_at(q, "${a}")
+            if t != "" { give_back(mut s, At { window: n, pane: k }, a, t) }
+        }
+    }
+    s.record_step(w)
+    s.seen_after(w, before)
+    s.keys_to_page(n)
+}
+
+/// The page a window shows, and one like it shown again: for a shell with a history of its own (a browser's).
+pub fn Model.page_now(s: Model, n: u32) -> str {
+    let w = s.window(At { window: n })
+    page_kept(s.windows[w].page_at(s.windows[w].now()))
+}
+
+pub fn Model.show_kept(mut s: Model, n: u32, c: std.json.Cursor) { s.show(At { window: n }, page_back(c)) }
+
+priv fn bar_back(c: std.json.Cursor, w: f32) -> views.frame.Bar {
+    let wide = client.num_at(c, "w").to_f32()
+    views.frame.Bar { shown: client.flag_at(c, "on"), w: if wide > 0.0 { wide } else { w } }
+}
+
+fn page_back(c: std.json.Cursor) -> Page {
+    Page { area: area_named(client.text_at(c, "area")), what: client.text_at(c, "what"), host: client.text_at(c, "host"), id: client.text_at(c, "id"), line: client.size_at(c, "line"), note: client.text_at(c, "note") }
+}
+
+namespace views.frame
+
+fn Split.kept(t: Split) -> str {
+    if t.pane != 0 { return "{\"pane\":${t.pane},\"share\":${t.share}}" }
+    let out = "{\"down\":${t.down},\"share\":${t.share},\"parts\":["
+    for i in 0..t.parts.len() { out.push("${if i > 0 { "," } else { "" }}${t.parts[i].kept()}") }
+    out.push("]}")
+    move out
+}
+
+fn split_back(c: std.json.Cursor) -> Split {
+    let share = std.num.clamp<f32>(client.num_at(c, "share").to_f32(), 0.02, 1.0)
+    let pane = client.size_at(c, "pane").to_u32()
+    if pane != 0 { return Split { pane, share } }
+    let parts: Vec<Split> = []
+    if client.node_at(c, "parts") is .Some(list) { let all = list; while client.next_of(mut all) is .Some(p) { parts.push(split_back(p)) } }
+    if parts.len() == 0 { return Split { pane: 1, share } }
+    let sum: f32 = 0.0
+    for p in parts { sum += p.share }
+    for p in mut parts { p.share = p.share / sum }
+    Split { down: client.flag_at(c, "down"), share, parts: move parts }
+}

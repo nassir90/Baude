@@ -1,8 +1,0 @@
-{
- "id": "720-record-restart-asks",
- "rows": [],
- "feature": "Restart Record asks before it moves to a newer version, as Restart Baude does (BaudeInternal#720)",
- "check": "Given version A of the suite running and a newer version B installed, when Restart is chosen from the ☰ menu of Baude or of Record, then the same dialog opens in either: the build running, the version offered and which apps come with it, what's new, and two buttons, \"Restart without updating\" and \"Restart & Update\". \"Restart & Update\" starts B; \"Restart without updating\" starts A again. While it's open the keys are the dialog's: what's typed, Enter, ⌘Enter and ⌘W too, doesn't reach the page or the message box under it, and Tab and Shift+Tab go round its buttons. Esc closes it: nothing has restarted, and typing goes on where it was (a page, a chat's box, Meta's box). The same goes for Record's other ☰ dialogs: with Mesh open, a host's Restart… pressed by keys and Esc pressed twice, typing goes on in the page. When B's checksum couldn't be checked, then the dialog says so in red and Restart & Update can't be clicked, Tab passes it by, and Enter doesn't press it. Given no newer version, or updates turned off (BAUDE_UPDATE=0), then Restart restarts A at once and nothing is asked.",
- "gtk": "",
- "gpui": "rust/scenes/restart-asks.sh (each case in the running Baude and Record, by mouse and keys: which program runs next, and what was typed); client-core app_update.rs manual_restart_uses_only_the_named_install"
-}

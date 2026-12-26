@@ -1,0 +1,182 @@
+/// Find: the bar over a transcript (a chat's, Meta's), with what's looked for, how many there are, previous, next and close. The
+/// transcript finds and marks them (views/chat/find.blood).
+namespace views.palette
+
+@derive(std.Default)
+pub struct Find {
+    pub open: bool = false
+    area: client.Area = .Chat
+    /// What its transcript's in, where that isn't the page itself: the bar's drawn right in it.
+    under: Option<ui.Id> = .None
+    pub field: kit.Field = kit.Field {}
+    /// What had the keys before.
+    back: ui.Id = ui.Id.none()
+    /// Older messages are being read in, till one has it.
+    looking: bool = false
+    /// What's said if what's looked for isn't anywhere in its chat.
+    gone: str = ""
+    /// It's to come to this one, once its chat's read back as far as that.
+    hunt: Option<Hunt> = .None
+    /// What was looked in, to look again as more comes.
+    seen: (u64, u64) = never()
+    /// Its transcript's end was read when it last looked.
+    read: bool = false
+}
+
+/// A message found by the search across chats: where its line starts in the transcript, and words round the match.
+pub struct Hunt { pub from: u64, pub about: str }
+
+fn never() -> (u64, u64) { (0, 0) }
+
+const FIND_PAD: f32 = 6.0
+pub const FIND_H: f32 = 47.0
+
+/// It goes with what it was looking in.
+pub fn drop_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if !s.seats[i].palette.find.open { return }
+    s.seats[i].palette.find = Find {}
+    views.chat.find(mut s, at, "")
+}
+
+/// How much of its page's room the bar takes.
+pub fn find_height(s: views.Model, at: views.At) -> f32 { if s.seats[s.seat(at)].palette.find.open { FIND_H } else { 0.0 } }
+
+/// ⌘F. With it open already, the box has the keys again with its words picked. `typed`: what to look for, else what's selected.
+pub fn open_find(mut s: views.Model, at: views.At, typed: str = "", area: client.Area = .Chat, move hunt: Option<Hunt> = .None, under: Option<ui.Id> = .None) {
+    let i = s.seat(at)
+    let words = if typed != "" { typed.clone() } else { views.chat.picked_line(mut s, at) }
+    if !s.seats[i].palette.find.open || words != "" {
+        let back = if s.seats[i].palette.find.open { s.seats[i].palette.find.back } else { s.windows[s.window(at)].focused }
+        s.seats[i].palette.find = Find { open: true, area, under, field: kit.Field.new(s.look, words), back }
+        s.seats[i].palette.find.hunt = move hunt
+        look_for(mut s, at)
+    }
+    s.seats[i].palette.find.field.edit.select_all()
+    keys_to_find(mut s, at)
+    s.touch(.Palette)
+}
+
+/// A chat read is looked through for these words, back to its start; `gone` is said if they aren't in it.
+pub fn find_back(mut s: views.Model, at: views.At, typed: str, gone: str) {
+    open_find(mut s, at, typed, .Record)
+    let i = s.seat(at)
+    s.seats[i].palette.find.gone = gone.clone()
+    s.seats[i].palette.find.looking = true
+}
+
+fn keys_to_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let in_ = s.seats[i].palette.find.under ?? views.place(at, s.seats[i].palette.find.area)
+    s.focus(at.window, kit.field_id(in_.child("find"), "words"))
+}
+
+pub fn shut_find(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let back = s.seats[i].palette.find.back
+    s.seats[i].palette.find = Find {}
+    views.chat.find(mut s, at, "")
+    if !back.is_none() { s.focus(at.window, back) } else { s.keys_to_page(at.window) }
+    s.touch(.Palette)
+}
+
+fn wanted(s: views.Model, i: u64) -> str { s.seats[i].palette.find.field.text().trim().clone() }
+
+fn look_for(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    s.seats[i].palette.find.looking = false
+    s.seats[i].palette.find.seen = views.chat.sign(s, at)
+    s.seats[i].palette.find.read = views.chat.loaded(s, at)
+    let w = wanted(s, i)
+    views.chat.find(mut s, at, w)
+}
+
+fn step_find(mut s: views.Model, at: views.At, back: bool) {
+    let i = s.seat(at)
+    let w = wanted(s, i)
+    if w == "" { return }
+    views.chat.find_more(mut s, at, w)
+    if views.chat.found(s, at).1 > 0 { views.chat.find_step(mut s, at, back); return }
+    // Nothing in what's read in so far: older messages are, till there's one.
+    if views.chat.more_before(s, at) { s.seats[i].palette.find.looking = true; views.chat.read_before(mut s, at) }
+}
+
+fn find_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let back = ev.mods.shift
+    let did = s.seats[i].palette.find.field.hear(l, move ev)
+    match move did {
+        .Changed => { s.seats[i].palette.find.hunt = .None; s.seats[i].palette.find.gone = ""; look_for(mut s, at) }
+        .Send => step_find(mut s, at, back)
+        .Escape => { shut_find(mut s, at); return }
+        .Copy { text, cut } => { s.app.call(.Palette, "copy", .Copy, text); if cut { look_for(mut s, at) } }
+        .Paste => s.app.call(.Palette, at.tag("find paste"), .Paste, "")
+        _ => {}
+    }
+    blink_find(mut s, at, mut cmds)
+}
+
+fn blink_find(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].palette.find.field.blink() is .Some(b) { cmds.after(b.0, .In(at, .Palette(.FindBlink(b.1)))) }
+}
+
+/// What its transcript calls from its `after`: looks in what's been read in.
+pub fn find_after(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    if !s.seats[i].palette.find.open { return false }
+    let now = views.chat.sign(s, at)
+    let was = s.seats[i].palette.find.seen
+    // (its end come in after the bar opened, as when it's opened from a search, may be all there is: where it starts stays 0)
+    let first = !s.seats[i].palette.find.read && views.chat.loaded(s, at)
+    let more = first || now.0 != was.0
+    if more { let w = wanted(s, i); if w != "" { views.chat.find_more(mut s, at, w) } }
+    if first { s.seats[i].palette.find.read = true }
+    s.seats[i].palette.find.seen = now
+    if s.seats[i].palette.find.hunt is .Some(h) {
+        if !views.chat.loaded(s, at) || views.chat.found(s, at).2 { return true }
+        if now.0 > h.from && views.chat.more_before(s, at) { views.chat.read_before(mut s, at); return true }
+        let about = h.about.clone()
+        s.seats[i].palette.find.hunt = .None
+        views.chat.find_near(mut s, at, about)
+        return true
+    }
+    if !s.seats[i].palette.find.looking { return more }
+    if !views.chat.loaded(s, at) { return true }
+    let (_, n, busy) = views.chat.found(s, at)
+    if n > 0 {
+        // The nearest is the last of what came in.
+        s.seats[i].palette.find.looking = false
+        views.chat.find_step(mut s, at, true)
+        views.chat.find_step(mut s, at, false)
+        return true
+    }
+    if !busy { if views.chat.more_before(s, at) { views.chat.read_before(mut s, at) } else {
+        s.seats[i].palette.find.looking = false
+        let gone = std.mem.take(mut s.seats[i].palette.find.gone)
+        if gone != "" { s.toast(at, gone, "", .None, 4000) }
+        return true
+    } }
+    false
+}
+
+/// The bar, `FIND_H` high. The page draws it at its top, right in "page", under the key "find".
+pub fn draw_find(s: views.Model, at: views.At, wide: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let f = s.seats[s.seat(at)].palette.find
+    let (now, n, busy) = views.chat.found(s, at)
+    let more = busy || views.chat.more_before(s, at)
+    let typed = f.field.text()
+    let count = if typed.trim() != "" && n == 0 && more && !busy && !f.looking { words.find.earlier() } else { client.find_count(if n > 0 { .Some(now - 1) } else { .None }, n, typed, more) }
+    let said = if count == "" { 0.0 } else { std.f32.ceil(l.width(mut v, count, kit.TEXT)) + 1.0 }
+    let box = std.num.max<f32>(wide - 24.0 - said - (kit.TALL + 6.0) * 3.0 - if said > 0.0 { 6.0 } else { 0.0 }, 60.0)
+    v.row("find", ui.Box { h: .Fixed(FIND_H - 1.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, FIND_PAD) }) { mut v => {
+        kit.field(l, mut v, "words", f.field, words.find.placeholder(), box, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Palette(.Find(move ev))) })
+        if count != "" { kit.line(l, mut v, "count", count, kit.TEXT, kit.dim(l), said) }
+        kit.button(l, s.kit, mut v, "previous", kit.Button { icon: .GoUp, kind: .Flat, tip: words.find.previous() }, .In(at, .Palette(.FindStep(true))))
+        kit.button(l, s.kit, mut v, "next", kit.Button { icon: .GoDown, kind: .Flat, tip: words.find.next() }, .In(at, .Palette(.FindStep(false))))
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.close() }, .In(at, .Palette(.FindShut)))
+    } }
+    v.rect("find-edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.solid(l, l.c.rule)) }) })
+}

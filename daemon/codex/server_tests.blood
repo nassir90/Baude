@@ -1,0 +1,93 @@
+namespace daemon.codex
+
+/// A folder of a test's own, in this copy's .tmp: written over by the next run.
+priv fn folder(name: str) -> str { ".tmp/codex-tests/$name" }
+
+/// A made-up App Server: a script that answers each request it reads, by its method.
+priv fn stand_in(dir: str, answers: str) -> AppServer needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+    let script = "#!/bin/sh\necho \"START $$*\" >> \"$$LOG\"\nwhile IFS= read -r line; do\n  echo \"$$line\" >> \"$$LOG\"\n  id=$$(printf %s \"$$line\" | sed -n 's/^{\"id\":\\([0-9]*\\).*/\\1/p')\n  case \"$$line\" in\n$answers\n  esac\ndone\n"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/log", "")?
+    std.sys.write_text("$dir/codex", script)?
+    daemon.set_mode("$dir/codex", 0o755)?
+    let env = Map.new<str, str>()
+    env.insert("PATH", "/usr/bin:/bin")
+    env.insert("LOG", "$dir/log")
+    AppServer { exe: "$dir/codex", home: dir.clone(), env }
+}
+
+const HELLO: str = "  *'\"method\":\"initialize\"'*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{}}\" ;;"
+
+priv fn log_of(server: AppServer) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("${server.home}/log")? } catch { _ => "" } }
+
+test "the App Server lists its models a page at a time, and is refused what it asks" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = stand_in(folder("models"), "$HELLO\n  *'\"cursor\":\"two\"'*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"data\\\":[{\\\"model\\\":\\\"b\\\"}]}}\" ;;\n  *'\"method\":\"model/list\"'*) echo noise; echo '{\"id\":\"x\",\"method\":\"what/now\"}'; echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"data\\\":[{\\\"model\\\":\\\"a\\\"},5],\\\"nextCursor\\\":\\\"two\\\"}}\" ;;")?
+        let got = list_models(s, 10)?
+        let log = log_of(s)
+        assert daemon.js.line_of(daemon.js.list(got)) == "[{\"model\":\"a\"},{\"model\":\"b\"}]"
+        assert log.starts_with("START app-server --listen stdio://\n")
+        assert log.contains("{\"id\":\"x\",\"error\":{\"code\":-32601,\"message\":\"Unsupported Codex request: what/now\"}}")
+        assert log.contains("{\"method\":\"initialized\"}\n")
+    }
+}
+
+priv fn why_not(s: AppServer, seconds: u64) -> str needs { daemon.Away } { try { let _ = list_models(s, seconds)?; "" } catch { Failed { why } => why } }
+
+test "one that ends, or says nothing in its time, says so" {
+    provide { std.sys.Host, daemon.Native } {
+        let ends = stand_in(folder("ends"), "$HELLO\n  *model/list*) exit 3 ;;")?
+        assert why_not(ends, 10) == "App Server exited (3)"
+        let quiet = stand_in(folder("quiet"), HELLO)?
+        assert why_not(quiet, 1) == "Codex model list timed out"
+        let odd = stand_in(folder("odd"), "  *) echo \"{\\\"id\\\":$$id,\\\"error\\\":{\\\"code\\\":-1,\\\"message\\\":\\\"no login\\\"}}\" ;;")?
+        assert why_not(odd, 10) == "no login"
+    }
+}
+
+test "a plan's limits: from the App Server without a sign-in file, none for one that isn't a plan" {
+    provide { std.sys.Host, daemon.Native } {
+        let says = "$HELLO\n  *rateLimits/read*) echo \"{\\\"id\\\":$$id,\\\"result\\\":{\\\"rateLimits\\\":{\\\"primary\\\":{\\\"usedPercent\\\":100,\\\"resetsAt\\\":1900000000}}}}\" ;;"
+        let s = stand_in(folder("limits"), says)?
+        assert answer(.CodexLimits { server: s.clone() }) == "{\"fresh\":{\"primary\":{\"usedPercent\":100,\"resetsAt\":1900000000}}}"
+        // (an account kept apart with no sign-in file is signed out)
+        let apart = s.clone()
+        apart.profile = "p"
+        let out = try { let _ = read_limits(apart, 5)?; false } catch { NoLimits.SignedOut => true, _ => false }
+        assert out
+        let none = stand_in(folder("no-plan"), "$HELLO\n  *rateLimits/read*) echo \"{\\\"id\\\":$$id,\\\"error\\\":{\\\"code\\\":-32600,\\\"message\\\":\\\"ChatGPT authentication required\\\"}}\" ;;")?
+        assert answer(.CodexLimits { server: none }) == "{\"fresh\":null}"
+        // (an API key has no plan to read, so nothing's asked)
+        let key = stand_in(folder("key"), says)?
+        std.sys.write_text("${key.home}/auth.json", "{\"OPENAI_API_KEY\":\"sk\"}")?
+        assert answer(.CodexLimits { server: key.clone() }) == "{\"fresh\":null}"
+        assert log_of(key) == ""
+    }
+}
+
+test "a picture's its bytes, its type by its name" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = folder("picture")
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/a.JPG", "abc")?
+        assert answer(.Picture { path: "$dir/a.JPG" }) == "{\"media_type\":\"image/jpeg\",\"data\":\"YWJj\"}"
+        assert answer(.Picture { path: "$dir/none.png" }) == "{\"error\":\"No such file or directory (os error 2): $dir/none.png\"}"
+    }
+}
+
+test "agy's subagents are found by their records, and read on from where they were" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = folder("records")
+        std.sys.Fs.make_dir_all("$dir/s1/.system_generated/subagents")?
+        std.sys.Fs.make_dir_all("$dir/c1/.system_generated/logs")?
+        std.sys.write_text("$dir/s1/.system_generated/subagents/x.json", "{\"conversationId\":\"c1\",\"subagentDescriptor\":{\"role\":\"scout\"}}")?
+        std.sys.write_text("$dir/s1/.system_generated/subagents/y.json", "{\"conversationId\":\"c2\",\"subagentDescriptor\":{\"role\":\"other\"}}")?
+        std.sys.write_text("$dir/c1/.system_generated/logs/transcript.jsonl", "{\"a\":1}\n{\"b\":2}\n{\"half")?
+        let want = Wanted { tool: "t", role: "scout", since: daemon.now(), conversation: "", offset: 0 }
+        assert answer(.Records { brain: dir.clone(), thread: "s1", wanted: [want.clone()], taken: [] }) == "{\"found\":[{\"tool\":\"t\",\"conversation\":\"c1\",\"offset\":16,\"lines\":[\"{\\\"a\\\":1}\",\"{\\\"b\\\":2}\"]}]}"
+        // (taken by another of its role: not this one's)
+        assert answer(.Records { brain: dir.clone(), thread: "s1", wanted: [want.clone()], taken: ["c1"] }) == "{\"found\":[]}"
+        let on = Wanted { tool: "t", role: "scout", since: 0.0, conversation: "c1", offset: 8 }
+        assert answer(.Records { brain: dir.clone(), thread: "s1", wanted: [on], taken: [] }).contains("\"offset\":16,\"lines\":[\"{\\\"b\\\":2}\"]")
+    }
+}

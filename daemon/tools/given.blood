@@ -1,0 +1,100 @@
+/// A tool's arguments read as leniently as the host always has: an empty text or a null as nothing given, a whole number as
+/// it's typed, a flag by its truthiness. What can't be read is said in serde's words, as the Rust host says it.
+namespace daemon.tools
+
+/// A text that isn't empty; anything else is none.
+pub fn text(a: std.json.Value, key: str) -> Option<str> {
+    let s = daemon.js.opt_text(a, key)?
+    if s == "" { .None } else { .Some(s) }
+}
+
+/// A flag by its truthiness; `missing` if it isn't given at all.
+pub fn truthy(a: std.json.Value, key: str, missing: bool) -> bool { if daemon.js.at(a, key) is .Some(v) { daemon.js.truthy(v) } else { missing } }
+
+/// True unless it's given as false.
+pub fn unless_false(a: std.json.Value, key: str) -> bool { !(daemon.js.at(a, key) is .Some(v) && v is .Bool { value } && !value) }
+
+/// Only true given as true.
+pub fn only_true(a: std.json.Value, key: str) -> bool { daemon.js.flag_in(a, key) }
+
+/// Any value given, as text; none for null.
+pub fn said_opt(a: std.json.Value, key: str) -> Option<str> { if daemon.js.some(a, key) is .Some(v) { .Some(daemon.js.said(v)) } else { .None } }
+
+/// A whole number as it's typed: a number cut to one, its text, a flag; none for what's falsy.
+pub fn int(a: std.json.Value, key: str) -> Option<i64> fails { Fail } {
+    let .Some(v) = daemon.js.at(a, key) else { return .None }
+    if !daemon.js.truthy(v) { return .None }
+    let .Some(n) = daemon.loose_int(v) else { fail Fail { text: "invalid integer: ${v.encode()}" } }
+    .Some(n)
+}
+
+/// A value of a plain type: a null or nothing is none, anything else is said to be wrong.
+fn of_shape(a: std.json.Value, key: str, shape: daemon.schema.Shape) -> Option<std.json.Value> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, key) else { return .None }
+    if daemon.schema.misfit(v, daemon.schema.plain(shape)) is .Some(why) { fail Fail { text: why } }
+    .Some(v.to_owned())
+}
+
+pub fn given_text(a: std.json.Value, key: str) -> Option<str> fails { Fail } { if of_shape(a, key, .Text)? is .Some(v) { v.as_str() } else { .None } }
+pub fn given_flag(a: std.json.Value, key: str) -> Option<bool> fails { Fail } { if of_shape(a, key, .Flag)? is .Some(v) { v.as_bool() } else { .None } }
+pub fn given_whole(a: std.json.Value, key: str) -> Option<std.json.Value> fails { Fail } { of_shape(a, key, .Whole)? }
+
+/// The value given if it's truthy, a text; none for a falsy one.
+pub fn truthy_text(a: std.json.Value, key: str) -> Option<str> fails { Fail } {
+    if !truthy(a, key, false) { return .None }
+    given_text(a, key)?
+}
+
+/// An object given if it's truthy, in order of key.
+pub fn truthy_map(a: std.json.Value, key: str) -> Option<std.json.Value> fails { Fail } {
+    if !truthy(a, key, false) { return .None }
+    given_map(a, key)?
+}
+
+pub fn given_map(a: std.json.Value, key: str) -> Option<std.json.Value> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, key) else { return .None }
+    if !v.is_object() { fail Fail { text: daemon.schema.misfit(v, daemon.schema.any_map()) ?? "" } }
+    .Some(daemon.schema.fitted(v, daemon.schema.any_map()))
+}
+
+/// A value of one of the wire's types, as it's sent on.
+pub fn given_as(a: std.json.Value, key: str, name: str) -> Option<std.json.Value> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, key) else { return .None }
+    let node = daemon.schema.named(name)
+    if daemon.schema.misfit(v, node) is .Some(why) { fail Fail { text: why } }
+    .Some(daemon.schema.fitted(v, node))
+}
+
+/// A list whose items are each one of the wire's types.
+pub fn given_all(a: std.json.Value, key: str, name: str) -> Option<std.json.Value> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, key) else { return .None }
+    let .List { items } = v else { fail Fail { text: daemon.schema.misfit(v, daemon.schema.any_list()) ?? "" } }
+    let node = daemon.schema.named(name)
+    let out: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        if daemon.schema.misfit(items.get(i), node) is .Some(why) { fail Fail { text: why } }
+        out.push(daemon.schema.fitted(items.get(i), node))
+    }
+    .Some(daemon.js.list(move out))
+}
+
+/// What's needed and wasn't given.
+pub fn needed(v: Option<str>, key: str) -> str fails { Fail } {
+    let .Some(s) = v else { fail Fail { text: "missing field ${daemon.debug(key)}" } }
+    s.clone()
+}
+
+/// Cut to 20,000 characters, with how many more there were.
+pub fn cut(text: str) -> str {
+    let n = chars(text)
+    if n <= 20000 { return text.clone() }
+    "${daemon.shorten(text, 20000)}\n(… ${n - 20000} more characters)"
+}
+
+/// How many characters it has.
+pub fn chars(text: str) -> u64 {
+    let n: u64 = 0
+    let b: [u8] = text
+    for x in b { if x < 128 || x >= 192 { n += 1 } }
+    n
+}

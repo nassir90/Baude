@@ -1,0 +1,191 @@
+/// The main area's panes as Meta reads them and lays them out: rows and columns of what's open and what's new, all in one step.
+namespace views.frame
+
+/// The most panes a window's split into.
+const MOST: u64 = 12
+
+/// A layout's node as it's said: a row or a column of others, or a pane, one open by its name or a new one by what it shows.
+struct Want {
+    down: bool = false
+    parts: Vec<Want> = []
+    share: f32 = 1.0
+    pane: str = ""
+    kind: str = ""
+    host: str = ""
+    chat: str = ""
+    /// The open pane it is, or the one made for it.
+    n: u32 = 0
+}
+
+priv fn kind_of(p: views.Page) -> str { match p.area { .Terminal => "terminal", .Browser => "browser", _ => "chat" } }
+
+/// The window's own chat is "chat", another pane its kind and number.
+priv fn pane_name(w: Window, n: u32) -> str { if n == 1 { "chat" } else { "${kind_of(w.page_at(n))}-${n}" } }
+
+priv fn names(w: Window) -> str { std.text.join([pane_name(w, n) for n in w.tiled()], ", ") }
+
+priv fn pane_said(s: views.Model, w: u64, n: u32, titled: bool) -> str {
+    let page = s.windows[w].page_at(n)
+    let out = "{\"pane\":${client.quoted(pane_name(s.windows[w], n))},\"kind\":${client.quoted(kind_of(page))}"
+    if titled { out.push(",\"title\":${client.quoted(views.title_of(s, page).text)}") }
+    if kind_of(page) == "chat" { if page.id != "" { out.push(",\"chat\":${client.quoted(page.id)}") } }
+    else if s.app.host_at(page.host) is .Some(i) { out.push(",\"host\":${client.quoted(client.host_label(s.app.hosts[i]))}") }
+    out.push("}")
+    move out
+}
+
+priv fn layout_said(s: views.Model, w: u64, t: Split, titled: bool) -> str {
+    if t.pane != 0 { return pane_said(s, w, t.pane, titled) }
+    let parts = [layout_said(s, w, p, titled) for p in t.parts]
+    let sizes = ["${std.num.max<u64>((p.share * 1000.0).round().to_u64(), 1)}" for p in t.parts]
+    "{\"${if t.down { "column" } else { "row" }}\":[${std.text.join(parts, ",")}],\"sizes\":[${std.text.join(sizes, ",")}]}"
+}
+
+const NODE: str = "A layout's node is {\"row\": […]}, {\"column\": […]}, {\"pane\": id} or {\"kind\": chat, terminal or browser}."
+const FIELDS: [str; 9] = ["row", "column", "sizes", "pane", "kind", "title", "host", "chat", "focused"]
+
+priv fn read(c: std.json.Cursor) -> Result<Want, str> {
+    if !(client.kind_of(c) is .Object) { return .Err(NODE) }
+    let it = c
+    loop {
+        let got: Option<std.json.Field> = try { it.next_field()? } catch { _ => .None }
+        let .Some(f) = got else { break }
+        let k = try { f.key_str()? } catch { _ => "" }
+        if !FIELDS.any(|x| x == k) { return .Err("unknown field `${k}`, expected one of ${std.text.join(["`${x}`" for x in FIELDS], ", ")}") }
+    }
+    let (row, column) = (client.node_at(c, "row"), client.node_at(c, "column"))
+    if row is .Some(_) { if column is .Some(_) { return .Err("A layout's node is a row or a column, not both.") } }
+    let down = column is .Some(_)
+    let .Some(list) = (if down { column } else { row }) else {
+        let one = Want { pane: client.text_at(c, "pane").trim(), kind: client.text_at(c, "kind").trim(), host: client.text_at(c, "host").trim(), chat: client.text_at(c, "chat").trim() }
+        if one.pane == "" && one.kind == "" { return .Err(NODE) }
+        if !(one.kind is "" | "chat" | "terminal" | "browser") { return .Err("unknown variant `${one.kind}`, expected one of `chat`, `terminal`, `browser`") }
+        return .Ok(move one)
+    }
+    let parts: Vec<Want> = []
+    let all = list
+    while client.next_of(mut all) is .Some(x) { match read(x) { .Ok(p) => parts.push(p), .Err(e) => return .Err(e) } }
+    if parts.len() == 0 { return .Err("A row or a column needs one pane or more.") }
+    if client.node_at(c, "sizes") is .Some(sizes) {
+        let shares: Vec<f32> = []
+        let each = sizes
+        while client.next_of(mut each) is .Some(x) { shares.push(wire.num_of(x).to_f32()) }
+        if shares.len() != parts.len() || shares.any(|n| !(n > 0.0 && n < 1000000000.0)) { return .Err("sizes: one positive number for each of the ${parts.len()} panes in the row or column.") }
+        for i in 0..shares.len() { parts[i].share = shares[i] }
+    }
+    .Ok(Want { down, parts: move parts })
+}
+
+/// The open pane of that name, 0 when it's been closed. A browser or terminal with no number is the first.
+priv fn pane_of(w: Window, name: str) -> Result<u32, str> {
+    if w.tiled().find_index(|n| pane_name(w, n) == name) is .Some(i) { return .Ok(w.tiled()[i]) }
+    if name is "terminal" | "browser" { return .Ok(if w.tiled().find_index(|n| n != 1 && kind_of(w.page_at(n)) == name) is .Some(i) { w.tiled()[i] } else { 0 }) }
+    let parts = name.split("-")
+    if parts.len() == 2 { if parts[0] is "chat" | "terminal" | "browser" { if (try { std.num.parse_i64(parts[1])? } catch { _ => -1 }) >= 0 { return .Ok(0) } } }
+    .Err("No pane ${client.quoted(name)}: they're named chat, chat-1, terminal-1, browser-1… (layout lists them)")
+}
+
+/// Each pane it names found, from the first on.
+priv fn find(mut t: Want, w: Window, mut all: Vec<Want>) -> Result<bool, str> {
+    if t.parts.len() == 0 {
+        if t.pane != "" { match pane_of(w, t.pane) { .Ok(n) => t.n = n, .Err(e) => return .Err(e) } }
+        all.push(t.clone())
+    }
+    for i in 0..t.parts.len() { if find(mut t.parts[i], w, mut all) is .Err(e) { return .Err(e) } }
+    .Ok(true)
+}
+
+/// What's wrong with it for this window: known before anything's opened or closed.
+priv fn wrong(w: Window, all: Vec<Want>) -> str {
+    let gone = [x.pane.clone() for x in all if x.pane != "" && x.n == 0 && x.kind == ""]
+    if gone.len() > 0 { return "No pane ${std.text.join(gone, ", ")}: the panes are ${names(w)}." }
+    if !all.any(|x| x.n == 1) { return "The window's own chat (pane chat) stays in the layout." }
+    for i in 0..all.len() { for j in 0..i { if all[i].pane != "" && (all[i].pane == all[j].pane || (all[i].n != 0 && all[i].n == all[j].n)) { return "A pane can be in the layout only once." } } }
+    if all.len() > MOST { return "A window holds ${MOST} panes at most." }
+    ""
+}
+
+/// The hosts a pane can be on, this machine first.
+priv fn hosts(s: views.Model) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for h in s.app.hosts { if s.app.there(h.key) && h.key == client.HERE { out.push((h.key.clone(), client.host_label(h))) } }
+    for h in s.app.hosts { if s.app.there(h.key) && h.key != client.HERE { out.push((h.key.clone(), client.host_label(h))) } }
+    out
+}
+
+/// What a new pane shows.
+priv fn page_for(s: views.Model, x: Want) -> Result<views.Page, str> {
+    if x.kind == "chat" {
+        if x.chat == "" { return .Ok(views.Page.chat(s.app.new_host, "")) }
+        return match s.app.meta_find(x.chat) { .Ok(c) => .Ok(views.Page.chat(c.0, c.1)), .Err(e) => .Err(e) }
+    }
+    let all = hosts(s)
+    let i: Option<u64> = if x.host == "" { if all.len() > 0 { .Some(0u64) } else { .None } } else { all.find_index(|h| h.0.lower() == x.host.lower() || h.1.lower() == x.host.lower()) }
+    let .Some(k) = i else { return .Err("No host ${client.quoted(x.host)} is reached now: they're ${std.text.join([h.1.clone() for h in all], ", ")}.") }
+    let host = all[k].0.clone()
+    .Ok(if x.kind == "terminal" { views.Page { area: .Terminal, host } } else { views.Page { area: .Browser, what: "default", host } })
+}
+
+/// The panes made, given to those that wait for one, in the same order.
+priv fn fill(mut t: Want, mut made: Vec<u32>) {
+    if t.parts.len() == 0 && t.n == 0 { t.n = made.try_remove(0) ?? 1 }
+    for i in 0..t.parts.len() { fill(mut t.parts[i], mut made) }
+}
+
+/// A row in a row one row, a split of one what's in it, the shares together 1.
+priv fn built(t: Want) -> Split {
+    if t.parts.len() == 0 { return Split { pane: t.n, share: t.share } }
+    let flat: Vec<Split> = []
+    for x in t.parts {
+        let p = built(x)
+        if p.pane == 0 && p.down == t.down {
+            for q in move std.mem.replace(mut p.parts, []) { let k = q; k.share = k.share * x.share; flat.push(move k) }
+        } else { p.share = x.share; flat.push(move p) }
+    }
+    let sum: f32 = 0.0
+    for p in flat { sum += p.share }
+    for p in mut flat { p.share = p.share / sum }
+    if flat.len() == 1 { if flat.try_remove(0) is .Some(one) { one.share = t.share; return move one } }
+    Split { down: t.down, share: t.share, parts: move flat }
+}
+
+/// Laid out as `text` says: the panes it names kept as they are, new ones opened, the rest closed. The bars, what's in front of the
+/// panes when it's Meta, and what has the keys stay; nothing's changed when it can't be done.
+priv fn lay(mut s: views.Model, w: u64, text: str) -> Result<client.Laid, str> {
+    let want = match read(std.json.Cursor.new(text)) { .Ok(x) => x, .Err(e) => return .Err(e) }
+    let all: Vec<Want> = []
+    if find(mut want, s.windows[w], mut all) is .Err(e) { return .Err(e) }
+    let why = wrong(s.windows[w], all)
+    if why != "" { return .Err(why) }
+    let pages: Vec<views.Page> = []
+    for x in all { if x.n == 0 { match page_for(s, x) { .Ok(p) => pages.push(p), .Err(e) => return .Err(e) } } }
+    let was = layout_said(s, w, s.windows[w].tiles, false)
+    let (seen, old, id) = (s.sight(w), s.windows[w].tiled(), s.windows[w].id)
+    let made: Vec<u32> = []
+    for p in pages { made.push(s.new_pane(w, p, false)) }
+    fill(mut want, mut made)
+    s.windows[w].tiles = built(want)
+    s.windows[w].tiles.share = 1.0
+    let now = s.windows[w].tiled()
+    s.windows[w].panes.retain(|p| !old.contains(p.n) || now.contains(p.n))
+    if s.windows[w].page_at(s.windows[w].front).area is .Meta && s.windows[w].front != 0 { s.windows[w].under_meta = 0 } else { s.windows[w].front = 0 }
+    let lost = !now.contains(s.windows[w].active)
+    if lost { s.windows[w].active = 1 }
+    if !now.contains(s.windows[w].chat) { s.windows[w].chat = 1 }
+    s.seen_after(w, seen)
+    s.seats.retain(|x| x.at.window != id || !old.contains(x.at.pane) || now.contains(x.at.pane))
+    if lost && s.windows[w].front == 0 && !s.windows[w].asking { s.keys_to_page(id) }
+    .Ok(client.Laid { before: was, after: layout_said(s, w, s.windows[w].tiles, false), said: layout_said(s, w, s.windows[w].tiles, true), panes: now.len() })
+}
+
+/// What Meta asked of the panes, in the window it was last talked to in.
+pub fn lay_asked(mut s: views.Model, x: client.LayAsk) {
+    let w = s.window(views.At { window: s.areas.meta.window })
+    if x.read {
+        let said = [client.quoted(h.1) for h in hosts(s)]
+        s.app.meta_layout(x, "{\"layout\":${layout_said(s, w, s.windows[w].tiles, true)},\"focused\":${client.quoted(pane_name(s.windows[w], s.windows[w].active))},\"hosts\":[${std.text.join(said, ",")}]}")
+        return
+    }
+    let got = lay(mut s, w, x.spec)
+    s.app.meta_laid(x, got)
+}

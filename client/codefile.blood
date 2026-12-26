@@ -1,0 +1,358 @@
+/// A file read as code: whether it's one to read here, its lines, what's found in it, and where a line of Python is.
+namespace client
+
+/// Bigger files aren't read here, and no more matches than these are gone through.
+pub const CODE_LIMIT: u64 = 4194304
+pub const MATCH_LIMIT: u64 = 5000
+
+/// Whether these are a file's bytes to read as text: none of the first 8 KB is a NUL.
+pub fn is_text(data: [u8]) -> bool {
+    for i in 0..std.num.min<u64>(data.len, 8192) { if data[i] == 0 { return false } }
+    true
+}
+
+/// A text's lines: \r\n and \r read as \n. An empty one has one, empty.
+pub struct CodeText { pub text: str = "", pub lines: Vec<(u64, u64)> = [] }
+pub fn code_text(raw: str) -> CodeText {
+    let out = CodeText {}
+    let (from, i): (u64, u64) = (0, 0)
+    while i < raw.len {
+        let b = raw.byte(i)
+        if b != 10 && b != 13 { i += 1; continue }
+        let start = out.text.len
+        out.text.push(raw[from..i])
+        out.lines.push((start, out.text.len))
+        out.text.push("\n")
+        i += if b == 13 && i + 1 < raw.len && raw.byte(i + 1) == 10 { 2 } else { 1 }
+        from = i
+    }
+    let start = out.text.len
+    out.text.push(raw[from..raw.len])
+    out.lines.push((start, out.text.len))
+    out
+}
+
+// ---- find
+
+/// Every match of what's typed, big and small letters alike; which is looked at; how many.
+pub struct CodeFind {
+    pub query: str = ""
+    /// A line, and the bytes of it from and to.
+    pub hits: Vec<(u64, u64, u64)> = []
+    pub hit: Option<u64> = .None
+    /// There may be more than were gone through.
+    pub more: bool = false
+}
+
+/// What's looked at first is the first match on line `near` or past it, else the first.
+pub fn CodeFind.search(t: CodeText, query: str, near: u64) -> CodeFind {
+    let f = CodeFind { query: query.clone() }
+    if query == "" { return f }
+    let want = std.text.lower(query)
+    for n in 0..t.lines.len() {
+        let (a, b) = t.lines[n]
+        if b - a < query.len { continue }
+        let line = t.text[a..b]
+        let low = std.text.lower(line)
+        // (a letter whose small one is longer or shorter would move what's after it)
+        if low.len != line.len { low = std.text.ascii_lower_str(line.clone()) }
+        let at: u64 = 0
+        while at + want.len <= low.len {
+            let .Some(i) = std.text.find_sub_in(low, at, low.len, want) else { break }
+            if f.hits.len() >= MATCH_LIMIT { f.more = true; break }
+            f.hits.push((n, i, i + want.len))
+            at = i + want.len
+        }
+        if f.more { break }
+    }
+    if f.hits.len() > 0 { f.hit = .Some(f.hits.find_index(|h| h.0 >= near) ?? 0) }
+    f
+}
+
+/// The next match, or the one before; round the ends.
+pub fn CodeFind.step(mut f: CodeFind, on: bool) {
+    let n = f.hits.len()
+    if n == 0 { return }
+    f.hit = .Some(match f.hit { .None => if on { 0 } else { n - 1 }, .Some(i) => (i + if on { 1 } else { n - 1 }) % n })
+}
+
+/// "3 of 12", beside the box.
+pub fn CodeFind.label(f: CodeFind) -> str {
+    if f.query == "" { return "" }
+    let .Some(i) = f.hit else { return words.find.no_matches() }
+    let (at, n) = (grouped((i + 1).to_i64()), grouped(f.hits.len().to_i64()))
+    if f.more { words.code_view.match_of_more(at, n) } else { words.code_view.match_of(at, n) }
+}
+
+// ---- Python: where a line is
+
+/// A class or function, or a class's member: its kind (class, def, field, attr), its name, its line (from 1).
+@derive(Eq)
+pub struct CodeCrumb { pub kind: str, pub name: str, pub line: u64 }
+
+/// The class a line's in, or that a plain function's signature names.
+pub struct CodeClass {
+    pub name: str = ""
+    pub bases: Vec<str> = []
+    pub decorators: Vec<str> = []
+    /// The first paragraph of what it says of itself.
+    pub doc: str = ""
+    /// Its lines, its first decorator's the first.
+    pub start: u64 = 0
+    pub end: u64 = 0
+    pub members: Vec<CodeCrumb> = []
+    pub related: bool = false
+}
+
+struct PyDef { class: bool, name: str, line: u64, start: u64, end: u64, indent: u64, within: Option<u64>, decorators: Vec<str>, head: str, members: Vec<CodeCrumb> = [], doc: str = "", begun: bool = false }
+
+/// A Python file's classes and functions, read once for every line asked of it after.
+pub struct Python { defs: Vec<PyDef> = [] }
+
+pub fn is_python(path: str) -> bool { path.ends_with(".py") || path.ends_with(".pyi") }
+
+/// What a line leaves open: brackets, and a string of three quotes (its quote, 0 none).
+@derive(Copy)
+struct PyOpen { depth: u64 = 0, triple: u8 = 0, joined: bool = false }
+
+fn PyOpen.over(mut o: PyOpen, s: str) {
+    let i: u64 = 0
+    o.joined = false
+    while i < s.len {
+        let b = s.byte(i)
+        if o.triple != 0 {
+            if b == 92 { i += 2; continue }
+            if b == o.triple && i + 2 < s.len && s.byte(i + 1) == b && s.byte(i + 2) == b { o.triple = 0; i += 3; continue }
+            i += 1
+            continue
+        }
+        if b == 35 { return }
+        if b == 34 || b == 39 {
+            if i + 2 < s.len && s.byte(i + 1) == b && s.byte(i + 2) == b { o.triple = b; i += 3; continue }
+            i += 1
+            while i < s.len && s.byte(i) != b { i += if s.byte(i) == 92 { 2 } else { 1 } }
+            i += 1
+            continue
+        }
+        if b == 40 || b == 91 || b == 123 { o.depth += 1 }
+        if (b == 41 || b == 93 || b == 125) && o.depth > 0 { o.depth -= 1 }
+        if b == 92 && i + 1 == s.len { o.joined = true }
+        i += 1
+    }
+}
+
+pub fn Python.read(t: CodeText) -> Python {
+    let p = Python {}
+    let open: Vec<u64> = []
+    let state = PyOpen {}
+    let (from, last): (u64, u64) = (0, 0)
+    let said = ""
+    let whole = true
+    let decorators: Vec<str> = []
+    let first: u64 = 0
+    for n in 0..t.lines.len() {
+        let (a, b) = t.lines[n]
+        let line = t.text[a..b]
+        if whole {
+            let bare = line.trim()
+            if bare == "" || bare.starts_with("#") { continue }
+            from = n
+            said = ""
+        }
+        said.push(line)
+        said.push("\n")
+        state.over(line)
+        whole = state.depth == 0 && state.triple == 0 && !state.joined
+        if !whole { continue }
+        let indent = py_indent(said)
+        // (what's no deeper than a definition is past it)
+        while open.len() > 0 && p.defs[open[open.len() - 1]].indent >= indent { let k = open[open.len() - 1]; open.truncate(open.len() - 1); p.defs[k].end = last }
+        last = n + 1
+        let bare = said.trim().clone()
+        if bare.starts_with("@") {
+            if decorators.len() == 0 { first = from + 1 }
+            decorators.push(before_comment(bare[1..bare.len].clone()).trim().clone())
+            continue
+        }
+        let within: Option<u64> = if open.len() > 0 { .Some(open[open.len() - 1]) } else { .None }
+        let class = bare.starts_with("class ")
+        let head = if bare.starts_with("async ") { bare[6..bare.len].trim().clone() } else { bare.clone() }
+        if class || head.starts_with("def ") {
+            let rest = head[if class { 6 } else { 4 }..head.len].trim().clone()
+            let name = word_from(rest, 0)
+            if within is .Some(w) { if p.defs[w].class { p.defs[w].members.push(CodeCrumb { kind: if class { "class" } else { "def" }, name: if class { name.clone() } else { "${name}()" }, line: from + 1 }) }; p.defs[w].begun = true }
+            open.push(p.defs.len())
+            p.defs.push(PyDef { class, name, line: from + 1, start: if decorators.len() > 0 { first } else { from + 1 }, end: n + 1, indent, within, decorators: decorators.clone(), head: rest })
+        } else if within is .Some(w) {
+            if p.defs[w].class {
+                if !p.defs[w].begun { p.defs[w].doc = docstring(bare) }
+                assigned(bare, from + 1, mut p.defs[w].members)
+            }
+            p.defs[w].begun = true
+        }
+        decorators.clear()
+    }
+    while open.len() > 0 { let k = open[open.len() - 1]; open.truncate(open.len() - 1); p.defs[k].end = last }
+    p
+}
+
+priv fn py_indent(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len { if s.byte(i) == 32 { n += 1 } else if s.byte(i) == 9 { n = (n / 8 + 1) * 8 } else { break } }
+    n
+}
+priv fn py_letter(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b >= 128 }
+priv fn word_from(s: str, at: u64) -> str {
+    let to = at
+    while to < s.len && py_letter(s.byte(to)) { to += 1 }
+    s[at..to].clone()
+}
+priv fn before_comment(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len {
+        let b = s.byte(i)
+        if b == 35 { return s[0..i].clone() }
+        if b == 34 || b == 39 { i += 1; while i < s.len && s.byte(i) != b { i += 1 } }
+        i += 1
+    }
+    s.clone()
+}
+
+/// The names a statement gives: `x: int = 0` a field; `A = B = 5` two attributes.
+priv fn assigned(s: str, line: u64, mut out: Vec<CodeCrumb>) {
+    let at: u64 = 0
+    let field = true
+    while true {
+        let name = word_from(s, at)
+        if name == "" || name.byte(0) <= 57 { return }
+        let i = at + name.len
+        while i < s.len && s.byte(i) == 32 { i += 1 }
+        if i >= s.len { return }
+        let next: u8 = if i + 1 < s.len { s.byte(i + 1) } else { 0 }
+        if s.byte(i) == 58 && next != 61 && field {
+            if " else try finally lambda ".contains(" ${name} ") { return }
+            out.push(CodeCrumb { kind: "field", name, line })
+            return
+        }
+        if s.byte(i) != 61 || next == 61 { return }
+        out.push(CodeCrumb { kind: "attr", name, line })
+        field = false
+        at = i + 1
+        while at < s.len && s.byte(at) == 32 { at += 1 }
+    }
+}
+
+/// A docstring's first paragraph on one line; "" for a statement that isn't one.
+priv fn docstring(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len && py_letter(s.byte(at)) { at += 1 }
+    let kind = std.text.ascii_lower_str(s[0..at].clone())
+    if at >= s.len || at > 2 || kind.contains("b") || kind.contains("f") { return "" }
+    let q = s.byte(at)
+    if q != 34 && q != 39 { return "" }
+    let three = at + 2 < s.len && s.byte(at + 1) == q && s.byte(at + 2) == q
+    let from = at + if three { 3 } else { 1 }
+    let to = from
+    while to < s.len {
+        if s.byte(to) == 92 { to += 2; continue }
+        if s.byte(to) == q && (!three || to + 2 < s.len && s.byte(to + 1) == q && s.byte(to + 2) == q) { break }
+        to += 1
+    }
+    let out = ""
+    for line in s[from..std.num.min<u64>(to, s.len)].clone().split("\n") {
+        let bare = line.trim()
+        if bare == "" { if out == "" { continue }; break }
+        if out != "" { out.push(" ") }
+        out.push(bare)
+    }
+    out
+}
+
+/// What's between the bracket at `at` and its end, cut at its commas.
+priv fn py_items(s: str, at: u64) -> (Vec<str>, u64) {
+    let out: Vec<str> = []
+    let (i, from, depth): (u64, u64, u64) = (at + 1, at + 1, 0)
+    while i < s.len {
+        let b = s.byte(i)
+        if b == 34 || b == 39 { i += 1; while i < s.len && s.byte(i) != b { i += if s.byte(i) == 92 { 2 } else { 1 } }; i += 1; continue }
+        if b == 35 { while i < s.len && s.byte(i) != 10 { i += 1 }; continue }
+        if b == 40 || b == 91 || b == 123 { depth += 1 }
+        if b == 41 || b == 93 || b == 125 {
+            if depth == 0 { break }
+            depth -= 1
+        }
+        if b == 44 && depth == 0 { out.push(s[from..i].trim().clone()); from = i + 1 }
+        i += 1
+    }
+    let end = std.num.min<u64>(i, s.len)
+    if from < end && s[from..end].trim() != "" { out.push(s[from..end].trim().clone()) }
+    (out, std.num.min<u64>(end + 1, s.len))
+}
+
+/// Where a sign is in a text, outside its brackets and strings.
+priv fn py_sign(s: str, sign: u8) -> Option<u64> {
+    let (i, depth): (u64, u64) = (0, 0)
+    while i < s.len {
+        let b = s.byte(i)
+        if b == 34 || b == 39 { i += 1; while i < s.len && s.byte(i) != b { i += 1 }; i += 1; continue }
+        if b == sign && depth == 0 { return .Some(i) }
+        if b == 40 || b == 91 || b == 123 { depth += 1 }
+        if (b == 41 || b == 93 || b == 125) && depth > 0 { depth -= 1 }
+        i += 1
+    }
+    .None
+}
+
+/// The names in a type: an attribute's object, not the attribute.
+priv fn py_names(s: str, mut out: Vec<str>) {
+    let i: u64 = 0
+    while i < s.len {
+        let b = s.byte(i)
+        if b == 34 || b == 39 { i += 1; while i < s.len && s.byte(i) != b { i += 1 }; i += 1; continue }
+        if !py_letter(b) { i += 1; continue }
+        let word = word_from(s, i)
+        if i == 0 || s.byte(i - 1) != 46 { out.push(word.clone()) }
+        i += word.len
+    }
+}
+
+/// The names a function's signature has in its types, in order.
+fn PyDef.types(d: PyDef) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(at) = std.text.find_sub_in(d.head, 0, d.head.len, "(") else { return out }
+    let (items, end) = py_items(d.head, at)
+    let from = match items.find_index(|x| x == "/") { .Some(i) => i + 1, .None => 0 }
+    for i in from..items.len() {
+        if items[i].starts_with("*") { continue }
+        let .Some(c) = py_sign(items[i], 58) else { continue }
+        let kind = items[i][c + 1..items[i].len].clone()
+        py_names(kind[0..py_sign(kind, 61) ?? kind.len], mut out)
+    }
+    let rest = d.head[end..d.head.len].trim().clone()
+    if rest.starts_with("->") { let back = rest[2..rest.len].clone(); py_names(back[0..py_sign(back, 58) ?? back.len], mut out) }
+    out
+}
+
+/// What's around a line (from 1), the outermost first, and its class.
+pub fn Python.context(p: Python, line: u64) -> (Vec<CodeCrumb>, Option<CodeClass>) {
+    let chain: Vec<u64> = []
+    for i in 0..p.defs.len() { if p.defs[i].start <= line && line <= p.defs[i].end { chain.push(i) } }
+    let crumbs: Vec<CodeCrumb> = []
+    let class: Option<u64> = .None
+    for i in chain { crumbs.push(CodeCrumb { kind: if p.defs[i].class { "class" } else { "def" }, name: p.defs[i].name.clone(), line: p.defs[i].line }); if p.defs[i].class { class = .Some(i) } }
+    let related = false
+    if class is .None && chain.len() > 0 {
+        for name in p.defs[chain[chain.len() - 1]].types() {
+            // (a name given twice is its last)
+            for i in 0..p.defs.len() { if p.defs[i].class && p.defs[i].within is .None && p.defs[i].name == name { class = .Some(i); related = true } }
+            if related { break }
+        }
+    }
+    let .Some(i) = class else { return (crumbs, .None) }
+    let d = p.defs[i]
+    let bases: Vec<str> = []
+    if d.name.len < d.head.len && d.head[d.name.len..d.head.len].trim().starts_with("(") {
+        for b in py_items(d.head, std.text.find_sub_in(d.head, 0, d.head.len, "(") ?? 0).0 { if !b.starts_with("*") && py_sign(b, 61) is .None { bases.push(b.clone()) } }
+    }
+    (crumbs, .Some(CodeClass { name: d.name.clone(), bases, decorators: d.decorators.clone(), doc: d.doc.clone(), start: d.start, end: d.end, members: d.members.clone(), related }))
+}

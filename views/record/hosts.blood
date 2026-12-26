@@ -1,0 +1,392 @@
+/// Another machine's notebooks: picked beside the left column's button, listed in place of ours, read and written. What's changed of them
+/// is sent as it's typed and kept in our file till it's there (apps/record/hosted.blood); ours wait in `home` meanwhile.
+namespace views.record
+
+/// A listing's read again after this long, for its Bots and its own Record write in it.
+const AGAIN_MS: u64 = 20000
+/// And after this, while something waits to be sent.
+const SOON_MS: u64 = 5000
+
+/// A page (none: the notebook's name) that isn't on its host yet, and how it was when it was looked at.
+pub struct Unsent { host: str, book: str, page: str, text: str = "" }
+
+/// Whether the notebooks shown are another machine's.
+fn away(s: views.Model) -> bool { s.areas.record.home is .Some(_) }
+
+/// Whose are shown: a host's key.
+fn whose(s: views.Model) -> str { if away(s) { s.areas.record.store.host.clone() } else { client.HERE } }
+
+/// Whose notebooks they are.
+pub fn host_name(s: views.Model) -> str {
+    let key = whose(s)
+    if s.app.host_at(key) is .Some(h) { return client.host_label(s.app.hosts[h]) }
+    if key == client.HERE { words.senders.local() } else { key }
+}
+
+fn pick_host(mut s: views.Model, at: views.At, key: str) {
+    if key == whose(s) || !s.areas.record.ready { return }
+    let w = s.window(at)
+    rename_open(mut s, at)
+    // (the notebook open keeps its tabs)
+    let was = s.areas.record.store.open.clone()
+    s.areas.record.laying = true
+    for p in s.windows[w].panes.clone() { if p.page.area is .Record && p.page.what == "page" && p.tab { let _ = s.close(views.At { window: at.window, pane: p.n }) } }
+    s.areas.record.laying = false
+    if away(s) {
+        let i = held_at(mut s, whose(s))
+        lend(mut s, i)
+        s.areas.record.hosted[i].open = was.clone()
+        s.areas.record.store = std.mem.take(mut s.areas.record.home) ?? record.Store {}
+        was = s.areas.record.store.open.clone()
+    }
+    s.areas.record.store.open = was.clone()
+    s.areas.record.store.host = if key == client.HERE { "here" } else { key.clone() }
+    if key != client.HERE {
+        let ours = std.mem.replace(mut s.areas.record.store, record.Store {})
+        let theirs = record.Store { host: key.clone(), books_folded: ours.books_folded, books_tab: ours.books_tab.clone(), full_width: ours.full_width, chats: ours.chats.clone(), spell_check: ours.spell_check, backup_all: ours.backup_all }
+        let i = held_at(mut s, key)
+        s.areas.record.home = .Some(move ours)
+        s.areas.record.store = move theirs
+        // (as they were when they were left, till they're listed)
+        give_back(mut s, i)
+        let last = s.areas.record.hosted[i].open.clone()
+        if s.areas.record.store.book(last) is .Some(_) { show_book(mut s, at, last) }
+        list_theirs(mut s, i)
+    } else {
+        s.areas.record.store.open = ""
+        show_book(mut s, at, was)
+    }
+    s.areas.record.turn += 1
+    untold(mut s)
+    changed(mut s)
+    s.touch(.Record)
+    s.touch(.Frame)
+}
+
+/// What's being typed over a title goes in before the page does.
+fn rename_open(mut s: views.Model, at: views.At) {
+    if s.areas.record.live is .None { return }
+    let w = s.window(at)
+    rename(mut s, views.At { window: at.window, pane: s.windows[w].front })
+}
+
+// ---- in step with their hosts
+
+/// Where a host's are kept, made if they never were.
+fn held_at(mut s: views.Model, key: str) -> u64 {
+    if s.areas.record.hosted.find_index(|h| h.host == key) is .Some(i) { return i }
+    s.areas.record.hosted.push(record.Hosted { host: key.clone() })
+    s.areas.record.hosted.len() - 1
+}
+
+/// Those shown are in the store: they're with the rest of what's known of them while that's worked on.
+fn lend(mut s: views.Model, i: u64) {
+    if !away(s) || whose(s) != s.areas.record.hosted[i].host { return }
+    s.areas.record.hosted[i].books = std.mem.take(mut s.areas.record.store.notebooks)
+    s.areas.record.hosted[i].edits = std.mem.take(mut s.areas.record.store.edits)
+}
+fn give_back(mut s: views.Model, i: u64) {
+    if !away(s) || whose(s) != s.areas.record.hosted[i].host { return }
+    s.areas.record.store.notebooks = std.mem.take(mut s.areas.record.hosted[i].books)
+    s.areas.record.store.edits = std.mem.take(mut s.areas.record.hosted[i].edits)
+}
+
+/// The host's changes to pages of the open notebook that were changed here too, on the same lines: shown and decided as edits proposed
+/// to them are.
+fn show_clashes(mut s: views.Model) {
+    s.areas.record.store.edits.retain(|e| !e.clash())
+    let .Some(h) = shown_host(s) else { return }
+    let .Some(i) = here(s) else { return }
+    let n = s.areas.record.store.notebooks[i].clone()
+    s.areas.record.hosted[h].follow(n)
+    let by = host_name(s)
+    let new = s.areas.record.hosted[h].clashes(n, by)
+    if new.len() > 0 { s.areas.record.meta.rev += 1 }
+    for e in new { s.areas.record.store.edits.push(e.clone()) }
+}
+
+fn unsent(mut s: views.Model, i: u64) -> bool {
+    lend(mut s, i)
+    let waits = s.areas.record.hosted[i].unsent()
+    give_back(mut s, i)
+    waits
+}
+
+/// What isn't on its host yet, for our file.
+fn unsent_now(mut s: views.Model) -> str {
+    let on = if away(s) { Option.Some(held_at(mut s, whose(s))) } else { Option<u64>.None }
+    if on is .Some(i) { lend(mut s, i) }
+    let out = record.hosted_written(s.areas.record.hosted)
+    if on is .Some(i) { give_back(mut s, i) }
+    out
+}
+
+/// What was left unsent goes to its hosts as they're reached, whichever's shown.
+fn begin_hosts(mut s: views.Model) {
+    for h in s.areas.record.hosted {
+        let (kept, why, any) = h.left_over()
+        if !any { continue }
+        let name = label_of(s, h.host)
+        s.toast(views.At {}, if kept != "" { words.hosts.not_deleted(name, kept) } else if why != "" { words.hosts.pending_refused(name, why) } else { words.hosts.pending_notes(name) }, "", .None, 4000, "record.unsent")
+        break
+    }
+    if s.areas.record.hosted.len() > 0 { again(mut s) }
+}
+
+fn label_of(s: views.Model, key: str) -> str { if s.app.host_at(key) is .Some(h) { client.host_label(s.app.hosts[h]) } else { key.clone() } }
+
+/// Those shown are listed again, and those something waits to be sent to.
+fn again(mut s: views.Model) {
+    let soon = false
+    for i in 0..s.areas.record.hosted.len() {
+        let waits = unsent(mut s, i)
+        if waits { soon = true }
+        if waits || (away(s) && whose(s) == s.areas.record.hosted[i].host) { list_theirs(mut s, i) }
+    }
+    if away(s) || soon { s.later(views.At {}, if soon { SOON_MS } else { AGAIN_MS }, .Record(.Again), "record.theirs") }
+}
+
+fn list_theirs(mut s: views.Model, i: u64) {
+    let key = s.areas.record.hosted[i].host.clone()
+    if s.app.there(key) { let _ = s.app.ask(key, .Record, "books ${s.areas.record.hosted[i].turn}", wire.Notes {}.write()) }
+    if !s.is_later("record.theirs") { s.later(views.At {}, AGAIN_MS, .Record(.Again), "record.theirs") }
+}
+
+fn unlisted(s: views.Model) -> bool {
+    if !away(s) { return false }
+    let key = whose(s)
+    if s.areas.record.hosted.find_index(|h| h.host == key) is .Some(i) { s.areas.record.hosted[i].blind } else { true }
+}
+
+/// They're listed: what changed there is taken in, the pages open stay, and what's typed here meanwhile is sent.
+fn theirs_came(mut s: views.Model, r: client.Reply) {
+    let .Some(i) = s.areas.record.hosted.find_index(|h| h.host == r.host) else { return }
+    let shown = away(s) && whose(s) == r.host
+    if r.error != "" { if shown { s.toast(views.At {}, r.error, "", .None, 4000, "record.theirs") }; return }
+    // (what was sent meanwhile was answered: this list is older than that)
+    if r.tag != "books ${s.areas.record.hosted[i].turn}" { list_theirs(mut s, i); return }
+    let theirs: Vec<record.Held> = []
+    for b in wire.NotesReply.read(std.json.Cursor.new(r.body)).notebooks {
+        // (a Bot's are its memory, in the drawer's other list)
+        if b.id == "" || (b.id.starts_with("bot:") && b.id != "bot:shared") { continue }
+        let h = record.Held { id: b.id.clone(), name: if b.id == "bot:shared" { words.shared_docs.title() } else { b.name.clone() }, pages: [(p.0.clone(), p.1.clone()) for p in b.pages] }
+        if h.at(record.HOME) is .None { h.pages.push((record.HOME.clone(), "")) }
+        theirs.push(move h)
+    }
+    let open = if shown { s.areas.record.store.open.clone() } else { "" }
+    let had = [n.id.clone() for n in s.areas.record.store.notebooks]
+    lend(mut s, i)
+    let (new, said) = s.areas.record.hosted[i].listed(theirs, open)
+    give_back(mut s, i)
+    for why in said { not_taken(mut s, r.host, why) }
+    for book in s.areas.record.hosted[i].told_kept() { let name = label_of(s, r.host); s.toast(views.At {}, words.hosts.not_deleted(name, book), "", .None, 6000, "record.unsent") }
+    if shown {
+        show_clashes(mut s)
+        if new.len() > 0 { others_wrote(mut s) }
+        s.touch(.Record)
+        s.touch(.Frame)
+        if here(s) is .None {
+            s.areas.record.store.open = ""
+            if s.areas.record.store.notebooks.len() > 0 { let first = s.areas.record.store.notebooks[0].id.clone(); show_book(mut s, views.At {}, first) }
+        } else if had.len() != s.areas.record.store.notebooks.len() { changed(mut s) }
+        show_wanted(mut s)
+        s.areas.record.wanted = ""
+    }
+    if unsent(mut s, i) { send_theirs(mut s) }
+}
+
+/// Pages were written by somebody else: each box takes that in, its caret and what can be undone as they were.
+fn others_wrote(mut s: views.Model) {
+    s.areas.record.turn += 1
+    for k in 0..s.seats.len() { s.seats[k].record.sheet.others = true }
+}
+
+fn not_taken(mut s: views.Model, host: str, why: str) { let name = label_of(s, host); s.toast(views.At {}, words.hosts.pending_refused(name, why), "", .None, 6000, "record.unsent") }
+
+/// What's changed of theirs goes to them, one lot at a time for each host.
+fn send_theirs(mut s: views.Model) {
+    for i in 0..s.areas.record.hosted.len() {
+        let key = s.areas.record.hosted[i].host.clone()
+        if !s.app.there(key) { continue }
+        lend(mut s, i)
+        let out = s.areas.record.hosted[i].outgoing()
+        give_back(mut s, i)
+        if out != "" { let _ = s.app.ask(key, .Record, "wrote", out) }
+    }
+    s.touch(.Record)
+}
+
+/// A host's answer to what was sent, or none.
+fn wrote_there(mut s: views.Model, r: client.Reply) {
+    let .Some(i) = s.areas.record.hosted.find_index(|h| h.host == r.host) else { return }
+    let said = if r.error == "" { wire.NotesReply.read(std.json.Cursor.new(r.body)) } else { wire.NotesReply {} }
+    let error = if r.error != "" { r.error.clone() } else if said.conflicts.len() == 0 { said.error.clone() } else { "" }
+    lend(mut s, i)
+    let whys = s.areas.record.hosted[i].answered(said, error)
+    give_back(mut s, i)
+    if error != "" { let name = label_of(s, r.host); s.toast(views.At {}, words.hosts.pending_connection(name, error), "", .None, 4000, "record.unsent") }
+    for why in whys { not_taken(mut s, r.host, why) }
+    // (our file has what waits: now it may have less)
+    changed(mut s)
+    if s.areas.record.hosted[i].blind { if error == "" { list_theirs(mut s, i) }; s.later(views.At {}, SOON_MS, .Record(.Again), "record.theirs") }
+}
+
+/// Pages moved in one of theirs: what waits on them there moves too.
+fn moved_there(mut s: views.Model, book: str, moved: Vec<(str, str)>) {
+    if !away(s) || book.starts_with("bot:") { return }
+    let i = held_at(mut s, whose(s))
+    for m in moved { s.areas.record.hosted[i].moved.push((book.clone(), m.0.clone(), m.1.clone())) }
+}
+
+// ---- ours, changed on another machine
+
+/// Another host's Record changed our notebooks: taken in beside what's typed here. It's told so once they're on the disk.
+fn take_in(mut s: views.Model, body: str) {
+    let c = std.json.Cursor.new(body)
+    let n = client.size_at(c, "n")
+    if !s.areas.record.ready || s.areas.record.trouble != "" { took(mut s, n, false); return }
+    let raw = if client.node_at(c, "changes") is .Some(x) { client.raw_of(x) } else { "[]" }
+    let now = s.now().to_f64() / 1000.0
+    if std.mem.take(mut s.areas.record.home) is .Some(ours) {
+        let h = ours.clone()
+        let _ = h.take_changes(raw, now)
+        s.areas.record.home = .Some(move h)
+    } else {
+        let new = s.areas.record.store.take_changes(raw, now)
+        if new.len() > 0 { others_wrote(mut s) }
+        if here(s) is .None && s.areas.record.store.open != "" {
+            s.areas.record.store.open = ""
+            show_book(mut s, views.At {}, if s.areas.record.store.notebooks.len() > 0 { s.areas.record.store.notebooks[0].id.clone() } else { "" })
+        }
+        s.touch(.Frame)
+    }
+    s.areas.record.takes.push(n)
+    changed(mut s)
+}
+
+fn took(mut s: views.Model, n: u64, yes: bool) { s.app.call(.Record, "took", .Notes, "{\"do\":\"took\",\"n\":${n},\"yes\":${yes}}") }
+
+// ---- what a host wouldn't take
+
+fn shown_host(s: views.Model) -> Option<u64> { if !away(s) { return .None }; let key = whose(s); s.areas.record.hosted.find_index(|h| h.host == key) }
+
+/// Why a page of the open notebook isn't sent, or something of a notebook that no line of the pages says; "" for nothing.
+fn refused_page(s: views.Model, page: str) -> str {
+    let .Some(h) = shown_host(s) else { return "" }
+    let .Some(i) = here(s) else { return "" }
+    s.areas.record.hosted[h].why(s.areas.record.store.notebooks[i], page)
+}
+fn refused_book(s: views.Model, n: record.Notebook) -> str {
+    let .Some(h) = shown_host(s) else { return "" }
+    let kept = s.areas.record.hosted[h].kept(n.id)
+    if kept != "" { return words.hosts.not_deleted(host_name(s), kept) }
+    s.areas.record.hosted[h].why_any(n, if n.id == s.areas.record.store.open { [p.name.clone() for p in n.pages] } else { [] })
+}
+
+fn shown_kept(s: views.Model, why: str) -> bool {
+    let .Some(h) = shown_host(s) else { return false }
+    let host = host_name(s)
+    s.areas.record.store.notebooks.any(|n| s.areas.record.hosted[h].kept(n.id) != "" && why == words.hosts.not_deleted(host, s.areas.record.hosted[h].kept(n.id)))
+}
+
+/// The mark at the end of a line whose changes aren't sent.
+fn warned(s: views.Model, name: str, why: str, w: f32, mut v: ui.View<views.Msg>) {
+    if why == "" { return }
+    // (that it wasn't deleted is all there is to say)
+    let said = if shown_kept(s, why) { why.clone() } else { words.hosts.unsent_mark(name, why) }
+    v.row("warned", ui.Box { w: .Fixed(w - SIDE * 2.0), h: .Fixed(ROW), align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: PAD, bottom: 0.0 } }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(14.0), h: .Fixed(14.0) }) { mut v => kit.icon(s.look, mut v, "icon", .DialogWarning, 14.0, kit.dim(s.look)) }
+        v.describe(0, said)
+        kit.tip(s.look, s.kit, mut v, said)
+    }
+}
+
+fn text_of(n: record.Notebook, page: str) -> str { if page == "" { n.name.clone() } else { n.text(page) } }
+
+/// First in ☰: each page that isn't on its host yet, to look at; one that was refused and has been looked at, to give up.
+fn unsent_items(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let any = false
+    for h in s.areas.record.hosted {
+        let on = away(s) && whose(s) == h.host
+        let books = if on { s.areas.record.store.notebooks.clone() } else { h.books.clone() }
+        for n in books { for page in h.waiting(n) {
+            let u = Unsent { host: h.host.clone(), book: n.id.clone(), page: page.clone(), text: text_of(n, page) }
+            let what = if page == "" { words.hosts.rename_item() } else if !n.has(page) { words.hosts.delete_item(page) } else { page.clone() }
+            let seen = if s.areas.record.reviewed is .Some(x) { x.host == u.host && x.book == u.book && x.page == page && x.text == u.text } else { false }
+            let gives_up = on && seen && n.id == s.areas.record.store.open && h.why(n, page) != ""
+            m.item(if gives_up { words.hosts.discard_pending(n.full_name(), what) } else { words.hosts.review_pending(n.full_name(), what) }, msg(at, if gives_up { .Discard(u) } else { .Review(u) }))
+            any = true
+        } }
+    }
+    if any { m.line() }
+}
+
+fn review(mut s: views.Model, at: views.At, u: Unsent) {
+    pick_host(mut s, at, u.host)
+    let .Some(i) = s.areas.record.store.book(u.book) else { return }
+    show_book(mut s, at, u.book)
+    let n = s.areas.record.store.notebooks[i].clone()
+    if u.page != "" && n.has(u.page) { open_page(mut s, at, u.page) }
+    else { s.toast(at, if u.page == "" { words.hosts.review_rename(n.name) } else { words.hosts.review_deletion(u.page) }, "", .None, 4000) }
+    s.areas.record.reviewed = .Some(Unsent { text: text_of(n, u.page), ..u.clone() })
+}
+
+/// The question before what's typed is given up: its heading, what comes of it, the button's words, and that it can't be had back.
+fn discard_words(s: views.Model) -> (str, str, str, bool) {
+    let .Some(u) = s.areas.record.reviewed else { return ("", "", "", true) }
+    let n = if s.areas.record.store.book(u.book) is .Some(i) { s.areas.record.store.notebooks[i].clone() } else { record.Notebook {} }
+    let head = if u.page == "" { words.hosts.undo_rename() } else if !n.has(u.page) { words.hosts.undo_deletion(u.page) } else { words.hosts.stop_retry(u.page) }
+    (head, words.hosts.stop_detail(n.full_name(), label_of(s, u.host)), words.hosts.discard_retry(), true)
+}
+
+fn discarded(mut s: views.Model, at: views.At) {
+    let .Some(x) = s.areas.record.reviewed else { return }
+    let u = x.clone()
+    s.areas.record.reviewed = .None
+    let done = false
+    if away(s) && whose(s) == u.host {
+        let h = held_at(mut s, u.host)
+        if s.areas.record.store.book(u.book) is .Some(i) {
+            let n = s.areas.record.store.notebooks[i].clone()
+            if text_of(n, u.page) == u.text { done = s.areas.record.hosted[h].discard(mut n, u.page); s.areas.record.store.notebooks[i] = move n }
+        }
+    }
+    if !done { s.toast(at, words.hosts.review_again(), "", .None, 4000); return }
+    s.areas.record.turn += 1
+    s.touch(.Frame)
+    changed(mut s)
+}
+
+/// Typed in a page that's another since its box was given it: both go in, and where they're about the same lines of a host's page,
+/// those are to be decided. Its boxes are given it again.
+fn wrote_on(mut s: views.Model, i: u64, page: str, given: str, text: str) {
+    if shown_host(s) is .Some(h) {
+        let n = s.areas.record.store.notebooks[i].clone()
+        s.areas.record.hosted[h].typed(mut n, page, given, text)
+        s.areas.record.store.notebooks[i] = move n
+    } else { let here = s.areas.record.store.notebooks[i].text(page); s.areas.record.store.notebooks[i].write(page, client.merge3(given, here, text)) }
+    others_wrote(mut s)
+}
+
+/// Why that host's aren't here, "" while they are.
+fn missing(s: views.Model) -> str {
+    if !away(s) { return "" }
+    let name = host_name(s)
+    let .Some(i) = s.app.host_at(whose(s)) else { return words.hosts.looking(name) }
+    let h = s.app.hosts[i]
+    if h.off { return words.hosts.deactivated(name) }
+    if h.there() { return "" }
+    let why = h.said_stopping(s.app.now)
+    if why != "" { return why }
+    if h.why != "" { words.hosts.down_because(name, h.why) } else { words.hosts.down(name) }
+}
+
+fn host_menu(s: views.Model, at: views.At, mut m: kit.Menu<views.Msg>) {
+    let on = whose(s)
+    let names: Vec<(str, str)> = []
+    for h in s.app.hosts { if h.key != client.HERE && !h.phone { names.push((client.host_label(h), h.key.clone())) } }
+    if on != client.HERE && s.app.host_at(on) is .None { names.push((on.clone(), on.clone())) }
+    names.sort_by(|a, b| a.0.lower().cmp(b.0.lower()))
+    m.add(kit.Item<views.Msg> { label: words.senders.local(), checked: .Some(on == client.HERE), msg: .Some(msg(at, .Host(client.HERE))) })
+    for n in names { m.add(kit.Item<views.Msg> { label: n.0.clone(), checked: .Some(on == n.1), msg: .Some(msg(at, .Host(n.1.clone()))) }) }
+}

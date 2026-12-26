@@ -1,7 +1,0 @@
-{
- "id": "815-box-kept",
- "rows": [],
- "feature": "What's written and attached stays in the box as a new chat's model, effort, mode, host or subscription changes",
- "check": "Given a new chat with a picture attached and words in its box, when its model is changed to one of the same maker, or its effort, mode or subscription is changed, then both are still in the box. When its model is changed to another maker's, which starts another chat, then that chat opens with both in its box, and the first keeps neither; a picture still being read in goes there too. When two models are picked one after the other, then the chat on the last one opens with both. When its host refuses the model, then the box is as it was. When the chat's host is reached another way meanwhile, then the box is as it was. When its host no longer has the chat and a new one is made in its place, then both are in the new one's box.",
- "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*CarryBoxTest'"
-}

@@ -1,0 +1,25 @@
+namespace daemon.chats
+
+test "a terminal's last lines, those with something in them, cut to their width" {
+    let long = std.text.repeat("é", 70)
+    let got = lines_of("{\"screen\":\"one\\ntwo   \\n\\n   \\nthree\\nfour\\n$long\\nsix\\n\"}") ?? "?"
+    assert got == daemon.quoted_all(["two", "three", "four", std.text.repeat("é", 60), "six"])
+    assert lines_of("{\"error\":\"no terminal 1.2\"}") == .Some("")
+    assert lines_of("{\"screen\":\"\"}") == .Some("[]")
+}
+
+test "a page's frame, and what else an Emission says" {
+    assert page_of("{\"jpeg\":\"abc\",\"w\":240,\"h\":150,\"tab\":\"t\"}") == .Some("{\"jpeg\":\"abc\",\"w\":240,\"h\":150}")
+    assert page_of("{\"tabs\":[]}") == .None
+    assert page_of("not json") == .None
+}
+
+test "what was fetched is given again for a moment, for no more than was fetched, and while it's being fetched" {
+    let p = Peeped { chat: "a", busy: false, at: 10_000, kinds: ["browser"], page: "{}", lines: "[]" }
+    assert p.serves(["browser"], 12_400)
+    assert !p.serves(["browser"], 12_600)
+    assert !p.serves(["browser", "terminal"], 11_000)
+    p.busy = true
+    assert p.serves(["terminal"], 99_000)
+    assert p.said(["browser"]) == "{\"op\":\"peek\",\"session\":\"a\",\"browser\":{},\"terminal\":null}"
+}

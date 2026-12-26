@@ -1,0 +1,113 @@
+/// A chat's agent on a program that isn't Claude Code: Codex, Antigravity, or a model of this machine's own.
+namespace daemon.chats
+
+/// The longest the chat's and the mesh's tools wait, in seconds.
+const CHAT_WAIT_S: u64 = 600
+const MESH_WAIT_S: u64 = 3600
+
+/// A policy's sandbox, as the other programs' launches have it.
+fn within(s: Sandbox) -> daemon.codex.Within { match s { .None => .Free, .Workspace => .Workspace, .ReadOnly => .ReadOnly } }
+
+/// What it's run with, held by `sandbox` (`launch` has refused a program that has none), and how it's spoken to.
+fn other_program(mut h: daemon.Host, id: str, runs: str, sandbox: Sandbox) -> daemon.codex.Started needs { daemon.Here } fails { No } {
+    let .Some(i) = h.chats.at(id) else { fail No { text: "no session $id" } }
+    // (a copy that only answers, for somebody who may do nothing here: Claude's settings hold that in, and no other program's do)
+    if h.chats.all[i].meta.asks { fail No { text: words.access.no_sandbox_program(h.chats.all[i].meta.model.clone() ?? "") } }
+    let (told, _) = told_to(mut h, id)
+    let (rules, servers) = tools_for(h, id)
+    let more: Vec<(str, str)> = [(e.key.clone(), e.value.clone()) for e in h.chats.all[i].environment]
+    if sandbox == .None { for e in shell_env(mut h, id) { more.push((e.0.clone(), e.1.clone())) } } else { daemon.tools.shell_gone(mut h, id) }
+    let m = h.chats.all[i].meta.clone()
+    let (cwd, model, effort) = (if m.cwd == "" { "." } else { m.cwd.clone() }, m.model.clone() ?? "", filled(m.effort))
+    let (mode, cli, profile) = (filled(m.mode) ?? "default", filled(m.cli_id), daemon.accounts.profile_of(h, i))
+    // (each by its name, out of what claude's --mcp-config has them in)
+    let given = if daemon.js.parse(servers) is .Some(c) { if c.get_view("mcpServers") is .Some(all) { all.to_owned() } else { daemon.js.null() } } else { daemon.js.null() }
+    let system = m.options.system.clone() ?? ""
+    if runs == "codex" {
+        let start = daemon.codex.Start {
+            cwd, model, effort, profile, fast: m.fast, ephemeral: m.ephemeral, resume: if m.ephemeral { .None } else { cli.clone() },
+            reads: m.app_tools.len() > 0, recover_empty: cli is .Some(_) && never_answered(h, i),
+            servers: daemon.codex.servers_config(given, mode, daemon.tools.ASKED_ABOUT, CHAT_WAIT_S, MESH_WAIT_S),
+            instructions: if told != "" && system != "" { "$told\n\n$system" } else { "$told$system" },
+            // (a Bot's memory's folder is its to edit, as the chat's own is, without asking)
+            writable: if m.is_bot() { ["${bot_dir(h.dir, m)}/docs"] } else { [] },
+            mode, within: within(sandbox),
+        }
+        let auth = daemon.codex.auth_file(h, start.profile)
+        if h.codex.codex != "" && auth != "" && !seen_at(h, id, auth).file { fail No { text: words.subscriptions.codex_signed_out() } }
+        return try { daemon.codex.codex_start(mut h, move start, more)? } catch { daemon.codex.Refused { why } => fail No { text: why } }
+    }
+    if runs == "antigravity" {
+        let start = daemon.codex.AgyStart { cwd, model, mode, profile, resume: cli, instructions: told, servers: daemon.codex.agy_servers(given), allowed_tools: rules }
+        let folder = try { daemon.codex.agy_folder(h, start.profile)? } catch { _ => "" }
+        let real = seen_at(h, id, folder).real
+        return try { daemon.codex.agy_start(mut h, move start, within(sandbox), more, if real == "" { folder } else { real })? } catch { daemon.codex.Refused { why } => fail No { text: why } }
+    }
+    let start = daemon.codex.LocalStart { program: runs.clone(), model, session: m.agent_id(), effort: effort ?? "", told, tools: servers, meta: m.app_tools.len() > 0, system, reads: daemon.tools.READS.to_vec(), within: within(sandbox) }
+    let argv = try { daemon.codex.local_start(h, start, if h.chats.all[i].sight is .Some(s) { s.apple.clone() } else { "" })? } catch { daemon.codex.Refused { why } => fail No { text: why } }
+    let command = daemon.Command { argv, cwd, input: true }
+    for k in h.vars.keys_view() { if kept_from_agents(k) { command.unset.push(k.clone()) } }
+    for e in more { command.env.push((e.0.clone(), e.1.clone())) }
+    daemon.codex.Started { command, wire: .Claude }
+}
+
+/// A model of another member's, run there for a chat of this host's: its number, in place of a child's. Its tools run here, with
+/// nothing round them (`launch` refuses a chat that's held in anything).
+fn elsewhere(mut h: daemon.Host, id: str, member: str, model: str) -> u64 needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return 0 }
+    let (told, _) = told_to(mut h, id)
+    let m = h.chats.all[i].meta.clone()
+    let small = daemon.tools.local_meta(m)
+    let runs = program(m.model)
+    let s = daemon.proxied.Start {
+        chat: id.clone(), member: member.clone(), model: model.clone(), program: runs.clone(), cwd: if m.cwd == "" || !(if h.chats.all[i].sight is .Some(s) { s.there } else { true }) { h.home.clone() } else { m.cwd.clone() },
+        session: m.agent_id(), effort: if runs == "pi" { filled(m.effort) } else { .None }, told: if runs == "pi" { filled(.Some(told)) } else { .None },
+        system: if small { m.options.system.clone() } else { .None }, reads: small, calls_tools: daemon.mesh.calls_tools(h, member, model),
+    }
+    for t in daemon.tools.agent_tools(h, id).servers {
+        let argv: Vec<str> = [h.exe.clone()]
+        for a in t.args { argv.push(a.clone()) }
+        s.servers.push(daemon.proxied.Server { name: t.name.clone(), argv, env: t.env.clone() })
+    }
+    for e in h.chats.all[i].environment { s.env.push((e.key.clone(), e.value.clone())) }
+    for k in h.vars.keys_view() { if kept_from_agents(k) { s.unset.push(k.clone()) } }
+    daemon.proxied.start(mut h, move s)
+}
+
+/// Whether its Codex thread's id was kept by an older Baude before Codex had anything of it: nothing in its transcript was
+/// said by its agent.
+fn never_answered(h: daemon.Host, i: u64) -> bool {
+    let m = h.chats.all[i].meta
+    if m.codex_started || m.context != "" { return false }
+    if h.chats.all[i].sight is .Some(s) { s.silent } else { false }
+}
+
+/// Whether a transcript has nothing its agent said (one that can't be read, or has a line that can't: no).
+fn no_answer_in(path: str) -> bool needs { std.sys.Fs } {
+    let lines = try { daemon.Lines.open(path, 0)? } catch { _ => return false }
+    let none = true
+    while lines.next() is .Some(got) {
+        // (its last too, if it's not whole)
+        let line = std.text.from_utf8_lossy(got.view_of())
+        if daemon.trimmed(line) == "" { continue }
+        if !daemon.is_json(line) || daemon.text_at(daemon.cursor(line), "type") == "assistant" { none = false; break }
+    }
+    lines.close()
+    none
+}
+
+/// An account's models, as Codex now lists them: told to the agents that run on it, and a chat's fast mode let go of where
+/// its model has none.
+pub fn codex_models(mut h: daemon.Host, profile: str, catalog: Vec<daemon.codex.Choice>) needs { daemon.Here } {
+    let line = "{\"type\":\"_codex_catalog\",\"catalog\":${daemon.js.line_of(daemon.codex.catalog_listed(catalog))}}"
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        if program(h.chats.all[i].meta.model) != "codex" || daemon.accounts.profile_of(h, i) != profile { continue }
+        if h.chats.all[i].runs() { to_agent(mut h, id, line) }
+        if h.chats.all[i].meta.fast && daemon.codex.fast_support(catalog, h.chats.all[i].meta.model ?? "") == .Some(false) {
+            h.chats.all[i].meta.fast = false
+            save(mut h, id)
+            h.changed()
+        }
+    }
+}

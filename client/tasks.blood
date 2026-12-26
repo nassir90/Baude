@@ -1,0 +1,1344 @@
+/// A Bot's tasks as its host keeps and runs them: the list, a task's page, a run's page, what their dialogs send. And a
+/// chat's side questions (/btw), each a throwaway chat of its own forked from it.
+namespace client
+
+/// Scripts run once are kept under this task.
+const ONCE_TASK: str = "inline"
+/// A schedule's minutes at least and at most.
+const EVERY_LEAST: i64 = 5
+const EVERY_MOST: i64 = 44640
+/// How long after a run's over its page still looks for what the chats it started say.
+const REPORTS_S: f64 = 3600.0
+
+// ---- said in words
+
+pub fn task_title(t: wire.Task) -> str { if t.name != "" { t.name.clone() } else { words.tasks.task() } }
+
+/// Its warning's tip: each variable bound to what isn't there now, and why. "" for none.
+pub fn task_warnings(t: wire.Task) -> str {
+    let out = ""
+    for w in t.warnings { if out != "" { out.push("\n") }; out.push(words.tasks.variable_warning(w.0, w.1)) }
+    out
+}
+
+/// The days' short names, Monday first.
+pub fn task_days() -> [str; 7] {
+    [words.tasks.mon(), words.tasks.tue(), words.tasks.wed(), words.tasks.thu(), words.tasks.fri(), words.tasks.sat(), words.tasks.sun()]
+}
+
+/// What fires a trigger: every 2 hours; weekdays at 09:00; push to main in ~/site. `home`: its host's.
+pub fn trigger_said(t: wire.TaskTrigger, home: str) -> str {
+    if t.kind is .GitPush {
+        let inside = home != "" && t.repo.starts_with(home) && (t.repo.len == home.len || t.repo.byte(home.len) == 47)
+        return words.tasks.push_to(t.branch, if inside { "~${t.repo[home.len..t.repo.len]}" } else { t.repo.clone() })
+    }
+    let every = t.every ?? 0
+    if every > 0 {
+        return if every == 60 { words.tasks.every_hour() } else if every % 60 == 0 { words.tasks.every_hours("${every / 60}") } else { words.tasks.every_minutes("${every}") }
+    }
+    let on = [t.days.contains(d) for d in 0..7i64]
+    let week = on[0] && on[1] && on[2] && on[3] && on[4]
+    let rest = on[5] && on[6]
+    let said = ""
+    if week && rest { said = words.tasks.every_day() }
+    else if week && !on[5] && !on[6] { said = words.tasks.weekdays() }
+    else if rest && !on[0] && !on[1] && !on[2] && !on[3] && !on[4] { said = words.tasks.weekends() }
+    else {
+        let names = task_days()
+        for i in 0..7u64 { if on[i] { if said != "" { said.push(", ") }; said.push(names[i]) } }
+    }
+    words.tasks.days_at(said, t.at)
+}
+
+/// The host's clock as it's now, or was at a run: its times are said by it, wherever they're read.
+pub fn host_zone(offset: Option<i64>, z: Zone) -> Zone { if offset is .Some(o) { Zone { shifts: [Shift { since: 0, offset: o }], h24: z.h24 } } else { z.clone() } }
+
+/// A time on a host's clock: 09:12 today, else its day too ("Fri" before it unless `short`).
+pub fn task_time(at: f64, now: f64, z: Zone, short: bool) -> str {
+    if at <= 0.0 { return words.tasks.never() }
+    let m = z.moment(at)
+    if m.day == z.moment(now).day { return m.clock(z.h24) }
+    let day = "${m.date.day.to_u64()} ${std.time.month_short(m.date.month)} ${m.clock(z.h24)}"
+    if short { day } else { "${std.time.weekday_short(std.time.weekday(m.date))} ${day}" }
+}
+
+/// When a run started, by its host's clock as it was then.
+pub fn ran_at(r: wire.TaskRun, clock: wire.Clock, now: f64, z: Zone, short: bool) -> str { task_time(r.started, now, host_zone(.Some(r.offset ?? clock.offset), z), short) }
+
+priv fn run_ended(r: wire.TaskRun) -> f64 { let at = r.ended ?? 0.0; if at > 0.0 { at } else { r.started } }
+
+/// A run's title: what it does, else its name, else its task's.
+pub fn run_title(r: wire.TaskRun, task: str) -> str {
+    if r.description.trim() != "" { return r.description.clone() }
+    if r.name.trim() != "" { return r.name.clone() }
+    if task.trim() != "" { return task.clone() }
+    words.tasks.inline_name()
+}
+
+pub fn run_going(r: wire.TaskRun) -> bool { r.status is .Running || r.status is .Asking }
+
+/// A run's icon's tip.
+pub fn run_status(r: wire.TaskRun) -> str { words.tasks.status(r.status.text()) }
+
+/// Its page's line: why it failed, what started it, how long it took.
+pub fn run_facts(r: wire.TaskRun) -> str {
+    let out = r.error.clone()
+    if out != "" { out.push(" · ") }
+    out.push(match r.kind { .Schedule => words.tasks.schedule(), .GitPush => words.tasks.git_push(), _ => words.tasks.by_hand() })
+    if r.ended is .Some(_) { out.push(" · "); out.push(span(r.seconds ?? 0.0)) }
+    out
+}
+
+pub fn bound_label(b: wire.TaskBinding) -> str { let l = b.label ?? ""; if l != "" { l.clone() } else { b.r#value.clone() } }
+
+/// What a variable's bound to, as its row says it: a model's effort after its name.
+pub fn bound_text(t: wire.Task, name: str) -> str {
+    let .Some(i) = t.bindings.find_index(|b| b.0 == name) else { return words.tasks.not_bound() }
+    let effort = t.bindings[i].1.effort ?? ""
+    let label = bound_label(t.bindings[i].1)
+    if effort != "" { "${label} · ${effort}" } else { label }
+}
+
+/// What's behind its label, "" where the row says the value itself.
+pub fn bound_value(t: wire.Task, name: str) -> str {
+    let .Some(i) = t.bindings.find_index(|b| b.0 == name) else { return "" }
+    let b = t.bindings[i].1
+    if bound_label(b) == b.r#value { "" } else { b.r#value.clone() }
+}
+
+/// Why what it's bound to isn't there now, "" where it is.
+pub fn bound_warning(t: wire.Task, name: str) -> str {
+    if !t.bindings.any(|b| b.0 == name) { return "" }
+    if t.warnings.find_index(|w| w.0 == name) is .Some(i) { t.warnings[i].1.clone() } else { "" }
+}
+
+/// A variable's type: its Bind box's placeholder.
+pub fn variable_type(kind: wire.TaskVariableType) -> str {
+    match kind {
+        .Model => words.common.model(), .Decider => words.tasks.decider(), .Host => words.new_session.host()
+        .BrowserHost => words.tasks.browser_host(), .TerminalHost => words.tasks.terminal_host(), .KubeContext => words.tasks.kube_context()
+        .Pod => words.tasks.pod(), .Container => words.kube.container(), .Database => words.databases.database(), _ => words.tasks.text()
+    }
+}
+
+/// Change Inputs' types, in order.
+pub const FIELD_TYPES: [wire.TaskFieldType; 4] = [.Text, .Number, .Bool, .Choice]
+
+pub fn field_type(kind: wire.TaskFieldType) -> str {
+    match kind { .Number => words.tasks.number(), .Bool => words.tasks.yes_no(), .Choice => words.tasks.choice(), _ => words.tasks.text() }
+}
+
+/// What a trigger's event says that can fill an input.
+pub fn trigger_payload(push: bool) -> Vec<str> { if push { ["repo", "branch", "before", "after", "commit", "message", "author"] } else { ["time"] } }
+
+// ---- a run's log
+
+/// What its page shows between its facts and its output, in order: what the script said and what's asked, answered or
+/// reported (Markdown), a warning, a plain line.
+pub enum LogPart { Said(str), Warning(str), Card(str, str), Line(str) }
+
+/// Its raw output: out and err, each run together (`true`: err).
+pub struct RunLog { pub parts: Vec<LogPart> = [], pub output: Vec<(bool, str)> = [], pub lines: u64 = 0 }
+
+/// The fold's label.
+pub fn RunLog.label(l: RunLog) -> str { words.tasks.output_lines(l.lines) }
+
+pub fn RunLog.of(log: Vec<wire.TaskLogLine>, bot: str, chats: Vec<wire.Session>) -> RunLog {
+    let out = RunLog {}
+    let who = if bot != "" { bot.clone() } else { words.sidebar.bot() }
+    for x in log {
+        match x.kind {
+            .Out | .Err => {
+                let err = x.kind is .Err
+                let n = out.output.len()
+                if n > 0 && out.output[n - 1].0 == err { out.output[n - 1].1.push("\n"); out.output[n - 1].1.push(x.text) }
+                else { out.output.push((err, x.text.clone())) }
+                out.lines += 1
+            }
+            .Say => out.parts.push(.Said(x.text.clone()))
+            .Warning => out.parts.push(.Warning(x.text.clone()))
+            .Ask | .Answer | .Agent => {
+                let failed = x.error ?? false
+                let head = if x.kind is .Answer { words.tasks.bot_answered(who) }
+                    else if x.kind is .Ask { if failed { words.tasks.handed_bot(who) } else { words.tasks.asked_bot(who) } }
+                    else {
+                        let name = if chats.find_index(|c| c.id == x.session) is .Some(i) { chat_title(chats[i]) } else { words.tasks.a_chat() }
+                        if x.over is .Failed || x.over is .Unknown && failed { words.tasks.agent_failed(name) }
+                        else if x.over is .Stopped { words.tasks.agent_stopped(name) } else { words.tasks.agent_done(name) }
+                    }
+                // (a form's values are data, not words: as code)
+                let form = pretty_json(x.values)
+                out.parts.push(.Card(head, if form != "" { "```json\n${form}\n```" } else { x.text.clone() }))
+            }
+            _ => out.parts.push(.Line(x.text.clone()))
+        }
+    }
+    out
+}
+
+/// JSON a line for each member; "" for nothing in it.
+pub fn pretty_json(raw: str) -> str {
+    if raw == "" || raw == "null" || raw == "{}" { return "" }
+    try { std.json.format_pretty(raw)? } catch { _ => raw.clone() }
+}
+
+/// Whether its output's open: folded, unless the run failed or said nothing else; as it was set by hand if it was.
+pub fn output_open(r: wire.TaskRun, log: RunLog, by_hand: Option<bool>) -> bool {
+    by_hand ?? (r.status is .Failed || !log.parts.any(|p| p is .Said(_)))
+}
+
+/// Whether every chat it started has said how its first turn finished, or it's over long enough ago to stop looking.
+priv fn all_reported(r: wire.TaskRun, log: Vec<wire.TaskLogLine>, now: f64) -> bool {
+    if r.ended is .Some(at) { if now - at > REPORTS_S { return true } }
+    let done = Set.new<str>()
+    for x in log { if x.kind is .Agent && (x.over is .Finished || x.over is .Unknown) { let _ = done.insert(x.session.clone()) } }
+    r.chats.all(|c| done.contains(c))
+}
+
+// ---- the page
+
+@derive(Copy, Eq, Show) pub enum TasksAt { List, Task, Run }
+
+/// A finished run in the list, with its title.
+pub struct RunOver { pub title: str, pub run: wire.TaskRun }
+
+/// A Bot's tasks. Kept while other chats are open: what's known is there as it's opened again, and read again after.
+pub struct TasksPage {
+    pub bot: Item
+    pub name: str = ""
+    pub at: TasksAt = .List
+    /// Its host has answered: an empty list is one.
+    pub listed: bool = false
+    pub clock: wire.Clock = wire.Clock {}
+    pub tasks: Vec<wire.Task> = []
+    /// Scripts run once that are going, listed after the tasks; then every run that's over, newest first.
+    pub going: Vec<wire.TaskRun> = []
+    pub over: Vec<RunOver> = []
+    /// The task whose page is open, or that the open run is of.
+    pub task: Option<wire.Task> = .None
+    pub runs: Vec<wire.TaskRun> = []
+    pub run: Option<wire.TaskRun> = .None
+    pub log: RunLog = RunLog {}
+    lines: Vec<wire.TaskLogLine> = []
+    /// What couldn't be done, at the page's foot, and why (its tip).
+    pub failed: str = ""
+    pub why: str = ""
+    /// Finished folded; each run's output opened or closed by hand.
+    pub folded: bool = false
+    output_set: Map<str, bool> = Map.new<str, bool>()
+    asked: Set<str> = Set.new<str>()
+    list_at: f64 = 0.0
+    run_at: f64 = 0.0
+    /// The host wasn't there when it was last wanted.
+    away: bool = false
+}
+
+pub fn TasksPage.output_shown(p: TasksPage) -> bool {
+    if p.run is .Some(r) { output_open(r, p.log, p.output_set.lookup(r.id)) } else { false }
+}
+
+pub fn TasksPage.output_toggle(mut p: TasksPage) {
+    let open = p.output_shown()
+    if p.run is .Some(r) { p.output_set.insert(r.id.clone(), !open) }
+}
+
+/// The chats the run started that its host still lists, to open.
+pub fn TasksPage.started(p: TasksPage, hosts: Vec<Host>) -> Vec<wire.Session> {
+    let .Some(k) = hosts.find_index(|h| h.key == p.bot.host) else { return [] }
+    let .Some(r) = p.run else { return [] }
+    let wanted = Set.new<str>()
+    for c in r.chats { let _ = wanted.insert(c.clone()) }
+    if r.chats.len() == 0 { return [] }
+    [c.clone() for c in hosts[k].sessions if wanted.contains(c.id)]
+}
+
+/// When a trigger's next due, "" for one that isn't (a push, a paused task's).
+pub fn TasksPage.next_said(p: TasksPage, t: wire.Task, trigger: wire.TaskTrigger, now: f64, z: Zone) -> str {
+    let at = trigger.next ?? 0.0
+    if at <= 0.0 || (t.paused ?? false) { return "" }
+    words.tasks.next(task_time(at, now, host_zone(.Some(p.clock.offset), z), true))
+}
+
+fn TasksPage.is_going(p: TasksPage) -> bool {
+    p.going.len() > 0 || p.tasks.any(|t| if t.last is .Some(r) { run_going(r) } else { false })
+}
+
+/// Something asked of the Bot's host once at a time: `what` for what comes of its answer.
+fn TasksPage.want(mut p: TasksPage, hosts: Vec<Host>, what: str, arg: str, n: u64, move body: str) -> Did {
+    if joined(hosts, p.bot.host) is .None {
+        p.away = true
+        // (never read, there's nothing to go on showing: it says so, once its host isn't only being tried)
+        if what == "list" && !p.listed && !hosts.any(|h| h.key == p.bot.host && h.link is .Joining) { p.fail(what, words.sidebar.no_connection()) }
+        if what == "list" || what == "task" || what == "log" { return Did.none() }
+        p.fail(what, words.sidebar.no_connection())
+        return Did.none()
+    }
+    let tag = "${what}\n${p.bot.id}\n${arg}\n${n}"
+    if (what == "list" || what == "task" || what == "log") && !p.asked.insert(tag.clone()) { return Did.none() }
+    Did.one(p.bot.host, tag, move body)
+}
+
+fn TasksPage.fail(mut p: TasksPage, what: str, why: str) {
+    p.failed = words.tasks.couldnt(match what { "list" | "task" | "log" | "choices" => "load", "start" => "run", "bind" => "save", _ => what.clone() })
+    p.why = why.clone()
+}
+
+fn TasksPage.read_list(mut p: TasksPage, hosts: Vec<Host>, now: f64) -> Did {
+    p.list_at = now
+    let body = wire.Tasks { session: p.bot.id.clone() }.write()
+    p.want(hosts, "list", "", 0, move body)
+}
+
+fn TasksPage.read_task(mut p: TasksPage, hosts: Vec<Host>) -> Did {
+    let .Some(t) = p.task else { return Did.none() }
+    let id = t.id.clone()
+    let body = wire.TaskGet { session: p.bot.id.clone(), id: id.clone() }.write()
+    p.want(hosts, "task", id, 0, move body)
+}
+
+fn TasksPage.read_run(mut p: TasksPage, hosts: Vec<Host>, now: f64) -> Did {
+    let .Some(r) = p.run else { return Did.none() }
+    let id = r.id.clone()
+    p.run_at = now
+    let body = wire.TaskRunGet { session: p.bot.id.clone(), run: id.clone() }.write()
+    p.want(hosts, "log", id, 0, move body)
+}
+
+/// What's shown read again.
+fn TasksPage.refresh(mut p: TasksPage, hosts: Vec<Host>, now: f64) -> Did {
+    p.away = false
+    let did = p.read_list(hosts, now)
+    if p.at is .Task { did.add(p.read_task(hosts)) }
+    if p.at is .Run { did.add(p.read_run(hosts, now)) }
+    did
+}
+
+/// When to look again: a run open that's going every second (every 5 while only its chats have more to say), the list
+/// every second while something's going (a mark never spins on after its run), else every 5: a script another chat runs once
+/// may be over in less than the half minute it used to be.
+fn TasksPage.next_run(p: TasksPage, now: f64) -> Option<f64> {
+    if !(p.at is .Run) { return .None }
+    let .Some(r) = p.run else { return .None }
+    if run_going(r) { return .Some(p.run_at + 1.0) }
+    if r.chats.len() > 0 && !all_reported(r, p.lines, now) { .Some(p.run_at + 5.0) } else { .None }
+}
+
+fn TasksPage.next_list(p: TasksPage) -> f64 { p.list_at + if p.is_going() { 1.0 } else { 5.0 } }
+
+fn TasksPage.open_run(mut p: TasksPage, hosts: Vec<Host>, r: wire.TaskRun, now: f64) -> Did {
+    // Back goes to its own task, or to the list for a script run once.
+    let of = if p.task is .Some(t) { t.id.clone() } else { "" }
+    if of != r.task {
+        p.task = if p.tasks.find_index(|t| t.id == r.task) is .Some(i) { .Some(p.tasks[i].clone()) } else { .None }
+        p.runs.clear()
+    }
+    p.run = .Some(r.clone())
+    p.lines.clear()
+    p.log = RunLog {}
+    p.at = .Run
+    p.read_run(hosts, now)
+}
+
+/// The list as its host now has it.
+fn TasksPage.took_list(mut p: TasksPage, move r: wire.TasksReply) {
+    p.listed = true
+    p.clock = r.clock
+    p.tasks = std.mem.take(mut r.tasks)
+    let once = std.mem.take(mut r.r#inline)
+    p.going = []
+    p.over = []
+    for x in once { if run_going(x) { p.going.push(x.clone()) } else { p.over.push(RunOver { title: run_title(x, ""), run: x.clone() }) } }
+    for t in p.tasks { if t.last is .Some(l) { if !run_going(l) { p.over.push(RunOver { title: run_title(l, task_title(t)), run: l.clone() }) } } }
+    p.over.sort_by(|a, b| by_time(run_ended(b.run), run_ended(a.run)))
+    let .Some(t) = p.task else { return }
+    if p.tasks.find_index(|x| x.id == t.id) is .Some(i) { p.task = .Some(p.tasks[i].clone()) }
+    else { p.task = .None; if p.at is .Task { p.at = .List } }
+}
+
+// ---- its dialogs
+
+@derive(Copy, Eq, Show) pub enum TaskDialogKind { Change, Delete, Run, Trigger, Inputs, Bind }
+
+/// An input as Change Inputs has it: `choices` comma-separated.
+pub struct InputEdit { pub name: str = "", pub kind: wire.TaskFieldType = .Text, pub choices: str = "", pub start: str = "", was: Option<wire.TaskField> = .None }
+
+fn InputEdit.of(f: wire.TaskField) -> InputEdit {
+    InputEdit { name: f.name.clone(), kind: if f.r#type is .Unknown { .Text } else { f.r#type }, choices: std.text.join(f.choices, ", "), start: field_default(f), was: .Some(f.clone()) }
+}
+
+fn InputEdit.field(e: InputEdit) -> wire.TaskField {
+    // (its label and whether it's needed aren't edited here, and stay as its Bot set them)
+    let f = if e.was is .Some(w) { w.clone() } else { wire.TaskField {} }
+    f.name = e.name.trim().clone()
+    let same = e.was is .Some(w) && w.r#type == e.kind && field_default(w) == e.start
+    f.r#type = e.kind
+    f.choices = if e.kind is .Choice { [c.trim().clone() for c in e.choices.split(",") if c.trim() != ""] } else { [] }
+    if !same { f.r#default = if e.start == "" { .None } else { .Some(quoted(e.start)) } }
+    f
+}
+
+/// A dialog over the page. It stays, `busy`, till its host has taken what it sends; refused, it says why and all that's in
+/// it is still there.
+pub struct TaskDialog {
+    pub kind: TaskDialogKind
+    pub task: wire.Task
+    pub busy: bool = false
+    pub error: str = ""
+    n: u64 = 0
+    /// Change Task's.
+    pub name: str = ""
+    /// The run form's, one for each input.
+    pub values: Vec<FormValue> = []
+    /// Add Trigger's: a push, or a schedule at a time of day or every so often.
+    pub push: bool = false
+    pub at_time: bool = false
+    pub amount: str = "1"
+    pub hours: bool = true
+    pub at: str = "09:00"
+    pub days: Vec<bool> = [true, true, true, true, true, false, false]
+    pub repo: str = ""
+    pub branch: str = "main"
+    /// What of the event fills each input, "" for nothing (`trigger_payload`).
+    pub fills: Vec<str> = []
+    /// Change Inputs'.
+    pub inputs: Vec<InputEdit> = []
+    /// Bind's: the variable, what's typed, the row picked, and a model's effort ("" its own).
+    pub variable: wire.TaskVariable = wire.TaskVariable {}
+    pub typed: str = ""
+    pub picked: Option<wire.TaskBinding> = .None
+    pub effort: str = ""
+    /// What its host has of that type; .None till it says.
+    pub choices: Option<Vec<wire.TaskChoice>> = .None
+}
+
+pub fn TaskDialog.heading(d: TaskDialog) -> str {
+    match d.kind {
+        .Change => words.tasks.change_heading(), .Delete => words.tasks.delete_heading(task_title(d.task)), .Run => words.tasks.run_heading(task_title(d.task))
+        .Trigger => words.tasks.trigger_heading(), .Inputs => words.tasks.inputs_heading(), .Bind => words.tasks.bind_heading(d.variable.name)
+    }
+}
+
+/// Schedule or Git push picked: what fills the inputs is that event's, an input of the same name filled by itself.
+pub fn TaskDialog.pick_push(mut d: TaskDialog, push: bool) {
+    let keys = trigger_payload(push)
+    d.push = push
+    d.fills = [if keys.contains(f.name) { f.name.clone() } else { "" } for f in d.task.form]
+}
+
+/// + and − beside the amount.
+pub fn TaskDialog.step(mut d: TaskDialog, by: i64) {
+    let least: i64 = if d.hours { 1 } else { EVERY_LEAST }
+    let most: i64 = if d.hours { EVERY_MOST / 60 } else { EVERY_MOST }
+    d.amount = "${std.num.clamp<i64>(whole_number(d.amount) + by, least, most)}"
+}
+
+priv fn whole_number(typed: str) -> i64 { try { std.num.parse_i64(typed.trim())? } catch { _ => 1 } }
+
+/// Bind's box typed in: a row picked is let go once it isn't what's there.
+pub fn TaskDialog.type_binding(mut d: TaskDialog, text: str) {
+    d.typed = text.clone()
+    if d.picked is .Some(p) { if bound_label(p) != text { d.picked = .None } }
+}
+
+pub fn TaskDialog.pick_binding(mut d: TaskDialog, c: wire.TaskChoice) {
+    d.typed = bound_label(c.binding)
+    d.picked = .Some(c.binding.clone())
+    if !c.efforts.contains(d.effort) { d.effort = "" }
+}
+
+/// Bind's rows: those with each word typed in their name, value or place; all while the box holds the row picked.
+pub fn TaskDialog.offered(d: TaskDialog) -> Vec<wire.TaskChoice> {
+    let .Some(all) = d.choices else { return [] }
+    let asked = if d.picked is .Some(_) { "" } else { std.text.lower(d.typed) }
+    let sought = std.text.split_whitespace(asked)
+    [c.clone() for c in all if choice_has(c, sought)]
+}
+
+priv fn choice_has(c: wire.TaskChoice, sought: Vec<str>) -> bool {
+    let hay = std.text.lower("${c.binding.label ?? ""} ${c.binding.r#value} ${c.detail}")
+    sought.all(|w| hay.contains(w))
+}
+
+/// The efforts the model picked takes.
+pub fn TaskDialog.efforts(d: TaskDialog) -> Vec<str> {
+    let .Some(all) = d.choices else { return if d.effort != "" { [d.effort.clone()] } else { [] } }
+    let on = if d.binding() is .Some(b) { b.r#value.clone() } else { "" }
+    if all.find_index(|c| c.binding.r#value == on) is .Some(i) { all[i].efforts.clone() } else { [] }
+}
+
+/// What Bind saves: the row picked, else one whose name or value is what's typed, else just that. .None: nothing typed.
+pub fn TaskDialog.binding(d: TaskDialog) -> Option<wire.TaskBinding> {
+    let b = wire.TaskBinding {}
+    if d.picked is .Some(p) { b = p.clone() }
+    else {
+        let text = d.typed.trim()
+        if text == "" { return .None }
+        b.r#value = text.clone()
+        let low = std.text.lower(text)
+        if d.choices is .Some(all) {
+            if all.find_index(|c| std.text.lower(c.binding.label ?? "") == low || std.text.lower(c.binding.r#value) == low) is .Some(i) { b = all[i].binding.clone() }
+        }
+    }
+    if d.variable.r#type is .Model { b.effort = if d.effort != "" { .Some(d.effort.clone()) } else { .None } }
+    .Some(b)
+}
+
+/// The trigger Add Trigger makes.
+fn TaskDialog.trigger(d: TaskDialog) -> wire.TaskTrigger {
+    let t = wire.TaskTrigger { kind: if d.push { .GitPush } else { .Schedule } }
+    if d.push { t.repo = d.repo.trim().clone(); t.branch = if d.branch.trim() != "" { d.branch.trim().clone() } else { "main" } }
+    else if d.at_time { t.at = d.at.trim().clone(); t.days = [i.to_i64() for i in 0..d.days.len() if d.days[i]] }
+    else { t.every = .Some(std.num.clamp<i64>(whole_number(d.amount) * if d.hours { 60 } else { 1 }, EVERY_LEAST, EVERY_MOST)) }
+    for i in 0..std.num.min<u64>(d.fills.len(), d.task.form.len()) { if d.fills[i] != "" { t.fills.push((d.task.form[i].name.clone(), d.fills[i].clone())) } }
+    t
+}
+
+/// Whether its button can be pressed.
+pub fn TaskDialog.ready(d: TaskDialog) -> bool {
+    if d.busy { return false }
+    match d.kind {
+        .Change => d.name.trim() != ""
+        .Run => form_valid(d.task.form, d.values)
+        .Trigger => if d.push { d.repo.trim() != "" } else if d.at_time { d.at.trim() != "" && d.days.any(|on| on) } else { true }
+        .Inputs => d.inputs.all(|x| x.name.trim() != "")
+        .Bind => d.typed.trim() != ""
+        .Delete => true
+    }
+}
+
+/// A task as it's set again: what a person can change of it, all else (its script, variables, bindings) left out, which its
+/// host keeps as it is.
+fn task_set(t: wire.Task) -> str {
+    let o = "{\"id\":${quoted(t.id)},\"name\":${quoted(t.name)},\"runtime\":${quoted(t.runtime.text())},\"form\":["
+    for i in 0..t.form.len() {
+        if i > 0 { o.push(",") }
+        o.push("{\"name\":${quoted(t.form[i].name)},\"type\":${quoted(t.form[i].r#type.text())}")
+        if t.form[i].label is .Some(l) { o.push(",\"label\":${quoted(l)}") }
+        if t.form[i].r#type is .Choice { o.push(",\"choices\":["); put_strings(mut o, t.form[i].choices); o.push("]") }
+        if t.form[i].r#default is .Some(d) { if d != "" { o.push(",\"default\":"); o.push(d) } }
+        if t.form[i].required is .Some(r) { o.push(if r { ",\"required\":true" } else { ",\"required\":false" }) }
+        o.push("}")
+    }
+    o.push("],\"triggers\":[")
+    for i in 0..t.triggers.len() {
+        if i > 0 { o.push(",") }
+        o.push("{\"kind\":${quoted(t.triggers[i].kind.text())}")
+        if t.triggers[i].id != "" { o.push(",\"id\":${quoted(t.triggers[i].id)}") }
+        if t.triggers[i].every is .Some(n) { o.push(",\"every\":${n}") }
+        if t.triggers[i].at != "" {
+            o.push(",\"at\":${quoted(t.triggers[i].at)},\"days\":[")
+            for k in 0..t.triggers[i].days.len() { if k > 0 { o.push(",") }; o.push("${t.triggers[i].days[k]}") }
+            o.push("]")
+        }
+        if t.triggers[i].repo != "" { o.push(",\"repo\":${quoted(t.triggers[i].repo)},\"branch\":${quoted(t.triggers[i].branch)}") }
+        if t.triggers[i].poll_s is .Some(n) { o.push(",\"poll_s\":${n}") }
+        if t.triggers[i].fills.len() > 0 {
+            o.push(",\"fills\":{")
+            for k in 0..t.triggers[i].fills.len() {
+                if k > 0 { o.push(",") }
+                o.push(quoted(t.triggers[i].fills[k].0)); o.push(":"); o.push(quoted(t.triggers[i].fills[k].1))
+            }
+            o.push("}")
+        }
+        o.push("}")
+    }
+    o.push("]")
+    if t.notify_failure is .Some(on) { o.push(if on { ",\"notify_failure\":true" } else { ",\"notify_failure\":false" }) }
+    if t.notify_exit is .Some(on) { o.push(if on { ",\"notify_exit\":true" } else { ",\"notify_exit\":false" }) }
+    if t.timeout_s is .Some(n) { o.push(",\"timeout_s\":${n}") }
+    if t.paused is .Some(on) { o.push(if on { ",\"paused\":true" } else { ",\"paused\":false" }) }
+    o.push("}")
+    o
+}
+
+priv fn put_strings(mut o: str, xs: Vec<str>) { for i in 0..xs.len() { if i > 0 { o.push(",") }; o.push(quoted(xs[i])) } }
+
+// ---- what's done with them
+
+pub struct TasksState {
+    pub page: Option<TasksPage> = .None
+    pub dialog: Option<TaskDialog> = .None
+    /// Other Bots', as they were left.
+    kept: Map<Item, TasksPage> = Map.new<Item, TasksPage>()
+    n: u64 = 0
+}
+
+/// The page shown for the open chat's Bot, where it was left. .None: no Bot open, or the page left.
+pub fn TasksState.show(mut s: TasksState, hosts: Vec<Host>, bot: Option<Item>, name: str, now: f64) -> Did {
+    if std.mem.take(mut s.page) is .Some(p) {
+        if bot is .Some(b) { if p.bot == b { p.name = name.clone(); s.page = .Some(move p); return Did.none() } }
+        s.kept.insert(p.bot.clone(), move p)
+        s.dialog = .None
+    }
+    let .Some(b) = bot else { return Did.none() }
+    let p = s.kept.remove(b) ?? TasksPage { bot: b.clone() }
+    p.name = name.clone()
+    let did = p.refresh(hosts, now)
+    s.page = .Some(move p)
+    did
+}
+
+pub fn TasksState.wake(s: TasksState, now: f64) -> Option<f64> { if s.page is .Some(p) { sooner(.Some(p.next_list()), p.next_run(now)) } else { .None } }
+
+pub fn TasksState.tick(mut s: TasksState, hosts: Vec<Host>, now: f64) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let did = Did.none()
+    if p.next_run(now) is .Some(at) { if now >= at { did.add(p.read_run(hosts, now)) } }
+    if now >= p.next_list() {
+        let going = p.is_going()
+        did.add(p.read_list(hosts, now))
+        if p.at is .Task && going { did.add(p.read_task(hosts)) }
+    }
+    s.page = .Some(move p)
+    did
+}
+
+/// Finished folded, or opened; the open run's output.
+pub fn TasksState.fold(mut s: TasksState) { let .Some(p) = std.mem.take(mut s.page) else { return }; p.folded = !p.folded; s.page = .Some(move p) }
+pub fn TasksState.output_toggle(mut s: TasksState) { let .Some(p) = std.mem.take(mut s.page) else { return }; p.output_toggle(); s.page = .Some(move p) }
+
+/// All of the page read again: it's come back into sight, or a turn of its Bot's has ended.
+pub fn TasksState.refresh(mut s: TasksState, hosts: Vec<Host>, now: f64) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let did = p.refresh(hosts, now)
+    s.page = .Some(move p)
+    did
+}
+
+/// A host has just listed its chats: the page is read again if that host wasn't there when it was last wanted.
+pub fn TasksState.listed(mut s: TasksState, hosts: Vec<Host>, host: str, now: f64) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let did = if p.away && p.bot.host == host { p.failed = ""; p.refresh(hosts, now) } else { Did.none() }
+    s.page = .Some(move p)
+    did
+}
+
+pub fn TasksState.open_task(mut s: TasksState, hosts: Vec<Host>, id: str) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let did = Did.none()
+    if p.tasks.find_index(|t| t.id == id) is .Some(i) {
+        p.task = .Some(p.tasks[i].clone())
+        p.runs.clear()
+        p.at = .Task
+        did = p.read_task(hosts)
+    }
+    s.page = .Some(move p)
+    did
+}
+
+pub fn TasksState.open_run(mut s: TasksState, hosts: Vec<Host>, r: wire.TaskRun, now: f64) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let did = p.open_run(hosts, r, now)
+    s.page = .Some(move p)
+    did
+}
+
+/// From a run to its task (to the list for a script run once), from a task to the list.
+pub fn TasksState.back(mut s: TasksState, hosts: Vec<Host>, now: f64) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    p.at = if p.at is .Run && p.task is .Some(_) { .Task } else { .List }
+    if p.at is .List { p.task = .None }
+    let did = p.refresh(hosts, now)
+    s.page = .Some(move p)
+    did
+}
+
+/// Run pressed: run now, or its form shown if it has inputs.
+pub fn TasksState.start(mut s: TasksState, hosts: Vec<Host>, t: wire.Task) -> Did {
+    if t.form.len() > 0 { s.open_dialog(.Run, t); return Did.none() }
+    s.ask(hosts, "start", t.id, false, wire.RunTask { session: s.bot(), id: .Some(t.id.clone()) }.write())
+}
+
+pub fn TasksState.stop(mut s: TasksState, hosts: Vec<Host>, r: wire.TaskRun) -> Did { s.ask(hosts, "stop", r.id, false, wire.TaskStop { session: s.bot(), run: r.id.clone() }.write()) }
+
+/// A switch flipped, shown so at once: its triggers paused, its two notify switches.
+pub fn TasksState.pause(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, paused: bool) -> Did { let c = t.clone(); c.paused = .Some(paused); s.save(hosts, c, false) }
+pub fn TasksState.notify_failure(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, on: bool) -> Did { let c = t.clone(); c.notify_failure = .Some(on); s.save(hosts, c, false) }
+pub fn TasksState.notify_exit(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, on: bool) -> Did { let c = t.clone(); c.notify_exit = .Some(on); s.save(hosts, c, false) }
+pub fn TasksState.remove_trigger(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, id: str) -> Did { let c = t.clone(); c.triggers.retain(|x| x.id != id); s.save(hosts, c, false) }
+
+fn TasksState.bot(s: TasksState) -> str { if s.page is .Some(p) { p.bot.id.clone() } else { "" } }
+
+fn TasksState.save(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, dialog: bool) -> Did {
+    if !dialog {
+        if std.mem.take(mut s.page) is .Some(p) {
+            if joined(hosts, p.bot.host) is .Some(_) {
+                if p.tasks.find_index(|x| x.id == t.id) is .Some(i) { p.tasks[i] = t.clone() }
+                let open = if p.task is .Some(o) { o.id == t.id } else { false }
+                if open { p.task = .Some(t.clone()) }
+            }
+            s.page = .Some(move p)
+        }
+    }
+    s.ask(hosts, "save", t.id, dialog, wire.Tasks { session: s.bot(), r#set: .Some(task_set(t)) }.write())
+}
+
+fn TasksState.ask(mut s: TasksState, hosts: Vec<Host>, what: str, arg: str, dialog: bool, move body: str) -> Did {
+    let .Some(p) = std.mem.take(mut s.page) else { return Did.none() }
+    let n: u64 = 0
+    if dialog {
+        s.n += 1
+        n = s.n
+        let away = joined(hosts, p.bot.host) is .None
+        if std.mem.take(mut s.dialog) is .Some(d) {
+            d.n = n
+            d.busy = !away
+            d.error = if away { words.sidebar.no_connection() } else { "" }
+            s.dialog = .Some(move d)
+        }
+        if away { s.page = .Some(move p); return Did.none() }
+    }
+    let did = p.want(hosts, what, arg, n, move body)
+    s.page = .Some(move p)
+    did
+}
+
+pub fn TasksState.open_dialog(mut s: TasksState, kind: TaskDialogKind, t: wire.Task) {
+    let d = TaskDialog { kind, task: t.clone(), name: t.name.clone() }
+    if kind is .Run { d.values = form_start(t.form) }
+    if kind is .Trigger { d.pick_push(false) }
+    if kind is .Inputs { d.inputs = [InputEdit.of(f) for f in t.form] }
+    s.dialog = .Some(move d)
+}
+
+/// A variable's row clicked: what its host has of its type is asked for (nothing for text).
+pub fn TasksState.open_bind(mut s: TasksState, hosts: Vec<Host>, t: wire.Task, v: wire.TaskVariable) -> Did {
+    let d = TaskDialog { kind: .Bind, task: t.clone(), variable: v.clone() }
+    if t.bindings.find_index(|b| b.0 == v.name) is .Some(i) {
+        d.typed = bound_label(t.bindings[i].1)
+        d.picked = .Some(t.bindings[i].1.clone())
+        d.effort = (t.bindings[i].1.effort ?? "").clone()
+    }
+    s.dialog = .Some(move d)
+    if v.r#type is .Text || v.r#type is .Unknown { return Did.none() }
+    let kind = v.r#type.text()
+    s.ask(hosts, "choices", kind, false, wire.TaskChoices { session: s.bot(), r#type: wire.TaskChoicesType.of(kind) }.write())
+}
+
+pub fn TasksState.close_dialog(mut s: TasksState) { s.dialog = .None }
+
+/// The dialog's button.
+pub fn TasksState.submit(mut s: TasksState, hosts: Vec<Host>) -> Did {
+    let .Some(d) = s.dialog else { return Did.none() }
+    if !d.ready() { return Did.none() }
+    let t = d.task.clone()
+    match d.kind {
+        .Change => { t.name = d.name.trim().clone() }
+        .Trigger => t.triggers.push(d.trigger())
+        .Inputs => { t.form = [x.field() for x in d.inputs] }
+        .Delete => { return s.ask(hosts, "delete", t.id, true, wire.Tasks { session: s.bot(), delete: .Some(t.id.clone()) }.write()) }
+        .Run => {
+            let inputs = form_json(t.form, d.values)
+            return s.ask(hosts, "start", t.id, true, wire.RunTask { session: s.bot(), id: .Some(t.id.clone()), inputs: .Some(inputs) }.write())
+        }
+        .Bind => { let b = d.binding(); return s.bind(hosts, b) }
+    }
+    s.save(hosts, t, true)
+}
+
+/// Bind's Clear.
+pub fn TasksState.unbind(mut s: TasksState, hosts: Vec<Host>) -> Did { s.bind(hosts, .None) }
+
+fn TasksState.bind(mut s: TasksState, hosts: Vec<Host>, binding: Option<wire.TaskBinding>) -> Did {
+    let .Some(d) = s.dialog else { return Did.none() }
+    let id = d.task.id.clone()
+    let name = d.variable.name.clone()
+    s.ask(hosts, "bind", id, true, wire.TaskBind { session: s.bot(), id: id.clone(), name: move name, binding: binding.clone() }.write())
+}
+
+/// A host's answer to one of these, wherever its page is by now.
+pub fn TasksState.replied(mut s: TasksState, hosts: Vec<Host>, r: Reply, now: f64) -> Did {
+    let parts = r.tag.split("\n")
+    if parts.len() != 4 { return Did.none() }
+    let what = parts[0].clone()
+    let bot = Item { host: r.host.clone(), id: parts[1].clone() }
+    let arg = parts[2].clone()
+    let of_dialog = false
+    if s.dialog is .Some(d) { of_dialog = parts[3] != "0" && "${d.n}" == parts[3] }
+    let shown = if s.page is .Some(p) { p.bot == bot } else { false }
+    let found = if shown { std.mem.take(mut s.page) } else { s.kept.remove(bot) }
+    let .Some(p) = found else { return Did.none() }
+    let _ = p.asked.remove(r.tag)
+    let did = Did.none()
+    if refusal(r) is .Some(why) {
+        if r.op == "lost" { p.away = true }
+        if of_dialog { if std.mem.take(mut s.dialog) is .Some(d) { d.busy = false; d.error = why.clone(); s.dialog = .Some(move d) } }
+        else if r.op != "lost" || !(what == "list" || what == "task" || what == "log") {
+            p.fail(what, why)
+            // (a switch that wasn't taken goes back as it was)
+            if what == "save" { did.add(p.read_list(hosts, now)) }
+        }
+    } else {
+        p.failed = ""
+        p.why = ""
+        if of_dialog { s.dialog = .None }
+        let c = std.json.Cursor.new(r.body)
+        match what {
+            "list" | "save" => p.took_list(wire.TasksReply.read(c))
+            "delete" => {
+                p.at = .List
+                p.task = .None
+                p.took_list(wire.TasksReply.read(c))
+            }
+            "task" | "bind" => {
+                let a = wire.TaskReply.read(c)
+                let open = if p.task is .Some(t) { t.id == arg } else { false }
+                p.clock = a.clock
+                if p.tasks.find_index(|t| t.id == arg) is .Some(i) { p.tasks[i] = a.task.clone() }
+                if open { p.runs = std.mem.take(mut a.runs); p.task = .Some(a.task.clone()) }
+            }
+            "log" | "stop" => {
+                let a = wire.TaskRunReply.read(c)
+                if a.bot != "" { p.name = a.bot.clone() }
+                let open = if p.run is .Some(x) { x.id == arg } else { false }
+                if p.runs.find_index(|x| x.id == arg) is .Some(i) { p.runs[i] = a.run.clone() }
+                if open {
+                    if what == "log" || a.log.len() > 0 {
+                        p.lines = std.mem.take(mut a.log)
+                        let none: Vec<wire.Session> = []
+                        p.log = if hosts.find_index(|h| h.key == bot.host) is .Some(k) { RunLog.of(p.lines, p.name, hosts[k].sessions) } else { RunLog.of(p.lines, p.name, none) }
+                    }
+                    let of = a.run.task.clone()
+                    p.run = .Some(a.run.clone())
+                    // Opened from a message's line: Back goes to its task.
+                    let on = if p.task is .Some(t) { t.id.clone() } else { "" }
+                    if of == ONCE_TASK { p.task = .None; p.runs.clear() }
+                    else if of != "" && of != on { p.task = .Some(wire.Task { id: of.clone() }); p.runs.clear(); did.add(p.read_task(hosts)) }
+                }
+            }
+            "start" => {
+                // There at once, going; then as its host has it.
+                let a = wire.TaskStarted.read(c)
+                if p.tasks.find_index(|t| t.id == arg) is .Some(i) { p.tasks[i].last = .Some(a.run.clone()) }
+                let open = if p.task is .Some(t) { t.id == arg } else { false }
+                if open && !p.runs.any(|x| x.id == a.run.id) { let _ = try p.runs.insert(0, a.run.clone()) }
+                did.add(p.read_list(hosts, now))
+                if open { did.add(p.read_task(hosts)) }
+            }
+            "choices" => {
+                let a = wire.TaskChoicesReply.read(c)
+                if std.mem.take(mut s.dialog) is .Some(d) {
+                    if d.kind is .Bind && d.variable.r#type.text() == arg { d.choices = .Some(std.mem.take(mut a.choices)) }
+                    s.dialog = .Some(move d)
+                }
+            }
+            _ => {}
+        }
+    }
+    if shown { s.page = .Some(move p) } else { s.kept.insert(bot, move p) }
+    did
+}
+
+// ---- side questions
+
+/// What a side question's first message comes after: its agent answers from what it knows.
+const SIDE_PREFACE: str = "(This is a side question, asked while you work on the conversation above. Answer it briefly from what you already know; don't continue the task or use tools.)\n\n"
+
+/// One asked of it: the message's id, its words, and where in the thread it is.
+/// `line`: which of its `lines` it is, or for the first where they begin.
+struct SideAsk { id: str, text: str, at: u64, line: u64 = 0 }
+
+/// A follow-up being taken back: it and all after it hidden, its words in the box; `draft` was there before.
+struct SideRevert { n: u64, draft: str, id: str = "", next: str = "" }
+
+/// One side question: a chat of its own that's listed nowhere, forked from the chat it's asked in.
+pub struct SideQuestion {
+    pub key: u64
+    /// Its row's title.
+    pub question: str
+    /// Its thread: what's come of the question, then each follow-up and what came of that.
+    pub thread: Talk
+    pub busy: bool = true
+    pub failed: bool = false
+    pub stopped: bool = false
+    /// Its thread open under its line.
+    pub expanded: bool = true
+    /// Its box.
+    pub draft: str = ""
+    /// Its chat's id once it's started, "" again when its host's let go of it.
+    session: str = ""
+    model: str = ""
+    pub usage: Option<wire.ContextUsage> = .None
+    asks: Vec<SideAsk> = []
+    answers: u64 = 0
+    revert: Option<SideRevert> = .None
+    /// The whole messages of its thread as they came, for a restart; the first question isn't among them.
+    lines: Vec<str> = []
+    /// The ask its chat was started with: those before it aren't in that chat, which was told them (`opening`).
+    first: u64 = 0
+}
+
+fn SideQuestion.of(key: u64, question: str, model: str) -> SideQuestion {
+    SideQuestion { key, question: question.clone(), thread: Talk { loaded: true }, model: model.clone() }
+}
+
+/// Its row's mark, .None once it's answered.
+pub fn SideQuestion.mark(q: SideQuestion) -> Option<TaskMark> {
+    if q.busy { .Some(.Running) } else if q.failed { .Some(.Failed) } else if q.stopped { .Some(.Interrupted) } else { .None }
+}
+
+/// How much of the thread is shown: not what's being taken back.
+pub fn SideQuestion.blocks_shown(q: SideQuestion) -> u64 { if q.revert is .Some(r) { q.asks[r.n].at } else { q.thread.len() } }
+
+/// What's drawn of its thread.
+pub fn SideQuestion.shown(q: SideQuestion) -> Talk {
+    let t = q.thread.clone()
+    let n = q.blocks_shown()
+    if n < t.pieces.len() { t.pieces.truncate(n) }
+    t
+}
+
+/// Something of its answer is coming now.
+pub fn SideQuestion.streams(q: SideQuestion) -> bool { q.busy && q.thread.stream.len() > 0 }
+
+pub fn SideQuestion.asks_model(q: SideQuestion) -> str { q.model.clone() }
+
+/// Whether its follow-ups have a ⟳: not Codex's, not while it answers.
+pub fn SideQuestion.takes_back(q: SideQuestion) -> bool { !q.busy && q.session != "" && program_of(q.model) != "codex" }
+
+/// The follow-up drawn at a block, which its ⟳ takes back; .None where there's no ⟳: the first question, Codex's models,
+/// while it answers.
+pub fn SideQuestion.can_revert(q: SideQuestion, block: u64) -> Option<u64> {
+    if q.busy || q.session == "" || program_of(q.model) == "codex" { return .None }
+    for i in q.first + 1..q.asks.len() { if q.asks[i].at == block { return .Some(i) } }
+    .None
+}
+
+/// What a message of its thread says: the words alone.
+fn side_words(line: str) -> str {
+    let out = ""
+    let c = std.json.Cursor.new(line)
+    if node_at(c, "message") is .Some(m) {
+        if node_at(m, "content") is .Some(x) {
+            if kind_of(x) is .Str { return wire.str_of(x).clone() }
+            let all = x
+            while next_of(mut all) is .Some(p) { if text_at(p, "type") == "text" { out.push("${if out == "" { "" } else { "\n" }}${text_at(p, "text")}") } }  // (untyped: the agent's program's own line, not the host's wire)
+        }
+    }
+    out
+}
+
+/// The first thing said to a chat started for it: the last asked, after what was said here before, which that chat,
+/// forked from this one, hasn't seen.
+fn SideQuestion.opening(q: SideQuestion) -> str {
+    let last = q.asks[q.asks.len() - 1].clone()
+    if q.asks.len() < 2 { return "${SIDE_PREFACE}${last.text}" }
+    let before = "I asked: ${q.question}"
+    for i in 0..std.num.min<u64>(last.line, q.lines.len()) {
+        let said = side_words(q.lines[i])
+        if said == "" { continue }
+        before.push("\n\n${if text_at(std.json.Cursor.new(q.lines[i]), "type") == "user" { "I asked" } else { "You answered" }}: ${said}")  // (untyped: the agent's program's own line, not the host's wire)
+    }
+    "${SIDE_PREFACE}What was said on the side so far:\n\n${before}\n\nNow: ${last.text}"
+}
+
+/// Texts for one box, those with something in them, a blank line between.
+fn side_joined(a: str, b: str) -> str {
+    if a.trim() == "" { b.clone() } else if b.trim() == "" { a.clone() } else { "${a}\n\n${b}" }
+}
+
+/// As a restart keeps it. One whose answer hadn't come has what was asked in its box, to ask again.
+fn SideQuestion.kept(q: SideQuestion) -> str {
+    let (n, draft) = (q.lines.len(), q.draft.clone())
+    if q.revert is .Some(r) { draft = side_joined(draft, r.draft) }
+    if q.busy {
+        let last = q.asks[q.asks.len() - 1].clone()
+        n = std.num.min<u64>(last.line, n)
+        draft = side_joined(last.text, draft)
+    }
+    let lines = ""
+    for i in 0..n { lines.push("${if i > 0 { "," } else { "" }}${q.lines[i]}") }
+    "{\"question\":${quoted(q.question)},\"model\":${quoted(q.model)},\"draft\":${quoted(draft)},\"expanded\":${q.expanded},\"lines\":[${lines}]}"  // (untyped: this app's own file, kept by the shell)
+}
+
+fn SideQuestion.back(key: u64, c: std.json.Cursor) -> SideQuestion {
+    let q = SideQuestion.of(key, text_at(c, "question"), text_at(c, "model"))  // (untyped: this app's own file, kept by the shell)
+    q.busy = false
+    q.draft = text_at(c, "draft")  // (untyped: this app's own file, kept by the shell)
+    q.expanded = flag_at(c, "expanded")  // (untyped: this app's own file, kept by the shell)
+    q.asks.push(SideAsk { id: "", text: q.question.clone(), at: 0 })
+    if node_at(c, "lines") is .Some(found) {
+        let all = found
+        while next_of(mut all) is .Some(x) {
+            let line = raw_of(x)
+            if text_at(x, "type") == "user" { if node_at(x, "message") is .Some(m) { if node_at(m, "content") is .Some(said) { if kind_of(said) is .Str {  // (untyped: the agent's program's own line, not the host's wire)
+                q.asks.push(SideAsk { id: text_at(x, "uuid"), text: wire.str_of(said).clone(), at: q.thread.pieces.len(), line: q.lines.len() })  // (untyped: the agent's program's own line, not the host's wire)
+            } } } }
+            q.thread.live(line)
+            q.lines.push(move line)
+        }
+    }
+    q.thread.idle()
+    q
+}
+
+/// A chat's: newest first, the one filling the page, and what's typed over the list.
+pub struct SideChat { pub list: Vec<SideQuestion> = [], pub full: Option<u64> = .None, pub draft: str = "" }
+
+pub struct SideQuestions {
+    chats: Map<Item, SideChat> = Map.new<Item, SideChat>()
+    n: u64 = 0
+}
+
+pub fn SideQuestions.of(s: SideQuestions, chat: Item) -> Option<view SideChat> { s.chats.get_view(chat) }
+
+/// All of them, for a restart: a JSON list, "" for none.
+pub fn SideQuestions.kept(s: SideQuestions) -> str {
+    let out = ""
+    s.chats.for_each(|chat, c| {
+        if c.list.len() == 0 && c.draft.trim() == "" { return }
+        let list = ""
+        for q in c.list { list.push("${if list == "" { "" } else { "," }}${q.kept()}") }
+        let full = if c.full is .Some(k) { (c.list.find_index(|q| q.key == k) ?? c.list.len()) + 1 } else { 0 }
+        out.push("${if out == "" { "" } else { "," }}{\"host\":${quoted(chat.host)},\"chat\":${quoted(chat.id)},\"draft\":${quoted(c.draft)},\"full\":${full},\"list\":[${list}]}")
+    })
+    if out == "" { out } else { "[${out}]" }
+}
+
+/// Those back as the app starts, and the chats they're of. Each window has them: a chat's that are here already stay.
+pub fn SideQuestions.restore(mut s: SideQuestions, kept: std.json.Cursor) -> Vec<Item> {
+    let back: Vec<Item> = []
+    let all = kept
+    while next_of(mut all) is .Some(x) {
+        let chat = Item { host: text_at(x, "host"), id: text_at(x, "chat") }  // (untyped: this app's own file, kept by the shell)
+        if chat.id == "" || s.chats.get_view(chat) is .Some(_) { continue }
+        let c = SideChat { draft: text_at(x, "draft") }  // (untyped: this app's own file, kept by the shell)
+        if node_at(x, "list") is .Some(list) {
+            let each = list
+            while next_of(mut each) is .Some(q) { c.list.push(SideQuestion.back(0, q)) }
+        }
+        // (newest first: the highest key)
+        for i in 0..c.list.len() { c.list[i].key = s.n + c.list.len() - i }
+        s.n += c.list.len()
+        let full = size_at(x, "full")
+        if full > 0 && full <= c.list.len() { c.full = .Some(c.list[full - 1].key) }
+        s.chats.insert(chat.clone(), move c)
+        back.push(move chat)
+    }
+    back
+}
+
+/// How many are answering, for the tab's mark.
+pub fn SideQuestions.answering(s: SideQuestions, chat: Item) -> u64 {
+    let n: u64 = 0
+    if s.chats.get_view(chat) is .Some(c) { for q in c.list { if q.busy { n += 1 } } }
+    n
+}
+
+fn SideQuestions.chat(mut s: SideQuestions, chat: Item) -> SideChat { s.chats.remove(chat) ?? SideChat {} }
+
+/// What's typed over the list.
+pub fn SideQuestions.typed(mut s: SideQuestions, chat: Item, text: str) { let c = s.chat(chat); c.draft = text.clone(); s.chats.insert(chat.clone(), move c) }
+
+/// What's typed in a question's own box.
+pub fn SideQuestions.typed_in(mut s: SideQuestions, chat: Item, key: u64, text: str) {
+    let c = s.chat(chat)
+    if c.list.find_index(|q| q.key == key) is .Some(i) { c.list[i].draft = text.clone() }
+    s.chats.insert(chat.clone(), move c)
+}
+
+/// A row's thread slid open or shut.
+pub fn SideQuestions.expand(mut s: SideQuestions, chat: Item, key: u64, open: bool) {
+    let c = s.chat(chat)
+    if c.list.find_index(|q| q.key == key) is .Some(i) { c.list[i].expanded = open }
+    s.chats.insert(chat.clone(), move c)
+}
+
+/// One filling the page; .None: back to the list.
+pub fn SideQuestions.fill(mut s: SideQuestions, chat: Item, key: Option<u64>) { let c = s.chat(chat); c.full = key; s.chats.insert(chat.clone(), move c) }
+
+/// The box over the list sent. `id`: a new one (`App.uuid`), as each `id` below.
+pub fn SideQuestions.ask_typed(mut s: SideQuestions, hosts: Vec<Host>, chat: Item, listed: wire.Session, id: str) -> Did {
+    let c = s.chat(chat)
+    let text = c.draft.trim().clone()
+    let away = joined(hosts, chat.host) is .None
+    if text != "" && !away { c.draft = "" }
+    s.chats.insert(chat.clone(), move c)
+    if text == "" { return Did.none() }
+    if away { return Did.told(words.side_questions.not_asked(words.sidebar.no_connection())) }
+    s.ask(hosts, chat, listed, text, id)
+}
+
+/// Asked on the side of the open chat, from its own box (`OwnCommand`'s Btw) or over the list: a row at the top, open under its line.
+pub fn SideQuestions.ask(mut s: SideQuestions, hosts: Vec<Host>, chat: Item, listed: wire.Session, text: str, id: str) -> Did {
+    if text.trim() == "" { return Did.none() }
+    s.n += 1
+    let q = SideQuestion.of(s.n, text.trim(), listed.model)
+    let _ = q.thread.seen.insert(id.clone())
+    q.asks.push(SideAsk { id: id.clone(), text: text.trim().clone(), at: 0 })
+    let c = s.chat(chat)
+    c.full = .None
+    let _ = try c.list.insert(0, move q)
+    s.chats.insert(chat.clone(), move c)
+    if joined(hosts, chat.host) is .None { return s.not_asked(chat, s.n, words.sidebar.no_connection()) }
+    s.start(chat, s.n, listed.model)
+}
+
+/// Its chat started: forked from this one, able to change nothing, listed nowhere, gone once it's let go of.
+fn SideQuestions.start(s: SideQuestions, chat: Item, key: u64, model: str) -> Did {
+    // (Codex's models have no plan mode)
+    let codex = model.contains("codex") || model.starts_with("gpt")
+    let r = wire.Start { prompt: .Some(""), attach: .Some(true), ephemeral: .Some(true), fork_from: .Some(chat.id.clone()), mode: .Some(if codex { "default" } else { "plan" }) }
+    if model != "" { r.model = .Some(model.clone()) }
+    Did.one(chat.host, "side:${chat.id}\n${key}", r.write())
+}
+
+/// It couldn't be asked: its row goes and its words are back in the box over the list, unless there's more typed there.
+fn SideQuestions.not_asked(mut s: SideQuestions, chat: Item, key: u64, why: str) -> Did {
+    let c = s.chat(chat)
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        let again = c.list[i].thread.pieces.len() > 0 || c.list[i].asks.len() > 1
+        let text = c.list[i].asks[c.list[i].asks.len() - 1].text.clone()
+        if again {
+            let _ = c.list[i].asks.try_pop()
+            c.list[i].busy = false
+            if c.list[i].draft == "" { c.list[i].draft = move text }
+        } else {
+            if c.draft.trim() == "" { c.draft = move text }
+            let _ = c.list.try_remove(i)
+            if c.full == .Some(key) { c.full = .None }
+        }
+    }
+    s.chats.insert(chat.clone(), move c)
+    Did.told(words.side_questions.not_asked(why))
+}
+
+/// A question's own box sent: a follow-up in the same thread, or in place of the one being taken back.
+pub fn SideQuestions.follow_up(mut s: SideQuestions, hosts: Vec<Host>, chat: Item, key: u64, id: str) -> Did {
+    let c = s.chat(chat)
+    let did = Did.none()
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        let text = c.list[i].draft.trim().clone()
+        if text == "" || c.list[i].busy {}
+        else if joined(hosts, chat.host) is .None { did = Did.told(words.side_questions.not_asked(words.sidebar.no_connection())) }
+        else if std.mem.take(mut c.list[i].revert) is .Some(r) {
+            // The one taken back goes first; this is sent once it has.
+            if r.id == "" {
+                r.id = "side-revert-${id}"
+                r.next = id.clone()
+                let msg = "{\"type\":\"control_request\",\"request_id\":${quoted(r.id)},\"request\":{\"subtype\":\"rewind_conversation\",\"target_message_uuid\":${quoted(c.list[i].asks[r.n].id)},\"interrupt_if_running\":true}}"
+                did = Did.one(chat.host, "side-revert:${chat.id}\n${key}", wire.Input { session: c.list[i].session.clone(), msg: .Some(move msg) }.write())
+            }
+            c.list[i].revert = .Some(move r)
+        } else {
+            c.list[i].draft = ""
+            did = c.list[i].send(chat, text, id)
+        }
+    }
+    s.chats.insert(chat.clone(), move c)
+    did
+}
+
+/// A follow-up put in the thread and sent; to a new fork of the chat if its host's let go of the last.
+fn SideQuestion.send(mut q: SideQuestion, chat: Item, text: str, id: str) -> Did {
+    q.asks.push(SideAsk { id: id.clone(), text: text.clone(), at: q.thread.pieces.len(), line: q.lines.len() })
+    let line = "{\"type\":\"user\",\"uuid\":${quoted(id)},\"message\":{\"role\":\"user\",\"content\":${quoted(text)}}}"  // (untyped: the agent's program's own line, not the host's wire)
+    q.thread.live(line)
+    q.lines.push(move line)
+    q.busy = true
+    q.failed = false
+    q.stopped = false
+    if q.session == "" { let none = SideQuestions {}; return none.start(chat, q.key, q.model) }
+    Did.one(chat.host, "side-said:${chat.id}\n${q.key}", chat_input(q.session, id, text))
+}
+
+/// Esc while it answers, or its box's stop: shown stopped, not failed, as its answer ends.
+pub fn SideQuestions.stop(mut s: SideQuestions, chat: Item, key: u64) -> Did {
+    let c = s.chat(chat)
+    let did = Did.none()
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        if c.list[i].busy && c.list[i].session != "" {
+            c.list[i].stopped = true
+            did = Did.one(chat.host, "side-stop:${chat.id}\n${key}", side_control(c.list[i].session, "side-stop-${key}-${c.list[i].asks.len()}", "interrupt"))
+        }
+    }
+    s.chats.insert(chat.clone(), move c)
+    did
+}
+
+priv fn side_control(session: str, id: str, what: str) -> str {
+    wire.Input { session: session.clone(), msg: .Some("{\"type\":\"control_request\",\"request_id\":${quoted(id)},\"request\":{\"subtype\":${quoted(what)}}}") }.write()
+}
+
+/// ⟳ on a follow-up (`can_revert`): it and all after it hidden, its words in the box.
+pub fn SideQuestions.revert(mut s: SideQuestions, chat: Item, key: u64, n: u64) {
+    let c = s.chat(chat)
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        if n > c.list[i].first && n < c.list[i].asks.len() && !c.list[i].busy {
+            let draft = c.list[i].draft.clone()
+            if c.list[i].revert is .Some(r) { draft = r.draft.clone() }
+            c.list[i].draft = c.list[i].asks[n].text.clone()
+            c.list[i].revert = .Some(SideRevert { n, draft: move draft })
+        }
+    }
+    s.chats.insert(chat.clone(), move c)
+}
+
+/// The same, by the message's own id.
+pub fn SideQuestions.revert_to(mut s: SideQuestions, chat: Item, key: u64, id: str) {
+    let n: u64 = 0
+    if s.chats.get_view(chat) is .Some(c) { for q in c.list { if q.key == key { n = q.asks.find_index(|a| a.id == id) ?? 0 } } }
+    if n > 0 { s.revert(chat, key, n) }
+}
+
+/// Esc on one not sent: all as it was. False: there's none.
+pub fn SideQuestions.revert_off(mut s: SideQuestions, chat: Item, key: u64) -> bool {
+    let c = s.chat(chat)
+    let was = false
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        if std.mem.take(mut c.list[i].revert) is .Some(r) {
+            if r.id == "" { c.list[i].draft = r.draft.clone(); was = true } else { c.list[i].revert = .Some(move r) }
+        }
+    }
+    s.chats.insert(chat.clone(), move c)
+    was
+}
+
+/// A row closed: its chat let go of, and gone.
+pub fn SideQuestions.close(mut s: SideQuestions, chat: Item, key: u64) -> Did {
+    let c = s.chat(chat)
+    let did = Did.none()
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        if c.list[i].session != "" { did = Did.one(chat.host, "side-shut:", wire.Detach { session: c.list[i].session.clone() }.write()) }
+        let _ = c.list.try_remove(i)
+        if c.full == .Some(key) { c.full = .None }
+    }
+    s.chats.insert(chat.clone(), move c)
+    did
+}
+
+/// The chat an answer to one of these is about.
+pub fn side_chat(r: Reply) -> Option<Item> {
+    let colon = std.text.find_sub_in(r.tag, 0, r.tag.len, ":")?
+    let end = std.text.find_sub_in(r.tag, colon, r.tag.len, "\n")?
+    .Some(Item { host: r.host.clone(), id: r.tag[colon + 1..end].clone() })
+}
+
+/// A host's answer to one of these.
+pub fn SideQuestions.replied(mut s: SideQuestions, r: Reply) -> Did {
+    let colon = std.text.find_sub_in(r.tag, 0, r.tag.len, ":") ?? r.tag.len
+    let end = std.text.find_sub_in(r.tag, colon, r.tag.len, "\n") ?? r.tag.len
+    if end == r.tag.len { return Did.none() }
+    let what = r.tag[0..colon].clone()
+    let chat = Item { host: r.host.clone(), id: r.tag[colon + 1..end].clone() }
+    let key = try { std.num.parse_i64(r.tag[end + 1..r.tag.len])?.to_u64() } catch { _ => 0 }
+    let why = if refusal(r) is .Some(w) { w.clone() } else { "" }
+    if what == "side" {
+        let started = if why == "" { wire.Started.read(std.json.Cursor.new(r.body)).session.id.clone() } else { "" }
+        let c = s.chat(chat)
+        let i = c.list.find_index(|q| q.key == key)
+        let did = Did.none()
+        if i is .Some(at) {
+            if started == "" { s.chats.insert(chat.clone(), move c); return s.not_asked(chat, key, if why != "" { why } else { words.host_status.no_answer() }) }
+            c.list[at].session = started.clone()
+            let n = c.list[at].asks.len() - 1
+            c.list[at].first = n
+            let text = c.list[at].opening()
+            did = Did.one(chat.host, "side-said:${chat.id}\n${key}", chat_input(started, c.list[at].asks[n].id, text))
+        } else if started != "" {
+            // Closed before its chat was there.
+            did = Did.one(chat.host, "side-shut:", wire.Detach { session: started }.write())
+        }
+        s.chats.insert(chat.clone(), move c)
+        return did
+    }
+    if why == "" { return Did.none() }
+    let c = s.chat(chat)
+    let did = Did.none()
+    if c.list.find_index(|q| q.key == key) is .Some(i) {
+        if what == "side-revert" { did = c.list[i].not_reverted(why) }
+        else if what == "side-back" { c.list[i].session = ""; if c.list[i].busy { c.list[i].fail("") } }
+        else if what == "side-said" && r.op != "lost" { c.list[i].fail(why); did = Did.told(words.side_questions.not_asked(why)) }
+    }
+    s.chats.insert(chat.clone(), move c)
+    did
+}
+
+/// It ended badly: said in its thread.
+fn SideQuestion.fail(mut q: SideQuestion, why: str) {
+    q.busy = false
+    q.failed = true
+    q.thread.idle()
+    q.thread.stream.clear()
+    q.thread.add(Piece { sort: .ApiError, text: if why != "" { why.clone() } else { words.side_questions.failed() } })
+}
+
+fn SideQuestion.not_reverted(mut q: SideQuestion, why: str) -> Did {
+    if std.mem.take(mut q.revert) is .Some(r) { r.id = ""; q.revert = .Some(move r) }
+    Did.told(words.chat_turns.couldnt_revert(why))
+}
+
+/// The chat whose side question said this, if one did.
+pub fn SideQuestions.whose(s: SideQuestions, h: Heard) -> Option<Item> {
+    if h.op != "claude" && h.op != "exited" || s.n == 0 { return .None }
+    let session = text_at(std.json.Cursor.new(h.body), "session")
+    let of: Option<Item> = .None
+    s.chats.for_each(|chat, x| { if chat.host == h.host && x.list.any(|q| q.session == session && session != "") { of = .Some(chat.clone()) } })
+    of
+}
+
+/// Something a host said unasked (`App.heard`): a side question's agent's own words.
+pub fn SideQuestions.heard(mut s: SideQuestions, h: Heard) -> Did {
+    if h.op != "claude" && h.op != "exited" || s.n == 0 { return Did.none() }
+    let c = std.json.Cursor.new(h.body)
+    let session = text_at(c, "session")
+    let of: Option<Item> = .None
+    s.chats.for_each(|chat, x| { if chat.host == h.host && x.list.any(|q| q.session == session && session != "") { of = .Some(chat.clone()) } })
+    let .Some(chat) = of else { return Did.none() }
+    let x = s.chat(chat)
+    let did = Did.none()
+    if x.list.find_index(|q| q.session == session) is .Some(i) {
+        if h.op == "exited" { x.list[i].session = ""; if x.list[i].busy { x.list[i].fail("") } }
+        else if node_at(c, "msg") is .Some(m) { did = x.list[i].take(chat, m) }
+    }
+    s.chats.insert(chat, move x)
+    did
+}
+
+fn SideQuestion.take(mut q: SideQuestion, chat: Item, m: std.json.Cursor) -> Did {
+    let kind = text_at(m, "type")
+    if kind == "control_response" {
+        let .Some(a) = node_at(m, "response") else { return Did.none() }
+        let id = text_at(a, "request_id")
+        let ok = text_at(a, "subtype") == "success"
+        if id.starts_with("side-usage-") && ok { if node_at(a, "response") is .Some(u) { q.usage = .Some(wire.ContextUsage.read(u)) } }
+        let mine = if q.revert is .Some(r) { r.id != "" && r.id == id } else { false }
+        if !mine { return Did.none() }
+        if !ok { return q.not_reverted(text_at(a, "error")) }
+        let .Some(r) = std.mem.take(mut q.revert) else { return Did.none() }
+        if q.asks[r.n].at < q.thread.pieces.len() { q.thread.pieces.truncate(q.asks[r.n].at) }
+        q.lines.truncate(q.asks[r.n].line)
+        q.asks.truncate(r.n)
+        let text = q.draft.trim().clone()
+        q.draft = ""
+        return q.send(chat, text, r.next)
+    }
+    if kind == "control_request" { return Did.none() }
+    // (what the person's said comes back too: the question's its title, a follow-up's in the thread already)
+    if kind == "user" {
+        if node_at(m, "message") is .Some(said) { if node_at(said, "content") is .Some(x) { if kind_of(x) is .Str { if wire.str_of(x).starts_with("(This is a side question") { return Did.none() } } } }
+    }
+    let before = q.thread.pieces.len()
+    // (a follow-up that comes back is there from when it was sent)
+    if (kind == "assistant" || kind == "user") && !q.asks.any(|a| a.id == text_at(m, "uuid")) { q.lines.push(raw_of(m)) }  // (untyped: the agent's program's own line, not the host's wire)
+    q.thread.live(raw_of(m))
+    if kind != "result" || text_at(m, "parent_tool_use_id") != "" { return Did.none() }
+    q.busy = false
+    q.answers += 1
+    if flag_at(m, "is_error") && !q.stopped {
+        q.failed = true
+        if q.thread.pieces.len() == before && !q.thread.pieces[q.asks[q.asks.len() - 1].at..before].any(|b| b.sort is .ApiError | .Reply) { q.fail(text_at(m, "result")) }
+    }
+    Did.one(chat.host, "side-usage:", side_control(q.session, "side-usage-${q.key}-${q.answers}", "get_context_usage"))
+}
+
+/// A host has just listed its chats, as it does each time it's reached: those of its side questions are taken up again.
+/// Their hosts keep them a while with nobody there; one that's gone starts again with the next follow-up.
+pub fn SideQuestions.reached(mut s: SideQuestions, host: str) -> Did {
+    let did = Did.none()
+    s.chats.for_each(|chat, x| {
+        if chat.host != host { return }
+        for q in x.list { if q.session != "" { did.ask.push(Request { host: host.clone(), tag: "side-back:${chat.id}\n${q.key}", body: wire.Attach { session: q.session.clone(), live: .Some(true) }.write() }) } }
+    })
+    did
+}

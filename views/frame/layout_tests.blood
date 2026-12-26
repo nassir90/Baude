@@ -1,0 +1,49 @@
+namespace views_frame_tests
+
+const AT: views.At = views.At { pane: 1 }
+
+fn places(s: views.Model) -> views.frame.Places { let w = s.windows[0]; w.places(s.look, w.room, ui.Insets.all(0.0), 1.0, 1.0, 50.0) }
+
+fn held(room: ui.Size) -> views.Model {
+    let s = views.Model.new(7, false)
+    s.windows[0].room = room
+    s.windows[0].phone = true
+    s.show(AT, views.Page.chat("here", "s1"))
+    s
+}
+
+test "a phone on its side is a phone still: one page, what it runs on in its bar" {
+    let s = held(ui.Size { w: 760.0, h: 340.0 })
+    let p = places(s)
+    assert s.windows[0].narrow() && s.windows[0].turned()
+    assert p.left.w == 0.0 && p.main.w == 760.0 && p.runs.h == 0.0 && p.foot.w == 760.0
+    s.windows[0].room = ui.Size { w: 340.0, h: 760.0 }
+    assert !s.windows[0].turned() && places(s).runs.h > 0.0
+    // a tablet, or a window on a computer, is none
+    s.windows[0].room = ui.Size { w: 1000.0, h: 700.0 }
+    assert !s.windows[0].narrow()
+    s.windows[0].phone = false
+    s.windows[0].room = ui.Size { w: 760.0, h: 340.0 }
+    assert !s.windows[0].narrow()
+}
+
+test "on its side a chat's other pages stand beside it, and upright one page is up again" {
+    let s = held(ui.Size { w: 760.0, h: 340.0 })
+    let cmds = ui.Cmds.new<views.Msg>()
+    views.frame.on(mut s, AT, .Right, mut cmds)
+    let p = places(s)
+    assert s.windows[0].split() && p.main.w > 160.0 && p.right.w >= 200.0 && p.main.w + p.right.w + 1.0 == 760.0
+    assert p.foot.x == p.right.x && p.foot.w == p.right.w && p.main.h > p.right.h
+    let before = p.right.w
+    views.frame.on(mut s, AT, .Pull(true, 0.0, .Start), mut cmds)
+    views.frame.on(mut s, AT, .Pull(true, -60.0, .Move), mut cmds)
+    views.frame.on(mut s, AT, .Pull(true, -60.0, .End), mut cmds)
+    assert places(s).right.w == before + 60.0
+    views.frame.on(mut s, AT, .Side(views.Page.of(.Files)), mut cmds)
+    assert s.windows[0].split() && s.windows[0].side.area is .Files
+    s.windows[0].room = ui.Size { w: 340.0, h: 760.0 }
+    assert !s.windows[0].split() && places(s).main.w == 340.0 && places(s).right.w == 0.0
+    s.windows[0].room = ui.Size { w: 760.0, h: 340.0 }
+    views.frame.on(mut s, AT, .Right, mut cmds)
+    assert !s.windows[0].split() && places(s).main.w == 760.0
+}

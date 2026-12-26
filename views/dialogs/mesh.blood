@@ -1,0 +1,193 @@
+/// ☰ → Mesh: every machine of the mesh, the code its daemon and the apps on it run, and what can be done with it.
+namespace views.dialogs
+
+const MESH_W: f32 = 640.0
+const MESH_H: f32 = 720.0
+/// How wide a row's standing is, so the commits line up.
+const STANDS: f32 = 130.0
+/// Narrower than this, as on a phone, what doesn't fit beside a name goes under it.
+const SLIM: f32 = 400.0
+
+/// Opens it, and asks each machine what a restart there waits for, till it's closed. (That only reads.)
+pub fn open_mesh(mut s: views.Model, was: views.At) {
+    let at = views.At { window: was.window }
+    if s.is_open(at, .Dialogs, "mesh") { return }
+    s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "mesh", w: MESH_W, h: MESH_H })
+    s.areas.dialogs.restarts.mesh = true
+    restarts_due(mut s)
+}
+
+fn mesh_closed(mut s: views.Model) { s.areas.dialogs.restarts.mesh = s.windows.any(|w| w.over.any(|o| o.area is .Dialogs && o.what == "mesh")) }
+
+fn update(mut s: views.Model, hosts: Vec<str>) {
+    for h in hosts { let did = s.areas.dialogs.restarts.update(h); carry(mut s, move did) }
+}
+
+/// What Update All asks: your own machines that are behind, never another operator's.
+fn behind(s: views.Model) -> Vec<str> { [m.key.clone() for m in s.app.to_update(s.areas.dialogs.restarts)] }
+
+fn mesh_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let groups = s.app.machines_of(s.areas.dialogs.restarts)
+    let late = behind(s)
+    let side = if late.len() > 0 { l.wide(words.mesh_versions.update_all(), kit.TEXT) + 34.0 + 6.0 + 34.0 } else { 34.0 }
+    v.row("top", ui.Box { h: .Fixed(47.0) }) { mut v => kit.dialog_top(l, mut v, room.w, side, words.mesh_versions.title(), "", |mut v| { v.spacer("none", .Fixed(1.0), .Fixed(1.0)) }, |mut v| {
+        if late.len() > 0 { kit.button(l, s.kit, mut v, "all", kit.Button { label: words.mesh_versions.update_all(), kind: .Suggested }, to(at, .Update(late.clone()))) }
+        kit.button(l, s.kit, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.close() }, to(at, .Shut))
+    }) }
+    let tall = std.num.max<f32>(room.h - 47.0, 40.0)
+    let beside: f32 = if room.w < SLIM { 16.0 } else { 32.0 }
+    v.scroll("body", ui.Box { w: .Fixed(room.w), h: .Fixed(tall) }) { mut v => v.col("all", ui.Box { w: .Fixed(room.w), h: .Hug, gap: 24.0, pad: ui.Insets.xy(beside, 24.0) }) { mut v => {
+        if !groups.any(|g| g.1.len() > 0) { kit.text(l, mut v, "none", words.mesh_versions.none(), kit.TEXT, kit.dim(l)) }
+        let n: u64 = 0
+        for g in 0..groups.len() {
+            // (whose they are, where there's more than one person's)
+            if groups[g].0 != "" { kit.text(l, mut v, "whose${g}", groups[g].0, kit.TEXT, kit.dim(l)) }
+            for m in groups[g].1 { machine(s, at, mut v, n, m, room.w - beside * 2.0); n += 1 }
+        }
+    } } }
+}
+
+fn machine(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, i: u64, m: client.Machine, w: f32) {
+    let l = s.look
+    let faded = v.style(ui.Style { opacity: if m.down != "" { kit.faded(l, 0.5) } else { 1.0 } })
+    v.col_at("machine", i, ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0, style: faded }) { mut v => {
+        let under = w < SLIM && m.can_update() && m.can_restart()
+        kit.heading(l, mut v, "head", m.name, w) { mut v => {
+            if !under { does(s, at, mut v, m) }
+            if m.key != "" && !m.mine {
+                kit.button(l, s.kit, mut v, "rename", kit.Button { icon: .DocumentEdit, kind: .Flat, small: true, tip: words.mesh_versions.rename_heading(m.name) }, to(at, .RenameHost(m.key.clone())))
+                kit.button(l, s.kit, mut v, "remove", kit.Button { icon: .UserTrash, kind: .Flat, small: true, tip: words.mesh_versions.remove_heading(m.name) }, to(at, .AskRemove(m.key.clone())))
+            }
+        } }
+        if under { v.row("does", ui.Box { w: .Fixed(w), h: .Hug, gap: 8.0 }) { mut v => does(s, at, mut v, m) } }
+        if m.down != "" { kit.para(l, mut v, "down", m.down, kit.TEXT, kit.dim(l), w) }
+        if m.rows.len() > 0 { kit.card(l, mut v, "rows", w) { mut v => for k in 0..m.rows.len() {
+            if k > 0 { kit.card_rule(l, mut v, "rule${k}") }
+            version(l, at, mut v, k, m.rows[k], w - 2.0)
+        } } }
+        for k in 0..m.restart.len() { kit.para(l, mut v, "waits${k}", m.restart[k], kit.TEXT, kit.dim(l), w) }
+    } }
+}
+
+fn does(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, m: client.Machine) {
+    if m.can_update() { kit.button(s.look, s.kit, mut v, "update", kit.Button { label: words.update_bar.update(), small: true }, to(at, .Update([m.key.clone()]))) }
+    if m.can_restart() { kit.button(s.look, s.kit, mut v, "restart", kit.Button { label: words.mesh_versions.restart(), small: true }, to(at, .AskRestart(m.key.clone()))) }
+}
+
+fn version(l: look.Look, at: views.At, mut v: ui.View<views.Msg>, i: u64, r: client.MachineRow, w: f32) {
+    let commit = r.code.commit[0..std.num.min<u64>(r.code.commit.len, 7)].clone()
+    if commit == "" { commit = words.updates.version_unknown() }
+    let said = std.f32.ceil(l.wide(commit, kit.TEXT, look.MONO)) + 1.0
+    // (on a phone only what the standing needs, and under the row's own name where that wouldn't be whole beside it)
+    let needs = if r.standing == "" { 0.0 } else { std.f32.ceil(l.wide(r.standing, kit.TEXT)) + 1.0 }
+    let under = w < SLIM && needs > 0.0 && w - 48.0 - needs - said < l.wide(r.title, kit.TEXT) + 1.0
+    let stands = if w >= SLIM { STANDS } else if under { 0.0 } else { needs }
+    let room = w - 24.0 - 24.0 - stands - said
+    let tint = if r.old { l.c.warning_color } else { kit.dim(l) }
+    v.row_at("row", i, ui.Box { w: .Fixed(w), h: .Hug, min_h: kit.lead(l, kit.TEXT) + 10.0, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 5.0) }) { mut v => {
+        let title = kit.cut(l, mut v, r.title, kit.TEXT, room)
+        v.col("title", ui.Box { w: .Fixed(room), h: .Hug, gap: 2.0 }) { mut v => {
+            kit.text(l, mut v, "words", title, kit.TEXT, kit.ink(l))
+            if under { kit.text(l, mut v, "stands", r.standing, kit.TEXT, tint) }
+        } }
+        if r.code.commit == "" { kit.text(l, mut v, "commit", commit, kit.TEXT, kit.dim(l)) } else {
+            v.row("commit", ui.Box { w: .Hug, h: .Hug }) { mut v => { v.on_click(to(at, .Commit(r.code.commit.clone()))); kit.text(l, mut v, "words", commit, kit.TEXT, l.c.accent_bg_color, look.MONO) } }
+        }
+        if !under { v.row("stands", ui.Box { w: .Fixed(stands), h: .Hug, justify: .End }) { mut v => kit.text(l, mut v, "words", r.standing, kit.TEXT, tint) } }
+    } }
+}
+
+// ---- a machine's name here, and letting go of it
+
+fn host_name(s: views.Model, key: str) -> str { if s.app.host_at(key) is .Some(i) { client.host_label(s.app.hosts[i]) } else { key.clone() } }
+
+fn ask_name(mut s: views.Model, at: views.At, host: str) {
+    let i = s.seat(at)
+    s.seats[i].dialogs.field = kit.Field.new(s.look, host_name(s, host))
+    s.seats[i].dialogs.field.edit.select_all()
+    s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "name", id: host.clone(), w: 400.0 })
+    let w = s.window(at)
+    s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"))
+}
+
+/// The one asked about in front, "" if it isn't.
+fn asked_name(s: views.Model, at: views.At) -> str {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n > 0 && s.windows[w].over[n - 1].area is .Dialogs && s.windows[w].over[n - 1].what == "name" { s.windows[w].over[n - 1].id.clone() } else { "" }
+}
+
+fn named(mut s: views.Model, at: views.At) {
+    let host = asked_name(s, at)
+    if host == "" { return }
+    let to = s.seats[s.seat(at)].dialogs.field.text()
+    let _ = s.shut(at)
+    s.app.rename_host(host, to)
+}
+
+fn name_typed(mut s: views.Model, at: views.At, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    let did = s.seats[i].dialogs.field.hear(l, move ev)
+    match move did {
+        .Send => { if naming_phone(s, at) { phone_named(mut s, at) } else { named(mut s, at) }; return }
+        .Escape => { let _ = s.shut(at); return }
+        .Copy { text, cut } => { let _ = cut; s.app.call(.Dialogs, "copy", .Copy, text) }
+        .Paste => s.app.call(.Dialogs, at.tag("paste"), .Paste, "")
+        _ => {}
+    }
+    blink_name(mut s, at, mut cmds)
+}
+
+fn name_blinked(mut s: views.Model, at: views.At, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    if asked_name(s, at) == "" && !naming_phone(s, at) && folder_for(s, at) is .None { return }
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].dialogs.field.blinked(l, ns)
+    blink_name(mut s, at, mut cmds)
+}
+
+fn blink_name(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) { if s.seats[s.seat(at)].dialogs.field.blink() is .Some(b) { cmds.after(b.0, to(at, .Blink(b.1))) } }
+
+fn pasted(mut s: views.Model, at: views.At, r: client.Reply) {
+    let folder = folder_for(s, at) is .Some(_)
+    if asked_name(s, at) == "" && !naming_phone(s, at) && !folder { return }
+    let text = client.text_at(std.json.Cursor.new(r.body), "text")
+    let l = s.look.clone()
+    let i = s.seat(at)
+    if text != "" { s.seats[i].dialogs.field.put(l, text) }
+    if folder { list_folders(mut s, at) }
+}
+
+fn name_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    let own = if s.app.host_at(o.id) is .Some(i) { s.app.hosts[i].name.clone() } else { "" }
+    let f = s.seats[s.seat(at)].dialogs.field
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.mesh_versions.rename_heading(host_name(s, o.id)), w)
+        about(l, s.kit, mut v, "about", words.mesh_versions.rename_body(own), kit.ink(l), w)
+        kit.field(l, mut v, "words", f, own, w, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Dialogs(.Typed(move ev))) })
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "rename", words.common.rename(), .Suggested, each, to(at, .Named))
+        }
+    }
+}
+
+fn remove_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.mesh_versions.remove_heading(host_name(s, o.id)), w)
+        about(l, s.kit, mut v, "about", words.mesh_versions.remove_body(), kit.ink(l), w)
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "remove", words.common.remove(), .Destructive, each, to(at, .Remove(o.id.clone())))
+        }
+    }
+}

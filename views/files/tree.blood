@@ -1,0 +1,567 @@
+/// The Files page: a chat's folder as a tree, or one folder of it as a gallery of its pictures and files.
+namespace views.files
+
+/// What one place shows of a folder.
+pub struct Tree {
+    view: client.FilesView = client.FilesView {}
+    /// The rows as they were last worked out, for `stamp`.
+    rows: Vec<client.TreeRow> = []
+    stamp: Option<u64> = .None
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// How far down it's drawn for; and where to go.
+    drawn: f32 = 0.0
+    to: Option<u64> = .None
+    /// The gallery laid out, and what it was laid out for.
+    files: Vec<client.GalleryFile> = []
+    tiles: Vec<client.GalleryRow> = []
+    /// How far down its first row of tiles is, under the folders.
+    above: f32 = 0.0
+    laid: str = ""
+    /// The page is in sight.
+    here: bool = false
+}
+
+/// A picture of a folder's: whether it's been asked for, and when it was last in sight.
+struct Pic { key: str, size: i64, seen: u64, came: bool = false, gone: bool = false, asked: u64 = 0 }
+
+/// A folder of another host's is read again once it's been this long; and what couldn't be made of a picture that changed is tried again after so long.
+const FOLDER_AGE: u64 = 60000
+const PIC_AGAIN: u64 = 10000000000
+
+pub enum TreeDo {
+    Press(str)
+    Gallery(str)
+    Tree, Up, Again, Manager
+    Copy(str)
+    Show(str)
+}
+
+const TREE_ROW: f32 = 28.0
+const TREE_STEP: f32 = 29.0
+const TREE_MARGIN: f32 = 6.0
+/// Over the first row and under the last: with the point between rows it's 10 at the end, as every page of the side panel has.
+const TREE_TOP: f32 = 4.0
+const TREE_FOOT: f32 = 9.0
+const TREE_START: f32 = 14.0
+const TREE_INDENT: f32 = 18.0
+const TREE_LINE: f32 = 5.0
+const THUMB: f32 = 20.0
+const TREE_OVER: f32 = 300.0
+/// The largest picture read for a small one; how many are asked for at once, and how much of them; and how many are kept.
+const THUMB_MOST: i64 = 4194304
+/// How many across the system makes one.
+const SYSTEM_THUMB: u64 = 512
+const THUMBS_AT_ONCE: u64 = 24
+const THUMB_BYTES_AT_ONCE: i64 = 6291456
+const THUMBS_KEPT: u64 = 80
+
+fn tree_msg(at: views.At, move d: TreeDo) -> views.Msg { .In(at, .Files(.Tree(move d))) }
+fn head_h(l: look.Look) -> f32 { 12.0 + std.num.max<f32>(l.line(kit.TEXT) + l.line(kit.SMALL), 28.0) }
+
+/// The chat the window shows, and its folder.
+fn tree_shown(mut s: views.Model, at: views.At) {
+    let p = s.about(views.At { window: at.window, pane: 0 })
+    if !(p.area is .Chat) || p.id == "" { return }
+    let cwd = ""
+    if s.app.host_at(p.host) is .Some(h) { for x in s.app.hosts[h].sessions { if x.id == p.id { cwd = x.cwd.clone(); break } } }
+    let i = s.seat(at)
+    s.seats[i].files.tree.view.show(p.host, p.id, cwd, s.app.prefs.flag(.FilesGallery))
+    tree_asks(mut s, at)
+}
+
+/// The page came into sight, or went from it.
+fn tree_here(mut s: views.Model, at: views.At, here: bool) {
+    let i = s.seat(at)
+    let back = here && !s.seats[i].files.tree.here
+    s.seats[i].files.tree.here = here
+    if here { tree_shown(mut s, at) }
+    // (what changed while it wasn't in sight)
+    if back { s.seats[i].files.tree.view.again(); tree_asks(mut s, at) }
+    follow(mut s)
+}
+
+/// The folders of this computer's that any window shows are followed on the disk, and no others.
+fn follow(mut s: views.Model) {
+    let all: Vec<str> = []
+    for k in s.seats { let t = k.files.tree; if t.here && s.app.signed is .NotNeeded && own_file(s, t.view.host) { for f in t.view.in_sight() { if !all.contains(f) { all.push(f.clone()) } } } }
+    if all == s.areas.files.followed { return }
+    let names = std.text.join([client.quoted(f) for f in all], ",")
+    s.areas.files.followed = move all
+    s.app.call(.Files, "followed", .Folders, "{\"folders\":[${names}]}")      // (untyped: the shell's own)
+}
+
+/// Something changed in folders that are followed.
+fn disk_changed(mut s: views.Model, body: str) {
+    let folders = client.strings(std.json.Cursor.new(body), "folders")
+    for i in 0..s.seats.len() {
+        let t = s.seats[i].files.tree
+        if !t.here || !own_file(s, t.view.host) { continue }
+        for f in folders { s.seats[i].files.tree.view.changed(f) }
+        tree_asks(mut s, s.seats[i].at)
+    }
+}
+
+/// Sends what the page wants to know.
+fn tree_asks(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    let asks = std.mem.replace(mut s.seats[i].files.tree.view.asks, [])
+    for a in asks { let _ = s.app.ask(a.host, .Files, at.tag("tree ${a.n}"), a.body) }
+}
+
+fn tree_came(mut s: views.Model, at: views.At, n: str, r: client.Reply) {
+    let i = s.seat(at)
+    let n = try { std.num.parse_i64(n)?.to_u64() } catch { _ => 0 }
+    if r.op == "lost" { return }
+    let _ = s.seats[i].files.tree.view.took(n, r.body, r.error)
+    tree_asks(mut s, at)
+}
+
+/// Shows a file or a folder where it is, in the side panel's Files.
+pub fn show_in_files(mut s: views.Model, at: views.At, path: str, folder: bool) {
+    let side = views.At { window: at.window, pane: 0 }
+    s.show_side(at, views.Page.of(.Files))
+    tree_shown(mut s, side)
+    let i = s.seat(side)
+    s.seats[i].files.tree.view.reveal(path, folder)
+    s.seats[i].files.tree.to = .Some(0)
+    tree_asks(mut s, side)
+    s.touch(.Files)
+}
+
+/// Opens a file a chat, a diff or the tree names, on that host: `line` 0 for none.
+pub fn open_file(mut s: views.Model, at: views.At, host: str, path: str, line: u64) {
+    // (its own editor instead, where the person has code_viewer off)
+    if !s.app.prefs.flag(.CodeViewer) && own_file(s, host) { edit_file(mut s, at, path, line); return }
+    s.show(at, views.Page { area: .Files, what: "code", host: host.clone(), id: path.clone(), line })
+}
+
+fn tree_did(mut s: views.Model, at: views.At, move d: TreeDo) {
+    let i = s.seat(at)
+    match move d {
+        .Press(path) => {
+            if s.seats[i].files.tree.view.is_dir(path) {
+                if s.seats[i].files.tree.view.gallery() is .Some(_) { s.seats[i].files.tree.view.show_gallery(true, path); s.seats[i].files.tree.to = .Some(0) } else { s.seats[i].files.tree.view.press(path) }
+            } else { s.seats[i].files.tree.view.pick(path); open_here(mut s, at, path) }
+        }
+        .Gallery(folder) => { gallery_kept(mut s, true); s.seats[i].files.tree.view.show_gallery(true, folder) }
+        .Tree => { gallery_kept(mut s, false); s.seats[i].files.tree.view.show_gallery(false) }
+        .Up => s.seats[i].files.tree.view.up()
+        .Again => { s.seats[i].files.tree.view.again(); s.areas.files.pics.retain(|p| !p.gone) }
+        .Manager => {
+            let v = s.seats[i].files.tree.view
+            let to = if v.gallery() is .Some(g) { g } else if v.picked() != "" { v.picked() } else { v.root() }
+            s.app.call(.Files, at.tag("folder"), .Reveal, to)
+        }
+        .Copy(path) => s.app.call(.Files, at.tag("path"), .Copy, path)
+        .Show(path) => s.app.call(.Files, at.tag("folder"), .Reveal, path)
+    }
+    tree_asks(mut s, at)
+}
+
+fn gallery_kept(mut s: views.Model, on: bool) { s.app.prefs.set_flag(.FilesGallery, on); s.app.keep_prefs() }
+
+/// A picture large with its folder's others, a page or a film in its own program, anything else as text.
+fn open_here(mut s: views.Model, at: views.At, path: str) {
+    let i = s.seat(at)
+    let host = s.seats[i].files.tree.view.host.clone()
+    let kind = client.file_kind(path)
+    if kind is .Picture {
+        let items: Vec<Shown> = []
+        let nth: u64 = 0
+        for e in s.seats[i].files.tree.view.entries(client.parent_path(path)) {
+            if e.dir || !(client.file_kind(e.name) is .Picture) { continue }
+            if e.path == path { nth = items.len() }
+            items.push(Shown { key: pic_key(host, e), name: e.name.clone(), path: e.path.clone(), host: host.clone() })
+        }
+        view_large(mut s, at, move items, nth, ui.NO_KEY, ui.Rect.zero())
+        return
+    }
+    if !(kind is .Text) && own_file(s, host) { s.app.call(.Files, at.tag("open"), .Url, client.file_url(path)); return }
+    if client.is_markdown_file(path) { open_paper(mut s, at, host, path) } else { open_file(mut s, at, host, path, 0) }
+}
+
+/// A path as an address: what an address reads otherwise is written out.
+fn pic_key(host: str, e: client.FileEntry) -> str { "file ${host}:${e.path} ${e.modified}" }
+
+/// Whether that's a small picture of the same file, as it is or as it was.
+fn pic_of(key: str, host: str, e: client.FileEntry) -> bool {
+    let its = "file ${host}:${e.path} "
+    key.starts_with(its) && !key[its.len..key.len].contains(" ")
+}
+
+/// The one to show for a file: the one before stays till the one of what it is now is made.
+fn pic_shown(s: views.Model, host: str, e: client.FileEntry) -> str {
+    let key = pic_key(host, e)
+    if s.kit.pictures.has(key) { return key }
+    for p in s.areas.files.pics { if p.came && pic_of(p.key, host, e) && s.kit.pictures.has(p.key) { return p.key.clone() } }
+    key
+}
+
+/// Works its rows out again, when they've changed.
+fn tree_fits(mut s: views.Model, i: u64) -> bool {
+    let stamp = s.seats[i].files.tree.view.stamp
+    let changed = false
+    if !(s.seats[i].files.tree.stamp is .Some(x) && x == stamp) {
+        s.seats[i].files.tree.stamp = .Some(stamp)
+        s.seats[i].files.tree.rows = s.seats[i].files.tree.view.rows()
+        s.seats[i].files.tree.laid = ""
+        changed = true
+    }
+    if s.seats[i].files.tree.to is .Some(_) {
+        let picked = s.seats[i].files.tree.view.picked()
+        s.seats[i].files.tree.to = if s.seats[i].files.tree.rows.find_index(|r| r.entry.path == picked) is .Some(n) { .Some(n) } else { .Some(0) }
+    }
+    let .Some(folder) = s.seats[i].files.tree.view.gallery() else { return changed }
+    let host = s.seats[i].files.tree.view.host.clone()
+    let entries = s.seats[i].files.tree.view.entries(folder)
+    let files: Vec<client.GalleryFile> = []
+    let rest: Vec<client.GalleryFile> = []
+    let dirs: Vec<client.FileEntry> = []
+    let l = s.look
+    let said = "${s.seats[i].files.tree.w} ${folder}"
+    for e in entries {
+        if e.dir { dirs.push(e.clone()); continue }
+        let picture = client.file_kind(e.name) is .Picture && e.size <= THUMB_MOST
+        let shape = if picture { client.GALLERY_SHAPE } else { 1.0 }
+        if picture { if s.kit.pictures.size(pic_shown(s, host, e)) is .Some(z) { if z.h > 0.0 { shape = std.num.clamp<f32>(z.w / z.h, 0.4, 3.0) } } }
+        said.push(" ${shape}")
+        let one = client.GalleryFile { entry: e.clone(), shape, picture }
+        if picture { files.push(one) } else { rest.push(one) }
+    }
+    // The pictures, then the rest, each by name.
+    for f in rest { files.push(f.clone()) }
+    let wide = std.num.max<f32>(s.seats[i].files.tree.w - 32.0, 80.0)
+    s.seats[i].files.tree.above = 6.0 + dir_lines(l, dirs, wide).len().to_f32() * (28.0 + client.GALLERY_GAP)
+    if said == s.seats[i].files.tree.laid { return changed }
+    s.seats[i].files.tree.laid = said
+    s.seats[i].files.tree.tiles = client.gallery_rows(files, wide)
+    s.seats[i].files.tree.files = move files
+    true
+}
+
+/// Its page was laid out: true when it's to be drawn again.
+fn tree_after(mut s: views.Model, at: views.At, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    tree_shown(mut s, at)
+    s.seats[i].files.tree.view.ages(s.now(), if s.app.signed is .NotNeeded && own_file(s, s.seats[i].files.tree.view.host) { .None } else { .Some(FOLDER_AGE) })
+    tree_asks(mut s, at)
+    follow(mut s)
+    let again = false
+    let place = views.place(at, .Files).child("tree")
+    if w.rect_of(place) is .Some(r) { if r.w != s.seats[i].files.tree.w || r.h != s.seats[i].files.tree.h { s.seats[i].files.tree.w = r.w; s.seats[i].files.tree.h = r.h; again = true } }
+    if tree_fits(mut s, i) { again = true }
+    let list = place.child("rows")
+    if w.rect_of(list) is .Some(r) {
+        let was = w.scroll_of(list)
+        let all = s.seats[i].files.tree.rows.len().to_f32() * TREE_STEP + TREE_TOP + TREE_FOOT
+        if s.seats[i].files.tree.to is .Some(n) {
+            if s.seats[i].files.tree.rows.len() > 0 {
+                s.seats[i].files.tree.to = .None
+                let y = n.to_f32() * TREE_STEP
+                if y < was || y + TREE_STEP > was + r.h {
+                    let most = std.num.max<f32>(all - r.h, 0.0)
+                    let to = std.num.clamp<f32>(y - r.h / 3.0, 0.0, most)
+                    let _ = w.eph.scroll_by(list, to - was, most, t_ns)
+                    was = to
+                    w.invalidate()
+                }
+            }
+        }
+        if (was - s.seats[i].files.tree.drawn).abs() >= TREE_OVER / 2.0 { s.seats[i].files.tree.drawn = was; again = true }
+    }
+    if thumbs(mut s, at, w.scroll_of(list), t_ns) { again = true }
+    if again { s.touch(.Files) }
+    again
+}
+
+/// Asks for the pictures in sight, a few at a time, and lets go of those long gone from it.
+fn thumbs(mut s: views.Model, at: views.At, y: f32, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    let host = s.seats[i].files.tree.view.host.clone()
+    if !s.app.there(host) { return false }
+    let want: Vec<client.FileEntry> = []
+    let h = s.seats[i].files.tree.h
+    if s.seats[i].files.tree.view.gallery() is .Some(_) {
+        let top = s.seats[i].files.tree.above
+        for r in s.seats[i].files.tree.tiles {
+            if top + r.h >= y - 200.0 && top <= y + h + 300.0 { for t in r.tiles { if s.seats[i].files.tree.files[t.file].picture || by_system(s, host, s.seats[i].files.tree.files[t.file].entry) || far_film(s, host, s.seats[i].files.tree.files[t.file].entry) { want.push(s.seats[i].files.tree.files[t.file].entry.clone()) } } }
+            top += r.h + client.GALLERY_GAP
+        }
+    } else {
+        let from = (std.num.max<f32>(y, 0.0) / TREE_STEP).to_u64()
+        for n in from..std.num.min<u64>(s.seats[i].files.tree.rows.len(), from + (h / TREE_STEP).to_u64() + 1) {
+            let e = s.seats[i].files.tree.rows[n].entry
+            if !e.dir && client.file_kind(e.name) is .Picture && e.size <= THUMB_MOST || by_system(s, host, e) { want.push(e.clone()) }
+        }
+    }
+    // (and those seen large, with the ones beside)
+    let keys = looked_at(s, at.window)
+    if keys.len() > 0 { for e in s.seats[i].files.tree.view.entries(client.parent_path(s.seats[i].files.tree.view.picked())) { if keys.contains(pic_key(host, e)) { want.push(e.clone()) } } }
+    let (asked, bytes): (u64, i64) = (0, 0)
+    for p in s.areas.files.pics { if !p.came && !p.gone { asked += 1; bytes += p.size } }
+    for e in want {
+        let key = pic_key(host, e)
+        if s.areas.files.pics.find_index(|p| p.key == key) is .Some(n) {
+            s.areas.files.pics[n].seen = t_ns
+            if s.areas.files.pics[n].came { continue }
+            // (one half written, or of a host that was away: the one before stays, and it's tried again)
+            let was = s.areas.files.pics.find_index(|p| p.came && pic_of(p.key, host, e))
+            if was is .Some(o) { s.areas.files.pics[o].seen = t_ns }
+            if !s.areas.files.pics[n].gone || was is .None || s.areas.files.pics[n].asked + PIC_AGAIN > t_ns { continue }
+            let _ = s.areas.files.pics.try_remove(n)
+        }
+        // (what the system draws isn't fetched, and another host's film only looked at)
+        let far = far_film(s, host, e)
+        let size: i64 = if far || by_system(s, host, e) { 0 } else { e.size }
+        if asked >= THUMBS_AT_ONCE || asked > 0 && bytes + size > THUMB_BYTES_AT_ONCE { continue }
+        asked += 1
+        bytes += size
+        s.areas.files.pics.push(Pic { key: key.clone(), size, seen: t_ns, asked: t_ns })
+        if by_system(s, host, e) { s.app.call(.Files, at.tag("pic ${key}"), .Read, "{\"path\":${client.quoted(e.path)},\"thumb\":${SYSTEM_THUMB}}"); continue }      // (untyped: the shell's own)
+        let chat = s.seats[i].files.tree.view.chat.clone()
+        if far { look_at(mut s, host, e.path, chat); continue }
+        let ask = wire.ReadFile { path: .Some(e.path.clone()) }
+        if chat != "" { ask.session = .Some(chat) }
+        let _ = s.app.ask(host, .Files, at.tag("pic ${key}"), ask.write())
+    }
+    while s.areas.files.pics.len() > THUMBS_KEPT {
+        let oldest: u64 = 0
+        for n in 0..s.areas.files.pics.len() { if s.areas.files.pics[n].seen < s.areas.files.pics[oldest].seen { oldest = n } }
+        if s.areas.files.pics[oldest].seen + 2000000000 > t_ns { break }
+        let .Some(p) = s.areas.files.pics.try_remove(oldest) else { break }
+        s.kit.pictures.drop(p.key)
+    }
+    false
+}
+
+/// Whether this computer's system makes the small picture: of a film or a paper here, and of a picture too large to fetch for one.
+fn by_system(s: views.Model, host: str, e: client.FileEntry) -> bool {
+    if !s.look.mac || !(s.app.signed is .NotNeeded) || host != client.HERE || e.dir { return false }
+    match client.file_kind(e.name) { .Video | .Paper => true, .Picture => e.size > THUMB_MOST, _ => false }
+}
+
+/// Whether it's another host's film, shown by its first picture.
+fn far_film(s: views.Model, host: str, e: client.FileEntry) -> bool { faced(s, host) && !e.dir && e.size > 0 && client.file_kind(e.name) is .Video }
+
+/// A far film's picture came, or won't: to each of these that waits for it.
+fn faces_came(mut s: views.Model, host: str, path: str, data: str, lost: bool) {
+    let n = s.areas.files.pics.len()
+    while n > 0 {
+        n -= 1
+        let p = s.areas.files.pics[n]
+        if p.came || p.gone || !p.key.starts_with("file ${host}:${path} ") { continue }
+        if lost { let _ = s.areas.files.pics.try_remove(n); continue }
+        let key = p.key.clone()
+        if data != "" { s.kit.pictures.put_base64(key, data); s.areas.files.pics[n].came = s.kit.pictures.size(key) is .Some(_) }
+        if !s.areas.files.pics[n].came { s.areas.files.pics[n].gone = true }
+    }
+}
+
+fn pic_came(mut s: views.Model, key: str, r: client.Reply) {
+    let .Some(n) = s.areas.files.pics.find_index(|p| p.key == key) else { return }
+    // (its host went: it's asked for again once that's back)
+    if r.op == "lost" { let _ = s.areas.files.pics.try_remove(n); return }
+    if r.error == "" {
+        let f = wire.File.read(std.json.Cursor.new(r.body))
+        if f.error == "" && !f.truncated && f.data != "" { s.kit.pictures.put_base64(key, f.data); s.areas.files.pics[n].came = s.kit.pictures.size(key) is .Some(_) }
+    }
+    if !s.areas.files.pics[n].came { s.areas.files.pics[n].gone = true; return }
+    // (those of what it was go)
+    let cut = try { std.text.rfind(key, " ")? + 1 } catch { _ => return }
+    let old = [p.key.clone() for p in s.areas.files.pics if p.key != key && p.key.starts_with(key[0..cut]) && !p.key[cut..p.key.len].contains(" ")]
+    for k in old { s.areas.files.pics.retain(|p| p.key != k); s.kit.pictures.drop(k) }
+}
+
+// ---- drawn
+
+fn draw_tree(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = s.seats[s.seat(at)].files.tree
+    v.col("tree", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let folder = t.view.folder()
+        if folder == "" { return }
+        tree_head(s, at, room.w, folder, mut v)
+        let why = t.view.why(folder)
+        if why != "" { tree_says(l, room.w, why, mut v); return }
+        if t.view.gallery() is .Some(_) { draw_gallery(s, at, room, folder, mut v); return }
+        if t.rows.len() == 0 { if t.view.is_read(folder) { tree_says(l, room.w, words.code_view.empty_folder(), mut v) }; return }
+        let n = t.rows.len()
+        let from = std.num.min<u64>((std.num.max<f32>(t.drawn - TREE_OVER, 0.0) / TREE_STEP).to_u64(), n)
+        let to = std.num.min<u64>(((t.drawn + room.h + TREE_OVER) / TREE_STEP).to_u64() + 1, n)
+        v.scroll("rows", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: TREE_TOP, right: 0.0, bottom: TREE_FOOT } }) { mut v =>
+            v.spacer("above", .Fill, .Fixed(from.to_f32() * TREE_STEP))
+            for i in from..to { tree_row(s, at, t.rows[i], room.w, mut v) }
+            v.spacer("below", .Fill, .Fixed((n - to).to_f32() * TREE_STEP))
+        }
+    }
+}
+
+fn tree_says(l: look.Look, w: f32, said: str, mut v: ui.View<views.Msg>) {
+    v.col("said", ui.Box { h: .Hug, align: .Center, pad: ui.Insets.xy(16.0, 24.0) }) { mut v =>
+        let all = kit.wrap(l, said, kit.TEXT, std.num.max<f32>(w - 32.0, 40.0))
+        for n in 0..all.len() { exact(l, mut v, "line ${n}", all[n], kit.TEXT, kit.dim(l)) }
+    }
+}
+
+/// The folder's name over where it is, and the buttons.
+fn tree_head(s: views.Model, at: views.At, w: f32, folder: str, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = s.seats[s.seat(at)].files.tree
+    let gallery = t.view.gallery() is .Some(_)
+    let own = own_file(s, t.view.host)
+    v.row("head", ui.Box { h: .Fixed(head_h(l)), gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 8.0, right: 8.0, bottom: 4.0 } }) { mut v =>
+        let used = 18.0 + 2.0 * 42.0 + if gallery { 42.0 } else { 0.0 } + if own { 42.0 } else { 0.0 }
+        let wide = std.num.max<f32>(w - used - 6.0, 20.0)
+        if gallery { kit.button(l, s.kit, mut v, "up", kit.Button { icon: .GoUp, kind: .Flat, small: true, w: 36.0, disabled: folder == t.view.root(), tip: words.code_view.up_folder() }, tree_msg(at, .Up)) }
+        v.col("names", ui.Box { w: .Fill }) { mut v =>
+            kit.line(l, mut v, "name", if folder == "/" { "/" } else { name_of(folder) }, kit.TEXT, kit.ink(l), wide, look.SANS_BOLD)
+            kit.line(l, mut v, "where", client.pretty_path(client.parent_path(folder), home_of(s, t.view.host)), kit.SMALL, kit.dim(l), wide)
+        }
+        kit.button(l, s.kit, mut v, "mode", kit.Button { icon: if gallery { .ViewList } else { .ViewGrid }, kind: .Flat, small: true, w: 36.0, on: gallery, tip: if gallery { words.code_view.show_tree() } else { words.code_view.show_gallery() } }, tree_msg(at, if gallery { .Tree } else { .Gallery("") }))
+        kit.button(l, s.kit, mut v, "again", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, w: 36.0, tip: words.code_view.read_folders_again() }, tree_msg(at, .Again))
+        if own { kit.button(l, s.kit, mut v, "manager", kit.Button { icon: .FolderOpen, kind: .Flat, small: true, w: 36.0, tip: words.code_view.open_file_manager() }, tree_msg(at, .Manager)) }
+    }
+}
+
+fn kind_icon(name: str) -> look.Icon {
+    match client.file_kind(name) { .Picture => .ImageXGeneric, .Sound => .AudioXGeneric, .Video => .VideoXGeneric, .Paper => .XOfficeDocument, .Pack => .PackageXGeneric, .Text => .TextXGeneric }
+}
+
+fn tree_row(s: views.Model, at: views.At, r: client.TreeRow, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = s.seats[s.seat(at)].files.tree
+    let depth = r.passing.len()
+    let x = TREE_START + depth.to_f32() * TREE_INDENT
+    let line = kit.glaze(l, l.c.window_fg_color, 0.3)
+    v.stack_bytes(std.bytes.of_str(r.entry.path).view_of(), ui.Box { h: .Fixed(TREE_STEP) }) { mut v =>
+        // The lines down to it from the folders it's in: `bar` places by the row's own room.
+        for n in 0..depth {
+            let from = TREE_MARGIN + TREE_START + n.to_f32() * TREE_INDENT + TREE_LINE
+            let goes = if n + 1 < depth { r.passing[n + 1] } else { !r.last }
+            let middle: f32 = 1.0 + TREE_ROW / 2.0
+            if goes { tree_bar(mut v, from, 0.0, 1.0, TREE_STEP, line) } else if n + 1 == depth { tree_bar(mut v, from, 0.0, 1.0, middle + 1.0, line) }
+            if n + 1 == depth { tree_bar(mut v, from + 1.0, middle, TREE_INDENT - TREE_LINE - 5.0, 1.0, line) }
+        }
+        if r.joins { let top: f32 = 1.0 + TREE_ROW / 2.0 + THUMB / 2.0 + 1.0; tree_bar(mut v, TREE_MARGIN + x + TREE_LINE, top, 1.0, TREE_STEP - top, line) }
+        let picked = t.view.picked() == r.entry.path
+        let st = v.style(ui.Style { radius: l.control(), bg: if picked { .Some(kit.glaze(l, l.c.window_fg_color, 0.08)) } else { .None }, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, if picked { 0.12 } else { 0.05 })), opacity: if r.entry.ignored { kit.faded(l, 0.55) } else { 1.0 } })
+        v.col("around", ui.Box { h: .Fill, pad: ui.Insets { left: TREE_MARGIN, top: 1.0, right: TREE_MARGIN, bottom: 0.0 } }) { mut v =>
+            v.row("row", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: st, pad: ui.Insets { left: x, top: 0.0, right: 12.0, bottom: 0.0 } }) { mut v =>
+                v.row("face", ui.Box { w: .Fixed(THUMB), h: .Fixed(THUMB), align: .Center, justify: .Center }) { mut v =>
+                    let key = pic_shown(s, t.view.host, r.entry)
+                    if !r.entry.dir && s.kit.pictures.has(key) { small_picture(s, mut v, key, THUMB, THUMB) }
+                    else { kit.icon(l, mut v, "icon", if r.entry.dir { if r.open { .FolderOpen } else { .Folder } } else { kind_icon(r.entry.name) }, 16.0, kit.ink(l)) }
+                }
+                kit.line(l, mut v, "name", r.entry.name, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 2.0 * TREE_MARGIN - x - THUMB - 18.0, 10.0))
+            }
+            v.on_click(tree_msg(at, .Press(r.entry.path.clone())))
+            kit.opens(s.kit, mut v, views.menu(at, .Files, "row", r.entry.path), .Pointer)
+            kit.tip(l, s.kit, mut v, client.pretty_path(r.entry.path, home_of(s, t.view.host)))
+        }
+    }
+}
+
+fn tree_bar(mut v: ui.View<views.Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: color }) }
+
+/// All of a picture in a box, never larger than it is.
+fn small_picture(s: views.Model, mut v: ui.View<views.Msg>, key: str, w: f32, h: f32) {
+    let z = s.kit.pictures.size(key) ?? ui.Size { w, h }
+    let k = std.num.min<f32>(std.num.min<f32>(w / z.w, h / z.h), 1.0)
+    kit.picture(s.kit.pictures, mut v, "picture", key, std.num.max<f32>(z.w * k, 1.0), std.num.max<f32>(z.h * k, 1.0))
+}
+
+fn draw_gallery(s: views.Model, at: views.At, room: ui.Size, folder: str, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = s.seats[s.seat(at)].files.tree
+    if !t.view.is_read(folder) { return }
+    let dirs: Vec<client.FileEntry> = []
+    for e in t.view.entries(folder) { if e.dir { dirs.push(e.clone()) } }
+    if dirs.len() == 0 && t.files.len() == 0 { tree_says(l, room.w, words.code_view.empty_folder(), mut v); return }
+    let wide = std.num.max<f32>(room.w - 32.0, 80.0)
+    let edge = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(kit.glaze(l, l.c.window_fg_color, 0.15)), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) })
+    let ground = v.style(ui.Style { radius: l.control(), bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.1)), clip_children: true })
+    v.scroll("rows", ui.Box { w: .Fill, h: .Fill, gap: client.GALLERY_GAP, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 10.0 } }) { mut v =>
+        // The folders in it, as many to a line as fit.
+        let lines = dir_lines(l, dirs, wide)
+        for line in 0..lines.len() {
+            let (from, n) = lines[line]
+            v.row("dirs ${line}", ui.Box { h: .Fixed(28.0), gap: client.GALLERY_GAP }) { mut v =>
+                for k in from..n {
+                    v.row("dir ${k}", ui.Box { w: .Fixed(dir_wide(l, dirs[k].name)), h: .Fixed(28.0), gap: 6.0, align: .Center, justify: .Center, style: edge }) { mut v =>
+                        kit.icon(l, mut v, "icon", .Folder, 16.0, kit.ink(l))
+                        exact(l, mut v, "name", short_name(dirs[k].name), kit.TEXT, kit.ink(l))
+                    }
+                    v.on_click(tree_msg(at, .Press(dirs[k].path.clone())))
+                    kit.opens(s.kit, mut v, views.menu(at, .Files, "row", dirs[k].path), .Pointer)
+                    kit.tip(l, s.kit, mut v, dirs[k].name)
+                }
+            }
+        }
+        // Only the rows near what's in sight, room kept for the others.
+        let (first, last) = tiles_near(t, room.h)
+        let (up, down): (f32, f32) = (0.0, 0.0)
+        for r in 0..first { up += t.tiles[r].h + client.GALLERY_GAP }
+        for r in last..t.tiles.len() { down += t.tiles[r].h + client.GALLERY_GAP }
+        if up > 0.0 { v.spacer("above", .Fill, .Fixed(up - client.GALLERY_GAP)) }
+        for r in first..last {
+            v.row("tiles ${r}", ui.Box { h: .Fixed(t.tiles[r].h), gap: client.GALLERY_GAP }) { mut v =>
+                for q in t.tiles[r].tiles {
+                    let f = t.files[q.file]
+                    let key = pic_shown(s, t.view.host, f.entry)
+                    v.col("tile ${q.file}", ui.Box { w: .Fixed(q.w), h: .Fixed(t.tiles[r].h), gap: 4.0, align: .Center, justify: .Center, style: ground }) { mut v =>
+                        if s.kit.pictures.has(key) { small_picture(s, mut v, key, q.w, t.tiles[r].h) }
+                        else {
+                            kit.icon(l, mut v, "icon", kind_icon(f.entry.name), 32.0, kit.dim(l))
+                            if !f.picture { let room = std.num.min<f32>(std.f32.ceil(l.wide(f.entry.name, kit.SMALL)), q.w - 8.0); kit.line(l, mut v, "name", f.entry.name, kit.SMALL, kit.ink(l), room) }
+                        }
+                    }
+                    v.on_click(tree_msg(at, .Press(f.entry.path.clone())))
+                    kit.opens(s.kit, mut v, views.menu(at, .Files, "row", f.entry.path), .Pointer)
+                    kit.tip(l, s.kit, mut v, f.entry.name)
+                }
+            }
+        }
+        if down > 0.0 { v.spacer("below", .Fill, .Fixed(down - client.GALLERY_GAP)) }
+    }
+}
+
+/// The first of the gallery's rows of tiles to draw, and the one after the last.
+fn tiles_near(t: Tree, h: f32) -> (u64, u64) {
+    let y = t.above
+    let first = t.tiles.len()
+    for r in 0..t.tiles.len() {
+        if first == t.tiles.len() && y + t.tiles[r].h >= t.drawn - TREE_OVER { first = r }
+        if y > t.drawn + h + TREE_OVER { return (first, r) }
+        y += t.tiles[r].h + client.GALLERY_GAP
+    }
+    (first, t.tiles.len())
+}
+
+/// The gallery's folders, as many to a line as fit: from which to which.
+fn dir_lines(l: look.Look, dirs: Vec<client.FileEntry>, wide: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let n: u64 = 0
+    while n < dirs.len() {
+        let from = n
+        let x: f32 = 0.0
+        while n < dirs.len() { let b = dir_wide(l, dirs[n].name); if n > from && x + b > wide { break }; x += b + client.GALLERY_GAP; n += 1 }
+        out.push((from, n))
+    }
+    out
+}
+
+fn dir_wide(l: look.Look, name: str) -> f32 { std.f32.ceil(l.wide(short_name(name), kit.TEXT)) + 16.0 + 6.0 + 20.0 }
+/// A folder's name on its button: 18 letters at most.
+fn short_name(name: str) -> str {
+    let (n, at): (u64, u64) = (0, 0)
+    while at < name.len && n < 17 { at = kit.text.after(name, at); n += 1 }
+    if at >= name.len || kit.text.after(name, at) >= name.len { name.clone() } else { "${name[0..at]}…" }
+}
+
+fn row_menu(s: views.Model, at: views.At, path: str, mut m: kit.Menu<views.Msg>) {
+    let v = s.seats[s.seat(at)].files.tree.view
+    if v.is_dir(path) { m.item(words.code_view.show_gallery(), tree_msg(at, .Gallery(path.clone()))) }
+    m.item(words.code_view.copy_path(), tree_msg(at, .Copy(path.clone())))
+    if own_file(s, v.host) { m.item(words.code_view.open_file_manager(), tree_msg(at, .Show(path.clone()))) }
+}

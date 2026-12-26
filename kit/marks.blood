@@ -1,0 +1,72 @@
+/// Regions drawn on a picture: outlines, each with its number on a tab, as Send Feedback files them.
+namespace kit
+
+const STROKE: i64 = 3
+const TAB_H: i64 = 19
+/// Each digit's rows, five dots wide, drawn two pixels a dot.
+const DIGITS: [[u8; 7]; 10] = [
+    [14, 27, 27, 27, 27, 27, 14], [6, 14, 6, 6, 6, 6, 15], [14, 27, 3, 6, 12, 24, 31], [30, 3, 3, 14, 3, 3, 30], [3, 7, 15, 27, 31, 3, 3]
+    [31, 24, 30, 3, 3, 27, 14], [14, 24, 24, 30, 27, 27, 14], [31, 3, 6, 6, 12, 12, 12], [14, 27, 27, 14, 27, 27, 14], [14, 27, 27, 15, 3, 3, 14]
+]
+
+/// The PNG, base64, with `regions` (x, y, width, height in its pixels) drawn on it. "" where it can't be read.
+pub fn marked(png: str, regions: Vec<(i64, i64, i64, i64)>, color: ui.Color) -> str {
+    try {
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(png).view_of(), .Standard)?
+        let m = image.decode(bytes.view_of(), image.Caps.default())?
+        let ink = [ui.linear_to_srgb_u8(color.r), ui.linear_to_srgb_u8(color.g), ui.linear_to_srgb_u8(color.b)]
+        for i in 0..regions.len() { mark(mut m, regions[i], i + 1, ink) }
+        let out = image.png_encode(m)?
+        std.enc.base64_str(out.view_of(), .Standard)
+    } catch { _ => "" }
+}
+
+/// A PNG's size, from its first bytes: 0 by 0 where it's none.
+pub fn png_size(png: str) -> (i64, i64) {
+    if png.len < 32 { return (0, 0) }
+    let b = try { std.enc.base64_decode_vec(std.bytes.of_str(png[0..32]).view_of(), .Standard)? } catch { _ => [] }
+    if b.len() < 24 || b[1] != 80 || b[2] != 78 || b[3] != 71 { return (0, 0) }
+    (four(b, 16), four(b, 20))
+}
+
+priv fn four(b: Vec<u8>, at: u64) -> i64 { ((b[at].to_i64() * 256 + b[at + 1].to_i64()) * 256 + b[at + 2].to_i64()) * 256 + b[at + 3].to_i64() }
+
+priv fn fill_px(mut m: image.Image, x0: i64, y0: i64, x1: i64, y1: i64, ink: [u8; 3]) {
+    let (w, h) = (m.w.to_i64(), m.h.to_i64())
+    let (a, b) = (std.num.max<i64>(x0, 0), std.num.min<i64>(x1, w))
+    let y = std.num.max<i64>(y0, 0)
+    while y < std.num.min<i64>(y1, h) {
+        let x = a
+        while x < b {
+            let at = ((y * w + x) * 4).to_u64()
+            m.pixels[at] = ink[0]; m.pixels[at + 1] = ink[1]; m.pixels[at + 2] = ink[2]; m.pixels[at + 3] = 255
+            x += 1
+        }
+        y += 1
+    }
+}
+
+priv fn mark(mut m: image.Image, r: (i64, i64, i64, i64), n: u64, ink: [u8; 3]) {
+    let (x, y, w, h) = r
+    // Its line runs along the edge, half of it outside.
+    fill_px(mut m, x, y - 1, x + w, y + 2, ink)
+    fill_px(mut m, x, y + h - 1, x + w, y + h + 2, ink)
+    fill_px(mut m, x - 1, y, x + 2, y + h, ink)
+    fill_px(mut m, x + w - 1, y, x + w + 2, y + h, ink)
+    let said = "${n}"
+    let wide = said.len.to_i64() * 12 + 10
+    let top = if y >= TAB_H { y - TAB_H } else { y }
+    let left = x + w - wide
+    fill_px(mut m, left, top, left + wide, top + TAB_H, ink)
+    for i in 0..said.len {
+        let d = (said.byte(i) - 48).to_u64()
+        for row in 0..7 {
+            for dot in 0..5 {
+                if (DIGITS[d][row] >> (4 - dot).to_u8()) & 1 == 0 { continue }
+                let px = left + 6 + i.to_i64() * 12 + dot.to_i64() * 2
+                let py = top + 2 + row.to_i64() * 2
+                fill_px(mut m, px, py, px + 2, py + 2, [255, 255, 255])
+            }
+        }
+    }
+}

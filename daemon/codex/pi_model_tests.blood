@@ -1,0 +1,32 @@
+namespace daemon.codex
+
+priv fn served(thinking: bool, key: str) -> PiModel {
+    PiModel { value: "ollama/qwen3:4b", repo: "qwen3:4b", name: "qwen3:4b", input: ["text"], thinking, kind: .Ollama, window: 8192, base_url: "http://127.0.0.1:11434/v1", key: key.clone() }
+}
+
+priv fn at(v: std.json.Value, path: str) -> str { if daemon.js.deep(v, path) is .Some(x) { daemon.js.said(x) } else { "" } }
+
+priv fn first(v: std.json.Value) -> std.json.Value { if v.at_view(0) is .Some(x) { x.to_owned() } else { .Null } }
+
+test "a served model as pi's told of it" {
+    let (name, p) = pi_provider(served(true, "!op read x"), 8192, 1, "")
+    assert name == "ollama" && at(p, "apiKey") == "$$!op read x" && at(p, "compat.thinkingFormat") == "openai"
+    let m = first(member(p, "models"))
+    assert at(m, "maxTokens") == "4096" && at(m, "thinkingLevelMap.off") == "none"
+    let (_, q) = pi_provider(served(false, "$$KEY"), 8192, 1, "")
+    let n = first(member(q, "models"))
+    assert at(q, "apiKey") == "$$$$KEY" && at(q, "compat.thinkingFormat") == "" && at(n, "maxTokens") == "2048"
+}
+
+test "one of MLX's, through the gate" {
+    let m = mlx_asked(mlx_own(), "mlx-qwen3-8b")
+    let (name, p) = pi_provider(m, 9, 48151, "/c/7")
+    assert name == "mlx" && at(p, "baseUrl") == "http://127.0.0.1:48151/c/7/v1" && at(p, "apiKey") == "local"
+    assert mlx_asked(mlx_own(), "mlx-gone").gone && mlx_asked(mlx_own(), "").value == "mlx-qwen3-4b" && mlx_asked([], "x").gone
+}
+
+test "efforts as pi's levels" {
+    let m = served(true, "x")
+    assert pi_level(m, "max") == "high" && pi_level(m, "medium") == "medium" && pi_level(m, "bogus") == "off"
+    assert pi_level(served(false, "x"), "high") == "off"
+}

@@ -1,0 +1,39 @@
+namespace chats_tests
+
+test "a chat's file is written as it was read, with what this version doesn't know" {
+    let text = "{\"id\":\"c1\",\"cwd\":\"/work\",\"mode\":\"plan\",\"created\":1735100000.25,\"options\":{\"add_dirs\":[\"/a\"]},\"profiles\":{\"claude\":\"p1\"},\"bot\":{\"name\":\"Ada\",\"since\":2.0},\"queue\":{\"turns\":[{\"id\":\"t1\",\"text\":\"hi\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}],\"sender\":null}],\"upto\":null,\"rev\":3},\"queue_writers\":{\"t1\":\"Host\",\"t2\":{\"Member\":{\"id\":\"m1\",\"verified\":true}}},\"senders\":2,\"taken\":[\"u1\"],\"later\":{\"a\":[1,2.50]}}"
+    let .Some(m) = daemon.chats.Meta.of(text) else { assert false; return }
+    assert m.write() == text
+    let shared = "{\"id\":\"c1\",\"cwd\":\"/w\",\"created\":1.0,\"options\":{},\"profiles\":{},\"started_by\":{\"id\":\"m2\",\"verified\":true,\"operator\":\"o2\",\"most\":\"baude_write\",\"ours\":true},\"operator\":\"o1\",\"turn_by\":\"o2\",\"shares\":[{\"who\":\"operator:o2\",\"level\":\"ask\"}],\"only\":true,\"policy\":{\"sandbox\":\"workspace\"},\"asks\":true,\"drafts\":{\"o2\":{\"text\":\"x\"}},\"seen_by\":{\"o2\":{\"uuid\":\"u\",\"size\":4}}}"
+    let .Some(s) = daemon.chats.Meta.of(shared) else { assert false; return }
+    assert s.write() == shared
+}
+
+test "older files' nulls and tags say nothing" {
+    let .Some(m) = daemon.chats.Meta.of("{\"id\":\"c1\",\"cwd\":\"/w\",\"model\":null,\"title\":null,\"queue\":null,\"archived\":null,\"tags\":[\"x\"]}") else { assert false; return }
+    assert m.model is .None
+    assert m.write() == "{\"id\":\"c1\",\"cwd\":\"/w\",\"created\":0.0,\"options\":{},\"profiles\":{}}"
+    assert daemon.chats.Meta.of("{\"cwd\":\"/w\"}") is .None
+    assert daemon.chats.Meta.of("{\"id\":\"c1\"") is .None
+}
+
+test "chats keep their places till they're gone" {
+    let s = daemon.chats.State {}
+    let b = s.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "b" } })
+    let a = s.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "a", title: .Some("First") } })
+    assert s.ids() == ["a", "b"]
+    assert s.each() == [a, b]
+    let .Some(gone) = s.take("a") else { assert false; return }
+    assert (gone.title() ?? "") == "First"
+    assert !s.has("a")
+    assert s.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "c" } }) == a
+    assert s.all[b].meta.id == "b"
+}
+
+test "what a chat's agent used is as its file has it, without what isn't the wire's" {
+    let text = "{\"id\":\"c1\",\"cwd\":\"/w\",\"context_usage\":{\"totalTokens\":5,\"maxTokens\":9,\"percentage\":55,\"categories\":[{\"name\":\"Messages\",\"tokens\":5,\"kind\":\"used\"}]}}"
+    let .Some(m) = daemon.chats.Meta.of(text) else { assert false; return }
+    assert m.context == "{\"totalTokens\":5,\"maxTokens\":9,\"categories\":[{\"name\":\"Messages\",\"tokens\":5,\"kind\":\"used\"}]}"
+    let .Some(none) = daemon.chats.Meta.of("{\"id\":\"c1\",\"cwd\":\"/w\",\"context_usage\":null}") else { assert false; return }
+    assert none.context == ""
+}

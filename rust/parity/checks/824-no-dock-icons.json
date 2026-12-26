@@ -1,7 +1,0 @@
-{
- "id": "824-no-dock-icons",
- "rows": [],
- "feature": "Apps started by tests leave the Dock alone, and a restart leaves no icon behind",
- "check": "Given a Mac, when a scene, a picture run, a bench or a script starts Baude, Record, Emission or Multiplex, then the Dock gets no icon for it, the menu bar stays the app's in front, and that app keeps the keyboard, also when what was started restarts or updates itself. Given Baude or Record open as somebody's own, when it restarts or updates, then the Dock has one icon for it after as before, also when the new version's program is at another path, and none once it's quit. If the restart can't be done, its icon is there again.",
- "gpui": "python3 rust/scenes/dock_icons.py env SCENES=chat bash rust/scenes/scenes.sh OUT; the same with SHOT=chat CASES=\"baude-update record-update\" SCENE_SETUP=$PWD/rust/scenes/windows-back.sh: 0 icons, 0 times in front"
-}

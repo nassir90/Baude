@@ -1,0 +1,93 @@
+/// Reading scene.json and a model's own JSON: numbers, vectors and colours, each with what it is where it isn't said.
+namespace scene
+
+fn num(v: std.json.Value, key: str, or: f32) -> f32 {
+    if v.get_view(key) is .Some(x) { if x.as_f64() is .Some(n) { return n.to_f32() } }
+    or
+}
+fn count(v: std.json.Value, key: str, or: u64) -> u64 {
+    if v.get_view(key) is .Some(x) { if x.as_f64() is .Some(n) { if n >= 0.0 { return n.to_u64() } } }
+    or
+}
+fn text(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { if x.as_str() is .Some(s) { return s } }
+    ""
+}
+fn floats(v: std.json.Value) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if v.is_array() { for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push((x.as_f64() ?? 0.0).to_f32()) } } }
+    out
+}
+fn numbers(v: std.json.Value, key: str) -> Vec<f32> { if v.get_view(key) is .Some(x) { floats(x) } else { [] } }
+fn names(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(x) { if x.is_array() { for i in 0..x.len() { if x.at_view(i) is .Some(s) { if s.as_str() is .Some(t) { out.push(t) } } } } }
+    out
+}
+fn part(v: std.json.Value, key: str) -> std.json.Value { if v.get_view(key) is .Some(x) { if x.is_object() { return x.to_owned() } }; .Null }
+
+fn vec3(v: std.json.Value, key: str) -> Option<math.Vec3> {
+    let n = numbers(v, key)
+    if n.len() >= 3 { .Some(math.Vec3.new(n[0], n[1], n[2])) } else { .None }
+}
+
+priv fn byte(s: str, i: u64) -> Option<f32> {
+    if i + 2 > s.len { return .None }
+    let n: u32 = 0
+    for k in i..i + 2 {
+        let c = s.byte(k).to_u32()
+        n = n * 16 + if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return .None }
+    }
+    .Some(n.to_f32() / 255.0)
+}
+/// #rrggbb in linear light; white if it isn't one.
+fn colour(hex: str) -> math.Vec3 {
+    let from: u64 = if hex.starts_with("#") { 1 } else { 0 }
+    if byte(hex, from) is .Some(r) { if byte(hex, from + 2) is .Some(g) { if byte(hex, from + 4) is .Some(b) { return math.Vec3.new(std.f32.pow(r, 2.2), std.f32.pow(g, 2.2), std.f32.pow(b, 2.2)) } } }
+    math.Vec3.ONE
+}
+fn hex(v: std.json.Value, key: str, or: str) -> math.Vec3 { let s = text(v, key); colour(if s == "" { or } else { s }) }
+/// #rrggbb, or [r, g, b] that's linear already.
+fn linear(v: std.json.Value, key: str, or: math.Vec3) -> math.Vec3 { let s = text(v, key); if s != "" { colour(s) } else { vec3(v, key) ?? or } }
+
+/// The scene's light and what's done to the picture after.
+@derive(Copy)
+struct Light {
+    sun: math.Vec3
+    sky: math.Vec3
+    ground: math.Vec3
+    zenith: math.Vec3
+    horizon: math.Vec3
+    below: math.Vec3
+    around: f32
+    fog: math.Vec3
+    density: f32
+    foggy: bool
+    bloom: f32
+    radius: f32
+    threshold: f32
+    exposure: f32
+    back: math.Vec3
+}
+
+fn Light.read(s: std.json.Value) -> Light {
+    let (sun, hemi, env, fog, bloom) = (part(s, "sun"), part(s, "hemisphere"), part(s, "environment"), part(s, "fog"), part(s, "bloom"))
+    let hi = num(hemi, "intensity", 0.55)
+    Light {
+        sun: hex(sun, "color", "#c4d4ff").scale(num(sun, "intensity", 1.5))
+        sky: hex(hemi, "sky", "#3a4f8f").scale(hi)
+        ground: hex(hemi, "ground", "#c8d4f0").scale(hi)
+        zenith: linear(env, "zenith", math.Vec3.new(0.01, 0.02, 0.07))
+        horizon: linear(env, "horizon", math.Vec3.new(0.05, 0.08, 0.17))
+        below: linear(env, "ground", math.Vec3.new(0.42, 0.45, 0.52))
+        around: num(env, "intensity", 0.8)
+        fog: linear(fog, "color", math.Vec3.new(0.01, 0.03, 0.12))
+        density: num(fog, "density", 0.0)
+        foggy: s.get_view("fog") is .Some(_)
+        bloom: num(bloom, "strength", 0.85)
+        radius: num(bloom, "radius", 0.5)
+        threshold: num(bloom, "threshold", 1.0)
+        exposure: num(s, "exposure", 1.0)
+        back: linear(s, "background", math.Vec3.new(0.002, 0.004, 0.02))
+    }
+}

@@ -1,0 +1,95 @@
+/// What's deleted, moved to the desktop's trash, or to a folder of Baude's own where the trash can't take it (another disk's).
+namespace daemon.chats
+
+/// Something moved there, and Baude's own folder it's in if that's where it went.
+pub struct Trashed { pub from: str, pub to: str, pub kept_in: str = "" }
+
+/// Each of these that's there moved to the trash: all of them, or none and why.
+pub fn trash_all(paths: Vec<str>) -> (Vec<Trashed>, str) needs { daemon.Away } {
+    let done: Vec<Trashed> = []
+    for path in paths {
+        if !there(path) { continue }
+        let t = try { trash(path)? } catch { e => {
+            // (all of it or none: the chat stays, so what went before this does too)
+            for i in 0..done.len() { untrash(done[done.len() - 1 - i]) }
+            return ([], "${path} couldn't be moved to the trash: ${daemon.os_text(e, "")}")
+        } }
+        done.push(move t)
+    }
+    (done, "")
+}
+
+fn there(path: str) -> bool needs { std.sys.Fs } { try { let _ = std.sys.Fs.lstat(path)?; true } catch { _ => false } }
+
+fn trash(path: str) -> Trashed needs { daemon.Away } fails { std.sys.IoError } {
+    let data = daemon.xdg("XDG_DATA_HOME", ".local/share")
+    let mac = std.os.macos() && std.sys.Env.var("XDG_DATA_HOME") is .None
+    let to = try { trash_in(path, "${data}/Trash", if mac { "${daemon.home()}/.Trash" } else { "" })? } catch { _ => return keep_in(path, "${data}/baude/trash")? }
+    Trashed { from: path.clone(), to }
+}
+
+/// Moved back to where it was.
+fn untrash(t: Trashed) needs { daemon.Away } {
+    try { move_to(t.to, t.from)? } catch { e => { std.sys.Stdio.eprintln("${t.from} couldn't be put back from ${t.to}: ${e}"); return } }
+    // (freedesktop's note of where it came from, beside files/)
+    if t.kept_in == "" { try { std.sys.Fs.remove("${daemon.parent(daemon.parent(t.to))}/info/${daemon.base_name(t.to)}.trashinfo")? } catch { _ => {} } }
+}
+
+fn keep_in(path: str, folder: str) -> Trashed needs { daemon.Away } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let n: u64 = 1
+    while there("${folder}/${numbered(path, n)}") { n += 1 }
+    let to = "${folder}/${numbered(path, n)}"
+    move_to(path, to)?
+    Trashed { from: path.clone(), to, kept_in: folder.clone() }
+}
+
+/// A file or a folder moved to a path nothing has. On another disk it's copied whole, and only then removed.
+fn move_to(from: str, to: str) needs { daemon.Away } fails { std.sys.IoError } {
+    if try { std.sys.Fs.rename(from, to)?; true } catch { _ => false } { return }
+    try { copy_all(from, to)? } catch { e => { try { std.sys.Fs.remove_tree(to)? } catch { _ => {} }; fail e } }
+    std.sys.Fs.remove_tree(from)?
+}
+
+fn copy_all(from: str, to: str) needs { daemon.Away } fails { std.sys.IoError } {
+    let kind = std.sys.Fs.lstat(from)?.kind
+    if kind is .Symlink { std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?; return }
+    if !(kind is .Dir) { let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?; return }
+    std.sys.Fs.make_dir_all(to)?
+    for e in std.sys.Fs.list(from)? { copy_all("${from}/${e.name}", "${to}/${e.name}")? }
+}
+
+/// A file's name, the nth of it in a folder: a b.jsonl, a b 2.jsonl.
+fn numbered(path: str, n: u64) -> str {
+    let name = daemon.base_name(path)
+    if n == 1 { return name }
+    let dot = daemon.last_place_of(name, ".") ?? 0
+    if dot == 0 { "${name} ${n}" } else { "${name[0..dot]} ${n}${name[dot..name.len]}" }
+}
+
+/// `mac`: the folder it's moved into; "" for freedesktop's trash in `base` (files/ and info/).
+fn trash_in(path: str, base: str, mac: str) -> str needs { daemon.Away } fails { std.sys.IoError } {
+    let dir = if mac == "" { "${base}/files" } else { mac.clone() }
+    std.sys.Fs.make_dir_all(dir)?
+    let n: u64 = 1
+    while there("${dir}/${numbered(path, n)}") || mac == "" && there("${base}/info/${numbered(path, n)}.trashinfo") { n += 1 }
+    let to = "${dir}/${numbered(path, n)}"
+    if mac != "" { std.sys.Fs.rename(path, to)?; return to }
+    let note = "${base}/info/${numbered(path, n)}.trashinfo"
+    let now = std.sys.Clock.wall()
+    let z = try { std.time.local(now)? } catch { _ => std.time.utc(now) }
+    std.sys.Fs.make_dir_all("${base}/info")?
+    let _ = daemon.write_whole(note, "[Trash Info]\nPath=${escaped_path(path)}\nDeletionDate=${std.time.format_civil(z, "%Y-%m-%dT%H:%M:%S")}\n", 0, false)?
+    try { std.sys.Fs.rename(path, to)? } catch { e => { try { std.sys.Fs.remove(note)? } catch { _ => {} }; fail e } }
+    to
+}
+
+fn escaped_path(path: str) -> str {
+    let out = ""
+    for i in 0..path.len {
+        let b = path.byte(i)
+        let plain = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 47 || b == 45 || b == 46 || b == 95 || b == 126
+        if plain { out.push(path[i..i + 1]) } else { out.push("%${daemon.hex([b]).upper()}") }
+    }
+    out
+}

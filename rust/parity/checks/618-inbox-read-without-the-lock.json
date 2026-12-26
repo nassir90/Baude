@@ -1,7 +1,0 @@
-{
-  "id": "618-inbox-read-without-the-lock",
-  "rows": [],
-  "feature": "The Inbox opens without waiting for the chats",
-  "check": "Given a host with many chats and agents at work, and asks with pictures in its Inbox, when an app on the same machine starts and an ask with a picture is opened, then the list and the picture come at once and hold up no other app. And given an ask raised, answered or revised as the list comes, then the list shows it as it is now, never as it was before.",
-  "gpui": ""
-}

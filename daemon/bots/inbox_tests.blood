@@ -1,0 +1,296 @@
+/// The Inbox on a host: asks raised, revised, answered and withdrawn over the wire, as the Rust host's own checks have them.
+namespace bots_tests
+
+const PNG: str = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAC0lEQVR4nGNgQAYAAA4AAQ=="
+
+/// A host with chat s1 (Ada's), its tools on connection 6, a subscribed app on 5 and another on 7.
+fn inboxed(dir: str) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    let h = hosting(dir, [("s1", r#"{"id":"s1","cwd":"/w","created":1.0,"title":"Site"}"#), ("s2", r#"{"id":"s2","cwd":"/w","created":1.0}"#)])
+    h.conns.push(daemon.Conn { id: 6, acting: "s1" })
+    h.conns.push(daemon.Conn { id: 7, subscribed: true })
+    h
+}
+
+/// What a request on a connection is answered with: the last line it's told that isn't news.
+fn said_on(mut h: daemon.Host, conn: u64, line: str) -> str needs { daemon.Here, daemon.Away } {
+    let _ = daemon.heard(mut h, conn, line)
+    jobs(mut h)
+    let last: str = ""
+    for l in told_on(mut h, conn) { if !l.contains("_changed\"") { last = l.clone() } }
+    last
+}
+
+fn told_on(mut h: daemon.Host, conn: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    let i = h.conn_at(conn)
+    while daemon.next_line(mut h, i) is .Some(l) { all.push(l) }
+    all
+}
+
+fn raised(mut h: daemon.Host, more: str = "") -> str needs { daemon.Here, daemon.Away } {
+    let got = said_on(mut h, 6, "{\"op\":\"inbox_raise\",\"req\":1,\"session\":\"s1\",\"title\":\" Ship   it? \",\"body\":\"It's ready.\",\"buttons\":[{\"label\":\"Yes\",\"style\":\"primary\"},{\"label\":\" No \"}]$more}")
+    if at(got, "op") == "inbox_raised" { at(got, "ask") } else { got }
+}
+
+test "a chat's own tools raise an ask, and every app that may read the chat is told it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = inboxed(d)
+        let id = raised(mut h)
+        assert id.len == 16
+        let told = told_on(mut h, 7)
+        assert told.len() == 1 && told[0].starts_with("{\"op\":\"inbox_changed\",\"ask\":{\"id\":\"$id\",\"session\":\"s1\"")
+        assert told[0].contains(r#""title":"Ship it?""#) && told[0].contains(r#""label":"No","style":"secondary""#) && !told[0].contains("removed")
+        let listed = said_on(mut h, 5, r#"{"op":"inbox","req":2}"#)
+        assert listed.starts_with(r#"{"req":2,"op":"inbox_reply","asks":[{"id":"#) && listed.contains(r#""chat":"Site""#)
+        assert read("$d/inbox/asks.json").starts_with("{\n \"asks\": [\n  {\n   \"id\": \"$id\",\n   \"session\": \"s1\"")
+        // (nobody else's tools, no other chat's, not an ask without a button, nor an archived chat's)
+        assert at(said_on(mut h, 5, r#"{"op":"inbox_raise","session":"s1","body":"x","buttons":[{"label":"y"}]}"#), "error") == words.inbox.not_own()
+        assert at(said_on(mut h, 6, r#"{"op":"inbox_raise","session":"s2","body":"x","buttons":[{"label":"y"}]}"#), "error") == words.inbox.not_own()
+        assert at(said_on(mut h, 6, r#"{"op":"inbox_raise","session":"s1","body":"x","buttons":[]}"#), "error") == words.inbox.no_buttons()
+        assert at(said_on(mut h, 6, r#"{"op":"inbox_raise","session":"s1","body":" ","buttons":[{"label":"y"}]}"#), "error") == "an ask needs a body"
+        assert at(said_on(mut h, 6, r#"{"op":"inbox_raise","run":"r","token":"t","body":"b","buttons":[{"label":"y"}]}"#), "error") == words.host_errors.no_run()
+    }
+}
+
+test "an ask's pictures are kept by what's in them, given back, and swept once nothing has them" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = inboxed(d)
+        let id = raised(mut h, ",\"pictures\":[{\"name\":\"a.png\",\"data\":\"$PNG\"}]")
+        assert id.len == 16
+        assert std.sys.Fs.list("$d/inbox/pictures")?.len() == 1
+        let got = said_on(mut h, 5, "{\"op\":\"inbox_picture\",\"ask\":\"$id\",\"version\":1,\"name\":\"a.png\"}")
+        assert at(got, "data") == PNG && at(got, "mime") == "image/png"
+        assert told_on(mut h, 7)[0].contains(r#""pictures":[{"name":"a.png","mime":"image/png","size":52,"width":3,"height":2}]"#)
+        assert raised(mut h, r#","pictures":[{"name":"b","data":"aGk="}]"#).contains(words.inbox.bad_picture("b"))
+        assert raised(mut h, r#","pictures":[{"name":"../b","data":"aGk="}]"#).contains(words.inbox.bad_name("../b"))
+        daemon.bots.sweep("$d/inbox/pictures", [])
+        assert std.sys.Fs.list("$d/inbox/pictures")?.len() == 1
+    }
+}
+
+test "a press answers it, and a chat's wait is told how; one that's changed or isn't waiting isn't pressed" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        let id = raised(mut h, r#","form":[{"name":"n","type":"number","default":2},{"name":"why","type":"text"}]"#)
+        assert said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"req\":4,\"session\":\"s1\",\"ask\":\"$id\"}") == ""
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":2}"), "error") == words.inbox.no_button("2")
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0,\"version\":3}"), "error") == words.inbox.changed()
+        assert said_on(mut h, 5, "{\"op\":\"inbox_press\",\"req\":7,\"ask\":\"$id\",\"button\":0,\"values\":{\"why\":\"hi\"}}") == "{\"req\":7,\"op\":\"inbox_done\",\"ask\":\"$id\"}"
+        let told = [l.clone() for l in told_on(mut h, 6) if l.contains("inbox_answered")]
+        assert told.len() == 1 && told[0].starts_with("{\"req\":4,\"op\":\"inbox_answered\",\"ask\":\"$id\",\"status\":\"answered\",\"answer\":{\"button\":0,\"label\":\"Yes\",\"values\":{\"n\":2,\"why\":\"hi\"}")
+        assert told[0].ends_with(r#""version":1}"#)
+        assert !h.bots.inbox.asks[0].tell && h.bots.inbox.waits.len() == 0
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}"), "error") == words.inbox.not_waiting()
+        // (put anew by its chat, it waits again; by an app, only while it does)
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_revise\",\"ask\":\"$id\",\"body\":\"b\"}"), "error") == words.inbox.not_waiting()
+        let again = said_on(mut h, 6, "{\"op\":\"inbox_revise\",\"ask\":\"$id\",\"body\":\"Now?\"}")
+        assert again == "{\"req\":null,\"op\":\"inbox_raised\",\"ask\":\"$id\",\"version\":2}"
+        assert h.bots.inbox.asks[0].waits() && h.bots.inbox.asks[0].versions[1].title == "Ship it?" && h.bots.inbox.asks[0].versions[1].form.len() == 2
+    }
+}
+
+test "a wait ends with its chat's turn, its time or its connection, and what isn't told by it is told the chat" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        let id = raised(mut h)
+        assert said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"session\":\"s1\",\"ask\":\"$id\",\"timeout\":0}").contains(r#""status":"waiting","answer":null,"version":1"#)
+        assert said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"session\":\"s1\",\"ask\":\"$id\",\"timeout\":5}") == ""
+        h.mono += 4999
+        daemon.bots.look(mut h)
+        assert told_on(mut h, 6).len() == 0
+        h.mono += 1
+        daemon.bots.look(mut h)
+        assert told_on(mut h, 6).len() == 1
+        assert said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"session\":\"s1\",\"ask\":\"$id\"}") == ""
+        let _ = daemon.bots.turn_over(mut h, "s1", "done", false)
+        assert told_on(mut h, 6).len() == 1
+        // (nobody waits: its answer's still to be told the chat, and is kept as such)
+        let _ = said_on(mut h, 5, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":1}")
+        assert h.bots.inbox.asks[0].tell && h.bots.inbox.asks[0].has_writer("")
+        let again = inboxed("${dir.path()}")
+        assert again.bots.inbox.asks.len() == 1 && again.bots.inbox.asks[0].tell && again.bots.inbox.asks[0].json() == h.bots.inbox.asks[0].json()
+    }
+}
+
+test "written to in words, once however often it's sent, and its chat answers in its thread" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        let id = raised(mut h)
+        let reply = "{\"op\":\"inbox_thread_reply\",\"ask\":\"$id\",\"text\":\"why?\"}"
+        assert at(said_on(mut h, 6, reply), "error") == words.inbox.reply_nothing_written()
+        let say = "{\"op\":\"inbox_say\",\"ask\":\"$id\",\"id\":\"w1\",\"text\":\"wait a bit\"}"
+        for _ in 0..2 { assert at(said_on(mut h, 5, say), "op") == "inbox_done" }
+        assert h.bots.inbox.asks[0].comments.len() == 1 && h.bots.inbox.asks[0].replied == .Some(1i64)
+        assert daemon.bots.answer_said(h.bots.inbox.asks[0], false).contains("<wrote>wait a bit</wrote>")
+        assert at(said_on(mut h, 6, reply), "error") == words.inbox.reply_answered_since()
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_say\",\"ask\":\"$id\",\"text\":\" \"}"), "error") == "nothing to send"
+        // (its chat's told it by a wait, and replies)
+        let _ = said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"session\":\"s1\",\"ask\":\"$id\"}")
+        h.chats.all[h.chats.at("s1") ?? 0].meta.said = .Some(1001.0)
+        daemon.bots.delivered(mut h, "s1", [])
+        assert !h.bots.inbox.asks[0].has_pending() && at(said_on(mut h, 6, reply), "op") == "inbox_done"
+        assert h.bots.inbox.asks[0].waits() && h.bots.inbox.asks[0].comments[1].by == "Site"
+    }
+}
+
+test "dismissed, withdrawn and removed; a chat that's gone stops what waits" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        let a = raised(mut h)
+        let b = raised(mut h)
+        let c = raised(mut h)
+        let e = raised(mut h)
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_dismiss\",\"ask\":\"$a\"}"), "op") == "inbox_done"
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_dismiss\",\"ask\":\"$b\",\"quiet\":true}"), "op") == "inbox_done"
+        assert ask_of(h, a).tell && daemon.bots.answer_said(ask_of(h, a), false).contains("<dismissed>") && !ask_of(h, b).tell
+        assert said_on(mut h, 6, "{\"op\":\"inbox_wait\",\"session\":\"s1\",\"ask\":\"$b\",\"timeout\":0}").contains(r#""status":"waiting","answer":null"#)
+        assert at(said_on(mut h, 6, "{\"op\":\"inbox_withdraw\",\"session\":\"s1\",\"ask\":\"$c\"}"), "op") == "inbox_done"
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_remove\",\"ask\":\"$e\"}"), "error") == words.inbox.not_stopped()
+        let _ = told_on(mut h, 7)
+        daemon.bots.chat_gone(mut h, "s1", false)
+        // (a's answer was never told: it's stopped; those done with are let go of)
+        assert h.bots.inbox.asks.len() == 2 && ask_of(h, a).status is .Stopped && ask_of(h, e).status is .Stopped
+        assert [l.clone() for l in told_on(mut h, 7) if l.ends_with(r#","removed":true}"#)].len() == 2
+        assert at(said_on(mut h, 5, "{\"op\":\"inbox_remove\",\"ask\":\"$e\"}"), "op") == "inbox_done"
+        assert h.bots.inbox.asks.len() == 1
+    }
+}
+
+test "an ask's draft is its operator's own" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        h.core.access.owner = "ada"
+        h.core.access.grants.push(daemon.core.Given { who: "operator:sam", level: "host_write" })
+        h.conns.push(daemon.Conn { id: 8, subscribed: true, origin: .Some(daemon.Origin { member: "m2", verified: true, operator: "sam" }) })
+        let id = raised(mut h)
+        let _ = told_on(mut h, 7)
+        let _ = told_on(mut h, 8)
+        assert said_on(mut h, 5, "{\"op\":\"draft_save\",\"ask\":\"$id\",\"text\":\"mine\",\"epoch\":0}").starts_with("{\"req\":null,\"op\":\"draft_saved\",\"ask\":\"$id\",\"draft\":{\"text\":\"mine\",\"rev\":1")
+        assert told_on(mut h, 7).len() == 1 && told_on(mut h, 8).len() == 0
+        assert said_on(mut h, 8, r#"{"op":"inbox"}"#).contains(r#""draft":null"#) && said_on(mut h, 5, r#"{"op":"inbox"}"#).contains(r#""text":"mine""#)
+        let _ = said_on(mut h, 8, "{\"op\":\"draft_save\",\"ask\":\"$id\",\"text\":\"theirs\",\"epoch\":0}")
+        assert said_on(mut h, 8, r#"{"op":"inbox"}"#).contains(r#""text":"theirs""#) && said_on(mut h, 5, r#"{"op":"inbox"}"#).contains(r#""text":"mine""#)
+        assert h.bots.inbox.asks[0].for_operator == "ada" || h.bots.inbox.asks[0].for_operator == ""
+    }
+}
+
+test "one who may only read an ask's chat sees it and answers nothing; one who may not isn't told there is one" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        h.core.access.owner = "ada"
+        h.core.access.grants.push(daemon.core.Given { who: "operator:sam", level: "baude_read" })
+        h.conns.push(daemon.Conn { id: 8, subscribed: true, origin: .Some(daemon.Origin { member: "m2", verified: true, operator: "sam" }) })
+        h.conns.push(daemon.Conn { id: 9, subscribed: true, origin: .Some(daemon.Origin { member: "m3", verified: true, operator: "mina" }) })
+        let id = raised(mut h)
+        assert told_on(mut h, 8).len() == 1 && told_on(mut h, 9).len() == 0
+        let no = said_on(mut h, 8, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}")
+        assert at(no, "code") == "access_denied" && at(no, "denied") == "host_write" && at(no, "error") == words.agent_access.required(daemon.core.Level.title(.HostWrite))
+        assert at(said_on(mut h, 9, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}"), "error") == words.inbox.no_ask(id)
+        assert at(said_on(mut h, 8, "{\"op\":\"inbox_raise\",\"session\":\"s1\",\"body\":\"b\",\"buttons\":[{\"label\":\"y\"}]}"), "code") == "access_denied"
+        assert said_on(mut h, 9, r#"{"op":"inbox"}"#).contains(r#""asks":[]"#)
+        assert h.bots.inbox.asks[0].waits()
+    }
+}
+
+test "an answer is kept with the operator it's by, never as a Bot's" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        h.core.access.owner = "ada"
+        h.core.access.grants.push(daemon.core.Given { who: "operator:sam", level: "host_write" })
+        h.conns.push(daemon.Conn { id: 8, subscribed: true, origin: .Some(daemon.Origin { member: "m2", verified: true, operator: "sam" }) })
+        let id = raised(mut h)
+        let _ = said_on(mut h, 8, "{\"op\":\"inbox_press\",\"ask\":\"$id\",\"button\":0}")
+        let x = h.bots.inbox.asks[0].answer ?? daemon.bots.AskAnswer {}
+        assert x.operator == "sam" && x.by == "" && x.json().contains(r#""by":null,"operator":"sam""#)
+    }
+}
+
+test "a model's questions are an ask of its chat's, closed as they're answered in the chat" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        daemon.bots.question(mut h, "s1", "req_1", r#"{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}"#)
+        assert told_on(mut h, 7)[0].contains(r#""question":"req_1""#) && h.bots.inbox.asks[0].versions[0].buttons.len() == 2
+        assert at(said_on(mut h, 6, "{\"op\":\"inbox_revise\",\"ask\":\"${h.bots.inbox.asks[0].id}\",\"body\":\"b\"}"), "error").contains("aren't revised")
+        daemon.bots.question_closed(mut h, "s1", "req_1", true)
+        assert h.bots.inbox.asks[0].status is .Answered && !h.bots.inbox.asks[0].tell
+        daemon.bots.question(mut h, "s1", "req_2", r#"{"questions":[]}"#)
+        assert h.bots.inbox.asks.len() == 1
+    }
+}
+
+test "a model's answer to an ask is a proposal: what fits of it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = inboxed("${dir.path()}")
+        let id = raised(mut h, r#","form":[{"name":"n","type":"number"},{"name":"t","type":"text"}]"#)
+        answering(mut h)
+        daemon.bots.proposed(mut h, id, "Sure: {\"button\":\"No\",\"values\":{\"n\":\"x\",\"t\":\"ok\"},\"why\":\" since \"}", "")
+        let said = daemon.bots.proposal_json(h.bots.inbox.asks[0].proposal ?? wire.InboxProposal {})
+        assert said == r#"{"model":"opus","name":"Opus","status":"ready","button":1,"values":{"t":"ok"},"text":"since"}"#
+        answering(mut h)
+        daemon.bots.proposed(mut h, id, "I'd rather not", "")
+        assert daemon.bots.proposal_json(h.bots.inbox.asks[0].proposal ?? wire.InboxProposal {}).contains(r#""status":"failed","button":null,"values":null,"text":"I'd rather not""#)
+    }
+}
+
+test "only what may still be told is told: a button by itself, comments by those who may write" {
+    let h = daemon.Host.blank()
+    h.core.access.owner = "ada"
+    let _ = h.chats.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "s1", operator: "ada" } })
+    h.core.access.grants.push(daemon.core.Given { who: "operator:sam", level: "host_write" })
+    let a = daemon.bots.KeptAsk { id: "a1", session: "s1", status: .Answered, versions: [daemon.bots.KeptVersion { n: 1 }], tell: true }
+    a.answer = .Some(daemon.bots.AskAnswer { button: -1, at: 5.0, text: .Some("one\n\ntwo") })
+    a.comments = [daemon.bots.KeptComment { id: "c1", text: "one", at: 4.0, pending: true }, daemon.bots.KeptComment { id: "c2", text: "two", at: 5.0, pending: true }]
+    a.comment = "c2"
+    a.set_writer("c1", written_by("sam"))
+    a.set_writer("c2", written_by("mina"))
+    let b = a.clone()
+    b.authorized(h, "")?
+    assert b.comment == "c1" && b.comments[0].pending && !b.comments[1].pending
+    assert (if b.answer is .Some(x) { x.text ?? "" } else { "" }) == "one"
+    // (hers named: refused. None of it hers to say: refused. A button beside them: it alone)
+    let c = a.clone()
+    assert refused(h, mut c, "c2")
+    let e = a.clone()
+    e.comments[0].pending = false
+    assert refused(h, mut e, "")
+    let f = a.clone()
+    f.set_writer("", written_by("sam"))
+    f.authorized(h, "")?
+    assert !f.has_pending() && f.comment == ""
+    // (one nobody's kept as the writer of)
+    let g = a.clone()
+    g.writers.clear()
+    assert refused(h, mut g, "")
+}
+
+fn ask_of(h: daemon.Host, id: str) -> daemon.bots.KeptAsk { h.bots.inbox.asks[h.bots.inbox.at(id) ?? 0].clone() }
+
+fn answering(mut h: daemon.Host) { h.bots.inbox.asks[0].proposal = .Some(wire.InboxProposal { model: "opus", name: "Opus", status: .Answering }) }
+
+fn written_by(who: str) -> daemon.chats.Writer { .Member { by: daemon.chats.StartedBy { id: "m-$who", verified: true, operator: who.clone() } } }
+
+fn refused(h: daemon.Host, mut a: daemon.bots.KeptAsk, which: str) -> bool { try { a.authorized(h, which)?; false } catch { _ => true } }

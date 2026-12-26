@@ -1,0 +1,133 @@
+/// What the chats a run started have to tell its Bot, each given it as a message of theirs once it's idle; and what listings
+/// say of a Bot's tasks.
+namespace daemon.bots
+
+/// A chat with something still to tell its Bot: which of what it's said is being told, since when, when it's tried next, and
+/// what's been said of that in the run's log.
+pub struct Telling { chat: str, what: str = "", since: u64 = 0, next: u64 = 0, said_error: bool = false, said_busy: bool = false }
+
+/// What a chat a task's run started has still to tell (its meta's `task_run`).
+fn pending_of(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if t == "" { return out }
+    let it = daemon.list_at(daemon.cursor(t), "pending")
+    while daemon.next_of(mut it) is .Some(x) { out.push(daemon.raw_of(x)) }
+    out
+}
+
+/// A chat a run started, at a turn's end: its Bot's to be told, as a message from it. `over`: finished, stopped or failed.
+pub fn chat_over(mut h: daemon.Host, chat: str, said: str, over: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { return }
+    let t = h.chats.all[i].meta.task_run.clone()
+    if t == "" { return }
+    let c = daemon.cursor(t)
+    let (bot, run) = (daemon.text_at(c, "bot"), daemon.text_at(c, "run"))
+    if daemon.flag_at(c, "ended") || daemon.flag_at(c, "told") || bot == "" || !h.chats.has(bot) { return }
+    let text = mask_text(daemon.trimmed(said).to_owned(), secrets_of(h, bot, run))
+    if text == "" { text = words.tasks.agent_said_nothing() }
+    let how = if one_of(over, ["finished", "stopped", "failed"]) { over.clone() } else { "failed" }
+    log_put(mut h, bot, run, LogLine { kind: "agent", text: text.clone(), session: chat.clone(), over: how.clone(), error: how != "finished" })
+    let f = daemon.Fields.new()
+    f.text("id", daemon.new_id())
+    f.text("text", text)
+    f.text("over", how)
+    let pending = pending_of(t)
+    pending.push(f.finish())
+    let next = daemon.set_field(t, "pending", listed(pending))
+    if how == "finished" { next = daemon.set_field(next, "ended", "true") }
+    h.chats.all[i].meta.task_run = next
+    daemon.chats.save(mut h, chat)
+    if !h.bots.tasks.telling.any(|x| x.chat == chat) { h.bots.tasks.telling.push(Telling { chat: chat.clone() }) }
+    tell_bots(mut h)
+}
+
+/// What was still to be told as the host last stopped.
+fn untold_chats(mut h: daemon.Host) {
+    for i in h.chats.each() { if pending_of(h.chats.all[i].meta.task_run).len() > 0 { let chat = h.chats.all[i].meta.id.clone(); h.bots.tasks.telling.push(Telling { chat }) } }
+}
+
+/// What chats have to tell their Bots, told those that are idle with no ask of a task's before it, oldest first.
+fn tell_bots(mut h: daemon.Host) needs { daemon.Here } {
+    for chat in [x.chat.clone() for x in h.bots.tasks.telling] {
+        let .Some(k) = h.bots.tasks.telling.find_index(|x| x.chat == chat) else { continue }
+        if !tell_bot(mut h, k) { h.bots.tasks.telling.retain(|x| x.chat != chat) }
+    }
+}
+
+/// One's next thing told, if it can be now. False: it has nothing more to tell.
+fn tell_bot(mut h: daemon.Host, k: u64) -> bool needs { daemon.Here } {
+    let chat = h.bots.tasks.telling[k].chat.clone()
+    let .Some(i) = h.chats.at(chat) else { return false }
+    if h.chats.all[i].deleting is .Some(_) { return false }
+    let t = h.chats.all[i].meta.task_run.clone()
+    let pending = pending_of(t)
+    if pending.len() == 0 { return false }
+    let c = daemon.cursor(t)
+    let (bot, run) = (daemon.text_at(c, "bot"), daemon.text_at(c, "run"))
+    let gone = if h.chats.at(bot) is .Some(b) { h.chats.all[b].deleting is .Some(_) } else { true }
+    if gone {
+        h.chats.all[i].meta.task_run = daemon.without_field(t, "pending")
+        daemon.chats.save(mut h, chat)
+        return false
+    }
+    let one = daemon.cursor(pending[0])
+    let id = daemon.text_at(one, "id")
+    if h.bots.tasks.telling[k].what != id { h.bots.tasks.telling[k] = Telling { chat: chat.clone(), what: id.clone(), since: h.mono } }
+    if h.mono < h.bots.tasks.telling[k].next || h.bots.tasks.asks.any(|a| a.chat == bot && a.at != .Behind) { return true }
+    let title = h.chats.all[i].title() ?? ""
+    let name = bot_name(h, bot)
+    if name == "" { name = "Bot" }
+    let b = h.chats.at(bot) ?? 0
+    if h.chats.all[b].busy || h.chats.all[b].meta.archived {
+        if h.mono - h.bots.tasks.telling[k].since > BUSY_SAID_MS && !h.bots.tasks.telling[k].said_busy {
+            h.bots.tasks.telling[k].said_busy = true
+            log_put(mut h, bot, run, LogLine { kind: "status", text: words.tasks.agent_waiting(name, title) })
+        }
+        return true
+    }
+    let sender = own_sender(h, "subagent", title, [("session", chat.clone()), ("bot", bot.clone()), ("task", daemon.text_at(c, "task")), ("task_name", daemon.text_at(c, "name")), ("run", run.clone()),
+        ("operator", h.chats.all[i].meta.operator.clone()), ("over", daemon.text_at(one, "over"))])
+    if daemon.chats.look_first(mut h, bot, .Tick { part: .Bots, tag: "looked tell" }) { return true }
+    let why = daemon.chats.take(mut h, bot, id, daemon.quoted(daemon.text_at(one, "text")), sender)
+    if why != "" {
+        std.sys.Stdio.eprintln("baude-server: telling ${bot} what ${chat} said: ${why}")
+        h.bots.tasks.telling[k].next = h.mono + RETELL_MS
+        if !h.bots.tasks.telling[k].said_error { h.bots.tasks.telling[k].said_error = true; log_put(mut h, bot, run, LogLine { kind: "status", text: words.tasks.agent_not_told(name, title, why) }) }
+        return true
+    }
+    let left = [pending[j].clone() for j in 1..pending.len()]
+    h.chats.all[i].meta.task_run = if left.len() == 0 { daemon.without_field(t, "pending") } else { daemon.set_field(t, "pending", listed(left)) }
+    daemon.chats.save(mut h, chat)
+    left.len() > 0
+}
+
+// ---- what a listing says of them
+
+/// A Bot's runs going and the messages its tasks' asks went to it as: the listing's `task_runs` and `task_asks`, JSON.
+pub fn tasks_listed(h: daemon.Host, chat: str) -> (str, str) {
+    let going: Vec<(f64, str)> = []
+    for g in h.bots.tasks.going {
+        if g.chat != chat { continue }
+        let f = daemon.Fields.new()
+        f.text("run", g.run)
+        f.text("task", g.task.id)
+        f.text("name", g.task.name)
+        f.num("started", g.started)
+        f.flag("asking", g.asking > 0)
+        going.push((g.started, f.finish()))
+    }
+    going.sort_by(|a, b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
+    (listed([x.1.clone() for x in going]), daemon.quoted_all([a.said.clone() for a in h.bots.tasks.asks if a.chat == chat && a.live && a.said != ""]))
+}
+
+/// The run a chat was started by, for its listing's `task_run`: "null" for any other.
+pub fn task_run_of(m: daemon.chats.Meta) -> str {
+    if m.task_run == "" { return "null" }
+    let c = daemon.cursor(m.task_run)
+    let f = daemon.Fields.new()
+    f.text("bot", daemon.text_at(c, "bot"))
+    f.text("task", daemon.text_at(c, "task"))
+    f.text("run", daemon.text_at(c, "run"))
+    if daemon.opt_text(c, "name") is .Some(n) { f.text("name", n) }
+    f.finish()
+}

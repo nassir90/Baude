@@ -1,0 +1,467 @@
+/// Which part answers what: every request the wire has goes to one part, and what a part asked for comes back to it.
+namespace daemon
+
+/// The part that answers a request. (No other arm: one added to the wire doesn't build here till it has a part, nor in
+/// `needs` till it has a level.)
+pub fn part_of(op: Op) -> Part {
+    match op {
+        .Access | .AccessExplain | .AccessSet | .HealthSeen | .Hello | .OperatorPicture | .OperatorSet | .Ping | .PresenceSet |
+            .Quit | .Restart | .RestartStatus | .Subscribe | .Update => .Core
+        .AgentPolicySet | .AgentProfiles | .AlwaysAllow | .Archive | .Attach | .AttachFile | .ChatSize | .Circumvent | .Delete | .Detach |
+            .DraftSave | .Held | .Input | .Nest | .Peek | .Persist | .Queue | .Rename | .ResumeCancel | .Rotate |
+            .SearchChats | .Seen | .Senders | .SetCwd | .Start | .Stop | .Subagents | .Transcript | .TrustFolder | .Unarchive |
+            .WaitsOn => .Chats
+        .Files | .ModelSetup => .Codex
+        .Accounts | .Decide | .Deciders | .Deps | .EndpointAdd | .EndpointRemove | .Infer | .Login | .LoginCode | .Telemetry |
+            .TelemetryRead | .TelemetrySet | .ThemeFile | .ThemeRemove | .ThemeSave | .Themes | .UsageAlertDismiss => .Accounts
+        .Activate | .Agent | .Close | .Deactivate | .In | .Join | .Kill | .Link | .Mcp | .McpClose | .McpLine | .McpRelay |
+            .OperatorClaim | .OperatorInvite | .OperatorJoin | .Relay | .Unlink => .Mesh
+        .AnswerTask | .Autofix | .BookmarkAdd | .Bookmarks | .Bot | .BotDocs | .BotPicture | .EditAdopt | .EditDecide |
+            .EditPropose | .EditRevise | .EditWithdraw | .Edits | .Feedback | .Fixes | .Inbox | .InboxDismiss | .InboxPicture |
+            .InboxPress | .InboxRaise | .InboxRemove | .InboxRevise | .InboxRoute | .InboxSay | .InboxSendNow | .InboxThreadReply |
+            .InboxWait | .InboxWithdraw | .Memory | .Notes | .RunTask | .Task | .TaskAsk | .TaskBind | .TaskChoices | .TaskOutput |
+            .TaskReport | .TaskRun | .TaskStop | .Tasks => .Bots
+        .Catalogue | .Databases | .Docker | .DockerFollow | .Git | .Kube | .KubeFollow | .ListDir | .ReadFile | .SignalNames | .Terminal |
+            .TerminalClose | .TerminalIn | .TerminalResize | .Terminals => .Machine
+        .BrowserOpen | .Emission | .EmissionAnswer | .EmissionServe | .EmissionWatch | .EmissionWatchSay | .McpCall | .McpServers |
+            .Multiplex | .VoiceCall | .VoiceSettings | .VoiceSpeak => .Tools
+    }
+}
+
+/// Every part's start, in the order they lean on each other.
+pub fn start(mut h: Host) needs { Starting } {
+    daemon.mesh.pinned(mut h)
+    daemon.core.start(mut h)
+    daemon.chats.start(mut h)
+    daemon.codex.start(mut h)
+    daemon.accounts.start(mut h)
+    daemon.mesh.start(mut h)
+    daemon.bots.start(mut h)
+    daemon.machine.start(mut h)
+    daemon.tools.start(mut h)
+}
+
+/// A line said by a connection. False: it isn't one a client of ours would say (not an object), and the connection ends.
+pub fn heard(mut h: Host, conn: u64, line: str) -> bool needs { Here } {
+    if blank(line) { return true }
+    let c = std.json.Cursor.new(line)
+    if !(try { c.kind()? } catch { _ => .Null } is .Object) { return false }
+    let who = Who { conn, req: raw_req(c) }
+    let op = op_of(c)
+    if op == "ping" { return true }
+    daemon.accounts.asking(mut h, conn, op, who.req, c)
+    if daemon.schema.not_a_request(line) is .Some(not) {
+        match not {
+            .UnknownOp(said) => h.refuse(who, "unsupported_operation", "unsupported operation", said)
+            .Invalid(said) => h.refuse(who, "invalid_data_type", "invalid data type", said)
+        }
+        return true
+    }
+    if h.stopped { return true }
+    let .Some(asked) = Op.of(op) else { h.no_op(who, op); return true }
+    let m = Message { op: op.clone(), line: line.clone() }
+    let began = std.sys.Clock.now()
+    if let_in(mut h, who, asked, m) { on(mut h, part_of(asked), who, m) }
+    daemon.accounts.count_op(mut h, op, (std.sys.Clock.now() - began).to_f64() / 1000000000.0)
+    true
+}
+
+/// A line from a connection a part serves itself (`h.serve`).
+pub fn Host.given(mut h: Host, conn: u64, line: str) needs { Here } { let _ = heard(mut h, conn, line) }
+
+/// It's known, but nothing here does it now.
+pub fn Host.no_op(mut h: Host, who: Who, op: str) {
+    h.refuse(who, "unsupported_operation", "unsupported operation", "no op ${op} here")
+}
+
+fn blank(line: str) -> bool {
+    for i in 0..line.len {
+        let b = line.byte(i)
+        if b != ' ' && b != '\t' && b != '\r' { return false }
+    }
+    true
+}
+
+fn op_of(c: std.json.Cursor) -> str { try { c.str_or("op", "")? } catch { _ => "" } }
+
+/// A request's number as it was written: "null" for none, or one that isn't a number.
+fn raw_req(c: std.json.Cursor) -> str {
+    let .Some(at) = try { c.opt_field("req")? } catch { _ => .None } else { return "null" }
+    if !(try { at.kind()? } catch { _ => .Null } is .Number) { return "null" }
+    try { std.text.from_utf8_slice(at.raw()?)?.clone() } catch { _ => "null" }
+}
+
+fn flag(m: Message, key: str) -> bool { try { m.at().bool_or(key, false)? } catch { _ => false } }
+fn said(m: Message, key: str) -> str { try { m.at().str_or(key, "")? } catch { _ => "" } }
+
+/// What a request's asker must be allowed before any part sees it.
+pub enum Need {
+    /// To be this machine's own user at an app here: nobody through the mesh, and no chat's tools.
+    Here,
+    /// That, or a chat's tools here: a connection that came through the mesh would go on from here as this machine.
+    Local,
+    /// A level on this host.
+    Host { level: daemon.core.Level },
+    /// To do this with that chat, by the host's level or a share of it.
+    Chat { id: str, reach: daemon.core.Reach },
+    /// That chat's its own: no share is enough.
+    Owner { id: str },
+}
+
+/// All a request needs: `.None` for one its own part judges, by what it's about (an Inbox ask's chat, a run's own
+/// connection). That part must. None at all (`[]`): anyone proven, answered with only what they may see.
+pub fn needs(op: Op, m: Message) -> Option<Vec<Need>> {
+    let what = said(m, "what")
+    let one: Need = match op {
+        .Hello | .Ping | .Subscribe | .OperatorPicture | .PresenceSet => return .Some([])
+        .In | .Close | .Kill | .Mcp | .McpClose | .McpRelay | .McpLine | .TaskAsk | .TaskReport | .TaskOutput | .SearchChats | .AccessSet |
+        .Inbox | .InboxPicture | .InboxPress | .InboxRoute | .InboxSay | .InboxDismiss | .InboxSendNow | .InboxRemove | .InboxRaise |
+        .InboxRevise | .InboxWithdraw | .InboxWait | .InboxThreadReply => return .None
+
+        .Relay | .Join => .Local
+        .OperatorSet | .OperatorJoin => .Here
+        .OperatorClaim => if has(m, "card") { host(.HostWrite) } else { .Here }
+        .OperatorInvite => host(.HostWrite)
+        // (a chat's: one its asker can't see is answered as one there isn't, where it's answered)
+        .Access | .AccessExplain => if has(m, "session") { return .None } else { host(.BaudeRead) }
+        .AgentProfiles => host(if has(m, "set") || has(m, "remove") { .HostWrite } else { .BaudeRead })
+
+        // The host itself
+        .Activate | .Deactivate | .Link | .Unlink | .Quit | .Restart | .Update | .Feedback | .HealthSeen | .UsageAlertDismiss | .TelemetrySet |
+        .ThemeSave | .ThemeRemove => host(.HostWrite)
+        // (telemetry from somebody below Host Write is answered as kept, and isn't: its part's)
+        .RestartStatus | .Deps | .Themes | .ThemeFile | .Telemetry => host(.BaudeRead)
+        .TelemetryRead => host(if only_usage(m) { .BaudeRead } else { .HostRead })
+        .Fixes => host(if what == "list" || what == "shot" { .BaudeRead } else { .HostWrite })
+
+        // Accounts, models and voice. (A key may name any of the host's environment variables, sent to the URL given; MCP
+        // servers are commands run here.)
+        .Accounts => host(if what == "list" || what == "usage" { .BaudeRead } else { .HostWrite })
+        .Login | .LoginCode | .EndpointAdd | .EndpointRemove | .ModelSetup | .McpServers | .McpCall => host(.HostWrite)
+        .Deciders => host(if what == "add" || what == "remove" || what == "test" { .HostWrite } else { .BaudeRead })
+        .Decide | .Infer | .Agent | .VoiceCall | .VoiceSpeak => host(.BaudeWrite)
+        .VoiceSettings => host(if has(m, "voice") { .HostWrite } else { .BaudeRead })
+
+        // Files, Git, clusters, containers and databases. (A fetch writes, with the host's credentials.)
+        .Files | .ListDir | .ReadFile | .SignalNames | .Catalogue | .Databases | .KubeFollow | .DockerFollow => host(.HostRead)
+        .Git => host(if flag(m, "fetch") { .HostWrite } else { .HostRead })
+        .TrustFolder => host(.HostWrite)
+        .Kube => host(if what == "exec" || what == "delete" || what == "apply" { .HostWrite } else { .HostRead })
+        .Docker => host(if what == "exec" || what == "start" || what == "stop" || what == "restart" || what == "remove" { .HostWrite } else { .HostRead })
+        .Terminal | .TerminalIn | .TerminalResize | .TerminalClose | .Terminals | .Multiplex => host(.HostWrite)
+
+        // Browsers: a page is taken to the host's own files too, and answers a file picker with them
+        .EmissionWatch => host(if flag(m, "default") { .HostWrite } else { .BaudeRead })
+        .EmissionWatchSay => host(.BaudeRead)
+        .Emission | .EmissionServe | .EmissionAnswer | .BrowserOpen => host(.HostWrite)
+
+        // Chats
+        .Start => return .Some(to_start(m))
+        // (a permission it asked for is answered no, too)
+        .Circumvent => return .Some([host(.BaudeWrite), chat(m, .Write)])
+        .Attach => {
+            let all: Vec<Need> = [chat(m, if flag(m, "app_tools") { .Write } else { .Read })]
+            if holds_any(m, "env") || holds_any(m, "always_allow") { all.push(host(.HostWrite)) }
+            return .Some(all)
+        }
+        .Detach | .Transcript | .Subagents | .Senders | .Peek | .ChatSize | .BotPicture | .Bookmarks | .Seen => chat(m, .Read)
+        .Input => if rewinds(m) { .Owner { id: said(m, "session") } } else { chat(m, .Write) }
+        // (an Inbox ask's is judged with the ask)
+        .DraftSave => if said(m, "ask") != "" { return .None } else { chat(m, .Write) }
+        .Stop | .Rename | .Archive | .Unarchive | .Held | .Queue | .WaitsOn | .ResumeCancel | .Persist | .Nest | .BookmarkAdd | .Rotate | .AttachFile => chat(m, .Write)
+        .Delete | .SetCwd => .Owner { id: said(m, "session") }
+        .AlwaysAllow | .AgentPolicySet => host(.HostWrite)
+        .Autofix => chat(m, if has(m, "on") { .Write } else { .Read })
+
+        // Bots, their docs and tasks. (A task's a script, run as the host's user.)
+        .Bot => if has(m, "bot") { host(.HostWrite) } else { chat(m, .Write) }
+        .BotDocs => { let does = said(m, "action"); docs(m, does == "write" || does == "review") }
+        .Memory => docs(m, has(m, "text") || has(m, "seen"))
+        .Notes => host(if said(m, "action") == "write" { .HostWrite } else { .HostRead })
+        .Edits | .TaskChoices => host(.HostRead)
+        .EditPropose | .EditRevise | .EditWithdraw => host(.BaudeWrite)
+        .EditDecide | .EditAdopt | .RunTask | .TaskBind => host(.HostWrite)
+        .Tasks => if has(m, "set") { host(.HostWrite) } else { chat(m, if has(m, "delete") { .Write } else { .Read }) }
+        .Task | .TaskRun => chat(m, .Read)
+        .TaskStop | .AnswerTask => chat(m, .Write)
+    }
+    .Some([one])
+}
+
+/// A new chat. A copy that only answers questions needs no more than a share of what it's a copy of: the chats' part gives it
+/// no tools. An environment, a browser's profile, a Bot or a chat of the program's own taken up reach the machine itself.
+fn to_start(m: Message) -> Vec<Need> {
+    let of = said(m, "fork_from")
+    if holds_any(m, "env") || has(m, "browser_profile") || has(m, "adopt") || has(m, "bot") { return [host(.HostWrite)] }
+    if of == "" { return [host(.BaudeWrite)] }
+    if flag(m, "ephemeral") { [.Chat { id: of, reach: .Ask }] } else { [host(.BaudeWrite), .Chat { id: of, reach: .Read }] }
+}
+
+/// A message to its agent that takes the conversation back to before something was said.
+fn rewinds(m: Message) -> bool {
+    daemon.js.deep(m.value(), "msg.request.subtype") is .Some(s) && s.as_str() == .Some("rewind_conversation")
+}
+
+fn only_usage(m: Message) -> bool {
+    let v = m.value()
+    if v.get_view("what") is .Some(w) { w.len() == 1 && w.at_view(0) is .Some(x) && x.as_str() == .Some("usage") } else { false }
+}
+
+/// The docs all Bots share are the host's, a Bot's its chat's.
+fn docs(m: Message, write: bool) -> Need {
+    if said(m, "session") == "shared" { host(if write { .HostWrite } else { .BaudeRead }) } else { chat(m, if write { .Write } else { .Read }) }
+}
+
+fn host(l: daemon.core.Level) -> Need { .Host { level: l } }
+fn chat(m: Message, r: daemon.core.Reach) -> Need { .Chat { id: said(m, "session"), reach: r } }
+
+fn has(m: Message, key: str) -> bool {
+    let .Some(at) = try { m.at().opt_field(key)? } catch { _ => .None } else { return false }
+    !(try { at.kind()? } catch { _ => .Null } is .Null)
+}
+/// A list or a map with something in it.
+fn holds_any(m: Message, key: str) -> bool { if m.value().get_view(key) is .Some(v) { v.len() > 0 } else { false } }
+
+/// Whether it may be done; one it may not has been told.
+fn let_in(mut h: Host, who: Who, op: Op, m: Message) -> bool needs { Here } {
+    let .Some(c) = h.conn(who.conn) else { return false }
+    // (this machine's own user, who has a shell here)
+    let .Some(o) = c.origin else { return true }
+    if !o.verified { h.denied(who, .BaudeRead); return false }
+    let tools = o.chat != ""
+    let .Some(all) = needs(op, m) else { return true }
+    // (a chat there isn't is said to be gone whoever asks, as it's found before what they may do with it)
+    let of = match op { .AlwaysAllow | .AgentPolicySet | .Bot | .Tasks => said(m, "session"), _ => "" }
+    for need in all {
+        let short: Option<daemon.core.Level> = match need {
+            .Here => .Some(.HostWrite)
+            .Local => if tools { .None } else { .Some(.HostWrite) }
+            .Host(level) => if h.level(who.conn).has(level) { .None } else { .Some(level) }
+            .Chat { id, reach } => {
+                if h.reach(who.conn, id).has(reach) { .None } else { of = id.clone(); .Some(if reach == .Write { .BaudeWrite } else { .BaudeRead }) }
+            }
+            .Owner(id) => if h.owns(who.conn, id) { .None } else { of = id.clone(); .Some(.HostWrite) }
+        }
+        if short is .Some(level) {
+            if of == "" { h.denied(who, level) } else if h.chats.has(of) { h.denied_chat(who, level, of) } else { h.fail(who, "no session $of") }
+            return false
+        }
+    }
+    // (a folder with this host's keys in it: with them, anybody could become somebody else)
+    if !h.level(who.conn).has(.HostWrite) {
+        // (one not from the root is refused as that, where it's answered)
+        let asks_path = match op { .ListDir | .ReadFile => true, _ => false }
+        let paths: Vec<str> = match op { .Git => ["cwd", "repo"], .SignalNames | .Catalogue => ["cwd"], .ListDir | .ReadFile => ["path"], _ => [] }
+        // (where they really are is looked at by a job: it's done, or denied, after that)
+        let asked = [said(m, p) for p in paths if said(m, p) != "" && !(asks_path && !daemon.expand(said(m, p)).starts_with("/"))]
+        if asked.len() > 0 { let _ = h.job("paths", .Core { work: .Paths { who: who.clone(), line: m.line.clone(), dir: h.dir.clone(), home: h.home.clone(), paths: asked } }); return false }
+    }
+    true
+}
+
+/// The folders a request names have been looked at: it's done, unless they're where this host's keys are.
+pub fn paths_looked(mut h: Host, who: Who, line: str, secret: bool) needs { Here } {
+    if secret { return h.denied(who, .HostWrite) }
+    let name = op_of(std.json.Cursor.new(line))
+    if h.stopped || h.conn(who.conn) is .None { return }
+    if Op.of(name) is .Some(op) { on(mut h, part_of(op), who, Message { op: name, line: line.clone() }) }
+}
+
+/// A request to the part that answers it.
+fn on(mut h: Host, part: Part, who: Who, m: Message) needs { Here } {
+    // (an Inbox ask's draft is the Inbox's, a chat's is the chat's)
+    if m.op == "draft_save" && said(m, "ask") != "" { return daemon.bots.on(mut h, who, m) }
+    match part {
+        .Core => daemon.core.on(mut h, who, m)
+        .Chats => daemon.chats.on(mut h, who, m)
+        .Codex => daemon.codex.on(mut h, who, m)
+        .Accounts => daemon.accounts.on(mut h, who, m)
+        .Mesh => daemon.mesh.on(mut h, who, m)
+        .Bots => daemon.bots.on(mut h, who, m)
+        .Machine => daemon.machine.on(mut h, who, m)
+        .Tools => daemon.tools.on(mut h, who, m)
+    }
+}
+
+/// What a stream of a part's says, to the part.
+pub fn child(mut h: Host, part: Part, id: u64, tag: str, move ev: Ev) needs { Here } {
+    match part {
+        .Core => daemon.core.child(mut h, id, tag, move ev)
+        .Chats => daemon.chats.child(mut h, id, tag, move ev)
+        .Codex => daemon.codex.child(mut h, id, tag, move ev)
+        .Accounts => daemon.accounts.child(mut h, id, tag, move ev)
+        .Mesh => daemon.mesh.child(mut h, id, tag, move ev)
+        .Bots => daemon.bots.child(mut h, id, tag, move ev)
+        .Machine => daemon.machine.child(mut h, id, tag, move ev)
+        .Tools => daemon.tools.child(mut h, id, tag, move ev)
+    }
+}
+
+/// A timer of a part's.
+pub fn tick(mut h: Host, part: Part, tag: str) needs { Here } {
+    match part {
+        .Core => daemon.core.tick(mut h, tag)
+        .Chats => daemon.chats.tick(mut h, tag)
+        .Codex => daemon.codex.tick(mut h, tag)
+        .Accounts => daemon.accounts.tick(mut h, tag)
+        .Mesh => daemon.mesh.tick(mut h, tag)
+        .Bots => daemon.bots.tick(mut h, tag)
+        .Machine => daemon.machine.tick(mut h, tag)
+        .Tools => daemon.tools.tick(mut h, tag)
+    }
+}
+
+/// A program's whole output, or an HTTP answer: `Done<T>` of whichever part asked.
+pub enum Came {
+    Ran { ran: Ran },
+    HttpHead { answer: Answer },
+    HttpPart { bytes: Vec<u8> },
+    Http { answer: Answer },
+}
+
+fn done_of<T>(move c: Came) -> Done<T> {
+    match move c {
+        .Ran(ran) => .Ran { ran: move ran }
+        .HttpHead(answer) => .HttpHead { answer: move answer }
+        .HttpPart(bytes) => .HttpPart { bytes: move bytes }
+        .Http(answer) => .Http { answer: move answer }
+    }
+}
+
+pub fn came(mut h: Host, part: Part, tag: str, move c: Came) needs { Here } {
+    match part {
+        .Core => daemon.core.done(mut h, tag, done_of<daemon.core.Got>(move c))
+        .Chats => daemon.chats.done(mut h, tag, done_of<daemon.chats.Got>(move c))
+        .Codex => daemon.codex.done(mut h, tag, done_of<daemon.codex.Got>(move c))
+        .Accounts => daemon.accounts.done(mut h, tag, done_of<daemon.accounts.Got>(move c))
+        .Mesh => daemon.mesh.done(mut h, tag, done_of<daemon.mesh.Got>(move c))
+        .Bots => daemon.bots.done(mut h, tag, done_of<daemon.bots.Got>(move c))
+        .Machine => daemon.machine.done(mut h, tag, done_of<daemon.machine.Got>(move c))
+        .Tools => daemon.tools.done(mut h, tag, done_of<daemon.tools.Got>(move c))
+    }
+}
+
+/// A job's work, on another thread.
+pub fn work(move w: Work) -> Got needs { Away, std.tasks.Tasks } {
+    match move w {
+        .Core(work) => .Core { got: daemon.core.work(move work) }
+        .Chats(work) => .Chats { got: daemon.chats.work(move work) }
+        .Codex(work) => .Codex { got: daemon.codex.work(move work) }
+        .Accounts(work) => .Accounts { got: daemon.accounts.work(move work) }
+        .Mesh(work) => .Mesh { got: daemon.mesh.work(move work) }
+        .Bots(work) => .Bots { got: daemon.bots.work(move work) }
+        .Machine(work) => .Machine { got: daemon.machine.work(move work) }
+        .Tools(work) => .Tools { got: daemon.tools.work(move work) }
+    }
+}
+
+/// What came of it, to the part that asked.
+pub fn got(mut h: Host, tag: str, move g: Got) needs { Here } {
+    match move g {
+        .Core(got) => daemon.core.done(mut h, tag, .Job { got: move got })
+        .Chats(got) => daemon.chats.done(mut h, tag, .Job { got: move got })
+        .Codex(got) => daemon.codex.done(mut h, tag, .Job { got: move got })
+        .Accounts(got) => daemon.accounts.done(mut h, tag, .Job { got: move got })
+        .Mesh(got) => daemon.mesh.done(mut h, tag, .Job { got: move got })
+        .Bots(got) => daemon.bots.done(mut h, tag, .Job { got: move got })
+        .Machine(got) => daemon.machine.done(mut h, tag, .Job { got: move got })
+        .Tools(got) => daemon.tools.done(mut h, tag, .Job { got: move got })
+    }
+}
+
+/// Something a part promised couldn't be written, by its number: it puts back what it had.
+pub fn unkept(mut h: Host, n: u64) needs { Here } {
+    daemon.core.unkept(mut h, n)
+    daemon.chats.unkept(mut h, n)
+    daemon.bots.unkept(mut h, n)
+}
+
+/// A connection's gone: each part lets go of what it kept for it.
+fn gone(mut h: Host, conn: u64) {
+    daemon.core.gone(mut h, conn)
+    daemon.chats.gone(mut h, conn)
+    daemon.codex.gone(mut h, conn)
+    daemon.accounts.gone(mut h, conn)
+    daemon.mesh.gone(mut h, conn)
+    daemon.bots.gone(mut h, conn)
+    daemon.machine.gone(mut h, conn)
+    daemon.tools.gone(mut h, conn)
+}
+
+/// Every part's look, twice a second.
+pub fn look(mut h: Host) needs { Here } {
+    let at = std.sys.Clock.now().to_i64()
+    daemon.core.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "core.look", at)
+    daemon.chats.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "chats.look", at)
+    daemon.codex.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "codex.look", at)
+    daemon.accounts.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "accounts.look", at)
+    daemon.mesh.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "mesh.look", at)
+    daemon.bots.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "bots.look", at)
+    daemon.machine.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "machine.look", at)
+    daemon.tools.look(mut h)
+    at = daemon.accounts.count_turn(mut h, "tools.look", at)
+}
+
+/// A part, as it's named in what the host tells of itself.
+fn part_name(p: Part) -> str { match p { .Core => "core", .Chats => "chats", .Codex => "codex", .Accounts => "accounts", .Mesh => "mesh", .Bots => "bots", .Machine => "machine", .Tools => "tools" } }
+
+fn whose(g: Got) -> Part {
+    match g { .Core(_) => .Core, .Chats(_) => .Chats, .Codex(_) => .Codex, .Accounts(_) => .Accounts, .Mesh(_) => .Mesh, .Bots(_) => .Bots, .Machine(_) => .Machine, .Tools(_) => .Tools }
+}
+
+/// All that Info has, each part's in its turn.
+pub fn info(h: Host) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for x in move daemon.core.info(h) { out.push(move x) }
+    for x in move daemon.chats.info(h) { out.push(move x) }
+    for x in move daemon.codex.info(h) { out.push(move x) }
+    for x in move daemon.accounts.info(h) { out.push(move x) }
+    for x in move daemon.mesh.info(h) { out.push(move x) }
+    for x in move daemon.bots.info(h) { out.push(move x) }
+    for x in move daemon.machine.info(h) { out.push(move x) }
+    for x in move daemon.tools.info(h) { out.push(move x) }
+    out
+}
+
+/// What a restart would cut short.
+pub fn blockers(h: Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in move daemon.core.blockers(h) { out.push(move x) }
+    for x in move daemon.chats.blockers(h) { out.push(move x) }
+    for x in move daemon.codex.blockers(h) { out.push(move x) }
+    for x in move daemon.accounts.blockers(h) { out.push(move x) }
+    for x in move daemon.mesh.blockers(h) { out.push(move x) }
+    for x in move daemon.bots.blockers(h) { out.push(move x) }
+    for x in move daemon.machine.blockers(h) { out.push(move x) }
+    for x in move daemon.tools.blockers(h) { out.push(move x) }
+    out
+}
+
+pub fn keeps(h: Host) -> bool {
+    daemon.core.keeps(h) ||
+        daemon.chats.keeps(h) ||
+        daemon.codex.keeps(h) ||
+        daemon.accounts.keeps(h) ||
+        daemon.mesh.keeps(h) ||
+        daemon.bots.keeps(h) ||
+        daemon.machine.keeps(h) ||
+        daemon.tools.keeps(h)
+}
+
+pub fn stopping(mut h: Host) needs { Here } {
+    daemon.core.stopping(mut h)
+    daemon.chats.stopping(mut h)
+    daemon.codex.stopping(mut h)
+    daemon.accounts.stopping(mut h)
+    daemon.mesh.stopping(mut h)
+    daemon.bots.stopping(mut h)
+    daemon.machine.stopping(mut h)
+    daemon.tools.stopping(mut h)
+}

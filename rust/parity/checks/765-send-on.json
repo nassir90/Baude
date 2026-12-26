@@ -1,7 +1,0 @@
-{
- "id": "765-send-on",
- "rows": [],
- "feature": "Sending while dictating sends what's been said, and goes on recording",
- "check": "Given dictation with its card up (over other apps, or over a picture opened large), when ↵ on it is clicked, then what's been said so far is shown as sent at once, the card stays and the microphone stays on, and what's said next goes in the box for the next message. Enter in the box does the same. A word begun before the press is in the message sent, whole; one begun after it is in the next: each word said is in one message, once, whether the press falls in the middle of speech, in a pause, twice in a row, with a file attached, or while the last message is still settling. Dictation ends only by its own controls: ×, the microphone button, Escape.",
- "gpui": "SHOT=chat SCENE_SETUP=rust/scenes/media.sh SIZE=1250x1500 EXTRA=\"--scene voice:send-on --scene wait:85000\" rust/scenes/scenes.sh OUT, and with voice:send-on:viewer, voice:send-on:frame, voice:send-on:viewer:frame, light and dark. The words at the press, by the real recognisers: cargo test -p baude-voice a_press_anywhere -- --ignored (what it needs is said there)"
-}

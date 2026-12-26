@@ -1,0 +1,161 @@
+namespace client_tests
+
+fn work_of(lines: Vec<str>, live: bool) -> client.Work { let w = client.Work {}; for l in lines { w.take(l, live) }; w }
+
+const CALL_OUT: str = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t_out\",\"name\":\"Agent\",\"input\":{\"description\":\"Outer\"}}]}}"
+const OUT_WENT: str = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t_out\",\"content\":\"Async agent launched successfully.\\nagentId: out1 (internal ID)\"}]}}"
+const CALL_BG: str = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t_bg\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 2; make\\nmake test\"}}]}}"
+const BG_WENT: str = "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t_bg\",\"content\":\"Command running in background with ID: bg1. Output is being written to: /tmp/x.\"}]}}"
+const BG_ENDED: str = "{\"type\":\"user\",\"message\":{\"content\":\"<task-notification>\\n<task-id>bg1</task-id>\\n<tool-use-id>t_bg</tool-use-id>\\n<status>failed</status>\\n<summary>Background command failed</summary>\\n<usage>total_tokens: 18000\\ntool_uses: 3</usage>\\n</task-notification>\"}}"
+
+test "events make tasks, and rows newest first with a subagent's own under it" {
+    let w = work_of([
+        CALL_OUT.clone()
+        "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"out1\",\"tool_use_id\":\"t_out\",\"description\":\"Outer\",\"task_type\":\"local_agent\",\"subagent_type\":\"Explore\"}"
+        "{\"type\":\"assistant\",\"parent_tool_use_id\":\"t_out\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t_in\",\"name\":\"Agent\",\"input\":{\"description\":\"Inner\"}}]}}"
+        "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"in1\",\"tool_use_id\":\"t_in\",\"description\":\"Inner\",\"task_type\":\"local_agent\"}"
+        "{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"out1\",\"description\":\"Running Grep\",\"usage\":{\"total_tokens\":9100,\"tool_uses\":1}}"
+        "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"in1\",\"status\":\"completed\"}"
+        CALL_BG.clone(), BG_WENT.clone()
+    ], true)
+    let rows = w.agent_rows(.None)
+    assert rows.len() == 2
+    assert rows[0].key == "t_out" && rows[0].title == "Outer" && rows[0].line == "Running Grep" && rows[0].mark is .Running
+    assert rows[1].key == "t_in" && rows[1].depth == 1 && rows[1].mark is .Done && rows[1].line == ""
+    assert !rows[1].on[0]
+    let p = w.process_rows(.None)
+    assert p.len() == 1 && p[0].code && p[0].title == "sleep 2; make" && p[0].mark is .Running
+    let t = w.tasks[w.task("bg1") ?? 9]
+    assert t.output_file == "/tmp/x" && w.command(t) == "sleep 2; make\nmake test"
+    let out = w.tasks[w.task("out1") ?? 9]
+    assert out.describe("running", out.usage) == "Explore · 1 tool use · 9.1k tokens · Running Grep"
+    assert w.running(.None).0 == 1 && w.running(.None).1 == 1
+}
+
+test "a command told of as it starts still learns where its output goes" {
+    let w = work_of([CALL_BG.clone(), "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"tool_use_id\":\"t_bg\",\"description\":\"Make\",\"task_type\":\"local_bash\"}", BG_WENT.clone()], true)
+    assert w.tasks.len() == 1 && w.tasks[0].output_file == "/tmp/x"
+}
+
+test "a note ends its task, and the listing settles what nothing will end" {
+    let w = work_of([CALL_BG.clone(), BG_WENT.clone(), CALL_OUT.clone(), OUT_WENT.clone(), BG_ENDED.clone()], false)
+    let p = w.process_rows(.None)
+    assert p[0].mark is .Failed && p[0].line == "failed"
+    // From the transcript alone, nothing says it's still going.
+    assert w.agent_rows(.None)[0].mark is .Interrupted
+    assert w.agent_rows(.Some(wire.Session { state: .Working, running_tasks: ["out1"] }))[0].mark is .Running
+    assert w.agent_rows(.Some(wire.Session { state: .Idle, running_tasks: [] }))[0].mark is .Interrupted
+}
+
+test "an older page read in above joins what's held, whichever side of the cut a call and its end are" {
+    for cut in 0..4 {
+        let all = [CALL_BG.clone(), BG_WENT.clone(), CALL_OUT.clone(), BG_ENDED.clone()]
+        let (old, new): (Vec<str>, Vec<str>) = ([], [])
+        for i in 0..all.len() { if i < cut { old.push(all[i].clone()) } else { new.push(all[i].clone()) } }
+        let w = work_of(new, false)
+        w.prepend(work_of(old, false))
+        let p = w.process_rows(.None)
+        assert p.len() == 1 && p[0].mark is .Failed && p[0].title == "sleep 2; make" && p[0].code
+        assert w.tasks[0].output_file == "/tmp/x" && w.tasks[0].usage.tokens == 18000
+    }
+}
+
+test "subagents a turn waits for, read of only by their calls, are running as their host says, those they started too" {
+    let f = client.AgentFiles {}
+    let _ = f.ask("s", "", 1.0)
+    f.take(.Some(agent_files(true, "agent-out1.meta.json", 0, "{\"toolUseId\":\"t_out\",\"description\":\"Outer\"}", 5)), 1.0)
+    let _ = f.ask("s", "", 1.0)
+    f.take(.Some(agent_files(false, "agent-in1.meta.json", 0, "{\"toolUseId\":\"t_in\",\"parentAgentId\":\"out1\",\"description\":\"Inner\"}", 6)), 1.0)
+    let says: Vec<wire.Session> = [
+        wire.Session { state: .Working, running_tasks: ["in1", "out1"] },
+        wire.Session { state: .Working, running_subagents: [wire.Subagent { id: "t_out", task: "out1", what: "Outer" }, wire.Subagent { id: "t_in", parent: "t_out", what: "Inner" }] },
+    ]
+    for s in says {
+        let w = work_of([CALL_OUT.clone()], false)
+        w.take("{\"type\":\"system\",\"subtype\":\"task_progress\",\"task_id\":\"out1\",\"description\":\"Reading\"}", true)
+        w.take_files(mut f)
+        w.take_running(f, s)
+        let rows = w.agent_rows(.Some(s.clone()))
+        assert rows.len() == 2 && rows[0].key == "t_out" && rows[0].mark is .Running && rows[1].key == "t_in" && rows[1].depth == 1 && rows[1].mark is .Running
+        // its agent gone, neither turns
+        assert !w.agent_rows(.Some(wire.Session { state: .Stopped })).any(|r| r.mark is .Running)
+        f.rev += 1
+    }
+}
+
+fn a_row(key: str, depth: u64, mark: client.TaskMark) -> client.TaskRow { client.TaskRow { key: key.clone(), title: key.clone(), depth, mark } }
+
+test "finished trees fold after five minutes" {
+    let k = client.TaskClock {}
+    let half: Vec<client.TaskRow> = [a_row("a", 0, .Done), a_row("a1", 1, .Running), a_row("b", 0, .Failed), a_row("c", 0, .Running)]
+    k.see(half, 1000)
+    let f = k.fold(half.clone(), 1000)
+    assert f.live.len() == 4 && f.done.len() == 0 && f.due == 301000
+    let all: Vec<client.TaskRow> = [a_row("a", 0, .Done), a_row("a1", 1, .Done), a_row("b", 0, .Failed), a_row("c", 0, .Running)]
+    k.see(all, 61000)
+    let g = k.fold(all.clone(), 301000)
+    assert g.live.len() == 3 && g.done.len() == 1 && g.done[0].key == "b" && g.due == 361000
+    let h = k.fold(all.clone(), 361000)
+    assert h.done.len() == 3 && h.done[0].key == "a" && h.done[1].key == "a1" && h.done[2].key == "b"
+    k.see(half, 400000)
+    assert k.fold(half.clone(), 400000).live.len() == 3
+}
+
+fn agent_files(more: bool, name: str, offset: u64, text: str, mtime: u64) -> str {
+    "{\"op\":\"subagents\",\"session\":\"s\",\"more\":${more},\"files\":[{\"name\":\"${name}\",\"size\":${offset + text.len},\"mtime\":${mtime},\"offset\":${offset},\"next\":${offset + text.len},\"data\":\"${b64(text)}\"}]}"
+}
+
+test "subagents are listed by their meta files, and only the open one's transcript is read, on as it grows" {
+    let f = client.AgentFiles {}
+    let w = work_of([CALL_OUT.clone(), OUT_WENT.clone()], false)
+    assert f.ask("s", "", 0.0) == ""
+    assert f.ask("s", "", 1.0).contains("\"metas\":true")
+    assert f.ask("s", "", 1.0) == ""
+    f.take(.Some(agent_files(true, "agent-out1.meta.json", 0, "{\"toolUseId\":\"t_out\",\"description\":\"Outer\"}", 5)), 1.0)
+    let second = f.ask("s", "", 1.0)
+    assert second.contains("\"agent-out1.meta.json\":[") && second.contains(",5]")
+    f.take(.Some(agent_files(false, "agent-in1.meta.json", 0, "{\"toolUseId\":\"t_in\",\"parentAgentId\":\"out1\",\"description\":\"Inner\",\"agentType\":\"Explore\",\"finished\":true}", 6)), 1.0)
+    assert f.ask("s", "", 1.0) == ""
+    w.take_files(mut f)
+    let rows = w.agent_rows(.None)
+    assert rows.len() == 2 && rows[1].key == "t_in" && rows[1].depth == 1 && rows[1].mark is .Done
+    f.show("t_out")
+    let one = f.ask("s", "", 1.0)
+    assert one.contains("\"name\":\"agent-out1.jsonl\"") && !one.contains("metas")
+    let first = "{\"type\":\"user\",\"isSidechain\":true,\"timestamp\":\"2026-12-07T10:00:00.000Z\",\"message\":{\"content\":\"go\"}}\n{\"type\":\"assistant\",\"isSidechain\":true,\"timestamp\":\"2026-12-07T10:00:00.900Z\",\"message\":{\"usage\":{\"input_tokens\":9000,\"cache_read_input_tokens\":8000,\"output_tokens\":1000},\"content\":[{\"type\":\"text\",\"text\":\"Looking\"},{\"type\":\"tool_use\",\"id\":\"t9\",\"name\":\"Read\",\"input\":{}}]}}\n"
+    f.take(.Some(agent_files(false, "agent-out1.jsonl", 0, first, 7)), 1.0)
+    assert f.shown.talk.pieces.len() == 3 && f.shown.read
+    assert f.shown.usage.tokens == 18000 && f.shown.usage.tool_uses == 1 && f.shown.usage.ms == 900
+    assert f.ask("s", "", 1.0) == ""
+    assert f.ask("s", "", 2.0).contains("metas")
+    f.take(.Some("{\"files\":[]}"), 2.0)
+    assert f.ask("s", "", 2.0).contains("[${first.len},0]")
+    f.take(.Some(agent_files(false, "agent-out1.jsonl", first.len, "{\"type\":\"assistant\",\"isSidechain\":true,\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Done\"}]}}\n", 8)), 2.0)
+    assert f.shown.talk.pieces.len() == 4
+    f.show("")
+    assert f.shown.talk.pieces.len() == 0 && f.ask("s", "", 2.0) == ""
+}
+
+test "the end of an output is asked for again when it's grown past the answer" {
+    assert client.tail_of(wire.File { size: 5, offset: 0, data: b64("hello") }) is .Some(t) && t == "hello"
+    assert client.tail_of(wire.File { size: 50000, offset: 0, data: b64("hello") }) is .None
+    assert client.tail_from(50000) == 44000
+    let long = "é".repeat(4000)
+    let .Some(t) = client.tail_of(wire.File { size: 8000, offset: 0, data: b64(long) }) else { assert false; return }
+    assert t.starts_with("… é") && t.len == "… ".len + 6000
+}
+
+test "artifacts are listed from what a call published and what a reply links to" {
+    let w = work_of([
+        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"a1\",\"name\":\"Artifact\",\"input\":{\"title\":\"Ops\",\"icon\":\"chart\"}},{\"type\":\"text\",\"text\":\"see https://claude.ai/artifact/BBB\"}]}}"
+        "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a1\",\"content\":\"Published /tmp/a.html at https://claude.ai/artifact/AAA (Version 2, version id x)\"}]}}"
+    ], true)
+    assert w.artifacts.list.len() == 2
+    assert w.artifacts.list[0].called() == "Ops" && w.artifacts.list[0].version == 2
+}
+
+test "a subagent that was interrupted has its grey mark and no word for it; one that failed says so" {
+    let t = client.Task { id: "a1", activity: "Reading the lamp" }
+    assert client.mark_of("interrupted") == .Interrupted && t.line("interrupted") == ""
+    assert client.mark_of("failed") == .Failed && t.line("failed") == "failed"
+}

@@ -1,0 +1,261 @@
+/// What Settings, Subscriptions and their dialogs are made of, as the Rust app's prefs_kit draws them: sizes here are points, but
+/// for text, which goes by Settings' Text size.
+namespace views.parts
+
+pub const RADIUS: f32 = 14.0
+pub const CARD: f32 = 12.0
+pub const ROW: f32 = 50.0
+pub const ABOUT: f32 = 13.0
+
+pub fn dim(l: look.Look) -> ui.Color { kit.dim(l) }
+fn edge(l: look.Look, a: f32) -> ui.Color { kit.glaze(l, l.c.borders, a) }
+
+/// `text` as lines `w` wide at most, broken at spaces, and inside a word that's longer than a line.
+pub fn wrap(l: look.Look, text: str, size: f32, w: f32, face: u8 = look.SANS) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in text.split("\n") {
+        let line = ""
+        for word in para.split(" ") {
+            let longer = if line == "" { word.clone() } else { "${line} ${word}" }
+            if l.wide(longer, size, face) <= w + 0.01 { line = move longer; continue }
+            if line != "" { out.push(move line) }
+            line = ""
+            // One too long by itself (a path, an address) goes on where it stops fitting.
+            let from: u64 = 0
+            let at: u64 = 0
+            while at < word.len {
+                let next = at + 1
+                while next < word.len && (word.byte(next) & 0xc0) == 0x80 { next += 1 }
+                if at > from && l.wide(word[from..next], size, face) > w { out.push(word[from..at].clone()); from = at }
+                at = next
+            }
+            line = word[from..word.len].clone()
+        }
+        out.push(move line)
+    }
+    out
+}
+
+pub fn tall(l: look.Look, text: str, size: f32, w: f32, face: u8 = look.SANS) -> f32 { wrap(l, text, size, w, face).len().to_f32() * l.line(size) }
+
+/// Words over as many lines as they need.
+pub fn para(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS, center: bool = false) {
+    let ink = v.style(ui.Style { color: .Some(color), font: l.font(size, face), text_align: if center { .Some(.Center) } else { .None } })
+    let lines = wrap(l, text, size, w, face)
+    if lines.len() == 1 { v.text_box(key, lines[0], .Fixed(w), .Fixed(l.line(size)), ink); return }
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug }) { mut v =>
+        for i in 0..lines.len() { v.col_ix(i, ui.Box { h: .Fixed(l.line(size)) }) { mut v => v.text_box("line", lines[i], .Fixed(w), .Fixed(l.line(size)), ink) } }
+    }
+}
+
+/// Rows in a rounded card; `rule` goes between two.
+pub fn boxed(l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, body: |mut ui.View<views.Msg>| -> ()) {
+    let card = if l.touch { kit.boxed_list(l, mut v, l.c.dialog_bg_color, l.card(CARD)) } else { v.style(ui.Style { bg: .Some(l.c.dialog_bg_color), radius: l.card(CARD), border_w: 1.0, border: .Some(edge(l, if l.dark { 0.5 } else { 0.7 })), clip_children: true }) }
+    v.col(key, ui.Box { w: .Fixed(w), style: card, pad: ui.Insets.all(1.0) }) { mut v => body(mut v) }
+}
+
+pub fn rule(l: look.Look, mut v: ui.View<views.Msg>, key: str) {
+    let line = v.style(ui.Style { bg: .Some(edge(l, 0.6)) })
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: line })
+}
+
+/// A row in a card `w` wide: what's before it, its title with what it's about under it, and what's at its end, `end` wide.
+pub fn row(
+    l: look.Look, mut v: ui.View<views.Msg>, key: str, w: f32, title: str, about: str, start: f32, before: |mut ui.View<views.Msg>| -> ()
+    end: f32, after: |mut ui.View<views.Msg>| -> (), off: bool = false, hover: bool = false
+) {
+    let room = std.num.max<f32>(w - 26.0 - (if start > 0.0 { start + 12.0 } else { 0.0 }) - (if end > 0.0 { end + 12.0 } else { 0.0 }), 40.0)
+    let look_of = v.style(ui.Style { opacity: if off { kit.faded(l, 0.5) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None }, hover_bg: if hover { .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) } else { .None } })
+    v.row(key, ui.Box { h: .Hug, min_h: ROW, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, if about != "" { 9.0 } else { 8.0 }), style: look_of }) { mut v =>
+        if start > 0.0 { before(mut v) }
+        v.col("said", ui.Box { w: .Fixed(room), gap: 3.0 }) { mut v =>
+            if title != "" { para(l, mut v, "title", title, kit.TEXT, kit.ink(l), room) }
+            if about != "" { para(l, mut v, "about", about, ABOUT, if off { kit.ink(l) } else { dim(l) }, room) }
+        }
+        if end > 0.0 { v.row("end", ui.Box { w: .Fixed(end), align: .Center, justify: .End, gap: 6.0 }) { mut v => after(mut v) } }
+    }
+}
+
+/// A row whose second line is a path, which can be picked and copied (owner, 2026-12-13). `id`: which path, among all that are drawn.
+pub fn pathed(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, id: str, w: f32, title: str, path: str, end: f32, after: |mut ui.View<views.Msg>| -> ()) {
+    let room = std.num.max<f32>(w - 26.0 - (if end > 0.0 { end + 12.0 } else { 0.0 }), 40.0)
+    v.row(key, ui.Box { h: .Hug, min_h: ROW, align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+        v.col("said", ui.Box { w: .Fixed(room), gap: 3.0 }) { mut v =>
+            para(l, mut v, "title", title, kit.TEXT, kit.ink(l), room)
+            kit.pickable(l, k, mut v, "about", id, path, ABOUT, dim(l), room)
+        }
+        if end > 0.0 { v.row("end", ui.Box { w: .Fixed(end), align: .Center, justify: .End, gap: 6.0 }) { mut v => after(mut v) } }
+    }
+}
+
+/// A switch, called `name`.
+pub fn switch(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, on: bool, move msg: views.Msg) {
+    let ground = v.style(ui.Style { bg: .Some(if on { l.c.accent_bg_color } else { kit.glaze(l, l.c.window_fg_color, 0.15) }), radius: 13.0, pad: ui.Insets.all(3.0) })
+    let knob = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)), radius: 10.0, shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.2 })
+    v.row(key, ui.Box { w: .Fixed(48.0), h: .Fixed(26.0), justify: if on { .End } else { .Start }, style: ground }) { mut v => v.rect("knob", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: knob }) }
+    v.on_click(move msg)
+    // (a node has one mark that counts, so whether it's on is said with its name)
+    v.describe(if on { ui.CHECKED } else { 0u8 }, name)
+    v.describe_switch(on)
+}
+
+/// How wide `drop` comes out.
+pub fn drop_w(l: look.Look, value: str, most: f32 = 260.0) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(value, kit.TEXT)), most) + 22.0 + kit.icon_size(l, 14.0) }
+
+/// What's before the picked one's name, a dot of its colour or its mark, stands as far from it as the arrow does.
+const MARK: f32 = 12.0
+
+/// What's picked, opening the menu `what`; with one thing to pick, only said.
+pub fn drop(s: views.Model, mut v: ui.View<views.Msg>, key: str, name: str, value: str, what: str, only: bool = false, least: f32 = 0.0, most: f32 = 260.0, dot: Option<ui.Color> = .None, mark: Option<look.Icon> = .None) {
+    let l = s.look
+    let open = s.kit.shows(what)
+    let w = std.num.min<f32>(std.f32.ceil(l.wide(value, kit.TEXT)), most)
+    let face = v.style(ui.Style {
+        bg: if open { .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) } else { .None }, hover_bg: if only { .None } else { .Some(kit.glaze(l, l.c.window_fg_color, 0.06)) }, radius: l.control()
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(std.num.max<f32>(l.line(kit.TEXT) + 8.0, least)), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: face }) { mut v =>
+        if dot is .Some(c) { let round = v.style(ui.Style { bg: .Some(c), radius: l.control() }); v.rect("dot", ui.Box { w: .Fixed(MARK), h: .Fixed(MARK), style: round }) }
+        if mark is .Some(m) { kit.icon(l, mut v, "mark", m, 16.0, kit.ink(l)) }
+        kit.line(l, mut v, "value", value, kit.TEXT, kit.ink(l), w)
+        if !only { kit.icon(l, mut v, "arrow", .PanDown, 14.0, kit.ink(l)) }
+    }
+    if only { return }
+    v.on_click(.Kit(.Wake))
+    kit.opens(s.kit, mut v, what, .Button)
+    v.describe(0, "${name}: ${value}")
+}
+
+/// The Hosts filter's button, as each page that has one draws it: the hosts it shows, opening the menu `what`.
+pub fn hosts(s: views.Model, mut v: ui.View<views.Msg>, p: client.Picked, choices: Vec<client.HostChoice>, what: str) {
+    drop(s, mut v, "hosts", words.subscriptions.hosts(), p.label(choices), what, false, 34.0, 160.0)
+}
+
+/// And what's in that menu: a press picks one host alone, with ⇧ or ⌘ it's added or taken out.
+pub fn hosts_menu(p: client.Picked, choices: Vec<client.HostChoice>, mut m: kit.Menu<views.Msg>, pick: |str, bool| -> views.Msg) {
+    m.search = words.subscriptions.search_hosts()
+    m.none = words.subscriptions.no_hosts()
+    m.roomy = true
+    m.least = 240.0
+    for c in choices { m.add(kit.Item<views.Msg> { label: c.name.clone(), icon: if c.key == "local" { .Computer } else { .NetworkServer }, on: !(p is .All) && p.has(c.key), msg: .Some(pick(c.key, false)), also: .Some(pick(c.key, true)) }) }
+}
+
+pub fn pill_w(l: look.Look, label: str) -> f32 { std.f32.ceil(l.wide(label, kit.TEXT)) + 20.0 }
+
+pub fn pill(l: look.Look, mut v: ui.View<views.Msg>, key: str, label: str, on: bool, move msg: views.Msg, w: f32 = 0.0, h: f32 = 0.0) {
+    let ink = l.c.window_fg_color
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, ink, if on { 0.15 } else { 0.07 })), hover_bg: .Some(kit.glaze(l, ink, if on { 0.18 } else { 0.11 })), radius: l.control() })
+    let tall = if h > 0.0 { h } else { kit.lead(l, kit.TEXT) + 8.0 }
+    v.row(key, ui.Box { w: .Fixed(if w > 0.0 { w } else { pill_w(l, label) }), h: .Fixed(tall), align: .Center, justify: .Center, style: ground }) { mut v =>
+        kit.text(l, mut v, "label", label, kit.TEXT, kit.ink(l))
+    }
+    v.on_click(move msg)
+    v.describe(if on { ui.SELECTED } else { 0u8 }, label)
+}
+
+/// A host's name in a faint box.
+pub fn tag(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, most: f32 = 160.0) {
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.08)), radius: l.control(), pad: ui.Insets.xy(6.0, 1.0) })
+    let w = std.num.min<f32>(std.f32.ceil(l.wide(name, 12.0, look.MONO)), most)
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: ground }) { mut v => kit.line(l, mut v, "name", name, 12.0, kit.ink(l), w, look.MONO) }
+}
+pub fn tag_w(l: look.Look, name: str, most: f32 = 160.0) -> f32 { std.num.min<f32>(std.f32.ceil(l.wide(name, 12.0, look.MONO)), most) + 12.0 }
+
+/// How much of a limit is used, its percentage in it.
+pub fn meter(l: look.Look, mut v: ui.View<views.Msg>, key: str, part: f64, said: str, w: f32) {
+    let f = std.num.clamp<f32>(part.to_f32(), 0.0, 1.0)
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.1)), radius: 5.0, clip_children: true })
+    let full = v.style(ui.Style { bg: .Some(l.c.accent_bg_color), radius: 5.0 })
+    let ink = if w * f >= 5.0 + l.wide(said, kit.SMALL) * 0.6 { l.c.accent_fg_color } else { kit.ink(l) }
+    let h = std.num.max<f32>(16.0, l.line(kit.SMALL))
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        if f > 0.0 { v.rect("full", ui.Box { w: .Fixed(w * f), h: .Fixed(h), style: full }) }
+        v.row("said", ui.Box { w: .Fixed(w), h: .Fixed(h), align: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { mut v => kit.text(l, mut v, "percent", said, kit.SMALL, ink) }
+    }
+}
+
+// ---- dialogs
+
+/// The face of a dialog: the frame shades the window, puts it in the middle, rounds it and draws its edge.
+fn card(l: look.Look, mut v: ui.View<views.Msg>) -> ui.StyleId {
+    // (its edge is the frame's: views/frame/parts.blood)
+    v.style(ui.Style { bg: .Some(l.c.frame), radius: std.num.max<f32>(l.card(kit.DIALOG_RADIUS) - 1.0, 0.0), clip_children: true })
+}
+
+/// All of a dialog's room, `room.w` by `h`.
+pub fn dialog(l: look.Look, mut v: ui.View<views.Msg>, name: str, w: f32, h: f32, body: |mut ui.View<views.Msg>| -> ()) {
+    let card = card(l, mut v)
+    v.col("card", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets.all(1.0), style: card }) { mut v => body(mut v) }
+    v.describe(0, name)
+    v.describe_dialog()
+}
+
+/// A question or a small form: its heading, what's under it `inner` wide, and its answers side by side at the foot.
+pub fn alert(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, room: ui.Size, heading: str, body: |mut ui.View<views.Msg>, f32| -> (), foot: |mut ui.View<views.Msg>, f32| -> (), answers: u64) {
+    let inner = room.w - 50.0
+    let each = (inner - 12.0 * (answers.to_f32() - 1.0)) / answers.to_f32()
+    let card = card(l, mut v)
+    v.col("card", ui.Box { w: .Fixed(room.w), h: .Hug, max_h: std.num.max<f32>(room.h, 100.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
+        // What doesn't fit in a low window is scrolled to; the answers stay.
+        v.scroll("in", ui.Box { h: .Hug, max_h: std.num.max<f32>(room.h - 60.0, 60.0) }) { mut v =>
+            v.col("all", ui.Box { pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+                kit.pickable(l, k, mut v, "heading", "question name", heading, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
+                body(mut v, inner)
+            }
+        }
+        v.row("foot", ui.Box { gap: 12.0, pad: ui.Insets { left: 24.0, top: 0.0, right: 24.0, bottom: 24.0 } }) { mut v => foot(mut v, each) }
+    }
+    v.describe(0, heading)
+    v.describe_dialog()
+}
+
+@derive(Copy, Eq)
+pub enum Answer { Plain, Suggested, Destructive }
+
+/// One of an alert's answers.
+pub fn answer(s: views.Model, mut v: ui.View<views.Msg>, key: str, label: str, kind: Answer, w: f32, move msg: views.Msg, off: bool = false) {
+    let l = s.look
+    if kind is .Suggested { kit.button(l, s.kit, mut v, key, kit.Button { label: label.clone(), kind: .Suggested, w, disabled: off }, move msg); return }
+    let red = kind is .Destructive
+    let tint = if red { ui.Color.from_rgb(0xe23636, 1.0) } else { ui.Color.from_rgb(0x808080, 1.0) }
+    let a: f32 = if red { 0.18 } else { 0.16 }
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, tint, a)), hover_bg: .Some(kit.glaze(l, tint, a + 0.07)), pressed_bg: .Some(kit.glaze(l, tint, a + 0.12)), radius: l.control() })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(kit.TALL), align: .Center, justify: .Center, style: ground }) { mut v =>
+        kit.text(l, mut v, "label", label, kit.TEXT, if red { ui.Color.from_rgb(0xc91d2a, 1.0) } else { kit.ink(l) })
+    }
+    v.on_click(move msg)
+}
+
+// ---- a line to type in
+
+/// A box of one line, with `text` in it.
+pub fn field(l: look.Look, text: str, masked: bool = false) -> kit.Edit {
+    let e = kit.Edit.new(text, kit.Rules { lines: false, enter: .Sends, tab: .Leaves, mac: l.mac })
+    e.shape = kit.edit.Shape { width: 300.0, size: kit.TEXT, masked }
+    e.fit(l)
+    e
+}
+
+/// The box drawn, `w` wide. Its text node is `key` › "text".
+/// Find's bar, `FIND_H` high, a line under it: what's looked for, how many there are, the one before, the next, and away with it.
+pub const FIND_H: f32 = 47.0
+pub fn find_bar(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, e: kit.Edit, hint: str, count: str, wide: f32, send: |move ui.InputEvent| -> views.Msg, move previous: views.Msg, move next: views.Msg, move shut: views.Msg) {
+    let said = if count == "" { 0.0 } else { std.f32.ceil(l.width(mut v, count, kit.TEXT)) + 1.0 }
+    let box = std.num.max<f32>(wide - 24.0 - said - (kit.TALL + 6.0) * 3.0 - if said > 0.0 { 6.0 } else { 0.0 }, 60.0)
+    v.row(key, ui.Box { h: .Fixed(FIND_H - 1.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 6.0) }) { mut v => {
+        draw_field(l, mut v, "words", e, hint, box, send)
+        if count != "" { kit.line(l, mut v, "count", count, kit.TEXT, kit.dim(l), said) }
+        kit.button(l, k, mut v, "previous", kit.Button { icon: .GoUp, kind: .Flat, tip: words.find.previous() }, move previous)
+        kit.button(l, k, mut v, "next", kit.Button { icon: .GoDown, kind: .Flat, tip: words.find.next() }, move next)
+        kit.button(l, k, mut v, "close", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.close() }, move shut)
+    } }
+    v.rect("${key}-edge", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.solid(l, l.c.rule)) }) })
+}
+
+pub fn draw_field(l: look.Look, mut v: ui.View<views.Msg>, key: str, e: kit.Edit, hint: str, w: f32, send: |move ui.InputEvent| -> views.Msg) {
+    let mine = e.clone()
+    let line = l.line(kit.TEXT)
+    mine.shape = kit.edit.Shape { width: w - 2.0, size: kit.TEXT, ground: .Some(l.c.frame), pad_x: 12.0, pad_y: std.num.max<f32>((kit.TALL - 2.0 - line) / 2.0, 2.0), least: kit.TALL - 2.0, masked: e.shape.masked }
+    mine.fit(l)
+    let box = v.style(ui.Style { radius: l.control(), border_w: 1.0, border: .Some(if e.focused { l.c.accent_color } else { kit.solid(l, l.c.rule) }), clip_children: true })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(mine.height() + 2.0), pad: ui.Insets.all(1.0), style: box }) { mut v => mine.draw(mut v, l, "text", hint, send) }
+}

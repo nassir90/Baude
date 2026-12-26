@@ -1,0 +1,234 @@
+/// A chat's own tools: every chat's agent has them, for what's the chat's alone: Auto-fix for its pull request, the Inbox's
+/// asks it raises itself, and the Shared docs. Each is a request of the chat's host, which does the work; an ask's pictures
+/// given as files are read here, as its agent would. Each is called as mcp__chat__<tool>.
+namespace daemon.tools
+
+const PICTURE_MAX: u64 = 20000000
+
+/// What an ask's tools take, read whichever tool it is.
+struct Asking {
+    on: Option<bool>, action: Option<str>, path: Option<str>, text: Option<str>, ask: Option<str>, wait_s: i64
+    title: Option<str>, body: Option<str>, buttons: Option<std.json.Value>, form: Option<std.json.Value>, pictures: Option<Vec<std.json.Value>>
+}
+
+fn asking(a: std.json.Value) -> Asking fails { Fail } {
+    let wait = if daemon.js.at(a, "wait_s") is .Some(v) { daemon.loose_int(v) ?? 0 } else { 0 }
+    Asking {
+        on: given_flag(a, "on")?, action: text(a, "action"), path: truthy_text(a, "path")?, text: truthy_text(a, "text")?, ask: given_text(a, "ask")?,
+        wait_s: std.num.clamp(wait, 0, 600), title: given_text(a, "title")?, body: given_text(a, "body")?, buttons: buttons_given(a)?,
+        form: given_all(a, "form", "TaskField")?, pictures: pictures_given(a)?,
+    }
+}
+
+/// Buttons as they're taken: each its label, or the button.
+fn buttons_given(a: std.json.Value) -> Option<std.json.Value> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, "buttons") else { return .None }
+    if !(v is .List { .. }) { return given_all(a, "buttons", "InboxButton")? }
+    let node = daemon.schema.named("InboxButton")
+    let out: Vec<std.json.Value> = []
+    for b in items_of(a, "buttons") {
+        if b.as_str() is .Some(label) { out.push(daemon.schema.fitted(daemon.js.obj([("label", daemon.js.s(label))]), node)); continue }
+        if daemon.schema.misfit(b, node).is_some() { fail Fail { text: "data did not match any variant of untagged enum Button" } }
+        out.push(daemon.schema.fitted(b, node))
+    }
+    .Some(daemon.js.list(move out))
+}
+
+fn pictures_given(a: std.json.Value) -> Option<Vec<std.json.Value>> fails { Fail } {
+    let .Some(v) = daemon.js.some(a, "pictures") else { return .None }
+    if !(v is .List { .. }) { fail Fail { text: "pictures is a list: each {name, path} or {name, data}" } }
+    let out: Vec<std.json.Value> = []
+    for p in items_of(a, "pictures") {
+        if p.as_str() is .Some(path) { out.push(daemon.js.obj([("path", daemon.js.s(path))])) }
+        else if p is .Object { .. } { out.push(p.clone()) }
+        else if p is .List { items } {
+            // (its name, path and data in turn)
+            let one = daemon.js.obj([])
+            for i in 0..std.num.min<u64>(items.len(), 3) { daemon.js.put(mut one, if i == 0 { "name" } else if i == 1 { "path" } else { "data" }, items.get(i).clone()) }
+            out.push(one)
+        }
+        else { fail Fail { text: "a picture is {name, path} or {name, data}" } }
+    }
+    .Some(out)
+}
+
+fn mine(c: Call) -> str fails { Fail } {
+    let .Some(me) = c.setup.me else { fail Fail { text: "these tools are a chat's (its id wasn't given)" } }
+    me.clone()
+}
+
+/// A picture as the host takes it: its name and its base64.
+fn picture(c: Call, p: std.json.Value, mut base: Option<str>) -> std.json.Value needs { Hands } fails { Fail } {
+    let path = text(p, "path")
+    let name = text(p, "name") ?? daemon.base_name(path ?? "")
+    if text(p, "data") is .Some(data) {
+        let d = data
+        if d.starts_with("data:") { if daemon.place_of(d, ",") is .Some(at) { d = d[at + 1..d.len].clone() } }
+        return daemon.js.obj([("name", daemon.js.s(name)), ("data", daemon.js.s(std.text.join(daemon.words_of(d), "")))])
+    }
+    let .Some(given) = path else { fail Fail { text: "${if name == "" { "a picture" } else { name }}: give its path or its data" } }
+    let full = expanded(c, given)
+    if !full.starts_with("/") {
+        if base is .None { base = .Some(folder(c) ?? c.setup.cwd) }
+        full = "${base ?? ""}/$full"
+    }
+    let data = try { small_file(full)? } catch {
+        Fail { text } => fail Fail { text: "$name: $text" }
+        std.sys.IoError { kind, .. } => fail Fail { text: "$name: ${(std.os.Errno { code: daemon.errno_of(kind) }).message()}" }
+    }
+    daemon.js.obj([("name", daemon.js.s(name)), ("data", daemon.js.s(std.enc.base64_str(data.view_of(), .Standard)))])
+}
+
+/// A regular file's bytes, one that isn't over what a picture may be.
+fn small_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fail, std.sys.IoError } {
+    if !(daemon.stat_of(path)?.kind is .File) { fail Fail { text: "not a regular file" } }
+    if daemon.stat_of(path)?.len > PICTURE_MAX { fail Fail { text: "larger than $PICTURE_MAX bytes" } }
+    let data = std.sys.Fs.read(path)?
+    if data.len() > PICTURE_MAX { fail Fail { text: "larger than $PICTURE_MAX bytes" } }
+    data
+}
+
+/// A path with ~ as this person's home folder.
+fn expanded(c: Call, path: str) -> str {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    "${c.setup.var("HOME") ?? ""}${path[1..path.len]}"
+}
+
+/// This chat's folder on its host, as its host lists it now.
+fn folder(c: Call) -> Option<str> needs { Hands } {
+    let listed = try { sessions(c, Where {})? } catch { _ => return .None }
+    for s in listed { if daemon.js.opt_text(s, "id") == c.setup.me { return daemon.js.opt_text(s, "cwd") } }
+    .None
+}
+
+/// The pictures of an ask, as the host takes them.
+fn pictures(c: Call, a: Asking) -> Option<std.json.Value> needs { Hands } fails { Fail } {
+    let .Some(given) = a.pictures else { return .None }
+    let base: Option<str> = .None
+    let out: Vec<std.json.Value> = []
+    for p in given { out.push(picture(c, p, mut base)?) }
+    .Some(daemon.js.list(move out))
+}
+
+fn chat_call(c: Call) -> Said needs { Hands } fails { Fail } {
+    let a = asking(c.input)?
+    let name: view str = c.tool
+    told_json(
+        if name == "autofix" { autofix(c, a)? }
+        else if name == "shared_docs" { shared_docs(c, a)? }
+        else if name == "ask_user" { ask_user(c, a)? }
+        else if name == "revise_ask" { revise_ask(c, a)? }
+        else if name == "reply_ask" { reply_ask(c, a)? }
+        else if name == "withdraw_ask" { withdraw_ask(c, a)? }
+        else { let _ = mine(c)?; wait_ask(c, needed(a.ask, "ask")?, a.wait_s)? })
+}
+
+fn autofix(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(mine(c)?))]
+    if a.on is .Some(on) { m.push(("on", daemon.js.b(on))) }
+    let got = ask_for(c, Where {}, op("autofix", move m), "AutofixReply", 90.0)?
+    daemon.js.obj([("autofix", member(got, "autofix"))])
+}
+
+/// A request of the Shared notebook.
+fn shared(action: str, path: Option<str>, words: Option<str>) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s("shared")), ("action", daemon.js.s(action))]
+    maybe_text(mut m, "path", path)
+    maybe_text(mut m, "text", words)
+    op("bot_docs", move m)
+}
+
+/// Whether a Shared notebook has anything in it: a page besides Home, or Home with words in it.
+fn has_pages(entries: Vec<std.json.Value>, home: str) -> bool {
+    for e in entries {
+        let path = daemon.js.text_in(e, "path")
+        if !daemon.js.flag_in(e, "directory") && path.ends_with(".md") && path != "Home.md" { return true }
+    }
+    daemon.trimmed(home) != ""
+}
+
+/// Where the Shared notebook's kept: this host if its own has pages, else the first other that has.
+fn keeper(c: Call) -> Where needs { Hands } fails { Fail } {
+    for p in places(c, .None)? {
+        let kept = try {
+            let listed = ask_for(c, p.at, shared("list", .None, .None), "BotDocsReply", 30.0)?
+            let home = ask_for(c, p.at, shared("read", .Some("Home.md"), .None), "BotDocsReply", 30.0)?
+            has_pages(items_of(listed, "entries"), daemon.js.text_in(home, "text"))
+        } catch { _ => false }
+        if kept { return p.at.clone() }
+    }
+    Where {}
+}
+
+fn shared_docs(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let action = a.action ?? ""
+    if !one_of(action, ["list", "read", "write"]) { fail Fail { text: "action is list, read or write" } }
+    if action != "list" && a.path.is_none() { fail Fail { text: "which page? (path)" } }
+    let msg = shared(action, if action == "list" { .None } else { a.path.clone() }, if action == "write" { .Some((a.text ?? "").clone()) } else { .None })
+    let got = ask_for(c, keeper(c)?, msg, "BotDocsReply", 30.0)?
+    if action == "list" {
+        let pages: Vec<std.json.Value> = []
+        for e in items_of(got, "entries") { if !daemon.js.flag_in(e, "directory") && daemon.js.text_in(e, "path").ends_with(".md") { pages.push(member(e, "path")) } }
+        return daemon.js.obj([("pages", daemon.js.list(move pages))])
+    }
+    daemon.js.obj([("path", member(got, "path")), if action == "write" { ("proposed", daemon.js.b(true)) } else { ("text", member(got, "text")) }])
+}
+
+fn wait_ask(c: Call, ask: str, wait_s: i64) -> std.json.Value needs { Hands } fails { Fail } {
+    let msg = op("inbox_wait", [("session", daemon.js.s_or_null(c.setup.me)), ("ask", daemon.js.s(ask)), ("timeout", daemon.js.f(wait_s.to_f64()))])
+    let got = ask_for(c, Where {}, msg, "InboxAnswered", wait_s.to_f64() + 30.0)?
+    daemon.js.obj([("ask", member(got, "ask")), ("version", member(got, "version")), ("status", member(got, "status")), ("answer", member(got, "answer"))])
+}
+
+fn ask_user(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let m: Vec<(str, std.json.Value)> = [("session", daemon.js.s(mine(c)?))]
+    let shown = pictures(c, a)?
+    m.push(("body", daemon.js.s(needed(a.body, "body")?)))
+    let .Some(buttons) = a.buttons else { fail Fail { text: "missing field \"buttons\"" } }
+    m.push(("buttons", buttons.clone()))
+    maybe_text(mut m, "title", a.title)
+    maybe(mut m, "form", a.form)
+    maybe(mut m, "pictures", shown)
+    let got = ask_for(c, Where {}, op("inbox_raise", move m), "InboxRaised", 60.0)?
+    if a.wait_s > 0 { return wait_ask(c, daemon.js.text_in(got, "ask"), a.wait_s)? }
+    daemon.js.obj([("ask", member(got, "ask")), ("version", member(got, "version")), ("status", daemon.js.s("waiting"))])
+}
+
+/// An ask revised, as it's said: with the answer the version before it had, if it had one.
+fn revised(got: std.json.Value, waits: bool) -> std.json.Value {
+    let m: Vec<(str, std.json.Value)> = [("ask", member(got, "ask")), ("version", member(got, "version"))]
+    if waits { m.push(("status", daemon.js.s("waiting"))) }
+    maybe(mut m, "answered", if daemon.js.some(got, "answered") is .Some(x) { .Some(x.to_owned()) } else { .None })
+    daemon.js.obj(move m)
+}
+
+fn revise_ask(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let _ = mine(c)?
+    let m: Vec<(str, std.json.Value)> = [("ask", daemon.js.s(needed(a.ask, "ask")?))]
+    let shown = pictures(c, a)?
+    maybe_text(mut m, "title", a.title)
+    maybe_text(mut m, "body", a.body)
+    maybe(mut m, "buttons", a.buttons)
+    maybe(mut m, "form", a.form)
+    maybe(mut m, "pictures", shown)
+    revised(ask_for(c, Where {}, op("inbox_revise", move m), "InboxRaised", 60.0)?, false)
+}
+
+fn reply_ask(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let _ = mine(c)?
+    let ask = needed(a.ask, "ask")?
+    let got = ask_for(c, Where {}, op("inbox_thread_reply", [("ask", daemon.js.s(ask)), ("text", daemon.js.s(a.text ?? ""))]), "InboxDone", 30.0)?
+    // (the buttons the reply leaves: the ask's own replaced, as revise_ask's, so they say what's still to decide: BaudeInternal#657)
+    if a.buttons is .Some(b) {
+        if b is .List { items } && items.len() > 0 {
+            return revised(ask_for(c, Where {}, op("inbox_revise", [("ask", daemon.js.s(ask)), ("buttons", b.clone())]), "InboxRaised", 60.0)?, true)
+        }
+    }
+    daemon.js.obj([("ask", member(got, "ask")), ("status", daemon.js.s("waiting"))])
+}
+
+fn withdraw_ask(c: Call, a: Asking) -> std.json.Value needs { Hands } fails { Fail } {
+    let me = mine(c)?
+    let got = ask_for(c, Where {}, op("inbox_withdraw", [("session", daemon.js.s(me)), ("ask", daemon.js.s(needed(a.ask, "ask")?))]), "InboxDone", 30.0)?
+    daemon.js.obj([("ask", member(got, "ask")), ("status", daemon.js.s("withdrawn"))])
+}

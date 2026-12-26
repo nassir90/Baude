@@ -1,0 +1,315 @@
+namespace client_browser_tests
+
+fn pane() -> client.Pane {
+    let p = client.Pane { now: 1000 }
+    p.set_picture(400.0, 300.0, 2.0)
+    p.show(true)
+    p.show_chat("h", "c1", client.Whose { id: "c1", name: "Otter" }, false)
+    p
+}
+/// What it asked for since, one a line.
+fn done(mut p: client.Pane) -> str {
+    let out: Vec<str> = []
+    for x in move std.mem.replace(mut p.out, []) {
+        match x {
+            .Watch(b) => out.push("watch ${b}"), .Say(b) => out.push("say ${b}"), .Unwatch => out.push("unwatch"), .Ask { n, body } => out.push("ask ${n} ${body}")
+            .Show { n, jpeg } => out.push("show ${n} ${jpeg}"), .Hide => out.push("hide"), .Copy(t) => out.push("copy ${t}"), .Pdf(d) => out.push("pdf ${d}")
+        }
+    }
+    std.text.join(out, "\n")
+}
+const PAGE: str = "{\"op\":\"emission_frame\",\"state\":{\"agent\":true,\"view\":[400,300],\"selected\":\"t1\",\"tabs\":[{\"tab\":\"t1\",\"title\":\"Shop\",\"url\":\"http://127.0.0.1/\",\"selected\":true,\"acted\":true}],\"prompts\":[],\"pointer\":[{\"seq\":4,\"kind\":\"click\",\"x\":10,\"y\":10}]}}"
+const FRAME: str = "{\"op\":\"emission_frame\",\"frame\":7,\"w\":800,\"h\":600,\"jpeg\":\"abc\",\"view\":[400,300]}"
+
+fn live() -> client.Pane {
+    let p = pane()
+    p.heard("emission_frame", PAGE, "")
+    p.heard("emission_frame", FRAME, "")
+    let _ = done(mut p)
+    p
+}
+fn call(rest: str) -> str { "{\"op\":\"emission\",\"bot\":{\"id\":\"c1\",\"name\":\"Otter\"},\"call\":{${rest},\"tab\":\"t1\",\"from_pane\":true}}" }
+
+test "a browser is watched while it's in sight, at the size it's drawn" {
+    let p = pane()
+    assert done(mut p) == "watch {\"op\":\"emission_watch\",\"bot\":{\"id\":\"c1\",\"name\":\"Otter\"},\"max_w\":800,\"max_h\":600,\"lazy\":true}"
+    assert p.body is .Says { title, .. } && title == words.bot_browser.connecting()
+    p.heard("emission_frame", PAGE, "")
+    p.heard("emission_frame", FRAME, "")
+    assert done(mut p) == "show 7 abc" && p.body is .Page && p.address == "http://127.0.0.1/"
+    p.frame_shown(7)
+    assert done(mut p) == "say {\"op\":\"emission_watch_say\",\"line\":{\"ack\":7}}"
+    p.show(false)
+    assert done(mut p) == "unwatch" && !p.watching
+    p.show(true)
+    assert p.watching && p.body is .Page
+}
+
+test "a browser with nothing to open is an address to type in, which starts it" {
+    let p = pane()
+    p.heard("emission_watch_end", "{\"idle\":true}", "")
+    assert p.body is .Blank && p.next() == 6000
+    let _ = done(mut p)
+    p.tick(6000)
+    assert p.watching && p.body is .Blank
+    p.heard("emission_watch_end", "{\"idle\":true}", "")
+    let _ = done(mut p)
+    p.open(" localhost ")
+    assert done(mut p) == "ask 1 {\"op\":\"emission\",\"bot\":{\"id\":\"c1\",\"name\":\"Otter\"},\"call\":{\"op\":\"navigate\",\"url\":\"localhost\",\"from_pane\":true}}"
+    p.tick(6600)
+    let said = done(mut p)
+    assert said.starts_with("watch ") && !said.contains("lazy")
+}
+
+test "a press is a click where the page has it, one moved is a drag, two are a double click" {
+    let p = live()
+    let at = client.PanePt { x: 100.0, y: 50.0 }
+    p.pressed(at, .Left, ui.Mods {})
+    p.released()
+    assert done(mut p) == "ask 1 ${call("\"op\":\"click\",\"x\":100.0,\"y\":50.0,\"css\":true,\"press\":1,\"button\":\"left\",\"modifiers\":[]")}"
+    p.answered(1, "{\"result\":{}}", "")
+    p.pressed(at, .Left, ui.Mods { shift: true })
+    p.released()
+    assert done(mut p).contains("\"press\":2,\"button\":\"left\",\"modifiers\":[\"shift\"]")
+    p.answered(2, "{\"result\":{\"error\":\"no such tab\"}}", "")
+    assert (p.said ?? client.PaneSaid { text: "" }).text == "Couldn't click."
+    p.pressed(at, .Left, ui.Mods {})
+    p.moved(client.PanePt { x: 120.0, y: 50.0 })
+    p.moved(client.PanePt { x: 140.0, y: 60.0 })
+    p.released()
+    assert done(mut p) == "ask 3 ${call("\"op\":\"drag\",\"path\":[[100.0,50.0],[120.0,50.0],[140.0,60.0],[140.0,60.0]],\"css\":true")}"
+}
+
+test "one thing's done after another, and letters close together go as one" {
+    let p = live()
+    p.wrote("h")
+    p.wrote("i")
+    assert done(mut p) == ""
+    p.tick(1060)
+    p.go("reload")
+    assert done(mut p) == "ask 1 ${call("\"op\":\"type\",\"text\":\"hi\",\"anywhere\":true")}"
+    p.answered(1, "{\"result\":{}}", "")
+    assert done(mut p) == "ask 2 ${call("\"op\":\"navigate\",\"url\":\"reload\"")}"
+    p.answered(2, "{\"result\":{}}", "")
+    assert p.key(.Char { ch: 97 }, ui.Mods { cmd: true }, true) is .Took
+    assert done(mut p) == "ask 3 ${call("\"op\":\"key\",\"keys\":\"cmd+a\"")}"
+    assert p.key(.Char { ch: 97 }, ui.Mods {}, true) is .Pass && p.key(.Char { ch: 118 }, ui.Mods { cmd: true }, true) is .Paste
+}
+
+test "nothing's done on a browser that's only looked at" {
+    let p = live()
+    p.set_read_only(true)
+    assert done(mut p).contains("\"restore\":true")
+    p.go("back")
+    p.wrote("x")
+    p.pressed(client.PanePt { x: 1.0, y: 1.0 }, .Left, ui.Mods {})
+    p.released()
+    assert done(mut p) == "" && !p.drives()
+}
+
+test "a watch that ends is asked again, later each time, and the first reason stands" {
+    let p = pane()
+    p.heard("emission_frame", "{\"error\":\"no picture\"}", "")
+    assert p.body is .Says { text, .. } && text == "no picture" && p.next() == 4000
+    p.tick(4000)
+    p.heard("emission_frame", "{\"error\":\"another\"}", "")
+    assert p.body is .Says { text, .. } && text == "no picture" && p.next() == 10000
+    let q = live()
+    q.heard("emission_watch_end", "{}", "")
+    assert q.body is .Page && (q.said ?? client.PaneSaid { text: "" }).stopped
+    q.tick(4000)
+    q.heard("emission_watch_end", "{}", "")
+    assert q.next() == 0
+}
+
+test "a tab picked while the one in front gives no picture is looked at at once, or once the try under way has failed" {
+    let blind = "{\"op\":\"emission_frame\",\"error\":\"No frame\"}"
+    let p = live()
+    for _ in 0..2 { p.heard("emission_frame", blind, ""); p.tick(p.next()) }
+    p.heard("emission_frame", blind, "")
+    let _ = done(mut p)
+    assert !p.watching && p.next() == p.now + 12000 && p.drives()
+    p.pick_tab("t2")
+    assert done(mut p).contains("select_tab")
+    p.answered(p.count, "{\"op\":\"emission\",\"result\":{}}", "")
+    assert p.next() == p.now
+    p.tick(p.now)
+    assert p.watching && done(mut p).starts_with("watch ")
+    // (with the page's own tabs told of, and no picture yet: it isn't asked to be another size)
+    p.set_picture(300.0, 500.0, 2.0)
+    p.heard("emission_frame", PAGE, "")
+    p.tick(p.next())
+    assert !done(mut p).contains("resize")
+    // picked with a try under way: the next follows as soon as that has failed, and the one after waits as long as it did
+    p.pick_tab("t3")
+    p.answered(p.count, "{\"op\":\"emission\",\"result\":{}}", "")
+    assert p.watching
+    p.heard("emission_frame", blind, "")
+    assert p.next() == p.now
+    p.tick(p.now)
+    p.heard("emission_frame", blind, "")
+    assert p.next() == p.now + 48000
+    p.tick(p.next())
+    let _ = done(mut p)
+    p.heard("emission_frame", PAGE, "")
+    p.heard("emission_frame", FRAME, "")
+    assert done(mut p).contains("resize")
+}
+
+test "the Bot's pointer goes where its tools do, once" {
+    let p = live()
+    p.presence(true, false)
+    p.pointer.tick(1000, false)
+    assert p.pointer.look.at is .None
+    let more = PAGE.replace("{\"seq\":4,\"kind\":\"click\",\"x\":10,\"y\":10}", "{\"seq\":4,\"kind\":\"click\",\"x\":10,\"y\":10},{\"seq\":5,\"kind\":\"hover\",\"x\":20,\"y\":30},{\"seq\":6,\"kind\":\"click\",\"x\":320,\"y\":30}")
+    p.heard("emission_frame", more, "")
+    p.pointer.tick(1010, false)
+    assert p.pointer.look.at is .Some(a) && a.x == 20.0 && p.pointer.busy(1010)
+    p.pointer.tick(1190, false)
+    assert p.pointer.look.at is .Some(b) && b.x > 20.0 && b.x < 320.0
+    p.pointer.tick(1400, false)
+    assert p.pointer.look.at is .Some(d) && d.x == 320.0 && p.pointer.look.rings.len() == 1
+    for i in 0..20 { p.pointer.tick(1500 + i * 50, false) }
+    assert p.pointer.look.glow == 1.0 && !p.pointer.busy(2500)
+    p.presence(false, false)
+    for i in 0..20 { p.pointer.tick(2900 + i * 50, false) }
+    assert p.pointer.look.glow == 0.0 && p.pointer.look.alpha == 1.0
+}
+
+test "a page made smaller is pressed where the picture in sight has it, till the next picture" {
+    let p = live()
+    let at = client.PanePt { x: 200.0, y: 150.0 }
+    assert p.to_page(at) == .Some(at)
+    p.heard("emission_frame", "{\"op\":\"emission_frame\",\"state\":{\"agent\":true,\"view\":[200,600],\"tabs\":[],\"prompts\":[]}}", "")
+    assert p.to_page(at) == .Some(at)
+}
+
+test "a window of a host's own browser says which way its pages go, and has it changed" {
+    let p = client.Pane { window: true }
+    p.set_picture(400.0, 300.0, 2.0)
+    p.show_chat("near", "", client.Whose { id: "default", name: "Workshop", own: true }, false)
+    p.show(true)
+    let _ = done(mut p)
+    p.heard("emission_frame", PAGE, "")
+    assert done(mut p).contains("exit_nodes")
+    // (the way there went as it was asked: again, a little later)
+    p.answered(1, "", "the host connection closed")
+    assert !done(mut p).contains("exit_nodes")
+    p.tick(p.now + 2000)
+    assert done(mut p).contains("exit_nodes")
+    p.answered(2, "{\"result\":{\"exit_node\":\"studio\",\"exit_nodes\":[[\"This device\",\"This device\"],[\"studio\",\"Studio\"]]}}", "")
+    assert p.exits.len() == 2 && p.exits[0].1 == "Profile host" && p.exit_label() == "Exit Node · Studio"
+    p.pick_exit("elsewhere")
+    assert !done(mut p).contains("exit_node")
+    p.pick_exit("This device")
+    assert done(mut p).contains("\"node\":\"This device\"")
+}
+
+test "a link opens in a tab of its own, and starts a browser that isn't running" {
+    let p = pane()
+    let _ = done(mut p)
+    p.open_tab("http://127.0.0.1/lamps")
+    let said = done(mut p)
+    assert said.contains("new_tab") && said.contains("http://127.0.0.1/lamps")
+    let held = pane()
+    held.set_read_only(true)
+    let _ = done(mut held)
+    held.open_tab("http://127.0.0.1/lamps")
+    assert !done(mut held).contains("new_tab")
+}
+
+test "a page saved as a PDF is said to be, for four seconds" {
+    let p = live()
+    p.pdf()
+    assert done(mut p).contains("save_pdf")
+    p.answered(1, "{\"result\":{\"data\":\"JVBERg==\"}}", "")
+    assert done(mut p) == "pdf JVBERg=="
+    p.saved("Shop.pdf", "")
+    assert p.said is .Some(x) && x.text == "Saved Shop.pdf"
+    p.tick(4999)
+    assert p.said is .Some(_)
+    p.tick(5000)
+    assert p.said is .None
+    p.saved("Shop.pdf", "no room")
+    assert p.said is .Some(x) && x.text == "Couldn't save Shop.pdf: no room"
+}
+
+test "a page that's in this app has no pictures asked for, and has them again when it goes" {
+    let p = live()
+    p.set_native(true)
+    let said = done(mut p)
+    assert p.native && p.body is .Page && said.contains("\"max_w\":0") && said.contains("hide")
+    // (it's laid out where it's drawn: never told a size)
+    p.set_picture(300.0, 200.0, 2.0)
+    assert !done(mut p).contains("\"resize\"")
+    p.set_native(false)
+    assert !p.native && p.body is .Says { .. } && !done(mut p).contains("\"max_w\":0")
+}
+
+test "a tab closed before it's known of isn't the page that was there, and two closed in a row are two" {
+    let p = live()
+    p.new_tab()
+    p.close_front()
+    assert done(mut p).contains("new_tab")
+    p.answered(1, "{\"result\":{\"tab\":\"t2\"}}", "")
+    let then = done(mut p)
+    assert then.contains("close_tab") && !then.contains("\"tab\":")
+    // the new tab never came: the page isn't closed for it
+    let q = live()
+    q.new_tab()
+    q.close_front()
+    let _ = done(mut q)
+    q.answered(1, "", "the connection ended")
+    assert !done(mut q).contains("close_tab")
+    let two = live()
+    two.close_front()
+    two.close_front()
+    assert done(mut two).contains("\"tab\":\"t1\"")
+    two.answered(1, "{\"result\":{}}", "")
+    let next = done(mut two)
+    assert next.contains("close_tab") && !next.contains("\"tab\":")
+}
+
+test "an address typed before a new tab is known of goes to that one, not to the page that was there" {
+    let p = live()
+    p.new_tab()
+    p.open("shop.test/a")
+    let first = done(mut p)
+    assert first.contains("new_tab") && !first.contains("navigate")
+    p.answered(1, "{\"result\":{\"tab\":\"t2\"}}", "")
+    let then = done(mut p)
+    assert then.contains("navigate") && !then.contains("\"tab\":\"t1\"")
+    p.answered(2, "{\"result\":{}}", "")
+    // (one that was on its way changes nothing; the new one in front is meant by its name)
+    p.heard("emission_frame", PAGE, "")
+    p.open("shop.test/b")
+    assert !done(mut p).contains("\"tab\":\"t1\"")
+    p.answered(3, "{\"result\":{}}", "")
+    p.heard("emission_frame", PAGE.replace("\"selected\":\"t1\"", "\"selected\":\"t2\""), "")
+    p.open("shop.test/c")
+    assert done(mut p).contains("\"tab\":\"t2\"")
+}
+
+test "where the new tab never came, the address has one of its own" {
+    let p = live()
+    p.new_tab()
+    p.open("shop.test/a")
+    let _ = done(mut p)
+    p.answered(1, "", "the host connection closed")
+    let said = done(mut p)
+    assert said.contains("new_tab") && said.contains("shop.test/a") && !said.contains("navigate")
+    // (typed only after it was known not to come)
+    let q = live()
+    q.new_tab()
+    q.answered(1, "", "the host connection closed")
+    q.open("shop.test/b")
+    let then = done(mut q)
+    assert then.contains("shop.test/b") && !then.contains("navigate")
+    // (gone back to the page: the address is its)
+    let r = live()
+    r.new_tab()
+    r.answered(1, "", "the host connection closed")
+    r.pressed(client.PanePt { x: 5.0, y: 5.0 }, .Left, ui.Mods {})
+    r.open("shop.test/c")
+    assert done(mut r).contains("navigate")
+}

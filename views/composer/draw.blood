@@ -1,0 +1,289 @@
+/// How the box is drawn, and how tall that is.
+namespace views.composer
+
+const SIDE: f32 = 10.0
+const TOP: f32 = 4.0
+/// The pictures of those who are typing.
+const TYPING_FACE: f32 = 16.0
+/// What's said of others over the box.
+const OF_OTHERS: f32 = 10.2
+const TYPING_FACES: u64 = 3
+const TYPING_H: f32 = 22.0
+const BUTTON: f32 = look.COMPOSER_BUTTON
+const INSET: f32 = look.COMPOSER_INSET
+const STATUS: f32 = 26.0
+/// About nine lines, then it scrolls.
+const MOST: f32 = 220.0
+
+/// The text's own place in the card: all of it but its edge.
+fn shape(l: look.Look, width: f32, corner: f32) -> kit.edit.Shape {
+    let line = letters(l)
+    kit.edit.Shape {
+        width, size: kit.TEXT, line: LETTERS, signs: .OnLine, chat: true, ground: .Some(card_paper(l)), pad_x: SIDE, pad_y: std.num.max<f32>(BUTTON - line, 0.0) / 2.0 + INSET
+        least: std.num.max<f32>(line, BUTTON) + INSET * 2.0, most: MOST
+        corner_w: corner, corner_h: BUTTON + INSET
+    }
+}
+
+/// What's in the corner after the +: a held key's chip, a microphone, Send or Stop.
+/// `first`: the last two are where the + is, a phone's while its microphone's on.
+struct Corner { chip: bool, mic: bool, send: bool, stops: bool, first: bool = false }
+
+fn corner(s: views.Model, at: views.At) -> Corner {
+    let c = s.seats[s.seat(at)].composer
+    let chip = c.hold is .Some(_) && hold_fill(s, c) is .Some(_) || views.voice.chip(s, at) is .Some(_)
+    let calls = views.voice.calls(s, at)
+    let dictates = views.voice.listens(s, at)
+    let bare = c.edit.empty() && files_of(s, at).len() == 0
+    let works = working(s, c)
+    // (a phone has no Enter: with the microphone on, what there is to send or stop is in the ＋'s place, and the text beside them never moves)
+    if s.look.touch && (calls || dictates) { return Corner { chip, mic: true, stops: (works || views.voice.stops(s, at)) && bare, send: false, first: dictates || !bare || works || views.voice.stops(s, at) } }
+    let stops = works && (calls || dictates || bare) || views.voice.stops(s, at)
+    let acts = stops || (!dictates && !bare)
+    let mic = calls || dictates || (!acts && !chip && s.areas.voice.here)
+    Corner { chip, mic, stops, send: if mic { stops || (calls && !bare) } else { !chip || works } }
+}
+
+/// The room kept for it. A chip counts as grown from the first: the word in its way moves once.
+fn corner_w(s: views.Model, at: views.At) -> f32 {
+    if s.look.touch { return 2.0 * (BUTTON + INSET) + INSET }
+    let x = corner(s, at)
+    let n: f32 = 1.0 + (if x.chip { 1.0 } else { 0.0 }) + (if x.mic { 1.0 } else { 0.0 }) + if x.send { 1.0 } else { 0.0 }
+    n * (BUTTON + INSET) + INSET + if x.chip { views.voice.CHIP } else { 0.0 }
+}
+
+/// A copy laid out at this width, where the room has just changed: .None while the seat's own is.
+fn laid(s: views.Model, at: views.At, width: f32) -> Option<kit.Edit> {
+    // (a call's words are shown where nothing's typed, as quiet as a hint)
+    let said = if s.seats[s.seat(at)].composer.edit.empty() { views.voice.caption(s, at) } else { "" }
+    if said == "" && s.seats[s.seat(at)].composer.edit.shape == shape(s.look, width, corner_w(s, at)) { return .None }
+    let e = s.seats[s.seat(at)].composer.edit.clone()
+    e.shape = shape(s.look, width, corner_w(s, at))
+    // (on a phone in one line, its newest words in sight)
+    if said != "" && s.look.touch { said = newest(s.look, said, e.shape.width - e.shape.pad_x * 2.0 - corner_w(s, at)) }
+    if said != "" { e.set(said); e.shape.color = .Some(faded(s.look, 0.55)) }
+    e.fit(s.look)
+    .Some(move e)
+}
+
+/// How tall a line in it is.
+const LETTERS: f32 = 15.0
+
+/// The end of some words, as much as goes in one line `w` wide.
+fn newest(l: look.Look, text: str, w: f32) -> str {
+    let out = text.trim().clone()
+    while l.wide(out, kit.TEXT) > w {
+        let .Some(n) = std.text.find_sub_in(out, 0, out.len, " ") else { return out }
+        out = out[n + 1..out.len].clone()
+    }
+    out
+}
+
+fn letters(l: look.Look) -> f32 { LETTERS * l.text }
+
+fn text_h(s: views.Model, at: views.At, width: f32) -> f32 { if laid(s, at, width) is .Some(e) { e.height() } else { s.seats[s.seat(at)].composer.edit.height() } }
+
+fn card_w(room: f32) -> f32 { std.num.max<f32>(room - SIDE * 2.0, 80.0) }
+
+/// The quiet lines over the box, and whether each is something that went wrong.
+fn notes_of(s: views.Model, at: views.At) -> Vec<(str, bool)> {
+    let c = s.seats[s.seat(at)].composer
+    let out: Vec<(str, bool)> = []
+    if s.areas.composer.at(c.host, c.chat) is .Some(k) { if s.areas.composer.held[k].failed != "" { out.push((s.areas.composer.held[k].failed.clone(), true)) } }
+    if chat_at(s, c.host, c.chat) is .Some((h, j)) { let hold = s.app.hosts[h].sessions[j].delivery_hold; if hold != "" { out.push((hold.clone(), false)) } }
+    if c.chat != "" && s.app.lent(c.host, c.chat) is .Read { out.push((words.operators.read_only(), false)) }
+    if c.chat != "" && s.app.lent(c.host, c.chat) is .Ask { out.push((words.operators.ask_instead(), false)) }
+    if !read_only(s, c.host, c.chat) && exhausted(s, at) { out.push((words.context_usage.exhausted(), false)) }
+    if !read_only(s, c.host, c.chat) && model_gone(s, at) { out.push((words.meta.unavailable(), false)) }
+    out
+}
+
+fn note_h(l: look.Look) -> f32 { l.line(CAPTION) + 4.0 }
+
+/// Its button's height: no more than the line's own.
+fn act_h(l: look.Look) -> f32 { std.num.max<f32>(l.line(CAPTION), 15.0) }
+
+fn line_h(l: look.Look, x: client.ChatLine) -> f32 { if x.button == "" { note_h(l) } else { act_h(l) + 4.0 } }
+
+/// The look the box is drawn in: the scene's own where it's straight over a theme's scene, as in an empty chat.
+fn drawn_in(s: views.Model, at: views.At) -> view look.Look {
+    let c = s.seats[s.seat(at)].composer
+    if s.look.skin.glass is .Some(_) && views.blank(s, at, views.Page.chat(c.host, c.chat)) { s.bare } else { s.look }
+}
+
+/// What's in the chat's way, three dots stepping after it while it's waited out, and what can be done about it.
+fn said_line(s: views.Model, at: views.At, x: client.ChatLine, w: f32, mut v: ui.View<views.Msg>) {
+    let l = drawn_in(s, at)
+    let ink = faded(l, l.quiet(0.55))
+    let button_w = if x.button == "" { 0.0 } else { std.f32.ceil(l.wide(x.button, 9.0)) + 11.0 }
+    let dots_w = if x.waiting { 14.0 } else { 0.0 }
+    let said = cut_to(l, x.text, CAPTION, w - SIDE * 2.0 - button_w - dots_w - 16.0)
+    v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x)), align: .Center, gap: 8.0, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
+        v.row("said", ui.Box { w: .Hug, h: .Fixed(l.line(CAPTION)) }) { mut v =>
+            kit.pickable(l, s.kit, mut v, "text", "line ${at.window}.${at.pane}", said, CAPTION, ink, std.f32.ceil(l.wide(said, CAPTION)) + 1.0, look.SANS, false, x.text)
+            if x.waiting { words_of(l, mut v, "dots", "..."[0..s.now() / STEP_MS % 3 + 1], CAPTION, ink, dots_w) }
+        }
+        if x.button != "" { kit.button(l, s.kit, mut v, "act", kit.Button { label: x.button.clone(), small: true, h: act_h(l), pad: 4.0, text: 9.0 }, .In(at, .Composer(.Line(x.act)))) }
+    }
+    if said != x.text { kit.tip(l, s.kit, mut v, x.text) }
+    v.describe(0u8, x.text)
+}
+
+fn files_at(s: views.Model, at: views.At) -> Vec<client.Attachment> { files_of(s, at) }
+
+/// Files go with the box's next message.
+pub fn has_files(s: views.Model, at: views.At) -> bool { s.seated(at) && files_of(s, at).len() > 0 }
+
+/// There's a line over the box for who's typing: always where there are other operators, so that nothing moves as they come, type and go.
+fn typed_in(s: views.Model, c: Seat) -> bool { c.chat != "" && s.app.has_others(c.host) }
+
+/// How tall the box is with what's in it, for a pane this wide: the chat leaves this much at its foot.
+pub fn height(s: views.Model, at: views.At, width: f32) -> f32 {
+    let w = card_w(width)
+    let c = s.seats[s.seat(at)].composer
+    let h = TOP + if read_only(s, c.host, c.chat) { 0.0 } else { text_h(s, at, w - 2.0) + 2.0 + strip_h(s, files_at(s, at), w) + views.inbox.reply_bar_h(s, client.Item.of(c.host, c.chat), files_at(s, at).len() > 0) }
+    h += note_h(s.look) * notes_of(s, at).len().to_f32()
+    if typed_in(s, c) { h += TYPING_H }
+    if line_of(s, at) is .Some(x) { h += line_h(s.look, x) }
+    h += views.voice.away_h(s, at)
+    h + status_h(s.look, views.frame.mode_lines(s, c.host, c.chat).len())
+}
+
+/// Fills `room`, whose height is what `height` said.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = page.id.len
+    let l = drawn_in(s, at)
+    let w = card_w(room.w)
+    let c = s.seats[s.seat(at)].composer
+    let notes = notes_of(s, at)
+    let files = files_at(s, at)
+    let other = laid(s, at, w - 2.0)
+    let tall = if other is .Some(e) { e.height() } else { c.edit.height() }
+    v.spacer("top", .Fill, .Fixed(TOP))
+    views.voice.away(s, at, room.w, mut v)
+    if line_of(s, at) is .Some(x) { said_line(s, at, x, w, mut v) }
+    if typed_in(s, c) {
+        let there = s.app.people_in(c.host, c.chat)
+        let at_it: Vec<kit.Someone> = []
+        for p in there { if p.typing { at_it.push(s.someone(p.id, p.name)) } }
+        let faces = kit.people_wide(at_it.len(), TYPING_FACE, TYPING_FACES)
+        let wide = w - SIDE * 2.0 - faces - 6.0
+        let said = cut_to(l, client.typing_line(there), OF_OTHERS, wide)
+        // (the ring round their pictures is out in the margin)
+        v.row("typing", ui.Box { h: .Fixed(TYPING_H), gap: 4.5, align: .Center, pad: ui.Insets { left: SIDE * 2.0 - 1.5, top: 0.0, right: SIDE * 2.0, bottom: 0.0 } }) { mut v =>
+            if at_it.len() > 0 {
+                kit.people(l, s.kit, mut v, "faces", at_it, TYPING_FACE, TYPING_FACES, on_view(l, l.c.view_bg_color))
+                words_of(l, mut v, "who", said, OF_OTHERS, on_view(l, l.c.window_fg_color.with_alpha(0.55)), wide)
+            }
+        }
+    }
+    for n in 0..notes.len() {
+        // (what the chat is lent for is in the typing line's size)
+        let lent = notes[n].0 == words.operators.read_only() || notes[n].0 == words.operators.ask_instead()
+        let size = if lent { OF_OTHERS } else { CAPTION }
+        v.row("over${n}", ui.Box { h: .Fixed(note_h(l)), align: if lent { .End } else { .Start }, pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: if lent { 2.0 } else { 0.0 } } }) { mut v =>
+            kit.pickable(l, s.kit, mut v, "note", "note${n} ${at.window}.${at.pane}", cut_to(l, notes[n].0, size, w - SIDE * 2.0), size, if notes[n].1 { l.c.error_color } else { faded(l, l.quiet(0.55)) }, w - SIDE * 2.0, look.SANS, false, notes[n].0)
+        }
+        v.describe(0u8, notes[n].0)
+    }
+    if read_only(s, c.host, c.chat) { status(s, at, w, mut v); return }
+    strip(s, files, w, SIDE, { n => .In(at, .Composer(.Look(n))) }, { n => .In(at, .Composer(.Unpin(n))) }, mut v)
+    views.inbox.reply_bar(s, at, client.Item.of(c.host, c.chat), files.len() > 0, w, mut v)
+    let edge = if c.over { l.c.accent_color } else { on_card(l, l.c.rule, l.c.rule.a) }
+    let worn = kit.grounded(l, .Composer)
+    let round = l.boxed()
+    let plain = !worn || c.over
+    // (an empty chat over a theme's scene is clear, and the box itself is glass)
+    let glass: Option<look.Frost> = if views.blank(s, at, views.Page.chat(c.host, c.chat)) { l.skin.glass } else { .None }
+    let card = v.style(if glass is .Some(g) { ui.Style { bg: .Some(g.fill), radius: round, border_w: 1.0, border: .Some(if c.over { edge } else { g.edge }) } }
+        else { ui.Style { bg: if worn { .None } else { .Some(card_paper(l)) }, radius: round, border_w: if plain { 1.0 } else { 0.0 }, border: if plain { .Some(edge) } else { .None } } })
+    v.row("line", ui.Box { h: .Fixed(tall + 2.0), pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        if worn && glass is .None { v.stack("ground", ui.Box { w: .Fixed(0.0), h: .Fixed(tall + 2.0) }) { mut v => kit.coats(l, s.kit, mut v, .Composer, w, tall + 2.0, round) } }
+        v.stack("card", ui.Box { w: .Fixed(w), h: .Fixed(tall + 2.0), pad: ui.Insets.all(1.0), style: card }) { mut v =>
+            v.col("words", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(tall) }) { mut v =>
+                if other is .Some(e) { e.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Edit(move ev))) }) }
+                else { c.edit.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { .In(at, .Composer(.Edit(move ev))) }) }
+            }
+            v.row("corner", ui.Box { w: .Fixed(w - 2.0), h: .Fixed(tall), gap: INSET, align: .End, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: INSET, bottom: INSET + std.num.max<f32>(letters(l) - BUTTON, 0.0) / 2.0 } }) { mut v =>
+                let ink = on_view(l, l.c.window_fg_color)
+                let x = corner(s, at)
+                if x.first { send_button(s, at, x.stops, !x.stops && (!can_send(s, at) || exhausted(s, at) || model_gone(s, at) || c.edit.empty() && files.len() == 0), mut v) }
+                else {
+                v.row("attach", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: v.style(ui.Style { hover_bg: .Some(on_card(l, l.c.window_fg_color, 0.1)), radius: l.control(8.0) }) }) { mut v =>
+                    v.on_click(.In(at, .Composer(.Attach)))
+                    glyph(l, mut v, .ListAdd, ink)
+                }
+                kit.tip(l, s.kit, mut v, words.attachments.attach_tip())
+                v.describe(0u8, words.attachments.attach_tip())
+                }
+                let paper = card_paper(l)
+                if hold_fill(s, c) is .Some((fill, grown)) { views.voice.held_chip(l, mut v, paper, .Return, SEND_NOW, fill, grown) }
+                else if views.voice.chip(s, at) is .Some((said, fill, grown)) { views.voice.held_chip(l, mut v, paper, .AudioInputMicrophone, said, fill, grown) }
+                if x.mic {
+                    let on = views.voice.calls(s, at) || views.voice.listens(s, at)
+                    views.voice.mic(s, at, .Chat, box_id(at), paper, true, if on { "Turn microphone off" } else { "Start voice · Hold to choose default" }, mut v)
+                }
+                if x.send { send_button(s, at, x.stops, !can_send(s, at) || exhausted(s, at) || model_gone(s, at), mut v) }
+            }
+        }
+    }
+    status(s, at, w, mut v)
+}
+
+/// How full the held key's chip is, and how far it's grown out.
+fn hold_fill(s: views.Model, c: Seat) -> Option<(f32, f32)> {
+    let h = c.hold?
+    if h.fired { return .None }
+    let held = if s.now() > h.since { (s.now() - h.since).to_f32() } else { 0.0 }
+    let grown = std.num.min<f32>(held / 170.0, 1.0)
+    .Some((std.num.min<f32>(held / HOLD_MS.to_f32(), 1.0), grown * grown * (3.0 - 2.0 * grown)))
+}
+
+/// One line of words, `w` wide.
+fn words_of(l: look.Look, mut v: ui.View<views.Msg>, key: str, text: str, size: f32, color: ui.Color, w: f32, face: u8 = look.SANS) {
+    v.text_box(key, text, .Fixed(w), .Fixed(l.line(size)), v.style(ui.Style { color: .Some(color), font: l.font(size, face) }))
+}
+
+fn icon_px(l: look.Look) -> f32 { std.f32.round(look.ICON * l.icons) }
+
+fn glyph(l: look.Look, mut v: ui.View<views.Msg>, which: look.Icon, color: ui.Color) {
+    let size = icon_px(l)
+    v.text_box("icon", which.glyph(), .Fixed(size), .Fixed(size), v.style(ui.Style { color: .Some(color), font: ui.Font.sized(size, look.ICONS), text_align: .Some(.Center) }))
+    v.decorative()
+}
+
+/// A colour with some see-through in it, as a browser lays it on the page.
+/// The text's colour as faint as `a` on the chat's ground: in light it's see-through itself.
+fn faded(l: look.Look, a: f32) -> ui.Color { on_view(l, l.c.window_fg_color.with_alpha(l.c.window_fg_color.a * a)) }
+
+fn on_view(l: look.Look, c: ui.Color) -> ui.Color { look.mix(l.c.view_bg_color, ui.Color { a: 1.0, ..c }, c.a) }
+
+/// `over` at `a` on the card.
+fn on_card(l: look.Look, over: ui.Color, a: f32) -> ui.Color { look.mix(card_paper(l), ui.Color { a: 1.0, ..over }, a) }
+
+/// The message box's own ground.
+fn card_paper(l: look.Look) -> ui.Color { if l.worn(.Composer) is .Some(d) { d.rest.on(l.c.view_bg_color) } else { on_view(l, l.c.card_bg_color) } }
+
+fn send_button(s: views.Model, at: views.At, busy: bool, off: bool, mut v: ui.View<views.Msg>) {
+    let l = drawn_in(s, at)
+    let red = l.c.destructive_color
+    let own: Option<look.Press> = if busy { .None } else { l.skin.send }
+    let ink = if own is .Some(p) { p.ink } else { l.c.view_fg_color }
+    let box = v.style(if own is .Some(p) { ui.Style { bg: .Some(p.fill), hover_bg: .Some(if off { p.fill } else { p.over }), radius: l.control(8.0), opacity: if off { kit.faded(l, 0.4) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } } }
+        else if busy { ui.Style { bg: .Some(on_card(l, red, 0.22)), hover_bg: .Some(on_card(l, red, 0.32)), radius: l.control(8.0) } }
+        else { ui.Style { bg: .Some(on_card(l, ink, 0.1)), hover_bg: .Some(on_card(l, ink, if off { 0.1 } else { 0.15 })), radius: l.control(8.0), opacity: if off { kit.faded(l, 0.4) } else { 1.0 }, caret_ink: if off { kit.shape(.Default) } else { .None } } })
+    v.row("send", ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: box }) { mut v =>
+        v.on_click(.In(at, .Composer(if busy { .Stop } else { .Send })))
+        glyph(l, mut v, if busy { .MediaPlaybackStop } else { .Return }, if busy { red } else { ink })
+    }
+    kit.tip(l, s.kit, mut v, if busy { words.composer.stop() } else { words.composer.send(if l.mac { words.composer.send_key_mac() } else { words.composer.send_key() }) })
+    v.describe(0u8, if busy { "Stop" } else { "Send" })
+    if off && !busy { kit.unlit(mut v, "Send") }
+}
+
+/// Where the box itself is, in a chat whose page is at `main`.
+pub fn box_in(s: views.Model, at: views.At, main: ui.Rect) -> ui.Rect {
+    let w = card_w(main.w - 2.0)
+    let tall = text_h(s, at, w - 2.0) + 2.0
+    ui.Rect.new(main.x + 1.0 + SIDE, main.bottom() - 1.0 - STATUS - tall, w, tall)
+}

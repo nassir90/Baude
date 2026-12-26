@@ -1,0 +1,209 @@
+namespace client_tests
+
+const ADA_ID: str = "ada"
+const SAM_ID: str = "sam"
+
+priv fn access_state(sam: str, more: str = "") -> str {
+    "{\"host\":\"Workshop\",\"owner\":\"ada\",\"level\":\"host_write\",\"editable\":true,\"operators\":[{\"id\":\"ada\",\"name\":\"Ada\"},{\"id\":\"sam\",\"name\":\"Sam\"},{\"id\":\"theo\",\"name\":\"Theo\"}],\"machines\":[{\"id\":\"pi\",\"name\":\"Greenhouse\"}],\"grants\":[{\"who\":\"operator:sam\",\"level\":\"${sam}\"}${more}]}"
+}
+priv fn said_back(tag: str, op: str, body: str, error: str = "") -> client.Reply { client.Reply { area: .Access, host: "h", op: op.clone(), tag: tag.clone(), body: body.clone(), error: error.clone() } }
+
+priv fn tried(p: client.AccessPages) -> client.Trying { p.trying.clone() ?? client.Trying { host: "", to: .Only(false) } }
+priv fn workshop(p: client.AccessPages) -> client.HostAccess { p.of("h") ?? client.HostAccess { host: "" } }
+
+priv fn access_page(sam: str) -> client.AccessPages {
+    let p = client.AccessPages {}
+    let asks = p.show(["h"])
+    assert asks.len() == 2 && asks[0].body.contains("\"log\":true")
+    let _ = p.took(said_back("access", "access", "{\"state\":${access_state(sam)},\"log\":[{\"id\":\"c1\",\"at\":5,\"by\":\"ada\",\"who\":\"operator:sam\",\"was\":null,\"now\":\"baude_read\"}]}"))
+    p
+}
+
+test "access: a host's owner first, each with one level, and who else could have one" {
+    let p = access_page("baude_read")
+    let h = workshop(p)
+    let rows = h.people(ADA_ID)
+    assert rows.len() == 4 && rows[0].owner && rows[0].you && rows[0].level == .HostWrite
+    assert rows[1].name == "Sam" && rows[1].level == .BaudeRead
+    assert rows[2].all && rows[2].level == .None && rows[3].machine && rows[3].name == "Greenhouse"
+    let names = [o.name.clone() for o in h.others(ADA_ID)]
+    assert names == ["Theo"]
+    assert h.lines(ADA_ID)[0].text == words.access.changed("Ada", "Sam", words.access.level_baude_read())
+}
+
+test "access: a change is looked at first, then made, then taken back" {
+    let p = access_page("baude_read")
+    let ask = p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.BaudeWrite) })
+    assert ask.len() == 1 && ask[0].body == "{\"op\":\"access_explain\",\"set\":{\"level\":\"baude_write\",\"who\":\"operator:sam\"}}"
+    // Nothing's made before the host has said what it does.
+    assert p.apply().len() == 0
+    let _ = p.took(said_back(ask[0].tag, "access_explain", "{\"people\":[],\"changes\":[{\"who\":\"operator:sam\",\"name\":\"Sam\",\"was\":\"baude_read\",\"now\":\"baude_write\",\"gains\":[\"read files\",\"start chats\"]}],\"warnings\":[\"Ada pays\"]}"))
+    let t = tried(p)
+    assert t.told && t.lines.len() == 1 && t.lines[0].more && t.lines[0].text == words.access.gains("Sam", "read files, start chats")
+    assert t.warnings == ["Ada pays"]
+    assert workshop(p).people(ADA_ID)[1].level == .BaudeRead
+    let made = p.apply()
+    assert made.len() == 1 && made[0].body == "{\"op\":\"access_set\",\"level\":\"baude_write\",\"who\":\"operator:sam\"}"
+    // Pressed twice, it's asked once.
+    assert p.apply().len() == 0
+    let _ = p.took(said_back(made[0].tag, "access_set", "{\"state\":${access_state("baude_write")},\"change\":{\"id\":\"c2\",\"at\":9,\"by\":\"ada\",\"who\":\"operator:sam\",\"was\":\"baude_read\",\"now\":\"baude_write\"}}"))
+    assert p.trying is .None
+    let h = workshop(p)
+    assert h.people(ADA_ID)[1].level == .BaudeWrite && h.log[0].id == "c2" && h.log.len() == 2
+    let back = p.look_at_undo("h", "c2")
+    assert back.len() == 1 && back[0].body.contains("\"level\":\"baude_read\"")
+    let _ = p.took(said_back(back[0].tag, "access_explain", "{\"people\":[],\"changes\":[]}"))
+    assert p.apply()[0].body.contains("\"undo\":\"c2\"")
+}
+
+test "access: what's so already isn't a change, and lets go of the one looked at" {
+    let p = access_page("baude_read")
+    assert p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.HostRead) }).len() == 1
+    assert p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.BaudeRead) }).len() == 0
+    assert p.trying is .None
+}
+
+test "access: taking a level away says null, and an answer to another try isn't this one's" {
+    let p = access_page("baude_read")
+    let old = p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.HostRead) })
+    let ask = p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Gone })
+    assert ask[0].body.contains("\"level\":null")
+    let _ = p.took(said_back(old[0].tag, "access_explain", "{\"people\":[],\"changes\":[]}"))
+    assert !(tried(p).told)
+    // No access is a level as any other, where there's something to keep somebody from.
+    assert p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.None) })[0].body.contains("\"level\":\"none\"")
+    assert p.look_at(client.Trying { host: "h", who: "operators", to: .Level(.None) }).len() == 0
+}
+
+test "access: a refusal is said where it was asked, and the change stays to try again" {
+    let p = access_page("baude_read")
+    let ask = p.look_at(client.Trying { host: "h", who: "operator:sam", to: .Level(.HostRead) })
+    let _ = p.took(said_back(ask[0].tag, "access_explain", "{\"people\":[],\"changes\":[]}"))
+    let made = p.apply()
+    let _ = p.took(said_back(made[0].tag, "err", "{\"op\":\"error\"}", "no"))
+    let t = tried(p)
+    assert !t.applying && t.said == words.access.failed("no")
+    assert p.apply().len() == 1
+}
+
+test "access: a host of before is told from one that won't say" {
+    let p = client.AccessPages {}
+    let _ = p.show(["h"])
+    let _ = p.took(said_back("access", "access", "{\"state\":{\"host\":\"Workshop\",\"rules\":[],\"editable\":true}}"))
+    assert workshop(p).old
+    let _ = p.took(said_back("access", "err", "{\"op\":\"error\",\"code\":\"access_denied\"}", "Baude Read is needed on Workshop"))
+    assert !(workshop(p).old) && workshop(p).said == "Baude Read is needed on Workshop"
+}
+
+test "share: those it's shared with, and who else there is but whoever started it" {
+    let p = client.AccessPages {}
+    let asks = p.open_chat("h", "c")
+    assert asks.len() == 3 && asks[1].body.contains("\"session\":\"c\"")
+    let _ = p.took(said_back("chat c", "access", "{\"state\":${access_state("baude_read")},\"session\":\"c\",\"chat\":{\"shares\":[{\"who\":\"operator:sam\",\"level\":\"ask\"}],\"only\":false}}"))
+    let _ = p.took(said_back("who c", "access_explain", "{\"people\":[{\"who\":\"operator:sam\",\"name\":\"Sam\",\"level\":\"ask\",\"why\":\"shared\"},{\"who\":\"operator:ada\",\"name\":\"Ada\",\"level\":\"write\",\"why\":\"started\"}]}"))
+    let rows = p.sharing(ADA_ID)
+    assert rows.len() == 1 && rows[0].name == "Sam" && rows[0].lent == .Ask && rows[0].has == .Ask
+    assert [o.name.clone() for o in p.shareable("", ADA_ID)] == ["Theo", words.access.every_operator()]
+    let ask = p.look_at(client.Trying { host: "h", chat: "c", who: "operator:sam", to: .Lent(.None) })
+    assert ask[0].body.contains("\"session\":\"c\",\"share\":null,\"who\":\"operator:sam\"")
+    assert p.look_at(client.Trying { host: "h", chat: "c", to: .Only(false) }).len() == 0
+}
+
+test "profiles: no sandbox is the machine, whatever the level says" {
+    assert client.policy_said(wire.AgentPolicy { sandbox: .None, level: .BaudeRead }, "Workshop") == words.access.sandbox_off("Workshop")
+    assert client.policy_said(wire.AgentPolicy { sandbox: .ReadOnly, level: .HostRead }, "Workshop").contains(words.access.level_host_read())
+    // What's so goes before what was asked.
+    let c = wire.Session { policy: wire.AgentPolicy { sandbox: .Workspace, level: .BaudeWrite }, sandbox: wire.SandboxState { on: .Some(false) } }
+    assert client.lends_host(c) && client.sandbox_said(c, "Workshop") == words.access.sandbox_next()
+    let free = wire.Session { sandbox: wire.SandboxState { on: .Some(false) } }
+    assert client.lends_host(free) && client.sandbox_said(free, "Workshop") == words.access.sandbox_off("Workshop")
+}
+
+test "usage: hosts added up by operator, by minute and by day" {
+    let z = client.Zone {}
+    let now = 1766620800.0 + 3600.0 * 12.0
+    let p = client.Spent {}
+    assert p.show(["a", "b"], now).len() == 2
+    for h in ["a", "b"] {
+        let r = said_back("all", "telemetry_read", "{\"usage\":{\"days\":[],\"models\":[],\"combos\":[],\"operators\":[{\"operator\":\"sam\",\"days\":[{\"day\":\"2025-12-22\",\"tokens\":10,\"output\":10},{\"day\":\"2025-12-01\",\"tokens\":5,\"output\":5},{\"day\":\"2025-02-01\",\"tokens\":1,\"output\":1},{\"day\":\"2024-12-31\",\"tokens\":100,\"output\":100}]}],\"rate\":[{\"at\":${(now - 60.0).to_i64()},\"operator\":\"sam\",\"tokens\":7},{\"at\":${(now - 7200.0).to_i64()},\"operator\":\"sam\",\"tokens\":900}]}}")
+        r.host = h.clone()
+        p.took(r)
+    }
+    p.meet([wire.Operator { id: "sam", name: "Sam" }])
+    assert p.total(.Week, now, z) == 20 && p.total(.Month, now, z) == 30 && p.total(.Year, now, z) == 32
+    let b = p.burns(now)
+    assert b.len() == 1 && b[0].name == "Sam" && b[0].minutes[58] == 14 && b[0].total == 14
+    let week = p.board(now, z)
+    assert week[0].bars.len() == 7 && week[0].bars[0].tokens == 20 && week[0].bars[0].name == "Mon 22 Dec" && week[0].bars[4].ahead
+    p.stretch = .Month
+    assert p.board(now, z)[0].bars.len() == 31
+    p.stretch = .Year
+    let year = p.board(now, z)[0].bars
+    assert year.len() == 53 && year[0].name == "1 Jan – 7 Jan" && year[52].name == "31 Dec – 31 Dec"
+    assert client.in_threes(1204331) == "1,204,331" && client.in_threes(12) == "12"
+}
+
+test "usage: a host of before is nobody's by name, one that refuses is left out" {
+    let now = 1766620800.0
+    let p = client.Spent {}
+    let _ = p.show(["a", "b"], now)
+    let r = said_back("all", "telemetry_read", "{\"usage\":{\"days\":[{\"day\":\"2025-12-24\",\"tokens\":3}],\"models\":[],\"combos\":[]}}")
+    r.host = "a"
+    p.took(r)
+    let no = said_back("all", "err", "{}", "no")
+    no.host = "b"
+    p.took(no)
+    assert p.known() && p.board(now, client.Zone {})[0].name == words.operators.unknown_operator()
+    assert p.again(now).len() == 1
+}
+
+test "operator: another machine is signed for here and taken there" {
+    let hosts: Vec<client.Host> = [client.Host.new(client.HERE, .Here)]
+    hosts[0].id = "w"
+    hosts[0].info = wire.Info { mesh: wire.MeshView { members: [wire.Member { id: "x", name: "Mini" }, wire.Member { id: "s", name: "Sams", operator: "sam" }] } }
+    let m = client.Myself {}
+    assert m.show(hosts)[0].host == client.HERE
+    let r = said_back("me", "access", "{\"state\":${access_state("baude_read")}}")
+    r.host = client.HERE.clone()
+    let _ = m.took(r)
+    assert (m.me ?? wire.Operator {}).name == "Ada" && m.others.len() == 2
+    let all = m.machines(hosts)
+    assert all.len() == 3 && all[0].operator == ADA_ID && all[1].name == "Greenhouse" && all[2].id == "x" && all[2].operator == ""
+    assert m.claim("x")[0].host == client.HERE
+    assert m.machines(hosts)[2].busy
+    let next = m.took(said_back("claim x", "operator", "{\"operator\":{\"id\":\"ada\",\"name\":\"Ada\"},\"card\":{\"profile\":\"p\",\"cert\":\"c\"}}"))
+    assert next.ask.len() == 1 && next.ask[0].host == "x" && next.ask[0].body == "{\"op\":\"operator_claim\",\"card\":{\"profile\":\"p\",\"cert\":\"c\"}}"
+    let _ = m.took(said_back("take x", "err", "{}", "it's away"))
+    assert m.machines(hosts)[2].said == words.operators.claim_failed("it's away")
+}
+
+test "access: an old rule for one of the owner's machines isn't a machine with nobody" {
+    let p = client.AccessPages {}
+    let _ = p.show(["h"])
+    let _ = p.took(said_back("access", "access", "{\"state\":{\"host\":\"Attic\",\"owner\":\"ada\",\"level\":\"host_write\",\"operators\":[{\"id\":\"ada\",\"name\":\"Ada\",\"machines\":[\"studio\"]}],\"grants\":[{\"who\":\"machine:studio\",\"level\":\"host_write\"},{\"who\":\"machine:loft\",\"level\":\"host_write\"}]}}"))
+    let machines: Vec<str> = [r.who.clone() for r in workshop(p).people(ADA_ID) if r.machine]
+    assert machines == ["machine:loft"]
+}
+
+test "access: a chat started below Host Write asks first, on the host's own subscription, and a refusal says the level it needs" {
+    let a = together()
+    assert !a.held("here") && !a.held("nowhere")
+    let i = a.host_at("here") ?? 0
+    a.hosts[i].level = .Some(.BaudeWrite)
+    assert a.held("here")
+    let _ = a.start_chat("here", "box", wire.Start { mode: .Some("auto"), account: .Some("one") }, "first", [])
+    let start = last(a)
+    assert start.contains("\"mode\":\"default\"") && !start.contains("account")
+    a.line("here", "{\"op\":\"error\",\"req\":${req_of(start)},\"error\":\"access denied\",\"code\":\"access_denied\",\"detail\":\"needs Host Write\"}")
+    assert a.outbox.returned.any(|r| r.why == "needs Host Write")
+    a.hosts[i].level = .Some(.HostWrite)
+    let _ = a.start_chat("here", "other", wire.Start { mode: .Some("auto") }, "second", [])
+    assert last(a).contains("\"mode\":\"auto\"")
+    let ask = wire.Ask { request_id: "r1", tool: "Bash" }
+    let of = client.Item { host: "here", id: ADA_ID }
+    assert client.AskState {}.card(a.hosts, of, ask).always != ""
+    a.hosts[i].level = .Some(.BaudeWrite)
+    assert client.AskState {}.card(a.hosts, of, ask).always == ""
+    assert client.machines_named(a.hosts, ["nobody-knows"]).len() == 0
+    assert client.model_barred("codex/any") is .Some(_) && client.model_barred("claude-any") is .None
+}

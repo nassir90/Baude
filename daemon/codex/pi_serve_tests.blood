@@ -1,0 +1,20 @@
+namespace daemon.codex
+
+priv fn head_of(text: str) -> std.Result<Option<Onward>, u64> { request_head(std.bytes.of_str(text).view_of()) }
+
+test "a request's head, and as it goes on" {
+    let said = "POST /c/7/v1/chat/completions HTTP/1.1\r\nhost: 127.0.0.1:48151\r\nContent-Length: 5\r\nConnection: keep-alive\r\nAuthorization: Bearer local\r\n\r\nhello"
+    match head_of(said) {
+        .Ok(.Some(a)) => {
+            assert a.method == "POST" && a.len == 5 && a.from + 5 == said.len
+            let (chat, path) = gate_path(a.path)
+            assert chat == "7" && path == "/v1/chat/completions" && generates(path)
+            assert head_on(a, path, 9) == "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:9\r\nConnection: close\r\nContent-Length: 5\r\nAuthorization: Bearer local\r\n\r\n"
+        }
+        _ => { assert false }
+    }
+    assert (head_of("GET /v1/models HTTP/1.1\r\nHost: x") is .Ok(.None))
+    assert (head_of("GET http://elsewhere/ HTTP/1.1\r\n\r\n") is .Err(400)) && (head_of("POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n") is .Err(400))
+    assert (head_of("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") is .Err(411)) && (head_of("POST / HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n") is .Err(413))
+    assert gate_says(200, "{}") == "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+}

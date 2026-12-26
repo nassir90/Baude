@@ -1,0 +1,47 @@
+namespace daemon.codex
+
+priv fn json(text: str) -> std.json.Value { daemon.js.parse(text) ?? .Null }
+
+priv fn said_with(input: i64, output: i64) -> std.json.Value { json("{\"role\":\"assistant\",\"usage\":{\"input\":$input,\"output\":$output}}") }
+
+test "it counts from the last reply, and learns the ratio" {
+    let t = Tally {}
+    t.sent_message(400)
+    t.measured(said_with(1000, 100))
+    // (tools' results only, 4000 characters, 1000 tokens by pi's estimate, that took 2000)
+    t.tool_result(4000)
+    t.measured(said_with(3100, 50))
+    assert t.ratio == .Some(2.0)
+    // (pi says 3150 and 250 more, for 1000 characters: those 250 count twice)
+    assert t.used(json("{\"tokens\":3400}")) == 3650
+    // (MLX's server says what the request in flight holds: taken, and what's added after it in the ratio)
+    assert t.flight(3700, true)
+    t.tool_result(400)
+    assert t.used(.Null) == 3900
+    // (not sure it's this chat's, and far from what's expected)
+    assert !t.flight(90000, false)
+}
+
+test "errors and aborts aren't counted" {
+    assert counted_of(said_with(10, 5)) == 15
+    assert counted_of(json("{\"role\":\"assistant\",\"stopReason\":\"error\",\"usage\":{\"input\":10,\"output\":5}}")) == 0
+}
+
+test "a summarised session is estimated" {
+    let t = Tally {}
+    t.measured(said_with(5000, 10))
+    t.compaction_ended(true, .Some(1200))
+    t.sent_message(800)
+    assert t.used(json("{\"tokens\":null}")) == 1400
+}
+
+test "a session taken up again: from its last reply, and what came after it" {
+    let t = Tally {}
+    t.recount([
+        json("{\"role\":\"system\",\"content\":\"abcd\"}"), json("{\"role\":\"user\",\"content\":\"hello\"}"),
+        json("{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\",\"name\":\"ls\",\"arguments\":{}}],\"usage\":{\"totalTokens\":50}}"),
+        json("{\"role\":\"toolResult\",\"content\":[{\"type\":\"text\",\"text\":\"12345678\"},{\"type\":\"image\"}]}"),
+    ])
+    // (1 + 2 + 1 + 1202)
+    assert t.estimated == .Some(1206) && t.counted == .Some(50) && t.results_only && t.counted_at == -4808
+}

@@ -1,0 +1,249 @@
+/// An Antigravity account's quota, from the local RPC of a language server agy runs for that account: a running one's,
+/// else that of an `agy acp` started for it and ended.
+namespace daemon.codex
+
+const QUOTA_PATH: str = "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+/// agy's names of its windows, and ours, in the order they're listed.
+const BUCKETS: [(str, str); 4] = [("gemini-5h", "gemini_5_hour"), ("gemini-weekly", "gemini_7_day"), ("3p-5h", "claude_gpt_5_hour"), ("3p-weekly", "claude_gpt_7_day")]
+/// How long the one started for it has.
+const DISPOSABLE_S: u64 = 15
+
+// ---- what it says
+
+/// The windows an answer tells of, none for one that isn't a summary.
+pub fn agy_limits(text: str) -> Vec<daemon.accounts.Limit> {
+    let body = daemon.js.message(text) ?? return []
+    for key in ["response", "summary"] {
+        let inner: Option<std.json.Value> = if body.get_view(key) is .Some(x) { if x.is_object() { .Some(x.to_owned()) } else { .None } } else { .None }
+        if inner is .Some(x) { body = x }
+    }
+    let found: Vec<daemon.accounts.Limit> = []
+    let groups = member(body, "groups")
+    for g in 0..(if groups.is_array() { groups.len() } else { 0 }) {
+        let .Some(group) = groups.at_view(g) else { continue }
+        let buckets = member(group, "buckets")
+        for b in 0..(if buckets.is_array() { buckets.len() } else { 0 }) {
+            let .Some(bucket) = buckets.at_view(b) else { continue }
+            if limit_of(bucket) is .Some(l) { found.push(l) }
+        }
+    }
+    let out: Vec<daemon.accounts.Limit> = []
+    for (_, key) in BUCKETS {
+        // (the last said of a window counts)
+        let last: Option<daemon.accounts.Limit> = .None
+        for l in found { if l.key == key { last = .Some(l.clone()) } }
+        if last is .Some(l) { out.push(l) }
+    }
+    out
+}
+
+priv fn limit_of(bucket: std.json.Value) -> Option<daemon.accounts.Limit> {
+    if !bucket.is_object() || daemon.js.truthy_in(bucket, "disabled") { return .None }
+    let id = daemon.js.text_in(bucket, "bucketId")
+    let key = ""
+    for (theirs, ours) in BUCKETS { if theirs == id { key = ours.clone() } }
+    if key.len == 0 { return .None }
+    let left = daemon.js.opt_num(bucket, "remainingFraction")
+    if daemon.js.some(bucket, "remainingFraction") is .None {
+        let remaining = part(bucket, "remaining")
+        let inner = daemon.js.some(remaining, "remainingFraction").is_some()
+        if inner { left = daemon.js.opt_num(remaining, "remainingFraction") }
+        else if daemon.js.text_in(remaining, "case") == "remainingFraction" && daemon.js.some(remaining, "value").is_some() { left = daemon.js.opt_num(remaining, "value") }
+        // (a number that's 0 is left out: that of a window used up too)
+        else if bucket.get_view("remainingFraction") is .None && daemon.js.truthy_in(bucket, "resetTime") { left = .Some(0.0) }
+    }
+    let f = left?
+    if !(f >= 0.0 && f <= 1.0) { return .None }
+    let resets: Option<f64> = if daemon.js.some(bucket, "resetTime") is .Some(at) { daemon.accounts.reset_time(std.json.Cursor.new(daemon.js.line_of(at))) } else { .None }
+    .Some(daemon.accounts.Limit { key, used: daemon.accounts.tenth((1.0 - f) * 100.0), resets })
+}
+
+// ---- who serves it
+
+/// A language server of Antigravity's: its pid, the folder its account is signed in in as its launcher was told ("" for
+/// the CLI's own sign-in), its token, and the port its command line names (0 for none).
+pub struct Serving { pub pid: str, pub folder: str, pub token: str, pub port: u64 }
+
+struct Process { pid: str, parent: str, command: str }
+
+/// Those running, by `ps -o pid=,ppid=,command=`. An IDE's is left out: it may be another Google account's.
+pub fn agy_serving(ps: str) -> Vec<Serving> {
+    let all: Vec<Process> = []
+    for line in ps.split("\n") {
+        let (pid, rest) = first_word(line)
+        let (parent, command) = first_word(rest)
+        if !digits(pid) || !digits(parent) { continue }
+        all.push(Process { pid, parent, command })
+    }
+    let out: Vec<Serving> = []
+    for p in all {
+        let low = std.text.lower(p.command)
+        let words = words_of(p.command)
+        let hub = is_agy(p.command) && (p.command.contains("--hub") || has_word(words, "acp"))
+        let served = low.contains("language_server")
+        // (one whose language server is a process of its own: that's asked instead)
+        if hub && !p.command.contains("--hub") && all.any(|c: Process| -> bool { c.parent == p.pid && std.text.lower(c.command).contains("language_server") }) { continue }
+        if !hub && !(served && (low.contains("antigravity") || word_in(low, "agy"))) { continue }
+        let launcher = if hub { p.command.clone() } else { agy_above(all, p) }
+        if launcher.len == 0 { continue }
+        let token = flag_value(words, ["--csrf_token"])
+        if token.len == 0 && !hub { continue }
+        let port = std.text.parse_u64(flag_value(words, ["--extension_server_port", "--hub-port"])) ?? 0
+        out.push(Serving { pid: p.pid.clone(), folder: flag_value(words_of(launcher), ["--gemini-dir", "--gemini_dir"]), token, port })
+    }
+    out
+}
+
+/// The command line of the agy that a process is under, "" for none.
+priv fn agy_above(all: Vec<Process>, p: Process) -> str {
+    let seen: Vec<str> = [p.pid.clone()]
+    let up = p.parent.clone()
+    loop {
+        if one_of(up, seen) { return "" }
+        let .Some(at) = all.find_index(|x| x.pid == up) else { return "" }
+        if is_agy(all[at].command) { return all[at].command.clone() }
+        seen.push(up.clone())
+        up = all[at].parent.clone()
+    }
+}
+
+priv fn digits(s: str) -> bool {
+    for at in 0..s.len { if s.byte(at) < '0' || s.byte(at) > '9' { return false } }
+    s.len > 0
+}
+
+priv fn first_word(line: str) -> (str, str) {
+    let t = line.trim()
+    let at: u64 = 0
+    while at < t.len && t.byte(at) != ' ' { at += 1 }
+    (t[0..at].clone(), t[at..t.len].trim().clone())
+}
+
+/// Whether a command line runs a program called agy, or names a path that ends in it.
+priv fn is_agy(command: str) -> bool {
+    for w in command.split(" ") { if w.trim() == "agy" && command.starts_with("agy") || w.trim().ends_with("/agy") { return true } }
+    false
+}
+
+priv fn has_word(words: Vec<str>, word: str) -> bool {
+    for i in 1..words.len() { if words[i] == word { return true } }
+    false
+}
+
+/// `word` in `text`, no letter, digit or _ beside it.
+priv fn word_in(text: str, word: str) -> bool {
+    let at: u64 = 0
+    while at + word.len <= text.len {
+        if text[at..(at + word.len)] == word && !(at > 0 && wordy(text.byte(at - 1))) && !(at + word.len < text.len && wordy(text.byte(at + word.len))) { return true }
+        at += 1
+    }
+    false
+}
+
+priv fn wordy(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' }
+
+/// A command line's words; where its quotes aren't closed, its parts between spaces.
+priv fn words_of(line: str) -> Vec<str> { shell_words(line) ?? [w.clone() for w in line.split(" ")] }
+
+/// What an option is given, by any of its names, as `--name value` or `--name=value`: the last said, "" for none.
+priv fn flag_value(words: Vec<str>, names: Vec<str>) -> str {
+    let out = ""
+    for i in 0..words.len() {
+        for n in names {
+            if words[i] == n && i + 1 < words.len() { out = words[i + 1].clone() }
+            else if words[i].starts_with("$n=") { out = words[i][(n.len + 1)..words[i].len].clone() }
+        }
+    }
+    out
+}
+
+/// The ports of this machine's own that `lsof` or `ss` says are listened on: of `ss`'s lines, those of a process.
+pub fn ports_in(text: str, pid: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for line in text.split("\n") {
+        if pid.len > 0 && !line.contains("pid=$pid,") { continue }
+        if pid.len == 0 && !line.contains("(LISTEN)") { continue }
+        for w in line.split(" ") {
+            for on in ["127.0.0.1:", "[::1]:", "*:", "localhost:"] {
+                if !w.starts_with(on) { continue }
+                let n = std.text.parse_u64(w[on.len..w.len]) ?? 0
+                if n > 0 && !out.any(|x: u64| -> bool { x == n }) { out.push(n) }
+            }
+        }
+    }
+    out
+}
+
+// ---- asking
+
+priv fn heard_of(argv: Vec<str>) -> Option<str> needs { daemon.Away } {
+    match (try daemon.run(daemon.Run { argv: argv.clone(), seconds: 3 })) { .Ok(r) => if r.late { .None } else { .Some(r.text()) }, .Err(_) => .None }
+}
+
+priv fn ports_of(pid: str) -> Vec<u64> needs { daemon.Away } {
+    if heard_of(["lsof", "-nP", "-a", "-p", pid.clone(), "-iTCP", "-sTCP:LISTEN"]) is .Some(text) { return ports_in(text, "") }
+    ports_in(heard_of(["ss", "-ltnp"]) ?? "", pid)
+}
+
+/// The windows a server on a port of this machine tells of: read anew, else as it has them.
+priv fn asked(port: u64, token: str) -> Vec<daemon.accounts.Limit> needs { daemon.Away } {
+    let ways: Vec<(str, u64)> = [("true", 8000), ("false", 3000)]
+    for (fresh, ms) in ways {
+        let headers: Vec<(str, str)> = [("Content-Type", "application/json"), ("Connect-Protocol-Version", "1")]
+        if token.len > 0 { headers.push(("x-codeium-csrf-token", token.clone())) }
+        let got = daemon.fetch(daemon.Request {
+            method: "POST", url: "http://127.0.0.1:$port$QUOTA_PATH", headers, body: std.bytes.of_str("{\"forceRefresh\":$fresh}"), timeout_ms: ms, most: 4_194_304,
+        })
+        if got.failed.len == 0 && got.status == 200 { let l = agy_limits(got.text()); if l.len() > 0 { return l } }
+    }
+    []
+}
+
+/// The quota of agy's account signed in in `folder` ("": the CLI's own sign-in, or where BAUDE_ANTIGRAVITY_HOME says),
+/// `vars` the host's environment: none where it can't be had.
+pub fn agy_usage(vars: Map<str, str>, home: str, folder: str) -> Vec<daemon.accounts.Limit> needs { daemon.Away } {
+    let named = if folder.len > 0 { folder.clone() } else { vars.get("BAUDE_ANTIGRAVITY_HOME") ?? "" }
+    let own = if named.len > 0 { daemon.real(at_home(named, home)) } else { "" }
+    for s in agy_serving(heard_of(["ps", "-axww", "-o", "pid=,ppid=,command="]) ?? "") {
+        if (if s.folder.len > 0 { daemon.real(at_home(s.folder, home)) } else { "" }) != own { continue }
+        let ports = ports_of(s.pid)
+        if s.port > 0 && !ports.any(|p: u64| -> bool { p == s.port }) { ports.push(s.port) }
+        for p in ports { let l = asked(p, s.token); if l.len() > 0 { return l } }
+    }
+    let exe = agy_exe(vars, home)
+    if exe.len == 0 { return [] }
+    disposable(agy_launch(exe, own, vars, false), daemon.join(daemon.state_home(), "agy-probe"))
+}
+
+/// An agy started for it, asked once it listens, and ended.
+priv fn disposable(launch: AgyLaunch, cwd: str) -> Vec<daemon.accounts.Limit> needs { daemon.Away } {
+    try { std.sys.Fs.make_dir_all(cwd)? } catch { _ => return [] }
+    let t = try { talk(launch.argv, cwd, launch.env, DISPOSABLE_S)? } catch { _ => return [] }
+    let out: Vec<daemon.accounts.Limit> = []
+    if opened_agy(mut t, cwd) {
+        // (looked at till it listens)
+        while !t.over() && out.len() == 0 {
+            for p in ports_of("${t.pid()}") { if out.len() == 0 { out = asked(p, "") } }
+            if out.len() == 0 { if !t.pass(250) { break } }
+        }
+    }
+    t.end()
+    out
+}
+
+priv fn opened_agy(mut t: Talk, cwd: str) -> bool needs { std.sys.Clock } {
+    let hello = daemon.js.obj([("protocolVersion", daemon.js.i(1)), ("clientCapabilities", nothing())])
+    let fresh = daemon.js.obj([("cwd", daemon.js.s(cwd)), ("mcpServers", daemon.js.list([]))])
+    let steps: Vec<(i64, str, std.json.Value)> = [(1, "initialize", move hello), (2, "session/new", move fresh)]
+    for (id, method, params) in steps {
+        t.say(daemon.js.line_of(daemon.js.obj([("jsonrpc", daemon.js.s("2.0")), ("id", daemon.js.i(id)), ("method", daemon.js.s(method)), ("params", params.clone())])))
+        loop {
+            let line = match move t.hear() { .Line { text } => text, _ => return false }
+            let .Some(v) = daemon.js.message(line) else { continue }
+            if daemon.js.opt_int(v, "id") != .Some(id) || v.get_view("method").is_some() { continue }
+            if daemon.js.some(v, "error").is_some() { return false }
+            break
+        }
+    }
+    true
+}

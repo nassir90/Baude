@@ -1,0 +1,80 @@
+/// What a connection hears of what it asks, and who may ask it.
+namespace daemon
+
+const ADA: str = "0a000000-0000-8000-8000-000000000001"
+const SAM: str = "0b000000-0000-8000-8000-000000000002"
+
+/// A host of Ada's with one connection on it: this machine's own, or somebody's.
+fn with(move origin: Option<Origin>) -> Host {
+    let h = Host.blank()
+    h.core.access.owner = ADA
+    h.conns.push(Conn { id: 5, origin: move origin })
+    h
+}
+fn sam(verified: bool) -> Origin { Origin { member: "m-sam", verified, operator: SAM } }
+fn give(mut h: Host, who: str, level: str) { h.core.access.grants.push(daemon.core.Given { who: who.clone(), level: level.clone() }) }
+
+fn answer(mut h: Host, line: str) -> str needs { Here } {
+    assert heard(mut h, 5, line)
+    next_line(mut h, 0) ?? ""
+}
+
+test "every request the schema has is one here" {
+    let left: str = ""
+    for o in daemon.schema.OPS { if o.node != 0 && Op.of(o.op) is .None { left.push(" ${o.op}") } }
+    assert left == ""
+}
+
+test "what isn't a request is refused with its number, and what isn't an object ends the connection" {
+    provide { std.sys.Host, Native } {
+        let h = with(.None)
+        assert answer(mut h, "{\"op\":\"nonsense\",\"req\":7}") == "{\"req\":7,\"op\":\"error\",\"error\":\"unsupported operation\",\"code\":\"unsupported_operation\",\"detail\":\"no request \\\"nonsense\\\"\"}"
+        assert answer(mut h, "{\"op\":\"input\",\"req\":8}").contains("\"code\":\"invalid_data_type\"")
+        assert answer(mut h, "  ") == "" && answer(mut h, "{\"op\":\"ping\"}") == ""
+        assert !heard(mut h, 5, "[1]") && !heard(mut h, 5, "hello")
+    }
+}
+
+test "a level has all those before it, and somebody else gets no more than the least of theirs" {
+    let h = with(.Some(sam(true)))
+    assert h.level(5) == .None
+    give(mut h, "operators", "host_write")
+    assert h.level(5) == .None
+    give(mut h, "operator:$SAM", "baude_read")
+    assert h.level(5) == .HostWrite
+    h.core.access.grants.clear()
+    give(mut h, "operator:$SAM", "baude_write")
+    assert h.allowed(5, .HostRead, "") && h.allowed(5, .BaudeWrite, "") && !h.allowed(5, .HostWrite, "")
+    // (asked by a chat that acts for one with less, or whose agent is held to less)
+    h.conns[0].origin = .Some(Origin { member: "m-ada", verified: true, operator: ADA, acting: SAM })
+    assert h.level(5) == .BaudeWrite
+    h.conns[0].origin = .Some(Origin { member: "m-ada", verified: true, operator: ADA, most: .HostRead })
+    assert h.level(5) == .HostRead
+    h.conns[0].origin = .Some(sam(false))
+    assert h.level(5) == .None
+}
+
+test "somebody below a request's level is told which it needs, and one not proven gets nothing" {
+    provide { std.sys.Host, Native } {
+        let h = with(.Some(sam(true)))
+        give(mut h, "operator:$SAM", "host_read")
+        let no = answer(mut h, "{\"op\":\"quit\",\"req\":1}")
+        assert no.contains("\"code\":\"access_denied\"") && no.contains("\"denied\":\"host_write\"") && !h.stopped
+        assert answer(mut h, "{\"op\":\"relay\",\"req\":2,\"to\":\"x\"}").contains("\"op\":\"error\"")
+        h.conns[0].origin = .Some(sam(false))
+        assert answer(mut h, "{\"op\":\"hello\",\"req\":3}").contains("access_denied")
+    }
+}
+
+test "rules from before operators become a grant for each machine they were about" {
+    let was = "{\"rules\":{\"shell\":{\"who\":\"nobody\"},\"spawn\":{\"who\":\"chosen\",\"members\":[\"m-1\",\"group:team\"]}},\"groups\":{\"team\":[\"m-2\"]}}"
+    let grants = daemon.core.grants_of_old(was, ["m-1", "m-3"], 5.0)
+    assert grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:m-1" && g.level == "baude_write" })
+    // (one only an "everybody" was about: what it reached, for that machine by name)
+    assert grants.any(|g: daemon.core.Given| -> bool { g.who == "machine:m-3" && g.level == "baude_write" })
+    assert !grants.any(|g: daemon.core.Given| -> bool { g.who == "operators" })
+    // (one that can't be read lets nobody in; what's written is read again)
+    assert daemon.core.grants_of_old("{\"rules\":", ["m-1"], 5.0).len() == 0
+    assert (daemon.core.grants_in(daemon.core.grants_json(grants)) ?? []).len() == grants.len()
+    assert daemon.core.grants_in(was) is .None
+}

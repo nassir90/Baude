@@ -1,0 +1,261 @@
+/// Over the list: a new session and its host, the pages that are one of a kind, the search and its filters. And at its foot, the
+/// groups a held row can be put in.
+namespace views.sidebar
+
+fn tall(l: look.Look) -> f32 { if l.roomy() { TOUCH_ROW } else { std.num.max<f32>(ROW, std.num.max<f32>(kit.icon_size(l, 16.0), l.line(kit.TEXT) + 4.0)) } }
+
+/// How far what's over the list stands in where a theme dresses it.
+fn top_in(l: look.Look) -> f32 { if l.worn(.SideTop) is .Some(_) { 6.0 } else { 0.0 } }
+
+/// How tall it is: its rows, the search and the filters.
+priv fn top_h(s: views.Model, at: views.At) -> f32 {
+    let l = s.side
+    let row = tall(l)
+    8.0 + row + 4.0 + row * 3.0 + 12.0 + 4.0 + (if seeking(s, s.seat(at)) { 6.0 + find_h(l) + 2.0 + 4.0 + (if l.touch { TOUCH_ROW } else { 34.0 }) } else { row }) + 4.0
+}
+
+fn top(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let fg = kit.ink(l)
+    let win = s.windows[s.window(at)]
+    let front = win.page_at(win.now())
+    let sight = !win.narrow()
+    // (a theme's own ground there stands in from the bar's edges, and what's on it with it)
+    let in_by = top_in(l)
+    if kit.grounded(l, .SideTop) { v.stack("head-ground", ui.Box { h: .Fixed(0.0), pad: ui.Insets { left: in_by, top: in_by, right: in_by, bottom: 0.0 } }) { mut v => kit.coats(l, s.kit, mut v, .SideTop, w - in_by * 2.0, top_h(s, at), l.card(0.0)) } }
+    v.col("head", ui.Box { gap: 4.0, pad: ui.Insets { left: 8.0 + in_by, top: 8.0 + in_by, right: 8.0 + in_by, bottom: 4.0 } }) { mut v =>
+        v.row("first", ui.Box { gap: 2.0, align: .Center }) { mut v =>
+            nav(s, mut v, "new", .DocumentNew, words.sidebar.new_session(), if l.mac { "⌘N" } else { "Ctrl+N" }, false, 0, msg(at, .New))
+            // (what New session leaves of the bar: at a large text no name, only the caret)
+            let left = w - 16.0 - 2.0 - (30.0 + kit.icon_size(l, 16.0) + l.wide(words.sidebar.new_session(), kit.TEXT)) - (26.0 + kit.icon_size(l, 16.0))
+            host_button(s, at, std.num.min<f32>(left, HOST_MOST), mut v)
+        }
+        let n = client.waiting_count(s.app.hosts, client.InboxState {})
+        v.col("pages", ui.Box { gap: 6.0 }) { mut v =>
+            nav(s, mut v, "folder", .FolderOpen, words.feedback.open_folder(), words.sidebar.open_folder_tip(), false, 0, msg(at, .OpenFolder))
+            nav(s, mut v, "inbox", .MailUnread, words.inbox.title(), words.inbox.tip(), sight && front.area is .Inbox, n, msg(at, .Go(.Inbox, "")), w - 16.0 - in_by * 2.0)
+            nav(s, mut v, "meta", .Meta, words.meta_settings.title(), words.meta.row_tip(), sight && front.area is .Meta, 0, msg(at, .Go(.Meta, "")))
+            nav(s, mut v, "shared", .TextXGeneric, words.shared_docs.title(), words.shared_docs.row_tip(), sight && front.what == "shared", 0, msg(at, .Go(.Memory, "shared")))
+        }
+        if seeking(s, s.seat(at)) {
+            v.stack("find", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                if kit.grounded(l, .Find) { kit.coats(l, s.kit, mut v, .Find, 0.0, find_h(l), l.control(8.0)) }
+                find_box(s, at, mut v)
+            }
+            v.row("filters", ui.Box { gap: 2.0, align: .Center, justify: .Center }) { mut v =>
+                let picked = s.app.prefs.names(.HostsShown)
+                filter(s, at, mut v, "hosts", if picked.is_empty() { words.subscriptions.all_hosts() } else { "${words.subscriptions.all_hosts()} (${picked.len()})" }, "")
+                let groups = s.app.prefs.names(.GroupsShown)
+                filter(s, at, mut v, "groups", if groups.is_empty() { words.sidebar.all_groups() } else { "${words.sidebar.groups()} (${groups.len()})" }, words.sidebar.group_by_tip())
+            }
+        } else { nav(s, mut v, "search-row", .SystemSearch, words.common.search(), "", false, 0, msg(at, .Search(""))) }
+    }
+    away(s, at, w, fg, mut v)
+}
+
+const FOIL: f32 = 34.0
+
+/// Something shared from another app waits for its chat: the one opened next.
+fn share(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let ground = v.style(ui.Style { bg: .Some(kit.solid(l, l.c.window_fg_color, 0.08)) })
+    v.row("share", ui.Box { h: .Hug, align: .Center, style: ground, pad: ui.Insets { left: 12.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+        kit.text(l, mut v, "name", words.file_view.share(), kit.TEXT, kit.dim(l))
+        v.space()
+        kit.button(l, s.kit, mut v, "off", kit.Button { icon: .WindowClose, kind: .Flat, tip: words.common.cancel() }, msg(at, .ShareOff))
+    }
+}
+
+/// A page's row: its icon, its name, and how much waits in it.
+fn nav(s: views.Model, mut v: ui.View<views.Msg>, key: str, icon: look.Icon, name: str, tip: str, on: bool, count: u64, move does: views.Msg, w: f32 = 0.0) {
+    let l = s.side
+    let p = l.skin.papers
+    if w > 0.0 && (p.foil is .Some(_) || p.dropped) {
+        // (the Inbox's, in the theme's foil or a drop of its glass)
+        let h = std.num.max<f32>(FOIL, tall(l))
+        let ink = if p.foil is .Some(f) { f.ink } else if p.blob is .Some(b) { b.inbox_ink } else { kit.ink(l) }
+        v.stack(key, ui.Box { h: .Fixed(h) }) { mut v =>
+            if p.foil is .Some(f) { kit.foil(l, mut v, f, w, h, on) } else { kit.drop_of(l, mut v, .None, w, h, true) }
+            v.row("in", ui.Box { h: .Fixed(h), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                kit.icon(l, mut v, "icon", icon, 16.0, ink)
+                kit.text(l, mut v, "name", name, kit.TEXT, ink, look.SANS_BOLD)
+                if count > 0 { v.space(); kit.text(l, mut v, "count", "${count}", kit.TEXT, ink) }
+            }
+        }
+        v.on_click(move does)
+        if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+        return
+    }
+    let fg = l.c.window_fg_color
+    let lit = kit.solid(l, fg, 0.1)
+    let part: look.Part = if key == "new" { .New } else if on { .ActOn } else { .Act }
+    let worn = kit.grounded(l, part)
+    let ground = v.style(ui.Style { radius: l.control(), bg: if on && !worn { .Some(lit) } else { .None }, hover_bg: if worn { .None } else { .Some(if on { lit } else { kit.glaze(l, fg, 0.06) }) }, transition: .Snap })
+    let ink = l.ink_of(part, kit.ink(l))
+    // (a theme that has a picture there hides the icon)
+    let bare = if key == "new" && l.worn(.NewIcon) is .Some(w) { (w.rest.opacity ?? 1.0) <= 0.0 } else { false }
+    v.stack(key, ui.Box { h: .Fixed(tall(l)), style: ground }) { mut v =>
+        if worn { kit.coats(l, s.kit, mut v, part, 0.0, tall(l), l.control()) }
+        v.row("in", ui.Box { h: .Fixed(tall(l)), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+            if bare { v.spacer("icon", .Fixed(kit.icon_size(l, 16.0)), .Fixed(1.0)) } else { kit.icon(l, mut v, "icon", icon, 16.0, ink) }
+            kit.text(l, mut v, "name", name, kit.TEXT, ink)
+            if count > 0 { v.space(); kit.text(l, mut v, "count", "${count}", kit.TEXT, kit.dim(l)) }
+        }
+    }
+    v.on_click(move does)
+    if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+}
+
+/// How wide a host's name can be there on a phone.
+const HOST_NAME: f32 = 120.0
+
+/// The host a new session is made on. Its list opens as it goes down; held or pressed with the right button, its menu.
+fn host_button(s: views.Model, at: views.At, most: f32, mut v: ui.View<views.Msg>) {
+    let l = s.side
+    let name = if host_named(s, at) is .Some(h) { h.1.clone() } else { words.senders.local() }
+    flat(l, mut v, "host", middle(l, name, if l.touch { std.num.min<f32>(most, HOST_NAME) } else { most }), kit.TEXT, kit.ink(l), if l.roomy() { TOUCH_ROW } else { 28.0 }, 6.0, s.is_open(at, .Sidebar, "host") || s.kit.shows(views.menu(at, .Sidebar, "host", "")))
+    kit.tip(l, s.kit, mut v, words.sidebar.host_picker_tip())
+    let window = v.window
+    let what = views.menu(at, .Sidebar, "host", "")
+    let menu = s.kit.shows(what)
+    v.on_input { move e: ui.InputEvent =>
+        let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(msg(at, .Hold(e.rect, x, y, window))) } else { .Send(msg(at, .Hang("host", "", e.rect, x, y, e.time_ns, window))) }
+            .Move => if menu { .Send(.Kit(.MenuAt { x, y })) } else { .Pass }
+            .Up { button } => if menu { .Send(.Kit(.MenuUp { x, y, ns: e.time_ns, held: true, also: false })) } else if button is .Left { .Send(msg(at, .HoldOff)) } else { .Pass }
+            .Key { key, .. } => if key == .Enter || key == .Space || key == .Down { .Send(msg(at, .Pop("host", e.rect))) } else { .Pass }
+            _ => .Pass
+        }
+    }
+}
+
+/// How wide a host's name is at most beside New session.
+const HOST_MOST: f32 = 120.0
+
+/// The first and last letters of a name too wide for its button.
+fn middle(l: look.Look, name: str, most: f32) -> str {
+    if l.wide(name, kit.TEXT) <= most { return name.clone() }
+    let n = 0u64
+    for _c in name.chars() { n += 1 }
+    loop {
+        n -= 1
+        let out = client.cut_middle(name, n)
+        if l.wide(out, kit.TEXT) <= most { return out }
+        if n < 4 { return "" }
+    }
+}
+
+/// A name and a caret, with no ground till it's pointed at or its list is open.
+fn flat(l: look.Look, mut v: ui.View<views.Msg>, key: str, name: str, size: f32, ink: ui.Color, h: f32, gap: f32, open: bool) {
+    let fg = l.c.window_fg_color
+    let ground = v.style(ui.Style { radius: l.control(), bg: if open { .Some(kit.solid(l, fg, 0.1)) } else { .None }, hover_bg: .Some(kit.glaze(l, fg, if open { 0.1 } else { 0.08 })), transition: .Snap })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), gap, align: .Center, style: ground, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        kit.text(l, mut v, "name", name, size, ink)
+        kit.icon(l, mut v, "caret", .PanDown, 16.0, ink)
+    }
+}
+
+/// A quiet button that opens a list as it goes down.
+fn filter(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, what: str, name: str, tip: str) {
+    let l = s.side
+    flat(l, mut v, what, name, 10.0, kit.dim(l), if l.roomy() { TOUCH_ROW } else { 34.0 }, 4.0, s.is_open(at, .Sidebar, what))
+    let open = s.is_open(at, .Sidebar, what)
+    v.on_input { move e: ui.InputEvent => match e.kind {
+        .Down { button, .. } => if button is .Left { .Send(msg(at, .Pop(what.clone(), e.rect))) } else { .Pass }
+        .Move => if open { .Send(msg(at, .Dragged(what.clone(), e.rect.x + e.x, e.rect.y + e.y, false))) } else { .Pass }
+        .Up { .. } => if open { .Send(msg(at, .Dragged(what.clone(), e.rect.x + e.x, e.rect.y + e.y, true))) } else { .Pass }
+        .Key { key, .. } => if key == .Enter || key == .Space || key == .Down { .Send(msg(at, .Pop(what.clone(), e.rect))) } else { .Pass }
+        _ => .Pass
+    } }
+    v.describe(0, name)
+    if tip != "" { kit.tip(l, s.kit, mut v, tip) }
+}
+
+/// The search: its glass, what's typed, and × once there's something.
+fn find_box(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let e = s.seats[s.seat(at)].sidebar.find
+    let worn = kit.grounded(s.side, .Find)
+    let dim = if worn { let q = s.side.on(.Find, s.side.c.frame); kit.dim(q) } else { kit.dim(s.side) }
+    let l = s.side
+    let ground = v.style(ui.Style { radius: l.control(8.0), bg: if worn { .None } else { .Some(kit.solid(l, l.c.window_fg_color, 0.1)) } })
+    v.row("find-search", ui.Box { h: .Fixed(find_h(l)), gap: 4.0, align: .Center, style: ground, pad: ui.Insets.xy(FIND_X, 0.0) }) { mut v =>
+        kit.icon(l, mut v, "glass", .SystemSearch, 16.0, dim)
+        e.draw(mut v, l, "search", words.sidebar.search(), { move ev => msg(at, .Box(.Find, move ev)) })
+        if e.text != "" {
+            let round = v.style(ui.Style { radius: 10.0, hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.1)) })
+            v.row("clear", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: round }) { mut v => kit.icon(l, mut v, "x", .WindowClose, 14.0, dim) }
+            v.describe(0, words.common.clear())
+            v.on_click(msg(at, .Search("")))
+        }
+    }
+}
+
+/// The host picked isn't there: said over its chats, as they were last seen.
+fn away(s: views.Model, at: views.At, w: f32, fg: ui.Color, mut v: ui.View<views.Msg>) {
+    let _ = fg
+    let .Some(k) = s.app.prefs.new_host() else { return }
+    if k.0 == "local" { return }
+    let l = s.side
+    let said = client.host_in_the_way(s.app.hosts, set_of(s, at), k.0, k.1)
+    if said == "" { return }
+    away_note(l, s.kit, mut v, "away", said, w, 14.0, 4.0, 10.0)
+}
+
+/// Why the host picked can't be reached, over its chats (Baude) or its notebooks (Record): a small outlined island, `side` in from the
+/// column's sides and `top` under what's above, its words `size` large.
+pub fn away_note(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, said: str, w: f32, side: f32, top: f32, size: f32) {
+    let island = v.style(ui.Style { radius: 8.0, border_w: 1.0, border: .Some(l.c.borders) })
+    v.col(key, ui.Box { pad: ui.Insets { left: side, top, right: side, bottom: 0.0 } }) { mut v =>
+        v.row("island", ui.Box { gap: 8.0, align: .Center, style: island, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+            kit.icon(l, mut v, "icon", .NoConnection, 16.0, kit.dim(l))
+            kit.pickable(l, k, mut v, "said", "away", said, size, kit.dim(l), note_w(l, w, side), look.SANS, true)
+        }
+    }
+}
+
+priv fn note_w(l: look.Look, w: f32, side: f32) -> f32 { w - side * 2.0 - 22.0 - kit.icon_size(l, 16.0) - 8.0 }
+
+/// How tall it is with what's over it.
+pub fn away_h(l: look.Look, said: str, w: f32, side: f32, top: f32, size: f32) -> f32 {
+    top + 14.0 + std.num.max<f32>(kit.para_h(l, said, size, note_w(l, w, side)), kit.icon_size(l, 16.0))
+}
+
+/// Lines no wider than `w`, broken between words.
+fn wrapped(l: look.Look, mut v: ui.View<views.Msg>, text: str, size: f32, w: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split_whitespace() {
+        let next = if line == "" { word.clone() } else { "${line} ${word}" }
+        if line != "" && l.width(mut v, next, size) > w { out.push(line); line = word.clone() } else { line = move next }
+    }
+    if line != "" { out.push(line) }
+    out
+}
+
+/// While a row's held: the groups it can be let go on. And what goes with the pointer.
+fn foot(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let d = s.seats[s.seat(at)].sidebar.drag
+    if !d.moving { return }
+    let l = s.side
+    let rule = v.style(ui.Style { bg: .Some(l.c.borders) })
+    v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule })
+    v.col("groups", ui.Box { pad: ui.Insets.xy(MARGIN, 4.0) }) { mut v =>
+        let all = drop_groups(s)
+        for i in 0..all.len() {
+            let ground = v.style(ui.Style { radius: l.control(), bg: if d.group == .Some(all[i].clone()) { .Some(kit.solid(l, l.c.accent_bg_color, 0.32)) } else { .None } })
+            v.row_ix(i, ui.Box { h: .Fixed(ROW), gap: GAP, align: .Center, style: ground, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+                kit.icon(l, mut v, "icon", .Folder, 16.0, kit.dim(l))
+                let shown = kit.cut(l, mut v, client.group_label(all[i]), kit.TEXT, w - 60.0)
+                kit.text(l, mut v, "name", shown, kit.TEXT, kit.ink(l))
+            }
+        }
+    }
+}
+
+/// The groups at the foot: those there are, as many as fit, and none last.
+fn drop_groups(s: views.Model) -> Vec<str> {
+    let all = client.move_groups(s.app.hosts, s.app.prefs)
+    all.push("")
+    all
+}

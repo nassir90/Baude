@@ -1,0 +1,2276 @@
+/// The Inbox: what tasks and chats ask the person, the chats waiting on them and those at work, over every host. An
+/// ask opened, answered, written back to, dismissed and forwarded. What's drawn is made as the news comes (`Inbox.of`);
+/// what the person does gives back what to ask of which host (`Did`), whose answers come to `InboxState.replied`.
+namespace client
+
+const TITLE_MAX: u64 = 120
+/// How long a restart waits for its hosts to list the asks it had open.
+const RESTORE_S: f64 = 20.0
+/// How often a working chat is asked again what its tools look at, while that's shown.
+const PEEK_S: f64 = 3.0
+/// Dismissals on their way at once: hundreds sent together would hold up everything else on the connection.
+const MANY: u64 = 16
+/// With no answer after this long, a message under an ask says so.
+const SLOW_S: f64 = 30.0
+/// A picture that couldn't be fetched is tried again this long after, twice as long each time, till it has been tried so often.
+const PICTURE_S: f64 = 1.5
+const PICTURE_TRIES: u64 = 4
+/// How long a message its host has is shown for want of the ask listing it.
+const SHOWN_S: f64 = 30.0
+
+/// Something of a host's: an ask, a chat.
+@derive(Eq, Hash) pub struct Item { pub host: str, pub id: str }
+
+pub fn Item.of(host: str, id: str) -> Item { Item { host: host.clone(), id: id.clone() } }
+
+/// A host asked for something: `App.ask(host, area, tag, body)`, its answer handed back with the tag.
+pub struct Request {
+    pub host: str
+    pub tag: str
+    pub body: str
+    /// More than one answer comes (`App.ask`'s `stays`).
+    pub stays: bool = false
+    /// Asked on a connection of its own to that host, opened for it: closing it (`Did.close`) is what stops it there.
+    pub alone: bool = false
+    /// More of what was asked with this tag, still going: on its connection, with its number.
+    pub more_of: str = ""
+}
+
+/// Words given back to the chat's box they were written in, with what was attached, and the ask they answered.
+pub struct Back { pub chat: Item, pub ask: Item, pub text: str, pub files: Vec<Attachment> }
+
+/// What came of something done or heard: what to ask, what to say in a toast, the pages to open in the browser, and the
+/// tags of what's to be stopped by closing its connection.
+pub struct Did { pub ask: Vec<Request> = [], pub tell: Vec<str> = [], pub back: Vec<Back> = [], pub keep: Vec<Fetched> = [], pub open: Vec<str> = [], pub close: Vec<str> = [], pub give: Vec<Giving> = [] }
+
+/// A picture come: `data` (base64) to be written at `path` under the app's cache, `InboxState.picture_here` said after.
+pub struct Fetched { pub path: str, pub data: str }
+
+pub fn Did.none() -> Did { Did {} }
+
+fn Did.one(host: str, move tag: str, move body: str) -> Did {
+    Did { ask: [Request { host: host.clone(), tag: move tag, body: move body }] }
+}
+
+fn Did.told(move why: str) -> Did { Did { tell: [move why] } }
+
+fn Did.add(mut d: Did, move more: Did) {
+    let Did { ask, tell, back, keep, open, close, give } = move more
+    d.give.append_move(move give)
+    d.ask.append_move(move ask)
+    d.tell.append_move(move tell)
+    d.back.append_move(move back)
+    d.keep.append_move(move keep)
+    d.open.append_move(move open)
+    d.close.append_move(move close)
+}
+
+/// Why a host's answer isn't one: refused, or lost with the connection.
+fn refusal(r: Reply) -> Option<str> {
+    if r.op == "lost" { return .Some(words.sidebar.no_connection()) }
+    if r.op != "err" && r.op != "error" { return .None }
+    if r.error != "" { return .Some(r.error.clone()) }
+    .Some(text_at(std.json.Cursor.new(r.body), "error"))
+}
+
+fn by_time(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+// ---- what a host says of its Inbox
+
+/// Its answer to `inbox`: every ask it has.
+pub fn Host.inbox_read(mut h: Host, move r: wire.InboxReply) {
+    h.inbox = std.mem.take(mut r.asks)
+    // One of a status newer than this app can't be drawn or answered here.
+    h.inbox.retain(|x| x.id != "" && !(x.status is .Unknown))
+    h.inbox.sort_by(|a, b| by_time(a.at, b.at))
+    h.inbox_listed = true
+}
+
+/// One ask as it is now.
+pub fn Host.inbox_changed(mut h: Host, move c: wire.InboxChanged) {
+    if c.ask.id == "" { return }
+    let at = h.inbox.find_index(|x| x.id == c.ask.id)
+    if (c.removed ?? false) || c.ask.status is .Unknown {
+        if at is .Some(i) { let _ = h.inbox.try_remove(i) }
+        return
+    }
+    if at is .Some(i) {
+        // A change doesn't always say the draft: the one it had stands.
+        if c.ask.draft is .None { c.ask.draft = std.mem.take(mut h.inbox[i].draft) }
+        h.inbox[i] = move c.ask
+        return
+    }
+    let to = h.inbox.len()
+    while to > 0 && h.inbox[to - 1].at > c.ask.at { to -= 1 }
+    let _ = try h.inbox.insert(to, move c.ask)
+}
+
+/// Another app's typing in an ask's box.
+pub fn Host.ask_drafted(mut h: Host, d: wire.DraftChanged) {
+    if d.ask == "" { return }
+    if h.inbox.find_index(|x| x.id == d.ask) is .Some(i) { h.inbox[i].draft = .Some(d.draft.clone()) }
+}
+
+// ---- one ask
+
+/// An ask, with what only its host's list of chats tells: who asked.
+pub struct AskRef {
+    pub host: str = ""
+    pub host_name: str = ""
+    /// Its host is connected now.
+    pub alive: bool = false
+    pub ask: wire.InboxAsk = wire.InboxAsk {}
+    /// Its latest version's.
+    pub title: str = ""
+    /// Who asked: a task's name, a chat's own.
+    pub asker: str = ""
+    /// The asking Bot, "" when none did, and its picture's stamp.
+    pub bot: str = ""
+    pub picture: Option<f64> = .None
+    /// Answered here, its host yet to list it so.
+    pub going: bool = false
+    /// It waits on the person: not answered, and not written back to since its latest version.
+    pub needs_you: bool = false
+}
+
+pub fn AskRef.item(a: AskRef) -> Item { Item.of(a.host, a.ask.id) }
+
+/// The chat that asked.
+pub fn AskRef.chat(a: AskRef) -> Item { Item.of(a.host, a.ask.session) }
+
+fn latest_of(ask: wire.InboxAsk) -> Option<view wire.InboxVersion> {
+    if ask.versions.len() == 0 { return .None }
+    ask.versions.get_view(ask.versions.len() - 1)
+}
+
+pub fn AskRef.latest(a: AskRef) -> Option<view wire.InboxVersion> { latest_of(a.ask) }
+
+pub fn AskRef.is_task(a: AskRef) -> bool { a.ask.run != "" }
+
+/// Its asker went away: struck through, its buttons gone but Remove.
+pub fn AskRef.stopped(a: AskRef) -> bool { a.ask.status is .Stopped }
+
+pub fn AskRef.waiting(a: AskRef) -> bool { a.ask.status is .Waiting }
+
+/// Its model's own question: answered in words alone, no files.
+pub fn AskRef.takes_files(a: AskRef) -> bool { a.ask.question == "" }
+
+/// Its box writes to whoever asked: a task's Bot always, a chat while it's there.
+pub fn AskRef.writes_to(a: AskRef) -> bool { a.is_task() || !a.stopped() }
+
+pub fn AskRef.tab_title(a: AskRef) -> str {
+    if a.title != "" { a.title.clone() } else if a.asker != "" { a.asker.clone() } else { words.inbox.title() }
+}
+
+/// Task “name” on host, or a chat's own name on host.
+pub fn AskRef.from_line(a: AskRef) -> str {
+    words.senders.on(if a.is_task() { words.inbox_reply.task(a.ask.task_name) } else { a.asker.clone() }, a.host_name)
+}
+
+/// Why it won't be answered, "" while it can be.
+pub fn AskRef.stopped_reason(a: AskRef) -> str {
+    if !a.stopped() { "" } else if a.is_task() { words.inbox.not_answered() } else { words.inbox.chat_stopped() }
+}
+
+/// What stands at its title's right: when it came, or why it stopped.
+pub fn AskRef.when(a: AskRef, now: f64, z: Zone) -> str {
+    if a.stopped() { a.stopped_reason() } else { clock_when(a.ask.at, now, z) }
+}
+
+fn cut_chars(s: str, most: u64) -> str {
+    let n: u64 = 0
+    for (at, _) in std.text.char_indices(s) {
+        if n == most { return s[0..at].clone() }
+        n += 1
+    }
+    s.clone()
+}
+
+/// What a version's called: its title, else its body's first line that says something.
+pub fn title_of(v: wire.InboxVersion) -> str {
+    if v.title != "" { return v.title.clone() }
+    for line in std.text.lines_views(v.body) {
+        let t = line.trim_start()
+        let hashes = std.text.skip_bytes(t, 0, |b| b == 35)
+        let said = t[hashes..t.len].trim()
+        if said != "" && !said.starts_with("![") && !said.starts_with("|") { return cut_chars(said, TITLE_MAX) }
+    }
+    ""
+}
+
+/// Its body as a card has it under its title: without a first heading that only says the title again.
+pub fn under_title(v: wire.InboxVersion) -> str {
+    let body = v.body.trim_start()
+    let hashes = std.text.skip_bytes(body, 0, |b| b == 35)
+    if hashes == 0 || hashes == body.len || (body.byte(hashes) != 32 && body.byte(hashes) != 9) { return v.body.clone() }
+    let end = std.text.find_sub_in(body, 0, body.len, "\n") ?? body.len
+    let line = body[hashes..end].trim()
+    let line = line[0..std.text.rskip_bytes(line, line.len, |b| b == 35)].trim()
+    if line == title_of(v).trim() { body[end..body.len].trim_start() } else { v.body.clone() }
+}
+
+/// Its body as it's drawn: in a card without the heading its title says; its first heading struck through once it's stopped.
+pub fn AskRef.body(a: AskRef, v: wire.InboxVersion, card: bool) -> str {
+    let text = if card { under_title(v) } else { v.body.clone() }
+    if !a.stopped() || text != v.body { return text }
+    let at: u64 = 0
+    while at < text.len {
+        let end = std.text.find_sub_in(text, at, text.len, "\n") ?? text.len
+        let marks = std.text.skip_bytes(text, at, |b| b == 35)
+        if marks > at && marks - at <= 6 && marks < end && std.text.is_ascii_space(text.byte(marks)) {
+            let said = text[marks..end].trim()
+            if said != "" { return "${text[0..marks]} ~~${said}~~${text[end..text.len]}" }
+        }
+        at = end + 1
+    }
+    text
+}
+
+fn needs_you(ask: wire.InboxAsk) -> bool {
+    if !(ask.status is .Waiting) { return false }
+    let .Some(replied) = ask.replied else { return true }
+    if latest_of(ask) is .Some(v) { v.n != replied } else { false }
+}
+
+/// Which version's shown, 1 the first: the latest, unless an older one was picked and none has come since.
+fn revision(total: u64, picked: Option<(u64, u64)>) -> u64 {
+    if picked is .Some(p) { if p.1 == total && p.0 > 0 && p.0 <= total { return p.0 } }
+    total
+}
+
+/// How one that's done ended: a line of its own (Withdrawn, Dismissed), or the person's answer, a bubble of theirs. Both
+/// "" where its thread says it already. `by`: the operator who did, "" for a Bot or where nobody's written down; `comment`: the one
+/// of its thread that is that answer.
+pub struct Ended { pub note: str = "", pub said: str = "", pub by: str = "", pub comment: Option<u64> = .None }
+
+pub fn AskRef.ended(a: AskRef) -> Ended {
+    if a.ask.status is .Withdrawn { return Ended { note: words.inbox.withdrawn() } }
+    if !(a.ask.status is .Answered) { return Ended {} }
+    let .Some(x) = a.ask.answer else { return Ended { note: words.inbox.dismissed() } }
+    if (x.dismissed ?? false) || (x.button < 0 && x.text == "") {
+        return Ended { note: if x.quiet ?? false { words.inbox.dismissed_quietly() } else { words.inbox.dismissed() }, by: x.operator.clone() }
+    }
+    // (a comment names nobody: only one that was the answer has its operator)
+    let last: Option<u64> = .None
+    for i in a.comments_now() { if a.ask.comments[i].by == "" { last = .Some(i) } }
+    if last is .Some(_) { return if x.button == -1 { Ended { by: x.operator.clone(), comment: last } } else { Ended {} } }
+    Ended { said: if x.text != "" { x.text.clone() } else { x.label.clone() }, by: x.operator.clone() }
+}
+
+/// Which comments were written to its latest version; the rest are in its thread.
+pub fn AskRef.comments_now(a: AskRef) -> Vec<u64> {
+    let since = if a.latest() is .Some(v) { v.at } else { 0.0 }
+    [i for i in 0..a.ask.comments.len() if a.ask.comments[i].at >= since]
+}
+
+/// One thing of an ask's thread: an earlier version by its number, 1 the first, or a comment by its index.
+@derive(Copy, Eq) pub enum Threaded { Version(u64), Comment(u64) }
+
+/// Each earlier version and what was written back between them, oldest first.
+pub fn AskRef.thread(a: AskRef) -> Vec<Threaded> {
+    let all: Vec<(f64, Threaded)> = []
+    let n = a.ask.versions.len()
+    for i in 1..std.num.max<u64>(n, 1) { all.push((a.ask.versions[i - 1].at, .Version(i))) }
+    for i in 0..a.ask.comments.len() { all.push((a.ask.comments[i].at, .Comment(i))) }
+    all.sort_by(|x, y| by_time(x.0, y.0))
+    [x.1 for x in all]
+}
+
+/// A line of its History menu, newest first: v2 · 09:12, and its number.
+pub struct VersionLine { pub n: u64, pub label: str }
+
+pub fn AskRef.history(a: AskRef, now: f64, z: Zone) -> Vec<VersionLine> {
+    let n = a.ask.versions.len()
+    [VersionLine { n: n - i, label: words.inbox.version_at("${n - i}", clock_when(a.ask.versions[n - i - 1].at, now, z)) } for i in 0..n]
+}
+
+// ---- its pictures
+
+/// A Markdown picture, ![alt](name), and where it stands.
+pub struct Image { pub from: u64, pub to: u64, pub alt: str, pub name: str }
+
+pub fn images(text: str) -> Vec<Image> {
+    let out: Vec<Image> = []
+    let at: u64 = 0
+    while std.text.find_sub_in(text, at, text.len, "![") is .Some(i) {
+        let .Some(shut) = std.text.find_sub_in(text, i + 2, text.len, "]") else { break }
+        at = shut + 1
+        if at >= text.len || text.byte(at) != 40 { at = i + 2; continue }
+        let end = std.text.skip_bytes(text, at + 1, |b| b != 41 && !std.text.is_ascii_space(b))
+        if end == at + 1 || end >= text.len || text.byte(end) != 41 { at = i + 2; continue }
+        out.push(Image { from: i, to: end + 1, alt: text[i + 2..shut].clone(), name: text[at + 1..end].clone() })
+        at = end + 1
+    }
+    out
+}
+
+/// One of a version's pictures: its name, what it shows, its size as listed, and its picture button's number (0: none).
+pub struct Preview { pub name: str, pub alt: str, pub width: Option<i64> = .None, pub height: Option<i64> = .None, pub number: u64 = 0 }
+
+pub fn picture_of(v: wire.InboxVersion, name: str) -> Option<view wire.InboxPicture> {
+    v.pictures.get_view(v.pictures.find_index(|p| p.name == name) ?? v.pictures.len())
+}
+
+/// A picture button's number, 1, 2, 3 as they come: what ties a preview to its plain button while the ask's cut.
+pub fn number_of_picture(v: wire.InboxVersion, name: str) -> u64 {
+    let n: u64 = 0
+    for b in v.buttons { if b.picture is .Some(p) { n += 1; if p == name { return n } } }
+    0
+}
+
+/// As a cut ask previews them: those in its body, then its picture buttons', each once.
+pub fn previews(v: wire.InboxVersion) -> Vec<Preview> {
+    let out: Vec<Preview> = []
+    let seen = Set.new<str>()
+    let all = images(v.body)
+    for b in v.buttons { if b.picture is .Some(p) { all.push(Image { from: 0, to: 0, alt: b.label.clone(), name: p.clone() }) } }
+    for x in all {
+        let .Some(p) = picture_of(v, x.name) else { continue }
+        if !seen.insert(x.name.clone()) { continue }
+        out.push(Preview {
+            name: x.name.clone(), alt: if x.alt == "" { x.name.clone() } else { x.alt.clone() }
+            width: p.width, height: p.height, number: number_of_picture(v, x.name)
+        })
+    }
+    out
+}
+
+/// Every picture of a version: those it shows, in their order, then the rest it lists.
+pub fn gallery_pictures(v: wire.InboxVersion) -> Vec<Preview> {
+    let out = previews(v)
+    let shown = Set.new<str>()
+    for p in out { let _ = shown.insert(p.name.clone()) }
+    for p in v.pictures {
+        if shown.insert(p.name.clone()) { out.push(Preview { name: p.name.clone(), alt: p.name.clone(), width: p.width, height: p.height }) }
+    }
+    out
+}
+
+/// Markdown with a version's pictures pointing at where they're kept, and the names of those still to fetch.
+pub struct Pictured { pub text: str, pub missing: Vec<str> }
+
+/// `kept` gives a picture's address once it's here. One the version doesn't list is left as written.
+pub fn with_pictures(text: str, v: wire.InboxVersion, kept: |str| -> Option<str>) -> Pictured {
+    let out = std.text.Builder.new()
+    let missing: Vec<str> = []
+    let at: u64 = 0
+    for x in images(text) {
+        if picture_of(v, x.name) is .None { continue }
+        if kept(x.name) is .Some(to) {
+            out.push_str(text[at..x.from])
+            out.push_str("![${x.alt}](${to})")
+            at = x.to
+        } else if !missing.contains(x.name) { missing.push(x.name.clone()) }
+    }
+    out.push_str(text[at..text.len])
+    Pictured { text: out.finish(), missing: move missing }
+}
+
+/// Without a version's pictures: a cut ask's words, its pictures in a row under them.
+pub fn without_pictures(text: str, v: wire.InboxVersion) -> str {
+    let out = std.text.Builder.new()
+    let at: u64 = 0
+    for x in images(text) {
+        if picture_of(v, x.name) is .None { continue }
+        out.push_str(text[at..x.from])
+        at = x.to
+    }
+    out.push_str(text[at..text.len])
+    out.finish()
+}
+
+/// Where a picture's kept once it's fetched, under the app's own cache: a name made safe, "..", "/" and all, is no way out.
+pub fn kept_picture(host: str, ask: str, version: u64, name: str) -> str {
+    "inbox/${safe(host)}/${safe(ask)}/${version}/${safe(name)}"
+}
+
+priv fn safe(s: str) -> str {
+    let out = s.replace("/", "_").replace("\\", "_").replace(":", "_")
+    if std.text.skip_bytes(out, 0, |b| b == 46) == out.len { "_" } else { move out }
+}
+
+/// A path as a file:// address has it, so one with a %, #, ? or bracket in it reads back as the path it is.
+pub fn file_url(path: str) -> str {
+    let out = std.text.Builder.from_str("file://")
+    for i in 0..path.len {
+        let b = path.byte(i)
+        if std.text.is_ascii_alnum(b) || b == 45 || b == 46 || b == 95 || b == 126 || b == 47 { out.push_byte(b) }
+        else { out.push_byte(37); out.push_str(std.text.fmt_hex_u64_upper(b.to_u64(), 2)) }
+    }
+    out.finish()
+}
+
+/// The way back: which kept picture an address of `file_url`'s is.
+pub fn kept_at(url: str) -> Option<str> { if url.starts_with("file://inbox/") { .Some(unpercented(url[7..url.len].clone())) } else { .None } }
+
+pub fn picture_get(a: AskRef, version: u64, name: str, move tag: str) -> Request {
+    let body = wire.InboxPictureGet { ask: a.ask.id.clone(), version: version.to_i64(), name: name.clone() }.write()
+    Request { host: a.host.clone(), tag: move tag, body: move body }
+}
+
+// ---- a form: an ask's, a task run's
+
+/// What a field holds: a box ticked or not; words, a choice or a number, as typed.
+@derive(Eq) pub enum FormValue { On(bool), Text(str) }
+
+pub fn field_title(f: wire.TaskField) -> str {
+    if f.label is .Some(l) { if l != "" { return l.clone() } }
+    f.name.clone()
+}
+
+/// Its default as its entry starts: words as they are, anything else as it's written.
+pub fn field_default(f: wire.TaskField) -> str {
+    let .Some(raw) = f.r#default else { return "" }
+    if raw == "" { return "" }
+    let c = std.json.Cursor.new(raw)
+    match kind_of(c) { .Null => "", .Str => wire.str_of(c), _ => raw.clone() }
+}
+
+/// What a field starts with.
+pub fn field_start(f: wire.TaskField) -> FormValue {
+    match f.r#type {
+        .Bool => .On(f.r#default is .Some(d) && d == "true")
+        .Choice => {
+            let d = field_default(f)
+            .Text(if f.choices.contains(d) || f.choices.len() == 0 { move d } else { f.choices[0].clone() })
+        }
+        _ => .Text(field_default(f))
+    }
+}
+
+pub fn form_start(fields: Vec<wire.TaskField>) -> Vec<FormValue> { [field_start(f) for f in fields] }
+
+/// A number as JSON has it, "" for nothing typed; .None when it isn't one in plain digits.
+pub fn number_json(typed: str) -> Option<str> {
+    let t = typed.trim()
+    if t == "" { return .Some("") }
+    let from: u64 = if t.byte(0) == 43 || t.byte(0) == 45 { 1 } else { 0 }
+    let whole = std.text.skip_bytes(t, from, |b| std.text.is_ascii_digit(b))
+    let dot = whole < t.len && t.byte(whole) == 46
+    let part = if dot { std.text.skip_bytes(t, whole + 1, |b| std.text.is_ascii_digit(b)) } else { whole }
+    if whole == from && part <= whole + 1 { return .None }
+    let exp = ""
+    if part < t.len {
+        if t.byte(part) != 101 && t.byte(part) != 69 { return .None }
+        let sign = part + 1
+        if sign < t.len && (t.byte(sign) == 43 || t.byte(sign) == 45) { sign += 1 }
+        if sign == t.len || std.text.skip_bytes(t, sign, |b| std.text.is_ascii_digit(b)) != t.len { return .None }
+        exp = t[part..t.len].clone()
+    }
+    let plain = if t.byte(0) == 45 { "-" } else { "" }
+    plain.push(if whole == from { "0" } else { t[from..whole] })
+    if part > whole + 1 { plain.push(t[whole..part]) }
+    plain.push(exp)
+    let n = try { std.num.parse_f64(plain)? } catch { _ => { return .None } }
+    if !(n - n == 0.0) { return .None }
+    let size = if n < 0.0 { 0.0 - n } else { n }
+    if size < 9e15 && n == n.to_i64().to_f64() { return .Some("${n.to_i64()}") }
+    let out = ""
+    std.text.push_f64_shortest_compact(mut out, n)
+    .Some(move out)
+}
+
+/// Whether what a field holds can be sent: a number one, and there if it's needed.
+pub fn field_valid(f: wire.TaskField, v: FormValue) -> bool {
+    if !(f.r#type is .Number) { return true }
+    let .Text(t) = v else { return true }
+    match number_json(t) { .None => false, .Some(n) => n != "" || !(f.required ?? false) }
+}
+
+pub fn form_valid(fields: Vec<wire.TaskField>, values: Vec<FormValue>) -> bool {
+    for i in 0..std.num.min<u64>(fields.len(), values.len()) { if !field_valid(fields[i], values[i]) { return false } }
+    true
+}
+
+/// The form as it's sent, by each field's name; a number left empty is left out.
+pub fn form_json(fields: Vec<wire.TaskField>, values: Vec<FormValue>) -> str {
+    let o = "{"
+    for i in 0..std.num.min<u64>(fields.len(), values.len()) {
+        let said = match values[i] {
+            .On(b) => if b { "true" } else { "false" }
+            .Text(t) => {
+                let n: Option<str> = if fields[i].r#type is .Number { number_json(t) } else { .None }
+                n ?? quoted(t)
+            }
+        }
+        if said == "" { continue }
+        if o.len > 1 { o.push(",") }
+        o.push(quoted(fields[i].name)); o.push(":"); o.push(said)
+    }
+    o.push("}")
+    o
+}
+
+/// The form as an answer fills it, field by field: .None where it says nothing, or something the field can't hold.
+pub fn form_filled(fields: Vec<wire.TaskField>, values: str) -> Vec<Option<FormValue>> {
+    let c = std.json.Cursor.new(values)
+    [filled(f, c) for f in fields]
+}
+
+priv fn filled(f: wire.TaskField, c: std.json.Cursor) -> Option<FormValue> {
+    let .Some(v) = node_at(c, f.name) else { return .None }
+    let kind = kind_of(v)
+    match f.r#type {
+        .Bool => if kind is .Bool { .Some(.On(wire.flag_of(v))) } else { .None }
+        .Choice => {
+            let t = wire.str_of(v)
+            if kind is .Str && f.choices.contains(t) { .Some(.Text(move t)) } else { .None }
+        }
+        _ => if kind is .Str { .Some(.Text(wire.str_of(v))) } else if kind is .Number { .Some(.Text(raw_of(v))) } else { .None }
+    }
+}
+
+// ---- a model's answer, there to confirm
+
+/// It, while the ask waits.
+pub fn AskRef.proposal(a: AskRef) -> Option<view wire.InboxProposal> {
+    if !a.waiting() { return .None }
+    let .Some(p) = a.ask.proposal else { return .None }
+    .Some(p)
+}
+
+/// The button it would press, once it has answered and while that button's there.
+pub fn AskRef.proposed_button(a: AskRef) -> Option<u64> {
+    let .Some(p) = a.proposal() else { return .None }
+    let .Some(v) = a.latest() else { return .None }
+    let .Some(b) = p.button else { return .None }
+    if p.status is .Ready && b >= 0 && b.to_u64() < v.buttons.len() { .Some(b.to_u64()) } else { .None }
+}
+
+/// What's said of it: that it's answering, what it would press and why, or why it failed.
+/// `icon`: the model's own (`model_icon`), "" for a Bot, whatever it's called.
+pub struct Proposed { pub status: wire.InboxProposalStatus, pub head: str, pub why: str = "", pub icon: str = "" }
+
+pub fn AskRef.proposed(a: AskRef) -> Option<Proposed> {
+    let .Some(p) = a.proposal() else { return .None }
+    let why = if p.text.trim() == "" { "" } else { p.text.clone() }
+    let icon = if p.model == p.name { "" } else { model_icon(p.model, p.name) }
+    match p.status {
+        .Answering => .Some(Proposed { status: p.status, head: words.inbox.model_answering(p.name), icon: move icon })
+        .Failed => .Some(Proposed { status: p.status, head: words.inbox.model_failed(p.name, why), icon: move icon })
+        .Ready => {
+            let label = if a.proposed_button() is .Some(i) { if a.latest() is .Some(v) { v.buttons[i].label.clone() } else { "" } } else { "" }
+            .Some(Proposed { status: p.status, head: words.inbox.model_would_press(p.name, label), why: move why, icon: move icon })
+        }
+        .Unknown => .None
+    }
+}
+
+// ---- what's attached
+
+/// An image or a PDF, its bytes base64.
+/// With a `path`, it's a file of this computer's for the chat's host (filesend.blood), known there by its `id`: no `data` then.
+pub struct Attachment { pub name: str, pub media_type: str, pub data: str, pub id: str = "", pub path: str = "", pub size: u64 = 0 }
+
+/// At most this many go with one message, each at most this many bytes.
+pub const ATTACHED_MOST: u64 = 10
+pub const ATTACHED_BYTES: u64 = 10485760
+
+/// A kind an ask's box takes.
+pub fn Attachment.taken(media_type: str) -> bool {
+    media_type == "application/pdf" || media_type == "image/png" || media_type == "image/jpeg" || media_type == "image/gif" || media_type == "image/webp"
+}
+
+/// As a message's content block.
+pub fn Attachment.block(x: Attachment) -> str {
+    // (as it's kept here: a host is never given one)
+    if x.given() { return "{\"type\":\"file\",\"id\":${quoted(x.id)},\"path\":${quoted(x.path)},\"title\":${quoted(x.name)},\"size\":${x.size}}" }  // (untyped: our own keeping)
+    let kind = if x.media_type == "application/pdf" { "document" } else { "image" }
+    let o = std.text.Builder.with_capacity(x.data.len + 128)
+    o.push_str("{\"type\":\"${kind}\",\"source\":{\"type\":\"base64\",\"media_type\":${quoted(x.media_type)},\"data\":")
+    o.push_str(quoted(x.data))
+    o.push_str("},\"title\":${quoted(x.name)}}")
+    o.finish()
+}
+
+// ---- a chat, as the Inbox lists it
+
+/// What a permission asks for, as its card names it: the call's own description or title, else its tool's name.
+pub fn permission_title(x: wire.Ask) -> str {
+    let c = std.json.Cursor.new(x.input)
+    let said = if node_at(c, "description") is .Some(d) { wire.str_of(d) } else { text_at(c, "title") }
+    let line = std.text.join(std.text.split_whitespace(said), " ")
+    if line != "" { line } else { ask_label(x.tool) }
+}
+
+pub struct RunRow { pub name: str, pub asking: bool }
+
+/// A chat under Pending or Running.
+pub struct ChatRow {
+    pub item: Item
+    pub host_name: str
+    pub title: str
+    /// A Bot's: its name, and its picture's stamp.
+    pub bot: str = ""
+    pub picture: Option<f64> = .None
+    pub dot: Dot
+    /// Its host isn't connected now.
+    pub dead: bool
+    /// Pending: what it asks ("Allow: Bash?"), or that a restart cut it short.
+    pub tag: str = ""
+    /// Pending: the permission it waits on, to allow or deny here.
+    pub permission: Option<wire.Ask> = .None
+    /// Pending: a restart cut its turn short; Continue goes on with it.
+    pub cut: bool = false
+    /// Running: its model, by its value.
+    pub model: str = ""
+    /// Running: a Bot's task runs, each a row under it.
+    pub runs: Vec<RunRow> = []
+    /// Running: its turn's latest calls in words, the newest last.
+    pub doing: Vec<str> = []
+    /// Running: its tools look at a browser or a terminal.
+    pub peeks: bool = false
+    /// How deep it sits under the chat that started it, where that's in the same group.
+    pub depth: u64 = 0
+    parent: str = ""
+}
+
+/// Each chat under the one that started it, where that's listed too; the rest at the top, in the order given.
+fn nested(move rows: Vec<ChatRow>) -> Vec<ChatRow> {
+    let n = rows.len()
+    let at = Map.new<Item, u64>()
+    for i in 0..n { at.insert(rows[i].item.clone(), i) }
+    let under: Vec<Vec<u64>> = [[] for _ in 0..n]
+    let tops: Vec<u64> = []
+    for i in 0..n {
+        let over: Option<u64> = if rows[i].parent == "" { .None } else { at.lookup(Item.of(rows[i].item.host, rows[i].parent)) }
+        if over is .Some(p) { if p != i { under[p].push(i); continue } }
+        tops.push(i)
+    }
+    let order: Vec<(u64, u64)> = []
+    let placed: Vec<bool> = [false for _ in 0..n]
+    // What's left after the tops started each other in a ring: the first of them stands at the top.
+    for i in 0..n { tops.push(i) }
+    for top in tops {
+        if placed[top] { continue }
+        let left: Vec<(u64, u64)> = [(top, 0)]
+        while left.try_pop() is .Some(x) {
+            if placed[x.0] { continue }
+            placed[x.0] = true
+            order.push(x)
+            let k = under[x.0].len()
+            while k > 0 { k -= 1; left.push((under[x.0][k], x.1 + 1)) }
+        }
+    }
+    let kept: Vec<Option<ChatRow>> = []
+    for r in move rows { kept.push(.Some(move r)) }
+    let out: Vec<ChatRow> = []
+    for x in order {
+        if std.mem.take(mut kept[x.0]) is .Some(r) { r.depth = x.1; out.push(move r) }
+    }
+    out
+}
+
+// ---- the list
+
+/// Its search and its filters; none picked is every one.
+pub struct Filters { pub query: str = "", pub bots: Vec<str> = [], pub hosts: Vec<str> = [] }
+
+pub fn Filters.any(f: Filters) -> bool { f.query.trim() != "" || f.bots.len() > 0 || f.hosts.len() > 0 }
+
+/// Whether `text` has `query` in it, whatever their case.
+fn says(text: str, query: str) -> bool {
+    if std.text.is_ascii(query) { return (try { std.text.find_fold_from(text, query, 0)?; true } catch { _ => false }) }
+    std.text.lower(text).contains(std.text.lower(query))
+}
+
+fn Filters.wants(f: Filters, host: str, bot: str) -> bool {
+    (f.hosts.len() == 0 || f.hosts.contains(host)) && (f.bots.len() == 0 || (bot != "" && f.bots.contains(bot)))
+}
+
+pub struct Day { pub key: str, pub title: str, pub asks: Vec<AskRef> }
+
+pub struct Warning { pub host: str, pub alert: wire.UsageAlert, pub line: str }
+
+/// The Inbox as its page has it, narrowed by the filters.
+pub struct Inbox {
+    /// Waiting, or stopped: the cards at the top, newest first.
+    pub asks: Vec<AskRef> = []
+    /// Answered, with something written its asker hasn't taken in yet.
+    pub replied: Vec<AskRef> = []
+    /// Answered or withdrawn, by the day they came.
+    pub dismissed: Vec<Day> = []
+    pub warnings: Vec<Warning> = []
+    pub pending: Vec<ChatRow> = []
+    pub running: Vec<ChatRow> = []
+    /// What's said when there's nothing: that nothing waits, or that nothing matches.
+    pub empty: str = ""
+}
+
+/// Which of its sessions each of its asks came from, by id: one walk through them, and nothing kept of the many that asked nothing.
+fn Host.askers(h: Host) -> Map<str, u64> {
+    let asked = Set.new<str>()
+    for x in h.inbox { if x.session != "" { let _ = asked.insert(x.session.clone()) } }
+    let at = Map.new<str, u64>()
+    if asked.is_empty() { return at }
+    for i in 0..h.sessions.len() { if asked.contains(h.sessions[i].id) { at.insert(h.sessions[i].id.clone(), i) } }
+    at
+}
+
+/// Who an ask is from: its task, its chat by the name that has now, or what it was called.
+fn asker_of(h: Host, asked_by: Option<u64>, ask: wire.InboxAsk) -> str {
+    let chat = if asked_by is .Some(i) { chat_title(h.sessions[i]) } else { "" }
+    if ask.run != "" { ask.task_name.clone() } else if chat != "" { move chat } else if ask.chat != "" { ask.chat.clone() } else { ask.bot.clone() }
+}
+
+fn ask_ref(h: Host, asked_by: Option<u64>, move ask: wire.InboxAsk) -> AskRef {
+    let a = AskRef { host: h.key.clone(), host_name: its_name(h), alive: h.link is .Joined, bot: ask.bot.clone(), needs_you: needs_you(ask) }
+    if latest_of(ask) is .Some(v) { a.title = title_of(v) }
+    if asked_by is .Some(i) { if h.sessions[i].bot is .Some(b) { a.bot = b.name.clone(); a.picture = b.picture } }
+    a.asker = asker_of(h, asked_by, ask)
+    a.ask = move ask
+    a
+}
+
+fn listed(c: wire.Session) -> bool { !c.archived && !c.draft }
+
+/// The chats whose model's question their host has as an ask: listed as that, not again under Pending.
+fn questioning(h: Host) -> Set<str> {
+    let out = Set.new<str>()
+    for x in h.inbox { if x.question != "" && x.status is .Waiting { let _ = out.insert(x.session.clone()) } }
+    out
+}
+
+fn asked_here(c: wire.Session, asking: Set<str>) -> bool {
+    c.asks.len() > 0 && asking.contains(c.id) && c.asks.all(|x| x.tool == "AskUserQuestion")
+}
+
+/// How many asks and chats wait on you, over every host: the Inbox row's count. What's for another operator is in the Inbox, uncounted.
+pub fn waiting_count(hosts: Vec<Host>, s: InboxState) -> u64 {
+    let n: u64 = 0
+    let you = you_of(hosts)
+    for h in hosts {
+        for x in h.inbox { if needs_you(x) && !s.answered(h.key, x) && (x.for_operator == "" || x.for_operator == you) { n += 1 } }
+        let asking = questioning(h)
+        for c in h.sessions {
+            if listed(c) && (c.state is .Waiting || c.asks.len() > 0 || c.cut is .Some(_)) && !asked_here(c, asking) && (c.operator == "" || c.operator == you) { n += 1 }
+        }
+    }
+    n
+}
+
+/// A subscription's line: how far it is, when that resets, how many chats run on it. Its toast says all but the last.
+pub fn warning_line(x: wire.UsageAlert, now: f64, z: Zone, chats: bool) -> str {
+    let percent = ""
+    std.text.push_f64_shortest_compact(mut percent, x.percent)
+    let o = if x.window == "five_hour" { words.usage_alerts.five_hour(x.name, percent) } else { words.usage_alerts.seven_day(x.name, percent) }
+    if x.resets > 0.0 { o.push(" · "); o.push(words.usage_alerts.resets(clock_ahead(x.resets, now, z))) }
+    if chats { o.push(" · "); o.push(words.usage_alerts.chats(std.num.max<i64>(x.chats, 0).to_u64())) }
+    o
+}
+
+/// Every reached host's: what an unreached one last said may be long over.
+fn warnings(hosts: Vec<Host>, now: f64, z: Zone) -> Vec<Warning> {
+    let out: Vec<Warning> = []
+    for h in hosts {
+        if !(h.link is .Joined) { continue }
+        for x in h.info.usage_alerts { out.push(Warning { host: h.key.clone(), alert: x.clone(), line: warning_line(x, now, z, true) }) }
+    }
+    out
+}
+
+/// The Inbox as every host says it now. Made again as a host says something, the person does something, or the day turns:
+/// never while drawing.
+pub fn Inbox.of(hosts: Vec<Host>, s: InboxState, now: f64, z: Zone) -> Inbox {
+    let f = s.filters
+    let query = f.query.trim()
+    let out = Inbox { warnings: warnings(hosts, now, z) }
+    let total: u64 = 0
+    let all: Vec<AskRef> = []
+    for h in hosts {
+        let at = h.askers()
+        for x in h.inbox {
+            total += 1
+            let .Some(a) = s.shown(ask_ref(h, at.lookup(x.session), x.clone())) else { continue }
+            if !f.wants(h.key, if a.ask.bot != "" || a.is_task() { a.asker } else { "" }) { continue }
+            if query != "" && !says(a.title, query) && !says(a.asker, query) {
+                let .Some(v) = a.latest() else { continue }
+                if !says(v.body, query) { continue }
+            }
+            all.push(move a)
+        }
+        let asking = questioning(h)
+        for c in h.sessions { if listed(c) { out.chat(h, c, f, query, asking) } }
+    }
+    all.sort_by(|a, b| by_time(b.ask.at, a.ask.at))
+    for a in move all {
+        if a.waiting() || a.stopped() { out.asks.push(move a); continue }
+        if a.ask.comments.any(|c| c.pending) { out.replied.push(move a); continue }
+        let day = date_group(a.ask.at, now, z)
+        let last = out.dismissed.len()
+        if last > 0 && out.dismissed[last - 1].key == day.key { out.dismissed[last - 1].asks.push(move a) }
+        else { out.dismissed.push(Day { key: day.key.clone(), title: day.title.clone(), asks: [move a] }) }
+    }
+    out.pending = nested(std.mem.take(mut out.pending))
+    out.running = nested(std.mem.take(mut out.running))
+    if out.asks.len() + out.replied.len() + out.dismissed.len() + out.warnings.len() + out.pending.len() + out.running.len() == 0 {
+        out.empty = if total > 0 && f.any() { words.find.no_matches() } else { words.inbox.nothing() }
+    }
+    out
+}
+
+/// A chat put under Pending or Running, or neither. An unreached host's keep their rows; what's unseen is only known of a
+/// reached one.
+fn Inbox.chat(mut out: Inbox, h: Host, c: wire.Session, f: Filters, query: str, asking: Set<str>) {
+    let dead = !(h.link is .Joined)
+    let dot = Dot.of(c, false)
+    let pending = c.state is .Waiting || c.asks.len() > 0 || c.cut is .Some(_) || (!dead && dot is .Done)
+    if !pending && !(c.state is .Working) && c.task_runs.len() == 0 { return }
+    let title = chat_title(c)
+    let bot = if c.bot is .Some(_) { title.clone() } else { "" }
+    if !f.wants(h.key, bot) || (query != "" && !says(title, query)) { return }
+    let row = ChatRow {
+        item: Item.of(h.key, c.id), host_name: its_name(h), title: move title
+        bot: move bot, dot: if dead { .None } else { dot }, dead, parent: (c.spawned_by ?? "").clone()
+    }
+    if c.bot is .Some(b) { row.picture = b.picture }
+    if pending {
+        if asked_here(c, asking) { return }
+        if c.asks.len() > 0 {
+            row.tag = words.asks.allow_tool(permission_title(c.asks[0]))
+            if c.asks[0].tool != "AskUserQuestion" { row.permission = .Some(c.asks[0].clone()) }
+        } else if c.cut is .Some(_) { row.tag = words.cut_short.line(); row.cut = true }
+        out.pending.push(move row)
+        return
+    }
+    row.model = c.model.clone()
+    row.runs = [RunRow { name: words.inbox_reply.task(r.name), asking: r.asking } for r in c.task_runs]
+    row.doing = [d.text.clone() for d in c.doing]
+    row.peeks = c.peeks.len() > 0
+    out.running.push(move row)
+}
+
+/// Every Bot the Bots filter offers, by name: those asking, and those listed.
+pub fn inbox_bots(hosts: Vec<Host>) -> Vec<str> {
+    let names = Set.new<str>()
+    for h in hosts {
+        let at = h.askers()
+        for x in h.inbox { if x.bot != "" || x.run != "" { let _ = names.insert(asker_of(h, at.lookup(x.session), x)) } }
+        for c in h.sessions { if c.bot is .Some(_) && !c.archived { let _ = names.insert(chat_title(c)) } }
+    }
+    let _ = names.remove("")
+    let out = names.items()
+    out.sort()
+    out
+}
+
+fn ask_at(hosts: Vec<Host>, item: Item) -> Option<(u64, u64)> {
+    let .Some(i) = hosts.find_index(|h| h.key == item.host) else { return .None }
+    let .Some(k) = hosts[i].inbox.find_index(|x| x.id == item.id) else { return .None }
+    .Some((i, k))
+}
+
+fn is_live(x: wire.InboxAsk) -> bool { x.status is .Waiting || x.status is .Stopped || x.comments.any(|c| c.pending) }
+
+/// An ask as its host has it, done or not.
+pub fn any_ask(hosts: Vec<Host>, item: Item) -> Option<AskRef> {
+    let .Some(at) = ask_at(hosts, item) else { return .None }
+    let x = hosts[at.0].inbox[at.1]
+    .Some(ask_ref(hosts[at.0], hosts[at.0].sessions.find_index(|c| c.id == x.session), x.clone()))
+}
+
+/// The same, whatever the filters hide: .None once it's over, its last words taken in.
+pub fn live_ask(hosts: Vec<Host>, item: Item) -> Option<AskRef> {
+    let .Some(a) = any_ask(hosts, item) else { return .None }
+    if is_live(a.ask) { .Some(move a) } else { .None }
+}
+
+/// After `answered`, where `was_at` of `waiting` (those still waiting, as listed) came before it: the next one from there
+/// on, else the nearest before it.
+pub fn next_open(waiting: Vec<Item>, answered: Item, was_at: u64) -> Option<Item> {
+    let from = std.num.min<u64>(was_at, waiting.len())
+    for i in from..waiting.len() { if waiting[i] != answered { return .Some(waiting[i].clone()) } }
+    let i = from
+    while i > 0 { i -= 1; if waiting[i] != answered { return .Some(waiting[i].clone()) } }
+    .None
+}
+
+/// A picture of the Pictures view, with the ask it's of.
+pub struct InGallery { pub ask: Item, pub version: u64, pub title: str, pub about: str, pub picture: Preview }
+
+pub struct GalleryDay { pub key: str, pub title: str, pub pictures: Vec<InGallery> }
+
+/// Every picture in the latest version of each ask listed, newest ask first, under a heading for each day.
+pub fn Inbox.gallery(x: Inbox, now: f64, z: Zone) -> Vec<GalleryDay> {
+    let all: Vec<(f64, u64, u64)> = []
+    for i in 0..x.asks.len() { all.push((x.asks[i].ask.at, 0, i)) }
+    for i in 0..x.replied.len() { all.push((x.replied[i].ask.at, 1, i)) }
+    for d in 0..x.dismissed.len() { for i in 0..x.dismissed[d].asks.len() { all.push((x.dismissed[d].asks[i].ask.at, d + 2, i)) } }
+    all.sort_by(|a, b| by_time(b.0, a.0))
+    let days: Vec<GalleryDay> = []
+    for e in all {
+        let a = if e.1 == 0 { x.asks[e.2] } else if e.1 == 1 { x.replied[e.2] } else { x.dismissed[e.1 - 2].asks[e.2] }
+        let .Some(v) = a.latest() else { continue }
+        let found = gallery_pictures(v)
+        if found.len() == 0 { continue }
+        let day = date_group(a.ask.at, now, z)
+        if days.len() == 0 || days[days.len() - 1].key != day.key { days.push(GalleryDay { key: day.key.clone(), title: day.title.clone(), pictures: [] }) }
+        let last = days.len() - 1
+        let title = if a.title != "" { a.title.clone() } else { a.asker.clone() }
+        let about = "${a.asker} · ${clock_when(a.ask.at, now, z)}"
+        for p in move found { days[last].pictures.push(InGallery { ask: a.item(), version: a.ask.versions.len(), title: title.clone(), about: about.clone(), picture: move p }) }
+    }
+    days
+}
+
+// ---- a box's words, kept by its host
+
+/// How long after typing stops it's saved, and how long until one that didn't get there is saved again: twice that the
+/// next time, and twice again, then not till something's typed.
+const SAVE_S: f64 = 0.4
+const RETRY_S: f64 = 1.0
+const RETRIES: u64 = 3
+
+priv struct Flight { n: u64, text: str, sent: str }
+
+/// A box whose words its host keeps, so they're there on every machine: an ask's, or a chat's. What's typed here and
+/// not taken yet is never replaced by another app's typing, and nothing written before a message was sent comes back
+/// after it (each send that empties the box starts the draft's next epoch).
+pub struct BoxDraft {
+    pub to: Item
+    /// An ask's box, else a chat's.
+    pub ask: bool = true
+    pub text: str = ""
+    /// Goes up as anything but typing changes the text: the box then takes it (`moved_caret` for its caret).
+    pub put: u64 = 0
+    /// Typed here, its host yet to take it.
+    pub dirty: bool = false
+    /// This app's name to the host, so its own saves are known as they come back.
+    head: str = ""
+    open: bool = false
+    rev: i64 = 0
+    epoch: i64 = 0
+    /// What its host has, as far as is known.
+    theirs: Option<str> = .None
+    /// Another app's, come while this box was busy.
+    held: Option<wire.ChatDraft> = .None
+    failed: bool = false
+    tries: u64 = 0
+    /// Put after its words before its host was heard (shared from another app), and the whole as it was then.
+    given: Option<(str, str)> = .None
+    /// What the box started from, and the epoch it's typed in.
+    base: str = ""
+    typed_in: i64 = 0
+    /// The send that emptied it, and its epoch, until its host knows.
+    sent: Option<(str, i64)> = .None
+    flights: Vec<Flight> = []
+    n: u64 = 0
+    due: Option<f64> = .None
+    again: Option<f64> = .None
+    retrying: str = ""
+}
+
+pub fn BoxDraft.of(to: Item, ask: bool, head: str) -> BoxDraft { BoxDraft { to: to.clone(), ask, head: head.clone() } }
+
+fn BoxDraft.set(mut b: BoxDraft, move text: str) { if b.text != text { b.text = move text; b.put += 1 } }
+
+/// Shown, with its host's draft if it has one and is there (`hosted`): that goes in, unless what's here was typed here.
+pub fn BoxDraft.opened(mut b: BoxDraft, hosted: bool, draft: Option<wire.ChatDraft>) -> Option<Request> {
+    b.open = true
+    b.flights.clear()
+    b.held = .None
+    b.sent = .None
+    b.failed = false
+    b.tries = 0
+    b.due = .None
+    b.again = .None
+    if !hosted { return .None }
+    let .Some(d) = draft else {
+        if b.text.trim() == "" { return .None }
+        b.dirty = true
+        return b.save(hosted)
+    }
+    if !b.joined_to(d.text) && b.dirty && b.typed_in < d.epoch { b.set(after_send(b.base, b.text, d.text)) }
+    b.rev = d.rev
+    b.epoch = d.epoch
+    b.typed_in = d.epoch
+    b.base = d.text.clone()
+    b.theirs = .Some(d.text.clone())
+    if b.dirty && b.text != d.text { return b.save(hosted) }
+    b.dirty = false
+    b.set(d.text.clone())
+    .None
+}
+
+/// Words from elsewhere, put after what it holds. What its host has isn't known yet where the box isn't open or its host is away: they go after that, once it is.
+pub fn BoxDraft.give(mut b: BoxDraft, text: str, hosted: bool, now: f64) {
+    let was = b.text.trim_end()
+    let clean = !b.dirty
+    b.typed(if was == "" { text.clone() } else { "${was}\n${text}" }, hosted, now)
+    if clean && !(b.open && hosted) { b.given = .Some((text.clone(), b.text.clone())) }
+}
+
+/// What it was given stands after this, its host's, if nothing else was typed since.
+fn BoxDraft.joined_to(mut b: BoxDraft, theirs: str) -> bool {
+    let .Some((text, whole)) = std.mem.take(mut b.given) else { return false }
+    if b.text != whole { return false }
+    let was = theirs.trim_end()
+    b.set(if was == "" || was == text { text } else { "${was}\n${text}" })
+    true
+}
+
+/// Its host's back: what was typed meanwhile goes to it, else its draft comes in if it's newer.
+pub fn BoxDraft.reattached(mut b: BoxDraft, draft: Option<wire.ChatDraft>, now: f64) -> Option<Request> {
+    if !b.open { return .None }
+    if draft is .Some(d) { if b.joined_to(d.text) { b.rev = d.rev; b.epoch = d.epoch; b.typed_in = d.epoch; b.base = d.text.clone() } }
+    if b.dirty { return b.save(true) }
+    if draft is .Some(d) { b.came(d, now) }
+    .None
+}
+
+/// Changed by hand; `sent`: the id of the message that emptied it, if one did.
+pub fn BoxDraft.typed(mut b: BoxDraft, move text: str, hosted: bool, now: f64, sent: str = "") {
+    b.text = move text
+    b.due = .None
+    b.again = .None
+    if !b.open { b.dirty = true; return }
+    b.failed = false
+    b.tries = 0
+    let empty = b.text.trim() == ""
+    let new = if b.sent is .Some(x) { x.0 != sent } else { true }
+    if !empty { b.sent = .None }
+    else if sent != "" && new {
+        b.sent = .Some((sent.clone(), b.epoch))
+        b.epoch += 1
+        b.base = ""
+    }
+    b.typed_in = b.epoch
+    if b.sent is .None && b.theirs is .Some(t) {
+        if t == b.text { b.dirty = false; b.let_in(now); return }
+    }
+    b.dirty = true
+    // Emptied, on the next tick: words put in its place at once go instead.
+    if hosted { b.due = .Some(if empty { now } else { now + SAVE_S }) }
+}
+
+/// What's due now: the save after typing stopped, or one made again.
+pub fn BoxDraft.tick(mut b: BoxDraft, hosted: bool, now: f64) -> Option<Request> {
+    if b.due is .Some(at) { if at <= now { b.due = .None; return b.save(hosted) } }
+    if b.again is .Some(at) {
+        if at > now { return .None }
+        b.again = .None
+        if b.open && b.failed && b.flights.len() == 0 && b.due is .None && b.text == b.retrying { return b.save(hosted) }
+    }
+    .None
+}
+
+/// When it next has something to do.
+pub fn BoxDraft.wake(b: BoxDraft) -> Option<f64> { if b.due is .Some(at) { .Some(at) } else { b.again } }
+
+/// The box being left, or the app closed: what's typed goes now.
+pub fn BoxDraft.flush(mut b: BoxDraft, hosted: bool) -> Option<Request> {
+    b.due = .None
+    b.again = .None
+    if b.open && b.dirty { b.save(hosted) } else { .None }
+}
+
+/// The save's request, its tag "draft:", its number and the box's id.
+fn BoxDraft.save(mut b: BoxDraft, hosted: bool) -> Option<Request> {
+    b.due = .None
+    b.again = .None
+    if !hosted { return .None }
+    b.theirs = .Some(b.text.clone())
+    b.failed = false
+    b.n += 1
+    let sent: Option<(str, i64)> = if b.text.trim() == "" { b.sent.clone() } else { .None }
+    let body = wire.DraftSave { text: b.text.clone(), epoch: b.typed_in, head: .Some(b.head.clone()) }
+    if b.ask { body.ask = .Some(b.to.id.clone()) } else { body.session = .Some(b.to.id.clone()) }
+    let id = ""
+    if sent is .Some(x) { id = x.0.clone(); body.epoch = x.1; body.sent = .Some(x.0.clone()) }
+    b.flights.push(Flight { n: b.n, text: b.text.clone(), sent: move id })
+    .Some(Request { host: b.to.host.clone(), tag: "draft:${b.n}:${b.to.id}", body: body.write() })
+}
+
+/// A save answered: `n` from its tag.
+pub fn BoxDraft.saved(mut b: BoxDraft, n: u64, r: Reply, now: f64) {
+    let .Some(i) = b.flights.find_index(|f| f.n == n) else { return }
+    let .Some(flight) = b.flights.try_remove(i) else { return }
+    let took = refusal(r) is .None
+    let draft: Option<wire.ChatDraft> = .None
+    let code: wire.ErrorCode = .Unknown
+    if r.op != "lost" {
+        let c = std.json.Cursor.new(r.body)
+        if node_at(c, "draft") is .Some(d) { draft = .Some(wire.ChatDraft.read(d)) }
+        if !took { code = wire.ErrorCode.of(text_at(c, "code")) }
+    }
+    let settled = b.flights.len() == 0 && b.due is .None && b.text == flight.text
+    let stale = !took && code is .StaleDraft && draft is .Some(_)
+    if (took || stale) && flight.sent != "" && b.sent is .Some(x) { if x.0 == flight.sent { b.sent = .None } }
+    if took {
+        let .Some(d) = move draft else { if settled { b.dirty = false; b.let_in(now) }; return }
+        // It answered a send already known, with what another app has typed since.
+        if flight.sent != "" && d.head != b.head {
+            if settled { b.dirty = false }
+            b.came(d, now)
+            return
+        }
+        b.rev = std.num.max<i64>(b.rev, d.rev)
+        if d.epoch >= b.epoch { b.epoch = d.epoch; b.base = d.text.clone() }
+        b.tries = 0
+        if settled { b.dirty = false; b.let_in(now) }
+        return
+    }
+    if stale {
+        if draft is .Some(d) { if d.epoch >= b.epoch && d.rev >= b.rev { b.rebase(d, now) } }
+        return
+    }
+    // Not kept there: still this box's. One too long isn't tried again until it's changed.
+    b.theirs = .None
+    if !settled || code is .InvalidDataType { return }
+    b.failed = true
+    if b.tries >= RETRIES { return }
+    b.retrying = flight.text.clone()
+    b.again = .Some(now + RETRY_S * (1u64 << b.tries).to_f64())
+    b.tries += 1
+}
+
+fn BoxDraft.let_in(mut b: BoxDraft, now: f64) {
+    if b.flights.len() > 0 || b.dirty || b.due is .Some(_) { return }
+    if std.mem.take(mut b.held) is .Some(d) { b.came(d, now) }
+}
+
+/// Its host's draft, another app's typing: in the box, unless something's being typed or saved here, or it's from before
+/// a send this box knows of.
+pub fn BoxDraft.came(mut b: BoxDraft, d: wire.ChatDraft, now: f64) {
+    if !b.open || d.epoch < b.epoch || d.rev <= b.rev { return }
+    if d.head == b.head && d.head != "" { b.rev = d.rev; b.epoch = d.epoch; return }
+    let busy = b.dirty || b.due is .Some(_)
+    if busy && d.epoch > b.typed_in { b.rebase(d, now); return }
+    if busy || b.flights.len() > 0 {
+        if b.held is .Some(h) { if h.rev >= d.rev { return } }
+        b.held = .Some(d.clone())
+        return
+    }
+    b.rev = d.rev
+    b.epoch = d.epoch
+    b.typed_in = d.epoch
+    b.base = d.text.clone()
+    b.theirs = .Some(d.text.clone())
+    b.set(d.text.clone())
+}
+
+/// Another app sent what the box started from: only what was typed here since stays.
+fn BoxDraft.rebase(mut b: BoxDraft, d: wire.ChatDraft, now: f64) {
+    let keep = after_send(b.base, b.text, d.text)
+    b.rev = std.num.max<i64>(b.rev, d.rev)
+    b.epoch = d.epoch
+    b.typed_in = d.epoch
+    b.base = d.text.clone()
+    b.theirs = .Some(d.text.clone())
+    b.held = .None
+    b.failed = false
+    b.tries = 0
+    b.again = .None
+    b.dirty = keep != d.text
+    b.due = if b.dirty { .Some(now + SAVE_S) } else { .None }
+    b.set(move keep)
+}
+
+/// How much two texts share at their start, and then at their end, in bytes that cut neither inside a character.
+priv fn shared(a: str, b: str) -> (u64, u64) {
+    let most = std.num.min<u64>(a.len, b.len)
+    let start: u64 = 0
+    while start < most && a.byte(start) == b.byte(start) { start += 1 }
+    while start > 0 && (inside(a, start) || inside(b, start)) { start -= 1 }
+    let end: u64 = 0
+    while end < most - start && a.byte(a.len - 1 - end) == b.byte(b.len - 1 - end) { end += 1 }
+    while end > 0 && inside(a, a.len - end) { end -= 1 }
+    (start, end)
+}
+
+priv fn inside(s: str, at: u64) -> bool { at < s.len && s.byte(at) >= 128 && s.byte(at) < 192 }
+
+/// Where a caret at `at` (a byte) in `old` goes as `new` takes its place.
+pub fn moved_caret(old: str, new: str, at: u64) -> u64 {
+    let (start, end) = shared(old, new)
+    if at <= start { at } else if at >= old.len - end { new.len - (old.len - at) } else { new.len - end }
+}
+
+/// What a box typed in from `base` keeps once `base` was sent from elsewhere and its draft became `now`: that, and what
+/// was typed here.
+pub fn after_send(base: str, typed: str, now: str) -> str {
+    let mine = typed.clone()
+    if base != "" {
+        let (start, end) = shared(base, typed)
+        mine = typed[start..typed.len - end].trim().clone()
+    }
+    apart(now, mine)
+}
+
+/// Two texts as one box has them, a blank line between; one that says nothing left out.
+fn apart(first: str, then: str) -> str {
+    if first.trim() == "" { (if then.trim() == "" { "" } else { then.clone() }) } else if then.trim() == "" { first.clone() } else { "${first}\n\n${then}" }
+}
+
+// ---- what the person has open, picked, typed and sent
+
+@derive(Copy, Eq) enum Act { Press, Dismiss, Quietly, Remove }
+
+/// Where an ask's tab stood as it closed, to put it back if its host refuses the answer.
+struct Place { tab: Option<u64> = .None, front: bool = false, next: Option<Item> = .None, made: bool = false }
+
+/// Something done to an ask, shown as done from the press on: its host has yet to list it so.
+struct Going { act: Act, button: i64 = -1, label: str = "", version: u64, place: Place = Place {} }
+
+@derive(Copy, Eq) pub enum Stage {
+    /// Behind another to the same ask.
+    Ready
+    /// Given to its host, unanswered yet.
+    Going
+    /// The connection went before the answer: sent again under the same id, which its host takes once.
+    Lost
+    /// Its host has it, and has yet to list it.
+    Gone
+}
+
+/// Words sent to an ask, shown under it from the moment they're sent.
+pub struct Said {
+    pub id: str
+    pub ask: Item
+    pub text: str
+    pub files: Vec<Attachment>
+    pub stage: Stage
+    /// The chat whose box they were written in, else the ask's own.
+    pub chat: Option<Item>
+    at: f64
+}
+
+/// The chat's box answers one of its asks, not the chat.
+pub struct Replying { pub chat: Item, pub ask: Item, pub title: str, pub takes_files: bool }
+
+struct Filled { on: Item, field: str, value: FormValue }
+
+/// An ask on its page.
+pub struct AskPage {
+    pub ask: AskRef
+    /// Answered elsewhere while it was open: `words.inbox.gone()` over it.
+    pub gone: bool = false
+    /// Which version's shown, 1 the first; its buttons, form and box are only there on the latest.
+    pub shown: u64 = 0
+    pub latest: bool = false
+    /// Its box is there.
+    pub writes: bool = false
+}
+
+struct Many { left: Vec<Item> = [], quiet: bool = false, out: u64 = 0, failed: u64 = 0, why: str = "" }
+
+struct Restoring { tabs: Vec<Item>, front: Option<Item>, shown: bool, since: f64 }
+
+struct Forward { n: u64, bot: ForwardBot, id: str, elsewhere: bool }
+
+/// A host by its own name, this machine's too: where an ask is from.
+fn its_name(h: Host) -> str { if h.name != "" { h.name.clone() } else { host_label(h) } }
+
+/// A Bot an ask can go to.
+pub struct ForwardBot { pub host: str, pub host_id: str, pub host_name: str, pub session: str, pub name: str, pub picture: Option<f64> = .None }
+
+/// The Inbox as the person has it. `refreshed` after any news and anything done; `replied` with each answer to what was
+/// asked; `tick` when `wake` says.
+pub struct InboxState {
+    /// This app's name to hosts, any id made as it starts.
+    pub head: str = ""
+    /// Its page is on the screen: only then does it look at what running chats' tools do.
+    pub shown_now: bool = false
+    pub filters: Filters = Filters {}
+    pub tabs: Vec<Item> = []
+    /// The tab in front; .None is the list.
+    pub open: Option<Item> = .None
+    /// The one open, or that was last.
+    pub last: Option<Item> = .None
+    /// Its thread open at its foot, and its earlier versions whole rather than as changes.
+    pub history: bool = false
+    pub whole: bool = false
+    /// Its box takes the cursor as it's next drawn: the view puts this back to false.
+    pub focus: bool = false
+    /// Asks picked to dismiss together.
+    pub picked: Vec<Item> = []
+    pub replying: Option<Replying> = .None
+    pub said: Vec<Said> = []
+    pub peeks: Map<Item, wire.PeekReply> = Map.new<Item, wire.PeekReply>()
+    drawn: Map<Item, AskPage> = Map.new<Item, AskPage>()
+    /// The asks waiting, as last listed, and where the open one stood among them.
+    order: Vec<Item> = []
+    open_at: u64 = 0
+    revisions: Map<Item, (u64, u64)> = Map.new<Item, (u64, u64)>()
+    entries: Vec<Filled> = []
+    filled: Map<Item, str> = Map.new<Item, str>()
+    boxes: Vec<BoxDraft> = []
+    files: Map<Item, Vec<Attachment>> = Map.new<Item, Vec<Attachment>>()
+    going: Map<Item, Going> = Map.new<Item, Going>()
+    sending_now: Set<str> = Set.new<str>()
+    many: Many = Many {}
+    forwards: Vec<Forward> = []
+    /// Another app than Baude: what a subscription has left is said there.
+    pub no_limits: bool = false
+    alerts: Set<str> = Set.new<str>()
+    looking: Vec<Item> = []
+    looked: Map<Item, f64> = Map.new<Item, f64>()
+    here: Set<str> = Set.new<str>()
+    fetching: Set<str> = Set.new<str>()
+    /// Pictures whose fetch failed: how many times so far, and when it's tried again (.None: it's given up, or out already).
+    failed: Map<str, (u64, Option<f64>)> = Map.new<str, (u64, Option<f64>)>()
+    restoring: Option<Restoring> = .None
+    touched: bool = false
+    n: u64 = 0
+}
+
+/// Which host this is, if it's connected now.
+fn joined(hosts: Vec<Host>, key: str) -> Option<u64> { hosts.find_index(|h| h.key == key && h.link is .Joined) }
+
+fn once(hosts: Vec<Host>, key: str) -> bool { if joined(hosts, key) is .Some(i) { hosts[i].info.takes_once } else { false } }
+
+/// Answered here already, whatever its host still lists.
+fn InboxState.answered(s: InboxState, host: str, x: wire.InboxAsk) -> bool {
+    if s.going.len() == 0 { return false }
+    if s.going.get_view(Item.of(host, x.id)) is .Some(g) { g.version == x.versions.len() } else { false }
+}
+
+/// An ask with what was done to it here; .None once it's been removed.
+pub fn InboxState.shown(s: InboxState, move a: AskRef) -> Option<AskRef> {
+    if !(a.waiting() || a.stopped()) || !s.answered(a.host, a.ask) { return .Some(a) }
+    let .Some(g) = s.going.get_view(a.item()) else { return .Some(a) }
+    if g.act is .Remove { return .None }
+    a.going = true
+    a.needs_you = false
+    a.ask.status = .Answered
+    a.ask.answer = .Some(wire.InboxAnswer {
+        button: g.button, label: g.label.clone(), at: a.ask.at
+        dismissed: .Some(!(g.act is .Press)), quiet: .Some(g.act is .Quietly)
+    })
+    .Some(a)
+}
+
+/// An ask as it's shown wherever it is: in a chat under the call that made it, too.
+pub fn InboxState.ask(s: InboxState, hosts: Vec<Host>, item: Item) -> Option<AskRef> {
+    let .Some(a) = any_ask(hosts, item) else { return .None }
+    s.shown(move a)
+}
+
+// ---- tabs
+
+fn InboxState.in_front(s: InboxState, item: Item) -> bool { if s.open is .Some(x) { x == item } else { false } }
+
+fn InboxState.leave_page(mut s: InboxState) { s.touched = true; s.history = false; s.whole = false }
+
+/// An ask on a page of its own: its tab in front, a new one after the others if it has none.
+pub fn InboxState.open_ask(mut s: InboxState, hosts: Vec<Host>, item: Item) -> Did {
+    s.leave_page()
+    s.picked.clear()
+    if !s.tabs.contains(item) { s.tabs.push(item.clone()) }
+    s.show(hosts, item)
+}
+
+fn InboxState.show(mut s: InboxState, hosts: Vec<Host>, item: Item) -> Did {
+    s.open = .Some(item.clone())
+    s.last = .Some(item.clone())
+    s.focus = true
+    s.draw(hosts, item)
+    if s.order.find_index(|x| x == item) is .Some(i) { s.open_at = i }
+    s.box_ready(hosts, item)
+}
+
+/// The list's tab in front, the asks' kept.
+pub fn InboxState.back(mut s: InboxState) {
+    s.leave_page()
+    s.open = .None
+    s.focus = false
+}
+
+/// A tab picked by its place: 0 the list, 1 the first ask's.
+pub fn InboxState.tab_pick(mut s: InboxState, hosts: Vec<Host>, i: u64) -> Did {
+    if i == 0 || i > s.tabs.len() { s.back(); return Did.none() }
+    let item = s.tabs[i - 1].clone()
+    s.open_ask(hosts, item)
+}
+
+/// The app's ending: what's in its boxes goes now.
+pub fn InboxState.ending(mut s: InboxState, hosts: Vec<Host>) -> Did {
+    let did = Did.none()
+    for k in 0..s.boxes.len() { if s.boxes[k].flush(joined(hosts, s.boxes[k].to.host) is .Some(_)) is .Some(r) { did.ask.push(move r) } }
+    did
+}
+
+/// Its tab closed: the one after it in front, else the one before, else the list. What's in its box is kept.
+pub fn InboxState.tab_close(mut s: InboxState, hosts: Vec<Host>, i: u64) -> Did {
+    s.touched = true
+    if i == 0 || i > s.tabs.len() { return Did.none() }
+    let item = s.tabs[i - 1].clone()
+    let _ = s.tabs.try_remove(i - 1)
+    let _ = s.drawn.remove(item)
+    let did = Did.none()
+    if s.boxes.find_index(|b| b.to == item) is .Some(k) {
+        if s.boxes[k].flush(joined(hosts, item.host) is .Some(_)) is .Some(r) { did.ask.push(move r) }
+    }
+    if !s.in_front(item) { return did }
+    if s.tabs.len() == 0 { s.back(); return did }
+    let next = s.tabs[std.num.min<u64>(i - 1, s.tabs.len() - 1)].clone()
+    did.add(s.open_ask(hosts, next))
+    did
+}
+
+/// ⌘W: the ask in front's tab closed. .None on the list, where the key is the window's.
+pub fn InboxState.close_front(mut s: InboxState, hosts: Vec<Host>) -> Option<Did> {
+    let .Some(open) = s.open.clone() else { return .None }
+    let .Some(i) = s.tabs.find_index(|t| t == open) else { return .None }
+    .Some(s.tab_close(hosts, i + 1))
+}
+
+/// A tab dragged from one place to another; the list's stays first.
+pub fn InboxState.tab_moved(mut s: InboxState, from: u64, to: u64) {
+    if from == 0 || to == 0 || from > s.tabs.len() || to > s.tabs.len() { return }
+    s.touched = true
+    let item = s.tabs[from - 1].clone()
+    let _ = s.tabs.try_remove(from - 1)
+    let _ = try s.tabs.insert(to - 1, move item)
+}
+
+/// The page in front, .None while the list is.
+pub fn InboxState.page(s: InboxState) -> Option<view AskPage> {
+    let .Some(open) = s.open else { return .None }
+    s.drawn.get_view(open)
+}
+
+/// What a tab's called.
+pub fn InboxState.tab_title(s: InboxState, item: Item) -> str {
+    if s.drawn.get_view(item) is .Some(p) { p.ask.tab_title() } else { words.inbox.title() }
+}
+
+/// A tab's page made from what its host lists; false when there's nothing to make it of.
+fn InboxState.draw(mut s: InboxState, hosts: Vec<Host>, item: Item) -> bool {
+    let had = s.drawn.get_view(item) is .Some(_)
+    let .Some(a) = any_ask(hosts, item) else {
+        let .Some(p) = s.drawn.remove(item) else { return false }
+        p.gone = true
+        p.writes = false
+        p.ask.ask.status = .Answered
+        s.drawn.insert(item.clone(), move p)
+        return true
+    }
+    let live = is_live(a.ask)
+    let writes = (a.waiting() || a.stopped()) && a.writes_to()
+    let .Some(a) = s.shown(move a) else { return true }
+    let total = a.ask.versions.len()
+    let shown = revision(total, s.revisions.lookup(item))
+    let page = AskPage { ask: move a, gone: had && !live, shown, latest: shown == total, writes: writes && shown == total }
+    s.drawn.insert(item.clone(), move page)
+    true
+}
+
+/// Which of an ask's versions a card or page shows: the latest unless an earlier one was picked.
+pub fn InboxState.version(s: InboxState, a: AskRef) -> u64 { revision(a.ask.versions.len(), s.revisions.lookup(a.item())) }
+
+/// A version picked from History; the latest again as a new one comes.
+pub fn InboxState.pick_version(mut s: InboxState, a: AskRef, n: u64) {
+    s.revisions.insert(a.item(), (n, a.ask.versions.len()))
+    if s.drawn.remove(a.item()) is .Some(p) {
+        p.shown = revision(a.ask.versions.len(), .Some((n, a.ask.versions.len())))
+        p.latest = p.shown == a.ask.versions.len()
+        p.writes = p.latest && !p.gone && (a.waiting() || a.stopped()) && a.writes_to()
+        s.drawn.insert(a.item(), move p)
+    }
+}
+
+// ---- picked together
+
+/// Shift- or ⌘-click on a waiting ask.
+pub fn InboxState.pick(mut s: InboxState, a: AskRef) {
+    let item = a.item()
+    if s.picked.find_index(|x| x == item) is .Some(i) { let _ = s.picked.try_remove(i) } else if a.waiting() { s.picked.push(move item) }
+}
+
+/// What Dismiss All or Dismiss Selected would close: those picked, else every one waiting whose latest version is what's
+/// shown. The bar's there for any picked, and for two or more.
+pub fn InboxState.dismissable(s: InboxState, x: Inbox) -> Vec<Item> {
+    if s.picked.len() > 0 { return s.picked.clone() }
+    let all = [a.item() for a in x.asks if a.waiting() && s.version(a) == a.ask.versions.len()]
+    if all.len() < 2 { [] } else { move all }
+}
+
+// ---- its form
+
+/// A form's entries, by field and kind: kept over a new version whose form still has them, never another field's.
+pub fn InboxState.values(s: InboxState, a: AskRef) -> Vec<FormValue> {
+    let .Some(v) = a.latest() else { return [] }
+    let item = a.item()
+    [s.entry(item, f) for f in v.form]
+}
+
+priv fn field_key(f: wire.TaskField) -> str {
+    let kind = match f.r#type { .Bool => "b", .Choice => "c", .Number => "n", _ => "t" }
+    "${kind}${f.name}"
+}
+
+fn InboxState.entry(s: InboxState, item: Item, f: wire.TaskField) -> FormValue {
+    let key = field_key(f)
+    if s.entries.find_index(|e| e.field == key && e.on == item) is .Some(i) {
+        // A choice no longer offered isn't one.
+        if s.entries[i].value is .Text(t) { if f.r#type is .Choice && !f.choices.contains(t) { return field_start(f) } }
+        return s.entries[i].value.clone()
+    }
+    field_start(f)
+}
+
+/// A field filled in.
+pub fn InboxState.fill(mut s: InboxState, item: Item, f: wire.TaskField, move value: FormValue) {
+    let key = field_key(f)
+    if s.entries.find_index(|e| e.field == key && e.on == item) is .Some(i) { s.entries[i].value = move value }
+    else { s.entries.push(Filled { on: item.clone(), field: move key, value: move value }) }
+}
+
+/// Whether its buttons can be pressed: its form's numbers are numbers, and those it needs are there.
+pub fn InboxState.can_press(s: InboxState, a: AskRef) -> bool {
+    let .Some(v) = a.latest() else { return false }
+    a.waiting() && s.version(a) == a.ask.versions.len() && form_valid(v.form, s.values(a))
+}
+
+// ---- answers
+
+/// A button pressed: shown answered at once, its tab closed and the next ask opened in its place.
+pub fn InboxState.press(mut s: InboxState, hosts: Vec<Host>, item: Item, button: u64) -> Did {
+    let .Some(a) = live_ask(hosts, item) else { return Did.none() }
+    let .Some(v) = a.latest() else { return Did.none() }
+    if button >= v.buttons.len() || s.answered(item.host, a.ask) || !s.can_press(a) { return Did.none() }
+    if !a.alive { return Did.told(words.sidebar.no_connection()) }
+    let values: Option<str> = if v.form.len() == 0 { .None } else { .Some(form_json(v.form, s.values(a))) }
+    let body = wire.InboxPress { ask: item.id.clone(), button: button.to_i64(), values: move values, version: .Some(v.n) }.write()
+    let g = Going { act: .Press, button: button.to_i64(), label: v.buttons[button].label.clone(), version: a.ask.versions.len() }
+    s.act(hosts, item, move g, "press:${item.id}", move body)
+}
+
+/// Closed without an answer; `quiet`: its asker isn't told.
+pub fn InboxState.dismiss(mut s: InboxState, hosts: Vec<Host>, item: Item, quiet: bool) -> Did {
+    let .Some(a) = live_ask(hosts, item) else { return Did.none() }
+    if !a.waiting() || s.answered(item.host, a.ask) { return Did.none() }
+    if !a.alive { return Did.told(words.sidebar.no_connection()) }
+    let body = dismissal(item.id, quiet)
+    s.act(hosts, item, Going { act: if quiet { .Quietly } else { .Dismiss }, version: a.ask.versions.len() }, "dismiss:${item.id}", move body)
+}
+
+fn dismissal(ask: str, quiet: bool) -> str {
+    let quietly: Option<bool> = if quiet { .Some(true) } else { .None }
+    wire.InboxDismiss { ask: ask.clone(), quiet: quietly }.write()
+}
+
+/// A stopped one taken off the list.
+pub fn InboxState.remove(mut s: InboxState, hosts: Vec<Host>, item: Item) -> Did {
+    let .Some(a) = live_ask(hosts, item) else { return Did.none() }
+    if !a.stopped() || s.answered(item.host, a.ask) { return Did.none() }
+    if !a.alive { return Did.told(words.sidebar.no_connection()) }
+    let body = wire.InboxRemove { ask: item.id.clone() }.write()
+    s.act(hosts, item, Going { act: .Remove, version: a.ask.versions.len() }, "remove:${item.id}", move body)
+}
+
+fn InboxState.act(mut s: InboxState, hosts: Vec<Host>, item: Item, move g: Going, move tag: str, move body: str) -> Did {
+    s.picked.retain(|x| x != item)
+    let did = Did.one(item.host, move tag, move body)
+    let (place, more) = s.conclude(hosts, item)
+    g.place = move place
+    s.going.insert(item.clone(), move g)
+    did.add(move more)
+    did
+}
+
+/// An ask answered: its tab closed; in front, the next one still waiting opened where it stood, else the list.
+fn InboxState.conclude(mut s: InboxState, hosts: Vec<Host>, item: Item) -> (Place, Did) {
+    let place = Place { tab: s.tabs.find_index(|t| t == item), front: s.in_front(item) }
+    if place.tab is .Some(i) { let _ = s.tabs.try_remove(i) }
+    let _ = s.drawn.remove(item)
+    if !place.front { return (place, Did.none()) }
+    s.leave_page()
+    let at = if s.order.find_index(|x| x == item) is .Some(i) { i } else { s.open_at }
+    let waiting = [x.clone() for x in s.order if !s.going.contains(x)]
+    let .Some(next) = next_open(waiting, item, at) else { s.back(); return (place, Did.none()) }
+    if !s.tabs.contains(next) {
+        let _ = try s.tabs.insert(std.num.min<u64>(place.tab ?? s.tabs.len(), s.tabs.len()), next.clone())
+        place.made = true
+    }
+    let did = s.show(hosts, next)
+    place.next = .Some(move next)
+    (place, did)
+}
+
+/// Its host wouldn't take the answer: the ask waits again, its tab where it was, in front if nothing else was opened.
+fn InboxState.put_back(mut s: InboxState, hosts: Vec<Host>, item: Item, place: Place) -> Did {
+    if live_ask(hosts, item) is .None { return Did.none() }
+    let .Some(at) = place.tab else { return Did.none() }
+    let still = place.front && s.open == place.next
+    if still && place.made {
+        if place.next is .Some(n) { s.tabs.retain(|t| t != n); let _ = s.drawn.remove(n) }
+    }
+    if !s.tabs.contains(item) { let _ = try s.tabs.insert(std.num.min<u64>(at, s.tabs.len()), item.clone()) }
+    if still { s.show(hosts, item) } else { let _ = s.draw(hosts, item); Did.none() }
+}
+
+/// Everything here of an ask that's been answered let go of.
+fn InboxState.let_go(mut s: InboxState, item: Item) {
+    s.entries.retain(|e| e.on != item)
+    s.boxes.retain(|b| b.to != item)
+    let _ = s.files.remove(item)
+    let _ = s.revisions.remove(item)
+    let _ = s.filled.remove(item)
+}
+
+/// Several dismissed, at most MANY on their way at once. For two or more the view asks first:
+/// `words.inbox.dismiss_all_heading`, and `dismiss_all_body` or `dismiss_all_quietly_body` under it.
+pub fn InboxState.dismiss_many(mut s: InboxState, hosts: Vec<Host>, items: Vec<Item>, quiet: bool) -> Did {
+    if items.len() == 1 { return s.dismiss(hosts, items[0], quiet) }
+    s.picked.clear()
+    let did = Did.none()
+    for item in items {
+        let .Some(a) = live_ask(hosts, item) else { continue }
+        if !a.waiting() || s.answered(item.host, a.ask) { continue }
+        let (place, more) = s.conclude(hosts, item)
+        did.add(move more)
+        s.going.insert(item.clone(), Going { act: if quiet { .Quietly } else { .Dismiss }, version: a.ask.versions.len(), place: move place })
+        s.many.left.push(item.clone())
+    }
+    s.many.quiet = quiet
+    did.add(s.more_dismissed(hosts))
+    did
+}
+
+fn InboxState.more_dismissed(mut s: InboxState, hosts: Vec<Host>) -> Did {
+    let did = Did.none()
+    while s.many.out < MANY {
+        let .Some(item) = s.many.left.try_pop() else { break }
+        if joined(hosts, item.host) is .None {
+            s.many.failed += 1
+            s.many.why = words.sidebar.no_connection()
+            let _ = s.going.remove(item)
+            continue
+        }
+        s.many.out += 1
+        did.ask.push(Request { host: item.host.clone(), tag: "many:${item.id}", body: dismissal(item.id, s.many.quiet) })
+    }
+    if s.many.out == 0 && s.many.failed > 0 {
+        did.tell.push(words.inbox.dismiss_many_failed("${s.many.failed}", s.many.why))
+        s.many = Many {}
+    }
+    did
+}
+
+/// A model's proposed answer put away; the ask waits as before.
+pub fn InboxState.proposal_off(s: InboxState, hosts: Vec<Host>, item: Item) -> Did {
+    if joined(hosts, item.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    Did.one(item.host, "off:${item.id}", wire.InboxRoute { ask: item.id.clone() }.write())
+}
+
+/// A usage warning put away until its window resets.
+pub fn InboxState.alert_off(s: InboxState, w: Warning) -> Did {
+    let resets: Option<f64> = if w.alert.resets > 0.0 { .Some(w.alert.resets) } else { .None }
+    Did.one(w.host, "alert:${w.alert.key}", wire.UsageAlertDismiss { key: w.alert.key.clone(), window: w.alert.window.clone(), resets }.write())
+}
+
+// ---- words to an ask
+
+fn InboxState.box_at(mut s: InboxState, item: Item) -> u64 {
+    if s.boxes.find_index(|b| b.to == item) is .Some(i) { return i }
+    s.boxes.push(BoxDraft.of(item, true, s.head))
+    s.boxes.len() - 1
+}
+
+/// Its box there, with what was being typed in it on any machine.
+fn InboxState.box_ready(mut s: InboxState, hosts: Vec<Host>, item: Item) -> Did {
+    let did = Did.none()
+    let i = s.box_at(item)
+    if s.boxes[i].open { return did }
+    let draft: Option<wire.ChatDraft> = .None
+    if ask_at(hosts, item) is .Some(at) { draft = hosts[at.0].inbox[at.1].draft.clone() }
+    if s.boxes[i].opened(joined(hosts, item.host) is .Some(_), draft) is .Some(r) { did.ask.push(move r) }
+    did
+}
+
+/// What's in an ask's box, "" with none.
+pub fn InboxState.box_text(s: InboxState, item: Item) -> str {
+    if s.boxes.find_index(|b| b.to == item) is .Some(i) { s.boxes[i].text.clone() } else { "" }
+}
+
+/// Goes up as its text changes other than by typing: the view then puts `box_text` in.
+pub fn InboxState.box_put(s: InboxState, item: Item) -> u64 {
+    if s.boxes.find_index(|b| b.to == item) is .Some(i) { s.boxes[i].put } else { 0 }
+}
+
+pub fn InboxState.typed(mut s: InboxState, hosts: Vec<Host>, item: Item, move text: str, now: f64) {
+    let i = s.box_at(item)
+    s.boxes[i].typed(move text, joined(hosts, item.host) is .Some(_), now)
+}
+
+/// What's attached in its box.
+pub fn InboxState.attached(s: InboxState, item: Item) -> Option<view Vec<Attachment>> { s.files.get_view(item) }
+
+/// Attached; false for a kind it doesn't take, or one too many.
+pub fn InboxState.attach(mut s: InboxState, item: Item, move file: Attachment) -> bool {
+    if !file.given() && !Attachment.taken(file.media_type) || file.data.len / 4 * 3 > ATTACHED_BYTES + 3 { return false }
+    if s.files.get_view(item) is .Some(have) { if have.len() >= ATTACHED_MOST { return false } }
+    s.files.push_entry(item.clone(), move file)
+    true
+}
+
+pub fn InboxState.detach(mut s: InboxState, item: Item, i: u64) {
+    if s.files.remove(item) is .Some(have) {
+        let _ = have.try_remove(i)
+        if have.len() > 0 { s.files.insert(item.clone(), move have) }
+    }
+}
+
+/// Whether its box has something to send.
+pub fn InboxState.can_say(s: InboxState, item: Item) -> bool { s.box_text(item).trim() != "" || s.files.contains(item) }
+
+/// Its box sent: emptied, its words under the ask, from the press on. `id`: a new one (`App.uuid`).
+pub fn InboxState.say(mut s: InboxState, hosts: Vec<Host>, item: Item, id: str, now: f64) -> Did {
+    if !s.can_say(item) { return Did.none() }
+    let .Some(h) = joined(hosts, item.host) else { return Did.told(words.sidebar.no_connection()) }
+    let i = s.box_at(item)
+    let text = s.boxes[i].text.trim().clone()
+    s.boxes[i].typed("", true, now, id)
+    s.boxes[i].put += 1
+    let files = s.files.remove(item) ?? []
+    s.said.push(Said { id: id.clone(), ask: item.clone(), text: move text, files: move files, stage: .Ready, chat: .None, at: now })
+    s.pump(hosts, item, now)
+}
+
+/// Its box emptied while its last words are still to come: its files, for `say_heard` with all of them.
+pub fn InboxState.lift(mut s: InboxState, item: Item, id: str, now: f64) -> Vec<Attachment> {
+    let i = s.box_at(item)
+    s.boxes[i].typed("", true, now, id)
+    s.boxes[i].put += 1
+    s.files.remove(item) ?? []
+}
+
+/// What was lifted, sent; back in its box where its host's gone.
+pub fn InboxState.say_heard(mut s: InboxState, hosts: Vec<Host>, item: Item, text: str, move files: Vec<Attachment>, id: str, now: f64) -> Did {
+    if joined(hosts, item.host) is .None {
+        let i = s.box_at(item)
+        let was = s.boxes[i].text.trim().clone()
+        s.boxes[i].typed(if was == "" { text.clone() } else { "${text}\n\n${was}" }, false, now)
+        s.boxes[i].put += 1
+        for f in files { s.files.push_entry(item.clone(), f.clone()) }
+        return Did.told(words.sidebar.no_connection())
+    }
+    s.said.push(Said { id: id.clone(), ask: item.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .None, at: now })
+    s.pump(hosts, item, now)
+}
+
+/// What's written in a chat's box goes to this ask from now on, until it's sent or put off.
+pub fn InboxState.reply_to(mut s: InboxState, a: AskRef) {
+    s.replying = .Some(Replying { chat: a.chat(), ask: a.item(), title: a.tab_title(), takes_files: a.takes_files() })
+}
+
+pub fn InboxState.reply_off(mut s: InboxState) { s.replying = .None }
+
+/// The reply a chat's box makes: .None when it writes to the chat, as with files to a question that takes none.
+pub fn InboxState.replying_in(s: InboxState, chat: Item, files: bool) -> Option<view Replying> {
+    let .Some(r) = s.replying else { return .None }
+    if r.chat == chat && (r.takes_files || !files) { .Some(r) } else { .None }
+}
+
+/// A chat's box sent to the ask it replies to; refused, its words come back to that box (`Did.back`).
+pub fn InboxState.say_from_chat(mut s: InboxState, hosts: Vec<Host>, text: str, move files: Vec<Attachment>, id: str, now: f64) -> Did {
+    let .Some(r) = std.mem.take(mut s.replying) else { return Did.none() }
+    if joined(hosts, r.ask.host) is .None {
+        let did = Did.told(words.sidebar.no_connection())
+        did.back.push(Back { chat: r.chat.clone(), ask: r.ask.clone(), text: text.clone(), files: move files })
+        s.replying = .Some(move r)
+        return did
+    }
+    let ask = r.ask.clone()
+    s.said.push(Said { id: id.clone(), ask: r.ask.clone(), text: text.trim().clone(), files: move files, stage: .Ready, chat: .Some(r.chat.clone()), at: now })
+    s.pump(hosts, ask, now)
+}
+
+/// The next words to an ask given to its host, once those before them are taken.
+fn InboxState.pump(mut s: InboxState, hosts: Vec<Host>, ask: Item, now: f64) -> Did {
+    let .Some(i) = s.said.find_index(|m| m.ask == ask && !(m.stage is .Gone)) else { return Did.none() }
+    if s.said[i].stage is .Going || joined(hosts, ask.host) is .None { return Did.none() }
+    s.said[i].stage = .Going
+    s.said[i].at = now
+    let m = s.said[i]
+    // (its files are for the chat that asked, whose agent reads the reply: they're there first)
+    if m.files.find_index(|f| f.given()) is .Some(k) {
+        let chat = if any_ask(hosts, ask) is .Some(a) { a.ask.session.clone() } else { "" }
+        return Did { give: [Giving { msg: m.id.clone(), host: ask.host.clone(), chat, file: m.files[k].clone() }] }
+    }
+    let id: Option<str> = if once(hosts, ask.host) { .Some(m.id.clone()) } else { .None }
+    let body = wire.InboxSay { ask: ask.id.clone(), text: m.text.clone(), id: move id, attachments: [x.block() for x in m.files] }.write()
+    Did.one(ask.host, "say:${m.id}", move body)
+}
+
+/// A file of a reply is with the chat that asked, or can't be: its words say where, or it's all back in its box.
+pub fn InboxState.handed(mut s: InboxState, hosts: Vec<Host>, h: Handed, now: f64) -> Did {
+    let .Some(i) = s.said.find_index(|m| m.id == h.msg) else { return Did.none() }
+    let ask = s.said[i].ask.clone()
+    let did = Did.none()
+    if h.why != "" { did.add(s.unsaid(hosts, i, now)); did.tell.push(h.why.clone()) }
+    else {
+        s.said[i].text = with_file(s.said[i].text, h.line)
+        s.said[i].files.retain(|f| !f.given() || f.id != h.file)
+        s.said[i].stage = .Ready
+    }
+    did.add(s.pump(hosts, ask, now))
+    did
+}
+
+/// What's said under words their host hasn't confirmed, and whether it's there: .None while there's nothing to say.
+pub fn InboxState.unconfirmed(s: InboxState, hosts: Vec<Host>, m: Said, now: f64) -> Option<(str, bool)> {
+    let late = m.stage is .Going && now - m.at > SLOW_S
+    if !late && !(m.stage is .Lost) { return .None }
+    let i = hosts.find_index(|h| h.key == m.ask.host)
+    let there = joined(hosts, m.ask.host) is .Some(_)
+    let name = if i is .Some(k) { its_name(hosts[k]) } else { m.ask.host.clone() }
+    .Some((if there { words.unanswered.slow(name) } else { words.unanswered.lost(name) }, there))
+}
+
+/// Words unconfirmed no longer sent, and back in their box.
+pub fn InboxState.cancel(mut s: InboxState, hosts: Vec<Host>, id: str, now: f64) -> Did {
+    let .Some(i) = s.said.find_index(|m| m.id == id && !(m.stage is .Gone)) else { return Did.none() }
+    let ask = s.said[i].ask.clone()
+    let did = s.unsaid(hosts, i, now)
+    did.add(s.pump(hosts, ask, now))
+    did
+}
+
+/// Words back in the box they came from, after what's been written there since.
+fn InboxState.unsaid(mut s: InboxState, hosts: Vec<Host>, i: u64, now: f64) -> Did {
+    let .Some(m) = s.said.try_remove(i) else { return Did.none() }
+    let did = Did.none()
+    if m.chat is .Some(chat) {
+        if s.replying is .None {
+            if any_ask(hosts, m.ask) is .Some(a) { s.reply_to(a) }
+        }
+        did.back.push(Back { chat: chat.clone(), ask: m.ask.clone(), text: m.text.clone(), files: move m.files })
+        return did
+    }
+    let k = s.box_at(m.ask)
+    let text = apart(s.boxes[k].text, m.text)
+    s.boxes[k].typed(move text, joined(hosts, m.ask.host) is .Some(_), now)
+    s.boxes[k].put += 1
+    if m.files.len() > 0 {
+        let since = s.files.remove(m.ask) ?? []
+        m.files.append_move(move since)
+        s.files.insert(m.ask.clone(), move m.files)
+    }
+    did
+}
+
+/// A queued comment given to its asker now, not when its turn's over.
+pub fn InboxState.send_now(mut s: InboxState, hosts: Vec<Host>, item: Item, comment: str) -> Did {
+    if joined(hosts, item.host) is .None { return Did.told(words.sidebar.no_connection()) }
+    if !s.sending_now.insert(comment.clone()) { return Did.none() }
+    Did.one(item.host, "now:${comment}", wire.InboxSendNow { ask: item.id.clone(), comment: comment.clone() }.write())
+}
+
+/// It's on its way to its asker: its button isn't there to be pressed again.
+pub fn InboxState.is_sending_now(s: InboxState, comment: str) -> bool { s.sending_now.contains(comment) }
+
+// ---- forwarded
+
+/// Every Bot in the mesh, by name.
+pub fn forward_bots(hosts: Vec<Host>) -> Vec<ForwardBot> {
+    let out: Vec<(str, ForwardBot)> = []
+    for h in hosts {
+        for c in h.sessions {
+            let .Some(b) = c.bot else { continue }
+            if c.archived { continue }
+            let name = chat_title(c)
+            out.push((std.text.lower(name), ForwardBot {
+                host: h.key.clone(), host_id: h.id.clone(), host_name: its_name(h)
+                session: c.id.clone(), name: move name, picture: b.picture
+            }))
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(b.0))
+    [x.1.clone() for x in out]
+}
+
+/// An ask sent to a Bot, which answers for the person, with a note. One on another host is told through that host's own
+/// connection, by the words its asker's host gives back. `id`: a new one, its message's.
+pub fn InboxState.forward(mut s: InboxState, hosts: Vec<Host>, item: Item, bot: ForwardBot, note: str, id: str) -> Did {
+    let elsewhere = bot.host != item.host
+    if joined(hosts, item.host) is .None || joined(hosts, bot.host) is .None {
+        return Did.told(words.inbox.forward_failed(bot.name, bot.host_name, words.sidebar.no_connection()))
+    }
+    if elsewhere && bot.host_id == "" { return Did.told(words.inbox.forward_host_unknown(bot.name, bot.host_name)) }
+    s.n += 1
+    s.forwards.push(Forward { n: s.n, bot: bot.clone(), id: id.clone(), elsewhere })
+    let body = wire.InboxRoute { ask: item.id.clone(), bot: .Some(bot.session.clone()) }
+    if elsewhere { body.bot_host = .Some(bot.host_id.clone()); body.bot_name = .Some(bot.name.clone()) }
+    if note.trim() != "" { body.note = .Some(note.trim().clone()) }
+    Did.one(item.host, "forward:${s.n}", body.write())
+}
+
+/// A message from the person to a chat, as its program reads it.
+fn chat_input(chat: str, id: str, text: str) -> str {
+    let msg = "{\"type\":\"user\",\"uuid\":${quoted(id)},\"message\":{\"role\":\"user\",\"content\":${quoted(text)}}}"
+    wire.Input { session: chat.clone(), msg: .Some(move msg) }.write()
+}
+
+fn InboxState.forwarded(mut s: InboxState, r: Reply, n: u64, told: bool) -> Did {
+    let .Some(i) = s.forwards.find_index(|f| f.n == n) else { return Did.none() }
+    let f = s.forwards[i].clone()
+    if refusal(r) is .Some(why) {
+        let _ = s.forwards.try_remove(i)
+        return Did.told(words.inbox.forward_failed(f.bot.name, f.bot.host_name, why))
+    }
+    let deliver = if told { "" } else { text_at(std.json.Cursor.new(r.body), "deliver") }
+    if !f.elsewhere || deliver == "" { let _ = s.forwards.try_remove(i); return Did.none() }
+    Did.one(f.bot.host, "told:${n}", chat_input(f.bot.session, f.id, deliver))
+}
+
+// ---- pictures
+
+/// A picture that's wanted is asked for, unless it's here. One whose fetch failed is asked for again a moment later (its host's link
+/// may still be being made), a few times: only then has it failed.
+pub fn InboxState.need_picture(mut s: InboxState, a: AskRef, version: u64, name: str, now: f64) -> Did {
+    let path = kept_picture(a.host, a.ask.id, version, name)
+    if s.here.contains(path) || s.fetching.contains(path) || !a.alive { return Did.none() }
+    if s.failed.lookup(path) is .Some(t) {
+        if t.0 >= PICTURE_TRIES { return Did.none() }
+        if t.1 is .Some(due) && now < due { return Did.none() }
+        s.failed.insert(path.clone(), (t.0, .None))
+    }
+    let _ = s.fetching.insert(path.clone())
+    Did { ask: [picture_get(a, version, name, "picture:${path}")] }
+}
+
+/// Its fetch failed.
+pub fn InboxState.picture_missed(mut s: InboxState, path: str, now: f64) {
+    let n = (if s.failed.lookup(path) is .Some(t) { t.0 } else { 0 }) + 1
+    let wait = PICTURE_S
+    for _ in 1..n { wait *= 2.0 }
+    s.failed.insert(path.clone(), (n, if n >= PICTURE_TRIES { .None } else { .Some(now + wait) }))
+}
+
+/// In the cache: found there as the app looked, or just written.
+pub fn InboxState.picture_here(mut s: InboxState, path: str) { let _ = s.here.insert(path.clone()); let _ = s.fetching.remove(path) }
+
+pub fn InboxState.has_picture(s: InboxState, path: str) -> bool { s.here.contains(path) }
+
+pub fn InboxState.picture_failed(s: InboxState, path: str) -> bool { if s.failed.lookup(path) is .Some(t) { t.0 >= PICTURE_TRIES } else { false } }
+
+/// One that failed is wanted again.
+pub fn InboxState.picture_again(mut s: InboxState, path: str) { let _ = s.failed.remove(path) }
+
+// ---- answers and news
+
+/// A host's answer to one of this area's requests.
+pub fn InboxState.replied(mut s: InboxState, hosts: Vec<Host>, r: Reply, now: f64) -> Did {
+    let colon = std.text.find_sub_in(r.tag, 0, r.tag.len, ":") ?? r.tag.len
+    let kind = r.tag[0..colon]
+    let rest = r.tag[std.num.min<u64>(colon + 1, r.tag.len)..r.tag.len].clone()
+    let no = refusal(r)
+    if kind == "press" || kind == "dismiss" || kind == "remove" || kind == "many" {
+        let item = Item.of(r.host, rest)
+        let did = Did.none()
+        if no is .Some(why) {
+            if s.going.remove(item) is .Some(g) { did.add(s.put_back(hosts, item, g.place)) }
+            if kind != "many" { did.tell.push(why.clone()) } else { s.many.failed += 1; s.many.why = why.clone() }
+        } else { s.let_go(item) }
+        if kind == "many" { s.many.out = if s.many.out > 0 { s.many.out - 1 } else { 0 }; did.add(s.more_dismissed(hosts)) }
+        return did
+    }
+    if kind == "say" { return s.said_replied(hosts, rest, r, now) }
+    if kind == "draft" {
+        let at = std.text.find_sub_in(rest, 0, rest.len, ":") ?? rest.len
+        let n = try { std.num.parse_i64(rest[0..at])?.to_u64() } catch { _ => 0 }
+        let id = rest[std.num.min<u64>(at + 1, rest.len)..rest.len].clone()
+        let item = Item.of(r.host, id)
+        if s.boxes.find_index(|b| b.to == item) is .Some(i) { s.boxes[i].saved(n, r, now) }
+        return Did.none()
+    }
+    if kind == "forward" || kind == "told" {
+        let n = try { std.num.parse_i64(rest)?.to_u64() } catch { _ => 0 }
+        return s.forwarded(r, n, kind == "told")
+    }
+    if kind == "peek" {
+        let item = Item.of(r.host, rest)
+        if no is .None && s.looking.contains(item) { s.peeks.insert(move item, wire.PeekReply.read(std.json.Cursor.new(r.body))) }
+        return Did.none()
+    }
+    if kind == "picture" {
+        if no is .Some(_) { let _ = s.fetching.remove(rest); s.picture_missed(rest, now); return Did.none() }
+        let _ = s.failed.remove(rest)
+        return Did { keep: [Fetched { path: rest.clone(), data: text_at(std.json.Cursor.new(r.body), "data") }] }
+    }
+    if kind == "now" { let _ = s.sending_now.remove(rest) }
+    if no is .Some(why) { Did.told(why.clone()) } else { Did.none() }
+}
+
+fn InboxState.said_replied(mut s: InboxState, hosts: Vec<Host>, id: str, r: Reply, now: f64) -> Did {
+    let .Some(i) = s.said.find_index(|m| m.id == id) else { return Did.none() }
+    let ask = s.said[i].ask.clone()
+    let did = Did.none()
+    let host = hosts.find_index(|h| h.key == r.host)
+    let kept = if host is .Some(k) { hosts[k].info.takes_once } else { false }
+    if r.op == "lost" && kept { s.said[i].stage = .Lost; return did }
+    if refusal(r) is .Some(why) {
+        did.add(s.unsaid(hosts, i, now))
+        did.tell.push(why.clone())
+    } else {
+        s.said[i].stage = .Gone
+        s.said[i].at = now
+        if s.said[i].chat is .None {
+            let (_, more) = s.conclude(hosts, ask)
+            did.add(move more)
+        }
+    }
+    did.add(s.pump(hosts, ask, now))
+    did
+}
+
+/// A host's back and has listed its Inbox: words it never confirmed go again under their ids, and boxes' drafts.
+pub fn InboxState.reached(mut s: InboxState, hosts: Vec<Host>, host: str, now: f64) -> Did {
+    let did = Did.none()
+    if joined(hosts, host) is .None { return did }
+    let to: Vec<Item> = []
+    for m in s.said { if m.ask.host == host && !to.contains(m.ask) { to.push(m.ask.clone()) } }
+    for ask in to {
+        // (a file that was on its way goes on from what its host has of it)
+        for i in 0..s.said.len() { if s.said[i].ask == ask && s.said[i].stage is .Going && s.said[i].files.any(|f| f.given()) { s.said[i].stage = .Ready } }
+        if s.said.find_index(|m| m.ask == ask && m.stage is .Lost) is .Some(i) {
+            // An older host would take it twice: it's the person's to send again.
+            if !once(hosts, host) { did.add(s.unsaid(hosts, i, now)) }
+        }
+        did.add(s.pump(hosts, ask, now))
+    }
+    for i in 0..s.boxes.len() {
+        if s.boxes[i].to.host != host { continue }
+        let draft: Option<wire.ChatDraft> = .None
+        if ask_at(hosts, s.boxes[i].to) is .Some(at) { draft = hosts[at.0].inbox[at.1].draft.clone() }
+        if s.boxes[i].reattached(draft, now) is .Some(r) { did.ask.push(move r) }
+    }
+    did
+}
+
+/// The Inbox made anew, and what follows from the news: tabs whose asks are gone, a model's answer filled in, drafts from
+/// other machines, warnings said once. After any news and anything done, never while drawing.
+pub fn InboxState.refreshed(mut s: InboxState, hosts: Vec<Host>, now: f64, z: Zone) -> (Inbox, Did) {
+    let did = Did.none()
+    // What was done here stands until its host lists it so, or its asker puts it anew.
+    let over: Vec<Item> = []
+    s.going.for_each(|item, g| {
+        if ask_at(hosts, item) is .Some(at) {
+            let x = hosts[at.0].inbox[at.1]
+            if (x.status is .Waiting || x.status is .Stopped) && x.versions.len() == g.version { return }
+        }
+        over.push(item.clone())
+    })
+    for item in over { let _ = s.going.remove(item) }
+
+    let x = Inbox.of(hosts, s, now, z)
+    s.order = [a.item() for a in x.asks if a.waiting()]
+    if s.open is .Some(open) { if s.order.find_index(|i| i == open) is .Some(i) { s.open_at = i } }
+    for a in x.asks { if s.propose(a) { break } }
+    did.add(s.restored(hosts, x, now))
+
+    let tabs = s.tabs.clone()
+    for item in tabs {
+        if s.draw(hosts, item) { continue }
+        // Never drawn, and its host doesn't have it: no longer there. One yet to be reached may.
+        let listed = if joined(hosts, item.host) is .Some(i) { hosts[i].inbox_listed } else { false }
+        if !listed { continue }
+        s.tabs.retain(|t| t != item)
+        if s.in_front(item) { s.back() }
+    }
+    if s.picked.len() > 0 {
+        let still = Set.new<Item>()
+        for i in s.order { let _ = still.insert(i.clone()) }
+        s.picked.retain(|i| still.contains(i))
+    }
+
+    // What's being written to one in another app stands in its box here too, in the list as on its page.
+    for a in x.asks {
+        if !a.waiting() { continue }
+        if a.ask.draft is .Some(d) { if d.text != "" { did.add(s.box_ready(hosts, a.item())) } }
+    }
+    for i in 0..s.boxes.len() {
+        let .Some(at) = ask_at(hosts, s.boxes[i].to) else { continue }
+        if hosts[at.0].inbox[at.1].draft is .Some(d) { s.boxes[i].came(d, now) }
+    }
+    s.said.retain(|m| {
+        if !(m.stage is .Gone) { return true }
+        if now - m.at > SHOWN_S { return false }
+        let .Some(at) = ask_at(hosts, m.ask) else { return false }
+        !hosts[at.0].inbox[at.1].comments.any(|c| c.id == m.id || (c.by == "" && c.text == m.text && c.at >= m.at - SLOW_S))
+    })
+
+    for w in x.warnings {
+        let key = "${w.host}\n${w.alert.key}\n${w.alert.window}\n${w.alert.resets}"
+        if s.alerts.insert(move key) && !s.no_limits { did.tell.push(warning_line(w.alert, now, z, false)) }
+    }
+    s.looking = [c.item.clone() for c in x.running if c.peeks && !c.dead]
+    if s.peeks.len() > 0 {
+        let gone: Vec<Item> = []
+        s.peeks.for_each(|item, _| { if !s.looking.contains(item) { gone.push(item.clone()) } })
+        for item in gone { let _ = s.peeks.remove(item) }
+    }
+    (x, did)
+}
+
+/// A model's answer, once it's there: its form filled in as it says, once, so what the person changes after stays.
+fn InboxState.propose(mut s: InboxState, a: AskRef) -> bool {
+    let .Some(p) = a.proposal() else { return false }
+    if !(p.status is .Ready) { return false }
+    let .Some(v) = a.latest() else { return false }
+    let item = a.item()
+    let sign = "${v.n} ${p.model} ${p.values}"
+    if s.filled.get_view(item) is .Some(had) { if had == sign { return false } }
+    s.filled.insert(item.clone(), move sign)
+    let values = form_filled(v.form, p.values)
+    for i in 0..v.form.len() { if values[i] is .Some(x) { s.fill(item, v.form[i], x.clone()) } }
+    false
+}
+
+/// When there's next something to do (`tick`), if anything.
+pub fn InboxState.wake(s: InboxState) -> Option<f64> {
+    let at: Option<f64> = .None
+    for b in s.boxes { at = sooner(at, b.wake()) }
+    if s.shown_now && s.open is .None { for item in s.looking { at = sooner(at, .Some((s.looked.lookup(item) ?? (0.0 - PEEK_S)) + PEEK_S)) } }
+    if s.restoring is .Some(r) { at = sooner(at, .Some(r.since + RESTORE_S)) }
+    s.failed.for_each(|_, t| { at = sooner(at, t.1) })
+    at
+}
+
+fn sooner(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    let .Some(x) = a else { return b }
+    let .Some(y) = b else { return a }
+    .Some(if x < y { x } else { y })
+}
+
+/// What's due: drafts saved, and what running chats' tools look at asked again while that's shown.
+pub fn InboxState.tick(mut s: InboxState, hosts: Vec<Host>, now: f64) -> Did {
+    let did = Did.none()
+    // (pictures due again: asked for as they're drawn)
+    let due: Vec<(str, u64)> = []
+    s.failed.for_each(|path, t| { if t.1 is .Some(x) && x <= now { due.push((path.clone(), t.0)) } })
+    for (path, n) in move due { s.failed.insert(path, (n, .None)) }
+    for i in 0..s.boxes.len() {
+        if s.boxes[i].tick(joined(hosts, s.boxes[i].to.host) is .Some(_), now) is .Some(r) { did.ask.push(move r) }
+    }
+    if !s.shown_now || s.open is .Some(_) { return did }
+    for item in s.looking {
+        if now - (s.looked.lookup(item) ?? (0.0 - PEEK_S)) < PEEK_S { continue }
+        s.looked.insert(item.clone(), now)
+        did.ask.push(Request { host: item.host.clone(), tag: "peek:${item.id}", body: wire.Peek { session: item.id.clone() }.write() })
+    }
+    did
+}
+
+// ---- over a restart
+
+/// What a restart keeps: its page and tabs, what's typed that no host has yet, and words unconfirmed.
+pub fn InboxState.kept(s: InboxState) -> str {
+    let o = std.text.Builder.new()
+    let (tabs, front, shown) = if !s.touched && s.restoring is .Some(r) { (r.tabs.clone(), r.front.clone(), r.shown) } else { (s.tabs.clone(), s.open.clone(), s.shown_now) }
+    o.push_str("{\"shown\":${shown},\"asks\":[")
+    for i in 0..tabs.len() { if i > 0 { o.push_str(",") }; o.push_str(item_json(tabs[i])) }
+    o.push_str("]")
+    if front is .Some(f) { o.push_str(",\"ask\":${item_json(f)}") }
+    o.push_str(",\"boxes\":[")
+    let first = true
+    for b in s.boxes {
+        if !b.dirty { continue }
+        if !first { o.push_str(",") }
+        first = false
+        o.push_str("{\"to\":${item_json(b.to)},\"text\":${quoted(b.text)},\"epoch\":${b.typed_in},\"base\":${quoted(b.base)}}")
+    }
+    o.push_str("],\"said\":[")
+    first = true
+    for m in s.said {
+        if m.stage is .Gone { continue }
+        if !first { o.push_str(",") }
+        first = false
+        o.push_str("{\"id\":${quoted(m.id)},\"ask\":${item_json(m.ask)},\"text\":${quoted(m.text)}")
+        if m.chat is .Some(c) { o.push_str(",\"chat\":${item_json(c)}") }
+        o.push_str(",\"files\":[")
+        for i in 0..m.files.len() {
+            if i > 0 { o.push_str(",") }
+            o.push_str(m.files[i].block())
+        }
+        o.push_str("]}")
+    }
+    o.push_str("]}")
+    o.finish()
+}
+
+fn item_json(x: Item) -> str { "{\"host\":${quoted(x.host)},\"id\":${quoted(x.id)}}" }
+
+fn item_in(c: std.json.Cursor, key: str) -> Option<Item> {
+    let .Some(n) = node_at(c, key) else { return .None }
+    let id = text_at(n, "id")
+    if id == "" { .None } else { .Some(Item { host: text_at(n, "host"), id: move id }) }
+}
+
+/// Put back as the app starts, before any host is heard from; its tabs once their asks are listed (`refreshed`).
+pub fn InboxState.restore(mut s: InboxState, kept: str, now: f64) {
+    let c = std.json.Cursor.new(kept)
+    let tabs: Vec<Item> = []
+    if node_at(c, "asks") is .Some(found) {
+        let list = found
+        while next_of(mut list) is .Some(x) { tabs.push(Item { host: text_at(x, "host"), id: text_at(x, "id") }) }
+    }
+    let shown = flag_at(c, "shown")
+    if tabs.len() > 0 || shown { s.restoring = .Some(Restoring { tabs: move tabs, front: item_in(c, "ask"), shown, since: now }) }
+    if node_at(c, "boxes") is .Some(found) {
+        let list = found
+        while next_of(mut list) is .Some(x) {
+            let .Some(to) = item_in(x, "to") else { continue }
+            let b = BoxDraft.of(to, true, s.head)
+            b.text = text_at(x, "text")
+            b.base = text_at(x, "base")
+            b.typed_in = num_at(x, "epoch").to_i64()
+            b.dirty = true
+            s.boxes.push(move b)
+        }
+    }
+    if node_at(c, "said") is .Some(found) {
+        let list = found
+        while next_of(mut list) is .Some(x) {
+            let .Some(ask) = item_in(x, "ask") else { continue }
+            let files: Vec<Attachment> = []
+            if node_at(x, "files") is .Some(kept_files) {
+                files = files_in(raw_of(kept_files), true)
+                let fs = kept_files
+                // (as a build before this one kept them)
+                if files.len() == 0 { while next_of(mut fs) is .Some(f) { files.push(Attachment { name: text_at(f, "name"), media_type: text_at(f, "type"), data: text_at(f, "data") }) } }
+            }
+            s.said.push(Said { id: text_at(x, "id"), ask: move ask, text: text_at(x, "text"), files: move files, stage: .Lost, chat: item_in(x, "chat"), at: now })
+        }
+    }
+}
+
+/// The tabs of a restart back, once every ask they're of is listed again or their hosts have had RESTORE_S to say so.
+/// What was in front is again, unless something's been opened since; the page itself is the caller's to show
+/// (`shown_now`).
+fn InboxState.restored(mut s: InboxState, hosts: Vec<Host>, x: Inbox, now: f64) -> Did {
+    let .Some(r) = s.restoring.clone() else { return Did.none() }
+    // (put back before the app has the time, it's counted from the first look)
+    if r.since <= 0.0 { r.since = now; s.restoring = .Some(r.clone()) }
+    let there = [i.clone() for i in r.tabs if live_ask(hosts, i) is .Some(_)]
+    if there.len() < r.tabs.len() && now - r.since < RESTORE_S { return Did.none() }
+    s.restoring = .None
+    for i in there { if !s.tabs.contains(i) { s.tabs.push(i.clone()) } }
+    if s.touched { return Did.none() }
+    s.shown_now = s.shown_now || r.shown
+    let .Some(front) = r.front else { return Did.none() }
+    if !s.tabs.contains(front) { return Did.none() }
+    let did = s.show(hosts, front)
+    s.focus = r.shown
+    did
+}
+
+/// Carries out what came of something in an area's state: its questions asked, its words said, what was written put back
+/// in its box. What's left is the area's: pictures come, to be written down.
+pub fn App.carry(mut a: App, area: Area, move did: Did) -> Vec<Fetched> {
+    let Did { ask, tell, back, keep, open, close, give } = move did
+    for g in give { a.file_for_ask(g) }
+    for tag in close { a.end_alone(tag) }
+    for q in ask {
+        if q.more_of != "" { a.more_alone(q.more_of, q.body) }
+        else if q.alone { a.ask_alone(q.host, area, q.tag, q.body) }
+        else { let _ = a.ask(q.host, area, q.tag, q.body, q.stays) }
+    }
+    a.toasts.append_move(move tell)
+    for b in back { a.outbox.returned.push(Returned { host: b.chat.host.clone(), chat: b.chat.id.clone(), from: "", text: b.text.clone(), files: b.files.clone() }) }
+    for url in open { a.out.push(Out { kind: .Url, data: url.clone() }) }
+    keep
+}

@@ -1,0 +1,168 @@
+/// Requests of this part through a host with nothing else in it: asked on its loop, done by its job, answered.
+namespace daemon.machine
+
+/// A host with one app on it (conn 5), and one chat in a folder.
+fn host_in(cwd: str) -> daemon.Host {
+    let h = daemon.Host.blank()
+    h.home = "/nowhere"
+    h.conns.push(daemon.Conn { id: 5 })
+    let _ = h.chats.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "c1", cwd: cwd.clone() } })
+    h
+}
+
+/// Somebody else's machine, through the mesh, with a level here.
+fn as_member(mut h: daemon.Host, level: str) {
+    let sam = "0b000000-0000-8000-8000-000000000002"
+    h.core.access.owner = "0a000000-0000-8000-8000-000000000001"
+    h.conns[0].origin = .Some(daemon.Origin { member: "m-sam", verified: true, operator: sam.clone() })
+    h.core.access.grants.push(daemon.core.Given { who: "operator:$sam", level: level.clone() })
+}
+
+/// Does the jobs asked for so far, as the loop would.
+fn work_off(mut h: daemon.Host) needs { daemon.Here, daemon.Away } {
+    let asked = std.mem.take(mut h.todo)
+    for d in move asked {
+        match move d {
+            .Job { id: _, tag, work: w } => match move w {
+                .Machine { work: mine } => done(mut h, tag, .Job { got: work(move mine) })
+                _ => {}
+            }
+            _ => {}
+        }
+    }
+}
+
+fn asked_of(mut h: daemon.Host, op: str, line: str) -> str needs { daemon.Here, daemon.Away } {
+    on(mut h, daemon.Who { conn: 5, req: "3" }, daemon.Message { op: op.clone(), line: line.clone() })
+    work_off(mut h)
+    daemon.next_line(mut h, 0) ?? ""
+}
+
+fn read_of(mut h: daemon.Host, line: str) -> str needs { daemon.Here, daemon.Away } {
+    read_file(mut h, daemon.Who { conn: 5, req: "3" }, daemon.Message { op: "read_file", line: line.clone() })
+    work_off(mut h)
+    daemon.next_line(mut h, 0) ?? ""
+}
+
+test "a folder's entries, folders first, what git ignores said" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = Shop { dir: folder("list") }
+        let _ = s.git(["init", "-q"])
+        s.write("b.txt", "12345")
+        s.write("A.log", "")
+        s.write(".gitignore", "*.log\n")
+        std.sys.Fs.make_dir_all("${s.dir}/zeta")?
+        let h = host_in("/none")
+        let said = asked_of(mut h, "list_dir", "{\"op\":\"list_dir\",\"path\":\"${s.dir}\"}")
+        let c = daemon.cursor(said)
+        assert daemon.text_at(c, "op") == "dir" && daemon.int_at(c, "req") == 3 && daemon.text_at(c, "path") == s.dir
+        assert daemon.raw_at(c, "more") == "false"
+        let list = daemon.list_at(c, "entries")
+        let shown: Vec<str> = []
+        while daemon.next_of(mut list) is .Some(e) {
+            shown.push("${daemon.text_at(e, "name")} ${daemon.raw_at(e, "dir")} ${daemon.raw_at(e, "size")} ${daemon.raw_at(e, "ignored")}")
+            assert daemon.flag_at(e, "dir") == (daemon.raw_at(e, "modified") == "")
+        }
+        assert shown == ["zeta true  false", ".gitignore false 6 false", "A.log false 0 true", "b.txt false 5 false"]
+        assert asked_of(mut h, "list_dir", "{\"path\":\"${s.dir}/no\"}") == "{\"req\":3,\"op\":\"dir\",\"path\":\"${s.dir}/no\",\"entries\":[],\"error\":\"No such file or directory\"}"
+        assert asked_of(mut h, "list_dir", "{\"path\":\"here\"}").contains("\"op\":\"error\"")
+    }
+}
+
+test "a file's pieces, in a chat's folder or linked by it, and nowhere else" {
+    provide { std.sys.Host, daemon.Native } {
+        let at = folder("read")
+        std.sys.Fs.make_dir_all("$at/in")?
+        std.sys.Fs.write_atomic("$at/in/a.txt", "hello world")?
+        std.sys.Fs.write_atomic("$at/linked.txt", "yes")?
+        std.sys.Fs.write_atomic("$at/other.txt", "no")?
+        let h = host_in("$at/in")
+        assert read_of(mut h, "{\"path\":\"$at/in/a.txt\",\"offset\":6,\"limit\":3}") == "{\"req\":3,\"op\":\"file\",\"path\":\"$at/in/a.txt\",\"size\":11,\"offset\":6,\"truncated\":true,\"data\":\"d29y\"}"
+        assert read_of(mut h, "{\"path\":\"$at/in/a.txt\",\"offset\":99}").contains("\"truncated\":false,\"data\":\"\"")
+        assert read_of(mut h, "{\"path\":\"$at/in\"}").contains("\"error\":\"Is a directory\"")
+        assert read_of(mut h, "{\"path\":\"$at/in/no\"}").contains("\"error\":\"No such file or directory\"")
+        assert daemon.run(daemon.Run { argv: ["/usr/bin/mkfifo", "$at/in/pipe"] })?.code == 0
+        assert read_of(mut h, "{\"path\":\"$at/in/pipe\"}").contains("\"error\":\"Not a regular file\"")
+        let barred = daemon.quoted(words.host_errors.not_in_session_folder())
+        assert read_of(mut h, "{\"path\":\"$at/linked.txt\"}").contains(barred)
+        // (a way out of the folder isn't one)
+        assert read_of(mut h, "{\"path\":\"$at/in/../other.txt\"}").contains(barred)
+        std.sys.Fs.write_atomic("$at/chat.jsonl", "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"See [it]($at/linked.txt).\"}]}}\n")?
+        let _ = h.chats.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "c1", cwd: "$at/in", path: .Some("$at/chat.jsonl") } })
+        assert read_of(mut h, "{\"path\":\"$at/linked.txt\",\"session\":\"c1\"}").contains("\"data\":\"eWVz\"")
+        assert read_of(mut h, "{\"path\":\"$at/other.txt\",\"session\":\"c1\"}").contains(barred)
+        // somebody elsewhere who reads this host reads any file, by its whole path; one who doesn't isn't let by that
+        as_member(mut h, "baude_read")
+        assert read_of(mut h, "{\"path\":\"$at/other.txt\"}").contains(barred)
+        as_member(mut h, "host_read")
+        assert read_of(mut h, "{\"path\":\"$at/other.txt\"}").contains("\"data\":\"bm8=\"")
+        assert read_of(mut h, "{\"path\":\"other.txt\"}").contains(daemon.quoted(words.host_errors.not_absolute()))
+        assert asked_of(mut h, "list_dir", "{\"path\":\"$at\"}").contains("\"op\":\"dir\"")
+        assert asked_of(mut h, "list_dir", "{\"path\":\"in\"}").contains(daemon.quoted(words.host_errors.not_absolute()))
+    }
+}
+
+test "a folder of a chat listed only is read, but never the whole disk or home by one" {
+    provide { std.sys.Host } {
+        let at = folder("plain")
+        std.sys.Fs.make_dir_all("$at/home/work/deep")?
+        std.sys.Fs.make_dir_all("$at/home/private")?
+        let p = Places { plain: ["/", "$at/home", "$at/home/work"], home: "$at/home" }
+        assert p.has(daemon.real("$at/home/work/deep"))
+        assert !p.has(daemon.real("$at/home/private")) && !p.has("/etc")
+    }
+}
+
+test "git's log, card, diff and page" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = shop("replies")
+        let h = host_in(s.dir)
+        let head = s.git(["rev-parse", "HEAD"])
+        let log = asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"log\",\"limit\":2}")
+        assert log.contains("\"op\":\"git\",\"what\":\"log\"") && log.contains("\"skip\":0,\"more\":true}")
+        assert log.contains("\"branch\":{\"name\":\"topic\",\"upstream\":null}")
+        assert log.contains("\"commits\":[{\"sha\":\"$head\"") && log.contains("\"subject\":\"t2\"}")
+        let some = asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"log\",\"revs\":[\"main\",\"--output=x\"]}")
+        assert some.contains("\"title\":\"c\",\"files\":1,\"added\":1,\"removed\":0}") && !some.contains("\"branch\"")
+        let card = asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"card\",\"sha\":\"$head\"}")
+        assert card.contains("\"on\":[\"topic\"],\"remotes\":[],\"parents\":[")
+        assert card.contains("\"files\":[[\"t2\",1,0,null]],\"more_files\":false,\"login\":null,\"sha\":\"$head\"}")
+        assert asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"card\",\"sha\":\"--all\"}").contains("\"error\"")
+        let diff = asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"diff\",\"sha\":\"$head\",\"path\":\"t2\"}")
+        assert diff.contains("\"path\":\"t2\",\"text\":\"diff --git a/t2 b/t2\\n") && diff.contains("+t2\\n\",\"truncated\":false}")
+        let page = asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"page\"}")
+        for part in ["\"mine\":\"topic\"", "\"rev\":\"topic\"", "\"parent\":{\"name\":\"main\"", "\"repo\":null", "\"fetched\":null,\"found\":null,\"more\":false,\"made\":[],\"heads\":[\"topic\"],\"opened\":[],\"links\":[],\"prs\":null}"] {
+            assert page.contains(part)
+        }
+        assert h.machine.git.pages.len() == 1
+        assert asked_of(mut h, "git", "{\"cwd\":\"/\",\"what\":\"page\"}").contains(daemon.quoted(words.host_errors.not_in_session_folder()))
+        assert asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\"}").contains("git takes log")
+        let bare = folder("bare")
+        let _ = h.chats.put(daemon.chats.Chat { meta: daemon.chats.Meta { id: "c2", cwd: bare.clone() } })
+        assert asked_of(mut h, "git", "{\"cwd\":\"$bare\",\"what\":\"page\"}") == "{\"req\":3,\"op\":\"git\",\"what\":\"page\",\"folder\":\"$bare\",\"error\":${daemon.quoted(words.host_errors.not_a_repo())}}"
+    }
+}
+
+test "GitHub's pull requests, asked of a stand-in gh" {
+    provide { std.sys.Host, daemon.Native } {
+        let s = shop("pulls")
+        let _ = s.git(["remote", "add", "origin", "git@github.com:example/shop.git"])
+        let at = stand_in("ghpulls", "case \"$$1 $$2\" in\n'auth status') exit 0;;\n'api user') echo '{\"login\": \"ada\"}';;\n'pr list') echo '[{\"number\": 4, \"title\": \"T\", \"state\": \"OPEN\", \"isDraft\": true, \"headRefName\": \"topic\", \"url\": \"u\"}]';;\n'pr view') echo 'GraphQL: Could not resolve to a PullRequest' >&2; exit 1;;\n*) echo '[]';;\nesac")
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("BAUDE_GH", "$at/gh")
+            std.sys.Env.TestControl.set("XDG_CACHE_HOME", "$at/cache")
+            std.sys.Env.TestControl.set("PATH", "/usr/bin:/bin")
+            let h = host_in(s.dir)
+            assert asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"pulls\",\"head\":\"topic\",\"people\":true}") == "{\"req\":3,\"op\":\"git\",\"what\":\"pulls\",\"repo\":\"example/shop\",\"prs\":[{\"number\":4,\"title\":\"T\",\"state\":\"draft\",\"url\":\"u\",\"head\":\"topic\"}],\"gh\":true,\"signed_in\":true,\"pr\":{\"number\":4,\"title\":\"T\",\"state\":\"open\",\"url\":\"u\",\"head\":null},\"avatars\":{}}"
+            assert asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"pull\",\"number\":9}").contains("\"error\":\"GraphQL: Could not resolve to a PullRequest\"}")
+            assert asked_of(mut h, "git", "{\"cwd\":\"${s.dir}\",\"what\":\"page\"}").contains("\"prs\":[{\"number\":4")
+        }
+    }
+}
+
+test "a count's part, told from the words it has" {
+    assert counted_name("Artifact.element|copy:artifacts.untitled") == "Artifact.element/publish card"
+    assert counted_name("Artifact.element|copy:untitled") == "Artifact.element/(untitled)"
+    assert counted_name("Nowhere.dialog|copy:common.cancel") == "Nowhere.dialog/(common.cancel)"
+    assert counted_name("Artifact.element/publish card") == "Artifact.element/publish card"
+}

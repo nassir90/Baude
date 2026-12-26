@@ -1,0 +1,347 @@
+/// Settings' General: Meta, how it all looks, and how big. Each row's menu is `menu`'s, by the row's name.
+namespace views.settings
+
+/// What a menu here sets, and to what; "" is what it is unset.
+fn pick(at: views.At, what: str, to: str) -> views.Msg { msg(at, .Set(what.clone(), to.clone())) }
+
+fn meta_key(s: views.Model) -> str { s.app.meta_host() }
+
+/// The model Meta runs, where its host lists it.
+fn meta_model(s: views.Model) -> Option<client.Model> {
+    let all = views.frame.models_of(s, meta_key(s))
+    let m = all.entry(s.app.prefs.meta_model())?
+    .Some(all.list[m].clone())
+}
+fn meta_name(s: views.Model) -> str { if meta_model(s) is .Some(m) { m.label.clone() } else { client.unlisted_name(s.app.prefs.meta_model()) } }
+
+fn meta_places(s: views.Model) -> Option<client.PlacePicker> {
+    let model = s.app.prefs.meta_model()
+    if !client.has_places(model) { return .None }
+    let i = s.app.host_at(meta_key(s))?
+    client.place_picker(s.app.hosts[i].info, client.host_label(s.app.hosts[i]), s.app.hosts[i].id, model)
+}
+
+/// Meta's settings as the drop-downs of the row under a phone's header.
+pub fn meta_drops(s: views.Model) -> Vec<views.frame.Drop> {
+    let drops: Vec<views.frame.Drop> = []
+    if meta_places(s) is .Some(p) { drops.push(views.frame.Drop { what: "meta provider", tip: words.meta_settings.provider_picker(), words: p.face(), live: p.choices.len() > 1, pad: 6.0 }) }
+    let m = meta_model(s) ?? client.Model { value: "", label: "", key: "" }
+    drops.push(views.frame.Drop { what: "meta model", tip: words.common.model(), words: views.frame.first(meta_name(s), 30), icon: look.Icon.named(m.icon()), pad: 6.0 })
+    let on = meta_effort(s, m)
+    drops.push(views.frame.Drop { what: "meta effort", tip: if m.efforts.len() == 0 { words.meta_settings.no_effort(meta_name(s)) } else { words.meta_settings.effort() }, words: if on == "" { words.meta_settings.effort() } else { client.effort_label(on) }, live: m.efforts.len() > 0, pad: 6.0 })
+    move drops
+}
+
+fn meta_effort(s: views.Model, m: client.Model) -> str {
+    let e = s.app.prefs.word(.MetaEffort)
+    if m.efforts.contains(e) { e } else { "" }
+}
+fn effort_said(e: str) -> str { if e == "" { words.meta_settings.effort_default() } else { client.effort_label(e) } }
+fn appearance_said(a: str) -> str { match a { "light" => words.phone_settings.light(), "dark" => words.phone_settings.dark(), _ => words.phone_settings.follow_system() } }
+fn accent_said(a: str) -> str { if a == "" { "System" } else { client.capital(a) } }
+
+/// Whether the code font can change here: a page and the phone have the one they came with.
+fn has_fonts(s: views.Model) -> bool { s.app.signed is .NotNeeded }
+fn has_code_fonts(s: views.Model) -> bool { has_fonts(s) || s.app.phone.here }
+
+fn general(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    group(s, mut v, "meta", words.meta_settings.title(), w) { mut v => meta(s, at, w - 2.0, mut v) }
+    group(s, mut v, "looks", "", w) { mut v => looks(s, at, w - 2.0, mut v) }
+    if s.record { group(s, mut v, "record", "", w) { mut v => views.record.last_rows(s, at, w - 2.0, mut v) } } else if s.app.updates.here { group(s, mut v, "build", "", w) { mut v => build(s, at, w - 2.0, mut v) } }
+    group(s, mut v, "size", words.window.size(), w) { mut v =>
+        size(s, at, mut v, w - 2.0, "text", words.meta_settings.text_scale(), .Text)
+        views.parts.rule(s.look, mut v, "rule 1")
+        size(s, at, mut v, w - 2.0, "icon", words.meta_settings.icon_scale(), .Icon)
+        views.parts.rule(s.look, mut v, "rule 2")
+        size(s, at, mut v, w - 2.0, "global", words.meta_settings.global_scale(), .Zoom)
+    }
+    if s.record { group(s, mut v, "export", "", w) { mut v => views.record.exports(s, at, w - 2.0, mut v) } }
+    group(s, mut v, "feedback", "", w) { mut v => feedback(s, at, mut v) }
+}
+
+/// The build that runs and where it's from; how its updates stand, and Check for Updates, or Update to the one there is.
+fn build(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let u = s.app.updates
+    let nothing: f32 = 0.0
+    views.parts.row(l, mut v, "version", w, if u.mine.runs == "" { u.mine.label() } else { words.updates.version(u.mine.name) }, if !u.mine.release && u.mine.folder != "" { words.updates.source_checkout_undated(u.mine.folder) } else { u.mine.runs.clone() }, nothing, { mut _v => {} }, nothing, { mut _v => {} })
+    if !u.on() { return }
+    views.parts.rule(l, mut v, "rule")
+    let r: Option<client.Release> = if u.busy() { .None } else { u.ready() }
+    let (name, about, does) = if r is .Some(x) { (words.update_bar.update_to(x.name), x.label(), views.Msg.In(at, .Dialogs(.UpdateAsk))) } else { (words.update_bar.check(), "", views.Msg.In(at, .Dialogs(.UpdatesCheck))) }
+    let wide = std.f32.ceil(l.wide(name, kit.TEXT)) + 36.0
+    let there = r.is_some()
+    views.parts.row(l, mut v, "updates", w, u.status(), about, nothing, { mut _v => {} }, wide, { mut v => update_button(s, mut v, name, there, wide, does.clone()) })
+}
+
+fn update_button(s: views.Model, mut v: ui.View<views.Msg>, name: str, there: bool, w: f32, move does: views.Msg) {
+    kit.answer(s.look, s.kit, mut v, "go", name, if there { .Suggested } else { .Plain }, w, move does)
+}
+
+fn feedback(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(s.look, s.look.c.window_fg_color, 0.04)) })
+    v.row("send", ui.Box { h: .Hug, min_h: views.parts.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
+        kit.text(s.look, mut v, "name", words.fixes.send_feedback(), kit.TEXT, kit.ink(s.look))
+        kit.icon(s.look, mut v, "go", .GoNext, 16.0, kit.ink(s.look))
+    }
+    v.on_click(msg(at, .Feedback))
+    v.describe(0, words.fixes.send_feedback())
+    if !s.record { return }
+    views.parts.rule(s.look, mut v, "rule ongoing")
+    v.row("ongoing", ui.Box { h: .Hug, min_h: views.parts.ROW, align: .Center, justify: .Center, gap: 8.0, style: ground }) { mut v =>
+        kit.text(s.look, mut v, "name", words.window.ongoing_feedback(), kit.TEXT, kit.ink(s.look))
+        kit.icon(s.look, mut v, "go", .GoNext, 16.0, kit.ink(s.look))
+    }
+    v.on_click(msg(at, .Ongoing))
+    v.describe(0, words.window.ongoing_feedback())
+}
+
+fn group(s: views.Model, mut v: ui.View<views.Msg>, key: str, title: str, w: f32, body: |mut ui.View<views.Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed(w), h: .Hug, gap: 12.0 }) { mut v =>
+        if title != "" { views.parts.para(s.look, mut v, "heading", title, kit.TEXT, kit.ink(s.look), w, look.SANS_BOLD) }
+        views.parts.boxed(s.look, mut v, "card", w) { mut v => body(mut v) }
+    }
+}
+
+fn drop(
+    s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, about: str, value: str, off: bool = false, dot: Option<ui.Color> = .None
+    mark: Option<look.Icon> = .None
+) {
+    let l = s.look
+    let side = (if dot is .Some(_) { 18.0 } else { 0.0 }) + (if mark is .Some(_) { 6.0 + kit.icon_size(l, 16.0) } else { 0.0 })
+    views.parts.row(l, mut v, key, w, title, about, 0.0, { mut _v => {} }, views.parts.drop_w(l, value) + side, { mut v =>
+        views.parts.drop(s, mut v, "pick", title, value, views.menu(at, .Settings, key), off, 0.0, 260.0, dot, mark)
+    }, off)
+}
+
+fn switch(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, about: str, on: bool, f: client.Flag, off: bool = false) {
+    views.parts.row(s.look, mut v, key, w, title, about, 0.0, { mut _v => {} }, 48.0, { mut v =>
+        views.parts.switch(s.look, mut v, "switch", title, on, if off { msg(at, .None) } else { msg(at, .Flag(f, !on)) })
+    }, off)
+    // (all of its row turns it; the switch is what the keys and a reader stop at)
+    if !off { v.on_input { move e: ui.InputEvent => match e.kind { .Down { button, .. } => if button is .Left { .Send(msg(at, .Flag(f, !on))) } else { .Pass }, _ => .Pass } } }
+}
+
+/// Meta's rows, each by its name.
+fn meta_row(s: views.Model, at: views.At, w: f32, key: str, mut v: ui.View<views.Msg>) {
+    let name = meta_name(s)
+    if key == "model" { drop(s, at, mut v, w, key, words.common.model(), "", name, false, .None, meta_mark(s, name)) }
+    if key == "effort" {
+        let m = meta_model(s) ?? client.Model { value: "", label: "", key: "" }
+        drop(s, at, mut v, w, key, words.meta_settings.effort(), effort_about(s), effort_said(meta_effort(s, m)), m.efforts.len() == 0)
+    }
+    if key == "commands" {
+        let takes = meta_takes(s)
+        switch(s, at, mut v, w, key, words.meta_settings.run_commands(), commands_about(s), takes && s.app.prefs.flag(.MetaCommands), .MetaCommands, !takes)
+    }
+}
+fn meta_mark(s: views.Model, name: str) -> Option<look.Icon> { let icon = client.model_icon(s.app.prefs.meta_model(), name); if icon == "" { .None } else { .Some(look.Icon.named(icon)) } }
+fn effort_about(s: views.Model) -> str { if meta_model(s) is .Some(m) { if m.efforts.len() > 0 { return "" } }; words.meta_settings.no_effort(meta_name(s)) }
+fn meta_takes(s: views.Model) -> bool { client.runs_on(s.app.prefs.meta_model()) == "claude" }
+fn commands_about(s: views.Model) -> str { if meta_takes(s) { "" } else { words.meta_settings.only_reads(meta_name(s)) } }
+
+fn meta(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    meta_row(s, at, w, "model", mut v)
+    if meta_places(s) is .Some(p) {
+        views.parts.rule(l, mut v, "rule 1")
+        drop(s, at, mut v, w, "provider", words.meta_settings.provider(), "", p.face(), p.choices.len() < 2)
+    }
+    views.parts.rule(l, mut v, "rule 2")
+    meta_row(s, at, w, "effort", mut v)
+    views.parts.rule(l, mut v, "rule 3")
+    meta_row(s, at, w, "commands", mut v)
+}
+
+/// Whether General has a row for a setting Meta names.
+pub fn has_row(s: views.Model, name: str) -> bool {
+    match name {
+        "meta_model" | "meta_effort" | "meta_commands" | "full_width" | "accent" | "text_scale" | "icon_scale" | "global_scale" => true
+        "theme" => themes(s).len() > 1
+        "code_font" => has_code_fonts(s)
+        _ => false
+    }
+}
+
+/// How tall that row is in its card, `w` wide.
+pub fn one_h(s: views.Model, name: str, w: f32) -> f32 {
+    let l = s.look
+    let about = match name { "meta_effort" => effort_about(s), "meta_commands" => commands_about(s), "theme" => s.areas.settings.refused.clone(), _ => "" }
+    // (its words stop short of what's at its end: the narrowest that can be)
+    let said = l.line(kit.TEXT) + if about == "" { 0.0 } else { 2.0 + views.parts.tall(l, about, views.parts.ABOUT, std.num.max<f32>(w - 200.0, 40.0)) }
+    std.num.max<f32>(views.parts.ROW, said + 16.0) + 2.0
+}
+
+/// A setting's own row, in a card, for where Meta shows one under what it said: it does all it does in General.
+pub fn one(s: views.Model, at: views.At, name: str, w: f32, mut v: ui.View<views.Msg>) {
+    let p = s.app.prefs
+    views.parts.boxed(s.look, mut v, "setting", w) { mut v =>
+        let in_w = w - 2.0
+        match name {
+            "meta_model" => meta_row(s, at, in_w, "model", mut v)
+            "meta_effort" => meta_row(s, at, in_w, "effort", mut v)
+            "meta_commands" => meta_row(s, at, in_w, "commands", mut v)
+            "full_width" => switch(s, at, mut v, in_w, "full", words.meta_settings.full_width(), "", p.flag(.FullWidth), .FullWidth)
+            "accent" => accent_row(s, at, in_w, mut v)
+            "theme" => drop(s, at, mut v, in_w, "theme", words.shared_settings.theme(), s.areas.settings.refused, client.theme_label(p.word(.Theme)))
+            "code_font" => font_row(s, at, in_w, mut v)
+            "text_scale" => size(s, at, mut v, in_w, "text", words.meta_settings.text_scale(), .Text)
+            "icon_scale" => size(s, at, mut v, in_w, "icon", words.meta_settings.icon_scale(), .Icon)
+            "global_scale" => size(s, at, mut v, in_w, "global", words.meta_settings.global_scale(), .Zoom)
+            _ => {}
+        }
+    }
+}
+
+/// A phone has its picked one from its next start: said, with the button that starts it again.
+fn font_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let font = s.app.prefs.word(.CodeFont)
+    if !s.app.font_waits() { drop(s, at, mut v, w, "font", words.shared_settings.code_font(), "", font); return }
+    let again = words.shared_settings.restart()
+    let side = std.f32.ceil(s.look.wide(again, kit.TEXT)) + 34.0
+    views.parts.row(s.look, mut v, "font", w, words.shared_settings.code_font(), words.shared_settings.code_font_next_start(font, words.mesh_versions.baude()), 0.0, { mut _v => {} }, views.parts.drop_w(s.look, font) + side, { mut v =>
+        kit.button(s.look, s.kit, mut v, "again", kit.Button { label: again.clone() }, msg(at, .StartAgain))
+        views.parts.drop(s, mut v, "pick", words.shared_settings.code_font(), font, views.menu(at, .Settings, "font"), false)
+    })
+}
+
+fn accent_row(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let a = s.app.prefs.word(.Accent)
+    drop(s, at, mut v, w, "accent", words.shared_settings.accent_colour(), "", accent_said(a), false, .Some(s.look.c.accent(a) ?? s.look.c.accent_bg_color))
+}
+
+fn looks(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.app.prefs
+    if s.record { views.record.own_rows(s, at, w, mut v) } else { switch(s, at, mut v, w, "full", words.meta_settings.full_width(), "", p.flag(.FullWidth), .FullWidth) }
+    views.parts.rule(l, mut v, "rule 1")
+    switch(s, at, mut v, w, "wrap", words.code_view.wrap(), "", p.flag_or(.CodeWrap, !s.look.touch), .CodeWrap)
+    views.parts.rule(l, mut v, "rule 2")
+    if has_code_fonts(s) {
+        font_row(s, at, w, mut v)
+        views.parts.rule(l, mut v, "rule 3")
+    }
+    accent_row(s, at, w, mut v)
+    if l.touch {
+        views.parts.rule(l, mut v, "rule 10")
+        drop(s, at, mut v, w, "appearance", words.phone_settings.appearance(), "", appearance_said(p.word(.Appearance)))
+    }
+    if themes(s).len() > 1 {
+        views.parts.rule(l, mut v, "rule 4")
+        drop(s, at, mut v, w, "theme", words.shared_settings.theme(), s.areas.settings.refused, client.theme_label(p.word(.Theme)))
+        // (what can be picked under it: XP's Sidebar)
+        if worn(s) is .Some(t) {
+            for i in 0..t.package.options.len() {
+                let o = t.package.options[i]
+                let on = choice_of(s, t.name, o)
+                let said = on.clone()
+                for q in o.choices { if q.id == on { said = named(q.title, q.id) } }
+                views.parts.rule(l, mut v, "option rule ${i}")
+                drop(s, at, mut v, w, "option ${o.id}", named(o.title, o.id), "", said)
+            }
+        }
+    }
+    let u = s.app.updates
+    if u.listed is .Some(on) {
+        views.parts.rule(l, mut v, "rule 6")
+        views.parts.row(l, mut v, "listed", w, words.window.show_in(words.install.applications()), "", 0.0, { mut _v => {} }, 48.0, { mut v => views.parts.switch(l, mut v, "switch", words.window.show_in(words.install.applications()), on, if u.lives { msg(at, .None) } else { msg(at, .Listed(!on)) }) }, u.lives)
+    }
+    if u.installs {
+        views.parts.rule(l, mut v, "rule 7")
+        switch(s, at, mut v, w, "metered", words.updates.metered(), "", p.flag(.MeteredUpdates), .MeteredUpdates)
+    }
+    if u.here && !u.installs {
+        let can = u.by_itself()
+        views.parts.rule(l, mut v, "rule 7")
+        switch(s, at, mut v, w, "auto", words.updates.auto_restart(), if u.mine.release { "" } else { words.updates.local_rebuilds() }, can && p.flag(.AutoUpdate), .AutoUpdate, !can)
+        views.parts.rule(l, mut v, "rule 8")
+        switch(s, at, mut v, w, "rebuild", words.updates.restart_on_rebuild(), "", p.flag(.RestartOnRebuild), .RestartOnRebuild)
+    }
+    views.parts.rule(l, mut v, "rule 5")
+    if s.record && !u.here { views.record.update_row(s, at, w, mut v); views.parts.rule(l, mut v, "rule 9") }
+    switch(s, at, mut v, w, "notify", words.shared_settings.notifications(), "", p.flag(.Notify), .Notify)
+}
+
+fn themes(s: views.Model) -> Vec<str> { s.app.prefs.themes([t.name.clone() for t in s.areas.settings.themes]) }
+
+fn size(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, w: f32, key: str, title: str, of: client.Scale) {
+    let l = s.look
+    let now = s.app.prefs.scale(of)
+    let (low, high) = of.range()
+    let said = "${std.f64.round(now * 100.0).to_u64()}%"
+    let wide = std.f32.ceil(l.wide("200%", kit.TEXT)) + 8.0
+    views.parts.row(l, mut v, key, w, title, "", 0.0, { mut _v => {} }, wide + 2.0 * (kit.SHORT + 6.0), { mut v =>
+        kit.line(l, mut v, "value", said, kit.TEXT, kit.ink(l), wide)
+        step(s, at, mut v, "less", .ListRemove, "${title} −", of, false, now <= low)
+        step(s, at, mut v, "more", .ListAdd, "${title} +", of, true, now >= high)
+    })
+}
+
+fn step(s: views.Model, at: views.At, mut v: ui.View<views.Msg>, key: str, sign: look.Icon, name: str, of: client.Scale, up: bool, end: bool) {
+    let l = s.look
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.07)), hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.12)), radius: kit.SHORT / 2.0, opacity: if end { kit.faded(l, 0.5) } else { 1.0 } })
+    v.row(key, ui.Box { w: .Fixed(kit.SHORT), h: .Fixed(kit.SHORT), align: .Center, justify: .Center, style: ground }) { mut v => kit.icon(l, mut v, "sign", sign, look.ICON, kit.ink(l)) }
+    v.on_click(if end { msg(at, .None) } else { msg(at, .Step(of, up)) })
+    v.describe(0, name)
+}
+
+fn general_menu(s: views.Model, at: views.At, what: str, mut m: kit.Menu<views.Msg>) {
+    let p = s.app.prefs
+    m.least = 220.0
+    if what == "model" {
+        let all = views.frame.models_of(s, meta_key(s))
+        let on = if meta_model(s) is .Some(x) { x.key.clone() } else { "" }
+        m.pick = true
+        m.search = words.model_picker.search()
+        m.none = words.model_picker.none()
+        m.least = 300.0
+        for g in all.menu("") {
+            // (Meta's never one of Antigravity's)
+            let rows = [i for i in g.at if client.runs_on(all.list[i].value) != "antigravity"]
+            if rows.len() == 0 { continue }
+            m.head(g.heading)
+            for i in rows { m.add(kit.Item<views.Msg> { label: all.list[i].label.clone(), icon: look.Icon.named(all.list[i].icon()), words: "${all.list[i].label} ${all.list[i].value} ${g.heading}", checked: .Some(all.list[i].key == on), msg: .Some(pick(at, what, all.list[i].value)) }) }
+        }
+    }
+    if what == "provider" { if meta_places(s) is .Some(x) {
+        for i in 0..x.choices.len() { m.add(kit.Item<views.Msg> { label: "${x.choices[i].host} / ${x.choices[i].provider}", checked: .Some(i == x.picked), msg: .Some(pick(at, "model", x.choices[i].value)) }) }
+    } }
+    if what == "effort" { if meta_model(s) is .Some(x) {
+        let on = meta_effort(s, x)
+        m.add(kit.Item<views.Msg> { label: effort_said(""), checked: .Some(on == ""), msg: .Some(pick(at, what, "")) })
+        for e in x.efforts { m.add(kit.Item<views.Msg> { label: effort_said(e), checked: .Some(e == on), msg: .Some(pick(at, what, e)) }) }
+    } }
+    if what == "font" { for f in p.code_fonts(s.look.mac && !s.app.phone.here, "") { m.add(kit.Item<views.Msg> { label: f.clone(), checked: .Some(f == p.word(.CodeFont)), msg: .Some(pick(at, what, f)) }) } }
+    if what == "accent" {
+        let on = p.word(.Accent)
+        m.add(kit.Item<views.Msg> { label: accent_said(""), dot: .Some(s.look.c.accent("") ?? s.look.c.accent_bg_color), checked: .Some(on == ""), msg: .Some(pick(at, what, "")) })
+        for a in client.ACCENTS { m.add(kit.Item<views.Msg> { label: accent_said(a), dot: s.look.c.accent(a), checked: .Some(a == on), msg: .Some(pick(at, what, a)) }) }
+    }
+    if what == "appearance" { for a in ["system", "light", "dark"] { m.add(kit.Item<views.Msg> { label: appearance_said(a), checked: .Some(a == p.word(.Appearance)), msg: .Some(pick(at, what, a)) }) } }
+    if what == "theme" { for t in themes(s) { m.add(kit.Item<views.Msg> { label: client.theme_label(t), checked: .Some(t == p.word(.Theme)), msg: .Some(pick(at, what, t)) }) } }
+    if what.starts_with("option ") { if worn(s) is .Some(t) { for o in t.package.options {
+        if what[7..what.len] != o.id { continue }
+        let on = choice_of(s, t.name, o)
+        for q in o.choices { m.add(kit.Item<views.Msg> { label: named(q.title, q.id), checked: .Some(q.id == on), msg: .Some(pick(at, what, q.id)) }) }
+    } } }
+}
+
+fn set(mut s: views.Model, what: str, to: str) {
+    if what.starts_with("option ") {
+        let theme = s.app.prefs.word(.Theme)
+        if theme == "" { return }
+        s.app.prefs.set_theme_option(theme, what[7..what.len].clone(), to)
+        s.app.keep_prefs()
+        return
+    }
+    match what {
+        "model" => s.app.prefs.set_word(.MetaModel, to)
+        "effort" => s.app.prefs.set_word(.MetaEffort, to)
+        "font" => s.app.prefs.set_word(.CodeFont, to)
+        "accent" => s.app.prefs.set_word(.Accent, to)
+        "theme" => s.app.prefs.set_word(.Theme, to)
+        "appearance" => s.app.prefs.set_word(.Appearance, to)
+        _ => return
+    }
+    s.app.keep_prefs()
+}

@@ -1,0 +1,127 @@
+/// Record's notebooks as the host gives them, and the edits proposed to their pages.
+namespace bots_tests
+
+/// A host whose Record's store has two notebooks.
+fn noted(d: str, files: Vec<(str, str)>) -> daemon.Host needs { daemon.Here, daemon.Away } {
+    daemon.keep("$d/record/records.json", r#"{"theme":{"a":1.50},"records":[{"id":"n1","name":"Field  Notes","messages":[],"pages":{"Home":"one\ntwo\nthree\n","Ideas:Old":"a — b"},"made":12.0},{"name":"no id"},{"id":"n2","glossary":"x"}]}"#)
+    let h = hosting(d, files)
+    h.vars.insert("RECORD_DATA", "$d/record")
+    h
+}
+
+/// What a Bot's or Record's op says once whatever's dialled for it has failed: no Record runs here.
+fn noted_said(mut h: daemon.Host, line: str) -> str needs { daemon.Here, daemon.Away } {
+    let _ = daemon.heard(mut h, 5, line)
+    let kept: Vec<daemon.Do> = []
+    let dialled: u64 = 0
+    for d in move std.mem.replace(mut h.todo, []) { match move d { .Dial { id, .. } => dialled = id, x => kept.push(move x) } }
+    h.todo = move kept
+    if dialled > 0 { daemon.bots.child(mut h, dialled, "record", .Failed { why: "none" }) }
+    jobs(mut h)
+    let last: str = ""
+    while daemon.next_line(mut h, 0) is .Some(l) { last = l }
+    last
+}
+
+test "notebooks are listed to a Record that hasn't them as they are, Bots' docs among them" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = noted(d, [("a1", r#"{"id":"a1","cwd":"/w","created":1.0,"bot":{"name":"Ada"}}"#)])
+        let _ = asked(mut h, r#"{"op":"bot_docs","session":"a1","action":"write","path":"Team/Plan.md","text":"p"}"#)
+        let all = noted_said(mut h, r#"{"op":"notes","req":3}"#)
+        assert all.contains(r#""ids":["n1","n2","bot:a1"]"#) && all.contains(r#"{"id":"n1","name":"Field  Notes","pages":{"Home":"one\ntwo\nthree\n","Ideas:Old":"a — b"}}"#) && all.contains(r#"{"id":"n2","name":"","pages":{}}"#)
+        assert all.contains(r#"{"id":"bot:a1","name":"Ada (Bot)","pages":{"Home":"","Team:Plan":"p"}}"#)
+        let pages_now = pages([("Home", "one\ntwo\nthree\n"), ("Ideas:Old", "a — b")])
+        let some = noted_said(mut h, "{\"op\":\"notes\",\"have\":{\"n1\":\"${daemon.bots.digest("n1", "Field  Notes", pages_now)}\",\"n2\":\"0\"}}")
+        assert !some.contains(r#"{"id":"n1""#) && some.contains(r#"{"id":"n2""#) && some.contains(r#""ids":["n1","n2","bot:a1"]"#)
+        // (what's hashed is as Record writes it: spaced, in the order of the names)
+        assert daemon.bots.digest("a", "", pages([])) == std.enc.hex_str(std.crypto.sha1("{\"id\": \"a\", \"name\": \"\", \"pages\": {}}"))[0..16]
+    }
+}
+
+test "changes from another's Record are put together with what's here, the rest of its store kept" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = noted(d, [])
+        assert noted_said(mut h, r#"{"op":"edit_propose","notebook":"field notes","page":"old","old_text":"b","new_text":"c","by":"Ada"}"#).contains(r#""start":4"#)
+        let wrote = noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"n1","pages":{"Home":"one\ntwo\nTHREE\n","Ideas:Old":null,"New":"a — b"},"was":{"Home":"ONE\ntwo\nthree\n","Ideas:Old":"a — b"}},{"id":"n3","new":true,"name":"Fresh"},{"id":"n2","drop":true},{"id":"zz","name":"gone"}],"moved":{"n1":{"Ideas:Old":"New"}}}"#)
+        assert wrote.contains(r#""done":["n1","n3","n2"]"#) && at(wrote, "by") == "file"
+        let kept = read("$d/record/records.json")
+        assert kept.contains("one\\ntwo\\nTHREE\\n") && kept.contains(r#""a": 1.50"#) && kept.contains(r#""notes": "markdown""#) && kept.contains(r#""made": 12.0"#) && kept.contains(r#""folders": []"#)
+        assert !kept.contains("Ideas:Old") && !kept.contains("glossary") && kept.contains("no id")
+        assert try { std.sys.Fs.list("$d/record/backups")?.len() } catch { _ => 0 } == 1
+        assert noted_said(mut h, r#"{"op":"edits"}"#).contains(r#""page":"New""#)
+        assert at(noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"","name":"x"}]}"#), "error") == "not changes to notebooks"
+    }
+}
+
+test "a change to a Bot's docs is made whole or not at all" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = noted(d, [("a1", r#"{"id":"a1","cwd":"/w","created":1.0,"bot":{"name":"Ada"}}"#)])
+        let _ = asked(mut h, r#"{"op":"bot_docs","session":"a1","action":"write","path":"Plan.md","text":"ONE\ntwo\nthree"}"#)
+        let no = noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"bot:a1","pages":{"Extra":"new","Plan":"other\ntwo\nthree"},"was":{"Plan":"one\ntwo\nthree"}},{"id":"bot:gone","pages":{"Home":"x"}}]}"#)
+        assert no.contains(r#""done":[]"#) && no.contains(r#""conflicts":{"bot:a1":"Plan"}"#) && at(no, "error") == "Someone else changed Plan. The edits overlap." && !no.contains("written_pages")
+        let docs = "$d/bots/${at(read("$d/sessions/a1.json"), "bot_folder")}/docs"
+        assert read("$docs/Extra.md") == "!none" && read("$docs/Plan.md") == "ONE\ntwo\nthree"
+        assert noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"bot:a1","pages":{"Plan":"one\ntwo\nTHREE","Home":"first"},"was":{"Plan":"one\ntwo\nthree"}}]}"#).contains(r#""done":["bot:a1"]"#)
+        assert read("$docs/Plan.md") == "ONE\ntwo\nTHREE" && read("$docs/Home.md") == "first"
+        // (one taken away only as it was seen, and Home never)
+        assert noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"bot:a1","pages":{"Plan":null},"was":{"Plan":"old"}}]}"#).contains(r#""conflicts""#)
+        assert noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"bot:a1","pages":{"Plan":null},"was":{"Plan":"ONE\ntwo\nTHREE"}}]}"#).contains(r#""done":["bot:a1"]"#) && read("$docs/Plan.md") == "!none"
+        assert noted_said(mut h, r#"{"op":"notes","action":"write","changes":[{"id":"bot:a1","pages":{"Home":null},"was":{"Home":"first"}}]}"#).contains(r#""bot:a1":"Home""#)
+        assert h.bots.at_shelf.len() == 0
+    }
+}
+
+/// An edit op on one page, which says `text`.
+fn desk(text: str) -> daemon.bots.EditDesk {
+    daemon.bots.EditDesk { books: [daemon.bots.RecordBook { id: "n1", name: "Notes", pages: .Some(pages([("Home", text.clone())])) }] }
+}
+fn proposed(mut d: daemon.bots.EditDesk, op: str, rest: str) -> str needs { std.sys.Random } {
+    let line = "{\"notebook\":\"n1\",\"page\":\"Home\",\"by\":\"Ada\",$rest}"
+    try { d.op(op, daemon.cursor(line), 7.0)?.finish() } catch { e => "!${e.text}" }
+}
+
+test "an edit goes where its text is, and takes in those it touches" {
+    provide { std.sys.Host, daemon.Native } {
+        let d = desk("é one two one")
+        assert proposed(mut d, "edit_propose", r#""old_text":"one","new_text":"1""#) == "!old_text is in the page 2 times: give more of what's around it, so it's there once."
+        assert proposed(mut d, "edit_propose", r#""old_text":"four","new_text":"1""#).starts_with("!old_text isn't in the page as it is now")
+        assert proposed(mut d, "edit_propose", r#""old_text":"one","new_text":"one""#) == "!new_text is old_text: that changes nothing."
+        let a = proposed(mut d, "edit_propose", r#""old_text":"one","new_text":"1","near":10"#)
+        assert a.contains(r#""start":10"#) && a.contains(r#""status":"pending","t":7.0,"by":"Ada""#) && !a.contains("took_in")
+        let b = proposed(mut d, "edit_propose", r#""old_text":" two ","new_text":" 2 ""#)
+        assert b.contains(r#""start":5"#) && d.edits.len() == 2
+        // (told of the page as the waiting edits leave it: put together with both)
+        let c = proposed(mut d, "edit_propose", r#""old_text":"2 1","new_text":"2 and 1""#)
+        assert c.contains(r#""old":" two one","new":" 2 and 1","start":5"#) && c.contains(r#""took_in":[""#)
+        assert proposed(mut d, "edits", "\"all\":true").contains(r#""status":"withdrawn""#)
+        // (added at the end, on a line of its own, after what's added before it)
+        let e = proposed(mut d, "edit_propose", r#""new_text":"more""#)
+        assert e.contains(r#""old":"","new":"\nmore","start":13"#)
+        let id = d.edits[d.edits.len() - 1].id.clone()
+        assert proposed(mut d, "edit_revise", "\"id\":\"$id\",\"new_text\":\"less\"").contains(r#""new":"\nless""#)
+        assert proposed(mut d, "edit_revise", "\"id\":\"$id\",\"old_text\":\"two\",\"new_text\":\"x\"") == "!That's in the passage another pending edit replaces: revise that one."
+        assert proposed(mut d, "edit_decide", "\"id\":\"$id\",\"accept\":true").contains(r#""status":"accepted""#)
+        assert proposed(mut d, "edit_withdraw", "\"id\":\"$id\"").starts_with("!No edit with the id")
+    }
+}
+
+test "an edit whose text is gone from the page says so, and those from before the host kept them are taken in" {
+    provide { std.sys.Host, daemon.Native } {
+        let d = desk("one two")
+        let _ = proposed(mut d, "edit_propose", r#""old_text":"two","new_text":"2""#)
+        d.books = desk("one three").books
+        assert proposed(mut d, "edits", "\"all\":false").contains(r#""gone":true"#)
+        assert proposed(mut d, "edit_adopt", r#""edits":[{"id":"m1","notebook":"n1","page":"Home","old":"one","new":"1","status":"pending"},{"id":"m1","notebook":"n1","page":"Home","old":"","new":"","status":"pending"},{"id":"m2","notebook":"zz","page":"Home","old":"","new":"","status":"pending"}]"#) == r#"{"op":"edits","edits":[{"id":"m1","notebook":"n1","page":"Home","old":"one","new":"1","start":0,"status":"pending","t":7.0,"by":"Meta"}]}"#
+        let old = daemon.bots.imported(d.books, r#"{"meta":{"messages":[{"proposals":[{"id":7,"notebook":"n1","page":"Home","old":"one","new":"1","status":"pending"},{"id":8,"page":"Home","status":"pending"},{"id":9,"notebook":"n1","page":"Home","status":"accepted"}]}]}}"#, 5.0)
+        assert old.len() == 1 && old[0].id == "7" && old[0].by == .Some("Meta") && old[0].t == .Some(5.0)
+    }
+}

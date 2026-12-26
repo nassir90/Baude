@@ -1,0 +1,242 @@
+/// A run's page: how it stands, the chats it started, what it said and was told, and what it printed, folded. All of it is one page to
+/// read: selected and copied across, and staying where it's read while more comes.
+namespace views.tasks
+
+/// A run's page as it's laid out, and each row's words beside `page.rows`.
+struct Log { page: kit.page.Page = kit.page.Page { lead: 0.0, tail: 12.0 }, of: str = "", rows: Vec<Line> = [], w: f32 = 0.0, h: f32 = 0.0, at: ui.Rect = ui.Rect.new(0.0, 0.0, 0.0, 0.0), ground: ui.Color = ui.Color.clear(), wrap: bool = true }
+
+@derive(Copy, Eq)
+enum Kind { Facts, Head, Chat, Said, Card, Warning, Plain, Fold, Out, Err }
+
+/// `end`: a group's last, its card's foot; `first`, its top.
+@derive(Eq)
+struct Line { key: u64, kind: Kind, text: str = "", head: str = "", id: str = "", first: bool = false, end: bool = false }
+
+const SIDE: f32 = 10.0
+/// Between two of its parts, and between the fold's own.
+const APART: f32 = 14.0
+const NEAR: f32 = 6.0
+const CARD_X: f32 = 11.0
+const CARD_Y: f32 = 8.0
+
+/// Keys for the chats it started, for what it said and for what it printed.
+const CHATS: u64 = 1000000
+const PARTS: u64 = 2000000
+const PRINTED: u64 = 3000000
+
+/// The rows its page has now.
+fn lines_of(p: client.TasksPage, hosts: Vec<client.Host>) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let .Some(r) = p.run else { return out }
+    let facts = client.run_facts(r)
+    out.push(Line { key: 1, kind: .Facts, text: if r.status is .Asking { "${words.tasks.status(r.status.text())} · ${facts}" } else { move facts }, id: r.version.clone(), head: r.status.text() })
+    let chats = p.started(hosts)
+    if chats.len() > 0 { out.push(Line { key: 2, kind: .Head, text: words.tasks.started_chats() }) }
+    for i in 0..chats.len() {
+        let dot = client.Dot.of(chats[i], false)
+        out.push(Line { key: CHATS + i, kind: .Chat, text: client.chat_title(chats[i]), id: chats[i].id.clone(), head: if dot is .Working { "working" } else if dot is .Waiting { "waiting" } else { "done" }, first: i == 0, end: i + 1 == chats.len() })
+    }
+    // (a run's log only grows: a part keeps its number)
+    for i in 0..p.log.parts.len() {
+        match p.log.parts[i] {
+            .Said(t) => out.push(Line { key: PARTS + i, kind: .Said, text: t.clone() })
+            .Card(head, t) => out.push(Line { key: PARTS + i, kind: .Card, text: t.clone(), head: head.clone() })
+            .Warning(t) => out.push(Line { key: PARTS + i, kind: .Warning, text: t.clone() })
+            .Line(t) => out.push(Line { key: PARTS + i, kind: .Plain, text: t.clone() })
+        }
+    }
+    if p.log.lines > 0 {
+        let open = p.output_shown()
+        out.push(Line { key: 3, kind: .Fold, text: p.log.label(), head: if open { "open" } else { "" } })
+        if open { for i in 0..p.log.output.len() { out.push(Line { key: PRINTED + i, kind: if p.log.output[i].0 { .Err } else { .Out }, text: p.log.output[i].1.clone(), end: i + 1 == p.log.output.len() }) } }
+    }
+    out
+}
+
+fn part_for(x: Line) -> Option<kit.page.Part> {
+    let src = match x.kind { .Said | .Card => x.text.clone(), .Out | .Err => views.work.fenced(x.text, ""), _ => return .None }
+    .Some(kit.page.Part { prose: kit.text.Prose.new(move src), paper: kit.text.Paper { size: kit.TEXT, nameless: true } })
+}
+
+/// The page brought up to what's known of the run: rows that are the same stay as they are, laid, selected and scrolled.
+fn log_now(mut s: views.Model, i: u64) {
+    let wrap = s.app.prefs.flag(.TaskLogWrap)
+    let g = std.mem.replace(mut s.seats[i].tasks.log, Log {})
+    if s.seats[i].tasks.t.page is .Some(p) {
+        let id = if p.at is .Run { if p.run is .Some(r) { r.id.clone() } else { "" } } else { "" }
+        if id != g.of {
+            // One that's going is read at its end, as it's written; one that's over from its top.
+            let going = if p.run is .Some(r) { client.run_going(r) } else { false }
+            g = Log { of: id, w: g.w, h: g.h }
+            g.page.follows = going
+        }
+        if g.of != "" { sync(mut g, lines_of(p, s.app.hosts)) }
+        // (over, it stays where it's read; going, its end's followed until it's scrolled from)
+        if p.run is .Some(r) { if !client.run_going(r) { g.page.follows = false } }
+    }
+    if g.wrap != wrap { g.wrap = wrap; g.page.stale() }
+    s.seats[i].tasks.log = move g
+}
+
+fn sync(mut g: Log, want: Vec<Line>) {
+    for n in 0..want.len() {
+        let x = want[n]
+        let at = g.rows.find_index(|r| r.key == x.key && r.kind == x.kind)
+        if at is .Some(k) {
+            if k > n { g.page.remove(n, k - n); for _ in n..k { let _ = g.rows.try_remove(n) } }
+            if g.rows[n] == x { continue }
+            if g.rows[n].text != x.text && g.page.rows[n].parts.len() > 0 {
+                if part_for(x) is .Some(q) { let src = q.prose.src.clone(); g.page.rows[n].parts[0].prose.say(src) }
+            }
+            g.rows[n] = x.clone()
+            g.page.changed(n)
+            continue
+        }
+        let parts: Vec<kit.page.Part> = []
+        if part_for(x) is .Some(q) { parts.push(move q) }
+        g.page.insert(n, [kit.page.Row { key: x.key, parts: move parts }])
+        let _ = try g.rows.insert(n, x.clone())
+    }
+    if g.rows.len() > want.len() { let gone = g.rows.len() - want.len(); g.page.remove(want.len(), gone); g.rows.truncate(want.len()) }
+}
+
+/// The page laid for its room. True when what's drawn is another.
+fn log_fit(mut s: views.Model, i: u64) -> bool {
+    if s.seats[i].tasks.log.of == "" || s.seats[i].tasks.log.w <= 0.0 { return false }
+    let l = s.look.clone()
+    let g = std.mem.replace(mut s.seats[i].tasks.log, Log {})
+    let names = kit.text.Names {}
+    let rows = std.mem.replace(mut g.rows, [])
+    let wrap = g.wrap
+    g.page.tick(s.app.now * 1000000)
+    let changed = g.page.fit(g.w, g.h, l, |mut r: kit.page.Row, w: f32| {
+        let k = place_of(rows, r.key)
+        if k < rows.len() { lay_line(mut r, rows[k], w, wrap, l, names) }
+    })
+    g.rows = move rows
+    s.seats[i].tasks.log = move g
+    changed
+}
+
+fn place_of(rows: Vec<Line>, key: u64) -> u64 { for i in 0..rows.len() { if rows[i].key == key { return i } }; rows.len() }
+
+fn lay_line(mut r: kit.page.Row, x: Line, w: f32, wrap: bool, l: look.Look, names: kit.text.Names) {
+    let wide = std.num.max<f32>(w - SIDE * 2.0, 60.0)
+    let line = views.work.line_of(l, kit.TEXT)
+    match x.kind {
+        .Facts => r.h = std.num.max<f32>(kit.para_h(l, x.text, kit.TEXT, wide - 22.0), 16.0) + APART
+        .Head => r.h = std.num.max<f32>(line, 24.0) + NEAR
+        .Chat => r.h = views.tasks.dense(l) + (if x.first { 1.0 } else { 0.0 }) + 1.0 + if x.end { APART } else { 0.0 }
+        .Warning => r.h = std.num.max<f32>(kit.para_h(l, x.text, kit.TEXT, wide - 22.0), 16.0) + APART
+        .Plain => r.h = kit.para_h(l, x.text, kit.TEXT, wide) + APART
+        .Fold => r.h = std.num.max<f32>(line, 20.0) + if x.head == "open" { NEAR } else { 0.0 }
+        .Card => {
+            r.parts[0].x = SIDE + CARD_X
+            r.parts[0].y = CARD_Y + line + 1.5
+            r.parts[0].paper.over = .Some(l.c.inside)
+            r.h = r.parts[0].y + r.parts[0].fit(wide - CARD_X * 2.0, l, names) + CARD_Y + APART
+        }
+        _ => {
+            r.parts[0].x = SIDE
+            r.parts[0].paper.over = .Some(l.c.sidebar_bg_color)
+            r.parts[0].paper.wrap = wrap || x.kind is .Said
+            if x.kind is .Err { r.parts[0].paper.ink = .Some(l.c.error_color) }
+            r.h = r.parts[0].fit(wide, l, names) + if x.kind is .Out | .Err { if x.end { 0.0 } else { NEAR } } else { APART }
+        }
+    }
+}
+
+fn read(mut s: views.Model, at: views.At, act: kit.page.Act, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].tasks.log.page.tick(s.app.now * 1000000)
+    match s.seats[i].tasks.log.page.on(act, l) {
+        .Copy { text } => s.app.call(.Tasks, at.tag("copied"), .Copy, text)
+        .Link { url, .. } => {
+            let chat = client.chat_named(url)
+            if chat != "" { if s.seats[i].tasks.t.page is .Some(p) { let host = p.bot.host.clone(); s.show(at, views.Page.chat(host, chat)) } }
+            else { s.app.call(.Tasks, at.tag("open"), .Url, url) }
+        }
+        .Menu { url, picture: false, x, y, ns, .. } => { let r = s.seats[i].tasks.log.at; views.frame.hang_link(at, url, r.x + x, r.y + y, ns, mut cmds) }
+        _ => {}
+    }
+}
+
+fn draw_run(s: views.Model, at: views.At, p: client.TasksPage, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(r) = p.run else { return }
+    let g = s.seats[s.seat(at)].tasks.log
+    let name = if r.name != "" { r.name.clone() } else { words.tasks.task() }
+    let title = "${name} · ${client.ran_at(r, p.clock, seconds(s), s.app.zone, false)}"
+    let going = client.run_going(r)
+    // (from a script run once Back is to the list)
+    let back = if p.task is .Some(t) { client.task_title(t) } else { words.tasks.title() }
+    v.col("run", ui.Box { h: .Fill }) { mut v =>
+        header(s, at, title, back, room.w, if going { 2 } else { 1 }, mut v) { mut v =>
+            kit.button(l, s.kit, mut v, "wrap", kit.Button { icon: .Wrap, kind: .Flat, small: true, w: views.work.WIDE, on: g.wrap, tip: words.code_view.wrap() }, msg(at, .Wrap))
+            if going { views.work.small(s, mut v, "stop", .MediaPlaybackStop, words.common.stop(), msg(at, .Stop), kept_back(s, at)) }
+        }
+        v.stack("log", ui.Box { h: .Fill }) { mut v =>
+            g.page.draw(mut v, "page", l, |a| msg(at, .Read(a)), |mut v, n| log_line(s, at, p, g, n, room.w, mut v))
+        }
+    }
+}
+
+fn log_line(s: views.Model, at: views.At, p: client.TasksPage, g: Log, n: u64, w: f32, mut v: ui.View<views.Msg>) {
+    if n >= g.rows.len() { return }
+    let l = s.look
+    let x = g.rows[n]
+    let wide = w - SIDE * 2.0
+    let ground = l.c.sidebar_bg_color
+    let edge = look.mix(ground, l.c.borders, l.c.borders.a)
+    let all = ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 0.0 }
+    match x.kind {
+        .Facts => {
+            v.row("facts", ui.Box { h: .Hug, gap: 6.0, align: .Start, pad: all }) { mut v =>
+                let down = std.num.max<f32>((kit.lead(l, kit.TEXT) - 16.0) / 2.0, 0.0)
+                v.col("how", ui.Box { w: .Fixed(16.0), h: .Hug, pad: ui.Insets { left: 0.0, top: down, right: 0.0, bottom: 0.0 } }) { mut v => if p.run is .Some(r) { state(s, mut v, .Some(r.status)) } }
+                kit.para(l, mut v, "said", x.text, kit.TEXT, kit.dim(l), wide - 22.0)
+            }
+            if x.id != "" { kit.tip_of(mut v, x.id) }
+        }
+        .Head => v.row("head", ui.Box { h: .Hug, pad: all }) { mut v => kit.text(l, mut v, "said", x.text, kit.TEXT, kit.ink(l), look.SANS_BOLD) }
+        .Warning => v.row("warning", ui.Box { h: .Hug, gap: 6.0, align: .Start, pad: all }) { mut v =>
+            let down = std.num.max<f32>((kit.lead(l, kit.TEXT) - 16.0) / 2.0, 0.0)
+            v.col("sign", ui.Box { w: .Fixed(16.0), h: .Hug, pad: ui.Insets { left: 0.0, top: down, right: 0.0, bottom: 0.0 } }) { mut v => kit.icon(l, mut v, "icon", .DialogWarning, 16.0, l.c.warning_color) }
+            kit.para(l, mut v, "said", x.text, kit.TEXT, kit.ink(l), wide - 22.0)
+        }
+        .Plain => v.row("plain", ui.Box { h: .Hug, pad: all }) { mut v => kit.para(l, mut v, "said", x.text, kit.TEXT, kit.ink(l), wide) }
+        .Chat => {
+            let (a, b): (f32, f32) = (if x.first { views.work.CARD } else { 0.0 }, if x.end { views.work.CARD } else { 0.0 })
+            let outer = v.style(ui.Style { bg: .Some(edge), radii: .Some(ui.CornerRadii { tl: a, tr: a, br: b, bl: b }) })
+            let inner = v.style(ui.Style { bg: .Some(l.c.inside), hover_bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.05)), radii: .Some(ui.CornerRadii { tl: std.num.max<f32>(a - 1.0, 0.0), tr: std.num.max<f32>(a - 1.0, 0.0), br: std.num.max<f32>(b - 1.0, 0.0), bl: std.num.max<f32>(b - 1.0, 0.0) }) })
+            v.col("side", ui.Box { h: .Hug, pad: all }) { mut v =>
+                v.col("edge", ui.Box { h: .Hug, style: outer, pad: ui.Insets { left: 1.0, top: if x.first { 1.0 } else { 0.0 }, right: 1.0, bottom: 1.0 } }) { mut v =>
+                    v.row("chat", ui.Box { h: .Fixed(dense(l)), gap: 8.0, align: .Center, style: inner, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        kit.dot(l, mut v, "dot", if x.head == "working" { kit.dim(l) } else if x.head == "waiting" { l.c.warning_color } else { l.c.accent_bg_color }, x.head == "working")
+                        kit.line(l, mut v, "title", x.text, kit.TEXT, kit.ink(l), wide - 26.0 - 48.0)
+                        kit.icon(l, mut v, "go", .GoNext, 16.0, kit.ink(l))
+                    }
+                    v.on_click(msg(at, .Chat(x.id.clone())))
+                    v.describe(0, x.text)
+                }
+            }
+        }
+        .Fold => {
+            v.row("fold", ui.Box { h: .Hug, gap: 4.0, align: .Center, pad: all }) { mut v =>
+                kit.icon(l, mut v, "arrow", if x.head == "open" { .PanDown } else { .PanEnd }, 16.0, kit.ink(l))
+                kit.text(l, mut v, "said", x.text, kit.TEXT, kit.ink(l))
+            }
+            v.on_click(msg(at, .Output))
+            v.describe(if x.head == "open" { ui.EXPANDED } else { 0u8 }, x.text)
+        }
+        .Card => {
+            let box = v.style(ui.Style { bg: .Some(l.c.inside), border: .Some(edge), border_w: 1.0, radius: views.work.CARD })
+            v.stack("side", ui.Box { h: .Fixed(g.page.rows[n].h - APART), pad: all }) { mut v =>
+                v.col("card", ui.Box { h: .Fill, style: box, pad: ui.Insets.xy(CARD_X, CARD_Y) }) { mut v => kit.line(l, mut v, "head", x.head, kit.TEXT, kit.ink(l), wide - CARD_X * 2.0, look.SANS_BOLD) }
+            }
+            g.page.part(mut v, l, n, 0)
+        }
+        _ => g.page.part(mut v, l, n, 0)
+    }
+}

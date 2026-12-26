@@ -1,0 +1,669 @@
+/// The side panel's Git page: a branch's history as a log with lanes, what the branch tracks and came from, the pull requests
+/// the chat touches, and a commit or a pull request in the dock under it. What it knows and asks is `client.GitView`'s.
+namespace views.git
+
+pub enum Msg {
+    None
+    /// A branch shown alone, or with those shown already (or no longer).
+    Branch(str, bool)
+    Every
+    Refresh
+    Again
+    /// The command that installs what's missing, taken.
+    Copied(str)
+    Autofix(bool)
+    /// A commit shown in the dock; a merge's own commits under it; more of the log.
+    Card(str)
+    Merge(str)
+    More
+    Pull(wire.PullInfo)
+    Close
+    Tab(client.GitTab)
+    EveryFile
+    /// The command in the chat that made the dock's commit.
+    /// The tool call a commit was made by.
+    Made(str)
+    Url(str)
+    Said(kit.page.Act)
+    Lines(kit.lines.Act)
+    Pulled(Split, f32, ui.DragKind)
+    Find(ui.InputEvent)
+    Blink(u64)
+}
+
+/// What the app keeps once.
+pub struct State {
+    /// Whose pictures GitHub was asked for, by their emails.
+    asked: Set<str> = Set.new<str>()
+}
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    view: client.GitView = client.GitView {}
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// The log's rows as they're laid, how far down each starts (and the end), and what they were laid for.
+    rows: Vec<RowLaid> = []
+    tops: Vec<f32> = [0.0]
+    laid: (u64, f32, f32) = unlaid()
+    pulls: Vec<PullLaid> = []
+    /// Where the log's scrolled, where it was as it was last drawn, and where it's to go.
+    top: f32 = 0.0
+    drawn: f32 = 0.0
+    to: Option<f32> = .None
+    /// What the dock's commit or pull request says, and which it is.
+    said: kit.page.Page = kit.page.Page { follows: false, ends: false, lead: 10.0, tail: 10.0 }
+    said_of: str = ""
+    /// Where those words are in the window.
+    said_at: ui.Rect = ui.Rect.zero()
+    said_h: (f32, f32) = flat_said()
+    lines: kit.lines.Lines = kit.lines.Lines {}
+    lines_of: str = ""
+    /// The commit all of whose files are listed.
+    every_file: str = ""
+    /// A divider being dragged: its share now, and the points it had.
+    pull: Option<(Split, f32, f32)> = .None
+    find: kit.Edit = kit.Edit {}
+    /// The column's branch the keys have lit, and whether it's to be brought into sight.
+    lit: Option<u64> = .None
+    reveal: bool = false
+    clock: u64 = 0
+    /// Its host wasn't there to answer: asked again once it is.
+    lost: bool = false
+}
+
+fn unlaid() -> (u64, f32, f32) { (0, 0.0, 0.0) }
+fn flat_said() -> (f32, f32) { (0.0, 0.0) }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Git(move m)) }
+
+// ---- the chat it's about
+
+/// The open chat's listing: its host's number and its own there.
+fn chat_of(s: views.Model, at: views.At) -> Option<(u64, u64)> {
+    let p = s.about(at)
+    if !(p.area is .Chat) || p.id == "" { return .None }
+    let h = s.app.host_at(p.host)?
+    let i = s.app.hosts[h].sessions.find_index(|x| x.id == p.id)?
+    .Some((h, i))
+}
+
+fn home(s: views.Model, at: views.At) -> str { if chat_of(s, at) is .Some((h, _)) { s.app.hosts[h].home.clone() } else { "" } }
+
+fn autofix_on(s: views.Model, at: views.At) -> bool { if chat_of(s, at) is .Some((h, i)) { s.app.hosts[h].sessions[i].autofix is .Some(_) } else { false } }
+fn autofix_shown(s: views.Model, at: views.At) -> bool { if chat_of(s, at) is .Some((h, i)) { s.seats[s.seat(at)].git.view.autofix_shown(autofix_on(s, at), s.app.hosts[h].sessions[i].desktop) } else { false } }
+
+/// Another chat's page, or the same one's read again as it goes on.
+fn follow(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    s.seats[i].git.view.now = s.app.now.to_f64() / 1000.0
+    let target: Option<client.GitTarget> = .None
+    let went = ""
+    if chat_of(s, at) is .Some((h, k)) {
+        let c = s.app.hosts[h].sessions[k]
+        // (Record's is its folder's checkout's: the branch it's on, what that came from and tracks, not what a chat touched)
+        target = .Some(client.GitTarget { host: s.app.hosts[h].key.clone(), session: if s.record { "" } else { c.id.clone() }, folder: c.cwd.clone() })
+        went = "${c.state.text()} ${c.prompts}"
+    }
+    if target != s.seats[i].git.view.target { s.seats[i].git.find.set(""); s.seats[i].git.view.show(target) }
+    if went != "" { s.seats[i].git.view.went_on(went) }
+    if s.seats[i].git.lost { if s.seats[i].git.view.target is .Some(t) { if s.app.there(t.host) { s.seats[i].git.lost = false; s.seats[i].git.view.load() } } }
+    send(mut s, at)
+}
+
+/// Shows a branch (rev) or a commit (sha) in the side panel's history: what a chat's notes and Signal's cards open. folder: another repository's.
+pub fn show_in_git(mut s: views.Model, at: views.At, rev: str, sha: str, folder: str) {
+    s.show_side(at, views.Page.of(.Git))
+    let side = views.At { window: at.window, pane: 0 }
+    follow(mut s, side)
+    let i = s.seat(side)
+    s.seats[i].git.view.focus(rev, sha, folder)
+    send(mut s, side)
+    s.touch(.Git)
+}
+
+/// A commit or a branch a link in the chat is to, the pointer on it ("" and "" for none): its row is lit, where the page is open.
+pub fn point_at(mut s: views.Model, at: views.At, sha: str, branch: str, folder: str) {
+    let side = views.At { window: at.window, pane: 0 }
+    if !s.seated(side) { return }
+    let i = s.seat(side)
+    if s.seats[i].git.view.point_at(sha, branch, folder) { s.touch(.Git) }
+}
+
+/// What the view wants asked and said.
+fn send(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    for a in move std.mem.replace(mut s.seats[i].git.view.asks, []) { let _ = s.app.ask(a.host, .Git, at.tag("git ${a.n}"), a.body) }
+    for t in move std.mem.replace(mut s.seats[i].git.view.toasts, []) { s.toast(at, t) }
+}
+
+// ---- laid
+
+/// Everything as it is now, laid for its room. True when what's drawn is no longer right.
+fn level(mut s: views.Model, at: views.At) -> bool {
+    let i = s.seat(at)
+    if s.seats[i].git.w <= 0.0 { return false }
+    let l = s.look.clone()
+    let was = s.seats[i].git.laid
+    let now = (s.seats[i].git.view.stamp, s.seats[i].git.w, l.text * 1000.0 + if l.dark { 1.0 } else { 0.0 })
+    let changed = was != now
+    if changed {
+        s.seats[i].git.laid = now
+        let g = room_of(s, at)
+        let all = s.seats[i].git.view.shown_pulls()
+        let w = if g.wide { g.side - GRIP - 8.0 } else { g.across }
+        s.seats[i].git.pulls = if w > 0.0 { pulls_laid(l, all, w) } else { [] }
+        lay_log(mut s, i, g, l)
+    }
+    if s.seats[i].git.view.scroll_wanted is .Some(to) {
+        let row = std.num.min<u64>(to.row, s.seats[i].git.rows.len())
+        s.seats[i].git.to = .Some(s.seats[i].git.tops[row] + to.into.to_f32())
+        s.seats[i].git.view.scroll_wanted = .None
+    }
+    if s.seats[i].git.view.scroll_found && s.seats[i].git.rows.len() > 0 {
+        s.seats[i].git.view.scroll_found = false
+        let sha = if s.seats[i].git.view.card is .Some(c) { c.sha.clone() } else { "" }
+        // (a few of the commits it came after shown above it)
+        if s.seats[i].git.rows.find_index(|r| sha != "" && r.sha.starts_with(sha)) is .Some(n) { s.seats[i].git.to = .Some(s.seats[i].git.tops[if n > 3 { n - 3 } else { 0 }]) }
+    }
+    let g = room_of(s, at)
+    if g.wide { find_fits(mut s, i, g.side - GRIP - 8.0) }
+    let dock = said_now(mut s, at, g, l)
+    dock = lines_now(mut s, at, g, l) || dock
+    if changed || dock { s.touch(.Git) }
+    changed || dock
+}
+
+/// The log's rows, the same commit at its top as was: what's new above it doesn't move what's being read.
+fn lay_log(mut s: views.Model, i: u64, g: Room, l: look.Look) {
+    let (cols, beside) = (s.seats[i].git.view.cols, s.seats[i].git.view.beside)
+    let rows: Vec<RowLaid> = []
+    let tops: Vec<f32> = [0.0]
+    let y: f32 = 0.0
+    for r in s.seats[i].git.view.rows { let q = row_laid(l, r, g, cols, beside); y += q.h; tops.push(y); rows.push(q) }
+    // (laid out again before it's been scrolled to where the last one put it: from there)
+    let top = s.seats[i].git.to ?? s.seats[i].git.top
+    let n = row_at(s.seats[i].git.tops, top)
+    if top > 0.0 && n < s.seats[i].git.rows.len() {
+        let sha = s.seats[i].git.rows[n].sha.clone()
+        if rows.find_index(|r| r.sha == sha) is .Some(m) { s.seats[i].git.to = .Some(tops[m] + top - s.seats[i].git.tops[n]) }
+    }
+    s.seats[i].git.rows = move rows
+    s.seats[i].git.tops = move tops
+}
+
+fn part_of() -> kit.page.Part { kit.page.Part { prose: kit.text.Prose.new("", false), paper: kit.text.Paper { size: kit.TEXT, wrap: true } } }
+
+/// What the dock's page says, by which it is: Markdown, and for a commit its files and what's under its message.
+fn said_now(mut s: views.Model, at: views.At, g: Room, l: look.Look) -> bool {
+    let i = s.seat(at)
+    let (of, text, commit) = ("", "", false)
+    let stacked = g.across < FILES_BESIDE
+    let heights: (f32, f32) = (0.0, 0.0)
+    let room = dock_in(s, at, g)
+    let w = if stacked { room.w } else { room.w - files_w(g, room) - 1.0 }
+    if s.seats[i].git.view.pull is .Some(p) {
+        w = room.w
+        if p.page is .Some(q) { of = "pull ${p.repo} ${p.pull.number}"; text = q.body.clone() }
+    } else if s.seats[i].git.view.card is .Some(c) {
+        if c.card is .Some(card) && c.tab is .Commit {
+            of = "commit ${card.said.sha} ${stacked}"
+            text = client.message_markdown(card.title().1)
+            commit = true
+            let inner = w - SIDE * 2.0
+            heights = (if stacked { files_tall(l, card, every_file(s, at, card), inner) + 12.0 } else { 0.0 }, notes_tall(s, at, card, inner))
+        }
+    }
+    if of == "" || w <= SIDE * 2.0 || room.h <= 0.0 { return false }
+    let changed = false
+    if of != s.seats[i].git.said_of {
+        let page = kit.page.Page { follows: false, ends: false, lead: 10.0, tail: 10.0 }
+        if commit && stacked { page.push(kit.page.Row { key: 1, sort: 1 }) }
+        page.push(kit.page.Row { key: 2, parts: [part_of()] })
+        if commit { page.push(kit.page.Row { key: 3, sort: 2 }) }
+        page.to_top()
+        s.seats[i].git.said = move page
+        s.seats[i].git.said_of = of
+        s.seats[i].git.said_h = flat_said()
+        changed = true
+    }
+    let n: u64 = if commit && stacked { 1 } else { 0 }
+    if s.seats[i].git.said.rows[n].parts[0].prose.src != text { s.seats[i].git.said.rows[n].parts[0].prose.say(text); s.seats[i].git.said.changed(n); changed = true }
+    if s.seats[i].git.said_h != heights {
+        s.seats[i].git.said_h = heights
+        if n == 1 { s.seats[i].git.said.changed(0) }
+        if commit { s.seats[i].git.said.changed(n + 1) }
+        changed = true
+    }
+    let _ = s.seats[i].git.said.tick(s.app.now * 1000000)
+    let laid = said_fit(mut s.seats[i].git.said, w - SIDE * 2.0 + SIDE - 3.0, room.h, l, heights)
+    changed || laid
+}
+
+/// The page's room goes on to the dock's edge, where its scrollbar is; its words don't.
+fn said_fit(mut p: kit.page.Page, w: f32, h: f32, l: look.Look, heights: (f32, f32)) -> bool {
+    let names = kit.text.Names {}
+    p.fit(w, h, l, |mut r: kit.page.Row, wide: f32| {
+        match r.sort {
+            0 => { r.h = if r.parts[0].prose.src.trim() == "" { 0.0 } else { r.parts[0].fit(wide - SIDE + 3.0, l, names) + 8.0 } }
+            1 => { r.h = heights.0 }
+            _ => { r.h = heights.1 }
+        }
+    })
+}
+
+/// The diff in the dock.
+fn lines_now(mut s: views.Model, at: views.At, g: Room, l: look.Look) -> bool {
+    let i = s.seat(at)
+    let .Some(c) = s.seats[i].git.view.card else { return false }
+    if s.seats[i].git.view.pull is .Some(_) { return false }
+    let (alone, only) = match c.pane() { .File(alone, n) => (alone, Option<u64>.Some(n)), .All => (false, Option<u64>.None), _ => return false }
+    let size = kit.TEXT * l.code * 0.92
+    let of = "${c.sha} ${alone} ${match only { .Some(n) => "${n}", .None => "all" }} ${g.wide} ${size}"
+    let changed = false
+    if of != s.seats[i].git.lines_of {
+        let made = lines_of(c.shown_patch(alone), only, g.wide, size)
+        s.seats[i].git.lines = move made
+        s.seats[i].git.lines_of = of
+        changed = true
+    }
+    let room = dock_in(s, at, g)
+    if room.h <= 0.0 { return changed }
+    let moved = s.seats[i].git.lines.tick(s.app.now * 1000000, l)
+    s.seats[i].git.lines.fit(room.w, room.h, l) || moved || changed
+}
+
+// ---- done
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    s.seats[i].git.view.now = s.app.now.to_f64() / 1000.0
+    match move m {
+        .None => {}
+        .Branch(rev, add) => {
+            s.seats[i].git.view.pick_branch(rev, add)
+            if !add && s.seats[i].git.find.text != "" { let l = s.look.clone(); s.seats[i].git.find.set(""); s.seats[i].git.find.fit(l) }
+        }
+        .Every => { let on = s.seats[i].git.view.every; s.seats[i].git.view.set_every(!on) }
+        .Refresh => s.seats[i].git.view.load(true)
+        .Again => s.seats[i].git.view.load()
+        .Copied(text) => { s.app.call(.Git, at.tag("copied"), .Copy, text); s.toast(at, words.deps.copied_try_again()) }
+        .Autofix(on) => s.seats[i].git.view.set_autofix(on)
+        .Card(sha) => s.seats[i].git.view.open_card(sha)
+        .Merge(sha) => s.seats[i].git.view.toggle_merge(sha)
+        .More => s.seats[i].git.view.show_more()
+        .Pull(p) => s.seats[i].git.view.open_pull(p)
+        .Close => s.seats[i].git.view.close_dock()
+        .Tab(t) => s.seats[i].git.view.open_tab(t)
+        .EveryFile => if s.seats[i].git.view.card is .Some(c) { if c.card is .Some(card) { s.seats[i].git.every_file = card.said.sha.clone() } }
+        .Made(call) => {
+            let (host, chat) = if s.seats[i].git.view.target is .Some(t) { (t.host.clone(), t.session.clone()) } else { ("", "") }
+            if !views.chat.show_call(mut s, at, host, chat, call) { s.toast(at, words.git.chat_further_up()) }
+        }
+        .Url(url) => s.app.call(.Git, at.tag("url"), .Url, url)
+        .Said(a) => said_on(mut s, at, a, mut cmds)
+        .Lines(a) => {
+            let l = s.look.clone()
+            s.seats[i].git.lines.on(a, l)
+            if a is .Wheel { .. } | .Up { cmds.after(std.time.millis(2050), msg(at, .None)) }
+        }
+        .Pulled(p, by, how) => pulled(mut s, at, p, by, how)
+        .Find(e) => find_on(mut s, at, move e, mut cmds)
+        .Blink(ns) => { let l = s.look.clone(); s.seats[i].git.clock = std.num.max<u64>(s.seats[i].git.clock, ns); s.seats[i].git.find.tick(l, ns); blink(mut s, at, mut cmds) }
+    }
+    send(mut s, at)
+    let _ = level(mut s, at)
+}
+
+fn said_on(mut s: views.Model, at: views.At, a: kit.page.Act, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    match s.seats[i].git.said.on(a, l) {
+        .Copy { text } => s.app.call(.Git, at.tag("copied"), .Copy, text)
+        .Link { url, .. } => s.app.call(.Git, at.tag("url"), .Url, url)
+        .Menu { url, x, y, ns, .. } => { let r = s.seats[i].git.said_at; views.frame.hang_link(at, url, r.x + x, r.y + y, ns, mut cmds) }
+        _ => {}
+    }
+    if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), msg(at, .None)) }
+}
+
+fn find_on(mut s: views.Model, at: views.At, move e: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    let l = s.look.clone()
+    s.seats[i].git.clock = std.num.max<u64>(s.seats[i].git.clock, e.time_ns)
+    if branch_key(mut s, at, e) { return }
+    match s.seats[i].git.find.apply(l, move e) {
+        // (what's typed lights the first it finds)
+        .Changed => { s.seats[i].git.lit = if s.seats[i].git.find.text.trim() == "" { .None } else { .Some(0) }; s.seats[i].git.reveal = true }
+        .Escape => { s.seats[i].git.find.set(""); s.seats[i].git.lit = .None }
+        .Copy { text, .. } => s.app.call(.Git, at.tag("copy"), .Copy, text)
+        .Paste => s.app.call(.Git, at.tag("paste"), .Paste, "")
+        _ => {}
+    }
+    s.seats[i].git.find.fit(l)
+    blink(mut s, at, mut cmds)
+}
+
+fn blink(mut s: views.Model, at: views.At, mut cmds: ui.Cmds<views.Msg>) {
+    let i = s.seat(at)
+    if s.seats[i].git.find.next() is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].git.clock + d.ns.to_u64()))) }
+}
+
+/// A divider held: how far it's gone since it was taken.
+fn pulled(mut s: views.Model, at: views.At, p: Split, by: f32, how: ui.DragKind) {
+    let i = s.seat(at)
+    let g = room_of(s, at)
+    let room = match p { .Over => g.pulls + g.log - GRIP, .Side => g.w, .Pulls => g.h - 16.0 - GRIP, .Dock => g.h }
+    let was = if s.seats[i].git.pull is .Some(d) { d.2 } else { match p { .Over => g.pulls - GRIP, .Side => g.side - GRIP, .Pulls => column_pulls(s, at, g), .Dock => g.dock } }
+    // (the dock and the column's pull requests are under their dividers)
+    let to = was + if p is .Pulls | .Dock { -by } else { by }
+    let part = p.fit(to / std.num.max<f32>(room, 1.0), room)
+    s.seats[i].git.pull = .Some((p, part, was))
+    if p is .Side { s.seats[i].git.laid = unlaid() }
+    if how is .End {
+        s.seats[i].git.pull = .None
+        s.app.prefs.set_git_share(p.key(), part.to_f64())
+        s.app.keep_prefs()
+    }
+}
+
+/// What this area asked for with `s.app.ask(…, .Git, tag, …)` or `s.app.call(.Git, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("face ") { face_came(mut s, what, r); return }
+    if !s.seated(at) { return }
+    let i = s.seat(at)
+    s.seats[i].git.view.now = s.app.now.to_f64() / 1000.0
+    if what.starts_with("git ") {
+        let n = try { std.num.parse_i64(what[4..what.len])?.to_u64() } catch { _ => 0 }
+        if r.op == "lost" { s.seats[i].git.lost = true }
+        s.seats[i].git.view.took(n, r.body, if r.error == "" && r.op == "lost" { words.host_status.host_absent() } else { r.error.clone() })
+        send(mut s, at)
+        want_faces(mut s, at)
+    } else if what == "paste" {
+        let text = client.text_at(std.json.Cursor.new(r.body), "text")
+        let l = s.look.clone()
+        if text != "" { let _ = s.seats[i].git.find.paste(text); s.seats[i].git.find.fit(l) }
+    } else if what == "url" && r.error != "" { s.toast(at, r.error) }
+    let _ = level(mut s, at)
+}
+
+/// Asked for at a time.
+const FACES: u64 = 100
+
+/// The pictures of those who made what's shown, from GitHub: by a no-reply address itself, else as the repository's commits there say.
+fn want_faces(mut s: views.Model, at: views.At) {
+    if !views.chat.fetches(s) { return }
+    let k = s.seats[s.seat(at)].git.view
+    let who: Vec<str> = []
+    for c in k.commits { who.push(c.email.clone()); for w in c.co { who.push(w.email.clone()) } }
+    if k.card is .Some(c) { if c.card is .Some(card) { for w in card.people() { who.push(w.email.clone()) } } }
+    if k.pull is .Some(p) { if p.page is .Some(q) { for w in q.people() { who.push(w.email.clone()) } } }
+    let want: Vec<(str, str)> = []
+    for w in who {
+        let email = std.text.lower(w)
+        if want.len() >= FACES || s.areas.git.asked.contains(email.clone()) || want.any({ x => x.0 == email }) { continue }
+        let url = client.face_url(email)
+        if url == "" { if k.people.find_index({ p => p.0 == email }) is .Some(n) { url = k.people[n].1.clone() } }
+        if url != "" { want.push((email, url)) }
+    }
+    for w in want { s.areas.git.asked.insert(w.0.clone()); views.chat.fetch(mut s, .Git, at.tag(face_key(w.0)), w.1) }
+}
+
+fn face_key(email: str) -> str { "face ${std.text.lower(email)}" }
+
+fn face_came(mut s: views.Model, key: str, r: client.Reply) {
+    if r.error != "" { return }
+    let data = wire.File.read(std.json.Cursor.new(r.body)).data
+    if data != "" { s.kit.pictures.put_base64(key, data); s.touch(.Git) }
+}
+
+/// Something a host said that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) { let _ = (s.now(), h.op.len) }
+
+// ---- drawn
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = page.id.len
+    v.row("page", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        let k = s.seats[s.seat(at)].git
+        if k.w <= 0.0 { return }
+        if k.view.missing() { missing(s, at, room, mut v); return }
+        let g = room_of(s, at)
+        if g.side > 0.0 { column(s, at, g, mut v); grip(s, at, mut v, .Side, g.h) }
+        v.col("main", ui.Box { w: .Fixed(g.main), h: .Fill }) { mut v => main(s, at, g, mut v) }
+    }
+}
+
+fn main(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    header(s, at, g, mut v)
+    if g.stands > 0.0 {
+        v.row("second", ui.Box { h: .Fixed(g.stands), gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, top: 0.0, right: END, bottom: 6.0 } }) { mut v =>
+            let fixes: f32 = if autofix_shown(s, at) { autofix_wide(l) + 8.0 } else { 0.0 }
+            v.row("stands", ui.Box { w: .Fill }) { mut v => stands(s, at, g.main - 12.0 - END - fixes, kit.SMALL, mut v) }
+            autofix(s, at, mut v)
+        }
+    }
+    let folder = k.view.where_said(home(s, at))
+    if g.folder > 0.0 { v.row("folder", ui.Box { h: .Fixed(g.folder), pad: ui.Insets { left: 12.0, top: 0.0, right: 12.0, bottom: 4.0 } }) { mut v => exact(l, mut v, "words", cut_end(l, folder, kit.SMALL, g.main - 24.0), kit.SMALL, muted(l)) } }
+    if !k.view.is_repo() {
+        let why = k.view.not_a_repo()
+        if k.view.target is .Some(_) { said_only(l, mut v, if why != "" { why } else { folder }, g.main, muted(l)) }
+        return
+    }
+    if g.pulls > 0.0 {
+        v.col("over", ui.Box { h: .Fixed(g.pulls), pad: ui.Insets { left: SIDES, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => pulls(s, at, g.across, g.pulls - GRIP, mut v); grip(s, at, mut v, .Over, g.across) }
+    }
+    v.stack("log", ui.Box { h: .Fixed(g.log), style: v.style(ui.Style { clip_children: true }) }) { mut v => draw_log(s, at, g, mut v) }
+    if g.dock > 0.0 { draw_dock(s, at, g, mut v) }
+}
+
+/// The branch shown, where it stands, Auto-fix, every branch or not, and the refresh.
+fn header(s: views.Model, at: views.At, g: Room, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let k = s.seats[s.seat(at)].git
+    v.row("head", ui.Box { h: .Fixed(g.head), gap: 8.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: END, bottom: 0.0 } }) { mut v =>
+        let room = g.main - 10.0 - END - (kit.SHORT + 8.0) * 2.0
+        if !g.wide && k.view.is_repo() { picker(s, at, picker_wide(g), mut v); room -= picker_wide(g) + 8.0 }
+        if g.roomy && autofix_shown(s, at) { room -= autofix_wide(l) + 8.0 }
+        v.row("stands", ui.Box { w: .Fill }) { mut v => if g.roomy { stands(s, at, room, kit.TEXT, mut v) } }
+        if g.roomy { autofix(s, at, mut v) }
+        kit.button(l, s.kit, mut v, "every", kit.Button { icon: .ViewListBullet, kind: .Flat, small: true, on: k.view.every, tip: words.git.show_every_branch() }, msg(at, .Every))
+        kit.button(l, s.kit, mut v, "refresh", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, busy: k.view.fetching, tip: words.git.fetch_tip() }, msg(at, .Refresh))
+    }
+}
+
+/// Where the branch shown stands beside the one it came from, and what it tracks where they differ.
+fn stands(s: views.Model, at: views.At, w: f32, size: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let view = s.seats[s.seat(at)].git.view
+    let all = view.standing()
+    if all.len() == 0 || w < 24.0 { return }
+    v.row("both", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+        let left = w
+        for i in 0..all.len() {
+            let x = all[i]
+            let ahead = if x.ahead > 0 && !x.gone { "↑${x.ahead}" } else { "" }
+            let behind = if x.behind > 0 && !x.gone { "↓${x.behind}" } else { "" }
+            let taken: f32 = 0.0
+            for t in [ahead.clone(), behind.clone()] { if t != "" { taken += std.f32.ceil(l.wide(t, size, look.SANS_MEDIUM)) + 4.0 } }
+            // (the first's name is the last to be cut)
+            let most = (if i == 0 && all.len() > 1 { w * 0.6 } else { left }) - taken
+            if most < 16.0 { break }
+            let name = cut_end(l, x.of, size, most)
+            v.row_ix(i, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                if ahead != "" { exact(l, mut v, "ahead", ahead, size, l.c.diff_added, look.SANS_MEDIUM) }
+                if behind != "" { exact(l, mut v, "behind", behind, size, muted(l)) }
+                struck(l, mut v, name, size, x.gone)
+            }
+            left -= taken + l.wide(name, size) + 10.0
+        }
+    }
+    kit.tip(l, s.kit, mut v, view.info())
+}
+
+/// A name, a line through it if it's gone.
+fn struck(l: look.Look, mut v: ui.View<views.Msg>, name: str, size: f32, gone: bool) {
+    let (w, h) = (std.f32.ceil(l.wide(name, size)), l.line(size))
+    v.stack("of", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        exact(l, mut v, "name", name, size, muted(l))
+        if gone { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, std.f32.round(h * 0.55), w, 1.0), fill: muted(l) }) }
+    }
+}
+
+fn autofix_wide(l: look.Look) -> f32 { std.f32.ceil(l.wide(words.autofix.title(), kit.TEXT)) + 8.0 + 48.0 }
+
+/// Auto-fix's switch, where there's a pull request for it to watch.
+fn autofix(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    if !autofix_shown(s, at) { return }
+    let l = s.look
+    let on = autofix_on(s, at)
+    v.row("autofix", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        exact(l, mut v, "words", words.autofix.title(), kit.TEXT, kit.ink(l))
+        kit.switch(l, mut v, "switch", words.autofix.title(), on, msg(at, .Autofix(!on)), s.seats[s.seat(at)].git.view.autofix_asking)
+        kit.tip(l, s.kit, mut v, words.autofix.tip())
+    }
+}
+
+/// Git isn't on the host: what to install.
+fn missing(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let m = if s.seats[s.seat(at)].git.view.page is .Some(p) { p.missing.clone() } else { return }
+    if m.name == "" { m.name = "Git" }
+    views.resources.missing(s, at, mut v, m, views.resources.lacks(m, words.git.title()), at.tag("git missing"), room, msg(at, .Copied(m.fix.clone())), msg(at, .Again))
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) { let _ = (s.now(), o.what.len, room.w, v.node_count()) }
+
+/// Who the pictures pressed are: a commit's in the log ("row SHA") or the dock's.
+fn people_of(s: views.Model, at: views.At, id: str) -> Vec<(wire.GitWho, str)> {
+    let k = s.seats[s.seat(at)].git.view
+    let who: Vec<wire.GitWho> = []
+    let login = ""
+    if id.starts_with("row ") {
+        let sha = id[4..id.len]
+        if k.rows.find_index(|r| r.commit.sha == sha) is .Some(n) {
+            who.push(wire.GitWho { name: k.rows[n].commit.author.clone(), email: k.rows[n].commit.email.clone() })
+            for w in k.rows[n].commit.co { who.push(w.clone()) }
+        }
+    } else if k.pull is .Some(p) { if p.page is .Some(q) { who = q.people() } }
+    else if k.card is .Some(c) { if c.card is .Some(card) { who = card.people(); login = card.said.login.clone() } }
+    let out: Vec<(wire.GitWho, str)> = []
+    for i in 0..who.len() { out.push((who[i].clone(), client.profile_of(who[i].email, if i == 0 { login.clone() } else { "" }))) }
+    out
+}
+
+/// What's in a menu it named with `views.menu(at, .Git, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    if what == "branches" { branch_menu(s, at, mut m); return }
+    if what != "people" { return }
+    let all = people_of(s, at, id)
+    m.least = 60.0
+    for w in all { m.least = std.num.max<f32>(m.least, s.look.wide(w.0.name, kit.TEXT) + 22.0 + 8.0 + 16.0 + 14.0) }
+    m.least = std.f32.ceil(m.least)
+    m.hang = .Left
+    for i in 0..all.len() { m.add(kit.Item<views.Msg> { own: "${i}", h: 32.0, words: all[i].0.name.clone(), tip: all[i].1.clone(), msg: if all[i].1 == "" { .None } else { .Some(msg(at, .Url(all[i].1.clone()))) } }) }
+}
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if what == "branches" {
+        let all = s.seats[s.seat(at)].git.view.branches()
+        if all.find_index(|b| b.rev == name) is .Some(n) { branch_words(l, mut v, all[n], picker_wide(room_of(s, at)) - 32.0, kit.TEXT) }
+        return
+    }
+    let all = people_of(s, at, id)
+    let n = try { std.num.parse_i64(name)?.to_u64() } catch { _ => 0 }
+    if n >= all.len() { return }
+    v.row("person", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        kit.face(l, s.kit, mut v, "face", all[n].0.name, 22.0)
+        exact(l, mut v, "name", all[n].0.name, kit.TEXT, kit.ink(l))
+    }
+}
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let _ = page.id.len
+    if here { follow(mut s, at); let _ = level(mut s, at) }
+}
+
+/// The page was opened or pressed: nothing on it is typed in till it's pressed.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    let diff = s.seats[i].git.view.pull is .None && s.seats[i].git.view.card is .Some(c) && !(c.tab is .Commit)
+    match p {
+        .Copy => {
+            let text = if diff { s.seats[i].git.lines.copied() } else {
+                let (l, heights) = (s.look.clone(), s.seats[i].git.said_h)
+                let names = kit.text.Names {}
+                s.seats[i].git.said.copied(false, |mut r: kit.page.Row, wide: f32| { if r.sort == 0 { r.h = r.parts[0].fit(wide - SIDE + 3.0, l, names) + 8.0 } else { r.h = if r.sort == 1 { heights.0 } else { heights.1 } } })
+            }
+            if text == "" { return false }
+            s.app.call(.Git, at.tag("copied"), .Copy, text)
+            true
+        }
+        .All => { if diff { s.seats[i].git.lines.select_all() } else { s.seats[i].git.said.select_all() }; s.touch(.Git); true }
+        .Escape | .Back => {
+            if s.seats[i].git.lines.selection() is .Some(_) { let _ = s.seats[i].git.lines.let_go() }
+            else if s.seats[i].git.said.let_go() {}
+            else if diff { s.seats[i].git.view.open_tab(.Commit); send(mut s, at); let _ = level(mut s, at) }
+            else { return false }
+            s.touch(.Git)
+            true
+        }
+        _ => false
+    }
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them. True if it
+/// changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let _ = page.id.len
+    let i = s.seat(at)
+    let place = views.place(at, .Git).child("page")
+    let again = false
+    if w.rect_of(place) is .Some(r) { if r.w != s.seats[i].git.w || r.h != s.seats[i].git.h { s.seats[i].git.w = r.w; s.seats[i].git.h = r.h; s.touch(.Git); again = true } }
+    follow(mut s, at)
+    again = level(mut s, at) || again
+    again = branch_seen(mut s, at, mut w, t_ns) || again
+    // (Escape and the arrows are the diff's own here: they don't put a ring round all of it)
+    let around = place.child("main").child("around").child("dock")
+    if w.eph.focus == around.child("lines") || w.eph.focus == around.child("page").child("said") { if !w.eph.pointer_focus { w.eph.pointer_focus = true; w.invalidate() } }
+    if w.rect_of(around.child("page").child("said")) is .Some(r) { s.seats[i].git.said_at = r }
+    if s.seats[i].git.lines.busy() || s.seats[i].git.said.busy() { w.invalidate() }
+    let log = place.child("main").child("log").child("rows")
+    let .Some(r) = w.rect_of(log) else { return again }
+    let was = w.scroll_of(log)
+    let to = was
+    if s.seats[i].git.to is .Some(y) { to = y; s.seats[i].git.to = .None }
+    let n = s.seats[i].git.tops.len()
+    let most = std.num.max<f32>(s.seats[i].git.tops[n - 1] + (if s.seats[i].git.view.more { MORE_H } else { 0.0 }) - r.h, 0.0)
+    to = std.num.clamp<f32>(to, 0.0, most)
+    let turn = (to - was).abs() > 0.25
+    if turn { let _ = w.eph.scroll_by(log, to - was, std.num.max<f32>(most, to), t_ns); w.invalidate() }
+    s.seats[i].git.top = to
+    let row = row_at(s.seats[i].git.tops, to)
+    s.seats[i].git.view.scroll = client.GitScroll { row, into: (to - s.seats[i].git.tops[row]).to_f64() }
+    if !turn && (to - s.seats[i].git.drawn).abs() < OVER / 2.0 { return again }
+    s.seats[i].git.drawn = to
+    true
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title { text: words.git.title(), icon: .MediaPlaylistShuffle } }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+pub fn keep(s: views.Model, at: views.At) -> str { let _ = (s.now(), at.pane); "" }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { let _ = (s.now(), at.pane, text.len) }

@@ -1,0 +1,27 @@
+namespace daemon.codex
+
+priv fn read(text: str) -> std.json.Value { daemon.js.parse(text) ?? .Null }
+
+test "what a token takes in a model's cache" {
+    assert mlx_token_bytes(read("{\"num_hidden_layers\":28,\"num_attention_heads\":16,\"num_key_value_heads\":8,\"hidden_size\":2048}")) == .Some(114688)
+    let kinds: Vec<str> = []
+    for _ in 0..24 { kinds.push("\"full_attention\""); kinds.push("\"linear_attention\"") }
+    assert mlx_token_bytes(read("{\"text_config\":{\"num_hidden_layers\":48,\"num_attention_heads\":32,\"head_dim\":128,\"layer_types\":[${std.text.join(kinds, ",")}],\"num_key_value_heads\":4}}")) == .Some(49152)
+    assert mlx_token_bytes(read("{}")) is .None
+    let llama = "{\"general.architecture\":\"llama\",\"llama.block_count\":32,\"llama.attention.head_count\":32,\"llama.attention.head_count_kv\":8,\"llama.embedding_length\":4096}"
+    assert ollama_token_bytes(read(llama), "") == .Some(131072) && ollama_token_bytes(read(llama), "q8_0") == .Some(65536)
+    assert ollama_token_bytes(read("{\"general.architecture\":\"g\",\"g.block_count\":4,\"g.attention.head_count\":[8,8,16,16],\"g.attention.head_count_kv\":[2,2,4,4],\"g.attention.key_length\":256,\"g.attention.value_length\":128}"), "") == .Some(9216)
+}
+
+test "the models loaded, each with its chats" {
+    let chats: Vec<LocalChat> = [
+        LocalChat { session: "a", model: "mlx-qwen3-8b", tokens: .Some(10), pid: 7 }, LocalChat { session: "b", title: .Some("B"), model: "mlx-qwen3-8b", tokens: .Some(20) },
+        LocalChat { session: "c", model: "ollama/q:4b", tokens: .Some(9000) },
+    ]
+    let config = read("{\"num_hidden_layers\":1,\"num_attention_heads\":1,\"hidden_size\":1}")
+    let m = mlx_loaded(read("{\"model\":\"mlx-community/Qwen3-8B-4bit\",\"bytes\":5,\"flight\":{\"7\":{\"read\":3}}}"), mlx_own(), config, chats) ?? .Null
+    assert daemon.js.line_of(m) == "{\"provider\":\"mlx\",\"model\":\"mlx-qwen3-8b\",\"name\":\"Qwen3 8B\",\"bytes\":5,\"vram\":null,\"chats\":[{\"session\":\"b\",\"title\":\"B\",\"tokens\":20,\"cache\":0},{\"session\":\"a\",\"title\":null,\"tokens\":10,\"cache\":12}]}"
+    assert mlx_loaded(read("{\"model\":null}"), mlx_own(), config, chats) is .None
+    let o = ollama_loaded(read("{\"name\":\"q:4b\",\"size\":8,\"context_length\":4096}"), .Some(2), chats) ?? .Null
+    assert daemon.js.line_of(o) == "{\"provider\":\"ollama\",\"model\":\"ollama/q:4b\",\"name\":\"q:4b\",\"bytes\":8,\"vram\":null,\"chats\":[{\"session\":\"c\",\"title\":null,\"tokens\":9000,\"cache\":8192}]}"
+}

@@ -1,0 +1,228 @@
+/// The screen drawn, and the window's events told: flat marks on the one node that has the keys and the pointer, a row's text in as few pieces as it has looks.
+namespace termview
+
+/// The faces it's drawn in, by the numbers the shell registered them under, and their size.
+@derive(Copy, Eq, Show)
+pub struct Faces {
+    pub size: f32
+    pub face: u8
+    pub bold: u8
+    pub italic: u8
+    pub bold_italic: u8
+    /// Programs' own signs, in the characters nobody else uses.
+    pub signs: u8
+    /// Room over and under a row's words, where the shell cuts what's past their box (Blood on Linux took the foot off every g).
+    pub spare: f32 = 0.0
+}
+
+const PAD_X: f32 = term.PAD_X
+const PAD_Y: f32 = term.PAD_Y
+
+fn drawn(c: vt.Rgb) -> ui.Color { ui.Color.srgb(c.r, c.g, c.b, 1.0) }
+
+fn color(t: term.Term, c: vt.Color, none: vt.ColorTarget, bright: bool) -> vt.Rgb {
+    match c {
+        .Default => t.t.palette_color(none)
+        .Indexed(i) => t.t.palette_color(.Palette(if bright && i < 8 { i + 8 } else { i }))
+        .Rgb { r, g, b } => vt.Rgb { r, g, b }
+    }
+}
+
+/// What letters are drawn in: bold makes the eight dark colours bright, and an inverted cell swaps after that.
+fn inks(t: term.Term, s: vt.Style) -> (vt.Rgb, vt.Rgb) {
+    let bold = s.has_attr(vt.ATTR_BOLD)
+    let (fg, bg) = (color(t, s.fg(), .Foreground, bold), color(t, s.bg(), .Background, false))
+    if s.has_attr(vt.ATTR_REVERSE) != t.t.modes().reverse_video { (bg, fg) } else { (fg, bg) }
+}
+
+/// Behind it all.
+pub fn ground(t: term.Term) -> ui.Color { drawn(t.t.palette_color(if t.t.modes().reverse_video { .Foreground } else { .Background })) }
+
+/// Characters every code font has one cell wide, so any number of them can be drawn at once.
+fn plain(c: u32) -> bool { (c >= 32 && c < 127) || (c >= 0xa1 && c < 0x250 && c != 0xad) || (c >= 0x2500 && c < 0x25a0) }
+fn sign(c: u32) -> bool { (c >= 0xe000 && c < 0xf900) || c >= 0xf0000 }
+
+/// Where a row that's shown begins, to half a point.
+fn top_of(t: term.Term, i: u64) -> f32 { PAD_Y + i.to_f32() * t.cells.h - std.f32.round(t.part * 2.0) / 2.0 }
+
+/// The rows that are shown: the screen's, and the one under them while it stands between two.
+fn rows(t: term.Term) -> u64 { t.snap.rows.len() + if t.under is .Some(_) { 1 } else { 0 } }
+fn row_of(t: term.Term, i: u64) -> view vt.RowSnapshot { if i < t.snap.rows.len() { t.snap.rows[i] } else { match t.under { .Some(r) => r, .None => t.snap.rows[i - 1] } } }
+
+/// Where the cursor is, on the node it's painted on: what's composed is written there.
+pub fn caret(t: term.Term) -> ui.Rect {
+    let (row, col) = t.cursor() ?? (0u64, 0u64)
+    ui.Rect.new(PAD_X + col.to_f32() * t.cells.w, top_of(t, row), t.cells.w, t.cells.h)
+}
+
+/// Draws it on the node that's open, before anything else is put in that.
+pub fn paint<Msg>(t: term.Term, f: Faces, mut v: ui.View<Msg>) {
+    let ground = ground(t)
+    let base = t.t.palette_color(if t.t.modes().reverse_video { .Foreground } else { .Background })
+    for i in 0..rows(t) { shades(t, mut v, i, base) }
+    selected(t, mut v)
+    let hide = t.ended
+    // (what's under a whole cursor is drawn over it, in the ground's colour)
+    let at: Option<(u64, u64)> = if hide { .None } else { t.cursor() }
+    let fg = drawn(t.t.palette_color(.Cursor))
+    if at is .Some((row, col)) {
+        if row < rows(t) {
+            let r = caret(t)
+            let w = r.w * wide_at(t, row, col).to_f32()
+            if t.focused && t.composing == "" { block(mut v, r.x, r.y, w, r.h, fg) }
+            else if !t.focused {
+                block(mut v, r.x, r.y, w, 1.0, fg); block(mut v, r.x, r.y + r.h - 1.0, w, 1.0, fg)
+                block(mut v, r.x, r.y + 1.0, 1.0, r.h - 2.0, fg); block(mut v, r.x + w - 1.0, r.y + 1.0, 1.0, r.h - 2.0, fg)
+            }
+        }
+    }
+    let over: Option<(u64, u64)> = if t.focused && t.composing == "" { at } else { .None }
+    for i in 0..rows(t) { letters(t, f, mut v, i, over, ground) }
+    if t.composing != "" && !hide {
+        let r = caret(t)
+        let n = term.line_cols(t.composing).to_f32() * r.w
+        let x = std.num.max<f32>(std.num.min<f32>(r.x, PAD_X + t.t.cols().to_f32() * r.w - n), PAD_X)
+        block(mut v, x, r.y, n, r.h, ground)
+        word(t, f, mut v, t.composing, x, r.y, n, f.face, drawn(t.t.palette_color(.Foreground)))
+        block(mut v, x, r.y + r.h - 2.0, n, 1.0, drawn(t.t.palette_color(.Foreground)))
+    }
+}
+
+fn block<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: c }) }
+
+fn word<Msg>(t: term.Term, f: Faces, mut v: ui.View<Msg>, said: str, x: f32, y: f32, w: f32, face: u8, c: ui.Color) {
+    // (room to spare: a page squeezes what doesn't fit)
+    let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(x, y - f.spare, w + t.cells.w * 2.0 + w * 0.02, t.cells.h + f.spare * 2.0), color: c, font: ui.Font.sized(f.size, face) })
+}
+
+/// The colours behind a row, side by side ones of a colour as one.
+fn shades<Msg>(t: term.Term, mut v: ui.View<Msg>, i: u64, base: vt.Rgb) {
+    let y = top_of(t, i)
+    let flip = t.t.modes().reverse_video
+    for s in row_of(t, i).bg_spans {
+        let c = match s.color { .Default => base, .Indexed(n) => t.t.palette_color(.Palette(n)), .Rgb { r, g, b } => vt.Rgb { r, g, b } }
+        if !flip && c != base { block(mut v, PAD_X + s.start_col.to_f32() * t.cells.w, y, (s.end_col - s.start_col).to_f32() * t.cells.w, t.cells.h, drawn(c)) }
+    }
+    for r in row_of(t, i).runs {
+        if !flip && !r.style.has_attr(vt.ATTR_REVERSE) { continue }
+        let (_, bg) = inks(t, r.style)
+        if bg != base || r.style.has_attr(vt.ATTR_REVERSE) { block(mut v, PAD_X + r.start_col.to_f32() * t.cells.w, y, (r.end_col - r.start_col).to_f32() * t.cells.w, t.cells.h, drawn(bg)) }
+    }
+}
+
+fn selected<Msg>(t: term.Term, mut v: ui.View<Msg>) {
+    let .Some(s) = t.t.selection() else { return }
+    let (a, b) = s.ordered()
+    let top = t.top()
+    let color = drawn(t.t.palette_color(.Foreground)).with_alpha(0.3)
+    for i in 0..rows(t) {
+        let row = top + i
+        if row < a.abs_row || row > b.abs_row { continue }
+        let from = if row == a.abs_row { a.col } else { 0 }
+        let to = if row == b.abs_row { b.col + 1 } else { t.t.cols() }
+        if to > from { block(mut v, PAD_X + from.to_f32() * t.cells.w, top_of(t, i), (to - from).to_f32() * t.cells.w, t.cells.h, color) }
+    }
+}
+
+/// How many cells the character there takes.
+fn wide_at(t: term.Term, row: u64, col: u64) -> u64 { if t.t.viewport_offset() == 0 && t.t.cell(row, col).width() is .Wide { 2 } else { 1 } }
+
+fn letters<Msg>(t: term.Term, f: Faces, mut v: ui.View<Msg>, i: u64, over: Option<(u64, u64)>, ground: ui.Color) {
+    let y = top_of(t, i)
+    let cw = t.cells.w
+    let how = t.t.width_method()
+    for r in row_of(t, i).runs {
+        let s = r.style
+        if s.has_attr(vt.ATTR_HIDDEN) { continue }
+        let (fg, _) = inks(t, s)
+        let color = drawn(fg).with_alpha(if s.has_attr(vt.ATTR_DIM) { 0.66 } else { 1.0 })
+        let (bold, slant) = (s.has_attr(vt.ATTR_BOLD), s.has_attr(vt.ATTR_ITALIC))
+        let face = if bold && slant { f.bold_italic } else if bold { f.bold } else if slant { f.italic } else { f.face }
+        let x = PAD_X + r.start_col.to_f32() * cw
+        let w = (r.end_col - r.start_col).to_f32() * cw
+        if !(s.underline() is .None) { under(t, f, mut v, s, x, y, w, color) }
+        if !r.pinned {
+            // (an indent is no letters)
+            let from: u64 = 0
+            while from < r.text.len && r.text.byte(from) == 32 { from += 1 }
+            if from < r.text.len { word(t, f, mut v, r.text[from..r.text.len], x + from.to_f32() * cw, y, w - from.to_f32() * cw, face, color) }
+        } else {
+            let b = std.bytes.of_str(r.text)
+            let (at, col, first, first_col) = (0u64, r.start_col, 0u64, r.start_col)
+            while at < b.len() {
+                let next = std.text.next_grapheme_bytes(b, at)
+                let (c, one) = ui.utf8_scalar(r.text, at, r.text.len)
+                let cells = std.num.max<u64>(ui.tokens.cluster_width_with(r.text, at, next, how), 1)
+                if plain(c) && at + one == next { at = next; col += 1; continue }
+                if first < at { word(t, f, mut v, r.text[first..at], PAD_X + first_col.to_f32() * cw, y, (col - first_col).to_f32() * cw, face, color) }
+                word(t, f, mut v, r.text[at..next], PAD_X + col.to_f32() * cw, y, cells.to_f32() * cw, if sign(c) { f.signs } else { face }, color)
+                at = next; col += cells; first = at; first_col = col
+            }
+            if first < at { word(t, f, mut v, r.text[first..at], PAD_X + first_col.to_f32() * cw, y, (col - first_col).to_f32() * cw, face, color) }
+        }
+        if over is .Some((row, col)) {
+            if row == i && col >= r.start_col && col < r.end_col { under_cursor(t, f, mut v, r, col, y, face, ground) }
+        }
+    }
+}
+
+/// The one letter the cursor is on.
+fn under_cursor<Msg>(t: term.Term, f: Faces, mut v: ui.View<Msg>, r: vt.CellRun, want: u64, y: f32, face: u8, ground: ui.Color) {
+    let b = std.bytes.of_str(r.text)
+    let (at, col) = (0u64, r.start_col)
+    let how = t.t.width_method()
+    while at < b.len() {
+        let next = std.text.next_grapheme_bytes(b, at)
+        let cells = std.num.max<u64>(ui.tokens.cluster_width_with(r.text, at, next, how), 1)
+        if want < col + cells {
+            let (c, _) = ui.utf8_scalar(r.text, at, r.text.len)
+            if c != 32 { word(t, f, mut v, r.text[at..next], PAD_X + col.to_f32() * t.cells.w, y, cells.to_f32() * t.cells.w, if sign(c) { f.signs } else { face }, ground) }
+            return
+        }
+        at = next; col += cells
+    }
+}
+
+fn under<Msg>(t: term.Term, f: Faces, mut v: ui.View<Msg>, s: vt.Style, x: f32, y: f32, w: f32, ink: ui.Color) {
+    let color = match s.underline_color() { .Default => ink, .Indexed(i) => drawn(t.t.palette_color(.Palette(i))), .Rgb { r, g, b } => ui.Color.srgb(r, g, b, 1.0) }
+    let at = y + std.f32.round(t.cells.h * 0.5 + f.size * 0.45)
+    if !(s.underline() is .Curly) || w > 1600.0 { block(mut v, x, at, w, 1.0, color); return }
+    // A wave six across and two high.
+    let k: f32 = 0.0
+    while k < w {
+        let n = (k.to_u64() % 6)
+        block(mut v, x + k, at + if n < 1 || n == 5 { 0.0 } else if n == 1 || n == 4 { 0.75 } else { 1.5 }, 1.0, 1.0, color)
+        k += 1.0
+    }
+}
+
+/// The window's event as the terminal takes it, and none for what no terminal has a use for.
+pub fn event(move ev: ui.InputEvent, now: u64 = 0, still: bool = true) -> Option<term.Event> {
+    let m = vt.KeyMods { shift: ev.mods.shift, alt: ev.mods.opt, ctrl: ev.mods.ctrl, super_key: ev.mods.cmd }
+    let ui.InputEvent { kind, x, y, .. } = move ev
+    let k: term.Kind = match move kind {
+        .Key { key, repeat } => { let .Some(key) = key_of(key) else { return .None }; .Key { key, repeat } }
+        .Text { text } => .Text { text: move text }
+        .Composing { text, .. } => .Composing { text: move text }
+        .Down { button, clicks } => .Down { button: match button { .Left => .Left, .Middle => .Middle, .Right => .Right }, clicks }
+        .Move => .Move
+        .Up { .. } => .Up
+        .Cancel => .Cancel
+        .Wheel { dy, precise, .. } => if precise || still { .Wheel { dy } } else { .Click { dy, now } }
+        .Focus => .Focus
+        .Blur => .Blur
+        _ => { return .None }
+    }
+    .Some(term.Event { kind: move k, x, y, mods: m })
+}
+
+pub fn key_of(key: ui.KeyIn) -> Option<vt.Key> {
+    match key {
+        .Tab => .Some(.Tab), .Enter => .Some(.Enter), .Escape => .Some(.Escape), .Backspace => .Some(.Backspace), .Space => .Some(.Char(32)), .Delete => .Some(.Delete)
+        .Home => .Some(.Home), .End => .Some(.End), .PageUp => .Some(.PageUp), .PageDown => .Some(.PageDown)
+        .Left => .Some(.Left), .Right => .Some(.Right), .Up => .Some(.Up), .Down => .Some(.Down)
+        .F { n } => .Some(.F(n))
+        .Char { ch } => if ch == 0xf727 { .Some(.Insert) } else if ch >= 0xf700 && ch < 0xf900 { .None } else { .Some(.Char(ch)) }
+        _ => .None
+    }
+}

@@ -1,0 +1,81 @@
+namespace daemon.mesh
+
+fn ours(n: i64) -> MeshTunnel { MeshTunnel { ours: true, serial: n } }
+fn theirs(n: i64) -> MeshTunnel { MeshTunnel { ours: false, serial: n } }
+
+test "frames are written as the Rust host writes them" {
+    assert frame_opened(theirs(3)) == "{\"op\":\"opened\",\"r\":3}"
+    assert frame_close(ours(4), "") == "{\"op\":\"close\",\"t\":4}"
+    assert frame_close(theirs(4), "it \"broke\"") == "{\"op\":\"close\",\"r\":4,\"error\":\"it \\\"broke\\\"\"}"
+    assert frame_data(ours(1), "{\"op\":\"ping\"}") == "{\"op\":\"data\",\"t\":1,\"msg\":{\"op\":\"ping\"}}"
+    let open = MeshOpen { to: .Some("b"), ttl: .Some(16), r#from: .Some("a"), signed: .Some("{\"to\":\"b\"}"), sig: .Some("c2ln") }
+    assert frame_open(ours(1), open) == "{\"op\":\"open\",\"t\":1,\"to\":\"b\",\"ttl\":16,\"from\":\"a\",\"signed\":\"{\\\"to\\\":\\\"b\\\"}\",\"sig\":\"c2ln\"}"
+    assert frame_records(["{}", "{}"]) == "{\"op\":\"mesh\",\"records\":[{},{}]}"
+}
+
+test "frames are read: t is the other end's, r one from here" {
+    let .Data { tunnel, msg } = MeshFrame.read(frame_data(ours(12), "{\"op\":\"x\",\"a\":[1, 2]}"), false) else { assert false; return }
+    assert tunnel == theirs(12) && msg == "{\"op\":\"x\",\"a\":[1, 2]}"
+    // (written another way: spaces, its fields in another order)
+    let .Data { tunnel, msg } = MeshFrame.read("{ \"msg\": {\"op\":\"y\"}, \"r\": 5, \"op\": \"data\" }", false) else { assert false; return }
+    assert tunnel == ours(5) && msg == "{\"op\":\"y\"}"
+    let .Close { tunnel, why } = MeshFrame.read(frame_close(theirs(4), "gone"), false) else { assert false; return }
+    assert tunnel == ours(4) && why == "gone"
+    let .Opened(tunnel) = MeshFrame.read("{\"op\":\"opened\",\"r\":3}", false) else { assert false; return }
+    assert tunnel == ours(3)
+    for no in ["", "[]", "{\"op\":\"ping\"}", "{\"op\":\"data\"}", "{\"op\":\"later\",\"t\":1}", "{\"op\":\"data\",\"t\":-1,\"msg\":{}}", "{\"op\":\"data\",\"t\":\"1\",\"msg\":{}}"] {
+        assert MeshFrame.read(no, false) is .Nothing
+    }
+}
+
+test "an open is passed on as it came" {
+    let line = "{\"op\":\"open\",\"t\":9,\"to\":\"c\",\"ttl\":15,\"from\":\"a\",\"sender\":{\"kind\":\"chat\",\"name\":\"N\"},\"signed\":\"{}\",\"sig\":\"cw==\"}"
+    let .Open { tunnel, open } = MeshFrame.read(line, false) else { assert false; return }
+    assert tunnel == theirs(9) && frame_open(ours(9), open) == line
+}
+
+test "a signed open is its opener's only" {
+    let (a, b) = (MeshKey.of([1u8; 32]) ?? MeshKey { seed: [], public: "" }, MeshKey.of([2u8; 32]) ?? MeshKey { seed: [], public: "" })
+    // (RFC 8032's first key: this is its public half)
+    let known = MeshKey.read("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60\n") ?? MeshKey { seed: [], public: "" }
+    assert known.public == "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
+    assert known.text() == "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+    let body = signed_body("b", "a", 1700000000, "n1", .Some(wire.Sender { kind: .Chat, name: .Some("N") }), MeshActs { acting: "ada-1", most: "host_read" })
+    assert signed_body("b", "a", 1, "n", .None, MeshActs {}) == "{\"to\":\"b\",\"from\":\"a\",\"time\":1,\"nonce\":\"n\"}"
+    assert body == "{\"to\":\"b\",\"from\":\"a\",\"time\":1700000000,\"nonce\":\"n1\",\"sender\":{\"kind\":\"chat\",\"name\":\"N\"},\"acting\":\"ada-1\",\"most\":\"host_read\"}"
+    let sig = a.sign(body)
+    assert signed_by(a.public, body, sig) && !signed_by(b.public, body, sig) && !signed_by(a.public, body.replace("ada", "eve"), sig)
+    assert !signed_by("", body, sig) && !signed_by(a.public, body, "nonsense")
+    let .Some(said) = SignedGiven.read(body) else { assert false; return }
+    assert said.to == "b" && said.from == "a" && said.time == .Some(1700000000) && said.nonce == "n1"
+    assert said.acting == "ada-1" && said.most == "host_read" && said.card.is_none()
+    let .Some(sender) = said.sender else { assert false; return }
+    assert sender.name == .Some("N")
+}
+
+test "a hello is cleaned" {
+    let c = std.json.Cursor.new("{\"id\":\"m1\",\"name\":\"\",\"key\":\"short\",\"addresses\":[\"8.8.8.8:1\",\"100.64.0.1:47000\"],\"parts\":true,\"dial\":true,\"x\":1}")
+    let .Some(h) = peer_hello(c, false) else { assert false; return }
+    assert h.write() == "{\"id\":\"m1\",\"name\":\"m1\",\"group\":\"\",\"host\":\"\",\"version\":0,\"addresses\":[\"100.64.0.1:47000\"],\"parts\":true}"
+    assert peer_hello(std.json.Cursor.new("{\"id\":\"../x\"}"), false).is_none()
+}
+
+test "a record is read and passed on the same" {
+    let line = "{\"id\":\"m1\",\"seq\":1766620800123456789,\"info\":{\"id\":\"m1\",\"name\":\"One\",\"group\":\"g\",\"host\":\"h\",\"version\":57,\"providers\":[{\"name\":\"p\",\"n\":1.50}],\"commit\":null,\"made\":null,\"heads\":[],\"deciders\":[]},\"links\":[\"m2\",\"m3\"]}"
+    let .Records(list) = MeshFrame.read(frame_records([line.clone(), "{\"id\":\"m2\"}", "7"]), false) else { assert false; return }
+    assert list.len() == 1
+    assert list[0].record.write() == line
+}
+
+test "a listing's told from what only looks like one" {
+    assert is_listing("{\"op\":\"sessions\",\"sessions\":[],\"server\":{}}")
+    assert is_listing("{\"op\":\"sessions\",\"server\":{},\"sessions\":[]}")
+    for no in ["{\"req\":1,\"op\":\"sessions\",\"sessions\":[]}", "{\"op\":\"sessions\",\"server\":{}}", "{\"op\":\"event\",\"sessions\":[]}", "{\"op\":\"sessions\",\"req\":2,\"sessions\":[]}", "[]"] {
+        assert !is_listing(no)
+    }
+}
+
+test "only what's a place goes to ssh" {
+    assert is_ssh_dest("me@host.local") && is_ssh_dest("[fe80::1%en0]")
+    for no in ["", "-oProxyCommand=x", "a b", "a;b", "a\nb"] { assert !is_ssh_dest(no) }
+}

@@ -1,0 +1,97 @@
+namespace client_tests
+
+/// A turn of every common kind of record, `n` in its ids.
+fn turn_of(n: u64) -> Vec<str> {
+    [
+        me("u${n}", "Question ${n}"), "{'type':'assistant','uuid':'t${n}','message':{'content':[{'type':'thinking','thinking':'Hm ${n}'}]}}"
+        reply("a${n}", "Looking ${n}"), call("c${n}", "k${n}"), call("d${n}", "j${n}", "Read"), result("r${n}", "j${n}", "two"), result("s${n}", "k${n}", "one é木")
+        "{'type':'system','subtype':'api_error','uuid':'e${n}','error':{'message':'busy'},'retryAttempt':1}"
+        reply("z${n}", "Done ${n}")
+    ]
+}
+
+fn turns_of(n: u64) -> Vec<str> { let out: Vec<str> = []; for i in 0..n { out.append_move(turn_of(i)) }; out }
+
+fn as_file(lines: Vec<str>) -> Vec<u8> { let all = ""; for l in lines { all.push(l.replace("'", "\"")); all.push("\n") }; std.bytes.of_str(all) }
+
+fn seen_of(t: client.Talk) -> str {
+    let out = std.text.Builder.new()
+    for p in t.pieces { out.push_str("${p.sort} ${p.text}\n") }
+    for c in t.calls { out.push_str("${c.name} ${c.state.running()} ${c.output}\n") }
+    out.finish()
+}
+
+test "a transcript cut into pages at any byte is the same chat" {
+    let file = as_file(turns_of(3))
+    let whole = client.Talk {}
+    whole.page(file.view_of())
+    whole.ready(false)
+    let want = seen_of(whole)
+    assert whole.pieces.len() > 15
+    for at in 0..file.len() + 1 {
+        let t = client.Talk {}
+        t.page(file.view_of()[0..at])
+        t.page(file.view_of()[at..file.len()])
+        t.ready(false)
+        if seen_of(t) != want { assert "cut at ${at}" == "" }
+    }
+    for by in [1u64, 2, 7, 61, 300] {
+        let t = client.Talk {}
+        let at: u64 = 0
+        while at < file.len() { let to = std.num.min<u64>(at + by, file.len()); t.page(file.view_of()[at..to]); at = to }
+        t.ready(false)
+        if seen_of(t) != want { assert "by ${by}" == "" }
+    }
+}
+
+test "what's heard while the transcript's read, and is in it too, is there once and in its place" {
+    let lines = turns_of(3)
+    let n = lines.len()
+    let whole = talk(lines, true)
+    whole.idle()
+    let want = seen_of(whole)
+    for m in 0..n + 1 {
+        for k in 0..m + 1 {
+            // (the page has the first m; heard from the k-th on, some of it before the page came)
+            let early = (k * 7 + m * 3) % (n - k + 1)
+            let t = client.Talk {}
+            for l in lines.slice(k, k + early) { t.live(l.replace("'", "\"")) }
+            let file = as_file(lines.slice(0, std.num.max<u64>(m, 0)))
+            t.page(file.view_of())
+            t.ready(true)
+            for l in lines.slice(k + early, n) { t.live(l.replace("'", "\"")) }
+            t.idle()
+            if seen_of(t) != want { assert "in the page ${m}, heard from ${k}, ${early} of it before:\n${seen_of(t)}" == want }
+        }
+    }
+}
+
+test "read from its end up in parts of any size, it's the same chat" {
+    let file = as_file(turns_of(4))
+    let whole = client.Talk {}
+    whole.page(file.view_of())
+    whole.ready(false)
+    let want = seen_pieces(whole)
+    for by in [90u64, 137, 400, 1000] {
+        let from = file.len() - by
+        let t = client.Talk { start: from, cut: true }
+        t.page(file.view_of()[from..file.len()])
+        t.ready(false)
+        let span: u64 = by
+        while t.start > 0 {
+            let at = if t.start > span { t.start - span } else { 0 }
+            let old = client.Talk { start: at, cut: at > 0 }
+            old.page(file.view_of()[at..t.start])
+            if old.cut || old.start == t.start { span *= 2; continue }
+            t.prepend(move old)
+        }
+        if seen_pieces(t) != want { assert "by ${by}:\n${seen_pieces(t)}" == want }
+    }
+}
+
+/// Each piece with what its call came to, whatever order the calls are held in.
+fn seen_pieces(t: client.Talk) -> str {
+    let out = std.text.Builder.new()
+    for p in t.pieces { out.push_str("${p.sort} ${p.text}"); if p.sort is .Call { let c = t.calls[p.n]; out.push_str(" ${c.name} ${c.state.running()} ${c.output}") }; out.push_str("\n") }
+    out.finish()
+}

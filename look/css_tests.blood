@@ -1,0 +1,80 @@
+namespace look_tests
+
+priv const SHEET: str = "/* a { color: red } */
+@define-color face #c0c0c0;
+@define-color hi shade(@face, 1.5);
+@define-color lo shade(@face, 0.667);
+@keyframes x { from { color: red } to { color: blue } }
+headerbar, .frame headerbar { background-color: #000080; background-image: linear-gradient(to right, #000080, #1084d0); color: #fff; border: none }
+headerbar button { border: 1px solid; border-color: @hi black black @hi; box-shadow: inset -1px -1px @lo; border-radius: 4px; color: @nobody; }
+headerbar button:not(.flat):checked { border-color: black @hi @hi black; border-top-left-radius: 0 }
+.bar > button:hover { background: none; opacity: 0.5 }
+.bar button.art { background-image: -gtk-scaled(url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAeCAYAAAA=\"), url(\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAA8CAYAAAA=\")), none; background-size: calc(100% - 40px) 100%, 20px auto; background-position: right center, 20px top }
+.glow { background: radial-gradient(circle at 25% 75%, alpha(white, 0.5) 10%, red, rgba(0, 0, 255, 0.5)) }
+a::before, b[c] { color: red }
+.after { color: hsl(1, 2%, 3%); color: #0f08 }"
+
+priv fn sheet() -> look.Css { let c = look.Css {}; c.read(SHEET); c }
+
+test "names, shades and what weighs more" {
+    let c = sheet()
+    assert c.named("hi") == .Some(look.Tint { r: 255, g: 255, b: 255 })
+    assert c.named("lo") == .Some(look.Tint { r: 128, g: 128, b: 128 })
+    let bar = c.dress("window box.frame headerbar")
+    assert bar.edge == .Some(0.0)
+    assert bar.ink == .Some(look.Tint { r: 255, g: 255, b: 255 })
+    assert (bar.layers ?? []).len() == 1
+    let b = c.dress("window box.frame headerbar button.toggle")
+    // (a colour nobody named is passed over alone)
+    assert b.ink is .None && b.edge == .Some(1.0) && b.corners == .Some([4.0, 4.0, 4.0, 4.0])
+    assert b.sides == .Some([look.Tint { r: 255, g: 255, b: 255 }, look.Tint {}, look.Tint {}, look.Tint { r: 255, g: 255, b: 255 }])
+    let on = c.dress("window box.frame headerbar button.toggle:checked")
+    assert on.corners == .Some([0.0, 4.0, 4.0, 4.0])
+    assert on.sides == .Some([look.Tint {}, look.Tint { r: 255, g: 255, b: 255 }, look.Tint { r: 255, g: 255, b: 255 }, look.Tint {}])
+    assert c.dress("window box.frame headerbar button.flat:checked").corners == .Some([4.0, 4.0, 4.0, 4.0])
+    assert !c.dress("window entry").any()
+}
+
+test "a child is under its parent, a state its own" {
+    let c = sheet()
+    assert c.dress("box.bar button:hover").opacity == .Some(0.5)
+    assert c.dress("box.bar button:hover").layers is .Some(_)
+    assert !c.dress("box.bar box button:hover").any()
+    assert !c.dress("box.bar button").any()
+    assert !c.dress("a").any() && c.dress("box.after").ink == .Some(look.Tint { g: 255, a: 136 })
+}
+
+test "pictures, their sizes and places" {
+    let c = sheet()
+    let d = c.dress("box.bar box button.art")
+    let l = d.layers ?? []
+    assert l.len() == 1 && c.pictures.len() == 1
+    if l[0] is .Picture { w, h, .. } { assert w == 20.0 && h == 30.0 } else { assert false }
+    assert d.sizes == [(look.Span.Part { of: 1.0, less: 40.0 }, look.Span.Part { of: 1.0, less: 0.0 }), (look.Span.Pt(20.0), look.Span.Auto)]
+    assert d.places == [(look.Place.End(0.0), look.Place.Middle), (look.Place.Start(20.0), look.Place.Start(0.0))]
+}
+
+test "a gradient's stops" {
+    let l = sheet().dress("box.glow").layers ?? []
+    assert l.len() == 1
+    if l[0] is .Radial { x, y, stops, .. } {
+        assert x == 0.25 && y == 0.75 && stops.len() == 3
+        assert std.f32.abs(stops[1].at - 0.55) < 0.001 && stops[0].c.a == 128 && stops[2].c == look.Tint { r: 0, g: 0, b: 255, a: 128 }
+    } else { assert false }
+}
+
+test "a skin: parts, corners, buttons" {
+    let c = look.Colors.light()
+    let (none, _) = look.Skin.of(c, "", "")
+    assert !none.on
+    let json = "{\"shapes\": {\"control\": 0, \"card\": 3}, \"scrollbars\": \"classic\", \"gutters\": false, \"buttons\": {\"send\": {\"fill\": \"#ff0000\"}}, \"avatars\": {\"colors\": [\"#112233\", \"#445566\"]}, \"working\": {\"picture\": \"a.png\", \"motion\": \"spin pulse\"}}"
+    let css = "headerbar { background: @accent_bg_color } headerbar button { background: linear-gradient(red, blue 20%, red) } headerbar button:hover { opacity: 0.5 } .chat-row:selected { background-image: linear-gradient(red, blue) }"
+    let (s, art) = look.Skin.of(c, css, json)
+    let l = look.Look { skin: move s, ..look.Look.of(false) }
+    assert l.skin.on && l.skin.apart && l.skin.classic && l.skin.flush && l.skin.spins && l.skin.pulses && l.skin.faces.len() == 2
+    assert l.control() == 0.0 && l.card() == 3.0 && l.skin.composer < 0.0
+    assert art.paints.len() == 1 && art.files.len() == 0
+    assert l.worn(.Bubble) is .None && l.worn(.Row) is .None && l.worn(.RowOn) is .Some(_)
+    if l.worn(.HeadButton) is .Some(w) { assert w.over is .Some(_) && w.down is .None } else { assert false }
+    if l.skin.send is .Some(p) { assert p.over == p.fill } else { assert false }
+}

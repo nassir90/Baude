@@ -1,0 +1,242 @@
+/// The Kubernetes view's pages, as Freelens' sidebar has them: each kind kubectl lists, its columns, and the kinds of
+/// custom resources known by name. Any other's page is made from its definition.
+namespace daemon.machine
+
+/// A definition's printer column: its type ("string" where it says none) and the JSONPath its cells read. One whose
+/// priority is above 0 isn't shown.
+pub struct Printer { name: str, path: str, kind: str = "string", priority: f64 = 0.0 }
+
+pub struct KubePage {
+    pub title: str
+    pub resource: str
+    pub namespaced: bool = true
+    pub columns: Vec<KubeColumn> = []
+    /// What the cluster calls it where it serves it, "" for a page of the view's own.
+    pub api: str = ""
+    /// Where its objects come from: "kubectl", "secrets" and "helm" (listed in their own ways), "summary" (Home).
+    pub source: str = "kubectl"
+    pub crd: str = ""
+    pub printer: Vec<Printer> = []
+    pub known: bool = false
+}
+
+/// As the wire has it; `served` whether this cluster has the kind.
+pub fn KubePage.json(p: KubePage, served: bool) -> str {
+    let f = daemon.Fields.new()
+    f.text("title", p.title)
+    f.text("resource", p.resource)
+    f.opt_text("crd", some_or_none(p.crd))
+    f.flag("namespaced", p.namespaced)
+    f.flag("served", served)
+    f.flag("optional", p.known)
+    f.text("source", p.source)
+    f.finish()
+}
+
+/// A kind in namespaces: its name, its namespace and `more`, then its age.
+fn spaced(title: str, resource: str, api: str, more: Vec<KubeColumn>) -> KubePage {
+    let columns: Vec<KubeColumn> = [name_col(), space_col()]
+    for c in more { columns.push(c.clone()) }
+    columns.push(born_col())
+    KubePage { title: title.clone(), resource: resource.clone(), api: if api == "" { resource.clone() } else { "$resource.$api" }, columns }
+}
+
+/// A kind of the whole cluster's: its name and `more`, then its age.
+fn whole_cluster(title: str, resource: str, api: str, more: Vec<KubeColumn>) -> KubePage {
+    let columns: Vec<KubeColumn> = [name_col()]
+    for c in more { columns.push(c.clone()) }
+    columns.push(born_col())
+    KubePage { title: title.clone(), resource: resource.clone(), namespaced: false, api: if api == "" { resource.clone() } else { "$resource.$api" }, columns }
+}
+
+/// A page whose last column comes after its age.
+fn KubePage.then(move p: KubePage, c: KubeColumn) -> KubePage { let q = p; q.columns.push(c.clone()); q }
+
+fn custom(title: str, crd: str, namespaced: bool, printer: Vec<Printer>, known: bool = true) -> KubePage {
+    KubePage { title: title.clone(), resource: crd.clone(), namespaced, api: crd.clone(), crd: crd.clone(), columns: printer_columns(namespaced, printer), printer: printer.clone(), known }
+}
+
+fn prints(name: str, path: str) -> Printer { Printer { name: name.clone(), path: path.clone() } }
+fn prints_number(name: str, path: str) -> Printer { Printer { name: name.clone(), path: path.clone(), kind: "integer" } }
+fn prints_condition(kind: str) -> Printer { Printer { name: kind.clone(), path: ".status.conditions[?(@.type==\"$kind\")].status" } }
+fn prints_age() -> Printer { Printer { name: "Age", path: ".$BORN", kind: "date" } }
+
+/// Each category of the sidebar: its title, its icon and its pages.
+pub fn kube_sections() -> Vec<(str, str, Vec<KubePage>)> {
+    let phase = said_col("Status", "status.phase", "status")
+    let used: Vec<KubeColumn> = [num_col("Desired", "spec.replicas"), num_col("Current", "status.replicas"), num_col("Ready", "status.readyReplicas")]
+    let bindings = own_col("Bindings", "subjects")
+    let hooks = own_col("Webhooks", "webhooks")
+    let auth: Vec<Printer> = [prints("PodIdentity", ".spec.podIdentity.provider"), prints("Secret", ".spec.secretTargetRef[*].name"), prints("Env", ".spec.env[*].name"), prints("VaultAddress", ".spec.hashiCorpVault.address")]
+    let scaled: Vec<Printer> = [prints_number("Min", ".spec.minReplicaCount"), prints_number("Max", ".spec.maxReplicaCount"), prints("Triggers", ".spec.triggers[*].type"), prints("Authentication", ".spec.triggers[*].authenticationRef.name"), prints_condition("Ready"), prints_condition("Active")]
+    let objects: Vec<Printer> = [prints("ScaleTargetKind", ".status.scaleTargetKind"), prints("ScaleTargetName", ".spec.scaleTargetRef.name")]
+    for p in scaled { objects.push(p.clone()) }
+    for p in [prints_condition("Fallback"), prints_condition("Paused"), prints_age()] { objects.push(p.clone()) }
+    for p in [prints_condition("Paused"), prints_age()] { scaled.push(p.clone()) }
+    [
+        ("Home", "baude-kube-home-symbolic", [KubePage { title: "Home", resource: "home", api: "home", source: "summary" }]),
+        ("Nodes", "baude-kube-nodes-symbolic", [
+            whole_cluster("Nodes", "nodes", "", [own_col("CPU", "node cpu"), own_col("Memory", "node memory"), own_col("Roles", "roles"), said_col("Version", "status.nodeInfo.kubeletVersion"), own_col("Internal IP", "node ip")]).then(own_col("Conditions", "node ready", "status")),
+        ]),
+        ("Workloads", "baude-kube-workloads-symbolic", [
+            spaced("Pods", "pods", "", [own_col("Containers", "containers", "containers"), own_col("CPU", "pod cpu"), own_col("Memory", "pod memory"), own_col("Restarts", "restarts"), own_col("Controlled By", "owner", "owner"), said_col("Node", "spec.nodeName")]).then(own_col("Status", "pod status", "status")),
+            spaced("Deployments", "deployments", "apps", [own_col("Ready", "ready"), num_col("Desired", "spec.replicas"), num_col("Updated", "status.updatedReplicas"), num_col("Available", "status.availableReplicas")]).then(own_col("Conditions", "conditions", "status")),
+            spaced("DaemonSets", "daemonsets", "apps", [num_col("Desired", "status.desiredNumberScheduled"), num_col("Current", "status.currentNumberScheduled"), num_col("Ready", "status.numberReady"), num_col("Updated", "status.updatedNumberScheduled"), num_col("Available", "status.numberAvailable"), own_col("Node Selector", "selector")]),
+            spaced("StatefulSets", "statefulsets", "apps", [own_col("Ready", "ready"), num_col("Desired", "spec.replicas")]),
+            spaced("ReplicaSets", "replicasets", "apps", used),
+            spaced("Replication Controllers", "replicationcontrollers", "", used),
+            spaced("Jobs", "jobs", "batch", [own_col("Status", "job status", "status"), num_col("Succeeded", "status.succeeded"), num_col("Completions", "spec.completions"), num_col("Parallelism", "spec.parallelism"), own_col("Duration", "duration")]),
+            spaced("CronJobs", "cronjobs", "batch", [said_col("Schedule", "spec.schedule"), said_col("Timezone", "spec.timeZone"), own_col("Suspended", "suspended"), own_col("Active", "active"), age_col("Last schedule", "status.lastScheduleTime")]),
+            custom("Rollouts", "rollouts.argoproj.io", true, [prints_number("Desired", ".spec.replicas"), prints_number("Current", ".status.replicas"), prints_number("Up-to-date", ".status.updatedReplicas"), prints_number("Available", ".status.availableReplicas"), prints_age()]),
+        ]),
+        ("Config", "baude-kube-config-symbolic", [
+            spaced("ConfigMaps", "configmaps", "", [own_col("Keys", "data keys")]),
+            secrets_page(),
+            spaced("Resource Quotas", "resourcequotas", "", []),
+            spaced("Limit Ranges", "limitranges", "", []),
+            spaced("Horizontal Pod Autoscalers", "horizontalpodautoscalers", "autoscaling", [num_col("Min Pods", "spec.minReplicas"), num_col("Max Pods", "spec.maxReplicas"), num_col("Replicas", "status.currentReplicas")]),
+            spaced("Vertical Pod Autoscalers", "verticalpodautoscalers", "autoscaling.k8s.io", []),
+            spaced("Pod Disruption Budgets", "poddisruptionbudgets", "policy", [said_col("Min Available", "spec.minAvailable"), said_col("Max Unavailable", "spec.maxUnavailable"), num_col("Current Healthy", "status.currentHealthy"), num_col("Desired Healthy", "status.desiredHealthy")]),
+            whole_cluster("Priority Classes", "priorityclasses", "scheduling.k8s.io", [num_col("Value", "value"), own_col("Global Default", "global default")]),
+            whole_cluster("Runtime Classes", "runtimeclasses", "node.k8s.io", [said_col("Handler", "handler")]),
+            spaced("Leases", "leases", "coordination.k8s.io", [said_col("Holder", "spec.holderIdentity")]),
+            whole_cluster("Mutating Webhook Configurations", "mutatingwebhookconfigurations", "admissionregistration.k8s.io", [hooks.clone()]),
+            whole_cluster("Validating Webhook Configurations", "validatingwebhookconfigurations", "admissionregistration.k8s.io", [hooks]),
+            whole_cluster("Validating Admission Policies", "validatingadmissionpolicies", "admissionregistration.k8s.io", []),
+            whole_cluster("Validating Admission Policy Bindings", "validatingadmissionpolicybindings", "admissionregistration.k8s.io", []),
+        ]),
+        ("KEDA", "baude-kube-scaling-symbolic", [
+            custom("Scaled Objects", "scaledobjects.keda.sh", true, objects),
+            custom("Scaled Jobs", "scaledjobs.keda.sh", true, scaled),
+            custom("Trigger Authentications", "triggerauthentications.keda.sh", true, auth),
+            custom("Cluster Trigger Authentications", "clustertriggerauthentications.keda.sh", false, auth),
+        ]),
+        ("Network", "baude-kube-network-symbolic", [
+            spaced("Services", "services", "", [said_col("Type", "spec.type"), said_col("Cluster IP", "spec.clusterIP"), own_col("External IP", "load balancer"), own_col("Ports", "ports")]).then(own_col("Status", "service status", "status")),
+            spaced("Endpoints", "endpoints", "", [own_col("Endpoints", "endpoints")]),
+            spaced("Endpoint Slices", "endpointslices", "discovery.k8s.io", [said_col("Address Type", "addressType"), own_col("Ports", "slice ports"), own_col("Endpoints", "slice endpoints")]),
+            spaced("Ingresses", "ingresses", "networking.k8s.io", [own_col("LoadBalancers", "load balancer"), own_col("Rules", "rules")]),
+            whole_cluster("Ingress Classes", "ingressclasses", "networking.k8s.io", [said_col("Controller", "spec.controller")]),
+            spaced("Network Policies", "networkpolicies", "networking.k8s.io", [own_col("Policy Types", "policy types")]),
+            custom("HTTP Routes", "httproutes.gateway.networking.k8s.io", true, [prints("Hostnames", ".spec.hostnames"), prints_age()]),
+            custom("Ingress Routes", "ingressroutes.traefik.io", true, [prints("Entry Points", ".spec.entryPoints"), prints("Match", ".spec.routes[*].match"), prints("Services", ".spec.routes[*].services[*].name")]),
+            custom("Virtual Services", "virtualservices.networking.istio.io", true, [prints("Gateways", ".spec.gateways"), prints("Hosts", ".spec.hosts"), prints_age()]),
+        ]),
+        ("Storage", "baude-kube-storage-symbolic", [
+            spaced("Persistent Volume Claims", "persistentvolumeclaims", "", [said_col("Storage class", "spec.storageClassName"), own_col("Size", "claim size")]).then(phase),
+            whole_cluster("Persistent Volumes", "persistentvolumes", "", [said_col("Storage Class", "spec.storageClassName"), own_col("Capacity", "capacity"), own_col("Claim", "claim")]).then(phase),
+            whole_cluster("Storage Classes", "storageclasses", "storage.k8s.io", [said_col("Provisioner", "provisioner"), said_col("Reclaim Policy", "reclaimPolicy"), own_col("Default", "default class")]),
+        ]),
+        ("Namespaces", "baude-kube-namespaces-symbolic", [whole_cluster("Namespaces", "namespaces", "", [own_col("Labels", "labels")]).then(phase)]),
+        ("Events", "baude-kube-events-symbolic", [KubePage { title: "Events", resource: "events", api: "events", columns: [
+            said_col("Type", "type", "status"), said_col("Message", "message"), space_col(), own_col("Involved Object", "involved"), own_col("Source", "source"), num_col("Count", "count"), born_col(), own_col("Last Seen", "last seen", "age"),
+        ] }]),
+        ("Helm", "baude-kube-helm-symbolic", [KubePage { title: "Releases", resource: "releases", api: "releases", source: "helm", columns: [
+            name_col(), space_col(), said_col("Chart", "chart"), own_col("Revision", "revision"), said_col("App Version", "app_version"), said_col("Status", "status", "status"), own_col("Updated", "updated"),
+        ] }]),
+        ("User Management", "baude-kube-users-symbolic", [
+            spaced("Service Accounts", "serviceaccounts", "", []),
+            whole_cluster("Cluster Roles", "clusterroles", "rbac.authorization.k8s.io", []),
+            spaced("Roles", "roles", "rbac.authorization.k8s.io", []),
+            whole_cluster("Cluster Role Bindings", "clusterrolebindings", "rbac.authorization.k8s.io", [bindings.clone()]),
+            spaced("Role Bindings", "rolebindings", "rbac.authorization.k8s.io", [bindings]),
+        ]),
+        ("Certificates", "baude-kube-certificates-symbolic", [
+            custom("Certificates", "certificates.cert-manager.io", true, [prints_condition("Ready"), prints("Secret", ".spec.secretName"), prints_age()]),
+            custom("Issuers", "issuers.cert-manager.io", true, [prints_condition("Ready"), prints_age()]),
+            custom("Cluster Issuers", "clusterissuers.cert-manager.io", false, [prints_condition("Ready"), prints_age()]),
+        ]),
+        ("Monitoring", "baude-kube-monitoring-symbolic", [
+            custom("Service Monitors", "servicemonitors.monitoring.coreos.com", true, [prints("Ports", ".spec.endpoints[*].port"), prints("Job Label", ".spec.jobLabel")]),
+            custom("Pod Monitors", "podmonitors.monitoring.coreos.com", true, [prints("Ports", ".spec.podMetricsEndpoints[*].port"), prints("Job Label", ".spec.jobLabel")]),
+            custom("Prometheus Rules", "prometheusrules.monitoring.coreos.com", true, [prints("Groups", ".spec.groups[*].name")]),
+        ]),
+        ("Custom Resources", "baude-kube-crds-symbolic", [KubePage { title: "Definitions", resource: "customresourcedefinitions", namespaced: false, api: "customresourcedefinitions.apiextensions.k8s.io", columns: [
+            said_col("Resource", "spec.names.kind", "name"), said_col("Group", "spec.group"), own_col("Version", "stored version"), said_col("Scope", "spec.scope"), born_col(),
+        ] }]),
+    ]
+}
+
+/// Secrets, listed without their values.
+fn secrets_page() -> KubePage {
+    let p = spaced("Secrets", "secrets", "", [own_col("Keys", "secret keys"), said_col("Type", "type")])
+    p.source = "secrets"
+    p
+}
+
+pub fn kube_page_of(resource: str) -> Option<KubePage> {
+    for s in kube_sections() { for p in s.2 { if p.resource == resource { return .Some(p.clone()) } } }
+    .None
+}
+
+/// A definition's printer columns for a version; else its storage version's, if it's served.
+fn printers_of(crd: str, version: str) -> Vec<Printer> {
+    let served = [v.clone() for v in items_of(within(crd, "spec.versions")) if !has_field(v, "served") || is_said(member(v, "served"))]
+    let chosen: str = ""
+    for v in served { if chosen == "" && version != "" && text_in(v, "name") == version { chosen = v.clone() } }
+    for v in served { if chosen == "" && is_said(member(v, "storage")) { chosen = v.clone() } }
+    if chosen == "" && served.len() > 0 { chosen = served[0].clone() }
+    let all = member(chosen, "additionalPrinterColumns")
+    if all == "" { all = within(crd, "spec.additionalPrinterColumns") }
+    [Printer {
+        name: said_true(member(p, "name")), path: said_true(member(p, "jsonPath")), kind: some_words(some_or_none(said_true(member(p, "type"))), "string"), priority: number_in(member(p, "priority")),
+    } for p in items_of(all)]
+}
+
+/// The page of a custom resource's objects, from its definition.
+pub fn custom_page(crd: str) -> KubePage {
+    let kind = said_true(within(crd, "spec.names.kind"))
+    let plural = within(crd, "spec.names.plural")
+    custom(if kind == "" { said_or(plural, "?") } else { kind }, "${or_none_said(plural)}.${said_raw(within(crd, "spec.group"))}", said_raw(within(crd, "spec.scope")) == "Namespaced", printers_of(crd, ""), false)
+}
+
+/// A custom resource's columns, as kubectl prints them by default: its name, its printer columns, its age.
+pub fn printer_columns(namespaced: bool, printer: Vec<Printer>) -> Vec<KubeColumn> {
+    let columns = if namespaced { [name_col(), space_col()] } else { [name_col()] }
+    for p in printer {
+        let path = tidied(p.path)
+        if p.priority > 0.0 || path == ".metadata.name" || path == ".metadata.namespace" { continue }
+        if path != ".$BORN" { columns.push(printer_column(p)); continue }
+        if !columns.any(is_born) { columns.push(born_col()) }
+    }
+    if !columns.any(is_born) { columns.push(born_col()) }
+    columns
+}
+
+fn printer_column(p: Printer) -> KubeColumn {
+    let path = tidied(p.path)
+    let condition = condition_in(path)
+    let status = condition != "" || (p.kind == "string" && one_of(std.text.lower(p.name), ["status", "phase", "state", "health"]))
+    KubeColumn {
+        title: column_title(if p.name == "" { path } else { p.name }), kind: if status { "status" } else if p.kind == "date" { "age" } else { "" },
+        reads: .Printer { steps: jsonpath(path), kind: p.kind.clone() }, tone: if condition == "" { "" } else { condition_kind(condition) },
+    }
+}
+
+/// The condition whose status a path reads (.status.conditions[?(@.type=="Ready")].status), "" for none.
+fn condition_in(path: str) -> str {
+    let steps = jsonpath(path) ?? []
+    if steps.len() != 4 || !path.starts_with(".status.conditions[?") { return "" }
+    if steps[2] is .Filter { path: sub, op, with } && steps[3] is .Key { name } {
+        if name == "status" && op == "==" && with.starts_with("\"") && sub.len() == 1 && sub[0] is .Key { name: of } && of == "type" { return said_raw(with) }
+    }
+    ""
+}
+
+/// A printer column's name in the view's words: ScaleTargetKind is Scale Target Kind, READY is Ready.
+fn column_title(name: str) -> str {
+    let t = if name == std.text.upper(name) && name != std.text.lower(name) && name.char_count() > 3 { daemon.capitalize(std.text.lower(name)) } else { name.clone() }
+    let out: str = ""
+    for i in 0..t.len {
+        if i > 0 {
+            let before = t.byte(i - 1)
+            let capital = is_capital(t.byte(i))
+            if capital && (is_small(before) || std.text.is_ascii_digit(before) || (is_capital(before) && i + 1 < t.len && is_small(t.byte(i + 1)))) { out.push(" ") }
+        }
+        out.push_byte(t.byte(i))
+    }
+    out
+}
+
+fn is_capital(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+fn is_small(b: u8) -> bool { b >= 'a' && b <= 'z' }

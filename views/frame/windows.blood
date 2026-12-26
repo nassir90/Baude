@@ -1,0 +1,96 @@
+/// The app's windows. `s.windows` is what there is: the shell opens one for each and says when the person closes one.
+namespace views
+
+/// Another window showing `page`; its number. The shell opens it beside the one it came from.
+pub fn Model.open_window(mut s: Model, page: Page) -> u32 {
+    let n = FIRST
+    for w in s.windows { n = std.num.max<u32>(n, w.id) }
+    s.add_window(n + 1)
+    s.show(At { window: n + 1 }, page)
+    n + 1
+}
+
+/// One that's that page alone, or the one there is on it. Returns its number.
+pub fn Model.open_alone(mut s: Model, page: Page) -> u32 {
+    for w in s.windows { if w.only && w.page_at(1).same(page) { return w.id } }
+    let n = FIRST
+    for w in s.windows { n = std.num.max<u32>(n, w.id) }
+    s.add_window(n + 1)
+    let i = s.windows.len() - 1
+    let before = s.sight(i)
+    s.windows[i].as_alone(page)
+    s.seen_after(i, before)
+    n + 1
+}
+
+/// One with that number, on a new session. Nothing if it's there.
+pub fn Model.add_window(mut s: Model, n: u32) {
+    if s.windows.any(|w| w.id == n) { return }
+    s.windows.push(views.frame.Window.new(n))
+    s.seats.push(Seat { at: At { window: n } })
+    s.seats.push(Seat { at: At { window: n, pane: 1 } })
+    s.seen_after(s.windows.len() - 1, [])
+}
+
+/// It's closed, whoever closed it. The last one stays. A view that was moved out to it is back over its own window; one moved out of
+/// it goes with it.
+pub fn Model.close_window(mut s: Model, n: u32) -> bool {
+    for x in views.resources.out_of(s, n) { let _ = end_window(mut s, x) }
+    views.resources.put_back(mut s, n)
+    end_window(mut s, n)
+}
+
+priv fn end_window(mut s: Model, n: u32) -> bool {
+    let .Some(i) = s.windows.find_index(|w| w.id == n) else { return false }
+    if s.windows.len() == 1 { return false }
+    for x in s.sight(i) { tell_shown(mut s, At { window: n, pane: x.0 }, x.1, false) }
+    let _ = s.windows.try_remove(i)
+    s.seats.retain(|x| x.at.window != n)
+    s.touch(.Frame)
+    true
+}
+
+/// What the Mac calls it: in the Window menu, Mission Control and the Dock's menu.
+pub fn Model.window_title(s: Model, n: u32) -> str {
+    let i = s.window(At { window: n })
+    if s.record { return views.record.name(s) }
+    let page = s.windows[i].page_at(s.windows[i].now())
+    // (a chat's area names the tab it's in by "Chat")
+    if page.area is .Chat && page.id != "" { let name = s.app.chat_name(page.host, page.id); if name != "" { return name } }
+    let t = title_of(s, page)
+    if t.text == "" { "Baude" } else { t.text.clone() }
+}
+
+/// The chat a window shows, by its id: for the tests, a title may be cut.
+pub fn Model.open_chat(s: Model, n: u32) -> str {
+    let i = s.window(At { window: n })
+    let page = s.windows[i].page_at(s.windows[i].now())
+    if page.area is .Chat { page.id.clone() } else { "" }
+}
+
+/// The window the person's in, or was last.
+pub fn Model.front_window(s: Model) -> u32 { if s.windows.any(|w| w.id == s.last) { s.last } else { s.windows[0].id } }
+
+/// The window a chat asked for from outside the app is shown in: `n`, or one that shows chats if it doesn't.
+fn Model.window_for(mut s: Model, n: u32) -> u32 {
+    if !s.windows[s.window(At { window: n })].only { return n }
+    if s.windows.find_index(|w| !w.only) is .Some(i) { s.windows[i].id } else { s.open_window(Page { area: .Chat }) }
+}
+
+/// Shows what a notification was about, in the window that came to the front (0: whichever's first): a chat, or `area: "inbox"` one of the Inbox's.
+pub fn Model.open_from(mut s: Model, n: u32, area: str, host: str, id: str) {
+    let at = At { window: s.window_for(if n != 0 { n } else { s.windows[0].id }) }
+    if area == "inbox" { s.show(at, Page { area: .Inbox, host: host.clone(), id: id.clone() }); return }
+    // (Record reads a chat in a tab of its own, and Meta's is beside the notes)
+    if s.record { if id == s.app.meta.chat { s.show_side(at, Page.of(.Meta)) } else { views.record.read_chat(mut s, at, host, id) }; return }
+    s.show(at, Page { area: .Chat, host: host.clone(), id: id.clone() })
+}
+
+/// A chat of this computer's host picked in the menu bar: shown in the window that was in front last, which comes forward.
+pub fn Model.show_picked(mut s: Model, id: str) {
+    if id == "" { return }
+    let n = s.window_for(s.front_window())
+    s.show(At { window: n }, Page.chat(client.HERE, id))
+    s.app.out.push(client.Out { kind: .Window, data: "{\"window\":$n}" })
+}
+

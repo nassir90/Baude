@@ -1,0 +1,88 @@
+/// The menu bar. Its keys are the window's own, so choosing one and pressing its keys are the same thing.
+namespace desktop
+
+priv fn row(title: str, key: str) -> str { "{\"title\":${client.quoted(title)},\"key\":\"${key}\"}" }
+/// One of the Mac's own.
+priv fn mac(title: str, act: str, key: str = "") -> str { "{\"title\":${client.quoted(title)},\"act\":\"${act}\",\"key\":\"${key}\"}" }
+
+priv fn menu(title: str, id: str, items: [str]) -> str {
+    let out = "{\"title\":${client.quoted(title)},\"id\":\"${id}\",\"items\":["
+    for i in 0..items.len { if i > 0 { out.push(",") }; out.push(items[i]) }
+    out.push("]}")
+    out
+}
+
+const LINE: str = "{}"
+
+/// Multiplex has only terminals: what's in them has the rest of the keys.
+priv fn terminal_menus(app: str) -> str {
+    let all = [
+        menu(app, "app", [
+            mac("About ${app}", "about"), LINE, mac("Services", "services"), LINE
+            mac("Hide ${app}", "hide", "cmd+h"), mac("Hide Others", "others", "cmd+opt+h"), mac("Show All", "unhide"), LINE, mac("Quit ${app}", "quit", "cmd+q")
+        ])
+        menu(words.lookup.file(), "file", [row(words.browser.new_tab(), "cmd+t"), LINE, row(words.common.close(), "cmd+w")])
+        menu(words.bot_memory.edit(), "edit", [mac(words.common.copy(), "copy", "cmd+c"), mac("Paste", "paste", "cmd+v")])
+        menu(words.common.view(), "view", [mac("Enter Full Screen", "full", "cmd+ctrl+f")])
+        menu("Window", "window", [mac("Minimise", "small", "cmd+m"), mac("Zoom", "zoom"), LINE, mac("Bring All to Front", "front")])
+    ]
+    let out = "["
+    for i in 0..all.len { if i > 0 { out.push(",") }; out.push(all[i]) }
+    out.push("]")
+    out
+}
+
+priv fn menus(app: str) -> str {
+    if app == "Multiplex" { return terminal_menus(app) }
+    if app == "Emission" { return bar(own_menus().view_of()) }
+    let all = [
+        menu(app, "app", [
+            mac("About ${app}", "about"), LINE, row("${words.window.settings_title()}…", "cmd+,"), LINE, mac("Services", "services"), LINE
+            mac("Hide ${app}", "hide", "cmd+h"), mac("Hide Others", "others", "cmd+opt+h"), mac("Show All", "unhide"), LINE, mac("Quit ${app}", "quit", "cmd+q")
+        ])
+        menu(words.lookup.file(), "file", [
+            if app == "Record" { row("New Notebook", "cmd+n") } else { "${row(words.asks.new_session(), "ctrl+n")},${row("New Window", "cmd+n")}" }, LINE, row(words.common.close(), "cmd+w")
+        ])
+        menu(words.bot_memory.edit(), "edit", [
+            mac(words.common.undo(), "undo", "cmd+z"), mac(words.common.redo(), "redo", "cmd+shift+z"), LINE, mac(words.sidebar.cut(), "cut", "cmd+x")
+            mac(words.common.copy(), "copy", "cmd+c"), mac("Paste", "paste", "cmd+v"), mac(words.common.select_all(), "all", "cmd+a"), LINE
+            row("${words.code_view.find()}…", "cmd+f"), row("${words.transcript_search.title()}…", "cmd+shift+f")
+        ])
+        menu(words.common.view(), "view", [
+            row("${words.lookup.commands()}…", "cmd+k"), LINE, row("Zoom In", "cmd+plus"), row("Zoom Out", "cmd+-"), row("Actual Size", "cmd+0"), LINE
+            row(words.browser.back(), "cmd+["), row(words.browser.forward(), "cmd+]"), LINE, mac("Enter Full Screen", "full", "cmd+ctrl+f")
+        ])
+        menu("Window", "window", [mac("Minimise", "small", "cmd+m"), mac("Zoom", "zoom"), LINE, mac("Bring All to Front", "front")])
+        menu("Help", "help", [row("${words.fixes.send_feedback()}…", "cmd+.")])
+    ]
+    bar(all)
+}
+
+priv fn bar(all: [str]) -> str {
+    let out = "["
+    for i in 0..all.len { if i > 0 { out.push(",") }; out.push(all[i]) }
+    out.push("]")
+    out
+}
+
+/// Emission's: what a browser has.
+priv fn own_menus() -> Vec<str> {
+    [
+        menu("Emission", "app", [
+            mac("About Emission", "about"), LINE, mac("Services", "services"), LINE, mac("Hide Emission", "hide", "cmd+h"), mac("Hide Others", "others", "cmd+opt+h"), mac("Show All", "unhide"), LINE
+            mac("Quit Emission", "quit", "cmd+q")
+        ])
+        menu(words.lookup.file(), "file", [row(words.browser.untitled_tab(), "cmd+t"), row("New Window", "cmd+n"), row("New Private Window", "cmd+shift+n"), row("Reopen Closed Tab", "cmd+shift+t"), row("Open Location…", "cmd+l"), LINE, row(words.bot_browser.close_tab(), "cmd+w"), LINE, row("Print…", "cmd+p")])
+        menu(words.bot_memory.edit(), "edit", [
+            mac(words.common.undo(), "undo", "cmd+z"), mac(words.common.redo(), "redo", "cmd+shift+z"), LINE, mac(words.sidebar.cut(), "cut", "cmd+x")
+            mac(words.common.copy(), "copy", "cmd+c"), mac("Paste", "paste", "cmd+v"), mac(words.common.select_all(), "all", "cmd+a"), LINE, row("${words.code_view.find()}…", "cmd+f")
+        ])
+        menu(words.common.view(), "view", [
+            row(words.browser.reload(), "cmd+r"), LINE, row("Zoom In", "cmd+plus"), row("Zoom Out", "cmd+-"), row("Actual Size", "cmd+0"), LINE
+            row(words.browser.back(), "cmd+["), row(words.browser.forward(), "cmd+]"), LINE, mac("Enter Full Screen", "full", "cmd+ctrl+f")
+        ])
+        menu(words.inbox.history(), "history", [row(words.inbox.history(), "cmd+y"), row("Downloads", "cmd+opt+l")])
+        menu(words.bookmarks.list(), "bookmarks", [row("Bookmark This Page", "cmd+d"), row(words.bookmarks.list(), "cmd+opt+b")])
+        menu("Window", "window", [mac("Minimise", "small", "cmd+m"), mac("Zoom", "zoom"), LINE, mac("Bring All to Front", "front")])
+    ]
+}

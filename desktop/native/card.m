@@ -1,0 +1,230 @@
+// The voice card: over whatever app is in front while Baude listens, and never in the way of its keys. All it shows is told to it
+// (views/voice/card.blood), and what's pressed on it is told back, as `speech` {what: "card", press}.
+#import "native.h"
+
+#define WIDE 248.0
+// (its edge is one of them)
+#define PAD 11.0
+#define FACE 44.0
+#define BUTTON 28.0
+
+@interface Card : NSView
+@property(strong) NSDictionary *d;
+@property(strong) NSImage *face;
+@property(strong) NSString *over;
+@end
+
+@interface CardPanel : NSPanel
+@end
+@implementation CardPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+static CardPanel *g_card;
+
+@implementation Card
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
+
+- (NSColor *)ink:(NSString *)name alpha:(double)a {
+    NSArray *c = self.d[@"colours"][name];
+    if (c.count < 3) return [NSColor colorWithWhite:0.5 alpha:a];
+    return [NSColor colorWithSRGBRed:[c[0] doubleValue] / 255 green:[c[1] doubleValue] / 255 blue:[c[2] doubleValue] / 255 alpha:a];
+}
+- (double)size { return [self.d[@"size"] doubleValue] ?: 12; }
+- (double)line { return ceil(self.size * 1.25); }
+- (NSFont *)font:(NSFontWeight)w { return [NSFont systemFontOfSize:self.size weight:w]; }
+
+- (NSDictionary *)words:(NSFontWeight)w ink:(NSColor *)c cut:(bool)cut {
+    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+    p.lineBreakMode = cut ? NSLineBreakByTruncatingTail : NSLineBreakByWordWrapping;
+    p.minimumLineHeight = p.maximumLineHeight = self.line;
+    return @{ NSFontAttributeName: [self font:w], NSForegroundColorAttributeName: c, NSParagraphStyleAttributeName: p };
+}
+
+// ---- where things are
+
+- (double)captionHeight {
+    NSString *said = self.d[@"caption"];
+    if (!said.length) return 0;
+    double h = [said boundingRectWithSize:NSMakeSize(WIDE - PAD * 2, 10000) options:NSStringDrawingUsesLineFragmentOrigin
+                               attributes:[self words:NSFontWeightRegular ink:NSColor.blackColor cut:false]].size.height;
+    return ceil(h);
+}
+- (double)tall {
+    double said = MIN(self.captionHeight, self.line * 2);
+    return PAD * 2 + MAX(FACE, self.line + 4 + BUTTON) + (said > 0 ? 7 + said : 0);
+}
+- (NSArray<NSDictionary *> *)buttons {
+    double x = PAD + FACE + 10, y = PAD + self.line + 4;
+    bool status = [self.d[@"status"] length] > 0;
+    NSMutableArray *out = [NSMutableArray array];
+    if (!status) { [out addObject:@{ @"do": @"pause", @"x": @(x), @"y": @(y), @"tip": [self.d[@"paused"] boolValue] ? @"Resume transcription" : @"Pause transcription" }]; x += BUTTON + 6; }
+    [out addObject:@{ @"do": @"end", @"x": @(x), @"y": @(y), @"tip": status ? @"Dismiss" : @"Cancel transcription" }];
+    if (!status && [self.d[@"send"] boolValue]) [out addObject:@{ @"do": @"send", @"x": @(WIDE - PAD - BUTTON), @"y": @(y), @"tip": @"Send" }];
+    return out;
+}
+static NSRect box_of(NSDictionary *b) { return NSMakeRect([b[@"x"] doubleValue], [b[@"y"] doubleValue], BUTTON, BUTTON); }
+
+- (NSString *)at:(NSPoint)p {
+    for (NSDictionary *b in self.buttons) if (NSPointInRect(p, box_of(b))) return b[@"do"];
+    return NSPointInRect(p, NSMakeRect(PAD, PAD, FACE, FACE)) ? @"face" : @"";
+}
+
+// ---- drawn
+
+- (void)glyph:(NSString *)g in:(NSRect)r ink:(NSColor *)c size:(double)size {
+    static CTFontDescriptorRef icons;
+    if (!icons) icons = (CTFontDescriptorRef)CFBridgingRetain([CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL((__bridge CFURLRef)[NSURL fileURLWithPath:came_with(@"icons.ttf")])) firstObject]);
+    NSFont *f = icons ? CFBridgingRelease(CTFontCreateWithFontDescriptor(icons, size, NULL)) : nil;
+    if (!f || !g.length) return;
+    NSAttributedString *s = [[NSAttributedString alloc] initWithString:g attributes:@{ NSFontAttributeName: f, NSForegroundColorAttributeName: c }];
+    NSSize z = s.size;
+    [s drawAtPoint:NSMakePoint(NSMidX(r) - z.width / 2, NSMidY(r) - z.height / 2)];
+}
+
+- (void)drawRect:(NSRect)dirty {
+    (void)dirty;
+    NSDictionary *d = self.d;
+    double radius = [d[@"radius"] doubleValue];
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 0.5, 0.5) xRadius:radius yRadius:radius];
+    [[self ink:@"ground" alpha:1] setFill];
+    [card fill];
+    [[self ink:@"rule" alpha:1] setStroke];
+    [card stroke];
+
+    NSRect round = NSMakeRect(PAD, PAD, FACE, FACE);
+    NSBezierPath *circle = [NSBezierPath bezierPathWithOvalInRect:round];
+    if (self.face) [self.face drawInRect:round fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:YES hints:nil];
+    else {
+        [[[NSGradient alloc] initWithStartingColor:[self ink:@"top" alpha:1] endingColor:[self ink:@"bottom" alpha:1]] drawInBezierPath:circle angle:90];
+        NSAttributedString *who = [[NSAttributedString alloc] initWithString:d[@"initials"] ?: @"" attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:FACE * 0.42 weight:NSFontWeightBold], NSForegroundColorAttributeName: [self ink:@"letters" alpha:1] }];
+        [who drawAtPoint:NSMakePoint(NSMidX(round) - who.size.width / 2, NSMidY(round) - who.size.height / 2)];
+    }
+
+    NSColor *ink = [self ink:@"ink" alpha:1], *accent = [self ink:@"accent" alpha:1], *red = [self ink:@"red" alpha:1];
+    double x = PAD + FACE + 10, wide = WIDE - PAD - x;
+    [d[@"name"] ?: @"" drawInRect:NSMakeRect(x, PAD, wide, self.line) withAttributes:[self words:NSFontWeightSemibold ink:ink cut:true]];
+    for (NSDictionary *b in self.buttons) {
+        NSString *what = b[@"do"];
+        NSRect r = box_of(b);
+        bool lit = [self.over isEqual:what];
+        [([what isEqual:@"send"] ? [self ink:@"accent_ground" alpha:lit ? 0.85 : 1] : [([what isEqual:@"end"] ? red : accent) colorWithAlphaComponent:lit ? 0.2 : 0.1]) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7] fill];
+        if ([what isEqual:@"end"]) [self glyph:d[@"close"] in:r ink:red size:16];
+        else if ([what isEqual:@"send"]) [self glyph:d[@"return"] in:r ink:[self ink:@"accent_ink" alpha:1] size:16];
+        else if ([d[@"paused"] boolValue]) [self glyph:d[@"play"] in:r ink:accent size:16];
+        else {
+            [accent setFill];
+            for (int i = 0; i < 2; i++) [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSMidX(r) - 5 + i * 7, NSMidY(r) - 6.5, 3, 13) xRadius:1 yRadius:1] fill];
+        }
+    }
+    if ([d[@"status"] length]) {
+        NSDictionary *how = [self words:NSFontWeightRegular ink:ink cut:false];
+        double room = wide - BUTTON - 6, h = MIN(ceil([d[@"status"] boundingRectWithSize:NSMakeSize(room, 1000) options:NSStringDrawingUsesLineFragmentOrigin attributes:how].size.height), self.line * 2);
+        [d[@"status"] drawInRect:NSMakeRect(x + BUTTON + 6, PAD + self.line + 4 + (BUTTON - h) / 2, room, h) withAttributes:how];
+    }
+
+    double all = self.captionHeight, most = MIN(all, self.line * 2);
+    if (most > 0) {
+        // (the last of it: what was said first goes out over the top)
+        NSRect r = NSMakeRect(PAD, self.bounds.size.height - PAD - most, WIDE - PAD * 2, most);
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(r);
+        [d[@"caption"] drawWithRect:NSMakeRect(PAD, NSMaxY(r) - all, WIDE - PAD * 2, all) options:NSStringDrawingUsesLineFragmentOrigin attributes:[self words:NSFontWeightRegular ink:ink cut:false]];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+}
+
+// ---- pressed
+
+- (void)updateTrackingAreas {
+    for (NSTrackingArea *a in self.trackingAreas) [self removeTrackingArea:a];
+    [self addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil]];
+    [super updateTrackingAreas];
+}
+- (void)mouseMoved:(NSEvent *)e {
+    NSString *now = [self at:[self convertPoint:e.locationInWindow fromView:nil]];
+    if ([now isEqual:self.over]) return;
+    self.over = now;
+    self.toolTip = nil;
+    for (NSDictionary *b in self.buttons) if ([b[@"do"] isEqual:now]) self.toolTip = b[@"tip"];
+    self.needsDisplay = YES;
+}
+- (void)mouseExited:(NSEvent *)e { (void)e; self.over = @""; self.needsDisplay = YES; }
+- (void)mouseDown:(NSEvent *)e {
+    NSString *on = [self at:[self convertPoint:e.locationInWindow fromView:nil]];
+    // (its picture is what it's taken hold of by)
+    if ([on isEqual:@"face"]) return [self.window performWindowDragWithEvent:e];
+    if (!on.length || e.clickCount > 1) return;
+    NSEvent *up = [self.window nextEventMatchingMask:NSEventMaskLeftMouseUp];
+    if ([[self at:[self convertPoint:up.locationInWindow fromView:nil]] isEqual:on]) tell(0, @"speech", @{ @"what": @"card", @"press": on });
+}
+
+// ---- for a screen reader
+
+- (BOOL)isAccessibilityElement { return NO; }
+- (NSArray *)accessibilityChildren {
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *b in self.buttons) {
+        NSAccessibilityElement *x = [NSAccessibilityElement accessibilityElementWithRole:NSAccessibilityButtonRole frame:NSZeroRect label:b[@"tip"] parent:self];
+        NSRect r = box_of(b);
+        r.origin.y = self.bounds.size.height - NSMaxY(r);
+        x.accessibilityFrameInParentSpace = r;
+        [out addObject:x];
+    }
+    return out;
+}
+@end
+
+static void fitted(CardPanel *p, NSRect r) {
+    NSRect room = (p.screen ?: NSScreen.mainScreen).visibleFrame;
+    r.origin.x = MAX(NSMinX(room), MIN(r.origin.x, NSMaxX(room) - r.size.width));
+    r.origin.y = MAX(NSMinY(room), MIN(r.origin.y, NSMaxY(room) - r.size.height));
+    [p setFrame:r display:YES];
+}
+
+static void show(NSDictionary *d) {
+    if (![d[@"on"] boolValue]) { [g_card orderOut:nil]; g_card = nil; return; }
+    bool made = !g_card;
+    if (made) {
+        g_card = [[CardPanel alloc] initWithContentRect:NSMakeRect(0, 0, WIDE, 69) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+        g_card.releasedWhenClosed = NO;
+        g_card.opaque = NO;
+        g_card.backgroundColor = NSColor.clearColor;
+        g_card.hasShadow = YES;
+        // (over every app, on every desktop, and there when Baude's hidden)
+        g_card.level = NSFloatingWindowLevel;
+        g_card.hidesOnDeactivate = NO;
+        g_card.canHide = NO;
+        g_card.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+        g_card.contentView = [[Card alloc] initWithFrame:NSMakeRect(0, 0, WIDE, 69)];
+    }
+    Card *c = (Card *)g_card.contentView;
+    if (![c.d[@"picture"] isEqual:d[@"picture"]] || made) {
+        NSData *any = [d[@"picture"] length] ? [[NSData alloc] initWithBase64EncodedString:d[@"picture"] options:0] : nil;
+        NSData *png = any ? picture_round(any) : nil;
+        c.face = png ? [[NSImage alloc] initWithData:png] : nil;
+    }
+    c.d = d;
+    NSRect r = g_card.frame;
+    double h = c.tall, top = NSMaxY(r);
+    r.size = NSMakeSize(WIDE, h);
+    r.origin.y = top - h;
+    if (made) {
+        NSRect w = window_of(app_front()).frame;
+        r.origin = NSMakePoint(NSMaxX(w) - WIDE - 28, NSMaxY(w) - 80 - h);
+    }
+    if (made || !NSEqualRects(r, g_card.frame)) fitted(g_card, r);
+    c.needsDisplay = YES;
+    [g_card invalidateShadow];
+    if (made) [g_card orderFrontRegardless];
+}
+
+void card(NSDictionary *d) {
+    note([NSString stringWithFormat:@"! card %@", [d[@"on"] boolValue] ? [NSString stringWithFormat:@"%@ | %@ | %@%@%@", d[@"name"], [d[@"status"] length] ? d[@"status"] : d[@"caption"], [d[@"paused"] boolValue] ? @"paused " : @"", [d[@"send"] boolValue] ? @"send" : @"", [d[@"picture"] length] ? @" picture" : @""] : @"off"]);
+    // (a test's is only written down: nothing of ours is ever seen over the person's own apps)
+    if (g_headless || g_quiet) return;
+    on_main(^{ show(d); });
+}

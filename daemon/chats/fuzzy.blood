@@ -1,0 +1,343 @@
+/// How well typed words match a text: their letters in order, those at a word's start and those beside each other counting
+/// most (as nucleo-matcher 0.3 scores them, so hits of a Rust host and of this one go in one order).
+namespace daemon.chats
+
+/// How a word's looked for: its letters in order; or 'word, ^word, word$ and ^word$ as they're written.
+enum Way { Letters, Within, Front, Back, Whole }
+
+/// One typed word. `without`: what mustn't be there (!word).
+pub struct Word {
+    pub without: bool = false
+    way: Way = .Letters
+    letters: Vec<u32> = []
+    /// Its own accents count: é finds only é, where e finds both.
+    accents: bool = false
+    plain: bool = true
+}
+
+/// A text as it's matched: its letters in lower case, and what kind each is.
+pub struct Sought {
+    letters: Vec<u32> = []
+    kinds: Vec<u8> = []
+    plain: bool = true
+}
+
+const SPACE: u8 = 0
+const MARK: u8 = 1
+const DIVIDER: u8 = 2
+const LOWER: u8 = 3
+const UPPER: u8 = 4
+const LETTER: u8 = 5
+const NUMBER: u8 = 6
+
+const HIT: u64 = 16
+const EDGE: u64 = 8
+const GAP: u64 = 3
+const LONGER: u64 = 1
+const BESIDE: u64 = 4
+
+/// The letters a plain one stands for as well, each run led by it.
+const VARIANTS: str = "AÀÁÂÃÄÅȺᴀẤẦẨẪẬẮẰẲẴẶ BƁɃʙᴃ CÇȻᴄ DƉƊᴅ EÈÉÊËƎƐɆᴇẾỀỂỄỆ GƓɢʛ Hʜ IÌÍÎÏİƗɪ JɈᴊ Kᴋ LȽʟᴌ MƜᴍ NÑƝȠɴᴎ OÒÓÔÕÖØƆƟᴏᴐỐỒỔỖỘỚỜỞỠỢ Pᴘ QɊ RɌʀʁᴙᴚ TƮȾᴛ UÙÚÛÜɄᴜỨỪỬỮỰ VƲɅᴠ Wᴡ YÝŸɎʏ Zᴢ aàáâãäåāăąǎȁȃȧɐɑͣḁẚạảấầẩẫậắằẳẵặ bƀƃɓḃḅḇ cçćĉċčƈȼɕʗͨↄ dďđƌȡɖɗͩḋḍḏḑḓ eèéêëēĕėęěǝȅȇȩɇɘɛɜɝɞʚͤᴈḙḛẹẻẽếềểễệ fƒḟ gĝğġģǥǧǵɠɡḡ hĥħȟɥɦʮͪḣḥḧḩḫẖₕ iìíîïĩīĭįıǐȉȋɨͥᴉᵢḭỉịⁱ jĵǰȷɉɟʝ kķƙǩʞḱḳḵₖ lĺļľŀłƚȴɫɬɭḷḻḽₗ mɯɰɱͫᴟḿṁṃₘ nñńņňƞǹȵɲɳṅṇṉṋ oòóôõöøōŏőơǒǫȍȏȯɔɵͦᴑᴒᴓᴖᴗọỏốồổỗộớờởỡợ pƥṕṗₚ qɋʠ rŕŗřȑȓɍɹɺɻɼɽɾɿͬᵣṙṛṟ sßśŝşšſșȿʂṡṣẛₛ tţťŧƫƭțȶʇʈͭṫṭṯṱẗₜ uùúûüũūŭůűųưǔȕȗʉͧᴝᴞᵤṳṵṷụủứừửữự vʋʌͮᵥṽṿ wŵʍẁẃẅẇẉẘ xͯẋẍ yýÿŷƴȳɏʎẏẙỳỵỷỹ zźżžƶȥɀʐʑẑẓẕ"
+
+/// Letter by letter: what it's a variant of.
+pub fn variants() -> std.BTreeMap<u32, u32> {
+    let out: std.BTreeMap<u32, u32> = std.BTreeMap.new<u32, u32>()
+    for run in std.text.split(VARIANTS, " ") {
+        let lead: u32 = 0
+        for c in run.chars() { let n: u32 = c; if lead == 0 { lead = n } else { out.insert(n, lead) } }
+    }
+    out
+}
+
+/// What's typed, word by word; `\\ ` is a space in one.
+pub fn typed_words(typed: str, plain: std.BTreeMap<u32, u32>) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let from: u64 = 0
+    let escaped = false
+    for i in 0..typed.len + 1 {
+        if i < typed.len && (typed.byte(i) != ' ' || escaped) { escaped = typed.byte(i) == 92; continue }
+        escaped = false
+        let w = word_of(typed[from..i].clone(), plain)
+        if w.letters.len() > 0 { out.push(w) }
+        from = i + 1
+    }
+    out
+}
+
+fn byte_at(s: str, i: u64) -> u8 { if i < s.len { s.byte(i) } else { 0 } }
+
+fn word_of(typed: str, plain: std.BTreeMap<u32, u32>) -> Word {
+    let w = Word {}
+    let from: u64 = 0
+    let to = typed.len
+    if byte_at(typed, 0) == '!' { w.without = true; from = 1 } else if byte_at(typed, 0) == 92 && byte_at(typed, 1) == '!' { from = 1 }
+    let b = byte_at(typed, from)
+    if b == '^' { w.way = .Front; from += 1 }
+    else if b == 39 { w.way = .Within; from += 1 }
+    else if b == 92 && (byte_at(typed, from + 1) == '^' || byte_at(typed, from + 1) == 39) { from += 1 }
+    let money = false
+    if to > from && typed.byte(to - 1) == '$' {
+        if to > from + 1 && typed.byte(to - 2) == 92 { money = true; to -= 2 }
+        else { w.way = if w.way is .Letters { .Back } else { .Whole }; to -= 1 }
+    }
+    if w.without && w.way is .Letters { w.way = .Within }
+    let slash = false
+    for c in typed[from..to].chars() {
+        if slash { slash = false; if c == 32 { w.letters.push(32); continue }; w.letters.push(92) }
+        if c == 92 { slash = true; continue }
+        let low: u32 = std.text.fold_char(c)
+        if low >= 128 { w.plain = false; if plain.contains(low) { w.accents = true } }
+        w.letters.push(low)
+    }
+    if slash { w.letters.push(92) }
+    if money { w.letters.push(36) }
+    w
+}
+
+fn kind_of_letter(c: u32) -> u8 {
+    if c < 128 {
+        if c >= 97 && c <= 122 { return LOWER }
+        if c >= 65 && c <= 90 { return UPPER }
+        if c >= 48 && c <= 57 { return NUMBER }
+        if c == 32 || c == 9 || c == 10 || c == 12 || c == 13 { return SPACE }
+        // (/ , : ; |)
+        return if c == 47 || c == 44 || c == 58 || c == 59 || c == 124 { DIVIDER } else { MARK }
+    }
+    let at = std.text.Char(c)
+    let up: u32 = std.text.upper_char(at)
+    let low: u32 = std.text.lower_char(at)
+    if up != c { LOWER } else if low != c { UPPER } else if std.text.is_alphabetic(at) { LETTER } else if std.text.is_alphanumeric(at) { NUMBER }
+        else if std.text.is_whitespace(at) { SPACE } else { MARK }
+}
+
+/// A text made ready, with accents left out or kept.
+pub fn Sought.take(mut s: Sought, text: str, plain: std.BTreeMap<u32, u32>, accents: bool) {
+    s.letters.clear()
+    s.kinds.clear()
+    s.plain = true
+    for one in text.chars() {
+        let c: u32 = one
+        let kind = kind_of_letter(c)
+        s.kinds.push(kind)
+        if c < 128 { s.letters.push(if kind == UPPER { c + 32 } else { c }); continue }
+        s.plain = false
+        let is: u32 = c
+        if !accents { if plain.get_cloned(is) is .Some(p) { is = p } }
+        let low: u32 = std.text.fold_char(std.text.Char(is))
+        s.letters.push(low)
+    }
+}
+
+/// Whether a text could have a word's letters in order: a look at its bytes, most texts being ruled out by it. Only of one
+/// that's all ASCII.
+pub fn may_have(text: str, w: Word) -> bool {
+    if w.without || !w.plain { return w.without }
+    let at: u64 = 0
+    for c in w.letters {
+        let b = c.to_u8()
+        at = if b >= 97 && b <= 122 { std.bytes.find_byte2(text, at, text.len, b, b - 32) } else { std.bytes.find_byte(text, at, text.len, b) }
+        if at == text.len { return false }
+        at += 1
+    }
+    true
+}
+
+/// What a letter's place counts for, after one of this kind.
+fn bonus(before: u8, kind: u8) -> u64 {
+    if kind > DIVIDER {
+        if before == SPACE { return EDGE + 2 }
+        if before == DIVIDER { return EDGE + 1 }
+        if before == MARK { return EDGE }
+    }
+    if before == LOWER && kind == UPPER || before != NUMBER && kind == NUMBER { return EDGE - GAP }
+    if kind == SPACE { EDGE + 2 } else if kind == MARK { EDGE } else { 0 }
+}
+
+fn Sought.bonus_at(s: Sought, i: u64) -> u64 { bonus(if i == 0 { SPACE } else { s.kinds[i - 1] }, s.kinds[i]) }
+
+fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// Where a word is in a text and how good that is, `.None` for not at all (or, for one that mustn't be, there).
+pub fn Sought.find(s: Sought, w: Word, mut at: Vec<u64>) -> Option<u64> {
+    let (n, m) = (s.letters.len(), w.letters.len())
+    at.clear()
+    if w.without {
+        let score = s.look(w, mut at)
+        at.clear()
+        return if score is .None { .Some(0) } else { .None }
+    }
+    if m == 0 || m > n { return .None }
+    s.look(w, mut at)
+}
+
+fn Sought.look(s: Sought, w: Word, mut at: Vec<u64>) -> Option<u64> {
+    let (n, m) = (s.letters.len(), w.letters.len())
+    if m > n || s.plain && !w.plain { return .None }
+    let front: u64 = 0
+    let back: u64 = n
+    match w.way {
+        .Letters => return s.by_letters(w, mut at)
+        .Within => return s.within(w, mut at)
+        _ => {
+            if kind_of_letter(w.letters[0]) != SPACE { while front < n && s.kinds[front] == SPACE { front += 1 } }
+            if kind_of_letter(w.letters[m - 1]) != SPACE { while back > front && s.kinds[back - 1] == SPACE { back -= 1 } }
+        }
+    }
+    if back < m { return .None }
+    let from = if w.way is .Back { back - m } else { front }
+    let to = if w.way is .Front { front + m } else { back }
+    if to < from || to > n || to - from != m || !s.is_at(w, from) { return .None }
+    .Some(s.score(w, from, to, mut at))
+}
+
+fn Sought.is_at(s: Sought, w: Word, from: u64) -> bool {
+    for i in 0..w.letters.len() { if s.letters[from + i] != w.letters[i] { return false } }
+    true
+}
+
+/// A word's letters taken as they first come between two places, the first of them at the first.
+fn Sought.score(s: Sought, w: Word, from: u64, to: u64, mut at: Vec<u64>) -> u64 {
+    let m = w.letters.len()
+    at.push(from)
+    let first = s.bonus_at(from)
+    let score = HIT + first * 2
+    let next: u64 = if m > 1 { 1 } else { 0 }
+    let gap = false
+    let beside = true
+    for i in from + 1..to {
+        if s.letters[i] == w.letters[next] {
+            at.push(i)
+            let b = s.bonus_at(i)
+            if beside {
+                if b >= EDGE && b > first { first = b }
+                b = std.num.max<u64>(std.num.max<u64>(b, first), BESIDE)
+            } else { first = b }
+            score += HIT + b
+            gap = false
+            beside = true
+            if next + 1 < m { next += 1 }
+        } else {
+            score = less(score, if gap { LONGER } else { GAP })
+            gap = true
+            beside = false
+        }
+    }
+    score
+}
+
+/// The word as it's written: where it stands best, the first of those. In a text that isn't all ASCII nucleo judges a place by
+/// the last one that began as the word does, not by the letter before it, and so does this: the hits' order and marks are Rust's.
+/// (It also never sees such a word at a text's very end. This does.)
+fn Sought.within(s: Sought, w: Word, mut at: Vec<u64>) -> Option<u64> {
+    let (n, m) = (s.letters.len(), w.letters.len())
+    let best: u64 = 0
+    let place: u64 = 0
+    let before: Option<u8> = .None
+    for i in 0..n - m + 1 {
+        if s.letters[i] != w.letters[0] { continue }
+        let b = s.bonus_at(i)
+        if !s.plain {
+            if before is .Some(k) { b = bonus(k, s.kinds[i]) }
+            before = .Some(s.kinds[i])
+        }
+        if HIT + b * 2 <= best || !s.is_at(w, i) { continue }
+        best = HIT + b * 2
+        place = i
+        if b >= EDGE + 2 { break }
+    }
+    if best == 0 { return .None }
+    if m == 1 { at.push(place); return .Some(best) }
+    .Some(s.score(w, place, place + m, mut at))
+}
+
+/// Its letters in order, the best way there is; in a long text, the first way there is, made as short as it goes.
+fn Sought.by_letters(s: Sought, w: Word, mut at: Vec<u64>) -> Option<u64> {
+    let (n, m) = (s.letters.len(), w.letters.len())
+    if m == 1 { return s.within(w, mut at) }
+    // (where each letter can be at the earliest)
+    let firsts: Vec<u64> = []
+    let i: u64 = 0
+    while i < n && firsts.len() < m { if s.letters[i] == w.letters[firsts.len()] { firsts.push(i) }; i += 1 }
+    if firsts.len() < m { return .None }
+    let from = firsts[0]
+    let soon = firsts[m - 1] + 1
+    let to = n
+    while to > soon && s.letters[to - 1] != w.letters[m - 1] { to -= 1 }
+    if to - from == m { return .Some(s.score(w, from, to, mut at)) }
+    if too_big(to - from, m, s.plain) {
+        let left = m
+        let start = soon
+        while left > 0 { start -= 1; if s.letters[start] == w.letters[left - 1] { left -= 1 } }
+        return .Some(s.score(w, start, soon, mut at))
+    }
+    // For each letter of the word and each place: how good it is with the letter there, and with it somewhere before.
+    let wide = to - from
+    let row: Vec<Cell> = [Cell {} for _ in 0..wide]
+    let steps: Vec<u8> = [0 for _ in 0..wide * (m - 1)]
+    for c in 0..wide { if s.letters[from + c] == w.letters[0] {
+        let b = s.bonus_at(from + c)
+        row[c] = Cell { score: HIT + b * 2, run: b, beside: false }
+    } }
+    for l in 0..m - 1 {
+        let next: Vec<Cell> = [Cell {} for _ in 0..wide]
+        let over: u64 = 0
+        let last: u64 = 0
+        for c in firsts[l] - from..wide {
+            let fresh = less(last, GAP)
+            let old = less(over, LONGER)
+            over = if fresh > old { fresh } else { old }
+            let cell = row[c]
+            let step: u8 = if fresh > old { 1 } else { 0 }
+            if cell.beside { step += 2 }
+            steps[l * wide + c] = step
+            last = cell.score
+            if c + 1 < wide && from + c + 1 >= firsts[l + 1] && s.letters[from + c + 1] == w.letters[l + 1] { next[c + 1] = cell.then(over, s.bonus_at(from + c + 1)) }
+        }
+        row = move next
+    }
+    // (of ways as good as each other, the one that ends last)
+    let end = firsts[m - 1] - from
+    for c in end..wide { if row[c].score >= row[end].score { end = c } }
+    let places: Vec<u64> = [0 for _ in 0..m]
+    places[m - 1] = from + end
+    let beside = row[end].beside
+    let l = m - 1
+    let c = end
+    // (back along the steps: beside the one after it, or somewhere before)
+    let there = beside
+    l -= 1
+    c -= 1
+    while true {
+        let step = steps[l * wide + c]
+        if there {
+            places[l] = from + c
+            there = step >= 2
+            if l == 0 { break }
+            l -= 1
+        } else { there = step == 1 || step == 3 }
+        c -= 1
+    }
+    for p in places { at.push(p) }
+    .Some(row[end].score)
+}
+
+/// A letter of the word at a place: how good that is, what the run it's in counts for, and whether it's beside the letter
+/// before it. As it is: not there at all.
+@derive(Copy)
+struct Cell { score: u64 = 0, run: u64 = 0, beside: bool = true }
+
+/// The next letter right after this one's place, or after a gap (`over`: the best with this one before that).
+fn Cell.then(c: Cell, over: u64, b: u64) -> Cell {
+    if c.score == 0 { return Cell { score: over + b + HIT, run: b, beside: false } }
+    let run = std.num.max<u64>(c.run, BESIDE)
+    if b >= EDGE && b > run { run = b }
+    let on = c.score + std.num.max<u64>(run, b)
+    if on > over + b { Cell { score: on + HIT, run, beside: true } } else { Cell { score: over + b + HIT, run: b, beside: false } }
+}
+
+/// More than the best way is worth looking for: as much as nucleo has room for.
+fn too_big(wide: u64, m: u64, plain: bool) -> bool {
+    let cells = wide + 1 - m
+    let row = (wide * (if plain { 2 } else { 5 }) + 1) / 2 * 2 + m * 2
+    wide * m > 102_400 || wide > 65_535 || m > 2048 || (row + 7) / 8 * 8 + cells * 8 + cells * m > 133_120
+}

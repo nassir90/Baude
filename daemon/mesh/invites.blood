@@ -1,0 +1,78 @@
+/// An invitation for another operator: a code for one use, in which the inviting host says who it is, by its key, and where
+/// it listens. The joiner's machine dials that address, as a member linking straight does (address.blood), and says it has
+/// the code with a proof only its secret makes, over its own id and key: a copy of that line is no use to anybody without
+/// the joiner's key. No ssh account is involved.
+namespace daemon.mesh
+
+/// How long one's good for (seconds), and how many wait at once.
+pub const INVITE_S: f64 = 86400.0
+const INVITES_MAX: u64 = 32
+
+/// One made here, kept in a file only its user can read: the secret's needed to check the proof. `by`: the operator who
+/// made it.
+pub struct Invite { pub id: str, pub secret: str, pub level: str, pub until: i64, pub by: str = "" }
+
+/// What a code says.
+pub struct InviteCode {
+    pub id: str
+    pub key: str
+    pub name: str
+    pub addresses: Vec<str>
+    pub invite: str
+    pub secret: str
+    pub until: i64
+}
+
+pub fn InviteCode.write(c: InviteCode) -> str {
+    let o = "{\"v\":1,\"id\":${wire.quoted(c.id)},\"key\":${wire.quoted(c.key)},\"name\":${wire.quoted(c.name)},\"addresses\":["
+    for i in 0..c.addresses.len() { if i > 0 { o.push(",") }; wire.quote(mut o, c.addresses[i]) }
+    o.push("],\"invite\":${wire.quoted(c.invite)},\"secret\":${wire.quoted(c.secret)},\"until\":${c.until}}")
+    std.enc.base64_str(o, .UrlNoPad)
+}
+
+/// 16 bytes, base64url without padding.
+fn invite_secret(s: str) -> Option<Vec<u8>> {
+    let b: Option<Vec<u8>> = try { .Some(std.enc.base64_decode_vec(s, .UrlNoPad)?) } catch { _ => .None }
+    let b = b?
+    if b.len() == 16 { .Some(move b) } else { .None }
+}
+
+/// A code as somebody pasted it, if it's one. `given`: a test's address will do (mesh_address).
+pub fn InviteCode.read(text: str, given: bool) -> Option<InviteCode> {
+    let code = std.text.join(text.split_whitespace(), "")
+    if code.len > 8192 { return .None }
+    let bytes: Option<Vec<u8>> = try { .Some(std.enc.base64_decode_vec(code, .UrlNoPad)?) } catch { _ => .None }
+    let line = std.text.from_utf8_lossy(bytes?)
+    let c = line_object(line)?
+    if (daemon.opt_int(c, "v") ?? 0) != 1 { return .None }
+    let id = daemon.opt_text(c, "id") ?? ""
+    let invite = daemon.opt_text(c, "invite") ?? ""
+    let secret = daemon.opt_text(c, "secret") ?? ""
+    let key = valid_key(daemon.opt_text(c, "key") ?? "")?
+    let addresses: Vec<str> = []
+    for a in daemon.texts_at(c, "addresses") { if addresses.len() < 4 && mesh_address(a, given).is_some() { addresses.push(a.clone()) } }
+    if !daemon.is_id(id) || !daemon.is_id(invite) || invite_secret(secret).is_none() || addresses.len() == 0 { return .None }
+    let name = daemon.tidy(daemon.opt_text(c, "name") ?? "", 64)
+    .Some(InviteCode { name: if name == "" { daemon.shorten(id, 8) } else { name }, id: move id, key: move key, addresses: move addresses, invite: move invite, secret: move secret, until: daemon.num_at(c, "until").to_i64() })
+}
+
+/// What the proof's over.
+fn invite_text(inviter: str, joiner: str, joiner_key: str, nonce: str) -> str { "baude invite 1\n$inviter\n$joiner\n$joiner_key\n$nonce" }
+
+/// The joiner's proof that it has the code, "" if that's no secret.
+pub fn invite_proof(secret: str, inviter: str, joiner: str, joiner_key: str, nonce: str) -> str {
+    let .Some(k) = invite_secret(secret) else { return "" }
+    encode64(std.crypto.hmac_sha256(k, invite_text(inviter, joiner, joiner_key, nonce)))
+}
+
+/// Whether a proof is one the secret made.
+pub fn invite_proved(secret: str, inviter: str, joiner: str, joiner_key: str, nonce: str, proof: str) -> bool {
+    let .Some(k) = invite_secret(secret) else { return false }
+    let .Some(tag) = decode64(proof) else { return false }
+    tag.len() == 32 && std.crypto.hmac_sha256_verify(k, invite_text(inviter, joiner, joiner_key, nonce), tag)
+}
+
+/// The joiner's first line: a meeting's, with the invitation it was given.
+fn invited_line(me: wire.HostHello, nonce: str, invite: str, proof: str) -> str {
+    "{\"meet\":${wire.quoted(me.id)},\"nonce\":${wire.quoted(nonce)},\"invite\":{\"id\":${wire.quoted(invite)},\"host\":${me.write()},\"proof\":${wire.quoted(proof)}}}\n"
+}

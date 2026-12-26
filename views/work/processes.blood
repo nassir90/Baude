@@ -1,0 +1,422 @@
+/// Processes: the open chat's background commands, the newest first, each with how it stands, a button that stops it, and its
+/// command and the end of its output under its line or filling the page.
+namespace views.work
+
+/// Between looks at a running command's output.
+const POLL: u64 = 1000
+/// The most of its output kept, in characters.
+const KEPT: u64 = 4000
+/// Between its command and its output, and round them.
+const GAP: f32 = 8.0
+const PAD: f32 = 12.0
+const MOST: f32 = 600.0
+
+// ---- keeping up
+
+/// Brings the page's rows and outputs up to what the chat's transcript and its host say. True when something drawn changed.
+fn processes_now(mut s: views.Model, at: views.At) -> bool {
+    let (host, id) = chat_of(s, at)
+    let .Some(talk) = s.app.talk_at(host, id) else { return false }
+    if s.areas.work.known(host, id) is .None { s.areas.work.chats.push(Known { host: host.clone(), id: id.clone() }) }
+    let c = s.areas.work.known(host, id) ?? 0
+    let now = s.now()
+    let place = listing(s, host, id)
+    let stamp = ui.stamp_mix(s.app.talks[talk].talk.work.rev, 7)
+    if place is .Some(p) {
+        let x = s.app.hosts[p.0].sessions[p.1]
+        stamp = ui.stamp_mix(stamp, if x.state is .Stopped { 1 } else { 2 })
+        for t in x.running_tasks { stamp = ui.stamp_mix(stamp, hash(t)) }
+    }
+    let changed = false
+    let due = s.areas.work.chats[c].procs.due
+    if stamp != s.areas.work.chats[c].stamp || due > 0 && now >= due {
+        let session: Option<wire.Session> = if place is .Some(p) { .Some(s.app.hosts[p.0].sessions[p.1].clone()) } else { .None }
+        let rows = s.app.talks[talk].talk.work.process_rows(session)
+        s.areas.work.chats[c].clock.see(rows, now)
+        s.areas.work.chats[c].procs = s.areas.work.chats[c].clock.fold(move rows, now)
+        s.areas.work.chats[c].stamp = stamp
+        changed = true
+    }
+    changed = outputs_now(mut s, at, c) || changed
+    if changed { s.touch(.Work) }
+    changed
+}
+
+fn hash(t: str) -> u64 { let h: u64 = 1469598103934665603; for i in 0..t.len { h = ui.stamp_mix(h, t.byte(i).to_u64()) }; h }
+
+/// The outputs of what's open there: asked for while they run and once more after, and set in their boxes.
+fn outputs_now(mut s: views.Model, at: views.At, c: u64) -> bool {
+    let i = s.seat(at)
+    let (host, id) = (s.areas.work.chats[c].host.clone(), s.areas.work.chats[c].id.clone())
+    let .Some(talk) = s.app.talk_at(host, id) else { return false }
+    let k = s.seats[i].work.at(host, id)
+    let open = s.seats[i].work.spots[k].open.clone()
+    let full = s.seats[i].work.spots[k].full.clone()
+    if full != "" && !open.any(|x| x == full) { open.push(full.clone()) }
+    let was = s.seats[i].work.spots[k].was.clone()
+    if was != "" && !open.any(|x| x == was) { open.push(was.clone()) }
+    let now = s.now()
+    let changed = false
+    let running = false
+    for task in open {
+        let .Some(t) = s.app.talks[talk].talk.work.task(task) else { continue }
+        let path = s.app.talks[talk].talk.work.tasks[t].output_file.clone()
+        let runs = s.areas.work.chats[c].procs.live.any(|r| r.key == task && r.mark is .Running)
+        running = running || runs
+        let o = match s.areas.work.chats[c].outputs.find_index(|x| x.task == task) {
+            .Some(o) => o
+            .None => { s.areas.work.chats[c].outputs.push(Output { task: task.clone() }); s.areas.work.chats[c].outputs.len() - 1 }
+        }
+        let x = s.areas.work.chats[c].outputs[o].clone()
+        if path != "" && !x.asked && (if runs { x.at == 0 || now >= x.at + POLL } else { !x.whole }) {
+            s.areas.work.chats[c].outputs[o].asked = true
+            s.areas.work.chats[c].outputs[o].at = now
+            // (read after it ended, it's all there)
+            s.areas.work.chats[c].outputs[o].whole = !runs
+            let from = client.tail_from(x.size)
+            let _ = s.app.ask(host, .Work, at.tag("out ${id} ${task}"), client.read_tail(id, path, from))
+        }
+        changed = boxed_now(mut s, i, k, talk, task, x.text, task == full) || changed
+    }
+    if running { s.later(at, POLL, .Work(.Again), "work.again.${at.window}.${at.pane}") }
+    else {
+        let due = s.areas.work.chats[c].procs.due
+        if due > now { s.later(at, due - now + 50, .Work(.Again), "work.again.${at.window}.${at.pane}") }
+    }
+    changed
+}
+
+/// One box as its command, its output and its room are now.
+fn boxed_now(mut s: views.Model, i: u64, k: u64, talk: u64, task: str, text: str, full: bool) -> bool {
+    let l = s.look.clone()
+    let (w, h) = (s.seats[i].work.w, s.seats[i].work.h)
+    if w <= 0.0 { return false }
+    let command = if s.app.talks[talk].talk.work.task(task) is .Some(t) { s.app.talks[talk].talk.work.command(s.app.talks[talk].talk.work.tasks[t]) } else { "" }
+    let said = if text == "" { words.side_panel.no_output_yet() } else { text.clone() }
+    let b = match s.seats[i].work.spots[k].boxes.find_index(|x| x.task == task) {
+        .Some(b) => b
+        .None => {
+            let page = kit.page.Page { lead: 0.0, tail: 0.0 }
+            page.push(kit.page.Row { key: 1, parts: [part_of(), part_of()] })
+            s.seats[i].work.spots[k].boxes.push(Boxed { task: task.clone(), page: move page })
+            s.seats[i].work.spots[k].boxes.len() - 1
+        }
+    }
+    let x = std.mem.replace(mut s.seats[i].work.spots[k].boxes[b], Boxed { task: "", page: kit.page.Page {} })
+    // Scrolled away from its end, what's being read stays: the new is put after it, and nothing goes from its top.
+    if !x.follows && x.said != "" && text != "" { said = joined(x.said, said) }
+    let changed = false
+    if x.command != command || x.said != said || x.full != full {
+        x.page.rows[0].parts[0].prose.say(if command == "" { "" } else { fenced(command, "bash") })
+        x.page.rows[0].parts[1].prose.say(fenced(said, ""))
+        x.command = command
+        x.said = said
+        x.full = full
+        x.page.changed(0)
+        changed = true
+    }
+    // Filling the page, its command keeps to its half and the output has the rest.
+    let room = if full { h - HEAD - PAD * 2.0 - 6.0 } else { std.num.min<f32>(MOST, std.num.max<f32>(h * 0.6, 160.0)) }
+    let wide = if full { w - PAD * 2.0 - 6.0 } else { w - LEFT - RIGHT - 2.0 - PAD * 2.0 }
+    let laid = lay_box(mut x, wide, room, full, l)
+    s.seats[i].work.spots[k].boxes[b] = move x
+    laid || changed
+}
+
+/// `new`, the end of a text that `old` was the end of before, with `old` before it.
+fn joined(old: str, new: str) -> str {
+    if old.len > 400000 { return new.clone() }
+    let from = old.len - std.num.min<u64>(old.len, 240)
+    while !old.is_char_boundary(from) { from += 1 }
+    let end = old[from..old.len]
+    // (the last place it's at: lines that repeat would come in twice)
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while std.text.find_sub_in(new, i, new.len, end) is .Some(n) { found = .Some(n + end.len); i = n + 1 }
+    let .Some(n) = found else { return new.clone() }
+    "${old}${new[n..new.len]}"
+}
+
+fn part_of() -> kit.page.Part { kit.page.Part { prose: kit.text.Prose.new("", false), paper: kit.text.Paper { size: kit.TEXT, wrap: true, nameless: true } } }
+
+fn lay_box(mut x: Boxed, w: f32, room: f32, full: bool, l: look.Look) -> bool {
+    let names = kit.text.Names {}
+    let first = if full { room * 0.4 } else { room }
+    if x.page.rows[0].parts[0].paper.most != first || x.page.rows[0].parts[1].paper.most != room { x.page.rows[0].parts[0].paper.most = first; x.page.changed(0) }
+    let none = x.command == ""
+    let end = x.follows
+    let changed = x.page.fit(w, std.num.max<f32>(x.page.tall().to_f32(), 100000.0), l, |mut r: kit.page.Row, wide: f32| {
+        let y: f32 = 0.0
+        if !none { y = r.parts[0].fit(wide, l, names) + GAP }
+        r.parts[1].y = y
+        r.parts[1].paper.most = if full { std.num.max<f32>(room - y, 80.0) } else { room }
+        r.h = y + r.parts[1].fit(wide, l, names)
+    })
+    if changed && end && x.page.rows[0].parts[1].prose.blocks.len() > 0 { let _ = x.page.rows[0].parts[1].prose.slide(0, 0.0, 1000000.0) }
+    changed
+}
+
+/// Text as a block of code, whatever is in it.
+pub fn fenced(text: str, name: str) -> str {
+    let (n, most): (u64, u64) = (0, 2)
+    for i in 0..text.len { if text.byte(i) == 96 { n += 1; most = std.num.max<u64>(most, n) } else { n = 0 } }
+    let bar = "`".repeat(most + 1)
+    "${bar}${name}\n${text.trim_end()}\n${bar}"
+}
+
+/// Whether a box's output shows its end.
+fn at_end(x: Boxed) -> bool {
+    let q = x.page.rows[0].parts[1].prose
+    q.blocks.len() == 0 || q.blocks[0].over_y >= q.blocks[0].inner_h - q.blocks[0].h - 2.0
+}
+
+fn took_output(mut s: views.Model, at: views.At, r: client.Reply, what: str) {
+    let gap = std.text.find_sub_in(what, 0, what.len, " ") ?? 0
+    let .Some(c) = s.areas.work.known(r.host, what[0..gap]) else { return }
+    let task = what[gap + 1..what.len]
+    let .Some(o) = s.areas.work.chats[c].outputs.find_index(|x| x.task == task) else { return }
+    s.areas.work.chats[c].outputs[o].asked = false
+    if r.op == "lost" { s.areas.work.chats[c].outputs[o].whole = false; return }
+    if r.op == "err" { return }
+    let f = wire.File.read(std.json.Cursor.new(r.body))
+    let known = s.areas.work.chats[c].outputs[o].size
+    s.areas.work.chats[c].outputs[o].size = std.num.max<i64>(f.size, 0).to_u64()
+    if client.tail_of(f) is .Some(text) {
+        s.areas.work.chats[c].outputs[o].text = last_of(text)
+    } else if s.areas.work.chats[c].outputs[o].size != known {
+        // It had grown past what was asked for: again, from where its end is now.
+        s.areas.work.chats[c].outputs[o].whole = false
+        s.areas.work.chats[c].outputs[o].at = 0
+    }
+    if s.seated(at) { let _ = processes_now(mut s, at) }
+}
+
+/// Its last `KEPT` characters.
+fn last_of(text: str) -> str {
+    let i = text.len
+    let n: u64 = 0
+    while i > 0 && n < KEPT { i -= 1; while i > 0 && (text.byte(i) & 0xc0) == 0x80 { i -= 1 }; n += 1 }
+    text[i..text.len].clone()
+}
+
+// ---- doing
+
+fn stop(mut s: views.Model, at: views.At, host: str, id: str, task: str) {
+    let about = if s.app.talk_at(host, id) is .Some(talk) { if s.app.talks[talk].talk.work.task(task) is .Some(t) { s.app.talks[talk].talk.work.tasks[t].about.clone() } else { "" } } else { "" }
+    let uuid = s.app.uuid()
+    s.app.tell(host, client.stop_task(id, task, uuid))
+    s.toast(at, words.side_panel.stop_requested(if about == "" { task.clone() } else { about }), "", .None, 5000, "stop ${task}")
+}
+
+fn read(mut s: views.Model, at: views.At, k: u64, task: str, act: kit.page.Act) {
+    let i = s.seat(at)
+    let .Some(b) = s.seats[i].work.spots[k].boxes.find_index(|x| x.task == task) else { return }
+    let l = s.look.clone()
+    s.seats[i].work.spots[k].boxes[b].page.tick(s.app.now * 1000000)
+    let did = s.seats[i].work.spots[k].boxes[b].page.on(act, l)
+    let end = at_end(s.seats[i].work.spots[k].boxes[b])
+    if act is .Wheel { .. } | .Move { .. } { s.seats[i].work.spots[k].boxes[b].follows = end }
+    match did { .Copy { text } => s.app.call(.Work, at.tag("copied"), .Copy, text), _ => {} }
+}
+
+// ---- drawing
+
+fn draw_processes(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let (host, id) = chat_of(s, at)
+    let c = s.areas.work.known(host, id)
+    let seat = s.seats[s.seat(at)].work
+    let .Some(k) = seat.spot(host, id) else { nothing(l, s.kit, mut v); return }
+    let .Some(n) = c else { nothing(l, s.kit, mut v); return }
+    let spot = seat.spots[k]
+    let known = s.areas.work.chats[n]
+    let one = if spot.full != "" { spot.full.clone() } else { spot.was.clone() }
+    let row = find_row(known, one)
+    v.stack("processes", ui.Box { h: .Fill }) { mut v =>
+        let t = v.spring("grow ${id}", if spot.full != "" && row is .Some(_) { 1.0 } else { 0.0 }, GROW)
+        let .Some(r) = row else { process_list(s, at, known, spot, room, mut v); return }
+        if t <= 0.001 || spot.full == "" && t * room.h < 1.0 { process_list(s, at, known, spot, room, mut v); return }
+        let from = TOP
+        let rows = Rows { live: known.procs.live.clone(), done: known.procs.done.clone(), finished: spot.finished, agents: false }
+        for x in pieces(l, rows, spot) { if x.row is .Some(q) { if q.key == one { from = x.y + 1.0 } } }
+        if t < 0.999 { parting(s, at, rows, spot, room, one, t, seat.scrolled, mut v) }
+        process_page(s, at, r, spot, room, t, from - seat.scrolled, mut v)
+    }
+}
+
+fn nothing(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>) {
+    cards(mut v, "list") { mut v => card(l, mut v, "rows") { mut v => empty(l, k, mut v, words.side_panel.no_processes()) } }
+}
+
+fn find_row(k: Known, task: str) -> Option<client.TaskRow> {
+    if task == "" { return .None }
+    for r in k.procs.live { if r.key == task { return .Some(r.clone()) } }
+    for r in k.procs.done { if r.key == task { return .Some(r.clone()) } }
+    .None
+}
+
+fn box_tall(spot: Spot, task: str) -> f32 {
+    if !spot.open.any(|x| x == task) { return 0.0 }
+    if spot.boxes.find_index(|x| x.task == task) is .Some(b) { if spot.boxes[b].full { 0.0 } else { spot.boxes[b].page.tall().to_f32() + PAD * 2.0 + 1.0 } } else { 0.0 }
+}
+
+/// A row of the list where it stands, or the line over the finished ones (`row` none): for while one grows into a page.
+struct Piece { row: Option<client.TaskRow>, y: f32, h: f32, first: bool = false, last: bool = false }
+
+/// A page's rows, and whether its finished ones are shown: `agents` for subagents, else processes.
+struct Rows { live: Vec<client.TaskRow>, done: Vec<client.TaskRow>, finished: bool, agents: bool }
+
+fn pieces(l: look.Look, k: Rows, spot: Spot) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let y = TOP
+    for done in [false, true] {
+        if done {
+            if k.done.len() == 0 { break }
+            if k.live.len() > 0 { y += 8.0 }
+            out.push(Piece { row: .None, y, h: FOLD })
+            y += FOLD + 8.0
+            if !k.finished { break }
+        }
+        let n = if done { k.done.len() } else { k.live.len() }
+        for i in 0..n {
+            let r = if done { k.done[i].clone() } else { k.live[i].clone() }
+            let (first, last) = (i == 0, i + 1 == n)
+            let h = 1.0 + row_tall(l, r.line != "") + (if k.agents { 0.0 } else { box_tall(spot, r.key) }) + if last { 1.0 } else { 0.0 }
+            out.push(Piece { row: .Some(move r), y, h, first, last })
+            y += h
+        }
+    }
+    out
+}
+
+/// The list while one of its rows is `t` of the way to being a page: the rows above it go up and off, those under it down.
+fn parting(s: views.Model, at: views.At, k: Rows, spot: Spot, room: ui.Size, grown: str, t: f32, scrolled: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let all = pieces(l, k, spot)
+    let (from, foot): (f32, f32) = (TOP, TOP + ROW)
+    for x in all { if x.row is .Some(r) { if r.key == grown { from = x.y; foot = x.y + x.h } } }
+    let w = room.w - LEFT - RIGHT
+    let edge = look.mix(l.c.sidebar_bg_color, l.c.borders, l.c.borders.a)
+    let cut = v.style(ui.Style { clip_children: true, snap_children: true })
+    v.stack("parting", ui.Box { h: .Fill, style: cut }) { mut v =>
+        for i in 0..all.len() {
+            let x = all[i]
+            let it = x.y == from
+            let y = x.y - scrolled + if it { -(from - scrolled) * t } else if x.y < from { -t * std.num.max<f32>(foot - scrolled, 0.0) } else { t * room.h }
+            if y + x.h <= 0.0 || y >= room.h { continue }
+            // (one partly over the top edge is drawn from there: a place in the window can't be over it)
+            v.list("piece ${i}", ui.Box.fill(), ui.ListAt { first: 0, end: 1, anchor: 0, top: y, sticky: .None, count: 1 }) { mut v =>
+                v.row("side", ui.Box { h: .Fixed(x.h), pad: ui.Insets { left: LEFT, top: 0.0, right: RIGHT, bottom: 0.0 } }) { mut v => piece(s, at, x, k, spot, w, if it { std.num.clamp<f32>(1.0 - t * 1.6, 0.0, 1.0) } else { 1.0 }, edge, mut v) }
+            }
+        }
+    }
+}
+
+/// Corners `a` at the top and `b` at the foot, `d` further in.
+fn ends(a: f32, b: f32, d: f32) -> ui.CornerRadii {
+    let (t, f) = (std.num.max<f32>(a - d, 0.0), std.num.max<f32>(b - d, 0.0))
+    ui.CornerRadii { tl: t, tr: t, br: f, bl: f }
+}
+
+fn piece(s: views.Model, at: views.At, x: Piece, k: Rows, spot: Spot, w: f32, shown: f32, edge: ui.Color, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let .Some(r) = x.row else { fold_line(l, mut v, "finished", words.meta.finished(), k.finished, msg(at, .Finished)); return }
+    let (a, b): (f32, f32) = (if x.first { CARD } else { 0.0 }, if x.last { CARD } else { 0.0 })
+    let outer = v.style(ui.Style { bg: .Some(edge), radii: .Some(ends(a, b, 0.0)), opacity: shown })
+    let inner = v.style(ui.Style { bg: .Some(l.c.inside), radii: .Some(ends(a, b, 1.0)), clip_children: true })
+    v.col("edge", ui.Box { h: .Fill, style: outer, pad: ui.Insets { left: 1.0, top: 1.0, right: 1.0, bottom: if x.last { 1.0 } else { 0.0 } } }) { mut v =>
+        v.col("row", ui.Box { h: .Fill, style: inner }) { mut v => if k.agents { agent_row(s, at, r, false, spot.agent == "", true, w - 2.0, mut v) } else { process_row(s, at, r, false, spot, w - 2.0, mut v) } }
+    }
+}
+
+fn process_list(s: views.Model, at: views.At, k: Known, spot: Spot, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let w = room.w - LEFT - RIGHT - 2.0
+    cards(mut v, "list") { mut v => process_cards(s, at, k, spot, w, mut v) }
+}
+
+fn process_cards(s: views.Model, at: views.At, k: Known, spot: Spot, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    if k.procs.live.len() > 0 || k.procs.done.len() == 0 {
+        card(l, mut v, "rows") { mut v =>
+            if k.procs.live.len() == 0 { empty(l, s.kit, mut v, words.side_panel.no_processes()) }
+            process_rows(s, at, k.procs.live, spot, w, mut v)
+        }
+    }
+    if k.procs.done.len() == 0 { return }
+    fold_line(l, mut v, "finished", words.meta.finished(), spot.finished, msg(at, .Finished))
+    if spot.finished { card(l, mut v, "done") { mut v => process_rows(s, at, k.procs.done, spot, w, mut v) } }
+}
+
+fn process_rows(s: views.Model, at: views.At, rows: Vec<client.TaskRow>, spot: Spot, w: f32, mut v: ui.View<views.Msg>) {
+    for i in 0..rows.len() { process_row(s, at, rows[i], i > 0, spot, w, mut v) }
+}
+
+fn process_row(s: views.Model, at: views.At, r: client.TaskRow, ruled: bool, spot: Spot, w: f32, mut v: ui.View<views.Msg>) {
+        let l = s.look
+        let open = spot.open.any(|x| x == r.key)
+        let runs = r.mark is .Running
+        let grey = v.style(ui.Style { opacity: if runs { 1.0 } else { fade(l, 0.55) } })
+        v.col("p ${r.key}", ui.Box { style: grey }) { mut v =>
+            if ruled { rule(l, mut v, "rule") }
+            let buttons: u64 = if runs { 3 } else { 2 }
+            let words_w = w - PAD * 4.0 - 16.0 - small_wide(buttons)
+            v.row("line", ui.Box { h: .Fixed(row_tall(l, r.line != "")), gap: PAD, align: .Center, pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+                mark(s, mut v, r.mark)
+                two_lines(l, mut v, r.title, r.code, r.line, words_w)
+                v.row("ends", ui.Box { w: .Hug, gap: BESIDE, align: .Center }) { mut v =>
+                    if runs { small(s, mut v, "stop", .MediaPlaybackStop, words.side_panel.stop_process(), msg(at, .Stop(r.key.clone()))) }
+                    small(s, mut v, "turn", if open { .ListRemove } else { .PanDown }, if open { words.side_panel.hide_output() } else { words.side_panel.show_output() }, msg(at, .Turn(r.key.clone())))
+                    small(s, mut v, "full", .WindowMaximize, words.side_panel.open_process(), msg(at, .Full(r.key.clone())))
+                }
+            }
+            v.on_click(msg(at, .Turn(r.key.clone())))
+            if r.code { v.describe(0, r.title) }
+            if open {
+                let tint = v.style(ui.Style { bg: .Some(kit.glaze_on(l, l.c.inside, l.c.window_fg_color, 0.025)) })
+                if spot.boxes.find_index(|x| x.task == r.key) is .Some(b) {
+                    v.col("open", ui.Box { style: tint }) { mut v =>
+                        rule(l, mut v, "rule")
+                        box_of(s, at, spot.boxes[b], mut v)
+                    }
+                }
+            }
+        }
+}
+
+fn box_of(s: views.Model, at: views.At, x: Boxed, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let tall = x.page.tall().to_f32()
+    v.stack("box", ui.Box { h: .Fixed(tall + PAD * 2.0), pad: ui.Insets.all(PAD) }) { mut v =>
+        v.stack("in", ui.Box { h: .Fixed(tall) }) { mut v =>
+            x.page.draw(mut v, "page", l, |a| msg(at, .Read(x.task.clone(), a)), |mut v, n| { for q in 0..x.page.rows[n].parts.len() { if x.page.rows[n].parts[q].prose.h > 0.0 { x.page.part(mut v, l, n, q) } } })
+        }
+    }
+}
+
+fn between(t: f32, a: f32, b: f32) -> f32 { a + (b - a) * t }
+
+/// One process filling the page: its line at the top, its command and output under it. `t` of the way there from its row, at `from`.
+fn process_page(s: views.Model, at: views.At, r: client.TaskRow, spot: Spot, room: ui.Size, t: f32, from: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let runs = r.mark is .Running
+    let tall = row_tall(l, r.line != "")
+    let shown = v.style(ui.Style { opacity: std.num.clamp<f32>(t * 1.6 - 0.6, 0.0, 1.0) })
+    let ground = v.style(ui.Style { bg: .Some(l.c.sidebar_bg_color), clip_children: true })
+    let top = between(t, from + tall, HEAD)
+    let bottom = between(t, from + tall, room.h)
+    views.part(mut v, "square", ui.Rect.new(0.0, top, room.w, std.num.max<f32>(bottom - top, 0.0))) { mut v =>
+        v.col("inside", ui.Box { h: .Fill, style: ground, pad: ui.Insets { left: 0.0, top: 6.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            if spot.boxes.find_index(|x| x.task == r.key) is .Some(b) { box_of(s, at, spot.boxes[b], mut v) }
+        }
+    }
+    views.part(mut v, "head", ui.Rect.new(0.0, between(t, from + (tall - HEAD) / 2.0, 0.0), room.w, HEAD)) { mut v =>
+        let buttons: u64 = if runs { 2 } else { 1 }
+        v.row("line", ui.Box { h: .Fill, gap: 6.0, align: .Center, style: shown, pad: ui.Insets { left: 15.0, top: 0.0, right: 21.0, bottom: 0.0 } }) { mut v =>
+            mark(s, mut v, r.mark)
+            v.spacer("gap", .Fixed(0.0), .Fixed(1.0))
+            two_lines(l, mut v, r.title, r.code, r.line, room.w - 36.0 - 16.0 - 12.0 - 6.0 - buttons.to_f32() * (WIDE + 6.0) + 6.0)
+            if runs { small(s, mut v, "stop", .MediaPlaybackStop, words.side_panel.stop_process(), msg(at, .Stop(r.key.clone()))) }
+            small(s, mut v, "back", .GoPrevious, words.side_panel.all_processes(), msg(at, .Full("")))
+        }
+    }
+}

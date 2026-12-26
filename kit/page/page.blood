@@ -1,0 +1,566 @@
+/// A long page read by scrolling: rows from the caller, some of them prose. Draws what's in sight, and stays where the
+/// person is whatever happens above, below or round it.
+namespace kit.page
+
+/// A prose somewhere in a row.
+pub struct Part {
+    pub prose: kit.text.Prose
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub paper: kit.text.Paper = kit.text.Paper {}
+    /// Only so much of it shows, from its top: the rest isn't pressed or selected. 0 is all.
+    pub most: f32 = 0.0
+    /// What's past `most` is scrolled to, in a box of its own; `over` is how far it is.
+    pub rolls: bool = false
+    pub over: f32 = 0.0
+}
+
+fn Part.tall(q: Part) -> f32 { if q.most > 0.0 { std.num.min<f32>(q.most, q.prose.h) } else { q.prose.h } }
+
+/// How far it can be scrolled inside itself.
+fn Part.most_over(q: Part) -> f32 { if q.rolls { std.num.max<f32>(q.prose.h - q.tall(), 0.0) } else { 0.0 } }
+
+/// Lays it for a width and gives its height; a `lay` calls it on each.
+pub fn Part.fit(mut q: Part, w: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let paper = q.paper
+    let _ = q.prose.fit(w, l, paper, names)
+    q.over = std.num.min<f32>(q.over, q.most_over())
+    q.prose.h
+}
+
+pub struct Row {
+    /// The caller's, one of a kind and the same for as long as it's the same thing.
+    pub key: u64
+    /// Its words, top to bottom: what's selected, copied and found. A row that's only pictures or buttons has none.
+    pub parts: Vec<Part> = []
+    /// Its height with the space under it. `lay` sets it; until then it's a guess.
+    pub h: f32 = 0.0
+    /// The caller's.
+    pub sort: u32 = 0
+    /// `lay` has it right for this width and look.
+    laid: u64 = 0
+}
+
+/// Somewhere in the page's words.
+@derive(Copy, Eq)
+pub struct At { pub row: u64 = 0, pub part: u32 = 0, pub place: kit.text.Place = kit.text.Place {} }
+
+/// What a pointer did, as a message carries it.
+@derive(Copy)
+pub enum Act {
+    /// `ns`: when, on the clock events have. `add`: with ⌘ held (Ctrl off a Mac).
+    Down { x: f32, y: f32, clicks: u8, shift: bool, right: bool, add: bool, ns: u64 }
+    Move { x: f32, y: f32 }
+    Up { x: f32, y: f32, ns: u64 }
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 }
+    /// The wheel with ⌘ or Ctrl held, on a page that `zooms`: the caller's.
+    Turn(f32)
+    /// With ⌥, on a page that `lifts`: the whole page is taken hold of, and where the pointer is. The caller's.
+    Lift { x: f32, y: f32, how: ui.DragKind }
+    Leave
+    Cancel
+}
+
+/// What an act asks of the caller.
+pub enum Did {
+    Nothing
+    /// A press on a link. `over`: on the line over a picture.
+    Link { row: u64, part: u32, url: str, over: bool, x: f32, y: f32 }
+    Picture { row: u64, part: u32, url: str }
+    /// Code's Copy: this goes on the clipboard.
+    Copy { text: str }
+    /// A right press: a link's address or a picture's, "" on words.
+    Menu { row: u64, part: u32, url: str, picture: bool, x: f32, y: f32, ns: u64 }
+}
+
+/// Where the page is, to come back to: a row, and how much of it is above the top edge, from a letter in it.
+@derive(Copy)
+pub struct Stand { pub key: u64 = 0, pub part: u32 = 0, pub place: kit.text.Place = kit.text.Place {}, pub down: f32 = 0.0, pub end: bool = true }
+
+@derive(Copy)
+pub struct Found { pub from: At, pub to: At }
+
+pub struct Page {
+    pub rows: Vec<Row> = []
+    /// Space over the first row and under the last.
+    pub lead: f32 = 12.0
+    pub tail: f32 = 12.0
+    /// It's at its end, and stays there as more comes.
+    pub follows: bool = true
+    /// Whether being at its end is to go on with it. A list read from its top says no.
+    pub ends: bool = true
+    /// A press with ⌥ held isn't its own: what it stands in is carried by that.
+    pub lifts: bool = false
+    /// The wheel with ⌘ or Ctrl is told to the caller, as `Turn`.
+    pub zooms: bool = false
+    lifted: bool = false
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    // Heights added up, so that a place is found in a page of any length at once.
+    sums: Vec<f64> = []
+    // The row at the top edge, and how far down it the edge is.
+    top: u64 = 0
+    into: f32 = 0.0
+    // Left empty under the last row, so that what was shut at the page's end leaves its line where it is: taken away as it's
+    // scrolled up or more comes. `still`: something is being shut now.
+    room: f64 = 0.0
+    still: bool = false
+    // Rows near what's in sight are still to be laid, or may be.
+    ahead: bool = false
+    // How far it's to be scrolled at the next `fit`, which lays what it passes.
+    due: f32 = 0.0
+    goal: Option<At> = .None
+    back: Option<Stand> = .None
+    // The same while what's under it isn't tall enough yet to be there (pictures not read), and where it stands meanwhile.
+    short: Option<(Stand, u64, f32)> = .None
+    // Goes up when the width or the look changes: every row laid before is to be laid again.
+    epoch: u64 = 1
+    seen: Seen = Seen {}
+    // Selected: from where it was pressed to where the pointer went.
+    from: Option<At> = .None
+    to: At = At {}
+    grip: Grip = .None
+    // Pressed left of the words: the end of the line beside it, which a drag upward takes along.
+    beside: Option<At> = .None
+    /// Passages that stay shaded beside what's selected (`keep`), and whether what's selected is to be one more of them.
+    passages: Vec<(At, At)> = []
+    adds: bool = false
+    tapped: bool = false
+    // The word or the paragraph first taken, which stays taken.
+    unit: u8 = 1
+    first: (At, At) = nowhere()
+    moved: bool = false
+    mouse: (f32, f32) = corner()
+    /// What the link the pointer's on says when it rests there, "" for nothing: whoever fills the page knows what it leads to.
+    pub tip: str = ""
+    // It's over the page.
+    here: bool = false
+    // What was read when the width began to change, and where that put the page: the same through every width till it's scrolled.
+    // (from each width's own first letter it creeps, a line's start being further up at every other one)
+    kept: Option<(Stand, u64, f32)> = .None
+    over: (u64, u32, kit.text.Hit) = on_nothing()
+    // The pointer's by the right edge, where the scrollbar is.
+    near: bool = false
+    /// The theme's scrollbars are old ones: always there.
+    classic: bool = false
+    // A press that's a click if it's let go where it was made.
+    pressed: bool = false
+    // The block that takes the wheel until it rests.
+    over_block: Option<(u64, u32, u64)> = .None
+    // Find.
+    words: str = ""
+    found: Vec<Found> = []
+    current: u64 = 0
+    looked: u64 = 0
+    sought: bool = false
+    // Rows looked in already that aren't what they were: looked in again at the next `fit`.
+    again: Vec<u64> = []
+    // Clocks, ns.
+    now: u64 = 0
+    rolled: u64 = 0
+    held: u64 = 0
+    take: bool = false
+    speed: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+struct Seen { dark: bool = false, text: f32 = 0.0, accent: ui.Color = ui.Color.clear() }
+
+@derive(Copy, Eq)
+/// (`Right`: the right button, held since it opened a menu: every move is the menu's to know of)
+enum Grip { None, Words, Right, Bar { at: f32 }, Slide { row: u64, part: u32, block: u64, across: bool }, Pan }
+
+fn nowhere() -> (At, At) { (At {}, At {}) }
+
+fn on_nothing() -> (u64, u32, kit.text.Hit) { (0, 0, .Nothing) }
+
+fn corner() -> (f32, f32) { (0.0, 0.0) }
+
+/// One prose on its own, in a place that isn't scrolled by itself: selecting, copying, links and code boxes as in a page.
+/// `fit` it with `h` as `tall()` gives it, or more.
+pub fn Page.of(move prose: kit.text.Prose, paper: kit.text.Paper = kit.text.Paper {}) -> Page {
+    let p = Page { lead: 0.0, tail: 0.0 }
+    p.rows.push(Row { key: 1, parts: [Part { prose: move prose, paper }] })
+    p.sum_up()
+    p
+}
+
+/// What `lay` is for rows of nothing but words, one part under another, `gap` under each row.
+pub fn Row.stack(mut r: Row, w: f32, l: look.Look, names: kit.text.Names, gap: f32 = 0.0) {
+    let y: f32 = 0.0
+    for k in 0..r.parts.len() { r.parts[k].y = y; y += r.parts[k].fit(w - r.parts[k].x, l, names) }
+    r.h = y + gap
+}
+
+// ---- rows
+
+/// A first guess at a row's height, until it's laid: near enough that the scrollbar hardly moves as it's read up.
+fn Page.guess(p: Page, r: Row) -> f32 {
+    let em = if p.seen.text > 0.0 { p.seen.text } else { 1.0 }
+    let wide = std.num.clamp<f32>(p.w, 300.0, 760.0) / (6.9 * em)
+    let h: f32 = 12.0
+    for x in r.parts {
+        let b: [u8] = x.prose.src
+        let at: u64 = 0
+        while at < b.len() {
+            let end = std.bytes.find_byte(b, at, b.len(), 10)
+            h += if end == at { 4.0 } else { std.f32.ceil((end - at).to_f32() / wide) * 22.0 * em }
+            at = end + 1
+        }
+    }
+    if h < 24.0 { 24.0 } else { h }
+}
+
+/// The lowest bit set: how many rows the sum at `k` stands for.
+fn low(k: u64) -> u64 { 1u64 << k.trailing_zeros() }
+
+fn Page.sum_up(mut p: Page) {
+    let n = p.rows.len()
+    p.sums = Vec.filled<f64>(n + 1, 0.0)
+    for i in 0..n {
+        if p.rows[i].h <= 0.0 { p.rows[i].h = p.guess(p.rows[i]) }
+        p.sums[i + 1] = p.rows[i].h.to_f64()
+    }
+    for i in 1..n + 1 { let up = i + low(i); if up <= n { p.sums[up] += p.sums[i] } }
+}
+
+/// How far down the page row `i` starts.
+pub fn Page.y_of(p: Page, i: u64) -> f64 {
+    let sum: f64 = 0.0
+    let k = i
+    while k > 0 { sum += p.sums[k]; k &= k - 1 }
+    sum + p.lead.to_f64()
+}
+
+fn Page.set_h(mut p: Page, i: u64, was: f32) {
+    let by = (p.rows[i].h - was).to_f64()
+    if by == 0.0 { return }
+    let k = i + 1
+    while k < p.sums.len() { p.sums[k] += by; k += low(k) }
+}
+
+/// All of its height.
+pub fn Page.tall(p: Page) -> f64 { p.y_of(p.rows.len()) + p.tail.to_f64() + p.room }
+
+pub fn Page.find_row(p: Page, key: u64) -> Option<u64> {
+    let i = p.rows.len()
+    while i > 0 { i -= 1; if p.rows[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Rows after the last.
+pub fn Page.push(mut p: Page, move row: Row) { p.rows.push(move row); p.sum_up_from(p.rows.len() - 1) }
+
+fn Page.sum_up_from(mut p: Page, i: u64) {
+    if p.sums.len() != i + 1 { p.sum_up(); return }
+    if p.rows[i].h <= 0.0 { p.rows[i].h = p.guess(p.rows[i]) }
+    // The sum of the rows this one stands for.
+    let k = i + 1
+    let low = low(k)
+    let sum = p.rows[i].h.to_f64()
+    let j = k - 1
+    while j > k - low { sum += p.sums[j]; j &= j - 1 }
+    p.sums.push(sum)
+}
+
+/// Rows put in before row `i`, 0 for older ones read in above. What's read stays where it is.
+pub fn Page.insert(mut p: Page, i: u64, move rows: Vec<Row>) {
+    let n = rows.len()
+    if n == 0 { return }
+    let at = std.num.min<u64>(i, p.rows.len())
+    let had = p.rows.len()
+    let after: Vec<Row> = []
+    let all: Vec<Row> = []
+    let k: u64 = 0
+    for r in move std.mem.replace(mut p.rows, []) { if k < at { all.push(move r) } else { after.push(move r) }; k += 1 }
+    for r in move rows { all.push(move r) }
+    for r in move after { all.push(move r) }
+    p.rows = move all
+    p.sum_up()
+    if had == 0 { return }
+    if p.top >= at { p.top += n }
+    p.shift(at, n, 0)
+}
+
+pub fn Page.remove(mut p: Page, i: u64, n: u64 = 1) {
+    if i >= p.rows.len() || n == 0 { return }
+    let gone = std.num.min<u64>(n, p.rows.len() - i)
+    for _ in 0..gone { let _ = p.rows.try_remove(i) }
+    p.sum_up()
+    if p.top >= i + gone { p.top -= gone } else if p.top >= i { p.top = i; p.into = 0.0 }
+    p.shift(i, 0, gone)
+}
+
+/// Everything that names a row, once rows came or went before it.
+fn Page.shift(mut p: Page, at: u64, came: u64, went: u64) {
+    if p.from is .Some(a) {
+        if went > 0 && (a.row >= at && a.row < at + went || p.to.row >= at && p.to.row < at + went) { p.from = .None; p.grip = .None }
+        else {
+            if a.row >= at { p.from = .Some(At { row: a.row + came - went, ..a }) }
+            if p.to.row >= at { p.to.row = p.to.row + came - went }
+            if p.first.0.row >= at { p.first.0.row = p.first.0.row + came - went; p.first.1.row = p.first.1.row + came - went }
+        }
+    }
+    if went > 0 { p.passages.retain(|x| x.1.row < at || x.0.row >= at + went) }
+    for k in 0..p.passages.len() {
+        if p.passages[k].0.row >= at { p.passages[k].0.row = p.passages[k].0.row + came - went }
+        if p.passages[k].1.row >= at { p.passages[k].1.row = p.passages[k].1.row + came - went }
+    }
+    p.over = (0, 0, .Nothing)
+    if p.words != "" { p.shift_found(at, came, went) }
+}
+
+/// Row `i` isn't what it was: it's laid again at the next `fit`.
+pub fn Page.changed(mut p: Page, i: u64) {
+    if i >= p.rows.len() { return }
+    p.rows[i].laid = 0
+    if p.words != "" && i < p.looked && !p.again.contains(i) { p.again.push(i) }
+}
+
+/// None of them are: names that are links now, a setting.
+pub fn Page.stale(mut p: Page) { p.epoch += 1 }
+
+// ---- what's laid and where it is
+
+/// Call once a step, before drawing, with the page's room. `lay` is given a row and the width: it fits the row's parts
+/// (`prose.fit`), sets where they stand and sets `h`. It's called for what's in sight, near it in the steps after, and never twice for the same.
+/// True when what's drawn is no longer right.
+pub fn Page.fit(mut p: Page, w: f32, h: f32, l: look.Look, lay: |mut Row, f32| -> ()) -> bool {
+    if w <= 0.0 || h <= 0.0 { return false }
+    if p.sums.len() != p.rows.len() + 1 { p.sum_up() }
+    let seen = Seen { dark: l.dark, text: l.text, accent: l.c.accent_color }
+    let (top, into, tall) = (p.top, p.into, p.h)
+    let laid = false
+    let stand = p.stand()
+    if p.kept is .Some(k) { if k.1 == p.top && k.2 == p.into && p.due == 0.0 { stand = k.0 } else { p.kept = .None } }
+    let wider = w != p.w && p.w > 0.0
+    if w != p.w || seen != p.seen {
+        if p.w > 0.0 { p.epoch += 1 }
+        p.room = 0.0
+        laid = true
+    }
+    p.w = w; p.h = h; p.seen = seen
+    p.classic = l.skin.classic
+    p.ahead = false
+    if p.rows.len() == 0 { p.top = 0; p.into = 0.0; p.due = 0.0; return laid }
+    let came = p.back is .Some(_)
+    if p.back is .Some(b) { stand = b; p.back = .None; p.short = .None; p.follows = b.end }
+    else if p.short is .Some(k) {
+        // (moved since, it's where it's wanted)
+        if k.1 != p.top || k.2 != p.into || p.due != 0.0 || p.follows || p.goal is .Some(_) { p.short = .None }
+        else if p.find_row(k.0.key) is .Some(i) {
+            stand = k.0
+            laid = p.ready(i, lay) || laid
+            p.top = i
+            p.into = p.down_to(i, stand, l)
+        }
+    }
+    if p.goal is .Some(g) {
+        p.goal = .None
+        let i = std.num.min<u64>(g.row, p.rows.len() - 1)
+        laid = p.ready(i, lay) || laid
+        p.show(At { row: i, ..g }, l)
+    } else if p.follows && p.due >= 0.0 && p.room <= 0.0 {
+        // From the end up.
+        let i = p.rows.len()
+        let left = h - p.tail
+        while i > 0 && left > 0.0 { i -= 1; laid = p.ready(i, lay) || laid; left -= p.rows[i].h }
+        p.to_foot()
+    } else {
+        // The row that's read first, and the letter in it, stay.
+        if p.top >= p.rows.len() { p.top = p.rows.len() - 1; p.into = 0.0 }
+        if p.find_row(stand.key) is .Some(i) {
+            if p.rows[i].laid != p.epoch { laid = p.ready(i, lay) || laid; p.top = i; p.into = p.down_to(i, stand, l) }
+            else if stand.key != p.rows[p.top].key { p.top = i; p.into = stand.down }
+        }
+        // Up a row at a time, each as tall as it is before it's passed.
+        p.into += p.due
+        while p.into < 0.0 && p.top > 0 { p.top -= 1; laid = p.ready(p.top, lay) || laid; p.into += p.rows[p.top].h }
+        laid = p.ready(p.top, lay) || laid
+        while p.into >= p.rows[p.top].h && p.top + 1 < p.rows.len() { p.into -= p.rows[p.top].h; p.top += 1; laid = p.ready(p.top, lay) || laid }
+    }
+    let y = -p.into
+    let i = p.top
+    while i < p.rows.len() && y < h { laid = p.ready(i, lay) || laid; y += p.rows[i].h; i += 1 }
+    // Half a window past it either way waits for a step that had nothing to lay in sight, and is done a row a step.
+    p.ahead = laid
+    if !laid {
+        while i < p.rows.len() && y < h * 1.5 && !p.ahead { p.ahead = p.ready(i, lay); y += p.rows[i].h; i += 1 }
+        let up = p.into
+        let k = p.top
+        while k > 0 && up < h / 2.0 && !p.ahead { k -= 1; p.ahead = p.ready(k, lay); up += p.rows[k].h }
+    }
+    let want = p.offset()
+    p.keep_in()
+    if came || p.short is .Some(_) {
+        p.short = .None
+        // (a page shorter than its window is at its end too, till what's in it has its height)
+        if !stand.end && (p.follows || want > p.offset() + 1.0) { p.follows = false; p.short = .Some((stand, p.top, p.into)) }
+    }
+    p.kept = if !p.follows && p.due == 0.0 && (wider || p.kept is .Some(_)) { .Some((stand, p.top, p.into)) } else { .None }
+    p.due = 0.0
+    if p.take { p.hold(l); laid = true }
+    let grip = p.grip
+    if grip is .Words && p.moved { p.reach(l) }
+    if p.words != "" && p.again.len() > 0 {
+        let some: u64 = 0
+        while p.again.len() > 0 && some < 60000 {
+            let k = p.again.pop() ?? 0
+            if k >= p.looked || k >= p.rows.len() { continue }
+            let _ = p.ready(k, lay)
+            for q in p.rows[k].parts { some += q.prose.src.len }
+            some += 200
+            p.look_again(k)
+        }
+        laid = true
+    }
+    if p.looked < p.rows.len() && p.words != "" {
+        // Some of them a step: rows never laid are laid for it.
+        let some: u64 = 0
+        while p.looked < p.rows.len() && some < 60000 {
+            let k = p.looked
+            for q in p.rows[k].parts { some += q.prose.src.len }
+            some += 200
+            let _ = p.ready(k, lay)
+            p.look_in(k)
+            p.looked += 1
+        }
+        // None from here on: the first of all.
+        if p.looked == p.rows.len() && p.sought && p.found.len() > 0 { p.come_to(0) }
+        laid = true
+    }
+    laid || top != p.top || into != p.into || tall != p.h
+}
+
+/// Lays rows not in sight, so the scrollbar's right; `most` of them. False when there are none left.
+pub fn Page.rest(mut p: Page, most: u64, lay: |mut Row, f32| -> ()) -> bool {
+    let n: u64 = 0
+    for i in 0..p.rows.len() {
+        if p.rows[i].laid == p.epoch { continue }
+        if n == most { return true }
+        let _ = p.ready(i, lay)
+        n += 1
+    }
+    false
+}
+
+fn Page.ready(mut p: Page, i: u64, lay: |mut Row, f32| -> ()) -> bool {
+    if p.rows[i].laid == p.epoch { return false }
+    let was = p.rows[i].h
+    let w = p.w
+    lay(mut p.rows[i], w)
+    p.rows[i].laid = p.epoch
+    p.set_h(i, was)
+    true
+}
+
+fn Page.to_foot(mut p: Page) {
+    let left = p.tall() - p.h.to_f64()
+    p.go(std.num.max<f64>(left, 0.0))
+}
+
+/// To a height down the page.
+fn Page.go(mut p: Page, y: f64) {
+    let want = y - p.lead.to_f64()
+    let (at, sum): (u64, f64) = (0, 0.0)
+    let bit: u64 = 1
+    while bit * 2 < p.sums.len() { bit *= 2 }
+    while bit > 0 {
+        let k = at + bit
+        if k < p.sums.len() && sum + p.sums[k] <= want { at = k; sum += p.sums[k] }
+        bit /= 2
+    }
+    if at >= p.rows.len() && at > 0 { at = p.rows.len() - 1; sum -= p.rows[at].h.to_f64() }
+    p.top = at
+    p.into = (want - sum).to_f32()
+}
+
+/// How far down the page the top edge is.
+pub fn Page.offset(p: Page) -> f64 { if p.rows.len() == 0 { 0.0 } else { p.y_of(p.top) + p.into.to_f64() } }
+
+fn Page.keep_in(mut p: Page) {
+    let y = p.offset()
+    if p.still || p.room > 0.0 {
+        let left = if y <= 0.0 { 0.0 } else { std.num.max<f64>(y + p.h.to_f64() - (p.tall() - p.room), 0.0) }
+        p.room = if p.still { left } else { std.num.min<f64>(p.room, left) }
+        p.still = false
+    }
+    let most = std.num.max<f64>(p.tall() - p.h.to_f64(), 0.0)
+    if y > most { p.go(most) } else if y < 0.0 { p.go(0.0) }
+    p.follows = p.ends && p.offset() >= most - 1.0
+}
+
+/// How far down row `i` a place it was left at is now.
+fn Page.down_to(p: Page, i: u64, s: Stand, l: look.Look) -> f32 {
+    let k = s.part.to_u64()
+    if k >= p.rows[i].parts.len() || p.rows[i].parts[k].prose.blocks.len() == 0 { return std.num.min<f32>(s.down, p.rows[i].h) }
+    let q = p.rows[i].parts[k]
+    let y = q.prose.rect_of(l, s.place).y + s.down
+    q.y + (if q.rolls { std.num.clamp<f32>(y - q.over, 0.0, q.tall()) } else { y })
+}
+
+/// Where it is, to be come back to with `come_back`: after a restart, at another width.
+pub fn Page.stand(p: Page) -> Stand {
+    if p.rows.len() == 0 || p.top >= p.rows.len() { return Stand {} }
+    let r = p.rows[p.top]
+    for k in 0..r.parts.len() {
+        let x = r.parts[k]
+        if p.into < x.y || p.into >= x.y + x.tall() || x.prose.blocks.len() == 0 { continue }
+        let down = p.into - x.y + x.over
+        let b = x.prose.block_at(down)
+        // The line at the edge: its first letter.
+        let (at, y) = x.prose.line_near(b, down)
+        return Stand { key: r.key, part: k.to_u32(), place: at, down: down - y, end: p.follows }
+    }
+    Stand { key: r.key, part: 0xffffffff, down: p.into, end: p.follows }
+}
+
+pub fn Page.come_back(mut p: Page, s: Stand) {
+    if s.end { p.follows = true; return }
+    p.follows = false
+    p.back = .Some(s)
+    if p.find_row(s.key) is .Some(i) { p.top = i; p.rows[i].laid = 0 }
+}
+
+// ---- moving
+
+/// A row was opened or shut: its line stays where it is, also where nothing's left under it to fill the page.
+pub fn Page.stay(mut p: Page) { p.follows = false; p.still = true }
+
+pub fn Page.scroll(mut p: Page, dy: f32) { p.due += dy; p.rolled = p.now; if dy < 0.0 { p.follows = false } }
+
+/// To the end, and on with it.
+pub fn Page.to_end(mut p: Page) { p.room = 0.0; p.follows = true; p.due = 0.0; p.goal = .None; p.back = .None }
+
+pub fn Page.to_top(mut p: Page) { p.follows = false; p.top = 0; p.into = -p.lead; p.due = 0.0 }
+
+/// Row `i` in sight: where it is if it's there already.
+pub fn Page.show_row(mut p: Page, i: u64) { p.follows = false; p.goal = .Some(At { row: i, part: 0xffffffff }) }
+
+fn Page.show(mut p: Page, g: At, l: look.Look) {
+    let k = g.part.to_u64()
+    let y = p.y_of(g.row)
+    let (at, tall): (f64, f64) = (y, std.num.min<f32>(p.rows[g.row].h, p.h).to_f64())
+    if k < p.rows[g.row].parts.len() {
+        // Into sight inside its own scroller first.
+        let b = g.place.block.to_u64()
+        let r = p.rows[g.row].parts[k].prose.rect_of(l, g.place)
+        if b < p.rows[g.row].parts[k].prose.blocks.len() && kit.text.scrolls(p.rows[g.row].parts[k].prose.blocks[b]) {
+            let c = p.rows[g.row].parts[k].prose.blocks[b]
+            let dx: f32 = if r.x < c.x + 8.0 { r.x - c.x - 40.0 } else if r.x > c.x + c.w - 60.0 { r.x - c.x - c.w + 100.0 } else { 0.0 }
+            let dy: f32 = if r.y < c.y { r.y - c.y - c.h / 3.0 } else if r.bottom() > c.y + c.h { r.bottom() - c.y - c.h * 0.6 } else { 0.0 }
+            let _ = p.rows[g.row].parts[k].prose.slide(b, dx, dy)
+            r = p.rows[g.row].parts[k].prose.rect_of(l, g.place)
+        }
+        let (box, over, most) = (p.rows[g.row].parts[k].tall(), p.rows[g.row].parts[k].over, p.rows[g.row].parts[k].most_over())
+        if r.y < over || r.bottom() > over + box && most > 0.0 { p.rows[g.row].parts[k].over = std.num.clamp<f32>(r.y - box / 3.0, 0.0, most) }
+        at = y + (p.rows[g.row].parts[k].y + r.y - p.rows[g.row].parts[k].over).to_f64()
+        tall = r.h.to_f64()
+    }
+    let now = p.offset()
+    let view = p.h.to_f64()
+    if at < now + 24.0 || at + tall > now + view - 24.0 {
+        p.go(std.num.max<f64>(if k < p.rows[g.row].parts.len() { at - view / 3.0 } else if at < now { at } else { std.num.min<f64>(at, at + tall - view) }, 0.0))
+    }
+    p.rolled = p.now
+}

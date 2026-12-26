@@ -1,0 +1,33 @@
+/// This host's own updates: what a feed offers, what's signed, and what install.json keeps. The whole way, with a real program put in
+/// place and one put back, is test/updates.py's.
+namespace daemon.core
+
+const FEED: str = "{\"daemons\":[{\"target\":\"made-up\",\"versionCode\":12,\"versionName\":\"twelve\",\"file\":\"a/twelve.tar.gz\",\"size\":5,\"sha256\":\"AA00000000000000000000000000000000000000000000000000000000000000\",\"sig\":\"\"},{\"target\":\"made-up\",\"versionCode\":11,\"versionName\":\"eleven\",\"file\":\"b\",\"size\":5,\"sha256\":\"aa00000000000000000000000000000000000000000000000000000000000000\"},{\"target\":\"made-up\",\"versionCode\":14,\"versionName\":\"no sum\",\"file\":\"b\",\"size\":5},{\"target\":\"another\",\"versionCode\":99,\"versionName\":\"x\",\"file\":\"b\",\"size\":5,\"sha256\":\"aa00000000000000000000000000000000000000000000000000000000000000\"}]}"
+
+test "the newest whole one for this kind of computer is taken from a feed" {
+    let .Some(p) = newest_package(FEED, "made-up") else { assert false; return }
+    assert p.code == 12 && p.name == "twelve" && p.size == 5 && p.sha256.starts_with("aa00")
+    assert newest_package(FEED, "nothing") is .None && newest_package("[]", "made-up") is .None && newest_package("not", "made-up") is .None
+    assert p.signed_text("made-up") == "baude daemon 1\nmade-up\n12\ntwelve\na/twelve.tar.gz\n5\n${p.sha256}"
+}
+
+test "one that isn't signed with the key that was given is nobody's" {
+    let .Some(p) = newest_package(FEED, "made-up") else { assert false; return }
+    let key = "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg="
+    assert !p.signed_by("made-up", key) && !p.signed_by("made-up", "") && !p.signed_by("made-up", "AAAA")
+}
+
+test "a package's address is beside the feed's, https or this computer's, and nowhere else" {
+    assert beside("https://a.example/x/feed.json?y=1/2", "p.tar.gz") == "https://a.example/x/p.tar.gz"
+    assert beside("https://a.example/x/feed.json", "http://a.example/p") == "" && beside("https://a.example/x/feed.json", "../p") == "" && beside("https://a.example/x/feed.json", "/p") == ""
+    assert may_fetch("http://127.0.0.1:9/feed.json") && !may_fetch("http://a.example/feed.json") && !may_fetch("http://127.0.0.1.a.example/") && !may_fetch("")
+}
+
+test "a build that isn't the installed one looks for nothing, and says there's nowhere to look" {
+    let h = daemon.Host.blank()
+    provide { std.sys.Host, daemon.Native } {
+        assert !begin_look(mut h) && h.todo.len() == 0
+        updates_look(mut h)
+        assert h.todo.len() == 0 && update_state(h, .None) == "null"
+    }
+}

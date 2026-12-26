@@ -1,0 +1,289 @@
+/// File links as chats and notes write them, read one way everywhere, and the files a transcript links or names: what a head
+/// may read from outside the chats' folders.
+namespace daemon.machine
+
+/// How much of `t` is the start of an address: a letter, then letters, digits, `+`, `.` or `-`, and a colon.
+fn scheme_end(t: str) -> u64 {
+    if t.len == 0 || !std.text.is_ascii_alpha(t.byte(0)) { return 0 }
+    for i in 1..t.len {
+        let b = t.byte(i)
+        if b == ':' { return i + 1 }
+        if !std.text.is_ascii_alnum(b) && b != '+' && b != '.' && b != '-' { return 0 }
+    }
+    0
+}
+
+/// Without the white space round it.
+fn tidied(t: str) -> str { daemon.trimmed(t).to_owned() }
+
+fn digits_end(t: str, from: u64) -> u64 {
+    let i = from
+    while i < t.len && std.text.is_ascii_digit(t.byte(i)) { i += 1 }
+    i
+}
+
+/// `12` or `12:3`, all of what's left from `from`.
+fn line_and_column(t: str, from: u64) -> bool {
+    let e = digits_end(t, from)
+    if e == from { return false }
+    if e == t.len { return true }
+    if t.byte(e) != ':' { return false }
+    let f = digits_end(t, e + 1)
+    f > e + 1 && f == t.len
+}
+
+/// Whether it's an address of another kind (https:, mailto:…), not a file's: name:12 is a path and its line.
+pub fn is_web(uri: str) -> bool {
+    let u = tidied(uri)
+    let e = scheme_end(u)
+    if e == 0 || std.text.lower(u[0..e]) == "file:" { return false }
+    !line_and_column(u, e)
+}
+
+/// Without its file:// (or file://localhost): the path it names, as it's written.
+pub fn stripped(uri: str) -> str {
+    let u = tidied(uri)
+    if u.len < 8 || std.text.lower(u[0..7]) != "file://" { return u.clone() }
+    if u.byte(7) == '/' { return u[7..u.len].clone() }
+    if u.len > 16 && u.byte(16) == '/' && std.text.lower(u[7..16]) == "localhost" { return u[16..u.len].clone() }
+    u.clone()
+}
+
+pub struct FileTarget { pub path: str, pub line: Option<u64> }
+
+fn number(t: str) -> Option<u64> { try { .Some(std.text.parse_u64(t)?) } catch { std.Malformed { .. } => .None, std.Overflow => .None } }
+
+/// What a file link names: the path as it's written (its percent escapes left) and a line; none for a web address.
+pub fn target(uri: str) -> Option<FileTarget> {
+    if is_web(uri) { return .None }
+    let t = stripped(uri)
+    if t == "" || t.contains("\n") { return .None }
+    for p in 1..t.len {
+        if t.byte(p) == ':' && line_and_column(t, p + 1) {
+            return .Some(FileTarget { path: t[0..p].clone(), line: number(t[p + 1..digits_end(t, p + 1)]) })
+        }
+        if t.byte(p) != '#' { continue }
+        let from = if p + 1 < t.len && t.byte(p + 1) == 'L' { p + 2 } else { p + 1 }
+        let e = digits_end(t, from)
+        if e == from { continue }
+        let whole = e == t.len
+        if !whole && t.byte(e) == '-' {
+            let to = if e + 1 < t.len && t.byte(e + 1) == 'L' { e + 2 } else { e + 1 }
+            let f = digits_end(t, to)
+            whole = f > to && f == t.len
+        }
+        if whole { return .Some(FileTarget { path: t[0..p].clone(), line: number(t[from..e]) }) }
+    }
+    .Some(FileTarget { path: t, line: .None })
+}
+
+fn hex(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// %20 as a space; what's no escape is left as it is.
+pub fn unescaped(raw: str) -> str {
+    if !raw.contains("%") { return raw.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < raw.len {
+        if raw.byte(i) == '%' && i + 2 < raw.len {
+            if hex(raw.byte(i + 1)) is .Some(a) {
+                if hex(raw.byte(i + 2)) is .Some(b) { out.push(a * 16 + b); i += 3; continue }
+            }
+        }
+        out.push(raw.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The whole paths a link's target or a path can mean, from `cwd` if it isn't whole ("" for none).
+fn candidates(mut found: Set<str>, raw: str, cwd: str) needs { std.sys.Env } {
+    let t = tidied(raw)
+    if t == "" { return }
+    let .Some(at) = target(t) else { return }
+    let other = unescaped(at.path)
+    let ways: Vec<str> = [at.path.clone()]
+    if other != at.path { ways.push(other) }
+    for way in ways {
+        let p = daemon.expand(way)
+        if !p.starts_with("/") {
+            if cwd == "" { continue }
+            p = daemon.join(cwd, p)
+        }
+        let _ = found.insert(daemon.normpath(p))
+    }
+}
+
+/// A letter, a digit or an underscore, of any script.
+fn wordy(t: str, at: u64) -> bool {
+    let b = t.byte(at)
+    if b < 128 { return b == '_' || std.text.is_ascii_alnum(b) }
+    std.text.is_alphanumeric(t.decode_char(at).c)
+}
+
+/// A character of a path's name.
+fn namely(t: str, at: u64) -> bool {
+    let b = t.byte(at)
+    b == '.' || b == '@' || b == '+' || b == '-' || wordy(t, at)
+}
+
+/// Whether a path can end before `at`: no letter, digit or slash goes on from it.
+fn ends_at(t: str, at: u64) -> bool { at >= t.len || (t.byte(at) != '/' && !wordy(t, at)) }
+
+/// Where the names from `at` end: names with one slash between each two (`at` itself if there's none).
+fn names_end(t: str, at: u64) -> u64 {
+    let end = at
+    let i = at
+    loop {
+        let from = i
+        while i < t.len && namely(t, i) { i += t.decode_char(i).len }
+        if i == from { return end }
+        end = i
+        if i >= t.len || t.byte(i) != '/' { return end }
+        i += 1
+    }
+}
+
+/// The end of a path that says its folder (/a, ~/a, ./a, ../a) at `at`; 0 if there's none.
+fn rooted(t: str, at: u64) -> u64 {
+    let i = at
+    if t.byte(i) == '~' { i += 1 } else { while i < t.len && t.byte(i) == '.' && i - at < 2 { i += 1 } }
+    if i >= t.len || t.byte(i) != '/' { return 0 }
+    let e = names_end(t, i + 1)
+    // (where a letter goes on after it, it ends sooner: before a dot or a dash)
+    while e > i + 1 {
+        if t.byte(e - 1) != '/' && ends_at(t, e) { return e }
+        e = t.char_start_before(e)
+    }
+    0
+}
+
+/// The end of a name with an ending (a.txt, src/a.txt) at `at`; 0 if there's none.
+fn named(t: str, at: u64) -> u64 {
+    let end = names_end(t, at)
+    loop {
+        if end == at { return 0 }
+        let from = end
+        while from > at && t.byte(from - 1) != '/' { from -= 1 }
+        if t.byte(from) != '.' {
+            let dot = end
+            while dot > from + 1 {
+                dot -= 1
+                if t.byte(dot) != '.' { continue }
+                let e = dot + 1
+                while e < end && std.text.is_ascii_alnum(t.byte(e)) { e += 1 }
+                if e > dot + 1 && e - dot <= 9 && ends_at(t, e) { return e }
+            }
+        }
+        if from == at { return 0 }
+        end = from - 1
+    }
+}
+
+fn bare_paths(mut found: Set<str>, t: str, cwd: str) needs { std.sys.Env } {
+    let i: u64 = 0
+    // (whether a path can begin here: not in the middle of a name, an address or another path)
+    let free = true
+    while i < t.len {
+        let b = t.byte(i)
+        let name = namely(t, i)
+        if free && (name || b == '/' || b == '~') {
+            let e = rooted(t, i)
+            if e == 0 && name { e = named(t, i) }
+            if e > i {
+                let p = t[i..e]
+                if at_least_3(p) { candidates(mut found, p, cwd) }
+                i = e
+                free = t.byte(e - 1) == '+'
+                continue
+            }
+        }
+        free = b == '+' || (!name && b != '/' && b != ':' && b != '~')
+        i += t.decode_char(i).len
+    }
+}
+
+/// Three characters or more.
+fn at_least_3(t: str) -> bool {
+    let seen: u64 = 0
+    for i in 0..t.len { if t.byte(i) & 192 != 128 { seen += 1; if seen >= 3 { return true } } }
+    false
+}
+
+fn space_at(t: str, at: u64) -> bool { std.text.is_whitespace(t.decode_char(at).c) }
+
+fn byte_from(t: str, from: u64, b: u8) -> u64 { std.text.find_byte_in(t, from, t.len, b) }
+
+/// [name](target) and [name](<target>).
+fn markdown_links(mut found: Set<str>, t: str, cwd: str) needs { std.sys.Env } {
+    let i = byte_from(t, 0, '[')
+    while i < t.len {
+        let close = byte_from(t, i + 1, ']')
+        if close >= t.len { return }
+        let next = i + 1
+        if close > i + 1 && close + 2 < t.len && t.byte(close + 1) == '(' {
+            let from = close + 2
+            let done = false
+            if t.byte(from) == '<' {
+                let e = from + 1
+                while e < t.len && t.byte(e) != '>' && t.byte(e) != '\n' { e += 1 }
+                if e > from + 1 && e + 1 < t.len && t.byte(e) == '>' && t.byte(e + 1) == ')' {
+                    candidates(mut found, t[from + 1..e], cwd)
+                    next = e + 2
+                    done = true
+                }
+            }
+            if !done {
+                let e = from
+                while e < t.len && t.byte(e) != ')' && !space_at(t, e) { e += t.decode_char(e).len }
+                if e > from && e < t.len && t.byte(e) == ')' { candidates(mut found, t[from..e], cwd); next = e + 1 }
+            }
+        }
+        i = byte_from(t, next, '[')
+    }
+}
+
+/// file:///a/b wherever it stands.
+fn file_addresses(mut found: Set<str>, t: str, cwd: str) needs { std.sys.Env } {
+    let i: u64 = 0
+    while std.text.find_sub_in(t, i, t.len, "file://") is .Some(at) {
+        let from = at + 7
+        let e = from
+        while e < t.len && !space_at(t, e) && !"<>()[]`'\"*,;".contains(t[e..e + t.decode_char(e).len]) { e += t.decode_char(e).len }
+        i = e
+        if e > from + 9 && t[from..from + 9] == "localhost" { from += 9 }
+        if e > from { candidates(mut found, t[from..e], cwd) }
+    }
+}
+
+/// The whole paths of the files linked or named in a text.
+pub fn linked_paths(mut found: Set<str>, text: str, cwd: str) needs { std.sys.Env } {
+    markdown_links(mut found, text, cwd)
+    file_addresses(mut found, text, cwd)
+    bare_paths(mut found, text, cwd)
+}
+
+/// Those of one line of a transcript: its user's and assistant's texts, and its tool results'.
+pub fn transcript_paths(mut found: Set<str>, line: str, cwd: str) needs { std.sys.Env } {
+    let c = daemon.cursor(line)
+    let kind = daemon.text_at(c, "type")
+    if kind != "assistant" && kind != "user" { return }
+    let .Some(message) = daemon.node_at(c, "message") else { return }
+    let .Some(content) = daemon.node_at(message, "content") else { return }
+    if daemon.as_text(content) is .Some(t) { linked_paths(mut found, t, cwd); return }
+    if !(daemon.kind_of(content) is .Array) { return }
+    while daemon.next_of(mut content) is .Some(block) {
+        if daemon.opt_text(block, "text") is .Some(t) { linked_paths(mut found, t, cwd); continue }
+        let .Some(inner) = daemon.node_at(block, "content") else { continue }
+        if daemon.as_text(inner) is .Some(t) { linked_paths(mut found, t, cwd); continue }
+        if !(daemon.kind_of(inner) is .Array) { continue }
+        while daemon.next_of(mut inner) is .Some(part) {
+            if daemon.opt_text(part, "text") is .Some(t) { linked_paths(mut found, t, cwd) }
+        }
+    }
+}

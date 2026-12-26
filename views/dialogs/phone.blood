@@ -1,0 +1,228 @@
+/// This phone: the page of the phone itself, on Android alone (schema/ui's ThisPhone.page), its two dialogs, and the question about a host's
+/// key it hasn't seen (HostKey.dialog). client/phone.blood has what's known; Android's shell makes the key and keeps it.
+namespace views.dialogs
+
+const PHONE_PAGE: str = "phone"
+/// As every page of a phone has it: from the edge to its cards, and between them.
+const PHONE_IN: f32 = 12.0
+
+pub fn open_phone(mut s: views.Model, at: views.At) { s.show(views.At { window: at.window }, views.Page.of(.Dialogs, PHONE_PAGE)) }
+
+fn phone_call(mut s: views.Model, ask: client.PhoneAsk) { s.app.call(.Dialogs, "phone", .Phone, ask.text()) }
+
+fn phone_does(mut s: views.Model, at: views.At, m: PhoneDo) {
+    match m {
+        .Copy => if s.app.phone.line != "" { s.app.call(.Dialogs, "copy", .Copy, s.app.phone.line); s.toast(at, words.report.copied()) }
+        .Read => phone_call(mut s, client.PhoneAsk { does: "read" })
+        .AskNew => s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "new_key", w: ASK_W })
+        .Make => {
+            if s.is_open(at, .Dialogs, "new_key") { let _ = s.shut(at) }
+            if s.app.phone.making { return }
+            s.app.phone.making = true
+            phone_call(mut s, client.PhoneAsk { does: "make" })
+        }
+        .AskName => {
+            let i = s.seat(at)
+            s.seats[i].dialogs.field = kit.Field.new(s.look, s.app.phone.name)
+            s.seats[i].dialogs.field.edit.select_all()
+            s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: "phone_name", w: 400.0 })
+            let w = s.window(at)
+            s.focus(at.window, kit.field_id(views.place_over(s.windows[w].over[s.windows[w].over.len() - 1]).child("ask"), "words"))
+        }
+        .Open(chat) => s.show(views.At { window: at.window }, views.Page.chat(client.PHONE, chat))
+        .Trash(chat) => views.sidebar.ask_trash(mut s, at, client.PHONE, chat)
+        .Restore(id) => phone_call(mut s, client.PhoneAsk { does: "restore", session: id.clone() })
+        .Trust(k) => {
+            let _ = s.shut(at)
+            s.app.trusts(k)
+        }
+    }
+}
+
+fn phone_named(mut s: views.Model, at: views.At) {
+    let to = client.phone_name(s.seats[s.seat(at)].dialogs.field.text())
+    let _ = s.shut(at)
+    phone_call(mut s, client.PhoneAsk { does: "rename", name: .Some(to.clone()) })
+}
+
+/// Its box is what the dialogs' keys go to.
+fn naming_phone(s: views.Model, at: views.At) -> bool { s.is_open(at, .Dialogs, "phone_name") }
+
+/// A host shows a key: asked about over whatever's in front, one at a time.
+pub fn ask_key(mut s: views.Model) {
+    let .Some(k) = s.app.phone.asks() else { return }
+    if s.windows.any(|w| w.over.any(|o| o.area is .Dialogs && o.what == "host_key")) { return }
+    s.open(views.At { window: s.front_window() }, views.Over { area: .Dialogs, kind: .Dialog, what: "host_key", id: "${k.key} ${k.fingerprint}", w: ASK_W })
+}
+
+/// No, Escape and a press beside it all leave the host as it is.
+fn key_closed(mut s: views.Model, id: str) {
+    let .Some(k) = s.app.phone.asks() else { return }
+    if "${k.key} ${k.fingerprint}" == id { s.app.phone.pass(k) }
+}
+
+fn phone_page(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.app.phone
+    let w = std.num.min<f32>(room.w - PHONE_IN * 2.0, 640.0)
+    v.scroll("phone", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h) }) { mut v => v.col("all", ui.Box { w: .Fixed(room.w), h: .Hug, align: .Center, gap: PHONE_IN, pad: ui.Insets.all(PHONE_IN) }) { mut v => {
+        kit.card(l, mut v, "name", w) { mut v => name_room(s, at, w, mut v) }
+        v.row("heading", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: 4.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.text(l, mut v, "words", words.phone_keys.heading(), kit.TEXT, kit.dim(l), look.SANS_BOLD) }
+        kit.card(l, mut v, "key", w) { mut v => key_room(s, at, w, mut v) }
+        let all = views.sidebar.every_chat(s)
+        all.retain(|r| r.host == client.PHONE && r.chat != "")
+        phone_chats(s, at, w, "bots", words.common.bots(), all, true, mut v)
+        phone_chats(s, at, w, "chats", words.this_phone.chats(), all, false, mut v)
+        if p.trash.len() > 0 {
+            section(l, w, "trash heading", words.this_phone.trash(), mut v)
+            kit.card(l, mut v, "trash", w) { mut v => trash_rows(s, at, w, mut v) }
+        }
+    } } }
+}
+
+fn section(l: look.Look, w: f32, key: str, title: str, mut v: ui.View<views.Msg>) {
+    v.row(key, ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets { left: 4.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v => kit.text(l, mut v, "words", title, kit.TEXT, kit.dim(l), look.SANS_BOLD) }
+}
+
+/// Its Bots, or its other chats: pressed, one opens.
+fn phone_chats(s: views.Model, at: views.At, w: f32, key: str, title: str, all: Vec<client.Row>, bots: bool, mut v: ui.View<views.Msg>) {
+    if !all.any(|r| r.bot == bots) { return }
+    section(s.look, w, "${key} heading", title, mut v)
+    kit.card(s.look, mut v, key, w) { mut v => chat_rows(s, at, w, all, bots, mut v) }
+}
+
+fn chat_rows(s: views.Model, at: views.At, w: f32, all: Vec<client.Row>, bots: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let n: u64 = 0
+    for i in 0..all.len() {
+        let r = all[i]
+        if r.bot != bots { continue }
+        if n > 0 { views.parts.rule(l, mut v, "rule ${n}") }
+        n += 1
+        let name = if r.title.trim() == "" { words.common.untitled() } else { r.title.clone() }
+        let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
+        let bin: f32 = if l.roomy() { 48.0 } else { 34.0 }
+        let color = match r.dot { .None => ui.Color.clear(), .Working => kit.dim(l), .Waiting => ui.Color.from_rgb(0xe5a50a, 1.0), .Done => ui.Color.from_rgb(0x3584e4, 1.0) }
+        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 4.0, right: 4.0, bottom: 4.0 }, style: ground }) { mut v => {
+            kit.face(l, s.kit, mut v, "face", name, 32.0, views.sidebar.photo_by(s, r.host, r.chat))
+            kit.line(l, mut v, "name", name, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 2.0 - 16.0 - 32.0 - 8.0 * 3.0 - 16.0 - bin, 40.0), look.SANS_BOLD)
+            v.space()
+            if !(r.dot is .None) { kit.icon(l, mut v, "dot", .Dot, 16.0, color) }
+            kit.button(l, s.kit, mut v, "bin", kit.Button { icon: .UserTrash, kind: .Flat, h: bin, tip: words.trash.r#move() }, to(at, .Phone(.Trash(r.chat.clone()))))
+        } }
+        v.on_click(to(at, .Phone(.Open(r.chat.clone()))))
+        v.describe(0, name)
+    }
+}
+
+fn trash_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let back = words.this_phone.restore()
+    let wide = std.f32.ceil(l.wide(back, kit.TEXT)) + 40.0
+    let all = s.app.phone.trash
+    for i in 0..all.len() {
+        if i > 0 { views.parts.rule(l, mut v, "rule ${i}") }
+        v.row_ix(i, ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 8.0, pad: ui.Insets { left: 12.0, top: 6.0, right: 8.0, bottom: 6.0 } }) { mut v => {
+            kit.line(l, mut v, "name", if all[i].name == "" { words.common.untitled() } else { all[i].name.clone() }, kit.TEXT, kit.ink(l), std.num.max<f32>(w - 2.0 - 20.0 - 8.0 - wide, 40.0), look.SANS_BOLD)
+            v.space()
+            kit.button(l, s.kit, mut v, "back", kit.Button { label: back.clone() }, to(at, .Phone(.Restore(all[i].id.clone()))))
+        } }
+    }
+}
+
+/// The phone's name, tapped to change it.
+fn name_room(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.app.phone
+    let title = words.common.name()
+    let arrow = kit.icon_size(l, 16.0)
+    let own = std.f32.ceil(l.wide(title, kit.TEXT)) + 1.0
+    let most = std.num.max<f32>(w - 2.0 - 24.0 - own - 12.0 - 6.0 - arrow, 40.0)
+    let ground = v.style(ui.Style { hover_bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.04)) })
+    v.row("row", ui.Box { w: .Fixed(w - 2.0), h: .Hug, min_h: views.parts.ROW, align: .Center, gap: 6.0, pad: ui.Insets.xy(12.0, 8.0), style: ground }) { mut v => {
+        kit.text(l, mut v, "title", title, kit.TEXT, kit.ink(l))
+        v.space()
+        let said = kit.cut(l, mut v, p.name, kit.TEXT, most)
+        kit.text(l, mut v, "value", said, kit.TEXT, kit.dim(l))
+        kit.icon(l, mut v, "go", .GoNext, 16.0, kit.dim(l))
+    } }
+    v.on_click(to(at, .Phone(.AskName)))
+    v.describe(0, "${title}: ${p.name}")
+}
+
+fn key_room(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    v.col("in", ui.Box { w: .Fixed(w - 2.0), h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v => key_card(s, at, w - 26.0, mut v) }
+}
+
+fn key_card(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let p = s.app.phone
+    if p.making { kit.text(l, mut v, "making", words.phone_keys.making(), kit.TEXT, kit.dim(l)); return }
+    if p.line == "" && p.error != "" {
+        kit.pickable(l, s.kit, mut v, "error", "phone key error", p.error, kit.TEXT, l.c.destructive_color, w)
+        kit.button(l, s.kit, mut v, "again", kit.Button { label: words.common.try_again() }, to(at, .Phone(.Read)))
+        return
+    }
+    if p.line == "" { kit.button(l, s.kit, mut v, "make", kit.Button { label: words.phone_keys.make(), kind: .Suggested }, to(at, .Phone(.Make))); return }
+    let ground = v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.window_fg_color, 0.06)), radius: 6.0 })
+    v.col("block", ui.Box { w: .Fixed(w), h: .Hug, pad: ui.Insets.all(8.0), style: ground }) { mut v => kit.pickable(l, s.kit, mut v, "line", "phone key", p.line, kit.TEXT, kit.ink(l), w - 16.0, look.MONO) }
+    v.row("does", ui.Box { h: .Hug, gap: 6.0 }) { mut v => {
+        kit.button(l, s.kit, mut v, "copy", kit.Button { label: words.common.copy() }, to(at, .Phone(.Copy)))
+        kit.button(l, s.kit, mut v, "new", kit.Button { label: words.phone_keys.new_key() }, to(at, .Phone(.AskNew)))
+    } }
+}
+
+fn new_key_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    v.col("ask", ASK) { mut v => {
+        heading(l, mut v, words.phone_keys.new_heading(), w)
+        about(l, s.kit, mut v, "about", words.phone_keys.new_body(), kit.ink(l), w)
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v => {
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "make", words.phone_keys.make(), .Destructive, each, to(at, .Phone(.Make)))
+        } }
+    } }
+}
+
+fn phone_name_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    let f = s.seats[s.seat(at)].dialogs.field
+    v.col("ask", ASK) { mut v => {
+        heading(l, mut v, words.mesh_versions.rename_heading(s.app.phone.name), w)
+        kit.field(l, mut v, "words", f, s.app.phone.device, w, |move ev: ui.InputEvent| -> views.Msg { .In(at, .Dialogs(.Typed(move ev))) })
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v => {
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "rename", words.common.rename(), .Suggested, each, to(at, .Named))
+        } }
+    } }
+}
+
+/// As ssh asks it in a terminal: no title.
+fn host_key_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(k) = s.app.phone.asks() else { return }
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    let name = s.app.host_by_way(k.key)
+    let first = words.phone_keys.authenticity(if name == "" { k.address } else { name }, k.address)
+    v.col("ask", ASK) { mut v => {
+        kit.pickable(l, s.kit, mut v, "who", "host key who", first, kit.TEXT, kit.ink(l), w)
+        // (the fingerprint in the code font, a run of its own on the lines under the words before it)
+        let said = words.phone_keys.fingerprint(client.key_kind(k.kind), k.fingerprint)
+        let from = std.text.find_sub_in(said, 0, said.len, k.fingerprint) ?? 0
+        v.col("print", ui.Box { w: .Fixed(w), h: .Hug }) { mut v => {
+            kit.para(l, mut v, "kind", said[0..from].trim().clone(), kit.TEXT, kit.ink(l), w)
+            kit.pickable(l, s.kit, mut v, "words", "host key print", "${k.fingerprint}${said[from + k.fingerprint.len..said.len]}", kit.TEXT, kit.ink(l), w, look.MONO)
+        } }
+        kit.para(l, mut v, "ask", words.phone_keys.continue_connecting(), kit.TEXT, kit.ink(l), w)
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v => {
+            kit.answer(l, s.kit, mut v, "no", words.common.no(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "yes", words.common.yes(), .Suggested, each, to(at, .Phone(.Trust(k.clone()))))
+        } }
+    } }
+    v.describe(0, first)
+}

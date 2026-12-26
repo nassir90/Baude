@@ -1,0 +1,201 @@
+/// A Markdown file opened: rendered in a dialog as it's meant to be read, its name its title and the editor a press away. And what
+/// opens a file named anywhere: `open_link`.
+namespace views.files
+
+/// The one open over a window.
+struct Paper { window: u32, host: str, path: str, why: str = "", here: bool = false, page: kit.page.Page = kit.page.Page {}, w: f32 = 0.0, h: f32 = 0.0, tall: f32 = 160.0, at: ui.Rect = ui.Rect.zero(), settled: Vec<str> = [] }
+
+pub enum PaperDo { Rest, Page(kit.page.Act), Shut, Edit }
+
+const PAPER_W: f32 = 820.0
+const PAPER_H: f32 = 700.0
+const PAPER_SIDE: f32 = 24.0
+/// What's rendered: a longer one is read as its source.
+const PAPER_MOST: i64 = 409600
+
+fn paper_msg(at: views.At, move d: PaperDo) -> views.Msg { .In(at, .Files(.Paper(move d))) }
+fn State.paper(f: State, window: u32) -> Option<u64> { f.papers.find_index(|p| p.window == window) }
+
+/// A file's name as it's written in a chat, `:line` after it for one of its lines, opened as its kind is. False for one that's no path.
+pub fn open_link(mut s: views.Model, at: views.At, host: str, said: str) -> bool {
+    let whole = if said.starts_with("file:") { client.file_and_line(said) } else { said.clone() }
+    if !whole.starts_with("/") { return false }
+    let (path, line) = path_and_line(whole)
+    if path.ends_with("/") { show_in_files(mut s, at, path, true); return true }
+    if line == 0 && client.is_markdown_file(path) { open_paper(mut s, at, host, path) } else { open_file(mut s, at, host, path, line) }
+    true
+}
+
+/// A file of text, at a line of it ("" for none): Markdown rendered, but for one of its lines.
+pub fn open_text(mut s: views.Model, at: views.At, host: str, path: str, line: str) {
+    let n = try { std.num.parse_i64(line)?.to_u64() } catch { _ => 0 }
+    if n == 0 && client.is_markdown_file(path) { open_paper(mut s, at, host, path) } else { open_file(mut s, at, host, path, n) }
+}
+
+/// `/a/b.py:12` and `/a/b.py:12:4` as their path and line; 0 for none.
+fn path_and_line(said: str) -> (str, u64) {
+    let (path, line) = (said.clone(), 0u64)
+    for _ in 0..2 {
+        let cut = path.len
+        while cut > 0 && path.byte(cut - 1) >= 48 && path.byte(cut - 1) <= 57 { cut -= 1 }
+        if cut < 2 || cut == path.len || path.byte(cut - 1) != 58 { break }
+        line = try { std.num.parse_i64(path[cut..path.len])?.to_u64() } catch { _ => 0 }
+        path = path[0..cut - 1].clone()
+    }
+    (path, line)
+}
+
+pub fn open_paper(mut s: views.Model, at: views.At, host: str, path: str) {
+    s.areas.files.papers.retain(|p| p.window != at.window)
+    s.areas.files.papers.push(Paper { window: at.window, host: host.clone(), path: path.clone() })
+    let ask = wire.ReadFile { path: .Some(path.clone()), limit: .Some(PAPER_MOST) }
+    let chat = chat_here(s, at, host)
+    if chat != "" { ask.session = .Some(chat) }
+    let _ = s.app.ask(host, .Files, at.tag("paper ${path}"), ask.write())
+    s.open(at, views.Over { area: .Files, kind: .Dialog, what: "paper", id: path.clone(), w: PAPER_W })
+    s.touch(.Files)
+}
+
+fn paper_came(mut s: views.Model, at: views.At, path: str, r: client.Reply) {
+    let .Some(i) = s.areas.files.paper(at.window) else { return }
+    if s.areas.files.papers[i].path != path || s.areas.files.papers[i].here { return }
+    let f = if r.error == "" { wire.File.read(std.json.Cursor.new(r.body)) } else { wire.File { error: r.error.clone() } }
+    if f.error != "" { s.areas.files.papers[i].why = f.error.clone(); return }
+    let bytes = std.bytes.of_str(f.data)
+    let raw: Vec<u8> = try { std.enc.base64_decode_vec(bytes.view_of(), .Standard)? } catch { _ => [] }
+    if f.truncated || !client.is_text(raw.view_of()) {
+        let host = s.areas.files.papers[i].host.clone()
+        let _ = s.shut(at)
+        open_file(mut s, at, host, path, 0)
+        return
+    }
+    let page = kit.page.Page { follows: false, ends: false, lead: 10.0, tail: 16.0 }
+    page.push(kit.page.Row { key: 1, parts: [kit.page.Part { prose: kit.text.Prose.new("", false), paper: kit.text.Paper { size: kit.TEXT, wrap: true } }] })
+    page.rows[0].parts[0].prose.say(std.text.from_utf8_lossy(raw.view_of()))
+    page.to_top()
+    s.areas.files.papers[i].page = move page
+    s.areas.files.papers[i].here = true
+}
+
+fn paper_did(mut s: views.Model, at: views.At, move d: PaperDo, mut cmds: ui.Cmds<views.Msg>) {
+    let .Some(i) = s.areas.files.paper(at.window) else { return }
+    match move d {
+        .Rest => {}
+        .Page(a) => {
+            let l = s.look.clone()
+            match s.areas.files.papers[i].page.on(a, l) {
+                .Copy { text } => s.app.call(.Files, at.tag("copied"), .Copy, text)
+                .Menu { url, picture: false, x, y, ns, .. } => { let r = s.areas.files.papers[i].at; views.frame.hang_link(at, url, r.x + x, r.y + y, ns, mut cmds) }
+                .Link { url, .. } => {
+                    let host = s.areas.files.papers[i].host.clone()
+                    if url.contains("://") { s.app.call(.Files, at.tag("open"), .Url, url) } else {
+                        let to = if url.starts_with("/") { url.clone() } else { client.join_path(client.parent_path(s.areas.files.papers[i].path), url) }
+                        let _ = s.shut(at)
+                        let _ = open_link(mut s, at, host, to)
+                    }
+                }
+                .Picture { url, .. } => if picture_in(s.areas.files.papers[i], url) is .Some((n, r)) {
+                    let (host, folder) = (s.areas.files.papers[i].host.clone(), client.parent_path(s.areas.files.papers[i].path))
+                    let w = s.window(at)
+                    if s.windows[w].over.find_index(|o| o.area is .Files && o.what == "paper") is .Some(o) {
+                        let by = views.place_over(s.windows[w].over[o]).child("paper").child("well").child("page").child("rows").index(1).child("picture").index(n).child("picture")
+                        views.chat.open_written(mut s, at, host, folder, url, by, r)
+                    }
+                }
+                _ => {}
+            }
+            if a is .Wheel { .. } | .Up { .. } { cmds.after(std.time.millis(2050), paper_msg(at, .Rest)) }
+        }
+        .Shut => { let _ = s.shut(at) }
+        .Edit => {
+            let (host, path) = (s.areas.files.papers[i].host.clone(), s.areas.files.papers[i].path.clone())
+            let _ = s.shut(at)
+            if own_file(s, host) { edit_file(mut s, at, path, 0) } else { open_file(mut s, at, host, path, 0) }
+        }
+    }
+}
+
+/// The dialog was laid out: its page for its room. True when it's to be drawn again.
+fn paper_after(mut s: views.Model, window: u32, w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let .Some(i) = s.areas.files.paper(window) else { return false }
+    let n = s.window(views.At { window })
+    let .Some(o) = s.windows[n].over.find_index(|o| o.area is .Files && o.what == "paper") else { return false }
+    let .Some(r) = w.rect_of(views.place_over(s.windows[n].over[o]).child("paper").child("well")) else { return false }
+    if !s.areas.files.papers[i].here { return false }
+    let l = s.look.clone()
+    let _ = s.areas.files.papers[i].page.tick(t_ns)
+    s.areas.files.papers[i].at = r
+    pictures_come(mut s, views.At { window }, i, t_ns, l)
+    let again = paper_fits(mut s.areas.files.papers[i].page, r.w - PAPER_SIDE - 3.0, r.h, l) || s.areas.files.papers[i].w != r.w || s.areas.files.papers[i].h != r.h
+    // (as tall as what's in it, and no taller than the most)
+    let tall = std.num.clamp<f32>(std.f32.ceil(s.areas.files.papers[i].page.tall().to_f32()), 80.0, PAPER_H - top_h(l))
+    if tall != s.areas.files.papers[i].tall { s.areas.files.papers[i].tall = tall; again = true }
+    s.areas.files.papers[i].w = r.w
+    s.areas.files.papers[i].h = r.h
+    if again { s.touch(.Files) }
+    again
+}
+
+/// Its pictures: read, and the page laid again as each comes or fails.
+fn pictures_come(mut s: views.Model, at: views.At, i: u64, t_ns: u64, l: look.Look) {
+    let all = s.areas.files.papers[i].page.rows[0].parts[0].prose.pictures(0.0, 1000000.0)
+    if all.len() == 0 { return }
+    let (host, folder) = (s.areas.files.papers[i].host.clone(), client.parent_path(s.areas.files.papers[i].path))
+    let paper = s.areas.files.papers[i].page.rows[0].parts[0].paper
+    for x in all {
+        views.chat.want_written(mut s, at, host, folder, x.url, t_ns)
+        if x.known || s.areas.files.papers[i].settled.contains(x.url) { continue }
+        let .Some(z) = views.chat.written_size(s, host, folder, x.url) else { continue }
+        if z.w > 0.0 { s.areas.files.papers[i].page.rows[0].parts[0].prose.sized(x.url, z, l, paper) } else { s.areas.files.papers[i].page.rows[0].parts[0].prose.broken(x.url, l, paper) }
+        s.areas.files.papers[i].settled.push(x.url.clone())
+        s.areas.files.papers[i].page.changed(0)
+    }
+}
+
+/// Which of its pictures has this address, and where in the window it is.
+fn picture_in(p: Paper, url: str) -> Option<(u64, ui.Rect)> {
+    let q = p.page.rows[0].parts[0]
+    for x in q.prose.pictures(0.0, 1000000.0) {
+        if x.url == url { return .Some((x.block, ui.Rect.new(p.at.x + PAPER_SIDE + q.x + x.at.x, p.at.y + p.page.top_of(0) + q.y + x.at.y, x.at.w, x.at.h))) }
+    }
+    .None
+}
+
+fn paper_fits(mut p: kit.page.Page, w: f32, h: f32, l: look.Look) -> bool {
+    let names = kit.text.Names {}
+    p.fit(w, h, l, |mut r: kit.page.Row, wide: f32| { r.h = r.parts[0].fit(wide - PAPER_SIDE + 3.0, l, names) + 8.0 })
+}
+
+/// How tall the dialog's top line is (`kit.dialog_top`).
+fn top_h(l: look.Look) -> f32 { std.num.max<f32>(47.0, l.line(kit.TEXT) * 2.0 + 8.0) }
+
+fn draw_paper(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let .Some(i) = s.areas.files.paper(o.at.window) else { return }
+    let l = s.look
+    let at = o.at
+    let p = s.areas.files.papers[i]
+    let own = own_file(s, p.host)
+    let h = std.num.min<f32>(top_h(l) + p.tall, room.h)
+    v.col("paper", ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        kit.dialog_top(l, mut v, room.w, 76.0, name_of(p.path), "", |mut v| {}, |mut v| {
+            kit.button(l, s.kit, mut v, "edit", kit.Button { icon: if own { .DocumentEdit } else { .TextXGeneric }, kind: .Flat, small: true, tip: if own { words.code_view.open_in_editor() } else { words.file_view.show_source() } }, paper_msg(at, .Edit))
+            kit.button(l, s.kit, mut v, "shut", kit.Button { icon: .WindowClose, kind: .Flat, small: true, tip: words.common.close() }, paper_msg(at, .Shut))
+        })
+        v.stack("well", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: PAPER_SIDE, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
+            if p.why != "" { exact(l, mut v, "why", p.why, kit.TEXT, kit.dim(l)) }
+            else if p.here && p.page.w > 0.0 { p.page.draw(mut v, "page", l, |a| paper_msg(at, .Page(a)), |mut v, n| paper_row(s, at, p, n, l, mut v)) }
+        }
+    }
+}
+
+/// Its words, and its pictures where they have them.
+fn paper_row(s: views.Model, at: views.At, p: Paper, n: u64, l: look.Look, mut v: ui.View<views.Msg>) {
+    p.page.part(mut v, l, n, 0)
+    let q = p.page.rows[n].parts[0]
+    let folder = client.parent_path(p.path)
+    for x in q.prose.pictures(0.0, 1000000.0) {
+        if !x.known || x.at.w <= 0.0 { continue }
+        let room = ui.Box { w: .Fixed(q.x + x.at.x + x.at.w), h: .Fixed(q.y + x.at.y + x.at.h), pad: ui.Insets { left: q.x + x.at.x, top: q.y + x.at.y, right: 0.0, bottom: 0.0, specified: true } }
+        v.stack_at("picture", x.block, room) { mut v => views.chat.draw_written(s, at, p.host, folder, x, l, l.c.dialog_bg_color, mut v) }
+    }
+}

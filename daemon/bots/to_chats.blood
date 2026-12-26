@@ -1,0 +1,19 @@
+/// What's asked of the chats' part.
+namespace daemon.bots
+
+/// Whom something the host itself says is from, as JSON; `more`: its fields after its name and host.
+fn own_sender(h: daemon.Host, kind: str, name: str, more: Vec<(str, str)>) -> str {
+    let f = daemon.Fields.new()
+    f.text("kind", kind)
+    f.text("name", name)
+    f.text("host", h.id)
+    f.text("host_name", h.name)
+    for x in more { if x.1 != "" { f.text(x.0, x.1) } }
+    f.finish()
+}
+
+/// A model's name as people know it; none for one that can't be run here.
+fn model_here(h: daemon.Host, model: str) -> Option<str> { if daemon.chats.can_run(h, .Some(model.clone())) { .Some(model.clone()) } else { .None } }
+
+/// A chat's Bot's memory has been fetched, or couldn't be: its agent may start.
+fn memory_came(mut h: daemon.Host, chat: str) needs { daemon.Here } { daemon.chats.memory_here(mut h, chat) }

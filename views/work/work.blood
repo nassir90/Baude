@@ -1,0 +1,237 @@
+/// Subagents, processes, side questions and artifacts.
+namespace views.work
+
+pub enum Msg {
+    /// A process's line pressed: its command and output open under it, or close.
+    Turn(str)
+    /// A process fills the page, or goes back into its row ("").
+    Full(str)
+    Stop(str)
+    /// The same for any chat's: a host, a chat and its task.
+    StopOf(str, str, str)
+    /// Finished processes folded or not.
+    Finished
+    /// A subagent's page opens, or shuts ("").
+    Agent(str)
+    /// Something done in what a process wrote, by its id.
+    Read(str, kit.page.Act)
+    Side(SideAct)
+    /// An artifact opened in the person's browser, or its link copied.
+    Open(str)
+    Link(str)
+    /// Time to look at what runs again.
+    Again
+}
+
+/// What the app keeps once: what hosts said, by host and chat.
+pub struct State { chats: Vec<Known> = [], wanted: Option<Wanted> = .None
+    /// Every chat's side questions, their boxes, and the hosts reached whose chats aren't listed yet.
+    side: client.SideQuestions = client.SideQuestions {}, asking: Vec<Asking> = [], reached: Set<str> = Set.new<str>()
+    clock_ns: u64 = 0
+    /// Tasks asked to stop from the list Rotate shows.
+    stopping: Vec<str> = []
+}
+
+/// A chat's rows as they stand, and what its commands wrote.
+struct Known {
+    host: str
+    id: str
+    stamp: u64 = 0
+    procs: client.Folded = client.Folded {}
+    clock: client.TaskClock = client.TaskClock {}
+    outputs: Vec<Output> = []
+    agents_stamp: u64 = 0
+    agents: client.Folded = client.Folded {}
+    agents_clock: client.TaskClock = client.TaskClock {}
+    files: client.AgentFiles = client.AgentFiles {}
+    /// The listing's word on those files as they were last asked for.
+    files_at: f64 = 0.0
+}
+
+/// The end of a command's output, and how far its file had got.
+struct Output { task: str, text: str = "", size: u64 = 0, asked: bool = false, at: u64 = 0, whole: bool = false }
+
+/// What one place it's drawn in keeps: its scroll, what's picked and open there, what's typed.
+pub struct Seat { spots: Vec<Spot> = [], w: f32 = 0.0, h: f32 = 0.0, scrolled: f32 = 0.0
+    /// Which of the pages it shows.
+    what: str = ""
+    /// The subagent's transcript that's drawn there, by its name among the chats', and its host.
+    reads: str = "", reads_on: str = ""
+    /// The side question whose box had the keys last, by its key; 0 for the one over the list.
+    box: u64 = 0
+    /// What the artifacts drawn were read from.
+    made: u64 = 0
+}
+
+/// What's open there in one chat. It stays while another chat's shown.
+struct Spot {
+    host: str
+    id: str
+    open: Vec<str> = []
+    full: str = ""
+    /// The row it grew from, while it goes back.
+    was: str = ""
+    finished: bool = false
+    /// The subagent whose page is open, by its call; the one that was, and when it was shut.
+    agent: str = ""
+    agent_was: str = ""
+    /// The side question that filled the page before this.
+    side_was: u64 = 0
+    agent_shut: u64 = 0
+    agents_finished: bool = false
+    boxes: Vec<Boxed> = []
+}
+
+/// A command and what it wrote, as they're read: selected in, scrolled.
+struct Boxed { task: str, page: kit.page.Page, follows: bool = true, command: str = "", said: str = "", full: bool = false }
+
+fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Work(move m)) }
+
+/// The chat its page is about, host and id; "" for none.
+fn chat_of(s: views.Model, at: views.At) -> (str, str) {
+    let p = s.here(at)
+    if p.area is .Chat { (p.host.clone(), p.id.clone()) } else { ("", "") }
+}
+
+fn State.known(k: State, host: str, id: str) -> Option<u64> { k.chats.find_index(|c| c.id == id && c.host == host) }
+fn Seat.spot(k: Seat, host: str, id: str) -> Option<u64> { k.spots.find_index(|c| c.id == id && c.host == host) }
+
+/// The listing of a chat by its host.
+fn listing(s: views.Model, host: str, id: str) -> Option<(u64, u64)> {
+    let h = s.app.host_at(host)?
+    let i = s.app.hosts[h].sessions.find_index(|x| x.id == id)?
+    .Some((h, i))
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let _ = cmds.len()
+    if m is .StopOf(host, chat, task) { stop_of(mut s, host.clone(), chat.clone(), task.clone()); return }
+    let (host, id) = chat_of(s, at)
+    if id == "" { return }
+    let i = s.seat(at)
+    let k = s.seats[i].work.at(host, id)
+    match m {
+        .Turn(task) => {
+            if s.seats[i].work.spots[k].open.any(|x| x == task) { s.seats[i].work.spots[k].open.retain(|x| x != task) } else { s.seats[i].work.spots[k].open.push(task) }
+        }
+        .Full(task) => {
+            if task == "" { s.seats[i].work.spots[k].was = s.seats[i].work.spots[k].full.clone() }
+            s.seats[i].work.spots[k].full = task
+        }
+        .Finished => if s.seats[i].work.what == "subagents" { s.seats[i].work.spots[k].agents_finished = !s.seats[i].work.spots[k].agents_finished } else { s.seats[i].work.spots[k].finished = !s.seats[i].work.spots[k].finished }
+        .Agent(call) => { if s.areas.work.known(host, id) is .Some(c) { agent_open(mut s, at, k, c, call); s.touch(.Work) } }
+        .Stop(task) => stop(mut s, at, host, id, task)
+        .StopOf(_, _, _) => {}
+        .Read(task, act) => read(mut s, at, k, task, act)
+        .Side(act) => { side_on(mut s, at, host, id, move act, mut cmds); return }
+        .Open(url) => s.app.call(.Work, "open", .Url, url)
+        .Link(url) => copy_link(mut s, at, url)
+        .Again => {}
+    }
+    let _ = page_now(mut s, at)
+}
+
+/// Whichever of the pages is shown there, brought up to date.
+fn page_now(mut s: views.Model, at: views.At) -> bool {
+    match s.seats[s.seat(at)].work.what.clone() {
+        "subagents" => agents_now(mut s, at)
+        "processes" => processes_now(mut s, at)
+        _ => false
+    }
+}
+
+/// The spot of a chat in this seat, made if it's new.
+fn Seat.at(mut k: Seat, host: str, id: str) -> u64 {
+    if k.spot(host, id) is .Some(i) { return i }
+    k.spots.push(Spot { host: host.clone(), id: id.clone() })
+    k.spots.len() - 1
+}
+
+/// What this area asked for with `s.app.ask(…, .Work, tag, …)` or `s.app.call(.Work, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag.starts_with("side") { side_replied(mut s, r); return }
+    if r.tag.starts_with("title ") { s.app.title_read(r); s.touch(.Work); return }
+    let (at, what) = views.asked(r.tag)
+    if what.starts_with("paste ") { side_pasted(mut s, at, try { std.num.parse_i64(what[6..what.len])?.to_u64() } catch { _ => 0 }, r); return }
+    if what.starts_with("out ") { took_output(mut s, at, r, what[4..what.len]) }
+    if what.starts_with("files ") { took_files(mut s, at, r, what[6..what.len]) }
+}
+
+/// Something a host said that nobody asked for. Call `s.touch(.Work)` if it changes what's drawn.
+pub fn heard(mut s: views.Model, h: client.Heard) { side_heard(mut s, h) }
+
+/// Its page, in the room it has: fill it.
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if page.what == "processes" { draw_processes(s, at, room, mut v) }
+    if page.what == "subagents" { draw_agents(s, at, room, mut v) }
+    if page.what == "questions" { draw_questions(s, at, room, mut v) }
+    if page.what == "artifacts" { draw_artifacts(s, at, room, mut v) }
+}
+
+/// The inside of a menu, popover or dialog this area opened.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let _ = (s.now(), o.what.len, room.w, v.node_count())
+}
+
+/// What's in a menu it named with `views.menu(at, .Work, what, id)`: put in as it's drawn, and once more for the item picked.
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, m.items.len()) }
+
+/// A row of such a menu that it draws itself (`m.own(name, h, …)`).
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { let _ = (s.now(), at.pane, what.len, id.len, name.len, v.node_count()) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it: read what it needs, or stop following it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    let i = s.seat(at)
+    if !here { agent_left(mut s, at); side_shut(mut s, at); return }
+    s.seats[i].work.what = page.what.clone()
+    let _ = page_now(mut s, at)
+}
+
+/// The page was opened or pressed: give its box the keys, with `s.focus(at.window, id)`.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { let _ = (s.now(), at.pane, page.id.len) }
+
+/// A key of the window's, offered first to the page with the keys. True if it's been taken.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if page.what == "subagents" { return agent_pressed(mut s, at, p) }
+    if page.what == "questions" { return side_pressed(mut s, at, p) }
+    if page.what != "processes" || !(p is .Escape | .Back) { return false }
+    let (host, id) = chat_of(s, at)
+    let i = s.seat(at)
+    let .Some(k) = s.seats[i].work.spot(host, id) else { return false }
+    if s.seats[i].work.spots[k].full == "" { return false }
+    s.seats[i].work.spots[k].was = s.seats[i].work.spots[k].full.clone()
+    s.seats[i].work.spots[k].full = ""
+    s.touch(.Work)
+    true
+}
+
+/// Its page was laid out, or something moved in it: the one place that can see where things are and scroll them (`w.rect_of`,
+/// `w.scroll_of`, `w.eph.scroll_by`). True if it changed something, so the frame's drawn again.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    s.seats[i].work.what = page.what.clone()
+    let place = views.place(at, .Work)
+    if w.rect_of(place.child(if page.what == "" { "processes" } else { page.what })) is .Some(r) { s.seats[i].work.h = r.h; s.seats[i].work.w = r.w }
+    s.seats[i].work.scrolled = w.scroll_of(place.child(if page.what == "" { "processes" } else { page.what }).child("list"))
+    if page.what == "processes" { return processes_now(mut s, at) }
+    if page.what == "subagents" { let changed = agents_now(mut s, at); return agent_follow(mut s, at, mut w, t_ns) || changed }
+    if page.what == "questions" { return side_follow(mut s, at, mut w, t_ns) }
+    if page.what == "artifacts" {
+        let (host, id) = chat_of(s, at)
+        let n = if s.app.talk_at(host, id) is .Some(t) { s.app.talks[t].talk.work.rev + 1 } else { 0 }
+        if n != s.seats[i].work.made { s.seats[i].work.made = n; s.touch(.Work); return true }
+    }
+    false
+}
+
+/// How its page is named on a tab, a pane's bar and the window.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title { let _ = (s.now(), page.id.len); views.Title {} }
+
+/// What this place keeps over a restart, as JSON, and what it was given back.
+/// The window's own place has every chat's side questions.
+pub fn keep(s: views.Model, at: views.At) -> str { if at.pane == 0 { s.areas.work.side.kept() } else { "" } }
+pub fn kept(mut s: views.Model, at: views.At, text: str) { if at.pane == 0 && text != "" { side_kept(mut s, std.json.Cursor.new(std.bytes.of_str(text).view_of())) } }

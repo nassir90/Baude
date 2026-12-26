@@ -1,7 +1,0 @@
-{
- "id": "772-resume-video",
- "rows": [],
- "feature": "A video goes on once its host is back",
- "check": "Given a video on another host that stopped because the connection was lost, when ▶ is pressed before the host can be reached, then it waits with a spinner, the host is tried again at once and about once a second, and the video goes on from where it was by itself once the host is back, with no second press. When the host stays away for half a minute, then it says its host isn't connected.",
- "gpui": "cargo test -p client-core --lib host_stream; CUT=1 AWAY=45 rust/scenes/stream.sh VIDEO"
-}

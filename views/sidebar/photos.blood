@@ -1,0 +1,67 @@
+/// Bots' own pictures, for every place that shows one: asked of their hosts as those are there, a few at a time, and again where the
+/// answer was lost or a no.
+namespace views.sidebar
+
+/// Asked for at once at most: a list of Bots mustn't hold up a chat on a slow way.
+const AT_ONCE: u64 = 6
+
+/// One Bot's: which of its pictures is here (`made`, its host's stamp), or when it's next asked for.
+@derive(Copy)
+struct Photo { made: f64, here: bool = false, asked: bool = false, tries: u32 = 0, next: u64 = 0 }
+
+/// The key of a Bot's picture in `s.kit.pictures`; "" while it has none. A changed one takes the old one's place when it's come.
+pub fn photo_of(host: str, chat: str, stamp: Option<f64>) -> str { if stamp is .Some(_) { "bot:${host}/${chat}" } else { "" } }
+
+/// The same for a chat by its name alone: "" where it's no Bot.
+pub fn photo_by(s: views.Model, host: str, chat: str) -> str {
+    if s.app.host_at(host) is .Some(h) { for c in s.app.hosts[h].sessions { if c.id == chat { if c.bot is .Some(b) { return photo_of(host, chat, b.picture) } } } }
+    ""
+}
+
+/// Asks for what isn't here. After each step of a window: nothing's looked at while nothing's changed.
+pub fn photos(mut s: views.Model) {
+    let now = s.app.now
+    if s.areas.sidebar.photos_at == s.app.listings && (s.areas.sidebar.photos_due == 0 || now < s.areas.sidebar.photos_due) { return }
+    let all = std.mem.take(mut s.areas.sidebar.photos)
+    let going: u64 = 0
+    for p in all.values_view() { if p.asked { going += 1 } }
+    let due: u64 = 0
+    let want: Vec<(str, str, str)> = []
+    for h in s.app.hosts {
+        if !(h.link is .Joined) { continue }
+        for c in h.sessions {
+            let made = if c.bot is .Some(b) { if b.picture is .Some(m) { m } else { continue } } else { continue }
+            let key = photo_of(h.key, c.id, .Some(made))
+            let was = if all.get_view_str(key) is .Some(p) { p.to_owned() } else { Photo { made } }
+            if was.made != made { was.made = made; was.here = false; was.tries = 0; was.next = 0 }
+            if !was.here && !was.asked {
+                if now >= was.next && going < AT_ONCE { was.asked = true; going += 1; want.push(("${key} ${made}", h.key.clone(), c.id.clone())) }
+                else if now < was.next && (due == 0 || was.next < due) { due = was.next }
+            }
+            all.insert(key, move was)
+        }
+    }
+    s.areas.sidebar.photos = move all
+    s.areas.sidebar.photos_at = s.app.listings
+    s.areas.sidebar.photos_due = due
+    if due != 0 { s.wake_at(due) }
+    // (its stamp goes along: changed meanwhile, the answer's the old one)
+    for w in want { let _ = s.app.ask(w.1, .Sidebar, views.At {}.tag("picture ${w.0}"), wire.BotPicture { session: w.2.clone() }.write()) }
+}
+
+/// It came, or it's asked for again: at once when its host's back, else after a while, longer each time.
+fn photo_here(mut s: views.Model, what: str, r: client.Reply) {
+    let now = s.app.now
+    let gap = std.text.find_sub_in(what, 0, what.len, " ") ?? what.len
+    let (key, stamp) = (what[0..gap].clone(), what[std.num.min<u64>(gap + 1, what.len)..what.len].clone())
+    let came = r.op == "bot_picture"
+    let data = if came { wire.BotPictureReply.read(std.json.Cursor.new(r.body)).picture } else { "" }
+    let .Some(p) = s.areas.sidebar.photos.get_view_str(key) else { return }
+    let tries = if came { 0 } else { p.tries + 1 }
+    let next = if came || r.op == "lost" { now } else { now + std.num.min<u64>(1000 << std.num.min<u32>(tries, 6).to_u64(), 60000) }
+    s.areas.sidebar.photos.insert(key.clone(), Photo { made: p.made, here: came && "${p.made}" == stamp, tries, next })
+    // (looked at again: there may be more to ask for)
+    s.areas.sidebar.photos_due = std.num.max<u64>(if came || r.op == "lost" { now } else { next }, 1)
+    s.wake_at(s.areas.sidebar.photos_due)
+    if data != "" { s.kit.pictures.put_base64(key, data) }
+}

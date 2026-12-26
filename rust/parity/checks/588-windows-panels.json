@@ -1,8 +1,0 @@
-{
-  "id": "588-windows-panels",
-  "rows": ["P223-1", "P827-1", "P865-1"],
-  "feature": "A chat picked comes to the front, Maximise slides both bars, and the running line gives way",
-  "check": "Given Ongoing Feedback (or a file's code) in a tab over the chat, when the chat already open is clicked in the left bar, or New session is pressed, then the Chat tab is in front, the other tab still there beside it. Ctrl+Shift+Enter: the left bar slides away past the window's left edge as the side panel slides past its right, the chat widening with them; again, and exactly the bars that were shown slide back at their widths. ☰'s Maximise, Ctrl+B and dragging the left bar shut slide it the same way. With several commands and subagents running in the background, the side panel open and the window narrow: the status bar's running line is cut short with an ellipsis (whole in its tooltip), and the cost and the context meter are never pushed under the side panel.",
-  "gtk": "",
-  "gpui": "--scene panels:front and --scene panels:maximise say each step on stderr; --scene running:12:4 --panel --size 700x620 (frontend-gpui/src/shell/panels_scene.rs)"
-}

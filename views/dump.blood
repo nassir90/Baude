@@ -1,0 +1,190 @@
+/// What a frame shows, as the app itself knows it, for `test/person.py`: a line of JSON (points; a rect is x, y, w, h):
+///   n, window, ms, us (what it cost), size, cursor, focus and hover (ids)
+///   text  [rect, the part in sight, size, face, "rrggbbaa", words]     an icon is a letter of the icon face
+///   fill  [rect, the part in sight, "rrggbbaa", 1 for a caret]         backgrounds, marks and carets
+///   pic   [rect, the part in sight, image]
+///   ctl   [rect, the part in sight, id]                                everything that takes a press, the last on top
+///   scroll [rect, id, how far down it is]                              what scrolls
+///   tree  [id, parent, rect, role, name, value, flags]                 what a screen reader has; role and flags as in ui.a11y
+namespace views
+
+priv fn cut(r: ui.Rect, by: ui.Rect) -> ui.Rect {
+    let x = std.num.max<f32>(r.x, by.x)
+    let y = std.num.max<f32>(r.y, by.y)
+    ui.Rect { x, y, w: std.num.min<f32>(r.x + r.w, by.x + by.w) - x, h: std.num.min<f32>(r.y + r.h, by.y + by.h) - y }
+}
+
+/// The part in sight; most of a window is cut by nothing but the window.
+priv fn in_sight(r: ui.Rect, by: ui.Rect, all: ui.Rect) -> ui.Rect { cut(if ui.engine.is_no_clip(by) { r } else { cut(r, by) }, all) }
+
+priv fn round(x: f32) -> f64 { ((x * 100.0).to_i64()).to_f64() / 100.0 }
+
+priv fn put_rect(mut w: std.json.Writer, r: ui.Rect) { w.f64(round(r.x)); w.f64(round(r.y)); w.f64(round(r.w)); w.f64(round(r.h)) }
+
+pub fn channel(x: f32) -> u32 {
+    let c = if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 }
+    (std.num.max<f32>(0.0, std.num.min<f32>(1.0, c)) * 255.0 + 0.5).to_u32()
+}
+
+priv fn hex2(mut out: str, v: u32) {
+    let d = "0123456789abcdef"
+    let (a, b) = ((v / 16).to_u64(), (v % 16).to_u64())
+    out.push(d[a..a + 1])
+    out.push(d[b..b + 1])
+}
+
+fn hex(c: ui.Color, alpha: f32) -> str {
+    let out = ""
+    hex2(mut out, channel(c.r)); hex2(mut out, channel(c.g)); hex2(mut out, channel(c.b))
+    hex2(mut out, (std.num.max<f32>(0.0, std.num.min<f32>(1.0, c.a * alpha)) * 255.0 + 0.5).to_u32())
+    out
+}
+
+/// What was said last, for the parts that are the same to be left out.
+/// `page`: the chat that's open, by its id.
+pub struct Said { was: Vec<u64> = [], pub page: str = "" }
+
+priv fn Said.add(mut d: Said, mut out: str, at: u64, name: str, move w: std.json.Writer) {
+    let part = w.finish()
+    let mark = std.hash.fnv1a(std.bytes.of_str(part).view_of())
+    while d.was.len() <= at { d.was.push(0) }
+    if d.was[at] == mark { return }
+    d.was[at] = mark
+    out.push(",\"")
+    out.push(name)
+    out.push("\":")
+    out.push(part)
+}
+
+/// A part that isn't there is as it was in the frame before.
+pub fn dump<M>(mut d: Said, sc: ui.Scene<M>, n: u64, window: u64, ms: u64, us: u64, cursor: str) -> str {
+    let shown = sc.slab.shown
+    let decl = sc.slab.v.decl
+    let size = sc.vp()
+    let all = ui.Rect { x: 0.0, y: 0.0, w: size.w, h: size.h }
+    let out = "{\"n\":${n},\"window\":${window},\"ms\":${ms},\"us\":${us},\"size\":[${size.w},${size.h}],\"cursor\":\"${cursor}\",\"focus\":${sc.focused().bits},\"hover\":${sc.hovered().bits},\"page\":\"${d.page}\""
+    let rows = std.num.min<u64>(shown.id.len(), decl.len())
+    let w0 = std.json.Writer.with_capacity(4096)
+    w0.begin_array()
+    let p: u64 = 0
+    for i in 0..rows {
+        let seen = in_sight(shown.presented[i], shown.clip[i], all)
+        let there = shown.alpha[i] > 0.0 && seen.w > 0.0 && seen.h > 0.0
+        if there && decl.text_len[i] > 0 && (shown.kind[i] is .Text || shown.kind[i] is .Button) {
+            let at = decl.text_at[i].to_u64()
+            let f = decl.font[i]
+            w0.begin_array()
+            put_rect(mut w0, shown.presented[i]); put_rect(mut w0, seen)
+            w0.f64(round(f.effective_pt())); w0.u64(f.face.to_u64())
+            w0.str(if shown.style[i].color is .Some(c) { hex(c, shown.alpha[i]) } else { "" })
+            w0.str(std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + decl.text_len[i].to_u64()]))
+            w0.end_array()
+        }
+        while p < decl.paint_texts.len() && decl.paint_texts[p].node.to_u64() == i {
+            let t = decl.paint_texts[p]
+            p += 1
+            if !there { continue }
+            let r = ui.Rect { x: shown.presented[i].x + t.x + t.shift_x, y: shown.presented[i].y + t.y + t.shift_y, w: t.w, h: t.h }
+            let s = cut(r, seen)
+            if s.w <= 0.0 || s.h <= 0.0 { continue }
+            let at = t.byte_off.to_u64()
+            w0.begin_array()
+            put_rect(mut w0, r); put_rect(mut w0, s)
+            w0.f64(round(t.size_pt)); w0.u64(t.face.to_u64())
+            let ink = ""
+            for k in 0..3 { hex2(mut ink, t.rgb[k].to_u32()) }
+            hex2(mut ink, (t.color_a * shown.alpha[i] * 255.0 + 0.5).to_u32())
+            w0.str(ink)
+            w0.str(std.text.from_utf8_lossy(decl.bytes.view_of()[at..at + t.byte_len.to_u64()]))
+            w0.end_array()
+        }
+    }
+    w0.end_array()
+    d.add(mut out, 0, "text", move w0)
+    let w1 = std.json.Writer.with_capacity(4096)
+    w1.begin_array()
+    let q: u64 = 0
+    for i in 0..rows {
+        let seen = in_sight(shown.presented[i], shown.clip[i], all)
+        let there = shown.alpha[i] > 0.0 && seen.w > 0.0 && seen.h > 0.0
+        if there && !(shown.kind[i] is .Text) && shown.style[i].bg is .Some(c) && c.a > 0.0 {
+            w1.begin_array(); put_rect(mut w1, shown.presented[i]); put_rect(mut w1, seen); w1.str(hex(c, shown.alpha[i])); w1.u64(0); w1.end_array()
+        }
+        while q < decl.paints.len() && decl.paints[q].node.to_u64() == i {
+            let m = decl.paints[q]
+            q += 1
+            let r = ui.Rect { x: shown.presented[i].x + m.mark.at.x, y: shown.presented[i].y + m.mark.at.y, w: m.mark.at.w, h: m.mark.at.h }
+            let s = cut(r, seen)
+            if !there || s.w <= 0.0 || s.h <= 0.0 { continue }
+            w1.begin_array(); put_rect(mut w1, r); put_rect(mut w1, s); w1.str(hex(m.mark.fill, shown.alpha[i])); w1.u64(if m.caret_ink { 1 } else { 0 }); w1.end_array()
+        }
+    }
+    w1.end_array()
+    d.add(mut out, 1, "fill", move w1)
+    let w2 = std.json.Writer.with_capacity(4096)
+    w2.begin_array()
+    for im in decl.images {
+        let i = im.node.to_u64()
+        if i >= rows { continue }
+        let seen = in_sight(shown.presented[i], shown.clip[i], all)
+        if shown.alpha[i] <= 0.0 || seen.w <= 0.0 || seen.h <= 0.0 { continue }
+        w2.begin_array(); put_rect(mut w2, shown.presented[i]); put_rect(mut w2, seen); w2.str("${im.image}"); w2.end_array()
+    }
+    w2.end_array()
+    d.add(mut out, 2, "pic", move w2)
+    let w3 = std.json.Writer.with_capacity(4096)
+    w3.begin_array()
+    let hits = ui.engine.Projected.new(rows + 64)
+    sc.project_controls(mut hits)
+    for hit in hits.hits {
+        let i = hit.node.to_u64()
+        let full = if i < rows { shown.presented[i] } else { hit.at }
+        w3.begin_array()
+        put_rect(mut w3, full); put_rect(mut w3, hit.at)
+        w3.u64(hit.id.bits)
+        w3.end_array()
+    }
+    w3.end_array()
+    d.add(mut out, 3, "ctl", move w3)
+    let w4 = std.json.Writer.with_capacity(4096)
+    w4.begin_array()
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let gone: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let _ = sc.a11y.pack_full(mut nodes, mut gone, mut bytes)
+    // (kit.edit's boxes: told by the mark that makes the pointer over them a caret)
+    let boxes: Vec<u64> = []
+    for i in 0..rows { if shown.style[i].caret_ink is .Some(c) && c.a < 0.0 && c.r == 1.0 { boxes.push(shown.id[i].bits) } }
+    for s in nodes {
+        w4.begin_array()
+        w4.u64(s.id); w4.u64(s.parent)
+        put_rect(mut w4, ui.Rect { x: s.x, y: s.y, w: s.w, h: s.h })
+        let box = for b in boxes { if b == s.id { break true } } else { false }
+        w4.u64(if box { 8 } else { s.role.to_u64() })
+        w4.str(std.text.from_utf8_lossy(bytes.view_of()[s.label_at.to_u64()..(s.label_at + s.label_len).to_u64()]))
+        w4.str(std.text.from_utf8_lossy(bytes.view_of()[s.value_at.to_u64()..(s.value_at + s.value_len).to_u64()]))
+        w4.u64(s.flags.to_u64())
+        w4.end_array()
+    }
+    w4.end_array()
+    d.add(mut out, 4, "tree", move w4)
+    let w5 = std.json.Writer.with_capacity(1024)
+    w5.begin_array()
+    for hit in hits.hits {
+        let off = sc.scroll_of(hit.id)
+        if !(hit.kind is .Scroll) && !(hit.kind is .List { at: _ }) && off == 0.0 { continue }
+        let i = hit.node.to_u64()
+        w5.begin_array(); put_rect(mut w5, if i < rows { shown.presented[i] } else { hit.at }); w5.u64(hit.id.bits); w5.f64(round(off)); w5.end_array()
+    }
+    // (kit.page's list keeps its own place: its first row and how far into it, so what's further down is always more)
+    for i in 0..rows {
+        if decl.kind[i] is .List { at } {
+            let n = decl.lists[at.to_u64()]
+            w5.begin_array(); put_rect(mut w5, shown.presented[i]); w5.u64(shown.id[i].bits); w5.f64(round(n.first.to_f32() * 100000.0 - n.top)); w5.end_array()
+        }
+    }
+    w5.end_array()
+    d.add(mut out, 5, "scroll", move w5)
+    out.push("}")
+    out
+}

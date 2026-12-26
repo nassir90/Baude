@@ -1,0 +1,78 @@
+/// Who has what in front, and who's writing: each app says so of itself (presence_set), and the host tells every app that
+/// may read the chat (presence). It lives with the connection and is never written down.
+namespace daemon.core
+
+/// Writing is over this long after it was last said.
+const TYPING_MS: u64 = 6_000
+
+/// What's in front in one app ("" for no chat). `typing`: when it was last said, 0 for not.
+pub struct Front { conn: u64, session: str, since: f64, typing: u64 }
+
+pub fn presence_set(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let chat = text(m, "session")
+    // (one that isn't there, or it may not read, isn't said to be there)
+    if chat != "" && (!h.chats.has(chat) || !h.reach(who.conn, chat).has(.Read)) { return }
+    let since = h.now
+    let at = h.core.fronts.find_index(|f| f.conn == who.conn)
+    if at is .Some(i) { if h.core.fronts[i].session == chat { since = h.core.fronts[i].since } }
+    h.core.fronts.retain(|f| f.conn != who.conn)
+    h.core.fronts.push(Front { conn: who.conn, session: chat, since, typing: if flag(m, "typing") { if h.mono == 0 { 1 } else { h.mono } } else { 0 } })
+    tell_presence(mut h)
+}
+
+/// A connection's gone, and what it had in front with it.
+fn presence_gone(mut h: daemon.Host, conn: u64) {
+    if !h.core.fronts.any(|f| f.conn == conn) { return }
+    h.core.fronts.retain(|f| f.conn != conn)
+    tell_presence(mut h)
+}
+
+/// Writing that's gone quiet ended.
+fn presence_look(mut h: daemon.Host) {
+    let ended = false
+    for i in 0..h.core.fronts.len() {
+        if h.core.fronts[i].typing > 0 && h.mono >= h.core.fronts[i].typing + TYPING_MS { h.core.fronts[i].typing = 0; ended = true }
+    }
+    if ended { tell_presence(mut h) }
+}
+
+/// Somebody with nothing here is told nothing, not even who's about.
+fn sees_people(h: daemon.Host, conn: u64) -> bool {
+    if h.level(conn).has(.BaudeRead) { return true }
+    for i in h.chats.each() { if h.reach(conn, h.chats.all[i].meta.id).has(.Read) { return true } }
+    false
+}
+
+/// Everybody at an app here, as `conn` may see them.
+fn people_for(h: daemon.Host, conn: u64) -> str {
+    let out: Vec<str> = []
+    for f in h.core.fronts {
+        let .Some(c) = h.conn(f.conn) else { continue }
+        let operator = h.operator(f.conn)
+        let member = if c.origin is .Some(o) { o.member.clone() } else { h.id.clone() }
+        // (in a chat it can't read: at their app, and no more)
+        let sees = f.session == "" || h.reach(conn, f.session).has(.Read)
+        let one = daemon.Fields.new()
+        one.raw("operator", or_null(operator))
+        one.text("member", member)
+        one.text("client", c.client)
+        one.raw("session", if sees { or_null(f.session) } else { "null" })
+        one.flag("typing", sees && f.typing > 0)
+        one.num("since", f.since)
+        one.text("name", if operator != "" { operator_name(h, operator) } else if member == h.id { h.name.clone() } else { daemon.mesh.name_of(h, member) })
+        out.push(one.finish())
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Each app told of who's where, if that's changed for it.
+fn tell_presence(mut h: daemon.Host) {
+    for i in 0..h.conns.len() {
+        if !h.conns[i].subscribed { continue }
+        let conn = h.conns[i].id
+        let people = if sees_people(h, conn) { people_for(h, conn) } else { "[]" }
+        if (if h.conns[i].people == "" { "[]" } else { h.conns[i].people.clone() }) == people { continue }
+        h.send_line(conn, "{\"op\":\"presence\",\"people\":$people}")
+        h.conns[i].people = people
+    }
+}

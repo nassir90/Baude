@@ -1,0 +1,102 @@
+/// Copy Transcript for an Issue: an open chat as text to paste, from what's been read of it.
+namespace client
+
+/// One call's input or result at most, and the whole.
+const REPORT_ITEM: u64 = 4000
+const REPORT_MOST: u64 = 60000
+
+fn report_trimmed(text: str) -> str {
+    let n: u64 = 0
+    let end = text.len
+    for i in 0..text.len { if text.byte(i) & 0xc0 != 0x80 { if n == REPORT_ITEM { end = i }; n += 1 } }
+    if n <= REPORT_ITEM { return text.clone() }
+    "${text[0..end].trim_end()}\n${words.report.more_characters("${n - REPORT_ITEM}")}"
+}
+
+/// The report's top: what the chat runs on, a line each, those with nothing to say left out.
+fn report_head(h: Host, c: wire.Session, t: Talk, context: str, copied: str, title: str) -> str {
+    let small = c.model.starts_with("agent/") || c.model.starts_with("ollama/") || c.model.starts_with("openai/") || c.model.starts_with("mlx-")
+    let runner = if c.model == "apple" || c.model.starts_with("agent/") && c.model.ends_with("/apple") { words.programs.apple() } else if small { words.programs.pi() } else if c.model.starts_with("codex/") { words.programs.codex() } else if c.model.starts_with("antigravity/") { words.programs.antigravity() } else { words.report.claude_code() }
+    let model = if t.init_model != "" { t.init_model.clone() } else if c.model != "" { c.model.clone() } else { "default" }
+    let rows: Vec<(str, str)> = [
+        (words.report.app(), if title == "" { "Baude" } else { "Record" }), (words.chats.chat(), title.clone()), (words.report.session(), c.id.clone()), (words.common.model(), model.clone()), (words.report.runner(), move runner), (words.report.picked(), if c.model == model { "" } else { c.model.clone() })
+        (words.meta_settings.effort(), if c.effort == "" { "default" } else { c.effort.clone() }), (words.report.mode(), c.mode.clone()), (words.new_session.host(), if h.key == HERE && h.name != "" { h.name.clone() } else { host_label(h) })
+        (words.subscriptions.account(), if c.account is .Some(a) { a.name.clone() } else { words.subscriptions.cli_default() }), (words.common.folder(), c.cwd.clone()), (words.report.claude_code(), t.version.clone())
+        (words.report.context(), if context == "" { words.report.not_said_yet() } else { context.clone() }), (words.lookup.tools(), std.text.join(t.tools, ", ")), (words.report.copied(), copied.clone())
+    ]
+    let wide: u64 = 0
+    for r in rows { if r.1 != "" { wide = std.num.max<u64>(wide, r.0.len) } }
+    let out = ""
+    for r in rows {
+        if r.1 == "" { continue }
+        if out != "" { out.push("\n") }
+        out.push("${r.0}:")
+        for _ in r.0.len..wide + 1 { out.push(" ") }
+        out.push(r.1)
+    }
+    out
+}
+
+/// What's been said, a part for each message: whose it is over it.
+fn report_parts(t: Talk) -> Vec<str> {
+    let out: Vec<str> = []
+    let who = ""
+    let claude = words.report.claude()
+    for i in 0..t.len() {
+        let p = t.piece(i)
+        let said = if p.model > 0 && p.model <= t.models.len() { words.report.claude_model(t.models[p.model - 1]) } else { claude.clone() }
+        let (by, text) = match p.sort {
+            .User | .From | .Start => (words.report.user(), p.text.trim().clone())
+            .Reply => (said.clone(), p.text.trim().clone())
+            .ApiError => ("${said} ${words.report.api_error()}", p.text.trim().clone())
+            .Call => (said.clone(), report_call(t.calls[p.n]))
+            .Compaction => (t.marks[p.n].line(), if t.marks[p.n].summary == "" { "" } else { "${words.report.summary()}\n${report_trimmed(t.marks[p.n].summary.trim())}" })
+            _ => ("", "")
+        }
+        if by == "" || text == "" && !(p.sort is .Compaction) { continue }
+        if p.at != 0 { by.push(" · ${report_when(p.at)}") }
+        // (what one says at once, calls and all, is one part)
+        let more = by == who && !(p.sort is .User | .From | .Start | .Compaction) && out.len() > 0
+        if more { let last = out.len() - 1; out[last] = "${out[last]}\n${text}" } else { out.push("## ${by}\n${text}".trim_end().clone()) }
+        who = move by
+    }
+    out
+}
+
+/// As its transcript has it: 2026-12-25 14:05:09, in UTC.
+fn report_when(at: i64) -> str { let z = Zone {}; "${z.stamp(at.to_f64())[0..10]} ${clock_second(at.to_f64(), z)}" }
+
+/// When it was copied, on the viewer's clock and how far that is from UTC: 2026-12-25 14:05:09 +0100.
+pub fn copied_at(now: f64, z: Zone) -> str {
+    let off = z.offset(now.to_i64()) / 60
+    let far = std.num.max<i64>(off, -off)
+    "${z.stamp(now)[0..10]} ${clock_second(now, z)} ${if off < 0 { "-" } else { "+" }}${two(far / 60)}${two(far % 60)}"
+}
+
+fn report_call(c: Call) -> str {
+    let out = "${words.report.tool_call(c.name)}\n${report_trimmed(c.input)}"
+    if c.state.came { out.push("\n${if c.state.failed { words.report.tool_error(c.name) } else { words.report.tool_result(c.name) }}\n${report_trimmed(c.output)}") }
+    out
+}
+
+/// The top, then as many of the last parts as fit, how many were left out said.
+/// `title`: the chat's, where it's Record that's asked.
+pub fn chat_report(h: Host, c: wire.Session, t: Talk, context: str, copied: str, title: str = "") -> str {
+    let parts = report_parts(t)
+    if parts.len() == 0 { return "${words.report.nothing_said()}\n" }
+    let top = report_head(h, c, t, context, copied, title)
+    let size = top.len
+    let from = parts.len()
+    while from > 0 && size + parts[from - 1].len + 2 <= REPORT_MOST - 200 { from -= 1; size += parts[from].len + 2 }
+    let out: Vec<str> = [move top]
+    if from == parts.len() {
+        let last = parts[from - 1].clone()
+        let at = last.floor_char_boundary(last.len - (REPORT_MOST - 200 - size))
+        if from > 1 { out.push(words.report.left_out(from - 1)) }
+        out.push("[…]${last[at..last.len]}")
+    } else {
+        if from > 0 { out.push(words.report.left_out(from)) }
+        for i in from..parts.len() { out.push(parts[i].clone()) }
+    }
+    "${std.text.join(out, "\n\n").trim()}\n"
+}

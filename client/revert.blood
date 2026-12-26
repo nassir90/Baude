@@ -1,0 +1,168 @@
+/// A message of the person's taken back, and all after it. First only hidden, its words in the box: Esc puts everything
+/// back. Sending makes it so: the agent rewinds, its turn stopped if there's one, and what's sent goes once it has.
+namespace client
+
+const CUT_ANSWER_MS: u64 = 20000
+/// How long a turn that was stopped for it has to end.
+const CUT_SETTLE_MS: u64 = 3000
+/// One just sent may not be in its agent's transcript yet, which then knows of no such message: asked again this often, for so long.
+const CUT_AGAIN_MS: u64 = 400
+const CUT_UNKNOWN_MS: u64 = 6000
+
+pub struct Cut {
+    pub host: str
+    pub chat: str
+    /// The message taken back, by its transcript's record.
+    pub uuid: str
+    /// What was in the box before, and what was attached.
+    pub draft: str
+    pub files: Vec<Attachment> = []
+    /// Its agent's been asked for it.
+    pub asked: bool = false
+    id: str = ""
+    due: u64 = 0
+    /// When it was first asked, and when it's asked again.
+    since: u64 = 0
+    again: u64 = 0
+    /// Done, and what's sent waits for the turn's end till then.
+    until: u64 = 0
+}
+
+fn App.cut_at(a: App, host: str, chat: str) -> Option<u64> { a.outbox.cuts.find_index(|c| c.chat == chat && c.host == host) }
+
+/// The message from which on a chat's hidden, "" for none.
+pub fn App.hidden_from(a: App, host: str, chat: str) -> str { if a.cut_at(host, chat) is .Some(i) { a.outbox.cuts[i].uuid.clone() } else { "" } }
+
+/// One's under way there: what's sent waits for it, and no other is begun.
+pub fn App.cutting(a: App, host: str, chat: str) -> bool { if a.cut_at(host, chat) is .Some(i) { a.outbox.cuts[i].asked } else { false } }
+
+/// ⟳ on a message. False: not now. `draft`, `files`: what's in the box, for Esc.
+pub fn App.revert(mut a: App, host: str, chat: str, uuid: str, draft: str, files: Vec<Attachment> = []) -> bool {
+    if uuid == "" { return false }
+    if a.cut_at(host, chat) is .Some(i) {
+        if a.outbox.cuts[i].asked { return false }
+        a.outbox.cuts[i].uuid = uuid.clone()
+    } else { a.outbox.cuts.push(Cut { host: host.clone(), chat: chat.clone(), uuid: uuid.clone(), draft: draft.clone(), files: files.clone() }) }
+    a.cuts_changed(host, chat)
+    true
+}
+
+/// What was attached in the box before one was being taken back.
+pub fn App.revert_had(a: App, host: str, chat: str) -> Vec<Attachment> { if a.cut_at(host, chat) is .Some(i) { a.outbox.cuts[i].files.clone() } else { [] } }
+
+/// Esc: it's all shown again. What was in the box before, or none where nothing was being taken back.
+pub fn App.revert_off(mut a: App, host: str, chat: str) -> Option<str> {
+    let i = a.cut_at(host, chat)?
+    if a.outbox.cuts[i].asked { return .None }
+    let .Some(c) = a.outbox.cuts.try_remove(i) else { return .None }
+    a.cuts_changed(host, chat)
+    .Some(c.draft.clone())
+}
+
+fn App.cuts_changed(mut a: App, host: str, chat: str) { if a.talk_at(host, chat) is .Some(t) { a.changed_talk(t) } }
+
+/// Something's being sent there: what's hidden is taken back in earnest first.
+fn App.cut(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.cut_at(host, chat) else { return }
+    if a.outbox.cuts[i].asked { return }
+    a.outbox.cuts[i].asked = true
+    a.outbox.cuts[i].since = a.now
+    a.ask_cut(i)
+}
+
+fn App.ask_cut(mut a: App, i: u64) {
+    let id = a.uuid()
+    let (host, chat, uuid) = (a.outbox.cuts[i].host.clone(), a.outbox.cuts[i].chat.clone(), a.outbox.cuts[i].uuid.clone())
+    a.outbox.cuts[i].id = id.clone()
+    a.outbox.cuts[i].again = 0
+    if a.outbox.cuts[i].since == 0 { a.outbox.cuts[i].since = a.now }
+    a.outbox.cuts[i].due = a.now + CUT_ANSWER_MS
+    a.tell(host, "{\"op\":\"input\",\"session\":${quoted(chat)},\"msg\":{\"type\":\"control_request\",\"request_id\":\"${id}\",\"request\":{\"subtype\":\"rewind_conversation\",\"target_message_uuid\":${quoted(uuid)},\"interrupt_if_running\":true}}}")
+}
+
+/// An agent's answer to something asked of it, or its host's where there's none running.
+fn App.cut_answered(mut a: App, host: str, chat: str, m: std.json.Cursor) {
+    if text_at(m, "type") != "control_response" { return }
+    let .Some(r) = node_at(m, "response") else { return }
+    let id = text_at(r, "request_id")
+    let .Some(i) = a.outbox.cuts.find_index(|c| c.id == id && id != "" && c.chat == chat && c.host == host) else { return }
+    if text_at(r, "subtype") != "success" { a.cut_failed(i, text_at(r, "error")); return }
+    // (an agent may answer that it did nothing, and why in a word)
+    if node_at(r, "response") is .Some(q) {
+        if node_at(q, "rewound") is .Some(_) && !flag_at(q, "rewound") { a.cut_failed(i, text_at(q, "reason").replace("_", " ")); return }
+    }
+    a.cut_made(i)
+}
+
+fn App.cut_made(mut a: App, i: u64) {
+    let (host, chat, uuid) = (a.outbox.cuts[i].host.clone(), a.outbox.cuts[i].chat.clone(), a.outbox.cuts[i].uuid.clone())
+    a.outbox.cuts[i].id = ""
+    a.outbox.cuts[i].due = 0
+    a.outbox.cuts[i].until = a.now + CUT_SETTLE_MS
+    a.said_over(host, chat)
+    a.took_back(host, chat, uuid)
+    a.cuts_changed(host, chat)
+    a.cut_settled()
+}
+
+/// How many are remembered: each is only for till its chat's been read on.
+const TAKEN_MOST: u64 = 40
+
+/// The message and all after it are gone from the chat, also as it's shown at the next start before its host is there.
+fn App.took_back(mut a: App, host: str, chat: str, uuid: str) {
+    if !a.outbox.taken.any(|t| t.2 == uuid) { a.outbox.taken.push((host.clone(), chat.clone(), uuid.clone())); a.outbox.kept += 1 }
+    if a.outbox.taken.len() > TAKEN_MOST { let _ = a.outbox.taken.try_remove(0) }
+    a.taken_out(host, chat)
+}
+
+fn App.taken_out(mut a: App, host: str, chat: str) {
+    let .Some(i) = a.talk_at(host, chat) else { return }
+    let gone: Vec<str> = []
+    for t in a.outbox.taken { if t.0 == host && t.1 == chat && a.talks[i].talk.back_to(t.2) is .Some(_) { gone.push(t.2.clone()) } }
+    for id in gone { a.talks[i].talk.take_back(id); a.changed_talk(i) }
+}
+
+/// It couldn't be: said, and it's as before it was sent, the words in the box and the rest still hidden.
+fn App.cut_failed(mut a: App, i: u64, why: str) {
+    let (host, chat, uuid) = (a.outbox.cuts[i].host.clone(), a.outbox.cuts[i].chat.clone(), a.outbox.cuts[i].uuid.clone())
+    // (asked twice, over a lost connection: the first time did it)
+    if a.talk_at(host, chat) is .Some(t) { if a.talks[t].talk.loaded && !a.talks[t].talk.pieces.any(|p| p.uuid == uuid) { a.cut_made(i); return } }
+    a.outbox.cuts[i].id = ""
+    a.outbox.cuts[i].due = 0
+    if ["No message found", "target not found", "turn running"].any(|w| why.contains(w)) && a.now < a.outbox.cuts[i].since + CUT_UNKNOWN_MS { a.outbox.cuts[i].again = a.now + CUT_AGAIN_MS; return }
+    a.outbox.cuts[i].asked = false
+    let said = words.chat_turns.couldnt_revert(if why.trim() == "" { words.host_status.no_answer() } else { why.trim() })
+    while a.outbox.sends.find_index(|m| m.to(host, chat) && m.at is .Ready) is .Some(k) { a.give_back(k, said) }
+    a.cuts_changed(host, chat)
+}
+
+/// The turns they stopped are over: what was sent goes.
+fn App.cut_settled(mut a: App) {
+    let done: Vec<(str, str)> = []
+    for c in a.outbox.cuts { if c.until != 0 && (a.now >= c.until || !a.busy(c.host, c.chat)) { done.push((c.host.clone(), c.chat.clone())) } }
+    for d in done {
+        a.outbox.cuts.retain(|c| !(c.host == d.0 && c.chat == d.1))
+        a.pump(d.0, d.1)
+    }
+}
+
+fn App.cuts_tick(mut a: App) {
+    while a.outbox.cuts.find_index(|c| c.due != 0 && a.now >= c.due) is .Some(i) { a.cut_failed(i, "") }
+    for i in 0..a.outbox.cuts.len() { if a.outbox.cuts[i].again != 0 && a.now >= a.outbox.cuts[i].again { a.ask_cut(i) } }
+    a.cut_settled()
+}
+
+fn App.cuts_due(a: App) -> u64 {
+    let due: u64 = 0
+    for c in a.outbox.cuts { due = first_of(first_of(first_of(due, c.due), c.until), c.again) }
+    due
+}
+
+/// The connection went before it was answered: asked again when it's back.
+fn App.cuts_lost(mut a: App, host: str) {
+    for i in 0..a.outbox.cuts.len() { if a.outbox.cuts[i].host == host { a.outbox.cuts[i].id = ""; a.outbox.cuts[i].due = 0; a.outbox.cuts[i].again = 0 } }
+}
+
+fn App.cuts_back(mut a: App, host: str) {
+    for i in 0..a.outbox.cuts.len() { if a.outbox.cuts[i].host == host && a.outbox.cuts[i].asked && a.outbox.cuts[i].until == 0 { a.ask_cut(i) } }
+}

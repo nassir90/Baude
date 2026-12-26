@@ -1,0 +1,138 @@
+/// HTTP asked and waited for, in a job. Over https it's the machine's own curl that asks (curl.blood): pkg/tls says of itself
+/// that it's unaudited, and people's tokens go this way. Over http it's a connection of its own for each request, so this
+/// machine's servers and the tailnet's are asked without curl. Redirects are followed here, for both.
+namespace daemon
+
+/// How many redirects are followed.
+const MOST_REDIRECTS: u32 = 10
+const WRONGLY: str = "it was redirected wrongly"
+/// The headers another host is given too: none that could be a key.
+const ANYBODYS: [str; 5] = ["accept", "accept-language", "cache-control", "content-type", "user-agent"]
+
+/// An answer to a request, whole, or why there's none (`failed`). Any status is an answer.
+pub fn fetch(r: Request) -> Answer needs { Away } {
+    let q = r.clone()
+    q.stream = false
+    provide { Untold() } { fetch_told(q) }
+}
+
+/// The same; one with `stream` is told as it comes (if there's a curl: without, it comes whole), and what's given back is then its end.
+pub fn fetch_told(r: Request) -> Answer needs { Away, Told } {
+    let (by, no_proxy): (Option<Proxy>, str) = if r.straight { (.None, "") } else { proxy_here() }
+    followed(r, by, no_proxy, curl_here())
+}
+
+/// The same by a proxy, but to the hosts `no_proxy` names.
+fn fetch_by(r: Request, by: Option<Proxy>, no_proxy: str) -> Answer needs { Away } { provide { Untold() } { followed(r, by, no_proxy, curl_here()) } }
+
+fn followed(r: Request, by: Option<Proxy>, no_proxy: str, curl: Curl) -> Answer needs { Away, Told } {
+    if method_of(r.method) is .None { return Answer { failed: "${r.method} isn't a method" } }
+    let ends = std.sys.Clock.now() + r.timeout_ms * 1_000_000
+    let url = http.parse_url(r.url) catch { _ => return Answer { failed: "its address isn't one" } }
+    let q = r.clone()
+    let hops: u32 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= ends { return Answer { failed: "timed out" } }
+        q.timeout_ms = (ends - now) / 1_000_000 + 1
+        let safe = url.scheme is .Https
+        let a = if safe || q.stream && curl.exe != "" { by_curl(curl, q, url, by, no_proxy) } else { by_socket(q, by, no_proxy) }
+        if a.failed != "" || !redirected(a) { return a }
+        hops += 1
+        if hops > MOST_REDIRECTS { return Answer { failed: WRONGLY } }
+        let next = http.parse_url(joined(url, header_of(a, "location"))) catch { _ => return Answer { failed: WRONGLY } }
+        if safe && !(next.scheme is .Https) { return Answer { failed: WRONGLY } }
+        if http.redirects_to_get(a.status.to_u16(), method_of(q.method) ?? .Get) {
+            q.method = "GET"
+            q.body = []
+            q.headers.retain { h => !std.text.lower(h.0).starts_with("content-") }
+        }
+        if !http.same_origin(url, next) {
+            // (what's sent may be a secret as much as what it's sent with)
+            if q.body.len() > 0 { return Answer { failed: WRONGLY } }
+            q.headers.retain { h => is_anybodys(h.0) }
+        }
+        url = next
+        q.url = http.url_text(url)
+    }
+}
+
+fn redirected(a: Answer) -> bool { a.status < 400 && http.is_redirect(a.status.to_u16()) && header_of(a, "location") != "" }
+
+fn header_of(a: Answer, name: str) -> str { for h in a.headers { if std.text.lower(h.0) == name { return trimmed(h.1).to_owned() } }; "" }
+
+priv fn is_anybodys(name: str) -> bool { for a in ANYBODYS { if std.text.lower(name) == a { return true } }; false }
+
+/// Where a redirect from `url` leads.
+fn joined(url: http.Url, to: str) -> str {
+    if to.starts_with("//") { return "${if url.scheme is .Https { "https:" } else { "http:" }}$to" }
+    if to.starts_with("/") { return "${http.origin(url)}$to" }
+    let end = to.len
+    for i in 0..to.len { let c = to.byte(i); if c == ':' { return to.clone() }; if c == '/' || c == '?' || c == '#' { end = i; break } }
+    let path = url.target.clone()
+    if place_of(path, "?") is .Some(i) { path = path[0..i].clone() }
+    if to.starts_with("?") { return "${http.origin(url)}$path$to" }
+    if last_place_of(path, "/") is .Some(i) { path = path[0..i + 1].clone() }
+    "${http.origin(url)}$path$to"
+}
+
+/// (this machine's own servers and the tailnet's are asked over http, by addresses of their own)
+const OPEN: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+
+/// One request over http, its redirect not followed.
+priv fn by_socket(r: Request, by: Option<Proxy>, no_proxy: str) -> Answer needs { Away } {
+    let method = method_of(r.method) ?? .Get
+    let .Some(p) = by else { provide { http.DnsLookup, http.ClientFetch(OPEN) } { return sent(r, method) } }
+    let state = std.sync.Shared.new_mutex<Tunnels>(Tunnels {})
+    defer std.sync.Shared.release_mutex<Tunnels>(move state)
+    let a = Answer {}
+    provide { http.DnsLookup, ByProxy(state, p.clone()), Named(state, no_proxy.clone()), http.ClientFetch(OPEN) } { a = sent(r, method) }
+    if a.failed != "" {
+        let why = std.sync.Shared.with_mutex<Tunnels, str>(state, |mut t: Tunnels| -> str { t.why.clone() })
+        if why != "" { a.failed = why }
+    }
+    a
+}
+
+fn sent(r: Request, method: http.Method) -> Answer needs { http.Client, Native } {
+    try {
+        let q = http.ClientRequest.new(method, r.url)
+            .with_timeout(http.ClientTimeout { connect_ms: r.timeout_ms, headers_ms: r.timeout_ms, total_ms: r.timeout_ms, idle_ms: r.timeout_ms })
+            .with_max_response_bytes(r.most)
+        if r.body.len() > 0 { q = q.with_bytes_body(r.body.clone()) }
+        for (name, value) in r.headers { q = q.with_added_header(name, value) catch { _ => return Answer { failed: "a header that can't be sent" } } }
+        let a = http.Client.execute(q)?
+        let headers: Vec<(str, str)> = []
+        for h in a.headers.entries() { headers.push((h.name.clone(), std.text.from_utf8_lossy(h.value.view_of()))) }
+        Answer { status: a.status.to_u64(), headers, body: a.body.clone() }
+    } catch {
+        http.ClientError.Request { kind, .. } => Answer { failed: why_not(kind) },
+        http.ClientError.Response { status, kind, .. } => Answer { status: status.to_u64(), failed: match kind {
+            .BodyTooLarge { .. } => TOO_LARGE
+            _ => UNREAD
+        } },
+    }
+}
+
+priv fn method_of(name: str) -> Option<http.Method> {
+    match name { "GET" => .Some(.Get), "POST" => .Some(.Post), "PUT" => .Some(.Put), "PATCH" => .Some(.Patch), "DELETE" => .Some(.Delete), "HEAD" => .Some(.Head), _ => .None }
+}
+
+/// What the system said, as the host says it anywhere else: "Connection refused (os error 111)", not whose address it was.
+fn as_system(detail: str) -> str needs { Native } {
+    for n in 1..134 { let said = why(n.to_i32()); if said != "" && (detail == said || detail.ends_with(": $said")) { return "$said (os error $n)" } }
+    detail.clone()
+}
+
+priv fn why_not(kind: http.RequestError) -> str needs { Native } {
+    match kind {
+        .InvalidUrl { .. } => "its address isn't one"
+        .Connect { detail } | .Transport { detail } | .BodyRead { detail } => as_system(detail)
+        .Dns { host, .. } => "$host wasn't found"
+        .Tls { detail, .. } => "it isn't safely who it says: $detail"
+        .Timeout { .. } => "timed out"
+        .TooManyRedirects { .. } | .BadRedirect { .. } | .Downgrade { .. } => WRONGLY
+        .InvalidHeader { .. } => "a header that can't be sent"
+        .Insecure | .Cancelled => "it was stopped"
+    }
+}

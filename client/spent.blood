@@ -1,0 +1,202 @@
+/// Settings → Usage: what every operator's turns used, over the hosts the person may read, added up. The last hour by minute; the
+/// week, the month and the year by day. Drawing it is views/access's.
+namespace client
+
+@derive(Copy, Eq, Show)
+pub enum Stretch { Week, Month, Year }
+pub const STRETCHES: [Stretch; 3] = [.Week, .Month, .Year]
+pub fn Stretch.name(s: Stretch) -> str { match s { .Week => words.operators.this_week(), .Month => words.operators.this_month(), .Year => words.operators.this_year() } }
+
+pub const MINUTES: u64 = 60
+pub const SPENT_EVERY_MS: u64 = 30000
+const YEAR_S: f64 = 32140800.0
+
+struct SpentDay { day: i64, used: Kinds, tokens: i64 }
+struct SpentBy { operator: str, days: Vec<SpentDay> }
+struct SpentOn { host: str, by: Vec<SpentBy> = [], rate: Vec<wire.TelemetryRate> = [], known: bool = false }
+
+pub struct Spent {
+    hosts: Vec<SpentOn> = []
+    pub stretch: Stretch = .Week
+    /// Who's who, from the hosts that say.
+    people: Vec<wire.Operator> = []
+    /// Hosts that wouldn't say, and why: what's added up is the others'.
+    pub failed: Vec<SpentFailed> = []
+}
+pub struct SpentFailed { pub host: str, pub said: str }
+
+/// Somebody's last hour: each minute's tokens, the oldest first.
+pub struct Burn { pub id: str, pub name: str, pub picture: str, pub color: str, pub minutes: Vec<i64>, pub total: i64 }
+/// A column of somebody's days: what it's called and what went in it. One still to come has no name.
+pub struct SpentBar { pub name: str, pub tokens: i64 = 0, pub said: str = "", pub ahead: bool = false }
+pub struct Rank { pub id: str, pub name: str, pub picture: str, pub color: str, pub tokens: i64, pub said: str, pub bars: Vec<SpentBar> }
+
+pub fn Spent.show(mut p: Spent, hosts: Vec<str>, now: f64) -> Vec<Request> {
+    p.hosts.retain(|h| hosts.contains(h.host))
+    p.failed.clear()
+    for h in hosts { if !p.hosts.any(|x| x.host == h) { p.hosts.push(SpentOn { host: h.clone() }) } }
+    [spent_read(h, now - YEAR_S, "all") for h in hosts]
+}
+/// The last hour again, while it's in sight.
+pub fn Spent.again(p: Spent, now: f64) -> Vec<Request> { [spent_read(h.host, now - 3600.0, "rate") for h in p.hosts if h.known] }
+
+fn spent_read(host: str, since: f64, tag: str) -> Request { Request { host: host.clone(), tag: tag.clone(), body: wire.TelemetryRead { r#from: since, what: [.Usage] }.write() } }
+
+/// Who the hosts say there is.
+pub fn Spent.meet(mut p: Spent, all: Vec<wire.Operator>) {
+    for o in all { if p.people.find_index(|x| x.id == o.id) is .Some(i) { p.people[i] = o.clone() } else { p.people.push(o.clone()) } }
+}
+
+fn spent_days(all: Vec<wire.TelemetryDay>) -> Vec<SpentDay> {
+    let out: Vec<SpentDay> = []
+    // (what's read back from a cache isn't counted, here or in the last hour)
+    for d in all {
+        let .Some(day) = day_number(d.day) else { continue }
+        out.push(SpentDay { day, tokens: std.num.max<i64>(d.tokens - d.cache_read, 0), used: Kinds { input: d.input, written: d.cache_write, read: d.cache_read, out: d.output, older: d.input_with_cache } })
+    }
+    out
+}
+
+/// "2026-12-25" as days since 1970.
+fn day_number(s: str) -> Option<i64> { try { Option.Some(std.time.days_from_civil(std.time.parse_date(s)?)) } catch { _ => .None } }
+
+/// An answer to one of `show` or `again`: a host that won't say is left out.
+pub fn Spent.took(mut p: Spent, r: Reply) {
+    if r.error != "" { if r.tag == "all" { p.hosts.retain(|h| h.host != r.host); p.failed.push(SpentFailed { host: r.host.clone(), said: r.error.clone() }) }; return }
+    let u = wire.TelemetryReadReply.read(std.json.Cursor.new(r.body)).usage ?? wire.TelemetryUsage {}
+    let by: Vec<SpentBy> = [SpentBy { operator: o.operator.clone(), days: spent_days(o.days) } for o in u.operators]
+    // (a host of before adds up nobody's by name)
+    if by.is_empty() && u.days.len() > 0 { by.push(SpentBy { operator: "", days: spent_days(u.days) }) }
+    for h in mut p.hosts {
+        if h.host != r.host { continue }
+        h.rate = u.rate.clone()
+        if r.tag == "all" { h.by = by.clone(); h.known = true }
+    }
+}
+
+/// There's something to show: a host has said what was used, or every one has answered or won't. (That nothing was isn't one host's to say.)
+pub fn Spent.known(p: Spent) -> bool { p.hosts.any(|h| h.known && !h.by.is_empty()) || p.hosts.all(|h| h.known) && !(p.hosts.is_empty() && p.failed.is_empty()) }
+
+fn Spent.who(p: Spent, id: str) -> wire.Operator {
+    if id == "" { return wire.Operator { name: words.operators.unknown_operator() } }
+    for o in p.people { if o.id == id { return o.clone() } }
+    wire.Operator { id: id.clone(), name: words.operators.unknown_operator() }
+}
+
+// ---- the last hour
+
+fn minute_of(at: f64) -> i64 { (at / 60.0).to_i64() }
+
+/// Everybody with something in the last hour, the most first.
+pub fn Spent.burns(p: Spent, now: f64) -> Vec<Burn> {
+    let first = minute_of(now) - MINUTES.to_i64() + 1
+    let out: Vec<Burn> = []
+    for h in p.hosts {
+        for r in h.rate {
+            let i = minute_of(r.at) - first
+            if i < 0 || i >= MINUTES.to_i64() || r.tokens <= 0 { continue }
+            let at = out.find_index(|b| b.id == r.operator) ?? out.len()
+            if at == out.len() {
+                let o = p.who(r.operator)
+                let none: Vec<i64> = [0 for _n in 0..MINUTES]
+                out.push(Burn { id: r.operator.clone(), name: o.name.clone(), picture: o.picture.clone(), color: o.color.clone(), minutes: move none, total: 0 })
+            }
+            out[at].minutes[i.to_u64()] += r.tokens
+            out[at].total += r.tokens
+        }
+    }
+    out.sort_by { a, b => b.total.cmp(a.total).then(a.id.cmp(b.id)) }
+    out
+}
+
+/// When a minute of `burns` was.
+pub fn minute_at(now: f64, i: u64) -> f64 { ((minute_of(now) - MINUTES.to_i64() + 1 + i.to_i64()) * 60).to_f64() }
+
+// ---- by day
+
+/// The first day of a stretch, and how many it has.
+fn Stretch.days(s: Stretch, today: i64) -> (i64, i64) {
+    let d = std.time.civil_from_days(today)
+    match s {
+        // (a week begins on Monday)
+        .Week => (today - (today + 3) % 7, 7)
+        .Month => {
+            let first = today - d.day.to_i64() + 1
+            let next = std.time.civil_from_days(first + 31)
+            (first, first + 31 - next.day.to_i64() + 1 - first)
+        }
+        .Year => {
+            let first = std.time.days_from_civil(std.time.Date { year: d.year, month: 1, day: 1 })
+            (first, std.time.days_from_civil(std.time.Date { year: d.year + 1, month: 1, day: 1 }) - first)
+        }
+    }
+}
+
+/// Everybody's tokens in a stretch, by these hosts' days.
+pub fn Spent.total(p: Spent, s: Stretch, now: f64, zone: Zone) -> i64 {
+    let (first, n) = s.days(zone.moment(now).day)
+    let sum: i64 = 0
+    for h in p.hosts { for b in h.by { for d in b.days { if d.day >= first && d.day < first + n { sum += d.tokens } } } }
+    sum
+}
+
+fn day_said(n: i64) -> str { let d = std.time.civil_from_days(n); "${std.time.weekday_short(std.time.weekday(d))} ${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+fn short_day(n: i64) -> str { let d = std.time.civil_from_days(n); "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+
+/// Everybody with something in the stretch picked, the most first, each with its days: a column a day, or in a year, a week.
+pub fn Spent.board(p: Spent, now: f64, zone: Zone) -> Vec<Rank> {
+    let today = zone.moment(now).day
+    let (first, n) = p.stretch.days(today)
+    let step: i64 = if p.stretch is .Year { 7 } else { 1 }
+    let columns = ((n + step - 1) / step).to_u64()
+    let out: Vec<Rank> = []
+    let used: Vec<Vec<Kinds>> = []
+    let all: Vec<Kinds> = []
+    for h in p.hosts {
+        for b in h.by {
+            for d in b.days {
+                if d.day < first || d.day >= first + n || d.tokens <= 0 { continue }
+                let at = out.find_index(|r| r.id == b.operator) ?? out.len()
+                if at == out.len() {
+                    let o = p.who(b.operator)
+                    let bars: Vec<SpentBar> = []
+                    let kinds: Vec<Kinds> = []
+                    for i in 0..columns {
+                        let from = first + i.to_i64() * step
+                        let to = std.num.min<i64>(from + step - 1, first + n - 1)
+                        bars.push(SpentBar { name: if step == 1 { day_said(from) } else { "${short_day(from)} – ${short_day(to)}" }, ahead: from > today })
+                        kinds.push(Kinds {})
+                    }
+                    out.push(Rank { id: b.operator.clone(), name: o.name.clone(), picture: o.picture.clone(), color: o.color.clone(), tokens: 0, said: "", bars: move bars })
+                    used.push(move kinds)
+                    all.push(Kinds {})
+                }
+                let i = ((d.day - first) / step).to_u64()
+                out[at].bars[i].tokens += d.tokens
+                out[at].tokens += d.tokens
+                used[at][i] = used[at][i].and(d.used)
+                all[at] = all[at].and(d.used)
+            }
+        }
+    }
+    for k in 0..out.len() {
+        out[k].said = all[k].said()
+        for i in 0..columns { if out[k].bars[i].tokens > 0 { out[k].bars[i].said = used[k][i].said() } }
+    }
+    // (what was before anybody was known is nobody's place)
+    out.sort_by { a, b => (if a.id == "" { 1u64 } else { 0u64 }).cmp(if b.id == "" { 1u64 } else { 0u64 }).then(b.tokens.cmp(a.tokens)).then(a.id.cmp(b.id)) }
+    out
+}
+
+fn Kinds.and(a: Kinds, b: Kinds) -> Kinds { Kinds { input: a.input + b.input, written: a.written + b.written, read: a.read + b.read, out: a.out + b.out, older: a.older + b.older } }
+
+/// A count in full, in threes: 1,204,331.
+pub fn in_threes(n: i64) -> str {
+    let digits = "${std.num.max<i64>(n, 0)}"
+    let out = ""
+    for i in 0..digits.len { if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }; out.push(digits[i..i + 1]) }
+    out
+}
+
+/// A count in short: 4.2k, 71.3M, and past a thousand million, 4,361M.
+pub fn short_tokens(n: i64) -> str { if n >= 1000000000 { words.tokens.millions(in_threes((n + 500000) / 1000000)) } else { fmt_tokens(std.num.max<i64>(n, 0).to_u64()) } }

@@ -1,0 +1,10 @@
+namespace daemon.machine
+
+fn replayed(text: str) -> str { std.text.from_utf8_lossy(unasked(text)) }
+
+test "a replay leaves out what programs asked the terminal" {
+    assert replayed("a\x1b[c\x1b[>c\x1b[>0q\x1b[6n\x1b[?2026$$p\x1b[18t\x1b]11;?\x07\x1b]10;?\x1b\\b") == "ab"
+    assert replayed("\x1bP+q544e\x1b\\x\x1bP$$qm\x1b\\y") == "xy"
+    let drawn = "\x1b[31mred\x1b[0m\x1b[2;3H\x1b]0;title\x07"
+    assert replayed(drawn) == drawn
+}

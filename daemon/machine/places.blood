@@ -1,0 +1,79 @@
+/// Where a request may read: the folders of the chats here, and the files a chat's transcript links or names. The loop
+/// gathers what it knows (`places_for`), and a job looks at the disk.
+namespace daemon.machine
+
+pub struct Places {
+    /// The folders of the chats here.
+    pub chats: Vec<str> = []
+    /// Those of a terminal's or Claude Desktop's own chats, which aren't taken up.
+    pub plain: Vec<str> = []
+    /// This host's own code, whose log Baude's About shows.
+    pub checkout: str = ""
+    pub home: str = ""
+}
+
+/// (whoever's asked these may read the host: the level's been checked before a request comes here)
+pub fn places_for(h: daemon.Host) -> Places {
+    Places { chats: each_once([f.1.clone() for f in daemon.chats.folders(h)]), plain: each_once(daemon.chats.plain_folders(h)), checkout: h.checkout.clone(), home: h.home.clone() }
+}
+
+/// The folders of the chats here alone, not those listed only: a file's pieces, and what @ offers.
+fn chats_places(h: daemon.Host) -> Places { let p = places_for(h); p.plain = []; p }
+
+fn each_once(folders: Vec<str>) -> Vec<str> {
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for f in folders { if f != "" && seen.insert(f.clone()) { out.push(f.clone()) } }
+    out
+}
+
+/// Whether a path made real is in one of the folders of the chats here.
+pub fn Places.has(p: Places, real: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    if p.chats.any(|c: str| -> bool { daemon.under(real, daemon.real(daemon.expand(c))) }) { return true }
+    // (a terminal's chat run at / or in the home folder doesn't open the whole disk or home to these reads: only a chat
+    // taken up there does)
+    let home = daemon.real(p.home)
+    for c in p.plain {
+        let at = daemon.real(c)
+        if at != "/" && at != home && daemon.under(real, at) { return true }
+    }
+    false
+}
+
+/// Why a path isn't read, if it isn't.
+pub enum Barred { No, Says { text: str } }
+
+/// A path given, made real, and whether it may be read.
+pub fn Places.inside(p: Places, path: str, or_checkout: bool) -> (str, Barred) needs { std.sys.Fs, std.sys.Env } {
+    let at = daemon.expand(path)
+    if !at.starts_with("/") { return ("", .Says { text: words.host_errors.not_absolute() }) }
+    let real = daemon.real(at)
+    if p.has(real) || (or_checkout && p.checkout != "" && real == daemon.real(p.checkout)) { return (real, .No) }
+    (real, .Says { text: words.host_errors.not_in_session_folder() })
+}
+
+/// The files a chat's transcript links or names, read on from where it was read to.
+pub struct Linked {
+    pub path: str = ""
+    pub done: u64 = 0
+    pub found: Set<str> = Set.new<str>()
+}
+
+pub fn Linked.read(mut l: Linked, path: str, cwd: str) needs { std.sys.Fs, std.sys.Env } {
+    let size = try { daemon.stat_of(path)?.len } catch { _ => 0 }
+    if l.path != path || size < l.done { l = Linked { path: path.clone() } }
+    if l.done == size { return }
+    let lines = try { daemon.Lines.open(path, l.done)? } catch { _ => return }
+    while lines.next_whole() is .Some(line) { transcript_paths(mut l.found, std.text.from_utf8_lossy(line.view_of()), cwd) }
+    l.done = lines.done
+    daemon.Lines.close(move lines)
+}
+
+/// Whether a file (absolute, ~ expanded) is among them.
+pub fn Linked.has(l: Linked, path: str) -> bool needs { std.sys.Fs } {
+    let real = daemon.real(path)
+    if l.found.contains_str(daemon.normpath(path)) || l.found.contains_str(real) { return true }
+    let base = daemon.base_name(real)
+    for p in l.found.items() { if daemon.base_name(p) == base && daemon.real(p) == real { return true } }
+    false
+}

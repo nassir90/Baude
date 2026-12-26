@@ -1,0 +1,212 @@
+namespace term
+
+const CELLS: Cells = Cells { w: 10.0, h: 20.0 }
+
+fn same<T: Show>(a: T, b: T) needs { std.test.Asserts } { std.test.assert_eq("same", "${a}", "${b}") }
+fn of(cols: u64, rows: u64) -> Term { Term.new(cols, rows, CELLS, Theme.of(true)) }
+fn say(mut t: Term, s: str) { t.feed(std.bytes.of_str(s)); let _ = t.look(1) }
+fn sent(mut t: Term) -> str { let b = t.take_out(); std.text.from_utf8_lossy(b.view_of()) }
+fn ev(move kind: Kind, x: f32 = 0.0, y: f32 = 0.0, mods: vt.KeyMods = vt.KeyMods {}) -> Event { Event { kind, x, y, mods } }
+/// The middle of a cell's left quarter.
+fn cx(col: u64) -> f32 { PAD_X + col.to_f32() * 10.0 + 2.0 }
+fn cy(row: u64) -> f32 { PAD_Y + row.to_f32() * 20.0 + 10.0 }
+fn key(mut t: Term, k: vt.Key, m: vt.KeyMods = vt.KeyMods {}) -> Did { t.apply(ev(.Key { key: k, repeat: false }, 0.0, 0.0, m), false) }
+fn sweep(mut t: Term, c: u64, r: u64, c2: u64, r2: u64, clicks: u32 = 1) {
+    let _ = t.apply(ev(.Down { button: .Left, clicks }, cx(c), cy(r)), false)
+    let _ = t.apply(ev(.Move, cx(c2), cy(r2)), false)
+    let _ = t.apply(ev(.Up, cx(c2), cy(r2)), false)
+}
+
+test "it wraps, keeps what went off the top, and comes back down as you type" {
+    let t = of(10, 3)
+    say(mut t, "one\r\ntwo\r\nthree\r\nfour\r\nabcdefghijkl")
+    same(t.text(), "four\nabcdefghij\nkl\n")
+    let _ = t.apply(ev(.Wheel { dy: -40.0 }), false)
+    let _ = t.look(1)
+    same(t.text(), "two\nthree\nfour\n")
+    t.type_text("x")
+    let _ = t.look(1)
+    same(t.text(), "four\nabcdefghij\nkl\n")
+    same(sent(mut t), "x")
+    // A wider window joins the line that was broken.
+    assert(t.resize(20, 3)); let _ = t.look(1)
+    assert(t.text().contains("abcdefghijkl"))
+    assert(!t.resize(20, 3))
+}
+
+test "a full screen program has its own screen, and the shell's is there after" {
+    let t = of(20, 4)
+    say(mut t, "$ top\r\n\x1b[?1049h\x1b[Hall of it")
+    same(t.text(), "all of it\n")
+    // The wheel is its arrows, a row each.
+    let _ = t.apply(ev(.Wheel { dy: 40.0 }), false)
+    same(sent(mut t), "\x1b[B\x1b[B")
+    say(mut t, "\x1b[?1049l")
+    same(t.text(), "$ top\n")
+}
+
+fn told(k: vt.Key, m: vt.KeyMods, want: str) needs { std.test.Asserts } {
+    let x = of(20, 4)
+    assert(key(mut x, k, m) is .Took)
+    same(sent(mut x), want)
+}
+
+test "keys are what xterm sends" {
+    let t = of(20, 4)
+    let c = vt.KeyMods { ctrl: true }
+    let a = vt.KeyMods { alt: true }
+    let s = vt.KeyMods { shift: true }
+    told(.Enter, vt.KeyMods {}, "\r"); told(.Backspace, vt.KeyMods {}, "\x7f"); told(.Backspace, c, "\x08")
+    told(.Tab, vt.KeyMods {}, "\t"); told(.Tab, s, "\x1b[Z"); told(.Escape, vt.KeyMods {}, "\x1b"); told(.Char(32), vt.KeyMods {}, " ")
+    told(.Up, vt.KeyMods {}, "\x1b[A"); told(.Left, c, "\x1b[1;5D"); told(.Right, a, "\x1b[1;3C"); told(.Home, vt.KeyMods {}, "\x1b[H"); told(.Delete, s, "\x1b[3;2~")
+    told(.F(5), vt.KeyMods {}, "\x1b[15~"); told(.F(1), c, "\x1b[1;5P"); told(.PageUp, vt.KeyMods {}, "\x1b[5~"); told(.Insert, vt.KeyMods {}, "\x1b[2~")
+    told(.Char('c'), c, "\x03"); told(.Char('l'), c, "\x0c"); told(.Char(32), c, "\0"); told(.Char('b'), a, "\x1bb"); told(.Enter, a, "\x1b\r")
+    say(mut t, "\x1b[?1h")
+    let _ = key(mut t, .Up); same(sent(mut t), "\x1bOA")
+}
+
+test "the terminal's own keys aren't the program's" {
+    let t = of(20, 4)
+    let cs = vt.KeyMods { ctrl: true, shift: true }
+    same(key(mut t, .Char('t'), cs), .New); same(key(mut t, .Char('W'), cs), .Close); same(key(mut t, .Char('v'), cs), .Paste)
+    same(key(mut t, .Tab, cs), .Step { back: true }); same(key(mut t, .PageDown, vt.KeyMods { ctrl: true }), .Step { back: false })
+    same(key(mut t, .Char('3'), vt.KeyMods { alt: true }), .Nth { n: 2 })
+    same(t.apply(ev(.Key { key: .Char('t'), repeat: false }, 0.0, 0.0, vt.KeyMods { super_key: true }), true), .New)
+    // ⌘ with another key is the window's.
+    same(t.apply(ev(.Key { key: .Char('k'), repeat: false }, 0.0, 0.0, vt.KeyMods { super_key: true }), true), .Pass)
+    same(sent(mut t), "")
+}
+
+test "a sweep, a word and a line are picked, and copied as they read" {
+    let t = of(12, 4)
+    say(mut t, "cd /usr/lib \"it\"\r\nnext one")
+    sweep(mut t, 0, 0, 2, 0)
+    same(t.picked(), "cd")
+    same(key(mut t, .Char('c'), vt.KeyMods { ctrl: true, shift: true }), .Copy { text: "cd" })
+    // (a word that's broken over two rows is one)
+    sweep(mut t, 5, 0, 5, 0, 2)
+    same(t.picked(), "/usr/lib")
+    sweep(mut t, 2, 1, 2, 1, 2)
+    same(t.picked(), "it")
+    sweep(mut t, 3, 1, 3, 1, 3)
+    same(t.picked(), "cd /usr/lib \"it\"")
+    sweep(mut t, 3, 0, 2, 2)
+    same(t.picked(), "/usr/lib \"it\"\nne")
+    // A click takes it away, and so does typing.
+    sweep(mut t, 1, 0, 1, 0)
+    same(t.picked(), "")
+}
+
+test "what's picked stays the same text while more comes" {
+    let t = of(10, 3)
+    say(mut t, "one\r\ntwo\r\nthree")
+    let _ = t.apply(ev(.Down { button: .Left, clicks: 1 }, cx(0), cy(1)), false)
+    let _ = t.apply(ev(.Move, cx(3), cy(1)), false)
+    same(t.picked(), "two")
+    say(mut t, "\r\nfour\r\nfive")
+    same(t.picked(), "two")
+    // Up past the top it goes on by itself.
+    let _ = t.apply(ev(.Move, cx(0), -30.0), false)
+    assert(t.pulls())
+    for _ in 0..4 { assert(t.pull()) }
+    same(t.picked(), "one")
+}
+
+test "a program with the mouse is told, Shift takes it back" {
+    let t = of(20, 4)
+    say(mut t, "hello\x1b[?1002h\x1b[?1006h")
+    sweep(mut t, 1, 0, 3, 1)
+    same(sent(mut t), "\x1b[<0;2;1M\x1b[<32;4;2M\x1b[<0;4;2m")
+    let _ = t.apply(ev(.Wheel { dy: -20.0 }, cx(0), cy(0)), false)
+    same(sent(mut t), "\x1b[<64;1;1M")
+    let m = vt.KeyMods { shift: true }
+    let _ = t.apply(ev(.Down { button: .Left, clicks: 1 }, cx(0), cy(0), m), false)
+    let _ = t.apply(ev(.Move, cx(4), cy(0), m), false)
+    same(t.picked(), "hell"); same(sent(mut t), "")
+}
+
+test "a paste is typed, whole where the program takes it whole" {
+    let t = of(20, 4)
+    t.paste("a\nb\r\nc")
+    same(sent(mut t), "a\rb\rc")
+    say(mut t, "\x1b[?2004h")
+    t.paste("a\x1b[201~\n")
+    same(sent(mut t), "\x1b[200~a[201~\r\x1b[201~")
+}
+
+test "a program names its tab, asks what it's told, and may copy" {
+    let t = of(20, 4)
+    say(mut t, "\x1b]2;vim\x07\x1b[6n")
+    same(t.title, "vim"); same(sent(mut t), "\x1b[1;1R")
+    say(mut t, "x\x1b]52;c;aGV"); assert(t.take_copied() is .None)
+    say(mut t, "sbG8=\x07y")
+    same(t.take_copied(), .Some("hello")); same(t.text(), "xy\n")
+    say(mut t, "\x1b\x1b]52;;aGk=\x1b\\")
+    same(t.take_copied(), .Some("hi"))
+    // It may not read it.
+    say(mut t, "\x1b]52;c;?\x07"); assert(t.take_copied() is .None); same(sent(mut t), "")
+    t.focus(true); same(sent(mut t), "")
+    say(mut t, "\x1b[?1004h"); t.focus(false); same(sent(mut t), "\x1b[O")
+}
+
+test "a picture that isn't whole isn't shown, for a while" {
+    let t = of(20, 4)
+    say(mut t, "was")
+    t.feed(std.bytes.of_str("\x1b[?2026h\rnow"))
+    assert(!t.look(1000)); same(t.text(), "was\n")
+    assert(t.look(1000 + HELD_NS)); same(t.text(), "now\n")
+}
+
+test "once it has ended nothing is sent, and it can still be read" {
+    let t = of(20, 4)
+    say(mut t, "bye")
+    t.end()
+    same(t.apply(ev(.Text { text: "x" }), false), .Pass); t.paste("y")
+    same(sent(mut t), "")
+    sweep(mut t, 0, 0, 3, 0); same(t.picked(), "bye")
+}
+
+test "a program that prints without end is kept up with" {
+    let t = of(200, 50)
+    let line = ""
+    for i in 0..400 { line.push("\x1b[3${i % 8}m${i} the quick brown fox\x1b[0m jumps over ─ the lazy dog, and then some more of it\r\n") }
+    let b = std.bytes.of_str(line)
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+    let from = std.sys.Clock.now()
+    let all: u64 = 0
+    for i in 0..1000 { t.feed(b); all += b.len(); if i % 4 == 0 { let _ = t.look(i) } }
+    let took = std.sys.Clock.now() - from
+    std.sys.Stdio.eprintln("fed ${all / 1000000} MB in ${took / 1000000} ms")
+    }
+    assert(t.t.scrollback_len() >= 9000 && t.t.scrollback_len() <= 20000)
+}
+
+fn row_under(t: Term) -> str { match t.under { .Some(r) => r.runs[0].text.clone(), .None => "" } }
+
+test "it scrolls by the point, the row under the last in sight as far as that, and a click of a wheel is eased" {
+    let t = of(10, 3)
+    say(mut t, "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix")
+    // Three points at a time: seven make a row and one more.
+    for _ in 0..7 { let _ = t.apply(ev(.Wheel { dy: -3.0 }), false) }
+    let _ = t.look(1)
+    same(t.t.viewport_offset(), 2); same(t.part, 19.0)
+    same(t.text(), "two\nthree\nfour\n"); same(row_under(t), "five")
+    // A press lands on what's seen there.
+    same(t.spot_at(cx(0), PAD_Y + 2.0).row, 2)
+    // What the program writes leaves it where it is.
+    say(mut t, "\r\nseven")
+    same(t.text(), "two\nthree\nfour\n"); same(t.part, 19.0)
+    let _ = t.apply(ev(.Wheel { dy: 500.0 }), false); let _ = t.look(1)
+    same(t.t.viewport_offset(), 0); same(t.part, 0.0); same(row_under(t), "")
+    // A click: some of it at once, all of it a moment later.
+    let _ = t.apply(ev(.Click { dy: -40.0, now: 1000 }), false)
+    same(t.t.viewport_offset(), 0)
+    assert(t.gliding(1000 + GLIDE_NS / 2))
+    let half = t.t.viewport_offset().to_f32() * 20.0 - t.part
+    assert(half > 20.0 && half < 40.0)
+    assert(!t.gliding(1000 + GLIDE_NS)); same(t.t.viewport_offset(), 2); same(t.part, 0.0)
+    // Typing comes back down.
+    let _ = t.apply(ev(.Wheel { dy: 5.0 }), false)
+    t.type_text("x"); let _ = t.look(1)
+    same(t.t.viewport_offset(), 0); same(t.part, 0.0)
+}

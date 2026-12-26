@@ -1,0 +1,148 @@
+/// A member's name made safe to show, and whether it could be taken for another's: a machine gives itself its name.
+namespace daemon.mesh
+
+const LABEL_MOST: u64 = 32
+/// What takes no room though it's a letter or a mark (Default_Ignorable_Code_Point), from and to.
+const UNSEEN: [u32; 34] = [
+    0xAD, 0xAD, 0x34F, 0x34F, 0x61C, 0x61C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180F, 0x200B, 0x200F, 0x202A, 0x202E, 0x2060, 0x206F, 0x3164, 0x3164,
+    0xFE00, 0xFE0F, 0xFEFF, 0xFEFF, 0xFFA0, 0xFFA0, 0xFFF0, 0xFFF8, 0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A, 0xE0000, 0xE0FFF,
+]
+const HANGUL: u32 = 0xAC00
+const HANGUL_ALL: u32 = 11172
+
+/// What a table of from, to, and what says of a character: 0 for nothing.
+fn spanned(table: [u32], c: u32) -> u32 {
+    let (low, high): (u64, u64) = (0, table.len / 3)
+    while low < high {
+        let mid = (low + high) / 2
+        if c < table[mid * 3] { high = mid } else if c > table[mid * 3 + 1] { low = mid + 1 } else { return table[mid * 3 + 2] }
+    }
+    0
+}
+
+/// Where a table in rows of `wide` has a character's row.
+fn row_of(table: [u32], wide: u64, c: u32) -> Option<u64> {
+    let (low, high): (u64, u64) = (0, table.len / wide)
+    while low < high {
+        let mid = (low + high) / 2
+        if table[mid * wide] < c { low = mid + 1 } else { high = mid }
+    }
+    if low * wide < table.len && table[low * wide] == c { .Some(low * wide) } else { .None }
+}
+
+fn unseen(c: u32) -> bool {
+    let i: u64 = 0
+    while i < UNSEEN.len { if c >= UNSEEN[i] && c <= UNSEEN[i + 1] { return true }; i += 2 }
+    false
+}
+fn seen_letter(c: u32) -> bool { spanned(KINDS, c) == 1 && !unseen(c) }
+fn seen_mark(c: u32) -> bool { spanned(KINDS, c) == 2 && !unseen(c) }
+
+fn take_apart(c: u32, mut out: Vec<u32>) {
+    if c >= HANGUL && c < HANGUL + HANGUL_ALL {
+        let n = c - HANGUL
+        out.push(0x1100 + n / 588)
+        out.push(0x1161 + n % 588 / 28)
+        if n % 28 != 0 { out.push(0x11A7 + n % 28) }
+        return
+    }
+    let .Some(at) = row_of(APART, 3, c) else { out.push(c); return }
+    // (the second of two never comes apart itself)
+    take_apart(APART[at + 1], mut out)
+    if APART[at + 2] != 0 { take_apart(APART[at + 2], mut out) }
+}
+
+/// Every character with its marks apart, in the order marks come in (NFD).
+fn apart(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in s.chars() { take_apart(c, mut out) }
+    let i: u64 = 1
+    while i < out.len() {
+        let k = spanned(CLASSES, out[i])
+        let at = i
+        while k != 0 && at > 0 && spanned(CLASSES, out[at - 1]) > k {
+            let c = out[at]
+            out[at] = out[at - 1]
+            out[at - 1] = c
+            at -= 1
+        }
+        i += 1
+    }
+    out
+}
+
+fn as_one(a: u32, b: u32) -> Option<u32> {
+    if a >= 0x1100 && a < 0x1113 && b >= 0x1161 && b < 0x1176 { return .Some(HANGUL + ((a - 0x1100) * 21 + (b - 0x1161)) * 28) }
+    if a >= HANGUL && a < HANGUL + HANGUL_ALL && (a - HANGUL) % 28 == 0 && b > 0x11A7 && b < 0x11C3 { return .Some(a + (b - 0x11A7)) }
+    let .Some(at) = row_of(JOINED, 3, a) else { return .None }
+    while at < JOINED.len && JOINED[at] == a {
+        if JOINED[at + 1] == b { return .Some(JOINED[at + 2]) }
+        at += 3
+    }
+    .None
+}
+
+/// Each letter and its marks one again, where there's one for them (NFC).
+fn together(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let start: Option<u64> = .None
+    let last: u32 = 0
+    for c in apart(s) {
+        let k = spanned(CLASSES, c)
+        if start is .Some(at) {
+            // (nothing between them that comes as late as it does)
+            let free = out.len() == at + 1 || (last != 0 && last < k)
+            if free { if as_one(out[at], c) is .Some(one) { out[at] = one; continue } }
+        }
+        if k == 0 { start = .Some(out.len()) }
+        last = k
+        out.push(c)
+    }
+    out
+}
+
+/// A name with nothing in it that isn't seen or turns the rest about: letters with their marks, digits, and plain signs.
+fn clean_label(name: str) -> str {
+    let all = together(name)
+    let out = ""
+    let on = false
+    for c in all {
+        let sign = c < 128 && " .,_'()-".contains(std.text.from_scalar(c))
+        let letter = seen_letter(c)
+        // (a mark on a letter; one by itself goes)
+        if letter || on && seen_mark(c) || spanned(KINDS, c) == 3 || sign || c == 0x2019 { out.push(std.text.from_scalar(c)) }
+        on = letter || on && seen_mark(c)
+    }
+    let short = daemon.tidy(out, LABEL_MOST + 1)
+    if std.text.char_count(short) > LABEL_MOST { "${std.text.trim_end(daemon.shorten(short, LABEL_MOST - 1))}…" } else { short }
+}
+
+/// What's left of a name when case, accents and signs are looked past.
+fn bare_label(label: str) -> str {
+    let out = ""
+    for c in apart(label) {
+        let kind = spanned(KINDS, c)
+        if kind == 0 || kind == 2 { continue }
+        if row_of(FOLDS, 4, c) is .Some(at) { for k: u64 in 1..4 { if FOLDS[at + k] != 0 { out.push(std.text.from_scalar(FOLDS[at + k])) } } }
+        else { out.push(std.text.from_scalar(c)) }
+    }
+    out
+}
+
+/// A member's name for a notice, and whether another's looks the same (or it's one of Baude's own words); none for one that's gone.
+fn label_among(names: Vec<(str, str)>, id: str) -> Option<(str, bool)> {
+    let .Some(i) = names.find_index(|n| n.0 == id) else { return .None }
+    let label = clean_label(names[i].1)
+    let bare = bare_label(label)
+    if bare == "" { return .Some((daemon.shorten(id, 8), false)) }
+    let twice = bare == "you" || bare == "host" || bare == "owner" || names.any(|n| n.0 != id && bare_label(clean_label(n.1)) == bare)
+    .Some((label, twice))
+}
+
+pub fn member_label(h: daemon.Host, id: str) -> Option<(str, bool)> {
+    let ids: Vec<str> = [h.id.clone()]
+    for r in h.mesh.m.records { ids.push(r.id.clone()) }
+    for f in h.mesh.m.found { ids.push(f.id.clone()) }
+    for l in h.mesh.m.links { ids.push(l.peer.id.clone()) }
+    label_among([(n.clone(), if n == h.id { h.name.clone() } else { name_of(h, n) }) for n in ids], id)
+}

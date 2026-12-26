@@ -1,0 +1,159 @@
+/// What's over the page, drawn: a box that hangs from a button, dialogs, questions, notices. Which of them are open, and what a key
+/// or a press beside one does, is the app's. `t` is how far open, `kit.moving`'s: 1 for one that just stands there.
+/// (Rows and columns inside what a box is filled with go in a function of their own: the compiler refuses a closure in it.)
+namespace kit
+
+/// A box with a tail at its button, `at`: under it, in the middle of it, as far along as keeps it in the window. True to its
+/// button's place as the window's size changes. Presses beside it are the window's own.
+pub fn popover<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, room: ui.Size, at: ui.Rect, w: f32, h: f32, fill: |mut ui.View<Msg>| -> (), r: f32 = 6.0, tailed: bool = true) {
+    let under = at.y + at.h + if tailed { TAIL_GAP + TAIL_H - 1.0 } else { 4.0 }
+    let (wide, tall) = (std.num.min<f32>(w, room.w - EDGE * 2.0), std.num.min<f32>(h, room.h - EDGE * 2.0))
+    let (x, y) = keep(at.x + (at.w - wide) / 2.0, under, wide, tall, room)
+    let over = v.style(ui.Style { overlay: true })
+    let box = v.style(ui.Style { blocks_input: true, bg: .Some(l.c.dialog_bg_color), radius: r, border_w: edge_w(l), border: .Some(l.seam(l.c.dialog_bg_color)), clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: over }) { mut v =>
+        if tailed && y >= under - 1.5 { v.stack("tail", ui.Box { h: .Fill, pad: pads(std.f32.round(at.x + (at.w - TAIL_W) / 2.0), at.y + at.h + TAIL_GAP, 0.0, 0.0) }) { mut v => tail(l, mut v) } }
+        v.stack("at", ui.Box { w: .Fixed(x + wide), h: .Fixed(y + tall), pad: pads(x, y, 0.0, 0.0) }) { mut v =>
+            shadow(l, mut v, wide, tall, r, true)
+            v.stack("box", ui.Box { w: .Fixed(wide), h: .Fixed(tall), style: box }) { mut v => fill(mut v) }
+        }
+    }
+}
+
+/// How wide a dialog that would be `w` is in this window.
+pub fn dialog_w(room: ui.Size, w: f32) -> f32 { std.num.max<f32>(std.num.min<f32>(w, room.w - 48.0), 200.0) }
+
+/// Put on a layer that's on its way out: it's only a picture by then. A press goes to what's under it, and nothing in it has one.
+/// (Its style needs `blocks_input: false` too.)
+pub fn leaves<Msg>(mut v: ui.View<Msg>) { v.describe(ui.DISABLED, "") }
+
+/// Over the whole window: that shaded, and in the middle a card this big (as tall as what's in it at `h` 0), called `name`. It comes
+/// down to its place and goes back the same way; `open` is false from when it's been left, and then it takes no presses. The keys can't leave it. Say what a press beside the card does with `on_click` after it.
+pub fn dialog<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, room: ui.Size, t: f32, open: bool, name: str, w: f32, h: f32, fill: |mut ui.View<Msg>| -> ()) {
+    if t <= 0.0 { return }
+    let wide = dialog_w(room, w)
+    let most = std.num.max<f32>(room.h - 48.0, 100.0)
+    let (shade, box) = dialog_look(l, mut v, t, open)
+    v.stack(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: shade }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .Center, pad: pads(0.0, 0.0, 0.0, std.f32.round(60.0 * (1.0 - t))) }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(wide), h: if h > 0.0 { .Fixed(std.num.min<f32>(h, most)) } else { .Hug }, max_h: most, pad: ui.Insets.all(1.0), style: box }) { mut v => fill(mut v) }
+            v.describe_dialog()
+            v.describe(0, name)
+        }
+    }
+    if open { cover(mut v) } else { leaves(mut v) }
+}
+
+/// The shade over the window, and the card on it.
+priv fn dialog_look<Msg>(l: look.Look, mut v: ui.View<Msg>, t: f32, open: bool) -> (ui.StyleId, ui.StyleId) {
+    let shade = v.style(ui.Style { overlay: true, blocks_input: open, bg: .Some(ui.Color.from_rgb(0x000000, (if l.dark { 0.45 } else { 0.3 }) * t)) })
+    let box = v.style(ui.Style { blocks_input: true,
+        bg: .Some(l.c.frame), radius: l.card(14.0), border_w: 1.0, border: .Some(solid(l, l.c.borders)), clip_children: true, opacity: t
+        shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: 0.25
+    })
+    (shade, box)
+}
+
+/// A dialog's top line: what's at its start, its name in the middle with what it's about under it, what's at its end. The ends are as
+/// wide as each other, `side`, so the name's in the middle.
+pub fn dialog_top<Msg>(l: look.Look, mut v: ui.View<Msg>, w: f32, side: f32, name: str, about: str, start: |mut ui.View<Msg>| -> (), end: |mut ui.View<Msg>| -> ()) {
+    // (where both sides as wide as the wider one leave the name no room, as on a phone, it's off the middle: what's at the end is whole)
+    let least = std.num.min<f32>(std.f32.ceil(l.width(mut v, name, TEXT, look.SANS_BOLD)) + 2.0, std.num.max<f32>(w - 24.0 - side, 40.0))
+    let before = if w - 24.0 - side * 2.0 < least { std.num.clamp<f32>(w - 24.0 - side - least, 0.0, side) } else { side }
+    let room = std.num.max<f32>(w - 24.0 - side - before, 40.0)
+    v.row("top", ui.Box { w: .Fixed(w), h: .Fixed(std.num.max<f32>(47.0, lead(l, TEXT) * 2.0 + 8.0)), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+        v.row("start", ui.Box { w: .Fixed(before), h: .Fill, align: .Center, gap: 6.0 }) { mut v => start(mut v) }
+        v.col("name", ui.Box { w: .Fixed(room), h: .Fill, justify: .Center }) { mut v =>
+            let (title, under) = (cut(l, mut v, name, TEXT, room, look.SANS_BOLD), cut(l, mut v, about, TEXT, room))
+            text_mid(l, mut v, "title", title, TEXT, ink(l), room, lead(l, TEXT), look.SANS_BOLD)
+            if about != "" { text_mid(l, mut v, "about", under, TEXT, dim(l), room, lead(l, TEXT)) }
+        }
+        v.row("end", ui.Box { w: .Fixed(side), h: .Fill, align: .Center, justify: .End, gap: 6.0 }) { mut v => end(mut v) }
+    }
+}
+
+/// A question or a small form: its heading, what's under it `inner` wide, and its answers (`answer`) side by side at the foot, each as
+/// wide as `foot` is told. What doesn't fit in a low window is scrolled to; the answers stay.
+pub fn alert<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, room: ui.Size, t: f32, open: bool, w: f32, name: str, about: str, answers: u64, fill: |mut ui.View<Msg>, f32| -> (), foot: |mut ui.View<Msg>, f32| -> ()) {
+    if t <= 0.0 { return }
+    let wide = dialog_w(room, w)
+    let inner = wide - 50.0
+    let n = std.num.max<u64>(answers, 1).to_f32()
+    let each = std.f32.floor((inner - 12.0 * (n - 1.0)) / n)
+    let most = std.num.max<f32>(room.h - 48.0, 100.0)
+    let (shade, box) = dialog_look(l, mut v, t, open)
+    v.stack(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: shade }) { mut v =>
+        v.col("mid", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .Center, pad: pads(0.0, 0.0, 0.0, std.f32.round(60.0 * (1.0 - t))) }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed(wide), h: .Hug, max_h: most, pad: ui.Insets.all(1.0), style: box }) { mut v =>
+                v.scroll("in", ui.Box { h: .Hug, max_h: std.num.max<f32>(most - 60.0, 60.0) }) { mut v =>
+                    v.col("all", ui.Box { h: .Hug, pad: ui.Insets.all(24.0), gap: 12.0 }) { mut v =>
+                        if name != "" { pickable(l, k, mut v, "heading", "alert ${key} name", name, 20.0, ink(l), inner, look.SANS_BOLD, true) }
+                        if about != "" { pickable(l, k, mut v, "about", "alert ${key}", about, TEXT, ink(l), inner, look.SANS, true) }
+                        fill(mut v, inner)
+                    }
+                }
+                v.row("foot", ui.Box { h: .Hug, gap: 12.0, pad: pads(24.0, 0.0, 24.0, 24.0) }) { mut v => foot(mut v, each) }
+            }
+            v.describe_dialog()
+            v.describe(0, name)
+        }
+    }
+    if open { cover(mut v) } else { leaves(mut v) }
+}
+
+@derive(Copy, Eq)
+pub enum Answer { Plain, Suggested, Destructive }
+
+/// One of a question's answers.
+pub fn answer<Msg: Hears>(l: look.Look, k: State, mut v: ui.View<Msg>, key: str, words: str, kind: Answer, w: f32, move msg: Msg, disabled: bool = false) {
+    if kind is .Suggested || disabled { button(l, k, mut v, key, Button { label: words.clone(), kind: if kind is .Suggested { .Suggested } else { .Plain }, w, disabled }, move msg); return }
+    let red = kind is .Destructive
+    let tint = if red { ui.Color.from_rgb(0xe23636, 1.0) } else { ui.Color.from_rgb(0x808080, 1.0) }
+    let a: f32 = if red { 0.18 } else { 0.16 }
+    let ground = v.style(ui.Style { bg: .Some(glaze_on(l, l.c.frame, tint, a)), hover_bg: .Some(glaze_on(l, l.c.frame, tint, a + 0.07)), pressed_bg: .Some(glaze_on(l, l.c.frame, tint, a + 0.12)), radius: l.control() })
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(TALL), align: .Center, justify: .Center, style: ground }) { mut v =>
+        let short = cut(l, mut v, words, TEXT, w - 16.0)
+        text(l, mut v, "label", short, TEXT, if red { ui.Color.from_rgb(0xc91d2a, 1.0) } else { ink(l) })
+    }
+    v.on_click(move msg)
+}
+
+/// A panel in from the window's side, over the page.
+pub fn sheet<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, room: ui.Size, t: f32, open: bool, name: str, w: f32, fill: |mut ui.View<Msg>| -> ()) {
+    if t <= 0.0 { return }
+    let wide = std.num.min<f32>(w, room.w)
+    let shade = v.style(ui.Style { overlay: true, blocks_input: open, clip_children: true, bg: .Some(ui.Color.from_rgb(0x000000, (if l.dark { 0.45 } else { 0.3 }) * t)) })
+    let box = v.style(ui.Style { blocks_input: true, bg: .Some(l.c.frame), clip_children: true, shadow_blur: 24.0, shadow_alpha: 0.25 })
+    v.stack(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), style: shade }) { mut v =>
+        v.stack("side", ui.Box { w: .Fixed(room.w + wide), h: .Fill, pad: pads(room.w - std.f32.round(wide * t), 0.0, 0.0, 0.0) }) { mut v =>
+            v.col("sheet", ui.Box { w: .Fixed(wide), h: .Fixed(room.h), style: box }) { mut v => fill(mut v) }
+            v.describe_dialog()
+            v.describe(0, name)
+        }
+    }
+    if open { cover(mut v) } else { leaves(mut v) }
+}
+
+/// Where notices stand: over everything, at the window's foot, in the middle, one over the other.
+pub fn toasts<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, room: ui.Size, foot: f32, fill: |mut ui.View<Msg>| -> ()) {
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    v.col(key, ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), align: .Center, justify: .End, gap: 8.0, pad: pads(0.0, 0.0, 0.0, foot), style: over }) { mut v => fill(mut v) }
+}
+
+/// One notice: its words, and a button where it has one (`end` says how wide, with the button in it).
+pub fn toast<Msg>(l: look.Look, mut v: ui.View<Msg>, key: str, t: f32, words: str, most: f32, end_w: f32, end: |mut ui.View<Msg>| -> ()) {
+    if t <= 0.0 { return }
+    let room = std.num.max<f32>(most - 32.0 - (if end_w > 0.0 { end_w + 12.0 } else { 0.0 }), 80.0)
+    let lines = wrap(l, words, TEXT, room)
+    let w: f32 = 0.0
+    for s in lines { w = std.num.max<f32>(w, std.f32.ceil(l.wide(s, TEXT))) }
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let h = std.num.max<f32>(lead(l, TEXT) * lines.len().to_f32(), if end_w > 0.0 { SHORT } else { 0.0 }) + 16.0
+    let box = v.style(ui.Style { blocks_input: true, bg: .Some(ui.Color.from_rgb(0x353535, 1.0)), radius: std.num.min<f32>(h / 2.0, 22.0), shadow_blur: 14.0, shadow_dy: 5.0, shadow_alpha: 0.25, opacity: t })
+    // (up from under its place, and back down)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(h), gap: 12.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: box }) { mut v =>
+        para(l, mut v, "words", words, TEXT, white, w)
+        if end_w > 0.0 { v.row("end", ui.Box { w: .Fixed(end_w), h: .Hug, align: .Center }) { mut v => end(mut v) } }
+    }
+    v.describe(0, words)
+}

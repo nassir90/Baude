@@ -1,0 +1,215 @@
+/// ☰'s Quit Baude, Restart Baude and Restart Daemon. Each asks first, always, also when nothing seems to run: a real Baude may be on the same
+/// host with work going on. What's listed is what this app has heard already, so opening one, Escape, Enter (Cancel has the keys) and closing
+/// the window send a host nothing; `quit`, `restart_app` and `restart_host` are the only senders, and only a button calls them.
+namespace views.dialogs
+
+const ASK_W: f32 = 440.0
+const HOST_W: f32 = 560.0
+const LIST_MOST: f32 = 320.0
+
+fn to(at: views.At, move m: Msg) -> views.Msg { .In(at, .Dialogs(move m)) }
+
+/// Opens "quit", "restart" or "daemon" (of `host`), its Cancel with the keys. "waiting" is "daemon" from Mesh or a waiting restart's toast:
+/// it asks the host what runs there every two seconds, which "daemon", opened from ☰, never does.
+pub fn ask_first(mut s: views.Model, at: views.At, what: str, host: str) {
+    if s.is_open(at, .Dialogs, what, host) { return }
+    s.open(at, views.Over { area: .Dialogs, kind: .Dialog, what: what.clone(), id: host.clone(), w: if what == "daemon" || what == "waiting" { HOST_W } else { ASK_W } })
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    s.focus(at.window, views.place_over(s.windows[w].over[n - 1]).child("ask").child("foot").child("cancel"))
+}
+
+/// What a restart there waits for, as it goes. `hold`: one is waiting, and it's not to go off while this is looked at.
+pub fn open_waiting(mut s: views.Model, at: views.At, host: str, hold: bool) {
+    ask_first(mut s, at, "waiting", host)
+    s.areas.dialogs.restarts.show(host)
+    s.areas.dialogs.paused.retain(|h| h != host)
+    // (it just said that one waits, which its list says seconds later; with none there the host takes no pause)
+    if hold { s.areas.dialogs.held = host.clone(); let _ = s.app.ask(host, .Dialogs, "hold", wire.Restart { r#do: .Pause }.write()) }
+    restarts_due(mut s)
+}
+
+/// The host keeps a restart. Letting go of a hold says "free", which would ask for one where none is: only said while this is true.
+fn restart_waits(s: views.Model, host: str) -> bool { if s.app.host_at(host) is .Some(i) { s.areas.dialogs.restarts.waits(s.app.hosts[i]) } else { false } }
+
+/// See Thread: the hold outlives its dialog.
+fn keep_paused(mut s: views.Model) {
+    if s.areas.dialogs.held == "" || !restart_waits(s, s.areas.dialogs.held) { return }
+    let host = std.mem.replace(mut s.areas.dialogs.held, "")
+    // (the health light says it from here on, nothing over the window)
+    for w in 0..s.windows.len() { s.windows[w].toasts.retain(|t| t.same != "restart ${host}") }
+    if !s.areas.dialogs.paused.contains(host) { s.areas.dialogs.paused.push(host) }
+    s.touch(.Frame)
+}
+
+/// Whenever a host has said something: one kept paused that waits no longer is done with, and one that let go of the hold (its link was
+/// lost meanwhile) is told again.
+pub fn paused_still(mut s: views.Model) {
+    let n = s.areas.dialogs.paused.len()
+    while n > 0 {
+        n -= 1
+        let host = s.areas.dialogs.paused[n].clone()
+        let .Some(i) = s.app.host_at(host) else { let _ = s.areas.dialogs.paused.try_remove(n); s.touch(.Frame); continue }
+        if !(s.app.hosts[i].link is .Joined) { continue }
+        if s.app.hosts[i].info.restart is .Some(r) {
+            if !r.paused && !s.app.awaits(host, "hold") { let _ = s.app.ask(host, .Dialogs, "hold", wire.Restart { r#do: .Pause }.write()) }
+        } else { let _ = s.areas.dialogs.paused.try_remove(n); s.touch(.Frame) }
+    }
+}
+
+fn waiting_closed(mut s: views.Model) {
+    let host = std.mem.replace(mut s.areas.dialogs.held, "")
+    let waits = host != "" && restart_waits(s, host)
+    let was = s.areas.dialogs.restarts.shown.clone()
+    s.areas.dialogs.restarts.shut(was)
+    if waits { let _ = s.app.ask(host, .Dialogs, "hold", wire.Restart { r#do: .Free }.write()) }
+}
+
+// ---- what a button does
+
+fn quit(mut s: views.Model) { let did = s.areas.dialogs.restarts.quit(s.app.hosts); carry(mut s, move did) }
+
+fn restart_host(mut s: views.Model, host: str, now: bool) { s.areas.dialogs.held = ""; let did = s.areas.dialogs.restarts.restart(host, now); carry(mut s, move did) }
+
+/// The app alone, started again once this one's gone. The shell says which program it is (desktop/native/core.m, `run`); it's `sh`'s parent, so when it's gone is seen from there.
+pub fn restart_app(mut s: views.Model) {
+    let script = "app=$$BAUDE_PROGRAM; [ -x \"$$app\" ] || exit 1; old=$$PPID; case $$app in */Contents/MacOS/*) app=$${app%/Contents/MacOS/*};; esac; (trap '' HUP; while kill -0 $$old; do sleep 0.1; done; if [ -d \"$$app\" ]; then open \"$$app\"; else \"$$app\"; fi) >/dev/null 2>&1 </dev/null &"
+    s.app.call(.Dialogs, "restart app", .Run, "{\"argv\":[\"/bin/sh\",\"-c\",${client.quoted(script)}],\"cwd\":\"/\",\"stdin\":\"\"}")
+}
+
+/// It's waiting to start again: this one goes. Else it stays, and says why.
+fn app_restarts(mut s: views.Model, r: client.Reply) {
+    let c = std.json.Cursor.new(r.body)
+    if r.op != "err" && client.node_at(c, "code") is .Some(_) && client.num_at(c, "code") == 0.0 { s.app.out.push(client.Out { kind: .Quit }); return }
+    let why = if r.error != "" { r.error.clone() } else { client.text_at(c, "err").trim().clone() }
+    let name = s.called()
+    s.app.toasts.push(if why == "" { "Couldn't restart ${name}" } else { "Couldn't restart ${name}: ${why}" })
+}
+
+fn carry(mut s: views.Model, move did: client.Did) {
+    let _ = s.app.carry(.Dialogs, move did)
+    // (this computer's host has stopped, or wasn't there: every Emission here is asked to go, and the app goes too)
+    if s.areas.dialogs.restarts.quits { s.areas.dialogs.restarts.quits = false; s.app.out.push(client.Out { kind: .Quit, data: "all" }) }
+    let next = s.areas.dialogs.restarts.next()
+    if next != 0 { s.later(views.At {}, if next > s.now() { next - s.now() } else { 1 }, .Dialogs(.Tick), "restart again") }
+}
+
+fn restart_said(mut s: views.Model, r: client.Reply) {
+    let now = s.now()
+    let did = s.areas.dialogs.restarts.replied(s.app.hosts, r, now)
+    // One that's kept: what it waits for is a press away.
+    if r.op == "restart_pending" && did.tell.len() == 1 && s.windows.len() > 0 {
+        let at = views.At { window: s.windows[s.windows.find_index(|w| w.looked) ?? 0].id }
+        let host = r.host.clone()
+        let text = did.tell[0].clone()
+        did.tell.clear()
+        s.toast(at, text, words.hosts.restart_details(), .Some(to(at, .Details(move host))), 10000)
+    }
+    carry(mut s, move did)
+}
+
+fn restarts_due(mut s: views.Model) {
+    let now = s.now()
+    let did = s.areas.dialogs.restarts.tick(s.app.hosts, now)
+    carry(mut s, move did)
+}
+
+// ---- drawn
+
+/// A question's inside: its heading, what's under it, and its answers side by side at the foot. How wide its lines and each answer are.
+const ASK: ui.Box = ui.Box { h: .Hug, pad: ui.Insets.all(24.0), gap: 12.0 }
+
+fn across(room: ui.Size, answers: f32) -> (f32, f32) { (room.w - 48.0, std.f32.floor((room.w - 48.0 - 12.0 * (answers - 1.0)) / answers)) }
+
+fn heading(l: look.Look, mut v: ui.View<views.Msg>, words: str, w: f32) { kit.para(l, mut v, "heading", words, 20.0, kit.ink(l), w, look.SANS_BOLD, true) }
+
+fn about(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, key: str, words: str, ink: ui.Color, w: f32) { kit.pickable(l, k, mut v, key, "about ${key}", words, kit.TEXT, ink, w, look.SANS, true) }
+
+fn list_most(room: ui.Size) -> f32 { std.num.clamp<f32>(room.h - 220.0, 72.0, LIST_MOST) }
+
+fn quit_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    let lines = std.text.join(client.quit_stops(s.app.hosts), "\n")
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.code_apart.quit_heading(s.called()), w)
+        about(l, s.kit, mut v, "about", words.code_apart.quit_body(s.called()), kit.ink(l), w)
+        v.scroll("stops", ui.Box { w: .Fixed(w), h: .Hug, max_h: list_most(room) }) { mut v => about(l, s.kit, mut v, "all", lines, kit.ink(l), w) }
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "quit", words.code_apart.quit(), .Destructive, each, to(at, .Quit))
+        }
+    }
+}
+
+fn app_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let (w, each) = across(room, 2.0)
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, "${words.code_apart.restart_app(s.called())}?", w)
+        about(l, s.kit, mut v, "about", "Its windows close and open again. The daemon goes on, and so do its chats.", kit.ink(l), w)
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v =>
+            kit.answer(l, s.kit, mut v, "cancel", words.common.cancel(), .Plain, each, to(at, .Shut))
+            kit.answer(l, s.kit, mut v, "restart", words.shared_settings.restart(), .Suggested, each, to(at, .RestartApp))
+        }
+    }
+}
+
+/// A host's restart: what's known to run there, Restart (once nothing does) and Force Restart (now).
+fn host_dialog(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    let name = o.id.clone()
+    let there = false
+    if s.app.host_at(o.id) is .Some(i) { name = client.machine(s.app.hosts[i]); there = s.app.hosts[i].link is .Joined }
+    let live = o.what == "waiting"
+    let d = if live { s.areas.dialogs.restarts.dialog(s.app.hosts) } else { client.RestartDialog { heading: words.hosts.restart_heading(name), rows: client.running_on(s.app.hosts, o.id), known: true, can: true } }
+    let rows = d.rows
+    if live && !d.can { there = false }
+    let (w, each) = across(room, if there { 3.0 } else { 1.0 })
+    v.col("ask", ASK) { mut v =>
+        heading(l, mut v, words.hosts.restart_heading(name), w)
+        for i in 0..d.lines.len() { about(l, s.kit, mut v, "line${i}", d.lines[i], kit.dim(l), w) }
+        if !there && !live { about(l, s.kit, mut v, "down", words.hosts.down(name), kit.dim(l), w) }
+        if d.known && (live || there) {
+            if !live && rows.len() > 0 { about(l, s.kit, mut v, "stops", words.hosts.force_stops(), kit.dim(l), w) }
+            kit.card(l, mut v, "list", w) { mut v => host_rows(l, s.kit, mut v, rows, w - 2.0, list_most(room), at) }
+        }
+        v.row("foot", ui.Box { h: .Hug, gap: 12.0 }) { mut v => {
+            kit.answer(l, s.kit, mut v, "cancel", if there { words.common.cancel() } else { words.common.close() }, .Plain, each, to(at, .Shut))
+            if there {
+                kit.answer(l, s.kit, mut v, "force", words.hosts.force_restart(), .Destructive, each, to(at, .RestartHost { host: o.id.clone(), now: true }))
+                kit.answer(l, s.kit, mut v, "restart", words.shared_settings.restart(), .Suggested, each, to(at, .RestartHost { host: o.id.clone(), now: false }))
+            }
+        } }
+    }
+}
+
+fn host_rows(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, rows: Vec<client.Holding>, w: f32, most: f32, at: views.At) {
+    v.scroll("rows", ui.Box { w: .Fixed(w), h: .Hug, max_h: most }) { mut v => {
+        if rows.len() == 0 {
+            v.row("nothing", ui.Box { w: .Fixed(w), h: .Hug, justify: .Center, pad: ui.Insets.xy(0.0, 12.0) }) { mut v => kit.text(l, mut v, "words", words.hosts.restart_nothing(), kit.TEXT, kit.dim(l)) }
+        }
+        for i in 0..rows.len() {
+            if i > 0 { kit.card_rule(l, mut v, "rule${i}") }
+            holding_row(l, k, mut v, i, rows[i], w, at)
+        }
+    } }
+}
+
+fn holding_row(l: look.Look, k: kit.State, mut v: ui.View<views.Msg>, i: u64, x: client.Holding, w: f32, at: views.At) {
+    let see = words.hosts.see_thread()
+    let side = if x.chat != "" { std.f32.ceil(l.wide(see, kit.TEXT)) + 20.0 } else { 0.0 }
+    v.row_at("row", i, ui.Box { w: .Fixed(w), h: .Fixed(kit.ROW), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => {
+        if x.bot { kit.face(l, k, mut v, "face", x.title, 20.0) } else {
+            let icon = if x.waiting { look.Icon.named("baude-waiting-symbolic") } else { match x.kind { .Task => look.Icon.named("media-playback-start-symbolic"), .Agent => look.Icon.named("emblem-system-symbolic"), .Terminal => look.Icon.named("input-keyboard-symbolic"), _ => look.Icon.named("utilities-terminal-symbolic") } }
+            kit.icon(l, mut v, "icon", icon, 16.0, if x.waiting { l.c.warning_color } else { kit.ink(l) })
+        }
+        let room = w - 24.0 - (if x.bot { 20.0 } else { 16.0 }) - 12.0 - (if side > 0.0 { side + 12.0 } else { 0.0 })
+        let title = kit.cut(l, mut v, x.title, kit.TEXT, room)
+        v.row("title", ui.Box { w: .Fixed(room), h: .Hug }) { mut v => kit.text(l, mut v, "words", title, kit.TEXT, kit.ink(l)) }
+        if side > 0.0 { kit.button(l, k, mut v, "see", kit.Button { label: see, small: true, w: side }, to(at, .See { host: x.host.clone(), id: x.chat.clone() })) }
+    } }
+}

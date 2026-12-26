@@ -1,0 +1,60 @@
+/// A chat's transcript as the host keeps it where its program keeps none (Codex's, agy's, pi's, Apple's), as Claude Code would.
+/// A message sent at a turn is put in it where its agent takes it in: at its next message, or once the turn's over.
+namespace daemon.chats
+
+/// Sent at a turn, not taken in yet: its id, and the message (JSON).
+pub struct Unread { pub uuid: str, pub message: str }
+
+/// A record put at its transcript's end.
+priv fn keep_record(mut h: daemon.Host, id: str, kind: str, message: str, uuid: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].keeps_transcript() { return }
+    let dir = "${h.dir}/transcripts"
+    let f = daemon.Fields.new()
+    f.raw("parentUuid", "null"); f.flag("isSidechain", false); f.text("type", kind)
+    f.text("uuid", if uuid == "" { daemon.new_id() } else { uuid })
+    f.text("timestamp", std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%S.000Z"))
+    f.text("sessionId", id); f.text("cwd", h.chats.all[i].meta.cwd); f.text("entrypoint", "baude-server")
+    f.raw("message", if message == "" { "{}" } else { message })
+    h.put(.Line { path: "$dir/$id.jsonl", line: f.finish(), after: "" })
+}
+
+/// A user's message given its agent: kept, or held till that takes it in.
+priv fn keep_sent(mut h: daemon.Host, id: str, message: str, uuid: str, at_turn: bool) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].keeps_transcript() { return }
+    if at_turn { h.chats.all[i].unread.push(Unread { uuid: uuid.clone(), message: message.clone() }); return }
+    keep_record(mut h, id, "user", message, uuid)
+}
+
+/// What's held put in its transcript, in the order it was sent.
+priv fn keep_unread(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    for u in std.mem.take(mut h.chats.all[i].unread) { keep_record(mut h, id, "user", u.message, u.uuid) }
+}
+
+/// A line of its agent's, before it's told: what it says is kept, and what it has taken in before that.
+priv fn keep_heard(mut h: daemon.Host, id: str, s: Said, line: str) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    if !h.chats.all[i].keeps_transcript() { return }
+    let c = daemon.cursor(line)
+    let top = s.parent() is .None
+    let began: Option<str> = .None
+    if s.kind == "stream_event" {
+        if daemon.node_at(c, "event") is .Some(e) {
+            if daemon.text_at(e, "type") == "message_start" { began = .Some(if daemon.node_at(e, "message") is .Some(m) { daemon.text_at(m, "id") } else { "" }) }
+        }
+    }
+    let msg = daemon.raw_at(c, "message")
+    let its = if msg == "" { "" } else { daemon.text_at(daemon.cursor(msg), "id") }
+    if h.chats.all[i].unread.len() > 0 && top && steers(h.chats.all[i].meta.model) && (began is .Some(_) || s.kind == "assistant" && its != h.chats.all[i].writing) {
+        keep_unread(mut h, id)
+    }
+    if top { if began is .Some(b) { h.chats.all[i].writing = b } }
+    if top && (s.kind == "assistant" || s.kind == "user") { keep_record(mut h, id, s.kind, msg, "") }
+    if s.kind == "result" {
+        // (never taken in: they follow the turn)
+        h.chats.all[i].sent_at_turn = h.chats.all[i].unread.len() > 0
+        keep_unread(mut h, id)
+    }
+}

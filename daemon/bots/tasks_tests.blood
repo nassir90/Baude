@@ -1,0 +1,210 @@
+/// Bots' tasks: as they're kept, checked and shown, and their runs on a host (the scripts' lines given by hand: no program's
+/// started here).
+namespace bots_tests
+
+test "a log is fenced past its own fences" {
+    assert daemon.bots.fenced("in <module>") == "```\nin <module>\n```"
+    assert daemon.bots.fenced("a\n````\nb") == "`````\na\n````\nb\n`````"
+}
+
+test "a line of a chat's names the files its background tasks write" {
+    let l = "Output is being written to: /a/b.output. <output-file>\\n<output-file> /t/b1.output </output-file>"
+    assert daemon.bots.line_names("Output is being written to: /a/b.output. More", "/a/b.output")
+    assert daemon.bots.line_names("x <output-file> /t/b1.output </output-file> y", "/t/b1.output")
+    assert daemon.bots.line_names(l, "/a/b.output") && !daemon.bots.line_names(l, "/etc/passwd") && !daemon.bots.line_names(l, "")
+}
+
+test "a description is kept as one short line" {
+    assert daemon.bots.described("  \n  Checks the deploy  \nmore") == .Some("Checks the deploy")
+    assert daemon.bots.described("   ") is .None
+    let kept = daemon.bots.described(std.text.repeat("é", 200)) ?? ""
+    assert std.text.char_count(kept) == 161 && kept.ends_with("…")
+}
+
+fn stops(json: str) -> str { try { std.text.join(daemon.bots.clean_stop_on(.Some(daemon.cursor(json)))?, "|") } catch { e => "refused: ${e.text}" } }
+
+test "stop_on is kept as given, each once, or refused" {
+    assert stops("\"FAILED\"") == "FAILED" && stops(r#"["Error","error","Error"]"#) == "Error|error"
+    let long = daemon.quoted(std.text.repeat("x", 501))
+    let many = "[${std.text.join(["\"$i\"" for i in 0..21], ",")}]"
+    for bad in [r#"["ok",3]"#, r#"[""]"#, long, many, r#"{"a":1}"#] { assert stops(bad).starts_with("refused: stop_on is") }
+}
+
+test "a Bot's tasks and runs are read back as they were kept, a run's old dry mark left out" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let task = r#"{"id":"t1","name":"Echo","runtime":"shell","version":"","form":[],"triggers":[{"id":"s","kind":"schedule","every":30,"next":1.5}],"variables":[],"bindings":{},"notify_failure":true,"notify_exit":false,"timeout_s":120,"paused":false,"set_by":{"id":"m1"}}"#
+        daemon.keep("${d}/tasks.json", "{\"tasks\":[$task,{\"id\":\"bad\",\"runtime\":\"ruby\"}]}")
+        daemon.keep("${d}/runs/r1.json", r#"{"id":"r1","task":"t1","kind":"schedule","payload":{"time":"09:00"},"inputs":{"n":4},"status":"done","started":1.25,"dry":true}"#)
+        daemon.keep("${d}/runs/r2.json", r#"{"id":"r2","task":"t1","kind":"manual","status":"asking","started":3.0}"#)
+        let st = daemon.bots.open_store(d)
+        assert st.tasks.len() == 1 && st.runs.len() == 2
+        st.save()
+        let again = daemon.bots.open_store(d)
+        assert again.tasks[0].timeout_s == .Some(120) && again.tasks[0].triggers[0].next == .Some(1.5) && read("${d}/tasks.json").contains("set_by")
+        let r = (again.runs.get_cloned("r1") ?? daemon.bots.KeptRun {}).json()
+        assert r.contains(r#""inputs":{"n":4}"#) && r.contains(r#""payload":{"time":"09:00"}"#) && !r.contains("dry")
+        // (one a host that was killed left going)
+        let left = (again.runs.get_cloned("r2") ?? daemon.bots.KeptRun {}).json()
+        assert left.contains(r#""status":"stopped""#) && left.contains("the host stopped")
+    }
+}
+
+const BOT: Vec<(str, str)> = [("b1", r#"{"id":"b1","cwd":"/w","bot":{"name":"Ada"},"bot_folder":"Ada"}"#), ("c1", r#"{"id":"c1","cwd":"/w"}"#)]
+
+/// Every timer of Bots' that's due, and what it leads to.
+fn timers(mut h: daemon.Host) needs { daemon.Here, daemon.Away } {
+    for t in std.mem.replace(mut h.timers, []) { if t.part == .Bots { daemon.bots.tick(mut h, t.tag) } }
+}
+fn run_id(line: str) -> str { daemon.text_at(daemon.cursor(daemon.raw_at(daemon.cursor(line), "run")), "id") }
+
+fn hello_line(line: str) -> daemon.Message { daemon.Message { op: "hello", line: line.clone() } }
+
+/// The one run going's script says things, and ends.
+fn script(mut h: daemon.Host, said: Vec<str>, code: i64) needs { daemon.Here, daemon.Away } {
+    let g = h.bots.tasks.going[0].run.clone()
+    daemon.bots.child(mut h, 1, "run $g", .Opened)
+    for l in said { daemon.bots.child(mut h, 1, "run $g", .Line { text: l.clone() }) }
+    if code >= 0 { daemon.bots.child(mut h, 1, "run $g", .Exit { code, signal: 0 }) }
+    timers(mut h)
+}
+
+test "a task is set, shown with its script only when it's asked for, run, and its log read" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = hosting(d, BOT)
+        jobs(mut h)
+        assert at(asked(mut h, r#"{"op":"tasks","session":"c1"}"#), "error") == "tasks are a Bot's"
+        let set = asked(mut h, r#"{"op":"tasks","req":1,"session":"b1","set":{"id":"t1","name":" Say  hi ","runtime":"shell","script":"echo hi\n","form":[{"name":"n","type":"number","default":4}]}}"#)
+        assert at(set, "saved") == "t1" && set.contains(r#""name":"Say hi""#) && set.contains(r#""last":null,"next":null"#) && !set.contains("echo hi")
+        assert asked(mut h, r#"{"op":"task","session":"b1","id":"t1","script":true}"#).contains(r#""script":"echo hi\n""#)
+        assert read("${d}/bots/Ada/tasks/tasks.json").contains(r#""id": "t1""#)
+        assert at(asked(mut h, r#"{"op":"tasks","session":"b1","set":{"name":"x"}}"#), "error") == "a task needs a script"
+        assert at(asked(mut h, r#"{"op":"run_task","session":"b1","id":"zz"}"#), "error") == "no such task (or its Bot's archived)"
+        // (run by hand: its script's started as the loop comes round)
+        let began = asked(mut h, r#"{"op":"run_task","session":"b1","id":"t1","inputs":{"n":5}}"#)
+        let run = run_id(began)
+        assert at(began, "op") == "task_started" && began.contains(r#""inputs":{"n":5}"#) && began.contains(r#""status":"running""#)
+        assert daemon.bots.running_for(h, "b1") && daemon.bots.at_work(h, "b1") && daemon.bots.tasks_listed(h, "b1").0.contains(run) && daemon.bots.keeps(h)
+        timers(mut h)
+        h.now += 1.0
+        // (a second one while it's going is skipped, and the next firing's told in the same record)
+        assert asked(mut h, r#"{"op":"run_task","session":"b1","id":"t1"}"#).contains(r#""status":"skipped""#)
+        assert asked(mut h, r#"{"op":"run_task","session":"b1","id":"t1"}"#).contains(r#""skips":2"#)
+        script(mut h, ["hi", "there"], 0)
+        assert !daemon.bots.running_for(h, "b1")
+        let got = asked(mut h, "{\"op\":\"task_run\",\"session\":\"b1\",\"run\":\"$run\"}")
+        assert got.contains(r#""status":"done""#) && got.contains(r#""exit":0"#) && got.contains(r#""kind":"out","text":"hi""#) && at(got, "bot") == "Ada"
+        assert asked(mut h, r#"{"op":"tasks","session":"b1","delete":"t1"}"#).contains(r#""tasks":[]"#)
+        assert !daemon.is_file("${d}/bots/Ada/tasks/runs/${run}.log")
+    }
+}
+
+test "a run's script is known by its token, its secrets masked, and stopped on a text it stops on" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = hosting("${dir.path()}", BOT)
+        jobs(mut h)
+        let began = asked(mut h, r#"{"op":"run_task","session":"b1","script":"sleep 9","runtime":"shell","stop_on":"FAILED","waited":true,"description":"Waits\nand waits"}"#)
+        let run = run_id(began)
+        assert began.contains(r#""task":"inline""#) && began.contains(r#""description":"Waits""#)
+        timers(mut h)
+        let token = h.bots.tasks.going[0].token.clone()
+        h.conns.push(daemon.Conn { id: 6 })
+        assert daemon.bots.hello(mut h, daemon.Who { conn: 6 }, hello_line("{\"op\":\"hello\",\"task\":{\"run\":\"$run\",\"token\":\"$token\"}}"))
+        assert h.conns[1].acting == "b1" && (h.conns[1].task ?? daemon.Script {}).bot_name == "Ada"
+        assert !daemon.bots.hello(mut h, daemon.Who { conn: 6 }, hello_line("{\"op\":\"hello\",\"task\":{\"run\":\"$run\",\"token\":\"no\"}}"))
+        assert at(asked(mut h, "{\"op\":\"task_report\",\"run\":\"$run\",\"token\":\"no\",\"say\":\"x\"}"), "error") == "no such run going"
+        assert at(asked(mut h, "{\"op\":\"task_report\",\"run\":\"$run\",\"token\":\"$token\",\"secret\":\"hush123\",\"say\":\"key hush123\"}"), "op") == "task_reported"
+        script(mut h, ["all hush123 well", "it FAILED: hush123"], -1)
+        assert h.bots.tasks.going[0].stop != ""
+        script(mut h, [], 0)
+        let got = asked(mut h, "{\"op\":\"task_run\",\"session\":\"b1\",\"run\":\"$run\"}")
+        assert got.contains(r#""status":"stopped""#) && got.contains(r#""pattern":"FAILED""#) && got.contains("key [secret]") && !got.contains("hush123")
+    }
+}
+
+test "a schedule that's come due runs its task, once, and isn't run while it's paused" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let h = hosting("${dir.path()}", BOT)
+        jobs(mut h)
+        let set = asked(mut h, r#"{"op":"tasks","session":"b1","set":{"id":"t1","runtime":"shell","script":"true","triggers":[{"kind":"schedule","every":5}]}}"#)
+        assert set.contains(r#""next":1300"#)
+        h.now = 1301.0
+        h.mono += 5000
+        daemon.bots.look(mut h)
+        assert h.bots.tasks.going.len() == 1
+        jobs(mut h)
+        timers(mut h)
+        script(mut h, [], 0)
+        let kept = asked(mut h, r#"{"op":"task","session":"b1","id":"t1"}"#)
+        assert kept.contains(r#""kind":"schedule""#) && kept.contains(r#""next":1601"#) && kept.contains(r#""fired":1301"#)
+        let _ = asked(mut h, r#"{"op":"tasks","session":"b1","set":{"id":"t1","paused":true,"triggers":[{"kind":"schedule","every":5}]}}"#)
+        h.now = 9000.0
+        h.mono += 5000
+        daemon.bots.look(mut h)
+        assert h.bots.tasks.going.len() == 0
+    }
+}
+
+test "a task of another operator's runs for them while they may, and is this host's own once its own user saves it" {
+    provide { std.sys.Host, daemon.Native } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let d = "${dir.path()}"
+        let h = hosting(d, BOT)
+        jobs(mut h)
+        h.core.access.owner = "ada"
+        h.core.access.grants.push(daemon.core.Given { who: "operator:sam", level: "host_write" })
+        let sam = daemon.Origin { member: "m2", verified: true, operator: "sam" }
+        h.conns[0].origin = .Some(sam.clone())
+        let set = asked(mut h, r#"{"op":"tasks","session":"b1","set":{"id":"t1","runtime":"shell","script":"true","triggers":[{"id":"g","kind":"schedule","every":5}]}}"#)
+        assert at(set, "saved") == "t1" && !set.contains("set_by") && read("${d}/bots/Ada/tasks/tasks.json").contains(r#""operator": "sam""#)
+        h.now = 1301.0
+        h.mono += 5000
+        daemon.bots.look(mut h)
+        assert h.bots.tasks.going[0].by.contains("sam")
+        jobs(mut h)
+        timers(mut h)
+        script(mut h, [], 0)
+        // (his level's lowered: it isn't started, and its trigger says so)
+        h.core.access.grants.clear()
+        h.now = 1700.0
+        h.mono += 5000
+        daemon.bots.look(mut h)
+        assert h.bots.tasks.going.len() == 0
+        h.conns[0].origin = .None
+        assert asked(mut h, r#"{"op":"task","session":"b1","id":"t1"}"#).contains(r#""error":"not run: "#)
+        // (renamed by this host's own user)
+        let _ = asked(mut h, r#"{"op":"tasks","session":"b1","set":{"id":"t1","name":"Mine","triggers":[{"id":"g","kind":"schedule","every":5}]}}"#)
+        assert !read("${d}/bots/Ada/tasks/tasks.json").contains("set_by")
+        h.now = 9000.0
+        h.mono += 5000
+        daemon.bots.look(mut h)
+        assert h.bots.tasks.going.len() == 1 && h.bots.tasks.going[0].by == ""
+    }
+}
+
+test "a schedule goes on after the clock went back" {
+    provide { std.sys.Clock.Live } {
+        let often = daemon.bots.KeptTrigger { id: "a", kind: "schedule", every: .Some(5) }
+        // (as it is; a little back; two hours back; a year ahead, then right)
+        assert often.due_by(1000300.0, 1000000.0) == 1000300.0
+        assert often.due_by(1000300.0, 999990.0) == 1000300.0
+        assert often.due_by(1007500.0, 1000000.0) == 1000300.0
+        let daily = daemon.bots.KeptTrigger { id: "b", kind: "schedule", at: .Some("03:00"), days: .Some([0, 1, 2, 3, 4, 5, 6]) }
+        let today = daily.next_run(1000000.0)
+        let tomorrow = daily.next_run(today)
+        assert daily.due_by(today, 1000000.0) == today
+        // (it ran at three, and the clock went back a second: not again)
+        assert daily.due_by(tomorrow, today - 1.0) == tomorrow
+        assert daily.due_by(tomorrow + 34560000.0, 1000000.0) == today
+    }
+}

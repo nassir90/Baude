@@ -1,0 +1,33 @@
+namespace daemon
+
+/// A text in quotes as Rust's `{:?}` writes it, which much of what agents and people are told holds.
+pub fn debug(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        if c == 34 { out.push("\\\"") }
+        else if c == 92 { out.push("\\\\") }
+        else if c == 10 { out.push("\\n") }
+        else if c == 13 { out.push("\\r") }
+        else if c == 9 { out.push("\\t") }
+        else if c == 0 { out.push("\\0") }
+        else if c < 32 || c >= 127 && c < 160 || c == 0xad || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c >= 0xe000 && c <= 0xf8ff {
+            out.push("\\u{")
+            out.push(debug_hex(c))
+            out.push("}")
+        } else { std.text.push_char(mut out, c) }
+    }
+    out.push("\"")
+    out
+}
+
+/// A number in hexadecimal, small letters, no zeros before it.
+fn debug_hex(n: u32) -> str {
+    let out = ""
+    let shift: u32 = 32
+    while shift > 0 {
+        shift -= 4
+        let d = (n >> shift) & 15
+        if d != 0 || out.len > 0 || shift == 0 { out.push("0123456789abcdef"[d.to_u64()..d.to_u64() + 1]) }
+    }
+    out
+}

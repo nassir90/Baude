@@ -1,0 +1,642 @@
+/// Where everything in a row stands, for a width: what's drawn (`Cell.bits`), its proses' places, and its height.
+namespace views.chat
+
+const SIDE: f32 = 16.0
+/// Half the space between two messages, over and under each.
+const PY: f32 = 4.0
+const BUBBLE: f32 = 12.0
+
+/// How wide a chat that's only read is at most.
+const PROSE: f32 = 760.0
+
+/// Where the chat's column starts in a page this wide, and how wide it is.
+fn column(w: f32, x: Around) -> (f32, f32) {
+    let room = std.num.max<f32>(w - SIDE * 2.0, 40.0)
+    if x.full { return ((w - room) / 2.0, room) }
+    if x.prose { let wide = std.num.min<f32>(room, PROSE); return ((w - wide) / 2.0, wide) }
+    let (most, low): (f32, f32) = (look.GAP_CHAT_MAX, look.GAP_CHAT_TIGHTEN)
+    let wide = room
+    if room > low {
+        let left = 1.0 - std.num.clamp<f32>((room - low) / (4.0 * (most - low)), 0.0, 1.0)
+        wide = low + (most - low) * (1.0 - left * left * left)
+    }
+    ((w - wide) / 2.0, wide)
+}
+
+/// How wide a chat's words are in a page this wide: the whole of it, or a column with Full-width text off.
+pub fn words_wide(w: f32, full: bool) -> f32 { column(w, Around { full }).1 }
+
+fn halved(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
+
+fn line_of(l: look.Look, size: f32 = BODY) -> f32 { size * kit.text.LEAD * l.text }
+
+/// `text` on one line of `w`, with … where it doesn't fit.
+fn cut(l: look.Look, text: str, size: f32, face: u8, w: f32) -> str {
+    let end = std.text.find_sub_in(text, 0, text.len, "\n") ?? text.len
+    let all = l.wide(text[0..end], size, face)
+    if all <= w && end == text.len { return text.clone() }
+    if all <= w - 8.0 && end < text.len { return "${text[0..end].trim_end()}…" }
+    let room = w - l.wide("…", size, face)
+    if room <= 0.0 { return "" }
+    let pen = l.ruler.pen(size * l.text, face)
+    let bytes: [u8] = text
+    let (at, sum): (u64, f32) = (0, 0.0)
+    let before: u32 = 0
+    while at < end {
+        let g = l.ruler.next(pen, bytes, at, before)
+        if sum + g.w > room { break }
+        sum += g.w; before = g.cp; at = g.to
+    }
+    "${text[0..std.text.floor_char_boundary(text, at)].trim_end()}…"
+}
+
+/// Words on one line at `x`, in the middle of a line `h` tall; gives back how wide they are.
+fn put(mut c: Cell, l: look.Look, text: str, x: f32, y: f32, h: f32, size: f32, color: ui.Color, face: u8 = look.SANS, most: f32 = 100000.0) -> f32 {
+    if text == "" { return 0.0 }
+    let said = if most < 100000.0 { cut(l, text, size, face, most) } else { text.clone() }
+    let w = l.wide(said, size, face)
+    c.bits.push(Bit { what: .Words, at: ui.Rect.new(x, y, w, h), text: move said, size, face, color })
+    w
+}
+
+fn fill(mut c: Cell, at: ui.Rect, color: ui.Color, radius: f32, border: ui.Color = ui.Color.clear()) { c.bits.push(Bit { what: .Box, at, fill: color, radius, border }) }
+
+fn icon(mut c: Cell, l: look.Look, which: look.Icon, x: f32, y: f32, h: f32, size: f32, color: ui.Color) {
+    c.bits.push(Bit { what: .Words, at: ui.Rect.new(x, y + (h - size) / 2.0, size, size), text: which.glyph(), size: size / l.text, face: look.ICONS, color })
+}
+
+/// A button as wide as its words, at `x`; gives back its width.
+fn place_button(mut c: Cell, l: look.Look, b: Bit, x: f32, y: f32, h: f32, pad: f32, tall: f32, most: f32 = 100000.0) -> f32 {
+    let one = b.clone()
+    one.text = cut(l, b.text, b.size, b.face, most - pad * 2.0)
+    let w = std.f32.ceil(l.wide(one.text, b.size, b.face)) + pad * 2.0
+    one.at = ui.Rect.new(x, y + (h - tall) / 2.0, w, tall)
+    c.bits.push(move one)
+    w
+}
+
+fn fit(mut r: kit.page.Row, k: u64, x: f32, y: f32, w: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    r.parts[k].x = x
+    r.parts[k].y = y
+    let _ = r.parts[k].fit(w, l, names)
+    r.parts[k].tall()
+}
+
+/// Lays a row out, making its words first when they aren't.
+fn lay(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, w: f32, t: client.Talk, x: Around, l: look.Look, said: kit.text.Names, names: kit.text.Names) {
+    if c.kind is .Post {
+        // (its own area's to lay and draw)
+        let (left, wide) = column(w, x)
+        c.bits.clear()
+        views.inbox.ask_lay(s, at, client.Item.of(host, c.post), mut r, left, wide)
+        r.h = std.f32.ceil(r.h * 2.0) / 2.0
+        c.box = ui.Rect.new(left, PY, wide, std.num.max<f32>(r.h - PY * 2.0, 0.0))
+        return
+    }
+    if part_of(c.kind) is .Some(p) {
+        if p == .Bubble && s.areas.chat.said is .Some(q) { laid(s, at, host, chat, mut c, mut r, w, t, x, q, said, names); return }
+        if p == .Tool && s.areas.chat.tool is .Some(q) { laid(s, at, host, chat, mut c, mut r, w, t, x, q, said, names); return }
+    }
+    laid(s, at, host, chat, mut c, mut r, w, t, x, l, said, names)
+}
+
+/// The rest of it, in the look of what it stands on.
+priv fn laid(s: views.Model, at: views.At, host: str, chat: str, mut c: Cell, mut r: kit.page.Row, w: f32, t: client.Talk, x: Around, l: look.Look, said: kit.text.Names, names: kit.text.Names) {
+    let looks = mixed(mixed(bit(l.dark) + bit(l.touch) * 2, (l.text * 1000.0).to_u64()), mixed(s.areas.chat.worn, x.stamp()))
+    let made = mixed(c.stamp, looks) | 1
+    if c.made != made { make(s, host, chat, mut c, mut r, t, x, l); c.made = made }
+    c.bits.clear()
+    let (left, wide) = column(w, x)
+    let line = line_of(l)
+    let small = line_of(l, NOTE)
+    if r.parts.len() == 0 && c.kind is .Reply | .Thinking | .TaskNote | .Stopped | .ApiError | .Note { r.h = 1.0; return }
+    match c.kind {
+        .Said | .From | .Sending | .Queued | .Held | .Answer | .Told => bubble(mut c, mut r, left, wide, l, said)
+        .Reply => {
+            r.parts[0].paper.reply = l.ruler.replies()
+            let _ = fit(mut r, 0, left, PY, wide, l, names)
+            strips(s, host, chat, mut c, mut r, wide, l, names)
+            r.h = PY + r.parts[0].tall() + PY
+        }
+        .Thinking | .TaskNote | .Stopped => r.h = PY + fit(mut r, 0, left, PY, wide, l, names) + PY
+        .Start => {
+            let y = PY
+            let _ = put(mut c, l, words.chat_turns.started_with_prompt(), left, y, small, NOTE, ink(l, 0.6), look.SANS_BOLD)
+            y += small
+            let many = c.shows.len()
+            if many > 0 { y += 6.0 + thumbs(mut c, l, left, y + 6.0, wide, many) + 6.0 }
+            if r.parts.len() > 0 { r.parts[0].most = STARTED; r.parts[0].rolls = true; y += fit(mut r, 0, left, y, wide, l, names) }
+            y += 6.0
+            fill(mut c, ui.Rect.new(left, y, wide, 1.0), l.c.borders, 0.0)
+            r.h = y + 1.0 + 6.0 + PY
+        }
+        .Run => lay_run(mut c, mut r, left, wide, l)
+        .Card => {
+            let top: f32 = if c.in_run { 4.0 } else { PY }
+            let h = lay_card(mut c, mut r, left, top, wide, l, names)
+            r.h = top + h + (if c.in_run { if c.last { 2.0 + PY } else { 0.0 } } else { PY })
+        }
+        .Session => { let h = lay_session(mut c, mut r, left, PY, wide, l, names); r.h = PY + h + said_back(mut c, mut r, left, PY + h, wide, l, names) + PY }
+        .Login => {
+            let back = c.bits.len()
+            let edge = c.edge
+            fill(mut c, ui.Rect.zero(), ui.Color.clear(), 8.0, edge)
+            let h = 9.0 + stack(mut c, mut r, left + 13.0, PY + 9.0, wide - 26.0, l, names) + 9.0
+            c.box = ui.Rect.new(left, PY, wide, h)
+            c.bits[back].at = c.box
+            r.h = PY + h + PY
+        }
+        .Ask => r.h = PY + lay_ask(mut c, mut r, left, PY, wide, l, names) + PY
+        .Compaction => {
+            let y = PY + 6.0
+            let said = cut(l, c.title, NOTE, look.SANS, wide - 60.0)
+            let sw = l.wide(said, NOTE) + (if c.spins { 22.0 } else { 0.0 })
+            let side = std.num.max<f32>((wide - sw) / 2.0 - 10.0, 0.0)
+            let mid = y + std.f32.floor(small / 2.0)
+            fill(mut c, ui.Rect.new(left, mid, side, 1.0), l.c.borders, 0.0)
+            fill(mut c, ui.Rect.new(left + wide - side, mid, side, 1.0), l.c.borders, 0.0)
+            let color = c.color
+            let from = left + side + 10.0
+            if c.spins { c.bits.push(Bit { what: .Spin, at: ui.Rect.new(from, y + (small - 14.0) / 2.0, 14.0, 14.0), color }); from += 22.0 }
+            let _ = put(mut c, l, said, from, y, small, NOTE, color)
+            y += small + 6.0
+            if c.about != "" { y = folded(mut c, mut r, left, y - 4.0, wide, l, names) + 5.5 }
+            r.h = y + PY
+        }
+        .Fold => r.h = folded(mut c, mut r, left, PY, wide, l, names) + PY
+        .ApiError => r.h = PY + 0.5 + fit(mut r, 0, left + 11.0, PY + 0.5, wide - 22.0, l, names) + 0.5 + PY
+        .Note => {
+            let room = wide
+            for b in c.buttons { room -= l.wide(b.text, b.size, b.face) + 28.0 }
+            let h = fit(mut r, 0, left, PY, room, l, names)
+            let at = left + r.parts[0].prose.wide + 6.0
+            for n in 0..c.buttons.len() { let b = c.buttons[n].clone(); at += place_button(mut c, l, b, at, PY, small, 8.0, small + 4.0) + 6.0 }
+            if c.tail != "" { let tail = c.tail.clone(); let _ = put(mut c, l, tail, at + 6.0, PY, small, NOTE, ink(l, 0.6)) }
+            r.h = PY + h + PY
+        }
+        .Post => {}
+        .End => {
+            let (y, h): (f32, f32) = (PY + 2.0, 28.0)
+            let x = left
+            if c.spins { c.bits.push(Bit { what: .Spin, at: ui.Rect.new(x, y + (h - 16.0) / 2.0, 16.0, 16.0), color: ink(l, 0.55) }); x += 24.0 }
+            let said = cut(l, c.title, BODY, look.SANS, wide - 110.0)
+            x += put(mut c, l, said, x, y, h, BODY, ink(l, 0.55)) + 8.0
+            if c.buttons.len() > 0 { let b = c.buttons[0].clone(); let _ = place_button(mut c, l, b, x, y, h, 10.0, h) }
+            r.h = y + h + PY + 2.0
+        }
+        .Pictures => r.h = PY + grid(mut c, l, left, PY, wide, 0, c.shows.len()) + PY
+    }
+    if c.known < 3 && r.parts.any(|p| p.prose.pictures(0.0, 1000000.0).any(|x| !x.known)) && know_sizes(s, host, chat, mut r, l) { c.known += 1; laid(s, at, host, chat, mut c, mut r, w, t, x, l, said, names); c.known = 0; return }
+    // Edges between two dots are drawn as two faint ones.
+    for k in 0..c.bits.len() {
+        if !(c.bits[k].what is .Box | .Button | .Picture | .Field) { continue }
+        let b = c.bits[k].at
+        let (x, y) = (halved(b.x), halved(b.y))
+        let on = ui.Rect.new(x, y, halved(b.x + b.w) - x, halved(b.y + b.h) - y)
+        if b == c.box { c.box = on }
+        c.bits[k].at = on
+    }
+    r.h = std.f32.ceil(r.h * 2.0) / 2.0
+}
+
+/// Calls in a row, on one line.
+fn lay_run(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look) {
+    let y = PY + 2.0
+    let h = line_of(l) + 4.0
+    let thumbs = std.num.min<u64>(c.shows.len(), 3)
+    let title = cut(l, c.title, BODY, look.SANS, wide - 32.0 - (if c.spins { 28.0 } else { 0.0 }) - (if c.open { 0.0 } else { std.num.min<u64>(c.shows.len(), 4).to_f32() * 40.0 }))
+    let said = l.wide(title, BODY)
+    // (open too, though nothing small's shown then: its line stays where it was pressed)
+    if thumbs > 0 { h = std.num.max<f32>(h, SMALL) }
+    c.bits.push(Bit { what: .Button, at: ui.Rect.new(left, y, 26.0 + said + 6.0, h), act: .Fold, radius: l.control(), tip: c.title.clone() })
+    icon(mut c, l, if c.open { .PanDown } else { .PanEnd }, left + 4.0, y, h, 16.0, ink(l, 0.6))
+    let _ = put(mut c, l, title, left + 26.0, y, h, BODY, ink(l, 0.8))
+    if c.spins { c.bits.push(Bit { what: .Spin, at: ui.Rect.new(left + 26.0 + said + 14.0, y + (h - 14.0) / 2.0, 14.0, 14.0), color: ink(l, 0.55) }) }
+    if !c.open && thumbs > 0 {
+        // What it read, small at the line's end.
+        let more = c.shows.len() - thumbs
+        let at = left + wide - (thumbs + (if more > 0 { 1 } else { 0 })).to_f32() * 40.0 + 4.0
+        if more > 0 {
+            c.bits.push(Bit { what: .Button, at: ui.Rect.new(left + wide - SMALL, y + (h - SMALL) / 2.0, SMALL, SMALL), text: words.linked_media.more("${more}"), size: NOTE, color: ink(l, 0.9), fill: ink(l, 0.08), hover: ink(l, 0.14), border: ink(l, 0.12), radius: 5.0, act: .Picture(thumbs), tip: words.linked_media.more_tip("${more}") })
+        }
+        for k in 0..thumbs { c.bits.push(Bit { what: .Picture, at: ui.Rect.new(at + k.to_f32() * 40.0, y + (h - SMALL) / 2.0, SMALL, SMALL), act: .Picture(k), radius: 5.0, border: l.c.borders }) }
+    }
+    r.h = y + h + (if c.open { 0.0 } else { 2.0 + PY })
+}
+
+/// A line that opens and closes, what's under it indented. Gives back where it ends.
+fn folded(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let h = head(mut c, l, left, y, wide)
+    if !c.open || r.parts.len() == 0 { return y + h }
+    y + h + fit(mut r, 0, left + 18.0, y + h, wide - 18.0, l, names) + 6.0
+}
+
+/// A fold's own line: its arrow, and `c.about`.
+fn head(mut c: Cell, l: look.Look, left: f32, y: f32, wide: f32) -> f32 {
+    let h = line_of(l, NOTE)
+    let about = cut(l, c.about, NOTE, look.SANS, wide - 30.0)
+    c.bits.push(Bit { what: .Button, at: ui.Rect.new(left, y, 22.0 + l.wide(about, NOTE) + 6.0, h), act: .Fold, tip: about.clone(), hint: c.hint.clone(), radius: 5.0 })
+    icon(mut c, l, if c.open { .PanDown } else { .PanEnd }, left, y, h, 16.0, ink(l, 0.9))
+    let _ = put(mut c, l, about, left + 22.0, y, h, NOTE, ink(l, 0.6))
+    h
+}
+
+/// A message in its bubble: the person's own, somebody else's, one on its way.
+fn bubble(mut c: Cell, mut r: kit.page.Row, left: f32, wide: f32, l: look.Look, names: kit.text.Names) {
+    let most = std.f32.floor(wide * 0.86) - BUBBLE * 2.0
+    let line = line_of(l)
+    let small = line_of(l, NOTE)
+    let pad: f32 = 8.0
+    // (its pictures over its words, as they are once it's said: nothing moves then)
+    let shown = if c.kind is .Sending | .Queued { c.shows.len() } else { 0 }
+    let above = if shown > 0 { grid(mut c, l, left, PY, wide, 0, shown) + PY * 2.0 } else { 0.0 }
+    let y = PY + above + pad
+    let mine = c.kind is .Said | .Sending | .Answer
+    let grey = c.kind is .Queued | .Held
+    let told = c.kind is .Told
+    let from = c.kind is .From | .Held | .Told || c.who != ""
+    let face: f32 = if from && c.face != "" { 24.0 } else { 0.0 }
+    // How wide the words are, then as wide as that and no wider.
+    let inner: f32 = 0.0
+    if c.kind is .Answer {
+        inner = widest(mut r, c.items, most, l, names)
+        if c.about != "" { inner = std.num.max<f32>(inner, l.wide(c.about, NOTE) + 28.0) }
+    } else if r.parts.len() > 0 {
+        let _ = r.parts[0].fit(most, l, names)
+        inner = r.parts[0].prose.hugged()
+    }
+    if from { inner = std.num.max<f32>(inner, l.wide(c.about, NOTE) + face + 1.0) }
+    let bare = shown > 0 && inner <= 0.0
+    inner = std.num.clamp<f32>(std.f32.ceil(inner) + 0.5, 20.0, most)
+    let bx = if told { left } else { left + wide - inner - BUBBLE * 2.0 }
+    let at = bx + BUBBLE
+    let back = c.bits.len()
+    fill(mut c, ui.Rect.zero(), if bare { ui.Color.clear() } else if c.who != "" && !grey { theirs(c.color) } else if mine { l.c.accent_bg_color.with_alpha(0.15) } else { tint(l, if grey { 0.07 } else { 0.08 }) }, 12.0)
+    if from { let h = std.num.max<f32>(small, if face > 0.0 { 18.0 } else { 0.0 }); from_line(mut c, l, at, y, inner, h, face); y += h + (if told { 6.0 } else { 4.0 }) }
+    if c.kind is .Answer {
+        // What it answers is folded under it, the last of what it holds.
+        let asked: Vec<Item> = []
+        if c.about != "" && c.open && c.items.len() > 0 { if c.items.try_remove(c.items.len() - 1) is .Some(i) { asked.push(move i) } }
+        y += stack(mut c, mut r, at, y, inner, l, names)
+        if c.about != "" { y += 8.0; y += head(mut c, l, at, y, inner) }
+        for i in move asked { y += fit(mut r, i.part, at + i.x, y, inner - i.x, l, names); c.items.push(move i) }
+    } else if r.parts.len() > 0 {
+        r.parts[0].most = 0.0
+        let h = fit(mut r, 0, at, y, inner, l, names)
+        if c.kind is .From | .Told && h > PEEK * l.text + line {
+            c.cut = true
+            if !c.open { r.parts[0].most = PEEK * l.text; h = PEEK * l.text }
+            let b = Bit { what: .Button, at: ui.Rect.zero(), text: if c.open { words.inbox.show_less() } else { words.git.show_more() }, size: BODY, color: l.c.accent_color, act: .Fold }
+            let _ = place_button(mut c, l, b, at, y + h, line, 0.0, line)
+            h += line
+        }
+        y += h
+    }
+    let foot = y + pad
+    c.box = ui.Rect.new(bx, PY + above, inner + BUBBLE * 2.0, foot - PY - above)
+    if bare {
+        foot = above - PY
+        bx = left + wide
+        for k in 0..back { if c.bits[k].what is .Picture { bx = std.num.min<f32>(bx, c.bits[k].at.x) } }
+        c.box = ui.Rect.new(bx, PY, left + wide - bx, foot - PY)
+    }
+    c.bits[back].at = c.box
+    // What's done with it, beside its last line.
+    let beside = bx - 6.0
+    let mid = foot - pad - line / 2.0
+    if c.kind is .Queued && c.many == 1 { icon(mut c, l, .Sleeping, beside - 16.0, mid - 8.0, 16.0, 16.0, ink(l, 0.55)); beside -= 22.0 }
+    if c.kind is .Sending {
+        if c.tail != "" {
+            let bw: f32 = if c.buttons.len() > 0 { l.wide(c.buttons[0].text, NOTE) + 16.0 } else { 0.0 }
+            // (on more lines where it's narrow, its button beside the last)
+            let parts = kit.wrap(l, c.tail, NOTE, wide - bw - 6.0, look.SANS)
+            for k in 0..parts.len() {
+                if k > 0 { foot += small }
+                let _ = put(mut c, l, parts[k], left + wide - bw - 6.0 - l.wide(parts[k], NOTE), foot + 2.0, small, NOTE, ink(l, 0.6))
+            }
+            if c.buttons.len() > 0 { let b = c.buttons[0].clone(); let _ = place_button(mut c, l, b, left + wide - bw, foot + 2.0, small, 8.0, small + 4.0) }
+            foot += small + 4.0
+        }
+    } else if c.buttons.len() > 0 {
+        let n = c.buttons.len()
+        beside -= n.to_f32() * 26.0 - 2.0
+        for k in 0..n {
+            let b = c.buttons[k].clone()
+            b.at = ui.Rect.new(beside + k.to_f32() * 26.0, mid - 12.0, 24.0, 24.0)
+            c.bits.push(move b)
+        }
+    }
+    if told {
+        if c.tail != "" { let why = cut(l, c.tail, NOTE, look.SANS, wide - 4.0); let _ = put(mut c, l, why, left + 4.0, foot, small, NOTE, l.c.error_color); foot += small }
+        foot += said_back(mut c, mut r, left, foot, wide, l, names)
+    }
+    r.h = foot + PY
+}
+
+/// What a chat said back, in a box of its own under what started or asked it. Gives back how tall, with the gap over it.
+fn said_back(mut c: Cell, mut r: kit.page.Row, left: f32, y0: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    if c.back == 0 { return 0.0 }
+    let k = c.back - 1
+    let y = y0 + 6.0
+    let room = wide - BUBBLE * 2.0
+    let inner = room
+    if c.kind is .Told {
+        let _ = r.parts[k].fit(room, l, names)
+        inner = std.num.clamp<f32>(std.f32.ceil(r.parts[k].prose.hugged()) + 0.5, if c.half { std.num.min<f32>(l.wide(words.mesh_card.said_so_far(), BODY) + 1.0, room) } else { 20.0 }, room)
+    }
+    let n = c.bits.len()
+    fill(mut c, ui.Rect.zero(), solid(l, tint(l, 0.06)), 12.0)
+    let at = y + 8.0
+    if c.half { let _ = put(mut c, l, words.mesh_card.said_so_far(), left + BUBBLE, at, line_of(l), BODY, ink(l, 0.6), look.SANS, inner); at += line_of(l) + 4.0 }
+    at += fit(mut r, k, left + BUBBLE, at, inner, l, names) + 8.0
+    c.bits[n].at = ui.Rect.new(left, y, inner + BUBBLE * 2.0, at - y)
+    at - y0
+}
+
+/// A chat a call started: how it's doing, its title over its host and model, the whole line opening it.
+fn lay_session(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let line = line_of(l)
+    let small = line_of(l, NOTE)
+    let back = c.bits.len()
+    let edge = c.edge
+    fill(mut c, ui.Rect.zero(), ui.Color.clear(), 8.0, edge)
+    let tall = 14.0 + line + (if c.about != "" { small } else { 0.0 })
+    let head = ui.Rect.new(left + 1.0, y + 1.0, wide - 2.0, tall)
+    if c.tip != "" { c.bits.push(Bit { what: .Button, at: head, hover: tint(l, 0.05), radius: l.control(7.0), act: .Goes, tip: c.tip.clone() }) }
+    let x = left + 1.0 + CARD_H
+    if c.spins { c.bits.push(Bit { what: .Spin, at: ui.Rect.new(x, y + 1.0 + (tall - 16.0) / 2.0, 16.0, 16.0), color: ink(l, 0.55) }) }
+    else { let (mark, color) = (c.mark, c.color); icon(mut c, l, mark, x, y + 1.0, tall, 16.0, color) }
+    x += 26.0
+    let end = left + wide - 1.0 - CARD_H
+    if c.tip != "" { end -= 16.0; icon(mut c, l, .GoNext, end, y + 1.0, tall, 16.0, ink(l, 0.55)); end -= 10.0 }
+    let pills: f32 = 0.0
+    for b in c.buttons { pills += std.f32.ceil(l.wide(b.text, b.size, b.face)) + 14.0 + 10.0 }
+    let at = end - pills + 10.0
+    for n in 0..c.buttons.len() { let b = c.buttons[n].clone(); at += place_button(mut c, l, b, at, y + 1.0, tall, 7.0, small + 2.0) + 10.0 }
+    let room = std.num.max<f32>(end - pills - x, 30.0)
+    let (title, about) = (c.title.clone(), c.about.clone())
+    let _ = put(mut c, l, title, x, y + 8.0, line, BODY, ink(l), look.SANS_BOLD, room)
+    let _ = put(mut c, l, about, x, y + 8.0 + line, small, NOTE, ink(l, 0.55), look.SANS, room)
+    let h = 1.0 + tall
+    if c.items.len() > 0 { h += stack(mut c, mut r, left + 1.0 + CARD_H, y + h, wide - 2.0 - CARD_H * 2.0, l, names) + 8.0 }
+    h += 1.0
+    c.box = ui.Rect.new(left, y, wide, h)
+    c.bits[back].at = c.box
+    h
+}
+
+/// Who a message is from, at its bubble's right, or to, at its left: a chat's name links to it, the words round it don't.
+fn from_line(mut c: Cell, l: look.Look, at: f32, y: f32, inner: f32, small: f32, face: f32) {
+    let told = c.kind is .Told
+    let dim = ink(l, 0.55)
+    let whole = cut(l, c.about, NOTE, look.SANS, inner - face)
+    let x = if told { at + face } else { at + inner - l.wide(whole, NOTE) }
+    if face > 0.0 { c.bits.push(Bit { what: .Face, at: ui.Rect.new(x - face, y + (small - 18.0) / 2.0, 18.0, 18.0), text: c.face.clone(), color: if c.who != "" { c.color } else { ui.Color.clear() }, tip: c.photo.clone() }) }
+    let name = c.title.clone()
+    let found = if c.kind is .From | .Told && c.many == 1 && name != "" { std.text.find_sub_in(whole, 0, whole.len, name) } else { Option.None<u64> }
+    let .Some(n) = found else { let _ = put(mut c, l, whole, x, y, small, NOTE, dim); return }
+    let lead = whole[0..n].clone()
+    let before = put(mut c, l, lead, x, y, small, NOTE, dim)
+    let wide = l.wide(name, NOTE)
+    c.bits.push(Bit { what: .Button, at: ui.Rect.new(x + before, y, wide, small), text: name.clone(), size: NOTE, color: l.c.accent_color, act: if told { .Goes } else { .Who }, tip: if told { c.tip.clone() } else { "" } })
+    let rest = whole[n + name.len..whole.len].clone()
+    let _ = put(mut c, l, rest, x + before + wide, y, small, NOTE, dim)
+}
+
+fn widest(mut r: kit.page.Row, items: Vec<Item>, most: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let wide: f32 = 0.0
+    for i in items {
+        match i.put {
+            .Prose => { let _ = r.parts[i.part].fit(most - i.x, l, names); wide = std.num.max<f32>(wide, r.parts[i.part].prose.hugged() + i.x) }
+            .Named { key } => { let k = key.abs() * l.text + 14.0; let _ = r.parts[i.part].fit(most - k, l, names); wide = std.num.max<f32>(wide, r.parts[i.part].prose.hugged() + k) }
+            .Buttons => { let sum: f32 = -8.0; for b in i.buttons { sum += std.f32.ceil(l.wide(b.text, b.size, b.face)) + (if b.what is .Box { 20.0 } else { 0.0 }) + 8.0 }; wide = std.num.max<f32>(wide, sum + 1.0) }
+            _ => {}
+        }
+    }
+    wide
+}
+
+/// What a row holds, one under another from `y` on; gives back how tall it all is.
+fn stack(mut c: Cell, mut r: kit.page.Row, x: f32, y0: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let line = line_of(l)
+    let y = y0
+    let items = std.mem.replace(mut c.items, [])
+    for i in items {
+        y += i.gap
+        let at = x + i.x
+        let room = std.num.max<f32>(wide - i.x, 40.0)
+        match i.put {
+            .Prose => y += fit(mut r, i.part, at, y, room, l, names)
+            .Named { key } => {
+                // Names stand at the right of their column, or at its left where the width says so.
+                let k = key.abs() * l.text
+                let name = cut(l, i.text, BODY, look.SANS, k)
+                let nw = l.wide(name, BODY)
+                let _ = put(mut c, l, name, if key < 0.0 { at } else { at + k - nw }, y, line, BODY, i.color)
+                let gap: f32 = if key < 0.0 { 14.0 } else { 12.0 }
+                y += std.num.max<f32>(fit(mut r, i.part, at + k + gap, y, std.num.max<f32>(room - k - gap, 40.0), l, names), line)
+            }
+            .Marked => {
+                let _ = put(mut c, l, i.text, at, y, line, BODY, i.color)
+                y += fit(mut r, i.part, at + 20.0 * l.text, y, room - 20.0 * l.text, l, names)
+            }
+            .Buttons => y += lay_buttons(mut c, i.buttons, at, y, room, l)
+            .Option { question, option, many, on } => {
+                let h = fit(mut r, i.part, at + 30.0, y + 4.0, room - 36.0, l, names) + 8.0
+                c.bits.push(Bit { what: .Button, at: ui.Rect.new(at, y, room, h), hover: tint(l, 0.05), radius: l.control(), act: if option == OTHER { .Other { question } } else { .Pick { question, option } }, tip: i.text.clone() })
+                let ring = ui.Rect.new(at + 6.0, y + 4.0 + (line - 16.0) / 2.0, 16.0, 16.0)
+                fill(mut c, ring, if on { l.c.accent_bg_color } else { ui.Color.clear() }, if many { 4.0 } else { 8.0 }, if on { l.c.accent_bg_color } else { ink(l, 0.55) })
+                if on && many { icon(mut c, l, .ObjectSelect, ring.x + 2.0, ring.y, 16.0, 12.0, l.c.accent_fg_color) }
+                else if on { fill(mut c, ui.Rect.new(ring.x + 5.0, ring.y + 5.0, 6.0, 6.0), l.c.accent_fg_color, 3.0) }
+                y += h
+            }
+            .Field { question } => {
+                let h = std.f32.ceil(line + 10.0)
+                c.bits.push(Bit { what: .Field, at: ui.Rect.new(at, y, room, h), text: i.text.clone(), act: .Other { question }, fill: tint(l, 0.06), border: l.c.borders, radius: l.control(), color: ink(l) })
+                y += h
+            }
+            .Pictures => y += grid(mut c, l, at, y, room, i.from, i.count)
+            .Code => {
+                let h = std.f32.ceil(line + 10.0)
+                let go = i.buttons[0].clone()
+                let gw = std.f32.ceil(l.wide(go.text, go.size, go.face)) + 24.0
+                c.bits.push(Bit { what: .Field, at: ui.Rect.new(at, y, room - gw - 6.0, h), tip: i.text.clone(), act: .Code, fill: tint(l, 0.06), border: l.c.borders, radius: l.control(), color: ink(l) })
+                go.at = ui.Rect.new(at + room - gw, y, gw, h)
+                c.bits.push(move go)
+                y += h
+            }
+        }
+    }
+    c.items = move items
+    y - y0
+}
+
+/// Buttons in a row, over as many lines as they need.
+fn lay_buttons(mut c: Cell, buttons: Vec<Bit>, x: f32, y0: f32, wide: f32, l: look.Look) -> f32 {
+    let line = line_of(l)
+    let (at, y) = (x, y0)
+    let small = buttons.any(|b| !(b.what is .Button))
+    let tall: f32 = if small { line + 6.0 } else { std.f32.round(28.0 * std.num.max<f32>(l.text, 1.0)) }
+    let gap: f32 = if small { 8.0 } else { 6.0 }
+    for b in buttons {
+        let one = b.clone()
+        let pad: f32 = match b.what { .Button => 12.0, .Box => if b.radius > 6.0 { 10.0 } else { 6.0 }, _ => 0.0 }
+        one.text = cut(l, b.text, b.size, b.face, (if b.what is .Button { std.num.min<f32>(wide, 320.0) } else { wide }) - pad * 2.0)
+        let w = std.f32.ceil(l.wide(one.text, b.size, b.face)) + pad * 2.0
+        if at > x && at + w > x + wide { at = x; y += tall + gap }
+        if b.what is .Button { one.at = ui.Rect.new(at, y, w, tall); c.bits.push(move one) }
+        else {
+            if b.what is .Box { let h = if b.radius > 6.0 { line + 6.0 } else { line + 2.0 }; fill(mut c, ui.Rect.new(at, y + (tall - h) / 2.0, w, h), b.fill, b.radius) }
+            let _ = put(mut c, l, one.text, at + pad, y, tall, b.size, b.color, b.face)
+        }
+        at += w + gap
+    }
+    y + tall - y0
+}
+
+/// Pictures: one as large as there's room for, more in a grid. Gives back how tall.
+fn grid(mut c: Cell, l: look.Look, x: f32, y: f32, wide: f32, from: u64, count: u64) -> f32 {
+    if count == 0 { return 0.0 }
+    let edge = ink_edge(c)
+    let sent = c.kind is .Pictures | .Sending | .Queued
+    if count == 1 {
+        let (sw, sh) = (c.shows[from].w, c.shows[from].h)
+        let (pw, ph): (f32, f32) = if sw > 0.0 { (sw, sh) } else { (240.0, 160.0) }
+        let by = std.num.min<f32>(std.num.min<f32>(std.num.min<f32>(wide, 480.0) / pw, 360.0 / ph), 1.0)
+        let (w, h) = (std.f32.round(pw * by), std.f32.round(ph * by))
+        c.bits.push(Bit { what: .Picture, at: ui.Rect.new(if sent { x + wide - w } else { x }, y, w, h), act: .Picture(from), radius: 4.0, border: edge })
+        return h
+    }
+    let side: f32 = 120.0
+    let gap: f32 = 6.0
+    let cols = std.num.min<u64>(std.num.max<u64>(((wide + gap) / (side + gap)).to_u64(), 1), count)
+    let rows = (count + cols - 1) / cols
+    let left = if sent { x + wide - cols.to_f32() * (side + gap) + gap } else { x }
+    for k in 0..count {
+        let (i, j) = (k % cols, k / cols)
+        c.bits.push(Bit { what: .Picture, at: ui.Rect.new(left + i.to_f32() * (side + gap), y + j.to_f32() * (side + gap), side, side), act: .Picture(from + k), radius: l.control(), border: edge })
+    }
+    rows.to_f32() * (side + gap) - gap
+}
+
+/// The longer side at most of a picture sent with the prompt a chat was started with.
+const THUMB: f32 = 96.0
+
+/// Those side by side, small, each whole; gives back how tall they are.
+fn thumbs(mut c: Cell, l: look.Look, left: f32, top: f32, wide: f32, many: u64) -> f32 {
+    let (x, y, line): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for k in 0..many {
+        let (sw, sh) = (c.shows[k].w, c.shows[k].h)
+        let by = if sw > 0.0 && sh > 0.0 { std.num.min<f32>(THUMB / std.num.max<f32>(sw, sh), 1.0) } else { 1.0 }
+        let (w, h) = if sw > 0.0 && sh > 0.0 { (std.f32.round(sw * by), std.f32.round(sh * by)) } else { (THUMB, THUMB * 0.66) }
+        if x > 0.0 && x + w > wide { x = 0.0; y += line + 6.0; line = 0.0 }
+        c.bits.push(Bit { what: .Picture, at: ui.Rect.new(left + x, top + y, w, h), act: .Picture(k), radius: l.control(), border: ink(l, 0.1) })
+        x += w + 6.0
+        line = std.num.max<f32>(line, h)
+    }
+    y + line
+}
+
+fn ink_edge(c: Cell) -> ui.Color { if c.kind is .Card { c.edge } else { ui.Color.clear() } }
+
+/// A call's card. Gives back its height.
+fn lay_card(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let line = line_of(l)
+    let small = line_of(l, NOTE)
+    if c.many == 1 {
+        let b = Bit { what: .Button, at: ui.Rect.zero(), text: c.title.clone(), size: NOTE, color: ink(l, 0.6), act: .Link }
+        let _ = place_button(mut c, l, b, left, y, small, 0.0, small, wide)
+        return small
+    }
+    let back = c.bits.len()
+    let edge = c.edge
+    fill(mut c, ui.Rect.zero(), ui.Color.clear(), 8.0, edge)
+    let (at, inner) = (left + CARD_H + 1.0, wide - CARD_H * 2.0 - 2.0)
+    let top = y + CARD_V + 1.0
+    let end = left + wide - CARD_H - 1.0
+    if c.spins { end -= 16.0; c.bits.push(Bit { what: .Spin, at: ui.Rect.new(end, top + (line - 16.0) / 2.0, 16.0, 16.0), color: ink(l, 0.55) }); end -= 8.0 }
+    let color = c.color
+    let title = c.title.clone()
+    let pills: f32 = 0.0
+    for b in c.buttons { pills += std.f32.ceil(l.wide(b.text, b.size, b.face)) + 14.0 + 8.0 }
+    if c.two { return lay_two(mut c, mut r, left, y, wide, l, names, back, end, pills) }
+    // (where there's no room for its name beside them, its buttons stand under it, whole)
+    let under = pills > 0.0 && end - at - pills < 60.0 * l.text
+    let named = if under { end - at } else { std.num.max<f32>(std.num.min<f32>(BODY * 22.0 * l.text, end - at - pills), 30.0) }
+    let px = at + put(mut c, l, title, at, top, line, BODY, color, look.SANS_BOLD, named) + 8.0
+    let (bx, head) = (if under { at } else { px }, if under { line * 2.0 + 2.0 } else { line })
+    for n in 0..c.buttons.len() {
+        let b = c.buttons[n].clone()
+        // (and one that doesn't fit beside those before it stands under them)
+        if under && bx > at && bx + std.f32.ceil(l.wide(b.text, b.size, b.face)) + 14.0 > end { bx = at; head += line + 2.0 }
+        bx += place_button(mut c, l, b, bx, top + head - line, line, 7.0, small + 2.0, end - at) + 8.0
+    }
+    if !under { px = bx }
+    let tail = c.tail.clone()
+    let tw = l.wide(tail, BODY)
+    if c.about != "" {
+        let about = c.about.clone()
+        let room = end - px - (if tw > 0.0 { tw + 8.0 } else { 0.0 })
+        if room > 24.0 && c.kind is .Card && c.shows.len() > 0 && c.title == "Read" {
+            // (a picture's file: a link that opens it)
+            let link = Bit { what: .Button, at: ui.Rect.zero(), text: about, color: l.c.accent_color, act: .OpenFile, tip: words.images.open_with_default_app() }
+            px += place_button(mut c, l, link, px, top, line, 0.0, line, room) + 8.0
+        } else if room > 24.0 { let pattern = c.title == "Grep" || c.title == "Glob"; px += put(mut c, l, about, px, top, line, if pattern { BODY * 0.92 } else { BODY }, color, if pattern { look.MONO } else { look.SANS }, room) + 8.0 }
+    }
+    // (what it's about has all the room there is, so how it ended stands at the line's end)
+    if c.about != "" { px = std.num.max<f32>(px, end - tw) }
+    if tw > 0.0 && px + tw <= end + 1.0 { let _ = put(mut c, l, tail, px, top, line, BODY, l.c.error_color.scale_alpha(0.85)) }
+    let h = CARD_V + 1.0 + head + stack(mut c, mut r, at, top + head, inner, l, names) + CARD_V + 1.0
+    c.box = ui.Rect.new(left, y, wide, h)
+    c.bits[back].at = c.box
+    h
+}
+
+/// The same on a phone: its name, its buttons at the right end, and what it's about under them, whole.
+priv fn lay_two(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names, back: u64, end: f32, pills: f32) -> f32 {
+    let line = line_of(l)
+    let small = line_of(l, NOTE)
+    let (at, inner) = (left + CARD_H + 1.0, wide - CARD_H * 2.0 - 2.0)
+    let top = y + CARD_V + 1.0
+    let color = c.color
+    let title = c.title.clone()
+    let tail = c.tail.clone()
+    // (where there's no room for them beside its name they're under it)
+    let under = pills > 0.0 && end - at - pills < 60.0 * l.text
+    let named = std.num.max<f32>(if under { end - at } else { end - at - pills }, 30.0)
+    let tx = at + put(mut c, l, title, at, top, line, BODY, color, look.SANS_BOLD, named) + 8.0
+    let head = line
+    let bx = if under { at } else { end - pills + 8.0 }
+    if under { head += line + 2.0 }
+    for n in 0..c.buttons.len() {
+        let b = c.buttons[n].clone()
+        if under && bx > at && bx + std.f32.ceil(l.wide(b.text, b.size, b.face)) + 14.0 > end { bx = at; head += line + 2.0 }
+        bx += place_button(mut c, l, b, bx, top + head - line, line, 7.0, small + 2.0, end - at) + 8.0
+    }
+    let tw = l.wide(tail, BODY)
+    if tail != "" && tx + tw <= (if under { end } else { end - pills }) { let _ = put(mut c, l, tail, tx, top, line, BODY, l.c.error_color.scale_alpha(0.85)) }
+    if c.about != "" {
+        let pattern = c.title == "Grep" || c.title == "Glob"
+        let (size, face) = if pattern { (BODY * 0.92, look.MONO) } else { (BODY, look.SANS) }
+        head += 2.0
+        for part in kit.wrap(l, c.about, size, inner, face) { let _ = put(mut c, l, part, at, top + head, line, size, color, face); head += line }
+    }
+    let h = CARD_V + 1.0 + head + stack(mut c, mut r, at, top + head, inner, l, names) + CARD_V + 1.0
+    c.box = ui.Rect.new(left, y, wide, h)
+    c.bits[back].at = c.box
+    h
+}
+
+/// An ask with no call of its own.
+fn lay_ask(mut c: Cell, mut r: kit.page.Row, left: f32, y: f32, wide: f32, l: look.Look, names: kit.text.Names) -> f32 {
+    let line = line_of(l)
+    let back = c.bits.len()
+    let edge = c.edge
+    fill(mut c, ui.Rect.zero(), ui.Color.clear(), 8.0, edge)
+    let title = c.title.clone()
+    let _ = put(mut c, l, title, left + 11.0, y + 11.0, line, BODY, ink(l), look.SANS_BOLD, wide - 22.0)
+    let h = 11.0 + line + stack(mut c, mut r, left + 11.0, y + 11.0 + line, wide - 22.0, l, names) + 11.0
+    c.box = ui.Rect.new(left, y, wide, h)
+    c.bits[back].at = c.box
+    h
+}

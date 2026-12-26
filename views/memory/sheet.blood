@@ -1,0 +1,676 @@
+/// A page of notes written in where it's read: a Bot's memory here, Record's notes. Its Markdown is drawn as it's typed, with a
+/// line's own signs faint on the line the caret's on. Changes an agent made wait in it: what they take out struck through on
+/// red, what they put in on green under it, and every other line where it would be without them.
+///
+/// Its owner keeps a `Sheet` for each place it's shown, gives it the page as it is (`put`) whenever that or its room changes,
+/// hands its events to `hear`, and does what that says.
+namespace views.memory
+
+/// What a person did on it.
+pub enum SheetEv {
+    In(ui.InputEvent)
+    /// In what a change puts in, by its number.
+    Green(u64, ui.InputEvent)
+    /// In a table, by its number, from its own corner.
+    Table(u64, ui.InputEvent)
+    /// Over all of it: the wheel, and its scrollbar.
+    Round(ui.InputEvent)
+}
+
+/// Where a link on a page goes.
+@derive(Eq, Show)
+pub enum LinkTo { Page(str), Uri(str), Name(str) }
+
+/// What its owner has to do.
+@derive(Eq, Show)
+pub enum SheetDid {
+    None
+    /// It was written in: what's accepted of the page, now.
+    Wrote(str)
+    Follow(LinkTo)
+    /// To put on the clipboard; what's cut comes with `cut`, and then ask `written`.
+    Copy { text: str, cut: bool }
+    /// Read the clipboard, and give `paste` its text.
+    Paste
+    /// Its menu, there.
+    Menu { x: f32, y: f32 }
+    /// A word that's right after all, and to be learnt.
+    Fine { word: str, learn: bool }
+    Escape
+    /// ↑ from its first row, where there's something over it: at the caret's x.
+    Up(f32)
+    /// A change pressed: the one highlighted now.
+    Pick(u64)
+    /// A key for the list its owner has open over it (`e.rules.list`).
+    List(ui.KeyIn)
+    /// Tab and Escape in a change's green: accept it, reject it.
+    Decide(bool)
+}
+
+/// A table drawn as one over its own lines, `from` to `to`, while nobody writes in it. Its rows are the page's lines and those a
+/// change puts in, in the order they're drawn.
+struct Table { from: u64, to: u64, prose: kit.text.Prose, marks: Vec<kit.text.Mark>, rows: Vec<TableRow>, y: f32 = 0.0, over: kit.text.Hit = .Nothing }
+
+@derive(Copy)
+struct TableRow { line: u64, of: Option<u64>, struck: bool }
+
+/// From a point of a table to another, down from its top.
+@derive(Copy)
+struct Grab { table: u64, x: f32, y: f32, to_x: f32, to_y: f32 }
+
+struct Green { of: u64, text: str, e: kit.Edit, y: f32 = 0.0, h: f32 = 0.0, top: f32 = 0.0 }
+
+/// What it was last laid for.
+@derive(Copy, Eq)
+struct Laid { turn: u64 = 0, rev: u64 = 0, current: u64 = 0, w: f32 = 0.0, h: f32 = 0.0, column: f32 = 0.0, dark: bool = false, text: f32 = 0.0, links: u64 = 0, writes: bool = false, scroll: f32 = -1.0, open: u64 = 0, ground: ui.Color = ui.Color.clear(), to: u64 = 0, finds: u64 = 0, link: ui.Color = ui.Color.clear() }
+
+pub struct Sheet {
+    pub e: kit.Edit = kit.Edit.new("", RULES)
+    name: str = ""
+    turn: u64 = 0
+    /// What's other the next time it's given was written on another machine: it's no reason to lose what can be undone.
+    pub others: bool = false
+    /// What it's given next is the page after Accept or Reject here: one more thing to undo.
+    pub decided: bool = false
+    /// What's accepted of the page as it was last given or written here; what it was before that was written.
+    kept: str = ""
+    given: str = ""
+    greens: Vec<Green> = []
+    tables: Vec<Table> = []
+    /// Where each change's is.
+    passages: Vec<Passage> = []
+    /// The change each of its box's `puts` is.
+    inline: Vec<u64> = []
+    /// The passage of the change highlighted: its first line and its last.
+    marked: Option<(u64, u64)> = .None
+    laid: Laid = Laid {}
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Where each page was scrolled to as it was left.
+    left: Vec<(str, f32, u64)> = []
+    link: Option<LinkTo> = .None
+    /// The address on the web a right press was on, for its menu.
+    on_link: str = ""
+    down: (f32, f32) = zero()
+    /// What was picked before a press on a link: where it's to be again once that's followed.
+    before: (u64, u64) = nowhere()
+    grip: Option<f32> = .None
+    /// A drag over a table's letters: which table, where it began, and where it's at.
+    grab: Option<Grab> = .None
+    near: bool = false
+    rolled: u64 = 0
+    now: u64 = 0
+    /// Just opened, and not pressed or typed in yet: the caret's line reads as the others do.
+    quiet: bool = true
+    /// The word its menu was opened on, if it's marked: what's wrong, and what it was.
+    slip: Option<kit.Slip> = .None
+    slipped: str = ""
+    /// Its text came from outside, and nobody has looked at its spelling yet.
+    unspelt: bool = false
+    /// Goes up as other places are marked by its owner's find.
+    finds: u64 = 0
+    /// Room over the text that goes along with it, for its owner to draw in: `top`.
+    pub head: f32 = 0.0
+}
+
+fn zero() -> (f32, f32) { (0.0, 0.0) }
+fn nowhere() -> (u64, u64) { (0, 0) }
+
+/// What a change takes out or stands under: its first line and its last, and from which byte to which.
+@derive(Copy)
+struct Passage { of: u64, first: u64, last: u64, from: u64, to: u64 }
+
+const RULES: kit.Rules = kit.Rules { markdown: true, tab: .Lists, undo_words: true, pages: true, spell: true }
+/// Beside the text, over it, and the most a column that isn't full width has.
+pub const MARGIN: f32 = 22.0
+pub const COLUMN: f32 = 820.0
+const PAD_TOP: f32 = 7.0
+const FOOT: f32 = 33.0
+/// How long the scrollbar stays once it's still, ns.
+const LINGER: u64 = 900000000
+
+/// The page as it is: `text` accepted, `p.tracked`'s changes waiting. `turn`: its owner's count of its changes from outside. True
+/// when something's another than it was drawn.
+pub fn Sheet.put(mut t: Sheet, l: look.Look, name: str, tracked: client.Tracked, turn: u64, current: Option<u64>, writes: bool, full: bool, ground: ui.Color, links: u64, here: |str| -> bool, w: f32, h: f32) -> bool {
+    if w <= 0.0 || h <= 0.0 { return false }
+    if name != t.name {
+        if t.name != "" {
+            let was = t.name.clone()
+            t.left.retain(|x| x.0 != was)
+            t.left.push((was, t.e.scroll, t.e.caret))
+            if t.left.len() > 60 { let _ = t.left.try_remove(0) }
+        }
+        let focused = t.e.focused
+        let shape = t.e.shape
+        t.e = kit.Edit.new(tracked.kept, RULES)
+        t.e.shape = shape
+        t.e.focused = focused
+        t.e.select(0, 0)
+        t.greens.clear()
+        t.tables.clear()
+        t.name = name.clone()
+        t.turn = turn
+        t.quiet = true
+        t.unspelt = true
+        t.kept = tracked.kept.clone()
+        t.laid = Laid {}
+        if t.left.find_index(|x| x.0 == name) is .Some(i) { let at = std.num.min<u64>(t.left[i].2, t.e.text.len); t.e.select(at, at); t.e.scroll = t.left[i].1 }
+        t.e.laid.follow = false
+    } else if turn != t.turn {
+        t.turn = turn
+        if tracked.kept != t.kept {
+            // (only what differs is put in, so the caret and what's read keep their place: each of several changes by itself, as the caret may be between two)
+            let scroll = t.e.scroll
+            if t.decided { t.e.follow(tracked.kept) } else { for x in client.stages(t.e.value(), tracked.kept) { if t.others { t.e.take_in(x) } else { t.e.follow(x) } } }
+            t.e.scroll = scroll
+            t.e.laid.follow = false
+            t.unspelt = true
+            t.kept = tracked.kept.clone()
+        }
+        if !t.others && !t.decided { t.e.forget() }
+        t.others = false
+        t.decided = false
+    }
+    let column = if full { w } else { std.num.min<f32>(w, COLUMN) }
+    let now = Laid { turn, rev: t.e.rev, current: current ?? 999999999, w, h, column, dark: l.dark, text: l.text, links, writes, scroll: t.e.scroll, open: if t.e.focused && !t.quiet { t.e.laid.line_of(t.e.caret) + 1 } else { 0 }, ground, to: if t.e.focused && !t.quiet { t.e.laid.line_of(t.e.anchor) + 1 } else { 0 }, finds: t.finds, link: l.c.link(l.dark) }
+    if now == t.laid { return false }
+    let only_scrolled = now == Laid { scroll: now.scroll, ..t.laid }
+    t.w = w
+    t.h = h
+    let shape = kit.edit.Shape { width: w, size: kit.TEXT, line: kit.TEXT * views.work.LEAD, pad_x: MARGIN + (w - column) / 2.0, pad_y: PAD_TOP + t.head, least: h, most: h, signs: if t.quiet { .Unseen } else { .OnLine }, page: true, ground: .Some(ground) }
+    if !only_scrolled {
+        t.e.rules.read_only = !writes
+        t.e.rules.leaves = t.head > 0.0
+        t.e.shape = shape
+        t.dress(l, tracked, current, ground, here)
+    }
+    t.e.fit(l)
+    t.place()
+    t.laid = Laid { scroll: t.e.scroll, ..now }
+    true
+}
+
+/// How many lines a stretch of whole lines is.
+fn line_count(text: str) -> u64 { let n: u64 = 0; for i in 0..text.len { if text.byte(i) == 10 { n += 1 } }; if text == "" || text.ends_with("\n") { n } else { n + 1 } }
+
+fn breaks(text: str) -> u64 { let n: u64 = 0; for i in 0..text.len { if text.byte(i) == 10 { n += 1 } }; n }
+
+/// A line's words, past a list's sign: a bullet isn't struck.
+fn words_from(text: str, from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && text.byte(i) == 32 { i += 1 }
+    for m in ["•", "◦", "-", "*", "+"] { if i + m.len < to && text[i..i + m.len] == m && text.byte(i + m.len) == 32 { return i + m.len + 1 } }
+    i
+}
+
+/// Its struck lines, its greens and the room they need, by the changes that wait.
+fn Sheet.dress(mut t: Sheet, l: look.Look, tracked: client.Tracked, current: Option<u64>, ground: ui.Color, here: |str| -> bool) {
+    let lines = kit.edit.lines_of(t.e.text)
+    let last = lines.len() - 1
+    // (the light set's in the dark too, as on every page an agent changes)
+    let set = look.Colors.light()
+    let red = look.mix(ground, set.diff_removed, 0.16)
+    let green = look.mix(ground, set.diff_added, 0.22)
+    let struck: Vec<bool> = Vec.filled(lines.len(), false)
+    let cuts: Vec<(u64, u64)> = []
+    let puts: Vec<(u64, kit.edit.Put)> = []
+    let tall = t.e.shape.line
+    let greens: Vec<Green> = []
+    t.marked = .None
+    t.passages.clear()
+    let grids = t.grids(lines, tracked)
+    let placed: Vec<u64> = []
+    let was = std.mem.replace(mut t.greens, [])
+    // (what's after nothing, or on a last line that's empty, is under the last with words)
+    let end = if last > 0 && lines[last].from == lines[last].to { last - 1 } else { last }
+    for i in 0..tracked.proposals.len() {
+        let p = tracked.proposals[i]
+        let under = end
+        if tracked.placed(i) is .Some(at) {
+            let first = std.num.min<u64>(breaks(tracked.kept[0..at]), last)
+            let to = std.num.min<u64>(first + std.num.max<u64>(line_count(p.old), 1) - 1, last)
+            under = to
+            // (the lines it was about are gone: what it puts in is under the one before them)
+            if p.old == "" { under = std.num.min<u64>(if at > 0 && tracked.kept.byte(at - 1) == 10 && first > 0 { first - 1 } else { first }, end); first = under; to = under }
+            let stop = at + p.old.len - if p.old.ends_with("\n") { 1 } else { 0 }
+            let (a, z) = (in_box(tracked.kept, at, lines[first]), in_box(tracked.kept, stop, lines[to]))
+            t.passages.push(Passage { of: i, first, last: to, from: a, to: z })
+            // (whole lines have what's put in under them, a phrase has it beside it)
+            let whole = first != to || p.old.ends_with("\n") || a <= words_from(t.e.text, lines[first].from, lines[first].to) && z >= lines[to].to
+            if !p.adds() && p.old != "" {
+                cuts.push((a, z))
+                if whole { for n in first..to + 1 { struck[n] = true } }
+                if whole && current == .Some(i) { t.marked = .Some((first, to)) }
+            }
+            if !whole && p.old != "" && !p.new.contains("\n") {
+                puts.push((i, kit.edit.Put { at: z, words: p.new.clone(), bg: green, room: tall * 2.0 + 8.0 }))
+                continue
+            }
+        }
+        if t.passages.len() == 0 || t.passages[t.passages.len() - 1].of != i { t.passages.push(Passage { of: i, first: end, last: end, from: lines[end].from, to: lines[end].to }) }
+        let words = p.green()
+        if words.ends_with("\n") { words = words[0..words.len - 1].clone() }
+        if p.new == "" { continue }
+        placed.push(i)
+        // (rows for a table that's drawn as one are drawn in it)
+        if p.old != "" && grids.any(|g| under > g.0 && under <= g.1 && rows_only(words)) { continue }
+        let g = Green { of: i, text: move words, e: kit.Edit.new("", RULES), y: 0.0, h: under.to_f32() }
+        for k in 0..was.len() { if was[k].text == g.text && was[k].of <= i { std.mem.swap(mut g.e, mut was[k].e); was[k].text = "\u{0}"; break } }
+        if g.e.text == "" && g.text != "" { g.e.set(g.text); g.e.select(0, 0) }
+        greens.push(move g)
+    }
+    cuts.sort_by(|a, b| a.0.cmp(b.0))
+    puts.sort_by(|a, b| a.1.at.cmp(b.1.at))
+    t.inline = [x.0 for x in puts]
+    t.e.insert([x.1.clone() for x in puts])
+    t.e.tint(tinted(t.e.text, lines, cuts, red, true, l, ground, here))
+    let gaps: Vec<kit.edit.Gap> = []
+    t.lay_tables(l, grids, lines, struck, tracked, last, ground, red, green)
+    for g in t.tables { gaps.push(kit.edit.Gap { line: g.to, h: g.prose.h + TABLE_GAP * 2.0, hides: g.to - g.from + 1 }) }
+    for g in mut greens {
+        let under = g.h.to_u64()
+        g.e.rules.read_only = true
+        g.e.shape = kit.edit.Shape { width: t.w, size: t.e.shape.size, line: t.e.shape.line, pad_x: t.e.shape.pad_x, pad_y: 0.0, signs: .OnLine, page: true, ground: .Some(ground) }
+        let mine = kit.edit.lines_of(g.e.text)
+        g.e.tint(tinted(g.e.text, mine, [(0, g.e.text.len)], green, false, l, ground, here))
+        let focused = g.e.focused
+        // (nobody writes in it: its signs stay unseen)
+        g.e.focused = false
+        g.e.fit(l)
+        g.e.focused = focused
+        g.top = under.to_f32()
+        g.h = g.e.laid.tall
+        gaps.push(kit.edit.Gap { line: under, h: g.h })
+    }
+    gaps.sort_by(|a, b| a.line.cmp(b.line))
+    gaps.push(kit.edit.Gap { line: last, h: std.num.max<f32>(FOOT - t.head, 0.0) })
+    t.e.leave(move gaps)
+    t.greens = move greens
+}
+
+/// A byte of what's accepted in the box, which has real bullets: as far from its line's end.
+fn in_box(kept: str, at: u64, line: kit.edit.Line) -> u64 {
+    let to = at
+    while to < kept.len && kept.byte(to) != 10 { to += 1 }
+    if to > at && kept.byte(to - 1) == 13 { to -= 1 }
+    std.num.max<u64>(line.to - std.num.min<u64>(to - at, line.to), line.from)
+}
+
+/// The looks of the stretches of a text that are in a change, and links to pages with nothing on them, grey.
+fn tinted(text: str, lines: Vec<kit.edit.Line>, cuts: Vec<(u64, u64)>, bg: ui.Color, strike: bool, l: look.Look, ground: ui.Color, here: |str| -> bool) -> Vec<kit.edit.Tint> {
+    let out: Vec<kit.edit.Tint> = []
+    let grey = ui.Color.srgb(138u8, 138u8, 138u8, 1.0)
+    for n in 0..lines.len() {
+        let (from, to) = (lines[n].from, lines[n].to)
+        let done = from
+        for c in cuts {
+            if c.1 <= from || c.0 >= to { continue }
+            let a = std.num.max<u64>(if c.0 <= from { words_from(text, from, to) } else { c.0 }, done)
+            let z = std.num.min<u64>(c.1, to)
+            if a < z { out.push(kit.edit.Tint { from: a, to: z, bg: .Some(bg), strike }); done = z }
+        }
+        let i = from
+        while std.text.find_sub_in(text, i, to, "[[") is .Some(a) {
+            let .Some(z) = std.text.find_sub_in(text, a + 2, to, "]]") else { break }
+            let name = text[a + 2..z].clone()
+            if std.text.find_sub_in(name, 0, name.len, "|") is .Some(b) { name = name[0..b].clone() }
+            if name.trim() != "" && !name.starts_with("@") && !here(name.trim()) && !cuts.any(|c| c.0 < z + 2 && c.1 > a) { out.push(kit.edit.Tint { from: a, to: z + 2, color: .Some(grey), slanted: true }) }
+            i = z + 2
+        }
+    }
+    out.sort_by(|a, b| a.from.cmp(b.from))
+    out
+}
+
+/// All of it, its room at both ends too.
+fn Sheet.tall(t: Sheet) -> f32 { t.e.laid.tall + t.e.shape.pad_y * 2.0 }
+
+/// Where the room over its text starts now, and where its column does and how wide it is.
+pub fn Sheet.top(t: Sheet) -> (f32, f32, f32) { (0.0 - t.e.scroll, t.e.shape.pad_x, std.num.max<f32>(t.w - t.e.shape.pad_x * 2.0, 20.0)) }
+
+/// Where each green is, and the part of it in sight.
+fn Sheet.place(mut t: Sheet) {
+    let used: Vec<(u64, f32)> = []
+    for i in 0..t.tables.len() {
+        t.tables[i].y = t.e.line_spot(t.tables[i].to).1 + TABLE_GAP
+        used.push((t.tables[i].to, t.tables[i].prose.h + TABLE_GAP * 2.0))
+    }
+    for i in 0..t.greens.len() {
+        let under = t.greens[i].top.to_u64()
+        let h = t.greens[i].h
+        let before: f32 = 0.0
+        for u in used { if u.0 == under { before += u.1 } }
+        used.push((under, h))
+        let y = t.e.line_spot(under).1 + before
+        let from = std.num.max<f32>(0.0 - y, 0.0)
+        let top = std.num.max<f32>(y, 0.0)
+        let room = t.h - top
+        t.greens[i].e.part(from, std.num.min<f32>(h - from, room))
+        t.greens[i].y = top
+    }
+}
+
+/// An event of its own. `ns`: the time, for its scrollbar.
+pub fn Sheet.hear(mut t: Sheet, l: look.Look, move ev: SheetEv) -> SheetDid {
+    match move ev {
+        .Round(e) => { t.now = std.num.max<u64>(t.now, e.time_ns); t.round(e); .None }
+        .Green(i, e) => {
+            if i >= t.greens.len() { return .None }
+            t.now = std.num.max<u64>(t.now, e.time_ns)
+            let link = if e.kind is .Down { button, clicks } && button is .Left && clicks == 1 { link_under(t.greens[i].e, l, e.x, e.y) } else { Option<LinkTo>.None }
+            let key: Option<ui.KeyIn> = if e.kind is .Key { key, .. } && !e.mods.cmd && !e.mods.ctrl { .Some(key) } else { .None }
+            if key is .Some(k) { if k is .Tab { return .Decide(true) }; if k is .Escape { return .Decide(false) } }
+            let down = e.kind is .Down { .. }
+            let of = t.greens[i].of
+            let did = t.greens[i].e.apply(l, move e)
+            if did is .Copy { text, .. } { return .Copy { text: text.clone(), cut: false } }
+            if link is .Some(to) { return .Follow(to) }
+            if down { .Pick(of) } else { .None }
+        }
+        .Table(i, e) => t.on_table(l, i, move e)
+        .In(e) => t.write(l, move e)
+    }
+}
+
+fn Sheet.write(mut t: Sheet, l: look.Look, move ev: ui.InputEvent) -> SheetDid {
+    t.now = std.num.max<u64>(t.now, ev.time_ns)
+    let (x, y) = (ev.x, ev.y)
+    let command = ev.mods.cmd || ev.mods.ctrl
+    let up = ev.kind is .Up { .. }
+    if t.e.points(l, ev) is .Some(shape) { t.e.pointer = shape }
+    let begins = match ev.kind { .Down { .. } | .Key { .. } | .Text { .. } => true, _ => false }
+    if t.quiet && begins { t.quiet = false; t.e.shape.signs = .OnLine }
+    if ev.kind is .Down { button, clicks } {
+        t.link = .None
+        t.down = (x, y)
+        if button is .Right { t.on_link = web_of(link_under(t.e, l, x, y)) }
+        if button is .Left && clicks == 1 && !ev.mods.shift && !ev.mods.opt {
+            // A link opens on a click, but for on the line that's being written: there its letters are to be changed.
+            let line = t.e.under(l, x, y).0
+            if command || !t.e.focused || t.e.rules.read_only || line != t.e.laid.line_of(t.e.caret) { t.link = link_under(t.e, l, x, y) }
+            if t.link is .Some(_) { t.before = (t.e.anchor, t.e.caret) }
+            if command { if std.mem.take(mut t.link) is .Some(to) { return .Follow(to) } }
+        }
+    }
+    if ev.kind is .Wheel { .. } { t.rolled = t.now }
+    let did = t.e.apply(l, move ev)
+    if up {
+        if std.mem.take(mut t.link) is .Some(to) { if std.f32.abs(x - t.down.0) < 4.0 && std.f32.abs(y - t.down.1) < 4.0 {
+            // (nothing's written there: the caret's where it was, or the same link wouldn't open again on coming back)
+            t.e.select(t.before.0, t.before.1)
+            return .Follow(to)
+        } }
+    }
+    match did {
+        .Changed => t.written()
+        .Escape => .Escape
+        .Copy { text, cut } => .Copy { text: text.clone(), cut }
+        .Paste => .Paste
+        .List { key } => .List(key)
+        .Menu { x, y } => { t.pressed(); .Menu { x, y } }
+        .Out { down, x } => if down { t.e.select(t.e.text.len, t.e.text.len); .None } else { .Up(x) }
+        .Link { to, .. } => .Follow(goes(to))
+        _ => .None
+    }
+}
+
+/// What's accepted of the page as it's been written in.
+pub fn Sheet.written(mut t: Sheet) -> SheetDid {
+    let now = written_over(t.kept, t.e.text, t.e.value())
+    if now == t.kept { return .None }
+    t.given = std.mem.replace(mut t.kept, now.clone())
+    .Wrote(now)
+}
+
+pub fn Sheet.paste(mut t: Sheet, l: look.Look, text: str) -> SheetDid {
+    let did = t.e.paste(text)
+    t.e.fit(l)
+    if did is .Changed { t.written() } else { .None }
+}
+
+/// The wheel over a change, and the scrollbar.
+fn Sheet.round(mut t: Sheet, ev: ui.InputEvent) {
+    let most = t.e.laid.over()
+    match ev.kind {
+        .Wheel { dy, .. } => { t.e.scroll = std.num.clamp<f32>(t.e.scroll + dy, 0.0, most); t.rolled = t.now }
+        .Down { .. } => { let (y, long) = kit.text.thumb(t.e.scroll, t.h, t.tall()); t.grip = .Some(if ev.y >= y && ev.y < y + long { ev.y - y } else { long / 2.0 }); t.pull(ev.y, long) }
+        .Move => {
+            if t.grip is .Some(_) { let (_, long) = kit.text.thumb(t.e.scroll, t.h, t.tall()); t.pull(ev.y, long) }
+            t.near = true
+        }
+        .Up { .. } | .Cancel => t.grip = .None
+        .Leave => t.near = false
+        _ => {}
+    }
+}
+
+fn Sheet.pull(mut t: Sheet, y: f32, long: f32) {
+    let .Some(at) = t.grip else { return }
+    t.e.scroll = std.num.clamp<f32>((y - at) / std.num.max<f32>(t.h - long, 1.0), 0.0, 1.0) * t.e.laid.over()
+}
+
+fn Sheet.barred(t: Sheet) -> bool { t.e.laid.over() > 1.0 && (t.near || t.grip is .Some(_) || t.rolled > 0 && t.now < t.rolled + LINGER) }
+
+/// When its scrollbar goes, ms after `ns`; 0 for not.
+pub fn Sheet.wakes(t: Sheet, ns: u64) -> u64 { if t.rolled > 0 && t.near == false && ns < t.rolled + LINGER { (t.rolled + LINGER - ns) / 1000000 + 1 } else { 0 } }
+pub fn Sheet.at(mut t: Sheet, ns: u64) { t.now = std.num.max<u64>(t.now, ns); if t.rolled > 0 && t.now >= t.rolled + LINGER { t.rolled = 0 } }
+
+/// Brings a line of a change into sight: the one highlighted, stepped to.
+pub fn Sheet.show_change(mut t: Sheet, l: look.Look, i: u64) {
+    let y: Option<(f32, f32)> = .None
+    for g in t.greens { if g.of == i { let at = t.e.line_spot(g.top.to_u64()); y = .Some((at.0, at.1 + g.h)) } }
+    for g in t.tables { if g.current_at(i) is .Some(r) { y = .Some((g.y + r.0, g.y + r.1)) } }
+    if t.marked is .Some(m) && y is .None { let a = t.e.line_spot(m.0).0; y = .Some((a, if y is .Some(q) { q.1 } else { t.e.line_spot(m.1).1 })) }
+    if y is .None { if t.inline.find_index(|x| x == i) is .Some(k) { let r = t.e.put_end(l, k); y = .Some((r.y, r.y + r.h)) } }
+    let .Some((top, foot)) = y else { return }
+    let room = t.h
+    if top < 24.0 { t.e.scroll += top - 24.0 } else if foot > room - 24.0 { t.e.scroll += std.num.min<f32>(foot - room + 24.0, top - 24.0) }
+    t.e.scroll = std.num.clamp<f32>(t.e.scroll, 0.0, t.e.laid.over())
+    t.e.fit(l)
+}
+
+/// Where a change ends: after its last letter, as tall as its line.
+pub struct Ending { pub of: u64, pub at: ui.Rect }
+
+pub fn Sheet.ends(t: Sheet, l: look.Look) -> Vec<Ending> {
+    let out: Vec<Ending> = []
+    let lines = if t.passages.len() > 0 { kit.edit.lines_of(t.e.text) } else { [] }
+    for p in t.passages {
+        let (of, last) = (p.of, p.last)
+        if t.inline.find_index(|x| x == of) is .Some(k) { out.push(Ending { of, at: t.e.put_end(l, k) }); continue }
+        if t.greens.find_index(|g| g.of == of) is .Some(k) {
+            let r = t.greens[k].e.rect_of(l, t.greens[k].e.text.len)
+            out.push(Ending { of, at: ui.Rect.new(r.x, t.greens[k].y + r.y, 0.0, r.h) })
+            continue
+        }
+        let row: Option<ui.Rect> = .None
+        for g in t.tables {
+            if g.current_at(of) is .Some(q) { row = .Some(ui.Rect.new(t.w - t.e.shape.pad_x, g.y + q.1 - t.e.shape.line, 0.0, t.e.shape.line)) }
+        }
+        if row is .Some(q) { out.push(Ending { of, at: q }); continue }
+        if last < lines.len() { out.push(Ending { of, at: t.e.rect_of(l, lines[last].to) }) }
+    }
+    out
+}
+
+/// The change the caret's in, if it is in one's passage or in what it puts in.
+pub fn Sheet.change_here(t: Sheet) -> Option<u64> {
+    for g in t.greens { if g.e.focused { return .Some(g.of) } }
+    if !t.e.focused || t.quiet { return .None }
+    let best: Option<Passage> = .None
+    for p in t.passages {
+        if t.e.caret < p.from || t.e.caret > p.to { continue }
+        if best is .Some(b) { if b.to - b.from <= p.to - p.from { continue } }
+        best = .Some(p)
+    }
+    if best is .Some(b) { .Some(b.of) } else { .None }
+}
+
+/// The caret put at a change's end, and that in sight.
+pub fn Sheet.go_to_change(mut t: Sheet, l: look.Look, i: u64) {
+    let .Some(k) = t.passages.find_index(|p| p.of == i) else { return }
+    let to = std.num.min<u64>(t.passages[k].to, t.e.text.len)
+    t.quiet = false
+    t.e.shape.signs = .OnLine
+    t.e.select(to, to)
+    t.show_change(l, i)
+}
+
+/// The page with a change of its owner's in it, which ⌘Z takes back.
+pub fn Sheet.take(mut t: Sheet, l: look.Look, text: str) {
+    t.e.follow(text)
+    t.e.fit(l)
+    t.kept = text.clone()
+}
+
+/// What its owner's find has on it, and the one it's at. A table with any of them is laid out as it's written.
+pub fn Sheet.find(mut t: Sheet, spans: Vec<kit.Span>, at: u64) {
+    if t.e.found != spans { t.e.found = spans.clone(); if t.e.text.contains("|") { t.finds += 1 } }
+    t.e.found_at = at
+}
+
+/// Brings a place in its text into sight, with room round it.
+pub fn Sheet.reveal(mut t: Sheet, l: look.Look, at: u64) {
+    let r = t.e.rect_of(l, at)
+    let edge = std.num.min<f32>(48.0, t.h / 4.0)
+    if r.y < edge { t.e.scroll += r.y - edge } else if r.y + r.h > t.h - edge { t.e.scroll += r.y + r.h - t.h + edge }
+    t.e.scroll = std.num.clamp<f32>(t.e.scroll, 0.0, t.e.laid.over())
+}
+
+/// Its owner's message. Another area that shows pages adds its own.
+fn send(to: client.Area, at: views.At, move e: SheetEv) -> views.Msg {
+    if to is .Record { .In(at, .Record(.On(move e))) } else { .In(at, .Memory(.On(move e))) }
+}
+
+/// Draws it, `t.w` by `t.h`. Its box is `key`'s "text": `place.child(key).child("text")` is what `s.focus` takes.
+pub fn Sheet.draw(t: Sheet, mut v: ui.View<views.Msg>, l: look.Look, key: str, hint: str, ground: ui.Color, to: client.Area, at: views.At) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let tint = look.mix(ground, l.c.accent_bg_color, 0.1)
+    let (x, wide) = (t.e.shape.pad_x, t.w - t.e.shape.pad_x * 2.0)
+    v.stack(key, ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h }, style: clip }) { mut v =>
+        if t.marked is .Some(m) && !t.tables.any(|g| m.0 >= g.from && m.0 <= g.to) {
+            v.stack("marked", ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h } }) { mut v =>
+                let y = t.e.line_spot(m.0).0
+                kit.text.fill(mut v, x, y, wide, t.e.line_spot(m.1).1 - y, tint)
+            }
+        }
+        t.e.draw(mut v, l, "text", hint, |move ev| send(to, at, .In(move ev)))
+        for i in 0..t.tables.len() { t.table_out(i, mut v, l, ground, tint, to, at) }
+        for i in 0..t.greens.len() {
+            let g = t.greens[i]
+            if g.e.laid.shown <= 0.0 || g.y >= t.h { continue }
+            v.stack_at("change", i, ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: g.y + g.e.laid.shown }, pad: ui.Insets { left: 0.0, top: g.y, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+                if t.laid.current == g.of { let st = v.style(ui.Style { bg: .Some(tint) }); v.row("now", ui.Box { h: .Fixed { pt: g.e.laid.shown }, pad: ui.Insets { left: x, top: 0.0, right: x, bottom: 0.0, specified: true } }) { mut v => v.rect("tint", ui.Box { h: .Fill, style: st }) } }
+                g.e.draw(mut v, l, "text", "", |move ev| send(to, at, green_ev(i, move ev)))
+            }
+        }
+        t.side(mut v, l, ground, to, at)
+    }
+}
+
+/// Its scrollbar, and what's over it.
+fn Sheet.side(t: Sheet, mut v: ui.View<views.Msg>, l: look.Look, ground: ui.Color, to: client.Area, at: views.At) {
+    v.row("side", ui.Box { w: .Fixed { pt: t.w }, h: .Fixed { pt: t.h }, justify: .End }) { mut v => t.bar(mut v, l, ground, to, at) }
+}
+
+fn Sheet.bar(t: Sheet, mut v: ui.View<views.Msg>, l: look.Look, ground: ui.Color, to: client.Area, at: views.At) {
+    let arrow = v.style(ui.Style { caret_ink: kit.shape(.Default) })
+    v.stack("bar", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: t.h }, style: arrow }) { mut v =>
+        if t.barred() {
+            let (y, long) = kit.text.thumb(t.e.scroll, t.h, t.tall())
+            let w: f32 = if t.near || t.grip is .Some(_) { 7.0 } else { 5.0 }
+            kit.text.fill(mut v, 12.0 - w - 3.0, y + 3.0, w, std.num.max<f32>(long - 6.0, 8.0), look.mix(ground, l.c.view_fg_color, if t.grip is .Some(_) { 0.5 } else { 0.32 }), w / 2.0)
+        }
+    }
+    v.on_input { move ev: ui.InputEvent => if t.e.laid.over() > 1.0 && pointing(ev) { .Send(send(to, at, .Round(move ev))) } else { .Pass } }
+}
+
+fn rolling(ev: ui.InputEvent) -> bool { ev.kind is .Wheel { .. } }
+fn pointing(ev: ui.InputEvent) -> bool { ev.kind is .Wheel { .. } | .Down { .. } | .Up { .. } | .Move | .Leave | .Cancel }
+
+fn green_ev(i: u64, move ev: ui.InputEvent) -> SheetEv { if rolling(ev) { .Round(move ev) } else { .Green(i, move ev) } }
+
+// ---- links
+
+/// The link at a point of a box, if it's on its letters.
+fn link_under(e: kit.Edit, l: look.Look, x: f32, y: f32) -> Option<LinkTo> {
+    let (_, at, on) = e.under(l, x, y)
+    if !on { return .None }
+    if e.link_at(at) is .Some(to) { return .Some(goes(to)) }
+    if name_at(e.text, at) is .Some(n) { .Some(.Name(n)) } else { .None }
+}
+
+/// The name an @ under that point is of.
+pub fn Sheet.name_under(t: Sheet, l: look.Look, x: f32, y: f32) -> Option<str> { if link_under(t.e, l, x, y) is .Some(to) { if to is .Name(n) { return .Some(n.clone()) } }; .None }
+
+/// The address of a link that goes to the web; "" for any other.
+fn web_of(to: Option<LinkTo>) -> str { if to is .Some(x) { if x is .Uri(url) { if views.frame.on_the_web(url) { return url.clone() } } }; "" }
+
+/// A link's address, as it's written, by where it goes.
+fn goes(to: str) -> LinkTo {
+    if !to.starts_with("[[") || !to.ends_with("]]") { return .Uri(to.clone()) }
+    let t = to[2..to.len - 2].trim()
+    if t.starts_with("@") { .Name(t[1..t.len].trim()) } else { .Page(t.clone()) }
+}
+
+/// The name an "@" at or before `at` is of: @fern, @{Lamp room}.
+fn name_at(text: str, at: u64) -> Option<str> {
+    let i = at
+    while i > 0 && text.byte(i - 1) != 10 && at - i < 80 {
+        i -= 1
+        if text.byte(i) != 64 { continue }
+        if i > 0 && std.text.is_ascii_alnum(text.byte(i - 1)) { return .None }
+        if i + 1 < text.len && text.byte(i + 1) == 123 {
+            let .Some(end) = std.text.find_sub_in(text, i + 2, text.len, "}") else { return .None }
+            return if at <= end + 1 && !text[i..end].contains("\n") { .Some(text[i + 2..end].clone()) } else { .None }
+        }
+        let end = i + 1
+        while end < text.len && (std.text.is_ascii_alnum(text.byte(end)) || text.byte(end) >= 128 || text.byte(end) == 95 || text.byte(end) == 45 || text.byte(end) == 46 || text.byte(end) == 47) { end += 1 }
+        while end > i + 1 && (text.byte(end - 1) == 46 || text.byte(end - 1) == 45 || text.byte(end - 1) == 47) { end -= 1 }
+        return if end > i + 1 && at <= end { .Some(text[i + 1..end].clone()) } else { .None }
+    }
+    .None
+}
+
+// ---- what's typed, back into the page
+
+/// A page's Markdown now its box holds `shown` (real bullets), which reads `markdown`: a line nobody touched stays as it was
+/// written, to the byte, whatever its bullet, so a change waiting on it still finds it and a file isn't rewritten by a word.
+pub fn written_over(kept: str, shown: str, markdown: str) -> str {
+    let was = [l.clone() for l in kept.split("\n")]
+    let now = [l.clone() for l in shown.split("\n")]
+    let lines = [l.clone() for l in markdown.split("\n")]
+    if lines.len() != now.len() { return markdown.clone() }
+    let head: u64 = 0
+    while head < was.len() && head < now.len() && same_line(was[head], now[head]) { head += 1 }
+    let tail: u64 = 0
+    while tail < was.len() - head && tail < now.len() - head && same_line(was[was.len() - 1 - tail], now[now.len() - 1 - tail]) { tail += 1 }
+    let ends = if kept.contains("\r\n") { "\r" } else { "" }
+    let out = ""
+    let n = now.len()
+    for i in 0..n {
+        let from: Option<u64> = if i < head { .Some(i) } else if n - i <= tail { .Some(was.len() - (n - i)) } else { .None }
+        let line = if from is .Some(k) { was[k].clone() } else { lines[i].clone() }
+        let was_last = from is .Some(k) && k == was.len() - 1
+        if i + 1 < n && (from is .None || was_last) && !line.ends_with(ends) { line.push(ends) }
+        else if i + 1 == n && !was_last && !was[was.len() - 1].ends_with("\r") && line.ends_with("\r") { line = line[0..line.len - 1].clone() }
+        if i > 0 { out.push("\n") }
+        out.push(line)
+    }
+    out
+}
+
+/// A line the same whatever its bullet's drawn as.
+fn same_line(was: str, now: str) -> bool {
+    let a = if was.ends_with("\r") { was[0..was.len - 1].clone() } else { was.clone() }
+    let (x, y) = (plain_item(a), plain_item(now))
+    x.0 == y.0 && x.1 == y.1 && x.2 == y.2
+}
+
+fn plain_item(line: str) -> (u64, bool, str) {
+    let i: u64 = 0
+    while i < line.len && line.byte(i) == 32 { i += 1 }
+    let rest = line[i..line.len].clone()
+    for m in ["-", "•", "◦"] { if rest.starts_with("${m} ") { return (i, true, rest[m.len..rest.len].clone()) } }
+    (i, false, move rest)
+}

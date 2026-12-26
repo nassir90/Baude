@@ -1,0 +1,87 @@
+/// Who may do what: the ladder, shares, and what a chat's own tools have of them.
+namespace daemon.core
+
+const ADA: str = "0a000000-0000-8000-8000-000000000001"
+const SAM: str = "0b000000-0000-8000-8000-000000000002"
+const MINA: str = "0c000000-0000-8000-8000-000000000003"
+
+fn of(operator: str, member: str) -> daemon.Origin { daemon.Origin { operator: operator.clone(), member: member.clone(), verified: true } }
+fn host_of(grants: Vec<(str, str)>) -> Access {
+    Access { me: "mac", owner: ADA, grants: [Given { who: g.0.clone(), level: g.1.clone() } for g in grants] }
+}
+fn chat_of(operator: str, shares: Vec<(str, str)>, only: bool) -> Shared {
+    Shared { id: "c1", operator: operator.clone(), shares: [Given { who: s.0.clone(), level: s.1.clone() } for s in shares], only }
+}
+
+test "nobody has anything until they're named" {
+    let a = host_of([("operator:$SAM", "none"), ("operators", "baude_read")])
+    assert a.level(of(SAM, "m2")) == .BaudeRead
+    // (only heard of; a machine with no operator; one that isn't proven)
+    assert a.level(of(MINA, "m3")) == .None
+    assert a.level(of("", "m3")) == .None
+    assert a.level(daemon.Origin { operator: ADA, member: "mac" }) == .None
+    assert a.level(of(ADA, "m9")) == .HostWrite
+}
+
+test "a chat's tools have the least of those they act for, and saying more gains nothing" {
+    let a = host_of([("operator:$SAM", "baude_read")])
+    assert a.level(daemon.Origin { operator: ADA, member: "m9", verified: true, acting: SAM }) == .BaudeRead
+    assert a.level(daemon.Origin { operator: ADA, member: "m9", verified: true, acting: MINA }) == .None
+    assert a.level(daemon.Origin { operator: ADA, member: "m9", verified: true, most: .HostRead }) == .HostRead
+    assert a.level(daemon.Origin { operator: SAM, member: "m2", verified: true, acting: ADA }) == .BaudeRead
+    // (a chat here acts for its operator alone; on a host with no operator, for its user, as far as its policy lets it)
+    assert a.level(daemon.Origin { operator: ADA, member: "mac", verified: true, acting: SAM, chat: "c1" }) == .BaudeRead
+    let alone = Access { me: "mac" }
+    assert alone.level(daemon.Origin { member: "mac", verified: true, most: .HostRead, chat: "c1" }) == .HostRead
+    assert alone.level(of("", "m2")) == .None
+}
+
+test "a share adds to the host's level for one chat" {
+    let a = host_of([("operator:$SAM", "none"), ("operator:$MINA", "baude_write")])
+    let shared = chat_of(ADA, [("operator:$SAM", "ask")], false)
+    assert a.reach(of(SAM, "m2"), shared) == .Ask
+    assert a.reach(of(SAM, "m2"), chat_of(ADA, [], false)) == .None
+    // (somebody else's by Baude Write is asked, one's own written to)
+    assert a.reach(of(MINA, "m3"), shared) == .Ask
+    assert a.reach(of(MINA, "m3"), chat_of(MINA, [], false)) == .Write
+    assert a.reach(daemon.Origin { operator: SAM, member: "mac", verified: true, acting: SAM, chat: "c1", most: .None }, shared) == .Write
+    let copy = chat_of(SAM, [], false)
+    copy.asks = true
+    assert a.reach(of(SAM, "m2"), copy) == .Write
+}
+
+test "only those it's shared with still leaves whoever reads the files" {
+    let a = host_of([("operator:$SAM", "baude_read"), ("operator:$MINA", "host_read")])
+    assert a.reach(of(SAM, "m2"), chat_of(ADA, [], true)) == .None
+    assert a.reach(of(MINA, "m3"), chat_of(ADA, [], true)) == .Read
+}
+
+test "a chat's its own to whoever started it, and no share is enough" {
+    let a = host_of([("operator:$SAM", "baude_write"), ("operator:$MINA", "baude_read")])
+    let sams = chat_of(SAM, [("operator:$MINA", "write")], false)
+    assert a.owns(of(SAM, "m2"), sams) && a.owns(of(ADA, "m9"), sams)
+    assert !a.owns(of(MINA, "m3"), sams) && a.reach(of(MINA, "m3"), sams) == .Write
+    assert !a.owns(daemon.Origin { operator: SAM, member: "m2", verified: true, acting: SAM, chat: "c1" }, sams)
+}
+
+test "only a machine that may do it all is believed about whom it acts for" {
+    let a = host_of([("operator:$SAM", "baude_write"), ("operator:$MINA", "host_write")])
+    assert a.who(daemon.Origin { operator: SAM, member: "m2", verified: true, acting: ADA }) == SAM
+    assert a.who(daemon.Origin { operator: MINA, member: "m3", verified: true, acting: ADA }) == ADA
+    // (a chat's here is known)
+    assert a.who(daemon.Origin { operator: ADA, member: "mac", verified: true, acting: SAM, chat: "c1" }) == SAM
+}
+
+test "a sandboxed agent has no way out through another chat" {
+    let a = host_of([("operator:$SAM", "baude_write")])
+    let agent = daemon.Origin { operator: ADA, member: "mac", verified: true, acting: ADA, chat: "own", most: .BaudeWrite }
+    let free = chat_of(ADA, [], false)
+    assert a.reach(agent, free) == .Ask
+    let like = chat_of(ADA, [], false)
+    like.kept_in = true
+    assert a.reach(agent, like) == .Write
+    assert a.reach(agent, Shared { id: "own", operator: ADA }) == .Write
+    // (somebody's with Baude Write: every chat of theirs has a sandbox)
+    let sams = daemon.Origin { operator: ADA, member: "mac", verified: true, acting: SAM, chat: "own", most: .BaudeWrite }
+    assert a.reach(sams, chat_of(SAM, [], false)) == .Write && a.reach(sams, free) == .Ask
+}

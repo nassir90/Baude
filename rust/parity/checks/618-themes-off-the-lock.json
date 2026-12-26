@@ -1,7 +1,0 @@
-{
-  "id": "618-themes-off-the-lock",
-  "rows": [],
-  "feature": "Listing or saving a host's themes doesn't hold up its other apps",
-  "check": "Given an app that asks a host for its themes over and over, when another app of the host's opens chats, then its requests are answered as quickly as with no one asking for themes. And given a theme saved and the themes listed straight after, then the listing has the theme as saved.",
-  "gpui": ""
-}

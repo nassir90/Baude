@@ -1,0 +1,52 @@
+namespace chats_tests
+
+fn follow(mut t: daemon.chats.Track, line: str) -> bool { t.follow(daemon.chats.said(line), 5.0) }
+
+test "a backgrounded shell and a subagent are followed till they end" {
+    let t = daemon.chats.Track {}
+    assert follow(mut t, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b1\",\"name\":\"Bash\",\"input\":{\"command\":\"sleep 9\\nx\"}}]}}")
+    assert t.commands([]) == "[{\"id\":\"b1\",\"what\":\"sleep 9\",\"since\":5.0,\"background\":false}]"
+    assert t.commands(["b1"]) == "[]"
+    assert follow(mut t, "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"b1\",\"content\":\"Command running in background with ID: bash_1. Output is being written to: /tmp/o\"}]}}")
+    assert t.running_tasks() == ["bash_1"]
+    assert follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a9\",\"task_type\":\"local_agent\",\"tool_use_id\":\"ag\",\"is_backgrounded\":true}")
+    assert !follow(mut t, "{\"type\":\"result\"}")
+    assert t.running_tasks() == ["a9", "bash_1"]
+    assert follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"bash_1\"}")
+    assert t.forget() == ["a9"]
+    assert !t.is_tracking()
+}
+
+test "a turn's end ends its commands, not a background subagent's" {
+    let t = daemon.chats.Track {}
+    let _ = follow(mut t, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ag\",\"name\":\"Agent\",\"input\":{\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"b1\",\"name\":\"Bash\",\"input\":{\"description\":\"Mine\"}}]}}")
+    let _ = follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a1\",\"task_type\":\"local_agent\",\"tool_use_id\":\"ag\"}")
+    let _ = follow(mut t, "{\"type\":\"assistant\",\"parent_tool_use_id\":\"ag\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b2\",\"name\":\"Bash\",\"input\":{\"description\":\"Its\"}}]}}")
+    assert follow(mut t, "{\"type\":\"result\"}")
+    assert t.commands([]) == "[{\"id\":\"b2\",\"what\":\"Its\",\"since\":5.0,\"background\":false}]"
+    assert follow(mut t, "{\"type\":\"system\",\"subtype\":\"task_notification\",\"task_id\":\"a1\"}")
+    assert t.commands([]) == "[]"
+}
+
+test "what a turn waits on itself goes to the background for a message sent now" {
+    let t = daemon.chats.Track {}
+    let _ = follow(mut t, "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b1\",\"name\":\"Bash\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"b2\",\"name\":\"Bash\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"ag\",\"name\":\"Agent\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"bg\",\"name\":\"Task\",\"input\":{\"run_in_background\":true}},{\"type\":\"tool_use\",\"id\":\"r\",\"name\":\"Read\",\"input\":{}}]}}")
+    let _ = follow(mut t, "{\"type\":\"assistant\",\"parent_tool_use_id\":\"ag\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"b3\",\"name\":\"Bash\",\"input\":{}}]}}")
+    // (not one that waits on a permission, nor a subagent's own)
+    assert t.in_front(["b2"]) == ["b1", "ag"]
+    let _ = follow(mut t, "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"ag\",\"content\":\"done\"}]}}")
+    assert t.in_front([]) == ["b1", "b2"]
+    let _ = follow(mut t, "{\"type\":\"result\"}")
+    assert t.in_front([]) == []
+}
+
+test "what an agent says is read leniently" {
+    let s = daemon.chats.said("{\"type\":\"control_response\",\"response\":[\"baude_1\",\"success\",{}]}")
+    assert s.kind == "control_response"
+    assert s.object("response") is .None
+    assert daemon.chats.said("[\"control_response\",\"x\"]").kind == ""
+    assert daemon.chats.said("{\"result\":true}").result_text() == "True"
+    assert daemon.chats.said("{\"result\":0}").result_text() == ""
+    assert !daemon.chats.said("{\"is_error\":1}").errs
+    assert daemon.chats.said("{\"parent_tool_use_id\":\"\"}").parent() is .None
+}

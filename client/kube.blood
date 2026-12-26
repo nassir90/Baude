@@ -1,0 +1,143 @@
+/// The rules of the Kubernetes page, with nothing drawn: a cluster's rows as the table has them, what its namespaces are called together,
+/// the page and the context it opens on, a shell's command, and Home's sums.
+namespace client
+
+/// A row's id: its namespace and name.
+pub fn kube_id(space: str, name: str) -> str { "${space}/${name}" }
+
+pub fn kube_row(r: wire.KubeRow) -> TableRow {
+    let x = TableRow { id: kube_id(r.r#namespace, r.name), name: r.name.clone(), cells: r.cells.clone(), tones: r.tones.clone(), tips: r.tips.clone() }
+    for k in r.keys { x.keys.push(SortKey.read(std.json.Cursor.new(k))) }
+    x
+}
+
+/// How its host knows a page: a custom resource's by its definition.
+pub fn page_key(p: wire.KubePage) -> str { if p.crd != "" { p.crd.clone() } else { p.resource.clone() } }
+
+/// The namespaces shown, in a few words. None: all of them.
+pub fn spaces(shown: Option<Vec<str>>) -> str {
+    let .Some(n) = shown else { return words.kube.all_namespaces() }
+    if n.len() == 1 || n.len() == 2 { std.text.join(n, ", ") } else { words.kube.n_namespaces("${n.len()}") }
+}
+
+/// The context it opens on: the one shown last, if it's still that cluster (its server too), else the kubeconfig's own, else the first.
+pub fn first_context(all: Vec<wire.KubeContext>, last: str, server: str) -> str {
+    if last != "" && all.any(|c| c.name == last && c.server == server) { return last.clone() }
+    if all.find_index(|c| c.current) is .Some(i) { return all[i].name.clone() }
+    if all.len() > 0 { all[0].name.clone() } else { "" }
+}
+
+/// The page a cluster opens on: the one shown before where it's served, else Home, else its pods.
+pub fn first_page(all: Vec<wire.KubePage>, was: str) -> Option<wire.KubePage> {
+    if was != "" { if all.find_index(|p| p.served && page_key(p) == was) is .Some(i) { return .Some(all[i].clone()) } }
+    if all.find_index(|p| p.source == "summary") is .Some(i) { return .Some(all[i].clone()) }
+    if all.find_index(|p| p.resource == "pods") is .Some(i) { return .Some(all[i].clone()) }
+    .None
+}
+
+/// "Pod web-1 · shop", from the page's title.
+pub fn object_title(page: str, name: str, space: str) -> str {
+    let kind = if page.len > 1 && page.ends_with("s") { page[0..page.len - 1].clone() } else { page.clone() }
+    if space == "" { "${kind} ${name}" } else { "${kind} ${name} · ${space}" }
+}
+
+/// The container a pod's log opens on: the pod's own word for it, else the first that isn't an init container.
+pub fn first_container(all: Vec<wire.KubeContainer>, own: str) -> str {
+    if own != "" && all.any(|c| c.name == own) { return own.clone() }
+    if all.find_index(|c| !c.init) is .Some(i) { return all[i].name.clone() }
+    if all.len() > 0 { all[0].name.clone() } else { "" }
+}
+
+/// A shell in a pod's container: bash where it has it. Only on the cluster it was shown.
+pub fn pod_shell(context: str, server: str, space: str, pod: str, container: str) -> Vec<str> {
+    let out: Vec<str> = ["kubectl", "--context", context.clone()]
+    if server != "" { out.push("--server=${server}") }
+    for x in ["exec", "-it", "-n", space.clone(), pod.clone(), "-c", container.clone(), "--", "sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"] { out.push(x.clone()) }
+    out
+}
+
+/// A kind's resource, as kubectl names it: lowercase, plural.
+pub fn resource_of(kind: str) -> str {
+    let k = kind.lower()
+    let n = k.len
+    if k.ends_with("endpoints") { return k }
+    if k.ends_with("s") || k.ends_with("x") || k.ends_with("ch") || k.ends_with("sh") { return "${k}es" }
+    if n > 1 && k.ends_with("y") && !"aeiou".contains(k[n - 2..n - 1]) { return "${k[0..n - 1]}ies" }
+    "${k}s"
+}
+
+/// What's said before a pod is deleted: its heading, and what it's in, what happens, what may start another.
+pub fn delete_words(r: wire.KubeRow, context: str, local: bool, force: bool) -> (str, str) {
+    let body: Vec<str> = [words.kube.in_namespace(r.r#namespace, context)]
+    if !local { body.push(words.kube.remote_cluster(context)) }
+    body.push(if force { words.kube.force_delete_body() } else { words.kube.delete_body() })
+    body.push(if r.owner_kind != "" && r.owner_name != "" { words.kube.controlled_by(r.owner_kind, r.owner_name) } else { words.kube.no_controller() })
+    (if force { words.kube.force_delete_heading(r.name) } else { words.kube.delete_heading(r.name) }, std.text.join(body, "\n\n"))
+}
+
+// ---- Home
+
+pub fn cores(n: Option<f64>) -> str { if n is .Some(x) { fixed(x, 2) } else { "N/A" } }
+
+pub fn bytes_said(n: Option<f64>) -> str {
+    let .Some(x) = n else { return "N/A" }
+    let units: Vec<str> = ["B", "KiB", "MiB", "GiB", "TiB"]
+    let v = std.num.max<f64>(x, 0.0)
+    let i: u64 = 0
+    while i < 4 && v >= 1024.0 { v /= 1024.0; i += 1 }
+    "${fixed(v, if i == 0 { 0 } else { 1 })}${units[i]}"
+}
+
+/// What a history's top stands for, and whether that's what the nodes can give: that (and a little) while what's used or asked for comes to
+/// a quarter of it, once it has till it's under a fifth; else the most there's been, and a little.
+pub fn spark_top(peak: f64, most: Option<f64>, full: bool) -> (f64, bool) {
+    if most is .Some(a) { if a > 0.0 && peak >= a * (if full { 0.2 } else { 0.25 }) { return (std.num.max<f64>(peak, a) * 1.08, true) } }
+    (if peak > 0.0 { peak * 1.15 } else { 1.0 }, false)
+}
+
+fn share_number(r: wire.KubeShare, i: u64) -> Option<f64> {
+    if i >= r.keys.len() { return .None }
+    if SortKey.read(std.json.Cursor.new(r.keys[i])) is .Numbers(n) { if n.len() > 0 { return .Some(n[0]) } }
+    .None
+}
+
+/// Rows by one column, one with nothing there last either way; those alike as their host has them.
+pub fn share_order(rows: Vec<wire.KubeShare>, by: u64, down: bool) -> Vec<wire.KubeShare> {
+    let keys = [if by < r.keys.len() { SortKey.read(std.json.Cursor.new(r.keys[by])) } else { SortKey.Nothing } for r in rows]
+    let at: Vec<u64> = [i for i in 0..rows.len()]
+    at.sort_by { a, b =>
+        let (x, y) = (keys[a] is .Nothing, keys[b] is .Nothing)
+        if x || y { x.cmp(y).then(a.cmp(b)) } else { let o = keys[a].against(keys[b]); (if down { o.reverse() } else { o }).then(a.cmp(b)) }
+    }
+    [rows[i].clone() for i in at]
+}
+
+fn added(rows: Vec<wire.KubeShare>, i: u64, with: Option<u64>) -> Option<f64> {
+    let sum: Option<f64> = .None
+    for r in rows {
+        // (a share is of the sums over the rows that have what it's a share of)
+        if with is .Some(w) { if (share_number(r, w) ?? 0.0) == 0.0 { continue } }
+        if share_number(r, i) is .Some(x) { sum = .Some((sum ?? 0.0) + x) }
+    }
+    sum
+}
+
+/// The rows that aren't shown, added up in one.
+pub fn share_rest(cols: Vec<wire.KubeShareColumn>, rows: Vec<wire.KubeShare>, metrics: bool) -> wire.KubeShare {
+    let out = wire.KubeShare { cells: [words.kube.other("${rows.len()}")] }
+    for i in 1..cols.len() {
+        let c = cols[i]
+        let n: Option<f64> = .None
+        if !(c.kind is .Share) { n = added(rows, i, .None) }
+        else if c.of.len() == 2 {
+            let (a, b) = (c.of[0].to_u64(), c.of[1].to_u64())
+            if added(rows, a, .Some(b)) is .Some(x) { if added(rows, b, .Some(b)) is .Some(y) { if y != 0.0 { n = .Some(100.0 * x / y) } } }
+        }
+        out.cells.push(match c.kind {
+            .Share => if n is .Some(x) { "${std.f64.round(x).to_i64()}%" } else { "–" }
+            .Count => "${(n ?? 0.0).to_i64()}"
+            _ => if n is .None { if !metrics && c.title.ends_with(" used") { "N/A" } else { "–" } } else if c.kind is .Bytes { bytes_said(n) } else { cores(n) }
+        })
+    }
+    out
+}

@@ -1,0 +1,139 @@
+/// A Bot's folder made for each test in a temporary one, with git's own history in it.
+namespace daemon_tests
+
+bundle DocsTest = { std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Clock, daemon.Native }
+
+fn a_shelf(name: str) -> daemon.bots.Shelf needs { DocsTest } {
+    let root = daemon.join(std.sys.Env.var("TMPDIR") ?? "/tmp", "bots-docs-${name}")
+    try { std.sys.Fs.remove_tree(root)? } catch { _ => {} }
+    daemon.bots.Shelf { folder: "${root}/bots/Ada" }
+}
+fn done_with(s: daemon.bots.Shelf) needs { DocsTest } { try { std.sys.Fs.remove_tree(daemon.parent(daemon.parent(s.folder)))? } catch { _ => {} } }
+
+/// A bot_docs as an app says it; what's wrong is said with a ! before it.
+fn docs_said(mut s: daemon.bots.Shelf, json: str) -> str needs { DocsTest } {
+    try { daemon.bots.bot_docs(mut s, daemon.bots.DocsAsk.read(daemon.cursor(json)))? } catch { daemon.Said { text } => "!${text}" }
+}
+fn docs_text(mut s: daemon.bots.Shelf, json: str, key: str) -> str needs { DocsTest } { let got = docs_said(mut s, json); if got.starts_with("!") { got } else { daemon.text_at(daemon.cursor(got), key) } }
+fn put_doc(s: daemon.bots.Shelf, name: str, text: str) needs { DocsTest } { try { let _ = daemon.write_whole("${s.folder}/docs/${name}", text, 0, true)? } catch { _ => {} } }
+fn doc_now(s: daemon.bots.Shelf, name: str) -> str needs { DocsTest } { (try { daemon.bots.text_in("${s.folder}/docs/${name}")? } catch { _ => .None }) ?? "!none" }
+
+test "a page is written, listed, read and kept in its history" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("write")
+    assert docs_said(mut s, r#"{"session":"b1","action":"write","path":"Plan.md","text":"one"}"#) == r#"{"op":"bot_docs","path":"Plan.md","text":"one","session":"b1"}"#
+    assert s.stamp != "" && daemon.is_dir("${s.folder}/.git")
+    let at = s.stamp.clone()
+    assert docs_said(mut s, r#"{"session":"b1","action":"list"}"#) == r#"{"op":"bot_docs","session":"b1","entries":[{"path":"Home.md","directory":false},{"path":"Plan.md","directory":false}]}"#
+    assert s.stamp == at
+    assert docs_said(mut s, r#"{"action":"read","path":"../x.md"}"#) == "!invalid Bot doc path" && docs_said(mut s, r#"{"action":"read"}"#) == "!invalid Bot doc path"
+    assert docs_said(mut s, r#"{"action":"read","path":"none.md"}"#).starts_with("!No such file or directory (os error 2)")
+    done_with(s)
+    }
+}
+
+test "a page gone refuses a stale edit; one with no base still writes" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("stale")
+    let _ = docs_said(mut s, r#"{"action":"list"}"#)
+    assert docs_said(mut s, r#"{"action":"write","path":"Plan.md","was":"original","text":"mine"}"#) == "!the Bot document changed since it was read"
+    assert doc_now(s, "Plan.md") == "!none"
+    put_doc(s, "Plan.md", "host")
+    assert docs_text(mut s, r#"{"action":"write","path":"Plan.md","text":"mine"}"#, "text") == "mine"
+    done_with(s)
+    }
+}
+
+test "writes merge independent lines and refuse competing ones" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("merge")
+    let _ = docs_said(mut s, r#"{"action":"list"}"#)
+    for page in ["Home.md", "Plan.md"] {
+        put_doc(s, page, "host\ntwo")
+        assert docs_said(mut s, "{\"action\":\"write\",\"path\":\"${page}\",\"was\":\"one\\ntwo\",\"text\":\"mine\\ntwo\"}") == "!the Bot document changed since it was read"
+        assert doc_now(s, page) == "host\ntwo"
+        assert docs_text(mut s, "{\"action\":\"write\",\"path\":\"${page}\",\"was\":\"one\\ntwo\",\"text\":\"one\\nsecond\"}", "text") == "host\nsecond"
+    }
+    done_with(s)
+    }
+}
+
+test "a Bot's changes are shown, taken and turned down" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("review")
+    let _ = docs_said(mut s, r#"{"action":"list","review":true}"#)
+    put_doc(s, "New.md", "new")
+    assert docs_said(mut s, r#"{"action":"list","review":true}"#).ends_with(r#""changes":{"New.md":"added"}}"#)
+    let shown = docs_said(mut s, r#"{"action":"read","path":"New.md","review":true}"#)
+    assert daemon.text_at(daemon.cursor(shown), "change") == "added" && shown.contains(r#""from":null"#)
+    let revision = daemon.text_at(daemon.cursor(shown), "revision")
+    assert docs_said(mut s, r#"{"action":"review","path":"New.md","revision":"other","decision":true}"#) == "!the Bot document changed since it was read"
+    let taken = docs_said(mut s, "{\"action\":\"review\",\"path\":\"New.md\",\"revision\":\"${revision}\",\"decision\":true}")
+    assert taken.contains(r#""change":null"#)
+    // (moved: one gone and one new with the same text)
+    try { std.sys.Fs.rename("${s.folder}/docs/New.md", "${s.folder}/docs/Named.md")? } catch { _ => {} }
+    assert docs_said(mut s, r#"{"action":"list","review":true}"#).ends_with(r#""changes":{"Named.md":"moved"}}"#)
+    let move_shown = docs_said(mut s, r#"{"action":"read","path":"Named.md","review":true}"#)
+    assert daemon.text_at(daemon.cursor(move_shown), "from") == "New.md"
+    let _ = docs_said(mut s, "{\"action\":\"review\",\"path\":\"Named.md\",\"revision\":\"${daemon.text_at(daemon.cursor(move_shown), "revision")}\",\"decision\":false}")
+    assert doc_now(s, "New.md") == "new" && doc_now(s, "Named.md") == "!none"
+    done_with(s)
+    }
+}
+
+test "an old memory is folded into Home" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("fold")
+    try { let _ = daemon.write_whole("${s.folder}/memory.md", "likes tea\n", 0, true)? } catch { _ => {} }
+    put_doc(s, "Home.md", "Home\n")
+    assert docs_text(mut s, r#"{"action":"read","path":"Home.md"}"#, "text") == "likes tea\n\nHome\n"
+    assert !daemon.is_file("${s.folder}/memory.md")
+    done_with(s)
+    }
+}
+
+fn memory_said(mut s: daemon.bots.Shelf, json: str) -> str needs { DocsTest } {
+    try { daemon.bots.memory(mut s, daemon.bots.MemoryAsk.read(daemon.cursor(json)))? } catch { daemon.Said { text } => "!${text}" }
+}
+
+test "a memory's written only over what was read" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("memory")
+    let first = memory_said(mut s, r#"{"session":"b1"}"#)
+    assert daemon.text_at(daemon.cursor(first), "op") == "memory" && daemon.raw_at(daemon.cursor(first), "seen") == "\"\""
+    let at = daemon.raw_at(daemon.cursor(first), "mtime")
+    assert daemon.text_at(daemon.cursor(memory_said(mut s, "{\"session\":\"b1\",\"text\":\"tea\",\"seen\":\"tea\",\"base_mtime\":${at}}")), "text") == "tea"
+    let refused = memory_said(mut s, r#"{"session":"b1","text":"coffee","base_mtime":5}"#)
+    assert daemon.text_at(daemon.cursor(refused), "error") == "the Bot changed its memory since it was read" && daemon.text_at(daemon.cursor(refused), "text") == "tea"
+    done_with(s)
+    }
+}
+
+fn marked_said(mut s: daemon.bots.Shelf, json: str) -> str needs { DocsTest } {
+    let .Some(b) = daemon.bots.bookmark_asked(daemon.cursor(json), "2026-12-16 10:17") else { return "!empty" }
+    try { daemon.bots.add_bookmark(mut s, "b1", b)? } catch { daemon.Said { text } => "!${text}" }
+}
+
+test "bookmarks go on the Bot's page, the person's own" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("marks")
+    let _ = marked_said(mut s, r#"{"quote":"Spacing halves the time.","note":"Check.","source_label":"A chat","source_link":"chat:3bd7"}"#)
+    let second = marked_said(mut s, r#"{"title":" Second  one","quote":"b"}"#)
+    assert daemon.text_at(daemon.cursor(second), "text").starts_with("# Bookmarks\n\n## Second one\n")
+    assert second.contains(r#""source_label":"A chat","source_link":"chat:3bd7""#) && daemon.text_at(daemon.cursor(second), "op") == "bookmarks_reply"
+    assert docs_said(mut s, r#"{"action":"list","review":true}"#).ends_with(r#""changes":{}}"#)
+    assert marked_said(mut s, r#"{"quote":"  "}"#) == "!empty"
+    done_with(s)
+    }
+}
+
+test "a Bookmarks page the Bot made stays its to be accepted" {
+    provide { std.os.Libc, daemon.Native, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Stdio.Capture } {
+    let s = a_shelf("botmarks")
+    let _ = docs_said(mut s, r#"{"action":"list","review":true}"#)
+    put_doc(s, "Bookmarks.md", "# Bookmarks\n\nThe Bot's.\n")
+    let _ = marked_said(mut s, r#"{"quote":"mine"}"#)
+    assert docs_said(mut s, r#"{"action":"list","review":true}"#).ends_with(r#""changes":{"Bookmarks.md":"added"}}"#)
+    done_with(s)
+    }
+}

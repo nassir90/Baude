@@ -1,0 +1,170 @@
+/// A chat's MCP servers that are an app's own (start's `app_tools`: tools that act on the app that started it): each run by
+/// the chat's claude here as a relay (`mcp-relay`), its lines carried to and from the app over its connection: mcp_open
+/// {session, conn, name}, then mcp {conn, line} either way, mcp_close {conn} from either side. The app's connection gone,
+/// its calls are answered as failed till it attaches again (`apps_bind`); they're let go of with the chat (`apps_end`).
+namespace daemon.mesh
+
+struct AppTools {
+    id: str
+    token: str
+    chat: str
+    names: Vec<str>
+    /// The app's connection they're carried to, 0 while it's away.
+    conn: u64
+    relays: Vec<AppRelay> = []
+}
+
+struct AppRelay {
+    n: u64
+    conn: u64
+    name: str
+    /// Calls carried to the app and not answered yet: their ids, as JSON.
+    asked: Vec<str> = []
+}
+
+pub struct Apps { all: Vec<AppTools> = [], next: u64 = 1_099_511_627_776 }
+
+/// The host's own tool servers' names: not an app tool's.
+pub const RESERVED: [str; 6] = ["chat", "emission", "mesh", "multiplex", "host", "notebooks"]
+
+const APP_AWAY: str = "the app these tools act on isn't connected to this host now"
+
+fn Apps.of_chat(a: Apps, chat: str) -> Option<u64> { a.all.find_index({ t => t.chat == chat }) }
+/// Whose relay a connection is, and which of theirs.
+fn Apps.of_relay(a: Apps, conn: u64) -> Option<(u64, u64)> {
+    for i in 0..a.all.len() { if a.all[i].relays.find_index({ r => r.conn == conn }) is .Some(r) { return .Some((i, r)) } }
+    .None
+}
+/// The same of a relay's number, for the app it's carried to.
+fn Apps.of_app(a: Apps, conn: u64, n: u64) -> Option<(u64, u64)> {
+    for i in 0..a.all.len() { if a.all[i].conn == conn { if a.all[i].relays.find_index({ r => r.n == n }) is .Some(r) { return .Some((i, r)) } } }
+    .None
+}
+
+/// A chat started with `app_tools` (names, checked already) by an app's connection: made, and carried to it.
+pub fn apps_begin(mut h: daemon.Host, conn: u64, chat: str, names: Vec<str>) needs { std.sys.Random } {
+    if names.len() == 0 { return }
+    // (one already there, the same chat started again: let go of first)
+    apps_end(mut h, chat)
+    let some = try { std.sys.Random.bytes(24)? } catch { _ => return }
+    h.mesh.apps.all.push(AppTools { id: daemon.hex(some.view_of()[0..8]), token: daemon.hex(some.view_of()[8..24]), chat: chat.clone(), names: names.clone(), conn })
+}
+
+/// A Meta made a Bot's, or one no more: the app keeps its connection, but the old relay's let go of at once, so one that
+/// isn't a Bot's any more can't go on with what it was given.
+pub fn apps_voice_scope(mut h: daemon.Host, chat: str, bot: bool) needs { std.sys.Random } {
+    let .Some(i) = h.mesh.apps.of_chat(chat) else { return }
+    let conn = h.mesh.apps.all[i].conn
+    if conn != 0 { apps_begin(mut h, conn, chat, [if bot { "frames" } else { "voice" }]) } else { apps_end(mut h, chat) }
+}
+
+pub fn apps_has(h: daemon.Host, chat: str) -> bool { h.mesh.apps.of_chat(chat) is .Some(_) }
+
+/// The chat's claude's MCP servers for its app's tools: each one's name, and its relay's arguments to this program.
+pub fn apps_servers(h: daemon.Host, chat: str) -> Vec<(str, Vec<str>)> {
+    let .Some(i) = h.mesh.apps.of_chat(chat) else { return [] }
+    let t = h.mesh.apps.all[i]
+    [(n.clone(), ["mcp-relay", "--socket", h.options.socket.clone(), t.id.clone(), n.clone(), t.token.clone()]) for n in t.names]
+}
+
+fn app_open(chat: str, n: u64, name: str) -> str { "{\"op\":\"mcp_open\",\"session\":${daemon.quoted(chat)},\"conn\":$n,\"name\":${daemon.quoted(name)}}" }
+
+/// attach with `app_tools`: the chat's carried to this connection from now, each relay that's open said to it again.
+pub fn apps_bind(mut h: daemon.Host, conn: u64, chat: str) {
+    let .Some(i) = h.mesh.apps.of_chat(chat) else { return }
+    h.mesh.apps.all[i].conn = conn
+    let said = [app_open(chat, r.n, r.name) for r in h.mesh.apps.all[i].relays]
+    for s in said { h.send_line(conn, s.clone()) }
+}
+
+/// `mcp_relay` for a chat's. False: it's none's here.
+fn app_relay(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
+    let run = daemon.text_at(c, "run")
+    let name = daemon.text_at(c, "name")
+    let .Some(i) = h.mesh.apps.all.find_index({ t => t.id == run }) else { return false }
+    if !same_text(daemon.text_at(c, "token"), h.mesh.apps.all[i].token) || !h.mesh.apps.all[i].names.any({ n => n == name }) { return false }
+    let n = h.mesh.apps.next
+    h.mesh.apps.next += 1
+    h.mesh.apps.all[i].relays.push(AppRelay { n, conn, name: name.clone() })
+    let to = h.mesh.apps.all[i].conn
+    if to != 0 { h.send_line(to, app_open(h.mesh.apps.all[i].chat, n, name)) }
+    true
+}
+
+fn app_failed(id: str) -> str { mcp_line("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":${daemon.quoted(APP_AWAY)}}}") }
+
+/// A JSON-RPC line's id as it's written ("" for none or null), and whether it's a call or a notification.
+fn rpc_of(line: str) -> (str, bool) {
+    if !daemon.is_json(line) { return ("", false) }
+    let c = daemon.cursor(line)
+    if !daemon.is_object(c) { return ("", false) }
+    let id = if daemon.field(c, "id") is .Some(x) { let raw = daemon.raw_of(x); if raw == "null" { "" } else { raw } } else { "" }
+    (id, daemon.field(c, "method") is .Some(_))
+}
+
+/// `mcp_line` from a relay (claude's side): to the app; or, the app away, a call's answered as failed at once. False: the
+/// connection's none of these relays.
+fn app_relayed(mut h: daemon.Host, conn: u64, c: std.json.Cursor) -> bool {
+    let .Some((i, r)) = h.mesh.apps.of_relay(conn) else { return false }
+    let .Some(line) = daemon.opt_text(c, "line") else { return true }
+    let (id, method) = rpc_of(line)
+    let calls = method && id != ""
+    let to = h.mesh.apps.all[i].conn
+    if to == 0 { if calls { h.send_line(conn, app_failed(id)) }; return true }
+    if calls { if !h.mesh.apps.all[i].relays[r].asked.any({ x => x == id }) { h.mesh.apps.all[i].relays[r].asked.push(id.clone()) } }
+    h.send_line(to, "{\"op\":\"mcp\",\"conn\":${h.mesh.apps.all[i].relays[r].n},\"line\":${daemon.quoted(line)}}")
+    true
+}
+
+/// From the app: mcp {conn, line} (an answer, or a call of its own) or mcp_close {conn}. A late answer, to a call answered
+/// as failed while it was away, is told back to it (mcp_late) and not given to claude. False: it's about none of these.
+fn app_told(mut h: daemon.Host, app: u64, m: daemon.Message) -> bool {
+    let c = m.at()
+    let n = relay_number(c)
+    let .Some((i, r)) = h.mesh.apps.of_app(app, n) else { return false }
+    let relay = h.mesh.apps.all[i].relays[r].conn
+    if m.op == "mcp_close" {
+        let _ = h.mesh.apps.all[i].relays.try_remove(r)
+        relay_shut(mut h, relay)
+        return true
+    }
+    let .Some(line) = daemon.opt_text(c, "line") else { return true }
+    let (id, method) = rpc_of(line)
+    if id != "" && !method {
+        let .Some(at) = h.mesh.apps.all[i].relays[r].asked.find_index({ x => x == id }) else {
+            h.send_line(app, "{\"op\":\"mcp_late\",\"conn\":$n,\"line\":${daemon.quoted(line)}}")
+            return true
+        }
+        let _ = h.mesh.apps.all[i].relays[r].asked.try_remove(at)
+    }
+    h.send_line(relay, mcp_line(line))
+    true
+}
+
+/// A connection gone: a relay's (its app told), or an app's (what it was asked answered as failed).
+fn apps_gone(mut h: daemon.Host, conn: u64) {
+    if h.mesh.apps.of_relay(conn) is .Some((i, r)) {
+        let n = h.mesh.apps.all[i].relays[r].n
+        let _ = h.mesh.apps.all[i].relays.try_remove(r)
+        let to = h.mesh.apps.all[i].conn
+        if to != 0 { h.send_line(to, "{\"op\":\"mcp_close\",\"conn\":$n}") }
+    }
+    for i in 0..h.mesh.apps.all.len() {
+        if h.mesh.apps.all[i].conn != conn { continue }
+        h.mesh.apps.all[i].conn = 0
+        for r in 0..h.mesh.apps.all[i].relays.len() {
+            let relay = h.mesh.apps.all[i].relays[r].conn
+            for id in move std.mem.take(mut h.mesh.apps.all[i].relays[r].asked) { h.send_line(relay, app_failed(id)) }
+        }
+    }
+}
+
+/// A chat gone (deleted): its relays let go of, its claude's tools with them.
+pub fn apps_end(mut h: daemon.Host, chat: str) {
+    let .Some(i) = h.mesh.apps.of_chat(chat) else { return }
+    let .Some(t) = h.mesh.apps.all.try_remove(i) else { return }
+    for r in t.relays {
+        if t.conn != 0 { h.send_line(t.conn, "{\"op\":\"mcp_close\",\"conn\":${r.n}}") }
+        relay_shut(mut h, r.conn)
+    }
+}

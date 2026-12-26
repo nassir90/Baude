@@ -1,0 +1,82 @@
+/// What's found is kept in the repository's glossary, one SQLite file in its main checkout's .baude: its host reads that for the phone, and
+/// today's Baude and ours read each other's. Rust's `signal/glossary.rs`. It's written by the system's own sqlite3; where there's none, not.
+namespace client.signal
+
+/// Finds the glossary's place (the main checkout's, by the worktree and the package the folder's in) and gives it what's on its input.
+const KEEPS: str = r##"command -v sqlite3 >/dev/null || exit 0
+here=$(pwd -P) checkout= scope=; main=$here
+top=$(git rev-parse --show-toplevel 2>/dev/null) && [ -n "$top" ] && {
+  top=$(cd "$top" && pwd -P); main=$top
+  common=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
+  case $common in */.git) main=${common%/.git} ;; esac
+  [ "$main" = "$top" ] || checkout=$top
+  d=$here
+  while [ "$d" != "$top" ] && [ "${d#"$top"/}" != "$d" ]; do
+    for m in pyproject.toml setup.py setup.cfg package.json tsconfig.json; do [ -e "$d/$m" ] && { scope=${d#"$top"/}; break 2; }; done
+    d=$(dirname "$d")
+  done
+}
+at=$main/.baude; mkdir -p "$at" || exit 0
+[ -e "$at/.gitignore" ] || printf '%s\n' "# Baude Signal's glossary (see Baude's README)" '*' > "$at/.gitignore"
+q() { printf %s "$1" | sed "s/'/''/g"; }
+v=$(sqlite3 -batch -init /dev/null "$at/signal.db" 'PRAGMA user_version' 2>/dev/null)
+{
+  echo '.timeout 5000'
+  [ "${v:-0}" -ge 2 ] || cat <<'SCHEMA'
+CREATE TABLE IF NOT EXISTS entity (id INTEGER PRIMARY KEY, checkout TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', kind TEXT, canonical TEXT, status TEXT, reason TEXT, attempts INTEGER DEFAULT 0, gave_up_at REAL, fingerprint TEXT, data TEXT, updated_at REAL, UNIQUE (checkout, scope, kind, canonical));
+CREATE TABLE IF NOT EXISTS alias (checkout TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', surface TEXT, entity_id INTEGER, PRIMARY KEY (checkout, scope, surface));
+CREATE TABLE IF NOT EXISTS location (id INTEGER PRIMARY KEY, entity_id INTEGER, role TEXT, path TEXT, line INTEGER, snippet TEXT, snippet_start INTEGER, blob TEXT, state TEXT, commit_sha TEXT, branch TEXT, resolver TEXT, note TEXT, resolved_at REAL, rev TEXT);
+CREATE INDEX IF NOT EXISTS location_entity ON location (entity_id);
+CREATE TABLE IF NOT EXISTS mention (entity_id INTEGER, session TEXT, message TEXT, surface TEXT, head TEXT, dirty INTEGER, written_at REAL, seen_at REAL, PRIMARY KEY (entity_id, session, message, surface));
+CREATE TABLE IF NOT EXISTS decision (checkout TEXT NOT NULL DEFAULT '', scope TEXT NOT NULL DEFAULT '', message TEXT, surface TEXT, verdict TEXT, kind TEXT, path TEXT, line INTEGER, role TEXT, note TEXT, why TEXT, by TEXT, at REAL, PRIMARY KEY (checkout, scope, message, surface));
+PRAGMA user_version = 2;
+SCHEMA
+  printf "CREATE TEMP TABLE here AS SELECT '%s' AS checkout, '%s' AS scope, CAST(strftime('%%s','now') AS REAL) AS now;\n" "$(q "$checkout")" "$(q "$scope")"
+  cat
+} | sqlite3 -batch -init /dev/null "$at/signal.db" >/dev/null 2>&1
+"##
+
+/// A text as SQL has it, on one line whatever's in it.
+fn sql(t: str) -> str { "'${t.replace("\u{0}", "").replace("\r", " ").replace("\n", " ").replace("'", "''")}'" }
+fn sql_or_null(t: str) -> str { if t == "" { "NULL" } else { sql(t) } }
+
+fn Status.word(s: Status) -> str { match s { .Pending => "pending", .Resolved => "resolved", .Ambiguous => "ambiguous", .NotFound => "not_found", .Stale => "stale" } }
+
+/// One name of a chat's reply (`message`: which) as it's put in the glossary.
+fn Ref.kept(r: Ref, chat: str, message: str) -> str {
+    let missed = r.status == .NotFound
+    let whose = "kind = ${sql(r.kind)} AND canonical = ${sql(r.canonical)}"
+    let out = "BEGIN IMMEDIATE;\nINSERT INTO entity (checkout, scope, kind, canonical, status, reason, data, attempts, gave_up_at, updated_at) SELECT checkout, scope, ${sql(r.kind)}, ${sql(r.canonical)}, ${sql(r.status.word())}, ${sql(r.reason)}, ${sql(r.data)}, ${if missed { "1, now" } else { "0, NULL" }}, now FROM here WHERE true ON CONFLICT (checkout, scope, kind, canonical) DO UPDATE SET status = excluded.status, reason = excluded.reason, data = excluded.data, attempts = entity.attempts + excluded.attempts, gave_up_at = COALESCE(excluded.gave_up_at, entity.gave_up_at), updated_at = excluded.updated_at;\n"
+    out.push("CREATE TEMP TABLE it AS SELECT e.id FROM entity e, here h WHERE e.checkout = h.checkout AND e.scope = h.scope AND e.${whose.replace(" AND canonical", " AND e.canonical")};\nDELETE FROM location WHERE entity_id IN (SELECT id FROM it);\n")
+    for l in r.locations {
+        let line = if l.line > 0 { "${l.line}" } else { "NULL" }
+        out.push("INSERT INTO location (entity_id, role, path, line, snippet, snippet_start, state, commit_sha, branch, note, resolved_at, rev) SELECT id, ${sql(l.role)}, ${sql(l.path)}, ${line}, ${sql_or_null(l.said)}, ${if l.said == "" { "NULL" } else { line }}, ${sql_or_null(l.state)}, ${sql_or_null(l.sha)}, ${sql_or_null(l.branch)}, ${sql_or_null(l.note)}, now, ${sql_or_null(l.rev)} FROM it, here;\n")
+    }
+    out.push("INSERT OR REPLACE INTO alias (checkout, scope, surface, entity_id) SELECT checkout, scope, ${sql(r.surface)}, id FROM here, it;\n")
+    out.push("INSERT OR IGNORE INTO mention SELECT id, ${sql(chat)}, ${sql(message)}, ${sql(r.surface)}, '', 0, NULL, now FROM it, here;\nDROP TABLE it;\nCOMMIT;\n")
+    out
+}
+
+/// Which reply, by its words.
+fn mark_of(text: str) -> str {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len { h = std.u64.wrapping_mul(h ^ text.byte(i).to_u64(), 0x100_0000_01b3) }
+    "${h}"
+}
+
+/// What's to be put in the glossary: a script, and what it reads. The replies of chats Signal is on for, each once all its names are looked up.
+pub fn Signal.to_keep(mut g: Signal) -> Option<(str, str)> {
+    if !g.runs { return .None }
+    let out = ""
+    for i in 0..g.said.len() {
+        if g.said[i].kept || !g.said[i].on || !g.said[i].looked { continue }
+        let refs: Vec<Ref> = []
+        let waits = false
+        for n in g.said[i].names { if g.refs.lookup(n) is .Some(r) { if r.status == .Pending { waits = true } else { refs.push(r.clone()) } } }
+        if waits { continue }
+        g.said[i].kept = true
+        let message = mark_of(g.said[i].text)
+        for r in refs { out.push(r.kept(g.said[i].chat, message)) }
+    }
+    if out == "" { .None } else { .Some(("cd ${shell_word(g.cwd)} || exit 0\n${KEEPS}", out)) }
+}

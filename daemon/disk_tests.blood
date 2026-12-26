@@ -1,0 +1,88 @@
+/// What's written goes in order, the newest of a path's is enough, and a reply waits for its own.
+namespace disk_tests
+
+fn whole(path: str, text: str) -> daemon.Put { .Whole { path: path.clone(), bytes: std.bytes.of_str(text).view_of().to_vec(), mode: 0 } }
+fn said(p: daemon.Put) -> str {
+    match p {
+        .Whole { path, bytes, .. } => "${path}=${std.text.from_utf8_lossy(bytes.view_of())}"
+        .Line { path, line, .. } => "${path}+${line}"
+        .Gone { path, .. } => "${path} gone"
+        _ => "?"
+    }
+}
+fn all_said(ps: Vec<daemon.Put>) -> str { std.text.join([said(p) for p in ps], " ") }
+
+test "the newest of several waiting for one path is enough, but not across something else" {
+    let d = daemon.Disk {}
+    let _ = d.push(whole("a", "1"), .None)
+    let _ = d.push(whole("b", "1"), .None)
+    let _ = d.push(whole("a", "2"), .None)
+    let _ = d.push(.Gone { path: "a", after: "" }, .None)
+    let _ = d.push(whole("a", "3"), .None)
+    assert all_said(d.next()) == "a=2 b=1 a gone a=3"
+    assert d.asked == 5
+}
+
+test "what's being written isn't replaced, and what comes meanwhile waits its turn" {
+    let d = daemon.Disk {}
+    let _ = d.push(whole("a", "1"), .None)
+    assert all_said(d.next()) == "a=1"
+    let _ = d.push(whole("a", "2"), .None)
+    assert all_said(d.next()) == ""
+    assert d.done() == 0
+    let _ = d.wrote([])
+    assert d.done() == 1
+    assert all_said(d.next()) == "a=2"
+    let _ = d.wrote([])
+    assert d.done() == 2
+}
+
+test "a reply waits for what its own turn wrote, and one that wrote nothing doesn't" {
+    let d = daemon.Disk {}
+    let _ = d.push(whole("a", "1"), .None)
+    d.begin()
+    assert d.waits(0) is .None
+    let _ = d.push(whole("b", "1"), .None)
+    let .Some(w) = d.waits(0) else { assert false; return }
+    assert !d.ready(w)
+    let _ = d.next()
+    let _ = d.wrote([])
+    assert d.ready(w)
+    assert d.refused(w) is .None
+}
+
+test "a write that mattered and failed is answered with its refusal, to its own reply only" {
+    let d = daemon.Disk {}
+    d.begin()
+    let _ = d.push(whole("a", "1"), .Some("no a"))
+    let .Some(first) = d.waits(0) else { assert false; return }
+    d.begin()
+    let n = d.push(whole("b", "1"), .Some("no b"))
+    let .Some(second) = d.waits(0) else { assert false; return }
+    let _ = d.next()
+    assert d.wrote([(1, "full")]) == [n]
+    assert d.refused(first) is .None
+    assert (d.refused(second) ?? "") == "no b"
+}
+
+test "one replaced while it waited fails with the one that took its place" {
+    let d = daemon.Disk {}
+    let one = d.push(whole("a", "1"), .Some("no"))
+    let two = d.push(whole("a", "2"), .Some("no"))
+    let _ = d.next()
+    assert d.wrote([(0, "full")]) == [one, two]
+}
+
+fn short(path: str, text: str, line: bool) -> daemon.Short { daemon.Short { path: path.clone(), bytes: std.bytes.of_str(text).view_of().to_vec(), line } }
+
+test "what a full disk had no room for waits, a file as it's to be last, a line behind those before it, and goes with its folder" {
+    let w = daemon.Written {}
+    w.no_room(short("d/a", "1", false))
+    w.no_room(short("d/b", "x", true))
+    w.no_room(short("d/a", "2", false))
+    w.no_room(short("d/b", "y", true))
+    assert std.text.join([std.text.from_utf8_lossy(s.bytes.view_of()) for s in w.short], " ") == "x 2 y"
+    assert w.bad.len() == 2
+    w.whole_is_there("d/a")
+    assert w.short.len() == 2 && !w.bad.any(|b| b == "d/a")
+}

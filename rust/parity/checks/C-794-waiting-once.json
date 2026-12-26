@@ -1,7 +1,0 @@
-{
- "id": "C-794-waiting-once",
- "rows": [],
- "feature": "On the phone, a message that waits for its chat's subscription is shown once",
- "check": "Given a chat between turns, open on the phone, whose subscription is used up (or disabled); when a message is sent in it; then it's shown once, greyed as a queued message is, whichever comes first of the host's queue and its answer, and also if the link to the host drops between the two; tapping it shows delete, send now and edit, and edit puts its words and files back in the box. When the subscription is back, the host sends it, and it's shown once, as sent.",
- "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*WaitingOnceTest'"
-}

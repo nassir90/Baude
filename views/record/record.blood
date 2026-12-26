@@ -1,0 +1,1003 @@
+/// Record's notebooks: which is open, its pages in tabs, and what's done to them. They're `record.Store` (apps/record), written down a
+/// moment after each change; what a page looks like and how it's written in is Memory's `Sheet`.
+namespace views.record
+
+pub enum Msg {
+    None
+    On(views.memory.SheetEv)
+    /// A row of the page's own menu.
+    Text(views.memory.TextDo)
+    Title(ui.InputEvent)
+    Blink(u64)
+    /// A page of the open notebook, and a notebook, shown.
+    Open(str)
+    /// A page Meta took away, as it was.
+    Gone(str)
+    Book(str)
+    /// A page of that notebook, which is opened first.
+    OpenIn(str, str)
+    /// What's picked on the page, quoted to Meta; let go of.
+    Quote
+    DropQuote
+    /// The notebooks of that host, shown; read again.
+    Host(str)
+    Again
+    /// That row of the list under the caret, put in.
+    Take(u64)
+    /// An @name the pointer has rested on, and where; its card gone; the pointer on the card or off it; what it names opened.
+    Card(str, f32, f32)
+    Uncard
+    OnCard(bool)
+    Named(str)
+    /// That name in the notes, to be written about.
+    ToNotes(str)
+    /// A Bot's memory, shown.
+    Bot(str)
+    /// The drawer folded or not, and which of its lists.
+    Fold
+    Tab(str)
+    /// What's asked first: `ask`'s names.
+    Ask(str, str)
+    NewBook
+    /// The asked name typed, and the answer.
+    Name(ui.InputEvent)
+    Answer(bool)
+    Full
+    /// Open a Chat…, its search, and a chat of it.
+    Chats
+    Find(ui.InputEvent)
+    Chat(str)
+    /// Find on a page: typed in, on to the next or back to the one before, away.
+    Look(ui.InputEvent)
+    Step(bool)
+    Unlook
+    /// A tab's link on the clipboard, 0 for the one shown; its chat asked a name.
+    Link(u32)
+    RenameChat(u32)
+    /// All the notebooks or the open one put in a zip.
+    Export(bool)
+    /// Export's box pressed; the backup's switch.
+    Extras
+    BackupAll
+    Begun
+    /// What's typed in another machine's notebooks, to it.
+    Send
+    Review(Unsent)
+    Discard(Unsent)
+    /// The host shown: used again, or not.
+    Active(bool)
+    /// Meta's changes of this turn, kept or taken back; to the next it proposes, or the one before; one of those accepted or not.
+    KeepTurn
+    UndoTurn
+    StepEdit(bool)
+    Decide(str, bool)
+    Shut
+    Save
+    /// The notebooks into the zip that's kept beside them.
+    Zip
+    /// What's picked in the chat shown: on the Bookmarks page, or copied as a link to it.
+    Bookmark
+    Cite
+    /// Check Spelling, the other way.
+    Spelling
+    Tick
+    /// The chats read are looked through for what nothing explains.
+    Nouns
+}
+
+/// What the app keeps once.
+pub struct State {
+    pub store: record.Store = record.Store {}
+    /// What isn't here to check spelling and grammar with (`lacking`): "" for nothing.
+    pub lacks: str = ""
+    /// Ours, while another machine's are shown.
+    home: Option<record.Store> = .None
+    /// Other machines' notebooks: what each has, and what's changed here. Those shown are in `store` meanwhile.
+    hosted: Vec<record.Hosted> = []
+    /// What was reviewed last of what one of them refused, as it was: it may be discarded now.
+    reviewed: Option<Unsent> = .None
+    /// Another host's changes to ours, by the number they came with: each is answered once they're on the disk.
+    takes: Vec<u64> = []
+    taking: Vec<u64> = []
+    /// What's red in the chats shown, and what knows words, once it's made.
+    reds: Vec<Reds> = []
+    tagger: Vec<record.Tagger> = []
+    /// The notebooks were read, so they may be written.
+    pub ready: bool = false
+    /// Why they can't be read or saved, "" when they are.
+    pub trouble: str = ""
+    folder: str = ""
+    /// The other Record's folder, when these began as a copy of what's there.
+    pub copy_of: str = ""
+    changed: bool = false
+    saving: bool = false
+    /// A notebook's tabs are being put back: what's there meanwhile isn't what was left.
+    laying: bool = false
+    /// Goes up as pages change by something else than typing in them.
+    turn: u64 = 0
+    /// The page the caret goes to the end of once its text is there, "" for none.
+    end_of: str = ""
+    /// A page whose title is being typed over, and what's typed.
+    live: Option<(str, str)> = .None
+    /// How much room a page last had: what a new tab's page is laid in until it's been measured, so it has the keys from its first frame.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// The name asked for.
+    asked: kit.Edit = kit.Edit {}
+    /// What's typed in Open a Chat….
+    finder: Finder = Finder {}
+    /// How big the open notebook's export would be, and all of theirs.
+    /// What this app was made of: "COMMIT SECONDS COUNT", "" where it doesn't know.
+    build: str = ""
+    /// Where the program is.
+    program: str = ""
+    /// A notebook asked for that its machine hasn't listed yet, by name or id.
+    wanted: str = ""
+    /// And its machine, by name, while that isn't known here.
+    wanted_on: str = ""
+    weights: (Weight, Weight) = no_weights()
+    gathers: Vec<Gather> = []
+    gathered: u64 = 0
+    /// Export's box, and which was asked for.
+    with_extras: bool = false
+    exports_all: bool = false
+    /// Meta's work here.
+    pub meta: Helper = Helper {}
+    /// Where pages were read and written in before a restart, till each is shown again.
+    left: Vec<Stood> = []
+}
+
+/// A page of a notebook, how far down it was, and where its caret stood.
+struct Stood { book: str, page: str, scroll: f32, caret: u64 }
+
+fn no_weights() -> (Weight, Weight) { (Weight {}, Weight {}) }
+
+/// What one place it's drawn in keeps.
+pub struct Seat {
+    pub sheet: views.memory.Sheet = views.memory.Sheet {}
+    title: kit.Edit = kit.Edit {}
+    /// The page the title's is of, and goes up as its text was written in another place.
+    of: str = ""
+    turn: u64 = 0
+    finds: Finds = Finds {}
+    names: Option<views.memory.Names> = .None
+    card: Option<NameCard> = .None
+    /// The name the pointer's on in the chat read here, or in Meta's replies.
+    over: str = ""
+    /// What was last selected in the chat read here.
+    picked: Option<(kit.page.At, kit.page.At)> = .None
+    /// The changes that wait on the page, by id, in the order its sheet has them.
+    edits: Vec<str> = []
+    clock: u64 = 0
+    /// Something else was pressed and has the keys: its line stays as it is till that's let go (`let_go`).
+    pressed_off: bool = false
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+const TITLE: f32 = 21.0
+/// Over the title, its line, and how far under the page's top its text begins.
+const TITLE_TOP: f32 = 12.0
+const TITLE_LINE: f32 = 28.0
+const UNDER: f32 = 36.0
+const TITLE_RULES: kit.Rules = kit.Rules { lines: false, enter: .Sends, tab: .Leaves, leaves: true }
+const SAVE_MS: u64 = 250
+/// What changed is in the zip within this.
+const ZIP_MS: u64 = 600000
+
+pub fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Record(move m)) }
+
+// ---- the notebooks, and the disk
+
+/// Asks for the notebooks: the first thing Record does.
+pub fn open(mut s: views.Model) { s.app.call(.Record, "open", .Notes, "{\"do\":\"open\"}") }
+
+/// Something of them changed: to be written down.
+fn changed(mut s: views.Model) {
+    pages_differ(mut s)
+    show_clashes(mut s)
+    // (what's the window's, and not a notebook's, is ours whoever's are shown)
+    if std.mem.take(mut s.areas.record.home) is .Some(ours) {
+        let h = ours.clone()
+        let now = s.areas.record.store
+        h.chats = now.chats.clone(); h.books_folded = now.books_folded; h.books_tab = now.books_tab.clone(); h.full_width = now.full_width
+        s.areas.record.home = .Some(move h)
+    }
+    s.areas.record.changed = true
+    s.touch(.Record)
+    if s.areas.record.home is .Some(_) && !s.is_later("record.send") { s.later(views.At {}, SAVE_MS, .Record(.Send), "record.send") }
+    if !s.is_later("record.save") && !s.areas.record.saving { s.later(views.At {}, SAVE_MS, .Record(.Save), "record.save") }
+}
+
+/// Writes them down now. One at a time, so what's written last is what's newest; `last`: the app ends, this is the last chance.
+pub fn save(mut s: views.Model, last: bool) {
+    if !s.areas.record.ready || !s.areas.record.changed || (s.areas.record.saving && !last) { return }
+    s.areas.record.changed = false
+    s.areas.record.saving = true
+    s.areas.record.taking.append_move(std.mem.take(mut s.areas.record.takes))
+    let unsent = unsent_now(mut s)
+    if std.mem.take(mut s.areas.record.home) is .Some(ours) { let h = ours.clone(); h.unsent = unsent.clone(); s.areas.record.home = .Some(move h) } else { s.areas.record.store.unsent = unsent }
+    // (another machine's aren't ours to keep)
+    let out = if s.areas.record.home is .Some(ours) { to_save(ours) } else { to_save(s.areas.record.store) }
+    s.app.call(.Record, "saved", .Notes, out)
+}
+
+fn to_save(b: record.Store) -> str {
+    let out = "{\"do\":\"save\",\"text\":${client.quoted(b.written())},\"pages\":["
+    let first = true
+    for p in record.places(b.notebooks) {
+        let .Some(i) = b.book(p.book) else { continue }
+        out.push("${if first { "" } else { "," }}[${client.quoted(p.path)},${client.quoted(b.notebooks[i].text(p.page))}]")
+        first = false
+    }
+    out.push("]}")
+    out
+}
+
+fn saved(mut s: views.Model, error: str) {
+    s.areas.record.saving = false
+    for n in std.mem.take(mut s.areas.record.taking) { took(mut s, n, error == "") }
+    if error != "" {
+        // (what's not on the disk is still to be written)
+        s.areas.record.changed = true
+        if s.areas.record.trouble != error { s.toast(views.At {}, "Couldn't save: ${error}", "", .None, 6000, "record.save") }
+        s.areas.record.trouble = error.clone()
+        s.later(views.At {}, 3000, .Record(.Save), "record.save")
+        s.touch(.Record)
+        return
+    }
+    if s.areas.record.trouble != "" { s.areas.record.trouble = ""; s.touch(.Record) }
+    if s.areas.record.changed { s.later(views.At {}, SAVE_MS, .Record(.Save), "record.save") }
+    if !s.is_later("record.zip") { s.later(views.At {}, ZIP_MS, .Record(.Zip), "record.zip") }
+}
+
+/// They're read: the notebook that was open is, with its tabs.
+fn came(mut s: views.Model, r: client.Reply) {
+    s.touch(.Record)
+    if r.error != "" { s.areas.record.trouble = r.error.clone(); return }
+    let c = std.json.Cursor.new(r.body)
+    if client.node_at(c, "running") is .Some(_) { return }
+    s.areas.record.folder = client.text_at(c, "folder")
+    s.areas.record.build = client.text_at(c, "build").trim().replace("\n", " ")
+    s.areas.record.copy_of = client.text_at(c, "copy")
+    s.areas.record.program = client.text_at(c, "program")  // (untyped: from before the rule)
+    let read = if client.flag_at(c, "broken") { Option<record.Store>.None } else { record.Store.read(client.text_at(c, "text")) }
+    if read is .None { s.app.call(.Record, "aside", .Notes, "{\"do\":\"aside\"}"); return }
+    s.areas.record.store = read ?? record.Store {}
+    s.areas.record.hosted = record.hosted_read(s.areas.record.store.unsent)
+    start(mut s)
+    asked_for(mut s, client.text_at(c, "ask"))  // (untyped: from before the rule)
+}
+
+/// What this Record was started to show, or another start handed to it: {chat?, host?, notebook?}.
+fn asked_for(mut s: views.Model, body: str) {
+    let c = std.json.Cursor.new(body)
+    let (want, host, chat) = (client.text_at(c, "notebook"), client.text_at(c, "host"), client.text_at(c, "chat"))  // (untyped: from before the rule)
+    if want.starts_with("bot:") && want != "bot:shared" { show_bot(mut s, views.At {}, host, want[4..want.len].clone()); return }
+    if want != "" {
+        let key = if host == "" || host == client.HERE { client.HERE.clone() } else { "" }
+        for h in s.app.hosts { if host != "" && (h.key == host || client.host_label(h).lower() == host.lower()) { key = h.key.clone() } }
+        s.areas.record.wanted_on = if key == "" { host.clone() } else { "" }
+        for h in s.app.hosts { if host != "" && client.host_label(h) == host { key = h.key.clone() } }
+        s.areas.record.wanted = want.clone()
+        if key != "" { pick_host(mut s, views.At {}, key); show_wanted(mut s) }
+    }
+    if chat != "" { read_chat(mut s, views.At {}, if want != "" { "" } else { host }, chat) }
+}
+
+/// The notebook asked for, if it's among those there now.
+fn show_wanted(mut s: views.Model) {
+    let want = s.areas.record.wanted.clone()
+    if want == "" { return }
+    for n in s.areas.record.store.notebooks.clone() { if n.id == want || n.full_name() == want { s.areas.record.wanted = ""; show_book(mut s, views.At {}, n.id); return } }
+    // (ours are all here: there's none of that name)
+    if !away(s) { s.areas.record.wanted = "" }
+}
+
+/// Which Record it is, for a note about it.
+pub fn made(s: views.Model) -> (str, str) { (s.areas.record.program.clone(), s.areas.record.build.clone()) }
+
+fn start(mut s: views.Model) {
+    s.areas.record.ready = true
+    meddle(mut s)
+    let id = s.areas.record.store.open.clone()
+    if s.areas.record.store.book(id) is .None { id = if s.areas.record.store.notebooks.len() > 0 { s.areas.record.store.notebooks[0].id.clone() } else { "" } }
+    s.areas.record.store.open = ""
+    let (chats, w) = (s.areas.record.store.chats.clone(), s.window(views.At {}))
+    show_book(mut s, views.At {}, id)
+    chats_back(mut s, w, chats)
+    tabs_are(mut s, w)
+    // (once the window's there and its clock goes)
+    s.later(views.At {}, 300, .Record(.Begun), "record.begun")
+    let host = s.areas.record.store.host.clone()
+    if host != "here" && host != client.HERE { s.areas.record.store.host = "here"; pick_host(mut s, views.At {}, host) }
+}
+
+fn here(s: views.Model) -> Option<u64> { s.areas.record.store.book(s.areas.record.store.open) }
+
+/// The open notebook's name, for the header and the window.
+pub fn name(s: views.Model) -> str { if here(s) is .Some(i) { s.areas.record.store.notebooks[i].full_name() } else { "Record" } }
+
+/// A notebook opened, the tabs it had with it. The one left goes if nothing was ever done with it.
+fn show_book(mut s: views.Model, at: views.At, id: str) {
+    let was = s.areas.record.store.open.clone()
+    if was == id { return }
+    if s.areas.record.store.book(was) is .Some(i) { if s.areas.record.store.notebooks[i].is_blank() { let _ = s.areas.record.store.notebooks.try_remove(i) } }
+    s.areas.record.laying = true
+    s.areas.record.live = .None
+    if s.areas.record.meta.quote is .Some(q) { if q.book != "" && q.book != id { drop_quote(mut s) } }
+    let w = s.window(at)
+    for p in s.windows[w].panes.clone() { if p.page.area is .Record && p.page.what == "page" && p.tab { let _ = s.close(views.At { window: at.window, pane: p.n }) } }
+    s.areas.record.store.open = id.clone()
+    if shown_host(s) is .Some(h) { s.areas.record.hosted[h].looked_at(id) }
+    s.areas.record.turn += 1
+    let front: u32 = 0
+    if here(s) is .Some(i) {
+        let n = s.areas.record.store.notebooks[i].clone()
+        let shown = if n.has(n.page) { n.page.clone() } else { record.HOME.clone() }
+        let tabs: Vec<str> = []
+        for p in n.open { if n.has(p) && !tabs.contains(p) { tabs.push(p.clone()) } }
+        if !tabs.contains(shown) { tabs.push(shown.clone()) }
+        for p in tabs { let k = s.new_pane(w, page_of(id, p), true); if p == shown { front = k } }
+    }
+    s.areas.record.laying = false
+    if front != 0 { s.bring(at, front) } else if s.windows[w].front == 0 { s.keys_to_page(at.window) }
+    tabs_are(mut s, w)
+    changed(mut s)
+}
+
+/// A page Meta took away, as it was, till that's kept or undone.
+fn gone_page(book: str, page: str) -> views.Page { views.Page { area: .Record, what: "gone", host: book.clone(), id: page.clone() } }
+
+fn page_of(book: str, page: str) -> views.Page { views.Page { area: .Record, what: "page", host: book.clone(), id: page.clone() } }
+
+/// Back and Forward go to it: a page taken away since isn't there, and another notebook's isn't in this one's tabs.
+pub fn stands(s: views.Model, p: views.Page) -> bool {
+    if p.what != "page" { return p.what != "gone" }
+    let .Some(i) = here(s) else { return false }
+    s.areas.record.store.notebooks[i].id == p.host && s.areas.record.store.notebooks[i].has(p.id)
+}
+
+/// A page shown, in a tab of its own; made if it isn't there.
+fn open_page(mut s: views.Model, at: views.At, name: str) {
+    let .Some(i) = here(s) else { return }
+    let page = record.resolve(name, s.areas.record.store.notebooks[i].pages)
+    if !s.areas.record.store.notebooks[i].has(page) { s.areas.record.store.notebooks[i].write(page, ""); s.areas.record.turn += 1 }
+    s.show(at, page_of(s.areas.record.store.open, page))
+    changed(mut s)
+}
+
+/// What Record's ⌘K lists: every chat, and every notebook, the open one first, after its pages.
+pub fn things(s: views.Model, at: views.At, host: str) -> views.palette.Things {
+    let t = views.palette.Things {}
+    t.add_chats(s, at)
+    let first = here(s)
+    if first is .Some(i) { add_notes(mut t, at, s.areas.record.store.notebooks[i], true, host) }
+    for i in 0..s.areas.record.store.notebooks.len() { if first != .Some(i) { add_notes(mut t, at, s.areas.record.store.notebooks[i], false, host) } }
+    t.add_folder(s, at, client.HERE, folder_read(s))
+    t
+}
+
+/// The open notebook's pages go by their names, another's by its notebook's too. They're as near as the chats of `host`: a page called
+/// what's typed isn't under every chat that has its letters somewhere.
+fn add_notes(mut t: views.palette.Things, at: views.At, n: record.Notebook, own: bool, host: str) {
+    let name = n.full_name()
+    for home in [true, false] {
+        for p in n.pages {
+            if (p.name == record.HOME) != home { continue }
+            t.add(client.Name.plain(if own { p.name.clone() } else { "${name}/${p.name}" }, "page", "page", host, name, n.id), msg(at, .OpenIn(n.id.clone(), p.name.clone())))
+        }
+    }
+    let many = n.pages.len()
+    t.add(client.Name.plain(name, "notebook", "notebook", host, if many == 1 { words.linked_media.one_page() } else { words.linked_media.pages("${many}") }, n.id), msg(at, .Book(n.id.clone())))
+}
+
+/// The window's tabs are other ones, or in another order: the notebook keeps them.
+pub fn tabs_are(mut s: views.Model, w: u64) {
+    if s.areas.record.laying { return }
+    if chats_are(mut s, w) { changed(mut s) }
+    let .Some(i) = here(s) else { return }
+    let open: Vec<str> = []
+    for p in s.windows[w].panes { if p.tab && p.page.area is .Record && p.page.what == "page" { open.push(p.page.id.clone()) } }
+    let front = s.windows[w].page_at(s.windows[w].front)
+    let shown = if s.windows[w].front != 0 && front.area is .Record && front.what == "page" { front.id.clone() } else { s.areas.record.store.notebooks[i].page.clone() }
+    if open == s.areas.record.store.notebooks[i].open && shown == s.areas.record.store.notebooks[i].page { return }
+    s.areas.record.store.notebooks[i].open = open.clone()
+    s.areas.record.store.notebooks[i].page = move shown
+    if s.areas.record.store.notebooks[i].sweep(open) { s.areas.record.turn += 1 }
+    changed(mut s)
+}
+
+/// Another notebook, asked its name. One made before that nothing was done with is that one.
+pub fn new_book(mut s: views.Model, at: views.At) {
+    if !s.areas.record.ready { return }
+    s.areas.record.store.books_tab = "notebooks"
+    let id = ""
+    for n in s.areas.record.store.notebooks { if id == "" && n.is_blank() { id = n.id.clone() } }
+    if id == "" {
+        id = s.app.uuid().replace("-", "")[0..12].clone()
+        let name = s.areas.record.store.free_name("Untitled")
+        s.areas.record.store.add(id, name, s.now().to_f64() / 1000.0)
+    }
+    show_book(mut s, at, id)
+    changed(mut s)
+    ask(mut s, at, "new_book", "")
+}
+
+// ---- what's asked first
+
+/// The question named `what`, about `id`.
+fn ask(mut s: views.Model, at: views.At, what: str, id: str) {
+    let named = match what { "new_page" => Option.Some(""), "new_book" | "rename_book" => Option.Some(name(s)), "rename_chat" => Option.Some(chat_kept(s, id).title), _ => Option<str>.None }
+    if named is .Some(t) {
+        s.areas.record.asked = views.parts.field(s.look, t)
+        s.areas.record.asked.select_all()
+    }
+    let place = views.At { window: at.window }
+    s.open(place, views.Over { area: .Record, kind: .Dialog, what: what.clone(), id: id.clone(), w: ASK_W })
+    if named is .Some(_) { s.focus(at.window, views.place_over(s.windows[s.window(place)].over[s.windows[s.window(place)].over.len() - 1]).child("ask").child("name").child("text")) }
+}
+
+fn answer(mut s: views.Model, at: views.At, yes: bool) {
+    let w = s.window(at)
+    let n = s.windows[w].over.len()
+    if n == 0 { return }
+    let (what, id) = (s.windows[w].over[n - 1].what.clone(), s.windows[w].over[n - 1].id.clone())
+    let _ = s.shut(at)
+    if !yes { return }
+    let typed = s.areas.record.asked.value().trim().clone()
+    match what {
+        "discard" => discarded(mut s, at)
+        "export_one" | "export_all" => { let with = s.areas.record.with_extras; export(mut s, what == "export_all", with) }
+        "new_page" => if typed != "" { open_page(mut s, at, if id == "" { typed } else { "${id}:${typed}" }) }
+        "new_book" | "rename_book" => if here(s) is .Some(i) {
+            let to = record.base_name(typed)
+            if to != "" && to != s.areas.record.store.notebooks[i].name { s.areas.record.store.notebooks[i].name = to; s.areas.record.store.notebooks[i].fresh = false; changed(mut s) }
+        }
+        "rename_chat" => if chat_at(s, id) is .Some((h, n)) {
+            let host = s.app.hosts[h].key.clone()
+            let c = s.app.hosts[h].sessions[n].id.clone()
+            if client.new_name(chat_kept(s, id).title, typed) is .Some(to) { let _ = s.app.ask(host, .Record, "rename", wire.Rename { session: c, title: .Some(to) }.write()) }
+        }
+        "delete_page" => {
+            for p in s.windows[w].panes.clone() { if p.page.same(page_of(s.areas.record.store.open, id)) { let _ = s.close(views.At { window: at.window, pane: p.n }) } }
+            if here(s) is .Some(i) { s.areas.record.store.notebooks[i].remove(id) }
+            let book = s.areas.record.store.open.clone()
+            // (what waited on it is rejected with it, and Meta's told)
+            for e in s.areas.record.store.edits.clone() { if e.book == book && e.page == id { decide(mut s, at, e.id, false) } }
+            s.areas.record.turn += 1
+            changed(mut s)
+        }
+        "delete_book" => {
+            if s.areas.record.store.book(id) is .Some(i) {
+                let _ = s.areas.record.store.notebooks.try_remove(i)
+                if away(s) { let h = held_at(mut s, whose(s)); s.areas.record.hosted[h].drop_book(id) }
+                let next = if s.areas.record.store.notebooks.len() > 0 { s.areas.record.store.notebooks[0].id.clone() } else { "" }
+                show_book(mut s, at, next)
+                changed(mut s)
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- a page
+
+/// The notebook's place in the list and the page that's shown there.
+fn page_at(s: views.Model, at: views.At) -> Option<(u64, str)> {
+    let p = s.here(at)
+    if !(p.area is .Record) || !(p.what == "page" || p.what == "gone") { return .None }
+    let .Some(i) = s.areas.record.store.book(p.host) else { return .None }
+    .Some((i, p.id))
+}
+
+/// The page there given to its sheet and its title. True: something's another than it was drawn.
+fn now(mut s: views.Model, at: views.At) -> bool {
+    let .Some((i, page)) = page_at(s, at) else { return false }
+    let k = s.seat(at)
+    let (l, page_l) = (s.look.clone(), views.memory.page_look(s))
+    if s.seats[k].record.w <= 0.0 { s.seats[k].record.w = s.areas.record.w; s.seats[k].record.h = s.areas.record.h }
+    let (w, h) = (s.seats[k].record.w, s.seats[k].record.h)
+    let own = record.short(page)
+    if s.seats[k].record.of != page {
+        s.seats[k].record.of = page.clone()
+        let focused = s.seats[k].record.title.focused
+        s.seats[k].record.title = kit.Edit.new(own, TITLE_RULES)
+        s.seats[k].record.title.focused = focused
+    }
+    s.seats[k].record.sheet.head = TITLE_TOP + std.f32.ceil(TITLE_LINE * l.text) + UNDER - TITLE_TOP - TITLE_LINE
+    let pages = s.areas.record.store.notebooks[i].pages
+    let gone = s.here(at).what == "gone"
+    let took = s.areas.record.store.notebooks[i].took(s.areas.record.meta.turn, page)
+    if gone && took is .None { return false }
+    let text = if gone && took is .Some(t) { t.clone() } else { s.areas.record.store.notebooks[i].text(page) }
+    let turn = s.areas.record.turn * 1000000 + s.seats[k].record.turn
+    let (tracked, ids) = s.areas.record.store.tracked(s.areas.record.store.notebooks[i].id, page, text)
+    // (all of it, as a change that takes it all out)
+    if gone { tracked = client.Tracked { kept: text.clone(), proposals: [client.Proposal { old: text.clone(), new: "", start: 0 }] }; ids = [] }
+    let current = ids.find_index(|x| x == s.areas.record.meta.review)
+    s.seats[k].record.edits = move ids
+    let fresh = s.seats[k].record.sheet.name == ""
+    let changed = s.seats[k].record.sheet.put(page_l, "page", tracked, turn, current, s.areas.record.ready && !gone, s.areas.record.store.full_width, ground(l), s.areas.record.turn * 100000 + s.areas.record.meta.rev, |to| there(pages, page, to), w, h)
+    if fresh && !gone && s.seats[k].record.sheet.name != "" {
+        // (as it stood before a restart)
+        let book = s.areas.record.store.notebooks[i].id.clone()
+        if s.areas.record.left.find_index(|x| x.book == book && x.page == page) is .Some(n) {
+            if s.areas.record.left.try_remove(n) is .Some(x) {
+                let to = std.num.min<u64>(x.caret, s.seats[k].record.sheet.e.text.len)
+                s.seats[k].record.sheet.e.select(to, to)
+                s.seats[k].record.sheet.e.fit(page_l)
+                s.seats[k].record.sheet.e.scroll = x.scroll
+                s.seats[k].record.sheet.e.laid.follow = false
+                changed = true
+            }
+        }
+    }
+    let spells = s.areas.record.store.spell_check
+    if s.areas.record.end_of == page && !gone {
+        s.areas.record.end_of = ""
+        let n = s.seats[k].record.sheet.e.text.len
+        s.seats[k].record.sheet.e.select(n, n)
+        s.seats[k].record.sheet.e.fit(page_l)
+        s.focus(at.window, text_id(at))
+        changed = true
+    }
+    if s.seats[k].record.sheet.e.rules.spell != spells {
+        s.seats[k].record.sheet.e.rules.spell = spells
+        if spells { s.seats[k].record.sheet.look_again() } else { s.seats[k].record.sheet.e.slips.clear() }
+        changed = true
+    }
+    views.memory.look_at_spelling(mut s, at, .Record)
+    let (_, _, wide) = s.seats[k].record.sheet.top()
+    let shape = kit.edit.Shape { width: wide, size: TITLE, line: TITLE_LINE, face: look.SANS_BOLD, pad_x: 0.0, pad_y: 0.0, ground: .Some(ground(l)) }
+    if s.seats[k].record.title.shape != shape { s.seats[k].record.title.shape = shape; s.seats[k].record.title.rules.read_only = page == record.HOME || gone; changed = true }
+    s.seats[k].record.title.fit(l)
+    if found_now(mut s, k) { changed = true }
+    changed
+}
+
+/// Whether there's anything on the page a link in `from` goes to.
+fn there(pages: Vec<record.Page>, from: str, link: str) -> bool {
+    let to = record.target(from, link, pages)
+    to == record.HOME || pages.any(|p| p.name == to && !record.blank(p.text))
+}
+
+fn wrote(mut s: views.Model, at: views.At, text: str) {
+    let .Some((i, page)) = page_at(s, at) else { return }
+    let was = s.areas.record.store.notebooks[i].text(page)
+    if was == text { return }
+    let given = s.seats[s.seat(at)].record.sheet.given.clone()
+    if given == was { s.areas.record.store.notebooks[i].write(page, text) } else { wrote_on(mut s, i, page, given, text) }
+    let text = s.areas.record.store.notebooks[i].text(page)
+    if s.areas.record.store.edits.len() > 0 { let book = s.areas.record.store.notebooks[i].id.clone(); s.areas.record.store.follow(book, page, was, text); s.areas.record.meta.rev += 1 }
+    if !record.blank(text) { s.areas.record.store.notebooks[i].fresh = false }
+    // (shown in another tile too: there it's somebody else's writing)
+    let p = s.here(at)
+    for k in 0..s.seats.len() { let o = s.seats[k].at; if o != at && o.pane != 0 && s.here(o) == p { s.seats[k].record.turn += 1 } }
+    changed(mut s)
+}
+
+/// The title's done with: the page has that name from now on, and every link to it.
+fn rename(mut s: views.Model, at: views.At) {
+    s.areas.record.live = .None
+    let .Some((i, page)) = page_at(s, at) else { return }
+    let k = s.seat(at)
+    let typed = s.seats[k].record.title.value().trim().clone()
+    let own = record.short(page)
+    if page == record.HOME || typed == "" || typed == own { s.seats[k].record.of = ""; s.touch(.Record); return }
+    let up = record.parent(page)
+    match s.areas.record.store.notebooks[i].rename(page, if up == "" { typed } else { "${up}:${typed}" }) {
+        .Err(why) => { s.toast(at, why, "", .None, 4000); s.seats[k].record.of = "" }
+        .Ok(moved) => {
+            let book = s.areas.record.store.notebooks[i].id.clone()
+            s.areas.record.store.edits_moved(book, moved)
+            moved_there(mut s, book, moved)
+            s.areas.record.meta.rev += 1
+            for w in 0..s.windows.len() { for p in 0..s.windows[w].panes.len() {
+                if s.windows[w].panes[p].page.area is .Record && s.windows[w].panes[p].page.host == book { s.windows[w].panes[p].page.id = record.now_named(s.windows[w].panes[p].page.id, moved) }
+            } }
+            // (Back and Forward go to it by its new name)
+            for w in 0..s.windows.len() { for n in 0..s.windows[w].steps.len() {
+                let p = s.windows[w].steps[n].page
+                if p.area is .Record && p.what == "page" && p.host == book { s.windows[w].steps[n].page.id = record.now_named(s.windows[w].steps[n].page.id, moved) }
+            } }
+            s.areas.record.turn += 1
+            s.touch(.Frame)
+            changed(mut s)
+        }
+    }
+}
+
+/// A page's own name, or what's being typed over it.
+fn shown_name(s: views.Model, page: str) -> str { if s.areas.record.live is .Some(x) { if x.0 == page { return x.1.clone() } }; record.short(page) }
+
+fn titled_on(mut s: views.Model, at: views.At, move ev: ui.InputEvent) {
+    let k = s.seat(at)
+    let l = s.look.clone()
+    s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ev.time_ns)
+    let blur = ev.kind is .Blur
+    let did = s.seats[k].record.title.apply(l, move ev)
+    match move did {
+        .Changed => {
+            let typed = s.seats[k].record.title.value().trim().clone()
+            let page = s.seats[k].record.of.clone()
+            s.areas.record.live = if typed == "" || page == record.HOME { .None } else { .Some((page, typed)) }
+            s.touch(.Frame)
+        }
+        .Send => { rename(mut s, at); s.focus(at.window, text_id(at)) }
+        .Out { down, .. } => if down { s.focus(at.window, text_id(at)) }
+        .Tab { .. } => s.focus(at.window, text_id(at))
+        .Escape => { s.areas.record.live = .None; s.seats[k].record.of = ""; s.touch(.Frame); s.focus(at.window, text_id(at)) }
+        .Copy { text, .. } => s.app.call(.Record, "copy", .Copy, text)
+        .Paste => s.app.call(.Record, at.tag("paste-title"), .Paste, "")
+        _ => {}
+    }
+    if blur { rename(mut s, at) }
+}
+
+fn sheet_did(mut s: views.Model, at: views.At, move did: views.memory.SheetDid, mut cmds: ui.Cmds<views.Msg>) {
+    let k = s.seat(at)
+    match move did {
+        .Wrote(text) => wrote(mut s, at, text)
+        .Follow(to) => follow(mut s, at, to)
+        .Copy { text, cut } => {
+            s.app.call(.Record, "copy", .Copy, text)
+            if cut { if s.seats[k].record.sheet.written() is .Wrote(kept) { wrote(mut s, at, kept) } }
+        }
+        .Paste => s.app.call(.Record, at.tag("paste"), .Paste, "")
+        .Up(x) => if s.seats[k].record.of != record.HOME {
+            // The letter straight above.
+            let l = s.look.clone()
+            let (edge, _) = s.seats[k].record.title.corner()
+            let (_, to, _) = s.seats[k].record.title.under(l, x + edge, 4.0)
+            s.seats[k].record.title.select(to, to)
+            s.focus(at.window, title_id(at))
+        }
+        .Escape => if s.seats[k].record.names is .Some(_) { shut_names(mut s, k) } else { cmds.send(.In(views.At { window: at.window }, .Frame(.Key(.Escape)))) }
+        .List(key) => names_key(mut s, at, key, mut cmds)
+        .Fine { word, learn } => views.memory.word_fine(mut s, word, learn)
+        .Pick(i) => if i < s.seats[k].record.edits.len() { s.areas.record.meta.review = s.seats[k].record.edits[i].clone(); s.areas.record.meta.rev += 1 }
+        .Decide(yes) => if s.seats[k].record.edits.contains(s.areas.record.meta.review) { let id = s.areas.record.meta.review.clone(); decide(mut s, at, id, yes); s.focus(at.window, text_id(at)) }
+        _ => {}
+    }
+    // (what it followed may have been in another notebook: the tabs are others)
+    if !s.seated(at) { return }
+    let ms = s.seats[s.seat(at)].record.sheet.wakes(s.app.now * 1000000)
+    if ms > 0 { s.later(at, ms, .Record(.Tick), "record.bar${at.pane}") }
+}
+
+/// Alt and an arrow on a heading: it's moved, or goes a level up or down. True: it was one.
+fn org_key(mut s: views.Model, at: views.At, ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) -> bool {
+    if !(ev.kind is .Key { .. }) || !ev.mods.opt || ev.mods.cmd || ev.mods.ctrl { return false }
+    let key: record.OrgKey = if ev.kind is .Key { key, .. } { match key { .Up => .Up, .Down => .Down, .Left => .Left, .Right => .Right, _ => return false } } else { return false }
+    let k = s.seat(at)
+    let e = s.seats[k].record.sheet.e
+    let on = e.selection()
+    match record.org(e.text, on.from, on.to, e.caret, key, ev.mods.shift) {
+        .Not => false
+        .Stay => true
+        .Put { from, to, put, caret } => {
+            let l = views.memory.page_look(s)
+            s.seats[k].record.sheet.e.replace_with(from, to, put)
+            s.seats[k].record.sheet.e.select(caret, caret)
+            s.seats[k].record.sheet.e.fit(l)
+            let did = s.seats[k].record.sheet.written()
+            sheet_did(mut s, at, move did, mut cmds)
+            true
+        }
+    }
+}
+
+fn follow(mut s: views.Model, at: views.At, to: views.memory.LinkTo) {
+    let .Some((i, page)) = page_at(s, at) else { return }
+    match to {
+        .Page(link) => { let to = record.target(page, link, s.areas.record.store.notebooks[i].pages); open_page(mut s, at, to) }
+        .Uri(uri) => if !go_to_chat(mut s, at, uri) { s.app.call(.Record, "url", .Url, uri) }
+        .Name(name) => if !go_to_name(mut s, at, name) { s.toast(at, words.references.not_found_in(name, folder_of(s, folder_read(s))), "", .None, 4000) }
+    }
+}
+
+/// The person did something, in that place.
+pub fn on(mut s: views.Model, at: views.At, move m: Msg, mut cmds: ui.Cmds<views.Msg>) {
+    let l = s.look.clone()
+    let k = s.seat(at)
+    match move m {
+        .None => {}
+        .On(ev) => {
+            if ev is .In(e) { if answered(mut s, at, e) { return }; s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, e.time_ns) }
+            if ev is .In(e) { if e.kind is .Blur { s.seats[k].record.pressed_off = true; s.touch(.Record); return }; if e.kind is .Focus { s.seats[k].record.pressed_off = false; let w = s.window(at); s.windows[w].side_keys = false } }
+            if ev is .In(e) { hover_name(mut s, at, e) }
+            if ev is .In(e) { if org_key(mut s, at, e, mut cmds) { return }; before_names(mut s, k, e) }
+            let was = s.seats[k].record.sheet.e.text.len
+            let typed = if ev is .In(e) { !(e.kind is .Blur | .Move) } else { false }
+            let spot = views.memory.menu_spot(ev)
+            let page_l = views.memory.page_look(s)
+            let did = s.seats[k].record.sheet.hear(page_l, move ev)
+            let fine = views.memory.fine_words(s)
+            s.seats[k].record.sheet.let_be(fine)
+            if did is .Menu { .. } { if spot is .Some(p) { views.memory.hang(at, views.menu(at, .Record, "text"), p, mut cmds) } }
+            page_picked(mut s, at)
+            let follows = typed && !(did is .List(_) | .Escape | .Follow(_))
+            sheet_did(mut s, at, move did, mut cmds)
+            if follows && s.seated(at) {
+                follow_names(mut s, at, was)
+                // (what it put in by itself)
+                let more = s.seats[k].record.sheet.written()
+                sheet_did(mut s, at, move more, mut cmds)
+            }
+        }
+        .Text(what) => { let page_l = views.memory.page_look(s); let did = s.seats[k].record.sheet.does(page_l, what); page_picked(mut s, at); sheet_did(mut s, at, move did, mut cmds) }
+        .Title(ev) => titled_on(mut s, at, move ev)
+        .Blink(ns) => {
+            s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ns)
+            s.seats[k].record.sheet.e.tick(l, ns)
+            s.seats[k].record.title.tick(l, ns)
+            s.seats[k].record.finds.field.tick(l, ns)
+        }
+        .Open(page) => open_page(mut s, at, page)
+        .Take(n) => take_name(mut s, at, n, mut cmds)
+        .Book(id) => show_book(mut s, at, id)
+        .OpenIn(id, page) => { show_book(mut s, at, id); open_page(mut s, at, page) }
+        .Fold => { s.areas.record.store.books_folded = !s.areas.record.store.books_folded; changed(mut s) }
+        .Card(name, x, y) => { card_of(mut s, at, name, x, y); s.touch(.Chat) }
+        .Uncard => { s.seats[k].record.card = .None; s.touch(.Record); s.touch(.Chat) }
+        .OnCard(on) => on_card(mut s, at, on)
+        .Named(name) => { s.seats[k].record.card = .None; follow(mut s, at, .Name(name)) }
+        .ToNotes(name) => to_notes(mut s, at, name)
+        .Bot(id) => { let host = whose(s); show_bot(mut s, at, host, id) }
+        .Tab(which) => {
+            // (with one list only its name folds it; a list that's folded comes back with it)
+            if s.areas.record.store.books_folded || bots(s).len() == 0 { s.areas.record.store.books_folded = !s.areas.record.store.books_folded }
+            s.areas.record.store.books_tab = which
+            changed(mut s)
+        }
+        .NewBook => new_book(mut s, at)
+        .Quote => if s.here(at).what == "chat" { quote_chat(mut s, at) } else { quote_page(mut s, at) }
+        .DropQuote => { drop_quote(mut s); s.focus(at.window, views.meta.box_id(s, at)) }
+        .Host(key) => pick_host(mut s, at, key)
+        .Again => again(mut s)
+        .Begun => { begin_hosts(mut s); newer(mut s) }
+        .Send => send_theirs(mut s)
+        .Review(u) => review(mut s, at, u)
+        .Discard(u) => { s.areas.record.reviewed = .Some(u.clone()); ask(mut s, at, "discard", "") }
+        .Active(on) => { let (key, name) = (whose(s), host_name(s)); s.app.activate_host(key, on); s.app.keep_prefs(); s.toast(at, if on { words.hosts.now_activated(name) } else { words.hosts.now_deactivated(name) }); s.touch(.Record); s.touch(.Frame) }
+        .Ask(what, id) => {
+            // (a Bot's docs and Shared docs have their own names)
+            if (what == "rename_book" || what == "delete_book") && id.starts_with("bot:") { return }
+            // (F2: the open notebook's name)
+            if what == "rename_open" { if here(s) is .Some(_) && !s.areas.record.store.open.starts_with("bot:") && s.windows[s.window(at)].over.len() == 0 { ask(mut s, at, "rename_book", s.areas.record.store.open) }; return }
+            if what == "rename_page" {
+                open_page(mut s, at, id)
+                let p = views.At { window: at.window, pane: s.windows[s.window(at)].front }
+                let _ = now(mut s, p)
+                s.seats[s.seat(p)].record.title.select_all()
+                s.focus(p.window, title_id(p))
+            } else {
+                if what == "rename_book" || what == "delete_book" { show_book(mut s, at, id) }
+                ask(mut s, at, what, id)
+            }
+        }
+        .Name(ev) => {
+            let did = s.areas.record.asked.apply(l, move ev)
+            if did is .Send { answer(mut s, at, true) }
+            else if did is .Escape { answer(mut s, at, false) }
+            else if did is .Copy { text, .. } { s.app.call(.Record, "copy", .Copy, text) }
+            else if did is .Paste { s.app.call(.Record, "paste-name", .Paste, "") }
+        }
+        .Answer(yes) => answer(mut s, at, yes)
+        .Full => { s.areas.record.store.full_width = !s.areas.record.store.full_width; changed(mut s) }
+        .Chats => choose_chat(mut s, at)
+        .Find(ev) => {
+            s.seats[k].record.clock = std.num.max<u64>(s.seats[k].record.clock, ev.time_ns)
+            find_chat(mut s, at, move ev)
+        }
+        .Chat(id) => { let _ = s.shut(at); s.show(at, chat_page(id)) }
+        .Shut => { let _ = s.shut(at) }
+        .Look(ev) => find_typed(mut s, at, move ev)
+        .Step(next) => step_find(mut s, at, next)
+        .Unlook => shut_find(mut s, at)
+        .Link(n) => copy_link(mut s, at, n)
+        .RenameChat(n) => if tab_of(s, at, n) is .Some(p) { ask(mut s, at, "rename_chat", p.id) }
+        .Export(all) => {
+            if !all && here(s) is .None { return }
+            // (asked from Settings, that closes)
+            if s.is_open(views.At { window: at.window }, .Settings, "settings") { let _ = s.shut(at) }
+            s.areas.record.with_extras = false
+            ask(mut s, at, if all { "export_all" } else { "export_one" }, s.areas.record.store.open)
+        }
+        .Extras => { s.areas.record.with_extras = !s.areas.record.with_extras; s.touch(.Record) }
+        .BackupAll => { s.areas.record.store.backup_all = !s.areas.record.store.backup_all; changed(mut s) }
+        .Gone(name) => { let p = gone_page(s.areas.record.store.open, name); s.show(at, p) }
+        .KeepTurn => { s.areas.record.meta.turn.clear(); shut_gone(mut s); s.touch(.Meta) }
+        .UndoTurn => { undo_turn(mut s); s.touch(.Meta) }
+        .StepEdit(next) => step_edit(mut s, at, next)
+        .Decide(id, yes) => decide(mut s, at, id, yes)
+        .Save => save(mut s, false)
+        .Zip => zip(mut s)
+        .Nouns => look_through(mut s)
+        .Bookmark => bookmark(mut s, at)
+        .Cite => cite(mut s, at)
+        .Spelling => { s.areas.record.store.spell_check = !s.areas.record.store.spell_check; changed(mut s) }
+        .Tick => s.seats[k].record.sheet.at(s.app.now * 1000000)
+    }
+    if !s.seated(at) { return }
+    let _ = now(mut s, at)
+    let i = s.seat(at)
+    let next = s.seats[i].record.sheet.e.next()
+    if next is .None { next = s.seats[i].record.title.next() }
+    if next is .None { next = s.seats[i].record.finds.field.next() }
+    if next is .Some(d) { cmds.after(d, msg(at, .Blink(s.seats[i].record.clock + d.ns.to_u64()))) }
+}
+
+/// What this area asked for with `s.app.call(.Record, tag, …)`.
+pub fn replied(mut s: views.Model, r: client.Reply) {
+    if r.tag.starts_with("tool ") { tool(mut s, r); return }
+    if r.tag.starts_with("whole ") || r.tag.starts_with("looked ") { gather_came(mut s, r); return }
+    if r.tag.starts_with("books ") { theirs_came(mut s, r); return }
+    if r.tag == "wrote" { wrote_there(mut s, r); return }
+    match r.tag {
+        "open" => { came(mut s, r); return }
+        "saved" => { saved(mut s, r.error); return }
+        // (it's kept beside; the notebooks start again from nothing)
+        "aside" => { if r.error == "" { start(mut s) } else { s.areas.record.trouble = r.error.clone() }; return }
+        "copy" | "url" | "took" => return
+        // (tried again with the next change)
+        "zip" | "learnt" => return
+        "rename" => { if r.error != "" { s.toast(views.At {}, r.error, "", .None, 4000) }; return }
+        "export" => {
+            let path = if r.error == "" { client.text_at(std.json.Cursor.new(r.body), "path") } else { "" }
+            if r.error != "" { s.toast(views.At {}, "Couldn't export: ${r.error}", "", .None, 4000) } else if path != "" { s.toast(views.At {}, "Exported to ${path}", "", .None, 4000) }
+            return
+        }
+        _ => {}
+    }
+    let (spot, spelt) = views.asked(r.tag)
+    if spelt.starts_with("spelt ") {
+        if r.error != "" || !s.seated(spot) { return }
+        let (k, l, fine) = (s.seat(spot), views.memory.page_look(s), views.memory.fine_words(s))
+        s.seats[k].record.sheet.spelt(l, spelt, client.text_at(std.json.Cursor.new(r.body), "text"), fine)
+        s.areas.record.lacks = client.text_at(std.json.Cursor.new(r.body), "lacks")  // (untyped: one field more of a whole page's slips, read where it is)
+        s.touch(.Record)
+        let _ = now(mut s, spot)
+        return
+    }
+    let text = if r.error == "" { client.text_at(std.json.Cursor.new(if r.body == "" { "{}" } else { r.body }), "text") } else { "" }
+    if text == "" { return }
+    let l = s.look.clone()
+    if r.tag == "paste-chat" { let _ = s.areas.record.finder.edit.paste(text); s.areas.record.finder.edit.fit(l); s.areas.record.finder.lit = 0; return }
+    if r.tag == "paste-name" { let _ = s.areas.record.asked.paste(text); s.areas.record.asked.fit(l); return }
+    let (at, what) = views.asked(r.tag)
+    if !s.seated(at) { return }
+    let k = s.seat(at)
+    if what == "paste-title" {
+        let _ = s.seats[k].record.title.paste(text)
+        s.seats[k].record.title.fit(l)
+        s.areas.record.live = .Some((s.seats[k].record.of.clone(), s.seats[k].record.title.value().trim().clone()))
+        s.touch(.Frame)
+        return
+    }
+    if what == "paste-find" { find_pasted(mut s, at, text); return }
+    let page_l = views.memory.page_look(s)
+    let did = s.seats[k].record.sheet.paste(page_l, text)
+    if did is .Wrote(kept) { wrote(mut s, at, kept) }
+    let _ = now(mut s, at)
+}
+
+/// Something a host or the shell said that nobody asked for.
+pub fn heard(mut s: views.Model, h: client.Heard) {
+    if !s.record { return }
+    if h.op == "joined" && s.areas.record.wanted_on != "" && s.areas.record.ready {
+        asked_for(mut s, "{\"notebook\":${client.quoted(s.areas.record.wanted)},\"host\":${client.quoted(s.areas.record.wanted_on)}}")
+        return
+    }
+    if h.host != client.SHELL {
+        // (a chat in a tab has another name: what's kept of it follows)
+        let r = s.areas.record
+        if h.op != "claude" && r.ready && !r.laying && r.store.chats.len() > 0 && chats_are(mut s, 0) { changed(mut s) }
+        return
+    }
+    if h.op == "notes" {
+        take_in(mut s, h.body)
+    } else if h.op == "asked" {
+        asked_for(mut s, h.body)
+    }
+}
+
+/// A row of a menu that it draws itself: what's left of the subscription, as Baude's ☰ has it.
+pub fn row(s: views.Model, at: views.At, what: str, id: str, name: str, mut v: ui.View<views.Msg>) { views.frame.row(s, at, what, id, name, mut v) }
+
+/// It closed, whatever closed it.
+pub fn closed(mut s: views.Model, o: views.Over) { let _ = (s.now(), o.what.len) }
+
+/// The page came into sight, or went from it.
+pub fn shown(mut s: views.Model, at: views.At, page: views.Page, here: bool) {
+    if page.what == "chat" { if !here { read_left(mut s, at, page) }; return }
+    if page.what != "page" { if here { let _ = now(mut s, at) }; return }
+    if here { let _ = now(mut s, at) } else if s.areas.record.live is .Some(x) { if x.0 == page.id { rename(mut s, at) } }
+}
+
+fn title_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("over").child("title").child("text") }
+fn text_id(at: views.At) -> ui.Id { views.place(at, .Record).child("paper").child("page").child("sheet").child("text") }
+
+/// The page was opened or pressed: its text has the keys.
+pub fn focused(mut s: views.Model, at: views.At, page: views.Page) { if page.what == "page" || page.what == "gone" { s.focus(at.window, text_id(at)) } }
+
+/// A key of the window's, offered first to the page with the keys.
+pub fn pressed(mut s: views.Model, at: views.At, page: views.Page, p: views.Press) -> bool {
+    if page.what == "chat" && p is .Find { views.palette.open_find(mut s, at, "", .Record); return true }
+    if page.what == "chat" { return views.chat.key(mut s, at, p) }
+    if p is .Find && page.what == "page" { open_find(mut s, at); return true }
+    if p is .Up && page.what == "page" {
+        let up = record.parent(page.id)
+        if up != "" { open_page(mut s, at, up); return true }
+    }
+    false
+}
+
+/// The keys went from the page to what was pressed. The signs on the caret's line would go with them, and what stands after them on
+/// it, a change's tick and cross, from under the hand: the page hears of it once that's let go, if the keys aren't back by then.
+fn let_go(mut s: views.Model, at: views.At, w: ui.Scene<views.Msg>) -> bool {
+    let k = s.seat(at)
+    if !s.seats[k].record.pressed_off { return false }
+    if !w.pressed().is_none() && !kit.boxes(w).contains(w.focused()) { return false }
+    s.seats[k].record.pressed_off = false
+    if w.focused() == text_id(at) { return false }
+    let l = views.memory.page_look(s)
+    let _ = s.seats[k].record.sheet.hear(l, .In(ui.InputEvent { kind: .Blur, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: s.seats[k].record.clock }))
+    true
+}
+
+/// Its page was laid out, or something moved in it.
+pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene<views.Msg>, t_ns: u64) -> bool {
+    if page.what == "chat" { return read_after(mut s, at, page, mut w, t_ns) }
+    if page.what != "page" && page.what != "gone" { return false }
+    let k = s.seat(at)
+    if w.rect_of(views.place(at, .Record).child("paper").child("page")) is .Some(r) { s.seats[k].record.w = r.w; s.seats[k].record.h = r.h; s.areas.record.w = r.w; s.areas.record.h = r.h }
+    let off = let_go(mut s, at, w)
+    let changed = now(mut s, at) || off
+    if changed { s.touch(.Record) }
+    names_after(mut s, at, mut w, t_ns) || changed
+}
+
+/// How its page is named on a tab.
+pub fn titled(s: views.Model, page: views.Page) -> views.Title {
+    if page.what == "chat" { return chat_titled(s, page) }
+    if page.what == "gone" { return views.Title { text: "${record.short(page.id)} (deleted)", tip: "${page.id}: deleted by Meta; undo brings it back", icon: .TextXGeneric } }
+    if page.what != "page" { return views.Title { text: name(s) } }
+    views.Title { text: shown_name(s, page.id), tip: page.id.clone(), icon: .TextXGeneric }
+}
+
+/// What a place keeps over a restart is in the notebooks' own file.
+/// Where each open page stands, and the passage quoted in Meta's box.
+pub fn keep(s: views.Model, at: views.At) -> str {
+    if at.pane != 0 || !s.record { return "" }
+    let all = s.areas.record.left.clone()
+    for k in 0..s.seats.len() {
+        let o = s.seats[k].at
+        if o.pane == 0 || o.window != at.window || s.seats[k].record.sheet.name == "" { continue }
+        let p = s.here(o)
+        if !(p.area is .Record) || p.what != "page" { continue }
+        let e = s.seats[k].record.sheet.e
+        all.retain(|x| x.book != p.host || x.page != p.id)
+        if e.scroll > 0.0 || e.caret > 0 { all.push(Stood { book: p.host.clone(), page: p.id.clone(), scroll: e.scroll, caret: e.caret }) }
+    }
+    let quote = ""
+    if s.areas.record.meta.quote is .Some(q) {
+        quote = ",\"quote\":{\"picks\":[${std.text.join([client.quoted(x) for x in q.picks], ",")}],\"page\":${client.quoted(q.page)},\"book\":${client.quoted(q.book)},\"chat\":${client.quoted(q.chat)}${if q.cut is .Some(n) { ",\"cut\":${n}" } else { "" }}}"
+    }
+    if all.len() == 0 && quote == "" { return "" }
+    "{\"pages\":[${std.text.join(["{\"book\":${client.quoted(x.book)},\"page\":${client.quoted(x.page)},\"scroll\":${x.scroll},\"caret\":${x.caret}}" for x in all], ",")}]${quote}}"  // (untyped: this app's own file, kept by the shell)
+}
+pub fn kept(mut s: views.Model, at: views.At, text: str) {
+    if text == "" || at.pane != 0 { return }
+    let c = std.json.Cursor.new(text)
+    if client.node_at(c, "pages") is .Some(list) {
+        let all = list
+        while client.next_of(mut all) is .Some(x) { s.areas.record.left.push(Stood { book: client.text_at(x, "book"), page: client.text_at(x, "page"), scroll: client.num_at(x, "scroll").to_f32(), caret: client.size_at(x, "caret") }) }  // (untyped: this app's own file, kept by the shell)
+    }
+    if client.node_at(c, "quote") is .Some(q) {
+        let picks: Vec<str> = []
+        if client.node_at(q, "picks") is .Some(list) { let all = list; while client.next_of(mut all) is .Some(x) { picks.push(try { x.as_str()? } catch { _ => "" }) } }
+        if picks.len() > 0 { s.areas.record.meta.quote = .Some(Quote { picks: move picks, page: client.text_at(q, "page"), book: client.text_at(q, "book"), chat: client.text_at(q, "chat"), cut: if client.node_at(q, "cut") is .Some(_) { .Some(client.size_at(q, "cut")) } else { .None } }) }  // (untyped: this app's own file, kept by the shell)
+    }
+}

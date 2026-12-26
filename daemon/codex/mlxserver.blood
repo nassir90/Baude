@@ -1,0 +1,88 @@
+/// The one MLX server on this machine (`pi-claude --serve`: mlx_vlm.server behind its gate), as what uses it joins it: each
+/// user a file in run/users named for its process, the server's keeper stopping it once the last has gone.
+namespace daemon.codex
+
+const START_MS: u64 = 300_000
+const LOCK_MS: u64 = 30_000
+
+pub fn Where.run_dir(w: Where) -> str { daemon.join(w.pi_dir(), "run") }
+
+pub fn Where.server_log(w: Where) -> str { daemon.join(w.pi_dir(), "logs/server.log") }
+
+/// Its address, through its gate.
+pub fn Where.mlx_url(w: Where) -> str { "http://127.0.0.1:${w.mlx_port()}" }
+
+pub fn Where.tilde(w: Where, path: str) -> str { if path.starts_with("${w.home}/") { "~${path[w.home.len..path.len]}" } else { path.clone() } }
+
+/// Whether a process runs.
+fn alive(pid: i64) -> bool needs { daemon.Native } { pid > 1 && daemon.Native.alive(pid) != 0 }
+
+/// The process keeping the server, as server.json says: 0 for none.
+pub fn Where.keeper(w: Where) -> i64 needs { std.sys.Fs } {
+    let kept = daemon.js.message(std.sys.Fs.read_text(daemon.join(w.run_dir(), "server.json")) ?? "") ?? return 0
+    daemon.js.int_in(kept, "pid")
+}
+
+pub fn Where.keep(w: Where, pid: i64) needs { std.sys.Fs } {
+    let said = if pid > 0 { daemon.js.obj([("pid", daemon.js.i(pid)), ("port", daemon.js.i(w.mlx_port().to_i64()))]) } else { nothing() }
+    std.sys.write_text(daemon.join(w.run_dir(), "server.json"), daemon.js.line_of(said)) ?? ()
+}
+
+/// The run lock, which joining, the keeper and counting its users agree under; below 0 where it can't be had. Let go of as
+/// it's closed.
+pub fn Where.run_lock(w: Where, within_ms: u64) -> i32 needs { std.sys.Fs, std.sys.Clock, daemon.Native } {
+    try { std.sys.Fs.make_dir_all(daemon.join(w.run_dir(), "users"))? } catch { _ => return -1 }
+    let ends = now_ms() + within_ms
+    loop {
+        let fd = daemon.Native.lock(daemon.c(daemon.join(w.run_dir(), "lock")).view_of(), daemon.c("${daemon.Native.pid()}").view_of())
+        if fd != daemon.Native.again() || now_ms() >= ends { return fd }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// How many use the server: the files of processes that run.
+pub fn Where.users(w: Where) -> u64 needs { std.sys.Fs, daemon.Native } {
+    let n: u64 = 0
+    for name in names(daemon.join(w.run_dir(), "users")) {
+        let end = name.find("-") ?? name.len
+        if alive(std.text.parse_i64(name[0..end]) ?? 0) { n += 1 }
+    }
+    n
+}
+
+/// A process counted in as using the server, which is started if it isn't running (`exe`, this program, as pi-claude), and
+/// waited for till it answers; `loud`: what there is to say meanwhile is, as a line of JSON (`said`). Why it can't be, ""
+/// when it does.
+pub fn Where.mlx_join(w: Where, user: str, exe: str, loud: bool) -> str needs { daemon.Away } {
+    if w.mlx_server().len == 0 { return "mlx_vlm.server isn't installed (uv tool install mlx-vlm)" }
+    let lock = w.run_lock(LOCK_MS)
+    if lock < 0 { return daemon.why(lock) }
+    std.sys.write_text(daemon.join(w.run_dir(), "users/$user"), "") ?? ()
+    let pid = w.keeper()
+    let failed = ""
+    if !alive(pid) {
+        try {
+            let b = daemon.begin([exe.clone(), "pi-claude", "--serve"], w.vars, "", .Drop, false, true)?
+            daemon.Native.close(b.end.from)
+            pid = b.pid.to_i64()
+            w.keep(pid)
+            if loud { tell(1, "{\"said\":\"starting the MLX server…\"}\n") }
+        } catch { daemon.NotBegun { why } => { failed = why } }
+    }
+    daemon.Native.close(lock)
+    if failed.len > 0 { return failed }
+    let ends = now_ms() + START_MS
+    while now_ms() < ends {
+        let got = daemon.fetch(daemon.Request { url: "${w.mlx_url()}/v1/models", timeout_ms: 2000 })
+        if got.failed.len == 0 && got.status < 400 { return "" }
+        if !alive(pid) { return "the MLX server stopped (see ${w.tilde(w.server_log())})" }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+    "the MLX server didn't come up in ${START_MS / 60_000} minutes (see ${w.tilde(w.server_log())})"
+}
+
+/// A user that's done with the server while its process goes on (`<pid>-<its mark>`): its file named for no process.
+pub fn Where.mlx_leave(w: Where, user: str) needs { std.sys.Fs } {
+    let at = user.find("-") ?? return
+    std.sys.Fs.rename(daemon.join(w.run_dir(), "users/$user"), daemon.join(w.run_dir(), "users/0${user[at..user.len]}")) ?? ()
+}

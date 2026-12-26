@@ -1,0 +1,83 @@
+namespace client_tests
+
+priv fn shot() -> client.Shot {
+    client.Shot { n: 1, png: "aGk=", w: 200, h: 100, seen: [
+        client.Seen { x: 10.0, y: 10.0, w: 40.0, h: 10.0, text: "Juniper", part: "sidebar" }
+        client.Seen { x: 52.0, y: 10.0, w: 40.0, h: 10.0, text: "clock", part: "sidebar" }
+        client.Seen { x: 10.0, y: 60.0, w: 90.0, h: 10.0, text: "see @someone in #4", part: "chat" }
+    ] }
+}
+
+test "a note is saved once it says or shows something" {
+    assert !client.Note {}.can_save()
+    assert !client.Note { text: "  \n" }.can_save()
+    assert client.Note { text: "a" }.can_save()
+    assert client.Note { shots: [shot()] }.can_save()
+}
+
+test "a region is dragged from any corner, and none for a slip of the hand" {
+    let s = shot()
+    assert s.mark(120.0, 30.0, 5.0, 5.0)
+    assert s.marks[0] == client.Mark { x: 5, y: 5, w: 115, h: 25 }
+    assert !s.mark(10.0, 10.0, 14.0, 90.0)
+    assert s.mark(150.0, 50.0, 900.0, -20.0)
+    assert s.marks[1] == client.Mark { x: 150, y: 0, w: 50, h: 50 }
+    assert !s.unmark(140.0, 90.0)
+    assert s.unmark(20.0, 20.0)
+    assert s.marks.len() == 1 && s.marks[0].x == 150
+}
+
+test "the words in a region are read as lines" {
+    let s = shot()
+    let got = s.words_in(client.Mark { x: 0, y: 0, w: 200, h: 30 })
+    assert got.len() == 1 && got[0] == "Juniper clock"
+    assert s.words_in(client.Mark { x: 0, y: 0, w: 45, h: 100 }).len() == 2
+    assert s.words_in(client.Mark { x: 150, y: 0, w: 40, h: 40 }).len() == 0
+}
+
+test "what's sent has the regions' words fenced, and no transcript unless it's asked for" {
+    let s = shot()
+    let _ = s.mark(0.0, 50.0, 200.0, 90.0)
+    let n = client.Note { text: "# It's cut off\n\nhere", shots: [s] }
+    let said = n.said([("the chat", "SECRET WORDS")])
+    assert said.starts_with("# It's cut off\n\nhere")
+    assert said.contains("### Region 1 of capture 1\n\n```text\nsee @someone in #4\n```")
+    assert !said.contains("SECRET")
+    n.transcripts = true
+    assert n.said([("the chat", "SECRET WORDS")]).contains("Transcript of the chat:\n\n```text\nSECRET WORDS\n```")
+    let long = client.Note { text: "é".repeat(40000), transcripts: true }
+    assert long.said([("the chat", "x".repeat(90000))]).len <= 60000
+    let bare = client.Note { shots: [shot(), shot()] }
+    assert bare.said([]) == "Feedback: 2 screen captures"
+}
+
+test "a note and its pictures come back over a quit" {
+    let s = shot()
+    let _ = s.mark(0.0, 0.0, 50.0, 50.0)
+    let n = client.Note { text: "one\n\"two\"", transcripts: true, shots: [s] }
+    let b = client.Note.back(n.kept())
+    assert b.text == "one\n\"two\"" && b.transcripts
+    let shots = client.shots_back(client.shots_kept(n.shots), 7)
+    assert shots.len() == 1 && shots[0].n == 7 && shots[0].png == "aGk=" && shots[0].w == 200
+    assert shots[0].marks[0] == client.Mark { x: 0, y: 0, w: 50, h: 50 }
+    assert shots[0].seen.len() == 3 && shots[0].seen[2].text == "see @someone in #4"
+    assert client.Note.back("").text == ""
+    assert client.shots_back("nonsense", 1).len() == 0
+}
+
+test "a saved note is what its host is asked, and is kept till it's filed" {
+    let s = shot()
+    let _ = s.mark(0.0, 0.0, 50.0, 50.0)
+    let u = client.Note { text: "Cut off", shots: [s] }.to_file("n1", ["theme: Dark"], [], ["bWFya2Vk"])
+    let c = std.json.Cursor.new(u.body)
+    assert client.text_at(c, "op") == "feedback" && client.text_at(c, "note") == "n1"
+    assert u.body.contains("\"png\":\"bWFya2Vk\"") && u.body.contains("\"regions\":[[0,0,50,50]]")
+    assert u.body.contains("theme: Dark")
+    let back = client.unfiled_back(client.unfiled_kept([u.clone()]))
+    assert back.len() == 1 && back[0].id == "n1" && back[0].body == u.body
+}
+
+test "what's said of a note once it's tried" {
+    assert client.filed_said("acme/notes", "") == "Filed as an issue on acme/notes"
+    assert client.filed_said("acme/notes", "no network\nat all") == "Saved, and it'll be filed on acme/notes when it can be: no network"
+}

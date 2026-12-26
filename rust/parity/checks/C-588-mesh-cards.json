@@ -1,9 +1,0 @@
-{
- "id": "C-588-mesh-cards",
- "rows": [
-  "P311-1"
- ],
- "feature": "Calls to other chats are cards of their own",
- "check": "Given a chat that started a session on another host and wrote to a chat, when it's shown, then the session is a card with its state, its title, its host and model on a dim line, Prompt, which opens what it was asked, and ›, which opens the chat. A message is a bubble that says which chat it's to and where, its link opening that chat.",
- "gpui": "frontend-gpui --scene mesh"
-}

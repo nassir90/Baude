@@ -1,0 +1,96 @@
+/// Whose each chat is, on the host: the Bot it's of, the Bot above a Bot, and what becomes of a Bot's finished chats.
+namespace daemon.bots
+
+/// The Bot a chat is of: a Bot's, itself; else the one it was started under, as it was said or up the chats that started
+/// it. None for a chat of no Bot's, or a side question.
+pub fn bot_of(h: daemon.Host, id: str) -> Option<BotRef> {
+    let seen: Vec<str> = []
+    let at = id.clone()
+    while !seen.any(|s| s == at) {
+        let .Some(i) = h.chats.at(at) else { return .None }
+        let m = h.chats.all[i].meta
+        if m.ephemeral { return .None }
+        if m.is_bot() { return itself(m, h.id) }
+        if kept_ref(m, h.id) is .Some(b) { return .Some(b) }
+        seen.push(at)
+        at = (m.spawned_by ?? "").clone()
+        if at == "" { return .None }
+    }
+    .None
+}
+
+/// The Bot above a Bot: the first up the chats that started it, else the one its start named. None for one of no other's,
+/// or a chat that's no Bot.
+pub fn parent_bot(h: daemon.Host, id: str) -> Option<BotRef> {
+    let .Some(i) = h.chats.at(id) else { return .None }
+    if !h.chats.all[i].meta.is_bot() { return .None }
+    let seen: Vec<str> = [id.clone()]
+    let at = (h.chats.all[i].meta.spawned_by ?? "").clone()
+    while at != "" && !seen.any(|s| s == at) {
+        let .Some(up) = h.chats.at(at) else { break }
+        if h.chats.all[up].meta.is_bot() { return itself(h.chats.all[up].meta, h.id) }
+        seen.push(at)
+        at = (h.chats.all[up].meta.spawned_by ?? "").clone()
+    }
+    kept_ref(h.chats.all[i].meta, h.id)
+}
+
+/// The Bot a chat's listed under: a Bot's is its parent.
+pub fn listed_bot(h: daemon.Host, id: str) -> Option<BotRef> {
+    let .Some(i) = h.chats.at(id) else { return .None }
+    if h.chats.all[i].meta.is_bot() { parent_bot(h, id) } else { bot_of(h, id) }
+}
+
+/// Whether a chat's doing anything: at a turn, asking, running a command, a background task, a subagent or one of its Bot's
+/// tasks, or a chat it started is.
+pub fn at_work(h: daemon.Host, id: str) -> bool { works(h, id, 0) }
+
+fn works(h: daemon.Host, id: str, depth: u64) -> bool {
+    let .Some(i) = h.chats.at(id) else { return false }
+    let c = h.chats.all[i]
+    if c.busy || c.asks.len() > 0 || c.track.running_tasks().len() > 0 || c.track.commands(c.asked_tools()) != "[]" || running_for(h, id) { return true }
+    if depth >= 4 { return false }
+    for j in h.chats.each() {
+        let m = h.chats.all[j].meta
+        if (m.spawned_by ?? "") == id && !m.archived && works(h, m.id, depth + 1) { return true }
+    }
+    false
+}
+
+/// A Bot's child had its turn: its first starts its clock, unless a message follows it (`followed`). One still at work is
+/// held off the clock till it isn't.
+pub fn child_finished(mut h: daemon.Host, id: str, followed: bool) needs { daemon.Here } {
+    let .Some(i) = h.chats.at(id) else { return }
+    let m = h.chats.all[i].meta
+    if m.spawned_by is .None || m.bot_of is .None || m.is_bot() || followed || m.bot_child_reused || m.archived || m.resume_at is .Some(_) { return }
+    h.chats.all[i].meta.bot_child_done = true
+    if !at_work(h, id) { h.chats.all[i].meta.bot_child_archive_at = .Some(h.now + CHILD_ARCHIVE_S) }
+    daemon.chats.save(mut h, id)
+    h.changed()
+}
+
+/// Bots' finished children, ten minutes after they were last at work. One written in by its user, or spoken to, is kept.
+fn archive_children(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        // (whether it's at work is a walk over every chat: only for one with a clock)
+        let m = h.chats.all[i].meta
+        if m.bot_child_archive_at is .None && !m.bot_child_done { continue }
+        match child_clock(m, at_work(h, id), h.now) {
+            .Keep => continue,
+            .Stop => {
+                h.chats.all[i].meta.bot_child_archive_at = .None
+                h.chats.all[i].meta.bot_child_done = true
+            }
+            .Start => { h.chats.all[i].meta.bot_child_archive_at = .Some(h.now + CHILD_ARCHIVE_S) }
+            .Archive => {
+                h.chats.all[i].meta.archived = true
+                h.chats.all[i].meta.bot_child_archive_at = .None
+                h.chats.all[i].meta.reports.clear()
+                daemon.chats.stop(mut h, id)
+            }
+        }
+        daemon.chats.save(mut h, id)
+        h.changed()
+    }
+}

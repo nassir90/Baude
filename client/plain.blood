@@ -1,0 +1,291 @@
+/// Markdown as plain text: its words on one line, none of its marks. What can't be formatted says it so, a notification
+/// or a row's second line.
+namespace client
+
+/// The bytes read of a text for each character shown, however much of it is marks.
+const PLAIN_READ: u64 = 100
+/// The most quotes and list items one line opens inside each other. Past it nobody wrote it as Markdown.
+const PLAIN_NESTED: u64 = 100
+
+/// A pair of marks as they're met: where in the words it began, and how many each side has.
+@derive(Copy)
+struct Marked { at: u64, marks: u64 }
+
+struct Plain {
+    out: str = ""
+    open: Vec<Marked> = []
+    /// One that has ended, till what comes after it is known.
+    ended: Option<Marked> = .None
+}
+
+/// A Markdown text's words on one line, at most `most` characters of them.
+pub fn plain_line(source: str, most: u64) -> str {
+    let text = source.trim_start()
+    let end = std.num.min<u64>(text.len, most * PLAIN_READ)
+    while end > 0 && end < text.len && (text.byte(end) & 192) == 128 { end -= 1 }
+    let read = text[0..end].clone()
+    if too_nested(read) { return one_line(read, most) }
+    let p = Plain {}
+    let bytes: [u8] = read
+    let stream = md.EventStream.new(.Gfm)
+    stream.feed(bytes, |batch, mut ins| { for i in 0..batch.events.len { p.block(batch.events[i], batch, bytes, batch.sources[i], mut ins) } })
+    stream.finish(|batch, mut ins| { for i in 0..batch.events.len { p.block(batch.events[i], batch, bytes, batch.sources[i], mut ins) } })
+    one_line(p.out, most)
+}
+
+/// A plain text on one line, at most `most` characters of it, cut between words where it's longer.
+pub fn one_line(text: str, most: u64) -> str {
+    let line = ""
+    // (a word more than is shown is enough to know it's cut)
+    for w in std.text.split_whitespace(text) {
+        if line != "" { line.push(" ") }
+        line.push(w)
+        if line.len > most * 4 { break }
+    }
+    let whole = chars_end(line, most)
+    if whole == line.len { return line }
+    let end = chars_end(line, if most > 3 { most - 3 } else { 0 })
+    let after = end
+    if line.byte(end) != 32 {
+        while after > 0 && line.byte(after - 1) != 32 { after -= 1 }
+        // (one long word, a path or an address: cut inside it rather than say next to nothing)
+        if after > 0 && after - 1 > end / 2 { end = after - 1 }
+    }
+    while end > 0 {
+        let b = line.byte(end - 1)
+        if b == 32 || b == 44 || b == 59 || b == 58 || b == 45 { end -= 1 }
+        else if line[0..end].ends_with("–") || line[0..end].ends_with("—") { end -= 3 }
+        else { break }
+    }
+    "${line[0..end]}…"
+}
+
+fn too_nested(text: str) -> bool {
+    let n: u64 = 0
+    let marks = true
+    let word = false
+    for i in 0..text.len {
+        let b = text.byte(i)
+        if b == 10 { n = 0; marks = true; word = false; continue }
+        if !marks { continue }
+        if b == 62 { n += 1; word = false }
+        else if b == 32 || b == 9 { word = false }
+        else if b >= 48 && b <= 57 || b == 45 || b == 42 || b == 43 || b == 46 || b == 41 { if !word { n += 1 }; word = true }
+        else { marks = false }
+        if n > PLAIN_NESTED { return true }
+    }
+    false
+}
+
+fn Plain.block(mut p: Plain, e: md.Block, b: md.Batch, source: [u8], at: md.Span, mut ins: md.Inlines) {
+    p.out.push(" ")
+    match e {
+        .Item { kind, task, .. } => {
+            match kind {
+                .Bullet => p.out.push("- ")
+                .Ordered { start } => {
+                    let i = at.start
+                    while i < source.len && (source[i] == 32 || source[i] >= 48 && source[i] <= 57) { i += 1 }
+                    p.out.push(if i < source.len && source[i] == 41 { "${start}) " } else { "${start}. " })
+                }
+            }
+            match task { .None => {}, .Checked => p.out.push("☑ "), .Unchecked => p.out.push("☐ ") }
+        }
+        .Heading { text, .. } => p.words(text.slice(b.text), mut ins)
+        .Para { text, .. } => p.words(text.slice(b.text), mut ins)
+        .Raw { text } => p.tags(text.slice(b.text))
+        .Code { text, .. } => p.out.push(std.text.from_utf8_lossy(text.slice(b.text)))
+        .Table { text, layout } => p.table(text.slice(b.text), layout, b, mut ins)
+        _ => {}
+    }
+    p.out.push(" ")
+}
+
+fn Plain.words(mut p: Plain, said: [u8], mut ins: md.Inlines) {
+    ins.parse(said) { ev => p.hear(ev, said) }
+    p.settle("", said)
+    p.open.clear()
+}
+
+fn Plain.hear(mut p: Plain, ev: md.Inline, said: [u8]) {
+    match ev {
+        .Text { text } => p.write(std.text.from_utf8_lossy(text), said)
+        .Code { text } => p.write(std.text.from_utf8_lossy(text), said)
+        .Autolink { text, .. } => p.write(std.text.from_utf8_lossy(text), said)
+        .Html { text } => { p.settle("<", said); p.tags(text) }
+        .Break { .. } => { p.settle(" ", said); p.out.push(" ") }
+        .Open { tag } => {
+            p.settle("", said)
+            match tag { .Em => p.open.push(Marked { at: p.out.len, marks: 1 }), .Strong => p.open.push(Marked { at: p.out.len, marks: 2 }), .Del => p.open.push(Marked { at: p.out.len, marks: 3 }) }
+        }
+        .Close { .. } => { p.settle("", said); if p.open.len() > 0 { let m = p.open[p.open.len() - 1]; p.open.truncate(p.open.len() - 1); p.ended = .Some(m) } }
+        _ => {}
+    }
+}
+
+fn Plain.write(mut p: Plain, move text: str, said: [u8]) { p.settle(text, said); p.out.push(text) }
+
+/// A tag typed in a reply is what it says; a line break is one.
+fn Plain.tags(mut p: Plain, html: [u8]) {
+    let s = std.text.from_utf8_lossy(html)
+    let low = std.text.ascii_lower_str(s)
+    let at: u64 = 0
+    while std.text.find_sub_in(low, at, low.len, "<br") is .Some(from) {
+        let to = from + 3
+        while to < low.len && (low.byte(to) == 32 || low.byte(to) == 47) { to += 1 }
+        if to >= low.len || low.byte(to) != 62 { p.out.push(s[at..to]); at = to; continue }
+        p.out.push(s[at..from])
+        p.out.push(" ")
+        at = to + 1
+    }
+    p.out.push(s[at..s.len])
+}
+
+/// The marks of what reads as emphasis and isn't meant as any are kept: `__init__.py`'s underscores, the stars of
+/// `src/*.rs and lib/*.rs`, `2*3*4` and `count(*)`.
+fn Plain.settle(mut p: Plain, after: str, said: [u8]) {
+    let .Some(m) = p.ended else { return }
+    p.ended = .None
+    let inner = p.out[m.at..p.out.len].clone()
+    let source = std.text.from_utf8_lossy(said)
+    if m.marks == 3 {
+        // (one tilde is "about", 5~10, not struck through)
+        if !source.contains("~~${inner}~~") && source.contains("~${inner}~") { p.out = "${p.out[0..m.at]}~${inner}~" }
+        return
+    }
+    let stars = if m.marks == 2 { "**" } else { "*" }
+    let lines = if m.marks == 2 { "__" } else { "_" }
+    let before: u8 = if source.contains("_${lines}${inner}") { 95 } else if m.at > 0 { p.out.byte(m.at - 1) } else { 32 }
+    let mark = if source.contains("${lines}${inner}${lines}") { lines } else { stars }
+    let literal = if mark == lines { literal_lines(m.marks, before, inner, after) } else { literal_stars(m.marks, before, inner, after) }
+    if literal { p.out = "${p.out[0..m.at]}${mark}${inner}${mark}" }
+}
+
+fn plain_word(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 }
+
+/// Whether a text goes on as a name does, .py: not a sentence's full stop.
+fn goes_on(after: str) -> bool { after.len > 1 && after.byte(0) == 46 && (plain_word(after.byte(1)) || after.byte(1) >= 128) }
+
+fn literal_lines(marks: u64, before: u8, inner: str, after: str) -> bool {
+    let upper = false
+    for i in 0..inner.len {
+        let b = inner.byte(i)
+        if !plain_word(b) && b != 95 && b < 128 { return false }
+        if b >= 65 && b <= 90 { upper = true }
+    }
+    // (__name__ alone is Python's far more often than it's bold)
+    marks == 2 && before != 95 && !upper || after.starts_with("(") || after.starts_with("/") || goes_on(after) || before == 46 || before == 47
+}
+
+/// Whether a pair of stars is a glob's, a sum's or a call's.
+fn literal_stars(marks: u64, before: u8, inner: str, after: str) -> bool {
+    let dot = inner.starts_with(".")
+    let left = plain_word(before)
+    let right = after.len > 0 && plain_word(after.byte(0))
+    // 2*3*4, 5*x + 3*y; x**2 + y**2 (but **Note**s)
+    if marks == 1 && (left || right) || marks == 2 && left && right { return true }
+    // count(*) and sum(*); src/*, lib/*
+    if inner.starts_with(")") || inner.starts_with(",") || inner.starts_with(";") { return true }
+    // *.rs,*.kt; test_*.py and conf_*.py
+    if dot && (goes_on(after) || before == 95 || before == 45) { return true }
+    // src/*.rs and lib/*.rs; rust/**/*.rs and docs/**/*.md
+    if before == 47 && (dot || inner.starts_with("/") || inner.ends_with("/")) { return true }
+    if inner.starts_with("/*") { return true }
+    // *.rs and lib/*.kt (but **docs/**)
+    inner.ends_with("/") && (dot || after.starts_with("/") || goes_on(after))
+}
+
+fn Plain.table(mut p: Plain, said: [u8], at: md.TableLayout, b: md.Batch, mut ins: md.Inlines) {
+    for c in at.start..at.end { p.cell(b.columns[c].cell.slice(said), mut ins) }
+    let spans: Vec<md.Span> = []
+    let i = at.body
+    while i < said.len {
+        let end = std.bytes.find_byte(said, i, said.len, 10)
+        if end > i {
+            spans.clear()
+            let row = said[i..end]
+            md.split_table_row(row, mut spans)
+            for c in 0..std.num.min<u64>(at.end - at.start, spans.len()) { p.cell(spans[c].slice(row), mut ins) }
+        }
+        i = end + 1
+    }
+}
+
+fn Plain.cell(mut p: Plain, said: [u8], mut ins: md.Inlines) {
+    ins.parse_cell(said) { ev => p.hear(ev, said) }
+    p.settle("", said)
+    p.open.clear()
+    p.out.push(" ")
+}
+
+/// The title a chat has from the first words typed in it ("" none yet), here and at its host: 90 characters of them at most, a
+/// paste's wrappers taken off; what was typed, if
+/// it's marks only.
+pub fn pending_title(typed: str) -> str {
+    let text = unwrapped(typed)
+    let words = plain_line(as_typed(text), 90)
+    if words == "" { one_line(text, 90) } else { words }
+}
+
+/// Paste wrappers taken off.
+fn unwrapped(text: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while true {
+        let a = std.text.find_sub_in(text, at, text.len, "<pasted_content") ?? text.len
+        let b = std.text.find_sub_in(text, at, text.len, "</pasted_content") ?? text.len
+        let i = if a < b { a } else { b }
+        if i == text.len { break }
+        let .Some(j) = std.text.find_sub_in(text, i, text.len, ">") else { break }
+        out.push(text[at..i])
+        at = j + 1
+    }
+    out.push(text[at..text.len])
+    out.trim()
+}
+
+/// A text typed by hand, not written as Markdown: C:\_work, &nbsp;, <br/> and >100 are what they say, so their marks are
+/// escaped, but for those within code, which says what it is already.
+fn as_typed(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    let fresh = true
+    while i < text.len {
+        let b = text.byte(i)
+        if b == 96 {
+            let n = i
+            while n < text.len && text.byte(n) == 96 { n += 1 }
+            let end = code_end(text, n, n - i)
+            i = if end > n { end } else { n }
+            fresh = false
+            continue
+        }
+        if b == 92 || b == 38 || b == 60 && !address_at(text, i) || fresh && (b == 62 || b == 91) {
+            out.push(text[from..i])
+            out.push("\\")
+            from = i
+        }
+        if b == 10 { fresh = true } else if b != 32 && b != 9 { fresh = false }
+        i += 1
+    }
+    out.push(text[from..text.len])
+    out
+}
+
+/// Where a run of `n` backticks that ends at `at` is closed, past its close; `at` if it isn't.
+fn code_end(text: str, at: u64, n: u64) -> u64 {
+    let i = at
+    while i < text.len {
+        if text.byte(i) != 96 { i += 1; continue }
+        let from = i
+        while i < text.len && text.byte(i) == 96 { i += 1 }
+        if i - from == n { return i }
+    }
+    at
+}
+
+fn address_at(text: str, i: u64) -> bool {
+    let rest = text[i..text.len].clone()
+    rest.starts_with("<http://") || rest.starts_with("<https://") || rest.starts_with("<mailto:")
+}

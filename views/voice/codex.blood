@@ -1,0 +1,204 @@
+/// A call through a host's Codex: the microphone's sound to that host, the voice's sound and what was said back. The host is the one signed in to
+/// it, and has the line to OpenAI; what's said means what client/codex_call.blood says.
+namespace views.voice
+
+const CODEX: str = "codex"
+/// A host that hasn't answered by then doesn't know how; and one that has is given so long to be connected.
+const ANSWERS: u64 = 10000
+const CONNECTS: u64 = 40000
+const OLD_HOST: str = "Update the voice provider daemon to enable forwarding"
+
+/// The host's end of it.
+pub struct Through {
+    host: str = ""
+    req: u64 = 0
+    /// What the host calls it, once it has said.
+    id: str = ""
+    /// By when it's to have come on, 0 for when it has.
+    till: u64 = 0
+    /// What's to be said once it's connected, and in which turn.
+    says: Vec<(u64, str)> = []
+    /// Ended here before the host had said what it calls them: ended there as it does.
+    left: Vec<u64> = []
+}
+
+/// That box's chat runs on Codex: only there is its voice offered.
+fn on_codex(s: views.Model, at: views.At, to: Into) -> bool { client.program(if to is .Meta { s.app.prefs.meta_model() } else { views.composer.model_at(s, at) }) == "codex" }
+
+fn is_codex(s: views.Model) -> bool { s.areas.voice.call.len() > 0 && s.areas.voice.call[0].output is .Codex }
+
+/// The host it goes through, or why there's none.
+fn provider(s: views.Model, at: views.At, to: Into, picked: str) -> (str, str) {
+    let (host, _) = if to is .Meta { (s.app.meta_host(), "") } else { views.composer.whose(s, at) }
+    let key = if picked == "." { client.HERE } else if picked != "" { picked.clone() } else if host != "" { host } else { s.app.new_host.clone() }
+    let .Some(i) = s.app.host_at(key) else { return (key, "Voice provider unavailable. Choose a connected host.") }
+    if s.app.hosts[i].off || s.app.hosts[i].phone { return (key, "Voice provider unavailable") }
+    if !s.app.there(key) { return (key, "Voice provider offline. Choose a connected host.") }
+    (key, "")
+}
+
+fn dial(mut s: views.Model, to: u64) {
+    let at = s.areas.voice.call_at
+    let whose = s.areas.voice.call_to.clone()
+    let (host, why) = provider(s, at, whose, chosen(s, at, whose).provider)
+    if why != "" { s.areas.voice.call[0].heard(to, .Failed(why)); return }
+    let history: Vec<str> = []
+    if s.app.talk_at(s.areas.voice.call_host, s.areas.voice.call_chat) is .Some(t) { history = client.codex_history(s.app.talks[t].talk) }
+    let req = s.app.ask(host, .Voice, CODEX, wire.VoiceCall { forward: .Some(true), history: move history }.write(), true)
+    let left = std.mem.replace(mut s.areas.voice.through.left, [])
+    s.areas.voice.through = Through { host, req, till: s.now() + ANSWERS, left: move left }
+    s.app.call(.Voice, "call", .Speech, "{\"do\":\"codex\",\"to\":${to}}")
+}
+
+fn to_host(mut s: views.Model, move x: wire.VoiceSpeak) { x.call = s.areas.voice.through.id.clone(); let host = s.areas.voice.through.host.clone(); s.app.tell(host, x.write()) }
+
+/// It's over at this end, and is to be at the host's.
+fn hang_up_there(mut s: views.Model) {
+    let req = s.areas.voice.through.req
+    if req == 0 { return }
+    if s.areas.voice.through.id != "" { to_host(mut s, wire.VoiceSpeak { stop: .Some(true) }); s.app.forget(req) } else { s.areas.voice.through.left.push(req) }
+    s.areas.voice.through.req = 0
+    s.areas.voice.through.id = ""
+    s.areas.voice.through.says.clear()
+}
+
+fn codex_fails(mut s: views.Model, why: str) { call_heard(mut s, 0, .Failed(why.clone())) }
+
+/// What the host says of a call.
+fn codex_came(mut s: views.Model, r: client.Reply) {
+    let ev = wire.VoiceEvent.read(std.json.Cursor.new(r.body))
+    let req = (ev.req ?? 0).to_u64()
+    let id = ev.call ?? ""
+    let text = ev.text ?? ""
+    if s.areas.voice.through.left.find_index(|x| x == req) is .Some(i) {
+        if !(ev.kind is .Call) && !(ev.kind is .Closed) { return }
+        let _ = s.areas.voice.through.left.try_remove(i)
+        if ev.kind is .Call { s.app.tell(r.host, wire.VoiceSpeak { call: id.clone(), stop: .Some(true) }.write()) }
+        s.app.forget(req)
+        return
+    }
+    if s.areas.voice.through.req == 0 || !is_codex(s) { return }
+    if r.error != "" { codex_fails(mut s, r.error); return }
+    if req != s.areas.voice.through.req { return }
+    let now = s.now()
+    match ev.kind {
+        .Call => {
+            if id == "" { codex_fails(mut s, OLD_HOST); return }
+            s.areas.voice.through.id = id.clone()
+            s.areas.voice.through.till = now + CONNECTS
+        }
+        .Sdp => { codex_fails(mut s, OLD_HOST); return }
+        .Opus => {
+            if text.len > 8000 { codex_fails(mut s, "Invalid voice packet"); return }
+            s.app.call(.Voice, "play", .Speech, "{\"do\":\"opus\",\"data\":${client.quoted(text)}}")
+            return
+        }
+        .Connected => {
+            if s.areas.voice.through.till != 0 && !s.areas.voice.call[0].codex.online() { s.app.call(.Voice, "play", .Speech, "{\"do\":\"chime\"}") }
+            s.areas.voice.through.till = 0
+            s.areas.voice.call[0].codex_heard(.State("connected"))
+        }
+        .Status => {
+            let on = client.CodexTalk { state: text.clone() }.online()
+            if on { s.areas.voice.through.till = 0 } else if s.areas.voice.through.till == 0 { s.areas.voice.through.till = now + CONNECTS }
+            s.areas.voice.call[0].codex_heard(.State(text.clone()))
+        }
+        .SpeechStarted => s.areas.voice.call[0].codex_heard(.Onset)
+        .Partial => s.areas.voice.call[0].codex_heard(.Partial(text.clone()))
+        .Transcript => s.areas.voice.call[0].codex_heard(.Transcript(text.clone()))
+        .Said => s.areas.voice.call[0].codex_heard(.Said(text.clone()))
+        .Caption => s.areas.voice.call[0].codex_heard(.Caption(text.clone()))
+        .Closed => {
+            s.areas.voice.through.req = 0
+            if text == "" { hang_up(mut s) } else { codex_fails(mut s, text) }
+            return
+        }
+        .Unknown => return
+    }
+    talk(mut s)
+}
+
+/// 20 ms of the microphone's.
+fn codex_hears(mut s: views.Model, opus: str) {
+    if !is_codex(s) || s.areas.voice.through.id == "" || !s.areas.voice.call[0].codex.online() { return }
+    to_host(mut s, wire.VoiceSpeak { opus: .Some(opus.clone()) })
+}
+
+/// What waits for the host: the chat's replies to be said, and what the voice said by itself for the chat to have. "" or why it's over.
+fn codex_goes_on(mut s: views.Model, now: u64) -> str {
+    let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+    if chat != "" { if s.app.session(host, chat) is .Some(c) { if c.model != "" && client.program(c.model) != "codex" { return "Codex Realtime stopped because the chat changed models." } } }
+    if s.areas.voice.through.till != 0 && now > s.areas.voice.through.till {
+        return if s.areas.voice.through.id == "" { OLD_HOST } else { "Voice provider connection timed out" }
+    }
+    if s.areas.voice.through.id != "" && s.areas.voice.call[0].codex.online() {
+        for (turn, text) in move std.mem.replace(mut s.areas.voice.through.says, []) { if turn == s.areas.voice.call[0].turn { to_host(mut s, wire.VoiceSpeak { text: .Some(text.clone()) }) } }
+    }
+    recorded(mut s)
+    ""
+}
+
+/// What was said and answered without the chat is in its transcript all the same.
+fn recorded(mut s: views.Model) {
+    let (host, chat) = (s.areas.voice.call_host.clone(), s.areas.voice.call_chat.clone())
+    if chat == "" { return }
+    for (role, text) in move std.mem.replace(mut s.areas.voice.call[0].codex.record, []) {
+        let msg = "{\"type\":\"realtime_message\",\"role\":\"${role}\",\"text\":${client.quoted(text)}}"
+        let _ = s.app.ask(host, .Voice, "record", wire.Input { session: chat.clone(), msg: .Some(msg) }.write())
+    }
+}
+
+// ---- its voices, in the picker
+
+/// Asks that host for its account's voices, or picks one.
+fn ask_voices(mut s: views.Model, at: views.At, to: Into, pick: str) {
+    let (host, why) = provider(s, at, to, chosen(s, at, to).provider)
+    s.areas.voice.voices.clear()
+    s.areas.voice.voices_say = if why == "" { "Loading voices…" } else { NO_VOICES }
+    if why != "" { return }
+    s.areas.voice.voices_req = s.app.ask(host, .Voice, if pick == "" { "voices" } else { "voice" }, wire.VoiceSettings { voice: if pick == "" { .None } else { .Some(pick.clone()) } }.write())
+}
+const NO_VOICES: str = "Codex voice settings unavailable"
+
+fn voices_came(mut s: views.Model, r: client.Reply) {
+    s.touch(.Frame)
+    if r.error != "" {
+        s.areas.voice.voices_say = NO_VOICES
+        if r.tag == "voice" { s.toast(resting(s), "Could not save the Codex account voice") }
+        return
+    }
+    let v = wire.VoiceChoices.read(std.json.Cursor.new(r.body))
+    if v.req is .Some(n) { if n.to_u64() != s.areas.voice.voices_req { return } }
+    s.areas.voice.voices.clear()
+    s.areas.voice.voice_now = v.selected.clone()
+    for i in 0..v.voices.len() { if i < v.names.len() { s.areas.voice.voices.push((v.voices[i].clone(), v.names[i].clone())) } }
+    s.areas.voice.voices_say = if s.areas.voice.voices.len() == 0 { NO_VOICES } else { "" }
+}
+
+/// Which host's Codex: the chat's own, this computer's, or another that's there.
+fn providers(s: views.Model, at: views.At, to: Into, picked: str) -> Vec<(str, str)> {
+    let (host, _) = if to is .Meta { (s.app.meta_host(), "") } else { views.composer.whose(s, at) }
+    let own = if s.app.host_at(if host != "" { host } else { s.app.new_host.clone() }) is .Some(i) { "Chat host · ${s.app.hosts[i].name}" } else { "Chat host" }
+    let out: Vec<(str, str)> = [(own, ""), ("This device", ".")]
+    let more: Vec<(str, str)> = []
+    for h in s.app.hosts {
+        let up = h.link is .Joined
+        if h.key == client.HERE || h.phone || h.off || (!up && h.key != picked) { continue }
+        more.push((if up { h.name.clone() } else { "${h.name} (offline)" }, h.key.clone()))
+    }
+    more.sort_by(|a, b| a.0.cmp(b.0))
+    for x in move more { out.push(x.clone()) }
+    if picked != "" && out.find_index(|x| x.1 == picked) is .None { out.push(("Unavailable host", picked.clone())) }
+    out
+}
+
+fn codex_rows(s: views.Model, at: views.At, to: Into, mut m: kit.Menu<views.Msg>) {
+    let icon: look.Icon = .ModelsBaudeModelOpenai
+    m.head("Input Model")
+    m.add(kit.Item<views.Msg> { label: "Codex Realtime", icon, words: "Input Model Codex Realtime", checked: .Some(true), disabled: true })
+    m.head("Voice · Codex account")
+    if s.areas.voice.voices_say != "" { m.add(kit.Item<views.Msg> { label: s.areas.voice.voices_say.clone(), icon, disabled: true }) }
+    for (id, name) in s.areas.voice.voices {
+        m.add(kit.Item<views.Msg> { label: name.clone(), icon: .AudioInputMicrophone, words: "Voice Codex account ${name}", checked: .Some(id == s.areas.voice.voice_now), stays: true, msg: .Some(.In(at, .Voice(.Pick(to.clone(), .Account(id.clone()))))) })
+    }
+}

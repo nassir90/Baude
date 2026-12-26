@@ -1,0 +1,361 @@
+/// The Inbox: what a chat's model, or a Bot's task, asks of a person, kept by its host in inbox/ (asks.json, and
+/// pictures/<the first 16 hex of its SHA-256>). A chat raises an ask with its own tools, or its model's questions are put
+/// in one; a task's script raises one with its run's token. Every app of somebody who may read the asking chat is told it,
+/// and told again as it changes. An answer goes back into the chat as a message from the Inbox once it's idle, unless its
+/// model waits for it.
+namespace daemon.bots
+
+const ASK_BODY_MOST: u64 = 200000
+const ASK_BUTTONS_MOST: u64 = 30
+const ASK_REPLY_MOST: u64 = 4000
+/// How long an ask done with is kept for the chat that raised it.
+const DONE_KEEP_S: f64 = 604800.0
+
+/// Somebody waiting for an ask's answer on their connection: a chat's model till its turn's over, or a run's script.
+pub struct AskWait {
+    pub who: daemon.Who
+    pub ask: str
+    pub chat: str = ""
+    pub run: str = ""
+    /// How many of the chat's turns had ended as it began.
+    pub turns: u64 = 0
+    /// Its run's clock is stopped for it.
+    pub holds: bool = false
+    pub end: Option<u64> = .None
+}
+
+pub struct Inbox {
+    /// In their ids' order.
+    pub asks: Vec<KeptAsk> = []
+    /// Each one's text in the file as it was last made: only one that's changed is made again.
+    pub texts: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    pub waits: Vec<AskWait> = []
+    /// Each chat's turns that have ended.
+    pub turns: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+    /// A model's chat asked to answer an ask, by its start_key, and the ask's id.
+    pub proposing: Vec<(str, str)> = []
+    /// Why an ask's chat couldn't be sent its answer, as it was last said.
+    pub untold: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    /// Asks whose answer's files are being read.
+    pub packing: Vec<str> = []
+    /// Those whose chats are being looked at before they are told, with their files.
+    pub looked: Vec<(str, Packed)> = []
+    /// Those who asked for one to be told now meanwhile.
+    pub forced: Vec<SendNow> = []
+    pub sweeping: bool = false
+}
+
+/// What a request needs that its asker hasn't.
+pub struct Lacks { pub level: daemon.core.Level }
+
+pub fn Inbox.at(x: Inbox, id: str) -> Option<u64> { x.asks.find_index(|a| a.id == id) }
+
+fn Inbox.put(mut x: Inbox, move a: KeptAsk) {
+    x.asks.push(move a)
+    x.asks.sort_by(|p, q| p.id.cmp(q.id))
+}
+
+fn inbox_folder(h: daemon.Host) -> str { "${h.dir}/inbox" }
+
+/// The asks kept, as a host that starts takes them up: one waiting is stopped, unless it's a chat's still there (a model's
+/// questions are gone with its turn); those done with long since are let go of. One that isn't an ask is left out alone.
+fn load_inbox(mut h: daemon.Host) needs { daemon.Starting } {
+    let text = try { std.sys.Fs.read_text("${inbox_folder(h)}/asks.json")? } catch { _ => return }
+    if !daemon.is_json(text) { return }
+    let migrated = false
+    let it = daemon.list_at(daemon.cursor(text), "asks")
+    while daemon.next_of(mut it) is .Some(c) {
+        let .Some(got) = KeptAsk.read(c) else { continue }
+        let a = got
+        if !daemon.is_id(a.id) || a.versions.len() == 0 { continue }
+        let chat: Option<u64> = if a.is_chats() { h.chats.at(a.session) } else { .None }
+        let here = chat is .Some(_)
+        let archived = if chat is .Some(i) { h.chats.all[i].meta.archived } else { false }
+        if a.over() && !a.dismissed(h.now) && !(here && (a.tell || h.now - (a.done ?? 0.0) < DONE_KEEP_S)) { continue }
+        if a.status is .Waiting && (!here || archived || a.question != "") { a.status = .Stopped }
+        if a.status is .Answered && a.tell && archived { a.tell = false; a.status = .Stopped }
+        if a.proposal is .Some(p) { if p.status is .Answering { a.proposal = .None } }
+        a.sent_to = ""
+        a.sent_to_name = ""
+        // (from before writers were kept: this host's own user's)
+        if a.writers.len() == 0 && (a.tell || a.has_pending()) {
+            for i in 0..a.comments.len() { if a.comments[i].pending { let id = a.comments[i].id.clone(); a.set_writer(id, .Host) } }
+            let in_words = if a.answer is .Some(x) { x.button == -1 } else { true }
+            if a.writers.len() == 0 || !in_words { a.set_writer("", .Host) }
+            migrated = true
+        }
+        if h.bots.inbox.at(a.id) is .None { h.bots.inbox.put(a) }
+    }
+    if migrated { save_asks(mut h) }
+}
+
+/// An ask that's changed, written.
+fn save_ask(mut h: daemon.Host, id: str) needs { daemon.Here } { let _ = h.bots.inbox.texts.remove(id); save_asks(mut h) }
+
+fn save_asks(mut h: daemon.Host) needs { daemon.Here } {
+    let out = "{\n \"asks\": ["
+    let made = std.BTreeMap.new<str, str>()
+    for i in 0..h.bots.inbox.asks.len() {
+        let id = h.bots.inbox.asks[i].id.clone()
+        let text = (h.bots.inbox.texts.get_cloned(id) ?? "")
+        if text == "" { text = indented(h.bots.inbox.asks[i].json(), 2) }
+        if i > 0 { out.push(",") }
+        out.push("\n  ")
+        out.push(text)
+        made.insert(id, text)
+    }
+    h.bots.inbox.texts = move made
+    out.push(if h.bots.inbox.asks.len() > 0 { "\n ]\n}" } else { "]\n}" })
+    h.keep("${inbox_folder(h)}/asks.json", out)
+    sweep_pictures(mut h)
+}
+
+/// JSON a space deeper each level, `at` levels in.
+fn indented(raw: str, at: u64) -> str {
+    let out: str = ""
+    for line in std.text.split(daemon.pretty(raw), "\n") {
+        let n: u64 = 0
+        while n < line.len && line.byte(n) == ' ' { n += 1 }
+        if out != "" { out.push("\n"); for _ in 0..(at + n / 2) { out.push(" ") } }
+        out.push(line[n..line.len])
+    }
+    out
+}
+
+/// Pictures no ask has any more taken away, by a job; one just kept may be an ask's that isn't raised yet.
+fn sweep_pictures(mut h: daemon.Host) {
+    if h.bots.inbox.sweeping { return }
+    h.bots.inbox.sweeping = true
+    let used: Vec<str> = []
+    for a in h.bots.inbox.asks {
+        for v in a.versions { for p in v.pictures { used.push(p.sha.clone()) } }
+        for c in a.comments {
+            if c.attachments == "" { continue }
+            let it = daemon.cursor(c.attachments)
+            while daemon.next_of(mut it) is .Some(x) { used.push(daemon.text_at(x, "sha")) }
+        }
+    }
+    let _ = h.job("inbox", .Bots { work: .Sweep { folder: "${inbox_folder(h)}/pictures", used } })
+}
+
+fn sweep(folder: str, used: Vec<str>) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    for e in try { std.sys.Fs.list(folder)? } catch { _ => return } {
+        if used.any(|u| u == e.name) { continue }
+        let path = "${folder}/${e.name}"
+        if stat_at(path) is .Some(s) { if now - s.modified.ns > 120_000_000_000 { try { std.sys.Fs.remove(path)? } catch { _ => {} } } }
+    }
+}
+
+// ---- its versions
+
+/// A version from what a request gives, each left out taken from the one before.
+fn version_from(given: Given, last: Option<KeptVersion>, by: str, now: f64) -> KeptVersion fails { daemon.Said } {
+    let was = if last is .Some(l) { l.clone() } else { KeptVersion {} }
+    let body = (given.body ?? was.body).clone()
+    if daemon.trimmed(body).len == 0 { fail wrong("an ask needs a body") }
+    let pictures = if given.pictures is .Some(p) { p.clone() } else { was.pictures.clone() }
+    let buttons = if given.buttons is .Some(b) { b.clone() } else { was.buttons.clone() }
+    let form = if given.form is .Some(f) { f.clone() } else { was.form.clone() }
+    if buttons.len() == 0 { fail wrong(words.inbox.no_buttons()) }
+    if buttons.len() > ASK_BUTTONS_MOST { fail wrong("an ask has ${ASK_BUTTONS_MOST} buttons at most") }
+    let clean: Vec<wire.InboxButton> = []
+    for b in buttons {
+        let label = daemon.shorten(std.text.join(daemon.words_of(b.label), " "), ASK_TITLE_MOST)
+        if label == "" { fail wrong("a button needs a label") }
+        if b.picture is .Some(p) { if p != "" && !pictures.any(|k| k.name == p) { fail wrong("${label}: no picture named ${p}") } }
+        clean.push(wire.InboxButton { label, style: if b.style is .Unknown { .Secondary } else { b.style }, picture: b.picture.clone() })
+    }
+    KeptVersion {
+        n: if last is .Some(l) { l.n + 1 } else { 1 }, at: now, by: by.clone(),
+        title: daemon.shorten(std.text.join(daemon.words_of(given.title ?? was.title), " "), ASK_TITLE_MOST),
+        body: daemon.shorten(body, ASK_BODY_MOST), pictures, buttons: clean, form,
+    }
+}
+
+/// What an inbox_raise or inbox_revise gives; what's null or left out is the version before's.
+fn given_by(m: daemon.Message, files: AskFiles) -> Given fails { daemon.Said } {
+    let c = m.at()
+    let g = Given { title: daemon.opt_text(c, "title"), body: daemon.opt_text(c, "body") }
+    if daemon.node_at(c, "pictures") is .Some(_) { g.pictures = .Some(files.pictures.clone()) }
+    if daemon.node_at(c, "buttons") is .Some(w) {
+        let all: Vec<wire.InboxButton> = []
+        let it = w
+        while daemon.next_of(mut it) is .Some(b) { all.push(wire.InboxButton.read(b)) }
+        g.buttons = .Some(all)
+    }
+    if daemon.node_at(c, "form") is .Some(w) { g.form = .Some(clean_form(w)?) }
+    g
+}
+
+// ---- who may, and who's told
+
+/// Whether a connection may read an ask, or write to it: as it may its chat; one whose chat's gone, by its level here.
+fn ask_open(h: daemon.Host, conn: u64, chat: str, write: bool) -> bool {
+    h.allowed(conn, if write { .BaudeWrite } else { .BaudeRead }, if h.chats.has(chat) { chat } else { "" })
+}
+
+/// An ask as one connection's told it.
+fn ask_line(h: daemon.Host, conn: u64, a: KeptAsk) -> str {
+    a.shown(ask_open(h, conn, a.session, true), a.draft_of(h.operator(conn), h.core.access.owner))
+}
+
+fn tell_ask(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let .Some(i) = h.bots.inbox.at(id) else { return }
+    let a = h.bots.inbox.asks[i].clone()
+    tell_of(mut h, a, false)
+}
+
+/// Every app of somebody who may read its chat told an ask as it is, or that it's gone; those who wait for it looked at.
+fn tell_of(mut h: daemon.Host, a: KeptAsk, removed: bool) needs { daemon.Here } {
+    for i in 0..h.conns.len() {
+        let conn = h.conns[i].id
+        if !h.conns[i].subscribed || !ask_open(h, conn, a.session, false) { continue }
+        let line = "{\"op\":\"inbox_changed\",\"ask\":${ask_line(h, conn, a)}${if removed { ",\"removed\":true" } else { "" }}}"
+        h.send_line(conn, line)
+    }
+    settle_waits(mut h)
+}
+
+fn inbox_reply(h: daemon.Host, conn: u64) -> str {
+    let shown: Vec<(f64, str)> = []
+    for a in h.bots.inbox.asks {
+        if !(a.status is .Waiting || a.status is .Stopped || a.dismissed(h.now)) || !ask_open(h, conn, a.session, false) { continue }
+        shown.push((a.at, ask_line(h, conn, a)))
+    }
+    shown.sort_by(|a, b| if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal })
+    "{\"op\":\"inbox_reply\",\"asks\":${listed([x.1.clone() for x in shown])}}"
+}
+
+/// The chat whose own tools a connection is, "" for none.
+fn acting(h: daemon.Host, conn: u64) -> str { if h.conn(conn) is .Some(c) { c.acting.clone() } else { "" } }
+fn is_script(h: daemon.Host, conn: u64) -> bool { if h.conn(conn) is .Some(c) { c.task is .Some(_) } else { false } }
+
+/// Who's writing at a connection, for a chat: refused if they may not write to it now.
+fn writer_for(h: daemon.Host, conn: u64, chat: str) -> daemon.chats.Writer fails { daemon.Said, Lacks } {
+    if !h.chats.has(chat) { fail wrong(words.host_errors.no_task()) }
+    let w = daemon.chats.writer_of(h, conn)
+    let level = w.lacks(h, chat, false)
+    if level != .None { fail Lacks { level } }
+    w
+}
+
+fn no_ask(id: str) -> daemon.Said { wrong(words.inbox.no_ask(id)) }
+
+/// The place of the ask a request names, if its asker may read (or write to) its chat; or acts as the Bot it's been sent
+/// to, here or on the host it was sent to (`said_as`).
+fn find_ask(h: daemon.Host, conn: u64, id: str, said_as: str, write: bool) -> u64 fails { daemon.Said } {
+    let .Some(i) = h.bots.inbox.at(id) else { fail no_ask(id) }
+    let a = h.bots.inbox.asks[i]
+    if ask_open(h, conn, a.session, write) { return i }
+    if a.sent_to != "" {
+        if h.chats.has(a.sent_to) && acting(h, conn) == a.sent_to { return i }
+        if a.sent_to_host != "" && said_as == a.sent_to {
+            if h.conn(conn) is .Some(c) { if c.origin is .Some(o) { if o.verified && o.member == a.sent_to_host { return i } } }
+        }
+    }
+    fail no_ask(id)
+}
+
+/// The place of one of a chat's own asks, asked for by its own tools.
+fn own_ask(h: daemon.Host, conn: u64, id: str, chat: str) -> u64 fails { daemon.Said } {
+    let .Some(i) = h.bots.inbox.at(id) else { fail no_ask(id) }
+    let a = h.bots.inbox.asks[i]
+    if !a.is_chats() || a.session != chat || !h.chats.has(chat) || acting(h, conn) != chat || is_script(h, conn) || !h.allowed(conn, .BaudeRead, chat) { fail wrong(words.inbox.not_own()) }
+    i
+}
+
+/// Whose what a chat asks now is to answer: whose message its turn is, else whose chat it is.
+fn asked_of(m: daemon.chats.Meta) -> str { if m.turn_by != "" { m.turn_by.clone() } else { m.operator.clone() } }
+
+fn bot_name(h: daemon.Host, id: str) -> str { if h.chats.at(id) is .Some(i) { (h.chats.all[i].meta.bot_name() ?? "").clone() } else { "" } }
+
+/// What a chat's called, as an ask from it says.
+fn chat_name(h: daemon.Host, id: str) -> str {
+    let .Some(i) = h.chats.at(id) else { return "" }
+    let bot = bot_name(h, id)
+    if bot != "" { bot } else { (h.chats.all[i].title() ?? "").clone() }
+}
+
+fn new_ask_id() -> str needs { std.sys.Random } { daemon.new_id().replace("-", "")[0..16].clone() }
+
+// ---- waits for an answer
+
+/// How an ask is, as whoever asked it's told: a quiet dismissal is still waiting.
+fn answered_line(a: Option<KeptAsk>, id: str, versions: bool) -> str {
+    let f = daemon.Fields.op("inbox_answered")
+    f.text("ask", id)
+    if a is .Some(x) {
+        f.text("status", if x.quiet() { "waiting" } else { x.status.text() })
+        let answer = "null"
+        if !x.quiet() { if x.answer is .Some(y) { answer = y.json() } }
+        f.raw("answer", answer)
+        if versions { f.raw("version", "${x.versions.len()}") }
+    } else { f.text("status", "stopped"); f.raw("answer", "null") }
+    f.finish()
+}
+
+fn ended_turns(h: daemon.Host, chat: str) -> u64 { h.bots.inbox.turns.get_cloned(chat) ?? 0 }
+
+fn AskWait.over(w: AskWait, h: daemon.Host) -> bool {
+    let waiting = if h.bots.inbox.at(w.ask) is .Some(i) { h.bots.inbox.asks[i].waits() } else { false }
+    if !waiting || h.conn(w.who.conn) is .None { return true }
+    if w.end is .Some(end) { if h.mono >= end { return true } }
+    if w.run != "" { run_stopping(h, w.run) } else { ended_turns(h, w.chat) != w.turns }
+}
+
+/// Those whose wait's over answered.
+fn settle_waits(mut h: daemon.Host) needs { daemon.Here } {
+    while true {
+        let at: Option<u64> = .None
+        for i in 0..h.bots.inbox.waits.len() { if h.bots.inbox.waits[i].over(h) { at = .Some(i); break } }
+        let .Some(i) = at else { return }
+        let w = h.bots.inbox.waits[i].clone()
+        let _ = h.bots.inbox.waits.try_remove(i)
+        end_wait(mut h, w)
+    }
+}
+
+fn end_wait(mut h: daemon.Host, w: AskWait) needs { daemon.Here } {
+    let ask: Option<KeptAsk> = if h.bots.inbox.at(w.ask) is .Some(j) { .Some(h.bots.inbox.asks[j].clone()) } else { .None }
+    if w.run != "" {
+        if w.holds { run_waits(mut h, w.run, false) }
+        h.reply_line(w.who, answered_line(ask, w.ask, false))
+        return
+    }
+    let live = h.conn(w.who.conn) is .Some(_) && ended_turns(h, w.chat) == w.turns
+    // (a wait mustn't take an answer that's held, nor see it: the part that may be sent still is, as any answer)
+    if ask is .Some(a) {
+        if a.tell {
+            let held = a.held_by(h)
+            if held != .None { return lacking(mut h, w.who, held) }
+            if live {
+                if h.bots.inbox.at(w.ask) is .Some(j) { h.bots.inbox.asks[j].tell = false }
+                save_ask(mut h, w.ask)
+                h.reply_line(w.who, answered_line(ask, w.ask, true))
+                tell_ask(mut h, w.ask)
+                return
+            }
+        }
+    }
+    h.reply_line(w.who, answered_line(ask, w.ask, true))
+}
+
+/// The level somebody who's written in an answer lacks to have it delivered, `.None` when nobody does.
+fn KeptAsk.held_by(a: KeptAsk, h: daemon.Host) -> daemon.core.Level {
+    for w in a.writers {
+        let l = w.writer.lacks(h, a.session, false)
+        if l != .None { return l }
+    }
+    .None
+}
+
+/// Refused: what's needed, in the words an answer that's held is said in.
+fn lacking(mut h: daemon.Host, who: daemon.Who, level: daemon.core.Level) {
+    let f = daemon.Fields.op("error")
+    f.text("error", words.agent_access.required(level.title()))
+    f.text("code", "access_denied")
+    f.text("denied", level.name())
+    h.reply_line(who, f.finish())
+}
+

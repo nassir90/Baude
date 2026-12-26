@@ -1,0 +1,217 @@
+/// Https over real sockets, to a server of the test's own on this machine whose certificate only the test trusts.
+namespace daemon
+
+/// Two servers with one certificate, till their input's closed. Each request's written down, with every command line there is
+/// on the machine as it's answered.
+const SAFE_SERVER: str = r#"import glob, http.server, json, ssl, sys, threading, time
+folder = sys.argv[1]
+def lines():
+    out = []
+    for f in glob.glob('/proc/[0-9]*/cmdline'):
+        try: out.append(open(f, 'rb').read().replace(b'\0', b' ').decode('utf-8', 'replace'))
+        except OSError: pass
+    return out
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    def do(s):
+        n = int(s.headers.get('Content-Length') or 0)
+        body = s.rfile.read(n).decode('utf-8', 'replace')
+        with open(folder + '/asked', 'a') as f:
+            f.write(json.dumps({'port': s.server.server_port, 'line': s.requestline, 'headers': {k.lower(): v for k, v in s.headers.items()}, 'size': n, 'body': body[:200], 'running': lines()}) + '\n')
+        p = s.path
+        if p == '/away': return s.say(302, b'', [('Location', 'https://127.0.0.1:%d/there' % other.server_port)])
+        if p == '/near': return s.say(307, b'', [('Location', 'echo')])
+        if p == '/carried': return s.say(307, b'', [('Location', 'https://127.0.0.1:%d/there' % other.server_port)])
+        if p == '/down': return s.say(302, b'', [('Location', 'http://127.0.0.1:1/')])
+        if p == '/round': return s.say(302, b'', [('Location', '/round')])
+        if p == '/busy': return s.say(429, b'slow', [('Retry-After', '7')])
+        if p == '/large': return s.say(200, b'x' * 100000, [])
+        if p == '/slow': time.sleep(4); return s.say(200, b'late', [])
+        if p == '/parts' or p == '/ever':
+            s.send_response(200); s.send_header('Content-Type', 'text/event-stream'); s.send_header('Transfer-Encoding', 'chunked'); s.end_headers()
+            for i in range(3 if p == '/parts' else 100):
+                part = b'data: %d\n\n' % i
+                try: s.wfile.write(b'%x\r\n%s\r\n' % (len(part), part)); s.wfile.flush()
+                except OSError: open(folder + '/left', 'w').write(str(i)); break
+                time.sleep(.3)
+            try: s.wfile.write(b'0\r\n\r\n')
+            except OSError: pass
+            return
+        s.say(200, body.encode() if n else b'hello', [('X-Kind', 'a')])
+    def say(s, code, body, more):
+        s.send_response(code)
+        for k, v in more: s.send_header(k, v)
+        s.send_header('Content-Length', str(len(body))); s.end_headers()
+        if s.command != 'HEAD':
+            try: s.wfile.write(body)
+            except OSError: pass
+    do_GET = do_POST = do_HEAD = do_PUT = do
+    def log_message(*a): pass
+def serve():
+    v = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+    v.daemon_threads = True
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(folder + '/cert.pem', folder + '/key.pem')
+    v.socket = c.wrap_socket(v.socket, server_side=True)
+    v.handle_error = lambda *a: None
+    threading.Thread(target=v.serve_forever, daemon=True).start()
+    return v
+first, other = serve(), serve()
+print(first.server_port, flush=True); print(other.server_port, flush=True)
+sys.stdin.read()
+"#
+
+struct Safe { talk: daemon.codex.Talk, dir: str, port: str, other: str, trusted: Curl, plain: Curl }
+
+fn safe_server(name: str) -> Safe needs { Away } fails { std.sys.IoError } {
+    let dir = real(".tmp/fetch-tests/$name")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text("$dir/asked", "")?
+    std.sys.write_text("$dir/left", "")?
+    std.sys.write_text("$dir/server.py", SAFE_SERVER)?
+    let made = run(Run { argv: ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-keyout", "$dir/key.pem", "-out", "$dir/cert.pem",
+        "-subj", "/CN=stand-in", "-addext", "subjectAltName=IP:127.0.0.1"], seconds: 20 })?
+    assert made.code == 0
+    let env = Map.new<str, str>()
+    env.insert("PATH", "/usr/bin:/bin")
+    let t = daemon.codex.talk(["python3", "-I", "$dir/server.py", dir.clone()], dir, env, 28)?
+    let port = if t.hear() is .Line { text } { text } else { "" }
+    let other = if t.hear() is .Line { text } { text } else { "" }
+    assert port != "" && other != ""
+    let plain = curl_here()
+    assert plain.exe != ""
+    let trusted = Curl { exe: plain.exe.clone(), env: plain.env.clone() }
+    trusted.env.insert("CURL_CA_BUNDLE", "$dir/cert.pem")
+    Safe { talk: move t, dir, port, other, trusted, plain }
+}
+
+fn Safe.ask(s: Safe, r: Request, curl: Curl) -> Answer needs { Away } { provide { Untold() } { followed(r, .None, "", curl) } }
+fn Safe.at(s: Safe, path: str) -> str { "https://127.0.0.1:${s.port}$path" }
+
+/// What the server heard, a line of JSON for each request.
+fn Safe.heard(s: Safe) -> Vec<str> needs { std.sys.Fs } { [l.clone() for l in (std.sys.Fs.read_text("${s.dir}/asked") ?? "").split("\n") if l != ""] }
+
+test "https: refused without its certificate, taken with it, and no key on any command line" {
+    provide { std.sys.Host, Native } {
+        let s = safe_server("keys")?
+        let key: Vec<(str, str)> = [("Authorization", "Bearer made-up-key"), ("X-Api-Key", "made-up-too"), ("X-Odd", "a \"quoted\\\" one")]
+        let refused = s.ask(Request { url: s.at("/echo"), headers: key.clone(), timeout_ms: 8000 }, s.plain)
+        assert refused.status == 0 && refused.failed.starts_with("it isn't safely who it says: ")
+        assert s.heard().len() == 0
+
+        let body = "{\"refresh_token\":\"made-up-body\"}"
+        let a = s.ask(Request { method: "POST", url: s.at("/echo?x=1"), headers: key.clone(), body: std.bytes.of_str(body), timeout_ms: 8000 }, s.trusted)
+        assert a.failed == ""
+        assert a.status == 200 && a.text() == body && header_of(a, "x-kind") == "a"
+        let first = s.heard()[0].clone()
+        let told = daemon.codex.part(daemon.js.parse(first) ?? daemon.js.null(), "headers")
+        assert daemon.js.text_in(told, "authorization") == "Bearer made-up-key" && daemon.js.text_in(told, "x-odd") == "a \"quoted\\\" one"
+        assert daemon.js.text_in(told, "content-type") == ""
+        let running = first[(place_of(first, "\"running\"") ?? 0)..first.len].clone()
+        assert running.contains("-q -K /dev/fd/3")
+        assert !running.contains("made-up") && !running.contains("/echo")
+
+        // (a name it isn't: the certificate's for 127.0.0.1)
+        let named = s.ask(Request { url: "https://localhost:${s.port}/echo", timeout_ms: 8000 }, s.trusted)
+        assert named.status == 0 && named.failed.starts_with("it isn't safely who it says: ")
+        assert s.ask(Request { url: s.at("/echo") }, Curl {}).failed == NO_CURL
+        s.talk.end()
+    }
+}
+
+test "https: redirects, the key not taken to another host, nor what's sent, nor any of it to http" {
+    provide { std.sys.Host, Native } {
+        let s = safe_server("redirects")?
+        let key: Vec<(str, str)> = [("Authorization", "Bearer made-up-key"), ("X-Api-Key", "made-up-too"), ("Accept", "text/plain")]
+        let away = s.ask(Request { url: s.at("/away"), headers: key.clone(), timeout_ms: 8000 }, s.trusted)
+        assert away.failed == "" && away.text() == "hello"
+        let there = s.heard()[1].clone()
+        let at = place_of(there, "\"running\"") ?? there.len
+        assert there.contains("\"port\": ${s.other}") && there.contains("text/plain") && !there[0..at].contains("made-up")
+        let near = s.ask(Request { method: "PUT", url: s.at("/near"), headers: key.clone(), body: std.bytes.of_str("{}"), timeout_ms: 8000 }, s.trusted)
+        assert near.text() == "{}" && s.heard()[3].contains("made-up-key")
+        assert s.ask(Request { method: "POST", url: s.at("/carried"), body: std.bytes.of_str("{}"), timeout_ms: 8000 }, s.trusted).failed == WRONGLY
+        assert s.heard().len() == 5
+        assert s.ask(Request { url: s.at("/down"), headers: key.clone(), timeout_ms: 8000 }, s.trusted).failed == WRONGLY
+        assert s.ask(Request { url: s.at("/round"), timeout_ms: 8000 }, s.trusted).failed == WRONGLY
+        s.talk.end()
+    }
+}
+
+test "https: any status, a large body, and the limits of size and time" {
+    provide { std.sys.Host, Native } {
+        let s = safe_server("limits")?
+        let busy = s.ask(Request { url: s.at("/busy"), timeout_ms: 8000 }, s.trusted)
+        assert busy.status == 429 && busy.text() == "slow" && header_of(busy, "retry-after") == "7"
+        assert s.ask(Request { method: "HEAD", url: s.at("/echo"), timeout_ms: 8000 }, s.trusted).status == 200
+        let big = Vec.filled<u8>(12_000_000, 'x')
+        let sent = s.ask(Request { method: "POST", url: s.at("/echo"), body: big, timeout_ms: 15000 }, s.trusted)
+        assert sent.failed == "" && sent.body.len() == 12_000_000
+        assert s.ask(Request { url: s.at("/large"), most: 1000, timeout_ms: 8000 }, s.trusted).failed == TOO_LARGE
+        assert s.ask(Request { url: s.at("/slow"), timeout_ms: 1000 }, s.trusted).failed == "timed out"
+        assert s.ask(Request { url: s.at("/echo"), headers: [("X-Long", std.text.repeat("x", 20000))] }, s.trusted).failed == "its address and headers are too long to send"
+        assert s.ask(Request { url: s.at("/echo"), headers: [("X-Bad", "a\r\nX-Other: b")] }, s.trusted).failed == "a header that can't be sent"
+        assert s.ask(Request { url: "https://127.0.0.1:1/", timeout_ms: 4000 }, s.trusted).failed != ""
+        s.talk.end()
+    }
+}
+
+/// What's told, and when.
+struct Kept { heads: Vec<u64> = [], parts: Vec<(str, u64)> = [], most: u64 = 100 }
+
+layer Keeps(kept: std.sync.Shared<std.sync.Mutex<Kept>>): Told needs { std.sys.Clock } {
+    fn head(answer: Answer) -> bool { std.sync.Shared.with_mutex<Kept, ()>(kept, |mut k: Kept| { k.heads.push(answer.status) }); true }
+    fn part(bytes: Vec<u8>) -> bool {
+        let now = std.sys.Clock.now() / 1_000_000
+        std.sync.Shared.with_mutex<Kept, bool>(kept, |mut k: Kept| -> bool { k.parts.push((std.text.from_utf8_lossy(bytes), now)); k.parts.len() < k.most })
+    }
+    fn wanted() -> bool { true }
+}
+
+test "https: an answer told as it comes, its redirect not; one let go of is no longer asked" {
+    provide { std.sys.Host, Native } {
+        let s = safe_server("parts")?
+        let kept = std.sync.Shared.new_mutex<Kept>(Kept {})
+        let a = Answer {}
+        provide { Keeps(kept) } {
+            a = followed(Request { url: s.at("/parts"), stream: true, timeout_ms: 8000 }, .None, "", s.trusted)
+            assert a.failed == "" && a.status == 200 && a.body.len() == 0
+            assert std.sync.Shared.with_mutex<Kept, bool>(kept, |mut k: Kept| -> bool {
+                k.heads == [200] && k.parts.len() == 3 && k.parts[0].0 == "data: 0\n\n" && k.parts[2].0 == "data: 2\n\n" && k.parts[2].1 >= k.parts[0].1 + 400
+            })
+            std.sync.Shared.with_mutex<Kept, ()>(kept, |mut k: Kept| { k.heads.clear(); k.parts.clear(); k.most = 2 })
+            let moved = followed(Request { url: s.at("/away"), stream: true, timeout_ms: 8000 }, .None, "", s.trusted)
+            assert moved.failed == "" && std.sync.Shared.with_mutex<Kept, bool>(kept, |mut k: Kept| -> bool { k.heads == [200] && k.parts.len() == 1 && k.parts[0].0 == "hello" })
+            assert followed(Request { url: s.at("/ever"), stream: true, timeout_ms: 20000 }, .None, "", s.trusted).failed == "it was stopped"
+        }
+        std.sync.Shared.release_mutex<Kept>(move kept)
+        std.sys.Clock.sleep(std.time.millis(1000))
+        assert (std.sys.Fs.read_text("${s.dir}/left") ?? "") != ""
+        s.talk.end()
+    }
+}
+
+test "https by a proxy: a tunnel asked of it with its password, which the host isn't given, and its refusal said" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native } {
+        let here = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move here) ?? () }
+        let port = std.sys.Net.local_port(here)?.to_u64()
+        let curl = curl_here()
+        scope {
+            let a: std.tasks.Task<Vec<(str, str)>, std.tasks.NoError> = fork { a_proxy(here, [("HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n", "")]) }
+            let r = Request { url: "https://api.example.test/one", headers: [("Authorization", "Bearer made-up")], timeout_ms: 5000 }
+            let got = provide { Untold() } { followed(r, .Some(Proxy { host: "127.0.0.1", port, auth: "bWFkZTp1cA==" }), "", curl) }
+            let heard = a.join_ok()
+            assert got.failed == "CONNECT proxy failed: proxy server responded 407"
+            assert heard[0].0.starts_with("CONNECT api.example.test:443 HTTP/1.1\r\n") && heard[0].0.contains("\r\nProxy-Authorization: Basic bWFkZTp1cA==\r\n") && !heard[0].0.contains("made-up")
+        }
+    }
+}
+
+test "where a redirect leads, and what curl's told of a proxy" {
+    let at = http.parse_url("https://a.test:8443/x/y?z=1")?
+    assert joined(at, "/q") == "https://a.test:8443/q" && joined(at, "q?r=1") == "https://a.test:8443/x/q?r=1" && joined(at, "//b.test/") == "https://b.test/"
+    assert joined(at, "?n=2") == "https://a.test:8443/x/y?n=2" && joined(at, "https://c.test/d") == "https://c.test/d" && joined(at, "q/https://e") == "https://a.test:8443/x/q/https://e"
+    let by: Option<Proxy> = .Some(Proxy { host: "p.test", port: 3128 })
+    assert curl_config(Request { url: "" }, at, by, "")?.contains("proxy = \"http://p.test:3128\"\n")
+    assert curl_config(Request { url: "" }, at, by, "a.test")?.contains("noproxy = \"*\"\n") && !curl_config(Request { url: "" }, at, .None, "")?.contains("proxy = \"http")
+}

@@ -1,0 +1,1054 @@
+/// The models a chat can run on, each once however many hosts list it, and what its header's pickers offer: mode, effort,
+/// fast mode, the subscription it runs under and the host it runs on. And what its foot says of its cost and context.
+namespace client
+
+// What hosts say of their models
+
+/// What tells a model from another of its name; "" or 0 where its host doesn't say.
+pub struct Build { pub version: str = "", pub digest: str = "", pub window: i64 = 0 }
+
+/// Whether the two can be one model: nothing both say differs. A digest says what a model is, so their windows count only
+/// where neither has one (an Ollama model's is just the one it's loaded with now).
+pub fn Build.fits(a: Build, b: Build) -> bool {
+    if a.version != "" && b.version != "" && a.version != b.version { return false }
+    if a.digest != "" && b.digest != "" && a.digest != b.digest { return false }
+    a.digest != "" || b.digest != "" || a.window == 0 || b.window == 0 || a.window == b.window
+}
+
+pub fn Build.unsaid(b: Build) -> bool { b.version == "" && b.digest == "" && b.window == 0 }
+
+/// A model as a host lists it, Claude's or a provider's.
+pub struct ModelRow {
+    pub value: str = ""
+    /// The model its agent runs for it.
+    pub resolved: str = ""
+    pub called: str = ""
+    pub about: str = ""
+    pub efforts: Vec<str> = []
+    pub usual_effort: str = ""
+    pub fast: bool = false
+    pub build: Build = Build {}
+}
+
+pub fn ModelRow.listed(m: wire.ListedModel) -> ModelRow {
+    ModelRow {
+        value: m.r#value.clone(), resolved: m.resolvedmodel.clone(), called: m.displayname.clone(), about: m.description.clone()
+        efforts: m.supportedeffortlevels.clone(), usual_effort: m.defaulteffort.clone(), fast: m.supportsfastmode
+    }
+}
+
+pub fn ModelRow.served(m: wire.ProviderModel) -> ModelRow {
+    ModelRow { value: m.r#value.clone(), called: m.displayname.clone(), build: build_of(m) }
+}
+
+fn build_of(m: wire.ProviderModel) -> Build { Build { version: m.version.clone(), digest: m.digest.clone(), window: std.num.max<i64>(m.window, 0) } }
+
+/// Its name: what its host calls it, else as its id reads.
+pub fn ModelRow.name(m: ModelRow) -> str { if m.called != "" { m.called.clone() } else { unlisted_name(m.value) } }
+
+/// A host's own models: its Claude's (its initialize, else the catalog it last heard), then its providers'.
+pub fn host_rows(info: wire.Info) -> Vec<ModelRow> {
+    let out: Vec<ModelRow> = []
+    if node_at(std.json.Cursor.new(info.init), "models") is .Some(all) {
+        let items = all
+        while next_of(mut items) is .Some(m) { out.push(ModelRow.listed(wire.ListedModel.read(m))) }
+    }
+    for m in info.models { out.push(ModelRow.listed(m)) }
+    for p in info.providers { for m in p.models { out.push(ModelRow.served(m)) } }
+    out
+}
+
+/// The models the other hosts of its mesh have, by their own values: `routed` says what this one runs a picked one as.
+/// A picker's `Models.of` takes the chat's host's rows, each other host's, then these, in one list; made when a host's
+/// Info comes and not as it's drawn.
+pub fn reached_rows(info: wire.Info) -> Vec<ModelRow> {
+    let out: Vec<ModelRow> = []
+    for r in reaches(info) {
+        if r.member == 0 { continue }
+        for m in r.provider(info).models { if m.r#value != "" { out.push(ModelRow.served(m)) } }
+    }
+    out
+}
+
+// Names
+
+/// The model another host runs for this one (agent/<member>/<its value>): its value there, else "".
+fn inner_value(value: str) -> str {
+    if !value.starts_with("agent/") { return "" }
+    let .Some(at) = std.text.find_sub_in(value, 6, value.len, "/") else { return "" }
+    value[at + 1..value.len].clone()
+}
+
+/// What serves it calls it: its value less where it runs ("qwen3:4b" of "ollama/qwen3:4b"). Shown on hover.
+pub fn slug(value: str) -> str {
+    let inner = inner_value(value)
+    let v = if inner != "" { move inner } else { value.clone() }
+    let from: u64 = 0
+    // (an openai/ one's is after its endpoint's name)
+    if v.starts_with("ollama/") { from = 7 } else if v.starts_with("codex/") { from = 6 } else if v.starts_with("antigravity/") { from = 12 }
+    else if v.starts_with("openai/") { from = if std.text.find_sub_in(v, 7, v.len, "/") is .Some(at) { at + 1 } else { 0 } }
+    if from >= v.len { v } else { v[from..v.len].clone() }
+}
+
+/// The name of a model no host lists: as its id reads, else what serves it calls it. The same wherever a model is named,
+/// so a value is never shown raw.
+pub fn unlisted_name(value: str) -> str {
+    let inner = inner_value(value)
+    if inner != "" { return unlisted_name(inner) }
+    match value {
+        "apple" => return words.programs.apple()
+        "codex/default" => return words.programs.codex()
+        "antigravity/default" => return words.programs.antigravity()
+        _ => {}
+    }
+    let id = slug(value)
+    if id_name(id) is .Some(name) { name } else { id }
+}
+
+/// An id as a name (schema/icons/models/families.json's): claude-opus-4-7 is "Opus 4.7", gpt-5.4-codex "GPT 5.4 codex".
+priv fn id_name(id: str) -> Option<str> {
+    if ClaudeId.of(id) is .Some(c) {
+        let name = capital(c.family)
+        if c.version != "" { name.push(" ${std.text.replace(c.version, "-", ".")}") }
+        if c.long { name.push(" (1M context)") }
+        return .Some(name)
+    }
+    let low = std.text.ascii_lower_str(id)
+    if !low.starts_with("gpt-") || low.len < 5 || !std.text.is_ascii_digit(low.byte(4)) { return .None }
+    let long = low.ends_with("[1m]")
+    let to = if long { id.len - 4 } else { id.len }
+    to -= dated(low[0..to])
+    let name = "GPT ${std.text.replace(std.text.replace(id[4..to].clone(), "-", " "), "_", " ")}"
+    if long { name.push(" (1M context)") }
+    .Some(name)
+}
+
+/// How long the date an id ends with is, its dash too: -20250514 or -2025-05-14; 0 for none.
+priv fn dated(id: str) -> u64 {
+    for shape in ["-dddd-dd-dd", "-dddddddd"] {
+        if id.len <= shape.len { continue }
+        let from = id.len - shape.len
+        let fits = true
+        for i in 0..shape.len {
+            let b = id.byte(from + i)
+            if if shape.byte(i) == 100 { !std.text.is_ascii_digit(b) } else { b != shape.byte(i) } { fits = false; break }
+        }
+        if fits { return shape.len }
+    }
+    0
+}
+
+/// A Claude model's id taken apart: its family, its version ("4-7"; "" for an alias) and whether its window's the long one.
+struct ClaudeId { family: str, version: str, long: bool }
+
+/// Every spelling a catalogue has: opus, opus[1m], claude-opus-4-7, claude-sonnet-4-20250514, claude-3-5-sonnet-20241022,
+/// us.anthropic.claude-haiku-4-5-20251001-v1:0. `.None` for anything more: never a guess from other words.
+fn ClaudeId.of(id: str) -> Option<ClaudeId> {
+    // (no such id is longer: a script given as a name isn't read)
+    if id.len > 100 { return .None }
+    let s = std.text.ascii_lower_str(id)
+    let long = s.ends_with("[1m]")
+    if long { s = s[0..s.len - 4].clone() }
+    if claude_family(s) { return .Some(ClaudeId { family: s, version: "", long }) }
+    // (a region, then who serves it)
+    let at: u64 = 0
+    while at < s.len && std.text.is_ascii_lower(s.byte(at)) { at += 1 }
+    at = if at > 0 && at < s.len && s.byte(at) == 46 { at + 1 } else { 0 }
+    if std.text.matches_at(s, at, "anthropic.") || std.text.matches_at(s, at, "anthropic/") { at += 10 }
+    if !std.text.matches_at(s, at, "claude") { return .None }
+    at += 6
+    let family = ""
+    let version = ""
+    while at + 1 < s.len && parts_ids(s.byte(at)) {
+        let to = at + 1
+        while to < s.len && !parts_ids(s.byte(to)) && s.byte(to) != 64 { to += 1 }
+        let part = s[at + 1..to].clone()
+        if family == "" && claude_family(part) { family = part }
+        else if part.len <= 3 && all_digits(part) && (family == "" || !std.text.is_ascii_digit(s.byte(at - 1)) || version != "") {
+            if version != "" { version.push("-") }
+            version.push(part)
+        } else { break }
+        at = to
+    }
+    if family == "" || version == "" { return .None }
+    // (when it was made, then its provider's own version of it: -20251001-v1:0)
+    if at + 9 <= s.len && (parts_ids(s.byte(at)) || s.byte(at) == 64) && std.text.is_char_boundary(s, at + 9) && all_digits(s[at + 1..at + 9]) { at += 9 }
+    if std.text.matches_at(s, at, "-v") {
+        at += 2
+        while at < s.len && (std.text.is_ascii_digit(s.byte(at)) || s.byte(at) == 58) { at += 1 }
+    }
+    if at == s.len { .Some(ClaudeId { family, version, long }) } else { .None }
+}
+
+priv fn claude_family(word: str) -> bool { word is "opus" | "sonnet" | "haiku" | "fable" }
+priv fn parts_ids(b: u8) -> bool { b == 45 || b == 95 || b == 46 || b == 32 }
+priv fn all_digits(text: str) -> bool {
+    for i in 0..text.len { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    text.len > 0
+}
+
+/// Which Claude model an alias's row is ("opus-5-5", "opus-5-5[1m]"), by what it resolves to, else by a name its host
+/// gives it that's no more than one ("Opus 5.5 · Most capable"); "" for a row that's no alias.
+priv fn alias_of(m: ModelRow) -> str {
+    if m.value.len > 10 { return "" }
+    let .Some(alias) = ClaudeId.of(m.value) else { return "" }
+    if alias.version != "" { return "" }
+    if m.resolved.starts_with("claude-") {
+        let .Some(c) = ClaudeId.of(m.resolved) else { return "" }
+        return identity(c, alias.long || c.long)
+    }
+    for said in [m.about.clone(), m.called.clone()] {
+        let name = std.text.ascii_lower_str(said[0..std.text.find_sub_in(said, 0, said.len, "·") ?? said.len].trim())
+        let long = name.ends_with(" (1m context)")
+        if long { name = name[0..name.len - 13].clone() }
+        if !name.starts_with(alias.family) || name.len < alias.family.len + 2 || name.byte(alias.family.len) != 32 { continue }
+        if ClaudeId.of("claude-${name}") is .Some(c) { return identity(c, alias.long || long) }
+    }
+    ""
+}
+
+priv fn identity(c: ClaudeId, long: bool) -> str { "${c.family}-${c.version}${if long { "[1m]" } else { "" }}" }
+
+// The list
+
+/// A model as a picker lists it.
+pub struct Model {
+    pub value: str
+    /// The model its agent runs for it: what a chat's model may be named by.
+    pub resolved: str = ""
+    pub label: str
+    /// Its thinking efforts, in its own order; none where it has no such setting.
+    pub efforts: Vec<str> = []
+    pub usual_effort: str = ""
+    pub fast: bool = false
+    /// What it's picked by: its value, and where another has its name, what tells it from that one after an @.
+    pub key: str
+    pub build: Build = Build {}
+}
+
+fn Model.of(m: ModelRow) -> Model {
+    Model {
+        value: m.value.clone(), resolved: m.resolved.clone(), label: m.name(), efforts: m.efforts.clone(), usual_effort: m.usual_effort.clone()
+        fast: m.fast, key: m.value.clone(), build: m.build.clone()
+    }
+}
+
+/// The effort its button says and its menu ticks: the one picked if it has it, else its usual, else its first; "" where
+/// it has none.
+pub fn Model.effort(m: Model, picked: str) -> str {
+    if picked != "" && m.efforts.contains(picked) { return picked.clone() }
+    if m.efforts.contains(m.usual_effort) { return m.usual_effort.clone() }
+    if m.efforts.len() > 0 { m.efforts[0].clone() } else { "" }
+}
+
+/// Whether a chat's model (its value, or what that resolves to) is this one.
+pub fn Model.is_named(m: Model, value: str) -> bool {
+    std.text.eq_ignore_ascii_case(m.value, value) || m.resolved != "" && std.text.eq_ignore_ascii_case(m.resolved, value)
+}
+
+pub fn Model.slug(m: Model) -> str { if m.resolved != "" { m.resolved.clone() } else { slug(m.value) } }
+/// The logo beside it, by its icon's name (look.Icon.named); "" for none: its room is left.
+pub fn Model.icon(m: Model) -> str { model_icon(m.value, m.label) }
+
+pub struct Models {
+    /// In the order they were given, without Claude's "default".
+    pub list: Vec<Model>
+    /// The model that default resolves to; "" while no host has said.
+    pub usual: str
+    /// Claude's by their alias, and by the model that is ("opus", "opus-5-5"): their place in `list`.
+    priv claude: Map<str, u64>
+}
+
+pub fn Models.none() -> Models { Models { list: [], usual: "", claude: Map.new<str, u64>() } }
+
+/// The rows of every host, each model once: the first's spelling is kept, and what it can do.
+pub fn Models.of(rows: Vec<ModelRow>) -> Models {
+    let out = Models.none()
+    // Claude may list an alias on one host and the dated id it stands for on another: one model.
+    let aliases = Map.new<str, str>()
+    let aliased = Set.new<str>()
+    for m in rows {
+        let id = alias_of(m)
+        if id == "" { continue }
+        let value = std.text.ascii_lower_str(m.value)
+        if aliases.contains_str(value) { continue }
+        let _ = aliased.insert(id.clone())
+        aliases.insert(value, id)
+    }
+    // Only rows of one name are compared: by the name, its group; by group, its models' places in the list.
+    let group_of = Map.new<str, u64>()
+    let groups: Vec<Vec<u64>> = []
+    // (each one's listings: another is the same model only if it fits them all, whichever came first)
+    let builds: Vec<Vec<Build>> = []
+    for m in rows {
+        if m.value == "" { continue }
+        if m.value == "default" {
+            if out.usual == "" { out.usual = m.resolved.clone() }
+            continue
+        }
+        let name = std.text.lower(m.value)
+        if !aliases.is_empty() && runs_on(name) == "claude" {
+            let id = aliases.get_cloned_str(name) ?? ""
+            if id == "" { if ClaudeId.of(m.value) is .Some(c) { id = identity(c, c.long) }; if !aliased.contains_str(id) { id = "" } }
+            if id != "" {
+                let known = out.claude.get_cloned_str(id)
+                let at = known ?? out.list.len()
+                if known.is_none() { out.claude.insert(id, at) }
+                out.claude.insert(name.clone(), at)
+                if known.is_some() { continue }
+            }
+        }
+        let g = group_of.get_cloned_str(name) ?? groups.len()
+        if g == groups.len() { group_of.insert(name, g); groups.push([]) }
+        let same: Option<u64> = .None
+        for i in groups[g] { if builds[i].all(|b| b.fits(m.build)) { same = .Some(i); break } }
+        if same is .Some(i) {
+            // (the same one listed again: what the first didn't say of it is learnt)
+            if out.list[i].build.version == "" { out.list[i].build.version = m.build.version.clone() }
+            if out.list[i].build.digest == "" { out.list[i].build.digest = m.build.digest.clone() }
+            if out.list[i].build.window == 0 { out.list[i].build.window = m.build.window }
+            builds[i].push(m.build.clone())
+        } else {
+            groups[g].push(out.list.len())
+            builds.push([m.build.clone()])
+            out.list.push(Model.of(m))
+        }
+    }
+    for g in groups { if g.len() > 1 { tell_apart(mut out.list, g) } }
+    out
+}
+
+/// Models of one name that aren't the same, named by what tells them apart: their windows and versions where those differ,
+/// else the start of their digests. What all share isn't said.
+priv fn tell_apart(mut list: Vec<Model>, at: Vec<u64>) {
+    let first = list[at[0]].build.clone()
+    let by_window = at.any(|i| list[i].build.window != first.window)
+    let by_version = at.any(|i| list[i].build.version != first.version)
+    // (whole, where two would read as the same number of k)
+    let whole = false
+    for i in at { for j in at {
+        let a = list[i].build.window
+        let b = list[j].build.window
+        if a > 0 && b > 0 && a != b && a / 1024 == b / 1024 { whole = true }
+    } }
+    for i in at {
+        let b = list[i].build.clone()
+        let hex = if b.digest.starts_with("sha256:") { b.digest[7..b.digest.len].clone() } else { b.digest.clone() }
+        let short = hex[0..chars_end(hex, 7)].clone()
+        let tags: Vec<str> = []
+        if by_window && b.window > 0 { tags.push(if b.window >= 1024 && !whole { "${b.window / 1024}k" } else { "${b.window}" }) }
+        if by_version && b.version != "" { tags.push("v${b.version}") }
+        if !by_window && !by_version && short != "" { tags.push(short.clone()) }
+        if short != "" { list[i].key.push("@${short}") } else if tags.len() > 0 { list[i].key.push("@${std.text.join(tags, "-")}") }
+        if tags.len() > 0 { list[i].label.push(" (${std.text.join(tags, ", ")})") }
+    }
+}
+
+/// Which of them a chat's model is, by its value, else by the Claude model that is, else by what one resolves to.
+pub fn Models.find(m: Models, value: str) -> Option<u64> {
+    if value == "" { return .None }
+    if m.list.find_index(|x| std.text.eq_ignore_ascii_case(x.value, value)) is .Some(i) { return .Some(i) }
+    if !m.claude.is_empty() {
+        if m.claude.get_cloned_str(std.text.ascii_lower_str(value)) is .Some(i) { return .Some(i) }
+        if ClaudeId.of(value) is .Some(c) { if m.claude.get_cloned_str(identity(c, c.long)) is .Some(i) { return .Some(i) } }
+    }
+    m.list.find_index(|x| x.is_named(value))
+}
+
+/// The model Meta runs, by the value picked for it: one of Claude's own names ("haiku") is the first listed that has it.
+pub fn Models.entry(m: Models, value: str) -> Option<u64> {
+    if m.find(value) is .Some(i) { return .Some(i) }
+    if !["haiku", "sonnet", "fable", "opus"].any(|x| x == value) { return .None }
+    m.list.find_index(|x| !x.value.contains("/") && (std.text.ascii_lower_str(x.value).split("-").any(|w| w == value) || std.text.split_whitespace(std.text.ascii_lower_str(x.label)).any(|w| w == value)))
+}
+
+pub fn Models.by_key(m: Models, key: str) -> Option<u64> { m.list.find_index(|x| x.key == key) }
+
+/// A model's name wherever it's said: as it's listed, else as its id reads. One another host runs for this one goes by
+/// the model's own.
+pub fn Models.name(m: Models, value: str) -> str {
+    if m.find(value) is .Some(i) { return m.list[i].label.clone() }
+    let inner = inner_value(value)
+    if inner != "" { m.name(inner) } else { unlisted_name(value) }
+}
+
+/// The model shown picked: the one chosen, or for none ("" or "default") what Claude's default resolves to; `.None` while
+/// no host has said. One that isn't listed is by its name.
+pub fn Models.shown(m: Models, chosen: str) -> Option<Model> {
+    let want = if chosen == "" || chosen == "default" { m.usual.clone() } else { chosen.clone() }
+    if want == "" { return .None }
+    if m.find(want) is .Some(i) { return .Some(m.list[i].clone()) }
+    .Some(Model { label: m.name(want), key: want.clone(), value: want })
+}
+
+/// The key of a host's own model of this value (what's ticked for a chat on it), where several of its name are told apart.
+pub fn Models.key_on(m: Models, own: Vec<ModelRow>, value: str) -> str {
+    let row = own.find_index(|r| std.text.eq_ignore_ascii_case(r.value, value))
+    for x in m.list {
+        if !std.text.eq_ignore_ascii_case(x.value, value) { continue }
+        if row is .Some(i) { if !x.build.fits(own[i].build) { continue } }
+        return x.key.clone()
+    }
+    value.clone()
+}
+
+/// The model of a value and build: which of two hosts' of one name. `.None` where the host says nothing to tell it by.
+pub fn Models.of_build(m: Models, value: str, build: Build) -> Option<u64> {
+    if build.unsaid() { return .None }
+    m.list.find_index(|x| std.text.eq_ignore_ascii_case(x.value, value) && x.build.fits(build))
+}
+
+/// Whether a host offers the model, by its own rows: where a new chat on it can start. Another model of its name isn't it.
+pub fn Model.offered_by(m: Model, own: Vec<ModelRow>) -> bool {
+    own.any(|r| std.text.eq_ignore_ascii_case(r.value, m.value) && r.build.fits(m.build))
+}
+
+/// A family's models in the picker's list: its heading, and their places in the list.
+pub struct ModelGroup { pub heading: str, pub at: Vec<u64> }
+
+/// The picker's rows for what's typed: those where each word is in its name, its value or its family's name, under their
+/// families in the order each was first given.
+pub fn Models.menu(m: Models, typed: str) -> Vec<ModelGroup> {
+    let out: Vec<ModelGroup> = []
+    let query = std.text.lower(typed)
+    let wanted = std.text.split_whitespace(query)
+    for i in 0..m.list.len() {
+        let heading = family_label(m.list[i].value, m.list[i].label)
+        let text = std.text.lower("${m.list[i].label}\n${m.list[i].value}\n${heading}")
+        if !wanted.all(|w| text.contains(w)) { continue }
+        let g = out.find_index(|x| x.heading == heading) ?? out.len()
+        if g == out.len() { out.push(ModelGroup { heading, at: [] }) }
+        out[g].at.push(i)
+    }
+    out
+}
+
+// What runs a model
+
+/// The program a model runs on, as its host decides: claude, codex, antigravity, apple, or pi (a served one, or a mesh
+/// member's). A chat can't be carried on by a model of another.
+pub fn runs_on(value: str) -> str {
+    if value.starts_with("agent/") {
+        let inner = inner_value(value)
+        if inner != "" && !value.starts_with("agent//") { return if inner == "apple" { "apple" } else { "pi" } }
+    }
+    if value.starts_with("codex/") { return "codex" }
+    if value.starts_with("antigravity/") { return "antigravity" }
+    if value == "apple" { return "apple" }
+    if value.starts_with("ollama/") || value.starts_with("openai/") || value.starts_with("mlx-") { "pi" } else { "claude" }
+}
+
+/// The program whose settings (modes, efforts) a model has: codex, antigravity, else claude.
+pub fn program(value: str) -> str {
+    if value.starts_with("codex/") { "codex" } else if value.starts_with("antigravity/") { "antigravity" } else { "claude" }
+}
+
+/// Whether a chat's agent is started again to go from one model to the other: another program's, or one that serves one
+/// model only.
+pub fn starts_again(old: str, new: str) -> bool {
+    program(old) != program(new) || runs_on(old) != runs_on(new) || runs_on(new) == "pi"
+}
+
+/// Whether a model runs on the person's own machines, which costs nothing a token.
+pub fn runs_free(model: str) -> bool {
+    for p in ["apple", "mlx", "ollama", "agent"] { if model == p || model.starts_with("${p}/") { return true } }
+    // (another host's, by its mesh endpoint here: openai/mesh-<member>-<provider>/…)
+    if !model.starts_with("openai/mesh-") { return false }
+    let id = model[12..std.text.find_sub_in(model, 12, model.len, "/") ?? model.len].clone()
+    let .Some(dash) = std.text.find_sub_in(id, 0, id.len, "-") else { return false }
+    if dash == 0 || dash > 8 { return false }
+    for i in 0..dash { if !std.text.is_ascii_lower(id.byte(i)) && !std.text.is_ascii_digit(id.byte(i)) { return false } }
+    id[dash + 1..id.len] is "ollama" | "mlx" | "apple"
+}
+
+// Families: schema/icons/models/families.json, its patterns as code
+
+/// Where a family's word may start in a name's word.
+@derive(Copy, Eq) enum Starts { Anywhere, Word, Slashed, Dashed }
+
+/// Whether `said` is in the word there; with nothing of its word after it, if `whole`.
+priv fn has_word(word: str, said: str, starts: Starts, whole: bool) -> bool {
+    let from: u64 = 0
+    while std.text.find_sub_in(word, from, word.len, said) is .Some(at) {
+        from = at + 1
+        let before: u8 = if at > 0 { word.byte(at - 1) } else { 47 }
+        let good = match starts {
+            .Anywhere => true
+            .Word => !(std.text.is_ascii_alnum(before) || before == 95)
+            .Slashed => before == 47 || before == 58
+            .Dashed => before == 47 || before == 58 || before == 45
+        }
+        let end = at + said.len
+        if good && (!whole || end == word.len || !(std.text.is_ascii_alnum(word.byte(end)) || word.byte(end) == 95)) { return true }
+    }
+    false
+}
+
+priv fn has_any(word: str, a: str, b: str) -> bool { word.contains(a) || word.contains(b) }
+
+/// The first family that finds itself in the word, by its place in `FAMILIES`.
+priv fn family_at(w: str) -> u64 {
+    if w == "default" || claude_family(w) || w.contains("claude") || has_any(w, "opus", "sonnet") || has_any(w, "haiku", "fable") { return 0 }
+    if has_any(w, "qwen", "qwq") { return 1 }
+    if w.contains("gemma") { return 2 }
+    if w.contains("gemini") { return 3 }
+    if w.contains("gpt") || has_any(w, "openai", "codex") || has_word(w, "o1", .Slashed, true) || has_word(w, "o3", .Slashed, true) || has_word(w, "o4", .Slashed, true) { return 4 }
+    if w.contains("llama") { return 5 }
+    if has_any(w, "mistral", "mixtral") || has_word(w, "stral", .Anywhere, true) { return 6 }
+    if w.contains("deepseek") { return 7 }
+    if has_word(w, "phi", .Dashed, false) { return 8 }
+    if w.contains("granite") { return 9 }
+    if has_any(w, "kimi", "moonshot") { return 10 }
+    if w.contains("glm") { return 11 }
+    if has_any(w, "nemotron", "nvidia") { return 12 }
+    if has_any(w, "command-r", "cohere") || has_word(w, "aya", .Word, true) { return 13 }
+    if w.contains("minimax") { return 14 }
+    if w.contains("smol") { return 15 }
+    if has_any(w, "olmo", "tulu") { return 16 }
+    if w.contains("internlm") { return 17 }
+    if has_word(w, "yi-", .Dashed, false) || has_word(w, "yi:", .Dashed, false) { return 18 }
+    if w.contains("stepfun") || has_word(w, "step-", .Dashed, false) { return 19 }
+    if w.contains("baichuan") { return 20 }
+    if w == "apple" || has_any(w, "apple/", "apple-foundation") { return 21 }
+    FAMILIES
+}
+
+priv const FAMILIES: u64 = 22
+
+/// A family by its place: its icon's key, and its name.
+priv fn family_said(at: u64) -> (str, str) {
+    match at {
+        0 => ("claude", "Claude"), 1 => ("qwen", "Qwen"), 2 => ("gemma", "Gemma"), 3 => ("gemini", "Gemini"), 4 => ("openai", "GPT")
+        5 => ("meta", "Llama"), 6 => ("mistral", "Mistral"), 7 => ("deepseek", "DeepSeek"), 8 => ("microsoft", "Phi"), 9 => ("ibm", "Granite")
+        10 => ("kimi", "Kimi"), 11 => ("zhipu", "GLM"), 12 => ("nvidia", "Nemotron"), 13 => ("cohere", "Command"), 14 => ("minimax", "MiniMax")
+        15 => ("huggingface", "SmolLM"), 16 => ("ai2", "OLMo"), 17 => ("internlm", "InternLM"), 18 => ("yi", "Yi"), 19 => ("stepfun", "Step")
+        20 => ("baichuan", "Baichuan"), 21 => ("apple", "Apple"), _ => ("", words.common.other())
+    }
+}
+
+/// The first family a word of its name says, else its value's last part.
+priv fn family_place(value: str, label: str) -> u64 {
+    // (Codex's are GPT's even when one's only called "Default")
+    if value.starts_with("codex/") { return 4 }
+    let best = FAMILIES
+    let name = std.text.lower(label)
+    for w in std.text.split_whitespace(name) { best = std.num.min<u64>(best, family_at(w)) }
+    if best < FAMILIES { return best }
+    let low = std.text.lower(value)
+    family_at(after_last(low, "/"))
+}
+
+/// Its family's key ("claude", "qwen"…), "" for none. All of Antigravity's are Gemini's mark, whatever they're called.
+pub fn family(value: str, label: str) -> str { if program(value) == "antigravity" { "gemini" } else { family_said(family_place(value, label)).0 } }
+
+/// What heads it in the picker. By the family and not its mark: Antigravity's and Gemini's are one mark under two headings.
+pub fn family_label(value: str, label: str) -> str { if program(value) == "antigravity" { words.programs.antigravity() } else { family_said(family_place(value, label)).1 } }
+
+pub fn model_icon(value: str, label: str) -> str {
+    let key = family(value, label)
+    if key == "" { "" } else { "baude-model-${key}-symbolic" }
+}
+
+// A chat's settings
+
+/// What a chat runs with, or a new one will; "" for what's not picked.
+@derive(Eq) pub struct ChatOptions {
+    pub model: str = ""
+    pub effort: str = ""
+    pub mode: str = ""
+    pub fast: bool = false
+    pub group: str = ""
+    /// The subscription a new chat's to run under, "" for the CLI's own. `.None`: the one its host's new chats take.
+    pub account: Option<str> = .None
+}
+
+pub enum Setting { Model(str), Mode(str), Effort(str), Fast(bool) }
+
+pub fn ChatOptions.of(chat: wire.Session) -> ChatOptions {
+    ChatOptions { model: chat.model.clone(), effort: chat.effort.clone(), mode: chat.mode.clone(), fast: chat.fast }
+}
+
+/// What the header shows: a listed chat's own settings, or for a new one what's picked for it (`self`), never the one for
+/// the other. `usual`: the model its host's default is.
+pub fn ChatOptions.for_header(o: ChatOptions, chat: Option<wire.Session>, usual: str) -> ChatOptions {
+    let out = if chat is .Some(c) { ChatOptions.of(c) } else { o.clone() }
+    if chat.is_some() && out.mode == "" { out.mode = "default" }
+    if out.model == "" || out.model == "default" { out.model = usual.clone() }
+    out
+}
+
+/// Once a setting's picked: a new model has its own usual effort and no fast mode, and one of another program its own mode
+/// too: Auto isn't the same thing there.
+pub fn ChatOptions.apply(mut o: ChatOptions, s: Setting) {
+    match s {
+        .Model(value) => {
+            let model = if value == "default" { "" } else { value.clone() }
+            if mode_program(model) != mode_program(o.model) { o.mode = "" }
+            o.model = model
+            o.effort = ""
+            o.fast = false
+        }
+        .Mode(value) => { o.mode = value.clone() }
+        .Effort(value) => { o.effort = value.clone() }
+        .Fast(on) => { o.fast = on }
+    }
+}
+
+/// The mode it starts in, or is shown in before one's picked: its model's. A mode its program hasn't got is Manual there.
+pub fn ChatOptions.mode_shown(o: ChatOptions) -> str {
+    if o.mode == "" { return default_mode(o.model) }
+    if mode_program(o.model) != "claude" && mode_label(o.model, o.mode) == "" { return "default" }
+    o.mode.clone()
+}
+
+/// The program whose modes a model has. (Codex's older ids have no program before them; one that's said wins.)
+priv fn mode_program(model: str) -> str { if !model.contains("/") && model.contains("-codex") { "codex" } else { program(model) } }
+
+/// The mode a new chat starts in, never the last one's: Codex's in Manual, any other in Auto.
+pub fn default_mode(model: str) -> str { if mode_program(model) == "codex" { "default" } else { "auto" } }
+
+pub struct ModeRow { pub value: str, pub label: str }
+
+/// A model's permission modes, in their menu's order.
+pub fn permission_modes(model: str) -> Vec<ModeRow> {
+    let out: Vec<ModeRow> = []
+    for value in ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"] {
+        let label = mode_label(model, value)
+        if label != "" { out.push(ModeRow { value: value.clone(), label }) }
+    }
+    out
+}
+
+/// A mode's name for its model; "" where that has no such mode.
+pub fn mode_label(model: str, mode: str) -> str {
+    let of = mode_program(model)
+    match mode {
+        "default" => words.mode_effort.manual()
+        "auto" => words.mode_effort.auto()
+        "acceptEdits" => if of == "codex" { "" } else { words.mode_effort.accept_edits() }
+        "plan" => if of == "codex" { "" } else { words.mode_effort.plan() }
+        "dontAsk" => if of == "claude" { words.mode_effort.dont_ask() } else { "" }
+        "bypassPermissions" => if of == "codex" { words.mode_effort.codex_bypass() } else { words.mode_effort.bypass() }
+        _ => ""
+    }
+}
+
+/// What a chat says once a setting's its own. `fresh`: its model's another program's, so it's a new conversation.
+pub struct SettingNote { pub text: str, pub fresh: bool = false }
+
+pub fn setting_note(s: Setting, was: str, models: Models) -> SettingNote {
+    match s {
+        .Model(value) => {
+            let fresh = program(value) != program(was)
+            let name = models.name(value)
+            SettingNote { text: if fresh { words.chat_header.model_note_new(name) } else { words.chat_header.model_note(name) }, fresh }
+        }
+        .Effort(level) => SettingNote { text: words.chat_header.effort_note(effort_label(level)) }
+        .Mode(mode) => {
+            let label = mode_label(was, mode)
+            SettingNote { text: words.chat_header.mode_note(if label != "" { label } else { mode.clone() }) }
+        }
+        .Fast(on) => SettingNote { text: if on { words.chat_header.fast_on() } else { words.chat_header.fast_off() } }
+    }
+}
+
+// What it spent, and its context
+
+/// "$0.0125"; for a model on the person's own machines that's spent nothing, "$0.00 (local)": a price, not one missing.
+pub fn cost_text(cost: Option<f64>, model: str) -> str {
+    if cost.is_none() && model.starts_with("codex/") { return words.status_bar.cost_unreported() }
+    let spent = cost ?? 0.0
+    if spent == 0.0 && runs_free(model) { return words.status_bar.cost_local() }
+    let said = ""
+    std.text.push_f64_ties_even(mut said, spent, 4)
+    words.status_bar.cost(said)
+}
+
+/// A count of tokens, short: 950, 24.5k, 1.2M.
+pub fn fmt_tokens(n: u64) -> str {
+    if n >= 1000000 { words.tokens.millions(tenths(n.to_f64() / 1000000.0)) }
+    else if n >= 1000 { words.tokens.thousands(tenths(n.to_f64() / 1000.0)) }
+    else { "${n}" }
+}
+
+priv fn tenths(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_ties_even(mut s, x, 1)
+    if s.ends_with(".0") { s[0..s.len - 2].clone() } else { s }
+}
+
+priv fn tokens_in(n: Option<i64>) -> u64 { std.num.max<i64>(n ?? 0, 0).to_u64() }
+
+/// Whether what a chat holds is more than its model's window: "Context Exhausted" over its box and Send off, till a model
+/// with a bigger one's picked or it's cleared. Not while a turn runs (its Stop stays), and never Codex's, which compacts
+/// before its next turn.
+pub fn context_exhausted(usage: Option<wire.ContextUsage>, model: str, busy: bool) -> bool {
+    let .Some(u) = usage else { return false }
+    let total = tokens_in(u.maxtokens)
+    !busy && program_of(model) != "codex" && total > 0 && tokens_in(u.totaltokens) > total
+}
+
+/// How full the bar is said to be, by its colour: past 60 % and past 85 %.
+@derive(Copy, Eq) pub enum Fullness { Fine, High, Full }
+
+/// The context meter. `bar`: whether there's one at all: a model that reports use and no window has only its words.
+pub struct ContextMeter { pub said: str, pub fill: f64 = 0.0, pub bar: bool = true, pub tip: str }
+
+pub fn ContextMeter.fullness(m: ContextMeter) -> Fullness { if m.fill > 0.85 { .Full } else if m.fill > 0.6 { .High } else { .Fine } }
+
+/// From what its host lists for the chat; before that's said, the window its model had last, or is listed with
+/// (`model_window`): "— / 200k".
+pub fn context_meter(usage: Option<wire.ContextUsage>, model: str, windows: Windows, listed: u64) -> ContextMeter {
+    if usage is .Some(u) {
+        let total = tokens_in(u.maxtokens)
+        let used = tokens_in(u.totaltokens)
+        if total > 0 {
+            let fill = std.num.min<f64>(used.to_f64() / total.to_f64(), 1.0)
+            let percent = ""
+            std.text.push_f64_ties_even(mut percent, fill * 100.0, 0)
+            let tip = words.context_usage.usage_percent("${percent}%", what_fills(u))
+            return ContextMeter { said: words.context_usage.count(fmt_tokens(used), fmt_tokens(total)), fill, tip: tip.trim_end() }
+        }
+        if u.showwithoutlimit {
+            let said = if u.totaltokens.is_some() { words.context_usage.used_no_limit(fmt_tokens(used)) } else { words.context_usage.unknown_no_limit() }
+            return ContextMeter { said, bar: false, tip: "${words.context_usage.tooltip()}\n${what_fills(u)}".trim_end() }
+        }
+    }
+    let known = windows.said(model) ?? listed
+    if known == 0 { return ContextMeter { said: words.context_usage.nothing(), tip: words.context_usage.tooltip() } }
+    ContextMeter { said: words.context_usage.window_only(fmt_tokens(known)), tip: words.context_usage.window_known(thousands(known)) }
+}
+
+/// "Messages: 160k", a line each; those not in the context yet left out.
+priv fn what_fills(u: wire.ContextUsage) -> str {
+    let out = ""
+    for c in u.categories {
+        if c.tokens <= 0 || c.kind == "deferred" { continue }
+        if out != "" { out.push("\n") }
+        out.push("${c.name}: ${fmt_tokens(c.tokens.to_u64())}")
+    }
+    out
+}
+
+/// 200000 as "200,000".
+priv fn thousands(n: u64) -> str {
+    let digits = "${n}"
+    let out = ""
+    for i in 0..digits.len {
+        if i > 0 && (digits.len - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The window each model's chats last said they had, for its next chat's meter before that one's said. The shell keeps it
+/// between runs: `write` when `remember` says it changed, `read` as the app starts.
+pub struct Windows { priv by_model: Map<str, u64> }
+
+pub fn Windows.new() -> Windows { Windows { by_model: Map.new<str, u64>() } }
+
+pub fn Windows.read(text: str) -> Windows {
+    let out = Windows.new()
+    let fields = std.json.Cursor.new(text)
+    while next_member(mut fields) is .Some(f) {
+        let n = wire.int_of(f.value)
+        if n > 0 { out.by_model.insert(key_in(f), n.to_u64()) }
+    }
+    out
+}
+
+pub fn Windows.write(w: Windows) -> str {
+    let out = "{"
+    for model in w.by_model.keys() {
+        if out.len > 1 { out.push(",") }
+        out.push("${quoted(model)}:${w.by_model.get_cloned_str(model) ?? 0}")
+    }
+    out.push("}")
+    out
+}
+
+/// Claude's own default, no model picked, is kept as "default".
+priv fn window_key(model: str) -> str { if model == "" { "default" } else { model.clone() } }
+
+pub fn Windows.said(w: Windows, model: str) -> Option<u64> { w.by_model.get_cloned_str(window_key(model)) }
+
+/// As a chat on `model` says what it uses. True if it's news, to be kept.
+pub fn Windows.remember(mut w: Windows, model: str, usage: Option<wire.ContextUsage>) -> bool {
+    let .Some(u) = usage else { return false }
+    let total = tokens_in(u.maxtokens)
+    if total == 0 || w.said(model) is .Some(was) && was == total { return false }
+    w.by_model.insert(window_key(model), total)
+    true
+}
+
+/// How much a model's likely to hold, for what's put in its prompt: what it said, else what it's listed with, else what
+/// such models usually do; `.None` for one with room enough not to ask.
+pub fn Windows.likely(w: Windows, model: str, listed: u64) -> Option<u64> {
+    if w.said(model) is .Some(n) { return .Some(n) }
+    if listed > 0 { return .Some(listed) }
+    match runs_on(model) { "pi" => .Some(32768), "apple" => .Some(4096), _ => .None }
+}
+
+/// The window a provider lists the model a host runs by this value with; 0 for none.
+pub fn model_window(info: wire.Info, value: str) -> u64 {
+    if value == "" { return 0 }
+    for r in reaches(info) {
+        let key = r.key_in(value)
+        if key == "" { continue }
+        for m in r.provider(info).models { if r.named(m) == key { return std.num.max<i64>(m.window, 0).to_u64() } }
+    }
+    0
+}
+
+// The subscription a chat runs under
+
+/// The program whose subscriptions a model runs under: claude, codex or antigravity; "" for another provider's.
+pub fn program_of(model: str) -> str {
+    if model == "" || model.contains("/") && !model.starts_with("codex/") && !model.starts_with("antigravity/") { "" } else { program(model) }
+}
+
+pub struct AccountChoice {
+    /// "" for the CLI's own sign-in.
+    pub id: str
+    pub label: str
+    /// Disabled on its host, or its limits used up: dimmed, and still to be picked.
+    pub dimmed: bool = false
+    /// The one the chat's on, removed since: shown, not to be picked.
+    pub gone: bool = false
+}
+
+/// The subscription a new chat runs under: the one picked for it, where it's one of its model's provider's, else the one a
+/// chat's picker there picked last.
+pub fn new_account(program: str, picked: Option<str>, accounts: wire.AccountsReply) -> str {
+    if picked is .Some(id) { if id == "" || accounts.accounts.any(|a| a.id == id && a.provider.text() == program) { return id.clone() } }
+    match program { "claude" => accounts.defaults.claude.clone(), "codex" => accounts.defaults.codex.clone(), "antigravity" => accounts.defaults.antigravity.clone(), _ => "" }
+}
+
+pub struct AccountPicker { pub choices: Vec<AccountChoice>, pub picked: u64 }
+
+/// The picker for a chat as its host lists it, or for a new one (`.None`) with `draft` picked. `.None` where there's
+/// nothing to pick: another provider's model, a Claude Desktop chat that's only listed, one subscription or none.
+pub fn account_picker(program: str, chat: Option<wire.Session>, draft: str, accounts: wire.AccountsReply) -> Option<AccountPicker> {
+    let provider: wire.AccountProvider = match program { "claude" => .Claude, "codex" => .Codex, "antigravity" => .Antigravity, _ => .Unknown }
+    if provider == .Unknown { return .None }
+    let on = draft.clone()
+    let gone = false
+    let off = false
+    if chat is .Some(c) {
+        if c.taken_up == .Some(false) { return .None }
+        on = if c.account is .Some(a) { a.id.clone() } else { "" }
+        gone = c.account_gone
+        off = c.account_disabled
+    }
+    let choices: Vec<AccountChoice> = []
+    // (the CLI's own is a subscription too; Antigravity's only once it's signed in)
+    if program != "antigravity" || accounts.antigravity_cli { choices.push(AccountChoice { id: "", label: words.subscriptions.cli_default() }) }
+    for a in accounts.accounts { if a.provider == provider { choices.push(AccountChoice { id: a.id.clone(), label: a.name.clone() }) } }
+    for i in 0..choices.len() {
+        let key = account_key(program, choices[i].id)
+        // (the chat's own may be disabled since its host listed them)
+        choices[i].dimmed = accounts.disabled.contains(key) || used_up(accounts, program, key) || off && !gone && choices[i].id == on
+    }
+    if gone { choices.push(AccountChoice { id: "", label: words.subscriptions.removed_account(), gone: true }) }
+    if choices.len() < 2 { return .None }
+    let picked = if gone { choices.len() - 1 } else { choices.find_index(|c| c.id == on) ?? 0 }
+    .Some(AccountPicker { choices, picked })
+}
+
+/// What a subscription's disabled and used by, in its host's answer.
+priv fn account_key(program: str, id: str) -> str { if id != "" { id.clone() } else if program == "claude" { "" } else { program.clone() } }
+
+priv fn used_up(accounts: wire.AccountsReply, program: str, key: str) -> bool {
+    let .Some(i) = accounts.last_usage.find_index(|u| u.0 == key) else { return false }
+    limits_used_up(accounts.last_usage[i].1.usage, program)
+}
+
+/// Whether a limit that stops the whole subscription is used up: Claude's five hours or week, and not one model's own;
+/// for Antigravity each kind of model's it has.
+pub fn limits_used_up(limits: Vec<wire.UsageLimit>, program: str) -> bool {
+    if program == "claude" { return limits.any(|l| l.percent >= 100.0 && (l.key == "five_hour" || l.key == "seven_day")) }
+    let kinds: u64 = 0
+    let out: u64 = 0
+    if program == "antigravity" {
+        for kind in ["gemini_", "claude_gpt_"] {
+            if !limits.any(|l| l.key.starts_with(kind) && !l.key.contains("overage")) { continue }
+            kinds += 1
+            if limits.any(|l| l.key.starts_with(kind) && l.percent >= 100.0 && !l.key.contains("overage")) { out += 1 }
+        }
+    }
+    if kinds > 0 { out == kinds } else { limits.any(|l| l.percent >= 100.0 && !l.key.contains("overage")) }
+}
+
+/// Whether what's sent to a chat waits for its subscription, disabled or used up: its host keeps it, and each such message
+/// shows zzz.
+pub fn asleep(chat: wire.Session, accounts: Option<wire.AccountsReply>) -> bool {
+    if chat.account_disabled { return true }
+    let of = program_of(chat.model)
+    if of == "" { return false }
+    let .Some(a) = accounts else { return false }
+    used_up(a, of, account_key(of, if chat.account is .Some(on) { on.id.clone() } else { "" }))
+}
+
+/// Moves the chat onto a subscription of its host's.
+pub fn use_account(session: str, id: str) -> wire.Accounts {
+    wire.Accounts { what: .Use, session: .Some(session.clone()), id: .Some(id.clone()) }
+}
+
+// The host a model runs on
+
+/// A provider a chat's host can run a model on: its own, or a mesh member's.
+struct Reach {
+    /// The member's place in its mesh, from 1; 0 for its own.
+    member: u64
+    at: u64
+    /// What its models' values start with, picked from the chat's host.
+    prefix: str
+    http: bool
+}
+
+fn Reach.provider(r: Reach, info: wire.Info) -> view wire.Provider from { info } {
+    if r.member == 0 { info.providers[r.at] } else { info.mesh.members[r.member - 1].providers[r.at] }
+}
+
+/// What its host calls a model of it there.
+fn Reach.named(r: Reach, m: wire.ProviderModel) -> str { if r.http && m.id != "" { m.id.clone() } else { m.r#value.clone() } }
+fn Reach.value_of(r: Reach, m: wire.ProviderModel) -> str { "${r.prefix}${r.named(m)}" }
+/// The value less where it runs; "" for one that isn't this provider's.
+fn Reach.key_in(r: Reach, value: str) -> str { if value.starts_with(r.prefix) { value[r.prefix.len..value.len].clone() } else { "" } }
+
+/// Every provider a host reaches, its own first, then its mesh's in order.
+fn reaches(info: wire.Info) -> Vec<Reach> {
+    let out: Vec<Reach> = []
+    for i in 0..info.providers.len() { out.push(Reach { member: 0, at: i, prefix: "", http: false }) }
+    for k in 0..info.mesh.members.len() {
+        let id = info.mesh.members[k].id.clone()
+        if id == "" || id == info.id { continue }
+        for i in 0..info.mesh.members[k].providers.len() {
+            let http = info.mesh.members[k].providers[i].http
+            let prefix = if http { "openai/${endpoint_id(id, info.mesh.members[k].providers[i].id)}/" } else { "agent/${id}/" }
+            out.push(Reach { member: k + 1, at: i, prefix, http })
+        }
+    }
+    out
+}
+
+/// A mesh member's provider as its endpoint's named on another host, as the hosts name it: mesh-<the member's first
+/// 8>-<the provider's>, 31 characters at most.
+pub fn endpoint_id(member: str, provider: str) -> str {
+    let id = "mesh-"
+    let who = std.text.lower(member)
+    for i in 0..who.len { if id.len < 13 && std.text.is_ascii_alnum(who.byte(i)) { std.text.push_byte(mut id, who.byte(i)) } }
+    id.push("-")
+    let name = keyed(std.text.lower(provider), "-")
+    let size = name.len
+    if size <= 17 { id.push(name); return id }
+    id.push(name[0..10])
+    id.push("-")
+    let hash = std.crypto.sha1(std.bytes.of_str(provider))
+    for i in 0..3u64 { for d in [hash[i] / 16, hash[i] % 16] { let at = d.to_u64(); id.push("0123456789abcdef"[at..at + 1]) } }
+    id
+}
+
+/// One model on two providers: by the id both give, else by the names they show, with nothing they say that differs.
+fn same_model(a: wire.ProviderModel, b: wire.ProviderModel) -> bool {
+    let one = if a.id != "" && b.id != "" { std.text.eq_ignore_ascii_case(a.id, b.id) }
+        else { std.text.lower(if a.displayname != "" { a.displayname } else { a.r#value }) == std.text.lower(if b.displayname != "" { b.displayname } else { b.r#value }) }
+    one && build_of(a).fits(build_of(b))
+}
+
+/// What a host runs a picked model as: its own if it has it, else the first of its mesh's that does. As it was picked where
+/// none's known to have it.
+pub fn routed(info: wire.Info, value: str, wanted: Build) -> str {
+    for m in host_rows(info) { if std.text.eq_ignore_ascii_case(m.value, value) && m.build.fits(wanted) { return m.value.clone() } }
+    for r in reaches(info) {
+        if r.member == 0 { continue }
+        for m in r.provider(info).models { if m.r#value != "" && std.text.eq_ignore_ascii_case(m.r#value, value) && build_of(m).fits(wanted) { return r.value_of(m) } }
+    }
+    value.clone()
+}
+
+/// A new chat moved to another host keeps its model where that is: what it is there, then as the new host reaches it.
+pub fn moved(from_host: wire.Info, to_host: wire.Info, value: str) -> str {
+    for r in reaches(from_host) {
+        let key = r.key_in(value)
+        if r.member == 0 || key == "" { continue }
+        let .Some(i) = r.provider(from_host).models.find_index(|m| r.named(m) == key) else { continue }
+        let own = r.provider(from_host).models[i].r#value.clone()
+        let build = build_of(r.provider(from_host).models[i])
+        let id = from_host.mesh.members[r.member - 1].id.clone()
+        if id == to_host.id { return own }
+        for t in reaches(to_host) {
+            if t.member == 0 || to_host.mesh.members[t.member - 1].id != id { continue }
+            for m in t.provider(to_host).models { if m.r#value == own { return t.value_of(m) } }
+        }
+        return routed(to_host, own, build)
+    }
+    routed(to_host, value, Build {})
+}
+
+/// Whether a model has places to run to pick among: a served one, and Apple's own.
+pub fn has_places(value: str) -> bool { runs_on(value) is "pi" | "apple" }
+
+pub struct ModelPlace {
+    pub host: str
+    pub provider: str
+    /// What the chat's host runs it by there, and what it's called there itself.
+    pub value: str
+    pub source: str
+    pub label: str
+    pub build: Build
+}
+
+pub struct PlacePicker { pub choices: Vec<ModelPlace>, pub picked: u64 }
+
+/// The button: "local / MLX", cut in its middle past 24 characters.
+pub fn PlacePicker.face(p: PlacePicker) -> str { middle("${p.choices[p.picked].host} / ${p.choices[p.picked].provider}", 24) }
+
+/// Where the model a chat runs can run, seen from its host (`host`: what that's called; `local_id`: the id of the host on
+/// this machine, "" for none). One place is a picker too, greyed. `.None` for a model with no places.
+pub fn place_picker(info: wire.Info, host: str, local_id: str, value: str) -> Option<PlacePicker> {
+    if !has_places(value) { return .None }
+    let all = reaches(info)
+    let on = all.len()
+    let chosen = wire.ProviderModel {}
+    for i in 0..all.len() {
+        let key = all[i].key_in(value)
+        if key == "" { continue }
+        if all[i].provider(info).models.find_index(|m| all[i].named(m) == key) is .Some(k) {
+            on = i
+            chosen = all[i].provider(info).models[k].clone()
+            break
+        }
+    }
+    if on == all.len() { return .None }
+    let choices: Vec<ModelPlace> = []
+    let picked: u64 = 0
+    for i in 0..all.len() {
+        let found = all[i].provider(info).models.find_index(|m| if i == on { all[i].value_of(m) == value } else { same_model(m, chosen) })
+        let .Some(k) = found else { continue }
+        let m = all[i].provider(info).models[k].clone()
+        let there = all[i].value_of(m)
+        if choices.any(|c| c.value == there) { continue }
+        if i == on { picked = choices.len() }
+        let p = all[i].provider(info)
+        choices.push(ModelPlace {
+            host: if all[i].member == 0 { host.clone() } else { member_name(info, all[i].member - 1, local_id) }
+            provider: if p.name != "" { p.name.clone() } else { p.id.clone() }
+            source: m.r#value.clone(), label: ModelRow.served(m).name(), build: build_of(m), value: there
+        })
+    }
+    .Some(PlacePicker { choices, picked })
+}
+
+priv fn member_name(info: wire.Info, at: u64, local_id: str) -> str {
+    if local_id != "" && info.mesh.members[at].id == local_id { return words.senders.local() }
+    if info.mesh.members[at].name != "" { info.mesh.members[at].name.clone() } else { info.mesh.members[at].id.clone() }
+}
+
+/// Text cut to n characters by its middle: "Work la…/ Ollama".
+fn middle(text: str, n: u64) -> str {
+    let count = std.text.char_count(text)
+    if count <= n { return text.clone() }
+    let head = (n - 1) / 2
+    "${text[0..chars_end(text, head)]}…${text[chars_end(text, count - (n - 1 - head))..text.len]}"
+}

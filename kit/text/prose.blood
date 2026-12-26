@@ -1,0 +1,501 @@
+/// What's read as Markdown: a reply, a message, an ask, a page. Read once into blocks, each laid by itself; what's added
+/// at the end touches only the last of them.
+namespace kit.text
+
+/// The Rust app's sizes, for text of 12 points: everything goes in proportion to the text's size.
+const EM: f32 = 12.0
+/// A line of prose against its size.
+pub const LEAD: f32 = 1.618
+/// Code in blocks against the words around it: JetBrains Mono's letters are large.
+pub const CODE: f32 = 0.828
+const GAP: f32 = 4.2
+
+@derive(Copy, Eq)
+pub enum Sort { Words, Head, Code, Table, Rule, Picture }
+
+pub struct Link {
+    pub url: str
+    /// Only words that are a link here, not written as one.
+    pub made: bool = false
+    /// A picture inside a table's cell, by its address.
+    pub picture: bool = false
+    /// Shown when the pointer rests on it.
+    pub tip: str = ""
+    /// The line over a picture, which says where it's from.
+    pub over: bool = false
+}
+
+/// A text inside a block: the whole of a paragraph, one cell of a table.
+pub struct Flow {
+    pub rich: Rich
+    pub laid: Laid = Laid {}
+    /// Where it stands, from the block's top left corner.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// The byte of the block its first letter is.
+    pub start: u64 = 0
+    pub align: Align = .Left
+}
+
+pub struct Block {
+    pub sort: Sort
+    pub flows: Vec<Flow> = []
+    /// Its place in the prose. The space under it isn't in `h`.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub gap: f32 = 0.0
+    /// Kept free under it, over that: for what the caller draws there.
+    pub room: f32 = 0.0
+    /// A heading's level.
+    pub level: u8 = 0
+    /// Where the bars of the quotes it's in stand.
+    pub bars: Vec<f32> = []
+    /// The quotes the block after it is still in.
+    pub on: u8 = 0
+    /// The bullet or number in front of it.
+    pub mark: str = ""
+    pub mark_x: f32 = 0.0
+    /// 0: none, 1: to do, 2: done.
+    pub task: u8 = 0
+    /// How many lists it's in.
+    pub deep: u8 = 0
+    /// Code's language, a picture's address.
+    pub name: str = ""
+    /// Its bytes of the source.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// Code laid with each of its lines whole.
+    pub whole: bool = false
+    // A table's.
+    pub cols: Vec<f32> = []
+    pub rows: Vec<f32> = []
+    /// Whether the person turned this table's wrapping round.
+    pub turned: bool = false
+    /// How wide and tall what's inside is, where that's more than the block shows, and how far it's scrolled.
+    pub inner_w: f32 = 0.0
+    /// Code's, under a finger: kept free at its right for its corner, which is always there then.
+    pub clear: f32 = 0.0
+    pub inner_h: f32 = 0.0
+    pub over_x: f32 = 0.0
+    pub over_y: f32 = 0.0
+    /// A picture's own size, 0 until it's known, and what it's drawn at.
+    pub size: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub shown: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    /// Behind code's lines, from edge to edge: each colour's, up to a byte.
+    pub bands: Vec<(u64, ui.Color)> = []
+    /// What Copy gives, when that isn't the code as it's shown.
+    pub copy: str = ""
+    priv hue: Hue = Hue {}
+    priv known: Known = Known {}
+    // A picture's words, for when it can't be shown, and the link over it.
+    alt: str = ""
+    link: u32 = 0
+    accent: ui.Color = ui.Color.clear()
+    quiet: Option<ui.Color> = .None
+}
+
+/// What a page wants of its prose.
+@derive(Copy)
+pub struct Paper {
+    pub size: f32 = look.BODY
+    /// Settings' Wrap long lines.
+    pub wrap: bool = true
+    /// Tables start with each cell on one line.
+    pub whole: bool = false
+    /// Code taller than this scrolls by itself, in points as drawn. 0: never.
+    pub most: f32 = 0.0
+    /// Fades all of it, as thinking is.
+    pub fade: f32 = 1.0
+    /// Pictures at their own size where there's room, not 480 at most, and nothing over them: an ask's.
+    pub wide_pictures: bool = false
+    /// Code without its language's name in the corner, as tool cards have it.
+    pub nameless: bool = false
+    /// What it's on, when that isn't the page's own ground: a message's bubble.
+    pub over: Option<ui.Color> = .None
+    /// Its words' colour, when they aren't the page's: what went wrong.
+    pub ink: Option<ui.Color> = .None
+    /// Its words are in the theme's font for replies (where the ruler has one: `look.Ruler.replies`).
+    pub reply: bool = false
+}
+
+/// What the words are on.
+pub fn Paper.ground(p: Paper, l: look.Look) -> ui.Color { p.over ?? l.c.view_bg_color }
+
+/// A colour as it comes out on this paper, opaque: platforms mix a see-through one each their own way.
+pub fn Paper.on(p: Paper, l: look.Look, c: ui.Color, a: f32 = 1.0) -> ui.Color { look.mix(p.ground(l), c, c.a * a) }
+
+/// Words that are links only here: file paths that exist, by how they're written; and links drawn as a pill.
+pub struct Names {
+    pub links: Map<str, str> = Map.new<str, str>()
+    /// Those with more in them than a word has (a space, a bracket).
+    pub phrases: Vec<(str, str)> = []
+    /// What's between two backticks as a whole.
+    pub spans: Map<str, str> = Map.new<str, str>()
+    /// How a link looks where it isn't the usual way, by its address.
+    pub tags: Map<str, Tag> = Map.new<str, Tag>()
+    /// What's known of pull requests, by `pull_key`: one that isn't here is a tag all the same, in a link's colour.
+    pub pills: Map<str, Pill> = Map.new<str, Pill>()
+    /// What's said in red wherever it is, but in code and in links.
+    pub reds: Vec<str> = []
+    /// Goes up when any of them change.
+    pub rev: u64 = 0
+}
+
+/// A link's own look: its ink and the line under it (none: no line), a logo before it, how many places it has after it, and its tip.
+pub struct Tag { pub color: ui.Color, pub line: Option<ui.Color> = .None, pub wave: bool = false, pub icon: look.Icon = .None, pub count: u64 = 0, pub tip: str = "" }
+
+/// How a pull request's tag looks, git's merge logo and its number: `struck` when it was closed unmerged.
+pub struct Pill { pub color: ui.Color, pub struck: bool = false }
+
+pub struct Prose {
+    pub src: str
+    pub blocks: Vec<Block> = []
+    pub links: Vec<Link> = []
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// The widest thing in it: what a bubble hugs.
+    pub wide: f32 = 0.0
+    /// More of it may come.
+    pub live: bool = false
+    /// Its pictures' own sizes, by address, once known.
+    pub sizes: Map<str, ui.Size> = Map.new<str, ui.Size>()
+    /// Its words were given as they look, not read as Markdown: one paragraph, laid so.
+    given: Option<How> = .None
+    /// What it took so far, for the tests.
+    pub did: Did = Did {}
+    priv tail: Tail = Tail {}
+    // The widest of the first so many blocks.
+    priv wide_to: u64 = 0
+    priv wide_most: f32 = 0.0
+    // What it was read and laid for.
+    priv read_for: Stamp = Stamp {}
+    priv laid_for: Room = Room {}
+    // There's source not read yet.
+    priv more: bool = false
+}
+
+@derive(Copy, Eq)
+struct Stamp { made: bool = false, dark: bool = false, text: f32 = 0.0, size: f32 = 0.0, fade: f32 = 0.0, accent: ui.Color = ui.Color.clear(), ink: ui.Color = ui.Color.clear(), ground: ui.Color = ui.Color.clear(), rev: u64 = 0, reply: bool = false }
+
+@derive(Copy, Eq)
+struct Room { width: f32 = 0.0, wrap: bool = false, whole: bool = false, most: f32 = 0.0, wide: bool = false }
+
+pub fn Prose.new(move src: str, live: bool = false) -> Prose { Prose { src: move src, live } }
+
+/// Words that aren't Markdown, in the looks they have: a heading, a card's value. They keep those looks, so make them again
+/// when the window's look changes.
+pub fn Prose.made(move rich: Rich, how: How = How {}) -> Prose {
+    let src = rich.text.clone()
+    let to = src.len
+    Prose { src: move src, blocks: [Block { sort: .Words, flows: [Flow { rich: move rich }], to }], given: .Some(how) }
+}
+
+/// The same in a box of code's own, as ``` draws one: a diff, whose lines have `bands` behind them (up to a byte, then on from
+/// it), a file with its lines' numbers. Its Copy gives `copy`.
+pub fn Prose.boxed(move rich: Rich, move bands: Vec<(u64, ui.Color)> = [], move copy: str = "") -> Prose {
+    let src = rich.text.clone()
+    let to = src.len
+    Prose { src: move src, blocks: [Block { sort: .Code, flows: [Flow { rich: move rich }], to, bands: move bands, copy: move copy }], given: .Some(How {}) }
+}
+
+/// The source as it is now. Most often it's what it was and more.
+pub fn Prose.say(mut p: Prose, src: str) {
+    if p.src.len <= src.len && src.starts_with(p.src) {
+        if src.len == p.src.len { return }
+        p.src.push(src[p.src.len..src.len])
+    } else {
+        p.src = src.clone()
+        p.read_for = Stamp {}
+    }
+    p.more = true
+}
+
+/// More on its end.
+pub fn Prose.add(mut p: Prose, more: str) { p.src.push(more); p.more = p.more || more != "" }
+
+/// Reads and lays whatever isn't yet, for this width. True when its height changed. Costs nothing when nothing did.
+pub fn Prose.fit(mut p: Prose, width: f32, l: look.Look, paper: Paper, names: Names) -> bool {
+    let ink = paper.on(l, paper.ink ?? l.c.view_fg_color, paper.fade)
+    let stamp = Stamp { made: true, dark: l.dark, text: l.text, size: paper.size, fade: paper.fade, accent: l.c.accent_color, ink, ground: paper.ground(l), rev: names.rev, reply: paper.reply }
+    let room = Room { width, wrap: paper.wrap, whole: paper.whole, most: paper.most, wide: paper.wide_pictures }
+    if stamp == p.read_for && room == p.laid_for && !p.more { return false }
+    let was = p.h
+    let from: u64 = if stamp == p.read_for && room == p.laid_for { p.tail.block } else { 0 }
+    if stamp != p.read_for {
+        p.tail = Tail {}
+        p.links.clear()
+        // (code's colours are the look's: none of them is kept for another)
+        for b in mut p.blocks { b.hue.done = 0 }
+    }
+    // All of it when the look changed, only the end when more came.
+    if (stamp != p.read_for || p.more) && p.given is .None { read(mut p, l, paper, ink, names) }
+    // (letters of another size break elsewhere in the same room)
+    if stamp != p.read_for { for b in mut p.blocks { b.w = -1.0 } }
+    p.read_for = stamp
+    p.laid_for = room
+    p.more = false
+    p.w = width
+    place(mut p, from, l, paper)
+    p.h != was
+}
+
+/// What it's in while its blocks are read.
+struct Reader {
+    size: f32
+    em: f32
+    ink: ui.Color
+    /// In a quote.
+    quiet: ui.Color
+    accent: ui.Color
+    /// Behind code.
+    shade: ui.Color
+    /// Lists and quotes it's inside: where a list in here starts, and where words do.
+    holds: Vec<Hold>
+    bars: Vec<f32>
+    lists: u64
+    mark: str
+    mark_x: f32
+    task: u8
+    /// A mark not yet in front of anything.
+    due: bool
+    from: u64
+    links: Vec<Link>
+    /// How many there were before the last row of a table.
+    row_link: u64 = 0
+    /// What the first item is numbered, where a list is read from its middle, and what that adds to those after it.
+    number: Option<u64>
+    ahead: u64 = 0
+    behind: u64 = 0
+    out: Vec<Block>
+    /// The space under the block that stands before these, where they say it.
+    before: Option<f32> = .None
+}
+
+@derive(Copy)
+struct Hold { row: f32, x: f32, list: bool }
+
+fn Reader.event(mut r: Reader, e: md.Block, b: md.Batch, source: md.Span, base: u64, mut ins: md.Inlines, names: Names, l: look.Look) {
+    let (from, to) = (base + source.start, base + source.end)
+    match e {
+        .Quote { count } => {
+            for _ in 0..count {
+                let x = r.x()
+                r.bars.push(x)
+                r.holds.push(Hold { row: x + 13.0 * r.em, x: x + 13.0 * r.em, list: false })
+            }
+        }
+        .EndQuote { count } => {
+            r.empty(from)
+            for _ in 0..count { r.holds.truncate(r.holds.len() - 1); r.bars.truncate(r.bars.len() - 1) }
+            r.gap_after(GAP * r.em)
+            r.leave()
+        }
+        .Item { kind, position, task } => {
+            if position is .First { .. } {
+                // An item that starts with a list: its own mark first.
+                r.empty(from)
+                let row = if r.holds.len() == 0 { 0.0 } else { let h = r.holds[r.holds.len() - 1]; if h.list { h.row + r.em * EM } else { h.x } }
+                // What it's in is words so far: the list stands close under them.
+                if r.lists > 0 { r.gap_after(0.0) }
+                r.holds.push(Hold { row, x: row, list: true })
+                r.lists += 1
+            }
+            r.mark = match kind { .Bullet => if r.lists % 2 == 0 { "◦ " } else { "• " }, .Ordered { start } => "${r.count(start, position is .First { .. })}. " }
+            r.task = match task { .None => 0, .Unchecked => 1, .Checked => 2 }
+            let last = r.holds.len() - 1
+            r.mark_x = r.holds[last].row
+            let w = if r.task > 0 { 15.0 * r.em } else if kind is .Bullet { l.wide(r.mark, r.size, look.SANS_BOLD) } else { l.wide(r.mark, r.size) + 1.25 * r.em }
+            r.holds[last].x = r.holds[last].row + w
+            r.due = true
+            r.from = from
+        }
+        // (one with nothing in it isn't drawn)
+        .EndItem => { r.due = false; r.gap_after(0.0) }
+        .EndList { count, .. } => {
+            r.due = false
+            for _ in 0..count { r.holds.truncate(r.holds.len() - 1); r.lists -= 1 }
+            r.gap_after(if r.lists > 0 { 0.0 } else { GAP * r.em })
+            r.leave()
+        }
+        .Heading { level, text } => {
+            let px = match level { 1 => 22.0, 2 => 18.0, 3 => 16.0, _ => 15.0 }
+            let face = match level { 1 => look.SANS_BOLD, 6 => look.SANS_MEDIUM, _ => look.SANS_SEMIBOLD }
+            let style = Style { size: r.size * px / EM, face, color: r.tint() }
+            let k = r.put(.Head, from, to, 3.6 * r.em)
+            r.out[k].level = level.to_u8()
+            r.words(k, text.slice(b.text), style, mut ins, names, l)
+        }
+        .Para { text, .. } => {
+            let style = Style { size: r.size, face: look.SANS, color: r.tint() }
+            let k = r.put(.Words, from, to, GAP * r.em)
+            r.words(k, text.slice(b.text), style, mut ins, names, l)
+        }
+        .Raw { text } => {
+            let said = text.slice(b.text)
+            let style = Style { size: r.size, face: look.SANS, color: r.tint() }
+            let k = r.put(.Words, from, to, GAP * r.em)
+            let ink = Ink { base: style, size: r.size, accent: r.accent, shade: r.shade }
+            let rich = Rich {}
+            markup(mut rich, mut ink, mut r.links, said)
+            trim(mut rich)
+            if rich.text.len == 0 { r.out.truncate(r.out.len() - 1) } else { r.out[k].flows.push(Flow { rich: move rich }) }
+        }
+        .Rule => { let _ = r.put(.Rule, from, to, GAP * r.em) }
+        .Code { info, text } => {
+            let k = r.put(.Code, from, to, GAP * r.em)
+            let said = text.slice(b.text)
+            let end = said.len
+            if end > 0 && said[end - 1] == 10 { end -= 1 }
+            r.out[k].name = first_word(info.slice(b.text))
+            r.out[k].flows.push(Flow { rich: Rich.plain(std.text.from_utf8_lossy(said[0..end]), Style { size: r.size * CODE, face: look.MONO, color: r.tint() }) })
+        }
+        .Table { text, layout } => r.table(text.slice(b.text), layout, b, from, to, mut ins, names, l)
+    }
+}
+
+/// An item's number: the list's own goes on, whatever's written, also where it's read from its middle.
+fn Reader.count(mut r: Reader, written: u64, first: bool) -> u64 {
+    if r.lists > 1 { return written }
+    if first {
+        r.ahead = 0; r.behind = 0
+        if std.mem.take(mut r.number) is .Some(n) { if n > written { r.ahead = n - written } else { r.behind = written - n } }
+    }
+    written + r.ahead - std.num.min<u64>(r.behind, written + r.ahead)
+}
+
+/// Where words stand in here.
+fn Reader.x(r: Reader) -> f32 { if r.holds.len() == 0 { 0.0 } else { r.holds[r.holds.len() - 1].x } }
+
+/// Quoted words are a little fainter.
+fn Reader.tint(r: Reader) -> ui.Color { if r.bars.len() > 0 { r.quiet } else { r.ink } }
+
+/// To the nearest half point, a pixel on most screens.
+fn half(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
+
+fn Reader.gap_after(mut r: Reader, gap: f32) { if r.out.len() > 0 { let n = r.out.len() - 1; r.out[n].gap = half(gap) } else { r.before = .Some(half(gap)) } }
+
+/// The bars of a quote that's over stop at its last block.
+fn Reader.leave(mut r: Reader) { if r.out.len() > 0 { let n = r.out.len() - 1; r.out[n].on = std.num.min<u64>(r.out[n].on.to_u64(), r.bars.len()).to_u8() } }
+
+/// Something else starts an item: its mark has a line of its own.
+fn Reader.empty(mut r: Reader, from: u64) {
+    if !r.due { return }
+    let k = r.put(.Words, from, from, 0.0)
+    r.out[k].flows.push(Flow { rich: Rich.plain("", Style { size: r.size, face: look.SANS, color: r.tint() }) })
+}
+
+fn Reader.put(mut r: Reader, sort: Sort, from: u64, to: u64, gap: f32) -> u64 {
+    let b = Block { sort, x: r.x(), bars: r.bars.clone(), on: r.bars.len().to_u8(), deep: r.lists.to_u8(), from, to, gap: half(gap) }
+    if r.due {
+        b.mark = std.mem.replace(mut r.mark, "")
+        b.mark_x = r.mark_x
+        b.task = r.task
+        b.from = r.from
+        r.due = false
+    }
+    r.out.push(move b)
+    r.out.len() - 1
+}
+
+/// A block's words, its pictures taken out to stand on their own.
+fn Reader.words(mut r: Reader, k: u64, said: [u8], style: Style, mut ins: md.Inlines, names: Names, l: look.Look) {
+    let ink = Ink { base: style, size: r.size, accent: r.accent, shade: r.shade }
+    let rich = Rich {}
+    let pictures: Vec<(str, str)> = []
+    ins.parse(said) { ev => ink.hear(ev, mut rich, mut r.links, mut pictures) }
+    own_links(mut rich, mut r.links, names, l, style)
+    if names.reds.len() > 0 { redden(mut rich, names.reds, l) }
+    trim(mut rich)
+    if rich.text.len == 0 && pictures.len() == 0 { r.out.truncate(k); return }
+    let alone = rich.text.len == 0 && pictures.len() > 0
+    if !alone { r.out[k].flows.push(Flow { rich: move rich }) }
+    // A picture is a block after the words it was written in, or in their place.
+    let n: u64 = 0
+    for (url, alt) in move pictures {
+        let from = r.out[k].from
+        let to = r.out[k].to
+        let at = k
+        if alone && n == 0 { r.out[k].sort = .Picture } else { at = r.put(.Picture, from, to, GAP * r.em) }
+        r.links.push(Link { url: url.clone(), over: true })
+        r.out[at].name = move url
+        r.out[at].alt = alt.clone()
+        r.out[at].link = r.links.len().to_u32()
+        r.out[at].accent = r.accent
+        // What's over it, or in its place, is made once its size is known: `picture`.
+        r.out[at].flows.push(Flow { rich: Rich.plain(move alt, Style { size: r.size, face: look.SANS_ITALIC, color: r.tint() }) })
+        n += 1
+    }
+}
+
+fn Reader.table(mut r: Reader, said: [u8], at: md.TableLayout, b: md.Batch, from: u64, to: u64, mut ins: md.Inlines, names: Names, l: look.Look) {
+    let k = r.put(.Table, from, to, EM * r.em)
+    let cols = at.end - at.start
+    let style = Style { size: r.size, face: look.SANS, color: r.tint() }
+    let start: u64 = 0
+    for c in at.start..at.end {
+        let f = r.cell(b.columns[c].cell.slice(said), side(b.columns[c].align), Style { face: look.SANS_BOLD, ..style }, mut ins, names, l)
+        f.start = start
+        start += f.rich.text.len + 1
+        r.out[k].flows.push(move f)
+    }
+    let spans: Vec<md.Span> = []
+    let i = at.body
+    while i < said.len {
+        let end = std.bytes.find_byte(said, i, said.len, 10)
+        if end > i {
+            r.row_link = r.links.len()
+            spans.clear()
+            let row = said[i..end]
+            md.split_table_row(row, mut spans)
+            for c in 0..cols {
+                let cell = if c < spans.len() { spans[c].slice(row) } else { row[0..0] }
+                let f = r.cell(cell, side(b.columns[at.start + c].align), style, mut ins, names, l)
+                f.start = start
+                start += f.rich.text.len + 1
+                r.out[k].flows.push(move f)
+            }
+        }
+        i = end + 1
+    }
+    r.out[k].cols = Vec.filled<f32>(cols, 0.0)
+}
+
+fn side(a: md.Align) -> Align { match a { .Right => .Right, .Center => .Center, _ => .Left } }
+
+fn Reader.cell(mut r: Reader, said: [u8], align: Align, style: Style, mut ins: md.Inlines, names: Names, l: look.Look) -> Flow {
+    let ink = Ink { base: style, size: r.size, accent: r.accent, shade: r.shade }
+    let rich = Rich {}
+    let pictures: Vec<(str, str)> = []
+    ins.parse_cell(said) { ev => ink.hear(ev, mut rich, mut r.links, mut pictures) }
+    // Its pictures, after its words.
+    for (url, alt) in move pictures {
+        r.links.push(Link { url: move url, picture: true })
+        rich.push(if alt == "" { "\u{fffc}" } else { alt }, Style { link: r.links.len().to_u32(), atom: EM, tall: EM, ..style })
+    }
+    own_links(mut rich, mut r.links, names, l, style)
+    if names.reds.len() > 0 { redden(mut rich, names.reds, l) }
+    if rich.runs.len() == 0 { rich.runs.push(Run { to: 0, style }) }
+    Flow { rich: move rich, align }
+}
+
+/// Behind code: the words' colour, barely.
+pub fn shade(l: look.Look, paper: Paper) -> ui.Color { paper.on(l, l.c.view_fg_color, 0.06) }
+
+fn first_word(b: [u8]) -> str {
+    let from: u64 = 0
+    while from < b.len && b[from] == 32 { from += 1 }
+    let to = from
+    while to < b.len && b[to] != 32 && b[to] != 9 && b[to] != 123 && b[to] != 44 { to += 1 }
+    std.text.from_utf8_lossy(b[from..to])
+}
+
+fn trim(mut r: Rich) {
+    let n = r.text.len
+    while n > 0 && (r.text.byte(n - 1) == 10 || r.text.byte(n - 1) == 32) { n -= 1 }
+    if n == r.text.len { return }
+    r.text = r.text[0..n].clone()
+    while r.runs.len() > 0 && r.runs.len() > 1 && r.runs[r.runs.len() - 2].to >= n { r.runs.truncate(r.runs.len() - 1) }
+    if r.runs.len() > 0 { let k = r.runs.len() - 1; r.runs[k].to = n }
+}

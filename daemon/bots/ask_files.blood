@@ -1,0 +1,242 @@
+/// Asks read and written as JSON: the Inbox's file, and what heads are sent.
+namespace daemon.bots
+
+priv fn size_or_null(n: Option<u64>) -> str { match n { .Some(x) => "${x}", .None => "null" } }
+priv fn opt_size(c: std.json.Cursor, key: str) -> Option<u64> { if daemon.opt_int(c, key) is .Some(n) { .Some(std.num.max(n, 0i64).to_u64()) } else { .None } }
+
+/// A field as text: a text itself, anything else as JSON has it, "" where it isn't.
+fn said_at(c: std.json.Cursor, key: str) -> str { if daemon.field(c, key) is .Some(v) { said_value(daemon.raw_of(v)) } else { "" } }
+
+priv fn KeptPicture.json(p: KeptPicture, kept: bool) -> str {
+    let f = daemon.Fields.new()
+    f.text("name", p.name)
+    f.text("mime", p.mime)
+    f.raw("size", "${p.size}")
+    f.raw("width", size_or_null(p.width))
+    f.raw("height", size_or_null(p.height))
+    if kept { f.text("sha", p.sha) }
+    f.finish()
+}
+
+pub fn KeptVersion.json(v: KeptVersion, kept: bool) -> str {
+    let f = daemon.Fields.new()
+    f.int("n", v.n)
+    f.num("at", v.at)
+    f.raw("by", null_or(v.by))
+    f.raw("title", null_or(v.title))
+    f.text("body", v.body)
+    f.raw("pictures", listed([p.json(kept) for p in v.pictures]))
+    f.raw("buttons", listed([b.write() for b in v.buttons]))
+    f.raw("form", form_json(v.form))
+    f.finish()
+}
+
+fn KeptVersion.read(c: std.json.Cursor) -> KeptVersion {
+    let v = KeptVersion { n: daemon.int_at(c, "n"), at: daemon.num_at(c, "at"), by: daemon.text_at(c, "by"), title: daemon.text_at(c, "title"), body: daemon.text_at(c, "body") }
+    let it1 = daemon.list_at(c, "pictures")
+    while daemon.next_of(mut it1) is .Some(p) {
+        v.pictures.push(KeptPicture { name: daemon.text_at(p, "name"), mime: daemon.text_at(p, "mime"), size: opt_size(p, "size") ?? 0, width: opt_size(p, "width"), height: opt_size(p, "height"), sha: daemon.text_at(p, "sha") })
+    }
+    let it2 = daemon.list_at(c, "buttons")
+    while daemon.next_of(mut it2) is .Some(b) { v.buttons.push(wire.InboxButton.read(b)) }
+    let it3 = daemon.list_at(c, "form")
+    while daemon.next_of(mut it3) is .Some(x) { v.form.push(wire.TaskField.read(x)) }
+    v
+}
+
+pub fn AskAnswer.json(a: AskAnswer) -> str {
+    let f = daemon.Fields.new()
+    f.int("button", a.button)
+    f.text("label", a.label)
+    f.raw("values", a.values.json())
+    f.raw("by", null_or(a.by))
+    f.raw("operator", null_or(a.operator))
+    f.num("at", a.at)
+    if a.text is .Some(t) { f.text("text", t) }
+    if a.dismissed { f.flag("dismissed", true) }
+    if a.quiet { f.flag("quiet", true) }
+    f.finish()
+}
+
+fn AskAnswer.read(c: std.json.Cursor) -> AskAnswer {
+    let values = if daemon.field(c, "values") is .Some(v) { Values.read(v) } else { Values {} }
+    AskAnswer { button: daemon.int_at(c, "button"), label: daemon.text_at(c, "label"), values, by: daemon.text_at(c, "by"), operator: daemon.text_at(c, "operator"), at: daemon.num_at(c, "at"), text: daemon.opt_text(c, "text"), dismissed: daemon.flag_at(c, "dismissed"), quiet: daemon.flag_at(c, "quiet") }
+}
+
+fn proposal_json(p: wire.InboxProposal) -> str {
+    let f = daemon.Fields.new()
+    f.text("model", p.model)
+    f.text("name", p.name)
+    f.text("status", p.status.text())
+    f.raw("button", if p.button is .Some(n) { "${n}" } else { "null" })
+    f.raw_or_null("values", p.values)
+    f.raw("text", null_or(p.text))
+    f.finish()
+}
+
+fn KeptComment.json(c: KeptComment) -> str {
+    let f = daemon.Fields.new()
+    f.text("id", c.id)
+    f.text("text", c.text)
+    f.num("at", c.at)
+    f.flag("pending", c.pending)
+    if c.by != "" { f.text("by", c.by) }
+    if c.attachments != "" && c.attachments != "[]" { f.raw("attachments", c.attachments) }
+    f.finish()
+}
+
+fn KeptComment.read(c: std.json.Cursor) -> KeptComment {
+    KeptComment { id: daemon.text_at(c, "id"), text: daemon.text_at(c, "text"), at: daemon.num_at(c, "at"), pending: daemon.flag_at(c, "pending"), by: daemon.text_at(c, "by"), attachments: daemon.raw_at(c, "attachments") }
+}
+
+/// A model's questions, any JSON it wrote: one with no text left out, an option that's only a value taken as its label.
+pub fn questions_of(input: std.json.Cursor) -> Vec<Question> {
+    let out: Vec<Question> = []
+    let it4 = daemon.list_at(input, "questions")
+    while daemon.next_of(mut it4) is .Some(q) {
+        let question = daemon.opt_text(q, "question") ?? ""
+        if daemon.trimmed(question) == "" { continue }
+        let one = Question { question, multi: daemon.truthy_at(q, "multiSelect") }
+        if daemon.truthy_at(q, "header") { one.header = said_at(q, "header") }
+        let it5 = daemon.list_at(q, "options")
+        while daemon.next_of(mut it5) is .Some(o) {
+            if !daemon.truthy(o) { continue }
+            if daemon.is_object(o) { one.options.push(QuestionOption { label: said_at(o, "label"), description: if daemon.truthy_at(o, "description") { said_at(o, "description") } else { "" } }) }
+            else { one.options.push(QuestionOption { label: said_value(daemon.raw_of(o)) }) }
+        }
+        out.push(move one)
+    }
+    out
+}
+
+fn questions_json(all: Vec<Question>) -> str {
+    let out: Vec<str> = []
+    for q in all {
+        let f = daemon.Fields.new()
+        f.text("question", q.question)
+        if q.header != "" { f.text("header", q.header) }
+        let options: Vec<str> = []
+        for o in q.options {
+            let g = daemon.Fields.new()
+            g.text("label", o.label)
+            if o.description != "" { g.text("description", o.description) }
+            options.push(g.finish())
+        }
+        f.raw("options", listed(options))
+        if q.multi { f.flag("multiSelect", true) }
+        out.push(f.finish())
+    }
+    "{\"questions\":${listed(out)}}"
+}
+
+/// Its fields as the wire has them, in their order.
+priv fn KeptAsk.fields(a: KeptAsk, kept: bool) -> daemon.Fields {
+    let f = daemon.Fields.new()
+    f.text("id", a.id)
+    f.text("session", a.session)
+    f.raw("bot", null_or(a.bot))
+    f.raw("chat", null_or(a.chat))
+    f.raw("task", null_or(a.task))
+    f.raw("task_name", null_or(a.task_name))
+    f.raw("run", null_or(a.run))
+    f.num("at", a.at)
+    f.text("status", a.status.text())
+    f.raw("versions", listed([v.json(kept) for v in a.versions]))
+    f.raw("proposal", if a.proposal is .Some(p) { proposal_json(p) } else { "null" })
+    f.raw("sent_to", null_or(a.sent_to))
+    f.raw("question", null_or(a.question))
+    f.raw("sent_to_name", null_or(a.sent_to_name))
+    f.raw("answer", if a.answer is .Some(x) { x.json() } else { "null" })
+    f.raw("replied", if a.replied is .Some(n) { "${n}" } else { "null" })
+    f.raw("comments", listed([c.json() for c in a.comments]))
+    f.raw("for_operator", null_or(a.for_operator))
+    f
+}
+
+/// As a head's sent it: nothing private; what its operator has in its box ("" nothing) only if they may write back to it.
+pub fn KeptAsk.shown(a: KeptAsk, writes: bool, draft: str) -> str {
+    let f = a.fields(false)
+    if writes { f.raw_or_null("draft", draft) }
+    f.finish()
+}
+
+/// What an operator has in its box: `own` is this machine's.
+pub fn KeptAsk.draft_of(a: KeptAsk, who: str, own: str) -> str {
+    if who == "" || who == own { return a.draft.clone() }
+    if a.drafts.find_index(|d| d.0 == who) is .Some(i) { a.drafts[i].1.clone() } else { "" }
+}
+
+pub fn KeptAsk.put_draft(mut a: KeptAsk, who: str, own: str, draft: str) {
+    if who == "" || who == own { a.draft = draft.clone(); return }
+    a.drafts.retain(|d| d.0 != who)
+    a.drafts.push((who.clone(), draft.clone()))
+    a.drafts.sort_by(|x, y| x.0.cmp(y.0))
+}
+
+pub fn KeptAsk.json(a: KeptAsk) -> str {
+    let f = a.fields(true)
+    f.raw_or_null("_draft", a.draft)
+    if a.drafts.len() > 0 { let d = daemon.Fields.new(); for x in a.drafts { d.raw(x.0, x.1) }; f.raw("_drafts", d.finish()) }
+    f.raw("_done", daemon.num_or_null(a.done))
+    if a.writers.len() > 0 {
+        let w = daemon.Fields.new()
+        for x in a.writers { w.raw(x.key, x.writer.write()) }
+        f.raw("_writers", w.finish())
+    }
+    if a.tell { f.flag("_tell", true) }
+    if a.urgent { f.flag("_urgent", true) }
+    if a.comment != "" { f.text("_comment", a.comment) }
+    if a.said_version is .Some(n) { f.int("_said_version", n) }
+    if a.sent_to_host != "" { f.text("_sent_to_host", a.sent_to_host) }
+    if a.questions is .Some(q) { f.raw("_question_input", questions_json(q)) }
+    if a.taken.len() > 0 { f.raw("_taken", daemon.quoted_all(a.taken)) }
+    for x in a.rest { f.raw(x.0, x.1) }
+    f.finish()
+}
+
+/// One of a file's asks; none if it isn't one.
+pub fn KeptAsk.read(c: std.json.Cursor) -> Option<KeptAsk> {
+    let status = wire.InboxAskStatus.of(daemon.text_at(c, "status"))
+    if status is .Unknown || daemon.opt_num(c, "at") is .None { return .None }
+    let a = KeptAsk { status }
+    let it = c
+    while daemon.next_field(mut it) is .Some(x) {
+        let v = x.value
+        let key = daemon.key_of(x)
+        let text = daemon.as_text(v) ?? ""
+        if key == "id" { a.id = text }
+        else if key == "session" { a.session = text }
+        else if key == "bot" { a.bot = text }
+        else if key == "chat" { a.chat = text }
+        else if key == "task" { a.task = text }
+        else if key == "task_name" { a.task_name = text }
+        else if key == "run" { a.run = text }
+        else if key == "for_operator" { a.for_operator = text }
+        else if key == "at" { a.at = daemon.as_num(v) ?? 0.0 }
+        else if key == "status" {}
+        else if key == "versions" { let w = daemon.list_at(c, "versions"); while daemon.next_of(mut w) is .Some(y) { a.versions.push(KeptVersion.read(y)) } }
+        else if key == "proposal" { if daemon.is_object(v) { a.proposal = .Some(wire.InboxProposal.read(v)) } }
+        else if key == "sent_to" { a.sent_to = text }
+        else if key == "question" { a.question = text }
+        else if key == "sent_to_name" { a.sent_to_name = text }
+        else if key == "answer" { if daemon.is_object(v) { a.answer = .Some(AskAnswer.read(v)) } }
+        else if key == "replied" { a.replied = daemon.as_int(v) }
+        else if key == "comments" { let w = daemon.list_at(c, "comments"); while daemon.next_of(mut w) is .Some(y) { a.comments.push(KeptComment.read(y)) } }
+        else if key == "_draft" { if daemon.is_object(v) { a.draft = daemon.raw_of(v) } }
+        else if key == "_drafts" { let w = v; if daemon.is_object(w) { while daemon.next_field(mut w) is .Some(y) { a.drafts.push((daemon.key_of(y), daemon.raw_of(y.value))) } } }
+        else if key == "_done" { a.done = daemon.as_num(v) }
+        else if key == "_writers" {
+            let w = v
+            if daemon.is_object(w) { while daemon.next_field(mut w) is .Some(y) { a.writers.push(AskWriter { key: daemon.key_of(y), writer: daemon.chats.Writer.read(y.value) }) } }
+        }
+        else if key == "_tell" { a.tell = daemon.truthy(v) }
+        else if key == "_urgent" { a.urgent = daemon.truthy(v) }
+        else if key == "_comment" { a.comment = text }
+        else if key == "_said_version" { a.said_version = daemon.as_int(v) }
+        else if key == "_sent_to_host" { a.sent_to_host = text }
+        else if key == "_question_input" { if daemon.is_object(v) { a.questions = .Some(questions_of(v)) } }
+        else if key == "_taken" { a.taken = daemon.texts_at(c, "_taken") }
+        else { a.rest.push((key, daemon.raw_of(v))) }
+    }
+    .Some(move a)
+}

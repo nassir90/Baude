@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What one person may do with a host or a chat, and why.",
+  "properties": {
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
+    },
+    "name": {
+      "type": "string",
+      "description": "Their name."
+    },
+    "level": {
+      "type": "string",
+      "description": "Their level: on the host, or of a chat (none, read, ask, write)."
+    },
+    "why": {
+      "type": "string",
+      "description": "What gives it to them, in words."
+    },
+    "can": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What they can do, in words."
+    },
+    "cannot": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What they can't."
+    }
+  },
+  "required": [
+    "who",
+    "name",
+    "level",
+    "why"
+  ],
+  "additionalProperties": false
+}

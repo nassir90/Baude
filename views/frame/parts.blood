@@ -1,0 +1,508 @@
+/// The frame's parts: the header bar, the main area, the side panel, the edges that pull, and the layer over them all.
+namespace views.frame
+
+priv fn msg(at: views.At, move m: Msg) -> views.Msg { .In(at, .Frame(m)) }
+
+/// The keys that work whatever has the focus.
+pub fn keys(s: views.Model, at: views.At, mut v: ui.View<views.Msg>) {
+    let mac = s.look.mac
+    let main = s.look.main()
+    let ctrl = s.look.ctrl()
+    let shift = ui.Mods { shift: true, ..main }
+    let far = if mac { ui.Mods { cmd: true, opt: true } } else { ui.Mods { opt: true } }
+    v.key(ch("b"), ctrl, msg(at, .Key(.Left)))
+    if mac { v.key(ch("b"), main, msg(at, .Key(.Left))) }
+    v.key(.F { n: 9 }, ui.Mods {}, msg(at, .Key(.Left)))
+    v.key(ch("o"), ctrl, msg(at, .Key(.LeftFind)))
+    v.key(ch("b"), ui.Mods { opt: true, ..ctrl }, msg(at, .Key(.Right)))
+    v.key(ch("m"), ctrl, msg(at, .Key(.Meta)))
+    v.key(.Enter, ui.Mods { shift: true, ..ctrl }, msg(at, .Key(.Alone)))
+    if mac { v.key(.Enter, shift, msg(at, .Key(.Alone))) }
+    v.key(.Escape, ui.Mods {}, msg(at, .Key(.Escape)))
+    v.key(ch("w"), main, msg(at, .Key(.Shut)))
+    v.key(ch("f"), main, msg(at, .Key(.Find)))
+    if mac { v.key(ch("f"), ctrl, msg(at, .Key(.Find))) }
+    for m in [main, ctrl] {
+        if !mac && m == ctrl && m != main { continue }
+        v.key(ch("="), m, msg(at, .Key(.Bigger)))
+        v.key(ch("+"), m, msg(at, .Key(.Bigger)))
+        v.key(ch("-"), m, msg(at, .Key(.Smaller)))
+        v.key(ch("_"), m, msg(at, .Key(.Smaller)))
+        v.key(ch("0"), m, msg(at, .Key(.Normal)))
+    }
+    v.key(ch("+"), shift, msg(at, .Key(.Bigger)))
+    v.key(ch("="), shift, msg(at, .Key(.Bigger)))
+    v.key(ch("_"), shift, msg(at, .Key(.Smaller)))
+    v.key(ch("c"), main, msg(at, .Key(.Copy)))
+    v.key(ch("a"), main, msg(at, .Key(.All)))
+    v.key(.Left, far, msg(at, .Key(.Back)))
+    v.key(.Right, far, msg(at, .Key(.Forward)))
+    v.key(.Up, far, msg(at, .Key(.Up)))
+    v.key(ch("n"), ctrl, msg(at, .Key(.New)))
+    if s.record { views.record.keys(at, shift, mut v) }
+    v.key(ch("n"), if mac { main } else { shift }, msg(at, .Key(.Window)))
+    for m in [main, ctrl] { if mac || m == main { v.key(ch("/"), m, msg(at, .Key(.Shell))) } }
+    v.key(ch("p"), main, msg(at, .Key(.Beside)))
+    v.key(ch("k"), main, msg(at, .Key(.Names)))
+    v.key(ch("f"), shift, msg(at, .Key(.Transcripts)))
+    v.key(ch(","), main, msg(at, .Key(.Settings)))
+    v.key(ch("."), main, msg(at, .Key(.Feedback)))
+    v.key(ch("["), main, msg(at, .Key(.Back)))
+    v.key(ch("]"), main, msg(at, .Key(.Forward)))
+}
+
+priv fn ch(c: str) -> ui.KeyIn { .Char { ch: c.byte(0).to_u32() } }
+
+/// Text in a button of the frame's own, and its line's.
+const TINY: f32 = 8.8
+const TAG: f32 = 10.0
+
+fn ink(l: look.Look, a: f32) -> ui.Color { kit.glaze(l, l.c.window_fg_color, a) }
+
+/// The main area: its tabs, and what's in front or the tiles.
+pub fn main(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    if !p.narrow && w.panes.any(|x| x.tab) { tabs(s, at, w, rect(p.main.x, p.main.y, p.main.w, TABS), mut v) }
+    let r = tiles_room(s, at, p)
+    if w.asking && !p.narrow {
+        let line = rect(p.main.x, r.y + r.h, p.main.w, p.main.y + p.main.h - r.y - r.h)
+        views.part(mut v, "shell", line) { mut v =>
+            v.col("page", ui.Box { w: .Fixed(line.w), h: .Fill }) { mut v => views.draw_page(s, at, views.Page.of(.Meta, "shell"), ui.Size { w: line.w, h: line.h }, mut v) }
+        }
+    }
+    if p.narrow || w.front != 0 { one(s, at, w, w.now(), r, !p.narrow, false, mut v); return }
+    let (tiles, gaps) = w.tile(r)
+    for t in tiles { one(s, at, w, t.pane, t.at, !w.only, tiles.len() > 1, mut v) }
+    for i in 0..gaps.len() { gap(s, at, gaps[i], i, mut v) }
+    landing(s, w, tiles, mut v)
+}
+
+/// The main area's room for its tiles: under its tabs, over Meta's shell.
+fn tiles_room(s: views.Model, at: views.At, p: Places) -> ui.Rect {
+    let w = s.windows[s.window(at)]
+    let r = p.main
+    if p.narrow { return r }
+    if w.panes.any(|x| x.tab) { r = rect(r.x, r.y + TABS, r.w, r.h - TABS) }
+    if w.asking { r = rect(r.x, r.y, r.w, r.h - views.meta.shell_tall(s, at, r.w)) }
+    r
+}
+
+/// A pane: a page on its card, under its own bar where there are several.
+priv fn one(s: views.Model, at: views.At, w: Window, n: u32, r: ui.Rect, card: bool, barred: bool, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let c = l.c
+    let page = w.page_at(n)
+    let keys = barred && w.active == n
+    // The Inbox stands on the frame's own ground.
+    let card = card && !(page.area is .Inbox)
+    let dressed = page.area is .Inbox && kit.grounded(l, .Inbox)
+    if l.skin.flush { card = false }
+    let (paper, rim) = views.pane_ground(s, views.At { window: at.window, pane: n }, page)
+    let inside = v.style(ui.Style {
+        bg: if dressed { .None } else { paper }, clip_children: true, radius: if card { std.num.min<f32>(l.control(4.0), 4.0) } else { 0.0 }
+        border_w: if card { 1.0 } else { 0.0 }, border: if keys { .Some(c.accent_bg_color) } else { rim }
+    })
+    v.col_at("pane", n.to_u64(), ui.Box { w: .Fixed(r.x + r.w), h: .Fixed(r.y + r.h), pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let edge: f32 = if card { 1.0 } else { 0.0 }
+        let bar = if barred { BAR } else { 0.0 }
+        // A press anywhere in it makes it the one with the keys. (Always listened for, on the page itself: a node that starts or
+        // stops listening takes the keys from the box in it, and the pane's own is as big as all that's left of it and above.)
+        let other = (barred && w.active != n) || w.side_keys
+        if barred {
+            pane_bar(s, at, n, page, r.w, mut v)
+            v.on_drag { ev => .Some(msg(at, .Carry(n, ev.x, ev.y, ev.kind))) }
+        }
+        if dressed { v.stack("ground", ui.Box { h: .Fixed(0.0) }) { mut v => kit.coats(l, s.kit, mut v, .Inbox, r.w, r.h - bar) } }
+        v.col("page", ui.Box { h: .Fill, style: inside, pad: ui.Insets.all(edge) }) { mut v =>
+            views.draw_page(s, views.At { window: at.window, pane: n }, page, ui.Size { w: r.w - edge * 2.0, h: r.h - bar - edge * 2.0 }, mut v)
+        }
+        let chat = page.area is .Chat
+        // (an empty chat over a theme's scene: its presents are under the pointer)
+        let home = !barred && l.skin.glass is .Some(_) && views.blank(s, views.At { window: at.window, pane: n }, page)
+        let lifted = if w.carried is .Some(c) { c.pane == n } else { false }
+        v.on_input { move e: ui.InputEvent => match e.kind {
+            // With ⌥ it's taken hold of anywhere in it.
+            .Down { .. } => if home { .Send(msg(at, .Scene(e.rect.x + e.x, e.rect.y + e.y, 1))) } else if barred && e.mods.opt { .Send(msg(at, .Lift(n))) } else if other { .Send(msg(at, .Active(n))) } else { .Pass }
+            .Move => if home { .Send(msg(at, .Scene(e.rect.x + e.x, e.rect.y + e.y, 0))) } else if lifted { .Send(msg(at, .Carry(n, e.rect.x + e.x, e.rect.y + e.y, .Move))) } else { .Pass }
+            .Up { .. } => if home { .Send(msg(at, .Scene(e.rect.x + e.x, e.rect.y + e.y, 2))) } else if lifted { .Send(msg(at, .Carry(n, e.rect.x + e.x, e.rect.y + e.y, .End))) } else { .Pass }
+            .Leave => if home { .Send(msg(at, .Scene(0.0, 0.0, 4))) } else { .Pass }
+            .Cancel => if home { .Send(msg(at, .Scene(0.0, 0.0, 3))) } else if lifted { .Send(msg(at, .Carry(n, 0.0, 0.0, .Cancel))) } else { .Pass }
+            .Wheel { dy, .. } => if chat && (e.mods.cmd || e.mods.ctrl) { .Send(msg(at, .Turned(dy))) } else { .Pass }
+            _ => .Pass
+        } }
+    }
+}
+
+/// The bar over a pane: its icon, its name, its host, and × where it can be closed.
+priv fn pane_bar(s: views.Model, at: views.At, n: u32, page: views.Page, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let t = views.title_of(s, page)
+    v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(BAR), gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        if !(t.icon is .None) { kit.icon(l, mut v, "icon", t.icon, 14.0, kit.ink(l)) }
+        let room = w - 16.0 - 20.0 - 26.0 - (if t.host != "" { 90.0 } else { 0.0 })
+        let short = kit.cut(l, mut v, t.text, kit.TEXT, std.num.max<f32>(room, 20.0))
+        kit.text(l, mut v, "name", short, kit.TEXT, kit.ink(l))
+        if t.host != "" {
+            let on = kit.cut(l, mut v, t.host, kit.SMALL, 84.0)
+            kit.text(l, mut v, "host", on, kit.SMALL, ink(l, 0.55))
+        }
+        v.space()
+        if n != 1 { cross(l, mut v, words.common.close(), msg(at, .Shut(n))) }
+    }
+}
+
+/// The × at a tab's or a pane's end.
+priv fn cross(l: look.Look, mut v: ui.View<views.Msg>, name: str, move does: views.Msg) {
+    let round = v.style(ui.Style { radius: 10.0, hover_bg: .Some(ink(l, 0.1)) })
+    v.row("close", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: round }) { mut v => kit.icon(l, mut v, "x", .WindowClose, 14.0, kit.ink(l)) }
+    v.describe(0, name)
+    v.on_click(move does)
+}
+
+/// The room between two tiles, which pulls.
+priv fn gap(s: views.Model, at: views.At, g: Gap, i: u64, mut v: ui.View<views.Msg>) {
+    v.col_at("gap", i, ui.Box { w: .Fixed(g.at.x + g.at.w), h: .Fixed(g.at.y + g.at.h), pad: ui.Insets { left: g.at.x, top: g.at.y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let held = v.style(ui.Style { caret_ink: kit.shape(if g.down { .ResizeNS } else { .ResizeEW }) })
+        v.rect("grip", ui.Box { h: .Fill, style: held })
+        v.on_drag { ev => .Some(msg(at, .Part(g.path.clone(), if g.down { ev.dy } else { ev.dx }, g.room, ev.kind))) }
+    }
+}
+
+/// The side panel: its switcher, and the page picked.
+pub fn side(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let page = s.side_page(at)
+    let edge: f32 = if p.narrow { 0.0 } else { INSET }
+    let tall: f32 = if p.narrow { 0.0 } else { switcher_h(s.look) }
+    // (named as Meta's shell is where it's Meta that's here: `views.place` knows its box by that)
+    views.part(mut v, if page.area is .Meta { "shell" } else { "side" }, p.right) { mut v =>
+        if !p.narrow { switcher(s, at, page, p.right_w - edge * 2.0, edge, tall, mut v) }
+        // (a browser's bar stands right under the switcher)
+        let top: f32 = if page.area is .Browser { 0.0 } else { edge }
+        let room = ui.Size { w: p.right_w - edge * 2.0, h: p.right.h - tall - top - edge }
+        v.col("page", ui.Box { w: .Fixed(p.right_w), h: .Fill, pad: ui.Insets { left: edge, top, right: edge, bottom: edge } }) { mut v =>
+            if views.side_ground(s.look) is .Some(g) { v.rect("glass", ui.Box { w: .Fixed(room.w), h: .Fixed(room.h), pad: ui.Insets.all(0.0), style: v.style(g) }) }
+            views.draw_page(s, at, page, room, mut v)
+        }
+        if s.windows[s.window(at)].bare == "${page.area}/${page.what}" {
+            v.col("bare", ui.Box { w: .Fixed(p.right_w), h: .Fixed(p.right.h), align: .Center, justify: .Center }) { mut v => kit.text(s.look, mut v, "said", not_yet(side_page_named(page).1), kit.TEXT, ink(s.look, 0.55)) }
+        }
+        let other = !p.narrow && !s.windows[s.window(at)].side_keys
+        v.on_input { move e: ui.InputEvent => if other && e.kind is .Down { .. } { .Send(msg(at, .InSide)) } else { .Pass } }
+    }
+}
+
+const INSET: f32 = 8.0
+
+/// Where its page is.
+pub fn side_room(s: views.Model, p: Places) -> ui.Rect {
+    let edge: f32 = if p.narrow { 0.0 } else { INSET }
+    let tall = switcher_h(s.look)
+    rect(p.right.x + edge, p.right.y + tall + edge, p.right_w - edge * 2.0, p.right.h - tall - edge * 2.0)
+}
+
+/// How tall a chat's pages' row is at a phone's foot.
+pub fn pages_h(s: views.Model) -> f32 { switcher_h(s.look) }
+
+/// A chat's pages along a phone's foot, the chat itself the first.
+pub fn pages_row(s: views.Model, at: views.At, r: ui.Rect, mut v: ui.View<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    let ground = v.style(ui.Style { bg: .Some(s.look.c.sidebar_bg_color) })
+    let now = if w.at_side() || w.split() { s.side_page(at) } else { views.Page.of(.Chat) }
+    views.part(mut v, "foot", r) { mut v =>
+        v.col("bar", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: ground }) { mut v => switcher(s, at, now, r.w, 0.0, r.h, mut v) }
+    }
+}
+
+/// A present's picture, its tag, and the board they stand before.
+const PRESENT: f32 = 46.0
+const PRESENT_ON: f32 = 50.0
+const BOARD: f32 = 30.0
+const ORB: f32 = 34.0
+const ORB_ON: f32 = 40.0
+priv fn switcher_h(l: look.Look) -> f32 { if l.skin.shelf is .Some(_) { return 2.0 + PRESENT_ON + 3.0 + l.line(TAG) + 2.0 + 5.0 }; if l.skin.orbs is .Some(_) { return 4.0 + 2.0 + ORB_ON + 3.0 + l.line(TINY) + 4.0 + 4.0 }; 6.0 + 8.0 + kit.icon_size(l, 16.0) + 3.0 + l.line(TINY) }
+
+/// The pages the switcher has, in its order.
+priv fn switched(s: views.Model, at: views.At) -> Vec<views.Page> {
+    let w = s.window(at)
+    let all: Vec<views.Page> = if s.windows[w].narrow() && !s.record && !s.windows[w].split() { [views.Page.of(.Chat)] } else { [] }
+    for q in views.side_pages(s, at) { all.push(q.clone()) }
+    all
+}
+
+/// The presents every window's pages have, made as they're come to: dealt over the pages that are shown.
+pub fn deal(mut s: views.Model) {
+    let .Some(shelf) = s.look.skin.shelf.clone() else { return }
+    for w in 0..s.windows.len() {
+        let icons = [side_page_named(q).0 for q in switched(s, views.At { window: s.windows[w].id })]
+        s.kit.deal(shelf, icons)
+    }
+}
+
+/// A page as a present on the shelf, its name on a gift tag.
+priv fn present(s: views.Model, shelf: look.Shelf, n: u64, icon: look.Icon, name: str, on: bool, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let from = kit.present_of(shelf, n, icon)
+    let tall = if on { PRESENT_ON } else { PRESENT }
+    v.col("tab", ui.Box { w: .Fixed(w), h: .Fill, align: .Center, gap: 3.0, pad: ui.Insets { left: 0.0, top: PRESENT_ON - tall, right: 0.0, bottom: 0.0 } }) { mut v =>
+        let px = s.kit.pictures.size(from) ?? ui.Size { w: 1.0, h: 1.0 }
+        kit.picture(s.kit.pictures, mut v, "present", from, std.f32.ceil(tall * px.w / px.h), tall)
+        let tag = v.style(ui.Style { bg: .Some(shelf.tag), radius: 3.0, border_w: 1.0, border: .Some(shelf.twine) })
+        let face = l.titles(look.SANS)
+        let short = kit.cut(l, mut v, name, TAG, w - 12.0, face)
+        v.row("tag", ui.Box { w: .Hug, h: .Fixed(l.line(TAG) + 2.0), align: .Center, pad: ui.Insets.xy(5.0, 0.0), style: tag }) { mut v => kit.text(l, mut v, "name", short, TAG, look.mix(shelf.tag, shelf.tag_ink, if on { 1.0 } else { 0.75 }), face) }
+    }
+}
+
+/// The side panel's pages, each an icon over its name, sharing the row; narrower than they can be, it scrolls sideways, and to the
+/// one shown.
+priv fn switcher(s: views.Model, at: views.At, now: views.Page, w: f32, x: f32, h: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let narrow = s.windows[s.window(at)].narrow()
+    let all = switched(s, at)
+    let room = w - 12.0
+    let each = std.num.max<f32>(room / all.len().to_f32(), if l.skin.shelf is .Some(_) { 66.0 } else if l.skin.orbs is .Some(_) { 56.0 } else if narrow { 64.0 } else { 32.0 })
+    let shown = all.find_index(|q| q.area == now.area && q.what == now.what) ?? (all.find_index(|q| q.area == now.area) ?? 0)
+    let most = std.num.max<f32>(each * all.len().to_f32() - room, 0.0)
+    let slid = std.num.clamp<f32>(s.seats[s.seat(at)].frame.slid, 0.0, most)
+    if s.seats[s.seat(at)].frame.slid_on != shown + 1 {
+        let left = shown.to_f32() * each
+        if left < slid { slid = left }
+        if left + each > slid + room { slid = left + each - room }
+    }
+    v.stack("foot", ui.Box { w: .Fixed(w + x * 2.0), h: .Fixed(h) }) { mut v =>
+        if l.skin.shelf is .Some(shelf) {
+            views.part(mut v, "shelf", rect(x, h - BOARD, w, BOARD)) { mut v => kit.shelf_board(s.kit, mut v, shelf, w, BOARD) }
+            v.decorative()
+        }
+        if l.skin.orbs is .Some(o) {
+            views.part(mut v, "glass", rect(x + 4.0, 0.0, w - 8.0, h)) { mut v => kit.orb_bar(mut v, o, w - 8.0, h) }
+            v.decorative()
+        }
+        let clip = v.style(ui.Style { clip_children: true })
+        v.row("switcher", ui.Box { w: .Fixed(w + x * 2.0), h: .Fixed(h), pad: ui.Insets { left: x + 6.0, top: 2.0, right: x + 6.0, bottom: 4.0 } }) { mut v =>
+            v.stack("pages", ui.Box { h: .Fill, style: clip }) { mut v =>
+                for i in 0..all.len() {
+                    let q = all[i]
+                    let (icon, name) = side_page_named(q)
+                    let ground = v.style(ui.Style { radius: l.control(), bg: if i == shown && l.skin.shelf is .None && l.skin.orbs is .None { .Some(ink(l, 0.1)) } else { .None } })
+                    let from = i.to_f32() * each - slid
+                    if from + each <= 0.0 || from >= room { continue }
+                    v.row_ix(i, ui.Box { w: .Fixed(from + each), h: .Fill, justify: if from < 0.0 { .End } else { .Start }, pad: ui.Insets { left: std.num.max<f32>(from, 0.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        if l.skin.shelf is .Some(shelf) { present(s, shelf, i, icon, name, i == shown, each, mut v) }
+                        else if l.skin.orbs is .Some(o) {
+                            v.col("tab", ui.Box { w: .Fixed(each), h: .Fill, align: .Center, justify: .Center, gap: 3.0, pad: ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                                kit.orb(l, mut v, o, i == shown, icon, if i == shown { ORB_ON } else { ORB })
+                                let short = kit.cut(l, mut v, name, TINY, each - 4.0)
+                                kit.text(l, mut v, "name", short, TINY, o.ink)
+                            }
+                        }
+                        else { v.col("tab", ui.Box { w: .Fixed(each), h: .Fill, align: .Center, gap: 4.0, style: ground, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+                            // (cut to leave two points either side: a name as wide as its column wrapped to a second line)
+                            kit.icon(l, mut v, "icon", icon, 16.0, kit.ink(l))
+                            let short = kit.cut(l, mut v, name, TINY, each - 4.0)
+                            kit.text(l, mut v, "name", short, TINY, kit.ink(l))
+                        } }
+                        v.describe(0, name)
+                        // (the chat's own page is what's under the others)
+                        if q.area is .Chat { if !(now.area is .Chat) { v.on_click(msg(at, .Home)) } } else { v.on_click(msg(at, .Side(q.clone()))) }
+                    }
+                }
+            }
+            if most > 0.0 { v.on_input { move e: ui.InputEvent => if e.kind is .Wheel { dx, dy, .. } { .Send(msg(at, .Slide(if std.f32.abs(dx) >= std.f32.abs(dy) { dx } else { dy }, slid, most, shown + 1))) } else { .Pass } } }
+        }
+    }
+}
+
+/// What a page or a dialog is called where its area doesn't say.
+pub fn called(area: client.Area, what: str) -> str {
+    match what {
+        "kube" => words.window.kubernetes()
+        "docker" => words.window.docker()
+        "databases" => words.window.database_schemas()
+        "access" => words.access.title()
+        "changelog" => words.changelog.title()
+        "mesh" => words.mesh_versions.title()
+        "ongoing" => words.window.ongoing_feedback()
+        "copy" => words.window.copy_transcript()
+        "restart" => words.code_apart.restart_app("Baude")
+        "daemon" => words.code_apart.restart_daemon()
+        "quit" => words.code_apart.quit_app("Baude")
+        _ => match area {
+            .Settings => words.window.settings_title()
+            .Feedback => words.fixes.send_feedback()
+            .Terminal => words.multiplex.terminal_menu()
+            .Browser => words.bot_browser.title()
+            .Signal => words.side_panel.signal()
+            .Inbox => words.inbox.title()
+            .Meta => "Meta"
+            .Memory => words.bot_memory.title()
+            .Tasks => words.tasks.title()
+            .Files => words.lookup.files()
+            .Git => words.git.title()
+            _ => "Baude"
+        }
+    }
+}
+
+/// (Not of `schema/copy`: it goes once everything's built.)
+fn not_yet(name: str) -> str { "${name} isn't in this version yet" }
+
+/// A side page's icon and its name.
+pub fn side_page_named(p: views.Page) -> (look.Icon, str) {
+    match p.what {
+        "subagents" => (.SystemUsers, words.side_panel.subagents())
+        "processes" => (.UtilitiesTerminal, words.side_panel.processes())
+        "questions" => (.DialogQuestion, words.side_panel.side_questions())
+        "artifacts" => (.WebBrowser, words.side_panel.artifacts())
+        _ => match p.area {
+            .Chat => (.Claude, words.chats.chat())
+            .Memory => (.DocumentEdit, words.bot_memory.title())
+            .Browser => (.WebBrowser, words.bot_browser.title())
+            .Tasks => (.Alarm, words.tasks.title())
+            .Files => (.Folder, words.lookup.files())
+            .Meta => (.Meta, words.meta_settings.title())
+            .Git => (.MediaPlaylistShuffle, words.git.title())
+            _ => (.InsertLink, words.side_panel.signal())
+        }
+    }
+}
+
+/// The bars' edges, taken hold of a little either side.
+pub fn edges(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    // A bar that's shut is pulled out again from the window's edge.
+    let shut = GUTTER
+    let left = if p.left.w > 0.0 || w.left.shown { rect(p.left.x + p.left.w - GRIP, p.left.y, GRIP * 2.0, p.left.h) } else { rect(p.left.x, p.left.y, shut, p.left.h) }
+    let right = if p.right.w > 0.0 || w.right.shown { rect(p.right.x - GRIP, p.right.y, GRIP * 2.0, p.right.h) } else { rect(p.right.x - shut, p.right.y, shut, p.right.h) }
+    edge(s, at, "left-edge", left, false, mut v)
+    edge(s, at, "right-edge", right, true, mut v)
+}
+
+/// On a phone's side: the line between a chat and its other pages, taken hold of a finger's width about it.
+pub fn beside_edge(s: views.Model, at: views.At, p: Places, mut v: ui.View<views.Msg>) {
+    let top = p.header.y + p.header.h
+    let h = p.main.h
+    views.part(mut v, "beside-rule", rect(p.right.x - 1.0, top, 1.0, h)) { mut v => v.rect("in", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(s.look.c.rule) }) }) }
+    edge(s, at, "right-edge", rect(p.right.x - FINGER / 2.0, top, FINGER, h), true, mut v)
+}
+const FINGER: f32 = 16.0
+
+priv fn edge(s: views.Model, at: views.At, key: str, r: ui.Rect, right: bool, mut v: ui.View<views.Msg>) {
+    views.part(mut v, key, r) { mut v =>
+        let held = v.style(ui.Style { caret_ink: kit.shape(.ResizeEW) })
+        v.rect("grip", ui.Box { h: .Fill, style: held })
+        v.on_drag { ev => .Some(msg(at, .Pull(right, ev.dx, ev.kind))) }
+        kit.no_stop(mut v)
+    }
+}
+
+/// What's free beside a phone's dialog: as beside its chat's words.
+const PHONE_BESIDE: f32 = 16.0
+
+/// What's open over the window, the innermost last, and its toasts.
+pub fn overlays(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let w = s.windows[s.window(at)]
+    for o in w.over { over_one(s, at, o, room, mut v) }
+    toasts(s, at, w, room, mut v)
+}
+
+priv fn over_one(s: views.Model, at: views.At, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let dialog = o.kind is .Dialog
+    let shade = dialog && o.shade
+    let layer = v.style(ui.Style { overlay: true, blocks_input: !o.going, bg: if shade { .Some(ui.Color.srgb(0u8, 0u8, 0u8, kit.shade_of(l))) } else { .None }, fade_enter: dialog, fade_exit: dialog })
+    // (Settings is a page of its own on a phone's width)
+    let fills = dialog && o.area is .Settings && o.what == "settings" && s.windows[s.window(at)].narrow()
+    // (clear of the system's bars, and of its keyboard)
+    let free = ui.Size { w: room.w - s.edges.left - s.edges.right, h: room.h - s.edges.top - s.edges.bottom }
+    let main = l.main()
+    v.stack_at("over", o.n, ui.Box { h: .Fill, style: layer }) { mut v =>
+        // The window's own keys are asleep under it: these are the ones that close it.
+        if !o.going {
+            v.key(.Escape, ui.Mods {}, msg(at, .Key(.Escape)))
+            v.key(ch("w"), main, msg(at, .Key(.Shut)))
+            v.key(ch("."), main, msg(at, .Key(.Feedback)))
+            if o.area is .Palette { v.key(ch("k"), main, msg(at, .Key(.Names))) }
+        }
+        v.rect("beside", ui.Box { h: .Fill })
+        kit.cover(mut v)
+        if !(o.kind is .Full) { v.on_input { move e: ui.InputEvent => if e.kind is .Down { .. } { .Send(msg(at, .Beside(e.x, e.y))) } else { .Pass } } }
+        let body = v.style(ui.Style { bg: .Some(if dialog { l.c.frame } else { l.c.dialog_bg_color }), radius: if dialog { l.card(kit.DIALOG_RADIUS) } else { l.card(10.0) }, border_w: if dialog { 1.0 } else { 0.0 }, border: if dialog { .Some(kit.solid(l, l.c.rule)) } else { .None }, clip_children: true, shadow_blur: 7.5, shadow_dy: 10.0, shadow_alpha: 0.17 })
+        match o.kind {
+            .Full => {
+                // (a picture shades what's under it itself: it flies out of the chat, not out of nothing)
+                let all = v.style(ui.Style { bg: if o.area is .Files { .None } else { .Some(l.c.window_bg_color) } })
+                // (a phone's status bar and its keyboard are over the window: only a picture goes under them)
+                let e = if o.area is .Files { ui.Insets.all(0.0) } else { s.edges }
+                v.col("in", ui.Box { h: .Fill, style: all, pad: e }) { mut v => views.draw_over(s, o, ui.Size { w: room.w - e.left - e.right, h: room.h - e.top - e.bottom }, mut v) }
+            }
+            .Dialog if fills => {
+                let all = v.style(ui.Style { bg: .Some(l.c.frame) })
+                v.col("middle", ui.Box { h: .Fill, style: all, pad: s.edges }) { mut v =>
+                    v.col("in", ui.Box { w: .Fixed(free.w), h: .Fixed(free.h) }) { mut v => views.draw_over(s, o, free, mut v) }
+                    v.on_input { move e: ui.InputEvent => if e.kind is .Down { .. } { .Take } else { .Pass } }
+                    v.describe_dialog()
+                    kit.no_stop(mut v)
+                }
+            }
+            .Dialog => {
+                // (a phone's is as wide as its chat's words, whatever it asks for)
+                let inside = if s.look.touch && s.windows[s.window(at)].narrow() { kit.dialog_room(free, views.chat.words_wide(free.w, s.app.prefs.flag(.FullWidth)) + PHONE_BESIDE * 2.0, o.h, PHONE_BESIDE) } else { kit.dialog_room(free, o.w, o.h) }
+                v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: s.edges }) { mut v =>
+                    v.col("in", ui.Box { w: .Fixed(inside.w + 2.0), h: if o.h > 0.0 { .Fixed(inside.h + 2.0) } else { .Hug }, max_h: inside.h + 2.0, pad: ui.Insets.all(1.0), style: body }) { mut v => views.draw_over(s, o, inside, mut v) }
+                    // It can have the keys, so nothing under it gets them.
+                    v.on_input { move e: ui.InputEvent => if e.kind is .Down { .. } { .Take } else { .Pass } }
+                    v.describe_dialog()
+                    // (Tab goes from its last button to its first)
+                    kit.no_stop(mut v)
+                }
+            }
+            _ => {
+                let wide = std.num.min<f32>(o.w, room.w - 16.0)
+                let mid = o.from.x + o.from.w / 2.0
+                let x = std.f32.round(std.num.clamp<f32>(mid - wide / 2.0, 8.0, std.num.max<f32>(room.w - 8.0 - wide, 8.0)))
+                let y = o.from.y + o.from.h + 2.0
+                let tall = room.h - y - 7.0 - 8.0
+                if o.lift {
+                    // (as tall as it likes: kept in the window's foot, over what it's of, as a link's is near a chat's end)
+                    let most = room.h - 16.0
+                    v.col("place", ui.Box { w: .Fixed(x + wide), h: .Fixed(room.h), justify: .End, pad: ui.Insets { left: x, top: 8.0, right: 0.0, bottom: std.num.max<f32>(room.h - o.from.y + 7.0, 8.0) } }) { mut v =>
+                        v.col("in", ui.Box { w: .Fixed(wide), h: .Hug, max_h: std.num.min<f32>(o.from.y - 15.0, most), style: body }) { mut v => views.draw_over(s, o, ui.Size { w: wide, h: std.num.min<f32>(o.from.y - 15.0, most) }, mut v) }
+                    }
+                    return
+                }
+                v.stack("tail", ui.Box { h: .Fill, pad: ui.Insets { left: std.f32.round(mid - kit.TAIL_W / 2.0), top: y, right: 0.0, bottom: 0.0 } }) { mut v => kit.tail(l, mut v) }
+                v.col("place", ui.Box { w: .Fixed(x + wide), h: .Hug, pad: ui.Insets { left: x, top: y + 7.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.col("in", ui.Box { w: .Fixed(wide), h: .Hug, max_h: tall, style: body }) { mut v => views.draw_over(s, o, ui.Size { w: wide, h: tall }, mut v) }
+                }
+            }
+        }
+    }
+    if o.going { kit.leaves(mut v) }
+}
+
+/// The notices at the window's foot, one over another.
+priv fn toasts(s: views.Model, at: views.At, w: Window, room: ui.Size, mut v: ui.View<views.Msg>) {
+    if w.toasts.len() == 0 { return }
+    let l = s.look
+    let white = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    // (nothing under a notice is asleep: only its own button takes a press)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pill = v.style(ui.Style { bg: .Some(ui.Color.srgb(0x35u8, 0x35u8, 0x35u8, 1.0)), radius: 18.0, fade_enter: true, fade_exit: true, shadow_blur: 8.0, shadow_dy: 4.0, shadow_alpha: 0.2 })
+    v.col("toasts", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .End, style: layer, pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: std.num.max<f32>(24.0, w.foot + 8.0) } }) { mut v =>
+        for t in w.toasts {
+            let beside = if t.button != "" { 12.0 + 20.0 + l.wide(t.button, kit.TEXT) } else { 0.0 }
+            v.row_ix(t.n, ui.Box { w: .Hug, h: .Hug, min_h: 36.0, gap: 12.0, align: .Center, style: pill, pad: ui.Insets.xy(16.0, 8.0) }) { mut v =>
+                let most = std.num.min<f32>(room.w - 64.0 - beside, 640.0)
+                let words = v.style(ui.Style { color: .Some(white), font: l.font(kit.TEXT) })
+                let one = l.width(mut v, t.text, kit.TEXT)
+                if one <= most && !t.text.contains("\n") { kit.styled(l, mut v, "said", t.text, kit.TEXT, look.SANS, words) } else { v.text_box("said", t.text, .Fixed(most), .Hug, words) }
+                if t.button != "" {
+                    let press = v.style(ui.Style { bg: .Some(ui.Color.srgb(0x49u8, 0x49u8, 0x49u8, 1.0)), hover_bg: .Some(ui.Color.srgb(0x58u8, 0x58u8, 0x58u8, 1.0)), radius: l.control() })
+                    v.row("do", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: press, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => kit.styled(l, mut v, "label", t.button, kit.TEXT, look.SANS, words) }
+                    v.on_click(msg(at, .Button(t.n)))
+                }
+            }
+        }
+    }
+}

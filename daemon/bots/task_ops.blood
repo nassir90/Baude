@@ -1,0 +1,286 @@
+/// The requests of a Bot's tasks: listed, set, run, read, stopped, bound and answered; and a run's script's own.
+namespace daemon.bots
+
+const TASKS_MOST: u64 = 50
+const RUNS_SHOWN: u64 = 50
+const INLINE_SHOWN: u64 = 20
+const TASKS_CHECKED_MS: u64 = 60_000
+
+/// tasks, task, run_task, task_run, task_stop, task_bind, task_choices, answer_task; one that comes before the Bot's tasks
+/// have been read waits for them.
+fn task_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let .Some(chat) = chat_asked(mut h, who, m) else { return }
+    if !is_bot(h, chat) { return h.fail(who, words.host_errors.tasks_bot_only()) }
+    if m.op == "answer_task" { return answer_task(mut h, who, chat, m) }
+    if m.op == "task_choices" { return task_choices(mut h, who, chat, daemon.text_at(m.at(), "type")) }
+    let .Some(s) = store_at(mut h, chat) else {
+        if folder_of(h, chat) == "" { return h.fail(who, words.host_errors.no_task()) }
+        h.bots.tasks.waiting.push(TaskAsked { who: who.clone(), m: m.clone(), chat })
+        return
+    }
+    try {
+        match m.op {
+            "tasks" => tasks_op(mut h, who, m, chat, s)?
+            "task" => {
+                let .Some(i) = h.bots.tasks.stores[s].find(daemon.text_at(m.at(), "id")) else { fail wrong(words.host_errors.no_task()) }
+                h.reply_line(who, task_line(h, s, i, daemon.flag_at(m.at(), "script")))
+            }
+            "task_bind" => bind_op(mut h, who, m, s)?
+            "run_task" => run_op(mut h, who, m, chat, s)?
+            _ => {
+                let run = daemon.text_at(m.at(), "run")
+                if !h.bots.tasks.stores[s].runs.contains(run) { fail wrong(words.host_errors.no_run()) }
+                if m.op == "task_stop" { stop_run(mut h, run, words.task_notes.stopped()) }
+                show_run(mut h, who, chat, s, run, m.op == "task_run" && daemon.flag_at(m.at(), "pictures"))
+            }
+        }
+    } catch { e => h.fail(who, e.text) }
+}
+
+/// Who a connection is, as a chat's `started_by` is kept: "" for this host's own user (its operator, on whichever machine; the
+/// local user).
+fn person_of(h: daemon.Host, conn: u64) -> str {
+    let .Some(c) = h.conn(conn) else { return "" }
+    let .Some(o) = c.origin else { return "" }
+    if h.core.access.owner != "" && h.operator(conn) == h.core.access.owner { return "" }
+    daemon.chats.started_of(h, o).write()
+}
+
+fn tasks_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, chat: str, s: u64) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let gone = daemon.text_at(c, "delete")
+    let saved = ""
+    if gone != "" {
+        for run in [g.run.clone() for g in h.bots.tasks.going if g.chat == chat && g.task.id == gone] { stop_run(mut h, run, words.task_notes.stopped()) }
+        h.bots.tasks.stores[s].tasks.retain(|t| t.id != gone)
+        h.bots.tasks.stores[s].forget(gone)
+        let _ = h.bots.tasks.warned.remove("${chat} ${gone}")
+    } else if daemon.node_at(c, "set") is .Some(set) {
+        let id = daemon.text_at(set, "id")
+        let at = if id == "" { Option<u64>.None } else { h.bots.tasks.stores[s].find(id) }
+        if at is .None && h.bots.tasks.stores[s].tasks.len() >= TASKS_MOST { fail wrong(words.host_errors.task_limit()) }
+        let was: Option<KeptTask> = if at is .Some(i) { .Some(h.bots.tasks.stores[s].tasks[i].clone()) } else { .None }
+        let (t, script) = clean_task(set, was, h.now)?
+        // (another's edit that leaves its script leaves whose it is; this host's own user's makes it their own)
+        let by = person_of(h, who.conn)
+        t.set_by = if by == "" { "" } else if was is .Some(old) { if old.version == t.version { old.set_by.clone() } else { by } } else { by }
+        if script != "" {
+            let n = put_script(mut h, s, t, script)
+            if n > 0 { h.bots.tasks.promised.push(Promised { n, chat: chat.clone(), script: script_name(t), task: t.id.clone(), was: was.clone() }) }
+        }
+        saved = t.id.clone()
+        if at is .Some(i) { h.bots.tasks.stores[s].tasks[i] = t } else { h.bots.tasks.stores[s].tasks.push(t) }
+    } else { return h.reply_line(who, tasks_line(h, chat, s, "")) }
+    h.bots.tasks.stores[s].save()
+    written(mut h, s)
+    h.changed()
+    h.reply_line(who, tasks_line(h, chat, s, saved))
+}
+
+/// Run by hand: a task, or a script given with it, once.
+fn run_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, chat: str, s: u64) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let archived = if h.chats.at(chat) is .Some(i) { h.chats.all[i].meta.archived } else { true }
+    if archived { fail wrong(words.host_errors.no_task()) }
+    let waited = daemon.flag_at(c, "waited")
+    let b = Begin { given: if daemon.node_at(c, "inputs") is .Some(x) { daemon.raw_of(x) } else { "{}" }, by: person_of(h, who.conn), waited, description: described(daemon.text_at(c, "description")) }
+    // (the chat it's asked from: what the connection is, or what an app says of its own)
+    let from = daemon.text_at(c, "from")
+    if h.conn(who.conn) is .Some(x) {
+        if x.origin is .Some(o) { from = o.chat.clone() }
+        if from == "" { from = x.acting.clone() }
+    }
+    if daemon.is_id(from) { b.from = .Some(from) }
+    if daemon.opt_text(c, "script") is .Some(script) {
+        let f = daemon.Fields.new()
+        let name = daemon.text_at(c, "name")
+        f.text("name", if name == "" { words.tasks.inline_name() } else { name })
+        f.text("script", script)
+        if daemon.text_at(c, "runtime") != "" { f.text("runtime", daemon.text_at(c, "runtime")) }
+        if daemon.int_at(c, "timeout_s") != 0 { f.int("timeout_s", daemon.int_at(c, "timeout_s")) }
+        if daemon.node_at(c, "stop_on") is .Some(x) { f.raw("stop_on", daemon.raw_of(x)) }
+        let asked = f.finish()
+        let (t, text) = clean_task(daemon.cursor(asked), .None, h.now)?
+        t.id = INLINE.clone()
+        t.notify_failure = false
+        t.notify_exit = !waited
+        b.script = text
+        return started(mut h, who, chat, begin_run(mut h, chat, t, move b)?)
+    }
+    b.stop_on = clean_stop_on(daemon.node_at(c, "stop_on"))?
+    let .Some(i) = h.bots.tasks.stores[s].find(daemon.text_at(c, "id")) else { fail wrong(words.host_errors.no_task()) }
+    let t = h.bots.tasks.stores[s].tasks[i].clone()
+    started(mut h, who, chat, begin_run(mut h, chat, t, move b)?)
+}
+
+fn started(mut h: daemon.Host, who: daemon.Who, chat: str, r: KeptRun) {
+    let f = daemon.Fields.op("task_started")
+    f.text("session", chat)
+    f.raw("run", r.json())
+    h.reply_line(who, f.finish())
+}
+
+/// One of a task's variables bound, or not any more; looked at at once for its warning.
+fn bind_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message, s: u64) needs { daemon.Here } fails { daemon.Said } {
+    let c = m.at()
+    let .Some(i) = h.bots.tasks.stores[s].find(daemon.text_at(c, "id")) else { fail wrong(words.host_errors.no_task()) }
+    let name = daemon.text_at(c, "name")
+    if !h.bots.tasks.stores[s].tasks[i].variables.any(|v| v.name == name) { fail wrong(words.tasks.no_variable()) }
+    let to: Option<wire.TaskBinding> = if daemon.node_at(c, "binding") is .Some(b) { clean_binding(b) } else { .None }
+    match to { .Some(b) => h.bots.tasks.stores[s].tasks[i].bindings.insert(name, b), .None => { let _ = h.bots.tasks.stores[s].tasks[i].bindings.remove(name) } }
+    h.bots.tasks.stores[s].save()
+    written(mut h, s)
+    h.changed()
+    let (chat, t) = (h.bots.tasks.stores[s].chat.clone(), h.bots.tasks.stores[s].tasks[i].clone())
+    let _ = look_at_task(mut h, chat, t)
+    h.reply_line(who, task_line(h, s, i, false))
+}
+
+fn task_choices(mut h: daemon.Host, who: daemon.Who, chat: str, kind: str) {
+    let f = daemon.Fields.op("task_choices")
+    f.text("session", chat)
+    f.text("type", kind)
+    f.raw("choices", if reads_host(kind) && !h.allowed(who.conn, .HostRead, "") { "[]" } else { choices_of(h, kind) })
+    h.reply_line(who, f.finish())
+}
+
+// ---- as they're shown
+
+fn clock_json(h: daemon.Host) -> str needs { std.sys.Clock } {
+    let f = daemon.Fields.new()
+    f.raw("zone", null_or(h.bots.tasks.zone))
+    f.int("offset", ahead_at(h.now.to_i64()))
+    f.finish()
+}
+
+/// The wire's Task: a task as it's kept, with its warnings, its last run and when it's next due, and its script if asked for.
+fn task_json(h: daemon.Host, s: u64, i: u64, script: bool) -> str needs { daemon.Here } {
+    let t = h.bots.tasks.stores[s].tasks[i].clone()
+    let f = t.fields(false)
+    f.flag("fallback", t.notify_failure)
+    let said = std.BTreeMap.new<str, str>()
+    for (k, v) in (h.bots.tasks.warned.get_cloned("${h.bots.tasks.stores[s].chat} ${t.id}") ?? std.BTreeMap.new<str, str>()).entries_cloned() { if t.bindings.contains(k) { said.insert(k.clone(), v.clone()) } }
+    if said.len() > 0 { f.raw("warnings", texts_json(said)) }
+    let last = h.bots.tasks.stores[s].latest(t.id, 1)
+    f.raw("last", if last.len() > 0 { last[0].json() } else { "null" })
+    let next: Option<f64> = .None
+    for g in t.triggers { if g.kind == "schedule" && (g.next ?? 0.0) != 0.0 { let n = g.next ?? 0.0; if next is .Some(was) { if n < was { next = .Some(n) } } else { next = .Some(n) } } }
+    f.opt_num("next", if t.paused { .None } else { next })
+    if script { f.text("script", h.bots.tasks.stores[s].script(t)) }
+    f.finish()
+}
+
+fn tasks_line(h: daemon.Host, chat: str, s: u64, saved: str) -> str needs { daemon.Here } {
+    let f = daemon.Fields.op("tasks")
+    f.text("session", chat)
+    f.raw("tasks", listed([task_json(h, s, i, false) for i in 0..h.bots.tasks.stores[s].tasks.len()]))
+    f.raw("inline", listed([r.json() for r in h.bots.tasks.stores[s].latest(INLINE, INLINE_SHOWN)]))
+    f.raw("clock", clock_json(h))
+    if saved != "" { f.text("saved", saved) }
+    f.finish()
+}
+
+fn task_line(h: daemon.Host, s: u64, i: u64, script: bool) -> str needs { daemon.Here } {
+    let f = daemon.Fields.op("task")
+    f.text("session", h.bots.tasks.stores[s].chat)
+    f.raw("task", task_json(h, s, i, script))
+    f.raw("runs", listed([r.json() for r in h.bots.tasks.stores[s].latest(h.bots.tasks.stores[s].tasks[i].id, RUNS_SHOWN)]))
+    f.raw("clock", clock_json(h))
+    f.finish()
+}
+
+/// A run and its log, read by a job (4 MB of it at most).
+fn show_run(mut h: daemon.Host, who: daemon.Who, chat: str, s: u64, run: str, pictures: bool) needs { daemon.Here } {
+    flush_logs(mut h)
+    let .Some(r) = h.bots.tasks.stores[s].runs.get_cloned(run) else { return h.fail(who, words.host_errors.no_run()) }
+    let f = daemon.Fields.op("task_run")
+    f.text("session", chat)
+    f.raw("run", r.json())
+    f.text("bot", bot_name(h, chat))
+    let _ = h.job("tasks", .Bots { work: .RunLog { who: who.clone(), said: f.finish(), base: "${h.bots.tasks.stores[s].folder}/runs/${run}", pictures } })
+}
+
+// ---- its script's own
+
+/// A hello with a task's {run, token}: the connection its run's Bot's from now on, judged as whom the run acts for (else whoever
+/// started that Bot); or refused.
+pub fn hello(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) -> bool needs { daemon.Here } {
+    let given = daemon.raw_at(m.at(), "task")
+    let c = daemon.cursor(given)
+    let run = daemon.text_at(c, "run")
+    let .Some(held) = run_held(h, run, daemon.text_at(c, "token")) else {
+        h.refuse(who, "access_denied", "access denied", words.host_errors.no_task_token())
+        return false
+    }
+    let name = bot_name(h, held.bot)
+    let i = h.conn_at(who.conn)
+    if i >= h.conns.len() { return false }
+    h.conns[i].acting = held.bot.clone()
+    h.conns[i].task = .Some(daemon.Script { run: run.clone(), bot: held.bot.clone(), bot_name: if name == "" { "Bot" } else { name } })
+    let by = if h.bots.tasks.held(run) is .Some(g) { h.bots.tasks.going[g].by.clone() } else { "" }
+    h.conns[i].origin = if by == "" { daemon.chats.started_by(h, held.bot) } else { .Some(daemon.chats.StartedBy.read(daemon.cursor(by)).origin()) }
+    true
+}
+
+/// Its reports and asks come from this machine: another's app has none here.
+fn script_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    if h.conn(who.conn) is .Some(c) { if c.origin is .Some(o) { if o.chat == "" { return h.denied(who, .HostWrite) } } }
+    if m.op == "task_ask" { script_asks(mut h, who, m) } else { script_says(mut h, who, m) }
+}
+
+fn script_says(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let run = daemon.text_at(c, "run")
+    let .Some(held) = run_held(h, run, daemon.text_at(c, "token")) else { return h.fail(who, words.host_errors.no_run()) }
+    let .Some(s) = store_at(mut h, held.bot) else { return h.fail(who, words.host_errors.no_run()) }
+    if daemon.opt_text(c, "secret") is .Some(secret) {
+        let kept = try { h.bots.tasks.stores[s].keep_secret(run, secret)? } catch { e => return h.fail(who, e.text) }
+        written(mut h, s)
+        if kept { mask_asks(mut h, run) } else { log_put(mut h, held.bot, run, LogLine { kind: "warning", text: words.tasks.secret_short("${SECRET_LEAST}") }) }
+    }
+    let it = daemon.list_at(c, "pictures")
+    if daemon.next_of(mut it) is .Some(_) {
+        h.bots.tasks.shows.push(TaskAsked { who: who.clone(), m: m.clone(), chat: held.bot.clone() })
+        if h.bots.tasks.shows.len() == 1 { next_show(mut h) }
+        return
+    }
+    if daemon.opt_text(c, "say") is .Some(text) { run_line(mut h, run, LogLine { kind: "say", text }) }
+    h.reply_line(who, "{\"op\":\"task_reported\"}")
+}
+
+/// Pictures a script shows, kept by a job, one report's at a time.
+fn next_show(mut h: daemon.Host) needs { daemon.Here } {
+    while h.bots.tasks.shows.len() > 0 {
+        let a = h.bots.tasks.shows[0].clone()
+        if store_at(mut h, a.chat) is .Some(s) {
+            let folder = "${h.bots.tasks.stores[s].folder}/runs/${daemon.text_at(a.m.at(), "run")}.pictures"
+            let _ = h.job("tasks", .Bots { work: .RunPictures { folder, m: a.m } })
+            return
+        }
+        h.fail(a.who, words.host_errors.no_run())
+        h.bots.tasks.shows.drop_front(1)
+    }
+}
+
+/// They're kept, or not (`why`): said in the run's log either way.
+fn shown_kept(mut h: daemon.Host, pictures: str, why: str) needs { daemon.Here } {
+    if h.bots.tasks.shows.len() == 0 { return }
+    let a = h.bots.tasks.shows[0].clone()
+    h.bots.tasks.shows.drop_front(1)
+    let c = a.m.at()
+    let run = daemon.text_at(c, "run")
+    run_line(mut h, run, LogLine { kind: "say", text: daemon.text_at(c, "say"), pictures: pictures.clone() })
+    if why != "" { log_put(mut h, a.chat, run, LogLine { kind: "warning", text: words.tasks.pictures_not_kept(why) }) }
+    h.reply_line(a.who, "{\"op\":\"task_reported\"}")
+    next_show(mut h)
+}
+
+/// The end of a background task's output file, one its chat's transcript names, not any file: found and read by a job.
+fn output_op(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let chat = daemon.text_at(c, "session")
+    if !h.allowed(who.conn, .BaudeRead, chat) { return h.denied(who, .BaudeRead) }
+    let finder: Option<daemon.chats.Finder> = if h.chats.at(chat) is .Some(i) { .Some(h.chats.all[i].finder(h.dir, daemon.chats.claude_home(h))) } else { .None }
+    let most = daemon.int_at(c, "limit")
+    let _ = h.job("tasks", .Bots { work: .Output { who: who.clone(), finder: move finder, path: daemon.text_at(c, "path"), most: if most == 0 { 4000 } else { std.num.max(std.num.min(most, 4194304i64), 0i64).to_u64() } } })
+}

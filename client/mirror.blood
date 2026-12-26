@@ -1,0 +1,164 @@
+/// The end of each chat's transcript as it was last read, kept on this computer: a chat opened again shows what it had
+/// at once, its host reached or not, and only what's newer is read. It's trusted once its host has said its last part
+/// again the same: a conversation rewound, cleared or rotated since is read anew.
+namespace client
+
+/// How much of a transcript's end is kept.
+const MIRROR_MOST: u64 = 262144
+/// How much of what's kept is read again from its host, to see it's still so.
+const MIRROR_CHECK: u64 = 16384
+/// Grown by more than this since, its end is read as a chat's never seen.
+const MIRROR_FAR: u64 = 131072
+const MIRROR: str = "mirror"
+
+pub struct Mirrored {
+    pub host: str
+    pub chat: str
+    /// The part of the transcript it is, from the start of a line. Its last one may be half read: it's kept to the whole one before.
+    pub from: u64 = 0
+    pub next: u64 = 0
+    /// When the chat was last rotated, 0 for never.
+    pub rotated: f64 = 0.0
+    pub data: Vec<u8> = []
+    changed: bool = false
+}
+
+/// Only what's safe in a file's name.
+fn mirror_name(a: App, host: str, chat: str) -> str {
+    let .Some(i) = a.host_at(host) else { return "" }
+    let id = a.hosts[i].id
+    if !is_host_id(id) || !is_host_id(chat) { "" } else { "chats/${id}/${chat}.jsonl" }
+}
+
+/// Asks for what's kept of a chat: `mirror_came` has it. False: there's nothing to wait for.
+fn App.mirror_ask(mut a: App, host: str, chat: str) -> bool {
+    let name = mirror_name(a, host, chat)
+    if name == "" { return false }
+    a.call(.Chat, "${MIRROR} ${chat} ${host}", .Kept, "{\"name\":${quoted(name)}}")
+    true
+}
+
+/// What the shell had of it: (its host, its chat, and what's kept if anything is).
+fn mirror_came(tag: str, body: str, error: str) -> Option<(str, str, Option<Mirrored>)> {
+    if !tag.starts_with("${MIRROR} ") { return .None }
+    let rest = tag[MIRROR.len + 1..tag.len].clone()
+    let gap = std.text.find_sub_in(rest, 0, rest.len, " ")?
+    let (chat, host) = (rest[0..gap].clone(), rest[gap + 1..rest.len].clone())
+    let got = if error == "" { Mirrored.read(host, chat, text_at(std.json.Cursor.new(body), "text")) } else { Option.None<Mirrored> }
+    .Some((move host, move chat, move got))
+}
+
+fn Mirrored.read(host: str, chat: str, text: str) -> Option<Mirrored> {
+    let end = std.text.find_sub_in(text, 0, text.len, "\n")?
+    let c = std.json.Cursor.new(text[0..end])
+    if !(kind_of(c) is .Object) { return .None }
+    let bytes: [u8] = text
+    let from = size_at(c, "from")
+    let m = Mirrored { host: host.clone(), chat: chat.clone(), from, next: from + (text.len - end - 1), rotated: num_at(c, "rotated"), data: std.slice.to_vec(bytes[end + 1..text.len]) }
+    // (half of one is none)
+    if m.next != size_at(c, "next") || m.data.is_empty() { .None } else { .Some(move m) }
+}
+
+fn Mirrored.write(m: Mirrored) -> str {
+    let end = m.whole()
+    "{\"from\":${m.from},\"next\":${m.from + end},\"rotated\":${m.rotated}}\n${std.text.from_utf8_lossy(m.data.view_of()[0..end])}"
+}
+
+/// How much of it is whole lines.
+fn Mirrored.whole(m: Mirrored) -> u64 {
+    let end = m.data.len()
+    while end > 0 && m.data[end - 1] != 10 { end -= 1 }
+    end
+}
+
+/// Whether it can still be shown and read on from, by how its host lists the chat now.
+fn Mirrored.fits(m: Mirrored, s: wire.Session) -> bool {
+    let size = std.num.max<i64>(s.size, 0).to_u64()
+    m.rotated == (s.rotated ?? 0.0) && size <= m.next + MIRROR_FAR
+}
+
+/// Where its host is asked to read on from: a little before its end, so what's kept and what's there can be held together.
+fn Mirrored.check_from(m: Mirrored) -> u64 { if m.next - m.from > MIRROR_CHECK { m.next - MIRROR_CHECK } else { m.from } }
+
+/// A page read from there says the same as what's kept, as far as both go.
+fn Mirrored.same(m: Mirrored, from: u64, page: [u8]) -> bool {
+    if from < m.from || from >= m.next { return true }
+    let n = std.num.min<u64>(m.next - from, page.len)
+    let at = from - m.from
+    page[0..n] == m.data.view_of()[at..at + n]
+}
+
+/// A part of a transcript, read on from what's held or anew: its end is held to be kept.
+fn App.mirror_page(mut a: App, host: str, chat: str, from: u64, page: [u8]) {
+    let i = a.mirrors.find_index(|m| m.chat == chat && m.host == host) ?? a.mirrors.len()
+    if i == a.mirrors.len() { a.mirrors.push(Mirrored { host: host.clone(), chat: chat.clone() }) }
+    let rotated = 0.0
+    if a.host_at(host) is .Some(h) { if a.hosts[h].sessions.find_index(|s| s.id == chat) is .Some(k) { rotated = a.hosts[h].sessions[k].rotated ?? 0.0 } }
+    a.mirrors[i].add(from, page, rotated)
+    // (an id may be half in the page before)
+    let end = a.mirrors[i].data.len()
+    let last = a.mirrors[i].data.slice(end - std.num.min<u64>(end, page.len + 64), end)
+    a.said_kept(host, chat, last.view_of())
+}
+
+/// What came before what's kept, up to it: kept too, while there's room.
+fn App.mirror_older(mut a: App, host: str, chat: str, to: u64, page: [u8]) {
+    let .Some(i) = a.mirrors.find_index(|m| m.chat == chat && m.host == host) else { return }
+    let m = a.mirrors[i]
+    if m.from != to || page.len > to || m.data.len() + page.len > MIRROR_MOST { return }
+    let from = to - page.len
+    let skip = if from == 0 { 0 } else { std.bytes.find_byte(page, 0, page.len, 10) + 1 }
+    if skip >= page.len { return }
+    let all = std.slice.to_vec(page[skip..page.len])
+    all.push_bytes(a.mirrors[i].data.view_of())
+    a.mirrors[i].data = move all
+    a.mirrors[i].from = from + skip
+    a.mirrors[i].changed = true
+}
+
+fn App.mirror_has(a: App, host: str, chat: str, id: str) -> bool {
+    let .Some(i) = a.mirrors.find_index(|m| m.chat == chat && m.host == host) else { return false }
+    std.text.from_utf8_lossy(a.mirrors[i].data.view_of()).contains(id)
+}
+
+fn Mirrored.add(mut m: Mirrored, from: u64, page: [u8], rotated: f64) {
+    let (at, page) = (from, page)
+    if from > m.next || from < m.from || rotated != m.rotated && m.data.len() > 0 {
+        // Anew, and from the start of a line: the page may start midway through one.
+        let skip = if from == 0 { 0 } else { std.bytes.find_byte(page, 0, page.len, 10) + 1 }
+        m.data.clear()
+        if skip > page.len { m.from = 0; m.next = 0; return }
+        at = from + skip
+        page = page[skip..page.len]
+        m.from = at
+        m.next = at
+    }
+    m.rotated = rotated
+    m.data.truncate(at - m.from)
+    m.data.push_bytes(page)
+    m.next = at + page.len
+    m.changed = m.changed || page.len > 0
+    if m.data.len() <= MIRROR_MOST { return }
+    let cut = std.bytes.find_byte(m.data.view_of(), m.data.len() - MIRROR_MOST, m.data.len(), 10) + 1
+    if cut >= m.data.len() { m.data.clear(); m.from = 0; m.next = 0; m.changed = false; return }
+    m.data = m.data.slice(cut, m.data.len())
+    m.from += cut
+}
+
+/// The app's going: what's only held is written down.
+pub fn App.leaving(mut a: App) {
+    if a.hosts_read && a.hosts_listed != a.listings { a.hosts_due = 1; a.keep_hosts() }
+    for i in 0..a.talks.len() { let (host, chat) = (a.talks[i].host.clone(), a.talks[i].chat.clone()); a.mirror_keep(host, chat) }
+    a.outbox_news()
+}
+
+/// Written down, if there's more of it than was.
+fn App.mirror_keep(mut a: App, host: str, chat: str) {
+    if !a.keeps { return }
+    let .Some(i) = a.mirrors.find_index(|m| m.chat == chat && m.host == host) else { return }
+    let name = mirror_name(a, host, chat)
+    if a.mirrors[i].changed && a.mirrors[i].whole() > 0 && name != "" {
+        a.mirrors[i].changed = false
+        a.out.push(Out { kind: .Keep, data: "{\"name\":${quoted(name)},\"text\":${quoted(a.mirrors[i].write())}}" })
+    }
+}

@@ -1,7 +1,0 @@
-{
- "id": "726-files-follow-the-disk",
- "rows": [],
- "feature": "Files follows the disk",
- "check": "Given Files showing a folder of this machine, as a list or as a gallery, when a file in it is added, removed, renamed or written over by anything else, then within about a second Files shows it so, with nothing pressed: the new names, and the changed picture's new thumbnail in its new shape. The old thumbnail stays until the new one is made. When a folder that was shown before is shown again, then what changed in it meanwhile is shown. When the folder is another host's, then it is read again as it is next drawn a minute or more after it was last read, and if the host can't be reached then, what was shown stays. Given a picture in a text whose file is deleted after it was scrolled away before it had appeared, when it is scrolled back to, then its description is shown instead.",
- "gpui": "cargo test -p client-core --lib files::watch; cargo test -p frontend-gpui --lib --features gpui,runtime-shaders side_pages::files; cargo test -p gpui-kit --lib picture_tests; cargo test -p frontend-gpui --bin frontend-gpui --features gpui,runtime-shaders only_the_pictures_lately"
-}

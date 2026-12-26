@@ -1,0 +1,386 @@
+namespace client_tests
+
+fn doc_at() -> client.Item { client.Item { host: "h", id: "b1" } }
+
+/// Its Bot's notebook on screen, its Home read as `text` with `seen` of it accepted, and its pages listed.
+fn book_shown(text: str = "", seen: str = "") -> (client.DocsState, Vec<client.Host>) {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let s = client.DocsState {}
+    let did = s.show(hosts, doc_at())
+    assert did.ask.len() == 2
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "bot_docs", r#"{"entries":[{"path":"Home.md","directory":false},{"path":"Notes.md","directory":false},{"path":"Plans.md","directory":false}],"changes":{"Plans.md":"edited"}}"#), 0.0)
+    let _ = s.replied(hosts, answer(did.ask[1].tag, "memory", "{\"text\":${client.quoted(text)},\"seen\":${client.quoted(seen)},\"mtime\":1790000000123456789}"), 0.0)
+    (move s, move hosts)
+}
+
+fn doc_said(text: str, revision: str, seen: str = "\u{1}", more: str = "") -> str {
+    "{\"text\":${client.quoted(text)},\"seen\":${client.quoted(if seen == "\u{1}" { text } else { seen })},\"revision\":${client.quoted(revision)}${more}}"
+}
+
+fn doc_now(s: client.DocsState) -> client.DocPage {
+    if s.book(doc_at()) is .Some(b) { if b.page() is .Some(p) { return p.to_owned() } }
+    client.DocPage { name: "" }
+}
+/// Typed in the page shown, whose box has what's accepted of it now.
+fn typed_in(mut s: client.DocsState, text: str, now: f64) { let _ = s.typed(doc_at(), shown_doc(s), doc_now(s).tracked.kept, text, now) }
+fn crumbs_now(s: client.DocsState) -> str { if s.book(doc_at()) is .Some(b) { std.text.join(["${c.label}${if c.menu { ">" } else { "" }}" for c in b.crumbs()], " ") } else { "" } }
+fn shown_doc(s: client.DocsState) -> str { if s.book(doc_at()) is .Some(b) { b.shown.clone() } else { "" } }
+fn bar_text(s: client.DocsState, now: f64 = 0.0) -> str { if s.bar(doc_at(), now) is .Some(b) { b.text.clone() } else { "" } }
+fn body_text(did: client.Did, key: str) -> str { if did.ask.len() == 0 { "nothing asked" } else { client.text_at(cursor(did.ask[did.ask.len() - 1].body), key) } }
+
+/// Notes opened and read.
+fn notes_open(mut s: client.DocsState, hosts: Vec<client.Host>, body: str) {
+    let did = s.open(hosts, doc_at(), "Notes")
+    let _ = s.replied(hosts, answer(did.ask[did.ask.len() - 1].tag, "bot_docs", body), 0.0)
+}
+
+test "a change put in after a line goes with it" {
+    let page = client.Tracked.of("one\ntwo\n", "one\nnew\ntwo\n")
+    assert page.proposals[0].adds()
+    page.replace(3, 3, " more")
+    assert page.written() == "one more\nnew\ntwo\n"
+    page.replace(3, 4, "\n")
+    assert page.written() == "one\nmore\nnew\ntwo\n"
+    page.decide(0, true)
+    assert page.kept == "one\nmore\nnew\ntwo\n"
+    let empty = client.Tracked.of("a\n\nend\n", "a\n\nnew\nend\n")
+    let line = client.Tracked.of("a\nb\nend\n", "a\nb\nnew\nend\n")
+    for n in 0..3 { let c = "hey"[n..n + 1].clone(); empty.replace(2 + n, 2 + n, c); line.replace(2 + n, 2 + n, c) }
+    assert empty.written() == "a\nhey\nnew\nend\n"
+    assert line.written() == "a\nheyb\nnew\nend\n"
+    let joined = client.Tracked.of("one\ntwo\n", "one\nnew\ntwo\n")
+    joined.replace(3, 4, "")
+    assert joined.kept == "onetwo\n"
+    assert joined.written().contains("new\n")
+}
+
+test "changes go line for line, and lines put in go with the one before" {
+    let seen = "# A\n\none\ntwo\n"
+    let now = "# A\n\nONE\ntwo\nthree\n"
+    let t = client.Tracked.of(seen, now)
+    assert t.proposals.len() == 2
+    assert t.proposals[0].old == "one\n" && t.proposals[0].new == "ONE\n"
+    assert t.proposals[1].old == "two\n" && t.proposals[1].new == "two\nthree\n"
+    assert t.proposals[1].adds() && t.proposals[1].green() == "three\n"
+    assert t.written() == now
+}
+
+test "changes from nothing and at the top" {
+    assert client.changes_in("", "x\n")[0].new == "x\n"
+    let got = client.changes_in("b\n", "a\nb\n")
+    assert got.len() == 1 && got[0].new == "a\nb\n"
+    assert client.Tracked.of("b\n", "a\nb\n").written() == "a\nb\n"
+}
+
+test "changes are decided one by one while the page is written in" {
+    let t = client.Tracked.of("a\nb\nc\n", "a\nB\nc\nd\n")
+    t.replace(0, 1, "AA")
+    assert t.written() == "AA\nB\nc\nd\n"
+    t.decide(0, false)
+    assert t.written() == "AA\nb\nc\nd\n"
+    t.decide(0, true)
+    assert t.kept == "AA\nb\nc\nd\n"
+    assert t.proposals.len() == 0
+}
+
+test "a line with a change waiting can be written in, and both are still there to choose from" {
+    let t = client.Tracked.of("a\nb\nc\n", "a\nB\nc\n")
+    t.set_kept("a\nbee\nc\n")
+    assert t.written() == "a\nB\nc\n"
+    t.decide(0, false)
+    assert t.kept == "a\nbee\nc\n"
+}
+
+test "what's typed is one edit, of whole letters, and moves the changes after it" {
+    let t = client.Tracked.of("a\nb\n", "a\nB\n")
+    t.set_kept("xa\nb\n")
+    assert t.written() == "xa\nB\n"
+    let e = client.Tracked.of("é\nb\n", "é\nB\n")
+    e.set_kept("è\nb\n")
+    assert e.kept == "è\nb\n" && e.written() == "è\nB\n"
+}
+
+const TEXTS: Vec<str> = ["", "a\n", "a\nb\nc\n", "a\nx\nc\n", "x\na\nb\nc\ny", "c\nb\na\n", "a\na\nb\nb\n", "b\nb", "a\n\nb\n\n"]
+
+test "pieces and changes put back together are both texts, whatever changed" {
+    for old in TEXTS { for new in TEXTS {
+        let o = ""
+        let n = ""
+        let changed = false
+        for p in client.text_pieces(old, new) { match p {
+            .Same(x) => { o.push(x); n.push(x) }
+            .Changed(x, y) => { o.push(x); n.push(y); changed = true }
+        } }
+        assert o == old && n == new && changed == (old != new)
+        let t = client.Tracked.of(old, new)
+        t.decide_all(false)
+        assert t.kept == old
+        // (a last line with no newline gets one as lines go after it)
+        if old.ends_with("\n") || old == "" { assert client.Tracked.of(old, new).written() == new }
+    } }
+}
+
+test "a long page written all over is still matched by its own lines" {
+    let old = ""
+    let new = ""
+    for i in 0..3000 { old.push("line ${i}\n"); new.push(if i % 2 == 0 { "line ${i}\n" } else { "other ${i}\n" }) }
+    let t = client.Tracked.of(old, new)
+    assert t.proposals.len() == 1500
+    assert t.written() == new
+}
+
+test "two people's changes go into one text unless they're to the same lines" {
+    let base = "a\nb\nc\n"
+    assert client.merge_texts(base, "A\nb\nc\n", "a\nb\nC\n") == .Some("A\nb\nC\n")
+    assert client.merge_texts(base, "A\nb\nc\n", "X\nb\nc\n") == .None
+    assert client.merge_texts(base, "A\nb\nc\n", "A\nb\nc\n") == .Some("A\nb\nc\n")
+    assert client.merge_texts(base, "a\nb\nc\nd\n", "a\nb\nc\ne\n") == .None
+    assert client.merge_texts(base, "A\nb\nc\nd\n", "a\nb\nc\nd\n") == .Some("A\nb\nc\nd\n")
+}
+
+test "pages are listed under the ones over them, folders with no file of their own too" {
+    let b = client.Notebook { at: doc_at() }
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    let _ = b.took_list(hosts, false, answer("x", "bot_docs", r#"{"entries":[{"path":"Home.md","directory":false},{"path":"Work.md","directory":false},{"path":"Work/Plans.md","directory":false},{"path":"Ideas/Later/Soon.md","directory":false},{"path":"a.png","directory":false}],"changes":{"Work/Old.md":"removed","Work.md":"edited"}}"#))
+    assert std.text.join(b.pages, " ") == "Home Ideas Ideas:Later Ideas:Later:Soon Work Work:Old Work:Plans"
+    assert std.text.join(b.under("Work"), " ") == "Work:Old Work:Plans"
+    assert std.text.join(b.under(""), " ") == "Home Ideas Work"
+    let rows = b.rows()
+    assert !rows[1].file && rows[1].under && rows[2].depth == 1 && rows[3].name == "Soon"
+    assert rows[4].mark is .Edited && rows[5].mark is .Removed
+    let _ = b.folded.insert("Ideas")
+    assert std.text.join([r.name.clone() for r in b.rows()], " ") == "Home Ideas Work Old Plans"
+}
+
+test "links find their page" {
+    let pages: Vec<str> = ["Home", "Work", "Work:Plans"]
+    assert client.linked_page("Work", "+plans", pages) == "Work:Plans"
+    assert client.linked_page("Work", "memory", pages) == "Home"
+    assert client.linked_page("Home", "work/plans", pages) == "Work:Plans"
+    assert client.linked_page("Home", "New one", pages) == "New one"
+    assert client.md_page("Work:Plans", "../Home.md", pages) == "Home"
+    assert client.md_page("Work:Plans", "../../Home.md", pages) == ""
+    assert client.md_page("Home", "https://x.org/a.md", pages) == ""
+    assert client.md_page("Home", "Work/Plans.md#later", pages) == "Work:Plans"
+    assert client.md_page("Home", "file:///sample/docs/Work.md", pages) == "Work"
+    assert client.md_page("Home", "New%20one.md", pages) == "New one"
+    assert client.md_page("Home", "a.png", pages) == ""
+}
+
+test "Home is read, written in and saved, with what its agent wrote meanwhile" {
+    let (s, hosts) = book_shown("a\nb\nc\n", "a\nb\n")
+    assert bar_text(s) == words.bot_memory.changes_position(1, "1")
+    let turn = doc_now(s).turn
+    typed_in(mut s, "A\nb\n", 10.0)
+    assert doc_now(s).turn == turn
+    assert s.tick(hosts, 10.1).ask.len() == 0
+    assert s.wake() == .Some(10.6)
+    let save = s.tick(hosts, 10.7)
+    assert save.ask.len() == 1
+    assert body_text(save, "text") == "A\nb\nc\n" && body_text(save, "seen") == "A\nb\n"
+    // (its time goes back as it came: a number would lose its end)
+    assert save.ask[0].body.contains("\"base_mtime\":1790000000123456789}")
+    let again = s.replied(hosts, answer(save.ask[0].tag, "error", r#"{"error":"changed","text":"a\nb\nc\nd\n","mtime":1790000000123456999}"#), 11.0)
+    assert again.tell.len() == 0
+    assert body_text(again, "text") == "A\nb\nc\nd\n" && body_text(again, "seen") == "A\nb\n"
+    assert again.ask[0].body.contains("\"base_mtime\":1790000000123456999}")
+    let _ = s.replied(hosts, answer(again.ask[0].tag, "memory", r#"{"text":"A\nb\nc\nd\n","seen":"A\nb\n","mtime":3}"#), 11.1)
+    assert doc_now(s).tracked.kept == "A\nb\n" && doc_now(s).tracked.proposals.len() == 1
+    assert s.wake() == .None && s.kept() == ""
+}
+
+test "a notebook whose host is out of reach says so, and is read once it's back" {
+    let hosts: Vec<client.Host> = [ask_host("[]")]
+    hosts[0].link = .Away
+    let s = client.DocsState {}
+    assert s.show(hosts, doc_at()).ask.len() == 0
+    let (title, under) = doc_now(s).status()
+    assert title != "" && !title.ends_with(".") && under == words.bot_memory.shown_when_back()
+    assert !doc_now(s).can_write()
+    hosts[0].link = .Joined
+    assert s.listed(hosts, "h").ask.len() == 2
+}
+
+test "a page that's there says so as its host goes, and takes no writing till it's back" {
+    let (s, hosts) = book_shown("a\n", "a\n")
+    assert doc_now(s).can_write()
+    s.away("another")
+    assert doc_now(s).can_write()
+    hosts[0].link = .Away
+    s.away("h")
+    assert !doc_now(s).can_write() && doc_now(s).failed && doc_now(s).tracked.kept == "a\n"
+    hosts[0].link = .Joined
+    assert s.listed(hosts, "h").ask.len() > 0
+    // (what's written and not saved is never put out of the way)
+    let (t, _) = book_shown("a\n", "a\n")
+    typed_in(mut t, "a\nb\n", 1.0)
+    t.away("h")
+    assert doc_now(t).can_write()
+}
+
+test "a page read before and not now is shown as it was" {
+    let (s, hosts) = book_shown("a\n", "a\n")
+    let did = s.refresh(hosts, doc_at())
+    let _ = s.replied(hosts, answer(did.ask[1].tag, "lost"), 1.0)
+    assert doc_now(s).status().0 == "" && !doc_now(s).can_write()
+    assert doc_now(s).note().0 == words.bot_memory.last_saved(words.bot_memory.cant_connect())
+    assert doc_now(s).tracked.kept == "a\n"
+}
+
+test "a page is written in while it's saved, and nothing written is lost to what's read" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("a\n", "1"))
+    typed_in(mut s, "a\nb\n", 1.0)
+    let save = s.tick(hosts, 5.0)
+    assert body_text(save, "action") == "review" && body_text(save, "revision") == "1"
+    assert doc_now(s).can_write()
+    typed_in(mut s, "a\nb\nc", 5.1)
+    let _ = s.replied(hosts, answer(save.ask[0].tag, "bot_docs", doc_said("a\nb\n", "2")), 5.2)
+    assert doc_now(s).tracked.kept == "a\nb\nc"
+    typed_in(mut s, "a\nb\nc\n", 5.3)
+    // (somebody else's line, read meanwhile: both)
+    let turn = doc_now(s).turn
+    let read = s.refresh(hosts, doc_at())
+    let _ = s.replied(hosts, answer(read.ask[2].tag, "bot_docs", doc_said("first\na\nb\n", "3")), 5.4)
+    assert doc_now(s).tracked.kept == "first\na\nb\nc\n" && doc_now(s).turn > turn
+    // (a save that's lost leaves it to go as its host is back)
+    let lost = s.tick(hosts, 9.0)
+    assert s.replied(hosts, answer(lost.ask[0].tag, "lost"), 9.1).tell.len() == 1
+    assert s.tick(hosts, 20.0).ask.len() == 0 && s.kept() != ""
+    let back = s.listed(hosts, "h")
+    let _ = s.replied(hosts, answer(back.ask[0].tag, "bot_docs", doc_said("first\na\nb\n", "3")), 21.0)
+    assert body_text(s.tick(hosts, 21.0), "text") == "first\na\nb\nc\n"
+}
+
+test "another page picked while one's saved: its last keys are there, and saved too" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("a\n", "1"))
+    typed_in(mut s, "ab\n", 1.0)
+    let save = s.tick(hosts, 2.0)
+    typed_in(mut s, "abc\n", 2.1)
+    let _ = s.open(hosts, doc_at(), "Plans")
+    assert shown_doc(s) == "Plans"
+    let _ = s.replied(hosts, answer(save.ask[0].tag, "bot_docs", doc_said("ab\n", "2")), 3.0)
+    let last = s.tick(hosts, 3.0)
+    assert body_text(last, "text") == "abc\n" && body_text(last, "revision") == "2" && body_text(last, "path") == "Notes.md"
+    let _ = s.open(hosts, doc_at(), "Notes")
+    assert doc_now(s).tracked.kept == "abc\n"
+}
+
+test "the same line written by both: theirs waits beside mine" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("a\n", "1"))
+    typed_in(mut s, "mine\n", 1.0)
+    let save = s.tick(hosts, 2.0)
+    let read = s.replied(hosts, answer(save.ask[0].tag, "error", "{\"error\":${client.quoted(words.host_errors.doc_changed())}}"), 2.1)
+    assert body_text(read, "action") == "read" && read.tell.len() == 0
+    let did = s.replied(hosts, answer(read.ask[0].tag, "bot_docs", doc_said("theirs\n", "2")), 2.2)
+    assert did.tell.len() == 1 && did.tell[0] == words.bot_memory.conflict()
+    assert doc_now(s).tracked.kept == "mine\n" && doc_now(s).tracked.proposals[0].new == "theirs\n"
+}
+
+test "a page nothing's written in yet is empty, and one refused for another reason says it" {
+    let (s, hosts) = book_shown()
+    let did = s.open(hosts, doc_at(), "New one")
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "error", r#"{"error":"No such file or directory"}"#), 0.0)
+    assert doc_now(s).can_write() && doc_now(s).tracked.kept == ""
+    typed_in(mut s, "x\n", 1.0)
+    assert body_text(s.tick(hosts, 2.0), "action") == "write"
+    let other = s.open(hosts, doc_at(), "Plans")
+    let _ = s.replied(hosts, answer(other.ask[0].tag, "error", r#"{"error":"Not allowed"}"#), 0.0)
+    assert doc_now(s).status().0.contains("Not allowed") && !doc_now(s).can_write()
+}
+
+test "accept and reject: a tap decides one, held they decide all, let go outside none" {
+    let (s, hosts) = book_shown("A\nb\nC\nd\nE\n", "a\nb\nc\nd\ne\n")
+    assert bar_text(s) == words.bot_memory.changes_position(3, "1")
+    let _ = s.step(hosts, doc_at(), 1)
+    s.press(doc_at(), true, 1.0)
+    let _ = s.let_go(hosts, true, 1.2)
+    assert doc_now(s).tracked.kept == "a\nb\nC\nd\ne\n" && bar_text(s) == words.bot_memory.changes_position(2, "2")
+    s.press(doc_at(), false, 2.0)
+    assert s.bar(doc_at(), 2.0 + client.HOLD_S / 2.0) is .Some(_) && bar_text(s, 2.4) == words.bot_memory.reject_holding(2)
+    // (its buttons go by what it says at rest, or its longer words move them as one's held)
+    let held = s.bar(doc_at(), 2.4) ?? client.ReviewBar { text: "", rest: "", changes: 0, on: false, can_step: false }
+    assert held.rest == words.bot_memory.changes_position(2, "2") && held.text != held.rest
+    let _ = s.let_go(hosts, false, 2.5)
+    assert doc_now(s).tracked.proposals.len() == 2
+    s.press(doc_at(), true, 3.0)
+    let _ = s.tick(hosts, 4.0)
+    assert doc_now(s).tracked.kept == "A\nb\nC\nd\nE\n" && s.bar(doc_at(), 4.0) is .None
+    assert s.let_go(hosts, true, 4.1).ask.len() == 0
+    assert body_text(s.tick(hosts, 5.0), "seen") == "A\nb\nC\nd\nE\n"
+}
+
+test "past a page's last change is the next page's" {
+    let (s, hosts) = book_shown("A\nb\nC\n", "a\nb\nc\n")
+    assert s.step(hosts, doc_at(), 1).ask.len() == 0
+    assert bar_text(s) == words.bot_memory.changes_position(2, "2")
+    let did = s.step(hosts, doc_at(), 1)
+    assert shown_doc(s) == "Plans"
+    let _ = s.replied(hosts, answer(did.ask[0].tag, "bot_docs", doc_said("X\ny\nZ\n", "1", "x\ny\nz\n")), 0.0)
+    assert bar_text(s) == words.bot_memory.changes_position(2, "1")
+    let _ = s.step(hosts, doc_at(), -1)
+    assert shown_doc(s) == "Home" && bar_text(s) == words.bot_memory.changes_position(2, "2")
+}
+
+test "a page added, taken out or moved is decided whole" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("x\n", "1", "", ",\"change\":\"moved\",\"from\":\"Old.md\""))
+    assert bar_text(s) == words.bot_memory.doc_moved_from("Old.md") && !doc_now(s).can_write()
+    let did = s.decide(hosts, doc_at(), false, false, 1.0)
+    assert body_text(did, "action") == "review" && did.ask[0].body.contains("\"decision\":false")
+    let after = s.replied(hosts, answer(did.ask[0].tag, "bot_docs", doc_said("", "2")), 1.1)
+    assert bar_text(s) == "" && body_text(after, "action") == "list"
+    assert crumbs_now(s) == "${words.bot_memory.docs()}> Notes"
+}
+
+test "what's not saved is kept over a restart, and put together with what's there" {
+    let (s, hosts) = book_shown()
+    notes_open(mut s, hosts, doc_said("a\nb\n", "1"))
+    typed_in(mut s, "a\nmine\n", 1.0)
+    let kept = s.kept()
+    let t = client.DocsState {}
+    t.restore(kept)
+    assert t.kept() == kept
+    assert t.flush(hosts).ask.len() == 0
+    let did = t.listed(hosts, "h")
+    let _ = t.replied(hosts, answer(did.ask[0].tag, "bot_docs", doc_said("a\nb\nc\n", "7")), 2.0)
+    let save = t.tick(hosts, 2.0)
+    assert body_text(save, "revision") == "7" && body_text(save, "text") == "a\nmine\nc\n"
+}
+
+test "whose notebook a chat has" {
+    let hosts: Vec<client.Host> = [ask_host("[]"), ask_host("[]")]
+    hosts[1].key = "k2"
+    hosts[1].id = "h2"
+    let chat = client.Item { host: "h", id: "s1" }
+    assert client.memory_of(hosts, chat, wire.Session {}) is .None
+    let c = wire.Session.read(cursor(r#"{"id":"s1","bot_of":{"id":"b1","name":"Juniper"}}"#))
+    assert client.memory_of(hosts, chat, c) == .Some(doc_at())
+    let far = wire.Session.read(cursor(r#"{"id":"s1","bot_of":{"id":"b1","name":"Juniper","host":"h2"}}"#))
+    assert client.memory_of(hosts, chat, far) == .Some(client.Item { host: "k2", id: "b1" })
+    let gone = wire.Session.read(cursor(r#"{"id":"s1","bot_of":{"id":"b1","name":"Juniper","host":"h9"}}"#))
+    assert client.memory_of(hosts, chat, gone) is .None
+}
+
+test "the Shared notebook is this machine's if it has pages, else the first host's that has" {
+    let hosts: Vec<client.Host> = [ask_host("[]"), ask_host("[]")]
+    hosts[1].key = client.HERE.clone()
+    let s = client.DocsState {}
+    let did = s.find_shared(hosts, 0.0)
+    assert did.ask.len() == 2 && s.shared_book(hosts, 0.1) is .None
+    let far = answer(did.ask[0].tag, "bot_docs", r#"{"entries":[{"path":"Home.md","directory":false},{"path":"Plans.md","directory":false}]}"#)
+    let _ = s.replied(hosts, far, 0.0)
+    let own = answer(did.ask[1].tag, "bot_docs", r#"{"entries":[{"path":"Home.md","directory":false}]}"#)
+    own.host = client.HERE.clone()
+    let home = s.replied(hosts, own, 0.0)
+    assert home.ask.len() == 1 && home.ask[0].host == client.HERE && s.shared_book(hosts, 0.1) is .None
+    let blank = answer(home.ask[0].tag, "bot_docs", r#"{"text":" \n"}"#)
+    blank.host = client.HERE.clone()
+    let _ = s.replied(hosts, blank, 0.0)
+    assert s.shared_book(hosts, 0.1) == .Some(client.Item { host: "h", id: client.SHARED_BOOK.clone() })
+    let none = client.DocsState {}
+    let _ = none.find_shared(hosts, 0.0)
+    assert none.shared_book(hosts, 9.0) == .Some(client.Item { host: client.HERE.clone(), id: client.SHARED_BOOK.clone() })
+}

@@ -1,0 +1,463 @@
+/// A Bot's docs: a folder of UTF-8 pages under its own folder (docs/), its memory their Home (docs/Home.md), kept in the
+/// folder's git history, and what its person's accepted of each (docs.seen.json; memory.seen.md for Home), its changes
+/// shown against them. The Shared notebook's laid out and answered the same way. Files and git: all of it in jobs, one at
+/// a time.
+namespace daemon.bots
+
+const HOME_PAGE: str = "Home.md"
+const OLD_MEMORY: str = "memory.md"
+const DOC_MOST: u64 = 1048576
+
+bundle Files = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native }
+bundle Gits = { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native, std.sys.Process, std.sys.Env, std.sys.Clock }
+
+fn wrong(text: str) -> daemon.Said { daemon.Said { text: text.clone() } }
+
+fn save_page(path: str, text: str, mode: u32) needs { Files } fails { daemon.Said } {
+    try { let _ = daemon.write_whole(path, text, mode, true)? } catch { e => fail wrong(daemon.os_text(e, path)) }
+}
+
+/// A file's text; none if it isn't there.
+pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => { if e.kind is .NotFound { return .None }; fail wrong(daemon.os_text(e, path)) } }
+    try { .Some(std.text.from_utf8_slice(bytes.view_of())?) } catch { std.Malformed { at } => fail wrong("invalid utf-8 sequence of 1 bytes from index ${at}") }
+}
+
+fn stat_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try { .Some(std.sys.Fs.stat(path)?) } catch { _ => .None } }
+fn there(path: str) -> bool needs { std.sys.Fs } { stat_at(path) is .Some(_) }
+fn is_link(path: str) -> bool needs { std.sys.Fs } { if stat_at(path) is .Some(s) { s.kind is .Symlink } else { false } }
+
+/// A page's path in docs, or why it can't be one: no name, `.` or `..` in it, a backslash, out of docs, a link.
+pub fn doc_path(docs: str, name: str) -> str needs { std.sys.Fs } fails { daemon.Said } {
+    if name == "" || name.contains("\\") { fail wrong("invalid Bot doc path") }
+    for part in std.text.split(name, "/") { if part == "" || part == "." || part == ".." { fail wrong("invalid Bot doc path") } }
+    let path = "${docs}/${name}"
+    if !daemon.under(daemon.real(path), daemon.real(docs)) { fail wrong("Bot doc path leaves docs") }
+    if is_link(path) { fail wrong("Bot doc cannot be a link") }
+    path
+}
+
+fn save_doc(path: str, text: Option<str>) needs { Files } fails { daemon.Said } {
+    let t = text ?? ""
+    if text is .None || t.len > DOC_MOST { fail wrong("Bot doc text must be at most 1 MiB") }
+    save_page(path, t, 0o600)?
+}
+
+/// A memory where it was folded into Home and taken away; whether it was.
+fn fold_memory(old: str, home: str, snapshot: str) -> bool needs { Files } fails { daemon.Said } {
+    if !(if stat_at(old) is .Some(s) { s.kind is .File } else { false }) || is_link(home) { return false }
+    let text = text_in(old)? ?? ""
+    let kept = text_in(home)? ?? ""
+    let t = daemon.trimmed(text).to_owned()
+    let k = daemon.trimmed(kept).to_owned()
+    if k != "" && t != "" && k != t {
+        let end = text.len
+        while end > 0 && text.byte(end - 1) == 10 { end -= 1 }
+        save_page(home, "${text[0..end]}\n\n${kept}", 0o600)?
+    } else if k == "" { save_page(home, text, 0o600)? }
+    try { std.sys.Fs.remove(old)? } catch { e => fail wrong(daemon.os_text(e, old)) }
+    if !is_link(snapshot) {
+        if read_seen(snapshot) is .Some(was) {
+            let seen = was
+            if seen.contains(HOME_PAGE) || seen.contains(OLD_MEMORY) { let _ = seen.remove(HOME_PAGE); let _ = seen.remove(OLD_MEMORY); save_seen(snapshot, seen)? }
+        }
+    }
+    true
+}
+
+/// The pages as they were last accepted (docs.seen.json): each one's text, by its path. None if it isn't there, or isn't that.
+fn read_seen(snapshot: str) -> Option<std.BTreeMap<str, str>> needs { std.sys.Fs, daemon.Native } {
+    let text = (try { text_in(snapshot)? } catch { _ => .None }) ?? ""
+    if !daemon.is_json(text) || !daemon.is_object(daemon.cursor(text)) { return .None }
+    let out = std.BTreeMap.new<str, str>()
+    let it = daemon.cursor(text)
+    // (one that isn't text said as JSON says it, as an older Baude's file may have it)
+    while daemon.next_field(mut it) is .Some(x) { out.insert(daemon.key_of(x), said_value(daemon.raw_of(x.value))) }
+    .Some(out)
+}
+
+fn save_seen(snapshot: str, seen: std.BTreeMap<str, str>) needs { Files } fails { daemon.Said } {
+    let f = daemon.Fields.new()
+    for (k, v) in seen.entries_cloned() { f.text(k, v) }
+    save_page(snapshot, f.finish(), 0o600)?
+}
+
+/// A Bot's docs folder, made if it isn't there, a memory left where it was folded into Home. `folded`: it was, so its
+/// history's to be kept.
+pub fn docs_folder(folder: str) -> str needs { Gits } fails { daemon.Said } {
+    let docs = "${folder}/docs"
+    if is_link(docs) { fail wrong("Bot docs cannot be a link") }
+    try { daemon.make_private_dir(docs)? } catch { e => fail wrong(daemon.os_text(e, docs)) }
+    let home = "${docs}/${HOME_PAGE}"
+    let snapshot = "${folder}/docs.seen.json"
+    let a = fold_memory("${docs}/${OLD_MEMORY}", home, snapshot)?
+    let b = fold_memory("${folder}/${OLD_MEMORY}", home, snapshot)?
+    if !there(home) { try { let _ = daemon.write_whole(home, "", 0, false)? } catch { _ => {} } }
+    if a || b { let _ = keep_version(folder, "")? }
+    docs
+}
+
+// ---- its history
+
+/// What a folder's docs are now, cheaply: each file's and folder's path, size and time. "" if they can't be walked.
+pub fn stamp_of(root: str) -> str needs { std.sys.Fs } {
+    if !daemon.is_dir(root) { return "" }
+    let h = std.crypto.Sha256.new()
+    stamp_in(root, mut h)
+    daemon.hex(h.finish())
+}
+
+fn stamp_in(root: str, mut h: std.crypto.Sha256) needs { std.sys.Fs } {
+    if stat_at(root) is .Some(s) { h.update("${root}\0\0${s.len}\0${s.modified.ns}\0") }
+    let (dirs, files) = entries_of(root)
+    for f in files { let p = "${root}/${f}"; if stat_at(p) is .Some(s) { h.update("${p}\0${s.len}\0${s.modified.ns}\0") } }
+    for d in dirs { stamp_in("${root}/${d}", mut h) }
+}
+
+/// A folder's folders and files, each in order (a link is neither's folder: it's never followed).
+fn entries_of(root: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
+    let dirs: Vec<str> = []
+    let files: Vec<str> = []
+    for e in try { std.sys.Fs.list(root)? } catch { _ => Vec.new<std.sys.DirEntry>() } {
+        if e.kind is .Dir { dirs.push(e.name.clone()) } else { files.push(e.name.clone()) }
+    }
+    dirs.sort()
+    files.sort()
+    (dirs, files)
+}
+
+/// Docs kept in the Bot folder's git history. Git's run only when they aren't as they were when last kept (`was`, a stamp);
+/// the stamp they're kept at.
+pub fn keep_version(folder: str, was: str) -> str needs { Gits } fails { daemon.Said } {
+    let docs = "${folder}/docs"
+    let has = daemon.is_dir("${folder}/.git")
+    let stamp = if has { stamp_of(docs) } else { "" }
+    if stamp != "" && stamp == was { return stamp }
+    if !has { let _ = git_in(folder, ["init", "-q"], 0)?; stamp = stamp_of(docs) }
+    let _ = git_in(folder, ["add", "-A", "--", "docs"], 0)?
+    if git_in(folder, ["diff", "--cached", "--quiet", "--", "docs"], 1)? == 1 {
+        let _ = git_in(folder, ["-c", "user.name=Baude", "-c", "user.email=baude@localhost", "commit", "-q", "-m", "Update Bot docs", "--only", "--", "docs"], 0)?
+    }
+    stamp
+}
+
+/// Git run in a folder: its exit code, `most` at most, else what it said.
+fn git_in(folder: str, args: Vec<str>, most: i64) -> i64 needs { Gits } fails { daemon.Said } {
+    let argv: Vec<str> = ["git", "-C", folder.clone()]
+    for a in args { argv.push(a.clone()) }
+    let ran = try { daemon.run(daemon.Run { argv, seconds: 60 })? } catch { e => fail wrong(daemon.os_text(e, "git")) }
+    if ran.code < 0 || ran.code > most { fail wrong(ran.said()) }
+    ran.code
+}
+
+// ---- its pages
+
+pub struct Page { pub path: str, pub folder: bool }
+
+/// The pages under docs: each folder's folders, then its files, then what's in each folder. Links left out.
+pub fn pages_in(docs: str) -> Vec<Page> needs { std.sys.Fs } {
+    let out: Vec<Page> = []
+    pages_under(docs, "", mut out)
+    out
+}
+
+fn pages_under(docs: str, at: str, mut out: Vec<Page>) needs { std.sys.Fs } {
+    let (dirs, files) = entries_of(if at == "" { docs.clone() } else { "${docs}/${at}" })
+    let under = if at == "" { "" } else { "${at}/" }
+    for d in dirs { out.push(Page { path: "${under}${d}", folder: true }) }
+    for f in files { let p = "${under}${f}"; if !is_link("${docs}/${p}") { out.push(Page { path: p, folder: false }) } }
+    for d in dirs { pages_under(docs, "${under}${d}", mut out) }
+}
+
+/// What's been changed since its person last looked: the pages now, as accepted, and which are one moved.
+pub struct Review {
+    pub docs: str = ""
+    pub snapshot: str = ""
+    pub current: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    /// Too big, or not text: neither shown nor changed.
+    pub skipped: Vec<str> = []
+    pub seen: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>()
+    /// Each moved page's old path.
+    pub moves: Vec<(str, str)> = []
+}
+
+/// Pages gone and pages new with the same text, one of each: moved.
+pub fn moved(current: std.BTreeMap<str, str>, seen: std.BTreeMap<str, str>, skipped: Vec<str>) -> Vec<(str, str)> {
+    let gone: Vec<(str, str)> = []
+    let made: Vec<(str, str)> = []
+    for (k, v) in seen.entries_cloned() { if !current.contains(k) && !skipped.contains(k) { gone.push((k.clone(), v.clone())) } }
+    for (k, v) in current.entries_cloned() { if !seen.contains(k) { made.push((k.clone(), v.clone())) } }
+    let out: Vec<(str, str)> = []
+    for m in made {
+        if made.count(|x| x.1 == m.1) != 1 || gone.count(|x| x.1 == m.1) != 1 { continue }
+        if gone.find_index(|x| x.1 == m.1) is .Some(i) { out.push((m.0.clone(), gone[i].0.clone())) }
+    }
+    out
+}
+
+pub fn Review.source_of(r: Review, name: str) -> Option<str> { if r.moves.find_index(|m| m.0 == name) is .Some(i) { .Some(r.moves[i].1.clone()) } else { .None } }
+pub fn Review.was_moved(r: Review, name: str) -> bool { r.moves.any(|m| m.1 == name) }
+
+pub fn Review.open(docs: str) -> Review needs { Files } fails { daemon.Said } {
+    let r = Review { docs: docs.clone(), snapshot: "${daemon.parent(docs)}/docs.seen.json" }
+    for p in pages_in(docs) {
+        if p.folder || p.path == HOME_PAGE || p.path == OLD_MEMORY || !p.path.ends_with(".md") { continue }
+        let at = "${docs}/${p.path}"
+        let .Some(s) = stat_at(at) else { continue }
+        if s.len > DOC_MOST { r.skipped.push(p.path.clone()); continue }
+        let bytes = try { std.sys.Fs.read(at)? } catch { _ => continue }
+        try { r.current.insert(p.path.clone(), std.text.from_utf8_slice(bytes.view_of())?) } catch { _ => r.skipped.push(p.path.clone()) }
+    }
+    if is_link(r.snapshot) { fail wrong("Bot docs snapshot cannot be a link") }
+    if there(r.snapshot) { if read_seen(r.snapshot) is .Some(s) { r.seen = s } }
+    else { r.seen = r.current.clone(); save_seen(r.snapshot, r.seen)? }
+    r.moves = moved(r.current, r.seen, r.skipped)
+    r
+}
+
+/// Each page changed, and how, as the wire has them (JSON).
+pub fn Review.changes(r: Review) -> str needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+    let out = std.BTreeMap.new<str, str>()
+    for (k, v) in r.current.entries_cloned() {
+        if r.was_moved(k) || r.skipped.contains(k) { continue }
+        if r.source_of(k) is .Some(_) { out.insert(k.clone(), "moved") }
+        else if r.seen.get_cloned(k) is .Some(was) { if was != v { out.insert(k.clone(), "edited") } }
+        else { out.insert(k.clone(), "added") }
+    }
+    for (k, _) in r.seen.entries_cloned() { if !r.current.contains(k) && !r.was_moved(k) && !r.skipped.contains(k) { out.insert(k.clone(), "removed") } }
+    let memory = text_in("${r.docs}/${HOME_PAGE}")?
+    let seen = text_in("${daemon.parent(r.docs)}/memory.seen.md")?
+    if seen is .Some(_) && memory != seen { out.insert(HOME_PAGE.clone(), "edited") }
+    let f = daemon.Fields.new()
+    for (k, v) in out.entries_cloned() { f.text(k, v) }
+    f.finish()
+}
+
+/// A page and its change. `change`: "" for none; `revision` "" for one that's skipped.
+pub struct Changed { pub name: str = "", pub text: Option<str> = .None, pub seen: Option<str> = .None, pub change: str = "", pub source: Option<str> = .None, pub revision: str = "" }
+
+pub fn Review.read(r: Review, name: str, path: str) -> Changed needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+    let text = text_in(path)?
+    if r.skipped.contains(name) { return Changed { name: name.clone(), text } }
+    let source = r.source_of(name)
+    let seen = r.seen.get_cloned(source ?? name)
+    let change = if source is .Some(_) { "moved" } else if text is .None && seen is .Some(_) { "removed" } else if text is .Some(_) && seen is .None { "added" } else if text != seen { "edited" } else { "" }
+    let said = "[${daemon.quoted(name)},${daemon.quoted_or_null(text)},${daemon.quoted_or_null(seen)},${daemon.quoted_or_null(source)},${r.was_moved(name)}]"
+    Changed { name: name.clone(), text, seen, change, source, revision: daemon.hex(std.crypto.sha256(said)) }
+}
+
+/// The reply that shows it, but for its session.
+fn Changed.fields(c: Changed) -> daemon.Fields {
+    let f = daemon.Fields.op("bot_docs")
+    f.text("path", c.name)
+    f.text("text", c.text ?? "")
+    if c.revision != "" {
+        f.text("seen", c.seen ?? "")
+        f.raw("change", null_or(c.change))
+        f.opt_text("from", c.source)
+        f.text("revision", c.revision)
+    }
+    f
+}
+
+/// What a bot_docs asks.
+pub struct DocsAsk {
+    pub session: str = ""
+    pub action: str = ""
+    pub path: str = ""
+    pub text: Option<str> = .None
+    pub was: Option<str> = .None
+    pub review: bool = false
+    pub seen: Option<str> = .None
+    pub revision: str = ""
+    pub decision: Option<bool> = .None
+}
+
+pub fn DocsAsk.read(c: std.json.Cursor) -> DocsAsk {
+    DocsAsk {
+        session: daemon.text_at(c, "session"), action: daemon.text_at(c, "action"), path: daemon.text_at(c, "path"), text: daemon.opt_text(c, "text"), was: daemon.opt_text(c, "was"),
+        review: daemon.flag_at(c, "review"), seen: daemon.opt_text(c, "seen"), revision: daemon.text_at(c, "revision"), decision: daemon.opt_flag(c, "decision"),
+    }
+}
+
+/// A change taken or turned down; the page as it is then. Only the change it was shown as: anything since refuses it.
+fn Review.decide(move was: Review, asked: DocsAsk, path: str) -> Changed needs { Files } fails { daemon.Said } {
+    let r = was
+    let name = asked.path.clone()
+    let before = r.read(name, path)?
+    let changed = wrong(words.host_errors.doc_changed())
+    if asked.revision == "" || asked.revision != before.revision || r.was_moved(name) { fail changed }
+    if before.change == "" || before.change == "edited" {
+        let seen = (asked.seen ?? "").clone()
+        if asked.seen is .None || seen.len > DOC_MOST { fail wrong("Bot doc text must be at most 1 MiB") }
+        if asked.text != .Some(before.text ?? "") || !daemon.is_file(path) { save_doc(path, asked.text)? }
+        r.seen.insert(name.clone(), seen)
+    } else {
+        let .Some(yes) = asked.decision else { fail changed }
+        if before.change == "added" {
+            if yes { r.seen.insert(name.clone(), before.text ?? "") }
+            else { try { std.sys.Fs.remove(path)? } catch { e => fail wrong(daemon.os_text(e, path)) } }
+        } else if before.change == "removed" {
+            if yes { let _ = r.seen.remove(name) } else { save_doc(path, .Some(before.seen ?? ""))? }
+        } else {
+            let source = before.source ?? ""
+            if yes { if r.seen.remove(source) is .Some(t) { r.seen.insert(name.clone(), t) } }
+            else {
+                let old = doc_path(r.docs, source)?
+                if there(old) { fail changed }
+                try { std.sys.Fs.make_dir_all(daemon.parent(old))?; std.sys.Fs.rename(path, old)? } catch { e => fail wrong(daemon.os_text(e, path)) }
+            }
+        }
+    }
+    save_seen(r.snapshot, r.seen)?
+    Review.open(r.docs)?.read(name, path)?
+}
+
+/// A Bot's docs folder as a job has it: where, and the stamp its history was last kept at (its answer gives the new one).
+pub struct Shelf { pub folder: str, pub stamp: str = "" }
+
+fn Shelf.version(mut s: Shelf) needs { Gits } fails { daemon.Said } { s.stamp = keep_version(s.folder, s.stamp)? }
+
+/// bot_docs: the tree listed, or a page read, written or reviewed. The reply's line.
+pub fn bot_docs(mut s: Shelf, asked: DocsAsk) -> str needs { Gits } fails { daemon.Said } {
+    let docs = docs_folder(s.folder)?
+    if asked.action == "list" {
+        s.version()?
+        let f = daemon.Fields.op("bot_docs")
+        f.text("session", asked.session)
+        f.raw("entries", listed(["{\"path\":${daemon.quoted(p.path)},\"directory\":${p.folder}}" for p in pages_in(docs)]))
+        if asked.review { f.raw("changes", Review.open(docs)?.changes()?) }
+        return f.finish()
+    }
+    let path = doc_path(docs, asked.path)?
+    let page = Changed { name: asked.path.clone() }
+    let own = asked.path.ends_with(".md") && asked.path != HOME_PAGE
+    if asked.action == "review" {
+        if !own { fail wrong("invalid Bot doc path") }
+        page = Review.open(docs)?.decide(asked, path)?
+        s.version()?
+    } else if own && asked.action == "read" && asked.review {
+        s.version()?
+        page = Review.open(docs)?.read(asked.path, path)?
+    } else {
+        if asked.action == "write" { save_doc(path, merged(path, asked)?)? }
+        s.version()?
+        page.text = text_in(path)?
+        if page.text is .None { fail wrong(daemon.os_text(std.sys.io_of(std.os.ENOENT, ""), path)) }
+    }
+    let f = page.fields()
+    f.text("session", asked.session)
+    f.finish()
+}
+
+/// What a write makes of a page: its text, or, where it says what it was written from, that put together with what's come since.
+fn merged(path: str, asked: DocsAsk) -> Option<str> needs { std.sys.Fs, daemon.Native } fails { daemon.Said } {
+    let .Some(base) = asked.was else { return asked.text.clone() }
+    let .Some(edit) = asked.text else { return .None }
+    let now = text_in(path)?
+    let conflict = wrong(words.host_errors.doc_changed())
+    if now is .None && base != "" { fail conflict }
+    let .Some(out) = client.clean_merge(base, now ?? "", edit) else { fail conflict }
+    if text_in(path)? != now { fail conflict }
+    .Some(out)
+}
+
+// ---- its memory
+
+/// What a memory op asks. `base`: the mtime it was written against as it was said, "" for none.
+pub struct MemoryAsk { pub session: str = "", pub text: Option<str> = .None, pub seen: Option<str> = .None, pub base: str = "" }
+
+pub fn MemoryAsk.read(c: std.json.Cursor) -> MemoryAsk {
+    MemoryAsk { session: daemon.text_at(c, "session"), text: daemon.opt_text(c, "text"), seen: daemon.opt_text(c, "seen"), base: if daemon.opt_num(c, "base_mtime") is .Some(_) { daemon.raw_at(c, "base_mtime") } else { "" } }
+}
+
+fn mtime_of(path: str) -> str needs { std.sys.Fs } { try { "${daemon.stat_of(path)?.modified.ns}" } catch { _ => "null" } }
+
+/// The same time, however a client's numbers wrote it.
+fn same_time(a: str, b: str) -> bool {
+    if a == b { return true }
+    let x = daemon.as_num(daemon.cursor(a))
+    x is .Some(_) && x == daemon.as_num(daemon.cursor(b))
+}
+
+/// memory: read, or written (and what's accepted with it); with a base, only if Home's still that: else it's an error with
+/// the memory as the Bot left it. The reply's line.
+pub fn memory(mut s: Shelf, asked: MemoryAsk) -> str needs { Gits } fails { daemon.Said } {
+    let path = "${docs_folder(s.folder)?}/${HOME_PAGE}"
+    let seen_path = "${s.folder}/memory.seen.md"
+    let refused = false
+    if asked.text is .Some(text) {
+        refused = asked.base != "" && !same_time(asked.base, mtime_of(path))
+        if !refused {
+            save_page(path, text, 0)?
+            if asked.seen is .Some(seen) { save_page(seen_path, seen, 0)? }
+        }
+    }
+    if !refused { s.version()? }
+    let text = text_in(path)? ?? ""
+    let seen = text_in(seen_path)?
+    if seen is .None { if daemon.is_dir(s.folder) { save_page(seen_path, text, 0)? } }
+    let f = daemon.Fields.op(if refused { "error" } else { "memory" })
+    if refused { f.text("error", words.host_errors.memory_changed()) }
+    f.text("session", asked.session)
+    f.text("text", text)
+    f.text("seen", seen ?? text)
+    f.raw("mtime", mtime_of(path))
+    f.text("path", path)
+    f.finish()
+}
+
+// ---- its bookmarks
+
+/// What a bookmark_add asks, as the bookmark it makes; none if there's nothing to keep.
+pub fn bookmark_asked(c: std.json.Cursor, at: str) -> Option<Bookmark> {
+    let label = daemon.text_at(c, "source_label")
+    let link = daemon.opt_text(c, "source_link")
+    if link is .Some(l) { if daemon.trimmed(l).len == 0 { link = .None } }
+    let source: Option<Source> = if daemon.trimmed(label).len > 0 || link is .Some(_) { .Some(Source { label, link }) } else { .None }
+    let b = Bookmark.new(daemon.text_at(c, "quote"), daemon.text_at(c, "note"), source, at)
+    let title = std.text.join(daemon.words_of(daemon.text_at(c, "title")), " ")
+    if title != "" { b.title = title }
+    if b.is_empty() { .None } else { .Some(b) }
+}
+
+fn bookmarks_line(session: str, text: str) -> str {
+    let rows: Vec<str> = []
+    for b in bookmarks_of(text) {
+        let f = daemon.Fields.new()
+        f.text("title", b.title)
+        f.text("quote", b.quote)
+        f.text("note", b.note)
+        if b.source is .Some(s) { f.text("source_label", s.label); if s.link is .Some(l) { f.text("source_link", l) } }
+        f.text("at", b.at)
+        rows.push(f.finish())
+    }
+    let f = daemon.Fields.op("bookmarks_reply")
+    f.text("session", session)
+    f.text("path", BOOKMARKS_DOC)
+    f.raw("bookmarks", listed(rows))
+    f.text("text", text)
+    f.finish()
+}
+
+/// bookmarks: as the page says them now.
+pub fn bookmarks_now(s: Shelf, session: str) -> str needs { Gits } fails { daemon.Said } {
+    bookmarks_line(session, text_in(doc_path(docs_folder(s.folder)?, BOOKMARKS_DOC)?)? ?? "")
+}
+
+/// bookmark_add: put first on the page and kept in the docs' history. The person's own, so it isn't put to them as a change of
+/// the Bot's: what they'd accepted of the page has it too, unless the Bot made the page and they've accepted none of it.
+pub fn add_bookmark(mut s: Shelf, session: str, b: Bookmark) -> str needs { Gits } fails { daemon.Said } {
+    let docs = docs_folder(s.folder)?
+    let path = doc_path(docs, BOOKMARKS_DOC)?
+    let was = text_in(path)?
+    let _ = Review.open(docs)?
+    save_doc(path, .Some(with_bookmark(was ?? "", b)))?
+    s.version()?
+    let r = Review.open(docs)?
+    if was is .None || r.seen.contains(BOOKMARKS_DOC) {
+        r.seen.insert(BOOKMARKS_DOC.clone(), with_bookmark(r.seen.get_cloned(BOOKMARKS_DOC) ?? "", b))
+        save_seen(r.snapshot, r.seen)?
+    }
+    bookmarks_line(session, text_in(path)? ?? "")
+}

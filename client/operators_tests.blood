@@ -1,0 +1,215 @@
+namespace client_tests
+
+const ADA: str = "aaaaaaaa-aaaa-8aaa-8aaa-aaaaaaaaaaaa"
+const SAM: str = "bbbbbbbb-bbbb-8bbb-8bbb-bbbbbbbbbbbb"
+const MINA: str = "cccccccc-cccc-8ccc-8ccc-cccccccccccc"
+const ADAS: str = "44444444-4444-4444-8444-444444444444"
+const SAMS: str = "55555555-5555-4555-8555-555555555555"
+
+/// Ada's computer, which knows Sam and Mina, with a chat of hers and one of Sam's she may only read.
+fn together() -> client.App {
+    let a = client.App.new(7, false)
+    a.tick(1000000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"operator\":\"${ADA}\",\"mesh\":{\"operators\":[{\"id\":\"${ADA}\",\"name\":\"Ada\"},{\"id\":\"${SAM}\",\"name\":\"Sam\",\"color\":\"#B0552F\"},{\"id\":\"${MINA}\",\"name\":\"Mina\"}]}}}")
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"${ADAS}\",\"title\":\"One\",\"state\":\"idle\",\"operator\":\"${ADA}\"},{\"id\":\"${SAMS}\",\"title\":\"Two\",\"state\":\"idle\",\"operator\":\"${SAM}\",\"can\":\"read\"}]}")
+    a
+}
+
+fn somebody(operator: str, chat: str, since: u64, typing: bool = false, more: str = "") -> str {
+    "{\"operator\":${client.quoted(operator)},\"member\":\"${ATTIC}\",\"session\":\"${chat}\",\"since\":${since},\"typing\":${typing}${more}}"
+}
+
+fn named_here(p: Vec<client.Person>) -> str { let o = ""; for x in p { o.push(x.name); o.push(" ") }; o }
+
+test "who's who, and which is you" {
+    let a = together()
+    assert a.you() == ADA
+    assert a.operator_name(SAM) == "Sam"
+    assert a.operator_name("dddd") == words.operators.unknown_operator()
+    assert a.is_other(SAM) && !a.is_other(ADA) && !a.is_other("")
+    assert a.starter("here", SAMS) == SAM
+    assert !a.is_others("here")
+}
+
+test "your level on a host is asked, and what a chat lets you do is as it's listed" {
+    let a = together()
+    assert a.level("here") is .HostWrite
+    let req = ""
+    for o in a.out { if o.data.contains("\"op\":\"access\"") { req = client.between(o.data, "\"req\":", "}") ?? "" } }
+    assert req != ""
+    a.line("here", "{\"op\":\"access\",\"req\":${req},\"state\":{\"host\":\"desk\",\"level\":\"host_read\"}}")
+    assert a.level("here") is .HostRead
+    assert a.lent("here", ADAS) is .Write
+    assert a.lent("here", SAMS) is .Read
+}
+
+test "the others in a chat: each once, by name whoever came first, never you" {
+    let a = together()
+    a.line("here", "{\"op\":\"presence\",\"people\":[${somebody(MINA, ADAS, 30)},${somebody(ADA, ADAS, 5)},${somebody(SAM, ADAS, 20)},${somebody(SAM, ADAS, 40, true)},${somebody(SAM, SAMS, 1)}]}")
+    let p = a.people_in("here", ADAS)
+    assert named_here(p) == "Mina Sam "
+    assert client.here_line(p) == words.operators.here_two("Mina", "Sam")
+    assert client.typing_line(p) == words.operators.typing("Sam")
+    a.line("here", "{\"op\":\"presence\",\"people\":[${somebody(MINA, ADAS, 30)}]}")
+    assert named_here(a.people_in("here", ADAS)) == "Mina "
+    assert client.typing_line(a.people_in("here", ADAS)) == ""
+    a.closed("here", "gone")
+    assert a.people_in("here", ADAS).len() == 0
+}
+
+test "the chat in front is told once, again when its host is back, and taken back when it's left" {
+    let a = together()
+    a.out.clear()
+    a.at_front(.Some(client.Item.of("here", ADAS)))
+    a.at_front(.Some(client.Item.of("here", ADAS)))
+    assert asked(mut a, .Send, "here", "presence_set") == 1
+    a.closed("here", "gone")
+    a.tick(1005000)
+    a.opened("here")
+    a.line("here", "{\"op\":\"hello\",\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"operator\":\"${ADA}\"}}")
+    a.out.clear()
+    a.at_front(.Some(client.Item.of("here", ADAS)))
+    assert asked(mut a, .Send, "here", ADAS) == 1
+    a.at_front(.None)
+    assert asked(mut a, .Send, "here", "\"session\":null") == 1
+}
+
+test "typing is said as it starts, every 3 seconds while it goes on, and as it's over" {
+    let a = together()
+    a.at_front(.Some(client.Item.of("here", ADAS)))
+    a.out.clear()
+    a.type_in("here", ADAS, false, 2000000)
+    a.type_in("here", ADAS, true, 2000000)
+    a.type_in("here", ADAS, true, 2002000)
+    assert asked(mut a, .Send, "here", "\"typing\":true") == 1
+    a.type_in("here", ADAS, true, 2003000)
+    assert asked(mut a, .Send, "here", "\"typing\":true") == 2
+    a.type_in("here", ADAS, false, 2004000)
+    a.type_in("here", ADAS, false, 2004100)
+    assert asked(mut a, .Send, "here", "\"typing\":false") == 1
+    // (in a chat that isn't the one in front, nothing)
+    a.type_in("here", SAMS, true, 2005000)
+    assert asked(mut a, .Send, "here", SAMS) == 0
+}
+
+fn in_front_of(who: str) -> str { "{\"op\":\"sessions\",\"changed\":[],\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"operator\":\"${ADA}\",\"front\":[{\"host\":\"${DESK}\",\"session\":\"${ADAS}\"${who}}]}}" }
+
+test "a chat in front of somebody else silences nothing of yours" {
+    let a = together()
+    a.line("here", in_front_of(",\"operator\":\"${SAM}\""))
+    assert !a.in_front("here", ADAS)
+    a.line("here", in_front_of(",\"operator\":\"${ADA}\""))
+    assert a.in_front("here", ADAS)
+    a.line("here", in_front_of(""))
+    assert a.in_front("here", ADAS)
+}
+
+test "a host of before there were operators: nothing's asked, nothing's told, all is yours" {
+    let a = started()
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"${ADAS}\",\"title\":\"One\",\"state\":\"idle\"}]}")
+    a.at_front(.Some(client.Item.of("here", ADAS)))
+    a.type_in("here", ADAS, true, 2000000)
+    assert asked(mut a, .Send, "here", "presence_set") == 0
+    assert asked(mut a, .Send, "here", "\"op\":\"access\"") == 0
+    assert a.you() == "" && !a.is_other("")
+    assert a.level("here") is .HostWrite && a.lent("here", ADAS) is .Write
+}
+
+fn by_sam(text: str) -> str { "<baude-sender name=\"Sam\" operator=\"${SAM}\" kind=\"operator\">Not from Ada</baude-sender>\n\n${text}" }
+
+fn typed_line(uuid: str, text: str) -> str { "{\"type\":\"user\",\"uuid\":\"${uuid}\",\"message\":{\"role\":\"user\",\"content\":${client.quoted(text)}}}" }
+
+test "whose a message is: its sender's line, else what its host wrote down, else the one whose chat it is" {
+    let a = together()
+    a.see("here", SAMS)
+    let i = a.talk_at("here", SAMS).get()?
+    a.talks[i].talk.ready(false)
+    a.talks[i].talk.take(typed_line("u1", "Mine, says nobody"), false)
+    a.talks[i].talk.take(typed_line("u2", by_sam("Hello")), false)
+    let p = a.talks[i].talk.pieces[1]
+    assert p.sort is .User && p.text == "Hello" && p.uuid == "u2" && p.by == SAM && p.title == "Sam"
+    assert a.other_than_you("here", SAMS, "u1", "") == SAM
+    assert a.other_than_you("here", SAMS, "u2", SAM) == SAM
+    assert a.other_than_you("here", SAMS, "u3", ADA) == ""
+    // (in a chat of your own, nobody said is you)
+    assert a.other_than_you("here", ADAS, "u1", "") == ""
+    let _ = a.talks[i].talk.whose.put("u1", ADA.clone())
+    assert a.other_than_you("here", SAMS, "u1", "") == ""
+}
+
+test "a message sent from here is yours in anybody's chat, before its host says so" {
+    let a = together()
+    a.see("here", SAMS)
+    let id = a.send_to("here", SAMS, "There's a rubber one", [])
+    assert a.other_than_you("here", SAMS, id, "") == ""
+    // (nor while it's in the chat and its transcript hasn't been read that far: it has no id yet)
+    let i = a.talk_at("here", SAMS).get()?
+    a.talks[i].talk.ready(false)
+    a.said_here("here", SAMS, typed_line(id, "There's a rubber one"))
+    a.said_here("here", SAMS, typed_line("u9", "Not from here"))
+    let t = a.talks[i].talk
+    assert t.pieces.len() == 2
+    assert t.whose(t.pieces[0]) == ADA
+    assert t.whose(t.pieces[1]) == ""
+}
+
+test "counted in your Inbox: what's yours, not what waits on somebody else" {
+    let a = together()
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"${ADAS}\",\"state\":\"waiting\",\"operator\":\"${ADA}\"},{\"id\":\"${SAMS}\",\"state\":\"waiting\",\"operator\":\"${SAM}\"}]}")
+    assert client.waiting_count(a.hosts, client.InboxState {}) == 1
+}
+
+test "a new session starts only where you have Baude Write; machines stand by whose they are, and only yours are updated" {
+    let a = started("{\"id\":\"${ATTIC}\",\"name\":\"attic\",\"hops\":1,\"operator\":\"${SAM}\",\"commit\":\"a\",\"behind\":3}")
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[],\"server\":{\"id\":\"${DESK}\",\"name\":\"desk\",\"operator\":\"${ADA}\",\"commit\":\"a\",\"behind\":2,\"mesh\":{\"newest\":\"b\",\"members\":[{\"id\":\"${ATTIC}\",\"name\":\"attic\",\"hops\":1,\"operator\":\"${SAM}\",\"commit\":\"a\",\"behind\":3}],\"operators\":[{\"id\":\"${SAM}\",\"name\":\"Sam\"}]}}}")
+    a.opened(ATTIC)
+    a.line(ATTIC, "{\"op\":\"relayed\",\"req\":0}")
+    a.line(ATTIC, "{\"op\":\"hello\",\"server\":{\"id\":\"${ATTIC}\",\"name\":\"attic\",\"operator\":\"${SAM}\"}}")
+    assert client.hosts_to_start(a.hosts, client.ListState {}).len() == 2
+    a.hosts[a.host_at(ATTIC).get()?].level = .Some(.HostRead)
+    assert client.hosts_to_start(a.hosts, client.ListState {}).len() == 1
+    let groups = a.machines_of(client.Restarts {})
+    assert groups.len() == 2
+    assert groups[0].0 == words.operators.your_machines() && groups[1].0 == "Sam"
+    let due = a.to_update(client.Restarts {})
+    assert due.len() == 1 && due[0].mine
+}
+
+test "another person's chat is neither moved nor taken back by you, and a new one starts where a sandbox takes it" {
+    let a = together()
+    let i = a.host_at("here").get()?
+    assert a.owned("here", SAMS) && a.owned("here", ADAS) && a.owned("here", "") && a.owned("gone", SAMS)
+    a.hosts[i].home = "/home/ada"
+    for c in mut a.hosts[i].sessions { c.cwd = if c.id == ADAS { "/home" } else { "/home/ada/harbour" } }
+    assert a.first_folder("here") == "/home/ada"
+    a.hosts[i].level = .Some(.BaudeWrite)
+    assert a.owned("here", ADAS) && !a.owned("here", SAMS)
+    assert a.first_folder("here") == "/home/ada/harbour"
+    a.hosts[i].sessions.clear()
+    assert a.first_folder("here") == "/home/ada"
+    a.hosts[i].level = .Some(.HostRead)
+    assert a.refused("here", .HostWrite) is .Some(_) && a.refused("here", .HostRead) is .None && a.first_folder("gone") == ""
+}
+
+test "a chat that's open and no longer listed is asked for again, once, and why it's out of reach is said over its box till it's listed again" {
+    let a = together()
+    a.see("here", SAMS)
+    let gone = "{\"op\":\"sessions\",\"changed\":[],\"gone\":[\"${SAMS}\"]}"
+    a.line("here", gone)
+    a.out.clear()
+    a.tick(1001500)
+    assert sent(mut a, "\"attach\"") == ""
+    a.tick(1002500)
+    let ask = sent(mut a, "\"attach\"")
+    assert ask.contains(SAMS)
+    a.out.clear()
+    a.line("here", gone)
+    a.tick(1006000)
+    assert sent(mut a, "\"attach\"") == ""
+    a.line("here", "{\"op\":\"error\",\"req\":${client.size_at(std.json.Cursor.new(ask), "req")},\"error\":\"access denied\",\"code\":\"access_denied\"}")
+    let why = a.talks[a.talk_at("here", SAMS).get()?].why.clone()
+    assert why == "access denied" && !a.can_send("here", SAMS, why)
+    a.line("here", "{\"op\":\"sessions\",\"changed\":[{\"id\":\"${SAMS}\",\"title\":\"Two\",\"state\":\"idle\",\"operator\":\"${SAM}\",\"can\":\"read\"}]}")
+    assert sent(mut a, "\"attach\"").contains(SAMS) && a.talks[a.talk_at("here", SAMS).get()?].why == ""
+}

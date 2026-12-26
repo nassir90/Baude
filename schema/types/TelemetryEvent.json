@@ -110,6 +110,13 @@
         "null"
       ],
       "description": "The wire's version the app that saw it speaks."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A turn_ended's: the operator whose message began the turn (null: not known)."
     }
   },
   "required": [

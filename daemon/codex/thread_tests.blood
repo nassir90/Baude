@@ -1,0 +1,358 @@
+namespace daemon.codex
+
+const LISTED: str = "[{\"id\":\"gpt-5.5\",\"displayName\":\"GPT-5.5\",\"isDefault\":true,\"defaultReasoningEffort\":\"medium\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"medium\"}]},{\"model\":\"o3\",\"displayName\":\"o3\",\"description\":\"old\"}]"
+
+priv fn starting(model: str) -> Start {
+    let servers = daemon.js.parse("{\"mesh\":{\"command\":\"m\",\"args\":[]},\"chat\":{\"url\":\"u\"}}") ?? daemon.js.null()
+    Start {
+        cwd: "/w"
+        model: model.clone()
+        effort: .Some("high")
+        catalog: choices(entries_of(LISTED))
+        recover_empty: true
+        profile: "p"
+        servers: servers_config(servers, "default", ["run"], 600, 3600)
+        instructions: "be brief"
+        writable: ["/mem"]
+        server: .Some(AppServer { exe: "codex" })
+    }
+}
+
+/// What a step of a conversation did.
+struct Step { write: Vec<std.json.Value>, emit: Vec<std.json.Value>, jobs: u64, kill: bool, close: bool }
+
+priv fn lines(from: Vec<str>) -> Vec<std.json.Value> { [daemon.js.parse(l) ?? daemon.js.null() for l in from] }
+
+/// A conversation with the App Server, a step a (kind, what's given it): its jobs only counted.
+priv fn conversation(start: Start, steps: Vec<(str, str)>) -> Vec<Step> {
+    let w: Wire = .Codex { thread: Thread.of(start) }
+    let out: Vec<Step> = []
+    let io = Io.new()
+    let count: u64 = 0
+    w.start(mut io, 1.0)
+    out.push(Step { write: lines(io.write), emit: lines(io.emit), jobs: 0, kill: io.kill, close: io.close })
+    // (each step later than the one before)
+    let now: f64 = 1.0
+    for (kind, given) in steps {
+        now += 1.0
+        io.write.clear()
+        io.emit.clear()
+        io.jobs.clear()
+        if kind == "out" { w.out(given, mut io, now) }
+        else if kind == "err" { w.err(given, mut io, now) }
+        else if kind == "in" { w.input(given, mut io, now) }
+        else { w.back(given, mut io, now) }
+        count = 0
+        let jobs = std.mem.take(mut io.jobs)
+        for job in jobs {
+            // (a picture's looked at at once, as the recording has it)
+            if job is .Picture { path } { w.back("{\"error\":\"No such file or directory (os error 2): $path\"}", mut io, now) } else { count += 1 }
+        }
+        out.push(Step { write: lines(io.write), emit: lines(io.emit), jobs: count, kill: io.kill, close: io.close })
+    }
+    out
+}
+
+/// The first request of `method` a step wrote: its params, null for none.
+priv fn sent(step: Step, method: str) -> std.json.Value {
+    for m in step.write { if daemon.js.text_in(m, "method") == method { return part(m, "params") } }
+    .Null
+}
+
+priv fn says(step: Step, type_of: str) -> bool {
+    for m in step.emit { if daemon.js.text_in(m, "type") == type_of { return true } }
+    false
+}
+
+priv fn user(text: str) -> str { "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"$text\"}}" }
+priv fn asks(rid: str, request: str) -> str { "{\"type\":\"control_request\",\"request_id\":\"$rid\",\"request\":$request}" }
+priv fn mode_of(rid: str, mode: str) -> str { asks(rid, "{\"subtype\":\"set_permission_mode\",\"mode\":\"$mode\"}") }
+
+const READY: str = "{\"id\":1,\"result\":{\"userAgent\":\"codex\"}}"
+const OPENED: str = "{\"id\":2,\"result\":{\"thread\":{\"id\":\"th1\"},\"model\":\"gpt-5.5\"}}"
+const STARTED: str = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"th1\",\"turn\":{\"id\":\"tu1\"}}}"
+const INTERRUPTED: str = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"th1\",\"turn\":{\"id\":\"tu1\",\"status\":\"interrupted\"}}}"
+
+/// A recorded conversation gone through again: what differs, a line each.
+priv fn replayed(of: std.json.Value, start: Start) -> str {
+    let steps: Vec<(str, str)> = []
+    for at in 1..of.len() {
+        let .Some(s) = of.at_view(at) else { break }
+        let kind = daemon.js.text_in(s, "step")
+        let given = s.get_view("given")
+        let text = if given is .Some(g) { if kind == "raw" || kind == "err" { daemon.js.said(g) } else { daemon.js.line_of(g) } } else { "null" }
+        steps.push((if kind == "raw" { "out" } else { kind }, text))
+    }
+    let got = conversation(start, steps)
+    let odd = ""
+    for at in 0..of.len() {
+        let .Some(want) = of.at_view(at) else { break }
+        let g = got[at]
+        for (key, made) in [("write", daemon.js.list(g.write.clone())), ("emit", daemon.js.list(g.emit.clone())), ("jobs", daemon.js.n(g.jobs)), ("kill", daemon.js.b(g.kill)), ("close", daemon.js.b(g.close))] {
+            let recorded = daemon.js.some(want, key) ?? daemon.js.null()
+            if !daemon.js.same(made, recorded) { odd.push("\nstep $at ${daemon.js.text_in(want, "step")} $key\n  got  ${daemon.js.line_of(made)}\n  want ${daemon.js.line_of(recorded)}") }
+        }
+    }
+    odd
+}
+
+priv fn golden() -> std.json.Value needs { std.sys.Fs } {
+    { daemon.js.parse((try { std.sys.Fs.read_text("daemon/codex/golden.json")? } catch { _ => "" })) ?? daemon.js.null() }
+}
+
+priv fn recorded(name: str) -> std.json.Value needs { std.sys.Fs } {
+    let g = golden()
+    if g.get_view(name) is .Some(v) { v.to_owned() } else { daemon.js.null() }
+}
+
+test "recorded: a whole chat" {
+    provide { std.sys.SystemFs } {
+        let a = recorded("a")
+        assert a.len() == 62
+        let odd = replayed(a, starting("codex/default"))
+        assert odd == ""
+    }
+}
+
+test "recorded: a thread gone on with, its rollout gone" {
+    provide { std.sys.SystemFs } {
+        let s = starting("codex/o3")
+        s.resume = .Some("old")
+        let odd = replayed(recorded("b"), s)
+        assert odd == ""
+    }
+}
+
+test "recorded: an ephemeral one only reads" {
+    provide { std.sys.SystemFs } {
+        let s = starting("codex/gpt-5.5")
+        s.ephemeral = true
+        s.mode = "bypassPermissions"
+        let odd = replayed(recorded("c"), s)
+        assert odd == ""
+    }
+}
+
+test "recorded: full access, and its start refused" {
+    provide { std.sys.SystemFs } {
+        let s = starting("codex/gpt-5.5")
+        s.mode = "bypassPermissions"
+        let odd = replayed(recorded("d"), s)
+        assert odd == ""
+        let more = replayed(recorded("e"), s)
+        assert more == ""
+    }
+}
+
+test "recorded: the usage endpoint and the sign-in" {
+    provide { std.sys.SystemFs } {
+        let f = recorded("f")
+        let usage: Vec<std.json.Value> = []
+        for body in [
+            "{\"rate_limit\":{\"primary_window\":{\"used_percent\":12.5,\"limit_window_seconds\":18000,\"reset_at\":1900000000},\"secondary_window\":{\"used_percent\":3,\"limit_window_seconds\":604800},\"limit_reached\":true}}",
+            "{\"rate_limits\":{\"primary_window\":{\"used_percent\":1}}}", "{\"rate_limit\":{}}", "{\"rate_limit\":5}", "[1]",
+        ] {
+            usage.push(match (try usage_snapshot(body)) { .Ok(s) => daemon.js.obj([("ok", s.clone() ?? daemon.js.null())]), .Err(_) => daemon.js.s("invalid") })
+        }
+        assert daemon.js.line_of(daemon.js.list(usage)) == daemon.js.line_of(part_list(f, "usage"))
+        let auth: Vec<std.json.Value> = []
+        for text in [
+            "{\"tokens\":{\"access_token\":\"at\",\"account_id\":\"acc\"}}", "{\"auth_mode\":\"apikey\",\"tokens\":{\"access_token\":\"at\"}}",
+            "{\"OPENAI_API_KEY\":\"sk\"}", "{\"OPENAI_API_KEY\":\"sk\",\"tokens\":{\"access_token\":\"at\"}}", "{\"tokens\":{\"refresh_token\":\"r\"}}", "3",
+        ] {
+            let .Some(b) = auth_tokens(text) else { auth.push(daemon.js.null()); continue }
+            let one: Vec<(str, std.json.Value)> = [("access_token", daemon.js.s(b.access_token))]
+            if b.account_id.len > 0 { one.push(("account_id", daemon.js.s(b.account_id))) }
+            auth.push(daemon.js.obj(one))
+        }
+        assert daemon.js.line_of(daemon.js.list(auth)) == daemon.js.line_of(part_list(f, "auth"))
+    }
+}
+
+priv fn part_list(v: std.json.Value, key: str) -> std.json.Value { if v.get_view(key) is .Some(l) { l.to_owned() } else { daemon.js.null() } }
+
+priv fn unsendable(text: str) -> str { match (try user_input(daemon.js.parse(text) ?? daemon.js.null())) { .Ok(_) => "", .Err(e) => e.why.clone() } }
+
+test "a message that can't be sent says why" {
+    assert unsendable("5") == "Codex input must be text or a list of content blocks"
+    assert unsendable("[1]") == "Invalid Codex content block"
+    assert unsendable("[{\"type\":\"document\"}]") == "Codex does not support document attachments in Baude"
+    assert unsendable("[{\"type\":\"image\",\"source\":{}}]") == "Codex images must have a base64 source"
+    let hi = (try user_input(daemon.js.s("hi"))).ok() ?? daemon.js.null()
+    assert daemon.js.line_of(hi) == "[{\"type\":\"text\",\"text\":\"hi\",\"text_elements\":[]}]"
+}
+
+test "a restricted member's denial declines, without what they wrote" {
+    let w = Thread.of(starting("codex/default"))
+    let io = Io.new()
+    w.approval(mut io, "item/commandExecution/requestApproval", daemon.js.i(51), daemon.js.parse("{\"command\":\"ls\",\"itemId\":\"c1\"}") ?? daemon.js.null())
+    assert daemon.js.opt_int(daemon.js.parse(io.emit[io.emit.len() - 1]) ?? daemon.js.null(), "request_id") == .Some(51)
+    w.input(daemon.js.parse("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":51,\"response\":{\"behavior\":\"deny\",\"message\":\"member supplied text\"}}}") ?? daemon.js.null(), mut io)
+    assert io.write == ["{\"id\":51,\"result\":{\"decision\":\"decline\"}}"]
+    assert w.asks.len() == 0
+}
+
+test "settings it has are applied, others refused" {
+    let w = Thread.of(starting("codex/default"))
+    for kind in ["apply_flag_settings", "mcp_set_servers", "update_environment_variables"] {
+        let io = Io.new()
+        w.input(daemon.js.parse(asks("settings", "{\"subtype\":\"$kind\",\"settings\":{\"effortLevel\":\"low\"}}")) ?? daemon.js.null(), mut io)
+        let said = daemon.js.parse(io.emit[0]) ?? daemon.js.null()
+        assert daemon.js.text_in(part(said, "response"), "subtype") == (if kind == "apply_flag_settings" { "success" } else { "error" })
+        assert io.write.len() == 0
+        assert w.effort == .Some("low")
+    }
+}
+
+test "fast is said, on or off, as a thread opens and at each turn" {
+    for resume in [false, true] {
+        for fast in [false, true] {
+            let s = starting("codex/default")
+            if resume { s.resume = .Some("th1") }
+            s.fast = fast
+            s.catalog = choices(entries_of("[{\"model\":\"one\",\"isDefault\":true,\"serviceTiers\":[{\"id\":\"priority\"}],\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"},{\"reasoningEffort\":\"low\"}],\"defaultReasoningEffort\":\"low\"}]"))
+            let steps = conversation(s, [
+                ("out", READY), ("out", OPENED), ("in", asks("switch", "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"fastMode\":${!fast}}}")), ("in", user("Hello")),
+            ])
+            let open = sent(steps[1], if resume { "thread/resume" } else { "thread/start" })
+            assert open.get_view("serviceTier").is_some()
+            assert daemon.js.text_in(open, "serviceTier") == (if fast { "priority" } else { "" })
+            let turn = sent(steps[4], "turn/start")
+            assert turn.get_view("serviceTier").is_some()
+            assert daemon.js.text_in(turn, "serviceTier") == (if fast { "" } else { "priority" })
+            assert daemon.js.text_in(turn, "effort") == "high"
+        }
+    }
+}
+
+test "fast isn't carried to a model without it" {
+    let s = starting("codex/one")
+    s.fast = true
+    s.catalog = choices(entries_of("[{\"model\":\"one\",\"serviceTiers\":[{\"id\":\"priority\"}]},{\"model\":\"two\",\"serviceTiers\":[]}]"))
+    let w = Thread.of(s)
+    let io = Io.new()
+    for r in [
+        "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"effortLevel\":\"low\"}}", "{\"subtype\":\"set_model\",\"model\":\"codex/two\"}",
+        "{\"subtype\":\"apply_flag_settings\",\"settings\":{\"fastMode\":true}}",
+    ] {
+        w.request(mut io, daemon.js.null(), daemon.js.parse(r) ?? daemon.js.null())
+        assert w.fast == (w.model == "codex/one")
+    }
+}
+
+test "a voice call's words come before what's typed, and start no turn" {
+    let steps = conversation(starting("codex/default"), [
+        ("out", READY), ("in", "{\"type\":\"realtime_message\",\"role\":\"user\",\"text\":\"Hello\"}"),
+        ("in", "{\"type\":\"realtime_message\",\"role\":\"assistant\",\"text\":\"Hi\"}"), ("out", OPENED), ("in", user("Continue")), ("out", "{\"id\":3,\"result\":{}}"),
+    ])
+    let items = daemon.js.line_of(sent(steps[4], "thread/inject_items"))
+    assert items.contains("{\"type\":\"input_text\",\"text\":\"Hello\"}")
+    assert items.contains("{\"type\":\"output_text\",\"text\":\"Hi\"}")
+    assert steps[5].write.len() == 0
+    assert !sent(steps[6], "turn/start").is_null()
+}
+
+test "a mode picked mid-turn is taken at once" {
+    let steps = conversation(starting("codex/default"), [
+        ("out", READY), ("out", OPENED), ("in", user("ssh in")), ("out", STARTED), ("in", mode_of("r1", "bypassPermissions")),
+        ("out", "{\"id\":60,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"th1\",\"itemId\":\"c1\",\"command\":\"ssh host\",\"cwd\":\"/w\",\"availableDecisions\":[\"accept\",\"decline\"]}}"),
+        ("in", user("Continue")), ("out", INTERRUPTED),
+    ])
+    assert !sent(steps[5], "turn/interrupt").is_null()
+    // (an ask of the old turn's: allowed, not asked of the person)
+    assert daemon.js.line_of(daemon.js.list(steps[6].write.clone())) == "[{\"id\":60,\"result\":{\"decision\":\"accept\"}}]"
+    assert !says(steps[6], "control_request")
+    let turn = sent(steps[8], "turn/start")
+    assert daemon.js.text_in(turn, "approvalPolicy") == "never"
+    assert daemon.js.text_in(part(turn, "sandboxPolicy"), "type") == "dangerFullAccess"
+    assert daemon.js.line_of(turn).contains("Bypass Permissions")
+    assert !says(steps[8], "result")
+}
+
+test "a mode picked between turns, or with a stop, carries nothing on" {
+    let steps = conversation(starting("codex/default"), [
+        ("out", READY), ("out", OPENED), ("in", mode_of("r1", "auto")), ("in", user("go")), ("out", STARTED), ("in", mode_of("r2", "default")),
+        ("in", asks("r3", "{\"subtype\":\"interrupt\"}")), ("out", INTERRUPTED),
+    ])
+    assert sent(steps[3], "turn/interrupt").is_null()
+    assert daemon.js.text_in(sent(steps[4], "turn/start"), "approvalsReviewer") == "auto_review"
+    assert sent(steps[8], "turn/start").is_null()
+    assert says(steps[8], "result")
+}
+
+test "what's sent as a turn starts isn't lost to a new mode, and a stop stays a stop" {
+    let steps = conversation(starting("codex/default"), [
+        ("out", READY), ("out", OPENED), ("in", user("go")), ("in", user("and A")), ("in", mode_of("r1", "bypassPermissions")), ("out", STARTED), ("out", INTERRUPTED),
+    ])
+    let turns: u64 = 0
+    for m in steps[7].write { if daemon.js.text_in(m, "method") == "turn/start" { turns += 1 } }
+    assert turns == 1
+    let turn = sent(steps[7], "turn/start")
+    assert daemon.js.line_of(turn).contains("Bypass Permissions")
+    assert daemon.js.text_in(turn, "approvalPolicy") == "never"
+    let stopped = conversation(starting("codex/default"), [
+        ("out", READY), ("out", OPENED), ("in", user("go")), ("out", STARTED), ("in", asks("r1", "{\"subtype\":\"interrupt\"}")), ("in", mode_of("r2", "auto")), ("out", INTERRUPTED),
+    ])
+    assert sent(stopped[6], "turn/interrupt").is_null()
+    assert sent(stopped[7], "turn/start").is_null()
+    assert says(stopped[7], "result")
+}
+
+test "an app's Meta only reads, whatever mode it's started in" {
+    let s = starting("codex/gpt-5.5")
+    s.reads = true
+    s.mode = "bypassPermissions"
+    let w = Thread.of(s)
+    assert w.read_only && w.mode == "default"
+    let io = Io.new()
+    for method in ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"] {
+        w.patches.insert("c1", daemon.js.list([]))
+        w.approval(mut io, method, daemon.js.i(51), daemon.js.parse("{\"command\":\"touch x\",\"itemId\":\"c1\"}") ?? daemon.js.null())
+    }
+    assert io.emit.len() == 0 && w.asks.len() == 0
+    let no = "{\"id\":51,\"result\":{\"decision\":\"decline\"}}"
+    assert io.write == [no.clone(), no]
+    // (its app's own tools are asked about)
+    w.approval(mut io, "mcpServer/elicitation/request", daemon.js.i(52), daemon.js.parse("{\"serverName\":\"app\",\"_meta\":{\"codex_approval_kind\":\"mcp_tool_call\",\"tool_name\":\"show\",\"tool_params\":{}}}") ?? daemon.js.null())
+    assert io.emit.len() == 1
+}
+
+test "a usage limit without codex ends the turn at once" {
+    let s = starting("codex/default")
+    s.server = .None
+    let w: Wire = .Codex { thread: Thread.of(s) }
+    let io = Io.new()
+    w.out("{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"tu2\",\"status\":\"failed\",\"error\":{\"message\":\"You've hit your usage limit.\",\"codexErrorInfo\":\"usageLimitExceeded\"}}}}", mut io, 1.0)
+    assert io.jobs.len() == 0 && io.emit.len() == 1
+    let said = daemon.js.parse(io.emit[0]) ?? daemon.js.null()
+    assert daemon.js.text_in(said, "type") == "result"
+    assert daemon.js.flag_in(said, "is_error")
+    assert daemon.js.text_in(said, "result") == "You've hit your usage limit."
+}
+
+test "an MCP tool's pictures stay pictures, its words words" {
+    let w: Wire = .Codex { thread: Thread.of(starting("codex/default")) }
+    let io = Io.new()
+    w.out("{\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"m1\",\"type\":\"mcpToolCall\",\"server\":\"emission\",\"tool\":\"screenshot\",\"status\":\"completed\",\"arguments\":{\"width\":400},\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"400 by 300\"},{\"type\":\"image\",\"data\":\"AAEC\",\"mimeType\":\"image/jpeg\"}]}}}}", mut io, 1.0)
+    let said = std.text.join(io.emit, "\n")
+    assert said.contains("mcp__emission__screenshot") && said.contains("400 by 300")
+    assert said.contains("\"type\":\"image\"") && said.contains("\"media_type\":\"image/jpeg\"") && said.contains("\"data\":\"AAEC\"")
+}
+
+fn codex_said(server: str, tool: str, result: str) -> str {
+    let w: Wire = .Codex { thread: Thread.of(starting("codex/default")) }
+    let io = Io.new()
+    w.out("{\"method\":\"item/completed\",\"params\":{\"item\":{\"id\":\"s1\",\"type\":\"mcpToolCall\",\"server\":\"${server}\",\"tool\":\"${tool}\",\"status\":\"completed\",\"arguments\":{},\"result\":${result}}}}", mut io, 1.0)
+    std.text.join(io.emit, "\n")
+}
+
+test "a deployed Site's title is told, and no more of its result" {
+    let up = "{\"content\":[{\"type\":\"text\",\"text\":\"Site URL: https://garden-1.example.chatgpt.site\"}],\"structuredContent\":{\"title\":\"Garden\\nplanner\",\"url\":\"https://garden-1.example.chatgpt.site\",\"token\":\"secret\"}}"
+    let told = codex_said("codex_apps", "sites.get_deployment_status", up)
+    assert told.contains("Site title: Garden planner") && told.contains("Site URL: https://garden-1") && !told.contains("secret")
+    assert !codex_said("other", "sites.get_deployment_status", up).contains("Site title")
+    // (not up yet; and one that says nothing: its credentials aren't said in its place)
+    assert !codex_said("codex_apps", "sites.deploy_site_version", "{\"content\":[{\"type\":\"text\",\"text\":\"Deployment pending.\"}],\"structuredContent\":{\"title\":\"Garden\",\"url\":null}}").contains("Site title")
+    let none = codex_said("codex_apps", "sites.get_site", "{\"content\":[],\"structuredContent\":{\"token\":\"secret\"}}")
+    assert none.contains("mcp__codex_apps__sites.get_site") && !none.contains("secret")
+}

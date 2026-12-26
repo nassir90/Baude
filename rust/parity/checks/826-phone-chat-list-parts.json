@@ -1,7 +1,0 @@
-{
- "id": "826-phone-chat-list-parts",
- "rows": [],
- "feature": "The phone lists a host's chats as they come, the newest first, and a chat tapped meanwhile isn't held up by the rest",
- "check": "Given a phone and a host with a thousand chats, reached over a slow way, when the app starts or that host is back, then its newest chats are listed before the rest have come, and one of them tapped then has its text before the whole list has come. Those listed from before stay till all have come, and then one the host has no more goes. A chat that changes meanwhile is shown as it is now, not as an older part of the list had it. What was written for the host while it was away is sent, and what was missed is notified, once all have come. A host from before this sends its list whole, and it's listed as it was.",
- "android": "./gradlew :app:testDebugUnitTest --tests '*LinesTest' --tests '*ReconnectTest' --tests '*ListingPartsTest'"
-}

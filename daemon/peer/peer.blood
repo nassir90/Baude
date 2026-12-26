@@ -1,0 +1,184 @@
+/// The peer itself: one call, till its input ends.
+namespace daemon.peer
+
+pub bundle Peering = { Rtc, daemon.Native, std.sys.Clock, std.sys.Random, std.sys.Stdio }
+
+struct Peer {
+    ice: Ice
+    socks: Vec<bool>
+    channel: Channel
+    /// DTLS: begun by us or them, and whether it's up.
+    began: bool = false
+    first: bool = false
+    secure: bool = false
+    at: Option<At> = .None
+    sound: Sound
+}
+
+fn say(what: What, text: str) needs { daemon.Native } {
+    let line = bytes(Word { what, text: text.clone() }.write())
+    let at: u64 = 0
+    while at < line.len() {
+        let n = daemon.Native.write(1, line.view_of()[at..line.len()])
+        if n > 0 { at += n.to_u64() } else if n == daemon.Native.again().to_i64() { let _ = daemon.Native.wait(1, 1, 1000) } else { return }
+    }
+}
+
+fn failed() needs { Rtc, daemon.Native } {
+    let b = Vec.filled<u8>(256, 0)
+    let n = Rtc.why(mut b.view_of_mut())
+    say(.Failed, std.text.from_utf8_lossy(b.view_of()[0..std.num.max(n, 0).to_u64()]))
+}
+
+fn now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 + 1 }
+
+fn word(mut taken: u64, seed: [u8], len: u64) -> str {
+    let all: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let o = ""
+    for _ in 0..len { let k = (seed[taken] & 63).to_u64(); o.push(all[k..k + 1]); taken += 1 }
+    o
+}
+
+/// `voice-peer`, or `voice-peer --answer`, which waits for an offer and answers it (the tests' stand-in for the service).
+pub fn peer_main(answers: bool) -> u8 needs { Peering } {
+    let print = Vec.filled<u8>(200, 0)
+    let n = Rtc.open(mut print.view_of_mut())
+    if n < 0 { failed(); return 1 }
+    let seed = try { std.sys.Random.bytes(64)? } catch { _ => return 1 }
+    let taken: u64 = 16
+    let mine = End { ufrag: word(mut taken, seed.view_of(), 8), pwd: word(mut taken, seed.view_of(), 24), digest: "sha-256", proof: std.text.from_utf8_lossy(print.view_of()[0..n.to_u64()]),
+        setup: if answers { "active" } else { "actpass" }, ssrc: std.bytes.load_u32_be(seed.view_of(), 0), media: [Media { kind: "audio", mid: "0" }, Media { kind: "application", mid: "1" }] }
+    let socks: Vec<bool> = []
+    let list = Vec.filled<u8>(16384, 0)
+    let got = std.num.max(daemon.Native.addresses(mut list.view_of_mut()), 0).to_u64()
+    for line in std.text.lines(std.text.from_utf8_lossy(list.view_of()[0..got])) {
+        let w = std.text.split_whitespace(line)
+        if w.len() != 4 || w[1] != "1" || w[3].starts_with("127.") || w[3] == "::1" || w[3].starts_with("fe80:") { continue }
+        let port: u32 = 0
+        if Rtc.bind(bytes(w[3]).view_of(), mut port) < 0 { continue }
+        mine.at.push(Candidate { ip: w[3].clone(), port, prio: (126u64 << 24) | ((65535 - socks.len()) << 8) | 255 })
+        socks.push(w[3].contains(":"))
+    }
+    let p = Peer { ice: Ice { mine: move mine, leads: !answers, tie: std.bytes.load_u64_be(seed.view_of(), 8) }, socks: move socks, channel: Channel.new(!answers, 5000, seed.view_of()[4..12]),
+        sound: Sound { ssrc: std.bytes.load_u32_be(seed.view_of(), 0), seq: std.bytes.load_u32_be(seed.view_of(), 48) & 0x7fff, time: std.bytes.load_u32_be(seed.view_of(), 52) } }
+    if !answers { say(.Sdp, p.ice.mine.write()) }
+    p.run()
+}
+
+fn Peer.run(mut p: Peer) -> u8 needs { Peering } {
+    let buf = Vec.filled<u8>(65536, 0)
+    let datagram = Vec.filled<u8>(4096, 0)
+    let typed = std.bytes.Bytes.new()
+    loop {
+        let ready = Rtc.wait(if p.at == .Some(.Connected) { 50 } else { 10 })
+        if (ready & 1) != 0 {
+            let n = daemon.Native.read(0, mut buf.view_of_mut())
+            if n == 0 || (n < 0 && n != daemon.Native.again().to_i64()) { Rtc.shut(); p.flush(); return 0 }
+            if n > 0 { typed.push_bytes(buf.view_of()[0..n.to_u64()]) }
+            while place(typed.view_of(), 10) is .Some(end) {
+                let line = std.text.from_utf8_lossy(typed.view_of()[0..end])
+                typed.consume(end + 1)
+                if !p.told(Word.read(line)) { failed(); return 1 }
+            }
+        }
+        for s in 0..p.socks.len() {
+            if (ready & (2u32 << s.to_u32())) == 0 { continue }
+            let ip = Vec.filled<u8>(64, 0)
+            // (some at a time: the clock and the other sockets have their turn)
+            for _ in 0u64..32 {
+                let port: u32 = 0
+                let n = Rtc.from(s.to_u32(), mut datagram.view_of_mut(), mut ip.view_of_mut(), mut port)
+                if n <= 0 { break }
+                let len = place(ip.view_of(), 0) ?? 0
+                p.came(datagram.view_of()[0..n.to_u64()], s.to_u32(), std.text.from_utf8_lossy(ip.view_of()[0..len]), port)
+            }
+        }
+        let t = now()
+        for s in p.ice.tick(t) { sent(s) }
+        if p.began && !p.secure && (!p.first || p.ice.chose()) { p.step(b"") }
+        if p.secure { p.channel.tick(t); p.talk() }
+        p.flush()
+        if Rtc.state() < 0 { failed(); return 1 }
+        if Rtc.state() == 2 { say(.Failed, "the other end hung up"); return 0 }
+        let at: At = if p.secure && p.ice.up(t) { .Connected } else if p.at == .Some(.Connected) || p.at == .Some(.Lost) { .Lost } else if p.ice.up(t) { .Reached } else { .Connecting }
+        if p.at != .Some(at) { p.at = .Some(at); say(.State, at.name()) }
+    }
+}
+
+fn sent(s: Send) needs { Rtc } { let _ = Rtc.to(s.sock, bytes(s.ip).view_of(), s.port, s.data.view_of()) }
+
+/// What its host says. False: it can't go on.
+fn Peer.told(mut p: Peer, w: Word) -> bool needs { Peering } {
+    match w.what {
+        .Sdp => {
+            if p.began { return true }
+            let theirs = End.read(w.text)
+            p.first = if p.ice.leads { theirs.setup == "passive" } else { true }
+            if Rtc.begin(if p.first { 1 } else { 0 }, bytes(theirs.digest).view_of(), bytes(theirs.proof).view_of()) < 0 { return false }
+            p.began = true
+            if !p.ice.leads { p.ice.mine.media = theirs.media.clone(); p.ice.mine.opus = theirs.opus; say(.Sdp, p.ice.mine.write()) }
+            p.channel.stream = if p.first { 0 } else { 1 }
+            let socks = p.socks.clone()
+            p.ice.meet(move theirs, socks)
+        }
+        .Event => p.channel.say(w.text, now())
+        .Opus => if p.secure { p.sounds(w.text) }
+        _ => {}
+    }
+    true
+}
+
+fn Peer.came(mut p: Peer, m: [u8], sock: u32, ip: str, port: u32) needs { Peering } {
+    if m[0] < 4 { for s in p.ice.take(m, sock, ip, port, now()) { sent(s) }; return }
+    if m[0] >= 128 && m[0] < 192 { p.heard(m); return }
+    if m[0] < 20 || m[0] > 63 || !p.began { return }
+    if !p.secure { p.step(m); return }
+    let into = Vec.filled<u8>(16384, 0)
+    let n = Rtc.open_data(m, mut into.view_of_mut())
+    if n > 0 { p.channel.take(into.view_of()[0..n.to_u64()], now()) }
+}
+
+/// 20 ms of ours sent.
+fn Peer.sounds(mut p: Peer, text: str) needs { Rtc } {
+    let opus = try { std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)? } catch { _ => return }
+    if opus.len() == 0 || opus.len() > OPUS_MOST { return }
+    let packet = p.sound.packet(p.ice.theirs.opus, opus.view_of())
+    let len = packet.len()
+    // (libsrtp writes its seal after it)
+    for _ in 0u64..256 { packet.push(0) }
+    let n = Rtc.seal(mut packet.view_of_mut(), len.to_u32())
+    if n <= 0 { return }
+    if p.ice.send(packet.view_of()[0..n.to_u64()]) is .Some(s) { sent(s) }
+}
+
+/// Theirs told as it came: what's lost is lost, as it would be to a speaker.
+fn Peer.heard(mut p: Peer, m: [u8]) needs { Rtc, daemon.Native } {
+    // (RTCP comes the same way: what it says of the line isn't needed)
+    if !p.secure || m.len < 12 || (m[1] >= 192 && m[1] < 224) { return }
+    let packet = m.to_vec()
+    let n = Rtc.unseal(mut packet.view_of_mut())
+    if n <= 0 { return }
+    let opus = payload(packet.view_of()[0..n.to_u64()], p.ice.mine.opus)
+    if opus.len > 0 { say(.Opus, std.enc.base64_str(opus, .Standard)) }
+}
+
+/// The handshake taken further.
+fn Peer.step(mut p: Peer, m: [u8]) needs { Peering } {
+    if Rtc.step(m) == 1 { p.secure = true; p.channel.start(now()) }
+}
+
+/// The channel's packets sent, and what it said told.
+fn Peer.talk(mut p: Peer) needs { Peering } {
+    for x in std.mem.take(mut p.channel.packets) { let _ = Rtc.send_data(x.view_of()) }
+    for t in std.mem.take(mut p.channel.said) { say(.Event, t) }
+}
+
+/// DTLS's datagrams sent by the chosen way; till there's one they're lost, and said again.
+fn Peer.flush(mut p: Peer) needs { Rtc } {
+    let b = Vec.filled<u8>(2048, 0)
+    loop {
+        let n = Rtc.next(mut b.view_of_mut())
+        if n <= 0 { return }
+        if p.ice.send(b.view_of()[0..n.to_u64()]) is .Some(s) { sent(s) }
+    }
+}

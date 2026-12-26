@@ -1,0 +1,146 @@
+/// The accounts op: what's asked, and how it's answered.
+namespace daemon.accounts
+
+/// An accounts request, kept while its answer's got.
+pub struct Ask {
+    pub who: daemon.Who = daemon.Who {}
+    pub what: str = ""
+    /// "" where it named none.
+    pub provider: str = ""
+    pub id: str = ""
+    pub session: str = ""
+    pub name: str = ""
+    pub token: Option<str> = .None
+    pub home: str = ""
+    pub folder: str = ""
+    pub on: bool = false
+    pub code: str = ""
+    pub device: bool = false
+    pub url: str = ""
+    pub cb: Option<i64> = .None
+}
+
+pub fn Ask.read(who: daemon.Who, c: std.json.Cursor) -> Ask {
+    let provider = daemon.text_at(c, "provider")
+    Ask {
+        who: who.clone(), what: daemon.text_at(c, "what"), provider: if is_provider(provider) { provider } else { "" },
+        id: daemon.text_at(c, "id"), session: daemon.text_at(c, "session"), name: daemon.text_at(c, "name"), token: daemon.opt_text(c, "token"),
+        home: daemon.text_at(c, "home"), folder: daemon.text_at(c, "folder"), on: daemon.flag_at(c, "on"), code: daemon.text_at(c, "code").trim(),
+        device: daemon.text_at(c, "method") == "device", url: daemon.text_at(c, "url"), cb: daemon.opt_int(c, "cb"),
+    }
+}
+
+/// What an answer says beside the accounts as they are: each field's name and its JSON.
+pub struct Answered { pub fields: Vec<(str, str)> = [] }
+
+pub fn Answered.with(move s: Answered, name: str, json: str) -> Answered { s.fields.push((name.clone(), json.clone())); s }
+pub fn Answered.text(move s: Answered, name: str, text: str) -> Answered { s.with(name, daemon.quoted(text)) }
+pub fn failed(why: str) -> Answered { Answered {}.text("error", why) }
+
+/// A sign-in's line or step: only what's said, without the accounts.
+pub fn tell(mut h: daemon.Host, a: Ask, s: Answered) { h.reply_line(a.who, written(a, s, [])) }
+
+/// An answer, with the accounts as they are now.
+pub fn finish(mut h: daemon.Host, a: Ask, s: Answered) needs { daemon.Here } {
+    daemon.codex.look_at_agy_cli(mut h)
+    let now = as_they_are(h)
+    h.reply_line(a.who, written(a, s, now))
+}
+
+priv fn written(a: Ask, s: Answered, now: Vec<(str, str)>) -> str {
+    let f = daemon.Fields.op("accounts")
+    if a.what != "" { f.text("what", a.what) }
+    for x in s.fields { f.raw(x.0, x.1) }
+    for x in now { f.raw(x.0, x.1) }
+    f.finish()
+}
+
+/// Limits as a usage answer has them.
+pub fn limits_json(limits: Vec<Limit>) -> str {
+    let out = "["
+    for l in limits {
+        if out.len > 1 { out.push(",") }
+        let f = daemon.Fields.new()
+        f.text("name", daemon.capitalize(std.text.lower(std.text.replace(l.key, "_", " "))))
+        f.text("key", l.key)
+        if l.resets is .Some(at) { f.num("resets", at) }
+        f.num("percent", tenth(l.used))
+        out.push(f.finish())
+    }
+    out.push("]")
+    out
+}
+
+pub fn Tracked.write(t: Tracked) -> str {
+    let f = daemon.Fields.new()
+    if t.context_used is .Some(n) { f.int("context_used", n) }
+    if t.context_size is .Some(n) { f.int("context_size", n) }
+    f.opt_num("cost_usd", t.cost_usd)
+    f.int("sessions", t.sessions.to_i64())
+    f.num("seen", t.seen)
+    f.finish()
+}
+
+/// Where this host looks for programs.
+pub fn places_of(h: daemon.Host) -> daemon.deps.Where { daemon.deps.Where { vars: h.vars.clone(), home: h.home.clone() } }
+
+/// The claude there is to run, "" for none.
+/// (As it was last found: chats look for it as the host starts, and again as they're looked at.)
+pub fn claude_exe(h: daemon.Host) -> str { h.chats.claude.path.clone() }
+
+/// The accounts and their switches, as every answer but a sign-in's lines has them.
+priv fn as_they_are(h: daemon.Host) -> Vec<(str, str)> needs { daemon.Here } {
+    let k = h.accounts.store
+    let out: Vec<(str, str)> = []
+    let accounts: Vec<str> = []
+    let agy_keys: Vec<str> = []
+    for i in k.listing() {
+        let a = k.accounts[i]
+        if a.provider == "antigravity" { agy_keys.push(a.id.clone()) }
+        if !is_provider(a.provider) || !(a.kind == "folder" || a.kind == "token" || a.kind == "profile") { continue }
+        let f = daemon.Fields.new()
+        f.text("id", a.id)
+        f.text("provider", a.provider)
+        f.text("name", a.name)
+        f.text("kind", a.kind)
+        accounts.push(f.finish())
+    }
+    out.push(("accounts", "[${std.text.join(accounts, ",")}]"))
+    let defaults = daemon.Fields.new()
+    for p in ["claude", "codex", "antigravity"] { defaults.text(p, k.selected(p)) }
+    out.push(("defaults", defaults.finish()))
+    let missing = daemon.Fields.new()
+    let agy = true
+    for p in ["antigravity", "codex"] {
+        let d = program_of(h, p)
+        if d.present { continue }
+        missing.raw(p, d.write())
+        if p == "antigravity" { agy = false }
+    }
+    let cli: (bool, bool) = if agy { daemon.codex.agy_cli(h) } else { (false, false) }
+    out.push(("claude_cli", if claude_exe(h) != "" { "true" } else { "false" }))
+    out.push(("antigravity_cli", if cli.0 { "true" } else { "false" }))
+    out.push(("antigravity_cli_pending", if cli.1 { "true" } else { "false" }))
+    out.push(("codex_usage", "true"))
+    if cli.0 { agy_keys.push(ANTIGRAVITY_CLI.clone()) }
+    agy_keys.sort()
+    let tracked = daemon.Fields.new()
+    for key in agy_keys { if k.tracked(if key == ANTIGRAVITY_CLI { "" } else { key }) is .Some(t) { tracked.raw(key, t.write()) } }
+    out.push(("antigravity_usage", tracked.finish()))
+    out.push(("missing", missing.finish()))
+    out.push(("disabled", daemon.quoted_all(k.switched(|s: Switch| -> bool { s.disabled }))))
+    out.push(("auto_disable", daemon.quoted_all(k.switched(|s: Switch| -> bool { s.auto_disable }))))
+    out.push(("auto_resume", daemon.quoted_all(k.resumes)))
+    let last = daemon.Fields.new()
+    let keys = h.accounts.usage.keys()
+    keys.sort()
+    for key in keys {
+        let .Some(r) = h.accounts.usage.get_view_str(key) else { continue }
+        let f = daemon.Fields.new()
+        f.raw("usage", limits_json(r.limits))
+        f.int("read", r.read.round_ties_even().to_i64())
+        last.raw(key, f.finish())
+    }
+    out.push(("last_usage", last.finish()))
+    out
+}

@@ -1,0 +1,233 @@
+/// Settings' Dependencies: what each picked host's features need and whether it's there, by what needs it, then its Deciders.
+/// All of it is the host's own answers.
+namespace views.settings
+
+/// A decider's two lines: its name and where it's served.
+const DECIDER_URL: str = "http://127.0.0.1:8000"
+
+fn group_name(key: str) -> str {
+    match key {
+        "deps.providers" => words.deps.providers()
+        "deps.git_github" => words.deps.git_github()
+        "deps.multiplex" => words.deps.multiplex()
+        "deps.voice" => words.deps.voice()
+        "window.kubernetes" => words.window.kubernetes()
+        "window.docker" => words.window.docker()
+        "window.database_schemas" => words.window.database_schemas()
+        "mesh_versions.emission" => words.mesh_versions.emission()
+        "side_panel.signal" => words.side_panel.signal()
+        "telemetry.title" => words.telemetry.title()
+        _ => key.clone()
+    }
+}
+
+/// One of the hosts it shows, and what that one said.
+struct HostDeps { host: str, name: str, came: bool = false, error: str = "", deps: Vec<wire.Dep> = [] }
+
+fn choices(s: views.Model) -> Vec<client.HostChoice> { client.host_list(s.app.hosts, client.ListState {}, false) }
+
+/// The Hosts filter's pick; never picked, the host New session starts on.
+fn picked(s: views.Model) -> client.Picked {
+    if s.app.prefs.hosts_for(.Deps) is .None { if client.chosen_host(choices(s), s.app.prefs) is .Some(c) { return .Keys([c.key.clone()]) } }
+    s.app.prefs.picked(.Deps, false)
+}
+
+/// The Deciders shown are the first one's.
+fn owner(s: views.Model) -> str { if s.areas.settings.deps.len() > 0 { s.areas.settings.deps[0].host.clone() } else { "" } }
+
+/// A host's programs under what needs them, in the order it gives them. What an app itself runs is for this computer's own.
+fn groups_of(s: views.Model, h: HostDeps) -> Vec<(str, Vec<wire.Dep>)> {
+    let out: Vec<(str, Vec<wire.Dep>)> = []
+    for d in h.deps {
+        if d.r#where is .App && h.host != client.HERE { continue }
+        let at = out.find_index(|g| g.0 == d.group) ?? out.len()
+        if at == out.len() { out.push((d.group.clone(), [])) }
+        out[at].1.push(d.clone())
+    }
+    // (the app's own, so only beside this computer's host, and once that has answered)
+    if h.host == client.HERE && out.len() > 0 && s.areas.settings.voice.len() > 0 { out.push(("deps.voice", s.areas.settings.voice.clone())) }
+    out
+}
+
+/// Asks the hosts it shows. What they said before stays till they've said it again.
+fn ask_deps(mut s: views.Model) {
+    let p = picked(s)
+    let was = owner(s)
+    let now: Vec<HostDeps> = []
+    for c in choices(s) {
+        if !p.has(c.key) { continue }
+        let one = HostDeps { host: c.host.clone(), name: c.name.clone() }
+        for h in s.areas.settings.deps { if h.host == c.host { one = HostDeps { name: c.name.clone(), ..h.clone() } } }
+        now.push(move one)
+    }
+    s.areas.settings.deps = move now
+    if owner(s) != was { s.areas.settings.deciders.clear(); s.areas.settings.deciders_error = "" }
+    let here = false
+    let hosts = [h.host.clone() for h in s.areas.settings.deps]
+    for host in hosts {
+        if host == client.HERE { here = true }
+        let _ = s.app.ask(host, .Settings, "deps", wire.Deps {}.write())
+    }
+    if hosts.len() > 0 { let _ = s.app.ask(hosts[0], .Settings, "deciders", wire.Deciders {}.write()) }
+    // (a page has no models of its own)
+    if here && has_fonts(s) { s.app.call(.Settings, "voice", .Speech, "{\"do\":\"models\"}") }
+}
+
+fn pick_hosts(mut s: views.Model, key: str, add: bool) {
+    let to = picked(s).click(choices(s), key, add)
+    s.app.prefs.set_hosts_for(.Deps, to)
+    s.app.keep_prefs()
+    ask_deps(mut s)
+}
+
+/// The speech models as the shell has them, told as the host's programs are.
+fn voice_came(mut s: views.Model, r: client.Reply) {
+    if r.error != "" { return }
+    let rows: Vec<wire.Dep> = []
+    if client.node_at(std.json.Cursor.new(r.body), "rows") is .Some(list) {
+        let e = list
+        while wire.next_of(mut e) is .Some(x) { rows.push(wire.Dep { r#where: .App, group: "deps.voice", ..wire.Dep.read(x) }) }
+    }
+    s.areas.settings.voice = move rows
+}
+
+fn deps_came(mut s: views.Model, r: client.Reply) {
+    if r.tag == "voice" { voice_came(mut s, r); return }
+    if r.tag == "deps" {
+        let .Some(i) = s.areas.settings.deps.find_index(|h| h.host == r.host) else { return }
+        s.areas.settings.deps[i].came = true
+        s.areas.settings.deps[i].error = r.error.clone()
+        if r.error == "" { s.areas.settings.deps[i].deps = wire.DepsReply.read(std.json.Cursor.new(r.body)).deps }
+        return
+    }
+    // (late, from a host that's no longer the first)
+    if r.host != owner(s) { return }
+    if r.error != "" {
+        // (a change refused keeps the list, and says why)
+        if r.tag == "deciders" { s.areas.settings.deciders_error = r.error.clone() } else { s.toast(views.At {}, r.error) }
+        return
+    }
+    s.areas.settings.deciders = [d.clone() for d in wire.DecidersReply.read(std.json.Cursor.new(r.body)).deciders if d.host == ""]
+    if r.tag == "decider add" { empty_lines(mut s) }
+}
+
+fn decider_does(mut s: views.Model, what: wire.DecidersWhat, id: str) {
+    let _ = s.app.ask(owner(s), .Settings, "decider", wire.Deciders { what, id: .Some(id.clone()) }.write())
+}
+
+fn decider_add(mut s: views.Model) {
+    if s.areas.settings.lines.len() != 2 { return }
+    let (name, url) = (s.areas.settings.lines[0].value().trim().clone(), s.areas.settings.lines[1].value().trim().clone())
+    let _ = s.app.ask(owner(s), .Settings, "decider add", wire.Deciders { what: .Add, name: .Some(name), url: .Some(url) }.write())
+}
+
+fn empty_lines(mut s: views.Model) {
+    s.areas.settings.lines.clear()
+    for text in ["", DECIDER_URL] { let e = views.parts.field(s.look, text); s.areas.settings.lines.push(move e) }
+}
+
+/// One of the two lines, or the button after them.
+fn line_id(s: views.Model, at: views.At, i: u64) -> Option<ui.Id> {
+    for o in s.windows[s.window(at)].over {
+        let form = views.place_over(o).child("card").child("body dependencies").child("page").child("deciders").child("card").child("add")
+        if o.area is .Settings { return .Some(if i == 2 { form.child("go") } else { form.child("line ${i}").child("text") }) }
+    }
+    .None
+}
+
+fn line_typed(mut s: views.Model, at: views.At, i: u64, move ev: ui.InputEvent, mut cmds: ui.Cmds<views.Msg>) {
+    if i >= s.areas.settings.lines.len() { return }
+    s.areas.settings.clock = std.num.max<u64>(s.areas.settings.clock, ev.time_ns)
+    let did = s.areas.settings.lines[i].apply(s.look, move ev)
+    match move did {
+        .Send => decider_add(mut s)
+        .Escape => { let _ = s.shut(at) }
+        .Copy { text, cut } => { let _ = cut; s.app.call(.Settings, "copy", .Copy, text) }
+        .Paste => s.app.call(.Settings, "paste ${i}", .Paste, "")
+        .Tab { back } => if !(back && i == 0) { if line_id(s, at, if back { i - 1 } else { i + 1 }) is .Some(id) { s.focus(at.window, id) } }
+        _ => {}
+    }
+    line_blink(mut s, at, i, mut cmds)
+}
+
+fn line_blink(mut s: views.Model, at: views.At, i: u64, mut cmds: ui.Cmds<views.Msg>) {
+    if i >= s.areas.settings.lines.len() { return }
+    if s.areas.settings.lines[i].next() is .Some(d) { cmds.after(d, msg(at, .Blink(i, s.areas.settings.clock + d.ns.to_u64()))) }
+}
+
+fn line_tick(mut s: views.Model, at: views.At, i: u64, ns: u64, mut cmds: ui.Cmds<views.Msg>) {
+    if i >= s.areas.settings.lines.len() { return }
+    s.areas.settings.clock = std.num.max<u64>(s.areas.settings.clock, ns)
+    s.areas.settings.lines[i].tick(s.look, ns)
+    line_blink(mut s, at, i, mut cmds)
+}
+
+fn line_pasted(mut s: views.Model, i: u64, text: str) {
+    if i >= s.areas.settings.lines.len() { return }
+    let l = s.look.clone()
+    let _ = s.areas.settings.lines[i].paste(text)
+    s.areas.settings.lines[i].fit(l)
+}
+
+fn dependencies(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    v.row("filter", ui.Box { w: .Fixed(w), h: .Hug, justify: .End }) { mut v => views.parts.hosts(s, mut v, picked(s), choices(s), views.menu(at, .Settings, "hosts")) }
+    let all = s.areas.settings.deps
+    for h in all {
+        if all.len() > 1 { views.parts.para(l, mut v, "host ${h.host}", h.name, kit.TEXT, kit.ink(l), w, look.SANS_BOLD) }
+        if h.error != "" {
+            group(s, mut v, "wrong ${h.host}", "", w) { mut v => views.parts.row(l, mut v, "wrong", w - 2.0, h.error, "", 0.0, { mut _v => {} }, 0.0, { mut _v => {} }, true) }
+            continue
+        }
+        for g in groups_of(s, h) { needed(s, at, w, h.host, g.0, g.1, mut v) }
+    }
+    if all.len() > 0 && all[0].came { deciders(s, at, w, mut v) }
+}
+
+/// What one thing needs on a host.
+fn needed(s: views.Model, at: views.At, w: f32, host: str, name: str, deps: Vec<wire.Dep>, mut v: ui.View<views.Msg>) {
+    group(s, mut v, "group ${host} ${name}", group_name(name), w) { mut v =>
+        for k in 0..deps.len() {
+            if k > 0 { views.parts.rule(s.look, mut v, "rule ${k}") }
+            views.accounts.dep(s, at, mut v, "dep ${deps[k].dep}", w - 2.0, deps[k], "", "$host $name")
+        }
+    }
+}
+
+fn decider_said(d: wire.Decider) -> str { if d.reachable { words.deciders.running(d.url) } else { client.capital(d.error) } }
+
+fn deciders(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    group(s, mut v, "deciders", words.deciders.title(), w) { mut v => decider_rows(s, at, w, mut v) }
+}
+
+fn decider_rows(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let wrong = s.areas.settings.deciders_error.clone()
+    if wrong != "" { views.parts.row(l, mut v, "wrong", w - 2.0, wrong, "", 0.0, { mut _v => {} }, 0.0, { mut _v => {} }, true); return }
+    for d in s.areas.settings.deciders {
+        decider_row(s, at, w - 2.0, d, mut v)
+        views.parts.rule(l, mut v, "rule ${d.id}")
+    }
+    if s.areas.settings.lines.len() != 2 { return }
+    v.col("add", ui.Box { h: .Hug, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        line(s, at, 0, words.common.name(), w - 26.0, mut v)
+        line(s, at, 1, words.deciders.url(), w - 26.0, mut v)
+        views.parts.pill(l, mut v, "go", words.deciders.add(), false, msg(at, .DeciderAdd), w - 26.0, kit.TALL)
+    }
+}
+
+fn line(s: views.Model, at: views.At, i: u64, hint: str, w: f32, mut v: ui.View<views.Msg>) {
+    views.parts.draw_field(s.look, mut v, "line ${i}", s.areas.settings.lines[i], hint, w, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Line(i, move ev)) })
+}
+
+fn decider_row(s: views.Model, at: views.At, w: f32, d: wire.Decider, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let said = decider_said(d)
+    let wide = std.num.min<f32>(std.f32.ceil(l.wide(said, kit.TEXT)), w * 0.5)
+    let id = d.id.clone()
+    views.parts.row(l, mut v, "decider ${id}", w, d.name, "", 0.0, { mut _v => {} }, wide + 2.0 * (kit.SHORT + 6.0), { mut v =>
+        kit.line(l, mut v, "said", said, kit.TEXT, kit.dim(l), wide)
+        kit.button(l, s.kit, mut v, "test", kit.Button { icon: .ViewRefresh, kind: .Flat, small: true, tip: words.deciders.r#test() }, msg(at, .Decider(.Test, id.clone())))
+        kit.button(l, s.kit, mut v, "remove", kit.Button { icon: .UserTrash, kind: .Flat, small: true, tip: words.common.remove() }, msg(at, .Decider(.Remove, id.clone())))
+    })
+}

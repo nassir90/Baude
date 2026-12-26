@@ -1,0 +1,27 @@
+/// Which program runs a model, by its name alone.
+namespace daemon.chats
+
+/// claude, codex, antigravity, apple or pi.
+pub fn program(model: Option<str>) -> str {
+    let .Some(m) = model else { return "claude" }
+    if m == "opus" || m == "sonnet" || m == "haiku" || m == "fable" || m.starts_with("claude-") { return "claude" }
+    if m.starts_with("agent/") {
+        let parts = std.text.splitn(m, "/", 3)
+        if parts.len() == 3 { if parts[1] != "" && parts[2] != "" { return if parts[2] == "apple" { "apple" } else { "pi" } } }
+        return "claude"
+    }
+    if m.starts_with("codex/") { return "codex" }
+    if m.starts_with("antigravity/") { return "antigravity" }
+    if m == "apple" { return "apple" }
+    for served in ["ollama/", "openai/", "mlx-"] { if m.starts_with(served) { return "pi" } }
+    "claude"
+}
+
+/// Whether a model's program takes a message mid-turn.
+pub fn steers(model: Option<str>) -> bool { program(model) != "apple" }
+
+/// A mode as Claude's --permission-mode has it.
+pub fn mode_flag(mode: Option<str>) -> str {
+    let m = mode.clone() ?? ""
+    if m == "" || m == "default" { "manual" } else { m }
+}

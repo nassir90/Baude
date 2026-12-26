@@ -1,0 +1,150 @@
+/// This machine's operator: their profile made and changed where their key is, and operators' pictures. (Whose the
+/// machines are, invitations and joining are the mesh's.)
+namespace daemon.core
+
+/// A picture's most bytes.
+const PICTURE_MAX: u64 = 262_144
+const NAME_MAX: u64 = 48
+
+/// What hides in a name, or turns the text round it.
+fn hides(r: std.text.Char) -> bool {
+    r < 0x20 || (r >= 0x7f && r <= 0x9f) || r == 0xad || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2060 && r <= 0x206f) ||
+        r == 0xfeff || (r >= 0xe0000 && r <= 0xe007f)
+}
+
+/// A name as it's shown: one line with nothing hidden in it, "" for nothing left.
+pub fn clean_name(name: str) -> str {
+    let plain: str = ""
+    for c in name.chars() { if !hides(c) { plain.push_char(c) } }
+    daemon.trimmed(daemon.tidy(plain, NAME_MAX)).clone()
+}
+
+/// #RRGGBB, else "".
+fn clean_color(s: str) -> str {
+    if s.len != 7 || s.byte(0) != '#' { return "" }
+    for i in 1..7 { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')) { return "" } }
+    std.text.upper(s)
+}
+
+fn said(key: str) -> str { daemon.copy.say("operators.$key") }
+
+/// The operator's key, if it was made here.
+fn operator_key(h: daemon.Host) -> Option<daemon.mesh.MeshKey> { daemon.mesh.MeshKey.read(h.core.key) }
+
+fn picture_path(dir: str, hash: str) -> str { daemon.join(daemon.join(dir, "operator-pictures"), hash) }
+
+/// What a profile needs on the disk before it's signed: their key, if there's none yet, and their picture under its hash.
+pub struct ToKeep { who: daemon.Who, line: str, dir: str, make: bool, hash: str, picture: Vec<u8> }
+pub struct Kept { who: daemon.Who, line: str, key: str = "", why: str = "" }
+
+/// The writer's. (A key that couldn't be written signs nothing.)
+fn keep_profile(t: ToKeep) -> Kept needs { daemon.Away } {
+    let k = Kept { who: t.who.clone(), line: t.line.clone() }
+    try {
+        if t.picture.len() > 0 { try { let _ = daemon.write_whole(picture_path(t.dir, t.hash), t.picture.view_of(), 0, false)? } catch { e => fail No { why: daemon.os_text(e, "operator-pictures") } } }
+        if t.make { k.key = made_key(daemon.join(t.dir, "operator-key"))? }
+    } catch { e => { k.why = e.why } }
+    k
+}
+
+/// Made and kept; or the one that's there by now.
+fn made_key(path: str) -> str needs { daemon.Away } fails { No } {
+    let had = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+    if daemon.mesh.MeshKey.read(had) is .Some(_) { return had }
+    let seed = try { std.sys.Random.bytes(32)? } catch { _ => fail No { why: "no random numbers" } }
+    let .Some(key) = daemon.mesh.MeshKey.of(seed) else { fail No { why: "not a key" } }
+    try { let _ = daemon.write_whole(path, key.text(), 0o600, true)? } catch { e => fail No { why: "operator-key: ${daemon.os_text(e, "")}" } }
+    key.text()
+}
+
+fn profile_kept(mut h: daemon.Host, k: Kept) needs { daemon.Here } {
+    if k.why != "" { return h.fail(k.who, k.why) }
+    if k.key != "" { h.core.key = k.key.clone() }
+    set_operator(mut h, k.who, k.line, true)
+}
+
+/// A PNG's or a JPEG's hash, its name here.
+fn picture_hash(bytes: Vec<u8>) -> str fails { No } {
+    let png: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    let jpeg: Vec<u8> = [0xffu8, 0xd8u8, 0xffu8]
+    if bytes.len() > PICTURE_MAX || !(begins(bytes, png) || begins(bytes, jpeg)) { fail No { why: said("bad_picture") } }
+    std.enc.hex_str(std.crypto.sha256(bytes))
+}
+
+fn begins(bytes: Vec<u8>, with: Vec<u8>) -> bool {
+    if bytes.len() < with.len() { return false }
+    for i in 0..with.len() { if bytes[i] != with[i] { return false } }
+    true
+}
+
+pub fn operator_picture(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let id = text(m, "operator")
+    let hash = ""
+    for o in daemon.mesh.operators(h) { if o.id == id { hash = o.picture.clone() } }
+    let _ = h.job("picture", .Core { work: .Picture { who: who.clone(), dir: h.dir.clone(), id, hash } })
+}
+
+/// A job's.
+fn picture_line(dir: str, id: str, hash: str) -> str needs { daemon.Away } {
+    let bytes: Option<Vec<u8>> = if hash == "" { .None } else { try { .Some(std.sys.Fs.read(picture_path(dir, hash))?) } catch { _ => .None } }
+    let f = daemon.Fields.op("operator_picture")
+    f.text("operator", id)
+    // (one that isn't what its name says it is isn't given)
+    f.raw("picture", if bytes is .Some(b) { if std.enc.hex_str(std.crypto.sha256(b)) == hash { wire.quoted(std.enc.base64_str(b, .Standard)) } else { "null" } } else { "null" })
+    f.raw("hash", or_null(hash))
+    f.finish()
+}
+
+pub fn operator_set(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } { set_operator(mut h, who, m.line, false) }
+
+/// `kept`: what it needs on the disk is there.
+fn set_operator(mut h: daemon.Host, who: daemon.Who, line: str, kept: bool) needs { daemon.Here } {
+    let id = try { set_profile(mut h, who, line, kept)? } catch { e => return h.fail(who, e.why) }
+    if id == "" { return }
+    for o in daemon.mesh.operators(h) {
+        if o.id == id { return h.reply_line(who, "{\"op\":\"operator\",\"operator\":${daemon.mesh.operator_json(o)}}") }
+    }
+    h.fail(who, said("unknown"))
+}
+
+/// Their id, "" when something's to be written first. Their profile signed anew with what's given, the rest as it was; made, with their key, by the first one that has a name.
+fn set_profile(mut h: daemon.Host, who: daemon.Who, line: str, kept: bool) -> str needs { daemon.Here } fails { No } {
+    let own = h.core.access.owner.clone()
+    if own != "" && operator_key(h) is .None { fail No { why: said("no_key") } }
+    let c = daemon.cursor(line)
+    let put: Vec<u8> = []
+    let had = daemon.mesh.own_card(h)
+    let was: Option<daemon.mesh.CardSaid> = if own == "" { .None } else if had is .Some(card) { daemon.mesh.profile_checked(card.profile, card.profile_sig) } else { .None }
+    let (name, color, picture, at): (str, str, str, f64) = if was is .Some(w) { (w.name.clone(), w.color.clone(), w.picture.clone(), w.at) } else { ("", "", "", 0.0) }
+    if daemon.node_at(c, "name") is .Some(_) { name = clean_name(daemon.text_at(c, "name")) }
+    if name == "" { fail No { why: said("no_name") } }
+    // (null: one by their id)
+    if daemon.field(c, "color") is .Some(v) { color = clean_color(daemon.as_text(v) ?? "") }
+    if daemon.opt_text(c, "picture") is .Some(data) {
+        picture = if data == "" { "" } else {
+            let .Some(bytes) = daemon.mesh.decode64(data) else { fail No { why: said("bad_picture") } }
+            let hash = picture_hash(bytes)?
+            if !kept { put = move bytes }
+            hash
+        }
+    }
+    if !kept && (put.len() > 0 || operator_key(h) is .None) {
+        let _ = h.put_work("operator", .Core { work: .Keep { keep: ToKeep { who: who.clone(), line: line.clone(), dir: h.dir.clone(), make: operator_key(h) is .None, hash: picture, picture: move put } } })
+        return ""
+    }
+    let .Some(key) = operator_key(h) else { fail No { why: said("no_key") } }
+    let id = daemon.mesh.operator_id(key.public)
+    // (always after the one before it, or no other host would take it)
+    let now = if at + 0.001 > h.now { at + 0.001 } else { h.now }
+    let profile = daemon.mesh.CardSaid { operator: id.clone(), key: key.public.clone(), name, color, picture, at: now }
+    let card = if had is .Some(card) && own != "" {
+        let new = card.clone()
+        new.profile = daemon.mesh.card_profile(profile)
+        new.profile_sig = key.sign(new.profile)
+        new
+    } else {
+        daemon.mesh.card_taken(daemon.mesh.card_made(key, profile, h.id, h.mesh.m.key.public, now), h.mesh.m.key)
+    }
+    if !daemon.mesh.set_card(mut h, card) { fail No { why: said("bad_card") } }
+    id
+}

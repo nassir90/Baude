@@ -1,0 +1,41 @@
+namespace daemon.codex
+
+priv fn called(title: str, input: str, kind: str) -> str {
+    let c = named_call(title, daemon.js.parse(input) ?? daemon.js.null(), kind)
+    "${c.name} ${daemon.js.line_of(c.input)}"
+}
+
+test "an MCP tool agy calls is named as Claude Code names one" {
+    assert called("MCP Tool chats", "{\"ServerName\":\"mesh\",\"ToolName\":\"chats\",\"Arguments\":{\"host\":\"Mac\"}}", "execute") == "mcp__mesh__chats {\"host\":\"Mac\"}"
+    assert called("MCP Tool send", "{\"ServerName\":\"claude.ai Slack\",\"ToolName\":\"send\",\"Arguments\":\"{\\\"to\\\": \\\"x\\\"}\"}", "") == "mcp__claude_ai_Slack__send {\"to\":\"x\"}"
+    assert called("MCP Tool chats", "{\"ServerName\":\"mesh\",\"ToolName\":\"chats\"}", "execute") == "mcp__mesh__chats {}"
+    assert called("ls", "{\"CommandLine\":\"ls\",\"ServerName\":\"x\",\"ToolName\":\"y\"}", "execute") == "Bash {\"command\":\"ls\",\"ServerName\":\"x\",\"ToolName\":\"y\"}"
+    assert server_key("Café one") == "Caf__one"
+}
+
+test "agy's own tools are Claude Code's, by their arguments" {
+    assert called("Edit a", "{\"Path\":\"a\",\"Target\":\"x\",\"Replacement\":\"y\",\"More\":1}", "edit") == "Edit {\"file_path\":\"a\",\"old_string\":\"x\",\"new_string\":\"y\",\"More\":1}"
+    assert called("Write a", "{\"Path\":\"a\",\"Content\":\"x\"}", "edit") == "Write {\"file_path\":\"a\",\"content\":\"x\"}"
+    assert called("Look", "{\"Prompt\":\"p\",\"Role\":\"r\",\"TypeName\":\"t\"}", "") == "Agent {\"prompt\":\"p\",\"description\":\"r\",\"subagent_type\":\"t\"}"
+    assert called("View", "{\"Path\":\"a\",\"StartLine\":3,\"EndLine\":5}", "read") == "Read {\"file_path\":\"a\",\"offset\":3,\"limit\":3}"
+    assert called("View", "{\"Path\":\"a\",\"StartLine\":3,\"EndLine\":1}", "read") == "Read {\"file_path\":\"a\",\"EndLine\":1,\"offset\":3}"
+    assert called("List a", "{\"Path\":\"a\"}", "search") == "Search {\"Path\":\"a\",\"description\":\"List a\"}"
+    assert called("Plan", "{\"steps\":[{\"status\":\"Done\",\"title\":\"a\"},{\"title\":\"b\"}]}", "") == "TodoWrite {\"todos\":[{\"content\":\"a\",\"status\":\"completed\"},{\"content\":\"b\",\"status\":\"pending\"}]}"
+}
+
+test "a search of the web, by its title or its arguments" {
+    assert called("\"blood \\\"lang\\\"\" on Web", "{}", "search") == "WebSearch {\"query\":\"blood \\\"lang\\\"\"}"
+    assert called("\"x\" on example.com", "{\"query\":\"y\"}", "") == "WebSearch {\"query\":\"y\",\"domain\":\"example.com\"}"
+    assert web_search("\"x\" on the moon").is_none()
+    assert web_search("\"x\" on moon").is_none()
+    assert called("Look it up", "{\"query\":\"y\"}", "fetch") == "WebSearch {\"query\":\"y\"}"
+    assert called("grep", "{\"query\":\"y\",\"SearchPath\":\"/\"}", "search") == "Search {\"query\":\"y\",\"SearchPath\":\"/\",\"description\":\"grep\"}"
+}
+
+test "any other call keeps its title, cut, with the whole as its description" {
+    assert called("run_it", "{\"a\":1}", "") == "run_it {\"a\":1}"
+    assert called("Run the thing", "{\"a\":1}", "execute") == "Bash {\"a\":1,\"description\":\"Run the thing\"}"
+    let long = "one two three four five six seven eight nine ten"
+    assert called(long, "{}", "") == "one two three four five six seven eight… {\"description\":\"$long\"}"
+    assert called("run", "null", "") == "run {}"
+}

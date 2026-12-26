@@ -1,0 +1,304 @@
+/// Record drawn: the left column (the open notebook's pages as a tree, and under them the notebooks), a page with its title over it, and
+/// what's asked.
+namespace views.record
+
+const ASK_W: f32 = 372.0
+const ROW: f32 = 28.0
+/// Between rows, in from the column's sides, a row's own padding, where a name starts in it, a level further in.
+const SPACE: f32 = 1.0
+const SIDE: f32 = 6.0
+const PAD: f32 = 8.0
+/// How large what's said of a host that's away is.
+const NOTE: f32 = kit.TEXT * 0.85
+const START: f32 = 6.0
+const STEP: f32 = 18.0
+const HEAD: f32 = kit.TEXT * 0.85
+
+fn ground(l: look.Look) -> ui.Color { l.c.view_bg_color }
+fn ink(l: look.Look, a: f32) -> ui.Color { kit.glaze(l, l.c.window_fg_color, a) }
+
+pub fn draw(s: views.Model, at: views.At, page: views.Page, room: ui.Size, mut v: ui.View<views.Msg>) {
+    match page.what {
+        "list" => list(s, at, room, mut v)
+        "page" | "gone" => sheet(s, at, room, mut v)
+        "chat" => read(s, at, page, room, mut v)
+        _ => nothing(s, at, room, mut v)
+    }
+}
+
+/// With no tab open: blank, or how to begin.
+fn nothing(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let st = s.areas.record
+    if st.trouble != "" && !st.ready { kit.empty(l, s.kit, mut v, "trouble", .DialogWarning, "The notebooks can't be opened", st.trouble, room.w, room.h, |mut v| {}); return }
+    if !st.ready || here(s) is .Some(_) || missing(s) != "" || unlisted(s) { return }
+    kit.empty(l, s.kit, mut v, "none", .SystemUsers, "Make a Notebook", "", room.w, room.h) { mut v =>
+        kit.button(l, s.kit, mut v, "new", kit.Button { label: "New Notebook", kind: .Suggested, pill: true }, msg(at, .NewBook))
+    }
+}
+
+fn sheet(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let r = s.seats[s.seat(at)].record
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("paper", ui.Box { h: .Fill }) { mut v =>
+        if r.finds.open { draw_find(s, at, room.w, mut v) }
+        v.stack("page", ui.Box { h: .Fill, style: clip }) { mut v =>
+            r.sheet.draw(mut v, views.memory.page_look(s), "sheet", "", ground(l), .Record, at)
+            draw_answers(s, at, mut v)
+            draw_names(s, at, mut v)
+            draw_card(s, at, r.w, r.h, mut v)
+            let (y, x, w) = r.sheet.top()
+            let tall = r.sheet.head + TITLE_TOP + TITLE_LINE - UNDER
+            if y + tall > 0.0 && r.w > 0.0 {
+                // (what's scrolled past goes out at the top: it stands on the foot of what's left)
+                v.col("over", ui.Box { w: .Fixed(r.w), h: .Fixed(std.num.max<f32>(y + tall, 0.0)), justify: .End, style: clip }) { mut v =>
+                    let page = s.here(at)
+                    let turn = marks(s)
+                    let mark: Option<record.Mark> = if page.what == "gone" { .Some(.Gone) } else if turn.find_index(|m| m.0 == page.id) is .Some(i) { .Some(turn[i].1) } else { .None }
+                    v.stack("title", ui.Box { w: .Fixed(x + w), h: .Fixed(tall), min_h: tall, pad: ui.Insets { left: x, top: TITLE_TOP, right: 0.0, bottom: 0.0 } }) { mut v =>
+                        if mark is .Some(m) { if tint(l, .Did(m)) is .Some(c) { kit.text.fill(mut v, x, TITLE_TOP, w, tall - TITLE_TOP, c) } }
+                        if mark is .Some(.Gone) { kit.text.fill(mut v, x, TITLE_TOP + (tall - TITLE_TOP) * 0.55, l.width(mut v, record.short(page.id), TITLE, look.SANS_BOLD), 2.0, kit.ink(l)) }
+                        r.title.draw(mut v, l, "text", "", |move ev: ui.InputEvent| -> views.Msg { msg(at, .Title(move ev)) })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- the left column
+
+/// A group's name, faint where it isn't the one shown.
+fn named(l: look.Look, mut v: ui.View<views.Msg>, key: str, words: str, on: bool) { kit.text(l, mut v, key, words, HEAD, ink(l, if on { 0.6 } else { 0.35 }), look.SANS_BOLD) }
+
+fn plus(l: look.Look, s: views.Model, mut v: ui.View<views.Msg>, key: str, tip: str, keys: str, move does: views.Msg) {
+    let st = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(l, 0.08)) })
+    v.row(key, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v => kit.icon(l, mut v, "icon", .ListAdd, 16.0, ink(l, 0.75)) }
+    v.describe(0, tip)
+    v.on_click(move does)
+    kit.tip(l, s.kit, mut v, tip, keys)
+}
+
+fn list(s: views.Model, at: views.At, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let st = s.areas.record
+    let all = bots(s)
+    let on_bots = all.len() > 0 && st.store.books_tab == "bots"
+    // As tall as the longer of the two, so its head stays put as one's picked.
+    let books = if st.store.books_folded { 0.0 } else { std.num.min<f32>(std.num.max<f32>(st.store.notebooks.len().to_f32() * (ROW + SPACE), bots_h(all)) + 6.0, 240.0) }
+    let why = missing(s)
+    let said = if why == "" { 0.0 } else { views.sidebar.away_h(l, why, room.w, SIDE, SPACE, NOTE) }
+    let foot = 1.0 + HEAD_H + books + said
+    v.col("list", ui.Box { h: .Fill }) { mut v =>
+        if why != "" { views.sidebar.away_note(l, s.kit, mut v, "why", why, room.w, SIDE, SPACE, NOTE) }
+        v.row("pages-head", ui.Box { h: .Fixed(HEAD_H), align: .Center, pad: ui.Insets { left: SIDE + 22.0, top: SIDE + SPACE, right: SIDE + PAD, bottom: 0.0 } }) { mut v =>
+            named(l, mut v, "name", "Pages", true)
+            v.space()
+            if here(s) is .Some(_) { plus(l, s, mut v, "add", "New page (+Name in a page makes one under it)", "", msg(at, .Ask("new_page", ""))) }
+        }
+        v.scroll("pages", ui.Box { h: .Fixed(std.num.max<f32>(room.h - HEAD_H - foot, 0.0)) }) { mut v => pages(s, at, room.w, mut v) }
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(kit.glaze(l, l.c.borders, 0.5)) }) })
+        v.row("books-head", ui.Box { h: .Fixed(HEAD_H), align: .Center, gap: 2.0, pad: ui.Insets { left: SIDE, top: SIDE + SPACE, right: SIDE + PAD, bottom: 0.0 } }) { mut v =>
+            let fold = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(l, 0.08)) })
+            v.row("fold", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: fold }) { mut v => kit.icon(l, mut v, "icon", if st.store.books_folded { .PanEnd } else { .PanDown }, 16.0, ink(l, 0.65)) }
+            v.describe(if st.store.books_folded { 0u8 } else { ui.EXPANDED }, if st.store.books_folded { words.common.expand() } else { words.common.collapse() })
+            v.on_click(msg(at, .Fold))
+            v.row("tab", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center }) { mut v => named(l, mut v, "name", "Notebooks", !on_bots) }
+            v.describe(if on_bots { 0u8 } else { ui.SELECTED }, "Notebooks")
+            v.on_click(msg(at, .Tab("notebooks")))
+            if all.len() > 0 {
+                v.row("bots-tab", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, pad: ui.Insets { left: 8.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => named(l, mut v, "name", words.common.bots(), on_bots) }
+                v.describe(if on_bots { ui.SELECTED } else { 0u8 }, words.common.bots())
+                v.on_click(msg(at, .Tab("bots")))
+            }
+            v.space()
+            if !on_bots { plus(l, s, mut v, "add", "New Notebook", if l.mac { "<Primary>N" } else { "<Control>N" }, msg(at, .NewBook)) }
+        }
+        if books > 0.0 {
+            v.scroll("books", ui.Box { h: .Fixed(books), pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+                if on_bots { draw_bots(s, at, all, room.w, mut v) }
+                else { for i in 0..st.store.notebooks.len() {
+                    let n = st.store.notebooks[i]
+                    line(s, i, n.full_name(), 0, n.id == st.store.open, false, room.w, mut v, .Plain) { mut v => warned(s, n.full_name(), refused_book(s, n), room.w, mut v) }
+                    v.on_click(msg(at, .Book(n.id.clone())))
+                    if !n.id.starts_with("bot:") { kit.opens(s.kit, mut v, views.menu(at, .Record, "book", n.id), .Pointer) }
+                } }
+            }
+        }
+    }
+}
+
+const HEAD_H: f32 = SIDE + SPACE + ROW
+
+/// What Meta did to it this turn, or that it pointed at it.
+@derive(Copy)
+enum Now { Plain, Lit, Did(record.Mark) }
+
+fn tint(l: look.Look, now: Now) -> Option<ui.Color> {
+    match now {
+        .Plain => .None
+        .Lit => .Some(kit.glaze(l, l.c.accent_bg_color, 0.35))
+        .Did(m) => .Some(kit.glaze(l, match m { .Added => l.c.diff_added, .Edited => l.c.diff_edited, .Moved => l.c.diff_moved, .Gone => l.c.diff_removed }, 0.28))
+    }
+}
+
+/// One line of a list: its name, in by its depth, on a ground of its own; `under` is drawn beneath it.
+fn line(s: views.Model, i: u64, words: str, depth: u64, on: bool, faint: bool, w: f32, mut v: ui.View<views.Msg>, now: Now, under: |mut ui.View<views.Msg>| -> ()) {
+    let l = s.look
+    v.stack_ix(i, ui.Box { h: .Fixed(ROW + SPACE), pad: ui.Insets { left: SIDE, top: SPACE, right: SIDE, bottom: 0.0 } }) { mut v =>
+        let gone = now is .Did(.Gone)
+        let lit = tint(l, now)
+        let st = v.style(ui.Style { radius: l.control(), bg: if lit is .Some(_) { lit } else if on { .Some(ink(l, 0.1)) } else { .None }, hover_bg: .Some(ink(l, if on { 0.13 } else { 0.05 })) })
+        let x = PAD + START + depth.to_f32() * STEP
+        v.row("line", ui.Box { h: .Fixed(ROW), align: .Center, style: st, pad: ui.Insets { left: x, top: 0.0, right: PAD + 4.0, bottom: 0.0 } }) { mut v =>
+            let said = kit.cut(l, mut v, words, kit.TEXT, w - SIDE * 2.0 - x - PAD - 4.0)
+            kit.text(l, mut v, "name", said, kit.TEXT, if gone { l.c.error_color } else if faint { kit.dim(l) } else { kit.ink(l) })
+        }
+        under(mut v)
+        if gone {
+            let wide = std.num.min<f32>(l.width(mut v, words, kit.TEXT), w - SIDE * 2.0 - x - PAD - 4.0)
+            v.stack("struck", ui.Box { h: .Fixed(ROW) }) { mut v => kit.text.fill(mut v, x, ROW / 2.0, wide, 1.0, l.c.error_color) }
+        }
+    }
+    v.describe(if on { ui.SELECTED } else { 0u8 }, words)
+}
+
+fn pages(s: views.Model, at: views.At, w: f32, mut v: ui.View<views.Msg>) {
+    let .Some(i) = here(s) else { return }
+    let n = s.areas.record.store.notebooks[i]
+    let front = s.windows[s.window(at)]
+    let shown = front.page_at(front.front)
+    let turn = marks(s)
+    let listed = n.open.clone()
+    for m in turn { if m.1 is .Gone { listed.push(m.0.clone()) } }
+    let rows = n.rows(listed)
+    let depths: Vec<u64> = [record.depth(r.page) for r in rows]
+    for k in 0..rows.len() {
+        let r = rows[k]
+        let mark: Option<record.Mark> = if turn.find_index(|m| m.0 == r.page) is .Some(i) { .Some(turn[i].1) } else { .None }
+        let gone = mark is .Some(.Gone)
+        let now: Now = if s.areas.record.meta.lit.contains(r.page) && !gone { .Lit } else if mark is .Some(m) { .Did(m) } else { .Plain }
+        line(s, k, shown_name(s, r.page), depths[k], front.front != 0 && shown.area is .Record && shown.id == r.page, r.empty, w, mut v, now) { mut v => guides(s.look, depths, k, mut v); if !gone { warned(s, r.page, refused_page(s, r.page), w, mut v) } }
+        if gone { v.on_click(msg(at, .Gone(r.page.clone()))); continue }
+        v.on_click(msg(at, .Open(r.page.clone())))
+        kit.opens(s.kit, mut v, views.menu(at, .Record, "page", r.page), .Pointer)
+    }
+}
+
+/// The lines from a page's name down to those under it.
+fn guides(l: look.Look, depths: Vec<u64>, i: u64, mut v: ui.View<views.Msg>) {
+    let d = depths[i]
+    if d == 0 { return }
+    let c = kit.solid(l, l.c.window_fg_color, 0.35)
+    v.stack("guides", ui.Box { h: .Fixed(ROW) }) { mut v =>
+        for level in 1..d + 1 {
+            let goes = false
+            for n in i + 1..depths.len() { if depths[n] < level { break }; if depths[n] == level { goes = true; break } }
+            let x = PAD + START + (level - 1).to_f32() * STEP + 5.0
+            // (the first under its parent starts where the name over it ends)
+            let top: f32 = if level == d && depths[i - 1] < d { -6.0 } else { 0.0 - SPACE }
+            if level == d {
+                kit.text.fill(mut v, x, top, 1.0, (if goes { ROW } else { ROW / 2.0 }) - top, c)
+                kit.text.fill(mut v, x, ROW / 2.0, STEP - 8.0, 1.0, c)
+            } else if goes { kit.text.fill(mut v, x, 0.0 - SPACE, 1.0, ROW + SPACE, c) }
+        }
+    }
+}
+
+// ---- menus, and what's asked
+
+pub fn menu(s: views.Model, at: views.At, what: str, id: str, mut m: kit.Menu<views.Msg>) {
+    match what {
+        "page" => {
+            m.item("New Page…", msg(at, .Ask("new_page", id.clone())))
+            if id == record.HOME { return }
+            m.line()
+            m.item(words.common.rename(), msg(at, .Ask("rename_page", id.clone())))
+            m.item(words.common.delete(), msg(at, .Ask("delete_page", id.clone())))
+        }
+        "book" => {
+            m.item(words.common.rename(), msg(at, .Ask("rename_book", id.clone())))
+            m.item(words.common.delete(), msg(at, .Ask("delete_book", id.clone())))
+        }
+        "text" => views.memory.text_menu(s.seats[s.seat(at)].record.sheet, at, mut m, |d: views.memory.TextDo| -> views.Msg { msg(at, .Text(d)) })
+        "host" => host_menu(s, at, mut m)
+        "host-own" => { let off = if s.app.host_at(whose(s)) is .Some(h) { s.app.hosts[h].off } else { false }; m.item(if off { words.hosts.activate() } else { words.hosts.deactivate() }, msg(at, .Active(off))) }
+        "main" => {
+            m.main = true
+            m.hang = .Middle
+            unsent_items(s, at, mut m)
+            m.item("Open a Chat…", msg(at, .Chats))
+            m.add(kit.Item<views.Msg> { label: words.tabs.copy_link_to_page(), keys: "<Primary><Shift>L", msg: .Some(msg(at, .Link(0))) })
+            m.item(words.window.copy_transcript(), .In(at, .Frame(.Do(.Copy))))
+            m.line()
+            m.add(kit.Item<views.Msg> { label: words.window.maximise(), msg: .Some(.In(at, .Frame(.Key(.Alone)))) })
+            m.add(kit.Item<views.Msg> { label: words.meta_settings.full_width(), checked: .Some(s.areas.record.store.full_width), msg: .Some(msg(at, .Full)) })
+            m.add(kit.Item<views.Msg> { label: words.code_view.wrap(), checked: .Some(s.app.prefs.flag_or(.CodeWrap, !s.look.touch)), msg: .Some(.In(at, .Frame(.Do(.Wrap)))) })
+            m.line()
+            views.frame.host_views(s, at, mut m)
+            m.line()
+            views.frame.usage_item(s, at, mut m)
+            m.add(kit.Item<views.Msg> { label: "Export Notebook…", disabled: here(s) is .None, msg: .Some(msg(at, .Export(false))) })
+            m.item("Export All Notebooks…", msg(at, .Export(true)))
+            m.line()
+            m.add(kit.Item<views.Msg> { label: words.window.settings_title(), keys: "<Primary>comma", msg: .Some(.In(at, .Frame(.Key(.Settings)))) })
+            m.item(words.changelog.title(), .In(at, .Frame(.Do(.Changelog))))
+            m.item(words.mesh_versions.title(), .In(at, .Frame(.Do(.Mesh))))
+            m.line()
+            m.add(kit.Item<views.Msg> { label: words.fixes.send_feedback(), keys: "<Primary>period", msg: .Some(.In(at, .Frame(.Key(.Feedback)))) })
+            m.item(words.window.ongoing_feedback(), .In(at, .Frame(.Do(.Ongoing))))
+            m.line()
+            m.item(words.code_apart.restart_app("Record"), .In(at, .Frame(.Do(.Restart))))
+            m.item(words.code_apart.restart_daemon(), .In(at, .Frame(.Do(.Daemon))))
+        }
+        "tab" => {
+            let is_chat = if page_of_tab(s, at, id) is .Some(p) { p.what == "chat" } else { false }
+            m.item(words.tabs.copy_link(), msg(at, .Link(tab_n(id))))
+            m.add(kit.Item<views.Msg> { label: words.common.rename(), disabled: !is_chat, msg: .Some(msg(at, .RenameChat(tab_n(id)))) })
+        }
+        _ => {}
+    }
+}
+
+/// What's asked: a name, or whether it's sure.
+pub fn over(s: views.Model, o: views.Over, room: ui.Size, mut v: ui.View<views.Msg>) {
+    let l = s.look
+    let at = o.at
+    if o.what == "chats" { draw_chats(s, at, room, mut v); return }
+    let (heading, under, does, sure) = match o.what {
+        "discard" => discard_words(s)
+        "new_page" => ("New page", if o.id == "" { "" } else { "Under ${o.id}" }, words.common.add(), false)
+        "new_book" => ("New Notebook", "", words.common.create(), false)
+        "rename_book" => (words.common.rename(), "", words.common.rename(), false)
+        "rename_chat" => ("Rename chat", "", words.common.rename(), false)
+        "export_one" => ("Export ${name(s)}", "", "Export…", false)
+        "export_all" => ("Export Notebooks", "", "Export…", false)
+        "delete_page" => ("Delete ${record.short(o.id)}?", "", words.common.delete(), true)
+        _ => {
+            let i = s.areas.record.store.book(o.id) ?? 0
+            let n = if i < s.areas.record.store.notebooks.len() { s.areas.record.store.notebooks[i].clone() } else { record.Notebook {} }
+            let k = n.pages.len()
+            ("Delete ${n.full_name()}?", "Its notes (${k} page${if k == 1 { "" } else { "s" }}) go with it.", words.common.delete(), true)
+        }
+    }
+    let inner = room.w - 48.0
+    // (Enter only ever lets go of what can't be had back)
+    if sure { v.key(.Enter, ui.Mods {}, msg(at, .Answer(false))) }
+    if o.what.starts_with("export_") { v.key(.Enter, ui.Mods {}, msg(at, .Answer(true))) }
+    v.col("ask", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        kit.para(l, mut v, "heading", heading, 20.0, kit.ink(l), inner, look.SANS_BOLD, true)
+        if under != "" { kit.para(l, mut v, "about", under, kit.TEXT, kit.ink(l), inner, look.SANS, true) }
+        if o.what.starts_with("export_") {
+            kit.check(l, mut v, "extras", "Include glossary and chats", s.areas.record.with_extras, msg(at, .Extras))
+            kit.tip(l, s.kit, mut v, "What's shown of the chats named in its notes, and what's been looked up in their folders")
+        } else if !sure { views.parts.draw_field(l, mut v, "name", s.areas.record.asked, "", inner, |move ev: ui.InputEvent| -> views.Msg { msg(at, .Name(move ev)) }) }
+        v.row("answers", ui.Box { h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let each = (inner - 12.0) / 2.0
+            kit.answer(l, s.kit, mut v, "no", words.common.cancel(), .Plain, each, msg(at, .Answer(false)))
+            kit.answer(l, s.kit, mut v, "yes", does, if sure { .Destructive } else { .Suggested }, each, msg(at, .Answer(true)))
+        }
+    }
+    v.describe_dialog()
+    v.describe(0, heading)
+}

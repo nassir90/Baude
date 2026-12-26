@@ -1,0 +1,429 @@
+namespace client_tests
+
+fn bytes_of_text(s: str) -> Vec<u8> { std.bytes.of_str(s) }
+
+fn mirrored(from: u64, text: str) -> client.Mirrored { let m = client.Mirrored { host: "here", chat: "c1", from, next: from }; m.add(from, bytes_of_text(text).view_of(), 0.0); m }
+
+test "what's kept comes back as it was, and half of it doesn't" {
+    let m = mirrored(100, "one\ntwo é\nhal")
+    assert m.next == 100 + 14
+    let text = m.write()
+    let back = client.Mirrored.read("here", "c1", text) ?? client.Mirrored { host: "", chat: "" }
+    // (a line still being written isn't kept)
+    assert back.from == 100 && back.next == 111 && back.data.view_of() == m.data.view_of()[0..11]
+    assert client.Mirrored.read("here", "c1", text[0..text.len - 1]) is .None
+    assert client.Mirrored.read("here", "c1", "") is .None && client.Mirrored.read("here", "c1", "junk\nmore") is .None
+}
+
+test "read on from, it grows, and only its end is held" {
+    let m = mirrored(0, "a\n")
+    m.add(2, b"b\n", 0.0)
+    assert m.next == 4 && m.from == 0
+    // (a page that doesn't follow starts it anew, from its first whole line)
+    m.add(48, b"b\nc\n", 0.0)
+    assert m.from == 50 && m.next == 52
+    let line = "${std.text.repeat("x", 999)}\n"
+    for i in 0..400 { let at = m.next; m.add(at, bytes_of_text(line).view_of(), 0.0); let _ = i }
+    assert m.data.len() <= 262144 && m.data.len() > 260000 && m.next == 52 + 400000 && m.next - m.from == m.data.len() && m.data[0] == 120
+}
+
+test "it's shown only while it's the transcript its host has" {
+    let m = mirrored(0, "one\ntwo\n")
+    assert m.fits(wire.Session { size: 8 }) && m.fits(wire.Session { size: 100 })
+    // (listed shorter: its list may be behind)
+    assert m.fits(wire.Session { size: 7 }) && !m.fits(wire.Session { size: 200000 }) && !m.fits(wire.Session { size: 8, rotated: .Some(5.0) })
+    assert m.same(4, b"two\nthree\n") && m.same(4, b"tw")
+    assert !m.same(4, b"2.0\nthree\n") && !m.same(4, b"2")
+}
+
+test "asked for, read and written by the chat's id under its host's" {
+    let a = started()
+    a.keeps = true
+    assert a.mirror_ask("here", "c1")
+    let o = a.out[a.out.len() - 1].clone()
+    assert o.kind is .Kept && o.data.contains("chats/${DESK}/c1.jsonl")
+    a.mirror_page("here", "c1", 0, b"one\n")
+    a.out.clear()
+    a.mirror_keep("here", "c1")
+    assert a.out.len() == 1 && a.out[0].kind is .Keep && a.out[0].data.contains("one")
+    // (nothing new since)
+    a.mirror_keep("here", "c1")
+    assert a.out.len() == 1
+    assert !a.mirror_ask("here", "../c1") && !a.mirror_ask("attic", "c1")
+}
+
+// ---- a chat seen before
+
+const FIRST: str = "{\"type\":\"user\",\"uuid\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"First\"}}\n"
+const SECOND: str = "{\"type\":\"user\",\"uuid\":\"u2\",\"message\":{\"role\":\"user\",\"content\":\"Second\"}}\n"
+const OTHER: str = "{\"type\":\"user\",\"uuid\":\"u9\",\"message\":{\"role\":\"user\",\"content\":\"Other\"}}\n"
+
+/// What the shell had kept: what the app was told to keep before it was started again.
+fn kept_of(a: client.App) -> str {
+    let text = ""
+    for o in a.out { if o.kind is .Keep { let c = std.json.Cursor.new(o.data); if client.text_at(c, "name").starts_with("chats/") { text = client.text_at(c, "text") } } }
+    text
+}
+
+/// The app started again with the chat open, before its host has said a thing.
+fn opened_again(kept: str) -> client.App {
+    let a = client.App.new(5, false)
+    a.tick(1000)
+    a.keeps = true
+    a.hosts[0].id = DESK.clone()
+    a.see("here", "s1")
+    for o in a.out.clone() { if o.kind is .Kept && o.data.contains("chats/") { a.called_back(o.host, "{\"text\":${client.quoted(kept)}}", if kept == "" { "none" } else { "" }) } }
+    a
+}
+
+fn says_page(mut a: client.App, file: str, limit: u64) {
+    for _ in 0..200 {
+        let at = a.wanted.find_index(|w| w.want is .Page)
+        let .Some(k) = at else { return }
+        let i = a.talk_at("here", "s1") ?? 0
+        let from = a.talks[i].asked
+        let to = std.num.min<u64>(from + limit, file.len)
+        let bytes: [u8] = file
+        a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[k].req},\"session\":\"s1\",\"offset\":${from},\"next\":${to},\"size\":${file.len},\"data\":\"${std.enc.base64_str(bytes[from..to], .Standard)}\"}")
+    }
+}
+
+fn lists_s1(mut a: client.App, size: u64, rotated: str) { a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Beds\",\"cwd\":\"/home/sam\",\"state\":\"idle\",\"size\":${size}${rotated}}]}") }
+
+fn texts(a: client.App) -> str {
+    let out: Vec<str> = []
+    for p in a.talks[a.talk_at("here", "s1") ?? 0].talk.pieces { out.push(p.text.clone()) }
+    std.text.join(out, ",")
+}
+
+test "a chat seen before is there before its host is, and only what's newer is read once it has said the same" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    assert texts(a) == "First"
+    let kept = kept_of(a)
+    assert kept.contains("First")
+
+    let b = opened_again(kept)
+    assert texts(b) == "First" && b.talks[0].talk.loaded && !b.talks[0].attached
+    // Read on in pieces cut anywhere, over what's held and past it.
+    for cut in 1..60 {
+        let c = opened_again(kept)
+        joins_desk(mut c)
+        lists_s1(mut c, FIRST.len + SECOND.len, "")
+        says_page(mut c, "${FIRST}${SECOND}", cut)
+        assert texts(c) == "First,Second" && !c.talks[0].reading
+        assert kept_of(c).contains("Second")
+    }
+}
+
+test "a chat that isn't what it was is read anew" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let kept = kept_of(a)
+    // Rewritten, and longer since; rotated; and shorter.
+    for (file, rotated) in [("${OTHER}${SECOND}", ""), ("${OTHER}${SECOND}", ",\"rotated\":9.5"), ("{}\n", "")] {
+        let b = opened_again(kept)
+        assert texts(b) == "First"
+        joins_desk(mut b)
+        lists_s1(mut b, file.len, rotated)
+        says_page(mut b, file, 1000)
+        assert texts(b) == (if file.len > 5 { "Other,Second" } else { "" }) && b.talks[0].talk.loaded
+    }
+    // Rotated while it's open.
+    lists_s1(mut a, OTHER.len, ",\"rotated\":9.5")
+    says_page(mut a, OTHER, 1000)
+    assert texts(a) == "Other"
+}
+
+fn joins_desk(mut a: client.App) { a.opened("here"); a.line("here", desk_says("hello", "")) }
+
+test "what's heard is kept a moment after the turn's over, and now and then through a long one" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let heard = "{\"op\":\"claude\",\"session\":\"s1\",\"msg\":${SECOND.trim()}}"
+    a.line("here", heard)
+    assert !a.wanted.any(|w| w.want is .Keep) && a.next_tick() <= a.now + 500
+    a.tick(a.now + 500)
+    assert a.wanted.any(|w| w.want is .Keep)
+    let k = a.wanted.find_index(|w| w.want is .Keep) ?? 0
+    let bytes: [u8] = SECOND
+    a.line("here", "{\"op\":\"transcript\",\"req\":${a.wanted[k].req},\"offset\":${FIRST.len},\"next\":${FIRST.len + SECOND.len},\"size\":${FIRST.len + SECOND.len},\"data\":\"${std.enc.base64_str(bytes, .Standard)}\"}")
+    assert kept_of(a).contains("Second") && texts(a) == "First,Second"
+    // Working: not at each thing it says.
+    a.line("here", "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"state\":\"working\",\"size\":${FIRST.len + SECOND.len}}]}")
+    a.line("here", heard)
+    a.tick(a.now + 14000)
+    assert !a.wanted.any(|w| w.want is .Keep)
+    a.tick(a.now + 1000)
+    assert a.wanted.any(|w| w.want is .Keep)
+}
+
+test "sent before the chat's transcript came, a message is there meanwhile and follows what was said before it" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    let id = a.send_to("here", "s1", "Mine", [])
+    let ask = last(a)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    assert a.outgoing("here", "s1").len() == 1 && !a.shows_message("here", "s1", id)
+    // Its host has it: kept as that, not as one to send again.
+    assert a.unsent().contains("\"has\":true")
+    says_page(mut a, FIRST, 20)
+    assert texts(a) == "First,Mine" && a.outgoing("here", "s1").is_empty() && a.outbox.sends.is_empty()
+}
+
+fn state_line(state: str) -> str { "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"state\":\"${state}\",\"size\":${FIRST.len}}]}" }
+
+test "a chat says it's resumed, and from what, only where its agent is started again" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let died = "{\"op\":\"exited\",\"session\":\"s1\",\"code\":1}"
+    assert a.resumes("here", "s1") == ""
+    a.line("here", state_line("stopped"))
+    assert a.resumes("here", "s1") == "— Resumed —"
+    a.line("here", died)
+    assert a.resumes("here", "s1") == "— Resumed from claude binary error —"
+    a.line("here", "{\"op\":\"exited\",\"session\":\"s1\",\"code\":-15,\"stopped\":true}")
+    assert a.resumes("here", "s1") == "— Resumed —"
+    // Started again elsewhere: why it had stopped is over. Its end told before the list that says so: it isn't.
+    a.line("here", died)
+    a.line("here", state_line("idle"))
+    a.line("here", state_line("stopped"))
+    assert a.resumes("here", "s1") == "— Resumed —"
+    a.line("here", state_line("idle"))
+    a.line("here", died)
+    a.line("here", state_line("idle"))
+    a.line("here", state_line("stopped"))
+    assert a.resumes("here", "s1") == "— Resumed from claude binary error —"
+    // Running as the line went, and stopped as it's back.
+    a.line("here", state_line("idle"))
+    a.closed("here", "cut")
+    a.tick(a.now + 31000)
+    joins_desk(mut a)
+    a.line("here", state_line("stopped"))
+    says_page(mut a, FIRST, 1000)
+    assert a.resumes("here", "s1") == "— Resumed from network error —"
+    // Said over the message that does it, once.
+    let _ = a.send_to("here", "s1", "On we go", [])
+    let ask = last(a)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    assert texts(a) == "First,— Resumed from network error —,On we go"
+    // Another before it's listed as running again: the line isn't said twice.
+    let _ = a.send_to("here", "s1", "And on", [])
+    let next = last(a)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(next)}}")
+    assert texts(a) == "First,— Resumed from network error —,On we go,And on"
+    a.line("here", state_line("working"))
+    a.line("here", state_line("stopped"))
+    assert a.resumes("here", "s1") != ""
+}
+
+/// Quit with this in the drafts, and started again with its host away.
+fn away_again(a: client.App) -> client.App {
+    let b = opened_again(kept_of(a))
+    b.resend(a.unsent())
+    b
+}
+
+test "quit before its agent wrote it down, a message its host has is there with the host away, and once when it's back" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let id = a.send_to("here", "s1", "Mine", [])
+    let ask = last(a)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    assert a.unsent().contains(id)
+    let b = away_again(a)
+    assert texts(b) == "First" && b.outgoing("here", "s1").len() == 1
+    // Quit again before its host's back: still there.
+    let c = away_again(b)
+    assert c.outgoing("here", "s1").len() == 1 && c.unsent().contains(id)
+    let mine = "{\"type\":\"user\",\"uuid\":\"${id}\",\"message\":{\"role\":\"user\",\"content\":\"Mine\"}}\n"
+    joins_desk(mut b)
+    lists_s1(mut b, FIRST.len + mine.len, "")
+    says_page(mut b, "${FIRST}${mine}", 30)
+    // It's never sent again, and once it's in what's kept of the chat it's nowhere else.
+    assert texts(b) == "First,Mine" && b.outgoing("here", "s1").is_empty() && !b.out.any(|o| o.data.contains("\"op\":\"input\""))
+    b.tick(b.now + 1000)
+    assert b.unsent() == "[]"
+    // Its chat never read: shown at the end all the same.
+    let d = opened_again("")
+    d.resend(a.unsent())
+    assert d.outgoing("here", "s1").len() == 1 && !d.outbox.sends[0].unsure
+}
+
+test "one its host takes before what's kept of the chat has been read on from comes after what's in between" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    a.tick(a.now + 1000)
+    let b = opened_again(kept_of(a))
+    assert texts(b) == "First"
+    joins_desk(mut b)
+    let id = b.send_to("here", "s1", "Mine", [])
+    let other = "{\"type\":\"user\",\"uuid\":\"u9\",\"message\":{\"role\":\"user\",\"content\":\"Between\"}}\n"
+    lists_s1(mut b, FIRST.len + other.len, "")
+    let given = last(b)
+    assert given.contains(id)
+    b.line("here", "{\"op\":\"ok\",\"req\":${req_of(given)}}")
+    assert texts(b) == "First" && b.outgoing("here", "s1").len() == 1
+    says_page(mut b, "${FIRST}${other}", 1000)
+    assert texts(b) == "First,Between,Mine" && b.outgoing("here", "s1").is_empty()
+}
+
+test "what's queued at its host is there with the host away after a quit, till the host says otherwise" {
+    let a = two_queued()
+    let kept = a.unsent()
+    let b = client.App.new(8, false)
+    b.resend(kept)
+    assert b.queue_of("here", "s2").len() == 2 && b.unsent() == kept
+    // One was taken meanwhile.
+    b.line("here", "")
+    b.tick(1000)
+    joins_desk(mut b)
+    b.line("here", queue_line("s2", ["q2"], 5))
+    b.tick(b.now + 61000)
+    assert b.queue_of("here", "s2").len() == 1
+    // Nothing is any more: its host says no queue.
+    let c = client.App.new(9, false)
+    c.resend(kept)
+    c.queue_told("here", "attached", std.json.Cursor.new("{\"session\":{\"id\":\"s2\"}}"))
+    c.queue_read("here", "s2")
+    assert c.queue_of("here", "s2").is_empty()
+}
+
+fn at_the_end(x: client.App) -> Vec<str> { [x.outbox.sends[k].id.clone() for k in x.outgoing("here", "s2")] }
+
+test "taken from the queue, a message is there after a quit with the host away, said already or not yet" {
+    let a = two_queued()
+    a.line("here", queue_line("s2", ["q2"], 2))
+    let b = client.App.new(8, false)
+    b.resend(a.unsent())
+    assert at_the_end(b) == ["q1"] && b.queue_of("here", "s2").len() == 1
+    a.line("here", said_line("s2", "q1", "words of q1"))
+    let c = client.App.new(8, false)
+    c.resend(a.unsent())
+    assert at_the_end(c) == ["q1"] && c.queue_of("here", "s2").len() == 1
+    // Two of them joined under an id of their host's.
+    let d = two_queued()
+    d.line("here", queue_line("s2", [], 2))
+    d.line("here", said_line("s2", "new", "words of q1\n\nwords of q2"))
+    let e = client.App.new(8, false)
+    e.resend(d.unsent())
+    assert at_the_end(e) == ["new"] && e.queue_of("here", "s2").is_empty()
+}
+
+/// A message its host said it has, kept over a quit before its transcript had it: the app started again, its host back.
+fn taken_then_back(size: u64) -> (client.App, str) {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let id = a.send_to("here", "s1", "Mine", [])
+    let ask = last(a)
+    a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}")
+    let b = away_again(a)
+    joins_desk(mut b)
+    lists_s1(mut b, size, "")
+    (move b, move id)
+}
+
+test "one its host has lost after all is said to be unconfirmed, and Cancel gives its words back" {
+    let (b, id) = taken_then_back(FIRST.len)
+    says_page(mut b, FIRST, 1000)
+    // Not at once: its agent may be about to write it.
+    assert b.outgoing("here", "s1").len() == 1 && !b.outbox.sends[0].unsure
+    b.tick(b.now + 10000)
+    says_page(mut b, FIRST, 1000)
+    assert b.outbox.sends[0].unsure && b.outgoing("here", "s1").len() == 1
+    // Nor sent again by itself, now or over a quit.
+    b.tick(b.now + 100000)
+    let c = away_again(b)
+    assert c.outbox.sends.len() == 1 && c.outbox.sends[0].unsure && !b.out.any(|o| o.data.contains("Mine\"}"))
+    b.cancel_send(id)
+    assert b.outbox.returned.len() == 1 && b.outbox.returned[0].text == "Mine" && b.unsent() == "[]"
+}
+
+test "kept twice, or told of twice, it's there once; two of the same words are two" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    let ids: Vec<str> = []
+    for _ in 0..2 { ids.push(a.send_to("here", "s1", "Yes", [])); let ask = last(a); a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}") }
+    assert texts(a) == "First,Yes,Yes"
+    let kept = a.unsent()
+    let b = opened_again(kept_of(a))
+    b.resend(kept)
+    b.resend(kept)
+    assert b.outgoing("here", "s1").len() == 2
+    // The first is in the transcript, the other isn't yet.
+    let one = "{\"type\":\"user\",\"uuid\":\"${ids[0]}\",\"message\":{\"role\":\"user\",\"content\":\"Yes\"}}\n"
+    joins_desk(mut b)
+    lists_s1(mut b, FIRST.len + one.len, "")
+    says_page(mut b, "${FIRST}${one}", 1000)
+    assert texts(b) == "First,Yes" && b.outgoing("here", "s1").len() == 1 && b.outbox.sends[0].id == ids[1]
+}
+
+test "what's kept of a chat goes with it, or is given as unconfirmed where it's on screen" {
+    let (b, id) = taken_then_back(FIRST.len)
+    let none = "{\"op\":\"sessions\",\"sessions\":[]}"
+    b.line("here", none)
+    assert b.outbox.sends.len() == 1 && b.outbox.sends[0].unsure && b.outbox.sends[0].id == id
+    let (c, _x) = taken_then_back(FIRST.len)
+    c.unsee("here", "s1")
+    c.line("here", none)
+    assert c.unsent() == "[]"
+    // And with its host.
+    let (d, _y) = taken_then_back(FIRST.len)
+    d.outbox_forget("here")
+    assert d.unsent() == "[]"
+}
+
+test "what's kept is bounded" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    lists_s1(mut a, FIRST.len, "")
+    says_page(mut a, FIRST, 1000)
+    for i in 0..60 { let _ = a.send_to("here", "s1", "No ${i}.", []); let ask = last(a); a.line("here", "{\"op\":\"ok\",\"req\":${req_of(ask)}}") }
+    assert a.outbox.said.len() == 40 && a.unsent().contains("No 59.") && !a.unsent().contains("No 19.")
+}
+
+test "a host that lost its queue: what was in it is unconfirmed, not gone" {
+    let kept = two_queued().unsent()
+    let b = client.App.new(8, false)
+    b.resend(kept)
+    b.queue_is("here", "s2", wire.ChatQueue { rev: 0 })
+    assert b.queue_of("here", "s2").is_empty() && b.outgoing("here", "s2").len() == 2 && b.outbox.sends[0].unsure
+}
+
+test "taken back just before a quit, it isn't there at the next start either, its host yet to say a thing" {
+    let a = opened_again("")
+    joins_desk(mut a)
+    let file = "${FIRST}${SECOND}"
+    lists_s1(mut a, file.len, "")
+    says_page(mut a, file, 1000)
+    let kept = kept_of(a)
+    assert a.revert("here", "s1", "u2", "")
+    let id = a.send_to("here", "s1", "Another way", [])
+    a.line("here", answer_to(last(a), "\"subtype\":\"success\""))
+    assert texts(a) == "First" && last(a).contains(id)
+    let b = opened_again(kept)
+    assert texts(b) == "First,Second"
+    b.resend(a.unsent())
+    assert texts(b) == "First" && b.outgoing("here", "s1").len() == 1
+    // (and once more, though nothing was said between)
+    let c = opened_again(kept)
+    c.resend(b.unsent())
+    assert texts(c) == "First"
+}

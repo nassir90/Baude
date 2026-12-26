@@ -1,0 +1,281 @@
+/// The tools of an agent that runs on another host: Read, Write, Edit, Bash, Grep and Glob, run on the chat's host in the
+/// chat's folder (`baude-daemon tools --cwd <folder> --only <names>`). Each is called as mcp__host__<tool>.
+namespace daemon.tools
+
+/// What Meta reads files with on a model that isn't claude's.
+pub const READS: [str; 3] = ["Read", "Glob", "Grep"]
+pub const HERE_TOOLS: [str; 6] = ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
+const READ_LINES: i64 = 2000
+/// Characters of a command's output, or a search's, given back.
+const OUT_MAX: u64 = 30000
+
+/// The tools a --tools list names (none given: all of them), another name for one of them as itself.
+pub fn wanted(tools: Option<Vec<str>>) -> Vec<str> {
+    let .Some(given) = tools else { return [t.clone() for t in HERE_TOOLS] }
+    let names: Vec<str> = []
+    for t in given {
+        let n = daemon.trimmed(t)
+        names.push(if n == "MultiEdit" { "Edit" } else if n == "LS" { "Glob" } else if n == "Exec" { "Bash" } else { n.to_owned() })
+    }
+    let out: Vec<str> = []
+    for t in HERE_TOOLS { if names.contains(t) { out.push(t.clone()) } }
+    out
+}
+
+/// Any value as text, a falsy one as nothing.
+fn loose_text(a: std.json.Value, key: str) -> str { if daemon.js.truthy_in(a, key) { daemon.js.said_in(a, key) } else { "" } }
+
+/// Text with one kind of line end.
+fn universal(text: str) -> str { if text.contains("\r") { std.text.replace(std.text.replace(text, "\r\n", "\n"), "\r", "\n") } else { text.clone() } }
+
+fn cut_out(text: str) -> str {
+    let n = chars(text)
+    if n <= OUT_MAX { return text.clone() }
+    "${daemon.shorten(text, OUT_MAX)}\n(… ${n - OUT_MAX} more characters)"
+}
+
+/// A pattern's characters, and whether a name is one it means: *, ?, [seq] and [!seq], as fnmatch has them (* matches / too);
+/// one that can't be read matches only itself.
+pub fn matches_glob(name: str, pattern: str) -> bool {
+    let p: Vec<std.text.Char> = []
+    for (_, ch) in std.text.char_indices(pattern) { if !(ch == 42 && p.len() > 0 && p[p.len() - 1] == 42) { p.push(ch) } }
+    let marks: Vec<Mark> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let ch = p[i]
+        if ch == 42 { marks.push(.Any) } else if ch == 63 { marks.push(.One) } else if ch == 91 {
+            let not = i + 1 < p.len() && p[i + 1] == 33
+            let from = if not { i + 2 } else { i + 1 }
+            let end = from + 1
+            while end < p.len() && p[end] != 93 { end += 1 }
+            if end >= p.len() { return name == pattern }
+            marks.push(.Of { set: [p[k] for k in from..end], not })
+            i = end
+        } else { marks.push(.Char { c: ch }) }
+        i += 1
+    }
+    let n: Vec<std.text.Char> = [ch for (_, ch) in std.text.char_indices(name)]
+    let (m, at) = (0u64, 0u64)
+    let star: Option<(u64, u64)> = .None
+    while at < n.len() {
+        if m < marks.len() {
+            if marks[m] is .Any { star = .Some((m, at)); m += 1; continue }
+            if marks[m].takes(n[at]) { m += 1; at += 1; continue }
+        }
+        let .Some((sm, sa)) = star else { return false }
+        star = .Some((sm, sa + 1))
+        m = sm + 1
+        at = sa + 1
+    }
+    while m < marks.len() { if !(marks[m] is .Any) { return false }; m += 1 }
+    true
+}
+
+enum Mark { Any, One, Char { c: std.text.Char }, Of { set: Vec<std.text.Char>, not: bool } }
+
+fn Mark.takes(m: Mark, ch: std.text.Char) -> bool {
+    match m {
+        .Any | .One => true,
+        .Char { c } => c == ch,
+        .Of { set, not } => {
+            let found = false
+            let i: u64 = 0
+            while i < set.len() {
+                if i + 2 < set.len() && set[i + 1] == 45 { if ch >= set[i] && ch <= set[i + 2] { found = true }; i += 3 } else { if set[i] == ch { found = true }; i += 1 }
+            }
+            found != not
+        }
+    }
+}
+
+/// The files under a folder (itself if it's a file): hidden folders, node_modules and __pycache__ left out, links to folders not
+/// gone into; those whose names match `glob`.
+fn files_under(top: str, glob: Option<str>) -> Vec<str> needs { std.sys.Fs } {
+    if daemon.is_file(top) { return [top.clone()] }
+    let out: Vec<str> = []
+    let left: Vec<str> = [top.clone()]
+    while left.len() > 0 {
+        let root = left.pop() ?? ""
+        let entries = try { std.sys.Fs.list(root)? } catch { _ => continue }
+        let dirs: Vec<str> = []
+        for e in entries {
+            let path = daemon.join(root, e.name)
+            if e.kind is .Dir { if !e.name.starts_with(".") && e.name != "node_modules" && e.name != "__pycache__" { dirs.push(path) }; continue }
+            if e.kind is .Symlink { if daemon.is_dir(path) { continue } }
+            if glob is .Some(g) { if !matches_glob(e.name, g) { continue } }
+            out.push(path)
+        }
+        for i in 0..dirs.len() { left.push(dirs[dirs.len() - 1 - i].clone()) }
+    }
+    out
+}
+
+fn path_in(c: Call, given: Option<str>) -> str fails { Fail } {
+    let .Some(p) = given else { fail Fail { text: "no path given" } }
+    let full = expanded(c, p)
+    daemon.normpath(if full.starts_with("/") { full } else { "${c.setup.cwd}/$full" })
+}
+
+fn io_fail(e: std.sys.IoError, path: str) -> Fail needs { daemon.Native } { Fail { text: daemon.os_text(e, path) } }
+
+fn bytes_of(path: str) -> Vec<u8> needs { std.sys.Fs, daemon.Native } fails { Fail } { try { std.sys.Fs.read(path)? } catch { e => fail io_fail(e, path) } }
+
+/// A file written in its own place, so its mode and a link to it stay as they were.
+fn put_file(path: str, words: str) needs { std.sys.Fs, daemon.Native } fails { Fail } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+        let wrote: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.write_all(fd, words)?) } catch { e => .Err(e) }
+        std.sys.Fs.close(move fd)?
+        if move wrote is .Err(e) { fail e }
+    } catch { std.sys.IoError { kind, .. } => fail Fail { text: daemon.os_text(std.sys.io(kind, ""), path) } }
+}
+
+fn here_call(c: Call) -> Option<Said> needs { Hands } fails { Fail } {
+    let a: view std.json.Value = c.input
+    let name: view str = c.tool
+    let offset = int(a, "offset")?
+    let limit = int(a, "limit")?
+    let timeout = int(a, "timeout")?
+    .Some(told(
+        if name == "Read" { read_lines(path_in(c, text(a, "file_path"))?, std.num.max<i64>(offset ?? 1, 1), std.num.clamp(limit ?? READ_LINES, 1, READ_LINES))? }
+        else if name == "Write" { write_file(path_in(c, text(a, "file_path"))?, loose_text(a, "content"))? }
+        else if name == "Edit" { edit_file(path_in(c, text(a, "file_path"))?, loose_text(a, "old_string"), loose_text(a, "new_string"), daemon.js.truthy_in(a, "replace_all"))? }
+        else if name == "Bash" { bash(c, loose_text(a, "command"), std.num.clamp(timeout ?? 120, 1, 600))? }
+        else if name == "Grep" { grep(c, path_in(c, .Some(text(a, "path") ?? "."))?, loose_text(a, "pattern"), text(a, "glob"))? }
+        else { glob_files(path_in(c, .Some(text(a, "path") ?? "."))?, loose_text(a, "pattern")) }))
+}
+
+/// A line's number, at least six wide.
+fn numbered(n: i64, line: str) -> str { let s = "$n"; while s.len < 6 { s = " $s" }; "$s\t$line" }
+
+fn read_lines(path: str, start: i64, count: i64) -> str needs { std.sys.Fs, daemon.Native } fails { Fail } {
+    let words = universal(std.text.from_utf8_lossy(bytes_of(path)?.view_of()))
+    let out = ""
+    let n: i64 = 0
+    let at: u64 = 0
+    while at < words.len && n < start + count - 1 {
+        let end = std.bytes.find(words, at, words.len, b"\n")
+        n += 1
+        if n >= start { if out != "" { out.push("\n") }; out.push(numbered(n, words[at..end])) }
+        at = end + 1
+    }
+    if out == "" { "(no lines there)" } else { out }
+}
+
+fn write_file(path: str, words: str) -> str needs { std.sys.Fs, daemon.Native } fails { Fail } {
+    let dir = daemon.parent(path)
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail io_fail(e, dir) }
+    put_file(path, words)?
+    "wrote $path"
+}
+
+/// How many times a text has another, one after the other.
+fn times(text: str, what: str) -> u64 {
+    if what == "" { return 0 }
+    let n: u64 = 0
+    let at: u64 = 0
+    while at + what.len <= text.len {
+        let next = std.bytes.find(text, at, text.len, what)
+        if next >= text.len { break }
+        n += 1
+        at = next + what.len
+    }
+    n
+}
+
+fn edit_file(path: str, old: str, new: str, all: bool) -> str needs { std.sys.Fs, daemon.Native } fails { Fail } {
+    let raw = bytes_of(path)?
+    let words = universal(try { std.text.from_utf8_slice(raw.view_of())?.clone() } catch { _ => fail Fail { text: not_text(raw.view_of()) } })
+    let found = times(words, old)
+    if found == 0 { fail Fail { text: "old_string isn't in $path" } }
+    if found > 1 && !all { fail Fail { text: "old_string is in $path $found times: give more of it, or replace_all" } }
+    put_file(path, std.text.replace(words, old, new))?
+    "edited $path ($found replaced)"
+}
+
+/// Where bytes stop being UTF-8, in Rust's words.
+fn not_text(b: [u8]) -> str {
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        let need: u64 = if c < 0x80 { 0 } else if c >= 0xc2 && c <= 0xdf { 1 } else if c >= 0xe0 && c <= 0xef { 2 } else if c >= 0xf0 && c <= 0xf4 { 3 } else { return "invalid utf-8 sequence of 1 bytes from index $i" }
+        for k in 1..need + 1 {
+            if i + k >= b.len { return "incomplete utf-8 byte sequence from index $i" }
+            let d = b[i + k]
+            let low: u8 = if k > 1 { 0x80 } else if c == 0xe0 { 0xa0 } else if c == 0xf0 { 0x90 } else { 0x80 }
+            let high: u8 = if k > 1 { 0xbf } else if c == 0xed { 0x9f } else if c == 0xf4 { 0x8f } else { 0xbf }
+            if d < low || d > high { return "invalid utf-8 sequence of $k bytes from index $i" }
+        }
+        i += need + 1
+    }
+    "invalid utf-8"
+}
+
+fn bash(c: Call, command: str, seconds: i64) -> str needs { Hands } fails { Fail } {
+    let r = daemon.Run { argv: ["/bin/bash", "-c", command.clone()], cwd: c.setup.cwd.clone(), seconds: seconds.to_u64(), limit: 268435456, err_limit: 268435456 }
+    let ran = try { daemon.run_as(r, .None)? } catch { e => fail io_fail(e, "/bin/bash") }
+    // (what was said before the time was over isn't given back)
+    if ran.late { return "\n(stopped after $seconds s)" }
+    let out = universal(ran.text())
+    let err = universal(ran.said())
+    let said = if err == "" { out } else if out == "" { err } else { "$out\n$err" }
+    "${cut_out(said)}${if ran.code != 0 { "\n(exit status ${ran.code})" } else { "" }}"
+}
+
+/// A program on this person's PATH.
+fn on_path(c: Call, name: str) -> Option<str> needs { std.sys.Fs } {
+    for dir in std.text.split(c.setup.var("PATH") ?? "", ":") {
+        if dir == "" { continue }
+        let path = daemon.join(dir, name)
+        let runs = try { let st = daemon.stat_of(path)?; st.kind is .File && st.mode & 0o111 != 0 } catch { _ => false }
+        if runs { return .Some(path) }
+    }
+    .None
+}
+
+fn grep(c: Call, at: str, pattern: str, glob: Option<str>) -> str needs { Hands } fails { Fail } {
+    if on_path(c, "rg") is .Some(rg) {
+        let argv: Vec<str> = [rg.clone(), "-n", "--no-heading", "--color", "never"]
+        if glob is .Some(g) { argv.push("-g"); argv.push(g.clone()) }
+        argv.push("-e"); argv.push(pattern.clone()); argv.push(at.clone())
+        let ran = try { daemon.run_as(daemon.Run { argv, seconds: 86400, limit: 268435456 }, .None)? } catch { e => fail io_fail(e, rg) }
+        let out = cut_out(universal(ran.text()))
+        if out != "" { return out }
+        let err = daemon.trimmed(universal(ran.said())).to_owned()
+        return if ran.code == 1 || err == "" { "(no matches)" } else { err }
+    }
+    let re = try { regex.Matcher.compile(pattern, regex.CompileOptions {})? } catch { _ => fail Fail { text: "regex parse error: $pattern" } }
+    let out: Vec<str> = []
+    let size: u64 = 0
+    for path in files_under(at, glob) {
+        let raw = try { std.sys.Fs.read(path)? } catch { _ => continue }
+        let words = universal(try { std.text.from_utf8_slice(raw.view_of())?.clone() } catch { _ => continue })
+        let n: u64 = 0
+        for line in std.text.split(words, "\n") {
+            n += 1
+            if !re.is_match_bytes_at(line, 0) || (line == "" && n > 1 && size == 0 && words.ends_with("\n") && n > times(words, "\n")) { continue }
+            let said = "$path:$n:$line"
+            size += chars(said)
+            out.push(said)
+        }
+        if size > OUT_MAX { break }
+    }
+    let said = cut_out(std.text.join(out, "\n"))
+    if said == "" { "(no matches)" } else { said }
+}
+
+fn glob_files(at: str, given: str) -> str needs { std.sys.Fs } {
+    let pattern = if given == "" { "*" } else { given.clone() }
+    let tops: Vec<str> = [pattern.clone()]
+    // (**/*.py: the top folder's too)
+    if pattern.starts_with("**/") { tops.push(pattern[3..pattern.len].clone()) }
+    let found: Vec<(i64, str)> = []
+    for p in files_under(at, .None) {
+        let rel = if p == at { "." } else if p.starts_with("$at/") { p[at.len + 1..p.len].clone() } else { p }
+        if !tops.any(|t: str| -> bool { matches_glob(rel, t) }) { continue }
+        found.push((try { daemon.stat_of(p)?.modified.ns } catch { _ => 0 }, p.clone()))
+    }
+    found.sort_by { (x: (i64, str), y: (i64, str)) -> Ordering => std.Ord.cmp(y.0, x.0) }
+    let said = cut_out(std.text.join([f.1.clone() for f in found], "\n"))
+    if said == "" { "(no files)" } else { said }
+}

@@ -1,0 +1,262 @@
+/// What tasks ask their Bots: each ask a turn of its Bot's, one at a time, answered with its answer_task tool, or by what it
+/// says where it hasn't one. And what the chats a run started have to tell its Bot, given it when it's idle.
+namespace daemon.bots
+
+/// A week.
+const ASK_MOST_MS: u64 = 604_800_000
+const BUSY_SAID_MS: u64 = 3_600_000
+const RETELL_MS: u64 = 5000
+
+/// Where an ask is: its Bot has another first, or it's in the Bot's queue, or it's been sent and the Bot's at it.
+@derive(Copy, Eq)
+pub enum AskAt { Behind, Queued, Sent }
+
+/// What's done with its answer.
+pub enum AskAfter {
+    /// Nothing: a run that's over handed on.
+    Nothing
+    /// The run was the ask: it ends as that does.
+    Run
+    /// A script asked: it's answered. `again`: that's the second time, the first answer not having been as asked.
+    Script { who: daemon.Who, form: Vec<wire.TaskField>, again: bool }
+}
+
+pub struct TaskAsk {
+    pub n: u64 = 0
+    pub run: str = ""
+    pub chat: str = ""
+    pub task: str = ""
+    /// The task's name.
+    pub name: str = ""
+    text: str = ""
+    /// What's to be said to its Bot once that's been looked at.
+    saying: str = ""
+    form: Vec<wire.TaskField> = []
+    /// It failed, and that's what's said.
+    error: bool = false
+    /// Its run's going, and waits for it.
+    pub live: bool = false
+    /// Its Bot has the tool to answer with.
+    pub tool: bool = false
+    after: AskAfter = .Nothing
+    at: AskAt = .Behind
+    /// Till when; the message it went as; it's been reminded; what was wrong with an answer.
+    end: u64 = 0
+    pub said: str = ""
+    reminded: bool = false
+    refused: str = ""
+}
+
+fn ask_at(h: daemon.Host, n: u64) -> Option<u64> { h.bots.tasks.asks.find_index(|a| a.n == n) }
+
+/// Something asked of a run's Bot, as a turn of its own once what's before it is answered.
+fn ask_bot(mut h: daemon.Host, move a: TaskAsk) needs { daemon.Here } {
+    a.n = h.token()
+    a.end = h.mono + ASK_MOST_MS
+    let (chat, run, live) = (a.chat.clone(), a.run.clone(), a.live)
+    h.bots.tasks.asks.push(move a)
+    if live { run_waits(mut h, run, true) }
+    next_ask(mut h, chat)
+}
+
+/// The next thing a Bot's asked, sent it if nothing's before it.
+fn next_ask(mut h: daemon.Host, chat: str) needs { daemon.Here } {
+    while !h.bots.tasks.asks.any(|a| a.chat == chat && a.at != .Behind) {
+        let .Some(i) = h.bots.tasks.asks.find_index(|a| a.chat == chat) else { return }
+        ask_begin(mut h, i)
+    }
+}
+
+fn ask_begin(mut h: daemon.Host, i: u64) needs { daemon.Here } {
+    let a = h.bots.tasks.asks[i].clone()
+    if a.live && run_stopping(h, a.run) {
+        let why = if h.bots.tasks.held(a.run) is .Some(g) { h.bots.tasks.going[g].stop.clone() } else { words.host_errors.no_run() }
+        return ask_over(mut h, a.n, why, true, .None)
+    }
+    let .Some(s) = store_at(mut h, a.chat) else { return ask_over(mut h, a.n, words.host_errors.no_run(), true, .None) }
+    let secrets = masks(h.bots.tasks.stores[s], a.run)
+    let text = mask_text(a.text, secrets)
+    let form = mask_form(a.form, secrets)
+    log_put(mut h, a.chat, a.run, LogLine { kind: "ask", text: text.clone(), error: a.error })
+    let r = run_of(h, a.chat, a.run) ?? KeptRun { id: a.run.clone() }
+    if a.live { r.asks = .Some((r.asks ?? 0) + 1); keep_run(mut h, a.chat, r) }
+    let said = "${asked_head(a.name, a.task, r, if a.error { "error" } else { "" }, h.now)}\n\n${text}"
+    if a.tool || form.len() > 0 { said = "${said}\n\n${form_said(form, a.tool)}" }
+    h.bots.tasks.asks[i].form = move form
+    ask_send(mut h, a.n, said)
+}
+
+/// Said to its Bot: at once, or, at a turn, put in its queue and sent as the turn ends.
+fn ask_send(mut h: daemon.Host, n: u64, text: str) needs { daemon.Here } {
+    let .Some(i) = ask_at(h, n) else { return }
+    let a = h.bots.tasks.asks[i].clone()
+    let gone = if h.chats.at(a.chat) is .Some(c) { h.chats.all[c].deleting is .Some(_) || h.chats.all[c].meta.archived } else { true }
+    if gone { return ask_over(mut h, n, words.host_errors.no_task(), true, .None) }
+    let busy = if h.chats.at(a.chat) is .Some(c) { h.chats.all[c].busy } else { false }
+    if !busy {
+        if daemon.chats.look_first(mut h, a.chat, .Tick { part: .Bots, tag: "looked said $n" }) {
+            // (on its way: nothing else of its Bot's goes before it)
+            h.bots.tasks.asks[i].at = .Sent
+            h.bots.tasks.asks[i].saying = text.clone()
+            return
+        }
+    }
+    let uuid = daemon.new_id()
+    h.bots.tasks.asks[i].said = uuid.clone()
+    h.bots.tasks.asks[i].at = if busy { .Queued } else { .Sent }
+    let sender = own_sender(h, "host", words.tasks.sender(a.name), [("session", a.chat.clone()), ("task", a.task.clone()), ("run", a.run.clone())])
+    let content = daemon.quoted(text)
+    let why = if busy { daemon.chats.enqueue(mut h, a.chat, uuid, content, sender) } else { daemon.chats.take(mut h, a.chat, uuid, content, sender) }
+    if why != "" {
+        // (not in its queue after all: there's nothing to take out)
+        if ask_at(h, n) is .Some(j) { h.bots.tasks.asks[j].at = .Sent }
+        return ask_over(mut h, n, why, true, .None)
+    }
+    h.changed()
+}
+
+fn ask_again(mut h: daemon.Host, n: str) needs { daemon.Here } {
+    let .Some(i) = ask_at(h, (daemon.parse_int(n) ?? 0).to_u64()) else { return }
+    let text = std.mem.take(mut h.bots.tasks.asks[i].saying)
+    if text != "" { let its = h.bots.tasks.asks[i].n; ask_send(mut h, its, text) }
+}
+
+/// Its Bot's turn is over: `text` is what it said. One with the tool that didn't use it is reminded, once.
+fn ask_said(mut h: daemon.Host, n: u64, text: str, failed: bool) needs { daemon.Here } {
+    let .Some(i) = ask_at(h, n) else { return }
+    let a = h.bots.tasks.asks[i].clone()
+    if !a.tool || failed { return ask_over(mut h, n, text, failed, .None) }
+    if !a.reminded {
+        h.bots.tasks.asks[i].reminded = true
+        return ask_send(mut h, n, words.tasks.answer_reminder(a.run))
+    }
+    ask_over(mut h, n, if a.refused == "" { words.tasks.not_answered() } else { words.tasks.answer_refused(a.refused) }, true, .None)
+}
+
+/// It's answered, or won't be (`failed`, `text` why): kept in its run's log, and whoever asked goes on.
+fn ask_over(mut h: daemon.Host, n: u64, text: str, failed: bool, move values: Option<Values>) needs { daemon.Here } {
+    let .Some(i) = ask_at(h, n) else { return }
+    let a = h.bots.tasks.asks[i].clone()
+    if a.at == .Queued { let _ = daemon.chats.unqueue(mut h, a.chat, a.said) }
+    if a.at != .Behind {
+        if failed || a.form.len() == 0 { log_put(mut h, a.chat, a.run, LogLine { kind: "answer", text: text.clone(), error: failed }) }
+        else if a.tool { let v = if values is .Some(v) { v.json() } else { "null" }; log_put(mut h, a.chat, a.run, LogLine { kind: "answer", text: v.clone(), values: v }) }
+    }
+    let _ = h.bots.tasks.asks.try_remove(i)
+    h.changed()
+    if a.live { run_waits(mut h, a.run, false) }
+    match a.after {
+        .Nothing => {}
+        .Run => run_ended(mut h, a.run, .None, if failed { words.tasks.bot_failed() } else { "" })
+        .Script { who, form, again } => {
+            if failed { h.fail(who, if again { words.tasks.not_as_asked(text) } else if text == "" { words.tasks.bot_failed() } else { text.clone() }) }
+            else if form.len() == 0 { answer_script(mut h, who, text, "null") }
+            else if a.tool { answer_script(mut h, who, text, if values is .Some(v) { v.json() } else { "null" }) }
+            else { script_read(mut h, a, who, form, text, again) }
+        }
+    }
+    next_ask(mut h, a.chat)
+}
+
+/// What a Bot with no tool to answer with said, read for the form's values; asked once more if they aren't there.
+fn script_read(mut h: daemon.Host, a: TaskAsk, who: daemon.Who, form: Vec<wire.TaskField>, text: str, again: bool) needs { daemon.Here } {
+    let v = try { in_reply(text, form)?.json() } catch { e => {
+        if again { return h.fail(who, words.tasks.not_as_asked(e.text)) }
+        let more = "${words.tasks.not_as_asked(e.text)}\n\n${form_said(form, false)}"
+        return ask_bot(mut h, TaskAsk { run: a.run.clone(), chat: a.chat.clone(), task: a.task.clone(), name: a.name.clone(), text: more, live: a.live, after: .Script { who: who.clone(), form: form.clone(), again: true } })
+    } }
+    log_put(mut h, a.chat, a.run, LogLine { kind: "answer", text: v.clone(), values: v.clone() })
+    answer_script(mut h, who, text, v)
+}
+
+fn answer_script(mut h: daemon.Host, who: daemon.Who, text: str, values: str) {
+    let f = daemon.Fields.op("task_answer")
+    f.text("text", text)
+    f.raw("values", values)
+    h.reply_line(who, f.finish())
+}
+
+/// task_ask: a run's script asks its Bot, or says it failed.
+fn script_asks(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let run = daemon.text_at(c, "run")
+    let .Some(held) = run_held(h, run, daemon.text_at(c, "token")) else { return h.fail(who, words.host_errors.no_run()) }
+    let .Some(g) = h.bots.tasks.held(run) else { return }
+    let t = h.bots.tasks.going[g].task.clone()
+    let form = try { clean_form(daemon.list_at(c, "form"))? } catch { e => return h.fail(who, e.text) }
+    let error = daemon.flag_at(c, "error")
+    if error {
+        if !t.notify_failure { return h.fail(who, words.host_errors.task_no_fallback()) }
+        if run_of(h, held.bot, run) is .Some(was) { let r = was; r.handed = true; keep_run(mut h, held.bot, r) }
+    }
+    let program = if h.chats.at(held.bot) is .Some(i) { daemon.chats.program(h.chats.all[i].meta.model) } else { "" }
+    let tool = one_of(program, ["claude", "pi", "codex"])
+    ask_bot(mut h, TaskAsk { run, chat: held.bot.clone(), task: held.task.clone(), name: t.name.clone(), text: daemon.text_at(c, "text"), form: form.clone(), error, live: true, tool, after: .Script { who: who.clone(), form, again: false } })
+}
+
+/// answer_task: the ask of the run it names that's waiting on the Bot, answered; its run goes on at once.
+fn answer_task(mut h: daemon.Host, who: daemon.Who, chat: str, m: daemon.Message) needs { daemon.Here } {
+    let c = m.at()
+    let run = daemon.text_at(c, "run")
+    let .Some(i) = h.bots.tasks.asks.find_index(|a| a.chat == chat && a.run == run && a.tool && a.at != .Behind) else { return h.fail(who, words.host_errors.task_not_asking(run)) }
+    let a = h.bots.tasks.asks[i].clone()
+    let values: Option<Values> = .None
+    let text = ""
+    let f = daemon.Fields.op("task_answered")
+    f.text("session", chat)
+    f.text("run", run)
+    f.text("task", a.name)
+    if a.form.len() > 0 {
+        let given = if daemon.node_at(c, "answer") is .Some(x) { daemon.raw_of(x) } else { "{}" }
+        let got = try { answered(daemon.cursor(given), a.form)? } catch { e => {
+            h.bots.tasks.asks[i].refused = e.text.clone()
+            return h.fail(who, "${words.tasks.not_as_asked(e.text)}\n\n${form_said(a.form, true)}")
+        } }
+        f.raw("values", got.json())
+        values = .Some(move got)
+    } else {
+        text = daemon.text_at(c, "text")
+        if daemon.trimmed(text).len == 0 {
+            h.bots.tasks.asks[i].refused = words.tasks.answer_no_text()
+            return h.fail(who, words.tasks.not_as_asked(words.tasks.answer_no_text()))
+        }
+        f.text("text", text)
+    }
+    h.reply_line(who, f.finish())
+    ask_over(mut h, a.n, text, false, move values)
+}
+
+/// A chat's turn is over: what a task asked it with that turn is answered with what it said.
+fn turn_answers(mut h: daemon.Host, chat: str, said: str, failed: bool) needs { daemon.Here } {
+    for n in [a.n for a in h.bots.tasks.asks if a.chat == chat && a.at == .Sent && a.saying == ""] { ask_said(mut h, n, said, failed) }
+}
+
+/// Its agent's gone with a task's ask unanswered.
+fn agent_leaves(mut h: daemon.Host, chat: str) needs { daemon.Here } {
+    for n in [a.n for a in h.bots.tasks.asks if a.chat == chat && a.at == .Sent && a.saying == ""] { ask_over(mut h, n, words.tasks.agent_gone(), true, .None) }
+}
+
+/// Messages its queue held, sent it now: a task's ask among them is answered by this turn.
+pub fn unqueued(mut h: daemon.Host, chat: str, uuids: Vec<str>) {
+    for i in 0..h.bots.tasks.asks.len() {
+        let said = h.bots.tasks.asks[i].said.clone()
+        if h.bots.tasks.asks[i].chat == chat && uuids.any(|u| u == said) { h.bots.tasks.asks[i].at = .Sent }
+    }
+}
+
+/// Every half second: asks nobody answered in a week, or whose message was taken out of the Bot's queue, are over.
+fn look_at_asks(mut h: daemon.Host) needs { daemon.Here } {
+    for n in [a.n for a in h.bots.tasks.asks if h.mono > a.end] { ask_over(mut h, n, words.tasks.no_answer(), true, .None) }
+    for n in [a.n for a in h.bots.tasks.asks if a.at == .Queued] {
+        let .Some(i) = ask_at(h, n) else { continue }
+        if daemon.chats.queued(h, h.bots.tasks.asks[i].chat, h.bots.tasks.asks[i].said) { continue }
+        h.bots.tasks.asks[i].at = .Sent
+        ask_over(mut h, n, words.tasks.not_answered(), true, .None)
+    }
+}
+
+/// Is an ask of one of a Bot's tasks waiting on it (sent, or to be sent once it's idle)?
+pub fn task_asking(h: daemon.Host, chat: str) -> bool { h.bots.tasks.asks.any(|a| a.chat == chat) }
+
+/// Is a run of a task of a Bot's going?
+pub fn running_for(h: daemon.Host, chat: str) -> bool { h.bots.tasks.going.any(|g| g.chat == chat) }

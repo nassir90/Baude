@@ -1,0 +1,157 @@
+/// What a chat's agent may do, for whom, and how its commands are contained: what's asked for it (its own policy, or its
+/// profile's) and never more than whoever started it may do here now.
+namespace daemon.chats
+
+@derive(Copy, Eq, Show)
+pub enum Sandbox { None, Workspace, ReadOnly }
+
+pub fn Sandbox.rank(s: Sandbox) -> u64 { match s { .None => 0, .Workspace => 1, .ReadOnly => 2 } }
+pub fn Sandbox.name(s: Sandbox) -> str { match s { .None => "none", .Workspace => "workspace", .ReadOnly => "read_only" } }
+
+@derive(Copy, Eq, Show)
+pub struct Policy {
+    pub sandbox: Sandbox = .None
+    /// The most its mesh tools may do.
+    pub level: daemon.core.Level = .HostWrite
+}
+
+const WORKSPACE: Policy = Policy { sandbox: .Workspace, level: .BaudeWrite }
+const READ_ONLY: Policy = Policy { sandbox: .ReadOnly, level: .HostRead }
+
+/// As it's kept and as the wire has it. One that can't be read is the narrowest.
+pub fn Policy.read(raw: str) -> Policy {
+    let c = daemon.cursor(raw)
+    let sandbox: Sandbox = match daemon.text_at(c, "sandbox") { "none" => .None, "workspace" => .Workspace, "read_only" => .ReadOnly, _ => return READ_ONLY }
+    let said = daemon.text_at(c, "level")
+    let level = daemon.core.Level.of(said)
+    if level == .None && said != "none" { return READ_ONLY }
+    Policy { sandbox, level }
+}
+
+pub fn Policy.write(p: Policy) -> str { "{\"sandbox\":\"${p.sandbox.name()}\",\"level\":\"${p.level.name()}\"}" }
+
+/// A profile of the host's, by its name: one every host has, or one made here (agent-profiles.json).
+pub fn profile(h: daemon.Host, name: str) -> Option<Policy> {
+    if name == daemon.copy.say("access.profile_unrestricted") { return .Some(Policy {}) }
+    if name == daemon.copy.say("access.profile_workspace") { return .Some(WORKSPACE) }
+    if name == daemon.copy.say("access.profile_read_only") { return .Some(READ_ONLY) }
+    for p in h.chats.profiles { if p.0 == name { return .Some(p.1) } }
+    .None
+}
+
+/// agent-profiles.json: those made here.
+fn profiles_in(text: str) -> Vec<(str, Policy)> {
+    let out: Vec<(str, Policy)> = []
+    let .Some(v) = daemon.js.parse(text) else { return out }
+    let .List { items } = v else { return out }
+    for i in 0..items.len() {
+        let name = daemon.js.text_in(items.get(i), "name")
+        if name != "" && items.get(i).get_view("policy") is .Some(p) { out.push((name, Policy.read(p.encode()))) }
+    }
+    out
+}
+
+/// Who started a chat, as a connection of theirs would come. None: this machine's own user.
+fn starter(h: daemon.Host, m: Meta) -> Option<daemon.Origin> {
+    let own = h.core.access.owner
+    let .Some(by) = m.started_by else {
+        if m.operator == "" || m.operator == own { return .None }
+        return .Some(daemon.Origin { verified: true, operator: m.operator.clone() })
+    }
+    let from = daemon.Origin {
+        member: by.id.clone(), verified: by.verified, acting: by.acting.clone(), chat: if by.chat { if by.session == "" { "?" } else { by.session.clone() } } else { "" },
+        // (a member's: a grant to that machine counts too, and the operator it's known to act for by now)
+        operator: if by.operator != "" { by.operator.clone() } else { daemon.mesh.operator_of(h, by.id) },
+        most: if by.most == "" { .HostWrite } else { daemon.core.Level.of(by.most) },
+    }
+    // (this machine's own user's: from any machine of theirs that may do it all here, and no chat with less)
+    let ours = by.ours || (own != "" && h.core.access.who(from) == own)
+    if by.ours && from.verified && from.most == .HostWrite { return .None }
+    if ours && h.core.access.level(from) == .HostWrite { .None } else { .Some(from) }
+}
+
+/// How far whoever started it may go here now.
+fn starter_level(h: daemon.Host, m: Meta) -> daemon.core.Level {
+    let .Some(from) = starter(h, m) else { return .HostWrite }
+    // (this machine's own user's, from a chat with less)
+    if m.started_by is .Some(by) { if by.ours && by.verified { return from.most } }
+    h.core.access.level(from)
+}
+
+/// What a chat's agent may do: what's asked for it, and no more than whoever started it.
+pub fn policy(h: daemon.Host, chat: str) -> Policy {
+    let .Some(i) = h.chats.at(chat) else { return Policy { sandbox: .ReadOnly, level: .None } }
+    policy_of(h, h.chats.all[i].meta)
+}
+
+/// The same of one that may not be the host's yet.
+pub fn policy_of(h: daemon.Host, m: Meta) -> Policy {
+    // (a profile that's gone holds it in, till somebody says otherwise)
+    let asked = if m.policy != "" { Policy.read(m.policy) } else if m.agent_profile is .Some(p) { profile(h, p) ?? WORKSPACE } else { Policy {} }
+    let level = starter_level(h, m)
+    if level == .HostWrite { return asked }
+    Policy { sandbox: if asked.sandbox == .None { .Workspace } else { asked.sandbox }, level: daemon.core.lower(asked.level, level) }
+}
+
+/// Whether it's held in because of who started it: nobody but this host's own user can loosen that.
+pub fn forced(h: daemon.Host, chat: str) -> bool {
+    let .Some(i) = h.chats.at(chat) else { return true }
+    starter_level(h, h.chats.all[i].meta) != .HostWrite
+}
+
+/// Whether its commands will be contained when its agent next runs. (A copy that only answers has none.)
+pub fn contained(h: daemon.Host, chat: str) -> bool {
+    if h.chats.at(chat) is .Some(i) { if h.chats.all[i].meta.asks { return true } }
+    policy(h, chat).sandbox != .None
+}
+
+/// Whom a chat's tools act for: the operator who started it, and no more than its agent's policy leaves. None: this
+/// machine's own user, with nothing left out. (One that isn't here is nobody's.)
+pub fn started_by(h: daemon.Host, chat: str) -> Option<daemon.Origin> {
+    let .Some(i) = h.chats.at(chat) else { return .Some(daemon.Origin { chat: chat.clone() }) }
+    let m = h.chats.all[i].meta
+    let most: daemon.core.Level = if m.asks { .None } else { policy(h, chat).level }
+    let own = h.core.access.owner.clone()
+    let .Some(from) = starter(h, m) else {
+        if most == .HostWrite { return .None }
+        return .Some(daemon.Origin { chat: chat.clone(), member: h.id.clone(), verified: true, operator: own.clone(), acting: own, most })
+    }
+    if m.started_by is .Some(by) { if by.ours && by.verified { return .Some(daemon.Origin { chat: chat.clone(), member: h.id.clone(), verified: true, operator: own.clone(), acting: own, most }) } }
+    let who = h.core.access.who(from)
+    .Some(daemon.Origin { chat: chat.clone(), member: from.member.clone(), verified: from.verified, operator: who.clone(), acting: who, most })
+}
+
+/// Those whose agents run with less round them than they'd now get (somebody's level lowered, a machine let go of) stopped
+/// at once. Their next start is contained as it should be.
+pub fn hold(mut h: daemon.Host) {
+    let loose: Vec<u64> = []
+    for i in h.chats.each() {
+        let .Some(a) = h.chats.all[i].agent else { continue }
+        if !a.stopping && a.sandbox.rank() < policy(h, h.chats.all[i].meta.id).sandbox.rank() { loose.push(i) }
+    }
+    for i in loose {
+        let child = if h.chats.all[i].agent is .Some(a) { a.child } else { 0 }
+        if child == 0 { continue }
+        h.chats.all[i].agent = if h.chats.all[i].agent is .Some(a) { let b = a.clone(); b.stopping = true; .Some(b) } else { .None }
+        // (killed, not asked: what it could still do on its way out is what it may no longer do)
+        if daemon.proxied.runs(h, child) { daemon.proxied.end_soon(mut h, child) } else { h.kill(child) }
+    }
+}
+
+/// An older host's folder taken up: what each chat had of its own rules made its shares (they're left where they are). One
+/// started from a machine that isn't known any more is this machine's own from now on: it ran as that till now, and nobody
+/// has a level to hold it to.
+fn old_rules(mut h: daemon.Host) needs { daemon.Starting } {
+    let .Some(old) = std.mem.take(mut h.core.old) else { return }
+    for i in h.chats.each() {
+        let gone = if h.chats.all[i].meta.started_by is .Some(by) { !h.core.known.any(|k| k == by.id) } else { false }
+        if gone { h.chats.all[i].meta.started_by = .None }
+        let had = h.chats.all[i].meta.access.clone()
+        if had != "" && had != "null" {
+            let made = old.shares(daemon.js.parse(had) ?? .Null, h.core.known, h.now)
+            h.chats.all[i].meta.shares = if made.shares.len() == 0 { "" } else { daemon.js.line_of(daemon.core.given_json(made.shares)) }
+            h.chats.all[i].meta.only = made.only
+        } else if !gone { continue }
+        let _ = write(h.dir, h.chats.all[i], h.chats.init_of(i))
+    }
+}

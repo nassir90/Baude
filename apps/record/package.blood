@@ -1,0 +1,8 @@
+/// Record's notebooks: what records.json holds, page names and the links between them, changes put together. No drawing and no
+/// I/O: the shell reads and writes the files, `views/record` draws.
+Package {
+    name: "record"
+    caps: []
+    test_caps: [.Clock, .Stdio]
+    deps: [Dep { name: "client", source: .Path { path: "../../client" } }]
+}

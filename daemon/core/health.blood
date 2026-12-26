@@ -1,0 +1,143 @@
+/// The machine's health as heads are told of it: memory pressure, a disk that's nearly full, whether the run before this one
+/// was killed for memory, and what the host and its agents take. Looked at every 15 s, on a job; heads are told when what's
+/// wrong changes.
+namespace daemon.core
+
+const LOOK_MS: u64 = 15_000
+/// Bytes free where the host keeps its files, below which that's said.
+const DISK_LOW: i64 = 1_073_741_824
+/// Of the last 10 s, the share some task waited on memory, from which it's pressure.
+const STALLED: f64 = 10.0
+/// In the data folder while it runs: {pid, at}. A clean end takes it away.
+const BEAT: str = "heartbeat.json"
+
+/// What's to be looked at: `was` is the heartbeat the run before left, looked into once.
+pub struct Look { pub dir: str, pub host: i64, pub agents: Vec<i64>, pub was: str = "", pub now: f64 = 0.0 }
+
+/// What was found. `oom`: when the run before was killed.
+pub struct Health {
+    pub items: Vec<(str, str)> = []
+    pub total: Option<i64> = .None
+    pub host: Option<i64> = .None
+    pub agents: Option<i64> = .None
+    pub oom: Option<f64> = .None
+}
+
+fn beat(dir: str, pid: i64) needs { daemon.Away } { daemon.keep("$dir/$BEAT", "{\"pid\":$pid,\"at\":${daemon.num(daemon.now())}}") }
+
+fn begin_health(mut h: daemon.Host) needs { daemon.Starting } {
+    let was = try { std.sys.Fs.read_text("${h.dir}/$BEAT")? } catch { _ => "" }
+    look_at_health(mut h, was)
+}
+
+fn look_at_health(mut h: daemon.Host, was: str) {
+    let agents: Vec<i64> = []
+    for c in h.chats.all { if c.agent is .Some(a) { let pid = h.pid_of(a.child); if pid > 0 { agents.push(pid) } } }
+    let _ = h.job("health", .Core { work: .Look { look: Look { dir: h.dir.clone(), host: h.pid, agents, was: was.clone(), now: h.now } } })
+}
+
+/// A clean end: the next start knows this run wasn't killed.
+fn end_health(mut h: daemon.Host) { h.put(.Gone { path: "${h.dir}/$BEAT", after: "" }) }
+
+/// The look itself: a job's.
+fn looked(l: Look) -> Health needs { daemon.Away } {
+    let out = Health {}
+    if l.was != "" {
+        let c = daemon.cursor(l.was)
+        let pid = daemon.opt_int(c, "pid") ?? 0
+        if daemon.opt_num(c, "at") is .Some(at) { if pid > 0 && pid != l.host && killed_for_memory(pid, at) { out.oom = .Some(at) } }
+        clear_halves(l.dir, l.now)
+    }
+    beat(l.dir, l.host)
+    let pids = l.agents.clone()
+    pids.push(l.host)
+    let m = daemon.accounts.look_at_machine(l.dir, pids, false)
+    if m.memory is .Some(all) { out.total = .Some(all.0) }
+    let (own, theirs): (Option<i64>, i64) = (.None, 0)
+    for r in m.running { if r.pid == l.host { own = .Some(r.rss) } else { theirs += r.rss } }
+    out.host = own
+    out.agents = .Some(theirs)
+    if m.pressure == "warning" || m.pressure == "critical" || (m.stall ?? 0.0) >= STALLED {
+        out.items.push(("memory", "\"level\":${daemon.quoted(if m.pressure == "warning" || m.pressure == "critical" { m.pressure } else { "warning" })}"))
+    }
+    if m.free is .Some(free) { if free < DISK_LOW { out.items.push(("disk", "\"free\":$free")) } }
+    out
+}
+
+/// What a run that was killed was in the middle of writing (`write_whole`'s own, beside the file it was for): older than this run, and
+/// nobody's. In the data folder and the folders in it, no deeper: a Bot's own are its own.
+pub fn clear_halves(dir: str, before: f64) needs { std.sys.Fs } {
+    let folders: Vec<str> = [dir.clone()]
+    for e in try { std.sys.Fs.list(dir)? } catch { _ => return } { if daemon.is_dir("$dir/${e.name}") { folders.push("$dir/${e.name}") } }
+    for folder in folders {
+        for e in try { std.sys.Fs.list(folder)? } catch { _ => continue } {
+            // (`.<its name>.<12 of 0-9a-f>.tmp`)
+            if !e.name.starts_with(".") || !e.name.ends_with(".tmp") || e.name.len < 19 || e.name.byte(e.name.len - 17) != '.' { continue }
+            if !is_commit(e.name[e.name.len - 16..e.name.len - 4]) { continue }
+            let path = "$folder/${e.name}"
+            try { if std.sys.Fs.lstat(path)?.modified.ns.to_f64() / 1000000000.0 < before { std.sys.Fs.remove(path)? } } catch { _ => {} }
+        }
+    }
+}
+
+/// Whether the system ended a process for memory from about then on: a Mac's report naming it, or the kernel's line for it.
+fn killed_for_memory(pid: i64, at: f64) -> bool needs { daemon.Away } {
+    if std.os.macos() {
+        for folder in ["/Library/Logs/DiagnosticReports", "${daemon.home()}/Library/Logs/DiagnosticReports"] {
+            for e in try { std.sys.Fs.list(folder)? } catch { _ => [] } {
+                if !e.name.starts_with("JetsamEvent-") || !e.name.ends_with(".ips") { continue }
+                let path = "$folder/${e.name}"
+                let made = try { std.sys.Fs.stat(path)?.modified.ns.to_f64() / 1000000000.0 } catch { _ => continue }
+                if made < at - 60.0 { continue }
+                let text = try { std.sys.Fs.read_text(path)? } catch { _ => continue }
+                let .Some(end) = daemon.place_of(text, "\n") else { continue }
+                let all = daemon.list_at(daemon.cursor(text[end + 1..text.len]), "processes")
+                while daemon.next_of(mut all) is .Some(p) { if daemon.opt_int(p, "pid") == .Some(pid) && daemon.truthy_at(p, "reason") { return true } }
+            }
+        }
+        return false
+    }
+    let asks: Vec<Vec<str>> = [["journalctl", "-k", "--no-pager", "-q", "--since", "@${(at - 60.0).to_i64()}"], ["dmesg"]]
+    for argv in asks {
+        let ran = try { daemon.run(daemon.Run { argv: argv.clone() })? } catch { _ => continue }
+        for line in daemon.splitlines(ran.text()) {
+            if numbered(line, "Killed process $pid") || line.contains("oom-kill") && numbered(line, "pid=$pid") { return true }
+        }
+    }
+    false
+}
+
+/// Whether a line has a text with no more digits after it.
+fn numbered(line: str, what: str) -> bool {
+    let .Some(at) = daemon.place_of(line, what) else { return false }
+    let after = at + what.len
+    after >= line.len || line.byte(after) < '0' || line.byte(after) > '9'
+}
+
+fn take_health(mut h: daemon.Host, move found: Health) {
+    if found.oom is .None { found.oom = h.core.health.oom }
+    if h.core.seen_oom { found.oom = .None }
+    if found.oom is .Some(at) { found.items.push(("oom", "\"at\":${daemon.num(at)}")) }
+    // (a disk's free bytes change all the time: only what's wrong, and how, is news)
+    let same = found.items.len() == h.core.health.items.len() && !range(found.items.len()).any(|i| found.items[i].0 != h.core.health.items[i].0 || found.items[i].0 != "disk" && found.items[i].1 != h.core.health.items[i].1)
+    h.core.health = move found
+    if !same { h.info_changed() }
+    h.after(.Core, "health", LOOK_MS)
+}
+
+/// health_seen: a head has shown that the last run was killed.
+fn health_seen(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) {
+    if text(m, "kind") == "oom" && h.core.health.oom is .Some(_) {
+        h.core.seen_oom = true
+        h.core.health.oom = .None
+        h.core.health.items.retain(|i| i.0 != "oom")
+        h.info_changed()
+    }
+    h.reply_line(who, "{\"op\":\"accepted\"}")
+}
+
+fn int_or_null(v: Option<i64>) -> str { if v is .Some(b) { "$b" } else { "null" } }
+
+fn health_json(x: Health) -> str {
+    "{\"items\":[${std.text.join(["{\"kind\":\"${i.0}\",${i.1}}" for i in x.items], ",")}],\"memory\":{\"total\":${int_or_null(x.total)},\"host\":${int_or_null(x.host)},\"agents\":${int_or_null(x.agents)}}}"
+}

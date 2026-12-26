@@ -1,0 +1,66 @@
+namespace chats_tests
+
+test "a first prompt takes the last-prompt records' place" {
+    let t = daemon.chats.Transcript {}
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/t.jsonl"
+        let text = ""
+        for step in [
+            ("{\"type\":\"last-prompt\",\"lastPrompt\":\"**Old** words\"}", "Old words"),
+            ("{\"type\":\"last-prompt\",\"lastPrompt\":\"Newer words\"}", "Newer words"),
+            ("{\"type\":\"user\",\"message\":{\"content\":\"Fix `__init__.py`\"}}", "Fix __init__.py"),
+            ("{\"type\":\"user\",\"message\":{\"content\":\"And then this\"}}", "Fix __init__.py"),
+        ] {
+            text.push(step.0)
+            text.push("\n")
+            std.sys.Fs.write(path, std.bytes.of_str(text.clone()))?
+            t.read(.Some(path.clone()))
+            assert (t.title() ?? "") == step.1
+        }
+        assert t.prompts == 2
+    }
+}
+
+test "a title keeps what was typed" {
+    for x in [
+        ("list the **files**", "list the files"),
+        ("## **list**   the files\nand more", "list the files and more"),
+        ("Fix `__init__.py` and __init__.py", "Fix __init__.py and __init__.py"),
+        ("rename snake_case in src/*.rs, 2 * 3", "rename snake_case in src/*.rs, 2 * 3"),
+        ("#733 is still open", "#733 is still open"),
+        ("/foo x", "/foo x"),
+        ("---", "---"),
+        ("What does __init__ do, and __name__ == \"__main__\"?", "What does __init__ do, and __name__ == \"__main__\"?"),
+        ("Run test_*.py and conf_*.py", "Run test_*.py and conf_*.py"),
+        ("Open C:\\_work\\app\\.env, \\d+\\.\\d+", "Open C:\\_work\\app\\.env, \\d+\\.\\d+"),
+        ("Why does <br/> render &nbsp; twice?", "Why does <br/> render &nbsp; twice?"),
+        (">100 files are slow", ">100 files are slow"),
+        ("[bug]: https://example.com\nthis page crashes", "[bug]: https://example.com this page crashes"),
+        ("[note]: https://example.com", "[note]: https://example.com"),
+        (" \n", ""),
+        ("Why is __init__.py in <pasted_content id=1>`src/*.rs`</pasted_content>?", "Why is __init__.py in src/*.rs?"),
+    ] { assert daemon.chats.titled(x.0) == x.1 }
+}
+
+test "what's typed is told from what's put in" {
+    assert daemon.chats.strip_reminders("<system-reminder>a</system-reminder>\n <system-reminder>b</system-reminder>\n\nhi ") == "hi "
+    assert daemon.chats.strip_reminders(" hi <system-reminder>a</system-reminder>") == " hi <system-reminder>a</system-reminder>"
+    assert daemon.chats.strip_reminders("<system-reminder>never shut") == "<system-reminder>never shut"
+    assert daemon.chats.command_text("<command-name>/foo</command-name><command-args> x </command-args>") == "/foo x"
+    assert !daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"x\"}}"))
+    assert !daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\"},{\"type\":\"text\",\"text\":\"x\"}]}}"))
+    assert daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"image\"}]}}"))
+    assert !daemon.chats.is_prompt(daemon.cursor("{\"type\":\"user\",\"message\":{\"content\":\"[Request interrupted by user]\"}}"))
+}
+
+test "a long or deep ask is summed up in the listing" {
+    let deep = daemon.chats.Ask { key: "r1", raw: "{\"request\":{\"tool_name\":\"Edit\",\"input\":{\"a\":{\"b\":{\"c\":{\"d\":1}}},\"n\":1.50}}}" }
+    assert deep.listing() == "{\"request_id\":\"r1\",\"tool\":\"Edit\",\"input\":{\"a\":{\"b\":{\"c\":\"(dict)\"}},\"n\":1.50}}"
+}
+
+test "a nanosecond time and a whole second are written as the Rust host writes them" {
+    assert daemon.num(1735100000000000000.0) == "1.7351e18"
+    assert daemon.num(1735100000.0) == "1735100000.0"
+}

@@ -1,0 +1,69 @@
+namespace client.signal
+
+const KEPT_SAID: str = "\u{1}cli
+2.1.77
+\u{1}sdk
+0.3.77
+
+\u{1}types
+/** What tools take. */
+export type ToolInputSchemas =
+  | BashInput
+  | FileReadInput;
+
+/**
+ * Runs it.
+ */
+export interface BashInput {
+  /**
+   * The command to run,
+   * as one line
+   */
+  command: string;
+  timeout?: number;
+  /** Several of them */
+  \"with-care\"?: {
+    /** How */
+    how: string;
+  }[];
+}
+/** What it gives. */
+export interface BashOutput {
+  stdout: string;
+}
+export interface FileReadInput {
+  file_path: string;
+}
+export interface McpInput {
+  [k: string]: unknown;
+}
+
+\u{1}docs
+# Tools
+| Tool | Description | Permission Required |
+| `Bash` | Executes [shell commands](#bash-tool-behavior). See [Bash tool behavior](#bash-tool-behavior). | Yes |
+| `Glob` | Finds files by `a|b` | No |
+
+"
+
+test "a tool's inputs and output come from what's kept of the SDK and the docs" {
+    let t = Tools.read(KEPT_SAID)
+    let r = t.found("Bash tool")
+    assert r.canonical == "Bash" && r.of("description") == "Executes shell commands." && r.yes("permission") && r.of("anchor") == "bash-tool-behavior"
+    let all = r.inputs()
+    assert std.text.join(["${f.name}|${f.sort}|${f.required}|${f.doc}" for f in all], "\n") == "command|string|true|The command to run, as one line\ntimeout|number|false|\nwith-care|{ how: string; }[]|false|Several of them"
+    assert r.of("output_text") == "export interface BashOutput {\n  stdout: string;\n}"
+    assert t.found("Read").inputs().len() == 1 && t.found("Read").of("cli") == "2.1.77"
+    assert t.found("Glob").of("description") == "Finds files by `a|b`" && !t.found("Glob").has("input") && !t.found("Glob").yes("permission")
+    // (what isn't among them is said as before)
+    assert t.found("Write").of("source") == "" && t.found("Write").of("description") == "Writes a file"
+    assert t.found("Mcp").status == .NotFound
+}
+
+test "a tool named before what's kept came says it after" {
+    let g = Signal.of("h", "/x", true)
+    g.put(tool_ref("Bash"))
+    g.tooled(Tools.read(KEPT_SAID))
+    assert (g.of_name("c", "Bash") ?? Ref.missing("", "", "")).inputs().len() == 3
+    assert g.kinds_line("Bash") == "" && g.kinds_line("Agent").contains("general-purpose (built in)")
+}

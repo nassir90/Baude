@@ -1,7 +1,0 @@
-{
- "id": "582-meta-reads-only-what-is-new",
- "rows": [],
- "feature": "Meta's page with a long conversation",
- "check": "Given Meta's page (Baude's, or Record's) open on a conversation of 2,000 questions and their answers, when another message is said or answered, then only that message is read and laid out: the rows before it aren't made again, the place scrolled to stays, and the window is held up for a small part of what reading the whole conversation takes. The same after a message is taken back. A new conversation's first question stays above its answer, once answered and after. Opened again, the conversation reads the same as it did.",
- "gpui": "cargo test -p client-core --lib meta_talk; rust/scenes/scenes.sh with SHOT=empty EXTRA=\"--scene meta-long:2000\" says what each new message costs"
-}

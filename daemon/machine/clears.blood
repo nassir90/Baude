@@ -1,0 +1,328 @@
+/// A terminal's clears of the screen done as iTerm2 does them: Ctrl+L's and clear's `ESC[H ESC[2J` (either way round, the
+/// home as `ESC[1;1H` too) rewritten in what the program writes, before anything draws it. The rows down to the lowest one
+/// written go into the scrollback with no blank screen of rows after them: the cursor sent to that row, a newline for each of
+/// the screen's rows, then home and erase. Left as they are on the alternate screen and while a scroll scroll is set. Where
+/// the cursor is, and the lowest row written, are followed well enough for that: rows written, wrapped and moved to; erased,
+/// inserted and scrolled.
+namespace daemon.machine
+
+/// How long an incomplete escape sequence or the first half of a clear is held waiting for the rest (ms).
+pub const CLEARS_HOLD: u64 = 50
+/// The most of an unended escape sequence held across reads.
+const HOLD_MOST: u64 = 4096
+/// No screen has as many rows or columns: a larger number moves as far.
+const CELLS_MOST: i64 = 1048576
+
+@derive(Copy) struct ClearsKept { row: i64, col: i64, low: i64, bare: bool }
+
+pub struct Clears {
+    held: Vec<u8> = []
+    alt: bool = false
+    scroll: bool = false
+    saved_row: i64 = 0
+    saved_col: i64 = 0
+    primary: Option<ClearsKept> = .None
+    row: i64 = 0
+    col: i64 = 0
+    low: i64 = 0
+    bare: bool = true
+    rows: i64 = 24
+    columns: i64 = 80
+}
+
+@derive(Copy, Eq) enum EscKind { Clear, Csi, Other }
+
+/// A sequence found in what's written, `from` to `to`; a Csi's prefix (0 none), its numbers' place and its last byte.
+@derive(Copy) struct Esc { from: u64, to: u64, kind: EscKind, prefix: u8 = 0, args: u64 = 0, args_end: u64 = 0, last: u8 = 0 }
+
+/// A terminal of this size, nothing written on it yet.
+pub fn Clears.new(rows: i64, columns: i64) -> Clears {
+    let c = Clears {}
+    c.size(rows, columns)
+    c
+}
+
+/// Something is held: flush it if no more comes within CLEARS_HOLD.
+pub fn Clears.holds(c: Clears) -> bool { c.held.len() > 0 }
+
+/// The screen's size (0: not known, taken as 24 rows of 80).
+pub fn Clears.size(mut c: Clears, rows: i64, columns: i64) {
+    c.rows = if rows <= 0 { 24 } else { rows }
+    c.columns = if columns <= 0 { 80 } else { columns }
+    c.moved(0)
+}
+
+/// What a program wrote, as it's to be drawn; the start of a sequence, or of a clear, at its end held for the next.
+pub fn Clears.take(mut c: Clears, input: [u8], hold: bool) -> Vec<u8> {
+    let data: Vec<u8> = std.mem.take(mut c.held)
+    data.push_bytes(input)
+    if std.bytes.find_byte(data, 0, data.len(), 27) == data.len() { c.text(data); return data }
+    let found = escapes(data)
+    let cut = data.len()
+    if hold {
+        let last_esc = cut
+        while last_esc > 0 && data[last_esc - 1] != 27 { last_esc -= 1 }
+        last_esc -= 1
+        let past = found.len() == 0 || found[found.len() - 1].to <= last_esc
+        if past && cut - last_esc < HOLD_MOST && unended(data[last_esc..cut]) { cut = last_esc }
+        if found.len() > 0 {
+            let last = found[found.len() - 1]
+            if last.to == cut && clear_half(data[last.from..last.to]) { cut = last.from; found.truncate(found.len() - 1) }
+        }
+        if cut < data.len() { c.held.push_bytes(data[cut..data.len()]) }
+    }
+    let out: Vec<u8> = Vec.with_capacity(cut)
+    let at: u64 = 0
+    for e in found {
+        if e.from > at { c.text(data[at..e.from]); out.push_bytes(data[at..e.from]) }
+        c.sequence(data[e.from..e.to], e, mut out)
+        at = e.to
+    }
+    if at < cut { c.text(data[at..cut]); out.push_bytes(data[at..cut]) }
+    out
+}
+
+/// What was held, unchanged.
+pub fn Clears.flush(mut c: Clears) -> Vec<u8> {
+    let none: Vec<u8> = []
+    if c.held.len() == 0 { none } else { c.take(none, false) }
+}
+
+fn Clears.moved(mut c: Clears, below: i64) {
+    c.row = std.num.clamp<i64>(c.row, 0, c.rows - 1)
+    c.col = std.num.max<i64>(c.col, 0)
+    let low = std.num.min<i64>(std.num.max<i64>(c.low + below, c.row), c.rows - 1)
+    c.bare = (c.bare || low > c.low) && below == 0
+    c.low = low
+}
+
+fn Clears.wraps(c: Clears, col: i64) -> i64 { if col <= 0 { 0 } else { (col - 1) / c.columns } }
+
+fn line_end(b: u8) -> bool { b == 10 || b == 13 || b == 11 || b == 12 }
+
+/// The cells text takes, as near as it matters: control and continuation bytes take none.
+fn cells(text: [u8]) -> i64 {
+    let n: i64 = 0
+    for b in text { if !(b < 32 || b == 127 || (b >= 128 && b < 192)) { n += 1 } }
+    n
+}
+
+fn Clears.text(mut c: Clears, data: [u8]) {
+    if data.len() == 0 { return }
+    let last = data.len()
+    while last > 0 && !line_end(data[last - 1]) { last -= 1 }
+    if last == 0 {
+        let shown = cells(data)
+        let col = c.col + shown
+        c.row += c.wraps(col) - c.wraps(c.col)
+        c.col = col
+        c.moved(0)
+        c.bare = c.bare && !(shown > 0 && c.row == c.low)
+        return
+    }
+    last -= 1
+    let first: u64 = 0
+    while !line_end(data[first]) { first += 1 }
+    let down = c.wraps(c.col + cells(data[0..first])) - c.wraps(c.col)
+    for b in data { if b == 10 || b == 11 || b == 12 { down += 1 } }
+    let wide = c.columns.to_u64()
+    if last - first > wide {
+        let from = first
+        for i in first..last + 1 {
+            if i < last && !line_end(data[i]) { continue }
+            if i - from > wide { down += c.wraps(cells(data[from..i])) }
+            from = i + 1
+        }
+    }
+    c.row += down
+    c.col = cells(data[last + 1..data.len()])
+    c.row += c.wraps(c.col)
+    c.moved(0)
+    c.bare = c.bare && !(c.row == c.low && (c.col > 0 || data[last] == 13))
+}
+
+fn Clears.sequence(mut c: Clears, said: [u8], e: Esc, mut out: Vec<u8>) {
+    match e.kind {
+        .Clear => {
+            let as_is = c.alt || c.scroll
+            let last = c.low - (if c.bare { 1 } else { 0 })
+            c.row = 0
+            c.col = 0
+            c.low = 0
+            if as_is { out.push_bytes(said); return }
+            c.bare = true
+            if last >= 0 {
+                out.push_bytes("\x1b[${last + 1};1H")
+                for _ in 0..c.rows { out.push(10) }
+            }
+            out.push_bytes("\x1b[H\x1b[J")
+        }
+        .Csi => { c.csi(said[e.args..e.args_end], e); out.push_bytes(said) }
+        .Other => { c.other(said); out.push_bytes(said) }
+    }
+}
+
+fn Clears.csi(mut c: Clears, args: [u8], e: Esc) {
+    let f = e.last
+    if f == 'm' { return }
+    if e.prefix == '?' && (f == 'h' || f == 'l') && alternate(args) {
+        if f == 'h' && !c.alt {
+            c.alt = true
+            c.primary = .Some(ClearsKept { row: c.row, col: c.col, low: c.low, bare: c.bare })
+        } else if f == 'l' && c.alt {
+            c.alt = false
+            if c.primary is .Some(p) { c.row = p.row; c.col = p.col; c.low = p.low; c.bare = p.bare }
+            c.primary = .None
+        }
+        return
+    }
+    if e.prefix != 0 { return }
+    let (a, b) = two_numbers(args)
+    let one = if a == 0 { 1 } else { a }
+    let below: i64 = 0
+    if f == 'H' || f == 'f' { c.row = one - 1; c.col = (if b == 0 { 1 } else { b }) - 1 }
+    else if f == 'd' { c.row = one - 1 }
+    else if f == 'G' || f == '`' { c.col = one - 1 }
+    else if f == 'A' { c.row -= one }
+    else if f == 'B' || f == 'e' { c.row += one }
+    else if f == 'E' { c.row += one; c.col = 0 }
+    else if f == 'F' { c.row -= one; c.col = 0 }
+    else if f == 'C' || f == 'a' { c.col += one }
+    else if f == 'D' { c.col -= one }
+    else if f == 'J' && (a == 0 || a == 2) { c.low = c.row; c.bare = false }
+    else if f == 'L' && c.low >= c.row { below = one }
+    else if f == 'M' && c.low >= c.row { below = -std.num.min<i64>(one, c.low - c.row) }
+    else if f == 'S' { below = -std.num.min<i64>(one, c.low) }
+    else if f == 'T' { below = one }
+    else if f == 'r' { c.scroll = !(a <= 1 && (b == 0 || b >= c.rows)); c.row = 0; c.col = 0 }
+    else if f == 's' && args.len() == 0 { c.saved_row = c.row; c.saved_col = c.col }
+    else if f == 'u' && args.len() == 0 { c.row = c.saved_row; c.col = c.saved_col }
+    c.moved(below)
+}
+
+fn Clears.other(mut c: Clears, said: [u8]) {
+    if said.len() == 2 {
+        let f = said[1]
+        if f == 'c' {
+            let held = std.mem.take(mut c.held)
+            c = Clears.new(c.rows, c.columns)
+            c.held = held
+        }
+        else if f == '7' { c.saved_row = c.row; c.saved_col = c.col }
+        else if f == '8' { c.row = c.saved_row; c.col = c.saved_col }
+        else if f == 'D' { c.row += 1 }
+        else if f == 'E' { c.row += 1; c.col = 0 }
+        else if f == 'M' {
+            if c.row == 0 { c.moved(1); return }
+            c.row -= 1
+        }
+    }
+    c.moved(0)
+}
+
+/// Whether a mode's numbers name the alternate screen.
+fn alternate(args: [u8]) -> bool {
+    let from: u64 = 0
+    for i in 0..args.len() + 1 {
+        if i < args.len() && args[i] != ';' { continue }
+        let one = args[from..i]
+        if one == b"47" || one == b"1047" || one == b"1049" { return true }
+        from = i + 1
+    }
+    false
+}
+
+fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+/// A sequence's first two numbers, each at most CELLS_MOST (a program may send any).
+fn two_numbers(args: [u8]) -> (i64, i64) {
+    let a: i64 = 0
+    let b: i64 = 0
+    let nth: u64 = 0
+    for c in args {
+        if !digit(c) { nth += 1; continue }
+        let n = (c - 48).to_i64()
+        if nth == 0 { a = std.num.min<i64>(a * 10 + n, CELLS_MOST) }
+        else if nth == 1 { b = std.num.min<i64>(b * 10 + n, CELLS_MOST) }
+    }
+    (a, b)
+}
+
+fn clear_half(said: [u8]) -> bool { said == b"\x1b[H" || said == b"\x1b[1;1H" || said == b"\x1b[2J" }
+
+/// How long the clear is that `d` has at `at`, 0 for none.
+fn clear_at(d: [u8], at: u64) -> u64 {
+    if begins(d, at, "\x1b[H\x1b[2J") || begins(d, at, "\x1b[2J\x1b[H") { return 7 }
+    if begins(d, at, "\x1b[1;1H\x1b[2J") || begins(d, at, "\x1b[2J\x1b[1;1H") { return 10 }
+    0
+}
+
+/// Whether `d` has `what` at `at`.
+pub fn begins(d: [u8], at: u64, what: str) -> bool {
+    if at + what.len > d.len() { return false }
+    for i in 0..what.len { if d[at + i] != what.byte(i) { return false } }
+    true
+}
+
+fn escapes(d: [u8]) -> Vec<Esc> {
+    let out: Vec<Esc> = []
+    let n = d.len()
+    let i: u64 = 0
+    while i < n {
+        if d[i] != 27 { i = std.bytes.find_byte(d, i, n, 27); continue }
+        let clear = clear_at(d, i)
+        if clear > 0 { out.push(Esc { from: i, to: i + clear, kind: .Clear }); i += clear; continue }
+        if i + 1 >= n { break }
+        let next = d[i + 1]
+        if next == '[' {
+            let j = i + 2
+            let prefix: u8 = 0
+            if j < n && d[j] >= 60 && d[j] <= 63 { prefix = d[j]; j += 1 }
+            let args = j - i
+            while j < n && d[j] >= 48 && d[j] <= 59 { j += 1 }
+            let args_end = j - i
+            while j < n && d[j] >= 32 && d[j] <= 47 { j += 1 }
+            if j < n && d[j] >= 64 && d[j] <= 126 {
+                out.push(Esc { from: i, to: j + 1, kind: .Csi, prefix, args, args_end, last: d[j] })
+                i = j + 1
+            } else { i += 1 }
+            continue
+        }
+        if string_start(next) {
+            let j = i + 2
+            while j < n && d[j] != 7 && d[j] != 27 { j += 1 }
+            if j < n && d[j] == 7 { out.push(Esc { from: i, to: j + 1, kind: .Other }); i = j + 1 }
+            else if j + 1 < n && d[j + 1] == 92 { out.push(Esc { from: i, to: j + 2, kind: .Other }); i = j + 2 }
+            else { i += 1 }
+            continue
+        }
+        let j = i + 1
+        while j < n && d[j] >= 32 && d[j] <= 47 { j += 1 }
+        if j < n && d[j] >= 48 && d[j] <= 126 { out.push(Esc { from: i, to: j + 1, kind: .Other }); i = j + 1 }
+        else { i += 1 }
+    }
+    out
+}
+
+/// What starts a sequence that goes on to a BEL or ST: ] P _ ^ X.
+fn string_start(b: u8) -> bool { b == 93 || b == 80 || b == 95 || b == 94 || b == 88 }
+
+/// Whether these bytes, from an ESC on, are the start of a sequence whose end hasn't come.
+fn unended(d: [u8]) -> bool {
+    let n = d.len()
+    if n == 1 { return true }
+    let j: u64 = 2
+    if d[1] == '[' {
+        if j < n && d[j] >= 60 && d[j] <= 63 { j += 1 }
+        while j < n && d[j] >= 48 && d[j] <= 59 { j += 1 }
+        while j < n && d[j] >= 32 && d[j] <= 47 { j += 1 }
+        return j == n
+    }
+    if string_start(d[1]) {
+        while j < n && d[j] != 7 && d[j] != 27 { j += 1 }
+        return j == n
+    }
+    j = 1
+    while j < n && d[j] >= 32 && d[j] <= 47 { j += 1 }
+    j == n
+}

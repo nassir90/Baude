@@ -1,0 +1,108 @@
+/// The names of other objects in an object's YAML as kubectl writes it, so a view can link them; and what a kind is called.
+namespace daemon.machine
+
+/// A field that names another object: the end of the path it's under, its key, and the kind named (* for one beside it).
+const REF_FIELDS: [(str, str, str); 30] = [
+    ("metadata", "namespace", "Namespace"), ("ownerReferences", "name", "*"), ("scaleTargetRef", "name", "*"), ("roleRef", "name", "*"), ("subjects", "name", "*"),
+    ("involvedObject", "name", "*"), ("regarding", "name", "*"), ("targetRef", "name", "*"), ("related", "name", "*"), ("spec", "nodeName", "Node"),
+    ("spec", "serviceAccountName", "ServiceAccount"), ("spec", "priorityClassName", "PriorityClass"), ("spec", "runtimeClassName", "RuntimeClass"),
+    ("spec", "volumeName", "PersistentVolume"), ("spec", "storageClassName", "StorageClass"), ("spec", "ingressClassName", "IngressClass"), ("spec", "serviceName", "Service"),
+    ("configMap", "name", "ConfigMap"), ("configMapRef", "name", "ConfigMap"), ("configMapKeyRef", "name", "ConfigMap"), ("secret", "secretName", "Secret"), ("secret", "name", "Secret"),
+    ("secretRef", "name", "Secret"), ("secretKeyRef", "name", "Secret"), ("imagePullSecrets", "name", "Secret"), ("tls", "secretName", "Secret"),
+    ("persistentVolumeClaim", "claimName", "PersistentVolumeClaim"), ("claimRef", "name", "*"), ("backend/service", "name", "Service"), ("defaultBackend/service", "name", "Service"),
+]
+const WHOLE_CLUSTER_KINDS: [str; 10] = ["Node", "Namespace", "PersistentVolume", "StorageClass", "PriorityClass", "RuntimeClass", "IngressClass", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition"]
+
+/// A name in the text: its line, its column and its length in characters, from 0.
+pub struct KubeRef { pub line: u64, pub column: u64, pub length: u64, pub kind: str, pub name: str, pub space: str }
+
+struct RefKey { key: str, line: u64, column: u64, value: str }
+
+/// A map in the YAML being read: how far in it is, the path to it ("a/b"), its keys, and the last one said.
+struct RefMap { indent: u64, path: str, keys: Vec<RefKey> = [], last: str = "" }
+
+fn RefMap.said(m: RefMap, key: str) -> str { for k in m.keys { if k.key == key { return k.value.clone() } }; "" }
+
+fn RefMap.refs(m: RefMap, namespace_of: str, mut out: Vec<KubeRef>) {
+    for k in m.keys {
+        let kind: str = ""
+        for r in REF_FIELDS {
+            if r.1 == k.key && (m.path == r.0 || m.path.ends_with("/${r.0}")) { kind = r.2.clone(); break }
+        }
+        if kind == "*" {
+            kind = m.said("kind")
+            if kind == "" && (m.path == "scaleTargetRef" || m.path.ends_with("/scaleTargetRef")) { kind = "Deployment" }
+        }
+        if kind == "" || kind == "User" || kind == "Group" || k.value == "" { continue }
+        let space = m.said("namespace")
+        if space == "" && !one_of(kind, WHOLE_CLUSTER_KINDS) { space = namespace_of.clone() }
+        out.push(KubeRef { line: k.line, column: k.column, length: k.value.char_count(), kind, name: k.value.clone(), space })
+    }
+}
+
+/// `key: value` or `key:` — the key's end (at its colon), 0 if the line isn't one.
+fn ref_key_end(s: str) -> u64 {
+    let end: u64 = 0
+    if s.starts_with("\"") { end = byte_from(s, 1, '"') + 1 } else {
+        while end < s.len && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '_' || s.byte(end) == '.' || s.byte(end) == '/' || s.byte(end) == '-' || s.byte(end) >= 128) { end += 1 }
+    }
+    if end == 0 || end >= s.len || s.byte(end) != ':' || (end + 1 < s.len && s.byte(end + 1) != ' ') { 0 } else { end }
+}
+
+pub fn yaml_refs(text: str, namespace_of: str) -> Vec<KubeRef> {
+    let out: Vec<KubeRef> = []
+    let maps: Vec<RefMap> = []
+    // (a value's own lines, further in than its key, are no keys)
+    let skip: Option<u64> = .None
+    let no: u64 = 0
+    for raw in std.text.split(text, "\n") {
+        let line = no
+        no += 1
+        let at: u64 = 0
+        while at < raw.len && raw.byte(at) == ' ' { at += 1 }
+        let n = at
+        if skip is .Some(sk) && (at == raw.len || n > sk) { continue }
+        skip = .None
+        if at == raw.len || raw.byte(at) == '#' { continue }
+        let dash = false
+        while raw[at..raw.len] == "-" || raw[at..raw.len].starts_with("- ") { dash = true; n += 2; at = std.num.min<u64>(at + 2, raw.len) }
+        while maps.len() > 0 && (maps[maps.len() - 1].indent > n || (dash && maps[maps.len() - 1].indent == n)) {
+            maps[maps.len() - 1].refs(namespace_of, mut out)
+            maps.truncate(maps.len() - 1)
+        }
+        let s = raw[at..raw.len].clone()
+        let end = ref_key_end(s)
+        if end == 0 { continue }
+        if maps.len() == 0 || maps[maps.len() - 1].indent < n {
+            let path: str = ""
+            if maps.len() > 0 { let up = maps[maps.len() - 1].clone(); path = if up.path == "" { up.last.clone() } else { "${up.path}/${up.last}" } }
+            maps.push(RefMap { indent: n, path })
+        }
+        let key = std.text.replace(s[0..end].clone(), "\"", "")
+        let from = std.num.min<u64>(end + 2, s.len)
+        let value = tidied(s[from..s.len])
+        let column = raw[0..at + from].char_count()
+        if value.len > 1 && value.byte(0) == value.byte(value.len - 1) && (value.byte(0) == '"' || value.byte(0) == '\'') { value = value[1..value.len - 1].clone(); column += 1 }
+        let m = maps.len() - 1
+        let found = maps[m].keys.find_index(|k: RefKey| -> bool { k.key == key })
+        let entry = RefKey { key: key.clone(), line, column, value: value.clone() }
+        if found is .Some(i) { maps[m].keys[i] = entry } else { maps[m].keys.push(entry) }
+        maps[m].last = key
+        if value != "" { skip = .Some(n) }
+    }
+    for m in maps { m.refs(namespace_of, mut out) }
+    out.sort_by_key(|r: KubeRef| -> u64 { r.line * 100000 + r.column })
+    out
+}
+
+pub fn refs_json(refs: Vec<KubeRef>) -> str {
+    listed_json(["{\"line\":${r.line},\"column\":${r.column},\"length\":${r.length},\"kind\":${daemon.quoted(r.kind)},\"name\":${daemon.quoted(r.name)},\"namespace\":${daemon.quoted(r.space)}}" for r in refs])
+}
+
+/// What kubectl calls a kind's objects: Ingress is ingresses, NetworkPolicy networkpolicies.
+pub fn kube_resource(kind: str) -> str {
+    let k = std.text.lower(kind)
+    if k.ends_with("endpoints") { return k }
+    if k.ends_with("s") || k.ends_with("x") || k.ends_with("ch") || k.ends_with("sh") { return "${k}es" }
+    if k.ends_with("y") && k.len > 1 && !"aeiou".contains(k[k.len - 2..k.len - 1]) { "${k[0..k.len - 1]}ies" } else { "${k}s" }
+}

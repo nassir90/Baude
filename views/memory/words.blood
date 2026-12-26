@@ -1,0 +1,125 @@
+/// The menu of a page's letters, on a right press: what the word there could be instead, and what's done with what's picked.
+namespace views.memory
+
+/// A page longer than this is looked at only where it's written in.
+const SPELLS: u64 = 200000
+
+@derive(Copy, Eq, Show)
+pub enum TextDo { Fix(u64), Ignore, Learn, Cut, Copy, Paste, All }
+
+/// What's in it, for the sheet it was opened on.
+pub fn text_menu(t: Sheet, at: views.At, mut m: kit.Menu<views.Msg>, does: |TextDo| -> views.Msg) {
+    let writes = !t.e.rules.read_only
+    let picked = t.e.anchor != t.e.caret
+    if t.on_link != "" { views.frame.link_items(at, t.on_link, mut m); m.line() }
+    if t.slip is .Some(s) && writes {
+        for i in 0..s.fixes.len() { m.item(s.fixes[i], does(.Fix(i))) }
+        m.item(words.proofing.ignore(), does(.Ignore))
+        if !s.grammar { m.item(words.proofing.learn(), does(.Learn)) }
+        m.line()
+    }
+    m.add(kit.Item<views.Msg> { label: "Cut", keys: "<Primary>X", disabled: !writes || !picked, msg: .Some(does(.Cut)) })
+    m.add(kit.Item<views.Msg> { label: words.common.copy(), keys: "<Primary>C", disabled: !picked, msg: .Some(does(.Copy)) })
+    m.add(kit.Item<views.Msg> { label: "Paste", keys: "<Primary>V", disabled: !writes, msg: .Some(does(.Paste)) })
+    m.line()
+    m.add(kit.Item<views.Msg> { label: words.common.select_all(), keys: "<Primary>A", msg: .Some(does(.All)) })
+}
+
+/// One of its rows picked.
+pub fn Sheet.does(mut t: Sheet, l: look.Look, what: TextDo) -> SheetDid {
+    // (only while the word's still what it was when the menu opened)
+    let slip = t.slip.clone()
+    let word = if slip is .Some(s) { if s.to <= t.e.text.len && s.from < s.to { t.e.text[s.from..s.to].clone() } else { "" } } else { "" }
+    let same = word != "" && word == t.slipped
+    match what {
+        .Fix(n) => {
+            let .Some(s) = slip else { return .None }
+            if !same || n >= s.fixes.len() || t.e.rules.read_only { return .None }
+            t.e.fix(s, s.fixes[n])
+            t.e.fit(l)
+            t.written()
+        }
+        .Ignore => if same { .Fine { word, learn: false } } else { .None }
+        .Learn => if same { .Fine { word, learn: true } } else { .None }
+        .Cut => if t.e.rules.read_only { .None } else { t.keyed(l, .Cut) }
+        .Copy => t.keyed(l, .Copy)
+        .Paste => if t.e.rules.read_only { .None } else { .Paste }
+        .All => { t.e.select_all(); .None }
+    }
+}
+
+fn Sheet.keyed(mut t: Sheet, l: look.Look, a: kit.edit.Act) -> SheetDid {
+    let did = t.e.key(l, a)
+    t.e.fit(l)
+    match did { .Copy { text, cut } => .Copy { text: text.clone(), cut }, _ => .None }
+}
+
+/// The word under a right press, for its menu.
+fn Sheet.pressed(mut t: Sheet) {
+    let s = t.e.selection()
+    let slip = t.e.slip_at(s.from + (s.to - s.from) / 2)
+    t.slipped = if slip is .Some(q) { if q.to <= t.e.text.len { t.e.text[q.from..q.to].clone() } else { "" } } else { "" }
+    t.slip = move slip
+}
+
+/// Words that are right after all lose their marks.
+pub fn Sheet.let_be(mut t: Sheet, fine: Vec<str>) {
+    if fine.len() == 0 || t.e.slips.len() == 0 { return }
+    let keep: Vec<kit.Slip> = []
+    for s in t.e.slips { if s.to <= t.e.text.len && !fine.contains(t.e.text[s.from..s.to].clone()) { keep.push(s.clone()) } }
+    if keep.len() < t.e.slips.len() { t.e.slips = move keep }
+}
+
+pub fn fine_words(s: views.Model) -> Vec<str> { s.areas.memory.fine.clone() }
+
+/// A word that's right after all: in every page till the app quits, and in the Mac's own dictionary when it's to be learnt.
+pub fn word_fine(mut s: views.Model, word: str, learn: bool) {
+    if !s.areas.memory.fine.contains(word) { s.areas.memory.fine.push(word.clone()) }
+    let fine = s.areas.memory.fine.clone()
+    for i in 0..s.seats.len() { s.seats[i].memory.sheet.let_be(fine); s.seats[i].record.sheet.let_be(fine) }
+    s.touch(.Memory)
+    s.touch(.Record)
+    if learn { s.app.call(.Record, "learnt", .Notes, "{\"do\":\"learn\",\"word\":${client.quoted(word)}}") }
+}
+
+/// The page's spelling is asked for as it's opened; a line that's written in is looked at by itself. The answer goes to `Sheet.spelt`.
+pub fn look_at_spelling(mut s: views.Model, at: views.At, area: client.Area) {
+    let k = s.seat(at)
+    let ask = if area is .Record { s.seats[k].record.sheet.to_spell() } else { s.seats[k].memory.sheet.to_spell() }
+    if ask is .Some(q) { s.app.call(area, at.tag("spelt ${q.0}"), .Notes, "{\"do\":\"spell\",\"text\":${client.quoted(q.1)}}") }
+}
+
+/// Its marks were off till now.
+pub fn Sheet.look_again(mut t: Sheet) { t.unspelt = true }
+
+/// Which text it is, and the text.
+fn Sheet.to_spell(mut t: Sheet) -> Option<(u64, str)> {
+    if !t.unspelt || !t.e.rules.spell || t.e.rules.read_only { return .None }
+    t.unspelt = false
+    if t.e.text.len == 0 || t.e.text.len > SPELLS { return .None }
+    .Some((t.e.rev, t.e.text.clone()))
+}
+
+/// What the checker said of the text as it was then (`spelt REV`).
+pub fn Sheet.spelt(mut t: Sheet, l: look.Look, what: str, said: str, fine: Vec<str>) {
+    let rev = try { std.num.parse_u64(what[6..what.len])? } catch { _ => return }
+    // (written in since: asked again)
+    if rev != t.e.rev { t.unspelt = true; return }
+    let _ = t.e.apply(l, ui.InputEvent { kind: .Text { text: "\u{10FFFD}~${rev},${t.e.text.len},0,${t.e.text.len}${said}\u{10FFFD}" }, x: 0.0, y: 0.0, rect: ui.Rect.new(0.0, 0.0, 0.0, 0.0), mods: ui.Mods {}, time_ns: 0 })
+    t.let_be(fine)
+}
+
+/// Where in the window a right press on a page was, to hang its menu there.
+pub fn menu_spot(ev: SheetEv) -> Option<(f32, f32, u64)> {
+    match ev {
+        .In(e) => if e.kind is .Down { button, .. } && button is .Right { .Some((e.rect.x + e.x, e.rect.y + e.y, e.time_ns)) } else { .None }
+        .Table(_, e) => if e.kind is .Down { button, .. } && button is .Right { .Some((e.rect.x + e.x, e.rect.y + e.y, e.time_ns)) } else { .None }
+        _ => .None
+    }
+}
+
+/// The menu of that name, opened there.
+pub fn hang(at: views.At, name: str, spot: (f32, f32, u64), mut cmds: ui.Cmds<views.Msg>) {
+    let (x, y, ns) = spot
+    cmds.send(.Kit(.MenuDown { what: name.clone(), at: ui.Rect.new(x, y, 1.0, 1.0), x, y, ns, by: .Pointer, window: at.window.to_u64() }))
+}

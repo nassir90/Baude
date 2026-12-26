@@ -1,0 +1,86 @@
+namespace daemon.mesh
+
+fn retold(data: str, cwd: str) -> str { std.text.from_utf8_lossy(session_in(std.bytes.of_str(data).view_of(), cwd).view_of()) }
+
+test "only a session's own files are written, said to be the folder's" {
+    let ids: Vec<str> = ["abc"]
+    assert session_path("2026_abc.jsonl", ids) && session_path("x-abc/more/y.jsonl", ids)
+    for p in ["../abc", "/abc", "other.jsonl", "abc/../../x", "abc\\..\\x", "x/abc", ""] { assert !session_path(p, ids) }
+    assert retold("{\"type\":\"session\",\"cwd\":\"/x\"}\nrest", "/y") == "{\"type\":\"session\",\"cwd\":\"/y\"}\nrest"
+    for d in ["{\"type\":\"message\",\"cwd\":\"/x\"}\nrest", "not json\nrest", ""] { assert retold(d, "/y") == d }
+}
+
+test "what an agent's run with" {
+    let pi = agent_args(daemon.cursor("{\"model\":\"mlx-qwen\",\"effort\":\"high\",\"system_prompt\":null,\"append_system_prompt\":\"You're Sam.\",\"persist\":false}"), true, "s1", "{}")
+    assert std.text.join(pi, "|") == "-p|--input-format|stream-json|--output-format|stream-json|--verbose|--include-partial-messages|--permission-prompt-tool|stdio|--permission-mode|manual|--model|mlx-qwen|--resume|s1|--effort|high|--tools||--mcp-config|{}|--append-system-prompt|You're Sam.|--no-session-persistence"
+    let apple = agent_args(daemon.cursor("{\"model\":\"mlx-qwen\",\"effort\":\"high\",\"system_prompt\":\"Be short.\",\"append_system_prompt\":\"no\",\"persist\":false}"), false, "", "{}")
+    assert std.text.join(apple, "|").ends_with("--model|mlx-qwen|--tools||--mcp-config|{}|--system-prompt|Be short.|--no-session-persistence")
+    assert relay_servers("/bin/b", "/run/s", "r1", "t1", ["host", "notes"]) == "{\"mcpServers\":{\"host\":{\"command\":\"/bin/b\",\"args\":[\"mcp-relay\",\"--socket\",\"/run/s\",\"r1\",\"host\",\"t1\"]},\"notes\":{\"command\":\"/bin/b\",\"args\":[\"mcp-relay\",\"--socket\",\"/run/s\",\"r1\",\"notes\",\"t1\"]}}}"
+}
+
+/// What waits for a connection.
+fn all_to(mut h: daemon.Host, conn: u64) -> str {
+    let out: Vec<str> = []
+    while h.taken(conn) is .Some(line) { out.push(line) }
+    std.text.join(out, "\n")
+}
+
+fn asking(run: str, name: str, token: str) -> str { "{\"op\":\"mcp_relay\",\"run\":\"$run\",\"name\":\"$name\",\"token\":\"$token\"}" }
+fn said_by(mut h: daemon.Host, claude: u64, line: str) -> bool { app_relayed(mut h, claude, daemon.cursor(mcp_line(line))) }
+fn told_by(mut h: daemon.Host, app: u64, line: str) -> bool {
+    app_told(mut h, app, daemon.Message { op: "mcp", line: "{\"op\":\"mcp\",\"conn\":1099511627776,\"line\":${daemon.quoted(line)}}" })
+}
+
+test "an app's tools: carried to it, answered as failed while it's away, let go of with the chat" {
+    provide { std.sys.Random.Live } {
+        let h = daemon.Host.blank()
+        let app = h.serve(.Mesh, "x", daemon.Origin {})
+        let claude = h.serve(.Mesh, "x", daemon.Origin {})
+        apps_begin(mut h, app, "c1", ["voice"])
+        assert apps_has(h, "c1") && !apps_has(h, "c2") && apps_servers(h, "c2").len() == 0
+        let args = apps_servers(h, "c1")[0].1.clone()
+        // (only with its own token, for a name it has)
+        assert !app_relay(mut h, claude, daemon.cursor(asking(args[3], "voice", "no")))
+        assert !app_relay(mut h, claude, daemon.cursor(asking(args[3], "host", args[5])))
+        assert app_relay(mut h, claude, daemon.cursor(asking(args[3], "voice", args[5])))
+        let n: u64 = 1_099_511_627_776
+        assert all_to(mut h, app) == "{\"op\":\"mcp_open\",\"session\":\"c1\",\"conn\":$n,\"name\":\"voice\"}"
+        assert said_by(mut h, claude, "{\"id\":7,\"method\":\"tools/list\"}")
+        assert all_to(mut h, app) == "{\"op\":\"mcp\",\"conn\":$n,\"line\":\"{\\\"id\\\":7,\\\"method\\\":\\\"tools/list\\\"}\"}"
+        assert told_by(mut h, app, "{\"id\":7,\"result\":{}}") && all_to(mut h, claude) == "{\"op\":\"mcp_line\",\"line\":\"{\\\"id\\\":7,\\\"result\\\":{}}\"}"
+        // (answered once: again is late; a call of the app's own goes on)
+        assert told_by(mut h, app, "{\"id\":7,\"result\":{}}") && all_to(mut h, claude) == "" && all_to(mut h, app).contains("\"op\":\"mcp_late\"")
+        assert told_by(mut h, app, "{\"id\":7,\"method\":\"ping\"}") && all_to(mut h, claude).contains("ping")
+        // its connection goes with a call unanswered
+        assert said_by(mut h, claude, "{\"id\":\"q\",\"method\":\"tools/call\"}")
+        apps_gone(mut h, app)
+        assert all_to(mut h, claude).contains("\\\"id\\\":\\\"q\\\",\\\"error\\\":{\\\"code\\\":-32000")
+        assert said_by(mut h, claude, "{\"id\":8,\"method\":\"tools/call\"}") && all_to(mut h, claude).contains("isn't connected to this host now")
+        assert said_by(mut h, claude, "{\"method\":\"notifications/x\"}") && all_to(mut h, claude) == ""
+        // it's back
+        let again = h.serve(.Mesh, "x", daemon.Origin {})
+        apps_bind(mut h, again, "c1")
+        assert all_to(mut h, again).contains("mcp_open")
+        apps_end(mut h, "c1")
+        assert !apps_has(h, "c1") && all_to(mut h, again) == "{\"op\":\"mcp_close\",\"conn\":$n}" && h.conn(claude) is .None
+    }
+}
+
+test "a relay's two sides" {
+    let r = RelayOn.new()
+    r.said.push_bytes(std.bytes.of_str("{\"id\":1}\n\n{\"id\"").view_of())
+    r.lines_up()
+    assert std.text.from_utf8_lossy(r.up.view_of()) == "{\"op\":\"mcp_line\",\"line\":\"{\\\"id\\\":1}\"}\n"
+    r.over = true
+    r.lines_up()
+    assert std.text.from_utf8_lossy(r.up.view_of()).ends_with("{\"op\":\"mcp_line\",\"line\":\"{\\\"id\\\"\"}\n") && r.said.len() == 0
+    r.heard.push_bytes(std.bytes.of_str("{\"op\":\"hello\"}\n{\"op\":\"relaying\",\"req\":1}\n{\"op\":\"ping\"}\n{\"op\":\"mcp_line\",\"line\":\"a\"}\n{\"op\":\"mcp_li").view_of())
+    r.lines_down()
+    assert r.taken && r.why == "" && std.text.from_utf8_lossy(r.down.view_of()) == "a\n" && r.waits() == 2
+    r.went(2)
+    assert r.waits() == 0 && r.down.len() == 0
+    let no = RelayOn.new()
+    no.heard.push_bytes(std.bytes.of_str("{\"op\":\"error\",\"error\":\"no such agent here\"}\n").view_of())
+    no.lines_down()
+    assert no.why == "mcp-relay: no such agent here"
+}

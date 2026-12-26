@@ -1,0 +1,390 @@
+/// The chats and the agents that run in them.
+namespace daemon.chats
+
+/// What its jobs are given, and what they give back.
+pub enum Work {
+    None
+    /// The folder of a chat being begun, or moved, and all else that needs the disk.
+    Prepare { n: u64, to: ToPrepare }
+    /// A transcript measured at a turn's end, or a file an agent asks to read looked at.
+    Measure { id: str, to: ToMeasure }
+    /// A rotation that couldn't be kept: what it moved is the Bot's again.
+    Unrotate { dir: str, bot: str, thread: str }
+    /// The chats' transcripts read on, and the claude there is found.
+    Look { chats: Vec<(str, ToScan)>, was: Found, named: str, path: str, home: str, mac: bool }
+    /// One chat's transcript read on.
+    Scan { id: str, to: ToScan }
+    /// Something of one read, for who asked.
+    Read { conn: u64, req: str, id: str, dir: str, finder: Finder, what: Reading }
+    /// One's title put in its transcript, and that read on.
+    Title { conn: u64, req: str, id: str, title: str, line: str, to: ToScan }
+    /// Claude Code's own chats here looked for.
+    Plain { seen: PlainSeen, config: str, taken: std.BTreeMap<str, bool>, now: f64 }
+    /// Their messages searched.
+    Search { index: std.BTreeMap<str, Indexed>, chats: Vec<Searched>, ask: SearchAsk }
+    /// All there is of one moved to the trash.
+    Trash { id: str, finder: Finder, more: Vec<str> }
+    /// A chat's folder trusted in a config of Claude's.
+    Trust { conn: u64, req: str, id: str, places: daemon.accounts.Places, folder: str, config: str, cwd: str }
+    /// Something slow an agent's wire waits on.
+    Wire { ask: daemon.codex.Ask }
+    /// A piece of a file for a chat written, and how far that had got.
+    Attach { conn: u64, req: str, piece: Piece, going: Option<Going> }
+    /// What a chat looks at, small, for who asked.
+    Peek { conn: u64, req: str, kinds: Vec<str>, to: ToPeek }
+    /// Files left half sent let go of.
+    Sweep { roots: Vec<str> }
+    /// Which of these messages a chat's transcript hasn't got.
+    Given { id: str, finder: Finder, ids: Vec<str> }
+    /// A chat's folder made again.
+    Folder { id: str, cwd: str, finder: Finder }
+    /// A chat looked at before what's asked of it is done.
+    See { id: str, to: ToSee }
+}
+pub enum Got {
+    None
+    Prepared { n: u64, got: Prepared }
+    Measured { id: str, got: Measured }
+    Looked { chats: Vec<(str, Transcript)>, claude: Found }
+    Scanned { id: str, read: Transcript }
+    Read { conn: u64, req: str, line: str }
+    Titled { conn: u64, req: str, id: str, title: str, put: bool, size: Option<u64>, why: str, read: Transcript }
+    Plain { seen: PlainSeen, found: PlainFound }
+    Searched { index: std.BTreeMap<str, Indexed>, conn: u64, req: str, line: str }
+    Trashed { id: str, went: Vec<Trashed>, why: str }
+    Trusted { conn: u64, req: str, id: str, why: str }
+    Wired { answer: str }
+    Attached { conn: u64, req: str, chat: str, id: str, took: Took }
+    Peeped { conn: u64, req: str, kinds: Vec<str>, got: Peeped }
+    Given { id: str, looked: Vec<str>, gone: Vec<str> }
+    Folder { id: str, name: str, branch: str, gone: Gone }
+    Seen { id: str, sight: Sight }
+}
+
+/// Reads its files, sets its timers.
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    h.chats = load(h.dir)
+    h.chats.claude = find_claude(Found {}, h.env("BAUDE_CLAUDE"), h.env("PATH"), h.home, std.os.macos())
+    h.chats.profiles = profiles_in(try { std.sys.Fs.read_text("${h.dir}/agent-profiles.json")? } catch { _ => "" })
+    settle_rotations(mut h)
+    old_rules(mut h)
+    take_up(mut h)
+    tidy_all(mut h)
+    send_left(mut h)
+    let _ = h.job("sweep", .Chats { work: .Sweep { roots: [files_root(h.dir, false), files_root(h.dir, true)] } })
+    take_waits(mut h)
+}
+
+/// What a program it started, or a connection it dialled, says.
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    agent_ev(mut h, id, tag, move ev)
+    hear(mut h)
+}
+
+/// A job's end, a program's whole output, or an HTTP answer it asked for.
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    match move got {
+        .Job { got: g } => match move g {
+            .Looked { chats, claude } => {
+                h.chats.looking = std.num.max(h.chats.looking, 1u64) - 1
+                if h.chats.looking == 0 { h.chats.all_read = true }
+                h.chats.claude = move claude
+                let other = false
+                for (id, t) in move chats { if scanned(mut h, id, move t) { other = true } }
+                if other { h.changed() }
+                if h.chats.looking == 0 { for id in [u.0.clone() for u in h.chats.unread] { now_read(mut h, id) } }
+            }
+            .Scanned { id, read } => scan_done(mut h, id, move read),
+            .Read { conn, req, line } => h.reply_line(daemon.Who { conn, req }, line),
+            .Titled { conn, req, id, title, put, size, why, read } => titled_now(mut h, daemon.Who { conn, req }, id, title, put, size, why, move read),
+            .Plain { seen, found } => plain_looked(mut h, move seen, move found),
+            .Searched { index, conn, req, line } => search_done(mut h, move index, conn, req, line)
+            .Trashed { id, went, why } => thrown_away(mut h, id, went, why),
+            .Trusted { conn, req, id, why } => {
+                let who = daemon.Who { conn, req }
+                if why != "" { h.fail(who, why) } else { h.reply_line(who, "{\"op\":\"trusted\",\"session\":${daemon.quoted(id)}}") }
+            }
+            .Wired { answer } => { let (_, child, id) = timer_of(tag); turn_wire(mut h, id, child, .Back { answer }) }
+            .Attached { conn, req, chat, id, took } => attached_file(mut h, daemon.Who { conn, req }, chat, id, move took),
+            .Peeped { conn, req, kinds, got: its } => peeped(mut h, daemon.Who { conn, req }, kinds, move its),
+            .Given { id, looked, gone } => given_found(mut h, id, looked, gone),
+            .Folder { id, name, branch, gone } => folder_back(mut h, id, name, branch, gone)
+            .Measured { id, got: m } => measured(mut h, id, move m)
+            .Seen { id, sight } => seen(mut h, id, move sight)
+            .Prepared { n, got: p } => prepared(mut h, n, move p)
+            .None => {}
+        },
+        _ => {}
+    }
+    hear(mut h)
+}
+
+/// A timer it set.
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } {
+    if tag.starts_with("looked resume ") { resume(mut h, tag[14..].clone()) }
+    else if tag.starts_with("looked report ") { give_report(mut h, tag[14..].clone()) }
+    else { agent_tick(mut h, tag) }
+    hear(mut h)
+}
+
+/// A job, on another thread: nothing of the host's here but what `w` has.
+pub fn work(move w: Work) -> Got needs { daemon.Away, std.tasks.Tasks } {
+    match move w {
+        .Prepare { n, to } => .Prepared { n, got: look_ahead(to) }
+        .Measure { id, to } => .Measured { id, got: measure(to) }
+        .See { id, to } => .Seen { id, sight: see(to) }
+        .Unrotate { dir, bot, thread } => { undo_rotation(dir, bot, thread); .None }
+        .Look { chats, was, named, path, home, mac } => {
+            let out: Vec<(str, Transcript)> = []
+            for (id, to) in move chats { out.push((id, to.scan())) }
+            .Looked { chats: move out, claude: find_claude(was, named, path, home, mac) }
+        }
+        .Scan { id, to } => .Scanned { id, read: (move to).scan() },
+        .Read { conn, req, id, dir, finder, what } => .Read { conn, req, line: what.answer(id, dir, finder) },
+        .Title { conn, req, id, title, line, to } => {
+            let (size, why) = put_title(to, line)
+            .Titled { conn, req, id, title, put: line != "", size, why, read: (move to).scan() }
+        }
+        .Plain { seen, config, taken, now } => { let its = move seen; let found = plain_look(mut its, config, taken, now); .Plain { seen: move its, found: move found } }
+        .Search { index, chats, ask } => { let its = move index; let line = searched(mut its, chats, ask); .Searched { index: move its, conn: ask.conn, req: ask.req.clone(), line } }
+        .Trash { id, finder, more } => { let (went, why) = trash_chat(finder, more); .Trashed { id, went: move went, why } }
+        .Trust { conn, req, id, places, folder, config, cwd } => .Trusted { conn, req, id, why: trust(places, folder, config, cwd) },
+        .Given { id, finder, ids } => { let gone = missing(finder, ids); .Given { id, looked: ids, gone } }
+        .Attach { conn, req, piece, going } => .Attached { conn, req, chat: piece.chat.clone(), id: piece.id.clone(), took: piece.answer(move going) },
+        .Peek { conn, req, kinds, to } => .Peeped { conn, req, kinds, got: to.look() },
+        .Sweep { roots } => { for root in roots { sweep_files(root, daemon.now()) }; .None }
+        .Folder { id, cwd, finder } => {
+            let transcript = finder.find() ?? ""
+            try { let branch = made_again(cwd, transcript)?; let (_, name) = worktree_of(daemon.real(daemon.expand(cwd))); .Folder { id, name, branch, gone: Gone {} } }
+            catch { Gone { said, why, folder } => .Folder { id, name: "", branch: "", gone: Gone { said, why, folder } } }
+        }
+        .Wire { ask } => .Wired { answer: wire_answer(ask) },
+        .None => .None,
+    }
+}
+
+/// A connection's gone: it answers nothing any more, and waits for nothing.
+pub fn gone(mut h: daemon.Host, conn: u64) {
+    for i in h.chats.each() {
+        if h.chats.all[i].answerers.any(|c| c == conn) {
+            h.chats.all[i].answerers.retain(|c| c != conn)
+            if h.chats.all[i].answerers.len() == 0 { h.chats.all[i].answerer_left = .Some(h.now) }
+        }
+        h.chats.all[i].routes.retain(|r| r.who.conn != conn)
+        h.chats.all[i].init_wanted.retain(|w| w.conn != conn)
+        if h.watching(h.chats.all[i].meta.id).any(|v| v.0 == conn) { h.chats.all[i].touched = h.mono }
+    }
+}
+
+/// Twice a second while the host's up: what's to be looked at again. Quick: anything slow is a job.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {
+    look_at_files(mut h)
+    look_at_plain(mut h)
+    look_at_search(mut h)
+    overdue(mut h)
+    send_ready(mut h)
+    for id in h.chats.ids() { renames_over(mut h, id, false) }
+    deliver_reports(mut h)
+    expire(mut h)
+    look_at_models(mut h)
+    hear(mut h)
+    // (one Claude Desktop writes stops being so with no file changed)
+    if h.chats.each().any(|i: u64| -> bool { h.chats.all[i].meta.desktop && lately(h.chats.all[i], h.now) }) { h.changed() }
+}
+
+fn lately(c: Chat, now: f64) -> bool { if c.scan.modified() is .Some(at) { now - at < 65.0 } else { false } }
+
+/// The transcripts read on: all of them as the host starts, by some of its threads at once (a chat's name is in its own), then while
+/// somebody's here to be told of them; one look at a time.
+fn look_at_files(mut h: daemon.Host) {
+    if h.chats.looking > 0 || h.chats.all_read && h.conns.len() == 0 { return }
+    let config = claude_home(h)
+    let chats = [(h.chats.all[i].meta.id.clone(), h.chats.all[i].to_scan(h.dir, config)) for i in h.chats.each()]
+    let parts: Vec<Vec<(str, ToScan)>> = []
+    for _ in 0..(if h.chats.all_read { 1u64 } else { FIRST_LOOKS }) { parts.push([]) }
+    let n: u64 = 0
+    for c in move chats { parts[n % parts.len()].push(move c); n += 1 }
+    for chats in move parts {
+        h.chats.looking += 1
+        let _ = h.job("look", .Chats { work: .Look { chats: move chats, was: h.chats.claude.clone(), named: h.env("BAUDE_CLAUDE"), path: h.env("PATH"), home: h.home.clone(), mac: std.os.macos() } })
+    }
+}
+
+/// How many threads read the transcripts as the host starts (of its eight: the rest are for what's asked meanwhile).
+const FIRST_LOOKS: u64 = 4
+
+/// Whether somebody attaching to a chat waits till its transcript's been read, as it hasn't since the start: they'd be told it's empty.
+fn reads_first(mut h: daemon.Host, who: daemon.Who, id: str, m: daemon.Message) -> bool {
+    if h.chats.all_read || m.op != "attach" { return false }
+    let .Some(i) = h.chats.at(id) else { return false }
+    if h.chats.all[i].scan.signature is .Some(_) { return false }
+    h.chats.unread.push((id.clone(), who.clone(), m.clone()))
+    scan_soon(mut h, id)
+    true
+}
+
+/// It's been read: who waited for that is attached.
+fn now_read(mut h: daemon.Host, id: str) needs { daemon.Here } {
+    let mine = [u.clone() for u in h.chats.unread if u.0 == id]
+    if mine.len() == 0 { return }
+    h.chats.unread.retain(|u| u.0 != id)
+    for (_, who, m) in mine {
+        if !h.conns.any(|c| c.id == who.conn) { continue }
+        if h.chats.at(id) is .Some(_) { attach(mut h, who, id, m) } else { h.fail(who, "no session $id") }
+    }
+}
+
+/// Its fields of the host's Info: each one's name, and its JSON.
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [("models", models_listed(h)), ("tool_names", tool_names(h))] }
+
+/// What a restart would cut short, as the wire's RestartBlocker has it (JSON).
+pub fn blockers(h: daemon.Host) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in h.chats.each() {
+        let c = h.chats.all[i]
+        // (the oldest command it runs)
+        let it = daemon.cursor(c.track.commands(c.asked_tools()))
+        let .Some(first) = daemon.next_of(mut it) else { continue }
+        let f = daemon.Fields.new()
+        f.text("kind", "chat"); f.text("session", c.meta.id)
+        f.text("name", filled(c.meta.bot_name()) ?? filled(c.meta.title) ?? "")
+        f.text("what", daemon.text_at(first, "what"))
+        out.push(f.finish())
+    }
+    out
+}
+
+/// Whether something of its keeps the host up with no app here.
+pub fn keeps(h: daemon.Host) -> bool { false }
+
+/// The host's ending: what it runs is told to end.
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } {
+    for id in h.chats.ids() {
+        let .Some(i) = h.chats.at(id) else { continue }
+        if h.chats.all[i].agent is .None { continue }
+        if h.chats.all[i].busy || h.chats.all[i].asks.len() > 0 { h.chats.all[i].meta.cut = .Some(h.now) }
+        end_agent(mut h, id, true, false)
+        save(mut h, id)
+    }
+}
+
+/// Whose a chat is, and whom it's shared with.
+pub fn shared(h: daemon.Host, chat: str) -> daemon.core.Shared {
+    // (one there isn't: shared with nobody, and nobody's)
+    let .Some(i) = h.chats.at(chat) else { return daemon.core.Shared { only: true } }
+    h.chats.all[i].shared(h.core.access.owner)
+}
+
+/// A chat with no operator kept is the machine's own: one of before there were any.
+fn Chat.shared(c: Chat, owner: str) -> daemon.core.Shared {
+    // (one that another machine started, with no operator known, is that machine's)
+    let member = if c.meta.operator != "" { "" } else if c.meta.started_by is .Some(by) { by.id.clone() } else { "" }
+    daemon.core.Shared {
+        id: c.meta.id.clone(),
+        operator: if c.meta.operator == "" && member == "" { owner.clone() } else { c.meta.operator.clone() },
+        member,
+        asks: c.meta.asks,
+        from: if c.meta.started_by is .Some(by) { by.id.clone() } else { "" },
+        from_acting: if c.meta.started_by is .Some(by) { by.acting.clone() } else { "" },
+        kept_in: if c.meta.started_by is .Some(by) { by.most != "" && by.most != "host_write" } else { false },
+        shares: if c.meta.shares == "" { [] } else { daemon.core.read_given(daemon.js.parse(c.meta.shares) ?? .Null) },
+        only: c.meta.only,
+    }
+}
+
+/// Every chat as heads list it, the last said to first, archived ones too (not a chat no one's to see). Asked for only
+/// when it's changed: a chat whose JSON is the same is the same.
+pub fn listing(h: daemon.Host) -> Vec<daemon.Listed> {
+    let all: Vec<(f64, daemon.Listed)> = []
+    // (in their ids' order, which those said to at one time stay in)
+    for i in h.chats.each() {
+        let c = h.chats.all[i]
+        if c.meta.ephemeral { continue }
+        all.push((c.said_at(), one_listed(h, c)))
+    }
+    for p in h.chats.plain.found.listed { all.push((p.used, plain_listed(p))) }
+    all.sort_by(|a, b| if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.id.cmp(b.1.id) })
+    [move x.1 for x in move all]
+}
+
+/// One of them, before what's each reader's own is put in.
+priv fn one_listed(h: daemon.Host, c: Chat) -> daemon.Listed {
+    daemon.Listed {
+        id: c.meta.id.clone(), archived: c.meta.archived, shared: c.shared(h.core.access.owner), line: c.entry(beside(h, c), h.now),
+        ended: end_or_null(c.meta.ended), seen: end_or_null(c.meta.seen), seen_by: [(s.operator.clone(), s.at.write()) for s in c.meta.seen_by],
+    }
+}
+
+/// What the other parts know of it.
+fn beside(h: daemon.Host, c: Chat) -> Beside {
+    let place = h.chats.at(c.meta.id)
+    let account: Option<daemon.accounts.Account> = .None
+    let resets: Option<f64> = .None
+    let (gone, off, out) = (false, false, false)
+    if place is .Some(i) {
+        let on = daemon.accounts.account_listed(h, i)
+        account = on.0.clone()
+        gone = on.1
+        off = on.2
+        let limits = daemon.accounts.resume_listed(h, i)
+        out = limits.0
+        resets = limits.1
+    }
+    let bot = daemon.bots.listed_bot(h, c.meta.id)
+    let whose = daemon.bots.bot_of(h, c.meta.id)
+    let tasks = daemon.bots.tasks_listed(h, c.meta.id)
+    Beside {
+        bot_of: if bot is .Some(b) { b.json() } else { "null" },
+        account: if account is .Some(a) { account_json(a) } else { "null" }, account_gone: gone, account_disabled: off,
+        account_exhausted: out, account_resets: resets, policy: policy_of(h, c.meta).write(), sandbox: sandbox_json(h, c),
+        browser: c.meta.profile_browser() ?? (if whose is .Some(b) { "{\"id\":${daemon.quoted(b.id)},\"name\":${daemon.quoted(b.name)}}" } else { "{\"id\":\"chats\",\"name\":\"Chats\"}" }),
+        on_phone: daemon.tools.on_phone(h, c.meta.id) is .Some(_),
+        copies: copies_of(h, c.meta).len(), delivery_hold: delivery_hold(h, c),
+        autofix: daemon.bots.autofix_said(c.meta.autofix),
+        task_runs: tasks.0.clone(), task_asks: tasks.1.clone(), task_run: daemon.bots.task_run_of(c.meta),
+    }
+}
+
+/// An account as heads list it: null for one of a kind they don't know.
+fn account_json(a: daemon.accounts.Account) -> str {
+    if !["claude", "codex", "antigravity"].any(|p| p == a.provider) || !["folder", "token", "profile"].any(|k| k == a.kind) { return "null" }
+    let f = daemon.Fields.new()
+    f.text("id", a.id); f.text("provider", a.provider); f.text("name", a.name); f.text("kind", a.kind)
+    f.finish()
+}
+
+/// The chats as the menu bar item counts them: not a draft, nor one put away. Only one that runs has its name.
+pub fn glances(h: daemon.Host) -> Vec<daemon.core.Glance> {
+    let out: Vec<daemon.core.Glance> = []
+    for i in h.chats.each() {
+        let c = h.chats.all[i]
+        let m = c.meta
+        if m.ephemeral || m.draft || m.archived { continue }
+        let doing: daemon.core.Doing = match c.how() { .Stopped => .Stopped, .Waiting => .Asking, .Working => .Working, .Idle => .Between }
+        if doing is .Stopped { out.push(daemon.core.Glance {}); continue }
+        out.push(daemon.core.Glance { id: m.id.clone(), name: if m.bot is .Some(b) { b.name.clone() } else { c.title() ?? "" }, doing, said: c.said_at() })
+    }
+    out
+}
+
+/// How many agents run, for a host that waits for them to end.
+pub fn running(h: daemon.Host) -> u64 {
+    let n: u64 = 0
+    for c in h.chats.all { if c.agent is .Some(_) { n += 1 } }
+    n
+}
+
+/// Its shares changed, as JSON ("" for none), and whether it's only for them. False: it couldn't be kept, and it's as it was.
+/// Its file is given. If that can't be written it's as it was, and the answer says so.
+pub fn set_shares(mut h: daemon.Host, chat: str, shares: str, only: bool) -> str needs { daemon.Here } {
+    let .Some(i) = h.chats.at(chat) else { return "" }
+    let undo: Undo = .Shares { id: chat.clone(), shares: h.chats.all[i].meta.shares.clone(), only: h.chats.all[i].meta.only }
+    h.chats.all[i].meta.shares = shares.clone()
+    h.chats.all[i].meta.only = only
+    must_save(mut h, chat, "its file couldn't be written", .Some(move undo))
+    h.changed()
+    chat_path(h.dir, chat)
+}
+
+/// "" for one with none.
+pub fn title_of(h: daemon.Host, chat: str) -> str { if h.chats.at(chat) is .Some(i) { h.chats.all[i].title() ?? "" } else { "" } }

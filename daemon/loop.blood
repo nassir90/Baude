@@ -1,0 +1,716 @@
+/// The loop: one thread that waits on everything at once and owns all the host has. It never waits for anything else: a
+/// connection that reads slowly, a program that says nothing and a job that takes a minute hold nobody up.
+namespace daemon
+
+const WAKE: u64 = 1
+const SIGNALS: u64 = 2
+const LOOK_MS: u64 = 500
+/// How long a program's pipes are waited for once it's ended: one it started may hold them.
+const AFTER_MS: u64 = 100
+/// How long the threads for jobs are waited for as the host leaves.
+const LEAVE_MS: u64 = 1_000
+/// No word from a connection for this long: it's gone.
+const SILENT_MS: u64 = 16_000
+/// Threads for jobs. Each waits mostly: on a disk, a program, a machine.
+const JOBS: u64 = 8
+/// Threads for answers written as they're read, a model's mostly: each is taken for as long as one lasts.
+const STREAMS: u64 = 4
+/// Read of one descriptor in a turn, so that one that never stops saying doesn't keep the others waiting.
+const GULP: u64 = 262_144
+/// How long it takes no more in after one that couldn't be: with no file left for it, it'd be told of it again and again.
+const REST_MS: u64 = 100
+
+struct Job { id: u64, tag: str, doing: Doing }
+enum Doing {
+    Work { work: Work },
+    Fetch { part: Part, request: Request },
+}
+struct Back { id: u64, tag: str, what: What }
+enum What { Got { got: Got }, Came { part: Part, came: Came }, Wrote { bad: Vec<(u64, str)>, short: bool } }
+
+/// The requests nobody waits for any more, till they've stopped (0: all of them, as the host's stopping).
+/// `busy`: the threads that haven't left yet.
+struct Unwanted { ids: Vec<u64> = [], busy: u64 = 0 }
+
+/// An answer told to the loop as it comes.
+layer ToLoop(back: std.sync.Channel<Back>, wake: std.sys.Waker, id: u64, part: Part, tag: str, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>): Told {
+    fn head(answer: Answer) -> bool { say_back(back, wake, id, tag, part, .HttpHead { answer: answer.clone() }) }
+    fn part(bytes: Vec<u8>) -> bool { say_back(back, wake, id, tag, part, .HttpPart { bytes: bytes.clone() }) }
+    fn wanted() -> bool { std.sync.Shared.with_mutex<Unwanted, bool>(unwanted, |mut u: Unwanted| -> bool { !u.ids.any(|x| x == id || x == 0) }) }
+}
+
+fn say_back(back: std.sync.Channel<Back>, wake: std.sys.Waker, id: u64, tag: str, part: Part, move came: Came) -> bool {
+    let _ = back.try_send(Back { id, tag: tag.clone(), what: .Came { part, came: move came } })
+    wake.wake()
+    true
+}
+
+/// Takes jobs till there are to be no more.
+fn worker(jobs: std.sync.Channel<Job>, back: std.sync.Channel<Back>, wake: std.sys.Waker, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, envs: std.sync.Channel<std.sys.EnvMap>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native } {
+    let env = envs.recv() ?? return
+    provide { std.sys.Env.Fixed(move env) } {
+        loop {
+            let job = jobs.recv() ?? break
+            let Job { id, tag, doing } = move job
+            let what: What = match move doing {
+                .Work { work: w } => .Got { got: work(move w) }
+                .Fetch { part, request } => {
+                    let answer = provide { ToLoop(back, wake, id, part, tag.clone(), unwanted) } { fetch_told(request) }
+                    .Came { part, came: .Http { answer: move answer } }
+                }
+            }
+            let _ = back.try_send(Back { id, tag, what: move what })
+            wake.wake()
+        }
+    }
+    std.sync.Shared.with_mutex<Unwanted, ()>(unwanted, |mut u: Unwanted| { u.busy -= 1 })
+}
+
+/// Writes what it's given, in order, till there's to be no more: `disk.blood`.
+fn writer(puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, wake: std.sys.Waker, envs: std.sync.Channel<std.sys.EnvMap>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Dns, std.sys.Poll, std.sys.TlsRoots, std.tasks.Tasks, Native } {
+    let env = envs.recv() ?? return
+    provide { std.sys.Env.Fixed(move env) } {
+        let last = Written {}
+        loop {
+            let all = puts.recv() ?? break
+            let bad: Vec<(u64, str)> = []
+            let i: u64 = 0
+            for p in move all {
+                match move p {
+                    .Work { id, tag, work: w } => { let _ = back.try_send(Back { id, tag, what: .Got { got: work(move w) } }) }
+                    other => { let why = put_on_disk(other, mut last); if why != "" { bad.push((i, why)) } }
+                }
+                i += 1
+            }
+            let _ = back.try_send(Back { id: 0, tag: "", what: .Wrote { bad: move bad, short: last.short.len() > 0 } })
+            wake.wake()
+        }
+        // (the host leaves: once more)
+        put_again(mut last)
+    }
+}
+
+/// Runs till it's told to stop. Whether it's to be started again.
+pub fn run_host(mut h: Host) -> bool needs { std.sys.Host, std.tasks.Tasks, Native } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    let signals = Native.signals()
+    std.sys.Poll.register(mut poll, signals, std.sys.Token { raw: SIGNALS }, std.sys.Interest.of(.Readable))?
+    let wake = poll.waker(std.sys.Token { raw: WAKE })?
+    let jobs = std.sync.Channel.new<Job>(0)
+    let streams = std.sync.Channel.new<Job>(0)
+    let back = std.sync.Channel.new<Back>(0)
+    let puts = std.sync.Channel.new<Vec<Put>>(0)
+    let unwanted = std.sync.Shared.new_mutex<Unwanted>(Unwanted { busy: JOBS + STREAMS })
+    // (the environment itself can't be shared by threads: each has a copy)
+    let envs = std.sync.Channel.new<std.sys.EnvMap>(0)
+    let ended = scope {
+        let workers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.with_capacity(JOBS + STREAMS + 1)
+        let _ = envs.try_send(std.sys.Env.snapshot())
+        let w: std.tasks.Task<(), std.tasks.NoError> = fork { writer(puts, back, wake, envs) }
+        workers.push_linear(move w)
+        for _ in 0..JOBS {
+            let _ = envs.try_send(std.sys.Env.snapshot())
+            let t: std.tasks.Task<(), std.tasks.NoError> = fork { worker(jobs, back, wake, unwanted, envs) }
+            workers.push_linear(move t)
+        }
+        for _ in 0..STREAMS {
+            let _ = envs.try_send(std.sys.Env.snapshot())
+            let t: std.tasks.Task<(), std.tasks.NoError> = fork { worker(streams, back, wake, unwanted, envs) }
+            workers.push_linear(move t)
+        }
+        let r: std.Result<bool, std.sys.IoError> = try { .Ok(turns(mut h, mut poll, signals, jobs, streams, puts, back, unwanted)?) } catch { e => .Err(e) }
+        no_more(unwanted, 0)
+        jobs.close()
+        streams.close()
+        puts.close()
+        // (the writer has written all there was. Another thread may be at a program that takes a minute: nobody hears what it finds, so the host goes
+        // without it, and what it started ends by itself)
+        if r is .Ok(again) && !h.failed && !left_by(unwanted, LEAVE_MS) {
+            daemon.core.leave(h)
+            if !again { std.sys.Process.exit(0) }
+            start_again(h.exe, h.args)
+        }
+        for w in move workers { w.join_ok() }
+        r
+    }
+    jobs.release()
+    streams.release()
+    puts.release()
+    back.release()
+    envs.release()
+    std.sync.Shared.release_mutex<Unwanted>(move unwanted)
+    wake.release()
+    std.sys.Poll.close(mut poll)?
+    match ended { .Ok(again) => again, .Err(e) => fail e }
+}
+
+/// Whether every thread for jobs has left within so many ms.
+fn left_by(unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, ms: u64) -> bool needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        if std.sync.Shared.with_mutex<Unwanted, bool>(unwanted, |mut u: Unwanted| -> bool { u.busy == 0 }) { return true }
+        if std.sys.Clock.now() >= end { return false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+fn no_more(unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, id: u64) { std.sync.Shared.with_mutex<Unwanted, ()>(unwanted, |mut u: Unwanted| { u.ids.push(id) }) }
+
+/// One that was let go of has stopped.
+fn stopped_asking(unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, id: u64) { std.sync.Shared.with_mutex<Unwanted, ()>(unwanted, |mut u: Unwanted| { u.ids.retain(|x| x != id) }) }
+
+fn clock(mut h: Host) needs { std.sys.Clock } {
+    h.now = std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+    h.mono = std.sys.Clock.now() / 1_000_000
+}
+
+fn turns(mut h: Host, mut poll: std.sys.Poller, signals: i32, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>) -> bool
+    needs { std.sys.Host, Native } fails { std.sys.IoError } {
+    clock(mut h)
+    let events: Vec<std.sys.PollEvent> = []
+    let buf = Vec.filled<u8>(65536, 0)
+    start(mut h)
+    let looked = h.mono
+    let ending: u64 = 0
+    // (the HTTP requests that are out: nothing's heard of one that was ended)
+    let asking: Vec<u64> = []
+    loop {
+        act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+        if h.stopped && ending == 0 { ending = h.mono + (GRACE_S + 2) * 1000 }
+        if h.stopped { count_down(mut h) }
+        if ending > 0 && (h.mono >= ending || daemon.chats.running(h) + daemon.mesh.agents_left(h) == 0) { break }
+        daemon.mesh.turn(mut h)
+        act(mut h, mut poll, jobs, streams, unwanted, mut asking)
+        send_puts(mut h, puts)
+        settle(mut h, mut poll)
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(until(h, looked + LOOK_MS, ending) * 1_000_000))?
+        clock(mut h)
+        for e in events {
+            if e.token.raw == WAKE { continue }
+            if e.token.raw == SIGNALS { heed(mut h, signals, mut buf); continue }
+            ready(mut h, e.token.raw / 2, e.token.raw % 2 == 1, e, mut buf)
+        }
+        while back.try_recv() is .Ok(b) {
+            let Back { id, tag, what } = move b
+            h.disk.begin()
+            match move what {
+                .Wrote { bad, short } => { h.disk.short = short; written(mut h, bad) }
+                .Got { got: g } => {
+                    let (part, began) = (whose(g), std.sys.Clock.now().to_i64())
+                    got(mut h, tag, move g)
+                    let _ = daemon.accounts.count_turn(mut h, "${part_name(part)}.done ${daemon.accounts.tag_kind(tag)}", began)
+                }
+                .Came { part, came: c } => {
+                    let last = c is .Http { .. }
+                    if !asking.any(|a| a == id) { if last { stopped_asking(unwanted, id) }; continue }
+                    if last { asking.retain(|a| a != id) }
+                    came(mut h, part, tag, move c)
+                }
+            }
+        }
+        overdue(mut h)
+        reap(mut h)
+        if h.mono >= looked + LOOK_MS { looked = h.mono; h.disk.begin(); look(mut h); h.try_short() }
+    }
+    write_out(mut h, mut poll, jobs, streams, puts, back, unwanted, mut asking)
+    farewell(mut h)
+    h.restart
+}
+
+fn send_puts(mut h: Host, puts: std.sync.Channel<Vec<Put>>) {
+    let next = h.disk.next()
+    if next.len() > 0 { let _ = puts.try_send(move next) }
+}
+
+/// The writer's done with what it had: what waited for that goes, and what couldn't be written and mattered is put back.
+fn written(mut h: Host, bad: Vec<(u64, str)>) needs { Here } {
+    for n in h.disk.wrote(bad) { unkept(mut h, n) }
+    let done = h.disk.done()
+    let left: Vec<(u64, Do)> = []
+    for x in move std.mem.take(mut h.disk.later) {
+        let (upto, d) = move x
+        if upto <= done { h.todo.push(move d) } else { left.push((upto, move d)) }
+    }
+    h.disk.later = move left
+    for i in 0..h.streams.len() { release_held(mut h, i) }
+}
+
+/// What a program's to be told, once what was written for it is there; what was told of something that couldn't be is dropped.
+fn release_held(mut h: Host, i: u64) {
+    while h.streams[i].held.len() > 0 && h.disk.ready(h.streams[i].held[0].0) {
+        let .Some(x) = h.streams[i].held.try_remove(0) else { return }
+        if h.disk.refused(x.0) is .None { h.streams[i].out.push_bytes(x.1.view_of()) }
+    }
+}
+
+/// All that's been asked is written before the host leaves, however long the disk takes.
+fn write_out(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, puts: std.sync.Channel<Vec<Put>>, back: std.sync.Channel<Back>,
+             unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { std.sys.Host, Native } {
+    loop {
+        send_puts(mut h, puts)
+        if h.disk.done() == h.disk.asked { act(mut h, mut poll, jobs, streams, unwanted, mut asking); if h.disk.done() == h.disk.asked { return } }
+        let b = back.recv() ?? return
+        let Back { what, .. } = move b
+        if what is .Wrote { bad, .. } { written(mut h, bad) }
+    }
+}
+
+/// Ms till there's something to do whatever's said.
+fn until(h: Host, look: u64, ending: u64) -> u64 {
+    let at = if ending > 0 && ending < look { ending } else { look }
+    for t in h.timers { if t.due < at { at = t.due } }
+    // (a reply that waits lets the others by when it's waited long enough)
+    if h.disk.done() < h.disk.asked && h.mono + REPLY_HOLDS_MS < at { at = h.mono + REPLY_HOLDS_MS }
+    for s in h.streams {
+        if s.due > 0 && s.due < at { at = s.due }
+        if s.rests > 0 && s.rests < at { at = s.rests }
+        if s.exit is .Some(_) && s.exited + AFTER_MS < at { at = s.exited + AFTER_MS }
+    }
+    if at > h.mono { at - h.mono } else { 0 }
+}
+
+/// Everything asked for since the last time, in order. (What a part's told of one may ask for more.)
+fn act(mut h: Host, mut poll: std.sys.Poller, jobs: std.sync.Channel<Job>, streams: std.sync.Channel<Job>, unwanted: std.sync.Shared<std.sync.Mutex<Unwanted>>, mut asking: Vec<u64>) needs { Here, std.sys.Poll, Native } {
+    while h.todo.len() > 0 {
+        let all = std.mem.replace(mut h.todo, [])
+        for d in move all {
+            // (what's to begin, after what was written before it)
+            if h.disk.done() < h.disk.asked && begins(h, d) { h.disk.later.push((h.disk.asked, move d)); continue }
+            match move d {
+                .Start { id, command } => launch(mut h, id, move command)
+                .Dial { id, to } => dial(mut h, id, to)
+                .Listen { id, on } => listen(mut h, id, on)
+                .Signal { id, signal } => { let p = h.pid_of(id); if p > 0 { let _ = Native.signal(p.to_i32(), signal) } }
+                .SignalOne { id, signal } => { let p = h.pid_of(id); if p > 0 { let _ = Native.signal_one(p.to_i32(), signal) } }
+                .CloseInput { id } => { let i = h.stream_at(id); if i < h.streams.len() { h.streams[i].closing = true } }
+                .Resize { id, rows, cols } => {
+                    let i = h.stream_at(id)
+                    if i < h.streams.len() && h.streams[i].to >= 0 { let _ = Native.resize(h.streams[i].to, rows.to_u32(), cols.to_u32()) }
+                }
+                .End { id } => {
+                    if asking.any(|a| a == id) { asking.retain(|a| a != id); no_more(unwanted, id) }
+                    forget(mut h, mut poll, id)
+                }
+                .Job { id, tag, work } => { let _ = jobs.try_send(Job { id, tag, doing: .Work { work: move work } }) }
+                .Http { id, part, tag, request } => {
+                    asking.push(id)
+                    let long = request.stream
+                    let job = Job { id, tag, doing: .Fetch { part, request: move request } }
+                    if long { let _ = streams.try_send(move job) } else { let _ = jobs.try_send(move job) }
+                }
+                .Stop { restart: _ } => stop(mut h)
+            }
+        }
+    }
+}
+
+/// Whether it waits for what's being written: a program, a job, and a signal to a program that waits itself.
+fn begins(h: Host, d: Do) -> bool {
+    match d {
+        .Start { .. } | .Job { .. } => true
+        .Signal { id, .. } => h.disk.later.any(|x: (u64, Do)| -> bool { if x.1 is .Start { id: its, .. } { its == id } else { false } })
+        _ => false
+    }
+}
+
+fn launch(mut h: Host, id: u64, move c: Command) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    let env: Map<str, str> = if c.clear { Map.new<str, str>() } else { h.vars.clone() }
+    for k in c.unset { let _ = env.remove(k) }
+    for e in c.env { env.insert(e.0.clone(), e.1.replace("{fd}", "3")) }
+    let envs: Vec<u8> = []
+    for k in env.keys_view() { put(mut envs, "$k=${env.get(k) ?? ""}") }
+    let args: Vec<u8> = []
+    for a in c.argv { put(mut args, a) }
+    let flags = (if c.detached { 1 } else { 0 }) | (if c.input { 2 } else { 0 }) | (match c.err { .Lines => 0, .Drop => 4, .Merged => 8, .File(_) => 16 }) |
+        (if c.pty is .Some(_) { 32 } else { 0 })
+    let (rows, cols) = c.pty ?? (0, 0)
+    let file = if c.err is .File(path) { path.clone() } else { "" }
+    let (to, from, errs): (i32, i32, i32) = (-1, -1, -1)
+    let pid = Native.spawn(args.view_of(), envs.view_of(), folders(c).view_of(), daemon.c(file).view_of(), std.bytes.of_str(c.secret).view_of(), flags, rows.to_u32(), cols.to_u32(), mut to, mut from, mut errs)
+    if pid < 0 {
+        daemon.accounts.count_program(mut h, c.argv[0], 0.0, "unstarted")
+        let whole = h.streams[i].whole
+        let (part, tag) = (h.streams[i].part, h.streams[i].tag.clone())
+        cut(mut h, i)
+        if whole { came(mut h, part, tag, .Ran { ran: Ran { code: -1, failed: why(pid) } }) }
+        else { child(mut h, part, id, tag, .Failed { why: why(pid) }) }
+        return
+    }
+    h.streams[i].pid = pid.to_i64()
+    h.streams[i].program = c.argv[0].clone()
+    h.streams[i].began = h.mono
+    h.streams[i].to = to
+    h.streams[i].from = from
+    h.streams[i].err = errs
+    if !h.streams[i].whole { say(mut h, id, .Opened) }
+}
+
+fn folders(c: Command) -> Vec<u8> { let out = daemon.c(c.cwd); if c.or_in != "" { put(mut out, c.or_in) }; out }
+
+fn put(mut to: Vec<u8>, text: str) { for b in std.bytes.of_str(text).view_of() { to.push(b) }; to.push(0) }
+
+/// `ip:port`, `[ip]:port`; None for a path.
+fn address(at: str) -> Option<(str, u32)> {
+    if at.starts_with("/") { return .None }
+    let c = at.len
+    while c > 0 && at.byte(c - 1) != ':' { c -= 1 }
+    if c == 0 { return .None }
+    let port = try { std.num.parse_u32(at[c..at.len])? } catch { _ => return .None }
+    let host = at[0..c - 1]
+    .Some((if host.starts_with("[") { host[1..host.len - 1].clone() } else { host.clone() }, port))
+}
+
+fn dial(mut h: Host, id: u64, to: str) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    let (host, port) = address(to) ?? (to.clone(), 0)
+    let fd = Native.dial(c(host).view_of(), port)
+    if fd < 0 { return lost(mut h, id, why(fd)) }
+    h.streams[i].from = fd
+    h.streams[i].to = fd
+    h.streams[i].dialling = true
+}
+
+fn listen(mut h: Host, id: u64, on: str) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    let bound: u32 = 0
+    let (host, port) = address(on) ?? (on.clone(), 4294967295)
+    let fd = Native.listen(c(host).view_of(), port, mut bound)
+    if fd < 0 { return lost(mut h, id, why(fd)) }
+    h.streams[i].from = fd
+    h.streams[i].local = on.starts_with("/")
+    say(mut h, id, .Opened)
+}
+
+/// It couldn't be: its part's told, and it's gone.
+fn lost(mut h: Host, id: u64, because: str) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    let (part, tag) = (h.streams[i].part, h.streams[i].tag.clone())
+    shut(mut h.streams[i])
+    cut(mut h, i)
+    child(mut h, part, id, tag, .Failed { why: because.clone() })
+}
+
+fn say(mut h: Host, id: u64, move ev: Ev) needs { Here } {
+    h.disk.begin()
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    let (part, tag) = (h.streams[i].part, h.streams[i].tag.clone())
+    child(mut h, part, id, tag, move ev)
+}
+
+fn cut(mut h: Host, i: u64) { let _ = h.streams.try_remove(i) }
+
+fn shut(mut s: Stream) needs { Native } {
+    if s.to >= 0 && s.to != s.from { Native.close(s.to) }
+    Native.close(s.from)
+    Native.close(s.err)
+    s.from = -1
+    s.to = -1
+    s.err = -1
+}
+
+fn forget(mut h: Host, mut poll: std.sys.Poller, id: u64) needs { std.sys.Poll, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    if h.streams[i].pid > 0 && h.streams[i].exit is .None { let _ = Native.signal(h.streams[i].pid.to_i32(), 9) }
+    let pid = h.streams[i].pid
+    let there = h.streams[i].exit is .None
+    shut(mut h.streams[i])
+    cut(mut h, i)
+    // (its end is still taken, so it doesn't stay as a zombie)
+    if pid > 0 && there { h.orphans.push(pid.to_i32()) }
+}
+
+/// The poll asked of each stream what it's now for, and what's queued for connections made into bytes as they've room.
+fn settle(mut h: Host, mut poll: std.sys.Poller) needs { std.sys.Poll, Native } {
+    for i in 0..h.conns.len() {
+        if h.conns[i].stream == 0 { continue }
+        while h.pending(h.conns[i].stream) < 32768 {
+            let .Some(line) = next_line(mut h, i) else { break }
+            let id = h.conns[i].stream
+            h.write(id, std.bytes.of_str(line).view_of())
+            h.write(id, "\n")
+        }
+    }
+    for i in 0..h.streams.len() {
+        flush(mut h.streams[i], h.mono)
+        let (id, from, to, errs) = (h.streams[i].id, h.streams[i].from, h.streams[i].to, h.streams[i].err)
+        let (paused, dialling) = (h.streams[i].paused || h.streams[i].rests > 0, h.streams[i].dialling)
+        let r: u8 = if from >= 0 && !paused && !dialling { 1 } else { 0 }
+        let w: u8 = if to >= 0 && (dialling || h.streams[i].out.len() > h.streams[i].sent) { 2 } else { 0 }
+        // (a socket's or a terminal's one descriptor is asked both of at once)
+        ask(mut poll, from, id * 2, if to == from { r | w } else { r }, mut h.streams[i].asks_from)
+        if to != from { ask(mut poll, to, id * 2, w, mut h.streams[i].asks_to) }
+        ask(mut poll, errs, id * 2 + 1, if errs >= 0 && !paused { 1 } else { 0 }, mut h.streams[i].asks_err)
+    }
+}
+
+fn ask(mut poll: std.sys.Poller, fd: i32, token: u64, want: u8, mut asked: u8) needs { std.sys.Poll } {
+    if fd < 0 { asked = 0; return }
+    if want == asked { return }
+    let i = std.sys.Interest.empty()
+    if (want & 1) != 0 { i = i.with(.Readable) }
+    if (want & 2) != 0 { i = i.with(.Writable) }
+    let t = std.sys.Token { raw: token }
+    try {
+        if want == 0 { std.sys.Poll.deregister(mut poll, fd)? }
+        else if asked == 0 { std.sys.Poll.register(mut poll, fd, t, i)? }
+        else { std.sys.Poll.modify(mut poll, fd, t, i)? }
+    } catch { _ => {} }
+    asked = want
+}
+
+/// What's queued written, as far as it's taken; its end closed after the last of it if that's wanted.
+fn flush(mut s: Stream, now: u64) needs { Native } {
+    while s.to >= 0 && !s.dialling && s.out.len() > s.sent {
+        let n = Native.write(s.to, s.out.view_range(s.sent, s.out.len()))
+        if n < 0 {
+            if n != Native.again().to_i64() { s.out.clear(); s.sent = 0; s.closing = true }
+            break
+        }
+        s.sent += n.to_u64()
+        s.heard = now
+        if s.sent == s.out.len() { s.out.clear(); s.sent = 0; s.drained = true }
+        else if s.sent > 1_048_576 { s.out.consume(s.sent); s.sent = 0 }
+    }
+    if s.closing && s.held.len() == 0 && s.out.len() == s.sent && s.to >= 0 && s.to != s.from { Native.close(s.to); s.to = -1; s.asks_to = 0 }
+}
+
+/// A descriptor of a stream's has something.
+fn ready(mut h: Host, id: u64, errs: bool, e: std.sys.PollEvent, mut buf: Vec<u8>) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    if h.streams[i].kind == .Listener { return accept(mut h, id) }
+    if h.streams[i].dialling {
+        let code = Native.there(h.streams[i].to)
+        if code != 0 { return lost(mut h, id, why(code)) }
+        h.streams[i].dialling = false
+        return say(mut h, id, .Opened)
+    }
+    if e.writable && !errs {
+        flush(mut h.streams[i], h.mono)
+        if h.streams[i].drained { h.streams[i].drained = false; say(mut h, id, .Drained) }
+    }
+    if e.readable || e.hangup || e.error { take(mut h, id, errs, mut buf) }
+}
+
+fn take(mut h: Host, id: u64, errs: bool, mut buf: Vec<u8>) needs { Here, Native } {
+    let all: u64 = 0
+    while all < GULP {
+        let i = h.stream_at(id)
+        if i == h.streams.len() || h.streams[i].paused { return }
+        let fd = if errs { h.streams[i].err } else { h.streams[i].from }
+        if fd < 0 { return }
+        let n = Native.read(fd, mut buf.view_of_mut())
+        if n == Native.again().to_i64() { return }
+        if n <= 0 { return over(mut h, id, errs) }
+        h.streams[i].heard = h.mono
+        h.streams[i].came = h.mono
+        all += n.to_u64()
+        let got = buf.view_of()[0..n.to_u64()]
+        if h.streams[i].whole {
+            if errs { h.streams[i].got_err.push_bytes(got) } else { h.streams[i].got.push_bytes(got) }
+            continue
+        }
+        if h.streams[i].bytes && !errs { say(mut h, id, .Bytes { bytes: got.to_vec() }); continue }
+        if errs { h.streams[i].got_err.push_bytes(got) } else { h.streams[i].got.push_bytes(got) }
+        lines(mut h, id, errs)
+    }
+}
+
+/// Each whole line that's come, to whom it's for.
+fn lines(mut h: Host, id: u64, errs: bool) needs { Here, Native } {
+    loop {
+        let i = h.stream_at(id)
+        if i == h.streams.len() { return }
+        // (each named in full: `mut (if …)` would take the line out of a copy)
+        let line = if errs { let none: u64 = 0; line_from(mut h.streams[i].got_err, mut none) } else { line_from(mut h.streams[i].got, mut h.streams[i].seen) }
+        let .Some(text) = line else { return }
+        if errs { say(mut h, id, .ErrLine { text }); continue }
+        let c = h.conns.find_index(|c| c.stream == id) ?? h.conns.len()
+        if c == h.conns.len() { say(mut h, id, .Line { text }); continue }
+        let conn = h.conns[c].id
+        h.disk.begin()
+        if !heard(mut h, conn, text) { return bye(mut h, conn) }
+    }
+}
+
+/// The next line of what's come (without its end), taken out of it. `seen`: how far it's been looked through, so a long line
+/// coming in pieces isn't looked through again each time.
+fn line_from(mut got: std.bytes.Bytes, mut seen: u64) -> Option<str> {
+    let from = seen
+    let .Some(at) = std.bytes.find_byte_opt(got.view_range(from, got.len()), '\n') else { seen = got.len(); return .None }
+    let text = std.text.from_utf8_lossy(got.view_range(0, from + at))
+    got.consume(from + at + 1)
+    seen = 0
+    .Some(text)
+}
+
+/// A stream said its last.
+fn over(mut h: Host, id: u64, errs: bool) needs { Here, Native } {
+    let i = h.stream_at(id)
+    if i == h.streams.len() { return }
+    if errs {
+        Native.close(h.streams[i].err)
+        h.streams[i].err = -1
+        h.streams[i].asks_err = 0
+        if h.streams[i].whole { return }
+        let rest = h.streams[i].got_err.view_of().to_vec()
+        h.streams[i].got_err.clear()
+        if rest.len() > 0 { say(mut h, id, .ErrLine { text: std.text.from_utf8_lossy(rest.view_of()) }) }
+        return
+    }
+    if h.conns.find_index(|c| c.stream == id) is .Some(c) { let conn = h.conns[c].id; return bye(mut h, conn) }
+    let socket = h.streams[i].kind == .Socket
+    if socket { shut(mut h.streams[i]) } else {
+        if h.streams[i].to == h.streams[i].from { h.streams[i].to = -1 }
+        Native.close(h.streams[i].from)
+        h.streams[i].from = -1
+    }
+    h.streams[i].asks_from = 0
+    if h.streams[i].whole { return }
+    let rest = h.streams[i].got.view_of().to_vec()
+    h.streams[i].got.clear()
+    if rest.len() > 0 { say(mut h, id, .Line { text: std.text.from_utf8_lossy(rest.view_of()) }) }
+    say(mut h, id, .Closed)
+    if socket { h.streams.retain(|s| s.id != id) }
+}
+
+/// A connection's end: every part's told, its socket closed.
+fn bye(mut h: Host, conn: u64) needs { Native } {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return }
+    let id = h.conns[i].stream
+    drop_conn(mut h, conn)
+    let s = h.stream_at(id)
+    if s < h.streams.len() { shut(mut h.streams[s]); cut(mut h, s) }
+}
+
+fn accept(mut h: Host, id: u64) needs { Here, Native } {
+    for _ in 0..64 {
+        let i = h.stream_at(id)
+        if i == h.streams.len() { return }
+        let fd = Native.accept(h.streams[i].from, if h.streams[i].local { 1 } else { 0 })
+        if fd < 0 {
+            if fd != Native.again() { h.streams[i].rests = h.mono + REST_MS }
+            return
+        }
+        let (part, tag, bytes) = (h.streams[i].part, h.streams[i].tag.clone(), h.streams[i].bytes)
+        let own = part == .Core && tag == "socket"
+        let new = h.stream(part, tag, .Socket, bytes && !own)
+        let n = h.stream_at(new)
+        h.streams[n].from = fd
+        h.streams[n].to = fd
+        if own { let c = h.token(); h.conns.push(Conn { id: c, stream: new }); h.core.used = h.mono }
+        else { say(mut h, id, .Accepted { id: new }) }
+    }
+}
+
+/// Signals that came: a program ended (`reap` looks which), this one's to end, or its socket's to be made again.
+fn heed(mut h: Host, fd: i32, mut buf: Vec<u8>) needs { Here, Native } {
+    let n = Native.read(fd, mut buf.view_of_mut())
+    if n <= 0 { return }
+    for i in 0..n.to_u64() {
+        if buf[i] == 15 || buf[i] == 2 { h.halt(false) }
+        if buf[i] == 10 || buf[i] == 30 { daemon.core.keep_socket(mut h) }
+    }
+}
+
+/// Programs that ended, told of once their pipes have too, or a little after.
+fn reap(mut h: Host) needs { Here, Native } {
+    h.orphans.retain(|pid| { let code: i32 = 0; Native.ended(pid, mut code) == 0 })
+    let ended: Vec<u64> = []
+    for i in 0..h.streams.len() {
+        if h.streams[i].pid == 0 { continue }
+        if h.streams[i].exit is .None {
+            let code: i32 = 0
+            if Native.ended(h.streams[i].pid.to_i32(), mut code) == 0 { continue }
+            h.streams[i].exit = .Some(code.to_i64())
+            h.streams[i].exited = h.mono
+        }
+        if (h.streams[i].from < 0 && h.streams[i].err < 0) || h.mono >= h.streams[i].exited + AFTER_MS { ended.push(h.streams[i].id) }
+    }
+    for id in ended {
+        let i = h.stream_at(id)
+        if i == h.streams.len() { continue }
+        shut(mut h.streams[i])
+        let .Some(s) = h.streams.try_remove(i) else { continue }
+        let code = s.exit ?? 0
+        daemon.accounts.count_program(mut h, s.program, (s.exited - s.began).to_f64() / 1000.0, if s.timed_out { "timeout" } else if code < 0 { "signal" } else if code != 0 { "nonzero" } else { "" })
+        if s.whole {
+            let ran = Ran { code: if s.timed_out { -9 } else { code }, out: s.got.view_of().to_vec(), err: s.got_err.view_of().to_vec(), timed_out: s.timed_out }
+            h.disk.begin()
+            came(mut h, s.part, s.tag, .Ran { ran: move ran })
+        } else {
+            h.disk.begin()
+            child(mut h, s.part, id, s.tag, .Exit { code, signal: if code < 0 { 0 - code } else { 0 } })
+        }
+    }
+}
+
+/// Timers that are due, programs that have had their time, connections that have said nothing for too long.
+fn overdue(mut h: Host) needs { Here, Native } {
+    let due = [(t.part, t.tag.clone()) for t in h.timers if t.due <= h.mono]
+    h.timers.retain(|t| t.due > h.mono)
+    for t in due {
+        let began = std.sys.Clock.now().to_i64()
+        h.disk.begin()
+        tick(mut h, t.0, t.1)
+        let _ = daemon.accounts.count_turn(mut h, "${part_name(t.0)}.tick ${daemon.accounts.tag_kind(t.1)}", began)
+    }
+    for i in 0..h.streams.len() {
+        if h.streams[i].rests > 0 && h.streams[i].rests <= h.mono { h.streams[i].rests = 0 }
+        if h.streams[i].due == 0 || h.streams[i].due > h.mono { continue }
+        h.streams[i].due = 0
+        h.streams[i].timed_out = true
+        let _ = Native.signal(h.streams[i].pid.to_i32(), 9)
+    }
+    let silent = [c.id for c in h.conns if c.stream != 0 && h.mono >= h.heard(c.stream) + SILENT_MS]
+    for conn in silent { bye(mut h, conn) }
+}
+
+fn stop(mut h: Host) needs { Here } {
+    h.keep("${h.dir}/.stopping", "")
+    stopping(mut h)
+    h.total = daemon.chats.running(h)
+    h.left = h.total
+    say_left(mut h)
+}
+
+/// Each time one of its agents ends while it waits for them, everybody's told how many are left.
+fn count_down(mut h: Host) {
+    let n = daemon.chats.running(h)
+    if n == h.left { return }
+    h.left = n
+    say_left(mut h)
+}
+
+fn say_left(mut h: Host) {
+    h.tell_all("{\"op\":\"stopping\",\"left\":${h.left},\"procs\":${h.total},\"restart\":${h.restart}}")
+    daemon.core.menu_look(mut h)
+}
+
+/// What connections were told is written before they're let go of, for a second at most.
+fn farewell(mut h: Host) needs { std.sys.Clock, Native } {
+    let end = std.sys.Clock.now() + 1_000_000_000
+    for i in 0..h.conns.len() { if h.conns[i].stream != 0 { drain(mut h, i) } }
+    while std.sys.Clock.now() < end {
+        let left = false
+        for i in 0..h.streams.len() {
+            if h.streams[i].kind != .Socket { continue }
+            flush(mut h.streams[i], h.mono)
+            if h.streams[i].to >= 0 && h.streams[i].out.len() > h.streams[i].sent { left = true }
+        }
+        if !left { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    for i in 0..h.streams.len() { shut(mut h.streams[i]) }
+}

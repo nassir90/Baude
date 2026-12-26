@@ -1,0 +1,96 @@
+/// What a chat's agent says (Claude Code's stream-json, which the other programs' adapters speak too), as far as the host
+/// reads it: each field leniently, one of an unexpected type as none. The line itself goes on as it was said.
+namespace daemon.chats
+
+/// A line of the agent's. What's looked at of every line is read in one pass over it; the rest where it lies, when asked.
+pub struct Said {
+    pub all: std.json.Cursor
+    pub kind: str = ""
+    pub subtype: str = ""
+    pub parent_id: Option<str> = .None
+    pub uuid: str = ""
+    pub session: str = ""
+    /// is_error, only true as true.
+    pub errs: bool = false
+}
+
+pub fn said(line: str) -> Said from { line } {
+    let s = Said { all: daemon.cursor(line) }
+    let it = daemon.cursor(line)
+    if !daemon.is_object(it) { return s }
+    while daemon.next_field(mut it) is .Some(f) {
+        if f.key_eq("type") { s.kind = daemon.as_text(f.value) ?? "" }
+        else if f.key_eq("subtype") { s.subtype = daemon.as_text(f.value) ?? "" }
+        else if f.key_eq("parent_tool_use_id") { s.parent_id = daemon.as_text(f.value) }
+        else if f.key_eq("uuid") { s.uuid = daemon.as_text(f.value) ?? "" }
+        else if f.key_eq("session_id") { s.session = daemon.as_text(f.value) ?? "" }
+        else if f.key_eq("is_error") { s.errs = daemon.kind_of(f.value) is .Bool && daemon.truthy(f.value) }
+    }
+    s
+}
+
+/// One of its fields (its message, event, request, response) if it's an object.
+pub fn Said.object(s: Said, key: str) -> Option<std.json.Cursor> from { s } {
+    let .Some(v) = daemon.field(s.all, key) else { return .None }
+    if daemon.is_object(v) { .Some(v) } else { .None }
+}
+
+/// Whether it's its turn's own agent's, not a subagent's.
+pub fn Said.top(s: Said) -> bool { s.parent_id is .None }
+
+/// The subagent call it's of, `.None` for the turn's own agent's (and for an empty one).
+pub fn Said.parent(s: Said) -> Option<str> {
+    let .Some(p) = s.parent_id else { return .None }
+    if p == "" { .None } else { .Some(p.clone()) }
+}
+
+pub fn Said.text(s: Said, key: str) -> Option<str> { daemon.opt_text(s.all, key) }
+
+/// A result's text, if it's a string.
+pub fn Said.result_str(s: Said) -> Option<str> { s.text("result") }
+
+/// A result as text, "" for nothing: true and false with capitals, a list or an object as JSON.
+pub fn Said.result_text(s: Said) -> str {
+    let .Some(v) = daemon.field(s.all, "result") else { return "" }
+    if !daemon.truthy(v) { return "" }
+    if daemon.as_text(v) is .Some(t) { return t }
+    if daemon.kind_of(v) is .Bool { "True" } else { daemon.raw_of(v) }
+}
+
+/// Its message's blocks, to be gone through with `daemon.next_of`: none if it has no message or its content's a text.
+pub fn Said.blocks(s: Said) -> std.json.Cursor from { s } {
+    let .Some(m) = daemon.field(s.all, "message") else { return daemon.cursor("[]") }
+    daemon.list_at(m, "content")
+}
+
+pub fn is_block(b: std.json.Cursor, kind: str) -> bool { daemon.text_at(b, "type") == kind }
+
+/// A field of a call's input, if it's a string.
+pub fn input_text(b: std.json.Cursor, key: str) -> Option<str> {
+    let .Some(input) = daemon.field(b, "input") else { return .None }
+    daemon.opt_text(input, key)
+}
+
+/// A tool result's content as text: a string as it is, each part's text a line each.
+pub fn content_text(b: std.json.Cursor) -> str {
+    let .Some(c) = daemon.field(b, "content") else { return "" }
+    if !(daemon.kind_of(c) is .Array) { return part_text(c) }
+    let out = ""
+    let first = true
+    let it = c
+    while daemon.next_of(mut it) is .Some(p) {
+        if !first { out.push("\n") }
+        first = false
+        out.push(part_text(p))
+    }
+    out
+}
+
+priv fn part_text(p: std.json.Cursor) -> str {
+    match daemon.kind_of(p) {
+        .Object => daemon.text_at(p, "text"),
+        .Str => daemon.as_text(p) ?? "",
+        .Null => "",
+        _ => daemon.raw_of(p),
+    }
+}

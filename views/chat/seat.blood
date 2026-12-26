@@ -1,0 +1,375 @@
+/// What a place shows of its chat, kept level with what's known of it.
+namespace views.chat
+
+/// Where a chat was left: come back to it in any place and it's there.
+struct Left { host: str, chat: str, stand: kit.page.Stand, open: Set<u64> }
+
+/// The box is on another chat now, or none.
+fn enter(mut s: views.Model, at: views.At, host: str, chat: str) {
+    let i = s.seat(at)
+    if s.seats[i].chat.on && s.seats[i].chat.chat == chat && s.seats[i].chat.host == host { return }
+    leave(mut s, at)
+    s.areas.accounts.known.login_left(client.Item.of(host, chat))
+    let c = Seat { on: true, host: host.clone(), chat: chat.clone() }
+    c.page.lead = 8.0
+    c.page.tail = 0.0
+    if s.areas.chat.left.find_index(|x| x.chat == chat && x.host == host) is .Some(k) {
+        c.open = s.areas.chat.left[k].open.clone()
+        c.back = .Some(s.areas.chat.left[k].stand)
+    }
+    s.seats[i].chat = move c
+}
+
+/// How many chats' places are kept.
+const PLACES: u64 = 200
+
+fn leave(mut s: views.Model, at: views.At) {
+    let i = s.seat(at)
+    if !s.seats[i].chat.on { return }
+    let c = std.mem.replace(mut s.seats[i].chat, Seat {})
+    if c.chat == "" { return }
+    // One not drawn yet goes where it was already to go.
+    let stand = if c.cells.len() > 0 { c.page.stand() } else if c.back is .Some(b) { b } else { return }
+    s.areas.chat.left.retain(|x| x.chat != c.chat || x.host != c.host)
+    if s.areas.chat.left.len() >= PLACES { let _ = s.areas.chat.left.try_remove(0) }
+    s.areas.chat.left.push(Left { host: c.host.clone(), chat: c.chat.clone(), stand, open: c.open.clone() })
+}
+
+fn shown_elsewhere(s: views.Model, host: str, chat: str) -> bool { s.seats.any(|x| x.chat.on && x.chat.chat == chat && x.chat.host == host) }
+
+/// The look the chat's drawn in: Baude's, its text as large as ⌘+ made it.
+fn look_now(mut s: views.Model) {
+    let zoom = s.app.prefs.zoom().to_f32()
+    if s.areas.chat.looks == s.looks + 1 && s.areas.chat.zoom == zoom { return }
+    s.areas.chat.looks = s.looks + 1
+    s.areas.chat.zoom = zoom
+    // (an accent on its way to another is waited for)
+    if s.areas.settings.dressed != "" && s.areas.settings.fade is .None { s.areas.chat.worn = std.hash.crc32(std.bytes.of_str("${s.areas.settings.dressed} ${s.areas.settings.accent}").view_of()).to_u64() }
+    let l = look.Look { text: s.look.text * zoom, ..s.look.clone() }
+    s.areas.chat.said = if kit.grounded(l, .Bubble) { .Some(l.paper(.Bubble)) } else { .None }
+    s.areas.chat.tool = if kit.grounded(l, .Tool) { .Some(l.paper(.Tool)) } else { .None }
+    s.areas.chat.look = move l
+}
+
+/// A number that changes with anything a chat's rows are made of.
+fn mark(s: views.Model, seat: Seat, h: f32) -> u64 {
+    let m = mixed(s.app.listings, s.app.outbox.kept)
+    if s.app.talk_at(seat.host, seat.chat) is .Some(t) { m = mixed(m, s.app.talks[t].turn + 1) }
+    m = mixed(m, s.areas.chat.turn)
+    if login_of(s, seat.host, seat.chat).0 is .Some(k) { m = mixed(m, login_mark(k)) }
+    m = mixed(m, views.inbox.turn(s))
+    m = mixed(m, seat.turn)
+    if seat.area is .Meta { m = mixed(m, s.app.meta.journal.stamp()); for f in s.app.meta.forms { m = mixed(m, f.how()) } }
+    for q in s.app.outbox.queues { if q.chat == seat.chat && q.host == seat.host { m = mixed(m, q.queue.rev.to_u64() + q.queue.turns.len()) } }
+    m = mixed(m, most_of(h).to_u64())
+    m = mixed(m, bit(s.app.prefs.flag(.FullWidth)) * 2 + bit(s.app.prefs.flag_or(.CodeWrap, !s.look.touch)))
+    if s.record { m = mixed(m, s.areas.record.meta.rev + 3) }
+    if seat.area is .Record { m = mixed(m, bit(s.areas.record.store.full_width) + 5) }
+    for i in 0..s.app.outbox.sends.len() { m = mixed(m, bit(s.app.outbox.sends[i].unsure) + i + s.app.outbox.sends[i].said * 64) }
+    if s.app.outbox.sends.len() > 0 { m = mixed(m, s.app.outbox.moved) }
+    m
+}
+
+/// The card for signing in to Claude at a chat's end, if there's something to say; whether it's the first it says; and the error it stands
+/// for, one more than its key.
+fn login_of(s: views.Model, host: str, chat: str) -> (Option<client.ChatLoginCard>, bool, u64) {
+    let none: Option<client.ChatLoginCard> = .None
+    let .Some(t) = s.app.talk_at(host, chat) else { return (none, false, 0) }
+    let me = client.Item.of(host, chat)
+    let own = s.areas.accounts.known.login_own(me)
+    if s.app.talks[t].login is .None && !own { return (none, false, 0) }
+    let .Some(c) = s.app.session(host, chat) else { return (none, false, 0) }
+    let .Some(k) = s.areas.accounts.known.login_card(s.app.hosts, me, c, s.app.talks[t].login) else { return (none, false, 0) }
+    let talk = s.app.talks[t].talk
+    // (its turn's error, where that's still the last thing said)
+    let error: u64 = 0
+    let i = talk.len()
+    while i > 0 {
+        i -= 1
+        let p = talk.piece(i)
+        if p.sort is .ApiError { error = talk.first + i + 1; break }
+        if p.sort is .User | .Reply | .Call { break }
+    }
+    let host_says = if s.app.talks[t].login is .Some(x) { x.reason.clone() } else { "" }
+    let first = !own && s.app.talks[t].login is .Some(x) && x.state is .Needed
+    if k.card.done && !own && error == 0 { return (none, false, 0) }
+    k.send_again = k.send_again && error > 0 && s.app.outgoing(host, chat, "").len() == 0
+    if error > 0 && !k.card.done { let p = talk.piece(error - 1 - talk.first); if !(client.login_says(p.text, host_says) || own) { error = 0 } }
+    (.Some(k), first, error)
+}
+
+fn login_mark(k: client.ChatLoginCard) -> u64 {
+    let a = k.card
+    mixed(hashed("${a.title}|${a.before}|${a.url}|${a.note}"), bit(a.checking) + bit(a.cancel) * 2 + bit(a.again) * 4 + bit(k.send_again) * 8 + bit(a.code_box) * 16 + bit(k.token) * 32)
+}
+
+/// Code is two thirds of what's in sight at most, in steps, so a window drawn larger doesn't lay it all out again at each point.
+fn most_of(h: f32) -> f32 { std.num.max<f32>(std.f32.floor(h * 2.0 / 3.0 / 40.0) * 40.0, 160.0) }
+
+/// What's said at a chat's very end: a restart cut its turn short, or its host goes on with it by itself.
+fn ends_of(mut s: views.Model, host: str, chat: str) -> Vec<Ending> {
+    let out: Vec<Ending> = []
+    let me = client.Item.of(host, chat)
+    let lines: Vec<client.EndLine> = if s.app.session(host, chat) is .Some(c) { client.end_lines(c, s.app.now.to_f64() / 1000.0, s.app.zone) } else { [] }
+    if !lines.any(|e| e is .Cut) { s.areas.chat.continuing.retain(|g| g.chat != me) }
+    if !lines.any(|e| e is .Resumes(_)) { s.areas.chat.cancelling.retain(|c| c != me) }
+    // (one that was given back instead of sent is there to be pressed again)
+    s.areas.chat.continuing.retain(|g| g.chat != me || on_its_way(s.app, g))
+    for e in move lines {
+        match move e {
+            .Cut => {
+                let message = words.cut_short.message()
+                out.push(Ending { said: words.cut_short.line(), act: .Continue, button: words.common.continue(), tip: words.cut_short.tip(message), busy: s.areas.chat.continuing.any(|g| g.chat == me) })
+            }
+            .Resumes(said) => out.push(Ending { said: move said, act: .Cancel, button: words.common.cancel(), busy: s.areas.chat.cancelling.contains(me) })
+        }
+    }
+    out
+}
+
+/// Whether what Continue sent is with its host, or going there.
+fn on_its_way(a: client.App, g: Continued) -> bool {
+    a.outbox.sends.any(|m| m.id == g.id) || a.shows_message(g.chat.host, g.chat.id, g.id) || a.queue_of(g.chat.host, g.chat.id).any(|q| q.id == g.id)
+}
+
+/// A queued message's pictures, under the names they had when they were sent from here. What it's sent as is read once: it's large.
+fn shots_of(mut s: views.Model, q: wire.QueuedMessage) -> Vec<client.Picture> {
+    let out: Vec<client.Picture> = []
+    if !q.content.starts_with("[") { return out }
+    let known = false
+    for n in 0..client.ATTACHED_MOST { let key = sent_key(q.id, n); if s.kit.pictures.has(key) || s.kit.pictures.failed(key) { known = true; break } }
+    if !known && q.content.contains("\"image\"") {
+        let files = client.files_in(q.content)
+        for n in 0..files.len() { if files[n].media_type.starts_with("image/") { s.kit.pictures.put_base64(sent_key(q.id, n), files[n].data) } }
+    }
+    for n in 0..client.ATTACHED_MOST {
+        let key = sent_key(q.id, n)
+        if !s.kit.pictures.has(key) { continue }
+        let z = s.kit.pictures.size(key) ?? ui.Size { w: 0.0, h: 0.0 }
+        out.push(client.Picture { media: "", data: "", w: z.w, h: z.h, key })
+    }
+    out
+}
+
+/// A side question's thread is as tall as what's in it, so how much code is in sight at once isn't its room's to say.
+const THREAD: f32 = 560.0
+
+/// Everything round the talk its rows need.
+fn gather(mut s: views.Model, at: views.At, h: f32) -> Around {
+    let i = s.seat(at)
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let x = Around { full: s.app.prefs.flag(.FullWidth), wrap: s.app.prefs.flag_or(.CodeWrap, !s.look.touch), most: most_of(if at.pane >= views.work.THREADS { std.num.max<f32>(h, THREAD) } else { h }), listings: s.app.listings, phone: s.windows[s.window(at)].narrow() }
+    if s.seats[i].chat.area is .Record { x.full = s.areas.record.store.full_width; x.prose = true; return move x }
+    let me = client.Item.of(host, chat)
+    let from = s.seats[i].chat.from.clone()
+    let name = if s.app.host_at(host) is .Some(k) { s.app.hosts[k].called() } else { host.clone() }
+    for k in s.app.outgoing(host, chat, from) {
+        let m = s.app.outbox.sends[k]
+        let g = Going { id: m.id.clone(), text: client.unindexed(m.shown()), unsure: if s.app.sending_said(m.id) != "" { s.app.sending_said(m.id) } else if !m.unsure { "" } else if s.app.there(m.host) || m.at is .Has { words.unanswered.slow(name) } else { words.unanswered.lost(name) } }
+        for n in 0..m.files.len() {
+            if !m.files[n].media_type.starts_with("image/") { continue }
+            let key = sent_key(m.id, n)
+            // (it's in sight at once, at its own size)
+            if !s.kit.pictures.has(key) && !s.kit.pictures.failed(key) { s.kit.pictures.put_base64(key, m.files[n].data) }
+            let z = s.kit.pictures.size(key) ?? ui.Size { w: 0.0, h: 0.0 }
+            g.pictures.push(client.Picture { media: m.files[n].media_type.clone(), data: "", w: z.w, h: z.h, key })
+        }
+        x.sends.push(move g)
+    }
+    if chat == "" { return move x }
+    if s.record { if s.app.talk_at(host, chat) is .Some(t) { x.notes = views.record.note_edits(s, s.app.talks[t].talk.calls) } }
+    x.ends = ends_of(mut s, host, chat)
+    let (login, first, unsaid) = login_of(s, host, chat)
+    x.login = move login
+    x.first_time = first
+    x.unsaid = unsaid
+    if s.app.host_at(host) is .Some(k) { x.names = s.app.hosts[k].info.tool_names.clone() }
+    x.queued = s.app.queue_of(host, chat)
+    if s.app.host_at(host) is .Some(h) { x.names = s.app.hosts[h].info.tool_names.clone() }
+    x.you = s.app.you()
+    x.starter = s.app.starter(host, chat)
+    if x.you != "" { for q in x.queued { if s.app.other_than_you(host, chat, q.id, "") == "" { x.sent.push(q.id.clone()) } } }
+    for h in s.app.hosts { for o in h.info.mesh.operators { if o.id != x.you && !x.others.any(|p| p.key == o.id) { x.others.push(s.someone(o.id)) } } }
+    for q in x.queued { x.shots.push(shots_of(mut s, q)) }
+    let asks: Vec<wire.Ask> = []
+    if s.app.session(host, chat) is .Some(c) {
+        asks = s.areas.chat.asks.waiting(me, c.asks)
+        x.held = c.held.clone()
+        x.held.retain(|h| !s.areas.chat.going.contains(going_key(host, chat, h.id)))
+        x.reverts = REVERTS && !c.elsewhere && s.app.owned(host, chat)
+        x.claude = !c.model.starts_with("gpt")
+        x.asleep = c.resume_at is .Some(_) || views.composer.asleep(s, host, chat)
+    }
+    if at.pane >= views.work.THREADS { x.reverts = REVERTS && views.work.takes_back(s, host, chat) }
+    for a in asks {
+        let input = a.input.clone()
+        // Whole, where its host or the call says it: the list's is cut short.
+        if s.app.talk_at(host, chat) is .Some(t) {
+            for c in s.app.talks[t].talk.calls { if c.name == a.tool && c.state.running() && c.input != "" { input = c.input.clone() } }
+        }
+        if s.app.asked_whole(host, chat, a.request_id) is .Some(all) { input = all }
+        if a.tool == "AskUserQuestion" {
+            if s.areas.chat.asks.make_form(me, a.request_id, input) { let i = s.seat(at); s.seats[i].chat.answers += 1 }
+            if s.areas.chat.asks.form(me, a.request_id) is .Some(f) { x.forms.push(Filling { request: a.request_id.clone(), form: f.to_owned() }) }
+        }
+        x.cards.push(s.areas.chat.asks.card(s.app.hosts, me, a))
+    }
+    x.asks = move asks
+    x.inbox = views.inbox.turn(s)
+    if s.app.talk_at(host, chat) is .Some(t) {
+        for c in s.app.talks[t].talk.calls {
+            if !client.asks_person(c.name) || c.output == "" { continue }
+            let id = client.ask_made(c.output)
+            if id == "" { continue }
+            x.posts.retain(|p| p.ask != id)
+            x.posts.push(Post { call: c.id.clone(), ask: id, live: false })
+        }
+        let come = if s.app.host_at(host) is .Some(h) { s.app.hosts[h].inbox_listed } else { false }
+        if !come { x.posts.clear() }
+        for k in 0..x.posts.len() {
+            if s.areas.inbox.i.ask(s.app.hosts, client.Item.of(host, x.posts[k].ask)) is .Some(a) { x.posts[k].live = a.waiting() }
+        }
+    }
+    if s.app.talk_at(host, chat) is .Some(t) {
+        for n in s.app.talks[t].talk.notes { if n.trust != "" { if s.areas.chat.asks.trusts(host, n.trust) is .Some(yes) { let _ = x.trusted.put(n.trust.clone(), yes) } } }
+        // (inside a subagent's own transcript, those it started are known to their chat)
+        let whose = if std.text.find_sub_in(chat, 0, chat.len, " ") is .Some(n) { s.app.talk_at(host, chat[0..n]) ?? t } else { t }
+        for w in s.app.talks[whose].talk.work.tasks { if AGENT_PAGES && w.is_agent() && w.call != "" { let _ = x.agents.insert(w.call.clone()) } }
+    }
+    x.moving = s.areas.chat.moving.clone()
+    if s.seats[i].chat.area is .Meta { x.meta = true; x.changes = s.app.meta.journal.settings(); x.brought = s.app.meta.forms.clone() }
+    x.cut = cut_of(s, host, chat)
+    x
+}
+
+/// The calls whose background task the chat's agent no longer runs, its end never told: it stopped, or was started again since.
+fn cut_of(s: views.Model, host: str, chat: str) -> Set<str> {
+    let out: Set<str> = Set.new<str>()
+    let .Some(t) = s.app.talk_at(host, chat) else { return out }
+    let .Some(c) = s.app.session(host, chat) else { return out }
+    let talk = s.app.talks[t].talk
+    if !talk.calls.any(|k| k.state.background) { return out }
+    // (at a turn, one that turn started may not be listed yet: only those before it)
+    let n = talk.pieces.len()
+    if c.state is .Working | .Waiting { while n > 0 { n -= 1; if talk.pieces[n].sort is .User { break } } }
+    for k in 0..n {
+        let p = talk.pieces[k]
+        if !(p.sort is .Call) { continue }
+        let call = talk.calls[p.n]
+        if !call.state.background || call.task == "" { continue }
+        if c.state is .Stopped || !c.running_tasks.contains(call.task) { let _ = out.insert(call.id.clone()) }
+    }
+    out
+}
+
+/// What stands after the talk: messages going out, then those queued, then those its host holds back.
+fn tail_of(x: Around) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    if x.login is .Some(k) { out.push(Cell { key: TAIL | (hashed("sign in") >> 4), kind: .Login, stamp: mixed(login_mark(k), bit(x.first_time)) }) }
+    for k in 0..x.sends.len() { out.push(Cell { key: TAIL | (hashed(x.sends[k].id) >> 4), kind: .Sending, piece: k, stamp: mixed(mixed(hashed(x.sends[k].unsure), hashed(x.sends[k].text)), k) }) }
+    for k in 0..x.queued.len() { out.push(Cell { key: TAIL | (hashed(x.queued[k].id) >> 4), kind: .Queued, piece: k, stamp: mixed(hashed(x.queued[k].text), (k * 16 + if k < x.shots.len() { x.shots[k].len() } else { 0 }) * 2 + bit(x.asleep)) }) }
+    for k in 0..x.held.len() { out.push(Cell { key: TAIL | (hashed(x.held[k].id) >> 4), kind: .Held, piece: k, stamp: mixed(hashed(x.held[k].id), k) }) }
+    for k in 0..x.ends.len() { out.push(Cell { key: TAIL | (hashed("end ${x.ends[k].button}") >> 4), kind: .End, piece: k, stamp: mixed(hashed(x.ends[k].said), k * 2 + bit(x.ends[k].busy)) }) }
+    out
+}
+
+/// Changes with what every row reads of it but its own piece.
+fn Around.stamp(x: Around) -> u64 { x.seal }
+
+fn sealed(x: Around) -> u64 {
+    let m = mixed(bit(x.wrap) + bit(x.whole) * 2 + bit(x.claude) * 4 + bit(x.reverts) * 8 + bit(x.phone) * 16, x.most.to_u64())
+    m = mixed(m, x.agents.len() * 1000 + x.moving.len())
+    for f in x.brought { m = mixed(m, f.how()) }
+    for a in x.changes { m = mixed(m, bit(a.kept) + bit(a.undone) * 2 + 1) }
+    for e in x.notes { m = mixed(mixed(mixed(m, hashed(e.live)), hashed(e.said)), hashed(e.page)) }
+    for o in x.others { m = mixed(mixed(m, hashed(o.name)), mixed(hashed(o.photo), (o.colour.r * 255.0).to_u64() * 65536 + (o.colour.g * 255.0).to_u64() * 256 + (o.colour.b * 255.0).to_u64())) }
+    x.cut.for_each(|k| { m = mixed(m, hashed(k)) })
+    x.trusted.for_each(|k, yes| { m = mixed(m, hashed(k) + bit(yes)) })
+    m
+}
+
+/// Its rows made level with what's known now, and laid for the room there is. True when what's drawn isn't right any more.
+fn level(mut s: views.Model, at: views.At, room: ui.Rect, t_ns: u64) -> bool {
+    let i = s.seat(at)
+    if !s.seats[i].chat.on || room.w <= 0.0 || room.h <= 0.0 { return false }
+    look_now(mut s)
+    names_near(mut s, i)
+    pills_after(mut s, i)
+    let now = mark(s, s.seats[i].chat, room.h)
+    let changed = false
+    let talk = s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat)
+    if s.seats[i].chat.mark != now {
+        s.seats[i].chat.mark = now
+        let x = gather(mut s, at, room.h)
+        x.seal = sealed(x)
+        let want = if talk is .Some(t) { listed(s.app.talks[t].talk, s.app.hidden_from(s.seats[i].chat.host, s.seats[i].chat.chat), s.seats[i].chat, x, tail_of(x)) } else { tail_of(x) }
+        if s.seats[i].chat.around.seal != x.seal { s.seats[i].chat.page.stale() }
+        s.seats[i].chat.around = move x
+        let empty = s.seats[i].chat.cells.len() == 0
+        changed = matched(mut s.seats[i].chat.cells, mut s.seats[i].chat.page, move want)
+        if empty && s.seats[i].chat.cells.len() > 0 {
+            if std.mem.take(mut s.seats[i].chat.back) is .Some(b) { s.seats[i].chat.page.come_back(b) }
+        }
+    }
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let (_, wide) = column(room.w, s.seats[i].chat.around)
+    for k in 0..s.seats[i].chat.around.posts.len() {
+        if !s.seats[i].chat.around.posts[k].live { continue }
+        let item = client.Item.of(host, s.seats[i].chat.around.posts[k].ask)
+        let _ = views.inbox.ask_ready(mut s, at, item, wide)
+    }
+    let cells = std.mem.replace(mut s.seats[i].chat.cells, [])
+    let page = std.mem.replace(mut s.seats[i].chat.page, kit.page.Page {})
+    let around = std.mem.replace(mut s.seats[i].chat.around, Around {})
+    let names = std.mem.replace(mut s.seats[i].chat.names, kit.text.Names {})
+    let more = std.mem.replace(mut s.seats[i].chat.more, kit.text.Names {})
+    let none = client.Talk {}
+    let l = s.areas.chat.look
+    changed = page.tick(t_ns) || changed
+    changed = (if talk is .Some(t) { fit_rows(s, at, host, chat, mut page, mut cells, room, s.app.talks[t].talk, around, l, names, more) } else { fit_rows(s, at, host, chat, mut page, mut cells, room, none, around, l, names, more) }) || changed
+    s.seats[i].chat.cells = move cells
+    s.seats[i].chat.page = move page
+    s.seats[i].chat.around = move around
+    s.seats[i].chat.names = move names
+    s.seats[i].chat.more = move more
+    own_ready(mut s, i, l)
+    changed
+}
+
+/// What's selected on it goes on the clipboard. False when nothing is.
+fn copied(mut s: views.Model, at: views.At) -> bool {
+    let text = picked(mut s, at)
+    if text == "" { return false }
+    s.app.call(.Chat, at.tag("copied"), .Copy, text)
+    true
+}
+
+/// What's selected on it, "" for nothing.
+fn picked(mut s: views.Model, at: views.At) -> str {
+    let i = s.seat(at)
+    if !s.seats[i].chat.on || !s.seats[i].chat.page.selects() { return "" }
+    let (host, chat) = (s.seats[i].chat.host.clone(), s.seats[i].chat.chat.clone())
+    let cells = std.mem.replace(mut s.seats[i].chat.cells, [])
+    let page = std.mem.replace(mut s.seats[i].chat.page, kit.page.Page {})
+    let around = std.mem.replace(mut s.seats[i].chat.around, Around {})
+    let names = std.mem.replace(mut s.seats[i].chat.names, kit.text.Names {})
+    let more = std.mem.replace(mut s.seats[i].chat.more, kit.text.Names {})
+    let none = client.Talk {}
+    let l = s.areas.chat.look
+    let text = if s.app.talk_at(s.seats[i].chat.host, s.seats[i].chat.chat) is .Some(t) { text_of(s, at, host, chat, mut page, mut cells, s.app.talks[t].talk, around, l, names, more) }
+        else { text_of(s, at, host, chat, mut page, mut cells, none, around, l, names, more) }
+    s.seats[i].chat.cells = move cells
+    s.seats[i].chat.page = move page
+    s.seats[i].chat.around = move around
+    s.seats[i].chat.names = move names
+    s.seats[i].chat.more = move more
+    text
+}
+
+fn text_of(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names) -> str {
+    page.copied(false, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
+}
+
+fn fit_rows(s: views.Model, at: views.At, host: str, chat: str, mut page: kit.page.Page, mut cells: Vec<Cell>, room: ui.Rect, t: client.Talk, x: Around, l: look.Look, names: kit.text.Names, more: kit.text.Names) -> bool {
+    page.fit(room.w, room.h, l, |mut r, w| { let n = r.sort.to_u64(); lay(s, at, host, chat, mut cells[n], mut r, w, t, x, l, names, more) })
+}

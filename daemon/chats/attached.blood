@@ -1,0 +1,373 @@
+/// Files sent to a chat with a message, of any kind and size: each kept in the chat's own folder on its host, for its agent
+/// to open by the path its message names. One comes a piece at a time, in order, into a file of a temporary name; it has
+/// its own name only once all of it is here and its sha256 is the one its sender says. One cut short goes on from where it was.
+///
+/// What a sender can have done here: a file made in the folder of a chat they may message, this user's alone to read, never
+/// one it may run, never in place of one there. The name's the host's to make safe; nothing given is used as a path.
+namespace daemon.chats
+
+/// The free space a file taken leaves on the disk.
+pub const FILES_FLOOR: u64 = 1_000_000_000
+/// How long a file nothing more comes of is kept for its sender to go on with, in seconds.
+const FILE_STALE_S: f64 = 259_200.0
+/// A name's longest, in bytes (a number put in it, and a temporary one's ends, go with it).
+const FILE_NAME_MOST: u64 = 150
+/// How many may be on their way to a chat at once, and how many pieces of one wait for the one before (a sender has 16 out).
+const FILES_COMING: u64 = 100
+const PIECES_WAITING: u64 = 64
+
+/// How far a file's got: how big it is, how much of it is in its temporary file, and the sha256 of that.
+pub struct Going { size: u64, have: u64 = 0, hash: std.crypto.Sha256 = std.crypto.Sha256.new() }
+
+/// A piece of a file, or none (how much of it is here asked, or it's given up).
+pub struct Piece {
+    /// The folder the chats' own are in.
+    pub root: str
+    pub host: str
+    pub chat: str
+    pub id: str
+    /// Safe: safe_name's.
+    pub name: str
+    pub size: u64
+    pub offset: u64 = 0
+    /// In base64.
+    pub data: str = ""
+    pub sha256: str = ""
+    pub dropped: bool = false
+    pub floor: u64 = FILES_FLOOR
+    /// What's free on the disk, for a test to say.
+    pub free: Option<u64> = .None
+}
+
+/// What came of one: how much of the file is here, where it is once it's whole ("" till then), or why it can't be; and
+/// what's gone on with.
+pub struct Took { pub have: u64 = 0, pub path: str = "", pub why: str = "", pub going: Option<Going> = .None }
+
+/// A file on its way to a chat: its pieces are taken one at a time, in the order they came.
+pub struct Coming {
+    chat: str
+    id: str
+    going: Option<Going> = .None
+    busy: bool = false
+    waiting: Vec<(daemon.Who, Piece)> = []
+    /// When a piece last came, in the host's seconds.
+    at: f64
+}
+
+// Asked of the host
+
+/// Where a chat's files are: with the host's own; one whose commands are contained can't read there, and has them beside it.
+fn files_root(dir: str, held: bool) -> str { if held { "${dir}-files" } else { "${dir}/attachments" } }
+
+/// Both folders of a chat's files: how it's contained may have changed since.
+fn files_folders(dir: str, id: str) -> Vec<str> { ["${files_root(dir, false)}/${id}", "${files_root(dir, true)}/${id}"] }
+
+priv fn attach_file(mut h: daemon.Host, who: daemon.Who, chat: str, m: daemon.Message) {
+    let c = m.at()
+    let id = daemon.text_at(c, "id")
+    if !daemon.is_id(id) { h.fail(who, "a file's id is a uuid"); return }
+    let size = daemon.int_at(c, "size")
+    if size < 0 { h.fail(who, "a file's size is a number, and its data base64"); return }
+    let offset = daemon.int_at(c, "offset")
+    let piece = Piece {
+        root: files_root(h.dir, contained(h, chat)), host: h.name.clone(), chat: chat.clone(), id: id.clone(), name: safe_name(daemon.text_at(c, "name")),
+        size: size.to_u64(), offset: if offset < 0 { 0 } else { offset.to_u64() }, data: daemon.text_at(c, "data"), sha256: daemon.text_at(c, "sha256"),
+        dropped: daemon.flag_at(c, "drop"),
+    }
+    let stale = h.now - FILE_STALE_S
+    h.chats.coming.retain(|f| f.busy || f.at > stale)
+    let at = h.chats.coming.find_index(|f| f.chat == chat && f.id == id) ?? h.chats.coming.len()
+    if at == h.chats.coming.len() {
+        let n: u64 = 0
+        for f in h.chats.coming { if f.chat == chat { n += 1 } }
+        if n >= FILES_COMING { h.fail(who, "$FILES_COMING files are on their way to this chat already"); return }
+        h.chats.coming.push(Coming { chat: chat.clone(), id, at: h.now })
+    }
+    if h.chats.coming[at].waiting.len() >= PIECES_WAITING { h.fail(who, "$PIECES_WAITING pieces of this file are waiting already"); return }
+    h.chats.coming[at].at = h.now
+    h.chats.coming[at].waiting.push((daemon.Who { conn: who.conn, req: who.req.clone() }, move piece))
+    next_piece(mut h, at)
+}
+
+/// The next piece of a file written, unless one's being.
+priv fn next_piece(mut h: daemon.Host, at: u64) {
+    if h.chats.coming[at].busy { return }
+    let front: Option<(daemon.Who, Piece)> = try { .Some(h.chats.coming[at].waiting.remove(0)?) } catch { _ => .None }
+    let .Some((who, piece)) = move front else { return }
+    h.chats.coming[at].busy = true
+    let going = std.mem.take(mut h.chats.coming[at].going)
+    let _ = h.job("attach_file", .Chats { work: .Attach { conn: who.conn, req: who.req, piece: move piece, going: move going } })
+}
+
+priv fn attached_file(mut h: daemon.Host, who: daemon.Who, chat: str, id: str, move took: Took) {
+    if took.why != "" { h.fail(who, took.why) } else {
+        let f = daemon.Fields.op("file_attached")
+        f.text("session", chat); f.text("id", id); f.int("have", took.have.to_i64())
+        if took.path != "" { f.text("path", took.path) }
+        h.reply_line(who, f.finish())
+    }
+    let .Some(at) = h.chats.coming.find_index(|f| f.chat == chat && f.id == id) else { return }
+    h.chats.coming[at].busy = false
+    let over = took.going is .None && h.chats.coming[at].waiting.len() == 0
+    h.chats.coming[at].going = move took.going
+    if over { h.chats.coming.retain(|f| !(f.chat == chat && f.id == id)) } else { next_piece(mut h, at) }
+}
+
+/// A chat's gone: what still waits to be written for it is told so.
+priv fn files_over(mut h: daemon.Host, chat: str) {
+    let left: Vec<daemon.Who> = []
+    for f in h.chats.coming { if f.chat == chat { for w in f.waiting { left.push(daemon.Who { conn: w.0.conn, req: w.0.req.clone() }) } } }
+    h.chats.coming.retain(|f| f.chat != chat)
+    for who in left { h.fail(who, "no session $chat") }
+}
+
+/// Whether an agent's reading a file its user attached: it isn't asked about, as they gave it that.
+fn reads_attached(dir: str, id: str, tool: str, input: str) -> bool needs { std.sys.Fs } {
+    if tool != "Read" { return false }
+    // (a path of its own folder's is told by its agent alone: never by where the host runs)
+    let path = daemon.text_at(daemon.cursor(input), "file_path")
+    if !path.starts_with("/") { return false }
+    let real = try { std.sys.Fs.resolve(path)? } catch { _ => return false }
+    for folder in files_folders(dir, id) {
+        // (a link in place of the folder, or of the chats' all, leads elsewhere)
+        if !own_folder(daemon.parent(folder)) || !own_folder(folder) { continue }
+        let its = try { std.sys.Fs.resolve(folder)? } catch { _ => continue }
+        if real.starts_with("${its}/") { return true }
+    }
+    false
+}
+
+fn own_folder(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.lstat(path)?.kind is .Dir } catch { _ => false } }
+
+// Its name
+
+/// A file's name as it's kept: its last part only, letters, digits and . _ - + @ (anything else a _), no dot first, not one
+/// Windows keeps for a device, 150 bytes at most (its extension kept).
+pub fn safe_name(given: str) -> str {
+    let name = ""
+    for c in given.chars() {
+        if c == '/' || c == '\\' { name = ""; continue }
+        // (accents as macOS writes them, apart from their letters, are kept)
+        if std.text.is_alphanumeric(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == '@' || c >= 0x300 && c <= 0x36f { name.push_char(c) } else { name.push("_") }
+    }
+    while name.starts_with(".") { name = name[1..name.len].clone() }
+    while name.ends_with(".") { name = name[0..name.len - 1].clone() }
+    let (stem, tail) = name_parts(name)
+    let ext = daemon.shorten(tail, 16)
+    if stem.len + ext.len > FILE_NAME_MOST {
+        let most = FILE_NAME_MOST - ext.len
+        let end: u64 = 0
+        for (at, _) in std.text.char_indices(stem) { if at <= most { end = at } }
+        stem = stem[0..end].clone()
+    }
+    if stem == "" { return "file${ext}" }
+    let first = stem[0..stem.find(".") ?? stem.len].upper()
+    let port = first.len == 4 && (first.starts_with("COM") || first.starts_with("LPT")) && first.byte(3) >= '0' && first.byte(3) <= '9'
+    if port || ["CON", "PRN", "AUX", "NUL"].any(|d| d == first) { "_${stem}${ext}" } else { "${stem}${ext}" }
+}
+
+/// A name's stem, and its extension with the dot.
+fn name_parts(name: str) -> (str, str) {
+    let at = daemon.last_place_of(name, ".") ?? 0
+    if at == 0 { (name.clone(), "") } else { (name[0..at].clone(), name[at..name.len].clone()) }
+}
+
+// In a job
+
+/// Whether it's only asked how much of the file is here (or it's given up).
+fn Piece.asks(p: Piece) -> bool { p.data == "" && p.sha256 == "" }
+
+fn Piece.answer(p: Piece, move going: Option<Going>) -> Took needs { daemon.Away } {
+    if p.asks() && !p.dropped { sweep_files(p.root, daemon.now()) }
+    p.take(move going)
+}
+
+/// Taken: what's written of it, and how far the file's got.
+pub fn Piece.take(p: Piece, move going: Option<Going>) -> Took needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } {
+    let folder = try { made_folder(p.root, p.chat)? } catch { e => return Took { why: p.unkept(e), going: move going } }
+    let part = "${folder}/.${p.id}.part"
+    if whole_file(folder, p.id) is .Some(w) {
+        let_go(part)
+        return if w.0 == p.size { Took { have: w.0, path: w.1.clone() } } else { Took { why: p.changed() } }
+    }
+    if p.dropped { let_go(part); return Took {} }
+    let same = false
+    if going is .Some(g) {
+        if g.size != p.size { return Took { why: p.changed(), going: move going } }
+        // (its temporary file isn't as it was left: what's in it is read again)
+        same = file_len(part) == .Some(g.have)
+    }
+    let now: Option<Going> = if same { move going } else { try { .Some(part_of(part, p.size)?) } catch { e => return Took { why: p.unkept(e) } } }
+    let .Some(g) = move now else { return Took {} }
+    let room: Option<u64> = if p.free is .Some(n) { .Some(n) } else { free_at(folder) }
+    if room is .Some(free) {
+        if free < p.size - g.have + p.floor {
+            let_go(part)
+            return Took { why: words.attachments.no_room(p.host, size_said(free), p.name, size_said(p.size), size_said(p.floor)) }
+        }
+    }
+    // (a piece from another place than where it's got to: its sender's told where that is)
+    if p.offset != g.have { return Took { have: g.have, going: .Some(move g) } }
+    let data = try { std.enc.base64_decode_vec(p.data, .Standard)? } catch { _ => return Took { why: "a file's size is a number, and its data base64", going: .Some(move g) } }
+    if data.len() > p.size - g.have { let_go(part); return Took { why: p.changed() } }
+    try { add_to(part, g.have, data.view_of())? } catch { e => { let_go(part); return Took { why: p.unkept(e) } } }
+    g.hash.update(data.view_of())
+    g.have += data.len()
+    if g.have != p.size || p.sha256 == "" { return Took { have: g.have, going: .Some(move g) } }
+    if daemon.hex(g.hash.finish()) != p.sha256.lower() { let_go(part); return Took { why: p.changed() } }
+    let took = try {
+        let path = name_it(folder, part, p.name)?
+        let _ = daemon.write_whole("${folder}/.${p.id}.done", "${p.size} ${daemon.base_name(path)}", 0o600, true)?
+        Took { have: p.size, path }
+    } catch { e => Took { why: p.unkept(e) } }
+    let_go(part)
+    took
+}
+
+fn Piece.changed(p: Piece) -> str { words.attachments.changed(p.name) }
+
+/// Why the host couldn't keep it.
+fn Piece.unkept(p: Piece, e: std.sys.IoError) -> str needs { daemon.Native } {
+    if daemon.full(e) { words.attachments.disk_full(p.name, p.host) } else { words.attachments.not_kept(p.name, p.host, daemon.os_text(e, "")) }
+}
+
+fn let_go(part: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(part)? } catch { _ => {} } }
+
+/// A chat's folder made, if it isn't there; it fails if something else is there (a link out of it, say).
+fn made_folder(root: str, chat: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "${root}/${chat}"
+    for at in [root.clone(), folder.clone()] {
+        try { std.sys.Fs.create_dir_mode(at, 0o700)? } catch { e => if !(e.kind is .Exists) { fail e } }
+        if !(std.sys.Fs.lstat(at)?.kind is .Dir) { fail std.sys.io(.NotDir, at) }
+    }
+    folder
+}
+
+/// One that's here whole: how big it was, and where it is. Its size and name are kept by its id: asked for again (the
+/// answer lost), it's answered as it was.
+fn whole_file(folder: str, id: str) -> Option<(u64, str)> needs { std.sys.Fs } {
+    let kept = try { std.sys.Fs.read_text("${folder}/.${id}.done")? } catch { _ => return .None }
+    let .Some(at) = daemon.place_of(kept, " ") else { return .None }
+    let .Some(size) = daemon.parse_int(kept[0..at]) else { return .None }
+    let path = "${folder}/${safe_name(kept[at + 1..kept.len])}"
+    if size < 0 || file_len(path) is .None { return .None }
+    .Some((size.to_u64(), path))
+}
+
+/// How long a file is; none for anything that isn't one, a link too.
+fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
+    try { let st = std.sys.Fs.lstat(path)?; if st.kind is .File { .Some(st.len) } else { .None } } catch { _ => .None }
+}
+
+/// A temporary file, made if it isn't there, this user's alone. Never a link's or a device's: it fails.
+fn part_opened(part: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    let other = try { !(std.sys.Fs.lstat(part)?.kind is .File) } catch { _ => false }
+    if other { fail std.sys.io(.Invalid, part) }
+    // (nor one put there since it was looked at)
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .ReadWriteCreateNoFollow, 0o600)?
+}
+
+/// A file begun, or gone on with from what's in its temporary file (the host started again since).
+fn part_of(part: str, size: u64) -> Going needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = part_opened(part)?
+    let read: std.Result<Going, std.sys.IoError> = try {
+        let g = Going { size }
+        let have = std.sys.Fs.size(fd)?
+        // (longer than the file: not it)
+        if have > size { std.sys.Fs.truncate(fd, 0)?; have = 0 }
+        let piece = std.bytes.Bytes.new()
+        while g.have < have {
+            piece.clear()
+            let n = std.sys.Fs.read_at(fd, g.have, 1_048_576, mut piece)?
+            if n == 0 { break }
+            g.hash.update(piece.view_of())
+            g.have += n
+        }
+        .Ok(move g)
+    } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    match move read { .Ok(g) => move g, .Err(e) => fail e }
+}
+
+fn add_to(part: str, from: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if data.len == 0 { return }
+    let fd = part_opened(part)?
+    let wrote: std.Result<(), std.sys.IoError> = try {
+        let at: u64 = 0
+        while at < data.len { at += std.sys.Fs.write_at(fd, from + at, data[at..data.len])? }
+        .Ok(())
+    } catch { e => .Err(e) }
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e }
+}
+
+/// The whole file given its name, or, one there already having it, the name with a number: never in its place.
+fn name_it(folder: str, part: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (stem, ext) = name_parts(name)
+    let from = std.path.OsPath.from_str(part)
+    for n in 1..10_000u64 {
+        let path = if n == 1 { "${folder}/${name}" } else { "${folder}/${stem}-${n}${ext}" }
+        let to = std.path.OsPath.from_str(path)
+        // (a link made fails if anything's there, a link itself too: nothing's looked at first and lost to another)
+        let put: u64 = try { std.sys.Fs.link_os(from, to)?; 1 } catch { e => if e.kind is .Exists { 0 } else { 2 } }
+        if put == 1 { return path }
+        if put == 0 { continue }
+        // (a disk without them: a new, empty file claims the name, and it's put over that)
+        let fd = try { std.sys.Fs.open_mode_os(to, .CreateNew, 0o600)? } catch { e => { if e.kind is .Exists { continue }; fail e } }
+        std.sys.Fs.close(move fd)?
+        try { std.sys.Fs.rename(part, path)? } catch { e => { let_go(path); fail e } }
+        return path
+    }
+    fail std.sys.io(.Exists, name)
+}
+
+/// Those nothing's come of for three days let go of, in every chat's folder: as the host starts, and as one's asked about.
+pub fn sweep_files(root: str, now: f64) needs { std.sys.Fs } {
+    if !own_folder(root) { return }
+    let chats = try { std.sys.Fs.list(root)? } catch { _ => return }
+    for c in chats {
+        let folder = "${root}/${c.name}"
+        if !own_folder(folder) { continue }
+        let files = try { std.sys.Fs.list(folder)? } catch { _ => continue }
+        for f in files {
+            if !f.name.starts_with(".") || !f.name.ends_with(".part") { continue }
+            let at = try { seconds(std.sys.Fs.lstat("${folder}/${f.name}")?.modified.ns) } catch { _ => continue }
+            if now - at > FILE_STALE_S { let_go("${folder}/${f.name}") }
+        }
+    }
+}
+
+/// What's free on a path's disk, none if it can't be told.
+fn free_at(path: str) -> Option<u64> needs { std.sys.Fs, daemon.Native } {
+    let n = daemon.Native.free(daemon.c(path).view_of())
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// A size as it's said ("1.2 GB").
+fn size_said(bytes: u64) -> str {
+    let n = bytes.to_f64()
+    if bytes >= 1_000_000_000 { words.telemetry.size_gb(std.text.fmt_f64_fixed_ties_even(n / 1.0e9, 1)) } else { words.images.size_mb(std.text.fmt_f64_fixed_ties_even(n / 1.0e6, 1)) }
+}
+
+/// A message to an agent that takes no PDF as such (Codex, Antigravity, pi, Apple's): each kept as a file, its place said in
+/// its stead.
+fn documents_as_files(root: str, host: str, chat: str, msg: str) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, daemon.Native } fails { No } {
+    let content = if daemon.node_at(daemon.cursor(msg), "message") is .Some(x) { daemon.raw_at(x, "content") } else { "" }
+    if content == "" || !content.contains("\"document\"") || daemon.kind_of(daemon.cursor(content)) != .Array { return msg.clone() }
+    let out: Vec<str> = []
+    let it = daemon.cursor(content)
+    while daemon.next_of(mut it) is .Some(b) {
+        let data = if daemon.text_at(b, "type") == "document" { if daemon.node_at(b, "source") is .Some(s) { daemon.text_at(s, "data") } else { "" } } else { "" }
+        let bytes = try { std.enc.base64_decode_vec(data, .Standard)? } catch { _ => [] }
+        if bytes.len() == 0 { out.push(daemon.raw_of(b)); continue }
+        let title = daemon.text_at(b, "title")
+        let hash = std.crypto.Sha256.new()
+        hash.update(bytes.view_of())
+        let p = Piece { root: root.clone(), host: host.clone(), chat: chat.clone(), id: daemon.new_id(), name: safe_name(if title == "" { "document.pdf" } else { title }), size: bytes.len(), data, sha256: daemon.hex(hash.finish()) }
+        let took = p.take(.None)
+        if took.why != "" { fail No { text: took.why.clone() } }
+        let text = "Attached file: [${daemon.base_name(took.path)}](<${took.path}>) (${size_said(p.size)})"
+        out.push("{\"type\":\"text\",\"text\":${daemon.quoted(text)}}")
+    }
+    daemon.set_path(msg, ["message", "content"], "[${std.text.join(out, ",")}]")
+}

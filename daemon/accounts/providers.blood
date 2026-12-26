@@ -1,0 +1,437 @@
+/// This machine's inference providers: Apple's, MLX's, Ollama's, and the OpenAI-compatible endpoints settings.json lists. Looked
+/// for in jobs, again once what's found is 15 s old and somebody asks; the mesh and the apps are told when it changes.
+namespace daemon.accounts
+
+const PROVIDERS_AGE_MS: u64 = 15_000
+const SERVER_MS: u64 = 2_000
+const LOOK_MS: u64 = 7_000
+pub const DEFAULT_WINDOW: i64 = 32768
+const OLLAMA_WINDOW: i64 = 4096
+const MLX_WINDOW: i64 = 32768
+const NO_PI: str = "pi isn't installed"
+
+/// A model besides Claude's and Codex's own, as the host lists it. 0 or "": not said.
+pub struct Model {
+    pub value: str = "", pub id: str = "", pub name: str = "", pub provider: str = "", pub provider_name: str = ""
+    pub tools: Option<bool> = .None
+    pub thinking: bool = false
+    /// It has thinking levels (off, low, medium, high).
+    pub effort: bool = false
+    pub input: Vec<str> = []
+    pub window: i64 = 0
+    pub size: i64 = 0
+    pub version: str = ""
+    pub digest: str = ""
+}
+
+/// A provider found here.
+pub struct Found { pub id: str, pub name: str, pub url: str = "", pub version: str = "", pub models: Vec<Model> = [], pub error: str = "" }
+
+/// An endpoint of settings.json's, its key as it's sent ("" for none).
+pub struct Endpoint { pub id: str, pub name: str, pub url: str, pub key: str = "", pub window: i64 = 0 }
+
+pub struct Providers {
+    /// `.None` till something's been found.
+    pub found: Option<Vec<Found>> = .None
+    pub at: u64 = 0
+    pub looking: bool = false
+    /// Something changed while it looked: it looks once more after.
+    pub again: bool = false
+    /// The look's number, the parts still to come, and those that have.
+    pub turn: u64 = 0
+    /// The servers the settings named, at that look.
+    pub eps: Vec<Endpoint> = []
+    pub ollama: str = ""
+    pub left: u64 = 0
+    pub order: Vec<str> = []
+    pub came: Vec<Found> = []
+    pub pi: bool = false
+    /// As the mesh was last told of them.
+    pub published: Vec<str> = []
+    /// Requests that wait for the first look.
+    pub waiting: Vec<(daemon.Who, str)> = []
+    /// What an Ollama model is, by its digest.
+    pub shown: Map<str, str> = Map.new()
+}
+
+pub fn Model.write(m: Model) -> str {
+    let f = daemon.Fields.new()
+    f.text("value", m.value)
+    if m.id != "" { f.text("resolvedModel", m.id) }
+    if m.name != "" { f.text("displayName", m.name) }
+    if m.provider != "" { f.text("provider", m.provider) }
+    if m.provider_name != "" { f.text("providerName", m.provider_name) }
+    if m.tools is .Some(on) { f.flag("tools", on) }
+    if m.thinking { f.flag("thinking", true) }
+    if m.effort { f.flag("supportsEffort", true); f.raw("supportedEffortLevels", "[\"off\",\"low\",\"medium\",\"high\"]") }
+    if m.input.len() > 0 { f.raw("input", daemon.quoted_all(m.input)) }
+    if m.window > 0 { f.int("window", m.window) }
+    if m.size > 0 { f.int("size", m.size) }
+    if m.version != "" { f.text("version", m.version) }
+    if m.digest != "" { f.text("digest", m.digest) }
+    f.finish()
+}
+
+// settings.json's
+
+/// `$$NAME` and `$${NAME}`: that environment variable's; anything else as it's written.
+fn key_for(key: str, vars: Map<str, str>) -> str {
+    if !key.starts_with("$$") { return key.clone() }
+    let name = key[1..key.len].clone()
+    if name.starts_with("{") && name.ends_with("}") && name.len > 2 { name = name[1..name.len - 1].clone() }
+    if name == "" || std.text.is_ascii_digit(name.byte(0)) { return key.clone() }
+    for i in 0..name.len { if !std.text.is_ascii_alnum(name.byte(i)) && name.byte(i) != '_' { return key.clone() } }
+    vars.get_cloned_str(name) ?? ""
+}
+
+pub fn endpoints(settings: str, vars: Map<str, str>) -> Vec<Endpoint> {
+    let out: Vec<Endpoint> = []
+    let it = daemon.list_at(daemon.cursor(settings), "endpoints")
+    if !(daemon.kind_of(it) is .Array) { return out }
+    while daemon.next_of(mut it) is .Some(e) {
+        let (id, url) = (daemon.text_at(e, "id"), daemon.text_at(e, "url"))
+        if !good_id(id) || !(url.starts_with("http://") || url.starts_with("https://")) { continue }
+        let name = daemon.some_text(e, "name") ?? id
+        out.push(Endpoint { id, name, url: without_slashes(url), key: key_for(daemon.text_at(e, "key"), vars), window: positive(e, "window") })
+    }
+    out
+}
+
+priv fn positive(c: std.json.Cursor, key: str) -> i64 {
+    let n = daemon.opt_num(c, key) ?? 0.0
+    if n > 0.0 && n == n.trunc() { n.to_i64() } else { 0 }
+}
+
+/// A URL's parts: its scheme, host (no brackets), port (0: not said) and path; `.None` for one that isn't one.
+struct UrlParts { scheme: str, host: str, port: u64, path: str }
+fn url_parts(url: str) -> Option<UrlParts> {
+    let i = daemon.place_of(url, "://")?
+    let rest = url[i + 3..url.len].clone()
+    let end: u64 = 0
+    while end < rest.len && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let (place, path) = (rest[0..end].clone(), rest[end..rest.len].clone())
+    if daemon.last_place_of(place, "@") is .Some(a) { place = place[a + 1..place.len].clone() }
+    for mark in ["?", "#"] { if daemon.place_of(path, mark) is .Some(q) { path = path[0..q].clone() } }
+    let port = ""
+    if place.starts_with("[") {
+        let close = daemon.place_of(place, "]")?
+        if close + 2 < place.len { port = place[close + 2..place.len].clone() }
+        place = place[1..close].clone()
+    } else if daemon.place_of(place, ":") is .Some(c) { port = place[c + 1..place.len].clone(); place = place[0..c].clone() }
+    let n = if port == "" { 0 } else { daemon.parse_int(port)? }
+    if n < 0 || n > 65535 { return .None }
+    .Some(UrlParts { scheme: std.text.lower(url[0..i].clone()), host: std.text.lower(place), port: n.to_u64(), path })
+}
+
+/// Where Ollama is: settings.json's ollama_url, else OLLAMA_HOST, else 127.0.0.1:11434, read as Ollama reads it.
+pub fn ollama_url(settings: str, vars: Map<str, str>) -> str {
+    let raw = daemon.some_text(daemon.cursor(settings), "ollama_url") ?? vars.get_cloned_str("OLLAMA_HOST") ?? ""
+    raw = without_slashes(raw.trim())
+    let plain = "http://127.0.0.1:11434"
+    if raw == "" { return plain }
+    let schemed = raw.contains("://")
+    let .Some(u) = url_parts(if schemed { raw } else { "http://${raw}" }) else { return plain }
+    let host = if u.host == "" || u.host == "0.0.0.0" || u.host == "::" { "127.0.0.1" } else { u.host.clone() }
+    let port: u64 = if u.port > 0 { u.port } else if !schemed { 11434 } else if u.scheme == "https" { 443 } else { 80 }
+    "${u.scheme}://${if host.contains(":") { "[${host}]" } else { host }}:${port}${without_slashes(u.path)}"
+}
+
+// Asked, in jobs
+
+/// A server's JSON answer (`body`: POSTed; "" for a GET), or why it gave none, as it reads.
+pub fn ask_json(url: str, body: str, key: str, ms: u64) -> Result<str, str> needs { daemon.Away } { ask_as(if body == "" { "GET" } else { "POST" }, url, body, key, ms) }
+
+/// The same by a method said.
+pub fn ask_as(method: str, url: str, body: str, key: str, ms: u64) -> Result<str, str> needs { daemon.Away } {
+    let headers: Vec<(str, str)> = [("Content-Type", "application/json")]
+    if key != "" { headers.push(("Authorization", "Bearer ${key}")) }
+    let a = daemon.fetch(daemon.Request { method: method.clone(), url: url.clone(), headers, body: bytes_of(body), timeout_ms: ms, most: 67_108_864 })
+    if a.status == 0 { return .Err(a.failed.clone()) }
+    let text = a.text()
+    if a.status >= 400 {
+        let c = daemon.cursor(text)
+        let said = if daemon.node_at(c, "error") is .Some(e) { if daemon.is_object(e) { said_of(e, "message") } else { said_of(c, "error") } } else { "" }
+        return .Err("${a.status}: ${if said == "" { reason_of(a.status) } else { said }}")
+    }
+    if text.trim() == "" { return .Ok("{}") }
+    if daemon.is_json(text) { .Ok(text) } else { .Err("Expecting value: line 1 column 1 (char 0)") }
+}
+
+pub fn bytes_of(text: str) -> Vec<u8> { std.bytes.of_str(text).view_of().to_vec() }
+
+priv fn said_of(c: std.json.Cursor, key: str) -> str {
+    if !daemon.truthy_at(c, key) { return "" }
+    daemon.opt_text(c, key) ?? daemon.raw_at(c, key)
+}
+
+/// Ollama's /api/show for a model; "{}" if it didn't say. Kept by digest by whoever asks.
+pub fn ollama_show(url: str, name: str, ms: u64) -> str needs { daemon.Away } {
+    match ask_json("${url}/api/show", "{\"model\":${daemon.quoted(name)}}", "", ms) { .Ok(t) => t.clone(), .Err(_) => "" }
+}
+
+/// Its models loaded now, by name: the window each is loaded with (0: not said).
+pub fn ollama_loaded(url: str, ms: u64) -> Map<str, i64> needs { daemon.Away } {
+    let out: Map<str, i64> = Map.new()
+    let got = match ask_json("${url}/api/ps", "", "", ms) { .Ok(t) => t.clone(), .Err(_) => return out }
+    let it = daemon.list_at(daemon.cursor(got), "models")
+    while daemon.next_of(mut it) is .Some(m) { out.insert(daemon.some_text(m, "name") ?? daemon.text_at(m, "model"), positive(m, "context_length")) }
+    out
+}
+
+fn ollama_window(shown: std.json.Cursor, loaded: i64, env: str) -> i64 {
+    if loaded > 0 { return loaded }
+    let trained: i64 = 0
+    if daemon.node_at(shown, "model_info") is .Some(info) {
+        let it = info
+        while daemon.next_field(mut it) is .Some(f) { if trained == 0 && daemon.key_of(f).ends_with(".context_length") { trained = daemon.as_int(f.value) ?? 0 } }
+    }
+    let window: i64 = 0
+    for line in daemon.splitlines(daemon.text_at(shown, "parameters")) {
+        let parts = daemon.words_of(line)
+        if window == 0 && line.starts_with("num_ctx") && parts.len() > 1 && parts[0] == "num_ctx" { window = daemon.parse_int(parts[1]) ?? 0 }
+    }
+    if window == 0 { let n = daemon.parse_int(env) ?? 0; window = if n > 0 { n } else { OLLAMA_WINDOW } }
+    if trained != 0 && trained < window { trained } else { window }
+}
+
+/// An Ollama model as it's listed; `.None` for one that doesn't talk.
+fn ollama_model(name: str, shown: str, loaded: i64, size: i64, env: str) -> Option<Model> {
+    let c = daemon.cursor(shown)
+    let caps = daemon.texts_at(c, "capabilities")
+    if caps.len() == 0 { caps.push("completion") }
+    if !caps.contains("completion") { return .None }
+    let thinks = caps.contains("thinking")
+    .Some(Model {
+        value: "ollama/${name}", id: name.clone(), name: name.clone(), provider: "ollama", provider_name: "Ollama", tools: .Some(caps.contains("tools")),
+        input: if caps.contains("vision") { ["text", "image"] } else { ["text"] }, window: ollama_window(c, loaded, env), size, thinking: thinks, effort: thinks,
+    })
+}
+
+/// Ollama's, looked for: its models, and what it said of each it was asked about, by digest.
+pub fn look_at_ollama(url: str, env: str, shown: Map<str, str>) -> (Found, Vec<(str, str)>) needs { daemon.Away } {
+    let out = Found { id: "ollama", name: "Ollama", url: url.clone() }
+    let news: Vec<(str, str)> = []
+    match ask_json("${url}/api/version", "", "", SERVER_MS) {
+        .Ok(t) => { out.version = daemon.text_at(daemon.cursor(t), "version") }
+        .Err(why) => { out.error = unreachable(url, why); return (out, news) }
+    }
+    let tags = match ask_json("${url}/api/tags", "", "", SERVER_MS) { .Ok(t) => t.clone(), .Err(why) => { out.error = unreachable(url, why); return (out, news) } }
+    let loaded = ollama_loaded(url, SERVER_MS)
+    let it = daemon.list_at(daemon.cursor(tags), "models")
+    while daemon.next_of(mut it) is .Some(m) {
+        let name = daemon.some_text(m, "name") ?? daemon.text_at(m, "model")
+        if name == "" { continue }
+        let digest = daemon.text_at(m, "digest")
+        let said = if digest == "" { "" } else { shown.get_cloned_str(digest) ?? "" }
+        if said == "" {
+            said = ollama_show(url, name, SERVER_MS)
+            if said != "" && digest != "" { news.push((digest.clone(), said.clone())) }
+        }
+        if ollama_model(name, said, loaded.get_cloned_str(name) ?? 0, positive(m, "size"), env) is .Some(x) { let one = x.clone(); one.digest = digest; out.models.push(one) }
+    }
+    (out, news)
+}
+
+/// Whether a name's that of a model there's nothing to talk to: one that embeds, ranks, or hears and speaks.
+priv fn not_talked_to(id: str) -> bool {
+    let low = std.text.lower(id)
+    for w in ["embed", "rerank", "whisper", "tts"] { if low.contains(w) { return true } }
+    false
+}
+
+/// An endpoint's models, or why it has none.
+pub fn look_at_endpoint(e: Endpoint) -> Found needs { daemon.Away } {
+    let out = Found { id: "openai/${e.id}", name: e.name.clone(), url: e.url.clone() }
+    let got = match ask_json("${e.url}/models", "", e.key, SERVER_MS) { .Ok(t) => t.clone(), .Err(why) => { out.error = unreachable(e.url, why); return out } }
+    let .Some(data) = daemon.node_at(daemon.cursor(got), "data") else { out.error = words.model_providers.not_openai(e.url); return out }
+    if !(daemon.kind_of(data) is .Array) { out.error = words.model_providers.not_openai(e.url); return out }
+    let runs: i64 = 0
+    if e.url.ends_with("/v1") && e.window == 0 {
+        if ask_json("${e.url[0..e.url.len - 3]}/props", "", "", SERVER_MS) is .Ok(p) { if daemon.node_at(daemon.cursor(p), "default_generation_settings") is .Some(g) { runs = positive(g, "n_ctx") } }
+    }
+    let it = data
+    while daemon.next_of(mut it) is .Some(m) { if endpoint_model(m, e, runs) is .Some(x) { out.models.push(x.clone()) } }
+    out
+}
+
+fn endpoint_model(m: std.json.Cursor, e: Endpoint, runs: i64) -> Option<Model> {
+    let id = daemon.text_at(m, "id")
+    if id == "" || not_talked_to(id) { return .None }
+    // (one a server says takes no tools can't be driven; one it says nothing of is offered)
+    if daemon.node_at(m, "supported_parameters") is .Some(p) { if daemon.kind_of(p) is .Array { if !daemon.texts_at(m, "supported_parameters").contains("tools") { return .None } } }
+    let input: Vec<str> = ["text"]
+    if daemon.node_at(m, "architecture") is .Some(a) { if daemon.texts_at(a, "input_modalities").contains("image") { input.push("image") } }
+    let window = e.window
+    for key in ["loaded_context_length", "max_model_len", "context_length", "context_window", "max_context_length"] { if window == 0 { window = positive(m, key) } }
+    if window == 0 { window = if runs > 0 { runs } else { DEFAULT_WINDOW } }
+    let shown = daemon.text_at(m, "name").trim().clone()
+    .Some(Model { value: "openai/${e.id}/${id}", id: id.clone(), name: if shown == "" { id } else { shown }, provider: "openai/${e.id}", provider_name: e.name.clone(), tools: .Some(true), input, window })
+}
+
+// Looked for
+
+/// Looked for again if what's found is as old as `age_ms` (0: now).
+pub fn look_for_providers(mut h: daemon.Host, age_ms: u64) {
+    let p = h.accounts.providers
+    if p.looking { if age_ms == 0 { h.accounts.providers.again = true }; return }
+    if age_ms > 0 && p.at > 0 && h.mono - p.at < age_ms { return }
+    h.accounts.providers.looking = true
+    h.accounts.providers.turn += 1
+    let _ = h.job("endpoints", .Accounts { work: .Endpoints { path: settings_path(h), turn: h.accounts.providers.turn } })
+}
+
+/// Where Ollama is, as the settings last read say it.
+pub fn ollama_at(h: daemon.Host) -> str { if h.accounts.providers.ollama == "" { ollama_url("{}", h.vars) } else { h.accounts.providers.ollama.clone() } }
+
+/// The settings as they are, read: each server they name asked.
+pub fn look_for_those(mut h: daemon.Host, its: u64, settings: str) {
+    if its != h.accounts.providers.turn { return }
+    let eps = endpoints(settings, h.vars)
+    h.accounts.providers.eps = eps.clone()
+    h.accounts.providers.ollama = ollama_url(settings, h.vars)
+    h.accounts.providers.came = []
+    h.accounts.providers.order = ["ollama"]
+    for e in eps { h.accounts.providers.order.push("openai/${e.id}") }
+    h.accounts.providers.left = eps.len() + 2
+    let turn = h.accounts.providers.turn
+    let _ = h.job("found:${turn}", .Accounts { work: .Here { vars: h.vars.clone(), home: h.home.clone() } })
+    let _ = h.job("found:${turn}", .Accounts { work: .Ollama { url: ollama_url(settings, h.vars), env: h.env("OLLAMA_CONTEXT_LENGTH"), shown: h.accounts.providers.shown.clone() } })
+    for e in eps { let _ = h.job("found:${turn}", .Accounts { work: .Endpoint { of: e.clone() } }) }
+    h.after(.Accounts, "found", LOOK_MS)
+}
+
+/// The host's Info was said, with the models last found: an Ollama started since is found for the next.
+pub fn info_said(mut h: daemon.Host) needs { daemon.Here } { look_for_providers(mut h, PROVIDERS_AGE_MS) }
+
+/// What a job found: `here` for what's on disk, with whether pi's installed.
+pub fn found_some(mut h: daemon.Host, turn: u64, here: bool, pi: bool, some: Vec<Found>, shown: Vec<(str, str)>) needs { daemon.Here } {
+    for s in shown { h.accounts.providers.shown.insert(s.0.clone(), s.1.clone()) }
+    if turn != h.accounts.providers.turn || !h.accounts.providers.looking { return }
+    if here {
+        h.accounts.providers.pi = pi
+        // (Apple's and MLX's come first)
+        let order: Vec<str> = [f.id.clone() for f in some]
+        for id in h.accounts.providers.order { order.push(id.clone()) }
+        h.accounts.providers.order = order
+        if h.accounts.providers.found is .None { publish_found(mut h, some.clone()) }
+    }
+    for f in some { h.accounts.providers.came.push(f.clone()) }
+    h.accounts.providers.left -= 1
+    if h.accounts.providers.left == 0 { found_all(mut h) }
+}
+
+/// The look's over: every part's come, or its time is up.
+pub fn found_all(mut h: daemon.Host) needs { daemon.Here } {
+    if !h.accounts.providers.looking { return }
+    let all: Vec<Found> = []
+    for id in h.accounts.providers.order {
+        for f in h.accounts.providers.came {
+            if f.id != id { continue }
+            let one = f.clone()
+            if one.error == "" && !h.accounts.providers.pi && one.models.len() > 0 && one.id != "apple" && one.id != "mlx" { one.error = NO_PI }
+            all.push(one)
+        }
+    }
+    h.accounts.providers.looking = false
+    h.accounts.providers.at = h.mono
+    publish_found(mut h, all)
+    if h.accounts.providers.again { h.accounts.providers.again = false; look_for_providers(mut h, 0) }
+}
+
+priv fn publish_found(mut h: daemon.Host, all: Vec<Found>) needs { daemon.Here } {
+    h.accounts.providers.found = .Some(all.clone())
+    let now: Vec<str> = [published_provider(p) for p in local_providers(h)]
+    if now != h.accounts.providers.published {
+        h.accounts.providers.published = now
+        h.info_changed()
+        mesh_publish(mut h)
+    }
+    let waiting = std.mem.take(mut h.accounts.providers.waiting)
+    for w in waiting { infer_op(mut h, w.0, daemon.cursor(w.1)) }
+}
+
+/// Those that run models now, `tools`: only the models that call tools.
+fn usable(all: Vec<Found>, tools: bool) -> Vec<Found> {
+    let out: Vec<Found> = []
+    for p in all {
+        if p.error != "" { continue }
+        let one = p.clone()
+        one.models.retain { m => !tools || (m.tools ?? true) }
+        if one.models.len() > 0 { out.push(one) }
+    }
+    out
+}
+
+/// The models besides Claude's this machine runs now, as last found.
+pub fn runnable(h: daemon.Host) -> Vec<Model> {
+    let out: Vec<Model> = []
+    if h.accounts.providers.found is .Some(all) { for p in usable(all, false) { for m in p.models { out.push(m.clone()) } } }
+    out
+}
+
+/// This machine's providers that run models, as another host is told of them (the wire's Provider, with their addresses).
+/// One that lacks only pi is one of them: pi's the asking host's to have.
+pub fn local_providers(h: daemon.Host) -> Vec<str> {
+    let .Some(all) = h.accounts.providers.found else { return [] }
+    let given: Vec<Found> = []
+    for p in all { let one = p.clone(); if one.error == NO_PI { one.error = "" }; given.push(one) }
+    [provider_said(p, mlx_base_url(h.vars)) for p in usable(given, false)]
+}
+
+priv fn provider_said(p: Found, mlx: str) -> str {
+    let kind = if p.id.starts_with("openai/") { "openai" } else { p.id.clone() }
+    let base = if kind == "ollama" { "${p.url}/v1" } else if kind == "openai" { p.url.clone() } else if kind == "mlx" { mlx.clone() } else { "" }
+    let models: Vec<str> = []
+    for m in p.models {
+        let f = daemon.Fields.new()
+        f.text("value", m.value)
+        f.text("displayName", if m.name == "" { m.value } else { m.name })
+        f.text("id", if m.id == "" { m.value } else { m.id })
+        f.flag("tools", m.tools ?? true)
+        f.raw("input", if m.input.len() == 0 { "[\"text\"]" } else { daemon.quoted_all(m.input) })
+        if m.window > 0 { f.int("window", m.window) } else if kind == "mlx" { f.int("window", MLX_WINDOW) }
+        f.flag("thinking", m.thinking || m.effort)
+        if m.version != "" { f.text("version", m.version) }
+        if m.digest != "" { f.text("digest", m.digest) }
+        models.push(f.finish())
+    }
+    let f = daemon.Fields.new()
+    f.text("id", p.id)
+    f.text("kind", kind)
+    f.text("name", p.name)
+    f.flag("http", base != "")
+    f.opt_text("base_url", if base == "" { .None } else { .Some(base) })
+    f.raw("models", "[${std.text.join(models, ",")}]")
+    f.finish()
+}
+
+/// A provider as the mesh is told of it: what it is and its models, no address or key.
+fn published_provider(p: str) -> str {
+    let c = daemon.cursor(p)
+    let models: Vec<str> = []
+    let it = daemon.list_at(c, "models")
+    while daemon.next_of(mut it) is .Some(m) {
+        if models.len() == 200 { break }
+        let f = daemon.Fields.new()
+        f.text("value", daemon.shorten(daemon.text_at(m, "value"), 200))
+        f.text("displayName", daemon.shorten(daemon.text_at(m, "displayName"), 200))
+        f.text("id", daemon.shorten(daemon.text_at(m, "id"), 200))
+        for key in ["tools", "thinking", "window"] { if daemon.node_at(m, key) is .Some(v) { f.raw(key, daemon.raw_of(v)) } }
+        if daemon.opt_text(m, "version") is .Some(t) { f.text("version", daemon.shorten(t, 32)) }
+        if daemon.opt_text(m, "digest") is .Some(t) { f.text("digest", daemon.shorten(t, 80)) }
+        let input: Vec<str> = []
+        for x in daemon.texts_at(m, "input") { if input.len() < 8 { input.push(daemon.shorten(x, 32)) } }
+        f.raw("input", daemon.quoted_all(input))
+        models.push(f.finish())
+    }
+    let f = daemon.Fields.new()
+    f.text("id", daemon.text_at(c, "id"))
+    f.text("name", daemon.shorten(daemon.text_at(c, "name"), 64))
+    f.text("kind", daemon.text_at(c, "kind"))
+    f.flag("http", daemon.flag_at(c, "http"))
+    f.raw("models", "[${std.text.join(models, ",")}]")
+    f.finish()
+}
+
+/// The providers this host's record has.
+pub fn published_providers(h: daemon.Host) -> Vec<str> { h.accounts.providers.published.clone() }

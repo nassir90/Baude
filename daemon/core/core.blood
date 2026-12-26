@@ -1,0 +1,486 @@
+/// The host itself: who connects, what they're told of it and its chats, who may do what, and its end.
+namespace daemon.core
+
+/// What it keeps.
+pub struct State {
+    pub access: Access = Access {}
+    /// While an older host's folder is being taken up: its rules, and the machines it knew, for what chats had of their own.
+    pub old: Option<Old> = .None
+    pub known: Vec<str> = []
+    /// What access.json keeps for a host from before operators, should one take the folder up again (rules_before).
+    pub before: str = ""
+    /// server.json as it was read, its fields this doesn't know with it.
+    pub identity: std.json.Value = .Null
+    /// The chats as last published, and this host's Info as JSON.
+    pub listing: Vec<daemon.Listed> = []
+    pub hashes: Vec<u64> = []
+    /// The listing was made again for one who asked, and the others aren't told yet.
+    pub untold: bool = false
+    pub info: str = ""
+    pub info_hash: u64 = 0
+    /// Its fields, for those told less than all of it (`info_for`).
+    pub info_fields: Vec<(str, str)> = []
+    /// A restart that's wanted, and the heads that hold it.
+    pub restart: Option<Restart> = .None
+    pub holds: Vec<u64> = []
+    pub pinged: u64 = 0
+    /// Its socket: the listener's stream, its file's inode (0 while it isn't listening), and whether it's been said where it is.
+    pub socket: u64 = 0
+    pub inode: u64 = 0
+    pub said: bool = false
+    /// Another host answers there, and when it's next asked whether it still does.
+    pub ousted: bool = false
+    pub ask_at: u64 = 0
+    /// The way to its socket is being made again.
+    making: bool = false
+    /// When there last was a connection or a running agent (ms on `h.mono`).
+    pub used: u64 = 0
+    /// The menu bar item's program (0 for none), and what it was last told.
+    pub menu: u64 = 0
+    pub menu_said: str = ""
+    /// Its own newer versions.
+    pub updates: Updates = Updates {}
+    /// What each app has in front.
+    pub fronts: Vec<Front> = []
+    pub health: Health = Health {}
+    /// The operator's key as its file has it ("": none here), the changes made to who may what, and those being written.
+    key: str = ""
+    log: Vec<Logged> = []
+    giving: Vec<Giving> = []
+    /// A head has shown that the run before was killed for memory.
+    pub seen_oom: bool = false
+}
+
+pub enum Work { Look { look: Look }, Update { ask: FeedLook }, Keep { keep: ToKeep }, Picture { who: daemon.Who, dir: str, id: str, hash: str }, Room { path: str }, Stayed { dir: str }, Paths { who: daemon.Who, line: str, dir: str, home: str, paths: Vec<str> } }
+pub enum Got { Looked { health: Health }, Update { found: FeedLooked }, Kept { kept: Kept }, Picture { who: daemon.Who, line: str }, Room { why: str }, Paths { who: daemon.Who, line: str, secret: bool }, Nothing }
+
+pub const PING_MS: u64 = 5_000
+const ASK_MS: u64 = 5_000
+
+pub fn start(mut h: daemon.Host) needs { daemon.Starting } {
+    // (one that didn't stay up: the one before it is started instead)
+    if updates_start(mut h) { return h.halt(true) }
+    h.core.updates.builds = from_checkout(h)
+    take_access(mut h)
+    h.core.log = changes_kept(h)
+    h.core.key = try { std.sys.Fs.read_text(daemon.join(h.dir, "operator-key"))? } catch { _ => "" }
+    begin_health(mut h)
+    h.core.used = h.mono
+    if h.options.socket != "" { h.core.socket = h.listen(.Core, "socket", h.options.socket, false) }
+    menu_start(mut h)
+}
+
+pub fn on(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    match m.op {
+        "hello" => hello(mut h, who, m)
+        "subscribe" => subscribe(mut h, who, m)
+        "access" | "access_set" | "access_explain" => access(mut h, who, m)
+        "operator_set" => operator_set(mut h, who, m)
+        "operator_picture" => operator_picture(mut h, who, m)
+        "presence_set" => presence_set(mut h, who, m)
+        "restart_status" => restart_status(mut h, who)
+        "restart" => {
+            let what = text(m, "do")
+            if what == "free" { restart_freed(mut h, who.conn) }
+            else if what == "pause" { if h.core.restart is .Some(_) && !h.core.holds.any(|c| c == who.conn) { h.core.holds.push(who.conn) } }
+            else { return quit(mut h, who, false, true) }
+            h.info_changed()
+            h.reply_line(who, "{\"op\":\"restart_pending\",\"restart\":${restart_state(h, .Some(who.conn))}}")
+        }
+        "health_seen" => health_seen(mut h, who, m)
+        "quit" => quit(mut h, who, flag(m, "if_idle"), flag(m, "restart"))
+        "update" => update_asked(mut h, who)
+        _ => h.no_op(who, m.op)
+    }
+}
+
+pub fn child(mut h: daemon.Host, id: u64, tag: str, move ev: daemon.Ev) needs { daemon.Here } {
+    if tag == "socket" { listening(mut h, move ev) } else if tag == "menu" { menu_told(mut h, move ev) }
+}
+pub fn done(mut h: daemon.Host, tag: str, move got: daemon.Done<Got>) needs { daemon.Here } {
+    match move got { .Job { got: g } => match move g { .Looked { health } => take_health(mut h, move health), .Update { found } => update_done(mut h, found), .Kept { kept } => profile_kept(mut h, kept), .Picture { who, line } => h.reply_line(who, line), .Room { why } => listen_again(mut h, why), .Paths { who, line, secret } => daemon.paths_looked(mut h, who, line, secret), .Nothing => {} }, _ => {} }
+}
+pub fn tick(mut h: daemon.Host, tag: str) needs { daemon.Here } { if tag == "health" { look_at_health(mut h, "") } }
+pub fn work(move w: Work) -> Got needs { daemon.Away } { match move w { .Look { look } => .Looked { health: looked(look) }, .Update { ask } => .Update { found: look_there(ask) }, .Keep { keep } => .Kept { kept: keep_profile(keep) }, .Picture { who, dir, id, hash } => .Picture { who, line: picture_line(dir, id, hash) },
+    .Room { path } => .Room { why: try { room_for(path)?; "" } catch { e => daemon.os_text(e, path) } }, .Stayed { dir } => { stayed_up(dir); .Nothing }
+    .Paths { who, line, dir, home, paths } => { let secret = paths.any(|p| daemon.chats.secret(dir, home, p)); .Paths { who, line, secret } } } }
+pub fn gone(mut h: daemon.Host, conn: u64) {
+    if h.core.holds.any(|c| c == conn) { h.core.holds.retain(|c| c != conn); h.info_changed() }
+    presence_gone(mut h, conn)
+}
+pub fn blockers(h: daemon.Host) -> Vec<str> { [] }
+pub fn keeps(h: daemon.Host) -> bool { h.conns.len() > 0 || daemon.chats.running(h) > 0 }
+pub fn stopping(mut h: daemon.Host) needs { daemon.Here } { end_health(mut h) }
+
+fn text(m: daemon.Message, key: str) -> str { try { m.at().str_or(key, "")? } catch { _ => "" } }
+fn flag(m: daemon.Message, key: str) -> bool { try { m.at().bool_or(key, false)? } catch { _ => false } }
+
+/// Whether it's a git commit's hash.
+pub fn is_commit(s: str) -> bool {
+    if s.len < 7 || s.len > 64 { return false }
+    for i in 0..s.len { let b = s.byte(i); if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false } }
+    true
+}
+
+fn hello(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let i = h.conn_at(who.conn)
+    if h.conns[i].origin is .None {
+        // (a task's script is its run's Bot's from now on; one refused has been told so)
+        let task = h.conns[i].task is .Some(_)
+        if !task && (try { m.at().opt_field("task")? } catch { _ => .None } is .Some(_)) {
+            if !daemon.bots.hello(mut h, who, m) { return }
+        }
+        // (a chat's own tools: judged as whoever's message started it)
+        let chat = text(m, "as")
+        if h.conns[i].task is .None && daemon.is_id(chat) {
+            h.conns[i].acting = chat.clone()
+            h.conns[i].origin = daemon.chats.started_by(h, chat)
+        }
+    }
+    let client = text(m, "client")
+    h.conns[i].client = client.clone()
+    if flag(m, "here") && (client == "baude" || client == "record" || client == "baude-android") {
+        let commit = text(m, "commit")
+        h.conns[i].head = .Some(daemon.Head { client, commit: if is_commit(commit) { commit } else { "" } })
+    }
+    h.reply_line(who, "{\"op\":\"hello\",\"server\":${info_for(h, who.conn, info_fields(h))}}")
+}
+
+fn subscribe(mut h: daemon.Host, who: daemon.Who, m: daemon.Message) needs { daemon.Here } {
+    let i = h.conn_at(who.conn)
+    let first = !h.conns[i].subscribed
+    h.conns[i].subscribed = true
+    h.conns[i].archived = flag(m, "archived")
+    h.conns[i].changes = flag(m, "changes")
+    h.conns[i].shows_chats = flag(m, "shows_chats")
+    // (its Info has this head in it: the others are told at the next look)
+    if first && h.conns[i].head is .Some(_) { h.info_dirty = true }
+    if first { daemon.mesh.head_came(mut h) }
+    // (what changed is this one's now, and still to be told to the others)
+    if (h.dirty || h.core.info == "") && take_listing(mut h) { h.core.untold = true }
+    if h.core.info == "" { set_info(mut h) }
+    h.conns[i].queue.push_back(.Whole { req: who.req.clone() })
+}
+
+/// Of all that anybody's listing of it is made from.
+fn hash_of(l: daemon.Listed) -> u64 {
+    let n = mixed(hash(l.line), l.seen)
+    for s in l.seen_by { n = mixed(mixed(n, s.0), s.1) }
+    for s in l.shared.shares { n = mixed(mixed(n, s.who), s.level) }
+    mixed(n, "${l.shared.operator} ${l.shared.member} ${l.shared.only} ${l.archived}")
+}
+
+/// The chats made again: whether they aren't what they were.
+fn take_listing(mut h: daemon.Host) -> bool {
+    let now = daemon.chats.listing(h)
+    let hashes = [hash_of(l) for l in now]
+    let same = hashes.len() == h.core.hashes.len() && !range(hashes.len()).any(|i| hashes[i] != h.core.hashes[i])
+    h.core.listing = move now
+    h.core.hashes = move hashes
+    !same
+}
+
+fn hash(line: str) -> u64 { std.hash.wyhash(line, 1) }
+fn mixed(line: u64, own: str) -> u64 { std.hash.wyhash(own, line) }
+/// A chat's JSON with its reader's own fields at its end.
+fn chat_line(mut o: str, line: str, own: str) { o.push(line[0..line.len - 1]); o.push(own) }
+fn range(n: u64) -> Vec<u64> { [i for i in 0..n] }
+
+fn set_info(mut h: daemon.Host) -> bool {
+    let fields = info_fields(h)
+    let line = object(fields)
+    let now = hash(line)
+    let same = now == h.core.info_hash
+    h.core.info = move line
+    h.core.info_hash = now
+    h.core.info_fields = move fields
+    !same
+}
+
+fn object(fields: Vec<(str, str)>) -> str {
+    let o = "{"
+    for i in 0..fields.len() {
+        if i > 0 { o.push(",") }
+        o.push("\"${fields[i].0}\":${fields[i].1}")
+    }
+    o.push("}")
+    o
+}
+
+/// This host as heads are told of it (the wire's Info), field by field.
+fn info_fields(h: daemon.Host) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = [("id", wire.quoted(h.id)), ("name", wire.quoted(h.name)), ("group", wire.quoted(h.group))]
+    for f in move own_info(h) { all.push(move f) }
+    for f in move daemon.info(h) { all.push(move f) }
+    all
+}
+
+/// The same as a connection may see it. Somebody with no level here is told which host it is and how it's spoken to (and,
+/// if a chat's shared with them, who's who); another machine's, of what a restart waits for, only what it may read.
+pub fn info_for(h: daemon.Host, conn: u64, fields: Vec<(str, str)>) -> str {
+    if h.conn(conn) is .Some(c) { if c.origin is .None { return object(fields) } }
+    let level = h.level(conn)
+    if level == .HostWrite { return object(fields) }
+    let known = level.has(.BaudeRead)
+    let out: Vec<(str, str)> = []
+    for f in fields {
+        if known {
+            out.push(if f.0 == "restart" { ("restart", restart_state(h, .Some(conn))) } else if f.0 == "update" { ("update", update_state(h, .Some(conn))) } else { f.clone() })
+        } else if OPEN_INFO.any(|x: str| -> bool { x == f.0 }) {
+            out.push(f.clone())
+        } else if f.0 == "mesh" && h.chats.all.any(|c: daemon.chats.Chat| -> bool { h.reach(conn, c.meta.id) != .None }) {
+            let people = (daemon.js.parse(f.1) ?? .Null).get_view("operators")
+            out.push(("mesh", "{\"operators\":${if people is .Some(p) { p.encode() } else { "[]" }}}"))
+        }
+    }
+    object(out)
+}
+const OPEN_INFO: [str; 9] = ["id", "name", "host", "operator", "version", "traces", "lists_changes", "takes_once", "takes_files"]
+
+/// (route.blood asks every part, this one too: its own are put first by info_fields)
+pub fn info(h: daemon.Host) -> Vec<(str, str)> { [] }
+
+fn own_info(h: daemon.Host) -> Vec<(str, str)> {
+    let groups: Vec<str> = if h.group == "" { [] } else { [h.group.clone()] }
+    for c in h.chats.all { if c.meta.group is .Some(g) { if g != "" && !groups.any(|x: str| -> bool { x == g }) { groups.push(g.clone()) } } }
+    groups.sort()
+    [("operator", if h.core.access.owner == "" { "null" } else { wire.quoted(h.core.access.owner) }),
+     ("groups", daemon.quoted_all(groups)), ("version", "${daemon.constants.VERSION}"),
+     ("traces", "true"), ("lists_changes", "true"), ("takes_once", "true"), ("takes_files", "true"), ("host", wire.quoted(h.host)),
+     ("home", wire.quoted(h.home)), ("pid", "${h.pid}"), ("checkout", if h.checkout == "" { "null" } else { wire.quoted(h.checkout) }),
+     ("init", if h.core.identity.get_view("init") is .Some(v) { v.encode() } else { "null" }),
+     ("commit", if h.commit == "" { "null" } else { wire.quoted(h.commit) }), ("made", if h.made == 0 { "null" } else { "${h.made}" }), ("behind", behind(h, h.commit)),
+     ("heads", heads(h)), ("health", health_json(h.core.health)), ("update", update_state(h, .None)), ("restart", restart_state(h, .None))]
+}
+
+/// How many commits one lacks of the newest there is in the mesh, "null" while that isn't known.
+fn behind(h: daemon.Host, commit: str) -> str { if daemon.mesh.behind(h, commit) is .Some(n) { "$n" } else { "null" } }
+
+/// The apps subscribed on this machine: each client and commit once, in order.
+fn heads(h: daemon.Host) -> str {
+    let all: Vec<str> = []
+    for c in h.conns {
+        if !c.subscribed || c.origin is .Some(_) { continue }
+        let .Some(d) = c.head else { continue }
+        let line = "{\"client\":${wire.quoted(d.client)},\"commit\":${if d.commit == "" { "null" } else { wire.quoted(d.commit) }},\"behind\":${behind(h, d.commit)}}"
+        if !all.any(|x: str| -> bool { x == line }) { all.push(line) }
+    }
+    all.sort()
+    "[${std.text.join(all, ",")}]"
+}
+
+// What's sent to a head that's subscribed
+
+/// What a chat of the listing has that's each reader's own: what they've seen of it, and what they may do with it. None:
+/// one it may not see, or didn't ask for.
+fn own_of(h: daemon.Host, i: u64, l: daemon.Listed) -> Option<str> {
+    if l.archived && !h.conns[i].archived { return .None }
+    own_part(h, i, l)
+}
+
+/// One chat as a connection's told of it by itself (an attach's answer), archived or not: "null" for one it may not see.
+pub fn listed_to(h: daemon.Host, conn: u64, l: daemon.Listed) -> str {
+    let i = h.conn_at(conn)
+    if i == h.conns.len() { return "null" }
+    let .Some(own) = own_part(h, i, l) else { return "null" }
+    let o = ""
+    chat_line(mut o, l.line, own)
+    o
+}
+
+fn own_part(h: daemon.Host, i: u64, l: daemon.Listed) -> Option<str> {
+    let .Some(origin) = h.conns[i].origin else { return .Some(",\"seen\":${l.seen},\"can\":\"write\"}") }
+    let can = h.core.access.reach(origin, l.shared)
+    if can == .None { return .None }
+    let who = h.core.access.reader(origin)
+    let seen = l.seen.clone()
+    if who != "" {
+        // (somebody else's chat that they've never opened isn't unread to them)
+        seen = if who == l.shared.operator { "null" } else { l.ended.clone() }
+        for s in l.seen_by { if s.0 == who { seen = s.1.clone() } }
+    }
+    .Some(",\"seen\":$seen,\"can\":\"${can.name()}\"}")
+}
+
+/// A subscribe's answer: all there is.
+pub fn whole(mut h: daemon.Host, i: u64, req: str) -> str {
+    let told = Map.new<str, u64>()
+    let o = "{\"req\":$req,\"op\":\"sessions\",\"sessions\":["
+    let any = false
+    for at in 0..h.core.listing.len() {
+        let .Some(own) = own_of(h, i, h.core.listing[at]) else { continue }
+        if any { o.push(",") }
+        any = true
+        chat_line(mut o, h.core.listing[at].line, own)
+        told.insert(h.core.listing[at].id.clone(), mixed(h.core.hashes[at], own))
+    }
+    o.push("],\"server\":")
+    let info = info_for(h, h.conns[i].id, h.core.info_fields)
+    o.push(info)
+    o.push("}")
+    h.conns[i].said = 0
+    h.conns[i].told_info = hash(info)
+    if h.conns[i].changes { h.conns[i].told = .Some(move told) }
+    o
+}
+
+/// The listing as it is now, for a head told all of it each time, or what one that takes changes hasn't been told. "" for
+/// nothing new.
+pub fn listing(mut h: daemon.Host, i: u64) -> str {
+    if !h.conns[i].changes {
+        let line = whole(mut h, i, "")
+        let bare = "{${line["{\"req\":,".len..line.len]}"
+        let now = hash(bare)
+        return if now == h.conns[i].said { "" } else { h.conns[i].said = now; bare }
+    }
+    // (its subscribe's not answered yet: the answer says it all)
+    let .Some(had) = std.mem.take(mut h.conns[i].told) else { return "" }
+    let now = Map.new<str, u64>()
+    let changed: str = ""
+    for at in 0..h.core.listing.len() {
+        let .Some(own) = own_of(h, i, h.core.listing[at]) else { continue }
+        let id = h.core.listing[at].id.clone()
+        let is = mixed(h.core.hashes[at], own)
+        if (had.get(id) ?? 0) != is {
+            if changed != "" { changed.push(",") }
+            chat_line(mut changed, h.core.listing[at].line, own)
+        }
+        let _ = had.remove(id)
+        now.insert(id, is)
+    }
+    let gone = [k.clone() for k in had.keys_view()]
+    gone.sort()
+    h.conns[i].told = .Some(move now)
+    let info = if h.conns[i].origin is .None { h.core.info.clone() } else { info_for(h, h.conns[i].id, h.core.info_fields) }
+    let is = if h.conns[i].origin is .None { h.core.info_hash } else { hash(info) }
+    let news = h.conns[i].told_info != is
+    h.conns[i].told_info = is
+    if changed == "" && gone.len() == 0 && !news { return "" }
+    let o = "{\"op\":\"sessions\""
+    if changed != "" { o.push(",\"changed\":[$changed]") }
+    if gone.len() > 0 { o.push(",\"gone\":[${std.text.join([wire.quoted(g) for g in gone], ",")}]") }
+    if news { o.push(",\"server\":$info") }
+    o.push("}")
+    o
+}
+
+/// Twice a second: heads told what's changed, a ping now and then, and the host's end when it's time for that.
+pub fn look(mut h: daemon.Host) needs { daemon.Here } {
+    if h.stopped { return }
+    keep_socket(mut h)
+    presence_look(mut h)
+    menu_look(mut h)
+    updates_look(mut h)
+    // (not while one's being put in place)
+    if h.core.restart is .Some(r) && !h.core.updates.looking && h.core.holds.len() == 0 && (r.late(h) || daemon.blockers(h).len() == 0) { return h.halt(true) }
+    if keeps(h) { h.core.used = h.mono }
+    if h.options.exit_ms > 0 && h.mono - h.core.used >= h.options.exit_ms && !daemon.keeps(h) { return h.halt(false) }
+    if h.mono - h.core.pinged >= PING_MS { h.core.pinged = h.mono; h.tell_all("{\"op\":\"ping\"}") }
+    if !(h.dirty || h.info_dirty) || !h.conns.any(|c: daemon.Conn| -> bool { c.subscribed }) { return }
+    let chats = (h.dirty && take_listing(mut h)) || h.core.untold
+    h.core.untold = false
+    let info = set_info(mut h)
+    daemon.accounts.info_said(mut h)
+    h.dirty = false
+    h.info_dirty = false
+    if !chats && !info { return }
+    for i in 0..h.conns.len() {
+        if !h.conns[i].subscribed { continue }
+        if chats || h.conns[i].changes {
+            h.conns[i].listing += 1
+            h.conns[i].queue.push_back(.Listing { n: h.conns[i].listing })
+        } else {
+            h.conns[i].said = 0
+            h.conns[i].queue.push_back(.Info { line: "{\"op\":\"sessions\",\"server\":${info_for(h, h.conns[i].id, h.core.info_fields)}}" })
+        }
+    }
+}
+
+fn quit(mut h: daemon.Host, who: daemon.Who, if_idle: bool, restart: bool) needs { daemon.Here } {
+    let busy = shown(h, .Some(who.conn), daemon.blockers(h))
+    if if_idle && busy.len() > 0 {
+        let chats: Vec<str> = []
+        let commands: Vec<str> = []
+        for b in busy {
+            let v = daemon.js.parse(b) ?? .Null
+            let chat = daemon.js.text_in(v, "session")
+            commands.push("{\"session\":${wire.quoted(chat)},\"what\":${wire.quoted(daemon.js.text_in(v, "what"))}}")
+            if daemon.is_id(chat) && !chats.any(|c: str| -> bool { c == chat }) { chats.push(chat) }
+        }
+        chats.sort()
+        let ids = std.text.join([wire.quoted(c) for c in chats], ",")
+        return h.reply_line(who, "{\"op\":\"busy\",\"sessions\":[$ids],\"commands\":[${std.text.join(commands, ",")}]}")
+    }
+    h.reply_line(who, "{\"op\":\"quitting\"}")
+    h.halt(restart)
+}
+
+// Its socket
+
+/// Makes the way for it: a path short enough, a folder that's this user's alone, and none there from before.
+pub fn room_for(path: str) needs { std.sys.Fs, daemon.Native } fails { std.sys.IoError } {
+    if path.len > 100 { fail std.sys.io(.Invalid, path) }
+    let folder = daemon.parent(path)
+    daemon.own_dir(if folder == "" { "." } else { folder })?
+    try { std.sys.Fs.remove(path)? } catch { e => { if !(e.kind is .NotFound) { fail e } } }
+}
+
+fn inode(path: str) -> u64 needs { daemon.Native } { daemon.Native.inode(daemon.c(path).view_of()) }
+
+/// Listened on again when its file was taken away, or what's in its place is nobody's.
+pub fn keep_socket(mut h: daemon.Host) needs { daemon.Here } {
+    let path = h.options.socket.clone()
+    if path == "" || h.core.inode == 0 { return }
+    let now = inode(path)
+    if now == h.core.inode { return }
+    // (one that answers there is left alone, and asked again a while on: this one listens there when it's gone)
+    if now != 0 {
+        if h.mono < h.core.ask_at { return }
+        h.core.ask_at = h.mono + ASK_MS
+        let why = daemon.answered(path)
+        if why != "" {
+            if !h.core.ousted { std.sys.Stdio.eprintln("baude-server: $why") }
+            h.core.ousted = true
+            return
+        }
+    }
+    h.core.ousted = false
+    if h.core.making { return }
+    h.core.making = true
+    let _ = h.put_work("room", .Core { work: .Room { path } })
+}
+
+/// The way to it's made again, or why not.
+fn listen_again(mut h: daemon.Host, why: str) needs { std.sys.Stdio } {
+    h.core.making = false
+    if why != "" { return std.sys.Stdio.eprintln("baude-server: couldn't listen there again: $why") }
+    h.end(h.core.socket)
+    h.core.inode = 0
+    h.core.socket = h.listen(.Core, "socket", h.options.socket, false)
+}
+
+fn listening(mut h: daemon.Host, move ev: daemon.Ev) needs { daemon.Here } {
+    match ev {
+        .Opened => {
+            h.core.inode = inode(h.options.socket)
+            if h.core.said { return }
+            h.core.said = true
+            daemon.print("{\"socket\":${wire.quoted(h.options.socket)},\"id\":${wire.quoted(h.id)},\"group\":${wire.quoted(h.group)}}")
+        }
+        .Failed(why) => {
+            std.sys.Stdio.eprintln("baude-server: ${h.options.socket}: $why")
+            if !h.core.said { h.failed = true; h.halt(false) }
+        }
+        _ => {}
+    }
+}
+
+/// As the host leaves: its socket's file, and where its links were told of, if they're still its own.
+pub fn leave(h: daemon.Host) needs { std.sys.Fs, daemon.Native } {
+    let path = h.options.socket.clone()
+    if path == "" { return }
+    if h.core.inode != 0 && inode(path) == h.core.inode { try { std.sys.Fs.remove(path)? } catch { _ => {} } }
+    let ends = daemon.join(daemon.parent(path), "mesh-endpoints.json")
+    let v = daemon.js.parse(try { std.sys.Fs.read_text(ends)? } catch { _ => "" }) ?? .Null
+    if daemon.js.opt_int(v, "pid") == .Some(h.pid) { try { std.sys.Fs.remove(ends)? } catch { _ => {} } }
+}

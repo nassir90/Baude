@@ -1,0 +1,17 @@
+/// Names' colours beside those of the Rust desktop app (avatar_colors in client-core's side_panel/git/text.rs).
+namespace kit.tests
+
+test "a name has the colour the Rust desktop app gives it" {
+    assert kit.colour("Juniper") == 4 && kit.colour("Bracken") == 11 && kit.colour("Moss") == 13
+    // (letters outside ASCII: grey and green there, as Moss and unlike Bracken)
+    assert kit.colour("Édith Ó Néill") == 13
+    assert kit.colour("木村") == 3
+}
+
+priv fn same(a: ui.Color, b: ui.Color) -> bool { a.r == b.r && a.g == b.g && a.b == b.b }
+
+test "somebody who's chosen no colour has the one every app gives their id" {
+    assert same(kit.person_colour("727bdac3-e0c5-8ef0-906a-cb8b8fcaca1d", ""), ui.Color.from_rgb(0x00b894, 1.0))
+    assert same(kit.person_colour("ada", ""), ui.Color.from_rgb(0xf2a600, 1.0))
+    assert same(kit.person_colour("ada", "#C4572E"), ui.Color.from_rgb(0xc4572e, 1.0))
+}
